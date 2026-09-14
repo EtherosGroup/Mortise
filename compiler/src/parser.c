@@ -488,16 +488,40 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
     expect_punct(p, OP_LBRACE);
     struct mc_node *mhead = NULL, *mtail = NULL;
     if (ckind == MCK_ENUM) {
-        /* 枚举常量：Name / Name = value / Name(args) */
+        /* 枚举体：先是常量列表（`Name` / `Name = 值` / `Name(关联数据)`），
+         * 之后可跟普通成员（字段 / 方法 / 构造器 / 析构 / transform / from）——
+         * 规范 7.4 允许枚举带**关联数据**（对应枚举构造器入参）并实现接口
+         * 区分方式：`Ident` 之后紧跟 `=`、`(`（常量形式）或 `,`/`}` 时按常量解析，
+         * 回退 token 位置按成员解析（parser 无回溯，这里手动保存/恢复 idx） */
         while (!pcur(p, 0, OP_RBRACE) && !is_eof(cur(p)) && !g_err) {
-            const mc_token *cn = expect_ident(p);
-            if (!cn) break;
-            struct mc_enum_const *ec = (struct mc_enum_const *)mk(MCN_ENUM_CONST, cn->loc);
-            ec->name = strdupz(cn);
-            if (pcur(p, 0, OP_ASSIGN)) { adv(p); ec->value = parse_expr(p); }
-            else if (pcur(p, 0, OP_LPAREN)) { adv(p); ec->value = parse_expr_list(p); ec->is_data = 1; }
-            append(&mhead, &mtail, (struct mc_node *)ec);
-            if (pcur(p, 0, OP_COMMA)) adv(p);
+            const int save = p->idx;
+            const mc_token *cn = cur(p);
+            int is_const = 0;
+            if (cn && cn->kind == MTC_IDENT) {
+                const mc_token *nx = ptok(p, 1);
+                /* 与枚举同名者一律是**构造器声明**，不是常量 */
+                int same_name = c->name && cn->text && strcmp(cn->text, c->name) == 0;
+                if (!same_name && nx && (pcur(p, 1, OP_ASSIGN) || pcur(p, 1, OP_LPAREN) ||
+                                         pcur(p, 1, OP_COMMA) || pcur(p, 1, OP_RBRACE))) is_const = 1;
+            }
+            if (is_const) {
+                adv(p);                                   /* 常量名 */
+                struct mc_enum_const *ec = (struct mc_enum_const *)mk(MCN_ENUM_CONST, cn->loc);
+                ec->name = strdupz(cn);
+                if (pcur(p, 0, OP_ASSIGN)) { adv(p); ec->value = parse_expr(p); }
+                else if (pcur(p, 0, OP_LPAREN)) {
+                    adv(p);
+                    ec->value = parse_expr_list(p);   /* 该函数已消费右括号 */
+                    ec->is_data = 1;
+                }
+                append(&mhead, &mtail, (struct mc_node *)ec);
+                if (pcur(p, 0, OP_COMMA)) adv(p);
+            } else {
+                p->idx = save;                            /* 回退：按成员解析 */
+                const int before = p->idx;
+                append(&mhead, &mtail, parse_member(p, c->name));
+                if (p->idx == before) { set_err("enum member did not advance"); break; }
+            }
         }
     } else {
         while (!pcur(p, 0, OP_RBRACE) && !is_eof(cur(p)) && !g_err)

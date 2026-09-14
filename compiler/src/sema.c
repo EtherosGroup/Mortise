@@ -644,6 +644,23 @@ static int const_int_value(struct mc_node *n, long long *out)
     }
 }
 
+/* 关联数据常量 `Name(args)` 的实参必须是**编译期常量字面量**：码生会在程序启动时
+ * （`_start` 调 `main` 之前，见 `__enum_init`）用这些实参调用枚举构造器来初始化单例，
+ * 因此不能依赖运行期求值 */
+static int enum_data_arg_ok(struct mc_node *a)
+{
+    if (!a) return 0;
+    switch (a->kind) {
+        case MCN_INT_LIT: case MCN_FLOAT_LIT: case MCN_CHAR_LIT:
+        case MCN_STRING_LIT: case MCN_BOOL_LIT: case MCN_NULL_LIT: return 1;
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)a;
+            return (u->op == OP_MINUS || u->op == OP_PLUS) && enum_data_arg_ok(u->operand);
+        }
+        default: return 0;
+    }
+}
+
 /* 枚举类预处理：解析常量的值（显式或自动递增），并合成 `self s32 __value;`
  * 与 `transform s32 { return this.__value; }`，于是 `s32 x = Color.Red;` 走既有的
  * transform 机制即可（无需在码生里为枚举特判转换） */
@@ -654,7 +671,23 @@ static void prepare_enum(struct mc_sema *s, struct mc_class *c)
     for (const struct mc_node *m = c->members; m; m = m->next) {
         if (m->kind != MCN_ENUM_CONST) continue;
         struct mc_enum_const *ec = (struct mc_enum_const *)m;
-        if (ec->is_data) continue;                 /* 关联数据形式：值由构造器携带 */
+        if (ec->is_data) {
+            /* 关联数据常量：实参数量与类型按该枚举的构造器校验；实参须为编译期常量 */
+            struct mc_node *cparams = NULL;
+            for (const struct mc_node *mm = c->members; mm; mm = mm->next)
+                if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+            int given = 0, want = 0;
+            for (struct mc_node *q = ec->value; q; q = q->next) given++;
+            for (const struct mc_node *q = cparams; q; q = q->next) want++;
+            if (given != want)
+                sema_err(s, ec->base.loc, "enum constant '%s' takes %d associated value(s), %d given",
+                         ec->name, want, given);
+            for (struct mc_node *q = ec->value; q; q = q->next)
+                if (!enum_data_arg_ok(q))
+                    sema_err(s, q->loc,
+                             "enum constant '%s' associated data must be compile-time literals", ec->name);
+            continue;
+        }
         long long v;
         if (ec->value && const_int_value(ec->value, &v)) {
             ec->ival = v;
@@ -1089,8 +1122,6 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                             sema_err(s, n->loc, "enum '%s' has no constant '%s'", tn2, m->name);
                             return NULL;
                         }
-                        if (kc->is_data)
-                            sema_err(s, n->loc, "enum constant '%s' carries associated data (not supported yet)", m->name);
                         return mk_primary(ec->name);      /* 常量的类型就是该枚举 */
                     }
                 }
@@ -1497,8 +1528,6 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                             sema_err(s, n->loc, "enum '%s' has no constant '%s'", en2, m->name);
                             return NULL;
                         }
-                        if (kc2->is_data)
-                            sema_err(s, n->loc, "enum constant '%s' carries associated data (not supported yet)", m->name);
                         return mk_primary(ec2->name);
                     }
                 }

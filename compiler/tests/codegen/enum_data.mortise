@@ -1,0 +1,35 @@
+/* 枚举关联数据常量（规范 7.4）：`Err("boom", 42)` 的实参对应枚举构造器入参 */
+enum Res {
+    self char[] msg;
+    self s32 code;
+    Res(char[] m, s32 c) { this.msg = m; this.code = c; }
+    Ok = 0,
+    Err("boom", 42),
+    Code("c", 7),
+}
+s32 main() {
+    Res r = Res.Err;
+    if (r != Res.Err) return 1;
+    if (r == Res.Ok) return 2;
+    if (Res.Code == r) return 3;
+    if (Res.Err.msg[0] != 'b') return 4;
+    if (Res.Err.code != 42) return 5;
+    if (Res.Code.code != 7) return 6;
+    if (Res.Code.msg[0] != 'c') return 13;
+    if (Res.Ok != Res.Ok) return 7;
+    if ((s32)Res.Ok != 0) return 8;
+    /* switch 分派 */
+    switch (r) {
+        case Res.Ok: return 9;
+        case Res.Err: break;
+        default: return 10;
+    }
+    /* 形参与比较 */
+    if (!matches(r)) return 11;
+    if (matches(Res.Ok)) return 12;
+    return 0;
+}
+bool matches(Res x) {
+    if (x == Res.Err) return x.code == 42;
+    return false;
+}

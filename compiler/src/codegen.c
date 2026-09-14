@@ -712,11 +712,16 @@ static void build_class_layout(struct mc_class *c)
 
 /* 收集所有类布局（在生成代码前调用） */
 static int g_has_enums = 0;
+static int g_has_enum_data = 0;   /* 是否存在带关联数据的枚举常量（需要启动时初始化） */
 static void collect_classes(const struct mc_node *root)
 {
     for (const struct mc_node *n = root; n; n = n->next)
         if (n->kind == MCN_CLASS) {
-            if (((struct mc_class *)n)->ckind == MCK_ENUM) g_has_enums = 1;
+            if (((struct mc_class *)n)->ckind == MCK_ENUM) {
+                g_has_enums = 1;
+                for (const struct mc_node *m = ((struct mc_class *)n)->members; m; m = m->next)
+                    if (m->kind == MCN_ENUM_CONST && ((struct mc_enum_const *)m)->is_data) g_has_enum_data = 1;
+            }
             build_class_layout((struct mc_class *)n);
         }
     for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
@@ -4062,8 +4067,70 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, ".global _start\n");
     braw(b, "_start:\n");
     braw(b, "    xor edi, edi\n    xor esi, esi\n");
+    if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 关联数据常量单例的初始化 */
     braw(b, "    call main\n");
     braw(b, "    hlt\n");
+    /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段
+     * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识。） */
+    if (g_has_enum_data) {
+        braw(b, "__enum_init:\n");
+        braw(b, "    push rbp\n    mov rbp, rsp\n");
+        for (const struct mc_node *n = g_root; n; n = n->next) {
+            if (n->kind != MCN_CLASS) continue;
+            struct mc_class *c = (struct mc_class *)n;
+            if (c->ckind != MCK_ENUM) continue;
+            int has_ctor = 0;
+            for (const struct mc_node *mm = c->members; mm; mm = mm->next)
+                if (mm->kind == MCN_CONSTRUCTOR) { has_ctor = 1; break; }
+            if (!has_ctor) continue;
+            for (const struct mc_node *mm = c->members; mm; mm = mm->next) {
+                if (mm->kind != MCN_ENUM_CONST) continue;
+                struct mc_enum_const *ec = (struct mc_enum_const *)mm;
+                if (!ec->is_data) continue;
+                int nargs = 0;
+                const struct mc_node *args[MC_MAX_ARGS];
+                for (struct mc_node *q = ec->value; q && nargs < MC_MAX_ARGS; q = q->next) args[nargs++] = q;
+                for (int k = nargs - 1; k >= 0; k--) {
+                    const struct mc_node *a = args[k];
+                    if (a->kind == MCN_FLOAT_LIT) {
+                        int lc = add_fconst(((struct mc_float_lit *)a)->value);
+                        bfmt(b, "    movsd xmm0, [.LC%d]\n", lc);
+                        braw(b, "    sub rsp, 8\n    movsd [rsp], xmm0\n");
+                    } else if (a->kind == MCN_STRING_LIT) {
+                        int lc2 = add_sconst(((struct mc_str_lit *)a)->text);
+                        bfmt(b, "    lea rax, [.LS%d]\n", lc2);
+                        braw(b, "    push rax\n");
+                    } else {
+                        long long v = 0;
+                        if (a->kind == MCN_INT_LIT) v = ((struct mc_int_lit *)a)->value;
+                        else if (a->kind == MCN_CHAR_LIT) v = char_lit_value(((struct mc_str_lit *)a)->text);
+                        else if (a->kind == MCN_BOOL_LIT) v = strcmp(((struct mc_ident *)a)->name, "true") == 0;
+                        else if (a->kind == MCN_NULL_LIT) v = 0;
+                        else if (a->kind == MCN_UNARY && ((struct mc_unary *)a)->op == OP_MINUS) {
+                            struct mc_node *op = ((struct mc_unary *)a)->operand;
+                            v = (op->kind == MCN_INT_LIT) ? -((struct mc_int_lit *)op)->value : 0;
+                        }
+                        bfmt(b, "    mov eax, %lld\n", v);
+                        braw(b, "    push rax\n");
+                    }
+                }
+                /* 弹出实参：rdi 留给 this，故整数实参从 rsi 起（与普通方法调用一致） */
+                int ireg2 = 1, xreg2 = 0;
+                const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+                const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
+                for (int k = 0; k < nargs; k++) {
+                    if (args[k]->kind == MCN_FLOAT_LIT) {
+                        if (xreg2 < 8) bfmt(b, "    movsd %s, [rsp]\n    add rsp, 8\n", xregs[xreg2++]);
+                    } else if (ireg2 < 6) {
+                        bfmt(b, "    pop %s\n", iregs[ireg2++]);
+                    }
+                }
+                bfmt(b, "    lea rdi, [.LEN_%s_%s]\n", c->name, ec->name);   /* this = 单例 */
+                bfmt(b, "    call %s_ctor\n", c->name);
+            }
+        }
+        braw(b, "    leave\n    ret\n");
+    }
 
     /* 异常运行时 —— 作用域感知回绕
      * __exc_top：try 异常帧链（setjmp 上下文 + 清理边界 + 落地 handler），用于 catch 落地
@@ -4305,7 +4372,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 bfmt(b, ".LEN_%s_%s:\n", c->name, ec->name);
                 bfmt(b, "    .quad .LVT_%s\n", c->name);
                 for (int off = 8; off < c->fields_size; off += 8) {
-                    if (vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
+                    /* 关联数据常量的字段留 0，由 `__enum_init` 在启动时调构造器填入 */
+                    if (!ec->is_data && vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
                     else braw(b, "    .quad 0\n");
                 }
                 for (int off = c->fields_size; off < c->alloc_size; off += 8) braw(b, "    .quad 0\n");
