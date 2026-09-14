@@ -3300,29 +3300,49 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
              * （如 s64 值 8589934592 与 case 0 的低 32 位都是 0） */
             int sw_w = (expr_int_width(f, x->expr) == 8) ? 8 : 4;
             gen_int_expr(b, f, x->expr, sw_w);
-            braw(b, "    push rax\n");
+            struct cg_var *sv = add_var(f, "__sw", 8, NULL, NULL);   /* 被切换值（贯穿语义下反复比较） */
+            store_var(b, sv);
             int lend = new_label();
             struct cg_loop loop = { lend, lend, 0, 0, 0, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
-            for (const struct mc_node *c = x->cases; c; c = c->next) {
-                struct mc_case *ca = (struct mc_case *)c;
-                if (ca->value) {
-                    int lnext = new_label();
-                    gen_int_expr(b, f, ca->value, sw_w);
-                    if (sw_w == 8) braw(b, "    pop rcx\n    cmp rcx, rax\n");
-                    else braw(b, "    pop rcx\n    cmp ecx, eax\n");
-                    bfmt(b, "    jne .L%d\n", lnext);
-                    gen_stmt_list(b, f, ca->body);
-                    bfmt(b, "    jmp .L%d\n", lend);
-                    bfmt(b, ".L%d:\n", lnext);
-                    braw(b, "    push rcx\n");
-                } else {
-                    gen_stmt_list(b, f, ca->body);
-                    bfmt(b, "    jmp .L%d\n", lend);
+            /* 贯穿语义（C/Java；规范 11 章示例每个 case 都显式 `break` 即依赖贯穿）：
+             * 命中某 case 后继续执行**后续 case 的语句**，直到 `break` 或 switch 末尾
+             * 实现：① 先把所有 case 值比较一轮，命中即跳到该 case 的**语句标签**；
+             *       ② 各 case 的语句按源码顺序连续排布（彼此贯穿）；③ 全部未命中跳 default/末尾
+             * 被切换值存在栈槽里（比较阶段反复读取） */
+            int ncases = 0;
+            for (const struct mc_node *c = x->cases; c; c = c->next) ncases++;
+            int lbody[64];
+            if (ncases > 64) ncases = 64;
+            int ldefault = lend;
+            {
+                int i = 0;
+                for (const struct mc_node *c = x->cases; c && i < 64; c = c->next, i++) {
+                    lbody[i] = new_label();
+                    if (((struct mc_case *)c)->value == NULL) ldefault = lbody[i];
+                }
+                /* 分派阶段 */
+                i = 0;
+                for (const struct mc_node *c = x->cases; c && i < 64; c = c->next, i++) {
+                    struct mc_case *ca = (struct mc_case *)c;
+                    if (!ca->value) continue;
+                    gen_int_expr(b, f, ca->value, sw_w);        /* rax = case 值 */
+                    if (sw_w == 8) braw(b, "    mov rcx, rax\n");
+                    else braw(b, "    mov ecx, eax\n");
+                    load_var(b, sv);                            /* rax = 被切换值 */
+                    if (sw_w == 8) braw(b, "    cmp rax, rcx\n");
+                    else braw(b, "    cmp eax, ecx\n");
+                    bfmt(b, "    je .L%d\n", lbody[i]);
+                }
+                bfmt(b, "    jmp .L%d\n", ldefault);
+                /* 语句阶段（顺序排布，彼此贯穿） */
+                i = 0;
+                for (const struct mc_node *c = x->cases; c && i < 64; c = c->next, i++) {
+                    bfmt(b, ".L%d:\n", lbody[i]);
+                    gen_stmt_list(b, f, ((struct mc_case *)c)->body);
                 }
             }
-            braw(b, "    pop rax\n");
             bfmt(b, ".L%d:\n", lend);
             f->loops = loop.next;
             break;
