@@ -1,0 +1,2 @@
+sema error: line 3 col 24: fixed-size stack array cannot be stored in a field: it lives in the current stack frame and would dangle; use a runtime length (new T[n]) instead
+semantic check failed: 1 error(s)

@@ -1303,6 +1303,12 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                     }
                 }
             }
+            /* 护栏：定长栈数组的存储在**当前栈帧**里，存进字段（或经字段逃逸）会悬空
+             * 与既有的「禁止返回定长栈数组」「禁止堆数组临时量传数组形参」同属 3.3b 的护栏 */
+            if (a->l->kind == MCN_MEMBER && mc_expr_is_stack_array(s->root, s->cur_body, a->r))
+                sema_err(s, a->r->loc,
+                         "fixed-size stack array cannot be stored in a field: it lives in the current stack frame "
+                         "and would dangle; use a runtime length (new T[n]) instead");
             /* 数组变量赋值：`x = new T[...]` / 从拥有数组 move → 拥有其元素并接管块；赋视图来源 → 借用 */
             if (l && l->tkind == MT_ARRAY && a->l->kind == MCN_IDENT) {
                 struct mc_sym *ls = find_sym(s->cur, ((struct mc_ident *)a->l)->name);

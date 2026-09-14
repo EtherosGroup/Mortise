@@ -1,0 +1,9 @@
+class Buf {
+    self char[] data;
+    Buf() { this.data = new char[16]; }      /* 定长栈数组存进字段 → 悬空 */
+}
+class Vec {
+    self s32[] nums;
+    Vec(s32 n) { this.nums = new s32[n]; }   /* 运行时长度 → 堆数组，合法 */
+}
+s32 main() { return 0; }
