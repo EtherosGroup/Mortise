@@ -1,0 +1,4 @@
+sema error: line 2 col 20: cannot override 'final' method 'f' of class 'A'
+sema error: line 3 col 52: copy class 'D' cannot define a destructor (copy types must not own resources)
+sema error: line 5 col 0: enum 'E' cannot be extended (only enums may extend an enum)
+semantic check failed: 3 error(s)

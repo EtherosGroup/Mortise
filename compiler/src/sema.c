@@ -248,6 +248,27 @@ static void check_abstract_impls(struct mc_sema *s, struct mc_class *c)
     }
 }
 
+/* 规范 6.3：`final` 方法不允许被子类重写（覆写会静默改变经基类的分派结果） */
+static void check_final_override(struct mc_sema *s, struct mc_class *c)
+{
+    if (!c->parent) return;
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_METHOD) continue;
+        struct mc_member *mm = (struct mc_member *)m;
+        if (!mm->name) continue;
+        for (const struct mc_class *k = find_class_by_name(s, c->parent); k;
+             k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+            for (const struct mc_node *q = k->members; q; q = q->next) {
+                if (q->kind != MCN_METHOD) continue;
+                struct mc_member *om = (struct mc_member *)q;
+                if (om->name && om->is_final && strcmp(om->name, mm->name) == 0)
+                    sema_err(s, mm->base.loc, "cannot override 'final' method '%s' of class '%s'",
+                             mm->name, k->name);
+            }
+        }
+    }
+}
+
 /* 覆写（同名方法）必须签名一致（规范 7.5/7.10 的 Java 式覆写）
  * 虚表槽是**按方法名**分配的：同名不同签名会让子类方法静默劫持槽位 ——
  * `A a = new B(); a.f(5)` 会分派到 `B.f(s32,s32)`（第二个实参是垃圾值），结果静默错误 */
@@ -1953,6 +1974,9 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             /* 规范 7.1：`final` 类不可继承 */
             if (pc->is_final)
                 sema_err(s, c->base.loc, "cannot inherit from 'final' class '%s'", pc->name);
+            /* 规范 7.4：枚举不可被继承（枚举的 extends 只能指向另一个枚举） */
+            if (pc->ckind == MCK_ENUM && c->ckind != MCK_ENUM)
+                sema_err(s, c->base.loc, "enum '%s' cannot be extended (only enums may extend an enum)", pc->name);
             /* 规范 7.5：`implements` 不用于接口类，接口之间只用 `extends` —— 反之普通类不能 extends 接口 */
             if (pc->ckind == MCK_INTERFACE && c->ckind != MCK_INTERFACE)
                 sema_err(s, c->base.loc,
@@ -2067,6 +2091,19 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     check_abstract_impls(s, c);
     check_interface_impls(s, c);
     check_override_signatures(s, c);
+    check_final_override(s, c);
+    /* 规范 10.4：复制类型不得拥有资源，因此**不定义析构函数** */
+    if (c->is_copy)
+        for (const struct mc_node *m = c->members; m; m = m->next)
+            if (m->kind == MCN_DESTRUCTOR)
+                sema_err(s, m->loc, "copy class '%s' cannot define a destructor "
+                                    "(copy types must not own resources)", c->name);
+    /* 规范 7.4：枚举的 `extends` 只能是枚举类 */
+    if (c->ckind == MCK_ENUM && c->parent) {
+        struct mc_class *pc2 = find_class_by_name(s, c->parent);
+        if (pc2 && pc2->ckind != MCK_ENUM)
+            sema_err(s, c->base.loc, "enum '%s' can only extend another enum (got '%s')", c->name, pc2->name);
+    }
 }
 
 /* ---------- 收集顶层声明 ---------- */
