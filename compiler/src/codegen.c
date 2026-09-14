@@ -2272,6 +2272,28 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     case OP_SHR_ASSIGN: bop = OP_SHR; break;
                     default: break;
                 }
+                /* 浮点左值（f32/f64 字段、元素、变量）：用 xmm 走浮点运算，
+                 * 不能按整数加载/存回（此前复合赋值只处理整数目标 → `c.d += 0.5` 结果错） */
+                const struct mc_type *lt0 = expr_type(f, a->l);
+                int lfw = float_type_width(lt0);
+                if (lfw && bop != OP_NONE &&
+                    (bop == OP_PLUS || bop == OP_MINUS || bop == OP_STAR || bop == OP_SLASH)) {
+                    const char *sfx = (lfw == 4) ? "ss" : "sd";
+                    int swf = emit_lvalue_addr(b, f, a->l);
+                    if (swf) {
+                        braw(b, "    push rax\n");                       /* [rsp] = &l */
+                        bfmt(b, "    mov%s xmm1, [rax]\n", sfx);
+                        gen_float_expr(b, f, a->r, lfw);                 /* xmm0 = 右值 */
+                        braw(b, "    pop rcx\n");
+                        if (bop == OP_PLUS)       bfmt(b, "    add%s xmm1, xmm0\n", sfx);
+                        else if (bop == OP_MINUS) bfmt(b, "    sub%s xmm1, xmm0\n", sfx);
+                        else if (bop == OP_STAR)  bfmt(b, "    mul%s xmm1, xmm0\n", sfx);
+                        else                      bfmt(b, "    div%s xmm1, xmm0\n", sfx);
+                        bfmt(b, "    mov%s [rcx], xmm1\n", sfx);
+                        bfmt(b, "    mov%s xmm0, xmm1\n", sfx);         /* 表达式值 = 新值 */
+                        break;
+                    }
+                }
                 int sw = emit_lvalue_addr(b, f, a->l);
                 const struct mc_type *lt = expr_type(f, a->l);
                 if (sw && bop != OP_NONE) {
