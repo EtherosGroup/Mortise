@@ -248,6 +248,66 @@ static void check_abstract_impls(struct mc_sema *s, struct mc_class *c)
     }
 }
 
+/* 覆写（同名方法）必须签名一致（规范 7.5/7.10 的 Java 式覆写）
+ * 虚表槽是**按方法名**分配的：同名不同签名会让子类方法静默劫持槽位 ——
+ * `A a = new B(); a.f(5)` 会分派到 `B.f(s32,s32)`（第二个实参是垃圾值），结果静默错误 */
+static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
+{
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_METHOD) continue;
+        struct mc_member *mm = (struct mc_member *)m;
+        if (!mm->name || mm->is_abstract) continue;
+        /* 收集祖先（类链 + implements 接口链，含接口 extends）里的同名方法 */
+        for (const struct mc_class *k = c; k; k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+            for (const struct mc_node *q = k->members; q; q = q->next) {
+                if (q->kind != MCN_METHOD || q == m) continue;
+                struct mc_member *om = (struct mc_member *)q;
+                if (!om->name || strcmp(om->name, mm->name) != 0) continue;
+                int n1 = 0, n2 = 0;
+                for (const struct mc_node *p = mm->params; p; p = p->next) n1++;
+                for (const struct mc_node *p = om->params; p; p = p->next) n2++;
+                if (n1 != n2) {
+                    sema_err(s, mm->base.loc,
+                             "method '%s' overrides an inherited method with a different parameter count "
+                             "(%d vs %d) — overriding must keep the signature", mm->name, n1, n2);
+                    break;
+                }
+                const struct mc_node *p1 = mm->params, *p2 = om->params;
+                for (; p1 && p2; p1 = p1->next, p2 = p2->next) {
+                    struct mc_type *t1 = ((struct mc_param *)p1)->type;
+                    struct mc_type *t2 = ((struct mc_param *)p2)->type;
+                    if (!type_eq(t1, t2)) {
+                        sema_err(s, mm->base.loc,
+                                 "method '%s' overrides an inherited method with different parameter types", mm->name);
+                        break;
+                    }
+                }
+            }
+        }
+        /* 接口方法（含接口 extends 链） */
+        for (const struct mc_class *k = c; k; k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+            for (const struct mc_node *im = k->implements; im; im = im->next) {
+                const char *inm = ((const struct mc_ident *)im)->name;
+                for (struct mc_class *ic = find_class_by_name(s, inm); ic;
+                     ic = ic->parent ? find_class_by_name(s, ic->parent) : NULL) {
+                    for (const struct mc_node *q = ic->members; q; q = q->next) {
+                        if (q->kind != MCN_METHOD) continue;
+                        struct mc_member *om = (struct mc_member *)q;
+                        if (!om->name || strcmp(om->name, mm->name) != 0) continue;
+                        int n1 = 0, n2 = 0;
+                        for (const struct mc_node *p = mm->params; p; p = p->next) n1++;
+                        for (const struct mc_node *p = om->params; p; p = p->next) n2++;
+                        if (n1 != n2)
+                            sema_err(s, mm->base.loc,
+                                     "method '%s' does not match interface method '%s::%s' (parameter count %d vs %d)",
+                                     mm->name, inm, om->name, n1, n2);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* 类（或祖先）是否提供了名为 mname 的方法实现（普通方法名，或 override 的实现名/接口方法名） */
 static int class_has_method_impl(struct mc_sema *s, const struct mc_class *c, const char *mname)
 {
@@ -2006,6 +2066,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     s->type_params = saved_tp;
     check_abstract_impls(s, c);
     check_interface_impls(s, c);
+    check_override_signatures(s, c);
 }
 
 /* ---------- 收集顶层声明 ---------- */
