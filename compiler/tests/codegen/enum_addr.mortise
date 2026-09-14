@@ -1,0 +1,33 @@
+/* 枚举取地址语义（作实参用）+ 枚举指针出参 */
+enum Tok { A = 0, B = 1, C = 2 }
+class L {
+    self s32 pos;
+    L() { this.pos = 0; }
+    s32 next(Tok* out) {
+        if (this.pos == 0) { this.pos++; *out = Tok.B; return 0; }
+        if (this.pos == 1) { this.pos++; *out = Tok.C; return 0; }
+        *out = Tok.A;
+        return 1;
+    }
+}
+s32 main() {
+    Tok t = Tok.A;
+    Tok* p = &t;                  /* 取枚举变量地址（不是单例值） */
+    *p = Tok.C;
+    if (t != Tok.C) return 1;
+    if (*p != Tok.C) return 2;
+    L l = new L();
+    Tok cur = Tok.A;
+    if (l.next(&cur) != 0) return 3;
+    if (cur != Tok.B) return 4;
+    if (l.next(&cur) != 0) return 5;
+    if (cur != Tok.C) return 6;
+    if (l.next(&cur) != 1) return 7;
+    /* 类引用仍然借用对象（&obj = 对象指针） */
+    C2 c = new C2();
+    C2& r = &c;
+    r.v = 9;
+    if (c.v != 9) return 8;
+    return 0;
+}
+class C2 { self s32 v; C2() { this.v = 0; } }

@@ -1,0 +1,134 @@
+/* 真实程序 2：一个小的 tokenizer + 表达式求值器（字符/数组/类/枚举/异常/递归下降） */
+enum Tok {
+    Num = 0,
+    Plus = 1,
+    Minus = 2,
+    Star = 3,
+    Slash = 4,
+    LParen = 5,
+    RParen = 6,
+    End = 7,
+}
+class Lexer {
+    self char[] src;
+    self s32 pos;
+    self s32 n;
+    Lexer(char[] s) {
+        this.src = s;
+        this.pos = 0;
+        s32 k = 0;
+        foreach (char c in s) { k++; }
+        this.n = k;
+    }
+    bool atEnd() { return this.pos >= this.n; }
+    char peek() { return this.atEnd() ? '\0' : this.src[this.pos]; }
+    void skipSpace() {
+        while (!this.atEnd()) {
+            char c = this.peek();
+            if (c == ' ' || c == '\t') this.pos++;
+            else break;
+        }
+    }
+    s32 number() {
+        s32 v = 0;
+        while (!this.atEnd()) {
+            char c = this.peek();
+            if (c < '0' || c > '9') break;
+            v = v * 10 + (s32)(c - '0');
+            this.pos++;
+        }
+        return v;
+    }
+    Tok next(Tok* out, s32* val) {
+        this.skipSpace();
+        if (this.atEnd()) { *out = Tok.End; return Tok.End; }
+        char c = this.peek();
+        this.pos++;
+        if (c >= '0' && c <= '9') { this.pos--; *val = this.number(); *out = Tok.Num; return Tok.Num; }
+        if (c == '+') { *out = Tok.Plus; return Tok.Plus; }
+        if (c == '-') { *out = Tok.Minus; return Tok.Minus; }
+        if (c == '*') { *out = Tok.Star; return Tok.Star; }
+        if (c == '/') { *out = Tok.Slash; return Tok.Slash; }
+        if (c == '(') { *out = Tok.LParen; return Tok.LParen; }
+        if (c == ')') { *out = Tok.RParen; return Tok.RParen; }
+        throw new CalcError(c);
+    }
+}
+class CalcError { self char c; CalcError(char x) { this.c = x; } }
+class Parser {
+    self Lexer lx;
+    self Tok cur;
+    self s32 val;
+    Parser(char[] s) {
+        this.lx = new Lexer(s);
+        this.cur = Tok.End;
+        this.val = 0;
+        this.advance();
+    }
+    void advance() {
+        Tok nx = Tok.End;
+        s32 v = 0;
+        this.lx.next(&nx, &v);
+        this.cur = nx;
+        this.val = v;
+    }
+    s32 expr() {
+        s32 v = this.term();
+        while (this.cur == Tok.Plus || this.cur == Tok.Minus) {
+            Tok op = this.cur;
+            this.advance();
+            s32 r = this.term();
+            if (op == Tok.Plus) v = v + r;
+            else v = v - r;
+        }
+        return v;
+    }
+    s32 term() {
+        s32 v = this.factor();
+        while (this.cur == Tok.Star || this.cur == Tok.Slash) {
+            Tok op = this.cur;
+            this.advance();
+            s32 r = this.factor();
+            if (op == Tok.Star) v = v * r;
+            else v = v / r;
+        }
+        return v;
+    }
+    s32 factor() {
+        if (this.cur == Tok.Num) { s32 v = this.val; this.advance(); return v; }
+        if (this.cur == Tok.Minus) { this.advance(); return 0 - this.factor(); }
+        if (this.cur == Tok.LParen) {
+            this.advance();
+            s32 v = this.expr();
+            if (this.cur != Tok.RParen) throw new CalcError(')');
+            this.advance();
+            return v;
+        }
+        throw new CalcError('?');
+    }
+}
+s32 eval(char[] s) { Parser p = new Parser(s); return p.expr(); }
+s32 main() {
+    if (eval("1 + 2 * 3") != 7) return 1;
+    if (eval("(1 + 2) * 3") != 9) return 2;
+    if (eval("100 / 5 - 4") != 16) return 3;
+    if (eval("2 * (3 + 4) - 10") != 4) return 4;
+    if (eval("-5 + 10") != 5) return 5;
+    if (eval("  7  ") != 7) return 6;
+    if (eval("((((5))))") != 5) return 7;
+    if (eval("1+2+3+4+5+6+7+8+9+10") != 55) return 8;
+    /* 错误处理：未闭合括号 / 空串 */
+    try {
+        eval("(1 + 2");
+        return 9;
+    } catch (CalcError e) {
+        if (e.c != ')') return 10;
+    }
+    try {
+        eval("");
+        return 11;
+    } catch (CalcError e) {
+        if (e.c != '?') return 12;
+    }
+    return 0;
+}

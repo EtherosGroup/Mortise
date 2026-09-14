@@ -1477,6 +1477,21 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_ASSIGN: {
             struct mc_assign *a = (struct mc_assign *)n;
+            /* 通过引用直接赋值（`T& r; r = v;`）不支持：`T&` 在本实现里是「指向对象/数据」的
+             * 非拥有别名，写它会就地覆盖被引用的对象（对类/枚举会破坏单例）
+             * 给出针对性提示：普通数据用裸指针 `T*` + `*p = v`；类的成员直接写字段 */
+            if (a->l->kind == MCN_IDENT) {
+                struct mc_sym *ls0 = find_sym(s->cur, ((struct mc_ident *)a->l)->name);
+                /* 把**未初始化**的引用变量首次赋值是「绑定引用」（合法，
+                 * 既有回归 own_call_ret_own 就依赖 `Pt& keep; ... keep = &p;`）；
+                 * 只有对**已绑定**的引用赋值才是「通过引用赋值」 */
+                if (ls0 && ls0->kind == SYM_VAR && ls0->type && ls0->type->tkind == MT_REF &&
+                    ls0->state != VS_UNINIT)
+                    sema_err(s, a->l->loc,
+                             "cannot assign through reference '%s' (%s): use a pointer 'T*' and '*p = v' "
+                             "for plain data, or assign a field of the referenced object",
+                             ((struct mc_ident *)a->l)->name, type_str(ls0->type));
+            }
             struct mc_type *l = check_lvalue(s, a->l);
             struct mc_type *r = check_expr(s, a->r);
             if (!l || !r) return NULL;

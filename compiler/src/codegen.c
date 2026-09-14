@@ -3144,7 +3144,10 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     struct cg_var *ov = find_var(f, ((struct mc_ident *)u->operand)->name);
                     if (ov) {
                         const char *tn = class_type_name(ov->type);
-                        int is_obj = tn && find_class(tn) && !class_is_copy(tn);
+                        /* 类实例：`&p` = 对象指针（借用该对象）
+                         * 枚举**不算**：枚举值只是编译期单例的指针，借用它没有意义，
+                         * 而 `&e` 取「变量自身地址」才能当出参用（`Tok* out` + `*out = X`） */
+                        int is_obj = tn && find_class(tn) && !class_is_copy(tn) && !class_is_enum(tn);
                         if (is_obj) load_var(b, ov);
                         else bfmt(b, "    lea rax, [rbp%+d]\n", ov->offset);
                     } else braw(b, "    xor eax, eax\n");
