@@ -1,0 +1,31 @@
+// tokens.mortise — 覆盖更多词法单元的 fixture
+import mortise.util.annotation.data::Getter;
+import mortise.util.annotation.data::Setter;
+import mortise.util.annotation.data::*;
+import tenon.system.**;
+
+@Getter @Setter
+@Data copy class Point
+{
+    self s32 x;
+    final self f64 k = 0.5;
+}
+
+namespace demo;
+
+@author(name = "Alice", age = 30)
+void use_all()
+{
+    u64 hexv = 0xFF;
+    u64 binv = 0b1010;
+    f64 eps = 1e-10;
+    char nl = '\n';
+    char quote = '\'';
+    char bs = '\\';
+    char[] s = "tab\there";
+    s32 a = 3;
+    s32 b = 4;
+    s32 c = (a << 2) | (b & ~3) >> 1;
+    bool ok = (a >= 3) && (b <= 4) || !(a == b);
+    for (s32 i = 0; i < 10; i++) { if (i % 2 == 0) continue; }
+}

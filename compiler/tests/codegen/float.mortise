@@ -1,0 +1,11 @@
+f64 half(f64 a) { return a / 2.0; }
+s32 main(char** args) {
+    f64 x = 3.0;
+    f64 y = half(x);
+    f64 z = y * 4.0;
+    s32 r = 0;
+    if (z > 5.0) r = r + 1;
+    if (z == 6.0) r = r + 2;
+    s32 i = (s32) z;
+    return r + i;
+}

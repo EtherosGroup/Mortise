@@ -1,0 +1,13 @@
+f64 sumf(s32 n) {
+    f64[] a = new f64[n];
+    f64 s = 0.0;
+    for (s32 i = 0; i < n; i = i + 1) {
+        a[i] = (f64)(i + 1);
+        s = s + a[i];
+    }
+    return s;
+}
+s32 main(char** args) {
+    f64 r = sumf(4);
+    return (s32)r;
+}

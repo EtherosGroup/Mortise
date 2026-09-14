@@ -1,0 +1,1578 @@
+/* sema.c — Mortise 语义 / 类型检查器实现 */
+#include "sema.h"
+
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <ctype.h>
+
+/* ---------- 符号表 ---------- */
+enum mc_sym_kind { SYM_VAR, SYM_FUNC, SYM_CLASS, SYM_NS };
+
+/* 变量状态（所有权/借用） */
+enum mc_var_state { VS_ALIVE, VS_MOVED, VS_BORROWED_MUT, VS_BORROWED_IMMUT, VS_UNINIT };
+
+struct mc_sym {
+    enum mc_sym_kind kind;
+    const char *name;
+    struct mc_type *type;      /* 变量类型 / 函数返回类型 */
+    struct mc_node *params;    /* 函数参数（mc_param 链） */
+    struct mc_node *node;      /* 对应 AST 节点（mc_class / mc_member） */
+    enum mc_var_state state;   /* SYM_VAR 的所有权/借用状态 */
+    int owns;                  /* SYM_VAR：是否拥有其对象（拥有类变量由所有权来源初始化时为 1；
+                                * 形参按值接收所有权 → 1；foreach/catch/引用变量等借用内容 → 0，不可按值移出）；
+                                * 数组变量：是否拥有其**元素**（元素为拥有类且来自 new/拥有数组 move） */
+    int arr_own;               /* SYM_VAR（数组）：是否拥有数组**块**（来自 new / 返回堆数组的调用 / 拥有数组 move） */
+    struct mc_sym *next;
+};
+
+/* 作用域内创建的借用（退出时恢复原变量状态） */
+struct mc_borrow {
+    struct mc_sym *target;
+    enum mc_var_state prev;
+    struct mc_borrow *next;
+};
+
+/* 本函数内已被 move 出的 place 路径（如 "w.inner.f" / "this.value" / "es[0]"）：
+ * 移出后该位置不得再被读取（读取报「use of moved value」），重新赋值（初始化该位置）则取消标记 */
+struct mc_moved { char *path; struct mc_moved *next; };
+
+struct mc_scope {
+    struct mc_sym *syms;
+    struct mc_scope *parent;
+    struct mc_borrow *borrows;
+};
+
+/* 命名空间"是否库"记录：用于强制"所有同名 namespace 必须统一为 library"的检查 */
+struct nsrec { char *name; int is_library; struct nsrec *next; };
+
+struct mc_sema {
+    int errors;
+    struct mc_scope *global;
+    struct mc_scope *cur;
+    struct mc_class *cur_class;   /* 当前类（this / 成员解析） */
+    struct mc_type *cur_ret;      /* 当前函数返回类型 */
+    struct mc_node *type_params;  /* 当前类的泛型类型参数（mc_param 链） */
+    struct nsrec *namespaces;     /* 已见命名空间及其库属性 */
+    struct mc_moved *moved;       /* 本函数内已 move 出的 place 路径（见 mc_moved） */
+    const struct mc_node *root;   /* 翻译单元 AST 根（数组所有权分析用） */
+    const struct mc_node *cur_body; /* 当前函数体（数组所有权分析用） */
+};
+
+static struct nsrec *find_nsrec(struct mc_sema *s, const char *name)
+{
+    for (struct nsrec *r = s->namespaces; r; r = r->next)
+        if (strcmp(r->name, name) == 0) return r;
+    return NULL;
+}
+static void add_nsrec(struct mc_sema *s, const char *name, int is_library)
+{
+    struct nsrec *r = (struct nsrec *)calloc(1, sizeof *r);
+    r->name = strdup(name); r->is_library = is_library;
+    r->next = s->namespaces; s->namespaces = r;
+}
+
+/* ---------- 错误报告 ---------- */
+static void sema_err(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
+{
+    s->errors++;
+    fprintf(stderr, "sema error: line %u col %u: ", loc.line, loc.col);
+    va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
+    fprintf(stderr, "\n");
+}
+
+/* ---------- 类型工具 ---------- */
+static struct mc_node *mk_node(enum mc_node_kind k)
+{
+    size_t sz = sizeof(struct mc_node);
+    switch (k) {
+        case MCN_METHOD: case MCN_FIELD: sz = sizeof(struct mc_member); break;
+        case MCN_PARAM: sz = sizeof(struct mc_param); break;
+        case MCN_MEMBER: case MCN_NS_MEMBER: sz = sizeof(struct mc_memberx); break;
+        case MCN_RETURN: sz = sizeof(struct mc_return); break;
+        case MCN_BLOCK: sz = sizeof(struct mc_block); break;
+        case MCN_IDENT: sz = sizeof(struct mc_ident); break;
+        case MCN_ASSIGN: sz = sizeof(struct mc_assign); break;
+        case MCN_EXPR_STMT: sz = sizeof(struct mc_stmtexpr); break;
+        case MCN_TYPE: sz = sizeof(struct mc_type); break;
+        default: break;
+    }
+    struct mc_node *n = (struct mc_node *)calloc(1, sz);
+    if (n) n->kind = k;
+    return n;
+}
+static struct mc_type *mk_primary(const char *name)
+{
+    struct mc_type *t = (struct mc_type *)calloc(1, sizeof *t);
+    t->base.kind = MCN_TYPE;
+    t->tkind = MT_PRIMARY;
+    t->name = (char *)name;
+    return t;
+}
+static struct mc_type *mk_array(struct mc_type *elem)
+{
+    struct mc_type *t = (struct mc_type *)calloc(1, sizeof *t);
+    t->base.kind = MCN_TYPE;
+    t->tkind = MT_ARRAY;
+    t->elem = elem;
+    return t;
+}
+static struct mc_type *mk_ref(struct mc_type *elem)
+{
+    struct mc_type *t = (struct mc_type *)calloc(1, sizeof *t);
+    t->base.kind = MCN_TYPE;
+    t->tkind = MT_REF;
+    t->elem = elem;
+    return t;
+}
+/* 引用类型的被引用类型 */
+static struct mc_type *ref_target(struct mc_type *t)
+{
+    return (t && t->tkind == MT_REF) ? t->elem : t;
+}
+/* 是否为 void 类型（避免对 MT_REF 等 tkind 取 ->name） */
+static int type_is_void(const struct mc_type *t)
+{
+    return t && t->tkind == MT_PRIMARY && strcmp(t->name, "void") == 0;
+}
+
+static int is_integer_name(const char *n)
+{
+    static const char *ints[] = {"u8","u16","u32","u64","s8","s16","s32","s64",
+                                 "usize","ssize","char", NULL};
+    for (int i = 0; ints[i]; i++) if (strcmp(n, ints[i]) == 0) return 1;
+    return 0;
+}
+static int is_float_name(const char *n)
+{ return strcmp(n, "f32") == 0 || strcmp(n, "f64") == 0; }
+static int is_basic_name(const char *n)
+{ return strcmp(n, "void") == 0 || strcmp(n, "bool") == 0 || is_integer_name(n) || is_float_name(n); }
+
+static int is_numeric_type(const struct mc_type *t)
+{ return t && t->tkind == MT_PRIMARY && (is_integer_name(t->name) || is_float_name(t->name)); }
+static int is_float_type(const struct mc_type *t)
+{ return t && t->tkind == MT_PRIMARY && is_float_name(t->name); }
+static int is_bool_type(const struct mc_type *t)
+{ return t && t->tkind == MT_PRIMARY && strcmp(t->name, "bool") == 0; }
+
+static void type_str_into(const struct mc_type *t, char *buf, size_t n)
+{
+    if (!t) { snprintf(buf, n, "<none>"); return; }
+    if (t->tkind == MT_PRIMARY) { snprintf(buf, n, "%s", t->name); return; }
+    char inner[64];
+    type_str_into(t->elem, inner, sizeof inner);
+    if (t->tkind == MT_PTR) snprintf(buf, n, "%s*", inner);
+    else if (t->tkind == MT_REF) snprintf(buf, n, "%s&", inner);
+    else snprintf(buf, n, "%s[]", inner);
+}
+static const char *type_str(const struct mc_type *t)
+{
+    /* 轮换缓冲区池，避免同一 printf 内多次调用互相覆盖 */
+    static char bufs[4][128];
+    static int idx = 0;
+    char *buf = bufs[idx];
+    idx = (idx + 1) % 4;
+    type_str_into(t, buf, 128);
+    return buf;
+}
+
+/* 结构相等 */
+static int type_eq(const struct mc_type *a, const struct mc_type *b)
+{
+    if (!a || !b) return 0;
+    if (a->tkind != b->tkind) return 0;
+    if (a->tkind == MT_PRIMARY)
+        return a->name && b->name && strcmp(a->name, b->name) == 0;
+    return type_eq(a->elem, b->elem);
+}
+
+/* 赋值兼容：dst = src 是否合法 */
+static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name);
+/* 判断 sub 是否为 base 的子类（沿继承链） */
+static int is_subclass(struct mc_sema *s, const char *sub, const char *base)
+{
+    struct mc_class *c = find_class_by_name(s, sub);
+    while (c) {
+        if (c->parent && strcmp(c->parent, base) == 0) return 1;
+        c = c->parent ? find_class_by_name(s, c->parent) : NULL;
+    }
+    return 0;
+}
+
+/* 判断 cls 是否实现接口 iface（含继承） */
+static int implements_interface(struct mc_sema *s, const char *cls, const char *iface)
+{
+    struct mc_class *c = find_class_by_name(s, cls);
+    while (c) {
+        for (const struct mc_node *im = c->implements; im; im = im->next)
+            if (strcmp(((struct mc_ident *)im)->name, iface) == 0) return 1;
+        c = c->parent ? find_class_by_name(s, c->parent) : NULL;
+    }
+    return 0;
+}
+
+static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
+{
+    if (!dst || !src) return 0;
+    /* null 可赋给类 / 指针 / 引用 / 数组 */
+    if (src->tkind == MT_PRIMARY && strcmp(src->name, "null") == 0)
+        return dst->tkind == MT_PTR || dst->tkind == MT_REF ||
+               dst->tkind == MT_ARRAY || dst->tkind == MT_PRIMARY;
+    if (dst->tkind == MT_PRIMARY && src->tkind == MT_PRIMARY) {
+        const char *dn = dst->name, *sn = src->name;
+        if (strcmp(dn, sn) == 0) return 1;
+        if (is_integer_name(dn) && is_integer_name(sn)) return 1;
+        if (is_float_name(dn) && is_float_name(sn)) return 1;
+        if (is_float_name(dn) && is_integer_name(sn)) return 1;
+        /* 子类可赋给基类；实现类可赋给接口 */
+        if (is_subclass(s, sn, dn)) return 1;
+        if (implements_interface(s, sn, dn)) return 1;
+        return 0;
+    }
+    if (dst->tkind == MT_PTR || dst->tkind == MT_REF || dst->tkind == MT_ARRAY)
+        return type_eq(dst, src);
+    return 0;
+}
+
+/* 泛型类型替换：把类型中的泛型参数名替换为实参类型
+ * params = 类声明的泛型参数（mc_param 链，name 为参数名）
+ * args   = 实例化的类型实参（mc_param 链，type 为实参类型） */
+static struct mc_type *subst_type(const struct mc_type *t,
+                                  const struct mc_node *params, const struct mc_node *args)
+{
+    if (!t) return NULL;
+    if (t->tkind == MT_PRIMARY) {
+        int i = 0;
+        for (const struct mc_node *p = params; p; p = p->next, i++) {
+            struct mc_param *pa = (struct mc_param *)p;
+            if (pa->name && strcmp(pa->name, t->name) == 0) {
+                const struct mc_node *a = args;
+                for (int j = 0; j < i && a; j++) a = a->next;
+                if (a) {
+                    struct mc_param *ap = (struct mc_param *)a;
+                    if (ap->type) return ap->type;
+                    return mk_primary(ap->name);   /* 类型实参以 name 承载 */
+                }
+                return NULL;
+            }
+        }
+        return (struct mc_type *)t;
+    }
+    struct mc_type *ne = subst_type(t->elem, params, args);
+    struct mc_type *r = (struct mc_type *)calloc(1, sizeof *r);
+    r->base.kind = MCN_TYPE;
+    r->tkind = t->tkind;
+    r->elem = ne;
+    return r;
+}
+
+/* ---------- 符号表操作 ---------- */
+static struct mc_sym *find_sym(struct mc_scope *s, const char *name)
+{
+    for (; s; s = s->parent)
+        for (struct mc_sym *sym = s->syms; sym; sym = sym->next)
+            if (strcmp(sym->name, name) == 0) return sym;
+    return NULL;
+}
+static void add_sym(struct mc_scope *s, struct mc_sym *sym)
+{
+    sym->next = s->syms;
+    s->syms = sym;
+}
+static struct mc_sym *new_sym(enum mc_sym_kind k, const char *name)
+{
+    struct mc_sym *sym = (struct mc_sym *)calloc(1, sizeof *sym);
+    sym->kind = k;
+    sym->name = name;
+    return sym;
+}
+
+/* 在类中查找字段/方法 */
+/* 按类名查找类声明（全局作用域） */
+static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name)
+{
+    struct mc_sym *cs = find_sym(s->global, name);
+    if (cs && cs->kind == SYM_CLASS) return (struct mc_class *)cs->node;
+    return NULL;
+}
+
+static struct mc_member *find_class_member(struct mc_sema *s, const struct mc_class *c, const char *name)
+{
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind == MCN_FIELD || m->kind == MCN_METHOD) {
+            struct mc_member *mb = (struct mc_member *)m;
+            if (mb->name && strcmp(mb->name, name) == 0) return mb;
+        }
+    }
+    if (c->parent) {
+        struct mc_class *base = find_class_by_name(s, c->parent);
+        if (base) return find_class_member(s, base, name);
+    }
+    return NULL;
+}
+
+/* ---------- 所有权 / 借用 ---------- */
+
+/* 是否为所有权类型（普通 class，非 copy class / 基础类型 / 指针 / 引用 / 数组） */
+static int is_owning_type(struct mc_sema *s, const struct mc_type *t)
+{
+    if (!t || t->tkind != MT_PRIMARY) return 0;
+    if (is_basic_name(t->name)) return 0;
+    struct mc_sym *cs = find_sym(s->global, t->name);
+    if (cs && cs->kind == SYM_CLASS) {
+        struct mc_class *c = (struct mc_class *)cs->node;
+        return !c->is_copy;
+    }
+    return 0;
+}
+
+/* 标记一个变量为已移动（仅当它是所有权类型变量）；借用期间移动报错 */
+static void mark_moved(struct mc_sema *s, struct mc_node *n)
+{
+    if (n && n->kind == MCN_IDENT) {
+        struct mc_ident *id = (struct mc_ident *)n;
+        struct mc_sym *sym = find_sym(s->cur, id->name);
+        if (sym && sym->kind == SYM_VAR) {
+            if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT)
+                sema_err(s, n->loc, "cannot move '%s' while borrowed", id->name);
+            else if (sym->state == VS_ALIVE)
+                sym->state = VS_MOVED;
+        }
+    }
+}
+
+/* 检查读取一个变量（rvalue）：已移动 / 未初始化则报错 */
+static void check_read(struct mc_sema *s, struct mc_node *n)
+{
+    if (n && n->kind == MCN_IDENT) {
+        struct mc_ident *id = (struct mc_ident *)n;
+        struct mc_sym *sym = find_sym(s->cur, id->name);
+        if (sym && sym->kind == SYM_VAR) {
+            if (sym->state == VS_MOVED) sema_err(s, n->loc, "use of moved value '%s'", id->name);
+            else if (sym->state == VS_UNINIT)
+                sema_err(s, n->loc, "use of possibly-uninitialized value '%s'", id->name);
+        }
+    }
+}
+
+/* 作用域退出：恢复本作用域创建的借用 */
+static void scope_leave(struct mc_sema *s, struct mc_scope *scope)
+{
+    for (struct mc_borrow *b = scope->borrows; b; b = b->next)
+        if (b->target) b->target->state = b->prev;
+    s->cur = scope->parent;
+}
+
+/* 标记借用：冲突检查 + 加入作用域借用链；成功返回该借用记录（调用方可据以随后恢复） */
+static struct mc_borrow *mark_borrow(struct mc_sema *s, struct mc_node *idnode, int is_final)
+{
+    struct mc_ident *id = (struct mc_ident *)idnode;
+    struct mc_sym *target = find_sym(s->cur, id->name);
+    if (target && target->kind == SYM_VAR) {
+        if (target->state == VS_MOVED)
+            sema_err(s, idnode->loc, "cannot borrow moved value '%s'", id->name);
+        else if (target->state == VS_BORROWED_MUT)
+            sema_err(s, idnode->loc, "cannot borrow '%s': already mutably borrowed", id->name);
+        else if (!is_final && target->state == VS_BORROWED_IMMUT)
+            sema_err(s, idnode->loc, "cannot mutably borrow '%s': already immutably borrowed", id->name);
+        else {
+            struct mc_borrow *b = (struct mc_borrow *)calloc(1, sizeof *b);
+            b->target = target; b->prev = target->state;
+            b->next = s->cur->borrows; s->cur->borrows = b;
+            target->state = is_final ? VS_BORROWED_IMMUT : VS_BORROWED_MUT;
+            return b;
+        }
+    }
+    return NULL;
+}
+
+/* 恢复一个借用记录（还原目标状态并从借用链移除） */
+static void unborrow(struct mc_sema *s, struct mc_borrow *b)
+{
+    if (!b) return;
+    if (b->target) b->target->state = b->prev;
+    struct mc_borrow **pp = &s->cur->borrows;
+    while (*pp && *pp != b) pp = &(*pp)->next;
+    if (*pp) *pp = b->next;
+    free(b);
+}
+
+/* ---------- place（可被移出所有权的位置）分析 ----------
+ * 设计思想（Rust 式）：按值使用一个 place（变量 / 字段 / 元素）即把所有权**移出**该位置；
+ * 想只借用必须显式写 `&`（引用类型 `T&`）。移出后该位置不得再被读取，除非重新赋值 */
+
+/* place 的根节点（沿 成员/下标 链上溯）：MCN_IDENT / MCN_THIS / NULL（临时值等非 place 根） */
+static struct mc_node *place_root(struct mc_node *n)
+{
+    for (;;) {
+        if (!n) return NULL;
+        if (n->kind == MCN_IDENT || n->kind == MCN_THIS) return n;
+        if (n->kind == MCN_MEMBER) { n = ((struct mc_memberx *)n)->obj; continue; }
+        if (n->kind == MCN_INDEX)  { n = ((struct mc_index *)n)->obj; continue; }
+        return NULL;
+    }
+}
+
+/* place 的静态路径（"w.inner.f" / "this.value" / "es[0]"）
+ * 根必须是标识符或 this，下标必须是整数字面量；返回 0（调用方退化为保守处理） */
+static int place_path(struct mc_node *n, char *buf, size_t cap)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_IDENT:
+            snprintf(buf, cap, "%s", ((struct mc_ident *)n)->name);
+            return 1;
+        case MCN_THIS:
+            snprintf(buf, cap, "this");
+            return 1;
+        case MCN_MEMBER: {
+            struct mc_memberx *m = (struct mc_memberx *)n;
+            char inner[160];
+            if (!place_path(m->obj, inner, sizeof inner)) return 0;
+            snprintf(buf, cap, "%s.%s", inner, m->name);
+            return 1;
+        }
+        case MCN_INDEX: {
+            struct mc_index *x = (struct mc_index *)n;
+            char inner[160];
+            if (!x->idx || x->idx->kind != MCN_INT_LIT) return 0;
+            if (!place_path(x->obj, inner, sizeof inner)) return 0;
+            snprintf(buf, cap, "%s[%ld]", inner, (long)((struct mc_int_lit *)x->idx)->value);
+            return 1;
+        }
+        default:
+            return 0;
+    }
+}
+
+/* p 是否为 q 的前缀（按 `.`/`[` 分量边界） */
+static int path_prefix(const char *p, const char *q)
+{
+    size_t n = strlen(p);
+    if (strncmp(p, q, n) != 0) return 0;
+    return q[n] == '\0' || q[n] == '.' || q[n] == '[';
+}
+
+/* 该路径是否已被 move 出（自身、其祖先或其后代被移出都算） */
+static int path_moved(struct mc_sema *s, const char *path)
+{
+    if (!path || !*path) return 0;
+    for (struct mc_moved *m = s->moved; m; m = m->next)
+        if (path_prefix(m->path, path) || path_prefix(path, m->path)) return 1;
+    return 0;
+}
+
+/* 记录一个已 move 出的 place 路径 */
+static void add_moved_path(struct mc_sema *s, const char *path)
+{
+    struct mc_moved *m = (struct mc_moved *)calloc(1, sizeof *m);
+    m->path = strdup(path);
+    m->next = s->moved;
+    s->moved = m;
+}
+
+/* 清除 path 及其子路径的 move 标记（该位置被重新赋值/重新初始化） */
+static void clear_moved_subtree(struct mc_sema *s, const char *path)
+{
+    if (!path || !*path) return;
+    struct mc_moved **pp = &s->moved;
+    while (*pp) {
+        if (path_prefix(path, (*pp)->path)) {
+            struct mc_moved *dead = *pp;
+            *pp = dead->next;
+            free(dead->path); free(dead);
+        } else pp = &(*pp)->next;
+    }
+}
+
+/* 该路径本身是否已被 move 出（读取检查用：前缀情形由基表达式的递归读取检查负责，避免重复报错） */
+static int path_moved_exact(struct mc_sema *s, const char *path)
+{
+    if (!path || !*path) return 0;
+    for (struct mc_moved *m = s->moved; m; m = m->next)
+        if (strcmp(m->path, path) == 0) return 1;
+    return 0;
+}
+
+/* 读取一个 place 前的检查：该位置已 move 出则报错（成员/下标读取路径） */
+static void check_place_read(struct mc_sema *s, struct mc_node *n, mc_src_loc loc)
+{
+    char path[256];
+    if (place_path(n, path, sizeof path) && path_moved_exact(s, path))
+        sema_err(s, loc, "use of moved value '%s'", path);
+}
+
+/* 数组变量的「拥有」有两层含义（与码生一致）：
+ *  - 块所有权（`arr_own`）：数组块由本变量释放（`new T[e]` 堆块；定长栈数组不 __free 但其元素随本变量释放）；
+ *  - 元素所有权（`owns`）：元素为拥有类时逐元素释放，用于「能否移出元素」判断
+ * 借用视图（数组形参 / 字段 / 字符串字面量 / 下标）两者都不拥有 */
+static int init_owns_array(struct mc_sema *s, const struct mc_type *t, const struct mc_node *init)
+{
+    if (!t || t->tkind != MT_ARRAY || !t->elem) return 0;
+    if (!is_owning_type(s, t->elem)) return 0;
+    if (!init) return 0;
+    if (init->kind == MCN_NEW) return 1;
+    if (init->kind == MCN_IDENT) {
+        struct mc_sym *src = find_sym(s->cur, ((struct mc_ident *)init)->name);
+        return src && src->kind == SYM_VAR && src->owns;
+    }
+    return 0;
+}
+
+/* 初始化表达式是否让数组变量**拥有数组块**（与码生的 is_arr_owned/arr_stack_owned 判定一致） */
+static int init_owns_array_block(struct mc_sema *s, const struct mc_type *t, struct mc_node *init)
+{
+    if (!t || t->tkind != MT_ARRAY || !init) return 0;
+    if (init->kind == MCN_NEW) return 1;                       /* new T[...]（堆运行时数组 / 定长栈数组） */
+    if (init->kind == MCN_IDENT) {                             /* 从拥有块的数组 move */
+        struct mc_sym *src = find_sym(s->cur, ((struct mc_ident *)init)->name);
+        return src && src->kind == SYM_VAR && src->arr_own;
+    }
+    if (init->kind == MCN_CALL) {                              /* 调用返回堆运行时数组（见 ast.c 分析） */
+        const struct mc_node *fb = NULL;
+        struct mc_call *c = (struct mc_call *)init;
+        if (c->fn->kind == MCN_IDENT) {
+            const char *nm = ((struct mc_ident *)c->fn)->name;
+            for (const struct mc_node *n = s->root; n; n = n->next) {
+                if (n->kind == MCN_METHOD && strcmp(((const struct mc_member *)n)->name, nm) == 0) { fb = n; break; }
+                if (n->kind == MCN_CLASS)
+                    for (const struct mc_node *m = ((struct mc_class *)n)->members; m; m = m->next)
+                        if ((m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) &&
+                            strcmp(((const struct mc_member *)m)->name, nm) == 0) { fb = m; break; }
+                if (fb) break;
+            }
+        }
+        return fb ? mc_fn_returns_owned_array(s->root, fb) : 0;
+    }
+    return 0;   /* 字段/下标/字面量/三元…：借用视图或不确定 → 不拥有 */
+}
+
+/* 数组块所有权移交（`s32[] b = a;` / `b = a;`）：只有**拥有块**的变量才移交（源随之失效）；
+ * 数组形参 / 字段 / 字面量 / 下标是借用视图，不发生移交（保持「共享数组」模式） */
+static void move_array_if_owned(struct mc_sema *s, struct mc_node *src)
+{
+    if (!src || src->kind != MCN_IDENT) return;
+    struct mc_ident *id = (struct mc_ident *)src;
+    struct mc_sym *sym = find_sym(s->cur, id->name);
+    if (!sym || sym->kind != SYM_VAR || !sym->arr_own) return;
+    if (sym->state == VS_MOVED) { sema_err(s, src->loc, "use of moved value '%s'", id->name); return; }
+    if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT) {
+        sema_err(s, src->loc, "cannot move '%s' while borrowed", id->name);
+        return;
+    }
+    sym->state = VS_MOVED;   /* 块所有权已移交 → 源不可再用（码生会置 0 其槽位） */
+}
+
+/* 数组变量声明/赋值的所有权记账 */
+static void note_array_ownership(struct mc_sema *s, struct mc_sym *dst, const struct mc_type *t, struct mc_node *init)
+{
+    if (dst) {
+        dst->arr_own = init_owns_array_block(s, t, init);
+        dst->owns = init_owns_array(s, t, init);
+    }
+    move_array_if_owned(s, init);
+}
+
+/* 在「按值取用」的语境里，右侧表达式是否向接收方**交出所有权**（与码生 is_owned_cls / needs_dtor 判定一致）：
+ *  - `new` / 调用结果：新对象 / 被调方按值返回（调用方接管）→ 交出
+ *  - 成员 / 下标（place）：移出该位置 → 交出
+ *  - 变量：仅当该变量自己拥有对象（`owns`）→ 交出（借用内容/别名 → 不交出）
+ *  - 三元：两个分支都交出才算交出；显式转换：随其操作数；`&expr` / 其它：借用 → 不交出 */
+static int expr_yields_ownership(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_NEW: case MCN_CALL: case MCN_MEMBER: case MCN_INDEX: return 1;
+        case MCN_IDENT: {
+            struct mc_sym *sym = find_sym(s->cur, ((struct mc_ident *)n)->name);
+            return sym && sym->kind == SYM_VAR && sym->owns;
+        }
+        case MCN_TERNARY: {
+            struct mc_ternary *t = (struct mc_ternary *)n;
+            return expr_yields_ownership(s, t->a) && expr_yields_ownership(s, t->b);
+        }
+        case MCN_CAST: return expr_yields_ownership(s, ((struct mc_cast *)n)->operand);
+        default: return 0;   /* 字面量 / `&expr` / 运算结果 … */
+    }
+}
+
+/* 按值使用一个 place → 所有权移出（调用点 / 初始化 / 赋值 / 返回 共用）
+ *  - 变量：标记已移动；未初始化 / 借用内容（不拥有） / 借用中 → 报错
+ *  - 成员链：记录路径（本函数内不得再读取）；根为 `this` → 允许（取得该字段的所有权）
+ *  - 下标：字面量下标按 "arr[N]" 记账；动态下标无法静态区分 → 保守地把根变量整体标记为已移动
+ *  - 三元 / 显式转换：递归到其分支/操作数（两侧都可能被移出）
+ *  - 非 place（`new` / 调用结果 / 字面量 / `&expr`）：临时值或借用，无需记账 */
+static void move_place(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return;
+    if (n->kind == MCN_TERNARY) {
+        struct mc_ternary *t = (struct mc_ternary *)n;
+        move_place(s, t->a);
+        move_place(s, t->b);
+        return;
+    }
+    if (n->kind == MCN_CAST) { move_place(s, ((struct mc_cast *)n)->operand); return; }
+    if (n->kind == MCN_IDENT) {
+        struct mc_ident *id = (struct mc_ident *)n;
+        struct mc_sym *sym = find_sym(s->cur, id->name);
+        if (sym && sym->kind == SYM_VAR) {
+            /* 未初始化由 check_read 报出（求值总在 move_place 之前） */
+            if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT) {
+                sema_err(s, n->loc, "cannot move '%s' while borrowed", id->name);
+                return;
+            }
+            if (sym->state == VS_MOVED) {
+                sema_err(s, n->loc, "use of moved value '%s'", id->name);
+                return;
+            }
+            /* 非拥有（foreach / catch 变量、引用变量、非所有权来源初始化）→ 借用内容，不可移出；
+             * 未初始化情形已由 check_read 报错，不重复报 */
+            if (sym->state != VS_UNINIT && !expr_yields_ownership(s, n)) {
+                sema_err(s, n->loc, "cannot move out of borrowed content '%s'", id->name);
+                return;
+            }
+        }
+        mark_moved(s, n);
+        return;
+    }
+    if (n->kind == MCN_THIS || n->kind == MCN_SUPER) {
+        sema_err(s, n->loc, "cannot move '%s': it is borrowed (return a reference '&' or a copy)",
+                 n->kind == MCN_THIS ? "this" : "super");
+        return;
+    }
+    if (n->kind != MCN_MEMBER && n->kind != MCN_INDEX) return;   /* 临时值 / 借用：无需记账 */
+    struct mc_node *root = place_root(n);
+    char path[256];
+    int have_path = place_path(n, path, sizeof path);
+    if (root && root->kind == MCN_THIS) {
+        /* 从 `this` 的字段取得所有权（按值返回/传参 = 取走该字段）：允许，但本函数内不得再读取 */
+        if (have_path) {
+            if (path_moved(s, path)) { sema_err(s, n->loc, "use of moved value '%s'", path); return; }
+            add_moved_path(s, path);
+        }
+        return;
+    }
+    struct mc_sym *sym = NULL;
+    if (root && root->kind == MCN_IDENT)
+        sym = find_sym(s->cur, ((struct mc_ident *)root)->name);
+    if (sym && sym->kind == SYM_VAR) {
+        const char *rn = ((struct mc_ident *)root)->name;
+        /* 从借用内容（不拥有的变量）移出字段/元素 → 报错 */
+        if (!sym->owns) {
+            sema_err(s, n->loc, "cannot move out of borrowed content '%s'", rn);
+            return;
+        }
+        if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT) {
+            sema_err(s, n->loc, "cannot move '%s' while borrowed", rn);
+            return;
+        }
+        if (sym->state == VS_MOVED) {
+            sema_err(s, n->loc, "use of moved value '%s'", rn);
+            return;
+        }
+    }
+    if (n->kind == MCN_INDEX && !have_path) {
+        if (sym && sym->kind == SYM_VAR) sym->state = VS_MOVED;   /* 动态下标：保守整变量失效 */
+        return;
+    }
+    if (have_path) {
+        if (path_moved(s, path)) { sema_err(s, n->loc, "use of moved value '%s'", path); return; }
+        add_moved_path(s, path);
+    }
+}
+
+/* ---------- 前向声明 ---------- */
+static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n);
+static void check_stmt(struct mc_sema *s, struct mc_node *n);
+static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts);
+static void check_func_body(struct mc_sema *s, struct mc_node *params,
+                            struct mc_node *body, struct mc_type *ret);
+
+/* 检查赋值左侧（lvalue）：不检查 moved（允许移动后重新赋值）；重新赋值即重新初始化，取消 move 标记 */
+static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return NULL;
+    switch (n->kind) {
+        case MCN_IDENT: {
+            struct mc_ident *id = (struct mc_ident *)n;
+            struct mc_sym *sym = find_sym(s->cur, id->name);
+            if (!sym) { sema_err(s, n->loc, "undefined identifier '%s'", id->name); return NULL; }
+            if (sym->kind != SYM_VAR) { sema_err(s, n->loc, "'%s' is not assignable", id->name); return NULL; }
+            if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT)
+                sema_err(s, n->loc, "cannot assign to '%s' while borrowed", id->name);
+            if (sym->state == VS_MOVED) sym->state = VS_ALIVE;      /* 重新赋值 = 重新初始化 */
+            clear_moved_subtree(s, id->name);                       /* 该变量之下的 place 全部重新初始化 */
+            return sym->type;
+        }
+        case MCN_MEMBER: {
+            struct mc_memberx *m = (struct mc_memberx *)n;
+            struct mc_type *ot = check_expr(s, m->obj);
+            if (!ot) return NULL;
+            struct mc_type *tt = ref_target(ot);
+            if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
+            struct mc_sym *cs = find_sym(s->global, tt->name);
+            if (!cs || cs->kind != SYM_CLASS) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
+            struct mc_class *cls = (struct mc_class *)cs->node;
+            struct mc_member *mb = find_class_member(s, cls, m->name);
+            if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
+            { char path[256];                                       /* 重新赋值该字段 = 重新初始化 */
+              if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
+            return mb->type;
+        }
+        case MCN_INDEX: {
+            struct mc_index *x = (struct mc_index *)n;
+            struct mc_type *ot = check_expr(s, x->obj);
+            check_expr(s, x->idx);
+            if (!ot) return NULL;
+            if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
+            { char path[256];                                       /* 重新赋值该元素 = 重新初始化 */
+              if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
+            return ot->elem;
+        }
+        default:
+            sema_err(s, n->loc, "expression is not assignable");
+            return NULL;
+    }
+}
+
+/* ---------- 类型解析 ---------- */
+
+/* 名字是否为当前类的泛型类型参数 */
+static int is_type_param(struct mc_sema *s, const char *name)
+{
+    for (const struct mc_node *p = s->type_params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        if (pa->name && strcmp(pa->name, name) == 0) return 1;
+    }
+    return 0;
+}
+
+static void resolve_type(struct mc_sema *s, struct mc_type *t)
+{
+    if (!t) return;
+    if (t->tkind == MT_PRIMARY) {
+        if (is_type_param(s, t->name)) return;   /* 泛型参数：有效 */
+        if (!is_basic_name(t->name)) {
+            struct mc_sym *cs = find_sym(s->global, t->name);
+            if (!cs || cs->kind != SYM_CLASS)
+                sema_err(s, t->base.loc, "unknown type '%s'", t->name);
+            else if (t->generics) {
+                /* 泛型使用：验证类型参数数量匹配 */
+                int want = 0, got = 0;
+                struct mc_class *gc = (struct mc_class *)cs->node;
+                if (gc->generics) for (struct mc_node *p = gc->generics->params; p; p = p->next) want++;
+                for (struct mc_node *a = t->generics->params; a; a = a->next) { got++; resolve_type(s, ((struct mc_param *)a)->type); }
+                if (want != got)
+                    sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
+                             t->name, want, got);
+            }
+        }
+    } else {
+        resolve_type(s, t->elem);
+    }
+}
+
+/* ---------- 实参检查 ---------- */
+static void check_call_args(struct mc_sema *s, struct mc_node *params,
+                            struct mc_node *args, mc_src_loc loc,
+                            const struct mc_node *gparams, const struct mc_node *gargs)
+{
+    int np = 0, na = 0;
+    for (struct mc_node *p = params; p; p = p->next) np++;
+    for (struct mc_node *a = args; a; a = a->next) na++;
+    if (np != na) {
+        sema_err(s, loc, "function expects %d argument(s), got %d", np, na);
+        return;
+    }
+    struct mc_node *p = params, *a = args;
+    struct mc_borrow *temp[16]; int nt = 0;
+    for (; p && a; p = p->next, a = a->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        struct mc_type *pt = pa->type;
+        if (gparams && gargs) pt = subst_type(pt, gparams, gargs);
+        struct mc_type *at = check_expr(s, a);
+        if (at && !type_compatible(s, pt, at))
+            sema_err(s, a->loc, "argument type mismatch: expected '%s', got '%s'",
+                     type_str(pt), type_str(at));
+        /* 显式 `&var` 实参传给引用形参：临时借用（调用结束恢复） */
+        if (a->kind == MCN_UNARY) {
+            struct mc_unary *au = (struct mc_unary *)a;
+            if (au->op == OP_AMP && au->operand->kind == MCN_IDENT && nt < 16) {
+                struct mc_borrow *b = mark_borrow(s, au->operand, 0);
+                if (b) temp[nt++] = b;
+            }
+        }
+        /* 数组形参是**借用视图**（规范第 10 章：数组是值、T[]* 才是裸指针）：把 `new T[n]` / 返回堆数组的
+         * 调用这类**临时量**按值传进去，临时量无人释放（泄漏），且被调方留存视图即悬空 → 编译期拒绝 */
+        if (pt && pt->tkind == MT_ARRAY && mc_expr_is_fresh_heap_array(s->root, s->cur_body, a, 4))
+            sema_err(s, a->loc,
+                     "temporary array cannot be passed to an array parameter (array parameters are borrowed views); "
+                     "bind it to a variable first");
+        /* 形参为所有权类型且实参为 place → 所有权移出（变量/成员/下标，见 move_place） */
+        if (is_owning_type(s, pt))
+            move_place(s, a);
+    }
+    /* 调用结束：恢复引用实参的临时借用 */
+    for (int i = 0; i < nt; i++) unborrow(s, temp[i]);
+}
+
+/* ---------- 调用 ---------- */
+static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
+{
+    struct mc_node *fn = c->fn;
+    struct mc_type *ret = NULL;
+    struct mc_node *params = NULL;
+    const struct mc_node *gparams = NULL, *gargs = NULL;
+
+    if (fn->kind == MCN_IDENT) {
+        struct mc_ident *id = (struct mc_ident *)fn;
+        struct mc_sym *sym = find_sym(s->cur, id->name);
+        if (!sym) { sema_err(s, fn->loc, "undefined function '%s'", id->name); return NULL; }
+        if (sym->kind == SYM_CLASS) {
+            /* 构造器调用语法 `Type(args)`（规范：`throw <异常类型>(参数)`；与 `construct` 同一语义） */
+            struct mc_class *cc = (struct mc_class *)sym->node;
+            struct mc_node *cparams = NULL;
+            for (struct mc_node *mm = cc->members; mm; mm = mm->next)
+                if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+            check_call_args(s, cparams, c->args, c->fn->loc, NULL, NULL);
+            return mk_primary(id->name);
+        }
+        if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", id->name); return NULL; }
+        ret = sym->type; params = sym->params;
+    } else if (fn->kind == MCN_MEMBER) {
+        struct mc_memberx *m = (struct mc_memberx *)fn;
+        struct mc_type *ot = check_expr(s, m->obj);
+        if (!ot) return NULL;
+        struct mc_type *ott = ref_target(ot);
+        if (ott->tkind != MT_PRIMARY) { sema_err(s, fn->loc, "method call on non-class"); return NULL; }
+        struct mc_sym *cs = find_sym(s->global, ott->name);
+        if (!cs || cs->kind != SYM_CLASS) { sema_err(s, fn->loc, "'%s' is not a class", ot->name); return NULL; }
+        struct mc_class *cls = (struct mc_class *)cs->node;
+        struct mc_member *mb = find_class_member(s, cls, m->name);
+        if (!mb || mb->base.kind != MCN_METHOD) {
+            sema_err(s, fn->loc, "class '%s' has no method '%s'", ot->name, m->name);
+            return NULL;
+        }
+        ret = mb->type; params = mb->params;
+        /* 泛型实例的方法调用：替换类型参数 */
+        if (ot->generics && cls->generics) {
+            gparams = cls->generics->params;
+            gargs = ot->generics->params;
+            if (ret) ret = subst_type(ret, gparams, gargs);
+        }
+    } else {
+        sema_err(s, fn->loc, "invalid callee");
+        return NULL;
+    }
+    check_call_args(s, params, c->args, fn->loc, gparams, gargs);
+    return ret;
+}
+
+/* ---------- 表达式类型检查 ---------- */
+static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return NULL;
+    switch (n->kind) {
+        case MCN_INT_LIT:   return mk_primary("s32");
+        case MCN_FLOAT_LIT: return mk_primary("f64");
+        case MCN_CHAR_LIT:  return mk_primary("char");
+        case MCN_STRING_LIT: return mk_array(mk_primary("char"));
+        case MCN_BOOL_LIT:  return mk_primary("bool");
+        case MCN_NULL_LIT:  return mk_primary("null");
+        case MCN_THIS: {
+            if (!s->cur_class) { sema_err(s, n->loc, "'this' used outside a class"); return NULL; }
+            return mk_primary(s->cur_class->name);
+        }
+        case MCN_SUPER: {
+            if (!s->cur_class) { sema_err(s, n->loc, "'super' used outside a class"); return NULL; }
+            return mk_primary(s->cur_class->parent ? s->cur_class->parent : s->cur_class->name);
+        }
+        case MCN_IDENT: {
+            struct mc_ident *id = (struct mc_ident *)n;
+            struct mc_sym *sym = find_sym(s->cur, id->name);
+            if (!sym) { sema_err(s, n->loc, "undefined identifier '%s'", id->name); return NULL; }
+            if (sym->kind == SYM_VAR || sym->kind == SYM_FUNC) {
+                check_read(s, n);
+                return sym->type;
+            }
+            sema_err(s, n->loc, "'%s' is not a value", id->name);
+            return NULL;
+        }
+        case MCN_BINARY: {
+            struct mc_binary *b = (struct mc_binary *)n;
+            struct mc_type *l = check_expr(s, b->l);
+            struct mc_type *r = check_expr(s, b->r);
+            if (!l || !r) return NULL;
+            switch (b->op) {
+                case OP_EQ: case OP_NEQ: case OP_LT: case OP_GT: case OP_LE: case OP_GE:
+                case OP_AND: case OP_OR:
+                    return mk_primary("bool");
+                default: break;
+            }
+            if (is_numeric_type(l) && is_numeric_type(r))
+                return (is_float_type(l) || is_float_type(r)) ? mk_primary("f64") : mk_primary("s32");
+            sema_err(s, n->loc, "binary operator requires numeric operands");
+            return NULL;
+        }
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            struct mc_type *t = check_expr(s, u->operand);
+            if (!t) return NULL;
+            if (u->op == OP_NOT) return mk_primary("bool");
+            if (u->op == OP_AMP) return mk_ref(t);   /* 显式 &：产生 T&（借用标记由调用/变量声明处统一处理） */
+            return t;
+        }
+        case MCN_POSTFIX: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            return check_expr(s, u->operand);
+        }
+        case MCN_ASSIGN: {
+            struct mc_assign *a = (struct mc_assign *)n;
+            struct mc_type *l = check_lvalue(s, a->l);
+            struct mc_type *r = check_expr(s, a->r);
+            if (!l || !r) return NULL;
+            if (!type_compatible(s, l, r))
+                sema_err(s, n->loc, "assignment type mismatch: cannot assign '%s' to '%s'",
+                         type_str(r), type_str(l));
+            /* 右侧为所有权类型的 place → 所有权移出；目标必须由「交出所有权」的来源赋值 */
+            if (is_owning_type(s, r)) {
+                int before = s->errors;
+                move_place(s, a->r);
+                if (s->errors > before) {
+                    /* move_place 已报错（借用内容/已移动/未初始化）→ 不再重复报 */
+                } else if (!expr_yields_ownership(s, a->r)) {
+                    sema_err(s, a->r->loc,
+                             "cannot assign borrowed content to an owning value: use a reference 'T&' instead");
+                } else if (a->l->kind == MCN_IDENT) {
+                    struct mc_sym *ls = find_sym(s->cur, ((struct mc_ident *)a->l)->name);
+                    if (ls && ls->kind == SYM_VAR) {
+                        ls->owns = 1;                       /* 重新赋值 = 重新取得所有权 */
+                        if (ls->state == VS_UNINIT) ls->state = VS_ALIVE;
+                    }
+                }
+            }
+            /* 数组变量赋值：`x = new T[...]` / 从拥有数组 move → 拥有其元素并接管块；赋视图来源 → 借用 */
+            if (l && l->tkind == MT_ARRAY && a->l->kind == MCN_IDENT) {
+                struct mc_sym *ls = find_sym(s->cur, ((struct mc_ident *)a->l)->name);
+                note_array_ownership(s, ls && ls->kind == SYM_VAR ? ls : NULL, l, a->r);
+            }
+            return l;
+        }
+        case MCN_CALL: return check_call(s, (struct mc_call *)n);
+        case MCN_MEMBER: {
+            struct mc_memberx *m = (struct mc_memberx *)n;
+            struct mc_type *ot = check_expr(s, m->obj);
+            if (!ot) return NULL;
+            struct mc_type *tt = ref_target(ot);
+            if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
+            struct mc_sym *cs = find_sym(s->global, tt->name);
+            if (!cs || cs->kind != SYM_CLASS) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
+            struct mc_class *cls = (struct mc_class *)cs->node;
+            struct mc_member *mb = find_class_member(s, cls, m->name);
+            if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
+            check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
+            return mb->type;
+        }
+        case MCN_NS_MEMBER: {
+            struct mc_memberx *m = (struct mc_memberx *)n;
+            struct mc_sym *sym = find_sym(s->global, m->name);
+            if (!sym) { sema_err(s, n->loc, "undefined namespace member '%s'", m->name); return NULL; }
+            return sym->type;
+        }
+        case MCN_INDEX: {
+            struct mc_index *x = (struct mc_index *)n;
+            struct mc_type *ot = check_expr(s, x->obj);
+            check_expr(s, x->idx);
+            if (!ot) return NULL;
+            if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
+            check_place_read(s, n, n->loc);   /* 该元素已被 move 出 → 报错 */
+            return ot->elem;
+        }
+        case MCN_NEW: {
+            struct mc_new *x = (struct mc_new *)n;
+            struct mc_type *t = (struct mc_type *)x->type;
+            resolve_type(s, t);
+            /* 构造器形参按值接收所有权 → 实参按 place move 记账（与码生一致） */
+            struct mc_node *cparams = NULL;
+            const struct mc_node *gparams = NULL, *gargs = NULL;
+            if (t && t->tkind == MT_PRIMARY && t->name && !is_basic_name(t->name)) {
+                struct mc_sym *cs = find_sym(s->global, t->name);
+                if (cs && cs->kind == SYM_CLASS) {
+                    struct mc_class *cc = (struct mc_class *)cs->node;
+                    for (struct mc_node *mm = cc->members; mm; mm = mm->next)
+                        if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+                    if (t->generics && cc->generics) { gparams = cc->generics->params; gargs = t->generics->params; }
+                }
+            }
+            /* 构造器实参：数量/类型/借用/所有权移动统一按函数调用检查
+             * （零参构造器 `new T()` / `T()` 也在此校验；`new T` 无括号时实参为空） */
+            if (t && t->tkind == MT_PRIMARY && !is_basic_name(t->name)) {
+                if (cparams || x->args)
+                    check_call_args(s, cparams, x->args, x->base.loc, gparams, gargs);
+            } else if (x->args) {
+                for (struct mc_node *a = x->args; a; a = a->next) check_expr(s, a);
+            }
+            /* 定长数组 new Type[size]：size 必须为整数表达式 */
+            if (t && t->tkind == MT_ARRAY && t->size) {
+                struct mc_type *st = check_expr(s, t->size);
+                if (st && !is_integer_name(st->name))
+                    sema_err(s, t->size->loc, "array size must be an integer, got '%s'", type_str(st));
+            }
+            return t;
+        }
+        case MCN_TERNARY: {
+            struct mc_ternary *t = (struct mc_ternary *)n;
+            struct mc_type *ct = check_expr(s, t->cond);
+            if (ct && !is_bool_type(ct)) sema_err(s, t->cond->loc, "ternary condition must be bool");
+            struct mc_type *a = check_expr(s, t->a);
+            struct mc_type *b = check_expr(s, t->b);
+            if (a && b && !type_compatible(s, a, b))
+                sema_err(s, n->loc, "ternary branches have incompatible types");
+            return a ? a : b;
+        }
+        case MCN_CAST: {
+            struct mc_cast *c = (struct mc_cast *)n;
+            resolve_type(s, c->type);
+            check_expr(s, c->operand);
+            return c->type;
+        }
+        default:
+            sema_err(s, n->loc, "unexpected expression node");
+            return NULL;
+    }
+}
+
+/* ---------- 语句检查 ---------- */
+static void check_body(struct mc_sema *s, struct mc_node *body, struct mc_type *ret)
+{
+    (void)ret;
+    if (!body) return;
+    if (body->kind == MCN_BLOCK) check_stmt_list(s, ((struct mc_block *)body)->body);
+    else check_stmt(s, body);
+}
+
+static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts)
+{
+    for (struct mc_node *st = stmts; st; st = st->next) check_stmt(s, st);
+}
+
+static void check_stmt(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return;
+    switch (n->kind) {
+        case MCN_BLOCK: {
+            struct mc_block *b = (struct mc_block *)n;
+            struct mc_scope scope = {0};
+            scope.parent = s->cur;
+            s->cur = &scope;
+            check_stmt_list(s, b->body);
+            scope_leave(s, &scope);
+            break;
+        }
+        case MCN_VAR_DECL: {
+            struct mc_vardecl *v = (struct mc_vardecl *)n;
+            resolve_type(s, v->type);
+            struct mc_sym *sym = new_sym(SYM_VAR, v->name);
+            sym->type = v->type;
+            add_sym(s->cur, sym);
+            int owning_decl = is_owning_type(s, v->type);
+            if (owning_decl && !v->init) sym->state = VS_UNINIT;   /* 拥有类变量未初始化 → 读取前必须赋值 */
+            if (v->init) {
+                struct mc_type *it = check_expr(s, v->init);
+                /* 引用类型：`&p` 初始化已得 T&（则比较 T&）；值则比较被引用类型 T */
+                struct mc_type *init_target;
+                if (v->type->tkind == MT_REF) {
+                    if (it && it->tkind == MT_REF) init_target = v->type;
+                    else init_target = v->type->elem;
+                } else init_target = v->type;
+                if (it && !type_compatible(s, init_target, it))
+                    sema_err(s, v->base.loc, "variable '%s' initializer type mismatch: expected '%s', got '%s'",
+                             v->name, type_str(init_target), type_str(it));
+                /* 借用：引用类型变量初始化自另一变量 */
+                if (v->type->tkind == MT_REF && v->init->kind == MCN_IDENT) {
+                    struct mc_ident *id = (struct mc_ident *)v->init;
+                    struct mc_sym *target = find_sym(s->cur, id->name);
+                    if (target && target->kind == SYM_VAR) {
+                        int is_final = v->is_final;
+                        if (target->state == VS_MOVED)
+                            sema_err(s, v->init->loc, "cannot borrow moved value '%s'", id->name);
+                        else if (target->state == VS_BORROWED_MUT)
+                            sema_err(s, v->init->loc, "cannot borrow '%s': already mutably borrowed", id->name);
+                        else if (!is_final && target->state == VS_BORROWED_IMMUT)
+                            sema_err(s, v->init->loc, "cannot mutably borrow '%s': already immutably borrowed", id->name);
+                        else {
+                            struct mc_borrow *b = (struct mc_borrow *)calloc(1, sizeof *b);
+                            b->target = target;
+                            b->prev = target->state;
+                            b->next = s->cur->borrows;
+                            s->cur->borrows = b;
+                            target->state = is_final ? VS_BORROWED_IMMUT : VS_BORROWED_MUT;
+                        }
+                    }
+                }
+                /* 引用变量以 `&var` 初始化：借用（随作用域恢复；ident 初始化由上方处理） */
+                if (v->type->tkind == MT_REF && v->init->kind == MCN_UNARY) {
+                    struct mc_unary *iu = (struct mc_unary *)v->init;
+                    if (iu->op == OP_AMP && iu->operand->kind == MCN_IDENT)
+                        mark_borrow(s, iu->operand, v->is_final);
+                }
+                /* 数组：块/元素所有权记账 + 源变量移交后失效（必须在初始化表达式检查之后） */
+                if (v->type && v->type->tkind == MT_ARRAY)
+                    note_array_ownership(s, sym, v->type, v->init);
+                /* 初始化右侧为所有权类型的 place → 所有权移出 */
+                if (owning_decl) {
+                    int before = s->errors;
+                    move_place(s, v->init);
+                    if (s->errors == before) {
+                        /* 拥有类变量必须由「交出所有权」的来源初始化（变量不拥有其对象：
+                         * 既会与真正的拥有者重复析构，也无法再按值移出）。要别名请用引用 `T&` */
+                        if (!expr_yields_ownership(s, v->init))
+                            sema_err(s, v->init->loc,
+                                     "cannot initialize '%s' from borrowed content: use a reference 'T&' instead",
+                                     v->name);
+                        else
+                            sym->owns = 1;
+                    }
+                }
+            }
+            break;
+        }
+        case MCN_IF: {
+            struct mc_if *i = (struct mc_if *)n;
+            struct mc_type *ct = check_expr(s, i->cond);
+            if (ct && !is_bool_type(ct)) sema_err(s, i->cond->loc, "if condition must be bool");
+            check_stmt(s, i->then_body);
+            if (i->else_body) check_stmt(s, i->else_body);
+            break;
+        }
+        case MCN_WHILE: {
+            struct mc_while *w = (struct mc_while *)n;
+            struct mc_type *ct = check_expr(s, w->cond);
+            if (ct && !is_bool_type(ct)) sema_err(s, w->cond->loc, "while condition must be bool");
+            check_stmt(s, w->body);
+            break;
+        }
+        case MCN_FOR: {
+            struct mc_for *f = (struct mc_for *)n;
+            if (f->init) check_stmt(s, f->init);
+            if (f->cond) {
+                struct mc_type *ct = check_expr(s, f->cond);
+                if (ct && !is_bool_type(ct)) sema_err(s, f->cond->loc, "for condition must be bool");
+            }
+            if (f->step) check_expr(s, f->step);
+            check_stmt(s, f->body);
+            break;
+        }
+        case MCN_FOREACH: {
+            struct mc_foreach *f = (struct mc_foreach *)n;
+            if (f->var && f->var->kind == MCN_VAR_DECL) {
+                struct mc_vardecl *v = (struct mc_vardecl *)f->var;
+                resolve_type(s, v->type);
+                struct mc_sym *sym = new_sym(SYM_VAR, v->name);
+                sym->type = v->type;
+                add_sym(s->cur, sym);
+            }
+            struct mc_type *ct = check_expr(s, f->col);
+            if (ct && ct->tkind != MT_ARRAY) sema_err(s, f->col->loc, "foreach collection must be an array");
+            check_stmt(s, f->body);
+            break;
+        }
+        case MCN_SWITCH: {
+            struct mc_switch *sw = (struct mc_switch *)n;
+            check_expr(s, sw->expr);
+            check_stmt_list(s, sw->cases);
+            break;
+        }
+        case MCN_CASE: {
+            struct mc_case *c = (struct mc_case *)n;
+            if (c->value) check_expr(s, c->value);
+            check_stmt_list(s, c->body);
+            break;
+        }
+        case MCN_RETURN: {
+            struct mc_return *r = (struct mc_return *)n;
+            if (r->value) {
+                struct mc_type *vt = check_expr(s, r->value);
+                if (s->cur_ret) {
+                    if (type_is_void(s->cur_ret))
+                        sema_err(s, r->base.loc, "void function cannot return a value");
+                    else if (vt && !type_compatible(s, s->cur_ret, vt))
+                        sema_err(s, r->base.loc, "return type mismatch: expected '%s', got '%s'",
+                                 type_str(s->cur_ret), type_str(vt));
+                }
+                /* 禁止跨函数返回定长栈数组：其存储在被调用方栈帧里，返回后即悬空 */
+                if (s->cur_ret && s->cur_ret->tkind == MT_ARRAY &&
+                    mc_expr_is_stack_array(s->root, s->cur_body, r->value))
+                    sema_err(s, r->value->loc,
+                             "cannot return a fixed-size stack array (its storage lives in this frame); "
+                             "use a heap array ('new T[n]') or pass a reference");
+                /* 返回所有权类型的 place → 所有权移出（`this.field` 即取得该字段） */
+                if (is_owning_type(s, s->cur_ret))
+                    move_place(s, r->value);
+            } else {
+                if (s->cur_ret && !type_is_void(s->cur_ret))
+                    sema_err(s, r->base.loc, "return value required");
+            }
+            break;
+        }
+        case MCN_THROW: {
+            struct mc_throw *t = (struct mc_throw *)n;
+            /* 规范：抛出的异常是类实例（所有权类型），**按值移动** → 抛出方交出所有权
+             * `throw Ex;`（裸类型名）视为默认构造该异常类型 */
+            int is_ctor = 0;
+            if (t->value && t->value->kind == MCN_IDENT) {
+                struct mc_ident *id = (struct mc_ident *)t->value;
+                struct mc_sym *vs = find_sym(s->cur, id->name);
+                if (vs && vs->kind == SYM_CLASS) {
+                    struct mc_class *cc = (struct mc_class *)vs->node;
+                    struct mc_node *cparams = NULL;
+                    for (struct mc_node *mm = cc->members; mm; mm = mm->next)
+                        if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+                    check_call_args(s, cparams, NULL, t->value->loc, NULL, NULL);
+                    is_ctor = 1;
+                }
+            }
+            struct mc_type *vt = is_ctor ? NULL : check_expr(s, t->value);
+            if (is_ctor) vt = mk_primary(((struct mc_ident *)t->value)->name);
+            if (vt && is_owning_type(s, vt)) move_place(s, t->value);   /* 所有权移出给异常 */
+            break;
+        }
+        case MCN_TRY: {
+            struct mc_try *t = (struct mc_try *)n;
+            check_stmt(s, t->body);
+            check_stmt_list(s, t->catches);
+            if (t->finally_body) check_stmt(s, t->finally_body);
+            break;
+        }
+        case MCN_CATCH: {
+            struct mc_catch *c = (struct mc_catch *)n;
+            if (c->type) {
+                resolve_type(s, c->type);
+                if (c->var) {
+                    struct mc_sym *sym = new_sym(SYM_VAR, c->var);
+                    sym->type = c->type;
+                    add_sym(s->cur, sym);
+                }
+            }
+            check_stmt(s, c->body);
+            break;
+        }
+        case MCN_CONSTRUCT: {
+            struct mc_construct *c = (struct mc_construct *)n;
+            for (struct mc_node *a = c->args; a; a = a->next) {
+                if (a->kind == MCN_IDENT) {
+                    struct mc_ident *id = (struct mc_ident *)a;
+                    struct mc_sym *sym = find_sym(s->cur, id->name);
+                    if (!sym && !(s->cur_class && find_class_member(s, s->cur_class, id->name)))
+                        sema_err(s, a->loc, "construct arg '%s' is not a field or in scope", id->name);
+                } else {
+                    check_expr(s, a);
+                }
+            }
+            break;
+        }
+        case MCN_EXPR_STMT: {
+            struct mc_stmtexpr *e = (struct mc_stmtexpr *)n;
+            check_expr(s, e->expr);
+            break;
+        }
+        case MCN_BREAK:
+        case MCN_CONTINUE:
+            break;
+        default:
+            sema_err(s, n->loc, "unexpected statement node");
+            break;
+    }
+}
+
+/* ---------- 函数体检查 ---------- */
+static void check_func_body(struct mc_sema *s, struct mc_node *params,
+                            struct mc_node *body, struct mc_type *ret)
+{
+    struct mc_scope scope = {0};
+    scope.parent = s->cur;
+    s->cur = &scope;
+    s->moved = NULL;   /* move 记账按函数隔离（本函数内已移出的 place 路径） */
+    for (const struct mc_node *p = params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        resolve_type(s, pa->type);
+        struct mc_sym *sym = new_sym(SYM_VAR, pa->name);
+        sym->type = pa->type;
+        sym->owns = is_owning_type(s, pa->type);   /* 按值形参接收所有权；引用/标量/数组形参为借用 */
+        add_sym(s->cur, sym);
+    }
+    s->cur_ret = ret;
+    {
+        const struct mc_node *prev_body = s->cur_body;
+        s->cur_body = body;
+        check_body(s, body, ret);
+        s->cur_body = prev_body;
+    }
+    scope_leave(s, &scope);
+    while (s->moved) {   /* 释放本函数 move 记账 */
+        struct mc_moved *m = s->moved;
+        s->moved = m->next;
+        free(m->path); free(m);
+    }
+    s->cur_ret = NULL;
+}
+
+static void check_func(struct mc_sema *s, struct mc_member *m)
+{
+    struct mc_type *ret = m->type ? m->type : mk_primary("void");
+    resolve_type(s, ret);
+    check_func_body(s, m->params, m->body, ret);
+}
+
+/* ---------- 注解展开（@Getter / @Setter / @Data） ---------- */
+
+/* 首字母大写（用于 getX / setX 命名） */
+static char *capitalize(const char *s)
+{
+    size_t n = strlen(s);
+    char *r = (char *)malloc(n + 1);
+    for (size_t i = 0; i < n; i++) r[i] = s[i];
+    r[0] = (char)toupper((unsigned char)r[0]);
+    r[n] = '\0';
+    return r;
+}
+
+/* 生成 getter：public <T> get<Name>() { return this.<field>; } */
+static struct mc_member *make_getter(struct mc_member *field)
+{
+    struct mc_member *m = (struct mc_member *)mk_node(MCN_METHOD);
+    m->base.loc = field->base.loc;
+    m->access = MA_PUBLIC;
+    m->type = field->type;
+    char *cap = capitalize(field->name);
+    size_t n = strlen(cap) + 4;
+    m->name = (char *)malloc(n);
+    snprintf(m->name, n, "get%s", cap);
+    free(cap);
+
+    struct mc_memberx *mem = (struct mc_memberx *)mk_node(MCN_MEMBER);
+    mem->obj = mk_node(MCN_THIS);
+    mem->name = field->name;
+    struct mc_return *ret = (struct mc_return *)mk_node(MCN_RETURN);
+    ret->value = (struct mc_node *)mem;
+    struct mc_block *blk = (struct mc_block *)mk_node(MCN_BLOCK);
+    blk->body = (struct mc_node *)ret;
+    m->body = (struct mc_node *)blk;
+    return m;
+}
+
+/* 生成 setter：public void set<Name>(<T> value) { this.<field> = value; } */
+static struct mc_member *make_setter(struct mc_member *field)
+{
+    struct mc_member *m = (struct mc_member *)mk_node(MCN_METHOD);
+    m->base.loc = field->base.loc;
+    m->access = MA_PUBLIC;
+    m->type = mk_primary("void");
+    char *cap = capitalize(field->name);
+    size_t n = strlen(cap) + 4;
+    m->name = (char *)malloc(n);
+    snprintf(m->name, n, "set%s", cap);
+    free(cap);
+
+    struct mc_param *p = (struct mc_param *)mk_node(MCN_PARAM);
+    p->type = field->type;
+    p->name = "value";
+    m->params = (struct mc_node *)p;
+
+    struct mc_memberx *mem = (struct mc_memberx *)mk_node(MCN_MEMBER);
+    mem->obj = mk_node(MCN_THIS);
+    mem->name = field->name;
+    struct mc_ident *val = (struct mc_ident *)mk_node(MCN_IDENT);
+    val->name = "value";
+    struct mc_assign *as = (struct mc_assign *)mk_node(MCN_ASSIGN);
+    as->l = (struct mc_node *)mem;
+    as->r = (struct mc_node *)val;
+    struct mc_stmtexpr *st = (struct mc_stmtexpr *)mk_node(MCN_EXPR_STMT);
+    st->expr = (struct mc_node *)as;
+    struct mc_block *blk = (struct mc_block *)mk_node(MCN_BLOCK);
+    blk->body = (struct mc_node *)st;
+    m->body = (struct mc_node *)blk;
+    return m;
+}
+
+/* 检查类上的 @Getter/@Setter/@Data 注解，生成 getter/setter 附加到类成员末尾 */
+static void expand_annotations(struct mc_class *c)
+{
+    int want_getter = 0, want_setter = 0;
+    for (const struct mc_node *a = c->annot_uses; a; a = a->next) {
+        struct mc_annot_use *au = (struct mc_annot_use *)a;
+        if (strcmp(au->name, "Getter") == 0) want_getter = 1;
+        else if (strcmp(au->name, "Setter") == 0) want_setter = 1;
+        else if (strcmp(au->name, "Data") == 0) { want_getter = 1; want_setter = 1; }
+    }
+    if (!want_getter && !want_setter) return;
+
+    /* 找到成员链尾 */
+    struct mc_node **tail = &c->members;
+    while (*tail) tail = &(*tail)->next;
+
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_FIELD) continue;
+        struct mc_member *f = (struct mc_member *)m;
+        if (want_getter) {
+            struct mc_member *g = make_getter(f);
+            *tail = (struct mc_node *)g; tail = &g->base.next;
+        }
+        if (want_setter && !f->is_final) {
+            struct mc_member *st = make_setter(f);
+            *tail = (struct mc_node *)st; tail = &st->base.next;
+        }
+    }
+}
+
+/* ---------- 类检查 ---------- */
+static void check_class(struct mc_sema *s, struct mc_class *c)
+{
+    expand_annotations(c);
+    /* 泛型参数：设置类型参数作用域，验证约束存在 */
+    struct mc_node *saved_tp = s->type_params;
+    s->type_params = c->generics ? c->generics->params : NULL;
+    for (const struct mc_node *p = s->type_params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        if (pa->type) {
+            /* 约束：extends 的类/接口必须存在 */
+            if (pa->type->tkind == MT_PRIMARY && !is_basic_name(pa->type->name)) {
+                struct mc_sym *cs = find_sym(s->global, pa->type->name);
+                if (!cs || cs->kind != SYM_CLASS)
+                    sema_err(s, pa->type->base.loc, "unknown bound '%s' for type parameter '%s'",
+                             pa->type->name, pa->name);
+            }
+        }
+    }
+    if (c->parent && !find_sym(s->global, c->parent))
+        sema_err(s, c->base.loc, "unknown base class '%s'", c->parent);
+    for (const struct mc_node *im = c->implements; im; im = im->next) {
+        const char *in = ((struct mc_ident *)im)->name;
+        if (!find_sym(s->global, in))
+            sema_err(s, im->loc, "unknown interface '%s'", in);
+    }
+    s->cur_class = c;
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        switch (m->kind) {
+            case MCN_FIELD: {
+                struct mc_member *mb = (struct mc_member *)m;
+                resolve_type(s, mb->type);
+                if (mb->init) {
+                    struct mc_type *it = check_expr(s, mb->init);
+                    if (it && !type_compatible(s, mb->type, it))
+                        sema_err(s, mb->init->loc, "field '%s' initializer type mismatch", mb->name);
+                }
+                break;
+            }
+            case MCN_METHOD:
+            case MCN_CONSTRUCTOR:
+            case MCN_DESTRUCTOR:
+            case MCN_TRANSFORM:
+                check_func(s, (struct mc_member *)m);
+                break;
+            case MCN_FROM: {
+                struct mc_member *mb = (struct mc_member *)m;
+                struct mc_type *cls_ret = mk_primary(c->name);
+                struct mc_scope scope = {0};
+                scope.parent = s->cur;
+                s->cur = &scope;
+                if (mb->from_var) {
+                    struct mc_sym *sym = new_sym(SYM_VAR, mb->from_var);
+                    sym->type = mb->type;
+                    add_sym(s->cur, sym);
+                }
+                s->cur_ret = cls_ret;
+                check_body(s, mb->body, cls_ret);
+                scope_leave(s, &scope);
+                s->cur_ret = NULL;
+                break;
+            }
+            case MCN_OVERRIDE: {
+                struct mc_override *o = (struct mc_override *)m;
+                resolve_type(s, o->type);
+                check_func_body(s, o->params, o->body, o->type);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    s->cur_class = NULL;
+    s->type_params = saved_tp;
+}
+
+/* ---------- 收集顶层声明 ---------- */
+static void collect_top(struct mc_sema *s, const struct mc_node *root)
+{
+    for (const struct mc_node *it = root; it; it = it->next) {
+        switch (it->kind) {
+            case MCN_CLASS: {
+                struct mc_class *c = (struct mc_class *)it;
+                struct mc_sym *sym = new_sym(SYM_CLASS, c->name);
+                sym->node = (struct mc_node *)c;
+                add_sym(s->global, sym);
+                break;
+            }
+            case MCN_METHOD: {
+                struct mc_member *m = (struct mc_member *)it;
+                struct mc_sym *sym = new_sym(SYM_FUNC, m->name);
+                sym->type = m->type;
+                sym->params = m->params;
+                sym->node = (struct mc_node *)m;
+                add_sym(s->global, sym);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+}
+
+static void check_top(struct mc_sema *s, const struct mc_node *root)
+{
+    for (const struct mc_node *it = root; it; it = it->next) {
+        switch (it->kind) {
+            case MCN_CLASS: check_class(s, (struct mc_class *)it); break;
+            case MCN_METHOD: check_func(s, (struct mc_member *)it); break;
+            /* library namespace <名>; / namespace <名>;：强制同名 namespace 统一为 library */
+            case MCN_LIBRARY: {
+                struct mc_lexpath *lp = (struct mc_lexpath *)it;
+                if (lp->nsegs >= 1 && lp->segs && lp->segs[0]) {
+                    const char *nm = lp->segs[0];
+                    struct nsrec *r = find_nsrec(s, nm);
+                    if (r && !r->is_library) {
+                        sema_err(s, it->loc, "namespace '%s' 声明冲突：既作普通 namespace 又作 library", nm);
+                        break;
+                    }
+                    if (!r) add_nsrec(s, nm, 1); else r->is_library = 1;
+                }
+                break;
+            }
+            case MCN_NAMESPACE: {
+                struct mc_ident *id = (struct mc_ident *)it;
+                struct nsrec *r = find_nsrec(s, id->name);
+                if (r && r->is_library)
+                    sema_err(s, it->loc, "namespace '%s' 声明冲突：library namespace 不能再作普通 namespace 声明", id->name);
+                else if (!r)
+                    add_nsrec(s, id->name, 0);
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
+/* ---------- 入口 ---------- */
+int mc_sema_check(const struct mc_node *root)
+{
+    struct mc_sema s = {0};
+    s.root = root;
+    struct mc_scope global = {0};
+    s.global = &global;
+    s.cur = &global;
+    collect_top(&s, root);
+    check_top(&s, root);
+    return s.errors;
+}

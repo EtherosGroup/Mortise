@@ -1,0 +1,421 @@
+/* lexer.c — Mortise 词法分析器
+ * 依据 mortise-spec.md (v0.2)，支持：
+ *  - 注释：单行（双斜杠）与块注释（块注释同时兼容文档注释）
+ *  - 标识符/关键字
+ *  - 整数（十进制 / 0x 十六进制 / 0b 二进制）、浮点、字符、字符串字面量
+ *  - 全部运算符与标点（含 :: ** ... 等）
+ */
+#include "lexer.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+/* ---------- 小工具 ---------- */
+
+struct mc_lexer {
+    const char *src;
+    size_t      pos;
+    size_t      len;
+    unsigned    line;
+    unsigned    col;
+    int         err;      /* 出错标志 */
+    /* 错误信息缓冲（单次错误） */
+    char        errbuf[256];
+};
+
+static int lex_peek(mc_lexer *lx, int off)
+{
+    size_t p = lx->pos + (size_t)off;
+    if (p >= lx->len) return -1;
+    return (unsigned char)lx->src[p];
+}
+
+static int lex_peek_c(mc_lexer *lx) { return lex_peek(lx, 0); }
+static int lex_peek2(mc_lexer *lx) { return lex_peek(lx, 1); }
+
+static void lex_advance(mc_lexer *lx)
+{
+    if (lx->pos < lx->len) {
+        if (lx->src[lx->pos] == '\n') { lx->line++; lx->col = 0; }
+        else { lx->col++; }
+        lx->pos++;
+    }
+}
+
+static void lex_error(mc_lexer *lx, const char *msg)
+{
+    if (!lx->err) {
+        lx->err = 1;
+        snprintf(lx->errbuf, sizeof(lx->errbuf), "line %u col %u: %s",
+                 lx->line, lx->col, msg);
+    }
+}
+
+static mc_token mk_token(mc_lexer *lx, enum mc_token_kind kind,
+                         enum mc_punct_op op, const char *text, size_t len,
+                         mc_src_loc loc)
+{
+    mc_token t;
+    (void)lx;
+    memset(&t, 0, sizeof t);
+    t.kind = kind;
+    t.op   = op;
+    t.loc  = loc;
+    if (text && len) {
+        t.text = (char *)malloc(len + 1);
+        if (t.text) { memcpy(t.text, text, len); t.text[len] = '\0'; }
+    }
+    t.len = len;
+    return t;
+}
+
+/* ---------- 关键名字函数 ---------- */
+
+const char *mc_token_kind_name(enum mc_token_kind k)
+{
+    switch (k) {
+        case MTC_EOF: return "EOF";
+        case MTC_AT: return "@";
+        case MTC_PUNCT: return "punct";
+        case MTC_IDENT: return "ident";
+        case MTC_INT: return "int";
+        case MTC_FLOAT: return "float";
+        case MTC_CHAR: return "char";
+        case MTC_STRING: return "string";
+        default: return "keyword";
+    }
+}
+
+const char *mc_punct_op_name(enum mc_punct_op o)
+{
+    switch (o) {
+        case OP_SEMI: return ";"; case OP_COMMA: return ",";
+        case OP_DOT: return "."; case OP_COLON: return ":";
+        case OP_QUESTION: return "?";
+        case OP_LBRACE: return "{"; case OP_RBRACE: return "}";
+        case OP_LPAREN: return "("; case OP_RPAREN: return ")";
+        case OP_LBRACK: return "["; case OP_RBRACK: return "]";
+        case OP_DCOLON: return "::"; case OP_ELLIPSIS: return "...";
+        case OP_STAR: return "*"; case OP_AMP: return "&";
+        case OP_PIPE: return "|"; case OP_CARET: return "^";
+        case OP_TILDE: return "~";
+        case OP_SHL: return "<<"; case OP_SHR: return ">>";
+        case OP_PLUS: return "+"; case OP_MINUS: return "-";
+        case OP_INC: return "++"; case OP_DEC: return "--";
+        case OP_ASSIGN: return "="; case OP_EQ: return "==";
+        case OP_NEQ: return "!="; case OP_LT: return "<";
+        case OP_GT: return ">"; case OP_LE: return "<=";
+        case OP_GE: return ">="; case OP_AND: return "&&";
+        case OP_OR: return "||"; case OP_NOT: return "!";
+        case OP_ADD_ASSIGN: return "+="; case OP_SUB_ASSIGN: return "-=";
+        case OP_MUL_ASSIGN: return "*="; case OP_DIV_ASSIGN: return "/=";
+        case OP_MOD_ASSIGN: return "%="; case OP_AND_ASSIGN: return "&=";
+        case OP_OR_ASSIGN: return "|="; case OP_XOR_ASSIGN: return "^=";
+        case OP_SHL_ASSIGN: return "<<="; case OP_SHR_ASSIGN: return ">>=";
+        case OP_PERCENT: return "%"; case OP_SLASH: return "/";
+        default: return "?";
+    }
+}
+
+enum mc_token_kind mc_keyword_lookup(const char *name, size_t len)
+{
+    struct kw { const char *s; enum mc_token_kind k; };
+    static const struct kw kws[] = {
+        {"package", MTC_KW_PACKAGE}, {"import", MTC_KW_IMPORT},
+        {"namespace", MTC_KW_NAMESPACE}, {"class", MTC_KW_CLASS},
+        {"copy", MTC_KW_COPY}, {"extends", MTC_KW_EXTENDS},
+        {"interface", MTC_KW_INTERFACE}, {"implements", MTC_KW_IMPLEMENTS},
+        {"override", MTC_KW_OVERRIDE}, {"enum", MTC_KW_ENUM},
+        {"annotation", MTC_KW_ANNOTATION},
+        {"transform", MTC_KW_TRANSFORM}, {"from", MTC_KW_FROM},
+        {"construct", MTC_KW_CONSTRUCT},
+        {"new", MTC_KW_NEW}, {"self", MTC_KW_SELF},
+        {"public", MTC_KW_PUBLIC}, {"private", MTC_KW_PRIVATE},
+        {"final", MTC_KW_FINAL}, {"abstract", MTC_KW_ABSTRACT},
+        {"super", MTC_KW_SUPER}, {"throw", MTC_KW_THROW},
+        {"try", MTC_KW_TRY}, {"catch", MTC_KW_CATCH},
+        {"if", MTC_KW_IF}, {"else", MTC_KW_ELSE},
+        {"for", MTC_KW_FOR}, {"while", MTC_KW_WHILE},
+        {"foreach", MTC_KW_FOREACH}, {"switch", MTC_KW_SWITCH},
+        {"case", MTC_KW_CASE}, {"default", MTC_KW_DEFAULT},
+        {"break", MTC_KW_BREAK}, {"continue", MTC_KW_CONTINUE},
+        {"return", MTC_KW_RETURN}, {"void", MTC_KW_VOID},
+        {"true", MTC_KW_TRUE}, {"false", MTC_KW_FALSE},
+        {"null", MTC_KW_NULL}, {"this", MTC_KW_THIS},
+        {"library", MTC_KW_LIBRARY},
+    };
+    size_t i;
+    for (i = 0; i < sizeof(kws)/sizeof(kws[0]); i++) {
+        if (strlen(kws[i].s) == len &&
+            memcmp(kws[i].s, name, len) == 0)
+            return kws[i].k;
+    }
+    return MTC_IDENT;
+}
+
+/* ---------- 空白与注释 ---------- */
+
+static void skip_ws_and_comments(mc_lexer *lx)
+{
+    for (;;) {
+        int c = lex_peek_c(lx);
+        if (c == -1) return;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            lex_advance(lx); continue;
+        }
+        if (c == '/' && (lex_peek2(lx) == '/' || lex_peek2(lx) == '*')) {
+            if (lex_peek2(lx) == '/') {
+                /* 单行 */
+                while (lex_peek_c(lx) != -1 && lex_peek_c(lx) != '\n')
+                    lex_advance(lx);
+            } else {
+                /* 块注释（含文档注释，语义等价） */
+                lex_advance(lx); lex_advance(lx); /* 吃掉 / * */
+                int prev = 0;
+                while (lex_peek_c(lx) != -1) {
+                    int cc = lex_peek_c(lx);
+                    if (prev == '*' && cc == '/') { lex_advance(lx); break; }
+                    prev = cc;
+                    lex_advance(lx);
+                }
+            }
+            continue;
+        }
+        return;
+    }
+}
+
+/* ---------- 下一个 token ---------- */
+
+static mc_token lex_ident_or_keyword(mc_lexer *lx, mc_src_loc loc)
+{
+    size_t start = lx->pos;
+    while (isalnum(lex_peek_c(lx)) || lex_peek_c(lx) == '_')
+        lex_advance(lx);
+    size_t len = lx->pos - start;
+    enum mc_token_kind k = mc_keyword_lookup(lx->src + start, len);
+    return mk_token(lx, k, OP_NONE, lx->src + start, len, loc);
+}
+
+static mc_token lex_number(mc_lexer *lx, mc_src_loc loc)
+{
+    size_t start = lx->pos;
+    int is_float = 0;
+    if (lex_peek_c(lx) == '0' &&
+        (lex_peek2(lx) == 'x' || lex_peek2(lx) == 'X' ||
+         lex_peek2(lx) == 'b' || lex_peek2(lx) == 'B')) {
+        lex_advance(lx); lex_advance(lx); /* 0x / 0b */
+        while (isxdigit(lex_peek_c(lx)) || lex_peek_c(lx) == '_')
+            lex_advance(lx);
+    } else {
+        while (isdigit(lex_peek_c(lx)) || lex_peek_c(lx) == '_')
+            lex_advance(lx);
+        /* 小数或科学计数 */
+        if (lex_peek_c(lx) == '.' && isdigit(lex_peek2(lx))) {
+            is_float = 1;
+            lex_advance(lx);
+            while (isdigit(lex_peek_c(lx)) || lex_peek_c(lx) == '_')
+                lex_advance(lx);
+        }
+        if (lex_peek_c(lx) == 'e' || lex_peek_c(lx) == 'E') {
+            is_float = 1;
+            lex_advance(lx);
+            if (lex_peek_c(lx) == '+' || lex_peek_c(lx) == '-')
+                lex_advance(lx);
+            while (isdigit(lex_peek_c(lx)))
+                lex_advance(lx);
+        }
+    }
+    size_t len = lx->pos - start;
+    return mk_token(lx, is_float ? MTC_FLOAT : MTC_INT, OP_NONE,
+                    lx->src + start, len, loc);
+}
+
+static int lex_escape(mc_lexer *lx)
+{
+    /* 调用前已消费 '\' */
+    int c = lex_peek_c(lx);
+    if (c == -1) return 0;
+    lex_advance(lx);
+    switch (c) {
+        case 'n': case 'r': case 't': case '0':
+        case '\\': case '\'': case '"':
+            return 1;
+        case 'x': {
+            if (isxdigit(lex_peek_c(lx))) { lex_advance(lx); }
+            if (isxdigit(lex_peek_c(lx))) { lex_advance(lx); }
+            return 1;
+        }
+        default:
+            return 1; /* 原样字符，容错处理 */
+    }
+}
+
+static mc_token lex_char_literal(mc_lexer *lx, mc_src_loc loc)
+{
+    size_t start = lx->pos;
+    lex_advance(lx); /* ' */
+    int c = lex_peek_c(lx);
+    if (c == '\\') { lex_advance(lx); lex_escape(lx); }
+    else if (c == '\'') { /* 空字符，容错 */ }
+    else if (c != -1) { lex_advance(lx); }
+    if (lex_peek_c(lx) == '\'') lex_advance(lx);
+    else lex_error(lx, "unterminated character literal");
+    return mk_token(lx, MTC_CHAR, OP_NONE, lx->src + start, lx->pos - start, loc);
+}
+
+static mc_token lex_string_literal(mc_lexer *lx, mc_src_loc loc)
+{
+    size_t start = lx->pos;
+    lex_advance(lx); /* " */
+    for (;;) {
+        int c = lex_peek_c(lx);
+        if (c == -1 || c == '\n') {
+            lex_error(lx, "unterminated string literal");
+            break;
+        }
+        if (c == '\\') { lex_advance(lx); lex_escape(lx); continue; }
+        lex_advance(lx);
+        if (c == '"') break;
+    }
+    return mk_token(lx, MTC_STRING, OP_NONE, lx->src + start, lx->pos - start, loc);
+}
+
+static mc_token lex_punct(mc_lexer *lx, mc_src_loc loc)
+{
+    int c = lex_peek_c(lx);
+    int c2 = lex_peek2(lx);
+
+    switch (c) {
+        case ';': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_SEMI, ";", 1, loc);
+        case ',': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_COMMA, ",", 1, loc);
+        case '{': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_LBRACE, "{", 1, loc);
+        case '}': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_RBRACE, "}", 1, loc);
+        case '(': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_LPAREN, "(", 1, loc);
+        case ')': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_RPAREN, ")", 1, loc);
+        case '[': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_LBRACK, "[", 1, loc);
+        case ']': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_RBRACK, "]", 1, loc);
+        case '?': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_QUESTION, "?", 1, loc);
+        case '~': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_TILDE, "~", 1, loc);
+        case '@': lex_advance(lx); return mk_token(lx, MTC_AT, OP_NONE, "@", 1, loc);
+
+        case ':':
+            if (c2 == ':') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_DCOLON, "::", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_COLON, ":", 1, loc);
+
+        case '.':
+            if (c2 == '.' && lex_peek(lx, 2) == '.') {
+                lex_advance(lx); lex_advance(lx); lex_advance(lx);
+                return mk_token(lx, MTC_PUNCT, OP_ELLIPSIS, "...", 3, loc);
+            }
+            if (c2 == '*' && 0) { /* 不采用 .* */ }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_DOT, ".", 1, loc);
+
+        case '*':
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_MUL_ASSIGN, "*=", 2, loc); }
+            /* 单个 '*'。'**' 由 parser 按上下文组合：
+               - char** ：指针的指针 → '*','*'
+               - import x.** ：通配符 → '.','*','*' */
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_STAR, "*", 1, loc);
+
+        case '&':
+            if (c2 == '&') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_AND, "&&", 2, loc); }
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_AND_ASSIGN, "&=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_AMP, "&", 1, loc);
+
+        case '|':
+            if (c2 == '|') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_OR, "||", 2, loc); }
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_OR_ASSIGN, "|=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_PIPE, "|", 1, loc);
+
+        case '^':
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_XOR_ASSIGN, "^=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_CARET, "^", 1, loc);
+
+        case '+':
+            if (c2 == '+') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_INC, "++", 2, loc); }
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_ADD_ASSIGN, "+=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_PLUS, "+", 1, loc);
+
+        case '-':
+            if (c2 == '-') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_DEC, "--", 2, loc); }
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_SUB_ASSIGN, "-=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_MINUS, "-", 1, loc);
+
+        case '/':
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_DIV_ASSIGN, "/=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_SLASH, "/", 1, loc);
+
+        case '=':
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_EQ, "==", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_ASSIGN, "=", 1, loc);
+
+        case '!':
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_NEQ, "!=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_NOT, "!", 1, loc);
+
+        case '<':
+            if (c2 == '<') {
+                if (lex_peek(lx, 2) == '=') { lex_advance(lx); lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_SHL_ASSIGN, "<<=", 3, loc); }
+                lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_SHL, "<<", 2, loc);
+            }
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_LE, "<=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_LT, "<", 1, loc);
+
+        case '>':
+            if (c2 == '>') {
+                if (lex_peek(lx, 2) == '=') { lex_advance(lx); lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_SHR_ASSIGN, ">>=", 3, loc); }
+                lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_SHR, ">>", 2, loc);
+            }
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_GE, ">=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_GT, ">", 1, loc);
+
+        case '%':
+            if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_MOD_ASSIGN, "%=", 2, loc); }
+            lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_PERCENT, "%", 1, loc);
+
+        default:
+            lex_error(lx, "unexpected character");
+            lex_advance(lx);
+            return mk_token(lx, MTC_PUNCT, OP_NONE, "", 0, loc);
+    }
+}
+
+/* ---------- 对外接口 ---------- */
+
+/* 读取下一个 token（跳过空白/注释）。返回 token，调用者须 free 其 text */
+mc_token mc_lex_next_token(mc_lexer *lx)
+{
+    skip_ws_and_comments(lx);
+    mc_src_loc loc = { lx->line, lx->col };
+    int c = lex_peek_c(lx);
+    if (c == -1) {
+        mc_token t; memset(&t, 0, sizeof t);
+        t.kind = MTC_EOF; t.loc = loc;
+        return t;
+    }
+    if (isalpha(c) || c == '_') return lex_ident_or_keyword(lx, loc);
+    if (isdigit(c)) return lex_number(lx, loc);
+    if (c == '\'') return lex_char_literal(lx, loc);
+    if (c == '"') return lex_string_literal(lx, loc);
+    return lex_punct(lx, loc);
+}
+
+/* 词法错误查询：返回 1 表示出现错误 */
+int mc_lex_has_error(mc_lexer *lx) { return lx->err; }
+const char *mc_lex_error(mc_lexer *lx) { return lx->errbuf; }
+
+mc_lexer *mc_lexer_create(const char *src)
+{
+    mc_lexer *lx = (mc_lexer *)calloc(1, sizeof *lx);
+    if (!lx) return NULL;
+    lx->src = src;
+    lx->len = strlen(src);
+    lx->line = 1;
+    lx->col = 0;
+    return lx;
+}
+
+void mc_lexer_destroy(mc_lexer *lx) { free(lx); }

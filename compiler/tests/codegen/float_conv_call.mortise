@@ -1,0 +1,10 @@
+f64 widen(f64 x) { return x * 2.0; }
+f32 narrow(f32 x) { return x + 1.0; }
+/* 回归：实参按**形参宽度**规范化（f32→f64 加宽、f64→f32 收窄、整数→浮点） */
+s32 main(char** args) {
+    f32 a = 3.5;
+    f64 r1 = widen(a);        /* f32 实参 → f64 形参：7.0 */
+    f64 b = 3.5;
+    f32 r2 = narrow(b);       /* f64 实参 → f32 形参：4.5 */
+    return (s32)(r1 + r2);    /* 11 */
+}

@@ -1,0 +1,14 @@
+# 构建产物（make 生成：目标文件 / 依赖 / mortisec 可执行文件）
+compiler/build/
+*.o
+*.d
+
+# 测试临时产物（成功时由 Makefile 清理，失败排查时可能残留）
+*.elf
+*.s
+*.out
+
+# 编辑器 / 系统
+.DS_Store
+*.swp
+*~

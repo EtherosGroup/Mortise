@@ -1,0 +1,2 @@
+sema error: line 2 col 12: undefined identifier 'undefinedVar'
+semantic check failed: 1 error(s)

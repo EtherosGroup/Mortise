@@ -1,0 +1,22 @@
+/* sema.h — Mortise 语义 / 类型检查器
+ *
+ * 阶段：在语法分析（AST）之后、代码生成之前运行
+ * 职责：符号收集、类型解析、表达式/语句类型检查、错误报告（带源码位置）
+ *
+ * 当前范围（第一版）：
+ *  - 基础类型 + 类类型 + 指针/引用/数组
+ *  - 顶层函数 / 类（字段、方法、构造、析构、transform/from）
+ *  - 表达式：字面量、标识符、一元/二元/三元、赋值、调用、成员访问、new、显式转换
+ *  - 语句：变量声明、if/while/for/foreach/switch/return/throw/try-catch、块
+ *  - 错误：未定义符号、类型不匹配、参数数量/类型不符、return 类型不符等
+ */
+#ifndef MORTISE_SEMA_H
+#define MORTISE_SEMA_H
+
+#include "ast.h"
+
+/* 对翻译单元做语义/类型检查。返回错误数（0 = 无错误）
+ * 错误逐条打印到 stderr（含 行:列 与描述） */
+int mc_sema_check(const struct mc_node *root);
+
+#endif /* MORTISE_SEMA_H */

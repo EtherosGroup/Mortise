@@ -1,0 +1,17 @@
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    ~Elem() { this.p[0] = this.p[0] + 1; }
+}
+/* 回归：定长栈数组 `new Elem[3]` 中**未赋值**的元素槽必须被清零，
+ * 出作用域逐元素释放时会把栈上垃圾当作对象指针 __free/析构（崩溃或误计数） */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Elem[] es = new Elem[3];
+        es[0] = new Elem(a);      /* 仅槽 0、2 赋值；槽 1 保持为 0 */
+        es[2] = new Elem(a);
+    }   /* 只有 2 个非空槽被析构 → a[0] = 2 */
+    return a[0];   /* 2＝空槽被正确跳过；其它值/崩溃＝未清零 */
+}

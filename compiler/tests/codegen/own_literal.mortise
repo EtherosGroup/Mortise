@@ -1,0 +1,7 @@
+void take(char[] s) {   /* 数组形参：不自动释放（可能是静态/字符串字面量） */
+}
+s32 main(char** args) {
+    char[] msg = "hello";   /* 字符串字面量 → 不拥有，不释放 */
+    take(msg);              /* 传参不移动、不释放 msg */
+    return msg[0];          /* 'h' = 104 */
+}

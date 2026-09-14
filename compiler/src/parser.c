@@ -1,0 +1,1025 @@
+/* parser.c — Mortise 递归下降语法分析器
+ * 依据 mortise-spec.md (v0.2)
+ *  - 点分路径（package/import）允许关键字作路径段（用户已确认），如 mortise.util.annotation
+ *  - '**' 通配由 '.' '*','*' 组合识别；'char**' 为指针的指针（'*','*'）
+ */
+#define _POSIX_C_SOURCE 200809L
+#include "parser.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+static char g_errbuf[256];
+static int  g_err = 0;
+static unsigned g_cur_line, g_cur_col;
+static void set_err(const char *m) {
+    g_err = 1;
+    snprintf(g_errbuf, sizeof g_errbuf, "%s (line %u col %u)", m,
+             g_cur_line, g_cur_col);
+}
+const char *mc_parser_error(void) { return g_errbuf; }
+int         mc_parser_has_error(void) { return g_err; }
+
+/* ---------- 分配 ---------- */
+
+static struct mc_node *mk(enum mc_node_kind k, mc_src_loc loc)
+{
+    size_t sz = 0;
+    switch (k) {
+        case MCN_INT_LIT: sz = sizeof(struct mc_int_lit); break;
+        case MCN_FLOAT_LIT: sz = sizeof(struct mc_float_lit); break;
+        case MCN_STRING_LIT: case MCN_CHAR_LIT: sz = sizeof(struct mc_str_lit); break;
+        case MCN_BOOL_LIT: case MCN_IDENT: case MCN_NAMESPACE: sz = sizeof(struct mc_ident); break;
+        case MCN_PACKAGE: case MCN_LIBRARY: case MCN_IMPORT_SIMPLE: case MCN_IMPORT_NS: case MCN_IMPORT_STAR2:
+            sz = sizeof(struct mc_lexpath); break;
+        case MCN_ANNOT_DECL: sz = sizeof(struct mc_annot_decl); break;
+        case MCN_ANNOT_USE: sz = sizeof(struct mc_annot_use); break;
+        case MCN_CLASS: sz = sizeof(struct mc_class); break;
+        case MCN_ENUM_CONST: sz = sizeof(struct mc_enum_const); break;
+        case MCN_FIELD: case MCN_METHOD: case MCN_CONSTRUCTOR:
+        case MCN_DESTRUCTOR: case MCN_TRANSFORM: case MCN_FROM:
+            sz = sizeof(struct mc_member); break;
+        case MCN_OVERRIDE: sz = sizeof(struct mc_override); break;
+        case MCN_PARAM: sz = sizeof(struct mc_param); break;
+        case MCN_BLOCK: sz = sizeof(struct mc_block); break;
+        case MCN_VAR_DECL: sz = sizeof(struct mc_vardecl); break;
+        case MCN_IF: sz = sizeof(struct mc_if); break;
+        case MCN_FOR: sz = sizeof(struct mc_for); break;
+        case MCN_WHILE: sz = sizeof(struct mc_while); break;
+        case MCN_FOREACH: sz = sizeof(struct mc_foreach); break;
+        case MCN_SWITCH: sz = sizeof(struct mc_switch); break;
+        case MCN_CASE: sz = sizeof(struct mc_case); break;
+        case MCN_RETURN: sz = sizeof(struct mc_return); break;
+        case MCN_THROW: sz = sizeof(struct mc_throw); break;
+        case MCN_CONSTRUCT: sz = sizeof(struct mc_construct); break;
+        case MCN_TRY: sz = sizeof(struct mc_try); break;
+        case MCN_CATCH: sz = sizeof(struct mc_catch); break;
+        case MCN_EXPR_STMT: sz = sizeof(struct mc_stmtexpr); break;
+        case MCN_ASSIGN: sz = sizeof(struct mc_assign); break;
+        case MCN_BINARY: sz = sizeof(struct mc_binary); break;
+        case MCN_UNARY: case MCN_POSTFIX: sz = sizeof(struct mc_unary); break;
+        case MCN_CALL: sz = sizeof(struct mc_call); break;
+        case MCN_MEMBER: case MCN_NS_MEMBER: sz = sizeof(struct mc_memberx); break;
+        case MCN_INDEX: sz = sizeof(struct mc_index); break;
+        case MCN_NEW: sz = sizeof(struct mc_new); break;
+        case MCN_TERNARY: sz = sizeof(struct mc_ternary); break;
+        case MCN_CAST: sz = sizeof(struct mc_cast); break;
+        case MCN_TYPE: sz = sizeof(struct mc_type); break;
+        default: sz = sizeof(struct mc_node); break;
+    }
+    struct mc_node *n = (struct mc_node *)calloc(1, sz);
+    if (n) { n->kind = k; n->loc = loc; }
+    return n;
+}
+
+static struct mc_type *new_type(enum mc_type_kind tk, mc_src_loc loc)
+{
+    struct mc_type *t = (struct mc_type *)mk(MCN_TYPE, loc);
+    if (t) t->tkind = tk;
+    return t;
+}
+
+static void append(struct mc_node **head, struct mc_node **tail, struct mc_node *n)
+{
+    if (!n) return;
+    if (*head) (*tail)->next = n; else *head = n;
+    *tail = n;
+}
+static char *dups(const char *s, size_t n) { char *d = (char *)malloc(n+1); if(d){memcpy(d,s,n);d[n]=0;} return d; }
+static char *strdupz(const mc_token *t) { return t->text ? dups(t->text, strlen(t->text)) : strdup(""); }
+static char **append_str(char **arr, int *n, const char *s)
+{
+    char **na = (char **)realloc(arr, sizeof(char *) * (*n + 1));
+    na[*n] = strdup(s); (*n)++;
+    return na;
+}
+
+/* ---------- token 访问 ---------- */
+struct mc_parser { const mc_token *toks; int ntok, idx; };
+
+static const mc_token *ptok(const struct mc_parser *p, int off)
+{ int i = p->idx + off; return (i >= 0 && i < p->ntok) ? &p->toks[i] : NULL; }
+static const mc_token *cur(const struct mc_parser *p) {
+    const mc_token *t = ptok(p, 0);
+    if (t) { g_cur_line = t->loc.line; g_cur_col = t->loc.col; }
+    return t;
+}
+static int kcur(const struct mc_parser *p, int off, enum mc_token_kind k)
+{ const mc_token *t = ptok(p, off); return t && t->kind == k; }
+static int pcur(const struct mc_parser *p, int off, enum mc_punct_op op)
+{ const mc_token *t = ptok(p, off); return t && t->kind == MTC_PUNCT && t->op == op; }
+/* 按文本匹配标识符或关键字（处理未列入关键字表的词，如 in/finally） */
+static int tok_is(const struct mc_parser *p, int off, const char *name)
+{ const mc_token *t = ptok(p, off); return t && t->text && strcmp(t->text, name) == 0; }
+static void adv(struct mc_parser *p) { if (p->idx < p->ntok) p->idx++; }
+static const mc_token *expect_ident(struct mc_parser *p)
+{
+    const mc_token *t = cur(p);
+    if (!t || t->kind != MTC_IDENT) { set_err("expected identifier"); return NULL; }
+    adv(p); return t;
+}
+static int expect_punct(struct mc_parser *p, enum mc_punct_op op)
+{
+    const mc_token *t = cur(p);
+    if (!t || t->kind != MTC_PUNCT || t->op != op) { set_err("expected punctuation"); return 0; }
+    adv(p); return 1;
+}
+
+/* ---------- 前向声明 ---------- */
+static struct mc_type *parse_type(struct mc_parser *p);
+static struct mc_node *parse_stmt(struct mc_parser *p);
+static struct mc_node *parse_expr(struct mc_parser *p);
+
+/* ---------- 点分路径（允许关键字作段） ---------- */
+static int path_seg_ok(const mc_token *t)
+{
+    if (!t) return 0;
+    if (t->kind == MTC_IDENT) return 1;
+    /* 允许关键字作包/namespace 段（用户已确认），但不含 '@' 等 */
+    return t->kind > MTC_KW_PACKAGE && t->kind <= MTC_KW_THIS;
+}
+static struct mc_lexpath *parse_path_segs(struct mc_parser *p)
+{
+    mc_src_loc loc = cur(p)->loc;
+    struct mc_lexpath *lp = (struct mc_lexpath *)mk(MCN_PACKAGE, loc);
+    char **segs = NULL; int n = 0;
+    const mc_token *t = cur(p);
+    if (!path_seg_ok(t)) { set_err("expected path component"); return lp; }
+    segs = (char **)realloc(segs, sizeof(char *) * (n + 1));
+    segs[n++] = strdupz(t); adv(p);
+    while (pcur(p, 0, OP_DOT) && path_seg_ok(ptok(p, 1))) {
+        adv(p); /* . */
+        const mc_token *s2 = cur(p);
+        segs = (char **)realloc(segs, sizeof(char *) * (n + 1));
+        segs[n++] = strdupz(s2); adv(p);
+    }
+    lp->segs = segs; lp->nsegs = n;
+    lp->base.kind = MCN_IMPORT_SIMPLE; /* 由调用者改 */
+    return lp;
+}
+
+/* ---------- 类型 ---------- */
+static int type_name_token(const mc_token *t)
+{
+    if (!t) return 0;
+    if (t->kind == MTC_KW_VOID) return 1;
+    if (t->kind != MTC_IDENT) return 0;
+    static const char *ts[] = {"bool","char","u8","u16","u32","u64",
+        "s8","s16","s32","s64","f32","f64","usize","ssize","byte","dword","qword", NULL};
+    for (int i = 0; ts[i]; i++) if (t->text && strcmp(t->text, ts[i]) == 0) return 1;
+    return 0;
+}
+static struct mc_generics *parse_generics_if(struct mc_parser *p);
+
+static struct mc_type *parse_type(struct mc_parser *p)
+{
+    struct mc_type *ty = NULL;
+    const mc_token *t = cur(p);
+    if (!t) { set_err("expected type"); return NULL; }
+    mc_src_loc loc = t->loc;
+    if (t->kind == MTC_KW_VOID) { ty = new_type(MT_PRIMARY, loc); ty->name = strdup("void"); adv(p); }
+    else if (t->kind == MTC_IDENT) { ty = new_type(MT_PRIMARY, loc); ty->name = strdupz(t); adv(p); }
+    else { set_err("expected type name"); return NULL; }
+    ty->generics = parse_generics_if(p);
+    for (;;) {
+        if (pcur(p, 0, OP_STAR)) { adv(p); struct mc_type *w = new_type(MT_PTR, loc); w->elem = ty; ty = w; }
+        else if (pcur(p, 0, OP_AMP)) { adv(p); struct mc_type *w = new_type(MT_REF, loc); w->elem = ty; ty = w; }
+        else if (pcur(p, 0, OP_LBRACK)) {
+            adv(p);
+            struct mc_type *w = new_type(MT_ARRAY, loc);
+            w->elem = ty;
+            if (pcur(p, 0, OP_RBRACK)) { adv(p); }   /* 空数组 [] */
+            else { w->size = parse_expr(p); expect_punct(p, OP_RBRACK); }  /* 定长 [size] */
+            ty = w;
+        }
+        else break;
+    }
+    return ty;
+}
+static struct mc_generics *parse_generics_if(struct mc_parser *p)
+{
+    if (!pcur(p, 0, OP_LT)) return NULL;
+    const mc_token *tl = cur(p); mc_src_loc loc = tl ? tl->loc : (mc_src_loc){0,0};
+    adv(p); /* < */
+    struct mc_generics *g = (struct mc_generics *)calloc(1, sizeof *g);
+    g->base.kind = MCN_TYPE; g->base.loc = loc;
+    struct mc_node *head = NULL, *tail = NULL;
+    for (;;) {
+        const mc_token *tn = expect_ident(p);
+        if (!tn) return g;
+        struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, tn->loc);
+        pa->name = strdupz(tn);
+        if (kcur(p, 0, MTC_KW_EXTENDS)) { adv(p); pa->type = parse_type(p); }
+        append(&head, &tail, (struct mc_node *)pa);
+        if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
+        break;
+    }
+    if (!expect_punct(p, OP_GT)) {}
+    g->params = head;
+    return g;
+}
+
+/* ---------- 参数 / 实参列表 ---------- */
+static struct mc_node *parse_params(struct mc_parser *p)
+{
+    if (!expect_punct(p, OP_LPAREN)) return NULL;
+    struct mc_node *head = NULL, *tail = NULL;
+    if (pcur(p, 0, OP_RPAREN)) { adv(p); return head; }
+    for (;;) {
+        struct mc_type *ty = parse_type(p);
+        int varargs = 0;
+        if (pcur(p, 0, OP_ELLIPSIS)) { adv(p); varargs = 1; }
+        const mc_token *tn = expect_ident(p);
+        if (!tn) break;
+        struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, tn->loc);
+        pa->type = ty; pa->name = strdupz(tn); pa->varargs = varargs;
+        append(&head, &tail, (struct mc_node *)pa);
+        if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
+        break;
+    }
+    if (!expect_punct(p, OP_RPAREN)) {}
+    return head;
+}
+static struct mc_node *parse_expr_list(struct mc_parser *p)
+{
+    struct mc_node *head = NULL, *tail = NULL;
+    if (pcur(p, 0, OP_RPAREN)) { adv(p); return head; }
+    for (;;) {
+        struct mc_node *e = parse_expr(p);
+        append(&head, &tail, e);
+        if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
+        break;
+    }
+    expect_punct(p, OP_RPAREN);
+    return head;
+}
+
+/* ---------- 注解 ---------- */
+static struct mc_node *parse_annot_use(struct mc_parser *p)
+{
+    const mc_token *at = cur(p); mc_src_loc loc = at ? at->loc : (mc_src_loc){0,0};
+    adv(p); /* @ */
+    const mc_token *tn = expect_ident(p);
+    if (!tn) return NULL;
+    struct mc_annot_use *a = (struct mc_annot_use *)mk(MCN_ANNOT_USE, loc);
+    a->name = strdupz(tn);
+    if (pcur(p, 0, OP_LPAREN)) { adv(p); a->args = parse_expr_list(p); }
+    return (struct mc_node *)a;
+}
+
+/* ---------- 修饰符 ---------- */
+static enum mc_access parse_access(struct mc_parser *p)
+{
+    enum mc_access a = MA_NONE;
+    if (kcur(p, 0, MTC_KW_PUBLIC)) { a = MA_PUBLIC; adv(p); }
+    else if (kcur(p, 0, MTC_KW_PRIVATE)) { a = MA_PRIVATE; adv(p); }
+    else if (kcur(p, 0, MTC_KW_SELF)) { a = MA_SELF; adv(p); }
+    return a;
+}
+
+/* 前向 */
+static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access,
+                                      int is_final, int is_abstract, struct mc_node *annots);
+static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
+                                   int is_final, int is_copy, enum mc_class_kind ckind,
+                                   struct mc_node *annots);
+
+/* ---------- 复合语句（{ ... }） ---------- */
+static int is_eof(const mc_token *t) { return !t || t->kind == MTC_EOF; }
+static struct mc_node *parse_compound(struct mc_parser *p);
+static struct mc_node *parse_body_list(struct mc_parser *p) { return parse_compound(p); }
+
+static struct mc_node *parse_compound(struct mc_parser *p)
+{
+    const mc_token *t = cur(p); mc_src_loc loc = t ? t->loc : (mc_src_loc){0,0};
+    if (!expect_punct(p, OP_LBRACE)) return NULL;
+    struct mc_node *head = NULL, *tail = NULL;
+    while (!pcur(p, 0, OP_RBRACE) && cur(p) && !is_eof(cur(p)) && !g_err)
+        append(&head, &tail, parse_stmt(p));
+    if (cur(p)) expect_punct(p, OP_RBRACE);
+    struct mc_block *b = (struct mc_block *)mk(MCN_BLOCK, loc);
+    b->body = head;
+    return (struct mc_node *)b;
+}
+
+/* ---------- 类成员 ---------- */
+static struct mc_node *parse_member(struct mc_parser *p, const char *className)
+{
+    struct mc_node *annots = NULL, *atail = NULL;
+    while (kcur(p, 0, MTC_AT)) append(&annots, &atail, parse_annot_use(p));
+
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    enum mc_access access = parse_access(p);
+    int is_final = 0, is_abstract = 0;
+    if (kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); }
+    if (kcur(p, 0, MTC_KW_ABSTRACT)) { is_abstract = 1; adv(p); }
+    /* 'self' 可作实例成员标记出现在类型前（如 `final self f64 k`） */
+    if (kcur(p, 0, MTC_KW_SELF)) adv(p);
+
+    /* override <iface>::<method> <ret> <name>(params) {} */
+    if (kcur(p, 0, MTC_KW_OVERRIDE)) {
+        adv(p);
+        struct mc_override *o = (struct mc_override *)mk(MCN_OVERRIDE, loc);
+        const mc_token *iface = expect_ident(p);
+        if (iface) o->iface = strdupz(iface);
+        expect_punct(p, OP_DCOLON);
+        const mc_token *im = expect_ident(p);
+        if (im) o->iface_method = strdupz(im);
+        o->type = parse_type(p);
+        const mc_token *nm = expect_ident(p);
+        if (nm) o->name = strdupz(nm);
+        o->params = parse_params(p);
+        o->body = parse_body_list(p);
+        return (struct mc_node *)o;
+    }
+
+    /* 析构 ~Name() */
+    if (pcur(p, 0, OP_TILDE)) {
+        adv(p);
+        const mc_token *dn = expect_ident(p);
+        struct mc_member *m = (struct mc_member *)mk(MCN_DESTRUCTOR, loc);
+        if (dn) m->name = strdupz(dn);
+        m->params = parse_params(p);
+        m->body = parse_body_list(p);
+        return (struct mc_node *)m;
+    }
+    /* transform / from */
+    if (kcur(p, 0, MTC_KW_TRANSFORM)) {
+        adv(p);
+        struct mc_member *m = (struct mc_member *)mk(MCN_TRANSFORM, loc);
+        m->access = access;
+        m->type = parse_type(p);
+        m->body = parse_body_list(p);
+        return (struct mc_node *)m;
+    }
+    if (kcur(p, 0, MTC_KW_FROM)) {
+        adv(p);
+        struct mc_member *m = (struct mc_member *)mk(MCN_FROM, loc);
+        m->access = access;
+        m->type = parse_type(p);
+        const mc_token *vn = expect_ident(p);
+        if (vn) m->from_var = strdupz(vn);
+        m->body = parse_body_list(p);
+        return (struct mc_node *)m;
+    }
+    /* 构造函数：ident 紧跟 '(' 且名字==类名（或任意，宽松） */
+    const mc_token *c0 = cur(p);
+    if (c0 && c0->kind == MTC_IDENT && pcur(p, 1, OP_LPAREN)) {
+        struct mc_member *m = (struct mc_member *)mk(MCN_CONSTRUCTOR, loc);
+        m->name = strdupz(c0);
+        adv(p);
+        m->params = parse_params(p);
+        m->body = parse_body_list(p);
+        m->annot_uses = annots;
+        return (struct mc_node *)m;
+    }
+    /* 字段或方法 */
+    struct mc_type *ty = parse_type(p);
+    const mc_token *nm = expect_ident(p);
+    if (!nm) return NULL;
+    struct mc_member *m = (struct mc_member *)mk(MCN_METHOD, loc);
+    m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
+    m->type = ty; m->name = strdupz(nm); m->annot_uses = annots;
+    if (pcur(p, 0, OP_LPAREN)) {  /* 方法 */
+        m->params = parse_params(p);
+        if (pcur(p, 0, OP_LBRACE)) {
+            m->body = parse_body_list(p);
+        } else {
+            expect_punct(p, OP_SEMI);   /* 无体方法（接口 / 抽象） */
+            m->is_abstract = 1;
+        }
+        m->base.kind = MCN_METHOD;
+    } else {                      /* 字段 */
+        m->base.kind = MCN_FIELD;
+        if (pcur(p, 0, OP_ASSIGN)) { adv(p); m->init = parse_expr(p); }
+        expect_punct(p, OP_SEMI);
+    }
+    (void)className;
+    return (struct mc_node *)m;
+}
+
+/* ---------- 函数 ---------- */
+static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access,
+                                      int is_final, int is_abstract, struct mc_node *annots)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    struct mc_type *ret = parse_type(p);
+    const mc_token *nm = expect_ident(p);
+    if (!nm) return NULL;
+    struct mc_member *m = (struct mc_member *)mk(MCN_METHOD, loc);
+    m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
+    m->type = ret; m->name = strdupz(nm); m->annot_uses = annots;
+    m->params = parse_params(p);
+    m->body = parse_body_list(p);
+    return (struct mc_node *)m;
+}
+
+/* ---------- annotation 声明 ---------- */
+static struct mc_node *parse_annot_decl(struct mc_parser *p, enum mc_access access)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    adv(p); /* annotation */
+    struct mc_annot_decl *a = (struct mc_annot_decl *)mk(MCN_ANNOT_DECL, loc);
+    a->access = access;
+    const mc_token *nm = expect_ident(p);
+    if (nm) a->name = strdupz(nm);
+    if (kcur(p, 0, MTC_KW_EXTENDS)) {
+        adv(p);
+        for (;;) {
+            const mc_token *b = expect_ident(p);
+            if (b) a->extends = append_str(a->extends, &a->nextends, b->text);
+            if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
+            break;
+        }
+    }
+    expect_punct(p, OP_LBRACE);
+    struct mc_node *head = NULL, *tail = NULL;
+    while (!pcur(p, 0, OP_RBRACE) && !is_eof(cur(p)) && !g_err) {
+        const mc_token *before = cur(p);          /* 防止不前进导致死循环 */
+        if (kcur(p, 0, MTC_KW_SELF)) adv(p);       /* 注解参数可用 self 前缀 */
+        struct mc_type *ty = parse_type(p);
+        const mc_token *pn = expect_ident(p);
+        if (pn == NULL) { set_err("expected annotation parameter name"); break; }
+        struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, pn ? pn->loc : loc);
+        pa->type = ty; if (pn) pa->name = strdupz(pn);
+        if (pcur(p, 0, OP_ASSIGN)) { adv(p); parse_expr(p); }  /* 默认值，暂只跳过 */
+        expect_punct(p, OP_SEMI);
+        append(&head, &tail, (struct mc_node *)pa);
+        if (cur(p) == before) { set_err("annotation member did not advance"); break; }
+    }
+    if (!is_eof(cur(p))) expect_punct(p, OP_RBRACE);
+    a->params = head;
+    return (struct mc_node *)a;
+}
+
+/* ---------- class ---------- */
+static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
+                                   int is_final, int is_copy, enum mc_class_kind ckind,
+                                   struct mc_node *annots)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    adv(p); /* class / interface / abstract / enum */
+    struct mc_class *c = (struct mc_class *)mk(MCN_CLASS, loc);
+    c->access = access; c->is_final = is_final; c->is_copy = is_copy;
+    c->ckind = ckind;
+    c->annot_uses = annots;
+    const mc_token *nm = expect_ident(p);
+    if (nm) c->name = strdupz(nm);
+    c->generics = parse_generics_if(p);
+    if (kcur(p, 0, MTC_KW_EXTENDS)) {
+        adv(p);
+        const mc_token *b = expect_ident(p);
+        if (b) c->parent = strdupz(b);
+    }
+    if (kcur(p, 0, MTC_KW_IMPLEMENTS)) {
+        adv(p);
+        struct mc_node *ihead = NULL, *itail = NULL;
+        do {
+            const mc_token *in = expect_ident(p);
+            if (in) {
+                struct mc_ident *id = (struct mc_ident *)mk(MCN_IDENT, loc);
+                id->name = strdupz(in);
+                append(&ihead, &itail, (struct mc_node *)id);
+            }
+        } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));
+        c->implements = ihead;
+    }
+    expect_punct(p, OP_LBRACE);
+    struct mc_node *mhead = NULL, *mtail = NULL;
+    if (ckind == MCK_ENUM) {
+        /* 枚举常量：Name / Name = value / Name(args) */
+        while (!pcur(p, 0, OP_RBRACE) && !is_eof(cur(p)) && !g_err) {
+            const mc_token *cn = expect_ident(p);
+            if (!cn) break;
+            struct mc_enum_const *ec = (struct mc_enum_const *)mk(MCN_ENUM_CONST, cn->loc);
+            ec->name = strdupz(cn);
+            if (pcur(p, 0, OP_ASSIGN)) { adv(p); ec->value = parse_expr(p); }
+            else if (pcur(p, 0, OP_LPAREN)) { adv(p); ec->value = parse_expr_list(p); }
+            append(&mhead, &mtail, (struct mc_node *)ec);
+            if (pcur(p, 0, OP_COMMA)) adv(p);
+        }
+    } else {
+        while (!pcur(p, 0, OP_RBRACE) && !is_eof(cur(p)) && !g_err)
+            append(&mhead, &mtail, parse_member(p, c->name));
+    }
+    if (!is_eof(cur(p))) expect_punct(p, OP_RBRACE);
+    c->members = mhead;
+    return (struct mc_node *)c;
+}
+
+/* ---------- 变量声明语句 ---------- */
+static int looks_like_decl(struct mc_parser *p)
+{
+    const mc_token *t = cur(p);
+    if (!t) return 0;
+    if (t->kind == MTC_KW_FINAL) return 1;
+    if (t->kind == MTC_KW_VOID || t->kind == MTC_IDENT) {
+        /* 扫描类型（含 * & [] 后缀），看是否后跟标识符 */
+        int i = 0;
+        const mc_token *tt = ptok(p, i);
+        if (tt && (tt->kind == MTC_KW_VOID || tt->kind == MTC_IDENT)) {
+            i++;
+            for (;;) {
+                const mc_token *s = ptok(p, i);
+                if (s && s->kind == MTC_PUNCT && (s->op == OP_STAR || s->op == OP_AMP)) { i++; continue; }
+                if (s && s->kind == MTC_PUNCT && s->op == OP_LBRACK) {
+                    i++;
+                    while (ptok(p, i) && !(ptok(p, i)->kind == MTC_PUNCT && ptok(p, i)->op == OP_RBRACK)) i++;
+                    if (ptok(p, i)) i++;
+                    continue;
+                }
+                if (s && s->kind == MTC_PUNCT && s->op == OP_LT) {
+                    /* 跳过泛型实参 <...> */
+                    i++;
+                    int depth = 1;
+                    while (ptok(p, i) && depth > 0) {
+                        const mc_token *g = ptok(p, i);
+                        if (g->kind == MTC_PUNCT && g->op == OP_LT) depth++;
+                        else if (g->kind == MTC_PUNCT && g->op == OP_GT) depth--;
+                        i++;
+                    }
+                    continue;
+                }
+                break;
+            }
+            const mc_token *n = ptok(p, i);
+            if (n && n->kind == MTC_IDENT) return 1;
+        }
+    }
+    return 0;
+}
+static struct mc_node *parse_var_decl_stmt(struct mc_parser *p)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    struct mc_vardecl *v = (struct mc_vardecl *)mk(MCN_VAR_DECL, loc);
+    if (kcur(p, 0, MTC_KW_FINAL)) { v->is_final = 1; adv(p); }
+    v->type = parse_type(p);
+    const mc_token *nm = expect_ident(p);
+    if (nm) v->name = strdupz(nm);
+    if (pcur(p, 0, OP_ASSIGN)) { adv(p); v->init = parse_expr(p); }
+    expect_punct(p, OP_SEMI);
+    return (struct mc_node *)v;
+}
+
+/* ---------- 控制流语句 ---------- */
+static struct mc_node *parse_if(struct mc_parser *p)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+    adv(p); expect_punct(p, OP_LPAREN);
+    struct mc_if *n = (struct mc_if *)mk(MCN_IF, loc);
+    n->cond = parse_expr(p);
+    expect_punct(p, OP_RPAREN);
+    n->then_body = parse_stmt(p);
+    if (kcur(p, 0, MTC_KW_ELSE)) { adv(p); n->else_body = parse_stmt(p); }
+    return (struct mc_node *)n;
+}
+static struct mc_node *parse_for(struct mc_parser *p)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+    adv(p); expect_punct(p, OP_LPAREN);
+    struct mc_for *n = (struct mc_for *)mk(MCN_FOR, loc);
+    if (pcur(p, 0, OP_SEMI)) adv(p);
+    else n->init = parse_stmt(p);
+    if (!pcur(p, 0, OP_SEMI)) n->cond = parse_expr(p);
+    expect_punct(p, OP_SEMI);
+    if (!pcur(p, 0, OP_RPAREN)) n->step = parse_expr(p);
+    expect_punct(p, OP_RPAREN);
+    n->body = parse_stmt(p);
+    return (struct mc_node *)n;
+}
+static struct mc_node *parse_while(struct mc_parser *p)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+    adv(p); expect_punct(p, OP_LPAREN);
+    struct mc_while *n = (struct mc_while *)mk(MCN_WHILE, loc);
+    n->cond = parse_expr(p);
+    expect_punct(p, OP_RPAREN);
+    n->body = parse_stmt(p);
+    return (struct mc_node *)n;
+}
+static struct mc_node *parse_foreach(struct mc_parser *p)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+    adv(p); expect_punct(p, OP_LPAREN);
+    struct mc_foreach *n = (struct mc_foreach *)mk(MCN_FOREACH, loc);
+    struct mc_vardecl *v = (struct mc_vardecl *)mk(MCN_VAR_DECL, loc);
+    v->type = parse_type(p);
+    const mc_token *nm = expect_ident(p);
+    if (nm) v->name = strdupz(nm);
+    n->var = (struct mc_node *)v;
+    if (tok_is(p, 0, "in")) adv(p);
+    n->col = parse_expr(p);
+    expect_punct(p, OP_RPAREN);
+    n->body = parse_stmt(p);
+    return (struct mc_node *)n;
+}
+static struct mc_node *parse_switch(struct mc_parser *p)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+    adv(p); expect_punct(p, OP_LPAREN);
+    struct mc_switch *n = (struct mc_switch *)mk(MCN_SWITCH, loc);
+    n->expr = parse_expr(p);
+    expect_punct(p, OP_RPAREN);
+    expect_punct(p, OP_LBRACE);
+    struct mc_node *chead = NULL, *ctail = NULL;
+    while (!pcur(p, 0, OP_RBRACE) && !is_eof(cur(p)) && !g_err) {
+        struct mc_case *ca = (struct mc_case *)mk(MCN_CASE, cur(p)->loc);
+        if (kcur(p, 0, MTC_KW_CASE)) {
+            adv(p); ca->value = parse_expr(p);
+        } else if (kcur(p, 0, MTC_KW_DEFAULT)) {
+            adv(p);
+        } else { set_err("expected case"); break; }
+        expect_punct(p, OP_COLON);
+        struct mc_node *bh = NULL, *bt = NULL;
+        while (!pcur(p, 0, OP_RBRACE) && !kcur(p, 0, MTC_KW_CASE) && !kcur(p, 0, MTC_KW_DEFAULT) && !is_eof(cur(p)) && !g_err)
+            append(&bh, &bt, parse_stmt(p));
+        ca->body = bh;
+        append(&chead, &ctail, (struct mc_node *)ca);
+    }
+    if (!is_eof(cur(p))) expect_punct(p, OP_RBRACE);
+    n->cases = chead;
+    return (struct mc_node *)n;
+}
+static struct mc_node *parse_try(struct mc_parser *p)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+    adv(p);
+    struct mc_try *n = (struct mc_try *)mk(MCN_TRY, loc);
+    n->body = parse_stmt(p);
+    struct mc_node *ch = NULL, *ct = NULL;
+    while (kcur(p, 0, MTC_KW_CATCH)) {
+        adv(p); expect_punct(p, OP_LPAREN);
+        struct mc_catch *c = (struct mc_catch *)mk(MCN_CATCH, cur(p)->loc);
+        if (pcur(p, 0, OP_ELLIPSIS)) {
+            adv(p);   /* catch (...) 通配 */
+            c->type = NULL; c->var = NULL;
+        } else {
+            c->type = parse_type(p);
+            const mc_token *vn = expect_ident(p);
+            if (vn) c->var = strdupz(vn);
+        }
+        expect_punct(p, OP_RPAREN);
+        c->body = parse_stmt(p);
+        append(&ch, &ct, (struct mc_node *)c);
+    }
+    n->catches = ch;
+    if (tok_is(p, 0, "finally")) { adv(p); n->finally_body = parse_stmt(p); }
+    return (struct mc_node *)n;
+}
+
+static struct mc_node *parse_stmt(struct mc_parser *p)
+{
+    const mc_token *t = cur(p);
+    if (!t || t->kind == MTC_EOF) return NULL;
+    switch (t->kind) {
+        case MTC_KW_IF: return parse_if(p);
+        case MTC_KW_FOR: return parse_for(p);
+        case MTC_KW_WHILE: return parse_while(p);
+        case MTC_KW_FOREACH: return parse_foreach(p);
+        case MTC_KW_SWITCH: return parse_switch(p);
+        case MTC_KW_TRY: return parse_try(p);
+        case MTC_KW_RETURN: {
+            const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+            adv(p);
+            struct mc_return *r = (struct mc_return *)mk(MCN_RETURN, loc);
+            if (!pcur(p, 0, OP_SEMI)) r->value = parse_expr(p);
+            expect_punct(p, OP_SEMI);
+            return (struct mc_node *)r;
+        }
+        case MTC_KW_THROW: {
+            const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+            adv(p);
+            struct mc_throw *th = (struct mc_throw *)mk(MCN_THROW, loc);
+            th->value = parse_expr(p);
+            expect_punct(p, OP_SEMI);
+            return (struct mc_node *)th;
+        }
+        case MTC_KW_CONSTRUCT: {
+            const mc_token *t0 = cur(p); mc_src_loc loc = t0->loc;
+            adv(p);
+            struct mc_construct *c = (struct mc_construct *)mk(MCN_CONSTRUCT, loc);
+            struct mc_node *head = NULL, *tail = NULL;
+            for (;;) {
+                struct mc_node *e = parse_expr(p);
+                append(&head, &tail, e);
+                if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
+                break;
+            }
+            c->args = head;
+            expect_punct(p, OP_SEMI);
+            return (struct mc_node *)c;
+        }
+        case MTC_KW_BREAK: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_BREAK, loc); }
+        case MTC_KW_CONTINUE: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_CONTINUE, loc); }
+        case MTC_PUNCT:
+            if (t->op == OP_LBRACE) return parse_compound(p);
+            break;
+        default: break;
+    }
+    if (looks_like_decl(p)) return parse_var_decl_stmt(p);
+    /* 表达式语句 */
+    mc_src_loc loc = t->loc;
+    struct mc_stmtexpr *e = (struct mc_stmtexpr *)mk(MCN_EXPR_STMT, loc);
+    e->expr = parse_expr(p);
+    expect_punct(p, OP_SEMI);
+    return (struct mc_node *)e;
+}
+
+/* ---------- 表达式（优先级爬升） ---------- */
+static int is_binary_op(enum mc_punct_op op)
+{
+    switch (op) {
+        case OP_OR: case OP_AND: case OP_PIPE: case OP_CARET: case OP_AMP:
+        case OP_EQ: case OP_NEQ: case OP_LT: case OP_GT: case OP_LE: case OP_GE:
+        case OP_SHL: case OP_SHR: case OP_PLUS: case OP_MINUS:
+        case OP_STAR: case OP_SLASH: case OP_PERCENT:
+            return 1;
+        default: return 0;
+    }
+}
+static int is_assign_op(enum mc_punct_op op)
+{
+    switch (op) {
+        case OP_ASSIGN: case OP_ADD_ASSIGN: case OP_SUB_ASSIGN: case OP_MUL_ASSIGN:
+        case OP_DIV_ASSIGN: case OP_MOD_ASSIGN: case OP_AND_ASSIGN: case OP_OR_ASSIGN:
+        case OP_XOR_ASSIGN: case OP_SHL_ASSIGN: case OP_SHR_ASSIGN:
+            return 1;
+        default: return 0;
+    }
+}
+static int is_unary_op(enum mc_punct_op op)
+{
+    switch (op) {
+        case OP_NOT: case OP_TILDE: case OP_MINUS: case OP_PLUS:
+        case OP_AMP: case OP_STAR: case OP_INC: case OP_DEC:
+            return 1;
+        default: return 0;
+    }
+}
+static int prec(enum mc_punct_op op)
+{
+    switch (op) {
+        case OP_OR: return 1;
+        case OP_AND: return 2;
+        case OP_PIPE: return 3;
+        case OP_CARET: return 4;
+        case OP_AMP: return 5;
+        case OP_EQ: case OP_NEQ: return 6;
+        case OP_LT: case OP_GT: case OP_LE: case OP_GE: return 7;
+        case OP_SHL: case OP_SHR: return 8;
+        case OP_PLUS: case OP_MINUS: return 9;
+        case OP_STAR: case OP_SLASH: case OP_PERCENT: return 10;
+        default: return 0;
+    }
+}
+
+static long long parse_int_val(const mc_token *t)
+{
+    const char *s = t->text;
+    if (s[0]=='0' && (s[1]=='x'||s[1]=='X')) return strtoll(s+2, NULL, 16);
+    if (s[0]=='0' && (s[1]=='b'||s[1]=='B')) return strtoll(s+2, NULL, 2);
+    return strtoll(s, NULL, 10);
+}
+
+static struct mc_node *parse_primary(struct mc_parser *p);
+static struct mc_node *parse_unary(struct mc_parser *p);
+static struct mc_node *parse_binary(struct mc_parser *p, int minprec);
+static struct mc_node *parse_ternary(struct mc_parser *p);
+static struct mc_node *parse_assign(struct mc_parser *p);
+static struct mc_node *parse_assign(struct mc_parser *p);
+
+static struct mc_node *parse_postfix(struct mc_parser *p)
+{
+    struct mc_node *e = parse_primary(p);
+    for (;;) {
+        if (pcur(p, 0, OP_DOT)) {
+            adv(p); const mc_token *nm = expect_ident(p);
+            struct mc_memberx *m = (struct mc_memberx *)mk(MCN_MEMBER, e ? e->loc : (mc_src_loc){0,0});
+            m->obj = e; if (nm) m->name = strdupz(nm); e = (struct mc_node *)m;
+        } else if (pcur(p, 0, OP_DCOLON)) {
+            adv(p); const mc_token *nm = expect_ident(p);
+            struct mc_memberx *m = (struct mc_memberx *)mk(MCN_NS_MEMBER, e ? e->loc : (mc_src_loc){0,0});
+            m->obj = e; if (nm) m->name = strdupz(nm); e = (struct mc_node *)m;
+        } else if (pcur(p, 0, OP_LBRACK)) {
+            adv(p);
+            struct mc_index *x = (struct mc_index *)mk(MCN_INDEX, e ? e->loc : (mc_src_loc){0,0});
+            x->obj = e; x->idx = parse_expr(p); expect_punct(p, OP_RBRACK);
+            e = (struct mc_node *)x;
+        } else if (pcur(p, 0, OP_LPAREN)) {
+            adv(p);
+            struct mc_call *c = (struct mc_call *)mk(MCN_CALL, e ? e->loc : (mc_src_loc){0,0});
+            c->fn = e; c->args = parse_expr_list(p);
+            e = (struct mc_node *)c;
+        } else if (pcur(p, 0, OP_INC) || pcur(p, 0, OP_DEC)) {
+            enum mc_punct_op op = cur(p)->op; mc_src_loc loc = cur(p)->loc; adv(p);
+            struct mc_unary *u = (struct mc_unary *)mk(MCN_POSTFIX, loc);
+            u->op = op; u->operand = e; e = (struct mc_node *)u;
+        } else break;
+    }
+    return e;
+}
+static struct mc_node *parse_primary(struct mc_parser *p)
+{
+    const mc_token *t = cur(p);
+    if (!t) { set_err("expected expression"); return NULL; }
+    switch (t->kind) {
+        case MTC_INT: { struct mc_int_lit *n = (struct mc_int_lit *)mk(MCN_INT_LIT, t->loc); n->value = parse_int_val(t); adv(p); return (struct mc_node *)n; }
+        case MTC_FLOAT: { struct mc_float_lit *n = (struct mc_float_lit *)mk(MCN_FLOAT_LIT, t->loc); n->value = strtod(t->text,NULL); adv(p); return (struct mc_node *)n; }
+        case MTC_STRING: { struct mc_str_lit *n = (struct mc_str_lit *)mk(MCN_STRING_LIT, t->loc); n->text = strdupz(t); adv(p); return (struct mc_node *)n; }
+        case MTC_CHAR: { struct mc_str_lit *n = (struct mc_str_lit *)mk(MCN_CHAR_LIT, t->loc); n->text = strdupz(t); adv(p); return (struct mc_node *)n; }
+        case MTC_KW_TRUE: { struct mc_ident *n = (struct mc_ident *)mk(MCN_BOOL_LIT, t->loc); n->name = strdup("true"); adv(p); return (struct mc_node *)n; }
+        case MTC_KW_FALSE: { struct mc_ident *n = (struct mc_ident *)mk(MCN_BOOL_LIT, t->loc); n->name = strdup("false"); adv(p); return (struct mc_node *)n; }
+        case MTC_KW_NULL: adv(p); return mk(MCN_NULL_LIT, t->loc);
+        case MTC_KW_THIS: adv(p); return mk(MCN_THIS, t->loc);
+        case MTC_KW_SUPER: adv(p); return mk(MCN_SUPER, t->loc);
+        case MTC_KW_NEW: {
+            adv(p);
+            struct mc_new *n = (struct mc_new *)mk(MCN_NEW, t->loc);
+            n->type = (struct mc_node *)parse_type(p);
+            if (pcur(p, 0, OP_LPAREN)) { adv(p); n->args = parse_expr_list(p); }
+            return (struct mc_node *)n;
+        }
+        case MTC_IDENT: { struct mc_ident *n = (struct mc_ident *)mk(MCN_IDENT, t->loc); n->name = strdupz(t); adv(p); return (struct mc_node *)n; }
+        case MTC_PUNCT:
+            if (t->op == OP_LPAREN) {
+                /* 显式转换：(类型) 表达式 —— 仅当括号内是内置类型名时判定为转换 */
+                const mc_token *t1 = ptok(p, 1);
+                const mc_token *t2 = ptok(p, 2);
+                if (t1 && t2 && type_name_token(t1) &&
+                    t2->kind == MTC_PUNCT && t2->op == OP_RPAREN) {
+                    adv(p); /* (*/
+                    struct mc_type *ty = parse_type(p);
+                    expect_punct(p, OP_RPAREN);
+                    struct mc_node *operand = parse_unary(p);
+                    struct mc_cast *c = (struct mc_cast *)mk(MCN_CAST, t->loc);
+                    c->type = ty; c->operand = operand;
+                    return (struct mc_node *)c;
+                }
+                adv(p);
+                struct mc_node *e = parse_expr(p);
+                expect_punct(p, OP_RPAREN);
+                return e;
+            }
+            break;
+        default: break;
+    }
+    set_err("unexpected token in expression");
+    return NULL;
+}
+static struct mc_node *parse_unary(struct mc_parser *p)
+{
+    const mc_token *t = cur(p);
+    if (t && t->kind == MTC_PUNCT && is_unary_op(t->op)) {
+        enum mc_punct_op op = t->op; mc_src_loc loc = t->loc; adv(p);
+        struct mc_unary *u = (struct mc_unary *)mk(MCN_UNARY, loc);
+        u->op = op; u->operand = parse_unary(p);
+        return (struct mc_node *)u;
+    }
+    return parse_postfix(p);
+}
+static struct mc_node *parse_binary(struct mc_parser *p, int minprec)
+{
+    struct mc_node *lhs = parse_unary(p);
+    for (;;) {
+        const mc_token *t = cur(p);
+        if (!t || t->kind != MTC_PUNCT || !is_binary_op(t->op)) break;
+        int pr = prec(t->op);
+        if (pr < minprec) break;
+        enum mc_punct_op op = t->op; mc_src_loc loc = t->loc; adv(p);
+        struct mc_node *rhs = parse_binary(p, pr + 1);
+        struct mc_binary *b = (struct mc_binary *)mk(MCN_BINARY, loc);
+        b->op = op; b->l = lhs; b->r = rhs;
+        lhs = (struct mc_node *)b;
+    }
+    return lhs;
+}
+static struct mc_node *parse_ternary(struct mc_parser *p)
+{
+    struct mc_node *c = parse_binary(p, 1);
+    if (pcur(p, 0, OP_QUESTION)) {
+        mc_src_loc loc = cur(p)->loc; adv(p);
+        struct mc_node *a = parse_expr(p);
+        expect_punct(p, OP_COLON);
+        struct mc_node *b = parse_expr(p);
+        struct mc_ternary *t = (struct mc_ternary *)mk(MCN_TERNARY, loc);
+        t->cond = c; t->a = a; t->b = b;
+        return (struct mc_node *)t;
+    }
+    return c;
+}
+static struct mc_node *parse_assign(struct mc_parser *p)
+{
+    struct mc_node *lhs = parse_ternary(p);
+    const mc_token *t = cur(p);
+    if (t && t->kind == MTC_PUNCT && is_assign_op(t->op)) {
+        enum mc_punct_op op = t->op; mc_src_loc loc = t->loc; adv(p);
+        struct mc_node *rhs = parse_assign(p);
+        struct mc_assign *a = (struct mc_assign *)mk(MCN_ASSIGN, loc);
+        a->op = op; a->l = lhs; a->r = rhs;
+        return (struct mc_node *)a;
+    }
+    return lhs;
+}
+static struct mc_node *parse_expr(struct mc_parser *p) { return parse_assign(p); }
+
+/* ---------- import ---------- */
+static struct mc_node *parse_import(struct mc_parser *p)
+{
+    struct mc_lexpath *path = parse_path_segs(p);
+    if (pcur(p, 0, OP_DCOLON)) {
+        adv(p);
+        if (pcur(p, 0, OP_STAR)) { adv(p); path->base.kind = MCN_IMPORT_NS; }
+        else {
+            const mc_token *nm = expect_ident(p);
+            if (nm) {
+                path->segs = (char **)realloc(path->segs, sizeof(char *) * (path->nsegs + 1));
+                path->segs[path->nsegs++] = strdupz(nm);
+            }
+            path->base.kind = MCN_IMPORT_SIMPLE;
+        }
+    } else if (pcur(p, 0, OP_DOT) && pcur(p, 1, OP_STAR) && pcur(p, 2, OP_STAR)) {
+        adv(p); adv(p); adv(p);
+        path->base.kind = MCN_IMPORT_STAR2;
+    } else {
+        path->base.kind = MCN_IMPORT_SIMPLE;
+    }
+    expect_punct(p, OP_SEMI);
+    return (struct mc_node *)path;
+}
+
+/* ---------- 顶层项 ---------- */
+static struct mc_node *parse_top_item(struct mc_parser *p)
+{
+    struct mc_node *annots = NULL, *atail = NULL;
+    while (kcur(p, 0, MTC_AT)) append(&annots, &atail, parse_annot_use(p));
+
+    const mc_token *t = cur(p);
+    if (!t || t->kind == MTC_EOF) return NULL;
+    switch (t->kind) {
+        case MTC_KW_PACKAGE: {
+            adv(p);
+            struct mc_lexpath *lp = parse_path_segs(p);
+            lp->base.kind = MCN_PACKAGE;
+            expect_punct(p, OP_SEMI);
+            return (struct mc_node *)lp;
+        }
+        case MTC_KW_LIBRARY: {
+            /* library namespace <名>; —— 声明 <名> 为库命名空间。所有同名 namespace 必须统一为 library */
+            adv(p);
+            if (!kcur(p, 0, MTC_KW_NAMESPACE)) { set_err("expected 'namespace' after 'library'"); return NULL; }
+            adv(p);
+            const mc_token *lnm = expect_ident(p);
+            struct mc_lexpath *lp = (struct mc_lexpath *)mk(MCN_LIBRARY, t->loc);
+            if (lnm) {
+                lp->nsegs = 1;
+                lp->segs = (char **)calloc(1, sizeof(char *));
+                lp->segs[0] = strdupz(lnm);
+            }
+            expect_punct(p, OP_SEMI);
+            return (struct mc_node *)lp;
+        }
+        case MTC_KW_IMPORT: { adv(p); return parse_import(p); }
+        case MTC_KW_NAMESPACE: {
+            adv(p);
+            const mc_token *nm = expect_ident(p);
+            struct mc_ident *id = (struct mc_ident *)mk(MCN_NAMESPACE, t->loc);
+            if (nm) id->name = strdupz(nm);
+            expect_punct(p, OP_SEMI);
+            return (struct mc_node *)id;
+        }
+        case MTC_KW_ANNOTATION: return parse_annot_decl(p, MA_NONE);
+        default: break;
+    }
+    enum mc_access access = parse_access(p);
+    int is_final = 0, is_copy = 0;
+    if (kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); }
+    if (kcur(p, 0, MTC_KW_COPY)) { is_copy = 1; adv(p); }
+    if (kcur(p, 0, MTC_KW_ABSTRACT)) {
+        adv(p); /* abstract 类：可后跟 class 或直接类名；class 由 parse_class 消费 */
+        return parse_class(p, access, is_final, is_copy, MCK_ABSTRACT, annots);
+    }
+    if (kcur(p, 0, MTC_KW_CLASS))
+        return parse_class(p, access, is_final, is_copy, MCK_CLASS, annots);
+    if (kcur(p, 0, MTC_KW_INTERFACE))
+        return parse_class(p, access, is_final, is_copy, MCK_INTERFACE, annots);
+    if (kcur(p, 0, MTC_KW_ENUM))
+        return parse_class(p, access, is_final, is_copy, MCK_ENUM, annots);
+    if (kcur(p, 0, MTC_KW_ANNOTATION))
+        return parse_annot_decl(p, access);
+    return parse_function(p, access, is_final, 0, annots);
+}
+
+/* ---------- 入口 ---------- */
+struct mc_node *mc_parse(const mc_token *toks, int ntok)
+{
+    g_err = 0; g_errbuf[0] = 0;
+    struct mc_parser p; p.toks = toks; p.ntok = ntok; p.idx = 0;
+    struct mc_node *head = NULL, *tail = NULL;
+    while (cur(&p) && cur(&p)->kind != MTC_EOF && !g_err) {
+        struct mc_node *n = parse_top_item(&p);
+        if (n) append(&head, &tail, n);
+    }
+    if (g_err) return NULL;
+    return head;
+}

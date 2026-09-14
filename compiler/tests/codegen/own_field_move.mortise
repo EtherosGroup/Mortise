@@ -1,0 +1,7 @@
+class Inner { self s32 x; Inner(s32 v){ this.x=v; } ~Inner(){ this.x = this.x + 100; } }
+class W { self Inner inner; W(Inner v){ this.inner = v; } }   /* v 经 move 进字段 */
+s32 main(char** args){
+    Inner in = new Inner(5);
+    W w = new W(in);          /* in move 进 w.inner */
+    return w.inner.x;         /* 正确（字段拥有）应 5；若形参过早释放则被 dtor 改成 105 */
+}

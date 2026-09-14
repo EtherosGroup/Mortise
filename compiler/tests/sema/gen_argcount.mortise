@@ -1,0 +1,6 @@
+package t;
+class List<T> { }
+void main(char** args) {
+    List<s32, s64> l = new List<s32, s64>;
+    return;
+}

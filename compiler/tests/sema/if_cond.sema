@@ -1,0 +1,2 @@
+sema error: line 1 col 15: if condition must be bool
+semantic check failed: 1 error(s)

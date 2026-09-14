@@ -1,0 +1,13 @@
+class Inner {
+    self s32[] p;
+    Inner(s32[] t) { this.p = t; }
+    ~Inner() { this.p[0] = this.p[0] + 1; }
+}
+Inner make(s32[] t) { return new Inner(t); }
+/* 回归：把拥有值的表达式语句丢弃（`make(a);`）时必须当场析构/释放，避免无人接管的临时对象泄漏 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    make(a);            /* 丢弃返回值 → 析构 + __free 恰好一次 */
+    return a[0];        /* 1＝已释放；0＝泄漏 */
+}

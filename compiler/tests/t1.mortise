@@ -1,0 +1,5 @@
+package t;
+void f(char[] s) {
+  char[] a;
+  return;
+}

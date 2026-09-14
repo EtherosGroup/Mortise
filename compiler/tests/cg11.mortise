@@ -1,0 +1,11 @@
+class Counter {
+    self s32 count;
+    void inc(s32 n) { this.count = this.count + n; }
+    s32 get() { return this.count; }
+}
+s32 main(char** args) {
+    Counter c = new Counter;
+    c.inc(5);
+    c.inc(3);
+    return c.get();
+}

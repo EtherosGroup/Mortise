@@ -1,0 +1,7 @@
+class Pt { self s32 x; Pt(s32 v0){ this.x=v0; } }
+s32 main(char** args) {
+    Pt p = new Pt(1);
+    final Pt& r = &p;      /* r 借用 p */
+    p = new Pt(2);         /* 借用期间重新赋值 → 应报错 */
+    return p.x;
+}

@@ -1,0 +1,3 @@
+build/
+tests/fixtures/*.out
+tests/fixtures/*.ast.out

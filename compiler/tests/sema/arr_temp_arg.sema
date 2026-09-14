@@ -1,0 +1,2 @@
+sema error: line 4 col 8: temporary array cannot be passed to an array parameter (array parameters are borrowed views); bind it to a variable first
+semantic check failed: 1 error(s)

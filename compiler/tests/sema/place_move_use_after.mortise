@@ -1,0 +1,9 @@
+class Pt { self s32 x; Pt(s32 v) { this.x = v; } }
+class W {
+    self Pt p;
+    W(Pt v) { this.p = v; }
+    s32 bad() {
+        Pt a = this.p;      /* 从 this.p 移出所有权 */
+        return this.p.x;    /* 已移出 → 不得再读取 */
+    }
+}

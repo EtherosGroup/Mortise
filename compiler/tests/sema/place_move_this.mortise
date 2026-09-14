@@ -1,0 +1,5 @@
+class W {
+    self s32 x;
+    W(s32 v) { this.x = v; }
+    W clone_bad() { return this; }   /* 按值返回 this（借用内容）→ 不可移出 */
+}

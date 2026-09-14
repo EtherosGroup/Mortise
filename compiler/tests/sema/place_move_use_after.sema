@@ -1,0 +1,2 @@
+sema error: line 7 col 15: use of moved value 'this.p'
+semantic check failed: 1 error(s)

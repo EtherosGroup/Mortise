@@ -1,0 +1,16 @@
+class Res { self s32 v; Res(s32 v0){this.v=v0;} ~Res(){this.v=this.v+1;} }
+/* 回归：continue 跳过循环体部分后清理链/栈正确恢复；异常回绕仍析构 try 内对象 */
+s32 main(char** args) {
+    s32 sum = 0;
+    for (s32 i = 0; i < 4; i = i + 1) {
+        if (i == 2) continue;
+        sum = sum + 4;
+    }
+    try {
+        Res x = new Res(5);
+        throw 1;
+    } catch (s32 e) {
+        /* 析构副作用：x 对象块在回绕中被释放（此处不可直接观察），仅验证不崩溃 */
+    }
+    return sum + 1;   /* i=0,1,3 → sum=12 → 13 */
+}

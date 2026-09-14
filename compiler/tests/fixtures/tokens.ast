@@ -1,0 +1,30 @@
+import mortise.util.annotation.data.Getter;
+import mortise.util.annotation.data.Setter;
+import mortise.util.annotation.data::*;
+import tenon.system.**;
+copy class Point {
+    field self s32 x;
+    field final f64 k = 0.5;
+}
+namespace demo;
+func void use_all() {
+  {
+    var u64 hexv = 255;
+    var u64 binv = 10;
+    var f64 eps = 1e-10;
+    var char nl = '\n';
+    var char quote = '\'';
+    var char bs = '\\';
+    var char[] s = "tab\there";
+    var s32 a = 3;
+    var s32 b = 4;
+    var s32 c = ((a << 2) | ((b & ~3) >> 1));
+    var bool ok = (((a >= 3) && (b <= 4)) || !(a == b));
+    for (var s32 i = 0;
+ (i < 10); i++)
+    {
+      if (((i % 2) == 0))
+      continue;
+    }
+  }
+}

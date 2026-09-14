@@ -1,0 +1,5 @@
+class Pt { self s32 x; Pt(s32 v) { this.x = v; } s32 getX() { return this.x; } }
+/* 回归：`new Pt(3).getX()` 的接收者是 new 表达式，此前静态类型未知 → 回退 `call getX`（未定义符号） */
+s32 main(char** args) {
+    return new Pt(3).getX();   /* 3 */
+}

@@ -1,0 +1,13 @@
+class Pt { self s32 x; Pt(s32 v0){ this.x=v0; } s32 getX(){ return this.x; } }
+class Box { self Pt inner; Box(s32 v0){ this.inner=new Pt(v0); } }
+s32 main(char** args){
+    Box b = new Box(7);
+    s32 a = b.inner.x;          /* 读嵌套字段 → 7 */
+    b.inner.x = a + 3;          /* 写嵌套字段 → 10 */
+    Pt[] arr = new Pt[2];
+    arr[0] = new Pt(50);
+    arr[1] = new Pt(60);
+    s32 c = arr[1].x;           /* 下标结果的字段 → 60 */
+    s32 d = b.inner.getX();     /* 嵌套对象方法调用 → 10 */
+    return b.inner.x + c + d - 60;   /* 10 + 60 + 10 - 60 = 20 */
+}

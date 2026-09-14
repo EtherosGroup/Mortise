@@ -1,0 +1,202 @@
+# Mortise 编译器（mortisec）
+
+用 C 实现 Mortise 语言的编译器，目标后端为 Tenon（x86_64）ELF。
+
+## 当前进度
+
+**前端第一阶段 — 词法分析器 + 语法分析器 + AST（已完成，已测试）**
+
+- `src/token.h`：token 类型、标点/运算符编码、源码位置。
+- `src/lexer.c`：完整词法——全部关键字、运算符（含 `::`、`...`）、
+  整数（十进制 / `0x` / `0b`）、浮点、字符/字符串字面量与转义、三种注释。
+- `src/ast.h` / `src/ast.c`：AST 定义与打印/释放。
+- `src/parser.c`：递归下降语法分析器，覆盖核心语法——
+  包 / 库(`library namespace …;`) / 导入(含 `.`、`::member`、`::*`、`.**`) / 命名空间 / 注解声明与使用 /
+  class / copy class / interface(接口类) / abstract(抽象类) / enum(枚举类) / 泛型(`<T extends …>`) /
+  继承(extends) / 实现接口(implements + override) / 构造 / 析构 / 方法(含无体抽象方法) / 字段(self/final) /
+  transform / from(含 `construct` 简写) / 控制流(if/else, for/while/foreach, switch/case, break/continue/return,
+  try/catch(含 `catch(...)`)/finally, throw) / 显式转换 `(类型)表达式` / 完整运算符与优先级（三目、位、逻辑、移位、赋值）。
+- `src/main.c`：驱动 CLI。`mortisec <file>` 打印 token 流；`mortisec --parse <file>` 打印 AST；
+  `mortisec --check <file>` 运行语义/类型检查；`mortisec --emit <file>` 生成 x86_64 汇编。
+
+**前端第二阶段 — 语义 / 类型检查（已完成，已测试）**
+
+- `src/sema.h` / `src/sema.c`：符号表（作用域链）、类型解析与兼容性判断、表达式/语句类型检查。
+- 覆盖：基础类型 + 类类型 + 指针/引用/数组；顶层函数 / 类（字段、方法、构造、析构、transform/from）；
+  表达式（字面量、标识符、一元/二元/三元、赋值、调用、成员访问、`new`、显式转换）；
+  语句（变量声明、if/while/for/foreach/switch/return/throw/try-catch、块）。
+- 错误：未定义符号、未知类型、类型不匹配、参数数量/类型不符、return 类型不符、条件非 bool 等，均带 行:列。
+
+**前端第三阶段 — 所有权/借用检查 + 注解展开 + 泛型（已完成，已测试）**
+
+- **所有权/借用**：移动语义（赋值/传参/返回移动，移动后使用报错）；借用（`&` 可变独占、`final Foo&` 不可变可多并存、借用冲突、借用期间不可移动）。
+- **注解展开**：`@Getter`/`@Setter`/`@Data` 在语义阶段生成 getter/setter 并附加到类成员（`final` 字段不生成 setter）。
+- **泛型**：`class<T extends Bound>` 声明与约束校验；`Foo<s32>` 使用与类型参数数量校验；泛型方法调用/返回的类型替换。
+- **定长数组**：`new Type[size]`（`size` 为整数表达式，非整数报错）；`new Type[]` 空数组。
+
+**后端 — 代码生成（进行中，已测试）**
+
+- `src/codegen.h` / `src/codegen.c`：AST → x86_64 汇编（Intel 语法）。
+- 入口 `_start` 调用 `main` 后 `hlt`（裸机 Tenon ELF）。
+- 已支持：顶层函数、参数、局部变量、`return`、`if/else`、`while`、`for`、`foreach`、
+  `switch/case/default`、`break`/`continue`、表达式语句、算术（`+ - * / %`）、
+  比较（`< <= > >= == !=`）、逻辑短路（`&& ||`）、位运算（`& | ^ << >>`）、赋值、
+  函数调用（System V 传参）、类（字段、方法、构造、`this`、`new` 栈上分配）、
+  定长数组（`new Type[size]` 栈上分配、下标读写 `a[i]`、`foreach` 遍历）、
+  运行时数组 & 堆分配（`new Type[e]` 当 `e` 为运行时表达式时走内置**可释放堆分配器**：`.bss` 堆区 +
+  空闲链表 `__alloc`（首次适应，可从 `__heap_cur` 扩展）+ `__free`（归还空闲链表）；
+  数组带长度头，块首存元素个数、数组指针取块首+8；`foreach` 对运行时数组从
+  `[base-8]` 读长度遍历，支持 f32/f64/类等元素类型、`new Type[n]` 直接作 foreach 集合）、
+  浮点（`f32`/`f64`：SSE 指令、`xmm` 传参/返回、字面量常量池、算术/比较、`(f64)/(s32)` 等显式转换；
+   **隐式数值转换**：f32↔f64 互转与整数→浮点自动转换（浮点→整数仍需显式转换），实参按**形参宽度**、返回值按**返回类型宽度**、
+   存储按目标宽度规范化，混合宽度运算/比较提升到较宽者——统一由 `gen_float_expr` 发射 `cvtss2sd`/`cvtsd2ss`/`cvtsi2s*`；
+   回归 `float_conv_assign` / `float_conv_call` / `float_conv_ret` / `float_conv_elem` / `float_mixed_ops`）、
+  字符串字面量（`.data` 段字节池、转义解码、`lea` 取址）、
+  继承/接口（基类字段布局、虚表 `vtable` + 全局方法槽位保证接口/实现槽位一致、`override` 动态分派、
+  子类→基类赋值兼容）、泛型实例化（按具体类型参数在码生阶段做单态化，为每个实例生成具体函数/字段布局）、
+  异常 `try/catch/throw`（`setjmp`/`longjmp` 式异常帧、嵌套 try、跨函数抛出、`finally`）、
+  析构 `~Class()`（块作用域退出 / `return` / 函数结束时反向调用 `~Class` 释放资源；支持泛型类析构）、
+  **Rust 式所有权**（运行时堆数组 `new T[e]` 局部变量作用域退出自动 `__free`；普通类局部变量/按值形参
+  析构自动释放——带析构类调 `~Class`，**无析构类** `new`/move 局部变量也 __free 对象块；赋值 `b=a` /
+  初始化 `T b=a` / 传参 / 返回 按 **move** 转移所有权——源槽位置 0，作用域退出时
+  `__free`/`~Class` 跳过已转移的槽位，杜绝双重释放；`__free` 归还空闲链表复用）、
+  **`new 类` 走堆分配**（`__alloc(size)` + 设虚表 + 构造器，对象在堆上可安全按值跨函数返回 / move；
+  析构 `~Class()`（释放内部资源）后 `__free` 对象块；`copy class` 复制类型保持栈上值语义，不追踪）。
+   **异常路径资源释放 / 作用域感知回绕**：`try/catch/throw` 维护两条运行时链——`__cleanup_top`
+   作用域/函数清理帧链 + `__exc_top` try 帧链；`throw` 统一回绕器沿清理链逐帧析构 `try` 作用域与沿途
+   每个函数/块作用域拥有的变量，直到 try 的清理边界再经落地 handler 恢复 setjmp 落 catch。函数序言压函数
+   清理帧（存入口链值供 `return` 恢复）、每个拥有变量的块作用域压块清理帧、`break`/`continue`/`switch`
+   跳越块作用域时由循环入口快照恢复栈与清理链——从而**异常不再泄漏**同函数或跨函数（被调用方）作用域中
+   `new` 出来的拥有块 / 需要析构的对象；回归用例见 `own_try_leak` / `own_try_callee` / `own_try_break` /
+   `own_try_continue`。
+   **数组元素为拥有类**（运行时数组 `new T[n]` 的元素槽存指向堆对象的指针，8B）：`new T[n]` 分配后先清零
+   元素槽（未赋值槽为 0，可安全跳过），销毁时逐非空槽调用元素 `~dtor`（若类带析构）再 `__free` 元素对象块，
+   最后 `__free` 数组块——普通作用域退出与**异常回绕**两条路径都覆盖；下标记在被调用方保护的 `rbx` 并从
+   数组变量槽每轮重取基址/个数（避免析构/`__free` 函数调用破坏计数器），并**跨 `~dtor` 调用显式保存/恢复 `rbx`**
+   （否则 dtor 体内部的嵌套元素释放循环会覆盖下标 → 外层漏释放）。回归用例 `own_arr_clselem` /
+   `own_arr_clselem_try` / `own_arr_clselem_nested`。
+   **定长栈数组元素释放**（`new T[字面量]` 走栈内联，数组本身在栈上）：元素为拥有类时，创建时先清零元素槽
+   （未赋值槽为 0，释放循环可安全跳过），退出作用域 / 异常回绕时逐元素 `~dtor`（若带析构）+ `__free` 元素对象块，
+   **不** `__free` 数组本身。与运行时数组共用同一个逐元素释放发射器 `emit_release_elem_loop`（元素数：定长取
+   编译期常量，运行时取 `[base-8]`；跨 `~dtor` 调用保存/恢复 `rbx` 以支持嵌套释放）。回归用例 `own_arr_stack` /
+   `own_arr_stack_try` / `own_arr_stack_gap` / `own_arr_stack_nested`。
+   **字段级所有权 / 递归 drop**：非复制类对象在字段末尾预留一个「拥有字段掩码」字（位 i 表示字段 i
+   拥有）。经 `new`（新拥有的值）写入字段时置位、写其它（借用，如 ctor 按值传参）时清位——从而对象销毁时
+   drop 胶水按掩码**递归释放**确认为拥有的字段（数组 `__free`；非复制类字段 call `~dtor` 后 `__free`，再
+   `__free` 对象块）。既有「字段=借用」的共享数组模式不受影响（位未置则不释放）。回归用例 `own_field`。
+   字段写入时：存 `new`（新拥有值）或从「被拥有变量」**move 进字段** → 置拥有位（并置 0 源槽，避免其作用域
+   退出时重复释放）；存借用（数组/标量字段，或来源为非拥有值的写入）→ 清位。
+   既有「字段=借用」的共享数组模式不受影响（数组/标量字段不判为拥有）。回归 `own_field` / `own_field_move` /
+   `own_field_move_rel`。
+   **无析构普通类形参同样按值接收所有权**（与 sema 的 `is_owning_type` 一致：按值传普通类即 move）：函数/方法/
+   构造器形参在函数内拥有对象块、退出时 `__free`（`this` 始终为借用，不拥有）；调用点（普通调用 + `new` 构造器
+   调用，**含泛型特化类的构造器**）对「拥有来源的实参变量」置 0 槽位移交所有权。由此经形参 move 进字段
+   （`this.f = v`）时字段掩码位正确置位，修掉「无析构类形参不被标为拥有 → 字段未拥有 → 实参出块即释放、
+   字段悬空」的 bug（泛型构造器此前还因只查 `g_root` 而漏判 move → 双重析构）。回归
+   `own_field_move_nodtor` / `own_method_move_nodtor` / `own_param_free_nodtor` / `own_generic_ctor_move`。
+   **按值使用 place = 所有权移出（Rust 式闭环）**：实参 / 初始化 / 赋值 / 返回 / `throw` 里，只要目标是拥有类，
+   右侧若是**位置**（变量 / 字段 / 数组元素 / 三元分支 / 显式转换）就把该位置移出——成员清「拥有字段掩码位」并把字段置 0、
+   元素清槽、变量置 0 槽位；sema 同步记账（`move_place` + 本函数内的 moved 路径表 + 静态 `owns` 标记），
+   于是「移出后再读取」在编译期报 `use of moved value`，重新赋值即重新初始化可再用，从借用内容（`this`/`T&`/foreach 与
+   catch 变量）移出报 `cannot move out of borrowed content`，未初始化使用报 `use of possibly-uninitialized value`。
+   调用结果 / place 移出 / 三元 / 转换初始化局部变量即**接管所有权**（消除此前的泄漏），表达式语句里被丢弃的拥有值
+   （`make(a);`）也会当场析构释放。回归 `own_place_arg_move` / `own_place_init_move` / `own_place_return_move` /
+   `own_elem_arg_move` / `own_place_reinit` / `own_ternary_move` / `own_call_ret_own` / `own_discard_temp` /
+   `own_uninit_then_assign` + sema `place_move_*`。
+   **零参构造器与 `Type(args)` 构造调用**：类声明了构造器就一定会被调用（`new P()` / `P()` 此前从不调用 `P()`）；
+   表达式 `Type(args)` 与 `new Type(args)` 等价（规范 `throw <异常类型>(参数)` 的形式）。回归 `ctor_zeroarg` + sema `ctor_argcount`。
+   **类异常（规范第 12 章）**：`throw Ex(args);` / `throw Ex;` / `throw x;` 抛出的异常是类实例并**按值移动**——
+   抛出方交出所有权（源位置置 0），catch 变量按值接收并拥有该异常（try 入口清零其槽位，未触发 catch 时安全跳过），
+   异常对象在外层作用域结束时释放恰好一次。**多个 catch 自上而下做类型分派**：类类型按 `__exc_matches` 做 is-a 判定
+   （父类链 + 每级 `implements` 接口虚表列表）、基本类型（含浮点）只匹配非对象异常、`catch (...)` 通配兜底；
+   未命中则异常原值继续向外传播（`__rethrow`）。**浮点异常**同样支持（抛出时规范为 f64 位模式，catch 侧按声明宽度转回）。
+   回归 `exc_class_throw` / `exc_throw_var_move` / `exc_type_dispatch` / `exc_wildcard_float` / `exc_rethrow_unmatched`。
+   **数组块所有权**：拥有数组 move 时块随变量转移（源失效）、调用返回的**堆运行时数组**由调用方接管（消除整类泄漏）、
+   两条护栏（禁止返回定长栈数组、禁止堆数组临时量按值传给数组形参）——判定由 sema 与码生共用的语法分析
+   （`ast.c` 的 `mc_expr_is_fresh_heap_array` / `mc_fn_returns_owned_array`）保证一致。回归
+   `own_arr_ret_own` / `own_arr_arg_view` + sema `arr_move_use_after` / `arr_ret_stack` / `arr_temp_arg`。
+- **引用 / 借用 `Foo&` 码生**：引用类型 `T&` 是 8 字节指针（非拥有别名），`Pt p = new Pt()` 的 `p` 本身就是指向堆
+  对象的指针，故 `&p` = 拷贝该指针并标记借用。sema：成员访问 / 方法调用可经 `T&`（取其被引用类型）；`&expr` 产生
+  `T&`；`void change(Pt& f)` 需显式 `bump(&p)`（Rust 风格）；调用实参的 `&var` 为**临时借用**（调用结束恢复，
+  故 `bump(&p); p.x` 可用）；`final T& r = &p` 为不可变借用，借用期间重新赋值 / 再次可变借用报错（`cannot assign/
+  borrow ... while borrowed`）。码生：`class_type_name` 识别 `MT_REF`，getter 可 `Pt& getP(){ return &this.field; }`
+  （读出不转移所有权），`change(Foo& f)` 就地修改可达。回归 `own_ref` / `own_ref_getter` / sema `ref_borrow`。
+  嵌套成员访问已支持：码生新增「表达式→静态类型」解析（变量 / `this` / 成员 / 下标 / 调用结果 / `&`），
+  成员读 / 写与方法分派统一按对象表达式求指针再取 `[ptr+offset]`——故 `b.inner.x`、`arr[i].x`、
+  `b.getP().x`、`b.inner.getX()` 均可。回归 `own_nested` / `own_nested_chain`。
+- **直接生成 Tenon ELF**：`src/elf.h` / `src/elf.c` 内置一台受限 x86_64 汇编器 + ELF64 写入器，
+  直接把后端发射的 Intel 汇编文本组装并链接为静态 `ET_EXEC`（无需外部 `gcc`/`ld`）。
+  两遍扫描（计量→布局→编码），支持全部后端指令形态（mov/lea/alu/跳转/SSE 浮点（含 `movss/movsd/addss/…/ucomiss/
+  cvtsi2ss/cvtsd2ss/cvtss2sd/cvttss2si/xorpd`）/`setcc`（含 `setb/setbe/setae`）/`imul`/`shl`/`syscall` 等）、
+  两个 `PT_LOAD`（`.text` RX / `.rodata+.data+.bss` RW，RW 段放在文本页之后避免内核降为 NX），
+  符号表/节表齐全。`mortisec --elf <file>` 直接输出可运行 ELF。
+- 栈帧：局部变量栈槽（8 字节对齐）、帧 16 字节对齐（保证嵌套调用前 rsp 对齐）、块作用域追踪。
+
+## 设计决策
+
+- **`**` 的二义性**：`char**`（指针的指针，如 `s32 main(char** args)`）与
+  `import pkg.**`（全 namespace 通配）都含 `**`。lexer 把 `*` 逐个发出（`OP_STAR`），
+  由 parser 按上下文组合：`. **` 为通配，类型后缀为指针。
+
+- **关键字 `annotation` 与包名 `mortise.util.annotation`**：用户已确认采用方案 A——
+  点分导入路径的包/namespace 段允许出现关键字（`path_seg_ok` 放行关键字）。
+
+- **成员 `self` 的两种用法**：既可作访问修饰符（`self s32 x;`）也可作实例成员标记
+  （`final self f64 k`，位于 `final` 之后、类型之前），parser 在类型前跳过多余 `self`。
+
+- **`in` / `finally`** 未列入关键字表，lexer 按标识符切；parser 用 `tok_is` 按文本匹配。
+
+- **接口 / 系统调用路线（用户已确认）**：**没有**顶层 `syscall` / `implement` 声明关键字。
+  系统调用/服务一律通过**接口类**（`interface`）+ 类内 `implements` + `override` 表达；
+  `interface` / `abstract` / `enum` 均为类种类，走 `parse_class`。`final`=不可继承、`abstract`=不可直接实例化，二者互斥。
+
+- **`transform` / `from` 语义**：`transform` 体内 `v` 即 `this`；`from` 体内 `construct v1, v2, v3;`
+  是 `return new <本类>(v1, v2, v3);` 的简写，`v1..` 为 `this` 的字段。
+
+- **动态库 `.lib`**：`library namespace <名>;` 声明该命名的 namespace 编成 `.lib`（无 `main` 默认按库处理）。
+  要求同编译单元内**所有同名 namespace 都必须统一为 library**（普通 `namespace <名>;` 与 `library namespace <名>;`
+  混用会报一致性错误）；`.lib` 的多文件合并编译为后续工作。
+  `.lib` = 单一 ELF 共享对象 + `.mortise` 元数据段（符号/类型/所有权签名、泛型实例、注解表、
+  syscall 登记、依赖清单、ABI 版本）。查找顺序：本工程源码 > 系统库目录，缺则编译期报错。
+  详见 `mortise-spec.md` 第 15.4 节。
+
+## 构建与测试
+
+```bash
+make              # 生成 build/mortisec（gcc -Wall -Wextra，零警告）
+make test         # test-lex + test-parse + test-sema + test-codegen 全部回归
+make test-lex     # 词法回归
+make test-parse   # 语法（AST）回归
+make test-sema    # 语义/类型检查回归
+make test-codegen # 代码生成回归（--emit → gcc/ld 托管 ELF → 运行比对退出码）
+make test-codegen-elf # 直接生成 ELF 回归（mortisec --elf，内置汇编器，不依赖 gcc/ld）
+```
+
+`tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、
+`spec.mortise`（语法核心覆盖：泛型/接口类/抽象类/枚举类/implements+override/控制流/异常/注解声明）、
+`lib.mortise`（`library namespace` 声明 + 接口类 + 类 + 函数）。
+`tests/sema/`：语义回归（合法程序 + 类型错误 + 所有权/借用 + 注解展开 + 泛型）。
+`tests/codegen/`：代码生成回归（`.mortise` + `.exit` 期望退出码），同一批夹具
+既跑 `test-codegen`（外部 gcc/ld 托管路径）也跑 `test-codegen-elf`（内置汇编器直接生成 ELF），
+两条路径退出码一致。
+
+## 待做
+
+- 代码生成扩展：泛型特化内存复用（目前泛型实例化的方法/字段布局按需生成，尚无实例间内存复用）。
+- 已知限制：数组形参不自动释放（`T[]` 不区分拥有/借用，可能指向字符串字面量/静态数据，释放会出错）；
+  无析构类的拥有覆盖 `new`/move 局部变量、定长栈数组元素与**按值形参**——但**来自函数返回 / getter 的字段值**
+  仍不标记拥有（避免 `get()` 返回同一对象给多个接收者导致双重释放），此类值会泄漏，需显式析构或 GC；
+  类字段持有其它类对象时需在析构中显式释放（见规范 10.3 String 示例）。
+- 已知限制（数组）：按规范第 10 章，数组是值、`T[]*` 才是手动管理的裸指针，因此**数组形参/字段/下标/字面量都是借用视图**
+  （不拥有、不释放）；只有 `new T[...]`（或从拥有者 move/由返回堆数组的调用接管）的数组块由变量释放。已实现：
+  拥有数组 move 时块所有权随之转移（源失效，编译期报 `use of moved value`）、调用返回的**堆**运行时数组由调用方接管、
+  禁止跨函数返回定长栈数组、禁止把堆数组临时量按值传给数组形参。仍未覆盖：数组形参/返回值本身不参与移动（视图语义），
+  数组字段默认借用（由写入来源决定是否置拥有位）。
+- 已知限制（异常）：`finally` 在异常穿越本层（try 体抛出被外层捕获、或 catch 体内再抛出）时不会执行；
+  `catch` 的类型分派按「类（含基类链与 implements 接口）/ 基本类型（含浮点）/ `catch (...)` 通配」工作，
+  但基本类型 catch 不区分具体标量类型（非对象异常一律匹配）。
+- 已知限制（数值后端）：整数运算实为 32 位（`idiv`/移位只用 eax/ecx，`s64` 大值会截断），内置汇编器不处理 REX.W，
+  故整数→浮点转换统一按 32 位（`s64` 大值转浮点会被截断）。
+- 已知限制（取巧角落）：`w.method(c ? w : x)` 这类「接收者与 move-out 实参同一变量」的写法会先置 0 接收者（实参先于接收者求值）；
+  `@Getter` 对非复制类字段生成的是按值 getter（= 取走字段），只读访问需手写 `T& getX(){ return &this.x; }`。
+- ELF 后端：动态库 `.lib` 支持（多目标链接、跨单元符号解析）与 Tenon 裸机元数据段。

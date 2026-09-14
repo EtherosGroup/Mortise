@@ -1,0 +1,22 @@
+// window.mortise — 词法测试 fixture（摘自规范示例，覆盖多种 token）
+// 注释：单行注释
+package myApp;
+
+import tenon.display.desktop.WindowHandle;
+import tenon.display.desktop.structure::*;
+import tenon.display.desktop.service;
+
+namespace main;
+
+s32 main(char** args)
+{
+    CommonWindow window = new CommonWindow;
+    window
+        .setTitle("myAppWindow")
+        .setSizeX(100)
+        .setLocateY(-10);
+
+    WindowHandle handle = service::createWindow(window);
+    if (handle != null && window == handle) return 0;
+    return 1;
+}

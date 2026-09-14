@@ -1,0 +1,9 @@
+package t;
+class Point {
+    self s32 x;
+}
+void main(char** args) {
+    Point p = new Point;
+    p.setX(1);
+    return;
+}

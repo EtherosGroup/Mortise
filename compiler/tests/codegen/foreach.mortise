@@ -1,0 +1,7 @@
+s32 main(char** args) {
+    s32[] a = new s32[5];
+    a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4; a[4] = 5;
+    s32 sum = 0;
+    foreach (s32 x in a) sum = sum + x;
+    return sum;
+}

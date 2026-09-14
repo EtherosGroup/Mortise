@@ -1,0 +1,2 @@
+sema error: line 2 col 0: namespace 'toolfottenon' 声明冲突：既作普通 namespace 又作 library
+semantic check failed: 1 error(s)

@@ -1,0 +1,11 @@
+package t;
+@Data
+class Point {
+    self s32 x;
+    final self s32 y;
+}
+void main(char** args) {
+    Point p = new Point;
+    p.setY(1);
+    return;
+}

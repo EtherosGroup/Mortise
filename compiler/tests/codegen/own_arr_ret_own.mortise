@@ -1,0 +1,20 @@
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    ~Elem() { this.p[0] = this.p[0] + 1; }
+}
+Elem[] make(s32 n, s32[] t) {
+    Elem[] es = new Elem[n];      /* 堆运行时数组（非常量长度），元素槽已清零 */
+    es[0] = new Elem(t);
+    es[1] = new Elem(t);
+    return es;                    /* 返回堆数组 → 块所有权交回调用方 */
+}
+/* 回归：函数返回的**堆运行时数组**由调用方接管块所有权（此前调用结果不被标记拥有 → 数组块与元素全部泄漏） */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Elem[] r = make(2, a);    /* r 接管：出块时逐元素析构（+2）并 __free 数组块 */
+    }
+    return a[0];   /* 2＝逐元素释放发生；0＝泄漏 */
+}

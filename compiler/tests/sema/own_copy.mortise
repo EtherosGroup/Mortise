@@ -1,0 +1,6 @@
+copy class Point { self s32 x; void method() { } }
+void f() {
+    Point a = new Point;
+    Point b = a;
+    a.method();
+}

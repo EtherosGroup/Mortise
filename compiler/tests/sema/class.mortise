@@ -1,0 +1,13 @@
+package t;
+class Point {
+    self s32 x;
+    self s32 y;
+    Point(s32 a, s32 b) { this.x = a; this.y = b; }
+    s32 sum() { return this.x + this.y; }
+}
+void main(char** args) {
+    Point p = new Point(1, 2);
+    s32 s = p.sum();
+    f64 d = (f64) s;
+    return;
+}

@@ -1,0 +1,6 @@
+s32 main(char** args) {
+    s32 a = 10;
+    s32 b = 3;
+    s32 c = a * b + 5;
+    return c;
+}

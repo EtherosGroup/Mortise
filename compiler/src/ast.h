@@ -1,0 +1,203 @@
+/* ast.h — Mortise 抽象语法树定义
+ *
+ * 约定：每个节点以 struct mc_node 作为首基类（可强转）。`next` 仅用于"同层列表"
+ * 链接（声明表、成员表、语句表、实参表、形参表等）。子节点一律用显式字段持有
+ */
+#ifndef MORTISE_AST_H
+#define MORTISE_AST_H
+
+#include "token.h"
+
+enum mc_node_kind {
+    MCN_TU,               /* 顶层声明列表 */
+    /* 顶层 */
+    MCN_PACKAGE,
+    MCN_LIBRARY,          /* library namespace <名>; */
+    MCN_NAMESPACE,
+    MCN_IMPORT_SIMPLE,    /* import a.b[.c] */
+    MCN_IMPORT_NS,        /* import a.b.ns::* */
+    MCN_IMPORT_STAR2,     /* import a.b.** */
+    MCN_ANNOT_DECL,
+    MCN_ANNOT_USE,        /* @Name 使用 */
+    MCN_CLASS,            /* class / copy class / interface / abstract / enum */
+    MCN_ENUM_CONST,       /* 枚举常量：Name / Name = value / Name(args) */
+    /* 类成员 */
+    MCN_FIELD,
+    MCN_METHOD,
+    MCN_OVERRIDE,         /* override <iface>::<method> <ret> <name>(params) {} */
+    MCN_CONSTRUCTOR,
+    MCN_DESTRUCTOR,
+    MCN_TRANSFORM,
+    MCN_FROM,
+    MCN_PARAM,
+    /* 语句 */
+    MCN_BLOCK,
+    MCN_IF,
+    MCN_FOR,
+    MCN_WHILE,
+    MCN_FOREACH,
+    MCN_SWITCH,
+    MCN_CASE,
+    MCN_BREAK,
+    MCN_CONTINUE,
+    MCN_RETURN,
+    MCN_THROW,
+    MCN_CONSTRUCT,        /* construct v1, v2, v3;  (from 体内简写) */
+    MCN_TRY,
+    MCN_CATCH,
+    MCN_EXPR_STMT,
+    MCN_VAR_DECL,
+    /* 表达式 */
+    MCN_INT_LIT, MCN_FLOAT_LIT, MCN_CHAR_LIT, MCN_STRING_LIT,
+    MCN_BOOL_LIT, MCN_NULL_LIT,
+    MCN_IDENT, MCN_THIS, MCN_SUPER,
+    MCN_ASSIGN, MCN_BINARY, MCN_UNARY, MCN_POSTFIX,
+    MCN_CALL, MCN_MEMBER, MCN_NS_MEMBER, MCN_INDEX,
+    MCN_NEW, MCN_TERNARY, MCN_CAST,
+    MCN_TYPE,
+};
+
+enum mc_access { MA_NONE = 0, MA_PUBLIC, MA_PRIVATE, MA_SELF };
+enum mc_type_kind { MT_PRIMARY, MT_PTR, MT_REF, MT_ARRAY };
+
+struct mc_node { enum mc_node_kind kind; mc_src_loc loc; struct mc_node *next; };
+
+struct mc_int_lit   { struct mc_node base; long long value; };
+struct mc_float_lit { struct mc_node base; double value; };
+struct mc_str_lit   { struct mc_node base; char *text; };         /* 字符串/字符原样文本 */
+struct mc_ident     { struct mc_node base; char *name; };         /* 标识符 / bool 文本 */
+
+struct mc_lexpath {
+    struct mc_node base;
+    char **segs;   /* 点分成分（可含关键字，如 annotation） */
+    int    nsegs;
+};
+
+struct mc_generics {
+    struct mc_node base;
+    struct mc_node *params;   /* mc_param 列表（仅 name） */
+};
+
+struct mc_type {
+    struct mc_node base;
+    enum mc_type_kind tkind;
+    char   *name;             /* MT_PRIMARY 时的类型名 */
+    char   *qual;             /* 可选的 'final ' 等前导限定 */
+    struct mc_type *elem;     /* 指针/引用/数组 → 基础类型 */
+    struct mc_generics *generics;
+    struct mc_node *size;     /* 数组定长（new Type[size]），空数组为 NULL */
+};
+
+struct mc_param {
+    struct mc_node base;
+    struct mc_type *type;
+    char *name;
+    int   varargs;
+};
+
+struct mc_annot_use {
+    struct mc_node base;
+    char   *name;
+    struct mc_node *args;     /* 实参列表：mc_assign(name=expr) 或 mc_ident(expr) */
+};
+
+struct mc_member {            /* 字段/方法/构造/析构/transform/from */
+    struct mc_node base;
+    enum mc_access access;
+    int is_final, is_abstract;
+    struct mc_node *annot_uses;
+    struct mc_type *type;                 /* 字段/返回/transform 目标/from 来源 */
+    char *name;
+    struct mc_node *params;               /* mc_param 列表 */
+    struct mc_node *body;                 /* 语句列表 */
+    struct mc_node *init;                 /* 字段初始值 */
+    char *from_var;                       /* from 的变量名 */
+};
+
+enum mc_class_kind { MCK_CLASS, MCK_INTERFACE, MCK_ABSTRACT, MCK_ENUM };
+
+struct mc_override {          /* override <iface>::<method> <ret> <name>(params) {} */
+    struct mc_node base;
+    char *iface;              /* 接口类名 */
+    char *iface_method;       /* 接口方法名 */
+    struct mc_type *type;     /* 返回值 */
+    char *name;               /* 实现函数名 */
+    struct mc_node *params;
+    struct mc_node *body;
+};
+
+struct mc_class {
+    struct mc_node base;
+    enum mc_access access;
+    enum mc_class_kind ckind;
+    int is_copy, is_final;
+    char *name;
+    struct mc_generics *generics;
+    char *parent;                 /* extends 基类名 */
+    struct mc_node *implements;   /* implements 接口类名列表（mc_ident 链） */
+    struct mc_node *annot_uses;
+    struct mc_node *members;              /* 成员列表 */
+};
+
+struct mc_enum_const {            /* 枚举常量 */
+    struct mc_node base;
+    char *name;
+    struct mc_node *value;        /* 可选：= expr 或 (args) 列表 */
+};
+
+struct mc_annot_decl {
+    struct mc_node base;
+    enum mc_access access;
+    char *name;
+    char **extends;
+    int    nextends;
+    struct mc_node *params;               /* 参数声明（mc_field）列表 */
+};
+
+/* ---- 语句 ---- */
+struct mc_block   { struct mc_node base; struct mc_node *body; };     /* body 为语句链 */
+struct mc_stmtexpr { struct mc_node base; struct mc_node *expr; };
+struct mc_vardecl  { struct mc_node base; struct mc_type *type; char *name; struct mc_node *init; int is_final; };
+struct mc_if       { struct mc_node base; struct mc_node *cond, *then_body, *else_body; };
+struct mc_for      { struct mc_node base; struct mc_node *init, *cond, *step, *body; };
+struct mc_while    { struct mc_node base; struct mc_node *cond, *body; };
+struct mc_foreach  { struct mc_node base; struct mc_node *var, *col, *body; };
+struct mc_switch   { struct mc_node base; struct mc_node *expr, *cases; };
+struct mc_case     { struct mc_node base; struct mc_node *value, *body; };
+struct mc_return   { struct mc_node base; struct mc_node *value; };
+struct mc_throw    { struct mc_node base; struct mc_node *value; };
+struct mc_construct { struct mc_node base; struct mc_node *args; };  /* construct v1, v2, v3; */
+struct mc_try      { struct mc_node base; struct mc_node *body, *catches, *finally_body; };
+struct mc_catch    { struct mc_node base; struct mc_type *type; char *var; struct mc_node *body; };
+
+/* ---- 表达式 ---- */
+struct mc_binary   { struct mc_node base; enum mc_punct_op op; struct mc_node *l, *r; };
+struct mc_unary    { struct mc_node base; enum mc_punct_op op; struct mc_node *operand; };
+struct mc_assign   { struct mc_node base; enum mc_punct_op op; struct mc_node *l, *r; };
+struct mc_call     { struct mc_node base; struct mc_node *fn, *args; };
+struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; };
+struct mc_index    { struct mc_node base; struct mc_node *obj, *idx; };
+struct mc_new      { struct mc_node base; struct mc_node *type, *args; };
+struct mc_ternary  { struct mc_node base; struct mc_node *cond, *a, *b; };
+struct mc_cast     { struct mc_node base; struct mc_type *type; struct mc_node *operand; };
+
+/* 工具 */
+static inline struct mc_type *mc_to_type(const struct mc_node *n) { return (struct mc_type *)n; }
+
+void mc_ast_print(const struct mc_node *root, int level);
+void mc_ast_destroy(struct mc_node *root);
+
+/* 数组块所有权分析（语法层面，sema 与 codegen 共用，保证两侧判定一致）：
+ *  `mc_expr_is_fresh_heap_array`：表达式是否为「本函数新产生的**堆**运行时数组」——
+ *    `new T[非常量长度]`，或本函数体内以该形式初始化的数组局部变量，或调用一个「所有 return 都这样返回」的函数
+ *    定长栈数组（`new T[3]`）**不算**：其存储在被调用方的栈帧里，跨函数交出会悬空
+ *  `mc_fn_returns_owned_array`：`fn` 的所有 `return <e>` 是否都满足上式（且至少有一个返回值）
+ *  `mc_fn_returns_stack_array`：所有 `return` 是否都返回**定长栈数组**（用于拒绝跨函数返回栈数组） */
+int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node *body,
+                                const struct mc_node *expr, int depth);
+int mc_fn_returns_owned_array(const struct mc_node *root, const struct mc_node *fn);
+int mc_fn_returns_stack_array(const struct mc_node *root, const struct mc_node *fn);
+/* 单个表达式是否为定长栈数组（`new T[字面量]` 或本函数内以该形式初始化的数组局部变量） */
+int mc_expr_is_stack_array(const struct mc_node *root, const struct mc_node *body, const struct mc_node *expr);
+
+#endif /* MORTISE_AST_H */

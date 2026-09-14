@@ -1,0 +1,2 @@
+sema error: line 6 col 13: cannot move out of borrowed content 'e'
+semantic check failed: 1 error(s)

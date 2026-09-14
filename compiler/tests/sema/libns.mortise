@@ -1,0 +1,6 @@
+library namespace toolfottenon;
+
+namespace service;
+
+class Foo {
+}

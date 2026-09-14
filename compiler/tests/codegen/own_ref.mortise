@@ -1,0 +1,12 @@
+class Pt {
+    self s32 x;
+    Pt(s32 v0) { this.x = v0; }
+    s32 getX() { return this.x; }
+}
+void change(Pt& f) { f.x = f.x * 10; }
+s32 main(char** args) {
+    Pt p = new Pt(7);
+    change(&p);          /* 引用形参就地修改 → 70 */
+    final Pt& r = &p;    /* 不可变引用局部 */
+    return r.x + (r.getX() - 70);   /* 70 + (70-70)=0 → 70 */
+}

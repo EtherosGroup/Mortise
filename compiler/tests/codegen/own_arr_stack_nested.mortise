@@ -1,0 +1,19 @@
+class Sub {
+    self s32[] p;
+    Sub(s32[] t) { this.p = t; }
+    ~Sub() { this.p[0] = this.p[0] + 1; }
+}
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    /* ~Elem 内部自己又释放一个定长栈拥有类元素数组 → 嵌套的元素释放循环 */
+    ~Elem() { Sub[] s = new Sub[2]; s[0] = new Sub(this.p); s[1] = new Sub(this.p); }
+}
+/* 回归：定长栈数组的元素释放循环同样必须跨 ~dtor 调用保护 rbx（嵌套释放循环会覆盖它）
+ * 期望：3 个 Elem × 各 2 个 Sub = 6；旧实现会提前结束外层循环 → 2 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    { Elem[] es = new Elem[3]; es[0] = new Elem(a); es[1] = new Elem(a); es[2] = new Elem(a); }
+    return a[0];   /* 6 */
+}

@@ -1,0 +1,15 @@
+class Res {
+    self s32[] p;
+    Res(s32[] t) { this.p = t; }
+    ~Res() { this.p[0] = this.p[0] + 1; }
+}
+Res make(s32[] t) {   /* new 在 make 内创建（现在对象在堆上，可安全按值返回） */
+    Res r = new Res(t);
+    return r;         /* move 返回：make 不析构，所有权交回调用方 */
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    { Res g = make(a); }   /* g 拥有，出块析构一次 → a[0]=1 */
+    return a[0];           /* make 若误析构 r（再 +1）则读到 2 */
+}

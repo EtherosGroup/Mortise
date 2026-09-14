@@ -1,0 +1,19 @@
+class Inner {
+    self s32[] p;
+    Inner(s32[] t) { this.p = t; }
+    ~Inner() { this.p[0] = this.p[0] + 1; }
+}
+void take(Inner x) { }
+/* 回归：把**数组元素**按值传给普通类形参 = 该元素槽移出（置 0），逐元素释放循环跳过它
+ * 旧实现不移出元素槽 → 被调方析构形参、数组释放循环又析构同一元素 → 重复析构 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Inner[] es = new Inner[2];
+        es[0] = new Inner(a);
+        es[1] = new Inner(a);
+        take(es[0]);            /* es[0] 移出 → 槽置 0 */
+    }                           /* take 析构 1 次 + es[1] 1 次 = 2 */
+    return a[0];   /* 2＝正确；3＝重复析构 es[0] */
+}

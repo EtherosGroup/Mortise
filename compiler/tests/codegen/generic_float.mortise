@@ -1,0 +1,10 @@
+class Box<T> {
+    self T value;
+    Box(T v) { this.value = v; }
+    T get() { return this.value; }
+}
+s32 main(char** args) {
+    Box<f64> b = new Box<f64>(3.5);
+    f64 v = b.get();
+    return (s32)v;
+}

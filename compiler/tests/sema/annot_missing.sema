@@ -1,0 +1,2 @@
+sema error: line 7 col 4: class 'Point' has no method 'setX'
+semantic check failed: 1 error(s)

@@ -1,0 +1,185 @@
+   1:0   keyword   library
+   1:8   keyword   namespace
+   1:18  ident     toolfottenon
+   1:30  punct     ;
+        punct op = ;
+   3:0   keyword   import
+   3:7   ident     tenon
+   3:12  punct     .
+        punct op = .
+   3:13  ident     system
+   3:19  punct     .
+        punct op = .
+   3:20  ident     memory
+   3:26  punct     ::
+        punct op = ::
+   3:28  ident     alloc
+   3:33  punct     ;
+        punct op = ;
+   4:0   keyword   import
+   4:7   ident     tenon
+   4:12  punct     .
+        punct op = .
+   4:13  ident     system
+   4:19  punct     .
+        punct op = .
+   4:20  ident     memory
+   4:26  punct     ::
+        punct op = ::
+   4:28  ident     free
+   4:32  punct     ;
+        punct op = ;
+   6:0   keyword   namespace
+   6:10  ident     service
+   6:17  punct     ;
+        punct op = ;
+   8:0   keyword   public
+   8:7   keyword   interface
+   8:17  ident     Writer
+   8:24  punct     {
+        punct op = {
+   9:4   ident     u64
+   9:8   ident     write
+   9:13  punct     (
+        punct op = (
+   9:14  ident     u32
+   9:18  ident     win
+   9:21  punct     ,
+        punct op = ,
+   9:23  ident     char
+   9:27  punct     [
+        punct op = [
+   9:28  punct     ]
+        punct op = ]
+   9:30  ident     data
+   9:34  punct     )
+        punct op = )
+   9:35  punct     ;
+        punct op = ;
+  10:0   punct     }
+        punct op = }
+  12:0   keyword   public
+  12:7   keyword   final
+  12:13  keyword   class
+  12:19  ident     Handle
+  12:26  punct     {
+        punct op = {
+  13:4   keyword   self
+  13:9   ident     u32
+  13:13  ident     id
+  13:15  punct     ;
+        punct op = ;
+  14:4   ident     Handle
+  14:10  punct     (
+        punct op = (
+  14:11  ident     u32
+  14:15  ident     i
+  14:16  punct     )
+        punct op = )
+  14:18  punct     {
+        punct op = {
+  15:8   keyword   this
+  15:12  punct     .
+        punct op = .
+  15:13  ident     id
+  15:16  punct     =
+        punct op = =
+  15:18  ident     i
+  15:19  punct     ;
+        punct op = ;
+  16:4   punct     }
+        punct op = }
+  17:4   ident     u32
+  17:8   ident     getId
+  17:13  punct     (
+        punct op = (
+  17:14  punct     )
+        punct op = )
+  17:16  punct     {
+        punct op = {
+  18:8   keyword   return
+  18:15  keyword   this
+  18:19  punct     .
+        punct op = .
+  18:20  ident     id
+  18:22  punct     ;
+        punct op = ;
+  19:4   punct     }
+        punct op = }
+  20:0   punct     }
+        punct op = }
+  22:0   keyword   class
+  22:6   ident     FdWriter
+  22:15  keyword   implements
+  22:26  ident     Writer
+  22:33  punct     {
+        punct op = {
+  23:4   keyword   override
+  23:13  ident     Writer
+  23:19  punct     ::
+        punct op = ::
+  23:21  ident     write
+  23:27  ident     u64
+  23:31  ident     doWrite
+  23:38  punct     (
+        punct op = (
+  23:39  ident     u32
+  23:43  ident     win
+  23:46  punct     ,
+        punct op = ,
+  23:48  ident     char
+  23:52  punct     [
+        punct op = [
+  23:53  punct     ]
+        punct op = ]
+  23:55  ident     data
+  23:59  punct     )
+        punct op = )
+  23:61  punct     {
+        punct op = {
+  24:8   keyword   return
+  24:15  int       0
+  24:16  punct     ;
+        punct op = ;
+  25:4   punct     }
+        punct op = }
+  26:0   punct     }
+        punct op = }
+  28:0   keyword   public
+  28:7   ident     s32
+  28:11  ident     open
+  28:15  punct     (
+        punct op = (
+  28:16  ident     u32
+  28:20  ident     win
+  28:23  punct     )
+        punct op = )
+  28:25  punct     {
+        punct op = {
+  29:4   ident     Handle
+  29:11  ident     h
+  29:13  punct     =
+        punct op = =
+  29:15  keyword   new
+  29:19  ident     Handle
+  29:25  punct     (
+        punct op = (
+  29:26  ident     win
+  29:29  punct     )
+        punct op = )
+  29:30  punct     ;
+        punct op = ;
+  30:4   keyword   return
+  30:11  ident     h
+  30:12  punct     .
+        punct op = .
+  30:13  ident     getId
+  30:18  punct     (
+        punct op = (
+  30:19  punct     )
+        punct op = )
+  30:20  punct     ;
+        punct op = ;
+  31:0   punct     }
+        punct op = }
+tokens: 127

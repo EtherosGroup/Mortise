@@ -1,0 +1,6 @@
+class Pt { self s32 x; Pt(s32 v0){ this.x=v0; } }
+class Box { self Pt inner; Box(s32 v0){ this.inner=new Pt(v0); } Pt& getP(){ return &this.inner; } }
+s32 main(char** args){
+    Box b = new Box(123);
+    return b.getP().x;      /* 成员访问落在 getter 调用结果上 → 123 */
+}
