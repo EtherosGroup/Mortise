@@ -1067,7 +1067,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             if (sym->is_final) { sema_err(s, n->loc, "cannot assign to 'final' variable '%s'", id->name); return NULL; }
             if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT)
                 sema_err(s, n->loc, "cannot assign to '%s' while borrowed", id->name);
-            if (sym->state == VS_MOVED) sym->state = VS_ALIVE;      /* 重新赋值 = 重新初始化 */
+            if (sym->state == VS_MOVED || sym->state == VS_UNINIT) sym->state = VS_ALIVE;   /* 赋值 = 初始化 */
             clear_moved_subtree(s, id->name);                       /* 该变量之下的 place 全部重新初始化 */
             return sym->type;
         }
@@ -1591,7 +1591,9 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
             sym->is_final = v->is_final;   /* 规范 3.7：final 变量不可再赋值 */
             add_sym(s->cur, sym);
             int owning_decl = is_owning_type(s, v->type);
-            if (owning_decl && !v->init) sym->state = VS_UNINIT;   /* 拥有类变量未初始化 → 读取前必须赋值 */
+            /* 未初始化的变量在读取前必须赋值（此前只对拥有类变量跟踪；标量读到的是栈上垃圾值）
+             * 引用类型 `T& r;` 也要求先绑定，故一并跟踪 */
+            if (!v->init) sym->state = VS_UNINIT;
             if (v->init) {
                 struct mc_type *it = check_expr(s, v->init);
                 /* 引用类型：`&p` 初始化已得 T&（则比较 T&）；值则比较被引用类型 T */

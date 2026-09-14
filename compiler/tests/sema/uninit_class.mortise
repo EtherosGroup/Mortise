@@ -1,0 +1,5 @@
+class C { self s32 v; C() { this.v = 1; } }
+s32 main() {
+    C c;
+    return c.v;
+}
