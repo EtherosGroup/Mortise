@@ -1169,6 +1169,14 @@ static void emit_byte_copy(struct buf *b, int size)
     }
 }
 
+/* 数组/指针表达式的元素字节宽度（非数组/指针 → 0） */
+static int agg_elem_size(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->tkind == MT_ARRAY || t->tkind == MT_PTR) return t->elem ? type_size(t->elem) : 0;
+    return 0;
+}
+
 /* 复制类型对象的分配大小（含虚表指针；复制类型没有拥有字段掩码字） */
 static int copy_obj_size(const char *cls)
 {
@@ -1982,7 +1990,8 @@ static int emit_lvalue_addr(struct buf *b, struct cg_func *f, const struct mc_no
     if (n->kind == MCN_INDEX) {
         struct mc_index *x = (struct mc_index *)n;
         const struct mc_type *at = expr_type(f, x->obj);
-        int esz = (at && at->tkind == MT_ARRAY && at->elem) ? type_size(at->elem) : 4;
+        int esz = agg_elem_size(at);
+        if (esz <= 0) esz = 4;
         int iw = expr_int_width(f, x->idx);
         gen_expr(b, f, x->obj);                       /* 基址 → rax */
         braw(b, "    push rax\n");
@@ -2478,7 +2487,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 /* 元素宽度同读取路径：按集合表达式的静态类型求（`obj.arr[i]` 等此前固定 4 字节） */
                 int esz = 4, isf = 0;
                 const struct mc_type *sat = expr_type(f, x->obj);
-                if (sat && sat->tkind == MT_ARRAY && sat->elem) {
+                if (sat && (sat->tkind == MT_ARRAY || sat->tkind == MT_PTR) && sat->elem) {
                     esz = type_size(sat->elem);
                     isf = type_is_float(sat->elem);
                 }
@@ -2573,6 +2582,14 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 int wl = expr_int_width(f, x->l), wr = expr_int_width(f, x->r);
                 int w = expr_binop_width(f, x);
                 int ul = expr_unsigned(f, x->l), ur = expr_unsigned(f, x->r);
+                /* 裸指针算术（规范 3.3 C 语义）：整数操作数按**元素字节宽度**缩放；
+                 * `p - q` 结果为元素个数差 */
+                const struct mc_type *plt = expr_type(f, x->l), *prt = expr_type(f, x->r);
+                int lptr = plt && (plt->tkind == MT_PTR || plt->tkind == MT_ARRAY);
+                int rptr = prt && (prt->tkind == MT_PTR || prt->tkind == MT_ARRAY);
+                int pscale = lptr ? agg_elem_size(plt) : (rptr ? agg_elem_size(prt) : 0);
+                if (pscale <= 0) pscale = 1;
+                int both_ptr = lptr && rptr;
                 int uns;
                 if (x->op == OP_SHL || x->op == OP_SHR)
                     uns = ul;                                  /* 移位：由被移位值的符号性决定 */
@@ -2585,7 +2602,17 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 if (w == 8) braw(b, "    mov rcx, rax\n");
                 else braw(b, "    mov ecx, eax\n");              /* 右操作数 → rcx */
                 braw(b, "    pop rax\n");                        /* 左操作数 → rax */
+                if (lptr && !rptr && (x->op == OP_PLUS || x->op == OP_MINUS) && pscale != 1)
+                    bfmt(b, "    imul rcx, rcx, %d\n", pscale);  /* 指针在左：缩放右操作数 */
+                else if (rptr && !lptr && x->op == OP_PLUS && pscale != 1)
+                    bfmt(b, "    imul rax, rax, %d\n", pscale);  /* n + p：缩放左操作数 */
                 emit_int_binop(b, x->op, w, uns);
+                if (both_ptr && x->op == OP_MINUS && pscale != 1) {
+                    /* 指针相减 → 元素个数差 */
+                    braw(b, "    cqo\n");
+                    bfmt(b, "    mov rcx, %d\n", pscale);
+                    braw(b, "    idiv rcx\n");
+                }
             }
             break;
         }
@@ -2990,7 +3017,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
              * `a[i][j]` / 数组形参……）一律按 4 字节 → `char[]` 字段下标会读错 4 字节 */
             int esz = 4, isf = 0;
             const struct mc_type *at = expr_type(f, x->obj);
-            if (at && at->tkind == MT_ARRAY && at->elem) {
+            if (at && (at->tkind == MT_ARRAY || at->tkind == MT_PTR) && at->elem) {
                 esz = type_size(at->elem);
                 isf = type_is_float(at->elem);
             }

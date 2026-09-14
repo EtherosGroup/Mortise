@@ -450,6 +450,10 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
     if ((dst->tkind == MT_PTR && src->tkind == MT_REF) ||
         (dst->tkind == MT_REF && src->tkind == MT_PTR))
         return type_eq(dst->elem, src->elem);
+    /* 数组与裸指针在 ABI 上同为「元素首地址」：允许互相赋值（C 的数组退化 / 反向视图） */
+    if ((dst->tkind == MT_PTR && src->tkind == MT_ARRAY) ||
+        (dst->tkind == MT_ARRAY && src->tkind == MT_PTR))
+        return type_eq(dst->elem, src->elem);
     if (dst->tkind == MT_PTR || dst->tkind == MT_REF || dst->tkind == MT_ARRAY)
         return type_eq(dst, src);
     return 0;
@@ -1111,6 +1115,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_type *ot = check_expr(s, x->obj);
             check_expr(s, x->idx);
             if (!ot) return NULL;
+            if (ot->tkind == MT_PTR) return ot->elem;   /* `p[i] = v`（规范 3.3 C 语义） */
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
             { char path[256];                                       /* 重新赋值该元素 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
@@ -1357,6 +1362,26 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                     return mk_primary("bool");
                 default: break;
             }
+            /* 裸指针算术（规范 3.3 C 语义）：`p ± n` / `n + p` → 同型指针（码生按元素宽度缩放）；
+             * `p - q` → 元素个数差（ssize） */
+            {
+                /* 数组参与指针算术即「退化为元素首地址」（C 语义） */
+                int lp = l->tkind == MT_PTR || l->tkind == MT_ARRAY;
+                int rp = r->tkind == MT_PTR || r->tkind == MT_ARRAY;
+                if (lp && rp) {
+                    if (b->op == OP_MINUS) return mk_primary("ssize");
+                    sema_err(s, n->loc, "invalid pointer operands");
+                    return NULL;
+                }
+                if (lp && (b->op == OP_PLUS || b->op == OP_MINUS)) {
+                    if (!is_numeric_type(r)) { sema_err(s, n->loc, "pointer arithmetic requires an integer operand"); return NULL; }
+                    return l->elem ? mk_ptr(l->elem) : l;
+                }
+                if (rp && b->op == OP_PLUS) {
+                    if (!is_numeric_type(l)) { sema_err(s, n->loc, "pointer arithmetic requires an integer operand"); return NULL; }
+                    return r->elem ? mk_ptr(r->elem) : r;
+                }
+            }
             if (is_numeric_type(l) && is_numeric_type(r))
                 return (is_float_type(l) || is_float_type(r)) ? mk_primary("f64") : mk_primary("s32");
             sema_err(s, n->loc, "binary operator requires numeric operands");
@@ -1486,6 +1511,7 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_type *ot = check_expr(s, x->obj);
             check_expr(s, x->idx);
             if (!ot) return NULL;
+            if (ot->tkind == MT_PTR) return ot->elem;   /* `p[i]` ≡ `*(p + i)`（规范 3.3 C 语义） */
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
             check_place_read(s, n, n->loc);   /* 该元素已被 move 出 → 报错 */
             return ot->elem;
