@@ -1377,6 +1377,18 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                 struct mc_sym *cs = find_sym(s->global, t->name);
                 if (cs && cs->kind == SYM_CLASS) {
                     struct mc_class *cc = (struct mc_class *)cs->node;
+                    /* 规范 7.2/7.3/7.4：接口类不可实例化、抽象类不可直接实例化、枚举类不可 new
+                     * 不拦的话接口实例的方法槽全是 0 → 运行期 `call 0` 直接崩 */
+                    if (cc->ckind == MCK_INTERFACE)
+                        sema_err(s, x->base.loc, "interface '%s' cannot be instantiated", cc->name);
+                    else if (cc->ckind == MCK_ABSTRACT)
+                        sema_err(s, x->base.loc,
+                                 "abstract class '%s' cannot be instantiated (it has unimplemented abstract methods)",
+                                 cc->name);
+                    else if (cc->ckind == MCK_ENUM)
+                        sema_err(s, x->base.loc,
+                                 "enum '%s' cannot be instantiated; use its constants ('%s.Name')",
+                                 cc->name, cc->name);
                     for (struct mc_node *mm = cc->members; mm; mm = mm->next)
                         if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
                     if (t->generics && cc->generics) { gparams = cc->generics->params; gargs = t->generics->params; }
@@ -1832,6 +1844,18 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     }
     if (c->parent && !find_sym(s->global, c->parent))
         sema_err(s, c->base.loc, "unknown base class '%s'", c->parent);
+    else if (c->parent) {
+        struct mc_class *pc = find_class_by_name(s, c->parent);
+        if (pc) {
+            /* 规范 7.1：`final` 类不可继承 */
+            if (pc->is_final)
+                sema_err(s, c->base.loc, "cannot inherit from 'final' class '%s'", pc->name);
+            /* 规范 7.5：`implements` 不用于接口类，接口之间只用 `extends` —— 反之普通类不能 extends 接口 */
+            if (pc->ckind == MCK_INTERFACE && c->ckind != MCK_INTERFACE)
+                sema_err(s, c->base.loc,
+                         "class '%s' cannot extend interface '%s' (use 'implements' instead)", c->name, pc->name);
+        }
+    }
     for (const struct mc_node *im = c->implements; im; im = im->next) {
         const char *in = ((struct mc_ident *)im)->name;
         if (!find_sym(s->global, in))
