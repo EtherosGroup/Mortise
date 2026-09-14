@@ -1,0 +1,27 @@
+/* 数组元素宽度：必须按集合表达式的静态类型求，而不是固定 4 字节 */
+class Box {
+    self char[] text;
+    self s16[] shorts;
+    self f64[] reals;
+    self s32[] ints;
+    Box(char[] t, s16[] sh, f64[] r, s32[] i) {
+        this.text = t; this.shorts = sh; this.reals = r; this.ints = i;
+    }
+}
+s32 main() {
+    char[] t = "hello";
+    s16[] sh = new s16[3];
+    f64[] re = new f64[3];
+    s32[] iv = new s32[3];
+    sh[0] = 1000; sh[1] = 2000; sh[2] = 3000;
+    re[0] = 1.5; re[1] = 2.5; re[2] = 3.5;
+    iv[0] = 11; iv[1] = 22; iv[2] = 33;
+    Box b = new Box(t, sh, re, iv);
+    if (b.text[0] != 'h') return 1;      /* char[] 字段：1 字节元素 */
+    if (b.text[4] != 'o') return 2;
+    if (b.shorts[0] != 1000) return 3;   /* s16[] 字段：2 字节元素 */
+    if (b.shorts[2] != 3000) return 4;
+    if (b.reals[1] != 2.5) return 5;     /* f64[] 字段 */
+    if (b.ints[2] != 33) return 6;
+    return 0;
+}

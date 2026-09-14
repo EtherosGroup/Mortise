@@ -320,6 +320,12 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
         if (implements_interface(s, sn, dn)) return 1;
         return 0;
     }
+    /* 指针与引用在 ABI 上同为 8 字节地址：允许 T* 与 T& 互相赋值
+     * `&x` 的静态形态取决于操作数是否为类实例（类 → T& 借用，基础类型 → T* 取地址），
+     * 但二者语义一致（都是指向 x 的非拥有别名），故这里放行 */
+    if ((dst->tkind == MT_PTR && src->tkind == MT_REF) ||
+        (dst->tkind == MT_REF && src->tkind == MT_PTR))
+        return type_eq(dst->elem, src->elem);
     if (dst->tkind == MT_PTR || dst->tkind == MT_REF || dst->tkind == MT_ARRAY)
         return type_eq(dst, src);
     return 0;
@@ -1831,6 +1837,25 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             case MCN_FIELD: {
                 struct mc_member *mb = (struct mc_member *)m;
                 resolve_type(s, mb->type);
+                /* 规范 10.4：复制类型的字段只能是内建标量 / 其它 copy class / 裸指针
+                 * 拥有类字段会让两个副本共享同一对象（改动互相可见且不再释放）；
+                 * 数组字段的拷贝语义规范尚未定义。二者都直接报错 */
+                if (c->is_copy && mb->type) {
+                    if (mb->type->tkind == MT_ARRAY)
+                        sema_err(s, mb->base.loc,
+                                 "copy class '%s' cannot have array field '%s' (array copy semantics undefined)",
+                                 c->name, mb->name);
+                    else if (mb->type->tkind == MT_REF)
+                        sema_err(s, mb->base.loc,
+                                 "copy class '%s' cannot have reference field '%s'", c->name, mb->name);
+                    else if (mb->type->tkind == MT_PRIMARY && !is_basic_name(mb->type->name)) {
+                        struct mc_class *fc = find_class_by_name(s, mb->type->name);
+                        if (fc && !fc->is_copy)
+                            sema_err(s, mb->base.loc,
+                                     "copy class '%s' cannot have owning class field '%s' of type '%s'",
+                                     c->name, mb->name, mb->type->name);
+                    }
+                }
                 if (mb->init) {
                     struct mc_type *it = check_expr(s, mb->init);
                     if (it && !type_compatible(s, mb->type, it))

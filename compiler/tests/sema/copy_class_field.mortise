@@ -1,0 +1,5 @@
+class Foo { self s32 v; Foo() { this.v = 0; } }
+copy class Bad1 { self Foo f; }
+copy class Bad2 { self s32[] a; }
+copy class Bad3 { self s32& r; }
+s32 main() { return 0; }

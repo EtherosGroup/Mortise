@@ -1119,6 +1119,38 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
     }
 }
 
+/* 复制类型（`copy class`，规范 10.4）的「按成员逐位拷贝」
+ * 入口：rdi = 目标对象地址，rsi = 源对象地址。展开成若干 8/4/2/1 字节搬运 */
+static void emit_byte_copy(struct buf *b, int size)
+{
+    int off = 0;
+    for (; off + 8 <= size; off += 8) {
+        bfmt(b, "    mov rax, [rsi%+d]\n", off);
+        bfmt(b, "    mov [rdi%+d], rax\n", off);
+    }
+    if (size - off >= 4) {
+        bfmt(b, "    mov eax, [rsi%+d]\n", off);
+        bfmt(b, "    mov [rdi%+d], eax\n", off);
+        off += 4;
+    }
+    if (size - off >= 2) {
+        bfmt(b, "    movzx eax, word ptr [rsi%+d]\n", off);
+        bfmt(b, "    mov [rdi%+d], ax\n", off);
+        off += 2;
+    }
+    if (size - off >= 1) {
+        bfmt(b, "    movzx eax, byte ptr [rsi%+d]\n", off);
+        bfmt(b, "    mov [rdi%+d], al\n", off);
+    }
+}
+
+/* 复制类型对象的分配大小（含虚表指针；复制类型没有拥有字段掩码字） */
+static int copy_obj_size(const char *cls)
+{
+    struct cg_class *c = cls ? find_class(cls) : NULL;
+    return c ? c->alloc_size : 8;
+}
+
 /* 把 eax/rax 存入变量（按变量大小选寄存器宽度） */
 static void store_var(struct buf *b, struct cg_var *v)
 {
@@ -2141,6 +2173,42 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct mc_assign *a = (struct mc_assign *)n;
             /* 复合赋值 `x op= e`（此前只按 `x = e` 处理，运算符被忽略）：
              * 求左值地址 → 取值 → 与右侧做对应运算 → 存回；结果为新值 */
+            /* 复制类型赋值 `b = a;` / `obj.f = a;` / `arr[i] = a;`（规范 10.4）：
+             * **逐位拷贝到目标自己的对象**，原值与副本都有效（此前只把指针赋过去 → 两者别名）
+             * 目标槽位统一按「取左值地址 → 解引用得到对象指针」处理（变量槽/字段槽/元素槽都存指针）
+             * 目标尚无对象（0）时先分配一个堆对象（字段/元素的生命周期长于本帧，
+             * 用本帧栈对象会悬空 —— 这是 `this.f = new T(...)` 必须堆分配的原因） */
+            if (a->op == OP_ASSIGN) {
+                const struct mc_type *lt = expr_type(f, a->l);
+                if (lt && lt->tkind == MT_PRIMARY && lt->name && class_is_copy(lt->name)) {
+                    const struct mc_type *rt = expr_type(f, a->r);
+                    if (rt && rt->tkind == MT_PRIMARY && rt->name && class_is_copy(rt->name) &&
+                        strcmp(rt->name, lt->name) == 0 && a->r->kind != MCN_NEW) {
+                        int csz = copy_obj_size(lt->name);
+                        int tsrc = alloc_anon(f, 8), taddr = alloc_anon(f, 8);
+                        gen_expr(b, f, a->r);                       /* rax = 源对象 */
+                        bfmt(b, "    mov [rbp%+d], rax\n", tsrc);
+                        emit_lvalue_addr(b, f, a->l);               /* rax = &目标槽 */
+                        bfmt(b, "    mov [rbp%+d], rax\n", taddr);
+                        braw(b, "    mov rax, [rax]\n");
+                        braw(b, "    test rax, rax\n");
+                        int lhave = new_label();
+                        bfmt(b, "    jnz .L%d\n", lhave);
+                        bfmt(b, "    mov edi, %d\n", csz);
+                        braw(b, "    call __alloc\n");
+                        bfmt(b, "    lea rcx, [.LVT_%s]\n", lt->name);
+                        braw(b, "    mov [rax], rcx\n");
+                        bfmt(b, "    mov rcx, [rbp%+d]\n", taddr);
+                        braw(b, "    mov [rcx], rax\n");
+                        bfmt(b, ".L%d:\n", lhave);
+                        bfmt(b, "    mov rsi, [rbp%+d]\n", tsrc);
+                        bfmt(b, "    mov rdi, [rbp%+d]\n", taddr);
+                        braw(b, "    mov rdi, [rdi]\n");
+                        emit_byte_copy(b, csz);
+                        break;
+                    }
+                }
+            }
             /* `*p = v`（裸指针写回）：目标地址 = 指针值，宽度 = 被指向类型 */
             if (a->op == OP_ASSIGN && a->l->kind == MCN_UNARY &&
                 ((struct mc_unary *)a->l)->op == OP_STAR) {
@@ -2360,22 +2428,23 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 }
             } else if (a->l->kind == MCN_INDEX) {
                 struct mc_index *x = (struct mc_index *)a->l;
+                /* 元素宽度同读取路径：按集合表达式的静态类型求（`obj.arr[i]` 等此前固定 4 字节） */
                 int esz = 4, isf = 0;
-                if (x->obj->kind == MCN_IDENT) {
-                    struct cg_var *v = find_var(f, ((struct mc_ident *)x->obj)->name);
-                    if (v && v->type && v->type->tkind == MT_ARRAY && v->type->elem) {
-                        esz = type_size(v->type->elem);
-                        isf = type_is_float(v->type->elem);
-                    }
+                const struct mc_type *sat = expr_type(f, x->obj);
+                if (sat && sat->tkind == MT_ARRAY && sat->elem) {
+                    esz = type_size(sat->elem);
+                    isf = type_is_float(sat->elem);
                 }
+                int siw = expr_int_width(f, x->idx);
                 /* 计算 &a[i] 到 rcx（此时 eax/xmm0 已含要写入的值） */
                 if (isf) braw(b, "    sub rsp, 8\n    movsd [rsp], xmm0\n");
                 else braw(b, "    push rax\n");          /* 保存值 */
                 gen_expr(b, f, x->obj);            /* 基址 → rax */
                 braw(b, "    push rax\n");          /* 保存基址 */
-                gen_expr(b, f, x->idx);            /* 下标 → eax */
+                gen_int_expr(b, f, x->idx, siw);   /* 下标 */
                 braw(b, "    pop rcx\n");          /* rcx = 基址 */
-                bfmt(b, "    imul eax, eax, %d\n", esz);
+                if (siw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
+                else bfmt(b, "    imul eax, eax, %d\n", esz);
                 bfmt(b, "    add rcx, rax\n");     /* rcx = &a[i] */
                 if (isf) {
                     braw(b, "    movsd xmm0, [rsp]\n    add rsp, 8\n");
@@ -2740,13 +2809,11 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                             if (mm->kind == MCN_CONSTRUCTOR) { has_ctor = 1; break; }
                     }
                     int thisoff = -1;
-                    if (!class_is_copy(cn)) {
-                        bfmt(b, "    mov edi, %d\n", c->alloc_size);   /* 注：用 32 位 mov；elf 汇编器 64 位 mov reg,imm 路径不完整 */
-                        braw(b, "    call __alloc\n");
-                    } else {
-                        int off = alloc_anon(f, c->alloc_size);
-                        bfmt(b, "    lea rax, [rbp%+d]\n", off);
-                    }
+                    /* 复制类型也走堆分配：栈对象一旦所在栈帧结束即悬空，而复制类型的值
+                     * 常被存进字段 / 跨函数传递（`this.in = new Inner(w)`、`return new H(i)`）
+                     * 直接由 `new` 初始化的复制类型变量会接管该块并在作用域退出时释放（见 VAR_DECL） */
+                    bfmt(b, "    mov edi, %d\n", c->alloc_size);   /* 注：用 32 位 mov；elf 汇编器 64 位 mov reg,imm 路径不完整 */
+                    braw(b, "    call __alloc\n");
                     if (has_ctor) { thisoff = alloc_anon(f, 8); bfmt(b, "    mov [rbp%+d], rax\n", thisoff); }
                     /* 设置虚表指针，并清零「拥有字段掩码」 */
                     bfmt(b, "    lea rcx, [.LVT_%s]\n", cn);
@@ -2866,19 +2933,22 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_INDEX: {
             struct mc_index *x = (struct mc_index *)n;
+            /* 元素宽度必须用**集合表达式的静态类型**求（`expr_type`）：
+             * 此前只在集合是裸标识符时才知道元素宽度，其余（`obj.arr[i]` / `this.arr[i]` /
+             * `a[i][j]` / 数组形参……）一律按 4 字节 → `char[]` 字段下标会读错 4 字节 */
             int esz = 4, isf = 0;
-            if (x->obj->kind == MCN_IDENT) {
-                struct cg_var *v = find_var(f, ((struct mc_ident *)x->obj)->name);
-                if (v && v->type && v->type->tkind == MT_ARRAY && v->type->elem) {
-                    esz = type_size(v->type->elem);
-                    isf = type_is_float(v->type->elem);
-                }
+            const struct mc_type *at = expr_type(f, x->obj);
+            if (at && at->tkind == MT_ARRAY && at->elem) {
+                esz = type_size(at->elem);
+                isf = type_is_float(at->elem);
             }
+            int iw = expr_int_width(f, x->idx);
             gen_expr(b, f, x->obj);            /* 基址 → rax */
             braw(b, "    push rax\n");
-            gen_expr(b, f, x->idx);            /* 下标 → eax */
+            gen_int_expr(b, f, x->idx, iw);    /* 下标 */
             braw(b, "    pop rcx\n");
-            bfmt(b, "    imul eax, eax, %d\n", esz);
+            if (iw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
+            else bfmt(b, "    imul eax, eax, %d\n", esz);
             bfmt(b, "    add rax, rcx\n");     /* rax = &a[i] */
             if (isf) {
                 if (esz == 4) braw(b, "    movss xmm0, [rax]\n");
@@ -3225,9 +3295,9 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_RETURN: {
             struct mc_return *r = (struct mc_return *)n;
-            /* return 穿过 try/finally：先按内→外执行所有待执行 finally（规范：无论如何都执行）
-             * 随后的 return 路径会把清理链恢复到函数入口值，从而丢弃这些 finally 的运行时清理帧 */
-            if (f->fins) emit_pending_fins(b, f, 0);
+            /* 执行顺序：**先把返回值求值并存进临时槽**，再跑待执行的 finally
+             * 曾经先跑 finally —— 于是 `x = 3; try { return x + 2; } finally { x = 99; }`
+             * 会返回 101（finally 的副作用污染了「本应已求值」的返回值） */
             if (r->value) {
                 /* 返回 place（成员/下标）且返回类型为拥有类 → 当场把该位置移出（清掩码位/清槽），
                  * 所有权交回调用方；普通求值 */
@@ -3246,12 +3316,16 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     struct cg_var *rv = find_var(f, ((struct mc_ident *)r->value)->name);
                     if (rv && var_owns(rv)) null_var(b, rv);
                 }
+                /* 返回值已存妥，现在按内→外执行所有待执行 finally（规范：无论如何都执行）
+                 * 随后的 return 路径会把清理链恢复到函数入口值，从而丢弃这些 finally 的运行时清理帧 */
+                if (f->fins) emit_pending_fins(b, f, 0);
                 destroy_live(b, f);
                 if (rw == 4) bfmt(b, "    movss xmm0, [rbp%+d]\n", off);
                 else if (rw == 8) bfmt(b, "    movsd xmm0, [rbp%+d]\n", off);
                 else if (expr_float(f, r->value)) bfmt(b, "    movsd xmm0, [rbp%+d]\n", off);
                 else bfmt(b, "    mov rax, [rbp%+d]\n", off);
             } else {
+                if (f->fins) emit_pending_fins(b, f, 0);
                 destroy_live(b, f);
             }
             /* return：恢复清理链到函数入口值（弹出可能被 return 跳过的块帧）；用 rcx 以免破坏返回值 */
@@ -3362,6 +3436,34 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             /* 拥有资源/数组槽位先清 0：未赋值（如条件分支漏执行）时退出作用域靠 0 跳过析构/释放 */
             if (cv->needs_dtor || v->type->tkind == MT_ARRAY || type_is_owned_cls(v->type))
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", cv->offset);
+            /* 复制类型（`copy class`）：变量持有**自己的对象**（值语义，规范 10.4）
+             * 声明时先分配并清零对象，于是 `T b; b.x = 1;` 安全；初始化再从源对象逐位拷贝 */
+            int is_copy_cls = cv->type && cv->type->tkind == MT_PRIMARY && v->type->name &&
+                              class_is_copy(v->type->name);
+            int copy_from_new = is_copy_cls && v->init && v->init->kind == MCN_NEW;
+            if (is_copy_cls)
+                bfmt(b, "    mov qword ptr [rbp%+d], 0\n", cv->offset);   /* 槽位先清 0（未初始化也安全） */
+            if (is_copy_cls && !copy_from_new) {
+                /* 非 `new` 初始化（另一个复制类型值）：分配**本帧自己的对象**并逐位拷贝 */
+                int csz = copy_obj_size(v->type->name);
+                int ooff = alloc_anon(f, csz);
+                bfmt(b, "    mov qword ptr [rbp%+d], 0\n", ooff);
+                bfmt(b, "    lea rax, [rbp%+d]\n", ooff);
+                bfmt(b, "    lea rcx, [.LVT_%s]\n", v->type->name);
+                braw(b, "    mov [rax], rcx\n");
+                bfmt(b, "    mov [rbp%+d], rax\n", cv->offset);
+            }
+            /* 复制类型初始化：`new T(...)` 直接用其结果（已是独立对象）；
+             * 其它来源（另一个复制类型值）→ 逐位拷贝到本变量的对象里 */
+            if (copy_from_new) cv->is_owned_cls = 1;   /* 复制类型对象来自 new（堆）→ 退出作用域 __free */
+            if (is_copy_cls && v->init && v->init->kind != MCN_NEW) {
+                int csz = copy_obj_size(v->type->name);
+                gen_expr(b, f, v->init);                 /* rax = 源对象地址 */
+                braw(b, "    mov rsi, rax\n");
+                bfmt(b, "    mov rdi, [rbp%+d]\n", cv->offset);
+                emit_byte_copy(b, csz);
+                break;                                   /* 已完成初始化 */
+            }
             if (v->init) {
                 /* 浮点变量：按目标宽度规范化（f32↔f64 隐式转换、整数→浮点隐式转换） */
                 int vfw = float_type_width(v->type);
@@ -3616,6 +3718,8 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     struct cg_func f = {0};
     f.ret = m->type;
     f.frame = 40;   /* 预留 rbp-40..rbp-1：其中 rbp-32..rbp-1 为函数清理帧，局部变量在更低位 */
+    int parm_objoff[MC_MAX_ARGS];   /* 复制类型形参的本地对象槽（0 = 非复制类型；栈槽偏移恒为负） */
+    int nparm_obj = 0;
     if (is_method) {
         add_var(&f, "this", 8, this_type, NULL);
         /* transform 体内规范规定 `v` 即 this（`this` 与 `v` 都可用） */
@@ -3624,6 +3728,13 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     for (struct mc_node *p = m->params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
         const char *tn = class_type_name(pa->type);
+        /* 复制类型形参按值传入（规范 10.4）：为形参分配**自己的对象**，
+         * 序言里把实参对象逐位拷贝进来，于是形参内的修改不影响调用方 */
+        int poff = 0;
+        if (pa->type && pa->type->tkind == MT_PRIMARY && pa->type->name && class_is_copy(pa->type->name)) {
+            poff = alloc_anon(&f, copy_obj_size(pa->type->name));
+        }
+        if (nparm_obj < MC_MAX_ARGS) parm_objoff[nparm_obj++] = poff;
         struct cg_var *cv = add_var(&f, pa->name, type_size(pa->type), tn, pa->type);
         /* 形参按值接收所有权（普通类带析构）：函数内拥有，退出时析构（`this` 除外，为借用） */
         cv->needs_dtor = (strcmp(pa->name, "this") != 0) && type_has_dtor(pa->type);
@@ -3696,6 +3807,23 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
                 nstack++;
             }
             ireg++;
+        }
+    }
+    /* 复制类型形参按值传入（规范 10.4）：主循环已把实参对象指针存进形参槽，
+     * 这里再把它拷贝到形参**自己的对象**里并改指该对象 —— 形参内的修改不影响调用方 */
+    {
+        int pi = 0;
+        for (struct mc_node *p = m->params; p; p = p->next, pi++) {
+            if (pi >= nparm_obj || parm_objoff[pi] == 0) continue;   /* 0 = 非复制类型形参 */
+            struct mc_param *pa = (struct mc_param *)p;
+            struct cg_var *v = find_var(&f, pa->name);
+            if (!v || !pa->type || !pa->type->name) continue;
+            bfmt(b, "    mov rsi, [rbp%+d]\n", v->offset);
+            bfmt(b, "    lea rdi, [rbp%+d]\n", parm_objoff[pi]);
+            bfmt(b, "    lea rax, [.LVT_%s]\n", pa->type->name);
+            braw(b, "    mov [rdi], rax\n");
+            emit_byte_copy(b, copy_obj_size(pa->type->name));
+            bfmt(b, "    mov [rbp%+d], rdi\n", v->offset);
         }
     }
     if (f.frame > 0) bfmt(b, "    sub rsp, %d\n", f.frame);

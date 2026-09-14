@@ -1,0 +1,53 @@
+/* `return` 的返回值必须在 finally 之前求值完毕
+ * 回归：修前 MCN_RETURN 先发射待执行 finally 再求返回值，
+ * `x = 3; try { return x + 2; } finally { x = 99; }` 返回 101 而不是 5 */
+s32 retInTry() {
+    s32 x = 0;
+    try {
+        x = 3;
+        return x + 2;
+    } finally {
+        x = 99;                  /* 不得影响已求值的返回值 */
+    }
+}
+s32 retNested() {
+    s32 x = 1;
+    try {
+        try {
+            x = 7;
+            return x * 10;
+        } finally {
+            x = 0;
+        }
+    } finally {
+        x = -1;
+    }
+}
+s32 retWithCall() {
+    s32 x = 5;
+    try {
+        return add3(x);
+    } finally {
+        x = 1000;
+    }
+}
+s32 add3(s32 v) { return v + 3; }
+s32 main() {
+    if (retInTry() != 5) return 1;
+    if (retNested() != 70) return 2;
+    if (retWithCall() != 8) return 3;
+    /* finally 仍必须执行（副作用可见） */
+    Flag f = new Flag();
+    s32 v = runFin(&f);
+    if (v != 4) return 4;
+    if (f.v != 1) return 5;
+    return 0;
+}
+class Flag { self s32 v; Flag() { this.v = 0; } }
+s32 runFin(Flag& f) {
+    try {
+        return 4;
+    } finally {
+        f.v = 1;
+    }
+}

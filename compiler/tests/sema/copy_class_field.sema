@@ -1,0 +1,4 @@
+sema error: line 2 col 18: copy class 'Bad1' cannot have owning class field 'f' of type 'Foo'
+sema error: line 3 col 18: copy class 'Bad2' cannot have array field 'a' (array copy semantics undefined)
+sema error: line 4 col 18: copy class 'Bad3' cannot have reference field 'r'
+semantic check failed: 3 error(s)

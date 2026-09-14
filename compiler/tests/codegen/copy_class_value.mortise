@@ -1,0 +1,34 @@
+copy class H { self s32 id; H(s32 i) { this.id = i; } s32 getId() { return this.id; } }
+copy class Big {                       /* 规范 10.4：复制类型只能含标量 / 其它 copy class / 裸指针 */
+    self s32 a;
+    self s32 b;
+    self f64 c;
+    self Inner in;
+    Big(s32 x, s32 y, f64 z, s32 w) { this.a = x; this.b = y; this.c = z; this.in = new Inner(w); }
+    f64 total() { return (f64)(this.a + this.b) + this.c + (f64)this.in.w; }
+}
+copy class Inner { self s32 w; Inner(s32 x) { this.w = x; } }
+H makeH(s32 i) { return new H(i); }          /* 返回复制类型 */
+s32 useH(H h) { h.id = 999; return h.getId(); }  /* 形参也应是拷贝 */
+s32 main() {
+    H h = makeH(7);
+    if (h.getId() != 7) return 1;
+    H g = h;
+    g.id = 3;
+    if (h.getId() != 7) return 2;
+    if (g.getId() != 3) return 3;
+    if (useH(h) != 999) return 4;
+    if (h.getId() != 7) return 5;            /* 形参拷贝不影响实参 */
+    Big b = new Big(1, 2, 0.5, 0);
+    if (b.total() != 3.5) return 6;
+    Big c = b;
+    c.a = 10;
+    if (b.total() != 3.5) return 7;
+    if (c.total() != 12.5) return 8;
+    if (c.in.w != 0) return 9;           /* 嵌套 copy class 字段已随拷贝复制 */
+    c.in.w = 7;                          /* 规范 10.4：复制是**按成员逐位拷贝**（浅拷贝），
+                                          * 嵌套的 copy class 句柄仍指向同一对象 —— 这是规范语义 */
+    if (c.in.w != 7) return 10;
+    if (b.in.w != 7) return 11;          /* 浅拷贝：句柄共享 */
+    return 0;
+}
