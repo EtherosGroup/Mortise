@@ -1,0 +1,12 @@
+/* 命名空间 alpha（包 demo）：与其他命名空间**同名函数** value 共存（规范 4/5）
+ * 旧实现里符号表是扁平的 → 两个 value 会被判为重复声明而无法共存 */
+package demo;
+namespace alpha;
+
+public s32 value() { return 1; }
+
+public class Tag {
+    self s32 v;
+    Tag(s32 x) { this.v = x; }
+    s32 get() { return this.v; }
+}

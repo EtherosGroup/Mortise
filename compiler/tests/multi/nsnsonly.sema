@@ -1,0 +1,2 @@
+sema error: line 3 col 20: undefined function 'only' (declared in namespace 'util' of package 'demo'; import it ('import demo.util::only;') or use 'util::only')
+semantic check failed: 1 error(s)

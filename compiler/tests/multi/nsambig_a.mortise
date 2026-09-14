@@ -1,0 +1,4 @@
+/* 两个命名空间各有一个同名函数（可共存），但 `.**` 同时导入两者 → 非限定使用歧义 */
+package p;
+namespace alpha;
+public s32 dup() { return 1; }

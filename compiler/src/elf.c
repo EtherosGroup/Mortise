@@ -50,6 +50,8 @@ struct asctx {
     enum skind cur;
     uint64_t base[S_COUNT];
     int error;
+    int real;                  /* 是否处于第二遍（编码） */
+    struct asm_err *err;       /* 当前错误缓冲（未定义符号报错用） */
 };
 
 static struct asym *find_sym(struct asctx *c, const char *name)
@@ -57,6 +59,20 @@ static struct asym *find_sym(struct asctx *c, const char *name)
     for (struct asym *s = c->syms; s; s = s->next)
         if (strcmp(s->name, name) == 0) return s;
     return NULL;
+}
+/* 符号地址。**第二遍**若符号找不到（或只有 .global 没有定义）就报错：
+ * 旧实现把未定义符号静默编成地址 0 —— `call 0` 运行期崩、`lea rax,[rip+sym]` 变成
+ * 指向基址的指针，都会把"符号名写错"这类错误藏到运行期（例如命名空间 mangle 漏改一处）
+ * 第一遍（real==0）不能报错：符号表尚未收集完，前向引用完全合法 */
+static uint64_t sym_addr(struct asctx *c, const char *name)
+{
+    struct asym *s = find_sym(c, name);
+    if (!s || !s->defined) {
+        if (c->real && c->err && !c->err->buf[0])
+            aerr(c->err, "undefined symbol '%s'", name);
+        return 0;
+    }
+    return s->addr;
 }
 static void def_sym(struct asctx *c, const char *name, uint64_t addr, int sec)
 {
@@ -216,7 +232,7 @@ static int strip_ptr(const char **s)
 static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct oper *m)
 {
     if (m->is_rip) {
-        struct asym *s = find_sym(c, m->sym); uint64_t tgt = s ? s->addr : 0;
+        uint64_t tgt = sym_addr(c, m->sym);
         apush(ab, (unsigned char)((0 << 6) | (regf << 3) | 5));   /* mod=00 rm=101 */
         uint64_t cur = here(c, ab);               /* 位于 disp 字段起点之后：modrm 之后 */
         uint32_t d = (uint32_t)(int32_t)(tgt - (cur + 4));   /* RIP = cur+4 */
@@ -281,6 +297,7 @@ static void emit_rex(struct abuf *ab, int w, const struct oper *regop, const str
 /* ---------- 一行处理 ---------- */
 static void process_line(struct asctx *c, const char *line, int real, struct asm_err *e)
 {
+    c->real = real; c->err = e;   /* sym_addr 用：第二遍才能报未定义符号 */
     struct abuf *ab = real ? &c->sec[(int)c->cur] : &c->count[(int)c->cur];
     const char *s = line;
     while (isspace((unsigned char)*s)) s++;
@@ -338,7 +355,7 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
         if (strcmp(toks[0], ".byte") == 0 && nt >= 2) { apush(ab, (unsigned char)atoi(toks[1])); return; }
         if (strcmp(toks[0], ".quad") == 0 && nt >= 2) {
             if (isdigit((unsigned char)toks[1][0]) || toks[1][0] == '-') { int64_t v = strtoll(toks[1], NULL, 10); abytes(ab, &v, 8); }
-            else { struct asym *sy = find_sym(c, toks[1]); uint64_t v = sy ? sy->addr : 0; abytes(ab, &v, 8); }
+            else { uint64_t v = sym_addr(c, toks[1]); abytes(ab, &v, 8); }
             return;
         }
         if (strcmp(toks[0], ".double") == 0 && nt >= 2) { double d = strtod(toks[1], NULL); abytes(ab, &d, 8); return; }
@@ -581,12 +598,12 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
     }
     if (strcmp(op, "call") == 0) {
         if (a.type == OT_REG || a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 2, &a); }
-        else { struct asym *sy = find_sym(c, a.sym); uint64_t t = sy ? sy->addr : 0; uint64_t cur = here(c, ab); apush(ab, 0xE8); out_rel(ab, (int64_t)(t - (cur + 5))); }
+        else { uint64_t t = sym_addr(c, a.sym); uint64_t cur = here(c, ab); apush(ab, 0xE8); out_rel(ab, (int64_t)(t - (cur + 5))); }
         return;
     }
     if (strcmp(op, "jmp") == 0) {
         if (a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 4, &a); }
-        else { struct asym *sy = find_sym(c, a.sym); uint64_t t = sy ? sy->addr : 0; uint64_t cur = here(c, ab); apush(ab, 0xE9); out_rel(ab, (int64_t)(t - (cur + 5))); }
+        else { uint64_t t = sym_addr(c, a.sym); uint64_t cur = here(c, ab); apush(ab, 0xE9); out_rel(ab, (int64_t)(t - (cur + 5))); }
         return;
     }
     if (strcmp(op,"jz")==0||strcmp(op,"je")==0||strcmp(op,"jne")==0||strcmp(op,"jnz")==0||
@@ -606,7 +623,7 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
         else if (strcmp(op,"jae")==0) cc=0x83;
         else if (strcmp(op,"jbe")==0) cc=0x86;
         else { cc=0x82; }
-        struct asym *sy = find_sym(c, a.sym); uint64_t t = sy ? sy->addr : 0; uint64_t cur = here(c, ab);
+        uint64_t t = sym_addr(c, a.sym); uint64_t cur = here(c, ab);
         apush(ab, 0x0F); apush(ab, (unsigned char)cc); out_rel(ab, (int64_t)(t - (cur + 6)));
         return;
     }

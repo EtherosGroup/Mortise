@@ -1,0 +1,12 @@
+/* `import <pkg>.<ns>.<成员>;`（点分形式，规范 4.2「导入类成员 WindowHandle」）：
+ * 末段是命名空间时是"导入命名空间"；是"导入该命名空间下的成员"（类/函数） */
+package demo.lib;
+namespace util;
+
+public class Widget {
+    self s32 v;
+    Widget(s32 x) { this.v = x; }
+    s32 get() { return this.v; }
+}
+
+public s32 make(s32 x) { return x + 1; }

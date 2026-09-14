@@ -1,0 +1,13 @@
+package p;
+
+import p.alpha;
+import p.beta;
+
+s32 main() {
+    /* 限定调用：解析到 alpha 的声明（f64/f64），而不是另一个命名空间的同名函数（s32/s32） */
+    f64 d = alpha::take(10);
+    if (d != 10.5) return 1;
+    if (alpha::take(10) != 10.5) return 2;
+    if (beta::take(10) != 12) return 3;
+    return 0;
+}

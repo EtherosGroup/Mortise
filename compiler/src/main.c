@@ -33,7 +33,8 @@ static char *read_file(const char *path)
 
 /* 读取并解析一个源文件 → 顶层声明链（出错返回 NULL）
  * 多文件合并编译复用此函数：把各文件的顶层声明链首尾相连成一个编译单元
- * 符号表是扁平的（namespace 尚未参与解析），故合并后重名由 sema 的重复声明检查报告*/
+ * 合并后每个文件的 package / namespace / import 上下文由 tag_unit 标记的 unit_id 区分，
+ * sema/codegen 据此按命名空间解析*/
 static struct mc_node *parse_file(const char *path)
 {
     char *src = read_file(path);
@@ -76,6 +77,17 @@ static struct mc_node *chain_append(struct mc_node *a, struct mc_node *b)
     while (t->next) t = t->next;
     t->next = b;
     return a;
+}
+
+/* 标记某个输入文件的全部顶层声明：unit_id（文件序号）+ src_file（文件名）
+ * package / namespace / import 都是**按文件**作用的（规范 4/5），故合并为一个编译单元后
+ * 仍必须能区分每个声明属于哪个文件、每条引用来自哪个文件 */
+static void tag_unit(struct mc_node *root, int unit_id, const char *path)
+{
+    for (struct mc_node *n = root; n; n = n->next) {
+        n->unit_id = unit_id;
+        n->src_file = path;
+    }
 }
 
 /* 是否存在顶层入口 `main` */
@@ -170,6 +182,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < ninputs; i++) {
         struct mc_node *r = parse_file(inputs[i]);
         if (!r) { return 1; }
+        tag_unit(r, i, inputs[i]);
         root = chain_append(root, r);
     }
     if (!root) { fprintf(stderr, "empty translation unit\n"); return 1; }

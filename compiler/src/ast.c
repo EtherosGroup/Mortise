@@ -25,6 +25,7 @@ static void dump_type(const struct mc_type *t)
     if (!t) return;
     fputs(t->qual ? t->qual : "", stdout);
     dump_type(t->elem);
+    if (t->ns_qual) printf("%s::", t->ns_qual);
     fputs(t->name ? t->name : "", stdout);
     if (t->tkind == MT_PTR) fputs("*", stdout);
     else if (t->tkind == MT_REF) fputs("&", stdout);
@@ -215,7 +216,12 @@ void mc_ast_print(const struct mc_node *root, int level)
             case MCN_PACKAGE:  fputs("package ", stdout); dump_path((struct mc_lexpath *)it); fputs(";\n", stdout); break;
             case MCN_LIBRARY:  fputs("library namespace ", stdout); dump_path((struct mc_lexpath *)it); fputs(";\n", stdout); break;
             case MCN_NAMESPACE: fputs("namespace ", stdout); fputs(((struct mc_ident *)it)->name, stdout); fputs(";\n", stdout); break;
-            case MCN_IMPORT_SIMPLE: fputs("import ", stdout); dump_path((struct mc_lexpath *)it); fputs(";\n", stdout); break;
+            case MCN_IMPORT_SIMPLE: {
+                fputs("import ", stdout); dump_path((struct mc_lexpath *)it);
+                const char *mem = ((struct mc_lexpath *)it)->member;
+                if (mem) printf("::%s", mem);
+                fputs(";\n", stdout); break;
+            }
             case MCN_IMPORT_NS: fputs("import ", stdout); dump_path((struct mc_lexpath *)it); fputs("::*;\n", stdout); break;
             case MCN_IMPORT_STAR2: fputs("import ", stdout); dump_path((struct mc_lexpath *)it); fputs(".**;\n", stdout); break;
             case MCN_ANNOT_DECL: {

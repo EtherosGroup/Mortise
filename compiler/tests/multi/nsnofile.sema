@@ -1,0 +1,2 @@
+sema error: line 1 col 20: function 'hidden' is not visible in this file ('hidden' is file-local: declared in tests/multi/nsnofile_lib.mortise without a namespace; give it a namespace — 规范 5)
+semantic check failed: 1 error(s)

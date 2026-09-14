@@ -181,6 +181,15 @@ static struct mc_type *parse_type(struct mc_parser *p)
     if (t->kind == MTC_KW_VOID) { ty = new_type(MT_PRIMARY, loc); ty->name = strdup("void"); adv(p); }
     else if (t->kind == MTC_IDENT) { ty = new_type(MT_PRIMARY, loc); ty->name = strdupz(t); adv(p); }
     else { set_err("expected type name"); return NULL; }
+    /* 命名空间限定的类型名 `ns::Type`（规范 4.2/8：`service::WindowHandle h = ...;`）：
+     * 限定段存 ns_qual，类型名仍是末段（符号名由 sema/codegen 按限定名解析） */
+    if (pcur(p, 0, OP_DCOLON) && ptok(p, 1) && path_seg_ok(ptok(p, 1))) {
+        adv(p);
+        const mc_token *tn = cur(p);
+        ty->ns_qual = ty->name;
+        ty->name = strdupz(tn);
+        adv(p);
+    }
     ty->generics = parse_generics_if(p);
     for (;;) {
         if (pcur(p, 0, OP_STAR)) { adv(p); struct mc_type *w = new_type(MT_PTR, loc); w->elem = ty; ty = w; }
@@ -544,6 +553,11 @@ static int looks_like_decl(struct mc_parser *p)
         const mc_token *tt = ptok(p, i);
         if (tt && (tt->kind == MTC_KW_VOID || tt->kind == MTC_IDENT)) {
             i++;
+            /* 限定类型名 `ns::Type`（规范 4.2/8）：`service::WindowHandle h = ...;`
+             * 也必须是声明语句；会被当成 `ns::member` 表达式语句 */
+            if (ptok(p, i) && ptok(p, i)->kind == MTC_PUNCT && ptok(p, i)->op == OP_DCOLON &&
+                ptok(p, i + 1) && path_seg_ok(ptok(p, i + 1)))
+                i += 2;
             for (;;) {
                 const mc_token *s = ptok(p, i);
                 if (s && s->kind == MTC_PUNCT && (s->op == OP_STAR || s->op == OP_AMP)) { i++; continue; }
@@ -961,10 +975,9 @@ static struct mc_node *parse_import(struct mc_parser *p)
         if (pcur(p, 0, OP_STAR)) { adv(p); path->base.kind = MCN_IMPORT_NS; }
         else {
             const mc_token *nm = expect_ident(p);
-            if (nm) {
-                path->segs = (char **)realloc(path->segs, sizeof(char *) * (path->nsegs + 1));
-                path->segs[path->nsegs++] = strdupz(nm);
-            }
+            /* `import a.b.ns::m;`：显式成员导入。成员单独存 member（不再拼进 segs），
+             * 于是 sema 能区分「导入命名空间 ns」与「导入 ns 下的成员 m」（规范 4.2） */
+            if (nm) path->member = strdupz(nm);
             path->base.kind = MCN_IMPORT_SIMPLE;
         }
     } else if (pcur(p, 0, OP_DOT) && pcur(p, 1, OP_STAR) && pcur(p, 2, OP_STAR)) {

@@ -1,0 +1,24 @@
+/* 命名空间解析与 import 四级形式（规范 4.2）：
+ *   import demo.alpha::*;          导入 alpha 下**所有成员**（非限定名可用）
+ *   import demo.other.beta;        导入**命名空间** beta（限定 beta::x 可用，成员不自动可见）
+ *   import demo.other.beta::twice; 导入**单个成员**
+ * 解析顺序：当前 namespace → import 列表 → 本文件的文件局部声明
+ * 本文件无 namespace（入口文件），故 value() 只能靠 import 解析到 alpha::value */
+package demo;
+
+import demo.alpha::*;
+import demo.other.beta;
+import demo.other.beta::twice;
+
+s32 main() {
+    if (value() != 1) return 1;              /* alpha::value（唯一非限定候选） */
+    if (twice(3) != 6) return 2;             /* 单成员导入 */
+    if (beta::value() != 2) return 3;        /* 限定名：另一个命名空间的**同名**函数 */
+    if (beta::twice(4) != 8) return 4;       /* 限定名取同一成员 */
+    if (alpha::value() != 1) return 5;       /* alpha 已 import → 可限定 */
+    Tag t = new Tag(9);                      /* 跨命名空间的类：ctor + 方法 + 虚表 */
+    if (t.get() != 9) return 6;
+    beta::Box b = new beta::Box(4);          /* 限定**类型名** + 限定构造（跨包 public） */
+    if (b.size() != 4) return 7;
+    return 0;
+}

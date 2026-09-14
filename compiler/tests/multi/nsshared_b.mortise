@@ -1,0 +1,4 @@
+package shared;
+namespace sharedns;
+
+public s32 plus(s32 a, s32 b) { return a + b; }

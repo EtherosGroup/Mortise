@@ -1,5 +1,5 @@
-import mortise.util.annotation.data.Getter;
-import mortise.util.annotation.data.Setter;
+import mortise.util.annotation.data::Getter;
+import mortise.util.annotation.data::Setter;
 import mortise.util.annotation.data::*;
 import tenon.system.**;
 copy class Point {

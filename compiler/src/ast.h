@@ -60,7 +60,16 @@ enum mc_node_kind {
 enum mc_access { MA_NONE = 0, MA_PUBLIC, MA_PRIVATE, MA_SELF };
 enum mc_type_kind { MT_PRIMARY, MT_PTR, MT_REF, MT_ARRAY };
 
-struct mc_node { enum mc_node_kind kind; mc_src_loc loc; struct mc_node *next; };
+struct mc_node {
+    enum mc_node_kind kind;
+    mc_src_loc loc;
+    struct mc_node *next;
+    /* 来源单元信息（多文件合并编译时由 main.c 标记）：`unit_id` 是输入文件序号，
+     * `src_file` 是文件名。命名空间/包/import 都是**按文件**作用的（规范 4/5），
+     * 故 sema/codegen 都要靠它区分「哪个文件声明的」与「哪个文件在引用」 */
+    int unit_id;
+    const char *src_file;
+};
 
 struct mc_int_lit   { struct mc_node base; long long value; };
 struct mc_float_lit { struct mc_node base; double value; };
@@ -71,6 +80,7 @@ struct mc_lexpath {
     struct mc_node base;
     char **segs;   /* 点分成分（可含关键字，如 annotation） */
     int    nsegs;
+    char  *member; /* `import a.b.ns::m;` 的 `m`（显式成员导入，区别于点分的 `import a.b.ns;`） */
 };
 
 struct mc_generics {
@@ -82,6 +92,7 @@ struct mc_type {
     struct mc_node base;
     enum mc_type_kind tkind;
     char   *name;             /* MT_PRIMARY 时的类型名 */
+    char   *ns_qual;          /* `ns::Type` 的命名空间限定段（解析用；符号名仍由 name 决定） */
     char   *qual;             /* 可选的 'final ' 等前导限定 */
     struct mc_type *elem;     /* 指针/引用/数组 → 基础类型 */
     struct mc_generics *generics;
@@ -112,6 +123,10 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     struct mc_node *body;                 /* 语句列表 */
     struct mc_node *init;                 /* 字段初始值 */
     char *from_var;                       /* from 的变量名 */
+    /* 顶层函数（规范 4/5）：声明所在的 package / namespace / 文件，以及**发射用符号名**
+     * （由 sema 在收集阶段按限定名 mangle 后写入；codegen 一律用它发射标签与调用） */
+    const char *decl_pkg, *decl_ns;
+    const char *symname;
 };
 
 enum mc_class_kind { MCK_CLASS, MCK_INTERFACE, MCK_ABSTRACT, MCK_ENUM };
@@ -137,6 +152,9 @@ struct mc_class {
     struct mc_node *implements;   /* implements 接口类名列表（mc_ident 链） */
     struct mc_node *annot_uses;
     struct mc_node *members;              /* 成员列表 */
+    /* 声明所在的 package / namespace / 文件 + 发射用符号名（见 mc_member 的同名字段） */
+    const char *decl_pkg, *decl_ns;
+    const char *symname;
 };
 
 struct mc_enum_const {            /* 枚举常量 */
@@ -176,7 +194,10 @@ struct mc_catch    { struct mc_node base; struct mc_type *type; char *var; struc
 struct mc_binary   { struct mc_node base; enum mc_punct_op op; struct mc_node *l, *r; };
 struct mc_unary    { struct mc_node base; enum mc_punct_op op; struct mc_node *operand; };
 struct mc_assign   { struct mc_node base; enum mc_punct_op op; struct mc_node *l, *r; };
-struct mc_call     { struct mc_node base; struct mc_node *fn, *args; };
+struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
+                     /* sema 解析结果（命名空间感知）：顶层函数/类被解析到的声明节点与发射符号名
+                      * codegen 用它取代"按名字在 g_root 里线性查找"（同名函数存在于不同命名空间时会找错） */
+                     const struct mc_node *resolved_decl; };
 struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; };
 struct mc_index    { struct mc_node base; struct mc_node *obj, *idx; };
 struct mc_new      { struct mc_node base; struct mc_node *type, *args; };

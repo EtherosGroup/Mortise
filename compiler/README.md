@@ -43,8 +43,17 @@
 > **字符字面量**、**`final` 强制**、数组元素宽度按静态类型求、`return` 先求值再跑 `finally`、
 > **泛型嵌套单态化**、**foreach `continue` / switch 贯穿语义**、**浮点复合赋值**、**定长栈数组不得存入字段**、
 > **裸指针算术（`p±n` / `p[i]` / `p-q`）**、**未初始化变量检查**、**覆写签名 / 接口实现 / 实例化规则校验**、
-> **`null` 发射码修复**、**命名空间限定调用 `ns::f()`**、**枚举关联数据 `Error("msg")`**、
+> **`null` 发射码修复**、**枚举关联数据 `Error("msg")`**、
 > **`--bounds-check` 数组越界检查（调试开关）**、**裸指针算术**、**真实程序回归（tokenizer / 求值器）**。
+>
+> 本批：**命名空间 / `import` 的符号解析**（规范 4/5）——
+> 每个文件的 `package` / `namespace` / `import` 参与解析（`import ns`、`ns::m`、`ns::*`、`pkg.**` 四级形式），
+> 解析顺序为「当前 namespace → import 列表 → 本文件的文件局部声明」；顶层符号按限定名 mangle
+> （`package myapp; namespace math;` → `myapp$math$apply`），于是**不同命名空间的同名函数可以共存**；
+> 访问修饰符生效（`public` / 无修饰符=同 package / `private`=同 namespace / `self`=同文件，规范 6.2）；
+> 支持 `ns::Type` 限定类型名与 `ns::Enum.Const` 限定常量访问；`import` 不能解析、同名歧义、不可见都有针对性诊断。
+> 另修：构造调用 `T(args)` 实参被求值两次（副作用翻倍）、`ns::f()` 返回浮点时宽度判成整数、
+> 内置汇编器把未定义符号静默编成地址 0（现在直接报 `undefined symbol`）。基线 **360 PASS / 10 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -210,8 +219,9 @@ make test-bounds   # 数组越界检查回归（--bounds-check，两条路径）
 
 ## 待做
 
-- 代码生成扩展：**命名空间 / `import` 的符号解析**；**`.lib` 动态库 + Tenon 元数据段**（待办 2）；
-  异常标量类型分派（给异常加类型标签，待办 3）；枚举的关联数据常量；泛型特化内存复用；数组越界检查开关。
+- 代码生成扩展：**`.lib` 动态库 + Tenon 元数据段**；
+  异常标量类型分派（给异常加类型标签，待办 2）；枚举 `extends` 父枚举常量继承（待办 3）；
+  泛型特化内存复用；复制类型存入字段/元素的对象块泄漏。
 - 已知限制：数组形参不自动释放（`T[]` 不区分拥有/借用，可能指向字符串字面量/静态数据，释放会出错）；
   无析构类的拥有覆盖 `new`/move 局部变量、定长栈数组元素与**按值形参**——但**来自函数返回 / getter 的字段值**
   仍不标记拥有（避免 `get()` 返回同一对象给多个接收者导致双重释放），此类值会泄漏，需显式析构或 GC；
@@ -230,9 +240,24 @@ make test-bounds   # 数组越界检查回归（--bounds-check，两条路径）
 - 已知限制（枚举）：`enum`（规范 7.4）已实现值常量（显式值 + 自动递增）、**关联数据常量**（`Error("msg")`，
   实参须为编译期字面量）、比较、隐式/显式转整型、`switch` 分派、作为形参/返回值、取地址作出参。
   尚未实现：枚举 `extends` 父枚举的常量继承。
-- 已知限制（命名空间）：`package` / `namespace` / `import` 均能解析，但**不参与符号解析**——所有顶层符号在扁平全局作用域里，
-  多文件编译靠合并成一个单元实现，因此不同 namespace 下的同名函数无法共存。`ns::member` 形式的调用可用
-  （按末段名查找），`import` 本身仍被忽略。
+- **命名空间 / 包 / import（规范 4/5）已参与符号解析**：`package <路径>;` + `namespace <名>;` 是**按文件**的上下文
+  （一个文件只属于一个 namespace），顶层函数与类记限定身份（pkg + ns + 文件）并按限定名发射符号
+  （`package myapp; namespace math;` → `myapp$math$apply`；无 namespace 的声明是**文件局部**的、保持源码名）。
+  解析顺序：**当前 namespace → import 列表 → 本文件的文件局部声明**；`ns::member` 限定访问要求该 namespace
+  对本文件可见（自身 namespace 或被 import 引入）。
+  `import` 四级形式：`import pkg.ns;`（引入命名空间，成员需 `ns::m` 限定）、`import pkg.ns::m;`（引入单个成员）、
+  `import pkg.ns::*;`（引入全部成员）、`import pkg.**;`（引入该包前缀下所有命名空间及其成员；重名报错）；
+  点分形式 `import pkg.ns.C;` 末段不是命名空间时按「导入成员」处理（规范 4.2 的 `import ...WindowHandle;`）。
+  访问修饰符生效（`public` / 无修饰符=同 package / `private`=同 namespace / `self`=同文件）；
+  支持限定类型名 `ns::Type`、限定构造 `ns::Type(args)`、限定枚举常量 `ns::Enum.Const`。
+  回归：`tests/multi/ns*.mortise`（同名共存 / 四级 import / 共用 namespace / `.**` 前缀 / 签名不同的同名函数）、
+  `tests/multi/ns*.sema`（未 import、文件局部、private/self、歧义、import 不可解析的报错）、
+  `tests/codegen/ns_features.mortise`（命名空间里的 ctor/dtor/方法/虚表/implements/枚举单例/异常分派/泛型/转换/@Getter）。
+- **已知限制（命名空间）**：类名的**身份仍是源码名**（类型节点只带名字，codegen 靠 `find_mc_class` 按名查找），
+  故**类名必须单元内唯一**（函数可以在不同命名空间同名共存）——要放开需把解析出的类身份穿进 `mc_type`；
+  文件局部（无 namespace）声明不做符号 mangle → 同一单元内两条同名文件局部声明会报错（提示加命名空间）；
+  成员级（字段/方法）的访问修饰符尚未强制（只强制顶层声明）；`extends`/`implements` 后的父类/接口名不支持
+  `ns::Type` 限定写法；`ns::` 限定路径不支持多段（`a.b::f`）。
 - 已知限制（库）：无 `main` 的编译单元尚不能产出 `.lib`（规范 15.4），会明确报错。
 - 已知限制（复制类型）：`copy class`（规范 10.4）已按值拷贝（含形参/返回）；嵌套的 copy class 字段是**浅拷贝**（符合规范
   「按成员逐位拷贝」），存入字段/元素的对象块不会被释放（复制类型无析构）→ 该路径泄漏。

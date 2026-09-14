@@ -26,6 +26,12 @@ struct mc_sym {
                                 * 数组变量：是否拥有其**元素**（元素为拥有类且来自 new/拥有数组 move） */
     int arr_own;               /* SYM_VAR（数组）：是否拥有数组**块**（来自 new / 返回堆数组的调用 / 拥有数组 move） */
     int is_final;              /* SYM_VAR：`final` 只读（规范 3.7：一旦赋值不可再修改） */
+    /* 顶层声明（SYM_FUNC / SYM_CLASS）的命名空间身份（规范 4/5） */
+    const char *ns;            /* 所在 namespace（NULL = 文件局部） */
+    const char *pkg;           /* 所在 package（点分路径，NULL = 无 package 声明） */
+    const char *decl_file;     /* 声明所在文件（MA_SELF / 文件局部可见性判定） */
+    const char *symname;       /* 发射符号名（按限定名 mangle；无 namespace 时 = name） */
+    enum mc_access access;     /* 访问修饰符（public / private / self / 无） */
     struct mc_sym *next;
 };
 
@@ -44,6 +50,42 @@ struct mc_scope {
     struct mc_sym *syms;
     struct mc_scope *parent;
     struct mc_borrow *borrows;
+    struct mc_sema *owner;      /* 仅全局作用域：使 find_sym 走到全局时按命名空间解析 */
+};
+
+/* ---------- 包 / 命名空间 / import（规范 4、5） ----------
+ * package / namespace / import 都是**按文件**作用的（规范 4.1「当前文件所属的包」、
+ * 规范 5「所有使用相同 namespace 的文件」）。多文件合并编译时每个文件的上下文由它自己前导的
+ * package/namespace/import 声明给出，声明归属与引用可见性都随文件走
+ *
+ *   package myapp;             pkg = "myapp"
+ *   namespace math;            ns  = "math"（一个文件只有一个 namespace）
+ *   import myapp.math::apply;  导入 (pkg=myapp, ns=math) 下的成员 apply
+ *   import myapp.math::*;      导入该命名空间下所有成员
+ *   import myapp.math;         导入命名空间本身（于是可用 math::apply 限定访问）
+ *   import myapp.**;           导入 myapp 及其子包下所有命名空间及其成员
+ *
+ * 发射符号名：`<pkg 的点换成 $>$<ns>$<名字>`（如 myapp$math$apply）；没有 namespace 的声明是
+ * **文件局部**的（规范 5：无法被其他文件访问），保持源码名——也因此必须单元内唯一（见 collect_top） */
+enum import_kind { IMP_DOTTED, IMP_NS, IMP_MEMBERS, IMP_MEMBER, IMP_PKG_ALL };
+
+struct import_ent {
+    enum import_kind kind;
+    char **segs; int nsegs;    /* IMP_DOTTED：完整点分路径（解析后定型为 IMP_NS / IMP_MEMBER） */
+    char *pkg;                 /* 包路径（点分；NULL = 无包） */
+    char *ns;
+    char *member;              /* IMP_MEMBER 的成员名 */
+    mc_src_loc loc;
+    struct import_ent *next;
+};
+
+struct unit_ctx {
+    int unit_id;
+    const char *file;
+    char *pkg;
+    char *ns;
+    struct import_ent *imports;
+    struct unit_ctx *next;
 };
 
 /* 命名空间"是否库"记录：用于强制"所有同名 namespace 必须统一为 library"的检查 */
@@ -60,6 +102,9 @@ struct mc_sema {
     struct mc_moved *moved;       /* 本函数内已 move 出的 place 路径（见 mc_moved） */
     const struct mc_node *root;   /* 翻译单元 AST 根（数组所有权分析用） */
     const struct mc_node *cur_body; /* 当前函数体（数组所有权分析用） */
+    struct unit_ctx *units;       /* 各输入文件的 package/namespace/import 上下文 */
+    struct unit_ctx *uctx;        /* 当前正在检查的文件（按顶层项切换） */
+    int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
 };
 
 static struct nsrec *find_nsrec(struct mc_sema *s, const char *name)
@@ -202,6 +247,9 @@ static int type_eq(const struct mc_type *a, const struct mc_type *b)
 
 /* 赋值兼容：dst = src 是否合法 */
 static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name);
+static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const char *name, int *not_visible);
+static struct mc_sym *class_sym_of_type(struct mc_sema *s, const struct mc_type *t);
+static const char *ns_qual_of(const struct mc_node *obj);
 
 /* 具体（非 abstract / 非 interface / 非 enum）类必须实现祖先链上的所有抽象方法（规范 7.3）
  * 虚表槽位为 0，运行期调用即跳到地址 0 —— 这里在编译期拦住 */
@@ -410,13 +458,16 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
 {
     if (!dst || !src) return 0;
     if (src->tkind == MT_PRIMARY && src->name) {
-        struct mc_class *sc = find_class_by_name(s, src->name);
+        /* 用类型节点解析类：`ns::Type` 限定类型在引用文件里未必能**非限定**查到 */
+        struct mc_sym *ss = class_sym_of_type(s, src);
+        struct mc_class *sc = ss ? (struct mc_class *)ss->node : NULL;
         for (struct mc_class *c = sc; c; c = c->parent ? find_class_by_name(s, c->parent) : NULL)
             for (const struct mc_node *m = c->members; m; m = m->next)
                 if (m->kind == MCN_TRANSFORM && type_eq(((struct mc_member *)m)->type, dst)) return 1;
     }
     if (dst->tkind == MT_PRIMARY && dst->name) {
-        struct mc_class *dc = find_class_by_name(s, dst->name);
+        struct mc_sym *ds = class_sym_of_type(s, dst);
+        struct mc_class *dc = ds ? (struct mc_class *)ds->node : NULL;
         for (struct mc_class *c = dc; c; c = c->parent ? find_class_by_name(s, c->parent) : NULL)
             for (const struct mc_node *m = c->members; m; m = m->next)
                 if (m->kind == MCN_FROM && type_eq(((struct mc_member *)m)->type, src)) return 1;
@@ -492,11 +543,23 @@ static struct mc_type *subst_type(const struct mc_type *t,
 }
 
 /* ---------- 符号表操作 ---------- */
+static struct mc_sym *find_sym_top(struct mc_sema *s, const char *name);
 static struct mc_sym *find_sym(struct mc_scope *s, const char *name)
 {
-    for (; s; s = s->parent)
+    for (; s; s = s->parent) {
+        /* 全局作用域：顶层声明要做**命名空间感知**的解析（规范 4/5，见 find_sym_top）
+         * `owner` 只在全局作用域上设置，块作用域（局部变量）保持原有的按名查找 */
+        if (s->owner) return find_sym_top(s->owner, name);
         for (struct mc_sym *sym = s->syms; sym; sym = sym->next)
             if (strcmp(sym->name, name) == 0) return sym;
+    }
+    return NULL;
+}
+/* 按名字在全局作用域**原样**查找（忽略命名空间/可见性）：仅用于重复声明检查等收集阶段 */
+static struct mc_sym *find_sym_raw(struct mc_sema *s, const char *name)
+{
+    for (struct mc_sym *sym = s->global->syms; sym; sym = sym->next)
+        if (strcmp(sym->name, name) == 0) return sym;
     return NULL;
 }
 static void add_sym(struct mc_scope *s, struct mc_sym *sym)
@@ -510,6 +573,275 @@ static struct mc_sym *new_sym(enum mc_sym_kind k, const char *name)
     sym->kind = k;
     sym->name = name;
     return sym;
+}
+
+/* ---------- 命名空间：上下文 / 命名 / 可见性 / 解析（规范 4、5） ---------- */
+
+static struct unit_ctx *unit_get(struct mc_sema *s, const struct mc_node *n, int create)
+{
+    for (struct unit_ctx *u = s->units; u; u = u->next)
+        if (u->unit_id == n->unit_id) return u;
+    if (!create) return NULL;
+    struct unit_ctx *u = (struct unit_ctx *)calloc(1, sizeof *u);
+    u->unit_id = n->unit_id;
+    u->file = n->src_file ? n->src_file : "<unit>";
+    u->next = s->units;
+    s->units = u;
+    return u;
+}
+
+static char *join_segs(char **segs, int upto)
+{
+    if (upto <= 0) return NULL;
+    size_t n = 1;
+    for (int i = 0; i < upto; i++) n += strlen(segs[i]) + 1;
+    char *out = (char *)malloc(n);
+    out[0] = 0;
+    for (int i = 0; i < upto; i++) {
+        if (i) strcat(out, ".");
+        strcat(out, segs[i]);
+    }
+    return out;
+}
+
+/* 包路径 → 符号名片段（点换成 $，避免与标识符/其它路径撞名） */
+static char *pkg_to_sym(const char *pkg)
+{
+    if (!pkg || !*pkg) return NULL;
+    char *out = strdup(pkg);
+    for (char *p = out; *p; p++) if (*p == '.') *p = '$';
+    return out;
+}
+
+/* 顶层声明的**发射符号名**（限定名 mangle）。无 namespace（文件局部 / 入口）→ 保持源码名 */
+static char *mangle_top(const char *pkg, const char *ns, const char *name)
+{
+    if (!ns) return strdup(name);
+    char *p = pkg_to_sym(pkg);
+    size_t n = strlen(ns) + strlen(name) + 4 + (p ? strlen(p) : 0);
+    char *out = (char *)malloc(n);
+    if (p) snprintf(out, n, "%s$%s$%s", p, ns, name);
+    else snprintf(out, n, "%s$%s", ns, name);
+    free(p);
+    return out;
+}
+
+static int pkgeq(const char *a, const char *b)
+{
+    if (!a || !*a) return !b || !*b;
+    return b && strcmp(a, b) == 0;
+}
+
+/* (pkg, ns) 是否存在（至少有一个顶层声明落在其中） */
+static int ns_exists(struct mc_sema *s, const char *pkg, const char *ns)
+{
+    for (struct mc_sym *y = s->global->syms; y; y = y->next)
+        if (y->ns && strcmp(y->ns, ns) == 0 && pkgeq(y->pkg, pkg)) return 1;
+    return 0;
+}
+
+/* 顶层符号按 (pkg, ns, name) 精确查找（不看访问修饰符） */
+static struct mc_sym *find_sym_q(struct mc_sema *s, const char *pkg, const char *ns, const char *name)
+{
+    for (struct mc_sym *y = s->global->syms; y; y = y->next)
+        if (y->ns && ns && strcmp(y->ns, ns) == 0 && pkgeq(y->pkg, pkg) && strcmp(y->name, name) == 0)
+            return y;
+    return NULL;
+}
+
+/* 包前缀匹配（IMP_PKG_ALL：`import a.b.**;` 覆盖 a.b 及其子包） */
+static int pkg_prefix(const char *pkg, const char *prefix)
+{
+    if (!prefix || !*prefix) return 1;
+    if (!pkg) return 0;
+    size_t n = strlen(prefix);
+    return strncmp(pkg, prefix, n) == 0 && (pkg[n] == 0 || pkg[n] == '.');
+}
+
+/* 顶层成员对某文件的可见性（规范 5 与 6.2 的访问修饰符）：
+ *   无 namespace      → 文件局部，只有同一文件能引用
+ *   public            → 任何文件
+ *   private           → 同一 namespace
+ *   self              → 同一文件
+ *   无修饰符           → 同一 package */
+static int sym_visible_from(struct mc_sema *s, const struct mc_sym *y, const struct unit_ctx *u)
+{
+    (void)s;
+    if (!u) return 1;   /* 无上下文（理论不发生）：保持旧行为 */
+    if (!y->ns)
+        return y->decl_file && u->file && strcmp(y->decl_file, u->file) == 0;
+    if (y->access == MA_PUBLIC) return 1;
+    if (y->access == MA_SELF)
+        return y->decl_file && u->file && strcmp(y->decl_file, u->file) == 0;
+    if (y->access == MA_PRIVATE) return u->ns && strcmp(y->ns, u->ns) == 0;
+    return pkgeq(y->pkg, u->pkg);
+}
+
+/* 顶层名字解析（规范 4/5）：当前 namespace → import 列表 → 本文件的文件局部声明
+ * 命中多个互不相同的候选（多重 import 重名）→ 置 s->ambiguous 并返回 NULL */
+static struct mc_sym *find_sym_top(struct mc_sema *s, const char *name)
+{
+    struct unit_ctx *u = s->uctx;
+    if (!u) {
+        for (struct mc_sym *y = s->global->syms; y; y = y->next)
+            if (strcmp(y->name, name) == 0) return y;
+        return NULL;
+    }
+    /* 1) 当前 namespace 的成员 */
+    if (u->ns) {
+        struct mc_sym *y = find_sym_q(s, u->pkg, u->ns, name);
+        if (y && sym_visible_from(s, y, u)) return y;
+    }
+    /* 2) import 列表（`.**` 可能同时命中多个命名空间 → 逐个比对，多于一个即歧义） */
+    struct mc_sym *hit = NULL;
+    int nhit = 0;
+    for (struct import_ent *e = u->imports; e && nhit <= 1; e = e->next) {
+        for (struct mc_sym *q = s->global->syms; q && nhit <= 1; q = q->next) {
+            if (!q->ns || strcmp(q->name, name) != 0) continue;
+            int matches = 0;
+            if (e->kind == IMP_MEMBER)
+                matches = e->member && strcmp(e->member, name) == 0 &&
+                          pkgeq(q->pkg, e->pkg) && e->ns && strcmp(q->ns, e->ns) == 0;
+            else if (e->kind == IMP_MEMBERS)
+                matches = pkgeq(q->pkg, e->pkg) && e->ns && strcmp(q->ns, e->ns) == 0;
+            else if (e->kind == IMP_PKG_ALL)
+                matches = pkg_prefix(q->pkg, e->pkg);
+            if (!matches) continue;
+            if (!sym_visible_from(s, q, u)) continue;
+            if (q != hit) { hit = q; nhit++; }
+        }
+    }
+    if (nhit > 1) { s->ambiguous = 1; return NULL; }
+    if (hit) return hit;
+    /* 3) 本文件的文件局部声明（无 namespace） */
+    for (struct mc_sym *y = s->global->syms; y; y = y->next)
+        if (!y->ns && y->decl_file && u->file && strcmp(y->decl_file, u->file) == 0 &&
+            strcmp(y->name, name) == 0) return y;
+    return NULL;
+}
+
+/* 限定名 `ns::name`（规范 4.2/8）：命名空间必须对本文件可见（自身 namespace，或被 import 引入）
+ * `not_visible` 用于区分「命名空间里没有这个名字」与「有但访问修饰符不允许」 */
+static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const char *name, int *not_visible)
+{
+    if (not_visible) *not_visible = 0;
+    struct unit_ctx *u = s->uctx;
+    if (!u || !ns) return NULL;
+    struct mc_sym *hit = NULL;
+    int nhit = 0;
+    int saw_invisible = 0;
+    /* 候选包路径：自身 namespace + 各 import 覆盖到的同名 namespace */
+    const char *pkgs[64];
+    int npkg = 0;
+    if (u->ns && strcmp(u->ns, ns) == 0 && npkg < 64) pkgs[npkg++] = u->pkg;
+    for (struct import_ent *e = u->imports; e && npkg < 64; e = e->next) {
+        if (e->kind == IMP_NS || e->kind == IMP_MEMBERS) {
+            if (e->ns && strcmp(e->ns, ns) == 0) pkgs[npkg++] = e->pkg;
+        } else if (e->kind == IMP_PKG_ALL) {
+            pkgs[npkg++] = e->pkg;   /* 前缀匹配，逐个查（同一前缀下可能有多包） */
+        } else if (e->kind == IMP_MEMBER) {
+            if (e->ns && strcmp(e->ns, ns) == 0 && e->member && strcmp(e->member, name) == 0)
+                pkgs[npkg++] = e->pkg;
+        }
+    }
+    for (int i = 0; i < npkg; i++) {
+        /* IMP_PKG_ALL 的候选是「前缀」而不是精确包名，故两种查法都试 */
+        struct mc_sym *y = find_sym_q(s, pkgs[i], ns, name);
+        if (!y) {
+            for (struct mc_sym *q = s->global->syms; q; q = q->next)
+                if (q->ns && strcmp(q->ns, ns) == 0 && pkg_prefix(q->pkg, pkgs[i]) &&
+                    strcmp(q->name, name) == 0) { y = q; break; }
+        }
+        if (!y) continue;
+        if (y != hit) { hit = y; nhit++; }
+        if (!sym_visible_from(s, y, u)) saw_invisible = 1;
+    }
+    if (nhit > 1) { s->ambiguous = 1; if (not_visible) *not_visible = 0; return NULL; }
+    if (hit && !sym_visible_from(s, hit, u)) {
+        if (not_visible) *not_visible = 1;
+        return NULL;
+    }
+    if (!hit && saw_invisible && not_visible) *not_visible = 1;
+    return hit;
+}
+
+/* 是否存在同名的、但本文件看不到的顶层声明（用于区分「未定义」与「不可见」） */
+static int vis_hidden(struct mc_sema *s, const char *name)
+{
+    for (struct mc_sym *y = s->global->syms; y; y = y->next)
+        if (strcmp(y->name, name) == 0 && !sym_visible_from(s, y, s->uctx)) return 1;
+    return 0;
+}
+
+/* 名字存在但当前文件看不到时的诊断后缀（返回静态缓冲；紧跟其后的错误打印使用） */
+static const char *vis_hint(struct mc_sema *s, const char *name)
+{
+    static char buf[400];
+    struct unit_ctx *u = s->uctx;
+    for (struct mc_sym *y = s->global->syms; y; y = y->next) {
+        if (strcmp(y->name, name) != 0) continue;
+        if (sym_visible_from(s, y, u)) continue;
+        if (!y->ns) {
+            snprintf(buf, sizeof buf,
+                     " ('%s' is file-local: declared in %s without a namespace; give it a namespace — 规范 5)",
+                     name, y->decl_file ? y->decl_file : "another file");
+        } else if (y->access == MA_SELF) {
+            snprintf(buf, sizeof buf, " ('%s' is 'self' (file-private) and declared in %s)",
+                     name, y->decl_file ? y->decl_file : "another file");
+        } else if (y->access == MA_PRIVATE) {
+            snprintf(buf, sizeof buf,
+                     " ('%s' is 'private' to namespace '%s': only files of that namespace may use it — 规范 6.2)",
+                     name, y->ns);
+        } else {
+            snprintf(buf, sizeof buf,
+                     " ('%s' has no access modifier (same-package only): declared in namespace '%s' of package '%s', "
+                     "but this file's package is '%s'; mark it 'public' or import from the same package — 规范 6.2)",
+                     name, y->ns, y->pkg ? y->pkg : "<none>", (u && u->pkg) ? u->pkg : "<none>");
+        }
+        return buf;
+    }
+    return "";
+}
+
+/* 名字**可见**（访问修饰符允许）但当前文件没有把它引入作用域 —— 例如只 `import demo.util;`
+ * 而没有 `import demo.util::only;` / `import demo.util::*;`。提示怎么引用它 */
+static const char *scope_hint(struct mc_sema *s, const char *name)
+{
+    static char buf[400];
+    for (struct mc_sym *y = s->global->syms; y; y = y->next) {
+        if (strcmp(y->name, name) != 0) continue;
+        if (!y->ns) continue;                                  /* 文件局部：由 vis_hint 说明 */
+        if (!sym_visible_from(s, y, s->uctx)) continue;        /* 不可见：由 vis_hint 说明 */
+        if (y->ns && s->uctx && s->uctx->ns && strcmp(y->ns, s->uctx->ns) == 0) continue;  /* 本命名空间：早该解析到 */
+        char path[256];
+        snprintf(path, sizeof path, "%s%s%s", y->pkg ? y->pkg : "",
+                 (y->pkg && *y->pkg) ? "." : "", y->ns);
+        snprintf(buf, sizeof buf,
+                 " (declared in namespace '%s'%s%s%s; import it ('import %s::%s;') or use '%s::%s')",
+                 y->ns, y->pkg ? " of package '" : "", y->pkg ? y->pkg : "", y->pkg ? "'" : "",
+                 path, name, y->ns, name);
+        return buf;
+    }
+    return "";
+}
+
+/* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用 */
+static const char *name_hint(struct mc_sema *s, const char *name)
+{
+    const char *h = vis_hint(s, name);
+    if (h && *h) return h;
+    return scope_hint(s, name);
+}
+
+/* 顶层声明登记命名空间身份 + 发射符号名（collect_top 用） */
+static void set_decl_namespace(struct mc_sema *s, struct mc_sym *sym, enum mc_access access)
+{
+    struct unit_ctx *u = unit_get(s, sym->node, 0);
+    sym->ns = u ? u->ns : NULL;
+    sym->pkg = u ? u->pkg : NULL;
+    sym->decl_file = u ? u->file : NULL;
+    sym->access = access;
+    sym->symname = mangle_top(sym->pkg, sym->ns, sym->name);
 }
 
 /* 在类中查找字段/方法 */
@@ -569,6 +901,44 @@ static struct mc_node *find_class_member(struct mc_sema *s, const struct mc_clas
     return NULL;
 }
 
+/* 由**类型节点**解析类符号（`ns::Type` 限定优先）
+ * 凡是从「某个类型」出发去找类的场合都必须用它：类名的**身份**是源码名（find_mc_class 按名查找），
+ * 但 `beta::Box` 这类限定类型在引用文件里可能并未把 Box 变成非限定可见名 */
+static struct mc_sym *class_sym_of_type(struct mc_sema *s, const struct mc_type *t)
+{
+    while (t && (t->tkind == MT_REF || t->tkind == MT_PTR || t->tkind == MT_ARRAY) && t->elem) t = t->elem;
+    if (!t || t->tkind != MT_PRIMARY || !t->name || is_basic_name(t->name)) return NULL;
+    struct mc_sym *y;
+    if (t->ns_qual) {
+        int nv = 0;
+        y = find_sym_qual(s, t->ns_qual, t->name, &nv);
+    } else {
+        y = find_sym(s->global, t->name);
+    }
+    return (y && y->kind == SYM_CLASS) ? y : NULL;
+}
+
+/* `Color.Red` / `ns::Color.Red`：成员访问的对象是**类名本身**（枚举常量）→ 返回该枚举类； NULL
+ * 与 codegen 的 enum_prefix 对应：两侧必须一致；会静默生成错误的码生 */
+static struct mc_class *enum_prefix_class(struct mc_sema *s, struct mc_node *obj)
+{
+    struct mc_sym *cs = NULL;
+    if (!obj) return NULL;
+    if (obj->kind == MCN_IDENT) {
+        cs = find_sym(s->cur, ((struct mc_ident *)obj)->name);
+    } else if (obj->kind == MCN_NS_MEMBER) {
+        struct mc_memberx *nsm = (struct mc_memberx *)obj;
+        const char *qns = ns_qual_of(nsm->obj);
+        int nv = 0;
+        if (qns) cs = find_sym_qual(s, qns, nsm->name, &nv);
+    }
+    if (cs && cs->kind == SYM_CLASS) {
+        struct mc_class *c = (struct mc_class *)cs->node;
+        if (c->ckind == MCK_ENUM) return c;
+    }
+    return NULL;
+}
+
 /* ---------- 所有权 / 借用 ---------- */
 
 /* 是否为所有权类型（普通 class，非 copy class / 基础类型 / 指针 / 引用 / 数组） */
@@ -576,14 +946,11 @@ static int is_owning_type(struct mc_sema *s, const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY) return 0;
     if (is_basic_name(t->name)) return 0;
-    /* 枚举常量是模块级单例（编译期发射的静态对象），枚举值**不拥有**、不析构 */
-    {
-        struct mc_class *ec = find_class_by_name(s, t->name);
-        if (ec && ec->ckind == MCK_ENUM) return 0;
-    }
-    struct mc_sym *cs = find_sym(s->global, t->name);
-    if (cs && cs->kind == SYM_CLASS) {
+    struct mc_sym *cs = class_sym_of_type(s, t);
+    if (cs) {
         struct mc_class *c = (struct mc_class *)cs->node;
+        /* 枚举常量是模块级单例（编译期发射的静态对象），枚举值**不拥有**、不析构 */
+        if (c->ckind == MCK_ENUM) return 0;
         return !c->is_copy;
     }
     return 0;
@@ -1097,8 +1464,20 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
     switch (n->kind) {
         case MCN_IDENT: {
             struct mc_ident *id = (struct mc_ident *)n;
+            s->ambiguous = 0;
             struct mc_sym *sym = find_sym(s->cur, id->name);
-            if (!sym) { sema_err(s, n->loc, "undefined identifier '%s'", id->name); return NULL; }
+            if (!sym && s->ambiguous) {
+                sema_err(s, n->loc, "ambiguous name '%s' (imported from more than one namespace)", id->name);
+                return NULL;
+            }
+            if (!sym) {
+                if (vis_hidden(s, id->name))
+                    sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
+                             id->name, vis_hint(s, id->name));
+                else
+                    sema_err(s, n->loc, "undefined identifier '%s'%s", id->name, name_hint(s, id->name));
+                return NULL;
+            }
             if (sym->kind != SYM_VAR) { sema_err(s, n->loc, "'%s' is not assignable", id->name); return NULL; }
             /* 规范 3.7：`final` 变量一旦赋值不可再修改（含复合赋值与自增自减，它们都走 check_lvalue） */
             if (sym->is_final) { sema_err(s, n->loc, "cannot assign to 'final' variable '%s'", id->name); return NULL; }
@@ -1110,28 +1489,24 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
-            /* `Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
-            if (m->obj && m->obj->kind == MCN_IDENT) {
-                const char *tn2 = ((struct mc_ident *)m->obj)->name;
-                struct mc_sym *cs2 = find_sym(s->cur, tn2);
-                if (cs2 && cs2->kind == SYM_CLASS) {
-                    struct mc_class *ec = (struct mc_class *)cs2->node;
-                    if (ec && ec->ckind == MCK_ENUM) {
-                        struct mc_enum_const *kc = find_enum_const(ec, m->name);
-                        if (!kc) {
-                            sema_err(s, n->loc, "enum '%s' has no constant '%s'", tn2, m->name);
-                            return NULL;
-                        }
-                        return mk_primary(ec->name);      /* 常量的类型就是该枚举 */
+            /* `Color.Red` / `ns::Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
+            {
+                struct mc_class *ec = enum_prefix_class(s, m->obj);
+                if (ec) {
+                    struct mc_enum_const *kc = find_enum_const(ec, m->name);
+                    if (!kc) {
+                        sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec->name, m->name);
+                        return NULL;
                     }
+                    return mk_primary(ec->name);          /* 常量的类型就是该枚举 */
                 }
             }
             struct mc_type *ot = check_expr(s, m->obj);
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
-            struct mc_sym *cs = find_sym(s->global, tt->name);
-            if (!cs || cs->kind != SYM_CLASS) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
+            struct mc_sym *cs = class_sym_of_type(s, tt);
+            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
             struct mc_node *mb = find_class_member(s, cls, m->name);
             if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
@@ -1187,9 +1562,38 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
     if (t->tkind == MT_PRIMARY) {
         if (is_type_param(s, t->name)) return;   /* 泛型参数：有效 */
         if (!is_basic_name(t->name)) {
-            struct mc_sym *cs = find_sym(s->global, t->name);
-            if (!cs || cs->kind != SYM_CLASS)
-                sema_err(s, t->base.loc, "unknown type '%s'", t->name);
+            struct mc_sym *cs = NULL;
+            if (t->ns_qual) {
+                /* 限定类型名 `ns::Type`（规范 4.2/8）：命名空间须可见（自身/已 import） */
+                int nv = 0;
+                s->ambiguous = 0;
+                cs = find_sym_qual(s, t->ns_qual, t->name, &nv);
+                if (!cs) {
+                    if (nv)
+                        sema_err(s, t->base.loc, "type '%s::%s' is not accessible from this file%s",
+                                 t->ns_qual, t->name, vis_hint(s, t->name));
+                    else
+                        sema_err(s, t->base.loc, "unknown type '%s::%s' "
+                                                 "(namespace '%s' must be this file's namespace or imported)",
+                                 t->ns_qual, t->name, t->ns_qual);
+                    return;
+                }
+            } else {
+                s->ambiguous = 0;
+                cs = find_sym(s->global, t->name);
+                if (!cs && s->ambiguous) {
+                    sema_err(s, t->base.loc, "ambiguous type name '%s' (imported from more than one namespace)",
+                             t->name);
+                    return;
+                }
+            }
+            if (!cs || cs->kind != SYM_CLASS) {
+                if (cs || vis_hidden(s, t->name))
+                    sema_err(s, t->base.loc, "type '%s' is not visible in this file%s",
+                             t->name, vis_hint(s, t->name));
+                else
+                    sema_err(s, t->base.loc, "unknown type '%s'%s", t->name, name_hint(s, t->name));
+            }
             else if (t->generics) {
                 /* 泛型使用：验证类型参数数量匹配 */
                 int want = 0, got = 0;
@@ -1204,6 +1608,18 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
     } else {
         resolve_type(s, t->elem);
     }
+}
+
+/* 限定名 `ns::name` 里的命名空间段：`ns::f` 的限定表达式是一个标识符
+ * 多段（`a.b::c`）时取**末段**为命名空间名——命名空间的身份就是它自己的名字，包路径由 import
+ * 建立；取错时不会静默成功（find_sym_qual 要求该命名空间对本文件可见） */
+static const char *ns_qual_of(const struct mc_node *obj)
+{
+    if (!obj) return NULL;
+    if (obj->kind == MCN_IDENT) return ((const struct mc_ident *)obj)->name;
+    if (obj->kind == MCN_MEMBER) return ((const struct mc_memberx *)obj)->name;
+    if (obj->kind == MCN_NS_MEMBER) return ((const struct mc_memberx *)obj)->name;
+    return NULL;
 }
 
 /* ---------- 实参检查 ---------- */
@@ -1297,8 +1713,19 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
 
     if (fn->kind == MCN_IDENT) {
         struct mc_ident *id = (struct mc_ident *)fn;
+        s->ambiguous = 0;
         struct mc_sym *sym = find_sym(s->cur, id->name);
-        if (!sym) { sema_err(s, fn->loc, "undefined function '%s'", id->name); return NULL; }
+        if (!sym && s->ambiguous) {
+            sema_err(s, fn->loc, "ambiguous function name '%s' (imported from more than one namespace)", id->name);
+            return NULL;
+        }
+        if (!sym) {
+            if (vis_hidden(s, id->name))
+                sema_err(s, fn->loc, "function '%s' is not visible in this file%s", id->name, vis_hint(s, id->name));
+            else
+                sema_err(s, fn->loc, "undefined function '%s'%s", id->name, name_hint(s, id->name));
+            return NULL;
+        }
         if (sym->kind == SYM_CLASS) {
             /* 构造器调用语法 `Type(args)`（规范：`throw <异常类型>(参数)`；与 `construct` 同一语义） */
             struct mc_class *cc = (struct mc_class *)sym->node;
@@ -1306,18 +1733,20 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             for (struct mc_node *mm = cc->members; mm; mm = mm->next)
                 if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
             check_call_args(s, cparams, c->args, c->fn->loc, NULL, NULL);
+            c->resolved_decl = sym->node;      /* codegen：构造调用（发射该类的符号名） */
             return mk_primary(id->name);
         }
         if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", id->name); return NULL; }
         ret = sym->type; params = sym->params;
+        c->resolved_decl = sym->node;          /* codegen：用解析出的声明（而非按名字猜） */
     } else if (fn->kind == MCN_MEMBER) {
         struct mc_memberx *m = (struct mc_memberx *)fn;
         struct mc_type *ot = check_expr(s, m->obj);
         if (!ot) return NULL;
         struct mc_type *ott = ref_target(ot);
         if (ott->tkind != MT_PRIMARY) { sema_err(s, fn->loc, "method call on non-class"); return NULL; }
-        struct mc_sym *cs = find_sym(s->global, ott->name);
-        if (!cs || cs->kind != SYM_CLASS) { sema_err(s, fn->loc, "'%s' is not a class", ot->name); return NULL; }
+        struct mc_sym *cs = class_sym_of_type(s, ott);
+        if (!cs) { sema_err(s, fn->loc, "'%s' is not a class", ot->name); return NULL; }
         struct mc_class *cls = (struct mc_class *)cs->node;
         struct mc_node *mb = find_class_member(s, cls, m->name);
         if (!cls_member_is_method(mb)) {
@@ -1332,22 +1761,40 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             if (ret) ret = subst_type(ret, gparams, gargs);
         }
     } else if (fn->kind == MCN_NS_MEMBER) {
-        /* `ns::f(...)`：命名空间限定调用。当前符号表是扁平的（namespace 尚未参与解析），
-         * 故按**末段名**在全局作用域查找 —— 于是规范里的 `service::createWindow(...)` /
-         * `memory::alloc(n)` 这类写法在合并编译的单元里可以直接工作 */
+        /* `ns::f(...)` / `ns::Type(...)`：命名空间限定访问（规范 4.2/8）——
+         * 命名空间必须对本文件可见（自身 namespace，或被 import 引入），再在其中按名解析 */
         struct mc_memberx *nm = (struct mc_memberx *)fn;
-        struct mc_sym *sym = find_sym(s->global, nm->name);
-        if (!sym) { sema_err(s, fn->loc, "undefined namespace member '%s'", nm->name); return NULL; }
+        const char *qns = ns_qual_of(nm->obj);
+        if (!qns) { sema_err(s, fn->loc, "invalid namespace qualifier"); return NULL; }
+        int nv = 0;
+        s->ambiguous = 0;
+        struct mc_sym *sym = find_sym_qual(s, qns, nm->name, &nv);
+        if (!sym && s->ambiguous) {
+            sema_err(s, fn->loc, "ambiguous namespace member '%s::%s' (matches several imported packages)",
+                     qns, nm->name);
+            return NULL;
+        }
+        if (!sym) {
+            if (nv) sema_err(s, fn->loc, "namespace member '%s::%s' is not accessible from this file%s",
+                             qns, nm->name, vis_hint(s, nm->name));
+            else sema_err(s, fn->loc, "undefined namespace member '%s::%s' "
+                                      "(namespace '%s' must be this file's namespace or imported)",
+                         qns, nm->name, qns);
+            return NULL;
+        }
+        if (!sym->ns) { sema_err(s, fn->loc, "'%s' has no namespace", qns); return NULL; }
         if (sym->kind == SYM_CLASS) {
             struct mc_class *cc = (struct mc_class *)sym->node;
             struct mc_node *cparams = NULL;
             for (struct mc_node *mm = cc->members; mm; mm = mm->next)
                 if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
             check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
+            c->resolved_decl = sym->node;
             return mk_primary(nm->name);
         }
         if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", nm->name); return NULL; }
         ret = sym->type; params = sym->params;
+        c->resolved_decl = sym->node;
     } else if (fn->kind == MCN_SUPER) {
         /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。只允许出现在构造器里 */
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
@@ -1390,8 +1837,20 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_IDENT: {
             struct mc_ident *id = (struct mc_ident *)n;
+            s->ambiguous = 0;
             struct mc_sym *sym = find_sym(s->cur, id->name);
-            if (!sym) { sema_err(s, n->loc, "undefined identifier '%s'", id->name); return NULL; }
+            if (!sym && s->ambiguous) {
+                sema_err(s, n->loc, "ambiguous name '%s' (imported from more than one namespace)", id->name);
+                return NULL;
+            }
+            if (!sym) {
+                if (vis_hidden(s, id->name))
+                    sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
+                             id->name, vis_hint(s, id->name));
+                else
+                    sema_err(s, n->loc, "undefined identifier '%s'%s", id->name, name_hint(s, id->name));
+                return NULL;
+            }
             if (sym->kind == SYM_VAR || sym->kind == SYM_FUNC) {
                 check_read(s, n);
                 return sym->type;
@@ -1531,28 +1990,24 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
         case MCN_CALL: return check_call(s, (struct mc_call *)n);
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
-            /* `Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
-            if (m->obj && m->obj->kind == MCN_IDENT) {
-                const char *en2 = ((struct mc_ident *)m->obj)->name;
-                struct mc_sym *es2 = find_sym(s->cur, en2);
-                if (es2 && es2->kind == SYM_CLASS) {
-                    struct mc_class *ec2 = (struct mc_class *)es2->node;
-                    if (ec2 && ec2->ckind == MCK_ENUM) {
-                        struct mc_enum_const *kc2 = find_enum_const(ec2, m->name);
-                        if (!kc2) {
-                            sema_err(s, n->loc, "enum '%s' has no constant '%s'", en2, m->name);
-                            return NULL;
-                        }
-                        return mk_primary(ec2->name);
+            /* `Color.Red` / `ns::Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
+            {
+                struct mc_class *ec2 = enum_prefix_class(s, m->obj);
+                if (ec2) {
+                    struct mc_enum_const *kc2 = find_enum_const(ec2, m->name);
+                    if (!kc2) {
+                        sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec2->name, m->name);
+                        return NULL;
                     }
+                    return mk_primary(ec2->name);
                 }
             }
             struct mc_type *ot = check_expr(s, m->obj);
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
-            struct mc_sym *cs = find_sym(s->global, tt->name);
-            if (!cs || cs->kind != SYM_CLASS) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
+            struct mc_sym *cs = class_sym_of_type(s, tt);
+            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
             struct mc_node *mb = find_class_member(s, cls, m->name);
             if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
@@ -1562,9 +2017,22 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             return cls_member_type(mb);
         }
         case MCN_NS_MEMBER: {
+            /* `ns::name` 作为值（如 `ns::CONST` / 枚举单例 / 函数引用） */
             struct mc_memberx *m = (struct mc_memberx *)n;
-            struct mc_sym *sym = find_sym(s->global, m->name);
-            if (!sym) { sema_err(s, n->loc, "undefined namespace member '%s'", m->name); return NULL; }
+            const char *qns = ns_qual_of(m->obj);
+            int nv = 0;
+            s->ambiguous = 0;
+            struct mc_sym *sym = qns ? find_sym_qual(s, qns, m->name, &nv) : NULL;
+            if (!sym) {
+                sema_err(s, n->loc, "undefined namespace member '%s::%s'%s",
+                         qns ? qns : "?", m->name, nv ? vis_hint(s, m->name) : "");
+                return NULL;
+            }
+            /* 类名不是值（枚举常量由 `ns::Color.Red` 的成员分支处理；类名的其它用法无意义） */
+            if (sym->kind == SYM_CLASS) {
+                sema_err(s, n->loc, "'%s::%s' is not a value", qns, m->name);
+                return NULL;
+            }
             return sym->type;
         }
         case MCN_INDEX: {
@@ -1585,8 +2053,8 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_node *cparams = NULL;
             const struct mc_node *gparams = NULL, *gargs = NULL;
             if (t && t->tkind == MT_PRIMARY && t->name && !is_basic_name(t->name)) {
-                struct mc_sym *cs = find_sym(s->global, t->name);
-                if (cs && cs->kind == SYM_CLASS) {
+                struct mc_sym *cs = class_sym_of_type(s, t);
+                if (cs) {
                     struct mc_class *cc = (struct mc_class *)cs->node;
                     /* 规范 7.2/7.3/7.4：接口类不可实例化、抽象类不可直接实例化、枚举类不可 new
                      * 不拦的话接口实例的方法槽全是 0 → 运行期 `call 0` 直接崩 */
@@ -2057,8 +2525,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
         if (pa->type) {
             /* 约束：extends 的类/接口必须存在 */
             if (pa->type->tkind == MT_PRIMARY && !is_basic_name(pa->type->name)) {
-                struct mc_sym *cs = find_sym(s->global, pa->type->name);
-                if (!cs || cs->kind != SYM_CLASS)
+                struct mc_sym *cs = class_sym_of_type(s, pa->type);
+                if (!cs)
                     sema_err(s, pa->type->base.loc, "unknown bound '%s' for type parameter '%s'",
                              pa->type->name, pa->name);
             }
@@ -2204,49 +2672,239 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     }
 }
 
+/* ---------- 收集各文件的 package / namespace / import 上下文（规范 4、5） ---------- */
+static struct import_ent *new_import(enum import_kind k)
+{
+    struct import_ent *e = (struct import_ent *)calloc(1, sizeof *e);
+    e->kind = k;
+    return e;
+}
+
+static void collect_units(struct mc_sema *s, const struct mc_node *root)
+{
+    for (const struct mc_node *it = root; it; it = it->next) {
+        struct unit_ctx *u = unit_get(s, it, 1);
+        switch (it->kind) {
+            case MCN_PACKAGE: {
+                struct mc_lexpath *lp = (struct mc_lexpath *)it;
+                char *p = join_segs(lp->segs, lp->nsegs);
+                if (u->pkg && (!p || strcmp(u->pkg, p) != 0))
+                    sema_err(s, it->loc, "file '%s' declares two different packages ('%s' and '%s')",
+                             u->file, u->pkg, p ? p : "");
+                else if (!u->pkg) u->pkg = p;
+                break;
+            }
+            case MCN_NAMESPACE: {
+                struct mc_ident *id = (struct mc_ident *)it;
+                if (u->ns && strcmp(u->ns, id->name) != 0)
+                    sema_err(s, it->loc,
+                             "file '%s' declares two different namespaces ('%s' and '%s'); "
+                             "a file belongs to exactly one namespace (规范 5)", u->file, u->ns, id->name);
+                else if (!u->ns) u->ns = strdup(id->name);
+                break;
+            }
+            case MCN_IMPORT_SIMPLE: case MCN_IMPORT_NS: case MCN_IMPORT_STAR2: {
+                struct mc_lexpath *lp = (struct mc_lexpath *)it;
+                struct import_ent *e;
+                if (it->kind == MCN_IMPORT_STAR2) {
+                    /* `import a.b.**;`：路径是**包前缀**，导入其下所有命名空间及其成员 */
+                    e = new_import(IMP_PKG_ALL);
+                    e->pkg = join_segs(lp->segs, lp->nsegs);
+                } else if (lp->member) {
+                    /* `import a.b.ns::m;`：显式成员导入 */
+                    e = new_import(IMP_MEMBER);
+                    e->pkg = join_segs(lp->segs, lp->nsegs - 1);
+                    e->ns = lp->nsegs >= 1 ? strdup(lp->segs[lp->nsegs - 1]) : NULL;
+                    e->member = strdup(lp->member);
+                } else if (it->kind == MCN_IMPORT_NS) {
+                    /* `import a.b.ns::*;`：导入命名空间下所有成员 */
+                    e = new_import(IMP_MEMBERS);
+                    e->pkg = join_segs(lp->segs, lp->nsegs - 1);
+                    e->ns = lp->nsegs >= 1 ? strdup(lp->segs[lp->nsegs - 1]) : NULL;
+                } else {
+                    /* `import a.b.ns;`（点分）先记为待定型：可能是「导入命名空间 ns」，
+                     * 也可能是「导入 a.b 的 ns 下的类成员 C」（规范 4.2 的 `import ...WindowHandle;`）
+                     * 解析要等全部声明收集完（见 resolve_imports） */
+                    e = new_import(IMP_DOTTED);
+                    e->segs = lp->segs;
+                    e->nsegs = lp->nsegs;
+                }
+                e->loc = it->loc;
+                e->next = u->imports;
+                u->imports = e;
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
+/* 把待定型的点分 import 解析成「命名空间导入」或「成员导入」，并检查所有 import 都能解析 */
+static void resolve_imports(struct mc_sema *s, const struct mc_node *root)
+{
+    (void)root;
+    for (struct unit_ctx *u = s->units; u; u = u->next) {
+        for (struct import_ent *e = u->imports; e; e = e->next) {
+            if (e->kind == IMP_DOTTED) {
+                int n = e->nsegs;
+                if (n < 1 || !e->segs) { e->kind = IMP_NS; continue; }
+                char *pkg_ns = join_segs(e->segs, n - 1);
+                const char *ns_nm = e->segs[n - 1];
+                if (ns_exists(s, pkg_ns, ns_nm)) {
+                    e->kind = IMP_NS; e->pkg = pkg_ns; e->ns = strdup(ns_nm);
+                    continue;
+                }
+                if (n >= 2) {
+                    char *pkg_m = join_segs(e->segs, n - 2);
+                    const char *ns2 = e->segs[n - 2];
+                    const char *mem = e->segs[n - 1];
+                    if (ns_exists(s, pkg_m, ns2) && find_sym_q(s, pkg_m, ns2, mem)) {
+                        e->kind = IMP_MEMBER; e->pkg = pkg_m;
+                        e->ns = strdup(ns2); e->member = strdup(mem);
+                        continue;
+                    }
+                    free(pkg_m);
+                }
+                free(pkg_ns);
+                sema_err(s, e->loc, "cannot resolve import '%s' (no such namespace or member in this unit)",
+                         join_segs(e->segs, n));
+                e->kind = IMP_NS;   /* 已报错：退化为空导入，避免后续重复报错 */
+                e->ns = strdup(ns_nm);
+                continue;
+            }
+            /* 已定型的 import：确认目标存在 */
+            if (e->kind == IMP_NS || e->kind == IMP_MEMBERS || e->kind == IMP_MEMBER) {
+                if (!e->ns || !ns_exists(s, e->pkg, e->ns)) {
+                    /* 命名空间存在但**包不同**时给出针对性提示（import 路径 = `<package>.<namespace>`） */
+                    const char *other = NULL;
+                    for (struct mc_sym *y = s->global->syms; y; y = y->next)
+                        if (e->ns && y->ns && strcmp(y->ns, e->ns) == 0) { other = y->pkg; break; }
+                    if (other || (e->ns && ns_exists(s, NULL, e->ns)))
+                        sema_err(s, e->loc, "cannot resolve import: namespace '%s' is declared in package '%s', "
+                                            "not '%s' (import path = <package>.<namespace>)",
+                                 e->ns, other ? other : "<none>", e->pkg ? e->pkg : "<none>");
+                    else
+                        sema_err(s, e->loc, "cannot resolve import: namespace '%s' of package '%s' "
+                                            "is not declared in this unit",
+                                 e->ns ? e->ns : "?", e->pkg ? e->pkg : "<none>");
+                } else if (e->kind == IMP_MEMBER && !find_sym_q(s, e->pkg, e->ns, e->member)) {
+                    sema_err(s, e->loc, "cannot resolve import: namespace '%s' has no member '%s'",
+                             e->ns, e->member ? e->member : "?");
+                }
+            } else if (e->kind == IMP_PKG_ALL) {
+                int found = 0;
+                for (struct mc_sym *y = s->global->syms; y && !found; y = y->next)
+                    if (y->ns && pkg_prefix(y->pkg, e->pkg)) found = 1;
+                if (!found)
+                    sema_err(s, e->loc, "cannot resolve import '%s.**' (no namespace under that package)",
+                             e->pkg ? e->pkg : "");
+            }
+        }
+    }
+}
+
+/* 规范 5：共用同一 namespace 的文件，其 package 必须相同 */
+static void check_ns_pkg(struct mc_sema *s)
+{
+    for (struct unit_ctx *u = s->units; u; u = u->next) {
+        if (!u->ns) continue;
+        for (struct unit_ctx *v = s->units; v; v = v->next) {
+            if (v == u || !v->ns || strcmp(v->ns, u->ns) != 0) continue;
+            if (v->unit_id <= u->unit_id) continue;   /* 每对文件只报一次（按文件序号定方向） */
+            if (!pkgeq(v->pkg, u->pkg)) {
+                /* 报在 v 文件的第一个顶层项上（比 line 0 col 0 可读） */
+                mc_src_loc loc = (mc_src_loc){0, 0};
+                for (const struct mc_node *n = s->root; n; n = n->next)
+                    if (n->unit_id == v->unit_id) { loc = n->loc; break; }
+                sema_err(s, loc,
+                         "namespace '%s' is declared with different packages ('%s' in %s and '%s' in %s); "
+                         "规范 5 requires the same package", u->ns,
+                         u->pkg ? u->pkg : "", u->file, v->pkg ? v->pkg : "", v->file);
+            }
+        }
+    }
+}
+
 /* ---------- 收集顶层声明 ---------- */
 static void collect_top(struct mc_sema *s, const struct mc_node *root)
 {
     for (const struct mc_node *it = root; it; it = it->next) {
+        struct unit_ctx *u = unit_get(s, it, 0);
         switch (it->kind) {
             case MCN_CLASS: {
                 struct mc_class *c = (struct mc_class *)it;
-                /* 顶层重名（同一编译单元内，含多文件合并编译）：符号表是扁平的，
-                 * 重名会让解析静默指向最后一个定义（内置汇编器）或直接汇编失败（gcc）
-                 * 规范里的 namespace 尚未参与解析，故此处直接报错 */
-                struct mc_sym *old = find_sym(s->global, c->name);
+                /* 类重名：本版类的**身份仍是源码名**（类型节点只带名字，codegen 靠 find_mc_class
+                 * 按名查找），故类名必须单元内唯一 —— 与函数不同，函数在不同命名空间下允许重名
+                 * */
+                struct mc_sym *old = find_sym_raw(s, c->name);
                 if (old && old->kind == SYM_CLASS)
-                    sema_err(s, c->base.loc, "duplicate declaration of '%s' (already declared as a %s)",
-                             c->name, "class/enum/interface");
+                    sema_err(s, c->base.loc,
+                             "duplicate declaration of '%s': class names must be unique in the unit "
+                             "(class identity is not namespace-qualified yet; only functions may be "
+                             "same-named in different namespaces)", c->name);
+                else if (old && old->kind == SYM_FUNC)
+                    sema_err(s, c->base.loc,
+                             "duplicate declaration of '%s' (already declared as a function)", c->name);
                 struct mc_sym *sym = new_sym(SYM_CLASS, c->name);
                 sym->node = (struct mc_node *)c;
+                set_decl_namespace(s, sym, c->access);
+                c->decl_pkg = sym->pkg; c->decl_ns = sym->ns; c->symname = sym->symname;
                 add_sym(s->global, sym);
                 break;
             }
             case MCN_METHOD: {
                 struct mc_member *m = (struct mc_member *)it;
-                struct mc_sym *old = find_sym(s->global, m->name);
-                if (old && old->kind == SYM_FUNC)
-                    sema_err(s, m->base.loc, "duplicate declaration of function '%s'", m->name);
-                else if (old && old->kind == SYM_CLASS)
-                    sema_err(s, m->base.loc,
-                             "duplicate declaration of '%s' (already declared as a class/enum/interface)", m->name);
                 struct mc_sym *sym = new_sym(SYM_FUNC, m->name);
                 sym->type = m->type;
                 sym->params = m->params;
                 sym->node = (struct mc_node *)m;
+                set_decl_namespace(s, sym, m->access);
+                m->decl_pkg = sym->pkg; m->decl_ns = sym->ns; m->symname = sym->symname;
+                /* 重复声明：同一 (package, namespace) 下重名才算重复（不同命名空间可同名共存，规范 4/5）；
+                 * 但**文件局部**（无 namespace）的声明不做限定名 mangle，符号名就是源码名，
+                 * 故两条文件局部同名声明会让单元里出现重复符号 → 仍然报错（提示加命名空间） */
+                for (struct mc_sym *old = s->global->syms; old; old = old->next) {
+                    if (strcmp(old->name, m->name) != 0) continue;
+                    if (old->kind == SYM_CLASS) {
+                        sema_err(s, m->base.loc, "duplicate declaration of '%s' "
+                                 "(already declared as a class/enum/interface)", m->name);
+                        break;
+                    }
+                    if (old->kind != SYM_FUNC) continue;
+                    if (old->ns && sym->ns && strcmp(old->ns, sym->ns) == 0 && pkgeq(old->pkg, sym->pkg)) {
+                        sema_err(s, m->base.loc, "duplicate declaration of function '%s' in namespace '%s'",
+                                 m->name, sym->ns);
+                        break;
+                    }
+                    if (!old->ns && !sym->ns) {
+                        /* 同一文件内重名：直接重复声明 */
+                        if (old->decl_file && sym->decl_file &&
+                            strcmp(old->decl_file, sym->decl_file) == 0)
+                            sema_err(s, m->base.loc, "duplicate declaration of function '%s'", m->name);
+                        else
+                            /* 跨文件的**文件局部**声明：规范 5 说它们互不可见，本可各自独立，
+                             * 但本版不做文件局部符号 mangle → 会发射同名符号，故仍报错并提示加命名空间 */
+                            sema_err(s, m->base.loc,
+                                     "duplicate declaration of function '%s': both declarations are file-local "
+                                     "(no namespace), so they would emit the same symbol '%s'; "
+                                     "give them a namespace (规范 5)", m->name, m->name);
+                        break;
+                    }
+                }
                 add_sym(s->global, sym);
                 break;
             }
             default:
                 break;
         }
+        (void)u;
     }
 }
 
 static void check_top(struct mc_sema *s, const struct mc_node *root)
 {
     for (const struct mc_node *it = root; it; it = it->next) {
+        s->uctx = unit_get(s, it, 0);   /* 按文件切换解析上下文（规范 4/5） */
         switch (it->kind) {
             case MCN_CLASS: check_class(s, (struct mc_class *)it); break;
             case MCN_METHOD: check_func(s, (struct mc_member *)it); break;
@@ -2276,6 +2934,7 @@ static void check_top(struct mc_sema *s, const struct mc_node *root)
             default: break;
         }
     }
+    s->uctx = NULL;
 }
 
 /* ---------- 入口 ---------- */
@@ -2284,9 +2943,13 @@ int mc_sema_check(const struct mc_node *root)
     struct mc_sema s = {0};
     s.root = root;
     struct mc_scope global = {0};
+    global.owner = &s;          /* 全局作用域的顶层查找走命名空间感知路径 */
     s.global = &global;
     s.cur = &global;
+    collect_units(&s, root);
     collect_top(&s, root);
+    check_ns_pkg(&s);
+    resolve_imports(&s, root);
     check_top(&s, root);
     return s.errors;
 }

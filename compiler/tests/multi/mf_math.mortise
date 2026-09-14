@@ -1,5 +1,6 @@
-/* 多文件编译：库侧单元（无 main） */
-package myapp.math;
+/* 多文件编译：库侧单元（无 main）
+ * `package myapp; namespace math;` → import 路径是 `<pkg>.<ns>` = `myapp.math`（规范 4.2） */
+package myapp;
 namespace math;
 
 enum Op { Add, Sub, Mul }

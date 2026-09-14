@@ -1,6 +1,6 @@
 library namespace toolfottenon;
-import tenon.system.memory.alloc;
-import tenon.system.memory.free;
+import tenon.system.memory::alloc;
+import tenon.system.memory::free;
 namespace service;
 public interface Writer {
     method abstract u64 write(u32 win, char[] data);

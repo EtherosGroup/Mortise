@@ -1,0 +1,3 @@
+package t;
+import tenon.system.memory::alloc;
+s32 main() { return 0; }

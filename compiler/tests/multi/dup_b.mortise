@@ -1,2 +1,3 @@
+/* 见 dup_a.mortise：文件局部同名 declaration 会发射同名符号 → 报错 */
 s32 shared(s32 x) { return x + 1; }
 s32 main() { return shared(1); }

@@ -1,0 +1,5 @@
+/* `import <pkg>.**;` 的覆盖对象之一：包 lib.core 下的 namespace util */
+package lib.core;
+namespace util;
+
+public s32 addOne(s32 x) { return x + 1; }

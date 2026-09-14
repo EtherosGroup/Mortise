@@ -1,0 +1,85 @@
+/* 命名空间里的**全套符号发射**回归（规范 4/5 + 各类带符号发射的特性）
+ *
+ * 发射符号名按限定名 mangle：本文件 `package demo; namespace feat;` → 类 Der 的 ctor 是
+ * `demo$feat$Der_ctor`、虚表是 `.LVT_demo$feat$Der`、枚举单例是 `.LEN_demo$feat$Err_Fail`
+ * 只要有**任何一处**发射点漏了 mangle，就会变成未定义符号：gcc 路径 ld 直接报错，
+ * 内置汇编器路径把未定义符号编成 call 0 → 崩溃/退出码不符（两条路径都会 FAIL）
+ *
+ * 覆盖：类 ctor/dtor/方法、虚表分派、implements 接口（虚表 implements 列表）、
+ * super(...)、transform/from、@Getter 生成方法、枚举单例 + 关联数据 + __enum_init、
+ * 异常类 catch 分派（__exc_matches 沿着父类链与 implements 列表比对虚表符号）、泛型特化 */
+package demo;
+namespace feat;
+
+interface Shape {
+    s32 area();
+}
+
+class Base {
+    self s32 v;
+    Base(s32 x) { this.v = x; }
+    s32 kind() { return 1; }
+}
+
+@Getter
+class Der extends Base implements Shape {
+    self s32 w;
+    Der(s32 x, s32 y) { super(x); this.w = y; }
+    s32 kind() { return 2; }
+    s32 area() { return this.v * this.w; }
+    ~Der() { }
+    transform s32 { return this.v + this.w; }
+    from s32 q { construct q, q; }
+}
+
+enum Err {
+    self s32 code;
+    Err(s32 c) { this.code = c; }
+    None = 0,
+    Fail(7),
+}
+
+class Box<T> {
+    self T item;
+    Box(T x) { this.item = x; }
+    T get() { return this.item; }
+}
+
+class AppErr {
+    self s32 c;
+    AppErr(s32 x) { this.c = x; }
+}
+
+s32 main() {
+    Der d = new Der(3, 4);
+    if (d.kind() != 2) return 1;             /* 虚表分派（覆写） */
+    if (d.area() != 12) return 2;            /* implements 接口方法 */
+    Base b = new Der(2, 5);
+    if (b.kind() != 2) return 3;             /* 基类引用 → 子类实现 */
+    if (d.getW() != 4) return 4;             /* @Getter 生成方法 */
+    s32 t = d;                               /* transform */
+    if (t != 7) return 5;
+    Der d2 = 9;                              /* from 转换 */
+    if ((s32)d2 != 18) return 6;
+    Err e = Err.Fail;                        /* 枚举单例（含关联数据） */
+    if (e != Err.Fail) return 7;
+    if (e.code != 7) return 8;
+    if (Err.None.code != 0) return 9;
+    if (feat::Err.Fail != e) return 15;      /* 限定形式访问枚举常量（ns::Enum.Const） */
+    if (feat::Err.None.code != 0) return 16;
+    Box<s32> bx = new Box<s32>(5);           /* 泛型特化 */
+    if (bx.get() != 5) return 10;
+    try {
+        throw AppErr(41);                    /* 异常类（按值移动） */
+    } catch (AppErr ae) {
+        if (ae.c != 41) return 11;
+    } catch (Der x) {
+        return 12;                           /* 不该命中 */
+    }
+    try {
+        throw Der(1, 2);                     /* 命中 implements 的接口类型 */
+    } catch (Shape s) {
+        if (s.area() != 2) return 13;
+    }
+    return 0;
+}

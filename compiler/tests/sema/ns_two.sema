@@ -1,0 +1,2 @@
+sema error: line 2 col 0: file 'tests/sema/ns_two.mortise' declares two different namespaces ('a' and 'b'); a file belongs to exactly one namespace (规范 5)
+semantic check failed: 1 error(s)

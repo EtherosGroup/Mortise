@@ -1,0 +1,4 @@
+package t;
+namespace tool;
+s32 helper() { return 1; }
+import tool::missing;

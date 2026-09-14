@@ -1,0 +1,13 @@
+/* `import lib.core.**;`：把包前缀 lib.core 下**所有命名空间及其成员**引入本文件，
+ * 成员可按非限定名使用，命名空间本身也可限定访问 */
+package app;
+
+import lib.core.**;
+
+s32 main() {
+    if (addOne(1) != 2) return 1;      /* util::addOne（`.**` 引入，非限定） */
+    if (triple(2) != 6) return 2;      /* math::triple（子包 lib.core.math） */
+    if (util::addOne(3) != 4) return 3;/* 限定名 */
+    if (math::triple(3) != 9) return 4;
+    return 0;
+}

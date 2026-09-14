@@ -1,4 +1,6 @@
-/* 多文件编译：入口单元，跨文件引用函数 / 枚举 / 类 */
+/* 多文件编译：入口单元（无 namespace：入口函数所在文件，成员文件局部，规范 5），
+ * 跨文件引用函数 / 枚举 / 类 —— 全部靠 import 引入（规范 4.2）
+ * import 路径 = `<package>.<namespace>`：myapp.math → (pkg=myapp, ns=math) */
 package myapp;
 
 import myapp.math::apply;

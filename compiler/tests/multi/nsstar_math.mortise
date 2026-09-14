@@ -1,0 +1,6 @@
+/* `.**` 覆盖的另一命名空间，且它的包是 lib.core 的**子包**（lib.core.math）：
+ * `import lib.core.**;` 按包前缀匹配（规范 4.2「导入 tenon.system 下所有 namespace 及其成员」） */
+package lib.core.math;
+namespace math;
+
+public s32 triple(s32 x) { return x * 3; }

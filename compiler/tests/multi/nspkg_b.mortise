@@ -1,0 +1,3 @@
+package pkgb;
+namespace shared;
+public s32 g() { return 2; }

@@ -1,0 +1,14 @@
+/* 点分 import 的两种含义：
+ *   import demo.lib.util.Widget;  末段不是命名空间 → 导入**成员** Widget（非限定可用）
+ *   import demo.lib.util;         末段是命名空间   → 只引入**命名空间**（成员需限定 util::make） */
+package app;
+
+import demo.lib.util.Widget;
+import demo.lib.util;
+
+s32 main() {
+    Widget w = new Widget(6);          /* 成员导入（点分形式） */
+    if (w.get() != 6) return 1;
+    if (util::make(1) != 2) return 2;  /* 命名空间导入 → 限定访问 */
+    return 0;
+}

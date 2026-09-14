@@ -1,0 +1,2 @@
+sema error: line 2 col 20: undefined namespace member 'mem::helper' (namespace 'mem' must be this file's namespace or imported)
+semantic check failed: 1 error(s)

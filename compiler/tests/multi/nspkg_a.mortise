@@ -1,0 +1,4 @@
+/* 规范 5：共用同一 namespace 的文件，其 package 必须相同 → 这里故意不同 */
+package pkga;
+namespace shared;
+public s32 f() { return 1; }

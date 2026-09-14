@@ -1,5 +1,7 @@
-/* 多文件编译：第二个库侧单元，且引用第一个单元的符号 */
-package myapp.util;
+/* 多文件编译：第二个库侧单元，且引用第一个单元的符号
+ * 必须声明 namespace：没有 namespace 的文件其成员是**文件局部**的（规范 5），无法被 import */
+package myapp;
+namespace util;
 
 import myapp.math::square;
 
