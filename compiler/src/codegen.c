@@ -939,14 +939,25 @@ static struct cg_var *add_var(struct cg_func *f, const char *name, int size, con
     return v;
 }
 
+/* 被调函数的名字：`f(...)` 或 `ns::f(...)`（命名空间限定名在扁平符号模型下按末段名查找）
+ * 返回 NULL 表示不是顶层函数调用（方法调用 / 构造调用） */
+static const char *callee_fn_name(const struct mc_node *fn)
+{
+    if (!fn) return NULL;
+    if (fn->kind == MCN_IDENT) return ((struct mc_ident *)fn)->name;
+    if (fn->kind == MCN_NS_MEMBER) return ((struct mc_memberx *)fn)->name;
+    return NULL;
+}
+
 /* 返回调用 c 中第 k 个实参对应的形参类型；无法确定为 NULL
  * 用于判定"按值移交所有权的类实参"（引用形参 MT_REF 会被 type_has_dtor 自然排除） */
 static const struct mc_type *callee_param_type(struct cg_func *f, const struct mc_call *c, int k)
 {
     const struct mc_node *params = NULL;
     const struct mc_node *fp = c->fn;
-    if (fp->kind == MCN_IDENT) {
-        const char *name = ((struct mc_ident *)fp)->name;
+    const char *fname = callee_fn_name(fp);
+    if (fname) {
+        const char *name = fname;
         for (const struct mc_node *n = g_root; n; n = n->next)
             if (n->kind == MCN_METHOD && strcmp(((struct mc_member *)n)->name, name) == 0) {
                 params = ((struct mc_member *)n)->params; break;
@@ -1039,17 +1050,19 @@ static const struct mc_type *class_name_type(const char *name)
 static int call_is_construction(struct cg_func *f, const struct mc_call *c)
 {
     (void)f;
-    if (!c || c->fn->kind != MCN_IDENT) return 0;
-    const char *nm = ((struct mc_ident *)c->fn)->name;
-    return find_mc_class(nm) != NULL;
+    if (!c) return 0;
+    const char *nm = callee_fn_name(c->fn);   /* `Type(args)` 或 `ns::Type(args)` */
+    return nm && find_mc_class(nm) != NULL;
 }
 
 static const struct mc_type *callee_ret_type(struct cg_func *f, const struct mc_call *c)
 {
     const struct mc_node *fn = c->fn;
-    if (fn->kind == MCN_IDENT) {
-        const char *name = ((struct mc_ident *)fn)->name;
-        if (find_mc_class(name)) return class_name_type(name);   /* `Type(args)` 构造调用 → 类类型 */
+    const char *fname = callee_fn_name(fn);
+    if (fname) {
+        const char *name = fname;
+        if (fn->kind == MCN_IDENT && find_mc_class(name))
+            return class_name_type(name);   /* `Type(args)` 构造调用 → 类类型 */
         for (const struct mc_node *n = g_root; n; n = n->next)
             if (n->kind == MCN_METHOD && strcmp(((struct mc_member *)n)->name, name) == 0)
                 return ((struct mc_member *)n)->type;
@@ -2801,18 +2814,19 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         if (ireg < 6) bfmt(b, "    pop %s\n", iregs[ireg++]);
                     }
                 }
-                if (c->fn->kind == MCN_IDENT) {
-                    struct mc_ident *id = (struct mc_ident *)c->fn;
+                const char *direct = callee_fn_name(c->fn);
+                if (direct) {
                     if (call_is_construction(f, c)) {
-                        /* `Type(args)`：构造器调用（规范 `throw <异常类型>(参数)`）→ 复用 new 的码生路径 */
+                        /* `Type(args)`：构造器调用（规范 `throw <异常类型>(参数)`）→ 复用 new 的码生路径
+                         * 用 direct（而不是把 MCN_NS_MEMBER 强转成 mc_ident —— 结构体不同！） */
                         struct mc_new nn = {0};
                         nn.base.kind = MCN_NEW;
                         nn.base.loc = c->base.loc;
-                        nn.type = (struct mc_node *)class_name_type(id->name);
+                        nn.type = (struct mc_node *)class_name_type(direct);
                         nn.args = c->args;
                         gen_expr(b, f, (struct mc_node *)&nn);
                     } else {
-                        bfmt(b, "    call %s\n", id->name);
+                        bfmt(b, "    call %s\n", direct);   /* `ns::f(...)` 也按末段名直接调用 */
                     }
                 }
             }

@@ -1300,6 +1300,23 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             gargs = ot->generics->params;
             if (ret) ret = subst_type(ret, gparams, gargs);
         }
+    } else if (fn->kind == MCN_NS_MEMBER) {
+        /* `ns::f(...)`：命名空间限定调用。当前符号表是扁平的（namespace 尚未参与解析），
+         * 故按**末段名**在全局作用域查找 —— 于是规范里的 `service::createWindow(...)` /
+         * `memory::alloc(n)` 这类写法在合并编译的单元里可以直接工作 */
+        struct mc_memberx *nm = (struct mc_memberx *)fn;
+        struct mc_sym *sym = find_sym(s->global, nm->name);
+        if (!sym) { sema_err(s, fn->loc, "undefined namespace member '%s'", nm->name); return NULL; }
+        if (sym->kind == SYM_CLASS) {
+            struct mc_class *cc = (struct mc_class *)sym->node;
+            struct mc_node *cparams = NULL;
+            for (struct mc_node *mm = cc->members; mm; mm = mm->next)
+                if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+            check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
+            return mk_primary(nm->name);
+        }
+        if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", nm->name); return NULL; }
+        ret = sym->type; params = sym->params;
     } else if (fn->kind == MCN_SUPER) {
         /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。只允许出现在构造器里 */
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }

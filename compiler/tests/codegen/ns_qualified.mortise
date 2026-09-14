@@ -1,0 +1,12 @@
+/* 命名空间限定调用（规范 4.2 / 8）：扁平符号模型下按末段名解析 */
+namespace tool;
+import tenon.system.memory::alloc;
+class Win { self u32 id; Win(u32 i) { this.id = i; } u32 getId() { return this.id; } }
+s32 helper(s32 x) { return x * 2; }
+s32 main() {
+    if (tool::helper(21) != 42) return 1;
+    Win w = tool::Win(7);              /* 限定类名构造调用 */
+    if (w.getId() != 7) return 2;
+    if (mem::helper(5) != 10) return 3; /* 任意前缀都按末段名解析（namespace 未参与解析） */
+    return 0;
+}
