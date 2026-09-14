@@ -1,0 +1,3 @@
+abstract class Base { abstract s32 area(); }
+class Bad extends Base { s32 other() { return 1; } }
+s32 main() { return 0; }

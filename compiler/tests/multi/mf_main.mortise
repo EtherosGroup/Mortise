@@ -1,0 +1,22 @@
+/* 多文件编译：入口单元，跨文件引用函数 / 枚举 / 类 */
+package myapp;
+
+import myapp.math::apply;
+import myapp.math::*;
+import myapp.util::sumSquares;
+
+s32 main() {
+    if (apply(Op.Add, 3, 4) != 7) return 1;
+    if (apply(Op.Sub, 10, 4) != 6) return 2;
+    if (apply(Op.Mul, 3, 4) != 12) return 3;
+    if (square(5) != 25) return 4;
+    if (sumSquares(3, 4) != 25) return 5;
+    Vec v = new Vec(3, 4);
+    Vec w = new Vec(1, 2);
+    if (v.dot(&w) != 11) return 6;
+    s32 d = v;                    /* 跨文件的 transform */
+    if (d != 7) return 7;
+    Vec z = 9;                    /* 跨文件的 from */
+    if ((s32)z != 9) return 8;
+    return 0;
+}

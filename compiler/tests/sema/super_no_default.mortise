@@ -1,0 +1,3 @@
+class B { B(s32 x) { } }
+class C extends B { C() { } }
+s32 main() { return 0; }

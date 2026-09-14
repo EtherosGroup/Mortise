@@ -25,6 +25,7 @@ struct mc_sym {
                                 * 形参按值接收所有权 → 1；foreach/catch/引用变量等借用内容 → 0，不可按值移出）；
                                 * 数组变量：是否拥有其**元素**（元素为拥有类且来自 new/拥有数组 move） */
     int arr_own;               /* SYM_VAR（数组）：是否拥有数组**块**（来自 new / 返回堆数组的调用 / 拥有数组 move） */
+    int is_final;              /* SYM_VAR：`final` 只读（规范 3.7：一旦赋值不可再修改） */
     struct mc_sym *next;
 };
 
@@ -202,6 +203,51 @@ static int type_eq(const struct mc_type *a, const struct mc_type *b)
 /* 赋值兼容：dst = src 是否合法 */
 static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name);
 
+/* 具体（非 abstract / 非 interface / 非 enum）类必须实现祖先链上的所有抽象方法（规范 7.3）
+ * 虚表槽位为 0，运行期调用即跳到地址 0 —— 这里在编译期拦住 */
+static void check_abstract_impls(struct mc_sema *s, struct mc_class *c)
+{
+    if (!c->parent) return;
+    if (c->ckind != MCK_CLASS) return;              /* abstract / interface 允许留空 */
+    /* 收集祖先链上的抽象方法名 */
+    struct { const char *name; int line, col; int seen; } abs[64];
+    int n = 0;
+    for (struct mc_class *k = find_class_by_name(s, c->parent); k && n < 64; k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+        for (const struct mc_node *m = k->members; m; m = m->next) {
+            if (m->kind != MCN_METHOD) continue;
+            struct mc_member *mm = (struct mc_member *)m;
+            if (!mm->is_abstract || !mm->name) continue;
+            int dup = 0;
+            for (int i = 0; i < n; i++) if (strcmp(abs[i].name, mm->name) == 0) { dup = 1; break; }
+            if (dup) continue;
+            abs[n].name = mm->name; abs[n].line = k->base.loc.line; abs[n].col = k->base.loc.col;
+            abs[n].seen = 0; n++;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        /* 从本类向上找**最近**的同名方法声明：具体实现才算实现 */
+        for (struct mc_class *k = c; k; k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+            for (const struct mc_node *m = k->members; m; m = m->next) {
+                if (m->kind == MCN_METHOD) {
+                    struct mc_member *mm = (struct mc_member *)m;
+                    if (mm->name && strcmp(mm->name, abs[i].name) == 0) {
+                        if (!mm->is_abstract) abs[i].seen = 1;
+                        goto next_abs;
+                    }
+                } else if (m->kind == MCN_OVERRIDE) {
+                    const char *on = ((struct mc_override *)m)->name;
+                    if (on && strcmp(on, abs[i].name) == 0) { abs[i].seen = 1; goto next_abs; }
+                }
+            }
+        }
+    next_abs:
+        if (!abs[i].seen)
+            sema_err(s, c->base.loc,
+                     "class '%s' must implement inherited abstract method '%s' (or be declared 'abstract')",
+                     c->name, abs[i].name);
+    }
+}
+
 /* 该类型是否为「参与自动内存管理的普通类型」（普通 class 实例）
  * 规范第 3.3 节：`&`/`*` 对普通类型是 Rust 借用语义，对基础类型（裸数据）是 C 裸指针语义 */
 static int is_managed_class_name(struct mc_sema *s, const char *name)
@@ -341,12 +387,45 @@ static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name)
     return NULL;
 }
 
-static struct mc_member *find_class_member(struct mc_sema *s, const struct mc_class *c, const char *name)
+/* 类成员访问器：MCN_OVERRIDE 是独立结构体（mc_override），不能按 mc_member 解释 */
+static const char *cls_member_name(const struct mc_node *m)
+{
+    if (!m) return NULL;
+    if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->name;
+    return ((const struct mc_member *)m)->name;
+}
+static const char *cls_member_iface_method(const struct mc_node *m)
+{
+    return (m && m->kind == MCN_OVERRIDE) ? ((const struct mc_override *)m)->iface_method : NULL;
+}
+static struct mc_type *cls_member_type(const struct mc_node *m)
+{
+    if (!m) return NULL;
+    if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->type;
+    return ((const struct mc_member *)m)->type;
+}
+static struct mc_node *cls_member_params(const struct mc_node *m)
+{
+    if (!m) return NULL;
+    if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->params;
+    return ((const struct mc_member *)m)->params;
+}
+static int cls_member_is_method(const struct mc_node *m)
+{
+    return m && (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE);
+}
+
+/* 查找类成员（字段/方法/override 实现）
+ * `override Iface::m fn() {}` 的成员此前**完全查不到**（只匹配 FIELD/METHOD）→
+ * 调用 `obj.fn()` 报 "class has no method 'fn'" */
+static struct mc_node *find_class_member(struct mc_sema *s, const struct mc_class *c, const char *name)
 {
     for (const struct mc_node *m = c->members; m; m = m->next) {
-        if (m->kind == MCN_FIELD || m->kind == MCN_METHOD) {
-            struct mc_member *mb = (struct mc_member *)m;
-            if (mb->name && strcmp(mb->name, name) == 0) return mb;
+        if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+            const char *mn = cls_member_name(m);
+            if (mn && strcmp(mn, name) == 0) return (struct mc_node *)m;
+            const char *im = cls_member_iface_method(m);   /* 也允许按接口方法名调用 */
+            if (im && strcmp(im, name) == 0) return (struct mc_node *)m;
         }
     }
     if (c->parent) {
@@ -689,8 +768,12 @@ static int init_owns_array_block(struct mc_sema *s, const struct mc_type *t, str
                 if (n->kind == MCN_METHOD && strcmp(((const struct mc_member *)n)->name, nm) == 0) { fb = n; break; }
                 if (n->kind == MCN_CLASS)
                     for (const struct mc_node *m = ((struct mc_class *)n)->members; m; m = m->next)
-                        if ((m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) &&
-                            strcmp(((const struct mc_member *)m)->name, nm) == 0) { fb = m; break; }
+                        if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+                            const char *mn = (m->kind == MCN_OVERRIDE)
+                                             ? ((const struct mc_override *)m)->name
+                                             : ((const struct mc_member *)m)->name;
+                            if (mn && strcmp(mn, nm) == 0) { fb = m; break; }
+                        }
                 if (fb) break;
             }
         }
@@ -850,6 +933,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_sym *sym = find_sym(s->cur, id->name);
             if (!sym) { sema_err(s, n->loc, "undefined identifier '%s'", id->name); return NULL; }
             if (sym->kind != SYM_VAR) { sema_err(s, n->loc, "'%s' is not assignable", id->name); return NULL; }
+            /* 规范 3.7：`final` 变量一旦赋值不可再修改（含复合赋值与自增自减，它们都走 check_lvalue） */
+            if (sym->is_final) { sema_err(s, n->loc, "cannot assign to 'final' variable '%s'", id->name); return NULL; }
             if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT)
                 sema_err(s, n->loc, "cannot assign to '%s' while borrowed", id->name);
             if (sym->state == VS_MOVED) sym->state = VS_ALIVE;      /* 重新赋值 = 重新初始化 */
@@ -883,11 +968,13 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_sym *cs = find_sym(s->global, tt->name);
             if (!cs || cs->kind != SYM_CLASS) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
-            struct mc_member *mb = find_class_member(s, cls, m->name);
+            struct mc_node *mb = find_class_member(s, cls, m->name);
             if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
             { char path[256];                                       /* 重新赋值该字段 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
-            return mb->type;
+            if (cls_member_is_method(mb))
+                sema_err(s, n->loc, "class '%s' has no field '%s'", ot->name, m->name);
+            return cls_member_type(mb);
         }
         case MCN_INDEX: {
             struct mc_index *x = (struct mc_index *)n;
@@ -997,6 +1084,43 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
     for (int i = 0; i < nt; i++) unborrow(s, temp[i]);
 }
 
+/* 语句链里查找 `super(...)` 调用（skip_first 时跳过第一条语句）
+ * 函数/构造器体是 MCN_BLOCK（内含语句链），不是语句链本身 */
+static struct mc_call *scan_super_call(struct mc_node *st, int skip_first)
+{
+    if (skip_first && st) st = st->next;
+    for (; st; st = st->next) {
+        if (st->kind == MCN_EXPR_STMT) {
+            struct mc_stmtexpr *e = (struct mc_stmtexpr *)st;
+            if (e->expr && e->expr->kind == MCN_CALL && ((struct mc_call *)e->expr)->fn->kind == MCN_SUPER)
+                return (struct mc_call *)e->expr;
+        } else if (st->kind == MCN_BLOCK) {
+            struct mc_call *inner = scan_super_call(((struct mc_block *)st)->body, 0);
+            if (inner) return inner;
+        }
+    }
+    return NULL;
+}
+
+/* 构造器体**第一条语句**是否为 `super(args);`（规范 7.10 要求它必须是第一条语句）
+ * 只看第一条语句本身，不能整链搜索（「后面某条是 super」会被误判为已满足） */
+static struct mc_call *ctor_first_super(struct mc_node *body)
+{
+    struct mc_node *b = (body && body->kind == MCN_BLOCK) ? ((struct mc_block *)body)->body : body;
+    if (!b || b->kind != MCN_EXPR_STMT) return NULL;
+    struct mc_stmtexpr *e = (struct mc_stmtexpr *)b;
+    if (e->expr && e->expr->kind == MCN_CALL && ((struct mc_call *)e->expr)->fn->kind == MCN_SUPER)
+        return (struct mc_call *)e->expr;
+    return NULL;
+}
+
+/* 在构造器体中查找**非第一条**的 super(...) 调用（用于报错） */
+static struct mc_call *ctor_late_super(struct mc_node *body)
+{
+    struct mc_node *b = (body && body->kind == MCN_BLOCK) ? ((struct mc_block *)body)->body : body;
+    return scan_super_call(b, 1);
+}
+
 /* ---------- 调用 ---------- */
 static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
 {
@@ -1029,18 +1153,31 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         struct mc_sym *cs = find_sym(s->global, ott->name);
         if (!cs || cs->kind != SYM_CLASS) { sema_err(s, fn->loc, "'%s' is not a class", ot->name); return NULL; }
         struct mc_class *cls = (struct mc_class *)cs->node;
-        struct mc_member *mb = find_class_member(s, cls, m->name);
-        if (!mb || mb->base.kind != MCN_METHOD) {
+        struct mc_node *mb = find_class_member(s, cls, m->name);
+        if (!cls_member_is_method(mb)) {
             sema_err(s, fn->loc, "class '%s' has no method '%s'", ot->name, m->name);
             return NULL;
         }
-        ret = mb->type; params = mb->params;
+        ret = cls_member_type(mb); params = cls_member_params(mb);
         /* 泛型实例的方法调用：替换类型参数 */
         if (ot->generics && cls->generics) {
             gparams = cls->generics->params;
             gargs = ot->generics->params;
             if (ret) ret = subst_type(ret, gparams, gargs);
         }
+    } else if (fn->kind == MCN_SUPER) {
+        /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。只允许出现在构造器里 */
+        if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
+        if (!s->cur_class->parent) { sema_err(s, fn->loc, "class '%s' has no base class for 'super(...)'", s->cur_class->name); return NULL; }
+        struct mc_class *pc = find_class_by_name(s, s->cur_class->parent);
+        if (!pc) { sema_err(s, fn->loc, "unknown base class '%s'", s->cur_class->parent); return NULL; }
+        struct mc_node *cparams = NULL;
+        for (struct mc_node *mm = pc->members; mm; mm = mm->next)
+            if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+        if (!cparams && c->args)
+            sema_err(s, fn->loc, "base class '%s' has no constructor accepting arguments", pc->name);
+        check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
+        return mk_primary("void");
     } else {
         sema_err(s, fn->loc, "invalid callee");
         return NULL;
@@ -1129,8 +1266,11 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             return t;
         }
         case MCN_POSTFIX: {
+            /* 后缀 `x++` 是写操作：同样要过左值检查（final / 借用中 / 不可赋值） */
             struct mc_unary *u = (struct mc_unary *)n;
-            return check_expr(s, u->operand);
+            struct mc_type *t = check_expr(s, u->operand);
+            check_lvalue(s, u->operand);
+            return t;
         }
         case MCN_ASSIGN: {
             struct mc_assign *a = (struct mc_assign *)n;
@@ -1192,10 +1332,12 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_sym *cs = find_sym(s->global, tt->name);
             if (!cs || cs->kind != SYM_CLASS) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
-            struct mc_member *mb = find_class_member(s, cls, m->name);
+            struct mc_node *mb = find_class_member(s, cls, m->name);
             if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
             check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
-            return mb->type;
+            if (cls_member_is_method(mb))
+                sema_err(s, n->loc, "class '%s' has no field '%s'", ot->name, m->name);
+            return cls_member_type(mb);
         }
         case MCN_NS_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
@@ -1298,6 +1440,7 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
             resolve_type(s, v->type);
             struct mc_sym *sym = new_sym(SYM_VAR, v->name);
             sym->type = v->type;
+            sym->is_final = v->is_final;   /* 规范 3.7：final 变量不可再赋值 */
             add_sym(s->cur, sym);
             int owning_decl = is_owning_type(s, v->type);
             if (owning_decl && !v->init) sym->state = VS_UNINIT;   /* 拥有类变量未初始化 → 读取前必须赋值 */
@@ -1696,7 +1839,29 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 break;
             }
             case MCN_METHOD:
-            case MCN_CONSTRUCTOR:
+                check_func(s, (struct mc_member *)m);
+                break;
+            case MCN_CONSTRUCTOR: {
+                /* 规范 7.10：`super(...)` 必须是**构造器**第一条语句（普通方法里 `super.m()` 不受此约束）；
+                 * 不写时隐式调用父类无参构造器；父类没有可访问的无参构造器时编译期报错 */
+                struct mc_member *ctor = (struct mc_member *)m;
+                if (c->parent) {
+                    struct mc_class *pc = find_class_by_name(s, c->parent);
+                    struct mc_node *cparams = NULL; int phasctor = 0;
+                    if (pc) for (const struct mc_node *mm = pc->members; mm; mm = mm->next)
+                        if (mm->kind == MCN_CONSTRUCTOR) { phasctor = 1; cparams = ((struct mc_member *)mm)->params; break; }
+                    struct mc_call *sc = ctor_first_super(ctor->body);
+                    struct mc_call *late = ctor_late_super(ctor->body);
+                    if (late && (!sc || (struct mc_node *)late != (struct mc_node *)sc))
+                        sema_err(s, late->base.loc, "'super(...)' must be the first statement of the constructor");
+                    else if (!sc && phasctor && cparams)
+                        sema_err(s, ctor->base.loc,
+                                 "base class '%s' has no default (no-argument) constructor; call 'super(...)' explicitly",
+                                 pc ? pc->name : c->parent);
+                }
+                check_func(s, (struct mc_member *)m);
+                break;
+            }
             case MCN_DESTRUCTOR:
                 check_func(s, (struct mc_member *)m);
                 break;
@@ -1741,6 +1906,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     }
     s->cur_class = NULL;
     s->type_params = saved_tp;
+    check_abstract_impls(s, c);
 }
 
 /* ---------- 收集顶层声明 ---------- */
@@ -1750,6 +1916,13 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
         switch (it->kind) {
             case MCN_CLASS: {
                 struct mc_class *c = (struct mc_class *)it;
+                /* 顶层重名（同一编译单元内，含多文件合并编译）：符号表是扁平的，
+                 * 重名会让解析静默指向最后一个定义（内置汇编器）或直接汇编失败（gcc）
+                 * 规范里的 namespace 尚未参与解析，故此处直接报错 */
+                struct mc_sym *old = find_sym(s->global, c->name);
+                if (old && old->kind == SYM_CLASS)
+                    sema_err(s, c->base.loc, "duplicate declaration of '%s' (already declared as a %s)",
+                             c->name, "class/enum/interface");
                 struct mc_sym *sym = new_sym(SYM_CLASS, c->name);
                 sym->node = (struct mc_node *)c;
                 add_sym(s->global, sym);
@@ -1757,6 +1930,12 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
             }
             case MCN_METHOD: {
                 struct mc_member *m = (struct mc_member *)it;
+                struct mc_sym *old = find_sym(s->global, m->name);
+                if (old && old->kind == SYM_FUNC)
+                    sema_err(s, m->base.loc, "duplicate declaration of function '%s'", m->name);
+                else if (old && old->kind == SYM_CLASS)
+                    sema_err(s, m->base.loc,
+                             "duplicate declaration of '%s' (already declared as a class/enum/interface)", m->name);
                 struct mc_sym *sym = new_sym(SYM_FUNC, m->name);
                 sym->type = m->type;
                 sym->params = m->params;

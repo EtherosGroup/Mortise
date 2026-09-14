@@ -1,0 +1,6 @@
+class B { B(s32 x) { } }
+class C extends B {
+    self s32 q;
+    C(s32 x) { this.q = x; super(x); }
+}
+s32 main() { return 0; }

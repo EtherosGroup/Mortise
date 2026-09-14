@@ -5,7 +5,7 @@ class Dog implements Animal {
     override Animal::legs s32 legs() { return this.n; }
 }
 class Base { self s32 k; Base(s32 v) { this.k = v; } }
-class Derived extends Base { Derived(s32 v) { this.k = v + 100; } }
+class Derived extends Base { Derived(s32 v) { super(v); this.k = v + 100; } }
 class Cat { self s32 n; Cat(s32 v) { this.n = v; } }
 /* 回归（规范第 12 章）：多个 catch 自上而下做类型匹配——
  * 接口（implements）、基类（extends 链）、精确类；命中即不再向下 */

@@ -1,0 +1,7 @@
+s32 main() {
+    final s32 y = 1;
+    y = 2;
+    y += 1;
+    y++;
+    return y;
+}

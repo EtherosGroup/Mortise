@@ -1,0 +1,4 @@
+sema error: line 3 col 4: cannot assign to 'final' variable 'y'
+sema error: line 4 col 4: cannot assign to 'final' variable 'y'
+sema error: line 5 col 4: cannot assign to 'final' variable 'y'
+semantic check failed: 3 error(s)

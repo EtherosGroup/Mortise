@@ -1,0 +1,8 @@
+/* 多文件编译：第二个库侧单元，且引用第一个单元的符号 */
+package myapp.util;
+
+import myapp.math::square;
+
+s32 sumSquares(s32 a, s32 b) {
+    return square(a) + square(b);
+}

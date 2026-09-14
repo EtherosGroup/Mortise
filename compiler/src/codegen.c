@@ -764,16 +764,19 @@ static int type_element_needs_release(const struct mc_type *t)
     return type_has_dtor(t->elem) || type_is_owned_cls(t->elem);
 }
 
+/* def_class == NULL 表示「该槽位没有实现」（抽象方法）：虚表槽发射 0，
+ * 由具体子类覆盖后填入实现类。此前抽象方法也按 `<类>_<方法>` 发射符号，
+ * 但那个函数根本不会生成 → 链接期 undefined reference（或在 --elf 路径静默变成 0 地址） */
 static void add_vmethod(struct cg_class *c, const char *name, const char *def_class)
 {
     for (struct cg_vmethod *vm = c->vmethods; vm; vm = vm->next)
         if (strcmp(vm->name, name) == 0) {   /* 已存在：派生类覆盖基类 */
-            vm->def_class = strdup(def_class);
+            vm->def_class = def_class ? strdup(def_class) : NULL;
             return;
         }
     struct cg_vmethod *vm = (struct cg_vmethod *)calloc(1, sizeof *vm);
     vm->name = strdup(name);
-    vm->def_class = strdup(def_class);
+    vm->def_class = def_class ? strdup(def_class) : NULL;
     vm->slot = global_vslot(name);
     vm->next = c->vmethods; c->vmethods = vm;
 }
@@ -805,8 +808,13 @@ static void build_vtable_for(struct cg_class *c)
         }
     }
     for (const struct mc_node *m = cl->members; m; m = m->next) {
-        if (m->kind == MCN_METHOD) add_vmethod(c, ((struct mc_member *)m)->name, c->name);
-        else if (m->kind == MCN_OVERRIDE) add_vmethod(c, ((struct mc_override *)m)->iface_method, c->name);
+        if (m->kind == MCN_METHOD) {
+            struct mc_member *mm = (struct mc_member *)m;
+            /* 抽象方法没有函数体 → 槽位无实现（emit 0），由具体子类的覆盖填充 */
+            add_vmethod(c, mm->name, mm->is_abstract ? NULL : c->name);
+        } else if (m->kind == MCN_OVERRIDE) {
+            add_vmethod(c, ((struct mc_override *)m)->iface_method, c->name);
+        }
     }
 }
 
@@ -954,6 +962,27 @@ static const struct mc_type *callee_param_type(struct cg_func *f, const struct m
 static const char *expr_class(struct cg_func *f, const struct mc_node *n);
 static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *n);
 
+/* 成员名/成员类型：MCN_OVERRIDE 是**独立的结构体**（mc_override），
+ * 不能按 struct mc_member 解释——字段偏移完全不同（曾因此在按名匹配方法时读到 NULL 而崩溃） */
+static const char *member_name_of(const struct mc_node *m)
+{
+    if (!m) return NULL;
+    if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->name;
+    if (m->kind == MCN_METHOD || m->kind == MCN_FIELD || m->kind == MCN_CONSTRUCTOR ||
+        m->kind == MCN_DESTRUCTOR || m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
+        return ((const struct mc_member *)m)->name;
+    return NULL;
+}
+static const struct mc_type *member_type_of(const struct mc_node *m)
+{
+    if (!m) return NULL;
+    if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->type;
+    if (m->kind == MCN_METHOD || m->kind == MCN_FIELD || m->kind == MCN_CONSTRUCTOR ||
+        m->kind == MCN_DESTRUCTOR || m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
+        return ((const struct mc_member *)m)->type;
+    return NULL;
+}
+
 /* AST 中类 cls（含继承）的字段类型；无则 NULL */
 static const struct mc_type *class_field_type(const char *cls, const char *field)
 {
@@ -1005,9 +1034,10 @@ static const struct mc_type *callee_ret_type(struct cg_func *f, const struct mc_
         struct mc_class *cl = cn ? find_mc_class(cn) : NULL;
         while (cl) {
             for (const struct mc_node *mm = cl->members; mm; mm = mm->next)
-                if ((mm->kind == MCN_METHOD || mm->kind == MCN_OVERRIDE) &&
-                    strcmp(((struct mc_member *)mm)->name, m->name) == 0)
-                    return ((struct mc_member *)mm)->type;
+                if (mm->kind == MCN_METHOD || mm->kind == MCN_OVERRIDE) {
+                    const char *mn = member_name_of(mm);
+                    if (mn && strcmp(mn, m->name) == 0) return member_type_of(mm);
+                }
             cl = cl->parent ? find_mc_class(cl->parent) : NULL;
         }
     }
@@ -1025,9 +1055,10 @@ static int call_returns_heap_array(const struct mc_call *c)
             return mc_fn_returns_owned_array(g_root, n);
         if (n->kind == MCN_CLASS)
             for (const struct mc_node *m = ((struct mc_class *)n)->members; m; m = m->next)
-                if ((m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) &&
-                    strcmp(((struct mc_member *)m)->name, nm) == 0)
-                    return mc_fn_returns_owned_array(g_root, m);
+                if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+                    const char *mn = member_name_of(m);
+                    if (mn && strcmp(mn, nm) == 0) return mc_fn_returns_owned_array(g_root, m);
+                }
     }
     return 0;
 }
@@ -1397,6 +1428,31 @@ static void gen_int_expr(struct buf *b, struct cg_func *f, const struct mc_node 
 static void gen_test_zero(struct buf *b, struct cg_func *f, const struct mc_node *n);
 static int emit_user_conv(struct buf *b, struct cg_func *f, const struct mc_node *n, const struct mc_type *dst);
 
+/* 构造器体第一条语句是否为 `super(args);`（规范 7.10） */
+static const struct mc_call *first_super_call(const struct mc_node *body)
+{
+    if (body && body->kind == MCN_BLOCK) body = ((const struct mc_block *)body)->body;
+    if (!body || body->kind != MCN_EXPR_STMT) return NULL;
+    struct mc_stmtexpr *e = (struct mc_stmtexpr *)body;
+    if (e->expr && e->expr->kind == MCN_CALL && ((struct mc_call *)e->expr)->fn->kind == MCN_SUPER)
+        return (const struct mc_call *)e->expr;
+    return NULL;
+}
+
+/* 本类（或父类）是否声明了构造器；返回其形参表 */
+static struct mc_node *class_ctor_params(const char *cls, int *has)
+{
+    struct mc_class *c = cls ? find_mc_class(cls) : NULL;
+    if (has) *has = 0;
+    for (; c; c = c->parent ? find_mc_class(c->parent) : NULL)
+        for (const struct mc_node *m = c->members; m; m = m->next)
+            if (m->kind == MCN_CONSTRUCTOR) {
+                if (has) *has = 1;
+                return ((struct mc_member *)m)->params;
+            }
+    return NULL;
+}
+
 /* ---------- place move（按值使用一个位置 = 所有权移出） ---------- */
 
 /* 表达式的静态类型是否为「拥有类」（非复制普通类：带析构或无析构的普通类） */
@@ -1639,6 +1695,26 @@ static int expr_float_width(struct cg_func *f, const struct mc_node *n)
         }
         default: return 0;
     }
+}
+
+/* 字符字面量文本（`'A'` / `'\n'` / `'\0'` / `'\\''`）→ 字节值
+ * 与 lexer 的 lex_escape 支持同一组转义 */
+static int char_lit_value(const char *text)
+{
+    if (!text || !text[0]) return 0;
+    if (text[1] == '\\' && text[2]) {
+        switch (text[2]) {
+            case 'n': return '\n';
+            case 't': return '\t';
+            case 'r': return '\r';
+            case '0': return 0;
+            case '\\': return '\\';
+            case '\'': return '\'';
+            case '"': return '"';
+            default: return (unsigned char)text[2];
+        }
+    }
+    return (unsigned char)text[1];
 }
 
 /* 判断表达式结果是否为浮点（结果在 xmm0 而非 eax） */
@@ -2044,6 +2120,12 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             bfmt(b, "    mov eax, %d\n", strcmp(x->name, "true") == 0 ? 1 : 0);
             break;
         }
+        case MCN_CHAR_LIT: {
+            /* 字符字面量（此前**完全没有发射码** → 值取 eax 里的残留数据） */
+            struct mc_str_lit *x = (struct mc_str_lit *)n;
+            bfmt(b, "    mov eax, %d\n", char_lit_value(x->text));
+            break;
+        }
         case MCN_IDENT: {
             struct mc_ident *x = (struct mc_ident *)n;
             struct cg_var *v = find_var(f, x->name);
@@ -2428,6 +2510,51 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_CALL: {
             struct mc_call *c = (struct mc_call *)n;
+            /* `super(args)`：调用父类构造器（规范 7.10）。父类无构造器 → 无操作 */
+            if (c->fn->kind == MCN_SUPER) {
+                struct cg_var *tv = find_var(f, "this");
+                const char *tcn = tv ? tv->type_name : NULL;
+                struct mc_class *cc = tcn ? find_mc_class(tcn) : NULL;
+                const char *par = cc ? cc->parent : NULL;
+                int phasctor = 0;
+                struct mc_node *pparams = class_ctor_params(par, &phasctor);
+                if (!par || !phasctor) break;             /* 父类没有构造器：无需调用 */
+                int an = 0;
+                struct mc_node *aargs[MC_MAX_ARGS];
+                for (struct mc_node *a = c->args; a && an < MC_MAX_ARGS; a = a->next) aargs[an++] = a;
+                int aw[MC_MAX_ARGS];
+                for (int k = 0; k < an; k++) {
+                    const struct mc_node *pp = pparams;
+                    for (int j = 0; j < k && pp; j++) pp = pp->next;
+                    aw[k] = pp ? float_type_width(((struct mc_param *)pp)->type) : 0;
+                    if (!aw[k]) aw[k] = expr_float_width(f, aargs[k]);
+                }
+                for (int k = an - 1; k >= 0; k--) {
+                    if (aw[k]) {
+                        gen_float_expr(b, f, aargs[k], aw[k]);
+                        braw(b, "    sub rsp, 8\n");
+                        if (aw[k] == 4) braw(b, "    movss [rsp], xmm0\n");
+                        else braw(b, "    movsd [rsp], xmm0\n");
+                    } else {
+                        gen_expr(b, f, aargs[k]);
+                        braw(b, "    push rax\n");
+                    }
+                }
+                int ireg = 1, xreg = 0;   /* rdi 留给 this */
+                const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+                const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
+                for (int k = 0; k < an; k++) {
+                    if (aw[k]) {
+                        if (xreg < 8) {
+                            if (aw[k] == 4) bfmt(b, "    movss %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
+                            else bfmt(b, "    movsd %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
+                        }
+                    } else if (ireg < 6) bfmt(b, "    pop %s\n", iregs[ireg++]);
+                }
+                if (tv) bfmt(b, "    mov rdi, [rbp%+d]\n", tv->offset);
+                bfmt(b, "    call %s_ctor\n", par);
+                break;
+            }
             int is_method = (c->fn->kind == MCN_MEMBER);
             int nargs = 0;
             for (struct mc_node *a = c->args; a; a = a->next) nargs++;
@@ -3572,6 +3699,19 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         }
     }
     if (f.frame > 0) bfmt(b, "    sub rsp, %d\n", f.frame);
+
+    /* 构造器：未显式写 `super(...)` 时隐式调用父类无参构造器（规范 7.10） */
+    if (is_method && m->base.kind == MCN_CONSTRUCTOR && this_type && !first_super_call(m->body)) {
+        struct mc_class *cc2 = find_mc_class(this_type);
+        const char *par2 = cc2 ? cc2->parent : NULL;
+        int phas2 = 0;
+        struct mc_node *pp2 = class_ctor_params(par2, &phas2);
+        if (par2 && phas2 && !pp2) {          /* 父类有构造器且为无参 → 隐式 super() */
+            struct cg_var *tv2 = find_var(&f, "this");
+            if (tv2) bfmt(b, "    mov rdi, [rbp%+d]\n", tv2->offset);
+            bfmt(b, "    call %s_ctor\n", par2);
+        }
+    }
 
     /* 函数体 */
     if (body.s) braw(b, body.s);

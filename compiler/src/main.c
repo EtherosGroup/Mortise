@@ -31,6 +31,62 @@ static char *read_file(const char *path)
     return buf;
 }
 
+/* 读取并解析一个源文件 → 顶层声明链（出错返回 NULL）
+ * 多文件合并编译复用此函数：把各文件的顶层声明链首尾相连成一个编译单元
+ * 符号表是扁平的（namespace 尚未参与解析），故合并后重名由 sema 的重复声明检查报告*/
+static struct mc_node *parse_file(const char *path)
+{
+    char *src = read_file(path);
+    if (!src) { fprintf(stderr, "cannot read file: %s\n", path); return NULL; }
+    mc_lexer *lx = mc_lexer_create(src);
+    int cap = 256, ntok = 0;
+    mc_token *arr = (mc_token *)malloc(sizeof(mc_token) * (size_t)cap);
+    if (!arr) { mc_lexer_destroy(lx); free(src); return NULL; }
+    for (;;) {
+        if (ntok >= cap) { cap *= 2; arr = (mc_token *)realloc(arr, sizeof(mc_token) * (size_t)cap); }
+        mc_token t = mc_lex_next_token(lx);
+        if (t.text) t.text = strdup(t.text);
+        arr[ntok++] = t;
+        if (t.kind == MTC_EOF) break;
+    }
+    if (mc_lex_has_error(lx)) {
+        fprintf(stderr, "lex error: %s\n", mc_lex_error(lx));
+        for (int i = 0; i < ntok; i++) free(arr[i].text);
+        free(arr); mc_lexer_destroy(lx); free(src);
+        return NULL;
+    }
+    mc_lexer_destroy(lx);
+    struct mc_node *root = mc_parse(arr, ntok);
+    if (mc_parser_has_error() || !root) {
+        fprintf(stderr, "%s: parse error: %s\n", path, mc_parser_error());
+        root = NULL;
+    }
+    for (int i = 0; i < ntok; i++) free(arr[i].text);
+    free(arr);
+    free(src);
+    return root;
+}
+
+/* 把 b 的顶层声明链接到 a 末尾，返回新的头 */
+static struct mc_node *chain_append(struct mc_node *a, struct mc_node *b)
+{
+    if (!a) return b;
+    if (!b) return a;
+    struct mc_node *t = a;
+    while (t->next) t = t->next;
+    t->next = b;
+    return a;
+}
+
+/* 是否存在顶层入口 `main` */
+static int has_main(const struct mc_node *root)
+{
+    for (const struct mc_node *n = root; n; n = n->next)
+        if (n->kind == MCN_METHOD && ((struct mc_member *)n)->name &&
+            strcmp(((struct mc_member *)n)->name, "main") == 0) return 1;
+    return 0;
+}
+
 static void print_token(const mc_token *t)
 {
     const char *text = t->text ? t->text : "";
@@ -42,120 +98,121 @@ static void print_token(const mc_token *t)
     }
 }
 
-int main(int argc, char **argv)
+/* 无模式（历史行为）：打印 token 流，供 test-lex 回归比对 */
+static int dump_tokens_file(const char *path)
 {
-    int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0;
-    const char *file = argv[1];
-    if (argc >= 2 && (strcmp(argv[1], "--parse") == 0)) {
-        parse_mode = 1;
-        file = argc >= 3 ? argv[2] : NULL;
-    } else if (argc >= 2 && (strcmp(argv[1], "--check") == 0)) {
-        check_mode = 1;
-        file = argc >= 3 ? argv[2] : NULL;
-    } else if (argc >= 2 && (strcmp(argv[1], "--emit") == 0)) {
-        emit_mode = 1;
-        file = argc >= 3 ? argv[2] : NULL;
-    } else if (argc >= 2 && (strcmp(argv[1], "--elf") == 0)) {
-        elf_mode = 1;
-        file = argc >= 3 ? argv[2] : NULL;
-    }
-    if (!file || argc < 2) {
-        fprintf(stderr, "usage: %s [--parse|--check|--emit|--elf] <file.mortise>\n", argv[0]);
-        return 2;
-    }
-    char *src = read_file(file);
-    if (!src) {
-        fprintf(stderr, "cannot read file: %s\n", file);
-        return 1;
-    }
-
+    char *src = read_file(path);
+    if (!src) { fprintf(stderr, "cannot read file: %s\n", path); return 1; }
     mc_lexer *lx = mc_lexer_create(src);
-    /* 收集全部 token（对 text 深拷贝，留待解析/打印） */
     int cap = 256, ntok = 0;
     mc_token *arr = (mc_token *)malloc(sizeof(mc_token) * (size_t)cap);
     if (!arr) { mc_lexer_destroy(lx); free(src); return 1; }
     for (;;) {
         if (ntok >= cap) { cap *= 2; arr = (mc_token *)realloc(arr, sizeof(mc_token) * (size_t)cap); }
         mc_token t = mc_lex_next_token(lx);
-        if (t.text) t.text = strdup(t.text); /* 深拷贝，避免被 free */
+        if (t.text) t.text = strdup(t.text);
         arr[ntok++] = t;
         if (t.kind == MTC_EOF) break;
     }
     if (mc_lex_has_error(lx)) {
         fprintf(stderr, "lex error: %s\n", mc_lex_error(lx));
         for (int i = 0; i < ntok; i++) free(arr[i].text);
-        free(arr);
-        mc_lexer_destroy(lx);
-        free(src);
+        free(arr); mc_lexer_destroy(lx); free(src);
         return 1;
     }
     mc_lexer_destroy(lx);
+    int cnt = 0;
+    for (int i = 0; i < ntok; i++) {
+        if (arr[i].kind == MTC_EOF) break;
+        print_token(&arr[i]);
+        cnt++;
+    }
+    printf("tokens: %d\n", cnt);
+    for (int i = 0; i < ntok; i++) free(arr[i].text);
+    free(arr);
+    free(src);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
+     * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout） */
+    int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0;
+    const char *inputs[64];
+    int ninputs = 0;
+    const char *outpath = NULL;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "--parse") == 0) parse_mode = 1;
+        else if (strcmp(a, "--check") == 0) check_mode = 1;
+        else if (strcmp(a, "--emit") == 0) emit_mode = 1;
+        else if (strcmp(a, "--elf") == 0) elf_mode = 1;
+        else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }
+            outpath = argv[++i];
+        }
+        else if (a[0] == '-' && a[1]) { fprintf(stderr, "unknown option: %s\n", a); return 2; }
+        else if (ninputs < 64) inputs[ninputs++] = a;
+        else { fprintf(stderr, "too many input files\n"); return 2; }
+    }
+    if (ninputs == 0) {
+        fprintf(stderr,
+                "usage: %s [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...\n"
+                "       multiple input files are compiled together into one unit\n", argv[0]);
+        return 2;
+    }
+
+    /* ---- 解析全部输入文件，合并成一个顶层声明链 ---- */
+    struct mc_node *root = NULL;
+    for (int i = 0; i < ninputs; i++) {
+        struct mc_node *r = parse_file(inputs[i]);
+        if (!r) { return 1; }
+        root = chain_append(root, r);
+    }
+    if (!root) { fprintf(stderr, "empty translation unit\n"); return 1; }
 
     int rc = 0;
     if (parse_mode) {
-        struct mc_node *root = mc_parse(arr, ntok);
-        if (mc_parser_has_error() || !root) {
-            fprintf(stderr, "parse error: %s\n", mc_parser_error());
-            rc = 1;
-        } else {
-            mc_ast_print(root, 0);
-        }
+        mc_ast_print(root, 0);
     } else if (check_mode) {
-        struct mc_node *root = mc_parse(arr, ntok);
-        if (mc_parser_has_error() || !root) {
-            fprintf(stderr, "parse error: %s\n", mc_parser_error());
-            rc = 1;
-        } else {
-            int errs = mc_sema_check(root);
-            if (errs > 0) {
-                fprintf(stderr, "semantic check failed: %d error(s)\n", errs);
-                rc = 1;
-            } else {
-                printf("semantic check passed\n");
-            }
-        }
+        int errs = mc_sema_check(root);
+        if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
+        else printf("semantic check passed\n");
     } else if (emit_mode || elf_mode) {
-        struct mc_node *root = mc_parse(arr, ntok);
-        if (mc_parser_has_error() || !root) {
-            fprintf(stderr, "parse error: %s\n", mc_parser_error());
+        int errs = mc_sema_check(root);
+        if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
+        else if (!has_main(root)) {
+            /* 没有入口：规范 15.4.1 里无 `main` 的单元默认是库（.lib），此处先明确报错 */
+            fprintf(stderr, "error: no entry point 'main' in the translation unit "
+                            "(a library unit without main is not supported yet)\n");
             rc = 1;
         } else {
-            int errs = mc_sema_check(root);
-            if (errs > 0) {
-                fprintf(stderr, "semantic check failed: %d error(s)\n", errs);
-                rc = 1;
-            } else if (elf_mode) {
-                char *asm_text = mc_codegen(root);
-                if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
-                else {
-                    char *elf; size_t elflen; char errbuf[512] = "";
+            char *asm_text = mc_codegen(root);
+            if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
+            else {
+                FILE *out = stdout;
+                if (outpath && !(out = fopen(outpath, "wb"))) {
+                    fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
+                } else if (elf_mode) {
+                    char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
                     if (mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf) != 0) {
                         fprintf(stderr, "elf assemble failed: %s\n", errbuf);
                         rc = 1;
                     } else {
-                        if (fwrite(elf, 1, elflen, stdout) != elflen) { fprintf(stderr, "write failed\n"); rc = 1; }
+                        if (fwrite(elf, 1, elflen, out) != elflen) { fprintf(stderr, "write failed\n"); rc = 1; }
                         free(elf);
                     }
+                } else {
+                    fputs(asm_text, out);
                 }
+                if (out != stdout) fclose(out);
                 free(asm_text);
-            } else {
-                char *asm_text = mc_codegen(root);
-                if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
-                else { fputs(asm_text, stdout); free(asm_text); }
             }
         }
     } else {
-        int cnt = 0;
-        for (int i = 0; i < ntok; i++) {
-            if (arr[i].kind == MTC_EOF) break;
-            print_token(&arr[i]);
-            cnt++;
-        }
-        printf("tokens: %d\n", cnt);
+        /* 无模式：打印 token 流（词法回归） */
+        for (int i = 0; i < ninputs; i++) rc |= dump_tokens_file(inputs[i]);
     }
-
-    for (int i = 0; i < ntok; i++) free(arr[i].text);
-    free(arr);
-    free(src);
     return rc;
 }

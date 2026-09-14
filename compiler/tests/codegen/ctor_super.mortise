@@ -1,0 +1,53 @@
+/* 构造器链：`super(args)` 调父类构造器（规范 7.10）
+ * 回归：修前 `super(args)` 报 "invalid callee"，且**父类构造器永远不会被调用**
+ * （父类字段保持未初始化）——子类只能自己重复赋值 */
+class Base {
+    self s32 id;
+    Base(s32 i) { this.id = i; }
+    s32 getId() { return this.id; }
+}
+class Mid extends Base {
+    self s32 k;
+    Mid(s32 i, s32 kk) {
+        super(i);                 /* 必须是第一条语句 */
+        this.k = kk;
+    }
+    s32 getK() { return this.k; }
+}
+class Leaf extends Mid {
+    self s32 z;
+    Leaf(s32 i, s32 kk, s32 zz) {
+        super(i, kk);
+        this.z = zz;
+    }
+}
+class Def {
+    self s32 d;
+    Def() { this.d = 7; }
+}
+class Auto extends Def {          /* 不写 super() → 隐式调用父类无参构造器 */
+    self s32 m;
+    Auto(s32 mm) { this.m = mm; }
+}
+class FBase {
+    self f64 v;
+    FBase(f64 a, s32 b) { this.v = a + (f64)b; }
+}
+class FChild extends FBase {
+    FChild(f64 a, s32 b) { super(a, b); }   /* 混合浮点/整型实参 */
+}
+s32 main() {
+    Leaf l = new Leaf(1, 2, 3);
+    if (l.getId() != 1) return 1;
+    if (l.getK() != 2) return 2;
+    if (l.z != 3) return 3;
+    Auto a = new Auto(5);
+    if (a.d != 7) return 4;
+    if (a.m != 5) return 5;
+    FChild f = new FChild(1.5, 2);
+    if (f.v != 3.5) return 6;
+    /* 显式构造器调用语法与 new 一致 */
+    Mid m = Mid(9, 8);
+    if (m.getId() != 9 || m.getK() != 8) return 7;
+    return 0;
+}

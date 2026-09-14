@@ -87,7 +87,42 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema
+
+# ---- 多文件合并编译回归：<name>.files 列出源文件，<name>.exit 期望退出码 ----
+test-multi: $(BIN)
+	@fail=0; \
+	for lf in tests/multi/*.files; do \
+	  base=$${lf%.files}; \
+	  exp=$$base.exit; \
+	  [ -f "$$exp" ] || { echo "SKIP(multi): $$lf (no .exit)"; continue; }; \
+	  srcs=$$(awk '{for(i=1;i<=NF;i++) printf "tests/multi/%s ", $$i}' "$$lf"); \
+	  ./$(BIN) --emit $$srcs > "$$base.s" 2>&1 || { echo "FAIL(multi): $$lf (emit)"; fail=1; continue; }; \
+	  sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' "$$base.s"; \
+	  gcc -c "$$base.s" -o "$$base.o" 2>/dev/null && ld -o "$$base.elf" "$$base.o" 2>/dev/null || { echo "FAIL(multi): $$lf (link)"; fail=1; continue; }; \
+	  ./"$$base.elf"; got=$$?; want=$$(cat "$$exp"); \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(multi): $$lf (exit $$got)"; rm -f "$$base.s" "$$base.o" "$$base.elf"; \
+	  else echo "FAIL(multi): $$lf (exit $$got, want $$want)"; fail=1; fi; \
+	  ./$(BIN) --elf $$srcs > "$$base.elf" 2>/dev/null || { echo "FAIL(multielf): $$lf (assemble)"; fail=1; continue; }; \
+	  chmod +x "$$base.elf"; ./"$$base.elf"; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(multielf): $$lf (exit $$got)"; rm -f "$$base.elf"; \
+	  else echo "FAIL(multielf): $$lf (exit $$got, want $$want)"; rm -f "$$base.elf"; fail=1; fi; \
+	done; \
+	exit $$fail
+
+# ---- 多文件编译的语义回归：<name>.sema.files 列出源文件，<name>.sema 期望 --check 输出 ----
+test-multi-sema: $(BIN)
+	@fail=0; \
+	for lf in tests/multi/*.sema.files; do \
+	  base=$${lf%.sema.files}; \
+	  exp=$$base.sema; \
+	  [ -f "$$exp" ] || { echo "SKIP(multisema): $$lf (no .sema)"; continue; }; \
+	  srcs=$$(awk '{for(i=1;i<=NF;i++) printf "tests/multi/%s ", $$i}' "$$lf"); \
+	  ./$(BIN) --check $$srcs > "$$base.sema.out" 2>&1; \
+	  if diff -q "$$base.sema.out" "$$exp" >/dev/null 2>&1; then echo "PASS(multisema): $$lf"; rm -f "$$base.sema.out"; \
+	  else echo "FAIL(multisema): $$lf"; fail=1; fi; \
+	done; \
+	exit $$fail
 
 # ---- 直接生成 ELF 回归：mortisec --elf（内置汇编器+ELF写入器，不依赖 gcc/ld）----
 test-codegen-elf: $(BIN)
@@ -111,4 +146,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf clean
+.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema clean
