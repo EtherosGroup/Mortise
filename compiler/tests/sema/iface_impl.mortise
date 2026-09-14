@@ -1,0 +1,6 @@
+interface I { s32 m(); s32 n(); }
+class C implements I { s32 m() { return 1; } }
+interface J extends I { s32 p(); }
+class D implements J { s32 m() { return 1; } s32 n() { return 2; } }
+abstract class E implements I { }
+s32 main() { return 0; }

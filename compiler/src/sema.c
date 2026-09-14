@@ -248,6 +248,49 @@ static void check_abstract_impls(struct mc_sema *s, struct mc_class *c)
     }
 }
 
+/* 类（或祖先）是否提供了名为 mname 的方法实现（普通方法名，或 override 的实现名/接口方法名） */
+static int class_has_method_impl(struct mc_sema *s, const struct mc_class *c, const char *mname)
+{
+    for (const struct mc_class *k = c; k; k = k->parent ? find_class_by_name(s, k->parent) : NULL)
+        for (const struct mc_node *m = k->members; m; m = m->next) {
+            if (m->kind == MCN_METHOD) {
+                struct mc_member *mm = (struct mc_member *)m;
+                if (mm->is_abstract) continue;
+                if (mm->name && strcmp(mm->name, mname) == 0) return 1;
+            } else if (m->kind == MCN_OVERRIDE) {
+                struct mc_override *ov = (struct mc_override *)m;
+                if (ov->iface_method && strcmp(ov->iface_method, mname) == 0) return 1;
+                if (ov->name && strcmp(ov->name, mname) == 0) return 1;
+            }
+        }
+    return 0;
+}
+
+/* 具体类必须实现它（及其祖先）声明的**所有接口方法**（规范 7.5）
+ * 未实现的接口方法在虚表里是 0 槽 —— 经接口调用即 `call 0` 崩溃 */
+static void check_interface_impls(struct mc_sema *s, struct mc_class *c)
+{
+    if (c->ckind != MCK_CLASS) return;              /* abstract/interface/enum 允许留空 */
+    for (const struct mc_class *k = c; k; k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+        for (const struct mc_node *im = k->implements; im; im = im->next) {
+            const char *inm = ((const struct mc_ident *)im)->name;
+            struct mc_class *ic = find_class_by_name(s, inm);
+            for (struct mc_class *q = ic; q; q = q->parent ? find_class_by_name(s, q->parent) : NULL) {
+                for (const struct mc_node *mm = q->members; mm; mm = mm->next) {
+                    if (mm->kind != MCN_METHOD) continue;
+                    struct mc_member *meth = (struct mc_member *)mm;
+                    if (!meth->name) continue;   /* 接口里每个方法都是必须实现的契约（不看 is_abstract） */
+                    if (!class_has_method_impl(s, c, meth->name))
+                        sema_err(s, c->base.loc,
+                                 "class '%s' does not implement interface method '%s::%s' "
+                                 "(add 'override %s::%s ...' or a same-named method, or declare the class 'abstract')",
+                                 c->name, inm, meth->name, inm, meth->name);
+                }
+            }
+        }
+    }
+}
+
 /* 该类型是否为「参与自动内存管理的普通类型」（普通 class 实例）
  * 规范第 3.3 节：`&`/`*` 对普通类型是 Rust 借用语义，对基础类型（裸数据）是 C 裸指针语义 */
 static int is_managed_class_name(struct mc_sema *s, const char *name)
@@ -1962,6 +2005,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     s->cur_class = NULL;
     s->type_params = saved_tp;
     check_abstract_impls(s, c);
+    check_interface_impls(s, c);
 }
 
 /* ---------- 收集顶层声明 ---------- */

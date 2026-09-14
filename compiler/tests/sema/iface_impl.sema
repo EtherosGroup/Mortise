@@ -1,0 +1,3 @@
+sema error: line 2 col 0: class 'C' does not implement interface method 'I::n' (add 'override I::n ...' or a same-named method, or declare the class 'abstract')
+sema error: line 4 col 0: class 'D' does not implement interface method 'J::p' (add 'override J::p ...' or a same-named method, or declare the class 'abstract')
+semantic check failed: 2 error(s)
