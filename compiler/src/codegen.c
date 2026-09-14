@@ -59,6 +59,7 @@ static int global_vslot(const char *name)
 }
 
 static int type_size(const struct mc_type *t);
+static int int_name_is_signed(const char *n);
 
 static struct cg_class *g_classes = NULL;
 static const struct mc_node *g_root = NULL;
@@ -840,6 +841,13 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
 /* 全局唯一标签序号（移动置 0 / 析构跳转用；符号表按名全局解析，需避免跨函数碰撞） */
 static int g_seq = 0;
 
+/* 正在生成某个 `from <T> v {...}` 体内码时的本类名（供 `construct ...` 简写使用） */
+static const char *g_conv_from_cls = NULL;
+
+/* 控制流标签分配：**全局唯一**（`new_label()` 时代每个函数从 0 重新开始，
+ * 不同函数会生成同名 `.L0`） */
+static int new_label(void) { return g_seq++; }
+
 /* 块作用域：记录进入时的变量链表头，用于离开时反向销毁本块的类局部变量 */
 struct cg_scope { struct cg_var *vars_head; struct cg_scope *next; int lab; };
 
@@ -854,7 +862,6 @@ struct cg_fin { const struct mc_node *body; int loop_depth; struct cg_fin *next;
 struct cg_func {
     struct cg_var *vars;   /* 局部变量（含参数），新变量插表头 */
     int frame;             /* 栈帧大小 */
-    int label;             /* 标签计数器 */
     int anon;              /* 匿名槽计数（new 对象） */
     struct cg_loop *loops; /* 循环上下文栈（break/continue） */
     struct cg_scope *scopes; /* 块作用域栈 */
@@ -1067,12 +1074,14 @@ static void store_var(struct buf *b, struct cg_var *v)
     }
 }
 
-/* 从变量载入 eax/rax */
+/* 从变量载入 eax/rax。窄的有符号整数（s8/s16）必须符号扩展； `s8 x = -1; s32 y = x;`
+ * 会读成 255（此前一律 movzx）。无符号（u8/u16/char/bool）与其它宽度保持零扩展 */
 static void load_var(struct buf *b, struct cg_var *v)
 {
+    int sgn = v->type && v->type->tkind == MT_PRIMARY && int_name_is_signed(v->type->name);
     switch (v->size) {
-        case 1: bfmt(b, "    movzx eax, byte ptr [rbp%+d]\n", v->offset); break;
-        case 2: bfmt(b, "    movzx eax, word ptr [rbp%+d]\n", v->offset); break;
+        case 1: bfmt(b, "    %s eax, byte ptr [rbp%+d]\n", sgn ? "movsx" : "movzx", v->offset); break;
+        case 2: bfmt(b, "    %s eax, word ptr [rbp%+d]\n", sgn ? "movsx" : "movzx", v->offset); break;
         case 4: bfmt(b, "    mov eax, [rbp%+d]\n", v->offset); break;
         default: bfmt(b, "    mov rax, [rbp%+d]\n", v->offset); break;
     }
@@ -1328,6 +1337,10 @@ static void scope_pop(struct buf *b, struct cg_func *f)
     free(s);
 }
 
+/* 调用实参一次性收集的上限（寄存器 + 栈上传参共用）。超过此数的调用会被截断，
+ * 但 nargs 必须与实际收集数一致；会越界读实参数组 */
+#define MC_MAX_ARGS 32
+
 /* 类型大小（字节） */
 static int type_size(const struct mc_type *t)
 {
@@ -1352,6 +1365,12 @@ static int type_size(const struct mc_type *t)
 /* ---------- 前向声明 ---------- */
 static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n);
 static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n);
+static int int_name_is_signed(const char *n);
+static int expr_int_width(struct cg_func *f, const struct mc_node *n);
+static int expr_unsigned(struct cg_func *f, const struct mc_node *n);
+static void gen_int_expr(struct buf *b, struct cg_func *f, const struct mc_node *n, int w);
+static void gen_test_zero(struct buf *b, struct cg_func *f, const struct mc_node *n);
+static int emit_user_conv(struct buf *b, struct cg_func *f, const struct mc_node *n, const struct mc_type *dst);
 
 /* ---------- place move（按值使用一个位置 = 所有权移出） ---------- */
 
@@ -1417,7 +1436,7 @@ static void emit_move_out_expr(struct buf *b, struct cg_func *f, const struct mc
         struct mc_ternary *t = (struct mc_ternary *)n;
         gen_expr(b, f, t->cond);
         braw(b, "    test eax, eax\n");
-        int lfalse = f->label++, lend = f->label++;
+        int lfalse = new_label(), lend = new_label();
         bfmt(b, "    jz .L%d\n", lfalse);
         emit_move_out_expr(b, f, t->a);
         bfmt(b, "    jmp .L%d\n", lend);
@@ -1603,9 +1622,369 @@ static int expr_float(struct cg_func *f, const struct mc_node *n)
     return expr_float_width(f, n) != 0;
 }
 
+/* ==================== 整数宽度（1/2/4/8 字节）与符号性 ====================
+ * 目标后端约定：
+ *   - 整数表达式的静态宽度 ≤ 4 → 结果在 eax；宽度 = 8 → 结果在 rax
+ *   - 一处 4 字节值流入 8 字节位置（8 字节变量/字段/元素/形参/返回值）时，必须按
+ *     源类型的符号性显式扩展（有符号 `cdqe`，无符号 `mov eax` 已零扩展）
+ *   - 8 字节类型（s64/u64/usize/ssize/qword/指针/引用/数组/类）的四则运算、除法、比较、
+ *     移位一律用 64 位寄存器形式；无符号类型的除法/右移/比较用无符号指令 */
+
+/* 整数类型字节宽度；非整数（浮点/void/未知）返回 0
+ * 指针/引用/数组/类都按 8 字节（它们承载的是 64 位地址） */
+static int int_type_width(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->tkind == MT_PTR || t->tkind == MT_REF || t->tkind == MT_ARRAY) return 8;
+    if (t->tkind != MT_PRIMARY || !t->name) return 0;
+    if (strcmp(t->name, "f32") == 0 || strcmp(t->name, "f64") == 0 ||
+        strcmp(t->name, "void") == 0 || strcmp(t->name, "null") == 0) return 0;
+    return type_size(t);   /* bool/char/u8/s8=1 … u64/s64/usize/qword=8；类名（对象指针）=8 */
+}
+
+/* 无符号整数类型？（char 按无符号字节处理，bool 亦为无符号） */
+static int int_type_unsigned(const struct mc_type *t)
+{
+    if (!t || t->tkind != MT_PRIMARY || !t->name) return 0;
+    static const char *us[] = {"u8","u16","u32","u64","usize","char","bool","byte", NULL};
+    for (int i = 0; us[i]; i++) if (strcmp(t->name, us[i]) == 0) return 1;
+    return 0;
+}
+
+/* 类型名是否为有符号整数（s8/s16/s32/s64/ssize）。用于窄整数载入的符号扩展判定 */
+static int int_name_is_signed(const char *n)
+{
+    if (!n) return 0;
+    static const char *ss[] = {"s8","s16","s32","s64","ssize", NULL};
+    for (int i = 0; ss[i]; i++) if (strcmp(n, ss[i]) == 0) return 1;
+    return 0;
+}
+
+static int expr_int_width(struct cg_func *f, const struct mc_node *n);
+
+/* 二元整数运算的运算宽度：任一操作数为 8 字节 → 8；常量移位计数 ≥ 32 也提升为 8
+ * （32 位 x86 移位按 5 位取模，`1 << 40` 会退化成 `1 << 8`） */
+static int expr_binop_width(struct cg_func *f, const struct mc_binary *x)
+{
+    if ((x->op == OP_SHL || x->op == OP_SHR) && x->r->kind == MCN_INT_LIT &&
+        ((struct mc_int_lit *)x->r)->value >= 32) return 8;
+    int a = expr_int_width(f, x->l), b = expr_int_width(f, x->r);
+    return (a == 8 || b == 8) ? 8 : 4;
+}
+
+/* 表达式整数宽度：8 或 4；非整数（浮点/无类型）返回 0 */
+static int expr_int_width(struct cg_func *f, const struct mc_node *n)
+{
+    if (!n) return 0;
+    if (expr_float_width(f, n)) return 0;
+    switch (n->kind) {
+        case MCN_INT_LIT: {
+            long long v = ((struct mc_int_lit *)n)->value;
+            return (v > 2147483647LL || v < -2147483648LL) ? 8 : 4;
+        }
+        case MCN_CHAR_LIT: case MCN_BOOL_LIT: return 4;
+        case MCN_STRING_LIT: case MCN_NULL_LIT: return 8;
+        case MCN_BINARY: {
+            struct mc_binary *x = (struct mc_binary *)n;
+            /* 关系/相等/逻辑运算的结果是 bool（4 字节） */
+            if (x->op == OP_AND || x->op == OP_OR || x->op == OP_EQ || x->op == OP_NEQ ||
+                x->op == OP_LT || x->op == OP_LE || x->op == OP_GT || x->op == OP_GE) return 4;
+            return expr_binop_width(f, x);
+        }
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            if (u->op == OP_NOT || u->op == OP_AMP || u->op == OP_STAR) {
+                if (u->op == OP_NOT) return 4;
+                if (u->op == OP_AMP) return 8;
+                return int_type_width(expr_type(f, u->operand)) ? 8 : 4;   /* *p：与指针同宽 */
+            }
+            return expr_int_width(f, u->operand);
+        }
+        case MCN_POSTFIX: return expr_int_width(f, ((struct mc_unary *)n)->operand);
+        case MCN_TERNARY: {
+            struct mc_ternary *t = (struct mc_ternary *)n;
+            int a = expr_int_width(f, t->a), b = expr_int_width(f, t->b);
+            return (a == 8 || b == 8) ? 8 : 4;
+        }
+        default: {
+            int w = int_type_width(expr_type(f, n));
+            return w >= 8 ? 8 : (w ? 4 : 8);   /* 类型未知 → 按 64 位（指针/对象）保守处理 */
+        }
+    }
+}
+
+/* 表达式是否无符号（决定除法/右移/比较用无符号指令） */
+static int expr_unsigned(struct cg_func *f, const struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_BOOL_LIT: case MCN_CHAR_LIT: case MCN_STRING_LIT: case MCN_NULL_LIT: return 1;
+        case MCN_INT_LIT: return ((struct mc_int_lit *)n)->value > 2147483647LL;   /* 超出 s32 的大字面量按无符号 */
+        case MCN_BINARY: {
+            struct mc_binary *x = (struct mc_binary *)n;
+            if (x->op == OP_AND || x->op == OP_OR || x->op == OP_EQ || x->op == OP_NEQ ||
+                x->op == OP_LT || x->op == OP_LE || x->op == OP_GT || x->op == OP_GE) return 1;  /* 结果 bool */
+            return expr_unsigned(f, x->l) && expr_unsigned(f, x->r);
+        }
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            if (u->op == OP_NOT || u->op == OP_AMP) return 1;
+            return expr_unsigned(f, u->operand);
+        }
+        case MCN_POSTFIX: return expr_unsigned(f, ((struct mc_unary *)n)->operand);
+        case MCN_TERNARY: {
+            struct mc_ternary *t = (struct mc_ternary *)n;
+            return expr_unsigned(f, t->a) || expr_unsigned(f, t->b);
+        }
+        default: return int_type_unsigned(expr_type(f, n));
+    }
+}
+
+/* 生成整数表达式并把结果规范到 w 字节宽度（w=8 时 rax 为完整 64 位值）
+ * 4 字节值流入 8 字节语境时按源符号性扩展；8 字节值流入 4 字节语境时低位即正确 */
+static void gen_int_expr(struct buf *b, struct cg_func *f, const struct mc_node *n, int w)
+{
+    if (w < 8 || expr_float_width(f, n)) { gen_expr(b, f, n); return; }
+    int nw = expr_int_width(f, n);
+    gen_expr(b, f, n);
+    if (nw != 8 && !expr_unsigned(f, n)) braw(b, "    cdqe\n");   /* eax → 符号扩展的 rax */
+}
+
+/* 按整数宽度发 `test`（零判定）；非整数表达式按 32 位处理 */
+static void gen_test_zero(struct buf *b, struct cg_func *f, const struct mc_node *n)
+{
+    if (expr_int_width(f, n) == 8) braw(b, "    test rax, rax\n");
+    else braw(b, "    test eax, eax\n");
+}
+
+/* 二元整数运算的发射：入口 rax/eax = 左，rcx/ecx = 右；出口 rax/eax = 结果
+ * w = 8 → 64 位形式；uns = 1 → 无符号除法/右移/比较 */
+static void emit_int_binop(struct buf *b, enum mc_punct_op op, int w, int uns)
+{
+    const char *R = (w == 8) ? "rax" : "eax";
+    const char *C = (w == 8) ? "rcx" : "ecx";
+    const char *D = (w == 8) ? "rdx" : "edx";
+    switch (op) {
+        case OP_PLUS:  bfmt(b, "    add %s, %s\n", R, C); break;
+        case OP_MINUS: bfmt(b, "    sub %s, %s\n", R, C); break;
+        case OP_STAR:  bfmt(b, "    imul %s, %s\n", R, C); break;
+        case OP_SLASH:
+            if (uns) bfmt(b, "    xor %s, %s\n    div %s\n", D, D, C);
+            else bfmt(b, "    %s\n    idiv %s\n", (w == 8) ? "cqo" : "cdq", C);
+            break;
+        case OP_PERCENT:
+            if (uns) bfmt(b, "    xor %s, %s\n    div %s\n", D, D, C);
+            else bfmt(b, "    %s\n    idiv %s\n", (w == 8) ? "cqo" : "cdq", C);
+            bfmt(b, "    mov %s, %s\n", R, D);
+            break;
+        case OP_AMP:   bfmt(b, "    and %s, %s\n", R, C); break;
+        case OP_PIPE:  bfmt(b, "    or %s, %s\n", R, C); break;
+        case OP_CARET: bfmt(b, "    xor %s, %s\n", R, C); break;
+        case OP_SHL:   bfmt(b, "    shl %s, cl\n", R); break;                    /* 计数取 cl（= rcx 低 8 位） */
+        case OP_SHR:   bfmt(b, "    %s %s, cl\n", uns ? "shr" : "sar", R); break; /* 无符号 → 逻辑右移 */
+        case OP_LT:  bfmt(b, "    cmp %s, %s\n    set%s al\n    movzx eax, al\n", R, C, uns ? "b" : "l"); break;
+        case OP_LE:  bfmt(b, "    cmp %s, %s\n    set%s al\n    movzx eax, al\n", R, C, uns ? "be" : "le"); break;
+        case OP_GT:  bfmt(b, "    cmp %s, %s\n    set%s al\n    movzx eax, al\n", R, C, uns ? "a" : "g"); break;
+        case OP_GE:  bfmt(b, "    cmp %s, %s\n    set%s al\n    movzx eax, al\n", R, C, uns ? "ae" : "ge"); break;
+        case OP_EQ:  bfmt(b, "    cmp %s, %s\n    sete al\n    movzx eax, al\n", R, C); break;
+        case OP_NEQ: bfmt(b, "    cmp %s, %s\n    setne al\n    movzx eax, al\n", R, C); break;
+        default: break;
+    }
+}
+
+/* 左值地址 → rax；返回该位置的字节宽度（0 = 不支持的左值形式） */
+static int emit_lvalue_addr(struct buf *b, struct cg_func *f, const struct mc_node *n)
+{
+    if (!n) return 0;
+    if (n->kind == MCN_IDENT) {
+        struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name);
+        if (!v) { braw(b, "    xor eax, eax\n"); return 0; }
+        bfmt(b, "    lea rax, [rbp%+d]\n", v->offset);
+        return v->size;
+    }
+    if (n->kind == MCN_MEMBER) {
+        struct mc_memberx *m = (struct mc_memberx *)n;
+        const char *cls = expr_class(f, m->obj);
+        struct cg_class *c = cls ? find_class(cls) : NULL;
+        struct cg_field *fd = c ? find_field(c, m->name) : NULL;
+        gen_expr(b, f, m->obj);                       /* 对象指针 → rax */
+        if (!fd) return 0;
+        if (fd->offset) bfmt(b, "    add rax, %d\n", fd->offset);
+        return fd->size;
+    }
+    if (n->kind == MCN_UNARY) {
+        /* `*p = v` / `(*p)++`：解引用左值 → 地址即指针本身 */
+        struct mc_unary *u = (struct mc_unary *)n;
+        if (u->op != OP_STAR) return 0;
+        const struct mc_type *pt = expr_type(f, u->operand);
+        const struct mc_type *elt = (pt && (pt->tkind == MT_PTR || pt->tkind == MT_REF)) ? pt->elem : NULL;
+        gen_expr(b, f, u->operand);                  /* 指针 → rax */
+        return elt ? type_size(elt) : 8;
+    }
+    if (n->kind == MCN_INDEX) {
+        struct mc_index *x = (struct mc_index *)n;
+        const struct mc_type *at = expr_type(f, x->obj);
+        int esz = (at && at->tkind == MT_ARRAY && at->elem) ? type_size(at->elem) : 4;
+        int iw = expr_int_width(f, x->idx);
+        gen_expr(b, f, x->obj);                       /* 基址 → rax */
+        braw(b, "    push rax\n");
+        gen_int_expr(b, f, x->idx, iw);
+        braw(b, "    pop rcx\n");
+        if (iw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
+        else bfmt(b, "    imul eax, eax, %d\n", esz);
+        braw(b, "    add rax, rcx\n");
+        return esz;
+    }
+    return 0;
+}
+
+/* 自增/自减（前缀 `++x` 与后缀 `x++` 共用）：delta = ±1；postfix → 结果为旧值 */
+static void emit_incdec(struct buf *b, struct cg_func *f, const struct mc_node *n, int delta, int postfix)
+{
+    const char *opn = (delta > 0) ? "add" : "sub";
+    /* 浮点左值：xmm0 承载，结果即新值/旧值 */
+    int fw = expr_float_width(f, n);
+    if (fw) {
+        const char *sfx = (fw == 4) ? "ss" : "sd";
+        int lc = add_fconst(1.0);
+        emit_lvalue_addr(b, f, n);                  /* rax = &l */
+        braw(b, "    mov rcx, rax\n");
+        if (fw == 4) braw(b, "    movss xmm0, [rcx]\n");
+        else braw(b, "    movsd xmm0, [rcx]\n");
+        if (postfix) bfmt(b, "    mov%s xmm2, xmm0\n", sfx);
+        bfmt(b, "    mov%s xmm1, [.LC%d]\n", sfx, lc);
+        bfmt(b, "    %s%s xmm0, xmm1\n", opn, sfx);
+        if (fw == 4) braw(b, "    movss [rcx], xmm0\n");
+        else braw(b, "    movsd [rcx], xmm0\n");
+        if (postfix) bfmt(b, "    mov%s xmm0, xmm2\n", sfx);
+        return;
+    }
+    const struct mc_type *lt = expr_type(f, n);
+    int sw = emit_lvalue_addr(b, f, n);             /* 存储宽度 1/2/4/8 */
+    if (!sw) { braw(b, "    xor eax, eax\n"); return; }
+    int w = (sw >= 8) ? 8 : 4;                      /* 计算宽度 */
+    int sgn = !int_type_unsigned(lt);
+    const char *R = (w == 8) ? "rax" : "eax";
+    const char *D = (w == 8) ? "rdx" : "edx";
+    braw(b, "    mov rcx, rax\n");                  /* rcx = &l */
+    if (sw == 1) bfmt(b, "    %s eax, byte ptr [rcx]\n", sgn ? "movsx" : "movzx");
+    else if (sw == 2) bfmt(b, "    %s eax, word ptr [rcx]\n", sgn ? "movsx" : "movzx");
+    else if (sw == 4) braw(b, "    mov eax, [rcx]\n");
+    else braw(b, "    mov rax, [rcx]\n");
+    if (postfix) bfmt(b, "    mov %s, %s\n", D, R);       /* 保存旧值（后缀结果） */
+    bfmt(b, "    %s %s, 1\n", opn, R);
+    if (sw == 1) braw(b, "    mov [rcx], al\n");
+    else if (sw == 2) braw(b, "    mov [rcx], ax\n");
+    else if (sw == 4) braw(b, "    mov [rcx], eax\n");
+    else braw(b, "    mov [rcx], rax\n");
+    if (postfix) bfmt(b, "    mov %s, %s\n", R, D);
+}
+
 static void gen_stmt_list(struct buf *b, struct cg_func *f, const struct mc_node *stmts)
 {
     for (const struct mc_node *s = stmts; s; s = s->next) gen_stmt(b, f, s);
+}
+
+
+/* ==================== 用户定义转换 transform / from（规范第 7.11 节）====================
+ * `transform <T> { ... }`：本类 → T；`from <S> v { ... }`：S → 本类
+ * 两者都编译成类方法 `<类>___transform` / `<类>___from`（见 gen_program），
+ * 隐式转换点（初始化 / 赋值 / 实参 / 返回 / 字段与元素写入）由 emit_user_conv 发射调用 */
+
+/* 类型名是否相等（只比较顶层名字/数组元素） */
+static int cg_type_same(const struct mc_type *a, const struct mc_type *b)
+{
+    if (!a || !b) return 0;
+    if (a->tkind != b->tkind) return 0;
+    if (a->tkind == MT_PRIMARY) return a->name && b->name && strcmp(a->name, b->name) == 0;
+    if (a->tkind == MT_PTR || a->tkind == MT_REF || a->tkind == MT_ARRAY) return cg_type_same(a->elem, b->elem);
+    return 0;
+}
+
+/* 类 cls 是否声明了 `transform <目标类型>`；返回该成员的转换目标类型，无则 NULL */
+static struct mc_type *find_transform_to(const char *cls, const struct mc_type *dst)
+{
+    struct mc_class *c = cls ? find_mc_class(cls) : NULL;
+    for (; c; c = c->parent ? find_mc_class(c->parent) : NULL)
+        for (const struct mc_node *m = c->members; m; m = m->next)
+            if (m->kind == MCN_TRANSFORM && cg_type_same(((struct mc_member *)m)->type, dst))
+                return ((struct mc_member *)m)->type;
+    return NULL;
+}
+
+/* 类 cls 是否声明了 `from <源类型>`；返回该成员的来源类型，无则 NULL */
+static struct mc_type *find_from_src(const char *cls, const struct mc_type *src)
+{
+    struct mc_class *c = cls ? find_mc_class(cls) : NULL;
+    for (; c; c = c->parent ? find_mc_class(c->parent) : NULL)
+        for (const struct mc_node *m = c->members; m; m = m->next)
+            if (m->kind == MCN_FROM && cg_type_same(((struct mc_member *)m)->type, src))
+                return ((struct mc_member *)m)->type;
+    return NULL;
+}
+
+/* 把表达式 n 转成目标类型 dst 的值；若需要并已发射用户定义转换则返回 1
+ * 调用者应在普通求值之前调用它 */
+/* 表达式用于转换匹配的静态类型：字面量在 expr_type 里没有类型，按规范默认类型补齐
+ * （整数/字符 → s32，布尔 → bool，字符串 → char[]） */
+static const struct mc_type *expr_conv_type(struct cg_func *f, const struct mc_node *n)
+{
+    const struct mc_type *t = expr_type(f, n);
+    if (t) return t;
+    if (!n) return NULL;
+    static struct mc_type arr_buf, prim_buf[4];
+    static int idx = 0;
+    struct mc_type *elem;
+    switch (n->kind) {
+        case MCN_INT_LIT: case MCN_CHAR_LIT:
+        case MCN_BOOL_LIT: case MCN_STRING_LIT: case MCN_FLOAT_LIT: break;
+        default: return NULL;
+    }
+    elem = &prim_buf[idx & 3];
+    idx++;
+    memset(elem, 0, sizeof *elem);
+    elem->tkind = MT_PRIMARY;
+    elem->name = (char *)((n->kind == MCN_BOOL_LIT) ? "bool" :
+                          (n->kind == MCN_CHAR_LIT) ? "char" :
+                          (n->kind == MCN_FLOAT_LIT) ? "f64" :
+                          (n->kind == MCN_STRING_LIT) ? "char" : "s32");   /* char[] = 字符串 */
+    memset(&arr_buf, 0, sizeof arr_buf);
+    arr_buf.tkind = MT_ARRAY;
+    arr_buf.elem = elem;
+    return (n->kind == MCN_STRING_LIT) ? &arr_buf : elem;
+}
+
+static int emit_user_conv(struct buf *b, struct cg_func *f, const struct mc_node *n, const struct mc_type *dst)
+{
+    if (!n || !dst) return 0;
+    const struct mc_type *st = expr_conv_type(f, n);
+    const char *scn = class_type_name(st);
+    const char *dcn = class_type_name(dst);
+    if (scn && dcn && strcmp(scn, dcn) == 0) return 0;    /* 同类型无需转换 */
+    /* 源是类，且该类有到 dst 的 transform（浮点的 transform 由下面的 from 分支处理） */
+    if (scn && !expr_float_width(f, n) && find_transform_to(scn, dst)) {
+        gen_expr(b, f, n);                                /* 源对象指针 → rax */
+        braw(b, "    mov rdi, rax\n");
+        bfmt(b, "    call %s___transform\n", scn);
+        return 1;
+    }
+    /* 目标是类，且该类有从源类型构造的 from（源可为整数/浮点/数组/类） */
+    if (dcn) {
+        struct mc_type *fs = find_from_src(dcn, st);
+        if (!fs && expr_float_width(f, n))   /* 浮点源：f32/f64 隐式互转后匹配 */
+            fs = find_from_src(dcn, class_name_type(expr_float_width(f, n) == 4 ? "f32" : "f64"));
+        if (fs) {
+            int fw = float_type_width(fs);
+            if (fw) gen_float_expr(b, f, n, fw);          /* 浮点源 → xmm0 */
+            else {
+                gen_int_expr(b, f, n, int_type_width(fs) >= 8 ? 8 : 4);
+                braw(b, "    mov rdi, rax\n");
+            }
+            bfmt(b, "    call %s___from\n", dcn);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* 生成表达式，结果在 eax */
@@ -1615,7 +1994,12 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
     switch (n->kind) {
         case MCN_INT_LIT: {
             struct mc_int_lit *x = (struct mc_int_lit *)n;
-            bfmt(b, "    mov eax, %lld\n", x->value);
+            /* 超出 int32 的立即数必须用 `mov r64, imm64`（movabs）；32 位 mov 会截断
+             * 小的十进制字面量仍用 32 位 mov（写 eax 已把 rax 高 32 位清零） */
+            if (x->value > 2147483647LL || x->value < -2147483648LL)
+                bfmt(b, "    mov rax, %lld\n", x->value);
+            else
+                bfmt(b, "    mov eax, %lld\n", x->value);
             break;
         }
         case MCN_FLOAT_LIT: {
@@ -1648,6 +2032,73 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_ASSIGN: {
             struct mc_assign *a = (struct mc_assign *)n;
+            /* 复合赋值 `x op= e`（此前只按 `x = e` 处理，运算符被忽略）：
+             * 求左值地址 → 取值 → 与右侧做对应运算 → 存回；结果为新值 */
+            /* `*p = v`（裸指针写回）：目标地址 = 指针值，宽度 = 被指向类型 */
+            if (a->op == OP_ASSIGN && a->l->kind == MCN_UNARY &&
+                ((struct mc_unary *)a->l)->op == OP_STAR) {
+                const struct mc_type *pt = expr_type(f, ((struct mc_unary *)a->l)->operand);
+                const struct mc_type *elt = (pt && pt->tkind == MT_PTR) ? pt->elem : NULL;
+                int dw = elt ? type_size(elt) : 4;
+                if (elt && type_is_float(elt)) {
+                    gen_float_expr(b, f, a->r, dw);
+                    gen_expr(b, f, ((struct mc_unary *)a->l)->operand);
+                    if (dw == 4) braw(b, "    movss [rax], xmm0\n");
+                    else braw(b, "    movsd [rax], xmm0\n");
+                } else {
+                    gen_int_expr(b, f, a->r, dw >= 8 ? 8 : 4);
+                    braw(b, "    push rax\n");
+                    gen_expr(b, f, ((struct mc_unary *)a->l)->operand);
+                    braw(b, "    mov rcx, rax\n    pop rax\n");
+                    if (dw == 1) braw(b, "    mov [rcx], al\n");
+                    else if (dw == 2) braw(b, "    mov [rcx], ax\n");
+                    else if (dw == 4) braw(b, "    mov [rcx], eax\n");
+                    else braw(b, "    mov [rcx], rax\n");
+                }
+                break;
+            }
+            if (a->op != OP_ASSIGN) {
+                enum mc_punct_op bop = OP_NONE;
+                switch (a->op) {
+                    case OP_ADD_ASSIGN: bop = OP_PLUS; break;
+                    case OP_SUB_ASSIGN: bop = OP_MINUS; break;
+                    case OP_MUL_ASSIGN: bop = OP_STAR; break;
+                    case OP_DIV_ASSIGN: bop = OP_SLASH; break;
+                    case OP_MOD_ASSIGN: bop = OP_PERCENT; break;
+                    case OP_AND_ASSIGN: bop = OP_AMP; break;
+                    case OP_OR_ASSIGN:  bop = OP_PIPE; break;
+                    case OP_XOR_ASSIGN: bop = OP_CARET; break;
+                    case OP_SHL_ASSIGN: bop = OP_SHL; break;
+                    case OP_SHR_ASSIGN: bop = OP_SHR; break;
+                    default: break;
+                }
+                int sw = emit_lvalue_addr(b, f, a->l);
+                const struct mc_type *lt = expr_type(f, a->l);
+                if (sw && bop != OP_NONE) {
+                    int w = (sw >= 8) ? 8 : 4;
+                    int uns = int_type_unsigned(lt);
+                    int sgn = int_name_is_signed(lt ? lt->name : NULL);
+                    const char *R = (w == 8) ? "rax" : "eax";
+                    const char *C = (w == 8) ? "rcx" : "ecx";
+                    braw(b, "    push rax\n");                  /* [rsp] = &l */
+                    if (sw == 1) bfmt(b, "    %s eax, byte ptr [rax]\n", sgn ? "movsx" : "movzx");
+                    else if (sw == 2) bfmt(b, "    %s eax, word ptr [rax]\n", sgn ? "movsx" : "movzx");
+                    else if (sw == 4) braw(b, "    mov eax, [rax]\n");
+                    else braw(b, "    mov rax, [rax]\n");
+                    braw(b, "    push rax\n");                  /* [rsp] = 左值 */
+                    gen_int_expr(b, f, a->r, w);
+                    bfmt(b, "    mov %s, %s\n", C, R);
+                    braw(b, "    pop rax\n");
+                    emit_int_binop(b, bop, w, uns);
+                    braw(b, "    pop rcx\n");
+                    if (sw == 1) braw(b, "    mov [rcx], al\n");
+                    else if (sw == 2) braw(b, "    mov [rcx], ax\n");
+                    else if (sw == 4) braw(b, "    mov [rcx], eax\n");
+                    else braw(b, "    mov [rcx], rax\n");
+                    break;
+                }
+                /* 左值不支持地址化（罕见）：退化为普通赋值 */
+            }
             /* 目标是否为「拥有类」变量/字段/元素：决定右侧 place 是否当场移出所有权、以及是否标为拥有 */
             struct cg_var *lv = (a->l->kind == MCN_IDENT) ? find_var(f, ((struct mc_ident *)a->l)->name) : NULL;
             struct cg_class *lmemc = NULL; struct cg_field *lmemf = NULL;
@@ -1679,11 +2130,25 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 if (lt && lt->tkind == MT_ARRAY && lt->elem && type_is_float(lt->elem))
                     lhs_fw = type_size(lt->elem);
             }
+            /* 目标整数宽度（8 字节目标需把窄的右侧按符号性扩展到 64 位） */
+            int lhs_iw = 4;
+            if (lv) lhs_iw = (lv->size >= 8) ? 8 : 4;
+            else if (lmemf) lhs_iw = (lmemf->size >= 8) ? 8 : 4;
+            else if (a->l->kind == MCN_INDEX) {
+                struct mc_index *lx3 = (struct mc_index *)a->l;
+                const struct mc_type *lt3 = expr_type(f, lx3->obj);
+                if (lt3 && lt3->tkind == MT_ARRAY && lt3->elem && type_size(lt3->elem) >= 8) lhs_iw = 8;
+            }
             /* 右侧 place（成员/下标）赋给拥有类目标 → 当场把该位置移出（清掩码位/清槽），避免双重释放或悬空 */
             int rhs_move = !lhs_fw && expr_needs_move_out(f, a->r);
-            if (lhs_fw) gen_float_expr(b, f, a->r, lhs_fw);   /* 浮点目标：规范化宽度 */
+            const struct mc_type *lt_conv = lv ? lv->type : (lmemf ? class_field_type(expr_class(f, ((struct mc_memberx *)a->l)->obj), a->l->kind == MCN_MEMBER ? ((struct mc_memberx *)a->l)->name : NULL) : NULL);
+            if (a->l->kind == MCN_INDEX) lt_conv = expr_type(f, a->l);
+            if (emit_user_conv(b, f, a->r, lt_conv)) {
+                if (a->l->kind == MCN_IDENT && lv && type_is_owned_cls(lv->type)) lv->is_owned_cls = 1;
+            }
+            else if (lhs_fw) gen_float_expr(b, f, a->r, lhs_fw);   /* 浮点目标：规范化宽度 */
             else if (rhs_move && lhs_owning_cls) emit_move_out_expr(b, f, a->r);
-            else gen_expr(b, f, a->r);
+            else gen_int_expr(b, f, a->r, lhs_iw);
             if (a->l->kind == MCN_IDENT) {
                 struct mc_ident *id = (struct mc_ident *)a->l;
                 struct cg_var *v = find_var(f, id->name);
@@ -1825,13 +2290,13 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct mc_binary *x = (struct mc_binary *)n;
             /* 逻辑短路：&& / || 单独处理 */
             if (x->op == OP_AND) {
-                int lfalse = f->label++;
-                int lend = f->label++;
+                int lfalse = new_label();
+                int lend = new_label();
                 gen_expr(b, f, x->l);
-                braw(b, "    test eax, eax\n");
+                gen_test_zero(b, f, x->l);
                 bfmt(b, "    jz .L%d\n", lfalse);
                 gen_expr(b, f, x->r);
-                braw(b, "    test eax, eax\n");
+                gen_test_zero(b, f, x->r);
                 bfmt(b, "    jz .L%d\n", lfalse);
                 bfmt(b, "    mov eax, 1\n    jmp .L%d\n", lend);
                 bfmt(b, ".L%d:\n    mov eax, 0\n", lfalse);
@@ -1839,13 +2304,13 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 break;
             }
             if (x->op == OP_OR) {
-                int ltrue = f->label++;
-                int lend = f->label++;
+                int ltrue = new_label();
+                int lend = new_label();
                 gen_expr(b, f, x->l);
-                braw(b, "    test eax, eax\n");
+                gen_test_zero(b, f, x->l);
                 bfmt(b, "    jnz .L%d\n", ltrue);
                 gen_expr(b, f, x->r);
-                braw(b, "    test eax, eax\n");
+                gen_test_zero(b, f, x->r);
                 bfmt(b, "    jnz .L%d\n", ltrue);
                 bfmt(b, "    mov eax, 0\n    jmp .L%d\n", lend);
                 bfmt(b, ".L%d:\n    mov eax, 1\n", ltrue);
@@ -1857,8 +2322,13 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 int w = (expr_float_width(f, x->l) == 8 || expr_float_width(f, x->r) == 8) ? 8 : 4;
                 const char *s = (w == 4) ? "ss" : "sd";
                 gen_float_expr(b, f, x->l, w);   /* xmm0 = l（规范化到宽度 w） */
-                bfmt(b, "    mov%s xmm1, xmm0\n", s);
+                /* 左操作数必须**存栈**而不是留在 xmm1：右操作数自身若是浮点运算
+                 * （如 `a + b * c`），其码生会用到 xmm1 而当掉左操作数 */
+                braw(b, "    sub rsp, 8\n");
+                bfmt(b, "    mov%s [rsp], xmm0\n", s);
                 gen_float_expr(b, f, x->r, w);   /* xmm0 = r（规范化到宽度 w） */
+                bfmt(b, "    mov%s xmm1, [rsp]\n", s);
+                braw(b, "    add rsp, 8\n");
                 switch (x->op) {
                     case OP_PLUS:  bfmt(b, "    add%s xmm0, xmm1\n", s); break;
                     case OP_MINUS: bfmt(b, "    sub%s xmm1, xmm0\n    mov%s xmm0, xmm1\n", s, s); break;
@@ -1874,37 +2344,32 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 }
                 break;
             }
-            gen_expr(b, f, x->l);
-            braw(b, "    push rax\n");
-            gen_expr(b, f, x->r);
-            braw(b, "    pop rcx\n");
-            switch (x->op) {
-                case OP_PLUS:  braw(b, "    add eax, ecx\n"); break;
-                case OP_MINUS: braw(b, "    sub ecx, eax\n    mov eax, ecx\n"); break;
-                case OP_STAR:  braw(b, "    imul eax, ecx\n"); break;
-                case OP_SLASH:
-                    braw(b, "    mov eax, ecx\n    cdq\n    idiv ecx\n"); break;
-                case OP_PERCENT:
-                    braw(b, "    mov eax, ecx\n    cdq\n    idiv ecx\n    mov eax, edx\n"); break;
-                case OP_LT:  braw(b, "    cmp ecx, eax\n    setl al\n    movzx eax, al\n"); break;
-                case OP_LE:  braw(b, "    cmp ecx, eax\n    setle al\n    movzx eax, al\n"); break;
-                case OP_GT:  braw(b, "    cmp ecx, eax\n    setg al\n    movzx eax, al\n"); break;
-                case OP_GE:  braw(b, "    cmp ecx, eax\n    setge al\n    movzx eax, al\n"); break;
-                case OP_EQ:  braw(b, "    cmp ecx, eax\n    sete al\n    movzx eax, al\n"); break;
-                case OP_NEQ: braw(b, "    cmp ecx, eax\n    setne al\n    movzx eax, al\n"); break;
-                case OP_AMP: braw(b, "    and eax, ecx\n"); break;
-                case OP_PIPE: braw(b, "    or eax, ecx\n"); break;
-                case OP_CARET: braw(b, "    xor eax, ecx\n"); break;
-                case OP_SHL:
-                    braw(b, "    mov edx, eax\n    mov eax, ecx\n    mov ecx, edx\n    shl eax, cl\n"); break;
-                case OP_SHR:
-                    braw(b, "    mov edx, eax\n    mov eax, ecx\n    mov ecx, edx\n    sar eax, cl\n"); break;
-                default: break;
+            /* 整数运算：宽度按操作数静态类型取较宽者（任一为 8 字节 → 64 位形式）；
+             * 无符号操作数 → 除法/右移/比较用无符号指令 */
+            {
+                int wl = expr_int_width(f, x->l), wr = expr_int_width(f, x->r);
+                int w = expr_binop_width(f, x);
+                int ul = expr_unsigned(f, x->l), ur = expr_unsigned(f, x->r);
+                int uns;
+                if (x->op == OP_SHL || x->op == OP_SHR)
+                    uns = ul;                                  /* 移位：由被移位值的符号性决定 */
+                else if (wl > wr) uns = ul;                    /* C 风格：较宽操作数的符号性胜出 */
+                else if (wr > wl) uns = ur;
+                else uns = ul || ur;                           /* 同宽：任一无符号即无符号运算 */
+                gen_int_expr(b, f, x->l, w);
+                braw(b, "    push rax\n");                       /* 左操作数 */
+                gen_int_expr(b, f, x->r, w);
+                if (w == 8) braw(b, "    mov rcx, rax\n");
+                else braw(b, "    mov ecx, eax\n");              /* 右操作数 → rcx */
+                braw(b, "    pop rax\n");                        /* 左操作数 → rax */
+                emit_int_binop(b, x->op, w, uns);
             }
             break;
         }
         case MCN_CAST: {
             struct mc_cast *c = (struct mc_cast *)n;
+            /* 显式转换写法 `(T)x` 与隐式转换同义：优先尝试 transform / from */
+            if (emit_user_conv(b, f, c->operand, c->type)) break;
             const char *dst = class_type_name(c->type);
             int srcf = expr_float(f, c->operand);
             if (dst && (strcmp(dst, "f32") == 0 || strcmp(dst, "f64") == 0)) {
@@ -1915,16 +2380,22 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     if (sw == 4 && strcmp(dst, "f64") == 0) braw(b, "    cvtss2sd xmm0, xmm0\n");
                     else if (sw == 8 && strcmp(dst, "f32") == 0) braw(b, "    cvtsd2ss xmm0, xmm0\n");
                 } else {
-                    gen_expr(b, f, c->operand);   /* 整数在 eax */
-                    if (strcmp(dst, "f64") == 0) braw(b, "    cvtsi2sd xmm0, eax\n");
-                    else braw(b, "    cvtsi2ss xmm0, eax\n");
+                    int sw = expr_int_width(f, c->operand);
+                    gen_int_expr(b, f, c->operand, sw);   /* 规范化到源宽度（64 位来源用 rax） */
+                    if (sw == 8) bfmt(b, "    cvtsi2s%c xmm0, rax\n", strcmp(dst, "f64") == 0 ? 'd' : 's');
+                    else bfmt(b, "    cvtsi2s%c xmm0, eax\n", strcmp(dst, "f64") == 0 ? 'd' : 's');
                 }
             } else if (dst && srcf) {
-                /* 浮点 → 整数 */
+                /* 浮点 → 整数（目标 8 字节用 64 位转换形式； 32 位） */
                 int sw = expr_float_width(f, c->operand);
+                int dw = int_type_width(c->type);
                 gen_expr(b, f, c->operand);
-                if (sw == 4) braw(b, "    cvttss2si eax, xmm0\n");
-                else braw(b, "    cvttsd2si eax, xmm0\n");
+                if (dw == 8) bfmt(b, "    cvtts%c2si rax, xmm0\n", sw == 4 ? 's' : 'd');
+                else bfmt(b, "    cvtts%c2si eax, xmm0\n", sw == 4 ? 's' : 'd');
+            } else if (dst) {
+                /* 整数 → 整数：按目标宽度规范化（宽→窄取低位；窄→宽按源符号性扩展） */
+                int dw = int_type_width(c->type);
+                gen_int_expr(b, f, c->operand, dw >= 8 ? 8 : 4);
             } else {
                 gen_expr(b, f, c->operand);
             }
@@ -1935,23 +2406,26 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             int is_method = (c->fn->kind == MCN_MEMBER);
             int nargs = 0;
             for (struct mc_node *a = c->args; a; a = a->next) nargs++;
-            struct mc_node *args[8];
+            if (nargs > MC_MAX_ARGS) nargs = MC_MAX_ARGS;   /* 与实参数组容量保持一致（此前 nargs 不截断 → 越界读） */
+            struct mc_node *args[MC_MAX_ARGS];
             int i = 0;
-            for (struct mc_node *a = c->args; a && i < 8; a = a->next) args[i++] = a;
+            for (struct mc_node *a = c->args; a && i < MC_MAX_ARGS; a = a->next) args[i++] = a;
             /* 按值交出所有权（形参为带析构类 或 无析构拥有类）的实参变量：调用后置 0 其槽位 */
-            struct cg_var *movev[8];
+            struct cg_var *movev[MC_MAX_ARGS];
             int nmove = 0;
-            int pmove[8];                    /* 实参 k 是否为 place move（成员/下标：当场移出该位置） */
-            int argw[8];                     /* 实参 k 的浮点宽度（已按形参宽度规范化；0 = 非浮点） */
+            int pmove[MC_MAX_ARGS];          /* 实参 k 是否为 place move（成员/下标：当场移出该位置） */
+            int argw[MC_MAX_ARGS];           /* 实参 k 的浮点宽度（已按形参宽度规范化；0 = 非浮点） */
+            int argi[MC_MAX_ARGS];           /* 实参 k 的整数宽度（8 字节形参需扩展为完整 64 位） */
             for (int k = 0; k < nargs; k++) {
                 const struct mc_type *pt = callee_param_type(f, c, k);
                 pmove[k] = arg_is_move_out(f, args[k], pt);
                 argw[k] = float_type_width(pt);
                 if (!argw[k]) argw[k] = expr_float_width(f, args[k]);   /* 形参类型未知 → 按实参宽度 */
+                argi[k] = (pt && int_type_width(pt) >= 8) ? 8 : 4;
                 if (args[k]->kind == MCN_IDENT) {
                     if (pt && (type_has_dtor(pt) || type_is_owned_cls(pt))) {
                         struct cg_var *mv = find_var(f, ((struct mc_ident *)args[k])->name);
-                        if (mv && var_owns(mv) && nmove < 8) movev[nmove++] = mv;
+                        if (mv && var_owns(mv) && nmove < MC_MAX_ARGS) movev[nmove++] = mv;
                     }
                 }
             }
@@ -1963,8 +2437,9 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     if (argw[k] == 4) braw(b, "    movss [rsp], xmm0\n");
                     else braw(b, "    movsd [rsp], xmm0\n");
                 } else {
+                    const struct mc_type *ptc = callee_param_type(f, c, k);
                     if (pmove[k]) emit_move_out_expr(b, f, args[k]);
-                    else gen_expr(b, f, args[k]);
+                    else if (!emit_user_conv(b, f, args[k], ptc)) gen_int_expr(b, f, args[k], argi[k]);
                     braw(b, "    push rax\n");
                 }
             }
@@ -2052,13 +2527,16 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 int cnt = (t->size && t->size->kind == MCN_INT_LIT)
                           ? (int)((struct mc_int_lit *)t->size)->value : -1;
                 if (cnt > 0) {
-                    int off = alloc_anon(f, esz * cnt);
-                    bfmt(b, "    lea rax, [rbp%+d]\n", off);
+                    /* 定长数组也带 8 字节「元素个数」头（与运行时数组/字符串常量一致），
+                     * 这样 `foreach` 在只拿到数组视图（局部变量 / 字段 / 形参）时也能取到长度 */
+                    int off = alloc_anon(f, 8 + esz * cnt);
+                    bfmt(b, "    mov qword ptr [rbp%+d], %d\n", off, cnt);
+                    bfmt(b, "    lea rax, [rbp%+d]\n", off + 8);
                     if (type_element_needs_release(t)) {
                         /* 拥有类元素：清零元素槽（8B 指针），保证未赋值槽为 0，出作用域逐元素释放时可安全跳过 */
                         int z = g_seq++;
                         bfmt(b, "    mov ecx, %d\n", cnt);
-                        bfmt(b, "    lea rdi, [rbp%+d]\n", off);
+                        bfmt(b, "    lea rdi, [rbp%+d]\n", off + 8);
                         bfmt(b, ".Lz%d:\n", z);
                         braw(b, "    mov qword ptr [rdi], 0\n");
                         braw(b, "    add rdi, 8\n");
@@ -2125,14 +2603,16 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     if (has_ctor) {
                         braw(b, "    push rax\n");   /* 保存 this */
                         int nargs = 0;
-                        struct mc_node *args[8];
+                        struct mc_node *args[MC_MAX_ARGS];
                         int i = 0;
-                        for (struct mc_node *a = x->args; a && i < 8; a = a->next) args[i++] = a;
+                        for (struct mc_node *a = x->args; a && i < MC_MAX_ARGS; a = a->next) args[i++] = a;
                         nargs = i;
                         /* 构造器实参按值交出所有权（形参为带析构类 或 无析构拥有类，含泛型特化类）→ 调用后置 0 */
-                        struct cg_var *cmv[8];
-                        int cpmove[8];               /* 实参 k 是否为 place move */
-                        int cargw[8];                /* 实参 k 的浮点宽度（按形参宽度规范） */
+                        struct cg_var *cmv[MC_MAX_ARGS];
+                        int cpmove[MC_MAX_ARGS];     /* 实参 k 是否为 place move */
+                        int cargw[MC_MAX_ARGS];      /* 实参 k 的浮点宽度（按形参宽度规范） */
+                        int cargi[MC_MAX_ARGS];      /* 实参 k 的整数宽度 */
+                        const struct mc_type *ctor_pt[MC_MAX_ARGS];   /* 实参 k 的形参类型（用户定义转换用） */
                         int ncmv = 0;
                         {
                             const struct mc_node *cparams = NULL;
@@ -2150,10 +2630,12 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                                 cpmove[k] = arg_is_move_out(f, args[k], pt2);
                                 cargw[k] = float_type_width(pt2);
                                 if (!cargw[k]) cargw[k] = expr_float_width(f, args[k]);
+                                cargi[k] = (pt2 && int_type_width(pt2) >= 8) ? 8 : 4;
+                                ctor_pt[k] = pt2;
                                 if (pt2 && args[k]->kind == MCN_IDENT &&
                                     (type_has_dtor(pt2) || type_is_owned_cls(pt2))) {
                                     struct cg_var *mv = find_var(f, ((struct mc_ident *)args[k])->name);
-                                    if (mv && var_owns(mv) && ncmv < 8) cmv[ncmv++] = mv;
+                                    if (mv && var_owns(mv) && ncmv < MC_MAX_ARGS) cmv[ncmv++] = mv;
                                 }
                                 if (pp) pp = pp->next;
                             }
@@ -2166,7 +2648,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                                 else braw(b, "    movsd [rsp], xmm0\n");
                             } else {
                                 if (cpmove[k]) emit_move_out_expr(b, f, args[k]);
-                                else gen_expr(b, f, args[k]);
+                                else if (!emit_user_conv(b, f, args[k], ctor_pt[k])) gen_int_expr(b, f, args[k], cargi[k]);
                                 braw(b, "    push rax\n");
                             }
                         }
@@ -2211,9 +2693,10 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     if (fd->size == 4) bfmt(b, "    movss xmm0, [rax%+d]\n", fd->offset);
                     else bfmt(b, "    movsd xmm0, [rax%+d]\n", fd->offset);
                 } else {
+                    int fsgn = int_name_is_signed(fd->type_name);
                     switch (fd->size) {
-                        case 1: bfmt(b, "    movzx eax, byte ptr [rax%+d]\n", fd->offset); break;
-                        case 2: bfmt(b, "    movzx eax, word ptr [rax%+d]\n", fd->offset); break;
+                        case 1: bfmt(b, "    %s eax, byte ptr [rax%+d]\n", fsgn ? "movsx" : "movzx", fd->offset); break;
+                        case 2: bfmt(b, "    %s eax, word ptr [rax%+d]\n", fsgn ? "movsx" : "movzx", fd->offset); break;
                         case 4: bfmt(b, "    mov eax, [rax%+d]\n", fd->offset); break;
                         default: bfmt(b, "    mov rax, [rax%+d]\n", fd->offset); break;
                     }
@@ -2252,6 +2735,47 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_UNARY: {
             struct mc_unary *u = (struct mc_unary *)n;
+            if (u->op == OP_INC || u->op == OP_DEC) {
+                /* 前缀自增/自减：结果为新值（此前完全未发射码） */
+                emit_incdec(b, f, u->operand, u->op == OP_INC ? 1 : -1, 0);
+                break;
+            }
+            if (u->op == OP_NOT) {
+                /* 逻辑非：按操作数宽度判定零值后取反（此前直接透传操作数） */
+                gen_expr(b, f, u->operand);
+                gen_test_zero(b, f, u->operand);
+                braw(b, "    sete al\n    movzx eax, al\n");
+                break;
+            }
+            if (u->op == OP_TILDE) {
+                /* 按位取反（此前完全未发射码） */
+                int w = expr_int_width(f, u->operand);
+                gen_int_expr(b, f, u->operand, w);
+                bfmt(b, "    not %s\n", (w == 8) ? "rax" : "eax");
+                break;
+            }
+            if (u->op == OP_STAR) {
+                /* 裸指针解引用 `*p`（规范第 3.3 节，C 语义）：按被指向类型宽度取值 */
+                const struct mc_type *pt = expr_type(f, u->operand);
+                const struct mc_type *elt = (pt && (pt->tkind == MT_PTR || pt->tkind == MT_REF)) ? pt->elem : NULL;
+                int sz = elt ? type_size(elt) : 8;
+                gen_expr(b, f, u->operand);                 /* 指针 → rax */
+                if (elt && type_is_float(elt)) {
+                    if (sz == 4) braw(b, "    movss xmm0, [rax]\n");
+                    else braw(b, "    movsd xmm0, [rax]\n");
+                } else if (!int_type_unsigned(elt)) {
+                    if (sz == 1) braw(b, "    movsx eax, byte ptr [rax]\n");
+                    else if (sz == 2) braw(b, "    movsx eax, word ptr [rax]\n");
+                    else if (sz == 4) braw(b, "    mov eax, [rax]\n");
+                    else braw(b, "    mov rax, [rax]\n");
+                } else {
+                    if (sz == 1) braw(b, "    movzx eax, byte ptr [rax]\n");
+                    else if (sz == 2) braw(b, "    movzx eax, word ptr [rax]\n");
+                    else if (sz == 4) braw(b, "    mov eax, [rax]\n");
+                    else braw(b, "    mov rax, [rax]\n");
+                }
+                break;
+            }
             if (u->op == OP_AMP) {
                 /* 取引用：类对象（堆指针）直接取其指针；其它取变量地址（栈槽） */
                 if (u->operand->kind == MCN_IDENT) {
@@ -2272,12 +2796,19 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     if (w == 4) braw(b, "    xorps xmm1, xmm1\n    subss xmm1, xmm0\n    movss xmm0, xmm1\n");
                     else braw(b, "    xorpd xmm1, xmm1\n    subsd xmm1, xmm0\n    movsd xmm0, xmm1\n");
                 } else {
-                    gen_expr(b, f, u->operand);
-                    braw(b, "    neg eax\n");
+                    int w = expr_int_width(f, u->operand);
+                    gen_int_expr(b, f, u->operand, w);
+                    bfmt(b, "    neg %s\n", (w == 8) ? "rax" : "eax");
                 }
             } else {
                 gen_expr(b, f, u->operand);
             }
+            break;
+        }
+        case MCN_POSTFIX: {
+            /* 后缀自增/自减：结果为旧值（此前完全未发射码） */
+            struct mc_unary *u = (struct mc_unary *)n;
+            emit_incdec(b, f, u->operand, u->op == OP_INC ? 1 : -1, 1);
             break;
         }
         case MCN_TERNARY: {
@@ -2285,13 +2816,21 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             int w = (expr_float_width(f, t->a) == 8 || expr_float_width(f, t->b) == 8) ? 8 : 4;
             if (!expr_float(f, t->a) && !expr_float(f, t->b)) w = 0;
             gen_expr(b, f, t->cond);
-            braw(b, "    test eax, eax\n");
-            int lfalse = f->label++, lend = f->label++;
+            gen_test_zero(b, f, t->cond);
+            int lfalse = new_label(), lend = new_label();
             bfmt(b, "    jz .L%d\n", lfalse);
-            if (w) gen_float_expr(b, f, t->a, w); else gen_expr(b, f, t->a);
+            if (w) gen_float_expr(b, f, t->a, w);
+            else {
+                int iw = (expr_int_width(f, t->a) == 8 || expr_int_width(f, t->b) == 8) ? 8 : 4;
+                gen_int_expr(b, f, t->a, iw);
+            }
             bfmt(b, "    jmp .L%d\n", lend);
             bfmt(b, ".L%d:\n", lfalse);
-            if (w) gen_float_expr(b, f, t->b, w); else gen_expr(b, f, t->b);
+            if (w) gen_float_expr(b, f, t->b, w);
+            else {
+                int iw = (expr_int_width(f, t->a) == 8 || expr_int_width(f, t->b) == 8) ? 8 : 4;
+                gen_int_expr(b, f, t->b, iw);
+            }
             bfmt(b, ".L%d:\n", lend);
             break;
         }
@@ -2334,12 +2873,12 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
         case MCN_IF: {
             struct mc_if *x = (struct mc_if *)n;
             gen_expr(b, f, x->cond);
-            braw(b, "    test eax, eax\n");
-            int l = f->label++;
+            gen_test_zero(b, f, x->cond);
+            int l = new_label();
             bfmt(b, "    jz .L%d\n", l);
             gen_stmt(b, f, x->then_body);
             if (x->else_body) {
-                int lend = f->label++;
+                int lend = new_label();
                 bfmt(b, "    jmp .L%d\n", lend);
                 bfmt(b, ".L%d:\n", l);
                 gen_stmt(b, f, x->else_body);
@@ -2351,14 +2890,14 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_WHILE: {
             struct mc_while *x = (struct mc_while *)n;
-            int lstart = f->label++;
-            int lend = f->label++;
+            int lstart = new_label();
+            int lend = new_label();
             struct cg_loop loop = { lend, lstart, 0, 0, 0, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
             gen_expr(b, f, x->cond);
-            braw(b, "    test eax, eax\n");
+            gen_test_zero(b, f, x->cond);
             bfmt(b, "    jz .L%d\n", lend);
             gen_stmt(b, f, x->body);
             bfmt(b, "    jmp .L%d\n", lstart);
@@ -2369,16 +2908,16 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
         case MCN_FOR: {
             struct mc_for *x = (struct mc_for *)n;
             if (x->init) gen_stmt(b, f, x->init);
-            int lstart = f->label++;
-            int lstep = f->label++;
-            int lend = f->label++;
+            int lstart = new_label();
+            int lstep = new_label();
+            int lend = new_label();
             struct cg_loop loop = { lend, lstep, 0, 0, 0, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
             if (x->cond) {
                 gen_expr(b, f, x->cond);
-                braw(b, "    test eax, eax\n");
+                gen_test_zero(b, f, x->cond);
                 bfmt(b, "    jz .L%d\n", lend);
             }
             gen_stmt(b, f, x->body);
@@ -2400,6 +2939,20 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 if (cv) { at = cv->type; varcount = cv->count; }
             } else if (x->col->kind == MCN_NEW) {
                 at = (struct mc_type *)((struct mc_new *)x->col)->type;
+            } else {
+                /* 其它集合表达式（成员 `this.text`、字符串常量、下标、参数……）：用静态类型定元素宽度，
+                 * 长度一律从数组头 [base-8] 读（字符串常量与 `new T[...]` 都带长度头） */
+                at = expr_type(f, x->col);
+                if (!at && x->col->kind == MCN_STRING_LIT) {
+                    /* 字符串字面量：char[]（用固定的静态类型对象，生命周期长于本次生成） */
+                    static struct mc_type str_elem, str_arr;
+                    str_elem.tkind = MT_PRIMARY;
+                    str_elem.name = (char *)"char";
+                    str_arr.tkind = MT_ARRAY;
+                    str_arr.elem = &str_elem;
+                    at = &str_arr;
+                }
+                if (at && at->tkind == MT_ARRAY && at->elem) varcount = -1;
             }
             int esz = 0, cnt = 0;
             int is_runtime = 0;   /* 运行时长度数组（长度在堆块头 [base-8]） */
@@ -2409,8 +2962,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 else if (varcount > 0) { cnt = varcount; }
                 else if (at->size && at->size->kind == MCN_INT_LIT)
                     cnt = (int)((struct mc_int_lit *)at->size)->value;
-                else if (at->size)
-                    is_runtime = 1;
+                else is_runtime = 1;   /* 长度未知（数组形参 / 字段 / 字符串视图）→ 读 [base-8] 头 */
             }
             if (esz > 0 && (cnt > 0 || is_runtime)) {
                 gen_expr(b, f, x->col);                 /* 集合基址 → rax */
@@ -2426,10 +2978,14 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     braw(b, "    mov eax, [rax-8]\n");
                     bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
                 }
-                int lstart = f->label++, lend = f->label++;
+                int lstart = new_label(), lend = new_label();
                 struct cg_loop loop = { lend, lstart, 0, 0, 0, f->loops };
                 f->loops = &loop;
                 loop_save(b, f, &loop);
+                /* 空数组（`new T[]` 得到空指针）→ 直接跳过循环（读 [0-8] 会崩） */
+                bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
+                braw(b, "    test rax, rax\n");
+                bfmt(b, "    jz .L%d\n", lend);
                 bfmt(b, ".L%d:\n", lstart);
                 bfmt(b, "    mov rax, [rbp%+d]\n", iv->offset);
                 if (!is_runtime)
@@ -2476,18 +3032,22 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             break;
         case MCN_SWITCH: {
             struct mc_switch *x = (struct mc_switch *)n;
-            gen_expr(b, f, x->expr);
+            /* 比较宽度按 switch 表达式：64 位被切换值只比低 32 位会让 `case` 误命中
+             * （如 s64 值 8589934592 与 case 0 的低 32 位都是 0） */
+            int sw_w = (expr_int_width(f, x->expr) == 8) ? 8 : 4;
+            gen_int_expr(b, f, x->expr, sw_w);
             braw(b, "    push rax\n");
-            int lend = f->label++;
+            int lend = new_label();
             struct cg_loop loop = { lend, lend, 0, 0, 0, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             for (const struct mc_node *c = x->cases; c; c = c->next) {
                 struct mc_case *ca = (struct mc_case *)c;
                 if (ca->value) {
-                    int lnext = f->label++;
-                    gen_expr(b, f, ca->value);
-                    braw(b, "    pop rcx\n    cmp ecx, eax\n");
+                    int lnext = new_label();
+                    gen_int_expr(b, f, ca->value, sw_w);
+                    if (sw_w == 8) braw(b, "    pop rcx\n    cmp rcx, rax\n");
+                    else braw(b, "    pop rcx\n    cmp ecx, eax\n");
                     bfmt(b, "    jne .L%d\n", lnext);
                     gen_stmt_list(b, f, ca->body);
                     bfmt(b, "    jmp .L%d\n", lend);
@@ -2513,9 +3073,10 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                  * 所有权交回调用方；普通求值 */
                 int rw = float_type_width(f->ret);            /* 浮点返回：规范到函数返回宽度 */
                 int ret_owning = expr_is_owning_class(f, r->value);
-                if (rw) gen_float_expr(b, f, r->value, rw);
+                if (emit_user_conv(b, f, r->value, f->ret)) { /* transform/from → 调用结果即返回值 */ }
+                else if (rw) gen_float_expr(b, f, r->value, rw);
                 else if (ret_owning && expr_needs_move_out(f, r->value)) emit_move_out_expr(b, f, r->value);
-                else gen_expr(b, f, r->value);
+                else gen_int_expr(b, f, r->value, type_size(f->ret) >= 8 ? 8 : 4);   /* 64 位返回类型需完整 rax */
                 int off = alloc_anon(f, 8);   /* 暂存返回值，避免被析构破坏 */
                 if (rw) store_xmm(b, rw, off);
                 else if (expr_float(f, r->value)) bfmt(b, "    movsd [rbp%+d], xmm0\n", off);
@@ -2537,6 +3098,39 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             bfmt(b, "    mov rcx, [rbp%+d]\n", -32);
             braw(b, "    mov [rip + __cleanup_top], rcx\n");
             braw(b, "    leave\n    ret\n");
+            break;
+        }
+        case MCN_CONSTRUCT: {
+            /* `construct v1, v2;`（仅出现在 `from` 体内）= `return new <本类>(v1, v2, ...);`
+             * 实参按普通表达式求值（可见 from 源变量）；少于构造器形参数时补 0 */
+            struct mc_construct *x = (struct mc_construct *)n;
+            if (!g_conv_from_cls) break;
+            int given = 0;
+            for (struct mc_node *a2 = x->args; a2; a2 = a2->next) given++;
+            int want = 0;
+            struct mc_class *cc = find_mc_class(g_conv_from_cls);
+            if (cc) for (const struct mc_node *mm = cc->members; mm; mm = mm->next)
+                if (mm->kind == MCN_CONSTRUCTOR) { for (const struct mc_node *q = ((struct mc_member *)mm)->params; q; q = q->next) want++; break; }
+            struct mc_new nn = {0};
+            nn.base.kind = MCN_NEW;
+            nn.base.loc = n->loc;
+            nn.type = (struct mc_node *)class_name_type(g_conv_from_cls);
+            nn.args = x->args;
+            struct mc_node *tail = x->args;
+            while (tail && tail->next) tail = tail->next;
+            for (int k = given; k < want; k++) {           /* 缺省实参补 0 */
+                struct mc_int_lit *z = (struct mc_int_lit *)calloc(1, sizeof *z);
+                z->base.kind = MCN_INT_LIT;
+                z->base.loc = n->loc;
+                z->value = 0;
+                if (tail) tail->next = (struct mc_node *)z; else nn.args = (struct mc_node *)z;
+                tail = (struct mc_node *)z;
+            }
+            struct mc_return rn = {0};
+            rn.base.kind = MCN_RETURN;
+            rn.base.loc = n->loc;
+            rn.value = (struct mc_node *)&nn;
+            gen_stmt(b, f, (struct mc_node *)&rn);
             break;
         }
         case MCN_EXPR_STMT: {
@@ -2588,6 +3182,9 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 /* 调用返回堆运行时数组（被调方所有 return 都返回 new T[非常量长度]）→ 调用方接管块所有权 */
                 if (v->type && v->type->tkind == MT_ARRAY && call_returns_heap_array((struct mc_call *)v->init))
                     cv->is_arr_owned = 1;
+            } else if (v->type && v->type->tkind == MT_ARRAY && v->init) {
+                /* 字符串字面量等「带长度头的视图」：count = -1 表示长度需从 [base-8] 读（foreach 用） */
+                cv->count = -1;
             }
             /* 无析构普通类：`new` / 调用结果 / place 移出 / 从被拥有变量 move → 拥有对象块（与运行时可释放数组同模型） */
             if (type_is_owned_cls(v->type)) {
@@ -2611,9 +3208,13 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 /* place/三元/转换初始化拥有类变量 → 当场移出所有权（清掩码位/清槽/置 0 源） */
                 int init_move = !vfw && expr_needs_move_out(f, v->init) &&
                                 (cv->needs_dtor || cv->is_owned_cls);
-                if (vfw) gen_float_expr(b, f, v->init, vfw);
+                int used_conv = emit_user_conv(b, f, v->init, v->type);
+                if (used_conv) {
+                    /* transform/from 的结果：目标为普通类时由本变量接管对象块 */
+                    if (!vfw && type_is_owned_cls(v->type)) cv->is_owned_cls = 1;
+                } else if (vfw) gen_float_expr(b, f, v->init, vfw);
                 else if (init_move) emit_move_out_expr(b, f, v->init);
-                else gen_expr(b, f, v->init);
+                else gen_int_expr(b, f, v->init, (cv->size >= 8) ? 8 : 4);   /* 8 字节目标：窄值按符号性扩展 */
                 if (vfw) store_var_float(b, cv);
                 else store_var(b, cv);
                 /* Rust 式 move：初始化把右侧所有权的源槽位置 0（类 或 拥有堆数组/无析构类） */
@@ -2719,7 +3320,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             braw(b, "    mov rdi, rsp\n");
             braw(b, "    call __setjmp_save\n");
             braw(b, "    test eax, eax\n");
-            int lcatch = f->label++, lend = f->label++, lfin = f->label++, lnone = f->label++;
+            int lcatch = new_label(), lend = new_label(), lfin = new_label(), lnone = new_label();
             /* 每个 catch 的变量提前建槽并清零：catch 未执行时槽为 0（拥有类变量退出作用域时靠 0 跳过释放） */
             struct cg_var *cvs[8];
             int ncatches = 0;
@@ -2752,7 +3353,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             for (int ci = 0; ci < ncatches; ci++) {
                 struct mc_catch *ca = (struct mc_catch *)x->catches;
                 for (int k = 0; k < ci; k++) ca = (struct mc_catch *)ca->base.next;
-                int lnext = f->label++;
+                int lnext = new_label();
                 const char *ctn = ca->type ? class_type_name(ca->type) : NULL;
                 int is_obj_catch = ctn && find_mc_class(ctn) != NULL;
                 if (ca->type) {
@@ -2855,7 +3456,11 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     struct cg_func f = {0};
     f.ret = m->type;
     f.frame = 40;   /* 预留 rbp-40..rbp-1：其中 rbp-32..rbp-1 为函数清理帧，局部变量在更低位 */
-    if (is_method) { add_var(&f, "this", 8, this_type, NULL); }
+    if (is_method) {
+        add_var(&f, "this", 8, this_type, NULL);
+        /* transform 体内规范规定 `v` 即 this（`this` 与 `v` 都可用） */
+        if (m->name && strcmp(m->name, "__transform") == 0) add_var(&f, "v", 8, this_type, NULL);
+    }
     for (struct mc_node *p = m->params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
         const char *tn = class_type_name(pa->type);
@@ -2894,27 +3499,42 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     braw(b, "    mov [rbp-16], rax\n");
     braw(b, "    mov rax, rbp\n    sub rax, 32\n");
     braw(b, "    mov [rip + __cleanup_top], rax\n");
-    int ireg = 0, xreg = 0;
+    /* System V 传参：整数 → rdi/rsi/rdx/rcx/r8/r9（方法调用的 this 占 rdi），
+     * 浮点 → xmm0..xmm7，寄存器用尽后的实参按**参数顺序**压栈，进入函数后在 rbp+16 起
+     * 此前超出 6 个整数寄存器的形参**完全没有落栈**（第 7 个起永远读到 0） */
+    int ireg = 0, xreg = 0, nstack = 0;
     const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
     const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
     if (is_method) {
         struct cg_var *v = find_var(&f, "this");
         if (v) bfmt(b, "    mov [rbp%+d], rdi\n", v->offset);
+        struct cg_var *vv = find_var(&f, "v");
+        if (vv) bfmt(b, "    mov [rbp%+d], rdi\n", vv->offset);
         ireg = 1;
     }
     for (struct mc_node *p = m->params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
         struct cg_var *v = find_var(&f, pa->name);
         if (!v) continue;
-        if (pa->type && pa->type->tkind == MT_PRIMARY &&
-            (strcmp(pa->type->name, "f32") == 0 || strcmp(pa->type->name, "f64") == 0)) {
+        int isf = pa->type && pa->type->tkind == MT_PRIMARY &&
+                  (strcmp(pa->type->name, "f32") == 0 || strcmp(pa->type->name, "f64") == 0);
+        if (isf) {
             if (xreg < 8) {
                 if (v->size == 4) bfmt(b, "    movss [rbp%+d], %s\n", v->offset, xregs[xreg]);
                 else bfmt(b, "    movsd [rbp%+d], %s\n", v->offset, xregs[xreg]);
+            } else {
+                bfmt(b, "    mov rax, [rbp%+d]\n", 16 + nstack * 8);   /* 栈上传参 */
+                bfmt(b, "    mov [rbp%+d], rax\n", v->offset);
+                nstack++;
             }
             xreg++;
         } else {
             if (ireg < 6) bfmt(b, "    mov [rbp%+d], %s\n", v->offset, iregs[ireg]);
+            else {
+                bfmt(b, "    mov rax, [rbp%+d]\n", 16 + nstack * 8);   /* 栈上传参 */
+                bfmt(b, "    mov [rbp%+d], rax\n", v->offset);
+                nstack++;
+            }
             ireg++;
         }
     }
@@ -2943,6 +3563,38 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
 
     /* 各 try 落地 handler 与块清理 handler（仅供 __throw 跳转） */
     if (f.land.s) { braw(b, f.land.s); free(f.land.s); }
+}
+
+/* 把 `transform <T> {...}` / `from <S> v {...}` 编译成类方法 `<类>___transform` / `<类>___from`
+ * - transform：无参、返回目标类型，体内 `this`/`v` 都是本对象；
+ * - from：单参（源值，名字取自声明），返回本类（体内 `construct ...` 或 `return new 本类(...)`） */
+static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls)
+{
+    struct mc_member tmp = {0};
+    tmp.base.kind = MCN_METHOD;
+    tmp.access = mb->access;
+    tmp.body = mb->body;
+    if (mb->base.kind == MCN_TRANSFORM) {
+        tmp.name = (char *)"__transform";
+        tmp.type = mb->type;
+        gen_func(b, &tmp, 1, cls);            /* 方法：rdi = 本对象（this / v） */
+        return;
+    }
+    /* from：**不是方法**——rdi 是源值而不是对象指针，故按普通函数生成（无 `this`） */
+    {
+        char sym[256];
+        struct mc_param *p = (struct mc_param *)calloc(1, sizeof *p);
+        p->base.kind = MCN_PARAM;
+        p->name = mb->from_var ? mb->from_var : (char *)"__src";
+        p->type = mb->type;
+        snprintf(sym, sizeof sym, "%s___from", cls);
+        tmp.name = sym;
+        tmp.type = (struct mc_type *)class_name_type(cls);
+        tmp.params = (struct mc_node *)p;
+        if (!g_conv_from_cls) g_conv_from_cls = cls;
+        gen_func(b, &tmp, 0, NULL);
+        g_conv_from_cls = NULL;
+    }
 }
 
 /* 生成整个程序 */
@@ -3135,6 +3787,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                     tmp.body = ov->body;
                     gen_func(b, &tmp, 1, c->name);
                 }
+                else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
+                    gen_conv_member(b, (struct mc_member *)m, c->name);
             }
         }
     }
@@ -3156,6 +3810,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 tmp.body = ov->body;
                 gen_func(b, &tmp, 1, c->name);
             }
+            else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
+                gen_conv_member(b, (struct mc_member *)m, c->name);
         }
     }
 
@@ -3163,13 +3819,19 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     if (g_fconsts) {
         braw(b, ".section .rodata\n");
         for (struct cg_fconst *c = g_fconsts; c; c = c->next)
-            bfmt(b, ".LC%d:\n    .double %g\n", c->label, c->val);
+            /* 必须用 17 位有效数字（%.17g）：`%g` 只有 6 位，会把 1.099511627776e12
+             * 写成 1.09951e+12 → 浮点字面量静默丢精度 */
+            bfmt(b, ".LC%d:\n    .double %.17g\n", c->label, c->val);
     }
 
-    /* 字符串常量池 */
+    /* 字符串常量池。每个字符串前面放一个「元素个数」头（不含结尾 '\0'），
+     * 于是字符串视图与 `new T[...]` 数组**表示一致**：长度在 [base-8]，
+     * `foreach (char c in text)` / 数组字段 / 数组形参都能读到长度
+     * 标签在头之后（`.LS%d` 指向字节数据），故 `[.LS-8]` 即长度 */
     if (g_sconsts) {
         braw(b, ".section .data\n");
         for (struct cg_sconst *c = g_sconsts; c; c = c->next) {
+            bfmt(b, "    .quad %d\n", c->len);
             bfmt(b, ".LS%d:\n", c->label);
             for (int i = 0; i <= c->len; i++)   /* 含结尾 '\0' */
                 bfmt(b, "    .byte %d\n", (unsigned char)c->data[i]);

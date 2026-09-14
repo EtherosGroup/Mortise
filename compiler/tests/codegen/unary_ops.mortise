@@ -1,0 +1,36 @@
+/* 一元运算：逻辑非 `!`、按位取反 `~`、前缀/后缀自增自减
+ * 回归：修前 `!`/`~` 直接透传操作数、`x++`/`++x` 完全不发射码 */
+s32 main() {
+    s32 x = 5;
+    s32 a = x++;          /* a=5 x=6 */
+    if (a != 5 || x != 6) return 1;
+    s32 b = ++x;          /* x=7 b=7 */
+    if (b != 7 || x != 7) return 2;
+    s32 c = x--;          /* c=7 x=6 */
+    if (c != 7 || x != 6) return 3;
+    s32 d = --x;          /* x=5 d=5 */
+    if (d != 5 || x != 5) return 4;
+    if (~x != -6) return 5;
+    if (~(~x) != x) return 6;
+    if (!false != true) return 7;
+    if (!true != false) return 8;
+    if (!0 != true) return 9;
+    if (!7 != false) return 10;
+    /* 自增用于字段与数组元素 */
+    s32[] arr = new s32[3];
+    arr[0] = 10;
+    arr[0]++;
+    if (arr[0] != 11) return 11;
+    if (++arr[0] != 12) return 12;
+    if (arr[0]-- != 12) return 13;
+    if (arr[0] != 11) return 14;
+    /* 64 位自增 */
+    s64 big = 4294967296;
+    big++;
+    if (big != 4294967297) return 15;
+    /* 浮点自增 */
+    f64 f = 1.5;
+    f++;
+    if (f != 2.5) return 16;
+    return 0;
+}

@@ -127,6 +127,14 @@ static struct mc_type *mk_ref(struct mc_type *elem)
     t->elem = elem;
     return t;
 }
+static struct mc_type *mk_ptr(struct mc_type *elem)
+{
+    struct mc_type *t = (struct mc_type *)calloc(1, sizeof *t);
+    t->base.kind = MCN_TYPE;
+    t->tkind = MT_PTR;
+    t->elem = elem;
+    return t;
+}
 /* 引用类型的被引用类型 */
 static struct mc_type *ref_target(struct mc_type *t)
 {
@@ -190,6 +198,15 @@ static int type_eq(const struct mc_type *a, const struct mc_type *b)
 
 /* 赋值兼容：dst = src 是否合法 */
 static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name);
+
+/* 该类型是否为「参与自动内存管理的普通类型」（普通 class 实例）
+ * 规范第 3.3 节：`&`/`*` 对普通类型是 Rust 借用语义，对基础类型（裸数据）是 C 裸指针语义 */
+static int is_managed_class_name(struct mc_sema *s, const char *name)
+{
+    if (!name || is_basic_name(name)) return 0;
+    struct mc_class *c = find_class_by_name(s, name);
+    return c && !c->is_copy;
+}
 /* 判断 sub 是否为 base 的子类（沿继承链） */
 static int is_subclass(struct mc_sema *s, const char *sub, const char *base)
 {
@@ -213,6 +230,27 @@ static int implements_interface(struct mc_sema *s, const char *cls, const char *
     return 0;
 }
 
+/* 是否存在**用户定义转换**（规范第 7.11 节）：
+ *  - src 是类且声明了 `transform <dst>`  → src → dst
+ *  - dst 是类且声明了 `from <src>`       → src → dst */
+static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
+{
+    if (!dst || !src) return 0;
+    if (src->tkind == MT_PRIMARY && src->name) {
+        struct mc_class *sc = find_class_by_name(s, src->name);
+        for (struct mc_class *c = sc; c; c = c->parent ? find_class_by_name(s, c->parent) : NULL)
+            for (const struct mc_node *m = c->members; m; m = m->next)
+                if (m->kind == MCN_TRANSFORM && type_eq(((struct mc_member *)m)->type, dst)) return 1;
+    }
+    if (dst->tkind == MT_PRIMARY && dst->name) {
+        struct mc_class *dc = find_class_by_name(s, dst->name);
+        for (struct mc_class *c = dc; c; c = c->parent ? find_class_by_name(s, c->parent) : NULL)
+            for (const struct mc_node *m = c->members; m; m = m->next)
+                if (m->kind == MCN_FROM && type_eq(((struct mc_member *)m)->type, src)) return 1;
+    }
+    return 0;
+}
+
 static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
 {
     if (!dst || !src) return 0;
@@ -220,6 +258,8 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
     if (src->tkind == MT_PRIMARY && strcmp(src->name, "null") == 0)
         return dst->tkind == MT_PTR || dst->tkind == MT_REF ||
                dst->tkind == MT_ARRAY || dst->tkind == MT_PRIMARY;
+    /* 隐式用户定义转换（transform / from）：适用于任意形状（含 char[] ↔ String） */
+    if (user_conv_exists(s, dst, src)) return 1;
     if (dst->tkind == MT_PRIMARY && src->tkind == MT_PRIMARY) {
         const char *dn = dst->name, *sn = src->name;
         if (strcmp(dn, sn) == 0) return 1;
@@ -731,6 +771,17 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
             return ot->elem;
         }
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            if (u->op == OP_STAR) {          /* `*p = v`：通过裸指针写回 */
+                struct mc_type *pt = check_expr(s, u->operand);
+                if (pt && pt->tkind == MT_PTR) return pt->elem;
+                sema_err(s, n->loc, "cannot assign through non-pointer");
+                return NULL;
+            }
+            sema_err(s, n->loc, "expression is not assignable");
+            return NULL;
+        }
         default:
             sema_err(s, n->loc, "expression is not assignable");
             return NULL;
@@ -921,7 +972,32 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_type *t = check_expr(s, u->operand);
             if (!t) return NULL;
             if (u->op == OP_NOT) return mk_primary("bool");
-            if (u->op == OP_AMP) return mk_ref(t);   /* 显式 &：产生 T&（借用标记由调用/变量声明处统一处理） */
+            if (u->op == OP_AMP) {
+                /* 规范第 3.3 节：`&x` 对**普通类型（类实例）**是 Rust 借用 → `T&`；
+                 * 对**基础类型/指针/数组**是 C 取地址 → `T*`（此前一律产生 `T&`，
+                 * 于是 `s32* p = &x;` 报类型不匹配，裸指针语法完全不可用） */
+                struct mc_type *bt = ref_target(t);
+                if (bt && bt->tkind == MT_PRIMARY && is_managed_class_name(s, bt->name)) return mk_ref(bt);
+                return mk_ptr(bt);
+            }
+            if (u->op == OP_STAR) {
+                /* 裸指针/引用解引用：`*p` 的类型是被指向类型 */
+                struct mc_type *bt = ref_target(t);
+                if (bt && (bt->tkind == MT_PTR || bt->tkind == MT_REF)) return bt->elem;
+                sema_err(s, n->loc, "cannot dereference non-pointer type '%s'", type_str(bt));
+                return NULL;
+            }
+            if (u->op == OP_INC || u->op == OP_DEC) {
+                /* 自增/自减需要可取地址的数值左值 */
+                check_lvalue(s, u->operand);
+                if (!is_numeric_type(t) && !(t->tkind == MT_PRIMARY && t->name && strcmp(t->name, "bool") == 0))
+                    sema_err(s, n->loc, "cannot apply '%s' to non-numeric type '%s'",
+                             u->op == OP_INC ? "++" : "--", type_str(t));
+                return t;
+            }
+            if (u->op == OP_TILDE)
+                if (!is_numeric_type(t))
+                    sema_err(s, n->loc, "cannot apply '~' to non-numeric type '%s'", type_str(t));
             return t;
         }
         case MCN_POSTFIX: {
@@ -1121,8 +1197,14 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
                 /* 数组：块/元素所有权记账 + 源变量移交后失效（必须在初始化表达式检查之后） */
                 if (v->type && v->type->tkind == MT_ARRAY)
                     note_array_ownership(s, sym, v->type, v->init);
-                /* 初始化右侧为所有权类型的 place → 所有权移出 */
-                if (owning_decl) {
+                /* 初始化右侧为所有权类型的 place → 所有权移出
+                 * `from` 转换（如 `Point q = 5;`）的结果是新构造的拥有对象，直接算交出所有权 */
+                int from_conv = owning_decl && it && user_conv_exists(s, init_target, it) &&
+                                !(it->tkind == MT_PRIMARY && it->name &&
+                                  is_managed_class_name(s, it->name));
+                if (owning_decl && from_conv) {
+                    sym->owns = 1;
+                } else if (owning_decl) {
                     int before = s->errors;
                     move_place(s, v->init);
                     if (s->errors == before) {
@@ -1469,9 +1551,20 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             case MCN_METHOD:
             case MCN_CONSTRUCTOR:
             case MCN_DESTRUCTOR:
-            case MCN_TRANSFORM:
                 check_func(s, (struct mc_member *)m);
                 break;
+            case MCN_TRANSFORM: {
+                /* 规范 7.11：transform 体内 `v` 即 this */
+                struct mc_scope scope = {0};
+                scope.parent = s->cur;
+                s->cur = &scope;
+                struct mc_sym *vs = new_sym(SYM_VAR, "v");
+                vs->type = mk_primary(c->name);
+                add_sym(s->cur, vs);
+                check_func(s, (struct mc_member *)m);
+                scope_leave(s, &scope);
+                break;
+            }
             case MCN_FROM: {
                 struct mc_member *mb = (struct mc_member *)m;
                 struct mc_type *cls_ret = mk_primary(c->name);

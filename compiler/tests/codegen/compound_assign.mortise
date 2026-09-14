@@ -1,0 +1,31 @@
+/* 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`
+ * 回归：修前 MCN_ASSIGN 忽略运算符，`x += 4` 被当作 `x = 4` */
+s32 main() {
+    s32 a = 1;
+    a += 4;   if (a != 5) return 1;
+    a *= 3;   if (a != 15) return 2;
+    a -= 5;   if (a != 10) return 3;
+    a /= 3;   if (a != 3) return 4;
+    a %= 2;   if (a != 1) return 5;
+    a <<= 4;  if (a != 16) return 6;
+    a >>= 2;  if (a != 4) return 7;
+    a |= 8;   if (a != 12) return 8;
+    a &= 15;  if (a != 12) return 9;
+    a ^= 5;   if (a != 9) return 10;
+    /* 字段与元素的复合赋值 */
+    s32[] arr = new s32[2];
+    arr[1] = 7;
+    arr[1] += 5;
+    if (arr[1] != 12) return 11;
+    /* 64 位复合赋值 */
+    s64 big = 4294967296;
+    big += 4294967296;
+    if (big != 8589934592) return 12;
+    big /= 2;
+    if (big != 4294967296) return 13;
+    /* 表达式值 = 新值 */
+    s32 v = 1;
+    s32 w = (v += 9);
+    if (w != 10 || v != 10) return 14;
+    return 0;
+}

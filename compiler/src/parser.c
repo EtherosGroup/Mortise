@@ -774,12 +774,17 @@ static int prec(enum mc_punct_op op)
     }
 }
 
+/* 整数立即数：用 strtoull 解析后按位模式存入 long long
+ * 此前用 strtoll：`0xFFFFFFFFFFFFFFFF` / `18446744073709551615` 会被饱和成 INT64_MAX
+ * （于是 `u64 x = <u64 max>;` 编译成 9223372036854775807），且大值字面量的位模式丢失 */
 static long long parse_int_val(const mc_token *t)
 {
     const char *s = t->text;
-    if (s[0]=='0' && (s[1]=='x'||s[1]=='X')) return strtoll(s+2, NULL, 16);
-    if (s[0]=='0' && (s[1]=='b'||s[1]=='B')) return strtoll(s+2, NULL, 2);
-    return strtoll(s, NULL, 10);
+    unsigned long long v;
+    if (s[0]=='0' && (s[1]=='x'||s[1]=='X')) v = strtoull(s+2, NULL, 16);
+    else if (s[0]=='0' && (s[1]=='b'||s[1]=='B')) v = strtoull(s+2, NULL, 2);
+    else v = strtoull(s, NULL, 10);
+    return (long long)v;
 }
 
 static struct mc_node *parse_primary(struct mc_parser *p);
