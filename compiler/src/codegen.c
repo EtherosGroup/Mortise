@@ -415,7 +415,10 @@ static struct mc_node *clone_node(const struct mc_node *n,
     case MCN_NEW: {
         struct mc_new *s = (struct mc_new *)n, *d = (struct mc_new *)calloc(1, sizeof *d);
         d->base.kind = n->kind;
-        d->type = clone_node(s->type, gparams, gargs);
+        /* `new T` 的 type 是 **mc_type**（不是表达式节点）：必须用 clone_type 做类型参数替换
+         * 用 clone_node 会走 default 分支（且不做替换）→ 特化类里 `new Pair<T, s32>` 的
+         * 类型变成空/NULL，`new` 找不到类而静默返回 0（运行期崩溃） */
+        d->type = (struct mc_node *)clone_type((const struct mc_type *)s->type, gparams, gargs);
         d->args = clone_list(s->args, gparams, gargs);
         return (struct mc_node *)d;
     }
@@ -597,30 +600,49 @@ static void scan_node(const struct mc_node *n)
 }
 
 /* 扫描整个程序，为每个泛型实例化生成特化类 */
-static void specialize_generics(const struct mc_node *root)
+static void scan_class_members(const struct mc_class *c)
 {
-    for (const struct mc_node *n = root; n; n = n->next) {
-        if (n->kind == MCN_CLASS) {
-            struct mc_class *c = (struct mc_class *)n;
-            for (const struct mc_node *m = c->members; m; m = m->next) {
-                if (m->kind == MCN_FIELD) {
-                    struct mc_member *f = (struct mc_member *)m;
-                    scan_type(f->type); scan_node(f->init);
-                } else if (m->kind == MCN_METHOD) {
-                    struct mc_member *f = (struct mc_member *)m;
-                    scan_type(f->type); scan_list(f->params); scan_list(f->body);
-                } else if (m->kind == MCN_CONSTRUCTOR) {
-                    struct mc_member *f = (struct mc_member *)m;
-                    scan_list(f->params); scan_list(f->body);
-                } else if (m->kind == MCN_OVERRIDE) {
-                    struct mc_override *f = (struct mc_override *)m;
-                    scan_type(f->type); scan_list(f->params); scan_list(f->body);
-                }
-            }
-        } else if (n->kind == MCN_METHOD) {
-            struct mc_member *f = (struct mc_member *)n;
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind == MCN_FIELD) {
+            struct mc_member *f = (struct mc_member *)m;
+            scan_type(f->type); scan_node(f->init);
+        } else if (m->kind == MCN_METHOD) {
+            struct mc_member *f = (struct mc_member *)m;
+            scan_type(f->type); scan_list(f->params); scan_list(f->body);
+        } else if (m->kind == MCN_CONSTRUCTOR) {
+            struct mc_member *f = (struct mc_member *)m;
+            scan_list(f->params); scan_list(f->body);
+        } else if (m->kind == MCN_OVERRIDE) {
+            struct mc_override *f = (struct mc_override *)m;
             scan_type(f->type); scan_list(f->params); scan_list(f->body);
         }
+    }
+}
+
+static int count_specialized(void)
+{
+    int n = 0;
+    for (struct mc_class *c = g_specialized; c; c = (struct mc_class *)c->base.next) n++;
+    return n;
+}
+
+/* 泛型单态化：扫描整个单元（含**已生成的特化类体**）直到不再产生新的特化实例
+ * 曾经只扫原始 AST：特化体内部出现的类型实参（如 `Wrap<s32>` 的方法里 `new Pair<T, s32>`）
+ * 不会被实例化 → `new` 找不到类，静默走 `xor eax, eax`（返回 0，运行期崩溃） */
+static void specialize_generics(const struct mc_node *root)
+{
+    for (;;) {
+        int before = count_specialized();
+        for (const struct mc_node *n = root; n; n = n->next) {
+            if (n->kind == MCN_CLASS) scan_class_members((struct mc_class *)n);
+            else if (n->kind == MCN_METHOD) {
+                struct mc_member *f = (struct mc_member *)n;
+                scan_type(f->type); scan_list(f->params); scan_list(f->body);
+            }
+        }
+        for (struct mc_class *c = g_specialized; c; c = (struct mc_class *)c->base.next)
+            scan_class_members(c);
+        if (count_specialized() == before) break;   /* 不动点 */
     }
 }
 
@@ -860,6 +882,9 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
 
 /* 全局唯一标签序号（移动置 0 / 析构跳转用；符号表按名全局解析，需避免跨函数碰撞） */
 static int g_seq = 0;
+
+/* 码生阶段的错误标志（如 `new` 找不到类）：置位后 mc_codegen 返回 NULL，避免静默生成错误代码 */
+static int g_cg_error = 0;
 
 /* 正在生成某个 `from <T> v {...}` 体内码时的本类名（供 `construct ...` 简写使用） */
 static const char *g_conv_from_cls = NULL;
@@ -2892,6 +2917,11 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     break;
                 }
             }
+            /* 走到这里 = `new` 的目标既不是数组也不是已解析的类（例如泛型实例化缺失）→ 硬报错，
+             * 不静默返回 0（那会在运行期变成空指针崩溃） */
+            fprintf(stderr, "codegen error: cannot resolve class in 'new %s' (missing generic instantiation?)\n",
+                    (t && t->tkind == MT_PRIMARY && t->name) ? t->name : "<unknown>");
+            g_cg_error = 1;
             braw(b, "    xor eax, eax\n");
             break;
         }
@@ -4193,9 +4223,11 @@ char *mc_codegen(const struct mc_node *root)
 {
     struct buf b = {0};
     g_root = root;
+    g_cg_error = 0;
     specialize_generics(root);
     collect_classes(root);
     build_vtables();
     gen_program(&b, root);
+    if (g_cg_error) { free(b.s); return NULL; }
     return b.s;
 }
