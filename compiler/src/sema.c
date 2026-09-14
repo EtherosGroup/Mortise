@@ -1668,11 +1668,15 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
                 if (v->type && v->type->tkind == MT_ARRAY)
                     note_array_ownership(s, sym, v->type, v->init);
                 /* 初始化右侧为所有权类型的 place → 所有权移出
-                 * `from` 转换（如 `Point q = 5;`）的结果是新构造的拥有对象，直接算交出所有权 */
+                 * `from` 转换（如 `Point q = 5;`）的结果是新构造的拥有对象，直接算交出所有权
+                 * `null` 表示「没有对象」：允许用它初始化拥有类变量（该变量不拥有任何对象） */
+                int null_init = owning_decl && v->init->kind == MCN_NULL_LIT;
                 int from_conv = owning_decl && it && user_conv_exists(s, init_target, it) &&
                                 !(it->tkind == MT_PRIMARY && it->name &&
                                   is_managed_class_name(s, it->name));
-                if (owning_decl && from_conv) {
+                if (null_init) {
+                    sym->state = VS_ALIVE;   /* 已初始化为「空对象」；owns 保持 0 */
+                } else if (owning_decl && from_conv) {
                     sym->owns = 1;
                 } else if (owning_decl) {
                     int before = s->errors;

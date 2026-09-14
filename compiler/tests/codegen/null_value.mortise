@@ -1,0 +1,48 @@
+/* null 的各种位置（空指针 0） */
+class N { self s32 v; N() { this.v = 1; } }
+class Holder { self N n; self char[] s; Holder() { this.n = null; this.s = null; } }
+class Chain {
+    self N head;
+    Chain() { this.head = null; }
+    void add(N x) { x.v = 5; this.head = x; }
+    s32 headV() { return this.head == null ? -1 : this.head.v; }
+}
+N makeNull() { return null; }
+bool isNull(N& p) { return p == null; }
+s32 main() {
+    Holder h = new Holder();
+    if (h.n != null) return 1;
+    if (h.s != null) return 2;
+    N a = null;                    /* 用 null 初始化拥有类变量 */
+    if (a != null) return 3;
+    a = new N();
+    if (a == null) return 4;
+    a = null;
+    if (a != null) return 5;
+    /* 字段写入 null（清除拥有位 → 不释放） */
+    N b = new N();
+    h.n = b;
+    if (h.n == null) return 6;
+    h.n = null;
+    if (h.n != null) return 7;
+    /* 返回值 / 实参 / 引用比较 */
+    if (makeNull() != null) return 8;
+    N q = new N();
+    if (isNull(&q)) return 9;
+    N z = null;
+    if (!isNull(&z)) return 10;
+    /* 链表：null 终止 */
+    Chain c = new Chain();
+    if (c.headV() != -1) return 11;
+    c.add(new N());
+    if (c.headV() != 5) return 12;
+    /* 指针 null */
+    s32* p = null;
+    if (p != null) return 13;
+    s32 v = 9;
+    p = &v;
+    if (*p != 9) return 14;
+    p = null;
+    if (p != null) return 15;
+    return 0;
+}

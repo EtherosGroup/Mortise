@@ -2192,6 +2192,13 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             bfmt(b, "    mov eax, %d\n", char_lit_value(x->text));
             break;
         }
+        case MCN_NULL_LIT: {
+            /* `null` = 空指针 0（此前**完全没有发射码** → 取 rax 里的残留数据，
+             * 于是 `this.next = null;` 会把上一个表达式的值（甚至栈地址）存进字段，
+             * 后续释放该字段即崩溃/破坏栈） */
+            braw(b, "    xor eax, eax\n");
+            break;
+        }
         case MCN_IDENT: {
             struct mc_ident *x = (struct mc_ident *)n;
             struct cg_var *v = find_var(f, x->name);
@@ -3823,10 +3830,14 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     f.frame = 40;   /* 预留 rbp-40..rbp-1：其中 rbp-32..rbp-1 为函数清理帧，局部变量在更低位 */
     int parm_objoff[MC_MAX_ARGS];   /* 复制类型形参的本地对象槽（0 = 非复制类型；栈槽偏移恒为负） */
     int nparm_obj = 0;
+    /* 是否为合成的 transform 方法（规范 7.11：体内 `v` 即 this） */
+    int is_transform_fn = is_method && m->name && strcmp(m->name, "__transform") == 0;
     if (is_method) {
         add_var(&f, "this", 8, this_type, NULL);
-        /* transform 体内规范规定 `v` 即 this（`this` 与 `v` 都可用） */
-        if (m->name && strcmp(m->name, "__transform") == 0) add_var(&f, "v", 8, this_type, NULL);
+        /* transform 体内规范规定 `v` 即 this（`this` 与 `v` 都可用）
+         * `v` 的别名**只在 transform 方法里**建立 —— 否则任何名为 `v` 的形参
+         * 都会在序言里被 rdi（this）覆盖（曾因此让 `void push(s32 v)` 的 v 变成 this） */
+        if (is_transform_fn) add_var(&f, "v", 8, this_type, NULL);
     }
     for (struct mc_node *p = m->params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
@@ -3882,8 +3893,10 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     if (is_method) {
         struct cg_var *v = find_var(&f, "this");
         if (v) bfmt(b, "    mov [rbp%+d], rdi\n", v->offset);
-        struct cg_var *vv = find_var(&f, "v");
-        if (vv) bfmt(b, "    mov [rbp%+d], rdi\n", vv->offset);
+        if (is_transform_fn) {
+            struct cg_var *vv = find_var(&f, "v");
+            if (vv) bfmt(b, "    mov [rbp%+d], rdi\n", vv->offset);
+        }
         ireg = 1;
     }
     for (struct mc_node *p = m->params; p; p = p->next) {
