@@ -3238,8 +3238,11 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     braw(b, "    mov eax, [rax-8]\n");
                     bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
                 }
-                int lstart = new_label(), lend = new_label();
-                struct cg_loop loop = { lend, lstart, 0, 0, 0, f->loops };
+                /* foreach 的 `continue` 必须跳到**自增处**（不能跳回循环头；跳过 `inc` 死循环；
+                 * 也不能跳回 body 开头，那会原地重复执行 body）
+                 * 结构：.Lstart <边界检查+取元素> <body> .Linc <inc> jmp .Lstart .Lend */
+                int lstart = new_label(), linc = new_label(), lend = new_label();
+                struct cg_loop loop = { lend, linc, 0, 0, 0, f->loops };
                 f->loops = &loop;
                 loop_save(b, f, &loop);
                 /* 空数组（`new T[]` 得到空指针）→ 直接跳过循环（读 [0-8] 会崩） */
@@ -3275,6 +3278,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 if (type_is_float(at->elem)) store_var_float(b, lv);
                 else store_var(b, lv);
                 gen_stmt(b, f, x->body);
+                bfmt(b, ".L%d:\n", linc);            /* `continue` 的落地：直接自增并进入下一轮 */
                 bfmt(b, "    inc qword ptr [rbp%+d]\n", iv->offset);
                 bfmt(b, "    jmp .L%d\n", lstart);
                 bfmt(b, ".L%d:\n", lend);
