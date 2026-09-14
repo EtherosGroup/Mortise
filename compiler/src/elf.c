@@ -591,7 +591,8 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
     }
     if (strcmp(op,"jz")==0||strcmp(op,"je")==0||strcmp(op,"jne")==0||strcmp(op,"jnz")==0||
         strcmp(op,"jg")==0||strcmp(op,"jge")==0||strcmp(op,"jl")==0||strcmp(op,"jle")==0||
-        strcmp(op,"ja")==0||strcmp(op,"jb")==0) {
+        strcmp(op,"ja")==0||strcmp(op,"jb")==0||
+        strcmp(op,"js")==0||strcmp(op,"jns")==0||strcmp(op,"jae")==0||strcmp(op,"jbe")==0) {
         int cc;
         if (strcmp(op,"jz")==0||strcmp(op,"je")==0) cc=0x84;
         else if (strcmp(op,"jne")==0||strcmp(op,"jnz")==0) cc=0x85;
@@ -600,6 +601,10 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
         else if (strcmp(op,"jl")==0) cc=0x8C;
         else if (strcmp(op,"jle")==0) cc=0x8E;
         else if (strcmp(op,"ja")==0) cc=0x87;
+        else if (strcmp(op,"js")==0) cc=0x88;
+        else if (strcmp(op,"jns")==0) cc=0x89;
+        else if (strcmp(op,"jae")==0) cc=0x83;
+        else if (strcmp(op,"jbe")==0) cc=0x86;
         else { cc=0x82; }
         struct asym *sy = find_sym(c, a.sym); uint64_t t = sy ? sy->addr : 0; uint64_t cur = here(c, ab);
         apush(ab, 0x0F); apush(ab, (unsigned char)cc); out_rel(ab, (int64_t)(t - (cur + 6)));

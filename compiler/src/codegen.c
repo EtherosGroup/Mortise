@@ -886,6 +886,29 @@ static int g_seq = 0;
 /* 码生阶段的错误标志（如 `new` 找不到类）：置位后 mc_codegen 返回 NULL，避免静默生成错误代码 */
 static int g_cg_error = 0;
 
+/* 调试开关：数组下标越界检查（`--bounds-check`） */
+static int g_bounds_check = 0;
+static int new_label(void);
+void mc_codegen_set_bounds_check(int on) { g_bounds_check = on; }
+
+/* 发射一次边界检查：入口 rcx = 数组基址、rax = 下标（已按宽度扩展，未缩放）
+ * 长度头在 [base-8]（`new T[...]` 与字符串常量都带）→ 越界调用 `__bounds_fail`（退出码 134）
+ * 只对**数组**类型做（裸指针指向的对象没有长度头，无从判定） */
+static void emit_bounds_check(struct buf *b, int is_signed)
+{
+    if (!g_bounds_check) return;
+    int lok = new_label(), lbf = new_label();
+    braw(b, "    test rcx, rcx\n");
+    bfmt(b, "    jz .L%d\n", lbf);
+    if (is_signed) { braw(b, "    test rax, rax\n"); bfmt(b, "    js .L%d\n", lbf); }
+    braw(b, "    mov rdx, [rcx - 8]\n");          /* 元素个数 */
+    braw(b, "    cmp rax, rdx\n");
+    bfmt(b, "    jb .L%d\n", lok);
+    bfmt(b, ".L%d:\n", lbf);
+    braw(b, "    call __bounds_fail\n");          /* 不返回 */
+    bfmt(b, ".L%d:\n", lok);
+}
+
 /* 正在生成某个 `from <T> v {...}` 体内码时的本类名（供 `construct ...` 简写使用） */
 static const char *g_conv_from_cls = NULL;
 
@@ -2519,6 +2542,8 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 braw(b, "    push rax\n");          /* 保存基址 */
                 gen_int_expr(b, f, x->idx, siw);   /* 下标 */
                 braw(b, "    pop rcx\n");          /* rcx = 基址 */
+                if (sat && sat->tkind == MT_ARRAY)
+                    emit_bounds_check(b, !expr_unsigned(f, x->idx));
                 if (siw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
                 else bfmt(b, "    imul eax, eax, %d\n", esz);
                 bfmt(b, "    add rcx, rax\n");     /* rcx = &a[i] */
@@ -3047,6 +3072,8 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             braw(b, "    push rax\n");
             gen_int_expr(b, f, x->idx, iw);    /* 下标 */
             braw(b, "    pop rcx\n");
+            if (at && at->tkind == MT_ARRAY)   /* 只对数组（带长度头）做越界检查 */
+                emit_bounds_check(b, !expr_unsigned(f, x->idx));
             if (iw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
             else bfmt(b, "    imul eax, eax, %d\n", esz);
             bfmt(b, "    add rax, rcx\n");     /* rax = &a[i] */
@@ -4196,6 +4223,13 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, "    mov [rax + 8], rcx\n");
     braw(b, "    mov [rip + __free_head], rax\n");
     braw(b, "    ret\n");
+    if (g_bounds_check) {
+        /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
+        braw(b, "__bounds_fail:\n");
+        braw(b, "    mov edi, 134\n");
+        braw(b, "    mov eax, 60\n");
+        braw(b, "    syscall\n");
+    }
 
     for (const struct mc_node *n = root; n; n = n->next) {
         if (n->kind == MCN_METHOD) {

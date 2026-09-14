@@ -139,6 +139,7 @@ int main(int argc, char **argv)
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout） */
     int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0;
+    int bounds_check = 0;
     const char *inputs[64];
     int ninputs = 0;
     const char *outpath = NULL;
@@ -148,6 +149,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--check") == 0) check_mode = 1;
         else if (strcmp(a, "--emit") == 0) emit_mode = 1;
         else if (strcmp(a, "--elf") == 0) elf_mode = 1;
+        else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }
             outpath = argv[++i];
@@ -188,6 +190,7 @@ int main(int argc, char **argv)
                             "(a library unit without main is not supported yet)\n");
             rc = 1;
         } else {
+            mc_codegen_set_bounds_check(bounds_check);
             char *asm_text = mc_codegen(root);
             if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
             else {

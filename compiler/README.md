@@ -152,6 +152,8 @@
   两个 `PT_LOAD`（`.text` RX / `.rodata+.data+.bss` RW，RW 段放在文本页之后避免内核降为 NX），
   符号表/节表齐全。`mortisec --elf <file>` 直接输出可运行 ELF。
   **多文件**：`mortisec --elf a.mortise b.mortise -o out`（各文件顶层声明合并为一个编译单元）。
+  **越界检查（调试）**：`mortisec --bounds-check --elf prog.mortise` —— 数组下标访问会对照长度头
+  （`new T[...]` 与字符串常量都带）做 0 ≤ i < len 判定，越界以退出码 134 结束。默认关闭。
 - 栈帧：局部变量栈槽（8 字节对齐）、帧 16 字节对齐（保证嵌套调用前 rsp 对齐）、块作用域追踪。
 
 ## 设计决策
@@ -194,6 +196,7 @@ make test-codegen # 代码生成回归（--emit → gcc/ld 托管 ELF → 运行
 make test-codegen-elf # 直接生成 ELF 回归（mortisec --elf，内置汇编器，不依赖 gcc/ld）
 make test-multi    # 多文件合并编译回归（tests/multi/*.files，两条路径）
 make test-multi-sema # 多文件编译的语义回归（重复声明等）
+make test-bounds   # 数组越界检查回归（--bounds-check，两条路径）
 ```
 
 `tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、
@@ -235,7 +238,7 @@ make test-multi-sema # 多文件编译的语义回归（重复声明等）
   但**基本类型 catch 不区分具体标量类型**（`catch (s32 e)` 会匹配任何非对象异常）。
 - 已知限制（其他语法）：`do { } while (c);` 未解析（规范控制流表亦未列入）；`byte`/`dword`/`qword` 类型名 sema 未识别；
   `Box<s32>(...)` 形式的泛型类型实参构造调用未支持；通过引用赋值（`s32& r; r = 1;`）未支持（请用 `T&` 形参改字段或 `*p = v`）；
-  **多维数组**（`s32[][]` / `new s32[2][3]`）明确报错（尚未实现）；数组越界无法静态检查（长度头已就位，可加 `--bounds-check`）。
+  **多维数组**（`s32[][]` / `new s32[2][3]`）明确报错（尚未实现）；数组越界默认不做检查（`--bounds-check` 可开启运行期检查，越界以退出码 134 结束）。
 - 已知限制（取巧角落）：`w.method(c ? w : x)` 这类「接收者与 move-out 实参同一变量」的写法会先置 0 接收者（实参先于接收者求值）；
   `@Getter` 对非复制类字段生成的是按值 getter（= 取走字段），只读访问需手写 `T& getX(){ return &this.x; }`。
 - ELF 后端：动态库 `.lib` 支持（多目标链接、跨单元符号解析）与 Tenon 裸机元数据段。

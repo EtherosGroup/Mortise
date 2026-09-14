@@ -87,7 +87,28 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds
+
+# ---- 越界检查回归（--bounds-check，默认关闭）：tests/bounds/*.mortise + *.exit ----
+test-bounds: $(BIN)
+	@fail=0; \
+	for f in tests/bounds/*.mortise; do \
+	  base=$${f%.mortise}; \
+	  exp=$$base.exit; \
+	  [ -f "$$exp" ] || { echo "SKIP(bounds): $$f (no .exit)"; continue; }; \
+	  want=$$(cat "$$exp"); \
+	  ./$(BIN) --bounds-check --emit "$$f" > "$$base.s" 2>&1 || { echo "FAIL(bounds): $$f (emit)"; fail=1; continue; }; \
+	  sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' "$$base.s"; \
+	  gcc -c "$$base.s" -o "$$base.o" 2>/dev/null && ld -o "$$base.elf" "$$base.o" 2>/dev/null || { echo "FAIL(bounds): $$f (link)"; fail=1; continue; }; \
+	  ./"$$base.elf"; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(bounds): $$f (exit $$got)"; rm -f "$$base.s" "$$base.o" "$$base.elf"; \
+	  else echo "FAIL(bounds): $$f (exit $$got, want $$want)"; fail=1; fi; \
+	  ./$(BIN) --bounds-check --elf "$$f" > "$$base.elf" 2>/dev/null || { echo "FAIL(boundself): $$f (assemble)"; fail=1; continue; }; \
+	  chmod +x "$$base.elf"; ./"$$base.elf"; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(boundself): $$f (exit $$got)"; rm -f "$$base.elf"; \
+	  else echo "FAIL(boundself): $$f (exit $$got, want $$want)"; rm -f "$$base.elf"; fail=1; fi; \
+	done; \
+	exit $$fail
 
 # ---- 多文件合并编译回归：<name>.files 列出源文件，<name>.exit 期望退出码 ----
 test-multi: $(BIN)
@@ -146,4 +167,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema clean
+.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds clean
