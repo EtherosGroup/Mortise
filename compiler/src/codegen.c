@@ -843,7 +843,13 @@ static int g_seq = 0;
 /* 块作用域：记录进入时的变量链表头，用于离开时反向销毁本块的类局部变量 */
 struct cg_scope { struct cg_var *vars_head; struct cg_scope *next; int lab; };
 
-struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; struct cg_loop *next; };
+struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; int fin_depth; struct cg_loop *next; };
+
+/* try/finally 的「待执行 finally」上下文：进入 try 体/各 catch 体时压栈，构造结束弹栈
+ *  - return 时必须按内→外顺序执行所有待执行 finally；
+ *  - break/continue 只执行「比目标循环更内层」的那些（用 fin->loop_depth > loop->fin_depth 过滤）；
+ *  - 每个上下文对应一个运行时「finally 清理帧」：异常经过 catch 体/本层收尾路径时由 handler 执行 finally */
+struct cg_fin { const struct mc_node *body; int loop_depth; struct cg_fin *next; };
 
 struct cg_func {
     struct cg_var *vars;   /* 局部变量（含参数），新变量插表头 */
@@ -852,6 +858,8 @@ struct cg_func {
     int anon;              /* 匿名槽计数（new 对象） */
     struct cg_loop *loops; /* 循环上下文栈（break/continue） */
     struct cg_scope *scopes; /* 块作用域栈 */
+    struct cg_fin *fins;   /* 待执行 finally 栈（见 cg_fin） */
+    int fin_depth;         /* 当前 finally 栈深度（循环入口快照用） */
     const struct mc_type *ret; /* 本函数返回类型（浮点返回宽度转换用） */
     struct buf land;       /* try 落地 handler 缓冲区（函数尾发射） */
 };
@@ -1234,6 +1242,48 @@ static void destroy_live(struct buf *b, struct cg_func *f)
 {
     for (struct cg_var *v = f->vars; v; v = v->next)
         if (var_owns(v)) destroy_var(b, v);
+}
+
+/* ---------- try/finally 支持 ---------- */
+
+/* 压入一个待执行 finally 上下文（body 为 finally 体 AST） */
+static struct cg_fin *fin_push(struct cg_func *f, const struct mc_node *body)
+{
+    struct cg_fin *x = (struct cg_fin *)calloc(1, sizeof *x);
+    x->body = body;
+    x->loop_depth = f->fin_depth;   /* 压入时的 finally 栈深度：与 loop->fin_depth 比较可判「是否在目标循环体内」 */
+    x->next = f->fins;
+    f->fins = x;
+    f->fin_depth++;
+    return x;
+}
+
+/* 弹出最近的 n 个 finally 上下文（不生成代码） */
+static void fin_pop_ctx(struct cg_func *f, struct cg_fin *upto)
+{
+    while (f->fins && f->fins != upto) {
+        struct cg_fin *d = f->fins;
+        f->fins = d->next;
+        f->fin_depth--;
+        free(d);
+    }
+}
+
+/* 执行「待执行 finally」：链是内→外，逐个生成其 finally 体
+ * filter_loop 非 0 时只执行「在目标循环体内压入」的那些（用压入时的 finally 栈深度与循环入口深度比较）
+ * 生成某个 finally 体时把它自身及其内层从栈上摘掉，避免体内 return/break 递归重复生成同一 finally */
+static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n);
+
+static void emit_pending_fins(struct buf *b, struct cg_func *f, int filter_loop)
+{
+    int target = (filter_loop && f->loops) ? f->loops->fin_depth : 0;
+    for (struct cg_fin *x = f->fins; x; x = x->next) {
+        if (filter_loop && x->loop_depth < target) break;   /* 该 finally 在目标循环之外 → 不执行 */
+        struct cg_fin *keep = f->fins;
+        f->fins = x->next;                                  /* 暂时摘掉自身及其内层 */
+        if (x->body) gen_stmt(b, f, x->body);
+        f->fins = keep;
+    }
 }
 
 /* 进入块作用域：push 运行时清理帧（异常回绕时析构本块拥有变量），并做作用域记账 */
@@ -2257,6 +2307,7 @@ static void loop_save(struct buf *b, struct cg_func *f, struct cg_loop *l)
     struct cg_var *rs = add_var(f, "__lrsp", 8, NULL, NULL);
     struct cg_var *cs = add_var(f, "__lcln", 8, NULL, NULL);
     l->rsp_off = rs->offset; l->cln_off = cs->offset;
+    l->fin_depth = f->fin_depth;   /* 进入循环时的 finally 栈深度（break/continue 过滤用） */
     bfmt(b, "    mov [rbp%+d], rsp\n", rs->offset);
     braw(b, "    mov rax, [rip + __cleanup_top]\n");
     bfmt(b, "    mov [rbp%+d], rax\n", cs->offset);
@@ -2302,7 +2353,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct mc_while *x = (struct mc_while *)n;
             int lstart = f->label++;
             int lend = f->label++;
-            struct cg_loop loop = { lend, lstart, 0, 0, f->loops };
+            struct cg_loop loop = { lend, lstart, 0, 0, 0, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -2321,7 +2372,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             int lstart = f->label++;
             int lstep = f->label++;
             int lend = f->label++;
-            struct cg_loop loop = { lend, lstep, 0, 0, f->loops };
+            struct cg_loop loop = { lend, lstep, 0, 0, 0, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -2376,7 +2427,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
                 }
                 int lstart = f->label++, lend = f->label++;
-                struct cg_loop loop = { lend, lstart, 0, 0, f->loops };
+                struct cg_loop loop = { lend, lstart, 0, 0, 0, f->loops };
                 f->loops = &loop;
                 loop_save(b, f, &loop);
                 bfmt(b, ".L%d:\n", lstart);
@@ -2416,9 +2467,11 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             break;
         }
         case MCN_BREAK:
+            if (f->fins) emit_pending_fins(b, f, 1);   /* 跳出目标循环：执行其内层 try/finally 的 finally */
             if (f->loops) { loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->break_label); }
             break;
         case MCN_CONTINUE:
+            if (f->fins) emit_pending_fins(b, f, 1);
             if (f->loops) { loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->continue_label); }
             break;
         case MCN_SWITCH: {
@@ -2426,7 +2479,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             gen_expr(b, f, x->expr);
             braw(b, "    push rax\n");
             int lend = f->label++;
-            struct cg_loop loop = { lend, lend, 0, 0, f->loops };
+            struct cg_loop loop = { lend, lend, 0, 0, 0, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             for (const struct mc_node *c = x->cases; c; c = c->next) {
@@ -2452,6 +2505,9 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_RETURN: {
             struct mc_return *r = (struct mc_return *)n;
+            /* return 穿过 try/finally：先按内→外执行所有待执行 finally（规范：无论如何都执行）
+             * 随后的 return 路径会把清理链恢复到函数入口值，从而丢弃这些 finally 的运行时清理帧 */
+            if (f->fins) emit_pending_fins(b, f, 0);
             if (r->value) {
                 /* 返回 place（成员/下标）且返回类型为拥有类 → 当场把该位置移出（清掩码位/清槽），
                  * 所有权交回调用方；普通求值 */
@@ -2623,6 +2679,35 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct mc_try *x = (struct mc_try *)n;
             char tlsym[48]; snprintf(tlsym, sizeof tlsym, "__tryland_%d", g_seq++);
             /* 分配异常帧（48 字节，布局见 __throw）并保存上下文 */
+            /* finally 支持：先压一个「finally 清理帧」（在 try 帧**之外**，即本构造的清理边界之外）——
+             * try 体内抛出的异常在边界处落地（catch 分派），而 catch 体内再抛出 / 收尾路径抛出时，
+             * 该帧作为普通清理帧被 __throw 走到的 handler 执行 finally，然后继续向外传播 */
+            int fin_mode_off = -1;
+            struct cg_fin *fin_ctx = NULL;
+            if (x->finally_body) {
+                fin_mode_off = alloc_anon(f, 8);          /* 0=正常完成/命中 catch；1=未命中需重抛 */
+                bfmt(b, "    mov qword ptr [rbp%+d], 0\n", fin_mode_off);
+                int finlab = g_seq++;
+                braw(b, "    sub rsp, 32\n");
+                braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                braw(b, "    mov [rsp], rax\n");
+                braw(b, "    mov [rsp+8], rbp\n");
+                bfmt(b, "    lea rax, [rip + __finf_%d]\n", finlab);
+                braw(b, "    mov [rsp+16], rax\n");
+                braw(b, "    mov rax, rsp\n");
+                braw(b, "    mov [rip + __cleanup_top], rax\n");
+                /* guard handler：执行 finally 体后继续向外传播（此帧已被 __throw 弹出，不会重复执行） */
+                bfmt(&f->land, "__finf_%d:\n", finlab);
+                braw(&f->land, "    mov rbp, [rdi+8]\n");
+                {
+                    struct cg_fin *keep = f->fins;
+                    f->fins = NULL;                       /* 生成 finally 体时摘掉全部上下文，避免自递归 */
+                    gen_stmt(&f->land, f, x->finally_body);
+                    f->fins = keep;
+                }
+                braw(&f->land, "    jmp __throw_clean\n");
+                fin_ctx = fin_push(f, x->finally_body);   /* 后续生成的 try 体/catch 体都带上该上下文 */
+            }
             braw(b, "    sub rsp, 48\n");
             braw(b, "    mov rax, [rip + __exc_top]\n");
             braw(b, "    mov [rsp+24], rax\n");          /* prev __exc_top */
@@ -2701,14 +2786,34 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 bfmt(b, "    jmp .L%d\n", lfin);
                 bfmt(b, ".L%d:\n", lnext);   /* 下一个 catch 的落点 */
             }
-            /* 所有 catch 都不匹配 → 跑 finally 后原值继续向外传播 */
-            bfmt(b, "    jmp .L%d\n", lnone);
+            /* 所有 catch 都不匹配：有 finally → mode=1 走共享收尾（执行 finally 后重抛）；
+             * 无 finally → 直接重抛 */
+            if (x->finally_body) {
+                bfmt(b, "    mov qword ptr [rbp%+d], 1\n", fin_mode_off);
+                bfmt(b, "    jmp .L%d\n", lfin);
+            } else {
+                bfmt(b, "    jmp .L%d\n", lnone);
+            }
+            /* 共享收尾：弹出 finally 清理帧（**先弹**，保证 finally 体自身抛出时不会再执行一次）→
+             * 执行 finally 体 → 按 mode 决定「继续」（lend）还是「重抛」（lnone）
+             * finally 体共生成两份：此处 + guard handler（异常穿越收尾路径时用）；不是三份 */
             bfmt(b, ".L%d:\n", lfin);
-            if (x->finally_body) gen_stmt(b, f, x->finally_body);
+            if (x->finally_body) {
+                braw(b, "    mov rax, [rsp]\n");             /* 弹出 finally 清理帧（此刻 rsp 正指向它） */
+                braw(b, "    mov [rip + __cleanup_top], rax\n");
+                braw(b, "    add rsp, 32\n");
+                {
+                    struct cg_fin *keep = f->fins;
+                    f->fins = fin_ctx ? fin_ctx->next : NULL;   /* 生成 finally 体时摘掉其自身 */
+                    gen_stmt(b, f, x->finally_body);
+                    f->fins = keep;
+                }
+                bfmt(b, "    cmp qword ptr [rbp%+d], 0\n", fin_mode_off);
+                bfmt(b, "    jne .L%d\n", lnone);
+            }
             bfmt(b, "    jmp .L%d\n", lend);
             bfmt(b, ".L%d:\n", lnone);
-            if (x->finally_body) gen_stmt(b, f, x->finally_body);
-            braw(b, "    call __rethrow\n");
+            braw(b, "    call __rethrow\n");                  /* 未命中：原值继续向外传播 */
             bfmt(b, ".L%d:\n", lend);
             /* 异常落地 handler（函数尾发射，仅供 __throw 跳转）：rsi = try 帧
              * try 体通常为块作用域，其拥有变量已由块清理帧在回绕中析构；此处仅恢复 setjmp 落 catch */
@@ -2722,6 +2827,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             braw(&f->land, "    mov rsp, [rsi]\n");
             braw(&f->land, "    mov rbp, [rsi+8]\n");
             braw(&f->land, "    jmp [rsi+16]\n");
+            if (fin_ctx) fin_pop_ctx(f, fin_ctx->next);   /* 构造结束：弹回进入前的 finally 栈 */
             break;
         }
         default:
@@ -2868,7 +2974,12 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, "__exc_is_obj:\n    .zero 8\n");   /* 抛出值是否为类实例（1=对象指针 / 0=标量或浮点位模式） */
     braw(b, ".section .text\n");
     braw(b, "__setjmp_save:\n");
-    braw(b, "    mov [rdi], rsp\n");
+    /* 保存**调用点**的 rsp（try 帧基址）：进入函数后 rsp 已被 call 压入返回地址而下移 8 字节，
+     * 必须 +8 才是调用点值——否则落地时 `mov rsp,[rsi]` 会低 8 字节，`add rsp,48` 便偏 8 字节
+     * （旧实现依赖此偏差「恰好无害」，但任何依赖落地后精确 rsp 的机制都会错位） */
+    braw(b, "    mov rax, rsp\n");
+    braw(b, "    add rax, 8\n");
+    braw(b, "    mov [rdi], rax\n");
     braw(b, "    mov [rdi+8], rbp\n");
     braw(b, "    mov rax, [rsp]\n");
     braw(b, "    mov [rdi+16], rax\n");
@@ -2895,7 +3006,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, "    mov rsi, [rip + __exc_top]\n");      /* 重新取 try 帧 */
     braw(b, "    jmp [rsi + 40]\n");                  /* try 落地 handler */
     braw(b, ".Lthrow_uncaught:\n");
-    braw(b, "    hlt\n");
+    braw(b, "    mov edi, 70\n");     /* 未捕获异常：退出码 70（EX_SOFTWARE），避免 hlt 在用户态崩溃 */
+    braw(b, "    mov eax, 60\n");
+    braw(b, "    syscall\n");
     /* 浮点异常抛出：位模式已由抛出点 `movsd [__exc_value], xmm0` 存好，此处不再存 rax */
     braw(b, "__throw_f:\n");
     braw(b, "    mov rsi, [rip + __exc_top]\n");

@@ -105,6 +105,11 @@
    `own_uninit_then_assign` + sema `place_move_*`。
    **零参构造器与 `Type(args)` 构造调用**：类声明了构造器就一定会被调用（`new P()` / `P()` 此前从不调用 `P()`）；
    表达式 `Type(args)` 与 `new Type(args)` 等价（规范 `throw <异常类型>(参数)` 的形式）。回归 `ctor_zeroarg` + sema `ctor_argcount`。
+   **`finally` 规范语义**：`finally` 在「try 正常完成 / catch 命中 / 无 catch 命中后重抛 / 异常穿越本层（含 catch 体内再抛出）/
+   `return`、`break`、`continue` 退出 try」**所有**路径上都执行（内层优先，嵌套按内→外）；未捕获异常在 finally 执行后以退出码 70
+   （EX_SOFTWARE）结束而非 `hlt` 崩溃。实现：try 入口压一个「finally 清理帧」guard（异常穿越时由回绕机制执行 finally 并继续传播），
+   编译期维护「待执行 finally 栈」供 return/break/continue 使用。回归 `exc_finally_throw` / `exc_finally_return` /
+   `exc_finally_break_continue` / `exc_finally_nested_order` / `exc_finally_uncaught`。
    **类异常（规范第 12 章）**：`throw Ex(args);` / `throw Ex;` / `throw x;` 抛出的异常是类实例并**按值移动**——
    抛出方交出所有权（源位置置 0），catch 变量按值接收并拥有该异常（try 入口清零其槽位，未触发 catch 时安全跳过），
    异常对象在外层作用域结束时释放恰好一次。**多个 catch 自上而下做类型分派**：类类型按 `__exc_matches` 做 is-a 判定
@@ -192,9 +197,8 @@ make test-codegen-elf # 直接生成 ELF 回归（mortisec --elf，内置汇编�
   拥有数组 move 时块所有权随之转移（源失效，编译期报 `use of moved value`）、调用返回的**堆**运行时数组由调用方接管、
   禁止跨函数返回定长栈数组、禁止把堆数组临时量按值传给数组形参。仍未覆盖：数组形参/返回值本身不参与移动（视图语义），
   数组字段默认借用（由写入来源决定是否置拥有位）。
-- 已知限制（异常）：`finally` 在异常穿越本层（try 体抛出被外层捕获、或 catch 体内再抛出）时不会执行；
-  `catch` 的类型分派按「类（含基类链与 implements 接口）/ 基本类型（含浮点）/ `catch (...)` 通配」工作，
-  但基本类型 catch 不区分具体标量类型（非对象异常一律匹配）。
+- 已知限制（异常）：`catch` 的类型分派按「类（含基类链与 implements 接口）/ 基本类型（含浮点）/ `catch (...)` 通配」工作，
+  但基本类型 catch 不区分具体标量类型（非对象异常一律匹配）；`catch` 子句按书写顺序匹配，多个 `catch` 都已支持。
 - 已知限制（数值后端）：整数运算实为 32 位（`idiv`/移位只用 eax/ecx，`s64` 大值会截断），内置汇编器不处理 REX.W，
   故整数→浮点转换统一按 32 位（`s64` 大值转浮点会被截断）。
 - 已知限制（取巧角落）：`w.method(c ? w : x)` 这类「接收者与 move-out 实参同一变量」的写法会先置 0 接收者（实参先于接收者求值）；
