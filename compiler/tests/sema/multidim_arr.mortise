@@ -1,0 +1,4 @@
+s32 main() {
+    s32[][] grid = new s32[2][3];
+    return grid[0][0];
+}

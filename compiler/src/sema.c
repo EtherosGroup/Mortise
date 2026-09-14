@@ -1526,6 +1526,11 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             } else if (x->args) {
                 for (struct mc_node *a = x->args; a; a = a->next) check_expr(s, a);
             }
+            /* 多维数组（`new T[a][b]`）尚未实现：parser 能解析嵌套的数组类型后缀，
+             * 但码生只为最外层分配块、内层指针不会被初始化 → 下标访问读到垃圾并崩溃
+             * 与其静默出错，这里明确报错 */
+            if (t && t->tkind == MT_ARRAY && t->elem && t->elem->tkind == MT_ARRAY)
+                sema_err(s, x->base.loc, "multidimensional arrays are not supported yet");
             /* 定长数组 new Type[size]：size 必须为整数表达式 */
             if (t && t->tkind == MT_ARRAY && t->size) {
                 struct mc_type *st = check_expr(s, t->size);
