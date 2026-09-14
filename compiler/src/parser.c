@@ -495,7 +495,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
             struct mc_enum_const *ec = (struct mc_enum_const *)mk(MCN_ENUM_CONST, cn->loc);
             ec->name = strdupz(cn);
             if (pcur(p, 0, OP_ASSIGN)) { adv(p); ec->value = parse_expr(p); }
-            else if (pcur(p, 0, OP_LPAREN)) { adv(p); ec->value = parse_expr_list(p); }
+            else if (pcur(p, 0, OP_LPAREN)) { adv(p); ec->value = parse_expr_list(p); ec->is_data = 1; }
             append(&mhead, &mtail, (struct mc_node *)ec);
             if (pcur(p, 0, OP_COMMA)) adv(p);
         }

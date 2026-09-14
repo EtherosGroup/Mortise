@@ -142,7 +142,9 @@ struct mc_class {
 struct mc_enum_const {            /* 枚举常量 */
     struct mc_node base;
     char *name;
-    struct mc_node *value;        /* 可选：= expr 或 (args) 列表 */
+    struct mc_node *value;        /* `= 常量表达式`（sema 归一化为 MCN_INT_LIT）或 `(args)` 实参列表 */
+    int is_data;                  /* 1 = `Name(args)` 关联数据形式；0 = 纯值常量 */
+    long long ival;               /* sema 解析出的常量值（自动递增时不写 value） */
 };
 
 struct mc_annot_decl {

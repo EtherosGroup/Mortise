@@ -88,7 +88,10 @@ static struct mc_node *mk_node(enum mc_node_kind k)
 {
     size_t sz = sizeof(struct mc_node);
     switch (k) {
-        case MCN_METHOD: case MCN_FIELD: sz = sizeof(struct mc_member); break;
+        case MCN_METHOD: case MCN_FIELD: case MCN_CONSTRUCTOR:
+        case MCN_DESTRUCTOR: case MCN_TRANSFORM: case MCN_FROM:
+            sz = sizeof(struct mc_member); break;
+        case MCN_ENUM_CONST: sz = sizeof(struct mc_enum_const); break;
         case MCN_PARAM: sz = sizeof(struct mc_param); break;
         case MCN_MEMBER: case MCN_NS_MEMBER: sz = sizeof(struct mc_memberx); break;
         case MCN_RETURN: sz = sizeof(struct mc_return); break;
@@ -360,12 +363,119 @@ static int is_owning_type(struct mc_sema *s, const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY) return 0;
     if (is_basic_name(t->name)) return 0;
+    /* 枚举常量是模块级单例（编译期发射的静态对象），枚举值**不拥有**、不析构 */
+    {
+        struct mc_class *ec = find_class_by_name(s, t->name);
+        if (ec && ec->ckind == MCK_ENUM) return 0;
+    }
     struct mc_sym *cs = find_sym(s->global, t->name);
     if (cs && cs->kind == SYM_CLASS) {
         struct mc_class *c = (struct mc_class *)cs->node;
         return !c->is_copy;
     }
     return 0;
+}
+
+/* ---------- 枚举类（规范 7.4） ---------- */
+
+/* 在枚举类里查找常量；返回常量节点 */
+static struct mc_enum_const *find_enum_const(struct mc_class *c, const char *name)
+{
+    for (const struct mc_node *m = c ? c->members : NULL; m; m = m->next)
+        if (m->kind == MCN_ENUM_CONST && strcmp(((struct mc_enum_const *)m)->name, name) == 0)
+            return (struct mc_enum_const *)m;
+    return NULL;
+}
+
+/* 常量表达式的整数值（仅支持整数/字符字面量与一元负号 + 简单算术） */
+static int const_int_value(struct mc_node *n, long long *out)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_INT_LIT: *out = ((struct mc_int_lit *)n)->value; return 1;
+        case MCN_CHAR_LIT: {
+            const char *t = ((struct mc_ident *)n)->name;   /* 字符字面量文本（含引号） */
+            if (!t || !t[0]) return 0;
+            if (t[1] == '\\' && t[2]) {
+                char e = t[2];
+                *out = (e == 'n') ? '\n' : (e == 't') ? '\t' : (e == 'r') ? '\r' : (e == '0') ? 0 : e;
+            } else *out = (unsigned char)t[1];
+            return 1;
+        }
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            long long v;
+            if (u->op == OP_MINUS && const_int_value(u->operand, &v)) { *out = -v; return 1; }
+            if (u->op == OP_PLUS && const_int_value(u->operand, &v)) { *out = v; return 1; }
+            return 0;
+        }
+        case MCN_BINARY: {
+            struct mc_binary *b = (struct mc_binary *)n;
+            long long x, y;
+            if (!const_int_value(b->l, &x) || !const_int_value(b->r, &y)) return 0;
+            switch (b->op) {
+                case OP_PLUS: *out = x + y; return 1;
+                case OP_MINUS: *out = x - y; return 1;
+                case OP_STAR: *out = x * y; return 1;
+                case OP_SLASH: if (y) { *out = x / y; return 1; } return 0;
+                case OP_PERCENT: if (y) { *out = x % y; return 1; } return 0;
+                case OP_SHL: *out = x << y; return 1;
+                case OP_SHR: *out = x >> y; return 1;
+                case OP_AMP: *out = x & y; return 1;
+                case OP_PIPE: *out = x | y; return 1;
+                case OP_CARET: *out = x ^ y; return 1;
+                default: return 0;
+            }
+        }
+        default: return 0;
+    }
+}
+
+/* 枚举类预处理：解析常量的值（显式或自动递增），并合成 `self s32 __value;`
+ * 与 `transform s32 { return this.__value; }`，于是 `s32 x = Color.Red;` 走既有的
+ * transform 机制即可（无需在码生里为枚举特判转换） */
+static void prepare_enum(struct mc_sema *s, struct mc_class *c)
+{
+    long long next = 0;
+    int has_value = 0;
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_ENUM_CONST) continue;
+        struct mc_enum_const *ec = (struct mc_enum_const *)m;
+        if (ec->is_data) continue;                 /* 关联数据形式：值由构造器携带 */
+        long long v;
+        if (ec->value && const_int_value(ec->value, &v)) {
+            ec->ival = v;
+            has_value = 1;
+        } else if (ec->value) {
+            sema_err(s, ec->value->loc, "enum constant '%s' initializer is not a constant expression", ec->name);
+            continue;
+        } else {
+            if (!has_value) { ec->ival = next; has_value = 1; }
+            else ec->ival = next;
+        }
+        next = ec->ival + 1;
+    }
+    /* 合成 __value 字段与 transform（仅当存在纯值常量时；关联数据常量另论） */
+    struct mc_member *vf = (struct mc_member *)mk_node(MCN_FIELD);
+    vf->name = (char *)"__value";
+    vf->access = MA_PRIVATE;
+    vf->type = mk_primary("s32");
+    vf->base.next = c->members;
+    c->members = (struct mc_node *)vf;
+
+    struct mc_member *tf = (struct mc_member *)mk_node(MCN_TRANSFORM);
+    tf->access = MA_PUBLIC;
+    tf->type = mk_primary("s32");
+    /* 体内：return this.__value; */
+    struct mc_memberx *mem = (struct mc_memberx *)mk_node(MCN_MEMBER);
+    struct mc_node *thisn = mk_node(MCN_THIS);
+    mem->obj = thisn;
+    mem->name = (char *)"__value";
+    struct mc_return *ret = (struct mc_return *)mk_node(MCN_RETURN);
+    ret->value = (struct mc_node *)mem;
+    tf->body = (struct mc_node *)ret;
+    tf->base.next = c->members;
+    c->members = (struct mc_node *)tf;
 }
 
 /* 标记一个变量为已移动（仅当它是所有权类型变量）；借用期间移动报错 */
@@ -748,6 +858,24 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
+            /* `Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
+            if (m->obj && m->obj->kind == MCN_IDENT) {
+                const char *tn2 = ((struct mc_ident *)m->obj)->name;
+                struct mc_sym *cs2 = find_sym(s->cur, tn2);
+                if (cs2 && cs2->kind == SYM_CLASS) {
+                    struct mc_class *ec = (struct mc_class *)cs2->node;
+                    if (ec && ec->ckind == MCK_ENUM) {
+                        struct mc_enum_const *kc = find_enum_const(ec, m->name);
+                        if (!kc) {
+                            sema_err(s, n->loc, "enum '%s' has no constant '%s'", tn2, m->name);
+                            return NULL;
+                        }
+                        if (kc->is_data)
+                            sema_err(s, n->loc, "enum constant '%s' carries associated data (not supported yet)", m->name);
+                        return mk_primary(ec->name);      /* 常量的类型就是该枚举 */
+                    }
+                }
+            }
             struct mc_type *ot = check_expr(s, m->obj);
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
@@ -1039,6 +1167,24 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
         case MCN_CALL: return check_call(s, (struct mc_call *)n);
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
+            /* `Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
+            if (m->obj && m->obj->kind == MCN_IDENT) {
+                const char *en2 = ((struct mc_ident *)m->obj)->name;
+                struct mc_sym *es2 = find_sym(s->cur, en2);
+                if (es2 && es2->kind == SYM_CLASS) {
+                    struct mc_class *ec2 = (struct mc_class *)es2->node;
+                    if (ec2 && ec2->ckind == MCK_ENUM) {
+                        struct mc_enum_const *kc2 = find_enum_const(ec2, m->name);
+                        if (!kc2) {
+                            sema_err(s, n->loc, "enum '%s' has no constant '%s'", en2, m->name);
+                            return NULL;
+                        }
+                        if (kc2->is_data)
+                            sema_err(s, n->loc, "enum constant '%s' carries associated data (not supported yet)", m->name);
+                        return mk_primary(ec2->name);
+                    }
+                }
+            }
             struct mc_type *ot = check_expr(s, m->obj);
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
@@ -1512,6 +1658,7 @@ static void expand_annotations(struct mc_class *c)
 /* ---------- 类检查 ---------- */
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
+    if (c->ckind == MCK_ENUM) prepare_enum(s, c);   /* 常量取值 + 合成 __value 字段与 transform */
     expand_annotations(c);
     /* 泛型参数：设置类型参数作用域，验证约束存在 */
     struct mc_node *saved_tp = s->type_params;

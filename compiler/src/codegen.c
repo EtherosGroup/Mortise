@@ -689,10 +689,14 @@ static void build_class_layout(struct mc_class *c)
 }
 
 /* 收集所有类布局（在生成代码前调用） */
+static int g_has_enums = 0;
 static void collect_classes(const struct mc_node *root)
 {
     for (const struct mc_node *n = root; n; n = n->next)
-        if (n->kind == MCN_CLASS) build_class_layout((struct mc_class *)n);
+        if (n->kind == MCN_CLASS) {
+            if (((struct mc_class *)n)->ckind == MCK_ENUM) g_has_enums = 1;
+            build_class_layout((struct mc_class *)n);
+        }
     for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
         build_class_layout(s);
 }
@@ -733,14 +737,22 @@ static int class_is_copy(const char *name)
     return c ? c->is_copy : 0;
 }
 
-/* 无析构的普通类（非 copy / 非标量）→ 拥有 `new` 分配的堆块，退出作用域需 __free
+/* 是否为枚举类（规范 7.4）。枚举常量是编译期发射的**模块级单例静态对象**，
+ * 枚举值因此**不拥有**对象块、不参与析构/__free（会把 .data 里的单例释放掉） */
+static int class_is_enum(const char *name)
+{
+    struct mc_class *c = name ? find_mc_class(name) : NULL;
+    return c && c->ckind == MCK_ENUM;
+}
+
+/* 无析构的普通类（非 copy / 非标量 / 非枚举）→ 拥有 `new` 分配的堆块，退出作用域需 __free
  * 与运行时数组同模型：只有 `new` 初始化 / 从另一拥有块 move 而来的局部变量标记拥有；
  * 来自返回/形参/字段的值不标记拥有（避免字段持有 / getter 返回值导致双重释放） */
 static int type_is_owned_cls(const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY) return 0;
     struct mc_class *c = find_mc_class(t->name);
-    if (!c || c->is_copy) return 0;
+    if (!c || c->is_copy || c->ckind == MCK_ENUM) return 0;
     return !class_has_dtor(t->name);
 }
 
@@ -1025,6 +1037,14 @@ static const char *expr_class(struct cg_func *f, const struct mc_node *n)
 {
     if (!n) return NULL;
     if (n->kind == MCN_THIS) { struct cg_var *v = find_var(f, "this"); return v ? v->type_name : NULL; }
+    /* `Color.Red` 的类是 Color（对象是类型名） */
+    if (n->kind == MCN_MEMBER) {
+        struct mc_memberx *m = (struct mc_memberx *)n;
+        if (m->obj && m->obj->kind == MCN_IDENT) {
+            const char *en = ((struct mc_ident *)m->obj)->name;
+            if (class_is_enum(en)) return en;
+        }
+    }
     const struct mc_type *t = expr_type(f, n);
     return t ? class_type_name(t) : NULL;
 }
@@ -1043,6 +1063,11 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
         case MCN_NEW: return (const struct mc_type *)((struct mc_new *)n)->type;   /* `new T(...)` 的静态类型 */
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
+            /* `Color.Red`：静态类型就是枚举 Color（对象是类型名，不是值） */
+            if (m->obj && m->obj->kind == MCN_IDENT) {
+                const char *en = ((struct mc_ident *)m->obj)->name;
+                if (class_is_enum(en)) return class_name_type(en);
+            }
             const char *pc = expr_class(f, m->obj);
             return pc ? class_field_type(pc, m->name) : NULL;
         }
@@ -2683,6 +2708,14 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
+            /* `Color.Red`（枚举常量）：对象是**类型名**而非值 → 取编译期发射的静态单例地址 */
+            if (m->obj && m->obj->kind == MCN_IDENT) {
+                const char *en = ((struct mc_ident *)m->obj)->name;
+                if (class_is_enum(en)) {
+                    bfmt(b, "    lea rax, [.LEN_%s_%s]\n", en, m->name);
+                    break;
+                }
+            }
             /* 字段访问：解析对象表达式的类 → 字段偏移；对象指针经 gen_expr 得到（支持嵌套 / 下标 / 调用结果） */
             const char *cls = expr_class(f, m->obj);
             struct cg_class *c = cls ? find_class(cls) : NULL;
@@ -3822,6 +3855,30 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             /* 必须用 17 位有效数字（%.17g）：`%g` 只有 6 位，会把 1.099511627776e12
              * 写成 1.09951e+12 → 浮点字面量静默丢精度 */
             bfmt(b, ".LC%d:\n    .double %.17g\n", c->label, c->val);
+    }
+
+    /* 枚举常量单例（规范 7.4）：每个常量一个静态对象，布局与类实例一致
+     * （[0]=虚表指针、字段……、末尾一个拥有字段掩码字）。取值放在合成字段 `__value` 里，
+     * 于是 `s32 x = Color.Red;` 通过枚举的合成 `transform s32` 读 `this.__value` 即可
+     * 这些对象常驻 .data，**不**由任何变量拥有（见 class_is_enum / type_is_owned_cls） */
+    if (g_has_enums) {
+        braw(b, ".section .data\n");
+        for (struct cg_class *c = g_classes; c; c = c->next) {
+            if (!class_is_enum(c->name)) continue;
+            struct mc_class *mc = find_mc_class(c->name);
+            struct cg_field *vf = c->fields ? find_field(c, "__value") : NULL;
+            for (const struct mc_node *mm = mc ? mc->members : NULL; mm; mm = mm->next) {
+                if (mm->kind != MCN_ENUM_CONST) continue;
+                struct mc_enum_const *ec = (struct mc_enum_const *)mm;
+                bfmt(b, ".LEN_%s_%s:\n", c->name, ec->name);
+                bfmt(b, "    .quad .LVT_%s\n", c->name);
+                for (int off = 8; off < c->fields_size; off += 8) {
+                    if (vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
+                    else braw(b, "    .quad 0\n");
+                }
+                for (int off = c->fields_size; off < c->alloc_size; off += 8) braw(b, "    .quad 0\n");
+            }
+        }
     }
 
     /* 字符串常量池。每个字符串前面放一个「元素个数」头（不含结尾 '\0'），
