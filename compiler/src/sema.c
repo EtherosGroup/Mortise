@@ -85,8 +85,10 @@ struct unit_ctx {
     char *pkg;
     char *ns;
     struct import_ent *imports;
-    /* 库单元（规范 15.4.1）：`library package <路径>;` 或 `library namespace <名>;` 声明该单元编成 `.lib`
-     * `lib_path` 是库的**规范包路径**（元数据里的库身份，导入方按它索引）；`has_main` 记录本文件是否有入口 */
+    /* 库单元（规范 15.4.1）：`library namespace <名>;` 声明本文件的 namespace <名> **是库命名空间**
+     * （于是本单元按库编译）。库的**身份就是它的命名空间**：`lib_path` = `package + "." + namespace`
+     * （无 package 时就是 namespace 名），即元数据里的库路径、导入方索引它用的键
+     * `has_main` 记录本文件是否有入口（库单元不应有） */
     int is_library;
     char *lib_path;
     int has_main;
@@ -636,6 +638,16 @@ static int pkgeq(const char *a, const char *b)
 {
     if (!a || !*a) return !b || !*b;
     return b && strcmp(a, b) == 0;
+}
+
+/* 设置本文件的 namespace —— `namespace X;`（普通）与 `library namespace X;`（库命名空间）共用
+ * 一个文件只能属于一个 namespace（规范 5），两种声明形式混用同一名字由 nsrec 检查报错 */
+static void set_unit_ns(struct mc_sema *s, struct unit_ctx *u, const char *nm, mc_src_loc loc)
+{
+    if (u->ns && strcmp(u->ns, nm) != 0)
+        sema_err(s, loc, "file '%s' declares two different namespaces ('%s' and '%s'); "
+                         "a file belongs to exactly one namespace (规范 5)", u->file, u->ns, nm);
+    else if (!u->ns) u->ns = strdup(nm);
 }
 
 /* (pkg, ns) 是否存在（至少有一个顶层声明落在其中） */
@@ -2702,33 +2714,17 @@ static void collect_units(struct mc_sema *s, const struct mc_node *root)
             }
             case MCN_NAMESPACE: {
                 struct mc_ident *id = (struct mc_ident *)it;
-                if (u->ns && strcmp(u->ns, id->name) != 0)
-                    sema_err(s, it->loc,
-                             "file '%s' declares two different namespaces ('%s' and '%s'); "
-                             "a file belongs to exactly one namespace (规范 5)", u->file, u->ns, id->name);
-                else if (!u->ns) u->ns = strdup(id->name);
+                set_unit_ns(s, u, id->name, it->loc);
                 break;
             }
             case MCN_LIBRARY: {
-                /* 库单元声明（规范 15.4.1）。两种写法：
-                 *   library package <路径>;   规范写法 —— 同时**就是**本单元的 package（导入路径 = 包.命名空间）
-                 *   library namespace <名>;   既有写法 —— 只登记「该命名空间是库」（fixtures/lib.mortise 的用法）
-                 * 规范路径（元数据里的库身份）：library package 的路径 > (package + namespace) > library namespace 名 */
+                /* `library namespace <名>;`：本文件的 namespace 是 <名>，且该 namespace 是**库命名空间**
+                 * 库路径（元数据里的库身份）= `package + "." + namespace`（无 package 时为 namespace 名） */
                 struct mc_lexpath *lp = (struct mc_lexpath *)it;
                 u->is_library = 1;
                 u->lib_loc = it->loc;
-                if (lp->member && lp->nsegs >= 1) {
-                    char *p = join_segs(lp->segs, lp->nsegs);
-                    if (u->pkg && strcmp(u->pkg, p) != 0)
-                        sema_err(s, it->loc,
-                                 "library package '%s' 与文件的 package '%s' 不一致（库单元声明即本单元的包路径）",
-                                 p, u->pkg);
-                    else if (!u->pkg) u->pkg = p;
-                    else free(p);
-                    u->lib_path = u->pkg;
-                } else if (lp->nsegs >= 1 && lp->segs && lp->segs[0]) {
-                    u->lib_path = strdup(lp->segs[0]);
-                }
+                if (lp->nsegs >= 1 && lp->segs && lp->segs[0])
+                    set_unit_ns(s, u, lp->segs[0], it->loc);
                 break;
             }
             case MCN_IMPORT_SIMPLE: case MCN_IMPORT_NS: case MCN_IMPORT_STAR2: {
@@ -2853,7 +2849,8 @@ static void check_ns_pkg(struct mc_sema *s)
     }
 }
 
-/* 库单元检查（规范 15.4.1）：
+/* 库单元检查（规范 15.4.1 + 作者决定）：
+ *  - `library namespace X;` 声明的单元其 namespace 就是库的命名空间；
  *  - `library` 声明的单元**不应含 `main`**（库无入口）→ 报错；
  *  - 规范路径缺失时报错（导入方要靠它索引）；
  *  - 无 `main` 且无 `library` 的单元按**隐式库**处理（规范 15.4.1「无 main 默认按 .lib 处理」），不算错误
@@ -2867,6 +2864,7 @@ static void check_library_units(struct mc_sema *s, const struct mc_node *root)
             u->is_library = 2;   /* 2 = 隐式库（元数据仍标注） */
         }
         if (!u->lib_path) {
+            /* 库路径（规范 15.4.2 的「规范包路径」）：package + "." + namespace，无 package 时就是 namespace 名 */
             if (u->pkg && u->ns) {
                 size_t n = strlen(u->pkg) + strlen(u->ns) + 2;
                 char *p = (char *)malloc(n);
@@ -2878,14 +2876,7 @@ static void check_library_units(struct mc_sema *s, const struct mc_node *root)
                 u->lib_path = strdup(u->pkg);
             }
         }
-        if (!u->lib_path && u->is_library == 1) {
-            /* 显式 `library` 声明却推导不出版本路径 → 报错（导入方要靠它索引，规范 15.4.2） */
-            mc_src_loc loc = u->lib_loc;
-            for (const struct mc_node *n = root; n; n = n->next)
-                if (n->unit_id == u->unit_id) { loc = n->loc; break; }
-            sema_err(s, loc, "library unit '%s' has no package path: declare it with "
-                             "`library package <路径>;` (规范 15.4.1)", u->file);
-        } else if (!u->lib_path) {
+        if (!u->lib_path) {
             /* 隐式库（无 main、无 library 声明、也没有 package/namespace）：成员本来就是文件局部的，
              * 导不出任何东西，路径只用于元数据标识 → 用源文件名兜底，不报错 */
             const char *base = u->file;
@@ -2997,8 +2988,8 @@ static void check_top(struct mc_sema *s, const struct mc_node *root)
             /* library namespace <名>; / namespace <名>;：强制同名 namespace 统一为 library */
             case MCN_LIBRARY: {
                 struct mc_lexpath *lp = (struct mc_lexpath *)it;
-                /* `library package <路径>;` 的段是包路径而不是命名空间名，不参与「同名 namespace 统一为 library」检查 */
-                if (!lp->member && lp->nsegs >= 1 && lp->segs && lp->segs[0]) {
+                /* 同一个 namespace 的所有文件必须**统一**为 library（或统一为普通声明）——见下方 MCN_NAMESPACE 分支 */
+                if (lp->nsegs >= 1 && lp->segs && lp->segs[0]) {
                     const char *nm = lp->segs[0];
                     struct nsrec *r = find_nsrec(s, nm);
                     if (r && !r->is_library) {

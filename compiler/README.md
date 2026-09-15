@@ -55,7 +55,8 @@
 > 另修：构造调用 `T(args)` 实参被求值两次（副作用翻倍）、`ns::f()` 返回浮点时宽度判成整数、
 > 内置汇编器把未定义符号静默编成地址 0（现在直接报 `undefined symbol`）。
 >
-> 本批：**`.lib` 动态库阶段 1**（规范 15.4）——`library package <路径>;` 或
+> 本批：**`.lib` 动态库阶段 1**（规范 15.4）——`library namespace <名>;`
+> （本文件的 namespace 即库命名空间；同一 namespace 的所有文件都必须统一为 library）或
 > 无 `main` 的单元按**库单元**编译，`mortisec --obj` 产出 **ET_REL 目标文件 + `.mortise` 元数据段**
 > （头/库路径/依赖清单/符号表(签名+可见性)/类型表(布局+字段+方法+虚表槽+枚举常量)）。
 > 库**不实现运行时**：`__alloc`/`__free`/`__throw`/… 留作**未定义外部引用**由应用单元提供，
@@ -196,12 +197,16 @@
 - **`transform` / `from` 语义**：`transform` 体内 `v` 即 `this`；`from` 体内 `construct v1, v2, v3;`
   是 `return new <本类>(v1, v2, v3);` 的简写，`v1..` 为 `this` 的字段。
 
-- **动态库 `.lib`**：`library namespace <名>;` 声明该命名的 namespace 编成 `.lib`（无 `main` 默认按库处理）。
-  要求同编译单元内**所有同名 namespace 都必须统一为 library**（普通 `namespace <名>;` 与 `library namespace <名>;`
-  混用会报一致性错误）；`.lib` 的多文件合并编译为后续工作。
-  `.lib` = 单一 ELF 共享对象 + `.mortise` 元数据段（符号/类型/所有权签名、泛型实例、注解表、
-  syscall 登记、依赖清单、ABI 版本）。查找顺序：本工程源码 > 系统库目录，缺则编译期报错。
-  详见 `mortise-spec.md` 第 15.4 节。
+- **动态库 `.lib`（阶段 1 已实现）**：`library namespace <名>;` —— 它**就是本文件的 namespace 声明**，
+  同时把该 namespace 标记为**库命名空间**（于是本单元按库编译；无 `main` 的单元也默认按库处理）。
+  **一致性要求**：一个 namespace 被声明为 library 后，同 namespace 的**所有文件**都必须用
+  `library namespace` 声明（与普通 `namespace <名>;` 混用会报声明冲突）。
+  产出为 **ET_REL 目标文件 + `.mortise` 元数据段**（`mortisec --obj`）：符号表（签名 + 可见性 + 包/命名空间）、
+  类型表（类布局 / 字段偏移 / 方法 / 虚表槽 / 枚举常量）、库规范路径、依赖清单、ABI 版本；库**不实现运行时**
+  （`__alloc`/`__free`/`__throw`/… 留作未定义引用，由应用单元提供）。规范 15.4.1 的 `library package <路径>;`
+  **有意不支持**（作者决定）。查找顺序（本工程源码 > 系统库目录 > `--libdir`，缺则编译期报错）、
+  ET_DYN 共享对象 + 运行期动态绑定、应用侧读元数据做跨单元类型检查 = **阶段 2/3**
+  与 `mortise-spec.md` 第 15.4 节。
 
 ## 构建与测试
 
@@ -273,7 +278,9 @@ make test-lib      # 库单元回归（--obj 出 ET_REL + 元数据段；两条�
   文件局部（无 namespace）声明不做符号 mangle → 同一单元内两条同名文件局部声明会报错（提示加命名空间）；
   成员级（字段/方法）的访问修饰符尚未强制（只强制顶层声明）；`extends`/`implements` 后的父类/接口名不支持
   `ns::Type` 限定写法；`ns::` 限定路径不支持多段（`a.b::f`）。
-- 已知限制（库，规范 15.4 阶段 1）：库单元已能产出 ET_REL 目标文件 + `.mortise` 元数据段（`--obj`），
+- 已知限制（库，规范 15.4 阶段 1）：库声明**只有** `library namespace <名>;` 一种形式（本文件的 namespace
+  即库命名空间，同 namespace 的所有文件必须统一为 library）；规范 15.4.1 写的 `library package <路径>;`
+  **有意不支持**（作者决定，出现即解析报错）。库单元已能产出 ET_REL 目标文件 + `.mortise` 元数据段（`--obj`），
   但**应用侧还不能从元数据解析库符号**——`import` 目前只在本单元的 AST 里查找，跨单元 `import` 需要阶段 2 的
   元数据读取器；阶段 3 的 ET_DYN 共享对象 + 运行期动态绑定未做（Tenon loader 不在本仓库）。
   另外：虚表符号（`.LVT_*`）目前是目标文件内的**本地**符号，因此跨单元 `new 库里的类` 与跨单元异常分派

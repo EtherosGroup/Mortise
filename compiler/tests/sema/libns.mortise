@@ -1,6 +1,17 @@
+/* library namespace <名>;：本文件的 namespace 是 <名>，且该 namespace 是库命名空间 →
+ * 本单元按库编译（无 main 的库单元），成员都在该命名空间里 */
 library namespace toolfottenon;
 
-namespace service;
+public interface Writer {
+    u64 write(u32 win, char[] data);
+}
 
-class Foo {
+public final class Handle {
+    self u32 id;
+    Handle(u32 i) {
+        this.id = i;
+    }
+    u32 getId() {
+        return this.id;
+    }
 }

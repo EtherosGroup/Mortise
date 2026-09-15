@@ -1,5 +1,0 @@
-/* library package 声明的路径就是本单元的包路径，与文件的 package 冲突时报警 */
-package other.pkg;
-library package demo.x;
-namespace nx;
-s32 f() { return 1; }

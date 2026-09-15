@@ -1,5 +1,5 @@
 /* library 声明的单元不应含 main（库无入口，规范 15.4.1） */
-library package demo.x;
-namespace nx;
+package demo.x;
+library namespace nx;
 s32 f() { return 1; }
 s32 main() { return 0; }

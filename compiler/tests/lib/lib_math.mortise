@@ -1,9 +1,11 @@
-/* 库单元（规范 15.4）：`library package <路径>;` 明确本单元编成 .lib，无 `main`
+/* 库单元（规范 15.4）：`library namespace <名>;` —— 本文件的 namespace 是 <名>，
+ * 且该 namespace 是**库命名空间**（本单元按库编译），无 `main`
+ * 库的规范路径（元数据里的库身份）= `<package>.<namespace>` = `demo.lib.libmath`
  * 编成 ET_REL 目标文件 + `.mortise` 元数据段（mortisec --obj）
  * 库**不**实现运行时（__alloc/__free/__throw/...）——那些符号留作未定义外部引用，
  * 由应用单元（或 loader）提供，于是链接后全局只有一个堆与清理链 */
-library package demo.lib;
-namespace libmath;
+package demo.lib;
+library namespace libmath;
 
 public s32 triple(s32 x) { return x * 3; }
 

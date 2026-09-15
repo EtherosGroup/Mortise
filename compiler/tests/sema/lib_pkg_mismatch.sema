@@ -1,2 +1,0 @@
-sema error: line 3 col 0: library package 'demo.x' 与文件的 package 'other.pkg' 不一致（库单元声明即本单元的包路径）
-semantic check failed: 1 error(s)

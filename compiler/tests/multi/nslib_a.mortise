@@ -1,0 +1,4 @@
+/* 库命名空间 libx：它的**所有**文件都必须用 `library namespace libx;` 声明 */
+package demo;
+library namespace libx;
+public s32 f() { return 1; }

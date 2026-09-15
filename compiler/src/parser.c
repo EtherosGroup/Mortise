@@ -1007,29 +1007,19 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
             return (struct mc_node *)lp;
         }
         case MTC_KW_LIBRARY: {
-            /* 库单元声明（规范 15.4.1）：
-             *   library package <路径>;    —— 规范写法：该单元编成 .lib，路径为规范包路径
-             *   library namespace <名>;    —— 既有写法（tests/fixtures/lib.mortise）：同名的 namespace 统一为库
-             * 两者都表示「本单元是库单元」；路径/名称与单元自身的 package/namespace 的一致性由 sema 检查 */
+            /* `library namespace <名>;` —— 声明本文件的 namespace 是 <名>，且该 namespace 是**库命名空间**
+             * （本单元按库编译，规范 15.4.1）。库的**身份就是它的命名空间**：声明为 library 的 namespace，
+             * 其所有文件都必须用这一形式声明（不能与普通 `namespace <名>;` 混用，见 sema 的 nsrec 检查）
+             * 规范 15.4.1 写的 `library package <路径>;` **有意不支持**（作者决定，只有 namespace 形式） */
             adv(p);
+            if (!kcur(p, 0, MTC_KW_NAMESPACE)) { set_err("expected 'namespace' after 'library'"); return NULL; }
+            adv(p);
+            const mc_token *lnm = expect_ident(p);
             struct mc_lexpath *lp = (struct mc_lexpath *)mk(MCN_LIBRARY, t->loc);
-            if (kcur(p, 0, MTC_KW_NAMESPACE)) {
-                adv(p);
-                const mc_token *lnm = expect_ident(p);
-                if (lnm) {
-                    lp->nsegs = 1;
-                    lp->segs = (char **)calloc(1, sizeof(char *));
-                    lp->segs[0] = strdupz(lnm);
-                }
-                lp->member = NULL;               /* member 复用为「种类」标记：NULL = namespace 形式 */
-            } else {
-                /* library package <点分路径>; —— 段允许关键字（与 import/package 同一套规则） */
-                if (!kcur(p, 0, MTC_KW_PACKAGE)) { set_err("expected 'package' or 'namespace' after 'library'"); return NULL; }
-                adv(p);
-                struct mc_lexpath *pp = parse_path_segs(p);
-                lp->segs = pp->segs;
-                lp->nsegs = pp->nsegs;
-                lp->member = (char *)"package";  /* 种类标记：package 形式 */
+            if (lnm) {
+                lp->nsegs = 1;
+                lp->segs = (char **)calloc(1, sizeof(char *));
+                lp->segs[0] = strdupz(lnm);
             }
             expect_punct(p, OP_SEMI);
             return (struct mc_node *)lp;
