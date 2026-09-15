@@ -150,7 +150,7 @@ int main(int argc, char **argv)
 {
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout） */
-    int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0;
+    int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int bounds_check = 0;
     const char *inputs[64];
     int ninputs = 0;
@@ -161,6 +161,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--check") == 0) check_mode = 1;
         else if (strcmp(a, "--emit") == 0) emit_mode = 1;
         else if (strcmp(a, "--elf") == 0) elf_mode = 1;
+        else if (strcmp(a, "--obj") == 0) obj_mode = 1;   /* ET_REL 目标文件（库单元 / 可链接单元） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }
@@ -172,8 +173,11 @@ int main(int argc, char **argv)
     }
     if (ninputs == 0) {
         fprintf(stderr,
-                "usage: %s [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...\n"
-                "       multiple input files are compiled together into one unit\n", argv[0]);
+                "usage: %s [--parse|--check|--emit|--elf|--obj] [-o <out>] <file.mortise>...\n"
+                "       multiple input files are compiled together into one unit\n"
+                "       --elf  : 可执行 ELF（ET_EXEC，需要 main）\n"
+                "       --obj  : 可链接目标文件（ET_REL）；无 main 的单元按库单元编译\n"
+                "                （规范 15.4.1）并附加 .mortise 元数据段\n", argv[0]);
         return 2;
     }
 
@@ -194,36 +198,47 @@ int main(int argc, char **argv)
         int errs = mc_sema_check(root);
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
         else printf("semantic check passed\n");
-    } else if (emit_mode || elf_mode) {
+    } else if (emit_mode || elf_mode || obj_mode) {
         int errs = mc_sema_check(root);
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
-        else if (!has_main(root)) {
-            /* 没有入口：规范 15.4.1 里无 `main` 的单元默认是库（.lib），此处先明确报错 */
-            fprintf(stderr, "error: no entry point 'main' in the translation unit "
-                            "(a library unit without main is not supported yet)\n");
-            rc = 1;
-        } else {
-            mc_codegen_set_bounds_check(bounds_check);
-            char *asm_text = mc_codegen(root);
-            if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
-            else {
-                FILE *out = stdout;
-                if (outpath && !(out = fopen(outpath, "wb"))) {
-                    fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
-                } else if (elf_mode) {
-                    char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
-                    if (mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf) != 0) {
-                        fprintf(stderr, "elf assemble failed: %s\n", errbuf);
-                        rc = 1;
+        else {
+            /* 规范 15.4.1：含 `main` → 可执行单元；无 `main` → 库单元（`.lib`）
+             * 库单元不发射 `_start`/运行时实现（运行时符号留作未定义引用，由应用单元提供），
+             * 并额外发射 `.mortise` 元数据段 */
+            int is_lib = !has_main(root);
+            if (elf_mode && is_lib) {
+                fprintf(stderr, "error: this unit has no 'main' → it is a library unit (规范 15.4.1); "
+                                "a library cannot be assembled into an executable.\n"
+                                "       use `--obj` to emit a linkable object with .mortise metadata, "
+                                "or add a 'main' function.\n");
+                rc = 1;
+            } else {
+                mc_codegen_set_bounds_check(bounds_check);
+                mc_codegen_set_library(is_lib);
+                char *asm_text = mc_codegen(root);
+                if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
+                else {
+                    FILE *out = stdout;
+                    if (outpath && !(out = fopen(outpath, "wb"))) {
+                        fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
+                    } else if (elf_mode || obj_mode) {
+                        char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
+                        int aerr = obj_mode
+                            ? mc_elf_assemble_obj(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
+                            : mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf);
+                        if (aerr != 0) {
+                            fprintf(stderr, "elf assemble failed: %s\n", errbuf);
+                            rc = 1;
+                        } else {
+                            if (fwrite(elf, 1, elflen, out) != elflen) { fprintf(stderr, "write failed\n"); rc = 1; }
+                            free(elf);
+                        }
                     } else {
-                        if (fwrite(elf, 1, elflen, out) != elflen) { fprintf(stderr, "write failed\n"); rc = 1; }
-                        free(elf);
+                        fputs(asm_text, out);
                     }
-                } else {
-                    fputs(asm_text, out);
+                    if (out != stdout) fclose(out);
+                    free(asm_text);
                 }
-                if (out != stdout) fclose(out);
-                free(asm_text);
             }
         }
     } else {

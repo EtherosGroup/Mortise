@@ -87,7 +87,43 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib
+
+# ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
+# 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
+# 然后用 ld 把「库对象 + 运行时对象 + 手写调用方」链接成可执行文件并断言退出码。
+# 断言还检查元数据段存在且内容包含导出的限定符号名（readelf -p .mortise）。
+test-lib: $(BIN)
+	@fail=0; \
+	base=tests/lib/lib_math; \
+	want=$$(cat $$base.exit); \
+	$(BIN) --elf $$base.mortise > /dev/null 2>&1 && { echo "FAIL(lib): --elf 不该接受库单元（应提示用 --obj）"; fail=1; }; \
+	$(BIN) --check tests/sema/lib_main.mortise > /dev/null 2>&1 && { echo "FAIL(lib): library + main 应报错"; fail=1; }; \
+	$(BIN) --obj $$base.mortise -o tests/lib/lib_math.o || { echo "FAIL(lib): emit obj"; fail=1; }; \
+	$(BIN) --obj tests/lib/lib_runtime_app.mortise -o tests/lib/lib_runtime_app.o || { echo "FAIL(lib): emit runtime obj"; fail=1; }; \
+	gcc -c tests/lib/caller.s -o tests/lib/caller.o 2>/dev/null || { echo "FAIL(lib): assemble caller"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e start_here -o tests/lib/libprog.elf tests/lib/caller.o tests/lib/lib_runtime_app.o tests/lib/lib_math.o 2>/dev/null || { echo "FAIL(lib): link"; fail=1; }; \
+	  ./tests/lib/libprog.elf; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(lib): $$base.mortise (exit $$got)"; else echo "FAIL(lib): exit $$got, want $$want"; fail=1; fi; \
+	  readelf -S tests/lib/lib_math.o 2>/dev/null | grep -q '\.mortise' || { echo "FAIL(lib): 缺少 .mortise 段"; fail=1; }; \
+	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
+	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
+	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \
+	fi; \
+	$(BIN) --emit $$base.mortise > tests/lib/lib_math.s || { echo "FAIL(libgcc): emit"; fail=1; }; \
+	$(BIN) --emit tests/lib/lib_runtime_app.mortise > tests/lib/lib_runtime_app.s || { echo "FAIL(libgcc): emit"; fail=1; }; \
+	sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' tests/lib/lib_runtime_app.s; \
+	gcc -c tests/lib/lib_math.s -o tests/lib/lib_math_gcc.o 2>/dev/null || { echo "FAIL(libgcc): gcc -c lib"; fail=1; }; \
+	gcc -c tests/lib/lib_runtime_app.s -o tests/lib/lib_runtime_app_gcc.o 2>/dev/null || { echo "FAIL(libgcc): gcc -c app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e start_here -o tests/lib/libprog2.elf tests/lib/caller.o tests/lib/lib_runtime_app_gcc.o tests/lib/lib_math_gcc.o 2>/dev/null || { echo "FAIL(libgcc): link"; fail=1; }; \
+	  ./tests/lib/libprog2.elf; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(libgcc): $$base.mortise (exit $$got)"; else echo "FAIL(libgcc): exit $$got, want $$want"; fail=1; fi; \
+	  readelf -p .mortise tests/lib/lib_math_gcc.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter' || { echo "FAIL(libgcc): 元数据不一致"; fail=1; }; \
+	  rm -f tests/lib/lib_math.s tests/lib/lib_runtime_app.s tests/lib/lib_math.o tests/lib/lib_runtime_app.o tests/lib/lib_math_gcc.o tests/lib/lib_runtime_app_gcc.o tests/lib/caller.o tests/lib/libprog.elf tests/lib/libprog2.elf; \
+	fi; \
+	exit $$fail
 
 # ---- 越界检查回归（--bounds-check，默认关闭）：tests/bounds/*.mortise + *.exit ----
 test-bounds: $(BIN)
@@ -167,4 +203,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds clean
+.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib clean

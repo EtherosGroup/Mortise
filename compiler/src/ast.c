@@ -214,7 +214,12 @@ void mc_ast_print(const struct mc_node *root, int level)
     for (const struct mc_node *it = root; it; it = it->next) {
         switch (it->kind) {
             case MCN_PACKAGE:  fputs("package ", stdout); dump_path((struct mc_lexpath *)it); fputs(";\n", stdout); break;
-            case MCN_LIBRARY:  fputs("library namespace ", stdout); dump_path((struct mc_lexpath *)it); fputs(";\n", stdout); break;
+            case MCN_LIBRARY: {
+                struct mc_lexpath *lp = (struct mc_lexpath *)it;
+                /* member 复用为种类标记：NULL = `library namespace <名>;`； = `library package <路径>;` */
+                fputs(lp->member ? "library package " : "library namespace ", stdout);
+                dump_path(lp); fputs(";\n", stdout); break;
+            }
             case MCN_NAMESPACE: fputs("namespace ", stdout); fputs(((struct mc_ident *)it)->name, stdout); fputs(";\n", stdout); break;
             case MCN_IMPORT_SIMPLE: {
                 fputs("import ", stdout); dump_path((struct mc_lexpath *)it);

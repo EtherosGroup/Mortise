@@ -467,6 +467,8 @@ static struct mc_class *specialize_class(const struct mc_class *c, const struct 
     /* 特化体的**发射符号名**同样带上命名空间前缀：`namespace math; class Box<T>` →
      * `myapp$math$Box$s32`（前缀来自基类的 symname，后缀是类型实参 mangle） */
     nc->symname = mangle_class_name(c->symname ? c->symname : c->name, gargs);
+    nc->decl_pkg = c->decl_pkg;   /* 特化体继承基类的声明信息（元数据导出与可见性判定要用） */
+    nc->decl_ns = c->decl_ns;
     nc->parent = c->parent ? strdup(c->parent) : NULL;
     nc->implements = clone_list(c->implements, NULL, NULL);
     const struct mc_node *gparams = c->generics ? c->generics->params : NULL;
@@ -931,6 +933,13 @@ static void emit_bounds_check(struct buf *b, int is_signed)
     braw(b, "    call __bounds_fail\n");          /* 不返回 */
     bfmt(b, ".L%d:\n", lok);
 }
+
+/* 库单元模式（规范 15.4.1）：不发射 `_start` 与运行时实现 —— 库只引用运行时符号
+ * （__alloc/__free/__throw/... 留作**未定义外部符号**，由应用单元或 loader 提供），
+ * 于是链接后全局只有一个堆/清理链，跨单元的对象分配与释放仍然一致
+ * 库单元还会额外发射 `.mortise` 元数据段（见 emit_metadata） */
+static int g_library_mode = 0;
+void mc_codegen_set_library(int on) { g_library_mode = on; }
 
 /* 正在生成某个 `from <T> v {...}` 体内码时的本类名（供 `construct ...` 简写使用） */
 static const char *g_conv_from_cls = NULL;
@@ -4120,78 +4129,9 @@ static const char *entry_sym(const struct mc_node *root)
     return "main";
 }
 
-/* 生成整个程序 */
-static void gen_program(struct buf *b, const struct mc_node *root)
+/* 运行时：异常回绕链 + 可释放堆分配器 + 越界助手（库单元跳过，见 g_library_mode） */
+static void emit_runtime(struct buf *b)
 {
-    braw(b, ".intel_syntax noprefix\n");
-    braw(b, ".global _start\n");
-    braw(b, "_start:\n");
-    braw(b, "    xor edi, edi\n    xor esi, esi\n");
-    if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 关联数据常量单例的初始化 */
-    bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
-    braw(b, "    hlt\n");
-    /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段
-     * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识。） */
-    if (g_has_enum_data) {
-        braw(b, "__enum_init:\n");
-        braw(b, "    push rbp\n    mov rbp, rsp\n");
-        for (const struct mc_node *n = g_root; n; n = n->next) {
-            if (n->kind != MCN_CLASS) continue;
-            struct mc_class *c = (struct mc_class *)n;
-            if (c->ckind != MCK_ENUM) continue;
-            int has_ctor = 0;
-            for (const struct mc_node *mm = c->members; mm; mm = mm->next)
-                if (mm->kind == MCN_CONSTRUCTOR) { has_ctor = 1; break; }
-            if (!has_ctor) continue;
-            for (const struct mc_node *mm = c->members; mm; mm = mm->next) {
-                if (mm->kind != MCN_ENUM_CONST) continue;
-                struct mc_enum_const *ec = (struct mc_enum_const *)mm;
-                if (!ec->is_data) continue;
-                int nargs = 0;
-                const struct mc_node *args[MC_MAX_ARGS];
-                for (struct mc_node *q = ec->value; q && nargs < MC_MAX_ARGS; q = q->next) args[nargs++] = q;
-                for (int k = nargs - 1; k >= 0; k--) {
-                    const struct mc_node *a = args[k];
-                    if (a->kind == MCN_FLOAT_LIT) {
-                        int lc = add_fconst(((struct mc_float_lit *)a)->value);
-                        bfmt(b, "    movsd xmm0, [.LC%d]\n", lc);
-                        braw(b, "    sub rsp, 8\n    movsd [rsp], xmm0\n");
-                    } else if (a->kind == MCN_STRING_LIT) {
-                        int lc2 = add_sconst(((struct mc_str_lit *)a)->text);
-                        bfmt(b, "    lea rax, [.LS%d]\n", lc2);
-                        braw(b, "    push rax\n");
-                    } else {
-                        long long v = 0;
-                        if (a->kind == MCN_INT_LIT) v = ((struct mc_int_lit *)a)->value;
-                        else if (a->kind == MCN_CHAR_LIT) v = char_lit_value(((struct mc_str_lit *)a)->text);
-                        else if (a->kind == MCN_BOOL_LIT) v = strcmp(((struct mc_ident *)a)->name, "true") == 0;
-                        else if (a->kind == MCN_NULL_LIT) v = 0;
-                        else if (a->kind == MCN_UNARY && ((struct mc_unary *)a)->op == OP_MINUS) {
-                            struct mc_node *op = ((struct mc_unary *)a)->operand;
-                            v = (op->kind == MCN_INT_LIT) ? -((struct mc_int_lit *)op)->value : 0;
-                        }
-                        bfmt(b, "    mov eax, %lld\n", v);
-                        braw(b, "    push rax\n");
-                    }
-                }
-                /* 弹出实参：rdi 留给 this，故整数实参从 rsi 起（与普通方法调用一致） */
-                int ireg2 = 1, xreg2 = 0;
-                const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
-                const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
-                for (int k = 0; k < nargs; k++) {
-                    if (args[k]->kind == MCN_FLOAT_LIT) {
-                        if (xreg2 < 8) bfmt(b, "    movsd %s, [rsp]\n    add rsp, 8\n", xregs[xreg2++]);
-                    } else if (ireg2 < 6) {
-                        bfmt(b, "    pop %s\n", iregs[ireg2++]);
-                    }
-                }
-                bfmt(b, "    lea rdi, [.LEN_%s_%s]\n", csym(c->name), ec->name);   /* this = 单例 */
-                bfmt(b, "    call %s_ctor\n", csym(c->name));
-            }
-        }
-        braw(b, "    leave\n    ret\n");
-    }
-
     /* 异常运行时 —— 作用域感知回绕
      * __exc_top：try 异常帧链（setjmp 上下文 + 清理边界 + 落地 handler），用于 catch 落地
      * __cleanup_top：作用域/函数清理帧链（持有作用域拥有的变量），回绕时逐帧析构
@@ -4210,6 +4150,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, ".global __exc_is_obj\n");
     braw(b, "__exc_is_obj:\n    .zero 8\n");   /* 抛出值是否为类实例（1=对象指针 / 0=标量或浮点位模式） */
     braw(b, ".section .text\n");
+    braw(b, ".global __setjmp_save\n");
     braw(b, "__setjmp_save:\n");
     /* 保存**调用点**的 rsp（try 帧基址）：进入函数后 rsp 已被 call 压入返回地址而下移 8 字节，
      * 必须 +8 才是调用点值——否则落地时 `mov rsp,[rsi]` 会低 8 字节，`add rsp,48` 便偏 8 字节
@@ -4222,11 +4163,13 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, "    mov [rdi+16], rax\n");
     braw(b, "    xor eax, eax\n");
     braw(b, "    ret\n");
+    braw(b, ".global __throw\n");
     braw(b, "__throw:\n");
     braw(b, "    mov [rip + __exc_value], rax\n");   /* 保存抛出值（跨清理帧存活） */
     braw(b, "    mov rsi, [rip + __exc_top]\n");     /* rsi = 最内层 try 帧 */
     braw(b, "    test rsi, rsi\n");
     braw(b, "    jz .Lthrow_uncaught\n");
+    braw(b, ".global __throw_clean\n");   /* 库单元的清理帧 handler 会跨对象引用它 */
     braw(b, "__throw_clean:\n");
     /* 每轮都从 try 帧重读边界：清理 handler 会破坏 rax/rsi（调用 __free/析构），
      * 若只加载一次则后续轮次比较会用到被破坏的边界值导致过度回绕 */
@@ -4247,17 +4190,20 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, "    mov eax, 60\n");
     braw(b, "    syscall\n");
     /* 浮点异常抛出：位模式已由抛出点 `movsd [__exc_value], xmm0` 存好，此处不再存 rax */
+    braw(b, ".global __throw_f\n");
     braw(b, "__throw_f:\n");
     braw(b, "    mov rsi, [rip + __exc_top]\n");
     braw(b, "    test rsi, rsi\n");
     braw(b, "    jz .Lthrow_uncaught\n");
     braw(b, "    jmp __throw_clean\n");
     /* 未被任何 catch 命中 → 原值继续向外传播（异常值与 is_obj 标记保持不变） */
+    braw(b, ".global __rethrow\n");
     braw(b, "__rethrow:\n");
     braw(b, "    mov rax, [rip + __exc_value]\n");
     braw(b, "    jmp __throw\n");
     /* 异常类型匹配（is-a）：rdi = 对象指针，rsi = 目标类虚表 → eax = 1/0
      * 沿「父类虚表链」逐级比对，并检查每级的 implements 接口虚表列表（虚表布局见 .LVT_* 发射处） */
+    braw(b, ".global __exc_matches\n");
     braw(b, "__exc_matches:\n");
     braw(b, "    mov rax, [rdi]\n");                       /* vt = obj->vtable */
     braw(b, ".Lem_chain:\n");
@@ -4352,11 +4298,283 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     braw(b, "    ret\n");
     if (g_bounds_check) {
         /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
+        braw(b, ".global __bounds_fail\n");
         braw(b, "__bounds_fail:\n");
         braw(b, "    mov edi, 134\n");
         braw(b, "    mov eax, 60\n");
         braw(b, "    syscall\n");
     }
+}
+
+/* ---------- `.mortise` 元数据段（规范 15.4.4）----------
+ * 阶段 1 用**文本格式**：每行一条记录、NUL 结尾（容器将来换成 ET_DYN 共享对象时内容不变）
+ * 只导出**非文件局部**（有 namespace）的顶层声明 —— 规范 5：没有 namespace 的成员无法被其他文件访问
+ * 导入方（阶段 2）靠它做跨单元的类型/可见性/所有权检查与链接；运行时符号（__alloc/__free/...）
+ * 不在库内实现，故记录 `dep runtime`（由应用单元或 loader 提供，见 g_library_mode）
+ *
+ * 记录格式（字段以空白分隔，`-` 表示空）：
+ *   MORTISE <abi> <arch> <endian>
+ *   path <库规范路径>            unit <源文件>
+ *   dep runtime
+ *   fn  <sym> <vis> <pkg> <ns> <name> <ret> <n> <t1> ...
+ *   cls <sym> <kind> <vis> <pkg> <ns> <name> <alloc> <fsize> <copy> <dtor> <parent> <nfield> <nmethod>
+ *   fld <cls> <name> <off> <size> <type>
+ *   mth <cls> <kind> <name> <slot> <symbol> <ret> <n> <t1> ...
+ *   vtb <cls> <nslot>
+ *   enumc <cls> <name> <value>
+ */
+static void meta_type_into(const struct mc_type *t, char *buf, int n)
+{
+    if (!t) { snprintf(buf, n, "-"); return; }
+    if (t->tkind == MT_PRIMARY) { mangle_type_into(t, buf, n); return; }   /* 含泛型实参（Foo$s32） */
+    char e[200];
+    meta_type_into(t->elem, e, sizeof e);
+    snprintf(buf, n, "%s%s", e, t->tkind == MT_PTR ? "*" : (t->tkind == MT_REF ? "&" : "[]"));
+}
+
+/* 一行文本 → `.asciz`（转义 \ 与 "；换行写进字符串本身） */
+static void meta_emit_line(struct buf *b, const char *text)
+{
+    braw(b, "    .asciz \"");
+    for (const char *p = text; *p; p++) {
+        if (*p == '"' || *p == '\\') bfmt(b, "\\%c", *p);
+        else if (*p == '\n') braw(b, "\\n");
+        else bfmt(b, "%c", *p);
+    }
+    braw(b, "\"\n");
+}
+
+static const char *vis_name(enum mc_access a)
+{
+    switch (a) {
+        case MA_PUBLIC: return "public";
+        case MA_PRIVATE: return "private";
+        case MA_SELF: return "self";
+        default: return "package";
+    }
+}
+
+static void meta_class_kind(const struct mc_class *c, char *buf, int n)
+{
+    const char *k = c->ckind == MCK_INTERFACE ? "interface" :
+                    (c->ckind == MCK_ABSTRACT ? "abstract" :
+                     (c->ckind == MCK_ENUM ? "enum" : (c->is_copy ? "copy" : "class")));
+    snprintf(buf, n, "%s", k);
+}
+
+static void emit_metadata(struct buf *b, const struct mc_node *root)
+{
+    braw(b, ".section .mortise,\"a\",@progbits\n");   /* SHF_ALLOC（规范 15.4.3）：随 ELF 加载，只读 */
+    char line[1024], t1[256], t2[256];
+    meta_emit_line(b, "MORTISE 1 x86_64 little");
+    /* path / unit：semA 把库的规范路径记在 unit 上下文里。codegen 侧从声明信息重建：
+     * path = 各声明共同的 pkg.ns；unit = 源文件名 */
+    {
+        const char *fpkg = NULL, *fns = NULL, *file = NULL;
+        for (const struct mc_node *n = root; n; n = n->next) {
+            const char *p = NULL, *q = NULL;
+            if (n->kind == MCN_CLASS) { p = ((struct mc_class *)n)->decl_pkg; q = ((struct mc_class *)n)->decl_ns; }
+            else if (n->kind == MCN_METHOD) { p = ((struct mc_member *)n)->decl_pkg; q = ((struct mc_member *)n)->decl_ns; }
+            else continue;
+            if (!file) file = n->src_file;
+            if (q && !fns) { fns = q; fpkg = p; }
+        }
+        if (fns) snprintf(line, sizeof line, "path %s%s%s", fpkg ? fpkg : "", fpkg ? "." : "", fns);
+        else snprintf(line, sizeof line, "path -");
+        meta_emit_line(b, line);
+        snprintf(line, sizeof line, "unit %s", file ? file : "-");
+        meta_emit_line(b, line);
+    }
+    meta_emit_line(b, "dep runtime");
+
+    /* 顶层函数（规范 15.4.4 符号表）：只导出有 namespace 的（文件局部成员在单元外不可见） */
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_METHOD) continue;
+        const struct mc_member *m = (const struct mc_member *)n;
+        if (!m->decl_ns) continue;
+        meta_type_into(m->type, t1, sizeof t1);
+        int npar = 0;
+        for (const struct mc_node *q = m->params; q; q = q->next) npar++;
+        snprintf(line, sizeof line, "fn %s %s %s %s %s %s %d",
+                 m->symname ? m->symname : m->name, vis_name(m->access),
+                 m->decl_pkg ? m->decl_pkg : "-", m->decl_ns, m->name, t1, npar);
+        meta_emit_line(b, line);
+        for (const struct mc_node *q = m->params; q; q = q->next) {
+            meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);
+            snprintf(line, sizeof line, "  param %s", t1);
+            meta_emit_line(b, line);
+        }
+    }
+
+    /* 类 / 接口 / 抽象类 / 枚举（含泛型特化）：布局 + 字段 + 方法 + 虚表槽 */
+    for (struct cg_class *cg = g_classes; cg; cg = cg->next) {
+        struct mc_class *c = find_mc_class(cg->name);
+        if (!c) continue;
+        if (!c->decl_ns) continue;                       /* 文件局部 → 不导出 */
+        char kind[16];
+        meta_class_kind(c, kind, sizeof kind);
+        const char *sym = csym(c->name);
+        int has_dtor = class_has_dtor(c->name) ? 1 : 0;
+        /* 字段与方法（只列本类声明的；继承字段的偏移由父类记录 + 本类 fsize 推出） */
+        int nfield = 0, nmeth = 0;
+        for (const struct mc_node *m = c->members; m; m = m->next) {
+            if (m->kind == MCN_FIELD) nfield++;
+            else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE ||
+                     m->kind == MCN_CONSTRUCTOR || m->kind == MCN_DESTRUCTOR ||
+                     m->kind == MCN_TRANSFORM || m->kind == MCN_FROM) nmeth++;
+        }
+        /* 枚举常量不是字段/方法，但要在 nfield 里排除（prepare_enum 合成的 __value 字段已在成员里） */
+        snprintf(line, sizeof line,
+                 "cls %s %s %s %s %s %s %d %d %d %d %s %d %d",
+                 sym, kind, vis_name(c->access), c->decl_pkg ? c->decl_pkg : "-", c->decl_ns,
+                 c->name, cg->alloc_size, cg->fields_size, c->is_copy ? 1 : 0, has_dtor,
+                 c->parent ? c->parent : "-", nfield, nmeth);
+        meta_emit_line(b, line);
+        for (const struct mc_node *m = c->members; m; m = m->next) {
+            if (m->kind == MCN_FIELD) {
+                const struct mc_member *f = (const struct mc_member *)m;
+                struct cg_field *cf = find_field(cg, f->name);
+                meta_type_into(f->type, t1, sizeof t1);
+                snprintf(line, sizeof line, "fld %s %s %d %d %s", sym, f->name,
+                         cf ? cf->offset : 0, cf ? cf->size : 0, t1);
+                meta_emit_line(b, line);
+            } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+                const char *mn = member_name_of(m);
+                const struct mc_type *rt = member_type_of(m);
+                const struct mc_node *params = (m->kind == MCN_OVERRIDE)
+                    ? ((struct mc_override *)m)->params : ((struct mc_member *)m)->params;
+                int slot = find_vslot(cg, mn);
+                meta_type_into(rt, t1, sizeof t1);
+                int npar = 0;
+                for (const struct mc_node *q = params; q; q = q->next) npar++;
+                snprintf(line, sizeof line, "mth %s method %s %d %s_%s %s %d",
+                         sym, mn, slot, sym, mn, t1, npar);
+                meta_emit_line(b, line);
+                for (const struct mc_node *q = params; q; q = q->next) {
+                    meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);
+                    snprintf(line, sizeof line, "  param %s", t1);
+                    meta_emit_line(b, line);
+                }
+            } else if (m->kind == MCN_CONSTRUCTOR || m->kind == MCN_DESTRUCTOR) {
+                const struct mc_member *mm = (const struct mc_member *)m;
+                int is_ctor = (m->kind == MCN_CONSTRUCTOR);
+                int npar = 0;
+                for (const struct mc_node *q = mm->params; q; q = q->next) npar++;
+                snprintf(line, sizeof line, "mth %s %s %s -1 %s_%s void %d",
+                         sym, is_ctor ? "ctor" : "dtor", is_ctor ? c->name : "~", sym,
+                         is_ctor ? "ctor" : "dtor", npar);
+                meta_emit_line(b, line);
+                for (const struct mc_node *q = mm->params; q; q = q->next) {
+                    meta_type_into(((struct mc_param *)q)->type, t1, sizeof t1);
+                    snprintf(line, sizeof line, "  param %s", t1);
+                    meta_emit_line(b, line);
+                }
+            } else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM) {
+                const struct mc_member *mm = (const struct mc_member *)m;
+                int is_tr = (m->kind == MCN_TRANSFORM);
+                meta_type_into(mm->type, t1, sizeof t1);
+                meta_type_into(class_name_type(c->name), t2, sizeof t2);
+                snprintf(line, sizeof line, "mth %s %s %s -1 %s___%s %s %d",
+                         sym, is_tr ? "transform" : "from", is_tr ? "__transform" : "__from",
+                         sym, is_tr ? "transform" : "from", is_tr ? t1 : t2, is_tr ? 0 : 1);
+                meta_emit_line(b, line);
+                if (!is_tr) {
+                    snprintf(line, sizeof line, "  param %s", t1);
+                    meta_emit_line(b, line);
+                }
+            } else if (m->kind == MCN_ENUM_CONST) {
+                const struct mc_enum_const *ec = (const struct mc_enum_const *)m;
+                snprintf(line, sizeof line, "enumc %s %s %lld", sym, ec->name, ec->ival);
+                meta_emit_line(b, line);
+            }
+        }
+        snprintf(line, sizeof line, "vtb %s %d", sym, g_gmethod_count);
+        meta_emit_line(b, line);
+    }
+}
+
+/* 生成整个程序 */
+static void gen_program(struct buf *b, const struct mc_node *root)
+{
+    braw(b, ".intel_syntax noprefix\n");
+    if (!g_library_mode) {
+        braw(b, ".global _start\n");
+        braw(b, "_start:\n");
+        braw(b, "    xor edi, edi\n    xor esi, esi\n");
+        if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 关联数据常量单例的初始化 */
+        bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
+        braw(b, "    hlt\n");
+    } else if (g_has_enum_data) {
+        /* 库单元的枚举关联数据单例没有初始化者（原本由 _start 调 __enum_init）→ sema 已拒绝，
+         * 这里再兜一层：宁可硬报错，也不发射"数据永远为 0"的静态单例 */
+        fprintf(stderr, "codegen error: library unit with enum associated-data constants is not supported yet\n");
+        g_cg_error = 1;
+    }
+    /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段
+     * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识。） */
+    if (g_has_enum_data) {
+        braw(b, ".global __enum_init\n");
+        braw(b, "__enum_init:\n");
+        braw(b, "    push rbp\n    mov rbp, rsp\n");
+        for (const struct mc_node *n = g_root; n; n = n->next) {
+            if (n->kind != MCN_CLASS) continue;
+            struct mc_class *c = (struct mc_class *)n;
+            if (c->ckind != MCK_ENUM) continue;
+            int has_ctor = 0;
+            for (const struct mc_node *mm = c->members; mm; mm = mm->next)
+                if (mm->kind == MCN_CONSTRUCTOR) { has_ctor = 1; break; }
+            if (!has_ctor) continue;
+            for (const struct mc_node *mm = c->members; mm; mm = mm->next) {
+                if (mm->kind != MCN_ENUM_CONST) continue;
+                struct mc_enum_const *ec = (struct mc_enum_const *)mm;
+                if (!ec->is_data) continue;
+                int nargs = 0;
+                const struct mc_node *args[MC_MAX_ARGS];
+                for (struct mc_node *q = ec->value; q && nargs < MC_MAX_ARGS; q = q->next) args[nargs++] = q;
+                for (int k = nargs - 1; k >= 0; k--) {
+                    const struct mc_node *a = args[k];
+                    if (a->kind == MCN_FLOAT_LIT) {
+                        int lc = add_fconst(((struct mc_float_lit *)a)->value);
+                        bfmt(b, "    movsd xmm0, [.LC%d]\n", lc);
+                        braw(b, "    sub rsp, 8\n    movsd [rsp], xmm0\n");
+                    } else if (a->kind == MCN_STRING_LIT) {
+                        int lc2 = add_sconst(((struct mc_str_lit *)a)->text);
+                        bfmt(b, "    lea rax, [.LS%d]\n", lc2);
+                        braw(b, "    push rax\n");
+                    } else {
+                        long long v = 0;
+                        if (a->kind == MCN_INT_LIT) v = ((struct mc_int_lit *)a)->value;
+                        else if (a->kind == MCN_CHAR_LIT) v = char_lit_value(((struct mc_str_lit *)a)->text);
+                        else if (a->kind == MCN_BOOL_LIT) v = strcmp(((struct mc_ident *)a)->name, "true") == 0;
+                        else if (a->kind == MCN_NULL_LIT) v = 0;
+                        else if (a->kind == MCN_UNARY && ((struct mc_unary *)a)->op == OP_MINUS) {
+                            struct mc_node *op = ((struct mc_unary *)a)->operand;
+                            v = (op->kind == MCN_INT_LIT) ? -((struct mc_int_lit *)op)->value : 0;
+                        }
+                        bfmt(b, "    mov eax, %lld\n", v);
+                        braw(b, "    push rax\n");
+                    }
+                }
+                /* 弹出实参：rdi 留给 this，故整数实参从 rsi 起（与普通方法调用一致） */
+                int ireg2 = 1, xreg2 = 0;
+                const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+                const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
+                for (int k = 0; k < nargs; k++) {
+                    if (args[k]->kind == MCN_FLOAT_LIT) {
+                        if (xreg2 < 8) bfmt(b, "    movsd %s, [rsp]\n    add rsp, 8\n", xregs[xreg2++]);
+                    } else if (ireg2 < 6) {
+                        bfmt(b, "    pop %s\n", iregs[ireg2++]);
+                    }
+                }
+                bfmt(b, "    lea rdi, [.LEN_%s_%s]\n", csym(c->name), ec->name);   /* this = 单例 */
+                bfmt(b, "    call %s_ctor\n", csym(c->name));
+            }
+        }
+        braw(b, "    leave\n    ret\n");
+    }
+
+    /* 运行时（堆/异常/越界助手）：库单元不发射，见 g_library_mode */
+    if (!g_library_mode) emit_runtime(b);
 
     for (const struct mc_node *n = root; n; n = n->next) {
         if (n->kind == MCN_METHOD) {
@@ -4458,6 +4676,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     /* 虚表：布局 [0]=父类虚表指针（0=无） [8..]=方法槽 [方法槽之后]=implements 接口虚表列表（0 结束）
      * 方法槽 i 位于 [vt + (i+1)*8]；头部/尾部用于异常 catch 的 is-a 运行期判定（__exc_matches）
      * 接口也需要符号（`catch (Iface e)` 要比对），故一并发射（接口不实例化，方法槽全 0） */
+    braw(b, ".section .data\n");   /* 虚表是数据：必须显式设段（不能依赖前一个块留下的段状态） */
     for (struct cg_class *c = g_classes; c; c = c->next) {
         bfmt(b, ".LVT_%s:\n", csym(c->name));
         struct mc_class *ac = find_mc_class(c->name);
@@ -4479,6 +4698,11 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         }
         braw(b, "    .quad 0\n");
     }
+
+    /* `.mortise` 元数据段（规范 15.4.4）：只在库单元发射（可执行文件不需要导出元数据）
+     * 放在最后：它切换段到 .mortise，后面不能再有其它发射 */
+    if (g_library_mode) emit_metadata(b, root);
+
 }
 
 char *mc_codegen(const struct mc_node *root)

@@ -1,0 +1,23 @@
+/* 库单元（规范 15.4）：`library package <路径>;` 明确本单元编成 .lib，无 `main`
+ * 编成 ET_REL 目标文件 + `.mortise` 元数据段（mortisec --obj）
+ * 库**不**实现运行时（__alloc/__free/__throw/...）——那些符号留作未定义外部引用，
+ * 由应用单元（或 loader）提供，于是链接后全局只有一个堆与清理链 */
+library package demo.lib;
+namespace libmath;
+
+public s32 triple(s32 x) { return x * 3; }
+
+public class Counter {
+    self s32 n;
+    Counter(s32 start) { this.n = start; }
+    ~Counter() { }
+    public s32 bump(s32 by) { this.n = this.n + by; return this.n; }
+    public s32 value() { return this.n; }
+    public transform s32 { return this.n; }
+}
+
+/* 库内 `new` → 引用运行时的 __alloc；调用方释放 → 引用 __free
+ * 两者必须是**同一个堆**，这正是"库不实现运行时"这个设计的验证点 */
+public Counter makeCounter(s32 start) {
+    return new Counter(start);
+}

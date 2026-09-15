@@ -17,4 +17,11 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
                     char **out, size_t *outlen,
                     char *errbuf, size_t errlen);
 
+/* 把 asm 文本组装为**可链接目标文件**（ET_REL，规范 15.4）：可执行单元产出 `.o` 供 `ld` 链接；
+ * 库单元（无 `main`）产出 `.o` 并带 `.mortise` 元数据段，运行时符号留作未定义外部引用
+ * 成功：*out 为新分配缓冲、*outlen 为字节数，返回 0；失败：返回 -1（错误写入 errbuf） */
+int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
+                        char **out, size_t *outlen,
+                        char *errbuf, size_t errlen);
+
 #endif /* MORTISE_ELF_H */
