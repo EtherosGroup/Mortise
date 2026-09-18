@@ -4447,8 +4447,15 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 meta_type_into(rt, t1, sizeof t1);
                 int npar = 0;
                 for (const struct mc_node *q = params; q; q = q->next) npar++;
-                snprintf(line, sizeof line, "mth %s method %s %d %s_%s %s %d",
-                         sym, mn, slot, sym, mn, t1, npar);
+                /* 抽象方法（接口方法 / `abstract` 方法）**没有函数体** → 虚表槽是 0、也没有符号可调用，
+                 * 元数据里必须标成 `-`（导入方会去引用一个不存在的符号） */
+                int is_abs = (c->ckind == MCK_INTERFACE) ||
+                             (m->kind == MCN_METHOD && ((const struct mc_member *)m)->is_abstract);
+                char msym[300];
+                if (is_abs) snprintf(msym, sizeof msym, "-");
+                else snprintf(msym, sizeof msym, "%s_%s", sym, mn);
+                snprintf(line, sizeof line, "mth %s %s %s %d %s %s %d",
+                         sym, is_abs ? "abstract" : "method", mn, slot, msym, t1, npar);
                 meta_emit_line(b, line);
                 for (const struct mc_node *q = params; q; q = q->next) {
                     meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);

@@ -240,17 +240,27 @@ class Foo { self s32 value; }
 
 ## 5. 命名空间
 
-`namespace <名称>;` 声明一个命名空间。
+`namespace <名称>;` 声明一个命名空间 —— **一个文件只属于一个 namespace**。
 
 ```mortise
 namespace main;
 namespace std;
 ```
 
+另有库命名空间形式 `library namespace <名称>;`：它同样声明本文件的 namespace，同时把该 namespace
+标记为**库命名空间**（该单元按动态库 `.lib` 编译，见[第 15.4 节](#154-动态库lib)）。
+
+```mortise
+library namespace toolfottenon;   // 本文件的 namespace 是 toolfottenon，且它是库命名空间
+```
+
 规则：
 
 - **多文件共用**：允许多个文件共用同一个 namespace，此时所有使用相同 namespace 的文件中**非 `self` 修饰**的成员都可以从该 namespace 下访问。
 - **package 限制**：共用同一 namespace 的文件，其 `package` 必须相同。
+- **库一致性**：一个 namespace 一旦在某文件被声明为库命名空间（`library namespace`），
+  同 namespace 的**所有文件**都必须同样用 `library namespace` 声明，不得与普通 `namespace <名称>;` 混用；
+  混用是编译期错误。
 - **namespace 与 package 可同名**：
 
 ```mortise
@@ -980,7 +990,7 @@ import mortise.util.annotation.data::Data;   // 或 import mortise.util.annotati
 
 ### 15.2 编译流程
 
-**目标产物**：编译为 Tenon（x86_64）可运行的 **ELF** 可执行文件 / 静态库，使用内核的 `user_program.ld` 链接，可被内核 ELF 加载器 `load_elf` 加载。
+**目标产物**：编译为 Tenon（x86_64）可运行的 **ELF** 可执行文件（`.elf`）或**动态库**（`.lib`，见[第 15.4 节](#154-动态库lib)），使用内核的 `user_program.ld` 链接，可被内核 ELF 加载器 `load_elf` 加载。
 
 **编译管线**：
 
@@ -1041,16 +1051,28 @@ Mortise 为 [Tenon 系统](../tenon)（x86_64 内核）设计，与 Tenon 的类
 #### 15.4.1 产物与声明
 
 - 一个编译单元（`.mor`）要么产出可执行文件 `.elf`，要么产出动态库 `.lib`。
-- **显式声明**：`library package <路径>;` 明确该单元编成 `.lib`。
+- **显式声明**：`library namespace <名称>;` 明确该单元编成 `.lib`。它**同时就是本文件的 `namespace`
+  声明**（见[第 5 章](#5-命名空间)），并把该 namespace 标记为**库命名空间** —— **库的身份就是它的命名空间**。
 - **隐式推断**：不带 `library` 且含 `main` 入口 → `.elf`；无 `main` → 默认按 `.lib` 处理。
 - 一个 `.lib` 编译单元**不应含 `main`**（库无入口），`library` 关键字可顺带检查此约束。
+- **一致性要求**：一个 namespace 被声明为库命名空间后，**同 namespace 的所有文件都必须用
+  `library namespace` 声明**，不得与普通 `namespace <名称>;` 混用；否则报声明冲突（编译期错误）。
 
 ```mortise
-// tool.mor → tool.lib
-library package com.xyit.toolfottenon;
+// tool.mor → tool.lib（成员都在库命名空间 toolfottenon 下；库路径 = <package>.<namespace>）
+library namespace toolfottenon;
+
+public final interface Writer {
+    u64 write(u32 win, char[] data);
+}
 ...
-namespace service;
-...
+```
+
+```mortise
+// other.mor → 同一个库的第二个文件：必须同样声明为 library（一致性要求）
+library namespace toolfottenon;
+
+public s32 helper(s32 x) { return x; }
 ```
 
 ```mortise
@@ -1069,7 +1091,8 @@ s32 main(char** args) { ... }
 
 要点：
 
-- 每个 `.lib` 内部记录自己的**规范包路径**与 **ABI 版本**，编译器按此索引，而非靠裸文件名猜测。
+- 每个 `.lib` 内部记录自己的**规范路径**（= `<package>.<namespace>`，无 `package` 时就是 namespace 名）
+  与 **ABI 版本**，编译器按此索引，而非靠裸文件名猜测。
 - 缺库是编译期错误，不是运行时崩溃；应用无法偷偷链接到不存在的库。
 - 可选 `--libdir <路径>` 追加应用私有库目录（在系统目录之前查找）。
 
@@ -1093,7 +1116,7 @@ ELF 头 (ET_DYN, x86_64)
 ```
 .mortise
 ├─ 头：magic "MORTISE", ABI 版本, 目标架构(x86_64), 端序, 各子表偏移/大小
-├─ 符号表   导出 API：函数/类/方法
+├─ 符号表   导出 API：函数/类/方法（名字已是限定名 mangle：`<package>$<namespace>$<名字>`）
 │           每个符号 = 名字 + 签名(返回/参数) + 所有权/借用标注 + 可见性(public/private/self)
 ├─ 类型表   规范类型定义：结构布局(字段偏移/大小/对齐)、copy-vs-move、vtable 有无
 ├─ 泛型实例表  库内已实例化的泛型（外部直接复用，不重复实例化）
@@ -1120,7 +1143,7 @@ ELF 头 (ET_DYN, x86_64)
 #### 15.4.7 版本与更新
 
 - `.mortise` 头含 **ABI 版本**：编译器/loader 在 `import` 时硬性核对，不匹配即报错，避免"库升级但应用按旧签名链接"的静默错。
-- 可选**包版本**，供 `library <路径> [version]` 钉版本。
+- 可选**包版本**：由安装元数据 / 工具链携带，**不属于语言语法**（`library namespace <名称>;` 不接受版本参数）。
 - **更新方式为直接替换 `.lib` 文件**（重新编译并替换），不做运行时热更新。
 
 ---
