@@ -3343,9 +3343,14 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             }
             /* 接收者**先于实参**求值并压栈（求值顺序：接收者 → 实参）。实参里的 place move
              * 会当场清零接收者变量（`w.m(c ? w : x)`），后求值会读到已清零的槽位 */
+            int recv_tmp = -1;   /* alloc_anon 返回**负**偏移，故哨兵用 -1、判断用 `!= -1` */
             if (is_method) {
                 struct mc_memberx *mr = (struct mc_memberx *)c->fn;
+                /* 接收者是**按值返回的拥有对象**（`f().method()`）：调用后销毁这个临时接收者 */
+                if ((mr->obj->kind == MCN_CALL || mr->obj->kind == MCN_NEW) && expr_is_owning_class(f, mr->obj))
+                    recv_tmp = alloc_anon(f, 8);
                 gen_expr(b, f, mr->obj);
+                if (recv_tmp != -1) bfmt(b, "    mov [rbp%+d], rax\n", recv_tmp);
                 braw(b, "    push rax\n");
             }
             /* 实参逆序压栈（浮点存 xmm 到栈，整数存 rax）；place 实参当场移出所有权 */
@@ -3399,6 +3404,20 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     bfmt(b, "    call %s_%s\n", csym(mcls), m->name);
                 } else {
                     bfmt(b, "    call %s\n", m->name);
+                }
+                if (recv_tmp != -1) {
+                    /* 结果（rax/xmm0）先保住 → 销毁临时接收者 → 恢复结果 */
+                    int ro = alloc_anon(f, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", ro);
+                    braw(b, "    sub rsp, 16\n    movsd [rsp], xmm0\n");
+                    struct cg_var rt = {0};
+                    rt.offset = recv_tmp;
+                    rt.type = expr_type(f, m->obj);
+                    rt.type_name = class_type_name(rt.type);
+                    rt.needs_dtor = type_has_dtor(rt.type);
+                    emit_destroy_var(b, f, &rt);
+                    braw(b, "    movsd xmm0, [rsp]\n    add rsp, 16\n");
+                    bfmt(b, "    mov rax, [rbp%+d]\n", ro);
                 }
             } else {
                 int ireg = 0, xreg = 0;
