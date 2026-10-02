@@ -891,6 +891,34 @@ static const char *name_hint(struct mc_sema *s, const char *name)
 }
 
 /* 顶层声明登记命名空间身份 + 发射符号名（collect_top 用） */
+/* 文件局部符号名（规范 5）：无 namespace 的声明只在**本文件**可见，两个文件可以各自定义同名的
+ * `helper` —— 但两条声明最终发射到**同一个目标文件**，必须区分开，故加文件名词干前缀
+ * `<stem>$<name>`。不做前缀的话它们会撞成同一个符号（以前只能报「文件局部重复声明」）
+ * `main` 例外：保持裸名（入口约定，也便于调试） */
+static char *filelocal_symname(const char *file, const char *name)
+{
+    const char *base = file ? file : "unit";
+    for (const char *q = base; *q; q++) if (*q == '/') base = q + 1;   /* 去目录 */
+    size_t blen = strlen(base);
+    /* 只去掉结尾的 `.mortise`（**不是**在第一个点处截断）：否则 `my.a.mortise` 与
+     * `my.b.mortise` 会得到同一个前缀 `my`，两条文件局部声明又会撞同一个符号 */
+    if (blen > 8 && strcmp(base + blen - 8, ".mortise") == 0) blen -= 8;
+    char stem[240];
+    size_t k = 0;
+    for (size_t i = 0; i < blen && k + 1 < sizeof stem; i++) {
+        char c = base[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '_';
+        stem[k++] = ok ? c : '_';   /* 其余字符（点/连字符/空格…）换成 '_'，符号名不能带它们 */
+    }
+    if (k == 0) { memcpy(stem, "unit", 5); k = 4; }
+    stem[k] = '\0';
+    size_t n = k + strlen(name) + 2;
+    char *out = (char *)malloc(n);
+    snprintf(out, n, "%s$%s", stem, name);
+    return out;
+}
+
 static void set_decl_namespace(struct mc_sema *s, struct mc_sym *sym, enum mc_access access)
 {
     struct unit_ctx *u = unit_get(s, sym->node, 0);
@@ -899,6 +927,11 @@ static void set_decl_namespace(struct mc_sema *s, struct mc_sym *sym, enum mc_ac
     sym->decl_file = u ? u->file : NULL;
     sym->access = access;
     sym->symname = mangle_top(sym->pkg, sym->ns, sym->name);
+    /* 文件局部**函数**加文件名前缀（不同文件可同名共存，规范 5）；`main` 保持裸名（入口） */
+    if (sym->kind == SYM_FUNC && !sym->ns && sym->name && strcmp(sym->name, "main") != 0) {
+        free((void *)sym->symname);
+        sym->symname = filelocal_symname(sym->decl_file, sym->name);
+    }
 }
 
 /* 在类中查找字段/方法 */
@@ -3162,17 +3195,17 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                         break;
                     }
                     if (!old->ns && !sym->ns) {
-                        /* 同一文件内重名：直接重复声明 */
+                        /* 文件局部（无 namespace）声明只在**同一文件**内冲突：不同文件发射时已加
+                         * 文件名前缀（filelocal_symname），可以各自独立（规范 5）
+                         * `main` 例外（保持裸名）→ 两个 main 仍会撞同一个符号，故仍报错 */
                         if (old->decl_file && sym->decl_file &&
                             strcmp(old->decl_file, sym->decl_file) == 0)
                             sema_err(s, m->base.loc, "duplicate declaration of function '%s'", m->name);
-                        else
-                            /* 跨文件的**文件局部**声明：规范 5 说它们互不可见，本可各自独立，
-                             * 但本版不做文件局部符号 mangle → 会发射同名符号，故仍报错并提示加命名空间 */
+                        else if (old->symname && sym->symname && strcmp(old->symname, sym->symname) == 0)
                             sema_err(s, m->base.loc,
-                                     "duplicate declaration of function '%s': both declarations are file-local "
-                                     "(no namespace), so they would emit the same symbol '%s'; "
-                                     "give them a namespace (规范 5)", m->name, m->name);
+                                     "duplicate declaration of function '%s' (both declarations are file-local "
+                                     "and would emit the same symbol '%s'; give one of them a namespace — 规范 5)",
+                                     m->name, sym->symname);
                         break;
                     }
                 }

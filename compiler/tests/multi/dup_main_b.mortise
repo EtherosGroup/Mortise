@@ -1,0 +1,2 @@
+/* 见 dup_main_a.mortise：两个 main 必须报错 */
+s32 main() { return 2; }

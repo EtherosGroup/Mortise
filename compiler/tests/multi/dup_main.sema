@@ -1,0 +1,2 @@
+sema error: line 2 col 0: duplicate declaration of function 'main' (both declarations are file-local and would emit the same symbol 'main'; give one of them a namespace — 规范 5)
+semantic check failed: 1 error(s)

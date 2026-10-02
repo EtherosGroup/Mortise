@@ -1,0 +1,4 @@
+/* 见 dupdot.a.mortise */
+s32 shared(s32 x) { return x + 5; }   /* dupdot_b 的版本：shared(1) = 6 */
+
+s32 main() { return shared(1) * 10; }  /* 必须调自己那份 → 60 */

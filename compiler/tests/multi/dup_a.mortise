@@ -1,4 +1,4 @@
-/* 两个文件都**没有 namespace**（成员是文件局部的，规范 5）且都定义了 shared
- * 规范上它们互不可见、可以各自独立，但本版对文件局部声明不做符号 mangle，
- * 两条声明会发射同名符号 'shared' → 编译期报错并提示加命名空间（见 dup.sema） */
-s32 shared(s32 x) { return x; }
+/* 文件局部函数（无 namespace，规范 5）：两个文件各自定义同名的 `shared`
+ * 发射时加**文件名词干前缀**（`dup_a$shared` / `dup_b$shared`）→ 互不冲突；
+ * 各自文件里的调用也只解析到**自己**的那一份（find_sym_top 的文件局部匹配按 decl_file） */
+s32 shared(s32 x) { return x + 1; }   /* dup_a 的版本：shared(1) = 2 */

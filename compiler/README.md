@@ -92,7 +92,10 @@
 > 顺带修 parser bug：构造器/析构函数此前**丢掉**了解析出的访问修饰符。
 > 本批：**限定名形式的继承/实现/覆写** —— `extends ns::Base`、`implements ns::Iface`、
 > `override ns::Iface::m` 都支持（限定段与名字分开存，语义查找走 `find_sym_qual`；codegen 按源码名查类、无需改动）。
-> 基线 **384 PASS / 14 SKIP / 0 FAIL**。
+> 本批：**文件局部符号 mangle**（规范 5）——无 namespace 的**函数**发射时加
+> 文件名词干前缀（`<stem>$<name>`，只去掉结尾 `.mortise`，其余字符换 `_`），于是不同文件可以各自定义
+> 同名的私有 `helper`；`main` 保持裸名（入口约定）。重复声明检查相应改为「同文件重名 / 同发射符号」才报错。
+> 基线 **389 PASS / 15 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -326,7 +329,7 @@ make test-lib-robust # 库元数据读取健壮性（4 个畸形 .o 用例；需
   `tests/codegen/ns_features.mortise`（命名空间里的 ctor/dtor/方法/虚表/implements/枚举单例/异常分派/泛型/转换/@Getter）。
 - **已知限制（命名空间）**：类名的**身份仍是源码名**（类型节点只带名字，codegen 靠 `find_mc_class` 按名查找），
   故**类名必须单元内唯一**（函数可以在不同命名空间同名共存）——要放开需把解析出的类身份穿进 `mc_type`；
-  文件局部（无 namespace）声明不做符号 mangle → 同一单元内两条同名文件局部声明会报错（提示加命名空间）；
+  文件局部**函数**已加文件名词干前缀，不同文件的同名函数可共存（`main` 例外）；
   `ns::` 限定路径不支持多段（`a.b::f`）——`extends ns::Base` / `implements ns::Iface` / `override ns::Iface::m`
   已支持（限定路径的两段形式）。
 - 已知限制（库，规范 15.4 阶段 1）：库声明**只有** `library namespace <名>;` 一种形式（本文件的 namespace
