@@ -14,6 +14,7 @@
 #include "sema.h"
 #include "codegen.h"
 #include "elf.h"
+#include "lib.h"
 
 static char *read_file(const char *path)
 {
@@ -146,14 +147,63 @@ static int dump_tokens_file(const char *path)
     return 0;
 }
 
+/* 判断文件是否存在且可读 */
+static int file_exists(const char *p)
+{
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+/* 加载一个库对象文件（`.o` / `.lib`，规范 15.4 阶段 2）
+ *   - 参数是存在的文件 → 直接加载；
+ *   - 否则按 `--libdir` 顺序查找 `<dir>/<名字>`、`<dir>/<名字>.o`、`<dir>/<名字>.lib`
+ *     （规范 15.4.2：私有库目录在系统目录之前查找）；
+ *   - 都找不到 → 编译期硬错误（规范 15.4.2「缺库是编译期错误」） */
+static int load_library(const char *arg, const char **libdirs, int nlibdirs)
+{
+    char errbuf[512];
+    char cand[1024];
+    if (file_exists(arg)) {
+        if (mc_lib_load(arg, errbuf, sizeof errbuf) != 0) {
+            fprintf(stderr, "error: %s\n", errbuf);
+            return -1;
+        }
+        return 0;
+    }
+    for (int i = 0; i < nlibdirs; i++) {
+        const char *sfx[3] = {"", ".o", ".lib"};
+        for (int k = 0; k < 3; k++) {
+            snprintf(cand, sizeof cand, "%s/%s%s", libdirs[i], arg, sfx[k]);
+            if (!file_exists(cand)) continue;
+            if (mc_lib_load(cand, errbuf, sizeof errbuf) != 0) {
+                fprintf(stderr, "error: %s\n", errbuf);
+                return -1;
+            }
+            return 0;
+        }
+    }
+    fprintf(stderr, "error: library \"%s\" not found", arg);
+    for (int i = 0; i < nlibdirs; i++) fprintf(stderr, "%s%s", i ? ", " : " (searched: ", libdirs[i]);
+    if (nlibdirs) fprintf(stderr, ")");
+    fprintf(stderr, "\n");
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
-     * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout） */
+     * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout）
+     * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
     int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int bounds_check = 0;
     const char *inputs[64];
     int ninputs = 0;
+    const char *libs[32];
+    int nlibs = 0;
+    const char *libdirs[16];
+    int nlibdirs = 0;
     const char *outpath = NULL;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -163,6 +213,16 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--elf") == 0) elf_mode = 1;
         else if (strcmp(a, "--obj") == 0) obj_mode = 1;   /* ET_REL 目标文件（库单元 / 可链接单元） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
+        else if (strcmp(a, "--lib") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "--lib requires a path or library name\n"); return 2; }
+            if (nlibs < 32) libs[nlibs++] = argv[++i];
+            else { fprintf(stderr, "too many --lib\n"); return 2; }
+        }
+        else if (strcmp(a, "--libdir") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "--libdir requires a directory\n"); return 2; }
+            if (nlibdirs < 16) libdirs[nlibdirs++] = argv[++i];
+            else { fprintf(stderr, "too many --libdir\n"); return 2; }
+        }
         else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }
             outpath = argv[++i];
@@ -173,12 +233,31 @@ int main(int argc, char **argv)
     }
     if (ninputs == 0) {
         fprintf(stderr,
-                "usage: %s [--parse|--check|--emit|--elf|--obj] [-o <out>] <file.mortise>...\n"
+                "usage: %s [--parse|--check|--emit|--elf|--obj] [--lib <file>] [--libdir <dir>] "
+                "[-o <out>] <file.mortise>...\n"
                 "       multiple input files are compiled together into one unit\n"
                 "       --elf  : 可执行 ELF（ET_EXEC，需要 main）\n"
                 "       --obj  : 可链接目标文件（ET_REL）；无 main 的单元按库单元编译\n"
-                "                （规范 15.4.1）并附加 .mortise 元数据段\n", argv[0]);
+                "                （规范 15.4.1）并附加 .mortise 元数据段\n"
+                "       --lib  : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
+                "                于是 import 库符号无需库源码；--libdir 追加查找目录\n", argv[0]);
         return 2;
+    }
+
+    /* ---- 读入库的外部声明表（在 sema 之前，因为 import 解析要用它） ---- */
+    for (int i = 0; i < nlibs; i++)
+        if (load_library(libs[i], libdirs, nlibdirs) != 0) return 1;
+    if (nlibdirs && nlibs == 0)
+        fprintf(stderr, "warning: --libdir given without --lib (no library loaded)\n");
+    /* `--elf` 直接产出**静态可执行文件**（内置汇编器要求所有符号有定义），无法把库对象链进来
+     * 明确报错比让内置汇编器报 "undefined symbol 'demo$lib$...'" 更可读（规范 15.4 阶段 2 用 --obj + ld） */
+    if (elf_mode && mc_lib_loaded()) {
+        fprintf(stderr, "error: --elf cannot link a library: the built-in assembler emits a standalone "
+                        "executable and library symbols would stay undefined.\n"
+                        "       use `--obj` and link with the library object (ld), e.g.\n"
+                        "       %s --obj --lib <lib.o> app.mortise -o app.o && ld -e _start -o app.elf app.o <lib.o>\n",
+                argv[0]);
+        return 1;
     }
 
     /* ---- 解析全部输入文件，合并成一个顶层声明链 ---- */

@@ -7,7 +7,7 @@ SRC_DIR  := src
 OBJ_DIR  := build/obj
 BIN      := build/mortisec
 
-SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c
+SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c
 OBJS     := $(SRCS:%.c=$(OBJ_DIR)/%.o)
 DEPS     := $(OBJS:.o=.d)
 
@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -123,6 +123,62 @@ test-lib: $(BIN)
 	  readelf -p .mortise tests/lib/lib_math_gcc.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter' || { echo "FAIL(libgcc): 元数据不一致"; fail=1; }; \
 	  rm -f tests/lib/lib_math.s tests/lib/lib_runtime_app.s tests/lib/lib_math.o tests/lib/lib_runtime_app.o tests/lib/lib_math_gcc.o tests/lib/lib_runtime_app_gcc.o tests/lib/caller.o tests/lib/libprog.elf tests/lib/libprog2.elf; \
 	fi; \
+	exit $$fail
+
+# ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----
+# `tests/lib/app_libmath.mortise` 是**真正的 Mortise 应用单元**，编译时**不提供库源码**：
+# 只靠 `--lib <库对象>` 把元数据当外部声明表（限定符号名 / 签名 / 类布局 / 虚表槽 / 虚表符号）。
+# 两条路径都跑：`--obj`（内置汇编器）与 `--emit`+`gcc -c`（GNU as），都与库对象 `ld` 链接后断言退出码。
+# 另有断言：元数据 `vtb` 行记录导出虚表符号、`nm` 能看到 `Counter$VT`（跨单元 new / 异常分派的前提）；
+# 以及 CLI 负例（缺库 / 无元数据的对象 / `--libdir` 查找）。
+test-lib-consume: $(BIN)
+	@fail=0; \
+	base=tests/lib/app_libmath; \
+	want=$$(cat $$base.exit); \
+	mkdir -p build/libconsume; \
+	$(BIN) --obj tests/lib/lib_math.mortise -o build/libconsume/lib_math.o || { echo "FAIL(lib2): emit lib obj"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  readelf -p .mortise build/libconsume/lib_math.o 2>/dev/null | grep -q 'Counter\$$VT' || { echo "FAIL(lib2): 元数据 vtb 行缺少导出虚表符号"; fail=1; }; \
+	  nm build/libconsume/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter\$$VT' || { echo "FAIL(lib2): 虚表符号未导出（跨单元 new 需要）"; fail=1; }; \
+	fi; \
+	$(BIN) --obj --lib build/libconsume/lib_math.o $$base.mortise -o build/libconsume/app.o || { echo "FAIL(lib2): emit app obj"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libconsume/app.elf build/libconsume/app.o build/libconsume/lib_math.o 2>/dev/null || { echo "FAIL(lib2): link"; fail=1; }; \
+	  ./build/libconsume/app.elf; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(lib2): $$base.mortise --obj (exit $$got)"; else echo "FAIL(lib2): exit $$got, want $$want"; fail=1; fi; \
+	fi; \
+	$(BIN) --emit tests/lib/lib_math.mortise > build/libconsume/lib_math.s || { echo "FAIL(lib2gcc): emit lib"; fail=1; }; \
+	$(BIN) --emit --lib build/libconsume/lib_math.o $$base.mortise > build/libconsume/app.s || { echo "FAIL(lib2gcc): emit app"; fail=1; }; \
+	sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' build/libconsume/app.s; \
+	gcc -c build/libconsume/lib_math.s -o build/libconsume/lib_math_gcc.o 2>/dev/null || { echo "FAIL(lib2gcc): gcc -c lib"; fail=1; }; \
+	gcc -c build/libconsume/app.s -o build/libconsume/app_gcc.o 2>/dev/null || { echo "FAIL(lib2gcc): gcc -c app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libconsume/app2.elf build/libconsume/app_gcc.o build/libconsume/lib_math_gcc.o 2>/dev/null || { echo "FAIL(lib2gcc): link"; fail=1; }; \
+	  ./build/libconsume/app2.elf; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(lib2gcc): $$base.mortise (exit $$got)"; else echo "FAIL(lib2gcc): exit $$got, want $$want"; fail=1; fi; \
+	fi; \
+	$(BIN) --check --lib build/libconsume/nope.o $$base.mortise > /dev/null 2>&1 && { echo "FAIL(lib2): 缺库必须编译期报错"; fail=1; }; \
+	$(BIN) --elf --lib build/libconsume/lib_math.o $$base.mortise > /dev/null 2>&1 && { echo "FAIL(lib2): --elf 必须拒绝与库链接（应提示用 --obj + ld）"; fail=1; }; \
+	gcc -c tests/lib/caller.s -o build/libconsume/nometa.o 2>/dev/null; \
+	$(BIN) --check --lib build/libconsume/nometa.o $$base.mortise 2>&1 | grep -q 'no .mortise metadata section' || { echo "FAIL(lib2): 无元数据的对象应报错"; fail=1; }; \
+	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
+	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
+	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	exit $$fail
+
+# ---- 库消费侧的语义负例：`--check --lib <库>` 的输出与 `.sema` 逐字比对 ----
+# （import 不存在成员 / 错误命名空间 / 跨 .lib 继承未实现 → 都必须编译期明确报错）
+test-lib-sema: $(BIN)
+	@fail=0; \
+	mkdir -p build/libconsume; \
+	$(BIN) --obj tests/lib/lib_math.mortise -o build/libconsume/lib_math.o || { echo "FAIL(libsema): emit lib"; exit 1; }; \
+	for f in tests/lib/consume_*.mortise; do \
+	  base=$${f%.mortise}; exp=$$base.sema; out=$$base.sema.out; \
+	  [ -f "$$exp" ] || { echo "SKIP(libsema): $$f (no .sema)"; continue; }; \
+	  $(BIN) --check --lib build/libconsume/lib_math.o "$$f" > "$$out" 2>&1; \
+	  if diff -q "$$out" "$$exp" >/dev/null 2>&1; then echo "PASS(libsema): $$f"; rm -f "$$out"; \
+	  else echo "FAIL(libsema): $$f"; fail=1; fi; \
+	done; \
 	exit $$fail
 
 # ---- 越界检查回归（--bounds-check，默认关闭）：tests/bounds/*.mortise + *.exit ----
@@ -203,4 +259,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib clean
+.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema clean

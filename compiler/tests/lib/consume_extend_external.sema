@@ -1,0 +1,2 @@
+sema error: line 7 col 0: cannot extend 'Counter' from a .lib yet: cross-library inheritance needs slot-number interop (规范 15.4 阶段 2 只支持调用库导出的函数/方法、`new` 库里的类、catch 库里的异常类)
+semantic check failed: 1 error(s)

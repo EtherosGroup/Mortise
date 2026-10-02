@@ -1,0 +1,445 @@
+/* lib.c — `.lib` 消费侧实现（规范 15.4 阶段 2）：
+ *   1) 从 ELF 里取出 `.mortise` 段（阶段 1 的文本行格式）；
+ *   2) 逐行解析成**外部声明** AST 节点（函数 / 类 / 字段 / 方法 / 构造器 / 析构 / transform / from / 枚举常量）
+ *
+ * 这些节点的用途：
+ *   - sema：注册进全局符号表 → `import <pkg>.<ns>::m;` 与限定名 `<ns>::m` 无需库源码即可解析，
+ *           签名（返回/形参类型）按元数据校验；
+ *   - codegen：`find_mc_class`/`find_class` 找到它们 → `new 库里的类` 用元数据的分配大小与
+ *           **导出虚表符号**初始化对象、方法按元数据槽位间接分派、构造函数按 `<sym>_ctor` 调用
+ *
+ * 与规范 15.4.5 对应的口径：签名（含类型）与类型布局都来自元数据，故跨库调用仍做编译期类型检查
+ * 尚未覆盖：成员级访问修饰符、元数据里的 implements 清单、
+ * 注解表 / 泛型实例表 / syscall 表（阶段 3） */
+#define _POSIX_C_SOURCE 200809L
+#include "lib.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+/* ---------- 已加载的库 ---------- */
+struct mc_lib {
+    char *file;              /* 命令行给出的文件名 */
+    char *path;              /* 元数据 `path` 行的规范路径（<package>.<namespace>） */
+    struct mc_node *decls;   /* 本库的外部声明链 */
+    struct mc_lib *next;
+};
+
+static struct mc_lib *g_libs = NULL;
+static struct mc_lib *g_libs_tail = NULL;
+
+int mc_lib_loaded(void) { return g_libs != NULL; }
+
+int mc_lib_count(void)
+{
+    int n = 0;
+    for (struct mc_lib *l = g_libs; l; l = l->next) n++;
+    return n;
+}
+
+struct mc_node *mc_lib_decls_of(int i)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) return l->decls;
+    return NULL;
+}
+
+const char *mc_lib_path_of(int i)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) return l->path;
+    return NULL;
+}
+
+void mc_lib_reset(void)
+{
+    /* 一次性编译器进程无需真正释放（与 codegen 的其它全局池一致） */
+    g_libs = NULL;
+    g_libs_tail = NULL;
+}
+
+/* ---------- ELF 读取（只取 `.mortise` 段的字节） ---------- */
+static uint16_t rd16(const unsigned char *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t rd32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint64_t rd64(const unsigned char *p)
+{
+    return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
+}
+
+/* 取出名为 `.mortise` 的节内容（malloc + NUL 结尾），*outlen 为节字节数
+ * 节内容是**多条 .asciz**（NUL 分隔），故必须用节长度而不是 strlen 去解析 */
+static char *read_mortise_section(const unsigned char *f, size_t n, size_t *outlen,
+                                  char *errbuf, size_t errlen)
+{
+    if (n < 64 || memcmp(f, "\x7f""ELF", 4) != 0) {
+        snprintf(errbuf, errlen, "not an ELF file");
+        return NULL;
+    }
+    if (f[4] != 2 || f[5] != 1) {   /* ELFCLASS64 / ELFDATA2LSB */
+        snprintf(errbuf, errlen, "unsupported ELF class/endianness (need ELF64 little-endian)");
+        return NULL;
+    }
+    uint64_t shoff = rd64(f + 40);
+    uint16_t shentsize = rd16(f + 58);
+    uint16_t shnum = rd16(f + 60);
+    uint16_t shstrndx = rd16(f + 62);
+    if (shoff == 0 || shnum == 0 || shentsize < 64 || shoff + (uint64_t)shentsize * shnum > n) {
+        snprintf(errbuf, errlen, "bad section header table");
+        return NULL;
+    }
+    const unsigned char *shstr = NULL;
+    if (shstrndx < shnum) {
+        const unsigned char *s = f + shoff + (uint64_t)shentsize * shstrndx;
+        uint64_t off = rd64(s + 24), sz = rd64(s + 32);
+        if (off + sz <= n) shstr = f + off;
+    }
+    if (!shstr) { snprintf(errbuf, errlen, "missing section name string table"); return NULL; }
+    for (uint16_t i = 0; i < shnum; i++) {
+        const unsigned char *s = f + shoff + (uint64_t)shentsize * i;
+        uint32_t nameoff = rd32(s + 0);
+        uint64_t off = rd64(s + 24), sz = rd64(s + 32);
+        if (off + sz > n) continue;
+        const char *nm = (const char *)(shstr + nameoff);
+        if (strcmp(nm, ".mortise") != 0) continue;
+        char *buf = (char *)malloc((size_t)sz + 1);
+        memcpy(buf, f + off, (size_t)sz);
+        buf[sz] = '\0';
+        if (outlen) *outlen = (size_t)sz;
+        return buf;
+    }
+    snprintf(errbuf, errlen, "no .mortise metadata section (was this file produced by `mortisec --obj`?)");
+    return NULL;
+}
+
+/* ---------- AST 构造辅助 ---------- */
+static struct mc_type *mk_type(enum mc_type_kind k, const char *name, struct mc_type *elem)
+{
+    struct mc_type *t = (struct mc_type *)calloc(1, sizeof *t);
+    t->base.kind = MCN_TYPE;
+    t->tkind = k;
+    t->name = name ? strdup(name) : NULL;
+    t->elem = elem;
+    return t;
+}
+
+/* 元数据类型编码（反解 meta_type_into）：`s32` / `Counter` / `char[]` / `T*` / `T&` / `T[]*`
+ * 编码顺序是「基础名在前，后缀由内到外」，故顺序扫描后缀逐层包裹 */
+static struct mc_type *parse_type(const char *s)
+{
+    if (!s || strcmp(s, "-") == 0) return NULL;
+    char base[256];
+    size_t bi = 0;
+    const char *p = s;
+    while (*p && *p != '[' && *p != '*' && *p != '&' && bi + 1 < sizeof base) base[bi++] = *p++;
+    base[bi] = '\0';
+    struct mc_type *t = mk_type(MT_PRIMARY, base, NULL);
+    while (*p) {
+        if (p[0] == '[' && p[1] == ']') { t = mk_type(MT_ARRAY, NULL, t); p += 2; }
+        else if (*p == '*') { t = mk_type(MT_PTR, NULL, t); p++; }
+        else if (*p == '&') { t = mk_type(MT_REF, NULL, t); p++; }
+        else p++;   /* 未知后缀：跳过（保守，不静默改变类型） */
+    }
+    return t;
+}
+
+static enum mc_access parse_access(const char *s)
+{
+    if (!s) return MA_NONE;
+    if (strcmp(s, "public") == 0) return MA_PUBLIC;
+    if (strcmp(s, "private") == 0) return MA_PRIVATE;
+    if (strcmp(s, "self") == 0) return MA_SELF;
+    return MA_NONE;   /* "package" / "-"：同 package 可见 */
+}
+
+static struct mc_param *mk_param(struct mc_type *t)
+{
+    struct mc_param *p = (struct mc_param *)calloc(1, sizeof *p);
+    p->base.kind = MCN_PARAM;
+    p->type = t;
+    p->name = NULL;
+    return p;
+}
+
+static struct mc_member *mk_member(enum mc_node_kind k)
+{
+    struct mc_member *m = (struct mc_member *)calloc(1, sizeof *m);
+    m->base.kind = k;
+    m->base.is_external = 1;
+    m->ext_slot = -1;
+    return m;
+}
+
+static void append_node(struct mc_node **head, struct mc_node **tail, struct mc_node *n)
+{
+    if (!*head) *head = n; else (*tail)->next = n;
+    *tail = n;
+}
+
+/* ---------- 元数据解析 ---------- */
+static char *next_tok(char **p)
+{
+    while (**p == ' ' || **p == '\t') (*p)++;
+    if (!**p) return NULL;
+    char *s = *p;
+    while (**p && **p != ' ' && **p != '\t') (*p)++;
+    if (**p) { **p = '\0'; (*p)++; }
+    return s;
+}
+
+static struct mc_class *find_ext_class(struct mc_lib *l, const char *sym)
+{
+    for (struct mc_node *n = l->decls; n; n = n->next)
+        if (n->kind == MCN_CLASS && ((struct mc_class *)n)->symname &&
+            strcmp(((struct mc_class *)n)->symname, sym) == 0)
+            return (struct mc_class *)n;
+    return NULL;
+}
+
+/* 解析一段 `.mortise` 文本（NUL 分隔的行）。返回声明链；元数据破损时返回 NULL 并写 errbuf */
+static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t len,
+                                      char *errbuf, size_t errlen)
+{
+    struct mc_node *head = NULL, *tail = NULL;
+    struct mc_class *cur_cls = NULL;
+    struct mc_node *last_sub = NULL;      /* 最近一个会带 `param` 行的成员（函数/方法/构造/from） */
+    int seen_header = 0;
+    char *path_out = NULL;
+
+    const char *p = buf;
+    const char *end = buf + len;
+    while (p < end && *p) {
+        char line[1024];
+        size_t n = strlen(p);
+        if (n >= sizeof line) n = sizeof line - 1;
+        memcpy(line, p, n);
+        line[n] = '\0';
+        p += strlen(p) + 1;
+
+        char *q = line;
+        char *cmd = next_tok(&q);
+        if (!cmd) continue;
+
+        if (strcmp(cmd, "MORTISE") == 0) {
+            char *abi = next_tok(&q), *arch = next_tok(&q);
+            seen_header = 1;
+            if (!abi || strcmp(abi, "1") != 0) {
+                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 1)",
+                         abi ? abi : "?");
+                return NULL;
+            }
+            if (arch && strcmp(arch, "x86_64") != 0) {
+                snprintf(errbuf, errlen, "library targets '%s', this compiler targets x86_64", arch);
+                return NULL;
+            }
+        } else if (strcmp(cmd, "path") == 0) {
+            char *v = next_tok(&q);
+            path_out = (v && strcmp(v, "-") != 0) ? strdup(v) : NULL;
+        } else if (strcmp(cmd, "unit") == 0 || strcmp(cmd, "dep") == 0) {
+            /* unit：源文件名（诊断用）；dep：依赖清单（传递解析见待办 1 后续） */
+            if (strcmp(cmd, "dep") == 0) {
+                char *d = next_tok(&q);
+                (void)d;
+            }
+        } else if (strcmp(cmd, "fn") == 0) {
+            char *sym = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
+            char *ns = next_tok(&q), *name = next_tok(&q), *ret = next_tok(&q);
+            char *npar = next_tok(&q);
+            (void)npar;
+            if (!sym || !name || !ns) { snprintf(errbuf, errlen, "malformed 'fn' line"); return NULL; }
+            struct mc_member *m = mk_member(MCN_METHOD);
+            m->name = strdup(name);
+            m->symname = strdup(sym);
+            m->decl_pkg = (pkg && strcmp(pkg, "-") != 0) ? strdup(pkg) : NULL;
+            m->decl_ns = strdup(ns);
+            m->access = parse_access(vis);
+            m->type = parse_type(ret);
+            m->is_abstract = 0;
+            m->base.src_file = l->file;
+            append_node(&head, &tail, (struct mc_node *)m);
+            last_sub = (struct mc_node *)m;
+            cur_cls = NULL;
+        } else if (strcmp(cmd, "cls") == 0) {
+            char *sym = next_tok(&q), *kind = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
+            char *ns = next_tok(&q), *name = next_tok(&q), *alloc = next_tok(&q), *fsize = next_tok(&q);
+            char *copy = next_tok(&q), *dtor = next_tok(&q), *parent = next_tok(&q);
+            (void)next_tok(&q); (void)next_tok(&q);   /* nfield / nmeth：由 fld/mth 行体现 */
+            if (!sym || !kind || !name || !ns) { snprintf(errbuf, errlen, "malformed 'cls' line"); return NULL; }
+            struct mc_class *c = (struct mc_class *)calloc(1, sizeof *c);
+            c->base.kind = MCN_CLASS;
+            c->base.is_external = 1;
+            c->base.src_file = l->file;
+            c->name = strdup(name);
+            c->symname = strdup(sym);
+            c->decl_pkg = (pkg && strcmp(pkg, "-") != 0) ? strdup(pkg) : NULL;
+            c->decl_ns = strdup(ns);
+            c->access = parse_access(vis);
+            c->ckind = strcmp(kind, "interface") == 0 ? MCK_INTERFACE :
+                       strcmp(kind, "abstract") == 0 ? MCK_ABSTRACT :
+                       strcmp(kind, "enum") == 0 ? MCK_ENUM : MCK_CLASS;
+            c->is_copy = copy ? atoi(copy) : 0;
+            c->parent = (parent && strcmp(parent, "-") != 0) ? strdup(parent) : NULL;
+            c->ext_alloc_size = alloc ? atoi(alloc) : 0;
+            c->ext_fields_size = fsize ? atoi(fsize) : 0;
+            c->ext_has_dtor = dtor ? atoi(dtor) : 0;
+            append_node(&head, &tail, (struct mc_node *)c);
+            cur_cls = c;
+            last_sub = NULL;
+            if (c->ext_has_dtor) {
+                /* 合成一个析构占位成员：class_has_dtor / 作用域释放路径据此调用 `<sym>_dtor` */
+                struct mc_member *d = mk_member(MCN_DESTRUCTOR);
+                d->name = strdup("~");
+                d->symname = strdup(sym);
+                d->base.is_external = 1;
+                d->base.src_file = l->file;
+                d->ext_is_dtor = 1;
+                c->members = (struct mc_node *)d;
+            }
+        } else if (strcmp(cmd, "fld") == 0) {
+            char *csym = next_tok(&q), *fname = next_tok(&q);
+            char *off = next_tok(&q), *sz = next_tok(&q), *ty = next_tok(&q);
+            struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
+                                  strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
+            if (!c || !fname) { snprintf(errbuf, errlen, "orphan 'fld' line"); return NULL; }
+            struct mc_member *f = mk_member(MCN_FIELD);
+            f->name = strdup(fname);
+            f->type = parse_type(ty);
+            f->ext_offset = off ? atoi(off) : 0;
+            f->ext_size = sz ? atoi(sz) : 0;
+            f->base.src_file = l->file;
+            /* 追加到类成员链尾（析构占位可能已在链上） */
+            struct mc_node **pp = &c->members;
+            while (*pp) pp = &(*pp)->next;
+            *pp = (struct mc_node *)f;
+        } else if (strcmp(cmd, "mth") == 0) {
+            char *csym = next_tok(&q), *kind = next_tok(&q), *mname = next_tok(&q);
+            char *slot = next_tok(&q), *msym = next_tok(&q), *ret = next_tok(&q);
+            (void)next_tok(&q);
+            struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
+                                  strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
+            if (!c || !kind || !mname) { snprintf(errbuf, errlen, "orphan 'mth' line"); return NULL; }
+            struct mc_member *m = NULL;
+            if (strcmp(kind, "ctor") == 0) m = mk_member(MCN_CONSTRUCTOR);
+            else if (strcmp(kind, "dtor") == 0) m = mk_member(MCN_DESTRUCTOR);
+            else if (strcmp(kind, "transform") == 0) m = mk_member(MCN_TRANSFORM);
+            else if (strcmp(kind, "from") == 0) m = mk_member(MCN_FROM);
+            else m = mk_member(MCN_METHOD);   /* method / abstract */
+            m->name = strdup(mname);
+            m->type = parse_type(ret);
+            m->ext_slot = slot ? atoi(slot) : -1;
+            if (msym && strcmp(msym, "-") != 0) m->symname = strdup(msym);
+            m->is_abstract = (strcmp(kind, "abstract") == 0);
+            m->base.src_file = l->file;
+            if (m->base.kind == MCN_FROM) {
+                /* from 的源码变量名：元数据不记，语义上无关（成员查询只用类型/参数） */
+                m->from_var = NULL;
+                /* 追加到成员链尾 */
+                struct mc_node **pp = &c->members;
+                while (*pp) pp = &(*pp)->next;
+                *pp = (struct mc_node *)m;
+            } else {
+                /* 析构占位已存在时避免重复（class_has_dtor 只关心存在性） */
+                if (m->base.kind == MCN_DESTRUCTOR && c->ext_has_dtor) {
+                    /* 更新已有析构占位的符号名即可 */
+                    for (struct mc_node *x = c->members; x; x = x->next)
+                        if (x->kind == MCN_DESTRUCTOR) { ((struct mc_member *)x)->symname = m->symname ? m->symname : ((struct mc_member *)x)->symname; }
+                } else {
+                    struct mc_node **pp = &c->members;
+                    while (*pp) pp = &(*pp)->next;
+                    *pp = (struct mc_node *)m;
+                }
+            }
+            last_sub = (struct mc_node *)m;
+        } else if (strcmp(cmd, "vtb") == 0) {
+            char *csym = next_tok(&q), *vtsym = next_tok(&q), *nslot = next_tok(&q);
+            struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
+                                  strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
+            if (!c) { snprintf(errbuf, errlen, "orphan 'vtb' line"); return NULL; }
+            c->ext_vtsym = vtsym ? strdup(vtsym) : NULL;
+            c->ext_nslot = nslot ? atoi(nslot) : 0;
+        } else if (strcmp(cmd, "enumc") == 0) {
+            char *csym = next_tok(&q), *ename = next_tok(&q), *val = next_tok(&q);
+            struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
+                                  strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
+            if (!c || !ename) { snprintf(errbuf, errlen, "orphan 'enumc' line"); return NULL; }
+            struct mc_enum_const *ec = (struct mc_enum_const *)calloc(1, sizeof *ec);
+            ec->base.kind = MCN_ENUM_CONST;
+            ec->base.is_external = 1;
+            ec->name = strdup(ename);
+            ec->ival = val ? strtoll(val, NULL, 10) : 0;
+            ec->is_data = 0;
+            struct mc_node **pp = &c->members;
+            while (*pp) pp = &(*pp)->next;
+            *pp = (struct mc_node *)ec;
+        } else if (strcmp(cmd, "param") == 0) {
+            char *ty = next_tok(&q);
+            if (!last_sub) { snprintf(errbuf, errlen, "orphan 'param' line"); return NULL; }
+            struct mc_param *pa = mk_param(parse_type(ty));
+            struct mc_node **pp;
+            if (last_sub->kind == MCN_OVERRIDE) pp = &((struct mc_override *)last_sub)->params;
+            else pp = &((struct mc_member *)last_sub)->params;
+            while (*pp) pp = &(*pp)->next;
+            *pp = (struct mc_node *)pa;
+        } else {
+            /* 未知行类型：忽略而非报错 —— 元数据是**向后兼容**的文本格式，
+             * 新版本编译器可能写入本版本不认识的表（注解表/泛型实例表等） */
+        }
+    }
+    if (!seen_header) { snprintf(errbuf, errlen, "missing MORTISE header line"); return NULL; }
+    l->path = path_out;
+    return head;
+}
+
+/* ---------- 对外入口 ---------- */
+int mc_lib_load(const char *path, char *errbuf, size_t errlen)
+{
+    if (errlen) errbuf[0] = '\0';
+    for (struct mc_lib *l = g_libs; l; l = l->next)
+        if (strcmp(l->file, path) == 0) return 0;   /* 已加载 */
+
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(errbuf, errlen, "cannot read library file '%s'", path); return -1; }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    rewind(f);
+    if (sz <= 0) { fclose(f); snprintf(errbuf, errlen, "empty library file '%s'", path); return -1; }
+    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+    if (!buf) { fclose(f); snprintf(errbuf, errlen, "out of memory"); return -1; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        fclose(f); free(buf);
+        snprintf(errbuf, errlen, "cannot read library file '%s'", path);
+        return -1;
+    }
+    fclose(f);
+
+    char *meta = NULL;
+    size_t metalen = 0;
+    meta = read_mortise_section(buf, (size_t)sz, &metalen, errbuf, errlen);
+    free(buf);
+    if (!meta) return -1;
+
+    struct mc_lib *l = (struct mc_lib *)calloc(1, sizeof *l);
+    l->file = strdup(path);
+    l->decls = parse_metadata(l, meta, metalen, errbuf, errlen);
+    free(meta);
+    if (!l->decls) {
+        /* 允许「空库」（只有头/路径）：此时 decls 为 NULL 但不是错误 —— 只有解析失败才回错误
+         * 上面的解析函数在破损时返回 NULL 并写了 errbuf，故用 errbuf 是否为空区分 */
+        if (errbuf && errbuf[0]) return -1;
+    }
+    if (!l->path) {
+        /* 元数据没有 path 行：退化为文件名（去目录与扩展名），保证 import 至少有个键 */
+        const char *base = path;
+        for (const char *q = path; *q; q++) if (*q == '/') base = q + 1;
+        l->path = strdup(base);
+        char *dot = strrchr(l->path, '.');
+        if (dot && (strcmp(dot, ".o") == 0 || strcmp(dot, ".lib") == 0)) *dot = '\0';
+    }
+    if (g_libs_tail) g_libs_tail->next = l; else g_libs = l;
+    g_libs_tail = l;
+    return 0;
+}

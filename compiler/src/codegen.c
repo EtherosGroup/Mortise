@@ -4,6 +4,7 @@
  * 约定：表达式结果放 eax/rax；局部变量在栈帧（rbp 负偏移）
  */
 #include "codegen.h"
+#include "lib.h"
 
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -62,6 +63,10 @@ static int type_size(const struct mc_type *t);
 static int int_name_is_signed(const char *n);
 
 static struct cg_class *g_classes = NULL;
+/* 外部类（`--lib` 的 `.mortise` 元数据，规范 15.4 阶段 2）：布局与槽位来自库编译时的结果
+ * 与 g_classes 分开保存 —— gen_program 里「发射方法体/构造器/虚表/枚举单例/元数据」的循环
+ * 只遍历 g_classes，于是外部类不会被重复发射（它的代码与虚表在库对象里） */
+static struct cg_class *g_ext_classes = NULL;
 static const struct mc_node *g_root = NULL;
 
 /* ---------- 浮点常量池 ---------- */
@@ -655,6 +660,8 @@ static struct cg_class *find_class(const char *name)
 {
     for (struct cg_class *c = g_classes; c; c = c->next)
         if (strcmp(c->name, name) == 0) return c;
+    for (struct cg_class *c = g_ext_classes; c; c = c->next)   /* 库里的类（元数据布局） */
+        if (strcmp(c->name, name) == 0) return c;
     return NULL;
 }
 
@@ -734,6 +741,16 @@ static void collect_classes(const struct mc_node *root)
 }
 
 /* ---------- 虚表 ---------- */
+/* 库里的类（`--lib` 元数据）：按源码名查找 */
+static struct mc_class *find_ext_mc_class(const char *name)
+{
+    for (int li = 0; li < mc_lib_count(); li++)
+        for (const struct mc_node *n = mc_lib_decls_of(li); n; n = n->next)
+            if (n->kind == MCN_CLASS && strcmp(((const struct mc_class *)n)->name, name) == 0)
+                return (struct mc_class *)n;
+    return NULL;
+}
+
 static struct mc_class *find_mc_class(const char *name)
 {
     for (const struct mc_node *n = g_root; n; n = n->next)
@@ -741,7 +758,7 @@ static struct mc_class *find_mc_class(const char *name)
             return (struct mc_class *)n;
     for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
         if (strcmp(s->name, name) == 0) return s;
-    return NULL;
+    return find_ext_mc_class(name);
 }
 
 /* 类的**发射符号名**（命名空间限定，规范 4/5）：`package myapp; namespace math; class Vec`
@@ -757,6 +774,33 @@ static const char *csym(const char *name)
     struct mc_class *c = find_mc_class(name);
     if (c && c->symname) return c->symname;
     return name;
+}
+
+/* 虚表符号：`<类的发射符号名>$VT`（规范 15.4 阶段 2）
+ * 阶段 1 用的是本地标签 `.LVT_<sym>`：本地符号不进目标文件符号表，**跨单元**引用不到 ——
+ * 导入方 `new 库里的类` 需要设置虚表指针、跨单元异常分派需要比对 `__exc_matches` 的目标虚表，
+ * 故虚表必须是**导出的全局符号**并在元数据 `vtb` 行记录
+ * 缓存（按类的发射符号名）以便在 bfmt 里多次安全使用（避免共用静态缓冲被覆盖） */
+struct cg_vtsym { char *cls; char *sym; struct cg_vtsym *next; };
+static struct cg_vtsym *g_vtsyms = NULL;
+
+static const char *vt_sym(const char *name)
+{
+    if (!name) return name;
+    /* 外部类的虚表符号**取自元数据**（`vtb` 行，已经是完整的符号名），确保与库对象里
+     * 定义的符号逐字一致；本地类才由发射符号名派生 `<sym>$VT` */
+    struct mc_class *mc = find_mc_class(name);
+    if (mc && mc->base.is_external && mc->ext_vtsym) return mc->ext_vtsym;
+    const char *cn = csym(name);
+    for (struct cg_vtsym *v = g_vtsyms; v; v = v->next)
+        if (strcmp(v->cls, cn) == 0) return v->sym;
+    struct cg_vtsym *v = (struct cg_vtsym *)calloc(1, sizeof *v);
+    size_t n = strlen(cn) + 4;
+    v->cls = strdup(cn);
+    v->sym = (char *)malloc(n);
+    snprintf(v->sym, n, "%s$VT", cn);
+    v->next = g_vtsyms; g_vtsyms = v;
+    return v->sym;
 }
 
 /* 类是否声明了析构函数 */
@@ -869,6 +913,120 @@ static void build_vtables(void)
 {
     register_all_methods();
     for (struct cg_class *c = g_classes; c; c = c->next) build_vtable_for(c);
+}
+
+/* ---------- 外部类（`--lib` 元数据，规范 15.4 阶段 2） ---------- */
+/* 元数据给的字段偏移/大小与虚表槽位是库编译时的**最终结果**，必须原样采用：
+ * 本地按字段类型重算布局（build_class_layout）会与库不一致 → 字段读写错位、槽号错
+ * 外部类只进 g_ext_classes（不发射），供 find_class / find_vslot / 分配大小查询使用 */
+struct cg_extpair { struct cg_class *cg; struct mc_class *mc; int merged; struct cg_extpair *next; };
+static struct cg_extpair *g_extpairs = NULL;
+
+static void ext_add_field(struct cg_class *cg, const char *name, int off, int sz, const char *tname)
+{
+    struct cg_field *f = (struct cg_field *)calloc(1, sizeof *f);
+    f->name = strdup(name);
+    f->offset = off;
+    f->size = sz;
+    f->idx = 0;
+    f->type_name = tname ? strdup(tname) : NULL;
+    f->next = cg->fields;
+    cg->fields = f;
+}
+
+static int ext_has_vmethod(const struct cg_class *cg, const char *name)
+{
+    for (struct cg_vmethod *vm = cg->vmethods; vm; vm = vm->next)
+        if (strcmp(vm->name, name) == 0) return 1;
+    return 0;
+}
+
+static void ext_add_vmethod(struct cg_class *cg, const char *name, int slot, const char *def)
+{
+    struct cg_vmethod *vm = (struct cg_vmethod *)calloc(1, sizeof *vm);
+    vm->name = strdup(name);
+    vm->slot = slot;
+    vm->def_class = def ? strdup(def) : NULL;
+    vm->next = cg->vmethods;
+    cg->vmethods = vm;
+}
+
+/* 收集库导出的类：字段（元数据偏移）+ 虚表槽（元数据槽号），并按继承链合并父类字段/槽
+ * 继承链用「多趟直到不动点」处理（父类在元数据里的先后顺序不保证） */
+static void collect_external_classes(void)
+{
+    for (int li = 0; li < mc_lib_count(); li++) {
+        for (const struct mc_node *n = mc_lib_decls_of(li); n; n = n->next) {
+            if (n->kind != MCN_CLASS) continue;
+            struct mc_class *mc = (struct mc_class *)n;
+            struct cg_class *cg = (struct cg_class *)calloc(1, sizeof *cg);
+            cg->name = mc->name;
+            cg->is_interface = (mc->ckind == MCK_INTERFACE);
+            cg->fields_size = mc->ext_fields_size;
+            cg->alloc_size = mc->ext_alloc_size;
+            cg->size = cg->alloc_size;
+            cg->mask_offset = mc->is_copy ? 0 : mc->ext_fields_size;
+            cg->has_mask = !mc->is_copy;
+            for (const struct mc_node *m = mc->members; m; m = m->next) {
+                if (m->kind == MCN_FIELD) {
+                    const struct mc_member *f = (const struct mc_member *)m;
+                    const char *tn = (f->type && f->type->tkind == MT_PRIMARY) ? f->type->name : NULL;
+                    ext_add_field(cg, f->name, f->ext_offset, f->ext_size, tn);
+                    cg->nfields++;
+                } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+                    const struct mc_member *mm = (const struct mc_member *)m;
+                    /* 抽象方法（接口方法）也要登记槽位：`catch (Value v)` 之后 `v.value()` 必须按
+                     * 元数据槽号经虚表分派到实现类（库里的 Counter_value），而不是去找 `Value_value` */
+                    if (mm->ext_slot < 0 || !mm->name) continue;
+                    if (!ext_has_vmethod(cg, mm->name))
+                        ext_add_vmethod(cg, mm->name, mm->ext_slot, mm->is_abstract ? NULL : mc->name);
+                }
+            }
+            cg->next = g_ext_classes; g_ext_classes = cg;
+            struct cg_extpair *p = (struct cg_extpair *)calloc(1, sizeof *p);
+            p->cg = cg; p->mc = mc;
+            p->next = g_extpairs; g_extpairs = p;
+        }
+    }
+    /* 合并父类（同库内的单继承链）：父类字段偏移是绝对的，直接并入即可；槽位按名去重 */
+    for (int pass = 0; pass < 64; pass++) {
+        int progress = 0;
+        for (struct cg_extpair *p = g_extpairs; p; p = p->next) {
+            if (p->merged || !p->mc->parent) { if (!p->merged) { p->merged = 1; progress = 1; } continue; }
+            struct cg_class *base = find_class(p->mc->parent);
+            if (!base) { p->merged = 1; progress = 1; continue; }   /* 父类不在本库：无法合并 */
+            /* 父类同为外部类且尚未合并完 → 等下一趟（保证先并祖父） */
+            int base_pending = 0;
+            for (struct cg_extpair *q = g_extpairs; q; q = q->next)
+                if (q->cg == base && !q->merged) { base_pending = 1; break; }
+            if (base_pending) continue;
+            for (struct cg_field *f = base->fields; f; f = f->next)
+                ext_add_field(p->cg, f->name, f->offset, f->size, f->type_name);
+            for (struct cg_vmethod *vm = base->vmethods; vm; vm = vm->next)
+                if (!ext_has_vmethod(p->cg, vm->name)) ext_add_vmethod(p->cg, vm->name, vm->slot, vm->def_class);
+            p->merged = 1;
+            progress = 1;
+        }
+        if (!progress) break;
+    }
+    /* 重算字段序号（掩码位）：库按「基类字段在前、偏移递增」编号；按偏移排序即可复原 */
+    for (struct cg_class *cg = g_ext_classes; cg; cg = cg->next) {
+        int n = 0;
+        for (struct cg_field *f = cg->fields; f; f = f->next) n++;
+        if (n == 0) continue;
+        struct cg_field **arr = (struct cg_field **)malloc(sizeof(*arr) * (size_t)n);
+        int i = 0;
+        for (struct cg_field *f = cg->fields; f; f = f->next) arr[i++] = f;
+        for (int a = 1; a < n; a++) {   /* 插入排序：字段数很少 */
+            struct cg_field *key = arr[a];
+            int b = a - 1;
+            while (b >= 0 && arr[b]->offset > key->offset) { arr[b + 1] = arr[b]; b--; }
+            arr[b + 1] = key;
+        }
+        for (int k = 0; k < n; k++) arr[k]->idx = k;
+        cg->nfields = n;
+        free(arr);
+    }
 }
 
 /* 按槽位取虚方法名 */
@@ -2320,7 +2478,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         bfmt(b, "    jnz .L%d\n", lhave);
                         bfmt(b, "    mov edi, %d\n", csz);
                         braw(b, "    call __alloc\n");
-                        bfmt(b, "    lea rcx, [.LVT_%s]\n", csym(lt->name));
+                        bfmt(b, "    lea rcx, [%s]\n", vt_sym(lt->name));
                         braw(b, "    mov [rax], rcx\n");
                         bfmt(b, "    mov rcx, [rbp%+d]\n", taddr);
                         braw(b, "    mov [rcx], rax\n");
@@ -2877,7 +3035,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     else bfmt(b, "    call %s\n", m->name);
                 } else if (slot >= 0) {
                     braw(b, "    mov rax, [rdi]\n");
-                    bfmt(b, "    mov rax, [rax + %d]\n", (slot + 1) * 8);   /* +1：虚表头部为父类指针 */
+                    bfmt(b, "    mov rax, [rax + %d]\n", (slot + 2) * 8);   /* +2：头部是父类指针 + implements 列表指针 */
                     bfmt(b, "    call rax\n");
                 } else if (mcls) {
                     /* 类已知但未进虚表（异常情形）：方法符号是 <类>_<方法> */
@@ -2990,7 +3148,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     braw(b, "    call __alloc\n");
                     if (has_ctor) { thisoff = alloc_anon(f, 8); bfmt(b, "    mov [rbp%+d], rax\n", thisoff); }
                     /* 设置虚表指针，并清零「拥有字段掩码」 */
-                    bfmt(b, "    lea rcx, [.LVT_%s]\n", csym(cn));
+                    bfmt(b, "    lea rcx, [%s]\n", vt_sym(cn));
                     bfmt(b, "    mov [rax], rcx\n");
                     if (c->has_mask) bfmt(b, "    mov qword ptr [rax%+d], 0\n", c->mask_offset);
                     if (has_ctor) {
@@ -3657,7 +3815,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 int ooff = alloc_anon(f, csz);
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", ooff);
                 bfmt(b, "    lea rax, [rbp%+d]\n", ooff);
-                bfmt(b, "    lea rcx, [.LVT_%s]\n", csym(v->type->name));
+                bfmt(b, "    lea rcx, [%s]\n", vt_sym(v->type->name));
                 braw(b, "    mov [rax], rcx\n");
                 bfmt(b, "    mov [rbp%+d], rax\n", cv->offset);
             }
@@ -3817,7 +3975,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             bfmt(b, ".L%d:\n", lcatch);
             braw(b, "    add rsp, 48\n");
             /* 逐 catch 自上而下做类型匹配（规范第 12 章）：
-             *  - 类类型：`__exc_matches(obj, .LVT_<类>)` 做 is-a 判定（含基类链与 implements 接口）
+             *  - 类类型：`__exc_matches(obj, <类>$VT)` 做 is-a 判定（含基类链与 implements 接口）
              *  - 基本类型（含浮点）：仅匹配非对象异常（is_obj == 0）
              *  - `catch (...)`：无条件命中 */
             for (int ci = 0; ci < ncatches; ci++) {
@@ -3832,7 +3990,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     if (is_obj_catch) {
                         bfmt(b, "    jz .L%d\n", lnext);
                         braw(b, "    mov rdi, [rip + __exc_value]\n");
-                        bfmt(b, "    lea rsi, [.LVT_%s]\n", csym(ctn));
+                        bfmt(b, "    lea rsi, [%s]\n", vt_sym(ctn));
                         braw(b, "    call __exc_matches\n");
                         braw(b, "    test eax, eax\n");
                         bfmt(b, "    jz .L%d\n", lnext);
@@ -4038,7 +4196,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
             if (!v || !pa->type || !pa->type->name) continue;
             bfmt(b, "    mov rsi, [rbp%+d]\n", v->offset);
             bfmt(b, "    lea rdi, [rbp%+d]\n", parm_objoff[pi]);
-            bfmt(b, "    lea rax, [.LVT_%s]\n", csym(pa->type->name));
+            bfmt(b, "    lea rax, [%s]\n", vt_sym(pa->type->name));
             braw(b, "    mov [rdi], rax\n");
             emit_byte_copy(b, copy_obj_size(pa->type->name));
             bfmt(b, "    mov [rbp%+d], rdi\n", v->offset);
@@ -4202,7 +4360,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rax, [rip + __exc_value]\n");
     braw(b, "    jmp __throw\n");
     /* 异常类型匹配（is-a）：rdi = 对象指针，rsi = 目标类虚表 → eax = 1/0
-     * 沿「父类虚表链」逐级比对，并检查每级的 implements 接口虚表列表（虚表布局见 .LVT_* 发射处） */
+     * 沿「父类虚表链」逐级比对，并检查每级的 implements 接口虚表列表（虚表布局见 `.LVT_*` 发射处：
+     * [0]=父类指针，[8]=implements 列表指针 —— **与槽位数无关**，故可跨编译单元消费库产出的虚表） */
     braw(b, ".global __exc_matches\n");
     braw(b, "__exc_matches:\n");
     braw(b, "    mov rax, [rdi]\n");                       /* vt = obj->vtable */
@@ -4211,7 +4370,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "    jz .Lem_no\n");
     braw(b, "    cmp rax, rsi\n");
     braw(b, "    je .Lem_yes\n");
-    bfmt(b, "    lea rcx, [rax + %d]\n", 8 + g_gmethod_count * 8);   /* implements 列表起点 */
+    braw(b, "    mov rcx, [rax + 8]\n");                   /* implements 列表起点（0 = 无） */
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lem_parent\n");
     braw(b, ".Lem_iface:\n");
     braw(b, "    mov rdx, [rcx]\n");
     braw(b, "    test rdx, rdx\n");
@@ -4495,7 +4656,9 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 meta_emit_line(b, line);
             }
         }
-        snprintf(line, sizeof line, "vtb %s %d", sym, g_gmethod_count);
+        /* 虚表符号必须是**导出的全局符号**（`<类的发射符号名>$VT`），导入方才能：
+         *  `new` 库里的类时设置虚表指针、`__exc_matches` 跨单元比对、方法槽间接调用 */
+        snprintf(line, sizeof line, "vtb %s %s %d", sym, vt_sym(c->name), g_gmethod_count);
         meta_emit_line(b, line);
     }
 }
@@ -4655,7 +4818,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 if (mm->kind != MCN_ENUM_CONST) continue;
                 struct mc_enum_const *ec = (struct mc_enum_const *)mm;
                 bfmt(b, ".LEN_%s_%s:\n", csym(c->name), ec->name);
-                bfmt(b, "    .quad .LVT_%s\n", csym(c->name));
+                bfmt(b, "    .quad %s\n", vt_sym(c->name));
                 for (int off = 8; off < c->fields_size; off += 8) {
                     /* 关联数据常量的字段留 0，由 `__enum_init` 在启动时调构造器填入 */
                     if (!ec->is_data && vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
@@ -4680,30 +4843,45 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         }
     }
 
-    /* 虚表：布局 [0]=父类虚表指针（0=无） [8..]=方法槽 [方法槽之后]=implements 接口虚表列表（0 结束）
-     * 方法槽 i 位于 [vt + (i+1)*8]；头部/尾部用于异常 catch 的 is-a 运行期判定（__exc_matches）
+    /* 虚表：布局 [0]=父类虚表指针（0=无） [8]=implements 接口虚表列表指针（0=无，指向独立的
+     * `<类>$IMPL` 列表） [16..]=方法槽 i 位于 [vt + (i+2)*8]
+     *
+     * **为什么 implements 列表要单独一个指针**：原先列表紧跟在方法槽之后，运行期
+     * `__exc_matches` 必须用编译期的 `8 + g_gmethod_count*8` 算起点 —— 那是**每个编译单元各自**的
+     * 槽位数，跨单元（规范 15.4 阶段 2：应用 catch 库里的异常类/接口）会算错并越界读
+     * 改成指针后 is-a 判定与槽位数无关，库与应用产出的虚表可以互相消费
      * 接口也需要符号（`catch (Iface e)` 要比对），故一并发射（接口不实例化，方法槽全 0） */
     braw(b, ".section .data\n");   /* 虚表是数据：必须显式设段（不能依赖前一个块留下的段状态） */
     for (struct cg_class *c = g_classes; c; c = c->next) {
-        bfmt(b, ".LVT_%s:\n", csym(c->name));
+        bfmt(b, ".global %s\n%s:\n", vt_sym(c->name), vt_sym(c->name));
         struct mc_class *ac = find_mc_class(c->name);
         if (ac && ac->parent && find_class(ac->parent))
-            bfmt(b, "    .quad .LVT_%s\n", csym(ac->parent));
+            bfmt(b, "    .quad %s\n", vt_sym(ac->parent));
         else
             braw(b, "    .quad 0\n");
+        /* [8] implements 列表指针：有接口才发（列表本体在方法槽之后单独发射） */
+        int has_impl = 0;
+        if (ac)
+            for (const struct mc_node *i = ac->implements; i; i = i->next) {
+                const char *inm = i->kind == MCN_IDENT ? ((struct mc_ident *)i)->name : NULL;
+                if (inm && find_class(inm)) { has_impl = 1; break; }
+            }
+        if (has_impl) bfmt(b, "    .quad %s$IMPL\n", csym(c->name));
+        else braw(b, "    .quad 0\n");
         for (int slot = 0; slot < g_gmethod_count; slot++) {
             const char *mn = c->is_interface ? NULL : vmethod_name(c, slot);
             const char *dc = c->is_interface ? NULL : vmethod_def(c, slot);
             if (mn && dc) bfmt(b, "    .quad %s_%s\n", csym(dc), mn);
             else braw(b, "    .quad 0\n");
         }
-        if (ac) {
+        if (has_impl) {
+            bfmt(b, ".global %s$IMPL\n%s$IMPL:\n", csym(c->name), csym(c->name));
             for (const struct mc_node *i = ac->implements; i; i = i->next) {
                 const char *inm = i->kind == MCN_IDENT ? ((struct mc_ident *)i)->name : NULL;
-                if (inm && find_class(inm)) bfmt(b, "    .quad .LVT_%s\n", csym(inm));
+                if (inm && find_class(inm)) bfmt(b, "    .quad %s\n", vt_sym(inm));
             }
+            braw(b, "    .quad 0\n");
         }
-        braw(b, "    .quad 0\n");
     }
 
     /* `.mortise` 元数据段（规范 15.4.4）：只在库单元发射（可执行文件不需要导出元数据）
@@ -4718,6 +4896,7 @@ char *mc_codegen(const struct mc_node *root)
     g_root = root;
     g_cg_error = 0;
     specialize_generics(root);
+    collect_external_classes();   /* `--lib` 的类布局/槽位（本地类继承库类时需要先生成） */
     collect_classes(root);
     build_vtables();
     gen_program(&b, root);

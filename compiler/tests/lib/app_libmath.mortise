@@ -1,0 +1,34 @@
+/* 应用单元（规范 15.4 阶段 2）：**不编译库源码**，只靠 `--lib` 读入库对象的 `.mortise` 元数据
+ * 元数据提供：限定符号名、函数签名、类布局（分配大小/字段偏移）、虚表槽位与**导出虚表符号**
+ * 本用例覆盖跨单元的四类交互（两条路径都跑：`--obj` 内置汇编器 / `--emit`+gcc）：
+ *   1) 调用库导出的顶层函数 `triple`（签名来自元数据）；
+ *   2) `new` 库里的类 `Counter`（分配大小/掩码偏移来自元数据，虚表指针 = 库导出的 `Counter$VT`）；
+ *   3) 方法调用 `c.bump(8)` → 按元数据槽位经虚表间接分派到库里的实现；
+ *   4) 用户定义转换 `s32 t = c;` → 调用库导出的 `Counter___transform`；
+ *   5) 抛/捕库里的异常类（`__exc_matches` 比对库导出的虚表符号，跨单元 is-a 判定）
+ * 断言退出码：见 app_libmath.exit */
+package demo.app;
+
+import demo.lib.libmath::*;
+
+s32 main() {
+    s32 acc = triple(4);              /* 12 */
+    Counter c = new Counter(30);      /* 库内构造器：this.n = 30 */
+    acc = acc + c.value();            /* +30 = 42（虚表分派） */
+    acc = acc + c.bump(8);            /* +38 = 80（虚表分派；写字段 this.n） */
+    s32 t = c;                        /* 用户定义转换 → +38 = 118（调用库导出的 ___transform） */
+    acc = acc + t;
+    Counter d = makeCounter(5);       /* 库内 `new`（用应用提供的 __alloc：同一个堆） */
+    acc = acc + d.value();            /* +5 = 123 */
+    try {
+        throw new Counter(7);
+    } catch (Counter e) {             /* 跨单元异常 is-a 判定 + 库内方法分派 */
+        acc = acc + e.value();        /* +7 = 130 */
+    }
+    try {
+        throw new Counter(3);
+    } catch (Value v) {               /* **按库导出的接口**捕获：走 implements 列表（跨单元 is-a） */
+        acc = acc + v.value();        /* +3 = 133 */
+    }
+    return acc;
+}

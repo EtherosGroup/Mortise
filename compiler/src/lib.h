@@ -1,0 +1,30 @@
+/* lib.h — `.lib` 消费侧（规范 15.4 阶段 2）：读库对象文件的 `.mortise` 元数据段，
+ * 构造「外部声明表」（is_external 的 AST 节点），供 sema 当外部符号表、codegen 当外部类布局/槽位表
+ *
+ * 阶段 1（产出侧）已把库单元编成 ET_REL 目标文件 + `.mortise` 文本元数据段
+ * 阶段 2 从这里读回符号表（函数签名）+ 类型表（类布局/字段偏移/方法槽/虚表符号），
+ * 于是应用单元**不需要库源码**就能解析 `import <库路径>::<成员>`、按元数据做类型检查，
+ * 并对库符号照常发射 `call <限定符号名>`（未定义引用由链接器与库对象解析） */
+#ifndef MORTISE_LIB_H
+#define MORTISE_LIB_H
+
+#include <stddef.h>
+#include "ast.h"
+
+/* 加载一个库对象文件（ELF，含 `.mortise` 段）。成功返回 0；
+ * 失败返回 -1 并把原因写入 errbuf（文件不可读 / 不是 ELF / 没有 .mortise 段 / 元数据破损）
+ * 同一个文件重复加载会被忽略（按规范化后的路径去重） */
+int mc_lib_load(const char *path, char *errbuf, size_t errlen);
+
+/* 已加载库的条数（0 = 没有库 → 行为与阶段 1 完全一致） */
+int mc_lib_loaded(void);
+int mc_lib_count(void);
+
+/* 第 i 个库的外部声明链（mc_class / mc_method，均 is_external=1）与规范路径
+ * 每个库的链独立（互不串接），调用方按 lib_count 遍历 */
+struct mc_node *mc_lib_decls_of(int i);
+const char *mc_lib_path_of(int i);
+
+void mc_lib_reset(void);
+
+#endif /* MORTISE_LIB_H */

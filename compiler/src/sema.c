@@ -1,5 +1,6 @@
 /* sema.c — Mortise 语义 / 类型检查器实现 */
 #include "sema.h"
+#include "lib.h"
 
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -2565,12 +2566,23 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             if (pc->ckind == MCK_INTERFACE && c->ckind != MCK_INTERFACE)
                 sema_err(s, c->base.loc,
                          "class '%s' cannot extend interface '%s' (use 'implements' instead)", c->name, pc->name);
+            /* 阶段 2 限制（规范 15.4）：跨 .lib 继承需要子类虚表与库的槽位编号一致 —— 尚未实现
+             * 必须**明确报错**：静默允许会让继承来的方法按本单元的槽号分派到错误实现 */
+            if (pc->base.is_external)
+                sema_err(s, c->base.loc,
+                         "cannot extend '%s' from a .lib yet: cross-library inheritance needs slot-number "
+                         "interop (规范 15.4 阶段 2 只支持调用库导出的函数/方法、`new` 库里的类、"
+                         "catch 库里的异常类)", pc->name);
         }
     }
     for (const struct mc_node *im = c->implements; im; im = im->next) {
         const char *in = ((struct mc_ident *)im)->name;
-        if (!find_sym(s->global, in))
+        struct mc_sym *is = find_sym(s->global, in);
+        if (!is)
             sema_err(s, im->loc, "unknown interface '%s'", in);
+        else if (is->node && is->node->kind == MCN_CLASS && ((struct mc_class *)is->node)->base.is_external)
+            sema_err(s, im->loc, "cannot implement interface '%s' from a .lib yet: cross-library slot-number "
+                                 "interop is not implemented (规范 15.4 阶段 2)", in);
     }
     s->cur_class = c;
     for (const struct mc_node *m = c->members; m; m = m->next) {
@@ -2759,6 +2771,44 @@ static void collect_units(struct mc_sema *s, const struct mc_node *root)
                 break;
             }
             default: break;
+        }
+    }
+}
+
+/* 把已加载库（`--lib`，规范 15.4 阶段 2）的外部声明注册进全局符号表
+ * 元数据里已经带**限定符号名**（`<pkg>$<ns>$<名字>`）、签名与可见性，故这里不做 mangle、
+ * 不经过 `set_decl_namespace`（外部节点没有 unit 上下文）：直接按元数据登记
+ * 于是 `import <pkg>.<ns>::m;` / `<ns>::m(...)` / `new <库里的类>(...)` 都能解析
+ * 声明本身**不检查函数体**（库已编译过），`is_external` 让 codegen 也跳过发射 */
+static void collect_external(struct mc_sema *s)
+{
+    for (int li = 0; li < mc_lib_count(); li++) {
+        for (const struct mc_node *n = mc_lib_decls_of(li); n; n = n->next) {
+            if (n->kind == MCN_METHOD) {
+                const struct mc_member *m = (const struct mc_member *)n;
+                if (!m->name || !m->decl_ns) continue;   /* 无 namespace = 库内文件局部，导不出来 */
+                struct mc_sym *sym = new_sym(SYM_FUNC, m->name);
+                sym->type = m->type;
+                sym->params = m->params;
+                sym->node = (struct mc_node *)n;
+                sym->ns = m->decl_ns;
+                sym->pkg = m->decl_pkg;
+                sym->decl_file = n->src_file;
+                sym->access = m->access;
+                sym->symname = m->symname ? m->symname : m->name;
+                add_sym(s->global, sym);
+            } else if (n->kind == MCN_CLASS) {
+                const struct mc_class *c = (const struct mc_class *)n;
+                if (!c->name || !c->decl_ns) continue;
+                struct mc_sym *sym = new_sym(SYM_CLASS, c->name);
+                sym->node = (struct mc_node *)n;
+                sym->ns = c->decl_ns;
+                sym->pkg = c->decl_pkg;
+                sym->decl_file = n->src_file;
+                sym->access = c->access;
+                sym->symname = c->symname ? c->symname : c->name;
+                add_sym(s->global, sym);
+            }
         }
     }
 }
@@ -3025,6 +3075,7 @@ int mc_sema_check(const struct mc_node *root)
     s.global = &global;
     s.cur = &global;
     collect_units(&s, root);
+    collect_external(&s);       /* `--lib` 的外部声明（必须在 collect_top 之前：import 解析要用） */
     collect_top(&s, root);
     check_ns_pkg(&s);
     resolve_imports(&s, root);

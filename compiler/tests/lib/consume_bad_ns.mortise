@@ -1,0 +1,6 @@
+/* 阶段 2 负例：import 库命名空间里**不存在的命名空间**（库路径写错）→ 编译期硬错误 */
+package demo.app;
+
+import demo.lib.libnomath::triple;
+
+s32 main() { return 0; }

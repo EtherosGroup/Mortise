@@ -9,7 +9,13 @@ library namespace libmath;
 
 public s32 triple(s32 x) { return x * 3; }
 
-public class Counter {
+/* 库导出的接口：应用单元可以 `catch (Value e)` —— 这是**跨单元 is-a 判定**，
+ * 依赖库虚表在 [8] 处放的 implements 列表指针 */
+public interface Value {
+    s32 value();
+}
+
+public class Counter implements Value {
     self s32 n;
     Counter(s32 start) { this.n = start; }
     ~Counter() { }

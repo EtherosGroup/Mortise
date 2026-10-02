@@ -69,6 +69,10 @@ struct mc_node {
      * 故 sema/codegen 都要靠它区分「哪个文件声明的」与「哪个文件在引用」 */
     int unit_id;
     const char *src_file;
+    /* `.lib` 消费侧（规范 15.4，阶段 2）：该节点由 `lib.c` 从库的 `.mortise` 元数据构造，
+     * 只作为**外部声明表**参与解析/类型检查/码生查找 —— sema 不检查其函数体，
+     * codegen 不发射它的方法/构造器/虚表（那些已在库对象里） */
+    int is_external;
 };
 
 struct mc_int_lit   { struct mc_node base; long long value; };
@@ -127,6 +131,12 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
      * （由 sema 在收集阶段按限定名 mangle 后写入；codegen 一律用它发射标签与调用） */
     const char *decl_pkg, *decl_ns;
     const char *symname;
+    /* 外部声明（`.lib` 元数据，is_external=1）：字段的固定布局 / 方法在虚表中的槽位
+     * 布局不能本地重算 —— 必须与库编译时的结果逐位一致 */
+    int ext_offset;   /* MCN_FIELD：字段偏移（库布局） */
+    int ext_size;     /* MCN_FIELD：字段大小 */
+    int ext_slot;     /* MCN_METHOD/MCN_OVERRIDE：虚表槽位（-1 = 非虚方法） */
+    int ext_is_dtor;  /* MCN_DESTRUCTOR：占位成员（仅为 class_has_dtor 提供信息，不发射） */
 };
 
 enum mc_class_kind { MCK_CLASS, MCK_INTERFACE, MCK_ABSTRACT, MCK_ENUM };
@@ -155,6 +165,12 @@ struct mc_class {
     /* 声明所在的 package / namespace / 文件 + 发射用符号名（见 mc_member 的同名字段） */
     const char *decl_pkg, *decl_ns;
     const char *symname;
+    /* 外部类（`.lib` 元数据，is_external=1）：布局/虚表信息由库编译时决定，不能本地重算 */
+    int ext_alloc_size;    /* `new` 的分配大小 */
+    int ext_fields_size;   /* 字段区总大小（含基类字段） */
+    int ext_nslot;         /* 虚表槽总数（元数据 vtb 行） */
+    const char *ext_vtsym; /* 导出虚表符号（`<sym>$VT`） */
+    int ext_has_dtor;      /* 库内声明了析构（用于 class_has_dtor） */
 };
 
 struct mc_enum_const {            /* 枚举常量 */

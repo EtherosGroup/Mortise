@@ -940,8 +940,18 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     wr32_le(ph1+0, 1); wr32_le(ph1+4, 6);
     wr64_le(ph1+8, rodata_off); wr64_le(ph1+16, c->base[S_RODATA]);
     wr64_le(ph1+24, c->base[S_RODATA]);
-    wr64_le(ph1+32, rodata_size + data_size);
-    wr64_le(ph1+40, rodata_size + data_size + bss_size);
+    /* PH[1]: rodata+data+bss RW
+     * 段大小**不能**写成 rodata_size+data_size —— 各段基址是按对齐算的，
+     * `.rodata` 与 `.data` 之间、`.data` 与 `.bss` 之间可能有对齐间隙（alignment gap）
+     * 按「各段长度相加」算会少算间隙：`.data` 的尾部文件字节落在 p_filesz 之外，
+     * 内核不加载它（运行期读到的是 0）—— `.LVT_*` 虚表变长后曾因此让 `call [vt+16]` 跳到地址 0
+     * 正确做法：用**结束地址**减段起始地址 */
+    uint64_t seg_file_end = data_off + data_size;        /* 文件字节的结束偏移（含间隙） */
+    uint64_t seg_mem_end = c->base[S_BSS] + bss_size;    /* 内存镜像的结束地址（含 .bss/堆） */
+    if (seg_file_end < rodata_off) seg_file_end = rodata_off;
+    if (seg_mem_end < c->base[S_RODATA]) seg_mem_end = c->base[S_RODATA];
+    wr64_le(ph1+32, seg_file_end - rodata_off);
+    wr64_le(ph1+40, seg_mem_end - c->base[S_RODATA]);
     wr64_le(ph1+48, 0x1000);
 
     /* 写入各段文件字节 */
@@ -965,7 +975,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
         {".text",1,0x6,c->base[S_TEXT],0x1000,text_size,16},
         {".rodata",1,0x2,c->base[S_RODATA],rodata_off,rodata_size,8},
         {".data",1,0x3,c->base[S_DATA],data_off,data_size,8},
-        {".bss",8,0x3,c->base[S_BSS],data_off,0,8},
+        {".bss",8,0x3,c->base[S_BSS],data_off,bss_size,8},
         {".symtab",2,0,0,symtab_off,symtab.len,8},
         {".strtab",3,0,0,strtab_off_r,strtab.len,1},
         {".shstrtab",3,0,0,shstr_off,shstr.len,1},

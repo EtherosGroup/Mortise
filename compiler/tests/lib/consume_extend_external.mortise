@@ -1,0 +1,11 @@
+/* 阶段 2 负例：**跨 .lib 继承**尚未实现（子类虚表槽号需与库一致）→ 必须明确报错，
+ * 不能静默允许（继承来的方法会按本单元的槽号分派到错误实现）。 / 待办 1 */
+package demo.app;
+
+import demo.lib.libmath::Counter;
+
+class Sub extends Counter {
+    Sub(s32 x) { super(x); }
+}
+
+s32 main() { return 0; }
