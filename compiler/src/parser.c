@@ -870,6 +870,42 @@ static struct mc_node *parse_ternary(struct mc_parser *p);
 static struct mc_node *parse_assign(struct mc_parser *p);
 static struct mc_node *parse_assign(struct mc_parser *p);
 
+/* `Box<s32>(...)` / `ns::Box<s32>(...)`：**不带 `new`** 的泛型构造调用
+ * `IDENT <` 与「小于」运算在语法上无法区分（`a < b > (c)` 也合法），故用三重限定：
+ *   ① 基名以**大写字母开头**（本语言类型名的通行写法：规范示例与全部夹具一致）；
+ *   ② `<` 之后是配对的 `>`（支持 `>>` 一层收两级）；
+ *   ③ 紧跟 `(`
+ * 都不满足就回退到旧行为（把 `<` 当比较运算符）；带 `new` 的写法不受影响 */
+static int type_ctor_base(const struct mc_node *e)
+{
+    const char *nm = NULL;
+    if (!e) return 0;
+    if (e->kind == MCN_IDENT) nm = ((const struct mc_ident *)e)->name;
+    else if (e->kind == MCN_NS_MEMBER) nm = ((const struct mc_memberx *)e)->name;
+    return nm && nm[0] >= 'A' && nm[0] <= 'Z';
+}
+
+static int generic_ctor_ahead(struct mc_parser *p)
+{
+    int depth = 0;
+    for (int k = 0; k < 64; k++) {
+        const mc_token *t = ptok(p, k);
+        if (!t) return 0;
+        if (t->kind != MTC_PUNCT) continue;   /* 标识符/字面量：类型实参里正常 */
+        if (t->op == OP_LT) depth++;
+        else if (t->op == OP_GT) depth--;
+        else if (t->op == OP_SHR) depth -= 2;
+        else if (t->op == OP_SEMI || t->op == OP_LBRACE || t->op == OP_RBRACE ||
+                 t->op == OP_EQ || t->op == OP_LPAREN || t->op == OP_RPAREN ||
+                 t->op == OP_LBRACK) return 0;
+        if (depth <= 0) {
+            const mc_token *nx = ptok(p, k + 1);
+            return depth == 0 && nx && nx->kind == MTC_PUNCT && nx->op == OP_LPAREN;
+        }
+    }
+    return 0;
+}
+
 static struct mc_node *parse_postfix(struct mc_parser *p)
 {
     struct mc_node *e = parse_primary(p);
@@ -887,6 +923,26 @@ static struct mc_node *parse_postfix(struct mc_parser *p)
             struct mc_index *x = (struct mc_index *)mk(MCN_INDEX, e ? e->loc : (mc_src_loc){0,0});
             x->obj = e; x->idx = parse_expr(p); expect_punct(p, OP_RBRACK);
             e = (struct mc_node *)x;
+        } else if (pcur(p, 0, OP_LT) && type_ctor_base(e) && generic_ctor_ahead(p)) {
+            /* 不带 `new` 的泛型构造调用：表示成 `MCN_NEW`（与本语言既有的 `Type(args)` 构造语义一致，
+             * 码生/sema 都按构造处理） */
+            mc_src_loc loc0 = e ? e->loc : (mc_src_loc){0,0};
+            struct mc_type *ty = (struct mc_type *)mk(MCN_TYPE, loc0);
+            ty->tkind = MT_PRIMARY;
+            if (e->kind == MCN_IDENT) {
+                ty->name = strdup(((struct mc_ident *)e)->name);
+            } else {
+                struct mc_memberx *mx = (struct mc_memberx *)e;
+                if (mx->obj && mx->obj->kind == MCN_IDENT)
+                    ty->ns_qual = strdup(((struct mc_ident *)mx->obj)->name);
+                ty->name = strdup(mx->name);
+            }
+            ty->generics = parse_generics_if(p);     /* 消费 `<...>` */
+            expect_punct(p, OP_LPAREN);
+            struct mc_new *nn = (struct mc_new *)mk(MCN_NEW, loc0);
+            nn->type = (struct mc_node *)ty;
+            nn->args = parse_expr_list(p);   /* 自己消费 `)` */
+            e = (struct mc_node *)nn;
         } else if (pcur(p, 0, OP_LPAREN)) {
             adv(p);
             struct mc_call *c = (struct mc_call *)mk(MCN_CALL, e ? e->loc : (mc_src_loc){0,0});

@@ -1,0 +1,9 @@
+/* 见 gctor_lib.mortise：只 import 命名空间，构造调用用限定名 + 类型实参 */
+package app;
+
+import demo.lib;
+
+s32 main() {
+    lib::Box<s32> b = lib::Box<s32>(5);
+    return b.get();     /* 5 */
+}

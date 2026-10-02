@@ -1,0 +1,23 @@
+/* 待办 7：**不带 `new`** 的泛型构造调用 `Box<s32>(...)`
+ * parser 里 `IDENT <` 与小于运算冲突 → 用「大写首字母 + 配对 `>` + 紧跟 `(`」的有限前瞻；
+ * 其余情形（`x < y`）必须仍按比较运算符解析 */
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+s32 main() {
+    Box<s32> a = Box<s32>(7);       /* 无 new 的泛型构造 */
+    if (a.get() != 7) return 1;
+    Box<s32> b = new Box<s32>(9);   /* 带 new 的写法不受影响 */
+    if (b.get() != 9) return 2;
+    s32 x = 1;
+    s32 y = 2;
+    bool r = x < y;                 /* `<` 仍是比较运算符 */
+    if (!r) return 3;
+    if (x < y) { } else return 4;
+    Box<s32> c = new Box<s32>(x < y ? 11 : 12);
+    if (c.get() != 11) return 5;
+    return 0;
+}

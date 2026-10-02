@@ -122,7 +122,11 @@
 > `super(...)` 绕开构造器可见性、ET_DYN 符号值写成段内偏移、诊断里的 `(null)`。
 > 新增回归 `nsclass_field` / `nsclass_generic` / `nsclass_assign` / `nsclass_super` / `memvis_superctor`
 > 与两个畸形对象用例，逐修复验牙（H1 139 / H2 160 / H3 SIGSEGV / H4·H5·H6 期望变化 / H7 断言失败）。
-> 基线 **418 PASS / 21 SKIP / 0 FAIL**。
+> 本批：**不带 `new` 的泛型构造调用** `Box<s32>(...)` —— parser 对 `IDENT <`
+> 做有限前瞻（大写首字母基名 + 配对 `>` + 紧跟 `(`），命中即按构造调用，其余情形仍是比较运算；
+> 另外**修正一条过时记录**：数组元素之间的赋值/交换（`items[j] = items[j+1]`）在 place move 落地后
+> 已经可用，新增用例锁定（标量 + 拥有类元素）。
+> 基线 **424 PASS / 21 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
