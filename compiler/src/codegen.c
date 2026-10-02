@@ -1235,6 +1235,8 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
 /* 全局唯一标签序号（移动置 0 / 析构跳转用；符号表按名全局解析，需避免跨函数碰撞） */
 static int g_seq = 0;
 static int g_drop_depth = 0;   /* 嵌套对象销毁的递归深度（自引用类需要上限） */
+#define MC_DROP_MAX_DEPTH 64   /* 上限：链式自引用容器（如 20 节点链表）要够深；
+                                * 再深就会在编译期展开过多代码，改为按链长截断（文档化） */
 
 /* 码生阶段的错误标志（如 `new` 找不到类）：置位后 mc_codegen 返回 NULL，避免静默生成错误代码 */
 static int g_cg_error = 0;
@@ -1792,7 +1794,7 @@ static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg
             bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
         }
         emit_free_array(b, "rdi");
-    } else if (!copyf && class_has_dtor(fd->type_name) == 0 && g_drop_depth < 8) {
+    } else if (!copyf && class_has_dtor(fd->type_name) == 0 && g_drop_depth < MC_DROP_MAX_DEPTH) {
         /* 拥有类字段（无析构）：完整销毁以释放它的嵌套拥有字段 */
         struct cg_var *tv = add_var(f, "__objfld", 8, NULL, NULL);
         bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
@@ -1853,7 +1855,7 @@ static void emit_drop_owned_fields(struct buf *b, struct cg_func *fn, struct cg_
         bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
         braw(b, "    test rdi, rdi\n");
         bfmt(b, "    jz .Ld%d\n", j);
-        if (!f->is_array && cls && g_drop_depth < 8) {
+        if (!f->is_array && cls && g_drop_depth < MC_DROP_MAX_DEPTH) {
             /* 拥有类字段：走完整销毁（~dtor → 该类的嵌套 drop 胶水 → __free），
              * 嵌套容器（A 持 B、B 持数组）里 B 的拥有字段不会被释放 */
             struct cg_var *tv = add_var(fn, "__objfld", 8, NULL, NULL);

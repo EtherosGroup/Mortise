@@ -1,0 +1,18 @@
+/* self-referential chain: drop recursion depth cap 8 */
+class Node { self s32 v; self Node next; Node(s32 x) { this.v = x; this.next = null; } }
+class List {
+    self Node head; self s32 n;
+    List() { this.head = null; this.n = 0; }
+    void push(s32 v) { Node nn = new Node(v); nn.next = this.head; this.head = nn; this.n++; }
+}
+s32 main() {
+    s32 i = 0;
+    while (i < 20000) {
+        List l = new List();
+        s32 j = 0;
+        while (j < 20) { l.push(j); j = j + 1; }
+        if (l.head.v != 19) return 9;
+        i = i + 1;
+    }
+    return 0;
+}
