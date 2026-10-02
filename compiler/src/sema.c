@@ -1602,6 +1602,58 @@ static int expr_yields_ownership(struct mc_sema *s, struct mc_node *n)
     }
 }
 
+/* 函数体里所有 return 是否都是同一个 `this.<字段>`（保守：出现任何别的形状都判否） */
+static int returns_all_this_field(const struct mc_node *body, const char **fname)
+{
+    for (const struct mc_node *n = body; n; n = n->next) {
+        if (n->kind == MCN_RETURN) {
+            const struct mc_return *r = (const struct mc_return *)n;
+            if (!r->value || r->value->kind != MCN_MEMBER) return 0;
+            const struct mc_memberx *mm = (const struct mc_memberx *)r->value;
+            if (!mm->obj || mm->obj->kind != MCN_THIS || !mm->name) return 0;
+            if (!*fname) *fname = mm->name;
+            else if (strcmp(*fname, mm->name) != 0) return 0;
+            continue;
+        }
+        if (n->kind == MCN_BLOCK) {
+            if (!returns_all_this_field(((const struct mc_block *)n)->body, fname)) return 0;
+            continue;
+        }
+        if (n->kind == MCN_IF) {
+            const struct mc_if *i = (const struct mc_if *)n;
+            if (!returns_all_this_field(i->then_body, fname)) return 0;
+            if (!returns_all_this_field(i->else_body, fname)) return 0;
+            continue;
+        }
+    }
+    return 1;
+}
+
+/* 被调方法是否**消费了接收者的某个拥有字段**（所有 return 都是 `this.<字段>`，且字段是拥有类型）：
+ * 这种 getter 会把字段 move 出去（codegen 清掩码 + 清槽）→ 调用后读该字段是 use-after-move
+ * 只看**本编译单元能看到函数体**的方法（外部类成员无 body → 判否，不误报） */
+static int fn_consumes_this_field(struct mc_sema *s, struct mc_class *cls, const struct mc_node *mb,
+                                  char *out, size_t cap)
+{
+    if (!cls || !mb || !cls_member_is_method(mb)) return 0;
+    const struct mc_member *mm = (const struct mc_member *)mb;
+    if (!mm->body) return 0;
+    const char *fname = NULL;
+    if (!returns_all_this_field(mm->body, &fname) || !fname || !*fname) return 0;
+    int hidden = 0;
+    struct mc_node *fm = find_class_member(s, cls, fname, &hidden);
+    if (!fm || fm->kind != MCN_FIELD) return 0;
+    struct mc_type *ft = cls_member_type(fm);
+    if (!ft) return 0;
+    struct mc_sym *fs = class_sym_of_type(s, ft);
+    struct mc_class *fc = fs ? (struct mc_class *)fs->node : NULL;
+    int owning = (ft->tkind == MT_ARRAY) ||
+                 (fc && fc->ckind != MCK_ENUM && !fc->is_copy);
+    if (!owning) return 0;
+    snprintf(out, cap, "%s", fname);
+    return 1;
+}
+
 /* 按值使用一个 place → 所有权移出（调用点 / 初始化 / 赋值 / 返回 共用）
  *  - 变量：标记已移动；未初始化 / 借用内容（不拥有） / 借用中 → 报错
  *  - 成员链：记录路径（本函数内不得再读取）；根为 `this` → 允许（取得该字段的所有权）
@@ -2029,6 +2081,18 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
+        /* 被调方消费了接收者的拥有字段（`P get() { return this.p; }`）→ 调用后 `接收者.p` 已移出：
+         * 之后再读它就报「use of moved value」，而不是运行期空指针（复核 D7） */
+        {
+            char fld[80];
+            if (fn_consumes_this_field(s, cls, mb, fld, sizeof fld)) {
+                char base[200], full[280];
+                if (place_path(m->obj, base, sizeof base)) {
+                    snprintf(full, sizeof full, "%s.%s", base, fld);
+                    add_moved_path(s, full);
+                }
+            }
+        }
         /* 泛型实例的方法调用：替换类型参数 */
         if (ot->generics && cls->generics) {
             gparams = cls->generics->params;
