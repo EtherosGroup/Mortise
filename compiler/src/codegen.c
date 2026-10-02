@@ -4834,6 +4834,16 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         }
         /* 虚表符号必须是**导出的全局符号**（`<类的发射符号名>$VT`），导入方才能：
          *  `new` 库里的类时设置虚表指针、`__exc_matches` 跨单元比对、方法槽间接调用 */
+        /* implements 清单（规范 15.4.4 类型表）：导入方据此做**跨库 is-a 判定** ——
+         * 例如把库里的类实例绑定到库导出的接口引用（`Value& v = c;`）
+         * 只记解析得出的接口符号；抽象/实现关系与 vtable 一致 */
+        if (c->implements)
+            for (const struct mc_node *im = c->implements; im; im = im->next) {
+                const char *ik = iface_key(im);
+                if (!ik) continue;
+                snprintf(line, sizeof line, "impl %s %s", sym, ik);
+                meta_emit_line(b, line);
+            }
         snprintf(line, sizeof line, "vtb %s %s %d", sym, vt_sym(mc_key(c)), g_gmethod_count);
         meta_emit_line(b, line);
     }

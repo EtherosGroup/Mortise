@@ -219,6 +219,9 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --check --lib build/librobust/stray_param.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "orphan 'param'" && echo "PASS(librob): stray param 报 orphan" \
 	  || { echo "FAIL(librob): stray param 未被发现：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust/badimpl.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q "malformed 'impl'" && echo "PASS(librob): 畸形 impl 行被拒绝" \
+	  || { echo "FAIL(librob): 畸形 impl 行未被发现：$$out"; fail=1; }; \
 	out=$$($(BIN) --emit --lib build/librobust/slotconflict.o build/librobust/app.mortise 2>&1 >/dev/null); \
 	echo "$$out" | grep -q 'vtable slot conflict' && echo "PASS(librob): 同名方法槽号冲突被拒绝" \
 	  || { echo "FAIL(librob): 槽号冲突未被发现：$$out"; fail=1; }; \

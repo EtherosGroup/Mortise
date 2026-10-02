@@ -6,7 +6,9 @@
  *   1) 覆写库方法（同一槽 → 经虚表分派到本实现）；
  *   2) 继承库方法的实现（vtable 槽里直接引用库导出的符号，由链接器解析）；
  *   3) 经**基类引用**调用覆写方法（虚表分派）；
- *   4) 实现**库导出的接口**并按接口引用分派 */
+ *   4) 实现**库导出的接口**并按接口引用分派；
+ *   5) 按元数据 `impl` 行做**跨库 is-a 判定**：库里的类实例可以绑定到库导出的接口
+ *      （`Value& v = c;` / 按值绑定库内 new 出来的对象） */
 package demo.app;
 
 import demo.lib.libmath::*;
@@ -45,5 +47,11 @@ s32 main() {
     Filler f = new Filler();
     if (f.zzz() != 0) return 8;             /* 本单元的新方法：槽位在库槽位之后 */
     if (l.parentValue() != 4) return 9;     /* super.value() → 库实现读 this.n（1，`bump(3)` 后为 4） */
+    /* 库里的 `Counter implements Value`（元数据 impl 行）→ 跨库 is-a 判定 */
+    Counter c2 = new Counter(5);
+    Value& vr = c2;
+    if (vr.value() != 5) return 10;
+    Value vv = makeCounter(7);              /* 按值绑定库内 new 的对象（所有权随之） */
+    if (vv.value() != 7) return 11;
     return 0;
 }

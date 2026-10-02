@@ -12,6 +12,7 @@
   fld_after_cls.o  合法元数据：`cls A` 之后才是 `fld A ...`        → 必须能解析（回查已解析的类）
   stray_param.o    `mth` → `fld` → 多出来的 `param`                → 必须报 orphan 'param'
   slotconflict.o   两个类里的同名方法给了**不同的槽号**            → 码生必须报 vtable slot conflict
+  badimpl.o        `impl` 行少了接口符号                        → 必须报 malformed 'impl' line
 """
 import os
 import struct
@@ -92,6 +93,14 @@ def main():
                "mth B method value 9 B_value s32 0\n"
                "vtb A A$VT 2\n"
                "vtb B B$VT 2")
+
+    # 6) 畸形的 `impl` 行（缺接口符号）→ 解析器必须报错而不是跳过
+    write_meta("badimpl.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.badimpl\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 0\n"
+               "impl A")
 
     write_meta("stray_param.o",
                "MORTISE 1 x86_64 little\n"

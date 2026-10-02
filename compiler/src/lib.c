@@ -211,6 +211,17 @@ static struct mc_class *find_ext_class(struct mc_lib *l, const char *sym)
     return NULL;
 }
 
+/* 按**源码名**找本库的类（元数据 `cls` 的 parent 记的是源码名） */
+static struct mc_class *find_ext_class_by_name(struct mc_lib *l, const char *name)
+{
+    if (!name) return NULL;
+    for (struct mc_node *n = l->decls; n; n = n->next)
+        if (n->kind == MCN_CLASS && ((struct mc_class *)n)->name &&
+            strcmp(((struct mc_class *)n)->name, name) == 0)
+            return (struct mc_class *)n;
+    return NULL;
+}
+
 /* 解析一段 `.mortise` 文本（NUL 分隔的行）
  * **边解析边挂到 `l->decls`**（而不是解析完再赋值）：`fld`/`mth`/`vtb`/`enumc` 行只带类符号名，
  * 需要回查**已经解析过的**类；若等函数返回后再赋值，解析期间 `l->decls` 恒为 NULL →
@@ -222,6 +233,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
     struct mc_class *cur_cls = NULL;
     struct mc_node *last_sub = NULL;      /* 最近一个会带 `param` 行的成员（函数/方法/构造/from） */
     int seen_header = 0;
+    /* `impl` 行先记下来，**解析完整段之后**再解析成接口类指针：接口类可能写在类之后 */
+    struct impl_pending { char *cls; char *iface; struct impl_pending *next; } *pendings = NULL;
 
     const char *p = buf;
     const char *end = buf + len;
@@ -399,6 +412,14 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             struct mc_node **pp = &c->members;
             while (*pp) pp = &(*pp)->next;
             *pp = (struct mc_node *)ec;
+        } else if (strcmp(cmd, "impl") == 0) {
+            char *csym = next_tok(&q), *isym = next_tok(&q);
+            if (!csym || !isym) { snprintf(errbuf, errlen, "malformed 'impl' line"); return -1; }
+            struct impl_pending *np = (struct impl_pending *)calloc(1, sizeof *np);
+            np->cls = strdup(csym);
+            np->iface = strdup(isym);
+            np->next = pendings;
+            pendings = np;
         } else if (strcmp(cmd, "param") == 0) {
             char *ty = next_tok(&q);
             if (!last_sub) { snprintf(errbuf, errlen, "orphan 'param' line"); return -1; }
@@ -414,6 +435,31 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         }
     }
     if (!seen_header) { snprintf(errbuf, errlen, "missing MORTISE header line"); return -1; }
+
+    /* 第二遍（本库内部解析）：
+     *  - `impl <类符号> <接口符号>` → 给该类挂一条 implements 项并**指向接口类指针**：
+     *    导入方的 `type_is_subclass` 就是按类指针比较的（跨库 is-a 判定，如 `Value& v = c;`）；
+     *  - `cls ... <parent>`（源码名）→ 解析到同库的类（外部类的父链，供 is-a 与布局用）
+     * 跨**另一个库**的接口/父类暂不解析 */
+    for (struct impl_pending *pw = pendings; pw; pw = pw->next) {
+        struct mc_class *cls = find_ext_class(l, pw->cls);
+        struct mc_class *ifc = find_ext_class(l, pw->iface);
+        if (!cls || !ifc) continue;
+        struct mc_ident *id = (struct mc_ident *)calloc(1, sizeof *id);
+        id->base.kind = MCN_IDENT;
+        id->base.is_external = 1;
+        id->name = strdup(ifc->name);
+        id->iface_resolved = ifc;
+        struct mc_node **pp = &cls->implements;
+        while (*pp) pp = &(*pp)->next;
+        *pp = (struct mc_node *)id;
+    }
+    for (struct mc_node *n = l->decls; n; n = n->next) {
+        if (n->kind != MCN_CLASS) continue;
+        struct mc_class *c = (struct mc_class *)n;
+        if (c->parent && !c->parent_resolved)
+            c->parent_resolved = find_ext_class_by_name(l, c->parent);
+    }
     return 0;
 }
 
