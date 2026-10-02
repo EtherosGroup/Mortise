@@ -2880,7 +2880,9 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     /* RHS 是新建对象（`new T(...)` / 构造调用）：目标按位拷贝到自己的块，
                      * 临时块随后释放（不释放则每次写入泄漏一块） */
                     int fresh = a->r->kind == MCN_NEW ||
-                                (a->r->kind == MCN_CALL && call_is_construction(f, (struct mc_call *)a->r));
+                                (a->r->kind == MCN_CALL &&
+                                 (call_is_construction(f, (struct mc_call *)a->r) ||
+                                  call_returns_fresh_copy((struct mc_call *)a->r)));
                     if (rt && rt->tkind == MT_PRIMARY && rt->name && class_is_copy(rt->name) &&
                         strcmp(rt->name, lt->name) == 0) {
                         int csz = copy_obj_size(lt->name);
@@ -4384,11 +4386,8 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 /* 调用返回堆运行时数组（被调方所有 return 都返回 new T[非常量长度]）→ 调用方接管块所有权 */
                 if (v->type && v->type->tkind == MT_ARRAY && call_returns_heap_array((struct mc_call *)v->init))
                     cv->is_arr_owned = 1;
-                /* 复制类型：被调方所有 return 都是 `new C(...)` → 调用方接管该块（每轮泄漏一块） */
-                else if (v->type && v->type->tkind == MT_PRIMARY && v->type->name &&
-                         class_is_copy(class_type_name(v->type)) &&
-                         call_returns_fresh_copy((struct mc_call *)v->init))
-                    cv->is_owned_cls = 1;
+                /* 复制类型的调用返回值不在这里接管：局部持有的是**本帧对象**（见下面的逐位拷贝分支），
+                 * 被调方返回的临时块在拷贝完成后释放（每轮泄漏一块） */
             } else if (v->type && v->type->tkind == MT_ARRAY && v->init) {
                 /* 字符串字面量等「带长度头的视图」：count = -1 表示长度需从 [base-8] 读（foreach 用） */
                 cv->count = -1;
@@ -4435,6 +4434,10 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 braw(b, "    mov rsi, rax\n");
                 bfmt(b, "    mov rdi, [rbp%+d]\n", cv->offset);
                 emit_byte_copy(b, csz);
+                /* 源是**刚分配的复制类型临时块**（`C x = mk(i)`，被调方所有 return 都是 `new C(...)`）
+                 * → 逐位拷贝完就释放它（`rsi` 在 emit_byte_copy 后仍是源指针） */
+                if (v->init->kind == MCN_CALL && call_returns_fresh_copy((struct mc_call *)v->init))
+                    braw(b, "    mov rdi, rsi\n    call __free\n");
                 break;                                   /* 已完成初始化 */
             }
             if (v->init) {
