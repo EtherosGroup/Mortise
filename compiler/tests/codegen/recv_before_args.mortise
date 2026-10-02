@@ -1,0 +1,30 @@
+/* 待办 7 的求值顺序角落：接收者与 move-out 实参是同一变量时，接收者**先于实参**求值
+ * 实参里的 place move 会当场清零变量（`w.m(c ? w : x)`），后求值会读到已清零的槽位（旧实现 SIGSEGV） */
+class W {
+    public s32 v;
+    public W(s32 x) { this.v = x; }
+    public s32 take(W o) { return this.v + o.v; }
+}
+
+class Holder {
+    public W w;
+    public Holder(s32 x) { this.w = new W(x); }
+    public s32 pass(Holder h) { return this.w.v + h.w.v; }
+}
+
+s32 main() {
+    W w = new W(5);
+    W x = new W(100);
+    bool c = true;
+    if (w.take(c ? w : x) != 10) return 1;      /* 接收者 = 选中分支 */
+    W a = new W(3);
+    W b = new W(4);
+    bool d = false;
+    if (a.take(d ? a : b) != 7) return 2;       /* 接收者 = 未选中分支 */
+    W s = new W(5);
+    if (s.take(s) != 10) return 3;              /* 接收者与实参同一变量 */
+    Holder h1 = new Holder(2);
+    Holder h2 = new Holder(8);
+    if (h1.pass(h2) != 10) return 4;            /* 成员接收者 + 拥有类实参 */
+    return 0;
+}

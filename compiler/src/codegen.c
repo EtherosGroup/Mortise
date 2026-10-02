@@ -3179,6 +3179,13 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     }
                 }
             }
+            /* 接收者**先于实参**求值并压栈（求值顺序：接收者 → 实参）。实参里的 place move
+             * 会当场清零接收者变量（`w.m(c ? w : x)`），后求值会读到已清零的槽位 */
+            if (is_method) {
+                struct mc_memberx *mr = (struct mc_memberx *)c->fn;
+                gen_expr(b, f, mr->obj);
+                braw(b, "    push rax\n");
+            }
             /* 实参逆序压栈（浮点存 xmm 到栈，整数存 rax）；place 实参当场移出所有权 */
             for (int k = nargs - 1; k >= 0; k--) {
                 if (argw[k]) {
@@ -3194,16 +3201,11 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 }
             }
             if (is_method) {
-                /* this 先压栈（整数） */
-                struct mc_memberx *m = (struct mc_memberx *)c->fn;
-                gen_expr(b, f, m->obj);
-                braw(b, "    push rax\n");
                 /* 弹入寄存器：整数 → rsi/rdx/...（rdi 留给 this），浮点 → xmm0/xmm1/... */
+                struct mc_memberx *m = (struct mc_memberx *)c->fn;
                 int ireg = 1, xreg = 0;
                 const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
                 const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
-                /* 先弹 this 到 rdi */
-                braw(b, "    pop rdi\n");
                 for (int k = 0; k < nargs; k++) {
                     if (argw[k]) {
                         if (xreg < 8) {
@@ -3214,6 +3216,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         if (ireg < 6) bfmt(b, "    pop %s\n", iregs[ireg++]);
                     }
                 }
+                braw(b, "    pop rdi\n");   /* 最后弹接收者（它最先压栈，位于实参之下） */
                 /* 虚表分派：this 在 rdi，经虚表取方法指针（对象可为任意表达式） */
                 const char *mcls = expr_class(f, m->obj);
                 struct cg_class *mcl = mcls ? find_class(mcls) : NULL;
