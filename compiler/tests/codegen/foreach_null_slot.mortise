@@ -1,0 +1,38 @@
+/* `foreach` 遍历**类元素数组**时跳过未赋值的槽（值为 0）：元素是 8 字节指针槽，
+ * 未赋值时按空指针读字段会段错误（旧实现直接解引用）。标量元素的 0 是有意义的值，不跳过 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+copy class C { public s32 v; public C(s32 x) { this.v = x; } }
+class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 50000) {
+        s32 k = 3;
+        A[] as = new A[k];
+        as[0] = new A(i);                    /* 只填一个槽，其余为 0 */
+        s32 n = 0;
+        foreach (A a in as) { n = n + a.v; }
+        if (n != i) return 9;
+
+        C[] cs = new C[k];
+        cs[1] = new C(i + 1);
+        s32 m = 0;
+        foreach (C c in cs) { m = m + c.v; }
+        if (m != i + 1) return 8;
+
+        Box<s32>[] bs = new Box<s32>[k];
+        bs[0] = new Box<s32>(i);
+        s32 q = 0;
+        foreach (Box<s32> b in bs) { q = q + b.get(); }
+        if (q != i) return 7;
+
+        s32[] ss = new s32[k];               /* 标量：0 不跳过 */
+        ss[0] = 5;
+        s32 z = 0;
+        s32 cnt = 0;
+        foreach (s32 v in ss) { z = z + v; cnt = cnt + 1; }
+        if (cnt != 3 || z != 5) return 6;
+        i = i + 1;
+    }
+    return 0;
+}

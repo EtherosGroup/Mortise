@@ -3976,6 +3976,15 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         default: braw(b, "    mov rax, [rax]\n"); break;
                     }
                 }
+                /* 元素是**拥有/复制类**（8 字节指针槽）时跳过未赋值的槽（值为 0）：否则 `foreach`
+                 * 会按空指针读字段 → 段错误。标量元素的 0 是有意义的值，不跳过 */
+                const char *etn0 = class_type_name(at->elem);
+                int skip_null = etn0 && find_class(etn0) &&
+                                (class_is_copy(etn0) || type_is_owned_cls(at->elem) || class_has_dtor(etn0));
+                if (skip_null) {
+                    braw(b, "    test rax, rax\n");   /* rax 已是元素值（8 字节指针槽） */
+                    bfmt(b, "    jz .L%d\n", linc);
+                }
                 const char *etn = class_type_name(at->elem);
                 struct cg_var *lv = add_var(f, v->name, esz, etn, at->elem);
                 if (type_is_float(at->elem)) store_var_float(b, lv);
