@@ -1,2 +1,2 @@
-sema error: line 9 col 4: class 'Point' has no method 'setY'
+sema error: line 10 col 4: class 'Point' has no method 'setY'
 semantic check failed: 1 error(s)

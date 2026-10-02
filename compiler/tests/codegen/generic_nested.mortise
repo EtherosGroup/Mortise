@@ -30,6 +30,7 @@ class Wrap<T> {
     T get() { return this.v; }
     Pair<T, s32> toPair() { return new Pair<T, s32>(this.v, 7); }
 }
+import mortise.util.annotation.data::Data;
 @Data
 class Rec {
     self s32 id;

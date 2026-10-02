@@ -1,4 +1,6 @@
 package t;
+import mortise.util.annotation.data::Getter;
+import mortise.util.annotation.data::Setter;
 @Getter @Setter
 class Point {
     self s32 x;

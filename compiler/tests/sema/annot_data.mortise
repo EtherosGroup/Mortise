@@ -1,4 +1,5 @@
 package t;
+import mortise.util.annotation.data::Data;
 @Data
 class Point {
     self s32 x;

@@ -1,0 +1,12 @@
+/* 注解导入回归（规范 4.2/15.1）：内置注解在包 mortise.util.annotation 的 namespace data 下
+ * 本文件用**限定成员导入**取 Getter，另一个文件用**通配导入**取 Data（两条路径都要能编译运行） */
+package demo;
+namespace model;
+
+import mortise.util.annotation.data::Getter;
+
+@Getter
+public class Box {
+    self s32 v;
+    public Box(s32 x) { this.v = x; }
+}

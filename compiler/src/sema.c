@@ -10,7 +10,7 @@
 #include <ctype.h>
 
 /* ---------- 符号表 ---------- */
-enum mc_sym_kind { SYM_VAR, SYM_FUNC, SYM_CLASS, SYM_NS };
+enum mc_sym_kind { SYM_VAR, SYM_FUNC, SYM_CLASS, SYM_NS, SYM_ANNOT };
 
 /* 变量状态（所有权/借用） */
 enum mc_var_state { VS_ALIVE, VS_MOVED, VS_BORROWED_MUT, VS_BORROWED_IMMUT, VS_UNINIT };
@@ -256,6 +256,8 @@ static int type_eq(const struct mc_type *a, const struct mc_type *b)
 
 /* 赋值兼容：dst = src 是否合法 */
 static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name);
+static struct mc_sym *annot_in_scope(struct mc_sema *s, const char *name);
+static void check_annot_uses(struct mc_sema *s, const struct mc_node *uses);
 static int is_type_param(struct mc_sema *s, const char *name);
 static int is_subclass(struct mc_sema *s, const char *sub, const char *base);
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface);
@@ -2780,11 +2782,12 @@ static struct mc_member *make_setter(struct mc_member *field)
 }
 
 /* 检查类上的 @Getter/@Setter/@Data 注解，生成 getter/setter 附加到类成员末尾 */
-static void expand_annotations(struct mc_class *c)
+static void expand_annotations(struct mc_sema *s, struct mc_class *c)
 {
     int want_getter = 0, want_setter = 0;
     for (const struct mc_node *a = c->annot_uses; a; a = a->next) {
         struct mc_annot_use *au = (struct mc_annot_use *)a;
+        if (!au->name || !annot_in_scope(s, au->name)) continue;
         if (strcmp(au->name, "Getter") == 0) want_getter = 1;
         else if (strcmp(au->name, "Setter") == 0) want_setter = 1;
         else if (strcmp(au->name, "Data") == 0) { want_getter = 1; want_setter = 1; }
@@ -2813,7 +2816,6 @@ static void expand_annotations(struct mc_class *c)
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
     if (c->ckind == MCK_ENUM) prepare_enum(s, c);   /* 常量取值 + 合成 __value 字段与 transform */
-    expand_annotations(c);
     /* 泛型参数：设置类型参数作用域，验证约束存在 */
     struct mc_node *saved_tp = s->type_params;
     s->type_params = c->generics ? c->generics->params : NULL;
@@ -3054,6 +3056,51 @@ static void collect_units(struct mc_sema *s, const struct mc_node *root)
             }
             default: break;
         }
+    }
+}
+
+/* 内置注解（规范 4.2/15.1）：包 `mortise.util.annotation` 的 namespace `data`，与普通成员一样需 import */
+static void register_builtin_annotations(struct mc_sema *s)
+{
+    static const char *const names[3] = {"Getter", "Setter", "Data"};
+    for (int i = 0; i < 3; i++) {
+        struct mc_sym *y = new_sym(SYM_ANNOT, names[i]);
+        y->pkg = "mortise.util.annotation";
+        y->ns = "data";
+        y->access = MA_PUBLIC;
+        y->symname = names[i];
+        add_sym(s->global, y);
+    }
+}
+
+/* 注解在本文件是否可见（= 是否已 import） */
+static struct mc_sym *annot_in_scope(struct mc_sema *s, const char *name)
+{
+    struct mc_sym *y = find_sym(s->cur, name);
+    return (y && y->kind == SYM_ANNOT) ? y : NULL;
+}
+
+static int annot_is_builtin(const char *name)
+{
+    return name && (strcmp(name, "Getter") == 0 || strcmp(name, "Setter") == 0 || strcmp(name, "Data") == 0);
+}
+
+/* 注解使用点检查（规范 4.2/15.1：注解是普通成员，需先 import） */
+static void check_annot_uses(struct mc_sema *s, const struct mc_node *uses)
+{
+    for (const struct mc_node *a = uses; a; a = a->next) {
+        const struct mc_annot_use *au = (const struct mc_annot_use *)a;
+        if (!au->name || !au->name[0]) continue;
+        if (annot_in_scope(s, au->name)) continue;
+        if (annot_is_builtin(au->name))
+            sema_err(s, a->loc, "annotation '@%s' is not imported: add "
+                                "`import mortise.util.annotation.data::%s;` (内置注解位于包 "
+                                "mortise.util.annotation 的 namespace data —— 规范 4.2/15.1)",
+                     au->name, au->name);
+        else if (find_sym(s->cur, au->name))
+            sema_err(s, a->loc, "'%s' is not an annotation", au->name);
+        else
+            sema_err(s, a->loc, "unknown annotation '@%s'", au->name);
     }
 }
 
@@ -3392,6 +3439,24 @@ static void check_top(struct mc_sema *s, const struct mc_node *root)
     s->uctx = NULL;
 }
 
+/* 注解预扫描：在任何函数体被检查之前统一展开
+ * 就地展开时先检查的文件看不到后检查的类里由注解生成的方法（顺序敏感）
+ * 可见性按各文件自己的 import 判定（规范 4.2/15.1），逐节点设置单元上下文 */
+static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root)
+{
+    for (const struct mc_node *it = root; it; it = it->next) {
+        s->uctx = unit_get(s, it, 0);
+        if (it->kind == MCN_CLASS) {
+            struct mc_class *c = (struct mc_class *)it;
+            check_annot_uses(s, c->annot_uses);
+            expand_annotations(s, c);
+        } else if (it->kind == MCN_METHOD) {
+            check_annot_uses(s, ((struct mc_member *)it)->annot_uses);
+        }
+    }
+    s->uctx = NULL;
+}
+
 /* ---------- 入口 ---------- */
 int mc_sema_check(const struct mc_node *root)
 {
@@ -3402,12 +3467,14 @@ int mc_sema_check(const struct mc_node *root)
     s.global = &global;
     s.cur = &global;
     collect_units(&s, root);
+    register_builtin_annotations(&s);   /* 内置注解：可被 import（规范 4.2/15.1） */
     collect_external(&s);       /* `--lib` 的外部声明（必须在 collect_top 之前：import 解析要用） */
     collect_top(&s, root);
     check_ns_pkg(&s);
     resolve_imports(&s, root);
     check_library_units(&s, root);
     stamp_super_refs(&s, root);   /* 先盖章 extends/implements，供后续类型判定使用 */
+    expand_annotations_all(&s, root);   /* 注解必须在检查函数体之前全部展开（含生成的方法） */
     check_top(&s, root);
     return s.errors;
 }

@@ -21,6 +21,7 @@ class Base {
     s32 kind() { return 1; }
 }
 
+import mortise.util.annotation.data::Getter;
 @Getter
 class Der extends Base implements Shape {
     self s32 w;
