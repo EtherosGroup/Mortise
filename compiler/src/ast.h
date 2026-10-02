@@ -78,7 +78,8 @@ struct mc_node {
 struct mc_int_lit   { struct mc_node base; long long value; };
 struct mc_float_lit { struct mc_node base; double value; };
 struct mc_str_lit   { struct mc_node base; char *text; };         /* 字符串/字符原样文本 */
-struct mc_ident     { struct mc_node base; char *name; };         /* 标识符 / bool 文本 */
+struct mc_ident     { struct mc_node base; char *name;
+                      char *ns_qual; };   /* `ns::name` 的命名空间限定段（无则 NULL） */
 
 struct mc_lexpath {
     struct mc_node base;
@@ -144,6 +145,7 @@ enum mc_class_kind { MCK_CLASS, MCK_INTERFACE, MCK_ABSTRACT, MCK_ENUM };
 struct mc_override {          /* override <iface>::<method> <ret> <name>(params) {} */
     struct mc_node base;
     char *iface;              /* 接口类名 */
+    char *iface_ns;           /* `override ns::Iface::m` 的命名空间限定段（无则 NULL） */
     char *iface_method;       /* 接口方法名 */
     struct mc_type *type;     /* 返回值 */
     char *name;               /* 实现函数名 */
@@ -158,7 +160,8 @@ struct mc_class {
     int is_copy, is_final;
     char *name;
     struct mc_generics *generics;
-    char *parent;                 /* extends 基类名 */
+    char *parent;                 /* extends 基类名（限定写法时只存末段名） */
+    char *parent_ns;              /* `extends ns::Base` 的命名空间限定段（无则 NULL） */
     struct mc_node *implements;   /* implements 接口类名列表（mc_ident 链） */
     struct mc_node *annot_uses;
     struct mc_node *members;              /* 成员列表 */

@@ -330,11 +330,21 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     if (kcur(p, 0, MTC_KW_OVERRIDE)) {
         adv(p);
         struct mc_override *o = (struct mc_override *)mk(MCN_OVERRIDE, loc);
-        const mc_token *iface = expect_ident(p);
-        if (iface) o->iface = strdupz(iface);
+        /* `override Iface::m` 或 `override ns::Iface::m`（规范 4.2 限定名）
+         * 类身份仍是源码名，故多出的一段只是限定段（记下用于诊断） */
+        const mc_token *a = expect_ident(p);
         expect_punct(p, OP_DCOLON);
-        const mc_token *im = expect_ident(p);
-        if (im) o->iface_method = strdupz(im);
+        const mc_token *b = expect_ident(p);
+        if (pcur(p, 0, OP_DCOLON)) {
+            adv(p);
+            const mc_token *m = expect_ident(p);
+            if (a) o->iface_ns = strdupz(a);
+            if (b) o->iface = strdupz(b);
+            if (m) o->iface_method = strdupz(m);
+        } else {
+            if (a) o->iface = strdupz(a);
+            if (b) o->iface_method = strdupz(b);
+        }
         o->type = parse_type(p);
         const mc_token *nm = expect_ident(p);
         if (nm) o->name = strdupz(nm);
@@ -465,6 +475,23 @@ static struct mc_node *parse_annot_decl(struct mc_parser *p, enum mc_access acce
     return (struct mc_node *)a;
 }
 
+/* 类引用：`Name` 或 `ns::Name`（规范 4.2 限定名）
+ * 返回**末段名**的 token，`*ns_qual` 写限定段（无限定则 NULL） */
+static const mc_token *parse_class_ref(struct mc_parser *p, char **ns_qual)
+{
+    if (ns_qual) *ns_qual = NULL;
+    const mc_token *a = expect_ident(p);
+    if (!a) return NULL;
+    if (pcur(p, 0, OP_DCOLON)) {
+        adv(p);
+        const mc_token *b = expect_ident(p);
+        if (!b) return a;
+        if (ns_qual) *ns_qual = strdupz(a);
+        return b;
+    }
+    return a;
+}
+
 /* ---------- class ---------- */
 static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                                    int is_final, int is_copy, enum mc_class_kind ckind,
@@ -481,17 +508,20 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
     c->generics = parse_generics_if(p);
     if (kcur(p, 0, MTC_KW_EXTENDS)) {
         adv(p);
-        const mc_token *b = expect_ident(p);
-        if (b) c->parent = strdupz(b);
+        char *pns = NULL;
+        const mc_token *b = parse_class_ref(p, &pns);   /* `ns::Base` 也可 */
+        if (b) { c->parent = strdupz(b); c->parent_ns = pns; }
     }
     if (kcur(p, 0, MTC_KW_IMPLEMENTS)) {
         adv(p);
         struct mc_node *ihead = NULL, *itail = NULL;
         do {
-            const mc_token *in = expect_ident(p);
+            char *ins = NULL;
+            const mc_token *in = parse_class_ref(p, &ins);   /* `ns::Iface` 也可 */
             if (in) {
                 struct mc_ident *id = (struct mc_ident *)mk(MCN_IDENT, loc);
                 id->name = strdupz(in);
+                id->ns_qual = ins;
                 append(&ihead, &itail, (struct mc_node *)id);
             }
         } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));

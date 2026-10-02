@@ -90,7 +90,9 @@
 > 接口方法与 `override` 隐式 `public`（规范 7.5）；类**内部**访问自己的成员不受限制。跨 `.lib` 时按元数据
 > `fld`/`mth` 末段新增的 `<vis>` 判定（外部声明的「声明方文件」用库规范路径，诊断与命令行路径无关）。
 > 顺带修 parser bug：构造器/析构函数此前**丢掉**了解析出的访问修饰符。
-> 基线 **381 PASS / 13 SKIP / 0 FAIL**。
+> 本批：**限定名形式的继承/实现/覆写** —— `extends ns::Base`、`implements ns::Iface`、
+> `override ns::Iface::m` 都支持（限定段与名字分开存，语义查找走 `find_sym_qual`；codegen 按源码名查类、无需改动）。
+> 基线 **384 PASS / 14 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -316,15 +318,17 @@ make test-lib-robust # 库元数据读取健壮性（4 个畸形 .o 用例；需
   访问修饰符生效（`public` / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
   **顶层声明与类成员共用同一张表**（成员级：字段/方法/构造器，规范 6.2；接口方法与 `override` 隐式 public，
   跨 `.lib` 按元数据 `fld`/`mth` 行末段的 `<vis>` 判定）；
-  支持限定类型名 `ns::Type`、限定构造 `ns::Type(args)`、限定枚举常量 `ns::Enum.Const`。
-  回归：`tests/multi/ns*.mortise`（同名共存 / 四级 import / 共用 namespace / `.**` 前缀 / 签名不同的同名函数）、
+  支持限定类型名 `ns::Type`、限定构造 `ns::Type(args)`、限定枚举常量 `ns::Enum.Const`，
+  以及限定形式的继承/实现/覆写 `extends ns::Base` / `implements ns::Iface` / `override ns::Iface::m`。
+  回归：`tests/multi/ns*.mortise`（同名共存 / 四级 import / 共用 namespace / `.**` 前缀 / 签名不同的同名函数 /
+  限定名继承实现 `nsqual`）、
   `tests/multi/ns*.sema`（未 import、文件局部、private/self、歧义、import 不可解析的报错）、
   `tests/codegen/ns_features.mortise`（命名空间里的 ctor/dtor/方法/虚表/implements/枚举单例/异常分派/泛型/转换/@Getter）。
 - **已知限制（命名空间）**：类名的**身份仍是源码名**（类型节点只带名字，codegen 靠 `find_mc_class` 按名查找），
   故**类名必须单元内唯一**（函数可以在不同命名空间同名共存）——要放开需把解析出的类身份穿进 `mc_type`；
   文件局部（无 namespace）声明不做符号 mangle → 同一单元内两条同名文件局部声明会报错（提示加命名空间）；
-  `extends`/`implements` 后的父类/接口名不支持
-  `ns::Type` 限定写法；`ns::` 限定路径不支持多段（`a.b::f`）。
+  `ns::` 限定路径不支持多段（`a.b::f`）——`extends ns::Base` / `implements ns::Iface` / `override ns::Iface::m`
+  已支持（限定路径的两段形式）。
 - 已知限制（库，规范 15.4 阶段 1）：库声明**只有** `library namespace <名>;` 一种形式（本文件的 namespace
   即库命名空间，同 namespace 的所有文件必须统一为 library）；`library package <路径>;` 已废弃
   （作者决定，出现即解析报错）。库单元已能产出 ET_REL 目标文件 + `.mortise` 元数据段（`--obj`），

@@ -513,6 +513,7 @@ static struct mc_class *specialize_class(const struct mc_class *c, const struct 
             struct mc_override *s = (struct mc_override *)m, *d = (struct mc_override *)calloc(1, sizeof *d);
             d->base.kind = MCN_OVERRIDE;
             d->iface = s->iface ? strdup(s->iface) : NULL;
+            d->iface_ns = s->iface_ns ? strdup(s->iface_ns) : NULL;
             d->iface_method = s->iface_method ? strdup(s->iface_method) : NULL;
             d->type = clone_type(s->type, gparams, gargs);
             d->name = strdup(s->name);

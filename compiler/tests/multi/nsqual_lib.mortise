@@ -1,0 +1,16 @@
+/* 限定名形式的 `extends` / `implements` / `override`（规范 4.2 / 7.1 / 7.5）——声明方
+ * 本文件在 `package demo` / `namespace base`；使用方只 `import demo.base;`（**只引入命名空间**，
+ * 成员必须用限定名），于是 `extends base::Base` 等必须走限定名解析路径 */
+package demo;
+namespace base;
+
+public interface Shape {
+    s32 area();
+}
+
+public class Base {
+    self s32 k;
+    public Base(s32 v) { this.k = v; }
+    public s32 get() { return this.k; }
+    public s32 base() { return 10; }
+}
