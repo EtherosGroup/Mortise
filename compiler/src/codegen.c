@@ -1690,6 +1690,20 @@ static void emit_destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
 /* drop 胶水：析构类对象前，释放其「拥有」的字段（每对象掩码 mask_offset 的位 i 表示字段 i 拥有）
  * 进入时 rax=对象指针；voff 为该对象变量的栈槽偏移（重取对象指针用）
  * 拥有字段类型：数组（__free）或非复制类（按其析构/自由对象释放；带析构则先 call ~dtor） */
+/* 左右是**同一个字段**（`h.xs = h.xs` / `this.xs = this.xs`，sema 允许）：值没变，
+ * 既不能释放旧值（会把即将写回的值释放掉 → use-after-free），也不能改掩码位 */
+static int same_member_place(const struct mc_node *l, const struct mc_node *r)
+{
+    if (!l || !r || l->kind != MCN_MEMBER || r->kind != MCN_MEMBER) return 0;
+    const struct mc_memberx *ml = (const struct mc_memberx *)l, *mr = (const struct mc_memberx *)r;
+    if (!ml->name || !mr->name || strcmp(ml->name, mr->name) != 0) return 0;
+    if (!ml->obj || !mr->obj) return 0;
+    if (ml->obj->kind == MCN_THIS && mr->obj->kind == MCN_THIS) return 1;
+    if (ml->obj->kind == MCN_IDENT && mr->obj->kind == MCN_IDENT)
+        return strcmp(((const struct mc_ident *)ml->obj)->name, ((const struct mc_ident *)mr->obj)->name) == 0;
+    return 0;
+}
+
 static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg_class *c, struct cg_field *fd, int objoff)
 {
     int skip = g_seq++;
@@ -3036,8 +3050,10 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     else braw(b, "    push rax\n");
                     gen_expr(b, f, m->obj);
                     /* 枚举字段是模块级静态单例：既不是拥有资源，也不能被释放 */
-                    int relf = fd->is_array ||
-                               (fd->type_name && find_class(fd->type_name) && !class_is_enum(fd->type_name));
+                    int self_assign = same_member_place(a->l, a->r);
+                    int relf = !self_assign &&
+                               (fd->is_array ||
+                                (fd->type_name && find_class(fd->type_name) && !class_is_enum(fd->type_name)));
                     if (relf) {
                         int objo = alloc_anon(f, 8);
                         bfmt(b, "    mov [rbp%+d], rax\n", objo);
@@ -3061,7 +3077,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         /* 字段拥有掩码：写入「拥有类」字段的值一律视为所有权移交（`new` / 调用结果 / place 移出 /
                          * 从被拥有变量 move）→ 置位；其它（标量/借用式写入）→ 清位
                          * move 进字段时把源槽置 0，避免其作用域退出时重复释放（所有权移交字段） */
-                        if (c->has_mask) {
+                        if (c->has_mask && !self_assign) {   /* 自赋值：掩码位保持原样 */
                             int bit = 1 << fd->idx;
                             const char *ftn = fd->type_name;
                             int is_obj_field = (fd->is_array) ||
@@ -3071,10 +3087,25 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                                 src = find_var(f, ((struct mc_ident *)a->r)->name);
                             int is_move = (src && var_owns(src));
                             /* 拥有类字段 + 拥有类来源（new / 调用结果 / place 移出）→ 移交所有权 */
-                            int is_new_own = is_obj_field &&
+                            int is_new_own;
+                            if (fd->is_array) {
+                                /* **数组字段**只有「新产生的堆数组」才移交所有权：`new T[非常量]` 或
+                                 * 返回堆数组的调用。成员/下标/三元/转换都是**视图**，置位会让字段与来源
+                                 * 同时拥有同一块 → 别名/双重释放（来源不会被置 0） */
+                                is_new_own = 0;
+                                if (a->r->kind == MCN_NEW) {
+                                    const struct mc_type *nt2 = (const struct mc_type *)((struct mc_new *)a->r)->type;
+                                    is_new_own = nt2 && nt2->tkind == MT_ARRAY && nt2->size &&
+                                                 nt2->size->kind != MCN_INT_LIT;
+                                } else if (a->r->kind == MCN_CALL) {
+                                    is_new_own = call_returns_heap_array((struct mc_call *)a->r);
+                                }
+                            } else {
+                                is_new_own = is_obj_field &&
                                              (a->r->kind == MCN_NEW || a->r->kind == MCN_CALL ||
                                               a->r->kind == MCN_MEMBER || a->r->kind == MCN_INDEX ||
                                               a->r->kind == MCN_TERNARY || a->r->kind == MCN_CAST);
+                            }
                             if (is_new_own || is_move) {
                                 bfmt(b, "    or qword ptr [rcx%+d], %d\n", c->mask_offset, bit);
                             } else {
@@ -3106,6 +3137,38 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 if (siw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
                 else bfmt(b, "    imul eax, eax, %d\n", esz);
                 bfmt(b, "    add rcx, rax\n");     /* rcx = &a[i] */
+                /* 覆盖元素：先释放旧元素（拥有类：~dtor → drop 胶水 → __free；复制类：__free）
+                 * 旧实现没有这一步 → 每次覆盖泄漏一个元素块。自赋值/同值（`as[0] = as[0]`）跳过，
+                 * 会把即将写入的值释放掉 */
+                {
+                    const struct mc_type *et = (sat && sat->tkind == MT_ARRAY && sat->elem) ? sat->elem : NULL;
+                    const char *etk = et ? class_type_name(et) : NULL;
+                    int rel_el = et && !isf &&
+                                 (type_has_dtor(et) || type_is_owned_cls(et) ||
+                                  (etk && find_class(etk) && class_is_copy(etk)));
+                    if (rel_el) {
+                        int sk = g_seq++;
+                        int sa = alloc_anon(f, 8);
+                        struct cg_var *ov = add_var(f, "__oldel", 8, NULL, NULL);
+                        bfmt(b, "    mov [rbp%+d], rcx\n", sa);
+                        braw(b, "    mov rax, [rcx]\n");
+                        braw(b, "    test rax, rax\n");
+                        bfmt(b, "    jz .Lo%d\n", sk);
+                        braw(b, "    cmp rax, [rsp]\n");        /* 与待写入的值相同 → 不释放 */
+                        bfmt(b, "    je .Lo%d\n", sk);
+                        bfmt(b, "    mov [rbp%+d], rax\n", ov->offset);
+                        struct cg_var etmp = {0};
+                        etmp.offset = ov->offset;
+                        etmp.type = et;
+                        etmp.type_name = etk;
+                        etmp.needs_dtor = type_has_dtor(et);
+                        g_drop_depth++;
+                        emit_destroy_var(b, f, &etmp);
+                        g_drop_depth--;
+                        bfmt(b, ".Lo%d:\n", sk);
+                        bfmt(b, "    mov rcx, [rbp%+d]\n", sa);
+                    }
+                }
                 if (isf) {
                     braw(b, "    movsd xmm0, [rsp]\n    add rsp, 8\n");
                     if (esz == 4) bfmt(b, "    movss [rcx], xmm0\n");

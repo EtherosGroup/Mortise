@@ -1,0 +1,24 @@
+/* decisive: function returning a borrowed array view assigned to a FIELD,
+ * then both owners destroyed -> double free -> cyclic free list -> aliasing */
+class H { public s32[] xs; public H() { } }
+s32[] id(s32[] x) { return x; }
+s32 main() {
+    s32 k = 4;
+    {
+        s32[] a = new s32[k];
+        a[0] = 7;
+        {
+            H h = new H();
+            h.xs = id(a);            /* h.xs owns the block; a also owns it */
+        }                            /* h destroyed: block freed once */
+    }                                /* a destroyed: block freed twice */
+    s32[] p = new s32[k]; p[0] = 111;
+    s32[] q = new s32[k]; q[0] = 222;
+    s32[] r = new s32[k]; r[0] = 333;
+    s32[] s = new s32[k]; s[0] = 444;
+    if (p[0] != 111) return 1;
+    if (q[0] != 222) return 2;
+    if (r[0] != 333) return 3;
+    if (s[0] != 444) return 4;
+    return 0;
+}

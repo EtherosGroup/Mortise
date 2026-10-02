@@ -1,0 +1,17 @@
+/* 数组字段**自赋值**（`h.xs = h.xs`，sema 允许）：值没变 —— 既不能释放旧值
+ * （会把即将写回的值释放掉 → use-after-free），也不能把掩码位清掉（会泄漏数组块） */
+class H { public s32[] xs; public H() { } }
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        s32 k = 2;
+        H h = new H();
+        s32[] a = new s32[k];
+        a[0] = i;
+        h.xs = a;                /* move 进字段：掩码置位、源槽置 0 */
+        h.xs = h.xs;             /* 自赋值：掩码位保持、旧值不释放 */
+        if (h.xs[0] != i) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

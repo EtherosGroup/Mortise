@@ -1,0 +1,22 @@
+/* ternary RHS into an array field */
+class H { public s32[] xs; public H() { } }
+s32 main() {
+    s32 k = 4;
+    {
+        s32[] a = new s32[k]; a[0] = 7;
+        s32[] b = new s32[k]; b[0] = 8;
+        bool c = true;
+        H h = new H();
+        h.xs = c ? a : b;
+        if (h.xs[0] != 7) return 9;
+    }
+    s32[] p = new s32[k]; p[0] = 111;
+    s32[] q = new s32[k]; q[0] = 222;
+    s32[] r = new s32[k]; r[0] = 333;
+    s32[] s = new s32[k]; s[0] = 444;
+    if (p[0] != 111) return 1;
+    if (q[0] != 222) return 2;
+    if (r[0] != 333) return 3;
+    if (s[0] != 444) return 4;
+    return 0;
+}
