@@ -1,0 +1,15 @@
+/* 拥有两个（以上）拥有类字段的对象：释放字段会调用 __free，而 __free 破坏 rax ——
+ * 每轮必须从栈槽重取对象指针；第二个字段会按垃圾指针释放（旧实现段错误） */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class H { public A a; public A b; public H(s32 x) { this.a = new A(x); this.b = new A(x + 1); } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        H h = new H(i);
+        if (h.a.v != i) return 9;
+        if (h.b.v != i + 1) return 8;
+        i = i + 1;
+    }
+    return 0;
+}

@@ -1263,7 +1263,7 @@ static int new_label(void) { return g_seq++; }
 /* 块作用域：记录进入时的变量链表头，用于离开时反向销毁本块的类局部变量 */
 struct cg_scope { struct cg_var *vars_head; struct cg_scope *next; int lab; };
 
-struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; int fin_depth; struct cg_loop *next; };
+struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; int fin_depth; struct cg_var *vars_at_entry; struct cg_loop *next; };
 
 /* try/finally 的「待执行 finally」上下文：进入 try 体/各 catch 体时压栈，构造结束弹栈
  *  - return 时必须按内→外顺序执行所有待执行 finally；
@@ -1654,28 +1654,44 @@ static int alloc_anon(struct cg_func *f, int size)
     return -f->frame;
 }
 
+/* 对象字段区清零：`__alloc` 复用的块残留上一任对象的字段值，8 字节指针槽会让
+ * 「槽为 0 才分配」的复制类型路径跳过分配，字段指向已释放的块 */
+static void emit_zero_payload(struct buf *b, int size)
+{
+    if (size <= 0) return;
+    int end = 8 + size;                     /* 跳过虚表指针 */
+    int off = 8;
+    for (; off + 8 <= end; off += 8) bfmt(b, "    mov qword ptr [rax%+d], 0\n", off);
+    if (end - off >= 4) { bfmt(b, "    mov dword ptr [rax%+d], 0\n", off); off += 4; }
+    if (end - off >= 2) { bfmt(b, "    mov word ptr [rax%+d], 0\n", off); off += 2; }
+    if (end - off >= 1) bfmt(b, "    mov byte ptr [rax%+d], 0\n", off);
+}
+
 /* drop 胶水：析构类对象前，释放其「拥有」的字段（每对象掩码 mask_offset 的位 i 表示字段 i 拥有）
  * 进入时 rax=对象指针；voff 为该对象变量的栈槽偏移（重取对象指针用）
  * 拥有字段类型：数组（__free）或非复制类（按其析构/自由对象释放；带析构则先 call ~dtor） */
 static void emit_drop_owned_fields(struct buf *b, struct cg_class *c, int voff)
 {
     if (!c || !c->has_mask) return;
-    bfmt(b, "    mov rdx, [rax%+d]\n", c->mask_offset);
     for (struct cg_field *f = c->fields; f; f = f->next) {
-        int bit = 1 << f->idx;
+        int copy_field = f->type_name && class_is_copy(f->type_name);
         int ownedable = 0; const char *cls = NULL;
-        if (!f->type_name) ownedable = 1;                 /* 数组字段 */
-        else {
-            struct cg_class *fc = find_class(f->type_name);
-            if (fc && !class_is_copy(f->type_name)) { ownedable = 1; cls = f->type_name; }
-        }
+        if (!f->type_name) ownedable = 1;                              /* 数组字段 */
+        else if (copy_field) ownedable = 1;                            /* 复制类字段：私有块，无析构 */
+        else if (find_class(f->type_name)) { ownedable = 1; cls = f->type_name; }
         if (!ownedable) continue;
         int j = g_seq++;
-        bfmt(b, "    mov ecx, %d\n", bit);                 /* 掩码测试；用 32 位 mov（elf 汇编器 64 位 mov reg,imm 不完整） */
-        braw(b, "    test rdx, rcx\n");
-        bfmt(b, "    jz .Ld%d\n", j);
+        /* 每轮都从栈槽重取对象指针：`__free` 会破坏 rax */
+        bfmt(b, "    mov rax, [rbp%+d]\n", voff);
+        if (!copy_field) {
+            /* 掩码位只对「拥有类字段」有意义；复制类字段的位在赋值时被清（规范 10.4 无所有权） */
+            bfmt(b, "    mov rdx, [rax%+d]\n", c->mask_offset);
+            bfmt(b, "    mov ecx, %d\n", 1 << f->idx);
+            braw(b, "    test rdx, rcx\n");
+            bfmt(b, "    jz .Ld%d\n", j);
+        }
         bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
-        bfmt(b, "    test rdi, rdi\n");
+        braw(b, "    test rdi, rdi\n");
         bfmt(b, "    jz .Ld%d\n", j);
         if (cls && class_has_dtor(cls)) {
             bfmt(b, "    call %s_dtor\n", csym(cls));
@@ -1798,6 +1814,27 @@ static void destroy_live(struct buf *b, struct cg_func *f)
 {
     for (struct cg_var *v = f->vars; v; v = v->next)
         if (var_owns(v)) destroy_var(b, v);
+}
+
+#define CG_MAX_DESTROY 256
+
+/* 返回路径的析构：发射后恢复 alive 标志
+ * 返回是终结路径，同一变量的析构在后续的非返回路径（循环体末尾 scope_pop、函数末尾 epilogue）
+ * 还要各自发射一次；在这里清掉 alive 会让那些路径的析构不发射，循环体内的对象每轮泄漏 */
+static void destroy_until(struct buf *b, struct cg_func *f, struct cg_var *stop)
+{
+    struct cg_var *vs[CG_MAX_DESTROY];
+    int n = 0;
+    for (struct cg_var *v = f->vars; v && v != stop && n < CG_MAX_DESTROY; v = v->next)
+        if (var_owns(v) && v->alive) vs[n++] = v;
+    int save[CG_MAX_DESTROY];
+    for (int i = 0; i < n; i++) { save[i] = vs[i]->alive; destroy_var(b, vs[i]); }
+    for (int i = 0; i < n; i++) vs[i]->alive = save[i];
+}
+
+static void destroy_live_on_return(struct buf *b, struct cg_func *f)
+{
+    destroy_until(b, f, NULL);
 }
 
 /* ---------- try/finally 支持 ---------- */
@@ -2656,8 +2693,12 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 const struct mc_type *lt = expr_type(f, a->l);
                 if (lt && lt->tkind == MT_PRIMARY && lt->name && class_is_copy(lt->name)) {
                     const struct mc_type *rt = expr_type(f, a->r);
+                    /* RHS 是新建对象（`new T(...)` / 构造调用）：目标按位拷贝到自己的块，
+                     * 临时块随后释放（不释放则每次写入泄漏一块） */
+                    int fresh = a->r->kind == MCN_NEW ||
+                                (a->r->kind == MCN_CALL && call_is_construction(f, (struct mc_call *)a->r));
                     if (rt && rt->tkind == MT_PRIMARY && rt->name && class_is_copy(rt->name) &&
-                        strcmp(rt->name, lt->name) == 0 && a->r->kind != MCN_NEW) {
+                        strcmp(rt->name, lt->name) == 0) {
                         int csz = copy_obj_size(lt->name);
                         int tsrc = alloc_anon(f, 8), taddr = alloc_anon(f, 8);
                         gen_expr(b, f, a->r);                       /* rax = 源对象 */
@@ -2679,6 +2720,10 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         bfmt(b, "    mov rdi, [rbp%+d]\n", taddr);
                         braw(b, "    mov rdi, [rdi]\n");
                         emit_byte_copy(b, csz);
+                        if (fresh) {
+                            bfmt(b, "    mov rdi, [rbp%+d]\n", tsrc);
+                            braw(b, "    call __free\n");
+                        }
                         break;
                     }
                 }
@@ -3345,6 +3390,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     /* 设置虚表指针，并清零「拥有字段掩码」 */
                     bfmt(b, "    lea rcx, [%s]\n", vt_sym(cn));
                     bfmt(b, "    mov [rax], rcx\n");
+                    emit_zero_payload(b, c->fields_size);
                     if (c->has_mask) bfmt(b, "    mov qword ptr [rax%+d], 0\n", c->mask_offset);
                     if (has_ctor) {
                         braw(b, "    push rax\n");   /* 保存 this */
@@ -3615,6 +3661,7 @@ static void loop_save(struct buf *b, struct cg_func *f, struct cg_loop *l)
     struct cg_var *cs = add_var(f, "__lcln", 8, NULL, NULL);
     l->rsp_off = rs->offset; l->cln_off = cs->offset;
     l->fin_depth = f->fin_depth;   /* 进入循环时的 finally 栈深度（break/continue 过滤用） */
+    l->vars_at_entry = f->vars;    /* 进入循环时的变量表头：break/continue 只析构**更内层**作用域的变量 */
     bfmt(b, "    mov [rbp%+d], rsp\n", rs->offset);
     braw(b, "    mov rax, [rip + __cleanup_top]\n");
     bfmt(b, "    mov [rbp%+d], rax\n", cs->offset);
@@ -3660,7 +3707,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct mc_while *x = (struct mc_while *)n;
             int lstart = new_label();
             int lend = new_label();
-            struct cg_loop loop = { lend, lstart, 0, 0, 0, f->loops };
+            struct cg_loop loop = { lend, lstart, 0, 0, 0, NULL, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -3679,7 +3726,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             int lstart = new_label();
             int lstep = new_label();
             int lend = new_label();
-            struct cg_loop loop = { lend, lstep, 0, 0, 0, f->loops };
+            struct cg_loop loop = { lend, lstep, 0, 0, 0, NULL, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -3750,7 +3797,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                  * 也不能跳回 body 开头，那会原地重复执行 body）
                  * 结构：.Lstart <边界检查+取元素> <body> .Linc <inc> jmp .Lstart .Lend */
                 int lstart = new_label(), linc = new_label(), lend = new_label();
-                struct cg_loop loop = { lend, linc, 0, 0, 0, f->loops };
+                struct cg_loop loop = { lend, linc, 0, 0, 0, NULL, f->loops };
                 f->loops = &loop;
                 loop_save(b, f, &loop);
                 /* 空数组（`new T[]` 得到空指针）→ 直接跳过循环（读 [0-8] 会崩） */
@@ -3796,11 +3843,18 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
         }
         case MCN_BREAK:
             if (f->fins) emit_pending_fins(b, f, 1);   /* 跳出目标循环：执行其内层 try/finally 的 finally */
-            if (f->loops) { loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->break_label); }
+            if (f->loops) {
+                /* 跳转绕过被跳过块的 scope_pop → 由这里析构这些块里的拥有变量（只到循环入口为止） */
+                destroy_until(b, f, f->loops->vars_at_entry);
+                loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->break_label);
+            }
             break;
         case MCN_CONTINUE:
             if (f->fins) emit_pending_fins(b, f, 1);
-            if (f->loops) { loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->continue_label); }
+            if (f->loops) {
+                destroy_until(b, f, f->loops->vars_at_entry);
+                loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->continue_label);
+            }
             break;
         case MCN_SWITCH: {
             struct mc_switch *x = (struct mc_switch *)n;
@@ -3811,7 +3865,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct cg_var *sv = add_var(f, "__sw", 8, NULL, NULL);   /* 被切换值（贯穿语义下反复比较） */
             store_var(b, sv);
             int lend = new_label();
-            struct cg_loop loop = { lend, lend, 0, 0, 0, f->loops };
+            struct cg_loop loop = { lend, lend, 0, 0, 0, NULL, f->loops };
             f->loops = &loop;
             loop_save(b, f, &loop);
             /* 贯穿语义（C/Java；规范 11 章示例每个 case 都显式 `break` 即依赖贯穿）：
@@ -3881,14 +3935,14 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 /* 返回值已存妥，现在按内→外执行所有待执行 finally（规范：无论如何都执行）
                  * 随后的 return 路径会把清理链恢复到函数入口值，从而丢弃这些 finally 的运行时清理帧 */
                 if (f->fins) emit_pending_fins(b, f, 0);
-                destroy_live(b, f);
+                destroy_live_on_return(b, f);
                 if (rw == 4) bfmt(b, "    movss xmm0, [rbp%+d]\n", off);
                 else if (rw == 8) bfmt(b, "    movsd xmm0, [rbp%+d]\n", off);
                 else if (expr_float(f, r->value)) bfmt(b, "    movsd xmm0, [rbp%+d]\n", off);
                 else bfmt(b, "    mov rax, [rbp%+d]\n", off);
             } else {
                 if (f->fins) emit_pending_fins(b, f, 0);
-                destroy_live(b, f);
+                destroy_live_on_return(b, f);
             }
             /* return：恢复清理链到函数入口值（弹出可能被 return 跳过的块帧）；用 rcx 以免破坏返回值 */
             bfmt(b, "    mov rcx, [rbp%+d]\n", -32);
