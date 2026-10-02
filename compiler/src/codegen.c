@@ -1683,6 +1683,45 @@ static void emit_release_elem_loop(struct buf *b, int id, int voff, const struct
 /* drop 胶水：析构类对象前，释放其「拥有」的字段（每对象掩码 mask_offset 的位 i 表示字段 i 拥有）
  * 进入时 rax=对象指针；voff 为该对象变量的栈槽偏移（重取对象指针用）
  * 拥有字段类型：数组（__free）或非复制类（按其析构/自由对象释放；带析构则先 call ~dtor） */
+static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg_class *c, struct cg_field *fd, int objoff)
+{
+    int skip = g_seq++;
+    int copyf = fd->type_name && class_is_copy(fd->type_name);
+    if (c->has_mask && !copyf) {
+        bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
+        bfmt(b, "    mov rdx, [rax%+d]\n", c->mask_offset);
+        bfmt(b, "    mov ecx, %d\n", 1 << fd->idx);
+        braw(b, "    test rdx, rcx\n");
+        bfmt(b, "    jz .Lr%d\n", skip);
+    }
+    bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
+    bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
+    braw(b, "    test rdi, rdi\n");
+    bfmt(b, "    jz .Lr%d\n", skip);
+    if (fd->is_array) {
+        if (fd->arr_type && type_element_needs_release(fd->arr_type)) {
+            struct cg_var *tv = add_var(f, "__arrfld", 8, NULL, NULL);
+            bfmt(b, "    mov [rbp%+d], rdi\n", tv->offset);
+            emit_release_elem_loop(b, g_seq++, tv->offset, fd->arr_type->elem, -1);
+            bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
+            bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
+        }
+        emit_free_array(b, "rdi");
+    } else {
+        if (!copyf && class_has_dtor(fd->type_name)) {
+            bfmt(b, "    call %s_dtor\n", csym(fd->type_name));
+            bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
+            bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
+        }
+        braw(b, "    call __free\n");
+    }
+    if (c->has_mask) {
+        bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
+        bfmt(b, "    and qword ptr [rax%+d], %d\n", c->mask_offset, ~(1 << fd->idx));
+    }
+    bfmt(b, ".Lr%d:\n", skip);
+}
+
 static void emit_drop_owned_fields(struct buf *b, struct cg_func *fn, struct cg_class *c, int voff)
 {
     if (!c || !c->has_mask) return;
@@ -2960,7 +2999,17 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     if (isf) braw(b, "    sub rsp, 8\n    movsd [rsp], xmm0\n");
                     else braw(b, "    push rax\n");
                     gen_expr(b, f, m->obj);
-                    braw(b, "    mov rcx, rax\n");
+                    /* 枚举字段是模块级静态单例：既不是拥有资源，也不能被释放 */
+                    int relf = fd->is_array ||
+                               (fd->type_name && find_class(fd->type_name) && !class_is_enum(fd->type_name));
+                    if (relf) {
+                        int objo = alloc_anon(f, 8);
+                        bfmt(b, "    mov [rbp%+d], rax\n", objo);
+                        emit_release_field_value(b, f, c, fd, objo);
+                        bfmt(b, "    mov rcx, [rbp%+d]\n", objo);
+                    } else {
+                        braw(b, "    mov rcx, rax\n");
+                    }
                     if (isf) {
                         braw(b, "    movsd xmm0, [rsp]\n    add rsp, 8\n");
                         if (fd->size == 4) bfmt(b, "    movss [rcx%+d], xmm0\n", fd->offset);
@@ -2980,7 +3029,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                             int bit = 1 << fd->idx;
                             const char *ftn = fd->type_name;
                             int is_obj_field = (fd->is_array) ||
-                                               (ftn && find_class(ftn) && !class_is_copy(ftn));
+                                               (ftn && find_class(ftn) && !class_is_copy(ftn) && !class_is_enum(ftn));
                             struct cg_var *src = NULL;
                             if (is_obj_field && a->r->kind == MCN_IDENT)
                                 src = find_var(f, ((struct mc_ident *)a->r)->name);

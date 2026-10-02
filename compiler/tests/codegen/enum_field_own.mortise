@@ -1,0 +1,23 @@
+/* 枚举字段是**模块级静态单例**：既不能算「可拥有字段」（掩码置位会让析构路径 __free 静态数据），
+ * 也不能在覆盖赋值时释放旧值 */
+enum Kind { A = 0, B = 1 }
+
+class Holder {
+    public Kind k;
+    public s32 n;
+    public Holder(s32 x) { this.k = Kind.A; this.n = x; }
+    public void set(Kind k, s32 x) { this.k = k; this.n = x; }
+}
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        Holder h = new Holder(i);
+        h.set(Kind.B, i + 1);
+        if (h.n != i + 1) return 9;
+        h.set(Kind.A, i + 2);
+        if (h.n != i + 2) return 8;
+        i = i + 1;
+    }
+    return 0;
+}
