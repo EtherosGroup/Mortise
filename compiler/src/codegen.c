@@ -1690,6 +1690,70 @@ static void emit_destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
 /* drop 胶水：析构类对象前，释放其「拥有」的字段（每对象掩码 mask_offset 的位 i 表示字段 i 拥有）
  * 进入时 rax=对象指针；voff 为该对象变量的栈槽偏移（重取对象指针用）
  * 拥有字段类型：数组（__free）或非复制类（按其析构/自由对象释放；带析构则先 call ~dtor） */
+/* 只认 `new C(...)`（保守：构造调用形式可能依赖被调方上下文，不判为「新块」） */
+static int expr_is_new_copy(const struct mc_node *e)
+{
+    if (!e || e->kind != MCN_NEW) return 0;
+    const struct mc_type *t = (const struct mc_type *)((struct mc_new *)e)->type;
+    if (!t || t->tkind != MT_PRIMARY) return 0;
+    const char *k = class_type_name(t);
+    return k && class_is_copy(k);
+}
+
+static int body_all_returns_new_copy(const struct mc_node *body, int *found)
+{
+    for (const struct mc_node *n = body; n; n = n->next) {
+        switch (n->kind) {
+            case MCN_RETURN: {
+                const struct mc_return *r = (const struct mc_return *)n;
+                *found = 1;
+                if (!expr_is_new_copy(r->value)) return 0;
+                break;
+            }
+            case MCN_BLOCK: if (!body_all_returns_new_copy(((const struct mc_block *)n)->body, found)) return 0; break;
+            case MCN_IF: {
+                const struct mc_if *i = (const struct mc_if *)n;
+                if (!body_all_returns_new_copy(i->then_body, found)) return 0;
+                if (!body_all_returns_new_copy(i->else_body, found)) return 0;
+                break;
+            }
+            default: break;
+        }
+    }
+    return 1;
+}
+
+/* 被调函数的所有 return 是否都返回**刚分配的复制类型对象**（`new C(...)`）：是则调用方接管该块 */
+static int call_returns_fresh_copy(const struct mc_call *c)
+{
+    const struct mc_member *m = (c->fn && c->fn->kind == MCN_IDENT)
+        ? NULL : NULL;
+    (void)m;
+    if (!c->resolved_decl || c->resolved_decl->kind != MCN_METHOD) return 0;
+    const struct mc_member *mm = (const struct mc_member *)c->resolved_decl;
+    if (!mm->body) return 0;
+    const struct mc_type *rt = mm->type;
+    if (!rt || rt->tkind != MT_PRIMARY) return 0;
+    const char *k = class_type_name(rt);
+    if (!k || !class_is_copy(k)) return 0;
+    int found = 0;
+    return body_all_returns_new_copy(mm->body, &found) && found;
+}
+
+/* 实参是否为**刚分配的复制类型临时量**（`new C(...)` / 构造调用 `C(...)`）：
+ * 复制类型按值传参后没人释放 → 调用方在调用返回后负责 `__free`（具名变量不算，变量自己持有块） */
+static int arg_is_fresh_copy(struct cg_func *f, const struct mc_node *a)
+{
+    if (!a) return 0;
+    const struct mc_type *t = NULL;
+    if (a->kind == MCN_NEW) t = (const struct mc_type *)((struct mc_new *)a)->type;
+    else if (a->kind == MCN_CALL && call_is_construction(f, (const struct mc_call *)a))
+        t = callee_ret_type(f, (const struct mc_call *)a);
+    if (!t || t->tkind != MT_PRIMARY) return 0;
+    const char *k = class_type_name(t);
+    return k && class_is_copy(k);
+}
+
 /* 左右是**同一个字段**（`h.xs = h.xs` / `this.xs = this.xs`，sema 允许）：值没变，
  * 既不能释放旧值（会把即将写回的值释放掉 → use-after-free），也不能改掩码位 */
 static int same_member_place(const struct mc_node *l, const struct mc_node *r)
@@ -3416,6 +3480,10 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 if (recv_tmp != -1) bfmt(b, "    mov [rbp%+d], rax\n", recv_tmp);
                 braw(b, "    push rax\n");
             }
+            /* 复制类型临时量实参：先分配保存槽，供调用返回后释放（-1 表示不需要） */
+            int ctmp[MC_MAX_ARGS];
+            for (int k = 0; k < nargs; k++)
+                ctmp[k] = (!pmove[k] && arg_is_fresh_copy(f, args[k])) ? alloc_anon(f, 8) : -1;
             /* 实参逆序压栈（浮点存 xmm 到栈，整数存 rax）；place 实参当场移出所有权 */
             for (int k = nargs - 1; k >= 0; k--) {
                 if (argw[k]) {
@@ -3427,6 +3495,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     const struct mc_type *ptc = callee_param_type(f, c, k);
                     if (pmove[k]) emit_move_out_expr(b, f, args[k]);
                     else if (!emit_user_conv(b, f, args[k], ptc)) gen_int_expr(b, f, args[k], argi[k]);
+                    if (ctmp[k] != -1) bfmt(b, "    mov [rbp%+d], rax\n", ctmp[k]);
                     braw(b, "    push rax\n");
                 }
             }
@@ -3508,6 +3577,27 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             }
             /* 按值移交后，实参已不拥有：清空槽位（调用返回后执行，此时形参已接管） */
             for (int j = 0; j < nmove; j++) null_var(b, movev[j]);
+            /* 释放按值传入的**复制类型临时量**（调用后没人用）；结果（rax/xmm0）先保住 */
+            {
+                int any = 0;
+                for (int k = 0; k < nargs; k++) if (ctmp[k] != -1) any = 1;
+                if (any) {
+                    int ro = alloc_anon(f, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", ro);
+                    braw(b, "    sub rsp, 16\n    movsd [rsp], xmm0\n");
+                    for (int k = 0; k < nargs; k++) {
+                        if (ctmp[k] == -1) continue;
+                        int sk = g_seq++;
+                        bfmt(b, "    mov rdi, [rbp%+d]\n", ctmp[k]);
+                        braw(b, "    test rdi, rdi\n");
+                        bfmt(b, "    jz .Lcf%d\n", sk);
+                        braw(b, "    call __free\n");
+                        bfmt(b, ".Lcf%d:\n", sk);
+                    }
+                    braw(b, "    movsd xmm0, [rsp]\n    add rsp, 16\n");
+                    bfmt(b, "    mov rax, [rbp%+d]\n", ro);
+                }
+            }
             break;
         }
         case MCN_NEW: {
@@ -3631,6 +3721,10 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                                 if (pp) pp = pp->next;
                             }
                         }
+                        /* 复制类型临时量实参（`new X(new C(i))`）：构造器返回后由调用方释放 */
+                        int cctmp[MC_MAX_ARGS];
+                        for (int k = 0; k < nargs; k++)
+                            cctmp[k] = (!cpmove[k] && arg_is_fresh_copy(f, args[k])) ? alloc_anon(f, 8) : -1;
                         for (int k = nargs - 1; k >= 0; k--) {
                             if (cargw[k]) {
                                 gen_float_expr(b, f, args[k], cargw[k]);
@@ -3640,6 +3734,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                             } else {
                                 if (cpmove[k]) emit_move_out_expr(b, f, args[k]);
                                 else if (!emit_user_conv(b, f, args[k], ctor_pt[k])) gen_int_expr(b, f, args[k], cargi[k]);
+                                if (cctmp[k] != -1) bfmt(b, "    mov [rbp%+d], rax\n", cctmp[k]);
                                 braw(b, "    push rax\n");
                             }
                         }
@@ -3659,6 +3754,16 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         braw(b, "    pop rdi\n");   /* this */
                         bfmt(b, "    call %s_ctor\n", csym(cn));
                         for (int j = 0; j < ncmv; j++) null_var(b, cmv[j]);
+                        /* 释放按值传入的复制类型临时量（对象指针稍后重新取回，无需保护 rax） */
+                        for (int k = 0; k < nargs; k++) {
+                            if (cctmp[k] == -1) continue;
+                            int sk = g_seq++;
+                            bfmt(b, "    mov rdi, [rbp%+d]\n", cctmp[k]);
+                            braw(b, "    test rdi, rdi\n");
+                            bfmt(b, "    jz .Lcc%d\n", sk);
+                            braw(b, "    call __free\n");
+                            bfmt(b, ".Lcc%d:\n", sk);
+                        }
                         bfmt(b, "    mov rax, [rbp%+d]\n", thisoff);   /* 重新取对象指针（堆） */
                     }
                     break;
@@ -4279,6 +4384,11 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 /* 调用返回堆运行时数组（被调方所有 return 都返回 new T[非常量长度]）→ 调用方接管块所有权 */
                 if (v->type && v->type->tkind == MT_ARRAY && call_returns_heap_array((struct mc_call *)v->init))
                     cv->is_arr_owned = 1;
+                /* 复制类型：被调方所有 return 都是 `new C(...)` → 调用方接管该块（每轮泄漏一块） */
+                else if (v->type && v->type->tkind == MT_PRIMARY && v->type->name &&
+                         class_is_copy(class_type_name(v->type)) &&
+                         call_returns_fresh_copy((struct mc_call *)v->init))
+                    cv->is_owned_cls = 1;
             } else if (v->type && v->type->tkind == MT_ARRAY && v->init) {
                 /* 字符串字面量等「带长度头的视图」：count = -1 表示长度需从 [base-8] 读（foreach 用） */
                 cv->count = -1;
