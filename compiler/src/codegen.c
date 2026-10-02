@@ -1812,8 +1812,19 @@ static void emit_class_drop(struct buf *b, struct cg_class *c)
     bfmt(b, ".global %s\n%s:\n", ds, ds);
     braw(b, "    push rbp\n    mov rbp, rsp\n    push rbx\n    push rbx\n    sub rsp, 16\n");
     braw(b, "    mov [rbp-24], rdi\n");
-    /* 用户析构先跑：任何「动态 drop」都自带 dtor，父类/数组元素无需知道子类的 dtor */
-    if (class_has_dtor(cg_key(c))) bfmt(b, "    call %s_dtor\n", csym(cg_key(c)));
+    /* 用户析构：本类 → 逐级父类（父类析构**不会**被子类的析构自动带跑，必须显式链）；
+     * 任何「动态 drop」都自带整条析构链，父类/数组元素无需知道子类的 dtor */
+    {
+        struct cg_class *k = c;
+        while (k) {
+            struct mc_class *kac = find_mc_class(cg_key(k));
+            if (kac && class_has_dtor(cg_key(k))) {
+                braw(b, "    mov rdi, [rbp-24]\n");
+                bfmt(b, "    call %s_dtor\n", csym(cg_key(k)));
+            }
+            k = kac ? find_class(mc_parent_key(kac)) : NULL;
+        }
+    }
     for (struct cg_field *f = c->fields; f; f = f->next) {
         int copyf = f->type_name && class_is_copy(f->type_name);
         int owned = 0;
