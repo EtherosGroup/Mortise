@@ -204,9 +204,14 @@ static void mangle_ident_into(const struct mc_type *t, char *buf, int n)
 
 static const char *mangle_spec_type(const struct mc_type *t)
 {
-    static char buf[512];
-    mangle_ident_into(t, buf, sizeof buf);
-    return buf;
+    /* **轮转缓冲**：嵌套泛型（`Box<Pair<s32, s32>>`）在算外层实例名的过程中会再算内层实例名，
+     * 单个静态缓冲会被内层覆盖 → 外层的 ctor 符号变成内层的（实测：对 Box 对象调 Pair 的 ctor → 段错误） */
+    static char buf[16][512];
+    static int idx = 0;
+    char *b = buf[idx];
+    idx = (idx + 1) % 16;
+    mangle_ident_into(t, b, sizeof buf[0]);
+    return b;
 }
 
 /* 主类型（类）在代码生成中使用的名字：泛型时取特化名 */

@@ -1,0 +1,26 @@
+/* 泛型组合回归：多类型参数的方法（`Pair<s32,s32>.first()`）、泛型类持有泛型实例字段
+ *（`Outer<s32>` 持 `Box<s32>`）、泛型实例作为函数形参 */
+class Pair<A, B> {
+    public A a;
+    public B b;
+    public Pair(A x, B y) { this.a = x; this.b = y; }
+    public A first() { return this.a; }
+    public B second() { return this.b; }
+}
+class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }
+class Outer<T> { public Box<T> b; public Outer(T x) { this.b = new Box<T>(x); } public T val() { return this.b.get(); } }
+
+s32 sum(Pair<s32, s32> p) { return p.a + p.b; }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 50000) {
+        Pair<s32, s32> p = new Pair<s32, s32>(i, i + 1);
+        if (p.first() + p.second() != i * 2 + 1) return 9;
+        if (sum(p) != i * 2 + 1) return 8;
+        Outer<s32> o = new Outer<s32>(i);
+        if (o.val() != i) return 7;
+        i = i + 1;
+    }
+    return 0;
+}
