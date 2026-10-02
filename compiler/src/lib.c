@@ -222,7 +222,6 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
     struct mc_class *cur_cls = NULL;
     struct mc_node *last_sub = NULL;      /* 最近一个会带 `param` 行的成员（函数/方法/构造/from） */
     int seen_header = 0;
-    char *path_out = NULL;
 
     const char *p = buf;
     const char *end = buf + len;
@@ -254,8 +253,10 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 return -1;
             }
         } else if (strcmp(cmd, "path") == 0) {
+            /* 立刻登记：`path` 行在所有 fn/cls 行之前，节点的 `src_file` 要用它做可见性诊断的
+             * 「声明方文件」（用库规范路径而不是命令行给的 .o 路径 → 诊断可读且与调用形式无关） */
             char *v = next_tok(&q);
-            path_out = (v && strcmp(v, "-") != 0) ? strdup(v) : NULL;
+            l->path = (v && strcmp(v, "-") != 0) ? strdup(v) : NULL;
         } else if (strcmp(cmd, "unit") == 0 || strcmp(cmd, "dep") == 0) {
             /* unit：源文件名（诊断用）；dep：依赖清单（传递解析见待办 1 后续） */
             if (strcmp(cmd, "dep") == 0) {
@@ -276,7 +277,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             m->access = parse_access(vis);
             m->type = parse_type(ret);
             m->is_abstract = 0;
-            m->base.src_file = l->file;
+            m->base.src_file = l->path ? l->path : l->file;
             append_node(&l->decls, &l->decls_tail, (struct mc_node *)m);
             last_sub = (struct mc_node *)m;
             cur_cls = NULL;
@@ -289,7 +290,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             struct mc_class *c = (struct mc_class *)calloc(1, sizeof *c);
             c->base.kind = MCN_CLASS;
             c->base.is_external = 1;
-            c->base.src_file = l->file;
+            c->base.src_file = l->path ? l->path : l->file;
             c->name = strdup(name);
             c->symname = strdup(sym);
             c->decl_pkg = (pkg && strcmp(pkg, "-") != 0) ? strdup(pkg) : NULL;
@@ -312,13 +313,13 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 d->name = strdup("~");
                 d->symname = strdup(sym);
                 d->base.is_external = 1;
-                d->base.src_file = l->file;
+                d->base.src_file = l->path ? l->path : l->file;
                 d->ext_is_dtor = 1;
                 c->members = (struct mc_node *)d;
             }
         } else if (strcmp(cmd, "fld") == 0) {
             char *csym = next_tok(&q), *fname = next_tok(&q);
-            char *off = next_tok(&q), *sz = next_tok(&q), *ty = next_tok(&q);
+            char *off = next_tok(&q), *sz = next_tok(&q), *ty = next_tok(&q), *vis = next_tok(&q);
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
             if (!c || !fname) { snprintf(errbuf, errlen, "orphan 'fld' line"); return -1; }
@@ -328,7 +329,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             f->type = parse_type(ty);
             f->ext_offset = off ? atoi(off) : 0;
             f->ext_size = sz ? atoi(sz) : 0;
-            f->base.src_file = l->file;
+            f->access = parse_access(vis);   /* 成员级访问修饰符（规范 6.2）；缺省 = 同 package */
+            f->base.src_file = l->path ? l->path : l->file;
             /* 追加到类成员链尾（析构占位可能已在链上） */
             struct mc_node **pp = &c->members;
             while (*pp) pp = &(*pp)->next;
@@ -336,7 +338,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         } else if (strcmp(cmd, "mth") == 0) {
             char *csym = next_tok(&q), *kind = next_tok(&q), *mname = next_tok(&q);
             char *slot = next_tok(&q), *msym = next_tok(&q), *ret = next_tok(&q);
-            (void)next_tok(&q);
+            char *npar = next_tok(&q), *vis = next_tok(&q);   /* npar 已由 param 行体现 */
+            (void)npar;
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
             if (!c || !kind || !mname) { snprintf(errbuf, errlen, "orphan 'mth' line"); return -1; }
@@ -351,7 +354,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             m->ext_slot = slot ? atoi(slot) : -1;
             if (msym && strcmp(msym, "-") != 0) m->symname = strdup(msym);
             m->is_abstract = (strcmp(kind, "abstract") == 0);
-            m->base.src_file = l->file;
+            m->access = parse_access(vis);   /* 成员级访问修饰符（规范 6.2）；缺省 = 同 package */
+            m->base.src_file = l->path ? l->path : l->file;
             if (m->base.kind == MCN_FROM) {
                 /* from 的源码变量名：元数据不记，语义上无关（成员查询只用类型/参数） */
                 m->from_var = NULL;
@@ -410,7 +414,6 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         }
     }
     if (!seen_header) { snprintf(errbuf, errlen, "missing MORTISE header line"); return -1; }
-    l->path = path_out;
     return 0;
 }
 

@@ -1,0 +1,8 @@
+sema error: line 12 col 12: member 'plain' of class 'Repo' is not accessible from this file ('plain' has no access modifier (same-package only): the class is in package 'demo.lib', this file's package is 'app'; mark the member 'public' — 规范 6.2)
+sema error: line 13 col 12: member 'secret' of class 'Repo' is not accessible from this file ('secret' is 'self' (file-private) and declared in tests/multi/memvis_lib.mortise — 规范 6.2)
+sema error: line 14 col 12: member 'internal' of class 'Repo' is not accessible from this file ('internal' is 'private' to namespace 'util' — 规范 6.2)
+sema error: line 15 col 12: method 'getPlain' of class 'Repo' is not accessible from this file ('getPlain' has no access modifier (same-package only): the class is in package 'demo.lib', this file's package is 'app'; mark the member 'public' — 规范 6.2)
+sema error: line 16 col 12: method 'getSecret' of class 'Repo' is not accessible from this file ('getSecret' is 'self' (file-private) and declared in tests/multi/memvis_lib.mortise — 规范 6.2)
+sema error: line 17 col 12: method 'getInternal' of class 'Repo' is not accessible from this file ('getInternal' is 'private' to namespace 'util' — 规范 6.2)
+sema error: line 18 col 15: constructor of class 'Hidden' is not accessible from this file ('Hidden' is 'self' (file-private) and declared in tests/multi/memvis_lib.mortise — 规范 6.2)
+semantic check failed: 7 error(s)

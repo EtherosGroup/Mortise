@@ -1,0 +1,2 @@
+sema error: line 10 col 11: member 'n' of class 'Counter' is not accessible from this file ('n' is 'self' (file-private) and declared in demo.lib.libmath — 规范 6.2)
+semantic check failed: 1 error(s)

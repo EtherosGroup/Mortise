@@ -85,7 +85,12 @@
 > 节名偏移越界 `strcmp` → SIGSEGV、边界检查 `off+sz>n` 64 位回绕 → 越界读、解析期间不回查已解析的类
 > → 合法元数据被误判 `orphan 'fld'`、`fld/vtb/enumc` 未清 `last_sub` → stray `param` 静默改签名；
 > 新增 `make test-lib-robust`（畸形对象由 `tests/lib/craft_meta.py` 构造，4 例，验牙时 4 例全 FAIL）。
-> 基线 **377 PASS / 12 SKIP / 0 FAIL**。
+> 本批：**成员级访问修饰符生效**（规范 6.2）——字段/方法/**构造器**
+> 与顶层声明共用同一张可见性表（`public`=任意 / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
+> 接口方法与 `override` 隐式 `public`（规范 7.5）；类**内部**访问自己的成员不受限制。跨 `.lib` 时按元数据
+> `fld`/`mth` 末段新增的 `<vis>` 判定（外部声明的「声明方文件」用库规范路径，诊断与命令行路径无关）。
+> 顺带修 parser bug：构造器/析构函数此前**丢掉**了解析出的访问修饰符。
+> 基线 **381 PASS / 13 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -235,7 +240,7 @@
   **分配大小 / 字段偏移 / 虚表槽 / 导出虚表符号** 支持 `new 库里的类`、方法分派、`transform`/`from`、
   以及跨单元 `catch (库里的类或接口 e)`（is-a 判定走库虚表 `[8]` 的 implements 列表指针）。
   跨单元的 `__alloc`/`__free` 仍是**同一个堆**（库不实现运行时）。仍未实现：跨 `.lib` 继承/实现接口
-  （槽号互操作；sema 明确报错而非静默错分派）、元数据里的 implements 清单与注解表、成员级访问修饰符。
+  （槽号互操作；sema 明确报错而非静默错分派）、元数据里的 implements 清单与注解表。
 
   查找顺序（本工程源码 > 系统库目录 > `--libdir`，缺则编译期报错）、
   ET_DYN 共享对象 + 运行期动态绑定 = **阶段 3** / 3.5q
@@ -308,7 +313,9 @@ make test-lib-robust # 库元数据读取健壮性（4 个畸形 .o 用例；需
   `import` 四级形式：`import pkg.ns;`（引入命名空间，成员需 `ns::m` 限定）、`import pkg.ns::m;`（引入单个成员）、
   `import pkg.ns::*;`（引入全部成员）、`import pkg.**;`（引入该包前缀下所有命名空间及其成员；重名报错）；
   点分形式 `import pkg.ns.C;` 末段不是命名空间时按「导入成员」处理（规范 4.2 的 `import ...WindowHandle;`）。
-  访问修饰符生效（`public` / 无修饰符=同 package / `private`=同 namespace / `self`=同文件）；
+  访问修饰符生效（`public` / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
+  **顶层声明与类成员共用同一张表**（成员级：字段/方法/构造器，规范 6.2；接口方法与 `override` 隐式 public，
+  跨 `.lib` 按元数据 `fld`/`mth` 行末段的 `<vis>` 判定）；
   支持限定类型名 `ns::Type`、限定构造 `ns::Type(args)`、限定枚举常量 `ns::Enum.Const`。
   回归：`tests/multi/ns*.mortise`（同名共存 / 四级 import / 共用 namespace / `.**` 前缀 / 签名不同的同名函数）、
   `tests/multi/ns*.sema`（未 import、文件局部、private/self、歧义、import 不可解析的报错）、
@@ -316,7 +323,7 @@ make test-lib-robust # 库元数据读取健壮性（4 个畸形 .o 用例；需
 - **已知限制（命名空间）**：类名的**身份仍是源码名**（类型节点只带名字，codegen 靠 `find_mc_class` 按名查找），
   故**类名必须单元内唯一**（函数可以在不同命名空间同名共存）——要放开需把解析出的类身份穿进 `mc_type`；
   文件局部（无 namespace）声明不做符号 mangle → 同一单元内两条同名文件局部声明会报错（提示加命名空间）；
-  成员级（字段/方法）的访问修饰符尚未强制（只强制顶层声明）；`extends`/`implements` 后的父类/接口名不支持
+  `extends`/`implements` 后的父类/接口名不支持
   `ns::Type` 限定写法；`ns::` 限定路径不支持多段（`a.b::f`）。
 - 已知限制（库，规范 15.4 阶段 1）：库声明**只有** `library namespace <名>;` 一种形式（本文件的 namespace
   即库命名空间，同 namespace 的所有文件必须统一为 library）；`library package <路径>;` 已废弃

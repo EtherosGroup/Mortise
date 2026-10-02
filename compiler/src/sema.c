@@ -677,23 +677,29 @@ static int pkg_prefix(const char *pkg, const char *prefix)
     return strncmp(pkg, prefix, n) == 0 && (pkg[n] == 0 || pkg[n] == '.');
 }
 
-/* 顶层成员对某文件的可见性（规范 5 与 6.2 的访问修饰符）：
+/* 访问修饰符判定（规范 5 + 6.2），**顶层声明与类成员共用同一份判定**：
  *   无 namespace      → 文件局部，只有同一文件能引用
  *   public            → 任何文件
  *   private           → 同一 namespace
  *   self              → 同一文件
- *   无修饰符           → 同一 package */
+ *   无修饰符           → 同一 package
+ * 成员用**声明所在类**的 pkg / ns / 文件作为「声明方」（见 member_visible_from） */
+static int access_visible_from(enum mc_access access, const char *pkg, const char *ns,
+                               const char *decl_file, const struct unit_ctx *u)
+{
+    if (!u) return 1;   /* 无上下文（理论不发生）：保持旧行为 */
+    if (!ns) return decl_file && u->file && strcmp(decl_file, u->file) == 0;
+    if (access == MA_PUBLIC) return 1;
+    if (access == MA_SELF)
+        return decl_file && u->file && strcmp(decl_file, u->file) == 0;
+    if (access == MA_PRIVATE) return u->ns && strcmp(ns, u->ns) == 0;
+    return pkgeq(pkg, u->pkg);
+}
+
 static int sym_visible_from(struct mc_sema *s, const struct mc_sym *y, const struct unit_ctx *u)
 {
     (void)s;
-    if (!u) return 1;   /* 无上下文（理论不发生）：保持旧行为 */
-    if (!y->ns)
-        return y->decl_file && u->file && strcmp(y->decl_file, u->file) == 0;
-    if (y->access == MA_PUBLIC) return 1;
-    if (y->access == MA_SELF)
-        return y->decl_file && u->file && strcmp(y->decl_file, u->file) == 0;
-    if (y->access == MA_PRIVATE) return u->ns && strcmp(y->ns, u->ns) == 0;
-    return pkgeq(y->pkg, u->pkg);
+    return access_visible_from(y->access, y->pkg, y->ns, y->decl_file, u);
 }
 
 /* 顶层名字解析（规范 4/5）：当前 namespace → import 列表 → 本文件的文件局部声明
@@ -900,22 +906,94 @@ static int cls_member_is_method(const struct mc_node *m)
     return m && (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE);
 }
 
+/* 类成员对**当前文件**的可见性（规范 6.2，与顶层声明同表）：
+ * 声明方取**声明该成员的类**的 pkg / ns / 文件（`self`=同文件、无修饰符=同 package、
+ * `private`=同 namespace、`public`=任意）
+ * `override` 按规范 7.5「继承接口方法的权限级别」(接口方法隐式 public) 处理 */
+static int member_visible_from(struct mc_sema *s, const struct mc_class *c, const struct mc_node *m)
+{
+    enum mc_access a = MA_NONE;
+    if (m->kind == MCN_OVERRIDE) a = MA_PUBLIC;   /* 规范 7.5：override 继承接口方法的权限（隐式 public） */
+    else if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_CONSTRUCTOR ||
+             m->kind == MCN_DESTRUCTOR || m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
+        a = ((const struct mc_member *)m)->access;
+    /* 规范 7.5：接口方法**隐式 public**（实现方通过 override 继承该权限） */
+    if (c->ckind == MCK_INTERFACE && m->kind != MCN_CONSTRUCTOR) a = MA_PUBLIC;
+    const char *file = c->decl_file ? c->decl_file : c->base.src_file;
+    return access_visible_from(a, c->decl_pkg, c->decl_ns, file, s->uctx);
+}
+
+/* 成员存在但不可访问时的诊断后缀：按**成员自己**的修饰符说明原因
+ * 不能复用 vis_hint —— 它按**顶层符号名**查，成员名可能撞上无关的顶层声明而给出错误提示 */
+static const char *member_vis_hint(struct mc_sema *s, const struct mc_class *c, const char *name)
+{
+    static char buf[400];
+    for (const struct mc_class *k = c;
+         k; k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+        for (const struct mc_node *m = k->members; m; m = m->next) {
+            if (m->kind != MCN_FIELD && m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE &&
+                m->kind != MCN_CONSTRUCTOR) continue;
+            const char *mn = cls_member_name(m);
+            if (!mn || strcmp(mn, name) != 0) continue;
+            enum mc_access a = (m->kind == MCN_OVERRIDE) ? MA_PUBLIC : ((const struct mc_member *)m)->access;
+            const char *file = k->decl_file ? k->decl_file : k->base.src_file;
+            const struct unit_ctx *u = s->uctx;
+            if (a == MA_SELF)
+                snprintf(buf, sizeof buf, " ('%s' is 'self' (file-private) and declared in %s — 规范 6.2)",
+                         name, file ? file : "another file");
+            else if (a == MA_PRIVATE)
+                snprintf(buf, sizeof buf, " ('%s' is 'private' to namespace '%s' — 规范 6.2)",
+                         name, k->decl_ns ? k->decl_ns : "?");
+            else
+                snprintf(buf, sizeof buf,
+                         " ('%s' has no access modifier (same-package only): the class is in package '%s', "
+                         "this file's package is '%s'; mark the member 'public' — 规范 6.2)",
+                         name, k->decl_pkg ? k->decl_pkg : "<none>",
+                         (u && u->pkg) ? u->pkg : "<none>");
+            return buf;
+        }
+    }
+    return "";
+}
+
+/* 查找类声明的构造器（可见性按规范 6.2 判定）
+ * 返回 NULL 且 *hidden==0 → 该类**没有**声明的构造器（隐式默认构造器，视为可见） */
+static struct mc_node *find_ctor(struct mc_sema *s, const struct mc_class *c, int *hidden)
+{
+    if (hidden) *hidden = 0;
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_CONSTRUCTOR) continue;
+        if (!member_visible_from(s, c, m)) { if (hidden) *hidden = 1; return NULL; }
+        return (struct mc_node *)m;
+    }
+    return NULL;
+}
+
 /* 查找类成员（字段/方法/override 实现）
  * `override Iface::m fn() {}` 的成员此前**完全查不到**（只匹配 FIELD/METHOD）→
- * 调用 `obj.fn()` 报 "class has no method 'fn'" */
-static struct mc_node *find_class_member(struct mc_sema *s, const struct mc_class *c, const char *name)
+ * 调用 `obj.fn()` 报 "class has no method 'fn'"
+ * 成员级访问修饰符（规范 6.2）生效：不可见的成员如同不存在，并由 `*hidden` 告知调用方
+ * （以便报「存在但不可访问」而不是「没有该成员」） */
+static struct mc_node *find_class_member(struct mc_sema *s, const struct mc_class *c,
+                                         const char *name, int *hidden)
 {
+    if (hidden) *hidden = 0;
     for (const struct mc_node *m = c->members; m; m = m->next) {
         if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
             const char *mn = cls_member_name(m);
-            if (mn && strcmp(mn, name) == 0) return (struct mc_node *)m;
-            const char *im = cls_member_iface_method(m);   /* 也允许按接口方法名调用 */
-            if (im && strcmp(im, name) == 0) return (struct mc_node *)m;
+            int hit = (mn && strcmp(mn, name) == 0);
+            if (!hit) {
+                const char *im = cls_member_iface_method(m);   /* 也允许按接口方法名调用 */
+                hit = (im && strcmp(im, name) == 0);
+            }
+            if (!hit) continue;
+            if (!member_visible_from(s, c, m)) { if (hidden) *hidden = 1; return NULL; }
+            return (struct mc_node *)m;
         }
     }
     if (c->parent) {
         struct mc_class *base = find_class_by_name(s, c->parent);
-        if (base) return find_class_member(s, base, name);
+        if (base) return find_class_member(s, base, name, hidden);
     }
     return NULL;
 }
@@ -1541,8 +1619,14 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_sym *cs = class_sym_of_type(s, tt);
             if (!cs) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
-            struct mc_node *mb = find_class_member(s, cls, m->name);
-            if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
+            int hidden = 0;
+            struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
+            if (!mb) {
+                if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
+                                     m->name, ot->name, member_vis_hint(s, cls, m->name));
+                else sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name);
+                return NULL;
+            }
             { char path[256];                                       /* 重新赋值该字段 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
             if (cls_member_is_method(mb))
@@ -1762,9 +1846,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (sym->kind == SYM_CLASS) {
             /* 构造器调用语法 `Type(args)`（规范：`throw <异常类型>(参数)`；与 `construct` 同一语义） */
             struct mc_class *cc = (struct mc_class *)sym->node;
-            struct mc_node *cparams = NULL;
-            for (struct mc_node *mm = cc->members; mm; mm = mm->next)
-                if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+            int ctor_hidden = 0;
+            struct mc_node *ctor = find_ctor(s, cc, &ctor_hidden);
+            if (ctor_hidden)
+                sema_err(s, c->fn->loc, "constructor of class '%s' is not accessible from this file%s",
+                         cc->name, member_vis_hint(s, cc, cc->name));
+            struct mc_node *cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
             check_call_args(s, cparams, c->args, c->fn->loc, NULL, NULL);
             c->resolved_decl = sym->node;      /* codegen：构造调用（发射该类的符号名） */
             return mk_primary(id->name);
@@ -1781,9 +1868,14 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         struct mc_sym *cs = class_sym_of_type(s, ott);
         if (!cs) { sema_err(s, fn->loc, "'%s' is not a class", ot->name); return NULL; }
         struct mc_class *cls = (struct mc_class *)cs->node;
-        struct mc_node *mb = find_class_member(s, cls, m->name);
+        int hidden = 0;
+        struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
         if (!cls_member_is_method(mb)) {
-            sema_err(s, fn->loc, "class '%s' has no method '%s'", ot->name, m->name);
+            if (hidden)
+                sema_err(s, fn->loc, "method '%s' of class '%s' is not accessible from this file%s",
+                         m->name, ot->name, member_vis_hint(s, cls, m->name));
+            else
+                sema_err(s, fn->loc, "class '%s' has no method '%s'", ot->name, m->name);
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
@@ -1818,9 +1910,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!sym->ns) { sema_err(s, fn->loc, "'%s' has no namespace", qns); return NULL; }
         if (sym->kind == SYM_CLASS) {
             struct mc_class *cc = (struct mc_class *)sym->node;
-            struct mc_node *cparams = NULL;
-            for (struct mc_node *mm = cc->members; mm; mm = mm->next)
-                if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+            int ctor_hidden = 0;
+            struct mc_node *ctor = find_ctor(s, cc, &ctor_hidden);
+            if (ctor_hidden)
+                sema_err(s, fn->loc, "constructor of class '%s' is not accessible from this file%s",
+                         cc->name, member_vis_hint(s, cc, cc->name));
+            struct mc_node *cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
             check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
             c->resolved_decl = sym->node;
             return mk_primary(nm->name);
@@ -2042,8 +2137,14 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_sym *cs = class_sym_of_type(s, tt);
             if (!cs) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
-            struct mc_node *mb = find_class_member(s, cls, m->name);
-            if (!mb) { sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name); return NULL; }
+            int hidden = 0;
+            struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
+            if (!mb) {
+                if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
+                                     m->name, ot->name, member_vis_hint(s, cls, m->name));
+                else sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name);
+                return NULL;
+            }
             check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
             if (cls_member_is_method(mb))
                 sema_err(s, n->loc, "class '%s' has no field '%s'", ot->name, m->name);
@@ -2101,8 +2202,14 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                         sema_err(s, x->base.loc,
                                  "enum '%s' cannot be instantiated; use its constants ('%s.Name')",
                                  cc->name, cc->name);
-                    for (struct mc_node *mm = cc->members; mm; mm = mm->next)
-                        if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+                    {
+                        int ctor_hidden = 0;
+                        struct mc_node *ctor = find_ctor(s, cc, &ctor_hidden);
+                        if (ctor_hidden)
+                            sema_err(s, x->base.loc, "constructor of class '%s' is not accessible from this file%s",
+                                     cc->name, member_vis_hint(s, cc, cc->name));
+                        cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
+                    }
                     if (t->generics && cc->generics) { gparams = cc->generics->params; gargs = t->generics->params; }
                 }
             }
@@ -2383,7 +2490,7 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
                 if (a->kind == MCN_IDENT) {
                     struct mc_ident *id = (struct mc_ident *)a;
                     struct mc_sym *sym = find_sym(s->cur, id->name);
-                    if (!sym && !(s->cur_class && find_class_member(s, s->cur_class, id->name)))
+                    if (!sym && !(s->cur_class && find_class_member(s, s->cur_class, id->name, NULL)))
                         sema_err(s, a->loc, "construct arg '%s' is not a field or in scope", id->name);
                 } else {
                     check_expr(s, a);
@@ -2989,6 +3096,7 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                 sym->node = (struct mc_node *)c;
                 set_decl_namespace(s, sym, c->access);
                 c->decl_pkg = sym->pkg; c->decl_ns = sym->ns; c->symname = sym->symname;
+                c->decl_file = sym->decl_file;   /* 成员级访问修饰符判定用（规范 6.2） */
                 add_sym(s->global, sym);
                 break;
             }

@@ -4659,8 +4659,10 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 const struct mc_member *f = (const struct mc_member *)m;
                 struct cg_field *cf = find_field(cg, f->name);
                 meta_type_into(f->type, t1, sizeof t1);
-                snprintf(line, sizeof line, "fld %s %s %d %d %s", sym, f->name,
-                         cf ? cf->offset : 0, cf ? cf->size : 0, t1);
+                /* 末尾追加**成员级访问修饰符**（规范 6.2）：导入方要按它判定字段可见性，
+                 * 外部类的成员一律退化成「无修饰符 = 同 package」而被误判 */
+                snprintf(line, sizeof line, "fld %s %s %d %d %s %s", sym, f->name,
+                         cf ? cf->offset : 0, cf ? cf->size : 0, t1, vis_name(f->access));
                 meta_emit_line(b, line);
             } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
                 const char *mn = member_name_of(m);
@@ -4678,8 +4680,11 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 char msym[300];
                 if (is_abs) snprintf(msym, sizeof msym, "-");
                 else snprintf(msym, sizeof msym, "%s_%s", sym, mn);
-                snprintf(line, sizeof line, "mth %s %s %s %d %s %s %d",
-                         sym, is_abs ? "abstract" : "method", mn, slot, msym, t1, npar);
+                /* 规范 7.5：override 与**接口方法**都隐式 public（导入方按元数据判定可见性） */
+                enum mc_access macc = (m->kind == MCN_OVERRIDE || c->ckind == MCK_INTERFACE)
+                    ? MA_PUBLIC : ((const struct mc_member *)m)->access;
+                snprintf(line, sizeof line, "mth %s %s %s %d %s %s %d %s",
+                         sym, is_abs ? "abstract" : "method", mn, slot, msym, t1, npar, vis_name(macc));
                 meta_emit_line(b, line);
                 for (const struct mc_node *q = params; q; q = q->next) {
                     meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);
@@ -4691,9 +4696,9 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 int is_ctor = (m->kind == MCN_CONSTRUCTOR);
                 int npar = 0;
                 for (const struct mc_node *q = mm->params; q; q = q->next) npar++;
-                snprintf(line, sizeof line, "mth %s %s %s -1 %s_%s void %d",
+                snprintf(line, sizeof line, "mth %s %s %s -1 %s_%s void %d %s",
                          sym, is_ctor ? "ctor" : "dtor", is_ctor ? c->name : "~", sym,
-                         is_ctor ? "ctor" : "dtor", npar);
+                         is_ctor ? "ctor" : "dtor", npar, vis_name(mm->access));
                 meta_emit_line(b, line);
                 for (const struct mc_node *q = mm->params; q; q = q->next) {
                     meta_type_into(((struct mc_param *)q)->type, t1, sizeof t1);
@@ -4705,9 +4710,10 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 int is_tr = (m->kind == MCN_TRANSFORM);
                 meta_type_into(mm->type, t1, sizeof t1);
                 meta_type_into(class_name_type(c->name), t2, sizeof t2);
-                snprintf(line, sizeof line, "mth %s %s %s -1 %s___%s %s %d",
+                snprintf(line, sizeof line, "mth %s %s %s -1 %s___%s %s %d %s",
                          sym, is_tr ? "transform" : "from", is_tr ? "__transform" : "__from",
-                         sym, is_tr ? "transform" : "from", is_tr ? t1 : t2, is_tr ? 0 : 1);
+                         sym, is_tr ? "transform" : "from", is_tr ? t1 : t2, is_tr ? 0 : 1,
+                         vis_name(mm->access));
                 meta_emit_line(b, line);
                 if (!is_tr) {
                     snprintf(line, sizeof line, "  param %s", t1);

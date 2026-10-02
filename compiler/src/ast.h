@@ -164,6 +164,9 @@ struct mc_class {
     struct mc_node *members;              /* 成员列表 */
     /* 声明所在的 package / namespace / 文件 + 发射用符号名（见 mc_member 的同名字段） */
     const char *decl_pkg, *decl_ns;
+    /* 成员级访问修饰符（规范 6.2）以**声明所在类**的上下文判定，故类也要记声明文件：
+     * `self`（同文件）与「无 namespace = 文件局部」都要拿它比对 */
+    const char *decl_file;
     const char *symname;
     /* 外部类（`.lib` 元数据，is_external=1）：布局/虚表信息由库编译时决定，不能本地重算 */
     int ext_alloc_size;    /* `new` 的分配大小 */

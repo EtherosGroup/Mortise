@@ -349,6 +349,8 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         const mc_token *dn = expect_ident(p);
         struct mc_member *m = (struct mc_member *)mk(MCN_DESTRUCTOR, loc);
         if (dn) m->name = strdupz(dn);
+        m->access = access;              /* 修饰符必须落到成员上（成员级可见性判定读不到） */
+        m->annot_uses = annots;
         m->params = parse_params(p);
         m->body = parse_body_list(p);
         return (struct mc_node *)m;
@@ -377,6 +379,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     if (c0 && c0->kind == MTC_IDENT && pcur(p, 1, OP_LPAREN)) {
         struct mc_member *m = (struct mc_member *)mk(MCN_CONSTRUCTOR, loc);
         m->name = strdupz(c0);
+        m->access = access;              /* 修饰符必须落到成员上（成员级可见性判定用，规范 6.2） */
         adv(p);
         m->params = parse_params(p);
         m->body = parse_body_list(p);
