@@ -1,0 +1,19 @@
+/* 类的身份 = **限定符号名**（待办 4①）：`demo.alpha.Item` 与 `demo.beta.Item` 同名，
+ * 但在不同 namespace 里 → 允许共存（与函数同规则）。发射符号分别是
+ * `demo$alpha$Item` / `demo$beta$Item`；类型节点带上解析结果（mc_type.resolved），
+ * codegen / sema 的类型判定都按它走，不再按源码名猜
+ * 同名**接口** `demo.alpha.Kind` / `demo.beta.Kind` 同理 */
+package demo;
+namespace alpha;
+
+public interface Kind {
+    s32 kind();
+}
+
+public class Item implements Kind {
+    self s32 v;
+    public Item(s32 x) { this.v = x; }
+    public s32 id() { return 1; }        /* alpha 的 Item：id() = 1，字段原样 */
+    public s32 v2() { return this.v; }
+    public s32 kind() { return 1; }
+}

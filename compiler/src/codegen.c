@@ -40,7 +40,8 @@ static void bfmt(struct buf *b, const char *fmt, ...)
 /* ---------- 类布局 ---------- */
 struct cg_field { char *name; const char *type_name; int offset; int size; int idx; struct cg_field *next; };
 struct cg_vmethod { char *name; char *def_class; int slot; struct cg_vmethod *next; };
-struct cg_class { char *name; struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
+struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
+                  struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
                   struct cg_vmethod *vmethods; int nvmethods; int is_interface; struct cg_class *next; };
 
 /* 全局方法槽位表：保证接口与实现类的虚表槽位一致 */
@@ -178,7 +179,10 @@ static const char *mangle_type(const struct mc_type *t)
 static const char *class_type_name(const struct mc_type *t)
 {
     if (t && t->tkind == MT_PRIMARY) {
-        if (t->generics) return mangle_type(t);
+        if (t->generics) return mangle_type(t);   /* 泛型实例的键仍是 name+实参 */
+        /* 类身份 = **解析出的类声明**的限定符号名（sema 在 resolve_type 里盖章）：
+         * 同名类只要在不同 namespace 就各有各的符号名，下游查找不再按源码名猜 */
+        if (t->resolved && t->resolved->symname) return t->resolved->symname;
         return t->name;
     }
     if (t && t->tkind == MT_REF) return class_type_name(t->elem);   /* 引用 → 被引用类型 */
@@ -657,12 +661,53 @@ static void specialize_generics(const struct mc_node *root)
     }
 }
 
+/* 类的身份 = **限定发射符号名**（`mc_type.resolved`），但有些调用点手里只有源码名
+ * （父类 / implements 字段、元数据里的 `parent`）→ 两个键都接受
+ * 同名类只在**不同 namespace** 里可以共存，故符号名总是唯一、源码名可能歧义（解析结果优先） */
+static int class_key_match(const char *cname, const char *csym, const char *key)
+{
+    if (cname && strcmp(cname, key) == 0) return 1;
+    return csym && strcmp(csym, key) == 0;
+}
+
+/* 类声明的**身份键**：优先限定符号名（类的身份），回退源码名
+ * cg_class / mc_class 各一份 —— 遍历 cg_classes / g_root 时手里是类节点本身，
+ * 直接用它的符号名，**不**再拿源码名去 find（同名类会取错那个） */
+static const char *cg_key(const struct cg_class *c) { return c ? (c->symname ? c->symname : c->name) : NULL; }
+static const char *mc_key(const struct mc_class *c) { return c ? (c->symname ? c->symname : c->name) : NULL; }
+
+/* 父类查找键：优先 sema 盖章的解析结果（符号名）；回退源码名
+ * 同名类在不同 namespace 里共存时，源码名会歧义，故解析结果优先 */
+static const char *mc_parent_key(const struct mc_class *c)
+{
+    if (!c || !c->parent) return NULL;
+    if (c->parent_resolved && c->parent_resolved->symname) return c->parent_resolved->symname;
+    return c->parent;
+}
+
+/* 沿 extends 链取父类声明（不按源码名猜） */
+static struct mc_class *mc_parent(const struct mc_class *c)
+{
+    const char *k = mc_parent_key(c);
+    return k ? find_mc_class(k) : NULL;
+}
+
+/* `implements` 列表项的查找键：优先 sema 盖章的解析结果（符号名）；回退源码名 */
+static const char *iface_key(const struct mc_node *i)
+{
+    if (!i || i->kind != MCN_IDENT) return NULL;
+    const struct mc_ident *id = (const struct mc_ident *)i;
+    if (id->iface_resolved && id->iface_resolved->symname) return id->iface_resolved->symname;
+    return id->name;
+}
+
 static struct cg_class *find_class(const char *name)
 {
+    if (!name) return NULL;
     for (struct cg_class *c = g_classes; c; c = c->next)
-        if (strcmp(c->name, name) == 0) return c;
+        if (class_key_match(c->name, c->symname, name)) return c;
     for (struct cg_class *c = g_ext_classes; c; c = c->next)   /* 库里的类（元数据布局） */
-        if (strcmp(c->name, name) == 0) return c;
+        if (class_key_match(c->name, c->symname, name)) return c;
     return NULL;
 }
 
@@ -680,12 +725,13 @@ static void build_class_layout(struct mc_class *c)
 {
     struct cg_class *cg = (struct cg_class *)calloc(1, sizeof *cg);
     cg->name = c->name;
+    cg->symname = c->symname;   /* 类身份键（限定符号名）；find_class 两个键都接受 */
     cg->is_interface = (c->ckind == MCK_INTERFACE);
     int off = 8;   /* 偏移 0 为虚表指针 */
     int fidx = 0;
     /* 基类字段在前 */
     if (c->parent) {
-        struct cg_class *base = find_class(c->parent);
+        struct cg_class *base = find_class(mc_parent_key(c));
         if (base) {
             for (struct cg_field *f = base->fields; f; f = f->next) {
                 struct cg_field *nf = (struct cg_field *)calloc(1, sizeof *nf);
@@ -711,7 +757,7 @@ static void build_class_layout(struct mc_class *c)
     }
     cg->nfields = fidx;
     cg->fields_size = (off + 7) & ~7;
-    if (!class_is_copy(c->name)) {
+    if (!class_is_copy(mc_key(c))) {
         /* 非复制类（堆对象）在字段末尾预留一个「拥有字段掩码」字（位 i 表示字段 i 拥有） */
         cg->mask_offset = cg->fields_size; cg->has_mask = 1;
         cg->alloc_size = cg->fields_size + 8;
@@ -742,23 +788,29 @@ static void collect_classes(const struct mc_node *root)
 }
 
 /* ---------- 虚表 ---------- */
+static int mc_key_match(const struct mc_class *c, const char *key)
+{
+    return class_key_match(c->name, c->symname, key);
+}
+
 /* 库里的类（`--lib` 元数据）：按源码名查找 */
 static struct mc_class *find_ext_mc_class(const char *name)
 {
     for (int li = 0; li < mc_lib_count(); li++)
         for (const struct mc_node *n = mc_lib_decls_of(li); n; n = n->next)
-            if (n->kind == MCN_CLASS && strcmp(((const struct mc_class *)n)->name, name) == 0)
+            if (n->kind == MCN_CLASS && mc_key_match((const struct mc_class *)n, name))
                 return (struct mc_class *)n;
     return NULL;
 }
 
 static struct mc_class *find_mc_class(const char *name)
 {
+    if (!name) return NULL;
     for (const struct mc_node *n = g_root; n; n = n->next)
-        if (n->kind == MCN_CLASS && strcmp(((struct mc_class *)n)->name, name) == 0)
+        if (n->kind == MCN_CLASS && mc_key_match((struct mc_class *)n, name))
             return (struct mc_class *)n;
     for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
-        if (strcmp(s->name, name) == 0) return s;
+        if (mc_key_match(s, name)) return s;
     return find_ext_mc_class(name);
 }
 
@@ -816,10 +868,19 @@ static int class_has_dtor(const char *name)
 }
 
 /* 局部变量是否会触发析构：仅 MT_PRIMARY 且对应类声明了析构 */
+/* 从**类型**取类查找键：优先解析结果（`mc_type.resolved` → 限定符号名）或泛型实例名；
+ * 两者都找不到时回退源码名（泛型模板等）——同名类在不同 namespace 共存时，源码名会取错那个 */
+static const char *type_cls_key(const struct mc_type *t)
+{
+    const char *k = class_type_name(t);
+    if (k && find_mc_class(k)) return k;
+    return t ? t->name : NULL;
+}
+
 static int type_has_dtor(const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY) return 0;
-    return class_has_dtor(t->name);
+    return class_has_dtor(type_cls_key(t));
 }
 
 /* 类是否为复制类型（`copy class`，值语义，不拥有堆块） */
@@ -843,9 +904,10 @@ static int class_is_enum(const char *name)
 static int type_is_owned_cls(const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY) return 0;
-    struct mc_class *c = find_mc_class(t->name);
+    const char *k = type_cls_key(t);
+    struct mc_class *c = find_mc_class(k);
     if (!c || c->is_copy || c->ckind == MCK_ENUM) return 0;
-    return !class_has_dtor(t->name);
+    return !class_has_dtor(k);
 }
 
 /* 数组元素类型是否需要逐个释放（拥有类：带析构调 ~dtor，无析构 __free 对象块）
@@ -889,10 +951,10 @@ static void register_all_methods(void)
 static void build_vtable_for(struct cg_class *c)
 {
     if (c->vmethods) return;   /* 已构建 */
-    struct mc_class *cl = find_mc_class(c->name);
+    struct mc_class *cl = find_mc_class(cg_key(c));
     if (!cl) return;
     if (cl->parent) {
-        struct cg_class *base = find_class(cl->parent);
+        struct cg_class *base = find_class(mc_parent_key(cl));
         if (base) {
             build_vtable_for(base);
             for (struct cg_vmethod *vm = base->vmethods; vm; vm = vm->next)
@@ -903,9 +965,9 @@ static void build_vtable_for(struct cg_class *c)
         if (m->kind == MCN_METHOD) {
             struct mc_member *mm = (struct mc_member *)m;
             /* 抽象方法没有函数体 → 槽位无实现（emit 0），由具体子类的覆盖填充 */
-            add_vmethod(c, mm->name, mm->is_abstract ? NULL : c->name);
+            add_vmethod(c, mm->name, mm->is_abstract ? NULL : cg_key(c));
         } else if (m->kind == MCN_OVERRIDE) {
-            add_vmethod(c, ((struct mc_override *)m)->iface_method, c->name);
+            add_vmethod(c, ((struct mc_override *)m)->iface_method, cg_key(c));
         }
     }
 }
@@ -962,6 +1024,7 @@ static void collect_external_classes(void)
             struct mc_class *mc = (struct mc_class *)n;
             struct cg_class *cg = (struct cg_class *)calloc(1, sizeof *cg);
             cg->name = mc->name;
+            cg->symname = mc->symname;
             cg->is_interface = (mc->ckind == MCK_INTERFACE);
             cg->fields_size = mc->ext_fields_size;
             cg->alloc_size = mc->ext_alloc_size;
@@ -980,7 +1043,7 @@ static void collect_external_classes(void)
                      * 元数据槽号经虚表分派到实现类（库里的 Counter_value），而不是去找 `Value_value` */
                     if (mm->ext_slot < 0 || !mm->name) continue;
                     if (!ext_has_vmethod(cg, mm->name))
-                        ext_add_vmethod(cg, mm->name, mm->ext_slot, mm->is_abstract ? NULL : mc->name);
+                        ext_add_vmethod(cg, mm->name, mm->ext_slot, mm->is_abstract ? NULL : mc_key(mc));
                 }
             }
             cg->next = g_ext_classes; g_ext_classes = cg;
@@ -994,7 +1057,7 @@ static void collect_external_classes(void)
         int progress = 0;
         for (struct cg_extpair *p = g_extpairs; p; p = p->next) {
             if (p->merged || !p->mc->parent) { if (!p->merged) { p->merged = 1; progress = 1; } continue; }
-            struct cg_class *base = find_class(p->mc->parent);
+            struct cg_class *base = find_class(mc_parent_key(p->mc));
             if (!base) { p->merged = 1; progress = 1; continue; }   /* 父类不在本库：无法合并 */
             /* 父类同为外部类且尚未合并完 → 等下一趟（保证先并祖父） */
             int base_pending = 0;
@@ -1249,7 +1312,7 @@ static const struct mc_type *class_field_type(const char *cls, const char *field
         for (const struct mc_node *m = c->members; m; m = m->next)
             if (m->kind == MCN_FIELD && strcmp(((struct mc_member *)m)->name, field) == 0)
                 return ((struct mc_member *)m)->type;
-        c = c->parent ? find_mc_class(c->parent) : NULL;
+        c = mc_parent(c);
     }
     return NULL;
 }
@@ -1307,7 +1370,7 @@ static const struct mc_type *callee_ret_type(struct cg_func *f, const struct mc_
                     const char *mn = member_name_of(mm);
                     if (mn && strcmp(mn, m->name) == 0) return member_type_of(mm);
                 }
-            cl = cl->parent ? find_mc_class(cl->parent) : NULL;
+            cl = mc_parent(cl);
         }
     }
     return NULL;
@@ -1355,7 +1418,7 @@ static const char *enum_prefix(const struct mc_node *obj)
 static const char *enum_const_owner(const char *cls, const char *name)
 {
     for (struct mc_class *c = cls ? find_mc_class(cls) : NULL;
-         c; c = c->parent ? find_mc_class(c->parent) : NULL) {
+         c; c = mc_parent(c)) {
         for (const struct mc_node *m = c->members; m; m = m->next)
             if (m->kind == MCN_ENUM_CONST && ((const struct mc_enum_const *)m)->name &&
                 strcmp(((const struct mc_enum_const *)m)->name, name) == 0)
@@ -1387,7 +1450,7 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
         case MCN_SUPER: {             /* 父类（字段布局为同一对象的前缀） */
             struct cg_var *v = find_var(f, "this");
             struct mc_class *c = v && v->type_name ? find_mc_class(v->type_name) : NULL;
-            return (c && c->parent) ? class_name_type(c->parent) : NULL;
+            return mc_parent_key(c) ? class_name_type(mc_parent_key(c)) : NULL;
         }
         case MCN_NEW: return (const struct mc_type *)((struct mc_new *)n)->type;   /* `new T(...)` 的静态类型 */
         case MCN_MEMBER: {
@@ -1782,7 +1845,7 @@ static struct mc_node *class_ctor_params(const char *cls, int *has)
 {
     struct mc_class *c = cls ? find_mc_class(cls) : NULL;
     if (has) *has = 0;
-    for (; c; c = c->parent ? find_mc_class(c->parent) : NULL)
+    for (; c; c = mc_parent(c))
         for (const struct mc_node *m = c->members; m; m = m->next)
             if (m->kind == MCN_CONSTRUCTOR) {
                 if (has) *has = 1;
@@ -2352,7 +2415,7 @@ static int cg_type_same(const struct mc_type *a, const struct mc_type *b)
 static struct mc_type *find_transform_to(const char *cls, const struct mc_type *dst)
 {
     struct mc_class *c = cls ? find_mc_class(cls) : NULL;
-    for (; c; c = c->parent ? find_mc_class(c->parent) : NULL)
+    for (; c; c = mc_parent(c))
         for (const struct mc_node *m = c->members; m; m = m->next)
             if (m->kind == MCN_TRANSFORM && cg_type_same(((struct mc_member *)m)->type, dst))
                 return ((struct mc_member *)m)->type;
@@ -2363,7 +2426,7 @@ static struct mc_type *find_transform_to(const char *cls, const struct mc_type *
 static struct mc_type *find_from_src(const char *cls, const struct mc_type *src)
 {
     struct mc_class *c = cls ? find_mc_class(cls) : NULL;
-    for (; c; c = c->parent ? find_mc_class(c->parent) : NULL)
+    for (; c; c = mc_parent(c))
         for (const struct mc_node *m = c->members; m; m = m->next)
             if (m->kind == MCN_FROM && cg_type_same(((struct mc_member *)m)->type, src))
                 return ((struct mc_member *)m)->type;
@@ -2947,7 +3010,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 struct cg_var *tv = find_var(f, "this");
                 const char *tcn = tv ? tv->type_name : NULL;
                 struct mc_class *cc = tcn ? find_mc_class(tcn) : NULL;
-                const char *par = cc ? cc->parent : NULL;
+                const char *par = mc_parent_key(cc);
                 int phasctor = 0;
                 struct mc_node *pparams = class_ctor_params(par, &phasctor);
                 if (!par || !phasctor) break;             /* 父类没有构造器：无需调用 */
@@ -3069,7 +3132,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     /* `super.method()`：静态调用父类实现（不走虚表；会分派到覆写版本） */
                     struct cg_var *tv = find_var(f, "this");
                     struct mc_class *tc = tv && tv->type_name ? find_mc_class(tv->type_name) : NULL;
-                    const char *pc = tc && tc->parent ? tc->parent : NULL;
+                    const char *pc = mc_parent_key(tc);
                     if (pc) bfmt(b, "    call %s_%s\n", csym(pc), m->name);
                     else bfmt(b, "    call %s\n", m->name);
                 } else if (slot >= 0) {
@@ -4268,7 +4331,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     /* 构造器：未显式写 `super(...)` 时隐式调用父类无参构造器（规范 7.10） */
     if (is_method && m->base.kind == MCN_CONSTRUCTOR && this_type && !first_super_call(m->body)) {
         struct mc_class *cc2 = find_mc_class(this_type);
-        const char *par2 = cc2 ? cc2->parent : NULL;
+        const char *par2 = mc_parent_key(cc2);
         int phas2 = 0;
         struct mc_node *pp2 = class_ctor_params(par2, &phas2);
         if (par2 && phas2 && !pp2) {          /* 父类有构造器且为无参 → 隐式 super() */
@@ -4633,13 +4696,13 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
 
     /* 类 / 接口 / 抽象类 / 枚举（含泛型特化）：布局 + 字段 + 方法 + 虚表槽 */
     for (struct cg_class *cg = g_classes; cg; cg = cg->next) {
-        struct mc_class *c = find_mc_class(cg->name);
+        struct mc_class *c = find_mc_class(cg_key(cg));   /* 身份键（同名类不取错） */
         if (!c) continue;
         if (!c->decl_ns) continue;                       /* 文件局部 → 不导出 */
         char kind[16];
         meta_class_kind(c, kind, sizeof kind);
-        const char *sym = csym(c->name);
-        int has_dtor = class_has_dtor(c->name) ? 1 : 0;
+        const char *sym = mc_key(c);
+        int has_dtor = class_has_dtor(mc_key(c)) ? 1 : 0;
         /* 字段与方法（只列本类声明的；继承字段的偏移由父类记录 + 本类 fsize 推出） */
         int nfield = 0, nmeth = 0;
         for (const struct mc_node *m = c->members; m; m = m->next) {
@@ -4710,7 +4773,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 const struct mc_member *mm = (const struct mc_member *)m;
                 int is_tr = (m->kind == MCN_TRANSFORM);
                 meta_type_into(mm->type, t1, sizeof t1);
-                meta_type_into(class_name_type(c->name), t2, sizeof t2);
+                meta_type_into(class_name_type(mc_key(c)), t2, sizeof t2);
                 snprintf(line, sizeof line, "mth %s %s %s -1 %s___%s %s %d %s",
                          sym, is_tr ? "transform" : "from", is_tr ? "__transform" : "__from",
                          sym, is_tr ? "transform" : "from", is_tr ? t1 : t2, is_tr ? 0 : 1,
@@ -4728,7 +4791,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         }
         /* 虚表符号必须是**导出的全局符号**（`<类的发射符号名>$VT`），导入方才能：
          *  `new` 库里的类时设置虚表指针、`__exc_matches` 跨单元比对、方法槽间接调用 */
-        snprintf(line, sizeof line, "vtb %s %s %d", sym, vt_sym(c->name), g_gmethod_count);
+        snprintf(line, sizeof line, "vtb %s %s %d", sym, vt_sym(mc_key(c)), g_gmethod_count);
         meta_emit_line(b, line);
     }
 }
@@ -4806,8 +4869,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                         bfmt(b, "    pop %s\n", iregs[ireg2++]);
                     }
                 }
-                bfmt(b, "    lea rdi, [.LEN_%s_%s]\n", csym(c->name), ec->name);   /* this = 单例 */
-                bfmt(b, "    call %s_ctor\n", csym(c->name));
+                bfmt(b, "    lea rdi, [.LEN_%s_%s]\n", csym(mc_key(c)), ec->name);   /* this = 单例 */
+                bfmt(b, "    call %s_ctor\n", csym(mc_key(c)));
             }
         }
         braw(b, "    leave\n    ret\n");
@@ -4823,11 +4886,11 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             struct mc_class *c = (struct mc_class *)n;
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
-                    gen_func(b, (struct mc_member *)m, 1, c->name);
+                    gen_func(b, (struct mc_member *)m, 1, mc_key(c));
                 else if (m->kind == MCN_CONSTRUCTOR)
-                    gen_func(b, (struct mc_member *)m, 1, c->name);
+                    gen_func(b, (struct mc_member *)m, 1, mc_key(c));
                 else if (m->kind == MCN_DESTRUCTOR)
-                    gen_func(b, (struct mc_member *)m, 1, c->name);
+                    gen_func(b, (struct mc_member *)m, 1, mc_key(c));
                 else if (m->kind == MCN_OVERRIDE) {
                     struct mc_override *ov = (struct mc_override *)m;
                     struct mc_member tmp = {0};
@@ -4835,10 +4898,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                     tmp.name = ov->name;
                     tmp.params = ov->params;
                     tmp.body = ov->body;
-                    gen_func(b, &tmp, 1, c->name);
+                    gen_func(b, &tmp, 1, mc_key(c));
                 }
                 else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
-                    gen_conv_member(b, (struct mc_member *)m, c->name);
+                    gen_conv_member(b, (struct mc_member *)m, mc_key(c));
             }
         }
     }
@@ -4846,11 +4909,11 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     for (struct mc_class *c = g_specialized; c; c = (struct mc_class *)c->base.next) {
         for (const struct mc_node *m = c->members; m; m = m->next) {
             if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
-                gen_func(b, (struct mc_member *)m, 1, c->name);
+                gen_func(b, (struct mc_member *)m, 1, mc_key(c));
             else if (m->kind == MCN_CONSTRUCTOR)
-                gen_func(b, (struct mc_member *)m, 1, c->name);
+                gen_func(b, (struct mc_member *)m, 1, mc_key(c));
             else if (m->kind == MCN_DESTRUCTOR)
-                gen_func(b, (struct mc_member *)m, 1, c->name);
+                gen_func(b, (struct mc_member *)m, 1, mc_key(c));
             else if (m->kind == MCN_OVERRIDE) {
                 struct mc_override *ov = (struct mc_override *)m;
                 struct mc_member tmp = {0};
@@ -4858,10 +4921,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 tmp.name = ov->name;
                 tmp.params = ov->params;
                 tmp.body = ov->body;
-                gen_func(b, &tmp, 1, c->name);
+                gen_func(b, &tmp, 1, mc_key(c));
             }
             else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
-                gen_conv_member(b, (struct mc_member *)m, c->name);
+                gen_conv_member(b, (struct mc_member *)m, mc_key(c));
         }
     }
 
@@ -4881,14 +4944,14 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     if (g_has_enums) {
         braw(b, ".section .data\n");
         for (struct cg_class *c = g_classes; c; c = c->next) {
-            if (!class_is_enum(c->name)) continue;
-            struct mc_class *mc = find_mc_class(c->name);
+            if (!class_is_enum(cg_key(c))) continue;
+            struct mc_class *mc = find_mc_class(cg_key(c));
             struct cg_field *vf = c->fields ? find_field(c, "__value") : NULL;
             for (const struct mc_node *mm = mc ? mc->members : NULL; mm; mm = mm->next) {
                 if (mm->kind != MCN_ENUM_CONST) continue;
                 struct mc_enum_const *ec = (struct mc_enum_const *)mm;
-                bfmt(b, ".LEN_%s_%s:\n", csym(c->name), ec->name);
-                bfmt(b, "    .quad %s\n", vt_sym(c->name));
+                bfmt(b, ".LEN_%s_%s:\n", csym(cg_key(c)), ec->name);
+                bfmt(b, "    .quad %s\n", vt_sym(cg_key(c)));
                 for (int off = 8; off < c->fields_size; off += 8) {
                     /* 关联数据常量的字段留 0，由 `__enum_init` 在启动时调构造器填入 */
                     if (!ec->is_data && vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
@@ -4923,20 +4986,21 @@ static void gen_program(struct buf *b, const struct mc_node *root)
      * 接口也需要符号（`catch (Iface e)` 要比对），故一并发射（接口不实例化，方法槽全 0） */
     braw(b, ".section .data\n");   /* 虚表是数据：必须显式设段（不能依赖前一个块留下的段状态） */
     for (struct cg_class *c = g_classes; c; c = c->next) {
-        bfmt(b, ".global %s\n%s:\n", vt_sym(c->name), vt_sym(c->name));
-        struct mc_class *ac = find_mc_class(c->name);
-        if (ac && ac->parent && find_class(ac->parent))
-            bfmt(b, "    .quad %s\n", vt_sym(ac->parent));
+        bfmt(b, ".global %s\n%s:\n", vt_sym(cg_key(c)), vt_sym(cg_key(c)));
+        struct mc_class *ac = find_mc_class(cg_key(c));
+        const char *pkey = ac ? mc_parent_key(ac) : NULL;
+        if (pkey && find_class(pkey))
+            bfmt(b, "    .quad %s\n", vt_sym(pkey));
         else
             braw(b, "    .quad 0\n");
         /* [8] implements 列表指针：有接口才发（列表本体在方法槽之后单独发射） */
         int has_impl = 0;
         if (ac)
             for (const struct mc_node *i = ac->implements; i; i = i->next) {
-                const char *inm = i->kind == MCN_IDENT ? ((struct mc_ident *)i)->name : NULL;
+                const char *inm = iface_key(i);
                 if (inm && find_class(inm)) { has_impl = 1; break; }
             }
-        if (has_impl) bfmt(b, "    .quad %s$IMPL\n", csym(c->name));
+        if (has_impl) bfmt(b, "    .quad %s$IMPL\n", csym(cg_key(c)));
         else braw(b, "    .quad 0\n");
         for (int slot = 0; slot < g_gmethod_count; slot++) {
             const char *mn = c->is_interface ? NULL : vmethod_name(c, slot);
@@ -4945,9 +5009,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             else braw(b, "    .quad 0\n");
         }
         if (has_impl) {
-            bfmt(b, ".global %s$IMPL\n%s$IMPL:\n", csym(c->name), csym(c->name));
+            bfmt(b, ".global %s$IMPL\n%s$IMPL:\n", csym(cg_key(c)), csym(cg_key(c)));
             for (const struct mc_node *i = ac->implements; i; i = i->next) {
-                const char *inm = i->kind == MCN_IDENT ? ((struct mc_ident *)i)->name : NULL;
+                const char *inm = iface_key(i);
                 if (inm && find_class(inm)) bfmt(b, "    .quad %s\n", vt_sym(inm));
             }
             braw(b, "    .quad 0\n");

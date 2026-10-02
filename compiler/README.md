@@ -95,7 +95,12 @@
 > 本批：**文件局部符号 mangle**（规范 5）——无 namespace 的**函数**发射时加
 > 文件名词干前缀（`<stem>$<name>`，只去掉结尾 `.mortise`，其余字符换 `_`），于是不同文件可以各自定义
 > 同名的私有 `helper`；`main` 保持裸名（入口约定）。重复声明检查相应改为「同文件重名 / 同发射符号」才报错。
-> 基线 **389 PASS / 15 SKIP / 0 FAIL**。
+> 本批：**类身份 = 限定符号名**（规范 4/5）——不同 namespace 的同名类/接口可共存。
+> sema 在 `resolve_type` 里把解析出的类盖进类型（`mc_type.resolved`），并有一个**预扫描**给
+> `extends`/`implements` 盖章（按**声明所在文件**的上下文，且早于任何类型判定）；codegen 的按名查找改成
+> **双键**（源码名 / 限定符号名），发射时用节点自己的符号名；类型兼容性判定优先按**类指针**比较。
+> 仍未覆盖：泛型类的实例键仍是 name+实参、文件局部类不加前缀、元数据 `parent` 仍发源码名。
+> 基线 **394 PASS / 18 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -323,12 +328,14 @@ make test-lib-robust # 库元数据读取健壮性（4 个畸形 .o 用例；需
   跨 `.lib` 按元数据 `fld`/`mth` 行末段的 `<vis>` 判定）；
   支持限定类型名 `ns::Type`、限定构造 `ns::Type(args)`、限定枚举常量 `ns::Enum.Const`，
   以及限定形式的继承/实现/覆写 `extends ns::Base` / `implements ns::Iface` / `override ns::Iface::m`。
+  **类的身份 = 限定符号名**：不同 namespace 的同名类/接口可共存（`nsclass`，含同名接口与接口赋值）。
   回归：`tests/multi/ns*.mortise`（同名共存 / 四级 import / 共用 namespace / `.**` 前缀 / 签名不同的同名函数 /
-  限定名继承实现 `nsqual`）、
+  限定名继承实现 `nsqual` / 同名类共存 `nsclass`）、
   `tests/multi/ns*.sema`（未 import、文件局部、private/self、歧义、import 不可解析的报错）、
   `tests/codegen/ns_features.mortise`（命名空间里的 ctor/dtor/方法/虚表/implements/枚举单例/异常分派/泛型/转换/@Getter）。
-- **已知限制（命名空间）**：类名的**身份仍是源码名**（类型节点只带名字，codegen 靠 `find_mc_class` 按名查找），
-  故**类名必须单元内唯一**（函数可以在不同命名空间同名共存）——要放开需把解析出的类身份穿进 `mc_type`；
+- **已知限制（命名空间）**：类的身份是**限定符号名**，不同 namespace 的同名类/接口可共存（函数同理）；
+  但**泛型类**的实例键仍是「name+实参」（同名泛型类仍会冲突）、**文件局部类**不加文件前缀（同名仍报错）、
+  跨 `.lib` 的 `cls ... <parent>` 仍发源码名；
   文件局部**函数**已加文件名词干前缀，不同文件的同名函数可共存（`main` 例外）；
   `ns::` 限定路径不支持多段（`a.b::f`）——`extends ns::Base` / `implements ns::Iface` / `override ns::Iface::m`
   已支持（限定路径的两段形式）。

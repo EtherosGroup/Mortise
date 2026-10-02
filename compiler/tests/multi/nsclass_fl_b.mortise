@@ -1,0 +1,2 @@
+/* 见 nsclass_fl_a.mortise：第二个文件局部同名类必须报错 */
+class Local { }

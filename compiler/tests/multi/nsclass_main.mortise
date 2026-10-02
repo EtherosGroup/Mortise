@@ -1,0 +1,20 @@
+/* 使用方：两个同名类/接口都用**限定名**引用（只 import 命名空间） */
+package app;
+
+import demo.alpha;
+import demo.beta;
+
+s32 main() {
+    alpha::Item a = new alpha::Item(3);
+    beta::Item b = new beta::Item(4);
+    if (a.id() != 1) return 1;        /* 各自的方法分派 */
+    if (b.id() != 2) return 2;
+    if (a.v2() != 3) return 3;        /* 各自的字段布局/构造器 */
+    if (b.v2() != 40) return 4;
+    /* 子类 → 同名接口赋值（规范 7.5）：解析结果按**类指针**比较，不会拿错同名的那个接口 */
+    alpha::Kind ka = a;
+    beta::Kind kb = b;
+    if (ka.kind() != 1) return 5;     /* 各自接口 vtable 的 implements 列表 */
+    if (kb.kind() != 2) return 6;
+    return 0;
+}

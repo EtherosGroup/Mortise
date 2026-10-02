@@ -256,6 +256,8 @@ static int type_eq(const struct mc_type *a, const struct mc_type *b)
 
 /* 赋值兼容：dst = src 是否合法 */
 static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name);
+static int is_subclass(struct mc_sema *s, const char *sub, const char *base);
+static int implements_interface(struct mc_sema *s, const char *cls, const char *iface);
 static struct mc_sym *find_sym(struct mc_scope *s, const char *name);
 static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const char *name, int *not_visible);
 static struct mc_sym *class_sym_of_type(struct mc_sema *s, const struct mc_type *t);
@@ -469,6 +471,15 @@ static int is_managed_class_name(struct mc_sema *s, const char *name)
     struct mc_class *c = find_class_by_name(s, name);
     return c && !c->is_copy;
 }
+
+/* 同上，但从**类型**出发：优先用 sema 盖章的解析结果（同名类在不同 namespace 共存时，
+ * 源码名会取错那个类） */
+static int is_managed_class_type(struct mc_sema *s, const struct mc_type *t)
+{
+    if (!t || t->tkind != MT_PRIMARY || !t->name || is_basic_name(t->name)) return 0;
+    if (t->resolved) return !t->resolved->is_copy;
+    return is_managed_class_name(s, t->name);
+}
 /* 判断 sub 是否为 base 的子类（沿继承链） */
 static int is_subclass(struct mc_sema *s, const char *sub, const char *base)
 {
@@ -478,6 +489,22 @@ static int is_subclass(struct mc_sema *s, const char *sub, const char *base)
         c = class_parent(s, c);
     }
     return 0;
+}
+
+/* 子类 / 接口实现判定（从**类型**出发）：两个类型都盖了章时按**类指针**比较
+ * （同名类在不同 namespace 共存时源码名会歧义）；回退按名字 */
+static int type_is_subclass(struct mc_sema *s, const struct mc_type *sub, const struct mc_type *base)
+{
+    if (sub && base && sub->resolved && base->resolved) {
+        for (const struct mc_class *c = sub->resolved; c; c = class_parent(s, c)) {
+            if (c == base->resolved) return 1;
+            for (const struct mc_node *im = c->implements; im; im = im->next)
+                if (((const struct mc_ident *)im)->iface_resolved == base->resolved) return 1;
+        }
+        return 0;
+    }
+    return is_subclass(s, sub ? sub->name : NULL, base ? base->name : NULL) ||
+           implements_interface(s, sub ? sub->name : NULL, base ? base->name : NULL);
 }
 
 /* 判断 cls 是否实现接口 iface（含继承） */
@@ -532,8 +559,7 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
         if (is_float_name(dn) && is_float_name(sn)) return 1;
         if (is_float_name(dn) && is_integer_name(sn)) return 1;
         /* 子类可赋给基类；实现类可赋给接口 */
-        if (is_subclass(s, sn, dn)) return 1;
-        if (implements_interface(s, sn, dn)) return 1;
+        if (type_is_subclass(s, src, dst)) return 1;
         return 0;
     }
     /* 指针与引用在 ABI 上同为 8 字节地址：允许 T* 与 T& 互相赋值
@@ -594,13 +620,6 @@ static struct mc_sym *find_sym(struct mc_scope *s, const char *name)
         for (struct mc_sym *sym = s->syms; sym; sym = sym->next)
             if (strcmp(sym->name, name) == 0) return sym;
     }
-    return NULL;
-}
-/* 按名字在全局作用域**原样**查找（忽略命名空间/可见性）：仅用于重复声明检查等收集阶段 */
-static struct mc_sym *find_sym_raw(struct mc_sema *s, const char *name)
-{
-    for (struct mc_sym *sym = s->global->syms; sym; sym = sym->next)
-        if (strcmp(sym->name, name) == 0) return sym;
     return NULL;
 }
 static void add_sym(struct mc_scope *s, struct mc_sym *sym)
@@ -1769,6 +1788,9 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                     return;
                 }
             }
+            /* 盖章：这个类型指向的**类声明**（codegen 用它取代「按源码名猜测」，见 ast.h）
+             * 泛型用法也盖章，但 codegen 的 class_type_name 对泛型仍走 mangle_type（键=name+实参） */
+            if (cs && cs->kind == SYM_CLASS) t->resolved = (const struct mc_class *)cs->node;
             if (!cs || cs->kind != SYM_CLASS) {
                 if (cs || vis_hidden(s, t->name))
                     sema_err(s, t->base.loc, "type '%s' is not visible in this file%s",
@@ -2097,7 +2119,7 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                  * 对**基础类型/指针/数组**是 C 取地址 → `T*`（此前一律产生 `T&`，
                  * 于是 `s32* p = &x;` 报类型不匹配，裸指针语法完全不可用） */
                 struct mc_type *bt = ref_target(t);
-                if (bt && bt->tkind == MT_PRIMARY && is_managed_class_name(s, bt->name)) return mk_ref(bt);
+                if (bt && bt->tkind == MT_PRIMARY && is_managed_class_type(s, bt)) return mk_ref(bt);
                 return mk_ptr(bt);
             }
             if (u->op == OP_STAR) {
@@ -2407,7 +2429,7 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
                 int null_init = owning_decl && v->init->kind == MCN_NULL_LIT;
                 int from_conv = owning_decl && it && user_conv_exists(s, init_target, it) &&
                                 !(it->tkind == MT_PRIMARY && it->name &&
-                                  is_managed_class_name(s, it->name));
+                                  is_managed_class_type(s, it));
                 if (null_init) {
                     sym->state = VS_ALIVE;   /* 已初始化为「空对象」；owns 保持 0 */
                 } else if (owning_decl && from_conv) {
@@ -2737,7 +2759,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             }
         }
     }
-    if (c->parent && !class_parent(s, c))
+    c->parent_resolved = class_parent(s, c);   /* 盖章：codegen 不按名猜父类 */
+    if (c->parent && !c->parent_resolved)
         sema_err(s, c->base.loc, "unknown base class '%s%s%s'%s", c->parent_ns ? c->parent_ns : "",
                  c->parent_ns ? "::" : "", c->parent,
                  c->parent_ns ? " (qualified name did not resolve: is that namespace imported?)" : "");
@@ -2766,6 +2789,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     for (const struct mc_node *im = c->implements; im; im = im->next) {
         const char *in = ((struct mc_ident *)im)->name;
         struct mc_class *icls = class_of_iface_ref(s, im);
+        if (icls) ((struct mc_ident *)im)->iface_resolved = icls;   /* 盖章：codegen 发接口虚表指针 */
         if (!icls)
             sema_err(s, im->loc, "unknown interface '%s'%s", in,
                      ((const struct mc_ident *)im)->ns_qual ? " (qualified name did not resolve)"
@@ -2792,7 +2816,9 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                         sema_err(s, mb->base.loc,
                                  "copy class '%s' cannot have reference field '%s'", c->name, mb->name);
                     else if (mb->type->tkind == MT_PRIMARY && !is_basic_name(mb->type->name)) {
-                        struct mc_class *fc = find_class_by_name(s, mb->type->name);
+                        struct mc_class *fc = mb->type->resolved
+                            ? (struct mc_class *)mb->type->resolved
+                            : find_class_by_name(s, mb->type->name);
                         if (fc && !fc->is_copy)
                             sema_err(s, mb->base.loc,
                                      "copy class '%s' cannot have owning class field '%s' of type '%s'",
@@ -3149,23 +3175,35 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
         switch (it->kind) {
             case MCN_CLASS: {
                 struct mc_class *c = (struct mc_class *)it;
-                /* 类重名：本版类的**身份仍是源码名**（类型节点只带名字，codegen 靠 find_mc_class
-                 * 按名查找），故类名必须单元内唯一 —— 与函数不同，函数在不同命名空间下允许重名
-                 * */
-                struct mc_sym *old = find_sym_raw(s, c->name);
-                if (old && old->kind == SYM_CLASS)
-                    sema_err(s, c->base.loc,
-                             "duplicate declaration of '%s': class names must be unique in the unit "
-                             "(class identity is not namespace-qualified yet; only functions may be "
-                             "same-named in different namespaces)", c->name);
-                else if (old && old->kind == SYM_FUNC)
-                    sema_err(s, c->base.loc,
-                             "duplicate declaration of '%s' (already declared as a function)", c->name);
+                /* 类的身份是**限定符号名**（`mc_type.resolved` 把解析结果穿进类型，codegen 按
+                 * 符号名查找）→ 与函数同规则：**不同 namespace 的同名类可以共存**
+                 * 仍冲突的两种情形：① 同一 (pkg, namespace) 内重名（发射符号相同）；
+                 * ② 两个**文件局部**类重名 —— 类名不做文件前缀（见 3.5n），符号名仍是源码名 */
                 struct mc_sym *sym = new_sym(SYM_CLASS, c->name);
                 sym->node = (struct mc_node *)c;
                 set_decl_namespace(s, sym, c->access);
                 c->decl_pkg = sym->pkg; c->decl_ns = sym->ns; c->symname = sym->symname;
                 c->decl_file = sym->decl_file;   /* 成员级访问修饰符判定用（规范 6.2） */
+                for (struct mc_sym *old = s->global->syms; old; old = old->next) {
+                    if (strcmp(old->name, c->name) != 0) continue;
+                    if (old->kind == SYM_FUNC) {
+                        sema_err(s, c->base.loc,
+                                 "duplicate declaration of '%s' (already declared as a function)", c->name);
+                        break;
+                    }
+                    if (old->kind != SYM_CLASS) continue;
+                    if (old->symname && sym->symname && strcmp(old->symname, sym->symname) == 0) {
+                        if (!sym->ns)
+                            sema_err(s, c->base.loc,
+                                     "duplicate declaration of class '%s': both declarations are file-local "
+                                     "(no namespace), so they would emit the same symbol '%s'; give one of them "
+                                     "a namespace (规范 5)", c->name, sym->symname);
+                        else
+                            sema_err(s, c->base.loc, "duplicate declaration of class '%s' in namespace '%s'",
+                                     c->name, sym->ns);
+                        break;
+                    }
+                }
                 add_sym(s->global, sym);
                 break;
             }
@@ -3217,6 +3255,22 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
         }
         (void)u;
     }
+}
+
+/* 预扫描：给每个类的 `extends` / `implements` **盖章**（解析结果）
+ * 必须在 check_top 之前跑：类型兼容性判定（如 `Kind k = item;`）可能在任何类被检查之前就用到它，
+ * 而且 `implements` 的名字必须按**声明所在文件**的上下文解析（不能用当前检查文件的上文） */
+static void stamp_super_refs(struct mc_sema *s, const struct mc_node *root)
+{
+    for (const struct mc_node *it = root; it; it = it->next) {
+        if (it->kind != MCN_CLASS) continue;
+        s->uctx = unit_get(s, it, 0);      /* 切到**声明文件**的上下文 */
+        struct mc_class *c = (struct mc_class *)it;
+        c->parent_resolved = class_parent(s, c);
+        for (struct mc_node *im = c->implements; im; im = im->next)
+            ((struct mc_ident *)im)->iface_resolved = class_of_iface_ref(s, im);
+    }
+    s->uctx = NULL;
 }
 
 static void check_top(struct mc_sema *s, const struct mc_node *root)
@@ -3271,6 +3325,7 @@ int mc_sema_check(const struct mc_node *root)
     check_ns_pkg(&s);
     resolve_imports(&s, root);
     check_library_units(&s, root);
+    stamp_super_refs(&s, root);   /* 先盖章 extends/implements，供后续类型判定使用 */
     check_top(&s, root);
     return s.errors;
 }

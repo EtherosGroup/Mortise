@@ -79,7 +79,9 @@ struct mc_int_lit   { struct mc_node base; long long value; };
 struct mc_float_lit { struct mc_node base; double value; };
 struct mc_str_lit   { struct mc_node base; char *text; };         /* 字符串/字符原样文本 */
 struct mc_ident     { struct mc_node base; char *name;
-                      char *ns_qual; };   /* `ns::name` 的命名空间限定段（无则 NULL） */
+                      char *ns_qual;   /* `ns::name` 的命名空间限定段（无则 NULL） */
+                      /* `implements` 列表项的解析结果（sema 盖章；codegen 发接口虚表指针时用它） */
+                      const struct mc_class *iface_resolved; };
 
 struct mc_lexpath {
     struct mc_node base;
@@ -93,10 +95,16 @@ struct mc_generics {
     struct mc_node *params;   /* mc_param 列表（仅 name） */
 };
 
+struct mc_class;   /* 前向声明（类型的解析结果要指回类声明） */
+
 struct mc_type {
     struct mc_node base;
     enum mc_type_kind tkind;
     char   *name;             /* MT_PRIMARY 时的类型名 */
+    /* 类类型的**解析结果**（sema 在 resolve_type 里盖章）：codegen 用它取代「按源码名查找」
+     * 类的身份因此从「源码名」变成「限定符号名」（`ns` 同名的两个类不再混淆）
+     * 只有非泛型类类型会被盖章（泛型实例的键仍是 name+实参，见 mangle_type） */
+    const struct mc_class *resolved;
     char   *ns_qual;          /* `ns::Type` 的命名空间限定段（解析用；符号名仍由 name 决定） */
     char   *qual;             /* 可选的 'final ' 等前导限定 */
     struct mc_type *elem;     /* 指针/引用/数组 → 基础类型 */
@@ -162,6 +170,7 @@ struct mc_class {
     struct mc_generics *generics;
     char *parent;                 /* extends 基类名（限定写法时只存末段名） */
     char *parent_ns;              /* `extends ns::Base` 的命名空间限定段（无则 NULL） */
+    const struct mc_class *parent_resolved;  /* sema 解析出的基类声明（codegen 用它，不按名猜） */
     struct mc_node *implements;   /* implements 接口类名列表（mc_ident 链） */
     struct mc_node *annot_uses;
     struct mc_node *members;              /* 成员列表 */
