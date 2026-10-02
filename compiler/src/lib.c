@@ -246,8 +246,8 @@ static struct mc_class *find_ext_class_by_name(struct mc_lib *l, const char *nam
     return NULL;
 }
 
-/* 解析元数据里的整数（槽号 / 槽数 / 字段偏移大小）：非数字、有残留字符、或超出合理范围
- * → 返回 -1（调用方报错）。**元数据是不可信输入**：不设上限会让码生循环到天文数字并崩溃 */
+/* 元数据整数解析（槽号 / 槽数 / 字段偏移大小）：非数字、有残留字符、超范围 → -1
+ * 元数据是不可信输入，上限用于挡住天文数字导致的码生循环 */
 static int parse_num(const char *s, int allow_neg, int max, int *out)
 {
     if (!s || !*s) return -1;

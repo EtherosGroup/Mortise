@@ -22,7 +22,7 @@ static void braw(struct buf *b, const char *s)
         b->cap = b->cap ? b->cap * 2 : 256;
         while (b->cap < b->len + n + 1) b->cap *= 2;
         char *ns = (char *)realloc(b->s, b->cap);
-        if (!ns) {   /* 内存耗尽：明确失败，不在后面解引用 NULL（曾因此 SIGSEGV） */
+        if (!ns) {   /* 输出缓冲 realloc 失败：退出 */
             fprintf(stderr, "codegen error: out of memory (output buffer)\n");
             exit(1);
         }
@@ -257,8 +257,7 @@ static struct mc_type *clone_type(const struct mc_type *t,
     nt->base.kind = MCN_TYPE;
     nt->tkind = t->tkind;
     nt->name = t->name ? strdup(t->name) : NULL;
-    /* **保留类身份**：克隆出的类型必须记得它指向哪个类；「泛型方法的返回类型」这类
-     * 克隆类型会退回按源码名查找 —— 两个 namespace 有同名类时取到另一个（H2 的链式访问） */
+    /* 克隆类型保留类身份：泛型方法的返回类型靠它定类，源码名查找会取到同名类的另一个 */
     nt->resolved = t->resolved;
     nt->qual = t->qual ? strdup(t->qual) : NULL;
     nt->elem = clone_type(t->elem, gparams, gargs);
@@ -790,8 +789,8 @@ static void build_class_layout(struct mc_class *c)
         off = (off + align - 1) & ~(align - 1);
         struct cg_field *nf = (struct cg_field *)calloc(1, sizeof *nf);
         nf->name = strdup(f->name); nf->offset = off; nf->size = sz; nf->idx = fidx++;
-        /* 字段的类键必须是**解析出的类的符号名**（`class_type_name` 优先 `resolved`）：
-         * 存源码名会让同名的另一个类被选中 —— 析构/释放路径会调用错误的 dtor（H1，静默错编译） */
+        /* 字段类键 = 解析出的类的符号名（`class_type_name` 优先 `resolved`）；
+         * 源码名会命中同名类的另一个，析构/释放路径随之调用错误的 dtor */
         nf->type_name = (f->type && f->type->tkind == MT_PRIMARY) ? strdup(class_type_name(f->type)) : NULL;
         nf->next = cg->fields; cg->fields = nf;
         off += sz;
@@ -1021,8 +1020,7 @@ static void build_vtable_for(struct cg_class *c)
 static void global_vslot_at(const char *name, int slot)
 {
     if (!name || slot < 0) return;
-    /* 元数据是不可信输入（lib.c 已校验一次，这里再兜一层）：槽号大得离谱会让虚表发射循环
-     * 跑到天文数字并耗尽内存 */
+    /* 槽号上限：lib.c 已校验一次，这里是第二道；虚表发射循环按槽数展开 */
     if (slot >= MC_MAX_VTABLE_SLOTS) {
         fprintf(stderr, "codegen error: implausible vtable slot %d for method '%s'\n", slot, name);
         g_cg_error = 1;

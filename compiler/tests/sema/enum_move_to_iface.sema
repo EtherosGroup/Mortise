@@ -1,0 +1,2 @@
+sema error: line 12 col 17: cannot move enum value 'c' into an owning target: enum values are module-level singletons; bind them with a reference ('Iface& r = e;') instead
+semantic check failed: 1 error(s)

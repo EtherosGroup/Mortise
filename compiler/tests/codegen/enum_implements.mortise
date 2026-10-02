@@ -1,0 +1,22 @@
+/* 待办 3 收尾（规范 7.4）：枚举可实现接口，常量单例经**虚表的 implements 列表**分派
+ * 顺带锁定两处 parser 修复：枚举常量列表可以用**分号收尾**（`Red, Green;` 之后才是普通成员）、
+ * 常量与成员混排。枚举值是**静态单例**，故用引用绑定到接口（按值绑定会被拒 —— 见 sema 用例） */
+interface Drawable {
+    s32 draw();
+}
+
+enum Color implements Drawable {
+    Red,
+    Green;
+    public override Drawable::draw s32 draw() { return 7; }
+}
+
+s32 main() {
+    Color c = Color.Green;
+    Drawable& d = c;          /* 引用绑定：不把静态单例当拥有对象 */
+    if (d.draw() != 7) return 1;
+    Color r = Color.Red;
+    Drawable& d2 = r;
+    if (d2.draw() != 7) return 2;
+    return 0;
+}

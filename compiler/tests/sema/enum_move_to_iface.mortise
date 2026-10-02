@@ -1,0 +1,14 @@
+/* 枚举值按值交给拥有型目标（接口变量）必须被拒：枚举单例是模块级静态对象，
+ * 若允许，目标变量在作用域结束时会 `__free` 掉静态数据。提示改用引用绑定 */
+interface Drawable { s32 draw(); }
+
+enum Color implements Drawable {
+    Red;
+    public override Drawable::draw s32 draw() { return 7; }
+}
+
+s32 main() {
+    Color c = Color.Red;
+    Drawable d = c;      /* 错误：按值绑定枚举单例 */
+    return d.draw();
+}

@@ -30,7 +30,7 @@ static void apush(struct abuf *b, unsigned char c)
     if (b->len == b->cap) {
         b->cap = b->cap ? b->cap * 2 : 256;
         unsigned char *nd = (unsigned char *)realloc(b->d, b->cap);
-        if (!nd) {   /* 内存耗尽：明确失败，不解引用 NULL */
+        if (!nd) {   /* 段缓冲 realloc 失败：退出 */
             fprintf(stderr, "assembler error: out of memory\n");
             exit(1);
         }
@@ -1141,8 +1141,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         }
         ent[4] = 0x10;                                /* STB_GLOBAL | STT_NOTYPE */
         if (ents[i].defined) wr16_le(ent + 6, (uint16_t)(1 + ents[i].sec));
-        /* dyn：`st_value` 必须是**虚拟地址**（节基址 + 段内偏移），不是段内偏移 ——
-         * loader 按 `.rela.dyn` 写入的值会指到段首（H7） */
+        /* dyn 的 `st_value` = 虚拟地址（节基址 + 段内偏移）；段内偏移会让 `.rela.dyn` 的目标指到段首 */
         wr64_le(ent + 8, ents[i].defined ? (dyn ? sec_vaddr[ents[i].sec] + ents[i].off : ents[i].off) : 0);
         abytes(&symtab, ent, 24);
     }

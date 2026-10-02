@@ -215,10 +215,9 @@ static struct mc_generics *parse_generics_if(struct mc_parser *p)
     g->base.kind = MCN_TYPE; g->base.loc = loc;
     struct mc_node *head = NULL, *tail = NULL;
     for (;;) {
-        /* 实参**按类型解析**（而不是只取标识符）：`Box<Item>` 的类型实参必须能被 sema 解析
-         * （未知类型要报错）并被码生按**类身份** mangle —— 否则不同 namespace 的同名类作实参时
-         * 会取错类（H2）。名字仍从解析出的类型里取（声明里的类型参数靠 `name` 做替换匹配）；
-         * 带 `extends` 约束时按旧行为用约束类型覆盖 */
+        /* 泛型实参按**类型**解析：sema 据此检查未知类型，码生据此按类身份 mangle
+         * 名字取自解析结果（声明里的类型参数靠 `name` 做替换匹配）
+         * `extends` 约束覆盖 `pa->type` */
         struct mc_type *at = parse_type(p);
         if (!at) return g;
         struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, at->base.loc);
@@ -549,7 +548,8 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                 /* 与枚举同名者一律是**构造器声明**，不是常量 */
                 int same_name = c->name && cn->text && strcmp(cn->text, c->name) == 0;
                 if (!same_name && nx && (pcur(p, 1, OP_ASSIGN) || pcur(p, 1, OP_LPAREN) ||
-                                         pcur(p, 1, OP_COMMA) || pcur(p, 1, OP_RBRACE))) is_const = 1;
+                                         pcur(p, 1, OP_COMMA) || pcur(p, 1, OP_RBRACE) ||
+                                         pcur(p, 1, OP_SEMI))) is_const = 1;
             }
             if (is_const) {
                 adv(p);                                   /* 常量名 */
@@ -563,6 +563,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                 }
                 append(&mhead, &mtail, (struct mc_node *)ec);
                 if (pcur(p, 0, OP_COMMA)) adv(p);
+                else if (pcur(p, 0, OP_SEMI)) adv(p);   /* `Red, Green;`：常量列表的分号收尾 */
             } else {
                 p->idx = save;                            /* 回退：按成员解析 */
                 const int before = p->idx;
@@ -871,11 +872,11 @@ static struct mc_node *parse_assign(struct mc_parser *p);
 static struct mc_node *parse_assign(struct mc_parser *p);
 
 /* `Box<s32>(...)` / `ns::Box<s32>(...)`：**不带 `new`** 的泛型构造调用
- * `IDENT <` 与「小于」运算在语法上无法区分（`a < b > (c)` 也合法），故用三重限定：
- *   ① 基名以**大写字母开头**（本语言类型名的通行写法：规范示例与全部夹具一致）；
- *   ② `<` 之后是配对的 `>`（支持 `>>` 一层收两级）；
+ * `IDENT <` 与小于运算在语法上无法区分（`a < b > (c)` 也合法），识别条件三条：
+ *   ① 基名大写字母开头（本语言类型名写法，规范示例与全部夹具一致）
+ *   ② `<` 有配对的 `>`（`>>` 收两级）
  *   ③ 紧跟 `(`
- * 都不满足就回退到旧行为（把 `<` 当比较运算符）；带 `new` 的写法不受影响 */
+ * 不满足则按比较运算符解析；带 `new` 的写法不受影响 */
 static int type_ctor_base(const struct mc_node *e)
 {
     const char *nm = NULL;

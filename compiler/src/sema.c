@@ -557,9 +557,8 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
     return 0;
 }
 
-/* 「错误类型」：名字不是基础类型、不是泛型参数、也没解析到任何类 —— 说明 `resolve_type` 已经报过
- * 「未知类型」。此时**不再报**类型不匹配等后续错误：一个拼错的类型名会连带报出一串无用级联
- * （例如 `byte b = 1;` 以前会报 3 条） */
+/* 「错误类型」：名字不是基础类型、不是泛型参数、也没解析到类（`resolve_type` 已报未知类型）
+ * `type_compatible` 遇到它直接放行，一个拼错的类型名只报一条错误 */
 static int is_error_type(struct mc_sema *s, const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY || !t->name) return 0;
@@ -1632,7 +1631,16 @@ static void move_place(struct mc_sema *s, struct mc_node *n)
             /* 非拥有（foreach / catch 变量、引用变量、非所有权来源初始化）→ 借用内容，不可移出；
              * 未初始化情形已由 check_read 报错，不重复报 */
             if (sym->state != VS_UNINIT && !expr_yields_ownership(s, n)) {
-                sema_err(s, n->loc, "cannot move out of borrowed content '%s'", id->name);
+                /* 枚举值是模块级静态单例（不拥有、不析构）；按值交给拥有型目标会让目标在作用域
+                 * 结束时 `__free` 静态数据，故报错并提示改用引用绑定 */
+                const struct mc_type *et = sym->type;
+                struct mc_sym *ecs = et ? class_sym_of_type(s, et) : NULL;
+                if (ecs && ecs->node && ((const struct mc_class *)ecs->node)->ckind == MCK_ENUM)
+                    sema_err(s, n->loc, "cannot move enum value '%s' into an owning target: enum values are "
+                                        "module-level singletons; bind them with a reference "
+                                        "('Iface& r = e;') instead", id->name);
+                else
+                    sema_err(s, n->loc, "cannot move out of borrowed content '%s'", id->name);
                 return;
             }
         }
