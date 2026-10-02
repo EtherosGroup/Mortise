@@ -112,7 +112,11 @@
 > 导入方 `load_one` 递归加载依赖（先当前库所在目录、再 `--libdir`；三种路径形态 × 三种后缀），
 > 缺失是编译期硬错误、深度上限兜底循环；多库导出同名符号报 `duplicate external symbol`，
 > 库加载按 realpath 去重。回归 `make test-lib-dep`（两条路径 + 三个负例）。
-> 基线 **404 PASS / 18 SKIP / 0 FAIL**。
+> 本批：**`--shared` 产出 ET_DYN 共享对象**（规范 15.4.3 的阶段 3 产物形态）——
+> 与 `--obj` 共用同一个汇编器（`assemble_obj(dyn)`），差异只在 e_type、节名/类型（`.dynsym`/`.dynstr`）、
+> 单一 `.rela.dyn`（`r_offset` 用虚拟偏移）与 alloc 节虚拟地址；`.mortise` 元数据与 `--obj` 版本逐行一致，
+> 且能被 `--lib` 直接读回。**ET_REL 路径的产物字节未变**（用 `cmp` 验证）。
+> 基线 **408 PASS / 18 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -266,7 +270,9 @@
   继承来的方法在虚表里直接引用库导出的符号、`super.m()` 静态调库实现；同名方法槽号冲突会硬报错。
   元数据 `impl` 行记录 implements 关系 → 导入方按**类指针**做跨库 is-a 判定，库类实例可绑定到
   库导出的接口引用（`Value& v = c;`）。仍未实现：注解表 / 泛型实例表 / syscall 表、`dep` 依赖清单传递解析、
-  阶段 3（ET_DYN）。**依赖清单传递解析**已支持：库编译时把 `--lib` 引入的库写进元数据 `dep` 行，
+  **阶段 3（产物形态）已落地**：`mortisec --shared <库单元>` 产出单一 **ET_DYN 共享对象**
+  （`.text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise` + `.rela.dyn`），元数据与 `--obj` 版本**逐行一致**
+  且能被 `--lib` 直接读回；运行期动态绑定（`.dynamic`/PLT/GOT）由 loader 完成，不在本仓库。**依赖清单传递解析**已支持：库编译时把 `--lib` 引入的库写进元数据 `dep` 行，
   导入方递归加载（当前库目录 → `--libdir`），应用只给上层库也能引用其依赖库的符号；
   多库导出同名符号报 `duplicate external symbol`。
 
@@ -292,12 +298,14 @@ make test-lib-consume # 库**消费侧**回归（--lib 读元数据；真正 Mor
 make test-lib-sema # 库消费侧的语义负例（缺成员 / 错命名空间 / 跨 .lib 继承未实现）
 make test-lib-robust # 库元数据读取健壮性（6 个畸形/冲突 .o 用例；需 python3，无则跳过）
 make test-lib-dep  # 依赖清单传递解析（应用只给上层库；缺依赖 / 重复导出两条负例）
+make test-lib-shared # 阶段 3 产物形态（--shared ET_DYN：节集/导出符号/重定位/元数据一致）
 ```
 
 命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、
 `--obj`（出**可链接目标文件** ET_REL；无 `main` 的单元按库单元编译并附 `.mortise` 元数据段）、
-`--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2）、
+`--shared`（出 **ET_DYN 共享对象**，规范 15.4.3 的 `.lib` 形态）、
+`--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
 `--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）。
 
 `tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、

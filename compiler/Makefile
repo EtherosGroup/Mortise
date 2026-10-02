@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -178,6 +178,35 @@ test-lib-consume: $(BIN)
 	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
 	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	exit $$fail
+
+# ---- 阶段 3 产物形态回归（规范 15.4.3）：`.lib` = 单一 ET_DYN + `.mortise` ----
+# `--shared` 产出共享对象：节 = .text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise + .rela.dyn；
+# 断言 e_type=DYN、导出符号在 .dynsym、元数据与 `--obj` 版本**逐行一致**、重定位存在；
+# 另外：应用能**直接**用 `--lib <共享对象>` 读元数据；有 main 的单元与 --obj 互斥都报错。
+test-lib-shared: $(BIN)
+	@fail=0; \
+	mkdir -p build/libshared; \
+	$(BIN) --shared tests/lib/lib_math.mortise -o build/libshared/lib_math.so || { echo "FAIL(libshared): emit"; fail=1; }; \
+	file build/libshared/lib_math.so 2>/dev/null | grep -q 'shared object' || { echo "FAIL(libshared): 不是共享对象"; fail=1; }; \
+	readelf -h build/libshared/lib_math.so 2>/dev/null | grep -q 'DYN' || { echo "FAIL(libshared): e_type 不是 ET_DYN"; fail=1; }; \
+	for sec in .text .rodata .data .bss .dynsym .dynstr .mortise .rela.dyn; do \
+	  readelf -SW build/libshared/lib_math.so 2>/dev/null | grep -q "$$sec " || { echo "FAIL(libshared): 缺少节 $$sec"; fail=1; }; \
+	done; \
+	readelf -sW build/libshared/lib_math.so 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(libshared): .dynsym 缺少导出符号"; fail=1; }; \
+	readelf -rW build/libshared/lib_math.so 2>/dev/null | grep -q 'R_X86_64' || { echo "FAIL(libshared): 缺少 .rela.dyn 重定位"; fail=1; }; \
+	echo "PASS(libshared): ET_DYN 结构（节/导出符号/重定位）"; \
+	$(BIN) --obj tests/lib/lib_math.mortise -o build/libshared/lib_math.o || { echo "FAIL(libshared): emit obj"; fail=1; }; \
+	readelf -p .mortise build/libshared/lib_math.so 2>/dev/null | sed 's/^ *\[[^]]*\] *//' > build/libshared/meta_so.txt; \
+	readelf -p .mortise build/libshared/lib_math.o 2>/dev/null | sed 's/^ *\[[^]]*\] *//' > build/libshared/meta_obj.txt; \
+	diff build/libshared/meta_so.txt build/libshared/meta_obj.txt >/dev/null \
+	  && echo "PASS(libshared): 元数据与 --obj 版本逐行一致" || { echo "FAIL(libshared): 元数据与 --obj 版本不一致"; fail=1; }; \
+	$(BIN) --check --lib build/libshared/lib_math.so tests/lib/app_libmath.mortise > /dev/null 2>&1 \
+	  && echo "PASS(libshared): 应用可直接从 ET_DYN 读元数据" || { echo "FAIL(libshared): ET_DYN 元数据不可读"; fail=1; }; \
+	printf 's32 main() { return 0; }\n' > build/libshared/app.mortise; \
+	$(BIN) --shared build/libshared/app.mortise -o build/libshared/app.so > /dev/null 2>&1 && { echo "FAIL(libshared): 有 main 的单元不该编成共享对象"; fail=1; }; \
+	$(BIN) --shared --obj tests/lib/lib_math.mortise -o build/libshared/both.o > /dev/null 2>&1 && { echo "FAIL(libshared): --shared 与 --obj 应互斥"; fail=1; }; \
+	echo "PASS(libshared): 有 main / --obj 互斥 两个负例"; \
 	exit $$fail
 
 # ---- 依赖清单传递解析回归（规范 15.4.4 `dep` 行 / 15.4.2 查找）：应用只给上层库 ----
@@ -344,4 +373,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep clean
+.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean

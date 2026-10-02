@@ -265,6 +265,7 @@ int main(int argc, char **argv)
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout）
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
     int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
+    int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
     const char *inputs[64];
     int ninputs = 0;
@@ -280,6 +281,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--emit") == 0) emit_mode = 1;
         else if (strcmp(a, "--elf") == 0) elf_mode = 1;
         else if (strcmp(a, "--obj") == 0) obj_mode = 1;   /* ET_REL 目标文件（库单元 / 可链接单元） */
+        else if (strcmp(a, "--shared") == 0) shared_mode = 1;   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--lib") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--lib requires a path or library name\n"); return 2; }
@@ -301,12 +303,13 @@ int main(int argc, char **argv)
     }
     if (ninputs == 0) {
         fprintf(stderr,
-                "usage: %s [--parse|--check|--emit|--elf|--obj] [--lib <file>] [--libdir <dir>] "
+                "usage: %s [--parse|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>] "
                 "[-o <out>] <file.mortise>...\n"
                 "       multiple input files are compiled together into one unit\n"
                 "       --elf  : 可执行 ELF（ET_EXEC，需要 main）\n"
                 "       --obj  : 可链接目标文件（ET_REL）；无 main 的单元按库单元编译\n"
                 "                （规范 15.4.1）并附加 .mortise 元数据段\n"
+                "       --shared: 共享对象（ET_DYN，规范 15.4.3 的 .lib 形态：.dynsym/.dynstr/.mortise）\n"
                 "       --lib  : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
                 "                于是 import 库符号无需库源码；--libdir 追加查找目录\n", argv[0]);
         return 2;
@@ -345,7 +348,7 @@ int main(int argc, char **argv)
         int errs = mc_sema_check(root);
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
         else printf("semantic check passed\n");
-    } else if (emit_mode || elf_mode || obj_mode) {
+    } else if (emit_mode || elf_mode || obj_mode || shared_mode) {
         int errs = mc_sema_check(root);
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
         else {
@@ -353,7 +356,14 @@ int main(int argc, char **argv)
              * 库单元不发射 `_start`/运行时实现（运行时符号留作未定义引用，由应用单元提供），
              * 并额外发射 `.mortise` 元数据段 */
             int is_lib = !has_main(root);
-            if (elf_mode && is_lib) {
+            if (shared_mode && obj_mode) {
+                fprintf(stderr, "error: --shared and --obj are mutually exclusive (both write a binary)\n");
+                rc = 1;
+            } else if (shared_mode && !is_lib) {
+                fprintf(stderr, "error: this unit has 'main' → it is an executable unit; a shared object has no "
+                                "entry point (规范 15.4.1). Remove 'main' or use `--elf`.\n");
+                rc = 1;
+            } else if (elf_mode && is_lib) {
                 fprintf(stderr, "error: this unit has no 'main' → it is a library unit (规范 15.4.1); "
                                 "a library cannot be assembled into an executable.\n"
                                 "       use `--obj` to emit a linkable object with .mortise metadata, "
@@ -368,11 +378,13 @@ int main(int argc, char **argv)
                     FILE *out = stdout;
                     if (outpath && !(out = fopen(outpath, "wb"))) {
                         fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
-                    } else if (elf_mode || obj_mode) {
+                    } else if (elf_mode || obj_mode || shared_mode) {
                         char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
-                        int aerr = obj_mode
-                            ? mc_elf_assemble_obj(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
-                            : mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf);
+                        int aerr = shared_mode
+                            ? mc_elf_assemble_shared(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
+                            : (obj_mode
+                                ? mc_elf_assemble_obj(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
+                                : mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf));
                         if (aerr != 0) {
                             fprintf(stderr, "elf assemble failed: %s\n", errbuf);
                             rc = 1;

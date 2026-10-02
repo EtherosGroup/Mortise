@@ -24,4 +24,12 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
                         char **out, size_t *outlen,
                         char *errbuf, size_t errlen);
 
+/* 把 asm 文本组装为**共享对象**（ET_DYN，规范 15.4.3 的 `.lib` 产物形态）：
+ * 节 = .text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise + .rela.dyn
+ * 运行期动态绑定由 loader 完成（不在本仓库），故这里只保证结构合法、导出符号齐全、元数据可读
+ * 成功：*out 为新分配缓冲、*outlen 为字节数，返回 0；失败：返回 -1（错误写入 errbuf） */
+int mc_elf_assemble_shared(const char *asm_src, size_t srclen,
+                           char **out, size_t *outlen,
+                           char *errbuf, size_t errlen);
+
 #endif /* MORTISE_ELF_H */

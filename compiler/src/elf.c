@@ -36,6 +36,12 @@ static void abytes(struct abuf *b, const void *p, size_t n)
     for (size_t i = 0; i < n; i++) apush(b, q[i]);
 }
 static void wr64_le(void *p, uint64_t v) { for (int i = 0; i < 8; i++) ((unsigned char *)p)[i] = (unsigned char)(v >> (8 * i)); }
+static uint64_t rd64_le(const void *p)
+{
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | ((const unsigned char *)p)[i];
+    return v;
+}
 static void wr32_le(void *p, uint32_t v) { for (int i = 0; i < 4; i++) ((unsigned char *)p)[i] = (unsigned char)(v >> (8 * i)); }
 static void wr16_le(void *p, uint16_t v) { for (int i = 0; i < 2; i++) ((unsigned char *)p)[i] = (unsigned char)(v >> (8 * i)); }
 
@@ -1037,7 +1043,10 @@ static char *replace_hlt(char *src, size_t srclen)
  * + .rela.<段> 重定位。库单元的运行时符号（__alloc/__free/...）是**未定义外部符号**，
  * 由应用单元（或 loader）提供 —— 于是链接后全局只有一个堆与清理链
  * 段内引用（控制流标签等本地符号）在汇编期解析，不产生重定位 */
-int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
+/* 共享汇编器的实现：`dyn == 0` → ET_REL 目标文件（`--obj`）；`dyn == 1` → ET_DYN 共享对象（`--shared`，
+ * 规范 15.4.3 的产物形态：`.text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise` + `.rela.dyn`）
+ * 两条路径共用绝大部分代码；**所有差异都用 `if (dyn)` 分支** */
+static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
                         char **out, size_t *outlen,
                         char *errbuf, size_t errlen)
 {
@@ -1139,17 +1148,49 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
     size_t off = 64;
     size_t sec_off[S_COUNT] = {0};
     size_t align_to[5] = {16, 8, 8, 8, 1};
+    /* 分配虚拟地址时的节对齐（与文件内对齐一致；.bss 也按 8 对齐） */
+    static const uint64_t align_to_alloc[5] = {16, 8, 8, 8, 1};
     for (int i = 0; i < S_COUNT; i++) {
         size_t a = align_to[i];
         off = (off + a - 1) & ~(a - 1);
         sec_off[i] = off;
         if (i != S_BSS) off += c->sec[i].len;         /* .bss 是 NOBITS：不占文件字节 */
     }
+    /* dyn：给**被加载的节**分配虚拟地址（ET_DYN 以 0 为基址、各 alloc 节按对齐连续排布）
+     * 非 alloc 节（.dynsym/.dynstr/.rela.dyn/.shstrtab）不参与加载 → sh_addr = 0 */
+    uint64_t sec_vaddr[S_COUNT] = {0};
+    struct abuf reladyn = {0};
+    if (dyn) {
+        uint64_t va = 0;
+        for (int i = 0; i < S_COUNT; i++) {
+            uint64_t al = align_to_alloc[i] ? align_to_alloc[i] : 1;
+            va = (va + al - 1) & ~(al - 1);
+            sec_vaddr[i] = va;
+            va += c->sec[i].len;      /* .bss（NOBITS）也占内存 */
+        }
+        /* 把所有重定位合成 `.rela.dyn`，r_offset 换成**虚拟偏移**（节基址 + 段内偏移）：
+         * 这是 ELF 对 .rela.dyn 的约定（相对节内的偏移只适用于 .rela.<节>） */
+        for (int i = 0; i < S_COUNT; i++) {
+            for (size_t k = 0; k + 24 <= rela[i].len; k += 24) {
+                unsigned char ent[24];
+                memcpy(ent, rela[i].d + k, 24);
+                wr64_le(ent, rd64_le(ent) + sec_vaddr[i]);
+                abytes(&reladyn, ent, 24);
+            }
+        }
+    }
+
     size_t rela_off[S_COUNT] = {0};
-    for (int i = 0; i < S_COUNT; i++) {
+    if (dyn) {
         off = (off + 7) & ~7ull;
-        rela_off[i] = off;
-        off += rela[i].len;
+        rela_off[0] = off;                      /* [0] 借用来记 .rela.dyn 的文件偏移 */
+        off += reladyn.len;
+    } else {
+        for (int i = 0; i < S_COUNT; i++) {
+            off = (off + 7) & ~7ull;
+            rela_off[i] = off;
+            off += rela[i].len;
+        }
     }
     off = (off + 7) & ~7ull;
     size_t symtab_off = off; off += symtab.len;
@@ -1158,8 +1199,10 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
     /* 节名表 + 节头表（节数动态：5 + 非空 rela 数 + 3） */
     int rela_list[S_COUNT], nrela_sec = 0;
     for (int i = 0; i < S_COUNT; i++) if (rela[i].len) rela_list[nrela_sec++] = i;
-    int nsec = 1 + 5 + nrela_sec + 3;                  /* null + 5 内容节 + rela + symtab/strtab/shstrtab */
-    int symtab_idx = 6 + nrela_sec, strtab_idx = 7 + nrela_sec, shstr_idx = 8 + nrela_sec;
+    /* dyn：所有重定位合成**一个** `.rela.dyn`（SHT_RELA、sh_info=0、r_offset 用虚拟偏移） */
+    int nrela_out = dyn ? (reladyn.len ? 1 : 0) : nrela_sec;
+    int nsec = 1 + 5 + nrela_out + 3;                  /* null + 5 内容节 + rela + dynsym/strtab/shstrtab */
+    int symtab_idx = 6 + nrela_out, strtab_idx = 7 + nrela_out, shstr_idx = 8 + nrela_out;
 
     char shname[16][32];
     int shname_idx[3] = {0, 0, 0};
@@ -1171,15 +1214,21 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
         sh_name_val[i] = shstr.len;
         abytes(&shstr, base_names[i], strlen(base_names[i]) + 1);
     }
-    for (int k = 0; k < nrela_sec; k++) {
-        snprintf(shname[k], sizeof shname[k], ".rela%s", base_names[rela_list[k]]);
-        sh_name_val[5 + k] = shstr.len;
-        abytes(&shstr, shname[k], strlen(shname[k]) + 1);
+    if (dyn) {
+        sh_name_val[5] = shstr.len; abytes(&shstr, ".rela.dyn", 10);
+    } else {
+        for (int k = 0; k < nrela_sec; k++) {
+            snprintf(shname[k], sizeof shname[k], ".rela%s", base_names[rela_list[k]]);
+            sh_name_val[5 + k] = shstr.len;
+            abytes(&shstr, shname[k], strlen(shname[k]) + 1);
+        }
     }
-    sh_name_val[5 + nrela_sec] = shstr.len; abytes(&shstr, ".symtab", 8);
-    sh_name_val[6 + nrela_sec] = shstr.len; abytes(&shstr, ".strtab", 8);
-    sh_name_val[7 + nrela_sec] = shstr.len; abytes(&shstr, ".shstrtab", 10);
-    shname_idx[0] = 5 + nrela_sec; shname_idx[1] = 6 + nrela_sec; shname_idx[2] = 7 + nrela_sec;
+    sh_name_val[5 + nrela_out] = shstr.len;
+    abytes(&shstr, dyn ? ".dynsym" : ".symtab", 8);
+    sh_name_val[6 + nrela_out] = shstr.len;
+    abytes(&shstr, dyn ? ".dynstr" : ".strtab", 8);
+    sh_name_val[7 + nrela_out] = shstr.len; abytes(&shstr, ".shstrtab", 10);
+    shname_idx[0] = 5 + nrela_out; shname_idx[1] = 6 + nrela_out; shname_idx[2] = 7 + nrela_out;
 
     /* 节头表本身占 shstrtab 的偏移记录，先算 shstrtab 偏移 */
     off = (off + 7) & ~7ull;
@@ -1194,7 +1243,7 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
     unsigned char *h = elf;
     h[0]=0x7f; h[1]='E'; h[2]='L'; h[3]='F';
     h[4]=2; h[5]=1; h[6]=1; h[7]=0;
-    wr16_le(h+16, 1);              /* ET_REL */
+    wr16_le(h+16, dyn ? 3 : 1);    /* ET_DYN（共享对象）/ ET_REL（可链接目标文件） */
     wr16_le(h+18, 62);             /* EM_X86_64 */
     wr32_le(h+20, 1);
     wr64_le(h+24, 0);              /* e_entry = 0 */
@@ -1211,9 +1260,13 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
     /* 段内容 */
     for (int i = 0; i < S_COUNT; i++)
         if (i != S_BSS && c->sec[i].len) memcpy(elf + sec_off[i], c->sec[i].d, c->sec[i].len);
-    for (int k = 0; k < nrela_sec; k++) {
-        int i = rela_list[k];
-        if (rela[i].len) memcpy(elf + rela_off[i], rela[i].d, rela[i].len);
+    if (dyn) {
+        if (reladyn.len) memcpy(elf + rela_off[0], reladyn.d, reladyn.len);
+    } else {
+        for (int k = 0; k < nrela_sec; k++) {
+            int i = rela_list[k];
+            if (rela[i].len) memcpy(elf + rela_off[i], rela[i].d, rela[i].len);
+        }
     }
     memcpy(elf + symtab_off, symtab.d, symtab.len);
     memcpy(elf + strtab_off, strtab.d, strtab.len);
@@ -1228,6 +1281,7 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
     for (int i = 0; i < 5; i++) {
         unsigned char *x = sh + (size_t)idx[i] * 64;
         wr32_le(x+0, (uint32_t)sh_name_val[i]);
+        if (dyn) wr64_le(x+16, sec_vaddr[i]);   /* 被加载的节带虚拟地址 */
         if (i == S_BSS) { wr32_le(x+4, 8); wr64_le(x+8, 0x3); wr64_le(x+24, sec_off[i]); wr64_le(x+32, c->sec[i].len); wr64_le(x+48, 8); }
         else if (i == S_META) { wr32_le(x+4, 1); wr64_le(x+8, 0x2); wr64_le(x+24, sec_off[i]); wr64_le(x+32, c->sec[i].len); wr64_le(x+48, 1); }
         else {
@@ -1237,21 +1291,23 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
             wr64_le(x+48, align_to[i]);
         }
     }
-    for (int k = 0; k < nrela_sec; k++) {
-        int i = rela_list[k];
+    for (int k = 0; k < nrela_out; k++) {
+        int i = dyn ? 0 : rela_list[k];
         unsigned char *x = sh + (size_t)idx[5 + k] * 64;
         wr32_le(x+0, (uint32_t)sh_name_val[5 + k]);
         wr32_le(x+4, 4);                                /* SHT_RELA */
-        wr64_le(x+24, rela_off[i]); wr64_le(x+32, rela[i].len);
-        wr32_le(x+40, (uint32_t)symtab_idx);            /* sh_link → symtab */
-        wr32_le(x+44, (uint32_t)idx[i]);                /* sh_info → 目标节 */
+        wr64_le(x+24, rela_off[i]);
+        wr64_le(x+32, dyn ? reladyn.len : rela[i].len);
+        wr32_le(x+40, (uint32_t)symtab_idx);            /* sh_link → dynsym / symtab */
+        wr32_le(x+44, dyn ? 0 : (uint32_t)idx[i]);      /* sh_info：.rela.dyn 用 0；目标节 */
         wr64_le(x+48, 8);
         wr64_le(x+56, 24);                              /* entsize */
     }
     {   /* .symtab */
         unsigned char *x = sh + (size_t)symtab_idx * 64;
         wr32_le(x+0, (uint32_t)sh_name_val[shname_idx[0]]);
-        wr32_le(x+4, 2); wr64_le(x+24, symtab_off); wr64_le(x+32, symtab.len);
+        wr32_le(x+4, dyn ? 11 : 2);   /* SHT_DYNSYM / SHT_SYMTAB */
+        wr64_le(x+24, symtab_off); wr64_le(x+32, symtab.len);
         wr32_le(x+40, (uint32_t)strtab_idx);
         wr32_le(x+44, (uint32_t)first_global);          /* 首个全局符号索引 */
         wr64_le(x+48, 8); wr64_le(x+56, 24);
@@ -1271,8 +1327,26 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
 
     free(symtab.d); free(strtab.d); free(shstr.d);
     for (int i = 0; i < S_COUNT; i++) free(rela[i].d);
+    free(reladyn.d);
     free(c);
     *out = (char *)elf;
     *outlen = file_len;
     return 0;
+}
+
+int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
+                        char **out, size_t *outlen,
+                        char *errbuf, size_t errlen)
+{
+    return assemble_obj(asm_src, srclen, 0, out, outlen, errbuf, errlen);
+}
+
+/* 规范 15.4.3：`.lib` 的产物形态是**单一 ET_DYN 共享对象** + `.mortise` 元数据段
+ * 本函数产出这一形态（`.text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise/.rela.dyn`）；
+ * 运行期动态绑定由 loader 完成（不在本仓库），故这里只保证**结构合法 + 元数据可读 + 导出符号齐全** */
+int mc_elf_assemble_shared(const char *asm_src, size_t srclen,
+                           char **out, size_t *outlen,
+                           char *errbuf, size_t errlen)
+{
+    return assemble_obj(asm_src, srclen, 1, out, outlen, errbuf, errlen);
 }
