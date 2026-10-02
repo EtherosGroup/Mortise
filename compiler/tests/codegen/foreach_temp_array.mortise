@@ -1,0 +1,13 @@
+/* `foreach (v in new T[非常量])`：集合表达式只求值一次，循环结束后临时数组必须释放
+ * （具名变量不是临时量，变量自己持有块 —— foreach 不能替它释放） */
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        s32 k = 3;
+        s32 sum = 0;
+        foreach (s32 v in new s32[k]) { sum = sum + v; }
+        if (sum != 0) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

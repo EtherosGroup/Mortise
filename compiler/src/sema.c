@@ -1906,9 +1906,11 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
                 if (b) temp[nt++] = b;
             }
         }
-        /* 数组形参是**借用视图**（规范第 10 章：数组是值、T[]* 才是裸指针）：把 `new T[n]` / 返回堆数组的
-         * 调用这类**临时量**按值传进去，临时量无人释放（泄漏），且被调方留存视图即悬空 → 编译期拒绝 */
-        if (pt && pt->tkind == MT_ARRAY && mc_expr_is_fresh_heap_array(s->root, s->cur_body, a, 4))
+        /* 数组形参是**借用视图**（规范第 10 章：数组是值、`T[]*` 才是裸指针）：把 `new T[n]` / 返回堆数组的
+         * 调用这类**直接临时量**传进去，临时量无人释放（泄漏），且被调方留存视图即悬空 → 编译期拒绝
+         * **具名局部变量不算临时量**：变量自己持有块并在作用域退出时释放，传进去的是它的视图 */
+        if (pt && pt->tkind == MT_ARRAY && a->kind != MCN_IDENT &&
+            mc_expr_is_fresh_heap_array(s->root, s->cur_body, a, 4))
             sema_err(s, a->loc,
                      "temporary array cannot be passed to an array parameter (array parameters are borrowed views); "
                      "bind it to a variable first");

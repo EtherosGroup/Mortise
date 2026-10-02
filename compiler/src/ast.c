@@ -436,7 +436,8 @@ int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node
         }
         case MCN_IDENT: {
             const struct mc_ident *id = (const struct mc_ident *)expr;
-            const struct mc_vardecl *d = find_local_decl(body, id->name);
+            /* body 可能是**语句列表**（`body_returns_all` 递归后传入），用列表查找才能扫完整个函数体 */
+            const struct mc_vardecl *d = find_local_decl_list(body, id->name);
             if (!d || !d->type || d->type->tkind != MT_ARRAY) return 0;   /* 不是本函数数组局部变量 → 视图 */
             return mc_expr_is_fresh_heap_array(root, body, d->init, depth - 1);
         }
@@ -506,7 +507,8 @@ static int expr_is_stack_array(const struct mc_node *body, const struct mc_node 
         return t && t->tkind == MT_ARRAY && t->size && t->size->kind == MCN_INT_LIT;
     }
     if (expr->kind == MCN_IDENT) {
-        const struct mc_vardecl *d = find_local_decl(body, ((const struct mc_ident *)expr)->name);
+        /* 同上：body 可能是语句列表 */
+        const struct mc_vardecl *d = find_local_decl_list(body, ((const struct mc_ident *)expr)->name);
         if (!d || !d->type || d->type->tkind != MT_ARRAY) return 0;
         return expr_is_stack_array(body, d->init);
     }

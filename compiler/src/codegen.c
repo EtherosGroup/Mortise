@@ -3798,6 +3798,15 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 else is_runtime = 1;   /* 长度未知（数组形参 / 字段 / 字符串视图）→ 读 [base-8] 头 */
             }
             if (esz > 0 && (cnt > 0 || is_runtime)) {
+                /* 集合是**临时堆数组**（`new T[非常量]` / 返回堆数组的调用）时，循环结束后要释放它：
+                 * 具名变量不是临时量（变量自己持有块） */
+                int free_col = 0;
+                if (x->col->kind == MCN_NEW) {
+                    const struct mc_type *ct = (const struct mc_type *)((struct mc_new *)x->col)->type;
+                    free_col = ct && ct->tkind == MT_ARRAY && ct->size && ct->size->kind != MCN_INT_LIT;
+                } else if (x->col->kind == MCN_CALL) {
+                    free_col = call_returns_heap_array((struct mc_call *)x->col);
+                }
                 gen_expr(b, f, x->col);                 /* 集合基址 → rax */
                 struct cg_var *bv = add_var(f, "__base", 8, NULL, NULL);
                 struct cg_var *iv = add_var(f, "__i", 8, NULL, NULL);
@@ -3856,6 +3865,14 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 bfmt(b, "    jmp .L%d\n", lstart);
                 bfmt(b, ".L%d:\n", lend);
                 f->loops = loop.next;
+                if (free_col) {
+                    int fl = g_seq++;
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", bv->offset);
+                    braw(b, "    test rdi, rdi\n");
+                    bfmt(b, "    jz .LF%d\n", fl);
+                    emit_free_array(b, "rdi");
+                    bfmt(b, ".LF%d:\n", fl);
+                }
             }
             break;
         }
