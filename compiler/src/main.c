@@ -156,32 +156,100 @@ static int file_exists(const char *p)
     return 1;
 }
 
+/* 取路径的目录部分（无 '/' 时用 "."） */
+static void dir_of(const char *path, char *out, size_t n)
+{
+    const char *slash = strrchr(path, '/');
+    if (!slash) { snprintf(out, n, "."); return; }
+    size_t k = (size_t)(slash - path);
+    if (k == 0) k = 1;
+    if (k >= n) k = n - 1;
+    memcpy(out, path, k);
+    out[k] = '\0';
+}
+
+/* 在目录 dir 里按「依赖的规范路径」找文件（规范 15.4.2 的按包路径查库）
+ * 依次试三种形态 × 三种后缀：
+ *   <路径>            `demo.lib.libbase`
+ *   <路径的点换 />    `demo/lib/libbase`（包目录布局）
+ *   <路径的末段>      `libbase`（扁平安装）
+ * 后缀为 ""、".o"、".lib" */
+static int dep_try(const char *dir, const char *dep, char *out, size_t n)
+{
+    static const char *sfx[3] = {"", ".o", ".lib"};
+    char alt[512];
+    const char *ls = dep;
+    for (const char *q = dep; *q; q++) if (*q == '.') ls = q + 1;
+    size_t k = 0;
+    for (const char *q = dep; *q && k + 1 < sizeof alt; q++) alt[k++] = (*q == '.') ? '/' : *q;
+    alt[k] = '\0';
+    for (int variant = 0; variant < 3; variant++) {
+        const char *nm = variant == 0 ? dep : (variant == 1 ? alt : ls);
+        for (int si = 0; si < 3; si++) {
+            snprintf(out, n, "%s/%s%s", dir, nm, sfx[si]);
+            if (file_exists(out)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* 加载一个库文件，并**递归**加载它依赖清单里的库（规范 15.4.4 的 `dep` 行）
+ * 于是应用只给 `--lib A`，编译器能顺着 A 的依赖把 B 也读进来（B 的对象仍由链接器解析）
+ * 深度上限兜底循环依赖；重复的库由 mc_lib_load 按文件路径去重 */
+static int load_one(const char *file, const char **libdirs, int nlibdirs, int depth)
+{
+    char errbuf[512];
+    int before = mc_lib_count();
+    if (mc_lib_load(file, errbuf, sizeof errbuf) != 0) {
+        fprintf(stderr, "error: %s\n", errbuf);
+        return -1;
+    }
+    if (mc_lib_count() == before) return 0;   /* 已加载过（去重） */
+    if (depth >= 32) {
+        fprintf(stderr, "error: library dependency chain too deep (>= 32) at '%s'\n", file);
+        return -1;
+    }
+    int idx = mc_lib_count() - 1;
+    char dir[512];
+    dir_of(file, dir, sizeof dir);
+    int nd = mc_lib_ndeps(idx);
+    for (int k = 0; k < nd; k++) {
+        const char *dep = mc_lib_dep_of(idx, k);
+        if (!dep) continue;
+        char cand[1024];
+        int found = dep_try(dir, dep, cand, sizeof cand);
+        for (int d = 0; !found && d < nlibdirs; d++)
+            found = dep_try(libdirs[d], dep, cand, sizeof cand);
+        if (!found) {
+            fprintf(stderr, "error: library \"%s\" depends on \"%s\", which was not found",
+                    file, dep);
+            for (int d = 0; d < nlibdirs; d++)
+                fprintf(stderr, "%s%s", d ? ", " : " (searched: ", libdirs[d]);
+            if (nlibdirs) fprintf(stderr, ")");
+            fprintf(stderr, "\n");
+            return -1;
+        }
+        if (load_one(cand, libdirs, nlibdirs, depth + 1) != 0) return -1;
+    }
+    return 0;
+}
+
 /* 加载一个库对象文件（`.o` / `.lib`，规范 15.4 阶段 2）
  *   - 参数是存在的文件 → 直接加载；
  *   - 否则按 `--libdir` 顺序查找 `<dir>/<名字>`、`<dir>/<名字>.o`、`<dir>/<名字>.lib`
  *     （规范 15.4.2：私有库目录在系统目录之前查找）；
- *   - 都找不到 → 编译期硬错误（规范 15.4.2「缺库是编译期错误」） */
+ *   - 都找不到 → 编译期硬错误（规范 15.4.2「缺库是编译期错误」）
+ * 加载后会递归加载它的依赖清单（见 load_one） */
 static int load_library(const char *arg, const char **libdirs, int nlibdirs)
 {
-    char errbuf[512];
     char cand[1024];
-    if (file_exists(arg)) {
-        if (mc_lib_load(arg, errbuf, sizeof errbuf) != 0) {
-            fprintf(stderr, "error: %s\n", errbuf);
-            return -1;
-        }
-        return 0;
-    }
+    if (file_exists(arg)) return load_one(arg, libdirs, nlibdirs, 0);
     for (int i = 0; i < nlibdirs; i++) {
         const char *sfx[3] = {"", ".o", ".lib"};
         for (int k = 0; k < 3; k++) {
             snprintf(cand, sizeof cand, "%s/%s%s", libdirs[i], arg, sfx[k]);
             if (!file_exists(cand)) continue;
-            if (mc_lib_load(cand, errbuf, sizeof errbuf) != 0) {
-                fprintf(stderr, "error: %s\n", errbuf);
-                return -1;
-            }
-            return 0;
+            return load_one(cand, libdirs, nlibdirs, 0);
         }
     }
     fprintf(stderr, "error: library \"%s\" not found", arg);

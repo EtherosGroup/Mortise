@@ -3008,6 +3008,15 @@ static void collect_external(struct mc_sema *s)
                 sym->decl_file = n->src_file;
                 sym->access = m->access;
                 sym->symname = m->symname ? m->symname : m->name;
+                /* 同一个符号被**两个库**导出（同名同 pkg/ns，或同一对象被以不同路径加载两次）：
+                 * 必须报错 —— 否则「按名查找」会静默取第一个，调用到另一个库的实现 */
+                for (struct mc_sym *old = s->global->syms; old; old = old->next)
+                    if (old->symname && strcmp(old->symname, sym->symname) == 0) {
+                        sema_err(s, n->loc, "duplicate external symbol '%s' from library '%s' "
+                                            "(loaded twice under different paths, or exported by two libraries)",
+                                 sym->symname, sym->decl_file ? sym->decl_file : "?");
+                        break;
+                    }
                 add_sym(s->global, sym);
             } else if (n->kind == MCN_CLASS) {
                 const struct mc_class *c = (const struct mc_class *)n;
@@ -3019,6 +3028,13 @@ static void collect_external(struct mc_sema *s)
                 sym->decl_file = n->src_file;
                 sym->access = c->access;
                 sym->symname = c->symname ? c->symname : c->name;
+                for (struct mc_sym *old = s->global->syms; old; old = old->next)
+                    if (old->symname && strcmp(old->symname, sym->symname) == 0) {
+                        sema_err(s, n->loc, "duplicate external symbol '%s' from library '%s' "
+                                            "(loaded twice under different paths, or exported by two libraries)",
+                                 sym->symname, sym->decl_file ? sym->decl_file : "?");
+                        break;
+                    }
                 add_sym(s->global, sym);
             }
         }

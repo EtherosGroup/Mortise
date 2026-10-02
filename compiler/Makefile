@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -178,6 +178,45 @@ test-lib-consume: $(BIN)
 	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
 	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	exit $$fail
+
+# ---- 依赖清单传递解析回归（规范 15.4.4 `dep` 行 / 15.4.2 查找）：应用只给上层库 ----
+# lib_dep_user 编译时用 `--lib libbase.o` → 元数据记录 `dep demo.lib.libbase`；
+# 应用只 `--lib libuser.o`，编译器要顺着 dep 把**同目录**的 libbase 也读进来；
+# 依赖缺失必须是编译期硬错误。两条路径都把三个对象链接起来跑。
+test-lib-dep: $(BIN)
+	@fail=0; \
+	mkdir -p build/libdep; \
+	$(BIN) --obj tests/lib/lib_dep_base.mortise -o build/libdep/libbase.o || { echo "FAIL(libdep): emit base"; fail=1; }; \
+	$(BIN) --obj --lib build/libdep/libbase.o tests/lib/lib_dep_user.mortise -o build/libdep/libuser.o || { echo "FAIL(libdep): emit user"; fail=1; }; \
+	readelf -p .mortise build/libdep/libuser.o 2>/dev/null | grep -q 'dep demo.lib.libbase' || { echo "FAIL(libdep): 元数据缺少依赖行"; fail=1; }; \
+	mkdir -p build/libdep/nodep; cp build/libdep/libuser.o build/libdep/nodep/libuser.o; \
+	$(BIN) --check --lib build/libdep/nodep/libuser.o tests/lib/app_libdep.mortise 2>&1 | grep -q 'depends on "demo.lib.libbase", which was not found' \
+	  && echo "PASS(libdep): 依赖缺失是编译期硬错误" || { echo "FAIL(libdep): 缺依赖未报错"; fail=1; }; \
+	cp build/libdep/libbase.o build/libdep/libbase_copy.o; \
+	$(BIN) --check --lib build/libdep/libbase.o --lib build/libdep/libbase_copy.o tests/lib/app_libdep.mortise 2>&1 | grep -q 'duplicate external symbol' \
+	  && echo "PASS(libdep): 同一符号被两个库导出 → 报错" || { echo "FAIL(libdep): 重复导出未报错"; fail=1; }; \
+	$(BIN) --check --lib build/libdep/libbase.o --lib ./build/libdep/libbase.o tests/lib/app_libdep.mortise 2>&1 | grep -q 'duplicate external symbol' \
+	  && { echo "FAIL(libdep): 同一库的不同路径写法被误判为冲突"; fail=1; } \
+	  || echo "PASS(libdep): 同一库不同写法按规范化路径去重"; \
+	$(BIN) --obj --lib build/libdep/libuser.o tests/lib/app_libdep.mortise -o build/libdep/app.o || { echo "FAIL(libdep): emit app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libdep/app.elf build/libdep/app.o build/libdep/libuser.o build/libdep/libbase.o 2>/dev/null || { echo "FAIL(libdep): link"; fail=1; }; \
+	  ./build/libdep/app.elf; got=$$?; want=$$(cat tests/lib/app_libdep.exit); \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(libdep): app_libdep --obj (exit $$got)"; else echo "FAIL(libdep): exit $$got, want $$want"; fail=1; fi; \
+	fi; \
+	$(BIN) --emit tests/lib/lib_dep_base.mortise > build/libdep/libbase.s || { echo "FAIL(libdepgcc): emit base"; fail=1; }; \
+	$(BIN) --emit --lib build/libdep/libbase.o tests/lib/lib_dep_user.mortise > build/libdep/libuser.s || { echo "FAIL(libdepgcc): emit user"; fail=1; }; \
+	$(BIN) --emit --lib build/libdep/libuser.o tests/lib/app_libdep.mortise > build/libdep/appdep.s || { echo "FAIL(libdepgcc): emit app"; fail=1; }; \
+	sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' build/libdep/appdep.s; \
+	gcc -c build/libdep/libbase.s -o build/libdep/libbase_gcc.o 2>/dev/null || { echo "FAIL(libdepgcc): gcc base"; fail=1; }; \
+	gcc -c build/libdep/libuser.s -o build/libdep/libuser_gcc.o 2>/dev/null || { echo "FAIL(libdepgcc): gcc user"; fail=1; }; \
+	gcc -c build/libdep/appdep.s -o build/libdep/appdep_gcc.o 2>/dev/null || { echo "FAIL(libdepgcc): gcc app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libdep/app2.elf build/libdep/appdep_gcc.o build/libdep/libuser_gcc.o build/libdep/libbase_gcc.o 2>/dev/null || { echo "FAIL(libdepgcc): link"; fail=1; }; \
+	  ./build/libdep/app2.elf; got=$$?; want2=$$(cat tests/lib/app_libdep.exit); \
+	  if [ "$$got" = "$$want2" ]; then echo "PASS(libdepgcc): app_libdep (exit $$got)"; else echo "FAIL(libdepgcc): exit $$got, want $$want2"; fail=1; fi; \
+	fi; \
 	exit $$fail
 
 # ---- 库消费侧的语义负例：`--check --lib <库>` 的输出与 `.sema` 逐字比对 ----
@@ -305,4 +344,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust clean
+.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep clean

@@ -25,6 +25,12 @@ int mc_lib_count(void);
 struct mc_node *mc_lib_decls_of(int i);
 const char *mc_lib_path_of(int i);
 
+/* 第 i 个库的依赖清单（元数据 `dep` 行，不含 `runtime`）：调用方据此**传递加载**依赖的库
+ * （规范 15.4.2：`import` 解析不到时按路径查库；`--lib A` 应能顺着 A 的 dep 把 B 也读进来） */
+const char *mc_lib_file_of(int i);
+int mc_lib_ndeps(int i);
+const char *mc_lib_dep_of(int i, int k);
+
 void mc_lib_reset(void);
 
 #endif /* MORTISE_LIB_H */

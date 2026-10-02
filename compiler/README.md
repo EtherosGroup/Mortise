@@ -84,7 +84,8 @@
 > 跨单元路径真实、枚举继承无重复字段、`__exc_kind` 完整；并在 `src/lib.c` 发现 4 处**健壮性缺陷**并全部修掉：
 > 节名偏移越界 `strcmp` → SIGSEGV、边界检查 `off+sz>n` 64 位回绕 → 越界读、解析期间不回查已解析的类
 > → 合法元数据被误判 `orphan 'fld'`、`fld/vtb/enumc` 未清 `last_sub` → stray `param` 静默改签名；
-> 新增 `make test-lib-robust`（畸形对象由 `tests/lib/craft_meta.py` 构造，4 例，验牙时 4 例全 FAIL）。
+> 新增 `make test-lib-robust`（畸形/冲突对象由 `tests/lib/craft_meta.py` 构造，现 6 例）与
+> `make test-lib-dep`（依赖清单传递解析：应用只给上层库 + 缺依赖/重复导出负例）。
 > 本批：**成员级访问修饰符生效**（规范 6.2）——字段/方法/**构造器**
 > 与顶层声明共用同一张可见性表（`public`=任意 / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
 > 接口方法与 `override` 隐式 `public`（规范 7.5）；类**内部**访问自己的成员不受限制。跨 `.lib` 时按元数据
@@ -107,7 +108,11 @@
 > 本批：**元数据 `impl` 清单（跨库 is-a）**——库编译时发射每个类的
 > implements 关系，导入方在解析完整段后把接口符号解析成同库接口类指针（父类同样按源码名解析），
 > 于是 `type_is_subclass` 的类指针比较在跨库场景也成立：库类实例可绑定到库接口引用（引用与按值两种）。
-> 基线 **399 PASS / 18 SKIP / 0 FAIL**。
+> 本批：**`dep` 依赖清单传递解析**——库编译时记录 `dep <库规范路径>`；
+> 导入方 `load_one` 递归加载依赖（先当前库所在目录、再 `--libdir`；三种路径形态 × 三种后缀），
+> 缺失是编译期硬错误、深度上限兜底循环；多库导出同名符号报 `duplicate external symbol`，
+> 库加载按 realpath 去重。回归 `make test-lib-dep`（两条路径 + 三个负例）。
+> 基线 **404 PASS / 18 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -261,7 +266,9 @@
   继承来的方法在虚表里直接引用库导出的符号、`super.m()` 静态调库实现；同名方法槽号冲突会硬报错。
   元数据 `impl` 行记录 implements 关系 → 导入方按**类指针**做跨库 is-a 判定，库类实例可绑定到
   库导出的接口引用（`Value& v = c;`）。仍未实现：注解表 / 泛型实例表 / syscall 表、`dep` 依赖清单传递解析、
-  阶段 3（ET_DYN）。
+  阶段 3（ET_DYN）。**依赖清单传递解析**已支持：库编译时把 `--lib` 引入的库写进元数据 `dep` 行，
+  导入方递归加载（当前库目录 → `--libdir`），应用只给上层库也能引用其依赖库的符号；
+  多库导出同名符号报 `duplicate external symbol`。
 
   查找顺序（本工程源码 > 系统库目录 > `--libdir`，缺则编译期报错）、
   ET_DYN 共享对象 + 运行期动态绑定 = **阶段 3** / 3.5q
@@ -283,7 +290,8 @@ make test-bounds   # 数组越界检查回归（--bounds-check，两条路径）
 make test-lib      # 库单元回归（--obj 出 ET_REL + 元数据段；两条路径链接后运行）
 make test-lib-consume # 库**消费侧**回归（--lib 读元数据；真正 Mortise 应用单元，两条路径 + 链接）
 make test-lib-sema # 库消费侧的语义负例（缺成员 / 错命名空间 / 跨 .lib 继承未实现）
-make test-lib-robust # 库元数据读取健壮性（4 个畸形 .o 用例；需 python3，无则跳过）
+make test-lib-robust # 库元数据读取健壮性（6 个畸形/冲突 .o 用例；需 python3，无则跳过）
+make test-lib-dep  # 依赖清单传递解析（应用只给上层库；缺依赖 / 重复导出两条负例）
 ```
 
 命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--check`（语义检查）、

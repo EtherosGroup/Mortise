@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 
 /* ---------- 已加载的库 ---------- */
 struct mc_lib {
@@ -25,6 +26,8 @@ struct mc_lib {
     char *path;              /* 元数据 `path` 行的规范路径（<package>.<namespace>） */
     struct mc_node *decls;   /* 本库的外部声明链 */
     struct mc_node *decls_tail;  /* 链尾（解析期间边解析边追加，见 parse_metadata） */
+    char **deps;             /* 依赖清单（`dep` 行，不含 `runtime`）：供调用方**传递加载** */
+    int  ndeps;
     struct mc_lib *next;
 };
 
@@ -51,6 +54,27 @@ const char *mc_lib_path_of(int i)
 {
     for (struct mc_lib *l = g_libs; l; l = l->next, i--)
         if (i == 0) return l->path;
+    return NULL;
+}
+
+const char *mc_lib_file_of(int i)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) return l->file;
+    return NULL;
+}
+
+int mc_lib_ndeps(int i)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) return l->ndeps;
+    return 0;
+}
+
+const char *mc_lib_dep_of(int i, int k)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) return (k >= 0 && k < l->ndeps) ? l->deps[k] : NULL;
     return NULL;
 }
 
@@ -271,10 +295,14 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             char *v = next_tok(&q);
             l->path = (v && strcmp(v, "-") != 0) ? strdup(v) : NULL;
         } else if (strcmp(cmd, "unit") == 0 || strcmp(cmd, "dep") == 0) {
-            /* unit：源文件名（诊断用）；dep：依赖清单（传递解析见待办 1 后续） */
+            /* unit：源文件名（诊断用）；dep：依赖清单 —— 记下**除 runtime 以外**的规范路径，
+             * 调用方（main.c）据此把本库依赖的库也读进来（规范 15.4.2 的传递解析） */
             if (strcmp(cmd, "dep") == 0) {
                 char *d = next_tok(&q);
-                (void)d;
+                if (d && strcmp(d, "runtime") != 0) {
+                    l->deps = (char **)realloc(l->deps, sizeof(char *) * (size_t)(l->ndeps + 1));
+                    l->deps[l->ndeps++] = strdup(d);
+                }
             }
         } else if (strcmp(cmd, "fn") == 0) {
             char *sym = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
@@ -467,8 +495,12 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
 int mc_lib_load(const char *path, char *errbuf, size_t errlen)
 {
     if (errlen) errbuf[0] = '\0';
+    /* 去重按**规范化路径**（realpath）：同一个库用不同写法（相对/绝对/带 ./）加载不应算两次 ——
+     * sema 的「同名外部符号」检查会把同一份库报成冲突 */
+    char canon[PATH_MAX];
+    const char *key = realpath(path, canon) ? canon : path;
     for (struct mc_lib *l = g_libs; l; l = l->next)
-        if (strcmp(l->file, path) == 0) return 0;   /* 已加载 */
+        if (strcmp(l->file, key) == 0) return 0;   /* 已加载 */
 
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(errbuf, errlen, "cannot read library file '%s'", path); return -1; }
@@ -492,7 +524,7 @@ int mc_lib_load(const char *path, char *errbuf, size_t errlen)
     if (!meta) return -1;
 
     struct mc_lib *l = (struct mc_lib *)calloc(1, sizeof *l);
-    l->file = strdup(path);
+    l->file = strdup(key);
     /* 解析期间边解析边把声明挂到 l->decls（`fld`/`mth`/`vtb`/`enumc` 要回查已解析的类）；
      * 失败时整条链作废、不登记该库（空库是合法的：decls == NULL） */
     int prc = parse_metadata(l, meta, metalen, errbuf, errlen);

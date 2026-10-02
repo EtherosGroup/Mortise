@@ -4717,6 +4717,15 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         meta_emit_line(b, line);
     }
     meta_emit_line(b, "dep runtime");
+    /* 依赖清单（规范 15.4.4）：本库编译时用 `--lib` 引入的**其他库**的规范路径（按加载顺序），
+     * 供导入方**传递解析** —— 应用只给 `--lib A`，编译器能顺着 A 的 dep 行把 B 也读进来
+     * （`path` 行是库自己的身份；`dep` 是它依赖谁。） */
+    for (int li = 0; li < mc_lib_count(); li++) {
+        const char *dp = mc_lib_path_of(li);
+        if (!dp) continue;
+        snprintf(line, sizeof line, "dep %s", dp);
+        meta_emit_line(b, line);
+    }
 
     /* 顶层函数（规范 15.4.4 符号表）：只导出有 namespace 的（文件局部成员在单元外不可见） */
     for (const struct mc_node *n = root; n; n = n->next) {

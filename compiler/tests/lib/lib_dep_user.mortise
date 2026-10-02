@@ -1,0 +1,8 @@
+/* 依赖清单回归的**上层库**：编译时用 `--lib libbase.o` 引入 libbase，
+ * 于是它的 `.mortise` 元数据里会记录 `dep demo.lib.libbase`（库的规范路径） */
+package demo.lib;
+library namespace libuser;
+
+import demo.lib.libbase::twice;
+
+public s32 quad(s32 x) { return twice(twice(x)); }
