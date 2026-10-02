@@ -168,7 +168,11 @@
 > 现在对拥有/复制类元素跳过空槽（标量元素的 0 是有效值，不跳过）。
 > 另外把「实例名轮转缓冲」这一缺陷类做了全量排查（`class_type_name`/`type_str`/`csym`/`vt_sym` 等
 > 返回静态缓冲的助手在多调用点均已轮转或返回稳定指针，无遗留）。
-> 基线 **482 PASS / 21 SKIP / 0 FAIL**。
+> 本轮做「审计 + 工具」：把此前未被循环压测覆盖的八条路径（转换、枚举关联数据、字符串、深递归、
+> 异常穿透循环、复制类元素数组、接口元素、`for`+`finally`+`continue`）各加一个回归用例锁定；
+> 新增 `make check-asan` —— 用 ASan/UBSan 重建编译器并把 284 个语料输入跑一遍，验证**编译器自身**
+> 没有越界/UB（当前 0 报告）。
+> 基线 **498 PASS / 21 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -351,6 +355,7 @@ make test-lib-sema # 库消费侧的语义负例（缺成员 / 错命名空间 /
 make test-lib-robust # 库元数据读取健壮性（6 个畸形/冲突 .o 用例；需 python3，无则跳过）
 make test-lib-dep  # 依赖清单传递解析（应用只给上层库；缺依赖 / 重复导出两条负例）
 make test-lib-shared # 阶段 3 产物形态（--shared ET_DYN：节集/导出符号/重定位/元数据一致）
+make check-asan    # 编译器自身 sanitizer 自检（ASan+UBSan 跑 284 个输入；不属于 make test）
 ```
 
 命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--check`（语义检查）、

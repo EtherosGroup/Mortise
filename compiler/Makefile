@@ -180,6 +180,30 @@ test-lib-consume: $(BIN)
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
 	exit $$fail
 
+# ---- 编译器自身的 sanitizer 自检（ASan + UBSan 跑一遍全部输入；不属于 make test）----
+# 编译器用 `-fsanitize=address,undefined` 重新构建，然后对语料库每个输入跑 `--emit`；
+# 出现任何 sanitizer 报告即失败。用于发现编译器自身（而非产物）的越界/UB。
+check-asan:
+	@mkdir -p build; \
+	$(CC) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -std=c11 -Isrc \
+	  src/main.c src/lexer.c src/ast.c src/parser.c src/sema.c src/codegen.c src/elf.c src/lib.c \
+	  -o build/mortisec-asan || { echo "FAIL(asan): 构建失败"; exit 1; }; \
+	log=build/asan.log; : > $$log; n=0; \
+	for f in tests/codegen/*.mortise tests/sema/*.mortise tests/bounds/*.mortise tests/lib/*.mortise; do \
+	  n=$$((n+1)); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    ./build/mortisec-asan --emit "$$f" >/dev/null 2>>$$log; \
+	done; \
+	for f in tests/multi/*.files; do \
+	  n=$$((n+1)); files=$$(cat "$$f"); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    ./build/mortisec-asan --emit $$files >/dev/null 2>>$$log; \
+	done; \
+	if grep -q "AddressSanitizer\|runtime error" $$log; then \
+	  echo "FAIL(asan): $$n 个输入里有 sanitizer 报告，见 $$log"; head -20 $$log; exit 1; \
+	fi; \
+	echo "PASS(asan): $$n 个输入无 sanitizer 报告"
+
 # ---- 阶段 3 产物形态回归（规范 15.4.3）：`.lib` = 单一 ET_DYN + `.mortise` ----
 # `--shared` 产出共享对象：节 = .text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise + .rela.dyn；
 # 断言 e_type=DYN、导出符号在 .dynsym、元数据与 `--obj` 版本**逐行一致**、重定位存在；
@@ -388,4 +412,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean
+.PHONY: all test check-asan test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean

@@ -1,0 +1,15 @@
+/* 深递归 + 拥有局部变量/数组 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+s32 rec(s32 n) {
+    A a = new A(n);
+    s32 k = 2;
+    s32[] arr = new s32[k];
+    arr[0] = a.v;
+    if (n <= 1) return arr[0];
+    return arr[0] + rec(n - 1);
+}
+s32 main() {
+    s32 i = 0;
+    while (i < 20000) { if (rec(20) != 210) return 9; i = i + 1; }
+    return 0;
+}
