@@ -62,6 +62,7 @@ static int global_vslot(const char *name)
 
 static int type_size(const struct mc_type *t);
 static int int_name_is_signed(const char *n);
+static int g_cg_error;   /* 码生阶段的错误标志（定义见下） */
 
 static struct cg_class *g_classes = NULL;
 /* 外部类（`--lib` 的 `.mortise` 元数据，规范 15.4 阶段 2）：布局与槽位来自库编译时的结果
@@ -972,8 +973,50 @@ static void build_vtable_for(struct cg_class *c)
     }
 }
 
+/* 把方法名登记到**指定槽位**（库元数据里的槽号）
+ * 跨 `.lib` 继承 / 实现库接口时子类虚表槽号**必须与库一致**；调用会跳到错误实现
+ * 同名方法若已登记在别的槽位 → 两个库的虚表 ABI 冲突，硬报错（不能静默选一个） */
+static void global_vslot_at(const char *name, int slot)
+{
+    if (!name || slot < 0) return;
+    for (struct cg_gmethod *g = g_gmethods; g; g = g->next) {
+        if (strcmp(g->name, name) != 0) continue;
+        if (g->slot != slot) {
+            fprintf(stderr, "codegen error: vtable slot conflict for method '%s' "
+                            "(%d in one library, %d in another)\n", name, g->slot, slot);
+            g_cg_error = 1;
+        }
+        return;
+    }
+    struct cg_gmethod *g = (struct cg_gmethod *)calloc(1, sizeof *g);
+    g->name = strdup(name);
+    g->slot = slot;
+    g->next = g_gmethods; g_gmethods = g;
+    if (slot + 1 > g_gmethod_count) g_gmethod_count = slot + 1;
+}
+
+/* 预登记已加载库（`--lib`）导出的方法槽号与槽总数（`vtb` 行的 nslot）
+ * 必须在 register_all_methods 之前跑：本单元的方法（含覆写与实现库接口）随后按名字拿到**库的槽号**，
+ * 新方法拿到库槽位之后的空位；g_gmethod_count 至少等于库的槽数，本单元发射的虚表因此与库兼容 */
+static void register_external_method_slots(void)
+{
+    for (int li = 0; li < mc_lib_count(); li++) {
+        for (const struct mc_node *n = mc_lib_decls_of(li); n; n = n->next) {
+            if (n->kind != MCN_CLASS) continue;
+            const struct mc_class *c = (const struct mc_class *)n;
+            for (const struct mc_node *m = c->members; m; m = m->next) {
+                if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+                const struct mc_member *mm = (const struct mc_member *)m;
+                if (mm->name && mm->ext_slot >= 0) global_vslot_at(mm->name, mm->ext_slot);
+            }
+            if (c->ext_nslot > g_gmethod_count) g_gmethod_count = c->ext_nslot;
+        }
+    }
+}
+
 static void build_vtables(void)
 {
+    register_external_method_slots();   /* 先按库的槽号占位（跨 .lib 继承/实现接口的前提） */
     register_all_methods();
     for (struct cg_class *c = g_classes; c; c = c->next) build_vtable_for(c);
 }

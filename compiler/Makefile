@@ -157,6 +157,20 @@ test-lib-consume: $(BIN)
 	  ./build/libconsume/app2.elf; got=$$?; \
 	  if [ "$$got" = "$$want" ]; then echo "PASS(lib2gcc): $$base.mortise (exit $$got)"; else echo "FAIL(lib2gcc): exit $$got, want $$want"; fail=1; fi; \
 	fi; \
+	$(BIN) --obj --lib build/libconsume/lib_math.o tests/lib/app_libinherit.mortise -o build/libconsume/inh.o || { echo "FAIL(lib2): emit inherit app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libconsume/inh.elf build/libconsume/inh.o build/libconsume/lib_math.o 2>/dev/null || { echo "FAIL(lib2): link inherit"; fail=1; }; \
+	  ./build/libconsume/inh.elf; got=$$?; wanti=$$(cat tests/lib/app_libinherit.exit); \
+	  if [ "$$got" = "$$wanti" ]; then echo "PASS(lib2): app_libinherit --obj (exit $$got)"; else echo "FAIL(lib2): inherit exit $$got, want $$wanti"; fail=1; fi; \
+	fi; \
+	$(BIN) --emit --lib build/libconsume/lib_math.o tests/lib/app_libinherit.mortise > build/libconsume/inh.s || { echo "FAIL(lib2gcc): emit inherit"; fail=1; }; \
+	sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' build/libconsume/inh.s; \
+	gcc -c build/libconsume/inh.s -o build/libconsume/inh_gcc.o 2>/dev/null || { echo "FAIL(lib2gcc): gcc -c inherit"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libconsume/inh2.elf build/libconsume/inh_gcc.o build/libconsume/lib_math_gcc.o 2>/dev/null || { echo "FAIL(lib2gcc): link inherit"; fail=1; }; \
+	  ./build/libconsume/inh2.elf; got=$$?; wanti2=$$(cat tests/lib/app_libinherit.exit); \
+	  if [ "$$got" = "$$wanti2" ]; then echo "PASS(lib2gcc): app_libinherit (exit $$got)"; else echo "FAIL(lib2gcc): inherit exit $$got, want $$wanti2"; fail=1; fi; \
+	fi; \
 	$(BIN) --check --lib build/libconsume/nope.o $$base.mortise > /dev/null 2>&1 && { echo "FAIL(lib2): 缺库必须编译期报错"; fail=1; }; \
 	$(BIN) --elf --lib build/libconsume/lib_math.o $$base.mortise > /dev/null 2>&1 && { echo "FAIL(lib2): --elf 必须拒绝与库链接（应提示用 --obj + ld）"; fail=1; }; \
 	gcc -c tests/lib/caller.s -o build/libconsume/nometa.o 2>/dev/null; \
@@ -205,6 +219,9 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --check --lib build/librobust/stray_param.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "orphan 'param'" && echo "PASS(librob): stray param 报 orphan" \
 	  || { echo "FAIL(librob): stray param 未被发现：$$out"; fail=1; }; \
+	out=$$($(BIN) --emit --lib build/librobust/slotconflict.o build/librobust/app.mortise 2>&1 >/dev/null); \
+	echo "$$out" | grep -q 'vtable slot conflict' && echo "PASS(librob): 同名方法槽号冲突被拒绝" \
+	  || { echo "FAIL(librob): 槽号冲突未被发现：$$out"; fail=1; }; \
 	exit $$fail
 
 # ---- 越界检查回归（--bounds-check，默认关闭）：tests/bounds/*.mortise + *.exit ----

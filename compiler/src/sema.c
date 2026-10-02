@@ -2777,13 +2777,11 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             if (pc->ckind == MCK_INTERFACE && c->ckind != MCK_INTERFACE)
                 sema_err(s, c->base.loc,
                          "class '%s' cannot extend interface '%s' (use 'implements' instead)", c->name, pc->name);
-            /* 阶段 2 限制（规范 15.4）：跨 .lib 继承需要子类虚表与库的槽位编号一致 —— 尚未实现
-             * 必须**明确报错**：静默允许会让继承来的方法按本单元的槽号分派到错误实现 */
+            /* 跨 .lib 继承：**允许**（codegen 的 register_external_method_slots 已把库的方法槽号
+             * 预登记进全局槽表，子类虚表因此与库兼容 —— 覆写占据同一槽、继承方法直接引用库的符号）
+             * 子类的字段布局也取自元数据的绝对偏移（build_class_layout 复制外部基类字段） */
             if (pc->base.is_external)
-                sema_err(s, c->base.loc,
-                         "cannot extend '%s' from a .lib yet: cross-library inheritance needs slot-number "
-                         "interop (规范 15.4 阶段 2 只支持调用库导出的函数/方法、`new` 库里的类、"
-                         "catch 库里的异常类)", pc->name);
+                c->parent_resolved = pc;   /* 外部基类：确保 codegen 用解析结果而不是源码名 */
         }
     }
     for (const struct mc_node *im = c->implements; im; im = im->next) {
@@ -2794,9 +2792,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             sema_err(s, im->loc, "unknown interface '%s'%s", in,
                      ((const struct mc_ident *)im)->ns_qual ? " (qualified name did not resolve)"
                                                             : " (not visible here? import its namespace, or qualify it)");
-        else if (icls->base.is_external)
-            sema_err(s, im->loc, "cannot implement interface '%s' from a .lib yet: cross-library slot-number "
-                                 "interop is not implemented (规范 15.4 阶段 2)", in);
+        /* 库导出的接口也可以实现：方法槽号已由元数据预登记（见 codegen），实现方按名字占用同一槽 */
     }
     s->cur_class = c;
     for (const struct mc_node *m = c->members; m; m = m->next) {

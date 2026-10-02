@@ -1,0 +1,11 @@
+/* 跨 `.lib` 实现库接口的负例：必须实现接口声明的**全部方法**（接口方法来自元数据，
+ * 没有函数体、虚表槽为 0）；运行期经接口调用会跳到地址 0 */
+package demo.app;
+
+import demo.lib.libmath::*;
+
+class Bad2 implements Value {
+    public s32 other() { return 0; }   /* 缺少 value() */
+}
+
+s32 main() { return 0; }

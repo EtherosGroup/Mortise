@@ -1,11 +1,13 @@
-/* 阶段 2 负例：**跨 .lib 继承**尚未实现（子类虚表槽号需与库一致）→ 必须明确报错，
- * 不能静默允许（继承来的方法会按本单元的槽号分派到错误实现）。 / 待办 1 */
+/* 跨 `.lib` 继承的负例：覆写库方法必须**保持签名**（子类虚表与库共用同一个槽，
+ * 形参个数不同会让调用按错误 ABI 进入实现）。签名校验走 class_parent（解析结果），
+ * 库里的方法签名来自元数据 `mth` 行 */
 package demo.app;
 
-import demo.lib.libmath::Counter;
+import demo.lib.libmath::*;
 
-class Sub extends Counter {
-    Sub(s32 x) { super(x); }
+class Bad extends Counter {
+    public Bad(s32 v) { super(v); }
+    public s32 value(s32 q) { return q; }   /* 库里的 value() 无参 → 覆写签名不一致 */
 }
 
 s32 main() { return 0; }

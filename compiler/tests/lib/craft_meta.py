@@ -11,6 +11,7 @@
   badoff.o         `.mortise` 的 `sh_offset/sh_size` 求和会回绕     → 必须干净拒绝
   fld_after_cls.o  合法元数据：`cls A` 之后才是 `fld A ...`        → 必须能解析（回查已解析的类）
   stray_param.o    `mth` → `fld` → 多出来的 `param`                → 必须报 orphan 'param'
+  slotconflict.o   两个类里的同名方法给了**不同的槽号**            → 码生必须报 vtable slot conflict
 """
 import os
 import struct
@@ -80,6 +81,18 @@ def main():
                "cls A class public test.lib t A 24 16 0 1 - 1 1\n"
                "cls B class public test.lib t B 24 16 0 1 - 0 0\n"
                "fld A x 8 4 s32")   # 中间隔了 cls B → 必须回查**已解析过的** A（cur_cls 已是 B）
+    # 5) 同一个方法名被元数据登记到两个不同槽号（两个库/一个库内部不一致）→ 虚表 ABI 冲突
+    write_meta("slotconflict.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.conflict\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "mth A method value 0 A_value s32 0\n"
+               "cls B class public test.lib t B 24 16 0 1 - 0 1\n"
+               "mth B method value 9 B_value s32 0\n"
+               "vtb A A$VT 2\n"
+               "vtb B B$VT 2")
+
     write_meta("stray_param.o",
                "MORTISE 1 x86_64 little\n"
                "path test.lib\n"
