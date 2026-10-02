@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""craft_meta.py — 为「库元数据读取的健壮性」回归构造畸形的 ET_REL 对象
+
+用法：craft_meta.py <正常的库对象.o> <输出目录>
+
+`mortisec --lib` 处理的是**外部输入**（可能是损坏的 `.o`），因此读取器必须把 ELF 表项当不可信数据：
+节名偏移越界、偏移/长度求和在 64 位下回绕、元数据行顺序、stray `param` 等都不能读越界或误报
+本脚本按下面的场景各产出一个对象（都在原对象上打补丁，大小不变）：
+
+  badname.o        某节的 `sh_name` 指向节名字符串表之外          → 不能 SIGSEGV
+  badoff.o         `.mortise` 的 `sh_offset/sh_size` 求和会回绕     → 必须干净拒绝
+  fld_after_cls.o  合法元数据：`cls A` 之后才是 `fld A ...`        → 必须能解析（回查已解析的类）
+  stray_param.o    `mth` → `fld` → 多出来的 `param`                → 必须报 orphan 'param'
+"""
+import os
+import struct
+import sys
+
+
+def sections(b):
+    if b[:4] != b"\x7fELF" or b[4] != 2 or b[5] != 1:
+        sys.exit("not an ELF64 little-endian file")
+    shoff = struct.unpack_from("<Q", b, 40)[0]
+    shent = struct.unpack_from("<H", b, 58)[0]
+    shnum = struct.unpack_from("<H", b, 60)[0]
+    shstrndx = struct.unpack_from("<H", b, 62)[0]
+
+    def sh(i):
+        o = shoff + shent * i
+        name, _typ = struct.unpack_from("<II", b, o)
+        off, size = struct.unpack_from("<QQ", b, o + 24)
+        return {"idx": i, "name": name, "off": off, "size": size, "o": o}
+
+    strtab = sh(shstrndx)
+    out = []
+    for i in range(shnum):
+        s = sh(i)
+        start = strtab["off"] + s["name"]
+        s["nm"] = b[start:b.index(b"\0", start)].decode()
+        out.append(s)
+    return out
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    src, outdir = sys.argv[1], sys.argv[2]
+    os.makedirs(outdir, exist_ok=True)
+    raw = open(src, "rb").read()
+    mortise = [s for s in sections(raw) if s["nm"] == ".mortise"]
+    if not mortise:
+        sys.exit("source object has no .mortise section")
+    meta = mortise[0]
+
+    # 1) 某节的 sh_name 指向节名字符串表之外 → 旧实现直接 strcmp 越界读（SIGSEGV）
+    b = bytearray(raw)
+    secs = sections(raw)
+    struct.pack_into("<I", b, secs[1]["o"], 0x40000000)
+    open(os.path.join(outdir, "badname.o"), "wb").write(b)
+
+    # 2) `.mortise` 的 sh_offset/sh_size 求和回绕 → 旧实现的 `off + sz > n` 检查被绕过
+    b = bytearray(raw)
+    struct.pack_into("<Q", b, meta["o"] + 24, 0xFFFFFFFFFFFFFFF0)
+    struct.pack_into("<Q", b, meta["o"] + 32, 0x20)
+    open(os.path.join(outdir, "badoff.o"), "wb").write(b)
+
+    # 3)/4) 覆盖 `.mortise` 内容（保持节大小不变；解析器在 NUL 处停止，故尾部补 0 即可）
+    def write_meta(name, text):
+        b = bytearray(raw)
+        payload = b"\0".join(line.encode() for line in text.split("\n")) + b"\0"
+        if len(payload) > meta["size"]:
+            sys.exit("crafted metadata does not fit in the .mortise section")
+        b[meta["off"]:meta["off"] + meta["size"]] = payload + b"\0" * (meta["size"] - len(payload))
+        open(os.path.join(outdir, name), "wb").write(b)
+
+    write_meta("fld_after_cls.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.lib\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 1 1\n"
+               "cls B class public test.lib t B 24 16 0 1 - 0 0\n"
+               "fld A x 8 4 s32")   # 中间隔了 cls B → 必须回查**已解析过的** A（cur_cls 已是 B）
+    write_meta("stray_param.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.lib\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "mth A method bump 0 A_bump s32 1\n"
+               "  param s32\n"
+               "fld A x 8 4 s32\n"
+               "  param f64")
+
+
+if __name__ == "__main__":
+    main()

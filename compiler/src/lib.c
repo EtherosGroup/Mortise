@@ -24,6 +24,7 @@ struct mc_lib {
     char *file;              /* 命令行给出的文件名 */
     char *path;              /* 元数据 `path` 行的规范路径（<package>.<namespace>） */
     struct mc_node *decls;   /* 本库的外部声明链 */
+    struct mc_node *decls_tail;  /* 链尾（解析期间边解析边追加，见 parse_metadata） */
     struct mc_lib *next;
 };
 
@@ -88,25 +89,34 @@ static char *read_mortise_section(const unsigned char *f, size_t n, size_t *outl
     uint16_t shentsize = rd16(f + 58);
     uint16_t shnum = rd16(f + 60);
     uint16_t shstrndx = rd16(f + 62);
-    if (shoff == 0 || shnum == 0 || shentsize < 64 || shoff + (uint64_t)shentsize * shnum > n) {
+    /* 边界检查一律用「减法」形式：`shoff + shentsize*shnum` 这类求和会**整数回绕**，
+     * 恶意/损坏的 `.o` 能让检查通过并读越界（本文件处理的是外部输入，必须当不可信数据） */
+    if (shoff == 0 || shnum == 0 || shentsize < 64 ||
+        shoff > n || (uint64_t)shentsize * shnum > n - shoff) {
         snprintf(errbuf, errlen, "bad section header table");
         return NULL;
     }
     const unsigned char *shstr = NULL;
+    uint64_t shstr_sz = 0;
     if (shstrndx < shnum) {
         const unsigned char *s = f + shoff + (uint64_t)shentsize * shstrndx;
         uint64_t off = rd64(s + 24), sz = rd64(s + 32);
-        if (off + sz <= n) shstr = f + off;
+        if (off <= n && sz <= n - off) { shstr = f + off; shstr_sz = sz; }
     }
-    if (!shstr) { snprintf(errbuf, errlen, "missing section name string table"); return NULL; }
+    if (!shstr || shstr_sz == 0) { snprintf(errbuf, errlen, "missing section name string table"); return NULL; }
     for (uint16_t i = 0; i < shnum; i++) {
         const unsigned char *s = f + shoff + (uint64_t)shentsize * i;
         uint32_t nameoff = rd32(s + 0);
         uint64_t off = rd64(s + 24), sz = rd64(s + 32);
-        if (off + sz > n) continue;
+        if (off > n || sz > n - off) continue;
+        /* 节名偏移必须落在节名字符串表内，且表内必须有终止 NUL —— 否则 strcmp 读越界
+         * （损坏的 `.o` 曾让编译器直接 SIGSEGV 而不是报错。） */
+        if ((uint64_t)nameoff >= shstr_sz) continue;
         const char *nm = (const char *)(shstr + nameoff);
+        if (memchr(nm, '\0', (size_t)(shstr_sz - nameoff)) == NULL) continue;
         if (strcmp(nm, ".mortise") != 0) continue;
         char *buf = (char *)malloc((size_t)sz + 1);
+        if (!buf) { snprintf(errbuf, errlen, "out of memory"); return NULL; }
         memcpy(buf, f + off, (size_t)sz);
         buf[sz] = '\0';
         if (outlen) *outlen = (size_t)sz;
@@ -193,6 +203,7 @@ static char *next_tok(char **p)
 
 static struct mc_class *find_ext_class(struct mc_lib *l, const char *sym)
 {
+    if (!sym) return NULL;
     for (struct mc_node *n = l->decls; n; n = n->next)
         if (n->kind == MCN_CLASS && ((struct mc_class *)n)->symname &&
             strcmp(((struct mc_class *)n)->symname, sym) == 0)
@@ -200,11 +211,14 @@ static struct mc_class *find_ext_class(struct mc_lib *l, const char *sym)
     return NULL;
 }
 
-/* 解析一段 `.mortise` 文本（NUL 分隔的行）。返回声明链；元数据破损时返回 NULL 并写 errbuf */
-static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t len,
-                                      char *errbuf, size_t errlen)
+/* 解析一段 `.mortise` 文本（NUL 分隔的行）
+ * **边解析边挂到 `l->decls`**（而不是解析完再赋值）：`fld`/`mth`/`vtb`/`enumc` 行只带类符号名，
+ * 需要回查**已经解析过的**类；若等函数返回后再赋值，解析期间 `l->decls` 恒为 NULL →
+ * 合法元数据也会被误判成 "orphan 'fld' line"
+ * 成功返回 0；元数据破损时返回 -1 并把原因写入 errbuf（`l->decls` 的中间产物由调用方丢弃） */
+static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
+                          char *errbuf, size_t errlen)
 {
-    struct mc_node *head = NULL, *tail = NULL;
     struct mc_class *cur_cls = NULL;
     struct mc_node *last_sub = NULL;      /* 最近一个会带 `param` 行的成员（函数/方法/构造/from） */
     int seen_header = 0;
@@ -215,7 +229,10 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
     while (p < end && *p) {
         char line[1024];
         size_t n = strlen(p);
-        if (n >= sizeof line) n = sizeof line - 1;
+        if (n >= sizeof line) {   /* 外部元数据：超长行必须报错，不能静默截断后继续解析 */
+            snprintf(errbuf, errlen, "metadata line too long (%zu bytes)", n);
+            return -1;
+        }
         memcpy(line, p, n);
         line[n] = '\0';
         p += strlen(p) + 1;
@@ -230,11 +247,11 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             if (!abi || strcmp(abi, "1") != 0) {
                 snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 1)",
                          abi ? abi : "?");
-                return NULL;
+                return -1;
             }
             if (arch && strcmp(arch, "x86_64") != 0) {
                 snprintf(errbuf, errlen, "library targets '%s', this compiler targets x86_64", arch);
-                return NULL;
+                return -1;
             }
         } else if (strcmp(cmd, "path") == 0) {
             char *v = next_tok(&q);
@@ -250,7 +267,7 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             char *ns = next_tok(&q), *name = next_tok(&q), *ret = next_tok(&q);
             char *npar = next_tok(&q);
             (void)npar;
-            if (!sym || !name || !ns) { snprintf(errbuf, errlen, "malformed 'fn' line"); return NULL; }
+            if (!sym || !name || !ns) { snprintf(errbuf, errlen, "malformed 'fn' line"); return -1; }
             struct mc_member *m = mk_member(MCN_METHOD);
             m->name = strdup(name);
             m->symname = strdup(sym);
@@ -260,7 +277,7 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             m->type = parse_type(ret);
             m->is_abstract = 0;
             m->base.src_file = l->file;
-            append_node(&head, &tail, (struct mc_node *)m);
+            append_node(&l->decls, &l->decls_tail, (struct mc_node *)m);
             last_sub = (struct mc_node *)m;
             cur_cls = NULL;
         } else if (strcmp(cmd, "cls") == 0) {
@@ -268,7 +285,7 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             char *ns = next_tok(&q), *name = next_tok(&q), *alloc = next_tok(&q), *fsize = next_tok(&q);
             char *copy = next_tok(&q), *dtor = next_tok(&q), *parent = next_tok(&q);
             (void)next_tok(&q); (void)next_tok(&q);   /* nfield / nmeth：由 fld/mth 行体现 */
-            if (!sym || !kind || !name || !ns) { snprintf(errbuf, errlen, "malformed 'cls' line"); return NULL; }
+            if (!sym || !kind || !name || !ns) { snprintf(errbuf, errlen, "malformed 'cls' line"); return -1; }
             struct mc_class *c = (struct mc_class *)calloc(1, sizeof *c);
             c->base.kind = MCN_CLASS;
             c->base.is_external = 1;
@@ -286,7 +303,7 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             c->ext_alloc_size = alloc ? atoi(alloc) : 0;
             c->ext_fields_size = fsize ? atoi(fsize) : 0;
             c->ext_has_dtor = dtor ? atoi(dtor) : 0;
-            append_node(&head, &tail, (struct mc_node *)c);
+            append_node(&l->decls, &l->decls_tail, (struct mc_node *)c);
             cur_cls = c;
             last_sub = NULL;
             if (c->ext_has_dtor) {
@@ -304,7 +321,8 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             char *off = next_tok(&q), *sz = next_tok(&q), *ty = next_tok(&q);
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
-            if (!c || !fname) { snprintf(errbuf, errlen, "orphan 'fld' line"); return NULL; }
+            if (!c || !fname) { snprintf(errbuf, errlen, "orphan 'fld' line"); return -1; }
+            last_sub = NULL;   /* 字段不带 param 行：防止后续 stray param 改到前一个方法的签名 */
             struct mc_member *f = mk_member(MCN_FIELD);
             f->name = strdup(fname);
             f->type = parse_type(ty);
@@ -321,7 +339,7 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             (void)next_tok(&q);
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
-            if (!c || !kind || !mname) { snprintf(errbuf, errlen, "orphan 'mth' line"); return NULL; }
+            if (!c || !kind || !mname) { snprintf(errbuf, errlen, "orphan 'mth' line"); return -1; }
             struct mc_member *m = NULL;
             if (strcmp(kind, "ctor") == 0) m = mk_member(MCN_CONSTRUCTOR);
             else if (strcmp(kind, "dtor") == 0) m = mk_member(MCN_DESTRUCTOR);
@@ -358,14 +376,16 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             char *csym = next_tok(&q), *vtsym = next_tok(&q), *nslot = next_tok(&q);
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
-            if (!c) { snprintf(errbuf, errlen, "orphan 'vtb' line"); return NULL; }
+            if (!c) { snprintf(errbuf, errlen, "orphan 'vtb' line"); return -1; }
+            last_sub = NULL;
             c->ext_vtsym = vtsym ? strdup(vtsym) : NULL;
             c->ext_nslot = nslot ? atoi(nslot) : 0;
         } else if (strcmp(cmd, "enumc") == 0) {
             char *csym = next_tok(&q), *ename = next_tok(&q), *val = next_tok(&q);
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
-            if (!c || !ename) { snprintf(errbuf, errlen, "orphan 'enumc' line"); return NULL; }
+            if (!c || !ename) { snprintf(errbuf, errlen, "orphan 'enumc' line"); return -1; }
+            last_sub = NULL;
             struct mc_enum_const *ec = (struct mc_enum_const *)calloc(1, sizeof *ec);
             ec->base.kind = MCN_ENUM_CONST;
             ec->base.is_external = 1;
@@ -377,7 +397,7 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
             *pp = (struct mc_node *)ec;
         } else if (strcmp(cmd, "param") == 0) {
             char *ty = next_tok(&q);
-            if (!last_sub) { snprintf(errbuf, errlen, "orphan 'param' line"); return NULL; }
+            if (!last_sub) { snprintf(errbuf, errlen, "orphan 'param' line"); return -1; }
             struct mc_param *pa = mk_param(parse_type(ty));
             struct mc_node **pp;
             if (last_sub->kind == MCN_OVERRIDE) pp = &((struct mc_override *)last_sub)->params;
@@ -389,9 +409,9 @@ static struct mc_node *parse_metadata(struct mc_lib *l, const char *buf, size_t 
              * 新版本编译器可能写入本版本不认识的表（注解表/泛型实例表等） */
         }
     }
-    if (!seen_header) { snprintf(errbuf, errlen, "missing MORTISE header line"); return NULL; }
+    if (!seen_header) { snprintf(errbuf, errlen, "missing MORTISE header line"); return -1; }
     l->path = path_out;
-    return head;
+    return 0;
 }
 
 /* ---------- 对外入口 ---------- */
@@ -424,13 +444,11 @@ int mc_lib_load(const char *path, char *errbuf, size_t errlen)
 
     struct mc_lib *l = (struct mc_lib *)calloc(1, sizeof *l);
     l->file = strdup(path);
-    l->decls = parse_metadata(l, meta, metalen, errbuf, errlen);
+    /* 解析期间边解析边把声明挂到 l->decls（`fld`/`mth`/`vtb`/`enumc` 要回查已解析的类）；
+     * 失败时整条链作废、不登记该库（空库是合法的：decls == NULL） */
+    int prc = parse_metadata(l, meta, metalen, errbuf, errlen);
     free(meta);
-    if (!l->decls) {
-        /* 允许「空库」（只有头/路径）：此时 decls 为 NULL 但不是错误 —— 只有解析失败才回错误
-         * 上面的解析函数在破损时返回 NULL 并写了 errbuf，故用 errbuf 是否为空区分 */
-        if (errbuf && errbuf[0]) return -1;
-    }
+    if (prc != 0) return -1;
     if (!l->path) {
         /* 元数据没有 path 行：退化为文件名（去目录与扩展名），保证 import 至少有个键 */
         const char *base = path;

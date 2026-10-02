@@ -80,7 +80,12 @@
 > （`__rethrow` 不改标签，原值语义继续传播）；以及**枚举 `extends` 父枚举的常量继承**（规范 7.4
 > 「子类自动继承父类成员」）——`Derived.A` 用**声明类** `Base` 发射的同一单例 `.LEN_Base_A`，
 > 子枚举不再合成重复的 `__value` 字段（否则 transform 读到错误偏移）。
-> 基线 **373 PASS / 12 SKIP / 0 FAIL**。
+> 随后一轮**独立对抗性复核**（复核方只读、在 /tmp 自建复现）确认了构建零警告、全绿、虚表布局一致、
+> 跨单元路径真实、枚举继承无重复字段、`__exc_kind` 完整；并在 `src/lib.c` 发现 4 处**健壮性缺陷**并全部修掉：
+> 节名偏移越界 `strcmp` → SIGSEGV、边界检查 `off+sz>n` 64 位回绕 → 越界读、解析期间不回查已解析的类
+> → 合法元数据被误判 `orphan 'fld'`、`fld/vtb/enumc` 未清 `last_sub` → stray `param` 静默改签名；
+> 新增 `make test-lib-robust`（畸形对象由 `tests/lib/craft_meta.py` 构造，4 例，验牙时 4 例全 FAIL）。
+> 基线 **377 PASS / 12 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；
@@ -252,6 +257,7 @@ make test-bounds   # 数组越界检查回归（--bounds-check，两条路径）
 make test-lib      # 库单元回归（--obj 出 ET_REL + 元数据段；两条路径链接后运行）
 make test-lib-consume # 库**消费侧**回归（--lib 读元数据；真正 Mortise 应用单元，两条路径 + 链接）
 make test-lib-sema # 库消费侧的语义负例（缺成员 / 错命名空间 / 跨 .lib 继承未实现）
+make test-lib-robust # 库元数据读取健壮性（4 个畸形 .o 用例；需 python3，无则跳过）
 ```
 
 命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--check`（语义检查）、

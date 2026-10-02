@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -181,6 +181,32 @@ test-lib-sema: $(BIN)
 	done; \
 	exit $$fail
 
+# ---- 库元数据读取的健壮性：畸形的 ET_REL / 元数据必须报错，不能读越界或误报 ----
+# `--lib` 处理的是**外部输入**（可能是损坏的 `.o`）：节名偏移越界、偏移/长度求和回绕、
+# 元数据行顺序、stray `param` 都不能让编译器崩溃或把合法元数据判成非法。
+# 畸形对象由 tests/lib/craft_meta.py 在原对象上打补丁构造（需要 python3；没有则跳过）。
+test-lib-robust: $(BIN)
+	@fail=0; \
+	mkdir -p build/librobust; \
+	printf 's32 main() { return 0; }\n' > build/librobust/app.mortise; \
+	$(BIN) --obj tests/lib/lib_math.mortise -o build/librobust/lib_math.o || { echo "FAIL(librob): emit lib"; exit 1; }; \
+	if ! command -v python3 > /dev/null 2>&1; then echo "SKIP(librob): 没有 python3，跳过畸形元数据用例"; exit 0; fi; \
+	python3 tests/lib/craft_meta.py build/librobust/lib_math.o build/librobust || { echo "FAIL(librob): craft"; exit 1; }; \
+	out=$$($(BIN) --check --lib build/librobust/badname.o build/librobust/app.mortise 2>&1); rc=$$?; \
+	if [ $$rc = 139 ]; then echo "FAIL(librob): 节名偏移越界把编译器打崩（SIGSEGV）"; fail=1; \
+	elif [ $$rc = 0 ]; then echo "PASS(librob): 节名偏移越界（跳过该节，未崩溃）"; \
+	else echo "PASS(librob): 节名偏移越界（干净报错：$$out）"; fi; \
+	out=$$($(BIN) --check --lib build/librobust/badoff.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q 'no .mortise metadata section' && echo "PASS(librob): 偏移/长度回绕被拒绝" \
+	  || { echo "FAIL(librob): 偏移回绕未被拒绝：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust/fld_after_cls.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q 'semantic check passed' && echo "PASS(librob): cls 之后的 fld 能回查到类" \
+	  || { echo "FAIL(librob): 合法元数据被误判：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust/stray_param.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q "orphan 'param'" && echo "PASS(librob): stray param 报 orphan" \
+	  || { echo "FAIL(librob): stray param 未被发现：$$out"; fail=1; }; \
+	exit $$fail
+
 # ---- 越界检查回归（--bounds-check，默认关闭）：tests/bounds/*.mortise + *.exit ----
 test-bounds: $(BIN)
 	@fail=0; \
@@ -259,4 +285,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema clean
+.PHONY: all test test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust clean
