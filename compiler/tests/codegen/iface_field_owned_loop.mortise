@@ -1,0 +1,19 @@
+/* interface-typed field holding a concrete object with a destructor */
+class Res { public s32[] p; public Res(s32 n) { s32 k = 2; this.p = new s32[k]; this.p[0] = n; } }
+interface I { s32 get(); }
+class C implements I {
+    public Res r;
+    public C(s32 n) { this.r = new Res(n); }
+    override I::get s32 get() { return this.r.p[0]; }
+}
+class H { public I i; public H() { } }
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        H h = new H();
+        h.i = new C(i);
+        if (h.i.get() != i) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

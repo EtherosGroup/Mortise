@@ -47,6 +47,7 @@ struct cg_field { char *name; const char *type_name; int offset; int size; int i
 struct cg_vmethod { char *name; char *def_class; int slot; struct cg_vmethod *next; };
 struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
+                  int drop_offset; const char *ext_drop;
                   struct cg_vmethod *vmethods; int nvmethods; int is_interface; struct cg_class *next; };
 
 /* 全局方法槽位表：保证接口与实现类的虚表槽位一致 */
@@ -770,7 +771,7 @@ static void build_class_layout(struct mc_class *c)
     cg->name = c->name;
     cg->symname = c->symname;   /* 类身份键（限定符号名）；find_class 两个键都接受 */
     cg->is_interface = (c->ckind == MCK_INTERFACE);
-    int off = 8;   /* 偏移 0 为虚表指针 */
+    int off = 16;                                /* [0] = 虚表指针、[8] = 动态 drop 指针 */
     int fidx = 0;
     /* 基类字段在前 */
     if (c->parent) {
@@ -806,11 +807,15 @@ static void build_class_layout(struct mc_class *c)
     cg->fields_size = (off + 7) & ~7;
     if (!class_is_copy(mc_key(c))) {
         /* 非复制类（堆对象）在字段末尾预留一个「拥有字段掩码」字（位 i 表示字段 i 拥有） */
-        cg->mask_offset = cg->fields_size; cg->has_mask = 1;
-        cg->alloc_size = cg->fields_size + 8;
+        cg->mask_offset = 16 + cg->fields_size; cg->has_mask = 1;
+        cg->alloc_size = 24 + cg->fields_size;
     } else {
-        cg->alloc_size = cg->fields_size;
+        cg->alloc_size = 16 + cg->fields_size;
     }
+    /* **动态 drop 指针固定在 [8]**（所有类一致）：字段静态类型是基类/接口时，只有运行期才知道
+     * 具体类 → 释放必须走对象自带的 `<类>$drop`；派生对象的拥有字段泄漏（复核 D5）
+     * 偏移固定才能让「按静态类型释放」的代码对任何具体类都取到正确的函数指针 */
+    cg->drop_offset = 8;
     cg->size = cg->alloc_size;
     cg->next = g_classes;
     g_classes = cg;
@@ -900,6 +905,28 @@ static const char *vt_sym(const char *name)
     v->sym = (char *)malloc(n);
     snprintf(v->sym, n, "%s$VT", cn);
     v->next = g_vtsyms; g_vtsyms = v;
+    return v->sym;
+}
+
+/* 动态 drop 符号：`<类发射符号名>$drop`（外部类优先用元数据里的符号；未知返回 NULL → 该对象
+ * 的 drop 槽存 0，释放时跳过 drop 只 __free，属于「不崩溃但会漏内层」的退路） */
+static const char *drop_sym(const char *name)
+{
+    if (!name) return NULL;
+    struct cg_class *cg = find_class(name);
+    if (cg && cg->ext_drop) return cg->ext_drop;      /* 外部类：元数据里的 drop 符号 */
+    struct mc_class *mc = find_mc_class(name);
+    if (mc && mc->base.is_external) return NULL;      /* 库类且元数据没带 → 退路（存 0，跳过 drop） */
+    const char *cn = csym(name);
+    static struct cg_vtsym *drops = NULL;    /* 独立缓存：不能与 vt_sym 共用（同名键会互相命中） */
+    for (struct cg_vtsym *v = drops; v; v = v->next)
+        if (strcmp(v->cls, cn) == 0) return v->sym;
+    struct cg_vtsym *v = (struct cg_vtsym *)calloc(1, sizeof *v);
+    size_t n = strlen(cn) + 6;
+    v->cls = strdup(cn);
+    v->sym = (char *)malloc(n);
+    snprintf(v->sym, n, "%s$drop", cn);
+    v->next = drops; drops = v;
     return v->sym;
 }
 
@@ -1133,8 +1160,11 @@ static void collect_external_classes(void)
             cg->fields_size = mc->ext_fields_size;
             cg->alloc_size = mc->ext_alloc_size;
             cg->size = cg->alloc_size;
-            cg->mask_offset = mc->is_copy ? 0 : mc->ext_fields_size;
+            /* 布局与本地类一致：字段区从 16 起（[0]=虚表、[8]=动态 drop），掩码在字段区之后 */
+            cg->mask_offset = mc->is_copy ? 0 : 16 + mc->ext_fields_size;
             cg->has_mask = !mc->is_copy;
+            cg->drop_offset = 8;
+            cg->ext_drop = mc->ext_drop;
             for (const struct mc_node *m = mc->members; m; m = m->next) {
                 if (m->kind == MCN_FIELD) {
                     const struct mc_member *f = (const struct mc_member *)m;
@@ -1677,8 +1707,8 @@ static int alloc_anon(struct cg_func *f, int size)
 static void emit_zero_payload(struct buf *b, int size)
 {
     if (size <= 0) return;
-    int end = 8 + size;                     /* 跳过虚表指针 */
-    int off = 8;
+    int end = 16 + size;                    /* 跳过虚表指针与动态 drop 指针 */
+    int off = 16;
     for (; off + 8 <= end; off += 8) bfmt(b, "    mov qword ptr [rax%+d], 0\n", off);
     if (end - off >= 4) { bfmt(b, "    mov dword ptr [rax%+d], 0\n", off); off += 4; }
     if (end - off >= 2) { bfmt(b, "    mov word ptr [rax%+d], 0\n", off); off += 2; }
@@ -1770,6 +1800,60 @@ static int same_member_place(const struct mc_node *l, const struct mc_node *r)
     return 0;
 }
 
+/* 发射一个类的**动态 drop** 函数 `<类>$drop`（rdi = 对象）：按自己的布局释放拥有字段
+ * 字段是拥有类/复制类时**动态**取子对象的 drop（`[子对象+8]`）→ 静态类型是基类/接口也没问题（复核 D5）；
+ * 递归在运行期进行（不再编译期展开，复核 D6 的深度上限问题随之消失）
+ * 帧：[rbp-8]、[rbp-16] 为保存的 rbx；[rbp-24]=对象、[rbp-32]=字段值（调用破坏寄存器，逐次重取） */
+static void emit_class_drop(struct buf *b, struct cg_class *c)
+{
+    if (!c || c->is_interface) return;
+    const char *ds = drop_sym(cg_key(c));
+    if (!ds) return;
+    bfmt(b, ".global %s\n%s:\n", ds, ds);
+    braw(b, "    push rbp\n    mov rbp, rsp\n    push rbx\n    push rbx\n    sub rsp, 16\n");
+    braw(b, "    mov [rbp-24], rdi\n");
+    /* 用户析构先跑：任何「动态 drop」都自带 dtor，父类/数组元素无需知道子类的 dtor */
+    if (class_has_dtor(cg_key(c))) bfmt(b, "    call %s_dtor\n", csym(cg_key(c)));
+    for (struct cg_field *f = c->fields; f; f = f->next) {
+        int copyf = f->type_name && class_is_copy(f->type_name);
+        int owned = 0;
+        if (f->is_array) owned = 1;
+        else if (copyf) owned = 1;
+        else if (f->type_name && find_class(f->type_name) && !class_is_enum(f->type_name)) owned = 1;
+        if (!owned) continue;
+        int sk = g_seq++;
+        if (c->has_mask && !copyf) {
+            braw(b, "    mov rax, [rbp-24]\n");
+            bfmt(b, "    mov rdx, [rax%+d]\n", c->mask_offset);
+            bfmt(b, "    mov ecx, %d\n", 1 << f->idx);
+            braw(b, "    test rdx, rcx\n");
+            bfmt(b, "    jz .Ldp%d\n", sk);
+        }
+        braw(b, "    mov rax, [rbp-24]\n");
+        bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
+        braw(b, "    test rdi, rdi\n");
+        bfmt(b, "    jz .Ldp%d\n", sk);
+        if (f->is_array) {
+            braw(b, "    mov [rbp-32], rdi\n");
+            if (f->arr_type && type_element_needs_release(f->arr_type))
+                emit_release_elem_loop(b, g_seq++, -32, f->arr_type->elem, -1);
+            braw(b, "    mov rdi, [rbp-32]\n");
+            emit_free_array(b, "rdi");
+        } else {
+            braw(b, "    mov [rbp-32], rdi\n");
+            braw(b, "    mov rax, [rdi+8]\n");        /* 子对象的动态 drop（固定偏移 8） */
+            braw(b, "    test rax, rax\n");
+            bfmt(b, "    jz .Ldpn%d\n", sk);
+            braw(b, "    call rax\n");
+            bfmt(b, ".Ldpn%d:\n", sk);
+            braw(b, "    mov rdi, [rbp-32]\n");
+            braw(b, "    call __free\n");
+        }
+        bfmt(b, ".Ldp%d:\n", sk);
+    }
+    braw(b, "    lea rsp, [rbp-16]\n    pop rbx\n    pop rbx\n    pop rbp\n    ret\n");
+}
+
 static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg_class *c, struct cg_field *fd, int objoff)
 {
     int skip = g_seq++;
@@ -1794,25 +1878,23 @@ static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg
             bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
         }
         emit_free_array(b, "rdi");
-    } else if (!copyf && class_has_dtor(fd->type_name) == 0 && g_drop_depth < MC_DROP_MAX_DEPTH) {
-        /* 拥有类字段（无析构）：完整销毁以释放它的嵌套拥有字段 */
-        struct cg_var *tv = add_var(f, "__objfld", 8, NULL, NULL);
-        bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
-        bfmt(b, "    mov rax, [rax%+d]\n", fd->offset);
-        bfmt(b, "    mov [rbp%+d], rax\n", tv->offset);
-        struct cg_var tmp2 = {0};
-        tmp2.offset = tv->offset;
-        tmp2.type_name = fd->type_name;
-        tmp2.needs_dtor = 0;
-        g_drop_depth++;
-        emit_destroy_var(b, f, &tmp2);
-        g_drop_depth--;
     } else {
-        if (!copyf && class_has_dtor(fd->type_name)) {
-            bfmt(b, "    call %s_dtor\n", csym(fd->type_name));
+        /* 动态 drop（子对象 [8]）：已含子类自己的 ~dtor 与字段释放 → 静态类型是基类/接口也正确 */
+        {
+            int nd = g_seq++;
             bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
-            bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
+            bfmt(b, "    mov rax, [rax%+d]\n", fd->offset);
+            braw(b, "    test rax, rax\n");
+            bfmt(b, "    jz .Lrd%d\n", nd);
+            braw(b, "    mov rdi, rax\n");
+            braw(b, "    mov rax, [rdi+8]\n");
+            braw(b, "    test rax, rax\n");
+            bfmt(b, "    jz .Lrd%d\n", nd);
+            braw(b, "    call rax\n");
+            bfmt(b, ".Lrd%d:\n", nd);
         }
+        bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
+        bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
         braw(b, "    call __free\n");
     }
     if (c->has_mask) {
@@ -1822,66 +1904,6 @@ static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg
     bfmt(b, ".Lr%d:\n", skip);
 }
 
-static void emit_drop_owned_fields(struct buf *b, struct cg_func *fn, struct cg_class *c, int voff)
-{
-    if (!c || !c->has_mask) return;
-    for (struct cg_field *f = c->fields; f; f = f->next) {
-        int copy_field = f->type_name && class_is_copy(f->type_name);
-        int ownedable = 0; const char *cls = NULL;
-        if (f->is_array) ownedable = 1;                                /* 数组字段：堆数组基址 */
-        else if (copy_field) ownedable = 1;                            /* 复制类字段：私有块，无析构 */
-        else if (f->type_name && find_class(f->type_name)) { ownedable = 1; cls = f->type_name; }
-        if (!ownedable) continue;
-        int j = g_seq++;
-        /* 每轮都从栈槽重取对象指针：`__free` 会破坏 rax */
-        bfmt(b, "    mov rax, [rbp%+d]\n", voff);
-        if (!copy_field) {
-            /* 掩码位只对「拥有类字段」有意义；复制类字段的位在赋值时被清（规范 10.4 无所有权） */
-            bfmt(b, "    mov rdx, [rax%+d]\n", c->mask_offset);
-            bfmt(b, "    mov ecx, %d\n", 1 << f->idx);
-            braw(b, "    test rdx, rcx\n");
-            bfmt(b, "    jz .Ld%d\n", j);
-        }
-        if (f->is_array && f->arr_type && type_element_needs_release(f->arr_type)) {
-            /* 数组字段的元素（拥有类/复制类）也要逐个释放：先存进临时槽供释放循环使用 */
-            bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
-            braw(b, "    test rdi, rdi\n");
-            bfmt(b, "    jz .Ld%d\n", j);
-            struct cg_var *tv = add_var(fn, "__arrfld", 8, NULL, NULL);
-            bfmt(b, "    mov [rbp%+d], rdi\n", tv->offset);
-            emit_release_elem_loop(b, g_seq++, tv->offset, f->arr_type->elem, -1);
-            bfmt(b, "    mov rax, [rbp%+d]\n", voff);
-        }
-        bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
-        braw(b, "    test rdi, rdi\n");
-        bfmt(b, "    jz .Ld%d\n", j);
-        if (!f->is_array && cls && g_drop_depth < MC_DROP_MAX_DEPTH) {
-            /* 拥有类字段：走完整销毁（~dtor → 该类的嵌套 drop 胶水 → __free），
-             * 嵌套容器（A 持 B、B 持数组）里 B 的拥有字段不会被释放 */
-            struct cg_var *tv = add_var(fn, "__objfld", 8, NULL, NULL);
-            bfmt(b, "    mov rax, [rbp%+d]\n", voff);
-            bfmt(b, "    mov rax, [rax%+d]\n", f->offset);
-            bfmt(b, "    mov [rbp%+d], rax\n", tv->offset);
-            struct cg_var tmp = {0};
-            tmp.offset = tv->offset;
-            tmp.type_name = cls;
-            tmp.needs_dtor = class_has_dtor(cls);
-            g_drop_depth++;
-            emit_destroy_var(b, fn, &tmp);
-            g_drop_depth--;
-        } else {
-            if (cls && class_has_dtor(cls)) {
-                bfmt(b, "    call %s_dtor\n", csym(cls));
-                bfmt(b, "    mov rax, [rbp%+d]\n", voff);
-                bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
-            }
-            if (f->is_array) emit_free_array(b, "rdi");   /* 数组字段：基址比块首多 16 */
-            else braw(b, "    call __free\n");
-        }
-        bfmt(b, ".Ld%d:\n", j);
-    }
-}
-
 /* 逐个释放「拥有类元素」数组的元素槽（槽为指向堆对象的 8B 指针）：
  * 带析构类先 `call ~dtor` 再 __free 对象块，无析构类只 __free；未赋值/已释放的空槽跳过
  * 下标记在 rbx（被调用方保护），每轮从变量栈槽重取基址——~dtor/__free 是函数调用，会破坏 rax/rcx/rdx
@@ -1889,7 +1911,6 @@ static void emit_drop_owned_fields(struct buf *b, struct cg_func *fn, struct cg_
  * 进入与退出时 rax 均可能被破坏，调用方需要时自行重取 */
 static void emit_release_elem_loop(struct buf *b, int id, int voff, const struct mc_type *elem, int cnt)
 {
-    const char *etn = class_type_name(elem);
     int hasd = type_has_dtor(elem);
     braw(b, "    xor rbx, rbx\n");                    /* rbx = 下标 i */
     bfmt(b, ".LE%d:\n", id);
@@ -1905,12 +1926,16 @@ static void emit_release_elem_loop(struct buf *b, int id, int voff, const struct
     braw(b, "    test rdi, rdi\n");
     bfmt(b, "    jz .LX%d\n", id);
     if (hasd) {
-        /* 保存/恢复下标：~dtor 体内部可能又跑同类元素释放循环（嵌套），或用 __throw 回绕（__throw 也用 rbx），
-         * 而 r0–r7 里只有 rbx 是被调用方保护的 → 必须显式跨调用保护；外层下标丢失（漏释放/重复释放）
+        /* 保存/恢复下标：元素的 drop（含其 dtor）内部可能再跑同类元素释放循环（嵌套），或用 __throw
+         * 回绕（__throw 也用 rbx），而 r0–r7 里只有 rbx 被调用方保护 → 必须显式跨调用保护
          * 用 16 字节栈槽保持调用前的 16 字节对齐；异常回绕会由 try 落地 handler 从 try 帧恢复 rsp */
         braw(b, "    sub rsp, 16\n");
         braw(b, "    mov [rsp], rbx\n");
-        bfmt(b, "    call %s_dtor\n", csym(etn));
+        braw(b, "    mov rax, [rdi+8]\n");            /* 元素的动态 drop（已含其 ~dtor） */
+        braw(b, "    test rax, rax\n");
+        bfmt(b, "    jz .LXd%d\n", id);
+        braw(b, "    call rax\n");
+        bfmt(b, ".LXd%d:\n", id);
         braw(b, "    mov rbx, [rsp]\n");
         braw(b, "    add rsp, 16\n");
         bfmt(b, "    mov rax, [rbp%+d]\n", voff);     /* 重取基址 */
@@ -1939,6 +1964,7 @@ static void emit_free_array(struct buf *b, const char *reg)
 
 static void emit_destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
 {
+    (void)f;   /* 释放不再内联展开 drop（改为调用对象自带的动态 drop），f 仅为调用点一致性保留 */
     int id = g_seq++;
     bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);
     bfmt(b, "    test rax, rax\n");
@@ -1958,14 +1984,18 @@ static void emit_destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
             bfmt(b, "    mov rdi, rax\n");
             emit_free_array(b, "rdi");
         } else {
-            /* 类对象：先用户析构（若有），再按掩码释放拥有的字段（drop 胶水），再 __free 对象块 */
-            if (v->needs_dtor) {
-                bfmt(b, "    mov rdi, rax\n");
-                bfmt(b, "    call %s_dtor\n", csym(v->type_name));
+            /* **动态 drop**：对象自带 `<类>$drop`（固定 [obj+8]）→ 静态类型是基类/接口也能释放到
+             * 具体类的拥有字段（复核 D5），且递归在运行期（复核 D6 的深度问题不再存在） */
+            {
+                int nd = g_seq++;
                 bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);
+                braw(b, "    mov rax, [rax+8]\n");
+                braw(b, "    test rax, rax\n");
+                bfmt(b, "    jz .Lnd%d\n", nd);
+                bfmt(b, "    mov rdi, [rbp%+d]\n", v->offset);
+                braw(b, "    call rax\n");
+                bfmt(b, ".Lnd%d:\n", nd);
             }
-            struct cg_class *oc = v->type_name ? find_class(v->type_name) : NULL;
-            if (oc && oc->has_mask) emit_drop_owned_fields(b, f, oc, v->offset);
             bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);
             bfmt(b, "    mov rdi, rax\n");
             braw(b, "    call __free\n");
@@ -2901,6 +2931,11 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         braw(b, "    call __alloc\n");
                         bfmt(b, "    lea rcx, [%s]\n", vt_sym(lt->name));
                         braw(b, "    mov [rax], rcx\n");
+                        {
+                            const char *ds = drop_sym(lt->name);
+                            if (ds) { bfmt(b, "    lea rcx, [%s]\n", ds); braw(b, "    mov [rax+8], rcx\n"); }
+                            else braw(b, "    mov qword ptr [rax+8], 0\n");
+                        }
                         bfmt(b, "    mov rcx, [rbp%+d]\n", taddr);
                         braw(b, "    mov [rcx], rax\n");
                         bfmt(b, ".L%d:\n", lhave);
@@ -3683,6 +3718,11 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     /* 设置虚表指针，并清零「拥有字段掩码」 */
                     bfmt(b, "    lea rcx, [%s]\n", vt_sym(cn));
                     bfmt(b, "    mov [rax], rcx\n");
+                    {   /* 动态 drop 指针固定在 [8]（外部类用元数据符号；未知则 0 → 退路） */
+                        const char *ds = drop_sym(cn);
+                        if (ds) { bfmt(b, "    lea rcx, [%s]\n", ds); braw(b, "    mov [rax+8], rcx\n"); }
+                        else braw(b, "    mov qword ptr [rax+8], 0\n");
+                    }
                     emit_zero_payload(b, c->fields_size);
                     if (c->has_mask) bfmt(b, "    mov qword ptr [rax%+d], 0\n", c->mask_offset);
                     if (has_ctor) {
@@ -4425,6 +4465,11 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 bfmt(b, "    lea rax, [rbp%+d]\n", ooff);
                 bfmt(b, "    lea rcx, [%s]\n", vt_sym(v->type->name));
                 braw(b, "    mov [rax], rcx\n");
+                {
+                    const char *ds = drop_sym(v->type->name);
+                    if (ds) { bfmt(b, "    lea rcx, [%s]\n", ds); braw(b, "    mov [rax+8], rcx\n"); }
+                    else braw(b, "    mov qword ptr [rax+8], 0\n");
+                }
                 bfmt(b, "    mov [rbp%+d], rax\n", cv->offset);
             }
             /* 复制类型初始化：`new T(...)` 直接用其结果（已是独立对象）；
@@ -5319,7 +5364,8 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 snprintf(line, sizeof line, "impl %s %s", sym, ik);
                 meta_emit_line(b, line);
             }
-        snprintf(line, sizeof line, "vtb %s %s %d", sym, vt_sym(mc_key(c)), g_gmethod_count);
+        snprintf(line, sizeof line, "vtb %s %s %d %s", sym, vt_sym(mc_key(c)), g_gmethod_count,
+                 drop_sym(mc_key(c)) ? drop_sym(mc_key(c)) : "-");
         meta_emit_line(b, line);
     }
 }
@@ -5545,6 +5591,11 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             braw(b, "    .quad 0\n");
         }
     }
+
+    /* 每个类的**动态 drop** 函数（代码段）：释放拥有字段时按对象自带指针动态分派，
+     * 静态类型是基类/接口也能释放到具体类的字段（复核 D5），且递归在运行期（D6） */
+    braw(b, ".section .text\n");
+    for (struct cg_class *c = g_classes; c; c = c->next) emit_class_drop(b, c);
 
     /* `.mortise` 元数据段（规范 15.4.4）：只在库单元发射（可执行文件不需要导出元数据）
      * 放在最后：它切换段到 .mortise，后面不能再有其它发射 */

@@ -477,12 +477,13 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             }
             last_sub = (struct mc_node *)m;
         } else if (strcmp(cmd, "vtb") == 0) {
-            char *csym = next_tok(&q), *vtsym = next_tok(&q), *nslot = next_tok(&q);
+            char *csym = next_tok(&q), *vtsym = next_tok(&q), *nslot = next_tok(&q), *dropsym = next_tok(&q);
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
             if (!c) { snprintf(errbuf, errlen, "orphan 'vtb' line"); return -1; }
             last_sub = NULL;
             c->ext_vtsym = vtsym ? strdup(vtsym) : NULL;
+            c->ext_drop = (dropsym && strcmp(dropsym, "-") != 0) ? strdup(dropsym) : NULL;
             if (parse_num(nslot, 0, 4096, &c->ext_nslot) != 0) {
                 snprintf(errbuf, errlen, "implausible vtable slot count '%s' in 'vtb' line", nslot ? nslot : "-");
                 return -1;
