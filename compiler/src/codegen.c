@@ -43,7 +43,7 @@ static void bfmt(struct buf *b, const char *fmt, ...)
 }
 
 /* ---------- 类布局 ---------- */
-struct cg_field { char *name; const char *type_name; int offset; int size; int idx; struct cg_field *next; };
+struct cg_field { char *name; const char *type_name; int offset; int size; int idx; int is_array; struct cg_field *next; };
 struct cg_vmethod { char *name; char *def_class; int slot; struct cg_vmethod *next; };
 struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
@@ -791,6 +791,7 @@ static void build_class_layout(struct mc_class *c)
         nf->name = strdup(f->name); nf->offset = off; nf->size = sz; nf->idx = fidx++;
         /* 字段类键 = 解析出的类的符号名（`class_type_name` 优先 `resolved`）；
          * 源码名会命中同名类的另一个，析构/释放路径随之调用错误的 dtor */
+        nf->is_array = (f->type && f->type->tkind == MT_ARRAY);
         nf->type_name = (f->type && f->type->tkind == MT_PRIMARY) ? strdup(class_type_name(f->type)) : NULL;
         nf->next = cg->fields; cg->fields = nf;
         off += sz;
@@ -955,7 +956,11 @@ static int type_is_owned_cls(const struct mc_type *t)
 static int type_element_needs_release(const struct mc_type *t)
 {
     if (!t || t->tkind != MT_ARRAY || !t->elem) return 0;
-    return type_has_dtor(t->elem) || type_is_owned_cls(t->elem);
+    if (type_has_dtor(t->elem) || type_is_owned_cls(t->elem)) return 1;
+    /* 复制类型元素：元素槽持有自己的私有块（赋值时逐位拷贝进该块），需逐元素 __free；
+     * 该判定同时决定「数组分配时是否清零元素槽」（不清零会让「槽为 0 才分配」读到残留指针） */
+    const char *en = class_type_name(t->elem);
+    return en && class_is_copy(en);
 }
 
 /* def_class == NULL 表示「该槽位没有实现」（抽象方法）：虚表槽发射 0，
@@ -1075,13 +1080,14 @@ static void build_vtables(void)
 struct cg_extpair { struct cg_class *cg; struct mc_class *mc; int merged; struct cg_extpair *next; };
 static struct cg_extpair *g_extpairs = NULL;
 
-static void ext_add_field(struct cg_class *cg, const char *name, int off, int sz, const char *tname)
+static void ext_add_field(struct cg_class *cg, const char *name, int off, int sz, const char *tname, int is_array)
 {
     struct cg_field *f = (struct cg_field *)calloc(1, sizeof *f);
     f->name = strdup(name);
     f->offset = off;
     f->size = sz;
     f->idx = 0;
+    f->is_array = is_array;
     f->type_name = tname ? strdup(tname) : NULL;
     f->next = cg->fields;
     cg->fields = f;
@@ -1125,7 +1131,8 @@ static void collect_external_classes(void)
                 if (m->kind == MCN_FIELD) {
                     const struct mc_member *f = (const struct mc_member *)m;
                     const char *tn = (f->type && f->type->tkind == MT_PRIMARY) ? class_type_name(f->type) : NULL;
-                    ext_add_field(cg, f->name, f->ext_offset, f->ext_size, tn);
+                    ext_add_field(cg, f->name, f->ext_offset, f->ext_size, tn,
+                                  f->type && f->type->tkind == MT_ARRAY);
                     cg->nfields++;
                 } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
                     const struct mc_member *mm = (const struct mc_member *)m;
@@ -1155,7 +1162,7 @@ static void collect_external_classes(void)
                 if (q->cg == base && !q->merged) { base_pending = 1; break; }
             if (base_pending) continue;
             for (struct cg_field *f = base->fields; f; f = f->next)
-                ext_add_field(p->cg, f->name, f->offset, f->size, f->type_name);
+                ext_add_field(p->cg, f->name, f->offset, f->size, f->type_name, f->is_array);
             for (struct cg_vmethod *vm = base->vmethods; vm; vm = vm->next)
                 if (!ext_has_vmethod(p->cg, vm->name)) ext_add_vmethod(p->cg, vm->name, vm->slot, vm->def_class);
             p->merged = 1;
@@ -1667,6 +1674,8 @@ static void emit_zero_payload(struct buf *b, int size)
     if (end - off >= 1) bfmt(b, "    mov byte ptr [rax%+d], 0\n", off);
 }
 
+static void emit_free_array(struct buf *b, const char *reg);
+
 /* drop 胶水：析构类对象前，释放其「拥有」的字段（每对象掩码 mask_offset 的位 i 表示字段 i 拥有）
  * 进入时 rax=对象指针；voff 为该对象变量的栈槽偏移（重取对象指针用）
  * 拥有字段类型：数组（__free）或非复制类（按其析构/自由对象释放；带析构则先 call ~dtor） */
@@ -1676,9 +1685,9 @@ static void emit_drop_owned_fields(struct buf *b, struct cg_class *c, int voff)
     for (struct cg_field *f = c->fields; f; f = f->next) {
         int copy_field = f->type_name && class_is_copy(f->type_name);
         int ownedable = 0; const char *cls = NULL;
-        if (!f->type_name) ownedable = 1;                              /* 数组字段 */
+        if (f->is_array) ownedable = 1;                                /* 数组字段：堆数组基址 */
         else if (copy_field) ownedable = 1;                            /* 复制类字段：私有块，无析构 */
-        else if (find_class(f->type_name)) { ownedable = 1; cls = f->type_name; }
+        else if (f->type_name && find_class(f->type_name)) { ownedable = 1; cls = f->type_name; }
         if (!ownedable) continue;
         int j = g_seq++;
         /* 每轮都从栈槽重取对象指针：`__free` 会破坏 rax */
@@ -1698,7 +1707,8 @@ static void emit_drop_owned_fields(struct buf *b, struct cg_class *c, int voff)
             bfmt(b, "    mov rax, [rbp%+d]\n", voff);
             bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
         }
-        braw(b, "    call __free\n");
+        if (f->is_array) emit_free_array(b, "rdi");     /* 数组字段：基址比块首多 16 */
+        else braw(b, "    call __free\n");
         bfmt(b, ".Ld%d:\n", j);
     }
 }
@@ -1751,6 +1761,13 @@ static void emit_release_elem_loop(struct buf *b, int id, int voff, const struct
  * 供异常回绕 handler 使用：运行时会话作用域在抛出点可能仍是打开的（slot 值在运行时判定）
  * move 语义：某变量被赋值/传参/返回后，其槽位被置 0（所有权已转移），
  * 此处读取槽位并跳过已转移的（避免重复析构/释放/双重 free） */
+/* 释放运行时数组块：数组基址 = 块首+16（块首+8 存元素个数），而 __free 期望块首+8 */
+static void emit_free_array(struct buf *b, const char *reg)
+{
+    bfmt(b, "    lea %s, [%s-8]\n", reg, reg);
+    braw(b, "    call __free\n");
+}
+
 static void emit_destroy_var(struct buf *b, struct cg_var *v)
 {
     int id = g_seq++;
@@ -1763,14 +1780,14 @@ static void emit_destroy_var(struct buf *b, struct cg_var *v)
     } else if (v->is_arr_owned && v->type && type_element_needs_release(v->type)) {
         /* 运行时数组持有拥有类元素（元素槽为指向堆对象的指针，8B）：逐个非空槽释放 */
         emit_release_elem_loop(b, id, v->offset, v->type->elem, -1);
-        bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);   /* 重取数组块指针 */
+        bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);   /* 重取数组基址 */
         bfmt(b, "    mov rdi, rax\n");
-        braw(b, "    call __free\n");
+        emit_free_array(b, "rdi");
     } else {
         if (v->is_arr_owned) {
-            /* 无析构数组块：仅 __free */
+            /* 无析构数组块：仅 __free（基址需 -8 才是块首+8） */
             bfmt(b, "    mov rdi, rax\n");
-            braw(b, "    call __free\n");
+            emit_free_array(b, "rdi");
         } else {
             /* 类对象：先用户析构（若有），再按掩码释放拥有的字段（drop 胶水），再 __free 对象块 */
             if (v->needs_dtor) {
@@ -2948,7 +2965,8 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         if (c->has_mask) {
                             int bit = 1 << fd->idx;
                             const char *ftn = fd->type_name;
-                            int is_obj_field = ftn && find_class(ftn) && !class_is_copy(ftn);
+                            int is_obj_field = (fd->is_array) ||
+                                               (ftn && find_class(ftn) && !class_is_copy(ftn));
                             struct cg_var *src = NULL;
                             if (is_obj_field && a->r->kind == MCN_IDENT)
                                 src = find_var(f, ((struct mc_ident *)a->r)->name);
