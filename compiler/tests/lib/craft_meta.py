@@ -13,6 +13,8 @@
   stray_param.o    `mth` → `fld` → 多出来的 `param`                → 必须报 orphan 'param'
   slotconflict.o   两个类里的同名方法给了**不同的槽号**            → 码生必须报 vtable slot conflict
   badimpl.o        `impl` 行少了接口符号                        → 必须报 malformed 'impl' line
+  hugeslot.o       `mth` 的槽号是天文数字                        → 必须干净拒绝（曾让码生 SIGSEGV）
+  hugevtb.o        `vtb` 的槽数是天文数字                        → 同上
 """
 import os
 import struct
@@ -93,6 +95,24 @@ def main():
                "mth B method value 9 B_value s32 0\n"
                "vtb A A$VT 2\n"
                "vtb B B$VT 2")
+
+    # 7) 天文数字的槽号/槽数（元数据是不可信输入）→ 必须干净拒绝，不能让码生循环到崩溃
+    write_meta("hugeslot.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.hugeslot\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "mth A method bump 2000000000 A_bump s32 1\n"
+               "  param s32\n"
+               "vtb A A$VT 2")
+    write_meta("hugevtb.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.hugevtb\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "mth A method bump 0 A_bump s32 1\n"
+               "  param s32\n"
+               "vtb A A$VT 2000000000")
 
     # 6) 畸形的 `impl` 行（缺接口符号）→ 解析器必须报错而不是跳过
     write_meta("badimpl.o",

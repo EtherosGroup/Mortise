@@ -1,0 +1,8 @@
+/* 见 nsclass_generic_a.mortise：同名类、不同 namespace（布局不同，用来暴露取错类） */
+package demo;
+namespace beta;
+
+public class Item {
+    public s32 pad;
+    public Item(s32 x) { this.pad = x * 100; }
+}

@@ -1,0 +1,12 @@
+/* H1 回归：与 nsclass_field_alpha 里的 Item **同名**（不同 namespace），本类带析构且布局不同
+ * 字段类型是 alpha::Item 的那个类**不能**因为源码名相同就调用本类的 dtor */
+package demo;
+namespace beta;
+
+public class Item {
+    public s32 pad1;
+    public s32 pad2;
+    public char[] arr;
+    public Item(s32 x) { this.pad1 = x; this.arr = new char[x + 8]; }
+    public ~Item() { this.arr[0] = 7; }
+}

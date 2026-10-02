@@ -117,6 +117,7 @@ struct mc_param {
     struct mc_type *type;
     char *name;
     int   varargs;
+    int   has_bound;   /* 泛型类型参数：`type` 是显式 `extends` 约束（不是参数自身） */
 };
 
 struct mc_annot_use {

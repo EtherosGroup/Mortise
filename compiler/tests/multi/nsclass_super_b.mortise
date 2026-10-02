@@ -1,0 +1,9 @@
+/* 见 nsclass_super_a.mortise：**同名**但不同 namespace 的另一个 Base（成员完全不同） */
+package demo;
+namespace beta;
+
+public class Base {
+    public s32 b1;
+    public Base(s32 v) { this.b1 = v * 100; }
+    public s32 bv() { return 22; }
+}

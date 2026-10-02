@@ -246,6 +246,50 @@ static struct mc_class *find_ext_class_by_name(struct mc_lib *l, const char *nam
     return NULL;
 }
 
+/* 解析元数据里的整数（槽号 / 槽数 / 字段偏移大小）：非数字、有残留字符、或超出合理范围
+ * → 返回 -1（调用方报错）。**元数据是不可信输入**：不设上限会让码生循环到天文数字并崩溃 */
+static int parse_num(const char *s, int allow_neg, int max, int *out)
+{
+    if (!s || !*s) return -1;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (!end || *end) return -1;          /* 有非数字残留 */
+    if (v < 0) {
+        if (!allow_neg || v < -1) return -1;   /* 只允许 -1（= 非虚方法，没有槽位） */
+    } else if (v > max) {
+        return -1;
+    }
+    *out = (int)v;
+    return 0;
+}
+
+/* 外部声明里的**类型**：把同库中的类按源码名解析并盖章（`mc_type.resolved`）
+ * 导入方的 `class_type_name`（码生）/`type_compatible`（sema）因此按**类身份**走，
+ * 不会因为两个 namespace 里有同名类而取错（H1/H2/H5 的共同根因之一） */
+static void stamp_ext_type(struct mc_lib *l, struct mc_type *t)
+{
+    if (!t) return;
+    if (t->tkind == MT_PRIMARY) {
+        if (t->name && !t->resolved) t->resolved = find_ext_class_by_name(l, t->name);
+        if (t->generics)
+            for (struct mc_node *g = t->generics->params; g; g = g->next)
+                stamp_ext_type(l, ((struct mc_param *)g)->type);
+    } else {
+        stamp_ext_type(l, t->elem);
+    }
+}
+
+static void stamp_ext_member(struct mc_lib *l, const struct mc_node *m)
+{
+    if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_CONSTRUCTOR ||
+        m->kind == MCN_DESTRUCTOR || m->kind == MCN_TRANSFORM || m->kind == MCN_FROM) {
+        const struct mc_member *mm = (const struct mc_member *)m;
+        stamp_ext_type(l, mm->type);
+        for (const struct mc_node *p = mm->params; p; p = p->next)
+            stamp_ext_type(l, ((struct mc_param *)p)->type);
+    }
+}
+
 /* 解析一段 `.mortise` 文本（NUL 分隔的行）
  * **边解析边挂到 `l->decls`**（而不是解析完再赋值）：`fld`/`mth`/`vtb`/`enumc` 行只带类符号名，
  * 需要回查**已经解析过的**类；若等函数返回后再赋值，解析期间 `l->decls` 恒为 NULL →
@@ -368,8 +412,12 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             struct mc_member *f = mk_member(MCN_FIELD);
             f->name = strdup(fname);
             f->type = parse_type(ty);
-            f->ext_offset = off ? atoi(off) : 0;
-            f->ext_size = sz ? atoi(sz) : 0;
+            if (parse_num(off, 0, 1 << 20, &f->ext_offset) != 0 ||
+                parse_num(sz, 0, 1 << 20, &f->ext_size) != 0) {
+                snprintf(errbuf, errlen, "implausible field layout '%s'/'%s' in 'fld' line",
+                         off ? off : "-", sz ? sz : "-");
+                return -1;
+            }
             f->access = parse_access(vis);   /* 成员级访问修饰符（规范 6.2）；缺省 = 同 package */
             f->base.src_file = l->path ? l->path : l->file;
             /* 追加到类成员链尾（析构占位可能已在链上） */
@@ -392,7 +440,10 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             else m = mk_member(MCN_METHOD);   /* method / abstract */
             m->name = strdup(mname);
             m->type = parse_type(ret);
-            m->ext_slot = slot ? atoi(slot) : -1;
+            if (parse_num(slot, 1, 4096, &m->ext_slot) != 0) {
+                snprintf(errbuf, errlen, "implausible vtable slot '%s' in 'mth' line", slot ? slot : "-");
+                return -1;
+            }
             if (msym && strcmp(msym, "-") != 0) m->symname = strdup(msym);
             m->is_abstract = (strcmp(kind, "abstract") == 0);
             m->access = parse_access(vis);   /* 成员级访问修饰符（规范 6.2）；缺省 = 同 package */
@@ -424,7 +475,10 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             if (!c) { snprintf(errbuf, errlen, "orphan 'vtb' line"); return -1; }
             last_sub = NULL;
             c->ext_vtsym = vtsym ? strdup(vtsym) : NULL;
-            c->ext_nslot = nslot ? atoi(nslot) : 0;
+            if (parse_num(nslot, 0, 4096, &c->ext_nslot) != 0) {
+                snprintf(errbuf, errlen, "implausible vtable slot count '%s' in 'vtb' line", nslot ? nslot : "-");
+                return -1;
+            }
         } else if (strcmp(cmd, "enumc") == 0) {
             char *csym = next_tok(&q), *ename = next_tok(&q), *val = next_tok(&q);
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
@@ -483,10 +537,14 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         *pp = (struct mc_node *)id;
     }
     for (struct mc_node *n = l->decls; n; n = n->next) {
-        if (n->kind != MCN_CLASS) continue;
-        struct mc_class *c = (struct mc_class *)n;
-        if (c->parent && !c->parent_resolved)
-            c->parent_resolved = find_ext_class_by_name(l, c->parent);
+        if (n->kind == MCN_CLASS) {
+            struct mc_class *c = (struct mc_class *)n;
+            if (c->parent && !c->parent_resolved)
+                c->parent_resolved = find_ext_class_by_name(l, c->parent);
+            for (const struct mc_node *m = c->members; m; m = m->next) stamp_ext_member(l, m);
+        } else if (n->kind == MCN_METHOD) {
+            stamp_ext_member(l, n);
+        }
     }
     return 0;
 }

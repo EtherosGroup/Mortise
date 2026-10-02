@@ -1,0 +1,2 @@
+sema error: line 9 col 4: variable 'b' initializer type mismatch: expected 'Item', got 'Item' ('demo$beta$Item' and 'demo$alpha$Item' are different classes sharing the source name 'Item')
+semantic check failed: 1 error(s)

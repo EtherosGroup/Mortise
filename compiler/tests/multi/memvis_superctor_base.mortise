@@ -1,0 +1,9 @@
+/* H4 回归：构造器可见性。基类构造器是 `self`（文件私有）→ 另一个文件的子类不能 `super(...)` */
+package demo;
+namespace base;
+
+public class Base {
+    public s32 v;
+    self Base(s32 x) { this.v = x; }
+    public s32 get() { return this.v; }
+}

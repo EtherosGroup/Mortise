@@ -1,0 +1,9 @@
+/* H2 回归：类型实参是同名类之一（alpha::Item）。本文件先于 b 出现，旧实现下 `Box<Item>` 的
+ * 特化名/调用点键会按源码名解析到 b 的 Item → 静默错编译 */
+package demo;
+namespace alpha;
+
+public class Item {
+    public s32 v;
+    public Item(s32 x) { this.v = x; }
+}

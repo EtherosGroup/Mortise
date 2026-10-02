@@ -116,7 +116,13 @@
 > 与 `--obj` 共用同一个汇编器（`assemble_obj(dyn)`），差异只在 e_type、节名/类型（`.dynsym`/`.dynstr`）、
 > 单一 `.rela.dyn`（`r_offset` 用虚拟偏移）与 alloc 节虚拟地址；`.mortise` 元数据与 `--obj` 版本逐行一致，
 > 且能被 `--lib` 直接读回。**ET_REL 路径的产物字节未变**（用 `cmp` 验证）。
-> 基线 **408 PASS / 18 SKIP / 0 FAIL**。
+> 随后一轮**独立对抗性复核**（只读、在 /tmp 自建复现）在最近 8 个批次里发现 **9 处真实缺陷**并全部修复：
+> 类身份残留 4 处（字段类型/泛型实参/构造调用返回类型/`super` —— 其中两处是**静默错编译**：`call 错误 dtor`、
+> 链式泛型访问被整段丢弃）、元数据不可信输入加固（一条天文数字槽号曾让码生 SIGSEGV）、
+> `super(...)` 绕开构造器可见性、ET_DYN 符号值写成段内偏移、诊断里的 `(null)`。
+> 新增回归 `nsclass_field` / `nsclass_generic` / `nsclass_assign` / `nsclass_super` / `memvis_superctor`
+> 与两个畸形对象用例，逐修复验牙（H1 139 / H2 160 / H3 SIGSEGV / H4·H5·H6 期望变化 / H7 断言失败）。
+> 基线 **418 PASS / 21 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；

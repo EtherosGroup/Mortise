@@ -215,11 +215,16 @@ static struct mc_generics *parse_generics_if(struct mc_parser *p)
     g->base.kind = MCN_TYPE; g->base.loc = loc;
     struct mc_node *head = NULL, *tail = NULL;
     for (;;) {
-        const mc_token *tn = expect_ident(p);
-        if (!tn) return g;
-        struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, tn->loc);
-        pa->name = strdupz(tn);
-        if (kcur(p, 0, MTC_KW_EXTENDS)) { adv(p); pa->type = parse_type(p); }
+        /* 实参**按类型解析**（而不是只取标识符）：`Box<Item>` 的类型实参必须能被 sema 解析
+         * （未知类型要报错）并被码生按**类身份** mangle —— 否则不同 namespace 的同名类作实参时
+         * 会取错类（H2）。名字仍从解析出的类型里取（声明里的类型参数靠 `name` 做替换匹配）；
+         * 带 `extends` 约束时按旧行为用约束类型覆盖 */
+        struct mc_type *at = parse_type(p);
+        if (!at) return g;
+        struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, at->base.loc);
+        if (at->name) pa->name = strdup(at->name);
+        pa->type = at;
+        if (kcur(p, 0, MTC_KW_EXTENDS)) { adv(p); pa->type = parse_type(p); pa->has_bound = 1; }
         append(&head, &tail, (struct mc_node *)pa);
         if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
         break;

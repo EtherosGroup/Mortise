@@ -507,6 +507,19 @@ static int type_is_subclass(struct mc_sema *s, const struct mc_type *sub, const 
            implements_interface(s, sub ? sub->name : NULL, base ? base->name : NULL);
 }
 
+/* 两侧的源码名相同、但**类身份不同**时的诊断后缀（避免 "expected 'Item', got 'Item'"）
+ * 只在两个类型都解析到类、且名字相同而身份不同时给出 */
+static const char *type_identity_hint(const struct mc_type *a, const struct mc_type *b)
+{
+    static char buf[320];
+    if (!a || !b || !a->resolved || !b->resolved || a->resolved == b->resolved) return "";
+    if (!a->name || !b->name || strcmp(a->name, b->name) != 0) return "";
+    snprintf(buf, sizeof buf, " ('%s' and '%s' are different classes sharing the source name '%s')",
+             a->resolved->symname ? a->resolved->symname : a->name,
+             b->resolved->symname ? b->resolved->symname : b->name, a->name);
+    return buf;
+}
+
 /* 判断 cls 是否实现接口 iface（含继承） */
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface)
 {
@@ -553,6 +566,13 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
     /* 隐式用户定义转换（transform / from）：适用于任意形状（含 char[] ↔ String） */
     if (user_conv_exists(s, dst, src)) return 1;
     if (dst->tkind == MT_PRIMARY && src->tkind == MT_PRIMARY) {
+        /* **类身份优先**：两侧都解析到类时按「同一类 / 子类或实现关系」判，
+         * 不能因为源码名相同就认为兼容（不同 namespace 的同名类是两个不同的类，H5） */
+        if (dst->resolved && src->resolved) {
+            if (dst->resolved == src->resolved) return 1;
+            if (type_is_subclass(s, src, dst)) return 1;
+            return 0;
+        }
         const char *dn = dst->name, *sn = src->name;
         if (strcmp(dn, sn) == 0) return 1;
         if (is_integer_name(dn) && is_integer_name(sn)) return 1;
@@ -1089,6 +1109,13 @@ static struct mc_sym *class_sym_of_type(struct mc_sema *s, const struct mc_type 
 {
     while (t && (t->tkind == MT_REF || t->tkind == MT_PTR || t->tkind == MT_ARRAY) && t->elem) t = t->elem;
     if (!t || t->tkind != MT_PRIMARY || !t->name || is_basic_name(t->name)) return NULL;
+    /* **解析结果优先**（类身份）：同名类在不同 namespace 共存时，按源码名查找会取到另一个
+     * `super`/成员链/参数类型等都靠这里定类，故必须先看 resolved */
+    if (t->resolved) {
+        for (struct mc_sym *y = s->global->syms; y; y = y->next)
+            if (y->kind == SYM_CLASS && y->node == (const struct mc_node *)t->resolved) return y;
+        return NULL;
+    }
     struct mc_sym *y;
     if (t->ns_qual) {
         int nv = 0;
@@ -1701,20 +1728,20 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
             struct mc_sym *cs = class_sym_of_type(s, tt);
-            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
+            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", type_str(ot)); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
             int hidden = 0;
             struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
             if (!mb) {
                 if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
-                                     m->name, ot->name, member_vis_hint(s, cls, m->name));
-                else sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name);
+                                     m->name, cls->name, member_vis_hint(s, cls, m->name));
+                else sema_err(s, n->loc, "class '%s' has no member '%s'", cls->name, m->name);
                 return NULL;
             }
             { char path[256];                                       /* 重新赋值该字段 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
             if (cls_member_is_method(mb))
-                sema_err(s, n->loc, "class '%s' has no field '%s'", ot->name, m->name);
+                sema_err(s, n->loc, "class '%s' has no field '%s'", cls->name, m->name);
             return cls_member_type(mb);
         }
         case MCN_INDEX: {
@@ -1941,7 +1968,11 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             struct mc_node *cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
             check_call_args(s, cparams, c->args, c->fn->loc, NULL, NULL);
             c->resolved_decl = sym->node;      /* codegen：构造调用（发射该类的符号名） */
-            return mk_primary(id->name);
+            /* 构造调用表达式的类型必须带**类身份**：否则 `beta::Item b = alpha::Item(3);`
+             * 会因为两侧源码名都是 Item 而被判为兼容（H5） */
+            struct mc_type *rt = mk_primary(id->name);
+            rt->resolved = cc;
+            return rt;
         }
         if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", id->name); return NULL; }
         ret = sym->type; params = sym->params;
@@ -1960,9 +1991,9 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!cls_member_is_method(mb)) {
             if (hidden)
                 sema_err(s, fn->loc, "method '%s' of class '%s' is not accessible from this file%s",
-                         m->name, ot->name, member_vis_hint(s, cls, m->name));
+                         m->name, cls->name, member_vis_hint(s, cls, m->name));
             else
-                sema_err(s, fn->loc, "class '%s' has no method '%s'", ot->name, m->name);
+                sema_err(s, fn->loc, "class '%s' has no method '%s'", cls->name, m->name);
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
@@ -2005,7 +2036,9 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             struct mc_node *cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
             check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
             c->resolved_decl = sym->node;
-            return mk_primary(nm->name);
+            struct mc_type *rt2 = mk_primary(nm->name);
+            rt2->resolved = cc;
+            return rt2;
         }
         if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", nm->name); return NULL; }
         ret = sym->type; params = sym->params;
@@ -2016,9 +2049,17 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!s->cur_class->parent) { sema_err(s, fn->loc, "class '%s' has no base class for 'super(...)'", s->cur_class->name); return NULL; }
         struct mc_class *pc = class_parent(s, s->cur_class);
         if (!pc) { sema_err(s, fn->loc, "unknown base class '%s'", s->cur_class->parent); return NULL; }
-        struct mc_node *cparams = NULL;
-        for (struct mc_node *mm = pc->members; mm; mm = mm->next)
-            if (mm->kind == MCN_CONSTRUCTOR) { cparams = ((struct mc_member *)mm)->params; break; }
+        /* 构造器同样受成员级访问修饰符约束（规范 6.2）：不能绕开 find_ctor 直接扫成员表 */
+        int ctor_hidden = 0;
+        struct mc_node *ctor = find_ctor(s, pc, &ctor_hidden);   /* 外部基类也走同一判定 */
+        if (ctor_hidden) {
+            /* 已报「不可访问」：实参表达式仍要检查，但不再按签名对比（避免连带噪音） */
+            for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
+            sema_err(s, fn->loc, "constructor of base class '%s' is not accessible from this file%s",
+                     pc->name, member_vis_hint(s, pc, pc->name));
+            return mk_primary("void");
+        }
+        struct mc_node *cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
         if (!cparams && c->args)
             sema_err(s, fn->loc, "base class '%s' has no constructor accepting arguments", pc->name);
         check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
@@ -2048,7 +2089,14 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_SUPER: {
             if (!s->cur_class) { sema_err(s, n->loc, "'super' used outside a class"); return NULL; }
-            return mk_primary(s->cur_class->parent ? s->cur_class->parent : s->cur_class->name);
+            /* `super.member`：类型必须带**父类身份**（`parent_resolved`）；下游按源码名查找，
+             * 同名类存在时会取到无关的另一个类（H6） */
+            struct mc_class *pc = class_parent(s, s->cur_class);
+            struct mc_type *st = mk_primary(pc ? pc->name
+                                               : (s->cur_class->parent ? s->cur_class->parent
+                                                                       : s->cur_class->name));
+            st->resolved = pc;
+            return st;
         }
         case MCN_IDENT: {
             struct mc_ident *id = (struct mc_ident *)n;
@@ -2222,19 +2270,19 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
             struct mc_sym *cs = class_sym_of_type(s, tt);
-            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", ot->name); return NULL; }
+            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", type_str(ot)); return NULL; }
             struct mc_class *cls = (struct mc_class *)cs->node;
             int hidden = 0;
             struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
             if (!mb) {
                 if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
-                                     m->name, ot->name, member_vis_hint(s, cls, m->name));
-                else sema_err(s, n->loc, "class '%s' has no member '%s'", ot->name, m->name);
+                                     m->name, cls->name, member_vis_hint(s, cls, m->name));
+                else sema_err(s, n->loc, "class '%s' has no member '%s'", cls->name, m->name);
                 return NULL;
             }
             check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
             if (cls_member_is_method(mb))
-                sema_err(s, n->loc, "class '%s' has no field '%s'", ot->name, m->name);
+                sema_err(s, n->loc, "class '%s' has no field '%s'", cls->name, m->name);
             return cls_member_type(mb);
         }
         case MCN_NS_MEMBER: {
@@ -2390,8 +2438,9 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
                     else init_target = v->type->elem;
                 } else init_target = v->type;
                 if (it && !type_compatible(s, init_target, it))
-                    sema_err(s, v->base.loc, "variable '%s' initializer type mismatch: expected '%s', got '%s'",
-                             v->name, type_str(init_target), type_str(it));
+                    sema_err(s, v->base.loc, "variable '%s' initializer type mismatch: expected '%s', got '%s'%s",
+                             v->name, type_str(init_target), type_str(it),
+                             type_identity_hint(init_target, it));
                 /* 借用：引用类型变量初始化自另一变量 */
                 if (v->type->tkind == MT_REF && v->init->kind == MCN_IDENT) {
                     struct mc_ident *id = (struct mc_ident *)v->init;
@@ -2749,8 +2798,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     s->type_params = c->generics ? c->generics->params : NULL;
     for (const struct mc_node *p = s->type_params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
-        if (pa->type) {
-            /* 约束：extends 的类/接口必须存在 */
+        if (pa->has_bound && pa->type) {
+            /* 约束：extends 的类/接口必须存在（`pa->type` 只有在显式 extends 时才是约束） */
             if (pa->type->tkind == MT_PRIMARY && !is_basic_name(pa->type->name)) {
                 struct mc_sym *cs = class_sym_of_type(s, pa->type);
                 if (!cs)

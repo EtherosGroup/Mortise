@@ -27,7 +27,15 @@ static void aerr(struct asm_err *e, const char *fmt, ...)
 struct abuf { unsigned char *d; size_t len, cap; };
 static void apush(struct abuf *b, unsigned char c)
 {
-    if (b->len == b->cap) { b->cap = b->cap ? b->cap * 2 : 256; b->d = (unsigned char *)realloc(b->d, b->cap); }
+    if (b->len == b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 256;
+        unsigned char *nd = (unsigned char *)realloc(b->d, b->cap);
+        if (!nd) {   /* 内存耗尽：明确失败，不解引用 NULL */
+            fprintf(stderr, "assembler error: out of memory\n");
+            exit(1);
+        }
+        b->d = nd;
+    }
     b->d[b->len++] = c;
 }
 static void abytes(struct abuf *b, const void *p, size_t n)
@@ -1063,6 +1071,20 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     if (run_passes(c, src, &e) != 0) { snprintf(errbuf, errlen, "%s", e.buf); free(src); return -1; }
     free(src);
 
+    /* dyn：给**被加载的节**分配虚拟地址（ET_DYN 以 0 为基址、各 alloc 节按对齐连续排布）
+     * 非 alloc 节（.dynsym/.dynstr/.rela.dyn/.shstrtab）不参与加载 → sh_addr = 0
+     * 符号的 `st_value` 也要用这个基址（H7），故必须在构造符号表**之前**算出来 */
+    uint64_t sec_vaddr[S_COUNT] = {0};
+    if (dyn) {
+        uint64_t va = 0;
+        for (int i = 0; i < S_COUNT; i++) {
+            uint64_t al = (i == S_TEXT) ? 16 : (i == S_META ? 1 : 8);   /* 与文件内节对齐一致 */
+            va = (va + al - 1) & ~(al - 1);
+            sec_vaddr[i] = va;
+            va += c->sec[i].len;      /* .bss（NOBITS）也占内存 */
+        }
+    }
+
     /* ---- 符号表：null + 各段节符号（本地） + 全局/未定义符号 ---- */
     /* 需要进入符号表的全局名：已定义的 global，以及重定位引用到（或 .global 声明过）的名字 */
     struct { const char *name; int sec; uint64_t off; int defined; int global; } ents[4096];
@@ -1119,7 +1141,9 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         }
         ent[4] = 0x10;                                /* STB_GLOBAL | STT_NOTYPE */
         if (ents[i].defined) wr16_le(ent + 6, (uint16_t)(1 + ents[i].sec));
-        wr64_le(ent + 8, ents[i].defined ? ents[i].off : 0);
+        /* dyn：`st_value` 必须是**虚拟地址**（节基址 + 段内偏移），不是段内偏移 ——
+         * loader 按 `.rela.dyn` 写入的值会指到段首（H7） */
+        wr64_le(ent + 8, ents[i].defined ? (dyn ? sec_vaddr[ents[i].sec] + ents[i].off : ents[i].off) : 0);
         abytes(&symtab, ent, 24);
     }
 
@@ -1148,8 +1172,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     size_t off = 64;
     size_t sec_off[S_COUNT] = {0};
     size_t align_to[5] = {16, 8, 8, 8, 1};
-    /* 分配虚拟地址时的节对齐（与文件内对齐一致；.bss 也按 8 对齐） */
-    static const uint64_t align_to_alloc[5] = {16, 8, 8, 8, 1};
+
     for (int i = 0; i < S_COUNT; i++) {
         size_t a = align_to[i];
         off = (off + a - 1) & ~(a - 1);
@@ -1158,16 +1181,8 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     }
     /* dyn：给**被加载的节**分配虚拟地址（ET_DYN 以 0 为基址、各 alloc 节按对齐连续排布）
      * 非 alloc 节（.dynsym/.dynstr/.rela.dyn/.shstrtab）不参与加载 → sh_addr = 0 */
-    uint64_t sec_vaddr[S_COUNT] = {0};
     struct abuf reladyn = {0};
     if (dyn) {
-        uint64_t va = 0;
-        for (int i = 0; i < S_COUNT; i++) {
-            uint64_t al = align_to_alloc[i] ? align_to_alloc[i] : 1;
-            va = (va + al - 1) & ~(al - 1);
-            sec_vaddr[i] = va;
-            va += c->sec[i].len;      /* .bss（NOBITS）也占内存 */
-        }
         /* 把所有重定位合成 `.rela.dyn`，r_offset 换成**虚拟偏移**（节基址 + 段内偏移）：
          * 这是 ELF 对 .rela.dyn 的约定（相对节内的偏移只适用于 .rela.<节>） */
         for (int i = 0; i < S_COUNT; i++) {

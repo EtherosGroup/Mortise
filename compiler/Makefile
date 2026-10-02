@@ -195,6 +195,13 @@ test-lib-shared: $(BIN)
 	done; \
 	readelf -sW build/libshared/lib_math.so 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(libshared): .dynsym 缺少导出符号"; fail=1; }; \
 	readelf -rW build/libshared/lib_math.so 2>/dev/null | grep -q 'R_X86_64' || { echo "FAIL(libshared): 缺少 .rela.dyn 重定位"; fail=1; }; \
+	# H7：dynsym 的 st_value 必须是**虚拟地址**（>= 所属节的 sh_addr），不能是段内偏移。
+	# 定宽十六进制字符串可以按字典序比较（两者长度相同）。
+	data_addr=$$(readelf -SW build/libshared/lib_math.so 2>/dev/null | awk '$$3==".data"{print $$5}'); \
+	smallest=$$(readelf -sW --dyn-syms build/libshared/lib_math.so 2>/dev/null | awk '$$7=="3" && $$4!="SECTION"{print $$2}' | sort | head -1); \
+	awk -v a="$$data_addr" -v b="$$smallest" 'BEGIN{exit !(b >= a)}' \
+	  && echo "PASS(libshared): .dynsym 的 st_value 是虚拟地址（>= .data 的 sh_addr）" \
+	  || { echo "FAIL(libshared): .dynsym 的 st_value 仍是段内偏移（应为节基址+偏移）"; fail=1; }; \
 	echo "PASS(libshared): ET_DYN 结构（节/导出符号/重定位）"; \
 	$(BIN) --obj tests/lib/lib_math.mortise -o build/libshared/lib_math.o || { echo "FAIL(libshared): emit obj"; fail=1; }; \
 	readelf -p .mortise build/libshared/lib_math.so 2>/dev/null | sed 's/^ *\[[^]]*\] *//' > build/libshared/meta_so.txt; \
@@ -287,6 +294,14 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --check --lib build/librobust/stray_param.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "orphan 'param'" && echo "PASS(librob): stray param 报 orphan" \
 	  || { echo "FAIL(librob): stray param 未被发现：$$out"; fail=1; }; \
+	out=$$($(BIN) --emit --lib build/librobust/hugeslot.o build/librobust/app.mortise 2>&1 >/dev/null); rc=$$?; \
+	if [ $$rc = 139 ]; then echo "FAIL(librob): 天文数字槽号把编译器打崩（SIGSEGV）"; fail=1; \
+	elif echo "$$out" | grep -q "implausible vtable slot"; then echo "PASS(librob): 天文数字槽号被拒绝"; \
+	else echo "FAIL(librob): 天文数字槽号未被拒绝：$$out"; fail=1; fi; \
+	out=$$($(BIN) --emit --lib build/librobust/hugevtb.o build/librobust/app.mortise 2>&1 >/dev/null); rc=$$?; \
+	if [ $$rc = 139 ]; then echo "FAIL(librob): 天文数字槽数把编译器打崩（SIGSEGV）"; fail=1; \
+	elif echo "$$out" | grep -q "implausible vtable slot count"; then echo "PASS(librob): 天文数字槽数被拒绝"; \
+	else echo "FAIL(librob): 天文数字槽数未被拒绝：$$out"; fail=1; fi; \
 	out=$$($(BIN) --check --lib build/librobust/badimpl.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "malformed 'impl'" && echo "PASS(librob): 畸形 impl 行被拒绝" \
 	  || { echo "FAIL(librob): 畸形 impl 行未被发现：$$out"; fail=1; }; \

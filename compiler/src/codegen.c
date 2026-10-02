@@ -21,7 +21,12 @@ static void braw(struct buf *b, const char *s)
     if (b->len + n + 1 > b->cap) {
         b->cap = b->cap ? b->cap * 2 : 256;
         while (b->cap < b->len + n + 1) b->cap *= 2;
-        b->s = (char *)realloc(b->s, b->cap);
+        char *ns = (char *)realloc(b->s, b->cap);
+        if (!ns) {   /* 内存耗尽：明确失败，不在后面解引用 NULL（曾因此 SIGSEGV） */
+            fprintf(stderr, "codegen error: out of memory (output buffer)\n");
+            exit(1);
+        }
+        b->s = ns;
     }
     memcpy(b->s + b->len, s, n);
     b->len += n;
@@ -148,6 +153,8 @@ static void mangle_type_into(const struct mc_type *t, char *buf, int n)
 {
     if (!t) { snprintf(buf, n, "void"); return; }
     if (t->tkind == MT_PRIMARY) {
+        /* 元数据里的类型名必须保持**源码名**：导入方在库内部按源码名把类解析成指针
+         * （`lib.c` 的 stamp_ext_type）。泛型实例键要用类身份，走 mangle_ident_into */
         snprintf(buf, n, "%s", t->name ? t->name : "?");
         if (t->generics) {
             for (const struct mc_node *a = t->generics->params; a; a = a->next) {
@@ -166,13 +173,39 @@ static void mangle_type_into(const struct mc_type *t, char *buf, int n)
     }
 }
 
-static const char *mangle_type(const struct mc_type *t)
+
+/* 泛型实例键用的 mangler：**叶子类类型用类身份**（`resolved->symname`），
+ * 泛型类型用源码名（与 `mangle_class_name(c->name, ...)` 产生的特化名一致）
+ * 元数据里的类型名仍走上一条 `mangle_type_into`（源码名）—— 两者不能混 */
+static void mangle_ident_into(const struct mc_type *t, char *buf, int n)
 {
-    static char bufs[4][256];
-    static int idx = 0;
-    char *buf = bufs[idx];
-    idx = (idx + 1) % 4;
-    mangle_type_into(t, buf, 256);
+    if (!t) { snprintf(buf, n, "void"); return; }
+    if (t->tkind == MT_PRIMARY) {
+        const char *base = (!t->generics && t->resolved && t->resolved->symname)
+                         ? t->resolved->symname
+                         : (t->name ? t->name : "?");
+        snprintf(buf, n, "%s", base);
+        if (t->generics) {
+            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+                char tmp[256];
+                mangle_ident_into(arg_type((struct mc_param *)a), tmp, sizeof tmp);
+                strncat(buf, "$", (size_t)n - strlen(buf) - 1);
+                strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
+            }
+        }
+    } else {
+        char tmp[256];
+        mangle_ident_into(t->elem, tmp, sizeof tmp);
+        const char *pfx = t->tkind == MT_ARRAY ? "A" : (t->tkind == MT_PTR ? "P" : "R");
+        snprintf(buf, n, "%s", pfx);
+        strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
+    }
+}
+
+static const char *mangle_spec_type(const struct mc_type *t)
+{
+    static char buf[512];
+    mangle_ident_into(t, buf, sizeof buf);
     return buf;
 }
 
@@ -180,7 +213,7 @@ static const char *mangle_type(const struct mc_type *t)
 static const char *class_type_name(const struct mc_type *t)
 {
     if (t && t->tkind == MT_PRIMARY) {
-        if (t->generics) return mangle_type(t);   /* 泛型实例的键仍是 name+实参 */
+        if (t->generics) return mangle_spec_type(t);   /* 泛型实例键：源码基名 + 类身份实参 */
         /* 类身份 = **解析出的类声明**的限定符号名（sema 在 resolve_type 里盖章）：
          * 同名类只要在不同 namespace 就各有各的符号名，下游查找不再按源码名猜 */
         if (t->resolved && t->resolved->symname) return t->resolved->symname;
@@ -224,6 +257,9 @@ static struct mc_type *clone_type(const struct mc_type *t,
     nt->base.kind = MCN_TYPE;
     nt->tkind = t->tkind;
     nt->name = t->name ? strdup(t->name) : NULL;
+    /* **保留类身份**：克隆出的类型必须记得它指向哪个类；「泛型方法的返回类型」这类
+     * 克隆类型会退回按源码名查找 —— 两个 namespace 有同名类时取到另一个（H2 的链式访问） */
+    nt->resolved = t->resolved;
     nt->qual = t->qual ? strdup(t->qual) : NULL;
     nt->elem = clone_type(t->elem, gparams, gargs);
     if (t->generics) {
@@ -458,7 +494,9 @@ static char *mangle_class_name(const char *name, const struct mc_node *gargs)
     char buf[512];
     snprintf(buf, sizeof buf, "%s", name);
     for (const struct mc_node *a = gargs; a; a = a->next) {
-        const char *m = mangle_type(arg_type((struct mc_param *)a));
+        char mb[256];
+        mangle_ident_into(arg_type((struct mc_param *)a), mb, sizeof mb);
+        const char *m = mb;
         strncat(buf, "$", sizeof buf - strlen(buf) - 1);
         strncat(buf, m, sizeof buf - strlen(buf) - 1);
     }
@@ -752,7 +790,9 @@ static void build_class_layout(struct mc_class *c)
         off = (off + align - 1) & ~(align - 1);
         struct cg_field *nf = (struct cg_field *)calloc(1, sizeof *nf);
         nf->name = strdup(f->name); nf->offset = off; nf->size = sz; nf->idx = fidx++;
-        nf->type_name = (f->type && f->type->tkind == MT_PRIMARY) ? strdup(f->type->name) : NULL;
+        /* 字段的类键必须是**解析出的类的符号名**（`class_type_name` 优先 `resolved`）：
+         * 存源码名会让同名的另一个类被选中 —— 析构/释放路径会调用错误的 dtor（H1，静默错编译） */
+        nf->type_name = (f->type && f->type->tkind == MT_PRIMARY) ? strdup(class_type_name(f->type)) : NULL;
         nf->next = cg->fields; cg->fields = nf;
         off += sz;
     }
@@ -976,9 +1016,18 @@ static void build_vtable_for(struct cg_class *c)
 /* 把方法名登记到**指定槽位**（库元数据里的槽号）
  * 跨 `.lib` 继承 / 实现库接口时子类虚表槽号**必须与库一致**；调用会跳到错误实现
  * 同名方法若已登记在别的槽位 → 两个库的虚表 ABI 冲突，硬报错（不能静默选一个） */
+#define MC_MAX_VTABLE_SLOTS 4096
+
 static void global_vslot_at(const char *name, int slot)
 {
     if (!name || slot < 0) return;
+    /* 元数据是不可信输入（lib.c 已校验一次，这里再兜一层）：槽号大得离谱会让虚表发射循环
+     * 跑到天文数字并耗尽内存 */
+    if (slot >= MC_MAX_VTABLE_SLOTS) {
+        fprintf(stderr, "codegen error: implausible vtable slot %d for method '%s'\n", slot, name);
+        g_cg_error = 1;
+        return;
+    }
     for (struct cg_gmethod *g = g_gmethods; g; g = g->next) {
         if (strcmp(g->name, name) != 0) continue;
         if (g->slot != slot) {
@@ -1077,7 +1126,7 @@ static void collect_external_classes(void)
             for (const struct mc_node *m = mc->members; m; m = m->next) {
                 if (m->kind == MCN_FIELD) {
                     const struct mc_member *f = (const struct mc_member *)m;
-                    const char *tn = (f->type && f->type->tkind == MT_PRIMARY) ? f->type->name : NULL;
+                    const char *tn = (f->type && f->type->tkind == MT_PRIMARY) ? class_type_name(f->type) : NULL;
                     ext_add_field(cg, f->name, f->ext_offset, f->ext_size, tn);
                     cg->nfields++;
                 } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {

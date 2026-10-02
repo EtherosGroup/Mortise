@@ -1,0 +1,15 @@
+/* H1 回归：`Holder.it` 的静态类型是 **alpha::Item** → 容器析构/字段释放必须按 alpha::Item 的身份走，
+ * 不能按源码名 `Item` 取到 beta::Item（那会调用 beta 的 dtor → 段错误/错释放） */
+package app;
+
+import demo.alpha::Item;
+
+class Holder {
+    public Item it;
+    public Holder() { this.it = new Item(5); }
+}
+
+s32 main() {
+    Holder h = new Holder();
+    return h.it.v;      /* 5 */
+}

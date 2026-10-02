@@ -1,0 +1,16 @@
+/* H2 回归：`Box<Item>`（Item = alpha::Item）里 `get()` 的返回类型在调用点必须替换为
+ * **alpha::Item 的身份** —— 链式 `ba.get().v` 曾经因为克隆类型丢掉类身份而完全不发射码 */
+package app;
+
+import demo.alpha::Item;
+
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+s32 main() {
+    Box<Item> ba = new Box<Item>(new Item(3));
+    return ba.get().v;      /* 3 */
+}
