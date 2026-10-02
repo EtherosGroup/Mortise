@@ -256,6 +256,7 @@ static int type_eq(const struct mc_type *a, const struct mc_type *b)
 
 /* 赋值兼容：dst = src 是否合法 */
 static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name);
+static int is_type_param(struct mc_sema *s, const char *name);
 static int is_subclass(struct mc_sema *s, const char *sub, const char *base);
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface);
 static struct mc_sym *find_sym(struct mc_scope *s, const char *name);
@@ -556,8 +557,20 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
     return 0;
 }
 
+/* 「错误类型」：名字不是基础类型、不是泛型参数、也没解析到任何类 —— 说明 `resolve_type` 已经报过
+ * 「未知类型」。此时**不再报**类型不匹配等后续错误：一个拼错的类型名会连带报出一串无用级联
+ * （例如 `byte b = 1;` 以前会报 3 条） */
+static int is_error_type(struct mc_sema *s, const struct mc_type *t)
+{
+    if (!t || t->tkind != MT_PRIMARY || !t->name) return 0;
+    if (is_basic_name(t->name) || is_type_param(s, t->name)) return 0;
+    if (t->resolved) return 0;
+    return class_sym_of_type(s, t) == NULL;
+}
+
 static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
 {
+    if (is_error_type(s, dst) || is_error_type(s, src)) return 1;   /* 错误类型：不再级联 */
     if (!dst || !src) return 0;
     /* null 可赋给类 / 指针 / 引用 / 数组 */
     if (src->tkind == MT_PRIMARY && strcmp(src->name, "null") == 0)
