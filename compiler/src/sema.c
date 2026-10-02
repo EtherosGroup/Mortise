@@ -978,11 +978,18 @@ static int is_owning_type(struct mc_sema *s, const struct mc_type *t)
 /* ---------- 枚举类（规范 7.4） ---------- */
 
 /* 在枚举类里查找常量；返回常量节点 */
-static struct mc_enum_const *find_enum_const(struct mc_class *c, const char *name)
+static struct mc_enum_const *find_enum_const_owner(struct mc_sema *s, struct mc_class *c, const char *name, struct mc_class **owner)
 {
-    for (const struct mc_node *m = c ? c->members : NULL; m; m = m->next)
-        if (m->kind == MCN_ENUM_CONST && strcmp(((struct mc_enum_const *)m)->name, name) == 0)
-            return (struct mc_enum_const *)m;
+    if (owner) *owner = NULL;
+    /* 规范 7.4：`extends` 只能是枚举类且子类自动继承父类成员 → 沿 extends 链查找
+     * owner 返回声明该常量的枚举类：码生要用它发射 .LEN_<声明类>_<常量> 单例 */
+    for (struct mc_class *k = c; k; k = k->parent ? find_class_by_name(s, k->parent) : NULL) {
+        for (const struct mc_node *m = k->members; m; m = m->next)
+            if (m->kind == MCN_ENUM_CONST && strcmp(((const struct mc_enum_const *)m)->name, name) == 0) {
+                if (owner) *owner = k;
+                return (struct mc_enum_const *)m;
+            }
+    }
     return NULL;
 }
 
@@ -1087,13 +1094,20 @@ static void prepare_enum(struct mc_sema *s, struct mc_class *c)
         }
         next = ec->ival + 1;
     }
-    /* 合成 __value 字段与 transform（仅当存在纯值常量时；关联数据常量另论） */
-    struct mc_member *vf = (struct mc_member *)mk_node(MCN_FIELD);
-    vf->name = (char *)"__value";
-    vf->access = MA_PRIVATE;
-    vf->type = mk_primary("s32");
-    vf->base.next = c->members;
-    c->members = (struct mc_node *)vf;
+    /* 合成 __value 字段与 transform（仅当存在纯值常量时；关联数据常量另论）
+     * **继承父枚举时不再合成 __value**：父枚举已有同名字段（`build_class_layout` 会把基类字段并进
+     * 子类布局），重复合成会让子类多出一个同名字段、`this.__value` 解析到错误的偏移
+     * 子类仍需自己的 `transform`（码生按**引用类**发射 `<类>___transform`，见 find_transform_to） */
+    struct mc_class *pcv = c->parent ? find_class_by_name(s, c->parent) : NULL;
+    int inherits_value = pcv && pcv->ckind == MCK_ENUM;
+    if (!inherits_value) {
+        struct mc_member *vf = (struct mc_member *)mk_node(MCN_FIELD);
+        vf->name = (char *)"__value";
+        vf->access = MA_PRIVATE;
+        vf->type = mk_primary("s32");
+        vf->base.next = c->members;
+        c->members = (struct mc_node *)vf;
+    }
 
     struct mc_member *tf = (struct mc_member *)mk_node(MCN_TRANSFORM);
     tf->access = MA_PUBLIC;
@@ -1512,7 +1526,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             {
                 struct mc_class *ec = enum_prefix_class(s, m->obj);
                 if (ec) {
-                    struct mc_enum_const *kc = find_enum_const(ec, m->name);
+                    struct mc_enum_const *kc = find_enum_const_owner(s, ec, m->name, NULL);
                     if (!kc) {
                         sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec->name, m->name);
                         return NULL;
@@ -2013,7 +2027,7 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             {
                 struct mc_class *ec2 = enum_prefix_class(s, m->obj);
                 if (ec2) {
-                    struct mc_enum_const *kc2 = find_enum_const(ec2, m->name);
+                    struct mc_enum_const *kc2 = find_enum_const_owner(s, ec2, m->name, NULL);
                     if (!kc2) {
                         sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec2->name, m->name);
                         return NULL;

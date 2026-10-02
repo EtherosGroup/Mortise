@@ -1348,6 +1348,21 @@ static const char *enum_prefix(const struct mc_node *obj)
     return (nm && class_is_enum(nm)) ? nm : NULL;
 }
 
+/* 枚举常量的**声明类**（规范 7.4：子类自动继承父类成员）
+ * `Derived.A`（A 声明在父枚举 Base 里）用的是 Base 发射的单例 `.LEN_<Base>_A`：
+ * 常量实例只在**声明它的枚举**里发射一份，按子类名去找会引用不存在的符号 */
+static const char *enum_const_owner(const char *cls, const char *name)
+{
+    for (struct mc_class *c = cls ? find_mc_class(cls) : NULL;
+         c; c = c->parent ? find_mc_class(c->parent) : NULL) {
+        for (const struct mc_node *m = c->members; m; m = m->next)
+            if (m->kind == MCN_ENUM_CONST && ((const struct mc_enum_const *)m)->name &&
+                strcmp(((const struct mc_enum_const *)m)->name, name) == 0)
+                return c->name;
+    }
+    return cls;
+}
+
 /* 表达式的静态类名（对象为类实例时）；无则 NULL */
 static const char *expr_class(struct cg_func *f, const struct mc_node *n)
 {
@@ -3266,7 +3281,8 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             {
                 const char *en = enum_prefix(m->obj);
                 if (en) {
-                    bfmt(b, "    lea rax, [.LEN_%s_%s]\n", csym(en), m->name);
+                    /* 常量实例在**声明它的枚举**里发射（继承来的常量用父枚举的单例） */
+                    bfmt(b, "    lea rax, [.LEN_%s_%s]\n", csym(enum_const_owner(en, m->name)), m->name);
                     break;
                 }
             }
