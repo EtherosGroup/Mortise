@@ -43,7 +43,7 @@ static void bfmt(struct buf *b, const char *fmt, ...)
 }
 
 /* ---------- 类布局 ---------- */
-struct cg_field { char *name; const char *type_name; int offset; int size; int idx; int is_array; struct cg_field *next; };
+struct cg_field { char *name; const char *type_name; int offset; int size; int idx; int is_array; const struct mc_type *arr_type; struct cg_field *next; };
 struct cg_vmethod { char *name; char *def_class; int slot; struct cg_vmethod *next; };
 struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
@@ -792,6 +792,7 @@ static void build_class_layout(struct mc_class *c)
         /* 字段类键 = 解析出的类的符号名（`class_type_name` 优先 `resolved`）；
          * 源码名会命中同名类的另一个，析构/释放路径随之调用错误的 dtor */
         nf->is_array = (f->type && f->type->tkind == MT_ARRAY);
+        nf->arr_type = nf->is_array ? f->type : NULL;
         nf->type_name = (f->type && f->type->tkind == MT_PRIMARY) ? strdup(class_type_name(f->type)) : NULL;
         nf->next = cg->fields; cg->fields = nf;
         off += sz;
@@ -1080,7 +1081,8 @@ static void build_vtables(void)
 struct cg_extpair { struct cg_class *cg; struct mc_class *mc; int merged; struct cg_extpair *next; };
 static struct cg_extpair *g_extpairs = NULL;
 
-static void ext_add_field(struct cg_class *cg, const char *name, int off, int sz, const char *tname, int is_array)
+static void ext_add_field(struct cg_class *cg, const char *name, int off, int sz, const char *tname, int is_array,
+                          const struct mc_type *arr_type)
 {
     struct cg_field *f = (struct cg_field *)calloc(1, sizeof *f);
     f->name = strdup(name);
@@ -1088,6 +1090,7 @@ static void ext_add_field(struct cg_class *cg, const char *name, int off, int sz
     f->size = sz;
     f->idx = 0;
     f->is_array = is_array;
+    f->arr_type = arr_type;
     f->type_name = tname ? strdup(tname) : NULL;
     f->next = cg->fields;
     cg->fields = f;
@@ -1132,7 +1135,7 @@ static void collect_external_classes(void)
                     const struct mc_member *f = (const struct mc_member *)m;
                     const char *tn = (f->type && f->type->tkind == MT_PRIMARY) ? class_type_name(f->type) : NULL;
                     ext_add_field(cg, f->name, f->ext_offset, f->ext_size, tn,
-                                  f->type && f->type->tkind == MT_ARRAY);
+                                  f->type && f->type->tkind == MT_ARRAY, f->type);
                     cg->nfields++;
                 } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
                     const struct mc_member *mm = (const struct mc_member *)m;
@@ -1162,7 +1165,7 @@ static void collect_external_classes(void)
                 if (q->cg == base && !q->merged) { base_pending = 1; break; }
             if (base_pending) continue;
             for (struct cg_field *f = base->fields; f; f = f->next)
-                ext_add_field(p->cg, f->name, f->offset, f->size, f->type_name, f->is_array);
+                ext_add_field(p->cg, f->name, f->offset, f->size, f->type_name, f->is_array, f->arr_type);
             for (struct cg_vmethod *vm = base->vmethods; vm; vm = vm->next)
                 if (!ext_has_vmethod(p->cg, vm->name)) ext_add_vmethod(p->cg, vm->name, vm->slot, vm->def_class);
             p->merged = 1;
@@ -1675,11 +1678,12 @@ static void emit_zero_payload(struct buf *b, int size)
 }
 
 static void emit_free_array(struct buf *b, const char *reg);
+static void emit_release_elem_loop(struct buf *b, int id, int voff, const struct mc_type *elem, int cnt);
 
 /* drop 胶水：析构类对象前，释放其「拥有」的字段（每对象掩码 mask_offset 的位 i 表示字段 i 拥有）
  * 进入时 rax=对象指针；voff 为该对象变量的栈槽偏移（重取对象指针用）
  * 拥有字段类型：数组（__free）或非复制类（按其析构/自由对象释放；带析构则先 call ~dtor） */
-static void emit_drop_owned_fields(struct buf *b, struct cg_class *c, int voff)
+static void emit_drop_owned_fields(struct buf *b, struct cg_func *fn, struct cg_class *c, int voff)
 {
     if (!c || !c->has_mask) return;
     for (struct cg_field *f = c->fields; f; f = f->next) {
@@ -1698,6 +1702,16 @@ static void emit_drop_owned_fields(struct buf *b, struct cg_class *c, int voff)
             bfmt(b, "    mov ecx, %d\n", 1 << f->idx);
             braw(b, "    test rdx, rcx\n");
             bfmt(b, "    jz .Ld%d\n", j);
+        }
+        if (f->is_array && f->arr_type && type_element_needs_release(f->arr_type)) {
+            /* 数组字段的元素（拥有类/复制类）也要逐个释放：先存进临时槽供释放循环使用 */
+            bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
+            braw(b, "    test rdi, rdi\n");
+            bfmt(b, "    jz .Ld%d\n", j);
+            struct cg_var *tv = add_var(fn, "__arrfld", 8, NULL, NULL);
+            bfmt(b, "    mov [rbp%+d], rdi\n", tv->offset);
+            emit_release_elem_loop(b, g_seq++, tv->offset, f->arr_type->elem, -1);
+            bfmt(b, "    mov rax, [rbp%+d]\n", voff);
         }
         bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
         braw(b, "    test rdi, rdi\n");
@@ -1768,7 +1782,7 @@ static void emit_free_array(struct buf *b, const char *reg)
     braw(b, "    call __free\n");
 }
 
-static void emit_destroy_var(struct buf *b, struct cg_var *v)
+static void emit_destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
 {
     int id = g_seq++;
     bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);
@@ -1796,7 +1810,7 @@ static void emit_destroy_var(struct buf *b, struct cg_var *v)
                 bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);
             }
             struct cg_class *oc = v->type_name ? find_class(v->type_name) : NULL;
-            if (oc && oc->has_mask) emit_drop_owned_fields(b, oc, v->offset);
+            if (oc && oc->has_mask) emit_drop_owned_fields(b, f, oc, v->offset);
             bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);
             bfmt(b, "    mov rdi, rax\n");
             braw(b, "    call __free\n");
@@ -1806,10 +1820,10 @@ static void emit_destroy_var(struct buf *b, struct cg_var *v)
 }
 
 /* 调用析构/释放一个拥有资源的局部变量（编译期已 tracked 为存活时才发射） */
-static void destroy_var(struct buf *b, struct cg_var *v)
+static void destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
 {
     if (!v->alive) return;
-    emit_destroy_var(b, v);
+    emit_destroy_var(b, f, v);
     v->alive = 0;
 }
 
@@ -1830,7 +1844,7 @@ static void null_var(struct buf *b, struct cg_var *v)
 static void destroy_live(struct buf *b, struct cg_func *f)
 {
     for (struct cg_var *v = f->vars; v; v = v->next)
-        if (var_owns(v)) destroy_var(b, v);
+        if (var_owns(v)) destroy_var(b, f, v);
 }
 
 #define CG_MAX_DESTROY 256
@@ -1845,7 +1859,7 @@ static void destroy_until(struct buf *b, struct cg_func *f, struct cg_var *stop)
     for (struct cg_var *v = f->vars; v && v != stop && n < CG_MAX_DESTROY; v = v->next)
         if (var_owns(v) && v->alive) vs[n++] = v;
     int save[CG_MAX_DESTROY];
-    for (int i = 0; i < n; i++) { save[i] = vs[i]->alive; destroy_var(b, vs[i]); }
+    for (int i = 0; i < n; i++) { save[i] = vs[i]->alive; destroy_var(b, f, vs[i]); }
     for (int i = 0; i < n; i++) vs[i]->alive = save[i];
 }
 
@@ -1929,11 +1943,11 @@ static void scope_pop(struct buf *b, struct cg_func *f)
     bfmt(&f->land, "__bsc_%d:\n", s->lab);
     braw(&f->land, "    mov rbp, [rdi+8]\n");
     for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
-        if (var_owns(v) && v->alive) emit_destroy_var(&f->land, v);
+        if (var_owns(v) && v->alive) emit_destroy_var(&f->land, f, v);
     braw(&f->land, "    jmp __throw_clean\n");
     /* 正常销毁本块拥有变量/需析构 */
     for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
-        if (var_owns(v)) destroy_var(b, v);
+        if (var_owns(v)) destroy_var(b, f, v);
     f->scopes = s->next;
     free(s);
 }
@@ -3512,8 +3526,18 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct cg_class *c = cls ? find_class(cls) : NULL;
             struct cg_field *fd = c ? find_field(c, m->name) : NULL;
             if (fd) {
+                int ffloat = fd->type_name && (strcmp(fd->type_name, "f32") == 0 || strcmp(fd->type_name, "f64") == 0);
+                /* 对象表达式是**按值返回的拥有对象**（`f().field` / `new A().field`）：读完字段后销毁该临时对象
+                 * 拥有类字段不在此列（普通读取不移动字段所有权，销毁会与读者重复释放） */
+                int fown_class = fd->type_name && find_class(fd->type_name) && !class_is_copy(fd->type_name);
+                int want_tmp = !fown_class &&
+                               ((m->obj->kind == MCN_CALL || m->obj->kind == MCN_NEW) &&
+                                expr_is_owning_class(f, m->obj));
+                int off = want_tmp ? alloc_anon(f, 8) : -1;
+                int voff2 = want_tmp ? alloc_anon(f, 8) : -1;
                 gen_expr(b, f, m->obj);          /* 对象指针 → rax */
-                if (fd->type_name && (strcmp(fd->type_name, "f32") == 0 || strcmp(fd->type_name, "f64") == 0)) {
+                if (want_tmp) bfmt(b, "    mov [rbp%+d], rax\n", off);
+                if (ffloat) {
                     if (fd->size == 4) bfmt(b, "    movss xmm0, [rax%+d]\n", fd->offset);
                     else bfmt(b, "    movsd xmm0, [rax%+d]\n", fd->offset);
                 } else {
@@ -3524,6 +3548,18 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         case 4: bfmt(b, "    mov eax, [rax%+d]\n", fd->offset); break;
                         default: bfmt(b, "    mov rax, [rax%+d]\n", fd->offset); break;
                     }
+                }
+                if (want_tmp) {
+                    if (ffloat) { braw(b, "    sub rsp, 8\n"); if (fd->size == 4) braw(b, "    movss [rsp], xmm0\n"); else braw(b, "    movsd [rsp], xmm0\n"); }
+                    else bfmt(b, "    mov [rbp%+d], rax\n", voff2);
+                    struct cg_var tmp = {0};
+                    tmp.offset = off;
+                    tmp.type = expr_type(f, m->obj);
+                    tmp.type_name = class_type_name(tmp.type);
+                    tmp.needs_dtor = type_has_dtor(tmp.type);
+                    emit_destroy_var(b, f, &tmp);
+                    if (ffloat) { if (fd->size == 4) braw(b, "    movss xmm0, [rsp]\n"); else braw(b, "    movsd xmm0, [rsp]\n"); braw(b, "    add rsp, 8\n"); }
+                    else bfmt(b, "    mov rax, [rbp%+d]\n", voff2);
                 }
             }
             break;
@@ -4030,7 +4066,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 tmp.type = expr_type(f, x->expr);
                 tmp.type_name = class_type_name(tmp.type);
                 tmp.needs_dtor = type_has_dtor(tmp.type);
-                emit_destroy_var(b, &tmp);   /* 复用类对象销毁路径：~dtor → drop 胶水 → __free */
+                emit_destroy_var(b, f, &tmp);   /* 复用类对象销毁路径：~dtor → drop 胶水 → __free */
             } else {
                 gen_expr(b, f, x->expr);
             }
@@ -4541,7 +4577,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     bfmt(b, "%s:\n", fclab);
     braw(b, "    mov rbp, [rdi+8]\n");   /* 恢复本函数 rbp（handler 用 [rbp+off] 析构槽位） */
     for (int i = 0; i < nfn; i++)
-        emit_destroy_var(b, fnv[i]);
+        emit_destroy_var(b, &f, fnv[i]);
     braw(b, "    jmp __throw_clean\n");
 
     /* 各 try 落地 handler 与块清理 handler（仅供 __throw 跳转） */
