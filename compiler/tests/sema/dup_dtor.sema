@@ -1,0 +1,2 @@
+sema error: line 6 col 4: class 'A' declares more than one destructor (规范 7.6：一个类至多一个析构器)
+semantic check failed: 1 error(s)

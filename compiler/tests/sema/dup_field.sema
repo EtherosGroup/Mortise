@@ -1,0 +1,2 @@
+sema error: line 4 col 4: duplicate member 'v' in class 'A': overloading is not supported
+semantic check failed: 1 error(s)

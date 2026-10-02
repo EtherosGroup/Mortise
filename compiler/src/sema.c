@@ -372,8 +372,9 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
         if (m->kind != MCN_METHOD) continue;
         struct mc_member *mm = (struct mc_member *)m;
         if (!mm->name || mm->is_abstract) continue;
-        /* 收集祖先（类链 + implements 接口链，含接口 extends）里的同名方法 */
-        for (const struct mc_class *k = c; k; k = class_parent(s, k)) {
+        /* 收集**祖先**（类链）里的同名方法：从父类开始 —— 同类内的同名方法由 check_member_uniqueness
+         * 报「重名」，在这里再报一次会给出误导性的「overrides an inherited method」 */
+        for (const struct mc_class *k = class_parent(s, c); k; k = class_parent(s, k)) {
             for (const struct mc_node *q = k->members; q; q = q->next) {
                 if (q->kind != MCN_METHOD || q == m) continue;
                 struct mc_member *om = (struct mc_member *)q;
@@ -2827,9 +2828,44 @@ static void expand_annotations(struct mc_sema *s, struct mc_class *c)
     }
 }
 
+/* 成员重名检查：规范**没有重载**（`mortise-spec.md` 通篇没有「重载/overload」）
+ * 同名成员必然冲突：构造器/析构器都发射同一个符号（`<类>_ctor` / `<类>_dtor`），同名字段共用同一个
+ * 名字槽（字段查找静默取后一个，前一个永远不可达）。此前两个构造器会**静默调用错的那个** */
+static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
+{
+    int nctor = 0, ndtor = 0;
+    for (struct mc_node *a = c->members; a; a = a->next) {
+        if (a->kind == MCN_CONSTRUCTOR) {
+            if (++nctor > 1)
+                sema_err(s, a->loc, "class '%s' declares more than one constructor: overloading is not "
+                                         "supported (every constructor would emit '%s_ctor')", c->name, c->name);
+            continue;
+        }
+        if (a->kind == MCN_DESTRUCTOR) {
+            if (++ndtor > 1)
+                sema_err(s, a->loc, "class '%s' declares more than one destructor (规范 7.6：一个类至多一个析构器)",
+                         c->name);
+            continue;
+        }
+        if (a->kind != MCN_FIELD && a->kind != MCN_METHOD) continue;
+        const char *an = ((struct mc_member *)a)->name;
+        if (!an || !an[0]) continue;
+        for (struct mc_node *b = a->next; b; b = b->next) {
+            if (b->kind != MCN_FIELD && b->kind != MCN_METHOD) continue;
+            const char *bn = ((struct mc_member *)b)->name;
+            if (bn && strcmp(an, bn) == 0) {
+                sema_err(s, b->loc, "duplicate member '%s' in class '%s': overloading is not supported",
+                         an, c->name);
+                break;
+            }
+        }
+    }
+}
+
 /* ---------- 类检查 ---------- */
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
+    check_member_uniqueness(s, c);
     if (c->ckind == MCK_ENUM) prepare_enum(s, c);   /* 常量取值 + 合成 __value 字段与 transform */
     /* 泛型参数：设置类型参数作用域，验证约束存在 */
     struct mc_node *saved_tp = s->type_params;

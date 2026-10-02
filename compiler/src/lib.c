@@ -298,6 +298,7 @@ static void stamp_ext_member(struct mc_lib *l, const struct mc_node *m)
 static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                           char *errbuf, size_t errlen)
 {
+    int ctor_seen = 0;
     struct mc_class *cur_cls = NULL;
     struct mc_node *last_sub = NULL;      /* 最近一个会带 `param` 行的成员（函数/方法/构造/from） */
     int seen_header = 0;
@@ -367,6 +368,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             last_sub = (struct mc_node *)m;
             cur_cls = NULL;
         } else if (strcmp(cmd, "cls") == 0) {
+            ctor_seen = 0;
             char *sym = next_tok(&q), *kind = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
             char *ns = next_tok(&q), *name = next_tok(&q), *alloc = next_tok(&q), *fsize = next_tok(&q);
             char *copy = next_tok(&q), *dtor = next_tok(&q), *parent = next_tok(&q);
@@ -433,7 +435,13 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
             if (!c || !kind || !mname) { snprintf(errbuf, errlen, "orphan 'mth' line"); return -1; }
             struct mc_member *m = NULL;
-            if (strcmp(kind, "ctor") == 0) m = mk_member(MCN_CONSTRUCTOR);
+            if (strcmp(kind, "ctor") == 0) {
+                /* 规范没有重载：一个类的元数据里出现多个构造器说明对象文件本身不自洽（都发射 <类>_ctor） */
+                if (ctor_seen) { snprintf(errbuf, errlen, "library declares more than one constructor for class '%s'",
+                                          c->name ? c->name : "?"); return -1; }
+                ctor_seen = 1;
+                m = mk_member(MCN_CONSTRUCTOR);
+            }
             else if (strcmp(kind, "dtor") == 0) m = mk_member(MCN_DESTRUCTOR);
             else if (strcmp(kind, "transform") == 0) m = mk_member(MCN_TRANSFORM);
             else if (strcmp(kind, "from") == 0) m = mk_member(MCN_FROM);

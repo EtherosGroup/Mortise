@@ -1,0 +1,9 @@
+/* 一个类至多一个析构器（规范 7.6）：两个析构器都发射 `<类>_dtor` */
+class A {
+    public s32 v;
+    public A() { this.v = 1; }
+    public ~A() { this.v = 0; }
+    public ~A() { this.v = 2; }
+}
+
+s32 main() { A a = new A(); return a.v; }

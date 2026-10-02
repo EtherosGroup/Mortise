@@ -1,0 +1,9 @@
+/* 规范没有重载（spec 通篇无「重载/overload」）：一个类声明多个构造器必然冲突 ——
+ * 它们都发射 `<类>_ctor`。此前 sema 放过、--elf 静默调用最后一个定义、--emit+gcc 报重复符号 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    public A() { this.v = 1; }
+}
+
+s32 main() { A a = new A(5); return a.v; }

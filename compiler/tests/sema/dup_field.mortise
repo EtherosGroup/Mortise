@@ -1,0 +1,8 @@
+/* 同一类里两个同名字段：字段查找会静默取后一个（前一个永远不可达）→ 必须报错 */
+class A {
+    public s32 v;
+    public s32 v;
+    public A() { this.v = 1; }
+}
+
+s32 main() { A a = new A(); return a.v; }
