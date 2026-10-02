@@ -2067,6 +2067,29 @@ static int int_name_is_signed(const char *n)
     return 0;
 }
 
+/* ---------- 标量异常的类型标签（规范第 12 章：多 catch 逐个按声明类型匹配） ----------
+ * 类实例用 `__exc_is_obj` + `__exc_matches`（含基类链 / implements）；基本类型与指针/数组
+ * 用运行期全局 `__exc_kind`，于是 `catch (s32 e)` **不会**吞掉 f64 异常（这是本轮补的规范缺口）
+ * 匹配到**类别**粒度：有符号整型 / 无符号整型 / f32 / f64 / 指针·数组 ——
+ *   * 整型宽度不区分：语言有隐式整数转换（`throw s8值` 可被 `catch (s32 e)` 接收）；
+ *   * 浮点宽度**区分**：f32/f64 的位模式与 catch 侧转回宽度不同，混了会读出错误值 */
+enum { EK_NONE = 0, EK_SINT = 1, EK_UINT = 2, EK_F32 = 3, EK_F64 = 4, EK_PTR = 5, EK_OBJ = 6 };
+
+static int exc_kind_of_type(const struct mc_type *t)
+{
+    if (!t) return EK_NONE;
+    switch (t->tkind) {
+        case MT_PTR: case MT_ARRAY: case MT_REF: return EK_PTR;
+        case MT_PRIMARY:
+            if (!t->name) return EK_NONE;
+            if (find_mc_class(t->name)) return EK_OBJ;   /* 类实例：标签只作兜底，实际走 __exc_matches */
+            if (strcmp(t->name, "f32") == 0) return EK_F32;
+            if (strcmp(t->name, "f64") == 0) return EK_F64;
+            return int_name_is_signed(t->name) ? EK_SINT : EK_UINT;
+        default: return EK_NONE;
+    }
+}
+
 static int expr_int_width(struct cg_func *f, const struct mc_node *n);
 
 /* 二元整数运算的运算宽度：任一操作数为 8 字节 → 8；常量移位计数 ≥ 32 也提升为 8
@@ -3862,7 +3885,8 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct mc_throw *x = (struct mc_throw *)n;
             /* 规范：异常是类实例、**按值移动** → 抛出方把所有权交给异常；
              * `throw Ex;`（裸类型名）= 默认构造该异常类型
-             * 抛出值分三类：类实例（对象指针 + is_obj=1）、浮点（f64 位模式存 __exc_value）、标量（is_obj=0） */
+             * 抛出值分三类：类实例（对象指针 + is_obj=1）、浮点（f64 位模式存 __exc_value）、标量（is_obj=0）；
+             * 另记 `__exc_kind` 类型标签（非对象异常按声明类型逐个 catch 匹配，见 exc_kind_of_type） */
             const struct mc_type *vt = expr_type(f, x->value);
             const char *vtn = class_type_name(vt);
             int is_obj = vtn && find_mc_class(vtn) != NULL;
@@ -3877,16 +3901,21 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     gen_expr(b, f, (struct mc_node *)&nn);
                     braw(b, "    mov edi, 1\n");
                     braw(b, "    mov [rip + __exc_is_obj], rdi\n");
+                    bfmt(b, "    mov edi, %d\n", EK_OBJ);
+                    braw(b, "    mov [rip + __exc_kind], rdi\n");
                     braw(b, "    call __throw\n");
                     break;
                 }
             }
             if (vfw) {
-                /* 浮点：规范到 f64 位模式存入异常槽（catch 侧按自身宽度转回） */
+                /* 浮点：规范到 f64 位模式存入异常槽（catch 侧按自身宽度转回）；
+                 * 标签按**源**宽度区分 f32/f64（宽窄混用会把 f64 位模式当 f32 读） */
                 gen_float_expr(b, f, x->value, 8);
                 braw(b, "    movsd [rip + __exc_value], xmm0\n");
                 braw(b, "    xor edi, edi\n");
                 braw(b, "    mov [rip + __exc_is_obj], rdi\n");
+                bfmt(b, "    mov edi, %d\n", vfw == 4 ? EK_F32 : EK_F64);
+                braw(b, "    mov [rip + __exc_kind], rdi\n");
                 braw(b, "    call __throw_f\n");
                 break;
             }
@@ -3895,12 +3924,21 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 else gen_expr(b, f, x->value);
                 braw(b, "    mov edi, 1\n");
                 braw(b, "    mov [rip + __exc_is_obj], rdi\n");
+                bfmt(b, "    mov edi, %d\n", EK_OBJ);
+                braw(b, "    mov [rip + __exc_kind], rdi\n");
                 braw(b, "    call __throw\n");
                 break;
             }
             gen_expr(b, f, x->value);
             braw(b, "    xor edi, edi\n");
             braw(b, "    mov [rip + __exc_is_obj], rdi\n");
+            /* 标量/指针：标签按表达式的静态类型；类型未知时按表达式的无符号性兜底 */
+            {
+                int k = exc_kind_of_type(vt);
+                if (k == EK_NONE) k = expr_unsigned(f, x->value) ? EK_UINT : EK_SINT;
+                bfmt(b, "    mov edi, %d\n", k);
+            }
+            braw(b, "    mov [rip + __exc_kind], rdi\n");
             braw(b, "    call __throw\n");
             break;
         }
@@ -3996,6 +4034,12 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         bfmt(b, "    jz .L%d\n", lnext);
                     } else {
                         bfmt(b, "    jnz .L%d\n", lnext);   /* 基本类型 catch 不匹配对象异常 */
+                        /* 非对象异常：按 `__exc_kind` 的类型标签逐个 catch 精确匹配
+                         * （整型类别 / f32 / f64 / 指针·数组；见 exc_kind_of_type） */
+                        braw(b, "    mov rax, [rip + __exc_kind]\n");
+                        bfmt(b, "    mov ecx, %d\n", exc_kind_of_type(ca->type));
+                        braw(b, "    cmp rax, rcx\n");
+                        bfmt(b, "    jne .L%d\n", lnext);
                     }
                 }
                 /* 绑定 catch 变量 */
@@ -4307,6 +4351,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "__exc_value:\n    .zero 8\n");
     braw(b, ".global __exc_is_obj\n");
     braw(b, "__exc_is_obj:\n    .zero 8\n");   /* 抛出值是否为类实例（1=对象指针 / 0=标量或浮点位模式） */
+    braw(b, ".global __exc_kind\n");           /* 非对象异常的类型标签（见 exc_kind_of_type）：
+                                                * 库单元的抛出点也要写它 → 必须 .global（阶段 2） */
+    braw(b, "__exc_kind:\n    .zero 8\n");
     braw(b, ".section .text\n");
     braw(b, ".global __setjmp_save\n");
     braw(b, "__setjmp_save:\n");
