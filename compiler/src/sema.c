@@ -1765,7 +1765,13 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
             if (cls_member_is_method(mb))
                 sema_err(s, n->loc, "class '%s' has no field '%s'", cls->name, m->name);
-            return cls_member_type(mb);
+            /* 泛型实例的字段类型要做**类型参数替换**（`Pair<s32, s32> p; p.a = 5` 的目标类型是 s32） */
+            {
+                struct mc_type *ft = cls_member_type(mb);
+                if (ft && cls->generics && tt->generics)
+                    ft = subst_type(ft, cls->generics->params, tt->generics->params);
+                return ft;
+            }
         }
         case MCN_INDEX: {
             struct mc_index *x = (struct mc_index *)n;
@@ -2308,7 +2314,14 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
             if (cls_member_is_method(mb))
                 sema_err(s, n->loc, "class '%s' has no field '%s'", cls->name, m->name);
-            return cls_member_type(mb);
+            /* 泛型实例的字段类型要做**类型参数替换**（旧实现直接返回 `A`/`B` →
+             * `Pair<s32, s32> p = ...; p.a + p.b` 被判成「非数值操作数」） */
+            {
+                struct mc_type *ft = cls_member_type(mb);
+                if (ft && cls->generics && tt->generics)
+                    ft = subst_type(ft, cls->generics->params, tt->generics->params);
+                return ft;
+            }
         }
         case MCN_NS_MEMBER: {
             /* `ns::name` 作为值（如 `ns::CONST` / 枚举单例 / 函数引用） */

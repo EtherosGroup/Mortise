@@ -1229,6 +1229,7 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
 
 /* 全局唯一标签序号（移动置 0 / 析构跳转用；符号表按名全局解析，需避免跨函数碰撞） */
 static int g_seq = 0;
+static int g_drop_depth = 0;   /* 嵌套对象销毁的递归深度（自引用类需要上限） */
 
 /* 码生阶段的错误标志（如 `new` 找不到类）：置位后 mc_codegen 返回 NULL，避免静默生成错误代码 */
 static int g_cg_error = 0;
@@ -1679,6 +1680,7 @@ static void emit_zero_payload(struct buf *b, int size)
 
 static void emit_free_array(struct buf *b, const char *reg);
 static void emit_release_elem_loop(struct buf *b, int id, int voff, const struct mc_type *elem, int cnt);
+static void emit_destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v);
 
 /* drop 胶水：析构类对象前，释放其「拥有」的字段（每对象掩码 mask_offset 的位 i 表示字段 i 拥有）
  * 进入时 rax=对象指针；voff 为该对象变量的栈槽偏移（重取对象指针用）
@@ -1707,6 +1709,19 @@ static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg
             bfmt(b, "    mov rdi, [rax%+d]\n", fd->offset);
         }
         emit_free_array(b, "rdi");
+    } else if (!copyf && class_has_dtor(fd->type_name) == 0 && g_drop_depth < 8) {
+        /* 拥有类字段（无析构）：完整销毁以释放它的嵌套拥有字段 */
+        struct cg_var *tv = add_var(f, "__objfld", 8, NULL, NULL);
+        bfmt(b, "    mov rax, [rbp%+d]\n", objoff);
+        bfmt(b, "    mov rax, [rax%+d]\n", fd->offset);
+        bfmt(b, "    mov [rbp%+d], rax\n", tv->offset);
+        struct cg_var tmp2 = {0};
+        tmp2.offset = tv->offset;
+        tmp2.type_name = fd->type_name;
+        tmp2.needs_dtor = 0;
+        g_drop_depth++;
+        emit_destroy_var(b, f, &tmp2);
+        g_drop_depth--;
     } else {
         if (!copyf && class_has_dtor(fd->type_name)) {
             bfmt(b, "    call %s_dtor\n", csym(fd->type_name));
@@ -1755,13 +1770,29 @@ static void emit_drop_owned_fields(struct buf *b, struct cg_func *fn, struct cg_
         bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
         braw(b, "    test rdi, rdi\n");
         bfmt(b, "    jz .Ld%d\n", j);
-        if (cls && class_has_dtor(cls)) {
-            bfmt(b, "    call %s_dtor\n", csym(cls));
+        if (!f->is_array && cls && g_drop_depth < 8) {
+            /* 拥有类字段：走完整销毁（~dtor → 该类的嵌套 drop 胶水 → __free），
+             * 嵌套容器（A 持 B、B 持数组）里 B 的拥有字段不会被释放 */
+            struct cg_var *tv = add_var(fn, "__objfld", 8, NULL, NULL);
             bfmt(b, "    mov rax, [rbp%+d]\n", voff);
-            bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
+            bfmt(b, "    mov rax, [rax%+d]\n", f->offset);
+            bfmt(b, "    mov [rbp%+d], rax\n", tv->offset);
+            struct cg_var tmp = {0};
+            tmp.offset = tv->offset;
+            tmp.type_name = cls;
+            tmp.needs_dtor = class_has_dtor(cls);
+            g_drop_depth++;
+            emit_destroy_var(b, fn, &tmp);
+            g_drop_depth--;
+        } else {
+            if (cls && class_has_dtor(cls)) {
+                bfmt(b, "    call %s_dtor\n", csym(cls));
+                bfmt(b, "    mov rax, [rbp%+d]\n", voff);
+                bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
+            }
+            if (f->is_array) emit_free_array(b, "rdi");   /* 数组字段：基址比块首多 16 */
+            else braw(b, "    call __free\n");
         }
-        if (f->is_array) emit_free_array(b, "rdi");     /* 数组字段：基址比块首多 16 */
-        else braw(b, "    call __free\n");
         bfmt(b, ".Ld%d:\n", j);
     }
 }

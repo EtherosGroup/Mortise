@@ -96,7 +96,7 @@ static char **append_str(char **arr, int *n, const char *s)
 }
 
 /* ---------- token 访问 ---------- */
-struct mc_parser { const mc_token *toks; int ntok, idx; };
+struct mc_parser { const mc_token *toks; int ntok, idx; int pending_gt; };   /* pending_gt：`>>` 欠下的一个 `>` */
 
 static const mc_token *ptok(const struct mc_parser *p, int off)
 { int i = p->idx + off; return (i >= 0 && i < p->ntok) ? &p->toks[i] : NULL; }
@@ -206,6 +206,17 @@ static struct mc_type *parse_type(struct mc_parser *p)
     }
     return ty;
 }
+/* 泛型列表的收尾 `>`：嵌套泛型写成 `Box<Box<s32>>` 时词法器给出一个 OP_SHR（`>>`）——
+ * 消费一次 `>>` 记一个「欠着的 `>`」，下一次收尾直接抵用，不再前进 */
+static int close_generic(struct mc_parser *p)
+{
+    if (p->pending_gt > 0) { p->pending_gt--; return 1; }
+    if (pcur(p, 0, OP_GT)) { adv(p); return 1; }
+    if (pcur(p, 0, OP_SHR)) { adv(p); p->pending_gt++; return 1; }
+    set_err("expected '>'");
+    return 0;
+}
+
 static struct mc_generics *parse_generics_if(struct mc_parser *p)
 {
     if (!pcur(p, 0, OP_LT)) return NULL;
@@ -228,7 +239,7 @@ static struct mc_generics *parse_generics_if(struct mc_parser *p)
         if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
         break;
     }
-    if (!expect_punct(p, OP_GT)) {}
+    close_generic(p);
     g->params = head;
     return g;
 }
@@ -614,6 +625,7 @@ static int looks_like_decl(struct mc_parser *p)
                         const mc_token *g = ptok(p, i);
                         if (g->kind == MTC_PUNCT && g->op == OP_LT) depth++;
                         else if (g->kind == MTC_PUNCT && g->op == OP_GT) depth--;
+                        else if (g->kind == MTC_PUNCT && g->op == OP_SHR) depth -= 2;   /* `>>` 收两级 */
                         i++;
                     }
                     continue;

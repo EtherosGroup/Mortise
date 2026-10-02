@@ -1,0 +1,14 @@
+/* 多类型参数泛型类的**字段访问**要做类型参数替换：`Pair<s32, s32> p; p.a + p.b`
+ * 的字段类型是 s32 而不是 A/B（旧实现直接返回未替换的类型参数 → 报「非数值操作数」）
+ * 相同实参（`<s32, s32>`）与不同实参（`<s32, s64>`）都要对；左值赋值同样要替换 */
+class Pair<A, B> { public A a; public B b; public Pair(A x, B y) { this.a = x; this.b = y; } }
+
+s32 main() {
+    Pair<s32, s32> p = new Pair<s32, s32>(3, 4);
+    if (p.a + p.b != 7) return 9;
+    p.a = 10;                       /* 左值：目标类型 = s32 */
+    if (p.a + p.b != 14) return 8;
+    Pair<s32, s64> q = new Pair<s32, s64>(5, 6);
+    if ((s32)(q.a + q.b) != 11) return 7;
+    return 0;
+}
