@@ -4875,8 +4875,8 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                  * 于是同名变量（`catch (E1 e)` / `catch (E2 e)`）在生成子句体时会被 find_var 解析到
                  * **另一个子句**的槽 → 读到未初始化/别的异常对象 → 段错误
                  * 生成某个子句体前，把其它子句的变量临时改名为唯一的内部名，生成完再还原 */
-                char save_tmp[8][32];
-                const char *save_nm[8];
+                char save_tmp[64][32];          /* 子句上限 64（与上面的 cvs[64] 一致；此前留 8 → 越界） */
+                const char *save_nm[64];
                 for (int cj = 0; cj < ncatches; cj++) {
                     save_nm[cj] = NULL;
                     if (!cvs[cj] || cj == ci) continue;
