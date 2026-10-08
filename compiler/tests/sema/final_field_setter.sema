@@ -1,0 +1,2 @@
+sema error: line 4 col 40: class 'A' has no method 'setX'
+semantic check failed: 1 error(s)

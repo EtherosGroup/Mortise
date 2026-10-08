@@ -1,0 +1,2 @@
+class A { public final s32 x; public A(s32 v) { this.x = v; } }
+s32 main() { A a = new A(1); a.x = 2; return a.x; }

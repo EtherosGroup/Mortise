@@ -1,0 +1,2 @@
+sema error: line 2 col 29: cannot assign to 'final' field 'x' (read-only; only its declaring class constructor may initialize it)
+semantic check failed: 1 error(s)

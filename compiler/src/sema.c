@@ -105,6 +105,7 @@ struct mc_sema {
     struct mc_scope *global;
     struct mc_scope *cur;
     struct mc_class *cur_class;   /* 当前类（this / 成员解析） */
+    int in_ctor;                  /* 当前检查的函数是否为构造器（final 字段只许在构造器里初始化） */
     struct mc_type *cur_ret;      /* 当前函数返回类型 */
     struct mc_node *type_params;  /* 当前类的泛型类型参数（mc_param 链） */
     struct nsrec *namespaces;     /* 已见命名空间及其库属性 */
@@ -1610,6 +1611,29 @@ static int expr_yields_ownership(struct mc_sema *s, struct mc_node *n)
     }
 }
 
+/* 赋值目标 `recv.<字段>` 解析出的字段节点与所属类（recv 为 `this` 或一个变量；其它形状返回 NULL）
+ * 只做查表，不重复检查表达式（避免重复诊断/副作用） */
+static struct mc_node *assign_target_field(struct mc_sema *s, struct mc_memberx *lm, struct mc_class **owner)
+{
+    *owner = NULL;
+    if (!lm || !lm->name || !lm->obj) return NULL;
+    struct mc_class *cls = NULL;
+    if (lm->obj->kind == MCN_THIS) cls = s->cur_class;
+    else if (lm->obj->kind == MCN_IDENT) {
+        struct mc_sym *vs = find_sym(s->cur, ((struct mc_ident *)lm->obj)->name);
+        if (vs && vs->kind == SYM_VAR && vs->type) {
+            struct mc_sym *cs = class_sym_of_type(s, vs->type);
+            if (cs) cls = (struct mc_class *)cs->node;
+        }
+    }
+    if (!cls) return NULL;
+    int hid = 0;
+    struct mc_node *f = find_class_member(s, cls, lm->name, &hid);
+    if (!f || f->kind != MCN_FIELD) return NULL;
+    *owner = cls;
+    return f;
+}
+
 /* 函数体里所有 return 是否都是同一个 `this.<字段>`（保守：出现任何别的形状都判否） */
 static int returns_all_this_field(const struct mc_node *body, const char **fname)
 {
@@ -2344,6 +2368,19 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                              "for plain data, or assign a field of the referenced object",
                              ((struct mc_ident *)a->l)->name, type_str(ls0->type));
             }
+            /* `final` 字段只读（规范 3.7/7.6）：仅允许**声明类的构造器**里做初始化赋值 */
+            if (a->l->kind == MCN_MEMBER) {
+                struct mc_class *owner = NULL;
+                struct mc_node *fnode = assign_target_field(s, (struct mc_memberx *)a->l, &owner);
+                if (fnode && ((struct mc_member *)fnode)->is_final) {
+                    struct mc_memberx *lm = (struct mc_memberx *)a->l;
+                    int init_in_ctor = (owner == s->cur_class) && s->in_ctor &&
+                                       lm->obj && lm->obj->kind == MCN_THIS;
+                    if (!init_in_ctor)
+                        sema_err(s, a->l->loc, "cannot assign to 'final' field '%s' (read-only; only its "
+                                               "declaring class constructor may initialize it)", lm->name);
+                }
+            }
             struct mc_type *l = check_lvalue(s, a->l);
             struct mc_type *r = check_expr(s, a->r);
             if (!l || !r) return NULL;
@@ -3017,6 +3054,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     }
     s->cur_class = c;
     for (const struct mc_node *m = c->members; m; m = m->next) {
+        s->in_ctor = (m->kind == MCN_CONSTRUCTOR);
         switch (m->kind) {
             case MCN_FIELD: {
                 struct mc_member *mb = (struct mc_member *)m;

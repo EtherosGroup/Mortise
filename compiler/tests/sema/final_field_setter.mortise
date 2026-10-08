@@ -1,0 +1,4 @@
+/* 规范 15.1.3：@Setter 对 final 只读字段**不生成** setter（同类的可变字段仍然生成） */
+import mortise.util.annotation.data::Setter;
+@Setter class A { self final s32 x; self s32 y; A(s32 v) { this.x = v; this.y = 0; } }
+s32 main() { A a = new A(1); a.setY(2); a.setX(3); return a.y; }
