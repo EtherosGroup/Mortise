@@ -4849,10 +4849,22 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             int lcatch = new_label(), lend = new_label(), lfin = new_label(), lnone = new_label();
             /* 每个 catch 的变量提前建槽并清零：catch 未执行时槽为 0（拥有类变量退出作用域时靠 0 跳过释放） */
             struct cg_var *cvs[64];
+            struct cg_var *hown[64];   /* `catch (...)` 的隐藏拥有变量（复核 S4） */
             int ncatches = 0;
             for (struct mc_node *cn = x->catches; cn && ncatches < 64; cn = cn->next) {
                 struct mc_catch *ca = (struct mc_catch *)cn;
-                cvs[ncatches] = NULL;
+                cvs[ncatches] = NULL; hown[ncatches] = NULL;
+                /* 复核 S4：`catch (...)` 没有变量 → 拥有类异常**没人释放**（每轮泄漏一块，10 万轮耗尽堆）
+                 * 给它建一个隐藏的拥有变量：命中且 `__exc_is_obj` 非 0 时接管对象；退出作用域/异常回绕时
+                 * 走**动态 drop**（`[obj+8]`，无需静态类型）+ `__free`。非对象异常保持 0 → 跳过（不能释放标量值） */
+                if (!ca->var) {
+                    char hn[40];
+                    snprintf(hn, sizeof hn, "__exc_own_%d", g_seq++);
+                    struct cg_var *hv = add_var(f, hn, 8, NULL, NULL);
+                    hv->is_owned_cls = 1;
+                    bfmt(b, "    mov qword ptr [rbp%+d], 0\n", hv->offset);
+                    hown[ncatches] = hv;
+                }
                 if (ca->var && ca->type) {
                     struct cg_var *cv = add_var(f, ca->var, type_size(ca->type),
                                                 class_type_name(ca->type), ca->type);
@@ -4901,6 +4913,16 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         braw(b, "    cmp rax, rcx\n");
                         bfmt(b, "    jne .L%d\n", lnext);
                     }
+                }
+                /* `catch (...)`：命中即接管对象异常（标量异常不接管） */
+                if (hown[ci]) {
+                    int lno = new_label();
+                    braw(b, "    mov rax, [rip + __exc_is_obj]\n");
+                    braw(b, "    test rax, rax\n");
+                    bfmt(b, "    jz .L%d\n", lno);
+                    braw(b, "    mov rax, [rip + __exc_value]\n");
+                    bfmt(b, "    mov [rbp%+d], rax\n", hown[ci]->offset);
+                    bfmt(b, ".L%d:\n", lno);
                 }
                 /* 绑定 catch 变量 */
                 if (cvs[ci]) {
