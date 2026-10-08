@@ -230,6 +230,7 @@ static void type_str_into(const struct mc_type *t, char *buf, size_t n)
     char inner[64];
     type_str_into(t->elem, inner, sizeof inner);
     if (t->tkind == MT_PTR) snprintf(buf, n, "%s*", inner);
+    if (t->tkind == MT_PTR && !t->elem) snprintf(buf, n, "void*");   /* memory::alloc 的返回 */
     else if (t->tkind == MT_REF) snprintf(buf, n, "%s&", inner);
     else snprintf(buf, n, "%s[]", inner);
 }
@@ -596,6 +597,13 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
         /* 子类可赋给基类；实现类可赋给接口 */
         if (type_is_subclass(s, src, dst)) return 1;
         return 0;
+    }
+    /* **无元素类型的裸指针**（`memory::alloc` 的返回，等价 `void*`，规范 10.3）：
+     * 只与指针/数组/引用相容（不能赋给标量） */
+    if ((dst->tkind == MT_PTR && !dst->elem) || (src->tkind == MT_PTR && !src->elem)) {
+        int dok = dst->tkind == MT_PTR || dst->tkind == MT_REF || dst->tkind == MT_ARRAY;
+        int sok = src->tkind == MT_PTR || src->tkind == MT_REF || src->tkind == MT_ARRAY;
+        return dok && sok;
     }
     /* 指针与引用在 ABI 上同为 8 字节地址：允许 T* 与 T& 互相赋值
      * `&x` 的静态形态取决于操作数是否为类实例（类 → T& 借用，基础类型 → T* 取地址），
@@ -2105,6 +2113,32 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         struct mc_memberx *nm = (struct mc_memberx *)fn;
         const char *qns = ns_qual_of(nm->obj);
         if (!qns) { sema_err(s, fn->loc, "invalid namespace qualifier"); return NULL; }
+        /* 规范 10.3 裸指针的手动管理：`memory::alloc(size)` / `memory::free(ptr)` 是**内建**，
+         * 无需 import；codegen 用 `resolved_decl->symname` 直接发射 `call __alloc` / `call __free` */
+        if (strcmp(qns, "memory") == 0 && nm->name &&
+            (strcmp(nm->name, "alloc") == 0 || strcmp(nm->name, "free") == 0)) {
+            int is_alloc = strcmp(nm->name, "alloc") == 0;
+            struct mc_node *a1 = c->args;
+            if (!a1 || a1->next) {
+                sema_err(s, fn->loc, "memory::%s expects exactly 1 argument", nm->name);
+                return mk_primary("void");
+            }
+            struct mc_type *at = check_expr(s, a1);
+            if (is_alloc) {
+                if (!at || !(at->tkind == MT_PRIMARY && is_integer_name(at->name)))
+                    sema_err(s, a1->loc, "memory::alloc size must be an integer");
+            } else if (!at ||
+                       !(at->tkind == MT_PTR || at->tkind == MT_REF || at->tkind == MT_ARRAY ||
+                         (at->tkind == MT_PRIMARY && at->name && strcmp(at->name, "null") == 0))) {
+                sema_err(s, a1->loc, "memory::free expects a pointer (raw pointer / reference / array)");
+            }
+            struct mc_member *bi = (struct mc_member *)calloc(1, sizeof *bi);
+            bi->base.kind = MCN_METHOD;
+            bi->name = (char *)nm->name;
+            bi->symname = is_alloc ? "__alloc" : "__free";
+            c->resolved_decl = (struct mc_node *)bi;
+            return is_alloc ? mk_ptr(NULL) : mk_primary("void");
+        }
         int nv = 0;
         s->ambiguous = 0;
         struct mc_sym *sym = find_sym_qual(s, qns, nm->name, &nv);
