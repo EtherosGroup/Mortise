@@ -1,0 +1,14 @@
+/* 变参包装数组必须由调用方在调用返回后释放：10 万轮不漏（漏则耗尽 1 MiB 堆 → exit 9/139） */
+s32 sum(s32... nums) { s32 t = 0; foreach (s32 n in nums) { t = t + n; } return t; }
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+s32 total(A... items) { s32 n = 0; foreach (A a in items) { n = n + a.v; } return n; }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        if (sum(i, i + 1) != i * 2 + 1) return 9;
+        if (total(new A(1), new A(2), new A(3)) != 6) return 8;
+        i = i + 1;
+    }
+    return 0;
+}

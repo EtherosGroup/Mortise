@@ -1,0 +1,2 @@
+sema error: line 2 col 27: varargs element type mismatch: expected 's32', got 'char[]'
+semantic check failed: 1 error(s)

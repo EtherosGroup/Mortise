@@ -1,0 +1,2 @@
+s32 sum(s32... nums) { s32 t = 0; foreach (s32 n in nums) { t = t + n; } return t; }
+s32 main() { return sum(1, "two"); }

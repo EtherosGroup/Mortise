@@ -1367,17 +1367,14 @@ static const char *callee_fn_name(const struct mc_node *fn)
 
 /* 返回调用 c 中第 k 个实参对应的形参类型；无法确定为 NULL
  * 用于判定"按值移交所有权的类实参"（引用形参 MT_REF 会被 type_has_dtor 自然排除） */
-static const struct mc_type *callee_param_type(struct cg_func *f, const struct mc_call *c, int k)
+static const struct mc_node *callee_params(struct cg_func *f, const struct mc_call *c)
 {
     const struct mc_node *params = NULL;
     const struct mc_node *fp = c->fn;
     /* 顶层函数：形参直接取 sema 解析出的声明 —— 同名函数存在于多个命名空间时，
      * 「按名字在 g_root 里线性查找」会命中的是另一个命名空间的声明（类型/所有权判定全错） */
-    if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD) {
-        const struct mc_node *p = ((const struct mc_member *)c->resolved_decl)->params;
-        for (int i = 0; p && i < k; i++) p = p->next;
-        return p ? ((const struct mc_param *)p)->type : NULL;
-    }
+    if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD)
+        return ((const struct mc_member *)c->resolved_decl)->params;
     const char *fname = callee_fn_name(fp);
     if (fname) {
         const char *name = fname;
@@ -1408,6 +1405,12 @@ static const struct mc_type *callee_param_type(struct cg_func *f, const struct m
                 }
         }
     }
+    return params;
+}
+
+static const struct mc_type *callee_param_type(struct cg_func *f, const struct mc_call *c, int k)
+{
+    const struct mc_node *params = callee_params(f, c);
     if (!params) return NULL;
     int i = 0;
     for (const struct mc_node *p = params; p; p = p->next) {
@@ -1770,6 +1773,84 @@ static int call_returns_fresh_copy(const struct mc_call *c)
     if (!k || !class_is_copy(k)) return 0;
     int found = 0;
     return body_all_returns_new_copy(mm->body, &found) && found;
+}
+
+static void gen_float_expr(struct buf *b, struct cg_func *f, const struct mc_node *n, int w);
+static void gen_int_expr(struct buf *b, struct cg_func *f, const struct mc_node *n, int w);
+static int float_type_width(const struct mc_type *t);
+static int expr_int_width(struct cg_func *f, const struct mc_node *n);
+static void emit_move_out_expr(struct buf *b, struct cg_func *f, const struct mc_node *e);
+static int arg_is_move_out(struct cg_func *f, const struct mc_node *a, const struct mc_type *pt);
+
+/* 被调函数的形参链（与 callee_param_type 同规则：解析出的声明 → 顶层同名 → 接收者类的方法）
+ * 变参判定与形参类型都走这里，避免两套查找逻辑不一致 */
+static const struct mc_node *callee_params(struct cg_func *f, const struct mc_call *c);
+static int callee_varargs_index(struct cg_func *f, const struct mc_call *c)
+{
+    const struct mc_node *params = callee_params(f, c);
+    if (!params) return -1;
+    int i = 0;
+    for (const struct mc_node *p = params; p; p = p->next, i++)
+        if (((const struct mc_param *)p)->varargs) return i;
+    return -1;
+}
+
+/* 把元素类型包成数组类型（仅供 `type_element_needs_release` 之类的判定用） */
+static struct mc_type *arr_of(const struct mc_type *elem)
+{
+    struct mc_type *t = (struct mc_type *)calloc(1, sizeof *t);
+    t->base.kind = MCN_TYPE;
+    t->tkind = MT_ARRAY;
+    t->elem = (struct mc_type *)elem;
+    return t;
+}
+
+/* 变参打包（规范 6.4）：把 args[first..nargs-1] 求值进一个**运行时堆数组**，
+ * 返回 [base_slot, blk_slot]（base = 数组指针、blk = 块首）。拥有类元素按值移交（源被置 0），
+ * 数组作为借用视图传给被调方，由调用方在调用返回后释放（见 emit_varargs_free） */
+static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node **args, int nargs, int first,
+                              const struct mc_type *elem, int *base_slot, int *blk_slot)
+{
+    int esz = type_size(elem);
+    int n = nargs - first;
+    int bs = alloc_anon(f, 8), ks = alloc_anon(f, 8);
+    bfmt(b, "    mov edi, %d\n", 8 + esz * n);
+    braw(b, "    call __alloc\n");
+    bfmt(b, "    mov [rbp%+d], rax\n", ks);
+    bfmt(b, "    mov qword ptr [rax], %d\n", n);          /* 块首存元素个数（与 new T[n] 一致） */
+    braw(b, "    add rax, 8\n");
+    bfmt(b, "    mov [rbp%+d], rax\n", bs);
+    for (int k = first; k < nargs; k++) {
+        if (type_is_float(elem)) {
+            gen_float_expr(b, f, args[k], float_type_width(elem));
+            bfmt(b, "    mov rcx, [rbp%+d]\n", bs);
+            if (esz == 4) bfmt(b, "    movss [rcx%+d], xmm0\n", (k - first) * esz);
+            else bfmt(b, "    movsd [rcx%+d], xmm0\n", (k - first) * esz);
+        } else {
+            /* 拥有类元素：**place** 实参当场移出所有权（源被置 0）；`new`/调用结果等临时量按值求值 */
+            if ((type_has_dtor(elem) || type_is_owned_cls(elem)) && arg_is_move_out(f, args[k], elem))
+                emit_move_out_expr(b, f, args[k]);
+            else gen_int_expr(b, f, args[k], expr_int_width(f, args[k]));
+            bfmt(b, "    mov rcx, [rbp%+d]\n", bs);
+            bfmt(b, "    mov [rcx%+d], rax\n", (k - first) * esz);
+        }
+    }
+    *base_slot = bs;
+    *blk_slot = ks;
+}
+
+/* 释放变参打包出来的数组（元素先释放，再释放整块）；调用期间的结果（rax/xmm0）先保住 */
+static void emit_varargs_free(struct buf *b, struct cg_func *f, int base_slot, const struct mc_type *elem)
+{
+    int ro = alloc_anon(f, 8);
+    bfmt(b, "    mov [rbp%+d], rax\n", ro);
+    braw(b, "    sub rsp, 16\n    movsd [rsp], xmm0\n");
+    if (type_element_needs_release(arr_of(elem)))
+        emit_release_elem_loop(b, g_seq++, base_slot, elem, -1);
+    bfmt(b, "    mov rdi, [rbp%+d]\n", base_slot);
+    emit_free_array(b, "rdi");
+    braw(b, "    movsd xmm0, [rsp]\n    add rsp, 16\n");
+    bfmt(b, "    mov rax, [rbp%+d]\n", ro);
 }
 
 /* 实参是否为**刚分配的复制类型临时量**（`new C(...)` / 构造调用 `C(...)`）：
@@ -3499,13 +3580,18 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             struct mc_node *args[MC_MAX_ARGS];
             int i = 0;
             for (struct mc_node *a = c->args; a && i < MC_MAX_ARGS; a = a->next) args[i++] = a;
+            /* 变参（规范 6.4）：尾部实参打包成 `T[]`，作为一个实参压栈 */
+            int vix = callee_varargs_index(f, c);
+            const struct mc_type *velem = (vix >= 0) ? callee_param_type(f, c, vix) : NULL;
+            int npush = (vix >= 0) ? vix + 1 : nargs;
             /* 按值交出所有权（形参为带析构类 或 无析构拥有类）的实参变量：调用后置 0 其槽位 */
             struct cg_var *movev[MC_MAX_ARGS];
             int nmove = 0;
             int pmove[MC_MAX_ARGS];          /* 实参 k 是否为 place move（成员/下标：当场移出该位置） */
             int argw[MC_MAX_ARGS];           /* 实参 k 的浮点宽度（已按形参宽度规范化；0 = 非浮点） */
             int argi[MC_MAX_ARGS];           /* 实参 k 的整数宽度（8 字节形参需扩展为完整 64 位） */
-            for (int k = 0; k < nargs; k++) {
+            for (int k = 0; k < npush; k++) {
+                if (vix >= 0 && k == vix) { pmove[k] = 0; argw[k] = 0; argi[k] = 8; continue; }
                 const struct mc_type *pt = callee_param_type(f, c, k);
                 pmove[k] = arg_is_move_out(f, args[k], pt);
                 argw[k] = float_type_width(pt);
@@ -3532,10 +3618,20 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             }
             /* 复制类型临时量实参：先分配保存槽，供调用返回后释放（-1 表示不需要） */
             int ctmp[MC_MAX_ARGS];
-            for (int k = 0; k < nargs; k++)
+            for (int k = 0; k < npush; k++) {
+                if (vix >= 0 && k == vix) { ctmp[k] = -1; continue; }   /* 变参位：尾部实参归数组所有 */
                 ctmp[k] = (!pmove[k] && arg_is_fresh_copy(f, args[k])) ? alloc_anon(f, 8) : -1;
+            }
+            /* 变参打包：在固定实参求值之前生成（尾部实参当场求值进堆数组） */
+            int vbs = -1, vks = -1;
+            if (vix >= 0) emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks);
             /* 实参逆序压栈（浮点存 xmm 到栈，整数存 rax）；place 实参当场移出所有权 */
-            for (int k = nargs - 1; k >= 0; k--) {
+            for (int k = npush - 1; k >= 0; k--) {
+                if (vix >= 0 && k == vix) {
+                    bfmt(b, "    mov rax, [rbp%+d]\n", vbs);
+                    braw(b, "    push rax\n");
+                    continue;
+                }
                 if (argw[k]) {
                     gen_float_expr(b, f, args[k], argw[k]);   /* 隐式宽度/整数→浮点规范化 */
                     braw(b, "    sub rsp, 8\n");
@@ -3555,7 +3651,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 int ireg = 1, xreg = 0;
                 const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
                 const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
-                for (int k = 0; k < nargs; k++) {
+                for (int k = 0; k < npush; k++) {
                     if (argw[k]) {
                         if (xreg < 8) {
                             if (argw[k] == 4) bfmt(b, "    movss %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
@@ -3605,7 +3701,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 int ireg = 0, xreg = 0;
                 const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
                 const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
-                for (int k = 0; k < nargs; k++) {
+                for (int k = 0; k < npush; k++) {
                     if (argw[k]) {
                         if (xreg < 8) {
                             if (argw[k] == 4) bfmt(b, "    movss %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
@@ -3627,15 +3723,17 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             }
             /* 按值移交后，实参已不拥有：清空槽位（调用返回后执行，此时形参已接管） */
             for (int j = 0; j < nmove; j++) null_var(b, movev[j]);
+            /* 释放变参打包出来的数组（元素 + 整块；调用后没人用） */
+            if (vix >= 0 && vbs != -1) emit_varargs_free(b, f, vbs, velem);
             /* 释放按值传入的**复制类型临时量**（调用后没人用）；结果（rax/xmm0）先保住 */
             {
                 int any = 0;
-                for (int k = 0; k < nargs; k++) if (ctmp[k] != -1) any = 1;
+                for (int k = 0; k < npush; k++) if (ctmp[k] != -1) any = 1;
                 if (any) {
                     int ro = alloc_anon(f, 8);
                     bfmt(b, "    mov [rbp%+d], rax\n", ro);
                     braw(b, "    sub rsp, 16\n    movsd [rsp], xmm0\n");
-                    for (int k = 0; k < nargs; k++) {
+                    for (int k = 0; k < npush; k++) {
                         if (ctmp[k] == -1) continue;
                         int sk = g_seq++;
                         bfmt(b, "    mov rdi, [rbp%+d]\n", ctmp[k]);
@@ -4798,13 +4896,17 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
             poff = alloc_anon(&f, copy_obj_size(pa->type->name));
         }
         if (nparm_obj < MC_MAX_ARGS) parm_objoff[nparm_obj++] = poff;
-        struct cg_var *cv = add_var(&f, pa->name, type_size(pa->type), tn, pa->type);
+        /* 变参形参（规范 6.4）：函数体里就是 `T[]`（借用视图），不是元素类型 */
+        struct mc_type *ptype = pa->varargs ? arr_of(pa->type) : pa->type;
+        const char *ptn = pa->varargs ? NULL : tn;
+        struct cg_var *cv = add_var(&f, pa->name, type_size(ptype), ptn, ptype);
         /* 形参按值接收所有权（普通类带析构）：函数内拥有，退出时析构（`this` 除外，为借用） */
-        cv->needs_dtor = (strcmp(pa->name, "this") != 0) && type_has_dtor(pa->type);
+        cv->needs_dtor = (strcmp(pa->name, "this") != 0) && !pa->varargs && type_has_dtor(pa->type);
         /* 无析构普通类形参同样按值接收所有权：函数内拥有对象块，退出时 __free
          * 与 sema 的 is_owning_type 一致——按值传普通类（非 copy class）即 move；
          * `this` 始终是借用，不拥有（字段/对象由调用方负责） */
-        if (strcmp(pa->name, "this") != 0 && type_is_owned_cls(pa->type)) cv->is_owned_cls = 1;
+        /* 变参形参是借用视图（调用方在调用返回后释放包装数组）→ 不拥有 */
+        if (strcmp(pa->name, "this") != 0 && !pa->varargs && type_is_owned_cls(pa->type)) cv->is_owned_cls = 1;
     }
 
     /* 第一遍：生成函数体到临时缓冲，同时收集局部变量计算帧大小 */
@@ -4852,7 +4954,8 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         struct mc_param *pa = (struct mc_param *)p;
         struct cg_var *v = find_var(&f, pa->name);
         if (!v) continue;
-        int isf = pa->type && pa->type->tkind == MT_PRIMARY &&
+        /* 变参形参是 `T[]`（指针）→ 走整数寄存器，不能按元素类型的浮点走 xmm（读到浮点值当指针） */
+        int isf = !pa->varargs && pa->type && pa->type->tkind == MT_PRIMARY &&
                   (strcmp(pa->type->name, "f32") == 0 || strcmp(pa->type->name, "f64") == 0);
         if (isf) {
             if (xreg < 8) {

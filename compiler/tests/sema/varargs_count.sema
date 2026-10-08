@@ -1,0 +1,2 @@
+sema error: line 2 col 20: function expects at least 1 argument(s), got 0
+semantic check failed: 1 error(s)

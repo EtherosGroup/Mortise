@@ -1,0 +1,2 @@
+s32 log(s32 base, s32... args) { return base; }
+s32 main() { return log(); }

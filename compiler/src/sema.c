@@ -1973,15 +1973,25 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
                             const struct mc_node *gparams, const struct mc_node *gargs)
 {
     int np = 0, na = 0;
-    for (struct mc_node *p = params; p; p = p->next) np++;
+    struct mc_param *vparam = NULL;
+    for (struct mc_node *p = params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        if (pa->varargs) vparam = pa;   /* 变参（规范 6.4）：必须最后一个形参 */
+        np++;
+    }
     for (struct mc_node *a = args; a; a = a->next) na++;
-    if (np != na) {
+    if (vparam) {
+        if (na < np - 1) {
+            sema_err(s, loc, "function expects at least %d argument(s), got %d", np - 1, na);
+            return;
+        }
+    } else if (np != na) {
         sema_err(s, loc, "function expects %d argument(s), got %d", np, na);
         return;
     }
     struct mc_node *p = params, *a = args;
     struct mc_borrow *temp[16]; int nt = 0;
-    for (; p && a; p = p->next, a = a->next) {
+    for (; p && a && !((struct mc_param *)p)->varargs; p = p->next, a = a->next) {
         struct mc_param *pa = (struct mc_param *)p;
         struct mc_type *pt = pa->type;
         if (gparams && gargs) pt = subst_type(pt, gparams, gargs);
@@ -2008,6 +2018,20 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
         /* 形参为所有权类型且实参为 place → 所有权移出（变量/成员/下标，见 move_place） */
         if (is_owning_type(s, pt))
             move_place(s, a);
+    }
+    /* 变参尾部实参：逐个按元素类型检查（打包成 `T[]`）；拥有类元素所有权移交数组 */
+    if (vparam) {
+        struct mc_type *et = vparam->type;
+        if (gparams && gargs) et = subst_type(et, gparams, gargs);
+        struct mc_node *ta = args;
+        for (int i = 0; i < np - 1 && ta; i++) ta = ta->next;
+        for (; ta; ta = ta->next) {
+            struct mc_type *at = check_expr(s, ta);
+            if (at && et && !type_compatible(s, et, at))
+                sema_err(s, ta->loc, "varargs element type mismatch: expected '%s', got '%s'",
+                         type_str(et), type_str(at));
+            if (et && is_owning_type(s, et)) move_place(s, ta);
+        }
     }
     /* 调用结束：恢复引用实参的临时借用 */
     for (int i = 0; i < nt; i++) unborrow(s, temp[i]);
@@ -2833,9 +2857,13 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
     for (const struct mc_node *p = params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
         resolve_type(s, pa->type);
+        if (pa->varargs && p->next)
+            sema_err(s, pa->base.loc, "variadic parameter '%s' must be the last parameter (规范 6.4)",
+                     pa->name ? pa->name : "?");
         struct mc_sym *sym = new_sym(SYM_VAR, pa->name);
-        sym->type = pa->type;
-        sym->owns = is_owning_type(s, pa->type);   /* 按值形参接收所有权；引用/标量/数组形参为借用 */
+        /* 变参形参（规范 6.4）在函数体里就是 `T[]`（借用视图，由调用方在调用返回后释放） */
+        sym->type = pa->varargs ? mk_array(pa->type) : pa->type;
+        sym->owns = !pa->varargs && is_owning_type(s, pa->type);
         add_sym(s->cur, sym);
     }
     s->cur_ret = ret;

@@ -1,0 +1,2 @@
+sema error: line 1 col 15: variadic parameter 'a' must be the last parameter (规范 6.4)
+semantic check failed: 1 error(s)
