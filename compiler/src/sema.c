@@ -1704,6 +1704,10 @@ static void move_place(struct mc_sema *s, struct mc_node *n)
     if (n->kind == MCN_CAST) { move_place(s, ((struct mc_cast *)n)->operand); return; }
     if (n->kind == MCN_IDENT) {
         struct mc_ident *id = (struct mc_ident *)n;
+        if (id->bare_field) {
+            sema_err(s, n->loc, "moving a field requires 'this.%s' (裸字段名只用于读取)", id->name);
+            return;
+        }
         struct mc_sym *sym = find_sym(s->cur, id->name);
         if (sym && sym->kind == SYM_VAR) {
             /* 未初始化由 check_read 报出（求值总在 move_place 之前） */
@@ -1801,6 +1805,15 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                 return NULL;
             }
             if (!sym) {
+                if (s->cur_class) {
+                    int hid = 0;
+                    struct mc_node *fm = find_class_member(s, s->cur_class, id->name, &hid);
+                    if (fm && fm->kind == MCN_FIELD) {
+                        sema_err(s, n->loc, "assigning a field requires 'this.%s' (规范 7.7 用 this 访问成员)",
+                                 id->name);
+                        return NULL;
+                    }
+                }
                 if (vis_hidden(s, id->name))
                     sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
                              id->name, vis_hint(s, id->name));
@@ -1996,14 +2009,27 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
         struct mc_type *pt = pa->type;
         if (gparams && gargs) pt = subst_type(pt, gparams, gargs);
         struct mc_type *at = check_expr(s, a);
-        if (at && !type_compatible(s, pt, at))
+        /* 规范 3.3/10.2 的示例把 place 直接传给引用形参（`read(v)`）→ 隐式建立借用；
+         * 显式 `&v` 也照旧接受（下面的临时借用分支） */
+        int implicit_ref = 0;
+        if (pt && pt->tkind == MT_REF && at && at->tkind != MT_REF &&
+            (a->kind == MCN_IDENT || a->kind == MCN_THIS) &&
+            type_compatible(s, ref_target(pt), at)) {
+            implicit_ref = 1;
+            if (a->kind == MCN_IDENT) {   /* `this` 不记借用（接收者自身） */
+                struct mc_borrow *b = mark_borrow(s, a, pa->is_final);
+                if (b && nt < 16) temp[nt++] = b;
+            }
+        }
+        if (at && !implicit_ref && !type_compatible(s, pt, at))
             sema_err(s, a->loc, "argument type mismatch: expected '%s', got '%s'",
                      type_str(pt), type_str(at));
         /* 显式 `&var` 实参传给引用形参：临时借用（调用结束恢复） */
         if (a->kind == MCN_UNARY) {
             struct mc_unary *au = (struct mc_unary *)a;
             if (au->op == OP_AMP && au->operand->kind == MCN_IDENT && nt < 16) {
-                struct mc_borrow *b = mark_borrow(s, au->operand, 0);
+                /* `final T&` 形参是不可变借用（规范 10.2：可多份并存）→ 借用记录按形参 finality 建 */
+                struct mc_borrow *b = mark_borrow(s, au->operand, pa->is_final);
                 if (b) temp[nt++] = b;
             }
         }
@@ -2033,8 +2059,10 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
             if (et && is_owning_type(s, et)) move_place(s, ta);
         }
     }
-    /* 调用结束：恢复引用实参的临时借用 */
-    for (int i = 0; i < nt; i++) unborrow(s, temp[i]);
+    /* 调用结束：恢复引用实参的临时借用。**逆序**恢复：同一目标可有多个借用，
+     * 借用的 prev 形成栈，必须后进先出地还原（恢复成中间状态 → 借用状态泄漏，
+     * 之后对同一个变量的合法调用会被误报「already immutably borrowed」） */
+    for (int i = nt - 1; i >= 0; i--) unborrow(s, temp[i]);
 }
 
 /* 语句链里查找 `super(...)` 调用（skip_first 时跳过第一条语句）
@@ -2285,6 +2313,20 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                 return NULL;
             }
             if (!sym) {
+                /* 规范 7.11：类成员体内可直接用**字段名**（`text` 即 `this.text`）——
+                 * 标记 `bare_field`，codegen 按 `this.<字段>` 取值；赋值/移动/取址仍要求显式 `this.` */
+                if (s->cur_class) {
+                    int hid = 0;
+                    struct mc_node *fm = find_class_member(s, s->cur_class, id->name, &hid);
+                    if (fm && fm->kind == MCN_FIELD) {
+                        struct mc_type *ft = cls_member_type(fm);
+                        if (ft) {
+                            id->bare_field = 1;
+                            resolve_type(s, ft);
+                            return ft;
+                        }
+                    }
+                }
                 if (vis_hidden(s, id->name))
                     sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
                              id->name, vis_hint(s, id->name));
@@ -2341,6 +2383,12 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             if (!t) return NULL;
             if (u->op == OP_NOT) return mk_primary("bool");
             if (u->op == OP_AMP) {
+                /* 裸字段名只用于读取：`&n` 会取到字段的**值**当地址（此前生成的代码直接段错误） */
+                if (u->operand->kind == MCN_IDENT && ((struct mc_ident *)u->operand)->bare_field) {
+                    sema_err(s, n->loc, "taking the address of a field requires 'this.%s'",
+                             ((struct mc_ident *)u->operand)->name);
+                    return NULL;
+                }
                 /* 规范第 3.3 节：`&x` 对**普通类型（类实例）**是 Rust 借用 → `T&`；
                  * 对**基础类型/指针/数组**是 C 取地址 → `T*`（此前一律产生 `T&`，
                  * 于是 `s32* p = &x;` 报类型不匹配，裸指针语法完全不可用） */
@@ -2391,6 +2439,16 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                              "cannot assign through reference '%s' (%s): use a pointer 'T*' and '*p = v' "
                              "for plain data, or assign a field of the referenced object",
                              ((struct mc_ident *)a->l)->name, type_str(ls0->type));
+            }
+            /* 通过 `final` 引用写其成员（规范 10.2：不可变借用只读） */
+            if (a->l->kind == MCN_MEMBER) {
+                struct mc_memberx *lm0 = (struct mc_memberx *)a->l;
+                if (lm0->obj && lm0->obj->kind == MCN_IDENT) {
+                    struct mc_sym *rs = find_sym(s->cur, ((struct mc_ident *)lm0->obj)->name);
+                    if (rs && rs->kind == SYM_VAR && rs->is_final && rs->type && rs->type->tkind == MT_REF)
+                        sema_err(s, a->l->loc, "cannot assign through 'final' reference '%s' (read-only borrow)",
+                                 ((struct mc_ident *)lm0->obj)->name);
+                }
             }
             /* `final` 字段只读（规范 3.7/7.6）：仅允许**声明类的构造器**里做初始化赋值 */
             if (a->l->kind == MCN_MEMBER) {
@@ -2864,6 +2922,7 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
         /* 变参形参（规范 6.4）在函数体里就是 `T[]`（借用视图，由调用方在调用返回后释放） */
         sym->type = pa->varargs ? mk_array(pa->type) : pa->type;
         sym->owns = !pa->varargs && is_owning_type(s, pa->type);
+        if (pa->is_final) sym->is_final = 1;   /* `final T& p`：不可变借用，只读 */
         add_sym(s->cur, sym);
     }
     s->cur_ret = ret;

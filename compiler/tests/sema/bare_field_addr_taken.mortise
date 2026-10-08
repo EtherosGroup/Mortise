@@ -1,0 +1,2 @@
+class S { self s32 n; S(s32 x) { this.n = x; } s32* addr() { return &n; } }
+s32 main() { S s = new S(3); return *s.addr(); }

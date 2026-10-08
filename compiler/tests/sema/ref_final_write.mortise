@@ -1,0 +1,3 @@
+class Foo { public s32 value; public Foo(s32 v) { this.value = v; } }
+void change(final Foo& f) { f.value = 1; }
+s32 main() { Foo a = new Foo(9); change(a); return a.value; }

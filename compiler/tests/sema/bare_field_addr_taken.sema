@@ -1,0 +1,2 @@
+sema error: line 1 col 68: taking the address of a field requires 'this.n'
+semantic check failed: 1 error(s)

@@ -1,0 +1,2 @@
+class S { self s32 n; S(s32 x) { this.n = x; } void set(s32 v) { n = v; } }
+s32 main() { S s = new S(1); s.set(5); return s.n; }

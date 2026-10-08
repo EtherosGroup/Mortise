@@ -251,13 +251,15 @@ static struct mc_node *parse_params(struct mc_parser *p)
     struct mc_node *head = NULL, *tail = NULL;
     if (pcur(p, 0, OP_RPAREN)) { adv(p); return head; }
     for (;;) {
+        int pfinal = 0;
+        if (kcur(p, 0, MTC_KW_FINAL)) { adv(p); pfinal = 1; }   /* 规范 10.2：`final T& p` 不可变借用 */
         struct mc_type *ty = parse_type(p);
         int varargs = 0;
         if (pcur(p, 0, OP_ELLIPSIS)) { adv(p); varargs = 1; }
         const mc_token *tn = expect_ident(p);
         if (!tn) break;
         struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, tn->loc);
-        pa->type = ty; pa->name = strdupz(tn); pa->varargs = varargs;
+        pa->type = ty; pa->name = strdupz(tn); pa->varargs = varargs; pa->is_final = pfinal;
         append(&head, &tail, (struct mc_node *)pa);
         if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
         break;

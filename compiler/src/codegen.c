@@ -1582,11 +1582,21 @@ static const char *expr_class(struct cg_func *f, const struct mc_node *n)
     return t ? class_type_name(t) : NULL;
 }
 
+static const struct cg_field *bare_field_of(struct cg_func *f, const struct mc_ident *x);
+static struct mc_type *field_type_of(const struct cg_field *fd);
+static struct mc_type *mk_primary_of(const char *name);
+static struct mc_type *arr_of(const struct mc_type *elem);
+
 static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *n)
 {
     if (!n) return NULL;
     switch (n->kind) {
-        case MCN_IDENT: { struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name); return v ? v->type : NULL; }
+        case MCN_IDENT: {
+            struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name);
+            if (v) return v->type;
+            const struct cg_field *bf = bare_field_of(f, (const struct mc_ident *)n);
+            return bf ? field_type_of(bf) : NULL;
+        }
         case MCN_THIS: return NULL;   /* 类名由 expr_class 直接给出 */
         case MCN_SUPER: {             /* 父类（字段布局为同一对象的前缀） */
             struct cg_var *v = find_var(f, "this");
@@ -1803,6 +1813,34 @@ static struct mc_type *arr_of(const struct mc_type *elem)
     t->tkind = MT_ARRAY;
     t->elem = (struct mc_type *)elem;
     return t;
+}
+
+/* 主类型（按名字）——供 field_type_of 用 */
+static struct mc_type *mk_primary_of(const char *name)
+{
+    struct mc_type *t = (struct mc_type *)calloc(1, sizeof *t);
+    t->base.kind = MCN_TYPE;
+    t->tkind = MT_PRIMARY;
+    t->name = (char *)(name ? name : "s32");
+    return t;
+}
+
+/* 裸字段名（规范 7.11：`text` 即 `this.text`）→ 字段定义（用当前方法的 `this` 类型查） */
+static const struct cg_field *bare_field_of(struct cg_func *f, const struct mc_ident *x)
+{
+    if (!x || !x->bare_field) return NULL;
+    struct cg_var *tv = find_var(f, "this");
+    if (!tv || !tv->type_name) return NULL;
+    struct cg_class *cls = find_class(tv->type_name);
+    return cls ? find_field(cls, x->name) : NULL;
+}
+
+/* 由字段定义合成一个类型（供 expr_type / 宽度判定用） */
+static struct mc_type *field_type_of(const struct cg_field *fd)
+{
+    if (!fd) return NULL;
+    if (fd->is_array) return (struct mc_type *)(fd->arr_type ? fd->arr_type : arr_of(NULL));
+    return mk_primary_of(fd->type_name);
 }
 
 /* 变参打包（规范 6.4）：把 args[first..nargs-1] 求值进一个**运行时堆数组**，
@@ -2462,9 +2500,14 @@ static int expr_float_width(struct cg_func *f, const struct mc_node *n)
         case MCN_FLOAT_LIT: return 8;
         case MCN_IDENT: {
             struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name);
-            if (v && v->type_name) {
-                if (strcmp(v->type_name, "f32") == 0) return 4;
-                if (strcmp(v->type_name, "f64") == 0) return 8;
+            const char *tn = v ? v->type_name : NULL;
+            if (!tn) {
+                const struct cg_field *bf = bare_field_of(f, (const struct mc_ident *)n);
+                tn = bf ? bf->type_name : NULL;
+            }
+            if (tn) {
+                if (strcmp(tn, "f32") == 0) return 4;
+                if (strcmp(tn, "f64") == 0) return 8;
             }
             return 0;
         }
@@ -2985,6 +3028,20 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     load_var_float(b, v);
                 else
                     load_var(b, v);
+                break;
+            }
+            /* 裸字段名（规范 7.11）：`text` 即 `this.text` */
+            const struct cg_field *bf = bare_field_of(f, x);
+            if (bf) {
+                struct cg_var *tv = find_var(f, "this");
+                bfmt(b, "    mov rax, [rbp%+d]\n", tv->offset);
+                if (bf->type_name && (strcmp(bf->type_name, "f32") == 0 || strcmp(bf->type_name, "f64") == 0)) {
+                    if (bf->size == 4) bfmt(b, "    movss xmm0, [rax%+d]\n", bf->offset);
+                    else bfmt(b, "    movsd xmm0, [rax%+d]\n", bf->offset);
+                } else if (bf->size == 1) bfmt(b, "    movzx eax, byte ptr [rax%+d]\n", bf->offset);
+                else if (bf->size == 2) bfmt(b, "    movzx eax, word ptr [rax%+d]\n", bf->offset);
+                else if (bf->size == 4) bfmt(b, "    mov eax, [rax%+d]\n", bf->offset);
+                else bfmt(b, "    mov rax, [rax%+d]\n", bf->offset);
             }
             break;
         }
@@ -4079,6 +4136,16 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         if (is_obj) load_var(b, ov);
                         else bfmt(b, "    lea rax, [rbp%+d]\n", ov->offset);
                     } else braw(b, "    xor eax, eax\n");
+                } else if (u->operand->kind == MCN_MEMBER || u->operand->kind == MCN_INDEX ||
+                           (u->operand->kind == MCN_UNARY && ((struct mc_unary *)u->operand)->op == OP_STAR)) {
+                    /* 规范 3.3 的两套语义：**普通类型**（类实例）的 `&place` 是借用（=对象指针，
+                     * 与变量情形一致）；**基础类型/指针/数组**的 `&place` 是 C 取地址
+                     * 此前一律落到 gen_expr → 基础类型字段取到的是**值**当地址（`&this.n` 段错误） */
+                    const struct mc_type *ot = expr_type(f, u->operand);
+                    const char *ok = (ot && ot->tkind == MT_PRIMARY) ? class_type_name(ot) : NULL;
+                    int is_obj = ok && find_class(ok) && !class_is_copy(ok) && !class_is_enum(ok);
+                    if (is_obj) gen_expr(b, f, u->operand);
+                    else emit_lvalue_addr(b, f, u->operand);
                 } else {
                     gen_expr(b, f, u->operand);
                 }

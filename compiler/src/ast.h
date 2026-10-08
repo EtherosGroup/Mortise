@@ -81,7 +81,8 @@ struct mc_str_lit   { struct mc_node base; char *text; };         /* 字符串/�
 struct mc_ident     { struct mc_node base; char *name;
                       char *ns_qual;   /* `ns::name` 的命名空间限定段（无则 NULL） */
                       /* `implements` 列表项的解析结果（sema 盖章；codegen 发接口虚表指针时用它） */
-                      const struct mc_class *iface_resolved; };
+                      const struct mc_class *iface_resolved;     int bare_field;   /* 规范 7.11：裸字段名（`text` 即 `this.text`），由 sema 标记 */
+};
 
 struct mc_lexpath {
     struct mc_node base;
@@ -119,6 +120,7 @@ struct mc_param {
     int   varargs;
     int   has_bound;   /* 泛型类型参数：`type` 是显式 `extends` 约束（不是参数自身） */
     struct mc_node *default_value;   /* 注解参数默认值（规范 15.1.1，可省略） */
+    int   is_final;    /* `final T& p`：不可变借用（规范 10.2 只读借用） */
 };
 
 struct mc_annot_use {
