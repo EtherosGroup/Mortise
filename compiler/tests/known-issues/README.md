@@ -16,4 +16,8 @@
   复现已转入 `make test`（`tests/codegen/own_local_reassign.mortise`、`own_self_assign.mortise`）。
 - **S4 —— 已修（第 10 轮）**：`catch (...)` 不释放拥有类异常；复现已转入 `make test`
   （`tests/codegen/catch_all_owned.mortise`）。
-- **S8/S10（未修）**：经 `final T&` 调方法仍可改；混合有无符号比较口径（待规范决策）。
+- **S8 —— 已修（第 11 轮）**：经 `final T&` 调**可能修改接收者**的方法被拒（轻量过程间分析）；
+  只读方法仍允许。复现已转入 `make test`（`tests/sema/final_ref_method_mutate.mortise`、
+  `tests/codegen/final_ref_method_read.mortise`）。
+- **S10（口径决策）**：`sptr(-1) < usize(5)` 保持 C 语义（false）—— 规范对混合有无符号比较未作规定，
+  按 C 语义并**文档化 + 用例锁定**；若改按 Rust 语义拒绝 的说明。

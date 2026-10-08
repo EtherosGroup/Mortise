@@ -1661,6 +1661,132 @@ static int returns_all_this_field(const struct mc_node *body, const char **fname
     return 1;
 }
 
+/* 规范 10.2：`final T&` 是**只读借用**。判定「方法是否可能修改接收者」——保守策略：
+ * 对 `this.<字段>` 赋值/复合赋值/自增自减、对 `this` 调方法（递归看被调方法体，深度 4 上限）、
+ * 把 `this` 当实参传出。`cls` 用于在分析方法体时解析 `this.m()` */
+static int body_mutates_this(struct mc_sema *s, const struct mc_class *cls, const struct mc_node *body, int depth);
+static int expr_mutates_this(struct mc_sema *s, const struct mc_class *cls, const struct mc_node *n, int depth)
+{
+    if (!n || depth > 4) return 0;
+    switch (n->kind) {
+        case MCN_ASSIGN: {
+            struct mc_assign *a = (struct mc_assign *)n;
+            if (a->l && a->l->kind == MCN_MEMBER && ((struct mc_memberx *)a->l)->obj &&
+                ((struct mc_memberx *)a->l)->obj->kind == MCN_THIS) return 1;   /* `this.x = ...` */
+            return expr_mutates_this(s, cls, a->r, depth + 1);
+        }
+        case MCN_UNARY: case MCN_POSTFIX: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            if ((u->op == OP_INC || u->op == OP_DEC) && u->operand && u->operand->kind == MCN_MEMBER &&
+                ((struct mc_memberx *)u->operand)->obj &&
+                ((struct mc_memberx *)u->operand)->obj->kind == MCN_THIS) return 1;
+            return expr_mutates_this(s, cls, u->operand, depth + 1);
+        }
+        case MCN_CALL: {
+            struct mc_call *c = (struct mc_call *)n;
+            if (c->fn && c->fn->kind == MCN_MEMBER) {
+                struct mc_memberx *mm = (struct mc_memberx *)c->fn;
+                if (mm->obj && mm->obj->kind == MCN_THIS) {
+                    if (!cls) return 1;
+                    int hid = 0;
+                    struct mc_node *dm = find_class_member(s, (struct mc_class *)cls, mm->name, &hid);
+                    if (!dm || (dm->kind != MCN_METHOD && dm->kind != MCN_OVERRIDE)) return 1;   /* 解析不到 → 保守 */
+                    const struct mc_member *dmm = (const struct mc_member *)dm;
+                    if (body_mutates_this(s, cls, dmm->body, depth + 1)) return 1;
+                }
+            }
+            for (const struct mc_node *a = c->args; a; a = a->next) {
+                if (a->kind == MCN_THIS) return 1;   /* `f(this)` 可能被改 */
+                if (expr_mutates_this(s, cls, a, depth + 1)) return 1;
+            }
+            return 0;
+        }
+        case MCN_MEMBER: return expr_mutates_this(s, cls, ((struct mc_memberx *)n)->obj, depth + 1);
+        case MCN_INDEX: {
+            struct mc_index *x = (struct mc_index *)n;
+            return expr_mutates_this(s, cls, x->obj, depth + 1) || expr_mutates_this(s, cls, x->idx, depth + 1);
+        }
+        case MCN_BINARY: {
+            struct mc_binary *b = (struct mc_binary *)n;
+            return expr_mutates_this(s, cls, b->l, depth + 1) || expr_mutates_this(s, cls, b->r, depth + 1);
+        }
+        case MCN_TERNARY: {
+            struct mc_ternary *t = (struct mc_ternary *)n;
+            return expr_mutates_this(s, cls, t->a, depth + 1) || expr_mutates_this(s, cls, t->b, depth + 1);
+        }
+        case MCN_CAST: return expr_mutates_this(s, cls, ((struct mc_cast *)n)->operand, depth + 1);
+        case MCN_NEW: {
+            struct mc_new *nn = (struct mc_new *)n;
+            for (const struct mc_node *a = nn->args; a; a = a->next)
+                if (expr_mutates_this(s, cls, a, depth + 1)) return 1;
+            return 0;
+        }
+        default: return 0;
+    }
+}
+
+static int body_mutates_this(struct mc_sema *s, const struct mc_class *cls, const struct mc_node *body, int depth)
+{
+    if (depth > 4) return 0;
+    for (const struct mc_node *n = body; n; n = n->next) {
+        switch (n->kind) {
+            case MCN_ASSIGN: if (expr_mutates_this(s, cls, n, depth)) return 1; break;
+            case MCN_EXPR_STMT: if (expr_mutates_this(s, cls, ((struct mc_stmtexpr *)n)->expr, depth)) return 1; break;
+            case MCN_RETURN: if (expr_mutates_this(s, cls, ((struct mc_return *)n)->value, depth)) return 1; break;
+            case MCN_THROW: if (expr_mutates_this(s, cls, ((struct mc_throw *)n)->value, depth)) return 1; break;
+            case MCN_BLOCK: if (body_mutates_this(s, cls, ((struct mc_block *)n)->body, depth + 1)) return 1; break;
+            case MCN_IF: {
+                struct mc_if *i = (struct mc_if *)n;
+                if (expr_mutates_this(s, cls, i->cond, depth)) return 1;
+                if (body_mutates_this(s, cls, i->then_body, depth + 1)) return 1;
+                if (body_mutates_this(s, cls, i->else_body, depth + 1)) return 1;
+                break;
+            }
+            case MCN_WHILE: {
+                struct mc_while *w = (struct mc_while *)n;
+                if (expr_mutates_this(s, cls, w->cond, depth)) return 1;
+                if (body_mutates_this(s, cls, w->body, depth + 1)) return 1;
+                break;
+            }
+            case MCN_FOR: {
+                struct mc_for *fr = (struct mc_for *)n;
+                if (expr_mutates_this(s, cls, fr->init, depth)) return 1;
+                if (expr_mutates_this(s, cls, fr->cond, depth)) return 1;
+                if (expr_mutates_this(s, cls, fr->step, depth)) return 1;
+                if (body_mutates_this(s, cls, fr->body, depth + 1)) return 1;
+                break;
+            }
+            case MCN_FOREACH: {
+                struct mc_foreach *fe = (struct mc_foreach *)n;
+                if (expr_mutates_this(s, cls, fe->col, depth)) return 1;
+                if (body_mutates_this(s, cls, fe->body, depth + 1)) return 1;
+                break;
+            }
+            case MCN_SWITCH: if (body_mutates_this(s, cls, ((struct mc_switch *)n)->cases, depth + 1)) return 1; break;
+            case MCN_CASE: if (body_mutates_this(s, cls, ((struct mc_case *)n)->body, depth + 1)) return 1; break;
+            case MCN_TRY: {
+                struct mc_try *t = (struct mc_try *)n;
+                if (body_mutates_this(s, cls, t->body, depth + 1)) return 1;
+                if (body_mutates_this(s, cls, t->catches, depth + 1)) return 1;
+                if (body_mutates_this(s, cls, t->finally_body, depth + 1)) return 1;
+                break;
+            }
+            case MCN_CATCH: if (body_mutates_this(s, cls, ((struct mc_catch *)n)->body, depth + 1)) return 1; break;
+            default: break;
+        }
+    }
+    return 0;
+}
+
+/* 无函数体（外部类方法）→ 保守认为会修改接收者 */
+static int fn_mutates_this(struct mc_sema *s, const struct mc_class *cls, const struct mc_node *fn, int depth)
+{
+    if (!fn || (fn->kind != MCN_METHOD && fn->kind != MCN_OVERRIDE)) return 1;
+    const struct mc_member *m = (const struct mc_member *)fn;
+    if (!m->body) return 1;
+    return body_mutates_this(s, cls, m->body, depth);
+}
+
 /* 被调方法是否**消费了接收者的某个拥有字段**（所有 return 都是 `this.<字段>`，且字段是拥有类型）：
  * 这种 getter 会把字段 move 出去（codegen 清掩码 + 清槽）→ 调用后读该字段是 use-after-move
  * 只看**本编译单元能看到函数体**的方法（外部类成员无 body → 判否，不误报） */
@@ -2170,6 +2296,16 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
+        /* 规范 10.2：`final T&` 是只读借用 —— 被调方法若可能修改接收者则拒绝（复核 S8：
+         * 此前只拦了直接写字段，`f.setX(99)` 这样的调用仍能改） */
+        if (m->obj && m->obj->kind == MCN_IDENT) {
+            struct mc_sym *rs = find_sym(s->cur, ((struct mc_ident *)m->obj)->name);
+            if (rs && rs->kind == SYM_VAR && rs->is_final && rs->type && rs->type->tkind == MT_REF &&
+                fn_mutates_this(s, cls, mb, 0))
+                sema_err(s, fn->loc, "cannot call method '%s' through 'final' reference '%s': the method may "
+                                     "modify the receiver; use a mutable 'T&' borrow (规范 10.2 只读借用)",
+                         m->name, ((struct mc_ident *)m->obj)->name);
+        }
         /* 被调方消费了接收者的拥有字段（`P get() { return this.p; }`）→ 调用后 `接收者.p` 已移出：
          * 之后再读它就报「use of moved value」，而不是运行期空指针（复核 D7） */
         {
