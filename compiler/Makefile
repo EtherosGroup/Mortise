@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
+test: test-cli test-asm test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -178,6 +178,21 @@ test-lib-consume: $(BIN)
 	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
 	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	exit $$fail
+
+# ---- 内置汇编器直通回归：把 asm 文本直接交给 mc_elf_assemble 并按行为断言 ----
+# 动机：两处**静默错码**（enc_mem 未掩 ModRM.reg → `mov r8,[rbp+disp32]` 丢位移；
+# `push imm` 编成 `push rax`）都是靠这个直通夹具定位的，故固化成常驻用例。
+test-asm:
+	@fail=0; \
+	mkdir -p build/asm; \
+	$(CC) -std=c11 -O1 -Isrc tests/elf_asm_harness.c src/elf.c -o build/asm/harness || { echo "FAIL(asm): 构建夹具"; exit 1; }; \
+	for f in tests/asm/*.s; do \
+	  base=$${f%.s}; want=$$(cat $$base.exit); \
+	  ./build/asm/harness $$f build/asm/case.elf || { echo "FAIL(asm): $$f 组装失败"; fail=1; continue; }; \
+	  chmod +x build/asm/case.elf; ./build/asm/case.elf; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(asm): $$f (exit $$got)"; else echo "FAIL(asm): $$f exit $$got, want $$want"; fail=1; fi; \
+	done; \
 	exit $$fail
 
 # ---- 规范 15.2 的构建工具 CLI：`mortise <子命令> ...`（旧的无子命令用法保持可用） ----
@@ -465,4 +480,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean
+.PHONY: all test check-asan test-cli test-asm test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean

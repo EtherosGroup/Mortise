@@ -268,6 +268,10 @@ static int strip_ptr(const char **s)
 /* ---------- ModRM / SIB / 位移 ---------- */
 static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct oper *m)
 {
+    /* ModRM.reg 只有 3 位：regf 为 r8–r15（8–15）时**必须掩到低 3 位**，
+     * 高位溢进 mod 字段（mod 变 11 → 当成寄存器操作数、disp32 丢失）
+     * 复现：`mov r8, [rbp-192]` 被编成 `mov r8, rbp` 随后指令流失步（复核 S1 的内置汇编器障碍根因） */
+    regf &= 7;
     if (m->is_rip) {
         apush(ab, (unsigned char)((0 << 6) | (regf << 3) | 5));   /* mod=00 rm=101 */
         emit_rel32_sym(c, ab, m->sym, R_X86_64_PC32_);            /* disp32 字段（RIP 相对） */
@@ -706,7 +710,16 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
         enc_rm(c, ab, ext, &a); return;
     }
     if (strcmp(op, "push") == 0) {
-        if (a.type == OT_REG && a.reg >= 8) apush(ab, 0x41);
+        if (a.type == OT_IMM) {
+            /* push imm：此前把立即数当寄存器 → 一律编成 `push rax`（静默错码）
+             * imm8 用 0x6A /5； imm32 用 0x68 */
+            if (a.imm >= -128 && a.imm <= 127) { apush(ab, 0x6A); int8_t q = (int8_t)a.imm; abytes(ab, &q, 1); }
+            else { apush(ab, 0x68); out_rel(ab, (int64_t)(int32_t)a.imm); }
+            return;
+        }
+        if (a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 6, &a); return; }
+        if (a.type != OT_REG) { aerr(e, "unsupported push operand"); return; }
+        if (a.reg >= 8) apush(ab, 0x41);
         apush(ab, (unsigned char)(0x50 | (a.reg & 7))); return;
     }
     if (strcmp(op, "pop") == 0) {

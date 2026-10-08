@@ -237,7 +237,12 @@
 > 复现进 `compiler/tests/known-issues/`（含说明与期望值）。另补 9 个子句 catch 的正向用例（91）。
 > 另：自查修掉一处**栈越界**——`catch` 同名隔离的临时表在上限提到 64 后仍是 8（9 子句起越界），
 > 由 `make check-asan` 报出（stack-buffer-overflow）；两处数组改 64 后 329 输入 0 报告。
-> 基线 **580 PASS / 21 SKIP / 0 FAIL**。
+> **第 8 轮：S1（严重）修复落地**。第 7 轮的卡点定位到**内置汇编器**的两处静默错码：
+> `enc_mem` 未把 ModRM.reg 掩到 3 位（`mov r8/r9…,[rbp+disp32]` 丢位移、指令流失步）与 `push imm` 编成
+> `push rax`。定位手段是新增的常驻直通夹具 **`make test-asm`**（把 asm 文本直接交给 `mc_elf_assemble`
+> 并按行为断言）；修掉后 S1 的 SysV 实参传递（临时槽 → 寄存器分配 → 溢出按序压栈 + 对齐 + 收尾清理；
+> 接收者不再压栈）在 `--elf` 与 `--emit`+gcc **两条路径**都通过，复现转入 `make test`（`args_spill_*`）。
+> 基线 **595 PASS / 21 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
 > 复合赋值 `+= -= *= /= %= &= |= ^= <<= >>=`）；`transform`/`from` 用户定义转换与 `construct` 简写；

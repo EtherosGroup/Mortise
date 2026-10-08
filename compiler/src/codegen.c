@@ -3664,6 +3664,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             /* 接收者**先于实参**求值并压栈（求值顺序：接收者 → 实参）。实参里的 place move
              * 会当场清零接收者变量（`w.m(c ? w : x)`），后求值会读到已清零的槽位 */
             int recv_tmp = -1;   /* alloc_anon 返回**负**偏移，故哨兵用 -1、判断用 `!= -1` */
+            int recv_save = is_method ? alloc_anon(f, 8) : -1;   /* 接收者存槽位（不再压栈，见 SysV 分配） */
             if (is_method) {
                 struct mc_memberx *mr = (struct mc_memberx *)c->fn;
                 /* 接收者是**按值返回的拥有对象**（`f().method()`）：调用后销毁这个临时接收者 */
@@ -3671,7 +3672,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     recv_tmp = alloc_anon(f, 8);
                 gen_expr(b, f, mr->obj);
                 if (recv_tmp != -1) bfmt(b, "    mov [rbp%+d], rax\n", recv_tmp);
-                braw(b, "    push rax\n");
+                bfmt(b, "    mov [rbp%+d], rax\n", recv_save);
             }
             /* 复制类型临时量实参：先分配保存槽，供调用返回后释放（-1 表示不需要） */
             int ctmp[MC_MAX_ARGS];
@@ -3682,43 +3683,61 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             /* 变参打包：在固定实参求值之前生成（尾部实参当场求值进堆数组） */
             int vbs = -1, vks = -1;
             if (vix >= 0) emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks);
-            /* 实参逆序压栈（浮点存 xmm 到栈，整数存 rax）；place 实参当场移出所有权 */
-            for (int k = npush - 1; k >= 0; k--) {
-                if (vix >= 0 && k == vix) {
+            /* 实参先求值到**各自的临时槽**（SysV 分配需要按实参顺序决定寄存器/栈；
+             * 旧的「全部压栈再弹栈」无法表达「第 k 个在栈、第 k+1 个在寄存器」，
+             * 且会让溢出实参被接收者的 pop 抢走 —— 复核 S1） */
+            int aslot[MC_MAX_ARGS];
+            for (int k = 0; k < npush; k++) aslot[k] = alloc_anon(f, 8);
+            for (int k = 0; k < npush; k++) {
+                if (vix >= 0 && k == vix) {   /* 变参位：打包好的数组指针 */
                     bfmt(b, "    mov rax, [rbp%+d]\n", vbs);
-                    braw(b, "    push rax\n");
+                    bfmt(b, "    mov [rbp%+d], rax\n", aslot[k]);
                     continue;
                 }
                 if (argw[k]) {
                     gen_float_expr(b, f, args[k], argw[k]);   /* 隐式宽度/整数→浮点规范化 */
-                    braw(b, "    sub rsp, 8\n");
-                    if (argw[k] == 4) braw(b, "    movss [rsp], xmm0\n");
-                    else braw(b, "    movsd [rsp], xmm0\n");
+                    bfmt(b, "    mov qword ptr [rbp%+d], 0\n", aslot[k]);   /* f32 用 movss，先清上 4 字节 */
+                    if (argw[k] == 4) bfmt(b, "    movss [rbp%+d], xmm0\n", aslot[k]);
+                    else bfmt(b, "    movsd [rbp%+d], xmm0\n", aslot[k]);
                 } else {
                     const struct mc_type *ptc = callee_param_type(f, c, k);
                     if (pmove[k]) emit_move_out_expr(b, f, args[k]);
                     else if (!emit_user_conv(b, f, args[k], ptc)) gen_int_expr(b, f, args[k], argi[k]);
                     if (ctmp[k] != -1) bfmt(b, "    mov [rbp%+d], rax\n", ctmp[k]);
-                    braw(b, "    push rax\n");
+                    bfmt(b, "    mov [rbp%+d], rax\n", aslot[k]);
                 }
             }
-            if (is_method) {
-                /* 弹入寄存器：整数 → rsi/rdx/...（rdi 留给 this），浮点 → xmm0/xmm1/... */
-                struct mc_memberx *m = (struct mc_memberx *)c->fn;
-                int ireg = 1, xreg = 0;
+            /* 按 SysV 分配：按实参顺序，整数 → rdi/rsi/rdx/rcx/r8/r9（方法接收者占 rdi）、
+             * 浮点 → xmm0..xmm7；**该类别寄存器用尽后**的实参按实参顺序压栈，
+             * 前面补 8 字节使调用点保持 16 字节对齐（与 callee 序言的 [rbp+16+n*8] 约定一致） */
+            int argstack_words = 0;
+            {
+                int ireg = is_method ? 1 : 0, xreg = 0, nstack = 0;
                 const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
                 const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
+                int stacklist[MC_MAX_ARGS];
                 for (int k = 0; k < npush; k++) {
                     if (argw[k]) {
-                        if (xreg < 8) {
-                            if (argw[k] == 4) bfmt(b, "    movss %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
-                            else bfmt(b, "    movsd %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
-                        }
+                        if (xreg < 8) bfmt(b, "    movsd %s, [rbp%+d]\n", xregs[xreg], aslot[k]);
+                        else stacklist[nstack++] = k;
+                        xreg++;
                     } else {
-                        if (ireg < 6) bfmt(b, "    pop %s\n", iregs[ireg++]);
+                        if (ireg < 6) bfmt(b, "    mov %s, [rbp%+d]\n", iregs[ireg], aslot[k]);
+                        else stacklist[nstack++] = k;
+                        ireg++;
                     }
                 }
-                braw(b, "    pop rdi\n");   /* 最后弹接收者（它最先压栈，位于实参之下） */
+                if (is_method) bfmt(b, "    mov rdi, [rbp%+d]\n", recv_save);
+                int pad = nstack % 2;
+                for (int ti = 0; ti < pad; ti++) braw(b, "    push 0\n");
+                for (int ti = nstack - 1; ti >= 0; ti--) {
+                    bfmt(b, "    mov rax, [rbp%+d]\n", aslot[stacklist[ti]]);
+                    braw(b, "    push rax\n");
+                }
+                argstack_words = nstack + pad;
+            }
+            if (is_method) {
+                struct mc_memberx *m = (struct mc_memberx *)c->fn;
                 /* 虚表分派：this 在 rdi，经虚表取方法指针（对象可为任意表达式） */
                 const char *mcls = expr_class(f, m->obj);
                 struct cg_class *mcl = mcls ? find_class(mcls) : NULL;
@@ -3740,6 +3759,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 } else {
                     bfmt(b, "    call %s\n", m->name);
                 }
+                if (argstack_words) bfmt(b, "    add rsp, %d\n", argstack_words * 8);   /* 清理压栈实参 */
                 if (recv_tmp != -1) {
                     /* 结果（rax/xmm0）先保住 → 销毁临时接收者 → 恢复结果 */
                     int ro = alloc_anon(f, 8);
@@ -3755,19 +3775,6 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     bfmt(b, "    mov rax, [rbp%+d]\n", ro);
                 }
             } else {
-                int ireg = 0, xreg = 0;
-                const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
-                const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
-                for (int k = 0; k < npush; k++) {
-                    if (argw[k]) {
-                        if (xreg < 8) {
-                            if (argw[k] == 4) bfmt(b, "    movss %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
-                            else bfmt(b, "    movsd %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
-                        }
-                    } else {
-                        if (ireg < 6) bfmt(b, "    pop %s\n", iregs[ireg++]);
-                    }
-                }
                 const char *direct2 = callee_fn_name(c->fn);
                 if (direct2) {
                     /* 顶层函数调用：sema 已按命名空间解析出声明，直接用它的**发射符号名**
@@ -3777,6 +3784,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                             ? (const struct mc_member *)c->resolved_decl : NULL;
                     bfmt(b, "    call %s\n", (rc && rc->symname) ? rc->symname : direct2);
                 }
+                if (argstack_words) bfmt(b, "    add rsp, %d\n", argstack_words * 8);   /* 清理压栈实参 */
             }
             /* 按值移交后，实参已不拥有：清空槽位（调用返回后执行，此时形参已接管） */
             for (int j = 0; j < nmove; j++) null_var(b, movev[j]);
@@ -3892,7 +3900,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     emit_zero_payload(b, c->fields_size);
                     if (c->has_mask) bfmt(b, "    mov qword ptr [rax%+d], 0\n", c->mask_offset);
                     if (has_ctor) {
-                        braw(b, "    push rax\n");   /* 保存 this */
+                        /* `this` 已存进 thisoff 槽位（调用前 `mov rdi, [slot]`），不再压栈 */
                         int nargs = 0;
                         struct mc_node *args[MC_MAX_ARGS];
                         int i = 0;
@@ -3935,34 +3943,46 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         int cctmp[MC_MAX_ARGS];
                         for (int k = 0; k < nargs; k++)
                             cctmp[k] = (!cpmove[k] && arg_is_fresh_copy(f, args[k])) ? alloc_anon(f, 8) : -1;
-                        for (int k = nargs - 1; k >= 0; k--) {
+                        /* 构造器实参同样按 SysV 走「先求值到临时槽 → 分配寄存器 → 溢出按实参顺序压栈」 */
+                        int cslot[MC_MAX_ARGS];
+                        for (int k = 0; k < nargs; k++) cslot[k] = alloc_anon(f, 8);
+                        for (int k = 0; k < nargs; k++) {
                             if (cargw[k]) {
                                 gen_float_expr(b, f, args[k], cargw[k]);
-                                braw(b, "    sub rsp, 8\n");
-                                if (cargw[k] == 4) braw(b, "    movss [rsp], xmm0\n");
-                                else braw(b, "    movsd [rsp], xmm0\n");
+                                bfmt(b, "    mov qword ptr [rbp%+d], 0\n", cslot[k]);
+                                if (cargw[k] == 4) bfmt(b, "    movss [rbp%+d], xmm0\n", cslot[k]);
+                                else bfmt(b, "    movsd [rbp%+d], xmm0\n", cslot[k]);
                             } else {
                                 if (cpmove[k]) emit_move_out_expr(b, f, args[k]);
                                 else if (!emit_user_conv(b, f, args[k], ctor_pt[k])) gen_int_expr(b, f, args[k], cargi[k]);
                                 if (cctmp[k] != -1) bfmt(b, "    mov [rbp%+d], rax\n", cctmp[k]);
-                                braw(b, "    push rax\n");
+                                bfmt(b, "    mov [rbp%+d], rax\n", cslot[k]);
                             }
                         }
-                        int ireg = 1, xreg = 0;   /* rdi 留给 this */
+                        int ireg = 1, xreg = 0, nstack = 0;   /* rdi 留给 this */
                         const char *iregs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
                         const char *xregs[8] = {"xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"};
+                        int cstack[MC_MAX_ARGS];
                         for (int k = 0; k < nargs; k++) {
                             if (cargw[k]) {
-                                if (xreg < 8) {
-                                    if (cargw[k] == 4) bfmt(b, "    movss %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
-                                    else bfmt(b, "    movsd %s, [rsp]\n    add rsp, 8\n", xregs[xreg++]);
-                                }
+                                if (xreg < 8) bfmt(b, "    movsd %s, [rbp%+d]\n", xregs[xreg], cslot[k]);
+                                else cstack[nstack++] = k;
+                                xreg++;
                             } else {
-                                if (ireg < 6) bfmt(b, "    pop %s\n", iregs[ireg++]);
+                                if (ireg < 6) bfmt(b, "    mov %s, [rbp%+d]\n", iregs[ireg], cslot[k]);
+                                else cstack[nstack++] = k;
+                                ireg++;
                             }
                         }
-                        braw(b, "    pop rdi\n");   /* this */
+                        int cpad = nstack % 2;
+                        for (int ti = 0; ti < cpad; ti++) braw(b, "    push 0\n");
+                        for (int ti = nstack - 1; ti >= 0; ti--) {
+                            bfmt(b, "    mov rax, [rbp%+d]\n", cslot[cstack[ti]]);
+                            braw(b, "    push rax\n");
+                        }
+                        bfmt(b, "    mov rdi, [rbp%+d]\n", thisoff);   /* this（对象指针在槽里，不压栈） */
                         bfmt(b, "    call %s_ctor\n", csym(cn));
+                        if (nstack + cpad) bfmt(b, "    add rsp, %d\n", (nstack + cpad) * 8);
                         for (int j = 0; j < ncmv; j++) null_var(b, cmv[j]);
                         /* 释放按值传入的复制类型临时量（对象指针稍后重新取回，无需保护 rax） */
                         for (int k = 0; k < nargs; k++) {
