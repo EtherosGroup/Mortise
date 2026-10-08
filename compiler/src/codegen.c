@@ -4798,7 +4798,22 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         else bfmt(b, "    mov [rbp%+d], eax\n", cvs[ci]->offset);
                     }
                 }
+                /* 各 catch 子句的变量是**提前**统一建槽的（为了未命中时的零初始化），
+                 * 于是同名变量（`catch (E1 e)` / `catch (E2 e)`）在生成子句体时会被 find_var 解析到
+                 * **另一个子句**的槽 → 读到未初始化/别的异常对象 → 段错误
+                 * 生成某个子句体前，把其它子句的变量临时改名为唯一的内部名，生成完再还原 */
+                char save_tmp[8][32];
+                const char *save_nm[8];
+                for (int cj = 0; cj < ncatches; cj++) {
+                    save_nm[cj] = NULL;
+                    if (!cvs[cj] || cj == ci) continue;
+                    save_nm[cj] = cvs[cj]->name;
+                    snprintf(save_tmp[cj], sizeof save_tmp[cj], "__catch_%d_%d", ci, cj);
+                    cvs[cj]->name = save_tmp[cj];
+                }
                 gen_stmt(b, f, ca->body);
+                for (int cj = 0; cj < ncatches; cj++)
+                    if (save_nm[cj]) cvs[cj]->name = (char *)save_nm[cj];
                 bfmt(b, "    jmp .L%d\n", lfin);
                 bfmt(b, ".L%d:\n", lnext);   /* 下一个 catch 的落点 */
             }
