@@ -1,0 +1,6 @@
+/* 构造器 ≥6 个 int 形参（接收者 = 对象指针占 rdi）→ 溢出实参不应被抢走 */
+class C {
+    public s32 base;
+    public C(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f, s32 g) { this.base = a + b + c + d + e + f + g; }
+}
+s32 main() { C c = new C(1, 2, 3, 4, 5, 6, 7); return c.base; }

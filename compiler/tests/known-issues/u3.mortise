@@ -1,0 +1,14 @@
+s32 main(){
+  uptr big = 4294967296;
+  s32 one = 1;
+  if (!(big > one)) return 1;          /* mixed width compare */
+  sptr neg = -1;
+  usize us = 5;
+  if (!(neg < us)) return 2;           /* signed vs unsigned: -1 < 5 */
+  uptr u8v = 200;
+  s8 s8v = -56;                        /* 200 as s8 = -56 */
+  if (!(u8v > (uptr)s8v)) return 3;
+  sptr sp = -100; uptr up = 100;
+  if (sp + up != 0) return 4;
+  return 0;
+}

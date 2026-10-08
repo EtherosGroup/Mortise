@@ -1,0 +1,28 @@
+/* 规范 12 + 复核 S5：catch 子句上限提到 64；**第 9 个子句必须真的生成** ——
+ * 第二组抛 E2（前面 8 个 E1 子句都不匹配）→ 只有最后的 `catch (...)` 能接住 → r += 90 */
+class E1 { public s32 v; public E1(s32 x) { this.v = x; } }
+class E2 { public s32 v; public E2(s32 x) { this.v = x; } }
+s32 main() {
+    s32 r = 0;
+    try { throw E1(1); }
+    catch (E1 a1) { r = r + 1; }
+    catch (E1 a2) { r = r + 2; }
+    catch (E1 a3) { r = r + 3; }
+    catch (E1 a4) { r = r + 4; }
+    catch (E1 a5) { r = r + 5; }
+    catch (E1 a6) { r = r + 6; }
+    catch (E1 a7) { r = r + 7; }
+    catch (E1 a8) { r = r + 8; }
+    catch (...) { r = r + 9; }          /* 命中第 1 个子句 → 本组只加 1 */
+    try { throw E2(2); }
+    catch (E1 a1) { r = r + 1; }
+    catch (E1 a2) { r = r + 2; }
+    catch (E1 a3) { r = r + 3; }
+    catch (E1 a4) { r = r + 4; }
+    catch (E1 a5) { r = r + 5; }
+    catch (E1 a6) { r = r + 6; }
+    catch (E1 a7) { r = r + 7; }
+    catch (E1 a8) { r = r + 8; }
+    catch (...) { r = r + 90; }         /* 只有第 9 个子句能接住 → 加 90 */
+    return r;   /* 1 + 90 = 91 */
+}
