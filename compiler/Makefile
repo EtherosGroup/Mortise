@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
+test: test-cli test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -178,6 +178,25 @@ test-lib-consume: $(BIN)
 	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
 	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	exit $$fail
+
+# ---- 规范 15.2 的构建工具 CLI：`mortise <子命令> ...`（旧的无子命令用法保持可用） ----
+test-cli: $(BIN)
+	@fail=0; \
+	$(BIN) version | grep -q 'mortise compiler' || { echo "FAIL(cli): version"; fail=1; }; \
+	$(BIN) help | grep -q 'build <入口.mor>' || { echo "FAIL(cli): help"; fail=1; }; \
+	$(BIN) build tests/codegen/varargs.mortise -o build/cli_app.elf || { echo "FAIL(cli): build"; fail=1; }; \
+	chmod +x build/cli_app.elf; ./build/cli_app.elf; got=$$?; \
+	[ "$$got" = "0" ] && echo "PASS(cli): build 产出可执行 ELF（exit 0）" || { echo "FAIL(cli): build 产物 exit $$got"; fail=1; }; \
+	$(BIN) check tests/codegen/varargs.mortise | grep -q 'semantic check passed' || { echo "FAIL(cli): check"; fail=1; }; \
+	$(BIN) emit tests/codegen/varargs.mortise | grep -q '_start' || { echo "FAIL(cli): emit"; fail=1; }; \
+	$(BIN) obj tests/lib/lib_math.mortise -o build/cli_lib.o || { echo "FAIL(cli): obj"; fail=1; }; \
+	$(BIN) shared tests/lib/lib_math.mortise -o build/cli_lib.lib || { echo "FAIL(cli): shared"; fail=1; }; \
+	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \
+	  && echo "PASS(cli): run/iso 明确提示需要 Tenon 工具链（不在本仓库）" || { echo "FAIL(cli): run/iso 报错"; fail=1; }; \
+	$(BIN) --elf tests/codegen/varargs.mortise > build/cli_old.elf || { echo "FAIL(cli): 旧用法"; fail=1; }; \
+	chmod +x build/cli_old.elf; ./build/cli_old.elf; got2=$$?; \
+	[ "$$got2" = "0" ] && echo "PASS(cli): 无子命令的旧用法保持不变" || { echo "FAIL(cli): 旧用法产物 exit $$got2"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----
@@ -442,4 +461,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean
+.PHONY: all test check-asan test-cli test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean

@@ -255,8 +255,56 @@ static int load_library(const char *arg, const char **libdirs, int nlibdirs)
     return -1;
 }
 
+/* 规范 15.2 的构建工具入口：`mortise <子命令> [文件...] [选项...]`
+ * 子命令只是把内部开关放到 argv[1]（个数不变），随后走同一套参数解析 —— 旧的无子命令用法完全不变
+ * `run`/`iso`/`install` 需要 Tenon 的 Makefile/MUFS（把产物写进 disk.img），不在本仓库 → 明确报错 */
+static const struct { const char *name; const char *flag; } g_subcmds[] = {
+    {"build",  "--elf"},     /* 产出可执行 ELF（规范 15.2：mortise build） */
+    {"check",  "--check"},   /* 只做词法/语法/语义检查 */
+    {"parse",  "--parse"},
+    {"emit",   "--emit"},    /* 产出汇编（调试/自检） */
+    {"obj",    "--obj"},     /* ET_REL 目标文件（库单元 / 可链接单元） */
+    {"shared", "--shared"},  /* ET_DYN 共享对象（.lib 形态，规范 15.4.3） */
+    {"lib",    "--shared"},
+    {NULL, NULL},
+};
+
+/* 子命令 → 内部开关；命中返回 1 并把 argv[1] 换成开关，命中 run/iso/install 直接给出可操作的报错 */
+static int cli_subcommand(int argc, char **argv)
+{
+    if (argc < 2 || argv[1][0] == '-') return 0;
+    if (strcmp(argv[1], "help") == 0) {
+        printf("mortise <子命令> [文件...] [选项...]\n"
+               "  build <入口.mor> -o <输出.elf>   产出可执行 ELF（规范 15.2）\n"
+               "  check|parse|emit|obj|shared ...  只检查 / 产出汇编 / 目标文件 / 共享对象\n"
+               "  run|iso|install                  需要 Tenon 工具链（不在本仓库）\n"
+               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check\n");
+        return -1;
+    }
+    if (strcmp(argv[1], "version") == 0) {
+        printf("mortise compiler (ABI 1, x86_64 little-endian)\n");
+        return -1;
+    }
+    if (strcmp(argv[1], "run") == 0 || strcmp(argv[1], "iso") == 0 || strcmp(argv[1], "install") == 0) {
+        fprintf(stderr, "error: 'mortise %s' needs the Tenon toolchain (Makefile / MUFS disk.img), which is "
+                        "not part of this repository; use 'mortise build' to produce the ELF\n", argv[1]);
+        return -2;
+    }
+    for (int k = 0; g_subcmds[k].name; k++)
+        if (strcmp(argv[1], g_subcmds[k].name) == 0) {
+            argv[1] = (char *)g_subcmds[k].flag;   /* 个数不变：按开关解析 */
+            return 1;
+        }
+    return 0;   /* 不是子命令 → 当作文件参数（旧用法） */
+}
+
 int main(int argc, char **argv)
 {
+    {
+        int r = cli_subcommand(argc, argv);
+        if (r == -1) return 0;
+        if (r == -2) return 2;
+    }
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout）
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
