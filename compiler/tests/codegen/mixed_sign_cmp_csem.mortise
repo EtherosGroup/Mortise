@@ -1,0 +1,16 @@
+/* S10 的**口径决策**：
+ * 保持 **C 语义** —— 混合有无符号比较按无符号解释（-1 变成极大值）。本用例把这行为**锁定**：
+ * 若将来改按 Rust 语义（拒绝混合比较），必须同时改这个用例与 */
+s32 main() {
+    sptr neg = -1;
+    usize us = 5;
+    if (neg < us) return 1;        /* C 语义：false */
+    if (!(neg > us)) return 2;     /* 因此这里为 true */
+    usize a = 3;
+    usize b = 5;
+    if (!(a < b)) return 3;        /* 同符号性：照常 */
+    s32 x = -1;
+    s32 y = 1;
+    if (!(x < y)) return 4;
+    return 0;
+}
