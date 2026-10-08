@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared
+test: test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -178,6 +178,36 @@ test-lib-consume: $(BIN)
 	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
 	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	exit $$fail
+
+# ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----
+test-lib-sysdir: $(BIN)
+	@fail=0; \
+	mkdir -p build/libsys/sys build/libsys/priv build/libsys/empty1 build/libsys/empty2; \
+	$(BIN) --obj tests/lib/lib_math.mortise -o build/libsys/sys/libmath.o || { echo "FAIL(libsysdir): emit lib"; fail=1; }; \
+	$(BIN) --check --libdir build/libsys/priv --syslibdir build/libsys/sys --lib demo.lib.libmath tests/lib/app_libmath.mortise \
+	  || { echo "FAIL(libsysdir): 系统库目录未生效"; fail=1; }; \
+	$(BIN) --check --lib demo.lib.libmath tests/lib/app_libmath.mortise 2>&1 | grep -q 'searched: /sys/lib' \
+	  && echo "PASS(libsysdir): 默认系统库目录查不到 → 编译期硬错误" || { echo "FAIL(libsysdir): 默认路径行为不对"; fail=1; }; \
+	$(BIN) --check --libdir build/libsys/empty1 --syslibdir build/libsys/empty2 --lib demo.lib.libmath tests/lib/app_libmath.mortise 2>&1 \
+	  | grep -q 'searched: build/libsys/empty1, build/libsys/empty2' \
+	  && echo "PASS(libsysdir): 查找顺序 = 私有目录 → 系统目录" || { echo "FAIL(libsysdir): 查找顺序不对"; fail=1; }; \
+	$(BIN) --obj --syslibdir build/libsys/sys --lib demo.lib.libmath tests/lib/app_libmath.mortise -o build/libsys/app.o || { echo "FAIL(libsysdir): emit app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libsys/app.elf build/libsys/app.o build/libsys/sys/libmath.o 2>/dev/null || { echo "FAIL(libsysdir): link"; fail=1; }; \
+	  ./build/libsys/app.elf; got=$$?; want=$$(cat tests/lib/app_libmath.exit); \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(libsysdir): app 经系统库目录 (exit $$got)"; else echo "FAIL(libsysdir): exit $$got, want $$want"; fail=1; fi; \
+	fi; \
+	$(BIN) --emit --syslibdir build/libsys/sys --lib demo.lib.libmath tests/lib/app_libmath.mortise > build/libsys/app.s || { echo "FAIL(libsysdirgcc): emit app"; fail=1; }; \
+	sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' build/libsys/app.s; \
+	gcc -c build/libsys/app.s -o build/libsys/app_gcc.o 2>/dev/null || { echo "FAIL(libsysdirgcc): gcc app"; fail=1; }; \
+	$(BIN) --emit tests/lib/lib_math.mortise > build/libsys/lib.s || { echo "FAIL(libsysdirgcc): emit lib"; fail=1; }; \
+	gcc -c build/libsys/lib.s -o build/libsys/lib_gcc.o 2>/dev/null || { echo "FAIL(libsysdirgcc): gcc lib"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libsys/app2.elf build/libsys/app_gcc.o build/libsys/lib_gcc.o 2>/dev/null || { echo "FAIL(libsysdirgcc): link"; fail=1; }; \
+	  ./build/libsys/app2.elf; got=$$?; want=$$(cat tests/lib/app_libmath.exit); \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(libsysdirgcc): exit $$got"; else echo "FAIL(libsysdirgcc): exit $$got, want $$want"; fail=1; fi; \
+	fi; \
 	exit $$fail
 
 # ---- 编译器自身的 sanitizer 自检（ASan + UBSan 跑一遍全部输入；不属于 make test）----
@@ -412,4 +442,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean
+.PHONY: all test check-asan test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean

@@ -166,7 +166,8 @@ static int type_name_token(const mc_token *t)
     if (t->kind == MTC_KW_VOID) return 1;
     if (t->kind != MTC_IDENT) return 0;
     static const char *ts[] = {"bool","char","u8","u16","u32","u64",
-        "s8","s16","s32","s64","f32","f64","usize","ssize","byte","dword","qword", NULL};
+        "s8","s16","s32","s64","f32","f64","usize","ssize","uptr","sptr",
+        "byte","dword","qword", NULL};
     for (int i = 0; ts[i]; i++) if (t->text && strcmp(t->text, ts[i]) == 0) return 1;
     return 0;
 }

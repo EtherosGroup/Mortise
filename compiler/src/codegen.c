@@ -2610,7 +2610,7 @@ static int int_type_width(const struct mc_type *t)
 static int int_type_unsigned(const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY || !t->name) return 0;
-    static const char *us[] = {"u8","u16","u32","u64","usize","char","bool","byte", NULL};
+    static const char *us[] = {"u8","u16","u32","u64","usize","uptr","char","bool","byte", NULL};
     for (int i = 0; us[i]; i++) if (strcmp(t->name, us[i]) == 0) return 1;
     return 0;
 }
@@ -2619,7 +2619,7 @@ static int int_type_unsigned(const struct mc_type *t)
 static int int_name_is_signed(const char *n)
 {
     if (!n) return 0;
-    static const char *ss[] = {"s8","s16","s32","s64","ssize", NULL};
+    static const char *ss[] = {"s8","s16","s32","s64","ssize","sptr", NULL};
     for (int i = 0; ss[i]; i++) if (strcmp(n, ss[i]) == 0) return 1;
     return 0;
 }

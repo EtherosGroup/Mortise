@@ -208,7 +208,7 @@ static int type_is_void(const struct mc_type *t)
 static int is_integer_name(const char *n)
 {
     static const char *ints[] = {"u8","u16","u32","u64","s8","s16","s32","s64",
-                                 "usize","ssize","char", NULL};
+                                 "usize","ssize","uptr","sptr","char", NULL};
     for (int i = 0; ints[i]; i++) if (strcmp(n, ints[i]) == 0) return 1;
     return 0;
 }

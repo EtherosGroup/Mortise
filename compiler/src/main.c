@@ -244,14 +244,10 @@ static int load_library(const char *arg, const char **libdirs, int nlibdirs)
 {
     char cand[1024];
     if (file_exists(arg)) return load_one(arg, libdirs, nlibdirs, 0);
-    for (int i = 0; i < nlibdirs; i++) {
-        const char *sfx[3] = {"", ".o", ".lib"};
-        for (int k = 0; k < 3; k++) {
-            snprintf(cand, sizeof cand, "%s/%s%s", libdirs[i], arg, sfx[k]);
-            if (!file_exists(cand)) continue;
-            return load_one(cand, libdirs, nlibdirs, 0);
-        }
-    }
+    /* 目录形式：与依赖查找同一套命名规则（`demo.lib.libmath` / `demo/lib/libmath` / `libmath`，
+     * 各配 ``/`.o`/`.lib` 三种后缀）——系统库目录里通常只放末段名（如 `libmath.lib`） */
+    for (int i = 0; i < nlibdirs; i++)
+        if (dep_try(libdirs[i], arg, cand, sizeof cand)) return load_one(cand, libdirs, nlibdirs, 0);
     fprintf(stderr, "error: library \"%s\" not found", arg);
     for (int i = 0; i < nlibdirs; i++) fprintf(stderr, "%s%s", i ? ", " : " (searched: ", libdirs[i]);
     if (nlibdirs) fprintf(stderr, ")");
@@ -272,6 +268,7 @@ int main(int argc, char **argv)
     const char *libs[32];
     int nlibs = 0;
     const char *libdirs[16];
+    const char *syslibdir = "/sys/lib";   /* 规范 15.4.2 ②：系统库目录 */
     int nlibdirs = 0;
     const char *outpath = NULL;
     for (int i = 1; i < argc; i++) {
@@ -293,6 +290,11 @@ int main(int argc, char **argv)
             if (nlibdirs < 16) libdirs[nlibdirs++] = argv[++i];
             else { fprintf(stderr, "too many --libdir\n"); return 2; }
         }
+        else if (strcmp(a, "--syslibdir") == 0) {
+            /* 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 */
+            if (i + 1 >= argc) { fprintf(stderr, "--syslibdir requires a directory\n"); return 2; }
+            syslibdir = argv[++i];
+        }
         else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }
             outpath = argv[++i];
@@ -311,14 +313,21 @@ int main(int argc, char **argv)
                 "                （规范 15.4.1）并附加 .mortise 元数据段\n"
                 "       --shared: 共享对象（ET_DYN，规范 15.4.3 的 .lib 形态：.dynsym/.dynstr/.mortise）\n"
                 "       --lib  : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
-                "                于是 import 库符号无需库源码；--libdir 追加查找目录\n", argv[0]);
+                "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
+                "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n", argv[0]);
         return 2;
     }
 
     /* ---- 读入库的外部声明表（在 sema 之前，因为 import 解析要用它） ---- */
+    /* 规范 15.4.2 的查找顺序：私有库目录（--libdir，按给出顺序）→ **系统库目录**（默认 /sys/lib）→ 硬错误 */
+    int nuserdirs = nlibdirs;   /* 用户显式给出的 --libdir 个数（下面告警只针对它） */
+    if (syslibdir && syslibdir[0]) {
+        if (nlibdirs < 16) libdirs[nlibdirs++] = syslibdir;
+        else fprintf(stderr, "warning: too many library dirs; system library dir skipped\n");
+    }
     for (int i = 0; i < nlibs; i++)
         if (load_library(libs[i], libdirs, nlibdirs) != 0) return 1;
-    if (nlibdirs && nlibs == 0)
+    if (nuserdirs && nlibs == 0)
         fprintf(stderr, "warning: --libdir given without --lib (no library loaded)\n");
     /* `--elf` 直接产出**静态可执行文件**（内置汇编器要求所有符号有定义），无法把库对象链进来
      * 明确报错比让内置汇编器报 "undefined symbol 'demo$lib$...'" 更可读（规范 15.4 阶段 2 用 --obj + ld） */
