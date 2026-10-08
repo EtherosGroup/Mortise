@@ -1993,6 +1993,11 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
         np++;
     }
     for (struct mc_node *a = args; a; a = a->next) na++;
+    if (na > 32) {
+        /* codegen 的实参数组容量是 32（MC_MAX_ARGS）：此前**静默截断** → 调用到错的实参组合 */
+        sema_err(s, loc, "too many arguments (%d > 32)", na);
+        return;
+    }
     if (vparam) {
         if (na < np - 1) {
             sema_err(s, loc, "function expects at least %d argument(s), got %d", np - 1, na);
@@ -2857,6 +2862,12 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
             break;
         }
         case MCN_TRY: {
+            {
+                int ncatch = 0;
+                for (const struct mc_node *cc = ((struct mc_try *)n)->catches; cc; cc = cc->next) ncatch++;
+                if (ncatch > 64)
+                    sema_err(s, n->loc, "too many catch clauses (%d > 64)", ncatch);
+            }
             struct mc_try *t = (struct mc_try *)n;
             check_stmt(s, t->body);
             check_stmt_list(s, t->catches);

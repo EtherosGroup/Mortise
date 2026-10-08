@@ -194,6 +194,10 @@ test-cli: $(BIN)
 	$(BIN) shared tests/lib/lib_math.mortise -o build/cli_lib.lib || { echo "FAIL(cli): shared"; fail=1; }; \
 	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \
 	  && echo "PASS(cli): run/iso 明确提示需要 Tenon 工具链（不在本仓库）" || { echo "FAIL(cli): run/iso 报错"; fail=1; }; \
+	$(BIN) -o build/cli_misuse.elf tests/codegen/varargs.mortise 2>&1 | grep -q 'without a mode' \
+	  && echo "PASS(cli): -o 但没有模式 → 明确报错（不再静默退化）" || { echo "FAIL(cli): -o 无模式未报错"; fail=1; }; \
+	$(BIN) -o build/cli_misuse.elf build tests/codegen/varargs.mortise 2>&1 | grep -q 'must be the first argument' \
+	  && echo "PASS(cli): 子命令不在首位 → 明确报错" || { echo "FAIL(cli): 子命令位置未报错"; fail=1; }; \
 	$(BIN) --elf tests/codegen/varargs.mortise > build/cli_old.elf || { echo "FAIL(cli): 旧用法"; fail=1; }; \
 	chmod +x build/cli_old.elf; ./build/cli_old.elf; got2=$$?; \
 	[ "$$got2" = "0" ] && echo "PASS(cli): 无子命令的旧用法保持不变" || { echo "FAIL(cli): 旧用法产物 exit $$got2"; fail=1; }; \

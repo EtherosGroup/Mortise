@@ -1,0 +1,24 @@
+/* 规范 7.11 + §11：`foreach` 遍历**裸字段名**的数组字段（`xs` 即 `this.xs`）
+ * 此前 MCN_IDENT 分支只查局部变量 → 裸字段取不到数组类型 → 循环体整段被跳过（静默 0 次） */
+class S {
+    self s32[] xs;
+    S(s32[] a) { this.xs = a; }
+    s32 sum() {
+        s32 t = 0;
+        foreach (s32 x in xs) { t = t + x; }   /* 裸数组字段 */
+        return t;
+    }
+    s32 count() {
+        s32 n = 0;
+        foreach (s32 x in this.xs) { n = n + 1; }   /* 显式 this. 作为对照 */
+        return n;
+    }
+}
+s32 main() {
+    s32 k = 3;
+    s32[] a = new s32[k];
+    a[0] = 7; a[1] = 8; a[2] = 9;
+    S s = new S(a);
+    if (s.count() != 3) return 1;
+    return s.sum();   /* 24 */
+}

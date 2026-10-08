@@ -319,14 +319,15 @@ int main(int argc, char **argv)
     const char *syslibdir = "/sys/lib";   /* 规范 15.4.2 ②：系统库目录 */
     int nlibdirs = 0;
     const char *outpath = NULL;
+    int any_mode = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (strcmp(a, "--parse") == 0) parse_mode = 1;
-        else if (strcmp(a, "--check") == 0) check_mode = 1;
-        else if (strcmp(a, "--emit") == 0) emit_mode = 1;
-        else if (strcmp(a, "--elf") == 0) elf_mode = 1;
-        else if (strcmp(a, "--obj") == 0) obj_mode = 1;   /* ET_REL 目标文件（库单元 / 可链接单元） */
-        else if (strcmp(a, "--shared") == 0) shared_mode = 1;   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
+        if (strcmp(a, "--parse") == 0) { parse_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--check") == 0) { check_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--emit") == 0) { emit_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--elf") == 0) { elf_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--obj") == 0) { obj_mode = 1; any_mode = 1; }   /* ET_REL 目标文件（库单元 / 可链接单元） */
+        else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--lib") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--lib requires a path or library name\n"); return 2; }
@@ -363,6 +364,21 @@ int main(int argc, char **argv)
                 "       --lib  : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
                 "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
                 "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n", argv[0]);
+        return 2;
+    }
+
+    /* 定点检查（S9）：`-o` 给了却没选模式、或子命令不在首位 —— 此前会静默退化成 token 流并忽略 -o */
+    for (int i = 2; i < argc; i++) {
+        for (int k = 0; g_subcmds[k].name; k++)
+            if (strcmp(argv[i], g_subcmds[k].name) == 0) {
+                fprintf(stderr, "error: subcommand '%s' must be the first argument "
+                                "(write `mortise %s ...`)\n", argv[i], argv[i]);
+                return 2;
+            }
+    }
+    if (outpath && !any_mode && !parse_mode) {
+        fprintf(stderr, "error: -o given without a mode; use a subcommand (mortise build|check|emit|obj|shared) "
+                        "or a flag (--check/--emit/--elf/--obj/--shared)\n");
         return 2;
     }
 

@@ -1,0 +1,2 @@
+sema error: line 2 col 13: too many catch clauses (65 > 64)
+semantic check failed: 1 error(s)

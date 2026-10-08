@@ -4296,8 +4296,14 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             const struct mc_type *at = NULL;
             int varcount = 0;
             if (x->col->kind == MCN_IDENT) {
-                struct cg_var *cv = find_var(f, ((struct mc_ident *)x->col)->name);
+                struct mc_ident *cid = (struct mc_ident *)x->col;
+                struct cg_var *cv = find_var(f, cid->name);
                 if (cv) { at = cv->type; varcount = cv->count; }
+                else if (cid->bare_field) {
+                    /* 规范 7.11：裸字段名 → `this.<字段>`（数组字段的 foreach 此前整段跳过循环体） */
+                    const struct cg_field *bf = bare_field_of(f, cid);
+                    if (bf && bf->is_array) at = bf->arr_type;
+                }
             } else if (x->col->kind == MCN_NEW) {
                 at = (struct mc_type *)((struct mc_new *)x->col)->type;
             } else {
@@ -4798,9 +4804,9 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
             braw(b, "    test eax, eax\n");
             int lcatch = new_label(), lend = new_label(), lfin = new_label(), lnone = new_label();
             /* 每个 catch 的变量提前建槽并清零：catch 未执行时槽为 0（拥有类变量退出作用域时靠 0 跳过释放） */
-            struct cg_var *cvs[8];
+            struct cg_var *cvs[64];
             int ncatches = 0;
-            for (struct mc_node *cn = x->catches; cn && ncatches < 8; cn = cn->next) {
+            for (struct mc_node *cn = x->catches; cn && ncatches < 64; cn = cn->next) {
                 struct mc_catch *ca = (struct mc_catch *)cn;
                 cvs[ncatches] = NULL;
                 if (ca->var && ca->type) {
