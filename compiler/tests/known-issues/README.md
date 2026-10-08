@@ -12,5 +12,7 @@
   * `enc_mem` 未把 ModRM.reg 掩到 3 位 → `mov r8/r9…, [rbp+disp32]` 的 mod 被写成 11、位移丢失；
   * `push imm` 被当成寄存器 → 一律编成 `push rax`。
   修好这两处后 S1 修复在**两条路径**都通过，复现已转入 `make test`（`tests/codegen/args_spill_*.mortise`）。
-- **S4/S6/S7/S8/S10（未修）**：`catch (...)` 不释放拥有类异常、局部变量重复赋值不释放旧值、
-  拥有类自赋值、经 `final T&` 调方法仍可改、混合有无符号比较口径。
+- **S6/S7 —— 已修（第 9 轮）**：局部变量重复赋值不释放旧值、拥有类自赋值当移动；
+  复现已转入 `make test`（`tests/codegen/own_local_reassign.mortise`、`own_self_assign.mortise`）。
+- **S4/S8/S10（未修）**：`catch (...)` 不释放拥有类异常、经 `final T&` 调方法仍可改、
+  混合有无符号比较口径（待规范决策）。

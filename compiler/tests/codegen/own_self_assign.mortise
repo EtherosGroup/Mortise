@@ -1,0 +1,24 @@
+/* 复核 S7：`a = a` / `h.a = h.a`（同一 place）**不是移动** ——
+ * 既不能把源槽清 0（丢失对象、dtor 不跑、泄漏），也不能"释放再写回同一指针"（use-after-free） */
+class A {
+    public s32[] c;
+    public A(s32[] c) { this.c = c; }
+    public ~A() { this.c[0] = this.c[0] + 1; }
+}
+class H { public A a; public H(A x) { this.a = x; } }
+
+s32 main() {
+    s32[] c = new s32[1];
+    c[0] = 0;
+    { A a = new A(c); a = a; }                    /* 局部自赋值：作用域退出析构一次 */
+    if (c[0] != 1) return 1;
+    { H h = new H(new A(c)); h.a = h.a; }         /* 字段自赋值：容器销毁时字段析构一次 */
+    if (c[0] != 2) return 2;
+    s32 j = 0;
+    while (j < 50000) {
+        A b = new A(c); b = b;                    /* 自赋值不泄漏 */
+        H g = new H(new A(c)); g.a = g.a;
+        j = j + 1;
+    }
+    return 3;
+}

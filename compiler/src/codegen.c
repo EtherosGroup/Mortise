@@ -3227,8 +3227,14 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 const struct mc_type *lt3 = expr_type(f, lx3->obj);
                 if (lt3 && lt3->tkind == MT_ARRAY && lt3->elem && type_size(lt3->elem) >= 8) lhs_iw = 8;
             }
+            /* S7：`a = a` / `h.x = h.x`（同一 place）不是移动 —— 不能把源槽清 0、不能移动自己
+             * （此前对象字段/局部自赋值会把源清空 → dtor 不跑 + 对象泄漏） */
+            int self_assign = 0;
+            if (a->l->kind == MCN_IDENT && a->r->kind == MCN_IDENT)
+                self_assign = strcmp(((struct mc_ident *)a->l)->name, ((struct mc_ident *)a->r)->name) == 0;
+            if (same_member_place(a->l, a->r)) self_assign = 1;
             /* 右侧 place（成员/下标）赋给拥有类目标 → 当场把该位置移出（清掩码位/清槽），避免双重释放或悬空 */
-            int rhs_move = !lhs_fw && expr_needs_move_out(f, a->r);
+            int rhs_move = !lhs_fw && !self_assign && expr_needs_move_out(f, a->r);
             const struct mc_type *lt_conv = lv ? lv->type : (lmemf ? class_field_type(expr_class(f, ((struct mc_memberx *)a->l)->obj), a->l->kind == MCN_MEMBER ? ((struct mc_memberx *)a->l)->name : NULL) : NULL);
             if (a->l->kind == MCN_INDEX) lt_conv = expr_type(f, a->l);
             if (emit_user_conv(b, f, a->r, lt_conv)) {
@@ -3237,6 +3243,23 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             else if (lhs_fw) gen_float_expr(b, f, a->r, lhs_fw);   /* 浮点目标：规范化宽度 */
             else if (rhs_move && lhs_owning_cls) emit_move_out_expr(b, f, a->r);
             else gen_int_expr(b, f, a->r, lhs_iw);
+            /* S6：给**已拥有**的局部变量重新赋值 → 先销毁旧值（此前旧值既不析构也不释放：
+             * 10 万轮耗尽堆；带析构类的 dtor 不跑）。顺序：右侧先求值（可能引用该变量）→
+             * 结果存临时槽 → 销毁旧值 → 取回结果写回。`a = a` 自赋值不算（见 self_assign） */
+            int rel_local = 0;
+            if (a->op == OP_ASSIGN && a->l->kind == MCN_IDENT && !self_assign && !lhs_fw) {
+                struct mc_ident *lid = (struct mc_ident *)a->l;
+                struct cg_var *lvv = find_var(f, lid->name);
+                if (lvv && var_owns(lvv) && lvv->alive) {
+                    rel_local = 1;
+                    int sv = alloc_anon(f, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", sv);
+                    braw(b, "    sub rsp, 16\n    movsd [rsp], xmm0\n");
+                    destroy_var(b, f, lvv);           /* 旧值：~dtor → drop → __free，并置 alive = 0 */
+                    braw(b, "    movsd xmm0, [rsp]\n    add rsp, 16\n");
+                    bfmt(b, "    mov rax, [rbp%+d]\n", sv);
+                }
+            }
             if (a->l->kind == MCN_IDENT) {
                 struct mc_ident *id = (struct mc_ident *)a->l;
                 struct cg_var *v = find_var(f, id->name);
@@ -3245,8 +3268,9 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                         store_var_float(b, v);
                     else
                         store_var(b, v);
+                    if (rel_local) v->alive = 1;      /* 重新初始化 → 重新标记存活 */
                     /* Rust 式 move：赋值把右侧所有权的源槽位置 0；接管堆数组/无析构类所有权 */
-                    if (a->r->kind == MCN_IDENT) {
+                    if (a->r->kind == MCN_IDENT && !self_assign) {
                         struct cg_var *src = find_var(f, ((struct mc_ident *)a->r)->name);
                         if (src) {
                             if (v->needs_dtor && src->needs_dtor)
@@ -3302,7 +3326,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                     else braw(b, "    push rax\n");
                     gen_expr(b, f, m->obj);
                     /* 枚举字段是模块级静态单例：既不是拥有资源，也不能被释放 */
-                    int self_assign = same_member_place(a->l, a->r);
+                    /* self_assign 已在上面统一算过（同一 place 的自赋值不算移动/覆盖） */
                     int relf = !self_assign &&
                                (fd->is_array ||
                                 (fd->type_name && find_class(fd->type_name) && !class_is_enum(fd->type_name)));
