@@ -480,7 +480,7 @@ static struct mc_node *parse_annot_decl(struct mc_parser *p, enum mc_access acce
         if (pn == NULL) { set_err("expected annotation parameter name"); break; }
         struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, pn ? pn->loc : loc);
         pa->type = ty; if (pn) pa->name = strdupz(pn);
-        if (pcur(p, 0, OP_ASSIGN)) { adv(p); parse_expr(p); }  /* 默认值，暂只跳过 */
+        if (pcur(p, 0, OP_ASSIGN)) { adv(p); pa->default_value = parse_expr(p); }  /* 默认值（规范 15.1.1） */
         expect_punct(p, OP_SEMI);
         append(&head, &tail, (struct mc_node *)pa);
         if (cur(p) == before) { set_err("annotation member did not advance"); break; }

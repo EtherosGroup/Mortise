@@ -118,6 +118,7 @@ struct mc_param {
     char *name;
     int   varargs;
     int   has_bound;   /* 泛型类型参数：`type` 是显式 `extends` 约束（不是参数自身） */
+    struct mc_node *default_value;   /* 注解参数默认值（规范 15.1.1，可省略） */
 };
 
 struct mc_annot_use {

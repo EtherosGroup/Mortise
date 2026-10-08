@@ -1,0 +1,2 @@
+sema error: line 2 col 0: annotation '@Author' parameter 'name' has no default and is missing
+semantic check failed: 1 error(s)

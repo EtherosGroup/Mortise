@@ -1,0 +1,2 @@
+annotation X extends Nope { }
+s32 main() { return 0; }

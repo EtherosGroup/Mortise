@@ -1,0 +1,8 @@
+package p; namespace n;
+annotation Author { self char[] name; self char[] email = "unknown"; }
+annotation Base1 { }
+annotation Base2 { }
+annotation Data extends Base1, Base2 { }
+@Author(name = "Alice") class Foo { public s32 v; public Foo() { this.v = 1; } }
+@Data class Bar { public s32 w; public Bar() { this.w = 2; } }
+s32 main() { Foo f = new Foo(); Bar b = new Bar(); return f.v + b.w; }

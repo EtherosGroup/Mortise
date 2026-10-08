@@ -1,0 +1,11 @@
+/* 规范 15.1.1：`annotation Data extends Getter, Setter {}` 继承全部参数与语义 → 仍生成 getter/setter */
+import mortise.util.annotation.data::Getter;
+import mortise.util.annotation.data::Setter;
+annotation MyData extends Getter, Setter { }
+@MyData class P { self s32 x; self s32 y; P(s32 a, s32 b) { this.x = a; this.y = b; } }
+s32 main() {
+    P p = new P(1, 2);
+    p.setX(5);
+    p.setY(6);
+    return p.getX() * 10 + p.getY();
+}

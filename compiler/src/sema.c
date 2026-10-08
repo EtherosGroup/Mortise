@@ -2861,6 +2861,10 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     check_func_body(s, m->params, m->body, ret);
 }
 
+static int annot_descends_from(struct mc_sema *s, const char *name, const char *builtin, int depth);
+static struct mc_param *annot_param(struct mc_sema *s, const struct mc_annot_decl *ad, const char *pname, int depth);
+static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, const struct mc_annot_use *au);
+
 /* ---------- 注解展开（@Getter / @Setter / @Data） ---------- */
 
 /* 首字母大写（用于 getX / setX 命名） */
@@ -2939,9 +2943,10 @@ static void expand_annotations(struct mc_sema *s, struct mc_class *c)
     for (const struct mc_node *a = c->annot_uses; a; a = a->next) {
         struct mc_annot_use *au = (struct mc_annot_use *)a;
         if (!au->name || !annot_in_scope(s, au->name)) continue;
-        if (strcmp(au->name, "Getter") == 0) want_getter = 1;
-        else if (strcmp(au->name, "Setter") == 0) want_setter = 1;
-        else if (strcmp(au->name, "Data") == 0) { want_getter = 1; want_setter = 1; }
+        /* 语义按**祖先链**判定（规范 15.1.1：extends 继承全部参数与语义） */
+        if (annot_descends_from(s, au->name, "Getter", 0)) want_getter = 1;
+        if (annot_descends_from(s, au->name, "Setter", 0)) want_setter = 1;
+        if (annot_descends_from(s, au->name, "Data", 0)) { want_getter = 1; want_setter = 1; }
     }
     if (!want_getter && !want_setter) return;
 
@@ -3272,13 +3277,101 @@ static int annot_is_builtin(const char *name)
     return name && (strcmp(name, "Getter") == 0 || strcmp(name, "Setter") == 0 || strcmp(name, "Data") == 0);
 }
 
+/* 注解的祖先链里是否有 `builtin`（规范 15.1.1：`extends` 继承全部参数与语义，
+ * 所以 `annotation Data extends Getter, Setter {}` 也要生成 getter/setter） */
+static int annot_descends_from(struct mc_sema *s, const char *name, const char *builtin, int depth)
+{
+    if (!name || depth > 8) return 0;
+    if (strcmp(name, builtin) == 0) return 1;
+    struct mc_sym *y = find_sym(s->cur, name);
+    struct mc_annot_decl *ad = (y && y->kind == SYM_ANNOT) ? (struct mc_annot_decl *)y->node : NULL;
+    if (!ad) return 0;
+    for (int i = 0; i < ad->nextends; i++)
+        if (annot_descends_from(s, ad->extends[i], builtin, depth + 1)) return 1;
+    return 0;
+}
+
+/* 注解声明的某个参数（含继承来的父注解参数；depth 防环） */
+static struct mc_param *annot_param(struct mc_sema *s, const struct mc_annot_decl *ad, const char *pname, int depth)
+{
+    if (!ad || depth > 8) return NULL;
+    for (const struct mc_node *p = ad->params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        if (pa->name && pname && strcmp(pa->name, pname) == 0) return pa;
+    }
+    for (int i = 0; i < ad->nextends; i++) {
+        struct mc_sym *y = find_sym(s->cur, ad->extends[i]);
+        struct mc_annot_decl *pd = (y && y->kind == SYM_ANNOT) ? (struct mc_annot_decl *)y->node : NULL;
+        if (!pd) continue;
+        struct mc_param *hit = annot_param(s, pd, pname, depth + 1);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* 注解使用点的参数校验（规范 15.1.2）：命名实参必须匹配声明（含继承）的参数，
+ * 参数类型要相容；没有默认值的参数必须给出 */
+static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, const struct mc_annot_use *au)
+{
+    for (const struct mc_node *a = au->args; a; a = a->next) {
+        const char *pname = NULL;
+        struct mc_node *val = NULL;
+        if (a->kind == MCN_ASSIGN) {
+            struct mc_assign *as = (struct mc_assign *)a;
+            if (as->l && as->l->kind == MCN_IDENT) pname = ((struct mc_ident *)as->l)->name;
+            val = as->r;
+        } else {
+            val = (struct mc_node *)a;   /* 位置实参（无参注解/单参） */
+        }
+        struct mc_param *pa = pname ? annot_param(s, ad, pname, 0) : NULL;
+        if (pname && !pa) {
+            sema_err(s, a->loc, "annotation '@%s' has no parameter '%s'", au->name, pname);
+            continue;
+        }
+        if (!pname && ad->params) {
+            sema_err(s, a->loc, "annotation '@%s' parameters must be given by name (name = value)", au->name);
+            continue;
+        }
+        if (!pa) continue;
+        struct mc_type *vt = check_expr(s, val);
+        if (vt && pa->type && !type_compatible(s, pa->type, vt))
+            sema_err(s, a->loc, "annotation parameter '%s' expects '%s', got '%s'",
+                     pname, type_str(pa->type), type_str(vt));
+    }
+    /* 没有默认值的参数必须给值 */
+    for (const struct mc_node *p = ad->params; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (!pa->name || pa->default_value) continue;
+        int given = 0;
+        for (const struct mc_node *a = au->args; a && !given; a = a->next) {
+            if (a->kind != MCN_ASSIGN) continue;
+            struct mc_assign *as = (struct mc_assign *)a;
+            if (as->l && as->l->kind == MCN_IDENT &&
+                strcmp(((struct mc_ident *)as->l)->name, pa->name) == 0) given = 1;
+        }
+        if (!given)
+            sema_err(s, au->name ? au->base.loc : au->base.loc,
+                     "annotation '@%s' parameter '%s' has no default and is missing", au->name, pa->name);
+    }
+}
+
 /* 注解使用点检查（规范 4.2/15.1：注解是普通成员，需先 import） */
 static void check_annot_uses(struct mc_sema *s, const struct mc_node *uses)
 {
     for (const struct mc_node *a = uses; a; a = a->next) {
         const struct mc_annot_use *au = (const struct mc_annot_use *)a;
         if (!au->name || !au->name[0]) continue;
-        if (annot_in_scope(s, au->name)) continue;
+        struct mc_sym *asym = annot_in_scope(s, au->name);
+        if (asym) {
+            const struct mc_annot_decl *ad = (const struct mc_annot_decl *)asym->node;
+            if (!ad) {
+                if (au->args)
+                    sema_err(s, a->loc, "annotation '@%s' takes no parameters", au->name);
+            } else {
+                check_annot_args(s, ad, au);
+            }
+            continue;
+        }
         if (annot_is_builtin(au->name))
             sema_err(s, a->loc, "annotation '@%s' is not imported: add "
                                 "`import mortise.util.annotation.data::%s;` (内置注解位于包 "
@@ -3523,6 +3616,31 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                 add_sym(s->global, sym);
                 break;
             }
+            case MCN_ANNOT_DECL: {
+                /* 用户注解（规范 15.1.1）：按普通顶层成员登记（pkg/ns/可见性同函数），
+                 * 使用前需 import；参数（含默认值）留在节点上供使用点校验 */
+                struct mc_annot_decl *ad = (struct mc_annot_decl *)it;
+                if (!ad->name) break;
+                struct mc_sym *sym = new_sym(SYM_ANNOT, ad->name);
+                sym->node = (struct mc_node *)ad;
+                set_decl_namespace(s, sym, ad->access);
+                for (struct mc_sym *old = s->global->syms; old; old = old->next) {
+                    /* 身份 = 限定符号名（同一 pkg/ns 内同名才是真重复；不同 namespace 可同名） */
+                    if (old->kind == SYM_ANNOT && strcmp(old->name, ad->name) == 0 &&
+                        old->symname && sym->symname && strcmp(old->symname, sym->symname) == 0) {
+                        sema_err(s, ad->base.loc, "duplicate declaration of annotation '%s' in namespace '%s'",
+                                 ad->name, sym->ns ? sym->ns : "(none)");
+                        break;
+                    }
+                    if (old->kind == SYM_CLASS && strcmp(old->name, ad->name) == 0) {
+                        sema_err(s, ad->base.loc,
+                                 "duplicate declaration of '%s' (already declared as a class)", ad->name);
+                        break;
+                    }
+                }
+                add_sym(s->global, sym);
+                break;
+            }
             case MCN_METHOD: {
                 struct mc_member *m = (struct mc_member *)it;
                 if (m->name && strcmp(m->name, "main") == 0 && u) u->has_main = 1;
@@ -3639,6 +3757,16 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
             expand_annotations(s, c);
         } else if (it->kind == MCN_METHOD) {
             check_annot_uses(s, ((struct mc_member *)it)->annot_uses);
+        } else if (it->kind == MCN_ANNOT_DECL) {
+            /* 父注解必须存在且确实是注解（规范 15.1.1）——放在 import 解析之后检查 */
+            struct mc_annot_decl *ad = (struct mc_annot_decl *)it;
+            for (int i = 0; i < ad->nextends; i++) {
+                struct mc_sym *y = find_sym(s->cur, ad->extends[i]);
+                if (!y || y->kind != SYM_ANNOT)
+                    sema_err(s, ad->base.loc, "annotation '%s' extends unknown annotation '%s'%s",
+                             ad->name ? ad->name : "?", ad->extends[i],
+                             (y && y->kind != SYM_ANNOT) ? " (that name is not an annotation)" : "");
+            }
         }
     }
     s->uctx = NULL;
