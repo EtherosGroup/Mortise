@@ -24,5 +24,8 @@ s32 main(char** args) {
     f32 w = 1.5;
     f32* q = &w;
     f32 r = *q;
-    return (s32)b.bareD() + (s32)v + (s32)r;
+    f32 h = 3.5;
+    f64 wide = (f64)h;        /* 浮点→浮点 cast：f32 → f64（cvtss2sd） */
+    f32 narrow = (f32)wide;   /* f64 → f32（cvtsd2ss） */
+    return (s32)b.bareD() + (s32)v + (s32)r + (s32)wide + (s32)narrow - 6;
 }
