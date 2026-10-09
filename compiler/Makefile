@@ -108,6 +108,12 @@ test-codegen-parity: $(BIN)
 	  [ $$rc = 0 ] && echo "PASS(codegen-parity): 两条路径指令序列逐条一致" \
 	    || { echo "$$out" | head -20; echo "FAIL(codegen-parity): 两条路径指令序列不一致"; exit 1; }
 
+# ---- 真实代码覆盖率（tests/tools/check-coverage.py，手动跑，约 30 秒）----
+# 用 --coverage 插桩编译器，按 make test 的**模式集**跑全部夹具，再用 gcov 报每个源文件的
+# 「已执行行 / 总行」。信息性：不设阈值、不进 make test（覆盖率低处多是"只该在特定模式下走"的分支）。
+check-coverage:
+	@python3 tests/tools/check-coverage.py
+
 # ---- 变异扫描（不进 `make test`：慢且随机；改动前端/元数据/汇编器后手动跑一次）----
 # 依赖 check-asan（保证 mortisec-asan 是当前源码构建的；两个脚本也会在构建陈旧时告警）。
 check-fuzz: check-asan
@@ -723,4 +729,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync check-coverage

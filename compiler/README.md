@@ -467,7 +467,8 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字） |
 
 不属 `make test` 的自检：`make check-asan`（ASan+UBSan 跑 753 个输入，含汇编器与库元数据路径）、
-`make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）。
+`make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
+`make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑，当前合计 89.4%；不设阈值）。
 
 命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、
