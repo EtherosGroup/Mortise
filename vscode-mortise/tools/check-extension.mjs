@@ -95,6 +95,25 @@ for (const c of cases) {
 }
 if (!problems.length) notes.push(`语法规则单测 ${cases.length} 条，全部符合预期`);
 
+/* ---------- 3b 误报率（--corpus）：拿编译器真实用例当合法代码语料 ---------- */
+
+if (process.argv.includes("--corpus")) {
+    const testsDir = resolve(root, "..", "compiler", "tests");
+    const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
+    const files = walk(testsDir).filter((f) => f.endsWith(".mortise"));
+    const hits = [];
+    for (const f of files) {
+        for (const d of lintText(readFileSync(f, "utf8"))) hits.push(`${f.slice(testsDir.length + 1)}:${d.line} ${d.code}`);
+    }
+    /* 预算：真实用例里允许的命中数（当前 1 条真阳性：ex1.mortise 的 throw 之后 return） */
+    const budget = 1;
+    notes.push(`语料误报检查：${files.length} 个用例，命中 ${hits.length} 条（预算 ${budget}）`);
+    if (hits.length > budget) {
+        fail(`诊断在真实用例上命中 ${hits.length} 条，超过预算 ${budget}：${hits.slice(0, 5).join(" / ")}`);
+    }
+}
+
 /* ---------- 4 悬停 / 补全数据 + 模块可用性 ---------- */
 
 for (const kw of KEYWORDS) {
