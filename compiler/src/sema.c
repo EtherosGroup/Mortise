@@ -1063,6 +1063,8 @@ static const char *cls_member_name(const struct mc_node *m)
 {
     if (!m) return NULL;
     if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->name;
+    /* 枚举常量同样不以 mc_member 开头，不能强转（读到的是垃圾指针） */
+    if (m->kind == MCN_ENUM_CONST) return ((const struct mc_enum_const *)m)->name;
     return ((const struct mc_member *)m)->name;
 }
 static const char *cls_member_iface_method(const struct mc_node *m)
@@ -3407,17 +3409,25 @@ static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
         /* 成员唯一性：字段 / 方法 / **`override`** 都要查。此前跳过 override → 两条同名实现会各自发射
          * 一个同名函数（`Impl_a`），内置汇编器默默接受、GNU as 报 "symbol already defined" —— 两条路径
          * 表现不一致，而且前者是静默错编 */
-        if (a->kind != MCN_FIELD && a->kind != MCN_METHOD && a->kind != MCN_OVERRIDE) continue;
+        if (a->kind != MCN_FIELD && a->kind != MCN_METHOD && a->kind != MCN_OVERRIDE &&
+            a->kind != MCN_ENUM_CONST) continue;
         const char *an = cls_member_name(a);
         const char *ai = cls_member_iface_method(a);
         if ((!an || !an[0]) && !ai) continue;
         for (struct mc_node *b = a->next; b; b = b->next) {
-            if (b->kind != MCN_FIELD && b->kind != MCN_METHOD && b->kind != MCN_OVERRIDE) continue;
+            if (b->kind != MCN_FIELD && b->kind != MCN_METHOD && b->kind != MCN_OVERRIDE &&
+                b->kind != MCN_ENUM_CONST) continue;
             const char *bn = cls_member_name(b);
             const char *bi = cls_member_iface_method(b);
             if (an && an[0] && bn && strcmp(an, bn) == 0) {
-                sema_err(s, b->loc, "duplicate member '%s' in class '%s': overloading is not supported",
-                         an, c->name);
+                /* 枚举常量重名：此前不在检查范围内 → 码生会发两条 `.LEN_<枚举>_<名>` 标签，
+                 * 内置汇编器对 `.` 前缀重复**有意放行**（特性 193），GNU as 则报 symbol already defined
+                 * → 两条路径判定不一致（变异扫描 4000 例抓到的，见特性 202） */
+                if (a->kind == MCN_ENUM_CONST)
+                    sema_err(s, b->loc, "duplicate enum constant '%s' in enum '%s'", an, c->name);
+                else
+                    sema_err(s, b->loc, "duplicate member '%s' in class '%s': overloading is not supported",
+                             an, c->name);
                 break;
             }
             /* 两条 override 实现**同一个接口方法**：占用同一虚表槽、语义二义 */

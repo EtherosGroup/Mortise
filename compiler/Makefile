@@ -90,6 +90,15 @@ test-codegen: $(BIN)
 
 test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity
 
+# ---- 变异扫描（不进 `make test`：慢且随机；改动前端/元数据/汇编器后手动跑一次）----
+# 依赖 check-asan（保证 mortisec-asan 是当前源码构建的；两个脚本也会在构建陈旧时告警）。
+check-fuzz: check-asan
+	@echo "== 库元数据变异（obj + shared）=="; \
+	python3 tests/fuzz/mutate_lib.py --count 12000 --seed 20261010 | tail -2; \
+	python3 tests/fuzz/mutate_lib.py --count 12000 --seed 4242 --base shared | tail -2; \
+	echo "== 源码变异（deep + 两条路径构建判定）=="; \
+	python3 tests/fuzz/mutate.py --count 4000 --seed 20261010 --deep --two-paths | tail -2
+
 # ---- 内置汇编器与 GNU as 的判定一致性（tests/tools/check-asm-parity.py）----
 # 同一段汇编，两边必须给出同一判定；`!` 标记的已知分歧会断言其仍然存在（实现了就该更新说明）。
 test-asm-parity: $(BIN)
@@ -696,4 +705,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz

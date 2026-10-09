@@ -1,0 +1,4 @@
+/* 枚举常量重名：此前不在成员唯一性检查里 → 码生发两条 `.LEN_Tok_Num` 标签，
+ * 内置汇编器对 `.` 前缀重复有意放行、GNU as 报 symbol already defined → 两路径判定不一致 */
+enum Tok { Num = 0, Num = 0 }
+s32 main() { return 0; }
