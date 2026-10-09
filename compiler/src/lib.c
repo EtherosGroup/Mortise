@@ -323,15 +323,30 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         if (!cmd) continue;
 
         if (strcmp(cmd, "MORTISE") == 0) {
-            char *abi = next_tok(&q), *arch = next_tok(&q);
+            char *abi = next_tok(&q), *arch = next_tok(&q), *endian = next_tok(&q);
             seen_header = 1;
             if (!abi || strcmp(abi, "1") != 0) {
                 snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 1)",
                          abi ? abi : "?");
                 return -1;
             }
-            if (arch && strcmp(arch, "x86_64") != 0) {
+            /* 规范 15.4.3：头记录 ABI 版本 / 目标架构 / 端序。三项都必须写全且与本编译器一致 ——
+             * 缺字段或目标不符都要拒绝；会把别的目标的库当本目标用（端序此前完全没查：
+             * 实测 `MORTISE 1 x86_64 big` 被接受）。多余字段同样拒绝：头格式变了就升 ABI 版本 */
+            if (!arch || !endian) {
+                snprintf(errbuf, errlen, "malformed MORTISE header (need 'MORTISE <abi> <arch> <endian>')");
+                return -1;
+            }
+            if (strcmp(arch, "x86_64") != 0) {
                 snprintf(errbuf, errlen, "library targets '%s', this compiler targets x86_64", arch);
+                return -1;
+            }
+            if (strcmp(endian, "little") != 0) {
+                snprintf(errbuf, errlen, "library is '%s'-endian, this compiler targets little-endian", endian);
+                return -1;
+            }
+            if (next_tok(&q)) {
+                snprintf(errbuf, errlen, "malformed MORTISE header (unexpected extra field)");
                 return -1;
             }
         } else if (strcmp(cmd, "path") == 0) {

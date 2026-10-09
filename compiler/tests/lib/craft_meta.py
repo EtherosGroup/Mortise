@@ -96,6 +96,29 @@ def main():
                "vtb A A$VT 2\n"
                "vtb B B$VT 2")
 
+    # 8) 元数据头的目标不匹配 / 字段缺失（规范 15.4.3：ABI 版本 + 目标架构 + 端序）
+    #    端序此前完全没查（`x86_64 big` 被接受），缺字段也能过
+    write_meta("bigendian.o",
+               "MORTISE 1 x86_64 big\n"
+               "path test.big\n"
+               "unit t\n"
+               "fn test$big$f public test big f s32 0")
+    write_meta("noarch.o",
+               "MORTISE 1\n"
+               "path test.noarch\n"
+               "unit t\n"
+               "fn test$noarch$f public test noarch f s32 0")
+    write_meta("abi2.o",
+               "MORTISE 2 x86_64 little\n"
+               "path test.abi2\n"
+               "unit t\n"
+               "fn test$abi2$f public test abi2 f s32 0")
+    write_meta("extrafield.o",
+               "MORTISE 1 x86_64 little extra\n"
+               "path test.extra\n"
+               "unit t\n"
+               "fn test$extra$f public test extra f s32 0")
+
     # 7) 天文数字的槽号/槽数（元数据是不可信输入）→ 必须干净拒绝，不能让码生循环到崩溃
     write_meta("hugeslot.o",
                "MORTISE 1 x86_64 little\n"

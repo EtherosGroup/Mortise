@@ -423,6 +423,18 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --emit --lib build/librobust/slotconflict.o build/librobust/app.mortise 2>&1 >/dev/null); \
 	echo "$$out" | grep -q 'vtable slot conflict' && echo "PASS(librob): 同名方法槽号冲突被拒绝" \
 	  || { echo "FAIL(librob): 槽号冲突未被发现：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust/bigendian.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q "little-endian" && echo "PASS(librob): 大端库被拒绝" \
+	  || { echo "FAIL(librob): 大端库未被拒绝：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust/noarch.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q "malformed MORTISE header" && echo "PASS(librob): 缺字段的头被拒绝" \
+	  || { echo "FAIL(librob): 缺字段的头未被拒绝：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust/abi2.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q "ABI version" && echo "PASS(librob): 不支持的 ABI 版本被拒绝" \
+	  || { echo "FAIL(librob): ABI 版本未被拒绝：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust/extrafield.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q "unexpected extra field" && echo "PASS(librob): 头多出字段被拒绝" \
+	  || { echo "FAIL(librob): 头多字段未被拒绝：$$out"; fail=1; }; \
 	exit $$fail
 
 # ---- 越界检查回归（--bounds-check，默认关闭）：tests/bounds/*.mortise + *.exit ----
