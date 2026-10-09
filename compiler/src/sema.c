@@ -2070,7 +2070,11 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             }
             if (sym->kind != SYM_VAR) { sema_err(s, n->loc, "'%s' is not assignable", id->name); return NULL; }
             /* 规范 3.7：`final` 变量一旦赋值不可再修改（含复合赋值与自增自减，它们都走 check_lvalue） */
-            if (sym->is_final) { sema_err(s, n->loc, "cannot assign to 'final' variable '%s'", id->name); return NULL; }
+            if (sym->is_final) {
+                sema_err(s, n->loc, "cannot assign to 'final' variable '%s' "
+                                    "(drop 'final' or assign at its declaration — 规范 3.7)", id->name);
+                return NULL;
+            }
             if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT)
                 sema_err(s, n->loc, "cannot assign to '%s' while borrowed", id->name);
             if (sym->state == VS_MOVED || sym->state == VS_UNINIT) sym->state = VS_ALIVE;   /* 赋值 = 初始化 */
@@ -2096,7 +2100,12 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
             struct mc_class *cls = recv_class_of_type(s, tt);
-            if (!cls) { sema_err(s, n->loc, "'%s' is not a class%s", type_str(ot), type_param_hint(s, tt)); return NULL; }
+            if (!cls) {
+                /* 与类型解析路径一致：给「不可见 / 文件局部 / 作用域不对」补一句可操作提示 */
+                const char *h = (tt->name && !is_basic_name(tt->name)) ? name_hint(s, tt->name) : "";
+                sema_err(s, n->loc, "'%s' is not a class%s%s", type_str(ot), type_param_hint(s, tt), h);
+                return NULL;
+            }
             int hidden = 0;
             struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
             if (!mb) {
@@ -2437,7 +2446,11 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         struct mc_type *ott = ref_target(ot);
         if (ott->tkind != MT_PRIMARY) { sema_err(s, fn->loc, "method call on non-class"); return NULL; }
         struct mc_class *cls = recv_class_of_type(s, ott);
-        if (!cls) { sema_err(s, fn->loc, "'%s' is not a class%s", ot->name, type_param_hint(s, ott)); return NULL; }
+        if (!cls) {
+            const char *h = (ott->name && !is_basic_name(ott->name)) ? name_hint(s, ott->name) : "";
+            sema_err(s, fn->loc, "'%s' is not a class%s%s", ot->name, type_param_hint(s, ott), h);
+            return NULL;
+        }
         int hidden = 0;
         struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
         if (!cls_member_is_method(mb)) {
@@ -2821,7 +2834,12 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
             struct mc_class *cls = recv_class_of_type(s, tt);
-            if (!cls) { sema_err(s, n->loc, "'%s' is not a class%s", type_str(ot), type_param_hint(s, tt)); return NULL; }
+            if (!cls) {
+                /* 与类型解析路径一致：给「不可见 / 文件局部 / 作用域不对」补一句可操作提示 */
+                const char *h = (tt->name && !is_basic_name(tt->name)) ? name_hint(s, tt->name) : "";
+                sema_err(s, n->loc, "'%s' is not a class%s%s", type_str(ot), type_param_hint(s, tt), h);
+                return NULL;
+            }
             int hidden = 0;
             struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
             if (!mb) {
