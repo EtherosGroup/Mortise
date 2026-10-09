@@ -1,0 +1,28 @@
+/* gen_expr 的所有权/间接读族：
+ *   无析构拥有类的标识符转移（3356/3357）、运行时长度堆数组的转移（3347/3348）、
+ *   调用返回堆数组再转移（3361/3362）、赋值 + new（无析构拥有类，3382）、
+ *   实参多到要走栈（4070）
+ * 注：指针转换 `(char*)p` 与「整数在左的指针算术」都不被解析器接受（实测 parse error），
+ * 故窄宽度的间接读需靠**形参**取得窄指针，另写用例 */
+class Plain { public s32 n; Plain(s32 x) { this.n = x; } }
+s32 sum9(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f, s32 g, s32 h, s32 i) {
+    return a + b + c + d + e + f + g + h + i;
+}
+s32[] mk(s32 n) { return new s32[n]; }
+s32 main(char** args) {
+    Plain p1 = new Plain(3);
+    Plain p2 = p1;
+    s32 n = 4;
+    s32[] ha = new s32[n];
+    ha[0] = 5;
+    s32[] hb = ha;
+    s32[] hc = mk(2);
+    hc[0] = 6;
+    s32[] hd = hc;
+    Plain p3 = new Plain(1);
+    p3 = new Plain(2);
+    s32 many = sum9(1, 1, 1, 1, 1, 1, 1, 1, 1);
+    s32 i = 2;
+    s32* pp = &i;
+    return p2.n + hb[0] + hd[0] + p3.n + many + *pp;
+}
