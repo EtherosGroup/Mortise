@@ -1,0 +1,30 @@
+/* 三个小函数：
+ *   body_all_returns_new_copy 的 MCN_IF 分支：copy 类方法体是 if、两分支都 return new；
+ *   call_returns_heap_array 的"按名字扫描"回退：调用本类方法返回堆数组；
+ *   callee_ret_type 的两种回退：`Type(args)` 构造调用形式、按名字扫方法取返回类型 */
+copy class C {
+    public s32 v;
+    public C(s32 x) { this.v = x; }
+    C pick(s32 k) {
+        if (k > 0) { return new C(1); }
+        else { return new C(2); }
+    }
+}
+class Holder {
+    public s32[] buf;
+    Holder(s32 n) { this.buf = new s32[n]; }
+    s32[] heap(s32 n) { return new s32[n]; }
+    s32 use(s32 n) {
+        s32[] a = this.heap(n);
+        a[0] = 9;
+        s32[] b = a;
+        return b[0];
+    }
+}
+s32 main(char** args) {
+    C c = C(0);
+    C p = c.pick(1);
+    Holder h = new Holder(2);
+    s32 u = h.use(1);
+    return p.v + u + h.buf[0];
+}

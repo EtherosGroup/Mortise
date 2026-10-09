@@ -1,0 +1,22 @@
+/* 两个小函数：
+ *   decode_string 的转义分支：\r、\\、\"、\'、未知转义（走 default）、\0；
+ *   emit_byte_copy 的 4/2/1 字节拷贝分支：copy class 的 s32 + s16 + char 字段逐位拷贝 */
+copy class Rec {
+    public s32 a;
+    public s16 b;
+    public char c;
+    public s32 d;
+}
+char[] esc() { return "A\rB\\C\"D\'E\q\0F"; }   /* \0 放 \q 之后，不影响用到的下标 */
+s32 main(char** args) {
+    Rec r = new Rec();
+    r.a = 1;
+    r.b = 2;
+    r.c = 3;
+    r.d = 4;
+    Rec s = r;
+    char[] t = esc();
+    s32 acc = s.a + (s32)s.b + (s32)s.c + s.d;
+    s32 ev = (s32)t[1] + (s32)t[3] + (s32)t[5] + (s32)t[7] + (s32)t[9];
+    return (acc + ev) % 200;
+}
