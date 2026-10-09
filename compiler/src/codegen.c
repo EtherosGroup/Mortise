@@ -3691,7 +3691,16 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 bfmt(b, "    call %s_ctor\n", csym(par));
                 break;
             }
-            int is_method = (c->fn->kind == MCN_MEMBER);
+            /* `ns.f(...)`（规范 13.2）解析出的顶层函数声明：按非方法调用发射 */
+            /* `ns.f(...)`（规范 13.2）：接收者是**命名空间名**（不是局部变量）→ 按顶层函数调用发射
+             * 顶层函数在 AST 里同样是 MCN_METHOD 节点（靠 symname 区分），所以不能靠节点类型判断 */
+            int ns_dot_fn = 0;
+            if (c->fn->kind == MCN_MEMBER) {
+                struct mc_memberx *cm = (struct mc_memberx *)c->fn;
+                ns_dot_fn = cm->obj && cm->obj->kind == MCN_IDENT &&
+                            !find_var(f, ((struct mc_ident *)cm->obj)->name);
+            }
+            int is_method = (c->fn->kind == MCN_MEMBER) && !ns_dot_fn;
             const char *direct = callee_fn_name(c->fn);   /* `f(...)` / `ns::f(...)`；构造调用见下 */
             /* `Type(args)` / `ns::Type(args)`：构造器调用（规范 8.x `throw <异常类型>(参数)`）→
              * 复用 new 的码生路径。**必须在这里就分派**：旧实现在下面照样把实参求值压栈一遍，
@@ -3850,14 +3859,14 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 }
             } else {
                 const char *direct2 = callee_fn_name(c->fn);
-                if (direct2) {
-                    /* 顶层函数调用：sema 已按命名空间解析出声明，直接用它的**发射符号名**
-                     * （同一末段名存在于多个命名空间时，按名查找会调错函数） */
-                    const struct mc_member *rc =
-                        (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD)
-                            ? (const struct mc_member *)c->resolved_decl : NULL;
-                    bfmt(b, "    call %s\n", (rc && rc->symname) ? rc->symname : direct2);
-                }
+                /* 顶层函数调用：sema 已按命名空间解析出声明，直接用它的**发射符号名**
+                 * （同一末段名存在于多个命名空间时，按名查找会调错函数）
+                 * `ns.f(...)`（规范 13.2）的 callee 是成员节点 → 符号只能来自 resolved_decl */
+                const struct mc_member *rc = NULL;
+                if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD)
+                    rc = (const struct mc_member *)c->resolved_decl;
+                const char *sym2 = (rc && rc->symname) ? rc->symname : direct2;
+                if (sym2) bfmt(b, "    call %s\n", sym2);
                 if (argstack_words) bfmt(b, "    add rsp, %d\n", argstack_words * 8);   /* 清理压栈实参 */
             }
             /* 按值移交后，实参已不拥有：清空槽位（调用返回后执行，此时形参已接管） */

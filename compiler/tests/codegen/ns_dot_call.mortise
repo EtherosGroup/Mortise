@@ -1,0 +1,19 @@
+/* 规范 13.2 / §7.7：命名空间成员用**点号**访问（`ns.f(...)`），与 `ns::f(...)` 等价
+ * 实现要点：sema 在调用分支按 find_sym_qual 解析（对象是命名空间名时才走这条），
+ * codegen 把这类调用按**顶层函数**发射（接收者不求值），符号取自 sema 解析出的声明
+ * 同名局部变量优先按实例成员解析 */
+package demo.x;
+namespace util;
+f64 scale(f64 x) { return x * 2.0; }
+s32 add(s32 a, s32 b) { return a + b; }
+
+class Counter { public s32 n; public Counter(s32 x) { this.n = x; } public s32 bump() { return this.n + 1; } }
+
+s32 main() {
+    f64 r = util.scale(1.5);            /* 浮点返回 + 点号 */
+    if (r != 3.0) return 1;
+    if (util.add(2, 3) != 5) return 2;
+    Counter util = new Counter(41);      /* 同名局部变量：点号按实例成员解析 */
+    if (util.bump() != 42) return 3;
+    return 7;
+}

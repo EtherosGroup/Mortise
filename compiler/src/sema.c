@@ -2397,6 +2397,24 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         c->resolved_decl = sym->node;          /* codegen：用解析出的声明（而非按名字猜） */
     } else if (fn->kind == MCN_MEMBER) {
         struct mc_memberx *m = (struct mc_memberx *)fn;
+        /* 规范 13.2 / §7.7：`ns.f(...)` 点号形式 —— 对象是**命名空间名**（局部/全局没有同名值）时
+         * 按 `ns::f(...)` 解析。与 `::` 形式走同一条符号查找（find_sym_qual） */
+        if (m->obj && m->obj->kind == MCN_IDENT && !((struct mc_ident *)m->obj)->ns_qual) {
+            struct mc_ident *oid = (struct mc_ident *)m->obj;
+            if (!find_sym(s->cur, oid->name)) {
+                int nv0 = 0;
+                struct mc_sym *fs = find_sym_qual(s, oid->name, m->name, &nv0);
+                if (fs) {
+                    if (fs->kind != SYM_FUNC) {
+                        sema_err(s, fn->loc, "'%s.%s' is not a function", oid->name, m->name);
+                        return NULL;
+                    }
+                    check_call_args(s, fs->params, c->args, fn->loc, NULL, NULL);
+                    c->resolved_decl = fs->node;
+                    return fs->type;
+                }
+            }
+        }
         struct mc_type *ot = check_expr(s, m->obj);
         if (!ot) return NULL;
         struct mc_type *ott = ref_target(ot);
