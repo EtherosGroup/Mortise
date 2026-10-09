@@ -91,7 +91,7 @@ struct asctx {
 #define R_X86_64_PLT32_ 4
 
 /* 符号引用的 rel32 位移发射（定义在下方：需要 here/out_rel/sym_addr） */
-static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, int reltype);
+static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, int reltype, int tail);
 static char *replace_hlt(char *src, size_t srclen);
 
 static struct asym *find_sym(struct asctx *c, const char *name)
@@ -299,6 +299,10 @@ static int strip_ptr(const char **s)
 }
 
 /* ---------- ModRM / SIB / 位移 ---------- */
+/* RIP 相对 disp32 之后的**尾部长**：默认 0（disp32 是最后字段）；
+ * 3 操作数 imul 的内存形式在 disp32 之后还有立即数，需临时置位 */
+static int g_rip_tail = 0;
+
 static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct oper *m)
 {
     /* ModRM.reg 只有 3 位：regf 为 r8–r15（8–15）时**必须掩到低 3 位**，
@@ -307,7 +311,7 @@ static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct ope
     regf &= 7;
     if (m->is_rip) {
         apush(ab, (unsigned char)((0 << 6) | (regf << 3) | 5));   /* mod=00 rm=101 */
-        emit_rel32_sym(c, ab, m->sym, R_X86_64_PC32_);            /* disp32 字段（RIP 相对） */
+        emit_rel32_sym(c, ab, m->sym, R_X86_64_PC32_, g_rip_tail);   /* disp32 字段（RIP 相对）；g_rip_tail 见下 */
         return;
     }
     /* disp32 字段是**符号扩展**的 32 位：越界必须报错。此前 `(int)` 解析 + 低 4 字节照写 →
@@ -405,16 +409,19 @@ static void obj_reloc(struct asctx *c, const char *name, int type, uint64_t p, i
 
 /* rel32 位移字段（call/jmp/条件跳转）：ET_EXEC 当场算目标相对值；ET_REL 写加数并登记重定位
  * 调用前位移字段尚未写入（ab 当前位置即字段地址 P） */
-static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, int reltype)
+/* 写 PC 相对 disp32。`tail` = disp32 之后**还有几字节**（如 `imul r, rm, imm8`
+ * 的 1 字节立即数）—— RIP 相对寻址的基准是**指令末尾**，漏掉尾部会把目标算偏，
+ * 3 操作数 imul 的内存形式因此读到野地址（缺陷见 known-issues 更正） */
+static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, int reltype, int tail)
 {
     uint64_t p = here(c, ab);
     if (c->obj && c->real && !local_same_section(c, name)) {
-        obj_reloc(c, name, reltype, p, -4);
-        out_rel(ab, -4);
+        obj_reloc(c, name, reltype, p, -4 - tail);
+        out_rel(ab, -(4 + tail));
         return;
     }
     uint64_t t = sym_addr(c, name);
-    out_rel(ab, (int64_t)(t - (p + 4)));
+    out_rel(ab, (int64_t)(t - (p + 4 + tail)));
 }
 
 /* ---------- 立即数字段的范围检查 ----------
@@ -747,14 +754,22 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         if (cm2) {
             *cm2 = 0;
             const char *q1 = p1, *q2 = p2, *q3 = cm2 + 1;
+            /* 三个操作数都要先剥掉 `dword ptr` 之类宽度前缀 —— 通用路径（约 574 行）
+             * 用 strip_ptr 做这件事，这里此前漏了：于是 `imul eax, dword ptr [rip+var], 3`
+             * 把 `dword` 当**符号**解析（is_rip=0、base=-1），编出 `imul eax, [rdi], 3`，
+             * 运行时读野地址 → SIGSEGV（缺陷见 known-issues） */
+            int psz1 = strip_ptr(&q1), psz2 = strip_ptr(&q2);
+            (void)strip_ptr(&q3);            /* 立即数上的宽度前缀无意义 */
             if (parse_oper(q1, &d) != 0) return;
             if (parse_oper(q2, &s2) != 0) return;
             if (parse_oper(q3, &imm) != 0) return;
+            if (d.type == OT_MEM && psz1) d.size = psz1;
+            if (s2.type == OT_MEM && psz2) s2.size = psz2;
             int sz = (d.type == OT_REG && d.size) ? d.size : (s2.size ? s2.size : 8);
             emit_rex(ab, sz == 8, &d, &s2);
             int64_t v = imm.imm;
-            if (v >= -128 && v <= 127) { apush(ab, 0x6B); enc_rm(c, ab, d.reg, &s2); int8_t q=(int8_t)v; abytes(ab,&q,1); }
-            else { apush(ab, 0x69); enc_rm(c, ab, d.reg, &s2); imm32_check(c, e, "imul", v); out_rel(ab, (int64_t)(int32_t)v); }
+            if (v >= -128 && v <= 127) { g_rip_tail = 1; apush(ab, 0x6B); enc_rm(c, ab, d.reg, &s2); g_rip_tail = 0; int8_t q=(int8_t)v; abytes(ab,&q,1); }
+            else { g_rip_tail = 4; apush(ab, 0x69); enc_rm(c, ab, d.reg, &s2); g_rip_tail = 0; imm32_check(c, e, "imul", v); out_rel(ab, (int64_t)(int32_t)v); }
             return;
         }
         /* 两操作数 imul r, r */
@@ -796,12 +811,12 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     }
     if (strcmp(op, "call") == 0) {
         if (a.type == OT_REG || a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 2, &a); }
-        else { apush(ab, 0xE8); emit_rel32_sym(c, ab, a.sym, R_X86_64_PLT32_); }
+        else { apush(ab, 0xE8); emit_rel32_sym(c, ab, a.sym, R_X86_64_PLT32_, 0); }
         return;
     }
     if (strcmp(op, "jmp") == 0) {
         if (a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 4, &a); }
-        else { apush(ab, 0xE9); emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_); }
+        else { apush(ab, 0xE9); emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_, 0); }
         return;
     }
     if (strcmp(op,"jz")==0||strcmp(op,"je")==0||strcmp(op,"jne")==0||strcmp(op,"jnz")==0||
@@ -822,7 +837,7 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         else if (strcmp(op,"jbe")==0) cc=0x86;
         else { cc=0x82; }
         apush(ab, 0x0F); apush(ab, (unsigned char)cc);
-        emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_);
+        emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_, 0);
         return;
     }
     if (strcmp(op,"setl")==0||strcmp(op,"setg")==0||strcmp(op,"setle")==0||strcmp(op,"sete")==0||

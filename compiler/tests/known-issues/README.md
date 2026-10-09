@@ -242,3 +242,23 @@ fprintf(stderr, "[DBG imul2] a.type=%d a.reg=%d a.size=%d | b.type=%d b.reg=%d b
 更正后的结论：缺陷范围**只有** 3 操作数 + 内存 `src` 一处（`0x69`/`0x6B`
 分支里 `enc_rm(c, ab, d.reg, &s2)` 对内存 `s2` 的处理）。可用形式已加回归：
 `tests/asm/imul_forms.s`（2 操作数寄存器 + 内存，exit 98）。
+
+### 已修（特性 290）
+
+两处根因，都修了：
+
+1. **3 操作数路径漏了 `strip_ptr`** —— 通用路径（约 574 行）在 `parse_oper` 之前会
+   先剥掉 `dword ptr` 之类宽度前缀，`imul` 的三操作数分支没有这一步，于是
+   `dword` 被当成**符号**解析（`is_rip=0`、`base=-1`），编成 `imul eax, [rdi], 3`
+   （字节 `6b 07 03`）→ 读野地址。
+2. **RIP 相对位移没算 disp32 之后的尾部** —— `emit_rel32_sym` 按 `t - (p + 4)` 算，
+   即假设 disp32 是最后字段；3 操作数形式后面还有 **imm8（1 字节）** 或
+   **imm32（4 字节）**，于是目标算偏、读到错处。
+
+修法：给 `emit_rel32_sym` 加 `tail` 参数（其余调用点传 0），并用文件内静态
+`g_rip_tail` 让 `imul` 的 `0x6B`/`0x69` 两个分支在 `enc_rm` 前后临时置位 1 / 4。
+
+验牙：撤销 `g_rip_tail` 接线 → `tests/asm/imul_mem3.s` 得 **0**（want 52）；
+恢复后两条路径都过。回归用例：`tests/asm/imul_mem3.s`（imm8 与 imm32 两个分支，
+exit 52）与 `tests/asm/imul_forms.s`（2 操作数寄存器/内存，exit 98）。
+修后 `src/elf.c` 覆盖率 94.1% → 94.2%（新增行被用例走到）。
