@@ -1816,9 +1816,6 @@ static int body_all_returns_new_copy(const struct mc_node *body, int *found)
 /* 被调函数的所有 return 是否都返回**刚分配的复制类型对象**（`new C(...)`）：是则调用方接管该块 */
 static int call_returns_fresh_copy(const struct mc_call *c)
 {
-    const struct mc_member *m = (c->fn && c->fn->kind == MCN_IDENT)
-        ? NULL : NULL;
-    (void)m;
     if (!c->resolved_decl || c->resolved_decl->kind != MCN_METHOD) return 0;
     const struct mc_member *mm = (const struct mc_member *)c->resolved_decl;
     if (!mm->body) return 0;
