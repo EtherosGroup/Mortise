@@ -87,7 +87,43 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
+test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source
+
+# ---- 规范 15.4.2 ①/②：由 import 自动发现提供方（工程源码优先，其次库目录） ----
+test-lib-source: $(BIN)
+	@fail=0; \
+	rm -rf build/libsrc; mkdir -p build/libsrc/proj build/libsrc/libdir; \
+	printf 'package demo.lib;\nlibrary namespace mylib;\npublic s32 f() { return 11; }\n' > build/libsrc/proj/mylib.mortise; \
+	printf 'package demo.app;\nimport demo.lib.mylib::*;\ns32 main() { return f(); }\n' > build/libsrc/proj/app.mortise; \
+	printf 'package demo.lib;\nlibrary namespace mylib;\npublic s32 f() { return 22; }\n' > build/libsrc/libsrc.mortise; \
+	$(BIN) --check build/libsrc/proj/app.mortise | grep -q 'semantic check passed' \
+	  && echo "PASS(libsrc): 无 --lib 时由 import 自动并入工程源码" \
+	  || { echo "FAIL(libsrc): 自动并入工程源码失败"; fail=1; }; \
+	$(BIN) --obj build/libsrc/proj/app.mortise -o build/libsrc/app_src.o \
+	  && ld -e _start -o build/libsrc/app_src.elf build/libsrc/app_src.o 2>/dev/null \
+	  && ./build/libsrc/app_src.elf; got=$$?; \
+	[ "$$got" = "11" ] && echo "PASS(libsrc): 源码提供方生效 (exit $$got)" \
+	  || { echo "FAIL(libsrc): 源码提供方 exit $$got, want 11"; fail=1; }; \
+	$(BIN) --obj build/libsrc/libsrc.mortise -o build/libsrc/libdir/mylib.o; \
+	sleep 1; touch build/libsrc/proj/mylib.mortise; \
+	$(BIN) --obj --libdir build/libsrc/libdir build/libsrc/proj/app.mortise -o build/libsrc/app_a.o \
+	  && ld -e _start -o build/libsrc/app_a.elf build/libsrc/app_a.o 2>/dev/null && ./build/libsrc/app_a.elf; got=$$?; \
+	[ "$$got" = "11" ] && echo "PASS(libsrc): 源码比已安装库新 → 用源码 (exit $$got)" \
+	  || { echo "FAIL(libsrc): 源新应得 11，实得 $$got"; fail=1; }; \
+	sleep 1; touch build/libsrc/libdir/mylib.o; \
+	$(BIN) --obj --libdir build/libsrc/libdir build/libsrc/proj/app.mortise -o build/libsrc/app_b.o \
+	  && ld -e _start -o build/libsrc/app_b.elf build/libsrc/app_b.o build/libsrc/libdir/mylib.o && ./build/libsrc/app_b.elf; got=$$?; \
+	[ "$$got" = "22" ] && echo "PASS(libsrc): 库比源码新 → 用库 (exit $$got)" \
+	  || { echo "FAIL(libsrc): 库新应得 22，实得 $$got"; fail=1; }; \
+	$(BIN) --obj --lib build/libsrc/libdir/mylib.o build/libsrc/proj/app.mortise -o build/libsrc/app_c.o \
+	  && ld -e _start -o build/libsrc/app_c.elf build/libsrc/app_c.o build/libsrc/libdir/mylib.o && ./build/libsrc/app_c.elf; got=$$?; \
+	[ "$$got" = "22" ] && echo "PASS(libsrc): 显式 --lib 优先于自动发现 (exit $$got)" \
+	  || { echo "FAIL(libsrc): 显式 --lib 应优先，实得 $$got"; fail=1; }; \
+	printf 'package demo.app;\nimport no.such.lib::*;\ns32 main() { return 0; }\n' > build/libsrc/bad.mortise; \
+	$(BIN) --check build/libsrc/bad.mortise 2>&1 | grep -q 'cannot resolve import' \
+	  && echo "PASS(libsrc): 无人提供的 import 仍是编译期错误" \
+	  || { echo "FAIL(libsrc): 缺库未报错"; fail=1; }; \
+	exit $$fail
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -428,6 +464,10 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --emit --lib build/librobust/slotconflict.o build/librobust/app.mortise 2>&1 >/dev/null); \
 	echo "$$out" | grep -q 'vtable slot conflict' && echo "PASS(librob): 同名方法槽号冲突被拒绝" \
 	  || { echo "FAIL(librob): 槽号冲突未被发现：$$out"; fail=1; }; \
+	out=$$($(BIN) --check --lib build/librobust build/librobust/app.mortise 2>&1); rc=$$?; \
+	if [ $$rc = 139 ]; then echo "FAIL(librob): 目录当成库文件把编译器打崩（SIGSEGV）"; fail=1; \
+	elif echo "$$out" | grep -q "not a regular file"; then echo "PASS(librob): 目录当成库文件被干净拒绝"; \
+	else echo "FAIL(librob): 目录当成库文件未被拒绝：$$out"; fail=1; fi; \
 	out=$$($(BIN) --check --lib build/librobust/bigendian.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "little-endian" && echo "PASS(librob): 大端库被拒绝" \
 	  || { echo "FAIL(librob): 大端库未被拒绝：$$out"; fail=1; }; \
@@ -520,4 +560,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source

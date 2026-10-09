@@ -15,6 +15,7 @@
 #include "lib.h"
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -581,12 +582,18 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
 int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, size_t errlen)
 {
     if (errlen) errbuf[0] = '\0';
+    /* 只认**普通文件**：`fopen` 一个目录在 Linux 上会成功，而 `fseek(SEEK_END)`/`ftell` 会给出
+     * LONG_MAX，于是 malloc(0x7fff…) —— ASan 直接以 allocation-size-too-big 中止
+     * 目录索引会遍历目录项，因此这里必须挡住（大小另有上限，防止畸形文件撑爆内存） */
+    struct stat st;
+    if (stat(file, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if ((unsigned long long)st.st_size > (64ull << 20)) return 0;
     FILE *f = fopen(file, "rb");
     if (!f) { snprintf(errbuf, errlen, "cannot read '%s'", file); return -1; }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
     long sz = ftell(f);
     rewind(f);
-    if (sz <= 0) { fclose(f); return 0; }
+    if (sz <= 0 || (unsigned long)sz > (64u << 20)) { fclose(f); return 0; }
     unsigned char *buf = (unsigned char *)malloc((size_t)sz);
     if (!buf) { fclose(f); snprintf(errbuf, errlen, "out of memory"); return -1; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); return -1; }
@@ -616,12 +623,24 @@ int mc_lib_load(const char *path, char *errbuf, size_t errlen)
     for (struct mc_lib *l = g_libs; l; l = l->next)
         if (strcmp(l->file, key) == 0) return 0;   /* 已加载 */
 
+    /* 与 mc_lib_read_path 同样的护栏：目录 / 畸形文件不能让 ftell 的返回值直接进 malloc */
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        snprintf(errbuf, errlen, "not a regular file: '%s'", path);
+        return -1;
+    }
+    if ((unsigned long long)st.st_size > (64ull << 20)) {
+        snprintf(errbuf, errlen, "library file too large: '%s'", path);
+        return -1;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(errbuf, errlen, "cannot read library file '%s'", path); return -1; }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); snprintf(errbuf, errlen, "cannot seek '%s'", path); return -1; }
     long sz = ftell(f);
     rewind(f);
-    if (sz <= 0) { fclose(f); snprintf(errbuf, errlen, "empty library file '%s'", path); return -1; }
+    if (sz <= 0 || (unsigned long)sz > (64u << 20)) {
+        fclose(f); snprintf(errbuf, errlen, "empty or implausibly large library file '%s'", path); return -1;
+    }
     unsigned char *buf = (unsigned char *)malloc((size_t)sz);
     if (!buf) { fclose(f); snprintf(errbuf, errlen, "out of memory"); return -1; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) {

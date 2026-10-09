@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/stat.h>
 
 #include "token.h"
 #include "lexer.h"
@@ -37,10 +38,11 @@ static char *read_file(const char *path)
  * 多文件合并编译复用此函数：把各文件的顶层声明链首尾相连成一个编译单元
  * 合并后每个文件的 package / namespace / import 上下文由 tag_unit 标记的 unit_id 区分，
  * sema/codegen 据此按命名空间解析*/
-static struct mc_node *parse_file(const char *path)
+/* quiet=1：失败时**不打印**（用于扫描候选源文件，只想知道它是不是某个库的提供方） */
+static struct mc_node *parse_file_q(const char *path, int quiet)
 {
     char *src = read_file(path);
-    if (!src) { fprintf(stderr, "cannot read file: %s\n", path); return NULL; }
+    if (!src) { if (!quiet) fprintf(stderr, "cannot read file: %s\n", path); return NULL; }
     mc_lexer *lx = mc_lexer_create(src);
     int cap = 256, ntok = 0;
     mc_token *arr = (mc_token *)malloc(sizeof(mc_token) * (size_t)cap);
@@ -53,7 +55,7 @@ static struct mc_node *parse_file(const char *path)
         if (t.kind == MTC_EOF) break;
     }
     if (mc_lex_has_error(lx)) {
-        fprintf(stderr, "lex error: %s\n", mc_lex_error(lx));
+        if (!quiet) fprintf(stderr, "lex error: %s\n", mc_lex_error(lx));
         for (int i = 0; i < ntok; i++) free(arr[i].text);
         free(arr); mc_lexer_destroy(lx); free(src);
         return NULL;
@@ -61,7 +63,7 @@ static struct mc_node *parse_file(const char *path)
     mc_lexer_destroy(lx);
     struct mc_node *root = mc_parse(arr, ntok);
     if (mc_parser_has_error() || !root) {
-        fprintf(stderr, "%s: parse error: %s\n", path, mc_parser_error());
+        if (!quiet) fprintf(stderr, "%s: parse error: %s\n", path, mc_parser_error());
         root = NULL;
     }
     for (int i = 0; i < ntok; i++) free(arr[i].text);
@@ -69,6 +71,8 @@ static struct mc_node *parse_file(const char *path)
     free(src);
     return root;
 }
+
+static struct mc_node *parse_file(const char *path) { return parse_file_q(path, 0); }
 
 /* 把 b 的顶层声明链接到 a 末尾，返回新的头 */
 static struct mc_node *chain_append(struct mc_node *a, struct mc_node *b)
@@ -86,9 +90,13 @@ static struct mc_node *chain_append(struct mc_node *a, struct mc_node *b)
  * 仍必须能区分每个声明属于哪个文件、每条引用来自哪个文件 */
 static void tag_unit(struct mc_node *root, int unit_id, const char *path)
 {
+    /* `src_file` 会被 sema 的可见性判定反复 strcmp（`access_visible_from`），必须**活到进程结束**：
+     * 以前调用方只传 argv 里的字符串（天然常驻）所以没暴露；按 import 自动并入的单元传的是栈缓冲，
+     * 块作用域一结束就悬垂（ASan：stack-use-after-scope）。这里统一复制一份 */
+    const char *stable = path ? strdup(path) : NULL;
     for (struct mc_node *n = root; n; n = n->next) {
         n->unit_id = unit_id;
-        n->src_file = path;
+        n->src_file = stable;
     }
 }
 
@@ -306,6 +314,175 @@ static int load_library(const char *arg, const char **libdirs, int nlibdirs)
     return -1;
 }
 
+/* ---- 规范 15.4.2 ①/②：由 import **自动**发现提供方 ----
+ * `import` 解析成点分路径后按序查找：① 本工程源码（存在且比已安装 `.lib` 新 → 从源码编译）
+ * ② 系统库目录 / `--libdir`（读元数据）。显式 `--lib` 已经覆盖的路径不自动发现（用户指定优先） */
+
+/* 点分拼接：segs → "a.b.c" */
+static const char *join_dots(char **segs, int n, char *buf, size_t bufn)
+{
+    size_t k = 0;
+    buf[0] = '\0';
+    for (int i = 0; i < n; i++) {
+        size_t l = strlen(segs[i]);
+        if (k + l + 2 > bufn) break;
+        if (i) buf[k++] = '.';
+        memcpy(buf + k, segs[i], l);
+        k += l;
+    }
+    buf[k] = '\0';
+    return buf;
+}
+
+/* 已解析单元的**库规范路径** = <package>.<namespace>（规范 15.4.1）；不是库单元返回 0 */
+static int unit_lib_path(struct mc_node *root, char *out, size_t outn)
+{
+    char pkg[256] = "", ns[256] = "";
+    for (struct mc_node *n = root; n; n = n->next) {
+        struct mc_lexpath *lp = NULL;
+        if (n->kind == MCN_PACKAGE) lp = (struct mc_lexpath *)n;
+        else if (n->kind == MCN_LIBRARY) lp = (struct mc_lexpath *)n;
+        if (!lp) continue;
+        if (n->kind == MCN_PACKAGE) join_dots(lp->segs, lp->nsegs, pkg, sizeof pkg);
+        else join_dots(lp->segs, lp->nsegs, ns, sizeof ns);
+    }
+    if (!ns[0]) return 0;                       /* 普通 namespace 不是库（规范 15.4.1） */
+    snprintf(out, outn, "%s%s%s", pkg, pkg[0] ? "." : "", ns);
+    return 1;
+}
+
+/* f 这个源文件是否提供库路径 want（静默解析，失败就当不是） */
+static int source_provides(const char *f, const char *want)
+{
+    /* 文本预筛：没有 `library namespace` 的源文件不可能是库单元（省掉大量解析） */
+    char *txt = read_file(f);
+    if (!txt) return 0;
+    int maybe = strstr(txt, "library namespace") != NULL;
+    free(txt);
+    if (!maybe) return 0;
+    struct mc_node *r = parse_file_q(f, 1);
+    if (!r) return 0;
+    char got[512];
+    return unit_lib_path(r, got, sizeof got) && strcmp(got, want) == 0;
+}
+
+static long long mtime_of(const char *f)
+{
+    struct stat st;
+    return stat(f, &st) == 0 ? (long long)st.st_mtime : -1;
+}
+
+/* 已加载的库里有 want 这个规范路径吗（显式 --lib 覆盖 → 不再自动发现） */
+static int lib_loaded_with_path(const char *want)
+{
+    for (int i = 0; i < mc_lib_count(); i++) {
+        const char *p = mc_lib_path_of(i);
+        if (p && strcmp(p, want) == 0) return 1;
+    }
+    return 0;
+}
+
+/* 在目录里找提供 want 的源文件（非递归，只认 .mortise/.mor，跳过输入文件本身） */
+static int find_source_in_dir(const char *dir, const char *want, char *const *inputs, int ninputs,
+                             char *out, size_t outn)
+{
+    DIR *dp = opendir(dir);
+    if (!dp) return 0;
+    struct dirent *e;
+    int scanned = 0, hit = 0;
+    while (!hit && (e = readdir(dp)) != NULL && ++scanned < 512) {
+        if (e->d_name[0] == '.') continue;
+        const char *dot = strrchr(e->d_name, '.');
+        if (!dot || (strcmp(dot, ".mortise") != 0 && strcmp(dot, ".mor") != 0)) continue;
+        char full[1024];
+        snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        int is_input = 0;
+        for (int i = 0; i < ninputs; i++) if (strcmp(inputs[i], full) == 0) is_input = 1;
+        if (is_input) continue;
+        if (source_provides(full, want)) { snprintf(out, outn, "%s", full); hit = 1; }
+    }
+    closedir(dp);
+    return hit;
+}
+
+/* 走一遍 root 里的 import，按规范 15.4.2 的 ①② 决定「并入源码」还是「加载库」
+ * extra：需要并入本次编译的源码路径（最多 8 个），由调用方解析后 prepend */
+static void discover_imports(struct mc_node *root, char *const *inputs, int ninputs,
+                             const char **libdirs, int nlibdirs, char (*extra)[1024], int *nextra)
+{
+    char seen[64][512];
+    int nseen = 0;
+    for (struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_IMPORT_SIMPLE && n->kind != MCN_IMPORT_NS && n->kind != MCN_IMPORT_STAR2) continue;
+        struct mc_lexpath *lp = (struct mc_lexpath *)n;
+        /* 库路径可能比 import 的命名空间短 → 从最长前缀开始试 */
+        for (int cut = lp->nsegs; cut >= 1; cut--) {
+            char p[512];
+            join_dots(lp->segs, cut, p, sizeof p);
+            if (!p[0]) continue;
+            int dup = 0;
+            for (int i = 0; i < nseen; i++) if (strcmp(seen[i], p) == 0) dup = 1;
+            if (dup) continue;
+            if (nseen < 64) snprintf(seen[nseen++], sizeof seen[0], "%s", p);
+            if (lib_loaded_with_path(p)) continue;                 /* 显式 --lib 已覆盖 */
+            int provided = 0;
+            for (int i = 0; i < ninputs && !provided; i++) provided = source_provides(inputs[i], p);
+            if (provided) continue;                                /* 已在本次输入里 */
+            /* 库提供方：输入文件所在目录 → 当前目录 → --libdir / 系统目录 */
+            char libfile[1024] = "";
+            {
+                char cand[1024], dir[512];
+                for (int i = 0; i < ninputs && !libfile[0]; i++) {
+                    dir_of(inputs[i], dir, sizeof dir);
+                    if (find_lib_in_dir(dir, p, cand, sizeof cand)) snprintf(libfile, sizeof libfile, "%s", cand);
+                }
+                if (!libfile[0] && find_lib_in_dir(".", p, cand, sizeof cand))
+                    snprintf(libfile, sizeof libfile, "%s", cand);
+                for (int i = 0; i < nlibdirs && !libfile[0]; i++)
+                    if (find_lib_in_dir(libdirs[i], p, cand, sizeof cand))
+                        snprintf(libfile, sizeof libfile, "%s", cand);
+            }
+            /* 源码提供方：当前目录 + 输入文件所在目录（非递归） */
+            char srcfile[1024] = "";
+            {
+                char dirs[8][512], d[512];
+                int ndirs = 0;
+                dir_of(".", d, sizeof d);
+                snprintf(dirs[ndirs++], sizeof dirs[0], "%s", d);
+                for (int i = 0; i < ninputs && ndirs < 8; i++) {
+                    dir_of(inputs[i], d, sizeof d);
+                    int dupd = 0;
+                    for (int k = 0; k < ndirs; k++) if (strcmp(dirs[k], d) == 0) dupd = 1;
+                    if (!dupd) snprintf(dirs[ndirs++], sizeof dirs[0], "%s", d);
+                }
+                for (int k = 0; k < ndirs && !srcfile[0]; k++)
+                    find_source_in_dir(dirs[k], p, inputs, ninputs, srcfile, sizeof srcfile);
+            }
+            /* 规范 ①：源码存在且（无库 或 比库新）→ 并入编译；用库 */
+            if (srcfile[0] && (!libfile[0] || mtime_of(srcfile) > mtime_of(libfile))) {
+                int already = 0;
+                for (int i = 0; i < *nextra; i++) if (strcmp(extra[i], srcfile) == 0) already = 1;
+                if (!already && *nextra < 8) snprintf(extra[(*nextra)++], 1024, "%s", srcfile);
+            } else if (libfile[0]) {
+                load_one(libfile, libdirs, nlibdirs, 0);
+            }
+            break;   /* 命中一个前缀即止 */
+        }
+    }
+}
+
+/* `--elf` 无法把库对象链进来（内置汇编器要求符号全定义）→ 明确报错 */
+static int reject_elf_with_lib(const char *argv0)
+{
+    if (!mc_lib_loaded()) return 0;
+    fprintf(stderr, "error: --elf cannot link a library: the built-in assembler emits a standalone "
+                    "executable and library symbols would stay undefined.\n"
+                    "       use `--obj` and link with the library object (ld), e.g.\n"
+                    "       %s --obj --lib <lib.o> app.mortise -o app.o && ld -e _start -o app.elf app.o <lib.o>\n",
+            argv0);
+    return 1;
+}
+
 /* 规范 15.2 的构建工具入口：`mortise <子命令> [文件...] [选项...]`
  * 子命令只是把内部开关放到 argv[1]（个数不变），随后走同一套参数解析 —— 旧的无子命令用法完全不变
  * `run`/`iso`/`install` 需要 Tenon 的 Makefile/MUFS（把产物写进 disk.img），不在本仓库 → 明确报错 */
@@ -442,18 +619,10 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < nlibs; i++)
         if (load_library(libs[i], libdirs, nlibdirs) != 0) return 1;
-    if (nuserdirs && nlibs == 0)
-        fprintf(stderr, "warning: --libdir given without --lib (no library loaded)\n");
+    /* 提示延后到「按 import 自动发现」之后：发现阶段可能正是靠 --libdir 找到库的 */
     /* `--elf` 直接产出**静态可执行文件**（内置汇编器要求所有符号有定义），无法把库对象链进来
      * 明确报错比让内置汇编器报 "undefined symbol 'demo$lib$...'" 更可读（规范 15.4 阶段 2 用 --obj + ld） */
-    if (elf_mode && mc_lib_loaded()) {
-        fprintf(stderr, "error: --elf cannot link a library: the built-in assembler emits a standalone "
-                        "executable and library symbols would stay undefined.\n"
-                        "       use `--obj` and link with the library object (ld), e.g.\n"
-                        "       %s --obj --lib <lib.o> app.mortise -o app.o && ld -e _start -o app.elf app.o <lib.o>\n",
-                argv[0]);
-        return 1;
-    }
+    if (elf_mode && reject_elf_with_lib(argv[0])) return 1;
 
     /* ---- 解析全部输入文件，合并成一个顶层声明链 ---- */
     struct mc_node *root = NULL;
@@ -464,6 +633,26 @@ int main(int argc, char **argv)
         root = chain_append(root, r);
     }
     if (!root) { fprintf(stderr, "empty translation unit\n"); return 1; }
+
+    /* ---- 规范 15.4.2 ①/②：按 import 自动发现库或工程源码 ---- */
+    if (!parse_mode) {
+        char extra[8][1024];
+        int nextra = 0;
+        discover_imports(root, (char *const *)inputs, ninputs, libdirs, nlibdirs, extra, &nextra);
+        if (nextra) {
+            struct mc_node *pre = NULL;
+            for (int i = 0; i < nextra; i++) {
+                struct mc_node *r = parse_file(extra[i]);   /* 自动并入的源文件按正常路径报错 */
+                if (!r) return 1;
+                tag_unit(r, 100 + i, extra[i]);
+                pre = chain_append(pre, r);
+            }
+            root = chain_append(pre, root);   /* 提供方在前（与库单元的位置一致） */
+        }
+        if (elf_mode && reject_elf_with_lib(argv[0])) return 1;
+        if (nuserdirs && nlibs == 0 && nextra == 0 && !mc_lib_loaded())
+            fprintf(stderr, "warning: --libdir given without --lib (no library found for any import)\n");
+    }
 
     int rc = 0;
     if (parse_mode) {
