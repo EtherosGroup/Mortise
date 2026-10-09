@@ -1,0 +1,16 @@
+/* 复核文档缺陷：按值返回拥有字段的 getter 被**调用两次**时，第二次会把同一个对象再送出去
+ * （两份所有权 → 运行期双重释放）。现在第二次调用直接报「已移动」 */
+class Box { public s32 v; public Box(s32 x) { this.v = x; } }
+
+class H {
+    public Box b;
+    public H(Box x) { this.b = x; }
+    public Box getB() { return this.b; }
+}
+
+s32 main() {
+    H h = new H(new Box(7));
+    s32 a = h.getB().v;
+    s32 c = h.getB().v;
+    return a + c;
+}

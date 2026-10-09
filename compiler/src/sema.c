@@ -2321,7 +2321,10 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 char base[200], full[280];
                 if (place_path(m->obj, base, sizeof base)) {
                     snprintf(full, sizeof full, "%s.%s", base, fld);
-                    add_moved_path(s, full);
+                    /* 该字段已被**上一次同种调用**移出 → 第二次调用会再把同一个对象送出去
+                     * （两份所有权，运行期双重释放）→ 这里报「已移动」而不是等运行期崩溃 */
+                    if (path_moved(s, full)) sema_err(s, fn->loc, "use of moved value '%s'", full);
+                    else add_moved_path(s, full);
                 }
             }
         }
