@@ -93,13 +93,17 @@ def suite_calls():
     return len(fails), len(skips), fails[:3]
 
 
+cov_line_counts = {}    # {源文件: {行号: 执行次数}} —— `--diagnostics` 用它查每条 sema_err 是否触发
+
+
 def measure():
-    """跑一遍 gcov，返回 {源文件: (百分比, 已执行行, 总行)}
+    """跑一遍 gcov，返回 {源文件: (百分比, 已执行行, 总行)}，并填充 `cov_line_counts`
 
     用 `gcov -j`（JSON）取**精确行数**：早先用 `-n` 的百分比反算行数，四舍五入会把微小增量
     吃掉（两栏只差几行时看起来"完全没变"，实测踩过）。gcov 把 JSON 写到当前目录，用完即删
     """
     got = {}
+    cov_line_counts.clear()
     for s in SRCS:
         gcno = os.path.join(ROOT, "build", "mortisec-cov-%s.gcno" % s)
         if not os.path.exists(gcno):
@@ -121,6 +125,7 @@ def measure():
                 tot = len(lines)
                 ex = sum(1 for l in lines if l.get("count", 0) > 0)
                 dead = [l.get("line_number") for l in lines if l.get("count", 0) == 0]
+                cov_line_counts[s] = {l.get("line_number"): l.get("count", 0) for l in lines}
                 if tot:
                     got[s] = (100.0 * ex / tot, ex, tot, dead)
                 break
@@ -236,6 +241,34 @@ def main():
             print("src/%s.c 未执行 %d 行（全量）：%s" % (s, len(dead), ", ".join(str(x) for x in dead)))
         else:
             print("没有这个源文件：", want)
+        return 0
+    # `--diagnostics`：**诊断文案覆盖** —— `sema_err(` 调用点里有多少被真正触发过
+    # 行覆盖率会被"没走到的普通分支"稀释；这个指标直接对应"每条错误文案是否都有用例"
+    if "--diagnostics" in sys.argv:
+        src = os.path.join(ROOT, "src", "sema.c")
+        if "sema" not in both:
+            print("没有 sema.c 的覆盖率数据")
+            return 1
+        pct, _ex, _tot, _dead = both["sema"]
+        counts = cov_line_counts.get("sema", {})
+        sites, hit = [], 0
+        with open(src, encoding="utf-8") as fh:
+            for n, line in enumerate(fh, 1):
+                if "sema_err(" in line and "static void sema_err" not in line:
+                    c = counts.get(n, 0)
+                    msg = line.strip()
+                    if c > 0:
+                        hit += 1
+                    sites.append((n, c, msg[:88]))
+        print("诊断文案覆盖：%d/%d 条 `sema_err(` 调用点被触发（%.0f%%）"
+              % (hit, len(sites), 100.0 * hit / max(1, len(sites))))
+        miss = [x for x in sites if x[1] == 0]
+        print("未触发的 %d 条（行号 + 文案开头）：" % len(miss))
+        for n, _c, msg in miss[:40]:
+            print("  %5d  %s" % (n, msg))
+        if len(miss) > 40:
+            print("  … 另有 %d 条" % (len(miss) - 40))
+        return 0
         return 0
     print("未覆盖行（仅列 < 88% 的文件，最多 20 行；`--dead <名>` 可看某文件全量）：")
     for s in sorted(both, key=lambda x: both[x][0]):

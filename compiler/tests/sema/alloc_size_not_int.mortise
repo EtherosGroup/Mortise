@@ -1,0 +1,3 @@
+/* memory::alloc 的尺寸参数必须是整数（用语句调用，避免"返回值类型不符"的级联诊断） */
+class Box { public s32 v; }
+s32 main() { Box b = new Box(); memory::alloc(b); return 0; }

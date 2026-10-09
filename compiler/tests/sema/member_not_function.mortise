@@ -1,0 +1,3 @@
+/* 调用一个不是函数的字段 */
+class Box { public s32 v; }
+s32 main() { Box b = new Box(); return b.v(); }

@@ -1,0 +1,2 @@
+sema error: line 3 col 46: memory::alloc size must be an integer
+semantic check failed: 1 error(s)
