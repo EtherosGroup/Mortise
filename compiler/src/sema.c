@@ -2731,6 +2731,14 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             if (u->op == OP_TILDE)
                 if (!is_numeric_type(t))
                     sema_err(s, n->loc, "cannot apply '~' to non-numeric type '%s'", type_str(t));
+            /* 一元 `-`/`+` 同样要求数值操作数。此前**没有任何检查**：`-b`（b 是类实例）不仅通过
+             * `--check` 的数值性判断，还一路编成 ELF —— 静默错码；而 `~`、`++`/`--` 都有这条检查 */
+            if (u->op == OP_MINUS || u->op == OP_PLUS) {
+                if (!is_numeric_type(t))
+                    sema_err(s, n->loc, "cannot apply '%s' to non-numeric type '%s'",
+                             u->op == OP_MINUS ? "-" : "+", type_str(t));
+                return t;
+            }
             return t;
         }
         case MCN_POSTFIX: {
