@@ -1,0 +1,3 @@
+class Box { public s32 v; }
+class Holder { public Box b; }
+s32 main() { Holder h = new Holder(); final Holder& r = h; Box x = h.b; return 0; }
