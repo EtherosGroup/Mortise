@@ -252,6 +252,44 @@ def main():
         if s in both:
             pct, _ex, _tot, dead = both[s]
             print("src/%s.c 未执行 %d 行（全量）：%s" % (s, len(dead), ", ".join(str(x) for x in dead)))
+            # 按**所属函数**分组（大括号配对，不是"缩进看起来像"）—— 未覆盖行常常整族集中在
+            # 一个函数的少数分支上，先看分布再决定读哪一段，比从头翻 300 行快得多
+            funcs = []
+            srcl = open(os.path.join(ROOT, "src", s + ".c"), encoding="utf-8").read().split("\n")
+            # 定义行可能**跨行**（返回类型一行、函数名一行），故用"列 0 起始 + 往后几行凑齐
+            # `(` 与 `{`"来识别 —— 只按单行匹配会漏掉这类定义，把它们内部的未覆盖行全算成
+            # "不在任何函数内"（早先版本就这样漏了 92 行）
+            for i, l in enumerate(srcl):
+                if not l or l[0].isspace() or l.startswith(("#", "}", "/*", "*", "//")):
+                    continue
+                sig = l
+                j = i
+                while j < len(srcl) and "{" not in sig:
+                    j += 1
+                    if j < len(srcl):
+                        sig += " " + srcl[j]
+                if j >= len(srcl) or "(" not in sig:
+                    continue
+                depth, k = 0, j
+                while k < len(srcl):
+                    depth += srcl[k].count("{") - srcl[k].count("}")
+                    if depth == 0 and k >= j:
+                        break
+                    k += 1
+                m = re.search(r"\b([a-z_][a-z0-9_]*)\(", sig)
+                if m:
+                    funcs.append((i + 1, k + 1, m.group(1)))
+            hist = {}
+            for t in dead:
+                owner = "(不在任何函数内)"
+                for fs, fe, fn in funcs:
+                    if fs <= t <= fe:
+                        owner = fn
+                        break
+                hist[owner] = hist.get(owner, 0) + 1
+            print("按所属函数分布（大括号配对）：")
+            for fn, n in sorted(hist.items(), key=lambda kv: -kv[1]):
+                print("  %-34s %d" % (fn, n))
         else:
             print("没有这个源文件：", want)
         return 0
