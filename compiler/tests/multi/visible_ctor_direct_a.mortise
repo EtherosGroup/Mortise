@@ -1,0 +1,3 @@
+package p;
+namespace n;
+class Box { self Box(s32 x) { this.v = x; } public s32 v; }
