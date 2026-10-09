@@ -772,8 +772,17 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             else { g_rip_tail = 4; apush(ab, 0x69); enc_rm(c, ab, d.reg, &s2); g_rip_tail = 0; imm32_check(c, e, "imul", v); out_rel(ab, (int64_t)(int32_t)v); }
             return;
         }
-        /* 两操作数 imul r, r */
+        /* 两操作数 imul r, r/m；第二操作数是**立即数**时为 `imul r, imm`
+         * （Intel 写法 `imul eax, 5`），必须走 0x6B/0x69 —— 此前一律按 `0x0F AF`
+         * 编，立即数被当成内存操作数，编出 `imul eax, [rdi]`（缺陷见 known-issues） */
         int sz = (a.type == OT_REG && a.size) ? a.size : 8;
+        if (b.type == OT_IMM) {
+            int64_t v = b.imm;
+            emit_rex(ab, sz == 8, &a, &a);
+            if (v >= -128 && v <= 127) { apush(ab, 0x6B); enc_rm(c, ab, a.reg, &a); int8_t q=(int8_t)v; abytes(ab,&q,1); }
+            else { apush(ab, 0x69); enc_rm(c, ab, a.reg, &a); imm32_check(c, e, "imul", v); out_rel(ab, (int64_t)(int32_t)v); }
+            return;
+        }
         emit_rex(ab, sz == 8, &a, &b);
         apush(ab, 0x0F); apush(ab, 0xAF); enc_rm(c, ab, a.reg, &b); return;
     }

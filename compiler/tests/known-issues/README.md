@@ -262,3 +262,41 @@ fprintf(stderr, "[DBG imul2] a.type=%d a.reg=%d a.size=%d | b.type=%d b.reg=%d b
 恢复后两条路径都过。回归用例：`tests/asm/imul_mem3.s`（imm8 与 imm32 两个分支，
 exit 52）与 `tests/asm/imul_forms.s`（2 操作数寄存器/内存，exit 98）。
 修后 `src/elf.c` 覆盖率 94.1% → 94.2%（新增行被用例走到）。
+
+## 新发现（2026-10-10 记录，**同日已修**，特性 292）
+
+**两操作数 `imul` 的立即数形式被编成内存操作数（潜伏）**
+
+最小复现：
+
+```asm
+    .intel_syntax noprefix
+    .global _start
+_start:
+    mov eax, 3
+    imul eax, 5            # Intel 写法：eax = eax * 5
+    mov edi, eax
+    mov eax, 60
+    syscall
+```
+
+实测（修复前）：**SIGSEGV**。字节对照（`.text`）：
+
+| 写法 | 修复前字节 | 说明 |
+| --- | --- | --- |
+| `imul eax, ecx` | `0f af c1` | **正确**（`imul r32, r/m32`） |
+| `imul eax, 5` | `0f af 07` | **错**：`07` = mod00 reg000 rm111 → `imul eax, [rdi]`，立即数根本没编出来 |
+
+根因：两操作数分支（`src/elf.c` 约 775 行）**无条件**走 `0x0F AF` +
+`enc_rm(c, ab, a.reg, &b)`；当第二操作数是**立即数**时，它被 `enc_mem` 当内存处理
+（`base = -1 & 7 = 7` → `[rdi]`）。正确编码应是 `6B C0 05`（imm8）或
+`69 C0 05 00 00 00`（imm32）。
+
+修法：第二操作数为 `OT_IMM` 时改走 `0x6B`/`0x69`（`enc_rm(c, ab, a.reg, &a)`
+—— 目标寄存器同时作 r/m），并补 `emit_rex`（`imul rax, 5` 的 REX.W）。
+
+**严重度：潜伏** —— `codegen.c` 只发 `imul rcx, rcx, 8` / `imul eax, eax, %d` /
+`imul %s, %s`（寄存器/三操作数形式），编译器自身产物不受影响。
+
+验牙：撤销该分支 → `tests/asm/movmem_movsxd_imulimm.s` 得 **139**（want 15）；
+恢复后 exit 15。回归：同一用例还覆盖 `mov [mem], reg`（650-655）与 `movsxd`（670-672）。
