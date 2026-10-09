@@ -1,10 +1,3 @@
-/*
- * 语法速览样例 —— 实测可编译可运行，供编辑器里核对着色
- *
- * 覆盖：package、enum、copy class、interface、abstract class、extends、implements、
- * override、super、from/construct、泛型、变参、foreach、for、while、switch、try/catch、
- * final、final 基础类型、uptr/usize、字符串、堆数组、析构
- */
 package demo.showcase;
 
 enum Code {
@@ -15,7 +8,9 @@ enum Code {
 
 copy class Cell {
     public s32 v;
-    public Cell(s32 x) { this.v = x; }
+    public Cell(s32 x) {
+        this.v = x; 
+    }
 }
 
 interface Sized {
@@ -32,9 +27,13 @@ class Derived extends Base implements Sized {
     public Derived(s32 v) { super(v); }
     public override Sized::size s32 size() { return this.value; }
     public ~Derived() { }
-    from s32 n { construct n; }
+    from s32 n {
+        construct n; 
+    }
 }
-
+/**
+aa
+ */
 class Box<T> {
     public T v;
     Box(T x) { this.v = x; }
@@ -48,6 +47,7 @@ s32 total(s32... xs) {
     }
     return acc;
 }
+
 
 s32 main(char** args) {
     final s32 limit = 10;

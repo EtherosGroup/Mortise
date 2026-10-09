@@ -1,6 +1,13 @@
 # Mortise for VS Code
 
-Mortise 语言的高亮扩展：注释、字符串、字符、数字、注解、关键字、基础类型、常量、运算符
+Mortise 语言扩展
+
+| 能力 | 内容 |
+| --- | --- |
+| 高亮 | 注释、字符串、字符、数字、注解、关键字、基础类型、常量、运算符 |
+| 诊断 | 跳转（`return`/`break`/`continue`/`throw`）之后的不可达语句、括号不平衡 |
+| 悬停 / 补全 | 关键字的中文名（如 `transform` —— 转换为）、codicon 图标、一句话语义、规范出处 |
+| 行内提示 | 可选：在每个关键字后就地显示中文名（默认关） |
 
 ## 支持的文件
 
@@ -10,6 +17,22 @@ Mortise 语言的高亮扩展：注释、字符串、字符、数字、注解、
 | `.mor` | 规范示例里使用的短扩展名 |
 
 语言 id `mortise`，TextMate scope 前缀 `source.mortise`
+
+## 设置
+
+| 设置 | 默认 | 说明 |
+| --- | --- | --- |
+| `mortise.diagnostics.enabled` | `true` | 开关简单语法规则诊断 |
+| `mortise.diagnostics.severity` | `warning` | `warning` / `error` / `off` |
+| `mortise.inlayHints.keywordNames` | `false` | 关键字后就地显示中文名 |
+
+## 诊断规则
+
+| 规则 | 判定 |
+| --- | --- |
+| 跳转之后有语句 | 跳转是该行第一个标记且同行有 `;`；下一非空行与它同层、不以 `}` 开头 → 报「不会执行」 |
+| 不报的合法写法 | 上一非空行是没有花括号的控制头（`if (c)` 换行接 `return`）、`if (c) return 1; return 2;` 同行、嵌套块里的 `return`、注释与字符串里的关键字 |
+| 括号不平衡 | 花括号 / 圆括号提前闭合或未闭合 |
 
 ## 安装
 
@@ -53,6 +76,7 @@ npx @vscode/vsce package          # 需要网络
 cd vscode-mortise
 node tools/check-grammar.mjs                  # 词表/顺序/lint/语料（纯 JS 模拟）
 node tools/check-with-vscode-engine.mjs       # 用 VS Code 自带 textmate+oniguruma 真跑（可加 --corpus）
+node tools/check-extension.mjs                # 关键字表 vs 规范、图标是否真实 codicon、诊断规则单测
 ```
 
 检查项

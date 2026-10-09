@@ -27,6 +27,9 @@ PAYLOAD = [
     "language-configuration.json",
     "README.md",
     os.path.join("syntaxes", "mortise.tmLanguage.json"),
+    os.path.join("src", "extension.js"),
+    os.path.join("src", "keywords.js"),
+    os.path.join("src", "lint.js"),
 ]
 
 manifest = f"""<?xml version="1.0" encoding="utf-8"?>

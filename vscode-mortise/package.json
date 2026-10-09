@@ -4,9 +4,13 @@
   "description": "Mortise 语言高亮：关键字、基础类型、字面量、注释",
   "version": "0.1.0",
   "publisher": "mortise",
+  "main": "./src/extension.js",
   "engines": {
     "vscode": "^1.70.0"
   },
+  "activationEvents": [
+    "onLanguage:mortise"
+  ],
   "categories": [
     "Programming Languages"
   ],
@@ -35,7 +39,28 @@
         "scopeName": "source.mortise",
         "path": "./syntaxes/mortise.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Mortise",
+      "properties": {
+        "mortise.diagnostics.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "简单语法规则诊断：跳转（return/break/continue/throw）之后的不可达语句、括号不平衡"
+        },
+        "mortise.diagnostics.severity": {
+          "type": "string",
+          "enum": ["warning", "error", "off"],
+          "default": "warning",
+          "description": "诊断级别（off 关闭）"
+        },
+        "mortise.inlayHints.keywordNames": {
+          "type": "boolean",
+          "default": false,
+          "description": "在每个关键字后就地显示中文名（行内提示）"
+        }
+      }
+    }
   },
   "scripts": {
     "check": "node tools/check-grammar.mjs"
