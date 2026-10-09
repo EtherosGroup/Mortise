@@ -1,0 +1,2 @@
+sema error: line 2 col 53: cannot initialize 'b' from borrowed content: use a reference 'T&' instead
+semantic check failed: 1 error(s)

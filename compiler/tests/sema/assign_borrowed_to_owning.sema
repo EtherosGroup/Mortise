@@ -1,0 +1,2 @@
+sema error: line 2 col 68: cannot assign borrowed content to an owning value: use a reference 'T&' instead
+semantic check failed: 1 error(s)
