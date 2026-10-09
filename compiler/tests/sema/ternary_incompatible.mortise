@@ -1,0 +1,2 @@
+class Box { public s32 v; }
+s32 main() { Box b = new Box(); s32 x = 1 == 1 ? 1 : b; return x; }

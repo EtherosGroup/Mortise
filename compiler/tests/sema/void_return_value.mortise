@@ -1,0 +1,2 @@
+void f() { return 1; }
+s32 main() { f(); return 0; }

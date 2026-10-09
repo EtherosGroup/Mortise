@@ -1,0 +1,2 @@
+sema error: line 1 col 11: void function cannot return a value
+semantic check failed: 1 error(s)
