@@ -8,6 +8,8 @@
 
 信息性检查：不设阈值、不影响 `make test`（`make check-coverage` 手动跑，约 20 秒）
 """
+import gzip
+import json
 import os
 import re
 import subprocess
@@ -50,6 +52,11 @@ def inputs():
             calls.append([COV, "--elf", src, "-o", os.path.join(WORK, "out.elf")])
             calls.append([COV, "--obj", src, "-o", os.path.join(WORK, "out.o")])
             calls.append([COV, "--shared", src, "-o", os.path.join(WORK, "out.so")])
+            # `test-bounds` 是**带 `--bounds-check`** 跑的：不带这个开关，边界检查的码生路径
+            # 一行都不会执行（实测：补上前后 codegen.c 的覆盖差异见特性 212）
+            for mode in ("--check", "--emit"):
+                calls.append([COV, mode, "--bounds-check", src])
+            calls.append([COV, "--elf", "--bounds-check", src, "-o", os.path.join(WORK, "out.elf")])
     # token 流（裸 `<file>`）与 AST 打印（`--parse`）：`test-lex` / `test-parse` 用的就是这两个模式，
     # 而 `ast.c` 的打印部分只在 `--parse` 下被执行 —— 漏掉它们会把 ast.c 的覆盖率算成 20%（实测过）
     for f in sorted(os.listdir(os.path.join(ROOT, "tests", "fixtures"))):
@@ -102,6 +109,67 @@ def inputs():
     return calls
 
 
+def measure():
+    """跑一遍 gcov，返回 {源文件: (百分比, 已执行行, 总行)}
+
+    用 `gcov -j`（JSON）取**精确行数**：早先用 `-n` 的百分比反算行数，四舍五入会把微小增量
+    吃掉（两栏只差几行时看起来"完全没变"，实测踩过）。gcov 把 JSON 写到当前目录，用完即删
+    """
+    got = {}
+    for s in SRCS:
+        gcno = os.path.join(ROOT, "build", "mortisec-cov-%s.gcno" % s)
+        if not os.path.exists(gcno):
+            continue
+        json_path = os.path.join(ROOT, "mortisec-cov-%s.gcov.json.gz" % s)
+        sh(["gcov", "-j", gcno])
+        if not os.path.exists(json_path):
+            continue
+        try:
+            with gzip.open(json_path, "rt", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            os.unlink(json_path)
+            continue
+        os.unlink(json_path)
+        for f in data.get("files", []):
+            if f.get("file", "").replace("\\", "/").endswith("src/" + s + ".c"):
+                lines = f.get("lines", [])
+                tot = len(lines)
+                ex = sum(1 for l in lines if l.get("count", 0) > 0)
+                if tot:
+                    got[s] = (100.0 * ex / tot, ex, tot)
+                break
+    return got
+
+
+def fuzz_calls(count, seed):
+    """一小批**变异输入**：复用 tests/fuzz/mutate.py 里的变异函数（它本身可被 import）
+
+    为什么要分两栏：`lib.c`/`sema.c` 的一部分防御分支只在畸形/极端输入下才走到，而畸形输入来自
+    变异扫描、不在套件的调用集内 —— 不分开看就会把"被 fuzz 覆盖"误判成"缺口"
+    """
+    sys.path.insert(0, os.path.join(ROOT, "tests", "fuzz"))
+    sys.dont_write_bytecode = True          # 别在 tests/fuzz/ 下留 __pycache__
+    import mutate as fz                                   # noqa: E402
+    import random                                         # noqa: E402
+    rnd = random.Random(seed)
+    corpus = sorted(fz.glob.glob(os.path.join(ROOT, "tests", "**", "*.mortise"), recursive=True))
+    calls = []
+    for n in range(count):
+        base = rnd.choice(corpus)
+        with open(base, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        mutated, _kind = fz.mutate_deep(text, rnd) if n % 2 else fz.mutate(text, rnd)
+        p = os.path.join(WORK, "fuzz.mortise")
+        with open(p, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write(mutated)
+        calls.append([COV, "--check", p])
+        calls.append([COV, "--emit", p])
+        if n % 4 == 0:
+            calls.append([COV, "--elf", p, "-o", os.path.join(WORK, "fuzz.elf")])
+    return calls
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
     if not build():
@@ -112,30 +180,26 @@ def main():
     calls = inputs()
     for c in calls:
         sh(c)
-    print("按 make test 的模式集跑了 %d 次调用（含 --check/--emit/--elf/--obj/--shared/--lib 与 CLI 错误路径）"
-          % len(calls))
-    total_exec = total_all = 0
-    rows = []
-    for s in SRCS:
-        gcno = os.path.join(ROOT, "build", "mortisec-cov-%s.gcno" % s)
-        if not os.path.exists(gcno):
-            continue
-        out = sh(["gcov", "-n", gcno]).stdout.decode("utf-8", "replace")
-        # 用拼接而不是 % 格式化：正则里本身有 `% of`，会被当成格式占位符
-        pat = r"File 'src/" + s + r"\.c'\nLines executed:([\d.]+)% of (\d+)"
-        m = re.search(pat, out)
-        if not m:
-            continue
-        pct, tot = float(m.group(1)), int(m.group(2))
-        ex = round(pct * tot / 100.0)
-        total_exec += ex
-        total_all += tot
-        rows.append((s, pct, ex, tot))
-    for s, pct, ex, tot in sorted(rows, key=lambda r: r[1]):
+    suite = measure()
+    print("第一栏（仅 make test 的模式集）：跑了 %d 次调用" % len(calls))
+    for s, (pct, ex, tot) in sorted(suite.items(), key=lambda kv: kv[1][0]):
         print("  src/%-10s %5.1f%%  %4d/%d 行" % (s + ".c", pct, ex, tot))
-    if total_all:
-        print("合计 %4d/%d 行 = %.1f%%（信息性：不设阈值；低覆盖处多为「只该在特定模式下走」的分支）"
-              % (total_exec, total_all, 100.0 * total_exec / total_all))
+    fz_calls = fuzz_calls(600, 20261012)
+    for c in fz_calls:
+        sh(c)
+    both = measure()
+    print("第二栏（上述 + %d 次变异输入调用）：多出来的覆盖 = 只有畸形/极端输入才走到的分支"
+          % len(fz_calls))
+    for s in sorted(both, key=lambda x: both[x][0]):
+        p0 = suite.get(s, (0.0, 0, 1))[0]
+        p1 = both[s][0]
+        mark = "  ← 仅 fuzz 覆盖到 " if p1 > p0 + 0.05 else ""
+        print("  src/%-10s %5.1f%% → %5.1f%%  %4d/%d 行%s"
+              % (s + ".c", p0, p1, both[s][1], both[s][2], mark))
+    tot_ex = sum(v[1] for v in both.values())
+    tot_all = sum(v[2] for v in both.values())
+    if tot_all:
+        print("合计（两栏相加）%4d/%d 行 = %.1f%%" % (tot_ex, tot_all, 100.0 * tot_ex / tot_all))
     return 0
 
 
