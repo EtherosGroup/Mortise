@@ -672,6 +672,8 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
 /* 泛型类型替换：把类型中的泛型参数名替换为实参类型
  * params = 类声明的泛型参数（mc_param 链，name 为参数名）
  * args   = 实例化的类型实参（mc_param 链，type 为实参类型） */
+static struct mc_generics *subst_generics(const struct mc_generics *g,
+                                          const struct mc_node *params, const struct mc_node *args);
 static struct mc_type *subst_type(const struct mc_type *t,
                                   const struct mc_node *params, const struct mc_node *args)
 {
@@ -691,6 +693,18 @@ static struct mc_type *subst_type(const struct mc_type *t,
                 return NULL;
             }
         }
+        /* 该类型本身是**泛型实例**（例如字段类型 `Box<T>`）：实参也要替换、并随类型带走
+         * 此前这里直接 `return t`，于是 `o.inner` 的类型里 `generics` 仍是**未替换的参数名**，
+         * 后续 `.get()` 的替换条件虽成立却替换不出实参 → 返回类型仍是 `T`，表达式语境被判非数值
+         * （特性 267：`o.inner.get() + 1` 误报 binary operator requires numeric operands） */
+        if (t->generics && t->generics->params) {
+            struct mc_type *r = (struct mc_type *)calloc(1, sizeof *r);
+            r->base.kind = MCN_TYPE;
+            r->tkind = t->tkind;
+            r->name = t->name;
+            r->generics = subst_generics(t->generics, params, args);
+            return r;
+        }
         return (struct mc_type *)t;
     }
     struct mc_type *ne = subst_type(t->elem, params, args);
@@ -698,7 +712,27 @@ static struct mc_type *subst_type(const struct mc_type *t,
     r->base.kind = MCN_TYPE;
     r->tkind = t->tkind;
     r->elem = ne;
+    r->generics = t->generics ? subst_generics(t->generics, params, args) : NULL;
     return r;
+}
+
+/* 替换泛型实例的**实参表**（`Box<T>` 的 `T` → 实参类型） */
+static struct mc_generics *subst_generics(const struct mc_generics *g,
+                                          const struct mc_node *params, const struct mc_node *args)
+{
+    if (!g) return NULL;
+    struct mc_generics *ng = (struct mc_generics *)calloc(1, sizeof *ng);
+    struct mc_node **tail = &ng->params;
+    for (const struct mc_node *q = g->params; q; q = q->next) {
+        struct mc_param *qp = (struct mc_param *)q;
+        struct mc_param *np = (struct mc_param *)calloc(1, sizeof *np);
+        np->base.kind = qp->base.kind;
+        np->name = qp->name;
+        np->type = subst_type(qp->type, params, args);
+        *tail = (struct mc_node *)np;
+        tail = &np->base.next;
+    }
+    return ng;
 }
 
 /* ---------- 符号表操作 ---------- */

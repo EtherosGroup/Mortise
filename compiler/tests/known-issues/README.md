@@ -63,7 +63,7 @@ s32 main(char** args) { Box<s32> b = new Box<s32>(3); Box<s32> c = 7; return c.v
 类型与体仍走既有的 `clone_type` / `clone_list`。
 验牙：撤销该支 → `generic_from_conv` 在两条路径都 SIGSEGV（exit 139）；恢复后 exit 49。
 
-## 新发现（2026-10-10 记录，**未修**）
+## 新发现（2026-10-10 记录，**同日已修**）
 
 **泛型类的「泛型实例字段」上的方法调用：在表达式里被误判为非数值 → 合法代码被拒**
 
@@ -91,3 +91,17 @@ s32 main(char** args) {
 
 发现方式：为 `codegen.c` 的 `mangle_type_into` 找触发形态时构造嵌套/数组泛型用例，
 顺带撞上这条；二分三组组合即定位到唯一共同项。
+
+状态：**已修（特性 267）** → 回归用例 `tests/codegen/generic_nested_types.mortise`
+（完整表达式形态 `bb.v.get() + o.inner.get() + arr[0].get() - 10`，两条路径 exit 5）。
+
+根因：`subst_type` 只做「参数名替换」与 `elem` 递归，**建新类型时丢掉 `generics`**，
+且在 `MT_PRIMARY` 无匹配时**原样返回** —— 于是字段类型 `Box<T>` 的**实参表从未被替换**，
+后续 `.get()` 的类型替换条件（`ot->generics &&`）虽成立，`gargs` 里仍是**参数名 T**
+→ 替换出 `T` 本身 → 表达式语境判非数值。
+
+修法：新增 `subst_generics` 替换实参表；`subst_type` 在 `MT_PRIMARY` 分支对「本身是泛型实例」
+的类型**构造带实参表的新类型**（不再原样返回），并在 `elem` 分支同样带上替换后的实参表。
+
+验牙：撤销 `MT_PRIMARY` 那一支 → `generic_nested_types` 在套件里 `FAIL(cg) … (emit)`；
+恢复后双路径 exit 5，零警告，`src/sema.c` md5 `c0d0bec51b2c`；套件 830 PASS 无回归。
