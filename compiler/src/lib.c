@@ -399,8 +399,20 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             append_node(&l->decls, &l->decls_tail, (struct mc_node *)ad);
             last_sub = (struct mc_node *)ad;
             cur_cls = NULL;
+        } else if (strcmp(cmd, "aext") == 0) {
+            /* 父注解链（规范 15.1.1）：只带名字，与源码里的 `extends A, B` 一致 */
+            char *pn = next_tok(&q);
+            if (!last_sub || last_sub->kind != MCN_ANNOT_DECL) {
+                snprintf(errbuf, errlen, "orphan 'aext' (no preceding 'ann')");
+                return -1;
+            }
+            struct mc_annot_decl *ad = (struct mc_annot_decl *)last_sub;
+            if (pn && ad->nextends < 32) {
+                ad->extends = (char **)realloc(ad->extends, sizeof(char *) * (size_t)(ad->nextends + 1));
+                ad->extends[ad->nextends++] = strdup(pn);
+            }
         } else if (strcmp(cmd, "aparam") == 0) {
-            char *pn = next_tok(&q), *pt = next_tok(&q);
+            char *pn = next_tok(&q), *pt = next_tok(&q), *pd = next_tok(&q);
             if (!last_sub || last_sub->kind != MCN_ANNOT_DECL) {
                 snprintf(errbuf, errlen, "orphan 'aparam' (no preceding 'ann')");
                 return -1;
@@ -412,6 +424,14 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             f->base.is_external = 1;
             f->name = pn ? strdup(pn) : NULL;
             f->type = pt ? parse_type(pt) : NULL;
+            if (pd && strcmp(pd, "1") == 0) {
+                /* 只带「有默认值」这一事实：用户注解不展开取值，使用点只需判断省略是否合法
+                 * 占位成一个整型字面量节点（类型检查不会读到它的值） */
+                struct mc_int_lit *ph = (struct mc_int_lit *)calloc(1, sizeof *ph);
+                ph->base.kind = MCN_INT_LIT;
+                ph->value = 0;
+                f->default_value = (struct mc_node *)ph;
+            }
             if (ad->params) {
                 struct mc_node *t = ad->params;
                 while (t->next) t = t->next;

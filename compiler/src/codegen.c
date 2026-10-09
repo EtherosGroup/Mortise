@@ -5723,7 +5723,17 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         for (const struct mc_node *q = ad->params; q; q = q->next) {
             const struct mc_param *pa = (const struct mc_param *)q;   /* 注解参数是 mc_param（同形参） */
             meta_type_into(pa->type, t1, sizeof t1);
-            snprintf(line, sizeof line, "  aparam %s %s", pa->name ? pa->name : "-", t1);
+            /* 第 4 项只记**有没有**默认值：用户注解是纯元数据（不展开取值），
+             * 使用点只需要知道「省略这个参数是否合法」 */
+            snprintf(line, sizeof line, "  aparam %s %s %d", pa->name ? pa->name : "-", t1,
+                     pa->default_value ? 1 : 0);
+            meta_emit_line(b, line);
+        }
+        /* 父注解链（规范 15.1.1：`extends` 继承父注解的全部参数）——父注解本身也在本库里，
+         * 各自有 ann/aparam 行，读取方据此把继承参数一起算进来 */
+        for (int ei = 0; ei < ad->nextends; ei++) {
+            if (!ad->extends[ei]) continue;
+            snprintf(line, sizeof line, "  aext %s", ad->extends[ei]);
             meta_emit_line(b, line);
         }
     }

@@ -142,7 +142,9 @@ test-lib-source: $(BIN)
 	  || { echo "FAIL(libsrc): 缺库未报错"; fail=1; }; \
 	rm -rf build/libsrc/gap; mkdir -p build/libsrc/gap/proj; \
 	printf 'package demo.lib;\nlibrary namespace gapgen;\npublic class Box<T> {\n  public T v;\n  public Box(T x) { this.v = x; }\n  public T get() { return this.v; }\n}\n' > build/libsrc/gap/proj/lib_gen.mortise; \
-	printf 'package demo.lib;\nlibrary namespace gapann;\npublic annotation Marked { char[] tag; }\npublic s32 twice(s32 x) { return x + x; }\n' > build/libsrc/gap/proj/lib_ann.mortise; \
+	printf 'package demo.lib;\nlibrary namespace gapann;\npublic annotation Marked { char[] tag = "v1"; }\npublic annotation Data2 extends Marked { }\npublic s32 twice(s32 x) { return x + x; }\n' > build/libsrc/gap/proj/lib_ann.mortise; \
+	printf 'package demo.app;\nimport demo.lib.gapann::*;\n@Marked class W { public s32 n; }\ns32 main() { return twice(3); }\n' > build/libsrc/gap/proj/app_ann_default.mortise; \
+	printf 'package demo.app;\nimport demo.lib.gapann::*;\n@Data2(tag = "x") class W { public s32 n; }\ns32 main() { return twice(3); }\n' > build/libsrc/gap/proj/app_ann_ext.mortise; \
 	printf 'package demo.app;\nimport demo.lib.gapgen::*;\ns32 main() { Box<s32> b = new Box<s32>(7); return b.get(); }\n' > build/libsrc/gap/proj/app_gen.mortise; \
 	printf 'package demo.app;\nimport demo.lib.gapann::*;\n@Marked(tag = "v1") class W { public s32 n; }\ns32 main() { return twice(3); }\n' > build/libsrc/gap/proj/app_ann.mortise; \
 	$(BIN) --obj build/libsrc/gap/proj/lib_gen.mortise -o build/libsrc/gap/proj/lib_gen.o; \
@@ -158,6 +160,12 @@ test-lib-source: $(BIN)
 	$(BIN) --check build/libsrc/gap/proj/app_ann_bad.mortise 2>&1 | grep -q "has no parameter 'nope'" \
 	  && echo "PASS(libsrc): 库注解的参数按库里的声明校验" \
 	  || { echo "FAIL(libsrc): 库注解参数未校验"; fail=1; }; \
+	$(BIN) --check build/libsrc/gap/proj/app_ann_default.mortise | grep -q 'semantic check passed' \
+	  && echo "PASS(libsrc): 省略有默认值的注解参数（默认值存在性随元数据带过来）" \
+	  || { echo "FAIL(libsrc): 库注解默认值未带过来"; fail=1; }; \
+	$(BIN) --check build/libsrc/gap/proj/app_ann_ext.mortise | grep -q 'semantic check passed' \
+	  && echo "PASS(libsrc): 用 extends 继承来的父注解参数（aext 链）" \
+	  || { echo "FAIL(libsrc): 父注解参数未随元数据带过来"; fail=1; }; \
 	sleep 1; touch build/libsrc/gap/proj/lib_gen.mortise build/libsrc/gap/proj/lib_ann.mortise; \
 	$(BIN) --obj build/libsrc/gap/proj/app_gen.mortise -o build/libsrc/gap/app_gen.o \
 	  && ld -e _start -o build/libsrc/gap/app_gen.elf build/libsrc/gap/app_gen.o 2>/dev/null && ./build/libsrc/gap/app_gen.elf; got=$$?; \

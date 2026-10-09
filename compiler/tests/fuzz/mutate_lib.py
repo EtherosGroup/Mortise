@@ -129,14 +129,15 @@ def mutate_meta(b, rnd):
         toks = lines[i].split(b" ")
         if toks:
             toks[rnd.randrange(len(toks))] = rnd.choice([b"", b"zzz", b"fld", b"mth", b"cls",
-                                                         b"impl", b"vtb", b"param", b"ann", b"aparam",
+                                                         b"impl", b"vtb", b"param", b"ann", b"aparam", b"aext",
                                                          b"path", b"unit", b"dep", b"\xff\xfe"])
             lines[i] = b" ".join(toks)
     elif kind == "append_line":
         lines.append(rnd.choice([b"fld nope n 0 8 s32 self", b"mth nope 1 x", b"param s32",
                                  b"cls x class public a b C 48 24 0 1 - 1 5",
-                                 b"ann public a b Marked 1", b"  aparam tag char[]",
-                                 b"  aparam", b"ann", b"ann public a b Marked 999999", b"\xff" * 32]))
+                                 b"ann public a b Marked 1", b"  aparam tag char[] 1",
+                                 b"  aparam tag char[]", b"  aparam", b"  aext Marked", b"  aext",
+                                 b"ann", b"ann public a b Marked 999999", b"\xff" * 32]))
     elif kind == "swap_prefix":
         i = rnd.randrange(len(lines))
         lines[i] = rnd.choice([b"fld", b"mth", b"cls", b"impl", b"vtb"]) + b" " + lines[i]
