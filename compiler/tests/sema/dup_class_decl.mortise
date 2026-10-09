@@ -1,0 +1,4 @@
+/* 顶层重复声明：同名类声明两次（文件局部名不做 mangle → 单元里符号重复） */
+class A { public s32 x; }
+class A { public s32 y; }
+s32 main() { A a = new A(); return 0; }

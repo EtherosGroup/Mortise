@@ -223,7 +223,21 @@ def main():
     if tot_all:
         print("合计（两栏相加）%4d/%d 行 = %.1f%%" % (tot_ex, tot_all, 100.0 * tot_ex / tot_all))
     # 行级证据：低覆盖文件的**具体未执行行号**（只列可执行行）—— 便于判断"是缺口还是只在特殊输入下走"
-    print("未覆盖行（仅列 < 88% 的文件，最多 20 行）：")
+    # `--dead <名>` 可对指定文件（不受 88% 阈值限制）打印**完整**清单 —— 逐行分类时要用全量，别用截断的
+    want = None
+    if "--dead" in sys.argv:
+        i = sys.argv.index("--dead")
+        if i + 1 < len(sys.argv):
+            want = sys.argv[i + 1]
+    if want:
+        s = want.replace("src/", "").replace(".c", "")
+        if s in both:
+            pct, _ex, _tot, dead = both[s]
+            print("src/%s.c 未执行 %d 行（全量）：%s" % (s, len(dead), ", ".join(str(x) for x in dead)))
+        else:
+            print("没有这个源文件：", want)
+        return 0
+    print("未覆盖行（仅列 < 88% 的文件，最多 20 行；`--dead <名>` 可看某文件全量）：")
     for s in sorted(both, key=lambda x: both[x][0]):
         pct, _ex, _tot, dead = both[s]
         if pct >= 88.0 or not dead:

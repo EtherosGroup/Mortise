@@ -1,0 +1,5 @@
+/* memory::alloc/free 只接受 1 个参数（规范 §15.3 的内存接口）；两个参数必须报错 */
+s32 main() {
+    memory::alloc(1, 2);
+    return 0;
+}
