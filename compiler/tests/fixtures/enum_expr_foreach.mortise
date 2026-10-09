@@ -1,0 +1,18 @@
+package t;
+
+enum Color { Red = 1, Blue = 2 }
+
+class Box { public s32[] items; }
+
+s32 main() {
+    s32 total = (s32)Color::Blue;
+    Box b = new Box();
+    foreach (s32 v in b.items) {
+        switch (v) {
+            case 1: { s32 local = v; total = total + local; break; }
+            default: { total = total + 1; break; }
+        }
+    }
+    foreach (v in b.items) { total = total + v; }
+    return total;
+}

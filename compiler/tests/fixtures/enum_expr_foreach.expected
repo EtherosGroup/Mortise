@@ -1,0 +1,173 @@
+   1:0   keyword   package
+   1:8   ident     t
+   1:9   punct     ;
+        punct op = ;
+   3:0   keyword   enum
+   3:5   ident     Color
+   3:11  punct     {
+        punct op = {
+   3:13  ident     Red
+   3:17  punct     =
+        punct op = =
+   3:19  int       1
+   3:20  punct     ,
+        punct op = ,
+   3:22  ident     Blue
+   3:27  punct     =
+        punct op = =
+   3:29  int       2
+   3:31  punct     }
+        punct op = }
+   5:0   keyword   class
+   5:6   ident     Box
+   5:10  punct     {
+        punct op = {
+   5:12  keyword   public
+   5:19  ident     s32
+   5:22  punct     [
+        punct op = [
+   5:23  punct     ]
+        punct op = ]
+   5:25  ident     items
+   5:30  punct     ;
+        punct op = ;
+   5:32  punct     }
+        punct op = }
+   7:0   ident     s32
+   7:4   ident     main
+   7:8   punct     (
+        punct op = (
+   7:9   punct     )
+        punct op = )
+   7:11  punct     {
+        punct op = {
+   8:4   ident     s32
+   8:8   ident     total
+   8:14  punct     =
+        punct op = =
+   8:16  punct     (
+        punct op = (
+   8:17  ident     s32
+   8:20  punct     )
+        punct op = )
+   8:21  ident     Color
+   8:26  punct     ::
+        punct op = ::
+   8:28  ident     Blue
+   8:32  punct     ;
+        punct op = ;
+   9:4   ident     Box
+   9:8   ident     b
+   9:10  punct     =
+        punct op = =
+   9:12  keyword   new
+   9:16  ident     Box
+   9:19  punct     (
+        punct op = (
+   9:20  punct     )
+        punct op = )
+   9:21  punct     ;
+        punct op = ;
+  10:4   keyword   foreach
+  10:12  punct     (
+        punct op = (
+  10:13  ident     s32
+  10:17  ident     v
+  10:19  ident     in
+  10:22  ident     b
+  10:23  punct     .
+        punct op = .
+  10:24  ident     items
+  10:29  punct     )
+        punct op = )
+  10:31  punct     {
+        punct op = {
+  11:8   keyword   switch
+  11:15  punct     (
+        punct op = (
+  11:16  ident     v
+  11:17  punct     )
+        punct op = )
+  11:19  punct     {
+        punct op = {
+  12:12  keyword   case
+  12:17  int       1
+  12:18  punct     :
+        punct op = :
+  12:20  punct     {
+        punct op = {
+  12:22  ident     s32
+  12:26  ident     local
+  12:32  punct     =
+        punct op = =
+  12:34  ident     v
+  12:35  punct     ;
+        punct op = ;
+  12:37  ident     total
+  12:43  punct     =
+        punct op = =
+  12:45  ident     total
+  12:51  punct     +
+        punct op = +
+  12:53  ident     local
+  12:58  punct     ;
+        punct op = ;
+  12:60  keyword   break
+  12:65  punct     ;
+        punct op = ;
+  12:67  punct     }
+        punct op = }
+  13:12  keyword   default
+  13:19  punct     :
+        punct op = :
+  13:21  punct     {
+        punct op = {
+  13:23  ident     total
+  13:29  punct     =
+        punct op = =
+  13:31  ident     total
+  13:37  punct     +
+        punct op = +
+  13:39  int       1
+  13:40  punct     ;
+        punct op = ;
+  13:42  keyword   break
+  13:47  punct     ;
+        punct op = ;
+  13:49  punct     }
+        punct op = }
+  14:8   punct     }
+        punct op = }
+  15:4   punct     }
+        punct op = }
+  16:4   keyword   foreach
+  16:12  punct     (
+        punct op = (
+  16:13  ident     v
+  16:15  ident     in
+  16:18  ident     b
+  16:19  punct     .
+        punct op = .
+  16:20  ident     items
+  16:25  punct     )
+        punct op = )
+  16:27  punct     {
+        punct op = {
+  16:29  ident     total
+  16:35  punct     =
+        punct op = =
+  16:37  ident     total
+  16:43  punct     +
+        punct op = +
+  16:45  ident     v
+  16:46  punct     ;
+        punct op = ;
+  16:48  punct     }
+        punct op = }
+  17:4   keyword   return
+  17:11  ident     total
+  17:16  punct     ;
+        punct op = ;
+  18:0   punct     }
+        punct op = }
+tokens: 114

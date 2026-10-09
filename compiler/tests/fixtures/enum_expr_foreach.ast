@@ -1,0 +1,35 @@
+package t;
+enum Color {
+    const Red = 1;
+    const Blue = 2;
+}
+class Box {
+    field public s32[] items;
+}
+func s32 main() {
+  {
+    var s32 total = (s32) Color::Blue;
+    var Box b = new Box;
+    foreach (s32 v in b.items)
+    {
+      switch (v) {
+        case 1:
+          {
+            var s32 local = v;
+            (total = (total + local));
+            break;
+          }
+        default:
+          {
+            (total = (total + 1));
+            break;
+          }
+      }
+    }
+    foreach (v in in b.items)
+    {
+      (total = (total + v));
+    }
+    return total;
+  }
+}

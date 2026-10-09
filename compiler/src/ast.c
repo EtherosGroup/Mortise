@@ -345,11 +345,6 @@ void mc_ast_print(const struct mc_node *root, int level)
     }
 }
 
-void mc_ast_destroy(struct mc_node *root)
-{
-    /* 当前阶段依赖进程退出释放，完整遍历释放留待后续 */
-    (void)root;
-}
 
 /* ---------- 数组块所有权分析（sema / codegen 共用的纯语法分析） ---------- */
 

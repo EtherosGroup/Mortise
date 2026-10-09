@@ -247,7 +247,6 @@ struct mc_cast     { struct mc_node base; struct mc_type *type; struct mc_node *
 static inline struct mc_type *mc_to_type(const struct mc_node *n) { return (struct mc_type *)n; }
 
 void mc_ast_print(const struct mc_node *root, int level);
-void mc_ast_destroy(struct mc_node *root);
 
 /* 数组块所有权分析（语法层面，sema 与 codegen 共用，保证两侧判定一致）：
  *  `mc_expr_is_fresh_heap_array`：表达式是否为「本函数新产生的**堆**运行时数组」——
