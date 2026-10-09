@@ -1,0 +1,3 @@
+package p;
+namespace n;
+private class Hidden { public s32 v; }
