@@ -1,0 +1,4 @@
+/* 内置注解带实参（走另一分支，此前未触发） */
+import mortise.util.annotation.data::Getter;
+@Getter(1) class C { public s32 v; }
+s32 main() { return 0; }

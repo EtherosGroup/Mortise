@@ -1,0 +1,3 @@
+/* 非 void 函数裸 return */
+s32 f() { return; }
+s32 main() { return f(); }

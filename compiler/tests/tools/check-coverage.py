@@ -260,7 +260,7 @@ def main():
     print("诊断文案覆盖：%d/%d 条 `sema_err(` 调用点被触发（%.0f%%）"
           % (diag_hit, diag_total, 100.0 * diag_hit / max(1, diag_total)))
     if "--diagnostics" in sys.argv:
-        for n, _c, msg in diag_miss:
+        for n, _c, msg in diag_miss:   # 全量打印（此前截断在 40 条，导致后半部分看不见）
             print("  %5d  %s" % (n, msg))
         # 族聚类：按文案关键字归族，用来排优先级 —— 避免总捡好写的，把用户最常撞上的那族留到最后
         fams = [("所有权/借用", ("borrow", "move", "moved", "dangle", "own")),

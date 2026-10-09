@@ -3809,6 +3809,15 @@ static struct mc_param *annot_param(struct mc_sema *s, const struct mc_annot_dec
  * 参数类型要相容；没有默认值的参数必须给出 */
 static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, const struct mc_annot_use *au)
 {
+    /* 注解未声明任何参数却给了实参：此前**静默忽略**（内置注解走另一分支会报，本地零参数注解不报 ——
+     * 同类漏检，特性 226）。这里补齐，文案与内置注解那条一致
+     * **必须排除有父注解的情况**：`annotation Data2 extends Marked { }` 自身没有参数，
+     * 但可以接收从父注解继承来的参数（特性 189）—— 只加 `!ad->params` 会把这个特性一起拒掉
+     * （首跑就被 `test-lib-source` 的"父注解参数"断言抓住） */
+    if (!ad->params && ad->nextends == 0 && au->args) {
+        sema_err(s, au->base.loc, "annotation '@%s' takes no parameters", au->name);
+        return;
+    }
     for (const struct mc_node *a = au->args; a; a = a->next) {
         const char *pname = NULL;
         struct mc_node *val = NULL;
