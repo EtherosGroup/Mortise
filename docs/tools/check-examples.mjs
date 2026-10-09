@@ -22,6 +22,10 @@ const docsDir = resolve(root, "docs");
 const mortisec = resolve(root, "compiler", "build", "mortisec");
 const work = "/tmp/mortise-docs";
 const reportOnly = process.argv.includes("--report");
+/* --two-paths：`mortise run` 块除 `--elf`（内置汇编器）外，再走一遍 `--emit` + gcc -c + ld 链接
+ * 套件对测试夹具是两条路径都跑，文档示例此前只有一条 —— 这里补上，
+ * 避免某段示例只在一条路径上成立。两条路径的运行退出码必须一致 */
+const twoPaths = process.argv.includes("--two-paths");
 
 if (!existsSync(mortisec)) {
     console.log(`错误：编译器不存在 ${mortisec}（先 cd compiler && make）`);
@@ -132,6 +136,36 @@ for (const file of files) {
                 continue;
             }
             lines.push(`  · L${b.start} 运行退出码 ${r.code}${from ? `（与 ${from} 一致）` : ""}`);
+            if (twoPaths) {
+                const asm = run([mortisec, "--emit", src]);
+                const sPath = resolve(work, `${file.replace(/\.md$/, "")}-${i}.s`);
+                const oPath = resolve(work, `${file.replace(/\.md$/, "")}-${i}.o`);
+                const gElf = resolve(work, `${file.replace(/\.md$/, "")}-${i}.gcc.elf`);
+                let gcode = null;
+                if (asm.code !== 0) {
+                    failures.push(`${file}:${b.start} --emit 失败（第二条路径）`);
+                    lines.push(`  ✗ L${b.start} --emit 失败`);
+                } else {
+                    /* 与套件同构：`_start` 里的 hlt 换成 exit 系统调用；用户态跑会 SIGSEGV（陷阱 4） */
+                    writeFileSync(sPath, asm.out.replace(/^    hlt$/m, "    mov edi, eax\n    mov eax, 60\n    syscall"));
+                    const cc = run(["gcc", "-c", sPath, "-o", oPath]);
+                    const ld = cc.code === 0 ? run(["ld", oPath, "-o", gElf]) : { code: 1 };
+                    if (cc.code !== 0 || ld.code !== 0) {
+                        failures.push(`${file}:${b.start} gcc/ld 第二条路径构建失败`);
+                        lines.push(`  ✗ L${b.start} gcc/ld 构建失败`);
+                    } else {
+                        try { execFileSync("chmod", ["+x", gElf]); } catch { /* 无 chmod 时忽略 */ }
+                        const g = run([gElf]);
+                        gcode = g.code;
+                        if (g.code !== r.code) {
+                            failures.push(`${file}:${b.start} 两条路径退出码不一致：--elf ${r.code}，gcc ${g.code}`);
+                            lines.push(`  ✗ L${b.start} 两路径退出码不一致：--elf ${r.code} / gcc ${g.code}`);
+                        } else {
+                            lines.push(`  · L${b.start} gcc 路径退出码 ${g.code}（与 --elf 一致）`);
+                        }
+                    }
+                }
+            }
         }
         ok++;
     }

@@ -87,7 +87,17 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics
+test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs
+
+# ---- 文档示例也要两条路径都过（docs/tools/check-examples.mjs --two-paths）----
+# 文档里的 ```mortise run 块此前只在 --elf（内置汇编器）上跑过；这里再走 --emit + gcc -c + ld，
+# 两条路径的运行退出码必须一致。无 node 时 SKIP。
+test-docs: $(BIN)
+	@if ! command -v node >/dev/null 2>&1; then echo "SKIP(docs): 没有 node"; exit 0; fi; \
+	out=$$(node ../docs/tools/check-examples.mjs --two-paths 2>&1); rc=$$?; \
+	echo "$$out" | tail -1; \
+	[ $$rc = 0 ] && echo "PASS(docs): 文档示例两条路径全过" \
+	  || { echo "$$out" | tail -20; echo "FAIL(docs): 文档示例失败或两条路径退出码不一致"; exit 1; }
 
 # ---- 可复现性（规范无关，但是构建工具的基本要求）：同一命令行两次编译必须逐字节一致 ----
 # 覆盖：重复运行、TZ/LANG/LC_ALL/COLUMNS 变化、输出里不得出现绝对路径/时间戳/裸指针地址。
@@ -637,4 +647,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs

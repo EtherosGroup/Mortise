@@ -24,8 +24,12 @@
 ## 文档示例实测
 
 ```
-node docs/tools/check-examples.mjs
+node docs/tools/check-examples.mjs                 # --elf 路径（默认）
+node docs/tools/check-examples.mjs --two-paths     # 再加一遍 --emit + gcc -c + ld，两条路径退出码必须一致
 ```
+
+`--two-paths` 对应测试夹具的「两条路径都要过」：
+文档示例此前只在 `--elf` 上验证过，加上这个开关可避免某段示例只在一条路径成立。约 2 秒。
 
 | 块标记 | 要求 |
 | --- | --- |
