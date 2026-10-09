@@ -424,31 +424,49 @@
 ## 构建与测试
 
 ```bash
-make              # 生成 build/mortisec（gcc -Wall -Wextra，零警告）
-make test         # test-lex + test-parse + test-sema + test-codegen 全部回归
-make test-lex     # 词法回归
-make test-parse   # 语法（AST）回归
-make test-sema    # 语义/类型检查回归
-make test-codegen # 代码生成回归（--emit → gcc/ld 托管 ELF → 运行比对退出码）
-make test-codegen-elf # 直接生成 ELF 回归（mortisec --elf，内置汇编器，不依赖 gcc/ld）
-make test-multi    # 多文件合并编译回归（tests/multi/*.files，两条路径）
-make test-multi-sema # 多文件编译的语义回归（重复声明等）
-make test-bounds   # 数组越界检查回归（--bounds-check，两条路径）
-make test-lib      # 库单元回归（--obj 出 ET_REL + 元数据段；两条路径链接后运行）
-make test-lib-consume # 库**消费侧**回归（--lib 读元数据；真正 Mortise 应用单元，两条路径 + 链接）
-make test-lib-sema # 库消费侧的语义负例（缺成员 / 错命名空间 / 跨 .lib 继承未实现）
-make test-lib-robust # 库元数据读取健壮性（6 个畸形/冲突 .o 用例；需 python3，无则跳过）
-make test-lib-dep  # 依赖清单传递解析（应用只给上层库；缺依赖 / 重复导出两条负例）
-make test-lib-shared # 阶段 3 产物形态（--shared ET_DYN：节集/导出符号/重定位/元数据一致）
-make check-asan    # 编译器自身 sanitizer 自检（ASan+UBSan 跑 284 个输入；不属于 make test）
+make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 696 PASS / 17 SKIP / 0 FAIL）
 ```
+`make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
+
+| target | 内容 |
+| --- | --- |
+| `test-lex` / `test-parse` | 词法 / 语法（AST）回归（`tests/fixtures/*.expected`、`*.ast`） |
+| `test-cli` | 构建工具 CLI（`mortise build|check|emit|obj|shared`，规范 15.2；子命令须在首位、`-o` 无模式报错等） |
+| `test-sema` | 语义/类型检查回归（`tests/sema/*.mortise` + `.sema` 逐字比对） |
+| `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
+| `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
+| `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
+| `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
+| `test-stdlib` | 标准库消费（`stdlib/mortise/lang/*` 由 import 自动发现） |
+| `test-bounds` | 数组越界检查（`--bounds-check`，两条路径） |
+| `test-lib` | 库单元回归（`--obj` 出 ET_REL + `.mortise` 元数据段；两条路径链接后运行） |
+| `test-lib-consume` | 库**消费侧**（`--lib` 读元数据；真正 Mortise 应用单元，两条路径 + 链接） |
+| `test-lib-sema` | 库消费侧语义负例（缺成员 / 错命名空间 / 跨 `.lib` 继承未实现） |
+| `test-lib-robust` | 元数据读取健壮性（18 条断言：畸形/冲突对象、目录/FIFO/软链、头字段与 ABI 核对） |
+| `test-lib-dep` | 依赖清单传递解析（应用只给上层库；缺依赖 / 重复导出两条负例） |
+| `test-lib-shared` | `--shared` ET_DYN 产物形态（节集 / 导出符号 / 重定位 / 元数据与 `--obj` 逐行一致） |
+| `test-lib-sysdir` | 库查找顺序（工程源码 → `--libdir` → `--syslibdir`）与规范路径 |
+| `test-lib-source` | import 驱动的提供方自动发现（源码优先 / 源码较新 / 注解表） |
+| `test-asm` | 汇编器直通夹具（`tests/asm/*.s` + `.exit`；有 `.err` 则断言必须拒绝） |
+| `test-asm-parity` | 内置汇编器与 GNU as 的**判定一致**（`tests/asm/parity_cases.txt`） |
+| `test-determinism` | 同一命令行两次编译逐字节一致 + 换环境变量一致 + 输出无绝对路径/时间戳/指针 |
+| `test-diagnostics` | 每条 `sema/parse/lex` 诊断都带 `line ≥1 col ≥0` |
+| `test-docs` | `docs/*.md` 的示例块实测（两条路径，退出码必须一致） |
+| `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字） |
+
+不属 `make test` 的自检：`make check-asan`（ASan+UBSan 跑 753 个输入，含汇编器与库元数据路径）、
+`make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）。
 
 命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、
 `--obj`（出**可链接目标文件** ET_REL；无 `main` 的单元按库单元编译并附 `.mortise` 元数据段）、
 `--shared`（出 **ET_DYN 共享对象**，规范 15.4.3 的 `.lib` 形态）、
 `--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
-`--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）。
+`--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）、
+`--syslibdir <目录>`（系统库目录，默认 `/sys/lib`，在 `--libdir` 之后查找）、
+`--bounds-check`（数组下标越界检查，调试用、默认关闭）、`-o/--output <路径>`（默认 stdout）、`-h/--help`。
+完整清单以 `mortisec --help` 为准（`test-doc-sync` 会核对本节与源码里的选项一致）。
 
 `tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、
 `spec.mortise`（语法核心覆盖：泛型/接口类/抽象类/枚举类/implements+override/控制流/异常/注解声明）、
@@ -460,10 +478,10 @@ make check-asan    # 编译器自身 sanitizer 自检（ASan+UBSan 跑 284 个�
 
 ## 待做
 
-- 代码生成扩展：**`.lib` 阶段 3（ET_DYN 共享对象 + `.dynsym`/`.dynstr` + 运行期动态绑定；Tenon 的 loader 不在本仓库）**、
-  跨 `.lib` 继承与实现接口（需要子类与库的虚表槽号互操作）、元数据里的 implements 清单 / 注解表 / 泛型实例表
-  ；
-  泛型特化内存复用；复制类型存入字段/元素的对象块泄漏。
+- 代码生成扩展：**泛型实例表**（库元数据不带泛型体 → 应用无法从库实例化泛型；出路是编译源码或库预编译该实例化，
+  格式未定）、**常量池**（规范 15.4.5；当前字符串字面量在 `.rodata`，元数据无独立常量池）、
+  **syscall 表**（需规范 §8.2 的「接口类 + Tenon 编号表」机制）、包版本固定；`.lib` 的运行期动态绑定由
+  Tenon loader 负责（不在本仓库）；泛型特化内存复用；复制类型存入字段/元素的对象块泄漏。
 - 已知限制：数组形参不自动释放（`T[]` 不区分拥有/借用，可能指向字符串字面量/静态数据，释放会出错）；
   无析构类的拥有覆盖 `new`/move 局部变量、定长栈数组元素与**按值形参**——但**来自函数返回 / getter 的字段值**
   仍不标记拥有（避免 `get()` 返回同一对象给多个接收者导致双重释放），此类值会泄漏，需显式析构或 GC；

@@ -526,6 +526,28 @@ static int cli_subcommand(int argc, char **argv)
     return 0;   /* 不是子命令 → 当作文件参数（旧用法） */
 }
 
+/* 用法文本：`--help`（stdout，退出码 0）与参数错误（stderr，退出码 2）共用一份，
+ * 避免两处漂移。tests/tools/check-doc-sync.py 会核对这里列出的选项与源码里的选项一致 */
+static void usage(const char *prog, FILE *out)
+{
+    fprintf(out,
+            "usage: %s [--parse|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
+            "          [--syslibdir <dir>] [--bounds-check] [-o <out>] [-h|--help] <file.mortise>...\n"
+            "       multiple input files are compiled together into one unit\n"
+            "       --parse : 打印 AST\n"
+            "       --check : 只做语义/类型检查\n"
+            "       --emit  : 打印 x86_64 汇编文本\n"
+            "       --elf   : 可执行 ELF（ET_EXEC，需要 main）\n"
+            "       --obj   : 可链接目标文件（ET_REL）；无 main 的单元按库单元编译\n"
+            "                （规范 15.4.1）并附加 .mortise 元数据段\n"
+            "       --shared: 共享对象（ET_DYN，规范 15.4.3 的 .lib 形态：.dynsym/.dynstr/.mortise）\n"
+            "       --lib   : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
+            "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
+            "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
+            "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
+            "       -o/--output <out>: 输出路径（默认 stdout）\n", prog);
+}
+
 int main(int argc, char **argv)
 {
     {
@@ -576,22 +598,13 @@ int main(int argc, char **argv)
             if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }
             outpath = argv[++i];
         }
+        else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) { usage(argv[0], stdout); return 0; }
         else if (a[0] == '-' && a[1]) { fprintf(stderr, "unknown option: %s\n", a); return 2; }
         else if (ninputs < 64) inputs[ninputs++] = a;
         else { fprintf(stderr, "too many input files\n"); return 2; }
     }
     if (ninputs == 0) {
-        fprintf(stderr,
-                "usage: %s [--parse|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>] "
-                "[-o <out>] <file.mortise>...\n"
-                "       multiple input files are compiled together into one unit\n"
-                "       --elf  : 可执行 ELF（ET_EXEC，需要 main）\n"
-                "       --obj  : 可链接目标文件（ET_REL）；无 main 的单元按库单元编译\n"
-                "                （规范 15.4.1）并附加 .mortise 元数据段\n"
-                "       --shared: 共享对象（ET_DYN，规范 15.4.3 的 .lib 形态：.dynsym/.dynstr/.mortise）\n"
-                "       --lib  : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
-                "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
-                "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n", argv[0]);
+        usage(argv[0], stderr);
         return 2;
     }
 

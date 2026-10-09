@@ -88,7 +88,15 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity
+test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+
+# ---- 文档漂移检查（tests/tools/check-doc-sync.py）：README 的 target 清单/CLI 选项/基线数字 ----
+test-doc-sync: $(BIN)
+	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(doc-sync): 没有 python3"; exit 0; fi; \
+	  out=$$(python3 tests/tools/check-doc-sync.py); rc=$$?; \
+	  echo "$$out" | tail -3; \
+	  [ $$rc = 0 ] && echo "PASS(doc-sync): README/文档与源码、构建、基线一致" \
+	    || { echo "$$out" | head -20; echo "FAIL(doc-sync): 文档漂移（见上）"; exit 1; }
 
 # ---- 两条后端路径的指令级等价（tests/tools/check-codegen-parity.py，约 4 秒）----
 # 归一化后逐条比较反汇编：`--elf`（内置汇编器）vs `--emit`+gcc+ld（GNU as）。
@@ -715,4 +723,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync
