@@ -196,3 +196,29 @@ _start:
 发现方式：换前线做 `elf.c` 覆盖率时，按 `process_line_inner` 的暗行（其中
 `unknown mov operands` 650、`unknown alu operands` 711、`0x69` 757 等）构造
 asm 用例，撞上该分支后发现结果不对。
+
+### 补充证据（2026-10-10，第 111 轮：插桩定位，尚未修）
+
+在 2 操作数 `imul` 分支（`src/elf.c` 约 760 行）插桩打印解析结果：
+
+```c
+fprintf(stderr, "[DBG imul2] a.type=%d a.reg=%d a.size=%d | b.type=%d b.reg=%d b.size=%d\n", ...);
+```
+
+对 `imul eax, dword ptr [rsp + 4]` 实测：
+
+```
+[DBG imul2] a.type=0 a.reg=0 a.size=4 | b.type=3 b.reg=0 b.size=4 sym=
+[DBG imul2] a.type=0 a.reg=0 a.size=4 | b.type=3 b.reg=0 b.size=4 sym=      ← 两遍扫描都走这条
+```
+
+结论：**操作数解析是对的**（`a` = eax 寄存器、`b.type` = 3 即内存、宽度都对），
+且两个扫描遍**都**走这条 2 操作数路径 —— 所以问题不在解析、也不在分支选择，
+应在**编码字的写出**（`0F AF` + `enc_rm(c, ab, a.reg, &b)` 对内存操作数的处理）
+或**两遍的长度计算不一致**上。
+
+下一步建议：
+- 直接读生成 ELF 的 `.text` **原始字节**对比 `mov eax, [rsp+4]`（正确）与
+  `imul eax, [rsp+4]`（错），看 ModRM/SIB/位移差在哪 —— 本仓库 objdump 解不出
+  该极简 ELF（无节表），要自己按字节读；
+- 或查 `enc_rm` 在 `rm` 为内存时是否与 `emit_rex` 的 rm 参数一致。
