@@ -1,0 +1,8 @@
+interface Shape { s32 area(); }
+class Box<T> implements Shape {
+    public T v;
+    Box(T x) { this.v = x; }
+    override Shape::area s32 area() { return 42; }
+    from s32 n { construct n; }
+}
+s32 main(char** args) { Box<s32> b = new Box<s32>(3); Box<s32> c = 7; return b.area() + c.v; }

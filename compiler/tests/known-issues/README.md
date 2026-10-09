@@ -28,7 +28,7 @@
 回归用例在 `tests/sema/temp_field_nav.mortise`（3 个形态）与 `tests/codegen/temp_field_bind.mortise`（先绑定 → 7）。
 本目录此前的复现文件已删除（内容并入上述用例）。
 
-## 新发现（2026-10-10 记录，**未修**）
+## 新发现（2026-10-10 记录，**同日已修**）
 
 **泛型类里的 `from` 转换：特化后仍调用泛型构造器 → 段错误**
 
@@ -53,3 +53,12 @@ s32 main(char** args) { Box<s32> b = new Box<s32>(3); Box<s32> c = 7; return c.v
 
 发现方式：做 `codegen.c` 未覆盖行时，按「`gen_program` 的第二个成员循环遍历
 `g_specialized`（泛型实例化后的类）」构造用例 —— 覆盖驱动真找出了错码。
+
+状态：**已修（特性 265）** → 回归用例 `tests/codegen/generic_from_conv.mortise`
+（泛型类 + `override` + `from`，两条路径 exit 49）。
+根因：`specialize_class` 的成员循环只处理 FIELD / METHOD / CONSTRUCTOR / DESTRUCTOR / OVERRIDE，
+**把 `MCN_FROM` / `MCN_TRANSFORM` 静默丢弃** —— 特化类于是没有转换成员，
+调用点回落到**泛型**类的转换函数，而它函数体里的 `construct` 仍调泛型构造器。
+修法：循环补一支克隆转换成员（种类 / 可见性 / 名 / 类型 / 形参 / 体 / `from_var`），
+类型与体仍走既有的 `clone_type` / `clone_list`。
+验牙：撤销该支 → `generic_from_conv` 在两条路径都 SIGSEGV（exit 139）；恢复后 exit 49。

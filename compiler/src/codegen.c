@@ -557,6 +557,19 @@ static struct mc_class *specialize_class(const struct mc_class *c, const struct 
             d->params = clone_list(s->params, gparams, gargs);
             d->body = clone_list(s->body, gparams, gargs);
             *tail = (struct mc_node *)d; tail = &d->base.next;
+            } else if (m->kind == MCN_FROM || m->kind == MCN_TRANSFORM) {
+                /* 转换成员（`from` / `transform`）同样要特化。此前漏掉这一支：特化类没有转换成员，
+                 * 调用点于是回落到**泛型**类的转换函数，而那个函数体里的 `construct n;` 仍调用
+                 * 泛型构造器（`Box_ctor` 而非 `Box$s32_ctor`）→ 生成的程序段错误（特性 265） */
+                struct mc_member *s = (struct mc_member *)m, *d = (struct mc_member *)calloc(1, sizeof *d);
+                d->base.kind = m->kind;
+                d->access = s->access;
+                d->name = s->name ? strdup(s->name) : NULL;
+                d->type = clone_type(s->type, gparams, gargs);
+                d->params = clone_list(s->params, gparams, gargs);
+                d->body = clone_list(s->body, gparams, gargs);
+                d->from_var = s->from_var ? strdup(s->from_var) : NULL;
+                *tail = (struct mc_node *)d; tail = &d->base.next;
         } else if (m->kind == MCN_OVERRIDE) {
             struct mc_override *s = (struct mc_override *)m, *d = (struct mc_override *)calloc(1, sizeof *d);
             d->base.kind = MCN_OVERRIDE;
