@@ -3882,6 +3882,17 @@ static void collect_external(struct mc_sema *s)
                 sym->decl_file = n->src_file;
                 sym->access = ad->access;
                 sym->symname = ad->name;
+                /* 与函数/类同样做「外部符号重复」检查：两个库导出同名注解时必须报错，
+                 * 「按名查找」静默取第一个，注解参数校验会按错误的那份声明走 */
+                for (struct mc_sym *old = s->global->syms; old; old = old->next)
+                    if (old->kind == SYM_ANNOT && old->symname && strcmp(old->symname, sym->symname) == 0 &&
+                        old->ns && sym->ns && strcmp(old->ns, sym->ns) == 0 &&
+                        ((old->pkg && sym->pkg) ? strcmp(old->pkg, sym->pkg) == 0 : old->pkg == sym->pkg)) {
+                        sema_err(s, n->loc, "duplicate external symbol '%s' from library '%s' "
+                                            "(loaded twice under different paths, or exported by two libraries)",
+                                 sym->symname, sym->decl_file ? sym->decl_file : "?");
+                        break;
+                    }
                 add_sym(s->global, sym);
             } else if (n->kind == MCN_CLASS) {
                 const struct mc_class *c = (const struct mc_class *)n;

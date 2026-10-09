@@ -490,6 +490,13 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --emit --lib build/librobust/slotconflict.o build/librobust/app.mortise 2>&1 >/dev/null); \
 	echo "$$out" | grep -q 'vtable slot conflict' && echo "PASS(librob): 同名方法槽号冲突被拒绝" \
 	  || { echo "FAIL(librob): 槽号冲突未被发现：$$out"; fail=1; }; \
+	printf 'package librob.dup;\nlibrary namespace dupann;\npublic annotation Marked { char[] tag; }\n' > build/librobust/dupann.mortise; \
+	$(BIN) --obj build/librobust/dupann.mortise -o build/librobust/dupann_a.o; \
+	cp build/librobust/dupann_a.o build/librobust/dupann_b.o; \
+	$(BIN) --check --lib build/librobust/dupann_a.o --lib build/librobust/dupann_b.o build/librobust/app.mortise 2>&1 \
+	  | grep -q "duplicate external symbol" \
+	  && echo "PASS(librob): 两个库导出同名注解 → duplicate external symbol" \
+	  || { echo "FAIL(librob): 注解重复导出未被发现"; fail=1; }; \
 	out=$$($(BIN) --check --lib build/librobust build/librobust/app.mortise 2>&1); rc=$$?; \
 	if [ $$rc = 139 ]; then echo "FAIL(librob): 目录当成库文件把编译器打崩（SIGSEGV）"; fail=1; \
 	elif echo "$$out" | grep -q "not a regular file"; then echo "PASS(librob): 目录当成库文件被干净拒绝"; \
