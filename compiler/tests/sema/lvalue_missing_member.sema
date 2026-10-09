@@ -1,0 +1,2 @@
+sema error: line 2 col 32: class 'Box' has no member 'nope'
+semantic check failed: 1 error(s)

@@ -1,0 +1,2 @@
+enum E { A = 1 }
+s32 main() { E.Nope = 1; return 0; }
