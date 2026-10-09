@@ -1,0 +1,4 @@
+class Inner { public s32 v; }
+class Outer { public Inner inner; }
+Outer make() { Outer o = new Outer(); return o; }
+s32 main() { make().inner = new Inner(); return 0; }

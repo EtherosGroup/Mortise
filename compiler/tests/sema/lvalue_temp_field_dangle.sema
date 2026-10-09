@@ -1,0 +1,2 @@
+sema error: line 4 col 13: class field 'inner' of a temporary object would dangle (the temporary is destroyed right after this read); bind it to a variable first
+semantic check failed: 1 error(s)

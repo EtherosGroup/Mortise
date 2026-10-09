@@ -1,0 +1,2 @@
+package p;
+self class Hidden { public s32 v; }

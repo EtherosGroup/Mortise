@@ -1,0 +1,2 @@
+class Box { public s32 v; }
+s32 main() { Box b = new Box(); Box* p = &b; sptr q = b + p; return 0; }

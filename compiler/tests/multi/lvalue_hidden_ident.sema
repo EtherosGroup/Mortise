@@ -1,0 +1,2 @@
+sema error: line 2 col 13: identifier 'Hidden' is not visible in this file ('Hidden' is file-local: declared in tests/multi/lvalue_hidden_ident_a.mortise without a namespace; give it a namespace — 规范 5)
+semantic check failed: 1 error(s)
