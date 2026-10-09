@@ -5862,8 +5862,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 bfmt(b, ".LEN_%s_%s:\n", csym(cg_key(c)), ec->name);
                 bfmt(b, "    .quad %s\n", vt_sym(cg_key(c)));
                 for (int off = 8; off < c->fields_size; off += 8) {
-                    /* 关联数据常量的字段留 0，由 `__enum_init` 在启动时调构造器填入 */
-                    if (!ec->is_data && vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
+                    /* `__value`（序号）对**所有**常量都写：关联数据常量的其余字段留 0，
+                     * 由 `__enum_init` 在启动时调构造器填入；构造器不碰 __value，故镜像值保留
+                     * 此前数据常量的 __value 恒为 0（复核文档实测） */
+                    if (vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
                     else braw(b, "    .quad 0\n");
                 }
                 for (int off = c->fields_size; off < c->alloc_size; off += 8) braw(b, "    .quad 0\n");

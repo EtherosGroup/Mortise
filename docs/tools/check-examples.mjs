@@ -91,7 +91,14 @@ for (const file of files) {
             }
             try { execFileSync("chmod", ["+x", elf]); } catch { /* 无 chmod 时忽略 */ }
             const r = run([elf]);
-            lines.push(`  · L${b.start} 运行退出码 ${r.code}`);
+            /* info 里写了 `exit=N` 就断言退出码：文档里「实测退出码 N」这类说法可机器核对 */
+            const want = /\bexit=(\d+)/.exec(tag);
+            if (want && r.code !== Number(want[1])) {
+                failures.push(`${file}:${b.start} 运行退出码 ${r.code}，文档标注 ${want[1]}`);
+                lines.push(`  ✗ L${b.start} 退出码 ${r.code} ≠ 标注 ${want[1]}`);
+                continue;
+            }
+            lines.push(`  · L${b.start} 运行退出码 ${r.code}${want ? "（与标注一致）" : ""}`);
         }
         ok++;
     }

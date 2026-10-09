@@ -1390,6 +1390,12 @@ static void prepare_enum(struct mc_sema *s, struct mc_class *c)
                 if (!enum_data_arg_ok(q))
                     sema_err(s, q->loc,
                              "enum constant '%s' associated data must be compile-time literals", ec->name);
+            /* 关联数据常量同样占一个**序值**（Java 语义：每个常量都有序号）。规范 §7.4 未规定该细节，
+             * 这里与纯值常量保持一致：无显式值时取 next 并推进 —— 此前数据常量既不写 `__value`
+             * 也不推进计数器，后面的纯值常量会少占一个号（复核文档实测） */
+            ec->ival = next;
+            has_value = 1;
+            next = ec->ival + 1;
             continue;
         }
         long long v;
@@ -1405,7 +1411,7 @@ static void prepare_enum(struct mc_sema *s, struct mc_class *c)
         }
         next = ec->ival + 1;
     }
-    /* 合成 __value 字段与 transform（仅当存在纯值常量时；关联数据常量另论）
+    /* 合成 __value 字段与 transform（`s32 x = Color.Red` 走 transform）
      * **继承父枚举时不再合成 __value**：父枚举已有同名字段（`build_class_layout` 会把基类字段并进
      * 子类布局），重复合成会让子类多出一个同名字段、`this.__value` 解析到错误的偏移
      * 子类仍需自己的 `transform`（码生按**引用类**发射 `<类>___transform`，见 find_transform_to） */
