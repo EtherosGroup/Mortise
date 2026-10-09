@@ -11,7 +11,7 @@
  * 用法：cd vscode-mortise && node tools/check-grammar.mjs
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -243,6 +243,54 @@ for (const file of [
     if (!existsSync(resolve(root, file))) fail(`清单引用的文件不存在：${file}`);
 }
 if (!problems.length) note("package.json / language-configuration.json / grammar 清单一致");
+
+/* ---------- 语料扫描（--corpus：拿编译器全部用例当输入） ---------- */
+
+function walk(dir) {
+    const out = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const p = resolve(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(p));
+        else out.push(p);
+    }
+    return out;
+}
+
+/* 位置 → span，二分（span 按 start 递增） */
+function spanAt(spans, pos) {
+    let lo = 0, hi = spans.length - 1, hit = null;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (spans[mid].start <= pos) { hit = spans[mid]; lo = mid + 1; } else hi = mid - 1;
+    }
+    return hit && pos < hit.end ? hit : null;
+}
+
+if (process.argv.includes("--corpus")) {
+    const testsDir = resolve(root, "..", "compiler", "tests");
+    if (!existsSync(testsDir)) {
+        note("语料目录不存在，跳过 --corpus");
+    } else {
+        const files = walk(testsDir).filter((f) => f.endsWith(".mortise"));
+        let bad = 0, spanCount = 0;
+        for (const file of files) {
+            const src = readFileSync(file, "utf8");
+            const spans = scan(src);
+            spanCount += spans.length;
+            for (const word of [...specKw, ...specTy]) {
+                for (const m of src.matchAll(new RegExp(`\\b${word}\\b`, "g"))) {
+                    const span = spanAt(spans, m.index);
+                    if (span && SKIP_SCOPES.test(span.scope)) continue;
+                    if (!span || !KEYWORD_SCOPES.test(span.scope)) {
+                        bad++;
+                        if (bad <= 5) fail(`语料 ${file.slice(testsDir.length + 1)}：词 ${word} 未按关键字高亮`);
+                    }
+                }
+            }
+        }
+        note(`语料扫描：${files.length} 个用例、${spanCount} 个 span，未高亮词 ${bad} 处`);
+    }
+}
 
 /* ---------- 输出 ---------- */
 
