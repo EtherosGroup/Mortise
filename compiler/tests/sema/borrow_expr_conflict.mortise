@@ -1,0 +1,2 @@
+class Box { public s32 v; }
+s32 main() { Box a = new Box(); Box& m = a; Box& n = &a; return 0; }
