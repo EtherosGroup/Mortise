@@ -3,13 +3,17 @@
  *   expr_unsigned 的 MCN_TERNARY（三元结果的无符号性 = 两分支之一为无符号） */
 s32 main(char** args) {
     char q = '"';
+    char e = '\"';      /* 转义写法才走 switch（char_lit_value 的 case '"' 分支） */
     char u = '\q';
     u32 a = 7;
     u32 b = 9;
     s32 k = 1;
     u32 t = (k > 0) ? a : b;
-    u32 r = t / b;          /* 除法会对操作数调 expr_unsigned（三元分支在此命中） */
+    u32 r = t / b;
+    s32[] arr = new s32[2];
+    arr[0] = 5; arr[1] = 6;
+    s32 idx = arr[(k > 0) ? 1 : 0];   /* 下标用三元 → emit_bounds_check 调 expr_unsigned */
     s32 s = 0;
     if (r == 0) { s = 1; }
-    return (s32)q + (s32)u + s;
+    return (s32)q + (s32)u + s + idx - 6 + (s32)e - 34;
 }
