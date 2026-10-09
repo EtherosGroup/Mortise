@@ -599,6 +599,13 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                 if (a.size == 1) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xB0 | (a.reg & 7)); int8_t q=(int8_t)v; abytes(ab,&q,1); }
                 else if (a.size == 2) { apush(ab, 0x66); emit_rex(ab, 0, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_rel(ab, v); }
                 else if (a.size == 4) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_rel(ab, v); }
+                else if (v >= -2147483648LL && v <= 2147483647LL) {
+                    /* 能放进有符号 32 位的 r64 立即数：用 `C7 /0` + imm32（GNU as 的选择），
+                     * 比 movabs（B8+rd + imm64）少 2 字节。此前一律走 movabs → 两条路径的
+                     * 编码不同（指令级等价工具实测 225 个用例里唯一一处） */
+                    emit_rex(ab, 1, NULL, &a); apush(ab, 0xC7); enc_rm(c, ab, 0, &a);
+                    out_rel(ab, (int64_t)(int32_t)v);
+                }
                 else {
                     /* mov r64, imm64（movabs）：REX.W + B8+rd + 8 字节立即数
                        REX.W 下的 B8+rd 是**10 字节**指令，必须写满 8 字节立即数 */
