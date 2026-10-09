@@ -387,6 +387,25 @@ static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, i
     out_rel(ab, (int64_t)(t - (p + 4)));
 }
 
+/* ---------- 立即数字段的范围检查 ----------
+ * `push imm32` / `add r, imm32` / `imul r, rm, imm32` / `mov [mem], imm32` 这些字段只有 32 位
+ * 此前一律 `(int64_t)(int32_t)v` **静默截断**：`push 0x1FFFFFFFF` 内置汇编器接受（编出错值），
+ * GNU as 报错 —— 两条路径行为不一致，且前者是静默错码
+ * 判定：**只接受有符号 32 位**。这些字段都是**符号扩展**的，GNU as 也拒绝无符号写法
+ * （实测：`push 4294967295` / `and rax, 4294967295` / `mov qword ptr [rbp-8], 4294967295` 都被 GNU as 拒绝，
+ * 而 `mov eax, 4294967295` 是另一种字段语义（按位模式）不在此列） */
+static int imm32_fits(int64_t v)
+{
+    return v >= -2147483648LL && v <= 2147483647LL;
+}
+
+static void imm32_check(struct asctx *c, struct asm_err *e, const char *op, int64_t v)
+{
+    if (imm32_fits(v)) return;
+    if (!e->buf[0]) aerr(e, "%s: immediate 0x%llx does not fit in 32 bits", op, (unsigned long long)v);
+    c->err = e;
+}
+
 /* ---------- 一行处理 ---------- */
 static void process_line(struct asctx *c, const char *line, int real, struct asm_err *e)
 {
@@ -562,7 +581,7 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
                 apush(ab, sz == 1 ? 0xC6 : 0xC7);
                 enc_rm(c, ab, 0, &a);
                 if (sz == 1) { int8_t q=(int8_t)b.imm; abytes(ab,&q,1); }
-                else out_rel(ab, (int64_t)(int32_t)b.imm);
+                else { imm32_check(c, e, "mov [mem], imm", b.imm); out_rel(ab, (int64_t)(int32_t)b.imm); }
             }
             return;
         }
@@ -633,7 +652,8 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
             emit_rex(ab, sz == 8, NULL, &a);
             apush(ab, (unsigned char)(eb ? 0x83 : 0x81));
             enc_rm(c, ab, ext, &a);
-            if (eb) { int8_t q=(int8_t)v; abytes(ab,&q,1); } else out_rel(ab, (int64_t)(int32_t)v);
+            if (eb) { int8_t q=(int8_t)v; abytes(ab,&q,1); }
+            else { imm32_check(c, e, op, v); out_rel(ab, (int64_t)(int32_t)v); }
             return;
         }
         if (a.type == OT_REG && b_ok && b.type == OT_REG) {
@@ -697,7 +717,7 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
             emit_rex(ab, sz == 8, &d, &s2);
             int64_t v = imm.imm;
             if (v >= -128 && v <= 127) { apush(ab, 0x6B); enc_rm(c, ab, d.reg, &s2); int8_t q=(int8_t)v; abytes(ab,&q,1); }
-            else { apush(ab, 0x69); enc_rm(c, ab, d.reg, &s2); out_rel(ab, (int64_t)(int32_t)v); }
+            else { apush(ab, 0x69); enc_rm(c, ab, d.reg, &s2); imm32_check(c, e, "imul", v); out_rel(ab, (int64_t)(int32_t)v); }
             return;
         }
         /* 两操作数 imul r, r */
@@ -725,7 +745,7 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
             /* push imm：此前把立即数当寄存器 → 一律编成 `push rax`（静默错码）
              * imm8 用 0x6A /5； imm32 用 0x68 */
             if (a.imm >= -128 && a.imm <= 127) { apush(ab, 0x6A); int8_t q = (int8_t)a.imm; abytes(ab, &q, 1); }
-            else { apush(ab, 0x68); out_rel(ab, (int64_t)(int32_t)a.imm); }
+            else { apush(ab, 0x68); imm32_check(c, e, "push", a.imm); out_rel(ab, (int64_t)(int32_t)a.imm); }
             return;
         }
         if (a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 6, &a); return; }
