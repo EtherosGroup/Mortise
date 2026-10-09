@@ -574,6 +574,38 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
 }
 
 /* ---------- 对外入口 ---------- */
+/* 只读一个库文件的**规范路径**（元数据 `path` 行），**不注册**该库
+ * 用途：按规范路径给目录建索引（规范 15.4.2「编译器按此索引，而非靠裸文件名猜测」），
+ * 于是 `--lib demo.lib.libmath` 能命中目录里任意文件名的库对象
+ * 返回 1 命中（out 写入路径）、0 该文件不是库或没有 path 行、-1 读文件失败 */
+int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, size_t errlen)
+{
+    if (errlen) errbuf[0] = '\0';
+    FILE *f = fopen(file, "rb");
+    if (!f) { snprintf(errbuf, errlen, "cannot read '%s'", file); return -1; }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    rewind(f);
+    if (sz <= 0) { fclose(f); return 0; }
+    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+    if (!buf) { fclose(f); snprintf(errbuf, errlen, "out of memory"); return -1; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); return -1; }
+    fclose(f);
+    size_t len = 0;
+    char *meta = read_mortise_section(buf, (size_t)sz, &len, errbuf, errlen);
+    free(buf);
+    if (!meta) return 0;                     /* 不是库对象：索引时静默跳过 */
+    for (char *p = meta; p < meta + len; p += strlen(p) + 1) {
+        if (strncmp(p, "path ", 5) == 0) {
+            snprintf(out, outn, "%s", p + 5);
+            free(meta);
+            return 1;
+        }
+    }
+    free(meta);
+    return 0;
+}
+
 int mc_lib_load(const char *path, char *errbuf, size_t errlen)
 {
     if (errlen) errbuf[0] = '\0';

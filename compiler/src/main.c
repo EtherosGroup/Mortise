@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 
 #include "token.h"
 #include "lexer.h"
@@ -193,6 +194,56 @@ static int dep_try(const char *dir, const char *dep, char *out, size_t n)
     return 0;
 }
 
+/* 目录索引：按元数据的**规范路径**（`path` 行）找库 —— 规范 15.4.2 明确「编译器按此索引，
+ * 而非靠裸文件名猜测」。于是目录里的库文件可以任意命名（`weird-name.o` 也能被
+ * `--lib demo.lib.libmath` 命中）。索引按目录惰性建立、进程内缓存 */
+struct dir_index { const char *dir; char **paths; char **files; int n; };
+#define MC_MAX_DIR_INDEX 8
+#define MC_MAX_DIR_ENTRIES 4096
+
+static struct dir_index g_idxs[MC_MAX_DIR_INDEX];
+static int g_nidxs;
+
+static const char *index_lookup(const char *dir, const char *want)
+{
+    struct dir_index *ix = NULL;
+    for (int i = 0; i < g_nidxs; i++)
+        if (strcmp(g_idxs[i].dir, dir) == 0) { ix = &g_idxs[i]; break; }
+    if (!ix) {
+        if (g_nidxs >= MC_MAX_DIR_INDEX) return NULL;
+        ix = &g_idxs[g_nidxs++];
+        ix->dir = strdup(dir);
+        ix->n = 0;
+        ix->paths = (char **)calloc(MC_MAX_DIR_ENTRIES, sizeof(char *));
+        ix->files = (char **)calloc(MC_MAX_DIR_ENTRIES, sizeof(char *));
+        DIR *d = opendir(dir);
+        if (!d || !ix->paths || !ix->files) { if (d) closedir(d); return NULL; }
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL && ix->n < MC_MAX_DIR_ENTRIES) {
+            if (e->d_name[0] == '.') continue;
+            char full[1024], canon[512], err[256];
+            snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+            if (mc_lib_read_path(full, canon, sizeof canon, err, sizeof err) != 1) continue;
+            ix->paths[ix->n] = strdup(canon);
+            ix->files[ix->n] = strdup(full);
+            ix->n++;
+        }
+        closedir(d);
+    }
+    for (int i = 0; i < ix->n; i++)
+        if (strcmp(ix->paths[i], want) == 0) return ix->files[i];
+    return NULL;
+}
+
+/* 在目录里找一个库：先按文件名形态（快路径），再按元数据规范路径（规范 15.4.2） */
+static int find_lib_in_dir(const char *dir, const char *want, char *out, size_t n)
+{
+    if (dep_try(dir, want, out, n)) return 1;
+    const char *hit = index_lookup(dir, want);
+    if (hit) { snprintf(out, n, "%s", hit); return 1; }
+    return 0;
+}
+
 /* 加载一个库文件，并**递归**加载它依赖清单里的库（规范 15.4.4 的 `dep` 行）
  * 于是应用只给 `--lib A`，编译器能顺着 A 的依赖把 B 也读进来（B 的对象仍由链接器解析）
  * 深度上限兜底循环依赖；重复的库由 mc_lib_load 按文件路径去重 */
@@ -217,9 +268,9 @@ static int load_one(const char *file, const char **libdirs, int nlibdirs, int de
         const char *dep = mc_lib_dep_of(idx, k);
         if (!dep) continue;
         char cand[1024];
-        int found = dep_try(dir, dep, cand, sizeof cand);
+        int found = find_lib_in_dir(dir, dep, cand, sizeof cand);
         for (int d = 0; !found && d < nlibdirs; d++)
-            found = dep_try(libdirs[d], dep, cand, sizeof cand);
+            found = find_lib_in_dir(libdirs[d], dep, cand, sizeof cand);
         if (!found) {
             fprintf(stderr, "error: library \"%s\" depends on \"%s\", which was not found",
                     file, dep);
@@ -247,7 +298,7 @@ static int load_library(const char *arg, const char **libdirs, int nlibdirs)
     /* 目录形式：与依赖查找同一套命名规则（`demo.lib.libmath` / `demo/lib/libmath` / `libmath`，
      * 各配 ``/`.o`/`.lib` 三种后缀）——系统库目录里通常只放末段名（如 `libmath.lib`） */
     for (int i = 0; i < nlibdirs; i++)
-        if (dep_try(libdirs[i], arg, cand, sizeof cand)) return load_one(cand, libdirs, nlibdirs, 0);
+        if (find_lib_in_dir(libdirs[i], arg, cand, sizeof cand)) return load_one(cand, libdirs, nlibdirs, 0);
     fprintf(stderr, "error: library \"%s\" not found", arg);
     for (int i = 0; i < nlibdirs; i++) fprintf(stderr, "%s%s", i ? ", " : " (searched: ", libdirs[i]);
     if (nlibdirs) fprintf(stderr, ")");

@@ -253,6 +253,11 @@ test-lib-sysdir: $(BIN)
 	$(BIN) --check --libdir build/libsys/empty1 --syslibdir build/libsys/empty2 --lib demo.lib.libmath tests/lib/app_libmath.mortise 2>&1 \
 	  | grep -q 'searched: build/libsys/empty1, build/libsys/empty2' \
 	  && echo "PASS(libsysdir): 查找顺序 = 私有目录 → 系统目录" || { echo "FAIL(libsysdir): 查找顺序不对"; fail=1; }; \
+	mkdir -p build/libsys/idx; \
+	cp build/libsys/sys/libmath.o build/libsys/idx/weird-name.o; \
+	$(BIN) --check --libdir build/libsys/idx --lib demo.lib.libmath tests/lib/app_libmath.mortise \
+	  && echo "PASS(libsysdir): 库文件可任意命名（按元数据规范路径索引）" \
+	  || { echo "FAIL(libsysdir): 按规范路径索引未生效（只按文件名猜）"; fail=1; }; \
 	$(BIN) --obj --syslibdir build/libsys/sys --lib demo.lib.libmath tests/lib/app_libmath.mortise -o build/libsys/app.o || { echo "FAIL(libsysdir): emit app"; fail=1; }; \
 	if [ $$fail = 0 ]; then \
 	  ld -e _start -o build/libsys/app.elf build/libsys/app.o build/libsys/sys/libmath.o 2>/dev/null || { echo "FAIL(libsysdir): link"; fail=1; }; \

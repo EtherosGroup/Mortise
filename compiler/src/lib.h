@@ -16,6 +16,10 @@
  * 同一个文件重复加载会被忽略（按规范化后的路径去重） */
 int mc_lib_load(const char *path, char *errbuf, size_t errlen);
 
+/* 只读一个库文件的规范路径（元数据 `path` 行），不注册该库 —— 供按规范路径索引目录用
+ * 返回 1 命中、0 该文件不是库/没有 path 行、-1 读文件失败 */
+int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, size_t errlen);
+
 /* 已加载库的条数（0 = 没有库 → 行为与阶段 1 完全一致） */
 int mc_lib_loaded(void);
 int mc_lib_count(void);
