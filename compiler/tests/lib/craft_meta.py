@@ -197,6 +197,45 @@ def main():
                "aparam tag char[] d\n"
                "fn test$orphanaparam$f public test orphanaparam f s32 0")
 
+    # 19) 同一个 `ann` 下的**第二个** `aparam` → 走"追加到参数链尾"的分支
+    write_meta("two_aparam.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.twoaparam\n"
+               "unit t\n"
+               "ann public test.lib t Marked 2\n"
+               "aparam a s32\n"
+               "aparam b s32\n"
+               "fn test$twoaparam$f public test twoaparam f s32 0")
+
+    # 20) 同一个类出现两个 `ctor` → 必须报"多个构造器"
+    write_meta("two_ctors.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.twocctors\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "mth A ctor A 1 A 1 s32 0 public\n"
+               "mth A ctor A 2 A 2 s32 0 public\n"
+               "fn test$twocctors$f public test twocctors f s32 0")
+
+    # 21) `from` 成员（元数据不记源码变量名 → from_var = NULL，并走成员链尾追加）
+    write_meta("from_member.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.frommem\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "mth A from __from 1 A___from s32 0 public\n"
+               "fn test$frommem$f public test frommem f s32 0")
+
+    # 22) 元数据行超过 1024 字节 → 必须报错（只在基对象的 `.mortise` 节够大时生成；
+    #     小节的基对象放不下，跳过）
+    if meta["size"] >= 1100:
+        write_meta("overlong_line.o",
+                   "MORTISE 1 x86_64 little\n"
+                   "path test.overlong\n"
+                   "unit t\n"
+                   "fn test$overlong$f public test overlong f s32 0\n"
+                   + "x" * 1100)
+
     # 18) `fld` 行的偏移/大小不合理（超出 `1 << 20` 的允许范围）
     write_meta("badlayout.o",
                "MORTISE 1 x86_64 little\n"

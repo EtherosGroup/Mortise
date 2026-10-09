@@ -636,7 +636,11 @@ test-lib-robust: $(BIN)
 	            "orphan_aparam:orphan 'aparam'" \
 	            "orphan_enumc:orphan 'enumc'" \
 	            "badsuffix:semantic check passed" \
-	            "badlayout:implausible field layout"; do \
+	            "badlayout:implausible field layout" \
+	            "two_aparam:semantic check passed" \
+	            "from_member:semantic check passed" \
+	            "two_ctors:more than one constructor" \
+	            "overlong_line:metadata line too long"; do \
 	  name=$${case%%:*}; want=$${case#*:}; \
 	  out=$$($(BIN) --check --lib build/librobust/$$name.o build/librobust/app.mortise 2>&1); rc=$$?; \
 	  if [ $$rc = 139 ]; then echo "FAIL(librob): $$name 把编译器打崩（SIGSEGV）"; fail=1; \
