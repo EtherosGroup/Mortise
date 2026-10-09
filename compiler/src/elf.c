@@ -253,7 +253,10 @@ static int parse_oper(const char *s, struct oper *o)
         if (errno == ERANGE)
             g_imm_overflow = 1;
         o->type = OT_IMM;
-        o->imm = neg ? -(int64_t)uv : (int64_t)uv;
+        /* 取负走**无符号**运算：`-(int64_t)uv` 在 uv == 2^63（即源码里的 -9223372036854775808）时
+         * 是对 INT64_MIN 取负 → UB（UBSan 实测报 "negation … cannot be represented"）
+         * 无符号取负得到同一位置模式，且没有未定义行为 */
+        o->imm = neg ? (int64_t)(0ULL - uv) : (int64_t)uv;
         return 0;
     }
     /* 内存 */

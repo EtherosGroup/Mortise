@@ -409,10 +409,21 @@ check-asan:
 	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
 	    ./build/mortisec-asan --emit $$files >/dev/null 2>>$$log; \
 	done; \
+	mkdir -p build/asm; \
+	$(CC) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -std=c11 -Isrc \
+	  tests/elf_asm_harness.c src/elf.c -o build/asm/harness-asan \
+	  || { echo "FAIL(asan-asm): 构建 ASan 夹具失败"; exit 1; }; \
+	for f in tests/asm/*.s; do \
+	  n=$$((n+1)); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    ./build/asm/harness-asan "$$f" build/asm/case.elf >>$$log 2>&1; \
+	done; \
+	python3 tests/tools/check-asm-parity.py --harness build/asm/harness-asan >>$$log 2>&1 \
+	  || { echo "FAIL(asan-asm): 一致性用例里出现 sanitizer 报告"; tail -10 $$log; exit 1; }; \
 	if grep -q "AddressSanitizer\|runtime error" $$log; then \
-	  echo "FAIL(asan): $$n 个输入里有 sanitizer 报告，见 $$log"; head -20 $$log; exit 1; \
+	  echo "FAIL(asan): $$n 个输入（含 tests/asm/*.s 与一致性用例）里有 sanitizer 报告，见 $$log"; head -20 $$log; exit 1; \
 	fi; \
-	echo "PASS(asan): $$n 个输入无 sanitizer 报告"
+	echo "PASS(asan): $$n 个输入无 sanitizer 报告（含内置汇编器路径）"
 
 # ---- 阶段 3 产物形态回归（规范 15.4.3）：`.lib` = 单一 ET_DYN + `.mortise` ----
 # `--shared` 产出共享对象：节 = .text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise + .rela.dyn；

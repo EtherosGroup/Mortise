@@ -12,13 +12,13 @@
 
 退出码：0 全部一致；1 有未解释的分歧
 """
+import argparse
 import os
-import re
 import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-HARNESS = os.path.join(ROOT, "build", "asm", "harness")
+HARNESS = os.path.join(ROOT, "build", "asm", "harness")   # 可被 --harness 覆盖（如 ASan 版本）
 WORK = "/tmp/mortise-asm-parity"
 CASES = os.path.join(ROOT, "tests", "asm", "parity_cases.txt")
 
@@ -26,9 +26,10 @@ PROLOGUE = "    .intel_syntax noprefix\n    .global _start\n_start:\n"
 EPILOGUE = "    mov edi, 0\n    mov eax, 60\n    syscall\n"
 
 
-def build_harness():
-    os.makedirs(os.path.dirname(HARNESS), exist_ok=True)
-    cmd = ["gcc", "-std=c11", "-O1", "-Isrc", "tests/elf_asm_harness.c", "src/elf.c", "-o", HARNESS]
+def build_harness(target, asan):
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    cmd = ["gcc", "-std=c11", "-O1"] + (["-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if asan else []) + \
+          ["-Isrc", "tests/elf_asm_harness.c", "src/elf.c", "-o", target]
     p = subprocess.run(cmd, cwd=ROOT, capture_output=True)
     if p.returncode != 0:
         print("无法构建夹具（gcc/elf.c）：", p.stderr.decode("utf-8", "replace")[:200])
@@ -45,26 +46,42 @@ def cases():
             yield (line[1:].strip() if known else line), known
 
 
-def one(ins):
-    """返回 (内置接受?, gcc 接受?, 内置报错文本)"""
+def one(ins, harness, asan):
+    """返回 (内置接受?, gcc 接受?, 内置报错文本, sanitizer 报告?)"""
     os.makedirs(WORK, exist_ok=True)
     s_path = os.path.join(WORK, "case.s")
     with open(s_path, "w", encoding="utf-8") as fh:
         fh.write(PROLOGUE + "    " + ins + "\n" + EPILOGUE)
-    h = subprocess.run([HARNESS, s_path, os.path.join(WORK, "case.elf")], capture_output=True)
+    env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=0", UBSAN_OPTIONS="halt_on_error=0")
+    h = subprocess.run([harness, s_path, os.path.join(WORK, "case.elf")], capture_output=True, env=env)
     g = subprocess.run(["gcc", "-c", s_path, "-o", os.path.join(WORK, "case.o")], capture_output=True)
-    return (h.returncode == 0, g.returncode == 0, h.stderr.decode("utf-8", "replace").strip()[:70])
+    err = h.stderr.decode("utf-8", "replace")
+    return (h.returncode == 0, g.returncode == 0, err.strip()[:70], "AddressSanitizer" in err or "runtime error" in err)
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--harness", default=HARNESS,
+                    help="汇编器夹具路径（用 ASan 版本时 sanitizer 报告直接算失败）")
+    ap.add_argument("--asan", action="store_true", help="用 ASan+UBSan 重新构建夹具后再跑")
+    args = ap.parse_args()
+    target = args.harness
+    if args.asan:
+        build_harness(target, True)
+    if not os.path.exists(target):
+        build_harness(target, False)
     if not os.path.exists(CASES):
         print("缺用例文件", CASES)
         return 1
-    build_harness()
     total = diverged = unexplained = 0
     for ins, known in cases():
         total += 1
-        ok_b, ok_g, err_b = one(ins)
+        ok_b, ok_g, err_b, san = one(ins, target, args.asan)
+        if san:
+            print("★sanitizer 报告（%s）：%s" % (os.path.basename(target), ins))
+            print("   ", err_b)
+            unexplained += 1
+            continue
         if ok_b == ok_g:
             if known:
                 print("已知分歧已不复存在：", ins)
