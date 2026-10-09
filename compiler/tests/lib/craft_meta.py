@@ -172,6 +172,39 @@ def main():
                "fld A x 8 4 s32\n"
                "  param f64")
 
+    # 12) ELF 头不是 ELF64 little-endian（外部输入可能是 32 位/大端对象）
+    b = bytearray(raw)
+    b[4] = 1                                   # ELFCLASS32
+    open(os.path.join(outdir, "badclass.o"), "wb").write(b)
+
+    # 13) 节头表整体不成立（偏移为 0）
+    b = bytearray(raw)
+    struct.pack_into("<Q", b, 40, 0)           # e_shoff = 0
+    open(os.path.join(outdir, "badsht.o"), "wb").write(b)
+
+    # 14) 元数据声明的目标架构不是 x86_64
+    write_meta("badarch.o",
+               "MORTISE 1 aarch64 little\n"
+               "path test.badarch\n"
+               "unit t\n"
+               "fn test$badarch$f public test badarch f s32 0")
+
+    # 15) `aparam` 前面没有 `ann`（orphan 'aparam'）
+    write_meta("orphan_aparam.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.orphanaparam\n"
+               "unit t\n"
+               "aparam tag char[] d\n"
+               "fn test$orphanaparam$f public test orphanaparam f s32 0")
+
+    # 16) `enumc` 指向一个不存在的类（orphan 'enumc' line）
+    write_meta("orphan_enumc.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.orphanenumc\n"
+               "unit t\n"
+               "enumc NoSuchClass Red 1\n"
+               "fn test$orphanenumc$f public test orphanenumc f s32 0")
+
 
 if __name__ == "__main__":
     main()

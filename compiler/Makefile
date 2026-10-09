@@ -630,6 +630,17 @@ test-lib-robust: $(BIN)
 	$(BIN) --check --lib build/librobust/orphan_aext.o build/librobust/app.mortise 2>&1 | grep -q "orphan 'aext'" \
 	  && echo "PASS(librob): 孤立 aext 被干净拒绝" \
 	  || { echo "FAIL(librob): 孤立 aext 未被拒绝"; fail=1; }; \
+	for case in "badclass:unsupported ELF class/endianness" \
+	            "badsht:bad section header table" \
+	            "badarch:library targets" \
+	            "orphan_aparam:orphan 'aparam'" \
+	            "orphan_enumc:orphan 'enumc'"; do \
+	  name=$${case%%:*}; want=$${case#*:}; \
+	  out=$$($(BIN) --check --lib build/librobust/$$name.o build/librobust/app.mortise 2>&1); rc=$$?; \
+	  if [ $$rc = 139 ]; then echo "FAIL(librob): $$name 把编译器打崩（SIGSEGV）"; fail=1; \
+	  elif echo "$$out" | grep -q "$$want"; then echo "PASS(librob): $$name（$$want）"; \
+	  else echo "FAIL(librob): $$name 期望 '$$want'，实际：$$out"; fail=1; fi; \
+	done; \
 	mkdir -p build/librobust/odd; \
 	rm -f build/librobust/odd/fifo build/librobust/odd/link; \
 	mkfifo build/librobust/odd/fifo 2>/dev/null || true; \
