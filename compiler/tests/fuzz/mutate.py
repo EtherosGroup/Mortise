@@ -54,13 +54,31 @@ def pick_body_line(lines, rnd):
     return rnd.choice(cands) if cands else -1
 
 
+DECL_HINTS = ("public", "self ", "final", "override", "class ", "interface ", "enum ", "=", "(")
+TYPE_TOKENS = ("s32", "u8", "s64", "f32", "f64", "u32", "usize", "ssize", "u16", "s8")
+
+
+def pick_decl_line(lines, rnd):
+    """挑一行「像是声明」的行：字段 / 方法签名 / 变量声明
+
+    语句层面的策略（`pick_body_line`）碰不到 **可见性修饰符**（`public`/`self`，写在成员上）
+    与**借用修饰符**（`final Foo&`）—— 那两类要走访问检查与所有权/借用检查分支
+    """
+    cands = [i for i, l in enumerate(lines)
+             if l.strip() and not l.strip().startswith(("package", "namespace", "import", "library", "//", "/*"))
+             and not l.strip().startswith(("{", "}"))
+             and any(h in l for h in DECL_HINTS)]
+    return rnd.choice(cands) if cands else -1
+
+
 def mutate_deep(text, rnd):
     """温和变异：只动函数体里的语句（删/复制/换标识符/换字面量），更容易进到 sema / codegen"""
     lines = text.split("\n")
     i = pick_body_line(lines, rnd)
     if i < 0:
         return mutate(text, rnd)
-    kind = rnd.choice(["del_stmt", "dup_stmt", "rename_ident", "swap_oper", "drop_paren", "lit", "swap_type"])
+    kind = rnd.choice(["del_stmt", "dup_stmt", "rename_ident", "swap_oper", "drop_paren", "lit", "swap_type",
+                       "swap_vis", "drop_borrow"])
     if kind == "del_stmt":
         del lines[i]
     elif kind == "dup_stmt":
@@ -86,6 +104,30 @@ def mutate_deep(text, rnd):
             if a in lines[i]:
                 lines[i] = lines[i].replace(a, b, 1)
                 break
+    elif kind == "swap_vis":
+        # 可见性修饰符（`public` / 无修饰符=同 package / `private` / `self`=同文件，规范 6.2）
+        j = pick_decl_line(lines, rnd)
+        if j >= 0:
+            l = lines[j]
+            if "public " in l:
+                lines[j] = l.replace("public ", "self ", 1)
+            elif "self " in l:
+                lines[j] = l.replace("self ", "", 1)
+            elif "private " in l:
+                lines[j] = l.replace("private ", "public ", 1)
+            else:
+                lines[j] = l.replace(" ", " public ", 1)
+    elif kind == "drop_borrow":
+        # 借用/所有权修饰符：`final T& x` → `T& x` → `T x`（走所有权与借用检查分支）
+        j = pick_decl_line(lines, rnd)
+        if j >= 0:
+            l = lines[j]
+            if "final " in l:
+                lines[j] = l.replace("final ", "", 1)
+            elif "&" in l:
+                lines[j] = l.replace("&", "", 1)
+            elif "*" in l:
+                lines[j] = l.replace("*", "", 1)
     return "\n".join(lines), "deep:" + kind
 
 
