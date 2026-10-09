@@ -2209,9 +2209,20 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                 struct mc_class *gc = (struct mc_class *)cs->node;
                 if (gc->generics) for (struct mc_node *p = gc->generics->params; p; p = p->next) want++;
                 for (struct mc_node *a = t->generics->params; a; a = a->next) { got++; resolve_type(s, ((struct mc_param *)a)->type); }
-                if (want != got)
-                    sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
-                             t->name, want, got);
+                if (want != got) {
+                    /* 来自 `.lib` 元数据的类是外部声明：元数据只带布局与签名，**不带泛型参数表、也不带泛型体**
+                     * 只补参数表会让错误推迟到链接期（undefined symbol），所以这里直接说清为什么、怎么办 */
+                    if (gc->base.is_external)
+                        sema_err(s, t->base.loc,
+                                 "cannot instantiate generic class '%s' from library metadata: the library was "
+                                 "compiled without this instantiation, and its type parameters are not recorded; "
+                                 "compile the library source instead (pass the .mor as an input, or make the "
+                                 "source newer than the installed .lib so source priority applies)",
+                                 t->name);
+                    else
+                        sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
+                                 t->name, want, got);
+                }
             }
         }
     } else {
@@ -3818,7 +3829,13 @@ static void check_annot_uses(struct mc_sema *s, const struct mc_node *uses)
         else if (find_sym(s->cur, au->name))
             sema_err(s, a->loc, "'%s' is not an annotation", au->name);
         else
-            sema_err(s, a->loc, "unknown annotation '@%s'", au->name);
+            /* 库元数据目前没有注解表：已加载库时把这一点说清楚，并给出可行做法 */
+            if (mc_lib_loaded())
+                sema_err(s, a->loc, "unknown annotation '@%s' (library metadata does not carry annotation "
+                                    "declarations yet; compile the library source instead)",
+                         au->name);
+            else
+                sema_err(s, a->loc, "unknown annotation '@%s'", au->name);
     }
 }
 

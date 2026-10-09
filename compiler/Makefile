@@ -123,6 +123,28 @@ test-lib-source: $(BIN)
 	$(BIN) --check build/libsrc/bad.mortise 2>&1 | grep -q 'cannot resolve import' \
 	  && echo "PASS(libsrc): 无人提供的 import 仍是编译期错误" \
 	  || { echo "FAIL(libsrc): 缺库未报错"; fail=1; }; \
+	rm -rf build/libsrc/gap; mkdir -p build/libsrc/gap/proj; \
+	printf 'package demo.lib;\nlibrary namespace gapgen;\npublic class Box<T> {\n  public T v;\n  public Box(T x) { this.v = x; }\n  public T get() { return this.v; }\n}\n' > build/libsrc/gap/proj/lib_gen.mortise; \
+	printf 'package demo.lib;\nlibrary namespace gapann;\npublic annotation Marked { char[] tag; }\npublic s32 twice(s32 x) { return x + x; }\n' > build/libsrc/gap/proj/lib_ann.mortise; \
+	printf 'package demo.app;\nimport demo.lib.gapgen::*;\ns32 main() { Box<s32> b = new Box<s32>(7); return b.get(); }\n' > build/libsrc/gap/proj/app_gen.mortise; \
+	printf 'package demo.app;\nimport demo.lib.gapann::*;\n@Marked(tag = "v1") class W { public s32 n; }\ns32 main() { return twice(3); }\n' > build/libsrc/gap/proj/app_ann.mortise; \
+	$(BIN) --obj build/libsrc/gap/proj/lib_gen.mortise -o build/libsrc/gap/proj/lib_gen.o; \
+	$(BIN) --obj build/libsrc/gap/proj/lib_ann.mortise -o build/libsrc/gap/proj/lib_ann.o; \
+	sleep 1; touch build/libsrc/gap/proj/lib_gen.o build/libsrc/gap/proj/lib_ann.o; \
+	$(BIN) --check build/libsrc/gap/proj/app_gen.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
+	  && echo "PASS(libsrc): 从库元数据实例化泛型 → 可操作诊断（元数据只有布局/签名）" \
+	  || { echo "FAIL(libsrc): 泛型跨库诊断不对"; fail=1; }; \
+	$(BIN) --check build/libsrc/gap/proj/app_ann.mortise 2>&1 | grep -q 'does not carry annotation declarations' \
+	  && echo "PASS(libsrc): 库注解没进元数据 → 可操作诊断" \
+	  || { echo "FAIL(libsrc): 注解跨库诊断不对"; fail=1; }; \
+	sleep 1; touch build/libsrc/gap/proj/lib_gen.mortise build/libsrc/gap/proj/lib_ann.mortise; \
+	$(BIN) --obj build/libsrc/gap/proj/app_gen.mortise -o build/libsrc/gap/app_gen.o \
+	  && ld -e _start -o build/libsrc/gap/app_gen.elf build/libsrc/gap/app_gen.o 2>/dev/null && ./build/libsrc/gap/app_gen.elf; got=$$?; \
+	[ "$$got" = "7" ] && echo "PASS(libsrc): 源码比库新 → 泛型实例化可用 (exit $$got)" \
+	  || { echo "FAIL(libsrc): 源码优先下泛型应得 7，实得 $$got"; fail=1; }; \
+	$(BIN) --check build/libsrc/gap/proj/app_ann.mortise | grep -q 'semantic check passed' \
+	  && echo "PASS(libsrc): 源码比库新 → 库注解可用" \
+	  || { echo "FAIL(libsrc): 源码优先下注解应通过"; fail=1; }; \
 	exit $$fail
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
