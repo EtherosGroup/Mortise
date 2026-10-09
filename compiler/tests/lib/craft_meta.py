@@ -197,6 +197,15 @@ def main():
                "aparam tag char[] d\n"
                "fn test$orphanaparam$f public test orphanaparam f s32 0")
 
+    # 18) `fld` 行的偏移/大小不合理（超出 `1 << 20` 的允许范围）
+    write_meta("badlayout.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.badlayout\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 0 0\n"
+               "fld A x 99999999 4 s32\n"
+               "fn test$badlayout$f public test badlayout f s32 0")
+
     # 17) 元数据类型串带**未知后缀**（既非 `[]` 也非 `*`/`&`）→ 读取器必须保守跳过，
     #     不静默改变类型（lib.c 的 `else p++;` 分支）
     write_meta("badsuffix.o",

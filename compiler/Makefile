@@ -635,13 +635,24 @@ test-lib-robust: $(BIN)
 	            "badarch:library targets" \
 	            "orphan_aparam:orphan 'aparam'" \
 	            "orphan_enumc:orphan 'enumc'" \
-	            "badsuffix:semantic check passed"; do \
+	            "badsuffix:semantic check passed" \
+	            "badlayout:implausible field layout"; do \
 	  name=$${case%%:*}; want=$${case#*:}; \
 	  out=$$($(BIN) --check --lib build/librobust/$$name.o build/librobust/app.mortise 2>&1); rc=$$?; \
 	  if [ $$rc = 139 ]; then echo "FAIL(librob): $$name 把编译器打崩（SIGSEGV）"; fail=1; \
 	  elif echo "$$out" | grep -q "$$want"; then echo "PASS(librob): $$name（$$want）"; \
 	  else echo "FAIL(librob): $$name 期望 '$$want'，实际：$$out"; fail=1; fi; \
 	done; \
+	dd if=/dev/zero of=build/librobust/huge.o bs=1 count=0 seek=68157440 2>/dev/null; \
+	  : > build/librobust/empty.o; \
+	  out=$$($(BIN) --check --lib build/librobust/huge.o build/librobust/app.mortise 2>&1); \
+	  echo "$$out" | grep -q 'library file too large' \
+	    && echo "PASS(librob): 超大库文件（>64MiB）按路径加载被拒绝" \
+	    || { echo "FAIL(librob): 超大库文件未被拒绝：$$out"; fail=1; }; \
+	  out=$$($(BIN) --check --lib build/librobust/empty.o build/librobust/app.mortise 2>&1); \
+	  echo "$$out" | grep -q 'empty or implausibly large' \
+	    && echo "PASS(librob): 空库文件被拒绝" \
+	    || { echo "FAIL(librob): 空库文件未被拒绝：$$out"; fail=1; }; \
 	mkdir -p build/librobust/odd; \
 	rm -f build/librobust/odd/fifo build/librobust/odd/link; \
 	mkfifo build/librobust/odd/fifo 2>/dev/null || true; \
