@@ -1,0 +1,22 @@
+/* body_mutates_this 的语句种类遍历：非变异的各类语句在前、变异在**最后**
+ * —— 因为该遍历一旦发现变异就返回 1，所以这样能一次走完 IF/WHILE/FOR/
+ * FOREACH/SWITCH/CASE/TRY/CATCH/BLOCK，最后在赋值处报错 */
+class Foo {
+    public s32 value;
+    public Foo(s32 v) { this.value = v; }
+    public void touch(s32 k) {
+        if (k > 0) { s32 a = 1; }
+        while (k > 1) { s32 b = 2; }
+        for (s32 i = 0; i < 2; i = i + 1) { s32 c = 3; }
+        s32[] arr = new s32[2];
+        foreach (s32 v in arr) { s32 d = 4; }
+        switch (k) {
+            case 0: { s32 e = 5; break; }
+            default: break;
+        }
+        try { s32 f = 6; } catch (...) { s32 g = 7; }
+        this.value = 99;
+    }
+}
+void mut(final Foo& f) { f.touch(1); }
+s32 main() { Foo a = new Foo(1); mut(a); return a.value; }
