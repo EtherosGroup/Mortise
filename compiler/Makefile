@@ -317,6 +317,27 @@ test-lib-consume: $(BIN)
 	  ./build/libconsume/inh2.elf; got=$$?; wanti2=$$(cat tests/lib/app_libinherit.exit); \
 	  if [ "$$got" = "$$wanti2" ]; then echo "PASS(lib2gcc): app_libinherit (exit $$got)"; else echo "FAIL(lib2gcc): inherit exit $$got, want $$wanti2"; fail=1; fi; \
 	fi; \
+	$(BIN) --obj --lib build/libconsume/lib_math.o tests/lib/app_extend_external.mortise -o build/libconsume/ext.o || { echo "FAIL(lib2): emit extend app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libconsume/ext.elf build/libconsume/ext.o build/libconsume/lib_math.o 2>/dev/null || { echo "FAIL(lib2): link extend"; fail=1; }; \
+	  ./build/libconsume/ext.elf; got=$$?; wante=$$(cat tests/lib/app_extend_external.exit); \
+	  if [ "$$got" = "$$wante" ]; then echo "PASS(lib2): app_extend_external --obj (exit $$got)"; else echo "FAIL(lib2): extend exit $$got, want $$wante"; fail=1; fi; \
+	fi; \
+	$(BIN) --emit --lib build/libconsume/lib_math.o tests/lib/app_extend_external.mortise > build/libconsume/ext.s || { echo "FAIL(lib2gcc): emit extend"; fail=1; }; \
+	sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' build/libconsume/ext.s; \
+	gcc -c build/libconsume/ext.s -o build/libconsume/ext_gcc.o 2>/dev/null || { echo "FAIL(lib2gcc): gcc -c extend"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libconsume/ext2.elf build/libconsume/ext_gcc.o build/libconsume/lib_math_gcc.o 2>/dev/null || { echo "FAIL(lib2gcc): link extend"; fail=1; }; \
+	  ./build/libconsume/ext2.elf; got=$$?; wante2=$$(cat tests/lib/app_extend_external.exit); \
+	  if [ "$$got" = "$$wante2" ]; then echo "PASS(lib2gcc): app_extend_external (exit $$got)"; else echo "FAIL(lib2gcc): extend gcc exit $$got, want $$wante2"; fail=1; fi; \
+	fi; \
+	$(BIN) --obj tests/lib/lib_enum.mortise -o build/libconsume/lib_enum.o || { echo "FAIL(lib2): emit lib_enum"; fail=1; }; \
+	$(BIN) --obj --lib build/libconsume/lib_enum.o tests/lib/app_lib_derived.mortise -o build/libconsume/der.o || { echo "FAIL(lib2): emit derived app"; fail=1; }; \
+	if [ $$fail = 0 ]; then \
+	  ld -e _start -o build/libconsume/der.elf build/libconsume/der.o build/libconsume/lib_enum.o 2>/dev/null || { echo "FAIL(lib2): link derived"; fail=1; }; \
+	  ./build/libconsume/der.elf; got=$$?; wantd=$$(cat tests/lib/app_lib_derived.exit); \
+	  if [ "$$got" = "$$wantd" ]; then echo "PASS(lib2): app_lib_derived（库内继承合并）exit $$got"; else echo "FAIL(lib2): derived exit $$got, want $$wantd"; fail=1; fi; \
+	fi; \
 	$(BIN) --check --lib build/libconsume/nope.o $$base.mortise > /dev/null 2>&1 && { echo "FAIL(lib2): 缺库必须编译期报错"; fail=1; }; \
 	$(BIN) --elf --lib build/libconsume/lib_math.o $$base.mortise > /dev/null 2>&1 && { echo "FAIL(lib2): --elf 必须拒绝与库链接（应提示用 --obj + ld）"; fail=1; }; \
 	gcc -c tests/lib/caller.s -o build/libconsume/nometa.o 2>/dev/null; \

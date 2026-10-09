@@ -1,0 +1,12 @@
+/* 库里的类**继承库里的另一个类**（`libenum` 的 `Derived extends Base`）：
+ * 消费方加载该库时，外部类 `Derived` 需要与同样来自库的父类 `Base` **合并**
+ * 字段与虚方法（collect_external_classes 的 base 合并分支） */
+package demo.app;
+import demo.lib.libenum::*;
+
+s32 main(char** args) {
+    Derived d = new Derived();
+    d.v = 3;
+    d.w = 4;
+    return d.v + d.w;
+}
