@@ -1,0 +1,49 @@
+# stdlib —— Mortise 随附标准库
+
+目前只有规范 §3.5 / §16.2 定义的 `mortise.lang.String`
+
+| 文件 | 内容 |
+| --- | --- |
+| `mortise/lang/String.mortise` | `public final class String`：`char[]` 互转（`from` / `transform`）、`length` / `empty` / `at` / `equals` / `equalsChars` / `concat` / `startsWith` |
+
+## 用法
+
+与其他单元一起编译（`.lib` 分发时用 `--obj` + `--lib`）：
+
+```
+cd compiler
+./build/mortisec --check ../stdlib/mortise/lang/String.mortise your_app.mortise
+./build/mortisec --elf   ../stdlib/mortise/lang/String.mortise your_app.mortise -o app.elf
+./build/mortisec --obj   ../stdlib/mortise/lang/String.mortise -o String.o
+```
+
+应用侧：
+
+```mortise
+package app;
+
+import mortise.lang.std::String;
+
+s32 main(char** args) {
+    String s = "hello";          /* from char[] */
+    char[] chars = s;            /* transform char[] */
+    String t = s.concat(s);
+    if (t.length() != 10) return 1;
+    return 0;
+}
+```
+
+## 回归
+
+```
+cd compiler && make test-stdlib     # tests/stdlib/*.files，两条代码路径
+```
+
+`tests/stdlib/string.files` 列出参与联编的文件（路径相对 `compiler/`），`string.main` 是驱动器，期望退出码写在 `.exit`
+
+## 实现约束
+
+- `from <类型>` 必须带源变量名：`from char[] value`，省略名字是 parse error
+- 按值传递拥有类会移动实参：只读参数写 `final String&`
+- 隐式 `from char[]` 只作用于初始化与赋值，不作用于借用形参（用 `equalsChars` 或先绑定变量）
+- 字符串缓冲用拥有类型 `char[]`，对象析构时自动释放；规范 §16.2 示意版用的是 `char[]*` + `memory::alloc/free`

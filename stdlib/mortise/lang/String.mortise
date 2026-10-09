@@ -1,0 +1,112 @@
+/*
+ * mortise.lang.String —— 标准库字符串类（规范 7.6 / 16.2）
+ *
+ * 内部用 `char[]` 持有**自己的堆缓冲**（规范 16.2 的示意版本用 `char[]*` + memory::alloc/free 手动管理；
+ * 这里改用拥有类型数组，由编译器在对象析构时自动释放，语义等价且不会漏 free）
+ *
+ * 与 char[] 的互转按规范 7.11：`from char[]` 构造、`transform char[]` 取值
+ */
+
+package mortise.lang;
+
+library namespace std;
+
+public final class String {
+    self char[] buf;      /* 自己的缓冲，尾部留一个 0（C 风格终止符） */
+    self s32 len;         /* 字符数（不含终止符） */
+
+    /* 有效字符数：遇到 '\0' 停（数组里可能带 C 风格终止符，正常是末元素） */
+    private s32 countChars(char[] v) {
+        s32 n = 0;
+        foreach (char c in v) {
+            if (c == '\0') { break; }
+            n = n + 1;
+        }
+        return n;
+    }
+
+    public String(char[] value) {
+        s32 n = this.countChars(value);
+        this.len = n;
+        this.buf = new char[n + 1];
+        s32 i = 0;
+        foreach (char c in value) {
+            if (i >= n) { break; }
+            this.buf[i] = c;
+            i = i + 1;
+        }
+        this.buf[n] = '\0';
+    }
+
+    /* 规范 7.11：char[] → String，用于 `String s = "text";` */
+    from char[] value {
+        return new String(value);
+    }
+
+    /* 规范 7.11：String → char[]，用于 `char[] t = s;`（返回内部缓冲的借用视图） */
+    transform char[] {
+        return this.buf;
+    }
+
+    public s32 length() {
+        return this.len;
+    }
+
+    public bool empty() {
+        return this.len == 0;
+    }
+
+    /* 越界返回 '\0'（与 --bounds-check 关闭时的确定性行为一致） */
+    public char at(s32 i) {
+        if (i < 0 || i >= this.len) return '\0';
+        return this.buf[i];
+    }
+
+    public bool equals(final String& other) {
+        if (this.len != other.len) return false;
+        s32 i = 0;
+        while (i < this.len) {
+            if (this.buf[i] != other.buf[i]) return false;
+            i = i + 1;
+        }
+        return true;
+    }
+
+    /* 隐式 `from char[]` 只作用于初始化/赋值，不作用于借用形参 → 与 char[] 比较用这个 */
+    public bool equalsChars(char[] other) {
+        if (this.countChars(other) != this.len) return false;
+        s32 i = 0;
+        foreach (char c in other) {
+            if (c != this.buf[i]) return false;
+            i = i + 1;
+        }
+        return true;
+    }
+
+    public String concat(final String& other) {
+        s32 n = this.len + other.len;
+        char[] merged = new char[n + 1];
+        s32 i = 0;
+        while (i < this.len) {
+            merged[i] = this.buf[i];
+            i = i + 1;
+        }
+        s32 j = 0;
+        while (j < other.len) {
+            merged[this.len + j] = other.buf[j];
+            j = j + 1;
+        }
+        merged[n] = '\0';
+        return new String(merged);
+    }
+
+    public bool startsWith(final String& prefix) {
+        if (prefix.len > this.len) return false;
+        s32 i = 0;
+        while (i < prefix.len) {
+            if (this.buf[i] != prefix.buf[i]) return false;
+            i = i + 1;
+        }
+        return true;
+    }
+}

@@ -87,7 +87,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
+test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
@@ -178,6 +178,29 @@ test-lib-consume: $(BIN)
 	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
 	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	exit $$fail
+
+# ---- 标准库（stdlib/）回归：.files 里的路径相对 compiler/，两条代码路径都跑 ----
+test-stdlib: $(BIN)
+	@fail=0; \
+	for lf in tests/stdlib/*.files; do \
+	  base=$${lf%.files}; \
+	  [ -f "$$base.exit" ] || { echo "SKIP(stdlib): $$lf (no .exit)"; continue; }; \
+	  want=$$(cat "$$base.exit"); \
+	  srcs=$$(cat "$$lf"); \
+	  ./$(BIN) --elf $$srcs -o "$$base.elf" >/dev/null 2>&1 \
+	    || { echo "FAIL(stdlib): $$lf (elf)"; fail=1; continue; }; \
+	  chmod +x "$$base.elf"; ./"$$base.elf"; got=$$?; \
+	  if [ "$$got" != "$$want" ]; then echo "FAIL(stdlib): $$lf (elf exit $$got, want $$want)"; fail=1; continue; fi; \
+	  ./$(BIN) --emit $$srcs > "$$base.s" 2>&1 \
+	    || { echo "FAIL(stdlib): $$lf (emit)"; fail=1; continue; }; \
+	  sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' "$$base.s"; \
+	  gcc -c "$$base.s" -o "$$base.o" 2>/dev/null && ld -o "$$base.elf2" "$$base.o" 2>/dev/null \
+	    || { echo "FAIL(stdlib): $$lf (link)"; fail=1; continue; }; \
+	  ./"$$base.elf2"; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(stdlib): $$lf (exit $$got，两条路径)"; rm -f "$$base.s" "$$base.o" "$$base.elf" "$$base.elf2"; \
+	  else echo "FAIL(stdlib): $$lf (gcc 路径 exit $$got, want $$want)"; fail=1; fi; \
+	done; \
 	exit $$fail
 
 # ---- 内置汇编器直通回归：把 asm 文本直接交给 mc_elf_assemble 并按行为断言 ----
@@ -480,4 +503,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean
