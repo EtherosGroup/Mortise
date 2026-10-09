@@ -30,8 +30,8 @@ node docs/tools/check-examples.mjs
 | 块标记 | 要求 |
 | --- | --- |
 | ` ```mortise ` | `mortisec --check` 通过 |
-| ` ```mortise run ` | 先过 `--check`，再编译为 ELF 运行并报告退出码 |
-| ` ```mortise error ` | `--check` 必须报错，文档里附实际错误文本 |
+| ` ```mortise run ` | 先过 `--check`，再编译为 ELF 运行；退出码与 ` ```mortise run exit=N ` 或紧随其后的「实测退出码 N」**断言一致** |
+| ` ```mortise error ` | `--check` 必须报错，且块后引用的诊断文本（「第一条实测诊断」/「错误文本：`…`」）必须与实测一致；引用里的 `…` 按省略处理 |
 
 ## 权威来源与工具
 

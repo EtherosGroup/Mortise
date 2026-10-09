@@ -36,7 +36,7 @@ function blocks(path) {
     for (let i = 0; i < lines.length; i++) {
         const m = /^```(.*)$/.exec(lines[i]);
         if (m && info === null) { info = m[1].trim(); start = i + 1; buf = []; continue; }
-        if (m && info !== null) { out.push({ info, start, code: buf.join("\n") }); info = null; continue; }
+        if (m && info !== null) { out.push({ info, start, end: i, code: buf.join("\n") }); info = null; continue; }
         if (info !== null) buf.push(lines[i]);
     }
     return out;
@@ -57,6 +57,7 @@ const failures = [];
 
 for (const file of files) {
     const path = resolve(docsDir, file);
+    const mdLines = readFileSync(path, "utf8").split("\n");
     const list = blocks(path).filter((b) => /^mortise\b/.test(b.info));
     if (!list.length) continue;
     const lines = [];
@@ -72,7 +73,34 @@ for (const file of files) {
                 lines.push(`  ✗ L${b.start} error 示例未报错`);
             } else {
                 ok++;
-                lines.push(`  · L${b.start} error 示例：${(check.out.trim().split("\n")[0] || "").slice(0, 90)}`);
+                /* 文档通常在块后引用「第一条实测诊断」或行内「错误文本：`…`」：一并断言，
+                 * 防的是诊断消息改了、文档里的引用没跟上 */
+                const after = mdLines.slice(b.end + 1, b.end + 8);
+                let quoted = null;
+                for (let k = 0; k < after.length; k++) {
+                    const fence = /^```$/.exec(after[k].trim());
+                    if (fence && /^(sema|parse) error:/.test((after[k + 1] || "").trim())) {
+                        quoted = after[k + 1].trim();
+                        break;
+                    }
+                    const inline = /错误文本[：:]\s*`([^`]+)`/.exec(after[k]);
+                    if (inline) { quoted = inline[1].trim(); break; }
+                }
+                const first = check.out.trim().split("\n")[0] || "";
+                /* 文档里常用 `…` 省略文件路径之类的具体值：按片段顺序匹配 */
+                const hit = quoted
+                    ? quoted.split(/…|\.\.\./).map((p) => p.trim()).filter(Boolean)
+                          .reduce((pos, part) => {
+                              const at = check.out.indexOf(part, pos);
+                              return at < 0 ? -1 : at + part.length;
+                          }, 0) >= 0
+                    : true;
+                if (quoted && !hit) {
+                    failures.push(`${file}:${b.start} 实测诊断与文档引用的不一致\n    文档：${quoted}\n    实测：${first}`);
+                    lines.push(`  ✗ L${b.start} 实测诊断 ≠ 文档引用：${quoted.slice(0, 70)}`);
+                } else {
+                    lines.push(`  · L${b.start} error 示例：${first.slice(0, 90)}${quoted ? "（与文档引用一致）" : ""}`);
+                }
             }
             continue;
         }
@@ -91,14 +119,19 @@ for (const file of files) {
             }
             try { execFileSync("chmod", ["+x", elf]); } catch { /* 无 chmod 时忽略 */ }
             const r = run([elf]);
-            /* info 里写了 `exit=N` 就断言退出码：文档里「实测退出码 N」这类说法可机器核对 */
+            /* 退出码断言：info 里的 `exit=N` 优先；读块后正文的「实测退出码 N」
+             * 两者都让文档里的实测说法变成机器可核对，防的是「代码改了、文档没跟上」 */
             const want = /\bexit=(\d+)/.exec(tag);
-            if (want && r.code !== Number(want[1])) {
-                failures.push(`${file}:${b.start} 运行退出码 ${r.code}，文档标注 ${want[1]}`);
-                lines.push(`  ✗ L${b.start} 退出码 ${r.code} ≠ 标注 ${want[1]}`);
+            const after = mdLines.slice(b.end + 1, b.end + 4).join("\n");
+            const claim = /实测退出码\s*`?(\d+)`?/.exec(after);
+            const expect = want ? Number(want[1]) : claim ? Number(claim[1]) : null;
+            const from = want ? `exit=${want[1]}` : claim ? `正文「实测退出码 ${claim[1]}」` : null;
+            if (expect !== null && r.code !== expect) {
+                failures.push(`${file}:${b.start} 运行退出码 ${r.code}，文档写着 ${from}`);
+                lines.push(`  ✗ L${b.start} 退出码 ${r.code} ≠ 文档 ${from}`);
                 continue;
             }
-            lines.push(`  · L${b.start} 运行退出码 ${r.code}${want ? "（与标注一致）" : ""}`);
+            lines.push(`  · L${b.start} 运行退出码 ${r.code}${from ? `（与 ${from} 一致）` : ""}`);
         }
         ok++;
     }
