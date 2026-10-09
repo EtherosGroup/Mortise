@@ -21,9 +21,10 @@ function anchorsOf(file) {
     const text = readFileSync(file, "utf8");
     const set = new Set();
     for (const m of text.matchAll(/^#{1,6}\s+(.*)$/gm)) {
+        /* GitHub 的 slug 规则：去标点、每个空白换一个 '-'（连续空白保留为连续 '-'） */
         const slug = m[1].trim().toLowerCase()
-            .replace(/[^\p{L}\p{N}\s-]/gu, "")
-            .replace(/\s+/g, "-");
+            .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+            .replace(/\s/g, "-");
         set.add(slug);
     }
     return set;
