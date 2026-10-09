@@ -975,6 +975,13 @@ static char *filelocal_symname(const char *file, const char *name)
         stem[k++] = ok ? c : '_';   /* 其余字符（点/连字符/空格…）换成 '_'，符号名不能带它们 */
     }
     if (k == 0) { memcpy(stem, "unit", 5); k = 4; }
+    /* 符号名不能以数字开头：`9x.mortise` 的词干 mangle 成 `9x$helper` 后内置汇编器
+     * 报 `undefined symbol ''`（复核文档实测）→ 首位是数字时前置 '_' */
+    if (stem[0] >= '0' && stem[0] <= '9' && k + 1 < sizeof stem) {
+        memmove(stem + 1, stem, k + 1);
+        stem[0] = '_';
+        k++;
+    }
     stem[k] = '\0';
     size_t n = k + strlen(name) + 2;
     char *out = (char *)malloc(n);

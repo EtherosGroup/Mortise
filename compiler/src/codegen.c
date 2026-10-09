@@ -4390,14 +4390,6 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 struct cg_var *iv = add_var(f, "__i", 8, NULL, NULL);
                 store_var(b, bv);
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", iv->offset);
-                struct cg_var *nv = NULL;
-                if (is_runtime) {
-                    /* 长度 = [base-8]（堆块头存的元素个数） */
-                    nv = add_var(f, "__n", 8, NULL, NULL);
-                    bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
-                    braw(b, "    mov eax, [rax-8]\n");
-                    bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
-                }
                 /* foreach 的 `continue` 必须跳到**自增处**（不能跳回循环头；跳过 `inc` 死循环；
                  * 也不能跳回 body 开头，那会原地重复执行 body）
                  * 结构：.Lstart <边界检查+取元素> <body> .Linc <inc> jmp .Lstart .Lend */
@@ -4409,6 +4401,15 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
                 braw(b, "    test rax, rax\n");
                 bfmt(b, "    jz .L%d\n", lend);
+                struct cg_var *nv = NULL;
+                if (is_runtime) {
+                    /* 长度 = [base-8]（堆块头存的元素个数）。**必须在判空之后**：
+                     * null 数组（`new T[0]` / 未初始化）读 [rax-8] 会 SIGSEGV（复核文档实测） */
+                    nv = add_var(f, "__n", 8, NULL, NULL);
+                    bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
+                    braw(b, "    mov eax, [rax-8]\n");
+                    bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
+                }
                 bfmt(b, ".L%d:\n", lstart);
                 bfmt(b, "    mov rax, [rbp%+d]\n", iv->offset);
                 if (!is_runtime)
