@@ -289,6 +289,8 @@ def main():
                     help="侥幸通过 --check 的变异体再走 --emit+gcc+ld，要求两条路径都能构建成功")
     ap.add_argument("--corpus", default=os.path.join(ROOT, "tests"))
     ap.add_argument("--deep", action="store_true", help="温和变异：只改函数体语句，压 sema/codegen")
+    ap.add_argument("--all-bases", action="store_true",
+                    help="--deep 时也不过掉编译不过的 base（旧行为；默认只从原样能过 --check 的语料出发）")
     args = ap.parse_args()
 
     if not os.path.exists(MORTISEC):
@@ -301,11 +303,24 @@ def main():
     os.makedirs(args.keep, exist_ok=True)
     warn_if_stale(MORTISEC, os.path.join(ROOT, "src"))
 
+    # `--deep` 的目标是压 sema/codegen，所以先把"原样都过不了 --check"的 base 滤掉 ——
+    # 语料是 tests/**/*.mortise 全递归，其中大量 sema 负例原样就编译不过，对"活着进码生"毫无贡献，
+    # 只会把深变异的存活率稀释掉。`--all-bases` 可关掉这个过滤（复现旧行为 / 专门压解析器时用）
+    if args.deep and not args.all_bases:
+        env0 = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=0", UBSAN_OPTIONS="halt_on_error=0")
+        ok = [p for p in corpus
+              if subprocess.run([MORTISEC, "--check", p], capture_output=True, env=env0).returncode == 0]
+        print(f"语料：{len(corpus)} 个 .mortise；--deep 只用其中**原样能过 --check** 的 {len(ok)} 个"
+              f"（跳过 {len(corpus) - len(ok)} 个纯负例；--all-bases 可关闭该过滤）")
+        corpus = ok or corpus
+
     rnd = random.Random(args.seed)
     reached_elf = 0
     bad = []
     kinds = {}
     survived = {}   # 策略 → 活过 --check 的例数（只看"被选中次数"看不出某条策略是否从未活过）
+    base_tot = {}   # base 文件 → 被选中次数（看语料是否偏斜：少数 base 贡献了大多数存活体）
+    base_surv = {}  # base 文件 → 产出存活体的次数
     t0 = time.time()
     for n in range(args.count):
         base = rnd.choice(corpus)
@@ -318,8 +333,10 @@ def main():
             fh.write(mutated)
         elf_path = os.path.join(args.keep, "case.elf")
         status, info = run_one(path, elf_path, args.timeout, args.two_paths)
+        base_tot[base] = base_tot.get(base, 0) + 1
         if info in ("elf", "both", "two-paths"):
             survived[kind] = survived.get(kind, 0) + 1
+            base_surv[base] = base_surv.get(base, 0) + 1
         if info in ("elf", "both"):
             reached_elf += 1
         if status != "ok":
@@ -348,6 +365,14 @@ def main():
     if shallow_kinds:
         print("激进变异（浅层，目标=解析器健壮性；存活率非指标）：" + "，".join(
             f"{k}={shallow_kinds[k]}" for k in sorted(shallow_kinds, key=lambda x: -shallow_kinds[x])))
+    # 语料是否偏斜：存活体若集中在少数 base 上，说明有效覆盖面比"存活率"看起来的窄
+    zero = sum(1 for b, t in base_tot.items() if t >= 5 and base_surv.get(b, 0) == 0)
+    top = sorted(base_surv.items(), key=lambda x: -x[1])[:8]
+    if top:
+        print("产出存活体最多的 base（存活/被选中）：" + "，".join(
+            f"{os.path.relpath(b, ROOT)}={n}/{base_tot[b]}" for b, n in top))
+    print(f"语料偏斜检查：本批选中 {len(base_tot)} 个 base，其中 **被选中 ≥5 次却零存活** 的有 {zero} 个"
+          "（这些 base 对压码生没有贡献；若数量大，考虑补/换语料）")
     if bad:
         print("\n需处理：")
         for status, kind, base, info, keep in bad:
