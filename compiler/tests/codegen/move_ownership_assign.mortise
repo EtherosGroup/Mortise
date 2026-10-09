@@ -1,0 +1,35 @@
+/* 赋值处的所有权转移（gen_expr 的 MCN_ASSIGN 分支族）：析构类对象、
+ * 堆数组、运行时长度 new、调用返回堆数组、无析构类对象块
+ * 与同样的教训：这批分支挂在**语句形态**上 —— 必须是**赋值**，
+ * 且右侧是标识符 / 调用 / new。析构次数用共享数组记数，便于断言 */
+class Tracker {
+    s32[] log;
+    Tracker(s32[] l) { this.log = l; }
+    ~Tracker() { this.log[0] = this.log[0] + 1; }
+}
+class Box {
+    s32[] p;
+    Box(s32[] t) { this.p = t; }
+}
+s32[] make_arr(s32 n) { return new s32[n]; }
+s32 main(char** args) {
+    s32[] log = new s32[1];
+    log[0] = 0;
+    {
+        Tracker a = new Tracker(log);
+        Tracker b = new Tracker(log);
+        b = a;                       /* 标识符→标识符：析构类所有权转移 */
+    }
+    s32[] arrA = new s32[2];
+    s32[] arrB = new s32[3];
+    arrB = arrA;                     /* 堆数组所有权转移（arrA 被移出） */
+    s32 n = 4;
+    s32[] arrC = new s32[1];
+    arrC = new s32[n];               /* 运行时长度堆数组 */
+    s32[] arrD = make_arr(3);        /* 调用返回堆数组 */
+    s32[] forBox1 = new s32[2];
+    Box box = new Box(forBox1);
+    s32[] forBox2 = new s32[2];
+    box = new Box(forBox2);          /* 无析构类对象块 */
+    return log[0];
+}
