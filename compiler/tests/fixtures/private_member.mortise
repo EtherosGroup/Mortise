@@ -1,0 +1,12 @@
+package t;
+
+class Holder {
+    private s32 secret;
+    self s32 local;
+    public s32 open;
+    private s32 peek() { return this.secret; }
+}
+
+private s32 helper() { return 1; }
+
+s32 main() { Holder h = new Holder(); return h.open; }

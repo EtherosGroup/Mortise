@@ -58,12 +58,6 @@ const char *mc_lib_path_of(int i)
     return NULL;
 }
 
-const char *mc_lib_file_of(int i)
-{
-    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
-        if (i == 0) return l->file;
-    return NULL;
-}
 
 int mc_lib_ndeps(int i)
 {

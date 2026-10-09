@@ -93,6 +93,22 @@ def inputs():
         sh([COV, "--obj", lib_src, "-o", os.path.join(WORK, "lib.o")])
         calls.append([COV, "--check", "--lib", os.path.join(WORK, "lib.o"), app])
         calls.append([COV, "--elf", "--lib", os.path.join(WORK, "lib.o"), app, "-o", os.path.join(WORK, "app.elf")])
+    # 库**按名字**查找（`--lib <库名>` + `--libdir`/`--syslibdir`，规范 15.4.2）：套件的 `test-lib-sysdir`
+    # 走的就是这条；漏掉它，lib.c 的查找/索引代码一行都不会执行（第四处模式集缺口，特性 214）
+    if os.path.exists(lib_src) and os.path.exists(app):
+        sysdir = os.path.join(WORK, "sysdir")
+        priv = os.path.join(WORK, "priv")
+        empty = os.path.join(WORK, "empty")
+        for d in (sysdir, priv, empty):
+            os.makedirs(d, exist_ok=True)
+        sh([COV, "--obj", lib_src, "-o", os.path.join(sysdir, "libmath.o")])
+        calls.append([COV, "--check", "--libdir", priv, "--syslibdir", sysdir, "--lib", "demo.lib.libmath", app])
+        calls.append([COV, "--elf", "--libdir", priv, "--syslibdir", sysdir, "--lib", "demo.lib.libmath",
+                      app, "-o", os.path.join(WORK, "app2.elf")])
+        calls.append([COV, "--check", "--lib", "demo.lib.libmath", app])                     # 无目录 → 默认 /sys/lib（错误路径）
+        calls.append([COV, "--check", "--libdir", empty, "--syslibdir", empty, "--lib", "demo.lib.libmath", app])
+        calls.append([COV, "--check", "--libdir", sysdir, "--lib", "demo.lib.libmath", app])  # 私有目录命中
+        calls.append([COV, "--check", "--syslibdir", os.path.join(WORK, "nope"), "--lib", "demo.lib.libmath", app])
     # 畸形元数据（`test-lib-robust` 的输入）：lib.c 的**防御分支**只在这些输入下才执行；
     # 漏掉它们会低估 lib.c 的覆盖率（实测 74.1%，补上后见下）
     craft = os.path.join(ROOT, "tests", "lib", "craft_meta.py")
@@ -136,8 +152,9 @@ def measure():
                 lines = f.get("lines", [])
                 tot = len(lines)
                 ex = sum(1 for l in lines if l.get("count", 0) > 0)
+                dead = [l.get("line_number") for l in lines if l.get("count", 0) == 0]
                 if tot:
-                    got[s] = (100.0 * ex / tot, ex, tot)
+                    got[s] = (100.0 * ex / tot, ex, tot, dead)
                 break
     return got
 
@@ -214,7 +231,7 @@ def main():
         sh(c)
     suite = measure()
     print("第一栏（仅 make test 的模式集）：跑了 %d 次调用" % len(calls))
-    for s, (pct, ex, tot) in sorted(suite.items(), key=lambda kv: kv[1][0]):
+    for s, (pct, ex, tot, _dead) in sorted(suite.items(), key=lambda kv: kv[1][0]):
         print("  src/%-10s %5.1f%%  %4d/%d 行" % (s + ".c", pct, ex, tot))
     fz_calls = fuzz_calls(600, 20261012) + lib_fuzz_calls(600, 20261012)
     for c in fz_calls:
@@ -223,7 +240,7 @@ def main():
     print("第二栏（上述 + %d 次变异输入调用：源码变异 + 元数据变异）：多出来的覆盖 = "
           "只有畸形/极端输入才走到的分支" % len(fz_calls))
     for s in sorted(both, key=lambda x: both[x][0]):
-        p0 = suite.get(s, (0.0, 0, 1))[0]
+        p0 = suite.get(s, (0.0, 0, 1, []))[0]
         p1 = both[s][0]
         mark = "  ← 仅 fuzz 覆盖到 " if p1 > p0 + 0.05 else ""
         print("  src/%-10s %5.1f%% → %5.1f%%  %4d/%d 行%s"
@@ -232,6 +249,15 @@ def main():
     tot_all = sum(v[2] for v in both.values())
     if tot_all:
         print("合计（两栏相加）%4d/%d 行 = %.1f%%" % (tot_ex, tot_all, 100.0 * tot_ex / tot_all))
+    # 行级证据：低覆盖文件的**具体未执行行号**（只列可执行行）—— 便于判断"是缺口还是只在特殊输入下走"
+    print("未覆盖行（仅列 < 88% 的文件，最多 20 行）：")
+    for s in sorted(both, key=lambda x: both[x][0]):
+        pct, _ex, _tot, dead = both[s]
+        if pct >= 88.0 or not dead:
+            continue
+        print("  src/%-10s %.1f%%  未执行 %d 行：%s%s"
+              % (s + ".c", pct, len(dead), ", ".join(str(x) for x in dead[:20]),
+                 " …" if len(dead) > 20 else ""))
     return 0
 
 
