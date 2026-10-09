@@ -526,9 +526,27 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
     c->generics = parse_generics_if(p);
     if (kcur(p, 0, MTC_KW_EXTENDS)) {
         adv(p);
-        char *pns = NULL;
-        const mc_token *b = parse_class_ref(p, &pns);   /* `ns::Base` 也可 */
-        if (b) { c->parent = strdupz(b); c->parent_ns = pns; }
+        if (ckind == MCK_INTERFACE) {
+            /* 规范 7.2：接口用 `extends 父接口[, ...]` 多继承，且接口**不** implements
+             * 内部复用 implements 列表表达「这组父接口」——同一套多接口集合表示，
+             * sema/codegen 的接口集合逻辑直接适用 */
+            struct mc_node *ihead = NULL, *itail = NULL;
+            do {
+                char *ins = NULL;
+                const mc_token *in = parse_class_ref(p, &ins);
+                if (in) {
+                    struct mc_ident *id = (struct mc_ident *)mk(MCN_IDENT, loc);
+                    id->name = strdupz(in);
+                    id->ns_qual = ins;
+                    append(&ihead, &itail, (struct mc_node *)id);
+                }
+            } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));
+            c->implements = ihead;
+        } else {
+            char *pns = NULL;
+            const mc_token *b = parse_class_ref(p, &pns);   /* `ns::Base` 也可 */
+            if (b) { c->parent = strdupz(b); c->parent_ns = pns; }
+        }
     }
     if (kcur(p, 0, MTC_KW_IMPLEMENTS)) {
         adv(p);

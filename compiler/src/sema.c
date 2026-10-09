@@ -446,25 +446,34 @@ static int class_has_method_impl(struct mc_sema *s, const struct mc_class *c, co
 
 /* 具体类必须实现它（及其祖先）声明的**所有接口方法**（规范 7.5）
  * 未实现的接口方法在虚表里是 0 槽 —— 经接口调用即 `call 0` 崩溃 */
+/* 一个接口（含其**父接口**，规范 7.2 接口多继承）声明的方法都必须被 c 实现
+ * 父接口存放在接口自己的 implements 列表里（见 parser 的对应注释） */
+static void check_one_iface_impls(struct mc_sema *s, struct mc_class *c, struct mc_class *ic, int depth)
+{
+    if (!ic || depth > 16) return;
+    for (const struct mc_node *mm = ic->members; mm; mm = mm->next) {
+        if (mm->kind != MCN_METHOD) continue;
+        struct mc_member *meth = (struct mc_member *)mm;
+        if (!meth->name) continue;   /* 接口里每个方法都是必须实现的契约（不看 is_abstract） */
+        if (!class_has_method_impl(s, c, meth->name))
+            sema_err(s, c->base.loc,
+                     "class '%s' does not implement interface method '%s::%s' "
+                     "(add 'override %s::%s ...' or a same-named method, or declare the class 'abstract')",
+                     c->name, ic->name, meth->name, ic->name, meth->name);
+    }
+    for (const struct mc_node *p = ic->implements; p; p = p->next) {
+        struct mc_class *pc = class_of_iface_ref(s, p);
+        if (pc) check_one_iface_impls(s, c, pc, depth + 1);
+    }
+}
+
 static void check_interface_impls(struct mc_sema *s, struct mc_class *c)
 {
     if (c->ckind != MCK_CLASS) return;              /* abstract/interface/enum 允许留空 */
     for (const struct mc_class *k = c; k; k = class_parent(s, k)) {
         for (const struct mc_node *im = k->implements; im; im = im->next) {
-            const char *inm = ((const struct mc_ident *)im)->name;
             struct mc_class *ic = class_of_iface_ref(s, im);
-            for (struct mc_class *q = ic; q; q = class_parent(s, q)) {
-                for (const struct mc_node *mm = q->members; mm; mm = mm->next) {
-                    if (mm->kind != MCN_METHOD) continue;
-                    struct mc_member *meth = (struct mc_member *)mm;
-                    if (!meth->name) continue;   /* 接口里每个方法都是必须实现的契约（不看 is_abstract） */
-                    if (!class_has_method_impl(s, c, meth->name))
-                        sema_err(s, c->base.loc,
-                                 "class '%s' does not implement interface method '%s::%s' "
-                                 "(add 'override %s::%s ...' or a same-named method, or declare the class 'abstract')",
-                                 c->name, inm, meth->name, inm, meth->name);
-                }
-            }
+            check_one_iface_impls(s, c, ic, 0);
         }
     }
 }
@@ -499,13 +508,29 @@ static int is_subclass(struct mc_sema *s, const char *sub, const char *base)
 
 /* 子类 / 接口实现判定（从**类型**出发）：两个类型都盖了章时按**类指针**比较
  * （同名类在不同 namespace 共存时源码名会歧义）；回退按名字 */
+/* 接口 ic 的父接口链里是否有 target（规范 7.2 接口多继承）。深度上限兜住环状继承 */
+static int iface_chain_has(const struct mc_class *ic, const struct mc_class *target, int depth)
+{
+    if (!ic || depth > 16) return 0;
+    for (const struct mc_node *im = ic->implements; im; im = im->next) {
+        const struct mc_class *pc = ((const struct mc_ident *)im)->iface_resolved;
+        if (!pc) continue;
+        if (pc == target) return 1;
+        if (iface_chain_has(pc, target, depth + 1)) return 1;
+    }
+    return 0;
+}
+
 static int type_is_subclass(struct mc_sema *s, const struct mc_type *sub, const struct mc_type *base)
 {
     if (sub && base && sub->resolved && base->resolved) {
         for (const struct mc_class *c = sub->resolved; c; c = class_parent(s, c)) {
             if (c == base->resolved) return 1;
-            for (const struct mc_node *im = c->implements; im; im = im->next)
-                if (((const struct mc_ident *)im)->iface_resolved == base->resolved) return 1;
+            for (const struct mc_node *im = c->implements; im; im = im->next) {
+                const struct mc_class *ic = ((const struct mc_ident *)im)->iface_resolved;
+                if (ic == base->resolved) return 1;
+                if (ic && iface_chain_has(ic, base->resolved, 0)) return 1;
+            }
         }
         return 0;
     }
@@ -526,13 +551,33 @@ static const char *type_identity_hint(const struct mc_type *a, const struct mc_t
     return buf;
 }
 
-/* 判断 cls 是否实现接口 iface（含继承） */
+/* 接口 ic 的**父接口链**里是否有 iface（规范 7.2 接口多继承；父接口存在 implements 列表里）
+ * 深度上限兜住环状继承 */
+static int iface_extends(struct mc_sema *s, struct mc_class *ic, const char *iface, int depth)
+{
+    if (!ic || depth > 16) return 0;
+    for (const struct mc_node *im = ic->implements; im; im = im->next) {
+        const char *n = ((const struct mc_ident *)im)->name;
+        if (!n) continue;
+        if (strcmp(n, iface) == 0) return 1;
+        struct mc_class *pc = class_of_iface_ref(s, im);
+        if (pc && iface_extends(s, pc, iface, depth + 1)) return 1;
+    }
+    return 0;
+}
+
+/* 判断 cls 是否实现接口 iface（含类继承链 + 接口多继承链） */
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface)
 {
     struct mc_class *c = find_class_by_name(s, cls);
     while (c) {
-        for (const struct mc_node *im = c->implements; im; im = im->next)
-            if (strcmp(((struct mc_ident *)im)->name, iface) == 0) return 1;
+        for (const struct mc_node *im = c->implements; im; im = im->next) {
+            const char *n = ((const struct mc_ident *)im)->name;
+            if (!n) continue;
+            if (strcmp(n, iface) == 0) return 1;
+            struct mc_class *ic = class_of_iface_ref(s, im);
+            if (ic && ic->ckind == MCK_INTERFACE && iface_extends(s, ic, iface, 0)) return 1;
+        }
         c = class_parent(s, c);
     }
     return 0;
@@ -1109,8 +1154,16 @@ static struct mc_node *find_ctor(struct mc_sema *s, const struct mc_class *c, in
  * 调用 `obj.fn()` 报 "class has no method 'fn'"
  * 成员级访问修饰符（规范 6.2）生效：不可见的成员如同不存在，并由 `*hidden` 告知调用方
  * （以便报「存在但不可访问」而不是「没有该成员」） */
+static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_class *c,
+                                           const char *name, int *hidden, int iface_depth);
 static struct mc_node *find_class_member(struct mc_sema *s, const struct mc_class *c,
                                          const char *name, int *hidden)
+{
+    return find_class_member_d(s, c, name, hidden, 0);
+}
+
+static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_class *c,
+                                           const char *name, int *hidden, int iface_depth)
 {
     if (hidden) *hidden = 0;
     for (const struct mc_node *m = c->members; m; m = m->next) {
@@ -1128,7 +1181,16 @@ static struct mc_node *find_class_member(struct mc_sema *s, const struct mc_clas
     }
     if (c->parent) {
         struct mc_class *base = class_parent(s, c);
-        if (base) return find_class_member(s, base, name, hidden);
+        if (base) return find_class_member_d(s, base, name, hidden, iface_depth);
+    }
+    /* 接口多继承（规范 7.2）：父接口存在 implements 列表里。深度上限同时兜住环状继承 */
+    if (c->ckind == MCK_INTERFACE && iface_depth < 16) {
+        for (const struct mc_node *im = c->implements; im; im = im->next) {
+            struct mc_class *pc = class_of_iface_ref(s, im);
+            if (!pc) continue;
+            struct mc_node *hit = find_class_member_d(s, pc, name, hidden, iface_depth + 1);
+            if (hit) return hit;
+        }
     }
     return NULL;
 }

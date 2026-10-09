@@ -1046,6 +1046,19 @@ static void build_vtable_for(struct cg_class *c)
                 add_vmethod(c, vm->name, vm->def_class, vm->impl_name);
         }
     }
+    /* 接口多继承（规范 7.2）：父接口的槽位并进接口自己的虚表。接口的 `extends` 列表存在
+     * implements 里（见 parser）。不并的话 `AB& ab; ab.a()`（a 声明在父接口 A）在 AB 的虚表里
+     * 找不到槽 → 退化成静态调用 `AB_a` → 汇编期 undefined symbol */
+    if (cl->ckind == MCK_INTERFACE) {
+        for (const struct mc_node *im = cl->implements; im; im = im->next) {
+            const char *inm = iface_key(im);
+            struct cg_class *pc = inm ? find_class(inm) : NULL;
+            if (!pc) continue;
+            build_vtable_for(pc);
+            for (struct cg_vmethod *vm = pc->vmethods; vm; vm = vm->next)
+                add_vmethod(c, vm->name, vm->def_class, vm->impl_name);
+        }
+    }
     for (const struct mc_node *m = cl->members; m; m = m->next) {
         if (m->kind == MCN_METHOD) {
             struct mc_member *mm = (struct mc_member *)m;

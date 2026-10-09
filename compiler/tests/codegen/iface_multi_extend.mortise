@@ -1,0 +1,25 @@
+/* 规范 7.2：接口用 `extends 父接口[, ...]` 多继承，且接口不 implements
+ * 内部把父接口存在 implements 列表里（同一套多接口集合表示），需要三处配合：
+ *   ① parser 接受逗号列表  ② sema 要求实现父接口声明的全部方法、并支持向上转型
+ *   ③ codegen 把父接口的虚表槽并进接口自己的虚表（`AB& ab; ab.a()` 在 AB 里找不到槽
+ *      → 退化成静态调用 `AB_a` → undefined symbol）
+ * 本用例覆盖：多层链 C→AB→{A,B}、逐级向上转型、经各层接口调用 */
+interface A { s32 a(); }
+interface B { s32 b(); }
+interface AB extends A, B { }
+interface C extends AB { s32 c(); }
+
+class Impl implements C {
+    public override C::a s32 a() { return 1; }
+    public override C::b s32 b() { return 2; }
+    public override C::c s32 c() { return 4; }
+}
+
+s32 main() {
+    Impl i = new Impl();
+    final C& c = i;
+    final AB& ab = i;      /* 向上转型到中间接口 */
+    final A& a = i;        /* 向上转型到最上层接口 */
+    final B& b = i;
+    return c.c() + ab.b() + a.a() + b.b();   /* 4 + 2 + 1 + 2 = 9 */
+}
