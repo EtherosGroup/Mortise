@@ -57,7 +57,9 @@ static void wr16_le(void *p, uint16_t v) { for (int i = 0; i < 2; i++) ((unsigne
 enum skind { S_TEXT, S_RODATA, S_DATA, S_BSS, S_META, S_COUNT };
 
 /* ---------- 符号 ---------- */
-struct asym { char *name; uint64_t addr; int sec; int defined, global; struct asym *next; };
+struct asym { char *name; uint64_t addr; int sec; int defined, global;
+              int defpass;   /* 在**哪一遍**被定义（1/2）：两遍汇编都会重新定义，只有同遍内重复才算错 */ 
+              struct asym *next; };
 /* 重定位（ET_REL 目标文件用，规范 15.4）：目标要么是符号（sym != NULL），
  * 要么是**节符号 + 加数**（本地 `.L*` 符号跨段引用时用它，避免把本地符号塞进符号表） */
 struct areloc {
@@ -114,8 +116,17 @@ static uint64_t sym_addr(struct asctx *c, const char *name)
 static void def_sym(struct asctx *c, const char *name, uint64_t addr, int sec)
 {
     struct asym *s = find_sym(c, name);
+    /* 同一符号定义两次必须报错：此前静默覆盖 → 生成 ELF 里前一份实现被丢掉，
+     * 而 GNU as 会报 "symbol already defined"，两条路径行为不一致且前者是**静默错编**
+     * 
+     * `.` 开头的局部标签（`.L*`/`.LEN_*`/`.LS*`）允许重复定义，与本项目的发射约定一致 */
+    int pass = c->real ? 2 : 1;
+    if (s && s->defined && s->defpass == pass && name[0] != '.') {
+        if (c->err && !c->err->buf[0]) aerr(c->err, "duplicate symbol '%s'", name);
+        return;
+    }
     if (!s) { s = (struct asym *)calloc(1, sizeof *s); s->name = strdup(name); s->next = c->syms; c->syms = s; }
-    s->addr = addr; s->sec = sec; s->defined = 1;
+    s->addr = addr; s->sec = sec; s->defined = 1; s->defpass = pass;
 }
 static void glob_sym(struct asctx *c, const char *name)
 {
