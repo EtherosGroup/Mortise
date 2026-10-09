@@ -73,12 +73,6 @@ const char *mc_lib_dep_of(int i, int k)
     return NULL;
 }
 
-void mc_lib_reset(void)
-{
-    /* 一次性编译器进程无需真正释放（与 codegen 的其它全局池一致） */
-    g_libs = NULL;
-    g_libs_tail = NULL;
-}
 
 /* ---------- ELF 读取（只取 `.mortise` 段的字节） ---------- */
 static uint16_t rd16(const unsigned char *p) { return (uint16_t)(p[0] | (p[1] << 8)); }

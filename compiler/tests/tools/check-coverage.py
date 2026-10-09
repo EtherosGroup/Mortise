@@ -109,6 +109,28 @@ def inputs():
         calls.append([COV, "--check", "--libdir", empty, "--syslibdir", empty, "--lib", "demo.lib.libmath", app])
         calls.append([COV, "--check", "--libdir", sysdir, "--lib", "demo.lib.libmath", app])  # 私有目录命中
         calls.append([COV, "--check", "--syslibdir", os.path.join(WORK, "nope"), "--lib", "demo.lib.libmath", app])
+    # 依赖链传递解析（`test-lib-dep` 的模式）：库的 `dep` 行只有**经 `--lib` 读回**时才走
+    # `mc_lib_dep_of` 的递归加载（第五处模式集缺口，特性 215）
+    dep_base = os.path.join(ROOT, "tests", "lib", "lib_dep_base.mortise")
+    dep_user = os.path.join(ROOT, "tests", "lib", "lib_dep_user.mortise")
+    dep_app = os.path.join(ROOT, "tests", "lib", "app_libdep.mortise")
+    if os.path.exists(dep_base) and os.path.exists(dep_user) and os.path.exists(dep_app):
+        b_o = os.path.join(WORK, "libbase.o")
+        u_o = os.path.join(WORK, "libuser.o")
+        sh([COV, "--obj", dep_base, "-o", b_o])
+        sh([COV, "--obj", "--lib", b_o, dep_user, "-o", u_o])
+        calls.append([COV, "--check", "--lib", u_o, dep_app])                       # 成功：递归加载依赖
+        calls.append([COV, "--obj", "--lib", u_o, dep_app, "-o", os.path.join(WORK, "depapp.o")])
+        nodep = os.path.join(WORK, "nodep")
+        os.makedirs(nodep, exist_ok=True)
+        import shutil
+        if os.path.exists(u_o):
+            shutil.copy(u_o, os.path.join(nodep, "libuser.o"))
+        if os.path.exists(b_o):
+            shutil.copy(b_o, os.path.join(WORK, "libbase_copy.o"))
+        calls.append([COV, "--check", "--lib", os.path.join(nodep, "libuser.o"), dep_app])   # 缺依赖错误
+        calls.append([COV, "--check", "--lib", b_o, "--lib", os.path.join(WORK, "libbase_copy.o"), dep_app])
+        calls.append([COV, "--check", "--lib", b_o, "--lib", b_o, dep_app])                    # 同一库不同写法（规范化路径去重）
     # 畸形元数据（`test-lib-robust` 的输入）：lib.c 的**防御分支**只在这些输入下才执行；
     # 漏掉它们会低估 lib.c 的覆盖率（实测 74.1%，补上后见下）
     craft = os.path.join(ROOT, "tests", "lib", "craft_meta.py")

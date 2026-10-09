@@ -35,6 +35,5 @@ const char *mc_lib_file_of(int i);
 int mc_lib_ndeps(int i);
 const char *mc_lib_dep_of(int i, int k);
 
-void mc_lib_reset(void);
 
 #endif /* MORTISE_LIB_H */
