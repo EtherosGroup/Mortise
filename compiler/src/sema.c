@@ -3870,6 +3870,19 @@ static void collect_external(struct mc_sema *s)
                         break;
                     }
                 add_sym(s->global, sym);
+            } else if (n->kind == MCN_ANNOT_DECL) {
+                /* 库导出的注解（规范 15.1.2「使用前需先 import」同样适用于库里的注解）：
+                 * 注册成 SYM_ANNOT，于是 `import <pkg>.<ns>::Name` / `::*` / `.**` 都能解析 */
+                const struct mc_annot_decl *ad = (const struct mc_annot_decl *)n;
+                if (!ad->name || !ad->decl_ns) continue;
+                struct mc_sym *sym = new_sym(SYM_ANNOT, ad->name);
+                sym->node = (struct mc_node *)n;
+                sym->ns = ad->decl_ns;
+                sym->pkg = ad->decl_pkg;
+                sym->decl_file = n->src_file;
+                sym->access = ad->access;
+                sym->symname = ad->name;
+                add_sym(s->global, sym);
             } else if (n->kind == MCN_CLASS) {
                 const struct mc_class *c = (const struct mc_class *)n;
                 if (!c->name || !c->decl_ns) continue;
@@ -4079,6 +4092,9 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                 struct mc_sym *sym = new_sym(SYM_ANNOT, ad->name);
                 sym->node = (struct mc_node *)ad;
                 set_decl_namespace(s, sym, ad->access);
+                /* 盖章到节点：codegen 的 `ann` 元数据行与跨单元注册都要用 */
+                ad->decl_pkg = sym->pkg;
+                ad->decl_ns = sym->ns;
                 for (struct mc_sym *old = s->global->syms; old; old = old->next) {
                     /* 身份 = 限定符号名（同一 pkg/ns 内同名才是真重复；不同 namespace 可同名） */
                     if (old->kind == SYM_ANNOT && strcmp(old->name, ad->name) == 0 &&

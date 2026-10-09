@@ -208,6 +208,9 @@ struct mc_annot_decl {
     char **extends;
     int    nextends;
     struct mc_node *params;               /* 参数声明（mc_field）列表 */
+    /* 声明所在的 package / namespace（由 sema 盖章）：元数据 `ann` 行与**跨单元**注册都要用，
+     * 没有它就无法把库里的注解按 `import <pkg>.<ns>::Name` 解析出来 */
+    const char *decl_pkg, *decl_ns;
 };
 
 /* ---- 语句 ---- */

@@ -5708,6 +5708,25 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                  drop_sym(mc_key(c)) ? drop_sym(mc_key(c)) : "-");
         meta_emit_line(b, line);
     }
+
+    /* 注解声明（规范 15.1 / 15.4.4）：跨单元 `@Name(...)` 必须能解析到声明与参数，
+     * 应用只能报 unknown annotation。只导出有 namespace 的（文件局部的导不出去） */
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_ANNOT_DECL) continue;
+        const struct mc_annot_decl *ad = (const struct mc_annot_decl *)n;
+        if (!ad->name || !ad->decl_ns) continue;
+        int np = 0;
+        for (const struct mc_node *q = ad->params; q; q = q->next) np++;
+        snprintf(line, sizeof line, "ann %s %s %s %s %d", vis_name(ad->access),
+                 ad->decl_pkg ? ad->decl_pkg : "-", ad->decl_ns, ad->name, np);
+        meta_emit_line(b, line);
+        for (const struct mc_node *q = ad->params; q; q = q->next) {
+            const struct mc_param *pa = (const struct mc_param *)q;   /* 注解参数是 mc_param（同形参） */
+            meta_type_into(pa->type, t1, sizeof t1);
+            snprintf(line, sizeof line, "  aparam %s %s", pa->name ? pa->name : "-", t1);
+            meta_emit_line(b, line);
+        }
+    }
 }
 
 /* 生成整个程序 */

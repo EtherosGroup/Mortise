@@ -134,9 +134,13 @@ test-lib-source: $(BIN)
 	$(BIN) --check build/libsrc/gap/proj/app_gen.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
 	  && echo "PASS(libsrc): 从库元数据实例化泛型 → 可操作诊断（元数据只有布局/签名）" \
 	  || { echo "FAIL(libsrc): 泛型跨库诊断不对"; fail=1; }; \
-	$(BIN) --check build/libsrc/gap/proj/app_ann.mortise 2>&1 | grep -q 'does not carry annotation declarations' \
-	  && echo "PASS(libsrc): 库注解没进元数据 → 可操作诊断" \
-	  || { echo "FAIL(libsrc): 注解跨库诊断不对"; fail=1; }; \
+	$(BIN) --check build/libsrc/gap/proj/app_ann.mortise | grep -q 'semantic check passed' \
+	  && echo "PASS(libsrc): 库元数据的注解表生效 → 从库也能用 @Marked" \
+	  || { echo "FAIL(libsrc): 库注解表未生效"; fail=1; }; \
+	printf 'package demo.app;\nimport demo.lib.gapann::*;\n@Marked(nope = "v1") class W { public s32 n; }\ns32 main() { return twice(3); }\n' > build/libsrc/gap/proj/app_ann_bad.mortise; \
+	$(BIN) --check build/libsrc/gap/proj/app_ann_bad.mortise 2>&1 | grep -q "has no parameter 'nope'" \
+	  && echo "PASS(libsrc): 库注解的参数按库里的声明校验" \
+	  || { echo "FAIL(libsrc): 库注解参数未校验"; fail=1; }; \
 	sleep 1; touch build/libsrc/gap/proj/lib_gen.mortise build/libsrc/gap/proj/lib_ann.mortise; \
 	$(BIN) --obj build/libsrc/gap/proj/app_gen.mortise -o build/libsrc/gap/app_gen.o \
 	  && ld -e _start -o build/libsrc/gap/app_gen.elf build/libsrc/gap/app_gen.o 2>/dev/null && ./build/libsrc/gap/app_gen.elf; got=$$?; \

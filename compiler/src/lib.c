@@ -383,6 +383,42 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             append_node(&l->decls, &l->decls_tail, (struct mc_node *)m);
             last_sub = (struct mc_node *)m;
             cur_cls = NULL;
+        } else if (strcmp(cmd, "ann") == 0) {
+            /* 注解声明（规范 15.1/15.4.4）：注册成外部 SYM_ANNOT，使 `import <pkg>.<ns>::Name` 可用 */
+            char *vis = next_tok(&q), *pkg = next_tok(&q), *ns = next_tok(&q), *name = next_tok(&q);
+            (void)next_tok(&q);                    /* 参数个数：由 aparam 行体现 */
+            if (!name || !ns) { snprintf(errbuf, errlen, "malformed 'ann' line"); return -1; }
+            struct mc_annot_decl *ad = (struct mc_annot_decl *)calloc(1, sizeof *ad);
+            ad->base.kind = MCN_ANNOT_DECL;
+            ad->base.is_external = 1;
+            ad->base.src_file = l->path ? l->path : l->file;
+            ad->name = strdup(name);
+            ad->decl_pkg = (pkg && strcmp(pkg, "-") != 0) ? strdup(pkg) : NULL;
+            ad->decl_ns = strdup(ns);
+            ad->access = parse_access(vis);
+            append_node(&l->decls, &l->decls_tail, (struct mc_node *)ad);
+            last_sub = (struct mc_node *)ad;
+            cur_cls = NULL;
+        } else if (strcmp(cmd, "aparam") == 0) {
+            char *pn = next_tok(&q), *pt = next_tok(&q);
+            if (!last_sub || last_sub->kind != MCN_ANNOT_DECL) {
+                snprintf(errbuf, errlen, "orphan 'aparam' (no preceding 'ann')");
+                return -1;
+            }
+            struct mc_annot_decl *ad = (struct mc_annot_decl *)last_sub;
+            /* 注解参数与**形参**同构（sema 的 annot_param 按 mc_param 读），不能建成 mc_field */
+            struct mc_param *f = (struct mc_param *)calloc(1, sizeof *f);
+            f->base.kind = MCN_PARAM;
+            f->base.is_external = 1;
+            f->name = pn ? strdup(pn) : NULL;
+            f->type = pt ? parse_type(pt) : NULL;
+            if (ad->params) {
+                struct mc_node *t = ad->params;
+                while (t->next) t = t->next;
+                t->next = (struct mc_node *)f;
+            } else {
+                ad->params = (struct mc_node *)f;
+            }
         } else if (strcmp(cmd, "cls") == 0) {
             ctor_seen = 0;
             char *sym = next_tok(&q), *kind = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
