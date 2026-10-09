@@ -11,14 +11,20 @@ s32 sum9(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f, s32 g, s32 h, s32 i) {
 s32[] mk(s32 n) { return new s32[n]; }
 s32 main(char** args) {
     Plain p1 = new Plain(3);
-    Plain p2 = p1;
+    /* 关键（教训的反向）：置位分两套 —— 「声明」路径（4718-4751）与
+     * 「赋值」路径（3309-3382）。要走到 gen_expr 里那套，必须**先声明占位、再赋值** */
+    Plain p2 = new Plain(0);
+    p2 = p1;                          /* 无析构拥有类：标识符转移 → 3356/3357 */
     s32 n = 4;
     s32[] ha = new s32[n];
     ha[0] = 5;
-    s32[] hb = ha;
+    s32[] hb = new s32[1];
+    hb = ha;                          /* 堆数组所有权转移 → 3347/3348 */
     s32[] hc = mk(2);
     hc[0] = 6;
-    s32[] hd = hc;
+    s32[] hd = new s32[1];
+    hd = mk(2);                       /* 右侧**直接是调用** → 3361/3362 */
+    hd[0] = 6;
     Plain p3 = new Plain(1);
     p3 = new Plain(2);
     s32 many = sum9(1, 1, 1, 1, 1, 1, 1, 1, 1);
