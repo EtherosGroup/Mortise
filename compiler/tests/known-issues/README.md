@@ -106,7 +106,7 @@ s32 main(char** args) {
 验牙：撤销 `MT_PRIMARY` 那一支 → `generic_nested_types` 在套件里 `FAIL(cg) … (emit)`；
 恢复后双路径 exit 5，零警告，`src/sema.c` md5 `c0d0bec51b2c`；套件 830 PASS 无回归。
 
-## 新发现（2026-10-10 记录，**未修**）
+## 新发现（2026-10-10 记录，**同日已修**）
 
 **浮点指针解引用读 `*p` 返回原始位模式，不是浮点值**
 
@@ -138,3 +138,24 @@ s32 main(char** args) { s32 v = 7; return deref(&v); }        /* 得 7 ✓ */
 
 发现方式：为 `gen_expr` 的浮点族找到达条件时，按 3178-3181（`*p = v`）构造用例，
 顺带撞到读侧；随后用「整型对照 + 局部/形参对照 + 非解引用对照」四步收敛。
+
+状态：**已修（特性 274）** → 回归用例 `tests/codegen/float_ptr_deref.mortise`
+（`f64*`/`f32*` 解引用 + 整型对照，两条路径 exit 12）。
+
+根因（**修正本节上面写的初步判断**）：`gen_expr` 的 OP_STAR 分支其实**是对的** ——
+插桩确认 `eltname=f64`、`isfloat=1`，汇编里也确有 `movsd xmm0, [rax]`。
+真正的缺口在**宽度查询**：`expr_float_width` 的 `MCN_UNARY` 分支只处理 `-`/`+`，
+`OP_STAR` 直接落到 `return 0` —— 于是 `(s32)(*p)` 认为操作数**不是浮点**，
+走整数路径把**指针本身**当结果（168 = 栈地址低位）。汇编证据：
+```
+mov rax, [rbp-64]      ; p
+movsd xmm0, [rax]      ; xmm0 = *p = 2.5   ← 取值正确
+mov [rbp-72], rax      ; ✗ 存的是指针，而非转换 xmm0
+```
+
+修法：在 `expr_float_width` 的 `MCN_UNARY` 分支补 `OP_STAR`：按 `expr_type(operand)`
+的 `elem` 返回 `float_type_width(elem)`，与 OP_STAR 的码生条件保持一致。
+
+验牙：撤销该支 → `float_ptr_deref` 得 **95**（want 12）；恢复后双路径 exit 12、
+零警告、`src/codegen.c` md5 `662e1e1195c9`。**同一修复还点亮了 4232/4233（浮点间接读）、
+3108（f64 裸字段读）、3223（浮点减法）** —— 缺失的宽度识别此前压着好几条同族路径。

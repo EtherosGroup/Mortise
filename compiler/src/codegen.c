@@ -2616,6 +2616,15 @@ static int expr_float_width(struct cg_func *f, const struct mc_node *n)
         case MCN_UNARY: {
             struct mc_unary *u = (struct mc_unary *)n;
             if (u->op == OP_MINUS || u->op == OP_PLUS) return expr_float_width(f, u->operand);
+            if (u->op == OP_STAR) {
+                /* `*p`（浮点指针解引用）：宽度取自被指向类型，必须与 OP_STAR 的码生分支
+                 * （`if (elt && type_is_float(elt))` → movss/movsd）一致。此前这里返回 0，
+                 * 于是 `(s32)(*p)` 走整数路径把**指针本身**当结果（特性 274） */
+                const struct mc_type *pt = expr_type(f, u->operand);
+                const struct mc_type *elt =
+                    (pt && (pt->tkind == MT_PTR || pt->tkind == MT_REF)) ? pt->elem : NULL;
+                return float_type_width(elt);
+            }
             return 0;
         }
         case MCN_POSTFIX: return expr_float_width(f, ((struct mc_unary *)n)->operand);

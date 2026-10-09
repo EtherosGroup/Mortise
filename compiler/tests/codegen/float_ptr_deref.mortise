@@ -1,0 +1,15 @@
+/* 浮点指针解引用（特性 274）：`*p` 的浮点宽度必须被 expr_float_width 认出，
+ * `(s32)(*p)` 会走整数路径、把**指针本身**当结果（bug 实测 168，应为 2）
+ * 同时保留整型对照，防止将来又"修"坏整型一侧 */
+f64 getf(f64* p) { return *p; }
+s32 geti(s32* p) { return *p; }
+s32 main(char** args) {
+    f64 v = 2.5;
+    f64* p = &v;
+    f32 w = 1.5;
+    f32* q = &w;
+    f32 r = *q;
+    s32 iv = 7;
+    s32* ip = &iv;
+    return (s32)(*p) + (s32)r + (s32)getf(p) + geti(ip);
+}
