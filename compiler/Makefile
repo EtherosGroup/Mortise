@@ -253,6 +253,11 @@ test-lib: $(BIN)
 	  $(BIN) --check --lib tests/lib/lib_enum.o build/libenum_app.mortise > /dev/null 2>&1 \
 	    && echo "PASS(lib): 库导出的枚举与跨库父类可被消费（enumc / 父类解析路径）" \
 	    || { echo "FAIL(lib): 消费库导出的枚举失败"; fail=1; }; \
+	$(BIN) --obj tests/lib/lib_genarr.mortise -o tests/lib/lib_genarr.o || { echo "FAIL(lib): emit genarr lib"; fail=1; }; \
+	  readelf -p .mortise tests/lib/lib_genarr.o 2>/dev/null | grep -q 'Holder\$$As32' && \
+	  readelf -p .mortise tests/lib/lib_genarr.o 2>/dev/null | grep -q 'Holder\$$Ps32' \
+	    && echo "PASS(lib): 泛型实参带数组/指针的类型名 mangle（Holder\$$As32 / Holder\$$Ps32）" \
+	    || { echo "FAIL(lib): 泛型类型名 mangle 缺失"; fail=1; }; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \
