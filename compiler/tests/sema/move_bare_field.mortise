@@ -1,0 +1,7 @@
+/* move 一个裸字段名：裸名只用于读取，move 必须写 this.x */
+class Box { public s32 v; }
+class Holder {
+    public Box b;
+    Box take() { return b; }
+}
+s32 main() { return 0; }

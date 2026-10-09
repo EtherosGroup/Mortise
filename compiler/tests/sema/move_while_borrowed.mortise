@@ -1,0 +1,8 @@
+/* 借出期间 move */
+class Box { public s32 v; }
+s32 main() {
+    Box a = new Box();
+    final Box& r = a;
+    Box b = a;
+    return 0;
+}
