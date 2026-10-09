@@ -1,0 +1,32 @@
+   1:0   keyword   package
+   1:8   ident     t
+   1:9   punct     ;
+        punct op = ;
+   2:0   keyword   void
+   2:5   ident     f
+   2:6   punct     (
+        punct op = (
+   2:7   ident     char
+   2:11  punct     [
+        punct op = [
+   2:12  punct     ]
+        punct op = ]
+   2:14  ident     s
+   2:15  punct     )
+        punct op = )
+   2:17  punct     {
+        punct op = {
+   3:2   ident     char
+   3:6   punct     [
+        punct op = [
+   3:7   punct     ]
+        punct op = ]
+   3:9   ident     a
+   3:10  punct     ;
+        punct op = ;
+   4:2   keyword   return
+   4:8   punct     ;
+        punct op = ;
+   5:0   punct     }
+        punct op = }
+tokens: 20
