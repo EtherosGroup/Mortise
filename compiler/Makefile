@@ -404,6 +404,9 @@ check-asan:
 	  n=$$((n+1)); \
 	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
 	    ./build/mortisec-asan --emit "$$f" >/dev/null 2>>$$log; \
+	  n=$$((n+1)); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    ./build/mortisec-asan --elf "$$f" -o build/asan-elf.out >>$$log 2>&1; \
 	done; \
 	for f in tests/multi/*.files; do \
 	  n=$$((n+1)); files=$$(cat "$$f"); \
