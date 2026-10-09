@@ -78,11 +78,17 @@ def mutate_deep(text, rnd):
     if i < 0:
         return mutate(text, rnd)
     kind = rnd.choice(["del_stmt", "dup_stmt", "rename_ident", "swap_oper", "drop_paren", "lit", "swap_type",
-                       "swap_vis", "drop_borrow", "negate_cond"])
+                       "swap_vis", "drop_borrow", "negate_cond", "dup_member"])
     if kind == "del_stmt":
         del lines[i]
     elif kind == "dup_stmt":
         lines.insert(i, lines[i])
+    elif kind == "dup_member":
+        # 复制一条**声明行**（字段/方法签名/枚举常量）：这条家族出过真 bug ——
+        # 重复的 `override`（两份同名函数）与重复的枚举常量（两条 `.LEN_*` 标签）都是这么露头的
+        j = pick_decl_line(lines, rnd)
+        if j >= 0:
+            lines.insert(j, lines[j])
     elif kind == "rename_ident":
         lines[i] = lines[i].replace("this.", "thiz.", 1) if "this." in lines[i] else "if (1) { " + lines[i].strip() + " }"
     elif kind == "swap_oper":
@@ -329,10 +335,19 @@ def main():
     print(f"其中活过 --check、进入代码生成为 {reached_elf} 例"
           + ("（含两条路径比对）" if args.two_paths else ""))
     print("变异分布：" + "，".join(f"{k}={v}" for k, v in sorted(kinds.items(), key=lambda x: -x[1])))
-    # 按策略的存活率：某条策略"从未活过 --check"说明它只造解析/语义负例（有效覆盖面小），
-    # 一眼可见比凭印象好。存活 = 该策略的变异体通过了 --check（进入码生）
-    print("各策略存活率（活过 --check / 被选中）：" + "，".join(
-        f"{k}={survived.get(k, 0)}/{kinds[k]}" for k in sorted(kinds, key=lambda x: -kinds[x])))
+    # 两类变异的目标不同，分开看，避免把"0% 存活"误读成策略失效：
+    #   深变异（deep:*）——目标是**活着进码生**：存活 = 该变异体通过 --check（进 codegen）
+    #     存活率高说明它真的在压 sema/codegen，而不只是造解析错误
+    #   激进变异（浅层：truncate / bigpunct / swap_tokens …）——目标是**解析器健壮性**：
+    #     变异体本就应当被拒绝，存活率近 0 是预期结果，这里的指标是崩溃/超时/sanitizer 计数
+    deep_kinds = {k: v for k, v in kinds.items() if k.startswith("deep:")}
+    shallow_kinds = {k: v for k, v in kinds.items() if not k.startswith("deep:")}
+    if deep_kinds:
+        print("深变异各策略存活率（活过 --check / 被选中）：" + "，".join(
+            f"{k}={survived.get(k, 0)}/{deep_kinds[k]}" for k in sorted(deep_kinds, key=lambda x: -deep_kinds[x])))
+    if shallow_kinds:
+        print("激进变异（浅层，目标=解析器健壮性；存活率非指标）：" + "，".join(
+            f"{k}={shallow_kinds[k]}" for k in sorted(shallow_kinds, key=lambda x: -shallow_kinds[x])))
     if bad:
         print("\n需处理：")
         for status, kind, base, info, keep in bad:
