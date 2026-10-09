@@ -3445,6 +3445,53 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                                                             : " (not visible here? import its namespace, or qualify it)");
         /* 库导出的接口也可以实现：方法槽号已由元数据预登记（见 codegen），实现方按名字占用同一槽 */
     }
+    /* 规范未定义字段初始化式（`s32 x = 5;`）：实现此前只做类型检查、**不求值**（字段静默保持 0）
+     * 这里把它落成构造器体开头的 `this.<字段> = <初值>;`：
+     *   - 有构造器的类：插入每个构造器体之前（连显式 `super(...)` 之前；规范未规定顺序，取最省事且可预期的一种）
+     *   - 没有构造器的类：合成一个 **public 无参构造器**承接（`new C` / `new C()` 因而也走构造器路径）
+     * 走既有赋值路径 → 类型兼容、所有权转移、拥有字段的掩码位都由既有逻辑负责 */
+    if (c->ckind != MCK_INTERFACE) {   /* 接口没有字段；class / abstract / enum 都要 */
+        struct mc_node *stores = NULL, *stail = NULL;
+        for (const struct mc_node *fm = c->members; fm; fm = fm->next) {
+            if (fm->kind != MCN_FIELD) continue;
+            struct mc_member *f = (struct mc_member *)fm;
+            if (!f->init) continue;
+            struct mc_memberx *lhs = (struct mc_memberx *)mk_node(MCN_MEMBER);
+            lhs->base.loc = f->base.loc;
+            lhs->obj = mk_node(MCN_THIS);
+            lhs->name = f->name;
+            struct mc_assign *asn = (struct mc_assign *)mk_node(MCN_ASSIGN);
+            asn->base.loc = f->base.loc;
+            asn->op = OP_ASSIGN;
+            asn->l = (struct mc_node *)lhs;
+            asn->r = f->init;
+            /* 语句级赋值在 AST 里包一层 MCN_EXPR_STMT（parser 就是这么做表达式语句的） */
+            struct mc_stmtexpr *ex = (struct mc_stmtexpr *)mk_node(MCN_EXPR_STMT);
+            ex->base.loc = f->base.loc;
+            ex->expr = (struct mc_node *)asn;
+            if (stail) stail->next = (struct mc_node *)ex; else stores = (struct mc_node *)ex;
+            stail = (struct mc_node *)ex;
+        }
+        if (stores) {
+            int any_ctor = 0;
+            for (const struct mc_node *cm = c->members; cm; cm = cm->next) {
+                if (cm->kind != MCN_CONSTRUCTOR) continue;
+                any_ctor = 1;
+                struct mc_member *ct = (struct mc_member *)cm;
+                stail->next = ct->body;      /* 插到该构造器体开头 */
+                ct->body = stores;
+            }
+            if (!any_ctor) {
+                struct mc_member *nc = (struct mc_member *)mk_node(MCN_CONSTRUCTOR);
+                nc->name = c->name;
+                nc->access = MA_PUBLIC;      /* 与「没有构造器的类可任意 new」的既有行为一致 */
+                nc->body = stores;
+                struct mc_node **tail = &c->members;
+                while (*tail) tail = &(*tail)->next;
+                *tail = (struct mc_node *)nc;
+            }
+        }
+    }
     s->cur_class = c;
     for (const struct mc_node *m = c->members; m; m = m->next) {
         s->in_ctor = (m->kind == MCN_CONSTRUCTOR);
