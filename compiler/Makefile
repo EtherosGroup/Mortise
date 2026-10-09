@@ -87,7 +87,16 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs
+test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity
+
+# ---- 内置汇编器与 GNU as 的判定一致性（tests/tools/check-asm-parity.py）----
+# 同一段汇编，两边必须给出同一判定；`!` 标记的已知分歧会断言其仍然存在（实现了就该更新说明）。
+test-asm-parity: $(BIN)
+	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(asm-parity): 没有 python3"; exit 0; fi; \
+	  out=$$(python3 tests/tools/check-asm-parity.py); rc=$$?; \
+	  echo "$$out" | tail -4; \
+	  [ $$rc = 0 ] && echo "PASS(asm-parity): 判定与 GNU as 一致（已知分歧已解释）" \
+	    || { echo "FAIL(asm-parity): 存在未解释的判定分歧"; exit 1; }
 
 # ---- 文档示例也要两条路径都过（docs/tools/check-examples.mjs --two-paths）----
 # 文档里的 ```mortise run 块此前只在 --elf（内置汇编器）上跑过；这里再走 --emit + gcc -c + ld，
@@ -655,4 +664,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity
