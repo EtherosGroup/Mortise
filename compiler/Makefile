@@ -515,6 +515,12 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --emit --lib build/librobust/slotconflict.o build/librobust/app.mortise 2>&1 >/dev/null); \
 	echo "$$out" | grep -q 'vtable slot conflict' && echo "PASS(librob): 同名方法槽号冲突被拒绝" \
 	  || { echo "FAIL(librob): 槽号冲突未被发现：$$out"; fail=1; }; \
+	$(BIN) --check --lib build/librobust/future_row.o build/librobust/app.mortise 2>&1 | grep -q 'semantic check passed' \
+	  && echo "PASS(librob): 未知元数据行被忽略（新增行向后兼容，故不必升 ABI）" \
+	  || { echo "FAIL(librob): 未知元数据行导致读取失败"; fail=1; }; \
+	$(BIN) --check --lib build/librobust/orphan_aext.o build/librobust/app.mortise 2>&1 | grep -q "orphan 'aext'" \
+	  && echo "PASS(librob): 孤立 aext 被干净拒绝" \
+	  || { echo "FAIL(librob): 孤立 aext 未被拒绝"; fail=1; }; \
 	mkdir -p build/librobust/odd; \
 	rm -f build/librobust/odd/fifo build/librobust/odd/link; \
 	mkfifo build/librobust/odd/fifo 2>/dev/null || true; \

@@ -119,6 +119,23 @@ def main():
                "unit t\n"
                "fn test$extra$f public test extra f s32 0")
 
+    # 9) 元数据演进：**新增行必须对旧读取方无害**。读取器的 if 链没有「未知命令」分支 → 未知行静默忽略
+    #    这条性质是「新增 ann/aparam/aext 之类不必升 ABI 版本」的依据，必须有回归锁住
+    write_meta("future_row.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.future\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 1 1\n"
+               "xwidget foo bar\n"
+               "  xsub a b\n"
+               "fld A x 8 4 s32")
+    # 10) 孤立的新子行：`aext` 没有前置 `ann` → 必须干净拒绝（而不是把它挂到别的声明上）
+    write_meta("orphan_aext.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.orphan\n"
+               "unit t\n"
+               "  aext Marked")
+
     # 7) 天文数字的槽号/槽数（元数据是不可信输入）→ 必须干净拒绝，不能让码生循环到崩溃
     write_meta("hugeslot.o",
                "MORTISE 1 x86_64 little\n"
