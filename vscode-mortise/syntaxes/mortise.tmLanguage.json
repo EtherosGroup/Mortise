@@ -1,0 +1,160 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Mortise",
+  "description": "Mortise 语言高亮：注释、字符串、字符、数字、注解、关键字、基础类型、常量、运算符",
+  "scopeName": "source.mortise",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#numbers" },
+    { "include": "#annotations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.mortise",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.mortise",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.mortise",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.mortise",
+              "match": "\\\\(?:[\\\\'\"nrt0]|x[0-9a-fA-F]{1,2})"
+            }
+          ]
+        }
+      ]
+    },
+    "chars": {
+      "patterns": [
+        {
+          "name": "string.quoted.single.mortise",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.mortise",
+              "match": "\\\\(?:[\\\\'\"nrt0]|x[0-9a-fA-F]{1,2})"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.mortise",
+          "match": "\\b0[xX][0-9a-fA-F](?:[0-9a-fA-F_]*[0-9a-fA-F])?\\b"
+        },
+        {
+          "name": "constant.numeric.binary.mortise",
+          "match": "\\b0[bB][01](?:[01_]*[01])?\\b"
+        },
+        {
+          "name": "constant.numeric.float.mortise",
+          "match": "\\b\\d(?:[\\d_]*\\d)?\\.\\d(?:[\\d_]*\\d)?(?:[eE][+-]?\\d+)?\\b|\\b\\d(?:[\\d_]*\\d)?[eE][+-]?\\d+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.mortise",
+          "match": "\\b\\d(?:[\\d_]*\\d)?\\b"
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "storage.type.annotation.mortise",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.mortise",
+          "match": "\\b(?:if|else|for|while|foreach|switch|case|default|break|continue|return|try|catch|throw)\\b"
+        },
+        {
+          "name": "storage.type.class.mortise",
+          "match": "\\b(?:class|interface|enum|annotation|copy|library)\\b"
+        },
+        {
+          "name": "storage.modifier.mortise",
+          "match": "\\b(?:public|private|self|final|abstract|override)\\b"
+        },
+        {
+          "name": "keyword.other.mortise",
+          "match": "\\b(?:package|import|namespace|extends|implements|transform|from|construct)\\b"
+        },
+        {
+          "name": "keyword.operator.new.mortise",
+          "match": "\\bnew\\b"
+        },
+        {
+          "name": "variable.language.mortise",
+          "match": "\\b(?:this|super)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.mortise",
+          "match": "\\b(?:void|bool|char|u8|u16|u32|u64|s8|s16|s32|s64|f32|f64|usize|ssize|uptr|sptr)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.mortise",
+          "match": "\\b(?:true|false|null)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "description": "顺序即优先级：... 与 :: 先于单字符运算符",
+      "patterns": [
+        {
+          "name": "punctuation.definition.ellipsis.mortise",
+          "match": "\\.\\.\\."
+        },
+        {
+          "name": "punctuation.separator.namespace.mortise",
+          "match": "::"
+        },
+        {
+          "name": "keyword.operator.mortise",
+          "match": "===|!==|==|!=|<=|>=|&&|\\|\\||<<=|>>=|<<|>>|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|\\+\\+|--|[-+*/%=<>!&|^~?]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.section.mortise",
+          "match": "[(){}[\\];,]"
+        }
+      ]
+    }
+  }
+}

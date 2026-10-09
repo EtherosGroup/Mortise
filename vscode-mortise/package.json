@@ -1,0 +1,43 @@
+{
+  "name": "mortise-language",
+  "displayName": "Mortise",
+  "description": "Mortise 语言高亮：关键字、基础类型、字面量、注释",
+  "version": "0.1.0",
+  "publisher": "mortise",
+  "engines": {
+    "vscode": "^1.70.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "mortise",
+    "tenon"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "mortise",
+        "aliases": [
+          "Mortise",
+          "mortise"
+        ],
+        "extensions": [
+          ".mortise",
+          ".mor"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "mortise",
+        "scopeName": "source.mortise",
+        "path": "./syntaxes/mortise.tmLanguage.json"
+      }
+    ]
+  },
+  "scripts": {
+    "check": "node tools/check-grammar.mjs"
+  }
+}

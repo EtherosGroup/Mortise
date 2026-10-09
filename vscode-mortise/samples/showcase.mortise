@@ -1,0 +1,101 @@
+/*
+ * 语法速览样例 —— 实测可编译可运行，供编辑器里核对着色
+ *
+ * 覆盖：package、enum、copy class、interface、abstract class、extends、implements、
+ * override、super、from/construct、泛型、变参、foreach、for、while、switch、try/catch、
+ * final、final 基础类型、uptr/usize、字符串、堆数组、析构
+ */
+package demo.showcase;
+
+enum Code {
+    Ok = 0,
+    Bad = 1,
+    Ugly = 2
+}
+
+copy class Cell {
+    public s32 v;
+    public Cell(s32 x) { this.v = x; }
+}
+
+interface Sized {
+    s32 size();
+}
+
+abstract class Base {
+    self s32 value;
+    public Base(s32 v) { this.value = v; }
+    public abstract s32 size();
+}
+
+class Derived extends Base implements Sized {
+    public Derived(s32 v) { super(v); }
+    public override Sized::size s32 size() { return this.value; }
+    public ~Derived() { }
+    from s32 n { construct n; }
+}
+
+class Box<T> {
+    public T v;
+    Box(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+s32 total(s32... xs) {
+    s32 acc = 0;
+    foreach (s32 x in xs) {
+        acc = acc + x;
+    }
+    return acc;
+}
+
+s32 main(char** args) {
+    final s32 limit = 10;
+    f64 ratio = 0.5;
+    usize count = 3;
+    uptr addr = 0x10;
+    char[] text = "mortise";
+    s32[] nums = new s32[4];
+
+    s32 i = 0;
+    for (i = 0; i < 4; i = i + 1) {
+        nums[i] = i * 2;
+    }
+    while (i > 0) {
+        i = i - 1;
+    }
+    switch (nums[1]) {
+        case 2: i = 2; break;
+        default: i = 9;
+    }
+    if (i != 2) return 6;
+
+    Derived d = new Derived(7);
+    {
+        Base& base = d;
+        if (base.size() != 7) return 1;
+    }
+    Box<s32> box = new Box<s32>(5);
+    if (box.get() != 5) return 2;
+
+    Cell c = new Cell(3);
+    Cell c2 = c;
+    if (c2.v != 3) return 3;
+
+    s32 caught = 0;
+    try {
+        throw Derived(4);
+    } catch (Derived e) {
+        caught = e.size();
+    } catch (...) {
+        caught = -1;
+    }
+    if (caught != 4) return 4;
+
+    if (total(1, 2, 3) != 6) return 5;
+    if (limit + count != 13) return 7;
+    if (ratio < 0.4) return 8;
+    if (addr != 16) return 9;
+    if (text[0] != 'm') return 10;
+    return 0;
+}
