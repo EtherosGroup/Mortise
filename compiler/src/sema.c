@@ -2329,11 +2329,16 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          * 此前只拦了直接写字段，`f.setX(99)` 这样的调用仍能改） */
         if (m->obj && m->obj->kind == MCN_IDENT) {
             struct mc_sym *rs = find_sym(s->cur, ((struct mc_ident *)m->obj)->name);
-            if (rs && rs->kind == SYM_VAR && rs->is_final && rs->type && rs->type->tkind == MT_REF &&
-                fn_mutates_this(s, cls, mb, 0))
-                sema_err(s, fn->loc, "cannot call method '%s' through 'final' reference '%s': the method may "
-                                     "modify the receiver; use a mutable 'T&' borrow (规范 10.2 只读借用)",
-                         m->name, ((struct mc_ident *)m->obj)->name);
+            if (rs && rs->kind == SYM_VAR && rs->is_final && rs->type && rs->type->tkind == MT_REF) {
+                /* 只有**有函数体**的方法才能判定是否修改接收者。接口方法 / `abstract` 方法没有实现可看，
+                 * 一律拦会让 `final Interface&` 完全不可调用（实测 `final Shape& s; s.area()` 被误拒）——
+                 * 这类调用放行，限制记在文档里 */
+                const struct mc_member *cmm = (const struct mc_member *)mb;
+                if (cmm->body && fn_mutates_this(s, cls, mb, 0))
+                    sema_err(s, fn->loc, "cannot call method '%s' through 'final' reference '%s': the method may "
+                                         "modify the receiver; use a mutable 'T&' borrow (规范 10.2 只读借用)",
+                             m->name, ((struct mc_ident *)m->obj)->name);
+            }
         }
         /* 被调方消费了接收者的拥有字段（`P get() { return this.p; }`）→ 调用后 `接收者.p` 已移出：
          * 之后再读它就报「use of moved value」，而不是运行期空指针（复核 D7） */
