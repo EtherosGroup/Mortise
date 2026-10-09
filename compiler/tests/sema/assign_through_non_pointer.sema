@@ -1,0 +1,2 @@
+sema error: line 1 col 24: cannot assign through non-pointer
+semantic check failed: 1 error(s)
