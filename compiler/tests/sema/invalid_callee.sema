@@ -1,0 +1,2 @@
+sema error: line 2 col 24: 'x' is not a function
+semantic check failed: 1 error(s)

@@ -1,0 +1,2 @@
+sema error: line 3 col 8: annotation '@Marked' parameters must be given by name (name = value)
+semantic check failed: 1 error(s)

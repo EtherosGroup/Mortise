@@ -1,0 +1,4 @@
+/* 枚举只能 extends 枚举 */
+class Base { public s32 v; }
+enum E extends Base { A = 1 }
+s32 main() { return 0; }
