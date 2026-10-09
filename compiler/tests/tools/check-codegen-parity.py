@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""两条后端路径的**指令级等价**回归：同一份 `.mortise`，
+"""两条后端路径的**指令级等价**回归：同一份 `.mortise`（或同一组多文件），
   A 路径 `--elf`：内置汇编器 + 可执行 ELF 写入器
   B 路径 `--emit` → gcc -c → ld（GNU as 编码）
 归一化后逐条比较反汇编指令序列
+
+覆盖输入：`tests/{codegen,bounds,stdlib}/*.mortise`（单文件）+ `tests/multi/*.files`（多文件组，
+按空白拆词 —— 每行是空格分隔的多个文件名）；构建失败者算「跳过」（负向用例）
+当前规模：246 个用例比对 / 18 个跳过
 
 归一化只抹掉**地址相关**与**填充**：符号注解、RIP 相对/绝对地址、立即数取值、对齐填充
 （nop / add %al,(%rax) / int3 / xchg %ax,%ax / data16）。保留的是**指令形状**
@@ -89,13 +93,68 @@ def build(name, src):
     return elf, g, None
 
 
+def collect():
+    """(名字, 源文件列表) 的清单：单文件用例 + `.files` 多文件组
+
+    `.files` 每行是**空格分隔的多个文件名**（Makefile 用 cat + 词拆分读），按行拆会把整行当成
+    一个含空格的文件名 —— 这个坑在诊断扫描器上踩过一次，这里同样按空白拆
+    """
+    cases = []
+    for d in ("codegen", "bounds", "stdlib"):
+        p = os.path.join(ROOT, "tests", d)
+        if not os.path.isdir(p):
+            continue
+        for f in sorted(os.listdir(p)):
+            if f.endswith(".mortise"):
+                cases.append((d + "/" + os.path.splitext(f)[0], [os.path.join(p, f)]))
+    mp = os.path.join(ROOT, "tests", "multi")
+    if os.path.isdir(mp):
+        for f in sorted(os.listdir(mp)):
+            if not f.endswith(".files"):
+                continue
+            files = []
+            with open(os.path.join(mp, f), encoding="utf-8") as fh:
+                for ln in fh:
+                    if ln.strip().startswith("#"):
+                        continue
+                    files += ln.split()
+            if files:
+                cases.append(("multi/" + f[:-6], [os.path.join(mp, x) for x in files]))
+    return cases
+
+
+def build_multi(name, srcs):
+    """多文件组：所有文件一起交给两条路径（与套件的 test-multi 同构）"""
+    key = name.replace("/", "_")
+    elf = os.path.join(WORK, key + ".elf")
+    s = os.path.join(WORK, key + ".s")
+    o = os.path.join(WORK, key + ".o")
+    g = os.path.join(WORK, key + ".gcc")
+    if subprocess.run([BIN, "--elf"] + srcs + ["-o", elf], capture_output=True).returncode != 0:
+        return None, None, "路径 A（--elf）失败"
+    p = subprocess.run([BIN, "--emit"] + srcs, capture_output=True)
+    if p.returncode != 0:
+        return None, None, "路径 B（--emit）失败"
+    asm = p.stdout.decode("utf-8", "replace")
+    with open(s, "w", encoding="utf-8") as fh:
+        fh.write(re.sub(r"^    hlt$", "    mov edi, eax\n    mov eax, 60\n    syscall", asm, count=1, flags=re.M))
+    if subprocess.run(["gcc", "-c", s, "-o", o], capture_output=True).returncode != 0:
+        return None, None, "路径 B gcc -c 失败"
+    if subprocess.run(["ld", o, "-o", g], capture_output=True).returncode != 0:
+        return None, None, "路径 B ld 失败"
+    return elf, g, None
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
-    srcs = sorted(f for f in os.listdir(os.path.join(ROOT, "tests", "codegen")) if f.endswith(".mortise"))
+    cases = collect()
     bad = skipped = 0
-    for f in srcs:
-        src = os.path.join(ROOT, "tests", "codegen", f)
-        elf, g, err = build(os.path.splitext(f)[0], src)
+    for f, srcs in cases:
+        os.makedirs(WORK, exist_ok=True)
+        if len(srcs) == 1:
+            elf, g, err = build(f.replace("/", "_"), srcs[0])
+        else:
+            elf, g, err = build_multi(f, srcs)
         if err:
             # 负向用例（sema/codegen 报错）不参与比对
             skipped += 1
@@ -116,7 +175,7 @@ def main():
                 break
         else:
             print("   前 %d 条一致，长度不同" % min(len(a), len(b)))
-    print("指令级等价：%d 个用例比对，%d 个不一致，%d 个跳过（负向/构建失败）" % (len(srcs) - skipped, bad, skipped))
+    print("指令级等价：%d 个用例比对，%d 个不一致，%d 个跳过（负向/构建失败）" % (len(cases) - skipped, bad, skipped))
     return 1 if bad else 0
 
 
