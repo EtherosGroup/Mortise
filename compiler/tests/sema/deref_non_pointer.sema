@@ -1,0 +1,2 @@
+sema error: line 2 col 31: cannot dereference non-pointer type 's32'
+semantic check failed: 1 error(s)
