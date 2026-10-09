@@ -1,0 +1,11 @@
+/* 库单元：导出枚举与带父类的类 —— 覆盖元数据的 `enumc` 行与跨库父类解析路径
+ * （此前没有任何库源码导出枚举，故这两条读取路径从未被执行） */
+package demo.lib;
+library namespace libenum;
+
+public enum Color { Red = 1, Green = 2, Blue = 3 }
+
+public class Base { public s32 v; }
+public class Derived extends Base { public s32 w; }
+
+public Color pick() { return Color.Red; }
