@@ -285,6 +285,10 @@ def main():
             counts[fam] = counts.get(fam, 0) + 1
         for fam, cnt in sorted(counts.items(), key=lambda kv: -kv[1]):
             print("  %-14s %d" % (fam, cnt))
+        # 收敛提示：清单越短，剩下的越是"成对路径的第二半 / 防御性兜底"，不必每轮重新判断一遍
+        print("收敛提示：剩余项多为① 成对路径的第二半（读/写、裸名/限定名、表达式/声明初始化）；"
+              "② 防御性兜底（`unexpected expression|statement node`，读码 + 探针支持不可达）；"
+              "③ 需 `--lib` 构造的库侧诊断。挑用例时**按行号**取，且先读该分支的到达条件。")
         return 0
     print("未覆盖行（仅列 < 88% 的文件，最多 20 行；`--dead <名>` 可看某文件全量）：")
     for s in sorted(both, key=lambda x: both[x][0]):
