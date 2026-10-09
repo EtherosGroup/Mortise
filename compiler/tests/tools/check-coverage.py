@@ -86,7 +86,12 @@ def suite_calls():
     （`--parse`/裸 token 流、畸形元数据、`--bounds-check`、`--lib <库名>`+`--libdir`/`--syslibdir`、
     依赖链），每一处都得出过假低覆盖。返回 (FAIL 行数, SKIP 行数, 前几条 FAIL)
     """
-    p = sh(["make", "-k", "test", "BIN=" + os.path.relpath(COV, ROOT)])
+    # 同时把**汇编 harness** 也建成插桩版：asm 夹具（tests/asm/*.s）只经过它
+    # 变量走**环境**而不是 make 命令行（含空格的 `VAR=a b c` 会被 make 当成目标名）
+    env = dict(os.environ)
+    env["HARNESS"] = "build/asm/harness-cov"
+    env["HARNESS_CFLAGS"] = "-g --coverage -O0"
+    p = sh(["make", "-k", "test", "BIN=" + os.path.relpath(COV, ROOT)], env=env)
     out = (p.stdout + p.stderr).decode("utf-8", "replace")
     fails = [l for l in out.splitlines() if l.startswith("FAIL")]
     skips = [l for l in out.splitlines() if l.startswith("SKIP")]
@@ -105,30 +110,37 @@ def measure():
     got = {}
     cov_line_counts.clear()
     for s in SRCS:
-        gcno = os.path.join(ROOT, "build", "mortisec-cov-%s.gcno" % s)
-        if not os.path.exists(gcno):
-            continue
-        json_path = os.path.join(ROOT, "mortisec-cov-%s.gcov.json.gz" % s)
-        sh(["gcov", "-j", gcno])
-        if not os.path.exists(json_path):
-            continue
-        try:
-            with gzip.open(json_path, "rt", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
+        gcnos = [os.path.join(ROOT, "build", "mortisec-cov-%s.gcno" % s)]
+        if s == "elf":
+            gcnos.append(os.path.join(ROOT, "build", "asm", "harness-cov-elf.gcno"))
+        merged = {}
+        for gcno in gcnos:
+            if not os.path.exists(gcno):
+                continue
+            # gcov 把 JSON 写到**当前目录**、名字取自 gcno 的 basename（不在 gcno 旁边）
+            json_path = os.path.join(ROOT, os.path.basename(gcno)[:-len(".gcno")] + ".gcov.json.gz")
+            sh(["gcov", "-j", gcno])
+            if not os.path.exists(json_path):
+                continue
+            try:
+                with gzip.open(json_path, "rt", encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                os.unlink(json_path)
+                continue
             os.unlink(json_path)
-            continue
-        os.unlink(json_path)
-        for f in data.get("files", []):
-            if f.get("file", "").replace("\\", "/").endswith("src/" + s + ".c"):
-                lines = f.get("lines", [])
-                tot = len(lines)
-                ex = sum(1 for l in lines if l.get("count", 0) > 0)
-                dead = [l.get("line_number") for l in lines if l.get("count", 0) == 0]
-                cov_line_counts[s] = {l.get("line_number"): l.get("count", 0) for l in lines}
-                if tot:
-                    got[s] = (100.0 * ex / tot, ex, tot, dead)
-                break
+            for f in data.get("files", []):
+                if f.get("file", "").replace("\\", "/").endswith("src/" + s + ".c"):
+                    for l in f.get("lines", []):
+                        ln = l.get("line_number")
+                        merged[ln] = max(merged.get(ln, 0), l.get("count", 0))
+        if merged:
+            tot = len(merged)
+            ex = sum(1 for v in merged.values() if v > 0)
+            dead = [ln for ln, v in merged.items() if v == 0]
+            cov_line_counts[s] = merged
+            if tot:
+                got[s] = (100.0 * ex / tot, ex, tot, dead)
     return got
 
 
