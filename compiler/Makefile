@@ -1,6 +1,6 @@
 # Mortise 编译器构建
 CC      ?= gcc
-CFLAGS  ?= -O2 -std=c11 -Wall -Wextra -Wshadow -Wpointer-arith
+CFLAGS  ?= -O2 -std=c11 -Wall -Wextra -Wshadow -Wpointer-arith -Wmisleading-indentation
 LDFLAGS ?=
 
 SRC_DIR  := src
