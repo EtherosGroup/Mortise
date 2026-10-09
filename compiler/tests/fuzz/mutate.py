@@ -60,7 +60,7 @@ def mutate_deep(text, rnd):
     i = pick_body_line(lines, rnd)
     if i < 0:
         return mutate(text, rnd)
-    kind = rnd.choice(["del_stmt", "dup_stmt", "rename_ident", "swap_oper", "drop_paren", "lit"])
+    kind = rnd.choice(["del_stmt", "dup_stmt", "rename_ident", "swap_oper", "drop_paren", "lit", "swap_type"])
     if kind == "del_stmt":
         del lines[i]
     elif kind == "dup_stmt":
@@ -80,6 +80,12 @@ def mutate_deep(text, rnd):
                 lines[i] = lines[i][:j] + lines[i][k:]
     elif kind == "lit":
         lines[i] = lines[i].replace("0", "999999999999999999999", 1)
+    elif kind == "swap_type":
+        # 换一个基础标量类型：现有策略都不动类型 → 这条专门走隐式转换/窄化/符号性/宽度选择的分支
+        for a, b in (("s32", "u8"), ("u8", "s32"), ("s64", "f32"), ("f64", "s32"), ("u32", "s64")):
+            if a in lines[i]:
+                lines[i] = lines[i].replace(a, b, 1)
+                break
     return "\n".join(lines), "deep:" + kind
 
 
