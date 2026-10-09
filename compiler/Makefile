@@ -6,6 +6,7 @@ LDFLAGS ?=
 SRC_DIR  := src
 OBJ_DIR  := build/obj
 BIN      := build/mortisec
+BIN_ASAN = build/mortisec-asan
 
 SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c
 OBJS     := $(SRCS:%.c=$(OBJ_DIR)/%.o)
@@ -408,6 +409,23 @@ check-asan:
 	  n=$$((n+1)); files=$$(cat "$$f"); \
 	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
 	    ./build/mortisec-asan --emit $$files >/dev/null 2>>$$log; \
+	done; \
+	mkdir -p build/asan-lib; \
+	ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	  $(BIN_ASAN) --obj tests/lib/lib_math.mortise -o build/asan-lib/lib_math.o >>$$log 2>&1; \
+	for f in tests/lib/*.mortise; do \
+	  b=$$(basename $$f .mortise); \
+	  n=$$((n+1)); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    $(BIN_ASAN) --obj "$$f" -o build/asan-lib/$$b.o >>$$log 2>&1; \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    $(BIN_ASAN) --shared "$$f" -o build/asan-lib/$$b.so >>$$log 2>&1; \
+	done; \
+	python3 tests/lib/craft_meta.py build/asan-lib/lib_math.o build/asan-lib >>$$log 2>&1 || true; \
+	for o in build/asan-lib/*.o build/asan-lib/*.so; do \
+	  n=$$((n+1)); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    $(BIN_ASAN) --check --lib "$$o" tests/lib/app_libmath.mortise >>$$log 2>&1; \
 	done; \
 	mkdir -p build/asm; \
 	$(CC) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -std=c11 -Isrc \
