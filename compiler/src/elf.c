@@ -9,6 +9,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -227,15 +228,33 @@ static int parse_mem(const char *inner, struct oper *o)
 
 /* 解析一个操作数（字符串 s，可能含前导空白），成功后返回指针推进到结尾
  * 支持：立即数、寄存器、xmm、[内存]、裸符号 */
+/* parse_oper 里立即数超出 64 位时置位；process_line 外层统一报错
+ * （parse_oper 没有错误通道，用粘滞标志比给十几处调用点加参数更稳） */
+static int g_imm_overflow;
+
 static int parse_oper(const char *s, struct oper *o)
 {
     memset(o, 0, sizeof *o);
     o->base = -1; o->size = 0;
     while (*s && isspace((unsigned char)*s)) s++;
     if (!*s) return -1;
-    /* 立即数 */
+    /* 立即数：用**无符号 64 位**解析 + 自己处理符号
+     * 此前用 strtoll：`mov rax, 18446744073709551615`（u64 上限）被饱和成 INT64_MAX →
+     * 编出来的位模式是 0x7FFF…（实测 `shr rax, 63` 得 0，而 GNU as 得 1）—— 静默错值
+     * 超出 64 位（含 `-2^63` 以下）置 g_imm_overflow，由 process_line 外层统一报错（与 GNU as 一致） */
     if (*s == '-' || isdigit((unsigned char)*s)) {
-        o->type = OT_IMM; o->imm = strtoll(s, NULL, 10); return 0;
+        int neg = (*s == '-');
+        const char *digits = neg ? s + 1 : s;
+        errno = 0;
+        unsigned long long uv = strtoull(digits, NULL, 10);
+        /* 判据与 GNU as 逐条校准过：幅度 ≤ 2^64-1 一律接受（负值按模 2^64 绕回，例如
+         * `-18446744073709551615` 编成 1），幅度 ≥ 2^64 才拒绝 —— 那正好是 strtoull 的 ERANGE
+         * 不额外限制 `-2^63` 以下：GNU as 接受 `-9223372036854775809` */
+        if (errno == ERANGE)
+            g_imm_overflow = 1;
+        o->type = OT_IMM;
+        o->imm = neg ? -(int64_t)uv : (int64_t)uv;
+        return 0;
     }
     /* 内存 */
     if (*s == '[') {
@@ -415,7 +434,7 @@ static void imm32_check(struct asctx *c, struct asm_err *e, const char *op, int6
 }
 
 /* ---------- 一行处理 ---------- */
-static void process_line(struct asctx *c, const char *line, int real, struct asm_err *e)
+static void process_line_inner(struct asctx *c, const char *line, int real, struct asm_err *e)
 {
     c->real = real; c->err = e;   /* sym_addr 用：第二遍才能报未定义符号 */
     struct abuf *ab = real ? &c->sec[(int)c->cur] : &c->count[(int)c->cur];
@@ -850,6 +869,16 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
 }
 
 /* ---------- 两遍主流程 ---------- */
+static void process_line(struct asctx *c, const char *line, int real, struct asm_err *e)
+{
+    g_imm_overflow = 0;
+    process_line_inner(c, line, real, e);
+    if (g_imm_overflow && !e->buf[0]) {
+        aerr(e, "immediate exceeds 64 bits");
+        c->err = e;
+    }
+}
+
 static int run_passes(struct asctx *c, const char *src, struct asm_err *e)
 {
     /* 第一遍计量 */
