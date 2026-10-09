@@ -1,0 +1,3 @@
+sema error: line 1 col 8: namespace 'shared' is declared with different packages ('alpha' in tests/multi/ambiguous_ns_member_a.mortise and 'beta' in tests/multi/ambiguous_ns_member_b.mortise); 规范 5 requires the same package
+sema error: line 5 col 20: ambiguous namespace member 'shared::f' (matches several imported packages)
+semantic check failed: 2 error(s)
