@@ -8,5 +8,7 @@ s32 main(char** args) {
     Derived d = new Derived();
     d.v = 3;
     d.w = 4;
-    return d.v + d.w;
+    Base b = new Base();      /* 库里的非基类：元数据无 drop 项 */
+    b.v = 5;
+    return d.v + d.w + b.v;
 }
