@@ -16,6 +16,13 @@ class Seven {
         this.t = a + b + c + d + e + f + g;
     }
 }
+/* 浮点实参超过 8 个（xmm0..xmm7）后溢出到栈缓冲（4076） */
+class NineF {
+    public f64 t;
+    public NineF(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, f64 i) {
+        this.t = a + b + c + d + e + f + g + h + i;
+    }
+}
 s32 main(char** args) {
     Calc c = new Calc(0);
     s32 v = 7;
@@ -23,5 +30,6 @@ s32 main(char** args) {
     s32* q = &*p;
     s32 s = c.sum7(1, 2, 3, 4, 5, 6, 7);
     Seven sv = new Seven(1, 2, 3, 4, 5, 6, 7);
-    return s + *q - 28 + sv.t - 28;
+    NineF nf = new NineF(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+    return s + *q - 28 + sv.t - 28 + (s32)nf.t - 45;
 }
