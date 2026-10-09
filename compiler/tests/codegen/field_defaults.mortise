@@ -1,0 +1,17 @@
+/* gen_program 里的类字段默认值分支：浮点 / 字符 / 布尔 / 负整数字面量
+ * 注：该语言**不支持默认参数**（`s32 f(s32 a, s32 b = 1)` 直接 parse error），
+ * 故 gen_stmt 里"合成零字面量实参"那处改从别的机制触发（另记） */
+class Cfg {
+    public f64 ratio = 1.5;
+    public char tag = 'x';
+    public bool on = true;
+    public s32 bias = -1;
+}
+s32 main(char** args) {
+    Cfg c = new Cfg();
+    c.ratio = c.ratio + 0.5;
+    s32 t = 0;
+    if (c.on) { t = t + 1; }
+    if (c.tag == 'x') { t = t + 2; }
+    return c.bias + t + (s32)(c.ratio * 10.0);
+}
