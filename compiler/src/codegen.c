@@ -2295,6 +2295,11 @@ static void scope_pop(struct buf *b, struct cg_func *f)
     /* 正常销毁本块拥有变量/需析构 */
     for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
         if (var_owns(v)) destroy_var(b, f, v);
+    /* 变量表随作用域一起回退。不回退的后果：内层块里的**同名**变量在块结束后仍是「最近的」，
+     * 之后对同名变量的引用会解析到已出作用域的槽 —— find_var 是「最近优先」，但作用域已经结束
+     * 实测两例：`{ s32 v = 3; } return v;` 返回 3（应为 7）；嵌套 try 的外层 `catch (s32 e)`
+     * 读到内层 catch 的 e 槽（值错）。cg_var 节点本身不释放（缓冲区里已按值写入偏移） */
+    f->vars = s->vars_head;
     f->scopes = s->next;
     free(s);
 }
