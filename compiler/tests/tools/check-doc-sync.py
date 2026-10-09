@@ -107,10 +107,19 @@ def main():
                     bad.append("%s 写的 PASS 数 %s ≠ 基线 %d"
                                % (os.path.relpath(p, os.path.dirname(ROOT)), mt.group(1), n_pass))
 
+    # 5. tests/ 下的每个目录都要在 README 里出现（新增夹具目录常常忘了写）
+    tdir = os.path.join(ROOT, "tests")
+    dirs = []
+    if os.path.isdir(tdir):
+        dirs = sorted(d for d in os.listdir(tdir) if os.path.isdir(os.path.join(tdir, d)))
+        for d in dirs:
+            if ("tests/%s/" % d) not in rd:
+                bad.append("tests/%s/ 未出现在 compiler/README.md" % d)
+
     for b in bad:
         print("★", b)
-    print("文档同步：%d 个 test 目标、%d 个选项、%d 个文件已核对，漂移 %d 处"
-          % (len(targets), len(flags), len(checkfiles), len(bad)))
+    print("文档同步：%d 个 test 目标、%d 个选项、%d 个文件、%d 个夹具目录已核对，漂移 %d 处"
+          % (len(targets), len(flags), len(checkfiles), len(dirs), len(bad)))
     return 1 if bad else 0
 
 

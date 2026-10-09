@@ -35,7 +35,15 @@
 - **泛型**：`class<T extends Bound>` 声明与约束校验；`Foo<s32>` 使用与类型参数数量校验；泛型方法调用/返回的类型替换。
 - **定长数组**：`new Type[size]`（`size` 为整数表达式，非整数报错）；`new Type[]` 空数组。
 
-**后端 — 代码生成（进行中，已测试）**
+**后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
+
+> **现状（稳定摘要）**：码生直接发 x86_64 汇编，两条路径都可出可执行文件 ——
+> ① `--elf`：内置汇编器 + ELF 写入器（不依赖 gcc/ld）；② `--emit`：交给 GNU as（`gcc -c` + `ld`）。
+> 两条路径要求**指令级等价**（`test-codegen-parity` 逐条比较反汇编）且退出码一致。
+> 产物形态还有 `--obj`（ET_REL + `.mortise` 元数据段）与 `--shared`（ET_DYN，规范 15.4.3 的 `.lib`）。
+> 库模型（规范 15.4）已打通三阶段：导出元数据 → `--lib` 读回消费 → 跨 `.lib` 继承/接口/注解/依赖传递；
+> 运行期动态绑定由 Tenon loader 负责（不在本仓库）。**特性编号、逐条状态与已知限制以 
+> 特性表与 §5 待办为准** —— 本节以下保留各轮的历史记述，仅作设计背景，可能落后于现状。
 
 > 本轮：**枚举类 `enum`**（值常量 + 自动递增 + 比较 + 隐式/显式转整型 + switch 分派）、
 > **多文件合并编译**（`mortisec a.mortise b.mortise ...`，含顶层重复声明检查）、
@@ -74,7 +82,7 @@
 > 使异常 is-a 判定与槽位数无关（应用与库的槽数不同也能互相消费）。顺带修掉内置 ELF 写入器的真 bug：
 > RW 段 `p_filesz`/`p_memsz` 只按各段长度相加、**漏算段间对齐间隙** → 变长的 `.data` 尾部未加载
 > （`call [vt+16]` 跳到地址 0）、堆末尾 16 字节未映射。回归：`tests/lib/app_libmath.mortise`（真正的
-> Mortise 应用单元，两条路径链接运行）+ `tests/lib/consume_*.mortise`（缺成员 / 错命名空间 / 跨库继承未实现）。
+> Mortise 应用单元，两条路径链接运行）+ `tests/lib/consume_*.mortise`（缺成员 / 错命名空间 / override 签名与继承方法不一致）。
 > 本批：**标量异常按类型标签分派**（规范第 12 章的多 catch 匹配缺口）——
 > 新增运行期全局 `__exc_kind`（有符号整型 / 无符号整型 / f32 / f64 / 指针·数组 / 对象），抛出点按表达式静态类型写入、
 > catch 侧比较，于是 `catch (s32 e)` 不再吞掉 f64 异常、`catch (f64 d)` 不再吞掉整型、f32 与 f64 互相区分
@@ -85,7 +93,7 @@
 > 跨单元路径真实、枚举继承无重复字段、`__exc_kind` 完整；并在 `src/lib.c` 发现 4 处**健壮性缺陷**并全部修掉：
 > 节名偏移越界 `strcmp` → SIGSEGV、边界检查 `off+sz>n` 64 位回绕 → 越界读、解析期间不回查已解析的类
 > → 合法元数据被误判 `orphan 'fld'`、`fld/vtb/enumc` 未清 `last_sub` → stray `param` 静默改签名；
-> 新增 `make test-lib-robust`（畸形/冲突对象由 `tests/lib/craft_meta.py` 构造，现 6 例）与
+> 新增 `make test-lib-robust`（畸形/冲突对象由 `tests/lib/craft_meta.py` 构造，现 18 条断言）与
 > `make test-lib-dep`（依赖清单传递解析：应用只给上层库 + 缺依赖/重复导出负例）。
 > 本批：**成员级访问修饰符生效**（规范 6.2）——字段/方法/**构造器**
 > 与顶层声明共用同一张可见性表（`public`=任意 / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
@@ -410,7 +418,10 @@
   编译库时把方法槽号写进元数据，导入方**按库槽号预登记**（`global_vslot_at`）——覆写落在同一个槽、
   继承来的方法在虚表里直接引用库导出的符号、`super.m()` 静态调库实现；同名方法槽号冲突会硬报错。
   元数据 `impl` 行记录 implements 关系 → 导入方按**类指针**做跨库 is-a 判定，库类实例可绑定到
-  库导出的接口引用（`Value& v = c;`）。仍未实现：注解表 / 泛型实例表 / syscall 表、`dep` 依赖清单传递解析、
+  库导出的接口引用（`Value& v = c;`）。**注解表（`ann`/`aparam`/`aext`）**已实现：库导出的注解可被 import 后
+  `@Name(...)` 使用，参数按库里的声明校验（含默认值存在性与 `extends` 继承来的父注解参数）。仍未实现：
+  **泛型实例表**（库元数据不带泛型体 → 应用无法从库实例化泛型）、**syscall 表**（需规范 §8.2 的编号表机制）、
+  **常量池**（规范 15.4.5）与**包版本固定**。`dep` 依赖清单传递解析**已支持**（见下），
   **阶段 3（产物形态）已落地**：`mortisec --shared <库单元>` 产出单一 **ET_DYN 共享对象**
   （`.text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise` + `.rela.dyn`），元数据与 `--obj` 版本**逐行一致**
   且能被 `--lib` 直接读回；运行期动态绑定（`.dynamic`/PLT/GOT）由 loader 完成，不在本仓库。**依赖清单传递解析**已支持：库编译时把 `--lib` 引入的库写进元数据 `dep` 行，
@@ -442,7 +453,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-bounds` | 数组越界检查（`--bounds-check`，两条路径） |
 | `test-lib` | 库单元回归（`--obj` 出 ET_REL + `.mortise` 元数据段；两条路径链接后运行） |
 | `test-lib-consume` | 库**消费侧**（`--lib` 读元数据；真正 Mortise 应用单元，两条路径 + 链接） |
-| `test-lib-sema` | 库消费侧语义负例（缺成员 / 错命名空间 / 跨 `.lib` 继承未实现） |
+| `test-lib-sema` | 库消费侧语义负例（缺成员 / 错命名空间 / override 签名与继承方法不一致） |
 | `test-lib-robust` | 元数据读取健壮性（18 条断言：畸形/冲突对象、目录/FIFO/软链、头字段与 ABI 核对） |
 | `test-lib-dep` | 依赖清单传递解析（应用只给上层库；缺依赖 / 重复导出两条负例） |
 | `test-lib-shared` | `--shared` ET_DYN 产物形态（节集 / 导出符号 / 重定位 / 元数据与 `--obj` 逐行一致） |
@@ -475,6 +486,13 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `tests/codegen/`：代码生成回归（`.mortise` + `.exit` 期望退出码），同一批夹具
 既跑 `test-codegen`（外部 gcc/ld 托管路径）也跑 `test-codegen-elf`（内置汇编器直接生成 ELF），
 两条路径退出码一致。
+其余夹具目录（`test-doc-sync` 会核对本段是否覆盖 `tests/` 下的每个目录）：
+`tests/asm/`（汇编器直通 `.s` + `.exit`，`.err` 为必须拒绝的负例）、
+`tests/bounds/`（`--bounds-check`）、`tests/multi/`（`*.files` 多文件组）、
+`tests/stdlib/`（标准库消费）、`tests/lib/`（库对象/元数据/消费侧/畸形对象 `craft_meta.py`）、
+`tests/tools/`（常驻检查脚本：文档同步、诊断质量、可复现性、汇编器与码生一致性）、
+`tests/fuzz/`（变异扫描：源码 `mutate.py`、元数据 `mutate_lib.py`）、
+`tests/known-issues/`（已知问题的最小复现，不参与 `make test`）。
 
 ## 待做
 
