@@ -1195,6 +1195,35 @@ static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_cl
     return NULL;
 }
 
+/* 接收者类型的类：`T extends X` 时按**上界** X 解析（规范 9.2，只支持单上界）
+ * 无上界的类型参数返回 NULL，调用方照旧报「不是类」 */
+static struct mc_class *recv_class_of_type(struct mc_sema *s, const struct mc_type *t)
+{
+    struct mc_sym *cs = class_sym_of_type(s, t);
+    if (cs) return (struct mc_class *)cs->node;
+    if (!t || t->tkind != MT_PRIMARY || !t->name) return NULL;
+    for (const struct mc_node *p = s->type_params; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (!pa->name || strcmp(pa->name, t->name) != 0) continue;
+        if (!pa->has_bound || !pa->type) return NULL;     /* 无上界 → 不能访问成员 */
+        struct mc_sym *bs = class_sym_of_type(s, pa->type);
+        return bs ? (struct mc_class *)bs->node : NULL;
+    }
+    return NULL;
+}
+
+/* 接收者是**类型参数**但没上界时的诊断后缀（规范 9.2：要访问成员必须加 `extends`） */
+static const char *type_param_hint(struct mc_sema *s, const struct mc_type *t)
+{
+    if (!t || t->tkind != MT_PRIMARY || !t->name) return "";
+    for (const struct mc_node *p = s->type_params; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (pa->name && strcmp(pa->name, t->name) == 0)
+            return " (type parameter has no upper bound; add 'extends X' to access members, 规范 9.2)";
+    }
+    return "";
+}
+
 /* 由**类型节点**解析类符号（`ns::Type` 限定优先）
  * 凡是从「某个类型」出发去找类的场合都必须用它：类名的**身份**是源码名（find_mc_class 按名查找），
  * 但 `beta::Box` 这类限定类型在引用文件里可能并未把 Box 变成非限定可见名 */
@@ -2060,9 +2089,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
-            struct mc_sym *cs = class_sym_of_type(s, tt);
-            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", type_str(ot)); return NULL; }
-            struct mc_class *cls = (struct mc_class *)cs->node;
+            struct mc_class *cls = recv_class_of_type(s, tt);
+            if (!cls) { sema_err(s, n->loc, "'%s' is not a class%s", type_str(ot), type_param_hint(s, tt)); return NULL; }
             int hidden = 0;
             struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
             if (!mb) {
@@ -2373,9 +2401,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!ot) return NULL;
         struct mc_type *ott = ref_target(ot);
         if (ott->tkind != MT_PRIMARY) { sema_err(s, fn->loc, "method call on non-class"); return NULL; }
-        struct mc_sym *cs = class_sym_of_type(s, ott);
-        if (!cs) { sema_err(s, fn->loc, "'%s' is not a class", ot->name); return NULL; }
-        struct mc_class *cls = (struct mc_class *)cs->node;
+        struct mc_class *cls = recv_class_of_type(s, ott);
+        if (!cls) { sema_err(s, fn->loc, "'%s' is not a class%s", ot->name, type_param_hint(s, ott)); return NULL; }
         int hidden = 0;
         struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
         if (!cls_member_is_method(mb)) {
@@ -2758,9 +2785,8 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
-            struct mc_sym *cs = class_sym_of_type(s, tt);
-            if (!cs) { sema_err(s, n->loc, "'%s' is not a class", type_str(ot)); return NULL; }
-            struct mc_class *cls = (struct mc_class *)cs->node;
+            struct mc_class *cls = recv_class_of_type(s, tt);
+            if (!cls) { sema_err(s, n->loc, "'%s' is not a class%s", type_str(ot), type_param_hint(s, tt)); return NULL; }
             int hidden = 0;
             struct mc_node *mb = find_class_member(s, cls, m->name, &hidden);
             if (!mb) {

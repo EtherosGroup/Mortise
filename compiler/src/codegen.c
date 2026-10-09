@@ -2326,6 +2326,24 @@ static int type_size(const struct mc_type *t)
 
 /* ---------- 前向声明 ---------- */
 static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n);
+/* 类型参数名 → 它的**上界类名**（规范 9.2，单上界）；不是类型参数就原样返回
+ * 泛型模板体也会被发射（运行的是特化副本），`this.v.speak()` 里 v 的静态类型是 `T`，
+ * 直接拼符号会得到 `T_speak` → 汇编期 undefined symbol；按上界拼即可 */
+static const char *resolve_type_param_bound(struct cg_func *f, const char *name)
+{
+    if (!name) return NULL;
+    struct cg_var *tv = find_var(f, "this");
+    struct mc_class *mc = (tv && tv->type_name) ? find_mc_class(tv->type_name) : NULL;
+    if (!mc || !mc->generics) return name;
+    for (const struct mc_node *p = mc->generics->params; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (pa->name && strcmp(pa->name, name) == 0)
+            return (pa->has_bound && pa->type && pa->type->name) ? pa->type->name : name;
+    }
+    return name;
+}
+
+
 static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n);
 static int int_name_is_signed(const char *n);
 static int expr_int_width(struct cg_func *f, const struct mc_node *n);
@@ -3795,7 +3813,7 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             if (is_method) {
                 struct mc_memberx *m = (struct mc_memberx *)c->fn;
                 /* 虚表分派：this 在 rdi，经虚表取方法指针（对象可为任意表达式） */
-                const char *mcls = expr_class(f, m->obj);
+                const char *mcls = resolve_type_param_bound(f, expr_class(f, m->obj));
                 struct cg_class *mcl = mcls ? find_class(mcls) : NULL;
                 int slot = mcl ? find_vslot(mcl, m->name) : -1;
                 if (m->obj->kind == MCN_SUPER) {

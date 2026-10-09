@@ -1,0 +1,10 @@
+/* 规范 9.2：**没有**上界的类型参数不能访问成员 → 报错并提示加上界 */
+class Animal { public s32 legs; public Animal(s32 n) { this.legs = n; } public s32 speak() { return 1; } }
+
+class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+    public s32 bad() { return this.v.speak(); }
+}
+
+s32 main() { Holder<Animal> h = new Holder<Animal>(new Animal(1)); return h.bad(); }
