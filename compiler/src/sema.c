@@ -3401,6 +3401,9 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     }
     s->cur_class = NULL;
     s->type_params = saved_tp;
+    /* 规范 7.1：`final`（不可被继承）与 `abstract`（不可直接实例化）互斥，同时出现为编译错误 */
+    if (c->is_final && c->ckind == MCK_ABSTRACT)
+        sema_err(s, c->base.loc, "class '%s' cannot be both 'final' and 'abstract' (规范 7.1)", c->name);
     check_abstract_impls(s, c);
     check_interface_impls(s, c);
     check_override_signatures(s, c);

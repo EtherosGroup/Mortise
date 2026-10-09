@@ -1,0 +1,22 @@
+/* 复核文档实测缺陷：memory::free(null) 此前按 `lea [rdi-8]` 写入 → 段错误（139）
+ * 现在空指针释放是空操作，正常分配/释放与反复 free(null) 都不受影响 */
+s32 main() {
+    char[]* p = null;
+    memory::free(p);                    /* 空指针释放：不崩 */
+    memory::free(null);                 /* 字面 null 同样安全 */
+
+    char[]* raw = memory::alloc(16);    /* 正常分配/释放仍然工作 */
+    if (raw == null) return 1;
+    memory::free(raw);
+
+    s32 i = 0;
+    while (i < 50000) {                 /* 反复 free(null) 不破坏空闲链表 */
+        memory::free(null);
+        i = i + 1;
+    }
+
+    char[]* q = memory::alloc(8);       /* 释放链表仍可用 */
+    if (q == null) return 2;
+    memory::free(q);
+    return 0;
+}

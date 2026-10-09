@@ -1,0 +1,2 @@
+sema error: line 2 col 15: class 'A' cannot be both 'final' and 'abstract' (规范 7.1)
+semantic check failed: 1 error(s)

@@ -5402,10 +5402,15 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, "    .global __free\n");
     braw(b, "__free:\n");
+    /* free(null) 为空操作：rdi = 0 时 lea [rdi-8] 会写到 -8 并段错误（复核文档实测 139） */
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jz .Lfree_null\n");
     braw(b, "    lea rax, [rdi - 8]\n");
     braw(b, "    mov rcx, [rip + __free_head]\n");
     braw(b, "    mov [rax + 8], rcx\n");
     braw(b, "    mov [rip + __free_head], rax\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lfree_null:\n");
     braw(b, "    ret\n");
     if (g_bounds_check) {
         /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
