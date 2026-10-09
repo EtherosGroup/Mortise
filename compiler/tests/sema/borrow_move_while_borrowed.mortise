@@ -1,0 +1,14 @@
+/* 诊断 1491：`cannot move '%s' while borrowed`
+ * Box 在构造器里用**运行期长度**建堆数组（拥有字段）→ 受管理类，
+ * 于是 `Box b = a;` 是**移动**；而 r 在移动之后仍被使用（借用未结束）→ 报错 */
+class Box {
+    public s32[] data;
+    public s32 v;
+    public Box(s32 n) { this.data = new s32[n]; this.v = 1; }
+}
+s32 main(char** args) {
+    Box a = new Box(2);
+    Box& r = a;
+    Box b = a;
+    return r.v;
+}
