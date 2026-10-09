@@ -78,7 +78,7 @@ def mutate_deep(text, rnd):
     if i < 0:
         return mutate(text, rnd)
     kind = rnd.choice(["del_stmt", "dup_stmt", "rename_ident", "swap_oper", "drop_paren", "lit", "swap_type",
-                       "swap_vis", "drop_borrow"])
+                       "swap_vis", "drop_borrow", "negate_cond"])
     if kind == "del_stmt":
         del lines[i]
     elif kind == "dup_stmt":
@@ -97,7 +97,20 @@ def mutate_deep(text, rnd):
             if k > j:
                 lines[i] = lines[i][:j] + lines[i][k:]
     elif kind == "lit":
-        lines[i] = lines[i].replace("0", "999999999999999999999", 1)
+        # 小值扰动：**不**用超出 64 位的天文数字 —— 那样在字面量范围检查后必然报错，
+        # 变异体活不过 --check，等于白扫（实测该策略存活率因此只有 53%）
+        for a, b in ((" 0", " 1"), (" 1", " 0"), (" 2", " 7"), (" 1)", " 2)")):
+            if a in lines[i]:
+                lines[i] = lines[i].replace(a, b, 1)
+                break
+    elif kind == "negate_cond":
+        # 条件取反：`if (X)` → `if (!X)`（合法变异，会活过 --check 并改变运行路径）
+        for key in ("if (", "while (", "for ("):
+            j = lines[i].find(key)
+            if j >= 0:
+                p = j + len(key)
+                lines[i] = lines[i][:p] + "!" + lines[i][p:]
+                break
     elif kind == "swap_type":
         # 换一个基础标量类型：现有策略都不动类型 → 这条专门走隐式转换/窄化/符号性/宽度选择的分支
         for a, b in (("s32", "u8"), ("u8", "s32"), ("s64", "f32"), ("f64", "s32"), ("u32", "s64")):
@@ -286,6 +299,7 @@ def main():
     reached_elf = 0
     bad = []
     kinds = {}
+    survived = {}   # 策略 → 活过 --check 的例数（只看"被选中次数"看不出某条策略是否从未活过）
     t0 = time.time()
     for n in range(args.count):
         base = rnd.choice(corpus)
@@ -298,6 +312,8 @@ def main():
             fh.write(mutated)
         elf_path = os.path.join(args.keep, "case.elf")
         status, info = run_one(path, elf_path, args.timeout, args.two_paths)
+        if info in ("elf", "both", "two-paths"):
+            survived[kind] = survived.get(kind, 0) + 1
         if info in ("elf", "both"):
             reached_elf += 1
         if status != "ok":
@@ -313,6 +329,10 @@ def main():
     print(f"其中活过 --check、进入代码生成为 {reached_elf} 例"
           + ("（含两条路径比对）" if args.two_paths else ""))
     print("变异分布：" + "，".join(f"{k}={v}" for k, v in sorted(kinds.items(), key=lambda x: -x[1])))
+    # 按策略的存活率：某条策略"从未活过 --check"说明它只造解析/语义负例（有效覆盖面小），
+    # 一眼可见比凭印象好。存活 = 该策略的变异体通过了 --check（进入码生）
+    print("各策略存活率（活过 --check / 被选中）：" + "，".join(
+        f"{k}={survived.get(k, 0)}/{kinds[k]}" for k in sorted(kinds, key=lambda x: -kinds[x])))
     if bad:
         print("\n需处理：")
         for status, kind, base, info, keep in bad:
