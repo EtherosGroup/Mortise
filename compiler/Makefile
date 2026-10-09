@@ -534,6 +534,13 @@ test-lib-dep: $(BIN)
 	$(BIN) --check --lib build/libdep/libbase.o --lib ./build/libdep/libbase.o tests/lib/app_libdep.mortise 2>&1 | grep -q 'duplicate external symbol' \
 	  && { echo "FAIL(libdep): 同一库的不同路径写法被误判为冲突"; fail=1; } \
 	  || echo "PASS(libdep): 同一库不同写法按规范化路径去重"; \
+	$(BIN) --obj tests/lib/lib_math.mortise -o build/libdep/libmath_a.o || { echo "FAIL(libdep): emit libmath"; fail=1; }; \
+	  cp build/libdep/libmath_a.o build/libdep/libmath_b.o; \
+	  printf 'package demo.lib.libmath;\ns32 main() { return 0; }\n' > build/libdep/dupapp.mortise; \
+	  clsdout=$$($(BIN) --check --lib build/libdep/libmath_a.o --lib build/libdep/libmath_b.o build/libdep/dupapp.mortise 2>&1); \
+	  echo "$$clsdout" | grep -q 'duplicate external symbol .*\$$Counter' \
+	    && echo "PASS(libdep): 类符号被两个库导出（走类的导入路径）" \
+	    || { echo "FAIL(libdep): 类符号重复未报错：$$clsdout"; fail=1; }; \
 	dupout=$$($(BIN) --check --lib build/libdep/libbase.o --lib build/libdep/libbase_copy.o tests/lib/app_libdep.mortise 2>&1); \
 	  echo "$$dupout" | grep -q 'duplicate external symbol' || { echo "FAIL(libdep): 重复导出未报错"; fail=1; }; \
 	  echo "$$dupout" | grep -q 'line 0 ' && { echo "FAIL(libdep): 库级诊断出现 line 0（应钳到 line 1）"; fail=1; } \
