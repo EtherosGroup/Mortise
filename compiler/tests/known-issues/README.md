@@ -159,3 +159,40 @@ mov [rbp-72], rax      ; ✗ 存的是指针，而非转换 xmm0
 验牙：撤销该支 → `float_ptr_deref` 得 **95**（want 12）；恢复后双路径 exit 12、
 零警告、`src/codegen.c` md5 `662e1e1195c9`。**同一修复还点亮了 4232/4233（浮点间接读）、
 3108（f64 裸字段读）、3223（浮点减法）** —— 缺失的宽度识别此前压着好几条同族路径。
+
+## 新发现（2026-10-10 记录，**未修**）
+
+**内置汇编器里 `imul` 的内存操作数形式编码错误（潜伏；仅手工汇编可触发）**
+
+最小复现（`tests/asm` 的 harness 直接跑）：
+
+```asm
+    .intel_syntax noprefix
+    .global _start
+_start:
+    mov ecx, 7
+    imul eax, dword ptr [rbp - 8]     # 寄存器形式 imul eax, ecx 得 21 正确
+    mov edi, eax                       # 内存形式：这里 SIGSEGV
+    mov eax, 60
+    syscall
+```
+
+实测对照（`build/asm/harness`）：
+
+| 形式 | 结果 |
+| --- | --- |
+| `imul eax, ecx, 3`（寄存器） | **21** 正确 |
+| `imul eax, dword ptr [rip + var]` | **0**（应为 7）——静默错 |
+| `imul eax, dword ptr [rip + var], 3` | **SIGSEGV** |
+| `imul eax, dword ptr [rbp - 8]` | **SIGSEGV**（与重定位无关，任何内存操作数都错） |
+| `mov edi, dword ptr [rip + var]`（对照） | **7** 正确 |
+
+结论：`elf.c` 的 `imul` 路径（`0x69`/`0x6B`/`0x0F AF` 一带，代码里 756-757 附近）
+**没有按内存操作数写出 ModRM/SIB 与位移**，于是要么读到错处、要么跑飞。
+**严重度：潜伏** —— `codegen.c` 发出的 `imul` 全是寄存器/立即数形式
+（`imul rcx, rcx, 8`、`imul eax, eax, %d`、`imul %s, %s`），所以编译器自身的
+产物不受影响；只有手工汇编会踩到。
+
+发现方式：换前线做 `elf.c` 覆盖率时，按 `process_line_inner` 的暗行（其中
+`unknown mov operands` 650、`unknown alu operands` 711、`0x69` 757 等）构造
+asm 用例，撞上该分支后发现结果不对。
