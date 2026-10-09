@@ -8,6 +8,7 @@
 
 信息性检查：不设阈值、不影响 `make test`（`make check-coverage` 手动跑，约 20 秒）
 """
+import glob
 import gzip
 import json
 import os
@@ -36,41 +37,30 @@ def build():
     return True
 
 
-def inputs():
-    """与 `make test` 相当的输入与模式。返回 (标签, 调用参数) 列表"""
+def sweep_calls():
+    """**广度扫描**：对 `tests/**` 下每个 `.mortise` 都跑一遍全部模式
+
+    与"套件驱动"互补：套件按特性挑文件（例如只对 bounds 用例加 `--bounds-check`），
+    广度扫描则**均匀**覆盖 —— 两者都要；会各漏一半（实测：只有套件时 `lexer.c` 94.3%、
+    `ast.c` 81.0%；只有广度扫描时 `lib.c` 81.7%、`main.c` 91.6%；两者相加见下）
+    扫描集从语料 glob 派生（新增夹具自动纳入），仍然不需要手维护"该跑哪些模式"的清单
+    """
     calls = []
-    for d in ("codegen", "sema", "bounds", "lib", "stdlib"):
-        p = os.path.join(ROOT, "tests", d)
-        if not os.path.isdir(p):
-            continue
-        for f in sorted(os.listdir(p)):
-            if not f.endswith(".mortise"):
-                continue
-            src = os.path.join(p, f)
-            for mode in ("--check", "--emit"):
-                calls.append([COV, mode, src])
-            calls.append([COV, "--elf", src, "-o", os.path.join(WORK, "out.elf")])
-            calls.append([COV, "--obj", src, "-o", os.path.join(WORK, "out.o")])
-            calls.append([COV, "--shared", src, "-o", os.path.join(WORK, "out.so")])
-            # `test-bounds` 是**带 `--bounds-check`** 跑的：不带这个开关，边界检查的码生路径
-            # 一行都不会执行（实测：补上前后 codegen.c 的覆盖差异见特性 212）
-            for mode in ("--check", "--emit"):
-                calls.append([COV, mode, "--bounds-check", src])
-            calls.append([COV, "--elf", "--bounds-check", src, "-o", os.path.join(WORK, "out.elf")])
-    # token 流（裸 `<file>`）与 AST 打印（`--parse`）：`test-lex` / `test-parse` 用的就是这两个模式，
-    # 而 `ast.c` 的打印部分只在 `--parse` 下被执行 —— 漏掉它们会把 ast.c 的覆盖率算成 20%（实测过）
-    for f in sorted(os.listdir(os.path.join(ROOT, "tests", "fixtures"))):
-        if f.endswith(".mortise"):
-            src = os.path.join(ROOT, "tests", "fixtures", f)
-            calls.append([COV, src])
-            calls.append([COV, "--parse", src])
-    for d in ("codegen", "sema", "bounds"):
-        p = os.path.join(ROOT, "tests", d)
-        if not os.path.isdir(p):
-            continue
-        for f in sorted(os.listdir(p)):
-            if f.endswith(".mortise"):
-                calls.append([COV, "--parse", os.path.join(p, f)])
+    modes = ("--check", "--emit", "--parse", "--elf", "--obj", "--shared")
+    for f in sorted(glob.glob(os.path.join(ROOT, "tests", "**", "*.mortise"), recursive=True)):
+        calls.append([COV, f])                       # 裸 `<file>`：token 流
+        for m in modes:
+            if m == "--elf":
+                calls.append([COV, m, f, "-o", os.path.join(WORK, "s.elf")])
+            elif m == "--obj":
+                calls.append([COV, m, f, "-o", os.path.join(WORK, "s.o")])
+            elif m == "--shared":
+                calls.append([COV, m, f, "-o", os.path.join(WORK, "s.so")])
+            else:
+                calls.append([COV, m, f])
+        if os.sep + "bounds" + os.sep in f:
+            calls.append([COV, "--check", "--bounds-check", f])
+            calls.append([COV, "--emit", "--bounds-check", f])
     mp = os.path.join(ROOT, "tests", "multi")
     if os.path.isdir(mp):
         for f in sorted(os.listdir(mp)):
@@ -81,70 +71,26 @@ def inputs():
                 for ln in fh:
                     if ln.strip().startswith("#"):
                         continue
-                    files += ln.split()          # 每行是空格分隔的多个文件名（别按行拆）
+                    files += ln.split()              # 每行是空格分隔的多个文件名（别按行拆）
             files = [os.path.join(mp, x) for x in files]
             calls.append([COV, "--check"] + files)
             calls.append([COV, "--emit"] + files)
-            calls.append([COV, "--elf"] + files + ["-o", os.path.join(WORK, "out.elf")])
-    # `--lib` 消费侧：先造一个库对象，再让应用读它（走 lib.c 的元数据解析）
-    lib_src = os.path.join(ROOT, "tests", "lib", "lib_math.mortise")
-    app = os.path.join(ROOT, "tests", "lib", "app_libmath.mortise")
-    if os.path.exists(lib_src) and os.path.exists(app):
-        sh([COV, "--obj", lib_src, "-o", os.path.join(WORK, "lib.o")])
-        calls.append([COV, "--check", "--lib", os.path.join(WORK, "lib.o"), app])
-        calls.append([COV, "--elf", "--lib", os.path.join(WORK, "lib.o"), app, "-o", os.path.join(WORK, "app.elf")])
-    # 库**按名字**查找（`--lib <库名>` + `--libdir`/`--syslibdir`，规范 15.4.2）：套件的 `test-lib-sysdir`
-    # 走的就是这条；漏掉它，lib.c 的查找/索引代码一行都不会执行（第四处模式集缺口，特性 214）
-    if os.path.exists(lib_src) and os.path.exists(app):
-        sysdir = os.path.join(WORK, "sysdir")
-        priv = os.path.join(WORK, "priv")
-        empty = os.path.join(WORK, "empty")
-        for d in (sysdir, priv, empty):
-            os.makedirs(d, exist_ok=True)
-        sh([COV, "--obj", lib_src, "-o", os.path.join(sysdir, "libmath.o")])
-        calls.append([COV, "--check", "--libdir", priv, "--syslibdir", sysdir, "--lib", "demo.lib.libmath", app])
-        calls.append([COV, "--elf", "--libdir", priv, "--syslibdir", sysdir, "--lib", "demo.lib.libmath",
-                      app, "-o", os.path.join(WORK, "app2.elf")])
-        calls.append([COV, "--check", "--lib", "demo.lib.libmath", app])                     # 无目录 → 默认 /sys/lib（错误路径）
-        calls.append([COV, "--check", "--libdir", empty, "--syslibdir", empty, "--lib", "demo.lib.libmath", app])
-        calls.append([COV, "--check", "--libdir", sysdir, "--lib", "demo.lib.libmath", app])  # 私有目录命中
-        calls.append([COV, "--check", "--syslibdir", os.path.join(WORK, "nope"), "--lib", "demo.lib.libmath", app])
-    # 依赖链传递解析（`test-lib-dep` 的模式）：库的 `dep` 行只有**经 `--lib` 读回**时才走
-    # `mc_lib_dep_of` 的递归加载（第五处模式集缺口，特性 215）
-    dep_base = os.path.join(ROOT, "tests", "lib", "lib_dep_base.mortise")
-    dep_user = os.path.join(ROOT, "tests", "lib", "lib_dep_user.mortise")
-    dep_app = os.path.join(ROOT, "tests", "lib", "app_libdep.mortise")
-    if os.path.exists(dep_base) and os.path.exists(dep_user) and os.path.exists(dep_app):
-        b_o = os.path.join(WORK, "libbase.o")
-        u_o = os.path.join(WORK, "libuser.o")
-        sh([COV, "--obj", dep_base, "-o", b_o])
-        sh([COV, "--obj", "--lib", b_o, dep_user, "-o", u_o])
-        calls.append([COV, "--check", "--lib", u_o, dep_app])                       # 成功：递归加载依赖
-        calls.append([COV, "--obj", "--lib", u_o, dep_app, "-o", os.path.join(WORK, "depapp.o")])
-        nodep = os.path.join(WORK, "nodep")
-        os.makedirs(nodep, exist_ok=True)
-        import shutil
-        if os.path.exists(u_o):
-            shutil.copy(u_o, os.path.join(nodep, "libuser.o"))
-        if os.path.exists(b_o):
-            shutil.copy(b_o, os.path.join(WORK, "libbase_copy.o"))
-        calls.append([COV, "--check", "--lib", os.path.join(nodep, "libuser.o"), dep_app])   # 缺依赖错误
-        calls.append([COV, "--check", "--lib", b_o, "--lib", os.path.join(WORK, "libbase_copy.o"), dep_app])
-        calls.append([COV, "--check", "--lib", b_o, "--lib", b_o, dep_app])                    # 同一库不同写法（规范化路径去重）
-    # 畸形元数据（`test-lib-robust` 的输入）：lib.c 的**防御分支**只在这些输入下才执行；
-    # 漏掉它们会低估 lib.c 的覆盖率（实测 74.1%，补上后见下）
-    craft = os.path.join(ROOT, "tests", "lib", "craft_meta.py")
-    if os.path.exists(craft) and os.path.exists(lib_src):
-        cdir = os.path.join(WORK, "craft")
-        os.makedirs(cdir, exist_ok=True)
-        sh(["python3", craft, os.path.join(WORK, "lib.o"), cdir])
-        for f in sorted(os.listdir(cdir)):
-            calls.append([COV, "--check", "--lib", os.path.join(cdir, f), app])
-    # CLI 自身：帮助与错误路径（main.c 的分支）
-    calls.append([COV, "--help"])
-    calls.append([COV, "--nope"])
-    calls.append([COV])
+            calls.append([COV, "--elf"] + files + ["-o", os.path.join(WORK, "s.elf")])
     return calls
+
+
+def suite_calls():
+    """**直接让套件跑在插桩编译器上**：`make test BIN=build/mortisec-cov`（约 1 分钟）
+
+    这样"模式集"自动等于套件实际跑的东西 —— 不再手维护模式清单。此前手维护漏过五处
+    （`--parse`/裸 token 流、畸形元数据、`--bounds-check`、`--lib <库名>`+`--libdir`/`--syslibdir`、
+    依赖链），每一处都得出过假低覆盖。返回 (FAIL 行数, SKIP 行数, 前几条 FAIL)
+    """
+    p = sh(["make", "-k", "test", "BIN=" + os.path.relpath(COV, ROOT)])
+    out = (p.stdout + p.stderr).decode("utf-8", "replace")
+    fails = [l for l in out.splitlines() if l.startswith("FAIL")]
+    skips = [l for l in out.splitlines() if l.startswith("SKIP")]
+    return len(fails), len(skips), fails[:3]
 
 
 def measure():
@@ -248,11 +194,16 @@ def main():
     for f in os.listdir(os.path.join(ROOT, "build")):
         if f.endswith(".gcda"):
             os.unlink(os.path.join(ROOT, "build", f))
-    calls = inputs()
-    for c in calls:
+    nfail, nskip, fails = suite_calls()
+    sweep = sweep_calls()
+    for c in sweep:
         sh(c)
     suite = measure()
-    print("第一栏（仅 make test 的模式集）：跑了 %d 次调用" % len(calls))
+    print("第一栏（**套件本身**跑在插桩编译器上 `make test BIN=…`：FAIL %d / SKIP %d，"
+          "**加** %d 次广度扫描：tests/** 每个 .mortise × 全模式）：模式集自动与语料/套件同步，不再手维护"
+          % (nfail, nskip, len(sweep)))
+    for l in fails:
+        print("   " + l)
     for s, (pct, ex, tot, _dead) in sorted(suite.items(), key=lambda kv: kv[1][0]):
         print("  src/%-10s %5.1f%%  %4d/%d 行" % (s + ".c", pct, ex, tot))
     fz_calls = fuzz_calls(600, 20261012) + lib_fuzz_calls(600, 20261012)
