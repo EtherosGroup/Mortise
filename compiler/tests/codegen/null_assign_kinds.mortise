@@ -1,0 +1,14 @@
+/* type_compatible 的 `null` 分支（sema.c 629-630）：null 可赋给
+ * 指针 / 引用 / 数组 / 主类型（类）四种目标 —— 四种都写一遍
+ * 被置 null 的对象在作用域退出时会走 drop，而 drop 前有 null 检查 */
+class Foo { public s32 v; }
+s32 main(char** args) {
+    Foo* p = null;
+    Foo f = null;
+    s32[] arr = null;
+    s32* q = null;
+    if (p != null) return 1;
+    if (q != null) return 2;
+    if (arr != null) return 3;
+    return 0;
+}
