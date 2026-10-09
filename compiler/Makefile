@@ -87,7 +87,24 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source
+test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics
+
+# ---- 可复现性（规范无关，但是构建工具的基本要求）：同一命令行两次编译必须逐字节一致 ----
+# 覆盖：重复运行、TZ/LANG/LC_ALL/COLUMNS 变化、输出里不得出现绝对路径/时间戳/裸指针地址。
+test-determinism: $(BIN)
+	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(determinism): 没有 python3"; exit 0; fi; \
+	out=$$(python3 tests/tools/check-determinism.py); rc=$$?; \
+	echo "$$out" | tail -1; \
+	[ $$rc = 0 ] && echo "PASS(determinism): 全部输入可复现" \
+	  || { echo "$$out" | tail -20; echo "FAIL(determinism): 有输入不可复现或输出含环境痕迹"; exit 1; }
+
+# ---- 诊断质量：每条 sema/parse/lex 诊断都必须带可定位的 line/col ----
+test-diagnostics: $(BIN)
+	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(diagnostics): 没有 python3"; exit 0; fi; \
+	out=$$(python3 tests/tools/check-diagnostics.py); rc=$$?; \
+	echo "$$out" | sed -n '1,4p'; \
+	[ $$rc = 0 ] && echo "PASS(diagnostics): 全部诊断可定位" \
+	  || { echo "$$out" | tail -20; echo "FAIL(diagnostics): 有诊断缺位置或 line 0"; exit 1; }
 
 # ---- 规范 15.4.2 ①/②：由 import 自动发现提供方（工程源码优先，其次库目录） ----
 test-lib-source: $(BIN)
@@ -606,4 +623,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics
