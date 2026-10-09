@@ -230,8 +230,7 @@ static void type_str_into(const struct mc_type *t, char *buf, size_t n)
     if (t->tkind == MT_PRIMARY) { snprintf(buf, n, "%s", t->name); return; }
     char inner[64];
     type_str_into(t->elem, inner, sizeof inner);
-    if (t->tkind == MT_PTR) snprintf(buf, n, "%s*", inner);
-    if (t->tkind == MT_PTR && !t->elem) snprintf(buf, n, "void*");   /* memory::alloc 的返回 */
+    if (t->tkind == MT_PTR) snprintf(buf, n, t->elem ? "%s*" : "void*", inner);
     else if (t->tkind == MT_REF) snprintf(buf, n, "%s&", inner);
     else snprintf(buf, n, "%s[]", inner);
 }

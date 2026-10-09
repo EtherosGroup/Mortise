@@ -1,0 +1,5 @@
+/* 指针类型的打印：`Box*` 必须显示为 'Box*'（此前 type_str_into 的**悬垂 else** 会先写好
+ * 'Box*' 再被 else 分支覆盖成 'Box[]' —— 打印 bug，特性 232） */
+class Box { public s32 v; }
+s32 take(Box* p) { return 0; }
+s32 main() { return take(1); }
