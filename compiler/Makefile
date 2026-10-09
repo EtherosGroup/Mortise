@@ -6,6 +6,9 @@ LDFLAGS ?=
 SRC_DIR  := src
 OBJ_DIR  := build/obj
 BIN      := build/mortisec
+# 汇编 harness 的路径与编译参数可被外部覆盖（覆盖率量具要建**插桩版**）
+HARNESS        ?= build/asm/harness
+HARNESS_CFLAGS ?= -O1
 BIN_ASAN = build/mortisec-asan
 
 SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c
@@ -381,18 +384,18 @@ test-stdlib: $(BIN)
 test-asm:
 	@fail=0; \
 	mkdir -p build/asm; \
-	$(CC) -std=c11 -O1 -Isrc tests/elf_asm_harness.c src/elf.c -o build/asm/harness || { echo "FAIL(asm): 构建夹具"; exit 1; }; \
+	$(CC) -std=c11 $(HARNESS_CFLAGS) -Isrc tests/elf_asm_harness.c src/elf.c -o $(HARNESS) || { echo "FAIL(asm): 构建夹具"; exit 1; }; \
 	for f in tests/asm/*.s; do \
 	  base=$${f%.s}; \
 	  if [ -f $$base.err ]; then \
-	    out=$$(./build/asm/harness $$f build/asm/case.elf 2>&1); rc=$$?; \
+	    out=$$(./$(HARNESS) $$f build/asm/case.elf 2>&1); rc=$$?; \
 	    if [ $$rc != 0 ] && echo "$$out" | grep -qF "$$(cat $$base.err)"; then \
 	      echo "PASS(asm): $$f (按预期拒绝：$$(cat $$base.err))"; \
 	    else echo "FAIL(asm): $$f 未被拒绝或报错不符（rc=$$rc）：$$out"; fail=1; fi; \
 	    continue; \
 	  fi; \
 	  want=$$(cat $$base.exit); \
-	  ./build/asm/harness $$f build/asm/case.elf || { echo "FAIL(asm): $$f 组装失败"; fail=1; continue; }; \
+	  ./$(HARNESS) $$f build/asm/case.elf || { echo "FAIL(asm): $$f 组装失败"; fail=1; continue; }; \
 	  chmod +x build/asm/case.elf; ./build/asm/case.elf; got=$$?; \
 	  if [ "$$got" = "$$want" ]; then echo "PASS(asm): $$f (exit $$got)"; else echo "FAIL(asm): $$f exit $$got, want $$want"; fail=1; fi; \
 	done; \
