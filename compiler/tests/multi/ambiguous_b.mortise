@@ -1,0 +1,3 @@
+package p;
+namespace n2;
+public s32 f() { return 2; }

@@ -1,0 +1,4 @@
+package p;
+namespace m;
+import p.n::*;
+s32 main() { Box b = new Box(); return b.m(); }
