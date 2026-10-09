@@ -27,3 +27,29 @@
 (the temporary is destroyed right after this read); bind it to a variable first`。
 回归用例在 `tests/sema/temp_field_nav.mortise`（3 个形态）与 `tests/codegen/temp_field_bind.mortise`（先绑定 → 7）。
 本目录此前的复现文件已删除（内容并入上述用例）。
+
+## 新发现（2026-10-10 记录，**未修**）
+
+**泛型类里的 `from` 转换：特化后仍调用泛型构造器 → 段错误**
+
+最小复现（`--check` 通过，但生成的程序段错误）：
+
+```mortise
+class Box<T> {
+    public T v;
+    Box(T x) { this.v = x; }
+    from s32 n { construct n; }
+}
+s32 main(char** args) { Box<s32> b = new Box<s32>(3); Box<s32> c = 7; return c.v; }
+```
+
+症状：`--elf` 与 `--emit`+gcc 两条路径都能生成可执行文件，运行到 `Box<s32> c = 7;`
+这条转换时 **SIGSEGV（exit 139）**。
+
+机制（查 `--emit` 输出）：`from` 转换函数按**泛型**类名发射（`Box___from`），
+而它函数体里的 `construct n;` 仍调用**泛型**构造器 `Box_ctor`，未重写为特化构造器
+`Box$s32_ctor` —— 即**泛型特化没有重写转换成员函数体里的调用**。
+对照：不含 `from` 的泛型 `override` 正常（实测 exit 42）。
+
+发现方式：做 `codegen.c` 未覆盖行时，按「`gen_program` 的第二个成员循环遍历
+`g_specialized`（泛型实例化后的类）」构造用例 —— 覆盖驱动真找出了错码。
