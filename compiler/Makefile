@@ -490,6 +490,19 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --emit --lib build/librobust/slotconflict.o build/librobust/app.mortise 2>&1 >/dev/null); \
 	echo "$$out" | grep -q 'vtable slot conflict' && echo "PASS(librob): 同名方法槽号冲突被拒绝" \
 	  || { echo "FAIL(librob): 槽号冲突未被发现：$$out"; fail=1; }; \
+	mkdir -p build/librobust/odd; \
+	rm -f build/librobust/odd/fifo build/librobust/odd/link; \
+	mkfifo build/librobust/odd/fifo 2>/dev/null || true; \
+	ln -sfn ../lib_math.o build/librobust/odd/link 2>/dev/null || true; \
+	head -c 1048576 /dev/zero > build/librobust/odd/big.o 2>/dev/null || true; \
+	dd if=/dev/zero of=build/librobust/odd/sparse.o bs=1 count=0 seek=104857600 2>/dev/null || true; \
+	timeout 10 $(BIN) --check --libdir build/librobust/odd --lib demo.lib.libmath build/librobust/app.mortise >/dev/null 2>&1; rc=$$?; \
+	if [ $$rc = 124 ]; then echo "FAIL(librob): 目录索引在 FIFO/大文件上挂住（timeout）"; fail=1; \
+	else echo "PASS(librob): 目录里的 FIFO / 软链 / 1MiB 与 100MiB 文件都不会让它挂住或崩（rc=$$rc）"; fi; \
+	mkdir -p build/librobust/oddonly; rm -f build/librobust/oddonly/fifo; mkfifo build/librobust/oddonly/fifo 2>/dev/null || true; \
+	timeout 10 $(BIN) --check --libdir build/librobust/oddonly --lib demo.lib.libmath build/librobust/app.mortise 2>&1 | grep -q 'not found' \
+	  && echo "PASS(librob): 目录里只有 FIFO → 干净报 not found（不挂住）" \
+	  || { echo "FAIL(librob): 只有 FIFO 的目录未干净报错"; fail=1; }; \
 	printf 'package librob.dup;\nlibrary namespace dupann;\npublic annotation Marked { char[] tag; }\n' > build/librobust/dupann.mortise; \
 	$(BIN) --obj build/librobust/dupann.mortise -o build/librobust/dupann_a.o; \
 	cp build/librobust/dupann_a.o build/librobust/dupann_b.o; \

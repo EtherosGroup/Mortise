@@ -160,6 +160,8 @@ def main():
     ap.add_argument("--timeout", type=float, default=10.0)
     ap.add_argument("--keep", default="/tmp/mortise-fuzz-lib")
     ap.add_argument("--check-only", action="store_true", help="只跑 --check（不进入码生）")
+    ap.add_argument("--base", choices=["obj", "shared"], default="obj",
+                    help="基准库产物形态：--obj（ET_REL）或 --shared（ET_DYN，段表布局不同）")
     args = ap.parse_args()
 
     if not os.path.exists(MORTISEC):
@@ -167,7 +169,8 @@ def main():
         return 2
     os.makedirs(args.keep, exist_ok=True)
     base_o = os.path.join(args.keep, "base.o")
-    r = subprocess.run([BIN, "--obj", LIB_SRC, "-o", base_o], capture_output=True)
+    base_flag = "--shared" if args.base == "shared" else "--obj"
+    r = subprocess.run([BIN, base_flag, LIB_SRC, "-o", base_o], capture_output=True)
     if r.returncode != 0 or not os.path.exists(base_o):
         print(f"造库对象失败：{r.stderr.decode('utf-8', 'replace')[:200]}")
         return 2
@@ -218,7 +221,7 @@ def main():
         if (n + 1) % 200 == 0:
             print(f"  ... {n + 1}/{args.count}（{time.time() - t0:.0f}s，问题 {len(bad)}）", flush=True)
 
-    print(f"\n扫描 {args.count} 例（seed={args.seed}，{time.time() - t0:.0f}s）："
+    print(f"\n扫描 {args.count} 例（base={args.base}，seed={args.seed}，{time.time() - t0:.0f}s）："
           f"崩溃/超时/sanitizer {len(bad)} 例")
     print(f"其中变异后仍被接受（读取路径整条走完）的有 {accepted} 例")
     print("变异分布：" + "，".join(f"{k}={v}" for k, v in sorted(kinds.items(), key=lambda x: -x[1])))
