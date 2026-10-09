@@ -8,9 +8,11 @@ class FB2 {
     FB2(s32 a) { this.d = a; this.f = a; }
     f64 bareD() { return d; }
     void ops(f64 y) {
-        this.d = this.d - y;
-        this.d = this.d * y;
-        this.d = this.d / y;
+        /* 关键：这段码生属于**复合赋值**（`a->op != OP_ASSIGN` 之后），
+         * 普通赋值 `this.d = this.d - y;` 到不了 → 必须写 -= *= /= */
+        this.d -= y;
+        this.d *= y;
+        this.d /= y;
     }
 }
 s32 main(char** args) {
