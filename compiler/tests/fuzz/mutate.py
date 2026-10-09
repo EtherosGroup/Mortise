@@ -18,6 +18,7 @@
 import argparse
 import glob
 import os
+import re
 import random
 import subprocess
 import sys
@@ -137,8 +138,52 @@ def mutate(text, rnd):
     return "\n".join(lines), kind
 
 
-def run_one(path, elf_out, timeout):
-    """返回 (状态, 说明)。状态 ∈ ok / crash / timeout / sanitizer"""
+def warn_if_stale(san_bin, src_dir):
+    """ASan 构建早于源码改动时必须提示：否则扫描结果反映的是**旧编译器**，
+    会拿已经修好的问题当新发现问题（本轮就踩过一次）"""
+    try:
+        newest_src = max(os.path.getmtime(os.path.join(src_dir, f))
+                         for f in os.listdir(src_dir) if f.endswith(".c") or f.endswith(".h"))
+        if os.path.getmtime(san_bin) < newest_src:
+            print("警告: %s 早于 src/ 里的最新改动 —— 先 `make check-asan` 再扫，否则结果反映旧编译器"
+                  % san_bin)
+    except OSError:
+        pass
+
+
+def run_exe(exe, timeout):
+    """跑一个产物，返回 (状态, 退出码)。状态 ∈ ok / timeout"""
+    try:
+        os.chmod(exe, 0o755)
+    except OSError:
+        return "timeout", None
+    try:
+        p = subprocess.run([exe], capture_output=True, timeout=timeout)
+        return "ok", p.returncode
+    except subprocess.TimeoutExpired:
+        return "timeout", None
+
+
+def gcc_path(path, work, timeout):
+    """第二条路径：`--emit` → 汇编里 `_start` 的 hlt 换成 exit 系统调用 → gcc -c → ld
+    返回产物路径，失败返回 None。与套件 test-codegen 的 gcc 路径同构"""
+    p = subprocess.run([MORTISEC, "--emit", path], capture_output=True, timeout=timeout, env=SAN_ENV)
+    if p.returncode != 0:
+        return None
+    asm = (p.stdout or b"").decode("utf-8", "replace")
+    s_path = os.path.join(work, "m.s")
+    o_path = os.path.join(work, "m.o")
+    e_path = os.path.join(work, "m.gcc")
+    with open(s_path, "w", encoding="utf-8") as fh:
+        fh.write(re.sub(r"^    hlt$", "    mov edi, eax\n    mov eax, 60\n    syscall", asm, count=1, flags=re.M))
+    for cmd in (["gcc", "-c", s_path, "-o", o_path], ["ld", o_path, "-o", e_path]):
+        if subprocess.run(cmd, capture_output=True, timeout=timeout).returncode != 0:
+            return None
+    return e_path
+
+
+def run_one(path, elf_out, timeout, two_paths=False):
+    """返回 (状态, 说明)。状态 ∈ ok / crash / timeout / sanitizer / diverge"""
     for args, tag in ([[MORTISEC, "--check", path], "check"],
                       [[MORTISEC, "--elf", path, "-o", elf_out], "elf"]):
         try:
@@ -152,7 +197,18 @@ def run_one(path, elf_out, timeout):
             return "crash", f"{tag}: 退出码 {p.returncode} {err.strip().splitlines()[:1]}"
         if p.returncode != 0:
             return "ok", tag        # 编译/语义报错是期望结果
-    return "ok", "both"
+    if not two_paths:
+        return "ok", "both"
+    # 第二条路径必须**也构建成功**：内置汇编器接受而 GNU as 拒绝（或反之）是真差异
+    #
+    # （本轮的结论，别改回去）：这里**不能**比较两条路径的**运行**结果。变异体会引入未定义行为
+    # （最常见的两种：`void main` 的返回值不定、读未初始化字段/堆），两侧产物的内存布局不同 →
+    # 未初始化读到的内容不同 → 退出码天然不一致。实测 400 例里 2 例"分歧"全部属此类
+    # （`--elf` 侧 SIGFPE(-8) vs gcc 侧 128，源程序是 `void main` + 未初始化字段）
+    # 运行期一致性该由**语义明确的测试用例**与文档示例（--two-paths）来保证，不是靠变异体
+    if gcc_path(path, os.path.dirname(elf_out) or ".", timeout) is None:
+        return "diverge", "gcc 路径构建失败（--elf 成功）"
+    return "ok", "two-paths"
 
 
 def main():
@@ -162,6 +218,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--timeout", type=float, default=10.0)
     ap.add_argument("--keep", default="/tmp/mortise-fuzz")
+    ap.add_argument("--two-paths", action="store_true",
+                    help="侥幸通过 --check 的变异体再走 --emit+gcc+ld，要求两条路径都能构建成功")
     ap.add_argument("--corpus", default=os.path.join(ROOT, "tests"))
     ap.add_argument("--deep", action="store_true", help="温和变异：只改函数体语句，压 sema/codegen")
     args = ap.parse_args()
@@ -174,6 +232,7 @@ def main():
         print(f"语料为空：{args.corpus}")
         return 2
     os.makedirs(args.keep, exist_ok=True)
+    warn_if_stale(MORTISEC, os.path.join(ROOT, "src"))
 
     rnd = random.Random(args.seed)
     reached_elf = 0
@@ -189,7 +248,8 @@ def main():
         path = os.path.join(args.keep, "case.mortise")
         with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write(mutated)
-        status, info = run_one(path, os.path.join(args.keep, "case.elf"), args.timeout)
+        elf_path = os.path.join(args.keep, "case.elf")
+        status, info = run_one(path, elf_path, args.timeout, args.two_paths)
         if info in ("elf", "both"):
             reached_elf += 1
         if status != "ok":
@@ -202,7 +262,8 @@ def main():
 
     print(f"\n扫描 {args.count} 例（seed={args.seed}，{time.time() - t0:.0f}s）："
           f"崩溃/超时/sanitizer {len(bad)} 例")
-    print(f"其中活过 --check、进入代码生成为 {reached_elf} 例")
+    print(f"其中活过 --check、进入代码生成为 {reached_elf} 例"
+          + ("（含两条路径比对）" if args.two_paths else ""))
     print("变异分布：" + "，".join(f"{k}={v}" for k, v in sorted(kinds.items(), key=lambda x: -x[1])))
     if bad:
         print("\n需处理：")

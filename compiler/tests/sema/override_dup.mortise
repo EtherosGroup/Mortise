@@ -1,0 +1,8 @@
+/* 重复的 override（同一实现函数名）此前不被成员唯一性检查覆盖 →
+ * 生成两条同名函数，内置汇编器默默接受、GNU as 报 symbol already defined */
+interface I { s32 m(); }
+class C implements I {
+    public override I::m s32 m() { return 1; }
+    public override I::m s32 m() { return 1; }
+}
+s32 main() { C c = new C(); return c.m(); }

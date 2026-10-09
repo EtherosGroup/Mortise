@@ -3404,15 +3404,26 @@ static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
                          c->name);
             continue;
         }
-        if (a->kind != MCN_FIELD && a->kind != MCN_METHOD) continue;
-        const char *an = ((struct mc_member *)a)->name;
-        if (!an || !an[0]) continue;
+        /* 成员唯一性：字段 / 方法 / **`override`** 都要查。此前跳过 override → 两条同名实现会各自发射
+         * 一个同名函数（`Impl_a`），内置汇编器默默接受、GNU as 报 "symbol already defined" —— 两条路径
+         * 表现不一致，而且前者是静默错编 */
+        if (a->kind != MCN_FIELD && a->kind != MCN_METHOD && a->kind != MCN_OVERRIDE) continue;
+        const char *an = cls_member_name(a);
+        const char *ai = cls_member_iface_method(a);
+        if ((!an || !an[0]) && !ai) continue;
         for (struct mc_node *b = a->next; b; b = b->next) {
-            if (b->kind != MCN_FIELD && b->kind != MCN_METHOD) continue;
-            const char *bn = ((struct mc_member *)b)->name;
-            if (bn && strcmp(an, bn) == 0) {
+            if (b->kind != MCN_FIELD && b->kind != MCN_METHOD && b->kind != MCN_OVERRIDE) continue;
+            const char *bn = cls_member_name(b);
+            const char *bi = cls_member_iface_method(b);
+            if (an && an[0] && bn && strcmp(an, bn) == 0) {
                 sema_err(s, b->loc, "duplicate member '%s' in class '%s': overloading is not supported",
                          an, c->name);
+                break;
+            }
+            /* 两条 override 实现**同一个接口方法**：占用同一虚表槽、语义二义 */
+            if (ai && bi && strcmp(ai, bi) == 0) {
+                sema_err(s, b->loc, "class '%s' implements interface method '%s' twice "
+                                    "(at most one 'override' per interface method)", c->name, ai);
                 break;
             }
         }

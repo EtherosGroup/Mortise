@@ -69,6 +69,19 @@ def find_meta(b):
     return None
 
 
+def warn_if_stale(san_bin, src_dir):
+    """ASan 构建早于源码改动时必须提示：否则扫描结果反映的是**旧编译器**，
+    会拿已经修好的问题当新发现问题（本轮就踩过一次）"""
+    try:
+        newest_src = max(os.path.getmtime(os.path.join(src_dir, f))
+                         for f in os.listdir(src_dir) if f.endswith(".c") or f.endswith(".h"))
+        if os.path.getmtime(san_bin) < newest_src:
+            print("警告: %s 早于 src/ 里的最新改动 —— 先 `make check-asan` 再扫，否则结果反映旧编译器"
+                  % san_bin)
+    except OSError:
+        pass
+
+
 def mutate_elf(b, rnd):
     """ELF 层变异（不动 `.mortise` 文本），返回 (bytes, 种类)"""
     kind = rnd.choice(["flip", "truncate", "append", "huge64", "sh_offset", "sh_size",
@@ -169,6 +182,7 @@ def main():
         print(f"缺少 ASan 构建 {MORTISEC}（先 cd compiler && make check-asan）")
         return 2
     os.makedirs(args.keep, exist_ok=True)
+    warn_if_stale(MORTISEC, os.path.join(ROOT, "src"))
     base_o = os.path.join(args.keep, "base.o")
     base_flag = "--shared" if args.base == "shared" else "--obj"
     r = subprocess.run([BIN, base_flag, LIB_SRC, "-o", base_o], capture_output=True)
