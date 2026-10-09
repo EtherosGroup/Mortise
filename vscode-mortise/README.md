@@ -20,18 +20,31 @@ code vscode-mortise
 # VS Code 里按 F5 → 新窗口打开 samples/showcase.mortise
 ```
 
-本地安装（不用打包）
+本地安装（标准路径，不需要 vsce 与网络）
 
 ```
-ln -s "$PWD/vscode-mortise" ~/.vscode/extensions/mortise.mortise-language-0.1.0
+cd vscode-mortise
+python3 tools/build-vsix.py                       # 产物 dist/mortise-language-0.1.0.vsix
+code --install-extension dist/mortise-language-0.1.0.vsix --force
 # 重载窗口：Ctrl+Shift+P → Developer: Reload Window
+code --list-extensions | grep mortise             # 应输出 mortise.mortise-language
 ```
 
-打包成 VSIX（需要网络拉 vsce）
+插件的扩展目录入口必须是**真实目录**：VS Code 的扩展扫描会跳过指向目录的符号链接，并在
+`~/.vscode/extensions/.obsolete` 里把它标成已移除，结果 `extensions.json` 不收录、语言不生效。
+
+手工安装（不用 VSIX）
 
 ```
-cd vscode-mortise && npx @vscode/vsce package
-code --install-extension mortise-language-0.1.0.vsix
+mkdir -p ~/.vscode/extensions/mortise.mortise-language-0.1.0
+cp -r package.json language-configuration.json syntaxes README.md \
+      ~/.vscode/extensions/mortise.mortise-language-0.1.0/
+```
+
+打包 VSIX 用仓库自带脚本（也支持 vsce）
+
+```
+npx @vscode/vsce package          # 需要网络
 ```
 
 ## 自检

@@ -12,3 +12,6 @@ compiler/build/
 .DS_Store
 *.swp
 *~
+
+# 打包产物（VSIX）
+vscode-mortise/dist/
