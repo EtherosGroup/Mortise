@@ -1,0 +1,2 @@
+sema error: line 1 col 24: expression is not assignable
+semantic check failed: 1 error(s)
