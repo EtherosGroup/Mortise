@@ -146,7 +146,7 @@ struct oper {
     int size;       /* 寄存器/内存宽度：1/2/4/8 */
     int64_t imm;
     int base;       /* 内存基址 0..7 或 -1 */
-    int disp;
+    int64_t disp;   /* 位移：**不收窄成 int** —— 收窄会在解析处静默截断（`[rbp+4294967296]` 变 0） */
     int is_rip;     /* 内存为 RIP 相对 */
     char sym[256];  /* RIP 相对或裸符号名 */
 };
@@ -214,7 +214,7 @@ static int parse_mem(const char *inner, struct oper *o)
             while (*dv && isspace((unsigned char)*dv)) dv++;
             if (neg && *dv == '-') dv++;
             while (*dv && isspace((unsigned char)*dv)) dv++;  /* 允许 "[rbp - 16]" */
-            o->base = rc; o->disp = (int)strtol(dv, NULL, 10);
+            o->base = rc; o->disp = strtoll(dv, NULL, 10);
             if (neg) o->disp = -o->disp;
             return 0;
         }
@@ -286,6 +286,14 @@ static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct ope
     if (m->is_rip) {
         apush(ab, (unsigned char)((0 << 6) | (regf << 3) | 5));   /* mod=00 rm=101 */
         emit_rel32_sym(c, ab, m->sym, R_X86_64_PC32_);            /* disp32 字段（RIP 相对） */
+        return;
+    }
+    /* disp32 字段是**符号扩展**的 32 位：越界必须报错。此前 `(int)` 解析 + 低 4 字节照写 →
+     * `[rbp+4294967296]` / `[rbp+2147483648]` / `[rbp+4294967295]` 都静默编出错值，而 GNU as 一律拒绝
+     * 。`[rbp-2147483648]` 与 `[rbp+2147483647]` 两边都接受 */
+    if (m->disp < -2147483648LL || m->disp > 2147483647LL) {
+        if (c->err && !c->err->buf[0])
+            aerr(c->err, "displacement 0x%llx does not fit in 32 bits", (unsigned long long)m->disp);
         return;
     }
     int base = m->base;
