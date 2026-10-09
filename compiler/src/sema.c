@@ -1918,6 +1918,23 @@ static void move_place(struct mc_sema *s, struct mc_node *n)
 }
 
 /* ---------- 前向声明 ---------- */
+/* 拥有临时对象的**数组/类字段**不能在原地继续用：临时对象在成员读取后即被销毁，
+ * 它的数组缓冲 / 子对象随之释放 → 后续下标、嵌套访问或按值取出都读到已释放内存
+ * （实测 `h.get().buf[0]` 返回 239 而非 7；带析构函数时析构还会先改写缓冲）
+ * 与「临时数组不能传数组形参」同类：要求先绑定到变量（`Res r = h.get(); r.buf[0]`） */
+static int temp_own_field_dangles(struct mc_sema *s, const struct mc_node *obj,
+                                 const struct mc_type *ft, int recv_owning)
+{
+    if (!recv_owning || !ft) return 0;
+    if (obj->kind != MCN_CALL && obj->kind != MCN_NEW) return 0;
+    if (ft->tkind == MT_ARRAY) return 1;
+    if (ft->tkind != MT_PRIMARY) return 0;
+    struct mc_sym *fcs = class_sym_of_type(s, ft);
+    if (!fcs) return 0;
+    return ((struct mc_class *)fcs->node)->ckind != MCK_ENUM;   /* 枚举是标量语义，安全 */
+}
+
+
 static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n);
 static void check_stmt(struct mc_sema *s, struct mc_node *n);
 static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts);
@@ -2001,6 +2018,11 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                 struct mc_type *ft = cls_member_type(mb);
                 if (ft && cls->generics && tt->generics)
                     ft = subst_type(ft, cls->generics->params, tt->generics->params);
+                if (temp_own_field_dangles(s, m->obj, ft, is_owning_type(s, tt)))
+                    sema_err(s, n->loc, "%s field '%s' of a temporary object would dangle "
+                                        "(the temporary is destroyed right after this read); "
+                                        "bind it to a variable first",
+                             ft->tkind == MT_ARRAY ? "array" : "class", m->name);
                 return ft;
             }
         }
@@ -2689,6 +2711,11 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                 struct mc_type *ft = cls_member_type(mb);
                 if (ft && cls->generics && tt->generics)
                     ft = subst_type(ft, cls->generics->params, tt->generics->params);
+                if (temp_own_field_dangles(s, m->obj, ft, is_owning_type(s, tt)))
+                    sema_err(s, n->loc, "%s field '%s' of a temporary object would dangle "
+                                        "(the temporary is destroyed right after this read); "
+                                        "bind it to a variable first",
+                             ft->tkind == MT_ARRAY ? "array" : "class", m->name);
                 return ft;
             }
         }

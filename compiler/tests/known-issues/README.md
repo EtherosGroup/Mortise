@@ -20,15 +20,10 @@
 
 复现文件已全部转入 `make test`，本目录只留这份记录。
 
-## 新发现（2026-10-08，写演示程序时发现；**未修**）
+## 新发现（2026-10-08 记录，2026-10-09 已修）
 
-`temp_field_nav.mortise`：**临时拥有对象的数组/类字段不能直接导航** ——
-`tb.get().buf[0]`（以及 `f().obj.x`）里，临时对象在成员读取后立即被销毁，它的数组缓冲/子对象随之释放，
-后续下标/嵌套访问读到**已释放内存**：实测返回 239（应为 7）。
-
-- **规避写法**（已验证正确）：先绑定到变量 —— `Res r = tb.get(); r.buf[0];` → 7 ✓
-- 修法方向（本轮试过并回退，勿重复）：把「成员读取产生的临时对象」改为**语句结束统一释放**（`cg_pendtemp`
-  队列 + `gen_stmt` 包装）在本轮实现后 `f().buf[0]` 正确，但三个既有临时对象用例在 10 万轮 OOM
-  （队列在某条路径上漏释放），故回退；也可改为**编译期拒绝**该写法（要求先绑定），本轮定位到
-  判据应加在「成员读取的对象是临时量」处，但探针走的成员分支与预期不同（调试显示 `objkind` = `MCN_THIS`），
-  需要再定位一次。
+临时拥有对象的数组/类字段导航（`tb.get().buf[0]` 实测 239，期望 7）：
+**已改为编译期拒绝** —— 报 `array|class field '<名>' of a temporary object would dangle
+(the temporary is destroyed right after this read); bind it to a variable first`。
+回归用例在 `tests/sema/temp_field_nav.mortise`（3 个形态）与 `tests/codegen/temp_field_bind.mortise`（先绑定 → 7）。
+本目录此前的复现文件已删除（内容并入上述用例）。
