@@ -222,3 +222,23 @@ fprintf(stderr, "[DBG imul2] a.type=%d a.reg=%d a.size=%d | b.type=%d b.reg=%d b
   `imul eax, [rsp+4]`（错），看 ModRM/SIB/位移差在哪 —— 本仓库 objdump 解不出
   该极简 ELF（无节表），要自己按字节读；
 - 或查 `enc_rm` 在 `rm` 为内存时是否与 `emit_rex` 的 rm 参数一致。
+
+### 更正（2026-10-10，第 112 轮：上面"任何内存操作数都错"的判断**过头了**）
+
+按字节读生成 ELF 的 `.text` + 用**正确初始化**的寄存器重测后，事实是：
+
+| 形式 | 结果 |
+| --- | --- |
+| `imul eax, ecx`（2 操作数，寄存器） | **正确**（eax=2, ecx=7 → 14；字节 `0f af c1`） |
+| `imul eax, dword ptr [rip + var]`（2 操作数，内存） | **正确**（→ 14；字节 `0f af 44 24 04` 型编码） |
+| `imul eax, ecx, 3`（3 操作数，寄存器） | **正确**（→ 21） |
+| `imul eax, dword ptr [rip + var], 3`（**3 操作数，内存**） | **SIGSEGV** ← **唯一真正的问题形式** |
+
+先前"任何内存操作数都错"的判断**是错的**，根因是**我自己的测试有 bug**：
+① 用 `[rbp - 8]` 却没先设 `rbp`（未初始化 → 必然段错误）；
+② `imul eax, ecx` 是 `eax × ecx`，而我没给 `eax` 初值（eax=0 → 结果 0，
+看起来"静默错"其实是**对的**）。
+
+更正后的结论：缺陷范围**只有** 3 操作数 + 内存 `src` 一处（`0x69`/`0x6B`
+分支里 `enc_rm(c, ab, d.reg, &s2)` 对内存 `s2` 的处理）。可用形式已加回归：
+`tests/asm/imul_forms.s`（2 操作数寄存器 + 内存，exit 98）。
