@@ -634,7 +634,8 @@ test-lib-robust: $(BIN)
 	            "badsht:bad section header table" \
 	            "badarch:library targets" \
 	            "orphan_aparam:orphan 'aparam'" \
-	            "orphan_enumc:orphan 'enumc'"; do \
+	            "orphan_enumc:orphan 'enumc'" \
+	            "badsuffix:semantic check passed"; do \
 	  name=$${case%%:*}; want=$${case#*:}; \
 	  out=$$($(BIN) --check --lib build/librobust/$$name.o build/librobust/app.mortise 2>&1); rc=$$?; \
 	  if [ $$rc = 139 ]; then echo "FAIL(librob): $$name 把编译器打崩（SIGSEGV）"; fail=1; \
