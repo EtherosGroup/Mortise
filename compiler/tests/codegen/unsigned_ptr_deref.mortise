@@ -1,0 +1,21 @@
+/* gen_expr 4246-4249：**无符号**指针解引用的宽度分支
+ * （1/2/4 字节走 movzx，8 字节走 mov rax）
+ * 指针来自**形参**——该语言的指针转换不支持，所以不能靠 (u8*)x 构造 */
+s32 get8(u8* p) { return *p; }
+s32 get16(u16* p) { return *p; }
+u32 get32(u32* p) { return *p; }
+u64 get64(u64* p) { return *p; }
+s32 main(char** args) {
+    u8 a = 200;
+    u16 b = 40000;
+    u32 c = 3000000000;
+    u8* pa = &a;
+    u16* pb = &b;
+    u32* pc = &c;
+    u64 d = 5;
+    u64* pd = &d;
+    s32 r = get8(pa) + get16(pb);
+    r = r + (s32)(get32(pc) % 100);
+    r = r + (s32)(get64(pd) % 3);
+    return r;
+}
