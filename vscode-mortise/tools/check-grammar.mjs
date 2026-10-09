@@ -84,6 +84,30 @@ function allRules() {
     return rules;
 }
 
+/* 字符类里的裸 `[`：JS 正则当字面量接受，Oniguruma 直接判非法 —— 一条非法正则会让
+ * 整份 grammar 编译失败，表现为「全文件都不着色」（真实踩过一次：`[(){}[\];,]`）
+ * 这里对每个 match/begin/end 扫一遍，未转义的裸 `[` 报错 */
+function lintCharClasses() {
+    const bad = [];
+    const check = (where, re) => {
+        if (!re) return;
+        let inClass = false;
+        for (let i = 0; i < re.length; i++) {
+            const c = re[i];
+            if (c === "\\") { i++; continue; }
+            if (!inClass) { if (c === "[") inClass = true; continue; }
+            if (c === "]") { inClass = false; continue; }
+            if (c === "[" && re[i + 1] !== ":") bad.push(`${where}: 字符类里有未转义的 '[' → ${re}`);
+        }
+    };
+    for (const rule of allRules()) {
+        check(rule.name ?? "(无名)", rule.match);
+        check(rule.name ?? "(无名)", rule.begin);
+        check(rule.name ?? "(无名)", rule.end);
+    }
+    return bad;
+}
+
 function wordsOfScope(prefix) {
     const words = [];
     for (const rule of allRules()) {
@@ -224,6 +248,11 @@ for (const name of sampleNames) {
 const uncovered = [...specKw, ...specTy].filter((w) => !coveredAll.has(w));
 if (uncovered.length) fail(`样例未覆盖的词：${uncovered.join(" ")}`);
 if (!problems.length) note(`样例覆盖全部词表，扫描 span ${spanTotal} 个`);
+
+/* ---------- Oniguruma 兼容性 lint ---------- */
+
+for (const msg of lintCharClasses()) fail(`正则写法：${msg}`);
+if (!problems.length) note("正则字符类写法通过 Oniguruma 兼容检查");
 
 /* ---------- 清单自检 ---------- */
 

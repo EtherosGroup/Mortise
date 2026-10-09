@@ -152,7 +152,7 @@
       "patterns": [
         {
           "name": "punctuation.section.mortise",
-          "match": "[(){}[\\];,]"
+          "match": "[\\[\\](){};,]"
         }
       ]
     }

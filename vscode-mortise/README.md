@@ -50,7 +50,9 @@ npx @vscode/vsce package          # 需要网络
 ## 自检
 
 ```
-cd vscode-mortise && node tools/check-grammar.mjs
+cd vscode-mortise
+node tools/check-grammar.mjs                  # 词表/顺序/lint/语料（纯 JS 模拟）
+node tools/check-with-vscode-engine.mjs       # 用 VS Code 自带 textmate+oniguruma 真跑（可加 --corpus）
 ```
 
 检查项
@@ -62,6 +64,12 @@ cd vscode-mortise && node tools/check-grammar.mjs
 | 顺序回归 | 注释 / 字符串 / 字符里的关键字不得被高亮成关键字 |
 | 样例覆盖 | 样例必须覆盖规范词表里的每个词 |
 | 清单 | package.json、language-configuration.json、grammar 三者互相引用一致 |
+
+## 已知坑
+
+字符类里的裸 `[` 在 JS 正则里是字面量、在 Oniguruma 里非法。一条非法正则会让**整份 grammar 编译失败**，
+症状是「全文件都不着色」（括号颜色来自编辑器内置的括号配对，会让人误以为 grammar 生效了）。
+`check-with-vscode-engine.mjs` 就是为这类只在真引擎下暴露的问题准备的。
 
 ## 样例
 
