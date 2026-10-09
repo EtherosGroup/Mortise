@@ -1,0 +1,3 @@
+package p;
+class Use { public Hidden h; }
+s32 main() { return secret(); }
