@@ -891,6 +891,8 @@ static long long parse_int_val(const mc_token *t)
 {
     const char *s = t->text;
     unsigned long long v;
+    /* 范围检查在**词法层**（lex_number）：那边首个错误即定、且带 line/col；
+     * 放在这里会被后续的语法错误覆盖（set_err 是后写覆盖） */
     if (s[0]=='0' && (s[1]=='x'||s[1]=='X')) v = strtoull(s+2, NULL, 16);
     else if (s[0]=='0' && (s[1]=='b'||s[1]=='B')) v = strtoull(s+2, NULL, 2);
     else v = strtoull(s, NULL, 10);

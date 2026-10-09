@@ -1,0 +1,1 @@
+lex error: line 2 col 40: integer literal out of range (scalars are fixed-width 64-bit; 规范 2.4 未定义更大范围)

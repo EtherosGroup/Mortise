@@ -37,11 +37,25 @@ function blocks(path) {
     const out = [];
     const lines = readFileSync(path, "utf8").split("\n");
     let info = null, start = 0, buf = [];
+    const structErrors = [];
     for (let i = 0; i < lines.length; i++) {
         const m = /^```(.*)$/.exec(lines[i]);
         if (m && info === null) { info = m[1].trim(); start = i + 1; buf = []; continue; }
-        if (m && info !== null) { out.push({ info, start, end: i, code: buf.join("\n") }); info = null; continue; }
+        if (m && info !== null) {
+            /* 闭合栅栏**不能带 info**：带 info 说明前面有个块没闭合（例如新段落插进了代码块内部），
+             * 于是这个「mortise …」被当成了闭合符 —— 这个坑本轮踩过一次，必须报出来而不是静默错位 */
+            if (m[1].trim() !== "") structErrors.push(`L${i + 1} 闭合位置出现带 info 的栅栏 \`${m[1].trim()}\`（前一个块未闭合？）`);
+            out.push({ info, start, end: i, code: buf.join("\n") });
+            info = null;
+            continue;
+        }
         if (info !== null) buf.push(lines[i]);
+    }
+    if (info !== null) structErrors.push(`L${start} 起的代码块没有闭合栅栏`);
+    if (structErrors.length) {
+        console.log(`${path.split("/").pop()}：栅栏结构有问题`);
+        for (const e of structErrors) console.log(`  ✗ ${e}`);
+        process.exit(1);
     }
     return out;
 }
@@ -83,7 +97,7 @@ for (const file of files) {
                 let quoted = null;
                 for (let k = 0; k < after.length; k++) {
                     const fence = /^```$/.exec(after[k].trim());
-                    if (fence && /^(sema|parse) error:/.test((after[k + 1] || "").trim())) {
+                    if (fence && /^(sema|parse|lex) error:/.test((after[k + 1] || "").trim())) {
                         quoted = after[k + 1].trim();
                         break;
                     }
