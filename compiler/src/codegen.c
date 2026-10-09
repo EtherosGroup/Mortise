@@ -44,7 +44,7 @@ static void bfmt(struct buf *b, const char *fmt, ...)
 
 /* ---------- 类布局 ---------- */
 struct cg_field { char *name; const char *type_name; int offset; int size; int idx; int is_array; const struct mc_type *arr_type; struct cg_field *next; };
-struct cg_vmethod { char *name; char *def_class; int slot; struct cg_vmethod *next; };
+struct cg_vmethod { char *name; char *def_class; char *impl_name; int slot; struct cg_vmethod *next; };
 struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
                   int drop_offset; const char *ext_drop;
@@ -999,16 +999,23 @@ static int type_element_needs_release(const struct mc_type *t)
 /* def_class == NULL 表示「该槽位没有实现」（抽象方法）：虚表槽发射 0，
  * 由具体子类覆盖后填入实现类。此前抽象方法也按 `<类>_<方法>` 发射符号，
  * 但那个函数根本不会生成 → 链接期 undefined reference（或在 --elf 路径静默变成 0 地址） */
-static void add_vmethod(struct cg_class *c, const char *name, const char *def_class)
+/* impl_name 是实现函数的**自身名字**：规范 7.5 允许 `override I::m other` 改名，
+ * 虚表槽按接口方法名定位，槽里放的符号必须指向改名后的实现函数。NULL 表示与 name 同名 */
+static void add_vmethod(struct cg_class *c, const char *name, const char *def_class, const char *impl_name)
 {
+    const char *impl = impl_name ? impl_name : name;
     for (struct cg_vmethod *vm = c->vmethods; vm; vm = vm->next)
         if (strcmp(vm->name, name) == 0) {   /* 已存在：派生类覆盖基类 */
+            free(vm->def_class);
+            free(vm->impl_name);
             vm->def_class = def_class ? strdup(def_class) : NULL;
+            vm->impl_name = strdup(impl);
             return;
         }
     struct cg_vmethod *vm = (struct cg_vmethod *)calloc(1, sizeof *vm);
     vm->name = strdup(name);
     vm->def_class = def_class ? strdup(def_class) : NULL;
+    vm->impl_name = strdup(impl);
     vm->slot = global_vslot(name);
     vm->next = c->vmethods; c->vmethods = vm;
 }
@@ -1036,16 +1043,18 @@ static void build_vtable_for(struct cg_class *c)
         if (base) {
             build_vtable_for(base);
             for (struct cg_vmethod *vm = base->vmethods; vm; vm = vm->next)
-                add_vmethod(c, vm->name, vm->def_class);
+                add_vmethod(c, vm->name, vm->def_class, vm->impl_name);
         }
     }
     for (const struct mc_node *m = cl->members; m; m = m->next) {
         if (m->kind == MCN_METHOD) {
             struct mc_member *mm = (struct mc_member *)m;
             /* 抽象方法没有函数体 → 槽位无实现（emit 0），由具体子类的覆盖填充 */
-            add_vmethod(c, mm->name, mm->is_abstract ? NULL : cg_key(c));
+            add_vmethod(c, mm->name, mm->is_abstract ? NULL : cg_key(c), mm->name);
         } else if (m->kind == MCN_OVERRIDE) {
-            add_vmethod(c, ((struct mc_override *)m)->iface_method, cg_key(c));
+            /* 槽名 = 接口方法名（调用方按它分派）；槽内符号 = 覆盖声明自己的函数名 */
+            struct mc_override *ov = (struct mc_override *)m;
+            add_vmethod(c, ov->iface_method, cg_key(c), ov->name);
         }
     }
 }
@@ -1135,12 +1144,13 @@ static int ext_has_vmethod(const struct cg_class *cg, const char *name)
     return 0;
 }
 
-static void ext_add_vmethod(struct cg_class *cg, const char *name, int slot, const char *def)
+static void ext_add_vmethod(struct cg_class *cg, const char *name, int slot, const char *def, const char *impl)
 {
     struct cg_vmethod *vm = (struct cg_vmethod *)calloc(1, sizeof *vm);
     vm->name = strdup(name);
     vm->slot = slot;
     vm->def_class = def ? strdup(def) : NULL;
+    vm->impl_name = strdup(impl ? impl : name);
     vm->next = cg->vmethods;
     cg->vmethods = vm;
 }
@@ -1178,7 +1188,8 @@ static void collect_external_classes(void)
                      * 元数据槽号经虚表分派到实现类（库里的 Counter_value），而不是去找 `Value_value` */
                     if (mm->ext_slot < 0 || !mm->name) continue;
                     if (!ext_has_vmethod(cg, mm->name))
-                        ext_add_vmethod(cg, mm->name, mm->ext_slot, mm->is_abstract ? NULL : mc_key(mc));
+                        /* impl 用**方法名**：库侧元数据的符号就是 `<类键>_<方法名>`，发射时由 def_class 前缀拼出 */
+                        ext_add_vmethod(cg, mm->name, mm->ext_slot, mm->is_abstract ? NULL : mc_key(mc), mm->name);
                 }
             }
             cg->next = g_ext_classes; g_ext_classes = cg;
@@ -1202,7 +1213,7 @@ static void collect_external_classes(void)
             for (struct cg_field *f = base->fields; f; f = f->next)
                 ext_add_field(p->cg, f->name, f->offset, f->size, f->type_name, f->is_array, f->arr_type);
             for (struct cg_vmethod *vm = base->vmethods; vm; vm = vm->next)
-                if (!ext_has_vmethod(p->cg, vm->name)) ext_add_vmethod(p->cg, vm->name, vm->slot, vm->def_class);
+                if (!ext_has_vmethod(p->cg, vm->name)) ext_add_vmethod(p->cg, vm->name, vm->slot, vm->def_class, vm->impl_name);
             p->merged = 1;
             progress = 1;
         }
@@ -1233,6 +1244,14 @@ static const char *vmethod_name(const struct cg_class *c, int slot)
 {
     for (struct cg_vmethod *vm = c->vmethods; vm; vm = vm->next)
         if (vm->slot == slot) return vm->name;
+    return NULL;
+}
+
+/* 按槽位取实现函数名（改名的 override 用这个拼符号） */
+static const char *vmethod_impl(const struct cg_class *c, int slot)
+{
+    for (struct cg_vmethod *vm = c->vmethods; vm; vm = vm->next)
+        if (vm->slot == slot) return vm->impl_name ? vm->impl_name : vm->name;
     return NULL;
 }
 
@@ -5570,7 +5589,9 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 const struct mc_type *rt = member_type_of(m);
                 const struct mc_node *params = (m->kind == MCN_OVERRIDE)
                     ? ((struct mc_override *)m)->params : ((struct mc_member *)m)->params;
-                int slot = find_vslot(cg, mn);
+                /* override 改名时槽名是接口方法名，符号是覆盖自己的函数名 */
+                int slot = find_vslot(cg, (m->kind == MCN_OVERRIDE)
+                                          ? ((const struct mc_override *)m)->iface_method : mn);
                 meta_type_into(rt, t1, sizeof t1);
                 int npar = 0;
                 for (const struct mc_node *q = params; q; q = q->next) npar++;
@@ -5853,7 +5874,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         for (int slot = 0; slot < g_gmethod_count; slot++) {
             const char *mn = c->is_interface ? NULL : vmethod_name(c, slot);
             const char *dc = c->is_interface ? NULL : vmethod_def(c, slot);
-            if (mn && dc) bfmt(b, "    .quad %s_%s\n", csym(dc), mn);
+            const char *mi = c->is_interface ? NULL : vmethod_impl(c, slot);
+            if (mn && dc) bfmt(b, "    .quad %s_%s\n", csym(dc), mi ? mi : mn);
             else braw(b, "    .quad 0\n");
         }
         if (has_impl) {

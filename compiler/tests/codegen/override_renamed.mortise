@@ -1,0 +1,31 @@
+/* 规范 7.5 / §8.2：`override I::m other` 允许实现函数的**名字与接口方法不同**
+ * 虚表槽按接口方法名定位，但槽里放的符号必须指向改名后的实现函数
+ * —— 此前发射 `<类>_<接口方法名>`，报 `undefined symbol 'A_name'`（两条路径都链接失败） */
+interface Named { s32 name(); }
+interface Sized { s32 size(); }
+
+class A implements Named, Sized {
+    self s32 v;
+    public A(s32 x) { this.v = x; }
+    public override Named::name s32 getName() { return this.v; }
+    public override Sized::size s32 measure() { return this.v * 2; }
+    public s32 selfCall() { return this.getName() + this.measure(); }
+}
+
+class B implements Named {
+    self s32 v;
+    public B(s32 x) { this.v = x; }
+    public override Named::name s32 name() { return this.v + 100; }   /* 同名实现 */
+}
+
+s32 main() {
+    A a = new A(5);
+    { Named& n = a; if (n.name() != 5) return 1; }        /* 接口分派 → A_getName */
+    { Sized& s = a; if (s.size() != 10) return 2; }       /* 第二个接口槽 → A_measure */
+    if (a.selfCall() != 15) return 3;                     /* 直接按改名后的名字调用 */
+
+    B b = new B(1);
+    { Named& n2 = b; if (n2.name() != 101) return 4; }    /* 同名实现不受影响 */
+    { Named& n3 = a; if (n3.name() != 5) return 5; }      /* 同一接口槽接到不同实现 */
+    return 42;
+}
