@@ -262,6 +262,28 @@ def main():
     if "--diagnostics" in sys.argv:
         for n, _c, msg in diag_miss:
             print("  %5d  %s" % (n, msg))
+        # 族聚类：按文案关键字归族，用来排优先级 —— 避免总捡好写的，把用户最常撞上的那族留到最后
+        fams = [("所有权/借用", ("borrow", "move", "moved", "dangle", "own")),
+                ("泛型/类型参数", ("type parameter", "generic", "Type argument", "type argument", "constraint")),
+                ("接口/继承", ("interface", "override", "extends", "base class", "implements")),
+                ("可见性/作用域", ("not visible", "not accessible", "file-local", "namespace", "ambiguous")),
+                ("数值/指针", ("numeric", "integer", "pointer", "dereference", "operand")),
+                ("标量与转换", ("type mismatch", "conversion", "narrow", "implicit", "assignable")),
+                ("枚举", ("enum",)),
+                ("注解", ("annotation", "@")),
+                ("内存接口", ("memory::", "alloc", "free")),
+                ("结构/成员", ("member", "field", "constructor", "method"))]
+        print("未触发诊断的族分布（按族计数，一族可重复命中则取首个匹配）：")
+        counts = {}
+        for _n, _c, msg in diag_miss:
+            fam = "其他"
+            for name, keys in fams:
+                if any(k in msg for k in keys):
+                    fam = name
+                    break
+            counts[fam] = counts.get(fam, 0) + 1
+        for fam, cnt in sorted(counts.items(), key=lambda kv: -kv[1]):
+            print("  %-14s %d" % (fam, cnt))
         return 0
     print("未覆盖行（仅列 < 88% 的文件，最多 20 行；`--dead <名>` 可看某文件全量）：")
     for s in sorted(both, key=lambda x: both[x][0]):

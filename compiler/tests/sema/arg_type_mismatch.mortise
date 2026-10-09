@@ -1,0 +1,4 @@
+/* 实参类型不匹配（形参是类，实参是整数） */
+class Box { public s32 v; }
+s32 take(Box b) { return b.v; }
+s32 main() { return take(1); }

@@ -1,0 +1,2 @@
+sema error: line 4 col 25: argument type mismatch: expected 'Box', got 's32'
+semantic check failed: 1 error(s)
