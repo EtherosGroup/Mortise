@@ -1,0 +1,3 @@
+class Marked { public s32 v; }
+annotation Marked { }
+s32 main() { return 0; }

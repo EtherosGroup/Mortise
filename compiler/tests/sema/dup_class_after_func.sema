@@ -1,0 +1,2 @@
+sema error: line 2 col 0: duplicate declaration of 'Foo' (already declared as a function)
+semantic check failed: 1 error(s)

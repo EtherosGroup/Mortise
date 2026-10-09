@@ -1,0 +1,3 @@
+s32 Foo() { return 1; }
+class Foo { public s32 v; }
+s32 main() { return 0; }
