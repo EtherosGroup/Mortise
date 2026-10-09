@@ -1,0 +1,35 @@
+/* 所有权转移族仍暗的三条：
+ *   定长栈数组（new T[字面量]，元素需释放 → 3359-3361）、
+ *   栈数组整体转移（3338-3340）、赋值处的用户转换（emit_user_conv → 3296）
+ * 析构次数用共享数组记数，双路径退出码一致即验证语义 */
+class Tracker {
+    s32[] log;
+    Tracker(s32[] l) { this.log = l; }
+    ~Tracker() { this.log[0] = this.log[0] + 1; }
+}
+class Celsius {
+    self s32 c;
+    Celsius(s32 x) { this.c = x; }
+    from s32 v { construct v; }
+}
+s32 main(char** args) {
+    s32[] log = new s32[1];
+    log[0] = 0;
+    {
+        Tracker[] a = new Tracker[2];
+        a[0] = new Tracker(log);
+        a[1] = new Tracker(log);
+        Tracker[] b = new Tracker[1];
+        b[0] = new Tracker(log);
+        b = a;                       /* 栈数组整体转移：b 的旧元素释放 + a 被移出 */
+    }
+    /* 定长栈数组（new T[字面量] 且元素需释放）必须是**赋值**形态：
+     * 声明初始化走的是 VAR_DECL 分支，不到这里 */
+    Tracker[] c = new Tracker[1];
+    c = new Tracker[2];
+    c[0] = new Tracker(log);
+    c[1] = new Tracker(log);
+    Celsius t = Celsius(0);
+    t = 25;                          /* 赋值 + from s32 用户转换 */
+    return log[0] * 10 + t.c;        /* 3*10 + 25 = 55 */
+}
