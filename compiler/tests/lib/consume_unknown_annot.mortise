@@ -1,0 +1,3 @@
+/* 库已加载时用未知注解：元数据里没有注解表，消息要说清这一点 */
+@Nope class C { public s32 v; }
+s32 main() { return 0; }

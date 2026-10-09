@@ -134,6 +134,10 @@ static void add_nsrec(struct mc_sema *s, const char *name, int is_library)
 static void sema_err(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
 {
     s->errors++;
+    /* 文件级/库级诊断（例如「库元数据里没有注解表」「外部符号重复」）没有源码行，此前会打印
+     * `line 0 col 0` —— 而本仓库自己的质量规则要求每条诊断都带 `line >= 1`
+     * （`test-diagnostics` 硬性检查）。这里统一钳到 line 1，比钳到 0 更合规则 */
+    if (loc.line == 0) loc.line = 1;
     fprintf(stderr, "sema error: line %u col %u: ", loc.line, loc.col);
     va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
     fprintf(stderr, "\n");

@@ -534,6 +534,10 @@ test-lib-dep: $(BIN)
 	$(BIN) --check --lib build/libdep/libbase.o --lib ./build/libdep/libbase.o tests/lib/app_libdep.mortise 2>&1 | grep -q 'duplicate external symbol' \
 	  && { echo "FAIL(libdep): 同一库的不同路径写法被误判为冲突"; fail=1; } \
 	  || echo "PASS(libdep): 同一库不同写法按规范化路径去重"; \
+	dupout=$$($(BIN) --check --lib build/libdep/libbase.o --lib build/libdep/libbase_copy.o tests/lib/app_libdep.mortise 2>&1); \
+	  echo "$$dupout" | grep -q 'duplicate external symbol' || { echo "FAIL(libdep): 重复导出未报错"; fail=1; }; \
+	  echo "$$dupout" | grep -q 'line 0 ' && { echo "FAIL(libdep): 库级诊断出现 line 0（应钳到 line 1）"; fail=1; } \
+	  || echo "PASS(libdep): 库级诊断带合法行号（无 line 0）"; \
 	$(BIN) --obj --lib build/libdep/libuser.o tests/lib/app_libdep.mortise -o build/libdep/app.o || { echo "FAIL(libdep): emit app"; fail=1; }; \
 	if [ $$fail = 0 ]; then \
 	  ld -e _start -o build/libdep/app.elf build/libdep/app.o build/libdep/libuser.o build/libdep/libbase.o 2>/dev/null || { echo "FAIL(libdep): link"; fail=1; }; \
