@@ -170,6 +170,38 @@ def fuzz_calls(count, seed):
     return calls
 
 
+def lib_fuzz_calls(count, seed):
+    """**元数据变异**输入：源码变异碰不到 `lib.c` 的元数据防御分支，只有变异**库对象字节**才会
+
+    复用 `tests/fuzz/mutate_lib.py` 的 `mutate_meta`/`mutate_elf`（模块可 import）。基准对象用插桩
+    编译器自己造（顺便覆盖写入侧）
+    """
+    sys.path.insert(0, os.path.join(ROOT, "tests", "fuzz"))
+    sys.dont_write_bytecode = True                        # 别在 tests/fuzz/ 下留 __pycache__
+    import mutate_lib as fl                               # noqa: E402
+    import random                                         # noqa: E402
+    base_o = os.path.join(WORK, "cov-base.o")
+    sh([COV, "--obj", fl.LIB_SRC, "-o", base_o])
+    if not os.path.exists(base_o):
+        return []
+    with open(base_o, "rb") as fh:
+        base = fh.read()
+    rnd = random.Random(seed)
+    calls = []
+    for n in range(count):
+        if n % 3 == 0 and fl.find_meta(base):
+            mutated, _kind = fl.mutate_meta(base, rnd)
+        else:
+            mutated, _kind = fl.mutate_elf(base, rnd)
+        p = os.path.join(WORK, "m.lib.o")
+        with open(p, "wb") as fh:
+            fh.write(mutated)
+        calls.append([COV, "--check", "--lib", p, fl.APP])
+        if n % 4 == 0:
+            calls.append([COV, "--emit", "--lib", p, fl.APP])
+    return calls
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
     if not build():
@@ -184,12 +216,12 @@ def main():
     print("第一栏（仅 make test 的模式集）：跑了 %d 次调用" % len(calls))
     for s, (pct, ex, tot) in sorted(suite.items(), key=lambda kv: kv[1][0]):
         print("  src/%-10s %5.1f%%  %4d/%d 行" % (s + ".c", pct, ex, tot))
-    fz_calls = fuzz_calls(600, 20261012)
+    fz_calls = fuzz_calls(600, 20261012) + lib_fuzz_calls(600, 20261012)
     for c in fz_calls:
         sh(c)
     both = measure()
-    print("第二栏（上述 + %d 次变异输入调用）：多出来的覆盖 = 只有畸形/极端输入才走到的分支"
-          % len(fz_calls))
+    print("第二栏（上述 + %d 次变异输入调用：源码变异 + 元数据变异）：多出来的覆盖 = "
+          "只有畸形/极端输入才走到的分支" % len(fz_calls))
     for s in sorted(both, key=lambda x: both[x][0]):
         p0 = suite.get(s, (0.0, 0, 1))[0]
         p1 = both[s][0]
