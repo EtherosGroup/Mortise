@@ -1,0 +1,3 @@
+annotation M { }
+annotation M { }
+s32 main() { return 0; }

@@ -1,0 +1,3 @@
+package a;
+package b;
+s32 main() { return 0; }
