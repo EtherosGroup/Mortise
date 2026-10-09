@@ -227,6 +227,19 @@ def main():
     tot_all = sum(v[2] for v in both.values())
     if tot_all:
         print("合计（两栏相加）%4d/%d 行 = %.1f%%" % (tot_ex, tot_all, 100.0 * tot_ex / tot_all))
+    # 诊断文案覆盖：`sema_err(` 调用点里多少被触发过（默认打印一行；`--diagnostics` 打印完整清单）
+    diag_hit, diag_miss = 0, []
+    diag_total = 0
+    if "sema" in both:
+        counts = cov_line_counts.get("sema", {})
+        with open(os.path.join(ROOT, "src", "sema.c"), encoding="utf-8") as fh:
+            for n, line in enumerate(fh, 1):
+                if "sema_err(" in line and "static void sema_err" not in line:
+                    diag_total += 1
+                    if counts.get(n, 0) > 0:
+                        diag_hit += 1
+                    else:
+                        diag_miss.append((n, 0, line.strip()[:88]))
     # 行级证据：低覆盖文件的**具体未执行行号**（只列可执行行）—— 便于判断"是缺口还是只在特殊输入下走"
     # `--dead <名>` 可对指定文件（不受 88% 阈值限制）打印**完整**清单 —— 逐行分类时要用全量，别用截断的
     want = None
@@ -244,31 +257,11 @@ def main():
         return 0
     # `--diagnostics`：**诊断文案覆盖** —— `sema_err(` 调用点里有多少被真正触发过
     # 行覆盖率会被"没走到的普通分支"稀释；这个指标直接对应"每条错误文案是否都有用例"
+    print("诊断文案覆盖：%d/%d 条 `sema_err(` 调用点被触发（%.0f%%）"
+          % (diag_hit, diag_total, 100.0 * diag_hit / max(1, diag_total)))
     if "--diagnostics" in sys.argv:
-        src = os.path.join(ROOT, "src", "sema.c")
-        if "sema" not in both:
-            print("没有 sema.c 的覆盖率数据")
-            return 1
-        pct, _ex, _tot, _dead = both["sema"]
-        counts = cov_line_counts.get("sema", {})
-        sites, hit = [], 0
-        with open(src, encoding="utf-8") as fh:
-            for n, line in enumerate(fh, 1):
-                if "sema_err(" in line and "static void sema_err" not in line:
-                    c = counts.get(n, 0)
-                    msg = line.strip()
-                    if c > 0:
-                        hit += 1
-                    sites.append((n, c, msg[:88]))
-        print("诊断文案覆盖：%d/%d 条 `sema_err(` 调用点被触发（%.0f%%）"
-              % (hit, len(sites), 100.0 * hit / max(1, len(sites))))
-        miss = [x for x in sites if x[1] == 0]
-        print("未触发的 %d 条（行号 + 文案开头）：" % len(miss))
-        for n, _c, msg in miss[:40]:
+        for n, _c, msg in diag_miss:
             print("  %5d  %s" % (n, msg))
-        if len(miss) > 40:
-            print("  … 另有 %d 条" % (len(miss) - 40))
-        return 0
         return 0
     print("未覆盖行（仅列 < 88% 的文件，最多 20 行；`--dead <名>` 可看某文件全量）：")
     for s in sorted(both, key=lambda x: both[x][0]):

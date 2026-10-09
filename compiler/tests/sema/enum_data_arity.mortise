@@ -1,0 +1,8 @@
+/* 枚举关联数据：常量实参个数必须与枚举构造器入参一致（规范 §7.4 的 `Error("msg")` 形式） */
+enum Status {
+    self s32 code;
+    Status(s32 code, s32 extra) { this.code = code; }
+    Ok = 0,
+    Bad(1)
+}
+s32 main() { return 0; }
