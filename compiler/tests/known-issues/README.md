@@ -62,3 +62,32 @@ s32 main(char** args) { Box<s32> b = new Box<s32>(3); Box<s32> c = 7; return c.v
 修法：循环补一支克隆转换成员（种类 / 可见性 / 名 / 类型 / 形参 / 体 / `from_var`），
 类型与体仍走既有的 `clone_type` / `clone_list`。
 验牙：撤销该支 → `generic_from_conv` 在两条路径都 SIGSEGV（exit 139）；恢复后 exit 49。
+
+## 新发现（2026-10-10 记录，**未修**）
+
+**泛型类的「泛型实例字段」上的方法调用：在表达式里被误判为非数值 → 合法代码被拒**
+
+最小复现（`o.inner.get() + 1` 报 `binary operator requires numeric operands`）：
+
+```mortise
+class Box<T> { public T v; Box(T x) { this.v = x; } T get() { return this.v; } }
+class Outer<T> { public Box<T> inner; Outer(Box<T> x) { this.inner = x; } }
+s32 main(char** args) {
+    Box<s32> c = new Box<s32>(5);
+    Outer<s32> o = new Outer<s32>(c);
+    return o.inner.get() + 1;        /* 误报：binary operator requires numeric operands */
+}
+```
+
+关键对照（二分得到）：
+- `s32 x = o.inner.get();` **通过** —— 类型在赋值语境下是对的
+- `bb.v.get() + arr[0].get()` **通过**（嵌套泛型字段、泛型数组元素都正常）
+- `bb.v.get() + o.inner.get()`、`o.inner.get() + arr[0].get()`、`o.inner.get() + 1`
+  都**失败** —— 共同点是 `o.inner.get()`
+
+结论：`Outer<T>.inner`（字段类型本身是泛型实例）上的方法调用，其**返回类型在表达式语境里
+没有做类型参数替换**，于是被判成非数值。赋值语境却正常 → 是**表达式类型计算**里的缺口
+（sema，非 codegen）。
+
+发现方式：为 `codegen.c` 的 `mangle_type_into` 找触发形态时构造嵌套/数组泛型用例，
+顺带撞上这条；二分三组组合即定位到唯一共同项。
