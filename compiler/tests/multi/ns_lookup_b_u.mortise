@@ -1,0 +1,3 @@
+package demo.lkb;
+namespace nsu;
+public s32 g() { return 44; }

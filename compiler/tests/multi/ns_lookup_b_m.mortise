@@ -1,0 +1,5 @@
+/* doc 03 §3.4.4：步骤 3（本文件 import）优先于步骤 4（文件局部声明） */
+package demo.lkm2;
+import demo.lkb.nsu::g;
+s32 g() { return 22; }         /* 步骤 4 ⇒ 应让位于 import */
+s32 main() { return g(); }
