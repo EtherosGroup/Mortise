@@ -697,6 +697,16 @@ static struct mc_node *parse_var_decl_stmt(struct mc_parser *p)
     const mc_token *nm = expect_ident(p);
     if (nm) v->name = strdupz(nm);
     if (pcur(p, 0, OP_ASSIGN)) { adv(p); v->init = parse_expr(p); }
+    else if (v->type && v->type->tkind == MT_ARRAY && v->type->size) {
+        /* 定长数组声明 `s32[4] a;`：语义即**栈数组**（`T[n]` 为内联栈存储），与
+         * `new T[n]`（字面量长度亦为栈数组）同构 ⇒ 合成为后者，复用既有的栈分配与元素寻址
+         * 不合成则该声明**没有真实存储**：实测，sema 放行后生成程序**段错误**
+         * （当时靠 `use of possibly-uninitialized` 诊断挡住）。视图 `s32[] a;`（size == 0）
+         * 不合成，仍按未初始化处理 */
+        struct mc_new *nn = (struct mc_new *)mk(MCN_NEW, loc);
+        nn->type = (struct mc_node *)v->type;
+        v->init = (struct mc_node *)nn;
+    }
     expect_punct(p, OP_SEMI);
     return (struct mc_node *)v;
 }

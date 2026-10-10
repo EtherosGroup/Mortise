@@ -1,0 +1,11 @@
+/* 定长数组声明 + 指针算术（doc 06 §6.7：指针算术按元素宽度缩放；`p - q` 为元素个数差） */
+package demo.fixarrptr;
+s32 main(char** args) {
+    s32[4] a;
+    a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;
+    s32* p = &a[0];
+    s32* q = &a[3];
+    if (q - p != 3) return 9;
+    s32* r = p + 2;
+    return *r + 30;          /* a[2] = 3 ⇒ 33 */
+}
