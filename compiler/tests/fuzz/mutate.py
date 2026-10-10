@@ -366,13 +366,17 @@ def main():
         print("激进变异（浅层，目标=解析器健壮性；存活率非指标）：" + "，".join(
             f"{k}={shallow_kinds[k]}" for k in sorted(shallow_kinds, key=lambda x: -shallow_kinds[x])))
     # 语料是否偏斜：存活体若集中在少数 base 上，说明有效覆盖面比"存活率"看起来的窄
-    zero = sum(1 for b, t in base_tot.items() if t >= 5 and base_surv.get(b, 0) == 0)
+    zero_names = sorted(os.path.relpath(b, ROOT) for b, t in base_tot.items()
+                        if t >= 5 and base_surv.get(b, 0) == 0)
+    zero = len(zero_names)
     top = sorted(base_surv.items(), key=lambda x: -x[1])[:8]
     if top:
         print("产出存活体最多的 base（存活/被选中）：" + "，".join(
             f"{os.path.relpath(b, ROOT)}={n}/{base_tot[b]}" for b, n in top))
     print(f"语料偏斜检查：本批选中 {len(base_tot)} 个 base，其中 **被选中 ≥5 次却零存活** 的有 {zero} 个"
-          "（这些 base 对压码生没有贡献；若数量大，考虑补/换语料）")
+          "（这些 base 对码生没有贡献；若数量大，考虑补/换语料）")
+    if zero_names:   # 名单（加：只报数量不可操作，报名字才能补/换语料）
+        print("  零存活 base 名单：" + "，".join(zero_names))
     if bad:
         print("\n需处理：")
         for status, kind, base, info, keep in bad:
