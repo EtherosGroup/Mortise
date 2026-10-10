@@ -8,6 +8,8 @@ class Outer { self Inner in; Outer(s32 x) { this.in = new Inner(x); } }
 
 s32 main() {
     if (tool::Color.Red == tool::Color.Green) return 1;   /* 枚举之间比较才是本意 */
+    if (Color.Red != 1) return 3;          /* 非限定前缀：走 MCN_MEMBER 的枚举分支 */
+    if (Color.Green == 2) { } else return 4;
     Outer o = new Outer(5);
     if (o.in.v != 5) return 2;
     return 0;
