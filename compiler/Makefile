@@ -209,6 +209,12 @@ test-lib-source: $(BIN)
 	$(BIN) --check build/libsrc/gap/proj/app_gen.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
 	  && echo "PASS(libsrc): 从库元数据实例化泛型 → 可操作诊断（元数据只有布局/签名）" \
 	  || { echo "FAIL(libsrc): 泛型跨库诊断不对"; fail=1; }; \
+	  sleep 1; touch build/libsrc/gap/proj/lib_gen.mortise; \
+	  $(BIN) --obj build/libsrc/gap/proj/app_gen.mortise -o build/libsrc/gap/proj/app_gen.o \
+	    && ld -e _start -o build/libsrc/gap/proj/app_gen.elf build/libsrc/gap/proj/app_gen.o 2>/dev/null \
+	    && ./build/libsrc/gap/proj/app_gen.elf; got=$$?; \
+	  [ "$$got" = "7" ] && echo "PASS(libsrc): 源码比 .o 新 → **泛型实例化由源码提供**（exit $$got）" \
+	  || { echo "FAIL(libsrc): 源新时泛型实例化 exit $$got, want 7"; fail=1; }; \
 	$(BIN) --check build/libsrc/gap/proj/app_ann.mortise | grep -q 'semantic check passed' \
 	  && echo "PASS(libsrc): 库元数据的注解表生效 → 从库也能用 @Marked" \
 	  || { echo "FAIL(libsrc): 库注解表未生效"; fail=1; }; \
