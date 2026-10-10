@@ -261,6 +261,9 @@ test-lib: $(BIN)
 	  readelf -p .mortise tests/lib/lib_genarr.o 2>/dev/null | grep -q 'Holder\$$Ps32' \
 	    && echo "PASS(lib): 泛型实参带数组/指针的类型名 mangle（Holder\$$As32 / Holder\$$Ps32）" \
 	    || { echo "FAIL(lib): 泛型类型名 mangle 缺失"; fail=1; }; \
+	  $(BIN) --check --lib tests/lib/lib_genarr.o tests/lib/app_genarr.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
+	    && echo "PASS(lib): 库里的泛型实例化在导入侧**仍不可用**（现状钉住；泛型实例表落地后此断言需翻转）" \
+	    || { echo "FAIL(lib): 泛型实例诊断缺失或行为已变"; fail=1; }; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \
