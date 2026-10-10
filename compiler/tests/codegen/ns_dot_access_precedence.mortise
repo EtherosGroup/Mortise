@@ -1,0 +1,11 @@
+/* doc 03 §3.4.3：`namespace.xx` 点号写法等价 `ns::xx`，判定规则是
+ * 「点号左侧是**命名空间名**时按命名空间成员解析；**同名局部变量 / 形参优先**按实例成员解析」
+ * 这里局部 `Calc app` 与命名空间 `app` 同名 ⇒ 必须走**实例方法**（返回 100，而非命名空间 add 的 5） */
+package demo.dotns;
+namespace app;
+s32 add(s32 a, s32 b) { return a + b; }
+class Calc { self s32 base; Calc(s32 x) { this.base = x; } s32 add(s32 a, s32 b) { return 100; } }
+s32 main() {
+    Calc app = new Calc(1);
+    return app.add(2, 3);
+}
