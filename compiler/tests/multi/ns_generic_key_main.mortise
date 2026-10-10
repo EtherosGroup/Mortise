@@ -1,0 +1,11 @@
+/* doc 03 §3.7：泛型类实例键 —— 同名泛型类在**不同命名空间**下是**不同**的实例
+ * （键含命名空间：`a::Box<s32>` 与 `b::Box<s32>`）
+ * 单元级规则：单文件只能有一个 namespace；跨包类型需 public；用前需 import */
+package demo.nskm;
+import demo.nska.a;
+import demo.nskb.b;
+s32 main() {
+    a::Box<s32> x = new a::Box<s32>(1);
+    b::Box<s32> y = new b::Box<s32>(2);
+    return x.v + y.v;
+}
