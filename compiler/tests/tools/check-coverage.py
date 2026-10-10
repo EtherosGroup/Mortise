@@ -98,6 +98,25 @@ def suite_calls():
     return len(fails), len(skips), fails[:3]
 
 
+# 诊断文案里**已判定**的未触发项：行号 → 理由。这些是**防御分支 / 被遮蔽的重复实现**，
+# 不是缺口
+# 有了这份清单，`--diagnostics` 里**新增**的未触发项才是真信号
+# **按文案**做键（不是行号 —— 行号会随源码增删整体位移，就踩过：
+# 给 sema.c 加了个助手，三条从 1491/3016/3279 移到 1515/3048/3311）
+DIAG_KNOWN_DEAD = (
+    ("cannot move '%s' while borrowed",
+     "被遮蔽的重复实现（同文案另有 3 处都先 return）"),
+    ("unexpected expression node", "防御性 default"),
+    ("unexpected statement node", "防御性 default"),
+)
+
+
+def diag_known_reason(msg):
+    for key, why in DIAG_KNOWN_DEAD:
+        if key in msg:
+            return why
+    return None
+
 cov_line_counts = {}    # {源文件: {行号: 执行次数}} —— `--diagnostics` 用它查每条 sema_err 是否触发
 
 
@@ -309,13 +328,22 @@ def main():
         return 0
     # `--diagnostics`：**诊断文案覆盖** —— `sema_err(` 调用点里有多少被真正触发过
     # 行覆盖率会被"没走到的普通分支"稀释；这个指标直接对应"每条错误文案是否都有用例"
-    print("诊断文案覆盖：%d/%d 条 `sema_err(` 调用点被触发（%.0f%%）"
-          % (diag_hit, diag_total, 100.0 * diag_hit / max(1, diag_total)))
+    _known = sum(1 for _n, _c, _m in diag_miss if diag_known_reason(_m))
+    print("诊断文案覆盖：%d/%d 条 `sema_err(` 调用点被触发（%.0f%%）；"
+          "未触发 %d 条，其中 **%d 条已判定为非缺口**（防御/被遮蔽，见 DIAG_KNOWN_DEAD）"
+          % (diag_hit, diag_total, 100.0 * diag_hit / max(1, diag_total),
+             len(diag_miss), _known))
     if "--diagnostics" in sys.argv:
-        print("未触发的 %d 条（行号 + 文案开头）：" % len(diag_miss))
-        for n, _c, msg in diag_miss:   # 全量打印（此前截断在 40 条，导致后半部分看不见）
+        _new = [x for x in diag_miss if not diag_known_reason(x[2])]
+        _kn = [x for x in diag_miss if diag_known_reason(x[2])]
+        print("未触发（**未判定**，行号 + 文案开头）：%d 条%s"
+              % (len(_new), "" if _new else " ✓ 无"))
+        for n, _c, msg in _new:
             print("  %5d  %s" % (n, msg))
-        # 族聚类：按文案关键字归族，用来排优先级 —— 避免总捡好写的，把用户最常撞上的那族留到最后
+        if _kn:
+            print("未触发（**已判定**为非缺口）：%d 条" % len(_kn))
+            for n, _c, msg in _kn:
+                print("  %5d  %s\n         └ 判定：%s" % (n, msg, diag_known_reason(msg)))
         fams = [("所有权/借用", ("borrow", "move", "moved", "dangle", "own")),
                 ("泛型/类型参数", ("type parameter", "generic", "Type argument", "type argument", "constraint")),
                 ("接口/继承", ("interface", "override", "extends", "base class", "implements")),
