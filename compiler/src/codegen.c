@@ -1613,6 +1613,46 @@ static const char *enum_const_owner(const char *cls, const char *name)
     return cls;
 }
 
+/* 同上，但返回**常量节点本身**（取它的 ival / is_data） */
+static const struct mc_enum_const *enum_const_node(const char *cls, const char *name)
+{
+    for (struct mc_class *c = cls ? find_mc_class(cls) : NULL;
+         c; c = mc_parent(c)) {
+        for (const struct mc_node *m = c->members; m; m = m->next)
+            if (m->kind == MCN_ENUM_CONST && ((const struct mc_enum_const *)m)->name &&
+                strcmp(((const struct mc_enum_const *)m)->name, name) == 0)
+                return (const struct mc_enum_const *)m;
+    }
+    return NULL;
+}
+
+/* 表达式是否是**枚举类型**（含变量 / 解引用等非恒定形状）
+ * 只用 class_type_name 会漏掉 `*p` 这类（它的类型名是 mangled 的），
+ * 故再按类型名查一次 class_is_enum */
+static int is_enum_expr(struct cg_func *f, const struct mc_node *n)
+{
+    const struct mc_type *t = expr_type(f, n);
+    if (!t) return 0;
+    const char *cn = class_type_name(t);
+    if (cn && class_is_enum(cn)) return 1;
+    return t->name && class_is_enum(t->name);
+}
+
+/* 若 n 是**裸的** `Enum.Const`（对象是类型名）且该常量不带关联数据，
+ * 取它的 ival（sema 已解析的元数据值）并置 *ok=1； *ok=0 */
+static long long enum_const_ival(const struct mc_node *n, int *ok)
+{
+    *ok = 0;
+    if (!n || n->kind != MCN_MEMBER) return 0;
+    const struct mc_memberx *m = (const struct mc_memberx *)n;
+    const char *en = enum_prefix(m->obj);
+    if (!en) return 0;
+    const struct mc_enum_const *k = enum_const_node(enum_const_owner(en, m->name), m->name);
+    if (!k || k->is_data) return 0;
+    *ok = 1;
+    return k->ival;
+}
+
 /* 表达式的静态类名（对象为类实例时）；无则 NULL */
 static const char *expr_class(struct cg_func *f, const struct mc_node *n)
 {
@@ -3613,9 +3653,34 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 else if (wl > wr) uns = ul;                    /* C 风格：较宽操作数的符号性胜出 */
                 else if (wr > wl) uns = ur;
                 else uns = ul || ur;                           /* 同宽：任一无符号即无符号运算 */
-                gen_int_expr(b, f, x->l, w);
+                /* 枚举 ↔ 整数的比较按**整数**进行（规范 04:367 / 05:949）
+                 * 枚举常量的表示是单例指针，直接比会成「指针 vs 整数」；而单例里
+                 * **不存**值（载荷槽为 0），故只对**裸的 `Enum.Const`** 发 sema 解析出的
+                 * ival 立即数；其余形状（枚举变量 / `*p` / 枚举↔枚举）**一律不动**，
+                 * 以免影响 `enum_addr` 依赖的路径 */
+                /* 两侧都要**准确**识别枚举（只转换常量一侧会不对称，
+                 * 例如 `*p != Tok.C` 会变成「指针 vs 整数」→ 回归 enum_addr） */
+                int l_enum = is_enum_expr(f, x->l);
+                int r_enum = is_enum_expr(f, x->r);
+                int is_cmp = (x->op == OP_EQ || x->op == OP_NEQ || x->op == OP_LT ||
+                              x->op == OP_LE || x->op == OP_GT || x->op == OP_GE);
+                const char *A = (w == 8) ? "rax" : "eax";
+                /* 只在**非枚举侧是整数字面量**时才转换：`Color.Red != 1` ✓；
+                 * 而 `*p != Tok.C`（对侧是枚举变量的存储读，`expr_type` 会报成
+                 * s32）**保持不变**；单边转换会成「指针 vs 整数」→ 回归 enum_addr
+                 * 通用的「枚举变量 vs 整数」仍按指针语义（已知局限，见 known-issues） */
+                int lit_l = x->l && (x->l->kind == MCN_INT_LIT || x->l->kind == MCN_CHAR_LIT ||
+                                     x->l->kind == MCN_BOOL_LIT);
+                int lit_r = x->r && (x->r->kind == MCN_INT_LIT || x->r->kind == MCN_CHAR_LIT ||
+                                     x->r->kind == MCN_BOOL_LIT);
+                int lok = 0, rok = 0;
+                long long lv = (is_cmp && l_enum && !r_enum && lit_r) ? enum_const_ival(x->l, &lok) : 0;
+                long long rv = (is_cmp && r_enum && !l_enum && lit_l) ? enum_const_ival(x->r, &rok) : 0;
+                if (lok) bfmt(b, "    mov %s, %lld\n", A, lv);
+                else gen_int_expr(b, f, x->l, w);
                 braw(b, "    push rax\n");                       /* 左操作数 */
-                gen_int_expr(b, f, x->r, w);
+                if (rok) bfmt(b, "    mov %s, %lld\n", A, rv);
+                else gen_int_expr(b, f, x->r, w);
                 if (w == 8) braw(b, "    mov rcx, rax\n");
                 else braw(b, "    mov ecx, eax\n");              /* 右操作数 → rcx */
                 braw(b, "    pop rax\n");                        /* 左操作数 → rax */
