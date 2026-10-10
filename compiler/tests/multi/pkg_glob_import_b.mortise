@@ -1,0 +1,3 @@
+package demo.pgim.sub;
+namespace inner;
+public s32 h() { return 4; }

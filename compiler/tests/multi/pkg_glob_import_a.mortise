@@ -1,0 +1,3 @@
+package demo.pgim.lib;
+namespace outer;
+public s32 g() { return 21; }

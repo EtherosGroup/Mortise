@@ -1,0 +1,5 @@
+/* doc 03 §3.4.4 / doc 01 line 36：`import` 的第四种形式 **`<path>.**`**
+ * —— 导入该 package 路径下**所有命名空间**的成员（此处跨 outer / inner 两个命名空间） */
+package demo.pgim;
+import demo.pgim.**;
+s32 main(char** args) { return g() + h(); }
