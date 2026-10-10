@@ -106,6 +106,7 @@ struct mc_sema {
     struct mc_scope *cur;
     struct mc_class *cur_class;   /* 当前类（this / 成员解析） */
     int in_ctor;                  /* 当前检查的函数是否为构造器（final 字段只许在构造器里初始化） */
+    int in_from;                  /* 当前函数体是否是 `from` 体（`construct` 仅限其中） */
     struct mc_type *cur_ret;      /* 当前函数返回类型 */
     struct mc_node *type_params;  /* 当前类的泛型类型参数（mc_param 链） */
     struct nsrec *namespaces;     /* 已见命名空间及其库属性 */
@@ -3306,7 +3307,15 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
             break;
         }
         case MCN_CONSTRUCT: {
+            /* `construct v1, v2, v3;` 是 `from` 体专用简写（规范 7.4）：
+             * 只允许出现在 `from` 体里。普通函数里的「本类」返回语义不成立，
+             * 此前也不报错 ⇒ codegen 无从解析该节点 ⇒ 运行期段错误
+             * （实测：方法体内 `construct` 且返回值被使用 ⇒ segfault） */
             struct mc_construct *c = (struct mc_construct *)n;
+            if (!s->in_from)
+                sema_err(s, c->base.loc,
+                         "construct is only allowed inside a 'from' body (规范 7.4: "
+                         "`construct v1, v2, v3;` is shorthand for `return new <this class>(v1, v2, v3);`)");
             for (struct mc_node *a = c->args; a; a = a->next) {
                 if (a->kind == MCN_IDENT) {
                     struct mc_ident *id = (struct mc_ident *)a;
@@ -3725,7 +3734,9 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                     add_sym(s->cur, sym);
                 }
                 s->cur_ret = cls_ret;
+                s->in_from = 1;
                 check_body(s, mb->body, cls_ret);
+                s->in_from = 0;
                 scope_leave(s, &scope);
                 s->cur_ret = NULL;
                 break;
