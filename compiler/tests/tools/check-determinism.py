@@ -27,7 +27,12 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))          # compiler/
 REPO = os.path.abspath(os.path.join(ROOT, ".."))
-BIN = os.path.join(ROOT, "build", "mortisec")
+# 尊重 Makefile 传入的 `BIN=`：默认仍是普通构建（用户实际用的那个），
+# 但 `make test BIN=build/mortisec-cov`（覆盖率工具就是这样跑的）下会改用插桩版，
+# 本目标的执行**不计入覆盖率**（查明：硬编码会让工具漏计）
+_BIN_ENV = os.environ.get("BIN")
+BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
+       else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
 WORK = "/tmp/mortise-determinism"
 
 # 输出里出现这些就是环境痕迹（默认路径来自本机工作区）
