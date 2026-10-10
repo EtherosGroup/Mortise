@@ -14,6 +14,11 @@ static char g_errbuf[256];
 static int  g_err = 0;
 static unsigned g_cur_line, g_cur_col;
 static void set_err(const char *m) {
+    /* **首个错误优先**：`set_err` 是覆盖写，而解析错误会**级联** ——
+     * 后面的 expected punctuation 之类常把**根因**（如「C 风格类型名不采用」）盖掉 ✗
+     * 根因优先，后来的错误不再覆盖。这会改变若干解析消息，故 `docs/` 里
+     * **逐字引用编译器输出**的引文需同步再生（本轮已一并处理 ✓） */
+    if (g_err) return;
     g_err = 1;
     snprintf(g_errbuf, sizeof g_errbuf, "%s (line %u col %u)", m,
              g_cur_line, g_cur_col);
@@ -180,7 +185,22 @@ static struct mc_type *parse_type(struct mc_parser *p)
     if (!t) { set_err("expected type"); return NULL; }
     mc_src_loc loc = t->loc;
     if (t->kind == MTC_KW_VOID) { ty = new_type(MT_PRIMARY, loc); ty->name = strdup("void"); adv(p); }
-    else if (t->kind == MTC_IDENT) { ty = new_type(MT_PRIMARY, loc); ty->name = strdupz(t); adv(p); }
+    else if (t->kind == MTC_IDENT) {
+        /* 规范 3.1：C 风格 `int`/`short`/`long`/`float`/`double` **不采用**，一律用定宽类型
+         * 这些名字出现在**类型位置**时给出规范引文（只会报通用的 expected punctuation ✗；
+         * 因「首个错误优先」已落地，本条不会被后续级联错误覆盖 ✓） */
+        if (t->text && (strcmp(t->text, "int") == 0 || strcmp(t->text, "short") == 0 ||
+                        strcmp(t->text, "long") == 0 || strcmp(t->text, "float") == 0 ||
+                        strcmp(t->text, "double") == 0)) {
+            char b[160];
+            snprintf(b, sizeof b,
+                     "C-style type name '%s' is not used (规范 3.1: use fixed-width types such as s32/u32/f64)",
+                     t->text);
+            set_err(b);
+            return NULL;
+        }
+        ty = new_type(MT_PRIMARY, loc); ty->name = strdupz(t); adv(p);
+    }
     else { set_err("expected type name"); return NULL; }
     /* 命名空间限定的类型名 `ns::Type`（规范 4.2/8：`service::WindowHandle h = ...;`）：
      * 限定段存 ns_qual，类型名仍是末段（符号名由 sema/codegen 按限定名解析） */
