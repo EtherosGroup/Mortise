@@ -26,6 +26,8 @@ struct mc_sym {
                                 * 形参按值接收所有权 → 1；foreach/catch/引用变量等借用内容 → 0，不可按值移出）；
                                 * 数组变量：是否拥有其**元素**（元素为拥有类且来自 new/拥有数组 move） */
     int arr_own;               /* SYM_VAR（数组）：是否拥有数组**块**（来自 new / 返回堆数组的调用 / 拥有数组 move） */
+    int elems_uninit;          /* SYM_VAR（数组）：元素为**拥有类**且尚未写过任何元素 ⇒ 码生把元素槽清零，
+                                * 未赋值槽为 0 ⇒ 读元素会 nil 解引用（实测）；读时报警，写元素后清除 */
     int is_final;              /* SYM_VAR：`final` 只读（规范 3.7：一旦赋值不可再修改） */
     /* 顶层声明（SYM_FUNC / SYM_CLASS）的命名空间身份（规范 4/5） */
     const char *ns;            /* 所在 namespace（NULL = 文件局部） */
@@ -2217,6 +2219,11 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
             { char path[256];                                       /* 重新赋值该元素 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
+            /* 写元素 ⇒ 该数组开始被填充，清「未赋值」标记（读取处据此报警，见 check_expr 的 MCN_INDEX） */
+            if (x->obj && x->obj->kind == MCN_IDENT) {
+                struct mc_sym *bs = find_sym(s->cur, ((struct mc_ident *)x->obj)->name);
+                if (bs && bs->kind == SYM_VAR) bs->elems_uninit = 0;
+            }
             return ot->elem;
         }
         case MCN_UNARY: {
@@ -3025,6 +3032,14 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             if (ot->tkind == MT_PTR) return ot->elem;   /* `p[i]` ≡ `*(p + i)`（规范 3.3 C 语义） */
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
             check_place_read(s, n, n->loc);   /* 该元素已被 move 出 → 报错 */
+            /* 拥有类元素数组：元素槽由码生清零（未赋值槽为 0）⇒ 声明后从未写过元素就读元素会
+             * nil 解引用（实测 exit 139）。此处按「该数组尚未写过任何元素」报警 */
+            if (x->obj && x->obj->kind == MCN_IDENT) {
+                struct mc_sym *bs = find_sym(s->cur, ((struct mc_ident *)x->obj)->name);
+                if (bs && bs->kind == SYM_VAR && bs->elems_uninit)
+                    sema_err(s, n->loc, "element of owning-class array '%s' may be uninitialised "
+                                        "(assign the element before reading)", bs->name);
+            }
             return ot->elem;
         }
         case MCN_NEW: {
@@ -3142,6 +3157,11 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
             struct mc_sym *sym = new_sym(SYM_VAR, v->name);
             sym->type = v->type;
             sym->is_final = v->is_final;   /* 规范 3.7：final 变量不可再赋值 */
+            /* 拥有类元素数组：码生把元素槽清零（未赋值槽为 0，见 codegen 的 `拥有类元素：清零元素槽`），
+             * 故「声明后从未写过任何元素」时读元素会 nil 解引用（实测：exit 139）
+             * 这里置位，读取处报警、写元素后清除 */
+            sym->elems_uninit = (v->type && v->type->tkind == MT_ARRAY && v->type->elem
+                                 && is_owning_type(s, v->type->elem)) ? 1 : 0;
             add_sym(s->cur, sym);
             int owning_decl = is_owning_type(s, v->type);
             /* 未初始化的变量在读取前必须赋值（此前只对拥有类变量跟踪；标量读到的是栈上垃圾值）

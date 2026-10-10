@@ -1,0 +1,3 @@
+package e;
+class C { public s32 v = 5; public C() { } public s32 get() { return this.v; } }
+s32 main(char** args) { C[2] a; return a[0].get(); }

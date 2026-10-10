@@ -1,0 +1,2 @@
+sema error: line 3 col 39: element of owning-class array 'a' may be uninitialised (assign the element before reading)
+semantic check failed: 1 error(s)
