@@ -425,6 +425,22 @@ codegen 里枚举值本就是「**编译期单例的指针**」（见 `gen_expr`
   枚举侧读该槽即可：`gen_int_expr(侧)` 之后 `mov rax, [rax+<vf->offset>]`。
   新增断言（`Color c = tool::Color.Green; if (c != 2) return 11;`）已进
   `tests/codegen/enum_cmp_int.mortise`；**验牙**：停用该读 → 用例得 **11**（want 0）✓。
-- **仍存**：**解引用 `*p`（`Tok*` 解引用）与整数**的比较 ✗ —— 原因是 `expr_type` 对
-  `*p` 报成 **`s32`**（第 139 轮插桩：`len=-（s32） ren=Tok`），于是枚举识别漏判、不转换。
-  修它需要让 `expr_type` 对枚举指针的解引用给出枚举类型（或另找识别途径），未做。
+- **解引用 `*p` 与整数** —— **也已修** ✓（特性 318，第 141 轮）：根因是 `expr_type` 对
+  `MCN_UNARY / OP_STAR` **一律返回 NULL** ✗（codegen 原 1717 行），于是「枚举指针的解引用」
+  拿不到枚举类型、识别漏判。改为返回**被指向的类型**（`MT_PTR` / `MT_ARRAY` 的 `->elem`）；
+  非指针则仍返回 NULL ✓。
+
+  ```c
+  if (u->op == OP_STAR) {
+      const struct mc_type *pt = expr_type(f, u->operand);
+      return (pt && (pt->tkind == MT_PTR || pt->tkind == MT_ARRAY)) ? pt->elem : NULL;
+  }
+  ```
+
+  断言已进 `tests/codegen/enum_cmp_int.mortise`：
+  `Color* p = &c; if (*p != 2) return 14; if (*p == 1) return 15;`
+  **验牙**：停用该返回 → 用例得 **14**（want 0）✓；恢复后过 ✓。
+  **回归**：`make test` 全绿（**889 PASS / 33 SKIP**）、`enum_addr` 保持 exit 0 ✓、
+  对偶 `return <枚举>` 仍 exit 1 ✓。
+
+⇒ **枚举与整数比较的三种形态（常量 / 变量 / 解引用）现已全部按整数进行** ✓。

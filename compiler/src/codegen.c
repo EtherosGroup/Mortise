@@ -1714,7 +1714,17 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
             return (at && at->tkind == MT_ARRAY) ? at->elem : NULL;
         }
         case MCN_CALL: return callee_ret_type(f, (const struct mc_call *)n);
-        case MCN_UNARY: { struct mc_unary *u = (struct mc_unary *)n; return (u->op == OP_AMP) ? expr_type(f, u->operand) : NULL; }
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            if (u->op == OP_AMP) return expr_type(f, u->operand);
+            /* `*p`：被指向的类型。此前一律 NULL，于是「枚举指针的解引用」拿不到枚举
+             * 类型（`*p != 1` 被漏判、不按整数比较，见 known-issues 特性 317 的仍存项） */
+            if (u->op == OP_STAR) {
+                const struct mc_type *pt = expr_type(f, u->operand);
+                return (pt && (pt->tkind == MT_PTR || pt->tkind == MT_ARRAY)) ? pt->elem : NULL;
+            }
+            return NULL;
+        }
         case MCN_TERNARY: {   /* 两分支同类型：取有类型的一支 */
             struct mc_ternary *t = (struct mc_ternary *)n;
             const struct mc_type *a = expr_type(f, t->a);

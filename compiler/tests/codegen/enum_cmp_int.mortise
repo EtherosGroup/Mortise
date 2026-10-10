@@ -21,6 +21,9 @@ s32 main() {
     Color d = tool::Color.Red;
     if (d != 1) return 12;
     if (d == 2) return 13;
+    Color* p = &c;                            /* 解引用：被指向类型是枚举 */
+    if (*p != 2) return 14;
+    if (*p == 1) return 15;
     if (c == tool::Color.Red) return 10;
     return 0;
 }
