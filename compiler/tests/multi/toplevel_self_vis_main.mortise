@@ -1,0 +1,6 @@
+package demo;
+import demo.vis::hidden;
+
+namespace app;
+
+s32 main() { return hidden(1); }
