@@ -1,0 +1,3 @@
+package demo.annpkg;
+namespace annotations;
+public annotation Marked { s32 tag = 1; }

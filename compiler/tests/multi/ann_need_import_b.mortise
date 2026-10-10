@@ -1,0 +1,2 @@
+package demo.annpkg;
+@Marked class W { public s32 n; }

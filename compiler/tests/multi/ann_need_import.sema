@@ -1,0 +1,2 @@
+sema error: line 2 col 0: unknown annotation '@Marked'
+semantic check failed: 1 error(s)
