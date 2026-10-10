@@ -19,7 +19,13 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..", "..");
 const docsDir = resolve(root, "docs");
-const mortisec = resolve(root, "compiler", "build", "mortisec");
+/* 尊重 Makefile 传入的 `BIN=`（默认仍是普通构建）：否则 `make test BIN=build/mortisec-cov`
+ * 下本目标仍跑**未插桩**编译器，其执行**不计入覆盖率**（查明 —— 与
+ * check-determinism.py / check-codegen-parity.py / check-diagnostics.py 同源） */
+const binEnv = process.env.BIN;
+const mortisec = binEnv
+    ? resolve(root, "compiler", binEnv)
+    : resolve(root, "compiler", "build", "mortisec");
 const work = "/tmp/mortise-docs";
 const reportOnly = process.argv.includes("--report");
 /* --two-paths：`mortise run` 块除 `--elf`（内置汇编器）外，再走一遍 `--emit` + gcc -c + ld 链接
