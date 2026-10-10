@@ -1,0 +1,8 @@
+package demo.mth;
+class G {
+    public bool ok;
+    public G() { this.ok = true; }
+    public s32[] m(s32 n) { if (this.ok) return new s32[n]; return null; }
+}
+s32 take(s32[] a) { return a == null ? 0 : 0; }
+s32 main(char** args) { G g = new G(); return take(g.m(3)); }
