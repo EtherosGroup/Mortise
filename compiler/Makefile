@@ -438,6 +438,17 @@ test-cli: $(BIN)
 	$(BIN) --elf tests/codegen/varargs.mortise > build/cli_old.elf || { echo "FAIL(cli): 旧用法"; fail=1; }; \
 	chmod +x build/cli_old.elf; ./build/cli_old.elf; got2=$$?; \
 	[ "$$got2" = "0" ] && echo "PASS(cli): 无子命令的旧用法保持不变" || { echo "FAIL(cli): 旧用法产物 exit $$got2"; fail=1; }; \
+	$(BIN) --bogus 2>&1 | grep -q 'unknown option: --bogus' \
+	  && echo "PASS(cli): 未知选项 → usage 报错" || { echo "FAIL(cli): 未知选项未报错"; fail=1; }; \
+	$(BIN) 2>&1 | grep -q 'usage:' \
+	  && echo "PASS(cli): 无参数 → usage" || { echo "FAIL(cli): 无参数未给 usage"; fail=1; }; \
+	$(BIN) --libdir /tmp tests/codegen/varargs.mortise 2>&1 | grep -q 'libdir given without --lib' \
+	  && echo "PASS(cli): --libdir 无 --lib → 明确警告" || { echo "FAIL(cli): --libdir 警告缺失"; fail=1; }; \
+	$(BIN) --obj tests/codegen/varargs.mortise -o /nonexistent/x.o 2>&1 | grep -q 'cannot write file' \
+	  && echo "PASS(cli): 输出不可写 → 明确报错" || { echo "FAIL(cli): 不可写未报错"; fail=1; }; \
+	printf 'package a;\ns32 x = "abc;\n' > build/cli_lexbad.mortise; \
+	$(BIN) --parse build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
+	  && echo "PASS(cli): --parse 遇词法错误 → lex error 前缀" || { echo "FAIL(cli): 词法错误前缀缺失"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----
