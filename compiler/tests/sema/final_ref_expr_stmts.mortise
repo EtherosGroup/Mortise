@@ -16,11 +16,13 @@ class Foo {
         u = this.arr[0];
         u = k > 0 ? 1 : 2;
         u = (s32)k;
+        u = peek2(k);
         u = peek(this);
         h = new Helper(2);
         this.n++;
     }
 }
 s32 peek(Foo& f) { return f.n; }
+s32 peek2(s32 x) { return x + 1; }
 void mut(final Foo& f) { f.touch(1); }
 s32 main() { Foo a = new Foo(2); mut(a); return a.n; }
