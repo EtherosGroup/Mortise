@@ -1,0 +1,2 @@
+sema error: line 25 col 25: cannot call method 'touch' through 'final' reference 'f': the method may modify the receiver; use a mutable 'T&' borrow (规范 10.2 只读借用)
+semantic check failed: 1 error(s)
