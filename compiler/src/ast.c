@@ -510,13 +510,6 @@ static int expr_is_stack_array(const struct mc_node *body, const struct mc_node 
     return 0;
 }
 
-static int pred_stack_array(const struct mc_node *root, const struct mc_node *body,
-                            const struct mc_node *e, int depth)
-{
-    (void)root; (void)depth;
-    return expr_is_stack_array(body, e);
-}
-
 /* 函数是否「所有 return 都返回堆运行时数组」（跨函数交出块所有权的前提） */
 int mc_fn_returns_owned_array(const struct mc_node *root, const struct mc_node *fn)
 {
@@ -531,14 +524,4 @@ int mc_expr_is_stack_array(const struct mc_node *root, const struct mc_node *bod
 {
     (void)root;
     return expr_is_stack_array(body, expr);
-}
-
-/* 函数是否「所有 return 都返回定长栈数组」（跨函数返回栈内存 → 必须报错） */
-int mc_fn_returns_stack_array(const struct mc_node *root, const struct mc_node *fn)
-{
-    int found = 0;
-    const struct mc_member *m = (const struct mc_member *)fn;
-    if (!m || (fn->kind != MCN_METHOD && fn->kind != MCN_OVERRIDE)) return 0;
-    int ok = body_returns_all(root, m->body, pred_stack_array, &found);
-    return ok && found;
 }

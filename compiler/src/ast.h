@@ -252,12 +252,10 @@ void mc_ast_print(const struct mc_node *root, int level);
  *  `mc_expr_is_fresh_heap_array`：表达式是否为「本函数新产生的**堆**运行时数组」——
  *    `new T[非常量长度]`，或本函数体内以该形式初始化的数组局部变量，或调用一个「所有 return 都这样返回」的函数
  *    定长栈数组（`new T[3]`）**不算**：其存储在被调用方的栈帧里，跨函数交出会悬空
- *  `mc_fn_returns_owned_array`：`fn` 的所有 `return <e>` 是否都满足上式（且至少有一个返回值）
- *  `mc_fn_returns_stack_array`：所有 `return` 是否都返回**定长栈数组**（用于拒绝跨函数返回栈数组） */
+ *  `mc_fn_returns_owned_array`：`fn` 的所有 `return <e>` 是否都满足上式（且至少有一个返回值） */
 int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node *body,
                                 const struct mc_node *expr, int depth);
 int mc_fn_returns_owned_array(const struct mc_node *root, const struct mc_node *fn);
-int mc_fn_returns_stack_array(const struct mc_node *root, const struct mc_node *fn);
 /* 单个表达式是否为定长栈数组（`new T[字面量]` 或本函数内以该形式初始化的数组局部变量） */
 int mc_expr_is_stack_array(const struct mc_node *root, const struct mc_node *body, const struct mc_node *expr);
 
