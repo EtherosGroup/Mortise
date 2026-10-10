@@ -549,6 +549,9 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
         }
     }
     if (kcur(p, 0, MTC_KW_IMPLEMENTS)) {
+        /* 规范 7.2：接口用 `extends 父接口[, ...]`，**接口不 implements**（该子句只用于类/枚举）
+         * 此前对任何 ckind 都接受 `implements`，等于**静默扩展**了语法（内部会把它当父接口集）；
+         * 规范逐章核对抓到 ⇒ 对接口报解析错误 */
         adv(p);
         struct mc_node *ihead = NULL, *itail = NULL;
         do {
@@ -562,6 +565,12 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
             }
         } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));
         c->implements = ihead;
+        /* **报错即止**：`set_err` 是覆盖写，若继续解析，后续的 `expected punctuation` 会盖掉
+         * 本条规范引文。主驱动见到错误标志即中止编译，不会使用这个半成品节点 */
+        if (ckind == MCK_INTERFACE) {
+            set_err("interface cannot use 'implements' (规范 7.2: use 'extends <父接口>')");
+            return (struct mc_node *)c;
+        }
     }
     expect_punct(p, OP_LBRACE);
     struct mc_node *mhead = NULL, *mtail = NULL;
