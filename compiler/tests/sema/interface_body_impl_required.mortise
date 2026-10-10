@@ -1,0 +1,4 @@
+package e;
+interface S { s32 get() { return 42; } }
+class C implements S { }
+s32 main(char** args) { C c = new C(); return c.get(); }
