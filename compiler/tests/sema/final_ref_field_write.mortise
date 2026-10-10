@@ -1,0 +1,3 @@
+package e;
+class C { self s32 v; C(s32 x) { this.v = x; } }
+s32 main(char** args) { C c = new C(1); final C& r = c; r.v = 9; return r.v; }
