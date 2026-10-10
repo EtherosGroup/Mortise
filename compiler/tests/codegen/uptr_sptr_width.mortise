@@ -1,0 +1,7 @@
+package demo.ptr64;
+s32 main(char** args) {
+    uptr a = 1;
+    a = a << 40;
+    sptr b = (sptr)a;
+    return (s32)(b >> 40);
+}
