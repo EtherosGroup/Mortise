@@ -373,8 +373,21 @@ codegen 里枚举值本就是「**编译期单例的指针**」（见 `gen_expr`
 而 codegen 里可用的助手是 **`mk_primary_of(const char *)`**（**1632 行已有前置声明**、
 1861 行定义）；本次误用 `mk_primary`（codegen 未声明）导致构建失败 ✗，已整份回退。
 
-**下轮落点**：3616/3618 处 `prt ? prt : mk_primary_of("s32")` / `plt ? plt : mk_primary_of("s32")`
-即可；**必须同时回归** `return <枚举>`（依赖单例指针，必须仍为 exit 1 ✓）。
+**第三次尝试（第 138 轮）——按上面的落点实现，结果：修好目标、但回归了 `enum_addr`**：
+- 目标 ✅：`<枚举> != 1` **exit 1 → 0**；对偶 ✅：`return <枚举>` 仍 **exit 1**（未被打破 ✓）
+- 但 `tests/codegen/enum_addr.mortise` **回归** ✗（`exit 2, want 0`）
+- 插桩显示转换**确实触发**在：`op=27 len=-（s32） ren=Tok L=0 R=1` ⇒ 即「**s32 表达式 vs 枚举**」
+- 且普通枚举的单例载荷槽是 `.quad 0` ✗（**枚举的值不在单例里**）：
+      .LEN_tool$Color_Red:
+          .quad tool$Color$VT
+          .quad 0
+⇒ **经合成 transform 的转换路径对普通枚举不安全** ✗（会取到 0 / 破坏 `enum_addr`）
+⇒ 已**整份回退**（零告警、`git diff src/codegen.c` 0 行、`make test-codegen` 0 FAIL、新用例已删）。
+
+**收紧后的方案（下轮）**：只在**枚举侧是裸的 `Enum.Const` 常量**时用 **`mc_enum_const.ival`**
+（sema 已解析的元数据值）直接发**立即数**，**不碰**其它形状（枚举变量、`*p`、枚举↔枚举），
+从而不动 `enum_addr` 依赖的路径 ✓。**动手前先跑 `enum_addr`** ✓。
+
 
 **下轮正确切入点（假设）**：`return <枚举>` 能转换、而**比较**不能 —— 说明**转换是在 sema 的
 *使用点*插入的**（return 语句路径有，二元比较路径没有）。因此应在 **sema** 里为
