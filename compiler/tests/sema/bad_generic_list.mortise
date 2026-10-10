@@ -1,0 +1,2 @@
+package demo.c2;
+class A<T s32> { }

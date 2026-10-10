@@ -1,0 +1,1 @@
+tests/sema/bad_generic_list.mortise: parse error: expected '>' (line 2 col 8)
