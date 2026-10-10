@@ -4258,6 +4258,12 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 if (ffloat) {
                     if (fd->size == 4) bfmt(b, "    movss xmm0, [rax%+d]\n", fd->offset);
                     else bfmt(b, "    movsd xmm0, [rax%+d]\n", fd->offset);
+                } else if (fd->is_array && fd->arr_type && fd->arr_type->size) {
+                    /* 定长数组字段（`self s32[3] a;`）：元素**内联**在对象里，不是视图指针
+                     * ⇒ 必须取字段**地址**，不能像 `T[]` 字段那样「加载」
+                     * 实测：此前按普通字段加载 ⇒ 首个元素值被当地址 ⇒
+                     * `this.a[i]` 的读与写**都**段错误（exit 139）；仅 `new` 正常 */
+                    bfmt(b, "    lea rax, [rax%+d]\n", fd->offset);
                 } else {
                     int fsgn = int_name_is_signed(fd->type_name);
                     switch (fd->size) {
