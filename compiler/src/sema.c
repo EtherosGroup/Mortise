@@ -3145,7 +3145,10 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
             add_sym(s->cur, sym);
             int owning_decl = is_owning_type(s, v->type);
             /* 未初始化的变量在读取前必须赋值（此前只对拥有类变量跟踪；标量读到的是栈上垃圾值）
-             * 引用类型 `T& r;` 也要求先绑定，故一并跟踪 */
+             * 引用类型 `T& r;` 也要求先绑定，故一并跟踪
+             * 定长数组 `s32[4] a;`（无初始化式）**不得**放行：实测，放行后 sema 通过
+             * 但生成的程序**段错误**（该类声明目前没有真实栈存储）⇒ 这条诊断同时挡住了一个
+             * codegen 崩溃，故保持拒绝。可用写法是 `s32[] a = new s32[4];` */
             if (!v->init) sym->state = VS_UNINIT;
             if (v->init) {
                 struct mc_type *it = check_expr(s, v->init);
