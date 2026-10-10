@@ -444,3 +444,35 @@ codegen 里枚举值本就是「**编译期单例的指针**」（见 `gen_expr`
   对偶 `return <枚举>` 仍 exit 1 ✓。
 
 ⇒ **枚举与整数比较的三种形态（常量 / 变量 / 解引用）现已全部按整数进行** ✓。
+
+## 泛型实例表：技术澄清（2026-10-10，第 147 轮）
+
+ 里长期挂着「泛型实例表」待定项（① 库预编译实例化 / ② 元数据携带泛型源码或 IR）。
+本轮把它**从设计问题降级为实现缺口**，证据如下。
+
+**元数据里其实已经有实例化类**（`mortisec --obj lib_genarr.mortise` 后用 `strings` 看）：
+
+```
+cls ...Holder$As32 class public demo.lib libgenarr Holder$As32 48 24 0 0 - 1 1
+fld ...Holder$As32 v 16 8 s32[] public          ← 字段类型已按实参替换
+cls ...Holder$Ps32 class public demo.lib libgenarr Holder$Ps32 48 24 0 0 - 1 1
+cls ...Holder      class public demo.lib libgenarr Holder      48 24 0 0 - 1 1
+fld ...Holder v 16 8 T public                   ← 泛型声明：字段仍是 T
+```
+
+且**没有任何** `gpar` / 类型形参记录（`grep -ci 'gpar|typeparam|generic'` = **0**）。
+
+**消费侧为什么仍报错**：`sema.c` 的泛型检查只在**实参数量不匹配**时才会走到那条错误
+（`want != got`），而外部类的 `want` 来自元数据记录的形参表 —— 元数据**没记** ⇒ `want = 0` ≠ `got = 1`
+⇒ 报「the library was compiled without this instantiation, and its type parameters are not recorded」。
+
+**⇒ 结论：方案 ① 的元数据侧已经完成；缺的只是消费侧查找。**
+消费侧在**外部泛型类**实参数量不匹配时，应**先按实例化 mangle**（`Holder$As32` / `Holder$Ps32`）
+查一次类表，查到就直接用（字段类型已正确），查不到再报现在的错。
+**不改 `.lib` 格式**，改动集中在 `sema.c` / `lib.c` 的查找路径 ⇒ 风险低。
+
+**待办（下一步的实现要点）**：
+1. 把实例化名的拼法（`Holder` + `$A`/`$P` + 实参名，与 `codegen.c` 的 `mangle_type_into` 一致）
+   在 sema/lib 侧复刻一份（或抽成共享函数）；
+2. `sema.c` 泛型检查里，`gc->base.is_external && want != got` 时先查该实例化名；
+3. 翻转 的负向断言（`test-lib` 里那条「仍不可用」）。
