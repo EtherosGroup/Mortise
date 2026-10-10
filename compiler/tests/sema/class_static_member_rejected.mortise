@@ -1,0 +1,3 @@
+package e;
+class A { s32 A::f() { return 1; } }
+s32 main(char** args) { return 0; }
