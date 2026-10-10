@@ -1,0 +1,2 @@
+package demo.oldcopy;
+@Copy class P { public s32 v; public P() { this.v = 1; } }
