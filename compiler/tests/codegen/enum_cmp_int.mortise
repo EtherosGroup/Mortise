@@ -17,6 +17,10 @@ s32 main() {
     if (tool::Color.Red != tool::Color.Green) { } else return 8;
     Color c = tool::Color.Green;
     if (c != tool::Color.Green) return 9;
+    if (c != 2) return 11;                 /* 枚举**变量** vs 整数字面量 */
+    Color d = tool::Color.Red;
+    if (d != 1) return 12;
+    if (d == 2) return 13;
     if (c == tool::Color.Red) return 10;
     return 0;
 }

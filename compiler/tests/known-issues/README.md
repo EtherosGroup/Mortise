@@ -419,6 +419,12 @@ codegen 里枚举值本就是「**编译期单例的指针**」（见 `gen_expr`
 **回归**：`tests/codegen/enum_cmp_int.mortise`（七种比较运算符 + 枚举↔枚举 + 枚举变量路径，
 双路径 exit 0）；既有 `tests/codegen/enum_addr.mortise` 保持 exit 0 ✓。
 
-**已知局限（记录）**：**枚举变量（或 `*p`）与整数**的比较**仍按指针语义** —— 本例只覆盖
-「枚举常量 vs 整数字面量」。要覆盖前者需让存储/单例携带 `ival`（或比较时做指针→值映射），
-属更大的改动，未做。
+**局限的进展（特性 317，第 140 轮）**：
+- **枚举变量 vs 整数字面量** —— **已修** ✓：单例的 `__value` 槽本就携带 `ival`（`gen_program`
+  里 `vf && off == vf->offset` 那行；**普通枚举该字段在 offset 16**，不是 8），比较时对
+  枚举侧读该槽即可：`gen_int_expr(侧)` 之后 `mov rax, [rax+<vf->offset>]`。
+  新增断言（`Color c = tool::Color.Green; if (c != 2) return 11;`）已进
+  `tests/codegen/enum_cmp_int.mortise`；**验牙**：停用该读 → 用例得 **11**（want 0）✓。
+- **仍存**：**解引用 `*p`（`Tok*` 解引用）与整数**的比较 ✗ —— 原因是 `expr_type` 对
+  `*p` 报成 **`s32`**（第 139 轮插桩：`len=-（s32） ren=Tok`），于是枚举识别漏判、不转换。
+  修它需要让 `expr_type` 对枚举指针的解引用给出枚举类型（或另找识别途径），未做。

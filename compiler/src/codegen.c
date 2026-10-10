@@ -1638,6 +1638,15 @@ static int is_enum_expr(struct cg_func *f, const struct mc_node *n)
     return t->name && class_is_enum(t->name);
 }
 
+/* 枚举类 `__value`（序号）字段的偏移；没有该字段时退 8
+ * 单例的载荷槽就在这个偏移上（比较时按整数取值即读它） */
+static int enum_value_offset(const char *cls)
+{
+    struct cg_class *c = cls ? find_class(cls) : NULL;
+    struct cg_field *vf = (c && c->fields) ? find_field(c, "__value") : NULL;
+    return vf ? vf->offset : 8;
+}
+
 /* 若 n 是**裸的** `Enum.Const`（对象是类型名）且该常量不带关联数据，
  * 取它的 ival（sema 已解析的元数据值）并置 *ok=1； *ok=0 */
 static long long enum_const_ival(const struct mc_node *n, int *ok)
@@ -3676,11 +3685,18 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
                 int lok = 0, rok = 0;
                 long long lv = (is_cmp && l_enum && !r_enum && lit_r) ? enum_const_ival(x->l, &lok) : 0;
                 long long rv = (is_cmp && r_enum && !l_enum && lit_l) ? enum_const_ival(x->r, &rok) : 0;
+                /* 枚举变量 / `*p`：值即单例指针 → 读单例的 [8]（单例携带 ival）取整数值 */
+                int lload = is_cmp && l_enum && !r_enum && lit_r && !lok;
+                int rload = is_cmp && r_enum && !l_enum && lit_l && !rok;
+                const char *ecls = l_enum ? expr_class(f, x->l) : (r_enum ? expr_class(f, x->r) : NULL);
+                int evoff = enum_value_offset(ecls);
                 if (lok) bfmt(b, "    mov %s, %lld\n", A, lv);
-                else gen_int_expr(b, f, x->l, w);
+                else { gen_int_expr(b, f, x->l, w);
+                       if (lload) bfmt(b, "    mov rax, [rax+%d]\n", evoff); }
                 braw(b, "    push rax\n");                       /* 左操作数 */
                 if (rok) bfmt(b, "    mov %s, %lld\n", A, rv);
-                else gen_int_expr(b, f, x->r, w);
+                else { gen_int_expr(b, f, x->r, w);
+                       if (rload) bfmt(b, "    mov rax, [rax+%d]\n", evoff); }
                 if (w == 8) braw(b, "    mov rcx, rax\n");
                 else braw(b, "    mov ecx, eax\n");              /* 右操作数 → rcx */
                 braw(b, "    pop rax\n");                        /* 左操作数 → rax */
@@ -5984,6 +6000,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                      * 由 `__enum_init` 在启动时调构造器填入；构造器不碰 __value，故镜像值保留
                      * 此前数据常量的 __value 恒为 0（复核文档实测） */
                     if (vf && off == vf->offset) bfmt(b, "    .quad %lld\n", ec->ival);
+                    /* 普通枚举没有 `__value` 字段（vf 为 NULL）→ 值固定在 [8]：
+                     * 让存储/单例**携带 ival**，比较时才能按整数取值（特性 316 的局限） */
+                    else if (!vf && off == 8) bfmt(b, "    .quad %lld\n", ec->ival);
                     else braw(b, "    .quad 0\n");
                 }
                 for (int off = c->fields_size; off < c->alloc_size; off += 8) braw(b, "    .quad 0\n");
