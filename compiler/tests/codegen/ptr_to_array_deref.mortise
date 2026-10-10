@@ -1,0 +1,11 @@
+package demo.arrp;
+class Box {
+    public char[]* p;
+    public Box(char[]* v) { this.p = v; }
+    public char[] get() { return *this.p; }
+}
+s32 main(char** args) {
+    char[] a = "hi";
+    Box b = new Box(&a);
+    return b.get()[0];
+}
