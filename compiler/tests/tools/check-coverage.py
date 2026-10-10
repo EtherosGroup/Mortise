@@ -263,6 +263,8 @@ def main():
         s = want.replace("src/", "").replace(".c", "")
         if s in both:
             pct, _ex, _tot, dead = both[s]
+            # 两栏语义：只有**两栏都没覆盖**才算暗（此前只取第二栏，偏悲观）
+            dead = sorted(set(dead) & set(suite.get(s, (0.0, 0, 1, []))[3]))
             print("src/%s.c 未执行 %d 行（全量）：%s" % (s, len(dead), ", ".join(str(x) for x in dead)))
             # 按**所属函数**分组（大括号配对，不是"缩进看起来像"）—— 未覆盖行常常整族集中在
             # 一个函数的少数分支上，先看分布再决定读哪一段，比从头翻 300 行快得多
@@ -343,6 +345,7 @@ def main():
     print("未覆盖行（仅列 < 88% 的文件，最多 20 行；`--dead <名>` 可看某文件全量）：")
     for s in sorted(both, key=lambda x: both[x][0]):
         pct, _ex, _tot, dead = both[s]
+        dead = sorted(set(dead) & set(suite.get(s, (0.0, 0, 1, []))[3]))
         if pct >= 88.0 or not dead:
             continue
         print("  src/%-10s %.1f%%  未执行 %d 行：%s%s"
