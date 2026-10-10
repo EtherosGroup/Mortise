@@ -1,0 +1,11 @@
+package demo.specsvc;
+public final interface service {
+    s32 ping(s32 x);
+}
+class Impl implements service {
+    override service::ping s32 ping(s32 x) { return x + 1; }
+}
+s32 main(char** args) {
+    Impl i = new Impl();
+    return i.ping(41);
+}
