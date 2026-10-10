@@ -1,0 +1,1 @@
+tests/sema/switch_expected_case.mortise: parse error: expected case (line 2 col 35)

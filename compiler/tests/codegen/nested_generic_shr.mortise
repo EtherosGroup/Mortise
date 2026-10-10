@@ -1,0 +1,4 @@
+package demo.g3;
+class Box<T> { public T v; public Box(T x) { this.v = x; } }
+class Holder2<T> { public T v; public Holder2(T x) { this.v = x; } }
+s32 main(char** args) { Holder2<Box<s32>> h = new Holder2<Box<s32>>(new Box<s32>(5)); return h.v.v; }
