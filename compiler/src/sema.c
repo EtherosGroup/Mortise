@@ -2725,7 +2725,13 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                 sema_err(s, n->loc, "ambiguous name '%s' (imported from more than one namespace)", id->name);
                 return NULL;
             }
-            if (!sym) {
+            /* 规范 3.4.4：步骤 1「类成员（`this` / **裸字段名**）」**先于**步骤 2/3（本 namespace 成员 /
+             * 本文件 import）。若命中**来自全局作用域**（`s->global`：本 namespace 成员 / import / 文件
+             * 局部声明），而当前类有**同名**字段 ⇒ 字段优先。实测：字段 `f` 与导入的函数 `f`
+             * 撞名时，裸 `f` 会静默取到**函数地址**（exit 224）而非字段的 5
+             * 局部变量 / 形参仍优先 —— 它们位于块作用域，命中**不等于**全局符号（见下方 from_global） */
+            int from_global = (s->global && sym && find_sym(s->global, id->name) == sym);
+            if (!sym || from_global) {
                 /* 规范 7.11：类成员体内可直接用**字段名**（`text` 即 `this.text`）——
                  * 标记 `bare_field`，codegen 按 `this.<字段>` 取值；赋值/移动/取址仍要求显式 `this.` */
                 if (s->cur_class) {
@@ -2740,12 +2746,14 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                         }
                     }
                 }
-                if (vis_hidden(s, id->name))
-                    sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
-                             id->name, vis_hint(s, id->name));
-                else
-                    sema_err(s, n->loc, "undefined identifier '%s'%s", id->name, name_hint(s, id->name));
-                return NULL;
+                if (!sym) {
+                    if (vis_hidden(s, id->name))
+                        sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
+                                 id->name, vis_hint(s, id->name));
+                    else
+                        sema_err(s, n->loc, "undefined identifier '%s'%s", id->name, name_hint(s, id->name));
+                    return NULL;
+                }
             }
             if (sym->kind == SYM_VAR || sym->kind == SYM_FUNC) {
                 check_read(s, n);
