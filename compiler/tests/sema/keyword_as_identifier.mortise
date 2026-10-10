@@ -1,0 +1,3 @@
+/* doc 02 §2.2 line 100：关键字不能作标识符（copy/self/final 等）；用关键字作变量名报语法错误 */
+package e;
+s32 main(char** args) { s32 copy = 1; return 0; }

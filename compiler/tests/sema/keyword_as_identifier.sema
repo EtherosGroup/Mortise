@@ -1,0 +1,1 @@
+tests/sema/keyword_as_identifier.mortise: parse error: expected punctuation (line 3 col 28)
