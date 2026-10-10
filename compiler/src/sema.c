@@ -2099,6 +2099,12 @@ static int temp_own_field_dangles(struct mc_sema *s, const struct mc_node *obj,
 static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n);
 static void check_stmt(struct mc_sema *s, struct mc_node *n);
 static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts);
+/* 构造器的 super 规则（§7.10）：必须在字段初始化式**插入之前**调用 ——
+ * 合成 `this.<字段> = <初值>;` 会前插到 `super(...)` 之前，若此时才查
+ * 「super 是不是第一条语句」，插入的 store 会被当成首句 ⇒ 误报
+ * （实测：`class D extends Base { self s32 f = 1; D() { super(3); } }`
+ * 被错误拒绝） */
+static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_member *ctor);
 static void check_func_body(struct mc_sema *s, struct mc_node *params,
                             struct mc_node *body, struct mc_type *ret);
 
@@ -3564,6 +3570,26 @@ static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
 }
 
 /* ---------- 类检查 ---------- */
+/* 规范 7.10：`super(...)` 必须是**构造器**第一条语句（普通方法里 `super.m()` 不受此约束）；
+ * 不写时隐式调用父类无参构造器；父类没有可访问的无参构造器时编译期报错
+ * **必须在字段初始化式插入之前调用**（见下方 check_class 里的合成处）—— 否则合成出的
+ * `this.<字段> = <初值>;` 会被当作首句（实测的误报） */
+static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_member *ctor)
+{
+    struct mc_class *pc = class_parent(s, c);
+    struct mc_node *cparams = NULL; int phasctor = 0;
+    if (pc) for (const struct mc_node *mm = pc->members; mm; mm = mm->next)
+        if (mm->kind == MCN_CONSTRUCTOR) { phasctor = 1; cparams = ((struct mc_member *)mm)->params; break; }
+    struct mc_call *sc = ctor_first_super(ctor->body);
+    struct mc_call *late = ctor_late_super(ctor->body);
+    if (late && (!sc || (struct mc_node *)late != (struct mc_node *)sc))
+        sema_err(s, late->base.loc, "'super(...)' must be the first statement of the constructor");
+    else if (!sc && phasctor && cparams)
+        sema_err(s, ctor->base.loc,
+                 "base class '%s' has no default (no-argument) constructor; call 'super(...)' explicitly",
+                 pc ? pc->name : c->parent);
+}
+
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
     check_member_uniqueness(s, c);
@@ -3617,6 +3643,15 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                      ((const struct mc_ident *)im)->ns_qual ? " (qualified name did not resolve)"
                                                             : " (not visible here? import its namespace, or qualify it)");
         /* 库导出的接口也可以实现：方法槽号已由元数据预登记（见 codegen），实现方按名字占用同一槽 */
+    }
+    /* 规范 7.10 的 super 规则：**必须在字段初始化式合成之前**判定（修）
+     * 合成会把 `this.<字段> = <初值>;` 前插到显式 `super(...)` 之前 ⇒ 若事后才判定，
+     * 插进去的 store 会被当成「第一条语句」而误报
+     * 实测：`class D extends Base { self s32 f = 1; D() { super(3); } }`
+     * 曾被错拒为「'super(...)' must be the first statement」 */
+    if (c->parent) {
+        for (const struct mc_node *cm = c->members; cm; cm = cm->next)
+            if (cm->kind == MCN_CONSTRUCTOR) check_ctor_super(s, c, (struct mc_member *)cm);
     }
     /* 规范未定义字段初始化式（`s32 x = 5;`）：实现此前只做类型检查、**不求值**（字段静默保持 0）
      * 这里把它落成构造器体开头的 `this.<字段> = <初值>;`：
@@ -3709,23 +3744,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 check_func(s, (struct mc_member *)m);
                 break;
             case MCN_CONSTRUCTOR: {
-                /* 规范 7.10：`super(...)` 必须是**构造器**第一条语句（普通方法里 `super.m()` 不受此约束）；
-                 * 不写时隐式调用父类无参构造器；父类没有可访问的无参构造器时编译期报错 */
-                struct mc_member *ctor = (struct mc_member *)m;
-                if (c->parent) {
-                    struct mc_class *pc = class_parent(s, c);
-                    struct mc_node *cparams = NULL; int phasctor = 0;
-                    if (pc) for (const struct mc_node *mm = pc->members; mm; mm = mm->next)
-                        if (mm->kind == MCN_CONSTRUCTOR) { phasctor = 1; cparams = ((struct mc_member *)mm)->params; break; }
-                    struct mc_call *sc = ctor_first_super(ctor->body);
-                    struct mc_call *late = ctor_late_super(ctor->body);
-                    if (late && (!sc || (struct mc_node *)late != (struct mc_node *)sc))
-                        sema_err(s, late->base.loc, "'super(...)' must be the first statement of the constructor");
-                    else if (!sc && phasctor && cparams)
-                        sema_err(s, ctor->base.loc,
-                                 "base class '%s' has no default (no-argument) constructor; call 'super(...)' explicitly",
-                                 pc ? pc->name : c->parent);
-                }
+                /* 规范 7.10 的 super 规则已由 `check_ctor_super` 在**字段初始化式合成之前**
+                 * 统一检查（调用点见 check_class 里合成块之前的循环）—— 此处只做函数体检查 */
                 check_func(s, (struct mc_member *)m);
                 break;
             }

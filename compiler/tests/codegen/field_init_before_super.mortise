@@ -1,0 +1,8 @@
+/* 派生类**既有字段初始化式、又有显式 `super(...)`**：字段初始化式插到构造器体开头
+ * （doc 05 §5.14：先于显式 `super(...)`）
+ * 回归：此前误报「'super(...)' must be the first statement」——
+ * 原因是 super 检查跑在字段初始化式合成**之后**（把检查提到合成之前） */
+package demo.fldinitsuper;
+class Base { self s32 b; Base(s32 x) { this.b = x; } }
+class D extends Base { self s32 f = 1; D() { super(3); } s32 sum() { return this.f + this.b; } }
+s32 main(char** args) { D d = new D(); return d.sum(); }
