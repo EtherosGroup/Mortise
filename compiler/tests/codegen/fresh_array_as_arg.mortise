@@ -1,0 +1,11 @@
+package demo.arga;
+class F {
+    public bool ok; public s32 n;
+    public F(s32 n) { this.ok = true; this.n = n; }
+    public s32[] get() {
+        if (this.ok) return new s32[this.n];
+        return null;
+    }
+}
+s32 take(s32[] a) { return a[0]; }
+s32 main(char** args) { F f = new F(4); return take(f.get()); }

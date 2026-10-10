@@ -1,0 +1,9 @@
+package demo.freshb;
+s32 take2(s32[] a) { return a[0]; }
+s32 main(char** args) {
+    s32 n = 4;
+    switch (n) { case 4: break; default: break; }
+    s32[] local = new s32[n];
+    local[0] = 9;
+    return take2(local);
+}

@@ -1,0 +1,7 @@
+package demo.freshc;
+s32[] make(s32 n) {
+    if (n > 0) return new s32[n];
+    return null;
+}
+s32 take(s32[] a) { return a[0]; }
+s32 main(char** args) { return take(make(4)); }
