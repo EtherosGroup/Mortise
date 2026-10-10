@@ -1,0 +1,7 @@
+/* doc 08 §5 / §15.1.3：注解**只对类声明展开** —— 类级 `@Getter` 会为字段生成
+ * `public <T> get<Name>() { return this.<字段>; }`。（字段级 `@Getter` 不生成、也不报错。） */
+package demo.agclass;
+import mortise.util.annotation.data::Getter;
+@Getter
+class P { public s32 v; P(s32 x) { this.v = x; } }
+s32 main(char** args) { P p = new P(4); return p.getV(); }
