@@ -2303,6 +2303,26 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                         sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
                                  t->name, want, got);
                 }
+                /* 规范 9.2：类型参数的上界（`T extends 父类/接口`）在**实例化处**必须被满足 ✓
+                 * 此前 `has_bound` 只用于「泛型体内部能否通过上界访问成员」，实参却从不校验 ✗
+                 * ⇒ `Holder<Plain>`（Plain 未实现 Named）静默通过（规范逐章核对抓到） */
+                if (want == got && gc->generics) {
+                    struct mc_node *bp = gc->generics->params;
+                    struct mc_node *ba = t->generics->params;
+                    for (; bp && ba; bp = bp->next, ba = ba->next) {
+                        struct mc_param *pp = (struct mc_param *)bp;
+                        const struct mc_type *at = ((struct mc_param *)ba)->type;
+                        if (!pp->has_bound || !pp->type || !pp->type->name || !at || !at->name) continue;
+                        const char *bn = pp->type->name;
+                        struct mc_class *bc = find_class_by_name(s, bn);
+                        int ok = strcmp(at->name, bn) == 0 || is_subclass(s, at->name, bn) ||
+                                 (bc && bc->ckind == MCK_INTERFACE && implements_interface(s, at->name, bn));
+                        if (!ok)
+                            sema_err(s, t->base.loc,
+                                     "type argument '%s' for type parameter '%s' does not satisfy its constraint '%s'",
+                                     at->name, pp->name ? pp->name : "?", bn);
+                    }
+                }
             }
         }
     } else {
