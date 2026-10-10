@@ -26,8 +26,10 @@ struct mc_sym {
                                 * 形参按值接收所有权 → 1；foreach/catch/引用变量等借用内容 → 0，不可按值移出）；
                                 * 数组变量：是否拥有其**元素**（元素为拥有类且来自 new/拥有数组 move） */
     int arr_own;               /* SYM_VAR（数组）：是否拥有数组**块**（来自 new / 返回堆数组的调用 / 拥有数组 move） */
-    int elems_uninit;          /* SYM_VAR（数组）：元素为**拥有类**且尚未写过任何元素 ⇒ 码生把元素槽清零，
-                                * 未赋值槽为 0 ⇒ 读元素会 nil 解引用（实测）；读时报警，写元素后清除 */
+    int elems_uninit;          /* SYM_VAR（数组）：元素为**拥有类**且可能存在未写元素 ⇒ 码生把元素槽清零，
+                                * 未赋值槽为 0 ⇒ 读元素会 nil 解引用（实测）；读时按下面的位图报警 */
+    unsigned long long elems_written;  /* 只在 elems_uninit 期间有意义：**字面量下标**已被写过的位（< 64）
+                                * 写非字面量下标（或 >= 64）无法精确跟踪 ⇒ 直接清 elems_uninit（保守、不误报） */
     int is_final;              /* SYM_VAR：`final` 只读（规范 3.7：一旦赋值不可再修改） */
     /* 顶层声明（SYM_FUNC / SYM_CLASS）的命名空间身份（规范 4/5） */
     const char *ns;            /* 所在 namespace（NULL = 文件局部） */
@@ -2219,10 +2221,20 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
             { char path[256];                                       /* 重新赋值该元素 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
-            /* 写元素 ⇒ 该数组开始被填充，清「未赋值」标记（读取处据此报警，见 check_expr 的 MCN_INDEX） */
+            /* 写元素 ⇒ 记下该下标已被写（字面量下标记入位图，读取处据此精确报警）；
+             * 非字面量下标（或 >= 64）无法精确跟踪 ⇒ 清「可能存在未写元素」标记
+             * （保守：循环里 `a[i] = …` 之后不再对同数组报警，避免误伤合法用法） */
             if (x->obj && x->obj->kind == MCN_IDENT) {
                 struct mc_sym *bs = find_sym(s->cur, ((struct mc_ident *)x->obj)->name);
-                if (bs && bs->kind == SYM_VAR) bs->elems_uninit = 0;
+                if (bs && bs->kind == SYM_VAR && bs->elems_uninit) {
+                    if (x->idx && x->idx->kind == MCN_INT_LIT) {
+                        long iv = (long)((struct mc_int_lit *)x->idx)->value;
+                        if (iv >= 0 && iv < 64) bs->elems_written |= (1ull << iv);
+                        else bs->elems_uninit = 0;
+                    } else {
+                        bs->elems_uninit = 0;
+                    }
+                }
             }
             return ot->elem;
         }
@@ -3032,13 +3044,22 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             if (ot->tkind == MT_PTR) return ot->elem;   /* `p[i]` ≡ `*(p + i)`（规范 3.3 C 语义） */
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
             check_place_read(s, n, n->loc);   /* 该元素已被 move 出 → 报错 */
-            /* 拥有类元素数组：元素槽由码生清零（未赋值槽为 0）⇒ 声明后从未写过元素就读元素会
-             * nil 解引用（实测 exit 139）。此处按「该数组尚未写过任何元素」报警 */
+            /* 拥有类元素数组：元素槽由码生清零（未赋值槽为 0）⇒ 读未写元素会 nil 解引用
+             * （实测 exit 139）。字面量下标用位图精确判定；非字面量下标只在
+             * 「尚无任何元素被写」时报警（保守 ⇒ 宁可不报也不误报合法用法） */
             if (x->obj && x->obj->kind == MCN_IDENT) {
                 struct mc_sym *bs = find_sym(s->cur, ((struct mc_ident *)x->obj)->name);
-                if (bs && bs->kind == SYM_VAR && bs->elems_uninit)
-                    sema_err(s, n->loc, "element of owning-class array '%s' may be uninitialised "
-                                        "(assign the element before reading)", bs->name);
+                if (bs && bs->kind == SYM_VAR && bs->elems_uninit) {
+                    int known = 0, written = 0;
+                    if (x->idx && x->idx->kind == MCN_INT_LIT) {
+                        long iv = (long)((struct mc_int_lit *)x->idx)->value;
+                        known = 1;
+                        written = (iv >= 0 && iv < 64) ? (int)((bs->elems_written >> iv) & 1ull) : 0;
+                    }
+                    if (known ? !written : bs->elems_written == 0)
+                        sema_err(s, n->loc, "element of owning-class array '%s' may be uninitialised "
+                                            "(assign the element before reading)", bs->name);
+                }
             }
             return ot->elem;
         }
@@ -3162,6 +3183,7 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
              * 这里置位，读取处报警、写元素后清除 */
             sym->elems_uninit = (v->type && v->type->tkind == MT_ARRAY && v->type->elem
                                  && is_owning_type(s, v->type->elem)) ? 1 : 0;
+            sym->elems_written = 0;
             add_sym(s->cur, sym);
             int owning_decl = is_owning_type(s, v->type);
             /* 未初始化的变量在读取前必须赋值（此前只对拥有类变量跟踪；标量读到的是栈上垃圾值）
