@@ -1,0 +1,1 @@
+tests/sema/float_suffix_rejected.mortise: parse error: expected punctuation (line 2 col 24)

@@ -1,0 +1,1 @@
+tests/sema/float_trailing_dot_rejected.mortise: parse error: expected identifier (line 2 col 23)

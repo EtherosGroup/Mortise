@@ -1,0 +1,1 @@
+tests/sema/float_leading_dot_rejected.mortise: parse error: unexpected token in expression (line 2 col 21)
