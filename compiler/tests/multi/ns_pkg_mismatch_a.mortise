@@ -1,0 +1,3 @@
+package demo.alpha;
+namespace shared;
+public s32 fa() { return 1; }

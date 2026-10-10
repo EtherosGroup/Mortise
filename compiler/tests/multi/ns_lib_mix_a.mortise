@@ -1,0 +1,3 @@
+package demo.gamma;
+library namespace ln;
+public s32 fc() { return 3; }
