@@ -1,0 +1,10 @@
+package demo.owna;
+class F {
+    public bool ok; public s32 n;
+    public F(s32 n) { this.ok = true; this.n = n; }
+    public s32[] get() {
+        if (this.ok) return new s32[this.n];
+        return null;
+    }
+}
+s32 main(char** args) { F f = new F(4); s32[] a = f.get(); a[0] = 7; return a[0]; }
