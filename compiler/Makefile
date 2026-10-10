@@ -446,6 +446,8 @@ test-cli: $(BIN)
 	  && echo "PASS(cli): --libdir 无 --lib → 明确警告" || { echo "FAIL(cli): --libdir 警告缺失"; fail=1; }; \
 	$(BIN) --obj tests/codegen/varargs.mortise -o /nonexistent/x.o 2>&1 | grep -q 'cannot write file' \
 	  && echo "PASS(cli): 输出不可写 → 明确报错" || { echo "FAIL(cli): 不可写未报错"; fail=1; }; \
+	$(BIN) --obj tests/codegen/lib_enum_data_err.mortise -o build/lib_enum.o 2>&1 | grep -q 'library unit with enum associated-data' \
+	  && echo "PASS(cli): 库单元带枚举关联数据 → 明确报错（不发射数据恒 0 的单例）" || { echo "FAIL(cli): 库单元枚举关联数据未报错"; fail=1; }; \
 	printf 'package a;\ns32 x = "abc;\n' > build/cli_lexbad.mortise; \
 	$(BIN) --parse build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
 	  && echo "PASS(cli): --parse 遇词法错误 → lex error 前缀" || { echo "FAIL(cli): 词法错误前缀缺失"; fail=1; }; \

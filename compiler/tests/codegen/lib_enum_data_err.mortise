@@ -1,0 +1,10 @@
+/* 库单元（无 `main`）+ 带关联数据的枚举常量 ⇒ codegen 明确报错、不发射
+ * "数据永远为 0" 的静态单例（规范 7.4：可带关联数据的枚举常量）
+ * 该文件**不配 `.exit`** ⇒ `test-codegen` 会跳过它；断言在 `test-cli` 里 */
+package demo.libendata;
+enum Res {
+    Ok = 0,
+    Err(7),
+    Res(s32 msg) { }
+}
+s32 use(Res r) { return 1; }
