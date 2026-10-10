@@ -1,0 +1,2 @@
+sema error: line 3 col 28: method 'hidden' of class 'Holder' is not accessible from this file ('hidden' is 'self' (file-private) and declared in tests/multi/self_method_a.mortise — 规范 6.2)
+semantic check failed: 1 error(s)

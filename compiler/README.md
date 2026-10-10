@@ -436,7 +436,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 895 PASS / 35 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 897 PASS / 37 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -466,7 +466,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-docs` | `docs/*.md` 的示例块实测（两条路径，退出码必须一致） |
 | `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字） |
 
-不属 `make test` 的自检：`make check-asan`（ASan+UBSan 跑 1040 个输入，含汇编器与库元数据路径）、
+不属 `make test` 的自检：`make check-asan`（ASan+UBSan 跑 1042 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑，当前合计 89.4%；不设阈值）。
 

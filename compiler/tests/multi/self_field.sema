@@ -1,0 +1,2 @@
+sema error: line 3 col 21: member 'local' of class 'Holder' is not accessible from this file ('local' is 'self' (file-private) and declared in tests/multi/self_field_a.mortise — 规范 6.2)
+semantic check failed: 1 error(s)
