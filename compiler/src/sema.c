@@ -3113,6 +3113,11 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
         case MCN_VAR_DECL: {
             struct mc_vardecl *v = (struct mc_vardecl *)n;
             resolve_type(s, v->type);
+            /* 多维数组（`T[a][b]`）尚未实现（同 `new T[a][b]` 处的报错，见 3050 行）
+             * 局部声明此前静默通过（字段见下）⇒ 码生只为最外层分配、内层指针未
+             * 初始化 ⇒ 下标访问即崩溃（实测：字段版 exit 139） */
+            if (v->type && v->type->tkind == MT_ARRAY && v->type->elem && v->type->elem->tkind == MT_ARRAY)
+                sema_err(s, v->base.loc, "multidimensional arrays are not supported yet");
             struct mc_sym *sym = new_sym(SYM_VAR, v->name);
             sym->type = v->type;
             sym->is_final = v->is_final;   /* 规范 3.7：final 变量不可再赋值 */
@@ -3667,6 +3672,11 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             case MCN_FIELD: {
                 struct mc_member *mb = (struct mc_member *)m;
                 resolve_type(s, mb->type);
+                /* 多维数组（`T[a][b]`）尚未实现（同 `new T[a][b]` 与局部声明处的报错）
+                 * 字段版此前静默通过 ⇒ 码生只为最外层分配、内层指针未初始化 ⇒
+                 * 下标访问即段错误（实测 `self s32[2][3] a;` ⇒ exit 139） */
+                if (mb->type && mb->type->tkind == MT_ARRAY && mb->type->elem && mb->type->elem->tkind == MT_ARRAY)
+                    sema_err(s, mb->base.loc, "multidimensional arrays are not supported yet");
                 /* 规范 10.4：复制类型的字段只能是内建标量 / 其它 copy class / 裸指针
                  * 拥有类字段会让两个副本共享同一对象（改动互相可见且不再释放）；
                  * 数组字段的拷贝语义规范尚未定义。二者都直接报错 */

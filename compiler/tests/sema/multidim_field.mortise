@@ -1,0 +1,3 @@
+package e;
+class M { self s32[2][3] a; M() { this.a[0][1] = 5; } s32 get() { return this.a[0][1]; } }
+s32 main(char** args) { M m = new M(); return m.get(); }
