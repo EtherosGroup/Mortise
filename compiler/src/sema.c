@@ -2826,6 +2826,19 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                     return r->elem ? mk_ptr(r->elem) : r;
                 }
             }
+            /* 文档 03-…3.5.3 line 677/679：`&` `|` `^` `<<` `>>` 的操作数**须为整数类型**
+             * 此前只查「numeric」⇒ 浮点被静默接受，码生随后对浮点发整数指令 ⇒ 垃圾值
+             * （实测：`f64 x = 1.5; s32 y = 2; x & y` ⇒ exit 2、`x << 2` ⇒ exit 2、`~x` ⇒ exit 127）
+             * 非数值操作数（bool / 类实例）仍走下面那句既有诊断 "requires numeric operands"，行为不变 */
+            if (b->op == OP_AMP || b->op == OP_PIPE || b->op == OP_CARET
+                || b->op == OP_SHL || b->op == OP_SHR) {
+                if (is_numeric_type(l) && is_numeric_type(r)
+                    && (is_float_type(l) || is_float_type(r))) {
+                    sema_err(s, n->loc, "bitwise/shift operator requires integer operands, got '%s' and '%s'",
+                             type_str(l), type_str(r));
+                    return NULL;
+                }
+            }
             if (is_numeric_type(l) && is_numeric_type(r))
                 return (is_float_type(l) || is_float_type(r)) ? mk_primary("f64") : mk_primary("s32");
             sema_err(s, n->loc, "binary operator requires numeric operands");
@@ -2870,9 +2883,15 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
                              u->op == OP_INC ? "++" : "--", type_str(t));
                 return t;
             }
-            if (u->op == OP_TILDE)
+            if (u->op == OP_TILDE) {
+                /* 文档 line 678：`~` 的操作数须为**整数类型**（与 `&` `|` `^` `<<` `>>` 同规）
+                 * 此前只查 numeric ⇒ `~1.5` 通过并编成整数指令（实测 exit 127） */
                 if (!is_numeric_type(t))
                     sema_err(s, n->loc, "cannot apply '~' to non-numeric type '%s'", type_str(t));
+                else if (is_float_type(t))
+                    sema_err(s, n->loc, "cannot apply '~' to floating-point type '%s' (requires an integer)",
+                             type_str(t));
+            }
             /* 一元 `-`/`+` 同样要求数值操作数。此前**没有任何检查**：`-b`（b 是类实例）不仅通过
              * `--check` 的数值性判断，还一路编成 ELF —— 静默错码；而 `~`、`++`/`--` 都有这条检查 */
             if (u->op == OP_MINUS || u->op == OP_PLUS) {
