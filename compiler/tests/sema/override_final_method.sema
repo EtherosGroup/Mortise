@@ -1,0 +1,2 @@
+sema error: line 5 col 4: cannot override 'final' method 'f' of class 'Base'
+semantic check failed: 1 error(s)

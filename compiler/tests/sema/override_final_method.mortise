@@ -1,0 +1,7 @@
+package demo.ofm;
+class Base { public Base() { } public final s32 f() { return 1; } }
+class Derived extends Base {
+    public Derived() { super(); }
+    public s32 f() { return 2; }
+}
+s32 go() { Derived d = new Derived(); return d.f(); }
