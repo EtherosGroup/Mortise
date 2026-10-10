@@ -1,0 +1,10 @@
+package demo.bytecopy;
+copy class C4 { public s32 a; public C4(s32 v) { this.a = v; } }
+copy class C9 { public s32 a; public s32 b; public s8 c; public C9(s32 v) { this.a = v; this.b = v; this.c = 3; } }
+copy class C10 { public s32 a; public s32 b; public s16 c; public C10(s32 v) { this.a = v; this.b = v; this.c = 6; } }
+s32 main(char** args) {
+    C4 x = new C4(7); C4 y = x;
+    C9 p = new C9(1); C9 q = p;
+    C10 m = new C10(4); C10 n = m;
+    return y.a + q.c + n.c;
+}
