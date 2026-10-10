@@ -23,7 +23,11 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BIN = os.path.join(ROOT, "build", "mortisec")
+# 尊重 Makefile 传入的 `BIN=`（默认仍是普通构建）：否则本目标的执行不计入覆盖率
+# （查明，与 check-determinism.py 同源）
+_BIN_ENV = os.environ.get("BIN")
+BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
+       else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
 WORK = "/tmp/mortise-codegen-parity"
 PAD = re.compile(r"^(nop|add\s+%al,\(%rax\)|int3|xchg\s+%ax,%ax|data16|rex\.W?)")
 HDR = re.compile(r"\s+[0-9a-f]+:\s+(?:[0-9a-f]{2} )+\s*(.*)$")

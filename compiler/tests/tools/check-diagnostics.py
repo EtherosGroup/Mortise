@@ -23,7 +23,11 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))          # compiler/
-BIN = os.path.join(ROOT, "build", "mortisec")
+# 尊重 Makefile 传入的 `BIN=`（默认仍是普通构建）：否则本目标的执行不计入覆盖率
+# （查明，与 check-determinism.py 同源）
+_BIN_ENV = os.environ.get("BIN")
+BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
+       else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
 
 LOC = re.compile(r"^line ([0-9]+) col ([0-9]+):")
 ERR = re.compile(r"^(sema|parse|lex) error\b")
