@@ -1,0 +1,6 @@
+package demo.supnf;
+class P { public s32 a; public P() { this.a = 1; } }
+class C extends P {
+    public s32 b;
+    public C() { this.b = 2; super(); }
+}

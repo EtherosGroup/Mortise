@@ -1,0 +1,2 @@
+sema error: line 3 col 22: base class 'P2' has no default (no-argument) constructor; call 'super(...)' explicitly
+semantic check failed: 1 error(s)
