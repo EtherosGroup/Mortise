@@ -11,6 +11,9 @@ s32 main() {
     if (!(a < b)) return 3;        /* 同符号性：照常 */
     s32 x = -1;
     s32 y = 1;
-    if (!(x < y)) return 4;
+    if (!(x < y)) return 4;        /* 同符号性：照常 */
+    u32 ua = 3;                    /* 同宽不同符号（doc 02 §7.5 示例多出的那一条）*/
+    s32 sb = 5;
+    if (!(ua < sb)) return 5;      /* 混合有无符号 ⇒ 按无符号解释 */
     return 0;
 }
