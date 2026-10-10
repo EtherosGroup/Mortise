@@ -471,7 +471,23 @@ fld ...Holder v 16 8 T public                   ← 泛型声明：字段仍是 
 查一次类表，查到就直接用（字段类型已正确），查不到再报现在的错。
 **不改 `.lib` 格式**，改动集中在 `sema.c` / `lib.c` 的查找路径 ⇒ 风险低。
 
-**待办（下一步的实现要点）**：
+**已实现（特性 325，第 148 轮）** —— 消费侧查找已补上：
+- `sema.c` 新增 `mangle_inst_key()`（与 `codegen.c` 的 `mangle_type_into` **逐字一致**：
+  源码名 + `$` + 实参 mangle，数组 `A` / 指针 `P` / 引用 `R`）；
+- 泛型检查里 `gc->base.is_external && want != got` 时，**先**用该键查类表
+  （`find_class_by_name`）—— 命中就把 `t->resolved` 指向库里**已预编译**的实例化类并返回，
+  不再报错；查不到才走原来的错误 ✓。
+- **未改 `.lib` 格式** ✓。
+
+**验证**：`tests/lib/app_genarr.mortise`（`Holder<s32[]>` + `Holder<s32*>`）现在**能编译、链接、运行**，
+双数 3；`test-lib` 里原来那条**负向断言已翻转为正向端到端断言**
+（`--obj --lib` → `ld` → 跑 → 比对 `tests/lib/app_genarr.exit` = **3** ✓）。
+全套 `make test` **890 PASS / 33 SKIP**、`check-asan` **1036 输入 0 报告** ✓。
+
+**尚未覆盖**：库里**没有**的实例化（例如对 `lib_genarr` 用 `Holder<f64>`）仍报原来的错 ✓ ——
+元数据没记泛型形参，无法在消费侧自行实例化；那需要方案 **②**（库把泛型源码/IR 带进元数据）✓。
+
+**原始待办（保留）**：
 1. 把实例化名的拼法（`Holder` + `$A`/`$P` + 实参名，与 `codegen.c` 的 `mangle_type_into` 一致）
    在 sema/lib 侧复刻一份（或抽成共享函数）；
 2. `sema.c` 泛型检查里，`gc->base.is_external && want != got` 时先查该实例化名；

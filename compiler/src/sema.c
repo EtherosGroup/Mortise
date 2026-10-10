@@ -1095,6 +1095,30 @@ static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name)
     return NULL;
 }
 
+/* 泛型实例化键：源码名 + `$` + 各实参的 mangle（数组 `A` / 指针 `P` / 引用 `R`），
+ * 与 `codegen.c` 的 `mangle_type_into` **逐字一致** —— 库元数据里的实例化类
+ * （如 `Holder$As32`）就是按这个规则命名的。用于消费侧直接取用库**已预编译**的实例化 */
+static void mangle_inst_key(const struct mc_type *t, char *buf, int n)
+{
+    if (!t) { snprintf(buf, n, "void"); return; }
+    if (t->tkind == MT_PRIMARY) {
+        snprintf(buf, n, "%s", t->name ? t->name : "?");
+        if (t->generics)
+            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+                char tmp[256];
+                mangle_inst_key(((const struct mc_param *)a)->type, tmp, sizeof tmp);
+                strncat(buf, "$", (size_t)n - strlen(buf) - 1);
+                strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
+            }
+    } else {
+        char tmp[256];
+        mangle_inst_key(t->elem, tmp, sizeof tmp);
+        const char *pfx = t->tkind == MT_ARRAY ? "A" : (t->tkind == MT_PTR ? "P" : "R");
+        snprintf(buf, n, "%s", pfx);
+        strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
+    }
+}
+
 /* 类成员访问器：MCN_OVERRIDE 是独立结构体（mc_override），不能按 mc_member 解释 */
 static const char *cls_member_name(const struct mc_node *m)
 {
@@ -2260,6 +2284,14 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                 if (want != got) {
                     /* 来自 `.lib` 元数据的类是外部声明：元数据只带布局与签名，**不带泛型参数表、也不带泛型体**
                      * 只补参数表会让错误推迟到链接期（undefined symbol），所以这里直接说清为什么、怎么办 */
+                    if (gc->base.is_external) {
+                        /* 先看库里是否**已预编译**该实例化：元数据里有 `cls …Holder$As32`
+                         * （字段类型已按实参替换），直接取用即可，无需库带泛型源码 */
+                        char ikey[512];
+                        mangle_inst_key(t, ikey, sizeof ikey);
+                        struct mc_class *inst = find_class_by_name(s, ikey);
+                        if (inst) { t->resolved = inst; return; }
+                    }
                     if (gc->base.is_external)
                         sema_err(s, t->base.loc,
                                  "cannot instantiate generic class '%s' from library metadata: the library was "
