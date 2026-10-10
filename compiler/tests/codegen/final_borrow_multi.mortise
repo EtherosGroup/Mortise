@@ -1,0 +1,9 @@
+package demo.bmulti;
+class Foo { public s32 v; public Foo() { this.v = 1; } }
+s32 read(final Foo& f) { return f.v; }
+s32 main(char** args) {
+    Foo a = new Foo();
+    final Foo& r1 = a;
+    final Foo& r2 = a;
+    return read(r1) + read(r2);
+}
