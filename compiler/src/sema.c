@@ -2754,9 +2754,16 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_type *r = check_expr(s, b->r);
             if (!l || !r) return NULL;
             switch (b->op) {
-                case OP_EQ: case OP_NEQ: case OP_LT: case OP_GT: case OP_LE: case OP_GE:
                 case OP_AND: case OP_OR:
+                    /* 文档 03-…3.5.3：`&&` `||` 的**操作数必须为 `bool`**（与
+                     * `if`/`while`/`for`/`?:` 条件的严格检查一致）。此前直接
+                     * 返回 bool、不查操作数 ⇒ `1 && true` 静默按 C 式真值求值 ✗
+                     * （实测：编译通过且运行期 exit 7） */
+                    if (!is_bool_type(l)) sema_err(s, b->l->loc, "logical operand must be bool");
+                    if (!is_bool_type(r)) sema_err(s, b->r->loc, "logical operand must be bool");
                     return mk_primary("bool");
+                case OP_EQ: case OP_NEQ: case OP_LT: case OP_GT: case OP_LE: case OP_GE:
+                    return mk_primary("bool");   /* 比较：混合有符号/无符号按 C 语义（文档 675 行） */
                 default: break;
             }
             /* 裸指针算术（规范 3.3 C 语义）：`p ± n` / `n + p` → 同型指针（码生按元素宽度缩放）；
@@ -2788,7 +2795,12 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
             struct mc_unary *u = (struct mc_unary *)n;
             struct mc_type *t = check_expr(s, u->operand);
             if (!t) return NULL;
-            if (u->op == OP_NOT) return mk_primary("bool");
+            if (u->op == OP_NOT) {
+                /* 文档 03-…3.5.3：`!` 的操作数必须为 `bool`（同 `&&` `||`）
+                 * 此前 `!1` 静默按 C 式真值求值 ✗（实测通过） */
+                if (!is_bool_type(t)) sema_err(s, u->operand->loc, "logical operand must be bool");
+                return mk_primary("bool");
+            }
             if (u->op == OP_AMP) {
                 /* 裸字段名只用于读取：`&n` 会取到字段的**值**当地址（此前生成的代码直接段错误） */
                 if (u->operand->kind == MCN_IDENT && ((struct mc_ident *)u->operand)->bare_field) {
