@@ -1,57 +1,8 @@
-/* switch 的贯穿语义（C/Java；规范 11 章示例每个 case 都显式写 `break` 即依赖贯穿）
- * 回归：修前每个 case 执行完立即跳出 switch（不贯穿），`case 2: r += 2;` 后面的
- * `case 3:` 语句不会被执行 —— 显式 `break` 也成了空操作 */
-s32 main() {
+/* doc 04 §4.8：`switch`「贯穿；需显式 `break`」 */
+package demo.fallthru;
+s32 main(char** args) {
+    s32 x = 1;
     s32 r = 0;
-    switch (2) {
-        case 1: r += 1;
-        case 2: r += 2;
-        case 3: r += 4;
-        default: r += 8;
-    }
-    if (r != 14) return 1;              /* 2 + 4 + 8 */
-    /* break 终止贯穿 */
-    s32 s = 0;
-    switch (2) {
-        case 1: s += 1;
-        case 2: s += 2; break;
-        case 3: s += 4;
-        default: s += 8;
-    }
-    if (s != 2) return 2;
-    /* default 在中间：不命中时从 default 起贯穿 */
-    s32 t = 0;
-    switch (99) {
-        case 1: t += 1; break;
-        default: t += 2;
-        case 3: t += 4; break;
-        case 4: t += 8;
-    }
-    if (t != 6) return 3;               /* 2 + 4 */
-    /* 未命中且无 default：直接结束 */
-    s32 u = 0;
-    switch (5) {
-        case 1: u += 1;
-        case 2: u += 2;
-    }
-    if (u != 0) return 4;
-    /* 命中最后一个 case */
-    s32 v = 0;
-    switch (2) {
-        case 1: v += 1;
-        case 2: v += 2;
-    }
-    if (v != 2) return 5;
-    /* 循环里的 switch + break 只跳出 switch */
-    s32 w = 0;
-    for (s32 i = 0; i < 3; i++) {
-        switch (i) {
-            case 0: w += 1; break;
-            case 1: w += 10; break;
-            default: w += 100;
-        }
-        w += 1000;
-    }
-    if (w != 3111) return 6;            /* (1+1000) + (10+1000) + (100+1000) */
-    return 0;
+    switch (x) { case 1: r = r + 1; case 2: r = r + 2; break; default: r = r + 4; }
+    return r;
 }

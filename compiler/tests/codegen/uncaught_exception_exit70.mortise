@@ -1,0 +1,4 @@
+/* doc 04 §4.8：未捕获异常 ⇒ **退出码 70**（运行时直接以该码退出） */
+package demo.uncaught;
+class E { public E() { } }
+s32 main(char** args) { throw new E(); return 0; }

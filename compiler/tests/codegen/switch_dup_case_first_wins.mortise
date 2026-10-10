@@ -1,0 +1,12 @@
+/* doc 04 §4.8：`switch` 的 case 常量「接受任意表达式；**重复值不报错，首个命中优先**」 */
+package demo.dupcase;
+s32 main(char** args) {
+    s32 x = 2;
+    s32 r = 0;
+    switch (x) {
+        case 1 + 1: r = 10; break;
+        case 2:     r = 20; break;
+        default:    r = 30; break;
+    }
+    return r;
+}
