@@ -1,0 +1,3 @@
+package demo.fwiu;
+namespace nsf;
+public s32 f() { return 11; }

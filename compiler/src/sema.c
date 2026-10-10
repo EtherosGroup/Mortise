@@ -2121,7 +2121,12 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                 sema_err(s, n->loc, "ambiguous name '%s' (imported from more than one namespace)", id->name);
                 return NULL;
             }
-            if (!sym) {
+            /* 与读取路径同判据：命中**来自全局作用域**（本 namespace 成员 / import /
+             * 文件局部声明）时，同类同名字段优先 —— 否则写裸字段名会落到 import 上并报出
+             * 误导性的 "'f' is not assignable"，而正确诊断是「需写 this.f」
+             * （实测有/无 import 两种消息不一致）。局部变量 / 形参仍在块作用域 ⇒ 优先 */
+            int from_global = (s->global && sym && find_sym(s->global, id->name) == sym);
+            if (!sym || from_global) {
                 if (s->cur_class) {
                     int hid = 0;
                     struct mc_node *fm = find_class_member(s, s->cur_class, id->name, &hid);
@@ -2131,12 +2136,14 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                         return NULL;
                     }
                 }
-                if (vis_hidden(s, id->name))
-                    sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
-                             id->name, vis_hint(s, id->name));
-                else
-                    sema_err(s, n->loc, "undefined identifier '%s'%s", id->name, name_hint(s, id->name));
-                return NULL;
+                if (!sym) {
+                    if (vis_hidden(s, id->name))
+                        sema_err(s, n->loc, "identifier '%s' is not visible in this file%s",
+                                 id->name, vis_hint(s, id->name));
+                    else
+                        sema_err(s, n->loc, "undefined identifier '%s'%s", id->name, name_hint(s, id->name));
+                    return NULL;
+                }
             }
             if (sym->kind != SYM_VAR) { sema_err(s, n->loc, "'%s' is not assignable", id->name); return NULL; }
             /* 规范 3.7：`final` 变量一旦赋值不可再修改（含复合赋值与自增自减，它们都走 check_lvalue） */
