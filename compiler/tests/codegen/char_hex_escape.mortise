@@ -1,0 +1,2 @@
+package demo.hexesc;
+s32 main(char** args) { return '\x41' + '\x4' + '\x0a'; }

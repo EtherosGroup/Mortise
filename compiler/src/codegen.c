@@ -2707,6 +2707,24 @@ static int char_lit_value(const char *text)
             case '\\': return '\\';
             case '\'': return '\'';
             case '"': return '"';
+            case 'x': {
+                /* `'\xNN'`：最多两位十六进制，与 lexer 的 `lex_escape` 语义一致 ✓
+                 * 此前没有这一支 ⇒ 落到 default ⇒ 取到反斜杠后的 'x'（= 120）✗
+                 * —— 实测 `'\x41'` 得 120、应为 65。这里手写判断，
+                 * 避免为 `isxdigit` 引入 <ctype.h> */
+                int v = 0, i = 3, n = 0;
+                for (; n < 2; n++) {
+                    char d = text[i];
+                    int hv;
+                    if (d >= '0' && d <= '9') hv = d - '0';
+                    else if (d >= 'a' && d <= 'f') hv = d - 'a' + 10;
+                    else if (d >= 'A' && d <= 'F') hv = d - 'A' + 10;
+                    else break;
+                    v = v * 16 + hv;
+                    i++;
+                }
+                return n ? v : (unsigned char)text[2];   /* `'\x'` 无十六进制位：按原样字符（容错） */
+            }
             default: return (unsigned char)text[2];
         }
     }
