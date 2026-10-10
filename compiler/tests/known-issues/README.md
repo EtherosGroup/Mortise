@@ -484,8 +484,22 @@ fld ...Holder v 16 8 T public                   ← 泛型声明：字段仍是 
 （`--obj --lib` → `ld` → 跑 → 比对 `tests/lib/app_genarr.exit` = **3** ✓）。
 全套 `make test` **890 PASS / 33 SKIP**、`check-asan` **1036 输入 0 报告** ✓。
 
-**尚未覆盖**：库里**没有**的实例化（例如对 `lib_genarr` 用 `Holder<f64>`）仍报原来的错 ✓ ——
-元数据没记泛型形参，无法在消费侧自行实例化；那需要方案 **②**（库把泛型源码/IR 带进元数据）✓。
+**更正（第 149 轮实测）：库里没有的实例化，**用源码优先即可**，并不需要方案 ②。**
+
+那条诊断自己给了两条出路，本轮**两条都实测可用**：
+
+1. `pass the .mor as an input` —— 把库源码当**输入文件**一起编译：
+   `mortisec --check lib_genarr.mortise app.mortise` → **semantic check passed** ✓
+2. `make the source newer than the installed .lib so source priority applies` ——
+   让库源码**位于消费者旁边**（文件名按**库命名空间**命名，如 `libgenarr.mortise` ✓）
+   且**比已安装的 `.o` 新** ✓：`mortisec --obj --libdir <dir> app.mortise` → 通过 ✓
+
+端到端实测（`Holder<f64>`，库里**没有**这个实例化）：编译 → 链接 → 运行 → **exit 2**（= `(s32)2.5`）✓。
+
+⇒ 因此方案 **②** 只影响**「只发行 `.o`、不随附源码」**这一种分发场景 ✓ —— 比原先认为的**窄得多** ✓。
+（`test-lib-source` 已覆盖「普通函数」的源码优先 ✓，但**「泛型实例化 + 源码优先」这一组合尚未进套件** ✗ —— 列为下一步 ✓。）
+
+**原判断（已更正，保留）**：库里**没有**的实例化仍报原来的错 ✓ —— 元数据没记泛型形参，无法在消费侧自行实例化。
 
 **原始待办（保留）**：
 1. 把实例化名的拼法（`Holder` + `$A`/`$P` + 实参名，与 `codegen.c` 的 `mangle_type_into` 一致）
