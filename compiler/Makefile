@@ -149,6 +149,11 @@ test-docs: $(BIN)
 	  echo "$$out" | tail -1; \
 	  [ $$rc = 0 ] || { echo "$$out" | tail -20; echo "FAIL(docs): 文档相对链接或页内锚点失效"; exit 1; }; \
 	  echo "PASS(docs): 文档链接与页内锚点全部可落"; fi
+	@if ! command -v node >/dev/null 2>&1; then echo "SKIP(docs-tables): 没有 node"; else \
+	  out=$$(node ../docs/tools/check-tables.mjs 2>&1); rc=$$?; \
+	  echo "$$out" | tail -1; \
+	  [ $$rc = 0 ] || { echo "$$out" | tail -20; echo "FAIL(docs): 表格结构异常"; exit 1; }; \
+	  echo "PASS(docs): 文档表格结构一致"; fi
 	@if ! command -v node >/dev/null 2>&1; then echo "SKIP(docs): 没有 node"; exit 0; fi; \
 	out=$$(node ../docs/tools/check-examples.mjs --two-paths 2>&1); rc=$$?; \
 	echo "$$out" | tail -1; \
