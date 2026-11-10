@@ -808,14 +808,14 @@ test-cli: $(BIN)
 	    && [ $$(echo "$$outi" | grep -c 'inheritance chain too deep') = 1 ] \
 	    && echo "PASS(cli): 600 层继承链 ⇒ 只报一条明确错误（rc=1）" \
 	    || { echo "FAIL(cli): 继承链上限诊断不符（rc=$$rci）"; fail=1; }; \
-	# ---- 码生性能护栏：500 层继承链 --obj 应在 10s 内（类名哈希 + 父类缓存） ---- \
+	# ---- 码生性能护栏：500 层继承链 --obj 应在 3s 内（类名哈希 + 父类缓存） ---- \
 	  mkdir -p build/deep; \
 	  { echo 'package d.dp2;'; echo 'class B0 { public s32 v; public B0() { this.v = 1; } }'; \
 	    i=1; while [ $$i -le 500 ]; do echo "class B$$i extends B$$((i-1)) { public B$$i() { super(); } }"; i=$$((i+1)); done; \
 	    echo 's32 main() { B500 b = new B500(); return b.v; }'; } > build/deep/perf.mortise; \
-	  timeout 10 $(BIN) --obj build/deep/perf.mortise -o build/deep/perf.o >/dev/null 2>&1 \
-	    && echo "PASS(cli): 500 层继承链 --obj 在 10s 内完成（性能护栏）" \
-	    || { echo "FAIL(cli): 500 层继承链 --obj 超过 10s 或失败"; fail=1; }; \
+	  timeout 3 $(BIN) --obj build/deep/perf.mortise -o build/deep/perf.o >/dev/null 2>&1 \
+	    && echo "PASS(cli): 500 层继承链 --obj 在 3s 内完成（性能护栏）" \
+	    || { echo "FAIL(cli): 500 层继承链 --obj 超过 3s 或失败"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

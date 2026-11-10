@@ -909,15 +909,54 @@ static struct mc_class *find_ext_mc_class(const char *name)
     return NULL;
 }
 
+/* `find_mc_class` 的**命中缓存**：原先每次都线性扫 g_root（+特化类+外部类），
+ * 而 `class_has_dtor` / `emit_class_drop` 的析构链对**每一层祖先**都要查一次
+ * ⇒ 深继承链下是立方级（实测 500 层 --obj 中「类 drop 发射」一段 0.255s）
+ * 这里做**懒记忆**：未命中仍走上限线性扫描（保证语义不变 ✓），命中后把
+ * 源码名与符号名都登记，后续 O(1)。只缓存**成功**结果 */
+struct mc_hnode { const char *key; struct mc_class *cls; struct mc_hnode *next; };
+static struct mc_hnode *g_mchash[CG_HASH_BUCKETS];
+
+static struct mc_class *mc_hash_get(const char *key)
+{
+    if (!key || !*key) return NULL;
+    for (struct mc_hnode *n = g_mchash[cg_hash(key)]; n; n = n->next)
+        if (strcmp(n->key, key) == 0) return n->cls;
+    return NULL;
+}
+
+static void mc_hash_put(const char *key, struct mc_class *c)
+{
+    if (!key || !*key) return;
+    struct mc_hnode *n = (struct mc_hnode *)calloc(1, sizeof *n);
+    if (!n) return;
+    n->key = key;
+    n->cls = c;
+    unsigned b = cg_hash(key);
+    n->next = g_mchash[b];
+    g_mchash[b] = n;
+}
+
 static struct mc_class *find_mc_class(const char *name)
 {
     if (!name) return NULL;
+    struct mc_class *hit = mc_hash_get(name);
+    if (hit) return hit;
+    struct mc_class *found = NULL;
     for (const struct mc_node *n = g_root; n; n = n->next)
-        if (n->kind == MCN_CLASS && mc_key_match((struct mc_class *)n, name))
-            return (struct mc_class *)n;
-    for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
-        if (mc_key_match(s, name)) return s;
-    return find_ext_mc_class(name);
+        if (n->kind == MCN_CLASS && mc_key_match((struct mc_class *)n, name)) {
+            found = (struct mc_class *)n;
+            break;
+        }
+    if (!found)
+        for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
+            if (mc_key_match(s, name)) { found = s; break; }
+    if (!found) found = find_ext_mc_class(name);
+    if (found) {
+        mc_hash_put(name, found);
+        mc_hash_put(found->symname, found);
+    }
+    return found;
 }
 
 /* 类的**发射符号名**（命名空间限定，规范 4/5）：`package myapp; namespace math; class Vec`
