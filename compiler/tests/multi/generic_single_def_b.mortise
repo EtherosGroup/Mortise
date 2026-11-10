@@ -1,0 +1,5 @@
+/* 见 generic_single_def_a.mortise：本单元只**使用**实例，不重复生成 */
+package demo.gsd;
+namespace n;
+
+public s32 g() { Holder<s32> h = new Holder<s32>(2); return h.v; }

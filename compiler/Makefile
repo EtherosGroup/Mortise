@@ -485,6 +485,11 @@ test-cli: $(BIN)
 	  $(BIN) --check --bounds-check --lib build/libopt/lib_bc.o build/libopt/app.mortise >/dev/null 2>&1 \
 	    && echo "PASS(cli): 选项一致时可正常消费" \
 	    || { echo "FAIL(cli): 选项一致却被拒"; fail=1; }; \
+	  $(BIN) --obj tests/multi/generic_single_def_a.mortise tests/multi/generic_single_def_b.mortise -o build/gsd.o \
+	    || { echo "FAIL(cli): 单点生成用例编译失败"; fail=1; }; \
+	  [ "$$(nm build/gsd.o 2>/dev/null | grep -c 'Holder\$$s32_ctor')" = "1" ] \
+	    && echo "PASS(cli): 合并编译里实例符号只定义一次（单点生成）" \
+	    || { echo "FAIL(cli): 实例符号重复定义"; fail=1; }; \
 	$(BIN) --emit build/a-b.mortise 2>/dev/null | grep -qF 'a_b$$sum' \
 	  && echo "PASS(cli): 词干里非字母数字 → 换成 _（a-b.mortise 的符号前缀变为 a_b，doc 01 §2.1）" || { echo "FAIL(cli): 词干替换不符"; fail=1; }; \
 	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \

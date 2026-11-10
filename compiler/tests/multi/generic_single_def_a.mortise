@@ -1,0 +1,12 @@
+/* 泛型实例的**单点生成**（P3）：`Holder<T>` 只在本文件声明，本文件与 b 都实例化 `Holder<s32>`
+ * 不变量：一次合并编译里，每个实例符号（ctor / $VT / $drop）**只定义一次**
+ * 若哪天变成每单元各生成一份，`--emit` 会有重复标签、`--obj` 会有重复定义 ⇒ 本用例失败
+ * 所有权规则：实例由**声明该泛型类的单元**生成；b 单独编译会报 unknown type 'Holder' */
+package demo.gsd;
+namespace n;
+
+public class Holder<T> { public T v; public Holder(T x) { this.v = x; } }
+
+public s32 f() { Holder<s32> h = new Holder<s32>(1); return h.v; }
+
+s32 main(char** args) { return f() + g(); }
