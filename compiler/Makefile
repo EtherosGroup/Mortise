@@ -274,6 +274,31 @@ test-lib-source: $(BIN)
 	  $(BIN) --obj build/libsrc/plain/provider.mortise build/libsrc/plain/app.mortise -o build/libsrc/plain/b.o \
 	    && echo "PASS(libsrc): 普通命名空间文件显式作为输入可编译" \
 	    || { echo "FAIL(libsrc): 显式输入普通命名空间文件失败"; fail=1; }; \
+	# ---- 多文件库（拆分库）：同 library namespace 的多个源文件一次构建 ---- \
+	  mkdir -p build/libsplit; \
+	  printf 'package demo.split;\nlibrary namespace spl;\npublic class A { public s32 v; public A(s32 x) { this.v = x; } }\n' > build/libsplit/a.mortise; \
+	  printf 'package demo.split;\nlibrary namespace spl;\npublic s32 use_a(s32 k) { A a = new A(k); return a.v + 1; }\n' > build/libsplit/b.mortise; \
+	  $(BIN) --obj build/libsplit/a.mortise build/libsplit/b.mortise -o build/libsplit/lib.o \
+	    && echo "PASS(libsrc): 拆分库（两文件同 library namespace）编译为单个 .o" \
+	    || { echo "FAIL(libsrc): 拆分库编译失败"; fail=1; }; \
+	  readelf -p .mortise build/libsplit/lib.o 2>/dev/null | grep -c 'path demo.split.spl' | grep -q 1 \
+	    && echo "PASS(libsrc): 拆分库元数据只有一个 path" || { echo "FAIL(libsrc): 拆分库 path 不唯一"; fail=1; }; \
+	  printf 'package demo.app;\nimport demo.split.spl::*;\ns32 main(char** args) { A a = new A(2); return a.v + use_a(5); }\n' > build/libsplit/app.mortise; \
+	  $(BIN) --obj --lib build/libsplit/lib.o build/libsplit/app.mortise -o build/libsplit/app.o \
+	    || { echo "FAIL(libsrc): 拆分库消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libsplit/app.elf build/libsplit/app.o build/libsplit/lib.o 2>/dev/null \
+	      && ./build/libsplit/app.elf > /dev/null 2>&1; gots2=$$?; \
+	    if [ "$$gots2" = "8" ]; then echo "PASS(libsrc): 拆分库消费运行（exit $$gots2）"; \
+	    else echo "FAIL(libsrc): 拆分库 exit $$gots2（期望 8）"; fail=1; fi; \
+	  fi; \
+	  $(BIN) --shared build/libsplit/a.mortise build/libsplit/b.mortise -o build/libsplit/lib.lib \
+	    && $(BIN) --check --lib build/libsplit/lib.lib build/libsplit/app.mortise > /dev/null 2>&1 \
+	    && echo "PASS(libsrc): 拆分库 --shared 形态的元数据可被消费" \
+	    || { echo "FAIL(libsrc): 拆分库 --shared 形态失败"; fail=1; }; \
+	  printf 'package demo.dup;\npackage demo.dup2;\ns32 main() { return 0; }\n' > build/libsplit/dup.mortise; \
+	  $(BIN) --check build/libsplit/dup.mortise 2>&1 | grep -q 'declares two different packages' \
+	    && echo "PASS(libsrc): 重复 package 行 ⇒ 明确报错" || { echo "FAIL(libsrc): 重复 package 未报错"; fail=1; }; \
 	exit $$fail
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
