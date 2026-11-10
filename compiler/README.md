@@ -470,7 +470,9 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-docs` | `docs/*.md` 的示例块实测（两条路径，退出码必须一致） |
 | `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字） |
 
-不属 `make test` 的自检：`make check-asan`（ASan+UBSan 跑 1404 个输入，含汇编器与库元数据路径）、
+不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
+每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
+参数 iters / seed / bin 可调规模，bin 传 `build/mortisec-asan` 即用 ASan 构建跑）、`make check-asan`（ASan+UBSan 跑 1404 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑，当前合计 89.4%；不设阈值）。
 

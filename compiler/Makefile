@@ -933,6 +933,11 @@ check-asan:
 	fi; \
 	echo "PASS(asan): $$n 个输入无 sanitizer 报告（含内置汇编器路径）"
 
+
+# ---- 变异 fuzz（不属 make test：预算小但仍是确定性种子；大规模跑法见 README）----
+test-fuzz: $(BIN)
+	@python3 tests/tools/fuzz-mutate.py --iters 3 --seed 20240101 --bin ./$(BIN) \
+	  || { echo "FAIL(fuzz): 存在崩溃/超时输入（见 build/fuzz-fail-*）"; exit 1; }
 # ---- 阶段 3 产物形态回归（规范 15.4.3）：`.lib` = 单一 ET_DYN + `.mortise` ----
 # `--shared` 产出共享对象：节 = .text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise + .rela.dyn；
 # 断言 e_type=DYN、导出符号在 .dynsym、元数据与 `--obj` 版本**逐行一致**、重定位存在；
@@ -1262,4 +1267,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync check-coverage
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync check-coverage test-fuzz
