@@ -1045,7 +1045,10 @@ static const char *name_hint(struct mc_sema *s, const char *name)
  * `helper` —— 但两条声明最终发射到**同一个目标文件**，必须区分开，故加文件名词干前缀
  * `<stem>$<name>`。不做前缀的话它们会撞成同一个符号（以前只能报「文件局部重复声明」）
  * `main` 例外：保持裸名（入口约定，也便于调试） */
-static char *filelocal_symname(const char *file, const char *name)
+/* 文件词干（mangle 规则）：去目录 → 只剥结尾 `.mortise` → 非字母数字换 `_` →
+ * 空则为 `unit` → 首字符是数字时前置 `_`。**驱动层也用它检测同调用内的词干冲突**
+ * （两个输入的词干相同 ⇒ 文件局部符号 `<stem>$name` 会撞），故对外导出 */
+void mc_file_stem(const char *file, char *buf, size_t bufn)
 {
     const char *base = file ? file : "unit";
     for (const char *q = base; *q; q++) if (*q == '/') base = q + 1;   /* 去目录 */
@@ -1053,24 +1056,29 @@ static char *filelocal_symname(const char *file, const char *name)
     /* 只去掉结尾的 `.mortise`（**不是**在第一个点处截断）：否则 `my.a.mortise` 与
      * `my.b.mortise` 会得到同一个前缀 `my`，两条文件局部声明又会撞同一个符号 */
     if (blen > 8 && strcmp(base + blen - 8, ".mortise") == 0) blen -= 8;
-    char stem[240];
     size_t k = 0;
-    for (size_t i = 0; i < blen && k + 1 < sizeof stem; i++) {
+    for (size_t i = 0; i < blen && k + 1 < bufn; i++) {
         char c = base[i];
         int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                  (c >= '0' && c <= '9') || c == '_';
-        stem[k++] = ok ? c : '_';   /* 其余字符（点/连字符/空格…）换成 '_'，符号名不能带它们 */
+        buf[k++] = ok ? c : '_';   /* 其余字符（点/连字符/空格…）换成 '_'，符号名不能带它们 */
     }
-    if (k == 0) { memcpy(stem, "unit", 5); k = 4; }
+    if (k == 0) { snprintf(buf, bufn, "unit"); return; }
     /* 符号名不能以数字开头：`9x.mortise` 的词干 mangle 成 `9x$helper` 后内置汇编器
      * 报 `undefined symbol ''`（复核文档实测）→ 首位是数字时前置 '_' */
-    if (stem[0] >= '0' && stem[0] <= '9' && k + 1 < sizeof stem) {
-        memmove(stem + 1, stem, k + 1);
-        stem[0] = '_';
+    if (buf[0] >= '0' && buf[0] <= '9' && k + 1 < bufn) {
+        memmove(buf + 1, buf, k + 1);
+        buf[0] = '_';
         k++;
     }
-    stem[k] = '\0';
-    size_t n = k + strlen(name) + 2;
+    buf[k] = '\0';
+}
+
+static char *filelocal_symname(const char *file, const char *name)
+{
+    char stem[240];
+    mc_file_stem(file, stem, sizeof stem);
+    size_t n = strlen(stem) + strlen(name) + 2;
     char *out = (char *)malloc(n);
     snprintf(out, n, "%s$%s", stem, name);
     return out;

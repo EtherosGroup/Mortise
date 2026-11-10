@@ -455,6 +455,15 @@ test-cli: $(BIN)
 	  && nm build/flc_b.o 2>/dev/null | grep -q 'nsclass_fl_b\$$Local\$$VT' \
 	  && echo "PASS(cli): 文件局部类的符号带文件词干（同名类可共存）" \
 	  || { echo "FAIL(cli): 文件局部类符号未带词干"; fail=1; }; \
+	  mkdir -p build/stem1 build/stem2; \
+	  printf 'package demo.s1;\ns32 h1() { return 1; }\n' > build/stem1/util.mortise; \
+	  printf 'package demo.s2;\ns32 h2() { return 2; }\n' > build/stem2/util.mortise; \
+	  $(BIN) --check build/stem1/util.mortise build/stem2/util.mortise >/dev/null 2>&1; gots=$$?; \
+	  [ "$$gots" = "2" ] && echo "PASS(cli): 同一次调用里词干冲突 → 显式拒绝（exit 2）" \
+	    || { echo "FAIL(cli): 词干冲突未拒绝（exit $$gots）"; fail=1; }; \
+	  $(BIN) --check build/stem1/util.mortise build/stem2/util.mortise 2>&1 | grep -q 'share the file-local symbol prefix' \
+	    && echo "PASS(cli): 词干冲突消息指出前缀并点名两个文件" \
+	    || { echo "FAIL(cli): 词干冲突消息缺失"; fail=1; }; \
 	$(BIN) --emit build/a-b.mortise 2>/dev/null | grep -qF 'a_b$$sum' \
 	  && echo "PASS(cli): 词干里非字母数字 → 换成 _（a-b.mortise 的符号前缀变为 a_b，doc 01 §2.1）" || { echo "FAIL(cli): 词干替换不符"; fail=1; }; \
 	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \

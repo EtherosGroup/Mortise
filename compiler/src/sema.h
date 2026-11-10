@@ -19,4 +19,8 @@
  * 错误逐条打印到 stderr（含 行:列 与描述） */
 int mc_sema_check(const struct mc_node *root);
 
+/* 文件词干（与文件局部符号的前缀同规则，见 sema.c 的 mc_file_stem）
+ * 驱动层用它检测「同一次调用里两个输入的词干相同」——那会让文件局部符号相撞 */
+void mc_file_stem(const char *file, char *buf, size_t bufn);
+
 #endif /* MORTISE_SEMA_H */

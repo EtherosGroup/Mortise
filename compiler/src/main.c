@@ -607,6 +607,24 @@ int main(int argc, char **argv)
         usage(argv[0], stderr);
         return 2;
     }
+    /* 同一次调用里两个输入的文件词干相同 ⇒ 文件局部符号（`<stem>$name`）会撞
+     * 此前只能表现为难以理解的重复声明（类）或静默合并（函数），这里显式拒绝 */
+    for (int i = 0; i < ninputs; i++)
+        for (int j = i + 1; j < ninputs; j++) {
+            char si[256], sj[256];
+            mc_file_stem(inputs[i], si, sizeof si);
+            mc_file_stem(inputs[j], sj, sizeof sj);
+            if (strcmp(si, sj) != 0) continue;
+            if (strcmp(inputs[i], inputs[j]) == 0)
+                fprintf(stderr, "error: input file '%s' is given more than once\n", inputs[i]);
+            else
+                fprintf(stderr,
+                        "error: input files '%s' and '%s' share the file-local symbol prefix '%s'; "
+                        "rename one of them (file-local declarations are prefixed with the file stem — "
+                        "docs/03 §3.5、docs/07 §2.1)\n",
+                        inputs[i], inputs[j], si);
+            return 2;
+        }
 
     /* 定点检查（S9）：`-o` 给了却没选模式、或子命令不在首位 —— 此前会静默退化成 token 流并忽略 -o */
     for (int i = 2; i < argc; i++) {
