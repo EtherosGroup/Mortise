@@ -793,6 +793,21 @@ test-cli: $(BIN)
 	  $(BIN) --check build/cli_runarr.mortise >/dev/null 2>&1 \
 	    && echo "PASS(cli): 运行期长度 new s32[n]（堆）不受上限限制" \
 	    || { echo "FAIL(cli): 运行期长度数组被误拒"; fail=1; }; \
+	# ---- 继承链深度上限（512 层；超限干净报错，避免超线性码生卡死） ---- \
+	  mkdir -p build/deep; \
+	  { echo 'package d.di0;'; echo 'class C0 { public s32 v; public C0() { this.v = 1; } }'; \
+	    i=1; while [ $$i -le 300 ]; do echo "class C$$i extends C$$((i-1)) { public C$$i() { super(); } }"; i=$$((i+1)); done; \
+	    echo 's32 main() { C300 c = new C300(); return c.v; }'; } > build/deep/chain_ok.mortise; \
+	  $(BIN) --check build/deep/chain_ok.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): 300 层继承链照常通过" || { echo "FAIL(cli): 300 层继承链被误拒"; fail=1; }; \
+	  { echo 'package d.di1;'; echo 'class C0 { public s32 v; public C0() { this.v = 1; } }'; \
+	    i=1; while [ $$i -le 600 ]; do echo "class C$$i extends C$$((i-1)) { public C$$i() { super(); } }"; i=$$((i+1)); done; \
+	    echo 's32 main() { C600 c = new C600(); return c.v; }'; } > build/deep/chain_bad.mortise; \
+	  outi=$$($(BIN) --check build/deep/chain_bad.mortise 2>&1); rci=$$?; \
+	  echo "$$outi" | grep -q 'inheritance chain too deep' && [ "$$rci" = "1" ] \
+	    && [ $$(echo "$$outi" | grep -c 'inheritance chain too deep') = 1 ] \
+	    && echo "PASS(cli): 600 层继承链 ⇒ 只报一条明确错误（rc=1）" \
+	    || { echo "FAIL(cli): 继承链上限诊断不符（rc=$$rci）"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

@@ -120,6 +120,7 @@ struct mc_sema {
     struct unit_ctx *units;       /* 各输入文件的 package/namespace/import 上下文 */
     struct unit_ctx *uctx;        /* 当前正在检查的文件（按顶层项切换） */
     int depth;                    /* 递归深度（check_expr/check_stmt）：超限报错而非爆栈 */
+    int inh_depth_reported;       /* 继承链过深只报一次（每层各报一条，噪声大） */
     int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
 };
 
@@ -283,6 +284,12 @@ static const char *ns_qual_of(const struct mc_node *obj);
 static struct mc_class *class_parent(struct mc_sema *s, const struct mc_class *c)
 {
     if (!c || !c->parent) return NULL;
+    /* **父类解析缓存**：`find_sym` 是线性查找（global 作用域按声明串起来），
+     * 深继承链下「每层 × 每层再查一遍」是立方级 —— 实测 1500 层继承链编译
+     * 11 秒。解析结果存进 `parent_resolved`（codegen 本来就用它），后续直接
+     * 命中；只在**成功**时写缓存，未解析到（跨库父类等）保持 NULL 以便后续
+     * 由 collect_external_classes / 盖章流程补上 */
+    if (c->parent_resolved) return (struct mc_class *)c->parent_resolved;
     struct mc_sym *y;
     if (c->parent_ns) {
         int nv = 0;
@@ -290,7 +297,9 @@ static struct mc_class *class_parent(struct mc_sema *s, const struct mc_class *c
     } else {
         y = find_sym(s->global, c->parent);
     }
-    return (y && y->kind == SYM_CLASS) ? (struct mc_class *)y->node : NULL;
+    if (!y || y->kind != SYM_CLASS) return NULL;
+    ((struct mc_class *)c)->parent_resolved = (const struct mc_class *)y->node;
+    return (struct mc_class *)y->node;
 }
 
 /* 解析 `implements` 列表里的一项（支持 `ns::Iface`） */
@@ -3789,6 +3798,23 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
              * 子类的字段布局也取自元数据的绝对偏移（build_class_layout 复制外部基类字段） */
             if (pc->base.is_external)
                 c->parent_resolved = pc;   /* 外部基类：确保 codegen 用解析结果而不是源码名 */
+        }
+        /* **继承链深度上限**：码生的布局/虚表/函数生成对父链是超线性的
+         * （实测 `--obj`：250 层 0.2s、500 层 1.2s、1000 层 8s、2000 层 60s ⇒
+         * 近立方），深到几百层后编译时间不可接受。这里给出明确上限与诊断；
+         * 现实工程继承深度通常 < 20 层，512 足够宽裕 */
+        {
+            int depth = 0;
+            for (struct mc_class *w = c; w; w = class_parent(s, w)) {
+                if (++depth > 512) {
+                    if (!s->inh_depth_reported) {
+                        s->inh_depth_reported = 1;
+                        sema_err(s, c->base.loc,
+                                 "inheritance chain too deep (%d levels, limit 512)", depth);
+                    }
+                    break;
+                }
+            }
         }
     }
     for (const struct mc_node *im = c->implements; im; im = im->next) {
