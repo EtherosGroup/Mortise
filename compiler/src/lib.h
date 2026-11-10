@@ -33,6 +33,11 @@ const char *mc_lib_path_of(int i);
  * （规范 15.4.2：`import` 解析不到时按路径查库；`--lib A` 应能顺着 A 的 dep 把 B 也读进来） */
 const char *mc_lib_file_of(int i);
 int mc_lib_ndeps(int i);
+
+/* 该库构建时的码生选项（`.mortise` 的 `cgopt` 行）；消费侧据此校验一致性（P2） */
+int mc_lib_bounds_check(int i);
+/* 该库的文件路径（错误消息用） */
+const char *mc_lib_file_of(int i);
 const char *mc_lib_dep_of(int i, int k);
 
 

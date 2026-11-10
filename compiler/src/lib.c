@@ -29,6 +29,7 @@ struct mc_lib {
     struct mc_node *decls_tail;  /* 链尾（解析期间边解析边追加，见 parse_metadata） */
     char **deps;             /* 依赖清单（`dep` 行，不含 `runtime`）：供调用方**传递加载** */
     int  ndeps;
+    int bounds_check;   /* `.mortise` 的 `cgopt bounds-check`（构建该库时的码生选项） */
     struct mc_lib *next;
 };
 
@@ -58,6 +59,22 @@ const char *mc_lib_path_of(int i)
     return NULL;
 }
 
+
+/* 该库构建时的码生选项（P2：用于消费侧一致性校验） */
+int mc_lib_bounds_check(int i)
+{
+    struct mc_lib *l = g_libs;
+    for (int k = 0; l && k < i; k++) l = l->next;
+    return l ? l->bounds_check : 0;
+}
+
+/* 该库对应的文件路径（错误消息用） */
+const char *mc_lib_file_of(int i)
+{
+    struct mc_lib *l = g_libs;
+    for (int k = 0; l && k < i; k++) l = l->next;
+    return l ? l->file : "?";
+}
 
 int mc_lib_ndeps(int i)
 {
@@ -338,6 +355,12 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 snprintf(errbuf, errlen, "malformed MORTISE header (unexpected extra field)");
                 return -1;
             }
+        } else if (strcmp(cmd, "cgopt") == 0) {
+            /* 构建该库时的**码生选项**（P2）。未知选项静默忽略：元数据是向后兼容的
+             * 文本格式（新编译器写入、旧读取器跳过），与未知行同一规则 */
+            char *o;
+            while ((o = next_tok(&q)) != NULL)
+                if (strcmp(o, "bounds-check") == 0) l->bounds_check = 1;
         } else if (strcmp(cmd, "path") == 0) {
             /* 立刻登记：`path` 行在所有 fn/cls 行之前，节点的 `src_file` 要用它做可见性诊断的
              * 「声明方文件」（用库规范路径而不是命令行给的 .o 路径 → 诊断可读且与调用形式无关） */

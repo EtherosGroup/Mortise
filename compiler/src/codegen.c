@@ -5703,6 +5703,9 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
     braw(b, ".section .mortise,\"a\",@progbits\n");   /* SHF_ALLOC（规范 15.4.3）：随 ELF 加载，只读 */
     char line[1024], t1[256], t2[256];
     meta_emit_line(b, "MORTISE 1 x86_64 little");
+    /* 记录构建该库时的**码生选项**（P2）：消费侧据此做一致性校验，
+     * 避免「同名不同实现」（例如 --bounds-check 生成的实例与未生成的混链） */
+    if (g_bounds_check) meta_emit_line(b, "cgopt bounds-check");
     /* path / unit：semA 把库的规范路径记在 unit 上下文里。codegen 侧从声明信息重建：
      * path = 各声明共同的 pkg.ns；unit = 源文件名 */
     {

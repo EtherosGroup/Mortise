@@ -469,6 +469,22 @@ test-cli: $(BIN)
 	  $(BIN) --check build/stem1/util.mortise build/stem2/util.mortise 2>&1 | grep -q 'share the file-local symbol prefix' \
 	    && echo "PASS(cli): 词干冲突消息指出前缀并点名两个文件" \
 	    || { echo "FAIL(cli): 词干冲突消息缺失"; fail=1; }; \
+	  mkdir -p build/libopt; \
+	  printf 'package demo.opt;\nlibrary namespace lopt;\npublic s32 f(s32[] a, s32 i) { return a[i]; }\n' > build/libopt/lib.mortise; \
+	  printf 'package demo.oa;\nimport demo.opt.lopt::*;\ns32 main(char** args) { s32[] a = new s32[2]; a[0] = 1; return f(a, 0); }\n' > build/libopt/app.mortise; \
+	  $(BIN) --obj --bounds-check build/libopt/lib.mortise -o build/libopt/lib_bc.o || { echo "FAIL(cli): 选项库构建"; fail=1; }; \
+	  readelf -p .mortise build/libopt/lib_bc.o 2>/dev/null | grep -q 'cgopt bounds-check' \
+	    && echo "PASS(cli): 库元数据记录码生选项（cgopt bounds-check）" \
+	    || { echo "FAIL(cli): 元数据缺 cgopt"; fail=1; }; \
+	  $(BIN) --check --lib build/libopt/lib_bc.o build/libopt/app.mortise >/dev/null 2>&1; gotb=$$?; \
+	  [ "$$gotb" = "2" ] && echo "PASS(cli): 码生选项不一致 → 显式拒绝（exit 2）" \
+	    || { echo "FAIL(cli): 选项不一致未拒绝（exit $$gotb）"; fail=1; }; \
+	  $(BIN) --check --lib build/libopt/lib_bc.o build/libopt/app.mortise 2>&1 | grep -q 'was compiled with --bounds-check' \
+	    && echo "PASS(cli): 选项不一致消息指出方向" \
+	    || { echo "FAIL(cli): 选项不一致消息缺失"; fail=1; }; \
+	  $(BIN) --check --bounds-check --lib build/libopt/lib_bc.o build/libopt/app.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): 选项一致时可正常消费" \
+	    || { echo "FAIL(cli): 选项一致却被拒"; fail=1; }; \
 	$(BIN) --emit build/a-b.mortise 2>/dev/null | grep -qF 'a_b$$sum' \
 	  && echo "PASS(cli): 词干里非字母数字 → 换成 _（a-b.mortise 的符号前缀变为 a_b，doc 01 §2.1）" || { echo "FAIL(cli): 词干替换不符"; fail=1; }; \
 	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \

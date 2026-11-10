@@ -650,6 +650,17 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < nlibs; i++)
         if (load_library(libs[i], libdirs, nlibdirs) != 0) return 1;
+    /* 码生选项一致性（P2）：库的元数据记录了构建时的码生选项；与本次构建不一致
+     * 会产生「同名不同实现」或链接期缺符号（如 __bounds_fail），故显式拒绝 */
+    for (int i = 0; i < mc_lib_count(); i++) {
+        int lb = mc_lib_bounds_check(i);
+        if (lb == bounds_check) continue;
+        fprintf(stderr,
+                "error: library '%s' was compiled %s --bounds-check, but this build %s it; "
+                "rebuild the library and this build with the same codegen options\n",
+                mc_lib_file_of(i), lb ? "with" : "without", bounds_check ? "enables" : "does not enable");
+        return 2;
+    }
     /* 提示延后到「按 import 自动发现」之后：发现阶段可能正是靠 --libdir 找到库的 */
     /* `--elf` 直接产出**静态可执行文件**（内置汇编器要求所有符号有定义），无法把库对象链进来
      * 明确报错比让内置汇编器报 "undefined symbol 'demo$lib$...'" 更可读（规范 15.4 阶段 2 用 --obj + ld） */
