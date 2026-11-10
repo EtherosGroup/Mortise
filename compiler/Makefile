@@ -531,13 +531,42 @@ test-cli: $(BIN)
 	  && echo "PASS(cli): 无参数 → usage" || { echo "FAIL(cli): 无参数未给 usage"; fail=1; }; \
 	$(BIN) --libdir /tmp tests/codegen/varargs.mortise 2>&1 | grep -q 'libdir given without --lib' \
 	  && echo "PASS(cli): --libdir 无 --lib → 明确警告" || { echo "FAIL(cli): --libdir 警告缺失"; fail=1; }; \
-	$(BIN) --obj tests/codegen/varargs.mortise -o /nonexistent/x.o 2>&1 | grep -q 'cannot write file' \
-	  && echo "PASS(cli): 输出不可写 → 明确报错" || { echo "FAIL(cli): 不可写未报错"; fail=1; }; \
+	  outw=$$($(BIN) --obj tests/codegen/varargs.mortise -o /nonexistent/x.o 2>&1); gotw=$$?; \
+	  echo "$$outw" | grep -q 'cannot write file' && [ "$$gotw" = "1" ] \
+	    && echo "PASS(cli): 输出不可写 → 明确报错且不崩溃（exit 1）" \
+	    || { echo "FAIL(cli): 不可写未正确报错（exit $$gotw）"; fail=1; }; \
+	  $(BIN) --emit tests/codegen/varargs.mortise -o /nonexistent/x.s >/dev/null 2>&1; gotw2=$$?; \
+	  [ "$$gotw2" = "1" ] && echo "PASS(cli): --emit 输出不可写 → exit 1（不段错误）" \
+	    || { echo "FAIL(cli): --emit 不可写 exit $$gotw2"; fail=1; }; \
 	$(BIN) --obj tests/codegen/lib_enum_data_err.mortise -o build/lib_enum.o 2>&1 | grep -q 'library unit with enum associated-data' \
 	  && echo "PASS(cli): 库单元带枚举关联数据 → 明确报错（不发射数据恒 0 的单例）" || { echo "FAIL(cli): 库单元枚举关联数据未报错"; fail=1; }; \
 	printf 'package a;\ns32 x = "abc;\n' > build/cli_lexbad.mortise; \
 	$(BIN) --parse build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
 	  && echo "PASS(cli): --parse 遇词法错误 → lex error 前缀" || { echo "FAIL(cli): 词法错误前缀缺失"; fail=1; }; \
+	  a33=""; i=0; while [ $$i -lt 33 ]; do a33="$$a33 --lib x$$i"; i=$$((i+1)); done; \
+	  $(BIN) $$a33 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --lib' \
+	    && echo "PASS(cli): --lib 超过 32 → 明确报错" || { echo "FAIL(cli): --lib 上限未报错"; fail=1; }; \
+	  d17=""; i=0; while [ $$i -lt 17 ]; do d17="$$d17 --libdir d$$i"; i=$$((i+1)); done; \
+	  $(BIN) $$d17 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --libdir' \
+	    && echo "PASS(cli): --libdir 超过 16 → 明确报错" || { echo "FAIL(cli): --libdir 上限未报错"; fail=1; }; \
+	  m65=""; i=0; while [ $$i -lt 65 ]; do m65="$$m65 x$$i.mortise"; i=$$((i+1)); done; \
+	  $(BIN) --check $$m65 2>&1 | grep -q 'too many input files' \
+	    && echo "PASS(cli): 输入文件超过 64 → 明确报错" || { echo "FAIL(cli): 输入上限未报错"; fail=1; }; \
+	  $(BIN) --check tests/codegen/varargs.mortise tests/codegen/varargs.mortise 2>&1 | grep -q 'is given more than once' \
+	    && echo "PASS(cli): 同一输入给两次 → 明确报错" || { echo "FAIL(cli): 重复输入未报错"; fail=1; }; \
+	  $(BIN) build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
+	    && echo "PASS(cli): 裸 token 流模式遇词法错误 → lex error" || { echo "FAIL(cli): token 流 lex error 缺失"; fail=1; }; \
+	  d16=""; i=0; while [ $$i -lt 16 ]; do d16="$$d16 --libdir d$$i"; i=$$((i+1)); done; \
+	  $(BIN) $$d16 --lib x tests/codegen/varargs.mortise 2>&1 | grep -q 'too many library dirs' \
+	    && echo "PASS(cli): 16 个 --libdir 后系统库目录被跳过（明确告警）" || { echo "FAIL(cli): 系统库目录跳过无告警"; fail=1; }; \
+	  mkdir -p build/cwdlib/demo/lib build/cwdlib/sub; \
+	  printf 'package demo.lib;\nlibrary namespace x;\npublic s32 f() { return 7; }\n' > build/cwdlib/lib.mortise; \
+	  $(BIN) --obj build/cwdlib/lib.mortise -o build/cwdlib/demo/lib/x.o || { echo "FAIL(cli): cwd 库构建"; fail=1; }; \
+	  printf 'package demo.app;\nimport demo.lib.x::*;\ns32 main(char** args) { return f(); }\n' > build/cwdlib/sub/app.mortise; \
+	  cwdout=$$(cd build/cwdlib && $(CURDIR)/$(BIN) --check sub/app.mortise 2>&1); cwdrc=$$?; \
+	  echo "$$cwdout" | grep -q 'semantic check passed' \
+	    && echo "PASS(cli): 库只在当前目录（无 --libdir）⇒ 仍能发现" \
+	    || { echo "FAIL(cli): 当前目录库未被发现：$$cwdout"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

@@ -746,6 +746,7 @@ int main(int argc, char **argv)
                     FILE *out = stdout;
                     if (outpath && !(out = fopen(outpath, "wb"))) {
                         fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
+                        out = NULL;   /* 打开失败：收尾处不能 fclose(NULL)（此前会段错误、rc=139） */
                     } else if (elf_mode || obj_mode || shared_mode) {
                         char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
                         int aerr = shared_mode
@@ -763,7 +764,7 @@ int main(int argc, char **argv)
                     } else {
                         fputs(asm_text, out);
                     }
-                    if (out != stdout) fclose(out);
+                    if (out && out != stdout) fclose(out);
                     free(asm_text);
                 }
             }
