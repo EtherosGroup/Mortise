@@ -477,6 +477,14 @@ static void discover_imports(struct mc_node *root, char *const *inputs, int ninp
                 for (int i = 0; i < *nextra; i++) if (strcmp(extra[i], srcfile) == 0) already = 1;
                 if (!already && *nextra < 8) snprintf(extra[(*nextra)++], 1024, "%s", srcfile);
             } else if (libfile[0]) {
+                /* **前缀猜测**可能命中的是另一份**同名库**（元数据路径与所猜前缀不同，
+                 * 且该路径已由 `--lib` 加载过）—— 此时再加载会触发「同名外部符号」误报
+                 * 发现阶段本就是猜测，故先读候选的元数据路径：已加载 ⇒ 跳过 */
+                char candpath[512], cerr[256];
+                if (mc_lib_read_path(libfile, candpath, sizeof candpath, cerr, sizeof cerr) == 1 &&
+                    lib_loaded_with_path(candpath)) {
+                    continue;
+                }
                 load_one(libfile, libdirs, nlibdirs, 0);
             }
             break;   /* 命中一个前缀即止 */

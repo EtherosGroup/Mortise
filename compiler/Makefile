@@ -768,6 +768,22 @@ test-lib-dep: $(BIN)
 	  ./build/libdep/app2.elf; got=$$?; want2=$$(cat tests/lib/app_libdep.exit); \
 	  if [ "$$got" = "$$want2" ]; then echo "PASS(libdepgcc): app_libdep (exit $$got)"; else echo "FAIL(libdepgcc): exit $$got, want $$want2"; fail=1; fi; \
 	fi; \
+	# ---- dep 传递解析边界：深度上限 32 / 任意文件名索引 / 循环无法构造 ---- \
+	rm -rf build/libdep/chain build/libdep/chain31 build/libdep/cyc build/libdep/idx; \
+	top=$$(python3 tests/tools/lib_chain.py --chain 33 build/libdep/chain) || { echo "FAIL(libdep): 构造 33 层链"; fail=1; }; \
+	printf 'package app.chain;\nimport chain.l32.l32::*;\ns32 main() { return f32(); }\n' > build/libdep/app_chain_deep.mortise; \
+	$(BIN) --check --lib "$$top" --libdir build/libdep/chain build/libdep/app_chain_deep.mortise 2>&1 | grep -q 'dependency chain too deep (>= 32)' \
+	  && echo "PASS(libdep): 依赖链超过 32 层 → 明确报错（深度上限）" || { echo "FAIL(libdep): 深度上限未报错"; fail=1; }; \
+	python3 tests/tools/lib_chain.py --chain 31 build/libdep/chain31 >/dev/null 2>&1; \
+	printf 'package app.chain;\nimport chain.l30.l30::*;\ns32 main() { return f30(); }\n' > build/libdep/app_chain_ok.mortise; \
+	$(BIN) --check --lib build/libdep/chain31/l30.lib --libdir build/libdep/chain31 build/libdep/app_chain_ok.mortise 2>&1 | grep -q 'semantic check passed' \
+	  && echo "PASS(libdep): 31 层链未超限 → 正常解析" || { echo "FAIL(libdep): 31 层链被误拒"; fail=1; }; \
+	python3 tests/tools/lib_chain.py --circular build/libdep/cyc >/dev/null 2>&1 \
+	  && echo "PASS(libdep): 循环依赖无法构造（重建会因自引用取名冲突被拒）" \
+	  || { echo "FAIL(libdep): 循环依赖竟然构造成功"; fail=1; }; \
+	mkdir -p build/libdep/idx; cp build/libdep/libbase.o build/libdep/idx/weird-name.so; \
+	$(BIN) --check --lib build/libdep/libuser.o --libdir build/libdep/idx tests/lib/app_libdep.mortise 2>&1 | grep -q 'semantic check passed' \
+	  && echo "PASS(libdep): 依赖按元数据索引查找（文件名任意也可）" || { echo "FAIL(libdep): 元数据索引查找失败"; fail=1; }; \
 	exit $$fail
 
 # ---- 库消费侧的语义负例：`--check --lib <库>` 的输出与 `.sema` 逐字比对 ----
