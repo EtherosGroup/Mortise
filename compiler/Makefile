@@ -693,6 +693,31 @@ test-lib-shared: $(BIN)
 	$(BIN) --shared build/libshared/app.mortise -o build/libshared/app.so > /dev/null 2>&1 && { echo "FAIL(libshared): 有 main 的单元不该编成共享对象"; fail=1; }; \
 	$(BIN) --shared --obj tests/lib/lib_math.mortise -o build/libshared/both.o > /dev/null 2>&1 && { echo "FAIL(libshared): --shared 与 --obj 应互斥"; fail=1; }; \
 	echo "PASS(libshared): 有 main / --obj 互斥 两个负例"; \
+	# ---- .lib（ET_DYN）特有路径：依赖链 / 重复导出 / 泛型实例复用 / 码生选项 ---- \
+	mkdir -p build/libshared/dep build/libshared/iso; \
+	$(BIN) --shared tests/lib/lib_dep_base.mortise -o build/libshared/dep/base.lib || { echo "FAIL(libshared): emit dep base"; fail=1; }; \
+	$(BIN) --shared --lib build/libshared/dep/base.lib tests/lib/lib_dep_user.mortise -o build/libshared/dep/user.lib || { echo "FAIL(libshared): emit dep user"; fail=1; }; \
+	readelf -p .mortise build/libshared/dep/user.lib 2>/dev/null | grep -q 'dep demo.lib.libbase' \
+	  && echo "PASS(libshared): .lib 元数据记录依赖（dep 行）" || { echo "FAIL(libshared): .lib 缺 dep 行"; fail=1; }; \
+	$(BIN) --check --lib build/libshared/dep/user.lib --libdir build/libshared/dep tests/lib/app_libdep.mortise 2>&1 | grep -q 'semantic check passed' \
+	  && echo "PASS(libshared): 只给上层 .lib，依赖从 libdir 递归加载" || { echo "FAIL(libshared): .lib 依赖链未解析"; fail=1; }; \
+	cp build/libshared/dep/user.lib build/libshared/iso/user.lib; \
+	$(BIN) --check --lib build/libshared/iso/user.lib tests/lib/app_libdep.mortise 2>&1 | grep -q 'which was not found' \
+	  && echo "PASS(libshared): .lib 依赖缺失是编译期硬错误" || { echo "FAIL(libshared): .lib 缺依赖未报错"; fail=1; }; \
+	cp build/libshared/dep/base.lib build/libshared/dep/base_copy.lib; \
+	$(BIN) --check --lib build/libshared/dep/base.lib --lib build/libshared/dep/base_copy.lib tests/lib/app_libdep.mortise 2>&1 | grep -q 'duplicate external symbol' \
+	  && echo "PASS(libshared): 同一符号被两个 .lib 导出 → duplicate external symbol" || { echo "FAIL(libshared): .lib 重复导出未报错"; fail=1; }; \
+	$(BIN) --shared tests/lib/lib_generic_class.mortise -o build/libshared/gc.lib || { echo "FAIL(libshared): emit gc.lib"; fail=1; }; \
+	$(BIN) --check --lib build/libshared/gc.lib tests/lib/app_generic_class.mortise 2>&1 | grep -q 'semantic check passed' \
+	  && echo "PASS(libshared): 类作类型实参的预编译实例可从 .lib 复用（P0 路径）" || { echo "FAIL(libshared): .lib 泛型实例不可用"; fail=1; }; \
+	printf 'package demo.lib;\nimport demo.lib.libgc::*;\nclass Mine { public s32 x; public Mine() { this.x = 1; } }\ns32 main(char** args) { Holder<Mine> h = new Holder<Mine>(new Mine()); return h.v.x; }\n' > build/libshared/gen_neg.mortise; \
+	$(BIN) --check --lib build/libshared/gc.lib build/libshared/gen_neg.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
+	  && echo "PASS(libshared): .lib 里未预编译的实参仍被拒绝" || { echo "FAIL(libshared): .lib 未预编译实参未被拒"; fail=1; }; \
+	$(BIN) --shared --bounds-check tests/lib/lib_math.mortise -o build/libshared/bc.lib || { echo "FAIL(libshared): emit bc.lib"; fail=1; }; \
+	readelf -p .mortise build/libshared/bc.lib 2>/dev/null | grep -q 'cgopt bounds-check' \
+	  && echo "PASS(libshared): .lib 元数据记录码生选项（cgopt）" || { echo "FAIL(libshared): .lib 缺 cgopt"; fail=1; }; \
+	$(BIN) --check --lib build/libshared/bc.lib tests/lib/app_libmath.mortise 2>&1 | grep -q 'was compiled with --bounds-check' \
+	  && echo "PASS(libshared): .lib 码生选项不一致 → 显式拒绝" || { echo "FAIL(libshared): .lib 选项不一致未拒绝"; fail=1; }; \
 	exit $$fail
 
 # ---- 依赖清单传递解析回归（规范 15.4.4 `dep` 行 / 15.4.2 查找）：应用只给上层库 ----
