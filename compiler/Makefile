@@ -403,6 +403,20 @@ test-lib: $(BIN)
 	    if [ "$$gotr" = "9" ]; then echo "PASS(lib): 跨库方法返回拥有型数组（exit $$gotr）"; \
 	    else echo "FAIL(lib): 库方法返回数组 exit $$gotr（期望 9）"; fail=1; fi; \
 	  fi; \
+	# ---- 库语义边界集合：复制类 / 枚举 / 转换 / 抽象类跨库 ---- \
+	  mkdir -p build/libsem; \
+	  $(BIN) --obj tests/lib/lib_sem_boundaries.mortise -o build/libsem/lib.o || { echo "FAIL(lib): 语义边界库构建"; fail=1; }; \
+	  nm build/libsem/lib.o 2>/dev/null | grep -q 'libsem\$$Color\$$GREEN' \
+	    && echo "PASS(lib): 导出枚举发全局单例符号（<枚举>$$<常量>）" || { echo "FAIL(lib): 枚举单例未导出"; fail=1; }; \
+	  $(BIN) --obj --lib build/libsem/lib.o tests/lib/app_sem_boundaries.mortise -o build/libsem/app.o \
+	    || { echo "FAIL(lib): 语义边界消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libsem/app.elf build/libsem/app.o build/libsem/lib.o 2>/dev/null \
+	      && ./build/libsem/app.elf > /dev/null 2>&1; gots=$$?; \
+	    wants=$$(cat tests/lib/app_sem_boundaries.exit); \
+	    if [ "$$gots" = "$$wants" ]; then echo "PASS(lib): 复制类/枚举/transform+from/抽象类 跨库集合（exit $$gots）"; \
+	    else echo "FAIL(lib): 语义边界 exit $$gots, want $$wants"; fail=1; fi; \
+	  fi; \
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----

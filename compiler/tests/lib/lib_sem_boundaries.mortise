@@ -1,0 +1,25 @@
+/* 库语义边界集合：复制类按值跨库、枚举跨库（含 switch 与身份一致）、
+ * `transform`/`from` 用户转换跨库、抽象类被应用继承 */
+package demo.lib;
+library namespace libsem;
+
+public copy class Pt { public s32 x; public s32 y; public Pt(s32 a, s32 b) { this.x = a; this.y = b; } }
+
+public enum Color { RED, GREEN, BLUE }
+
+public class Temp {
+    public s32 c;
+    public Temp(s32 v) { this.c = v; }
+    public transform s32 { return this.c; }
+    public from s32 v { construct v * 2; }
+}
+
+public abstract class Shape {
+    public s32 n;
+    public Shape(s32 k) { this.n = k; }
+    public abstract s32 area();
+    public s32 base_n() { return this.n; }
+}
+
+public Color pick() { return Color.GREEN; }
+public bool is_green(Color c) { return c == Color.GREEN; }

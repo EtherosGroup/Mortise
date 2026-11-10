@@ -4234,8 +4234,15 @@ static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
             {
                 const char *en = enum_prefix(m->obj);
                 if (en) {
-                    /* 常量实例在**声明它的枚举**里发射（继承来的常量用父枚举的单例） */
-                    bfmt(b, "    lea rax, [.LEN_%s_%s]\n", csym(enum_const_owner(en, m->name)), m->name);
+                    /* 常量实例在**声明它的枚举**里发射（继承来的常量用父枚举的单例）
+                     * **库里的枚举**跨单元引用：`.LEN_*` 是本地标签（不进符号表）⇒ 链接
+                     * 不到；库为导出枚举额外发全局符号 `<枚举>$<常量>`，这里按需切名 */
+                    const char *owner = enum_const_owner(en, m->name);
+                    struct mc_class *oc = find_mc_class(owner);
+                    if (oc && oc->base.is_external)
+                        bfmt(b, "    lea rax, [%s$%s]\n", csym(owner), m->name);
+                    else
+                        bfmt(b, "    lea rax, [.LEN_%s_%s]\n", csym(owner), m->name);
                     break;
                 }
             }
@@ -5423,6 +5430,15 @@ static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls
         snprintf(sym, sizeof sym, "%s___from", csym(cls));
         tmp.name = sym;
         tmp.type = (struct mc_type *)class_name_type(cls);
+        /* 转换函数的**导出属性跟随类**：`from` 按普通函数生成（rdi 是源值），而
+         * 普通函数的 `.global` 判定靠 `decl_ns` —— 临时结构体里为 NULL 会被当成
+         * 文件局部 ⇒ 库导出类的 `___from` 不发全局符号 ⇒ 跨单元转换链接不到
+         * （实测：应用侧编译通过、运行崩溃）。故从类声明继承 pkg/ns */
+        {
+            struct mc_class *cc = find_mc_class(cls);
+            tmp.decl_pkg = cc ? cc->decl_pkg : NULL;
+            tmp.decl_ns = cc ? cc->decl_ns : NULL;
+        }
         tmp.params = (struct mc_node *)p;
         if (!g_conv_from_cls) g_conv_from_cls = cls;
         gen_func(b, &tmp, 0, NULL);
@@ -6045,6 +6061,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             for (const struct mc_node *mm = mc ? mc->members : NULL; mm; mm = mm->next) {
                 if (mm->kind != MCN_ENUM_CONST) continue;
                 struct mc_enum_const *ec = (struct mc_enum_const *)mm;
+                /* 导出枚举：额外发**全局符号** `<枚举>$<常量>`（指向同一地址），供其它
+                 * 单元引用；`.LEN_*` 本地标签仍保留给本单元与调试用 */
+                if (!c->filelocal) bfmt(b, ".global %s$%s\n", csym(cg_key(c)), ec->name);
+                if (!c->filelocal) bfmt(b, "%s$%s:\n", csym(cg_key(c)), ec->name);
                 bfmt(b, ".LEN_%s_%s:\n", csym(cg_key(c)), ec->name);
                 bfmt(b, "    .quad %s\n", vt_sym(cg_key(c)));
                 for (int off = 8; off < c->fields_size; off += 8) {

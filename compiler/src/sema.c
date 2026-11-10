@@ -609,8 +609,15 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
         struct mc_sym *ds = class_sym_of_type(s, dst);
         struct mc_class *dc = ds ? (struct mc_class *)ds->node : NULL;
         for (struct mc_class *c = dc; c; c = class_parent(s, c))
-            for (const struct mc_node *m = c->members; m; m = m->next)
-                if (m->kind == MCN_FROM && type_eq(((struct mc_member *)m)->type, src)) return 1;
+            for (const struct mc_node *m = c->members; m; m = m->next) {
+                if (m->kind != MCN_FROM) continue;
+                /* 本单元 `from <源> v`：`type` 就是源类型。**库元数据**里 `mth from` 的
+                 * `type` 字段写的是**目标类身份**（元数据格式如此），源类型只在随后的
+                 * `param` 行 ⇒ 必须回退到首个形参类型；跨库 from 转换判不出来 */
+                if (type_eq(((struct mc_member *)m)->type, src)) return 1;
+                const struct mc_node *p0 = ((struct mc_member *)m)->params;
+                if (p0 && type_eq(((struct mc_param *)p0)->type, src)) return 1;
+            }
     }
     return 0;
 }

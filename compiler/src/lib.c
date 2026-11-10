@@ -612,6 +612,22 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
     }
     if (!seen_header) { snprintf(errbuf, errlen, "missing MORTISE header line"); return -1; }
 
+    /* 第二遍之前：**外部 `from` 成员的源类型回填**
+     * 元数据 `mth … from` 的 `type` 字段写的是**目标类身份**（格式如此），源类型只在
+     * 随后的 `param` 行；而 sema/codegen 的转换匹配（user_conv_exists / find_from_src）
+     * 都按成员 `type` 找源类型 ⇒ 不回填则**跨库 from 转换不可用**（此前实测：编译能过、
+     * 运行崩溃）。本单元源码里的 `from <源> v` 的 `type` 本来就是源类型，无需处理 */
+    for (struct mc_node *dn = l->decls; dn; dn = dn->next) {
+        if (dn->kind != MCN_CLASS) continue;
+        for (struct mc_node *m = ((struct mc_class *)dn)->members; m; m = m->next) {
+            if (m->kind != MCN_FROM) continue;
+            struct mc_member *mm = (struct mc_member *)m;
+            if (!mm->params) continue;
+            struct mc_param *p0 = (struct mc_param *)mm->params;
+            if (p0->type) mm->type = p0->type;
+        }
+    }
+
     /* 第二遍（本库内部解析）：
      *  - `impl <类符号> <接口符号>` → 给该类挂一条 implements 项并**指向接口类指针**：
      *    导入方的 `type_is_subclass` 就是按类指针比较的（跨库 is-a 判定，如 `Value& v = c;`）；
