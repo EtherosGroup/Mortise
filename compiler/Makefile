@@ -451,10 +451,15 @@ test-cli: $(BIN)
 	$(BIN) --obj tests/multi/nsclass_fl_a.mortise -o build/flc_a.o \
 	  && $(BIN) --obj tests/multi/nsclass_fl_b.mortise -o build/flc_b.o \
 	  || { echo "FAIL(cli): 文件局部类编译失败"; fail=1; }; \
-	nm build/flc_a.o 2>/dev/null | grep -q 'nsclass_fl_a\$$Local\$$VT' \
-	  && nm build/flc_b.o 2>/dev/null | grep -q 'nsclass_fl_b\$$Local\$$VT' \
-	  && echo "PASS(cli): 文件局部类的符号带文件词干（同名类可共存）" \
-	  || { echo "FAIL(cli): 文件局部类符号未带词干"; fail=1; }; \
+	  $(BIN) --emit tests/multi/nsclass_fl_a.mortise > build/flc_a.s 2>/dev/null; \
+	  grep -qE '^nsclass_fl_a\$$Local\$$VT:' build/flc_a.s \
+	    && ! nm build/flc_a.o 2>/dev/null | grep -q 'nsclass_fl_a\$$Local' \
+	    && echo "PASS(cli): 文件局部类符号带词干、且**不导出**（同名类可跨文件共存）" \
+	    || { echo "FAIL(cli): 文件局部类符号状态不符（应带词干但不导出）"; fail=1; }; \
+	  if $(BIN) --obj tests/codegen/varargs.mortise -o build/fl_fn.o 2>/dev/null \
+	     && ! nm build/fl_fn.o 2>/dev/null | grep -q 'varargs\$$sum'; then \
+	    echo "PASS(cli): 文件局部函数不导出（符号本地化）"; \
+	  else echo "FAIL(cli): 文件局部函数仍导出或编译失败"; fail=1; fi; \
 	  mkdir -p build/stem1 build/stem2; \
 	  printf 'package demo.s1;\ns32 h1() { return 1; }\n' > build/stem1/util.mortise; \
 	  printf 'package demo.s2;\ns32 h2() { return 2; }\n' > build/stem2/util.mortise; \

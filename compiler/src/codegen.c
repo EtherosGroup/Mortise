@@ -48,6 +48,7 @@ struct cg_vmethod { char *name; char *def_class; char *impl_name; int slot; stru
 struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
                   int drop_offset; const char *ext_drop;
+                  int filelocal;   /* 1 = 无 namespace（文件局部）⇒ 发射符号不导全局 */
                   struct cg_vmethod *vmethods; int nvmethods; int is_interface; struct cg_class *next; };
 
 /* 全局方法槽位表：保证接口与实现类的虚表槽位一致 */
@@ -783,6 +784,7 @@ static void build_class_layout(struct mc_class *c)
     struct cg_class *cg = (struct cg_class *)calloc(1, sizeof *cg);
     cg->name = c->name;
     cg->symname = c->symname;   /* 类身份键（限定符号名）；find_class 两个键都接受 */
+    cg->filelocal = (c->decl_ns == NULL);   /* 无 namespace ⇒ 文件局部：符号不导出 */
     cg->is_interface = (c->ckind == MCK_INTERFACE);
     int off = 16;                                /* [0] = 虚表指针、[8] = 动态 drop 指针 */
     int fidx = 0;
@@ -2035,7 +2037,10 @@ static void emit_class_drop(struct buf *b, struct cg_class *c)
     if (!c || c->is_interface) return;
     const char *ds = drop_sym(cg_key(c));
     if (!ds) return;
-    bfmt(b, ".global %s\n%s:\n", ds, ds);
+    /* 文件局部的类：符号不导出（内建汇编器/ELF 写入器对未标 .global 的已定义符号
+     * 不进符号表，故分 .o 编译时不会跨单元撞符号 —— 见 elf.c 的符号表注释） */
+    if (!c->filelocal) bfmt(b, ".global %s\n", ds);
+    bfmt(b, "%s:\n", ds);
     braw(b, "    push rbp\n    mov rbp, rsp\n    push rbx\n    push rbx\n    sub rsp, 16\n");
     braw(b, "    mov [rbp-24], rdi\n");
     /* 用户析构：本类 → 逐级父类（父类析构**不会**被子类的析构自动带跑，必须显式链）；
@@ -5228,7 +5233,18 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
          * 无命名空间（文件局部 / 入口）时就是源码名 */
         snprintf(sym, sizeof sym, "%s", (m->symname && m->symname[0]) ? m->symname : m->name);
     }
-    bfmt(b, ".global %s\n", sym);
+    /* 文件局部的函数/方法不导出全局符号：无 namespace 即文件局部（规范 5），
+     * 其它单元不可能引用；导出反而会跨单元撞符号。`main` 例外（入口） */
+    {
+        int fl = 0;
+        if (is_method) {
+            struct cg_class *cc = find_class(this_type);
+            fl = cc ? cc->filelocal : 0;
+        } else {
+            fl = (m->decl_ns == NULL) && !(m->name && strcmp(m->name, "main") == 0);
+        }
+        if (!fl) bfmt(b, ".global %s\n", sym);
+    }
     bfmt(b, "%s:\n", sym);
 
     struct cg_func f = {0};
@@ -6074,7 +6090,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
      * 接口也需要符号（`catch (Iface e)` 要比对），故一并发射（接口不实例化，方法槽全 0） */
     braw(b, ".section .data\n");   /* 虚表是数据：必须显式设段（不能依赖前一个块留下的段状态） */
     for (struct cg_class *c = g_classes; c; c = c->next) {
-        bfmt(b, ".global %s\n%s:\n", vt_sym(cg_key(c)), vt_sym(cg_key(c)));
+        if (!c->filelocal) bfmt(b, ".global %s\n", vt_sym(cg_key(c)));
+        bfmt(b, "%s:\n", vt_sym(cg_key(c)));
         struct mc_class *ac = find_mc_class(cg_key(c));
         const char *pkey = ac ? mc_parent_key(ac) : NULL;
         if (pkey && find_class(pkey))
@@ -6098,7 +6115,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             else braw(b, "    .quad 0\n");
         }
         if (has_impl) {
-            bfmt(b, ".global %s$IMPL\n%s$IMPL:\n", csym(cg_key(c)), csym(cg_key(c)));
+            if (!c->filelocal) bfmt(b, ".global %s$IMPL\n", csym(cg_key(c)));
+            bfmt(b, "%s$IMPL:\n", csym(cg_key(c)));
             for (const struct mc_node *i = ac->implements; i; i = i->next) {
                 const char *inm = iface_key(i);
                 if (inm && find_class(inm)) bfmt(b, "    .quad %s\n", vt_sym(inm));
