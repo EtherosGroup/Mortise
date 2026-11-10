@@ -596,8 +596,10 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             pendings = np;
         } else if (strcmp(cmd, "param") == 0) {
             char *ty = next_tok(&q);
+            char *va = next_tok(&q);   /* 可选尾标 `v` = 可变参数（`T... x`） */
             if (!last_sub) { snprintf(errbuf, errlen, "orphan 'param' line"); return -1; }
             struct mc_param *pa = mk_param(parse_type(ty));
+            if (va && strcmp(va, "v") == 0) pa->varargs = 1;
             struct mc_node **pp;
             if (last_sub->kind == MCN_OVERRIDE) pp = &((struct mc_override *)last_sub)->params;
             else pp = &((struct mc_member *)last_sub)->params;

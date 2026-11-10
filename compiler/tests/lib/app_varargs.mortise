@@ -1,0 +1,10 @@
+/* 跨库调用**可变参数**函数与方法（实参个数与形参个数不同） */
+package demo.lib;
+import demo.lib.libvar::*;
+
+s32 main(char** args) {
+    s32 a = sum_var(1, 2, 3);              /* 6 */
+    Adder ad = new Adder(4);
+    s32 b = ad.add(5, 6);                  /* 4 + 5 + 6 = 15 */
+    return a + b;                          /* 21 */
+}

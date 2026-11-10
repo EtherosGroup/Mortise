@@ -380,6 +380,29 @@ test-lib: $(BIN)
 	    if [ "$$gotg" = "$$wantg" ]; then echo "PASS(lib): 泛型实例跨两库传递（exit $$gotg）"; \
 	    else echo "FAIL(lib): 泛型链 exit $$gotg, want $$wantg"; fail=1; fi; \
 	  fi; \
+	# ---- 跨库可变参数（函数 + 方法）：元数据 param 行的 `v` 标记 ---- \
+	  mkdir -p build/libvar; \
+	  $(BIN) --obj tests/lib/lib_varargs.mortise -o build/libvar/lib.o || { echo "FAIL(lib): 变参库构建"; fail=1; }; \
+	  readelf -p .mortise build/libvar/lib.o 2>/dev/null | grep -q 'param s32 v' \
+	    && echo "PASS(lib): 库元数据为可变参数写入尾标 v" || { echo "FAIL(lib): 元数据缺 varargs 标记"; fail=1; }; \
+	  $(BIN) --obj --lib build/libvar/lib.o tests/lib/app_varargs.mortise -o build/libvar/app.o \
+	    || { echo "FAIL(lib): 变参消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libvar/app.elf build/libvar/app.o build/libvar/lib.o 2>/dev/null \
+	      && ./build/libvar/app.elf > /dev/null 2>&1; gotv=$$?; \
+	    wantv=$$(cat tests/lib/app_varargs.exit); \
+	    if [ "$$gotv" = "$$wantv" ]; then echo "PASS(lib): 跨库可变参数函数与方法（exit $$gotv）"; \
+	    else echo "FAIL(lib): 跨库变参 exit $$gotv, want $$wantv"; fail=1; fi; \
+	  fi; \
+	  $(BIN) --obj tests/lib/lib_return_array.mortise -o build/libvar/libret.o || { echo "FAIL(lib): 返回数组库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libvar/libret.o tests/lib/app_lib_return_array.mortise -o build/libvar/ret.o \
+	    || { echo "FAIL(lib): 库方法返回拥有数组编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libvar/ret.elf build/libvar/ret.o build/libvar/libret.o 2>/dev/null \
+	      && ./build/libvar/ret.elf > /dev/null 2>&1; gotr=$$?; \
+	    if [ "$$gotr" = "9" ]; then echo "PASS(lib): 跨库方法返回拥有型数组（exit $$gotr）"; \
+	    else echo "FAIL(lib): 库方法返回数组 exit $$gotr（期望 9）"; fail=1; fi; \
+	  fi; \
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----

@@ -1,0 +1,19 @@
+/* 库导出的**可变参数**：函数与类方法各一（元数据 `param <类型> v` 记录 `...`） */
+package demo.lib;
+library namespace libvar;
+
+public s32 sum_var(s32... xs) {
+    s32 r = 0;
+    foreach (s32 v in xs) { r = r + v; }
+    return r;
+}
+
+public class Adder {
+    public s32 base;
+    public Adder(s32 b) { this.base = b; }
+    public s32 add(s32... xs) {
+        s32 r = this.base;
+        foreach (s32 v in xs) { r = r + v; }
+        return r;
+    }
+}

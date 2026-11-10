@@ -1445,17 +1445,17 @@ static const struct mc_node *callee_params(struct cg_func *f, const struct mc_ca
              * `class_key_match`（同时接受源码名与符号名）比较 —— 早先用 `->name`
              * 直接比：文件局部类加了词干前缀后查不到方法，形参类型丢失
              * （f32 形参退化成 f64，实参不再 cvtsd2ss，运行值错） */
-            if (cn) for (const struct mc_node *n = g_root; n; n = n->next)
-                if (n->kind == MCN_CLASS &&
-                    class_key_match(((struct mc_class *)n)->name,
-                                    ((struct mc_class *)n)->symname, cn)) {
-                    struct mc_class *cl = (struct mc_class *)n;
-                    for (const struct mc_node *mm = cl->members; mm; mm = mm->next)
-                        if (mm->kind == MCN_METHOD && strcmp(((struct mc_member *)mm)->name, m->name) == 0) {
-                            params = ((struct mc_member *)mm)->params; break;
-                        }
-                    if (params) break;
-                }
+            /* 用 `find_mc_class`（同时覆盖**本单元类**与**库元数据里的外部类**）：
+             * 早先只遍历 g_root ⇒ 跨库方法调用的形参表查不到 ⇒ 变参不打包、
+             * 实参类型（f32 收窄等）也丢失 */
+            if (cn) {
+                struct mc_class *cl = find_mc_class(cn);
+                for (const struct mc_node *mm = cl ? cl->members : NULL; mm; mm = mm->next)
+                    if ((mm->kind == MCN_METHOD || mm->kind == MCN_OVERRIDE) &&
+                        strcmp(((struct mc_member *)mm)->name, m->name) == 0) {
+                        params = ((struct mc_member *)mm)->params; break;
+                    }
+            }
         }
     }
     return params;
@@ -5738,7 +5738,10 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         meta_emit_line(b, line);
         for (const struct mc_node *q = m->params; q; q = q->next) {
             meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);
-            snprintf(line, sizeof line, "  param %s", t1);
+            /* 末尾 `v` 标记**可变参数**（`T... x`）：消费方据此按变参放宽实参计数，
+             * 并在码生时打包数组。旧读取器只取第一个 token、忽略多余 token ⇒ 向后兼容 */
+            snprintf(line, sizeof line, "  param %s%s", t1,
+                     ((const struct mc_param *)q)->varargs ? " v" : "");
             meta_emit_line(b, line);
         }
     }
@@ -5803,7 +5806,8 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 meta_emit_line(b, line);
                 for (const struct mc_node *q = params; q; q = q->next) {
                     meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);
-                    snprintf(line, sizeof line, "  param %s", t1);
+                    snprintf(line, sizeof line, "  param %s%s", t1,
+                             ((const struct mc_param *)q)->varargs ? " v" : "");
                     meta_emit_line(b, line);
                 }
             } else if (m->kind == MCN_CONSTRUCTOR || m->kind == MCN_DESTRUCTOR) {
