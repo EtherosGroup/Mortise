@@ -1,0 +1,45 @@
+/* 复制类型的组合语义（规范 §10.4 / docs/05 §5.12）：
+ *  - 值变量各自持有对象（`b = a` 后改 b 不影响 a）；
+ *  - 可作泛型实参（`Box<Pt>` 特化实例）；
+ *  - 普通类持有复制类字段；
+ *  - **嵌套的 `copy class` 字段拷贝后仍是同一句柄**（文档明确：浅拷贝语义） */
+package doc.cg;
+
+copy class Pt { public s32 x; public Pt(s32 a) { this.x = a; } }
+
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+class Holder {
+    public Pt p;
+    public Holder(Pt v) { this.p = v; }
+    public s32 get() { return this.p.x; }
+}
+
+copy class PBox {
+    public Pt p;
+    public PBox(Pt v) { this.p = v; }
+}
+
+s32 main() {
+    Pt a = new Pt(3);
+    Pt b = a;                 /* 值变量：各自持有对象 */
+    b.x = 9;
+    s32 r1 = a.x;             /* 3 */
+
+    Box<Pt> g = new Box<Pt>(new Pt(4));   /* 复制类作泛型实参 */
+    s32 r2 = g.get().x;       /* 4 */
+
+    Holder h = new Holder(new Pt(5));     /* 普通类持复制类字段 */
+    s32 r3 = h.get();         /* 5 */
+
+    PBox q = new PBox(new Pt(6));
+    PBox q2 = q;
+    q2.p.x = 8;               /* 嵌套 copy 字段共享句柄（浅拷贝） */
+    s32 r4 = q.p.x;           /* 8 */
+
+    return r1 + r2 + r3 + r4; /* 3 + 4 + 5 + 8 = 20 */
+}
