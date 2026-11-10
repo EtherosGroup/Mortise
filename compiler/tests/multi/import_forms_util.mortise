@@ -1,0 +1,12 @@
+/* doc 03 §3.1.3：库单元（提供方）。public 类与 public 函数可被别处按限定名使用 */
+package demo;
+namespace util;
+
+public s32 add(s32 a, s32 b) { return a + b; }
+
+public final class Point
+{
+    self s32 x;
+    Point(s32 x0) { this.x = x0; }
+    public s32 get() { return this.x; }
+}
