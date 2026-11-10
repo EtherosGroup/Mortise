@@ -1,0 +1,2 @@
+sema error: line 3 col 0: cannot inherit from generic class 'G' (generic base classes are not supported)
+semantic check failed: 1 error(s)

@@ -1,0 +1,4 @@
+package e;
+class G<T> { public T v; public G(T x) { this.v = x; } }
+class Sub extends G { public Sub(s32 x) { super(x); } }
+s32 main() { return 0; }

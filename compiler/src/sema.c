@@ -3823,6 +3823,15 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
              * 子类的字段布局也取自元数据的绝对偏移（build_class_layout 复制外部基类字段） */
             if (pc->base.is_external)
                 c->parent_resolved = pc;   /* 外部基类：确保 codegen 用解析结果而不是源码名 */
+            /* 泛型基类：规范 §9 没有定义「继承一个泛型类」的语义 —— 基类的类型参数
+             * 在子类上下文里未绑定，字段布局/方法签名都无从确定。实测 `class Sub
+             * extends G` 曾**静默通过**且 `this.v`（T 未绑定）也能过语义检查
+             * 与「泛型枚举」同样的处置：明确拒绝，而不是留给未定义行为
+             * （`extends G<s32>` 形态在 parser 就报 `expected punctuation`。） */
+            if (pc->generics)
+                sema_err(s, c->base.loc,
+                         "cannot inherit from generic class '%s' (generic base classes are not supported)",
+                         pc->name);
         }
         /* **继承链深度上限**：码生的布局/虚表/函数生成对父链是超线性的
          * （实测 `--obj`：250 层 0.2s、500 层 1.2s、1000 层 8s、2000 层 60s ⇒
