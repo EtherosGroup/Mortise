@@ -88,9 +88,13 @@ for (const file of files) {
     for (const [i, b] of list.entries()) {
         total++;
         const tag = b.info.replace(/^mortise\s*/, "");
+        /* 允许在标签里追加**布尔旗标**（如 `mortise run --bounds-check exit=134`）：
+         * 只有带 main 的块或错误块才会用到；旗标同时传给 --check / --elf / --emit，
+         * 于是「需要开关才成立的行为」也能进机器验证 */
+        const flags = [...tag.matchAll(/(?:^|\s)(--[A-Za-z0-9-]+)/g)].map((m) => m[1]);
         const src = resolve(work, `${file.replace(/\.md$/, "")}-${i}.mortise`);
         writeFileSync(src, b.code + "\n");
-        const check = run([mortisec, "--check", src]);
+        const check = run([mortisec, "--check", ...flags, src]);
         if (tag.includes("error")) {
             if (check.code === 0) {
                 failures.push(`${file}:${b.start} 标为 error 示例但 --check 通过`);
@@ -135,7 +139,7 @@ for (const file of files) {
         }
         if (tag.includes("run")) {
             const elf = resolve(work, `${file.replace(/\.md$/, "")}-${i}.elf`);
-            const build = run([mortisec, "--elf", src, "-o", elf]);
+            const build = run([mortisec, "--elf", ...flags, src, "-o", elf]);
             if (build.code !== 0) {
                 failures.push(`${file}:${b.start} 编译 ELF 失败`);
                 lines.push(`  ✗ L${b.start} 编译失败`);
@@ -157,7 +161,7 @@ for (const file of files) {
             }
             lines.push(`  · L${b.start} 运行退出码 ${r.code}${from ? `（与 ${from} 一致）` : ""}`);
             if (twoPaths) {
-                const asm = run([mortisec, "--emit", src]);
+                const asm = run([mortisec, "--emit", ...flags, src]);
                 const sPath = resolve(work, `${file.replace(/\.md$/, "")}-${i}.s`);
                 const oPath = resolve(work, `${file.replace(/\.md$/, "")}-${i}.o`);
                 const gElf = resolve(work, `${file.replace(/\.md$/, "")}-${i}.gcc.elf`);

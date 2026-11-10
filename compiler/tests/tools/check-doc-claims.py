@@ -74,13 +74,19 @@ def fragments(claim):
     return [p for p in parts if p]
 
 
+def block_flags(blk):
+    """标签里的布尔旗标（如 `mortise run --bounds-check exit=134`）"""
+    return re.findall(r'(?:^|\s)(--[A-Za-z0-9-]+)', blk['kind'])
+
+
 def check_block(blk, verbose):
     d = tempfile.mkdtemp(prefix='docclaim.')
     src = os.path.join(d, 'x.mortise')
     with open(src, 'w', encoding='utf-8') as f:
         f.write('\n'.join(blk['body']) + '\n')
+    flags = block_flags(blk)
     if blk['kind'] == 'mortise error':
-        r = run([BIN, '--check', src])
+        r = run([BIN, '--check', *flags, src])
         if r.returncode == 0:
             return ['`mortise error` 块却通过 --check（marker=%d）' % blk['start']]
         actual = strip_path((r.stdout + r.stderr).strip())
@@ -99,7 +105,7 @@ def check_block(blk, verbose):
         return bad
     if blk['kind'] == 'mortise run':
         elf = os.path.join(d, 'x.elf')
-        r = run([BIN, '--elf', src, '-o', elf])
+        r = run([BIN, '--elf', *flags, src, '-o', elf])
         if r.returncode != 0:
             return ['`mortise run` 块编译失败：%s' % (r.stderr.strip().split('\n')[0][:110])]
         os.chmod(elf, 0o755)
@@ -113,7 +119,10 @@ def check_block(blk, verbose):
             if len(window) >= 14:
                 break
         prose = '\n'.join(window)
+        want = re.search(r'\bexit=(\d+)', blk['kind'])
         claims = [int(x) for x in re.findall(r'退出码[^0-9]{0,8}(\d+)', prose)]
+        if want:
+            claims = [int(want.group(1))]
         if claims and rr.returncode not in claims:
             return ['声明退出码 %s，实测 %d（marker=%d）' % (claims, rr.returncode, blk['start'])]
     return []
