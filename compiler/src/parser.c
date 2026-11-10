@@ -373,6 +373,10 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     while (kcur(p, 0, MTC_AT)) append(&annots, &atail, parse_annot_use(p));
 
     const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    /* 记录**是否显式写了访问修饰符**：parse_access 无修饰符时返回默认值，
+     * 与显式 `private` 无法区分（下面 override 要按「显式非 public」报错） */
+    int had_acc = kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) ||
+                  kcur(p, 0, MTC_KW_SELF);
     enum mc_access access = parse_access(p);
     int is_final = 0, is_abstract = 0;
     if (kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); }
@@ -382,6 +386,15 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 
     /* override <iface>::<method> <ret> <name>(params) {} */
     if (kcur(p, 0, MTC_KW_OVERRIDE)) {
+        /* `mc_override` 结构体没有访问/性质字段 ⇒ 此前这些修饰符被**静默丢弃**
+         * 规范 §7.5：override **继承接口方法的 public 权限** ⇒ 显式非 public 是错误；
+         * `final`/`abstract` 在 override 上也无意义（目标的可覆写性由接口声明决定） */
+        if (had_acc && access != MA_PUBLIC)
+            set_err("override must be 'public' (it inherits the interface method's public access)");
+        if (is_final)
+            set_err("override cannot be 'final' (whether the method may be overridden is decided by its target declaration)");
+        if (is_abstract)
+            set_err("override cannot be 'abstract'");
         adv(p);
         struct mc_override *o = (struct mc_override *)mk(MCN_OVERRIDE, loc);
         /* `override Iface::m` 或 `override ns::Iface::m`（规范 4.2 限定名）
