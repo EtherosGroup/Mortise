@@ -1,0 +1,11 @@
+/* 消费方：使用**库已预编译**的 Holder<Base>（类作类型实参）⇒ 应编译、链接、运行成功
+ * 期望 exit 2（h.v.id = 1，useBase(h.v) = 1） */
+package demo.lib;
+import demo.lib.libgc::*;
+
+s32 main(char** args) {
+    Holder<Base> h = new Holder<Base>(new Base());
+    s32 a = h.v.id;
+    s32 b = useBase(h.v);
+    return a + b;
+}

@@ -1100,14 +1100,25 @@ static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name)
     return NULL;
 }
 
-/* 泛型实例化键：源码名 + `$` + 各实参的 mangle（数组 `A` / 指针 `P` / 引用 `R`），
- * 与 `codegen.c` 的 `mangle_type_into` **逐字一致** —— 库元数据里的实例化类
- * （如 `Holder$As32`）就是按这个规则命名的。用于消费侧直接取用库**已预编译**的实例化 */
+/* 泛型实例化键：用于消费侧在库元数据里查找**已预编译**的实例化
+ *
+ * 命名规则必须与**生产侧构造实例类名**的那条路径一致 —— 即 `codegen.c` 的
+ * `mangle_ident_into`（`mangle_class_name` 用它拼类名），而**不是**
+ * `mangle_type_into`（那条只用于元数据里的**源码名**，例如字段类型）
+ * 差别在类实参：生产侧写**限定身份**（`Holder$demo$two$ltwo$Base`），
+ * 早先这里取源码名（`Holder$Base`）⇒ 库明明预编译过也查不到，报
+ * 「library was compiled without this instantiation」
+ * 故此处对「已解析的类」同样取 `resolved->symname` */
 static void mangle_inst_key(const struct mc_type *t, char *buf, int n)
 {
     if (!t) { snprintf(buf, n, "void"); return; }
     if (t->tkind == MT_PRIMARY) {
-        snprintf(buf, n, "%s", t->name ? t->name : "?");
+        /* 类实参用**限定身份**（与生产侧 mangle_ident_into 一致）；泛型实例本身仍用源码名，
+         * 其类型实参在下面递归处理 */
+        const char *base = (!t->generics && t->resolved && t->resolved->symname)
+                         ? t->resolved->symname
+                         : (t->name ? t->name : "?");
+        snprintf(buf, n, "%s", base);
         if (t->generics)
             for (const struct mc_node *a = t->generics->params; a; a = a->next) {
                 char tmp[256];

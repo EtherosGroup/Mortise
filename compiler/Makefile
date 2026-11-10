@@ -277,6 +277,20 @@ test-lib: $(BIN)
 	    if [ "$$gotga" = "$$wantga" ]; then echo "PASS(lib): 库**预编译**的泛型实例化可被消费（Holder<s32[]>，exit $$gotga）"; \
 	    else echo "FAIL(lib): 泛型实例化消费 exit $$gotga, want $$wantga"; fail=1; fi; \
 	  fi; \
+	  mkdir -p build/libgc; \
+	  $(BIN) --obj tests/lib/lib_generic_class.mortise -o build/libgc/lib.o || { echo "FAIL(lib): emit generic-class lib"; fail=1; }; \
+	  $(BIN) --obj --lib build/libgc/lib.o tests/lib/app_generic_class.mortise -o build/libgc/app.o \
+	    || { echo "FAIL(lib): 类作类型实参的跨库实例不可用（P0 回归）"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libgc/app.elf build/libgc/app.o build/libgc/lib.o 2>/dev/null \
+	      && ./build/libgc/app.elf > /dev/null 2>&1; gotgc=$$?; \
+	    wantgc=$$(cat tests/lib/app_generic_class.exit); \
+	    if [ "$$gotgc" = "$$wantgc" ]; then echo "PASS(lib): 类作类型实参的库预编译实例可被消费（exit $$gotgc）"; \
+	    else echo "FAIL(lib): 泛型类实参 exit $$gotgc, want $$wantgc"; fail=1; fi; \
+	  fi; \
+	  printf 'package demo.lib;\nimport demo.lib.libgc::*;\nclass Mine { public s32 x; public Mine() { this.x = 1; } }\ns32 main(char** args) { Holder<Mine> h = new Holder<Mine>(new Mine()); return h.v.x; }\n' > build/libgc_neg.mortise; \
+	  $(BIN) --check --lib build/libgc/lib.o build/libgc_neg.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
+	    && echo "PASS(lib): 库未预编译的实参仍被拒绝（Holder<Mine>）" || { echo "FAIL(lib): 未预编译实例未被拒"; fail=1; }; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \
