@@ -1,0 +1,2 @@
+sema error: line 2 col 19: abstract method 'm' must not have a body
+semantic check failed: 1 error(s)

@@ -367,17 +367,21 @@ static void check_final_override(struct mc_sema *s, struct mc_class *c)
 {
     if (!c->parent) return;
     for (const struct mc_node *m = c->members; m; m = m->next) {
-        if (m->kind != MCN_METHOD) continue;
-        struct mc_member *mm = (struct mc_member *)m;
-        if (!mm->name) continue;
+        /* `override A::m` 形式是 MCN_OVERRIDE（独立结构体），此前这里只看
+         * MCN_METHOD ⇒ `class B extends A { override A::m m() }` 能绕过 final 检查 */
+        if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+        const char *mn = (m->kind == MCN_OVERRIDE)
+                             ? ((const struct mc_override *)m)->name
+                             : ((const struct mc_member *)m)->name;
+        if (!mn) continue;
         for (const struct mc_class *k = class_parent(s, c); k;
              k = class_parent(s, k)) {
             for (const struct mc_node *q = k->members; q; q = q->next) {
                 if (q->kind != MCN_METHOD) continue;
                 struct mc_member *om = (struct mc_member *)q;
-                if (om->name && om->is_final && strcmp(om->name, mm->name) == 0)
-                    sema_err(s, mm->base.loc, "cannot override 'final' method '%s' of class '%s'",
-                             mm->name, k->name);
+                if (om->name && om->is_final && strcmp(om->name, mn) == 0)
+                    sema_err(s, m->loc, "cannot override 'final' method '%s' of class '%s'",
+                             mn, k->name);
             }
         }
     }
@@ -3788,6 +3792,22 @@ static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_me
 
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
+    /* 抽象方法的**自身**校验（check_abstract_impls 只看祖先链）：
+     *   - 只有 `abstract class` 才能含抽象方法；普通类含抽象方法此前能通过，
+     *     实例化后虚表槽为 0，调用即 SIGSEGV（实测 `class A { abstract m(); }
+     *     A a = new A(); a.m();` ⇒ rc=139）
+     *   - 规范 §7.3：抽象方法**父类不提供实现体** ⇒ 带体是错误（体被静默忽略） */
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_METHOD) continue;
+        struct mc_member *mm = (struct mc_member *)m;
+        if (!mm->is_abstract) continue;
+        if (mm->body)
+            sema_err(s, m->loc, "abstract method '%s' must not have a body", mm->name);
+        if (c->ckind == MCK_CLASS)
+            sema_err(s, m->loc,
+                     "class '%s' has abstract method '%s' and must be declared 'abstract'",
+                     c->name, mm->name);
+    }
     /* 规范 7.4 的枚举产生式没有类型参数：`enum E<T>` 不应被接受
      * （此前 parser 允许、sema 也没拦，`enum Box<T> {...}` 静默通过） */
     if (c->ckind == MCK_ENUM && c->generics)
