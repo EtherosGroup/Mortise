@@ -119,6 +119,7 @@ struct mc_sema {
     const struct mc_node *cur_body; /* 当前函数体（数组所有权分析用） */
     struct unit_ctx *units;       /* 各输入文件的 package/namespace/import 上下文 */
     struct unit_ctx *uctx;        /* 当前正在检查的文件（按顶层项切换） */
+    int depth;                    /* 递归深度（check_expr/check_stmt）：超限报错而非爆栈 */
     int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
 };
 
@@ -2129,6 +2130,10 @@ static int temp_own_field_dangles(struct mc_sema *s, const struct mc_node *obj,
 
 static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n);
 static void check_stmt(struct mc_sema *s, struct mc_node *n);
+static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n);
+static void check_stmt_inner(struct mc_sema *s, struct mc_node *n);
+/* 递归深度上限（同 parser）：超限报错而非爆栈 */
+#define MC_SEMA_MAX_DEPTH 4096
 static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts);
 /* 构造器的 super 规则（§7.10）：必须在字段初始化式**插入之前**调用 ——
  * 合成 `this.<字段> = <初值>;` 会前插到 `super(...)` 之前，若此时才查
@@ -2748,6 +2753,19 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
 static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return NULL;
+    if (s->depth >= MC_SEMA_MAX_DEPTH) {
+        sema_err(s, n->loc, "expression nesting too deep (limit %d)", MC_SEMA_MAX_DEPTH);
+        return NULL;
+    }
+    s->depth++;
+    struct mc_type *r = check_expr_inner(s, n);
+    s->depth--;
+    return r;
+}
+
+static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return NULL;
     switch (n->kind) {
         case MCN_INT_LIT:   return mk_primary("s32");
         case MCN_FLOAT_LIT: return mk_primary("f64");
@@ -3201,6 +3219,18 @@ static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts)
 }
 
 static void check_stmt(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return;
+    if (s->depth >= MC_SEMA_MAX_DEPTH) {
+        sema_err(s, n->loc, "statement nesting too deep (limit %d)", MC_SEMA_MAX_DEPTH);
+        return;
+    }
+    s->depth++;
+    check_stmt_inner(s, n);
+    s->depth--;
+}
+
+static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return;
     switch (n->kind) {

@@ -759,6 +759,24 @@ test-cli: $(BIN)
 	  echo "$$outn" | grep -q "cannot resolve class in 'new s32'" && [ "$$rcn" != "0" ] \
 	    && echo "PASS(cli): new 基本类型（非类）⇒ 码生期明确报错" \
 	    || { echo "FAIL(cli): new 基本类型未明确报错（rc=$$rcn）"; fail=1; }; \
+	# ---- 递归深度守卫：超深嵌套给干净错误（不是 SIGSEGV） ---- \
+	  mkdir -p build/deep; \
+	  P=$$(printf '(%.0s' $$(seq 1 50000)); Q=$$(printf ')%.0s' $$(seq 1 50000)); \
+	  printf 'package d.dp;\ns32 main() { s32 x = %s1%s; return x; }\n' "$$P" "$$Q" > build/deep/paren.mortise; \
+	  $(BIN) --check build/deep/paren.mortise >/dev/null 2>&1; rcd=$$?; \
+	  $(BIN) --check build/deep/paren.mortise 2>&1 | grep -q 'expression nesting too deep' \
+	    && [ "$$rcd" = "1" ] && echo "PASS(cli): 5 万层括号 ⇒ 干净报错（不段错误）" \
+	    || { echo "FAIL(cli): 深层括号未干净报错（rc=$$rcd）"; fail=1; }; \
+	  B=$$(printf '{%.0s' $$(seq 1 20000)); E=$$(printf '}%.0s' $$(seq 1 20000)); \
+	  printf 'package d.db;\ns32 main() { %ss32 x = 1; return x;%s }\n' "$$B" "$$E" > build/deep/blk.mortise; \
+	  $(BIN) --emit build/deep/blk.mortise >/dev/null 2>&1; rcb=$$?; \
+	  $(BIN) --emit build/deep/blk.mortise 2>&1 | grep -q 'statement nesting too deep' \
+	    && [ "$$rcb" = "1" ] && echo "PASS(cli): 2 万层嵌套块 --emit ⇒ 干净报错" \
+	    || { echo "FAIL(cli): 深块未干净报错（rc=$$rcb）"; fail=1; }; \
+	  { echo 'package d.da;'; echo -n 's32 main() { s32 x = 1'; seq 1 20000 | sed 's/^/+1/' | tr -d '\n'; echo '; return x; }'; } > build/deep/add.mortise; \
+	  $(BIN) --check build/deep/add.mortise 2>&1 | grep -q 'expression nesting too deep (limit' \
+	    && echo "PASS(cli): 超长加法链 ⇒ 语义阶段深度守卫报错" \
+	    || { echo "FAIL(cli): 超长加法链未报错"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

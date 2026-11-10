@@ -101,7 +101,8 @@ static char **append_str(char **arr, int *n, const char *s)
 }
 
 /* ---------- token 访问 ---------- */
-struct mc_parser { const mc_token *toks; int ntok, idx; int pending_gt; };   /* pending_gt：`>>` 欠下的一个 `>` */
+struct mc_parser { const mc_token *toks; int ntok, idx; int pending_gt;
+                    int depth; };   /* 递归深度（表达式/语句/类型）：超限报错而非爆栈 */   /* pending_gt：`>>` 欠下的一个 `>` */
 
 static const mc_token *ptok(const struct mc_parser *p, int off)
 { int i = p->idx + off; return (i >= 0 && i < p->ntok) ? &p->toks[i] : NULL; }
@@ -133,6 +134,12 @@ static int expect_punct(struct mc_parser *p, enum mc_punct_op op)
 
 /* ---------- 前向声明 ---------- */
 static struct mc_type *parse_type(struct mc_parser *p);
+static struct mc_type *parse_type_inner(struct mc_parser *p);
+static struct mc_node *parse_stmt_inner(struct mc_parser *p);
+
+/* 递归深度上限：parser 每层栈帧不大，但 3~4 万层嵌套仍会爆栈（实测 4 万层括号
+ * ⇒ SIGSEGV）。取 4096 层作为上限，正常程序远达不到 */
+#define MC_PARSE_MAX_DEPTH 4096
 static struct mc_node *parse_stmt(struct mc_parser *p);
 static struct mc_node *parse_expr(struct mc_parser *p);
 
@@ -179,6 +186,15 @@ static int type_name_token(const mc_token *t)
 static struct mc_generics *parse_generics_if(struct mc_parser *p);
 
 static struct mc_type *parse_type(struct mc_parser *p)
+{
+    if (p->depth >= MC_PARSE_MAX_DEPTH) { set_err("type nesting too deep"); return NULL; }
+    p->depth++;
+    struct mc_type *r = parse_type_inner(p);
+    p->depth--;
+    return r;
+}
+
+static struct mc_type *parse_type_inner(struct mc_parser *p)
 {
     struct mc_type *ty = NULL;
     const mc_token *t = cur(p);
@@ -819,6 +835,15 @@ static struct mc_node *parse_try(struct mc_parser *p)
 
 static struct mc_node *parse_stmt(struct mc_parser *p)
 {
+    if (p->depth >= MC_PARSE_MAX_DEPTH) { set_err("statement nesting too deep"); return NULL; }
+    p->depth++;
+    struct mc_node *r = parse_stmt_inner(p);
+    p->depth--;
+    return r;
+}
+
+static struct mc_node *parse_stmt_inner(struct mc_parser *p)
+{
     const mc_token *t = cur(p);
     if (!t || t->kind == MTC_EOF) return NULL;
     switch (t->kind) {
@@ -1133,7 +1158,14 @@ static struct mc_node *parse_assign(struct mc_parser *p)
     }
     return lhs;
 }
-static struct mc_node *parse_expr(struct mc_parser *p) { return parse_assign(p); }
+static struct mc_node *parse_expr(struct mc_parser *p)
+{
+    if (p->depth >= MC_PARSE_MAX_DEPTH) { set_err("expression nesting too deep"); return NULL; }
+    p->depth++;
+    struct mc_node *r = parse_assign(p);
+    p->depth--;
+    return r;
+}
 
 /* ---------- import ---------- */
 static struct mc_node *parse_import(struct mc_parser *p)

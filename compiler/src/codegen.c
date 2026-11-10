@@ -1375,6 +1375,7 @@ struct cg_func {
     struct cg_fin *fins;   /* 待执行 finally 栈（见 cg_fin） */
     int fin_depth;         /* 当前 finally 栈深度（循环入口快照用） */
     const struct mc_type *ret; /* 本函数返回类型（浮点返回宽度转换用） */
+    int depth;             /* 递归深度（gen_expr/gen_stmt）：超限报错而非爆栈 */
     struct buf land;       /* try 落地 handler 缓冲区（函数尾发射） */
 };
 
@@ -2419,6 +2420,10 @@ static const char *resolve_type_param_bound(struct cg_func *f, const char *name)
 
 
 static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n);
+static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_node *n);
+static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_node *n);
+/* 递归深度上限：码生每层栈帧较大（实测 2 万层嵌套块 --emit ⇒ SIGSEGV）⇒ 取 2048 */
+#define MC_CG_MAX_DEPTH 2048
 static int int_name_is_signed(const char *n);
 static int expr_int_width(struct cg_func *f, const struct mc_node *n);
 static int expr_unsigned(struct cg_func *f, const struct mc_node *n);
@@ -3128,6 +3133,19 @@ static int emit_user_conv(struct buf *b, struct cg_func *f, const struct mc_node
 
 /* 生成表达式，结果在 eax */
 static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
+{
+    if (!n) return;
+    if (f->depth >= MC_CG_MAX_DEPTH) {
+        fprintf(stderr, "codegen error: expression nesting too deep (limit %d)\n", MC_CG_MAX_DEPTH);
+        g_cg_error = 1;
+        return;
+    }
+    f->depth++;
+    gen_expr_inner(b, f, n);
+    f->depth--;
+}
+
+static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_node *n)
 {
     if (!n) return;
     switch (n->kind) {
@@ -4470,6 +4488,19 @@ static void loop_restore(struct buf *b, struct cg_loop *l)
 
 /* 生成语句 */
 static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
+{
+    if (!n) return;
+    if (f->depth >= MC_CG_MAX_DEPTH) {
+        fprintf(stderr, "codegen error: statement nesting too deep (limit %d)\n", MC_CG_MAX_DEPTH);
+        g_cg_error = 1;
+        return;
+    }
+    f->depth++;
+    gen_stmt_inner(b, f, n);
+    f->depth--;
+}
+
+static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_node *n)
 {
     if (!n) return;
     switch (n->kind) {
