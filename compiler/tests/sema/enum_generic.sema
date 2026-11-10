@@ -1,0 +1,2 @@
+sema error: line 2 col 0: enum 'Box' cannot declare type parameters (spec §7.4)
+semantic check failed: 1 error(s)

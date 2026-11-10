@@ -3779,6 +3779,10 @@ static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_me
 
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
+    /* 规范 7.4 的枚举产生式没有类型参数：`enum E<T>` 不应被接受
+     * （此前 parser 允许、sema 也没拦，`enum Box<T> {...}` 静默通过） */
+    if (c->ckind == MCK_ENUM && c->generics)
+        sema_err(s, c->base.loc, "enum '%s' cannot declare type parameters (spec §7.4)", c->name);
     check_member_uniqueness(s, c);
     if (c->ckind == MCK_ENUM) prepare_enum(s, c);   /* 常量取值 + 合成 __value 字段与 transform */
     /* 泛型参数：设置类型参数作用域，验证约束存在 */
