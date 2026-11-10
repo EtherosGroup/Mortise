@@ -390,13 +390,31 @@ static void check_final_override(struct mc_sema *s, struct mc_class *c)
 /* 覆写（同名方法）必须签名一致（规范 7.5/7.10 的 Java 式覆写）
  * 虚表槽是**按方法名**分配的：同名不同签名会让子类方法静默劫持槽位 ——
  * `A a = new B(); a.f(5)` 会分派到 `B.f(s32,s32)`（第二个实参是垃圾值），结果静默错误 */
+/* 在接口（含其**父接口**，父接口存放在接口自己的 implements 列表里）里按名字找方法
+ * `override AB::a` 的目标 a 可能声明在 AB 的父接口 A 中 —— 只看直接 implements 会误报 */
+static const struct mc_member *find_iface_method_deep(const struct mc_sema *s, struct mc_class *ic,
+                                                     const char *name, int depth)
+{
+    if (!ic || !name || depth > 16) return NULL;
+    for (const struct mc_node *q = ic->members; q; q = q->next)
+        if (q->kind == MCN_METHOD && ((struct mc_member *)q)->name &&
+            strcmp(((struct mc_member *)q)->name, name) == 0)
+            return (const struct mc_member *)q;
+    for (const struct mc_node *p = ic->implements; p; p = p->next) {
+        struct mc_class *pc = class_of_iface_ref((struct mc_sema *)s, p);
+        const struct mc_member *hit = find_iface_method_deep(s, pc, name, depth + 1);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
 static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
 {
     for (const struct mc_node *m = c->members; m; m = m->next) {
         if (m->kind != MCN_METHOD) continue;
         struct mc_member *mm = (struct mc_member *)m;
         if (!mm->name || mm->is_abstract) continue;
-        /* 收集**祖先**（类链）里的同名方法：从父类开始 —— 同类内的同名方法由 check_member_uniqueness
+        /* 收集**祖先**（类链）里的同名方法：从父类开始 —— 同类内的同名方法由 check_memb
          * 报「重名」，在这里再报一次会给出误导性的「overrides an inherited method」 */
         for (const struct mc_class *k = class_parent(s, c); k; k = class_parent(s, k)) {
             for (const struct mc_node *q = k->members; q; q = q->next) {
@@ -422,9 +440,13 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
                         break;
                     }
                 }
+                /* 返回类型也必须一致：否则虚表按名字分派会让调用方按错类型解释返回值 */
+                if (!type_eq(mm->type, om->type))
+                    sema_err(s, mm->base.loc,
+                             "method '%s' overrides an inherited method with a different return type", mm->name);
             }
         }
-        /* 接口方法（含接口 extends 链） */
+        /* 接口方法（含接口 extends 链）：数量、参数类型、返回类型都要一致 */
         for (const struct mc_class *k = c; k; k = class_parent(s, k)) {
             for (const struct mc_node *im = k->implements; im; im = im->next) {
                 const char *inm = ((const struct mc_ident *)im)->name;
@@ -437,14 +459,86 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
                         int n1 = 0, n2 = 0;
                         for (const struct mc_node *p = mm->params; p; p = p->next) n1++;
                         for (const struct mc_node *p = om->params; p; p = p->next) n2++;
-                        if (n1 != n2)
+                        if (n1 != n2) {
                             sema_err(s, mm->base.loc,
                                      "method '%s' does not match interface method '%s::%s' (parameter count %d vs %d)",
                                      mm->name, inm, om->name, n1, n2);
+                            continue;
+                        }
+                        const struct mc_node *p1 = mm->params, *p2 = om->params;
+                        for (; p1 && p2; p1 = p1->next, p2 = p2->next) {
+                            if (!type_eq(((struct mc_param *)p1)->type, ((struct mc_param *)p2)->type)) {
+                                sema_err(s, mm->base.loc,
+                                         "method '%s' does not match interface method '%s::%s' (parameter types differ)",
+                                         mm->name, inm, om->name);
+                                break;
+                            }
+                        }
+                        if (!type_eq(mm->type, om->type))
+                            sema_err(s, mm->base.loc,
+                                     "method '%s' does not match interface method '%s::%s' (return type differs)",
+                                     mm->name, inm, om->name);
                     }
                 }
             }
         }
+    }
+
+    /* `override I::m` 形式（`MCN_OVERRIDE` 是独立结构体，不能被上面的 MCN_METHOD 循环覆盖）：
+     * 目标方法必须**存在**（此前 `override I::n` 静默通过），且签名/返回类型一致
+     * （此前 `override I::m` 多写/少写参数都静默通过） */
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_OVERRIDE) continue;
+        struct mc_override *ov = (struct mc_override *)m;
+        if (!ov->name && !ov->iface_method) continue;
+        const struct mc_member *target = NULL;
+        const char *tname = NULL;
+        for (const struct mc_class *k = c; k && !target; k = class_parent(s, k)) {
+            for (const struct mc_node *im = k->implements; im && !target; im = im->next) {
+                struct mc_class *ic = class_of_iface_ref(s, im);
+                target = find_iface_method_deep(s, ic, ov->iface_method, 0);
+                if (target) tname = ic->name;
+            }
+        }
+        if (!target) {
+            /* 扩展写法 `override <基类>::m`：祖先类的方法也可作为目标 */
+            for (const struct mc_class *k = class_parent(s, c); k && !target; k = class_parent(s, k)) {
+                for (const struct mc_node *q = k->members; q; q = q->next) {
+                    if (q->kind != MCN_METHOD) continue;
+                    struct mc_member *om = (struct mc_member *)q;
+                    if (om->name && ov->iface_method && strcmp(om->name, ov->iface_method) == 0) {
+                        target = om; tname = k->name;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!target) {
+            sema_err(s, m->loc,
+                     "override target '%s' not found in implemented interfaces or ancestor classes",
+                     ov->iface_method ? ov->iface_method : (ov->name ? ov->name : "?"));
+            continue;
+        }
+        int n1 = 0, n2 = 0;
+        for (const struct mc_node *p = ov->params; p; p = p->next) n1++;
+        for (const struct mc_node *p = target->params; p; p = p->next) n2++;
+        if (n1 != n2) {
+            sema_err(s, m->loc,
+                     "override of '%s::%s' has different parameter count (%d vs %d)",
+                     tname, target->name, n1, n2);
+            continue;
+        }
+        const struct mc_node *p1 = ov->params, *p2 = target->params;
+        for (; p1 && p2; p1 = p1->next, p2 = p2->next) {
+            if (!type_eq(((struct mc_param *)p1)->type, ((struct mc_param *)p2)->type)) {
+                sema_err(s, m->loc, "override of '%s::%s' has different parameter types",
+                         tname, target->name);
+                break;
+            }
+        }
+        if (!type_eq(ov->type, target->type))
+            sema_err(s, m->loc, "override of '%s::%s' has a different return type",
+                     tname, target->name);
     }
 }
 

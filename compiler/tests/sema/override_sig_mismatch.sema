@@ -1,0 +1,2 @@
+sema error: line 3 col 38: override of 'I::m' has different parameter count (1 vs 0)
+semantic check failed: 1 error(s)

@@ -1,0 +1,6 @@
+package e;
+interface I { s32 m(); }
+class C implements I { public C() { } public override I::m s64 m() { return 1; } }
+class A { public s32 f() { return 1; } }
+class B extends A { public s64 f() { return 2; } }
+s32 main() { return 0; }

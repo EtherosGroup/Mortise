@@ -1,0 +1,2 @@
+sema error: line 3 col 38: override target 'n' not found in implemented interfaces or ancestor classes
+semantic check failed: 1 error(s)
