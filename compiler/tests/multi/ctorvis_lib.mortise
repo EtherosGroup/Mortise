@@ -1,0 +1,9 @@
+/* 构造器可见性（规范 §6.2 的四级修饰符同样作用于构造器）：
+ * public = 任意文件；无修饰符 = 同 package；private = 同 namespace；self = 同文件 */
+package demo.cv;
+namespace util;
+
+public class Pub { public s32 v; public Pub(s32 x) { this.v = x; } }
+public class Pkg { public s32 v; Pkg(s32 x) { this.v = x; } }
+public class Priv { public s32 v; private Priv(s32 x) { this.v = x; } }
+public class Slf { public s32 v; self Slf(s32 x) { this.v = x; } }

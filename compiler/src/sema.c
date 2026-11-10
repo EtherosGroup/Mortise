@@ -2738,7 +2738,13 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 sema_err(s, c->fn->loc, "constructor of class '%s' is not accessible from this file%s",
                          cc->name, member_vis_hint(s, cc, cc->name));
             struct mc_node *cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
-            check_call_args(s, cparams, c->args, c->fn->loc, NULL, NULL);
+            /* 不可访问时只保留那一条诊断（`super(...)` 分支已是同样处理）：不再做
+             * 签名对比，避免「function expects 0 argument(s)」这类连带噪音 */
+            if (ctor_hidden) {
+                for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
+            } else {
+                check_call_args(s, cparams, c->args, c->fn->loc, NULL, NULL);
+            }
             c->resolved_decl = sym->node;      /* codegen：构造调用（发射该类的符号名） */
             /* 构造调用表达式的类型必须带**类身份**：否则 `beta::Item b = alpha::Item(3);`
              * 会因为两侧源码名都是 Item 而被判为兼容（H5） */
@@ -2883,7 +2889,11 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 sema_err(s, fn->loc, "constructor of class '%s' is not accessible from this file%s",
                          cc->name, member_vis_hint(s, cc, cc->name));
             struct mc_node *cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
-            check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
+            if (ctor_hidden) {
+                for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
+            } else {
+                check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
+            }
             c->resolved_decl = sym->node;
             struct mc_type *rt2 = mk_primary(nm->name);
             rt2->resolved = cc;
@@ -3305,6 +3315,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             resolve_type(s, t);
             /* 构造器形参按值接收所有权 → 实参按 place move 记账（与码生一致） */
             struct mc_node *cparams = NULL;
+            int ctor_inaccessible = 0;   /* 构造器因可见性不可用：抑制误导性的实参计数诊断 */
             const struct mc_node *gparams = NULL, *gargs = NULL;
             if (t && t->tkind == MT_PRIMARY && t->name && !is_basic_name(t->name)) {
                 struct mc_sym *cs = class_sym_of_type(s, t);
@@ -3325,9 +3336,11 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     {
                         int ctor_hidden = 0;
                         struct mc_node *ctor = find_ctor(s, cc, &ctor_hidden);
-                        if (ctor_hidden)
+                        if (ctor_hidden) {
+                            ctor_inaccessible = 1;
                             sema_err(s, x->base.loc, "constructor of class '%s' is not accessible from this file%s",
                                      cc->name, member_vis_hint(s, cc, cc->name));
+                        }
                         cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
                     }
                     if (t->generics && cc->generics) { gparams = cc->generics->params; gargs = t->generics->params; }
@@ -3336,8 +3349,14 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             /* 构造器实参：数量/类型/借用/所有权移动统一按函数调用检查
              * （零参构造器 `new T()` / `T()` 也在此校验；`new T` 无括号时实参为空） */
             if (t && t->tkind == MT_PRIMARY && !is_basic_name(t->name)) {
-                if (cparams || x->args)
+                /* 构造器不可访问时只保留那一条诊断：此时 cparams 为 NULL（未取用），
+                 * 再走实参计数会附送误导性的「function expects 0 argument(s), got N」
+                 * 实参本身仍然逐个检查（类型/借用错误照常报） */
+                if (ctor_inaccessible) {
+                    for (struct mc_node *a = x->args; a; a = a->next) check_expr(s, a);
+                } else if (cparams || x->args) {
                     check_call_args(s, cparams, x->args, x->base.loc, gparams, gargs);
+                }
             } else if (x->args) {
                 for (struct mc_node *a = x->args; a; a = a->next) check_expr(s, a);
             }

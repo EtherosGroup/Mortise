@@ -1,0 +1,5 @@
+/* 跨 namespace、**同 package**：public 与无修饰符构造器可用；返回 2+3=5 */
+package demo.cv;
+namespace app;
+import demo.cv.util::*;
+s32 main() { Pub p = new Pub(2); Pkg q = new Pkg(3); return p.v + q.v; }
