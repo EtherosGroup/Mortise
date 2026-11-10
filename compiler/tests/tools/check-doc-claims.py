@@ -104,7 +104,15 @@ def check_block(blk, verbose):
             return ['`mortise run` 块编译失败：%s' % (r.stderr.strip().split('\n')[0][:110])]
         os.chmod(elf, 0o755)
         rr = run([elf])
-        prose = '\n'.join(blk['lines'][blk['end'] + 1: blk['end'] + 15])
+        # 正文窗口必须在**下一个围栏**处截止：否则下一块的注释/表格会被误当成本块的声明
+        window = []
+        for l in blk['lines'][blk['end'] + 1:]:
+            if l.startswith('```'):
+                break
+            window.append(l)
+            if len(window) >= 14:
+                break
+        prose = '\n'.join(window)
         claims = [int(x) for x in re.findall(r'退出码[^0-9]{0,8}(\d+)', prose)]
         if claims and rr.returncode not in claims:
             return ['声明退出码 %s，实测 %d（marker=%d）' % (claims, rr.returncode, blk['start'])]
@@ -122,7 +130,12 @@ def main():
         text = open(path, encoding='utf-8').read()
         blocks, lines = parse_blocks(text)
         for blk in blocks:
-            if blk['kind'] not in ('mortise error', 'mortise run'):
+            kind = blk['kind']
+            if kind.startswith('mortise run'):
+                blk['kind'] = 'mortise run'     # 允许 `mortise run exit=N` 这类带标签的块
+            elif kind.startswith('mortise error'):
+                blk['kind'] = 'mortise error'
+            else:
                 continue
             blk['lines'] = lines
             nblocks += 1
