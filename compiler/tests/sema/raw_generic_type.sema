@@ -1,0 +1,4 @@
+sema error: line 3 col 17: generic class 'G' requires type arguments (write 'G<...>')
+sema error: line 4 col 13: generic class 'G' requires type arguments (write 'G<...>')
+sema error: line 4 col 23: generic class 'G' requires type arguments (write 'G<...>')
+semantic check failed: 3 error(s)

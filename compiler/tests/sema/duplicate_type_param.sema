@@ -1,0 +1,2 @@
+sema error: line 2 col 11: duplicate type parameter 'T' in class 'G'
+semantic check failed: 1 error(s)

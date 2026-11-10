@@ -2370,6 +2370,15 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                 else
                     sema_err(s, t->base.loc, "unknown type '%s'%s", t->name, name_hint(s, t->name));
             }
+            else if (!t->generics && ((struct mc_class *)cs->node)->generics) {
+                /* **缺类型实参**的泛型类：`G g;` / `G f;` / `G p;` 此前会被静默接受，
+                 * 而 `T` 在此时完全未绑定（布局/签名无定义）。与「泛型枚举」「泛型基类」
+                 * 同一原则：未定义语义 ⇒ 明确拒绝
+                 * （`new G(...)` 的目标类型也走这里，故要求写 `new G<...>(...)`。） */
+                sema_err(s, t->base.loc,
+                         "generic class '%s' requires type arguments (write '%s<...>')",
+                         t->name, t->name);
+            }
             else if (t->generics) {
                 /* 泛型使用：验证类型参数数量匹配 */
                 int want = 0, got = 0;
@@ -3788,6 +3797,13 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     /* 泛型参数：设置类型参数作用域，验证约束存在 */
     struct mc_node *saved_tp = s->type_params;
     s->type_params = c->generics ? c->generics->params : NULL;
+    /* 重复的类型参数名：`class G<T, T>` 此前静默通过，两个参数无法区分 ⇒ 拒绝 */
+    for (const struct mc_node *p1 = s->type_params; p1; p1 = p1->next)
+        for (const struct mc_node *p2 = p1->next; p2; p2 = p2->next)
+            if (((struct mc_param *)p1)->name && ((struct mc_param *)p2)->name &&
+                strcmp(((struct mc_param *)p1)->name, ((struct mc_param *)p2)->name) == 0)
+                sema_err(s, p2->loc, "duplicate type parameter '%s' in class '%s'",
+                         ((struct mc_param *)p2)->name, c->name);
     for (const struct mc_node *p = s->type_params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
         if (pa->has_bound && pa->type) {
@@ -3855,6 +3871,12 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
         const char *in = ((struct mc_ident *)im)->name;
         struct mc_class *icls = class_of_iface_ref(s, im);
         if (icls) ((struct mc_ident *)im)->iface_resolved = icls;   /* 盖章：codegen 发接口虚表指针 */
+        /* `implements I` 而 I 是泛型接口：`implements I<s32>` 在 parser 就报错，
+         * 裸写会让类型参数丢失 ⇒ 明确拒绝（不静默忽略） */
+        if (icls && icls->generics)
+            sema_err(s, im->loc,
+                     "cannot implement generic interface '%s' (generic interfaces are not supported)",
+                     icls->name);
         if (!icls)
             sema_err(s, im->loc, "unknown interface '%s'%s", in,
                      ((const struct mc_ident *)im)->ns_qual ? " (qualified name did not resolve)"
