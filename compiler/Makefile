@@ -139,6 +139,11 @@ test-asm-parity: $(BIN)
 # 文档里的 ```mortise run 块此前只在 --elf（内置汇编器）上跑过；这里再走 --emit + gcc -c + ld，
 # 两条路径的运行退出码必须一致。无 node 时 SKIP。
 test-docs: $(BIN)
+	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(docs-claims): 没有 python3"; else \
+	  out=$$(python3 tests/tools/check-doc-claims.py 2>&1); rc=$$?; \
+	  echo "$$out" | tail -1; \
+	  [ $$rc = 0 ] || { echo "$$out" | tail -20; echo "FAIL(docs): 文档引用的诊断/退出码与实测不符"; exit 1; }; \
+	  echo "PASS(docs): 文档声明与实测一致（诊断文本/退出码）"; fi
 	@if ! command -v node >/dev/null 2>&1; then echo "SKIP(docs): 没有 node"; exit 0; fi; \
 	out=$$(node ../docs/tools/check-examples.mjs --two-paths 2>&1); rc=$$?; \
 	echo "$$out" | tail -1; \
