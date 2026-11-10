@@ -296,6 +296,20 @@ test-lib: $(BIN)
 	  printf 'package demo.lib;\nimport demo.lib.libgc::*;\nclass Mine { public s32 x; public Mine() { this.x = 1; } }\ns32 main(char** args) { Holder<Mine> h = new Holder<Mine>(new Mine()); return h.v.x; }\n' > build/libgc_neg.mortise; \
 	  $(BIN) --check --lib build/libgc/lib.o build/libgc_neg.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
 	    && echo "PASS(lib): 库未预编译的实参仍被拒绝（Holder<Mine>）" || { echo "FAIL(lib): 未预编译实例未被拒"; fail=1; }; \
+	  mkdir -p build/libderived; \
+	  $(BIN) --obj tests/lib/lib_derived_base.mortise -o build/libderived/base.o || { echo "FAIL(lib): 基础库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libderived/base.o tests/lib/lib_derived_kid.mortise -o build/libderived/kid.o || { echo "FAIL(lib): 派生库构建"; fail=1; }; \
+	  readelf -p .mortise build/libderived/kid.o 2>/dev/null | grep -q 'dep demo.lib.libderived' \
+	    && echo "PASS(lib): 跨库继承的派生库记录 dep（基库）" || { echo "FAIL(lib): 派生库缺 dep 行"; fail=1; }; \
+	  $(BIN) --obj --lib build/libderived/kid.o --libdir build/libderived tests/lib/app_lib_derived.mortise -o build/libderived/app.o \
+	    || { echo "FAIL(lib): 跨库继承消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libderived/app.elf build/libderived/app.o build/libderived/kid.o build/libderived/base.o 2>/dev/null \
+	      && ./build/libderived/app.elf > /dev/null 2>&1; gotd=$$?; \
+	    wantd=$$(cat tests/lib/app_lib_derived.exit); \
+	    if [ "$$gotd" = "$$wantd" ]; then echo "PASS(lib): 跨库继承 + 接口分派（exit $$gotd）"; \
+	    else echo "FAIL(lib): 跨库继承 exit $$gotd, want $$wantd"; fail=1; fi; \
+	  fi; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \
