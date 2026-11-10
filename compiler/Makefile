@@ -417,6 +417,18 @@ test-lib: $(BIN)
 	    if [ "$$gots" = "$$wants" ]; then echo "PASS(lib): 复制类/枚举/transform+from/抽象类 跨库集合（exit $$gots）"; \
 	    else echo "FAIL(lib): 语义边界 exit $$gots, want $$wants"; fail=1; fi; \
 	  fi; \
+	# ---- 跨库形态集合：引用写穿 / final / transform→数组 / Holder<枚举> / 接口返回枚举 ---- \
+	  mkdir -p build/libforms; \
+	  $(BIN) --obj tests/lib/lib_cross_forms.mortise -o build/libforms/lib.o || { echo "FAIL(lib): 形态库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libforms/lib.o tests/lib/app_cross_forms.mortise -o build/libforms/app.o \
+	    || { echo "FAIL(lib): 形态消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libforms/app.elf build/libforms/app.o build/libforms/lib.o 2>/dev/null \
+	      && ./build/libforms/app.elf > /dev/null 2>&1; gotx=$$?; \
+	    wantx=$$(cat tests/lib/app_cross_forms.exit); \
+	    if [ "$$gotx" = "$$wantx" ]; then echo "PASS(lib): 跨库形态集合（exit $$gotx）"; \
+	    else echo "FAIL(lib): 跨库形态 exit $$gotx, want $$wantx"; fail=1; fi; \
+	  fi; \
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----
