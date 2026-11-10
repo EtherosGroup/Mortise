@@ -777,6 +777,22 @@ test-cli: $(BIN)
 	  $(BIN) --check build/deep/add.mortise 2>&1 | grep -q 'expression nesting too deep (limit' \
 	    && echo "PASS(cli): 超长加法链 ⇒ 语义阶段深度守卫报错" \
 	    || { echo "FAIL(cli): 超长加法链未报错"; fail=1; }; \
+	# ---- 定长栈数组规模上限（常量长度 > 1 MiB 报错；运行期长度走堆不受限） ---- \
+	  printf 'package d.sa;\ns32 main() { s32[] a = new s32[1000000000]; return 0; }\n' > build/cli_bigarr.mortise; \
+	  $(BIN) --check build/cli_bigarr.mortise 2>&1 | grep -q 'fixed-size stack array too large' \
+	    && echo "PASS(cli): 定长栈数组 >1MiB ⇒ 明确报错（不再运行期段错误）" \
+	    || { echo "FAIL(cli): 超大定长数组未报错"; fail=1; }; \
+	  printf 'package d.sb;\ns32 main() { s32[] a = new s32[-5]; return 0; }\n' > build/cli_negrr.mortise; \
+	  $(BIN) --check build/cli_negrr.mortise 2>&1 | grep -q 'array size must be non-negative' \
+	    && echo "PASS(cli): 数组负长度 ⇒ 明确报错" || { echo "FAIL(cli): 负长度未报错"; fail=1; }; \
+	  printf 'package d.sc;\ns32 main() { u8[] b = new u8[65536]; s32[] a = new s32[64]; return 0; }\n' > build/cli_okarr.mortise; \
+	  $(BIN) --check build/cli_okarr.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): 合规定长数组（u8[65536]/s32[64]）照常通过" \
+	    || { echo "FAIL(cli): 合规定长数组被误拒"; fail=1; }; \
+	  printf 'package d.sd;\ns32 f(s32 n) { s32[] a = new s32[n]; return 0; }\ns32 main() { return f(1000000); }\n' > build/cli_runarr.mortise; \
+	  $(BIN) --check build/cli_runarr.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): 运行期长度 new s32[n]（堆）不受上限限制" \
+	    || { echo "FAIL(cli): 运行期长度数组被误拒"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

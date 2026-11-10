@@ -3179,6 +3179,27 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 struct mc_type *st = check_expr(s, t->size);
                 if (st && !is_integer_name(st->name))
                     sema_err(s, t->size->loc, "array size must be an integer, got '%s'", type_str(st));
+                /* 定长（常量长度）数组在码生里按**栈帧**分配（`sub rsp, N`）：超大常量
+                 * （如 `new s32[1000000000]`）会让 sub rsp 立即数回绕并**段错误**
+                 * 这里给出可操作错误；运行期长度（`new T[n]`）走堆，不受此限 */
+                long long cnt = 0;
+                if (const_int_value(t->size, &cnt)) {
+                    long long esz = 8;
+                    if (t->elem && t->elem->tkind == MT_PRIMARY && t->elem->name) {
+                        const char *en = t->elem->name;
+                        if (!strcmp(en, "u8") || !strcmp(en, "s8") || !strcmp(en, "char") ||
+                            !strcmp(en, "bool")) esz = 1;
+                        else if (!strcmp(en, "u16") || !strcmp(en, "s16")) esz = 2;
+                        else if (!strcmp(en, "s32") || !strcmp(en, "u32") || !strcmp(en, "f32")) esz = 4;
+                    }
+                    if (cnt < 0)
+                        sema_err(s, t->size->loc, "array size must be non-negative, got %lld", cnt);
+                    else if (cnt > 0 && (unsigned long long)cnt * (unsigned long long)esz > (1ULL << 20))
+                        sema_err(s, t->size->loc,
+                                 "fixed-size stack array too large (%lld elements × %lld bytes > 1 MiB); "
+                                 "use a runtime length 'new T[n]' to allocate on the heap",
+                                 cnt, esz);
+                }
             }
             return t;
         }
