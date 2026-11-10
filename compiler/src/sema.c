@@ -642,6 +642,23 @@ static int is_error_type(struct mc_sema *s, const struct mc_type *t)
     return class_sym_of_type(s, t) == NULL;
 }
 
+/* 引用/指针的**元素类型兼容**：同一类，或「子类/实现类 → 父类/接口」的向上转换
+ * 引用的 ABI 表示都是对象地址，向上转换不需要额外代码；早先这里只认 `type_eq`
+ * ⇒ `AB&` 实参传 `A&` 形参、`Impl&` 传 `I&` 都被拒绝（与 5.2 的 is-a 语义矛盾） */
+static int elem_compatible(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
+{
+    if (!dst || !src) return 0;
+    if (type_eq(dst, src)) return 1;
+    if (is_error_type(s, dst) || is_error_type(s, src)) return 1;
+    if (dst->tkind == MT_PRIMARY && src->tkind == MT_PRIMARY) {
+        if (dst->resolved && src->resolved &&
+            (dst->resolved == src->resolved || type_is_subclass(s, src, dst)))
+            return 1;
+        if (type_is_subclass(s, src, dst)) return 1;
+    }
+    return 0;
+}
+
 static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
 {
     if (is_error_type(s, dst) || is_error_type(s, src)) return 1;   /* 错误类型：不再级联 */
@@ -679,9 +696,13 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
     /* 指针与引用在 ABI 上同为 8 字节地址：允许 T* 与 T& 互相赋值
      * `&x` 的静态形态取决于操作数是否为类实例（类 → T& 借用，基础类型 → T* 取地址），
      * 但二者语义一致（都是指向 x 的非拥有别名），故这里放行 */
+    if (dst->tkind == MT_REF && src->tkind == MT_REF)
+        return elem_compatible(s, dst->elem, src->elem);
+    if (dst->tkind == MT_PTR && src->tkind == MT_PTR)
+        return elem_compatible(s, dst->elem, src->elem);
     if ((dst->tkind == MT_PTR && src->tkind == MT_REF) ||
         (dst->tkind == MT_REF && src->tkind == MT_PTR))
-        return type_eq(dst->elem, src->elem);
+        return elem_compatible(s, dst->elem, src->elem);
     /* 数组与裸指针在 ABI 上同为「元素首地址」：允许互相赋值（C 的数组退化 / 反向视图） */
     if ((dst->tkind == MT_PTR && src->tkind == MT_ARRAY) ||
         (dst->tkind == MT_ARRAY && src->tkind == MT_PTR))

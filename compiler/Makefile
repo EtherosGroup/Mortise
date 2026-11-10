@@ -816,6 +816,14 @@ test-cli: $(BIN)
 	  timeout 3 $(BIN) --obj build/deep/perf.mortise -o build/deep/perf.o >/dev/null 2>&1 \
 	    && echo "PASS(cli): 500 层继承链 --obj 在 3s 内完成（性能护栏）" \
 	    || { echo "FAIL(cli): 500 层继承链 --obj 超过 3s 或失败"; fail=1; }; \
+	# ---- ET_REL 场景：枚举实现接口（.quad 同节引用必须带重定位） ---- \
+	  mkdir -p build/etrel; \
+	  printf 'package d.ei;\ninterface Named { s32 id(); }\nenum Color implements Named { RED, GREEN; public override Named::id s32 id() { return 7; } }\ns32 main() { Color m = Color.GREEN; Named& d = m; return d.id(); }\n' > build/etrel/enum_iface.mortise; \
+	  $(BIN) --obj build/etrel/enum_iface.mortise -o build/etrel/enum_iface.o \
+	    && ld -e _start -o build/etrel/enum_iface.elf build/etrel/enum_iface.o 2>/dev/null \
+	    && ./build/etrel/enum_iface.elf >/dev/null 2>&1; gote=$$?; \
+	  [ "$$gote" = "7" ] && echo "PASS(cli): ET_REL 下枚举实现接口可分派（exit $$gote）" \
+	    || { echo "FAIL(cli): ET_REL 枚举实现接口 exit $$gote（期望 7）"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

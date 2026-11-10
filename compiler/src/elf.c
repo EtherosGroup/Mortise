@@ -539,8 +539,12 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         }
         if (strcmp(toks[0], ".quad") == 0 && nt >= 2) {
             if (isdigit((unsigned char)toks[1][0]) || toks[1][0] == '-') { int64_t v = strtoll(toks[1], NULL, 10); abytes(ab, &v, 8); }
-            else if (c->obj && c->real && !local_same_section(c, toks[1])) {
-                /* 数据里的符号引用（虚表条目）：ET_REL 用 R_X86_64_64 + 重定位 */
+            else if (c->obj) {
+                /* 数据里的符号引用（虚表条目）：ET_REL **必须一律发 R_X86_64_64 重定位**，
+                 * 包括同节（`.data` → `.data`）的引用 —— 同节写「节内偏移」是错的：
+                 * 链接/加载后节基址变化，裸偏移会变成野指针。实测症状：枚举实现接口时
+                 * 单例里的虚表指针存的是 0x60（.data 内偏移），`[VT+16]` 取到 0x70 ⇒
+                 * SIGSEGV（`docs/05` 的「枚举实现接口」示例因此崩溃） */
                 obj_reloc(c, toks[1], R_X86_64_64_, here(c, ab), 0);
                 uint64_t z = 0; abytes(ab, &z, 8);
             } else { uint64_t v = sym_addr(c, toks[1]); abytes(ab, &v, 8); }

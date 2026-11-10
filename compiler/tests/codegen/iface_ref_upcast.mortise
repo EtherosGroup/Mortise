@@ -1,0 +1,36 @@
+/* 引用/指针的**向上转换**（is-a）：
+ *  - `AB&`（扩展接口）传 `A&`/`B&` 形参；
+ *  - `Impl&`（实现类）传 `P&`/`Q&`（两个接口同名方法，同一实现）；
+ * 早先 `type_compatible` 对 MT_REF 只认 type_eq，向上转换被拒（与 5.2 的
+ * is-a 语义矛盾） */
+package doc.cg;
+
+interface A { s32 fa(); }
+interface B { s32 fb(); }
+interface AB extends A, B { s32 fab(); }
+
+class Impl implements AB {
+    public Impl() { }
+    public override A::fa s32 fa() { return 1; }
+    public override B::fb s32 fb() { return 2; }
+    public override AB::fab s32 fab() { return 3; }
+}
+
+interface P { s32 f(); }
+interface Q { s32 f(); }
+class R implements P, Q {
+    public R() { }
+    public override P::f s32 f() { return 7; }
+}
+
+s32 use_a(A& v) { return v.fa(); }
+s32 use_b(B& v) { return v.fb(); }
+s32 use_p(P& v) { return v.f(); }
+s32 use_q(Q& v) { return v.f(); }
+
+s32 main() {
+    AB& x = new Impl();
+    R& r = new R();
+    return x.fab() + use_a(x) + use_b(x) + use_p(r) + use_q(r);
+    /* 3 + 1 + 2 + 7 + 7 = 20 */
+}
