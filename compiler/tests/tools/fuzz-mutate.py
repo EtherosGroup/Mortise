@@ -146,6 +146,8 @@ def main() -> int:
                 with open(out, "wb") as fh:
                     fh.write(m)
                 print(f"FAIL(fuzz): {f} iter={it} rc={rc} → {out}")
+                print(f"  缩减：python3 tests/tools/fuzz-reduce.py {out} --mode {a.mode} "
+                      f"--rc {rc}" + (" --bin " + a.bin if a.bin != "build/mortisec" else ""))
                 if fails >= 20:
                     print("FAIL(fuzz): 失败过多，提前停止"); return 1
     dt = time.time() - t0
