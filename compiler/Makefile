@@ -326,6 +326,38 @@ test-lib: $(BIN)
 	  readelf -p .mortise tests/lib/lib_math_gcc.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter' || { echo "FAIL(libgcc): 元数据不一致"; fail=1; }; \
 	  rm -f tests/lib/lib_math.s tests/lib/lib_runtime_app.s tests/lib/lib_math.o tests/lib/lib_runtime_app.o tests/lib/lib_math_gcc.o tests/lib/lib_runtime_app_gcc.o tests/lib/caller.o tests/lib/libprog.elf tests/lib/libprog2.elf; \
 	fi; \
+	# ---- 多容器混合：.o 依赖 .lib / 同路径不同容器 / 探测优先级 ---- \
+	mkdir -p build/libmix build/libmix2; \
+	  printf 'package demo.mx;\nlibrary namespace mxbase;\npublic s32 f() { return 5; }\n' > build/libmix/base.mortise; \
+	  $(BIN) --obj build/libmix/base.mortise -o build/libmix/mxbase.o || { echo "FAIL(lib): 混合链 base.o"; fail=1; }; \
+	  $(BIN) --shared build/libmix/base.mortise -o build/libmix/mxbase.lib || { echo "FAIL(lib): 混合链 base.lib"; fail=1; }; \
+	  printf 'package demo.ma;\nlibrary namespace mxA;\nimport demo.mx.mxbase::*;\npublic s32 g() { return f() + 1; }\n' > build/libmix/a.mortise; \
+	  $(BIN) --obj --lib build/libmix/mxbase.lib build/libmix/a.mortise -o build/libmix/mxA.o || { echo "FAIL(lib): 混合链 mxA.o（依赖 .lib）"; fail=1; }; \
+	  printf 'package demo.app;\nimport demo.ma.mxA::*;\ns32 main(char** args) { return g(); }\n' > build/libmix/app.mortise; \
+	  $(BIN) --obj --lib build/libmix/mxA.o --libdir build/libmix build/libmix/app.mortise -o build/libmix/app.o \
+	    || { echo "FAIL(lib): 混合链消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libmix/app.elf build/libmix/app.o build/libmix/mxA.o build/libmix/mxbase.o 2>/dev/null \
+	      && ./build/libmix/app.elf > /dev/null 2>&1; gotm=$$?; \
+	    if [ "$$gotm" = "6" ]; then echo "PASS(lib): .o 依赖 .lib 的混合链（exit $$gotm）"; \
+	    else echo "FAIL(lib): 混合链 exit $$gotm（期望 6）"; fail=1; fi; \
+	  fi; \
+	  $(BIN) --check --lib build/libmix/mxbase.o --lib build/libmix/mxbase.lib build/libmix/app.mortise 2>&1 | grep -q 'duplicate external symbol' \
+	    && echo "PASS(lib): 同路径两种容器一起加载 → duplicate external symbol" \
+	    || { echo "FAIL(lib): 同路径不同容器未被拒"; fail=1; }; \
+	  printf 'package demo.mz;\nlibrary namespace mzbase;\npublic s32 f() { return 5; }\n' > build/libmix2/o.mortise; \
+	  printf 'package demo.mz;\nlibrary namespace mzbase;\npublic s32 f() { return 9; }\n' > build/libmix2/l.mortise; \
+	  $(BIN) --obj build/libmix2/o.mortise -o build/libmix2/mzbase.o || { echo "FAIL(lib): 优先级 .o"; fail=1; }; \
+	  $(BIN) --shared build/libmix2/l.mortise -o build/libmix2/mzbase.lib || { echo "FAIL(lib): 优先级 .lib"; fail=1; }; \
+	  printf 'package demo.app;\nimport demo.mz.mzbase::*;\ns32 main(char** args) { return f(); }\n' > build/libmix2/app.mortise; \
+	  $(BIN) --obj --libdir build/libmix2 build/libmix2/app.mortise -o build/libmix2/app.o \
+	    || { echo "FAIL(lib): 优先级消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libmix2/app.elf build/libmix2/app.o build/libmix2/mzbase.o 2>/dev/null \
+	      && ./build/libmix2/app.elf > /dev/null 2>&1; gotp=$$?; \
+	    if [ "$$gotp" = "5" ]; then echo "PASS(lib): 两种容器并存时探测优先 .o（值 5，非 .lib 的 9）"; \
+	    else echo "FAIL(lib): 容器优先级不符（exit $$gotp）"; fail=1; fi; \
+	  fi; \
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----
