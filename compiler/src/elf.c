@@ -647,13 +647,6 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             enc_rm(c, ab, a.reg, &b);
             return;
         }
-        if (b_ok && a.type == OT_MEM && b.type == OT_REG) { /* mov [mem], reg 二义（上方已覆盖），兜底 */
-            int sz = a.size ? a.size : 8;
-            emit_rex(ab, sz == 8, &b, &a);
-            apush(ab, sz == 1 ? 0x88 : 0x89);
-            enc_rm(c, ab, b.reg, &a);
-            return;
-        }
         aerr(e, "unknown mov operands"); return;
     }
     if (strcmp(op, "movzx") == 0) {
@@ -1212,12 +1205,8 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
              * 「节符号 + 加数」引用（与 GNU as 的做法一致）。若把它们当全局导出，
              * 链接多个目标文件时会互相冲突（duplicate symbol） */
             if (y->defined) continue;
-            /* 未定义且未声明 global：只有在被重定位引用时才需要（下面扫描 relocs 补） */
-            int referenced = 0;
-            for (struct areloc *r = c->relocs; r; r = r->next)
-                if (r->sym && strcmp(r->sym, y->name) == 0) { referenced = 1; break; }
-            if (!referenced) continue;
-            y->global = 1;   /* 视作外部符号 */
+            /* 未定义的非全局符号不存在：`.globl` 建的是全局；引用未定义符号时第一遍只记
+             * 重定位（`obj_reloc` 不建 asym），由下方「重定位引用但无 asym」循环补成外部符号 */
         }
         ents[nent].name = y->name; ents[nent].sec = y->sec;
         ents[nent].off = y->addr; ents[nent].defined = y->defined; ents[nent].global = y->global;

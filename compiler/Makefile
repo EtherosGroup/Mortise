@@ -429,6 +429,15 @@ test-asm:
 	    else echo "FAIL(asm): $$f 未被拒绝或报错不符（rc=$$rc）：$$out"; fail=1; fi; \
 	    continue; \
 	  fi; \
+	  if [ -f $$base.obj ]; then \
+	    ./$(HARNESS) --obj $$f build/asm/case.o || { echo "FAIL(asm): $$f 对象模式组装失败"; fail=1; continue; }; \
+	    miss=0; while read -r want; do \
+	      [ -z "$$want" ] && continue; \
+	      readelf -s build/asm/case.o 2>/dev/null | grep -qF "$$want" || { echo "FAIL(asm): $$f 符号表缺「$$want」"; miss=1; }; \
+	    done < $$base.obj; \
+	    [ $$miss = 0 ] && echo "PASS(asm): $$f (对象模式符号表符合预期)" || fail=1; \
+	    continue; \
+	  fi; \
 	  want=$$(cat $$base.exit); \
 	  ./$(HARNESS) $$f build/asm/case.elf || { echo "FAIL(asm): $$f 组装失败"; fail=1; continue; }; \
 	  chmod +x build/asm/case.elf; ./build/asm/case.elf; got=$$?; \
