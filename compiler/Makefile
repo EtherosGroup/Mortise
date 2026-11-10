@@ -448,6 +448,13 @@ test-cli: $(BIN)
 	chmod +x build/cli_ext.elf; ./build/cli_ext.elf; got_ext=$$?; \
 	[ "$$got_ext" = "0" ] && echo "PASS(cli): .mor 扩展名与 .mortise 同规则（doc 01 §2.1）" || { echo "FAIL(cli): .mor 产物 exit $$got_ext"; fail=1; }; \
 	cp tests/codegen/varargs.mortise build/a-b.mortise; \
+	$(BIN) --obj tests/multi/nsclass_fl_a.mortise -o build/flc_a.o \
+	  && $(BIN) --obj tests/multi/nsclass_fl_b.mortise -o build/flc_b.o \
+	  || { echo "FAIL(cli): 文件局部类编译失败"; fail=1; }; \
+	nm build/flc_a.o 2>/dev/null | grep -q 'nsclass_fl_a\$$Local\$$VT' \
+	  && nm build/flc_b.o 2>/dev/null | grep -q 'nsclass_fl_b\$$Local\$$VT' \
+	  && echo "PASS(cli): 文件局部类的符号带文件词干（同名类可共存）" \
+	  || { echo "FAIL(cli): 文件局部类符号未带词干"; fail=1; }; \
 	$(BIN) --emit build/a-b.mortise 2>/dev/null | grep -qF 'a_b$$sum' \
 	  && echo "PASS(cli): 词干里非字母数字 → 换成 _（a-b.mortise 的符号前缀变为 a_b，doc 01 §2.1）" || { echo "FAIL(cli): 词干替换不符"; fail=1; }; \
 	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \

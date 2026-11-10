@@ -1084,8 +1084,11 @@ static void set_decl_namespace(struct mc_sema *s, struct mc_sym *sym, enum mc_ac
     sym->decl_file = u ? u->file : NULL;
     sym->access = access;
     sym->symname = mangle_top(sym->pkg, sym->ns, sym->name);
-    /* 文件局部**函数**加文件名前缀（不同文件可同名共存，规范 5）；`main` 保持裸名（入口） */
-    if (sym->kind == SYM_FUNC && !sym->ns && sym->name && strcmp(sym->name, "main") != 0) {
+    /* 文件局部声明加文件名前缀（不同文件可同名共存，规范 5）；`main` 保持裸名（入口）
+     * **类与函数同规**：无 namespace 的类也是文件局部的，同样会撞符号
+     * （早先只给函数加前缀，故两个文件的同名文件局部类只能报重复声明） */
+    if ((sym->kind == SYM_FUNC || sym->kind == SYM_CLASS) && !sym->ns &&
+        sym->name && strcmp(sym->name, "main") != 0) {
         free((void *)sym->symname);
         sym->symname = filelocal_symname(sym->decl_file, sym->name);
     }

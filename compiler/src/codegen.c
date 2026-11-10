@@ -1439,8 +1439,14 @@ static const struct mc_node *callee_params(struct cg_func *f, const struct mc_ca
         }
         if (ot && ot->tkind == MT_PRIMARY) {
             const char *cn = class_type_name(ot);
+            /* `class_type_name` 返回的是**类身份**（通常是限定符号名），故必须用
+             * `class_key_match`（同时接受源码名与符号名）比较 —— 早先用 `->name`
+             * 直接比：文件局部类加了词干前缀后查不到方法，形参类型丢失
+             * （f32 形参退化成 f64，实参不再 cvtsd2ss，运行值错） */
             if (cn) for (const struct mc_node *n = g_root; n; n = n->next)
-                if (n->kind == MCN_CLASS && strcmp(((struct mc_class *)n)->name, cn) == 0) {
+                if (n->kind == MCN_CLASS &&
+                    class_key_match(((struct mc_class *)n)->name,
+                                    ((struct mc_class *)n)->symname, cn)) {
                     struct mc_class *cl = (struct mc_class *)n;
                     for (const struct mc_node *mm = cl->members; mm; mm = mm->next)
                         if (mm->kind == MCN_METHOD && strcmp(((struct mc_member *)mm)->name, m->name) == 0) {

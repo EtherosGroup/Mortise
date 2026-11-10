@@ -1,2 +1,2 @@
-/* 见 nsclass_fl_a.mortise：第二个文件局部同名类必须报错 */
+/* 见 nsclass_fl_a.mortise：第二个文件局部同名类现在合法（符号带各自文件词干） */
 class Local { }
