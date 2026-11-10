@@ -7,7 +7,9 @@
                                      [--mode emit|elf|check] [--corpus DIR ...]
                                      [--timeout SEC]
 
-- 变异策略：字节级（删除/插入/替换/截断/重复行）—— 主要打词法/语法/错误恢复路径
+- 变异策略：字节级（删除/插入/替换/截断/重复行 —— 主要打词法/语法/错误恢复路径）
+  与 token 级（删/重/换/移 token，把关键字换成别的关键字等 —— 能穿过语法层、
+  打到语义/码生路径）；--strategy bytes|tokens|both（默认 both）
 - 只把「非正常退出」视为问题：正常退出码（0 或 1）都算通过；信号（如 139）
   与超时算失败，失败输入保存到 build/fuzz-fail-<n>.mortise 供复现
 - 默认预算故意小（tests/tools 的冒烟），大规模跑法见 README
@@ -16,6 +18,42 @@ import argparse, os, random, signal, subprocess, sys, time
 
 # 变异字符集：常用标点/括号/运算符/空白（下标 92 是反斜杠）
 MUT_CHARS = b"{}()[];:,.<>+*/=!&|^~%#@ \n" + bytes([92])
+
+
+TOKEN_RE = __import__("re").compile(
+    rb'''\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_]*|[0-9]+\.[0-9]+|[0-9]+|[^\sA-Za-z0-9_"]''',
+    __import__("re").S)
+
+KEYWORDS = [b"class", b"interface", b"enum", b"abstract", b"final", b"copy", b"public",
+            b"private", b"self", b"extends", b"implements", b"override", b"return",
+            b"if", b"else", b"while", b"for", b"foreach", b"try", b"catch", b"throw",
+            b"new", b"null", b"true", b"false", b"s32", b"s64", b"f64", b"void",
+            b"this", b"super", b"final", b"library", b"namespace", b"package", b"import"]
+
+
+def mutate_tokens(data: bytes, rnd: random.Random) -> bytes:
+    """token 级变异：保留整体结构，只做 token 层面的删/重/换/移"""
+    toks = TOKEN_RE.findall(data)
+    if not toks:
+        return mutate(data, rnd)
+    sig = [i for i, tk in enumerate(toks) if not tk.isspace() and not tk.startswith(b"//") and not tk.startswith(b"/*")]
+    if not sig:
+        return mutate(data, rnd)
+    op = rnd.randrange(5)
+    if op == 0:                                  # 删一个 token
+        del toks[rnd.choice(sig)]
+    elif op == 1:                                # 复制一个 token
+        i = rnd.choice(sig); toks.insert(i, toks[i])
+    elif op == 2:                                # 换关键字
+        i = rnd.choice(sig); toks[i] = rnd.choice(KEYWORDS)
+    elif op == 3 and len(sig) > 1:               # 交换相邻 token
+        i = rnd.choice(sig); j = min(i + 1, len(toks) - 1)
+        toks[i], toks[j] = toks[j], toks[i]
+    else:                                        # 换成随机标点/标识符
+        i = rnd.choice(sig)
+        toks[i] = rnd.choice([b"(", b")", b"{", b"}", b";", b",", b".", b":", b"=",
+                              b"<", b">", b"&", b"*", b"x", b"s32"])
+    return b"".join(toks)
 
 
 def mutate(data: bytes, rnd: random.Random) -> bytes:
@@ -49,6 +87,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=["emit", "elf", "check"], default="emit")
     ap.add_argument("--corpus", action="append", default=None)
     ap.add_argument("--timeout", type=float, default=10.0)
+    ap.add_argument("--strategy", choices=["bytes", "tokens", "both"], default="both")
     a = ap.parse_args()
 
     corpus = a.corpus or ["tests/codegen", "tests/sema"]
@@ -70,7 +109,8 @@ def main() -> int:
         except OSError:
             continue
         for it in range(a.iters):
-            m = mutate(data, rnd)
+            use_tokens = a.strategy == "tokens" or (a.strategy == "both" and it % 2 == 1)
+            m = mutate_tokens(data, rnd) if use_tokens else mutate(data, rnd)
             tmp = "build/fuzz-input.mortise"
             with open(tmp, "wb") as fh:
                 fh.write(m)

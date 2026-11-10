@@ -472,7 +472,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 
 不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
-参数 iters / seed / bin 可调规模，bin 传 `build/mortisec-asan` 即用 ASan 构建跑）、`make check-asan`（ASan+UBSan 跑 1404 个输入，含汇编器与库元数据路径）、
+参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑）、`make check-asan`（ASan+UBSan 跑 1404 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑，当前合计 89.4%；不设阈值）。
 
