@@ -1591,6 +1591,26 @@ static int enum_data_arg_ok(struct mc_node *a)
     }
 }
 
+/* 枚举关联数据实参的**字面量类型**（供与构造器形参比较）；不支持/不关心的返回 NULL */
+static struct mc_type *enum_lit_type(struct mc_node *a)
+{
+    if (!a) return NULL;
+    switch (a->kind) {
+        case MCN_INT_LIT: return mk_primary("s32");
+        case MCN_FLOAT_LIT: return mk_primary("f64");
+        case MCN_CHAR_LIT: return mk_primary("char");
+        case MCN_BOOL_LIT: return mk_primary("bool");
+        case MCN_STRING_LIT: {
+            struct mc_type *a2 = (struct mc_type *)calloc(1, sizeof *a2);
+            a2->tkind = MT_ARRAY;
+            a2->elem = mk_primary("char");
+            return a2;
+        }
+        case MCN_UNARY: return enum_lit_type(((struct mc_unary *)a)->operand);
+        default: return NULL;
+    }
+}
+
 /* 枚举类预处理：解析常量的值（显式或自动递增），并合成 `self s32 __value;`
  * 与 `transform s32 { return this.__value; }`，于是 `s32 x = Color.Red;` 走既有的
  * transform 机制即可（无需在码生里为枚举特判转换） */
@@ -1616,6 +1636,21 @@ static void prepare_enum(struct mc_sema *s, struct mc_class *c)
                 if (!enum_data_arg_ok(q))
                     sema_err(s, q->loc,
                              "enum constant '%s' associated data must be compile-time literals", ec->name);
+            /* **实参类型**校验：此前只查数量（注释写着「数量与类型」但只实现了一半）——
+             * `A("str")` 给 `E(s32)` 的构造器能静默通过，运行期把字符串指针截断成 s32 */
+            if (given == want) {
+                struct mc_node *q = ec->value;
+                const struct mc_node *p2 = cparams;
+                for (; q && p2; q = q->next, p2 = p2->next) {
+                    struct mc_type *pt = ((struct mc_param *)p2)->type;
+                    struct mc_type *at = enum_lit_type((struct mc_node *)q);
+                    if (pt && at && !type_compatible(s, pt, at))
+                        sema_err(s, q->loc,
+                                 "enum constant '%s' associated data types do not match the enum constructor "
+                                 "(argument type '%s' vs parameter type '%s')",
+                                 ec->name, type_str(at), type_str(pt));
+                }
+            }
             /* 关联数据常量同样占一个**序值**（Java 语义：每个常量都有序号）。规范 §7.4 未规定该细节，
              * 这里与纯值常量保持一致：无显式值时取 next 并推进 —— 此前数据常量既不写 `__value`
              * 也不推进计数器，后面的纯值常量会少占一个号（复核文档实测） */
