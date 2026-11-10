@@ -429,6 +429,13 @@ test-cli: $(BIN)
 	$(BIN) emit tests/codegen/varargs.mortise | grep -q '_start' || { echo "FAIL(cli): emit"; fail=1; }; \
 	$(BIN) obj tests/lib/lib_math.mortise -o build/cli_lib.o || { echo "FAIL(cli): obj"; fail=1; }; \
 	$(BIN) shared tests/lib/lib_math.mortise -o build/cli_lib.lib || { echo "FAIL(cli): shared"; fail=1; }; \
+	cp tests/codegen/varargs.mortise build/cli_ext.mor; \
+	$(BIN) --elf build/cli_ext.mor -o build/cli_ext.elf || { echo "FAIL(cli): .mor 扩展名"; fail=1; }; \
+	chmod +x build/cli_ext.elf; ./build/cli_ext.elf; got_ext=$$?; \
+	[ "$$got_ext" = "0" ] && echo "PASS(cli): .mor 扩展名与 .mortise 同规则（doc 01 §2.1）" || { echo "FAIL(cli): .mor 产物 exit $$got_ext"; fail=1; }; \
+	cp tests/codegen/varargs.mortise build/a-b.mortise; \
+	$(BIN) --emit build/a-b.mortise 2>/dev/null | grep -qF 'a_b$$sum' \
+	  && echo "PASS(cli): 词干里非字母数字 → 换成 _（a-b.mortise 的符号前缀变为 a_b，doc 01 §2.1）" || { echo "FAIL(cli): 词干替换不符"; fail=1; }; \
 	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \
 	  && echo "PASS(cli): run/iso 明确提示需要 Tenon 工具链（不在本仓库）" || { echo "FAIL(cli): run/iso 报错"; fail=1; }; \
 	$(BIN) -o build/cli_misuse.elf tests/codegen/varargs.mortise 2>&1 | grep -q 'without a mode' \
