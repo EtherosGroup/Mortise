@@ -156,12 +156,16 @@ static int dump_tokens_file(const char *path)
     return 0;
 }
 
-/* 判断文件是否存在且可读 */
+/* 判断路径是否是**普通文件**且可读
+ * 早先只用 `fopen(p, "rb")` 判存在 —— 目录也能打开，于是「按规范路径探测库」会把
+ * 同名目录当成库候选（`import demo.util` 在 cwd 有 `demo/` 时命中 `./demo`），
+ * 随后 mc_lib_load 打印误导性的 `error: not a regular file: './demo'` 并污染 stderr
+ * （多单元用例曾因此失败）。探测只接受普通文件，目录必须当作「不存在」继续往下找 */
 static int file_exists(const char *p)
 {
-    FILE *f = fopen(p, "rb");
-    if (!f) return 0;
-    fclose(f);
+    struct stat st;
+    if (stat(p, &st) != 0) return 0;
+    if (!S_ISREG(st.st_mode)) return 0;
     return 1;
 }
 
@@ -231,6 +235,7 @@ static const char *index_lookup(const char *dir, const char *want)
             if (e->d_name[0] == '.') continue;
             char full[1024], canon[512], err[256];
             snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+            if (!file_exists(full)) continue;   /* 目录/符号链接目标非普通文件：不作库候选 */
             if (mc_lib_read_path(full, canon, sizeof canon, err, sizeof err) != 1) continue;
             ix->paths[ix->n] = strdup(canon);
             ix->files[ix->n] = strdup(full);
@@ -302,6 +307,13 @@ static int load_one(const char *file, const char **libdirs, int nlibdirs, int de
 static int load_library(const char *arg, const char **libdirs, int nlibdirs)
 {
     char cand[1024];
+    /* 显式给出的路径：存在但不是普通文件（目录/设备等）⇒ 精确诊断（不静默）
+     * 「按名字探测」那条路则必须静默跳过目录（见 file_exists 的注释） */
+    struct stat st;
+    if (stat(arg, &st) == 0 && !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "error: not a regular file: '%s'\n", arg);
+        return -1;
+    }
     if (file_exists(arg)) return load_one(arg, libdirs, nlibdirs, 0);
     /* 目录形式：与依赖查找同一套命名规则（`demo.lib.libmath` / `demo/lib/libmath` / `libmath`，
      * 各配 ``/`.o`/`.lib` 三种后缀）——系统库目录里通常只放末段名（如 `libmath.lib`） */
@@ -396,6 +408,7 @@ static int find_source_in_dir(const char *dir, const char *want, char *const *in
         if (!dot || (strcmp(dot, ".mortise") != 0 && strcmp(dot, ".mor") != 0)) continue;
         char full[1024];
         snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        if (!file_exists(full)) continue;   /* 目录（如 `foo.mortise/`）不是源码 */
         int is_input = 0;
         for (int i = 0; i < ninputs; i++) if (strcmp(inputs[i], full) == 0) is_input = 1;
         if (is_input) continue;

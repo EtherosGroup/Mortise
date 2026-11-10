@@ -490,6 +490,16 @@ test-cli: $(BIN)
 	  [ "$$(nm build/gsd.o 2>/dev/null | grep -c 'Holder\$$s32_ctor')" = "1" ] \
 	    && echo "PASS(cli): 合并编译里实例符号只定义一次（单点生成）" \
 	    || { echo "FAIL(cli): 实例符号重复定义"; fail=1; }; \
+	  mkdir -p build/probe/demo; \
+	  printf 'package demo.app;\nimport demo.util::*;\ns32 main(char** args) { return 0; }\n' > build/probe/app.mortise; \
+	  outp=$$(cd build/probe && $(CURDIR)/$(BIN) --check app.mortise 2>&1); \
+	  case "$$outp" in *"not a regular file"*) echo "FAIL(cli): 探测把目录当成库（stderr 污染）"; fail=1;; \
+	    *) echo "PASS(cli): 库探测跳过目录，不污染 stderr";; esac; \
+	  case "$$outp" in *"cannot resolve import"*) echo "PASS(cli): 缺 import 仍给出清晰诊断";; \
+	    *) echo "FAIL(cli): 缺 import 诊断缺失"; fail=1;; esac; \
+	  outp2=$$(cd build/probe && $(CURDIR)/$(BIN) --check --lib ./demo app.mortise 2>&1); \
+	  case "$$outp2" in *"not a regular file"*) echo "PASS(cli): 显式 --lib 传目录 → 精确报 not a regular file";; \
+	    *) echo "FAIL(cli): --lib 传目录未报 not a regular file"; fail=1;; esac; \
 	$(BIN) --emit build/a-b.mortise 2>/dev/null | grep -qF 'a_b$$sum' \
 	  && echo "PASS(cli): 词干里非字母数字 → 换成 _（a-b.mortise 的符号前缀变为 a_b，doc 01 §2.1）" || { echo "FAIL(cli): 词干替换不符"; fail=1; }; \
 	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \
