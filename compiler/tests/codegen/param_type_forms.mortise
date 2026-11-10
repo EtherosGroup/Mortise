@@ -1,0 +1,26 @@
+/* doc 03 §3.3.3 line 359：形参类型可以是**基础类型、类、数组、指针、引用或泛型实例**
+ * 覆盖情况：指针形参在 ctor_arg_once / float_ptr_deref / real_program2 有零散用例，
+ * 但**泛型实例作形参**此前零命中；本夹具把六种形态并列锁定
+ * 注：基础类型引用形参 `s32& r` 读取需显式 `(s32)r`（`return r` 会报
+ *     return type mismatch: expected 's32', got 's32&'）——属文档未写明的退化形态，
+ *     故本夹具用显式转换，不把该限制固化为契约 */
+package doc.t333b;
+class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }
+s32 byBase(s32 x) { return x; }
+s32 byClass(Box<s32> b) { return b.get(); }
+s32 byArray(s32[] a) { return a[0]; }
+s32 byPtr(s32* p) { return *p; }
+s32 byRef(s32& r) { return (s32)r; }
+s32 main()
+{
+    s32 x = 7;
+    Box<s32> b = new Box<s32>(3);
+    s32[] arr = new s32[2];
+    arr[0] = 9;
+    if (byBase(x) != 7) return 1;
+    if (byClass(b) != 3) return 2;
+    if (byArray(arr) != 9) return 3;
+    if (byPtr(&x) != 7) return 4;
+    if (byRef(x) != 7) return 5;
+    return 0;
+}
