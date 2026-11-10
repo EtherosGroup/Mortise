@@ -567,6 +567,11 @@ test-cli: $(BIN)
 	  echo "$$cwdout" | grep -q 'semantic check passed' \
 	    && echo "PASS(cli): 库只在当前目录（无 --libdir）⇒ 仍能发现" \
 	    || { echo "FAIL(cli): 当前目录库未被发现：$$cwdout"; fail=1; }; \
+	  printf 'package d.ng;\ns32 main() { s32 x = new s32(3); return x; }\n' > build/cli_newbasic.mortise; \
+	  outn=$$($(BIN) --obj build/cli_newbasic.mortise -o build/cli_newbasic.o 2>&1); rcn=$$?; \
+	  echo "$$outn" | grep -q "cannot resolve class in 'new s32'" && [ "$$rcn" != "0" ] \
+	    && echo "PASS(cli): new 基本类型（非类）⇒ 码生期明确报错" \
+	    || { echo "FAIL(cli): new 基本类型未明确报错（rc=$$rcn）"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

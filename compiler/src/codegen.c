@@ -1747,24 +1747,13 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
  * 入口：rdi = 目标对象地址，rsi = 源对象地址。展开成若干 8/4/2/1 字节搬运 */
 static void emit_byte_copy(struct buf *b, int size)
 {
+    /* 被拷尺寸恒为 **8 的倍数**：`fields_size` 已按 8 对齐
+     * （`(off + 7) & ~7`），`alloc_size` = 16/24 + fields_size；库导入的类也来自
+     * 同一个计算。故不需要 4/2/1 字节尾部（原尾部是死代码，已删） */
     int off = 0;
     for (; off + 8 <= size; off += 8) {
         bfmt(b, "    mov rax, [rsi%+d]\n", off);
         bfmt(b, "    mov [rdi%+d], rax\n", off);
-    }
-    if (size - off >= 4) {
-        bfmt(b, "    mov eax, [rsi%+d]\n", off);
-        bfmt(b, "    mov [rdi%+d], eax\n", off);
-        off += 4;
-    }
-    if (size - off >= 2) {
-        bfmt(b, "    movzx eax, word ptr [rsi%+d]\n", off);
-        bfmt(b, "    mov [rdi%+d], ax\n", off);
-        off += 2;
-    }
-    if (size - off >= 1) {
-        bfmt(b, "    movzx eax, byte ptr [rsi%+d]\n", off);
-        bfmt(b, "    mov [rdi%+d], al\n", off);
     }
 }
 
