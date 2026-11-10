@@ -759,9 +759,46 @@ static const char *iface_key(const struct mc_node *i)
     return id->name;
 }
 
+/* 类名哈希表：`find_class` 原先是**两个链表的线性扫描**，而 `build_vtables` /
+ * `gen_program` 对每个类要查若干次父类/字段类型/接口 —— 深继承链下退化成
+ * 近立方（实测 2000 层 `--obj` 60s）。这里按**源码名与符号名两个键**建表，
+ * 命中 O(1)；未命中仍回退线性扫描（构建期表未填满时的安全网） */
+#define CG_HASH_BUCKETS 4096
+struct cg_hnode { const char *key; struct cg_class *cls; struct cg_hnode *next; };
+static struct cg_hnode *g_chash[CG_HASH_BUCKETS];
+
+static unsigned cg_hash(const char *s)
+{
+    unsigned h = 2166136261u;           /* FNV-1a */
+    for (; s && *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+    return h % CG_HASH_BUCKETS;
+}
+
+static void cg_hash_put(const char *key, struct cg_class *c)
+{
+    if (!key || !*key) return;
+    struct cg_hnode *n = (struct cg_hnode *)calloc(1, sizeof *n);
+    if (!n) return;                     /* 表只影响性能；分配失败走回退扫描 */
+    n->key = key;
+    n->cls = c;
+    unsigned b = cg_hash(key);
+    n->next = g_chash[b];
+    g_chash[b] = n;
+}
+
+static struct cg_class *cg_hash_get(const char *key)
+{
+    if (!key || !*key) return NULL;
+    for (struct cg_hnode *n = g_chash[cg_hash(key)]; n; n = n->next)
+        if (strcmp(n->key, key) == 0) return n->cls;
+    return NULL;
+}
+
 static struct cg_class *find_class(const char *name)
 {
     if (!name) return NULL;
+    struct cg_class *hit = cg_hash_get(name);
+    if (hit) return hit;
     for (struct cg_class *c = g_classes; c; c = c->next)
         if (class_key_match(c->name, c->symname, name)) return c;
     for (struct cg_class *c = g_ext_classes; c; c = c->next)   /* 库里的类（元数据布局） */
@@ -834,6 +871,8 @@ static void build_class_layout(struct mc_class *c)
     cg->size = cg->alloc_size;
     cg->next = g_classes;
     g_classes = cg;
+    cg_hash_put(cg->name, cg);
+    cg_hash_put(cg->symname, cg);
 }
 
 /* 收集所有类布局（在生成代码前调用） */
@@ -1221,6 +1260,8 @@ static void collect_external_classes(void)
                 }
             }
             cg->next = g_ext_classes; g_ext_classes = cg;
+            cg_hash_put(cg->name, cg);
+            cg_hash_put(cg->symname, cg);
             struct cg_extpair *p = (struct cg_extpair *)calloc(1, sizeof *p);
             p->cg = cg; p->mc = mc;
             p->next = g_extpairs; g_extpairs = p;
