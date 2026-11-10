@@ -1,0 +1,18 @@
+/* 消费方：库枚举绑定接口引用分派（11）+ 实现类引用上传给库函数（5）= 16 */
+package demo.lib;
+import demo.lib.libifaceenum::*;
+
+class Impl implements AB {
+    public Impl() { }
+    public override A::fa s32 fa() { return 5; }
+    public override AB::fab s32 fab() { return 6; }
+}
+
+s32 main(char** args) {
+    Color c = pick();
+    Named& n = c;
+    s32 r1 = n.id();          /* 11 */
+    Impl& r = new Impl();
+    s32 r2 = use_a(r);        /* 5 */
+    return r1 + r2;           /* 16 */
+}

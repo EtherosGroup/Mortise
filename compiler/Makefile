@@ -499,6 +499,18 @@ test-lib: $(BIN)
 	    if [ "$$goty" = "$$wanty" ]; then echo "PASS(lib): 跨库形态集合 #2（exit $$goty）"; \
 	    else echo "FAIL(lib): 形态2 exit $$goty, want $$wanty"; fail=1; fi; \
 	  fi; \
+	# ---- 库枚举实现接口 + 跨库接口引用上转 ---- \
+	  mkdir -p build/libifaceenum; \
+	  $(BIN) --obj tests/lib/lib_iface_enum.mortise -o build/libifaceenum/lib.o || { echo "FAIL(lib): 接口枚举库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libifaceenum/lib.o tests/lib/app_lib_iface_enum.mortise -o build/libifaceenum/app.o \
+	    || { echo "FAIL(lib): 接口枚举消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libifaceenum/app.elf build/libifaceenum/app.o build/libifaceenum/lib.o 2>/dev/null \
+	      && ./build/libifaceenum/app.elf > /dev/null 2>&1; gotie=$$?; \
+	    wantie=$$(cat tests/lib/app_lib_iface_enum.exit); \
+	    if [ "$$gotie" = "$$wantie" ]; then echo "PASS(lib): 库枚举经接口分派 + 跨库引用上转（exit $$gotie）"; \
+	    else echo "FAIL(lib): 接口枚举 exit $$gotie, want $$wantie"; fail=1; fi; \
+	  fi; \
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----

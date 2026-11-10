@@ -1,0 +1,16 @@
+/* 库导出：**实现接口的枚举** + 接口继承（`AB extends A`），供消费方验证
+ * 「库枚举经接口引用分派」与「实现类引用上传给库函数」 */
+package demo.lib;
+library namespace libifaceenum;
+
+public interface Named { s32 id(); }
+public enum Color implements Named {
+    RED,
+    GREEN;
+    public override Named::id s32 id() { return 11; }
+}
+public Color pick() { return Color.GREEN; }
+
+public interface A { s32 fa(); }
+public interface AB extends A { s32 fab(); }
+public s32 use_a(A& v) { return v.fa(); }
