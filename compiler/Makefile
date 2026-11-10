@@ -358,6 +358,28 @@ test-lib: $(BIN)
 	    if [ "$$gotp" = "5" ]; then echo "PASS(lib): 两种容器并存时探测优先 .o（值 5，非 .lib 的 9）"; \
 	    else echo "FAIL(lib): 容器优先级不符（exit $$gotp）"; fail=1; fi; \
 	  fi; \
+	# ---- 库语义边界：派生类新增拥有字段 / 跨两库泛型实例 ---- \
+	  $(BIN) --obj --lib build/libderived/base.o tests/lib/app_lib_derived_field.mortise -o build/libderived/field.o \
+	    || { echo "FAIL(lib): 派生类新增字段编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libderived/field.elf build/libderived/field.o build/libderived/base.o 2>/dev/null \
+	      && ./build/libderived/field.elf > /dev/null 2>&1; gotf=$$?; \
+	    wantf=$$(cat tests/lib/app_lib_derived_field.exit); \
+	    if [ "$$gotf" = "$$wantf" ]; then echo "PASS(lib): 派生类新增拥有型字段 + 自带析构（exit $$gotf）"; \
+	    else echo "FAIL(lib): 派生类新增字段 exit $$gotf, want $$wantf"; fail=1; fi; \
+	  fi; \
+	  mkdir -p build/genchain; \
+	  $(BIN) --obj tests/lib/lib_genchain_a.mortise -o build/genchain/ga.o || { echo "FAIL(lib): 泛型链基库"; fail=1; }; \
+	  $(BIN) --obj --lib build/genchain/ga.o tests/lib/lib_genchain_b.mortise -o build/genchain/gb.o || { echo "FAIL(lib): 泛型链上层库"; fail=1; }; \
+	  $(BIN) --obj --lib build/genchain/gb.o --libdir build/genchain tests/lib/app_genchain.mortise -o build/genchain/app.o \
+	    || { echo "FAIL(lib): 泛型链消费方"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/genchain/app.elf build/genchain/app.o build/genchain/gb.o build/genchain/ga.o 2>/dev/null \
+	      && ./build/genchain/app.elf > /dev/null 2>&1; gotg=$$?; \
+	    wantg=$$(cat tests/lib/app_genchain.exit); \
+	    if [ "$$gotg" = "$$wantg" ]; then echo "PASS(lib): 泛型实例跨两库传递（exit $$gotg）"; \
+	    else echo "FAIL(lib): 泛型链 exit $$gotg, want $$wantg"; fail=1; fi; \
+	  fi; \
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----
