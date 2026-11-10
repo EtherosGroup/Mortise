@@ -44,18 +44,25 @@ for (const file of readdirSync(docsDir).filter((f) => f.endsWith(".md")).sort())
     const text = readFileSync(path, "utf8");
     for (const m of text.matchAll(/\[([^\]]*)\]\(([^)\s]+)\)/g)) {
         const [label, target] = [m[1], m[2]];
-        if (/^[a-z]+:/i.test(target) || target.startsWith("#")) continue;
+        if (/^[a-z]+:/i.test(target)) continue;   /* 外部链接不查 */
         checked++;
-        const [rel, anchor = ""] = target.split("#");
-        const abs = resolve(docsDir, rel);
-        if (!existsSync(abs)) {
-            problems.push(`${file}: 链接目标不存在 ${label} → ${target}`);
-            continue;
+        /* **纯页内锚点**（`#53-实例成员访问`）必须查：这是表格里最常见的引用形式
+         * 早先 `target.startsWith("#")` 直接 continue ⇒ 页内锚点从未被校验过 */
+        let rel = "", anchor = "";
+        if (target.startsWith("#")) anchor = target.slice(1);
+        else {
+            [rel, anchor = ""] = target.split("#");
+            const abs0 = resolve(docsDir, rel);
+            if (!existsSync(abs0)) {
+                problems.push(`${file}: 链接目标不存在 ${label} → ${target}`);
+                continue;
+            }
         }
         if (anchor) {
+            const abs = rel ? resolve(docsDir, rel) : path;
             const set = anchors(abs);
             const want = decodeURIComponent(anchor).toLowerCase();
-            const hit = set && [...set].some((s) => s === want || s.includes(want) || want.includes(s));
+            const hit = set && [...set].some((s) => s === want);
             if (!hit) problems.push(`${file}: 锚点未命中 ${label} → ${target}`);
         }
     }

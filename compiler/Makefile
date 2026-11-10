@@ -144,6 +144,11 @@ test-docs: $(BIN)
 	  echo "$$out" | tail -1; \
 	  [ $$rc = 0 ] || { echo "$$out" | tail -20; echo "FAIL(docs): 文档引用的诊断/退出码与实测不符"; exit 1; }; \
 	  echo "PASS(docs): 文档声明与实测一致（诊断文本/退出码）"; fi
+	@if ! command -v node >/dev/null 2>&1; then echo "SKIP(docs-links): 没有 node"; else \
+	  out=$$(node ../docs/tools/check-links.mjs 2>&1); rc=$$?; \
+	  echo "$$out" | tail -1; \
+	  [ $$rc = 0 ] || { echo "$$out" | tail -20; echo "FAIL(docs): 文档相对链接或页内锚点失效"; exit 1; }; \
+	  echo "PASS(docs): 文档链接与页内锚点全部可落"; fi
 	@if ! command -v node >/dev/null 2>&1; then echo "SKIP(docs): 没有 node"; exit 0; fi; \
 	out=$$(node ../docs/tools/check-examples.mjs --two-paths 2>&1); rc=$$?; \
 	echo "$$out" | tail -1; \
