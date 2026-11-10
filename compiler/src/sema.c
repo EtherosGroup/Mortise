@@ -2375,6 +2375,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
+            if (is_error_type(s, tt)) return NULL;   /* 类型本身未解析：已报过，不再补噪音 */
             struct mc_class *cls = recv_class_of_type(s, tt);
             if (!cls) {
                 /* 与类型解析路径一致：给「不可见 / 文件局部 / 作用域不对」补一句可操作提示 */
@@ -2779,6 +2780,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!ot) return NULL;
         struct mc_type *ott = ref_target(ot);
         if (ott->tkind != MT_PRIMARY) { sema_err(s, fn->loc, "method call on non-class"); return NULL; }
+        if (is_error_type(s, ott)) return NULL;   /* 同上：错误类型不再补噪音 */
         struct mc_class *cls = recv_class_of_type(s, ott);
         if (!cls) {
             const char *h = (ott->name && !is_basic_name(ott->name)) ? name_hint(s, ott->name) : "";
@@ -2907,7 +2909,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
         if (!s->cur_class->parent) { sema_err(s, fn->loc, "class '%s' has no base class for 'super(...)'", s->cur_class->name); return NULL; }
         struct mc_class *pc = class_parent(s, s->cur_class);
-        if (!pc) { sema_err(s, fn->loc, "unknown base class '%s'", s->cur_class->parent); return NULL; }
+        /* 父类未知时 `check_class` 已报「unknown base class」⇒ 这里不再重复一条 */
+        if (!pc) return NULL;
         /* 构造器同样受成员级访问修饰符约束（规范 6.2）：不能绕开 find_ctor 直接扫成员表 */
         int ctor_hidden = 0;
         struct mc_node *ctor = find_ctor(s, pc, &ctor_hidden);   /* 外部基类也走同一判定 */
@@ -3231,6 +3234,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
             if (tt->tkind != MT_PRIMARY) { sema_err(s, n->loc, "member access on non-class"); return NULL; }
+            if (is_error_type(s, tt)) return NULL;   /* 类型本身未解析：已报过，不再补噪音 */
             struct mc_class *cls = recv_class_of_type(s, tt);
             if (!cls) {
                 /* 与类型解析路径一致：给「不可见 / 文件局部 / 作用域不对」补一句可操作提示 */
