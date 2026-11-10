@@ -241,6 +241,34 @@ test-lib-source: $(BIN)
 	$(BIN) --check build/libsrc/gap/proj/app_ann.mortise | grep -q 'semantic check passed' \
 	  && echo "PASS(libsrc): 源码比库新 → 库注解可用" \
 	  || { echo "FAIL(libsrc): 源码优先下注解应通过"; fail=1; }; \
+	# ---- 自动并入源码：上限 32（超出明确报错）/ 普通命名空间文件须显式输入 ---- \
+	  mkdir -p build/libsrc/many build/libsrc/plain build/libsrc/over; \
+	  for i in $$(seq 1 30); do \
+	    printf 'package src.s%d;\nlibrary namespace s%d;\npublic s32 f%d() { return %d; }\n' $$i $$i $$i $$i > build/libsrc/many/s$$i.mortise; \
+	  done; \
+	  { echo 'package app.many;'; for i in $$(seq 1 30); do echo "import src.s$$i.s$$i::*;"; done; \
+	    echo 's32 main(char** args) { s32 t = 0;'; for i in $$(seq 1 30); do echo "  t = t + f$$i();"; done; \
+	    echo '  return t; }'; } > build/libsrc/many/app.mortise; \
+	  $(BIN) --obj build/libsrc/many/app.mortise -o build/libsrc/many/app.o \
+	    && echo "PASS(libsrc): 30 个源码提供方自动并入（未超上限 32）" \
+	    || { echo "FAIL(libsrc): 30 个源码提供方并入失败"; fail=1; }; \
+	  for i in $$(seq 1 33); do \
+	    printf 'package src.t%d;\nlibrary namespace t%d;\npublic s32 g%d() { return 1; }\n' $$i $$i $$i > build/libsrc/over/t$$i.mortise; \
+	  done; \
+	  { echo 'package app.over;'; for i in $$(seq 1 33); do echo "import src.t$$i.t$$i::*;"; done; \
+	    echo 's32 main(char** args) { s32 t = 0;'; for i in $$(seq 1 33); do echo "  t = t + g$$i();"; done; \
+	    echo '  return t; }'; } > build/libsrc/over/app.mortise; \
+	  $(BIN) --obj build/libsrc/over/app.mortise -o build/libsrc/over/app.o 2>&1 | grep -q 'exceeded the auto-merge limit (32)' \
+	    && echo "PASS(libsrc): 超上限 32 ⇒ 明确报错并提示显式传入" \
+	    || { echo "FAIL(libsrc): 超上限未明确报错"; fail=1; }; \
+	  printf 'package src.plain;\nnamespace plain;\npublic s32 pf() { return 7; }\n' > build/libsrc/plain/provider.mortise; \
+	  printf 'package app.pl;\nimport src.plain.plain::*;\ns32 main(char** args) { return pf(); }\n' > build/libsrc/plain/app.mortise; \
+	  $(BIN) --obj build/libsrc/plain/app.mortise -o build/libsrc/plain/a.o 2>&1 | grep -q 'cannot resolve import' \
+	    && echo "PASS(libsrc): 普通命名空间文件不被自动发现（须显式输入）" \
+	    || { echo "FAIL(libsrc): 普通命名空间文件被意外自动发现"; fail=1; }; \
+	  $(BIN) --obj build/libsrc/plain/provider.mortise build/libsrc/plain/app.mortise -o build/libsrc/plain/b.o \
+	    && echo "PASS(libsrc): 普通命名空间文件显式作为输入可编译" \
+	    || { echo "FAIL(libsrc): 显式输入普通命名空间文件失败"; fail=1; }; \
 	exit $$fail
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----

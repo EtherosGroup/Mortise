@@ -418,10 +418,14 @@ static int find_source_in_dir(const char *dir, const char *want, char *const *in
     return hit;
 }
 
+/* 自动并入源码的上限（显式输入不受此限，另受 argv 上限 64 约束） */
+#define MC_MAX_EXTRA_SRC 32
+
 /* 走一遍 root 里的 import，按规范 15.4.2 的 ①② 决定「并入源码」还是「加载库」
  * extra：需要并入本次编译的源码路径（最多 8 个），由调用方解析后 prepend */
 static void discover_imports(struct mc_node *root, char *const *inputs, int ninputs,
-                             const char **libdirs, int nlibdirs, char (*extra)[1024], int *nextra)
+                             const char **libdirs, int nlibdirs, char (*extra)[1024], int *nextra,
+                             int *ndropped)
 {
     char seen[64][512];
     int nseen = 0;
@@ -475,7 +479,12 @@ static void discover_imports(struct mc_node *root, char *const *inputs, int ninp
             if (srcfile[0] && (!libfile[0] || mtime_of(srcfile) > mtime_of(libfile))) {
                 int already = 0;
                 for (int i = 0; i < *nextra; i++) if (strcmp(extra[i], srcfile) == 0) already = 1;
-                if (!already && *nextra < 8) snprintf(extra[(*nextra)++], 1024, "%s", srcfile);
+                if (already) continue;
+                /* 自动并入源码的上限：**超出必须明确报错**，不能静默丢弃 ——
+                 * 静默丢弃会让用户看到「cannot resolve import」这种误导性错误
+                 * （实测：10 个源码提供方时，第 9/10 个被悄悄丢掉） */
+                if (*nextra < MC_MAX_EXTRA_SRC) snprintf(extra[(*nextra)++], 1024, "%s", srcfile);
+                else (*ndropped)++;
             } else if (libfile[0]) {
                 /* **前缀猜测**可能命中的是另一份**同名库**（元数据路径与所猜前缀不同，
                  * 且该路径已由 `--lib` 加载过）—— 此时再加载会触发「同名外部符号」误报
@@ -699,9 +708,18 @@ int main(int argc, char **argv)
 
     /* ---- 规范 15.4.2 ①/②：按 import 自动发现库或工程源码 ---- */
     if (!parse_mode) {
-        char extra[8][1024];
+        char extra[MC_MAX_EXTRA_SRC][1024];
         int nextra = 0;
-        discover_imports(root, (char *const *)inputs, ninputs, libdirs, nlibdirs, extra, &nextra);
+        int ndropped = 0;
+        discover_imports(root, (char *const *)inputs, ninputs, libdirs, nlibdirs, extra, &nextra,
+                         &ndropped);
+        if (ndropped > 0) {
+            fprintf(stderr,
+                    "error: %d imported source file(s) exceeded the auto-merge limit (%d); "
+                    "pass them explicitly as inputs\n",
+                    ndropped, MC_MAX_EXTRA_SRC);
+            return 1;
+        }
         if (nextra) {
             struct mc_node *pre = NULL;
             for (int i = 0; i < nextra; i++) {
