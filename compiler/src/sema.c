@@ -3902,6 +3902,39 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                      "class '%s' has abstract method '%s' and must be declared 'abstract'",
                      c->name, mm->name);
     }
+    /* **用户转换的唯一性**与析构签名：此前重复 `transform <T>` / `from <T>` 在
+     * `--check` 阶段能过，到码生才因**重复符号**（`<类>___transform` / `<类>___from`）
+     * 失败；析构器带参数则被静默忽略。这里提前给出明确诊断 */
+    {
+        struct { const struct mc_type *t; const struct mc_node *loc; } trans[64], frm[64];
+        int nt = 0, nf = 0;
+        for (const struct mc_node *m = c->members; m; m = m->next) {
+            if (m->kind == MCN_TRANSFORM && m->next != NULL) { /* 占位，下面统一处理 */ }
+            if (m->kind == MCN_TRANSFORM) {
+                struct mc_member *mm = (struct mc_member *)m;
+                for (int i = 0; i < nt; i++)
+                    if (type_eq(trans[i].t, mm->type)) {
+                        sema_err(s, m->loc, "duplicate transform to type '%s' in class '%s'",
+                                 type_str(mm->type), c->name);
+                        break;
+                    }
+                if (nt < 64) { trans[nt].t = mm->type; trans[nt].loc = m; nt++; }
+            } else if (m->kind == MCN_FROM) {
+                struct mc_member *mm = (struct mc_member *)m;
+                for (int i = 0; i < nf; i++)
+                    if (type_eq(frm[i].t, mm->type)) {
+                        sema_err(s, m->loc, "duplicate from source type '%s' in class '%s'",
+                                 type_str(mm->type), c->name);
+                        break;
+                    }
+                if (nf < 64) { frm[nf].t = mm->type; frm[nf].loc = m; nf++; }
+            } else if (m->kind == MCN_DESTRUCTOR) {
+                struct mc_member *mm = (struct mc_member *)m;
+                if (mm->params)
+                    sema_err(s, m->loc, "destructor must not have parameters");
+            }
+        }
+    }
     /* 规范 7.4 的枚举产生式没有类型参数：`enum E<T>` 不应被接受
      * （此前 parser 允许、sema 也没拦，`enum Box<T> {...}` 静默通过） */
     if (c->ckind == MCK_ENUM && c->generics)
