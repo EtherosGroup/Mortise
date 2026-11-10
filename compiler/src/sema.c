@@ -1537,12 +1537,10 @@ static void mark_moved(struct mc_sema *s, struct mc_node *n)
     if (n && n->kind == MCN_IDENT) {
         struct mc_ident *id = (struct mc_ident *)n;
         struct mc_sym *sym = find_sym(s->cur, id->name);
-        if (sym && sym->kind == SYM_VAR) {
-            if (sym->state == VS_BORROWED_MUT || sym->state == VS_BORROWED_IMMUT)
-                sema_err(s, n->loc, "cannot move '%s' while borrowed", id->name);
-            else if (sym->state == VS_ALIVE)
-                sym->state = VS_MOVED;
-        }
+        /* 调用点（move_place 的 MCN_IDENT 分支）已先对 VS_BORROWED_* 报错并 return，
+         * 故这里只剩「活着 ⇒ 标记已移动」一种情形 */
+        if (sym && sym->kind == SYM_VAR && sym->state == VS_ALIVE)
+            sym->state = VS_MOVED;
     }
 }
 

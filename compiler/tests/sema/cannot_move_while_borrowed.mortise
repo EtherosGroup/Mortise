@@ -1,0 +1,3 @@
+package demo.sema;
+class R { public s32[] buf; public R(s32 k) { this.buf = new s32[k]; } }
+s32 main() { R a = new R(2); R& r = a; R b = a; return b.buf[0]; }
