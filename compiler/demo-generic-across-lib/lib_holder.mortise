@@ -1,0 +1,16 @@
+/* 库单元（提供方）：导出一个泛型类，但**库内只用 s32 这一个实例**
+ * 编译：mortisec --obj lib_holder.mortise -o lib_holder.o
+ * 结果：元数据里会出现 Holder$s32（被特化成一个普通类，字段已替换成 s32） */
+package demo.holder;
+library namespace lholder;
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+
+/* 库内唯一用到的实例：Holder<s32> */
+public s32 useInt(s32 x) {
+    Holder<s32> h = new Holder<s32>(x);
+    return h.v;
+}

@@ -1,0 +1,19 @@
+/* 【提议】显式补充实例声明 —— 当前编译器**不认识**这个语法（会报 parse error），
+ * 这里只作为团队评审用的"形态示意"，不是已实现特性
+ *
+ * 若采纳：库作者可以主动把应用会用到的实例补进产出，
+ * 语义 = 让 codegen 强制特化 Holder<u64>，元数据沿用现有 cls 记录（不加新表、不升 ABI） */
+package demo.proposed;
+library namespace lholder;
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+
+instance Holder<u64>;          /* ← 提议中的补充声明（关键字待定：instance / instantiate / …） */
+
+public s32 useInt(s32 x) {
+    Holder<s32> h = new Holder<s32>(x);
+    return h.v;
+}
