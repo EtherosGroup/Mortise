@@ -1,0 +1,7 @@
+/* 规范 §15.1.1：注解参数必须是**编译期常量类型**（char[] 字符串或标量）
+ * 普通类 / 非 char[] 数组 / 引用 / 指针此前都能通过（声明了一个永远填不上的参数），
+ * 起在声明处拒绝 */
+package e;
+class Other { public Other() { } }
+annotation A { Other o; s32[] nums; Other& r; }
+s32 main() { return 0; }

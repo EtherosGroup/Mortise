@@ -5044,6 +5044,37 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
                              ad->name ? ad->name : "?", ad->extends[i],
                              (y && y->kind != SYM_ANNOT) ? " (that name is not an annotation)" : "");
             }
+            /* 规范 15.1.1：注解参数必须是**编译期常量类型**（`char[]` 字符串或标量）
+             * 此前完全不校验：`annotation A { SomeClass o; }` 能通过（这种参数在
+             * 使用点无法给出常量实参，等于声明了一个永远填不上的参数） */
+            for (const struct mc_node *p = ad->params; p; p = p->next) {
+                const struct mc_param *pf = (const struct mc_param *)p;
+                if (!pf->type || !pf->name) continue;
+                int ok = 0;
+                if (pf->type->tkind == MT_PRIMARY && pf->type->name) {
+                    ok = is_integer_name(pf->type->name) || is_float_name(pf->type->name) ||
+                         strcmp(pf->type->name, "bool") == 0 || strcmp(pf->type->name, "char") == 0;
+                } else if (pf->type->tkind == MT_ARRAY && pf->type->elem &&
+                           pf->type->elem->tkind == MT_PRIMARY && pf->type->elem->name &&
+                           strcmp(pf->type->elem->name, "char") == 0) {
+                    ok = 1;                    /* `char[]`：字符串常量 */
+                }
+                if (!ok)
+                    sema_err(s, p->loc,
+                             "annotation parameter '%s' must have a compile-time constant type "
+                             "(char[] string or scalar), got '%s'",
+                             pf->name, type_str(pf->type));
+                /* 默认值此前**完全不校验**：`annotation A { s32 x = "str"; }` 能通过 ——
+                 * 省略实参时会用这个错误类型的默认值。这里按使用点同样的规则
+                 * （type_compatible）校验一次 */
+                if (pf->default_value && ok) {
+                    struct mc_type *vt = check_expr(s, pf->default_value);
+                    if (vt && !type_compatible(s, pf->type, vt))
+                        sema_err(s, pf->default_value->loc,
+                                 "annotation parameter '%s' default value type mismatch: expected '%s', got '%s'",
+                                 pf->name, type_str(pf->type), type_str(vt));
+                }
+            }
         }
     }
     s->uctx = NULL;

@@ -1,0 +1,5 @@
+/* 注解参数的**默认值**此前完全不校验：省略实参时会用上错误类型的默认值
+ * 起按使用点同样的 type_compatible 规则校验 */
+package e;
+annotation A { s32 x = "str"; char[] s = 42; }
+s32 main() { return 0; }

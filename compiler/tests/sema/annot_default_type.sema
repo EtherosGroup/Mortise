@@ -1,0 +1,3 @@
+sema error: line 4 col 23: annotation parameter 'x' default value type mismatch: expected 's32', got 'char[]'
+sema error: line 4 col 41: annotation parameter 's' default value type mismatch: expected 'char[]', got 's32'
+semantic check failed: 2 error(s)
