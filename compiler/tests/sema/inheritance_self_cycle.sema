@@ -1,0 +1,2 @@
+sema error: line 3 col 0: cyclic inheritance: class 'E' extends itself directly or indirectly ('E' reappears in its own base chain)
+semantic check failed: 1 error(s)

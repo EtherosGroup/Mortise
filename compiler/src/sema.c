@@ -3671,6 +3671,82 @@ static void loop_guard_check(struct mc_sema *s, const struct loop_move_guard *g,
     }
 }
 
+/* ---------- switch case 的流敏感恢复 ----------
+ * `case` 之间的移动状态**不共享**，除非前一个 case 会贯穿（没有 break/return/
+ * throw）。此前 `check_stmt_list` 线性检查所有 case ⇒ `case 1: { move f; break; }`
+ * 之后的 `case 2: { use(f); }` 被误报「use of moved value」（实测误报）
+ * 这里：每个 case 检查前快照符号状态 + 移动路径；case 体**确定终止**（递归看
+ * 块/if 的最后语句）则恢复快照，贯穿则保留（后一个 case 能看到移动） */
+static int stmt_terminates(const struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_BREAK: case MCN_CONTINUE: case MCN_RETURN: case MCN_THROW:
+            return 1;
+        case MCN_BLOCK: {
+            const struct mc_node *last = NULL;
+            for (const struct mc_node *p = ((const struct mc_block *)n)->body; p; p = p->next) last = p;
+            return stmt_terminates(last);
+        }
+        case MCN_IF: {
+            const struct mc_if *f = (const struct mc_if *)n;
+            return stmt_terminates(f->then_body) && stmt_terminates(f->else_body);
+        }
+        default: return 0;
+    }
+}
+
+static int stmt_list_terminates(const struct mc_node *list)
+{
+    const struct mc_node *last = NULL;
+    for (const struct mc_node *p = list; p; p = p->next) last = p;
+    return stmt_terminates(last);
+}
+
+struct case_flow_guard {
+    struct mc_sym *syms[96];
+    enum mc_var_state states[96];
+    int n;
+    const struct mc_moved *prev_moved[192];
+    int nprev;
+};
+
+static void case_guard_snapshot(struct mc_sema *s, struct case_flow_guard *g)
+{
+    g->n = 0;
+    g->nprev = 0;
+    for (struct mc_scope *sc = s->cur; sc; sc = sc->parent) {
+        for (struct mc_sym *y = sc->syms; y; y = y->next) {
+            if (y->kind != SYM_VAR) continue;
+            if (g->n < (int)(sizeof g->syms / sizeof g->syms[0])) {
+                g->syms[g->n] = y;
+                g->states[g->n++] = y->state;
+            }
+        }
+        if (!sc->parent) break;
+    }
+    for (const struct mc_moved *m = s->moved; m; m = m->next)
+        if (g->nprev < (int)(sizeof g->prev_moved / sizeof g->prev_moved[0]))
+            g->prev_moved[g->nprev++] = m;
+}
+
+static void case_guard_restore(struct mc_sema *s, struct case_flow_guard *g)
+{
+    for (int i = 0; i < g->n; i++) g->syms[i]->state = g->states[i];
+    /* 移除本 case 新增的移动路径节点（链表头插；保留快照里的节点） */
+    struct mc_moved **pp = &s->moved;
+    while (*pp) {
+        int known = 0;
+        for (int j = 0; j < g->nprev; j++)
+            if (g->prev_moved[j] == *pp) { known = 1; break; }
+        if (known) { pp = &(*pp)->next; continue; }
+        struct mc_moved *dead = *pp;
+        *pp = dead->next;
+        free(dead->path);
+        free(dead);
+    }
+}
+
 static void check_stmt(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return;
@@ -3888,7 +3964,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_CASE: {
             struct mc_case *c = (struct mc_case *)n;
             if (c->value) check_expr(s, c->value);
+            struct case_flow_guard cg;
+            case_guard_snapshot(s, &cg);
+            int terminates = stmt_list_terminates(c->body);
             check_stmt_list(s, c->body);
+            if (terminates) case_guard_restore(s, &cg);   /* 不贯穿：移动不带到下一个 case */
             break;
         }
         case MCN_RETURN: {
@@ -4372,8 +4452,30 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
          * 近立方），深到几百层后编译时间不可接受。这里给出明确上限与诊断；
          * 现实工程继承深度通常 < 20 层，512 足够宽裕 */
         {
+            /* 继承成环（`class E extends E` / `A extends B, B extends A`）：此前深度
+             * 计数会把自环当成"513 层"⇒ 误导性诊断，且每层重复解析父类 ⇒ 实测
+             * 编译 10s 仍未结束（fuzz 2027 种子抓到）。这里先查重，环立即报错 */
+            struct mc_class *seen[516];
+            int nseen = 0;
             int depth = 0;
             for (struct mc_class *w = c; w; w = class_parent(s, w)) {
+                int cyc = 0;
+                for (int i = 0; i < nseen; i++)
+                    if (seen[i] == w) { cyc = 1; break; }
+                if (cyc) {
+                    sema_err(s, c->base.loc,
+                             "cyclic inheritance: class '%s' extends itself directly or indirectly "
+                             "('%s' reappears in its own base chain)",
+                             c->name, w->name ? w->name : "?");
+                    /* 断开环：环上的父链是 **未定义** 的（sema 已经报错），而后续还有
+                     * 十几处「沿 class_parent 走链」的分析（is_subclass / 虚表槽 /
+                     * 字段布局…）都没做环保护 —— 不断开就会死循环（实测互继承 5s 超时
+                     * 仍不结束）。把重复出现的那个类的父链置空即可让所有遍历终止 */
+                    w->parent_resolved = NULL;
+                    w->parent = NULL;
+                    break;
+                }
+                if (nseen < (int)(sizeof seen / sizeof seen[0])) seen[nseen++] = w;
                 if (++depth > 512) {
                     if (!s->inh_depth_reported) {
                         s->inh_depth_reported = 1;
