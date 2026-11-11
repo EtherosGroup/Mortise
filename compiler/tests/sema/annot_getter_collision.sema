@@ -1,0 +1,2 @@
+sema error: line 3 col 18: duplicate member 'getV' in class 'C': overloading is not supported
+semantic check failed: 1 error(s)
