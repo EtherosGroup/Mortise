@@ -3351,6 +3351,14 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 struct mc_sym *ls = find_sym(s->cur, ((struct mc_ident *)a->l)->name);
                 note_array_ownership(s, ls && ls->kind == SYM_VAR ? ls : NULL, l, a->r);
             }
+            /* 赋值目标被整体替换 ⇒ 右值求值/移动记账期间记录的**目标子树内**路径
+             * 随之失效（典型：链表遍历 `cur = cur.next;` —— 右值移动 cur.next、
+             * 随后 cur 指向新对象）。必须在 move_place 之后清；路径又登记
+             * 回来（踩到） */
+            {
+                char lpath[256];
+                if (place_path(a->l, lpath, sizeof lpath)) clear_moved_subtree(s, lpath);
+            }
             return l;
         }
         case MCN_CALL: return check_call(s, (struct mc_call *)n);
@@ -3601,13 +3609,19 @@ static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts)
 struct loop_move_guard {
     const struct mc_sym *syms[64];
     int n;
+    const struct mc_moved *prev_moved[128];   /* 进入体前的移动路径节点 */
+    int nprev;
     const char *drop_last_if_name;    /* foreach：元素变量每轮重绑，不吃守卫 */
 };
 
 static void loop_guard_snapshot(struct mc_sema *s, struct loop_move_guard *g)
 {
     g->n = 0;
+    g->nprev = 0;
     g->drop_last_if_name = NULL;
+    for (const struct mc_moved *m = s->moved; m; m = m->next)
+        if (g->nprev < (int)(sizeof g->prev_moved / sizeof g->prev_moved[0]))
+            g->prev_moved[g->nprev++] = m;
     for (struct mc_scope *sc = s->cur; sc; sc = sc->parent) {
         for (struct mc_sym *y = sc->syms; y; y = y->next) {
             if (y->kind != SYM_VAR || y->state == VS_MOVED) continue;
@@ -3628,6 +3642,32 @@ static void loop_guard_check(struct mc_sema *s, const struct loop_move_guard *g,
                  "value '%s' is moved inside a %s body; a later iteration would use a moved value "
                  "(move it before the loop, or re-initialize it before the body ends)",
                  y->name ? y->name : "?", what);
+    }
+    /* 字段/下标路径：`Holder h; while (…) { Box b = h.f; }` 同样会让第二轮读到
+     * 被清空的槽位（--obj 实测 139）。只报**体内新增、且到体结束仍留在记账表**
+     * 的路径（重新赋值会 clear_moved_subtree ⇒ 合法重初始化不受影响）；
+     * 纯变量路径由上面的符号状态检查覆盖，这里跳过以免重复 */
+    for (const struct mc_moved *m = s->moved; m; m = m->next) {
+        int known = 0;
+        for (int j = 0; j < g->nprev; j++)
+            if (g->prev_moved[j] == m) { known = 1; break; }
+        if (known || !m->path) continue;
+        if (!strchr(m->path, '.') && !strchr(m->path, '[')) continue;
+        const char *dot = strchr(m->path, '.');
+        const char *brk = strchr(m->path, '[');
+        const char *end = dot ? dot : brk;
+        if (brk && (!dot || brk < dot)) end = brk;
+        size_t rl = (size_t)(end - m->path);
+        int root_outer = 0;
+        for (int j = 0; j < g->n && !root_outer; j++) {
+            const struct mc_sym *y = g->syms[j];
+            if (y->name && strlen(y->name) == rl && strncmp(y->name, m->path, rl) == 0) root_outer = 1;
+        }
+        if (!root_outer) continue;
+        sema_err(s, loc,
+                 "value '%s' is moved inside a %s body; a later iteration would use a moved value "
+                 "(move it before the loop, or re-initialize it before the body ends)",
+                 m->path, what);
     }
 }
 
