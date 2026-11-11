@@ -4076,6 +4076,30 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             }
         }
     }
+    /* 规范 7.2：接口方法**不带权限/性质修饰符**，隐式为 `public abstract`
+     * 此前 `public s32 m();` / `final s32 m();` / `abstract s32 m();` 都被
+     * parser 解析后**静默忽略**（与"隐式 public abstract"冲突、也误导读者）
+     * 注：接口方法**带实现体**是另一条已文档化的实现扩展（docs/05 §5.14），
+     * 本轮不动它 */
+    if (c->ckind == MCK_INTERFACE) {
+        for (const struct mc_node *m = c->members; m; m = m->next) {
+            if (m->kind != MCN_METHOD) continue;
+            const struct mc_member *mm = (const struct mc_member *)m;
+            if (!mm->name) continue;
+            if (mm->access != MA_NONE)
+                sema_err(s, m->loc,
+                         "interface method '%s' must not have an access modifier (interface methods are implicitly public)",
+                         mm->name);
+            if (mm->is_final)
+                sema_err(s, m->loc,
+                         "interface method '%s' cannot be 'final' (interface methods are implicitly abstract)",
+                         mm->name);
+            if (mm->abstract_explicit)
+                sema_err(s, m->loc,
+                         "interface method '%s' must not be declared 'abstract' (it is implicitly abstract)",
+                         mm->name);
+        }
+    }
     /* 规范 7.4 的枚举产生式没有类型参数：`enum E<T>` 不应被接受
      * （此前 parser 允许、sema 也没拦，`enum Box<T> {...}` 静默通过） */
     if (c->ckind == MCK_ENUM && c->generics)

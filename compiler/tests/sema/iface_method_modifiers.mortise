@@ -1,0 +1,7 @@
+package e;
+interface I {
+    public s32 a();
+    final s32 b();
+    abstract s32 c();
+}
+s32 main() { return 0; }

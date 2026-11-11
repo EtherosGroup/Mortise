@@ -469,6 +469,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     if (!nm) return NULL;
     struct mc_member *m = (struct mc_member *)mk(MCN_METHOD, loc);
     m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
+    m->abstract_explicit = is_abstract;
     m->type = ty; m->name = strdupz(nm); m->annot_uses = annots;
     if (pcur(p, 0, OP_LPAREN)) {  /* 方法 */
         m->params = parse_params(p);
@@ -498,6 +499,7 @@ static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access
     if (!nm) return NULL;
     struct mc_member *m = (struct mc_member *)mk(MCN_METHOD, loc);
     m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
+    m->abstract_explicit = is_abstract;
     m->type = ret; m->name = strdupz(nm); m->annot_uses = annots;
     m->params = parse_params(p);
     m->body = parse_body_list(p);
