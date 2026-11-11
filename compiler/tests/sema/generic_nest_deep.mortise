@@ -1,0 +1,6 @@
+/* 泛型实例嵌套过深：≥64 层时 codegen 的 256 字节实例名 mangling 缓冲会截断，
+ * 不同实例名变成同一个 ⇒ 内置汇编器报误导性的 `duplicate symbol`（甚至可能
+ * 静默合并布局）。起在语义阶段给明确上限 48 层 */
+package e;
+class Box<T> { public T v; public Box(T x) { this.v = x; } }
+s32 main() { Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<s32>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> b = null; return 0; }

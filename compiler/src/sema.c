@@ -124,6 +124,7 @@ struct mc_sema {
     int in_switch;                /* 当前嵌套的 switch 层数（break 合法，continue 不合法） */
     int inh_depth_reported;       /* 继承链过深只报一次（每层各报一条，噪声大） */
     int inh_cycle_broken;         /* 接口继承环已报告并断开（只报一次） */
+    int generic_nest_reported;    /* 泛型嵌套过深只报一次（每层各报一条噪声大） */
     int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
 };
 
@@ -1340,6 +1341,24 @@ static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name)
  * 早先这里取源码名（`Holder$Base`）⇒ 库明明预编译过也查不到，报
  * 「library was compiled without this instantiation」
  * 故此处对「已解析的类」同样取 `resolved->symname` */
+/* 泛型实例的**嵌套深度**：`Box<Box<…<s32>>>` 每层都会让 codegen 的实例名
+ * mangle 增长（每层 ~4+ 字节），而 codegen 的 mangling 缓冲是 256 字节 ⇒
+ * ≥64 层时不同实例名被**截断成同一个**，内置汇编器报出误导性的
+ * `elf assemble failed: duplicate symbol '…Box$Box…'`。起在语义
+ * 阶段给出明确上限（48 层，留 25% 余量） */
+#define MC_GENERIC_NEST_MAX 48
+
+static int generic_nest_depth(const struct mc_type *t)
+{
+    if (!t || t->tkind != MT_PRIMARY || !t->generics) return 1;
+    int best = 0;
+    for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+        int d = generic_nest_depth(((const struct mc_param *)a)->type);
+        if (d > best) best = d;
+    }
+    return best + 1;
+}
+
 static void mangle_inst_key(const struct mc_type *t, char *buf, int n)
 {
     if (!t) { snprintf(buf, n, "void"); return; }
@@ -2648,6 +2667,16 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                                          "single upper bound); the trailing name was parsed as a separate type "
                                          "parameter — declare a single bound");
                         }
+                    }
+                }
+                if (want == got) {
+                    int nest = generic_nest_depth(t);
+                    if (nest > MC_GENERIC_NEST_MAX && !s->generic_nest_reported) {
+                        s->generic_nest_reported = 1;
+                        sema_err(s, t->base.loc,
+                                 "generic type nesting is too deep (%d levels; limit %d — codegen 的实例名"
+                                 " mangling 缓冲为固定大小，过深会被截断成重复符号)",
+                                 nest, MC_GENERIC_NEST_MAX);
                     }
                 }
                 /* 规范 10.4 + 泛型：`copy class P<T> { T v; }` 用**所有权类**实例化时，
