@@ -1,0 +1,7 @@
+/* override 签名比较按**泛型实例实参**判定（type_eq 修复的延伸）：
+ * 接口方法是 `Box<s32>`，实现用 `Box<s64>` ⇒ 参数类型不同 */
+package e;
+class Box<T> { public T v; public Box(T x) { this.v = x; } }
+interface I { s32 m(Box<s32> b); }
+class C implements I { public C() { } public override I::m s32 m(Box<s64> b) { return 1; } }
+s32 main() { return 0; }

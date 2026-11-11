@@ -1,0 +1,32 @@
+/* 泛型字段的**所有权析构链**（docs/06 §6.7）：
+ *  - `Box<Foo>` 析构 ⇒ 字段 `T=Foo` 的对象析构（1 次）；
+ *  - 字面量长度数组元素（栈内联槽）随变量释放 ⇒ 逐元素析构；
+ *  - 数组字段（运行期长度堆块）在容器析构时逐元素析构 */
+package doc.cg;
+class Foo { public s32* cnt; public Foo(s32* c) { this.cnt = c; } ~Foo() { *this.cnt = *this.cnt + 1; } }
+class Box<T> { public T v; public Box(T x) { this.v = x; } }
+class Holder { public Foo[] arr; public Holder(s32 n) { this.arr = new Foo[n]; } }
+s32 main() {
+    s32* c = memory::alloc(4);
+    *c = 0;
+    {
+        Box<Foo> b = new Box<Foo>(new Foo(c));      /* 块退出 ⇒ Foo 析构 1 次 */
+    }
+    s32 after_box = *c;                              /* 1 */
+    {
+        Foo[] arr = new Foo[2];                      /* 字面量长度：元素槽在本帧 */
+        arr[0] = new Foo(c);
+        arr[1] = new Foo(c);
+    }                                                /* 元素随变量释放 ⇒ +2 */
+    s32 after_arr = *c - after_box;                  /* 2 */
+    {
+        Holder h = new Holder(2);                    /* 数组字段：运行期长度堆块 */
+        h.arr[0] = new Foo(c);
+        h.arr[1] = new Foo(c);
+    }                                                /* 容器析构 ⇒ 逐元素析构 +2 */
+    s32 after_holder = *c;                           /* 5 */
+    if (after_box != 1) return 1;
+    if (after_arr != 2) return 2;
+    if (after_holder != 5) return 3;
+    return 7;
+}

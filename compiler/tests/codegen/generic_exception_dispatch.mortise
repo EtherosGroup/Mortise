@@ -1,0 +1,14 @@
+/* 异常分派对**泛型实例实参**敏感（docs/04 §4.7）：
+ * 抛 `Box<s32>` 不会命中 `catch (Box<s64>)`，只会命中 `catch (Box<s32>)` */
+package doc.cg;
+class Ex { public s32 code; public Ex() { this.code = 0; } }
+class Box<T> extends Ex { public T v; public Box(T x) { super(); this.v = x; } }
+s32 main() {
+    s32 r = 0;
+    try { throw new Box<s32>(1); }
+    catch (Box<s64> e) { r = 1; }     /* 不命中（实参不同） */
+    catch (Box<s32> e) { r = 2; }     /* 命中 */
+    catch (Ex e) { r = 3; }
+    if (r != 2) return r;
+    return 5;
+}
