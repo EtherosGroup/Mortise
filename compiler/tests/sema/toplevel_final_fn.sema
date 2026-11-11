@@ -1,0 +1,1 @@
+tests/sema/toplevel_final_fn.mortise: parse error: 'final' only applies to a class or a class method (a top-level function cannot be overridden) (line 2 col 0)

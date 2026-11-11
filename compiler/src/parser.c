@@ -1266,6 +1266,13 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         return parse_class(p, access, is_final, is_copy, MCK_ENUM, annots);
     if (kcur(p, 0, MTC_KW_ANNOTATION))
         return parse_annot_decl(p, access);
+    /* `final` / `copy` 只对类或类方法有意义（规范 §6.3 / §10.4）：顶层函数不可被
+     * 重写、也没有"复制函数"——此前这两个修饰符被 parse_function 静默接收后丢弃
+     * （实测 `final s32 f()` / `copy s32 f()` 都能通过） */
+    if (is_final)
+        set_err("'final' only applies to a class or a class method (a top-level function cannot be overridden)");
+    if (is_copy)
+        set_err("'copy' only applies to a class declaration");
     return parse_function(p, access, is_final, 0, annots);
 }
 

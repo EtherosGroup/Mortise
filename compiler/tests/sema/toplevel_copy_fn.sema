@@ -1,0 +1,1 @@
+tests/sema/toplevel_copy_fn.mortise: parse error: 'copy' only applies to a class declaration (line 2 col 0)
