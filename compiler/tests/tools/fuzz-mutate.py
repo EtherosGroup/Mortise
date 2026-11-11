@@ -100,6 +100,17 @@ def main() -> int:
         print("FAIL(fuzz): 语料为空"); return 1
 
     os.makedirs("build", exist_ok=True)
+    # 复制一份可执行文件再跑：`make` 正在重建 ./build/mortisec 时直接 exec 原路径会
+    # 触发 PermissionError/ETXTBSY（实测与 make 并发时频繁发生）。快照到
+    # build/fuzz-bin 后与构建解耦
+    import shutil
+    fuzz_bin = os.path.join("build", "fuzz-bin")
+    try:
+        shutil.copyfile(a.bin, fuzz_bin)
+        os.chmod(fuzz_bin, 0o755)
+        a.bin = fuzz_bin
+    except OSError:
+        pass
     rnd = random.Random(a.seed)
     fails, runs = 0, 0
     t0 = time.time()
