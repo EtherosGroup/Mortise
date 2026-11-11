@@ -6028,6 +6028,20 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         braw(b, "    xor edi, edi\n    xor esi, esi\n");
         if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 关联数据常量单例的初始化 */
         bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
+        /* `void main()` 也被接受（docs/03 §3.7）：但此前 `call main` 后 eax 是未初始化
+         * 的值，而 `--elf` 把 `hlt` 换成 exit 系统调用 ⇒ void main 的退出码未定义
+         * 这里显式清零：入口返回 void 时退出码约定为 **0** */
+        int entry_void = 0;
+        for (const struct mc_node *en = root; en; en = en->next)
+            if (en->kind == MCN_METHOD && ((const struct mc_member *)en)->name &&
+                strcmp(((const struct mc_member *)en)->name, "main") == 0 &&
+                ((const struct mc_member *)en)->type &&
+                ((const struct mc_member *)en)->type->name &&
+                strcmp(((const struct mc_member *)en)->type->name, "void") == 0) {
+                entry_void = 1;
+                break;
+            }
+        if (entry_void) braw(b, "    xor eax, eax\n");  /* void main：退出码约定为 0 */
         braw(b, "    hlt\n");
     } else if (g_has_enum_data) {
         /* 库单元的枚举关联数据单例没有初始化者（原本由 _start 调 __enum_init）→ sema 已拒绝，
