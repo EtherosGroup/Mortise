@@ -661,6 +661,11 @@ test-cli: $(BIN)
 	$(BIN) emit tests/codegen/varargs.mortise | grep -q '_start' || { echo "FAIL(cli): emit"; fail=1; }; \
 	$(BIN) obj tests/lib/lib_math.mortise -o build/cli_lib.o || { echo "FAIL(cli): obj"; fail=1; }; \
 	$(BIN) shared tests/lib/lib_math.mortise -o build/cli_lib.lib || { echo "FAIL(cli): shared"; fail=1; }; \
+	$(BIN) lib tests/lib/lib_math.mortise -o build/cli_lib2.lib || { echo "FAIL(cli): lib 别名"; fail=1; }; \
+	[ -s build/cli_lib2.lib ] && readelf -S build/cli_lib2.lib 2>/dev/null | grep -q '.dynsym' \
+	  && echo "PASS(cli): 子命令 lib 与 shared 同义（产 ET_DYN）" || { echo "FAIL(cli): lib 别名未产 ET_DYN"; fail=1; }; \
+	$(BIN) install 2>&1 | grep -q 'Tenon toolchain' \
+	  && echo "PASS(cli): 子命令 install 明确报错（不在本仓库）" || { echo "FAIL(cli): install 未明确报错"; fail=1; }; \
 	cp tests/codegen/varargs.mortise build/cli_ext.mor; \
 	$(BIN) --elf build/cli_ext.mor -o build/cli_ext.elf || { echo "FAIL(cli): .mor 扩展名"; fail=1; }; \
 	chmod +x build/cli_ext.elf; ./build/cli_ext.elf; got_ext=$$?; \
