@@ -1,0 +1,2 @@
+sema error: line 2 col 13: 'break' used outside a loop or switch
+semantic check failed: 1 error(s)

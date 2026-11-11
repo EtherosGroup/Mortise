@@ -1,0 +1,2 @@
+package e;
+s32 main() { f64[] a = new f64[2]; s32 t = 0; foreach (s32 v in a) { t = t + v; } return t; }

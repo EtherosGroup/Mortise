@@ -120,6 +120,8 @@ struct mc_sema {
     struct unit_ctx *units;       /* 各输入文件的 package/namespace/import 上下文 */
     struct unit_ctx *uctx;        /* 当前正在检查的文件（按顶层项切换） */
     int depth;                    /* 递归深度（check_expr/check_stmt）：超限报错而非爆栈 */
+    int in_loop;                  /* 当前嵌套的循环层数（while/for/foreach） */
+    int in_switch;                /* 当前嵌套的 switch 层数（break 合法，continue 不合法） */
     int inh_depth_reported;       /* 继承链过深只报一次（每层各报一条，噪声大） */
     int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
 };
@@ -3607,7 +3609,9 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             struct mc_while *w = (struct mc_while *)n;
             struct mc_type *ct = check_expr(s, w->cond);
             if (ct && !is_bool_type(ct)) sema_err(s, w->cond->loc, "while condition must be bool");
+            s->in_loop++;
             check_stmt(s, w->body);
+            s->in_loop--;
             break;
         }
         case MCN_FOR: {
@@ -3618,7 +3622,9 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 if (ct && !is_bool_type(ct)) sema_err(s, f->cond->loc, "for condition must be bool");
             }
             if (f->step) check_expr(s, f->step);
+            s->in_loop++;
             check_stmt(s, f->body);
+            s->in_loop--;
             break;
         }
         case MCN_FOREACH: {
@@ -3631,14 +3637,46 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 add_sym(s->cur, sym);
             }
             struct mc_type *ct = check_expr(s, f->col);
-            if (ct && ct->tkind != MT_ARRAY) sema_err(s, f->col->loc, "foreach collection must be an array");
+            if (ct && ct->tkind != MT_ARRAY) {
+                sema_err(s, f->col->loc, "foreach collection must be an array");
+            } else if (ct && ct->elem && f->var && f->var->kind == MCN_VAR_DECL) {
+                /* 元素变量类型必须与数组元素类型**一致**：此前完全不校验，
+                 * `foreach (s64 v in s32[])` 会按 8 字节读 4 字节元素 ⇒ 静默越界读数
+                 * （实测把 [1,2] 读成 8589934593 之类的垃圾）。不做隐式转换 ——
+                 * 需要更宽类型请显式在循环体内转 */
+                struct mc_vardecl *v = (struct mc_vardecl *)f->var;
+                /* 允许**无需显式转换**的数值转换（整型加宽、整数→浮点、f32↔f64，
+                 * 与 docs/02 §7 的隐式转换规则一致；码生按元素宽度正确转换 ✓，
+                 * 既有夹具 `float_conv_elem` 就依赖 f32[] → f64 变量 ✓）；
+                 * 但拒绝其它不匹配（如类元素 → 标量变量、浮点元素 → 整型变量），
+                 * 这类情况元素值的解释方式无定义 */
+                if (v->type && !type_eq(v->type, ct->elem)) {
+                    int ok = 0;
+                    if (v->type->tkind == MT_PRIMARY && ct->elem->tkind == MT_PRIMARY && v->type->name &&
+                        ct->elem->name) {
+                        int vi = is_integer_name(v->type->name), vf = is_float_name(v->type->name);
+                        int ei = is_integer_name(ct->elem->name), ef = is_float_name(ct->elem->name);
+                        /* 浮点元素 → 整型变量需要**显式转换**（docs/02 §7），这里不放行 */
+                        ok = (vi && ei) || (vf && ei) || (vf && ef);
+                    }
+                    if (!ok)
+                        sema_err(s, v->base.loc,
+                                 "foreach element type '%s' cannot read array element type '%s' "
+                                 "(needs an explicit conversion inside the loop)",
+                                 type_str(v->type), type_str(ct->elem));
+                }
+            }
+            s->in_loop++;
             check_stmt(s, f->body);
+            s->in_loop--;
             break;
         }
         case MCN_SWITCH: {
             struct mc_switch *sw = (struct mc_switch *)n;
             check_expr(s, sw->expr);
+            s->in_switch++;
             check_stmt_list(s, sw->cases);
+            s->in_switch--;
             break;
         }
         case MCN_CASE: {
@@ -3749,7 +3787,12 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             break;
         }
         case MCN_BREAK:
+            if (s->in_loop == 0 && s->in_switch == 0)
+                sema_err(s, n->loc, "'break' used outside a loop or switch");
+            break;
         case MCN_CONTINUE:
+            if (s->in_loop == 0)
+                sema_err(s, n->loc, "'continue' used outside a loop");
             break;
         default:
             sema_err(s, n->loc, "unexpected statement node");
