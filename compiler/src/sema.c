@@ -140,14 +140,23 @@ static void add_nsrec(struct mc_sema *s, const char *name, int is_library)
 }
 
 /* ---------- 错误报告 ---------- */
-static mc_src_loc g_last_err_loc;
-static char g_last_err_msg[512];
+/* 最近若干条诊断的「位置 + 文案」环形表：同一条错误常被两条分析路径各报一次，
+ * 两者之间**可能夹着别的诊断**（例如「已移动」+「实参类型不符」交替出现），
+ * 只比对上一条会漏；比较最近 4 条即可覆盖这种交错 */
+#define SEMA_ERR_RING 4
+static mc_src_loc g_err_ring_loc[SEMA_ERR_RING];
+static char g_err_ring_msg[SEMA_ERR_RING][512];
+static int g_err_ring_n;      /* 已写入条数（<= SEMA_ERR_RING） */
+static int g_err_ring_pos;    /* 下一次写入位置 */
 
 static int last_err_same(const struct mc_sema *s, mc_src_loc loc, const char *msg)
 {
     (void)s;
-    return g_last_err_loc.line == loc.line && g_last_err_loc.col == loc.col &&
-           strcmp(g_last_err_msg, msg) == 0;
+    for (int i = 0; i < g_err_ring_n; i++)
+        if (g_err_ring_loc[i].line == loc.line && g_err_ring_loc[i].col == loc.col &&
+            strcmp(g_err_ring_msg[i], msg) == 0)
+            return 1;
+    return 0;
 }
 
 static void sema_err(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
@@ -169,8 +178,10 @@ static void sema_err(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
      * （`test-diagnostics` 硬性检查）。这里统一钳到 line 1，比钳到 0 更合规则 */
     if (loc.line == 0) loc.line = 1;
     fprintf(stderr, "sema error: line %u col %u: %s\n", loc.line, loc.col, msg);
-    g_last_err_loc = loc;
-    snprintf(g_last_err_msg, sizeof g_last_err_msg, "%s", msg);
+    g_err_ring_loc[g_err_ring_pos] = loc;
+    snprintf(g_err_ring_msg[g_err_ring_pos], sizeof g_err_ring_msg[0], "%s", msg);
+    g_err_ring_pos = (g_err_ring_pos + 1) % SEMA_ERR_RING;
+    if (g_err_ring_n < SEMA_ERR_RING) g_err_ring_n++;
 }
 
 /* ---------- 类型工具 ---------- */
@@ -261,7 +272,20 @@ static int is_bool_type(const struct mc_type *t)
 static void type_str_into(const struct mc_type *t, char *buf, size_t n)
 {
     if (!t) { snprintf(buf, n, "<none>"); return; }
-    if (t->tkind == MT_PRIMARY) { snprintf(buf, n, "%s", t->name); return; }
+    if (t->tkind == MT_PRIMARY) {
+        if (!t->generics) { snprintf(buf, n, "%s", t->name); return; }
+        /* 泛型实例带上实参：诊断里写 `Box<s32>` / `Box<s64>`，避免 "'Box' to 'Box'" */
+        size_t used = (size_t)snprintf(buf, n, "%s<", t->name);
+        for (const struct mc_node *p = t->generics->params; p; p = p->next) {
+            char inner[64];
+            type_str_into(((const struct mc_param *)p)->type, inner, sizeof inner);
+            if (used < n)
+                used += (size_t)snprintf(buf + used, n - used, "%s%s",
+                                         p == t->generics->params ? "" : ", ", inner);
+        }
+        if (used < n) snprintf(buf + used, n - used, ">");
+        return;
+    }
     char inner[64];
     type_str_into(t->elem, inner, sizeof inner);
     if (t->tkind == MT_PTR) snprintf(buf, n, t->elem ? "%s*" : "void*", inner);
@@ -280,12 +304,33 @@ static const char *type_str(const struct mc_type *t)
 }
 
 /* 结构相等 */
+static int generic_args_eq(const struct mc_type *a, const struct mc_type *b);
+static int type_eq(const struct mc_type *a, const struct mc_type *b);
+
+/* 泛型实例**不是**同一个类型：`Box<s32>` 与 `Box<s64>` 的字段布局不同
+ * （4 字节 vs 8 字节），互赋会读错内存。因此类型等价必须把**实参**也算进去 */
+static int generic_args_eq(const struct mc_type *a, const struct mc_type *b)
+{
+    int na = 0, nb = 0;
+    if (a && a->generics) for (const struct mc_node *p = a->generics->params; p; p = p->next) na++;
+    if (b && b->generics) for (const struct mc_node *p = b->generics->params; p; p = p->next) nb++;
+    if (na != nb) return 0;
+    if (na == 0) return 1;
+    const struct mc_node *pa = a->generics->params, *pb = b->generics->params;
+    for (; pa && pb; pa = pa->next, pb = pb->next)
+        if (!type_eq(((const struct mc_param *)pa)->type, ((const struct mc_param *)pb)->type))
+            return 0;
+    return 1;
+}
+
 static int type_eq(const struct mc_type *a, const struct mc_type *b)
 {
     if (!a || !b) return 0;
     if (a->tkind != b->tkind) return 0;
-    if (a->tkind == MT_PRIMARY)
-        return a->name && b->name && strcmp(a->name, b->name) == 0;
+    if (a->tkind == MT_PRIMARY) {
+        if (!a->name || !b->name || strcmp(a->name, b->name) != 0) return 0;
+        return generic_args_eq(a, b);
+    }
     return type_eq(a->elem, b->elem);
 }
 
@@ -794,7 +839,14 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
         /* **类身份优先**：两侧都解析到类时按「同一类 / 子类或实现关系」判，
          * 不能因为源码名相同就认为兼容（不同 namespace 的同名类是两个不同的类，H5） */
         if (dst->resolved && src->resolved) {
-            if (dst->resolved == src->resolved) return 1;
+            if (dst->resolved == src->resolved) {
+                /* 同一泛型类的不同实例（`Box<s32>` vs `Box<s64>`）不是同一类型
+                 * 但两侧都解析到**同一个已具体化实例**时（跨库预编译实例：
+                 * 消费侧写 `Holder<s32[]>`、库导出侧的类名已是 `Holder$As32`），
+                 * 只有一侧带实参链 —— 身份已由 resolved 证明，直接放行 */
+                if (dst->generics && src->generics) return generic_args_eq(dst, src);
+                return 1;
+            }
             if (type_is_subclass(s, src, dst)) return 1;
             return 0;
         }

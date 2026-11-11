@@ -1,0 +1,5 @@
+sema error: line 11 col 6: assignment type mismatch: cannot assign 'Box<s32>' to 'Box<s64>'
+sema error: line 14 col 4: foreach element type 'Box<s64>' cannot read array element type 'Box<s32>' (needs an explicit conversion inside the loop)
+sema error: line 15 col 13: use of moved value 'a'
+sema error: line 15 col 13: argument type mismatch: expected 'Box<s64>', got 'Box<s32>'
+semantic check failed: 4 error(s)
