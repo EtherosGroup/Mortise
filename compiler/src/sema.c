@@ -2877,9 +2877,20 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!sym) {
             if (nv) sema_err(s, fn->loc, "namespace member '%s::%s' is not accessible from this file%s",
                              qns, nm->name, vis_hint(s, nm->name));
-            else sema_err(s, fn->loc, "undefined namespace member '%s::%s' "
-                                      "(namespace '%s' must be this file's namespace or imported)",
-                         qns, nm->name, qns);
+            else {
+                /* `C::f()` 而 C 是**类**：给出针对性诊断（类静态成员不存在），
+                 * 而不是误导性的「namespace 'C' must be ... imported」 */
+                struct mc_sym *cs = find_sym(s->global, qns);
+                if (cs && cs->kind == SYM_CLASS)
+                    sema_err(s, fn->loc,
+                             "'%s::%s' — '%s' is a class, not a namespace; class static members are not "
+                             "supported (call '%s' on an instance, or define a top-level function)",
+                             qns, nm->name, qns, nm->name);
+                else
+                    sema_err(s, fn->loc, "undefined namespace member '%s::%s' "
+                                         "(namespace '%s' must be this file's namespace or imported)",
+                             qns, nm->name, qns);
+            }
             return NULL;
         }
         if (!sym->ns) { sema_err(s, fn->loc, "'%s' has no namespace", qns); return NULL; }
@@ -3240,6 +3251,18 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     return mk_primary(ec2->name);
                 }
             }
+            /* `C.v`（对象是**类名**）：类没有静态成员 ⇒ 给针对性诊断，别落到
+             * 「undefined identifier 'C'」这种看不出原因的报错 */
+            if (m->obj && m->obj->kind == MCN_IDENT && !((struct mc_ident *)m->obj)->ns_qual) {
+                const char *on = ((struct mc_ident *)m->obj)->name;
+                struct mc_sym *os = on ? find_sym(s->cur, on) : NULL;
+                if (os && os->kind == SYM_CLASS) {
+                    sema_err(s, n->loc,
+                             "'%s' is a class, not a value; class static members are not supported "
+                             "(call '%s' on an instance, or define a top-level function)", on, m->name);
+                    return NULL;
+                }
+            }
             struct mc_type *ot = check_expr(s, m->obj);
             if (!ot) return NULL;
             struct mc_type *tt = ref_target(ot);
@@ -3285,8 +3308,15 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             s->ambiguous = 0;
             struct mc_sym *sym = qns ? find_sym_qual(s, qns, m->name, &nv) : NULL;
             if (!sym) {
-                sema_err(s, n->loc, "undefined namespace member '%s::%s'%s",
-                         qns ? qns : "?", m->name, nv ? vis_hint(s, m->name) : "");
+                struct mc_sym *cs = qns ? find_sym(s->global, qns) : NULL;
+                if (cs && cs->kind == SYM_CLASS)
+                    sema_err(s, n->loc,
+                             "'%s::%s' — '%s' is a class, not a namespace; class static members are not "
+                             "supported (call '%s' on an instance, or define a top-level function)",
+                             qns, m->name, qns, m->name);
+                else
+                    sema_err(s, n->loc, "undefined namespace member '%s::%s'%s",
+                             qns ? qns : "?", m->name, nv ? vis_hint(s, m->name) : "");
                 return NULL;
             }
             /* 类名不是值（枚举常量由 `ns::Color.Red` 的成员分支处理；类名的其它用法无意义） */

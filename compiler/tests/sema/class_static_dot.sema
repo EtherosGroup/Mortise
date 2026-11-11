@@ -1,0 +1,2 @@
+sema error: line 3 col 20: 'C' is a class, not a value; class static members are not supported (call 'v' on an instance, or define a top-level function)
+semantic check failed: 1 error(s)
