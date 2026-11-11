@@ -1,0 +1,2 @@
+sema error: line 9 col 4: value 'f' is moved inside a for body; a later iteration would use a moved value (move it before the loop, or re-initialize it before the body ends)
+semantic check failed: 1 error(s)

@@ -3591,6 +3591,46 @@ static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts)
     for (struct mc_node *st = stmts; st; st = st->next) check_stmt(s, st);
 }
 
+/* ---------- 循环内移动守卫 ----------
+ * Rust 语义：在循环体内移动一个**外部声明**的拥有值、且到体结束时没有重新
+ * 初始化 ⇒ 下一次迭代会使用已移动的值。此前只在「体检查一次」的线性流程里
+ * 检查（循环回边不可见）⇒ `while (…) { Foo g = f; }` 静默通过，运行期第二轮
+ * 命中被清空的槽位 ⇒ SIGSEGV（实测 139）
+ * 这里在进入体前快照「外部可见且未移动的变量」，体检查完再看谁变成了 MOVED
+ * ⇒ 报错（重新赋值的会被状态机清回 ALIVE，故 `f = new Foo();` 的合法写法不受影响） */
+struct loop_move_guard {
+    const struct mc_sym *syms[64];
+    int n;
+    const char *drop_last_if_name;    /* foreach：元素变量每轮重绑，不吃守卫 */
+};
+
+static void loop_guard_snapshot(struct mc_sema *s, struct loop_move_guard *g)
+{
+    g->n = 0;
+    g->drop_last_if_name = NULL;
+    for (struct mc_scope *sc = s->cur; sc; sc = sc->parent) {
+        for (struct mc_sym *y = sc->syms; y; y = y->next) {
+            if (y->kind != SYM_VAR || y->state == VS_MOVED) continue;
+            if (g->n < (int)(sizeof g->syms / sizeof g->syms[0])) g->syms[g->n++] = y;
+        }
+        if (!sc->parent) break;
+    }
+}
+
+static void loop_guard_check(struct mc_sema *s, const struct loop_move_guard *g,
+                             mc_src_loc loc, const char *what)
+{
+    for (int i = 0; i < g->n; i++) {
+        const struct mc_sym *y = g->syms[i];
+        if (y->state != VS_MOVED) continue;
+        if (g->drop_last_if_name && y->name && strcmp(y->name, g->drop_last_if_name) == 0) continue;
+        sema_err(s, loc,
+                 "value '%s' is moved inside a %s body; a later iteration would use a moved value "
+                 "(move it before the loop, or re-initialize it before the body ends)",
+                 y->name ? y->name : "?", what);
+    }
+}
+
 static void check_stmt(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return;
@@ -3724,9 +3764,12 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             struct mc_while *w = (struct mc_while *)n;
             struct mc_type *ct = check_expr(s, w->cond);
             if (ct && !is_bool_type(ct)) sema_err(s, w->cond->loc, "while condition must be bool");
+            struct loop_move_guard guard;
+            loop_guard_snapshot(s, &guard);
             s->in_loop++;
             check_stmt(s, w->body);
             s->in_loop--;
+            loop_guard_check(s, &guard, n->loc, "while");
             break;
         }
         case MCN_FOR: {
@@ -3737,9 +3780,12 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 if (ct && !is_bool_type(ct)) sema_err(s, f->cond->loc, "for condition must be bool");
             }
             if (f->step) check_expr(s, f->step);
+            struct loop_move_guard guard;
+            loop_guard_snapshot(s, &guard);
             s->in_loop++;
             check_stmt(s, f->body);
             s->in_loop--;
+            loop_guard_check(s, &guard, n->loc, "for");
             break;
         }
         case MCN_FOREACH: {
@@ -3781,9 +3827,14 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                                  type_str(v->type), type_str(ct->elem));
                 }
             }
+            struct loop_move_guard guard;      /* 快照在 foreach 变量声明之后：元素变量每轮重绑，不吃守卫 */
+            loop_guard_snapshot(s, &guard);
+            guard.drop_last_if_name = f->var && f->var->kind == MCN_VAR_DECL
+                                    ? ((struct mc_vardecl *)f->var)->name : NULL;
             s->in_loop++;
             check_stmt(s, f->body);
             s->in_loop--;
+            loop_guard_check(s, &guard, n->loc, "foreach");
             break;
         }
         case MCN_SWITCH: {

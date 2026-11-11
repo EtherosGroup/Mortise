@@ -1,0 +1,14 @@
+/* 循环体内移动**外部**拥有值、体结束前未重新初始化 ⇒ 下一轮迭代会使用已移动
+ * 的值（运行期命中被清空槽位 ⇒ SIGSEGV 139）。Rust 语义拒绝；补齐
+ * 循环回边检测（此前只在体内检查一次，回边不可见） */
+package e;
+class Foo { public s32 x; public Foo() { this.x = 1; } }
+s32 main() {
+    Foo f = new Foo();                 /* f 在循环外声明 */
+    s32 t = 0;
+    for (s32 i = 0; i < 2; i = i + 1) {
+        Foo g = f;                     /* 移动 f：第二轮 f 已失效 */
+        t = t + g.x;
+    }
+    return t;
+}
