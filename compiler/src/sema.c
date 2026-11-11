@@ -265,7 +265,11 @@ static int is_integer_name(const char *n)
 static int is_float_name(const char *n)
 { return n && (strcmp(n, "f32") == 0 || strcmp(n, "f64") == 0); }
 static int is_basic_name(const char *n)
-{ return strcmp(n, "void") == 0 || strcmp(n, "bool") == 0 || is_integer_name(n) || is_float_name(n); }
+{
+    if (!n) return 0;   /* MT_REF 等形态没有 name（同类加固） */
+    return strcmp(n, "void") == 0 || strcmp(n, "bool") == 0 ||
+           is_integer_name(n) || is_float_name(n);
+}
 
 static int is_numeric_type(const struct mc_type *t)
 { return t && t->tkind == MT_PRIMARY && (is_integer_name(t->name) || is_float_name(t->name)); }
@@ -3682,25 +3686,6 @@ static void loop_guard_check(struct mc_sema *s, const struct loop_move_guard *g,
  * 之后的 `case 2: { use(f); }` 被误报「use of moved value」（实测误报）
  * 这里：每个 case 检查前快照符号状态 + 移动路径；case 体**确定终止**（递归看
  * 块/if 的最后语句）则恢复快照，贯穿则保留（后一个 case 能看到移动） */
-static int stmt_terminates(const struct mc_node *n)
-{
-    if (!n) return 0;
-    switch (n->kind) {
-        case MCN_BREAK: case MCN_CONTINUE: case MCN_RETURN: case MCN_THROW:
-            return 1;
-        case MCN_BLOCK: {
-            const struct mc_node *last = NULL;
-            for (const struct mc_node *p = ((const struct mc_block *)n)->body; p; p = p->next) last = p;
-            return stmt_terminates(last);
-        }
-        case MCN_IF: {
-            const struct mc_if *f = (const struct mc_if *)n;
-            return stmt_terminates(f->then_body) && stmt_terminates(f->else_body);
-        }
-        default: return 0;
-    }
-}
-
 /* case 体的**出口类型**：0 = 会贯穿；1 = 以 break 离开（控制流回到 switch 之后，
  * 移动状态必须**保留**给 switch 之后的代码与下一轮循环）；2 = return/throw/
  * continue 离开（不回到 switch 之后，移动状态无需保留） */

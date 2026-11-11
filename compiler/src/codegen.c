@@ -95,7 +95,7 @@ static int add_fconst(double val)
 
 static int type_is_float(const struct mc_type *t)
 {
-    return t && t->tkind == MT_PRIMARY &&
+    return t && t->tkind == MT_PRIMARY && t->name &&
            (strcmp(t->name, "f32") == 0 || strcmp(t->name, "f64") == 0);
 }
 
@@ -256,7 +256,7 @@ static struct mc_type *clone_type(const struct mc_type *t,
         const struct mc_node *p = gparams, *a = gargs;
         for (; p && a; p = p->next, a = a->next) {
             struct mc_param *pp = (struct mc_param *)p;
-            if (strcmp(pp->name, t->name) == 0)
+            if (pp->name && t->name && strcmp(pp->name, t->name) == 0)
                 return clone_type(arg_type((struct mc_param *)a), NULL, NULL);
         }
     }
