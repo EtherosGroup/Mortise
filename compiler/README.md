@@ -440,7 +440,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1199 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1202 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -474,7 +474,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1404 个输入，含汇编器与库元数据路径）、
+目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1408 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑，当前合计 89.4%；不设阈值）。
 
@@ -524,11 +524,15 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 - 数值后端：**已支持真正的 64 位整数**（`s64`/`u64`/`usize`/`ssize`）——字面量、算术、除法/取模、移位、比较、
   整数↔浮点转换、`switch`、数组下标、复合赋值与自增自减都按操作数宽度选择 32/64 位形式，并有 C 风格无符号语义。
   内置汇编器已支持 REX.W 与 r8–r15，gcc 托管与 `--elf` 两条路径行为一致。
-  仍存的边界：指针算术（`p + 1` 按元素宽度缩放）未实现；`char` 一律按无符号字节处理。
+  **裸指针算术已实现**（实现行为）：`p ± n` 按元素宽度缩放、`p - q` 为元素个数、`p[i]` 下标、
+  指针比较与 `*(p + n)` 均可用（夹具 `fixed_array_decl_ptr_arith` / `ptr_index_cmp`）；
+  **不支持指针复合赋值**（`p += n` 报可操作诊断「write 'p = p + n' (or use 'p[i]')」）。
+  `char` 一律按无符号字节处理。
 - 已知限制（枚举）：`enum`（规范 7.4）已实现值常量（显式值 + 自动递增）、**关联数据常量**（`Error("msg")`，
   实参须为编译期字面量）、比较、隐式/显式转整型、`switch` 分派、作为形参/返回值、取地址作出参、
   **`extends` 父枚举的常量继承**（`Derived.A` 拿到父枚举 `Base` 发射的同一单例；子枚举不再合成重复的
-  `__value` 字段）。尚未实现：枚举常量单例的虚表槽（枚举 `implements` 接口 + `override` 的分派未验证）。
+  `__value` 字段）。**枚举常量单例的虚表槽已实现**：枚举可 `implements` 接口并 `override` 分派，
+  经接口引用调用走对象自带虚表（同单元夹具 `enum_implements`、跨库夹具 `lib_iface_enum`）。
 - **命名空间 / 包 / import（规范 4/5）已参与符号解析**：`package <路径>;` + `namespace <名>;` 是**按文件**的上下文
   （一个文件只属于一个 namespace），顶层函数与类记限定身份（pkg + ns + 文件）并按限定名发射符号
   （`package myapp; namespace math;` → `myapp$math$apply`；无 namespace 的声明是**文件局部**的、保持源码名）。

@@ -3182,9 +3182,19 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             struct mc_type *l = check_lvalue(s, a->l);
             struct mc_type *r = check_expr(s, a->r);
             if (!l || !r) return NULL;
-            if (!type_compatible(s, l, r))
-                sema_err(s, n->loc, "assignment type mismatch: cannot assign '%s' to '%s'",
-                         type_str(r), type_str(l));
+            if (!type_compatible(s, l, r)) {
+                /* 指针复合赋值：`p += n` / `p -= n` 未支持（裸指针算术只支持表达式
+                 * 形式 `p + n`）。原先落到通用「cannot assign 's32' to 's32*'」——
+                 * 对用户是误导（看起来像类型写错）；这里给可操作写法 */
+                if ((a->op == OP_ADD_ASSIGN || a->op == OP_SUB_ASSIGN) &&
+                    l->tkind == MT_PTR && r->tkind == MT_PRIMARY && is_integer_name(r->name))
+                    sema_err(s, n->loc,
+                             "pointer compound assignment is not supported; write 'p = p %s n' "
+                             "(or use 'p[i]')", a->op == OP_ADD_ASSIGN ? "+" : "-");
+                else
+                    sema_err(s, n->loc, "assignment type mismatch: cannot assign '%s' to '%s'",
+                             type_str(r), type_str(l));
+            }
             /* 右侧为所有权类型的 place → 所有权移出；目标必须由「交出所有权」的来源赋值 */
             if (is_owning_type(s, r)) {
                 int before = s->errors;

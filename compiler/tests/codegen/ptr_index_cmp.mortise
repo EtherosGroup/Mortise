@@ -1,0 +1,14 @@
+/* 裸指针算术的**下标 / 比较 / 解引用**（README 曾误记「未实现」）：
+ * `p[i]` 按元素宽度换算；`p < q` 指针比较；`*(p + n)`；`q - p` 为元素个数 */
+package doc.cg;
+s32 main() {
+    s32[] arr = new s32[4];
+    arr[0] = 1; arr[1] = 2; arr[2] = 3; arr[3] = 4;
+    s32* p = &arr[0];
+    if (p[2] != 3) return 1;
+    if (!(p < p + 1)) return 2;
+    s32* q = p + 3;
+    if (q - p != 3) return 3;
+    if (*(p + 1) != 2) return 4;
+    return 5;
+}
