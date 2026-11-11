@@ -1,3 +1,5 @@
 sema error: line 4 col 4: generic type 'List' expects 1 type argument(s), got 2
+sema error: line 4 col 4: note: 'List' declares type parameter(s) 'T'
 sema error: line 4 col 27: generic type 'List' expects 1 type argument(s), got 2
-semantic check failed: 2 error(s)
+sema error: line 4 col 27: note: 'List' declares type parameter(s) 'T'
+semantic check failed: 4 error(s)

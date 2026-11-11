@@ -1,0 +1,7 @@
+sema error: line 8 col 28: generic type 'C' expects 2 type argument(s), got 1
+sema error: line 8 col 28: note: 'C' declares type parameter(s) 'T' (has a bound), 'B'
+sema error: line 8 col 28: note: multi-bound 'T extends A, B' is not supported (规范 9.2 supports a single upper bound); the trailing name was parsed as a separate type parameter — declare a single bound
+sema error: line 8 col 41: generic type 'C' expects 2 type argument(s), got 1
+sema error: line 8 col 41: note: 'C' declares type parameter(s) 'T' (has a bound), 'B'
+sema error: line 8 col 41: note: multi-bound 'T extends A, B' is not supported (规范 9.2 supports a single upper bound); the trailing name was parsed as a separate type parameter — declare a single bound
+semantic check failed: 6 error(s)

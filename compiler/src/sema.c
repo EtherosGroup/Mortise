@@ -2560,9 +2560,34 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                                  "compile the library source instead (pass the .mor as an input, or make the "
                                  "source newer than the installed .lib so source priority applies)",
                                  t->name);
-                    else
+                    else {
                         sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
                                  t->name, want, got);
+                        /* 规范 9.2：「暂只支持**单上界**」。麻烦在于 `T extends A, B`
+                         * 在语法上**与两个类型参数完全同形**（`T` 带上界 A、`B` 无上界），
+                         * 因此只能在实参个数不匹配时把声明参数列表摊开、并对
+                         * 「前一个有上界、后一个没有」这一常见误写给出明确提示 */
+                        if (gc->generics) {
+                            char desc[400]; desc[0] = 0;
+                            int prior_bound = 0, trailing_unbound = 0;
+                            for (const struct mc_node *p = gc->generics->params; p; p = p->next) {
+                                const struct mc_param *gp = (const struct mc_param *)p;
+                                size_t l = strlen(desc);
+                                snprintf(desc + l, sizeof desc - l, "%s'%s'%s", l ? ", " : "",
+                                         gp->name ? gp->name : "?",
+                                         gp->has_bound ? " (has a bound)" : "");
+                                if (gp->has_bound) prior_bound = 1;
+                                else if (!p->next) trailing_unbound = prior_bound;
+                            }
+                            sema_err(s, t->base.loc, "note: '%s' declares type parameter(s) %s",
+                                     t->name, desc);
+                            if (trailing_unbound)
+                                sema_err(s, t->base.loc,
+                                         "note: multi-bound 'T extends A, B' is not supported (规范 9.2 supports a "
+                                         "single upper bound); the trailing name was parsed as a separate type "
+                                         "parameter — declare a single bound");
+                        }
+                    }
                 }
                 /* 规范 9.2：类型参数的上界（`T extends 父类/接口`）在**实例化处**必须被满足 ✓
                  * 此前 `has_bound` 只用于「泛型体内部能否通过上界访问成员」，实参却从不校验 ✗
