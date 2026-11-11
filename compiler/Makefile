@@ -144,6 +144,10 @@ test-docs: $(BIN)
 	  echo "$$out" | tail -1; \
 	  [ $$rc = 0 ] || { echo "$$out" | tail -20; echo "FAIL(docs): 文档引用的诊断/退出码与实测不符"; exit 1; }; \
 	  echo "PASS(docs): 文档声明与实测一致（诊断文本/退出码）"; fi
+	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(spec-kw): 没有 python3"; else \
+	  out=$$(python3 tests/tools/check-spec-keywords.py 2>&1); rc=$$?; \
+	  echo "$$out" | head -3; \
+	  [ $$rc = 0 ] || { echo "FAIL(docs): 规范 §2.3 与词法器关键字表不一致"; exit 1; }; fi
 	@if ! command -v node >/dev/null 2>&1; then echo "SKIP(docs-links): 没有 node"; else \
 	  out=$$(node ../docs/tools/check-links.mjs 2>&1); rc=$$?; \
 	  echo "$$out" | tail -1; \
