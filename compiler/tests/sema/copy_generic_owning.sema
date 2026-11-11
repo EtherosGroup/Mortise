@@ -1,0 +1,3 @@
+sema error: line 7 col 32: copy class instance 'P'<...> cannot have owning class field 'v' of type 'Foo' (the type parameter was substituted at this instantiation; 规范 10.4)
+sema error: line 7 col 47: copy class instance 'P'<...> cannot have owning class field 'v' of type 'Foo' (the type parameter was substituted at this instantiation; 规范 10.4)
+semantic check failed: 2 error(s)

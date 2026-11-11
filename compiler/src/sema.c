@@ -2589,6 +2589,23 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                         }
                     }
                 }
+                /* 规范 10.4 + 泛型：`copy class P<T> { T v; }` 用**所有权类**实例化时，
+                 * 声明期检查只看到语法类型 `T`（不是所有权类）⇒ `P<Foo>` 静默通过，
+                 * 而复制类按值赋值/传参就是浅拷贝一个拥有资源的对象（违反 §10.4）
+                 * 在特化处按**替换后的字段类型**再查一遍 */
+                if (gc->is_copy && gc->generics && want == got) {
+                    for (const struct mc_node *m = gc->members; m; m = m->next) {
+                        if (m->kind != MCN_FIELD) continue;
+                        const struct mc_member *fm = (const struct mc_member *)m;
+                        if (!fm->type || !fm->name) continue;
+                        struct mc_type *ft = subst_type(fm->type, gc->generics->params, t->generics->params);
+                        if (ft && is_owning_type(s, ft))
+                            sema_err(s, t->base.loc,
+                                     "copy class instance '%s'<...> cannot have owning class field '%s' of type '%s' "
+                                     "(the type parameter was substituted at this instantiation; 规范 10.4)",
+                                     t->name, fm->name, type_str(ft));
+                    }
+                }
                 /* 规范 9.2：类型参数的上界（`T extends 父类/接口`）在**实例化处**必须被满足 ✓
                  * 此前 `has_bound` 只用于「泛型体内部能否通过上界访问成员」，实参却从不校验 ✗
                  * ⇒ `Holder<Plain>`（Plain 未实现 Named）静默通过（规范逐章核对抓到） */
