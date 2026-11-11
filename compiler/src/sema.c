@@ -248,18 +248,22 @@ static struct mc_type *ref_target(struct mc_type *t)
 /* 是否为 void 类型（避免对 MT_REF 等 tkind 取 ->name） */
 static int type_is_void(const struct mc_type *t)
 {
-    return t && t->tkind == MT_PRIMARY && strcmp(t->name, "void") == 0;
+    return t && t->tkind == MT_PRIMARY && t->name && strcmp(t->name, "void") == 0;
 }
 
 static int is_integer_name(const char *n)
 {
+    /* `n` 可能为 NULL：MT_REF/PTR/ARRAY 形态没有 name（`new s32[n]` 的 n 若是
+     * `s32&` 形参就走到这里）⇒ 直接返回 0，不能 strcmp(NULL)（fuzz 2031 抓到
+     * 编译器段错误 139） */
+    if (!n) return 0;
     static const char *ints[] = {"u8","u16","u32","u64","s8","s16","s32","s64",
                                  "usize","ssize","uptr","sptr","char", NULL};
     for (int i = 0; ints[i]; i++) if (strcmp(n, ints[i]) == 0) return 1;
     return 0;
 }
 static int is_float_name(const char *n)
-{ return strcmp(n, "f32") == 0 || strcmp(n, "f64") == 0; }
+{ return n && (strcmp(n, "f32") == 0 || strcmp(n, "f64") == 0); }
 static int is_basic_name(const char *n)
 { return strcmp(n, "void") == 0 || strcmp(n, "bool") == 0 || is_integer_name(n) || is_float_name(n); }
 
@@ -268,7 +272,7 @@ static int is_numeric_type(const struct mc_type *t)
 static int is_float_type(const struct mc_type *t)
 { return t && t->tkind == MT_PRIMARY && is_float_name(t->name); }
 static int is_bool_type(const struct mc_type *t)
-{ return t && t->tkind == MT_PRIMARY && strcmp(t->name, "bool") == 0; }
+{ return t && t->tkind == MT_PRIMARY && t->name && strcmp(t->name, "bool") == 0; }
 
 static void type_str_into(const struct mc_type *t, char *buf, size_t n)
 {
@@ -3538,7 +3542,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             /* 定长数组 new Type[size]：size 必须为整数表达式 */
             if (t && t->tkind == MT_ARRAY && t->size) {
                 struct mc_type *st = check_expr(s, t->size);
-                if (st && !is_integer_name(st->name))
+                if (st && !is_integer_name(st->name != NULL ? st->name : ""))
                     sema_err(s, t->size->loc, "array size must be an integer, got '%s'", type_str(st));
                 /* 定长（常量长度）数组在码生里按**栈帧**分配（`sub rsp, N`）：超大常量
                  * （如 `new s32[1000000000]`）会让 sub rsp 立即数回绕并**段错误**
@@ -3697,11 +3701,34 @@ static int stmt_terminates(const struct mc_node *n)
     }
 }
 
-static int stmt_list_terminates(const struct mc_node *list)
+/* case 体的**出口类型**：0 = 会贯穿；1 = 以 break 离开（控制流回到 switch 之后，
+ * 移动状态必须**保留**给 switch 之后的代码与下一轮循环）；2 = return/throw/
+ * continue 离开（不回到 switch 之后，移动状态无需保留） */
+static int stmt_end_kind(const struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_BREAK: return 1;
+        case MCN_CONTINUE: case MCN_RETURN: case MCN_THROW: return 2;
+        case MCN_BLOCK: {
+            const struct mc_node *last = NULL;
+            for (const struct mc_node *p = ((const struct mc_block *)n)->body; p; p = p->next) last = p;
+            return stmt_end_kind(last);
+        }
+        case MCN_IF: {
+            const struct mc_if *f = (const struct mc_if *)n;
+            int a = stmt_end_kind(f->then_body), b = stmt_end_kind(f->else_body);
+            return a == b ? a : 0;        /* 两支不一致 ⇒ 可能贯穿 */
+        }
+        default: return 0;
+    }
+}
+
+static int stmt_list_end_kind(const struct mc_node *list)
 {
     const struct mc_node *last = NULL;
     for (const struct mc_node *p = list; p; p = p->next) last = p;
-    return stmt_terminates(last);
+    return stmt_end_kind(last);
 }
 
 struct case_flow_guard {
@@ -3711,6 +3738,49 @@ struct case_flow_guard {
     const struct mc_moved *prev_moved[192];
     int nprev;
 };
+
+/* break 出口的移动状态累积（switch 结束后统一应用） */
+struct case_accum {
+    struct mc_sym *syms[96];
+    int nsym;
+    char *paths[128];        /* 新移动路径（strdup） */
+    int npath;
+};
+
+static void case_accum_add(struct case_accum *acc, struct mc_sema *s,
+                           const struct case_flow_guard *g)
+{
+    for (int i = 0; i < g->n; i++) {
+        struct mc_sym *y = g->syms[i];
+        if (y->state != VS_MOVED) continue;
+        int dup = 0;
+        for (int j = 0; j < acc->nsym; j++) if (acc->syms[j] == y) dup = 1;
+        if (!dup && acc->nsym < (int)(sizeof acc->syms / sizeof acc->syms[0]))
+            acc->syms[acc->nsym++] = y;
+    }
+    for (const struct mc_moved *m = s->moved; m; m = m->next) {
+        int known = 0;
+        for (int j = 0; j < g->nprev; j++) if (g->prev_moved[j] == m) { known = 1; break; }
+        if (known || !m->path) continue;
+        int dup = 0;
+        for (int j = 0; j < acc->npath; j++) if (strcmp(acc->paths[j], m->path) == 0) dup = 1;
+        if (!dup && acc->npath < (int)(sizeof acc->paths / sizeof acc->paths[0]))
+            acc->paths[acc->npath++] = strdup(m->path);
+    }
+}
+
+static void case_accum_apply_and_free(struct mc_sema *s, struct case_accum *acc)
+{
+    for (int i = 0; i < acc->nsym; i++) acc->syms[i]->state = VS_MOVED;
+    for (int i = 0; i < acc->npath; i++) {
+        int present = 0;
+        for (const struct mc_moved *m = s->moved; m; m = m->next)
+            if (m->path && strcmp(m->path, acc->paths[i]) == 0) { present = 1; break; }
+        if (!present) add_moved_path(s, acc->paths[i]);
+        free(acc->paths[i]);
+    }
+    acc->nsym = acc->npath = 0;
+}
 
 static void case_guard_snapshot(struct mc_sema *s, struct case_flow_guard *g)
 {
@@ -3958,18 +4028,28 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             struct mc_switch *sw = (struct mc_switch *)n;
             check_expr(s, sw->expr);
             s->in_switch++;
-            check_stmt_list(s, sw->cases);
+            struct case_accum acc = {0};
+            for (struct mc_node *cs = sw->cases; cs; cs = cs->next) {
+                if (cs->kind != MCN_CASE) { check_stmt(s, cs); continue; }
+                struct mc_case *c = (struct mc_case *)cs;
+                if (c->value) check_expr(s, c->value);
+                struct case_flow_guard cg;
+                case_guard_snapshot(s, &cg);
+                int endk = stmt_list_end_kind(c->body);
+                check_stmt_list(s, c->body);
+                if (endk == 1) case_accum_add(&acc, s, &cg);   /* break 出口：状态带到 switch 之后 */
+                if (endk != 0) case_guard_restore(s, &cg);     /* 终止的 case 不把状态漏给后续 case */
+            }
+            case_accum_apply_and_free(s, &acc);
             s->in_switch--;
             break;
         }
         case MCN_CASE: {
+            /* 正常由 MCN_SWITCH 逐 case 处理（带出口类型累积）；这里只保底
+             * （不应直接到达） */
             struct mc_case *c = (struct mc_case *)n;
             if (c->value) check_expr(s, c->value);
-            struct case_flow_guard cg;
-            case_guard_snapshot(s, &cg);
-            int terminates = stmt_list_terminates(c->body);
             check_stmt_list(s, c->body);
-            if (terminates) case_guard_restore(s, &cg);   /* 不贯穿：移动不带到下一个 case */
             break;
         }
         case MCN_RETURN: {
