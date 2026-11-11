@@ -108,6 +108,10 @@ DIAG_KNOWN_DEAD = (
      "被遮蔽的重复实现（同文案另有 3 处都先 return）"),
     ("unexpected expression node", "防御性 default"),
     ("unexpected statement node", "防御性 default"),
+    ("expression nesting too deep",
+     "防御：parser 的表达式深度上限同为 4096，解析阶段先报 ⇒ 语义阶段不可达"),
+    ("statement nesting too deep",
+     "防御：parser 的语句深度上限同为 4096，解析阶段先报 ⇒ 语义阶段不可达"),
 )
 
 

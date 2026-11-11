@@ -1,0 +1,5 @@
+/* 普通方法按同名匹配接口方法时，**返回类型**必须一致 */
+package e;
+interface I { s32 m(); }
+class C implements I { public C() { } public s64 m() { return 1; } }
+s32 main() { return 0; }

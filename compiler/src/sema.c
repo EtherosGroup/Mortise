@@ -3936,12 +3936,12 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             struct mc_while *w = (struct mc_while *)n;
             struct mc_type *ct = check_expr(s, w->cond);
             if (ct && !is_bool_type(ct)) sema_err(s, w->cond->loc, "while condition must be bool");
-            struct loop_move_guard guard;
-            loop_guard_snapshot(s, &guard);
+            struct loop_move_guard *guard = (struct loop_move_guard *)calloc(1, sizeof *guard);
+            if (guard) loop_guard_snapshot(s, guard);
             s->in_loop++;
             check_stmt(s, w->body);
             s->in_loop--;
-            loop_guard_check(s, &guard, n->loc, "while");
+            if (guard) { loop_guard_check(s, guard, n->loc, "while"); free(guard); }
             break;
         }
         case MCN_FOR: {
@@ -3952,12 +3952,12 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 if (ct && !is_bool_type(ct)) sema_err(s, f->cond->loc, "for condition must be bool");
             }
             if (f->step) check_expr(s, f->step);
-            struct loop_move_guard guard;
-            loop_guard_snapshot(s, &guard);
+            struct loop_move_guard *guard = (struct loop_move_guard *)calloc(1, sizeof *guard);
+            if (guard) loop_guard_snapshot(s, guard);
             s->in_loop++;
             check_stmt(s, f->body);
             s->in_loop--;
-            loop_guard_check(s, &guard, n->loc, "for");
+            if (guard) { loop_guard_check(s, guard, n->loc, "for"); free(guard); }
             break;
         }
         case MCN_FOREACH: {
@@ -3999,33 +3999,38 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                                  type_str(v->type), type_str(ct->elem));
                 }
             }
-            struct loop_move_guard guard;      /* 快照在 foreach 变量声明之后：元素变量每轮重绑，不吃守卫 */
-            loop_guard_snapshot(s, &guard);
-            guard.drop_last_if_name = f->var && f->var->kind == MCN_VAR_DECL
-                                    ? ((struct mc_vardecl *)f->var)->name : NULL;
+            struct loop_move_guard *guard = (struct loop_move_guard *)calloc(1, sizeof *guard);
+            if (guard) {
+                loop_guard_snapshot(s, guard);
+                guard->drop_last_if_name = f->var && f->var->kind == MCN_VAR_DECL
+                                         ? ((struct mc_vardecl *)f->var)->name : NULL;
+            }
             s->in_loop++;
             check_stmt(s, f->body);
             s->in_loop--;
-            loop_guard_check(s, &guard, n->loc, "foreach");
+            if (guard) { loop_guard_check(s, guard, n->loc, "foreach"); free(guard); }
             break;
         }
         case MCN_SWITCH: {
             struct mc_switch *sw = (struct mc_switch *)n;
             check_expr(s, sw->expr);
             s->in_switch++;
-            struct case_accum acc = {0};
+            struct case_accum *acc = (struct case_accum *)calloc(1, sizeof *acc);
             for (struct mc_node *cs = sw->cases; cs; cs = cs->next) {
                 if (cs->kind != MCN_CASE) { check_stmt(s, cs); continue; }
                 struct mc_case *c = (struct mc_case *)cs;
                 if (c->value) check_expr(s, c->value);
-                struct case_flow_guard cg;
-                case_guard_snapshot(s, &cg);
+                struct case_flow_guard *cg = (struct case_flow_guard *)calloc(1, sizeof *cg);
+                if (cg) case_guard_snapshot(s, cg);
                 int endk = stmt_list_end_kind(c->body);
                 check_stmt_list(s, c->body);
-                if (endk == 1) case_accum_add(&acc, s, &cg);   /* break 出口：状态带到 switch 之后 */
-                if (endk != 0) case_guard_restore(s, &cg);     /* 终止的 case 不把状态漏给后续 case */
+                if (cg) {
+                    if (endk == 1 && acc) case_accum_add(acc, s, cg);  /* break 出口：带到 switch 之后 */
+                    if (endk != 0) case_guard_restore(s, cg);          /* 终止 case 不漏给后续 case */
+                    free(cg);
+                }
             }
-            case_accum_apply_and_free(s, &acc);
+            if (acc) { case_accum_apply_and_free(s, acc); free(acc); }
             s->in_switch--;
             break;
         }

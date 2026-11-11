@@ -897,6 +897,8 @@ check-asan:
 	  -o build/mortisec-asan || { echo "FAIL(asan): 构建失败"; exit 1; }; \
 	log=build/asan.log; : > $$log; n=0; \
 	for f in tests/codegen/*.mortise tests/sema/*.mortise tests/bounds/*.mortise tests/lib/*.mortise; do \
+	  case "$$f" in */deep_nesting_3000.mortise) \
+	    echo "SKIP(asan): $$f (ASan 帧更宽，3000 层嵌套会栈溢出；普通构建由 tests/sema 锁定)"; continue;; esac; \
 	  n=$$((n+1)); \
 	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
 	    ./build/mortisec-asan --emit "$$f" >/dev/null 2>>$$log; \
