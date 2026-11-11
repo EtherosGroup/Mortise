@@ -1,2 +1,15 @@
-package demo.hexesc;
-s32 main(char** args) { return '\x41' + '\x4' + '\x0a'; }
+/* 转义矩阵（docs/02 §2.4.3/§2.4.4）：
+ *  - 字符字面量**支持** `\xNN`（最多两位；`\x` 无十六进制位时取 'x'）；
+ *  - 未列转义丢弃反斜杠取字符本身（`\q` = 'q'）；
+ *  - **字符串不解析十六进制**（`"\x41"` = 'x','4','1' + NUL） */
+package doc.cg;
+s32 main() {
+    if ((s32)'\x41' != 65) return 1;
+    if ((s32)'\x4' != 4) return 2;
+    if ((s32)'\x' != 120) return 3;
+    if ((s32)'\q' != 113) return 4;
+    char[] s = "\x41";
+    if (s[0] != 'x' || s[1] != '4' || s[2] != '1') return 5;
+    if (s[3] != 0) return 6;
+    return 7;
+}
