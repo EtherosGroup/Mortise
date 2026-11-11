@@ -123,6 +123,7 @@ struct mc_sema {
     int in_loop;                  /* 当前嵌套的循环层数（while/for/foreach） */
     int in_switch;                /* 当前嵌套的 switch 层数（break 合法，continue 不合法） */
     int inh_depth_reported;       /* 继承链过深只报一次（每层各报一条，噪声大） */
+    int inh_cycle_broken;         /* 接口继承环已报告并断开（只报一次） */
     int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
 };
 
@@ -4502,6 +4503,40 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                      ((const struct mc_ident *)im)->ns_qual ? " (qualified name did not resolve)"
                                                             : " (not visible here? import its namespace, or qualify it)");
         /* 库导出的接口也可以实现：方法槽号已由元数据预登记（见 codegen），实现方按名字占用同一槽 */
+    }
+    /* 接口**成环**（`interface A extends B` + `B extends A` / 自环）：此前静默
+     * 通过。方法与 override 解析都沿父接口链递归（`find_iface_method_deep`
+     * 有深度上限，但「实现者要满足哪些方法」等遍历没有环保护），环属于结构
+     * 未定义 ⇒ 明确拒绝并断开环上父链（与类继承环同处理） */
+    if (c->ckind == MCK_INTERFACE) {
+        for (const struct mc_node *im0 = c->implements; im0 && !s->inh_cycle_broken; im0 = im0->next) {
+            struct mc_class *direct = class_of_iface_ref(s, im0);
+            if (!direct) continue;
+            struct mc_class *stack[128];
+            struct mc_class *seen[128];
+            int sp = 0, nsn = 0;
+            stack[sp++] = direct;
+            while (sp > 0) {
+                struct mc_class *node = stack[--sp];
+                int dup = 0;
+                for (int i = 0; i < nsn; i++)
+                    if (seen[i] == node) { dup = 1; break; }
+                if (dup) {
+                    sema_err(s, c->base.loc,
+                             "cyclic interface inheritance: interface '%s' extends itself directly or "
+                             "indirectly ('%s' reappears in its parent chain)",
+                             c->name, node->name ? node->name : "?");
+                    node->implements = NULL;   /* 断开环：后续父链遍历终止（sema 已报错） */
+                    s->inh_cycle_broken = 1;   /* 只报一次（多个环成员都会走到这里） */
+                    break;
+                }
+                if (nsn < (int)(sizeof seen / sizeof seen[0])) seen[nsn++] = node;
+                for (const struct mc_node *pn = node->implements; pn; pn = pn->next) {
+                    struct mc_class *pc = class_of_iface_ref(s, pn);
+                    if (pc && sp < (int)(sizeof stack / sizeof stack[0])) stack[sp++] = pc;
+                }
+            }
+        }
     }
     /* 规范 7.10 的 super 规则：**必须在字段初始化式合成之前**判定（修）
      * 合成会把 `this.<字段> = <初值>;` 前插到显式 `super(...)` 之前 ⇒ 若事后才判定，
