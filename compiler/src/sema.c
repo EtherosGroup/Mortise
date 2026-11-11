@@ -140,16 +140,37 @@ static void add_nsrec(struct mc_sema *s, const char *name, int is_library)
 }
 
 /* ---------- 错误报告 ---------- */
+static mc_src_loc g_last_err_loc;
+static char g_last_err_msg[512];
+
+static int last_err_same(const struct mc_sema *s, mc_src_loc loc, const char *msg)
+{
+    (void)s;
+    return g_last_err_loc.line == loc.line && g_last_err_loc.col == loc.col &&
+           strcmp(g_last_err_msg, msg) == 0;
+}
+
 static void sema_err(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
 {
+    /* 同一条诊断（**位置 + 文案完全相同**）只报一次：同一个根因常被两条分析路径
+     * 各报一遍（例：读 `b.f` 先按「成员读取」报 use of moved value，随后
+     * `move_place` 再报一次 ⇒ 同一行列、同一文案出现两遍）。完全相同的重复
+     * 对用户是纯噪音；不同位置/不同文案仍然各自保留 */
+    char msg[512];
+    {
+        va_list ap0; va_start(ap0, fmt);
+        vsnprintf(msg, sizeof msg, fmt, ap0);
+        va_end(ap0);
+    }
+    if (s->errors > 0 && last_err_same(s, loc, msg)) return;
     s->errors++;
     /* 文件级/库级诊断（例如「库元数据里没有注解表」「外部符号重复」）没有源码行，此前会打印
      * `line 0 col 0` —— 而本仓库自己的质量规则要求每条诊断都带 `line >= 1`
      * （`test-diagnostics` 硬性检查）。这里统一钳到 line 1，比钳到 0 更合规则 */
     if (loc.line == 0) loc.line = 1;
-    fprintf(stderr, "sema error: line %u col %u: ", loc.line, loc.col);
-    va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
-    fprintf(stderr, "\n");
+    fprintf(stderr, "sema error: line %u col %u: %s\n", loc.line, loc.col, msg);
+    g_last_err_loc = loc;
+    snprintf(g_last_err_msg, sizeof g_last_err_msg, "%s", msg);
 }
 
 /* ---------- 类型工具 ---------- */

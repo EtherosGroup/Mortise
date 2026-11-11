@@ -1,3 +1,2 @@
-sema error: line 2 col 51: use of moved value 'a'
-sema error: line 2 col 51: use of moved value 'a'
-semantic check failed: 2 error(s)
+sema error: line 5 col 51: use of moved value 'a'
+semantic check failed: 1 error(s)
