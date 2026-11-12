@@ -1,8 +1,9 @@
-/* 【提议】显式补充实例声明 —— 当前编译器**不认识**这个语法（会报 parse error），
- * 这里只作为团队评审用的"形态示意"，不是已实现特性
+/* 【已拍板采纳，待实现】显式补充实例声明 `instance Holder<u64>;`
+ * 当前编译器仍**不认识**这个语法（会报 parse error）—— 本文件是形态示意，
+ * 实现清单
  *
- * 若采纳：库作者可以主动把应用会用到的实例补进产出，
- * 语义 = 让 codegen 强制特化 Holder<u64>，元数据沿用现有 cls 记录（不加新表、不升 ABI） */
+ * 语义：库作者主动把应用会用到的实例补进产出，
+ * 即让 codegen 强制特化 Holder<u64>，元数据沿用现有 cls 记录（不加新表、不升 ABI） */
 package demo.proposed;
 library namespace lholder;
 

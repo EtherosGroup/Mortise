@@ -18,7 +18,7 @@ cd demo-generic-across-lib && ./run.sh --clean  # 跑完清理
 | `lib_holder.mortise` | 库单元（`library namespace lholder;`），导出泛型类 `Holder<T>`，**库内只用 `Holder<s32>`** |
 | `app_ok.mortise` | 消费方 A：用 `Holder<s32>` ⇒ **成功**（exit 5） |
 | `app_gap.mortise` | 消费方 B：用 `Holder<u64>` ⇒ **被拒绝**（缺口） |
-| `proposed_instance_syntax.mor` | 提议中的补充声明 `instance Holder<u64>;` —— **当前解析器不认识**，仅形态示意 |
+| `proposed_instance_syntax.mor` | 补充声明 `instance Holder<u64>;` —— **第 527 轮已拍板采纳**，当前解析器仍不认识；文件保留作形态示意 |
 | `run.sh` | 依次编译、dump 元数据、跑 A、跑 B、试提议语法 |
 
 ## 实际输出（节选）
@@ -57,6 +57,9 @@ sema error: line 9 col 4: cannot instantiate generic class 'Holder' from library
 1. **显式补充声明**（`proposed_instance_syntax.mor` 的形态）：库作者主动把实例补进产出；
    实现上很轻 —— 强制特化 + 沿用现有 `cls` 记录，**不加新表、不升 ABI**。
 2. **元数据携带泛型体**（源码/IR）：消费方按需实例化，任意实参可用；代价是元数据格式与消费方都要改，ABI 需升级。
+
+**决议（第 527 轮）**：用户拍板**路线 1（显式补充声明 `instance X<Args>;`）**；路线 2 否决。
+实现清单 待办 1b`（语法/校验/落点/测试/文档联动）。
 
 ## 注意
 
