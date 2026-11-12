@@ -21,6 +21,10 @@
 #include <stdint.h>
 #include <limits.h>
 
+/* `impl` 行的暂存项：解析完整段后再解析成接口类指针（接口类可能写在类之后，
+ * 也可能在**另一个库**里 —— 后者要等全部库加载完，见 mc_lib_link_parents） */
+struct impl_pending { char *cls; char *iface; struct impl_pending *next; };
+
 /* ---------- 已加载的库 ---------- */
 struct mc_lib {
     char *file;              /* 命令行给出的文件名 */
@@ -29,6 +33,7 @@ struct mc_lib {
     struct mc_node *decls_tail;  /* 链尾（解析期间边解析边追加，见 parse_metadata） */
     char **deps;             /* 依赖清单（`dep` 行，不含 `runtime`）：供调用方**传递加载** */
     int  ndeps;
+    struct impl_pending *pending_impls;  /* 本库内解析不到的 impl（接口在依赖库里），待全库加载后补 */
     int bounds_check;   /* `.mortise` 的 `cgopt bounds-check`（构建该库时的码生选项） */
     struct mc_lib *next;
 };
@@ -309,7 +314,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
     struct mc_node *last_sub = NULL;      /* 最近一个会带 `param` 行的成员（函数/方法/构造/from） */
     int seen_header = 0;
     /* `impl` 行先记下来，**解析完整段之后**再解析成接口类指针：接口类可能写在类之后 */
-    struct impl_pending { char *cls; char *iface; struct impl_pending *next; } *pendings = NULL;
+    struct impl_pending *pendings = NULL;
 
     const char *p = buf;
     const char *end = buf + len;
@@ -632,11 +637,17 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
      *  - `impl <类符号> <接口符号>` → 给该类挂一条 implements 项并**指向接口类指针**：
      *    导入方的 `type_is_subclass` 就是按类指针比较的（跨库 is-a 判定，如 `Value& v = c;`）；
      *  - `cls ... <parent>`（源码名）→ 解析到同库的类（外部类的父链，供 is-a 与布局用）
-     * 跨**另一个库**的接口/父类暂不解析 */
-    for (struct impl_pending *pw = pendings; pw; pw = pw->next) {
+     * 跨**另一个库**的接口/父类本阶段看不到，留到 mc_lib_link_parents（全部库加载后按依赖闭包补） */
+    for (struct impl_pending *pw = pendings, *pw_next = NULL; pw; pw = pw_next) {
+        pw_next = pw->next;   /* 下面可能把 pw 挂到 l->pending_impls，先存后继 */
         struct mc_class *cls = find_ext_class(l, pw->cls);
         struct mc_class *ifc = find_ext_class(l, pw->iface);
-        if (!cls || !ifc) continue;
+        if (!cls || !ifc) {
+            /* 接口不在本库：留到 mc_lib_link_parents（全部库加载后按依赖闭包补） */
+            pw->next = l->pending_impls;
+            l->pending_impls = pw;
+            continue;
+        }
         struct mc_ident *id = (struct mc_ident *)calloc(1, sizeof *id);
         id->base.kind = MCN_IDENT;
         id->base.is_external = 1;
@@ -645,6 +656,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         struct mc_node **pp = &cls->implements;
         while (*pp) pp = &(*pp)->next;
         *pp = (struct mc_node *)id;
+        free(pw->cls); free(pw->iface); free(pw);
     }
     for (struct mc_node *n = l->decls; n; n = n->next) {
         if (n->kind == MCN_CLASS) {
@@ -657,6 +669,83 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         }
     }
     return 0;
+}
+
+/* ---------- 跨库父类 / 接口解析（全部库加载完后调用） ---------- */
+/* 一个库的类可以继承**另一个库**（作为 `--lib` 依赖加载）的类、实现它的接口：
+ * 单库解析阶段只看得到自己的 decls，这里按**依赖闭包**补齐 `parent_resolved` 与
+ * implements 的 `iface_resolved`。父类按源码名（元数据 `parent` 记源码名），
+ * 接口按**符号名**（元数据 `impl` 记的是接口符号）；闭包内同名多义保持未解析 */
+static struct mc_lib *lib_by_path(const char *path)
+{
+    if (!path) return NULL;
+    for (struct mc_lib *l = g_libs; l; l = l->next)
+        if (l->path && strcmp(l->path, path) == 0) return l;
+    return NULL;
+}
+
+/* `from` 是否就是 `target`，或沿 dep 链可达它（深度上限与依赖加载上限一致） */
+static int lib_reaches(struct mc_lib *from, struct mc_lib *target, int depth)
+{
+    if (!from || !target) return 0;
+    if (from == target) return 1;
+    if (depth >= 32) return 0;
+    for (int k = 0; k < from->ndeps; k++) {
+        struct mc_lib *d = lib_by_path(from->deps[k]);
+        if (d && lib_reaches(d, target, depth + 1)) return 1;
+    }
+    return 0;
+}
+
+/* 在 owner 的依赖闭包里找类：唯一命中才返回值（同名多义返回 NULL） */
+static struct mc_class *find_class_in_closure(struct mc_lib *owner, const char *name, int by_sym)
+{
+    struct mc_class *hit = NULL;
+    if (!name) return NULL;
+    for (struct mc_lib *m = g_libs; m; m = m->next) {
+        if (!lib_reaches(owner, m, 0)) continue;
+        for (struct mc_node *n = m->decls; n; n = n->next) {
+            if (n->kind != MCN_CLASS) continue;
+            struct mc_class *c = (struct mc_class *)n;
+            const char *key = by_sym ? c->symname : c->name;
+            if (!key || strcmp(key, name) != 0) continue;
+            if (hit && hit != c) return NULL;
+            hit = c;
+        }
+    }
+    return hit;
+}
+
+void mc_lib_link_parents(void)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next) {
+        for (struct impl_pending *pw = l->pending_impls, *next = NULL; pw; pw = next) {
+            next = pw->next;
+            struct mc_class *cls = find_ext_class(l, pw->cls);
+            struct mc_class *ifc = cls ? find_class_in_closure(l, pw->iface, 1) : NULL;
+            if (cls && ifc) {
+                struct mc_ident *id = (struct mc_ident *)calloc(1, sizeof *id);
+                id->base.kind = MCN_IDENT;
+                id->base.is_external = 1;
+                id->name = strdup(ifc->name);
+                id->iface_resolved = ifc;
+                struct mc_node **pp = &cls->implements;
+                while (*pp) pp = &(*pp)->next;
+                *pp = (struct mc_node *)id;
+            }
+            free(pw->cls);
+            free(pw->iface);
+            free(pw);
+        }
+        l->pending_impls = NULL;
+        for (struct mc_node *n = l->decls; n; n = n->next) {
+            if (n->kind != MCN_CLASS) continue;
+            struct mc_class *c = (struct mc_class *)n;
+            if (!c->parent || c->parent_resolved) continue;
+            struct mc_class *p = find_class_in_closure(l, c->parent, 0);
+            if (p) c->parent_resolved = p;
+        }
+    }
 }
 
 /* ---------- 对外入口 ---------- */

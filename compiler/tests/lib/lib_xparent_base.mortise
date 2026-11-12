@@ -1,0 +1,9 @@
+/* 跨库继承的**基库**：父类 PBase（字段 + 方法，供子库继承；消费方只导入子库也要能用） */
+package demo.lib;
+library namespace xpbase;
+
+public class PBase {
+    public s32 pv;
+    public PBase(s32 x) { this.pv = x; }
+    public s32 pm() { return this.pv + 1; }
+}

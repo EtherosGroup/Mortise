@@ -1,0 +1,5 @@
+/* 跨库**实现接口**的接口库：消费方只导入实现库 + 本库的接口类型 */
+package demo.lib;
+library namespace xiface;
+
+public interface X { s32 f(); }

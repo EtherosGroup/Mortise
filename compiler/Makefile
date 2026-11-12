@@ -418,6 +418,30 @@ test-lib: $(BIN)
 	    if [ "$$gotx" = "$$wantx" ]; then echo "PASS(lib): 跨库同名泛型类各用各的实例（exit $$gotx）"; \
 	    else echo "FAIL(lib): 跨库同名泛型 exit $$gotx, want $$wantx"; fail=1; fi; \
 	  fi; \
+	  mkdir -p build/libxparent; \
+	  $(BIN) --obj tests/lib/lib_xparent_base.mortise -o build/libxparent/base.o || { echo "FAIL(lib): 跨库继承基库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libxparent/base.o tests/lib/lib_xparent_kid.mortise -o build/libxparent/kid.o || { echo "FAIL(lib): 跨库继承派生库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libxparent/kid.o --libdir build/libxparent tests/lib/app_xparent.mortise -o build/libxparent/app.o \
+	    || { echo "FAIL(lib): 跨库继承消费方编译（继承字段/方法）"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libxparent/app.elf build/libxparent/app.o build/libxparent/kid.o build/libxparent/base.o 2>/dev/null \
+	      && ./build/libxparent/app.elf > /dev/null 2>&1; gotp=$$?; \
+	    wantp=$$(cat tests/lib/app_xparent.exit); \
+	    if [ "$$gotp" = "$$wantp" ]; then echo "PASS(lib): 只导入派生库即可用继承的字段/方法（exit $$gotp）"; \
+	    else echo "FAIL(lib): 跨库继承字段/方法 exit $$gotp, want $$wantp"; fail=1; fi; \
+	  fi; \
+	  mkdir -p build/libxiface; \
+	  $(BIN) --obj tests/lib/lib_xiface.mortise -o build/libxiface/iface.o || { echo "FAIL(lib): 跨库接口库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libxiface/iface.o tests/lib/lib_ximpl.mortise -o build/libxiface/impl.o || { echo "FAIL(lib): 跨库实现库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/libxiface/impl.o --libdir build/libxiface tests/lib/app_xiface.mortise -o build/libxiface/app.o \
+	    || { echo "FAIL(lib): 跨库接口消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libxiface/app.elf build/libxiface/app.o build/libxiface/impl.o build/libxiface/iface.o 2>/dev/null \
+	      && ./build/libxiface/app.elf > /dev/null 2>&1; gotq=$$?; \
+	    wantq=$$(cat tests/lib/app_xiface.exit); \
+	    if [ "$$gotq" = "$$wantq" ]; then echo "PASS(lib): 跨库实现依赖库的接口（exit $$gotq）"; \
+	    else echo "FAIL(lib): 跨库 implements exit $$gotq, want $$wantq"; fail=1; fi; \
+	  fi; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \

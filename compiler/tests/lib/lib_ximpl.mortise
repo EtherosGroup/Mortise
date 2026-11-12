@@ -1,0 +1,9 @@
+/* **实现库**：跨库实现接口库的 X（编译时给 `--lib lib_xiface.o`，接口在依赖库里） */
+package demo.lib;
+library namespace ximpl;
+import demo.lib.xiface::X;
+
+public class ImplI implements X {
+    public ImplI() { }
+    public override X::f s32 f() { return 20; }
+}

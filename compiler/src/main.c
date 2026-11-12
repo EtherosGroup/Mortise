@@ -735,6 +735,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "warning: --libdir given without --lib (no library found for any import)\n");
     }
 
+    /* 全部库（含依赖递归加载）就位：补跨库父类 / 接口解析（子库继承依赖库的类） */
+    mc_lib_link_parents();
+
     int rc = 0;
     if (parse_mode) {
         mc_ast_print(root, 0);
