@@ -2,34 +2,45 @@
 /*
  * 扩展逻辑自检（纯 Node，不需要 VS Code）
  *
- * 1  关键字表与规范 §2.3 逐字一致（多一个少一个都报错），且每项都有中文名 / 图标 / 语义 / 规范出处
+ * 1  关键字表与规范 §2.3 逐字一致；TYPES 与规范 §3.1 双向一致；关键字表 ∪ TYPES 覆盖 17 个基础类型
  * 2  图标 id 必须是真实 codicon（在 VS Code 安装目录里找 codicon.css 校验；找不到则跳过该项）
- * 3  简单语法规则诊断的单测：跳转之后的不可达语句、括号不平衡，含不该报的合法写法
- * 4  require 得动 src/ 下的模块（extension.js 不能在无 vscode 环境下崩溃）
+ * 3  本地语法规则诊断的单测 + 误报率（--corpus）
+ * 4  docs 映射：每个关键字/上下文关键字/类型的 docs.file 存在、docs.heading 是文件里的真实标题行；docLinkUri 可解码
+ * 5  编译器诊断解析单测（真实输出样本）；locateCompiler / buildArgs 单测
+ * 6  真实编译器集成（二进制存在时）：坏样例、多错误、通过样例、脏缓冲区临时快照、CLI 级错误、samples/showcase.mortise
+ * 7  package.json 一致性：7 个设置键与代码 SETTINGS 一致、mortise.checkFile 命令与注册
+ * 8  snippets/mortise.json 结构校验
+ * 9  require 得动 src/ 下的模块（extension.js 不能在无 vscode 环境下崩溃）
  *
- * 用法：cd vscode-mortise && node tools/check-extension.mjs
+ * 用法：cd vscode-mortise && node tools/check-extension.mjs [--corpus]
  */
 
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
+const repoRoot = resolve(root, "..");
+const docsDir = resolve(repoRoot, "docs");
 const require = createRequire(import.meta.url);
 
 const problems = [];
 const notes = [];
 const fail = (m) => problems.push(m);
+const sectionDone = (before, message) => { if (problems.length === before) notes.push(message); };
 
-const { KEYWORDS, keywordOf } = require(resolve(root, "src/keywords.js"));
+const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf, docLinkUri } = require(resolve(root, "src/keywords.js"));
 const { lintText } = require(resolve(root, "src/lint.js"));
 const ext = require(resolve(root, "src/extension.js"));
+const compiler = require(resolve(root, "src/compiler.js"));
 
-/* ---------- 1 关键字表 vs 规范 ---------- */
+/* ---------- 1 关键字表 vs 规范 §2.3 ---------- */
 
-const spec = readFileSync(resolve(root, "..", "mortise-spec.md"), "utf8");
+let before = problems.length;
+const spec = readFileSync(resolve(repoRoot, "mortise-spec.md"), "utf8");
 const sec = spec.slice(spec.indexOf("### 2.3 关键字"));
 const specKw = sec.slice(sec.indexOf("```") + 3, sec.indexOf("```", sec.indexOf("```") + 3)).split(/\s+/).filter(Boolean);
 const tableIds = KEYWORDS.map((k) => k.id);
@@ -45,10 +56,127 @@ for (const kw of KEYWORDS) {
 }
 if (typeof keywordOf("transform")?.name !== "string") fail("keywordOf 查询失败");
 if (keywordOf("transform")?.name !== "转换为") fail("transform 的中文名不是「转换为」");
-if (!problems.length) notes.push(`关键字表 ${KEYWORDS.length} 个，与规范 §2.3 逐字一致`);
+sectionDone(before, `关键字表 ${KEYWORDS.length} 个，与规范 §2.3 逐字一致`);
 
-/* ---------- 2 图标 id 校验 ---------- */
+/* ---------- 1b 上下文关键字 vs §2.3 保留字表 ---------- */
 
+before = problems.length;
+const CONTEXTUAL = ["finally", "in"];
+const contextualIds = CONTEXTUAL_KEYWORDS.map((k) => k.id);
+if (JSON.stringify(contextualIds) !== JSON.stringify(CONTEXTUAL)) {
+    fail(`CONTEXTUAL_KEYWORDS 期望 ${CONTEXTUAL.join(" ")}，实得 ${contextualIds.join(" ")}`);
+}
+const contextualOverlap = contextualIds.filter((id) => specKw.includes(id));
+if (contextualOverlap.length) fail(`上下文关键字不应出现在规范 §2.3 保留字表：${contextualOverlap.join(" ")}`);
+for (const kw of CONTEXTUAL_KEYWORDS) {
+    for (const field of ["name", "icon", "kind", "doc", "spec", "docs"]) {
+        if (!kw[field] || String(kw[field]).trim() === "") fail(`上下文关键字 ${kw.id} 缺字段 ${field}`);
+    }
+    if (!/^[a-z0-9-]+$/.test(kw.icon)) fail(`上下文关键字 ${kw.id} 的图标 id 形状不对：${kw.icon}`);
+    if (kw.kind !== "keyword") fail(`上下文关键字 ${kw.id} 的 kind 应为 keyword`);
+}
+if (typeof contextualOf("finally")?.name !== "string") fail("contextualOf 查询失败");
+if (keywordOf("finally") || keywordOf("in")) fail("finally / in 不应出现在 41 关键字表里");
+sectionDone(before, `上下文关键字 ${CONTEXTUAL_KEYWORDS.length} 个（finally / in），与规范 §2.3 保留字表不重叠`);
+
+/* ---------- 2 TYPES vs 规范 §3.1 ---------- */
+
+before = problems.length;
+const sec31Start = spec.indexOf("### 3.1 基础类型");
+const sec32Start = spec.indexOf("### 3.2", sec31Start);
+if (sec31Start < 0 || sec32Start < 0) {
+    fail("规范里找不到 §3.1 基础类型 / §3.2 的章节标题");
+} else {
+    const sec31 = spec.slice(sec31Start, sec32Start);
+    const TYPE_SHAPE = /^(?:void|bool|char|u8|u16|u32|u64|s8|s16|s32|s64|f32|f64|usize|ssize|uptr|sptr)$/;
+    const tableTypes = [...sec31.matchAll(/^\|\s*`([A-Za-z0-9_]+)`\s*\|/gm)].map((m) => m[1]);
+    const inlineTypes = [...sec31.matchAll(/`([A-Za-z0-9_]+)`/g)].map((m) => m[1]).filter((id) => TYPE_SHAPE.test(id));
+    const specTypes = [...new Set([...tableTypes, ...inlineTypes])];
+    if (specTypes.length !== 17) fail(`规范 §3.1 解析出 ${specTypes.length} 个类型（期望 17）：${specTypes.join(" ")}`);
+
+    const typesById = new Map(TYPES.map((t) => [t.id, t]));
+    const specNonVoid = specTypes.filter((id) => id !== "void");
+    const missingTypes = specNonVoid.filter((id) => !typesById.has(id));
+    const extraTypes = [...typesById.keys()].filter((id) => !specNonVoid.includes(id));
+    if (missingTypes.length) fail(`TYPES 缺规范 §3.1 类型：${missingTypes.join(" ")}`);
+    if (extraTypes.length) fail(`TYPES 多出规范 §3.1 没有的类型：${extraTypes.join(" ")}`);
+    if (typesById.has("void")) fail("TYPES 不应包含 void（void 在关键字表里）");
+
+    for (const ty of TYPES) {
+        for (const field of ["name", "width", "doc", "icon", "spec", "docs"]) {
+            if (!ty[field] || String(ty[field]).trim() === "") fail(`类型 ${ty.id} 缺字段 ${field}`);
+        }
+        if (!/^[a-z][a-z0-9]*$/.test(ty.id)) fail(`类型 id 形状不对：${ty.id}`);
+        if (!/^[a-z0-9-]+$/.test(ty.icon)) fail(`类型 ${ty.id} 的图标 id 形状不对：${ty.icon}`);
+    }
+    if (new Set(TYPES.map((t) => t.id)).size !== TYPES.length) fail("TYPES 有重复 id");
+    if (typeof typeOf("s32")?.name !== "string") fail("typeOf 查询失败");
+    if (typeOf("void") !== null) fail("typeOf 不应返回 void（void 在关键字表）");
+
+    const kwTypeIds = KEYWORDS.filter((k) => specTypes.includes(k.id)).map((k) => k.id);
+    if (kwTypeIds.length !== 1 || kwTypeIds[0] !== "void") {
+        fail(`关键字表应只覆盖 void 这一个基础类型，实得：${kwTypeIds.join(" ") || "（空）"}`);
+    }
+    const union = [...new Set([...kwTypeIds, ...TYPES.map((t) => t.id)])];
+    const unionMissing = specTypes.filter((id) => !union.includes(id));
+    const unionExtra = union.filter((id) => !specTypes.includes(id));
+    if (unionMissing.length) fail(`关键字表 ∪ TYPES 缺类型：${unionMissing.join(" ")}`);
+    if (unionExtra.length) fail(`关键字表 ∪ TYPES 多类型：${unionExtra.join(" ")}`);
+    sectionDone(before, `基础类型 ${TYPES.length} 个 + void（关键字表），与规范 §3.1 的 17 个类型双向一致`);
+}
+
+/* ---------- 3 docs 映射与文档链接 ---------- */
+
+before = problems.length;
+const headingCache = new Map();
+function headingsOf(file) {
+    if (typeof file !== "string" || file.trim() === "") return null;
+    const full = resolve(docsDir, file);
+    const rel = relative(docsDir, full);
+    if (rel.startsWith("..") || isAbsolute(rel)) return null;
+    if (!existsSync(full)) return null;
+    if (!headingCache.has(full)) {
+        const headings = readFileSync(full, "utf8").split(/\r?\n/)
+            .map((line) => /^#{1,6}\s+(.*)$/.exec(line)?.[1].trim())
+            .filter(Boolean);
+        headingCache.set(full, new Set(headings));
+    }
+    return headingCache.get(full);
+}
+
+const LINK_PREFIX = "command:mortise.openDoc?";
+const allEntries = [...KEYWORDS, ...CONTEXTUAL_KEYWORDS, ...TYPES];
+for (const entry of allEntries) {
+    const docs = entry.docs;
+    const label = `${entry.id}`;
+    if (!docs || typeof docs !== "object") { fail(`${label} 缺 docs 映射`); continue; }
+    if (typeof docs.file !== "string" || !docs.file.endsWith(".md")) fail(`${label} 的 docs.file 形状不对：${docs.file}`);
+    if (typeof docs.heading !== "string" || docs.heading.trim() === "") fail(`${label} 的 docs.heading 为空`);
+    const headings = headingsOf(docs.file);
+    if (!headings) fail(`${label} 的 docs.file 不存在：docs/${docs.file}`);
+    else if (!headings.has(docs.heading)) fail(`${label} 的 docs.heading 不是 docs/${docs.file} 的标题行：${docs.heading}`);
+
+    const uri = docLinkUri(docs);
+    if (!uri.startsWith(LINK_PREFIX)) {
+        fail(`${label} 的 docLinkUri 前缀不对：${uri}`);
+    } else {
+        let parsed = null;
+        try {
+            parsed = JSON.parse(decodeURIComponent(uri.slice(LINK_PREFIX.length)));
+        } catch (err) {
+            fail(`${label} 的 docLinkUri 无法 decode / 解析 JSON：${err.message}`);
+        }
+        const target = Array.isArray(parsed) ? parsed[0] : parsed;
+        if (!target || target.file !== docs.file || target.heading !== docs.heading) {
+            fail(`${label} 的 docLinkUri 参数与 docs 映射不一致：${JSON.stringify(target)}`);
+        }
+    }
+}
+sectionDone(before, `docs 映射 ${allEntries.length} 条（关键字 ${KEYWORDS.length} + 上下文 ${CONTEXTUAL_KEYWORDS.length} + 基础类型 ${TYPES.length}），file/heading 均真实存在，链接参数可解码`);
+
+/* ---------- 4 图标 id 校验 ---------- */
+
+before = problems.length;
 function findCodiconCss(dir, depth = 0) {
     if (depth > 8) return null;
     let entries;
@@ -62,17 +190,19 @@ function findCodiconCss(dir, depth = 0) {
 }
 
 const css = findCodiconCss("/usr/share/code/resources/app");
+const icons = [...new Set(allEntries.map((entry) => entry.icon))];
 if (css) {
     const ids = new Set([...readFileSync(css, "utf8").matchAll(/codicon-([a-z0-9-]+)/g)].map((m) => m[1]));
-    const badIcons = [...new Set(KEYWORDS.map((k) => k.icon))].filter((i) => !ids.has(i));
+    const badIcons = icons.filter((i) => !ids.has(i));
     if (badIcons.length) fail(`图标 id 不是真实 codicon：${badIcons.join(" ")}`);
-    else notes.push(`图标 ${new Set(KEYWORDS.map((k) => k.icon)).size} 个，均在 VS Code codicon 表内（${ids.size} 个 id）`);
+    sectionDone(before, `图标 ${icons.length} 个，均在 VS Code codicon 表内（${ids.size} 个 id）`);
 } else {
     notes.push("未找到 VS Code codicon.css，跳过图标校验");
 }
 
-/* ---------- 3 语法规则单测 ---------- */
+/* ---------- 5 本地语法规则单测 ---------- */
 
+before = problems.length;
 const cases = [
     { name: "return 之后又 return", src: "s32 f() {\n    return 1;\n    return 2;\n}\n", want: 1, line: 3, code: "unreachable-after-jump" },
     { name: "return 之后 break", src: "s32 f() {\n    return 1;\n    break;\n}\n", want: 1, line: 3, code: "unreachable-after-jump" },
@@ -93,12 +223,13 @@ for (const c of cases) {
     }
     if (c.want > 0 && c.line && got[0].line !== c.line) fail(`诊断用例「${c.name}」行号期望 ${c.line}，实得 ${got[0].line}`);
 }
-if (!problems.length) notes.push(`语法规则单测 ${cases.length} 条，全部符合预期`);
+sectionDone(before, `语法规则单测 ${cases.length} 条，全部符合预期`);
 
-/* ---------- 3b 误报率（--corpus）：拿编译器真实用例当合法代码语料 ---------- */
+/* ---------- 5b 误报率（--corpus）：拿编译器真实用例当合法代码语料 ---------- */
 
 if (process.argv.includes("--corpus")) {
-    const testsDir = resolve(root, "..", "compiler", "tests");
+    before = problems.length;
+    const testsDir = resolve(repoRoot, "compiler", "tests");
     const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
         e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
     const files = walk(testsDir).filter((f) => f.endsWith(".mortise"));
@@ -108,26 +239,376 @@ if (process.argv.includes("--corpus")) {
     }
     /* 预算：真实用例里允许的命中数（当前 1 条真阳性：ex1.mortise 的 throw 之后 return） */
     const budget = 1;
-    notes.push(`语料误报检查：${files.length} 个用例，命中 ${hits.length} 条（预算 ${budget}）`);
     if (hits.length > budget) {
         fail(`诊断在真实用例上命中 ${hits.length} 条，超过预算 ${budget}：${hits.slice(0, 5).join(" / ")}`);
     }
+    sectionDone(before, `语料误报检查：${files.length} 个用例，命中 ${hits.length} 条（预算 ${budget}）`);
 }
 
-/* ---------- 4 悬停 / 补全数据 + 模块可用性 ---------- */
+/* ---------- 5c grammar 的 keyword.control 覆盖上下文关键字 ---------- */
 
-for (const kw of KEYWORDS) {
-    const md = ext.hoverMarkdown(kw);
-    if (!md.value.includes(`$(${kw.icon})`) || !md.value.includes(kw.name)) fail(`关键字 ${kw.id} 的悬停内容缺图标或名字`);
-    if (md.supportThemeIcons !== true) fail(`关键字 ${kw.id} 的悬停没有开启主题图标`);
+before = problems.length;
+let grammarControl = null;
+try {
+    const grammar = JSON.parse(readFileSync(resolve(root, "syntaxes", "mortise.tmLanguage.json"), "utf8"));
+    const keywordsRepo = grammar?.repository?.keywords?.patterns ?? [];
+    const controlPatterns = keywordsRepo.filter((pattern) =>
+        typeof pattern?.name === "string" && pattern.name.startsWith("keyword.control"));
+    grammarControl = new Set(controlPatterns.flatMap((pattern) =>
+        [...String(pattern?.match ?? "").matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)].map((m) => m[0])));
+} catch (err) {
+    fail(`syntaxes/mortise.tmLanguage.json 无法读取：${err.message}`);
+}
+if (grammarControl) {
+    const missingCtx = contextualIds.filter((id) => !grammarControl.has(id));
+    if (missingCtx.length) {
+        fail(`grammar 的 keyword.control pattern 缺上下文关键字：${missingCtx.join(" ")}`);
+    } else {
+        sectionDone(before, "grammar keyword.control（含 contextual pattern）已包含 finally / in");
+    }
+}
+
+/* ---------- 6 悬停 / 补全数据与光标取词 ---------- */
+
+before = problems.length;
+for (const entry of allEntries) {
+    const md = ext.hoverMarkdown(entry);
+    if (!md.value.includes(`$(${entry.icon})`) || !md.value.includes(entry.name)) fail(`${entry.id} 的悬停内容缺图标或名字`);
+    if (!md.value.includes(entry.id)) fail(`${entry.id} 的悬停内容缺词条 id`);
+    if (md.supportThemeIcons !== true) fail(`${entry.id} 的悬停没有开启主题图标`);
+    if (md.isTrusted !== true) fail(`${entry.id} 的悬停没有开启 isTrusted（文档链接需要）`);
+    if (!md.value.includes(docLinkUri(entry.docs))) fail(`${entry.id} 的悬停缺文档链接`);
 }
 const hit = ext.keywordAt("    transform 5", 6);
 if (!hit || hit.kw.id !== "transform") fail("keywordAt 在词首位置失败");
+const typeHit = ext.symbolAt("    usize n", 6);
+if (!typeHit || typeHit.kind !== "type" || typeHit.entry.id !== "usize") fail("symbolAt 取基础类型失败");
+if (ext.keywordAt("    usize n", 6) !== null) fail("keywordAt 不应把基础类型当关键字返回");
 const inLine = ext.keywordsInLine("class A { } // class");
 if (inLine.length !== 1) fail(`keywordsInLine 应只认出代码里的 class，实得 ${inLine.length} 个`);
-if (!problems.length) notes.push("悬停 / 补全数据与光标取词检查通过");
+const extSource = readFileSync(resolve(root, "src/extension.js"), "utf8");
+if (!/TYPES\.map\(/.test(extSource)) fail("extension.js 的补全没有使用 TYPES");
+if (!/KEYWORDS\.map\(/.test(extSource)) fail("extension.js 的补全没有使用 KEYWORDS");
+if (!/CONTEXTUAL_KEYWORDS\.map\(/.test(extSource)) fail("extension.js 的补全没有使用 CONTEXTUAL_KEYWORDS");
+const contextualHit = ext.symbolAt("finally { }", 2);
+if (!contextualHit || contextualHit.kind !== "contextual" || contextualHit.entry.id !== "finally") {
+    fail("symbolAt 取上下文关键字失败");
+}
+const inlayLine = ext.keywordsInLine("foreach (s32 x in xs) finally");
+if (!inlayLine.some((hit) => hit.kw.id === "in") || !inlayLine.some((hit) => hit.kw.id === "finally")) {
+    fail("keywordsInLine 未识别上下文关键字 in / finally");
+}
+sectionDone(before, "悬停 / 补全数据与光标取词检查通过（含上下文关键字）");
 
-/* ---------- 输出 ---------- */
+/* ---------- 7 编译器诊断解析单测 ---------- */
+
+before = problems.length;
+function checkDiagnostics(label, output, expected) {
+    const got = compiler.parseDiagnostics(output);
+    if (got.length !== expected.length) {
+        fail(`${label}：期望 ${expected.length} 条诊断，实得 ${got.length} 条：${JSON.stringify(got)}`);
+        return;
+    }
+    expected.forEach((want, i) => {
+        for (const key of Object.keys(want)) {
+            if (got[i][key] !== want[key]) {
+                fail(`${label} 第 ${i + 1} 条的 ${key} 期望 ${JSON.stringify(want[key])}，实得 ${JSON.stringify(got[i][key])}`);
+            }
+        }
+    });
+}
+
+checkDiagnostics("lex 单条", "lex error: line 2 col 23: unexpected character", [
+    { line: 1, col: 23, code: "lex", severity: "error", message: "unexpected character" },
+]);
+checkDiagnostics("parse 单条", "/tmp/x.mortise: parse error: unexpected token in expression (line 5 col 0)", [
+    { line: 4, col: 0, code: "parse", severity: "error", message: "unexpected token in expression" },
+]);
+checkDiagnostics("sema 单条", "sema error: line 4 col 2: variable 'x' initializer type mismatch: expected 's32', got 'char[]'", [
+    { line: 3, col: 2, code: "sema", severity: "error", message: "variable 'x' initializer type mismatch: expected 's32', got 'char[]'" },
+]);
+checkDiagnostics("CLI 级错误（无行列）", 'error: library "demo.lib.libgreet" not found (searched: /sys/lib)', [
+    { line: 0, col: 0, code: "cli", severity: "error", message: 'error: library "demo.lib.libgreet" not found (searched: /sys/lib)' },
+]);
+checkDiagnostics("多错误 + 警告 + 空行 + 汇总行", [
+    "warning: --libdir given without --lib (no library found for any import)",
+    "",
+    "sema error: line 2 col 4: variable 'a' initializer type mismatch: expected 's32', got 'char[]'",
+    "sema error: line 3 col 4: variable 'b' initializer type mismatch: expected 's32', got 'bool'",
+    "semantic check failed: 2 error(s)",
+].join("\n"), [
+    { line: 1, col: 4, code: "sema" },
+    { line: 2, col: 4, code: "sema" },
+]);
+checkDiagnostics("semantic check passed 不是诊断", "semantic check passed\n", []);
+checkDiagnostics("行号 0 被 clamp", "sema error: line 0 col 0: variable 'x' uninitialized", [
+    { line: 0, col: 0, code: "sema" },
+]);
+checkDiagnostics("parse 首行 col 0", "a.mortise: parse error: expected identifier (line 1 col 0)", [
+    { line: 0, col: 0, code: "parse" },
+]);
+sectionDone(before, "编译器诊断解析单测 9 组，行列 / severity / code 全部符合预期");
+
+/* ---------- 8 locateCompiler / buildArgs 单测 + 无输出失败回退 ---------- */
+
+before = problems.length;
+const exe = compiler.BINARY_NAME;
+const allExists = () => true;
+let located = compiler.locateCompiler({
+    configuredPath: "/custom/mortisec",
+    workspaceFolders: ["/ws"],
+    pathEntries: ["/bin"],
+    existsFn: allExists,
+});
+if (!located || located.source !== "setting" || located.path !== "/custom/mortisec") {
+    fail(`locateCompiler 设置路径优先失败：${JSON.stringify(located)}`);
+}
+located = compiler.locateCompiler({
+    configuredPath: "/missing/mortisec",
+    workspaceFolders: ["/ws"],
+    pathEntries: ["/bin"],
+    existsFn: (candidate) => candidate === join("/bin", exe),
+});
+if (!located || located.source !== "path" || located.path !== join("/bin", exe)) {
+    fail(`locateCompiler PATH 回退失败：${JSON.stringify(located)}`);
+}
+located = compiler.locateCompiler({
+    configuredPath: "",
+    workspaceFolders: ["/ws"],
+    pathEntries: ["/bin"],
+    existsFn: (candidate) => candidate === join("/ws", "compiler", "build", exe),
+});
+if (!located || located.source !== "workspace" || located.path !== join("/ws", "compiler", "build", exe)) {
+    fail(`locateCompiler 工作区回退失败：${JSON.stringify(located)}`);
+}
+located = compiler.locateCompiler({ configuredPath: "", workspaceFolders: [], pathEntries: [], existsFn: () => false });
+if (located !== null) fail("locateCompiler 全部找不到时应返回 null");
+
+const args = compiler.buildArgs("/tmp/a.mortise", ["--lib", "build/x.lib"]);
+if (args.length !== 4 || args[0] !== "check" || args[1] !== "/tmp/a.mortise" || args[2] !== "--lib" || args[3] !== "build/x.lib") {
+    fail(`buildArgs 期望 ["check", 文件, ...额外参数]，实得 ${JSON.stringify(args)}`);
+}
+if (compiler.buildArgs("/tmp/a.mortise").length !== 2) fail("buildArgs 无额外参数时应只有 2 项");
+
+const tempPath1 = compiler.tempCheckPath("/w/src/foo.mortise", 3);
+if (tempPath1 !== join("/w/src", ".mortise-check-foo-3.mortise")) fail(`tempCheckPath 结果不对：${tempPath1}`);
+const tempPath2 = compiler.tempCheckPath("/w/src/bar.mor", 4);
+if (tempPath2 !== join("/w/src", ".mortise-check-bar-4.mortise")) fail(`tempCheckPath .mor 结果不对：${tempPath2}`);
+if (compiler.tempCheckPath("/w/a.mortise", 1) === compiler.tempCheckPath("/w/a.mortise", 2)) fail("tempCheckPath 序号不同应得到不同路径");
+const replacedMessage = compiler.replaceTempPath("/t/.mortise-check-a-1.mortise: boom", "/t/.mortise-check-a-1.mortise", "/w/a.mortise");
+if (replacedMessage !== "/w/a.mortise: boom") fail(`replaceTempPath 结果不对：${replacedMessage}`);
+if (compiler.replaceTempPath("no temp", "/t/x", "/w/a") !== "no temp") fail("replaceTempPath 无命中时应原样返回");
+if (compiler.replaceTempPath("a /t/x b /t/x", "/t/x", "/w/a") !== "a /w/a b /w/a") fail("replaceTempPath 应替换全部命中");
+
+const unwritableRun = await compiler.runBufferCompiler(
+    "/nonexistent/mortisec",
+    join(tmpdir(), "mortise-no-such-dir-xyz", "a.mortise"),
+    "s32 main() { return 0; }",
+);
+if (unwritableRun.writeError !== true || unwritableRun.diagnostics.length) {
+    fail(`runBufferCompiler 写失败应返回 writeError 且不抛：${JSON.stringify(unwritableRun)}`);
+}
+
+const missingCompiler = await compiler.runCompiler(join(tmpdir(), "mortisec-does-not-exist-runtime-check"), "x.mortise", { timeout: 2000 });
+if (missingCompiler.ok !== false) fail("runCompiler 对不存在的编译器应返回 ok=false");
+if (!missingCompiler.diagnostics.length) fail("runCompiler 在无输出失败时应补一条文件级诊断");
+else {
+    const first = missingCompiler.diagnostics[0];
+    if (first.code !== "cli" || first.line !== 0 || first.col !== 0 || !first.message) {
+        fail(`runCompiler 文件级回退诊断形状不对：${JSON.stringify(first)}`);
+    }
+}
+sectionDone(before, "locateCompiler / buildArgs / 临时路径纯函数单测与 runCompiler 无输出失败回退通过");
+
+/* ---------- 9 真实编译器集成 ---------- */
+
+before = problems.length;
+const compilerExe = resolve(repoRoot, "compiler", "build", exe);
+if (!existsSync(compilerExe)) {
+    notes.push("未找到 compiler/build/mortisec，跳过真实编译器集成");
+} else {
+    const foundReal = compiler.locateCompiler({
+        configuredPath: compilerExe,
+        workspaceFolders: [repoRoot],
+        pathEntries: [],
+        existsFn: (candidate) => existsSync(candidate),
+    });
+    if (!foundReal || foundReal.source !== "setting") fail("locateCompiler 找不到真实 mortisec");
+
+    const tempDir = mkdtempSync(join(tmpdir(), "mortise-ext-check-"));
+    try {
+        const badFile = join(tempDir, "bad.mortise");
+        writeFileSync(badFile, "s32 main() {\n    s32 x = \"hi\";\n    return 0;\n}\n");
+        const bad = await compiler.runCompiler(compilerExe, badFile, { timeout: 20000 });
+        const semas = bad.diagnostics.filter((d) => d.code === "sema");
+        if (bad.ok) fail("真实编译器集成：坏样例应返回 ok=false");
+        if (!semas.length) fail(`真实编译器集成：坏样例没有 sema 诊断（raw：${bad.raw.trim()}）`);
+        else if (semas[0].line !== 1 || semas[0].col !== 4) {
+            fail(`真实编译器集成：坏样例首条 sema 期望 line 1 col 4，实得 line ${semas[0].line} col ${semas[0].col}`);
+        }
+
+        const multiFile = join(tempDir, "multi.mortise");
+        writeFileSync(multiFile, "s32 main() {\n    s32 a = \"x\";\n    s32 b = true;\n    return 0;\n}\n");
+        const multi = await compiler.runCompiler(compilerExe, multiFile, { timeout: 20000 });
+        if (multi.diagnostics.filter((d) => d.code === "sema").length < 2) {
+            fail(`真实编译器集成：双错误样例期望至少 2 条 sema，实得 ${JSON.stringify(multi.diagnostics)}`);
+        }
+
+        const okFile = join(tempDir, "ok.mortise");
+        writeFileSync(okFile, "s32 main() {\n    return 0;\n}\n");
+        const ok = await compiler.runCompiler(compilerExe, okFile, { timeout: 20000 });
+        if (!ok.ok || ok.diagnostics.length) {
+            fail(`真实编译器集成：通过样例期望 ok=true 且 0 诊断，实得 ${JSON.stringify(ok.diagnostics)}`);
+        }
+
+        const lexFile = join(tempDir, "lex.mortise");
+        writeFileSync(lexFile, "s32 main() {\n    s32 x = $;\n    return 0;\n}\n");
+        const lex = await compiler.runCompiler(compilerExe, lexFile, { timeout: 20000 });
+        const lexDiag = lex.diagnostics.find((d) => d.code === "lex");
+        if (lex.ok || !lexDiag || lexDiag.line !== 1 || lexDiag.col !== 12) {
+            fail(`真实编译器集成：词法错误期望 lex line 1 col 12，实得 ${JSON.stringify(lex.diagnostics)}`);
+        }
+
+        const parseFile = join(tempDir, "parse.mortise");
+        writeFileSync(parseFile, "s32 main() {\n    s32 x = @;\n    return 0;\n}\n");
+        const parse = await compiler.runCompiler(compilerExe, parseFile, { timeout: 20000 });
+        const parseDiag = parse.diagnostics.find((d) => d.code === "parse");
+        if (parse.ok || !parseDiag || parseDiag.line !== 1 || parseDiag.col !== 12) {
+            fail(`真实编译器集成：语法错误期望 parse line 1 col 12，实得 ${JSON.stringify(parse.diagnostics)}`);
+        }
+
+        const warn = await compiler.runCompiler(compilerExe, okFile, { timeout: 20000, extraArgs: ["--libdir", "build/lib"] });
+        if (!warn.ok || warn.diagnostics.length) {
+            fail(`真实编译器集成：warning 行不应成为诊断，实得 ${JSON.stringify(warn.diagnostics)}`);
+        }
+
+        /* 脏缓冲区：同目录临时快照检查，诊断位置与磁盘文件一致，结束后不留文件 */
+        const bufferDiskFile = join(tempDir, "buffer.mortise");
+        writeFileSync(bufferDiskFile, "s32 main() {\n    return 0;\n}\n");
+        const dirtyText = "s32 main() {\n    s32 x = \"hi\";\n    return 0;\n}\n";
+        const dirtyRun = await compiler.runBufferCompiler(compilerExe, bufferDiskFile, dirtyText, { timeout: 20000, seq: 101 });
+        const dirtySema = dirtyRun.diagnostics.filter((d) => d.code === "sema");
+        if (!dirtySema.length) fail(`脏缓冲区检查没有 sema 诊断：${JSON.stringify(dirtyRun.diagnostics)}`);
+        if (dirtyRun.cleanupError) fail(`脏缓冲区检查删除临时文件失败：${dirtyRun.cleanupError}`);
+        if (!dirtyRun.tempPath || existsSync(dirtyRun.tempPath)) fail(`脏缓冲区临时文件未删除：${dirtyRun.tempPath}`);
+        if (dirtyRun.diagnostics.some((d) => d.message.includes(".mortise-check-")) || dirtyRun.raw.includes(".mortise-check-")) {
+            fail("临时文件路径泄漏到诊断消息 / 原始输出");
+        }
+
+        const diskCompareFile = join(tempDir, "buffer-disk.mortise");
+        writeFileSync(diskCompareFile, dirtyText);
+        const diskCompare = await compiler.runCompiler(compilerExe, diskCompareFile, { timeout: 20000 });
+        const diskSema = diskCompare.diagnostics.filter((d) => d.code === "sema");
+        if (!diskSema.length || !dirtySema.length || dirtySema[0].line !== diskSema[0].line || dirtySema[0].col !== diskSema[0].col) {
+            fail(`脏缓冲区诊断位置与磁盘文件不一致：buffer=${JSON.stringify(dirtySema[0])} disk=${JSON.stringify(diskSema[0])}`);
+        }
+        if (dirtySema[0] && (dirtySema[0].line !== 1 || dirtySema[0].col !== 4)) {
+            fail(`脏缓冲区首条 sema 期望 line 1 col 4，实得 line ${dirtySema[0].line} col ${dirtySema[0].col}`);
+        }
+
+        const cleanBufferRun = await compiler.runBufferCompiler(compilerExe, bufferDiskFile, "s32 main() {\n    return 0;\n}\n", { timeout: 20000, seq: 102 });
+        if (!cleanBufferRun.ok || cleanBufferRun.diagnostics.length) {
+            fail(`脏缓冲区通过样例期望 ok=true 且 0 诊断，实得 ${JSON.stringify(cleanBufferRun.diagnostics)}`);
+        }
+        if (cleanBufferRun.tempPath && existsSync(cleanBufferRun.tempPath)) fail(`脏缓冲区通过样例临时文件未删除：${cleanBufferRun.tempPath}`);
+
+        const tempLeftovers = readdirSync(tempDir).filter((name) => name.startsWith(".mortise-check-"));
+        if (tempLeftovers.length) fail(`临时检查文件残留：${tempLeftovers.join(" ")}`);
+
+        const cli = await compiler.runCompiler(compilerExe, okFile, { timeout: 20000, extraArgs: ["--lib", "demo.lib.libgreet"] });
+        const cliDiag = cli.diagnostics.find((d) => d.code === "cli");
+        if (cli.ok || !cliDiag || cliDiag.line !== 0 || cliDiag.col !== 0) {
+            fail(`真实编译器集成：缺库参数应得到 cli 文件级诊断，实得 ${JSON.stringify(cli.diagnostics)}`);
+        }
+
+        const showcase = resolve(root, "samples", "showcase.mortise");
+        if (!existsSync(showcase)) fail("samples/showcase.mortise 不存在");
+        else {
+            const res = await compiler.runCompiler(compilerExe, showcase, { timeout: 30000, cwd: repoRoot });
+            if (!res.ok || res.diagnostics.length) {
+                const detail = res.diagnostics.map((d) => `${d.code}@${d.line + 1}:${d.col + 1} ${d.message}`).join(" / ");
+                fail(`samples/showcase.mortise 编译器检查未通过（期望 0 诊断）：${detail || res.stderr.trim()}`);
+            }
+        }
+        sectionDone(before, "真实编译器集成：sema / 词法 / 语法 / 多错误 / warning 忽略 / 脏缓冲区临时快照 / 缺库 CLI 级错误 / showcase.mortise 全部符合预期");
+    } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+    }
+}
+
+/* ---------- 10 package.json 一致性 ---------- */
+
+before = problems.length;
+let pkg = null;
+try {
+    pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
+} catch (err) {
+    fail(`package.json 无法解析：${err.message}`);
+}
+if (pkg) {
+    const props = pkg?.contributes?.configuration?.properties ?? {};
+    const codeSettings = Array.isArray(ext.SETTINGS) ? ext.SETTINGS : [];
+    if (!codeSettings.length) fail("extension.js 未导出 SETTINGS");
+    for (const key of codeSettings) {
+        if (!(key in props)) fail(`package.json contributes.configuration.properties 缺设置项 ${key}（待 packaging-docs 完成）`);
+    }
+    for (const key of Object.keys(props)) {
+        if (!codeSettings.includes(key)) fail(`extension.js 的 SETTINGS 未覆盖 package.json 的设置项 ${key}`);
+    }
+    const commands = (pkg?.contributes?.commands ?? []).map((cmd) => cmd.command);
+    if (!commands.includes("mortise.checkFile")) fail("package.json contributes.commands 缺 mortise.checkFile");
+    if (!ext.COMMANDS.includes("mortise.checkFile")) fail("extension.js 的 COMMANDS 缺 mortise.checkFile");
+    if (!ext.COMMANDS.includes("mortise.openDoc")) fail("extension.js 的 COMMANDS 缺 mortise.openDoc");
+    for (const id of ext.COMMANDS) {
+        if (!extSource.includes(`registerCommand("${id}"`)) fail(`extension.js 没有注册命令 ${id}`);
+    }
+    sectionDone(before, `package.json 设置 ${Object.keys(props).length} 项与代码 SETTINGS 一致，命令 mortise.checkFile / openDoc 已注册`);
+}
+
+/* ---------- 11 snippets 结构校验 ---------- */
+
+before = problems.length;
+const snippetsFile = resolve(root, "snippets", "mortise.json");
+if (!existsSync(snippetsFile)) {
+    fail("snippets/mortise.json 缺失（待 C 完成）");
+} else {
+    let snippets = null;
+    try {
+        snippets = JSON.parse(readFileSync(snippetsFile, "utf8"));
+    } catch (err) {
+        fail(`snippets/mortise.json 不是合法 JSON：${err.message}`);
+    }
+    if (snippets) {
+        const entries = Object.entries(snippets);
+        if (!entries.length) fail("snippets/mortise.json 没有任何片段");
+        for (const [name, snippet] of entries) {
+            if (!snippet || typeof snippet !== "object" || Array.isArray(snippet)) {
+                fail(`片段 ${name} 不是对象`);
+                continue;
+            }
+            const prefixOk = typeof snippet.prefix === "string" && snippet.prefix !== "" ||
+                Array.isArray(snippet.prefix) && snippet.prefix.length > 0 && snippet.prefix.every((p) => typeof p === "string" && p !== "");
+            if (!prefixOk) fail(`片段 ${name} 的 prefix 必须是字符串或字符串数组`);
+            const bodyOk = typeof snippet.body === "string" ||
+                Array.isArray(snippet.body) && snippet.body.length > 0 && snippet.body.every((line) => typeof line === "string");
+            if (!bodyOk) fail(`片段 ${name} 的 body 必须是字符串或字符串数组`);
+            if (typeof snippet.description !== "string" || snippet.description.trim() === "") {
+                fail(`片段 ${name} 缺 description`);
+            }
+        }
+        sectionDone(before, `snippets/mortise.json ${entries.length} 条片段结构合法`);
+    } else {
+        fail("snippets/mortise.json 内容为空（待 C 完成）");
+    }
+}
+
+/* ---------- 12 输出 ---------- */
+
+if (typeof ext.activate !== "function" || typeof ext.deactivate !== "function") {
+    fail("extension.js 未导出 activate / deactivate");
+} else if (problems.length === 0) {
+    notes.push("src/ 模块在无 vscode 环境下可 require，activate / deactivate 已导出");
+}
 
 for (const n of notes) console.log(`· ${n}`);
 if (problems.length) {

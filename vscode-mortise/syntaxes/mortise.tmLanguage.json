@@ -1,26 +1,61 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "Mortise",
-  "description": "Mortise 语言高亮：注释、字符串、字符、数字、注解、关键字、基础类型、常量、运算符",
+  "description": "Mortise 语言高亮：注释（含文档注释）、字符串、字符、数字、注解、关键字（含上下文关键字 finally/in）、基础类型、常量、泛型、类型后缀、运算符、标点。词表与运算符对齐 mortise-spec.md §2.3/§3.1 与 compiler/src/lexer.c",
   "scopeName": "source.mortise",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#chars" },
-    { "include": "#numbers" },
-    { "include": "#annotations" },
-    { "include": "#keywords" },
-    { "include": "#types" },
-    { "include": "#constants" },
-    { "include": "#operators" },
-    { "include": "#punctuation" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#chars"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#instantiations"
+    },
+    {
+      "include": "#annotations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#type-suffix"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
   ],
   "repository": {
     "comments": {
+      "description": "注释：文档注释必须排在块注释之前，否则 /***/ 会被块注释规则吃掉",
       "patterns": [
         {
           "name": "comment.line.double-slash.mortise",
           "match": "//.*$"
+        },
+        {
+          "name": "comment.block.documentation.mortise",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/"
         },
         {
           "name": "comment.block.mortise",
@@ -30,6 +65,7 @@
       ]
     },
     "strings": {
+      "description": "字符串：转义与 lexer.c 的 lex_escape 一致（含 \\x 后 1..2 位十六进制）",
       "patterns": [
         {
           "name": "string.quoted.double.mortise",
@@ -45,6 +81,7 @@
       ]
     },
     "chars": {
+      "description": "字符字面量：转义集合与字符串相同",
       "patterns": [
         {
           "name": "string.quoted.single.mortise",
@@ -60,6 +97,7 @@
       ]
     },
     "numbers": {
+      "description": "数字：0x/0X 十六进制、0b/0B 二进制、下划线分隔、浮点与指数（1.5 / 1e10 / 1.5e-3）",
       "patterns": [
         {
           "name": "constant.numeric.hex.mortise",
@@ -79,6 +117,126 @@
         }
       ]
     },
+    "declarations": {
+      "description": "类型声明头：类型名与泛型参数。泛型规则必须排在关键字之前，否则 class X<T> 只着色 class",
+      "patterns": [
+        {
+          "begin": "\\b(copy)?\\s*(class|interface|annotation)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(<)",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.class.mortise"
+            },
+            "2": {
+              "name": "storage.type.class.mortise"
+            },
+            "3": {
+              "name": "entity.name.type.mortise"
+            },
+            "4": {
+              "name": "punctuation.definition.generic.begin.mortise"
+            }
+          },
+          "end": ">",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.generic.end.mortise"
+            }
+          },
+          "patterns": [
+            {
+              "name": "keyword.other.mortise",
+              "match": "\\bextends\\b"
+            },
+            {
+              "include": "#types"
+            },
+            {
+              "name": "entity.name.type.parameter.mortise",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+            },
+            {
+              "name": "punctuation.separator.comma.mortise",
+              "match": ","
+            }
+          ]
+        },
+        {
+          "match": "\\b(?:(copy)\\s+)?(class|interface|annotation|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.class.mortise"
+            },
+            "2": {
+              "name": "storage.type.class.mortise"
+            },
+            "3": {
+              "name": "entity.name.type.mortise"
+            }
+          }
+        }
+      ]
+    },
+    "instantiations": {
+      "description": "对象创建：new 后的类型名与泛型实参。只在 new 之后放开尖括号，比较表达式不会被误判",
+      "patterns": [
+        {
+          "begin": "\\b(new)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(<)",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.operator.new.mortise"
+            },
+            "2": {
+              "name": "entity.name.type.mortise"
+            },
+            "3": {
+              "name": "punctuation.definition.generic.begin.mortise"
+            }
+          },
+          "end": ">",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.generic.end.mortise"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#type-arg-list"
+            }
+          ]
+        },
+        {
+          "match": "\\b(new)\\s+(?!(?:void|bool|char|u8|u16|u32|u64|s8|s16|s32|s64|f32|f64|usize|ssize|uptr|sptr)\\b)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.new.mortise"
+            },
+            "2": {
+              "name": "entity.name.type.mortise"
+            }
+          }
+        }
+      ]
+    },
+    "type-args": {
+      "description": "泛型实参列表：允许嵌套（new Pair<Box<s32>, s32>）",
+      "begin": "<",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.generic.begin.mortise"
+        }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.generic.end.mortise"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#type-arg-list"
+        }
+      ]
+    },
     "annotations": {
       "patterns": [
         {
@@ -88,10 +246,15 @@
       ]
     },
     "keywords": {
+      "description": "保留字：规范 §2.3 的 41 个（true/false/null 放在 constants 里）；上下文关键字 finally / in 单独一组：§11 的 foreach ... in ... 与 §12 的 finally 是语言语法，但 §2.3 保留字表漏收（lexer 按标识符切，parser 按文本匹配）",
       "patterns": [
         {
           "name": "keyword.control.mortise",
           "match": "\\b(?:if|else|for|while|foreach|switch|case|default|break|continue|return|try|catch|throw)\\b"
+        },
+        {
+          "name": "keyword.control.contextual.mortise",
+          "match": "\\b(?:finally|in)\\b"
         },
         {
           "name": "storage.type.class.mortise",
@@ -116,6 +279,7 @@
       ]
     },
     "types": {
+      "description": "规范 §3.1 的 15 个基础类型 + uptr/sptr",
       "patterns": [
         {
           "name": "storage.type.primitive.mortise",
@@ -131,8 +295,32 @@
         }
       ]
     },
+    "type-suffix": {
+      "description": "类型后缀：[] 只可能是数组类型（空下标非法），** 只可能是二级指针（无二元 **）；.** 是 import 通配符，先于 ** 匹配",
+      "patterns": [
+        {
+          "match": "(\\.)(\\*\\*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.mortise"
+            },
+            "2": {
+              "name": "punctuation.definition.wildcard.mortise"
+            }
+          }
+        },
+        {
+          "name": "punctuation.definition.array.mortise",
+          "match": "\\[\\]"
+        },
+        {
+          "name": "storage.modifier.pointer.mortise",
+          "match": "\\*\\*"
+        }
+      ]
+    },
     "operators": {
-      "description": "顺序即优先级：... 与 :: 先于单字符运算符",
+      "description": "运算符：集合与 compiler/src/lexer.c 的 mc_punct_op_name 对齐（不含括号/分号/逗号），长符号在前",
       "patterns": [
         {
           "name": "punctuation.definition.ellipsis.mortise",
@@ -143,8 +331,28 @@
           "match": "::"
         },
         {
+          "name": "keyword.operator.assignment.mortise",
+          "match": "<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^="
+        },
+        {
           "name": "keyword.operator.mortise",
-          "match": "===|!==|==|!=|<=|>=|&&|\\|\\||<<=|>>=|<<|>>|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|\\+\\+|--|[-+*/%=<>!&|^~?]"
+          "match": "==|!=|<=|>=|&&|\\|\\||<<|>>|\\+\\+|--"
+        },
+        {
+          "name": "keyword.operator.assignment.mortise",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.mortise",
+          "match": "[-+*/%<>&|^~!?]"
+        },
+        {
+          "name": "punctuation.accessor.mortise",
+          "match": "\\."
+        },
+        {
+          "name": "punctuation.separator.colon.mortise",
+          "match": ":"
         }
       ]
     },
@@ -153,6 +361,28 @@
         {
           "name": "punctuation.section.mortise",
           "match": "[\\[\\](){};,]"
+        }
+      ]
+    },
+    "type-arg-list": {
+      "description": "泛型实参内容：递归包含 type-args 以支持嵌套；基础类型优先于泛型参数名",
+      "patterns": [
+        {
+          "include": "#type-args"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#type-suffix"
+        },
+        {
+          "name": "entity.name.type.argument.mortise",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "punctuation.separator.comma.mortise",
+          "match": ","
         }
       ]
     }

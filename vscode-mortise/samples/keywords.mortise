@@ -3,6 +3,7 @@
  *
  * 本文件用于高亮自检（tools/check-grammar.mjs）与在编辑器里肉眼核对着色，
  * 不保证可编译：`package` / `import` / `library` 等声明在真实单元里互斥
+ * 语法按当前编译器：transform 不带方法名与参数，from 必须带变量名
  */
 package demo.lexical;
 
@@ -12,6 +13,7 @@ library namespace lexical;
 
 annotation Marker { }
 
+/** 抽象基类：文档注释样例 */
 abstract class Base {
     self s32 value;
     public Base(s32 v) { this.value = v; }
@@ -41,7 +43,7 @@ class Derived extends Base implements Sized {
     public override Sized::size s32 size() { return this.value; }
     public ~Derived() { }
     from s32 n { construct n; }
-    transform s32 scale(s32 k) { return this.value * k; }
+    transform s32 { return this.value * 2; }
 }
 
 class Holder<T> {

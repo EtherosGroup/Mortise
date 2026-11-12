@@ -45,4 +45,4 @@ node docs/tools/check-examples.mjs --two-paths     # 再加一遍 --emit + gcc -
 | | 实现现状、已知限制、特性表与基线数字 |
 | [`compiler/tests/known-issues/README.md`](../compiler/tests/known-issues/README.md) | 已知缺陷与规避写法 |
 | [`compiler/`](../compiler/) | 编译器源码与测试，`make` / `make test` / `make check-asan` |
-| [`vscode-mortise/`](../vscode-mortise/) | 编辑器高亮扩展 |
+| [`vscode-mortise/`](../vscode-mortise/) | VS Code 扩展：高亮、编译器诊断、悬停与补全、代码片段 |

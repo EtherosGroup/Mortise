@@ -1,14 +1,33 @@
 #!/usr/bin/env python3
 """打包 VSIX —— 只用标准库 zipfile，不需要 vsce 与网络
 
-用法：python3 vscode-mortise/tools/build-vsix.py [输出目录]
-产物：<输出目录>/<name>-<version>.vsix（默认 dist/）
+payload 从 package.json 推导：main、语言配置、grammar、snippets、src/ 下全部 .js，
+外加 package.json 与 README.md。缺文件直接报错，不产出半成品
+
+用法：
+  python3 vscode-mortise/tools/build-vsix.py                  # 产物 dist/<name>-<version>.vsix
+  python3 vscode-mortise/tools/build-vsix.py --dry-run        # 只打印 payload 清单
+  python3 vscode-mortise/tools/build-vsix.py [--dry-run] [输出目录]
 """
 
 import json
 import os
+import posixpath
 import sys
 import zipfile
+
+
+def fail(message):
+    sys.exit(f"错误：{message}")
+
+
+def rel_path(path):
+    """package.json 里的相对路径 → zip 内的 POSIX 相对路径"""
+    rel = posixpath.normpath(path.replace(os.sep, "/"))
+    if rel.startswith("/") or rel.startswith(".."):
+        fail(f"清单里的路径必须位于扩展目录内：{path}")
+    return rel
+
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 with open(os.path.join(root, "package.json"), encoding="utf-8") as f:
@@ -18,26 +37,72 @@ name = pkg["name"]
 version = pkg["version"]
 publisher = pkg["publisher"]
 engine = pkg["engines"]["vscode"]
-out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "dist")
+description = "Mortise 语言支持"
+
+args = sys.argv[1:]
+dry_run = "--dry-run" in args
+out_dir_arg = None
+for arg in args:
+    if arg == "--dry-run":
+        continue
+    if arg.startswith("-"):
+        fail(f"未知参数：{arg}")
+    if out_dir_arg is not None:
+        fail("最多只接受一个输出目录参数")
+    out_dir_arg = arg
+out_dir = os.path.abspath(out_dir_arg) if out_dir_arg else os.path.join(root, "dist")
+
+contributes = pkg.get("contributes", {})
+payload = ["package.json", "README.md"]
+if not pkg.get("main"):
+    fail("package.json 缺 main")
+payload.append(rel_path(pkg["main"]))
+for lang in contributes.get("languages", []):
+    if lang.get("configuration"):
+        payload.append(rel_path(lang["configuration"]))
+for grammar in contributes.get("grammars", []):
+    if not grammar.get("path"):
+        fail("package.json 的 contributes.grammars 缺 path")
+    payload.append(rel_path(grammar["path"]))
+for snippet in contributes.get("snippets", []):
+    if not snippet.get("path"):
+        fail("package.json 的 contributes.snippets 缺 path")
+    payload.append(rel_path(snippet["path"]))
+src_dir = os.path.join(root, "src")
+if not os.path.isdir(src_dir):
+    fail("缺少目录 src/")
+for base, _dirs, files in os.walk(src_dir):
+    for file_name in sorted(files):
+        if file_name.endswith(".js"):
+            payload.append(
+                posixpath.normpath(
+                    os.path.relpath(os.path.join(base, file_name), root).replace(os.sep, "/")
+                )
+            )
+
+# 去重且保持顺序
+payload = list(dict.fromkeys(payload))
+
+missing = [rel for rel in payload if not os.path.isfile(os.path.join(root, rel))]
+if missing:
+    fail("缺文件，打包中止：\n  " + "\n  ".join(missing))
+
+if dry_run:
+    print(f"payload：{len(payload)} 个文件")
+    for rel in payload:
+        print(f"  {rel}")
+    print(f"将写入：{os.path.join(out_dir, f'{name}-{version}.vsix')}")
+    sys.exit(0)
+
 os.makedirs(out_dir, exist_ok=True)
 vsix = os.path.join(out_dir, f"{name}-{version}.vsix")
-
-PAYLOAD = [
-    "package.json",
-    "language-configuration.json",
-    "README.md",
-    os.path.join("syntaxes", "mortise.tmLanguage.json"),
-    os.path.join("src", "extension.js"),
-    os.path.join("src", "keywords.js"),
-    os.path.join("src", "lint.js"),
-]
 
 manifest = f"""<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
     <Identity Language="en-US" Id="{name}" Version="{version}" Publisher="{publisher}" />
     <DisplayName>Mortise</DisplayName>
-    <Description xml:space="preserve">Mortise 语言高亮</Description>
+    <Description xml:space="preserve">{description}</Description>
     <Tags>mortise,tenon</Tags>
     <Categories>Programming Languages</Categories>
     <GalleryFlags>Public</GalleryFlags>
@@ -58,6 +123,7 @@ manifest = f"""<?xml version="1.0" encoding="utf-8"?>
 content_types = """<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="json" ContentType="application/json" />
+  <Default Extension="js" ContentType="application/javascript" />
   <Default Extension="vsixmanifest" ContentType="text/xml" />
   <Default Extension="md" ContentType="text/markdown" />
   <Default Extension="xml" ContentType="text/xml" />
@@ -67,10 +133,7 @@ content_types = """<?xml version="1.0" encoding="utf-8"?>
 with zipfile.ZipFile(vsix, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("[Content_Types].xml", content_types)
     z.writestr("extension.vsixmanifest", manifest)
-    for rel in PAYLOAD:
-        src = os.path.join(root, rel)
-        if not os.path.exists(src):
-            sys.exit(f"错误：缺少文件 {rel}")
-        z.write(src, "extension/" + rel.replace(os.sep, "/"))
+    for rel in payload:
+        z.write(os.path.join(root, rel), "extension/" + rel)
 
 print(vsix)

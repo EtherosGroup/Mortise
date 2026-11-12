@@ -1,18 +1,40 @@
 /*
- * Mortise 扩展入口：高亮之外的三件事
+ * Mortise 扩展入口：诊断、悬停 / 补全、行内提示
  *
- * 1 诊断：简单语法规则（跳转之后的不可达语句、括号不平衡）
- * 2 悬停 / 补全：关键字的中文名 + codicon 图标 + 一句话语义 + 规范出处
- * 3 行内提示（可选，默认关）：在每个关键字后就地显示中文名
+ * 诊断两路来源，合并进同一个 DiagnosticCollection：
+ * - mortise：本地轻量规则（lint.js），随输入实时刷新
+ * - mortisec：真实编译器 check（compiler.js），打开 / 保存时运行；compilerOnType 时输入也运行
+ *   未保存内容写同目录临时快照再编译，结束后删除，诊断位置仍映射回编辑器
+ * 悬停与补全：关键字（含上下文关键字）+ 基础类型，带中文名、语义、规范出处与本地文档链接
  *
- * 纯逻辑放在 keywords.js / lint.js，这里只做 vscode 接线，便于 tools/check-extension.mjs 单测
+ * 纯逻辑放在 keywords.js / lint.js / compiler.js，这里只做 vscode 接线，便于 tools/check-extension.mjs 单测
  */
 
-const { KEYWORDS, keywordOf } = require("./keywords");
+const path = require("node:path");
+
+const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf, docLinkUri, hoverMarkdown } = require("./keywords");
 const { lintText, blankOutLiterals } = require("./lint");
+const compiler = require("./compiler");
 
 const LANGUAGE = "mortise";
 const CONFIG = "mortise";
+const OUTPUT_NAME = "Mortise";
+const DEBOUNCE_MS = 800;
+
+/* 代码读取的全部设置项（完整键名）；tools/check-extension.mjs 与 package.json 比对 */
+const SETTINGS = [
+    "mortise.diagnostics.enabled",
+    "mortise.diagnostics.severity",
+    "mortise.diagnostics.compiler",
+    "mortise.diagnostics.compilerOnType",
+    "mortise.compiler.path",
+    "mortise.compiler.args",
+    "mortise.inlayHints.keywordNames",
+];
+const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER_PATH, COMPILER_ARGS, INLAY_HINTS] = SETTINGS;
+
+/* 注册的命令（checkFile 在 package.json contributes 里；openDoc 只注册，供文档链接调用） */
+const COMMANDS = ["mortise.checkFile", "mortise.openDoc"];
 
 const KIND = {
     module: "Module", class: "Class", interface: "Interface", method: "Method",
@@ -20,106 +42,450 @@ const KIND = {
     keyword: "Keyword", type: "Struct", constant: "Constant", variable: "Variable",
 };
 
-/* 光标处的关键字（标识符为界） */
-function keywordAt(documentText, offset) {
+let runtime = null;
+
+/* 光标处的词；顺序：关键字 → 上下文关键字 → 基础类型 */
+function symbolAt(documentText, offset) {
     let start = offset, end = offset;
     const isWord = (c) => c !== undefined && /[A-Za-z0-9_]/.test(c);
     while (start > 0 && isWord(documentText[start - 1])) start--;
     while (end < documentText.length && isWord(documentText[end])) end++;
     const word = documentText.slice(start, end);
     const kw = keywordOf(word);
-    return kw ? { kw, start, end } : null;
+    if (kw) return { kind: "keyword", entry: kw, kw, start, end };
+    const contextual = contextualOf(word);
+    if (contextual) return { kind: "contextual", entry: contextual, kw: contextual, start, end };
+    const type = typeOf(word);
+    if (type) return { kind: "type", entry: type, type, start, end };
+    return null;
 }
 
-/* 一行里出现的所有关键字（注释/字符串已屏蔽） */
+/* 光标处的关键字（标识符为界），保留旧签名 */
+function keywordAt(documentText, offset) {
+    const hit = symbolAt(documentText, offset);
+    if (!hit || hit.kind !== "keyword") return null;
+    return { kw: hit.kw, start: hit.start, end: hit.end };
+}
+
+/* 一行里出现的所有关键字（含上下文关键字；注释/字符串已屏蔽） */
 function keywordsInLine(rawLine) {
     const blanked = blankOutLiterals(rawLine);
     const out = [];
     for (const m of blanked.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
-        const kw = keywordOf(m[0]);
+        const kw = keywordOf(m[0]) ?? contextualOf(m[0]);
         if (kw) out.push({ kw, index: m.index });
     }
     return out;
 }
 
-function hoverMarkdown(kw) {
-    return {
-        value: [
-            `$(${kw.icon}) **\`${kw.id}\`** —— ${kw.name}`,
-            "",
-            kw.doc,
-            "",
-            `规范 ${kw.spec}　·　[语言文档](https://example.invalid)`,
-        ].join("\n"),
-        supportThemeIcons: true,
-    };
-}
-
 function activate(context) {
     const vscode = require("vscode");
+
     const config = () => vscode.workspace.getConfiguration(CONFIG);
-
-    /* ---- 诊断 ---- */
-    const collection = vscode.languages.createDiagnosticCollection(LANGUAGE);
-    context.subscriptions.push(collection);
-
-    const refresh = (doc) => {
-        if (doc.languageId !== LANGUAGE) return;
-        const enabled = config().get("diagnostics.enabled", true);
-        const severity = config().get("diagnostics.severity", "warning");
-        if (!enabled || severity === "off") { collection.delete(doc.uri); return; }
-        const sev = severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning;
-        const items = lintText(doc.getText()).map((d) => {
-            const r = new vscode.Range(d.line - 1, d.col - 1, d.line - 1, d.col);
-            const diag = new vscode.Diagnostic(r, d.message, sev);
-            diag.code = d.code;
-            diag.source = "mortise";
-            return diag;
-        });
-        collection.set(doc.uri, items);
+    /* 完整键名 → getConfiguration("mortise").get(去掉前缀) */
+    const setting = (fullKey, fallback) => {
+        const key = fullKey.startsWith(`${CONFIG}.`) ? fullKey.slice(CONFIG.length + 1) : fullKey;
+        return config().get(key, fallback);
     };
 
-    vscode.workspace.textDocuments.forEach(refresh);
+    const output = vscode.window.createOutputChannel(OUTPUT_NAME);
+    const collection = vscode.languages.createDiagnosticCollection(LANGUAGE);
+    context.subscriptions.push(output, collection);
+
+    const state = {
+        lint: new Map(),        // uriString -> vscode.Diagnostic[]
+        compiled: new Map(),    // uriString -> vscode.Diagnostic[]
+        runs: new Map(),        // uriString -> {promise, rerun}（同一文档复用进行中的运行）
+        timers: new Map(),      // uriString -> timeout
+        controllers: new Map(), // uriString -> AbortController
+        missingNotified: false,
+    };
+    runtime = { state, output, collection };
+
+    const keyOf = (doc) => doc.uri.toString();
+    const compilerEnabled = () => setting(COMPILER_ENABLED, true);
+
+    function locate() {
+        const folders = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+        const pathEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+        return compiler.locateCompiler({
+            configuredPath: setting(COMPILER_PATH, ""),
+            workspaceFolders: folders,
+            pathEntries,
+        });
+    }
+
+    function reportMissingCompiler() {
+        if (state.missingNotified) return;
+        state.missingNotified = true;
+        output.appendLine("[compiler] 未找到 mortisec：依次查找 mortise.compiler.path、PATH、<工作区>/compiler/build/mortisec");
+        output.appendLine("[compiler] 设置 mortise.compiler.path 指向可执行文件后重新打开文件");
+    }
+
+    function clearTimer(key) {
+        const timer = state.timers.get(key);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            state.timers.delete(key);
+        }
+    }
+
+    /* ---- 诊断集合：本地 lint + 编译器诊断 ---- */
+
+    function publish(doc) {
+        const key = keyOf(doc);
+        const items = [...(state.lint.get(key) ?? []), ...(state.compiled.get(key) ?? [])];
+        if (items.length) collection.set(doc.uri, items);
+        else collection.delete(doc.uri);
+    }
+
+    function toLocalDiagnostic(vscode, doc, item, severity) {
+        const lastLine = Math.max(0, doc.lineCount - 1);
+        const line = Math.min(Math.max(0, item.line - 1), lastLine);
+        const lineText = doc.lineAt(line).text;
+        const start = Math.min(Math.max(0, item.col - 1), lineText.length);
+        const end = Math.min(start + 1, lineText.length);
+        const diag = new vscode.Diagnostic(new vscode.Range(line, start, line, Math.max(start, end)), item.message, severity);
+        diag.code = item.code;
+        diag.source = "mortise";
+        return diag;
+    }
+
+    function toCompilerDiagnostic(vscode, doc, item) {
+        const lastLine = Math.max(0, doc.lineCount - 1);
+        const line = Math.min(Math.max(0, item.line ?? 0), lastLine);
+        const lineText = doc.lineAt(line).text;
+        const start = Math.min(Math.max(0, item.col ?? 0), lineText.length);
+        const end = Math.min(start + Math.max(1, item.length ?? 1), lineText.length);
+        const severity = item.severity === "warning"
+            ? vscode.DiagnosticSeverity.Warning
+            : vscode.DiagnosticSeverity.Error;
+        const diag = new vscode.Diagnostic(new vscode.Range(line, start, line, Math.max(start, end)), item.message, severity);
+        diag.code = item.code;
+        diag.source = "mortisec";
+        return diag;
+    }
+
+    function refreshLint(doc) {
+        if (doc.languageId !== LANGUAGE) return;
+        const key = keyOf(doc);
+        const enabled = setting(DIAG_ENABLED, true);
+        const severitySetting = setting(DIAG_SEVERITY, "warning");
+        if (!enabled || severitySetting === "off") {
+            state.lint.delete(key);
+            publish(doc);
+            return;
+        }
+        const severity = severitySetting === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning;
+        state.lint.set(key, lintText(doc.getText()).map((item) => toLocalDiagnostic(vscode, doc, item, severity)));
+        publish(doc);
+    }
+
+    function clearCompiler(doc) {
+        const key = keyOf(doc);
+        if (!state.compiled.has(key)) return;
+        state.compiled.delete(key);
+        publish(doc);
+    }
+
+    function normalizeArgs(value) {
+        if (!Array.isArray(value)) return [];
+        return value.filter((arg) => typeof arg === "string" && arg.trim() !== "");
+    }
+
+    /* 单次运行：定位编译器、跑 check、把结果写进诊断集合
+     * 脏缓冲区把 doc.getText() 写同目录临时快照（.mortise-check-*）再编译，结束删除；
+     * 写失败 / 删失败只写输出通道，不抛异常 */
+    async function runOnce(doc, options) {
+        if (!compilerEnabled() && !options.ignoreDisabled) return null;
+
+        const key = keyOf(doc);
+        const found = locate();
+        if (!found) {
+            reportMissingCompiler();
+            clearCompiler(doc);
+            return null;
+        }
+        state.missingNotified = false;
+
+        const controller = new AbortController();
+        state.controllers.set(key, controller);
+        const version = doc.version;
+        const startedAt = Date.now();
+        const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+        const extraArgs = normalizeArgs(setting(COMPILER_ARGS, []));
+        const cwd = folder?.uri.fsPath;
+        let result = null;
+
+        try {
+            if (doc.isDirty) {
+                result = await compiler.runBufferCompiler(found.path, doc.uri.fsPath, doc.getText(), {
+                    extraArgs, signal: controller.signal, cwd,
+                });
+                if (result.writeError) {
+                    output.appendLine(`[compiler] ${doc.fileName}: ${result.error}，跳过本次检查`);
+                    return null;
+                }
+                if (result.cleanupError) {
+                    output.appendLine(`[compiler] ${doc.fileName}: 删除临时检查文件失败（${result.cleanupError}）`);
+                }
+            } else {
+                result = await compiler.runCompiler(found.path, doc.uri.fsPath, {
+                    extraArgs, signal: controller.signal, cwd,
+                });
+            }
+        } catch (err) {
+            output.appendLine(`[compiler] ${doc.fileName}: 运行失败（${err?.message ?? err}）`);
+            return null;
+        } finally {
+            if (state.controllers.get(key) === controller) state.controllers.delete(key);
+        }
+
+        /* deactivate 已发生 / 文档已关闭：不再碰已释放的集合与输出通道 */
+        if (!runtime || runtime.state !== state) return null;
+        if (!state.runs.has(key)) return null;
+
+        if (!compilerEnabled() && !options.ignoreDisabled) {
+            clearCompiler(doc);
+            return result;
+        }
+        if (version !== doc.version) {
+            output.appendLine(`[compiler] ${doc.fileName}: 丢弃过期结果（运行期间文档已修改）`);
+            return null;
+        }
+
+        state.compiled.set(key, result.diagnostics.map((item) => toCompilerDiagnostic(vscode, doc, item)));
+        publish(doc);
+        output.appendLine(`[compiler] ${doc.fileName}: ${result.ok ? "通过" : "失败"}，${result.diagnostics.length} 条诊断，${Date.now() - startedAt} ms（${found.path}）`);
+        return result;
+    }
+
+    /* 运行编译器检查；同一文档已有运行则复用同一个 Promise，运行期间的新请求合并成一次重跑
+     * options.ignoreDisabled：手动命令不受 mortise.diagnostics.compiler 关闭影响 */
+    function runCompilerFor(doc, options = {}) {
+        if (!doc || doc.languageId !== LANGUAGE) return Promise.resolve(null);
+        const key = keyOf(doc);
+        const existing = state.runs.get(key);
+        if (existing) {
+            existing.rerun = existing.rerun ?? options;
+            return existing.promise;
+        }
+
+        const entry = { promise: null, rerun: null };
+        entry.promise = (async () => {
+            let result = await runOnce(doc, options);
+            while (entry.rerun && state.runs.get(key) === entry) {
+                const next = entry.rerun;
+                entry.rerun = null;
+                result = await runOnce(doc, next);
+            }
+            return result;
+        })().catch((err) => {
+            if (runtime?.state === state) output.appendLine(`[compiler] ${doc.fileName}: 内部错误（${err?.message ?? err}）`);
+            return null;
+        }).finally(() => {
+            if (state.runs.get(key) === entry) state.runs.delete(key);
+        });
+
+        state.runs.set(key, entry);
+        return entry.promise;
+    }
+
+    /* 输入时运行：debounce；脏缓冲区在 runOnce 里写同目录临时快照检查 */
+    function scheduleCompiler(doc, delay = DEBOUNCE_MS) {
+        const key = keyOf(doc);
+        clearTimer(key);
+        const timer = setTimeout(() => {
+            state.timers.delete(key);
+            void runCompilerFor(doc);
+        }, delay);
+        state.timers.set(key, timer);
+    }
+
+    /* ---- 事件接线 ---- */
+
+    vscode.workspace.textDocuments.forEach((doc) => {
+        refreshLint(doc);
+        if (doc.languageId === LANGUAGE && compilerEnabled()) void runCompilerFor(doc);
+    });
+
     context.subscriptions.push(
-        vscode.workspace.onDidOpenTextDocument(refresh),
-        vscode.workspace.onDidChangeTextDocument((e) => refresh(e.document)),
-        vscode.workspace.onDidCloseTextDocument((d) => collection.delete(d.uri)),
-        vscode.workspace.onDidChangeConfiguration((e) => {
-            if (e.affectsConfiguration(CONFIG)) vscode.workspace.textDocuments.forEach(refresh);
+        vscode.workspace.onDidOpenTextDocument((doc) => {
+            refreshLint(doc);
+            if (doc.languageId === LANGUAGE && compilerEnabled()) void runCompilerFor(doc);
+        }),
+        vscode.workspace.onDidChangeTextDocument((event) => {
+            const doc = event.document;
+            if (doc.languageId !== LANGUAGE) return;
+            refreshLint(doc);
+            clearCompiler(doc);   /* 旧诊断与当前缓冲区不再对应 */
+            if (compilerEnabled() && setting(COMPILER_ON_TYPE, false)) scheduleCompiler(doc);
+        }),
+        vscode.workspace.onDidSaveTextDocument((doc) => {
+            if (doc.languageId !== LANGUAGE) return;
+            clearTimer(keyOf(doc));
+            refreshLint(doc);
+            if (compilerEnabled()) void runCompilerFor(doc);
+        }),
+        vscode.workspace.onDidCloseTextDocument((doc) => {
+            const key = keyOf(doc);
+            clearTimer(key);
+            state.controllers.get(key)?.abort();
+            state.controllers.delete(key);
+            state.runs.delete(key);
+            state.lint.delete(key);
+            state.compiled.delete(key);
+            collection.delete(doc.uri);
+        }),
+        vscode.workspace.onDidChangeConfiguration((event) => {
+            if (!event.affectsConfiguration(CONFIG)) return;
+            if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;
+            const enabled = compilerEnabled();
+            for (const doc of vscode.workspace.textDocuments) {
+                if (doc.languageId !== LANGUAGE) continue;
+                refreshLint(doc);
+                if (!enabled) {
+                    const key = keyOf(doc);
+                    clearTimer(key);
+                    state.controllers.get(key)?.abort();
+                    state.controllers.delete(key);
+                    state.compiled.delete(key);
+                    publish(doc);
+                } else {
+                    void runCompilerFor(doc);
+                }
+            }
         }),
     );
 
+    /* ---- 命令 ---- */
+
+    async function openDocCommand(input) {
+        /* command URI 传的是 JSON 数组；也接受对象、JSON 字符串 */
+        let target = input;
+        if (typeof target === "string") {
+            try { target = JSON.parse(target); } catch { target = { file: target, heading: "" }; }
+        }
+        if (Array.isArray(target)) target = target[0];
+        if (!target || typeof target !== "object") return;
+
+        const file = String(target.file ?? "");
+        const heading = String(target.heading ?? "");
+        const folders = vscode.workspace.workspaceFolders ?? [];
+        if (!folders.length) {
+            output.appendLine(`[docs] 未打开工作区，无法定位 docs/${file}`);
+            return;
+        }
+
+        let uri = null;
+        for (const folder of folders) {
+            const candidate = vscode.Uri.joinPath(folder.uri, "docs", file);
+            try {
+                await vscode.workspace.fs.stat(candidate);
+                uri = candidate;
+                break;
+            } catch {
+                /* 换下一个工作区 */
+            }
+        }
+        if (!uri) {
+            output.appendLine(`[docs] 未找到 docs/${file}`);
+            output.show(true);
+            return;
+        }
+
+        try {
+            const doc = await vscode.workspace.openTextDocument(uri);
+            let line = 0;
+            if (heading) {
+                for (let i = 0; i < doc.lineCount; i++) {
+                    const m = /^#{1,6}\s+(.*)$/.exec(doc.lineAt(i).text);
+                    if (m && m[1].trim() === heading) { line = i; break; }
+                }
+            }
+            const lineText = doc.lineAt(line).text;
+            const selection = new vscode.Range(line, 0, line, lineText.length);
+            await vscode.window.showTextDocument(doc, { selection, preview: false });
+            vscode.window.activeTextEditor?.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        } catch (err) {
+            output.appendLine(`[docs] 打开 docs/${file} 失败：${err?.message ?? err}`);
+            output.show(true);
+        }
+    }
+
+    async function checkFileCommand() {
+        const doc = vscode.window.activeTextEditor?.document;
+        if (!doc || doc.languageId !== LANGUAGE) {
+            output.appendLine("[check] 当前编辑器不是 Mortise 文件");
+            output.show(true);
+            return;
+        }
+        refreshLint(doc);
+        const result = await runCompilerFor(doc, { ignoreDisabled: true });
+        if (!result) {
+            output.show(true);
+            return;
+        }
+        const count = result.diagnostics.length;
+        if (count === 0) vscode.window.showInformationMessage("Mortise: 编译器检查通过");
+        else vscode.window.showInformationMessage(`Mortise: ${count} 条编译器诊断`);
+    }
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand("mortise.checkFile", checkFileCommand),
+        vscode.commands.registerCommand("mortise.openDoc", openDocCommand),
+    );
+
     /* ---- 悬停 ---- */
+
     context.subscriptions.push(vscode.languages.registerHoverProvider(LANGUAGE, {
         provideHover(doc, position) {
-            const hit = keywordAt(doc.getText(), doc.offsetAt(position));
+            const hit = symbolAt(doc.getText(), doc.offsetAt(position));
             if (!hit) return null;
-            const md = new vscode.MarkdownString(hoverMarkdown(hit.kw).value);
+            const md = new vscode.MarkdownString(hoverMarkdown(hit.entry).value);
             md.supportThemeIcons = true;
-            md.isTrusted = false;
+            md.isTrusted = true;
             return new vscode.Hover(md, new vscode.Range(
                 doc.positionAt(hit.start), doc.positionAt(hit.end)));
         },
     }));
 
-    /* ---- 补全 ---- */
+    /* ---- 补全：关键字 + 上下文关键字 + 基础类型 ---- */
+
+    function completionItem(vscode, entry, sortPrefix) {
+        const kindName = KIND[entry.kind ?? "type"] ?? "Keyword";
+        const item = new vscode.CompletionItem(entry.id, vscode.CompletionItemKind[kindName]);
+        const width = entry.width ? `（${entry.width} 位）` : "";
+        item.detail = `${entry.name}${width}　·　规范 ${entry.spec}`;
+        const markdown = new vscode.MarkdownString([
+            `$(${entry.icon}) **\`${entry.id}\`** —— ${entry.name}`,
+            "",
+            entry.doc,
+            "",
+            `规范 ${entry.spec}　·　[语言文档](${docLinkUri(entry.docs)})`,
+        ].join("\n"));
+        markdown.supportThemeIcons = true;
+        markdown.isTrusted = true;
+        item.documentation = markdown;
+        item.sortText = `${sortPrefix}${entry.id}`;
+        return item;
+    }
+
     context.subscriptions.push(vscode.languages.registerCompletionItemProvider(LANGUAGE, {
         provideCompletionItems() {
-            return KEYWORDS.map((kw) => {
-                const item = new vscode.CompletionItem(kw.id, vscode.CompletionItemKind[KIND[kw.kind] ?? "Keyword"]);
-                item.detail = `${kw.name}　·　规范 ${kw.spec}`;
-                item.documentation = new vscode.MarkdownString(`$(${kw.icon}) ${kw.doc}`);
-                item.documentation.supportThemeIcons = true;
-                item.sortText = `1${kw.id}`;
-                return item;
-            });
+            return [
+                ...KEYWORDS.map((entry) => completionItem(vscode, entry, "1")),
+                ...CONTEXTUAL_KEYWORDS.map((entry) => completionItem(vscode, entry, "1")),
+                ...TYPES.map((entry) => completionItem(vscode, entry, "2")),
+            ];
         },
     }));
 
     /* ---- 行内提示：关键字中文名（默认关） ---- */
+
     context.subscriptions.push(vscode.languages.registerInlayHintsProvider(LANGUAGE, {
         provideInlayHints(doc, range) {
-            if (!config().get("inlayHints.keywordNames", false)) return [];
+            if (!setting(INLAY_HINTS, false)) return [];
             const hints = [];
             for (let line = range.start.line; line <= range.end.line && line < doc.lineCount; line++) {
                 for (const { kw, index } of keywordsInLine(doc.lineAt(line).text)) {
@@ -136,6 +502,28 @@ function activate(context) {
     }));
 }
 
-function deactivate() { /* 无持久资源 */ }
+function deactivate() {
+    const current = runtime;
+    if (!current) return;
+    for (const timer of current.state.timers.values()) clearTimeout(timer);
+    current.state.timers.clear();
+    for (const controller of current.state.controllers.values()) controller.abort();
+    current.state.controllers.clear();
+    current.state.runs.clear();
+    runtime = null;
+}
 
-module.exports = { activate, deactivate, keywordAt, keywordsInLine, hoverMarkdown, KEYWORDS, lintText };
+module.exports = {
+    activate,
+    deactivate,
+    keywordAt,
+    symbolAt,
+    keywordsInLine,
+    hoverMarkdown,
+    KEYWORDS,
+    CONTEXTUAL_KEYWORDS,
+    TYPES,
+    lintText,
+    SETTINGS,
+    COMMANDS,
+};

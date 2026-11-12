@@ -1,8 +1,8 @@
 {
   "name": "mortise-language",
   "displayName": "Mortise",
-  "description": "Mortise 语言高亮：关键字、基础类型、字面量、注释",
-  "version": "0.1.0",
+  "description": "Mortise 语言支持：语法高亮、编译器诊断、悬停与补全、代码片段",
+  "version": "0.2.0",
   "publisher": "mortise",
   "main": "./src/extension.js",
   "engines": {
@@ -40,19 +40,54 @@
         "path": "./syntaxes/mortise.tmLanguage.json"
       }
     ],
+    "snippets": [
+      {
+        "language": "mortise",
+        "path": "./snippets/mortise.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "mortise.checkFile",
+        "title": "Mortise: 用编译器检查当前文件"
+      }
+    ],
     "configuration": {
       "title": "Mortise",
       "properties": {
         "mortise.diagnostics.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "简单语法规则诊断：跳转（return/break/continue/throw）之后的不可达语句、括号不平衡"
+          "description": "本地轻量语法规则诊断：跳转之后的不可达语句、括号不平衡（不依赖编译器）"
         },
         "mortise.diagnostics.severity": {
           "type": "string",
           "enum": ["warning", "error", "off"],
           "default": "warning",
-          "description": "诊断级别（off 关闭）"
+          "description": "诊断级别：warning / error / off（off 关闭）"
+        },
+        "mortise.diagnostics.compiler": {
+          "type": "boolean",
+          "default": true,
+          "description": "打开或保存时调用 mortisec check，把编译器诊断显示为问题；未保存内容用同目录临时快照检查"
+        },
+        "mortise.diagnostics.compilerOnType": {
+          "type": "boolean",
+          "default": false,
+          "description": "输入时也运行编译器检查（默认只在打开与保存时）"
+        },
+        "mortise.compiler.path": {
+          "type": "string",
+          "default": "",
+          "description": "mortisec 可执行文件路径；留空则依次查找 PATH 与 <工作区>/compiler/build/mortisec"
+        },
+        "mortise.compiler.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "传给 mortisec 的额外参数（如 --lib build/mylib.lib）"
         },
         "mortise.inlayHints.keywordNames": {
           "type": "boolean",
@@ -63,6 +98,9 @@
     }
   },
   "scripts": {
-    "check": "node tools/check-grammar.mjs"
+    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs",
+    "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus",
+    "check:engine": "node tools/check-with-vscode-engine.mjs",
+    "build": "python3 tools/build-vsix.py"
   }
 }

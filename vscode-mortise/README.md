@@ -1,12 +1,15 @@
 # Mortise for VS Code
 
-Mortise 语言扩展
+Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、代码片段。
 
 | 能力 | 内容 |
 | --- | --- |
-| 高亮 | 注释、字符串、字符、数字、注解、关键字、基础类型、常量、运算符 |
-| 诊断 | 跳转（`return`/`break`/`continue`/`throw`）之后的不可达语句、括号不平衡 |
-| 悬停 / 补全 | 关键字的中文名（如 `transform` —— 转换为）、codicon 图标、一句话语义、规范出处 |
+| 高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `finally` / `in`）、基础类型、内置常量、运算符、泛型 |
+| 编译器诊断 | 打开或保存时调用 `mortisec check`（未保存内容写同目录临时快照再检查），把词法 / 语法 / 语义错误显示为问题，来源标注 `mortisec` |
+| 本地诊断 | 不依赖编译器的轻量规则：跳转之后的不可达语句、括号不平衡，来源标注 `mortise` |
+| 悬停 | 41 个关键字 + 2 个上下文关键字（`finally`、`in`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
+| 补全 | 同上三类，带与悬停相同的说明 |
+| 代码片段 | 26 条当前语法片段：类、泛型、复制类型、接口、抽象类、枚举、注解、控制流、转换、构造函数 / 析构函数、导入等，输入前缀后从补全列表展开 |
 | 行内提示 | 可选：在每个关键字后就地显示中文名（默认关） |
 
 ## 支持的文件
@@ -16,23 +19,42 @@ Mortise 语言扩展
 | `.mortise` | 本仓库与编译器文档使用的主扩展名 |
 | `.mor` | 规范示例里使用的短扩展名 |
 
-语言 id `mortise`，TextMate scope 前缀 `source.mortise`
+语言 id `mortise`，TextMate scope 前缀 `source.mortise`。
 
 ## 设置
 
 | 设置 | 默认 | 说明 |
 | --- | --- | --- |
-| `mortise.diagnostics.enabled` | `true` | 开关简单语法规则诊断 |
-| `mortise.diagnostics.severity` | `warning` | `warning` / `error` / `off` |
-| `mortise.inlayHints.keywordNames` | `false` | 关键字后就地显示中文名 |
+| `mortise.diagnostics.enabled` | `true` | 本地轻量语法规则诊断：跳转之后的不可达语句、括号不平衡（不依赖编译器） |
+| `mortise.diagnostics.severity` | `warning` | 本地诊断级别：`warning` / `error` / `off`（off 关闭） |
+| `mortise.diagnostics.compiler` | `true` | 打开或保存时调用 `mortisec check`，把编译器诊断显示为问题；未保存内容用同目录临时快照检查 |
+| `mortise.diagnostics.compilerOnType` | `false` | 输入时也运行编译器检查（默认只在打开与保存时） |
+| `mortise.compiler.path` | `""` | `mortisec` 可执行文件路径；留空则依次查找 PATH 与 `<工作区>/compiler/build/mortisec` |
+| `mortise.compiler.args` | `[]` | 传给 `mortisec` 的额外参数（如 `--lib build/mylib.lib`） |
+| `mortise.inlayHints.keywordNames` | `false` | 在每个关键字后就地显示中文名（行内提示） |
 
-## 诊断规则
+## 诊断
 
-| 规则 | 判定 |
-| --- | --- |
-| 跳转之后有语句 | 跳转是该行第一个标记且同行有 `;`；下一非空行与它同层、不以 `}` 开头 → 报「不会执行」 |
-| 不报的合法写法 | 上一非空行是没有花括号的控制头（`if (c)` 换行接 `return`）、`if (c) return 1; return 2;` 同行、嵌套块里的 `return`、注释与字符串里的关键字 |
-| 括号不平衡 | 花括号 / 圆括号提前闭合或未闭合 |
+### 本地轻量规则
+
+| 规则 | 判定 | 级别 |
+| --- | --- | --- |
+| 跳转之后有语句（`unreachable-after-jump`） | 跳转（`return` / `break` / `continue` / `throw`）是该行第一个标记且同行有 `;`；下一非空行与它同层、不以 `}` 开头 → 报「不会执行」 | `warning` |
+| 不报的合法写法 | 上一非空行是没有花括号的控制头（`if (c)` 换行接 `return`）、`if (c) return 1; return 2;` 同行、嵌套块里的 `return`、注释与字符串里的关键字 | — |
+| 括号不平衡（`unbalanced-brackets`） | 花括号 / 圆括号提前闭合或未闭合 | `error` |
+
+本地规则随输入实时刷新，不依赖 `mortisec`。
+
+### 编译器诊断
+
+- 触发时机：打开 `mortise` 文件、保存时各跑一次；勾选 `mortise.diagnostics.compilerOnType` 时，输入停止 800 ms 后再跑一次（默认关）。手动命令 `mortise.checkFile` 随时可跑。
+- 未保存修改：**不跳过**。文档有未保存内容时，先把编辑器内容写到同目录临时快照 `.mortise-check-<主文件名>-<序号>.mortise`，用快照跑 `mortisec check`，跑完立即删除（删除失败只记输出通道），诊断的行列仍映射回编辑器；保存后改用磁盘文件。目录不可写导致快照写失败时跳过本次检查并写输出通道，不弹窗。
+- 查找 `mortisec`：`mortise.compiler.path`（非空且文件存在）→ `PATH` → 每个工作区的 `<工作区>/compiler/build/mortisec`。都找不到时不弹窗，只在输出通道 `Mortise` 里提示一次；改了 `mortise.compiler.path` 后会重新提示。
+- 额外参数：`mortise.compiler.args` 原样追加在文件路径之后，实际命令形如 `mortisec check <file> --lib build/mylib.lib`。import 了 `.lib` 库或标准库、编译器需要库元数据时用它传 `--lib` / `--libdir`。
+- 显示内容：词法 / 语法 / 语义错误，来源为 `mortisec`；没有行列的命令行级错误（如库找不到）显示为文件级问题；`semantic check passed` / `semantic check failed` 汇总行与 warning 行不显示。
+- 超时：单次检查 10 秒，超时或启动失败显示为文件级问题。
+- 手动检查：命令面板 → `Mortise: 用编译器检查当前文件`（命令 id `mortise.checkFile`）。立即检查当前文件（含未保存内容，走临时快照）并刷新本地诊断，成功弹「编译器检查通过」或「N 条编译器诊断」；不受 `mortise.diagnostics.compiler` 关闭影响。
+- 输出通道：输出面板（`Ctrl+Shift+U`）选择 `Mortise`，里面记录每次检查的文件、通过 / 失败、诊断条数、耗时与所用的 `mortisec` 路径。
 
 ## 安装
 
@@ -43,12 +65,12 @@ code vscode-mortise
 # VS Code 里按 F5 → 新窗口打开 samples/showcase.mortise
 ```
 
-本地安装（标准路径，不需要 vsce 与网络）
+本地打包安装（不需要网络）
 
 ```
 cd vscode-mortise
-python3 tools/build-vsix.py                       # 产物 dist/mortise-language-0.1.0.vsix
-code --install-extension dist/mortise-language-0.1.0.vsix --force
+python3 tools/build-vsix.py                       # 产物 dist/mortise-language-0.2.0.vsix
+code --install-extension dist/mortise-language-0.2.0.vsix --force
 # 重载窗口：Ctrl+Shift+P → Developer: Reload Window
 code --list-extensions | grep mortise             # 应输出 mortise.mortise-language
 ```
@@ -59,35 +81,33 @@ code --list-extensions | grep mortise             # 应输出 mortise.mortise-la
 手工安装（不用 VSIX）
 
 ```
-mkdir -p ~/.vscode/extensions/mortise.mortise-language-0.1.0
-cp -r package.json language-configuration.json syntaxes README.md \
-      ~/.vscode/extensions/mortise.mortise-language-0.1.0/
+mkdir -p ~/.vscode/extensions/mortise.mortise-language-0.2.0
+cp -r package.json language-configuration.json syntaxes snippets src README.md \
+      ~/.vscode/extensions/mortise.mortise-language-0.2.0/
 ```
 
-打包 VSIX 用仓库自带脚本（也支持 vsce）
+打包 VSIX 也可以用 vsce（需要网络）
 
 ```
-npx @vscode/vsce package          # 需要网络
+npx @vscode/vsce package
 ```
 
 ## 自检
 
 ```
 cd vscode-mortise
-node tools/check-grammar.mjs                  # 词表/顺序/lint/语料（纯 JS 模拟）
-node tools/check-with-vscode-engine.mjs       # 用 VS Code 自带 textmate+oniguruma 真跑（可加 --corpus）
-node tools/check-extension.mjs                # 关键字表 vs 规范、图标是否真实 codicon、诊断规则单测
+npm run check           # grammar + extension 两套纯 Node 自检
+npm run check:corpus    # 同上，再加编译器真实用例当语料
+npm run check:engine    # 用 VS Code 自带 textmate + oniguruma 真跑 grammar（可加 -- --corpus）
+npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/build-vsix.py --dry-run）
 ```
 
-检查项
-
-| 项 | 内容 |
+| 命令 | 查什么 |
 | --- | --- |
-| 词表一致性 | grammar 里的关键字 / 基础类型与规范 §2.3、§3.1 双向比对，多一个少一个都报错 |
-| 归属 | 按 grammar 的 pattern 顺序粗扫描样例，确认词、字面量、注解落到预期 scope |
-| 顺序回归 | 注释 / 字符串 / 字符里的关键字不得被高亮成关键字 |
-| 样例覆盖 | 样例必须覆盖规范词表里的每个词 |
-| 清单 | package.json、language-configuration.json、grammar 三者互相引用一致 |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构 |
+| `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
+| `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
+| `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |
 
 ## 已知坑
 
@@ -95,19 +115,39 @@ node tools/check-extension.mjs                # 关键字表 vs 规范、图标�
 症状是「全文件都不着色」（括号颜色来自编辑器内置的括号配对，会让人误以为 grammar 生效了）。
 `check-with-vscode-engine.mjs` 就是为这类只在真引擎下暴露的问题准备的。
 
+改 grammar 后要重载窗口：`Ctrl+Shift+P` → `Developer: Reload Window`。语法高亮不随文件保存热更新。
+
 ## 样例
 
 | 文件 | 用途 |
 | --- | --- |
-| `samples/keywords.mortise` | 规范词表全覆盖，用于核对着色（不保证可编译：`package`/`import`/`library` 在真实单元里互斥） |
-| `samples/showcase.mortise` | 实测可编译可运行（`mortisec --check` 通过，运行退出码 0），用于整体观感 |
+| `samples/keywords.mortise` | 词法覆盖样例：规范 §2.3 的 41 个关键字、§3.1 的 17 个基础类型各至少出现一次，用于核对着色（通过 `mortisec parse`，不保证过语义检查） |
+| `samples/showcase.mortise` | 自包含语法回归样例：泛型、copy class、接口 / override、抽象类、enum、变参、foreach、try/catch/finally、`?:`、new 数组、指针 / 引用、注解；`mortisec check` 通过，`--elf` 构建后 `chmod +x` 运行退出码 0 |
 
-## 范围
+## 范围与限制
 
-- 只做语法着色：无语义分析、无补全、无跳转、无诊断
-- 语义检查与错误提示由编译器提供：`mortisec --check <file>`
-- 着色对应规范章节：§2.1 注释、§2.2 标识符、§2.3 关键字、§2.4 字面量、§3.1 基础类型、§15.3 `uptr` / `sptr`
+- 扩展只做语法高亮、本地轻量诊断、悬停、补全与代码片段，**不做语义分析**：类型、作用域、所有权等语义以编译器为准。
+- 错误提示来自 `mortisec`：扩展只负责调用与展示，诊断文本与行号以编译器输出为准。
+- `finally` / `in` 是上下文关键字：规范 §2.3 保留字表未收录，但 §11 的 `foreach ... in ...` 与 §12 的异常处理使用它们，编译器按文本识别；grammar 按关键字高亮，与它们同名的变量仍然合法。
+- 着色对应规范章节：§2.1 注释、§2.2 标识符、§2.3 关键字、§2.4 字面量、§3.1 基础类型、§15.3 `uptr` / `sptr`。
+
+## 文档导航
+
+| 位置 | 内容 |
+| --- | --- |
+| [`mortise-spec.md`](../mortise-spec.md) | 语言规范，文档与实现冲突时以规范为准 |
+| [`docs/README.md`](../docs/README.md) | 用户文档入口 |
+| [01 语言概览](../docs/01-语言概览.md) | 语言定位、快速开始、与 C++/Java 的差异 |
+| [02 词法与类型](../docs/02-词法与类型.md) | 注释、关键字、字面量、基础类型、数组、指针与引用 |
+| [03 声明、作用域与表达式](../docs/03-声明、作用域与表达式.md) | 顶层声明、变量与 `final`、函数、运算符 |
+| [04 语句与控制流](../docs/04-语句与控制流.md) | `if` / `for` / `while` / `foreach` / `switch` / `try` / `catch` |
+| [05 类、接口与泛型](../docs/05-类、接口与泛型.md) | 类、构造与析构、继承、接口、泛型、枚举、`copy class`、注解 |
+| [06 所有权、内存与生命周期](../docs/06-所有权、内存与生命周期.md) | 所有权与移动、借用、堆与数组、裸指针 |
+| [07 模块、库与工具链](../docs/07-模块、库与工具链.md) | 编译单元与模块、`.lib`、`mortise` 子命令、构建与测试 |
+| [08 内置注解与标准库](../docs/08-内置注解与标准库.md) | 内置注解、语言级内置能力、标准库边界 |
+
+悬停与补全里的「语言文档」链接调用 `mortise.openDoc` 命令，按 `docs/` 章节与标题打开对应文件；需要把本仓库作为工作区打开。
 
 ## 核对 scope
 
-VS Code 里 `Ctrl+Shift+P` → `Developer: Inspect Editor Tokens and Scopes`，点击任意词可看它命中的 scope 与颜色主题来源
+VS Code 里 `Ctrl+Shift+P` → `Developer: Inspect Editor Tokens and Scopes`，点击任意词可看它命中的 scope 与颜色主题来源。
