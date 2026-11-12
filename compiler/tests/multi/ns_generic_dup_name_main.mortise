@@ -1,0 +1,12 @@
+/* 不同 namespace 的**同名泛型类**各特化一份：布局与方法集都不同
+ * 键只按「源码名 + 实参」时两者会合并 —— 同结构静默合并，异结构则方法符号未定义
+ * 期望 exit 53 = 10 + 20 + 20 + 1 + 2 */
+package demo.gdm;
+import demo.gda.ga;
+import demo.gdb.gb;
+
+s32 main() {
+    ga::Box<s32> x = new ga::Box<s32>(10);
+    gb::Box<s32> y = new gb::Box<s32>(20);
+    return x.v + y.v + y.extra + x.onlyA() + y.onlyB();
+}

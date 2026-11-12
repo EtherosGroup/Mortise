@@ -1,0 +1,7 @@
+package demo.gda;
+namespace ga;
+public class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public s32 onlyA() { return 1; }
+}

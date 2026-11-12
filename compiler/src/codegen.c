@@ -176,16 +176,38 @@ static void mangle_type_into(const struct mc_type *t, char *buf, int n)
 }
 
 
+/* 同一编译单元里是否存在**同名**泛型类（不同 namespace / package）：存在则实例键必须带类身份
+ * 键只按「源码名 + 实参」时，两个同名泛型类会合并成同一个特化 —— 结构相同则静默合并，
+ * 结构不同则调用点按错误的类名发射方法符号（链接期 undefined symbol） */
+static int generic_name_shared(const char *name)
+{
+    int n = 0;
+    if (!name) return 0;
+    for (const struct mc_node *x = g_root; x && n < 2; x = x->next) {
+        const struct mc_class *c;
+        if (x->kind != MCN_CLASS) continue;
+        c = (const struct mc_class *)x;
+        if (c->generics && c->name && strcmp(c->name, name) == 0) n++;
+    }
+    return n > 1;
+}
+
 /* 泛型实例键用的 mangler：**叶子类类型用类身份**（`resolved->symname`），
  * 泛型类型用源码名（与 `mangle_class_name(c->name, ...)` 产生的特化名一致）
+ * 同名泛型类共存时实例键改用类身份（见 `generic_name_shared`）
  * 元数据里的类型名仍走上一条 `mangle_type_into`（源码名）—— 两者不能混 */
 static void mangle_ident_into(const struct mc_type *t, char *buf, int n)
 {
     if (!t) { snprintf(buf, n, "void"); return; }
     if (t->tkind == MT_PRIMARY) {
-        const char *base = (!t->generics && t->resolved && t->resolved->symname)
-                         ? t->resolved->symname
-                         : (t->name ? t->name : "?");
+        const char *base;
+        if (!t->generics && t->resolved && t->resolved->symname)
+            base = t->resolved->symname;              /* 叶子类：类身份 */
+        else if (t->generics && t->resolved && t->resolved->generics && t->resolved->symname &&
+                 generic_name_shared(t->resolved->name))
+            base = t->resolved->symname;              /* 同名泛型类：实例键带类身份 */
+        else
+            base = t->name ? t->name : "?";
         snprintf(buf, n, "%s", base);
         if (t->generics) {
             for (const struct mc_node *a = t->generics->params; a; a = a->next) {
@@ -602,18 +624,27 @@ static void scan_type(const struct mc_type *t)
     if (!t) return;
     if (t->tkind == MT_PRIMARY) {
         if (t->generics) {
-            struct mc_class *c = find_mc_class(t->name);
+            /* 优先用 sema 盖章的**类声明**：按源码名查找会取到同名泛型类的另一个（不同 namespace） */
+            struct mc_class *c = (t->resolved && t->resolved->generics)
+                               ? (struct mc_class *)t->resolved
+                               : find_mc_class(t->name);
             if (c && c->generics) {
-                char *mn = mangle_class_name(t->name, t->generics->params);
+                /* 去重与命名都按**类身份**（symname + 实参）：同名泛型类各特化一份 */
+                char *ident = mangle_class_name(c->symname ? c->symname : c->name, t->generics->params);
                 int found = 0;
                 for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
-                    if (strcmp(s->name, mn) == 0) { found = 1; break; }
+                    if (s->symname && strcmp(s->symname, ident) == 0) { found = 1; break; }
                 if (!found) {
                     struct mc_class *spec = specialize_class(c, t->generics->params);
+                    if (generic_name_shared(c->name)) {
+                        /* 与 mangle_ident_into 的实例键一致：同名泛型类用类身份作实例名 */
+                        free(spec->name);
+                        spec->name = strdup(ident);
+                    }
                     spec->base.next = (struct mc_node *)g_specialized;
                     g_specialized = spec;
                 }
-                free(mn);
+                free(ident);
             }
             for (const struct mc_node *a = t->generics->params; a; a = a->next)
                 scan_type(arg_type((struct mc_param *)a));
