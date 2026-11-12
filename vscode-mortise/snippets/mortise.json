@@ -55,6 +55,17 @@
     ],
     "description": "库单元：package + library namespace（规范 §5、§15.4）"
   },
+  "显式实例化": {
+    "prefix": [
+      "instance",
+      "inst"
+    ],
+    "body": [
+      "instance ${1:Holder}<${2:s64}>;",
+      "$0"
+    ],
+    "description": "库单元显式补充一个泛型实例化（规范 §9.3）"
+  },
   "main 入口": {
     "prefix": "main",
     "body": [

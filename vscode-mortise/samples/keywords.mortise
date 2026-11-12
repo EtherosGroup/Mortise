@@ -51,6 +51,8 @@ class Holder<T> {
     Holder(T x) { this.item = x; }
 }
 
+instance Holder<s32>;
+
 s32 total(s32... xs) {
     s32 acc = 0;
     foreach (s32 x in xs) {

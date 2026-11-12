@@ -12,6 +12,7 @@ const KEYWORDS = [
     { id: "import",     name: "导入",       icon: "cloud-download",     kind: "module",      doc: "从库或本工程导入符号",                    spec: "§4.2",  docs: { file: "03-声明、作用域与表达式.md", heading: "3.1.3 `import`" } },
     { id: "namespace",  name: "命名空间",   icon: "symbol-namespace",   kind: "module",      doc: "声明命名空间前缀",                        spec: "§4",    docs: { file: "03-声明、作用域与表达式.md", heading: "3.1.4 `namespace`" } },
     { id: "library",    name: "库单元",     icon: "library",            kind: "module",      doc: "声明本单元是库（无 main）",               spec: "§15.4", docs: { file: "07-模块、库与工具链.md", heading: "1.1 文件级属性" } },
+    { id: "instance",   name: "显式实例化", icon: "symbol-module",      kind: "module",      doc: "库单元显式补充一个泛型实例化",            spec: "§9.3",  docs: { file: "05-类、接口与泛型.md", heading: "5.10 泛型" } },
     { id: "class",      name: "类",         icon: "symbol-class",       kind: "class",       doc: "声明类",                                  spec: "§7",    docs: { file: "05-类、接口与泛型.md", heading: "5.1 类种类与声明" } },
     { id: "copy",       name: "复制类型",   icon: "copy",               kind: "class",       doc: "copy class：赋值即复制值语义",            spec: "§10.4", docs: { file: "05-类、接口与泛型.md", heading: "5.12 复制类型 `copy class`" } },
     { id: "interface",  name: "接口",       icon: "symbol-interface",   kind: "interface",   doc: "声明接口（只有签名）",                    spec: "§7.5",  docs: { file: "05-类、接口与泛型.md", heading: "5.9 接口" } },
@@ -51,7 +52,7 @@ const KEYWORDS = [
     { id: "this",       name: "当前实例",   icon: "symbol-variable",    kind: "variable",    doc: "当前对象",                                spec: "§7.3",  docs: { file: "05-类、接口与泛型.md", heading: "5.3 实例成员访问" } },
 ];
 
-/* 上下文关键字：语法里有、规范 §2.3 的 41 个保留字表漏收的两个词 */
+/* 上下文关键字：语法里有、规范 §2.3 的 42 个保留字表漏收的两个词 */
 const CONTEXTUAL_KEYWORDS = [
     { id: "finally", name: "异常收尾", icon: "debug-step-over", kind: "keyword", doc: "无论是否抛出都执行", spec: "§12", docs: { file: "04-语句与控制流.md", heading: "4.7.4 `finally`" } },
     { id: "in",      name: "遍历中",   icon: "arrow-right",      kind: "keyword", doc: "foreach 的集合分隔",   spec: "§11", docs: { file: "04-语句与控制流.md", heading: "4.3.3 `foreach`" } },

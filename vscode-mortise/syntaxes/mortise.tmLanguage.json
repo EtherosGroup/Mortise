@@ -246,7 +246,7 @@
       ]
     },
     "keywords": {
-      "description": "保留字：规范 §2.3 的 41 个（true/false/null 放在 constants 里）；上下文关键字 finally / in 单独一组：§11 的 foreach ... in ... 与 §12 的 finally 是语言语法，但 §2.3 保留字表漏收（lexer 按标识符切，parser 按文本匹配）",
+      "description": "保留字：规范 §2.3 的 42 个（true/false/null 放在 constants 里）；上下文关键字 finally / in 单独一组：§11 的 foreach ... in ... 与 §12 的 finally 是语言语法，但 §2.3 保留字表漏收（lexer 按标识符切，parser 按文本匹配）",
       "patterns": [
         {
           "name": "keyword.control.mortise",
@@ -258,7 +258,7 @@
         },
         {
           "name": "storage.type.class.mortise",
-          "match": "\\b(?:class|interface|enum|annotation|copy|library)\\b"
+          "match": "\\b(?:class|interface|enum|annotation|copy|library|instance)\\b"
         },
         {
           "name": "storage.modifier.mortise",
