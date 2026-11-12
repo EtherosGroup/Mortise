@@ -483,7 +483,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
 目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1491 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
-`make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑，当前合计 89.4%；不设阈值）。
+`make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 
 命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、

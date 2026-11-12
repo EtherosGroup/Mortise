@@ -119,12 +119,21 @@ check-coverage:
 
 # ---- 变异扫描（不进 `make test`：慢且随机；改动前端/元数据/汇编器后手动跑一次）----
 # 依赖 check-asan（保证 mortisec-asan 是当前源码构建的；两个脚本也会在构建陈旧时告警）。
+# 三个脚本的输出先落 build/ 下的日志再 tail —— `python3 | tail` 会把脚本退出码换成 tail 的 0，
+# 失败信号就此被吞掉（第 529 轮实测：sanitizer 报告出现时 make 仍报成功）。
 check-fuzz: check-asan
-	@echo "== 库元数据变异（obj + shared）=="; \
-	python3 tests/fuzz/mutate_lib.py --count 12000 --seed 20261010 | tail -2; \
-	python3 tests/fuzz/mutate_lib.py --count 12000 --seed 4242 --base shared | tail -2; \
+	@mkdir -p build; \
+	echo "== 库元数据变异（obj + shared）=="; \
+	python3 tests/fuzz/mutate_lib.py --count 12000 --seed 20261010 > build/fuzz-lib-obj.log 2>&1 \
+	  || { echo "FAIL(fuzz): 库元数据变异（obj）发现问题"; tail -20 build/fuzz-lib-obj.log; exit 1; }; \
+	tail -2 build/fuzz-lib-obj.log; \
+	python3 tests/fuzz/mutate_lib.py --count 12000 --seed 4242 --base shared > build/fuzz-lib-shared.log 2>&1 \
+	  || { echo "FAIL(fuzz): 库元数据变异（shared）发现问题"; tail -20 build/fuzz-lib-shared.log; exit 1; }; \
+	tail -2 build/fuzz-lib-shared.log; \
 	echo "== 源码变异（deep + 两条路径构建判定）=="; \
-	python3 tests/fuzz/mutate.py --count 4000 --seed 20261010 --deep --two-paths | tail -2
+	python3 tests/fuzz/mutate.py --count 4000 --seed 20261010 --deep --two-paths > build/fuzz-deep.log 2>&1 \
+	  || { echo "FAIL(fuzz): 源码深变异发现问题"; tail -30 build/fuzz-deep.log; exit 1; }; \
+	tail -2 build/fuzz-deep.log
 
 # ---- 内置汇编器与 GNU as 的判定一致性（tests/tools/check-asm-parity.py）----
 # 同一段汇编，两边必须给出同一判定；`!` 标记的已知分歧会断言其仍然存在（实现了就该更新说明）。

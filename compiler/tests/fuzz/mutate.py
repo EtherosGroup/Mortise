@@ -33,6 +33,10 @@ MORTISEC = os.path.join(ROOT, "build", "mortisec-asan")
 SAN_ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=0",
                UBSAN_OPTIONS="halt_on_error=0")
 
+# 与 `make check-asan` 的 SKIP 同源：该夹具 3000 层嵌套，ASan 构建的栈帧更宽 ⇒ 编译器自身栈溢出
+# （普通构建由 tests/sema 锁定）。变异体保留同样的深度，故整份 base 不进语料
+ASAN_STACK_OVERFLOW_BASES = {"deep_nesting_3000.mortise"}
+
 KEYWORDS = ["class", "interface", "abstract", "enum", "final", "extends", "implements",
             "override", "transform", "from", "namespace", "import", "library", "self",
             "public", "private", "protected", "new", "return", "if", "else", "while",
@@ -300,6 +304,11 @@ def main():
     if not corpus:
         print(f"语料为空：{args.corpus}")
         return 2
+    skipped = [p for p in corpus if os.path.basename(p) in ASAN_STACK_OVERFLOW_BASES]
+    if skipped:
+        corpus = [p for p in corpus if os.path.basename(p) not in ASAN_STACK_OVERFLOW_BASES]
+        print(f"语料：跳过 {len(skipped)} 个 ASan 栈溢出 base"
+              f"（{', '.join(os.path.basename(p) for p in skipped)}；与 make check-asan 的 SKIP 同源）")
     os.makedirs(args.keep, exist_ok=True)
     warn_if_stale(MORTISEC, os.path.join(ROOT, "src"))
 

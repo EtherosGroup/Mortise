@@ -28,7 +28,7 @@ DOCS = os.path.join(os.path.dirname(ROOT), "docs")
 # docs/tools/check-examples.mjs --two-paths/--report；tests/fuzz/* --deep/--count/--seed/--keep；
 # tests/tools/check-asm-parity.py --harness/--asan；mutate_lib.py --base/--check-only
 TOOL_FLAGS = {"--two-paths", "--report", "--deep", "--count", "--seed", "--keep", "--jobs", "--timeout",
-              "--harness", "--asan", "--base", "--check-only", "--help"}
+              "--harness", "--asan", "--base", "--check-only", "--dead", "--help"}
 
 
 def read(p):
