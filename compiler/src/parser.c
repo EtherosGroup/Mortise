@@ -40,6 +40,7 @@ static struct mc_node *mk(enum mc_node_kind k, mc_src_loc loc)
             sz = sizeof(struct mc_lexpath); break;
         case MCN_ANNOT_DECL: sz = sizeof(struct mc_annot_decl); break;
         case MCN_ANNOT_USE: sz = sizeof(struct mc_annot_use); break;
+        case MCN_INSTANCE_DECL: sz = sizeof(struct mc_instance); break;
         case MCN_CLASS: sz = sizeof(struct mc_class); break;
         case MCN_ENUM_CONST: sz = sizeof(struct mc_enum_const); break;
         case MCN_FIELD: case MCN_METHOD: case MCN_CONSTRUCTOR:
@@ -1250,6 +1251,18 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
             return (struct mc_node *)id;
         }
         case MTC_KW_ANNOTATION: return parse_annot_decl(p, MA_NONE);
+        case MTC_KW_INSTANCE: {
+            /* `instance Holder<u64>;`（规范 9.3）：顶层声明，与 import/namespace 同层；
+             * 注解无处展开，解析阶段拒绝 */
+            if (annots) { set_err("annotations cannot be applied to an 'instance' declaration"); return NULL; }
+            adv(p);
+            struct mc_type *ty = parse_type(p);
+            if (!ty) return NULL;
+            struct mc_instance *ins = (struct mc_instance *)mk(MCN_INSTANCE_DECL, t->loc);
+            ins->type = ty;
+            expect_punct(p, OP_SEMI);
+            return (struct mc_node *)ins;
+        }
         default: break;
     }
     enum mc_access access = parse_access(p);

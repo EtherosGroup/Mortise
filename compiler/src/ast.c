@@ -27,6 +27,14 @@ static void dump_type(const struct mc_type *t)
     dump_type(t->elem);
     if (t->ns_qual) printf("%s::", t->ns_qual);
     fputs(t->name ? t->name : "", stdout);
+    if (t->generics) {
+        fputs("<", stdout);
+        for (const struct mc_node *p = t->generics->params; p; p = p->next) {
+            if (p != t->generics->params) fputs(", ", stdout);
+            dump_type(((const struct mc_param *)p)->type);
+        }
+        fputs(">", stdout);
+    }
     if (t->tkind == MT_PTR) fputs("*", stdout);
     else if (t->tkind == MT_REF) fputs("&", stdout);
     else if (t->tkind == MT_ARRAY) {
@@ -224,6 +232,13 @@ void mc_ast_print(const struct mc_node *root, int level)
             }
             case MCN_IMPORT_NS: fputs("import ", stdout); dump_path((struct mc_lexpath *)it); fputs("::*;\n", stdout); break;
             case MCN_IMPORT_STAR2: fputs("import ", stdout); dump_path((struct mc_lexpath *)it); fputs(".**;\n", stdout); break;
+            case MCN_INSTANCE_DECL: {
+                struct mc_instance *ins = (struct mc_instance *)it;
+                fputs("instance ", stdout);
+                if (ins->type) dump_type(ins->type);
+                fputs(";\n", stdout);
+                break;
+            }
             case MCN_ANNOT_DECL: {
                 struct mc_annot_decl *a = (struct mc_annot_decl *)it;
                 printf("annotation %s\n", a->name);

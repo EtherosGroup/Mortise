@@ -68,6 +68,7 @@ enum mc_token_kind {
     MTC_KW_NULL,
     MTC_KW_THIS,
     MTC_KW_LIBRARY,
+    MTC_KW_INSTANCE,
 };
 
 /* 标点 / 运算符编码 */

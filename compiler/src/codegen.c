@@ -635,6 +635,10 @@ static void scan_node(const struct mc_node *n)
         struct mc_new *x = (struct mc_new *)n;
         scan_type((struct mc_type *)x->type); scan_list(x->args); break;
     }
+    case MCN_INSTANCE_DECL: {
+        struct mc_instance *x = (struct mc_instance *)n;
+        scan_type(x->type); break;
+    }
     case MCN_CAST: {
         struct mc_cast *x = (struct mc_cast *)n;
         scan_type(x->type); scan_node(x->operand); break;
@@ -712,6 +716,8 @@ static void specialize_generics(const struct mc_node *root)
                 struct mc_member *f = (struct mc_member *)n;
                 scan_type(f->type); scan_list(f->params); scan_list(f->body);
             }
+            /* `instance X<...>;`：库作者显式补充的实例；无此行时只扫「库自身用到 / 导出签名里出现」的有限闭包 */
+            else if (n->kind == MCN_INSTANCE_DECL) scan_node(n);
         }
         for (struct mc_class *c = g_specialized; c; c = (struct mc_class *)c->base.next)
             scan_class_members(c);

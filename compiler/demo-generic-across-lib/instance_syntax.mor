@@ -1,0 +1,16 @@
+/* 显式实例化声明 `instance Holder<u64>;`（规范 §9.3）
+ * 强制特化 Holder<u64> 并随普通类记录写进库元数据 —— 不加新表、不升 ABI */
+package demo.inst;
+library namespace lholder2;
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+
+instance Holder<u64>;          /* 库内从不使用 u64 实例，靠这一行强制特化 */
+
+public s32 useInt(s32 x) {
+    Holder<s32> h = new Holder<s32>(x);
+    return h.v;
+}

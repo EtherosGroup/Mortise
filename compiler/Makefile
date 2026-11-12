@@ -377,6 +377,24 @@ test-lib: $(BIN)
 	    if [ "$$gotd" = "$$wantd" ]; then echo "PASS(lib): 跨库继承 + 接口分派（exit $$gotd）"; \
 	    else echo "FAIL(lib): 跨库继承 exit $$gotd, want $$wantd"; fail=1; fi; \
 	  fi; \
+	  mkdir -p build/libinstforce; \
+	  $(BIN) --obj tests/lib/lib_instforce.mortise -o build/libinstforce/lib.o || { echo "FAIL(lib): instance 库构建"; fail=1; }; \
+	  readelf -p .mortise build/libinstforce/lib.o 2>/dev/null | grep -q 'Holder\$$s64' \
+	    && echo "PASS(lib): instance 显式实例化写进元数据（Holder 的 s64 实例）" \
+	    || { echo "FAIL(lib): 元数据缺 instance 强制特化的实例"; fail=1; }; \
+	  readelf -p .mortise build/libinstforce/lib.o 2>/dev/null | grep -q 'Pair\$$Holder\$$u64\$$u64' \
+	    && readelf -p .mortise build/libinstforce/lib.o 2>/dev/null | grep -q 'Holder\$$u64' \
+	    && echo "PASS(lib): instance 的多实参 / 嵌套实参一并特化（内层 Holder 也进元数据）" \
+	    || { echo "FAIL(lib): instance 的多实参 / 嵌套实参未特化"; fail=1; }; \
+	  $(BIN) --obj --lib build/libinstforce/lib.o tests/lib/app_instforce.mortise -o build/libinstforce/app.o \
+	    || { echo "FAIL(lib): instance 强制实例的消费方编译失败"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libinstforce/app.elf build/libinstforce/app.o build/libinstforce/lib.o 2>/dev/null \
+	      && ./build/libinstforce/app.elf > /dev/null 2>&1; goti=$$?; \
+	    wanti=$$(cat tests/lib/app_instforce.exit); \
+	    if [ "$$goti" = "$$wanti" ]; then echo "PASS(lib): 仅凭 instance 强制特化的实例即可消费（exit $$goti）"; \
+	    else echo "FAIL(lib): instance 实例消费 exit $$goti, want $$wanti"; fail=1; fi; \
+	  fi; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \

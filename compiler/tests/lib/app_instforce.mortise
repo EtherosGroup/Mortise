@@ -1,0 +1,11 @@
+/* 消费方：只用库元数据（无库源码）使用 `instance` 强制特化的实例
+ * 期望 exit 35 = 10（Holder<s64>，值超过 32 位）+ 20（嵌套实例 Pair<Holder<u64>, u64> 的字段）+ 5 */
+package demo.app;
+import demo.lib.libinstforce::*;
+
+s32 main(char** args) {
+    Holder<s64> h = new Holder<s64>(4294967306);
+    u64 x = h.v - 4294967296;
+    Pair<Holder<u64>, u64> p = new Pair<Holder<u64>, u64>(new Holder<u64>(20), 5);
+    return (s32)(x + p.a.v + p.b);
+}

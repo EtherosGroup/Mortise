@@ -1,0 +1,2 @@
+sema error: line 8 col 9: generic class 'Holder' requires type arguments (write 'Holder<...>')
+semantic check failed: 1 error(s)

@@ -1,0 +1,9 @@
+/* 消费方 C：只给库对象、不给库源码，使用 instance_syntax.mor 里 instance 声明的 Holder<u64>
+ * 期望 exit 10（2^32 + 10 超过 32 位，减回去） */
+package demo.inst;
+import demo.inst.lholder2::*;
+
+s32 main(char** args) {
+    Holder<u64> h = new Holder<u64>(4294967306);
+    return (s32)(h.v - 4294967296);
+}

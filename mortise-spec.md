@@ -70,7 +70,7 @@ package  import  namespace  class  copy  extends  interface  implements
 override  enum  abstract  annotation  transform  from  construct  new
 self  public  private  final  super  throw  try  catch  if  else  for
 while  foreach  switch  case  default  break  continue  return  void
-true  false  null  this  library
+true  false  null  this  library  instance
 ```
 
 > 注：`self` 是权限级别修饰符（文件内可见），与 `this`（当前实例成员访问）不同，见[第 7.2 节](#72-字段)与[第 7.3 节](#73-实例成员访问)。<br>
@@ -616,6 +616,26 @@ class SortedList<T extends Comparable> { ... }
 
 > 暂只支持**单上界**；多上界（`T extends A, B`）留待以后扩展。
 
+### 9.3 显式实例化声明
+
+库单元可以用 `instance` 主动补充泛型实例化 —— 库对外可用的实例集合 = 库自身用到的
+∪ 出现在导出字段/签名里的 ∪ 显式声明的：
+
+```
+instance Holder<u64>;
+instance Pair<Holder<s32>, u64>;
+```
+
+- 只在**库单元**有效：`library namespace <名>;` 声明的单元，或按[第 15.4.1 节](#1541-产物与声明)
+  推断为库的单元（无 `main`）。其它单元里写 `instance` 是编译错误。
+- 该实例被强制特化，随普通类定义写进 `.lib` 元数据（见[第 15.4.4 节](#1544-mortise-元数据内容)），
+  消费方按单态化名复用，无需库源码。
+- 支持多个类型实参与嵌套类型实参；嵌套的内层实例一并被特化。
+- 重复声明同一实例是幂等的。
+- 类型检查与普通类型使用一致：未知类型、缺少或多余的类型实参、上界不满足、目标不是泛型类
+  都是编译错误。
+- 该声明只决定库预编译哪些实例；不含 `instance` 的库仍按前两类（自身用到 / 导出声明出现）自动特化。
+
 ---
 
 ## 10. 内存管理
@@ -1119,7 +1139,7 @@ ELF 头 (ET_DYN, x86_64)
 ├─ 符号表   导出 API：函数/类/方法（名字已是限定名 mangle：`<package>$<namespace>$<名字>`）
 │           每个符号 = 名字 + 签名(返回/参数) + 所有权/借用标注 + 可见性(public/private/self)
 ├─ 类型表   规范类型定义：结构布局(字段偏移/大小/对齐)、copy-vs-move、vtable 有无
-├─ 泛型实例表  库内已实例化的泛型（外部直接复用，不重复实例化）
+├─ 泛型实例表  库内已实例化的泛型（自身用到 / 导出声明出现 / 显式 `instance` 声明，见 9.3；外部直接复用，不重复实例化）
 ├─ 注解表   @Name(参数) → 目标成员（库内定义的注解可被导入方使用）
 ├─ syscall 表  内部 API → 系统号（编译库时由工具链从 Tenon 编号表填入，仅登记/文档用途）
 ├─ 依赖清单  本库 import 了哪些 .lib（名字 + ABI 版本，供 loader 传递解析）

@@ -146,6 +146,7 @@ enum mc_token_kind mc_keyword_lookup(const char *name, size_t len)
         {"true", MTC_KW_TRUE}, {"false", MTC_KW_FALSE},
         {"null", MTC_KW_NULL}, {"this", MTC_KW_THIS},
         {"library", MTC_KW_LIBRARY},
+        {"instance", MTC_KW_INSTANCE},
     };
     size_t i;
     for (i = 0; i < sizeof(kws)/sizeof(kws[0]); i++) {

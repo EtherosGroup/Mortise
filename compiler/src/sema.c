@@ -5387,6 +5387,22 @@ static void check_top(struct mc_sema *s, const struct mc_node *root)
         switch (it->kind) {
             case MCN_CLASS: check_class(s, (struct mc_class *)it); break;
             case MCN_METHOD: check_func(s, (struct mc_member *)it); break;
+            /* `instance Holder<u64>;`（规范 9.3）：只在库单元合法，类型校验复用 resolve_type */
+            case MCN_INSTANCE_DECL: {
+                struct mc_instance *ins = (struct mc_instance *)it;
+                if (!s->uctx || !s->uctx->is_library) {
+                    sema_err(s, it->loc,
+                             "'instance' declarations are only valid in library units ('library namespace')");
+                    break;
+                }
+                int before = s->errors;
+                resolve_type(s, ins->type);
+                if (s->errors != before) break;   /* 未知类型 / 缺实参 / 实参过多 / 上界不满足：已报 */
+                struct mc_type *t = ins->type;
+                if (!t || t->tkind != MT_PRIMARY || !t->generics || !t->resolved || !t->resolved->generics)
+                    sema_err(s, it->loc, "'%s' is not a generic class", type_str(t));
+                break;
+            }
             /* library namespace <名>; / namespace <名>;：强制同名 namespace 统一为 library */
             case MCN_LIBRARY: {
                 struct mc_lexpath *lp = (struct mc_lexpath *)it;

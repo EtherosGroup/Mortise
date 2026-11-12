@@ -19,6 +19,7 @@ enum mc_node_kind {
     MCN_IMPORT_STAR2,     /* import a.b.** */
     MCN_ANNOT_DECL,
     MCN_ANNOT_USE,        /* @Name 使用 */
+    MCN_INSTANCE_DECL,    /* instance <泛型类型>;（仅库单元，规范 9.3） */
     MCN_CLASS,            /* class / copy class / interface / abstract / enum */
     MCN_ENUM_CONST,       /* 枚举常量：Name / Name = value / Name(args) */
     /* 类成员 */
@@ -212,6 +213,12 @@ struct mc_annot_decl {
     /* 声明所在的 package / namespace（由 sema 盖章）：元数据 `ann` 行与**跨单元**注册都要用，
      * 没有它就无法把库里的注解按 `import <pkg>.<ns>::Name` 解析出来 */
     const char *decl_pkg, *decl_ns;
+};
+
+/* `instance <泛型类型>;`（规范 9.3）：强制特化一个实例并随普通类记录写进库元数据 */
+struct mc_instance {
+    struct mc_node base;
+    struct mc_type *type;
 };
 
 /* ---- 语句 ---- */

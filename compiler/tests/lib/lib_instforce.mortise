@@ -1,0 +1,24 @@
+/* 库单元：`instance` 显式实例化声明（规范 9.3）
+ * 库自身只用 Holder<s32>，Holder<s64> 与 Pair<Holder<u64>, u64> 只由 instance 声明强制特化
+ * Pair 的内层 Holder<u64> 不单独声明，靠实例扫描递归特化 */
+package demo.lib;
+library namespace libinstforce;
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+
+public class Pair<A, B> {
+    public A a;
+    public B b;
+    public Pair(A x, B y) { this.a = x; this.b = y; }
+}
+
+public s32 seed() {
+    Holder<s32> h = new Holder<s32>(7);
+    return h.v;
+}
+
+instance Holder<s64>;
+instance Pair<Holder<u64>, u64>;

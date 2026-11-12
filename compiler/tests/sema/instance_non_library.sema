@@ -1,0 +1,2 @@
+sema error: line 7 col 0: 'instance' declarations are only valid in library units ('library namespace')
+semantic check failed: 1 error(s)

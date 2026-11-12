@@ -358,6 +358,13 @@
    两条护栏（禁止返回定长栈数组、禁止堆数组临时量按值传给数组形参）——判定由 sema 与码生共用的语法分析
    （`ast.c` 的 `mc_expr_is_fresh_heap_array` / `mc_fn_returns_owned_array`）保证一致。回归
    `own_arr_ret_own` / `own_arr_arg_view` + sema `arr_move_use_after` / `arr_ret_stack` / `arr_temp_arg`。
+> 本批：**显式实例化声明 `instance X<Args>;`**（规范 §9.3）——
+> 库单元可以主动补充泛型实例化：`instance Holder<u64>;` 强制特化该实例并随普通类记录写进 `.lib` 元数据
+> （**不加新表、不升 ABI**，消费侧走既有「按 mangle 名找库内预编译实例」路径）。支持多实参与嵌套实参，
+> 重复声明幂等；只在库单元（`library namespace` 或无 `main` 的推断库）合法，非泛型类 / 未知类型 /
+> 实参个数与上界沿用既有泛型诊断。词法新增保留字 `instance`（41 → 42），规范 §2.3 / §9.3 / §15.4.4
+> 与 `docs/02`、`docs/05 §5.10`、`docs/07 §2.2` 同步。回归：`tests/lib/lib_instforce.mortise` +
+> `tests/lib/app_instforce.mortise`（仅凭元数据消费强制实例，exit 35）与 `tests/sema/instance_*.mortise` 4 例。
 - **引用 / 借用 `Foo&` 码生**：引用类型 `T&` 是 8 字节指针（非拥有别名），`Pt p = new Pt()` 的 `p` 本身就是指向堆
   对象的指针，故 `&p` = 拷贝该指针并标记借用。sema：成员访问 / 方法调用可经 `T&`（取其被引用类型）；`&expr` 产生
   `T&`；`void change(Pt& f)` 需显式 `bump(&p)`（Rust 风格）；调用实参的 `&var` 为**临时借用**（调用结束恢复，
@@ -440,7 +447,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1245 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1252 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -474,7 +481,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1474 个输入，含汇编器与库元数据路径）、
+目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1491 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑，当前合计 89.4%；不设阈值）。
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 演示：泛型跨库实例化的「现状」与「缺口」。配套说明见 README.md
+# 演示：泛型跨库实例化的「有限闭包」与「显式补充」。配套说明见 README.md
 # 用法：./run.sh            （临时产物保留在打印出来的目录里）
 #       ./run.sh --clean    （结束后清理临时目录）
 set -u
@@ -40,18 +40,31 @@ else
   sed 's/^/    /' "$OUT/gap.err"
 fi
 
-step "5) 提议的语法形态 instance Holder<u64>; —— 当前解析器不认识"
-if "$BIN" --check "$here/proposed_instance_syntax.mor" >"$OUT/prop.out" 2>&1; then
-  echo "  WARN 竟然通过了"
+step "5) 库作者显式补充实例：instance Holder<u64>;（规范 §9.3）"
+if "$BIN" --obj "$here/instance_syntax.mor" -o "$OUT/instance_syntax.o" 2>"$OUT/inst.err"; then
+  echo "  OK 库编译成功；元数据里新增的实例："
+  readelf -p .mortise "$OUT/instance_syntax.o" 2>/dev/null \
+    | grep -oE 'Holder\$u64[A-Za-z0-9_$]*' | sort -u | sed 's/^/    /'
 else
-  echo "  OK 如预期被拒绝（证明该特性尚未实现）："
-  sed 's/^/    /' "$OUT/prop.out" | head -3
+  echo "  FAIL 库编译失败："
+  sed 's/^/    /' "$OUT/inst.err" | head -3
+fi
+
+step "6) 应用 C：对补充过实例的库用 Holder<u64> —— 期望成功并 exit 10"
+if "$BIN" --obj --lib "$OUT/instance_syntax.o" "$here/app_inst.mortise" -o "$OUT/app_inst.o" 2>"$OUT/c.err"; then
+  if ld -e _start -o "$OUT/app_inst.elf" "$OUT/app_inst.o" "$OUT/instance_syntax.o" 2>/dev/null; then
+    chmod +x "$OUT/app_inst.elf"; "$OUT/app_inst.elf"; gotc=$?
+    [ "$gotc" = 10 ] && echo "  OK 运行 exit=$gotc（符合预期）" || echo "  FAIL 运行 exit=$gotc（期望 10）"
+  else echo "  FAIL 链接失败"; fi
+else
+  echo "  FAIL 编译失败："
+  sed 's/^/    /' "$OUT/c.err" | head -6
 fi
 
 hr
 printf '结论：\n'
 printf '  · 库已预编译的实例（Holder<s32>）⇒ 应用可直接使用\n'
-printf '  · 库没提过的实例（Holder<u64>）⇒ 应用无法使用 ⇒ 缺口\n'
-printf '  · 现有兜底：把库源码一起当输入（source-priority），或让库自己用一次该实例\n'
+printf '  · 库没提过的实例（Holder<u64>）⇒ 应用无法使用\n'
+printf '  · 库作者写 instance Holder<u64>; ⇒ 该实例随 .lib 产出，应用可直接使用\n'
 hr
 [ "$keep" = 0 ] && echo "（--clean：临时目录已清理）" || echo "（临时产物保留在 $OUT）"
