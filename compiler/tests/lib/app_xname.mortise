@@ -1,0 +1,19 @@
+/* 消费方：自有同名泛型类 app::Box<T> 与库的 xllib::Box<s32> 同时使用
+ * 实例键只按源码名时两者塌缩成一个特化 → 链接期 undefined reference
+ * （`demo$app$app$Box$s32_libOnly`）。期望 exit 114 = 2 + 2 + 7 + 3 + 100 */
+package demo.app;
+import demo.xl.xllib::*;
+namespace app;
+
+public class Box<T> {
+    public T v;
+    public T extra;
+    public Box(T x) { this.v = x; this.extra = x; }
+    public s32 appOnly() { return 7; }
+}
+
+s32 main() {
+    app::Box<s32> local = new app::Box<s32>(2);
+    xllib::Box<s32> fromlib = new xllib::Box<s32>(3);
+    return local.v + local.extra + local.appOnly() + fromlib.v + fromlib.libOnly();
+}

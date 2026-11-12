@@ -201,6 +201,13 @@ static void mangle_ident_into(const struct mc_type *t, char *buf, int n)
     if (!t) { snprintf(buf, n, "void"); return; }
     if (t->tkind == MT_PRIMARY) {
         const char *base;
+        /* 库里**已预编译**的实例：sema 把 `resolved` 指到该实例类，其符号名已含实参
+         * 直接用符号名 —— 应用侧同名本地泛型类会把「源码名 + 实参」键占掉（跨库同名时取错类） */
+        if (t->generics && t->resolved && t->resolved->base.is_external &&
+            !t->resolved->generics && t->resolved->symname) {
+            snprintf(buf, n, "%s", t->resolved->symname);
+            return;
+        }
         if (!t->generics && t->resolved && t->resolved->symname)
             base = t->resolved->symname;              /* 叶子类：类身份 */
         else if (t->generics && t->resolved && t->resolved->generics && t->resolved->symname &&

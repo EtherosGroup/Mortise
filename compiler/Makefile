@@ -404,6 +404,20 @@ test-lib: $(BIN)
 	    if [ "$$goti" = "$$wanti" ]; then echo "PASS(lib): 仅凭 instance 强制特化的实例即可消费（exit $$goti）"; \
 	    else echo "FAIL(lib): instance 实例消费 exit $$goti, want $$wanti"; fail=1; fi; \
 	  fi; \
+	  mkdir -p build/libxname; \
+	  $(BIN) --obj tests/lib/lib_xname.mortise -o build/libxname/lib.o || { echo "FAIL(lib): 同名泛型库构建"; fail=1; }; \
+	  readelf -p .mortise build/libxname/lib.o 2>/dev/null | grep -q 'Box\$$s32' \
+	    && echo "PASS(lib): 同名泛型库的实例写进元数据（Box 的 s32 实例）" \
+	    || { echo "FAIL(lib): 同名泛型库缺实例记录"; fail=1; }; \
+	  $(BIN) --obj --lib build/libxname/lib.o tests/lib/app_xname.mortise -o build/libxname/app.o \
+	    || { echo "FAIL(lib): 跨库同名泛型消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libxname/app.elf build/libxname/app.o build/libxname/lib.o 2>/dev/null \
+	      && ./build/libxname/app.elf > /dev/null 2>&1; gotx=$$?; \
+	    wantx=$$(cat tests/lib/app_xname.exit); \
+	    if [ "$$gotx" = "$$wantx" ]; then echo "PASS(lib): 跨库同名泛型类各用各的实例（exit $$gotx）"; \
+	    else echo "FAIL(lib): 跨库同名泛型 exit $$gotx, want $$wantx"; fail=1; fi; \
+	  fi; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \
