@@ -6272,14 +6272,25 @@ static void emit_runtime(struct buf *b)
     braw(b, "    test rax, rax\n");
     braw(b, "    jnz .Lalloc_scan\n");
     braw(b, "    jmp .Lalloc_expand\n");
-    braw(b, ".Lalloc_fit:\n");                              /* rax = cur 块首 */
+    braw(b, ".Lalloc_fit:\n");                              /* rax = cur 块首，rcx = prev */
     braw(b, "    mov rdx, [rax + 8]\n");                    /* nxt = cur->next */
     braw(b, "    test rcx, rcx\n");
     braw(b, "    jnz .Lalloc_nothead\n");
     braw(b, "    mov [rip + __free_head], rdx\n");
-    braw(b, "    jmp .Lalloc_ret\n");
+    braw(b, "    jmp .Lalloc_split\n");
     braw(b, ".Lalloc_nothead:\n");
     braw(b, "    mov [rcx + 8], rdx\n");
+    braw(b, ".Lalloc_split:\n");
+    braw(b, "    mov rsi, [rax]\n");
+    braw(b, "    sub rsi, rdi\n");
+    braw(b, "    cmp rsi, 32\n");
+    braw(b, "    jb .Lalloc_ret\n");
+    braw(b, "    mov [rax], rdi\n");                        /* 命中块缩到 need */
+    braw(b, "    lea rcx, [rax + rdi]\n");
+    braw(b, "    mov [rcx], rsi\n");
+    braw(b, "    mov rdx, [rip + __free_head]\n");
+    braw(b, "    mov [rcx + 8], rdx\n");
+    braw(b, "    mov [rip + __free_head], rcx\n");
     braw(b, ".Lalloc_ret:\n");
     braw(b, "    add rax, 8\n");
     braw(b, "    ret\n");
@@ -6303,25 +6314,57 @@ static void emit_runtime(struct buf *b)
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_null\n");
     braw(b, "    lea rax, [rdi - 8]\n");
-    /* 重复释放检测：块已在空闲链上 → 显式退出 138（此前会被静默再插入 LIFO 链，
-     * 造成同一块被分配两次/空闲链损坏；起把重复释放变成可断言的失败） */
     braw(b, "    mov rcx, [rip + __free_head]\n");
-    braw(b, ".Lfree_dup_scan:\n");
+    braw(b, "    xor rdi, rdi\n");
+    braw(b, ".Lfree_scan:\n");
     braw(b, "    test rcx, rcx\n");
-    braw(b, "    jz .Lfree_push\n");
+    braw(b, "    jz .Lfree_insert\n");
     braw(b, "    cmp rcx, rax\n");
     braw(b, "    je .Lfree_dup\n");
+    braw(b, "    ja .Lfree_insert\n");
+    braw(b, "    mov rdi, rcx\n");
     braw(b, "    mov rcx, [rcx + 8]\n");
-    braw(b, "    jmp .Lfree_dup_scan\n");
+    braw(b, "    jmp .Lfree_scan\n");
+    braw(b, ".Lfree_insert:\n");
+    braw(b, "    mov [rax + 8], rcx\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jz .Lfree_sethead\n");
+    braw(b, "    mov [rdi + 8], rax\n");
+    braw(b, "    jmp .Lfree_co_next\n");
+    braw(b, ".Lfree_sethead:\n");
+    braw(b, "    mov [rip + __free_head], rax\n");
+    braw(b, ".Lfree_co_next:\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lfree_co_prev\n");
+    braw(b, "    mov rdx, [rax]\n");
+    braw(b, "    lea rsi, [rax + rdx]\n");
+    braw(b, "    cmp rsi, rcx\n");
+    braw(b, "    jne .Lfree_co_prev\n");
+    braw(b, "    mov rdx, [rcx]\n");
+    braw(b, "    mov rsi, [rax]\n");
+    braw(b, "    add rsi, rdx\n");
+    braw(b, "    mov [rax], rsi\n");
+    braw(b, "    mov rdx, [rcx + 8]\n");
+    braw(b, "    mov [rax + 8], rdx\n");
+    braw(b, ".Lfree_co_prev:\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jz .Lfree_done\n");
+    braw(b, "    mov rdx, [rdi]\n");
+    braw(b, "    lea rsi, [rdi + rdx]\n");
+    braw(b, "    cmp rsi, rax\n");
+    braw(b, "    jne .Lfree_done\n");
+    braw(b, "    mov rdx, [rax]\n");
+    braw(b, "    mov rsi, [rdi]\n");
+    braw(b, "    add rsi, rdx\n");
+    braw(b, "    mov [rdi], rsi\n");
+    braw(b, "    mov rdx, [rax + 8]\n");
+    braw(b, "    mov [rdi + 8], rdx\n");
+    braw(b, ".Lfree_done:\n");
+    braw(b, "    ret\n");
     braw(b, ".Lfree_dup:\n");
     braw(b, "    mov edi, 138\n");
     braw(b, "    mov eax, 60\n");
     braw(b, "    syscall\n");
-    braw(b, ".Lfree_push:\n");
-    braw(b, "    mov rcx, [rip + __free_head]\n");
-    braw(b, "    mov [rax + 8], rcx\n");
-    braw(b, "    mov [rip + __free_head], rax\n");
-    braw(b, "    ret\n");
     braw(b, ".Lfree_null:\n");
     braw(b, "    ret\n");
     /* 运行时致命失败（`new` 分配失败 / 运行期数组长度为负）：以退出码 137 结束

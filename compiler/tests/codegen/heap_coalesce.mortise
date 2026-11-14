@@ -1,0 +1,16 @@
+/* 堆分配器**相邻合并**：三个相邻 300KB 堆块同时存活后全部释放，应合并成连续 900KB，
+ * 从而满足后续 500KB 分配（不合并则只剩三个 300KB 空闲块，1MiB 堆无法再扩展 → 137）
+ * 期望 exit 0 */
+package demo.heapcoalesce;
+s32 main() {
+    s32 n = 75000;                   /* 变量长度 → 堆分配 */
+    s32 m = 125000;
+    s32[] a = new s32[n];            /* 300KB */
+    s32[] b = new s32[n];
+    s32[] c = new s32[n];
+    a = null;
+    b = null;
+    c = null;
+    s32[] d = new s32[m];            /* 500KB：需要合并后的连续块 */
+    return d != null ? 0 : 1;
+}
