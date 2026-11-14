@@ -147,6 +147,8 @@ struct oper {
     int size;       /* 寄存器/内存宽度：1/2/4/8 */
     int64_t imm;
     int base;       /* 内存基址 0..7 或 -1 */
+    int index;      /* 内存变址 0..7 或 -1（[base + index*scale]） */
+    int scale;      /* 变址比例 1/2/4/8 */
     int64_t disp;   /* 位移：**不收窄成 int** —— 收窄会在解析处静默截断（`[rbp+4294967296]` 变 0） */
     int is_rip;     /* 内存为 RIP 相对 */
     char sym[256];  /* RIP 相对或裸符号名 */
@@ -182,7 +184,7 @@ static int reg_code_and_size(const char *n, int *size)
 /* 解析内存 "[...]"（inner 为 [] 内文本），返回 0 成功 */
 static int parse_mem(const char *inner, struct oper *o)
 {
-    o->type = OT_MEM; o->base = -1;
+    o->type = OT_MEM; o->base = -1; o->index = -1; o->scale = 1;
     while (*inner && isspace((unsigned char)*inner)) inner++;
     size_t L = strlen(inner);
     while (L > 0 && isspace((unsigned char)inner[L-1])) L--;
@@ -215,6 +217,34 @@ static int parse_mem(const char *inner, struct oper *o)
             while (*dv && isspace((unsigned char)*dv)) dv++;
             if (neg && *dv == '-') dv++;
             while (*dv && isspace((unsigned char)*dv)) dv++;  /* 允许 "[rbp - 16]" */
+            /* [base + index] / [base + index*scale]（此前把 index 当 disp 解析 → 静默丢变址，
+             * `lea rsi,[rdi+rdx]` 被编成 `lea rsi,[rdi]`，堆分配器合并逻辑因此失效） */
+            if (!neg) {
+                char tok[64]; size_t tl = 0;
+                while (dv[tl] && dv[tl] != '+' && dv[tl] != '-' && !isspace((unsigned char)dv[tl]) &&
+                       tl < sizeof tok - 1) { tok[tl] = dv[tl]; tl++; }
+                tok[tl] = 0;
+                if (tl) {
+                    int sc = 1;
+                    char *star = strchr(tok, '*');
+                    if (star) { *star = 0; sc = (int)strtol(star + 1, NULL, 10); }
+                    int sz2; int rcx2 = reg_code_and_size(tok, &sz2);
+                    if (rcx2 >= 0 && (tl > 0)) {
+                        o->base = rc; o->disp = 0;
+                        o->index = rcx2;
+                        o->scale = (sc == 2 || sc == 4 || sc == 8) ? sc : 1;
+                        const char *rest = dv + tl;
+                        while (*rest && isspace((unsigned char)*rest)) rest++;
+                        if (*rest == '+' || *rest == '-') {
+                            int n2 = (*rest == '-'); rest++;
+                            while (*rest && isspace((unsigned char)*rest)) rest++;
+                            o->disp = strtoll(rest, NULL, 10);
+                            if (n2) o->disp = -o->disp;
+                        }
+                        return 0;
+                    }
+                }
+            }
             o->base = rc; o->disp = strtoll(dv, NULL, 10);
             if (neg) o->disp = -o->disp;
             return 0;
@@ -235,7 +265,7 @@ static int g_imm_overflow;
 static int parse_oper(const char *s, struct oper *o)
 {
     memset(o, 0, sizeof *o);
-    o->base = -1; o->size = 0;
+    o->base = -1; o->index = -1; o->size = 0;
     while (*s && isspace((unsigned char)*s)) s++;
     if (!*s) return -1;
     /* 立即数：用**无符号 64 位**解析 + 自己处理符号
@@ -323,6 +353,19 @@ static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct ope
         return;
     }
     int base = m->base;
+    if (m->index >= 0) {     /* [base + index*scale]（含 disp） */
+        int mod;
+        if (base == 5 && m->disp == 0) mod = 1;
+        else if (m->disp == 0) mod = 0;
+        else if (m->disp >= -128 && m->disp <= 127) mod = 1;
+        else mod = 2;
+        apush(ab, (unsigned char)((mod << 6) | (regf << 3) | 4));   /* rm=SIB */
+        int sc = (m->scale == 8) ? 3 : (m->scale == 4) ? 2 : (m->scale == 2) ? 1 : 0;
+        apush(ab, (unsigned char)((sc << 6) | ((m->index & 7) << 3) | (base & 7)));
+        if (mod == 1) { int8_t v = (int8_t)m->disp; abytes(ab, &v, 1); }
+        else if (mod == 2) abytes(ab, (unsigned char[4]){(unsigned char)m->disp, (unsigned char)(m->disp >> 8), (unsigned char)(m->disp >> 16), (unsigned char)(m->disp >> 24)}, 4);
+        return;
+    }
     if ((base & 7) == 4) {   /* rsp/r12 → 必须 SIB */
         int mod = (m->disp == 0) ? 0 : (m->disp >= -128 && m->disp <= 127 ? 1 : 2);
         apush(ab, (unsigned char)((mod << 6) | (regf << 3) | 4)); /* rm=SIB */
@@ -366,13 +409,16 @@ static void out_imm64(struct abuf *ab, int64_t v)
  * r8–r15 需要 REX.R / REX.B，之前只发 0x48（REX.W）会让 r8/r9 被编码成 rax/rcx */
 static void emit_rex(struct abuf *ab, int w, const struct oper *regop, const struct oper *rmop)
 {
-    int r = 0, b = 0;
+    int r = 0, b = 0, x = 0;
     if (regop && regop->type == OT_REG && regop->reg >= 8) r = 1;
     if (rmop) {
         if (rmop->type == OT_REG && rmop->reg >= 8) b = 1;
-        else if (rmop->type != OT_XMM && rmop->base >= 8) b = 1;
+        else if (rmop->type != OT_XMM) {
+            if (rmop->base >= 8) b = 1;
+            if (rmop->index >= 8) x = 1;
+        }
     }
-    unsigned char v = (unsigned char)(0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (b ? 1 : 0));
+    unsigned char v = (unsigned char)(0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (x ? 2 : 0) | (b ? 1 : 0));
     if (v != 0x40) apush(ab, v);
 }
 
