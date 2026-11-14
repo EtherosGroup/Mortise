@@ -2466,7 +2466,8 @@ static int temp_own_field_dangles(struct mc_sema *s, const struct mc_node *obj,
 {
     if (!recv_owning || !ft) return 0;
     if (obj->kind != MCN_CALL && obj->kind != MCN_NEW) return 0;
-    if (ft->tkind == MT_ARRAY) return 1;
+    /* 数组字段：码生已把临时拥有对象的生命周期延长到块作用域结束→ 视图不再悬空 */
+    if (ft->tkind == MT_ARRAY) return 0;
     if (ft->tkind != MT_PRIMARY) return 0;
     struct mc_sym *fcs = class_sym_of_type(s, ft);
     if (!fcs) return 0;

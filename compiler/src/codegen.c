@@ -4847,10 +4847,22 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 int want_tmp = !fown_class &&
                                ((m->obj->kind == MCN_CALL || m->obj->kind == MCN_NEW) &&
                                 expr_is_owning_class(f, m->obj));
-                int off = want_tmp ? alloc_anon(f, 8) : -1;
-                int voff2 = want_tmp ? alloc_anon(f, 8) : -1;
+                /* 临时拥有对象的生命周期延长到**所在块作用域结束**（复核 ⑤）：此前读完字段立即
+                 * 销毁 → `make().arr[0]` 的数组字段视图指向已释放块（known-issue）。登记为隐式
+                 * 局部变量后：正常路径随作用域析构、异常路径由块清理 handler 释放 */
+                int tmpoff = -1;
+                if (want_tmp) {
+                    const struct mc_type *tt = expr_type(f, m->obj);
+                    char nm[40];
+                    snprintf(nm, sizeof nm, "__tmprecv%d", g_seq++);
+                    struct cg_var *tv = add_var(f, nm, 8, class_type_name(tt), tt);
+                    tv->needs_dtor = type_has_dtor(tt);
+                    tv->is_owned_cls = type_is_owned_cls(tt);
+                    tv->alive = 1;
+                    tmpoff = tv->offset;
+                }
                 gen_expr(b, f, m->obj);          /* 对象指针 → rax */
-                if (want_tmp) bfmt(b, "    mov [rbp%+d], rax\n", off);
+                if (tmpoff != -1) bfmt(b, "    mov [rbp%+d], rax\n", tmpoff);
                 if (ffloat) {
                     if (fd->size == 4) bfmt(b, "    movss xmm0, [rax%+d]\n", fd->offset);
                     else bfmt(b, "    movsd xmm0, [rax%+d]\n", fd->offset);
@@ -4869,18 +4881,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         default: bfmt(b, "    mov rax, [rax%+d]\n", fd->offset); break;
                     }
                 }
-                if (want_tmp) {
-                    if (ffloat) { braw(b, "    sub rsp, 8\n"); if (fd->size == 4) braw(b, "    movss [rsp], xmm0\n"); else braw(b, "    movsd [rsp], xmm0\n"); }
-                    else bfmt(b, "    mov [rbp%+d], rax\n", voff2);
-                    struct cg_var tmp = {0};
-                    tmp.offset = off;
-                    tmp.type = expr_type(f, m->obj);
-                    tmp.type_name = class_type_name(tmp.type);
-                    tmp.needs_dtor = type_has_dtor(tmp.type);
-                    emit_destroy_var(b, f, &tmp);
-                    if (ffloat) { if (fd->size == 4) braw(b, "    movss xmm0, [rsp]\n"); else braw(b, "    movsd xmm0, [rsp]\n"); braw(b, "    add rsp, 8\n"); }
-                    else bfmt(b, "    mov rax, [rbp%+d]\n", voff2);
-                }
+
             }
             break;
         }

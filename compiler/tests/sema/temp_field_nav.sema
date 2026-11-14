@@ -1,4 +1,2 @@
-sema error: line 30 col 50: array field 'buf' of a temporary object would dangle (the temporary is destroyed right after this read); bind it to a variable first
-sema error: line 31 col 52: array field 'buf' of a temporary object would dangle (the temporary is destroyed right after this read); bind it to a variable first
-sema error: line 32 col 55: class field 'inner' of a temporary object would dangle (the temporary is destroyed right after this read); bind it to a variable first
-semantic check failed: 3 error(s)
+sema error: line 22 col 55: class field 'inner' of a temporary object would dangle (the temporary is destroyed right after this read); bind it to a variable first
+semantic check failed: 1 error(s)

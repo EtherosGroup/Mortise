@@ -1,0 +1,22 @@
+/* 临时拥有对象的字段导航（复核 ⑤）：`make().p[0]` 的数组字段视图此前在读取后
+ * 立刻随临时对象销毁 → 悬空（sema 直接拒绝）。现在临时对象生命周期延长到所在块
+ * 作用域结束：正常路径随作用域析构、异常路径由块清理 handler 释放
+ * 期望 exit 0 */
+class Res { public s32[] p; public s32 n; public Res(s32 k) { s32 m = 3; this.p = new s32[m]; this.n = k; this.p[0] = k + 1; } }
+Res make(s32 k) { return new Res(k); }
+class A { public s32[] q; public s32* c; public A(s32* c) { s32 n = 2; this.q = new s32[n]; this.c = c; } ~A() { *this.c = *this.c + 1; } }
+A mkA(s32* c) { return new A(c); }
+s32 main() {
+    s32 v = make(7).p[0];            /* 数组字段视图 + 同一语句内读取 */
+    if (v != 8) return 1;
+    s32 i = 0;
+    u64 sum = 0;
+    while (i < 100000) { sum = sum + make(i).n; i = i + 1; }
+    if (sum != 4999950000) return 2;
+    s32* c = memory::alloc(4); *c = 0;
+    { s32[] view = mkA(c).q; if (view == null) return 3; }   /* 块结束 ⇒ 临时对象析构 */
+    if (*c != 1) return 4;
+    try { A a = mkA(c); throw 7; } catch (s32 e) { }         /* 抛出路径 ⇒ 清理 handler 析构 */
+    if (*c != 2) return 5;
+    return 0;
+}

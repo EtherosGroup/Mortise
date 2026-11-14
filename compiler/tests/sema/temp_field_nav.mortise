@@ -1,18 +1,10 @@
-/* 拥有临时对象的**数组/类字段**不能原地继续用：临时对象在成员读取后即被销毁，
- * 它的数组缓冲 / 子对象随之释放 → 下标、嵌套访问或按值取出都读到已释放内存
- * （实测 `h.get().buf[0]` 返回 239 而非 7）
- * 与「临时数组不能传数组形参」同类：要求先绑定到变量
- * 每个用例用独立变量，避免「消费接收者字段」的 moved 状态互相级联 */
+/* 拥有临时对象的**类字段**不能原地继续用：临时对象在成员访问后即被销毁，
+ * 子对象随之释放 → 嵌套访问/按值取出读到已释放内存
+ * 数组字段自起支持（临时拥有对象生命周期延长到块作用域结束）；
+ * 类字段仍要求先绑定到变量（与移出所有权冲突） */
 class Res {
     public s32[] buf;
     public Res(s32 n) { s32 k = 8; this.buf = new s32[k]; this.buf[0] = n; }
-    public ~Res() { this.buf[0] = this.buf[0] + 1000; }
-}
-
-class Holder {
-    public Res r;
-    public Holder(Res x) { this.r = x; }
-    public Res get() { return this.r; }
 }
 
 class Box2 {
@@ -27,8 +19,6 @@ class Wrap {
 }
 
 s32 main() {
-    { Holder h1 = new Holder(new Res(7)); s32 a = h1.get().buf[0]; }          /* 数组字段 + 下标 */
-    { Holder h2 = new Holder(new Res(7)); s32[] c = h2.get().buf; }           /* 数组字段按值取出 */
-    { Wrap w = new Wrap(new Box2(new Res(7))); s32 d = w.get().inner.buf[0]; } /* 类字段再嵌套 */
+    { Wrap w = new Wrap(new Box2(new Res(7))); s32 d = w.get().inner.buf[0]; }
     return 0;
 }
