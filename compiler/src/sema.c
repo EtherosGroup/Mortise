@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdarg.h>
 #include <ctype.h>
 
 /* ---------- 符号表 ---------- */
@@ -31,6 +32,9 @@ struct mc_sym {
     unsigned long long elems_written;  /* 只在 elems_uninit 期间有意义：**字面量下标**已被写过的位（< 64）
                                 * 写非字面量下标（或 >= 64）无法精确跟踪 ⇒ 直接清 elems_uninit（保守、不误报） */
     int is_final;              /* SYM_VAR：`final` 只读（规范 3.7：一旦赋值不可再修改） */
+    int used;                  /* SYM_VAR：是否被读取（未使用变量警告用） */
+    int is_param;              /* SYM_VAR：形参（未使用形参不警告） */
+    mc_src_loc decl_loc;    /* 声明位置（未使用变量警告用） */
     /* 顶层声明（SYM_FUNC / SYM_CLASS）的命名空间身份（规范 4/5） */
     const char *ns;            /* 所在 namespace（NULL = 文件局部） */
     const char *pkg;           /* 所在 package（点分路径，NULL = 无 package 声明） */
@@ -39,6 +43,21 @@ struct mc_sym {
     enum mc_access access;     /* 访问修饰符（public / private / self / 无） */
     struct mc_sym *next;
 };
+
+/* ---------- 语言警告 ---------- */
+struct mc_sema;   /* 前向声明（本文件后面的完整定义） */
+static int g_warnings = 0;
+void mc_sema_set_warnings(int on) { g_warnings = on; }
+
+/* 警告：stderr、不影响 errors/退出码；默认关闭（`--warnings`） */
+static void sema_warn(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
+{
+    (void)s;
+    if (!g_warnings) return;
+    fprintf(stderr, "warning: line %d col %d: ", loc.line, loc.col);
+    va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
+    fputc('\n', stderr);
+}
 
 /* 作用域内创建的借用（退出时恢复原变量状态） */
 struct mc_borrow {
@@ -1868,6 +1887,7 @@ static void check_read(struct mc_sema *s, struct mc_node *n)
         struct mc_ident *id = (struct mc_ident *)n;
         struct mc_sym *sym = find_sym(s->cur, id->name);
         if (sym && sym->kind == SYM_VAR) {
+            sym->used = 1;
             if (sym->state == VS_MOVED) sema_err(s, n->loc, "use of moved value '%s'", id->name);
             else if (sym->state == VS_UNINIT)
                 sema_err(s, n->loc, "use of possibly-uninitialized value '%s'", id->name);
@@ -1878,6 +1898,10 @@ static void check_read(struct mc_sema *s, struct mc_node *n)
 /* 作用域退出：恢复本作用域创建的借用 */
 static void scope_leave(struct mc_sema *s, struct mc_scope *scope)
 {
+    if (g_warnings)
+        for (struct mc_sym *y = scope->syms; y; y = y->next)
+            if (y->kind == SYM_VAR && !y->is_param && !y->used && y->name && y->name[0] != '_')
+                sema_warn(s, y->decl_loc, "unused variable '%s'", y->name);
     for (struct mc_borrow *b = scope->borrows; b; b = b->next)
         if (b->target) b->target->state = b->prev;
     s->cur = scope->parent;
@@ -2444,6 +2468,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n);
 /* 递归深度上限（同 parser）：超限报错而非爆栈 */
 #define MC_SEMA_MAX_DEPTH 4096
 static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts);
+static int stmt_terminates(const struct mc_node *n);
 /* 构造器的 super 规则（§7.10）：必须在字段初始化式**插入之前**调用 ——
  * 合成 `this.<字段> = <初值>;` 会前插到 `super(...)` 之前，若此时才查
  * 「super 是不是第一条语句」，插入的 store 会被当成首句 ⇒ 误报
@@ -2451,7 +2476,7 @@ static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts);
  * 被错误拒绝） */
 static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_member *ctor);
 static void check_func_body(struct mc_sema *s, struct mc_node *params,
-                            struct mc_node *body, struct mc_type *ret);
+                            struct mc_node *body, struct mc_type *ret, mc_src_loc loc);
 
 /* 检查赋值左侧（lvalue）：不检查 moved（允许移动后重新赋值）；重新赋值即重新初始化，取消 move 标记 */
 static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
@@ -3727,7 +3752,12 @@ static void check_body(struct mc_sema *s, struct mc_node *body, struct mc_type *
 
 static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts)
 {
-    for (struct mc_node *st = stmts; st; st = st->next) check_stmt(s, st);
+    int dead = 0;
+    for (struct mc_node *st = stmts; st; st = st->next) {
+        if (dead == 1) sema_warn(s, st->loc, "unreachable code");
+        check_stmt(s, st);
+        if (stmt_terminates(st)) dead = dead ? 2 : 1;
+    }
 }
 
 /* ---------- 循环内移动守卫 ----------
@@ -3960,6 +3990,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 sema_err(s, v->base.loc, "multidimensional arrays are not supported yet");
             struct mc_sym *sym = new_sym(SYM_VAR, v->name);
             sym->type = v->type;
+            sym->decl_loc = v->base.loc;
             sym->is_final = v->is_final;   /* 规范 3.7：final 变量不可再赋值 */
             /* 拥有类元素数组：码生把元素槽清零（未赋值槽为 0，见 codegen 的 `拥有类元素：清零元素槽`），
              * 故「声明后从未写过任何元素」时读元素会 nil 解引用（实测：exit 139）
@@ -4089,6 +4120,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 resolve_type(s, v->type);
                 struct mc_sym *sym = new_sym(SYM_VAR, v->name);
                 sym->type = v->type;
+                sym->decl_loc = v->base.loc;
                 add_sym(s->cur, sym);
             }
             struct mc_type *ct = check_expr(s, f->col);
@@ -4232,6 +4264,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 if (c->var) {
                     struct mc_sym *sym = new_sym(SYM_VAR, c->var);
                     sym->type = c->type;
+                    sym->decl_loc = c->base.loc;
                     add_sym(s->cur, sym);
                 }
             }
@@ -4280,13 +4313,72 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
 }
 
 /* ---------- 函数体检查 ---------- */
+/* 语句是否**一定**以 return/throw/无限循环结束（保守：不确定就返回 0，宁可不报） */
+static int stmt_terminates(const struct mc_node *n);
+static int loop_has_break_out(const struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_BREAK: return 1;
+        case MCN_BLOCK: return loop_has_break_out(((const struct mc_block *)n)->body);
+        case MCN_IF: {
+            const struct mc_if *i = (const struct mc_if *)n;
+            return loop_has_break_out(i->then_body) || loop_has_break_out(i->else_body);
+        }
+        case MCN_TRY: {
+            const struct mc_try *t = (const struct mc_try *)n;
+            if (loop_has_break_out(t->body)) return 1;
+            for (const struct mc_node *c = t->catches; c; c = c->next)
+                if (c->kind == MCN_CATCH && loop_has_break_out(((const struct mc_catch *)c)->body))
+                    return 1;
+            return loop_has_break_out(t->finally_body);
+        }
+        default: return 0;   /* 嵌套循环/switch 的 break 属于它们自己 */
+    }
+}
+static int stmt_terminates(const struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_RETURN: case MCN_THROW: case MCN_BREAK: case MCN_CONTINUE: return 1;
+        case MCN_BLOCK: {
+            const struct mc_block *b = (const struct mc_block *)n;
+            for (const struct mc_node *st = b->body; st; st = st->next)
+                if (stmt_terminates(st)) return 1;
+            return 0;
+        }
+        case MCN_IF: {
+            const struct mc_if *i = (const struct mc_if *)n;
+            return i->else_body && stmt_terminates(i->then_body) && stmt_terminates(i->else_body);
+        }
+        case MCN_WHILE: {
+            const struct mc_while *w = (const struct mc_while *)n;
+            int always = w->cond && w->cond->kind == MCN_BOOL_LIT &&
+                         strcmp(((const struct mc_ident *)w->cond)->name, "true") == 0;
+            return always && !loop_has_break_out(w->body);
+        }
+        case MCN_FOR: {
+            const struct mc_for *f = (const struct mc_for *)n;
+            int always = !f->cond ||
+                         (f->cond->kind == MCN_BOOL_LIT &&
+                          strcmp(((const struct mc_ident *)f->cond)->name, "true") == 0);
+            return always && !loop_has_break_out(f->body);
+        }
+        default: return 0;
+    }
+}
+static int is_void_ret(const struct mc_type *t)
+{
+    return !t || (t->tkind == MT_PRIMARY && t->name && strcmp(t->name, "void") == 0);
+}
 static void check_func_body(struct mc_sema *s, struct mc_node *params,
-                            struct mc_node *body, struct mc_type *ret)
+                            struct mc_node *body, struct mc_type *ret, mc_src_loc loc)
 {
     struct mc_scope scope = {0};
     scope.parent = s->cur;
     s->cur = &scope;
     s->moved = NULL;   /* move 记账按函数隔离（本函数内已移出的 place 路径） */
+    s->cur_ret = ret;
     for (const struct mc_node *p = params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
         resolve_type(s, pa->type);
@@ -4294,18 +4386,27 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
             sema_err(s, pa->base.loc, "variadic parameter '%s' must be the last parameter (规范 6.4)",
                      pa->name ? pa->name : "?");
         struct mc_sym *sym = new_sym(SYM_VAR, pa->name);
+        sym->is_param = 1;
         /* 变参形参（规范 6.4）在函数体里就是 `T[]`（借用视图，由调用方在调用返回后释放） */
         sym->type = pa->varargs ? mk_array(pa->type) : pa->type;
         sym->owns = !pa->varargs && is_owning_type(s, pa->type);
         if (pa->is_final) sym->is_final = 1;   /* `final T& p`：不可变借用，只读 */
         add_sym(s->cur, sym);
     }
-    s->cur_ret = ret;
     {
         const struct mc_node *prev_body = s->cur_body;
         s->cur_body = body;
         check_body(s, body, ret);
         s->cur_body = prev_body;
+    }
+    /* 非 void 函数：保守判断「可达末尾仍无 return」→ 警告（缺 return 的返回值未定义） */
+    if (!is_void_ret(ret)) {
+        const struct mc_node *bl = (body && body->kind == MCN_BLOCK)
+                                 ? ((const struct mc_block *)body)->body : body;
+        int falls = 1;
+        for (const struct mc_node *st = bl; st; st = st->next)
+            if (stmt_terminates(st)) { falls = 0; break; }
+        if (falls) sema_warn(s, loc, "non-void function may fall off the end without returning a value");
     }
     scope_leave(s, &scope);
     while (s->moved) {   /* 释放本函数 move 记账 */
@@ -4320,7 +4421,7 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
 {
     struct mc_type *ret = m->type ? m->type : mk_primary("void");
     resolve_type(s, ret);
-    check_func_body(s, m->params, m->body, ret);
+    check_func_body(s, m->params, m->body, ret, m->base.loc);
 }
 
 static int annot_descends_from(struct mc_sema *s, const char *name, const char *builtin, int depth);
@@ -4845,6 +4946,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 s->cur = &scope;
                 struct mc_sym *vs = new_sym(SYM_VAR, "v");
                 vs->type = mk_primary(c->name);
+                vs->used = 1;
                 add_sym(s->cur, vs);
                 check_func(s, (struct mc_member *)m);
                 scope_leave(s, &scope);
@@ -4859,6 +4961,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 if (mb->from_var) {
                     struct mc_sym *sym = new_sym(SYM_VAR, mb->from_var);
                     sym->type = mb->type;
+                    sym->used = 1;
                     add_sym(s->cur, sym);
                 }
                 s->cur_ret = cls_ret;
@@ -4872,7 +4975,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             case MCN_OVERRIDE: {
                 struct mc_override *o = (struct mc_override *)m;
                 resolve_type(s, o->type);
-                check_func_body(s, o->params, o->body, o->type);
+                check_func_body(s, o->params, o->body, o->type, o->base.loc);
                 break;
             }
             default:

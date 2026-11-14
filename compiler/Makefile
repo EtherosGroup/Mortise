@@ -1053,6 +1053,15 @@ test-cli: $(BIN)
 	    && ./build/etrel/enum_iface.elf >/dev/null 2>&1; gote=$$?; \
 	  [ "$$gote" = "7" ] && echo "PASS(cli): ET_REL 下枚举实现接口可分派（exit $$gote）" \
 	    || { echo "FAIL(cli): ET_REL 枚举实现接口 exit $$gote（期望 7）"; fail=1; }; \
+	# ---- 语言警告（--warnings，第 545 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package t.w;\ns32 f() { s32 x = 1; }\ns32 g() { return 1; s32 y = 2; return y; }\ns32 h() { s32 z = 3; return 0; }\ns32 ok() { return 1; }\ns32 loopOk() { while (true) { return 5; } }\ns32 main() { return 0; }\n' > build/warn/app.mortise; \
+	  outw=$$($(BIN) --check --warnings build/warn/app.mortise 2>&1); \
+	  echo "$$outw" | grep -q 'non-void function may fall off the end' && echo "PASS(cli): --warnings 报非 void 缺 return" || { echo "FAIL(cli): 缺 return 警告缺失"; fail=1; }; \
+	  echo "$$outw" | grep -q "unused variable 'x'" && echo "PASS(cli): --warnings 报未使用变量" || { echo "FAIL(cli): 未使用变量警告缺失"; fail=1; }; \
+	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
+	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
+	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
 	# ---- 宿主 argv 与嵌套指针下标（第 544 轮） ---- \
 	  mkdir -p build/argv; \
 	  printf 'package t.argv;\ns32 main(char** args) {\n    if (args == null) return 7;\n    if (args[0] == null) return 8;\n    if (args[1] == null) return 9;\n    if (args[1][0] != 104) return 10;\n    if (args[2] != null) return 11;\n    return 0;\n}\n' > build/argv/app.mortise; \

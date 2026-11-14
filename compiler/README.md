@@ -448,7 +448,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1321 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1325 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -493,7 +493,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
 `--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）、
 `--syslibdir <目录>`（系统库目录，默认 `/sys/lib`，在 `--libdir` 之后查找）、
-`--bounds-check`（数组下标越界检查，调试用、默认关闭）、`-o/--output <路径>`（默认 stdout）、`-h/--help`。
+`--bounds-check`（数组下标越界检查，调试用、默认关闭）、`--warnings`（语言警告：未使用变量 / 不可达代码 / 非 void 函数缺 return；默认关闭、不影响退出码）、`-o/--output <路径>`（默认 stdout）、`-h/--help`。
 完整清单以 `mortisec --help` 为准（`test-doc-sync` 会核对本节与源码里的选项一致）。
 
 `tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、

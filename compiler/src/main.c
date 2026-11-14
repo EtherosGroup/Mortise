@@ -587,7 +587,7 @@ static int cli_subcommand(int argc, char **argv)
                "  build <入口.mor> -o <输出.elf>   产出可执行 ELF（规范 15.2）\n"
                "  check|parse|emit|obj|shared ...  只检查 / 产出汇编 / 目标文件 / 共享对象\n"
                "  run|iso|install                  需要 Tenon 工具链（不在本仓库）\n"
-               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check\n");
+               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check --warnings\n");
         return -1;
     }
     if (strcmp(argv[1], "version") == 0) {
@@ -613,7 +613,7 @@ static void usage(const char *prog, FILE *out)
 {
     fprintf(out,
             "usage: %s [--parse|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
-            "          [--syslibdir <dir>] [--bounds-check] [-o <out>] [-h|--help] <file.mortise>...\n"
+            "          [--syslibdir <dir>] [--bounds-check] [--warnings] [-o <out>] [-h|--help] <file.mortise>...\n"
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
             "       --check : 只做语义/类型检查\n"
@@ -626,6 +626,7 @@ static void usage(const char *prog, FILE *out)
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
+            "       --warnings: 语言警告（未使用变量 / 不可达代码 / 非 void 缺 return；默认关闭，不影响退出码）\n"
             "       -o/--output <out>: 输出路径（默认 stdout）\n", prog);
 }
 
@@ -642,6 +643,7 @@ int main(int argc, char **argv)
     int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
+    int warnings = 0;       /* --warnings：语言警告（未使用变量 / 不可达代码 / 非 void 缺 return） */
     const char *inputs[64];
     int ninputs = 0;
     const char *libs[32];
@@ -660,6 +662,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--obj") == 0) { obj_mode = 1; any_mode = 1; }   /* ET_REL 目标文件（库单元 / 可链接单元） */
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
+        else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
         else if (strcmp(a, "--lib") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--lib requires a path or library name\n"); return 2; }
             if (nlibs < 32) libs[nlibs++] = argv[++i];
@@ -802,10 +805,12 @@ int main(int argc, char **argv)
     if (parse_mode) {
         mc_ast_print(root, 0);
     } else if (check_mode) {
+        mc_sema_set_warnings(warnings);
         int errs = mc_sema_check(root);
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
         else printf("semantic check passed\n");
     } else if (emit_mode || elf_mode || obj_mode || shared_mode) {
+        mc_sema_set_warnings(warnings);
         int errs = mc_sema_check(root);
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
         else {

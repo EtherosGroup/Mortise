@@ -17,6 +17,8 @@
 
 /* 对翻译单元做语义/类型检查。返回错误数（0 = 无错误）
  * 错误逐条打印到 stderr（含 行:列 与描述） */
+/* 语言警告（默认关闭；`--warnings` 打开）：不影响退出码 */
+void mc_sema_set_warnings(int on);
 int mc_sema_check(const struct mc_node *root);
 
 /* 文件词干（与文件局部符号的前缀同规则，见 sema.c 的 mc_file_stem）
