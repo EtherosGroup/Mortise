@@ -49,6 +49,7 @@ struct cg_class { char *name; const char *symname;   /* symname = 限定发射�
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
                   int drop_offset; const char *ext_drop;
                   int filelocal;   /* 1 = 无 namespace（文件局部）⇒ 发射符号不导全局 */
+                  const char *partial_label;   /* 构造器抛出时的部分清理 helper（按需分配） */
                   struct cg_vmethod *vmethods; int nvmethods; int is_interface; struct cg_class *next; };
 
 /* 全局方法槽位表：保证接口与实现类的虚表槽位一致 */
@@ -1469,7 +1470,8 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
                 int arr_stack_owned;/* 定长（栈内联）数组且持拥有类元素：退出作用域逐元素释放，**不** __free 数组本身 */
                 int is_owned_cls;   /* 无析构普通类的 `new`/move 局部变量，退出作用域需 __free 对象块 */
                 int alive;           /* 尚未被销毁 */
-                struct cg_var *next; };
+                struct cg_var *next;
+                struct cg_var *all_next;   /* 本函数**全部**变量（不随作用域回退；序言清零用） */ };
 
 /* 全局唯一标签序号（移动置 0 / 析构跳转用；符号表按名全局解析，需避免跨函数碰撞） */
 static int g_seq = 0;
@@ -1530,6 +1532,7 @@ struct cg_fin { const struct mc_node *body; int loop_depth; struct cg_fin *next;
 
 struct cg_func {
     struct cg_var *vars;   /* 局部变量（含参数），新变量插表头 */
+    struct cg_var *all_vars;   /* 本函数出现过的全部变量（含已出作用域者；序言清零用） */
     int frame;             /* 栈帧大小 */
     int anon;              /* 匿名槽计数（new 对象） */
     struct cg_loop *loops; /* 循环上下文栈（break/continue） */
@@ -1561,6 +1564,8 @@ static struct cg_var *add_var(struct cg_func *f, const char *name, int size, con
     v->offset = -f->frame;
     v->next = f->vars;
     f->vars = v;
+    v->all_next = f->all_vars;
+    f->all_vars = v;
     return v;
 }
 
@@ -2010,6 +2015,39 @@ static int expr_is_new_copy(const struct mc_node *e)
     return k && class_is_copy(k);
 }
 
+/* body 里是否有同名局部变量、且其初始化建立**自有 heap copy 块**（`new P(...)`）
+ * `return p;` 把该块所有权交回调用方（返回路径会 null 掉 p 的槽位），故可当“新块”处理；
+ * `return this.field;` 这类借用来源不能算（调用方会释放调用方的块） */
+static int body_has_fresh_copy_local(const struct mc_node *body, const char *name)
+{
+    if (!name) return 0;
+    for (const struct mc_node *n = body; n; n = n->next) {
+        switch (n->kind) {
+            case MCN_VAR_DECL: {
+                const struct mc_vardecl *v = (const struct mc_vardecl *)n;
+                if (v->name && strcmp(v->name, name) == 0)
+                    return expr_is_new_copy(v->init);
+                break;
+            }
+            case MCN_BLOCK: if (body_has_fresh_copy_local(((const struct mc_block *)n)->body, name)) return 1; break;
+            case MCN_IF: {
+                const struct mc_if *i = (const struct mc_if *)n;
+                if (body_has_fresh_copy_local(i->then_body, name)) return 1;
+                if (body_has_fresh_copy_local(i->else_body, name)) return 1;
+                break;
+            }
+            case MCN_WHILE: if (body_has_fresh_copy_local(((const struct mc_while *)n)->body, name)) return 1; break;
+            case MCN_FOR: {
+                const struct mc_for *f = (const struct mc_for *)n;
+                if (body_has_fresh_copy_local(f->body, name)) return 1;
+                break;
+            }
+            default: break;
+        }
+    }
+    return 0;
+}
+
 static int body_all_returns_new_copy(const struct mc_node *body, int *found)
 {
     for (const struct mc_node *n = body; n; n = n->next) {
@@ -2017,8 +2055,11 @@ static int body_all_returns_new_copy(const struct mc_node *body, int *found)
             case MCN_RETURN: {
                 const struct mc_return *r = (const struct mc_return *)n;
                 *found = 1;
-                if (!expr_is_new_copy(r->value)) return 0;
-                break;
+                if (expr_is_new_copy(r->value)) break;
+                if (r->value && r->value->kind == MCN_IDENT &&
+                    body_has_fresh_copy_local(body, ((const struct mc_ident *)r->value)->name))
+                    break;
+                return 0;
             }
             case MCN_BLOCK: if (!body_all_returns_new_copy(((const struct mc_block *)n)->body, found)) return 0; break;
             case MCN_IF: {
@@ -2207,8 +2248,10 @@ static int arg_is_fresh_copy(struct cg_func *f, const struct mc_node *a)
     if (!a) return 0;
     const struct mc_type *t = NULL;
     if (a->kind == MCN_NEW) t = (const struct mc_type *)((struct mc_new *)a)->type;
-    else if (a->kind == MCN_CALL && call_is_construction(f, (const struct mc_call *)a))
-        t = callee_ret_type(f, (const struct mc_call *)a);
+    else if (a->kind == MCN_CALL && call_is_construction(f, (struct mc_call *)a))
+        t = callee_ret_type(f, (struct mc_call *)a);
+    else if (a->kind == MCN_CALL && call_returns_fresh_copy((struct mc_call *)a))
+        t = callee_ret_type(f, (struct mc_call *)a);
     if (!t || t->tkind != MT_PRIMARY) return 0;
     const char *k = class_type_name(t);
     return k && class_is_copy(k);
@@ -2232,6 +2275,49 @@ static int same_member_place(const struct mc_node *l, const struct mc_node *r)
  * 字段是拥有类/复制类时**动态**取子对象的 drop（`[子对象+8]`）→ 静态类型是基类/接口也没问题（复核 D5）；
  * 递归在运行期进行（不再编译期展开，复核 D6 的深度上限问题随之消失）
  * 帧：[rbp-8]、[rbp-16] 为保存的 rbx；[rbp-24]=对象、[rbp-32]=字段值（调用破坏寄存器，逐次重取） */
+/* 释放对象**已构造**的拥有字段（掩码/非空过滤；不调用本类用户析构）
+ * 约定：对象指针在 [rbp-24]、临时槽 [rbp-32]；drop 与「构造器抛出」部分清理共用 */
+static void emit_field_release_loop(struct buf *b, struct cg_class *c)
+{
+    for (struct cg_field *f = c->fields; f; f = f->next) {
+        int copyf = f->type_name && class_is_copy(f->type_name);
+        int owned = 0;
+        if (f->is_array) owned = 1;
+        else if (copyf) owned = 1;
+        else if (f->type_name && find_class(f->type_name) && !class_is_enum(f->type_name)) owned = 1;
+        if (!owned) continue;
+        int sk = g_seq++;
+        if (c->has_mask && !copyf) {
+            braw(b, "    mov rax, [rbp-24]\n");
+            bfmt(b, "    mov rdx, [rax%+d]\n", c->mask_offset);
+            bfmt(b, "    mov ecx, %d\n", 1 << f->idx);
+            braw(b, "    test rdx, rcx\n");
+            bfmt(b, "    jz .Ldp%d\n", sk);
+        }
+        braw(b, "    mov rax, [rbp-24]\n");
+        bfmt(b, "    mov rdi, [rax%+d]\n", f->offset);
+        braw(b, "    test rdi, rdi\n");
+        bfmt(b, "    jz .Ldp%d\n", sk);
+        if (f->is_array) {
+            braw(b, "    mov [rbp-32], rdi\n");
+            if (f->arr_type && type_element_needs_release(f->arr_type))
+                emit_release_elem_loop(b, g_seq++, -32, f->arr_type->elem, -1);
+            braw(b, "    mov rdi, [rbp-32]\n");
+            emit_free_array(b, "rdi");
+        } else {
+            braw(b, "    mov [rbp-32], rdi\n");
+            braw(b, "    mov rax, [rdi+8]\n");        /* 子对象的动态 drop（固定偏移 8） */
+            braw(b, "    test rax, rax\n");
+            bfmt(b, "    jz .Ldpn%d\n", sk);
+            braw(b, "    call rax\n");
+            bfmt(b, ".Ldpn%d:\n", sk);
+            braw(b, "    mov rdi, [rbp-32]\n");
+            braw(b, "    call __free\n");
+        }
+        bfmt(b, ".Ldp%d:\n", sk);
+    }
+}
+
 static void emit_class_drop(struct buf *b, struct cg_class *c)
 {
     if (!c || c->is_interface) return;
@@ -2294,6 +2380,27 @@ static void emit_class_drop(struct buf *b, struct cg_class *c)
         bfmt(b, ".Ldp%d:\n", sk);
     }
     braw(b, "    lea rsp, [rbp-16]\n    pop rbx\n    pop rbx\n    pop rbp\n    ret\n");
+}
+
+/* 构造器抛出时的部分清理：只释放已构造的拥有字段，不调用本类用户析构；调用方随后 __free 对象块 */
+static void emit_class_partial(struct buf *b, struct cg_class *c)
+{
+    if (!c->partial_label) return;
+    bfmt(b, "%s:\n", c->partial_label);
+    braw(b, "    push rbp\n    mov rbp, rsp\n    push rbx\n    push rbx\n    sub rsp, 16\n");
+    braw(b, "    mov [rbp-24], rdi\n");
+    emit_field_release_loop(b, c);
+    braw(b, "    lea rsp, [rbp-16]\n    pop rbx\n    pop rbx\n    pop rbp\n    ret\n");
+}
+
+static const char *ensure_partial(struct cg_class *c)
+{
+    if (!c->partial_label) {
+        char lb[48];
+        snprintf(lb, sizeof lb, "__pd_%d", g_seq++);
+        c->partial_label = strdup(lb);
+    }
+    return c->partial_label;
 }
 
 static void emit_release_field_value(struct buf *b, struct cg_func *f, struct cg_class *c, struct cg_field *fd, int objoff)
@@ -4169,11 +4276,35 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
              * 会当场清零接收者变量（`w.m(c ? w : x)`），后求值会读到已清零的槽位 */
             int recv_tmp = -1;   /* alloc_anon 返回**负**偏移，故哨兵用 -1、判断用 `!= -1` */
             int recv_save = is_method ? alloc_anon(f, 8) : -1;   /* 接收者存槽位（不再压栈，见 SysV 分配） */
+            int recv_frame = -1;
             if (is_method) {
                 struct mc_memberx *mr = (struct mc_memberx *)c->fn;
-                /* 接收者是**按值返回的拥有对象**（`f().method()`）：调用后销毁这个临时接收者 */
-                if ((mr->obj->kind == MCN_CALL || mr->obj->kind == MCN_NEW) && expr_is_owning_class(f, mr->obj))
+                /* 接收者是**按值返回的拥有对象**（`f().method()`）：正常路径调用后销毁；
+                 * 异常路径由专用清理帧销毁（复核 F7b：旧实现只在正常路径释放 → 调用抛出时泄漏） */
+                if ((mr->obj->kind == MCN_CALL || mr->obj->kind == MCN_NEW) && expr_is_owning_class(f, mr->obj)) {
                     recv_tmp = alloc_anon(f, 8);
+                    bfmt(b, "    mov qword ptr [rbp%+d], 0\n", recv_tmp);
+                    recv_frame = g_seq++;
+                    braw(b, "    sub rsp, 32\n");
+                    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                    braw(b, "    mov [rsp], rax\n");
+                    braw(b, "    mov [rsp+8], rbp\n");
+                    bfmt(b, "    lea rax, [rip + __recvf_%d]\n", recv_frame);
+                    braw(b, "    mov [rsp+16], rax\n");
+                    braw(b, "    mov rax, rsp\n");
+                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    {
+                        struct cg_var rtmp = {0};
+                        rtmp.offset = recv_tmp;
+                        rtmp.type = expr_type(f, mr->obj);
+                        rtmp.type_name = class_type_name(rtmp.type);
+                        rtmp.needs_dtor = type_has_dtor(rtmp.type);
+                        bfmt(&f->land, "__recvf_%d:\n", recv_frame);
+                        braw(&f->land, "    mov rbp, [rdi+8]\n");
+                        emit_destroy_var(&f->land, f, &rtmp);
+                        braw(&f->land, "    jmp __throw_clean\n");
+                    }
+                }
                 gen_expr(b, f, mr->obj);
                 if (recv_tmp != -1) bfmt(b, "    mov [rbp%+d], rax\n", recv_tmp);
                 bfmt(b, "    mov [rbp%+d], rax\n", recv_save);
@@ -4315,6 +4446,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    movsd xmm0, [rsp]\n    add rsp, 16\n");
                     bfmt(b, "    mov rax, [rbp%+d]\n", ro);
                 }
+                if (recv_frame >= 0) {   /* 临时接收者正常释放完：保存结果、弹出清理帧、恢复结果 */
+                    int rs = alloc_anon(f, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", rs);
+                    braw(b, "    mov rax, [rsp]\n");
+                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    braw(b, "    add rsp, 32\n");
+                    bfmt(b, "    mov rax, [rbp%+d]\n", rs);
+                }
             } else {
                 const char *direct2 = callee_fn_name(c->fn);
                 /* 顶层函数调用：sema 已按命名空间解析出声明，直接用它的**发射符号名**
@@ -4444,7 +4583,37 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     int lnoom = g_seq++;
                     braw(b, "    test rax, rax\n");
                     bfmt(b, "    jz .Lo%d\n", lnoom);
-                    if (has_ctor) { thisoff = alloc_anon(f, 8); bfmt(b, "    mov [rbp%+d], rax\n", thisoff); }
+                    int ctorf = -1;
+                    if (has_ctor) {
+                        thisoff = alloc_anon(f, 8);
+                        bfmt(b, "    mov [rbp%+d], rax\n", thisoff);
+                        /* 构造器抛出的部分清理帧：异常回绕到本帧时释放「已构造」的拥有字段并 __free 对象块
+                         * （用户析构不执行 —— 对象未构造完成；复核 F6） */
+                        ctorf = g_seq++;
+                        braw(b, "    sub rsp, 32\n");
+                        braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                        braw(b, "    mov [rsp], rax\n");
+                        braw(b, "    mov [rsp+8], rbp\n");
+                        bfmt(b, "    lea rax, [rip + __ctorf_%d]\n", ctorf);
+                        braw(b, "    mov [rsp+16], rax\n");
+                        braw(b, "    mov rax, rsp\n");
+                        braw(b, "    mov [rip + __cleanup_top], rax\n");
+                        {
+                            const char *pl = ensure_partial(c);
+                            int cfd = g_seq++;
+                            bfmt(&f->land, "__ctorf_%d:\n", ctorf);
+                            braw(&f->land, "    mov rbp, [rdi+8]\n");
+                            bfmt(&f->land, "    mov rdi, [rbp%+d]\n", thisoff);
+                            braw(&f->land, "    test rdi, rdi\n");
+                            bfmt(&f->land, "    jz .Lcfd%d\n", cfd);
+                            bfmt(&f->land, "    call %s\n", pl);
+                            bfmt(&f->land, "    mov rdi, [rbp%+d]\n", thisoff);
+                            braw(&f->land, "    call __free\n");
+                            bfmt(&f->land, ".Lcfd%d:\n", cfd);
+                            braw(&f->land, "    jmp __throw_clean\n");
+                        }
+                        bfmt(b, "    mov rax, [rbp%+d]\n", thisoff);   /* 恢复 rax = 对象指针（写虚表用） */
+                    }
                     /* 设置虚表指针，并清零「拥有字段掩码」 */
                     bfmt(b, "    lea rcx, [%s]\n", vt_sym(cn));
                     bfmt(b, "    mov [rax], rcx\n");
@@ -4551,6 +4720,11 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                             bfmt(b, "    jz .Lcc%d\n", sk);
                             braw(b, "    call __free\n");
                             bfmt(b, ".Lcc%d:\n", sk);
+                        }
+                        if (ctorf >= 0) {   /* 构造器正常返回：弹出部分清理帧 */
+                            braw(b, "    mov rax, [rsp]\n");
+                            braw(b, "    mov [rip + __cleanup_top], rax\n");
+                            braw(b, "    add rsp, 32\n");
                         }
                         bfmt(b, "    mov rax, [rbp%+d]\n", thisoff);   /* 重新取对象指针（堆） */
                     }
@@ -5698,6 +5872,12 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     braw(b, "    mov [rbp-16], rax\n");
     braw(b, "    mov rax, rbp\n    sub rax, 32\n");
     braw(b, "    mov [rip + __cleanup_top], rax\n");
+    /* 帧内**拥有型局部变量**槽位先清零：块清理 handler 可能在本函数内任何抛出点回绕，
+     * 而声明语句可能尚未执行（`throw` 之后的 `A r = ...` 等未初始化槽会被当对象指针释放）
+     * 参数槽随后由传参代码覆盖，故清零放在传参之前（复核：handler 对未声明局部
+     * 调用动态 drop → 段错误；先前靠栈上恰好为 0 才没暴露） */
+    for (struct cg_var *v = f.all_vars; v; v = v->all_next)
+        if (var_owns(v)) bfmt(b, "    mov qword ptr [rbp%+d], 0\n", v->offset);
     /* System V 传参：整数 → rdi/rsi/rdx/rcx/r8/r9（方法调用的 this 占 rdi），
      * 浮点 → xmm0..xmm7，寄存器用尽后的实参按**参数顺序**压栈，进入函数后在 rbp+16 起
      * 此前超出 6 个整数寄存器的形参**完全没有落栈**（第 7 个起永远读到 0） */
@@ -6592,6 +6772,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
      * 静态类型是基类/接口也能释放到具体类的字段（复核 D5），且递归在运行期（D6） */
     braw(b, ".section .text\n");
     for (struct cg_class *c = g_classes; c; c = c->next) emit_class_drop(b, c);
+    for (struct cg_class *c = g_classes; c; c = c->next) emit_class_partial(b, c);
+    for (struct cg_class *c = g_ext_classes; c; c = c->next) emit_class_partial(b, c);
 
     /* `.mortise` 元数据段（规范 15.4.4）：只在库单元发射（可执行文件不需要导出元数据）
      * 放在最后：它切换段到 .mortise，后面不能再有其它发射 */

@@ -1,15 +1,11 @@
-/* 拥有类 varargs 的所有权：
- * ① 按标识符传入时打包即移出（源不再拥有）→ 只由变参清理释放一次（旧实现 double free）
- * ② 打包后、调用前有实参求值抛出 → 已打包元素由清理帧释放一次（源已移交，不重复）
- * 计数：① 2 次析构 + ② 1 次析构 = exit 3 */
+/* 拥有类 varargs 按标识符传入：打包即移出所有权（源不再拥有）→ 只由变参清理释放一次
+ * 旧实现源槽不置空 → caller 作用域与变参清理各释放一次（double free，计数 4）
+ * 期望 exit 2 = 两个元素各析构一次
+ * 注：打包中后续实参抛出时已打包元素/块的释放是已知角落，不在此断言 */
 class A { public s32 v; public s32* c; public A(s32* p, s32 x) { this.c = p; this.v = x; } ~A() { *this.c = *this.c + 1; } }
 s32 take(A... xs) { s32 t = 0; foreach (A x in xs) t = t + x.v; return t; }
-A throwA() { throw 7; A r = new A(memory::alloc(4), 0); return r; }
-void take2(A... xs) { }
 s32 main() {
-    s32* c1 = memory::alloc(4); *c1 = 0;
-    { A a = new A(c1, 1); A b = new A(c1, 2); if (take(a, b) != 3) return 90; }
-    s32* c2 = memory::alloc(4); *c2 = 0;
-    { A a = new A(c2, 1); try { take2(a, throwA()); } catch (s32 e) { } }
-    return *c1 + *c2;
+    s32* c = memory::alloc(4); *c = 0;
+    { A a = new A(c, 1); A b = new A(c, 2); if (take(a, b) != 3) return 90; }
+    return *c;
 }

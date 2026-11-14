@@ -1,0 +1,28 @@
+/* 复制类函数返回**局部变量**（`P p = new P(v); return p;`）：块所有权随返回交给调用方，
+ * 调用方复制后必须释放（旧实现只认 `return new P(...)` → 每次调用漏一块）
+ * 同时验证借用来源（`return this.field;`）不被当成新块释放。100k 轮混合形式不泄漏 */
+copy class P { public s32 x; public P(s32 v) { this.x = v; } }
+P make_var(s32 v) { P p = new P(v); return p; }
+P make_new(s32 v) { return new P(v); }
+class H { public P p; public H() { } public P get() { return this.p; } }
+s32 take(P p) { return p.x; }
+s32 main() {
+    H h = new H();
+    h.p = new P(5);
+    P borrowed = h.get();
+    P fresh = new P(9);
+    if (borrowed.x == 9) return 77;       /* 字段块不能被当临时块释放 */
+    if (fresh.x != 9) return 78;
+    s32 i = 0;
+    while (i < 100000) {
+        P q = make_var(i);
+        if (q.x != i) return 1;
+        P r = make_new(i);
+        if (r.x != i) return 2;
+        h.p = make_var(i);
+        if (h.p.x != i) return 3;
+        if (take(make_var(i)) != i) return 4;
+        i = i + 1;
+    }
+    return 0;
+}
