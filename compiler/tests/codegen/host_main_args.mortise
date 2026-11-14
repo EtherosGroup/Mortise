@@ -1,0 +1,11 @@
+/* 宿主 `_start` 把 Linux 进程入口的 `argv`（`char**`，NULL 结尾）传给 `main`（
+ * 此前宿主固定传 null，`main(char** args)` 在宿主机上不可用）
+ * 嵌套下标 `args[0][0]` 同时回归「指针基址的元素类型」修复 */
+package demo.args;
+
+s32 main(char** args) {
+    if (args == null) return 7;
+    if (args[0] == null) return 8;
+    if (args[0][0] == '\0') return 9;
+    return 0;
+}

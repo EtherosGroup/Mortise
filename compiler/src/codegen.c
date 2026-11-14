@@ -1888,7 +1888,9 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
         case MCN_INDEX: {
             struct mc_index *x = (struct mc_index *)n;
             const struct mc_type *at = expr_type(f, x->obj);
-            return (at && at->tkind == MT_ARRAY) ? at->elem : NULL;
+            /* 指针基址也要取元素类型：否则 `char** p` 的 `p[1][0]` 外层按 4 字节加载
+             * （读到 "hell" 而不是 'h'；复核发现） */
+            return (at && (at->tkind == MT_ARRAY || at->tkind == MT_PTR)) ? at->elem : NULL;
         }
         case MCN_CALL: return callee_ret_type(f, (const struct mc_call *)n);
         case MCN_UNARY: {
@@ -6612,8 +6614,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     if (!g_library_mode) {
         braw(b, ".global _start\n");
         braw(b, "_start:\n");
-        braw(b, "    xor edi, edi\n    xor esi, esi\n");
         if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 关联数据常量单例的初始化 */
+        /* Linux 进程入口的栈顶是 argc，紧跟 argv[0..] 与 NULL 终止项；`main(char** args)` 收 argv
+         * 放在 __enum_init 之后（调用会破坏 rdi）。规范未定义宿主行为，Tenon 侧由 loader 提供 */
+        braw(b, "    lea rdi, [rsp + 8]\n");
         bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
         /* `void main()` 也被接受（docs/03 §3.7）：但此前 `call main` 后 eax 是未初始化
          * 的值，而 `--elf` 把 `hlt` 换成 exit 系统调用 ⇒ void main 的退出码未定义

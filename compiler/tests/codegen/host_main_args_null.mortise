@@ -1,4 +1,0 @@
-/* doc 07 §8：宿主 `_start` 以 **`args == null`** 调用 `main`（规范未定义，实现行为；
- * 参数由 Tenon loader 提供，本仓库宿主总是传 null） */
-package demo.argsnull;
-s32 main(char** args) { if (args == null) return 7; return 0; }

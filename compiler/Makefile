@@ -1053,6 +1053,14 @@ test-cli: $(BIN)
 	    && ./build/etrel/enum_iface.elf >/dev/null 2>&1; gote=$$?; \
 	  [ "$$gote" = "7" ] && echo "PASS(cli): ET_REL 下枚举实现接口可分派（exit $$gote）" \
 	    || { echo "FAIL(cli): ET_REL 枚举实现接口 exit $$gote（期望 7）"; fail=1; }; \
+	# ---- 宿主 argv 与嵌套指针下标（第 544 轮） ---- \
+	  mkdir -p build/argv; \
+	  printf 'package t.argv;\ns32 main(char** args) {\n    if (args == null) return 7;\n    if (args[0] == null) return 8;\n    if (args[1] == null) return 9;\n    if (args[1][0] != 104) return 10;\n    if (args[2] != null) return 11;\n    return 0;\n}\n' > build/argv/app.mortise; \
+	  $(BIN) --elf build/argv/app.mortise -o build/argv/app.elf \
+	    || { echo "FAIL(cli): argv 夹具编译"; fail=1; }; \
+	  chmod +x build/argv/app.elf; ./build/argv/app.elf hello; gota=$$?; \
+	  [ "$$gota" = "0" ] && echo "PASS(cli): 宿主 argv 传给 main（含嵌套指针下标 args[1][0]）" \
+	    || { echo "FAIL(cli): argv/嵌套下标 exit $$gota（期望 0）"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----
