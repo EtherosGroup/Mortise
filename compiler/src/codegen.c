@@ -2150,7 +2150,8 @@ static struct mc_type *field_type_of(const struct cg_field *fd)
  * 返回 [base_slot, blk_slot]（base = 数组指针、blk = 块首）。拥有类元素按值移交（源被置 0），
  * 数组作为借用视图传给被调方，由调用方在调用返回后释放（见 emit_varargs_free） */
 static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node **args, int nargs, int first,
-                              const struct mc_type *elem, int *base_slot, int *blk_slot)
+                              const struct mc_type *elem, int *base_slot, int *blk_slot,
+                              int *pack_frame)
 {
     int esz = type_size(elem);
     int n = nargs - first;
@@ -2162,9 +2163,7 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
     braw(b, "    add rax, 8\n");
     bfmt(b, "    mov [rbp%+d], rax\n", bs);
     /* 元素是拥有/复制类时先把全部元素槽清零：打包只完成一部分就抛出时，
-     * 清理循环不能把复用块里的残留值当对象指针（实测残留值 = 上一任块的元素个数 → SIGSEGV）
-     * 注：**打包中**后续实参抛出时，已打包元素与块目前无人释放（角落泄漏；
-     * 挂到作用域清理帧会与 try 异常边界交互出更严重的问题，暂不做） */
+     * 清理循环不能把复用块里的残留值当对象指针（实测残留值 = 上一任块的元素个数 → SIGSEGV） */
     if (type_element_needs_release(arr_of(elem))) {
         int z = g_seq++;
         braw(b, "    mov rdi, rax\n");
@@ -2176,6 +2175,28 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
         bfmt(b, "    jnz .Lz%d\n", z);
         bfmt(b, "    mov rax, [rbp%+d]\n", bs);   /* 恢复 rax = 元素基址 */
     }
+    /* 打包块的专用清理帧：打包中后续实参抛出时，由 handler 释放已打包元素与块；
+     * 正常路径在调用返回后（emit_varargs_free 之后）弹出（复核 F7b 角落） */
+    int vapf = g_seq++;
+    braw(b, "    sub rsp, 32\n");
+    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+    braw(b, "    mov [rsp], rax\n");
+    braw(b, "    mov [rsp+8], rbp\n");
+    bfmt(b, "    lea rax, [rip + __vapf_%d]\n", vapf);
+    braw(b, "    mov [rsp+16], rax\n");
+    braw(b, "    mov rax, rsp\n");
+    braw(b, "    mov [rip + __cleanup_top], rax\n");
+    {
+        struct cg_var tmp = {0};
+        tmp.offset = bs;
+        tmp.type = arr_of(elem);
+        tmp.is_arr_owned = 1;
+        bfmt(&f->land, "__vapf_%d:\n", vapf);
+        braw(&f->land, "    mov rbp, [rdi+8]\n");
+        emit_destroy_var(&f->land, f, &tmp);
+        braw(&f->land, "    jmp __throw_clean\n");
+    }
+    if (pack_frame) *pack_frame = vapf;
     for (int k = first; k < nargs; k++) {
         if (type_is_float(elem)) {
             gen_float_expr(b, f, args[k], float_type_width(elem));
@@ -4316,9 +4337,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 ctmp[k] = (!pmove[k] && arg_is_fresh_copy(f, args[k])) ? alloc_anon(f, 8) : -1;
             }
             /* 变参打包：在固定实参求值之前生成（尾部实参当场求值进堆数组） */
-            int vbs = -1, vks = -1;
+            int vbs = -1, vks = -1, vframe = -1;
             if (vix >= 0)
-                emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks);
+                emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks, &vframe);
             /* 实参先求值到**各自的临时槽**（SysV 分配需要按实参顺序决定寄存器/栈；
              * 旧的「全部压栈再弹栈」无法表达「第 k 个在栈、第 k+1 个在寄存器」，
              * 且会让溢出实参被接收者的 pop 抢走 —— 复核 S1） */
@@ -4471,6 +4492,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             if (vix >= 0 && vbs != -1) {
                 emit_varargs_free(b, f, vbs, velem);
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", vbs);
+                if (vframe >= 0) {   /* 打包块已释放：保存结果、弹出清理帧、恢复结果 */
+                    int rs = alloc_anon(f, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", rs);
+                    braw(b, "    mov rax, [rsp]\n");
+                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    braw(b, "    add rsp, 32\n");
+                    bfmt(b, "    mov rax, [rbp%+d]\n", rs);
+                }
             }
             /* 释放按值传入的**复制类型临时量**（调用后没人用）；结果（rax/xmm0）先保住 */
             {
@@ -5122,9 +5151,34 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 } else if (x->col->kind == MCN_CALL) {
                     free_col = call_returns_heap_array((struct mc_call *)x->col);
                 }
-                gen_expr(b, f, x->col);                 /* 集合基址 → rax */
                 struct cg_var *bv = add_var(f, "__base", 8, NULL, NULL);
                 struct cg_var *iv = add_var(f, "__i", 8, NULL, NULL);
+                int colframe = -1;
+                if (free_col) {
+                    /* 临时集合（`new T[runtime]` / 返回堆数组的调用）在本语句内拥有块：
+                     * 求值/循环体抛出时由专用清理帧释放元素+块（复核 F7b） */
+                    bfmt(b, "    mov qword ptr [rbp%+d], 0\n", bv->offset);
+                    colframe = g_seq++;
+                    braw(b, "    sub rsp, 32\n");
+                    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                    braw(b, "    mov [rsp], rax\n");
+                    braw(b, "    mov [rsp+8], rbp\n");
+                    bfmt(b, "    lea rax, [rip + __colf_%d]\n", colframe);
+                    braw(b, "    mov [rsp+16], rax\n");
+                    braw(b, "    mov rax, rsp\n");
+                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    {
+                        struct cg_var tmp = {0};
+                        tmp.offset = bv->offset;
+                        tmp.type = (struct mc_type *)at;
+                        tmp.is_arr_owned = 1;
+                        bfmt(&f->land, "__colf_%d:\n", colframe);
+                        braw(&f->land, "    mov rbp, [rdi+8]\n");
+                        emit_destroy_var(&f->land, f, &tmp);
+                        braw(&f->land, "    jmp __throw_clean\n");
+                    }
+                }
+                gen_expr(b, f, x->col);                 /* 集合基址 → rax */
                 store_var(b, bv);
 
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", iv->offset);
@@ -5203,6 +5257,11 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     emit_free_array(b, "rdi");
                     bfmt(b, "    mov qword ptr [rbp%+d], 0\n", bv->offset);
                     bfmt(b, ".LF%d:\n", fl);
+                    if (colframe >= 0) {   /* 临时集合已释放：弹出清理帧 */
+                        braw(b, "    mov rax, [rsp]\n");
+                        braw(b, "    mov [rip + __cleanup_top], rax\n");
+                        braw(b, "    add rsp, 32\n");
+                    }
                 }
             }
             break;
