@@ -1062,6 +1062,15 @@ test-cli: $(BIN)
 	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
 	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
+	# ---- 未使用 import 警告（--warnings，第 546 轮） ---- \
+	  mkdir -p build/wimp; \
+	  printf 'package p;\nnamespace nb;\npublic s32 f() { return 1; }\n' > build/wimp/b.mortise; \
+	  printf 'package p;\nnamespace na;\nimport p.nb::*;\ns32 main() { return 0; }\n' > build/wimp/unused.mortise; \
+	  printf 'package p;\nnamespace na;\nimport p.nb::*;\ns32 main() { return f(); }\n' > build/wimp/used.mortise; \
+	  outi=$$($(BIN) --check --warnings build/wimp/unused.mortise build/wimp/b.mortise 2>&1); \
+	  echo "$$outi" | grep -q "unused import 'p.nb'" && echo "PASS(cli): --warnings 报未使用 import" || { echo "FAIL(cli): 未使用 import 警告缺失"; fail=1; }; \
+	  outj=$$($(BIN) --check --warnings build/wimp/used.mortise build/wimp/b.mortise 2>&1); \
+	  echo "$$outj" | grep -q 'unused import' && { echo "FAIL(cli): 已使用 import 被误报"; fail=1; } || echo "PASS(cli): 已使用 import 不告警"; \
 	# ---- 宿主 argv 与嵌套指针下标（第 544 轮） ---- \
 	  mkdir -p build/argv; \
 	  printf 'package t.argv;\ns32 main(char** args) {\n    if (args == null) return 7;\n    if (args[0] == null) return 8;\n    if (args[1] == null) return 9;\n    if (args[1][0] != 104) return 10;\n    if (args[2] != null) return 11;\n    return 0;\n}\n' > build/argv/app.mortise; \

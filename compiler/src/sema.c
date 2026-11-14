@@ -99,6 +99,7 @@ struct import_ent {
     char *pkg;                 /* 包路径（点分；NULL = 无包） */
     char *ns;
     char *member;              /* IMP_MEMBER 的成员名 */
+    int used;                  /* 是否被解析路径命中（未使用 import 警告用） */
     mc_src_loc loc;
     struct import_ent *next;
 };
@@ -1176,6 +1177,7 @@ static struct mc_sym *find_sym_top(struct mc_sema *s, const char *name)
                 matches = pkg_prefix(q->pkg, e->pkg);
             if (!matches) continue;
             if (!sym_visible_from(s, q, u)) continue;
+            e->used = 1;
             if (q != hit) { hit = q; nhit++; }
         }
     }
@@ -1225,6 +1227,17 @@ static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const cha
         if (!sym_visible_from(s, y, u)) saw_invisible = 1;
     }
     if (nhit > 1) { s->ambiguous = 1; if (not_visible) *not_visible = 0; return NULL; }
+    if (hit)
+        for (struct import_ent *e = u->imports; e; e = e->next) {
+            if ((e->kind == IMP_NS || e->kind == IMP_MEMBERS) && e->ns && strcmp(e->ns, ns) == 0 &&
+                (hit->pkg == e->pkg || (hit->pkg && e->pkg && strcmp(hit->pkg, e->pkg) == 0)))
+                e->used = 1;
+            else if (e->kind == IMP_PKG_ALL && hit->pkg && e->pkg && pkg_prefix(hit->pkg, e->pkg))
+                e->used = 1;
+            else if (e->kind == IMP_MEMBER && e->member && hit->name && strcmp(e->member, hit->name) == 0 &&
+                     e->ns && hit->ns && strcmp(e->ns, e->ns) == 0)
+                e->used = 1;
+        }
     if (hit && !sym_visible_from(s, hit, u)) {
         if (not_visible) *not_visible = 1;
         return NULL;
@@ -5368,6 +5381,25 @@ static void resolve_imports(struct mc_sema *s, const struct mc_node *root)
     }
 }
 
+/* 未使用 import 警告（--warnings）：在全部检查后，对没被解析路径命中的 import 项告警
+ * 只告警已成功定型的 import（解析失败的已报错） */
+static void warn_unused_imports(struct mc_sema *s)
+{
+    if (!g_warnings) return;
+    for (struct unit_ctx *u = s->units; u; u = u->next)
+        for (struct import_ent *e = u->imports; e; e = e->next) {
+            if (e->used) continue;
+            char name[512];
+            if (e->segs && e->nsegs > 0) snprintf(name, sizeof name, "%s", join_segs(e->segs, e->nsegs));
+            else if (e->member && e->ns) snprintf(name, sizeof name, "%s%s%s.%s", e->pkg ? e->pkg : "",
+                                                  e->pkg ? "." : "", e->ns, e->member);
+            else if (e->ns) snprintf(name, sizeof name, "%s%s%s", e->pkg ? e->pkg : "",
+                                     e->pkg ? "." : "", e->ns);
+            else snprintf(name, sizeof name, "%s.**", e->pkg ? e->pkg : "");
+            sema_warn(s, e->loc, "unused import '%s'", name);
+        }
+}
+
 /* 规范 5：共用同一 namespace 的文件，其 package 必须相同 */
 static void check_ns_pkg(struct mc_sema *s)
 {
@@ -5709,5 +5741,6 @@ int mc_sema_check(const struct mc_node *root)
     stamp_super_refs(&s, root);   /* 先盖章 extends/implements，供后续类型判定使用 */
     expand_annotations_all(&s, root);   /* 注解必须在检查函数体之前全部展开（含生成的方法） */
     check_top(&s, root);
+    warn_unused_imports(&s);
     return s.errors;
 }
