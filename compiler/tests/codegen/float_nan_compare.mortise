@@ -1,0 +1,24 @@
+/* 浮点比较必须按 IEEE 处理 NaN（unordered）：只有 `!=` 为真，
+ * `==` / `<` / `<=` / `>` / `>=` 全为假。掩码期望 2+2=4（f64 与 f32 各一份）
+ * f32 比较同时压住内置汇编器 UCOMISS 的编码（旧实现发非法前缀 F3 → SIGILL） */
+s32 main() {
+    f64 z = 0.0; f64 nan = z / z; f64 one = 1.0;
+    s32 m = 0;
+    if (nan == one) m = m + 1;
+    if (nan != one) m = m + 2;
+    if (nan < one) m = m + 4;
+    if (nan <= one) m = m + 8;
+    if (nan > one) m = m + 16;
+    if (nan >= one) m = m + 32;
+    if (nan == nan) m = m + 64;
+    f32 z32 = 0.0; f32 nan32 = z32 / z32; f32 one32 = 1.0;
+    s32 n = 0;
+    if (nan32 == one32) n = n + 1;
+    if (nan32 != one32) n = n + 2;
+    if (nan32 < one32) n = n + 4;
+    if (nan32 <= one32) n = n + 8;
+    if (nan32 > one32) n = n + 16;
+    if (nan32 >= one32) n = n + 32;
+    if (nan32 == nan32) n = n + 64;
+    return m + n;
+}

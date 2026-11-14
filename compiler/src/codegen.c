@@ -2755,6 +2755,61 @@ static int call_float_width(struct cg_func *f, const struct mc_call *c)
 
 static int expr_float_width(struct cg_func *f, const struct mc_node *n);   /* 见下：表达式浮点宽度 */
 
+/* 整数（值在 rax/eax）→ xmm0。必须按**源宽度/符号性**选转换：
+ *   - 8 字节有符号 `cvtsi2sd rax`（旧实现一律用 eax → 大 s64 只转低 32 位，静默错值）
+ *   - 8 字节无符号走「符号位分支 + 两倍」算法（u64 ≥2^63 直接 cvtsi2sd 会错）
+ *   - 4 字节无符号先 `mov ecx, eax` 零扩展到 64 位（u32 ≥2^31 直接当有符号会得负数） */
+static void emit_int_to_float_reg(struct buf *b, int iw, int uns, int to_w)
+{
+    char sfx = (to_w == 4) ? 's' : 'd';
+    if (iw >= 8) {
+        if (!uns) { bfmt(b, "    cvtsi2s%c xmm0, rax\n", sfx); return; }
+        int lsmall = new_label(), ldone = new_label();
+        braw(b, "    test rax, rax\n");
+        bfmt(b, "    jns .L%d\n", lsmall);
+        braw(b, "    mov rcx, rax\n    shr rcx, 1\n    and eax, 1\n    or rcx, rax\n");
+        bfmt(b, "    cvtsi2s%c xmm0, rcx\n", sfx);
+        bfmt(b, "    add%s xmm0, xmm0\n", to_w == 4 ? "ss" : "sd");
+        bfmt(b, "    jmp .L%d\n", ldone);
+        bfmt(b, ".L%d:\n", lsmall);
+        bfmt(b, "    cvtsi2s%c xmm0, rax\n", sfx);
+        bfmt(b, ".L%d:\n", ldone);
+    } else if (uns) {
+        braw(b, "    mov ecx, eax\n");
+        bfmt(b, "    cvtsi2s%c xmm0, rcx\n", sfx);
+    } else {
+        bfmt(b, "    cvtsi2s%c xmm0, eax\n", sfx);
+    }
+}
+
+/* 浮点 xmm0 → 整数（结果在 rax/eax）。目标 8 字节且有符号用带符号转换；
+ * 目标 8 字节无符号：`d < 2^63` 走带符号；减 2^63 再置位（覆盖 u64 全范围；
+ * 旧实现一律 `cvttsd2si`，`(u64)1e19` 会得 INT64_MIN） */
+static void emit_float_to_int_reg(struct buf *b, int sw, int dw, int uns)
+{
+    char s2 = (sw == 4) ? 's' : 'd';
+    if (dw >= 8) {
+        if (!uns) { bfmt(b, "    cvtts%c2si rax, xmm0\n", s2); return; }
+        int lc = add_fconst(9223372036854775808.0);
+        int lsmall = new_label(), ldone = new_label();
+        bfmt(b, "    mov%s xmm1, [.LC%d]\n", (sw == 4) ? "ss" : "sd", lc);
+        bfmt(b, "    ucomi%s xmm0, xmm1\n", (sw == 4) ? "ss" : "sd");
+        bfmt(b, "    jb .L%d\n", lsmall);
+        bfmt(b, "    sub%s xmm0, xmm1\n", (sw == 4) ? "ss" : "sd");
+        bfmt(b, "    cvtts%c2si rax, xmm0\n", s2);
+        braw(b, "    mov rcx, 9223372036854775808\n    or rax, rcx\n");
+        bfmt(b, "    jmp .L%d\n", ldone);
+        bfmt(b, ".L%d:\n", lsmall);
+        bfmt(b, "    cvtts%c2si rax, xmm0\n", s2);
+        bfmt(b, ".L%d:\n", ldone);
+    } else if (uns) {
+        /* u32 范围 [2^31,2^32) 需要 64 位转换后取低 32 位 */
+        bfmt(b, "    cvtts%c2si rax, xmm0\n", s2);
+    } else {
+        bfmt(b, "    cvtts%c2si eax, xmm0\n", s2);
+    }
+}
+
 static void gen_float_expr(struct buf *b, struct cg_func *f, const struct mc_node *n, int to_w)
 {
     int sw = expr_float_width(f, n);
@@ -2763,8 +2818,10 @@ static void gen_float_expr(struct buf *b, struct cg_func *f, const struct mc_nod
         if (sw != to_w) braw(b, sw == 4 ? "    cvtss2sd xmm0, xmm0\n" : "    cvtsd2ss xmm0, xmm0\n");
         return;
     }
-    gen_expr(b, f, n);                       /* 整数 → eax */
-    bfmt(b, "    cvtsi2s%c xmm0, eax\n", to_w == 4 ? 's' : 'd');
+    int iw = expr_int_width(f, n);
+    int uns = expr_unsigned(f, n);
+    gen_expr(b, f, n);
+    emit_int_to_float_reg(b, iw, uns, to_w);
 }
 
 /* 按浮点宽度 w 把 xmm0 存入 [rbp+off] */
@@ -3840,12 +3897,15 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     case OP_MINUS: bfmt(b, "    sub%s xmm1, xmm0\n    mov%s xmm0, xmm1\n", s, s); break;
                     case OP_STAR:  bfmt(b, "    mul%s xmm0, xmm1\n", s); break;
                     case OP_SLASH: bfmt(b, "    div%s xmm1, xmm0\n    mov%s xmm0, xmm1\n", s, s); break;
-                    case OP_LT:  bfmt(b, "    ucomi%s xmm1, xmm0\n    setb al\n    movzx eax, al\n", s); break;
-                    case OP_LE:  bfmt(b, "    ucomi%s xmm1, xmm0\n    setbe al\n    movzx eax, al\n", s); break;
+                    /* IEEE：unordered（NaN）时 UCOMI 置 ZF=CF=PF=1，`setb/setbe/sete` 会假真、
+                     * `setne` 会假假。故 `!=` 要或上 PF，其余三个要与非 PF；`seta/setae` 对
+                     * unordered 天然为假（CF=1/CF=1,ZF=1）无需掩码 */
+                    case OP_LT:  bfmt(b, "    ucomi%s xmm1, xmm0\n    setb al\n    setnp cl\n    and al, cl\n    movzx eax, al\n", s); break;
+                    case OP_LE:  bfmt(b, "    ucomi%s xmm1, xmm0\n    setbe al\n    setnp cl\n    and al, cl\n    movzx eax, al\n", s); break;
                     case OP_GT:  bfmt(b, "    ucomi%s xmm1, xmm0\n    seta al\n    movzx eax, al\n", s); break;
                     case OP_GE:  bfmt(b, "    ucomi%s xmm1, xmm0\n    setae al\n    movzx eax, al\n", s); break;
-                    case OP_EQ:  bfmt(b, "    ucomi%s xmm1, xmm0\n    sete al\n    movzx eax, al\n", s); break;
-                    case OP_NEQ: bfmt(b, "    ucomi%s xmm1, xmm0\n    setne al\n    movzx eax, al\n", s); break;
+                    case OP_EQ:  bfmt(b, "    ucomi%s xmm1, xmm0\n    sete al\n    setnp cl\n    and al, cl\n    movzx eax, al\n", s); break;
+                    case OP_NEQ: bfmt(b, "    ucomi%s xmm1, xmm0\n    setne al\n    setp cl\n    or al, cl\n    movzx eax, al\n", s); break;
                     default: break;
                 }
                 break;
@@ -3937,17 +3997,17 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     else if (sw == 8 && strcmp(dst, "f32") == 0) braw(b, "    cvtsd2ss xmm0, xmm0\n");
                 } else {
                     int sw = expr_int_width(f, c->operand);
+                    int iuns = expr_unsigned(f, c->operand);
                     gen_int_expr(b, f, c->operand, sw);   /* 规范化到源宽度（64 位来源用 rax） */
-                    if (sw == 8) bfmt(b, "    cvtsi2s%c xmm0, rax\n", strcmp(dst, "f64") == 0 ? 'd' : 's');
-                    else bfmt(b, "    cvtsi2s%c xmm0, eax\n", strcmp(dst, "f64") == 0 ? 'd' : 's');
+                    emit_int_to_float_reg(b, sw, iuns, strcmp(dst, "f64") == 0 ? 8 : 4);
                 }
             } else if (dst && srcf) {
-                /* 浮点 → 整数（目标 8 字节用 64 位转换形式； 32 位） */
+                /* 浮点 → 整数（宽度/符号性决定转换序列，见 emit_float_to_int_reg） */
                 int sw = expr_float_width(f, c->operand);
                 int dw = int_type_width(c->type);
+                int duns = int_type_unsigned(c->type);
                 gen_expr(b, f, c->operand);
-                if (dw == 8) bfmt(b, "    cvtts%c2si rax, xmm0\n", sw == 4 ? 's' : 'd');
-                else bfmt(b, "    cvtts%c2si eax, xmm0\n", sw == 4 ? 's' : 'd');
+                emit_float_to_int_reg(b, sw, dw, duns);
             } else if (dst) {
                 /* 整数 → 整数：按目标宽度规范化（宽→窄取低位；窄→宽按源符号性扩展） */
                 int dw = int_type_width(c->type);
@@ -4132,6 +4192,11 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 }
                 argstack_words = nstack + pad;
             }
+            /* 按值移交的实参此刻已全部求值完、寄存器/栈布局完成：**调用前**清空源槽
+             * 放到调用之后会让被调方抛出时源槽仍非 0 —— caller 作用域退出再析构/释放一次
+             * （double free / 双重析构；复核 F1）。后求值实参抛出的情形走不到这里，
+             * 源槽保持不动（所有权未移交，不会双释放） */
+            for (int j = 0; j < nmove; j++) null_var(b, movev[j]);
             if (is_method) {
                 struct mc_memberx *m = (struct mc_memberx *)c->fn;
                 /* 虚表分派：this 在 rdi，经虚表取方法指针（对象可为任意表达式） */
@@ -4213,8 +4278,6 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 if (sym2) bfmt(b, "    call %s\n", sym2);
                 if (argstack_words) bfmt(b, "    add rsp, %d\n", argstack_words * 8);   /* 清理压栈实参 */
             }
-            /* 按值移交后，实参已不拥有：清空槽位（调用返回后执行，此时形参已接管） */
-            for (int j = 0; j < nmove; j++) null_var(b, movev[j]);
             /* 释放变参打包出来的数组（元素 + 整块；调用后没人用） */
             if (vix >= 0 && vbs != -1) emit_varargs_free(b, f, vbs, velem);
             /* 释放按值传入的**复制类型临时量**（调用后没人用）；结果（rax/xmm0）先保住 */
@@ -4408,9 +4471,11 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                             braw(b, "    push rax\n");
                         }
                         bfmt(b, "    mov rdi, [rbp%+d]\n", thisoff);   /* this（对象指针在槽里，不压栈） */
+                        /* 构造器实参按值移交：同样在 **call 之前**清空源槽（构造器抛出时
+                         * 形参在 callee 的异常回绕里析构，源槽若仍非 0 会双释放；复核 F1） */
+                        for (int j = 0; j < ncmv; j++) null_var(b, cmv[j]);
                         bfmt(b, "    call %s_ctor\n", csym(cn));
                         if (nstack + cpad) bfmt(b, "    add rsp, %d\n", (nstack + cpad) * 8);
-                        for (int j = 0; j < ncmv; j++) null_var(b, cmv[j]);
                         /* 释放按值传入的复制类型临时量（对象指针稍后重新取回，无需保护 rax） */
                         for (int k = 0; k < nargs; k++) {
                             if (cctmp[k] == -1) continue;
@@ -5487,7 +5552,10 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         /* 复制类型形参按值传入（规范 10.4）：为形参分配**自己的对象**，
          * 序言里把实参对象逐位拷贝进来，于是形参内的修改不影响调用方 */
         int poff = 0;
-        if (pa->type && pa->type->tkind == MT_PRIMARY && pa->type->name && class_is_copy(pa->type->name)) {
+        /* 变参形参在函数体里是 `T[]` 借用视图、不是元素类型：不能按复制类值分配对象，
+         * 序言会把数组指针当“复制对象”改写 → foreach 读 `[ps-8]` 垃圾（复核 4c） */
+        if (!pa->varargs && pa->type && pa->type->tkind == MT_PRIMARY && pa->type->name &&
+            class_is_copy(pa->type->name)) {
             poff = alloc_anon(&f, copy_obj_size(pa->type->name));
         }
         if (nparm_obj < MC_MAX_ARGS) parm_objoff[nparm_obj++] = poff;

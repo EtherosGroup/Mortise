@@ -701,14 +701,16 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             int sz = a.size ? a.size : 8;
             if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, &b, &a);
-            apush(ab, (unsigned char)(0x01 | base_oc));   /* r/m, reg */
+            /* 8 位形式用 0x00 基码（0x01 是 32 位形式）：否则 `and al, cl` 被编成
+             * `and eax, ecx`（复核 NaN 修法在 --elf 路径暴露） */
+            apush(ab, (unsigned char)((sz == 1 ? 0x00 : 0x01) | base_oc));   /* r/m, reg */
             enc_rm(c, ab, b.reg, &a);
             return;
         }
         if (a.type == OT_REG && b_ok && b.type == OT_MEM) {
             int sz = a.size ? a.size : 8;
             emit_rex(ab, sz == 8, &a, &b);
-            apush(ab, (unsigned char)(0x03 | base_oc));    /* reg, r/m */
+            apush(ab, (unsigned char)((sz == 1 ? 0x02 : 0x03) | base_oc));    /* reg, r/m */
             enc_rm(c, ab, a.reg, &b);
             return;
         }
@@ -828,7 +830,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     if (strcmp(op,"jz")==0||strcmp(op,"je")==0||strcmp(op,"jne")==0||strcmp(op,"jnz")==0||
         strcmp(op,"jg")==0||strcmp(op,"jge")==0||strcmp(op,"jl")==0||strcmp(op,"jle")==0||
         strcmp(op,"ja")==0||strcmp(op,"jb")==0||
-        strcmp(op,"js")==0||strcmp(op,"jns")==0||strcmp(op,"jae")==0||strcmp(op,"jbe")==0) {
+        strcmp(op,"js")==0||strcmp(op,"jns")==0||strcmp(op,"jae")==0||strcmp(op,"jbe")==0||
+        strcmp(op,"jp")==0||strcmp(op,"jnp")==0) {
         int cc;
         if (strcmp(op,"jz")==0||strcmp(op,"je")==0) cc=0x84;
         else if (strcmp(op,"jne")==0||strcmp(op,"jnz")==0) cc=0x85;
@@ -841,6 +844,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         else if (strcmp(op,"jns")==0) cc=0x89;
         else if (strcmp(op,"jae")==0) cc=0x83;
         else if (strcmp(op,"jbe")==0) cc=0x86;
+        else if (strcmp(op,"jp")==0) cc=0x8A;
+        else if (strcmp(op,"jnp")==0) cc=0x8B;
         else { cc=0x82; }
         apush(ab, 0x0F); apush(ab, (unsigned char)cc);
         emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_, 0);
@@ -848,7 +853,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     }
     if (strcmp(op,"setl")==0||strcmp(op,"setg")==0||strcmp(op,"setle")==0||strcmp(op,"sete")==0||
         strcmp(op,"setne")==0||strcmp(op,"seta")==0||strcmp(op,"setb")==0||
-        strcmp(op,"setge")==0||strcmp(op,"setbe")==0||strcmp(op,"setae")==0) {
+        strcmp(op,"setge")==0||strcmp(op,"setbe")==0||strcmp(op,"setae")==0||
+        strcmp(op,"setp")==0||strcmp(op,"setnp")==0) {
         int cc;
         if (strcmp(op,"setl")==0) cc=0x9C;
         else if (strcmp(op,"setg")==0) cc=0x9F;
@@ -859,6 +865,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         else if (strcmp(op,"setb")==0) cc=0x92;
         else if (strcmp(op,"setge")==0) cc=0x9D;
         else if (strcmp(op,"setbe")==0) cc=0x96;
+        else if (strcmp(op,"setp")==0) cc=0x9A;
+        else if (strcmp(op,"setnp")==0) cc=0x9B;
         else cc=0x93;   /* setae */
         apush(ab,0x0F); apush(ab,(unsigned char)cc); apush(ab,(unsigned char)(0xC0|a.reg));
         return;
@@ -883,7 +891,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         enc_rm(c, ab, a.reg, &b); return;
     }
     if (strcmp(op,"ucomisd")==0||strcmp(op,"ucomiss")==0) {
-        if (op[6]=='s') apush(ab,0xF3); else apush(ab,0x66);
+        /* UCOMISS 无前缀（F3 是非法前缀，会把 f32 比较编成 SIGILL）；UCOMISD 才加 66 */
+        if (op[6]=='d') apush(ab,0x66);
         apush(ab,0x0F); apush(ab,0x2E); enc_rm(c,ab,a.reg,&b); return;
     }
     /* 整数 ↔ 浮点转换：REX.W 由**整数操作数**的宽度决定

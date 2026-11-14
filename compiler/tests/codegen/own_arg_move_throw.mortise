@@ -1,0 +1,23 @@
+/* 按值移交的实参必须在**调用前**清空源槽：被调方抛出时形参在 callee 的异常回绕里析构，
+ * 源槽若仍非 0 会 double free。三条路径各析构一次 ⇒ exit 3 */
+class A { public s32* c; public A(s32* p) { this.c = p; } ~A() { *this.c = *this.c + 1; } }
+void consume(A x) { throw 7; }
+void keep(A x) { }
+s32 boom() { throw 7; }
+void take2(A a, s32 y) { }
+class C { public C(A a) { throw 7; } }
+class D { public D(A a, s32 y) { } }
+s32 main() {
+    s32* c1 = memory::alloc(4); *c1 = 0;
+    { A a = new A(c1); try { consume(a); } catch (s32 e) { } }
+    s32* c2 = memory::alloc(4); *c2 = 0;
+    { A a = new A(c2); try { C x = new C(a); } catch (s32 e) { } }
+    s32* c3 = memory::alloc(4); *c3 = 0;
+    { A a = new A(c3); keep(a); }
+    /* 后一个实参求值抛出、被调方未进入：源槽不得提前清空（所有权凭空消失） */
+    s32* c4 = memory::alloc(4); *c4 = 0;
+    { A a = new A(c4); try { take2(a, boom()); } catch (s32 e) { } }
+    s32* c5 = memory::alloc(4); *c5 = 0;
+    { A a = new A(c5); try { D x = new D(a, boom()); } catch (s32 e) { } }
+    return *c1 + *c2 + *c3 + *c4 + *c5;
+}
