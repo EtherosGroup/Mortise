@@ -35,6 +35,10 @@ const char *mc_lib_path_of(int i);
  * （规范 15.4.2：`import` 解析不到时按路径查库；`--lib A` 应能顺着 A 的 dep 把 B 也读进来） */
 const char *mc_lib_file_of(int i);
 int mc_lib_ndeps(int i);
+/* 本次编译**直接**使用的库（--lib / 按 import 自动发现）；依赖递归加载的库不算
+ * 元数据 `dep` 行只写直接依赖（规范 15.4.4「本库 import 了哪些 .lib」） */
+void mc_lib_mark_direct(int i);
+int  mc_lib_is_direct(int i);
 
 /* 该库构建时的码生选项（`.mortise` 的 `cgopt` 行）；消费侧据此校验一致性（P2） */
 int mc_lib_bounds_check(int i);

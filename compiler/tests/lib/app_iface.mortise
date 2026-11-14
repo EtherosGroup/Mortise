@@ -1,0 +1,11 @@
+/* 消费方：经子接口引用调用**继承自父接口**的方法 f()
+ * 期望 exit 45 = 4*10 + 5 */
+package demo.lib;
+import demo.lib.ifimpl::*;
+import demo.lib.ifchild::I2;
+
+s32 main(char** args) {
+    ImplI x = new ImplI();
+    I2& r = x;
+    return r.f() * 10 + r.g();
+}

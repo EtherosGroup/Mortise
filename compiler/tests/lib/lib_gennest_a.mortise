@@ -1,0 +1,12 @@
+/* 嵌套泛型实例：`Holder<Box<s32>>`，其中 Box<s32> 是**依赖库**的预编译实例
+ * 实例键在嵌套实参处必须用依赖库实例的符号名（生产侧即如此） */
+package demo.lib;
+library namespace gnesta;
+import demo.lib.gnestb::*;
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+
+instance Holder<Box<s32>>;

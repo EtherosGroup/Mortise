@@ -1,0 +1,11 @@
+/* 两库同名泛型类 + 同名实例（A 库）：消费方必须按限定模板身份查到各自的实例 */
+package demo.lib;
+library namespace sma;
+
+public class SameBox<T> {
+    public T v;
+    public SameBox(T x) { this.v = x; }
+    public s32 ta() { return 10; }
+}
+
+instance SameBox<s32>;

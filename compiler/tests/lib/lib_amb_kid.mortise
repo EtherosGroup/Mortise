@@ -1,0 +1,10 @@
+/* 派生库：继承**直接依赖**库的 Dup；依赖闭包里另有同名 Dup
+ * 父类解析必须优先直接依赖（复核 F3） */
+package demo.lib;
+library namespace ambK;
+import demo.lib.ambB::*;
+
+public class Kid extends Dup {
+    public Kid() { super(); }
+    public s32 kidB() { return this.b; }
+}

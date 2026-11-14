@@ -34,6 +34,7 @@ struct mc_lib {
     char **deps;             /* 依赖清单（`dep` 行，不含 `runtime`）：供调用方**传递加载** */
     int  ndeps;
     struct impl_pending *pending_impls;  /* 本库内解析不到的 impl（接口在依赖库里），待全库加载后补 */
+    int direct;         /* 本次编译**直接**使用（--lib / 自动发现）；依赖递归加载的为 0 */
     int bounds_check;   /* `.mortise` 的 `cgopt bounds-check`（构建该库时的码生选项） */
     struct mc_lib *next;
 };
@@ -93,6 +94,19 @@ const char *mc_lib_dep_of(int i, int k)
     for (struct mc_lib *l = g_libs; l; l = l->next, i--)
         if (i == 0) return (k >= 0 && k < l->ndeps) ? l->deps[k] : NULL;
     return NULL;
+}
+
+void mc_lib_mark_direct(int i)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) { l->direct = 1; return; }
+}
+
+int mc_lib_is_direct(int i)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) return l->direct;
+    return 0;
 }
 
 
@@ -684,36 +698,86 @@ static struct mc_lib *lib_by_path(const char *path)
     return NULL;
 }
 
-/* `from` 是否就是 `target`，或沿 dep 链可达它（深度上限与依赖加载上限一致） */
-static int lib_reaches(struct mc_lib *from, struct mc_lib *target, int depth)
+/* 在 owner 的依赖闭包里找类：按**依赖距离**由近到远逐层找，某个距离上唯一命中才算；
+ * 同一层多个同名 → 置 *ambiguous（跨库真正歧义）。先找直接依赖可避免把「自己的直接父类」
+ * 让位给传递依赖里的同名类（复核 F3） */
+static struct mc_class *find_class_in_closure(struct mc_lib *owner, const char *name, int by_sym,
+                                              int *ambiguous)
 {
-    if (!from || !target) return 0;
-    if (from == target) return 1;
-    if (depth >= 32) return 0;
-    for (int k = 0; k < from->ndeps; k++) {
-        struct mc_lib *d = lib_by_path(from->deps[k]);
-        if (d && lib_reaches(d, target, depth + 1)) return 1;
+    if (ambiguous) *ambiguous = 0;
+    if (!name || !owner) return NULL;
+    struct mc_lib *level[256], *next[256];
+    int nlevel = 1, nvis = 0;
+    struct mc_lib *visited[256];
+    level[0] = owner;
+    visited[nvis++] = owner;
+    while (nlevel > 0) {
+        struct mc_class *hit = NULL;
+        for (int i = 0; i < nlevel; i++) {
+            for (struct mc_node *n = level[i]->decls; n; n = n->next) {
+                if (n->kind != MCN_CLASS) continue;
+                struct mc_class *c = (struct mc_class *)n;
+                const char *key = by_sym ? c->symname : c->name;
+                if (!key || strcmp(key, name) != 0) continue;
+                if (hit && hit != c) { if (ambiguous) *ambiguous = 1; return NULL; }
+                hit = c;
+            }
+        }
+        if (hit) return hit;
+        int nnext = 0;
+        for (int i = 0; i < nlevel; i++) {
+            for (int k = 0; k < level[i]->ndeps; k++) {
+                struct mc_lib *d = lib_by_path(level[i]->deps[k]);
+                if (!d) continue;
+                int seen = 0;
+                for (int v = 0; v < nvis; v++) if (visited[v] == d) { seen = 1; break; }
+                if (seen) continue;
+                if (nvis < 256) visited[nvis++] = d;
+                if (nnext < 256) next[nnext++] = d;
+            }
+        }
+        for (int i = 0; i < nnext; i++) level[i] = next[i];
+        nlevel = nnext;
     }
-    return 0;
+    return NULL;
 }
 
-/* 在 owner 的依赖闭包里找类：唯一命中才返回值（同名多义返回 NULL） */
-static struct mc_class *find_class_in_closure(struct mc_lib *owner, const char *name, int by_sym)
+/* 在所有已加载库的 decls 里按名字（后按符号名）找类：类型名跨库解析用 */
+static struct mc_class *find_ext_class_anywhere(const char *name)
 {
-    struct mc_class *hit = NULL;
     if (!name) return NULL;
-    for (struct mc_lib *m = g_libs; m; m = m->next) {
-        if (!lib_reaches(owner, m, 0)) continue;
-        for (struct mc_node *n = m->decls; n; n = n->next) {
-            if (n->kind != MCN_CLASS) continue;
-            struct mc_class *c = (struct mc_class *)n;
-            const char *key = by_sym ? c->symname : c->name;
-            if (!key || strcmp(key, name) != 0) continue;
-            if (hit && hit != c) return NULL;
-            hit = c;
-        }
+    for (struct mc_lib *m = g_libs; m; m = m->next)
+        for (struct mc_node *n = m->decls; n; n = n->next)
+            if (n->kind == MCN_CLASS && ((struct mc_class *)n)->name &&
+                strcmp(((struct mc_class *)n)->name, name) == 0)
+                return (struct mc_class *)n;
+    for (struct mc_lib *m = g_libs; m; m = m->next)
+        for (struct mc_node *n = m->decls; n; n = n->next)
+            if (n->kind == MCN_CLASS && ((struct mc_class *)n)->symname &&
+                strcmp(((struct mc_class *)n)->symname, name) == 0)
+                return (struct mc_class *)n;
+    return NULL;
+}
+
+static void link_ext_type(struct mc_type *t)
+{
+    if (!t) return;
+    if (t->tkind == MT_PRIMARY) {
+        if (t->name && !t->resolved) t->resolved = find_ext_class_anywhere(t->name);
+    } else {
+        link_ext_type(t->elem);
     }
-    return hit;
+}
+
+static void link_ext_member_types(const struct mc_node *m)
+{
+    if (m->kind != MCN_FIELD && m->kind != MCN_METHOD && m->kind != MCN_CONSTRUCTOR &&
+        m->kind != MCN_DESTRUCTOR && m->kind != MCN_TRANSFORM && m->kind != MCN_FROM)
+        return;
+    const struct mc_member *mm = (const struct mc_member *)m;
+    link_ext_type(mm->type);
+    for (const struct mc_node *p = mm->params; p; p = p->next)
+        link_ext_type(((struct mc_param *)p)->type);
 }
 
 void mc_lib_link_parents(void)
@@ -722,7 +786,8 @@ void mc_lib_link_parents(void)
         for (struct impl_pending *pw = l->pending_impls, *next = NULL; pw; pw = next) {
             next = pw->next;
             struct mc_class *cls = find_ext_class(l, pw->cls);
-            struct mc_class *ifc = cls ? find_class_in_closure(l, pw->iface, 1) : NULL;
+            int amb_i = 0;
+            struct mc_class *ifc = cls ? find_class_in_closure(l, pw->iface, 1, &amb_i) : NULL;
             if (cls && ifc) {
                 struct mc_ident *id = (struct mc_ident *)calloc(1, sizeof *id);
                 id->base.kind = MCN_IDENT;
@@ -742,8 +807,20 @@ void mc_lib_link_parents(void)
             if (n->kind != MCN_CLASS) continue;
             struct mc_class *c = (struct mc_class *)n;
             if (!c->parent || c->parent_resolved) continue;
-            struct mc_class *p = find_class_in_closure(l, c->parent, 0);
+            int amb = 0;
+            struct mc_class *p = find_class_in_closure(l, c->parent, 0, &amb);
             if (p) c->parent_resolved = p;
+            else if (amb) c->parent_ambiguous = 1;
+        }
+        /* 签名 / 字段里的**跨库实例类型**（如依赖库已预编译的 `Holder$s32`）：单库解析阶段
+         * 各库尚未全部加载，这里按名字/符号名跨库补解析（类型被当作 error type 放行） */
+        for (struct mc_node *n = l->decls; n; n = n->next) {
+            if (n->kind == MCN_CLASS) {
+                const struct mc_class *c = (const struct mc_class *)n;
+                for (const struct mc_node *m = c->members; m; m = m->next) link_ext_member_types(m);
+            } else {
+                link_ext_member_types(n);
+            }
         }
     }
 }

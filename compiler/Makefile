@@ -442,6 +442,77 @@ test-lib: $(BIN)
 	    if [ "$$gotq" = "$$wantq" ]; then echo "PASS(lib): 跨库实现依赖库的接口（exit $$gotq）"; \
 	    else echo "FAIL(lib): 跨库 implements exit $$gotq, want $$wantq"; fail=1; fi; \
 	  fi; \
+	  # ---- 第 536 轮复核回归：跨库泛型类型名 / 接口继承 / 嵌套实例 / 依赖距离 ----\
+	  mkdir -p build/librev; \
+	  $(BIN) --obj tests/lib/lib_genmeta.mortise -o build/librev/gmeta.o || { echo "FAIL(lib): 签名泛型库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/gmeta.o tests/lib/app_genmeta.mortise -o build/librev/gmeta_app.o \
+	    || { echo "FAIL(lib): 签名泛型消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/librev/gmeta_app.elf build/librev/gmeta_app.o build/librev/gmeta.o 2>/dev/null \
+	      && ./build/librev/gmeta_app.elf > /dev/null 2>&1; gotg=$$?; \
+	    wantg=$$(cat tests/lib/app_genmeta.exit); \
+	    if [ "$$gotg" = "$$wantg" ]; then echo "PASS(lib): 导出签名里的泛型实例类型可收发（exit $$gotg）"; \
+	    else echo "FAIL(lib): 签名泛型实例 exit $$gotg, want $$wantg"; fail=1; fi; \
+	  fi; \
+	  printf 'package demo.lib;\nimport demo.lib.gmeta::*;\ns32 main(char** args) { return unwrap(42); }\n' > build/librev/gmeta_neg.mortise; \
+	  $(BIN) --check --lib build/librev/gmeta.o build/librev/gmeta_neg.mortise 2>&1 | grep -q 'argument type mismatch' \
+	    && echo "PASS(lib): 签名里的泛型实例类型参与类型检查（unwrap(42) 被拒）" \
+	    || { echo "FAIL(lib): 签名泛型实例的类型检查被短路"; fail=1; }; \
+	  $(BIN) --obj tests/lib/lib_iface_parent.mortise -o build/librev/ifparent.o || { echo "FAIL(lib): 父接口库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/ifparent.o tests/lib/lib_iface_child.mortise -o build/librev/ifchild.o \
+	    || { echo "FAIL(lib): 子接口库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/ifchild.o --libdir build/librev tests/lib/lib_iface_impl.mortise -o build/librev/ifimpl.o \
+	    || { echo "FAIL(lib): 跨库实现子接口构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/ifimpl.o --libdir build/librev tests/lib/app_iface.mortise -o build/librev/iface_app.o \
+	    || { echo "FAIL(lib): 跨库接口继承消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/librev/iface_app.elf build/librev/iface_app.o build/librev/ifimpl.o build/librev/ifchild.o build/librev/ifparent.o 2>/dev/null \
+	      && ./build/librev/iface_app.elf > /dev/null 2>&1; gotif=$$?; \
+	    wantif=$$(cat tests/lib/app_iface.exit); \
+	    if [ "$$gotif" = "$$wantif" ]; then echo "PASS(lib): 子接口引用调用继承的父接口方法（exit $$gotif）"; \
+	    else echo "FAIL(lib): 跨库接口继承 exit $$gotif, want $$wantif"; fail=1; fi; \
+	  fi; \
+	  $(BIN) --obj tests/lib/lib_gennest_b.mortise -o build/librev/gnestb.o || { echo "FAIL(lib): 嵌套实例依赖库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/gnestb.o tests/lib/lib_gennest_a.mortise -o build/librev/gnesta.o \
+	    || { echo "FAIL(lib): 嵌套实例库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/gnesta.o --libdir build/librev tests/lib/app_gennest.mortise -o build/librev/gnest_app.o \
+	    || { echo "FAIL(lib): 嵌套实例消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/librev/gnest_app.elf build/librev/gnest_app.o build/librev/gnesta.o build/librev/gnestb.o 2>/dev/null \
+	      && ./build/librev/gnest_app.elf > /dev/null 2>&1; gotgn=$$?; \
+	    wantgn=$$(cat tests/lib/app_gennest.exit); \
+	    if [ "$$gotgn" = "$$wantgn" ]; then echo "PASS(lib): 嵌套实参为依赖库预编译实例的实例可复用（exit $$gotgn）"; \
+	    else echo "FAIL(lib): 嵌套泛型实例 exit $$gotgn, want $$wantgn"; fail=1; fi; \
+	  fi; \
+	  printf 'package demo.lib;\nlibrary namespace gnestext;\nimport demo.lib.gnestb::*;\ninstance Box<s32>;\npublic s32 use() { return 0; }\n' > build/librev/gnestext.mortise; \
+	  $(BIN) --obj --lib build/librev/gnestb.o build/librev/gnestext.mortise -o build/librev/gnestext.o \
+	    && echo "PASS(lib): 外部模板的已预编译实例可重复声明（instance 幂等）" \
+	    || { echo "FAIL(lib): instance 重复声明被误报"; fail=1; }; \
+	  $(BIN) --obj tests/lib/lib_samename_a.mortise -o build/librev/sma.o || { echo "FAIL(lib): 同名泛型库 A 构建"; fail=1; }; \
+	  $(BIN) --obj tests/lib/lib_samename_b.mortise -o build/librev/smb.o || { echo "FAIL(lib): 同名泛型库 B 构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/sma.o --lib build/librev/smb.o tests/lib/app_samename.mortise -o build/librev/samename_app.o \
+	    || { echo "FAIL(lib): 两库同名实例消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/librev/samename_app.elf build/librev/samename_app.o build/librev/sma.o build/librev/smb.o 2>/dev/null \
+	      && ./build/librev/samename_app.elf > /dev/null 2>&1; gotsn=$$?; \
+	    wantsn=$$(cat tests/lib/app_samename.exit); \
+	    if [ "$$gotsn" = "$$wantsn" ]; then echo "PASS(lib): 两库同名泛型类的实例各用各的（exit $$gotsn）"; \
+	    else echo "FAIL(lib): 两库同名实例 exit $$gotsn, want $$wantsn"; fail=1; fi; \
+	  fi; \
+	  $(BIN) --obj tests/lib/lib_amb_base.mortise -o build/librev/amba.o || { echo "FAIL(lib): 同名父类用例传递库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/amba.o tests/lib/lib_amb_mid.mortise -o build/librev/ambb.o \
+	    || { echo "FAIL(lib): 同名父类用例直接依赖库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/ambb.o --libdir build/librev tests/lib/lib_amb_kid.mortise -o build/librev/ambk.o \
+	    || { echo "FAIL(lib): 同名父类用例派生库构建"; fail=1; }; \
+	  $(BIN) --obj --lib build/librev/ambk.o --libdir build/librev tests/lib/app_amb.mortise -o build/librev/amb_app.o \
+	    || { echo "FAIL(lib): 同名父类消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/librev/amb_app.elf build/librev/amb_app.o build/librev/ambk.o build/librev/ambb.o build/librev/amba.o 2>/dev/null \
+	      && ./build/librev/amb_app.elf > /dev/null 2>&1; gotam=$$?; \
+	    wantam=$$(cat tests/lib/app_amb.exit); \
+	    if [ "$$gotam" = "$$wantam" ]; then echo "PASS(lib): 父类按依赖距离解析（直接依赖优先，exit $$gotam）"; \
+	    else echo "FAIL(lib): 依赖距离父类解析 exit $$gotam, want $$wantam"; fail=1; fi; \
+	  fi; \
 	  readelf -p .mortise tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(lib): 元数据缺少导出符号"; fail=1; }; \
 	  nm tests/lib/lib_math.o 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$Counter_bump' || { echo "FAIL(lib): 缺少类方法符号"; fail=1; }; \
 	  nm -u tests/lib/lib_math.o 2>/dev/null | grep -q '__alloc' || { echo "FAIL(lib): 库应把运行时符号留作未定义引用"; fail=1; }; \
@@ -1029,8 +1100,8 @@ test-lib-shared: $(BIN)
 	done; \
 	readelf -sW build/libshared/lib_math.so 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(libshared): .dynsym 缺少导出符号"; fail=1; }; \
 	readelf -rW build/libshared/lib_math.so 2>/dev/null | grep -q 'R_X86_64' || { echo "FAIL(libshared): 缺少 .rela.dyn 重定位"; fail=1; }; \
-	# H7：dynsym 的 st_value 必须是**虚拟地址**（>= 所属节的 sh_addr），不能是段内偏移。
-	# 定宽十六进制字符串可以按字典序比较（两者长度相同）。
+	# H7：dynsym 的 st_value 必须是**虚拟地址**（>= 所属节的 sh_addr），不能是段内偏移。\
+	# 定宽十六进制字符串可以按字典序比较（两者长度相同）。\
 	data_addr=$$(readelf -SW build/libshared/lib_math.so 2>/dev/null | awk '$$3==".data"{print $$5}'); \
 	smallest=$$(readelf -sW --dyn-syms build/libshared/lib_math.so 2>/dev/null | awk '$$7=="3" && $$4!="SECTION"{print $$2}' | sort | head -1); \
 	awk -v a="$$data_addr" -v b="$$smallest" 'BEGIN{exit !(b >= a)}' \

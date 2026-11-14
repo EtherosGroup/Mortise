@@ -1,0 +1,11 @@
+/* 嵌套泛型实例的**依赖库**：导出 Box<T>，并显式补充 Box<s32> 实例 */
+package demo.lib;
+library namespace gnestb;
+
+public class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public s32 tag() { return 100; }
+}
+
+instance Box<s32>;

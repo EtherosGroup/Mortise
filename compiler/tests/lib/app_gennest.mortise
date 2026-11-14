@@ -1,0 +1,9 @@
+/* 消费方：`Holder<Box<s32>>` 由库 A 预编译 ⇒ 可直接使用。期望 exit 100 */
+package demo.lib;
+import demo.lib.gnesta::*;
+import demo.lib.gnestb::*;
+
+s32 main(char** args) {
+    Holder<Box<s32>> h = new Holder<Box<s32>>(new Box<s32>(3));
+    return h.v.tag();
+}

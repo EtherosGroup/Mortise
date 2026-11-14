@@ -1,0 +1,10 @@
+/* 实现库：跨库实现子接口 I2，**不**导入祖先接口 I1（祖先方法 f 也要能覆写） */
+package demo.lib;
+library namespace ifimpl;
+import demo.lib.ifchild::I2;
+
+public class ImplI implements I2 {
+    public ImplI() { }
+    public override I2::f s32 f() { return 4; }
+    public override I2::g s32 g() { return 5; }
+}

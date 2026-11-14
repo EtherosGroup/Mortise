@@ -1,0 +1,6 @@
+/* 子接口库：跨库继承父接口库的 I1（编译时给 --lib 父接口库） */
+package demo.lib;
+library namespace ifchild;
+import demo.lib.ifparent::I1;
+
+public interface I2 extends I1 { s32 g(); }

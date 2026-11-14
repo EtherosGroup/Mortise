@@ -7,6 +7,9 @@ compiler/build/
 *.elf
 *.s
 *.out
+# 手写汇编夹具是**测试输入**，不能当作临时产物忽略（干净 clone 的 make test-asm 需要它们）
+!compiler/tests/asm/*.s
+!compiler/tests/lib/*.s
 
 # 编辑器 / 系统
 .DS_Store

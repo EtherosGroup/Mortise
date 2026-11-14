@@ -1,0 +1,5 @@
+/* 父接口库（跨库接口继承的基库） */
+package demo.lib;
+library namespace ifparent;
+
+public interface I1 { s32 f(); }

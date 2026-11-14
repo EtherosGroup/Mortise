@@ -150,22 +150,25 @@ static int add_sconst(const char *raw)
 /* ---------- 泛型实例化（单态化） ---------- */
 static struct mc_class *find_mc_class(const char *name);
 static const struct mc_type *arg_type(const struct mc_param *pa);
+static void mangle_ident_into(const struct mc_type *t, char *buf, int n);
 /* 类型 → 唯一名字（用于泛型类特化后的类名与类型解析） */
 static void mangle_type_into(const struct mc_type *t, char *buf, int n)
 {
     if (!t) { snprintf(buf, n, "void"); return; }
     if (t->tkind == MT_PRIMARY) {
-        /* 元数据里的类型名必须保持**源码名**：导入方在库内部按源码名把类解析成指针
-         * （`lib.c` 的 stamp_ext_type）。泛型实例键要用类身份，走 mangle_ident_into */
-        snprintf(buf, n, "%s", t->name ? t->name : "?");
         if (t->generics) {
-            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
-                char tmp[256];
-                mangle_type_into(arg_type((struct mc_param *)a), tmp, sizeof tmp);
-                strncat(buf, "$", (size_t)n - strlen(buf) - 1);
-                strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
-            }
+            /* 泛型实例：必须与**发射的类名 / 元数据 `cls` 名**同一个键（类实参用类身份）
+             * 只按「源码名 + 实参」拼会在类实参时与 cls 名不一致 —— 导入方
+             * lib.c 的 stamp_ext_type 解析不到 → 类型被 is_error_type 短路、检查整体放行 */
+            if (t->resolved && t->resolved->base.is_external && !t->resolved->generics &&
+                t->resolved->name)
+                snprintf(buf, n, "%s", t->resolved->name);   /* 依赖库已预编译实例：用其元数据名 */
+            else
+                mangle_ident_into(t, buf, n);
+            return;
         }
+        /* 非泛型叶子类：保持**源码名** —— 导入方按源码名在本库 decls 里解析（stamp_ext_type） */
+        snprintf(buf, n, "%s", t->name ? t->name : "?");
     } else {
         char tmp[256];
         mangle_type_into(t->elem, tmp, sizeof tmp);
@@ -783,6 +786,7 @@ static const char *mc_key(const struct mc_class *c) { return c ? (c->symname ? c
 static const char *mc_parent_key(const struct mc_class *c)
 {
     if (!c || !c->parent) return NULL;
+    if (c->parent_ambiguous) return NULL;   /* 依赖闭包内同名多义：禁止按名回退绑错父类 */
     if (c->parent_resolved && c->parent_resolved->symname) return c->parent_resolved->symname;
     return c->parent;
 }
@@ -1269,7 +1273,7 @@ static void build_vtables(void)
 /* 元数据给的字段偏移/大小与虚表槽位是库编译时的**最终结果**，必须原样采用：
  * 本地按字段类型重算布局（build_class_layout）会与库不一致 → 字段读写错位、槽号错
  * 外部类只进 g_ext_classes（不发射），供 find_class / find_vslot / 分配大小查询使用 */
-struct cg_extpair { struct cg_class *cg; struct mc_class *mc; int merged; struct cg_extpair *next; };
+struct cg_extpair { struct cg_class *cg; struct mc_class *mc; int merged; int iface_merged; struct cg_extpair *next; };
 static struct cg_extpair *g_extpairs = NULL;
 
 static void ext_add_field(struct cg_class *cg, const char *name, int off, int sz, const char *tname, int is_array,
@@ -1367,6 +1371,38 @@ static void collect_external_classes(void)
             for (struct cg_vmethod *vm = base->vmethods; vm; vm = vm->next)
                 if (!ext_has_vmethod(p->cg, vm->name)) ext_add_vmethod(p->cg, vm->name, vm->slot, vm->def_class, vm->impl_name);
             p->merged = 1;
+            progress = 1;
+        }
+        if (!progress) break;
+    }
+    /* 合并**父接口**（`implements` 列表，外部接口之间的继承在元数据里是 `impl` 行）：
+     * 通过派生接口类型调用继承方法时，槽号必须与库一致。同样用不动点先并祖父接口 */
+    for (int pass = 0; pass < 64; pass++) {
+        int progress = 0;
+        for (struct cg_extpair *p = g_extpairs; p; p = p->next) {
+            if (!p->cg->is_interface || p->iface_merged) continue;
+            int pending = 0;
+            for (const struct mc_node *im = p->mc->implements; im; im = im->next) {
+                const struct mc_class *ic = (im->kind == MCN_IDENT)
+                                          ? ((const struct mc_ident *)im)->iface_resolved : NULL;
+                if (!ic) continue;
+                struct cg_class *icg = find_class(ic->symname ? ic->symname : ic->name);
+                if (!icg) continue;
+                for (struct cg_extpair *q = g_extpairs; q; q = q->next)
+                    if (q->cg == icg && q->cg->is_interface && !q->iface_merged) { pending = 1; break; }
+            }
+            if (pending) continue;
+            for (const struct mc_node *im = p->mc->implements; im; im = im->next) {
+                const struct mc_class *ic = (im->kind == MCN_IDENT)
+                                          ? ((const struct mc_ident *)im)->iface_resolved : NULL;
+                if (!ic) continue;
+                struct cg_class *icg = find_class(ic->symname ? ic->symname : ic->name);
+                if (!icg) continue;
+                for (struct cg_vmethod *vm = icg->vmethods; vm; vm = vm->next)
+                    if (!ext_has_vmethod(p->cg, vm->name))
+                        ext_add_vmethod(p->cg, vm->name, vm->slot, vm->def_class, vm->impl_name);
+            }
+            p->iface_merged = 1;
             progress = 1;
         }
         if (!progress) break;
@@ -4101,12 +4137,43 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 struct cg_class *mcl = mcls ? find_class(mcls) : NULL;
                 int slot = mcl ? find_vslot(mcl, m->name) : -1;
                 if (m->obj->kind == MCN_SUPER) {
-                    /* `super.method()`：静态调用父类实现（不走虚表；会分派到覆写版本） */
+                    /* `super.method()`：静态调用父类实现（不走虚表；会分派到覆写版本）
+                     * 方法可能声明在**祖父类**（父类未覆写）→ 沿父链找声明它的类，
+                     * 用该类的符号名发调用（旧实现只取直接父类 ⇒ undefined symbol） */
                     struct cg_var *tv = find_var(f, "this");
                     struct mc_class *tc = tv && tv->type_name ? find_mc_class(tv->type_name) : NULL;
                     const char *pc = mc_parent_key(tc);
-                    if (pc) bfmt(b, "    call %s_%s\n", csym(pc), m->name);
-                    else bfmt(b, "    call %s\n", m->name);
+                    struct mc_class *decl_cls = NULL;
+                    const char *decl_name = m->name;
+                    for (struct mc_class *w = pc ? find_mc_class(pc) : NULL; w;) {
+                        for (const struct mc_node *mm = w->members; mm; mm = mm->next) {
+                            if (mm->kind == MCN_METHOD) {
+                                const struct mc_member *mf = (const struct mc_member *)mm;
+                                if (mf->name && strcmp(mf->name, m->name) == 0 && !mf->is_abstract) {
+                                    decl_cls = w; decl_name = mf->name; break;
+                                }
+                            } else if (mm->kind == MCN_OVERRIDE) {
+                                const struct mc_override *ov = (const struct mc_override *)mm;
+                                if (ov->iface_method && strcmp(ov->iface_method, m->name) == 0 &&
+                                    ov->name) {
+                                    decl_cls = w; decl_name = ov->name; break;
+                                }
+                            }
+                        }
+                        if (decl_cls) break;
+                        const char *wk = mc_parent_key(w);
+                        struct mc_class *nxt = wk ? find_mc_class(wk) : NULL;
+                        if (!nxt || nxt == w) break;
+                        w = nxt;
+                    }
+                    if (decl_cls) {
+                        const char *dk = decl_cls->symname ? decl_cls->symname : decl_cls->name;
+                        bfmt(b, "    call %s_%s\n", csym(dk), decl_name);
+                    } else if (pc) {
+                        bfmt(b, "    call %s_%s\n", csym(pc), m->name);
+                    } else {
+                        bfmt(b, "    call %s\n", m->name);
+                    }
                 } else if (slot >= 0) {
                     braw(b, "    mov rax, [rdi]\n");
                     bfmt(b, "    mov rax, [rax + %d]\n", (slot + 2) * 8);   /* +2：头部是父类指针 + implements 列表指针 */
@@ -5887,10 +5954,13 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
     meta_emit_line(b, "dep runtime");
     /* 依赖清单（规范 15.4.4）：本库编译时用 `--lib` 引入的**其他库**的规范路径（按加载顺序），
      * 供导入方**传递解析** —— 应用只给 `--lib A`，编译器能顺着 A 的 dep 行把 B 也读进来
+     * 只写**直接依赖**：传递依赖由各库自己的 dep 行递归解析（全量写会让消费方
+     * 按依赖距离解析同名父类/接口时失去「直接/传递」的区分）
      * （`path` 行是库自己的身份；`dep` 是它依赖谁。） */
     for (int li = 0; li < mc_lib_count(); li++) {
         const char *dp = mc_lib_path_of(li);
         if (!dp) continue;
+        if (!mc_lib_is_direct(li)) continue;
         snprintf(line, sizeof line, "dep %s", dp);
         meta_emit_line(b, line);
     }

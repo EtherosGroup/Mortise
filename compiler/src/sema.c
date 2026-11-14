@@ -353,6 +353,18 @@ static int is_subclass(struct mc_sema *s, const char *sub, const char *base);
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface);
 static struct mc_sym *find_sym(struct mc_scope *s, const char *name);
 static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const char *name, int *not_visible);
+/* 父链上是否有「依赖闭包内同名多义」的跨库父类：给成员查找失败的诊断加可操作提示 */
+static const char *parent_ambiguity_hint(const struct mc_class *c)
+{
+    for (int d = 0; c && d < 64; d++) {
+        if (c->parent_ambiguous)
+            return " (a base class name is ambiguous across the loaded libraries: "
+                   "import the providing library's namespace explicitly, or link only the library that declares it)";
+        c = c->parent_resolved;
+    }
+    return "";
+}
+
 static struct mc_sym *class_sym_of_type(struct mc_sema *s, const struct mc_type *t);
 static const char *ns_qual_of(const struct mc_node *obj);
 
@@ -368,6 +380,9 @@ static struct mc_class *class_parent(struct mc_sema *s, const struct mc_class *c
      * 命中；只在**成功**时写缓存，未解析到（跨库父类等）保持 NULL 以便后续
      * 由 collect_external_classes / 盖章流程补上 */
     if (c->parent_resolved) return (struct mc_class *)c->parent_resolved;
+    /* 跨库父类在依赖闭包内同名多义（lib.c 已判定）：**不能**再按源码名回退 ——
+     * 消费方 import 了同名类之一时会把父类静默绑到错误的类上（复核 F3） */
+    if (c->base.is_external && c->parent_ambiguous) return NULL;
     struct mc_sym *y;
     if (c->parent_ns) {
         int nv = 0;
@@ -385,6 +400,9 @@ static struct mc_class *class_of_iface_ref(struct mc_sema *s, const struct mc_no
 {
     if (!im || im->kind != MCN_IDENT) return NULL;
     const struct mc_ident *id = (const struct mc_ident *)im;
+    /* 已盖章（本单元 stamp_super_refs / 跨库 lib.c 的 impl 解析）→ 直接用它：
+     * 祖先接口不可见时按名字重新解析会断链（回归） */
+    if (id->iface_resolved) return (struct mc_class *)id->iface_resolved;
     struct mc_sym *y;
     if (id->ns_qual) {
         int nv = 0;
@@ -1332,6 +1350,17 @@ static struct mc_class *find_class_by_name(struct mc_sema *s, const char *name)
     return NULL;
 }
 
+/* 按**限定符号名**查外部类：两个库各导出同名泛型类时，裸名键（`Box$s32`）会歧义，
+ * 而符号名（`demo$aa$aalib$Box$s32`）唯一 */
+static struct mc_class *find_class_by_symname(struct mc_sema *s, const char *sym)
+{
+    if (!sym) return NULL;
+    for (struct mc_sym *y = s->global->syms; y; y = y->next)
+        if (y->kind == SYM_CLASS && y->symname && strcmp(y->symname, sym) == 0)
+            return (struct mc_class *)y->node;
+    return NULL;
+}
+
 /* 泛型实例化键：用于消费侧在库元数据里查找**已预编译**的实例化
  *
  * 命名规则必须与**生产侧构造实例类名**的那条路径一致 —— 即 `codegen.c` 的
@@ -1359,10 +1388,21 @@ static int generic_nest_depth(const struct mc_type *t)
     return best + 1;
 }
 
-static void mangle_inst_key(const struct mc_type *t, char *buf, int n)
+/* home = 产出「外层实例」的库规范路径：嵌套实参的实例键规则取决于它**在产出库里是本地实例
+ * 还是依赖库实例**（生产侧 mangle_ident_into 分别拼源码名 / 完整符号名）。同一库判定用
+ * 外部类的 `base.src_file`（lib.c 把它设为库规范路径） */
+static void mangle_inst_key(const struct mc_type *t, char *buf, int n, int depth, const char *home)
 {
     if (!t) { snprintf(buf, n, "void"); return; }
     if (t->tkind == MT_PRIMARY) {
+        /* 嵌套在实参里的「**依赖库**已预编译实例」：生产侧直接用它的完整符号名（不再拼实参） */
+        if (depth > 0 && t->generics && t->resolved && t->resolved->base.is_external &&
+            !t->resolved->generics && t->resolved->symname &&
+            (!home || !t->resolved->base.src_file ||
+             strcmp(t->resolved->base.src_file, home) != 0)) {
+            snprintf(buf, n, "%s", t->resolved->symname);
+            return;
+        }
         /* 类实参用**限定身份**（与生产侧 mangle_ident_into 一致）；泛型实例本身仍用源码名，
          * 其类型实参在下面递归处理 */
         const char *base = (!t->generics && t->resolved && t->resolved->symname)
@@ -1372,13 +1412,13 @@ static void mangle_inst_key(const struct mc_type *t, char *buf, int n)
         if (t->generics)
             for (const struct mc_node *a = t->generics->params; a; a = a->next) {
                 char tmp[256];
-                mangle_inst_key(((const struct mc_param *)a)->type, tmp, sizeof tmp);
+                mangle_inst_key(((const struct mc_param *)a)->type, tmp, sizeof tmp, depth + 1, home);
                 strncat(buf, "$", (size_t)n - strlen(buf) - 1);
                 strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
             }
     } else {
         char tmp[256];
-        mangle_inst_key(t->elem, tmp, sizeof tmp);
+        mangle_inst_key(t->elem, tmp, sizeof tmp, depth + 1, home);
         const char *pfx = t->tkind == MT_ARRAY ? "A" : (t->tkind == MT_PTR ? "P" : "R");
         snprintf(buf, n, "%s", pfx);
         strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
@@ -2491,13 +2531,15 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             if (!mb) {
                 if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
                                      m->name, cls->name, member_vis_hint(s, cls, m->name));
-                else sema_err(s, n->loc, "class '%s' has no member '%s'", cls->name, m->name);
+                else sema_err(s, n->loc, "class '%s' has no member '%s'%s", cls->name, m->name,
+                              parent_ambiguity_hint(cls));
                 return NULL;
             }
             { char path[256];                                       /* 重新赋值该字段 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
             if (cls_member_is_method(mb))
-                sema_err(s, n->loc, "class '%s' has no field '%s'", cls->name, m->name);
+                sema_err(s, n->loc, "class '%s' has no field '%s'%s", cls->name, m->name,
+                         parent_ambiguity_hint(cls));
             /* 泛型实例的字段类型要做**类型参数替换**（`Pair<s32, s32> p; p.a = 5` 的目标类型是 s32） */
             {
                 struct mc_type *ft = cls_member_type(mb);
@@ -2629,8 +2671,21 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                         /* 先看库里是否**已预编译**该实例化：元数据里有 `cls …Holder$As32`
                          * （字段类型已按实参替换），直接取用即可，无需库带泛型源码 */
                         char ikey[512];
-                        mangle_inst_key(t, ikey, sizeof ikey);
+                        mangle_inst_key(t, ikey, sizeof ikey, 0, gc->base.src_file);
                         struct mc_class *inst = find_class_by_name(s, ikey);
+                        if (!inst && gc->symname) {
+                            /* 裸名键歧义（两个库导出同名泛型类）⇒ 模板符号名 + 实参身份的键唯一 */
+                            char qkey[1024];
+                            snprintf(qkey, sizeof qkey, "%s", gc->symname);
+                            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+                                char tmp[256];
+                                mangle_inst_key(((const struct mc_param *)a)->type, tmp, sizeof tmp, 1,
+                                                gc->base.src_file);
+                                strncat(qkey, "$", sizeof qkey - strlen(qkey) - 1);
+                                strncat(qkey, tmp, sizeof qkey - strlen(qkey) - 1);
+                            }
+                            inst = find_class_by_symname(s, qkey);
+                        }
                         if (inst) { t->resolved = inst; return; }
                     }
                     if (gc->base.is_external)
@@ -2949,7 +3004,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 sema_err(s, fn->loc, "method '%s' of class '%s' is not accessible from this file%s",
                          m->name, cls->name, member_vis_hint(s, cls, m->name));
             else
-                sema_err(s, fn->loc, "class '%s' has no method '%s'", cls->name, m->name);
+                sema_err(s, fn->loc, "class '%s' has no method '%s'%s", cls->name, m->name,
+                         parent_ambiguity_hint(cls));
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
@@ -3443,12 +3499,14 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!mb) {
                 if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
                                      m->name, cls->name, member_vis_hint(s, cls, m->name));
-                else sema_err(s, n->loc, "class '%s' has no member '%s'", cls->name, m->name);
+                else sema_err(s, n->loc, "class '%s' has no member '%s'%s", cls->name, m->name,
+                              parent_ambiguity_hint(cls));
                 return NULL;
             }
             check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
             if (cls_member_is_method(mb))
-                sema_err(s, n->loc, "class '%s' has no field '%s'", cls->name, m->name);
+                sema_err(s, n->loc, "class '%s' has no field '%s'%s", cls->name, m->name,
+                         parent_ambiguity_hint(cls));
             /* 泛型实例的字段类型要做**类型参数替换**（旧实现直接返回 `A`/`B` →
              * `Pair<s32, s32> p = ...; p.a + p.b` 被判成「非数值操作数」） */
             {
@@ -5399,7 +5457,9 @@ static void check_top(struct mc_sema *s, const struct mc_node *root)
                 resolve_type(s, ins->type);
                 if (s->errors != before) break;   /* 未知类型 / 缺实参 / 实参过多 / 上界不满足：已报 */
                 struct mc_type *t = ins->type;
-                if (!t || t->tkind != MT_PRIMARY || !t->generics || !t->resolved || !t->resolved->generics)
+                /* 判据是「类型**实参**存在且已解析到类」：外部模板 + 依赖库已预编译的实例时
+                 * resolve_type 会把 resolved 指向实例类（无 generics 表），不能因此判非泛型 */
+                if (!t || t->tkind != MT_PRIMARY || !t->generics || !t->resolved)
                     sema_err(s, it->loc, "'%s' is not a generic class", type_str(t));
                 break;
             }

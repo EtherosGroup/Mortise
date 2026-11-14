@@ -269,6 +269,7 @@ static int load_one(const char *file, const char **libdirs, int nlibdirs, int de
         return -1;
     }
     if (mc_lib_count() == before) return 0;   /* 已加载过（去重） */
+    if (depth == 0) mc_lib_mark_direct(mc_lib_count() - 1);   /* --lib / 自动发现 = 直接依赖 */
     if (depth >= 32) {
         fprintf(stderr, "error: library dependency chain too deep (>= 32) at '%s'\n", file);
         return -1;

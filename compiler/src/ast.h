@@ -177,6 +177,9 @@ struct mc_class {
     char *parent;                 /* extends 基类名（限定写法时只存末段名） */
     char *parent_ns;              /* `extends ns::Base` 的命名空间限定段（无则 NULL） */
     const struct mc_class *parent_resolved;  /* sema 解析出的基类声明（codegen 用它，不按名猜） */
+    /* 跨库父类在**依赖闭包内同名多义**时的标记：置位后禁止 sema 按名回退（会绑到错误父类），
+     * 使用该类的继承成员时报错（复核 F3） */
+    int parent_ambiguous;
     struct mc_node *implements;   /* implements 接口类名列表（mc_ident 链） */
     struct mc_node *annot_uses;
     struct mc_node *members;              /* 成员列表 */
