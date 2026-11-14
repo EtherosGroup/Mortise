@@ -6303,6 +6303,21 @@ static void emit_runtime(struct buf *b)
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_null\n");
     braw(b, "    lea rax, [rdi - 8]\n");
+    /* 重复释放检测：块已在空闲链上 → 显式退出 138（此前会被静默再插入 LIFO 链，
+     * 造成同一块被分配两次/空闲链损坏；起把重复释放变成可断言的失败） */
+    braw(b, "    mov rcx, [rip + __free_head]\n");
+    braw(b, ".Lfree_dup_scan:\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lfree_push\n");
+    braw(b, "    cmp rcx, rax\n");
+    braw(b, "    je .Lfree_dup\n");
+    braw(b, "    mov rcx, [rcx + 8]\n");
+    braw(b, "    jmp .Lfree_dup_scan\n");
+    braw(b, ".Lfree_dup:\n");
+    braw(b, "    mov edi, 138\n");
+    braw(b, "    mov eax, 60\n");
+    braw(b, "    syscall\n");
+    braw(b, ".Lfree_push:\n");
     braw(b, "    mov rcx, [rip + __free_head]\n");
     braw(b, "    mov [rax + 8], rcx\n");
     braw(b, "    mov [rip + __free_head], rax\n");

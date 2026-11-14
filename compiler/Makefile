@@ -1083,6 +1083,13 @@ test-cli: $(BIN)
 	  chmod +x build/warn/hs2.elf; ./build/warn/hs2.elf; goth2=$$?; \
 	  [ "$$goth2" = "0" ] && echo "PASS(cli): --heap-size 放大后 2MB 分配成功" \
 	    || { echo "FAIL(cli): --heap-size 分配 exit $$goth2（期望 0）"; fail=1; }; \
+	# ---- 重复释放检测（第 550 轮） ---- \
+	  printf 'package t.df;\ns32 main() { u8* p = memory::alloc(8); memory::free(p); memory::free(p); return 0; }\n' > build/warn/df.mortise; \
+	  $(BIN) --elf build/warn/df.mortise -o build/warn/df.elf \
+	    || { echo "FAIL(cli): 重复释放夹具编译"; fail=1; }; \
+	  chmod +x build/warn/df.elf; ./build/warn/df.elf >/dev/null 2>&1; gotdf=$$?; \
+	  [ "$$gotdf" = "138" ] && echo "PASS(cli): 重复 memory::free 被运行期检出（exit 138）" \
+	    || { echo "FAIL(cli): 重复释放 exit $$gotdf（期望 138）"; fail=1; }; \
 	# ---- 宿主 argv 与嵌套指针下标（第 544 轮） ---- \
 	  mkdir -p build/argv; \
 	  printf 'package t.argv;\ns32 main(char** args) {\n    if (args == null) return 7;\n    if (args[0] == null) return 8;\n    if (args[1] == null) return 9;\n    if (args[1][0] != 104) return 10;\n    if (args[2] != null) return 11;\n    return 0;\n}\n' > build/argv/app.mortise; \
