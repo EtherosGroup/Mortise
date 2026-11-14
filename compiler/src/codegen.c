@@ -161,8 +161,10 @@ static void mangle_type_into(const struct mc_type *t, char *buf, int n)
              * 只按「源码名 + 实参」拼会在类实参时与 cls 名不一致 —— 导入方
              * lib.c 的 stamp_ext_type 解析不到 → 类型被 is_error_type 短路、检查整体放行 */
             if (t->resolved && t->resolved->base.is_external && !t->resolved->generics &&
-                t->resolved->name)
-                snprintf(buf, n, "%s", t->resolved->name);   /* 依赖库已预编译实例：用其元数据名 */
+                t->resolved->symname)
+                /* 依赖库已预编译实例：用**限定符号名**（多个库有同名 `Box$s32` 时元数据名会歧义；
+                 * 读取方 lib.c 的跨库类型解析按名字→符号名两次查找，符号名唯一） */
+                snprintf(buf, n, "%s", t->resolved->symname);
             else
                 mangle_ident_into(t, buf, n);
             return;
@@ -5937,13 +5939,44 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
      * path = 各声明共同的 pkg.ns；unit = 源文件名 */
     {
         const char *fpkg = NULL, *fns = NULL, *file = NULL;
+        char pkg_fb[512], ns_fb[256];
+        pkg_fb[0] = 0;
+        ns_fb[0] = 0;
         for (const struct mc_node *n = root; n; n = n->next) {
             const char *p = NULL, *q = NULL;
+            if (!file && n->src_file) file = n->src_file;
             if (n->kind == MCN_CLASS) { p = ((struct mc_class *)n)->decl_pkg; q = ((struct mc_class *)n)->decl_ns; }
             else if (n->kind == MCN_METHOD) { p = ((struct mc_member *)n)->decl_pkg; q = ((struct mc_member *)n)->decl_ns; }
+            /* 注解声明也是库导出项（`ann` 行）：只含注解的库同样必须有 path/unit
+             * （缺了会让 `--lib <pkg>.<ns>` 找不到、源码自动并入去重失效） */
+            else if (n->kind == MCN_ANNOT_DECL) { p = ((struct mc_annot_decl *)n)->decl_pkg; q = ((struct mc_annot_decl *)n)->decl_ns; }
+            else if (n->kind == MCN_PACKAGE) {
+                if (!pkg_fb[0]) {
+                    const struct mc_lexpath *lp = (const struct mc_lexpath *)n;
+                    size_t off = 0;
+                    for (int i = 0; i < lp->nsegs && off + 2 < sizeof pkg_fb; i++)
+                        off += (size_t)snprintf(pkg_fb + off, sizeof pkg_fb - off, "%s%s",
+                                                i ? "." : "", lp->segs[i]);
+                }
+                continue;
+            }
+            else if (n->kind == MCN_NAMESPACE || n->kind == MCN_LIBRARY) {
+                /* 兜底材料：没有任何类/函数/注解声明时，用文件自己的 namespace 声明 */
+                if (!ns_fb[0]) {
+                    const char *nm = (n->kind == MCN_NAMESPACE)
+                                   ? ((const struct mc_ident *)n)->name
+                                   : (((const struct mc_lexpath *)n)->nsegs > 0
+                                      ? ((const struct mc_lexpath *)n)->segs[0] : NULL);
+                    if (nm) snprintf(ns_fb, sizeof ns_fb, "%s", nm);
+                }
+                continue;
+            }
             else continue;
-            if (!file) file = n->src_file;
             if (q && !fns) { fns = q; fpkg = p; }
+        }
+        if (!fns && ns_fb[0]) {
+            fns = ns_fb;
+            if (!fpkg && pkg_fb[0]) fpkg = pkg_fb;
         }
         if (fns) snprintf(line, sizeof line, "path %s%s%s", fpkg ? fpkg : "", fpkg ? "." : "", fns);
         else snprintf(line, sizeof line, "path -");

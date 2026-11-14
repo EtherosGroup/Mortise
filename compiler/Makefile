@@ -484,6 +484,69 @@ test-lib: $(BIN)
 	    if [ "$$gotgn" = "$$wantgn" ]; then echo "PASS(lib): 嵌套实参为依赖库预编译实例的实例可复用（exit $$gotgn）"; \
 	    else echo "FAIL(lib): 嵌套泛型实例 exit $$gotgn, want $$wantgn"; fail=1; fi; \
 	  fi; \
+	  # ---- 跨库同名类的**签名类型**按声明库的依赖闭包解析（与 --lib 顺序无关） ---- \
+	  mkdir -p build/libtyperr; \
+	  printf 'package pa;\nlibrary namespace la;\npublic class Foo { public s32 x; public Foo() { this.x = 1; } public s32 g() { return 1; } }\n' > build/libtyperr/a.mortise; \
+	  $(BIN) --obj build/libtyperr/a.mortise -o build/libtyperr/a.o || { echo "FAIL(lib): 签名类型解析用例库 A 构建"; fail=1; }; \
+	  printf 'package pb;\nlibrary namespace lb;\npublic class Foo { public s32 x; public Foo() { this.x = 2; } public s32 g() { return 2; } }\n' > build/libtyperr/b.mortise; \
+	  $(BIN) --obj build/libtyperr/b.mortise -o build/libtyperr/b.o || { echo "FAIL(lib): 签名类型解析用例库 B 构建"; fail=1; }; \
+	  printf 'package pc;\nlibrary namespace lc;\nimport pa.la::*;\npublic class Holder { public Foo f; public Holder() { this.f = new Foo(); } public Foo get() { return this.f; } }\npublic s32 take(Foo v) { return v.g(); }\n' > build/libtyperr/c.mortise; \
+	  $(BIN) --obj --lib build/libtyperr/a.o build/libtyperr/c.mortise -o build/libtyperr/c.o || { echo "FAIL(lib): 签名类型解析用例库 C 构建"; fail=1; }; \
+	  printf 'package pd;\nlibrary namespace ld;\nimport pb.lb::*;\ns32 useb() { Foo f = new Foo(); return f.g(); }\n' > build/libtyperr/d.mortise; \
+	  $(BIN) --obj --lib build/libtyperr/b.o build/libtyperr/d.mortise -o build/libtyperr/d.o || { echo "FAIL(lib): 签名类型解析用例库 D 构建"; fail=1; }; \
+	  printf 'package app2;\nimport pa.la::*;\nimport pc.lc::*;\ns32 main() { Foo x = new Foo(); return take(x); }\n' > build/libtyperr/app2.mortise; \
+	  $(BIN) --check --lib build/libtyperr/c.o --lib build/libtyperr/a.o --lib build/libtyperr/b.o build/libtyperr/app2.mortise 2>&1 | grep -q 'semantic check passed' \
+	    && echo "PASS(lib): 同名跨库签名类型按依赖闭包解析（顺序一）" \
+	    || { echo "FAIL(lib): 同名跨库签名类型（顺序一）解析失败"; fail=1; }; \
+	  $(BIN) --check --lib build/libtyperr/d.o --lib build/libtyperr/c.o --lib build/libtyperr/a.o build/libtyperr/app2.mortise 2>&1 | grep -q 'semantic check passed' \
+	    && echo "PASS(lib): 同名跨库签名类型按依赖闭包解析（顺序二，旧版按加载顺序误绑）" \
+	    || { echo "FAIL(lib): 同名跨库签名类型（顺序二）被加载顺序影响"; fail=1; }; \
+	  # ---- 仅含注解声明的库：元数据 path/unit 必须正常（否则按路径 --lib 找不到、去重失效） ---- \
+	  mkdir -p build/libannsolo/dir; \
+	  printf 'package ps2;\nlibrary namespace lsa;\npublic annotation Marked { char[] tag = ""; s32 n = 1; }\n' > build/libannsolo/annsolo.mortise; \
+	  $(BIN) --obj build/libannsolo/annsolo.mortise -o build/libannsolo/annsolo.o || { echo "FAIL(lib): 注解库构建"; fail=1; }; \
+	  readelf -p .mortise build/libannsolo/annsolo.o 2>/dev/null | grep -q 'path ps2.lsa' \
+	    && echo "PASS(lib): 仅注解声明的库元数据 path/unit 正常" \
+	    || { echo "FAIL(lib): 仅注解声明的库元数据缺 path"; fail=1; }; \
+	  cp build/libannsolo/annsolo.o build/libannsolo/dir/x.o; \
+	  printf 'package app3;\nimport ps2.lsa::*;\n@Marked(tag="x", n=2) class CA { public s32 v; }\ns32 main() { return 0; }\n' > build/libannsolo/app.mortise; \
+	  $(BIN) --check --lib ps2.lsa --libdir build/libannsolo/dir build/libannsolo/app.mortise 2>&1 | grep -q 'semantic check passed' \
+	    && echo "PASS(lib): 注解库可按元数据路径（--lib 名字形式）找到" \
+	    || { echo "FAIL(lib): 注解库按路径找不到"; fail=1; }; \
+	  cp build/libannsolo/annsolo.mortise build/libannsolo/ 2>/dev/null; \
+	  $(BIN) --check --lib build/libannsolo/annsolo.o build/libannsolo/app.mortise 2>&1 | grep -q 'semantic check passed' \
+	    && echo "PASS(lib): 源码自动并入与显式 --lib 按规范路径去重（注解库）" \
+	    || { echo "FAIL(lib): 注解库源码/对象双载未去重"; fail=1; }; \
+	  # ---- 真歧义：两个**直接依赖**库各导出同名类 → 父类解析置歧义、按名回退被禁止 ----\
+	  mkdir -p build/libamb2/a build/libamb2/b build/libamb2/k; \
+	  printf 'package demo.amb2a;\nlibrary namespace amb2a;\npublic class Dup { public s32 a; public Dup() { this.a = 1; } }\n' > build/libamb2/a/liba.mortise; \
+	  $(BIN) --obj build/libamb2/a/liba.mortise -o build/libamb2/a/liba.o || { echo "FAIL(lib): 真歧义用例库 A 构建"; fail=1; }; \
+	  printf 'package demo.amb2b;\nlibrary namespace amb2b;\npublic class Dup { public s32 b; public Dup() { this.b = 2; } }\n' > build/libamb2/b/libb.mortise; \
+	  $(BIN) --obj build/libamb2/b/libb.mortise -o build/libamb2/b/libb.o || { echo "FAIL(lib): 真歧义用例库 B 构建"; fail=1; }; \
+	  printf 'package demo.amb2k;\nlibrary namespace amb2k;\nimport demo.amb2a.amb2a::*;\npublic class Kid extends Dup { public Kid() { super(); } }\n' > build/libamb2/k/libk.mortise; \
+	  $(BIN) --obj --lib build/libamb2/a/liba.o --lib build/libamb2/b/libb.o build/libamb2/k/libk.mortise -o build/libamb2/k/libk.o \
+	    || { echo "FAIL(lib): 真歧义用例派生库构建"; fail=1; }; \
+	  printf 'package demo.ambapp;\nimport demo.amb2k.amb2k::*;\ns32 main() { Kid k = new Kid(); return k.a; }\n' > build/libamb2/app.mortise; \
+	  $(BIN) --check --lib build/libamb2/k/libk.o --lib build/libamb2/a/liba.o --lib build/libamb2/b/libb.o build/libamb2/app.mortise 2>&1 | grep -q 'ambiguous across the loaded libraries' \
+	    && echo "PASS(lib): 直接依赖库同名父类 → 报歧义且不按名回退（可操作提示）" \
+	    || { echo "FAIL(lib): 同名父类歧义未报/仍按名回退"; fail=1; }; \
+	  # ---- 库签名引用依赖库实例类型：元数据用符号名（两库同名实例不歧义） ----\
+	  mkdir -p build/libmetaamb/a build/libmetaamb/b build/libmetaamb/c; \
+	  printf 'package demo.mb;\nlibrary namespace mbb;\npublic class Box<T> {\n    public T v;\n    public Box(T x) { this.v = x; }\n    public s32 markb() { return 1; }\n}\ninstance Box<s32>;\n' > build/libmetaamb/b/libb.mortise; \
+	  $(BIN) --obj build/libmetaamb/b/libb.mortise -o build/libmetaamb/b/libb.o || { echo "FAIL(lib): 元数据歧义用例依赖库构建"; fail=1; }; \
+	  printf 'package demo.mc;\nlibrary namespace mcc;\npublic class Box<T> {\n    public T v;\n    public T extra;\n    public Box(T x) { this.v = x; this.extra = x; }\n    public s32 markc() { return 2; }\n}\ninstance Box<s32>;\n' > build/libmetaamb/c/libc.mortise; \
+	  $(BIN) --obj build/libmetaamb/c/libc.mortise -o build/libmetaamb/c/libc.o || { echo "FAIL(lib): 元数据歧义用例同名列构建"; fail=1; }; \
+	  printf 'package demo.ma;\nlibrary namespace maa;\nimport demo.mb.mbb::*;\npublic Box<s32> makeBox() { return new Box<s32>(7); }\npublic s32 useIt(Box<s32> b) { return b.markb(); }\n' > build/libmetaamb/a/liba.mortise; \
+	  $(BIN) --obj --lib build/libmetaamb/b/libb.o build/libmetaamb/a/liba.mortise -o build/libmetaamb/a/liba.o || { echo "FAIL(lib): 元数据歧义用例签名库构建"; fail=1; }; \
+	  printf 'package demo.ma;\nimport demo.ma.maa::*;\nimport demo.mb.mbb::*;\ns32 main() {\n    Box<s32> b = makeBox();\n    s32 v = b.v;\n    return useIt(b) + v;\n}\n' > build/libmetaamb/app.mortise; \
+	  $(BIN) --check --lib build/libmetaamb/c/libc.o --lib build/libmetaamb/a/liba.o --libdir build/libmetaamb/b build/libmetaamb/app.mortise 2>&1 | grep -q 'semantic check passed' \
+	    && echo "PASS(lib): 库签名引用依赖库实例类型时元数据用符号名（同名列先加载不歧义）" \
+	    || { echo "FAIL(lib): 依赖库实例类型被同名列抢先解析"; fail=1; }; \
+	  $(BIN) --obj --lib build/libmetaamb/c/libc.o --lib build/libmetaamb/a/liba.o --libdir build/libmetaamb/b build/libmetaamb/app.mortise -o build/libmetaamb/app.o \
+	    && ld -e _start -o build/libmetaamb/app.elf build/libmetaamb/app.o build/libmetaamb/a/liba.o build/libmetaamb/c/libc.o build/libmetaamb/b/libb.o 2>/dev/null \
+	    && ./build/libmetaamb/app.elf; gotma=$$?; \
+	  if [ "$$gotma" = "8" ]; then echo "PASS(lib): 库签名引用依赖库实例类型端到端（exit $$gotma）"; \
+	  else echo "FAIL(lib): 元数据实例类型端到端 exit $$gotma, want 8"; fail=1; fi; \
 	  printf 'package demo.lib;\nlibrary namespace gnestext;\nimport demo.lib.gnestb::*;\ninstance Box<s32>;\npublic s32 use() { return 0; }\n' > build/librev/gnestext.mortise; \
 	  $(BIN) --obj --lib build/librev/gnestb.o build/librev/gnestext.mortise -o build/librev/gnestext.o \
 	    && echo "PASS(lib): 外部模板的已预编译实例可重复声明（instance 幂等）" \
@@ -1144,6 +1207,20 @@ test-lib-shared: $(BIN)
 	  && echo "PASS(libshared): .lib 元数据记录码生选项（cgopt）" || { echo "FAIL(libshared): .lib 缺 cgopt"; fail=1; }; \
 	$(BIN) --check --lib build/libshared/bc.lib tests/lib/app_libmath.mortise 2>&1 | grep -q 'was compiled with --bounds-check' \
 	  && echo "PASS(libshared): .lib 码生选项不一致 → 显式拒绝" || { echo "FAIL(libshared): .lib 选项不一致未拒绝"; fail=1; }; \
+	# ---- ET_DYN 节符号 st_value / 未定义符号去重 ---- \
+	printf 'package demo.elfchk;\nlibrary namespace elfchk;\npublic f64 half(f64 x) { return x * 0.5; }\n' > build/libshared/elfchk.mortise; \
+	$(BIN) --shared build/libshared/elfchk.mortise -o build/libshared/elfchk.lib || { echo "FAIL(libshared): elfchk emit"; fail=1; }; \
+	ra=$$(readelf -SW build/libshared/elfchk.lib 2>/dev/null | awk '$$3==".rodata"{print $$5}'); \
+	sv=$$(readelf -sW build/libshared/elfchk.lib 2>/dev/null | awk '$$4=="SECTION" && $$8==".rodata"{print $$2}'); \
+	if [ -n "$$ra" ] && [ "$$ra" = "$$sv" ]; then echo "PASS(libshared): ET_DYN 节符号 st_value = 节基址（.rela.dyn 目标正确）"; \
+	else echo "FAIL(libshared): ET_DYN 节符号 st_value=$$sv, .rodata sh_addr=$$ra"; fail=1; fi; \
+	cnt=$$(readelf -sW --dyn-syms build/libshared/elfchk.lib 2>/dev/null | grep -c '__cleanup_top'); \
+	[ "$$cnt" = "1" ] && echo "PASS(libshared): 未定义运行时符号在 .dynsym 去重（每符号一条）" \
+	  || { echo "FAIL(libshared): .dynsym 里 __cleanup_top 出现 $$cnt 次"; fail=1; }; \
+	$(BIN) --obj build/libshared/elfchk.mortise -o build/libshared/elfchk.o || { echo "FAIL(libshared): elfchk obj"; fail=1; }; \
+	cnt=$$(readelf -sW build/libshared/elfchk.o 2>/dev/null | grep -c '__cleanup_top'); \
+	[ "$$cnt" = "1" ] && echo "PASS(libshared): 未定义运行时符号在 .symtab 去重（每符号一条）" \
+	  || { echo "FAIL(libshared): .symtab 里 __cleanup_top 出现 $$cnt 次"; fail=1; }; \
 	exit $$fail
 
 # ---- 依赖清单传递解析回归（规范 15.4.4 `dep` 行 / 15.4.2 查找）：应用只给上层库 ----
@@ -1278,6 +1355,23 @@ test-lib-robust: $(BIN)
 	if [ $$rc = 139 ]; then echo "FAIL(librob): 天文数字槽数把编译器打崩（SIGSEGV）"; fail=1; \
 	elif echo "$$out" | grep -q "implausible vtable slot count"; then echo "PASS(librob): 天文数字槽数被拒绝"; \
 	else echo "FAIL(librob): 天文数字槽数未被拒绝：$$out"; fail=1; fi; \
+	out=$$($(BIN) --check --lib build/librobust/badalloc.o build/librobust/app.mortise 2>&1); rc=$$?; \
+	if [ $$rc = 139 ]; then echo "FAIL(librob): 负 alloc 把编译器打崩（SIGSEGV）"; fail=1; \
+	elif echo "$$out" | grep -q "implausible class layout"; then echo "PASS(librob): 负 alloc 被拒绝（否则 __alloc 0 字节 → SIGSEGV）"; \
+	else echo "FAIL(librob): 负 alloc 未被拒绝：$$out"; fail=1; fi; \
+	out=$$($(BIN) --check --lib build/librobust/badfsize.o build/librobust/app.mortise 2>&1); rc=$$?; \
+	if [ $$rc = 139 ]; then echo "FAIL(librob): 天文数字 fsize 把编译器打崩（SIGSEGV）"; fail=1; \
+	elif echo "$$out" | grep -q "implausible class layout"; then echo "PASS(librob): 天文数字 fsize 被拒绝"; \
+	else echo "FAIL(librob): 天文数字 fsize 未被拒绝：$$out"; fail=1; fi; \
+	out=$$($(BIN) --check --lib build/librobust/missing_type.o build/librobust/app.mortise 2>&1); rc=$$?; \
+	if echo "$$out" | grep -q "cannot be resolved"; then echo "PASS(librob): 引用未解析类型的元数据被显式拒绝（不短路类型检查）"; \
+	else echo "FAIL(librob): 未解析类型未被拒绝（rc=$$rc）：$$out"; fail=1; fi; \
+	out=$$($(BIN) --check --lib build/librobust/badsize.o build/librobust/app.mortise 2>&1); rc=$$?; \
+	if echo "$$out" | grep -q "implausible class layout"; then echo "PASS(librob): alloc 与 fsize 不自洽被拒绝（否则写出分配之外）"; \
+	else echo "FAIL(librob): 布局不自洽未被拒绝（rc=$$rc）：$$out"; fail=1; fi; \
+	out=$$($(BIN) --check --lib build/librobust/badslot.o build/librobust/app.mortise 2>&1); rc=$$?; \
+	if echo "$$out" | grep -q "implausible vtable slot"; then echo "PASS(librob): 虚方法槽号超出 vtb 槽数被拒绝（否则虚表越界读）"; \
+	else echo "FAIL(librob): 槽号越界未被拒绝（rc=$$rc）：$$out"; fail=1; fi; \
 	out=$$($(BIN) --check --lib build/librobust/badimpl.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "malformed 'impl'" && echo "PASS(librob): 畸形 impl 行被拒绝" \
 	  || { echo "FAIL(librob): 畸形 impl 行未被发现：$$out"; fail=1; }; \
@@ -1426,6 +1520,17 @@ test-codegen-elf: $(BIN)
 	    else echo "FAIL(cgelf): $$f (exit $$got, want $$want)"; rm -f "$$base.elf"; fail=1; fi; \
 	  else echo "SKIP(cgelf): $$f (no .exit)"; fi; \
 	done; \
+	mkdir -p build/cgelf; \
+	$(BIN) --elf tests/codegen/super_grandparent.mortise -o build/cgelf/symfmt.elf || { echo "FAIL(cgelf): format emit"; fail=1; }; \
+	if readelf -sW build/cgelf/symfmt.elf 2>&1 >/dev/null | grep -q 'local symbol'; then \
+	  echo "FAIL(cgelf): .symtab sh_info 不满足「局部符号在前」约定（readelf 告警）"; fail=1; \
+	else echo "PASS(cgelf): .symtab 局部符号在前（readelf 无告警）"; fi; \
+	readelf -sW build/cgelf/symfmt.elf 2>/dev/null | grep -qE 'FUNC +GLOBAL DEFAULT +[0-9]+ main$$' \
+	  && echo "PASS(cgelf): main 是 STT_FUNC 全局符号" || { echo "FAIL(cgelf): main 不是 FUNC/全局"; fail=1; }; \
+	fg=$$(readelf -sW build/cgelf/symfmt.elf 2>/dev/null | awk '$$5=="GLOBAL"{print $$1; exit}' | tr -d ':'); \
+	si=$$(readelf -SW build/cgelf/symfmt.elf 2>/dev/null | awk '$$3==".symtab"{print $$10}'); \
+	if [ -n "$$fg" ] && [ "$$fg" = "$$si" ]; then echo "PASS(cgelf): .symtab sh_info = 首个全局符号下标（$$si）"; \
+	else echo "FAIL(cgelf): sh_info=$$si, 首个全局符号=$$fg"; fail=1; fi; \
 	exit $$fail
 
 clean:

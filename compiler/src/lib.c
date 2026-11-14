@@ -183,6 +183,7 @@ static struct mc_type *mk_type(enum mc_type_kind k, const char *name, struct mc_
     t->tkind = k;
     t->name = name ? strdup(name) : NULL;
     t->elem = elem;
+    t->from_external = 1;
     return t;
 }
 
@@ -488,11 +489,22 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             c->ckind = strcmp(kind, "interface") == 0 ? MCK_INTERFACE :
                        strcmp(kind, "abstract") == 0 ? MCK_ABSTRACT :
                        strcmp(kind, "enum") == 0 ? MCK_ENUM : MCK_CLASS;
-            c->is_copy = copy ? atoi(copy) : 0;
+            /* 布局字段与 `fld`/`mth`/`vtb` 一样按**不可信输入**校验：负/天文数字会让码生
+             * 分配负字节或写出越界（实测 alloc -8 让 `__alloc` 返回 0 字节块 → 生成程序 SIGSEGV） */
+            int alloc_sz = 0, fields_sz = 0, copy_flag = 0, dtor_flag = 0;
+            if (parse_num(alloc, 0, 1 << 20, &alloc_sz) != 0 ||
+                parse_num(fsize, 0, 1 << 20, &fields_sz) != 0 ||
+                parse_num(copy, 0, 1, &copy_flag) != 0 ||
+                parse_num(dtor, 0, 1, &dtor_flag) != 0) {
+                snprintf(errbuf, errlen, "implausible class layout '%s'/'%s' in 'cls' line",
+                         alloc ? alloc : "-", fsize ? fsize : "-");
+                return -1;
+            }
+            c->is_copy = copy_flag;
             c->parent = (parent && strcmp(parent, "-") != 0) ? strdup(parent) : NULL;
-            c->ext_alloc_size = alloc ? atoi(alloc) : 0;
-            c->ext_fields_size = fsize ? atoi(fsize) : 0;
-            c->ext_has_dtor = dtor ? atoi(dtor) : 0;
+            c->ext_alloc_size = alloc_sz;
+            c->ext_fields_size = fields_sz;
+            c->ext_has_dtor = dtor_flag;
             append_node(&l->decls, &l->decls_tail, (struct mc_node *)c);
             cur_cls = c;
             last_sub = NULL;
@@ -742,46 +754,146 @@ static struct mc_class *find_class_in_closure(struct mc_lib *owner, const char *
     return NULL;
 }
 
-/* 在所有已加载库的 decls 里按名字（后按符号名）找类：类型名跨库解析用 */
-static struct mc_class *find_ext_class_anywhere(const char *name)
-{
-    if (!name) return NULL;
-    for (struct mc_lib *m = g_libs; m; m = m->next)
-        for (struct mc_node *n = m->decls; n; n = n->next)
-            if (n->kind == MCN_CLASS && ((struct mc_class *)n)->name &&
-                strcmp(((struct mc_class *)n)->name, name) == 0)
-                return (struct mc_class *)n;
-    for (struct mc_lib *m = g_libs; m; m = m->next)
-        for (struct mc_node *n = m->decls; n; n = n->next)
-            if (n->kind == MCN_CLASS && ((struct mc_class *)n)->symname &&
-                strcmp(((struct mc_class *)n)->symname, name) == 0)
-                return (struct mc_class *)n;
-    return NULL;
-}
-
-static void link_ext_type(struct mc_type *t)
+/* 把一个签名 / 字段里的类型名解析到**声明库的依赖闭包**里（按依赖距离由近到远；
+ * 同距离同名多义保持未解析）。名字可能是源码名，也可能是「依赖库实例的限定符号名」 */
+static void link_ext_type(struct mc_lib *owner, struct mc_type *t)
 {
     if (!t) return;
     if (t->tkind == MT_PRIMARY) {
-        if (t->name && !t->resolved) t->resolved = find_ext_class_anywhere(t->name);
+        if (t->name && !t->resolved) {
+            int amb = 0;
+            struct mc_class *c = find_class_in_closure(owner, t->name, 0, &amb);
+            if (!c) c = find_class_in_closure(owner, t->name, 1, &amb);
+            if (c) t->resolved = c;
+            /* 解析不到/歧义 → 保持 NULL：sema 侧把「外部声明的未解析名」当显式错误
+             * （不能走 error type 短路，复核 F2），于是坏元数据变成编译错误 */
+        }
     } else {
-        link_ext_type(t->elem);
+        link_ext_type(owner, t->elem);
     }
 }
 
-static void link_ext_member_types(const struct mc_node *m)
+static void link_ext_member_types(struct mc_lib *owner, const struct mc_node *m)
 {
     if (m->kind != MCN_FIELD && m->kind != MCN_METHOD && m->kind != MCN_CONSTRUCTOR &&
         m->kind != MCN_DESTRUCTOR && m->kind != MCN_TRANSFORM && m->kind != MCN_FROM)
         return;
     const struct mc_member *mm = (const struct mc_member *)m;
-    link_ext_type(mm->type);
+    link_ext_type(owner, mm->type);
     for (const struct mc_node *p = mm->params; p; p = p->next)
-        link_ext_type(((struct mc_param *)p)->type);
+        link_ext_type(owner, ((struct mc_param *)p)->type);
 }
 
-void mc_lib_link_parents(void)
+/* 元数据里的标量类型名（与 sema 的 is_basic_name 同集；lib.c 不依赖 sema） */
+static int ext_basic_name(const char *n)
 {
+    static const char *names[] = {
+        "void", "bool", "char", "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64",
+        "f32", "f64", "usize", "ssize", "uptr", "sptr", NULL
+    };
+    if (!n) return 0;
+    for (int i = 0; names[i]; i++) if (strcmp(n, names[i]) == 0) return 1;
+    return 0;
+}
+
+/* 校验一条外部声明类型：未解析的非标量名 = 坏元数据（唯一例外是**泛型模板类**的成员：
+ * 那里的 `T` / `Holder$T` 是类型参数，元数据不记录模板参数表，无法区分，故跳过）
+ * 返回 1 = 有问题（*bad 写入第一个未解析名） */
+static int ext_type_unresolved(const struct mc_type *t, int allow_params, const char **bad)
+{
+    if (!t) return 0;
+    if (t->tkind == MT_PRIMARY) {
+        if (t->resolved || ext_basic_name(t->name)) return 0;
+        if (allow_params) return 0;
+        if (bad) *bad = t->name;
+        return 1;
+    }
+    return ext_type_unresolved(t->elem, allow_params, bad);
+}
+
+static int ext_member_unresolved(const struct mc_node *m, int allow_params, const char **bad)
+{
+    if (m->kind != MCN_FIELD && m->kind != MCN_METHOD && m->kind != MCN_CONSTRUCTOR &&
+        m->kind != MCN_DESTRUCTOR && m->kind != MCN_TRANSFORM && m->kind != MCN_FROM)
+        return 0;
+    const struct mc_member *mm = (const struct mc_member *)m;
+    if (ext_type_unresolved(mm->type, allow_params, bad)) return 1;
+    for (const struct mc_node *p = mm->params; p; p = p->next)
+        if (ext_type_unresolved(((struct mc_param *)p)->type, allow_params, bad)) return 1;
+    return 0;
+}
+
+/* 坏元数据检查：函数 / 注解参数 / **已具体化的实例类**（类名带 `$`）的类型必须能解析
+ * 解析不到时返回 -1 并写 errbuf（调用方据此拒绝加载），避免类型检查被 error type 短路 */
+static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
+{
+    for (struct mc_node *n = l->decls; n; n = n->next) {
+        const char *bad = NULL;
+        if (n->kind == MCN_METHOD) {
+            if (ext_member_unresolved(n, 0, &bad)) goto bad;
+        } else if (n->kind == MCN_ANNOT_DECL) {
+            const struct mc_annot_decl *ad = (const struct mc_annot_decl *)n;
+            for (const struct mc_node *p = ad->params; p; p = p->next)
+                if (ext_type_unresolved(((const struct mc_param *)p)->type, 0, &bad)) goto bad;
+        } else if (n->kind == MCN_CLASS) {
+            const struct mc_class *c = (const struct mc_class *)n;
+            int allow_params = 1;
+            if (c->name && strchr(c->name, '$')) allow_params = 0;   /* 实例类：类型必须已具体化 */
+            /* 布局自洽：alloc = 16（虚表 + drop）+ fsize（字段区）+ 8（字段掩码，copy 类没有）；
+             * 字段必须落在字段区内。不自洽的布局会让码生写出分配之外（实测 alloc 0/8 破坏堆） */
+            int want_alloc = 16 + c->ext_fields_size + (c->is_copy ? 0 : 8);
+            if (c->ext_fields_size < 16 || c->ext_fields_size % 8 != 0 ||
+                c->ext_alloc_size != want_alloc) {
+                snprintf(errbuf, errlen,
+                         "implausible class layout in 'cls' line: alloc=%d fsize=%d copy=%d "
+                         "(expected alloc=%d)",
+                         c->ext_alloc_size, c->ext_fields_size, c->is_copy, want_alloc);
+                return -1;
+            }
+            for (const struct mc_node *m = c->members; m; m = m->next) {
+                const char *bad2 = NULL;
+                if (m->kind == MCN_FIELD) {
+                    const struct mc_member *f = (const struct mc_member *)m;
+                    if (f->ext_offset < 16 || f->ext_size < 0 ||
+                        f->ext_offset + f->ext_size > 16 + c->ext_fields_size) {
+                        snprintf(errbuf, errlen,
+                                 "implausible field layout in 'fld' line: %s.%s offset=%d size=%d "
+                                 "(fields area is %d..%d)",
+                                 c->name ? c->name : "?", f->name ? f->name : "?",
+                                 f->ext_offset, f->ext_size, 16, 16 + c->ext_fields_size);
+                        return -1;
+                    }
+                } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+                    const struct mc_member *mm = (const struct mc_member *)m;
+                    /* 非抽象虚方法：槽号必须落在该类的 vtb 槽数内（抽象方法允许登记在
+                     * 抽象类/接口上而没有 vtb 行） */
+                    if (mm->ext_slot >= 0 && !mm->is_abstract &&
+                        mm->ext_slot >= c->ext_nslot) {
+                        snprintf(errbuf, errlen,
+                                 "implausible vtable slot %d in 'mth' line: %s.%s but 'vtb' "
+                                 "declares only %d slot(s)",
+                                 mm->ext_slot, c->name ? c->name : "?",
+                                 mm->name ? mm->name : "?", c->ext_nslot);
+                        return -1;
+                    }
+                }
+                if (ext_member_unresolved(m, allow_params, &bad2)) { bad = bad2; goto bad; }
+            }
+        }
+        continue;
+    bad:
+        snprintf(errbuf, errlen,
+                 "library '%s' metadata references type '%s' that cannot be resolved "
+                 "(unknown, or ambiguous across the dependency closure)",
+                 l->path ? l->path : (l->file ? l->file : "?"), bad ? bad : "?");
+        return -1;
+    }
+    return 0;
+}
+
+int mc_lib_link_parents(char *errbuf, size_t errlen)
+{
+    if (errbuf && errlen) errbuf[0] = 0;
     for (struct mc_lib *l = g_libs; l; l = l->next) {
         for (struct impl_pending *pw = l->pending_impls, *next = NULL; pw; pw = next) {
             next = pw->next;
@@ -817,12 +929,18 @@ void mc_lib_link_parents(void)
         for (struct mc_node *n = l->decls; n; n = n->next) {
             if (n->kind == MCN_CLASS) {
                 const struct mc_class *c = (const struct mc_class *)n;
-                for (const struct mc_node *m = c->members; m; m = m->next) link_ext_member_types(m);
+                for (const struct mc_node *m = c->members; m; m = m->next) link_ext_member_types(l, m);
+            } else if (n->kind == MCN_ANNOT_DECL) {
+                const struct mc_annot_decl *ad = (const struct mc_annot_decl *)n;
+                for (const struct mc_node *p = ad->params; p; p = p->next)
+                    link_ext_type(l, ((const struct mc_param *)p)->type);
             } else {
-                link_ext_member_types(n);
+                link_ext_member_types(l, n);
             }
         }
+        if (check_ext_types(l, errbuf, errlen) != 0) return -1;
     }
+    return 0;
 }
 
 /* ---------- 对外入口 ---------- */

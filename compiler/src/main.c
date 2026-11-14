@@ -788,8 +788,15 @@ int main(int argc, char **argv)
             fprintf(stderr, "warning: --libdir given without --lib (no library found for any import)\n");
     }
 
-    /* 全部库（含依赖递归加载）就位：补跨库父类 / 接口解析（子库继承依赖库的类） */
-    mc_lib_link_parents();
+    /* 全部库（含依赖递归加载）就位：补跨库父类 / 接口 / 签名类型解析；
+     * 元数据里有解析不到的类型名 → 显式拒绝（不能放行成 error type 短路） */
+    {
+        char liberr[512];
+        if (mc_lib_link_parents(liberr, sizeof liberr) != 0) {
+            fprintf(stderr, "error: %s\n", liberr);
+            return 1;
+        }
+    }
 
     int rc = 0;
     if (parse_mode) {

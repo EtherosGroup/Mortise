@@ -107,6 +107,9 @@ struct mc_type {
      * 类的身份因此从「源码名」变成「限定符号名」（`ns` 同名的两个类不再混淆）
      * 只有非泛型类类型会被盖章（泛型实例的键仍是 name+实参，见 mangle_type） */
     const struct mc_class *resolved;
+    /* 1 = 来自 `.lib` 元数据（lib.c 构造的声明）：其未解析类型名不能被当作
+     * 「源侧已报错的 error type」短路（元数据坏掉必须变成显式诊断，见复核 F2） */
+    int from_external;
     char   *ns_qual;          /* `ns::Type` 的命名空间限定段（解析用；符号名仍由 name 决定） */
     char   *qual;             /* 可选的 'final ' 等前导限定 */
     struct mc_type *elem;     /* 指针/引用/数组 → 基础类型 */

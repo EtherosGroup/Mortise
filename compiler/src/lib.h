@@ -22,8 +22,9 @@ int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, siz
 
 /* 已加载库的条数（0 = 没有库 → 行为与阶段 1 完全一致） */
 int mc_lib_loaded(void);
-/* 全部库加载完后调用：补解析跨库父类 / 接口（依赖闭包内唯一命中才算） */
-void mc_lib_link_parents(void);
+/* 全部库加载完后调用：补解析跨库父类 / 接口 / 签名类型（依赖闭包内唯一命中才算）；
+ * 元数据里有解析不到的类型名时返回 -1 并写 errbuf（坏库必须显式拒绝） */
+int mc_lib_link_parents(char *errbuf, size_t errlen);
 int mc_lib_count(void);
 
 /* 第 i 个库的外部声明链（mc_class / mc_method，均 is_external=1）与规范路径

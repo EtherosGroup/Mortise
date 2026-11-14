@@ -15,6 +15,11 @@
   badimpl.o        `impl` 行少了接口符号                        → 必须报 malformed 'impl' line
   hugeslot.o       `mth` 的槽号是天文数字                        → 必须干净拒绝（曾让码生 SIGSEGV）
   hugevtb.o        `vtb` 的槽数是天文数字                        → 同上
+  badalloc.o       `cls` 的 alloc 是负数                          → 必须干净拒绝（__alloc 0 字节 → SIGSEGV）
+  badfsize.o       `cls` 的 fsize 是天文数字                      → 同上
+  missing_type.o   签名 / 字段引用**解析不到**的类型名             → 必须显式拒绝（不能当 error type 短路检查）
+  badsize.o        alloc 与 fsize/copy 不自洽（分配比字段区小）     → 必须显式拒绝（写出分配之外）
+  badslot.o        虚方法槽号 >= `vtb` 声明的槽数                   → 必须显式拒绝（虚表越界读）
 """
 import os
 import struct
@@ -81,18 +86,18 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.lib\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 1 1\n"
-               "cls B class public test.lib t B 24 16 0 1 - 0 0\n"
-               "fld A x 8 4 s32")   # 中间隔了 cls B → 必须回查**已解析过的** A（cur_cls 已是 B）
+               "cls A class public test.lib t A 40 16 0 1 - 1 1\n"
+               "cls B class public test.lib t B 40 16 0 1 - 0 0\n"
+               "fld A x 16 4 s32")   # 中间隔了 cls B → 必须回查**已解析过的** A（cur_cls 已是 B）
     # 5) 同一个方法名被元数据登记到两个不同槽号（两个库/一个库内部不一致）→ 虚表 ABI 冲突
     write_meta("slotconflict.o",
                "MORTISE 1 x86_64 little\n"
                "path test.conflict\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 1\n"
                "mth A method value 0 A_value s32 0\n"
-               "cls B class public test.lib t B 24 16 0 1 - 0 1\n"
-               "mth B method value 9 B_value s32 0\n"
+               "cls B class public test.lib t B 40 16 0 1 - 0 1\n"
+               "mth B method value 1 B_value s32 0\n"
                "vtb A A$VT 2\n"
                "vtb B B$VT 2")
 
@@ -125,10 +130,10 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.future\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 1 1\n"
+               "cls A class public test.lib t A 40 16 0 1 - 1 1\n"
                "xwidget foo bar\n"
                "  xsub a b\n"
-               "fld A x 8 4 s32")
+               "fld A x 16 4 s32")
     # 10) 孤立的新子行：`aext` 没有前置 `ann` → 必须干净拒绝（而不是把它挂到别的声明上）
     write_meta("orphan_aext.o",
                "MORTISE 1 x86_64 little\n"
@@ -141,7 +146,7 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.hugeslot\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 1\n"
                "mth A method bump 2000000000 A_bump s32 1\n"
                "  param s32\n"
                "vtb A A$VT 2")
@@ -149,27 +154,67 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.hugevtb\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 1\n"
                "mth A method bump 0 A_bump s32 1\n"
                "  param s32\n"
                "vtb A A$VT 2000000000")
+
+    # 20) `cls` 的布局字段（alloc/fsize）是**不可信输入**：负数会让码生分配 0 字节（堆头被写坏 → SIGSEGV）
+    write_meta("badalloc.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.badalloc\n"
+               "unit t\n"
+               "cls A class public test.lib t A -8 16 0 1 - 1 1\n"
+               "fld A x 16 4 s32")
+    write_meta("badfsize.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.badfsize\n"
+               "unit t\n"
+               "cls A class public test.lib t A 40 2000000000 0 1 - 1 1\n"
+               "fld A x 16 4 s32")
+
+    # 21) 元数据引用了解析不到的类型名（未知 / 依赖闭包内歧义）→ 必须显式拒绝：
+    #     不能被 `is_error_type` 当「源侧已报错」短路（类型检查静默失效）
+    # 22) 布局自洽：alloc 必须等于 16 + fsize + (copy?0:8)；码生按分配之外写字段（栈/堆破坏）
+    write_meta("badsize.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.badsize\n"
+               "unit t\n"
+               "cls A class public test.lib t A 24 16 0 1 - 1 1\n"
+               "fld A x 16 4 s32")
+    # 23) 槽号与 `vtb` 槽数不一致：非抽象方法的槽号必须 < nslot（`call [VT+slot*8]` 越界）
+    write_meta("badslot.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.badslot\n"
+               "unit t\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 1\n"
+               "mth A method bump 5 A_bump s32 0\n"
+               "vtb A A$VT 2")
+    write_meta("missing_type.o",
+               "MORTISE 1 x86_64 little\n"
+               "path test.miss\n"
+               "unit miss.mortise\n"
+               "fn test$miss$take public test miss take s32 1\n"
+               "  param Missing\n"
+               "cls test$miss$H class public test miss H 40 16 0 0 - 1 0\n"
+               "fld test$miss$H f 16 8 Missing public")
 
     # 6) 畸形的 `impl` 行（缺接口符号）→ 解析器必须报错而不是跳过
     write_meta("badimpl.o",
                "MORTISE 1 x86_64 little\n"
                "path test.badimpl\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 0\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 0\n"
                "impl A")
 
     write_meta("stray_param.o",
                "MORTISE 1 x86_64 little\n"
                "path test.lib\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 1\n"
                "mth A method bump 0 A_bump s32 1\n"
                "  param s32\n"
-               "fld A x 8 4 s32\n"
+               "fld A x 16 4 s32\n"
                "  param f64")
 
     # 12) ELF 头不是 ELF64 little-endian（外部输入可能是 32 位/大端对象）
@@ -212,7 +257,7 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.twocctors\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 1\n"
                "mth A ctor A 1 A 1 s32 0 public\n"
                "mth A ctor A 2 A 2 s32 0 public\n"
                "fn test$twocctors$f public test twocctors f s32 0")
@@ -222,7 +267,7 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.frommem\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 1\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 1\n"
                "mth A from __from 1 A___from s32 0 public\n"
                "fn test$frommem$f public test frommem f s32 0")
 
@@ -241,7 +286,7 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.badlayout\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 0\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 0\n"
                "fld A x 99999999 4 s32\n"
                "fn test$badlayout$f public test badlayout f s32 0")
 
@@ -251,8 +296,8 @@ def main():
                "MORTISE 1 x86_64 little\n"
                "path test.badsuffix\n"
                "unit t\n"
-               "cls A class public test.lib t A 24 16 0 1 - 0 0\n"
-               "fld A x 8 4 s32?\n"
+               "cls A class public test.lib t A 40 16 0 1 - 0 0\n"
+               "fld A x 16 4 s32?\n"
                "fn test$badsuffix$f public test badsuffix f s32 0")
 
     # 16) `enumc` 指向一个不存在的类（orphan 'enumc' line）

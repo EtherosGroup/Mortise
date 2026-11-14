@@ -1007,21 +1007,31 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     for (int i = 0; i < 8; i++) { sh_name_off[i] = shstr.len; abytes(&shstr, sh_names[i], strlen(sh_names[i]) + 1); }
 
     size_t symtab_off = data_off + data_size;
-    /* 先构建 strtab 与 symtab */
+    /* 先构建 strtab 与 symtab。ELF 约定 `.symtab` 里**局部符号在前、全局在后**，
+     * `sh_info` = 第一个全局符号下标（readelf 等工具会告警并误判绑定）
+     * 符号类型按所在段区分：.text 的定义是 FUNC，数据段是 OBJECT，未定义是 NOTYPE */
     abytes(&strtab, "", 1);
     unsigned char nul[24] = {0}; abytes(&symtab, nul, 24);   /* null 符号 */
-    for (struct asym *s = c->syms; s; s = s->next) {
-        if (!(s->defined || s->global)) continue;
-        unsigned char ent[24] = {0};
-        wr32_le(ent, (uint32_t)strtab.len);
-        abytes(&strtab, s->name, strlen(s->name) + 1);
-        unsigned char info = (s->global ? 0x11 : 0x00);   /* GLOBAL / LOCAL, NOTYPE */
-        ent[4] = info; ent[5] = 0;                        /* other */
-        if (s->defined) wr16_le(ent + 6, (uint16_t)(1 + s->sec));  /* shndx: 1-based 节索引 */
-        wr64_le(ent + 8, s->defined ? s->addr : 0);
-        wr64_le(ent + 16, 0);
-        abytes(&symtab, ent, 24);
+    int nlocal_syms = 0;
+    for (struct asym *s = c->syms; s; s = s->next)
+        if ((s->defined || s->global) && !s->global) nlocal_syms++;
+    for (int pass = 0; pass < 2; pass++) {
+        for (struct asym *s = c->syms; s; s = s->next) {
+            if (!(s->defined || s->global)) continue;
+            if ((s->global ? 1 : 0) != pass) continue;
+            unsigned char ent[24] = {0};
+            wr32_le(ent, (uint32_t)strtab.len);
+            abytes(&strtab, s->name, strlen(s->name) + 1);
+            unsigned char type = s->defined ? (s->sec == S_TEXT ? 0x02 : 0x01) : 0x00;
+            ent[4] = (unsigned char)((s->global ? 0x10 : 0x00) | type);   /* bind | type */
+            ent[5] = 0;                        /* other */
+            if (s->defined) wr16_le(ent + 6, (uint16_t)(1 + s->sec));  /* shndx: 1-based 节索引 */
+            wr64_le(ent + 8, s->defined ? s->addr : 0);
+            wr64_le(ent + 16, 0);
+            abytes(&symtab, ent, 24);
+        }
     }
+    int first_global_sym = 1 + nlocal_syms;   /* null 符号占 0 号 */
 
     size_t strtab_off_r = symtab_off + symtab.len;
     size_t shstr_off = strtab_off_r + strtab.len;
@@ -1121,7 +1131,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     /* symtab 的 sh_link / sh_info */
     { unsigned char *shx = sh + 5 * 64;
       wr32_le(shx+40, 6);           /* link = .strtab index */
-      wr32_le(shx+44, 1);           /* info = 第一个全局符号 */
+      wr32_le(shx+44, (uint32_t)first_global_sym);   /* info = 第一个全局符号下标 */
     }
     { unsigned char *shx = sh + 6 * 64; wr32_le(shx+40, 6); }   /* strtab link 无关 */
 
@@ -1216,11 +1226,15 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         ents[nent].off = y->addr; ents[nent].defined = y->defined; ents[nent].global = y->global;
         nent++;
     }
-    /* 重定位引用但连 asym 都没有的名字（理论不发生）→ 补成未定义外部符号 */
+    /* 重定位引用但连 asym 都没有的名字（理论不发生）→ 补成未定义外部符号
+     * 同一符号常被多个重定位引用（`__cleanup_top` 等运行时符号），必须按名字去重，
+     * `.symtab`/`.dynsym` 里每条重定位一条重复项（nm/readelf 噪音，loader 也白解析） */
     for (struct areloc *r = c->relocs; r; r = r->next) {
         if (!r->sym) continue;
         int found = 0;
         for (struct asym *y = c->syms; y && !found; y = y->next) if (strcmp(y->name, r->sym) == 0) found = 1;
+        for (int k = 0; k < nent && !found; k++)
+            if (ents[k].name && strcmp(ents[k].name, r->sym) == 0) found = 1;
         if (!found && nent < 4000) {
             ents[nent].name = r->sym; ents[nent].sec = 0; ents[nent].off = 0;
             ents[nent].defined = 0; ents[nent].global = 1;
@@ -1236,6 +1250,10 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         unsigned char ent[24] = {0};
         ent[4] = 0x03;                                /* STB_LOCAL | STT_SECTION */
         wr16_le(ent + 6, (uint16_t)(1 + i));
+        /* ET_DYN 里 alloc 节已有虚拟地址：节符号的 `st_value` 必须是节基址，
+         * `.rela.dyn` 的「节符号 + 加数」目标会按 S=0 算错（常量池/字符串全指到 0）
+         * ET_REL 里节地址未知，保持 0（由链接器补） */
+        if (dyn) wr64_le(ent + 8, sec_vaddr[i]);
         abytes(&symtab, ent, 24);
     }
     int first_global = (int)(symtab.len / 24);

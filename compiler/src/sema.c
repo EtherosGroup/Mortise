@@ -833,6 +833,9 @@ static int is_error_type(struct mc_sema *s, const struct mc_type *t)
     if (!t || t->tkind != MT_PRIMARY || !t->name) return 0;
     if (is_basic_name(t->name) || is_type_param(s, t->name)) return 0;
     if (t->resolved) return 0;
+    /* **外部声明**里的未解析类型名不是「源侧已报错的 error type」：它是坏掉的库元数据，
+     * 必须走正常类型判定报错（类型检查被整体短路，见复核 F2） */
+    if (t->from_external) return 0;
     return class_sym_of_type(s, t) == NULL;
 }
 
