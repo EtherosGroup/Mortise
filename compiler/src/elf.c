@@ -1079,9 +1079,18 @@ static void dsleb(struct abuf *b, int64_t v)
         dput8(b, c);
     }
 }
+/* ET_REL 里的调试地址字段：值写 0、登记 R_X86_64_64 重定位（目标 .text 节符号 + 加数） */
+struct dbgrel {
+    int debug_sec;             /* 0 = .debug_line，1 = .debug_info */
+    size_t off;                /* 在目标 debug 节内的偏移 */
+    int64_t addend;
+    struct dbgrel *next;
+};
+
 /* 生成 .debug_line（DWARF v4，64 位地址）与最小 .debug_info/.debug_abbrev（CU 只带行号表引用，
- * 让 gdb 能按 `file:line` 断点）。地址取 ET_EXEC 的固定虚拟地址 */
-static void build_debug_dwarf(struct asctx *c, struct abuf *line, struct abuf *info, struct abuf *abbrev)
+ * 让 gdb 能按 `file:line` 断点）。reloc=1（ET_REL）时地址字段写 0 并登记重定位 */
+static void build_debug_dwarf(struct asctx *c, struct abuf *line, struct abuf *info, struct abuf *abbrev,
+                              uint64_t text_base, int reloc, struct dbgrel **rels)
 {
     /* 事件按 text 偏移排序（记录时是逆序链表） */
     size_t nev = 0;
@@ -1121,9 +1130,14 @@ static void build_debug_dwarf(struct asctx *c, struct abuf *line, struct abuf *i
     uint64_t addr = 0, file = 1, lnum = 1, col = 0;
     for (size_t i = 0; i < nev; i++) {
         struct dbgline *d = ev[i];
-        uint64_t a = c->base[S_TEXT] + d->off;
-        if (a != addr) {
-            dput8(line, 0); duleb(line, 9); dput8(line, 0x02); dput64(line, a);
+        uint64_t a = text_base + d->off;
+        if (a != 0 || addr != 0) {   /* reloc 模式下首地址也发（值 0 + 重定位） */
+            dput8(line, 0); duleb(line, 9); dput8(line, 0x02);
+            if (reloc) {
+                struct dbgrel *r = (struct dbgrel *)calloc(1, sizeof *r);
+                if (r) { r->debug_sec = 0; r->off = line->len; r->addend = (int64_t)d->off; r->next = *rels; *rels = r; }
+                dput64(line, 0);
+            } else dput64(line, a);
             addr = a;
         }
         if (d->line > 0 && (uint64_t)d->line != lnum) {
@@ -1157,8 +1171,17 @@ static void build_debug_dwarf(struct asctx *c, struct abuf *line, struct abuf *i
     abytes(info, nm, strlen(nm) + 1);
     abytes(info, "", 1);                   /* comp_dir */
     abytes(info, "mortisec", 9);           /* producer */
-    dput64(info, c->base[S_TEXT]);
-    dput64(info, c->base[S_TEXT] + c->sec[S_TEXT].len);
+    if (reloc) {
+        struct dbgrel *r = (struct dbgrel *)calloc(1, sizeof *r);
+        if (r) { r->debug_sec = 1; r->off = info->len; r->addend = 0; r->next = *rels; *rels = r; }
+        dput64(info, 0);
+        r = (struct dbgrel *)calloc(1, sizeof *r);
+        if (r) { r->debug_sec = 1; r->off = info->len; r->addend = (int64_t)c->sec[S_TEXT].len; r->next = *rels; *rels = r; }
+        dput64(info, 0);
+    } else {
+        dput64(info, text_base);
+        dput64(info, text_base + c->sec[S_TEXT].len);
+    }
     dput32(info, 0);                       /* stmt_list = 0（.debug_line 只有一个单元） */
     w32at(info, iu, (unsigned)(info->len - iu - 4));
     free(ev);
@@ -1190,7 +1213,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
      * shstrtab 之后（非 alloc 节） */
     struct abuf dbg_line = {0}, dbg_info = {0}, dbg_abbrev = {0};
     int nd = 0;
-    if (c->dlines) { build_debug_dwarf(c, &dbg_line, &dbg_info, &dbg_abbrev); nd = (dbg_line.len ? 3 : 0); }
+    if (c->dlines) { build_debug_dwarf(c, &dbg_line, &dbg_info, &dbg_abbrev, c->base[S_TEXT], 0, NULL); nd = (dbg_line.len ? 3 : 0); }
 
     /* ---- 文件布局 ----
        文件偏移 = 虚拟地址 - 0x400000（保持 p_vaddr 与 p_offset 页面对齐一致） */
@@ -1432,6 +1455,27 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         }
     }
 
+    /* ---- 调试信息（-g 且出现过 .loc）：ET_REL 用 R_X86_64_64 重定位，ET_DYN 用已分配 vaddr ---- */
+    struct abuf dbg_line = {0}, dbg_info = {0}, dbg_abbrev = {0}, dbg_rel_line = {0}, dbg_rel_info = {0};
+    struct dbgrel *drels = NULL;
+    int nd_dbg = 0;
+    if (c->dlines) {
+        build_debug_dwarf(c, &dbg_line, &dbg_info, &dbg_abbrev,
+                          dyn ? sec_vaddr[S_TEXT] : 0, dyn ? 0 : 1, &drels);
+        nd_dbg = dbg_line.len ? 3 : 0;
+        if (nd_dbg && !dyn) {
+            for (struct dbgrel *r = drels; r; r = r->next) {
+                unsigned char ent[24] = {0};
+                wr64_le(ent, (uint64_t)r->off);
+                wr64_le(ent + 8, (((uint64_t)(1 + S_TEXT)) << 32) | 1);   /* R_X86_64_64，目标 .text 节符号 */
+                wr64_le(ent + 16, (uint64_t)r->addend);
+                if (r->debug_sec == 0) abytes(&dbg_rel_line, ent, 24);
+                else abytes(&dbg_rel_info, ent, 24);
+            }
+        }
+    }
+    int ndbg_extra = nd_dbg ? 3 + (dyn ? 0 : 2) : 0;
+
     /* ---- 符号表：null + 各段节符号（本地） + 全局/未定义符号 ---- */
     /* 需要进入符号表的全局名：已定义的 global，以及重定位引用到（或 .global 声明过）的名字 */
     struct { const char *name; int sec; uint64_t off; int defined; int global; } ents[4096];
@@ -1557,6 +1601,18 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
             off += rela[i].len;
         }
     }
+    size_t dbg_line_off = 0, dbg_info_off = 0, dbg_abbrev_off = 0, dbg_rl_off = 0, dbg_ri_off = 0;
+    if (nd_dbg) {
+        off = (off + 7) & ~7ull;
+        dbg_line_off = off; off += dbg_line.len;
+        dbg_info_off = off; off += dbg_info.len;
+        dbg_abbrev_off = off; off += dbg_abbrev.len;
+        if (!dyn) {
+            off = (off + 7) & ~7ull;
+            dbg_rl_off = off; off += dbg_rel_line.len;
+            dbg_ri_off = off; off += dbg_rel_info.len;
+        }
+    }
     off = (off + 7) & ~7ull;
     size_t symtab_off = off; off += symtab.len;
     size_t strtab_off = off; off += strtab.len;
@@ -1566,15 +1622,16 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     for (int i = 0; i < S_COUNT; i++) if (rela[i].len) rela_list[nrela_sec++] = i;
     /* dyn：所有重定位合成**一个** `.rela.dyn`（SHT_RELA、sh_info=0、r_offset 用虚拟偏移） */
     int nrela_out = dyn ? (reladyn.len ? 1 : 0) : nrela_sec;
-    int nsec = 1 + 5 + nrela_out + 3;                  /* null + 5 内容节 + rela + dynsym/strtab/shstrtab */
-    int symtab_idx = 6 + nrela_out, strtab_idx = 7 + nrela_out, shstr_idx = 8 + nrela_out;
+    int nsec = 1 + 5 + nrela_out + ndbg_extra + 3;    /* null + 5 内容节 + rela + debug + symtab/strtab/shstrtab */
+    int dbg_sec_idx = 6 + nrela_out;                   /* .debug_line 的节索引（nd_dbg 时有效） */
+    int symtab_idx = dbg_sec_idx + ndbg_extra, strtab_idx = symtab_idx + 1, shstr_idx = symtab_idx + 2;
 
-    char shname[16][32];
+    char shname[32][40];
     int shname_idx[3] = {0, 0, 0};
     abytes(&shstr, "", 1);
     /* 名称顺序与节索引一致：1=.text 2=.rodata 3=.data 4=.bss 5=.mortise 之后 rela... */
     const char *base_names[5] = {".text", ".rodata", ".data", ".bss", ".mortise"};
-    size_t sh_name_val[16] = {0};
+    size_t sh_name_val[32] = {0};
     for (int i = 0; i < 5; i++) {
         sh_name_val[i] = shstr.len;
         abytes(&shstr, base_names[i], strlen(base_names[i]) + 1);
@@ -1588,12 +1645,22 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
             abytes(&shstr, shname[k], strlen(shname[k]) + 1);
         }
     }
-    sh_name_val[5 + nrela_out] = shstr.len;
+    if (nd_dbg) {
+        static const char *dbgn[5] = {".debug_line", ".debug_info", ".debug_abbrev",
+                                      ".rela.debug_line", ".rela.debug_info"};
+        for (int i = 0; i < ndbg_extra; i++) {
+            sh_name_val[5 + nrela_out + i] = shstr.len;
+            abytes(&shstr, dbgn[i], strlen(dbgn[i]) + 1);
+        }
+    }
+    sh_name_val[5 + nrela_out + ndbg_extra] = shstr.len;
     abytes(&shstr, dyn ? ".dynsym" : ".symtab", 8);
-    sh_name_val[6 + nrela_out] = shstr.len;
+    sh_name_val[6 + nrela_out + ndbg_extra] = shstr.len;
     abytes(&shstr, dyn ? ".dynstr" : ".strtab", 8);
-    sh_name_val[7 + nrela_out] = shstr.len; abytes(&shstr, ".shstrtab", 10);
-    shname_idx[0] = 5 + nrela_out; shname_idx[1] = 6 + nrela_out; shname_idx[2] = 7 + nrela_out;
+    sh_name_val[7 + nrela_out + ndbg_extra] = shstr.len; abytes(&shstr, ".shstrtab", 10);
+    shname_idx[0] = 5 + nrela_out + ndbg_extra;
+    shname_idx[1] = 6 + nrela_out + ndbg_extra;
+    shname_idx[2] = 7 + nrela_out + ndbg_extra;
 
     /* 节头表本身占 shstrtab 的偏移记录，先算 shstrtab 偏移 */
     off = (off + 7) & ~7ull;
@@ -1633,6 +1700,15 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
             if (rela[i].len) memcpy(elf + rela_off[i], rela[i].d, rela[i].len);
         }
     }
+    if (nd_dbg) {
+        memcpy(elf + dbg_line_off, dbg_line.d, dbg_line.len);
+        memcpy(elf + dbg_info_off, dbg_info.d, dbg_info.len);
+        memcpy(elf + dbg_abbrev_off, dbg_abbrev.d, dbg_abbrev.len);
+        if (!dyn) {
+            if (dbg_rel_line.len) memcpy(elf + dbg_rl_off, dbg_rel_line.d, dbg_rel_line.len);
+            if (dbg_rel_info.len) memcpy(elf + dbg_ri_off, dbg_rel_info.d, dbg_rel_info.len);
+        }
+    }
     memcpy(elf + symtab_off, symtab.d, symtab.len);
     memcpy(elf + strtab_off, strtab.d, strtab.len);
     memcpy(elf + shstr_off, shstr.d, shstr.len);
@@ -1640,7 +1716,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     /* 节头表 */
     unsigned char *sh = elf + shoff;
     memset(sh, 0, 64);                                  /* 0: null */
-    int idx[16];
+    int idx[32];
     for (int i = 0; i < 5; i++) idx[i] = 1 + i;
     for (int k = 0; k < nrela_sec; k++) idx[5 + k] = 5 + k + 1;
     for (int i = 0; i < 5; i++) {
@@ -1668,6 +1744,31 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         wr64_le(x+48, 8);
         wr64_le(x+56, 24);                              /* entsize */
     }
+    if (nd_dbg) {
+        size_t dbg_off_t[3] = {dbg_line_off, dbg_info_off, dbg_abbrev_off};
+        size_t dbg_len_t[3] = {dbg_line.len, dbg_info.len, dbg_abbrev.len};
+        struct abuf *dbg_rel_t[2] = {&dbg_rel_line, &dbg_rel_info};
+        size_t dbg_rel_off_t[2] = {dbg_rl_off, dbg_ri_off};
+        for (int i = 0; i < ndbg_extra; i++) {
+            unsigned char *x = sh + (size_t)(dbg_sec_idx + i) * 64;
+            wr32_le(x + 0, (uint32_t)sh_name_val[5 + nrela_out + i]);
+            if (i < 3) {
+                wr32_le(x + 4, 1);                       /* SHT_PROGBITS */
+                wr64_le(x + 24, dbg_off_t[i]);
+                wr64_le(x + 32, dbg_len_t[i]);
+                wr64_le(x + 48, 1);
+            } else {
+                int k = i - 3;
+                wr32_le(x + 4, 4);                       /* SHT_RELA */
+                wr64_le(x + 24, dbg_rel_off_t[k]);
+                wr64_le(x + 32, dbg_rel_t[k]->len);
+                wr32_le(x + 40, (uint32_t)symtab_idx);    /* sh_link → .symtab */
+                wr32_le(x + 44, (uint32_t)(dbg_sec_idx + k));   /* sh_info → 目标 debug 节 */
+                wr64_le(x + 48, 8);
+                wr64_le(x + 56, 24);
+            }
+        }
+    }
     {   /* .symtab */
         unsigned char *x = sh + (size_t)symtab_idx * 64;
         wr32_le(x+0, (uint32_t)sh_name_val[shname_idx[0]]);
@@ -1693,6 +1794,8 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     free(symtab.d); free(strtab.d); free(shstr.d);
     for (int i = 0; i < S_COUNT; i++) free(rela[i].d);
     free(reladyn.d);
+    free(dbg_line.d); free(dbg_info.d); free(dbg_abbrev.d); free(dbg_rel_line.d); free(dbg_rel_info.d);
+    for (struct dbgrel *r = drels; r; ) { struct dbgrel *nx = r->next; free(r); r = nx; }
     free(c);
     *out = (char *)elf;
     *outlen = file_len;

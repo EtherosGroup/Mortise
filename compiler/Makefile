@@ -1094,6 +1094,15 @@ test-cli: $(BIN)
 	  gdb -q -batch -ex 'break build/dbg/app.mortise:2' -ex run ./build/dbg/app.elf >/dev/null 2>&1; gdb_rc=$$?; \
 	  [ "$$gdb_rc" = "0" ] && echo "PASS(cli): gdb 可按 源码:行号 下断点" || { echo "FAIL(cli): gdb 行号断点失败（rc=$$gdb_rc）"; fail=1; }; \
 	  $(BIN) emit -g build/dbg/app.mortise 2>/dev/null | grep -q '^\.loc ' && echo "PASS(cli): --emit -g 输出 .loc 行号指令" || { echo "FAIL(cli): --emit -g 缺 .loc"; fail=1; }; \
+	# ---- DWARF in --obj / --shared（第 556 轮） ---- \
+	  $(BIN) --obj -g build/dbg/app.mortise -o build/dbg/app.o \
+	    || { echo "FAIL(cli): --obj -g 编译失败"; fail=1; }; \
+	  readelf -S build/dbg/app.o 2>/dev/null | grep -q '\.rela.debug_line' && echo "PASS(cli): --obj -g 产出 .debug_line + 地址重定位" || { echo "FAIL(cli): --obj 缺 debug 重定位节"; fail=1; }; \
+	  ld -e _start -o build/dbg/app_obj.elf build/dbg/app.o 2>/dev/null \
+	    && readelf --debug-dump=decodedline build/dbg/app_obj.elf 2>/dev/null | grep -q 'app.mortise' && echo "PASS(cli): --obj 链接后行号表可解析" || { echo "FAIL(cli): --obj 链接后行号表缺失"; fail=1; }; \
+	  printf 'package t.dlib;\nlibrary namespace dlib;\npublic s32 twice(s32 x) { return x + x; }\n' > build/dbg/lib.mortise; \
+	  $(BIN) --shared -g build/dbg/lib.mortise -o build/dbg/lib.lib \
+	    && readelf -S build/dbg/lib.lib 2>/dev/null | grep -q '\.debug_line' && echo "PASS(cli): --shared -g 产出 .debug_line" || { echo "FAIL(cli): --shared 缺 .debug_line"; fail=1; }; \
 	# ---- 重复释放检测（第 550 轮） ---- \
 	  printf 'package t.df;\ns32 main() { u8* p = memory::alloc(8); memory::free(p); memory::free(p); return 0; }\n' > build/warn/df.mortise; \
 	  $(BIN) --elf build/warn/df.mortise -o build/warn/df.elf \
