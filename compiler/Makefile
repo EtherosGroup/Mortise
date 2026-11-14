@@ -1210,6 +1210,25 @@ test-lib-dep: $(BIN)
 	mkdir -p build/libdep/idx; cp build/libdep/libbase.o build/libdep/idx/weird-name.so; \
 	$(BIN) --check --lib build/libdep/libuser.o --libdir build/libdep/idx tests/lib/app_libdep.mortise 2>&1 | grep -q 'semantic check passed' \
 	  && echo "PASS(libdep): 依赖按元数据索引查找（文件名任意也可）" || { echo "FAIL(libdep): 元数据索引查找失败"; fail=1; }; \
+	# ---- 显式 --lib 多目录：依赖查找与命令行顺序无关（第 537 轮） ---- \
+	rm -rf build/libdep2; mkdir -p build/libdep2/a build/libdep2/b; \
+	printf 'package demo.d2;\nlibrary namespace depa;\npublic s32 base() { return 5; }\n' > build/libdep2/a/liba.mortise; \
+	$(BIN) --obj build/libdep2/a/liba.mortise -o build/libdep2/a/liba.o || { echo "FAIL(libdep): 多目录基库构建"; fail=1; }; \
+	printf 'package demo.d2;\nlibrary namespace depb;\nimport demo.d2.depa::*;\npublic s32 usef() { return base() + 1; }\n' > build/libdep2/b/libb.mortise; \
+	$(BIN) --obj --lib build/libdep2/a/liba.o build/libdep2/b/libb.mortise -o build/libdep2/b/libb.o || { echo "FAIL(libdep): 多目录上层库构建"; fail=1; }; \
+	printf 'package demo.app;\nimport demo.d2.depb::*;\ns32 main() { return usef(); }\n' > build/libdep2/app.mortise; \
+	$(BIN) --check --lib build/libdep2/b/libb.o --lib build/libdep2/a/liba.o build/libdep2/app.mortise 2>&1 | grep -q 'semantic check passed' \
+	  && echo "PASS(libdep): 不同目录的显式 --lib 依赖可解析（上层库先给出）" \
+	  || { echo "FAIL(libdep): 显式 --lib 依赖按目录找不到（上层库先给出）"; fail=1; }; \
+	$(BIN) --check --lib build/libdep2/a/liba.o --lib build/libdep2/b/libb.o build/libdep2/app.mortise 2>&1 | grep -q 'semantic check passed' \
+	  && echo "PASS(libdep): 不同目录的显式 --lib 依赖可解析（依赖库先给出）" \
+	  || { echo "FAIL(libdep): 显式 --lib 依赖按目录找不到（依赖库先给出）"; fail=1; }; \
+	$(BIN) --obj --lib build/libdep2/b/libb.o --lib build/libdep2/a/liba.o build/libdep2/app.mortise -o build/libdep2/app.o \
+	  && ld -e _start -o build/libdep2/app.elf build/libdep2/app.o build/libdep2/b/libb.o build/libdep2/a/liba.o 2>/dev/null \
+	  && ./build/libdep2/app.elf; gotd2=$$?; \
+	wantd2=6; \
+	if [ "$$gotd2" = "$$wantd2" ]; then echo "PASS(libdep): 多目录依赖端到端运行（exit $$gotd2）"; \
+	else echo "FAIL(libdep): 多目录依赖运行 exit $$gotd2, want $$wantd2"; fail=1; fi; \
 	exit $$fail
 
 # ---- 库消费侧的语义负例：`--check --lib <库>` 的输出与 `.sema` 逐字比对 ----

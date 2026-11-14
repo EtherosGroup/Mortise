@@ -257,6 +257,9 @@ static int find_lib_in_dir(const char *dir, const char *want, char *out, size_t 
     return 0;
 }
 
+static int lib_loaded_with_path(const char *want);
+static const char *explicit_lib_file(const char *canon);
+
 /* 加载一个库文件，并**递归**加载它依赖清单里的库（规范 15.4.4 的 `dep` 行）
  * 于是应用只给 `--lib A`，编译器能顺着 A 的依赖把 B 也读进来（B 的对象仍由链接器解析）
  * 深度上限兜底循环依赖；重复的库由 mc_lib_load 按文件路径去重 */
@@ -281,6 +284,12 @@ static int load_one(const char *file, const char **libdirs, int nlibdirs, int de
     for (int k = 0; k < nd; k++) {
         const char *dep = mc_lib_dep_of(idx, k);
         if (!dep) continue;
+        if (lib_loaded_with_path(dep)) continue;   /* 依赖已加载（含 --lib 顺序在后的情况） */
+        const char *expl = explicit_lib_file(dep);
+        if (expl) {
+            if (load_one(expl, libdirs, nlibdirs, depth + 1) != 0) return -1;
+            continue;
+        }
         char cand[1024];
         int found = find_lib_in_dir(dir, dep, cand, sizeof cand);
         for (int d = 0; !found && d < nlibdirs; d++)
@@ -393,6 +402,47 @@ static int lib_loaded_with_path(const char *want)
         if (p && strcmp(p, want) == 0) return 1;
     }
     return 0;
+}
+
+/* 显式 `--lib` 的**规范路径索引**：依赖查找与命令行顺序无关
+ * 场景：`--lib /A/liba.o --lib /B/libb.o` 且 libb 依赖 liba —— 先加载 libb 时，
+ * 它的 `dep` 只按目录找会找不到 liba（liba 是后面的参数、位于另一个目录）
+ * 加载前先把全部显式 `--lib` 的元数据路径读出来（`mc_lib_read_path` 只读 path 行、不注册） */
+#define MC_MAX_EXPL_LIBS 32
+static struct { char path[512]; char file[1024]; } g_expl_libs[MC_MAX_EXPL_LIBS];
+static int g_nexpl_libs;
+
+static void index_explicit_libs(const char *const *libs, int nlibs,
+                                const char *const *libdirs, int nlibdirs)
+{
+    for (int i = 0; i < nlibs && g_nexpl_libs < MC_MAX_EXPL_LIBS; i++) {
+        char cand[1024];
+        const char *file = NULL;
+        if (file_exists(libs[i])) {
+            file = libs[i];
+        } else {
+            for (int d = 0; d < nlibdirs && !file; d++)
+                if (find_lib_in_dir(libdirs[d], libs[i], cand, sizeof cand)) file = cand;
+        }
+        if (!file) continue;
+        char canon[512], err[256];
+        if (mc_lib_read_path(file, canon, sizeof canon, err, sizeof err) != 1) continue;
+        int dup = 0;
+        for (int k = 0; k < g_nexpl_libs; k++)
+            if (strcmp(g_expl_libs[k].path, canon) == 0) { dup = 1; break; }
+        if (dup) continue;
+        snprintf(g_expl_libs[g_nexpl_libs].path, sizeof g_expl_libs[0].path, "%s", canon);
+        snprintf(g_expl_libs[g_nexpl_libs].file, sizeof g_expl_libs[0].file, "%s", file);
+        g_nexpl_libs++;
+    }
+}
+
+/* 显式 `--lib` 里提供了这个规范路径的库文件（没有则 NULL） */
+static const char *explicit_lib_file(const char *canon)
+{
+    for (int i = 0; i < g_nexpl_libs; i++)
+        if (strcmp(g_expl_libs[i].path, canon) == 0) return g_expl_libs[i].file;
+    return NULL;
 }
 
 /* 在目录里找提供 want 的源文件（非递归，只认 .mortise/.mor，跳过输入文件本身） */
@@ -679,6 +729,8 @@ int main(int argc, char **argv)
         if (nlibdirs < 16) libdirs[nlibdirs++] = syslibdir;
         else fprintf(stderr, "warning: too many library dirs; system library dir skipped\n");
     }
+    /* 先索引全部显式 --lib 的规范路径：依赖查找因此与参数顺序无关 */
+    index_explicit_libs(libs, nlibs, libdirs, nlibdirs);
     for (int i = 0; i < nlibs; i++)
         if (load_library(libs[i], libdirs, nlibdirs) != 0) return 1;
     /* 码生选项一致性（P2）：库的元数据记录了构建时的码生选项；与本次构建不一致
