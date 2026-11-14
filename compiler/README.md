@@ -383,6 +383,7 @@
   **多文件**：`mortisec --elf a.mortise b.mortise -o out`（各文件顶层声明合并为一个编译单元）。
   **越界检查（调试）**：`mortisec --bounds-check --elf prog.mortise` —— 数组下标访问会对照长度头
   （`new T[...]` 与字符串常量都带）做 0 ≤ i < len 判定，越界以退出码 134 结束。默认关闭。
+  `new` 的运行时长度非法 / 分配失败以退出码 **137** 结束（`__oom`）。
 - 栈帧：局部变量栈槽（8 字节对齐）、帧 16 字节对齐（保证嵌套调用前 rsp 对齐）、块作用域追踪。
 
 ## 设计决策
@@ -447,7 +448,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1299 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1311 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -481,7 +482,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1614 个输入，含汇编器与库元数据路径）、
+目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1626 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 

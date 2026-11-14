@@ -1,0 +1,11 @@
+/* 被丢弃的堆数组表达式（`mk(...);` 作为语句）：无人接管 → 当场释放元素+块
+ * 期望 exit 3 = 三个元素各析构一次（旧实现完全泄漏） */
+class A { public s32 v; public s32* c; public A(s32* p, s32 x) { this.c = p; this.v = x; } ~A() { *this.c = *this.c + 1; } }
+A[] mk(s32* c, s32 n) { A[] r = new A[n]; s32 i = 0; while (i < n) { r[i] = new A(c, i); i = i + 1; } return r; }
+s32 main() {
+    s32* c = memory::alloc(4); *c = 0;
+    mk(c, 3);
+    s32 n = 4;
+    new A[n];                       /* 纯分配丢弃也应安全（元素槽清零后整块释放） */
+    return *c;
+}

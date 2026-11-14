@@ -1851,6 +1851,7 @@ static const struct cg_field *bare_field_of(struct cg_func *f, const struct mc_i
 static struct mc_type *field_type_of(const struct cg_field *fd);
 static struct mc_type *mk_primary_of(const char *name);
 static struct mc_type *arr_of(const struct mc_type *elem);
+static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n);   /* 前向声明：变参打包要用 */
 
 static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *n)
 {
@@ -2119,15 +2120,62 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
     bfmt(b, "    mov qword ptr [rax], %d\n", n);          /* 块首存元素个数（与 new T[n] 一致） */
     braw(b, "    add rax, 8\n");
     bfmt(b, "    mov [rbp%+d], rax\n", bs);
+    /* 元素是拥有/复制类时先把全部元素槽清零：打包只完成一部分就抛出时，
+     * 清理循环不能把复用块里的残留值当对象指针（实测残留值 = 上一任块的元素个数 → SIGSEGV）
+     * 注：**打包中**后续实参抛出时，已打包元素与块目前无人释放（角落泄漏；
+     * 挂到作用域清理帧会与 try 异常边界交互出更严重的问题，暂不做） */
+    if (type_element_needs_release(arr_of(elem))) {
+        int z = g_seq++;
+        braw(b, "    mov rdi, rax\n");
+        bfmt(b, "    mov ecx, %d\n", n);
+        bfmt(b, ".Lz%d:\n", z);
+        braw(b, "    mov qword ptr [rdi], 0\n");
+        braw(b, "    add rdi, 8\n");
+        braw(b, "    sub rcx, 1\n");
+        bfmt(b, "    jnz .Lz%d\n", z);
+        bfmt(b, "    mov rax, [rbp%+d]\n", bs);   /* 恢复 rax = 元素基址 */
+    }
     for (int k = first; k < nargs; k++) {
         if (type_is_float(elem)) {
             gen_float_expr(b, f, args[k], float_type_width(elem));
             bfmt(b, "    mov rcx, [rbp%+d]\n", bs);
             if (esz == 4) bfmt(b, "    movss [rcx%+d], xmm0\n", (k - first) * esz);
             else bfmt(b, "    movsd [rcx%+d], xmm0\n", (k - first) * esz);
+        } else if (elem->tkind == MT_PRIMARY && elem->name && class_is_copy(elem->name)) {
+            /* 复制类元素：数组元素槽按值语义持有**自己的块**（赋值路径同规则）。直接存调用方
+             * 对象指针会让变参清理把调用方的块当临时块释放（复核 4b） */
+            int csz = copy_obj_size(elem->name);
+            int tsrc = alloc_anon(f, 8), tdst = alloc_anon(f, 8);
+            gen_expr(b, f, args[k]);                 /* rax = 源对象 */
+            bfmt(b, "    mov [rbp%+d], rax\n", tsrc);
+            bfmt(b, "    mov edi, %d\n", csz);
+            braw(b, "    call __alloc\n");
+            bfmt(b, "    mov [rbp%+d], rax\n", tdst);
+            bfmt(b, "    lea rcx, [%s]\n", vt_sym(elem->name));
+            braw(b, "    mov [rax], rcx\n");
+            {
+                const char *ds = drop_sym(elem->name);
+                if (ds) { bfmt(b, "    lea rcx, [%s]\n", ds); braw(b, "    mov [rax+8], rcx\n"); }
+                else braw(b, "    mov qword ptr [rax+8], 0\n");
+            }
+            bfmt(b, "    mov rdi, [rbp%+d]\n", tdst);
+            bfmt(b, "    mov rsi, [rbp%+d]\n", tsrc);
+            emit_byte_copy(b, csz);
+            /* RHS 是临时量（`new P(...)` / 返回新 copy 的调用）：拷贝后释放临时块 */
+            if (args[k]->kind == MCN_NEW ||
+                (args[k]->kind == MCN_CALL &&
+                 (call_is_construction(f, (struct mc_call *)args[k]) ||
+                  call_returns_fresh_copy((struct mc_call *)args[k])))) {
+                bfmt(b, "    mov rdi, [rbp%+d]\n", tsrc);
+                braw(b, "    call __free\n");
+            }
+            bfmt(b, "    mov rax, [rbp%+d]\n", tdst);
+            bfmt(b, "    mov rcx, [rbp%+d]\n", bs);
+            bfmt(b, "    mov [rcx%+d], rax\n", (k - first) * esz);
         } else {
-            /* 拥有类元素：**place** 实参当场移出所有权（源被置 0）；`new`/调用结果等临时量按值求值 */
-            if ((type_has_dtor(elem) || type_is_owned_cls(elem)) && arg_is_move_out(f, args[k], elem))
+            /* 拥有类元素：**place / 标识符**实参当场移出所有权（源被置 0）；`new`/调用结果按值求值 */
+            int owned_elem = type_has_dtor(elem) || type_is_owned_cls(elem);
+            if (owned_elem && (arg_is_move_out(f, args[k], elem) || args[k]->kind == MCN_IDENT))
                 emit_move_out_expr(b, f, args[k]);
             else gen_int_expr(b, f, args[k], expr_int_width(f, args[k]));
             bfmt(b, "    mov rcx, [rbp%+d]\n", bs);
@@ -4138,7 +4186,8 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             /* 变参打包：在固定实参求值之前生成（尾部实参当场求值进堆数组） */
             int vbs = -1, vks = -1;
-            if (vix >= 0) emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks);
+            if (vix >= 0)
+                emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks);
             /* 实参先求值到**各自的临时槽**（SysV 分配需要按实参顺序决定寄存器/栈；
              * 旧的「全部压栈再弹栈」无法表达「第 k 个在栈、第 k+1 个在寄存器」，
              * 且会让溢出实参被接收者的 pop 抢走 —— 复核 S1） */
@@ -4278,8 +4327,12 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 if (sym2) bfmt(b, "    call %s\n", sym2);
                 if (argstack_words) bfmt(b, "    add rsp, %d\n", argstack_words * 8);   /* 清理压栈实参 */
             }
-            /* 释放变参打包出来的数组（元素 + 整块；调用后没人用） */
-            if (vix >= 0 && vbs != -1) emit_varargs_free(b, f, vbs, velem);
+            /* 释放变参打包出来的数组（元素 + 整块；调用后没人用）；随后把临时量标记为已释放，
+             * 作用域退出/异常清理帧不再重复处理（复核 4a/4b） */
+            if (vix >= 0 && vbs != -1) {
+                emit_varargs_free(b, f, vbs, velem);
+                bfmt(b, "    mov qword ptr [rbp%+d], 0\n", vbs);
+            }
             /* 释放按值传入的**复制类型临时量**（调用后没人用）；结果（rax/xmm0）先保住 */
             {
                 int any = 0;
@@ -4329,14 +4382,21 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         bfmt(b, "    jnz .Lz%d\n", z);
                     }
                 } else if (t->size && t->size->kind != MCN_INT_LIT) {
-                    /* 运行时长度：求 e → eax，堆上分配 esz*e+8，块首存 e，返回 块首+8 */
+                    /* 运行时长度：求 e → rax，堆上分配 esz*e+8，块首存 e，返回 块首+8
+                     * 长度必须非负、乘法按 64 位、分配失败要显式失败（复核 F9：旧实现负长度/32 位
+                     * 溢出/`__alloc` 返回 0 都会让后续清零循环写出分配之外 → SIGSEGV） */
+                    int loom = g_seq++;
                     gen_expr(b, f, t->size);
+                    braw(b, "    test eax, eax\n");
+                    bfmt(b, "    js .Lo%d\n", loom);
                     braw(b, "    push rax\n");                 /* 暂存 e */
-                    bfmt(b, "    imul eax, eax, %d\n", esz);
+                    bfmt(b, "    imul rax, rax, %d\n", esz);
                     braw(b, "    add rax, 8\n");
                     braw(b, "    mov rdi, rax\n");
                     braw(b, "    call __alloc\n");
                     braw(b, "    pop rdx\n");                  /* 取回 e */
+                    braw(b, "    test rax, rax\n");
+                    bfmt(b, "    jz .Lo%d\n", loom);
                     braw(b, "    mov [rax], rdx\n");            /* 块首存元素个数 */
                     braw(b, "    add rax, 8\n");                /* 数组指针 */
                     if (type_element_needs_release(t)) {
@@ -4353,6 +4413,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         bfmt(b, "    jnz .Lz%d\n", z);
                         bfmt(b, ".Lzd%d:\n", z);
                     }
+                    bfmt(b, "    jmp .Lod%d\n", loom);
+                    bfmt(b, ".Lo%d:\n    call __oom\n", loom);
+                    bfmt(b, ".Lod%d:\n", loom);
                 } else {
                     braw(b, "    xor eax, eax\n");             /* new Type[] 空数组 */
                 }
@@ -4378,6 +4441,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                      * 直接由 `new` 初始化的复制类型变量会接管该块并在作用域退出时释放（见 VAR_DECL） */
                     bfmt(b, "    mov edi, %d\n", c->alloc_size);   /* 注：用 32 位 mov；elf 汇编器 64 位 mov reg,imm 路径不完整 */
                     braw(b, "    call __alloc\n");
+                    int lnoom = g_seq++;
+                    braw(b, "    test rax, rax\n");
+                    bfmt(b, "    jz .Lo%d\n", lnoom);
                     if (has_ctor) { thisoff = alloc_anon(f, 8); bfmt(b, "    mov [rbp%+d], rax\n", thisoff); }
                     /* 设置虚表指针，并清零「拥有字段掩码」 */
                     bfmt(b, "    lea rcx, [%s]\n", vt_sym(cn));
@@ -4488,6 +4554,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         }
                         bfmt(b, "    mov rax, [rbp%+d]\n", thisoff);   /* 重新取对象指针（堆） */
                     }
+                    bfmt(b, "    jmp .Lod%d\n", lnoom);
+                    bfmt(b, ".Lo%d:\n    call __oom\n", lnoom);
+                    bfmt(b, ".Lod%d:\n", lnoom);
                     break;
                 }
             }
@@ -4883,6 +4952,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 struct cg_var *bv = add_var(f, "__base", 8, NULL, NULL);
                 struct cg_var *iv = add_var(f, "__i", 8, NULL, NULL);
                 store_var(b, bv);
+
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", iv->offset);
                 /* foreach 的 `continue` 必须跳到**自增处**（不能跳回循环头；跳过 `inc` 死循环；
                  * 也不能跳回 body 开头，那会原地重复执行 body）
@@ -4952,7 +5022,12 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     bfmt(b, "    mov rdi, [rbp%+d]\n", bv->offset);
                     braw(b, "    test rdi, rdi\n");
                     bfmt(b, "    jz .LF%d\n", fl);
+                    /* 拥有/复制类元素：先逐元素释放（旧实现只 free 数组块 → 元素泄漏） */
+                    if (type_element_needs_release(at))
+                        emit_release_elem_loop(b, g_seq++, bv->offset, at->elem, -1);
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", bv->offset);
                     emit_free_array(b, "rdi");
+                    bfmt(b, "    mov qword ptr [rbp%+d], 0\n", bv->offset);
                     bfmt(b, ".LF%d:\n", fl);
                 }
             }
@@ -5102,6 +5177,31 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_EXPR_STMT: {
             struct mc_stmtexpr *x = (struct mc_stmtexpr *)n;
+            /* 丢弃的**堆数组**（`mk(...);` / `new T[runtime];`）：块归调用方 → 当场释放元素+块 */
+            {
+                const struct mc_type *et = expr_type(f, x->expr);
+                int disc_arr = 0;
+                if (et && et->tkind == MT_ARRAY && et->elem) {
+                    if (x->expr->kind == MCN_NEW && et->size &&
+                        et->size->kind != MCN_INT_LIT) disc_arr = 1;
+                    else if (x->expr->kind == MCN_CALL &&
+                             call_returns_heap_array((struct mc_call *)x->expr)) disc_arr = 1;
+                }
+                if (disc_arr) {
+                    gen_expr(b, f, x->expr);
+                    int off = alloc_anon(f, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", off);
+                    int sk = g_seq++;
+                    braw(b, "    test rax, rax\n");
+                    bfmt(b, "    jz .Lda%d\n", sk);
+                    if (type_element_needs_release(et))
+                        emit_release_elem_loop(b, g_seq++, off, et->elem, -1);
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", off);
+                    emit_free_array(b, "rdi");
+                    bfmt(b, ".Lda%d:\n", sk);
+                    break;
+                }
+            }
             /* 丢弃的拥有值（调用结果 / `new` 出来的类对象）：无人接管 → 当场析构/释放，避免泄漏 */
             if ((x->expr->kind == MCN_CALL || x->expr->kind == MCN_NEW) && expr_is_owning_class(f, x->expr)) {
                 gen_expr(b, f, x->expr);
@@ -5929,6 +6029,13 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, ".Lfree_null:\n");
     braw(b, "    ret\n");
+    /* 运行时致命失败（`new` 分配失败 / 运行期数组长度为负）：以退出码 137 结束
+     * `new` 的调用点 `test rax,rax; jz` 直接跳来（复核 F9：旧实现拿到 0 继续写 → SIGSEGV） */
+    braw(b, "    .global __oom\n");
+    braw(b, "__oom:\n");
+    braw(b, "    mov edi, 137\n");
+    braw(b, "    mov eax, 60\n");
+    braw(b, "    syscall\n");
     if (g_bounds_check) {
         /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
         braw(b, ".global __bounds_fail\n");
