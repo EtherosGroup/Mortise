@@ -1,15 +1,24 @@
 /* 回归：`break` / `continue` 跳出循环时，位于循环体内的 try/finally 的 finally 必须执行
- * （按「压入深度 ≥ 目标循环入口深度」筛选，只跑该循环体内的 finally） */
+ * （按「压入深度 ≥ 目标循环入口深度」筛选，只跑该循环体内的 finally）；
+ * 同时，try 体内拥有对象按作用域析构 —— 跳出路径也要跑清理链 */
+class Res {
+    public s32[] cnt;
+    public Res(s32[] c) { this.cnt = c; }
+    public ~Res() { this.cnt[0] = this.cnt[0] + 1; }
+}
 s32 main(char** args) {
+    s32[] c = new s32[1];
+    c[0] = 0;
     s32 r = 0;
     for (s32 i = 0; i < 3; i = i + 1) {
         try {
-            if (i == 1) continue;      /* 穿过 finally */
-            if (i == 2) break;         /* 穿过 finally */
+            Res x = new Res(c);
+            if (i == 1) continue;      /* 穿过 finally 与清理链 */
+            if (i == 2) break;         /* 穿过 finally 与清理链 */
             r = r + 1;
         } finally {
             r = r + 10;                /* 三轮各一次 */
         }
     }
-    return r;   /* 1 + 10 + 10 + 10 = 31 */
+    return r + c[0];   /* 1 + 30 + 3（三轮各析构一次）= 34 */
 }
