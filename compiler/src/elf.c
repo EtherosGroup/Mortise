@@ -73,8 +73,17 @@ struct areloc {
     struct areloc *next;
 };
 
+struct dbgline {
+    uint64_t off;
+    int sec, file, line, col;
+    struct dbgline *next;
+};
 struct asctx {
     struct abuf sec[S_COUNT], count[S_COUNT];
+    /* 调试行号：`.file` 表 + `.loc` 事件（第一遍记录，供 .debug_line 生成） */
+    char *dbg_files[64];
+    int dbg_nfiles;
+    struct dbgline *dlines;
     struct asym *syms;
     enum skind cur;
     uint64_t base[S_COUNT];
@@ -537,6 +546,37 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
 
     /* 伪指令 */
     if (toks[0][0] == '.') {
+        if (strcmp(toks[0], ".file") == 0 && nt >= 2) {
+            int idx = atoi(toks[1]);
+            const char *q = strchr(s, '"');
+            if (q && idx >= 1 && idx <= 64) {
+                const char *qend = strrchr(q + 1, '"');
+                size_t nlen = qend ? (size_t)(qend - (q + 1)) : strlen(q + 1);
+                char *nm = (char *)calloc(1, nlen + 1);
+                if (nm) {
+                    memcpy(nm, q + 1, nlen);
+                    free(c->dbg_files[idx - 1]);
+                    c->dbg_files[idx - 1] = nm;
+                    if (idx > c->dbg_nfiles) c->dbg_nfiles = idx;
+                }
+            }
+            return;
+        }
+        if (strcmp(toks[0], ".loc") == 0 && nt >= 3) {
+            if (!c->real) {   /* 第一遍记录：偏移与第二遍一致 */
+                struct dbgline *d = (struct dbgline *)calloc(1, sizeof *d);
+                if (d) {
+                    d->off = here(c, ab);
+                    d->sec = (int)c->cur;
+                    d->file = atoi(toks[1]);
+                    d->line = atoi(toks[2]);
+                    d->col = nt >= 4 ? atoi(toks[3]) : 0;
+                    d->next = c->dlines;
+                    c->dlines = d;
+                }
+            }
+            return;
+        }
         if (nt >= 2 && strcmp(toks[0], ".section") == 0) {
             if (strcmp(toks[1], ".text") == 0) c->cur = S_TEXT;
             else if (strcmp(toks[1], ".rodata") == 0) c->cur = S_RODATA;
@@ -1012,6 +1052,118 @@ static int run_passes(struct asctx *c, const char *src, struct asm_err *e)
     return 0;
 }
 
+/* ---------- DWARF 行号（-g） ---------- */
+static void dput8(struct abuf *b, unsigned v) { unsigned char c = (unsigned char)v; abytes(b, &c, 1); }
+static void dput16(struct abuf *b, unsigned v) { unsigned char t[2] = {(unsigned char)v, (unsigned char)(v >> 8)}; abytes(b, t, 2); }
+static void dput32(struct abuf *b, unsigned v) { unsigned char t[4] = {(unsigned char)v,(unsigned char)(v>>8),(unsigned char)(v>>16),(unsigned char)(v>>24)}; abytes(b, t, 4); }
+static void dput64(struct abuf *b, uint64_t v) { unsigned char t[8]; for (int i = 0; i < 8; i++) t[i] = (unsigned char)(v >> (8*i)); abytes(b, t, 8); }
+static void w32at(struct abuf *b, size_t off, unsigned v)
+{
+    if (off + 4 > b->len) return;
+    b->d[off+0]=(unsigned char)v; b->d[off+1]=(unsigned char)(v>>8);
+    b->d[off+2]=(unsigned char)(v>>16); b->d[off+3]=(unsigned char)(v>>24);
+}
+static void duleb(struct abuf *b, uint64_t v)
+{
+    while (v >= 0x80) { dput8(b, (unsigned)(v & 0x7f) | 0x80); v >>= 7; }
+    dput8(b, (unsigned)v);
+}
+static void dsleb(struct abuf *b, int64_t v)
+{
+    int more = 1;
+    while (more) {
+        unsigned char c = (unsigned char)(v & 0x7f);
+        v >>= 7;
+        if ((v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40))) more = 0;
+        else c |= 0x80;
+        dput8(b, c);
+    }
+}
+/* 生成 .debug_line（DWARF v4，64 位地址）与最小 .debug_info/.debug_abbrev（CU 只带行号表引用，
+ * 让 gdb 能按 `file:line` 断点）。地址取 ET_EXEC 的固定虚拟地址 */
+static void build_debug_dwarf(struct asctx *c, struct abuf *line, struct abuf *info, struct abuf *abbrev)
+{
+    /* 事件按 text 偏移排序（记录时是逆序链表） */
+    size_t nev = 0;
+    for (struct dbgline *d = c->dlines; d; d = d->next) if (d->sec == S_TEXT) nev++;
+    struct dbgline **ev = (struct dbgline **)calloc(nev ? nev : 1, sizeof *ev);
+    size_t k = 0;
+    for (struct dbgline *d = c->dlines; d; d = d->next) if (d->sec == S_TEXT) ev[k++] = d;
+    for (size_t i = 1; i < nev; i++) {   /* 插入排序 */
+        struct dbgline *x = ev[i];
+        size_t j = i;
+        while (j > 0 && ev[j-1]->off > x->off) { ev[j] = ev[j-1]; j--; }
+        ev[j] = x;
+    }
+    /* ---- .debug_line ---- */
+    size_t unit_start = line->len;
+    dput32(line, 0);                       /* unit_length 占位 */
+    dput16(line, 4);                       /* version */
+    size_t hdr_len_at = line->len;
+    dput32(line, 0);                       /* header_length 占位 */
+    dput8(line, 1);                        /* min_inst_length */
+    dput8(line, 1);                        /* max_ops_per_inst（v4） */
+    dput8(line, 1);                        /* default_is_stmt */
+    dput8(line, 0xfb);                     /* line_base = -5 */
+    dput8(line, 14);                       /* line_range */
+    dput8(line, 13);                       /* opcode_base */
+    { static const unsigned char sl[12] = {0,1,1,1,1,0,0,0,1,0,0,1};
+      for (int i = 0; i < 12; i++) dput8(line, sl[i]); }
+    dput8(line, 0);                        /* include_directories 结束 */
+    for (int i = 1; i <= c->dbg_nfiles; i++) {
+        const char *nm = c->dbg_files[i-1] ? c->dbg_files[i-1] : "<unknown>";
+        abytes(line, nm, strlen(nm) + 1);
+        duleb(line, 0); duleb(line, 0); duleb(line, 0);
+    }
+    dput8(line, 0);                        /* file_names 结束 */
+    w32at(line, hdr_len_at, (unsigned)(line->len - (hdr_len_at + 4)));
+    /* 程序：每条事件 set_address + 行/列推进 + copy */
+    uint64_t addr = 0, file = 1, lnum = 1, col = 0;
+    for (size_t i = 0; i < nev; i++) {
+        struct dbgline *d = ev[i];
+        uint64_t a = c->base[S_TEXT] + d->off;
+        if (a != addr) {
+            dput8(line, 0); duleb(line, 9); dput8(line, 0x02); dput64(line, a);
+            addr = a;
+        }
+        if (d->line > 0 && (uint64_t)d->line != lnum) {
+            dput8(line, 3); dsleb(line, (int64_t)d->line - (int64_t)lnum);
+            lnum = (uint64_t)d->line;
+        }
+        if (d->file > 0 && (uint64_t)d->file != file) { dput8(line, 4); duleb(line, (uint64_t)d->file); file = (uint64_t)d->file; }
+        if (d->col > 0 && (uint64_t)d->col != col) { dput8(line, 5); duleb(line, (uint64_t)d->col); col = (uint64_t)d->col; }
+        dput8(line, 1);                    /* DW_LNS_copy */
+    }
+    dput8(line, 0); duleb(line, 1); dput8(line, 0x01);   /* DW_LNE_end_sequence */
+    w32at(line, unit_start, (unsigned)(line->len - unit_start - 4));
+    /* ---- .debug_abbrev：1 = compile_unit（无子节点） ---- */
+    duleb(abbrev, 1); duleb(abbrev, 0x11); duleb(abbrev, 0);   /* DW_TAG_compile_unit, no children */
+    duleb(abbrev, 0x03); duleb(abbrev, 0x08);   /* DW_AT_name string */
+    duleb(abbrev, 0x1b); duleb(abbrev, 0x08);   /* DW_AT_comp_dir string */
+    duleb(abbrev, 0x25); duleb(abbrev, 0x08);   /* DW_AT_producer string */
+    duleb(abbrev, 0x11); duleb(abbrev, 0x01);   /* DW_AT_low_pc addr */
+    duleb(abbrev, 0x12); duleb(abbrev, 0x01);   /* DW_AT_high_pc addr */
+    duleb(abbrev, 0x10); duleb(abbrev, 0x17);   /* DW_AT_stmt_list sec_offset */
+    duleb(abbrev, 0); duleb(abbrev, 0);
+    duleb(abbrev, 0);                           /* 结束 */
+    /* ---- .debug_info ---- */
+    size_t iu = info->len;
+    dput32(info, 0);                       /* unit_length 占位 */
+    dput16(info, 4);                       /* version */
+    dput32(info, 0);                       /* abbrev offset 0 */
+    dput8(info, 8);                        /* address_size */
+    duleb(info, 1);                        /* DIE: CU */
+    const char *nm = (c->dbg_nfiles > 0 && c->dbg_files[0]) ? c->dbg_files[0] : "<unit>";
+    abytes(info, nm, strlen(nm) + 1);
+    abytes(info, "", 1);                   /* comp_dir */
+    abytes(info, "mortisec", 9);           /* producer */
+    dput64(info, c->base[S_TEXT]);
+    dput64(info, c->base[S_TEXT] + c->sec[S_TEXT].len);
+    dput32(info, 0);                       /* stmt_list = 0（.debug_line 只有一个单元） */
+    w32at(info, iu, (unsigned)(info->len - iu - 4));
+    free(ev);
+}
+
 /* ---------- ELF64 输出 ---------- */
 int mc_elf_assemble(const char *asm_src, size_t srclen,
                     char **out, size_t *outlen,
@@ -1033,6 +1185,12 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
         free(src); free(c); return -1;
     }
     free(src);
+
+    /* 调试信息（-g 且汇编里出现过 .loc）：.debug_line + 最小 .debug_info/.debug_abbrev，追加在
+     * shstrtab 之后（非 alloc 节） */
+    struct abuf dbg_line = {0}, dbg_info = {0}, dbg_abbrev = {0};
+    int nd = 0;
+    if (c->dlines) { build_debug_dwarf(c, &dbg_line, &dbg_info, &dbg_abbrev); nd = (dbg_line.len ? 3 : 0); }
 
     /* ---- 文件布局 ----
        文件偏移 = 虚拟地址 - 0x400000（保持 p_vaddr 与 p_offset 页面对齐一致） */
@@ -1056,10 +1214,11 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     /* strtab 与 symtab */
     struct abuf strtab = {0}, shstr = {0}, symtab = {0};
     /* shstrtab 内容 */
-    const char *sh_names[] = {"", ".text", ".rodata", ".data", ".bss", ".symtab", ".strtab", ".shstrtab"};
-    size_t sh_name_off[8] = {0};
+    const char *sh_names[] = {"", ".text", ".rodata", ".data", ".bss", ".symtab", ".strtab", ".shstrtab",
+                              ".debug_line", ".debug_info", ".debug_abbrev"};
+    size_t sh_name_off[11] = {0};
     abytes(&shstr, "", 1);
-    for (int i = 0; i < 8; i++) { sh_name_off[i] = shstr.len; abytes(&shstr, sh_names[i], strlen(sh_names[i]) + 1); }
+    for (int i = 0; i < 8 + nd; i++) { sh_name_off[i] = shstr.len; abytes(&shstr, sh_names[i], strlen(sh_names[i]) + 1); }
 
     size_t symtab_off = data_off + data_size;
     /* 先构建 strtab 与 symtab。ELF 约定 `.symtab` 里**局部符号在前、全局在后**，
@@ -1090,10 +1249,14 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
 
     size_t strtab_off_r = symtab_off + symtab.len;
     size_t shstr_off = strtab_off_r + strtab.len;
+    size_t dbg_off = shstr_off + shstr.len;
+    size_t dbg_line_off = dbg_off;
+    size_t dbg_info_off = dbg_line_off + dbg_line.len;
+    size_t dbg_abbrev_off = dbg_info_off + dbg_info.len;
 
     /* 节头表 */
-    size_t shoff = shstr_off + shstr.len;
-    size_t file_len = shoff + 8 * 64;
+    size_t shoff = dbg_abbrev_off + dbg_abbrev.len;
+    size_t file_len = shoff + (size_t)(8 + nd) * 64;
     unsigned char *elf = (unsigned char *)calloc(1, file_len);
     if (!elf) return -1;
 
@@ -1114,7 +1277,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     wr16_le(h+54, 56);            /* e_phentsize */
     wr16_le(h+56, 2);             /* e_phnum */
     wr16_le(h+58, 64);            /* e_shentsize */
-    wr16_le(h+60, 8);             /* e_shnum */
+    wr16_le(h+60, (uint16_t)(8 + nd));   /* e_shnum */
     wr16_le(h+62, 7);             /* e_shstrndx = .shstrtab（第 7 节） */
 
     /* Program headers */
@@ -1154,6 +1317,9 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     memcpy(elf + symtab_off, symtab.d, symtab.len);
     memcpy(elf + strtab_off_r, strtab.d, strtab.len);
     memcpy(elf + shstr_off, shstr.d, shstr.len);
+    if (dbg_line.len) memcpy(elf + dbg_line_off, dbg_line.d, dbg_line.len);
+    if (dbg_info.len) memcpy(elf + dbg_info_off, dbg_info.d, dbg_info.len);
+    if (dbg_abbrev.len) memcpy(elf + dbg_abbrev_off, dbg_abbrev.d, dbg_abbrev.len);
 
     /* Section headers */
     unsigned char *sh = elf + shoff;
@@ -1161,7 +1327,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     for (int i = 0; i < 64; i++) sh[i] = 0;
     /* 节布局表 */
     struct { const char *name; int type; int flags; uint64_t addr; size_t off; size_t sz; size_t al; }
-    shd[7] = {
+    shd[10] = {
         {".text",1,0x6,c->base[S_TEXT],0x1000,text_size,16},
         {".rodata",1,0x2,c->base[S_RODATA],rodata_off,rodata_size,8},
         {".data",1,0x3,c->base[S_DATA],data_off,data_size,8},
@@ -1169,8 +1335,11 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
         {".symtab",2,0,0,symtab_off,symtab.len,8},
         {".strtab",3,0,0,strtab_off_r,strtab.len,1},
         {".shstrtab",3,0,0,shstr_off,shstr.len,1},
+        {".debug_line",1,0,0,dbg_line_off,dbg_line.len,1},
+        {".debug_info",1,0,0,dbg_info_off,dbg_info.len,1},
+        {".debug_abbrev",1,0,0,dbg_abbrev_off,dbg_abbrev.len,1},
     };
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 7 + nd; i++) {
         unsigned char *shx = sh + (i + 1) * 64;
         wr32_le(shx+0, (uint32_t)sh_name_off[i + 1]);
         wr32_le(shx+4, (uint32_t)shd[i].type);
@@ -1193,6 +1362,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     if (out) *out = (char *)elf; else free(elf);
     if (outlen) *outlen = file_len;
 
+    free(dbg_line.d); free(dbg_info.d); free(dbg_abbrev.d);
     free(c->sec[S_TEXT].d); free(c->sec[S_RODATA].d); free(c->sec[S_DATA].d); free(c->sec[S_BSS].d);
     for (struct asym *s = c->syms; s; s = s->next) free(s->name);
     /* 释放符号链表 */

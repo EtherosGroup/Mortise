@@ -1083,6 +1083,17 @@ test-cli: $(BIN)
 	  chmod +x build/warn/hs2.elf; ./build/warn/hs2.elf; goth2=$$?; \
 	  [ "$$goth2" = "0" ] && echo "PASS(cli): --heap-size 放大后 2MB 分配成功" \
 	    || { echo "FAIL(cli): --heap-size 分配 exit $$goth2（期望 0）"; fail=1; }; \
+	# ---- DWARF 行号（-g，第 555 轮） ---- \
+	  mkdir -p build/dbg; \
+	  printf 'package t.dbg;\ns32 add(s32 a, s32 b) { return a + b; }\ns32 main() { s32 x = 1; s32 y = 2; return add(x, y); }\n' > build/dbg/app.mortise; \
+	  $(BIN) --elf -g build/dbg/app.mortise -o build/dbg/app.elf \
+	    || { echo "FAIL(cli): -g 编译失败"; fail=1; }; \
+	  chmod +x build/dbg/app.elf; \
+	  readelf -S build/dbg/app.elf 2>/dev/null | grep -q '\.debug_line' && echo "PASS(cli): -g 产出 .debug_line 节" || { echo "FAIL(cli): 缺 .debug_line"; fail=1; }; \
+	  readelf --debug-dump=decodedline build/dbg/app.elf 2>/dev/null | grep -q 'app.mortise' && echo "PASS(cli): .debug_line 含源文件名与行号" || { echo "FAIL(cli): 行号表无源文件"; fail=1; }; \
+	  gdb -q -batch -ex 'break build/dbg/app.mortise:2' -ex run ./build/dbg/app.elf >/dev/null 2>&1; gdb_rc=$$?; \
+	  [ "$$gdb_rc" = "0" ] && echo "PASS(cli): gdb 可按 源码:行号 下断点" || { echo "FAIL(cli): gdb 行号断点失败（rc=$$gdb_rc）"; fail=1; }; \
+	  $(BIN) emit -g build/dbg/app.mortise 2>/dev/null | grep -q '^\.loc ' && echo "PASS(cli): --emit -g 输出 .loc 行号指令" || { echo "FAIL(cli): --emit -g 缺 .loc"; fail=1; }; \
 	# ---- 重复释放检测（第 550 轮） ---- \
 	  printf 'package t.df;\ns32 main() { u8* p = memory::alloc(8); memory::free(p); memory::free(p); return 0; }\n' > build/warn/df.mortise; \
 	  $(BIN) --elf build/warn/df.mortise -o build/warn/df.elf \

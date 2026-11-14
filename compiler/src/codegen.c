@@ -1492,6 +1492,52 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
 
 /* 全局唯一标签序号（移动置 0 / 析构跳转用；符号表按名全局解析，需避免跨函数碰撞） */
 static int g_seq = 0;
+/* 调试行号：`-g` 时在汇编里发 `.file`/`.loc`（内置汇编器据此产 .debug_line；
+ * `--emit` 交给 GNU as 也接受同一形式） */
+static int g_debug = 0;
+static const char *g_dbg_files[64];
+static int g_dbg_nfiles = 0;
+static const char *g_cur_src_file = NULL;   /* 当前生成中的函数所属文件（嵌套节点无 src_file） */
+void mc_codegen_set_debug(int on) { g_debug = on; }
+static int dbg_file_idx(const char *f)
+{
+    if (!f) return 1;
+    for (int i = 0; i < g_dbg_nfiles; i++)
+        if (strcmp(g_dbg_files[i], f) == 0) return i + 1;
+    if (g_dbg_nfiles >= 64) return 1;
+    g_dbg_files[g_dbg_nfiles++] = f;
+    return g_dbg_nfiles;
+}
+static void emit_dbg_file_table(struct buf *b, const struct mc_node *root)
+{
+    if (!g_debug) return;
+    g_dbg_nfiles = 0;
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->src_file) dbg_file_idx(n->src_file);
+        if (n->kind == MCN_CLASS) {
+            for (const struct mc_node *m = ((struct mc_class *)n)->members; m; m = m->next)
+                if (m->src_file) dbg_file_idx(m->src_file);
+        }
+    }
+    for (int i = 0; i < g_dbg_nfiles; i++)
+        bfmt(b, ".file %d \"%s\"\n", i + 1, g_dbg_files[i]);
+}
+static int dbg_file_known(const char *f)
+{
+    if (!f) return 1;
+    for (int i = 0; i < g_dbg_nfiles; i++)
+        if (strcmp(g_dbg_files[i], f) == 0) return 1;
+    return 0;
+}
+static void emit_dbg_loc(struct buf *b, const struct mc_node *n)
+{
+    const char *f = (n && n->src_file) ? n->src_file : g_cur_src_file;
+    if (!g_debug || !n || !f || n->loc.line <= 0) return;
+    int known = dbg_file_known(f);
+    int idx = dbg_file_idx(f);
+    if (!known) bfmt(b, ".file %d \"%s\"\n", idx, f);
+    bfmt(b, ".loc %d %d %d\n", idx, n->loc.line, n->loc.col);
+}
 static int g_drop_depth = 0;   /* 嵌套对象销毁的递归深度（自引用类需要上限） */
 #define MC_DROP_MAX_DEPTH 64   /* 上限：链式自引用容器（如 20 节点链表）要够深；
                                 * 再深就会在编译期展开过多代码，改为按链长截断（文档化） */
@@ -5085,6 +5131,7 @@ static void gen_stmt(struct buf *b, struct cg_func *f, const struct mc_node *n)
         return;
     }
     f->depth++;
+    emit_dbg_loc(b, n);
     gen_stmt_inner(b, f, n);
     f->depth--;
 }
@@ -5895,6 +5942,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
 /* 生成一个函数（顶层 MCN_METHOD 或类方法） */
 static void gen_func(struct buf *b, struct mc_member *m, int is_method, const char *this_type)
 {
+    if (m->base.src_file) g_cur_src_file = m->base.src_file;
     char sym[256];
     if (is_method) {
         /* 类相关符号一律用**发射名**（命名空间限定），见 csym() */
@@ -6700,6 +6748,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
 static void gen_program(struct buf *b, const struct mc_node *root)
 {
     braw(b, ".intel_syntax noprefix\n");
+    emit_dbg_file_table(b, root);
     if (!g_library_mode) {
         braw(b, ".global _start\n");
         braw(b, "_start:\n");
@@ -6797,9 +6846,11 @@ static void gen_program(struct buf *b, const struct mc_node *root)
 
     for (const struct mc_node *n = root; n; n = n->next) {
         if (n->kind == MCN_METHOD) {
+            g_cur_src_file = n->src_file;
             gen_func(b, (struct mc_member *)n, 0, NULL);
         } else if (n->kind == MCN_CLASS) {
             struct mc_class *c = (struct mc_class *)n;
+            if (c->base.src_file) g_cur_src_file = c->base.src_file;
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
                     gen_func(b, (struct mc_member *)m, 1, mc_key(c));

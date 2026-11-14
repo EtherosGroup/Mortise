@@ -587,7 +587,7 @@ static int cli_subcommand(int argc, char **argv)
                "  build <入口.mor> -o <输出.elf>   产出可执行 ELF（规范 15.2）\n"
                "  check|parse|emit|obj|shared ...  只检查 / 产出汇编 / 目标文件 / 共享对象\n"
                "  run|iso|install                  需要 Tenon 工具链（不在本仓库）\n"
-               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check --warnings --heap-size <bytes>\n");
+               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check --warnings --heap-size <bytes> -g/--debug\n");
         return -1;
     }
     if (strcmp(argv[1], "version") == 0) {
@@ -613,7 +613,7 @@ static void usage(const char *prog, FILE *out)
 {
     fprintf(out,
             "usage: %s [--parse|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
-            "          [--syslibdir <dir>] [--bounds-check] [--warnings] [--heap-size <bytes>] [-o <out>] [-h|--help] <file.mortise>...\n"
+            "          [--syslibdir <dir>] [--bounds-check] [--warnings] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
             "       --check : 只做语义/类型检查\n"
@@ -628,6 +628,7 @@ static void usage(const char *prog, FILE *out)
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --warnings: 语言警告（未使用变量 / 未使用 import / 不可达代码 / 非 void 缺 return；默认关闭，不影响退出码）\n"
             "       --heap-size: 运行时堆字节数（默认 1048576；范围 [65536, 1GiB]）\n"
+            "       -g / --debug: 产出调试行号（.file/.loc；内置汇编器写 DWARF .debug_line）\n"
             "       -o/--output <out>: 输出路径（默认 stdout）\n", prog);
 }
 
@@ -646,6 +647,7 @@ int main(int argc, char **argv)
     int bounds_check = 0;
     int warnings = 0;       /* --warnings：语言警告（未使用变量 / 未使用 import / 不可达代码 / 非 void 缺 return） */
     long heap_size = 1048576;   /* --heap-size：运行时堆字节数（默认 1 MiB） */
+    int debug_info = 0;     /* -g / --debug：产出 .file/.loc（DWARF .debug_line） */
     const char *inputs[64];
     int ninputs = 0;
     const char *libs[32];
@@ -665,6 +667,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
+        else if (strcmp(a, "-g") == 0 || strcmp(a, "--debug") == 0) debug_info = 1;
         else if (strcmp(a, "--heap-size") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--heap-size requires a byte count\n"); return 2; }
             char *end = NULL;
@@ -846,6 +849,7 @@ int main(int argc, char **argv)
             } else {
                 mc_codegen_set_bounds_check(bounds_check);
                 mc_codegen_set_heap_size(heap_size);
+                mc_codegen_set_debug(debug_info);
                 mc_codegen_set_library(is_lib);
                 char *asm_text = mc_codegen(root);
                 if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
