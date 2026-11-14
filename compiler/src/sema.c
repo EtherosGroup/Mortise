@@ -1197,6 +1197,47 @@ static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const cha
     if (not_visible) *not_visible = 0;
     struct unit_ctx *u = s->uctx;
     if (!u || !ns) return NULL;
+    /* 多段限定 `a.b.c::name`：拆成 package=a.b / namespace=c
+     * 与「命名空间必须对本文件可见」一致：自身 namespace 或 import 覆盖该包/命名空间 */
+    if (strchr(ns, '.')) {
+        char pkg[512];
+        snprintf(pkg, sizeof pkg, "%s", ns);
+        char *dot = strrchr(pkg, '.');
+        *dot = 0;
+        const char *nsn = dot + 1;
+        int vis = 0;
+        if (u->ns && strcmp(u->ns, nsn) == 0 && u->pkg && pkgeq(u->pkg, pkg)) vis = 1;
+        for (struct import_ent *e = u->imports; e && !vis; e = e->next) {
+            if ((e->kind == IMP_NS || e->kind == IMP_MEMBERS) && e->ns && strcmp(e->ns, nsn) == 0 &&
+                e->pkg && (pkgeq(e->pkg, pkg) || pkgeq(pkg, e->pkg)))
+                vis = 1;
+            else if (e->kind == IMP_PKG_ALL && e->pkg && pkg_prefix(pkg, e->pkg))
+                vis = 1;
+            else if (e->kind == IMP_MEMBER && e->member && strcmp(e->member, name) == 0 &&
+                     e->ns && strcmp(e->ns, nsn) == 0 && e->pkg &&
+                     (pkgeq(e->pkg, pkg) || pkgeq(pkg, e->pkg)))
+                vis = 1;
+        }
+        if (!vis) {
+            if (not_visible) *not_visible = 1;
+            return NULL;
+        }
+        struct mc_sym *y = find_sym_q(s, pkg, nsn, name);
+        int nhit = 0;
+        if (!y) {
+            for (struct mc_sym *q = s->global->syms; q; q = q->next)
+                if (q->ns && strcmp(q->ns, nsn) == 0 && q->name && strcmp(q->name, name) == 0 &&
+                    q->pkg && pkg_prefix(q->pkg, pkg)) {
+                    if (q != y) { y = q; nhit++; }
+                }
+            if (nhit > 1) { s->ambiguous = 1; return NULL; }
+        }
+        if (y && !sym_visible_from(s, y, u)) {
+            if (not_visible) *not_visible = 1;
+            return NULL;
+        }
+        return y;
+    }
     struct mc_sym *hit = NULL;
     int nhit = 0;
     int saw_invisible = 0;
@@ -2823,13 +2864,36 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
 /* 限定名 `ns::name` 里的命名空间段：`ns::f` 的限定表达式是一个标识符
  * 多段（`a.b::c`）时取**末段**为命名空间名——命名空间的身份就是它自己的名字，包路径由 import
  * 建立；取错时不会静默成功（find_sym_qual 要求该命名空间对本文件可见） */
+/* 限定段：`ns` / `a.b::X` 的 `a.b` 链（支持多段）。返回静态环形缓冲 */
 static const char *ns_qual_of(const struct mc_node *obj)
 {
+    static char bufs[4][512];
+    static int bi = 0;
     if (!obj) return NULL;
     if (obj->kind == MCN_IDENT) return ((const struct mc_ident *)obj)->name;
-    if (obj->kind == MCN_MEMBER) return ((const struct mc_memberx *)obj)->name;
-    if (obj->kind == MCN_NS_MEMBER) return ((const struct mc_memberx *)obj)->name;
-    return NULL;
+    if (obj->kind != MCN_MEMBER && obj->kind != MCN_NS_MEMBER) return NULL;
+    const struct mc_node *segs[32];
+    int n = 0;
+    for (const struct mc_node *x = obj; x && n < 32; ) {
+        if (x->kind == MCN_IDENT) { segs[n++] = x; x = NULL; }
+        else if (x->kind == MCN_MEMBER || x->kind == MCN_NS_MEMBER) {
+            segs[n++] = x;
+            x = ((const struct mc_memberx *)x)->obj;
+        } else return NULL;
+    }
+    if (n == 1) return ((const struct mc_ident *)segs[0])->name;
+    char *b = bufs[bi++ & 3];
+    size_t pos = 0; b[0] = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        const char *nm = segs[i]->kind == MCN_IDENT
+                       ? ((const struct mc_ident *)segs[i])->name
+                       : ((const struct mc_memberx *)segs[i])->name;
+        if (!nm) return NULL;
+        int w = snprintf(b + pos, sizeof bufs[0] - pos, "%s%s", pos ? "." : "", nm);
+        if (w < 0 || (size_t)w >= sizeof bufs[0] - pos) return NULL;
+        pos += (size_t)w;
+    }
+    return b;
 }
 
 /* ---------- 实参检查 ---------- */

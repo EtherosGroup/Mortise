@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1339 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1341 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -484,7 +484,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1643 个输入，含汇编器与库元数据路径）、
+目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1644 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 
@@ -569,9 +569,11 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
   限定名继承实现 `nsqual` / 同名类共存 `nsclass`）、`tests/multi/ns*.sema`（未 import、文件局部、private/self、
   歧义、import 不可解析的报错）、`tests/codegen/ns_features.mortise`（命名空间里的
   ctor/dtor/方法/虚表/implements/枚举单例/异常分派/泛型/转换/@Getter）。
-- **已知限制（命名空间）**：`ns::` 限定路径只支持**两段**（`extends ns::Base` / `implements ns::Iface` /
-  `override ns::Iface::m`）；`a.b::f` 这类多段限定报错。其余身份相关问题均已实现（见上一段与
-  `ns_generic_dup_name` / `app_xname` / `app_xparent`）。
+- **限定路径（命名空间）**：`ns::name` 与**多段** `pkg.ns::name` / `a.b::f` 都支持（第 554 轮）：
+  表达式（函数/枚举常量访问）、类型名、`extends` / `implements` / `override a.b.c::I::m` 均可；
+  解析时按最后一个 `.` 拆成 package + namespace，且该 namespace 仍需对本文件可见（自身 namespace 或 import 覆盖）。
+  回归 `tests/multi/nsdeep.files`（含限定基类的 ctor super / 继承字段 / 接口 + rename override / 枚举常量）。
+  其余身份相关问题均已实现（见上一段与 `ns_generic_dup_name` / `app_xname` / `app_xparent`）。
 - **库（规范 15.4）**：**阶段 1**（`--obj` 产出 ET_REL + `.mortise` 元数据）、**阶段 2**
   （`--lib` / `--libdir` / `--syslibdir` 消费元数据 + 源码优先自动并入 + 跨 `.lib` 继承 / 实现接口 / 注解 /
   枚举 / 依赖传递 / 泛型实例复用）、**阶段 3**（`--shared` 产出 ET_DYN）均已实现（`make test-lib*`）。

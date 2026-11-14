@@ -1,0 +1,22 @@
+package app;
+import a.b.c;
+
+/* 多段限定名在类型 / 继承 / 实现 / override / 枚举常量位置都可用 */
+class D extends a.b.c::Base implements a.b.c::I {
+    public D() { super(9); }
+    public override a.b.c::I::id s32 ident() { return 5; }
+}
+
+s32 main() {
+    s32 x = a.b.c::f();
+    if (x != 7) return 1;
+    a.b.c::T t = new a.b.c::T(5);
+    if (t.v != 5) return 2;
+    D d = new D();
+    if (d.k != 9) return 3;
+    a.b.c::I& i = d;
+    if (i.id() != 5) return 4;
+    a.b.c::E e = a.b.c::E.RED;
+    if (e != a.b.c::E.RED) return 5;
+    return 0;
+}

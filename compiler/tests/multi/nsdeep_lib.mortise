@@ -1,0 +1,21 @@
+/* 多段限定路径：package a.b + namespace c → 限定形式 `a.b.c::name` */
+package a.b;
+namespace c;
+
+public s32 f() { return 7; }
+
+public class T {
+    public s32 v;
+    public T(s32 x) { this.v = x; }
+}
+
+public class Base {
+    public s32 k;
+    public Base(s32 x) { this.k = x; }
+}
+
+public interface I {
+    s32 id();
+}
+
+public enum E { RED, GREEN }

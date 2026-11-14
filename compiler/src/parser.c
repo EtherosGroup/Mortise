@@ -86,6 +86,9 @@ static struct mc_type *new_type(enum mc_type_kind tk, mc_src_loc loc)
     return t;
 }
 
+/* 多段限定前缀：定义在 parse_class_ref 处，parse_type 先用 */
+static char *extend_qual(struct mc_parser *p, const char *first);
+
 static void append(struct mc_node **head, struct mc_node **tail, struct mc_node *n)
 {
     if (!n) return;
@@ -219,14 +222,23 @@ static struct mc_type *parse_type_inner(struct mc_parser *p)
         ty = new_type(MT_PRIMARY, loc); ty->name = strdupz(t); adv(p);
     }
     else { set_err("expected type name"); return NULL; }
-    /* 命名空间限定的类型名 `ns::Type`（规范 4.2/8：`service::WindowHandle h = ...;`）：
-     * 限定段存 ns_qual，类型名仍是末段（符号名由 sema/codegen 按限定名解析） */
-    if (pcur(p, 0, OP_DCOLON) && ptok(p, 1) && path_seg_ok(ptok(p, 1))) {
-        adv(p);
-        const mc_token *tn = cur(p);
-        ty->ns_qual = ty->name;
-        ty->name = strdupz(tn);
-        adv(p);
+    /* 命名空间限定的类型名 `ns::Type` / `a.b::Type`（规范 4.2/8）：
+     * 限定段存 ns_qual（可点分），类型名仍是末段（符号名由 sema/codegen 按限定名解析） */
+    {
+        char *deep = ty->name ? extend_qual(p, ty->name) : NULL;
+        if (deep) {
+            expect_punct(p, OP_DCOLON);
+            const mc_token *tn = cur(p);
+            ty->ns_qual = deep;
+            ty->name = strdupz(tn);
+            adv(p);
+        } else if (pcur(p, 0, OP_DCOLON) && ptok(p, 1) && path_seg_ok(ptok(p, 1))) {
+            adv(p);
+            const mc_token *tn = cur(p);
+            ty->ns_qual = ty->name;
+            ty->name = strdupz(tn);
+            adv(p);
+        }
     }
     ty->generics = parse_generics_if(p);
     for (;;) {
@@ -401,12 +413,14 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         /* `override Iface::m` 或 `override ns::Iface::m`（规范 4.2 限定名）
          * 类身份仍是源码名，故多出的一段只是限定段（记下用于诊断） */
         const mc_token *a = expect_ident(p);
+        char *deep = a ? extend_qual(p, a->text) : NULL;
         expect_punct(p, OP_DCOLON);
         const mc_token *b = expect_ident(p);
         if (pcur(p, 0, OP_DCOLON)) {
             adv(p);
             const mc_token *m = expect_ident(p);
-            if (a) o->iface_ns = strdupz(a);
+            if (deep) o->iface_ns = deep;
+            else if (a) o->iface_ns = strdupz(a);
             if (b) o->iface = strdupz(b);
             if (m) o->iface_method = strdupz(m);
         } else {
@@ -545,13 +559,47 @@ static struct mc_node *parse_annot_decl(struct mc_parser *p, enum mc_access acce
     return (struct mc_node *)a;
 }
 
-/* 类引用：`Name` 或 `ns::Name`（规范 4.2 限定名）
+/* 多段限定前缀：当前 token 是 `.` 时，若形如 `.seg::` 则把 seg 接到
+ * first 后面并消费这些 token，返回点分前缀（`a.b`）；返回 NULL 不消费 */
+static char *extend_qual(struct mc_parser *p, const char *first)
+{
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", first ? first : "");
+    /* 前瞻：`.` ident (`.` ident)* `::` 才消费；原样返回 NULL（不消费） */
+    int k = 0;
+    while (ptok(p, k) && ptok(p, k)->kind == MTC_PUNCT && ptok(p, k)->op == OP_DOT &&
+           ptok(p, k + 1) && path_seg_ok(ptok(p, k + 1))) {
+        k += 2;
+        if (ptok(p, k) && ptok(p, k)->kind == MTC_PUNCT && ptok(p, k)->op == OP_DCOLON) break;
+    }
+    if (k == 0 || !(ptok(p, k) && ptok(p, k)->kind == MTC_PUNCT && ptok(p, k)->op == OP_DCOLON))
+        return NULL;
+    for (int i = 0; i < k; i++) {
+        const mc_token *t = cur(p);          /* 顺序消费：adv 之后 ptok 下标会漂移 */
+        if (t && t->kind != MTC_PUNCT) {
+            size_t L = strlen(buf);
+            snprintf(buf + L, sizeof buf - L, ".%s", t->text ? t->text : "");
+        }
+        adv(p);
+    }
+    return strdup(buf);
+}
+
+/* 类引用：`Name` / `ns::Name` / `a.b::Name`（规范 4.2 限定名）
  * 返回**末段名**的 token，`*ns_qual` 写限定段（无限定则 NULL） */
 static const mc_token *parse_class_ref(struct mc_parser *p, char **ns_qual)
 {
     if (ns_qual) *ns_qual = NULL;
     const mc_token *a = expect_ident(p);
     if (!a) return NULL;
+    char *deep = extend_qual(p, a->text);
+    if (deep) {
+        expect_punct(p, OP_DCOLON);
+        const mc_token *b = expect_ident(p);
+        if (!b) { free(deep); return a; }
+        if (ns_qual) *ns_qual = deep; else free(deep);
+        return b;
+    }
     if (pcur(p, 0, OP_DCOLON)) {
         adv(p);
         const mc_token *b = expect_ident(p);
@@ -690,6 +738,19 @@ static int looks_like_decl(struct mc_parser *p)
             if (ptok(p, i) && ptok(p, i)->kind == MTC_PUNCT && ptok(p, i)->op == OP_DCOLON &&
                 ptok(p, i + 1) && path_seg_ok(ptok(p, i + 1)))
                 i += 2;
+            else {
+                /* 多段限定 `a.b::Type`：`.ident` 直到 `::ident` */
+                int j = i;
+                while (ptok(p, j) && ptok(p, j)->kind == MTC_PUNCT && ptok(p, j)->op == OP_DOT &&
+                       ptok(p, j + 1) && path_seg_ok(ptok(p, j + 1))) {
+                    j += 2;
+                    if (ptok(p, j) && ptok(p, j)->kind == MTC_PUNCT && ptok(p, j)->op == OP_DCOLON)
+                        break;
+                }
+                if (j > i && ptok(p, j) && ptok(p, j)->kind == MTC_PUNCT && ptok(p, j)->op == OP_DCOLON &&
+                    ptok(p, j + 1) && path_seg_ok(ptok(p, j + 1)))
+                    i = j + 2;
+            }
             for (;;) {
                 const mc_token *s = ptok(p, i);
                 if (s && s->kind == MTC_PUNCT && (s->op == OP_STAR || s->op == OP_AMP)) { i++; continue; }

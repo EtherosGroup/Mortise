@@ -199,6 +199,7 @@ struct mc_class {
     const char *ext_vtsym; /* 导出虚表符号（`<sym>$VT`） */
     const char *ext_drop;   /* 导出动态 drop 符号（`<sym>$drop`，元数据 vtb 行第 4 项） */
     int ext_has_dtor;      /* 库内声明了析构（用于 class_has_dtor） */
+    int cg_built;              /* codegen：布局是否已构建（父类优先的拓扑构建去重用） */
 };
 
 struct mc_enum_const {            /* 枚举常量 */

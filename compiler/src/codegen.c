@@ -926,9 +926,26 @@ static void build_class_layout(struct mc_class *c)
     cg_hash_put(cg->symname, cg);
 }
 
-/* 收集所有类布局（在生成代码前调用） */
+/* 收集所有类布局（在生成代码前调用）
+ * 先建父类布局（修）：此前按 AST/文件顺序构建，父类在**后面的文件**且用
+ * `extends a.b::Base` 限定名时，子类构建时父布局尚未存在 → 继承字段丢失（d.k 读到对象指针） */
 static int g_has_enums = 0;
 static int g_has_enum_data = 0;   /* 是否存在带关联数据的枚举常量（需要启动时初始化） */
+static int class_in_root(const struct mc_class *c)
+{
+    for (const struct mc_node *n = g_root; n; n = n->next)
+        if (n == (const struct mc_node *)c) return 1;
+    return 0;
+}
+static void collect_one_class(struct mc_class *c)
+{
+    if (!c || c->cg_built || !class_in_root(c)) return;
+    c->cg_built = 1;   /* 先标记：环已由 sema 拒绝，这里只防重复递归 */
+    struct mc_class *p = (struct mc_class *)c->parent_resolved;
+    if (!p && c->parent) p = find_mc_class(mc_parent_key(c));
+    if (p && p != c && class_in_root(p)) collect_one_class(p);
+    build_class_layout(c);
+}
 static void collect_classes(const struct mc_node *root)
 {
     for (const struct mc_node *n = root; n; n = n->next)
@@ -938,7 +955,7 @@ static void collect_classes(const struct mc_node *root)
                 for (const struct mc_node *m = ((struct mc_class *)n)->members; m; m = m->next)
                     if (m->kind == MCN_ENUM_CONST && ((struct mc_enum_const *)m)->is_data) g_has_enum_data = 1;
             }
-            build_class_layout((struct mc_class *)n);
+            collect_one_class((struct mc_class *)n);
         }
     for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
         build_class_layout(s);
