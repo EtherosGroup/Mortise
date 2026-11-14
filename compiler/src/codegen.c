@@ -1486,6 +1486,8 @@ static int g_cg_error = 0;
 static int g_bounds_check = 0;
 static int new_label(void);
 void mc_codegen_set_bounds_check(int on) { g_bounds_check = on; }
+static long g_heap_size = 1048576;   /* 运行时堆字节数（--heap-size） */
+void mc_codegen_set_heap_size(long bytes) { if (bytes > 0) g_heap_size = bytes; }
 
 /* 发射一次边界检查：入口 rcx = 数组基址、rax = 下标（已按宽度扩展，未缩放）
  * 长度头在 [base-8]（`new T[...]` 与字符串常量都带）→ 越界调用 `__bounds_fail`（退出码 134）
@@ -6234,7 +6236,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "__heap_cur:\n    .zero 8\n");
     braw(b, "    .globl __free_head\n");
     braw(b, "__free_head:\n    .zero 8\n");
-    braw(b, "__heap_start:\n    .zero 1048576\n");
+    bfmt(b, "__heap_start:\n    .zero %ld\n", g_heap_size);
     braw(b, "__heap_end:\n");
     braw(b, ".section .text\n");
     braw(b, "    .global __alloc\n");

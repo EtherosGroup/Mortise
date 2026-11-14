@@ -1071,6 +1071,18 @@ test-cli: $(BIN)
 	  echo "$$outi" | grep -q "unused import 'p.nb'" && echo "PASS(cli): --warnings 报未使用 import" || { echo "FAIL(cli): 未使用 import 警告缺失"; fail=1; }; \
 	  outj=$$($(BIN) --check --warnings build/wimp/used.mortise build/wimp/b.mortise 2>&1); \
 	  echo "$$outj" | grep -q 'unused import' && { echo "FAIL(cli): 已使用 import 被误报"; fail=1; } || echo "PASS(cli): 已使用 import 不告警"; \
+	# ---- --heap-size 可配堆（第 547 轮） ---- \
+	  printf 'package t.hs;\ns32 main() { s32 n = 500000; s32[] a = new s32[n]; return a == null ? 1 : 0; }\n' > build/warn/hs.mortise; \
+	  $(BIN) --elf build/warn/hs.mortise -o build/warn/hs1.elf \
+	    || { echo "FAIL(cli): heap-size 夹具编译"; fail=1; }; \
+	  chmod +x build/warn/hs1.elf; ./build/warn/hs1.elf; goth1=$$?; \
+	  [ "$$goth1" = "137" ] && echo "PASS(cli): 默认 1MiB 堆下 2MB 分配显式失败（exit 137）" \
+	    || { echo "FAIL(cli): 默认堆 2MB 分配 exit $$goth1（期望 137）"; fail=1; }; \
+	  $(BIN) --elf --heap-size 4194304 build/warn/hs.mortise -o build/warn/hs2.elf \
+	    || { echo "FAIL(cli): --heap-size 夹具编译"; fail=1; }; \
+	  chmod +x build/warn/hs2.elf; ./build/warn/hs2.elf; goth2=$$?; \
+	  [ "$$goth2" = "0" ] && echo "PASS(cli): --heap-size 放大后 2MB 分配成功" \
+	    || { echo "FAIL(cli): --heap-size 分配 exit $$goth2（期望 0）"; fail=1; }; \
 	# ---- 宿主 argv 与嵌套指针下标（第 544 轮） ---- \
 	  mkdir -p build/argv; \
 	  printf 'package t.argv;\ns32 main(char** args) {\n    if (args == null) return 7;\n    if (args[0] == null) return 8;\n    if (args[1] == null) return 9;\n    if (args[1][0] != 104) return 10;\n    if (args[2] != null) return 11;\n    return 0;\n}\n' > build/argv/app.mortise; \

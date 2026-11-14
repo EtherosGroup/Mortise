@@ -10,6 +10,8 @@ char *mc_codegen(const struct mc_node *root);
 /* 调试开关：数组下标越界检查（依赖 `new T[...]` 与字符串常量的长度头 [base-8]）
  * 默认关闭；开启后越界访问调用 `__bounds_fail` 并以退出码 134 结束 */
 void mc_codegen_set_bounds_check(int on);
+/* 运行时堆大小（字节；默认 1 MiB；`--heap-size` 可配） */
+void mc_codegen_set_heap_size(long bytes);
 
 /* 库单元模式（规范 15.4.1）：不发射 `_start` 与运行时实现，运行时符号留作未定义外部引用
  * （由应用单元或 loader 提供），并额外发射 `.mortise` 元数据段 */
