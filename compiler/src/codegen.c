@@ -4026,6 +4026,17 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         default: bfmt(b, "    mov [rcx], rax\n"); break;
                     }
                 }
+                /* 数组元素赋值的 RHS 是拥有类**变量**：所有权移入元素，源变量槽置 0
+                 * 此前只在 LHS 是变量时 null_var(RHS)，`ps[1] = t;` 会让 t 与元素各释放一次
+                 * （重复 __free；尝试新分配器时暴露为死循环） */
+                {
+                    const struct mc_type *et2 = (sat && sat->tkind == MT_ARRAY && sat->elem) ? sat->elem : NULL;
+                    if (et2 && !isf && a->r->kind == MCN_IDENT &&
+                        (type_has_dtor(et2) || type_is_owned_cls(et2))) {
+                        struct cg_var *src = find_var(f, ((struct mc_ident *)a->r)->name);
+                        if (src && var_owns(src)) null_var(b, src);
+                    }
+                }
             }
             break;
         }

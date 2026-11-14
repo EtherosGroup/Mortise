@@ -1,0 +1,22 @@
+/* 数组元素赋值 `ps[1] = t;`（RHS 是拥有类变量）：所有权必须移入元素、源变量置 0
+ * 旧实现只在 LHS 是变量时置 0 源变量 → t 与数组元素各释放一次（重复 __free）
+ * 用析构计数断言每个对象恰好析构一次：三个元素 → exit 0（= 3 次）；重复释放会 >3 */
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+s32 main() {
+    s32* c = memory::alloc(4); *c = 0;
+    {
+        P[] ps = new P[3];
+        ps[0] = new P(c, 3);
+        ps[1] = new P(c, 1);
+        ps[2] = new P(c, 2);
+        P t = ps[0];
+        ps[0] = ps[1];
+        ps[1] = t;
+    }
+    return *c - 3;
+}
