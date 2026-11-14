@@ -4195,6 +4195,32 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_CALL: {
             struct mc_call *c = (struct mc_call *)n;
+            /* `sys::write(fd, data[, n])` 内建：Linux host 调试输出（write(2) 系统调用）
+             * 加的「Linux 简单标准库」的底层原语；Tenon 目标将由平台库替代 */
+            if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD) {
+                const struct mc_member *bm = (const struct mc_member *)c->resolved_decl;
+                if (bm->symname && strcmp(bm->symname, "__sys_write") == 0) {
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    struct mc_node *a3 = a2 ? a2->next : NULL;
+                    int fdoff = alloc_anon(f, 8), boff = alloc_anon(f, 8);
+                    gen_int_expr(b, f, a1, 4);                    /* fd → eax */
+                    bfmt(b, "    mov [rbp%+d], rax\n", fdoff);
+                    gen_expr(b, f, a2);                           /* data 基址 → rax */
+                    bfmt(b, "    mov [rbp%+d], rax\n", boff);
+                    if (a3) {                                     /* 显式长度 */
+                        gen_int_expr(b, f, a3, 8);
+                        braw(b, "    mov edx, eax\n");
+                        bfmt(b, "    mov rsi, [rbp%+d]\n", boff);
+                    } else {                                      /* 缺省长度 = 数组头 [base-8] */
+                        bfmt(b, "    mov rsi, [rbp%+d]\n", boff);
+                        braw(b, "    mov edx, [rsi-8]\n");
+                    }
+                    bfmt(b, "    mov edi, [rbp%+d]\n", fdoff);
+                    braw(b, "    mov eax, 1\n    syscall\n");
+                    break;
+                }
+            }
             /* `super(args)`：调用父类构造器（规范 7.10）。父类无构造器 → 无操作 */
             if (c->fn->kind == MCN_SUPER) {
                 struct cg_var *tv = find_var(f, "this");

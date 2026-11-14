@@ -1,0 +1,70 @@
+/*
+ * mortise.lang.io —— Linux 宿主的最简输出库
+ *
+ * 依赖编译器内建原语 `sys::write(fd, data[, n])`（Linux write(2) 系统调用）；
+ * 目前用于 `--elf` / `--emit` 在 Linux 宿主上的调试输出。Tenon 目标将由
+ * 「平台库 + 系统调用编号表」按规范 §8 / §15.4.6 提供，本文件届时替换实现即可
+ *
+ * 参数 `char[]` 是**借用视图**（不拥有），字符串字面量与 `new char[n]` 都可直接传
+ */
+
+package mortise.lang;
+
+library namespace io;
+
+/* 输出 char[]（整段，长度取数组头） */
+public void print(char[] s) {
+    sys::write(1, s);
+}
+
+/* 输出 char[] 并换行 */
+public void println(char[] s) {
+    sys::write(1, s);
+    sys::write(1, "\n");
+}
+
+public void newline() {
+    sys::write(1, "\n");
+}
+
+public void printChar(char c) {
+    char[] b = new char[1];
+    b[0] = c;
+    sys::write(1, b, 1);
+}
+
+public void printBool(bool v) {
+    if (v) sys::write(1, "true");
+    else sys::write(1, "false");
+}
+
+/* 无符号十进制输出（u64 全范围） */
+public void printUInt(u64 m) {
+    if (m == 0) { sys::write(1, "0"); return; }
+    char[] out = new char[20];          /* 字面量长度 → 本帧内联缓冲 */
+    s32 n = 0;
+    u64 t = m;
+    while (t > 0) { n = n + 1; t = t / 10; }
+    s32 pos = n;
+    while (pos > 0) {
+        u64 d = m % 10;
+        out[pos - 1] = (char)(d + 48);
+        m = m / 10;
+        pos = pos - 1;
+    }
+    sys::write(1, out, n);
+}
+
+/* 有符号十进制输出（含 INT64_MIN：按 u64 位模式取绝对值） */
+public void printInt(s64 v) {
+    if (v < 0) {
+        sys::write(1, "-");
+        printUInt((u64)0 - (u64)v);
+    } else {
+        printUInt((u64)v);
+    }
+}
+
+public void printlnInt(s64 v) { printInt(v); newline(); }
+
+public void printlnUInt(u64 v) { printUInt(v); newline(); }

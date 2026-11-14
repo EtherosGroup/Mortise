@@ -1,0 +1,22 @@
+/* stdlib `mortise.lang.io` 消费测试：输出文本由 io.out 断言（两条代码路径） */
+package demo.stdio;
+
+import mortise.lang.io::*;
+
+s32 main() {
+    print("hello, world!\n");
+    printInt(0);
+    newline();
+    printInt(42);
+    newline();
+    printlnInt(-7);
+    printUInt(18446744073709551615);
+    newline();
+    printBool(true);
+    newline();
+    printBool(false);
+    newline();
+    printChar('A');
+    newline();
+    return 0;
+}

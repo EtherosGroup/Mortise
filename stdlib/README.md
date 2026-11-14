@@ -1,10 +1,11 @@
 # stdlib —— Mortise 随附标准库
 
-目前只有规范 §3.5 / §16.2 定义的 `mortise.lang.String`
+目前有 `mortise.lang.String`（规范 §3.5 / §16.2）与 Linux 宿主输出库 `mortise.lang.io`
 
 | 文件 | 内容 |
 | --- | --- |
 | `mortise/lang/String.mortise` | `public final class String`：`char[]` 互转（`from` / `transform`）、`length` / `empty` / `at` / `equals` / `equalsChars` / `concat` / `startsWith` |
+| `mortise/lang/io.mortise` | Linux 宿主输出：`print` / `println` / `newline` / `printChar` / `printBool` / `printInt` / `printUInt` / `printlnInt` / `printlnUInt`（依赖编译器内建 `sys::write`） |
 
 ## 用法
 
@@ -32,6 +33,31 @@ s32 main(char** args) {
     return 0;
 }
 ```
+
+`io` 的用法（在 Linux 上 `--elf` 的产物可直接运行；`--obj` 作为库分发同样可用）：
+
+```mortise
+package app;
+
+import mortise.lang.io::*;
+
+s32 main() {
+    print("value = ");
+    printInt(42);
+    newline();
+    return 0;                       /* 终端输出：value = 42 */
+}
+```
+
+```
+cd compiler
+./build/mortisec --elf ../stdlib/mortise/lang/io.mortise your_app.mortise -o app.elf
+./build/mortisec --obj ../stdlib/mortise/lang/io.mortise -o io.o   # 库分发
+```
+
+约束：`io` 依赖编译器内建的 `sys::write`（Linux `write(2)` 系统调用），**只适用于 Linux 宿主调试**；
+Tenon 目标按规范 §8 / §15.4.6 由「平台库 + 系统调用编号表」提供实现，届时替换 `io.mortise` 的实现即可，
+上层调用方不变。
 
 ## 回归
 
