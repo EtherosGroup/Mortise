@@ -1,0 +1,38 @@
+/* mortise.lang.strings：trim/substring/repeat/toUpperAll/toLowerAll/replaceChar（返回新数组，两条路径） */
+package demo.strings2;
+
+import mortise.lang.strings::*;
+
+s32 main() {
+    char[] a = trim("  hello \t\n");
+    if (!equals(a, "hello")) return 1;
+    char[] b = trimLeft("  x  ");
+    if (!equals(b, "x  ")) return 2;
+    char[] c = trimRight("  x  ");
+    if (!equals(c, "  x")) return 3;
+    char[] d = trim("   ");
+    if (length(d) != 0) return 4;
+    char[] e = substring("abcdef", 2, 3);
+    if (!equals(e, "cde")) return 5;
+    char[] f = substring("abc", -2, 2);
+    if (!equals(f, "ab")) return 6;
+    char[] g = substring("abc", 5, 2);
+    if (length(g) != 0) return 7;
+    char[] h = substring("abc", 1, -3);
+    if (length(h) != 0) return 8;
+    char[] i = repeat("ab", 3);
+    if (!equals(i, "ababab")) return 9;
+    char[] j = repeat("ab", 0);
+    if (length(j) != 0) return 10;
+    char[] k = repeat("", 5);
+    if (length(k) != 0) return 11;
+    char[] l = toUpperAll("aBc1");
+    if (!equals(l, "ABC1")) return 12;
+    char[] m = toLowerAll("AbC1");
+    if (!equals(m, "abc1")) return 13;
+    char[] n = replaceChar("banana", 'a', 'o');
+    if (!equals(n, "bonono")) return 14;
+    char[] o = replaceChar("xyz", 'q', 'w');
+    if (!equals(o, "xyz")) return 15;
+    return 0;
+}

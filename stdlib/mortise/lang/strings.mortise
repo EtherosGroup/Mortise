@@ -119,3 +119,97 @@ public char[] concat(char[] a, char[] b) {
     while (i < m) { out[n + i] = b[i]; i = i + 1; }
     return out;
 }
+
+/* ---- 返回新数组的变换函数（调用方拥有结果） ---- */
+
+public bool isSpaceChar(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+/* 去掉两端空白（ASCII 空白） */
+public char[] trim(char[] s) {
+    s32 n = length(s);
+    s32 b = 0;
+    while (b < n && isSpaceChar(s[b])) b = b + 1;
+    s32 e = n;
+    while (e > b && isSpaceChar(s[e - 1])) e = e - 1;
+    s32 m = e - b;
+    char[] out = new char[m];
+    s32 i = 0;
+    while (i < m) { out[i] = s[b + i]; i = i + 1; }
+    return out;
+}
+
+public char[] trimLeft(char[] s) {
+    s32 n = length(s);
+    s32 b = 0;
+    while (b < n && isSpaceChar(s[b])) b = b + 1;
+    s32 m = n - b;
+    char[] out = new char[m];
+    s32 i = 0;
+    while (i < m) { out[i] = s[b + i]; i = i + 1; }
+    return out;
+}
+
+public char[] trimRight(char[] s) {
+    s32 n = length(s);
+    s32 e = n;
+    while (e > 0 && isSpaceChar(s[e - 1])) e = e - 1;
+    char[] out = new char[e];
+    s32 i = 0;
+    while (i < e) { out[i] = s[i]; i = i + 1; }
+    return out;
+}
+
+/* 子串 [start, start+len)，越界自动夹取 */
+public char[] substring(char[] s, s32 start, s32 len) {
+    s32 n = length(s);
+    if (start < 0) start = 0;
+    if (start > n) start = n;
+    if (len < 0) len = 0;
+    if (start + len > n) len = n - start;
+    char[] out = new char[len];
+    s32 i = 0;
+    while (i < len) { out[i] = s[start + i]; i = i + 1; }
+    return out;
+}
+
+/* 重复 times 次（times<=0 或空串返回空数组） */
+public char[] repeat(char[] s, s32 times) {
+    s32 n = length(s);
+    s32 total = n * times;
+    if (times <= 0 || n == 0) total = 0;
+    char[] out = new char[total];
+    s32 t = 0;
+    while (t < times) {
+        s32 i = 0;
+        while (i < n) { out[t * n + i] = s[i]; i = i + 1; }
+        t = t + 1;
+    }
+    return out;
+}
+
+public char[] toUpperAll(char[] s) {
+    s32 n = length(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = toUpper(s[i]); i = i + 1; }
+    return out;
+}
+
+public char[] toLowerAll(char[] s) {
+    s32 n = length(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = toLower(s[i]); i = i + 1; }
+    return out;
+}
+
+public char[] replaceChar(char[] s, char oldc, char newc) {
+    s32 n = length(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        out[i] = s[i] == oldc ? newc : s[i];
+        i = i + 1;
+    }
+    return out;
+}
