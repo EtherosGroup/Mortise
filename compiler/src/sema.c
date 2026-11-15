@@ -1262,6 +1262,17 @@ static struct mc_sym *new_sym(enum mc_sym_kind k, const char *name)
     return sym;
 }
 
+/* 内层声明遮蔽外层同名变量（--warnings）：同作用域重名由其它检查报错，不重复告警 */
+static void warn_shadow_var(struct mc_sema *s, struct mc_scope *scope, const char *name, mc_src_loc loc)
+{
+    if (!g_warnings || !name || !scope) return;
+    for (struct mc_sym *y = scope->syms; y; y = y->next)
+        if (y->name && strcmp(y->name, name) == 0) return;
+    struct mc_sym *found = find_sym(scope, name);
+    if (found && found->kind == SYM_VAR)
+        sema_warn(s, loc, "declaration of '%s' shadows an outer variable", name);
+}
+
 /* ---------- 命名空间：上下文 / 命名 / 可见性 / 解析（规范 4、5） ---------- */
 
 static struct unit_ctx *unit_get(struct mc_sema *s, const struct mc_node *n, int create)
@@ -4368,6 +4379,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
              * 初始化 ⇒ 下标访问即崩溃（实测：字段版 exit 139） */
             if (v->type && v->type->tkind == MT_ARRAY && v->type->elem && v->type->elem->tkind == MT_ARRAY)
                 sema_err(s, v->base.loc, "multidimensional arrays are not supported yet");
+            warn_shadow_var(s, s->cur, v->name, v->base.loc);
             struct mc_sym *sym = new_sym(SYM_VAR, v->name);
             sym->type = v->type;
             sym->decl_loc = v->base.loc;
@@ -4498,6 +4510,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             if (f->var && f->var->kind == MCN_VAR_DECL) {
                 struct mc_vardecl *v = (struct mc_vardecl *)f->var;
                 resolve_type(s, v->type);
+                warn_shadow_var(s, s->cur, v->name, v->base.loc);
                 struct mc_sym *sym = new_sym(SYM_VAR, v->name);
                 sym->type = v->type;
                 sym->decl_loc = v->base.loc;
@@ -4642,6 +4655,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             if (c->type) {
                 resolve_type(s, c->type);
                 if (c->var) {
+                    warn_shadow_var(s, s->cur, c->var, c->base.loc);
                     struct mc_sym *sym = new_sym(SYM_VAR, c->var);
                     sym->type = c->type;
                     sym->decl_loc = c->base.loc;
