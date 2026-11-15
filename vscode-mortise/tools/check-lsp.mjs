@@ -402,6 +402,25 @@ try {
     }
     notes.push("formatting OK（缩进规范化，字符串/注释花括号不影响）");
 
+    /* formatting 的行内空白规范化：括号/逗号/控制关键字/花括号 */
+    const spPath = join(work, "fmt2.mortise");
+    const spUri = uriFor(spPath);
+    const spBad = ["s32 main(){", "s32  x=1;", "   if( x>0 ){", "return  x ;", "}", "}", ""].join("\n");
+    const spWant = ["s32 main() {", "    s32 x=1;", "    if (x>0) {", "        return x;", "    }", "}", ""].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: spUri, languageId: "mortise", version: 1, text: spBad },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const spEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: spUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(spEdits) || !spEdits.length) fail("formatting（空白规范化）未返回编辑");
+    if (spEdits[0].newText !== spWant) {
+        fail(`formatting 空白规范化输出不符：\n--- got ---\n${spEdits[0].newText}\n--- want ---\n${spWant}`);
+    }
+    notes.push("formatting spacing OK（括号/逗号/控制关键字/花括号空白规范化）");
+
     /* codeAction：未定义函数 → 拼写建议（编辑距离 ≤2） */
     const fixPath = join(work, "fix.mortise");
     const fixUri = uriFor(fixPath);
