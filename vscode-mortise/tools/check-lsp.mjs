@@ -621,6 +621,14 @@ try {
     if (!Array.isArray(sig0?.parameters) || !sig0.parameters.length) fail("signatureHelp 参数列表为空");
     notes.push(`signatureHelp OK（${sig0.label}）`);
 
+    /* documentLink：import 行链接到工作区里声明该 package/namespace 的源文件 */
+    const docLinks = await client.request("textDocument/documentLink", { textDocument: { uri: refUri } });
+    if (!Array.isArray(docLinks) || !docLinks.length) fail("documentLink 未返回链接");
+    if (!docLinks.some((l) => l.target === libUri && l.range?.start?.line === 1)) {
+        fail(`documentLink 未链接到库源码（got ${JSON.stringify(docLinks)?.slice(0, 200)}）`);
+    }
+    notes.push(`documentLink OK（${docLinks.length} 条）`);
+
     /* 调用层级：twice 的 incoming（调用者）与 main 的 outgoing（被调） */
     const chLines = refText.split("\n");
     const chLine = chLines.findIndex((l) => l.includes("twice("));

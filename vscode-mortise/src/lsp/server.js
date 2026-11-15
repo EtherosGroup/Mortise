@@ -1205,6 +1205,47 @@ async function handleIncomingCalls(id, params) {
     respond(id, [...groups.values()]);
 }
 
+/* 在工作区索引里找声明了 package + namespace 的源文件（import 链接目标） */
+async function findFileForNamespace(pkg, ns) {
+    const index = await buildWorkspaceIndex();
+    const pkgRe = new RegExp("\\bpackage\\s+" + escapeRegExp(pkg) + "\\s*;");
+    const nsRe = new RegExp("\\bnamespace\\s+" + escapeRegExp(ns) + "\\s*;");
+    for (const [file, text] of index.files) {
+        if (pkgRe.test(text) && nsRe.test(text)) return file;
+    }
+    return null;
+}
+
+/* 文档链接：`import a.b.ns[::member];` 若能定位到工作区里的同名 package/namespace 源文件，
+ * 返回指向该文件的 DocumentLink（标准库/系统库不在工作区索引里 → 不生成链接） */
+async function handleDocumentLink(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, []);
+    const lines = doc.text.split("\n");
+    const links = [];
+    for (let line = 0; line < lines.length; line++) {
+        const m = /^(\s*import\s+)([A-Za-z0-9_$.]+)(?:\s*::\s*(\*\*?|[A-Za-z0-9_$]+))?(\s*;)/.exec(lines[line]);
+        if (!m) continue;
+        const segs = m[2].split(".");
+        if (segs.length < 2) continue;
+        const ns = segs[segs.length - 1];
+        const pkg = segs.slice(0, -1).join(".");
+        const target = await findFileForNamespace(pkg, ns);
+        if (!target) continue;
+        const startCol = lines[line].indexOf(m[2]);
+        links.push({
+            range: {
+                start: { line, character: startCol },
+                end: { line, character: startCol + m[2].length },
+            },
+            target: pathToFileURL(target).href,
+            tooltip: `${pkg}.${ns}${m[3] ? "::" + m[3] : ""}`,
+        });
+    }
+    respond(id, links);
+}
+
 /* 工作区符号搜索：`workspace/symbol` 按名字子串过滤，定位信息来自工作区符号索引 */
 async function handleWorkspaceSymbol(id, params) {
     const query = String(params?.query ?? "").trim();
@@ -1501,6 +1542,7 @@ function handleInitialize(id, params) {
             selectionRangeProvider: true,
             codeActionProvider: true,
             callHierarchyProvider: true,
+            documentLinkProvider: { resolveProvider: false },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1543,6 +1585,7 @@ function dispatch(message) {
         if (method === "callHierarchy/outgoingCalls") return handleOutgoingCalls(id, message.params);
         if (method === "textDocument/foldingRange") return handleFoldingRange(id, message.params);
         if (method === "textDocument/selectionRange") return handleSelectionRange(id, message.params);
+        if (method === "textDocument/documentLink") return handleDocumentLink(id, message.params);
         if (method === "textDocument/codeAction") return handleCodeAction(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
