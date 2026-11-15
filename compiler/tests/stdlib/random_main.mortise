@@ -1,0 +1,40 @@
+/* mortise.lang.random：确定性伪随机 Rng（两条代码路径） */
+package demo.random;
+
+import mortise.lang.random::*;
+
+s32 main() {
+    Rng a = new Rng(12345);
+    Rng b = new Rng(12345);
+    s32 i = 0;
+    while (i < 5) {
+        if (a.nextInt() != b.nextInt()) return 1;      /* 同 seed 同序列 */
+        i = i + 1;
+    }
+    if (a.nextFloat() != b.nextFloat()) return 2;
+
+    Rng c = new Rng(12345);
+    Rng d = new Rng(999);
+    if (c.nextInt() == d.nextInt()) return 3;           /* 不同 seed 通常不同 */
+
+    Rng z1 = new Rng(0);
+    Rng z2 = new Rng(0);
+    if (z1.next() != z2.next()) return 4;               /* seed 0 被夹成固定常量 */
+    if (z1.next() == 0) return 5;
+
+    Rng r = new Rng(777);
+    s32 k = 0;
+    while (k < 100) {
+        s32 v = r.nextIntRange(5, 7);
+        if (v < 5 || v > 7) return 6;
+        s32 w = r.nextBelow(10);
+        if (w < 0 || w >= 10) return 7;
+        k = k + 1;
+    }
+    if (r.nextIntRange(9, 3) != 9) return 8;            /* hi<lo 返回 lo */
+    if (r.nextInt() < 0) return 9;
+    if (r.nextBelow(0) != 0) return 10;
+    f64 f = r.nextFloat();
+    if (f < 0.0 || f >= 1.0) return 11;
+    return 0;
+}
