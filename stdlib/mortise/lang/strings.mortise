@@ -213,3 +213,78 @@ public char[] replaceChar(char[] s, char oldc, char newc) {
     }
     return out;
 }
+
+/* 最后一次出现位置（空 needle 返回串长；找不到 -1） */
+public s32 lastIndexOf(char[] s, char[] needle) {
+    s32 n = length(s);
+    s32 m = length(needle);
+    if (m == 0) return n;
+    s32 i = n - m;
+    while (i >= 0) {
+        s32 k = 0;
+        while (k < m && s[i + k] == needle[k]) k = k + 1;
+        if (k == m) return i;
+        i = i - 1;
+    }
+    return -1;
+}
+
+/* 把 from 的全部非重叠出现替换为 to；from 为空返回副本 */
+public char[] replaceAll(char[] s, char[] pat, char[] to) {
+    s32 n = length(s);
+    s32 m = length(pat);
+    s32 t = length(to);
+    if (m == 0) return duplicate(s);
+    s32 hits = 0;
+    s32 i = 0;
+    while (i + m <= n) {
+        s32 k = 0;
+        while (k < m && s[i + k] == pat[k]) k = k + 1;
+        if (k == m) { hits = hits + 1; i = i + m; }
+        else i = i + 1;
+    }
+    s32 total = n + hits * (t - m);
+    char[] out = new char[total];
+    i = 0;
+    s32 o = 0;
+    while (i < n) {
+        s32 k = 0;
+        while (k < m && i + k < n && s[i + k] == pat[k]) k = k + 1;
+        if (k == m && i + m <= n) {
+            s32 j = 0;
+            while (j < t) { out[o] = to[j]; o = o + 1; j = j + 1; }
+            i = i + m;
+        } else {
+            out[o] = s[i];
+            o = o + 1;
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+/* 左侧补 pad 到 width（已够宽返回副本） */
+public char[] padLeft(char[] s, s32 width, char pad) {
+    s32 n = length(s);
+    s32 w = width;
+    if (w <= n) return duplicate(s);
+    char[] out = new char[w];
+    s32 padn = w - n;
+    s32 i = 0;
+    while (i < padn) { out[i] = pad; i = i + 1; }
+    s32 j = 0;
+    while (j < n) { out[padn + j] = s[j]; j = j + 1; }
+    return out;
+}
+
+/* 右侧补 pad 到 width（已够宽返回副本） */
+public char[] padRight(char[] s, s32 width, char pad) {
+    s32 n = length(s);
+    s32 w = width;
+    if (w <= n) return duplicate(s);
+    char[] out = new char[w];
+    s32 i = 0;
+    while (i < n) { out[i] = s[i]; i = i + 1; }
+    while (i < w) { out[i] = pad; i = i + 1; }
+    return out;
+}
