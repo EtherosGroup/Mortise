@@ -329,6 +329,19 @@ try {
     }
     notes.push(`inlayHint OK（${hints?.length ?? 0} 个提示）`);
 
+    /* documentHighlight：Widget 在同一文档里的声明与使用 */
+    const hlLines = symText.split("\n");
+    const hlLine = hlLines.findIndex((l) => l.includes("Widget w"));
+    const hlCol = hlLines[hlLine].indexOf("Widget") + 1;
+    const highlights = await client.request("textDocument/documentHighlight", {
+        textDocument: { uri: symUri },
+        position: { line: hlLine, character: hlCol },
+    });
+    if (!Array.isArray(highlights) || highlights.length < 2) {
+        fail(`documentHighlight 少于 2 处（got ${highlights?.length}）`);
+    }
+    notes.push(`documentHighlight OK（${highlights.length} 处）`);
+
     /* documentFormatting：仅缩进/行尾空白；字符串与注释里的花括号不影响缩进 */
     const fmtPath = join(work, "fmt.mortise");
     const fmtUri = uriFor(fmtPath);
@@ -476,7 +489,6 @@ try {
     } else if (findCompiler) {
         skip("系统库对象未构建，跳过 --syslibdir 诊断测试");
     }
-
     /* 6d 跨文件 references / rename：twice 声明在 lib/mathlib.mortise，引用在 refapp.mortise */
     const refPath = join(work, "refapp.mortise");
     const refUri = uriFor(refPath);
@@ -486,11 +498,26 @@ try {
     const ref2Path = join(work, "refapp2.mortise");
     const ref2Uri = uriFor(ref2Path);
     writeFileSync(ref2Path, ["package ws;", "import ws.mlib::*;", "s32 twiceUser() { return twice(3); }", ""].join("\n"));
+
+
+
     const refWait = waitForDiagnostics(client, refUri);
     client.notify("textDocument/didOpen", {
         textDocument: { uri: refUri, languageId: "mortise", version: 1, text: refText },
     });
     await refWait.catch(() => null);
+    /* signatureHelp：跨文件符号（lib 里的 twice）的签名提示 */
+    const sigLine = refText.split("\n").findIndex((l) => l.includes("twice("));
+    const sigCol = refText.split("\n")[sigLine].indexOf("twice(") + 6;
+    const sigHelp = await client.request("textDocument/signatureHelp", {
+        textDocument: { uri: refUri },
+        position: { line: sigLine, character: sigCol },
+    });
+    const sig0 = sigHelp?.signatures?.[0];
+    if (!sig0 || !String(sig0.label).includes("twice")) fail("signatureHelp 未找到 twice 签名");
+    if (!Array.isArray(sig0?.parameters) || !sig0.parameters.length) fail("signatureHelp 参数列表为空");
+    notes.push(`signatureHelp OK（${sig0.label}）`);
+
     const refLines = refText.split("\n");
     const twiceLine = refLines.findIndex((l) => l.includes("twice("));
     const twiceCol = refLines[twiceLine].indexOf("twice") + 1;

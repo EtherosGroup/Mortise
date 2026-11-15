@@ -828,6 +828,86 @@ function handleFormatting(id, params) {
 }
 
 
+/* 文档内高亮：当前光标下符号在同一文档里的全部出现位置（语义引用优先，回退词法） */
+async function handleDocumentHighlight(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, []);
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordAtOffset(doc.text, offset);
+    if (!word) return respond(id, []);
+    const refs = await documentRefsFor(uri);
+    const hitRef = refAtPosition(refs, params.position);
+    if (hitRef) {
+        const identity = refIdentity(hitRef);
+        const out = (refs ?? []).filter((r) => refIdentity(r) === identity)
+            .map((r) => ({ range: refRange(r), kind: 1 }));
+        const declUri = refDeclUri(hitRef, doc, uri);
+        if (declUri === uri) out.push({ range: refDeclRange(hitRef), kind: 1 });
+        return respond(id, out);
+    }
+    return respond(id, identifierOccurrences(doc.text, word).map((range) => ({ range, kind: 1 })));
+}
+
+/* 签名帮助：找到光标所在的调用括号，按被调名在本文档/工作区符号索引里取签名 */
+function findCallParen(text, offset) {
+    const code = blankOutLiterals(text);
+    let depth = 0;
+    for (let i = offset - 1; i >= 0; i--) {
+        const ch = code[i];
+        if (ch === ")") depth++;
+        else if (ch === "(") {
+            if (depth === 0) return i;
+            depth--;
+        }
+    }
+    return -1;
+}
+
+async function handleSignatureHelp(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const offset = positionToOffset(doc.text, params.position);
+    const open = findCallParen(doc.text, offset);
+    if (open < 0) return respond(id, null);
+    const code = blankOutLiterals(doc.text);
+    let j = open - 1;
+    while (j >= 0 && /\s/.test(code[j])) j--;
+    const end = j + 1;
+    while (j >= 0 && /[A-Za-z0-9_$]/.test(code[j])) j--;
+    const word = code.slice(j + 1, end);
+    if (!word) return respond(id, null);
+    const wantKinds = new Set(["function", "method", "constructor", "annotation"]);
+    let sym = (await documentSymbolsFor(uri) ?? []).find((x) => x.name === word && wantKinds.has(x.kind));
+    if (!sym) {
+        const index = await buildWorkspaceIndex();
+        sym = (index.byName.get(word) ?? []).find((x) => wantKinds.has(x.kind));
+    }
+    if (!sym) return respond(id, null);
+    const detail = String(sym.detail ?? "") || `${word}(...)`;
+    let parameters = [];
+    const lp = detail.indexOf("("), rp = detail.lastIndexOf(")");
+    if (lp >= 0 && rp > lp) {
+        const inner = detail.slice(lp + 1, rp).trim();
+        if (inner) parameters = inner.split(",").map((p) => ({ label: p.trim() }));
+    }
+    let depth = 0, active = 0;
+    for (let i = open + 1; i < offset; i++) {
+        const ch = code[i];
+        if (ch === "(" || ch === "[") depth++;
+        else if (ch === ")" || ch === "]") depth--;
+        else if (ch === "," && depth === 0) active++;
+    }
+    respond(id, {
+        signatures: [{ label: detail, parameters }],
+        activeSignature: 0,
+        activeParameter: Math.min(active, Math.max(0, parameters.length - 1)),
+    });
+}
+
+/* 文档格式化：仅规范化缩进与行尾空白（字符串/注释内容原样保留） */
+
 async function handleDocumentSymbol(id, params) {
     const uri = params?.textDocument?.uri;
     const symbols = await documentSymbolsFor(uri);
@@ -1050,6 +1130,8 @@ function handleInitialize(id, params) {
             },
             inlayHintProvider: true,
             documentFormattingProvider: true,
+            documentHighlightProvider: true,
+            signatureHelpProvider: { triggerCharacters: ["(", ","] },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1083,6 +1165,8 @@ function dispatch(message) {
         if (method === "textDocument/semanticTokens/full") return handleSemanticTokensFull(id, message.params);
         if (method === "textDocument/inlayHint") return handleInlayHint(id, message.params);
         if (method === "textDocument/formatting") return handleFormatting(id, message.params);
+        if (method === "textDocument/documentHighlight") return handleDocumentHighlight(id, message.params);
+        if (method === "textDocument/signatureHelp") return handleSignatureHelp(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */

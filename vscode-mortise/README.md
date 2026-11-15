@@ -41,6 +41,8 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符 |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（与 VS Code 扩展同款；通过 `initializationOptions.inlayHints.keywordNames` 开启，默认关） |
 | 格式化 | `textDocument/formatting`：**缩进/行尾空白**规范化（按 `tabSize` / `insertSpaces`）；字符串、字符与行/块注释原样保留，其中的花括号不参与缩进 |
+| 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |
+| 签名帮助 | `textDocument/signatureHelp`：在调用括号内显示被调方签名与当前参数序号（函数/方法名解析不到的跨文件符号走工作区索引） |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
@@ -107,6 +109,7 @@ language-servers = ["mortise-lsp"]
 - 无法解析（语义错误、外部 `.lib` 无源码位置）时回退工作区索引/词法路径，此时仍是近似；
 - 语义高亮的注释由语法高亮负责（词法 token 不含注释）；token 长度/列按 UTF-16 计算，非 ASCII 行的列号可能偏差；
 - 格式化只改缩进与行尾空白，**不做空格/换行重排**（不合并长表达式、不调整 `case` 对齐）；空行数量保留；
+- 签名帮助按「光标前最近的未配对 `(`」判断调用；被调名在本文档/工作区符号索引里找不到时不返回（不猜）；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
 
