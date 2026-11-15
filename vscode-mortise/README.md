@@ -21,6 +21,72 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 
 语言 id `mortise`，TextMate scope 前缀 `source.mortise`。
 
+## 语言服务器（LSP）
+
+`src/lsp/server.js` 是一个零依赖的 stdio 语言服务器，复用扩展里的纯 Node 逻辑
+（`compiler.js` 的诊断、`lint.js` 的本地规则、`keywords.js` 的悬停/补全内容），
+可以给 VS Code 之外的编辑器用：
+
+```
+node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
+```
+
+能力（MVP）：
+
+| 能力 | 内容 |
+| --- | --- |
+| 诊断 | `textDocument/publishDiagnostics`：本地 lint + `mortisec check` 合并；防抖 300ms，过期版本丢弃；`didChange` 修复后诊断自动清空 |
+| 悬停 | `textDocument/hover`：光标下是关键字 / 上下文关键字 / 基础类型时返回 Markdown（中文名、语义、规范出处、文档位置） |
+| 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型，带说明；按光标前的标识符前缀过滤 |
+| 文档同步 | Full 同步（`textDocumentSync: 1`）：`didOpen` / `didChange` / `didSave` / `didClose` |
+
+`initialize` 的 `initializationOptions` 支持：
+
+```json
+{ "compilerPath": "/path/to/mortisec", "args": ["--lib", "build/mylib.lib"] }
+```
+
+不传 `compilerPath` 时按扩展同一套顺序查找：PATH → 工作区的 `compiler/build/mortisec`
+（`workspaceFolders` 由客户端传入）。
+
+Neovim 配置示例（0.10+）：
+
+```lua
+vim.lsp.start({
+  name = "mortise",
+  cmd = { "node", "/path/to/repo/vscode-mortise/src/lsp/server.js" },
+  root_dir = vim.fs.dirname(vim.fs.find({ "mortise-spec.md" }, { upward = true })[1]),
+  init_options = { compilerPath = "/path/to/repo/compiler/build/mortisec" },
+})
+```
+
+Helix（`languages.toml`）：
+
+```toml
+[language-server.mortise-lsp]
+command = "node"
+args = ["/path/to/repo/vscode-mortise/src/lsp/server.js"]
+
+[[language]]
+name = "mortise"
+scope = "source.mortise"
+file-types = ["mortise", "mor"]
+language-servers = ["mortise-lsp"]
+```
+
+限制（MVP）：
+
+- 只编译**当前打开的文件**（与扩展的内置诊断一致）；工作区里被 import 的源文件不会一起并入，
+  跨文件依赖可能产生误报；
+- 列号按 UTF-16 换算，但编译器输出里的列对非 ASCII 行可能按字节/码点计数，中文出现在错误位置之前时列号可能偏差；
+- 暂无 `definition` / `references` / `rename` / `formatting` / `semanticTokens`（需要编译器导出结构化符号信息）。
+
+自检：
+
+```
+node tools/check-lsp.mjs
+```
+
 ## 设置
 
 | 设置 | 默认 | 说明 |

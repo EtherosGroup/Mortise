@@ -1,0 +1,335 @@
+#!/usr/bin/env node
+/*
+ * Mortise 语言服务器（LSP MVP）
+ *
+ * 复用扩展里已有的纯 Node 逻辑（不依赖 vscode 模块）：
+ * - compiler.js：定位 mortisec、写未保存快照、跑 `mortisec check`、解析诊断
+ * - lint.js：本地轻量规则（跳转后不可达、括号不平衡）
+ * - keywords.js：关键字 / 上下文关键字 / 基础类型的悬停与补全内容
+ *
+ * 能力（MVP）：
+ * - textDocumentSync = Full：didOpen / didChange / didSave / didClose
+ * - publishDiagnostics：lint + 编译器诊断合并（防抖，过期版本丢弃）
+ * - hover：光标所在单词若是关键字/类型，返回 Markdown 说明（含规范出处与文档位置）
+ * - completion：关键字 + 上下文关键字 + 基础类型
+ *
+ * 用法：node src/lsp/server.js（stdio；日志只在 MORTISE_LSP_DEBUG=1 时写到 stderr）
+ */
+
+"use strict";
+
+const { fileURLToPath } = require("node:url");
+
+const { encodeMessage, createMessageReader } = require("./protocol");
+const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf } = require("../keywords");
+const { lintText } = require("../lint");
+const compilerApi = require("../compiler");
+
+const SERVER_NAME = "mortise-lsp";
+const SERVER_VERSION = "0.1.0";
+const DEBOUNCE_MS = 300;
+
+const DEBUG = process.env.MORTISE_LSP_DEBUG === "1";
+function log(...args) {
+    if (DEBUG) process.stderr.write(`[${SERVER_NAME}] ${args.join(" ")}\n`);
+}
+
+/* LSP / JSON-RPC 常量 */
+const SEVERITY = { error: 1, warning: 2, info: 3, hint: 4 };
+const LINT_CODES = new Set(["unreachable-after-jump", "unbalanced-brackets"]);
+const COMPLETION_KIND = {
+    module: 9, class: 7, interface: 8, enum: 13, method: 2, modifier: 14,
+    keyword: 14, constructor: 4, operator: 11, type: 6,
+};
+
+/* 文档状态：uri → { text, version, filePath } */
+const documents = new Map();
+const pendingTimers = new Map();
+
+let compilerPath = null;
+let compilerArgs = [];
+let shuttingDown = false;
+let initialized = false;
+
+/* ---------- 通用工具 ---------- */
+
+function send(message) {
+    process.stdout.write(encodeMessage(message));
+}
+
+function respond(id, result) {
+    send({ jsonrpc: "2.0", id, result });
+}
+
+function respondError(id, code, message) {
+    send({ jsonrpc: "2.0", id, error: { code, message } });
+}
+
+function notify(method, params) {
+    send({ jsonrpc: "2.0", method, params });
+}
+
+function clamp(n, lo, hi) {
+    if (!Number.isFinite(n)) return lo;
+    return Math.min(Math.max(n, lo), hi);
+}
+
+/* file: URI → 文件路径；非 file:（如 untitled:）返回 null（这类文档只跑 lint） */
+function uriToPath(uri) {
+    if (typeof uri !== "string" || !uri.startsWith("file:")) return null;
+    try {
+        return fileURLToPath(uri);
+    } catch {
+        return null;
+    }
+}
+
+function documentLines(text) {
+    return String(text ?? "").split("\n");
+}
+
+/* LSP 位置（UTF-16 行/列）→ 字符偏移；列越界时夹到行尾 */
+function positionToOffset(text, position) {
+    if (!position) return 0;
+    const lines = documentLines(text);
+    const line = clamp(Number(position.line) || 0, 0, Math.max(0, lines.length - 1));
+    let offset = 0;
+    for (let i = 0; i < line; i++) offset += lines[i].length + 1;
+    return offset + clamp(Number(position.character) || 0, 0, lines[line].length);
+}
+
+/* 字符偏移所在单词（标识符字符集；找不到返回空串） */
+function wordAtOffset(text, offset) {
+    const isWord = (ch) => /[A-Za-z0-9_]/.test(ch ?? "");
+    let start = offset;
+    while (start > 0 && isWord(text[start - 1])) start--;
+    let end = offset;
+    while (end < text.length && isWord(text[end])) end++;
+    return text.slice(start, end);
+}
+
+function entryOfWord(word) {
+    if (!word) return null;
+    return keywordOf(word) || contextualOf(word) || typeOf(word);
+}
+
+function lspHoverText(entry) {
+    const docs = entry.docs ? ` · 文档：\`${entry.docs.file}\`「${entry.docs.heading}」` : "";
+    return [
+        `**\`${entry.id}\`** —— ${entry.name}`,
+        "",
+        entry.doc,
+        "",
+        `规范 ${entry.spec}${docs}`,
+    ].join("\n");
+}
+
+function completionKind(entry) {
+    return COMPLETION_KIND[entry.kind] ?? COMPLETION_KIND.keyword;
+}
+
+function completionItems(prefix) {
+    const lower = String(prefix ?? "").toLowerCase();
+    const all = [...KEYWORDS, ...CONTEXTUAL_KEYWORDS, ...TYPES];
+    const items = [];
+    for (const entry of all) {
+        const label = entry.id;
+        if (lower && !label.toLowerCase().startsWith(lower)) continue;
+        items.push({
+            label,
+            kind: completionKind(entry),
+            detail: `${entry.name} · 规范 ${entry.spec}`,
+            documentation: { kind: "markdown", value: lspHoverText(entry) },
+            sortText: `${lower ? "0" : "1"}_${label}`,
+        });
+    }
+    return items;
+}
+
+/* 诊断对象（compiler.js / lint.js 的 0-based-line 形状）→ LSP Diagnostic */
+function toLspDiagnostic(text, diag) {
+    const lines = documentLines(text);
+    const line = clamp(Number(diag.line) || 0, 0, Math.max(0, lines.length - 1));
+    const lineLength = lines[line].length;
+    const start = clamp(Number(diag.col) || 0, 0, lineLength);
+    const length = Math.max(1, Number(diag.length) || 1);
+    const end = clamp(start + length, start, lineLength);
+    const codeStr = diag.code ? String(diag.code) : undefined;
+    return {
+        range: {
+            start: { line, character: start },
+            end: { line, character: end },
+        },
+        severity: SEVERITY[diag.severity] ?? SEVERITY.error,
+        source: LINT_CODES.has(codeStr) ? "mortise" : "mortisec",
+        message: String(diag.message ?? ""),
+        ...(codeStr ? { code: codeStr } : {}),
+    };
+}
+
+/* 合并 lint 与编译器诊断；lint 的 line/col 是 1-based 行 + 1-based 列，这里统一成 0-based */
+function collectLintDiagnostics(text) {
+    return lintText(text).map((d) => ({
+        line: Math.max(0, Number(d.line) - 1),
+        col: Math.max(0, Number(d.col) - 1),
+        length: 1,
+        severity: d.severity,
+        message: d.message,
+        code: d.code,
+    }));
+}
+
+function publishDiagnostics(uri, diagnostics) {
+    notify("textDocument/publishDiagnostics", { uri, diagnostics });
+}
+
+/* 防抖后计算并发布诊断；版本/文本来不及变化的结果丢弃 */
+function scheduleDiagnostics(uri) {
+    if (pendingTimers.has(uri)) clearTimeout(pendingTimers.get(uri));
+    const timer = setTimeout(async () => {
+        pendingTimers.delete(uri);
+        await refreshDiagnostics(uri);
+    }, DEBOUNCE_MS);
+    pendingTimers.set(uri, timer);
+}
+
+async function refreshDiagnostics(uri) {
+    const doc = documents.get(uri);
+    if (!doc) return;
+    const version = doc.version;
+    const text = doc.text;
+    const diagnostics = collectLintDiagnostics(text).map((d) => toLspDiagnostic(text, d));
+
+    if (compilerPath && doc.filePath) {
+        try {
+            const result = await compilerApi.runBufferCompiler(compilerPath, doc.filePath, text, {
+                extraArgs: compilerArgs,
+            });
+            for (const d of result.diagnostics) diagnostics.push(toLspDiagnostic(text, d));
+        } catch (err) {
+            log("compiler failed:", err?.message ?? err);
+        }
+    }
+
+    const current = documents.get(uri);
+    if (!current || current.version !== version || current.text !== text) return;
+    publishDiagnostics(uri, diagnostics);
+}
+
+/* ---------- 请求 / 通知处理 ---------- */
+
+function openDocument(params) {
+    const td = params?.textDocument;
+    if (!td?.uri) return;
+    const uri = td.uri;
+    documents.set(uri, { text: String(td.text ?? ""), version: Number(td.version) || 0, filePath: uriToPath(uri) });
+    scheduleDiagnostics(uri);
+}
+
+function changeDocument(params) {
+    const td = params?.textDocument;
+    if (!td?.uri) return;
+    const doc = documents.get(td.uri);
+    if (!doc) return;
+    const changes = Array.isArray(params.contentChanges) ? params.contentChanges : [];
+    const full = changes.filter((c) => typeof c.text === "string").pop();
+    if (full) doc.text = String(full.text);
+    doc.version = Number(td.version) || doc.version + 1;
+    scheduleDiagnostics(td.uri);
+}
+
+function closeDocument(params) {
+    const uri = params?.textDocument?.uri;
+    if (!uri) return;
+    if (pendingTimers.has(uri)) {
+        clearTimeout(pendingTimers.get(uri));
+        pendingTimers.delete(uri);
+    }
+    documents.delete(uri);
+    publishDiagnostics(uri, []);
+}
+
+function handleHover(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const offset = positionToOffset(doc.text, params.position);
+    const entry = entryOfWord(wordAtOffset(doc.text, offset));
+    if (!entry) return respond(id, null);
+    respond(id, { contents: { kind: "markdown", value: lspHoverText(entry) } });
+}
+
+function handleCompletion(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, { isIncomplete: false, items: [] });
+    const offset = positionToOffset(doc.text, params.position);
+    /* 只取当前行光标前的标识符前缀作为过滤词 */
+    const before = doc.text.slice(0, offset);
+    const m = /[A-Za-z0-9_]*$/.exec(before);
+    respond(id, { isIncomplete: false, items: completionItems(m ? m[0] : "") });
+}
+
+function handleInitialize(id, params) {
+    const folders = Array.isArray(params?.workspaceFolders)
+        ? params.workspaceFolders.map((f) => uriToPath(f?.uri)).filter(Boolean)
+        : [];
+    const initOptions = params?.initializationOptions ?? {};
+    const options = {
+        configuredPath: initOptions.compilerPath ?? "",
+        workspaceFolders: folders,
+    };
+    const found = compilerApi.locateCompiler(options);
+    compilerPath = found?.path ?? null;
+    compilerArgs = Array.isArray(initOptions.args) ? initOptions.args.map(String) : [];
+    log("compiler:", compilerPath ?? "<not found>");
+
+    respond(id, {
+        capabilities: {
+            textDocumentSync: 1,               /* Full */
+            hoverProvider: true,
+            completionProvider: { triggerCharacters: [".", ":", "<"], resolveProvider: false },
+        },
+        serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+    });
+}
+
+function dispatch(message) {
+    const method = message?.method;
+    const id = message?.id;
+    const isRequest = id !== undefined && id !== null;
+    try {
+        if (method === "initialize") return handleInitialize(id, message.params);
+        if (method === "initialized") { initialized = true; return; }
+        if (method === "shutdown") { shuttingDown = true; return respond(id, null); }
+        if (method === "exit") return process.exit(shuttingDown ? 0 : 1);
+
+        if (method === "textDocument/didOpen") return openDocument(message.params);
+        if (method === "textDocument/didChange") return changeDocument(message.params);
+        if (method === "textDocument/didSave") return scheduleDiagnostics(message.params?.textDocument?.uri);
+        if (method === "textDocument/didClose") return closeDocument(message.params);
+
+        if (method === "textDocument/hover") return handleHover(id, message.params);
+        if (method === "textDocument/completion") return handleCompletion(id, message.params);
+
+        if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
+        /* 未知通知：忽略（LSP 允许客户端发扩展通知） */
+    } catch (err) {
+        log("dispatch error:", err?.stack ?? err);
+        if (isRequest) respondError(id, -32603, String(err?.message ?? err));
+    }
+}
+
+/* ---------- 启动 ---------- */
+
+if (typeof process.stdin?.on === "function") {
+    createMessageReader(
+        process.stdin,
+        (message) => {
+            log("recv:", message?.method ?? message?.id);
+            dispatch(message);
+        },
+        (err) => log("protocol error:", err?.message ?? err),
+    );
+    process.stdin.on("end", () => process.exit(shuttingDown ? 0 : 1));
+}

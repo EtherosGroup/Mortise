@@ -62,7 +62,11 @@
         },
         "mortise.diagnostics.severity": {
           "type": "string",
-          "enum": ["warning", "error", "off"],
+          "enum": [
+            "warning",
+            "error",
+            "off"
+          ],
           "default": "warning",
           "description": "诊断级别：warning / error / off（off 关闭）"
         },
@@ -98,9 +102,14 @@
     }
   },
   "scripts": {
-    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs",
-    "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus",
+    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp.mjs",
+    "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp.mjs",
     "check:engine": "node tools/check-with-vscode-engine.mjs",
-    "build": "python3 tools/build-vsix.py"
+    "build": "python3 tools/build-vsix.py",
+    "lsp": "node src/lsp/server.js",
+    "check:lsp": "node tools/check-lsp.mjs"
+  },
+  "bin": {
+    "mortise-lsp": "src/lsp/server.js"
   }
 }

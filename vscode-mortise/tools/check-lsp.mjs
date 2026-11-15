@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+/*
+ * 语言服务器（LSP MVP）端到端自检（纯 Node，不需要编辑器）
+ *
+ * 1  启动 src/lsp/server.js，按 LSP 帧发 JSON-RPC：initialize / initialized
+ * 2  didOpen（本地 lint 可命中的样例）→ 等 publishDiagnostics 非空
+ * 3  didChange 成合法样例 → 等 publishDiagnostics 变空（诊断会清掉）
+ * 4  hover：光标落在 `class` 上 → Markdown 含中文名「类」；未知单词 → null
+ * 5  completion：行首请求 → 至少含 `class` 与 `s32`
+ * 6  shutdown / exit → 进程以 0 退出
+ *
+ * 编译器二进制存在时，额外断言 didOpen 的语法错误诊断（source=mortisec）；
+ * 找不到 mortisec 时只要求本地 lint 诊断（不因此失败，记一条 SKIP）
+ *
+ * 用法：cd vscode-mortise && node tools/check-lsp.mjs
+ */
+
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, "..");
+const repoRoot = resolve(root, "..");
+const require = createRequire(import.meta.url);
+
+const { encodeMessage, createMessageReader } = require(resolve(root, "src/lsp/protocol.js"));
+const compiler = require(resolve(root, "src/compiler.js"));
+
+const problems = [];
+const notes = [];
+const fail = (m) => problems.push(m);
+const skip = (m) => notes.push(`SKIP：${m}`);
+
+const TIMEOUT_MS = 15000;
+const findCompiler = compiler.locateCompiler({ workspaceFolders: [repoRoot] });
+
+/* ---------- 最小 LSP 客户端 ---------- */
+
+class LspClient {
+    constructor(child) {
+        this.child = child;
+        this.nextId = 1;
+        this.waiters = new Map();
+        this.notifications = [];
+        this.notifyWaiters = [];
+        createMessageReader(child.stdout, (msg) => this.onMessage(msg), (err) => fail(`协议错误：${err?.message ?? err}`));
+    }
+
+    onMessage(msg) {
+        if (msg.id !== undefined && msg.id !== null && this.waiters.has(msg.id)) {
+            const { resolve, reject, timer } = this.waiters.get(msg.id);
+            clearTimeout(timer);
+            this.waiters.delete(msg.id);
+            if (msg.error) reject(new Error(msg.error.message));
+            else resolve(msg.result);
+            return;
+        }
+        if (msg.method) {
+            this.notifications.push(msg);
+            for (const w of [...this.notifyWaiters]) {
+                if (w.method === msg.method && (!w.predicate || w.predicate(msg))) {
+                    clearTimeout(w.timer);
+                    this.notifyWaiters.splice(this.notifyWaiters.indexOf(w), 1);
+                    w.resolve(msg);
+                }
+            }
+        }
+    }
+
+    request(method, params) {
+        const id = this.nextId++;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.waiters.delete(id);
+                reject(new Error(`请求超时：${method}`));
+            }, TIMEOUT_MS);
+            this.waiters.set(id, { resolve, reject, timer });
+            this.child.stdin.write(encodeMessage({ jsonrpc: "2.0", id, method, params }));
+        });
+    }
+
+    notify(method, params) {
+        this.child.stdin.write(encodeMessage({ jsonrpc: "2.0", method, params }));
+    }
+
+    waitNotification(method, predicate = null) {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.notifyWaiters = this.notifyWaiters.filter((w) => w.timer !== timer);
+                reject(new Error(`通知超时：${method}`));
+            }, TIMEOUT_MS);
+            this.notifyWaiters.push({ method, predicate, resolve, reject, timer });
+        });
+    }
+}
+
+function uriFor(path) {
+    return pathToFileURL(path).href;
+}
+
+function waitForDiagnostics(client, uri) {
+    return client.waitNotification("textDocument/publishDiagnostics", (msg) => msg.params?.uri === uri);
+}
+
+/* ---------- 主流程 ---------- */
+
+const work = mkdtempSync(join(tmpdir(), "mortise-lsp-"));
+const badPath = join(work, "bad.mortise");
+const badUri = uriFor(badPath);
+const hoverPath = join(work, "hover.mortise");
+const hoverUri = uriFor(hoverPath);
+
+const child = spawn(process.execPath, [resolve(root, "src/lsp/server.js")], {
+    stdio: ["pipe", "pipe", "pipe"],
+});
+let stderr = "";
+child.stderr.on("data", (c) => { stderr += String(c); });
+
+const client = new LspClient(child);
+
+try {
+    /* 1 initialize */
+    const init = await client.request("initialize", {
+        processId: process.pid,
+        rootUri: uriFor(repoRoot),
+        workspaceFolders: [{ uri: uriFor(repoRoot), name: "mortise" }],
+        capabilities: {},
+    });
+    if (init?.capabilities?.textDocumentSync !== 1) fail("initialize 未声明 Full 同步（textDocumentSync != 1）");
+    if (init?.capabilities?.hoverProvider !== true) fail("initialize 未声明 hoverProvider");
+    if (!init?.capabilities?.completionProvider) fail("initialize 未声明 completionProvider");
+    client.notify("initialized", {});
+    notes.push(`initialize OK（serverInfo=${init?.serverInfo?.name ?? "?"}）`);
+
+    /* 2 didOpen 坏文档 → 诊断 */
+    const badText = [
+        "package lsp.check;",
+        "",
+        "s32 main() {",
+        "    return 0;",
+        "    s32 unreachable = 1;",
+        "    return x",
+        "}",
+        "",
+    ].join("\n");
+    const diagWait = waitForDiagnostics(client, badUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: badUri, languageId: "mortise", version: 1, text: badText },
+    });
+    const diagMsg = await diagWait;
+    const diagnostics = diagMsg.params?.diagnostics ?? [];
+    if (!diagnostics.length) fail("didOpen 后没有 publishDiagnostics 诊断");
+    for (const d of diagnostics) {
+        if (typeof d.message !== "string" || !d.message) fail("诊断缺 message");
+        if (!d.range?.start || typeof d.range.start.line !== "number") fail("诊断缺 range");
+        if (![1, 2, 3, 4].includes(d.severity)) fail(`诊断 severity 非法：${d.severity}`);
+    }
+    const hasLint = diagnostics.some((d) => d.source === "mortise");
+    if (!hasLint) fail("未出现本地 lint 诊断（不可达代码）");
+    if (findCompiler) {
+        const hasCompiler = diagnostics.some((d) => d.source === "mortisec");
+        if (!hasCompiler) fail("mortisec 存在但未出现编译器的语法错误诊断");
+        notes.push(`诊断 ${diagnostics.length} 条（lint + mortisec）`);
+    } else {
+        skip("找不到 mortisec，只验证本地 lint 诊断");
+        notes.push(`诊断 ${diagnostics.length} 条（仅 lint）`);
+    }
+
+    /* 3 didChange 成合法文本 → 诊断清空 */
+    const goodText = [
+        "package lsp.check;",
+        "",
+        "s32 main() {",
+        "    return 0;",
+        "}",
+        "",
+    ].join("\n");
+    const clearWait = waitForDiagnostics(client, badUri);
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: badUri, version: 2 },
+        contentChanges: [{ text: goodText }],
+    });
+    const clearMsg = await clearWait;
+    if ((clearMsg.params?.diagnostics ?? []).length !== 0) fail("didChange 成合法文本后诊断没有清空");
+    notes.push("didChange 后诊断清空 OK");
+
+    /* 4 hover */
+    const hoverText = ["package lsp.check;", "", "class A {", "}", ""].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: hoverUri, languageId: "mortise", version: 1, text: hoverText },
+    });
+    /* 等一次该文档的诊断，避免和 hover 请求交错（诊断异步，不影响 hover，但确定服务已处理 didOpen） */
+    await waitForDiagnostics(client, hoverUri).catch(() => null);
+    const hover = await client.request("textDocument/hover", {
+        textDocument: { uri: hoverUri },
+        position: { line: 2, character: 2 },   /* 停在 class 内 */
+    });
+    const hoverValue = typeof hover?.contents === "string" ? hover.contents : hover?.contents?.value;
+    if (!hoverValue || !hoverValue.includes("类")) fail(`hover 未返回关键字说明（got ${JSON.stringify(hover)?.slice(0, 120)}）`);
+    const hoverNone = await client.request("textDocument/hover", {
+        textDocument: { uri: hoverUri },
+        position: { line: 2, character: 8 },   /* A：普通标识符 */
+    });
+    if (hoverNone !== null) fail("普通标识符的 hover 应为 null");
+    notes.push("hover OK");
+
+    /* 5 completion */
+    const completion = await client.request("textDocument/completion", {
+        textDocument: { uri: hoverUri },
+        position: { line: 2, character: 0 },
+    });
+    const labels = (completion?.items ?? []).map((it) => it.label);
+    for (const want of ["class", "s32"]) {
+        if (!labels.includes(want)) fail(`completion 缺 ${want}（共 ${labels.length} 项）`);
+    }
+    notes.push(`completion OK（${labels.length} 项）`);
+
+    /* 6 关闭 */
+    await client.request("shutdown", null);
+    client.notify("exit", null);
+    const code = await new Promise((res) => child.on("exit", res));
+    if (code !== 0) fail(`exit 退出码 ${code}（期望 0）`);
+} catch (err) {
+    fail(`异常：${err?.message ?? err}`);
+} finally {
+    try { child.kill(); } catch { /* ignore */ }
+    try { rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (stderr.trim()) notes.push(`server stderr：${stderr.trim().split("\n").slice(-3).join(" | ")}`);
+}
+
+const passed = problems.length === 0;
+console.log(`LSP 端到端：${passed ? "PASS" : "FAIL"}`);
+for (const n of notes) console.log(`  · ${n}`);
+for (const p of problems) console.log(`  ✗ ${p}`);
+process.exit(passed ? 0 : 1);
