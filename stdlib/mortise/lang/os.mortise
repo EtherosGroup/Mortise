@@ -21,3 +21,42 @@ public s64 nowMs() { return sys::timeMs(); }
 public void sleep(s32 ms) {
     if (ms > 0) sys::sleepMs(ms);
 }
+
+/* ---- 命令行参数（Linux 宿主 `_start` 把 argv 传给 main；null 结尾、无 argc） ---- */
+
+/* argv 中参数个数（args[0] 通常是程序路径） */
+public s32 argsCount(char** args) {
+    if (args == null) return 0;
+    s32 n = 0;
+    while (args[n] != null) n = n + 1;
+    return n;
+}
+
+/* 第 i 个参数；越界返回空串（不返回 null，调用方无需判空） */
+public char[] argAt(char** args, s32 i) {
+    if (args == null || i < 0 || i >= argsCount(args)) return "";
+    return args[i];
+}
+
+/* 第 i 个参数是否等于 want（逐字符比较，长度必须一致） */
+public bool argEquals(char** args, s32 i, char[] want) {
+    if (args == null || i < 0 || i >= argsCount(args)) return false;
+    char[] s = args[i];
+    s32 k = 0;
+    while (s[k] != (char)0 || want[k] != (char)0) {
+        if (s[k] != want[k]) return false;
+        k = k + 1;
+    }
+    return true;
+}
+
+/* argv 中是否存在完全等于 want 的参数 */
+public bool hasArg(char** args, char[] want) {
+    s32 n = argsCount(args);
+    s32 i = 0;
+    while (i < n) {
+        if (argEquals(args, i, want)) return true;
+        i = i + 1;
+    }
+    return false;
+}

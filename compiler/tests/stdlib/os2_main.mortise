@@ -1,0 +1,18 @@
+/* mortise.lang.os：argv 辅助（两条代码路径） */
+package demo.os2;
+
+import mortise.lang.os::*;
+
+s32 main(char** args) {
+    if (args == null) return 1;
+    s32 n = argsCount(args);
+    if (n < 1) return 2;
+    char[] first = argAt(args, 0);
+    if (first[0] == '\0') return 3;
+    if (!argEquals(args, 0, first)) return 4;
+    if (argAt(args, -1)[0] != '\0') return 5;
+    if (argAt(args, n)[0] != '\0') return 6;
+    if (hasArg(args, "__no_such_arg__")) return 7;
+    if (argsCount(null) != 0) return 8;
+    return 0;
+}
