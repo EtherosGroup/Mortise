@@ -4274,11 +4274,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_CALL: {
             struct mc_call *c = (struct mc_call *)n;
-            /* `sys::write(fd, data[, n])` 内建：Linux host 调试输出（write(2) 系统调用）
-             * 加的「Linux 简单标准库」的底层原语；Tenon 目标将由平台库替代 */
+            /* `sys::write` / `sys::read` 内建：Linux host 调试 I/O（write(2)/read(2) 系统调用）
+             * 加的「Linux 简单标准库」底层原语；Tenon 目标将由平台库替代 */
             if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD) {
                 const struct mc_member *bm = (const struct mc_member *)c->resolved_decl;
-                if (bm->symname && strcmp(bm->symname, "__sys_write") == 0) {
+                if (bm->symname && (strcmp(bm->symname, "__sys_write") == 0 ||
+                                    strcmp(bm->symname, "__sys_read") == 0)) {
+                    int is_read = strcmp(bm->symname, "__sys_read") == 0;
                     struct mc_node *a1 = c->args;
                     struct mc_node *a2 = a1 ? a1->next : NULL;
                     struct mc_node *a3 = a2 ? a2->next : NULL;
@@ -4296,7 +4298,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         braw(b, "    mov edx, [rsi-8]\n");
                     }
                     bfmt(b, "    mov edi, [rbp%+d]\n", fdoff);
-                    braw(b, "    mov eax, 1\n    syscall\n");
+                    if (is_read) braw(b, "    xor eax, eax\n");
+                    else braw(b, "    mov eax, 1\n");
+                    braw(b, "    syscall\n");
                     break;
                 }
             }

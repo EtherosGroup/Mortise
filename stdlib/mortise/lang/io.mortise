@@ -68,3 +68,63 @@ public void printInt(s64 v) {
 public void printlnInt(s64 v) { printInt(v); newline(); }
 
 public void printlnUInt(u64 v) { printUInt(v); newline(); }
+
+/* ---------- 输入（Linux stdin，fd = 0） ---------- */
+
+/* 从 stdin 读入最多 buf 长度字节，返回实际读到的字节数（0 = EOF，-1 = 错误） */
+public ssize read(char[] buf) {
+    return sys::read(0, buf);
+}
+
+/* 读一个字符；EOF 返回 -1（无法表达 EOF 时请改用 read/readLine） */
+public s32 readChar() {
+    char[] one = new char[1];
+    ssize n = sys::read(0, one, 1);
+    if (n <= 0) return -1;
+    return one[0];
+}
+
+/* 读一行到 buf：去掉行尾换行，最多写入 buf 长度 - 1 字节并补 '\0'；
+ * 返回写入长度；EOF（且没读到任何字节）返回 -1 */
+public s32 readLine(char[] buf) {
+    s32 cap = 0;
+    foreach (char c in buf) { cap = cap + 1; }
+    if (cap <= 1) return -1;
+    s32 i = 0;
+    while (i < cap - 1) {
+        s32 ch = readChar();
+        if (ch < 0) {
+            if (i == 0) return -1;
+            break;
+        }
+        if (ch == '\n') break;
+        buf[i] = (char)ch;
+        i = i + 1;
+    }
+    buf[i] = '\0';
+    return i;
+}
+
+/* 读十进制整数：跳过前导空白，可选负号；EOF/非数字返回 0 */
+public s32 readInt() {
+    s32 c = readChar();
+    while (c == ' ' || c == '\t' || c == '\r' || c == '\n') c = readChar();
+    bool neg = false;
+    if (c == '-') { neg = true; c = readChar(); }
+    s32 v = 0;
+    while (c >= '0' && c <= '9') {
+        v = v * 10 + (c - '0');
+        c = readChar();
+    }
+    return neg ? 0 - v : v;
+}
+
+/* 按显式长度输出/换行（readLine 等只写前 n 字节的场景用；print 按数组头长度整段输出） */
+public void printChars(char[] s, s32 n) {
+    sys::write(1, s, n);
+}
+
+public void printlnChars(char[] s, s32 n) {
+    sys::write(1, s, n);
+    sys::write(1, "\n");
+}

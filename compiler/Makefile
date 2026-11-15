@@ -808,7 +808,11 @@ test-stdlib: $(BIN)
 	  ./$(BIN) --elf $$srcs -o "$$base.elf" >/dev/null 2>&1 \
 	    || { echo "FAIL(stdlib): $$lf (elf)"; fail=1; continue; }; \
 	  chmod +x "$$base.elf"; \
-	  if [ -f "$$base.out" ]; then ./"$$base.elf" > "$$base.out1"; got=$$?; else ./"$$base.elf"; got=$$?; fi; \
+	  if [ -f "$$base.out" ]; then \
+	    if [ -f "$$base.in" ]; then ./"$$base.elf" < "$$base.in" > "$$base.out1"; got=$$?; else ./"$$base.elf" > "$$base.out1"; got=$$?; fi; \
+	  else \
+	    if [ -f "$$base.in" ]; then ./"$$base.elf" < "$$base.in"; got=$$?; else ./"$$base.elf"; got=$$?; fi; \
+	  fi; \
 	  if [ "$$got" != "$$want" ]; then echo "FAIL(stdlib): $$lf (elf exit $$got, want $$want)"; fail=1; continue; fi; \
 	  if [ -f "$$base.out" ] && ! diff -q "$$base.out" "$$base.out1" >/dev/null; then \
 	    echo "FAIL(stdlib): $$lf (elf stdout 与 $$base.out 不一致)"; diff "$$base.out" "$$base.out1" | head -5; fail=1; continue; fi; \
@@ -817,7 +821,11 @@ test-stdlib: $(BIN)
 	  sed -i 's/    hlt/    mov edi, eax\n    mov eax, 60\n    syscall/' "$$base.s"; \
 	  gcc -c "$$base.s" -o "$$base.o" 2>/dev/null && ld -o "$$base.elf2" "$$base.o" 2>/dev/null \
 	    || { echo "FAIL(stdlib): $$lf (link)"; fail=1; continue; }; \
-	  if [ -f "$$base.out" ]; then ./"$$base.elf2" > "$$base.out2"; got=$$?; else ./"$$base.elf2"; got=$$?; fi; \
+	  if [ -f "$$base.out" ]; then \
+	    if [ -f "$$base.in" ]; then ./"$$base.elf2" < "$$base.in" > "$$base.out2"; got=$$?; else ./"$$base.elf2" > "$$base.out2"; got=$$?; fi; \
+	  else \
+	    if [ -f "$$base.in" ]; then ./"$$base.elf2" < "$$base.in"; got=$$?; else ./"$$base.elf2"; got=$$?; fi; \
+	  fi; \
 	  if [ "$$got" = "$$want" ] && { [ ! -f "$$base.out" ] || diff -q "$$base.out" "$$base.out2" >/dev/null; }; then \
 	    echo "PASS(stdlib): $$lf (exit $$got，两条路径)"; rm -f "$$base.s" "$$base.o" "$$base.elf" "$$base.elf2" "$$base.out1" "$$base.out2"; \
 	  else echo "FAIL(stdlib): $$lf (gcc 路径 exit $$got, want $$want 或 stdout 不一致)"; fail=1; fi; \

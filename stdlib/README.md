@@ -5,7 +5,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | `mortise/lang/String.mortise` | `public final class String`：`char[]` 互转（`from` / `transform`）、`length` / `empty` / `at` / `equals` / `equalsChars` / `concat` / `startsWith` |
-| `mortise/lang/io.mortise` | Linux 宿主输出：`print` / `println` / `newline` / `printChar` / `printBool` / `printInt` / `printUInt` / `printlnInt` / `printlnUInt`（依赖编译器内建 `sys::write`） |
+| `mortise/lang/io.mortise` | Linux 宿主 I/O：输出 `print` / `println` / `newline` / `printChar` / `printBool` / `printInt` / `printUInt` / `printlnInt` / `printlnUInt` / `printChars` / `printlnChars`；输入（stdin）`read` / `readChar` / `readLine` / `readInt`（依赖编译器内建 `sys::write` / `sys::read`） |
 
 ## 用法
 
@@ -55,7 +55,10 @@ cd compiler
 ./build/mortisec --obj ../stdlib/mortise/lang/io.mortise -o io.o   # 库分发
 ```
 
-约束：`io` 依赖编译器内建的 `sys::write`（Linux `write(2)` 系统调用），**只适用于 Linux 宿主调试**；
+输入侧从 stdin（fd 0）读取：`readLine(char[])` 去掉行尾换行并补 `'\0'`，`readInt()` 跳过前导空白读十进制整数，`readChar()` 返回 `-1` 表示 EOF。
+`print`/`println` 按数组头长度整段输出；只写了前 n 字节的缓冲请用 `printChars`/`printlnChars`。
+
+约束：`io` 依赖编译器内建的 `sys::write` / `sys::read`（Linux `write(2)` / `read(2)` 系统调用），**只适用于 Linux 宿主调试**；
 Tenon 目标按规范 §8 / §15.4.6 由「平台库 + 系统调用编号表」提供实现，届时替换 `io.mortise` 的实现即可，
 上层调用方不变。
 
@@ -65,7 +68,7 @@ Tenon 目标按规范 §8 / §15.4.6 由「平台库 + 系统调用编号表」�
 cd compiler && make test-stdlib     # tests/stdlib/*.files，两条代码路径
 ```
 
-`tests/stdlib/string.files` 列出参与联编的文件（路径相对 `compiler/`），`string.main` 是驱动器，期望退出码写在 `.exit`
+`tests/stdlib/*.files` 列出参与联编的文件（路径相对 `compiler/`），期望退出码写在 `.exit`、期望 stdout 写在 `.out`、stdin 输入写在 `.in`（两条路径都会带同样的 stdin）
 
 ## 实现约束
 

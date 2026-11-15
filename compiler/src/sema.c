@@ -3216,9 +3216,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!qns) { sema_err(s, fn->loc, "invalid namespace qualifier"); return NULL; }
         /* 规范 10.3 裸指针的手动管理：`memory::alloc(size)` / `memory::free(ptr)` 是**内建**，
          * 无需 import；codegen 用 `resolved_decl->symname` 直接发射 `call __alloc` / `call __free` */
-        /* Linux 宿主调试输出原语：`sys::write(fd, data[, n])`
-         * 仅用于 `--elf`/`--emit` 在 Linux 上跑调试；Tenon 目标将由平台库 + 编号表替代（规范 §8.2/§15.4.6） */
-        if (strcmp(qns, "sys") == 0 && nm->name && strcmp(nm->name, "write") == 0) {
+        /* Linux 宿主调试 I/O 原语：`sys::write(fd, data[, n])`与
+         * `sys::read(fd, buf[, n])`。仅用于 `--elf`/`--emit` 在 Linux 上跑调试；
+         * Tenon 目标将由平台库 + 编号表替代（规范 §8.2/§15.4.6） */
+        if (strcmp(qns, "sys") == 0 && nm->name &&
+            (strcmp(nm->name, "write") == 0 || strcmp(nm->name, "read") == 0)) {
+            int is_read = strcmp(nm->name, "read") == 0;
             int an = 0;
             struct mc_node *a1 = NULL, *a2 = NULL, *a3 = NULL;
             for (struct mc_node *a = c->args; a; a = a->next) {
@@ -3227,24 +3230,24 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 else if (an == 3) a3 = a;
             }
             if (an < 2 || an > 3) {
-                sema_err(s, fn->loc, "sys::write expects 2 or 3 arguments: (fd, data[, n])");
+                sema_err(s, fn->loc, "sys::%s expects 2 or 3 arguments: (fd, data[, n])", nm->name);
                 return mk_primary("ssize");
             }
             struct mc_type *tf = check_expr(s, a1);
             if (!tf || !(tf->tkind == MT_PRIMARY && is_integer_name(tf->name)))
-                sema_err(s, a1->loc, "sys::write fd must be an integer");
+                sema_err(s, a1->loc, "sys::%s fd must be an integer", nm->name);
             struct mc_type *td = check_expr(s, a2);
             if (!td || td->tkind != MT_ARRAY)
-                sema_err(s, a2->loc, "sys::write data must be an array (char[]/string)");
+                sema_err(s, a2->loc, "sys::%s data must be an array (char[]/string)", nm->name);
             if (a3) {
                 struct mc_type *tn = check_expr(s, a3);
                 if (!tn || !(tn->tkind == MT_PRIMARY && is_integer_name(tn->name)))
-                    sema_err(s, a3->loc, "sys::write length must be an integer");
+                    sema_err(s, a3->loc, "sys::%s length must be an integer", nm->name);
             }
             struct mc_member *bi = (struct mc_member *)calloc(1, sizeof *bi);
             bi->base.kind = MCN_METHOD;
-            bi->name = (char *)"write";
-            bi->symname = (char *)"__sys_write";
+            bi->name = (char *)nm->name;
+            bi->symname = is_read ? (char *)"__sys_read" : (char *)"__sys_write";
             c->resolved_decl = (struct mc_node *)bi;
             return mk_primary("ssize");
         }

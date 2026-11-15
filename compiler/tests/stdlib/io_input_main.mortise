@@ -1,0 +1,22 @@
+/* stdlib `mortise.lang.io` 输入侧消费测试：stdin 由 io_input.in 提供（两条代码路径） */
+package demo.stdioin;
+
+import mortise.lang.io::*;
+
+s32 main() {
+    char[] line = new char[32];
+    s32 n = readLine(line);
+    if (n < 0) return 1;
+    print("line: ");
+    printlnChars(line, n);
+    s32 a = readInt();
+    s32 b = readInt();
+    print("sum: ");
+    printInt(a + b);
+    newline();
+    s32 c = readChar();
+    print("char: ");
+    printChar((char)c);
+    newline();
+    return 0;
+}

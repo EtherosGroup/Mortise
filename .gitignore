@@ -12,6 +12,8 @@ compiler/build/
 !compiler/tests/lib/*.s
 # 标准库消费测试的期望 stdout（test-stdlib 的 .out 断言）同样是测试输入
 !compiler/tests/stdlib/*.out
+compiler/tests/stdlib/*.out1
+compiler/tests/stdlib/*.out2
 
 # 编辑器 / 系统
 .DS_Store
