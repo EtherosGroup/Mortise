@@ -543,6 +543,52 @@ try {
     }
     notes.push("formatting operators OK（二元空格/一元/泛型实参不拆）");
 
+    /* formatting lineWidth：配置后长实参列表折行（仅顶层逗号；幂等） */
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { formatting: { lineWidth: 60 } } } });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const wlPath = join(work, "fmt6.mortise");
+    const wlUri = uriFor(wlPath);
+    const wlText = "s32 main(){ s32 r=addThreeNumbers(111111, 222222, 333333, 444444, 555555, 666666); return r; }\n";
+    const wlWant = [
+        "s32 main() {",
+        "    s32 r = addThreeNumbers(",
+        "        111111,",
+        "        222222,",
+        "        333333,",
+        "        444444,",
+        "        555555,",
+        "        666666",
+        "    );",
+        "    return r;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: wlUri, languageId: "mortise", version: 1, text: wlText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const wlEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: wlUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(wlEdits) || !wlEdits.length) fail("formatting（lineWidth）未返回编辑");
+    if (wlEdits[0].newText !== wlWant) {
+        fail(`formatting lineWidth 输出不符：\n--- got ---\n${wlEdits[0].newText}\n--- want ---\n${wlWant}`);
+    }
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: wlUri, version: 2 },
+        contentChanges: [{ text: wlWant }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const wlAgain = await client.request("textDocument/formatting", {
+        textDocument: { uri: wlUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (wlAgain !== null) fail("formatting lineWidth 不幂等（第二次仍返回编辑）");
+    notes.push("formatting lineWidth OK（长实参列表折行/幂等）");
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { formatting: { lineWidth: 0 } } } });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
     /* codeAction：未定义函数 → 拼写建议（编辑距离 ≤2） */
     const fixPath = join(work, "fix.mortise");
     const fixUri = uriFor(fixPath);

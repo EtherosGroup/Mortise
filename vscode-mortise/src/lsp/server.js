@@ -87,6 +87,7 @@ let inlayKeywordNames = false;   /* initializationOptions.inlayHints.keywordName
 let baseArgs = [];               /* initializationOptions.args 的原始值（配置变更时重建） */
 let initLibdirs = [];
 let initSyslibdirs = [];
+let formatLineWidth = 0;   /* formatting.lineWidth：>0 时长实参列表折行；0 = 不折行 */
 /* 工作区符号索引（定义跳转跨文件用）：只在需要时构建一次，改动后置为过期 */
 const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
@@ -856,7 +857,7 @@ function handleFormatting(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
     if (!doc) return respond(id, null);
-    const formatted = formatIndentation(doc.text, params?.options ?? {});
+    const formatted = formatIndentation(doc.text, { ...(params?.options ?? {}), lineWidth: formatLineWidth });
     if (formatted === doc.text) return respond(id, null);
     const lastLine = doc.text.split("\n").length - 1;
     const lastChar = (doc.text.split("\n")[lastLine] ?? "").length;
@@ -1530,6 +1531,9 @@ function applyConfiguration(settings) {
     if (cfg.inlayHints && typeof cfg.inlayHints === "object") {
         inlayKeywordNames = cfg.inlayHints.keywordNames === true;
     }
+    if (cfg.formatting && typeof cfg.formatting === "object") {
+        formatLineWidth = Number(cfg.formatting.lineWidth) || 0;
+    }
     rebuildCompilerArgs();
     invalidateWorkspaceCaches();
     log("configuration updated");
@@ -1561,6 +1565,7 @@ function handleInitialize(id, params) {
     initSyslibdirs = cleanDirs(initOptions.syslibdirs);
     rebuildCompilerArgs();
     inlayKeywordNames = initOptions?.inlayHints?.keywordNames === true;
+    formatLineWidth = Number(initOptions?.formatting?.lineWidth) || 0;
     log("compiler:", compilerPath ?? "<not found>");
 
     respond(id, {

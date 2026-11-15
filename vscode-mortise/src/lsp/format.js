@@ -356,6 +356,49 @@ function spaceOperators(line) {
     return out;
 }
 
+/* 长行折行：只对**含顶层逗号实参列表**的行做（函数调用/声明），把每个实参放到新行；
+ * 含行注释、无括号或无顶层逗号的行不拆。返回多行（含原缩进） */
+function wrapLongLine(line, width, unit) {
+    if (!width || line.length <= width) return [line];
+    const masked = maskLine(line);
+    if (masked.includes("//")) return [line];   /* 行注释不拆（注释会被拆散） */
+    const open = masked.indexOf("(");
+    if (open < 0) return [line];
+    let depth = 0, close = -1;
+    for (let i = open; i < masked.length; i++) {
+        if (masked[i] === "(") depth++;
+        else if (masked[i] === ")") {
+            depth--;
+            if (depth === 0) { close = i; break; }
+        }
+    }
+    if (close < 0) return [line];
+    const commas = [];
+    depth = 0;
+    for (let i = open + 1; i < close; i++) {
+        const ch = masked[i];
+        if (ch === "(" || ch === "[") depth++;
+        else if (ch === ")" || ch === "]") depth--;
+        else if (ch === "," && depth === 0) commas.push(i);
+    }
+    if (!commas.length) return [line];
+    const indent = (line.match(/^[ \t]*/) ?? [""])[0];
+    const contIndent = indent + unit;
+    const prefix = line.slice(0, open + 1);
+    const suffix = line.slice(close);
+    const segs = [];
+    let start = open + 1;
+    for (const c of commas) { segs.push(line.slice(start, c)); start = c + 1; }
+    segs.push(line.slice(start, close));
+    const out = [prefix];
+    for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i].trim();
+        if (seg) out.push(contIndent + seg + (i < segs.length - 1 ? "," : ""));
+    }
+    out.push(indent + suffix);
+    return out;
+}
+
 function formatIndentation(text, options = {}) {
     const unit = indentUnit(options);
     const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
@@ -363,6 +406,7 @@ function formatIndentation(text, options = {}) {
     const state = { blockComment: false };
     const out = [];
     let depth = 0;
+    let parenDepth = 0;      /* 跨行未闭合的圆括号（长实参列表的续行缩进用） */
     const blockStack = [];   /* 花括号框架：{kind:"switch"|"block", inCase} */
     for (const raw of lines) {
         const trimmed = raw.replace(/^[ \t]+/, "");
@@ -378,13 +422,15 @@ function formatIndentation(text, options = {}) {
             let first = 0;
             while (first < masked.length && masked[first] === " ") first++;
             const leadingClosers = masked[first] === "}" ? 1 : 0;
+            const startsParenClose = masked[first] === ")";
             const trimmedSeg = seg.trim();
             const isCaseLabel = /^(case\b|default\s*:)/.test(trimmedSeg);
             const top = blockStack.length ? blockStack[blockStack.length - 1] : null;
             if (isCaseLabel && top && top.kind === "switch") top.inCase = true;
             const closesSwitch = leadingClosers > 0 && top && top.kind === "switch";
             const caseExtra = top && top.kind === "switch" && top.inCase && !isCaseLabel && !closesSwitch ? 1 : 0;
-            const indentDepth = Math.max(0, cur - leadingClosers) + caseExtra;
+            const parenExtra = parenDepth > 0 && !startsParenClose ? 1 : 0;
+            const indentDepth = Math.max(0, cur - leadingClosers) + caseExtra + parenExtra;
             out.push(unit.repeat(indentDepth) + seg);
             /* 更新花括号框架：`switch (...) {` 记为 switch，其余为普通块 */
             let opens = 0, closes = 0;
@@ -402,8 +448,17 @@ function formatIndentation(text, options = {}) {
             cur = Math.max(0, cur + opens - closes);
         }
         depth = cur;
+        /* 该输入行的圆括号净变化（块注释/字符串里的括号已被 maskLine 屏蔽） */
+        const lineMasked = maskLine(body);
+        for (let q = 0; q < lineMasked.length; q++) {
+            if (lineMasked[q] === "(") parenDepth++;
+            else if (lineMasked[q] === ")") parenDepth = Math.max(0, parenDepth - 1);
+        }
     }
-    return out.join("\n") + "\n";
+    const width = Number.parseInt(options.lineWidth ?? 0, 10) || 0;
+    const wrapped = [];
+    for (const line of out) wrapped.push(...wrapLongLine(line, width, indentUnit(options)));
+    return wrapped.join("\n") + "\n";
 }
 
 module.exports = { formatIndentation };
