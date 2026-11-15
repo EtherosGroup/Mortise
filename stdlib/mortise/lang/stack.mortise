@@ -3,7 +3,8 @@
  *
  * `Stack<T>`：容量在构造时给定（`new T[cap]`，堆数组，随对象析构自动释放）
  * 元素 T 可以是标量/浮点/拥有类：`push` 接收按值参数（移动语义），`pop` 把元素移出并交给调用方
- * 前置条件：`pop` 仅在全表非空时调用（先用 isEmpty()/size() 判断）；满时 push 返回 false
+ * `reserve`/`pushGrow` 提供倍增扩容（元素经临时变量移动，旧数组由字段替换释放）
+ * 前置条件：`pop` 仅在全表非空时调用（先用 isEmpty()/size() 判断）；固定容量 `push` 满时返回 false
  */
 
 package mortise.lang;
@@ -38,6 +39,26 @@ public class Stack<T> {
     public T pop() {
         this.count = this.count - 1;
         return this.items[this.count];
+    }
+
+    /* 扩容到 newcap（> cap 时）：新数组逐个**移动**旧元素（临时变量），再替换字段 */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.cap) return;
+        T[] buf = new T[newcap];
+        s32 i = 0;
+        while (i < this.count) {
+            T tmp = this.items[i];
+            buf[i] = tmp;
+            i = i + 1;
+        }
+        this.items = buf;
+        this.cap = newcap;
+    }
+
+    /* 满时倍增再 push（新容量不足再倍增，循环到够） */
+    public bool pushGrow(T v) {
+        while (this.count >= this.cap) this.reserve(this.cap * 2);
+        return this.push(v);
     }
 
     /* 逐个弹出并销毁剩余元素 */

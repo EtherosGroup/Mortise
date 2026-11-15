@@ -1,0 +1,39 @@
+/* mortise.lang.stack：reserve / pushGrow（倍增扩容；标量/浮点/拥有类元素，两条代码路径） */
+package demo.stack2;
+
+import mortise.lang.stack::*;
+
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+
+s32 main() {
+    Stack<s32> s = new Stack<s32>(1);
+    if (!s.pushGrow(1) || !s.pushGrow(2) || !s.pushGrow(3)) return 1;
+    if (s.size() != 3 || s.capacity() != 4) return 2;
+    if (s.pop() != 3 || s.pop() != 2 || s.pop() != 1) return 3;
+
+    Stack<f64> f = new Stack<f64>(1);
+    f.pushGrow(1.5);
+    f.pushGrow(2.5);
+    if (f.capacity() != 2 || f.pop() != 2.5 || f.size() != 1) return 4;
+
+    s32* c = memory::alloc(4); *c = 0;
+    {
+        Stack<P> ps = new Stack<P>(1);
+        if (!ps.pushGrow(new P(c, 1))) return 5;
+        ps.pushGrow(new P(c, 2));
+        ps.pushGrow(new P(c, 3));
+        ps.pushGrow(new P(c, 4));
+        if (*c != 0) return 6;
+        if (ps.pop().v != 4) return 7;
+        if (*c != 0) return 8;     /* 弹栈结果的临时对象在块作用域结束才析构 */
+        if (ps.size() != 3) return 9;
+        if (ps.capacity() != 4) return 10;
+    }
+    if (*c != 4) return 11;        /* 栈内 3 个 + 弹出临时 1 个，各析构一次 */
+    return 0;
+}

@@ -1807,15 +1807,21 @@ static const struct mc_node *callee_params(struct cg_func *f, const struct mc_ca
     } else if (fp->kind == MCN_MEMBER) {
         struct mc_memberx *m = (struct mc_memberx *)fp;
         const struct mc_type *ot = NULL;
+        struct cg_var *rv = NULL;    /* 接收者变量（`this` 的 cg_var.type 为 NULL，只有 type_name） */
         if (m->obj->kind == MCN_IDENT) {
-            struct cg_var *v = find_var(f, ((struct mc_ident *)m->obj)->name);
-            if (v) ot = v->type;
+            rv = find_var(f, ((struct mc_ident *)m->obj)->name);
+            if (rv) ot = rv->type;
         } else if (m->obj->kind == MCN_THIS) {
-            struct cg_var *v = find_var(f, "this");
-            if (v) ot = v->type;
+            rv = find_var(f, "this");
+            if (rv) ot = rv->type;
         }
-        if (ot && ot->tkind == MT_PRIMARY) {
-            const char *cn = class_type_name(ot);
+        /* `this.method(...)` 的 this 只有 type_name（type 为 NULL）：回退按名字找类，
+         * 形参表查不到 ⇒ 拥有类实参不标记 move（`forward(P q){ this.take(q); }`
+         * 曾因此双重析构） */
+        const char *cn = NULL;
+        if (ot && ot->tkind == MT_PRIMARY) cn = class_type_name(ot);
+        else if (rv && rv->type_name) cn = rv->type_name;
+        if (cn) {
             /* `class_type_name` 返回的是**类身份**（通常是限定符号名），故必须用
              * `class_key_match`（同时接受源码名与符号名）比较 —— 早先用 `->name`
              * 直接比：文件局部类加了词干前缀后查不到方法，形参类型丢失
