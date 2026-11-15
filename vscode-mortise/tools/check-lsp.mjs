@@ -329,6 +329,23 @@ try {
     }
     notes.push(`inlayHint OK（${hints?.length ?? 0} 个提示）`);
 
+    /* didChangeConfiguration：运行时切换 inlayHints.keywordNames */
+    const hintReq = {
+        textDocument: { uri: symUri },
+        range: { start: { line: 0, character: 0 }, end: { line: preciseTextEndLine(symText), character: 0 } },
+    };
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { keywordNames: false } } } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const hintsOff = await client.request("textDocument/inlayHint", hintReq);
+    if (!Array.isArray(hintsOff) || hintsOff.length !== 0) {
+        fail(`didChangeConfiguration 关闭 inlayHints 未生效（got ${hintsOff?.length}）`);
+    }
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { keywordNames: true } } } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const hintsOn = await client.request("textDocument/inlayHint", hintReq);
+    if (!Array.isArray(hintsOn) || !hintsOn.length) fail("didChangeConfiguration 重新开启 inlayHints 未生效");
+    notes.push("didChangeConfiguration OK（inlayHints 运行时切换）");
+
     /* documentHighlight：Widget 在同一文档里的声明与使用 */
     const hlLines = symText.split("\n");
     const hlLine = hlLines.findIndex((l) => l.includes("Widget w"));

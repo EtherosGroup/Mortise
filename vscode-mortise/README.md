@@ -70,6 +70,10 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 - `libdirs` / `syslibdirs`：追加 `--libdir` / `--syslibdir`（import 解析、元数据加载走编译器；系统库目录里的 `.o`/`.lib` 可直接被 import）；
 - `inlayHints.keywordNames`：关键字后的中文名行内提示（默认关）。
 
+**运行时配置**：客户端发送 `workspace/didChangeConfiguration`（`settings` 放在 `mortise` 对象下或直接放根对象）可更新
+`compilerPath` / `args` / `libdirs` / `syslibdirs` / `inlayHints`，无需重启服务器；变更后清空库对象、工作区索引与语义引用缓存，
+并对已打开文档重跑诊断。
+
 不传 `compilerPath` 时按扩展同一套顺序查找：PATH → 工作区的 `compiler/build/mortisec`
 （`workspaceFolders` 由客户端传入）。
 

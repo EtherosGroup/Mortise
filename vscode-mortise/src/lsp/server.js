@@ -84,6 +84,9 @@ let compilerArgs = [];
 let workspaceFolders = [];
 let initOptions = {};
 let inlayKeywordNames = false;   /* initializationOptions.inlayHints.keywordNames */
+let baseArgs = [];               /* initializationOptions.args 的原始值（配置变更时重建） */
+let initLibdirs = [];
+let initSyslibdirs = [];
 /* 工作区符号索引（定义跳转跨文件用）：只在需要时构建一次，改动后置为过期 */
 const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
@@ -1257,6 +1260,52 @@ async function handleRename(id, params) {
     respond(id, { changes });
 }
 
+function cleanDirs(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((d) => typeof d === "string" && d.trim()).map(String);
+}
+
+/* 由 baseArgs + 库目录重建传给编译器的参数（初始化与 didChangeConfiguration 共用） */
+function rebuildCompilerArgs() {
+    compilerArgs = Array.isArray(baseArgs) ? baseArgs.map(String) : [];
+    for (const d of initLibdirs) compilerArgs.push("--libdir", d);
+    for (const d of initSyslibdirs) compilerArgs.push("--syslibdir", d);
+}
+
+/* 配置/编译器变化后丢弃库对象、工作区索引与语义引用缓存，并对已打开文档重跑诊断 */
+function invalidateWorkspaceCaches() {
+    cleanupLibCache();
+    libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
+    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+    refsCache.clear();
+    refsDiskCache.clear();
+    refsInputsCache = null;
+    tokensCache.clear();
+    for (const uri of documents.keys()) scheduleDiagnostics(uri);
+}
+
+/* 应用客户端设置（`workspace/didChangeConfiguration`）：支持 mortise.* 或根对象两种形状 */
+function applyConfiguration(settings) {
+    const cfg = (settings && typeof settings === "object" && settings.mortise && typeof settings.mortise === "object")
+        ? settings.mortise
+        : settings;
+    if (!cfg || typeof cfg !== "object") return;
+    if (typeof cfg.compilerPath === "string") {
+        initOptions.compilerPath = cfg.compilerPath;
+        const found = compilerApi.locateCompiler({ configuredPath: cfg.compilerPath, workspaceFolders });
+        compilerPath = found?.path ?? null;
+    }
+    if (Array.isArray(cfg.args)) baseArgs = cfg.args;
+    if (Array.isArray(cfg.libdirs)) initLibdirs = cleanDirs(cfg.libdirs);
+    if (Array.isArray(cfg.syslibdirs)) initSyslibdirs = cleanDirs(cfg.syslibdirs);
+    if (cfg.inlayHints && typeof cfg.inlayHints === "object") {
+        inlayKeywordNames = cfg.inlayHints.keywordNames === true;
+    }
+    rebuildCompilerArgs();
+    invalidateWorkspaceCaches();
+    log("configuration updated");
+}
+
 function handleInitialize(id, params) {
     const folders = Array.isArray(params?.workspaceFolders)
         ? params.workspaceFolders.map((f) => uriToPath(f?.uri)).filter(Boolean)
@@ -1269,14 +1318,10 @@ function handleInitialize(id, params) {
     };
     const found = compilerApi.locateCompiler(options);
     compilerPath = found?.path ?? null;
-    compilerArgs = Array.isArray(initOptions.args) ? initOptions.args.map(String) : [];
-    /* 系统库/私有库目录：透传 --syslibdir / --libdir（import 解析、元数据加载都走编译器） */
-    const pushDirs = (list, flag) => {
-        if (!Array.isArray(list)) return;
-        for (const d of list) if (typeof d === "string" && d.trim()) compilerArgs.push(flag, d);
-    };
-    pushDirs(initOptions.libdirs, "--libdir");
-    pushDirs(initOptions.syslibdirs, "--syslibdir");
+    baseArgs = Array.isArray(initOptions.args) ? initOptions.args.map(String) : [];
+    initLibdirs = cleanDirs(initOptions.libdirs);
+    initSyslibdirs = cleanDirs(initOptions.syslibdirs);
+    rebuildCompilerArgs();
     inlayKeywordNames = initOptions?.inlayHints?.keywordNames === true;
     log("compiler:", compilerPath ?? "<not found>");
 
@@ -1313,6 +1358,7 @@ function dispatch(message) {
     try {
         if (method === "initialize") return handleInitialize(id, message.params);
         if (method === "initialized") { initialized = true; return; }
+        if (method === "workspace/didChangeConfiguration") { applyConfiguration(message.params?.settings); return; }
         if (method === "shutdown") { shuttingDown = true; return respond(id, null); }
         if (method === "exit") { cleanupLibCache(); return process.exit(shuttingDown ? 0 : 1); }
 
