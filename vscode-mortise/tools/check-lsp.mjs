@@ -857,6 +857,31 @@ try {
         fail(`删除未使用私有方法的编辑范围不对（got ${JSON.stringify(pmEdit)?.slice(0, 160)}）`);
     }
     notes.push(`codeAction 删除未使用私有方法 OK（${pmAction.title}）`);
+
+    /* codeAction 未使用泛型类型参数 → 重命名为 `_T` */
+    const tpPath = join(work, "unusedtypeparam.mortise");
+    const tpUri = uriFor(tpPath);
+    const tpText = ["package app;", "class Holder<T> { public s32 x; }", "s32 main() { return 0; }", ""].join("\n");
+    const tpWait = waitForDiagnostics(client, tpUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: tpUri, languageId: "mortise", version: 1, text: tpText },
+    });
+    const tpDiag = await tpWait;
+    const tpWarn = (tpDiag.params?.diagnostics ?? []).find((d) => /type parameter 'T' of class 'Holder' is never used/.test(d.message ?? ""));
+    if (!tpWarn) fail(`未产生 unused type parameter 警告（got ${JSON.stringify(tpDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const tpActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: tpUri },
+        range: tpWarn.range,
+        context: { diagnostics: [tpWarn] },
+    });
+    const tpAction = (tpActions ?? []).find((a) => String(a.title).includes("重命名"));
+    if (!tpAction) fail("codeAction 未提供未使用类型参数重命名修复");
+    const tpEdit = tpAction.edit?.changes?.[tpUri]?.[0];
+    const tpCol = tpText.split("\n")[1].indexOf("T");
+    if (!tpEdit || tpEdit.newText !== "_T" || tpEdit.range?.start?.line !== 1 || tpEdit.range?.start?.character !== tpCol) {
+        fail(`未使用类型参数重命名编辑不对（got ${JSON.stringify(tpEdit)?.slice(0, 160)}，col 期望 ${tpCol}）`);
+    }
+    notes.push(`codeAction 未使用类型参数重命名 OK（${tpAction.title}）`);
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 

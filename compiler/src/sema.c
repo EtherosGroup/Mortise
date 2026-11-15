@@ -6388,6 +6388,7 @@ static void warn_unused_type_params(struct mc_sema *s, const struct mc_node *roo
         for (const struct mc_node *p = cl->generics->params; p; p = p->next) {
             const struct mc_param *pa = (const struct mc_param *)p;
             if (pa->used) continue;
+            if (pa->name && pa->name[0] == '_') continue;   /* 下划线前缀 = 有意忽略 */
             sema_warn(s, p->loc, "type parameter '%s' of class '%s' is never used",
                       pa->name ? pa->name : "?", cl->name ? cl->name : "?");
         }

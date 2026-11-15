@@ -1256,6 +1256,31 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 未使用泛型类型参数（`--warnings`）→ 重命名为 `_T`（下划线前缀豁免） */
+        const unusedTypeParam = /type parameter '([^']*)' of class '([^']*)' is never used/.exec(message);
+        if (unusedTypeParam && unusedTypeParam[1] && unusedTypeParam[1][0] !== "_") {
+            const name = unusedTypeParam[1];
+            const start = d.range?.start;
+            if (start && typeof start.line === "number" && typeof start.character === "number") {
+                actions.push({
+                    title: `重命名为 '_${name}'`,
+                    kind: "quickfix",
+                    diagnostics: [d],
+                    edit: {
+                        changes: {
+                            [uri]: [{
+                                range: {
+                                    start: { line: start.line, character: start.character },
+                                    end: { line: start.line, character: start.character + name.length },
+                                },
+                                newText: `_${name}`,
+                            }],
+                        },
+                    },
+                });
+            }
+            continue;
+        }
         const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(message);
         if (!m) continue;
         const word = m[1];
