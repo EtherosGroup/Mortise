@@ -1,0 +1,69 @@
+/*
+ * mortise.lang.bits —— u64 位运算工具（实现扩展；规范未定义该库）
+ *
+ * 纯函数；popcount / 前导零 / 尾随零 / 位反转 / 循环移位。参数/返回值均为 u64（s32 调用点会隐式转换）
+ */
+
+package mortise.lang;
+
+library namespace bits;
+
+public s32 popcount64(u64 x) {
+    s32 n = 0;
+    while (x != 0) {
+        if ((x & 1) != 0) n = n + 1;
+        x = x >> 1;
+    }
+    return n;
+}
+
+/* 前导零个数（x == 0 返回 64） */
+public s32 leadingZeros64(u64 x) {
+    if (x == 0) return 64;
+    s32 n = 0;
+    u64 mask = 1;
+    mask = mask << 63;
+    while ((x & mask) == 0) {
+        n = n + 1;
+        mask = mask >> 1;
+    }
+    return n;
+}
+
+/* 尾随零个数（x == 0 返回 64） */
+public s32 trailingZeros64(u64 x) {
+    if (x == 0) return 64;
+    s32 n = 0;
+    while ((x & 1) == 0) {
+        n = n + 1;
+        x = x >> 1;
+    }
+    return n;
+}
+
+public u64 reverseBits64(u64 x) {
+    u64 out = 0;
+    s32 i = 0;
+    while (i < 64) {
+        out = out << 1;
+        out = out | (x & 1);
+        x = x >> 1;
+        i = i + 1;
+    }
+    return out;
+}
+
+/* 循环左移 n 位（n 自动对 64 取模，负数按反向处理） */
+public u64 rotl64(u64 x, s32 n) {
+    if (n < 0) return rotr64(x, 0 - n);
+    n = n % 64;
+    if (n == 0) return x;
+    return (x << n) | (x >> (64 - n));
+}
+
+public u64 rotr64(u64 x, s32 n) {
+    if (n < 0) return rotl64(x, 0 - n);
+    n = n % 64;
+    if (n == 0) return x;
+    return (x >> n) | (x << (64 - n));
+}
