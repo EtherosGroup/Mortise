@@ -1,0 +1,19 @@
+/* mortise.lang.list：IntList.reserve / pushGrow（倍增扩容，标量元素；两条代码路径） */
+package demo.list3;
+
+import mortise.lang.list::*;
+
+s32 main() {
+    IntList l = new IntList(1);
+    if (!l.pushGrow(1) || !l.pushGrow(2) || !l.pushGrow(3) || !l.pushGrow(4)) return 1;
+    if (l.size() != 4 || l.capacity() != 4) return 2;
+    if (l.get(0) != 1 || l.get(3) != 4) return 3;
+    l.reserve(8);
+    if (l.capacity() != 8 || l.size() != 4 || l.get(3) != 4) return 4;
+    l.reserve(2);
+    if (l.capacity() != 8) return 5;
+    if (l.pop() != 4 || l.size() != 3) return 6;
+    l.clear();
+    if (!l.isEmpty()) return 7;
+    return 0;
+}

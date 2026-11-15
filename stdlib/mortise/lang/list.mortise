@@ -37,6 +37,21 @@ public class IntList {
         return true;
     }
 
+    /* 扩容到 newcap（> 当前容量时）：标量元素直接拷贝，字段换新数组 */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.capacity()) return;
+        s32[] buf = new s32[newcap];
+        s32 i = 0;
+        while (i < this.count) { buf[i] = this.data[i]; i = i + 1; }
+        this.data = buf;
+    }
+
+    /* 满时倍增再 push（迭代扩容直到够） */
+    public bool pushGrow(s32 v) {
+        while (this.count >= this.capacity()) this.reserve(this.capacity() * 2);
+        return this.push(v);
+    }
+
     public s32 get(s32 i) { return this.data[i]; }
     public void set(s32 i, s32 v) { this.data[i] = v; }
 
