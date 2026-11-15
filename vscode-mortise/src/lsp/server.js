@@ -1692,16 +1692,21 @@ async function handleDocumentSymbol(id, params) {
     if (!symbols) return respond(id, []);
     const tops = symbols.filter((s) => !s.container);
     const childrenOf = (name) => symbols.filter((s) => s.container === name);
+    const detailOf = (s) => {
+        const base = s.detail ?? "";
+        const tp = Array.isArray(s.typeParams) && s.typeParams.length ? `<${s.typeParams.join(", ")}>` : "";
+        return `${base}${tp}`;
+    };
     respond(id, tops.map((s) => {
         const range = symbolRange(s);
         const children = childrenOf(s.name).map((m) => {
             const r = symbolRange(m);
-            return { name: m.name, kind: LSP_SYMBOL_KIND[m.kind] ?? 13, detail: m.detail ?? "", range: r, selectionRange: r };
+            return { name: m.name, kind: LSP_SYMBOL_KIND[m.kind] ?? 13, detail: detailOf(m), range: r, selectionRange: r };
         });
         return {
             name: s.name,
             kind: LSP_SYMBOL_KIND[s.kind] ?? 13,
-            detail: s.detail ?? "",
+            detail: detailOf(s),
             range,
             selectionRange: range,
             ...(children.length ? { children } : {}),

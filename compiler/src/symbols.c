@@ -233,6 +233,18 @@ static void add_class_symbol(struct symctx *c, const struct mc_class *cl, const 
         }
         sb_put(&c->symbols, "]");
     }
+    if (cl->generics && cl->generics->params) {
+        sb_put(&c->symbols, ",\"typeParams\":[");
+        int tfirst = 1;
+        for (const struct mc_node *gp = cl->generics->params; gp; gp = gp->next) {
+            const struct mc_param *pa = (const struct mc_param *)gp;
+            if (!pa->name) continue;
+            if (!tfirst) sb_put(&c->symbols, ",");
+            tfirst = 0;
+            sb_json_str(&c->symbols, pa->name);
+        }
+        sb_put(&c->symbols, "]");
+    }
     sb_put(&c->symbols, "}");
 }
 

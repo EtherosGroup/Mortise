@@ -997,6 +997,16 @@ try {
         fail(`泛型类型参数重命名编辑不对（got ${JSON.stringify(gpEdits)?.slice(0, 240)}，期望 4 处含声明行）`);
     }
     notes.push("rename 泛型类型参数 OK（声明 + 3 处使用）");
+
+    /* documentSymbol：泛型类 detail 带 <T> */
+    const gdSyms = await client.request("textDocument/documentSymbol", {
+        textDocument: { uri: gpUri },
+    });
+    const gdBox = (gdSyms ?? []).find((s) => s.name === "Box");
+    if (!gdBox || !String(gdBox.detail ?? "").includes("<T>")) {
+        fail(`documentSymbol 泛型类 detail 未带 <T>（got ${JSON.stringify(gdBox)?.slice(0, 160)}）`);
+    }
+    notes.push("documentSymbol 泛型类 detail OK（Box<T>）");
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
