@@ -4638,6 +4638,34 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_SWITCH: {
             struct mc_switch *sw = (struct mc_switch *)n;
             check_expr(s, sw->expr);
+            /* --warnings：重复 case 常量值 / 重复 default */
+            if (g_warnings && sw->cases) {
+                long long seen_val[64];
+                mc_src_loc seen_loc[64];
+                int nseen = 0;
+                int has_default = 0;
+                for (struct mc_node *cs = sw->cases; cs; cs = cs->next) {
+                    if (cs->kind != MCN_CASE) continue;
+                    struct mc_case *c = (struct mc_case *)cs;
+                    if (!c->value) {
+                        if (has_default)
+                            sema_warn(s, c->base.loc, "duplicate 'default' in switch");
+                        has_default = 1;
+                        continue;
+                    }
+                    long long v = 0;
+                    if (!const_int_value(c->value, &v)) continue;
+                    for (int k = 0; k < nseen; k++) {
+                        if (seen_val[k] == v) {
+                            sema_warn(s, c->value->loc,
+                                      "duplicate case value %lld (previous at line %u)",
+                                      v, seen_loc[k].line);
+                            break;
+                        }
+                    }
+                    if (nseen < 64) { seen_val[nseen] = v; seen_loc[nseen] = c->value->loc; nseen++; }
+                }
+            }
             s->in_switch++;
             struct case_accum *acc = (struct case_accum *)calloc(1, sizeof *acc);
             for (struct mc_node *cs = sw->cases; cs; cs = cs->next) {
