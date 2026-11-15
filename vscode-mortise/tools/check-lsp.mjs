@@ -98,6 +98,10 @@ class LspClient {
     }
 }
 
+function preciseTextEndLine(text) {
+    return String(text ?? "").split("\n").length;
+}
+
 function uriFor(path) {
     return pathToFileURL(path).href;
 }
@@ -132,12 +136,27 @@ child.stderr.on("data", (c) => { stderr += String(c); });
 const client = new LspClient(child);
 
 try {
+    /* 系统库目录：预编译一个 .lib 放进临时 syslibdir，验证 initializationOptions.syslibdirs 透传 */
+    const syslibDir = join(work, "syslibdir");
+    mkdirSync(syslibDir);
+    const syslibSrc = join(work, "syslibsrc.mortise");
+    writeFileSync(syslibSrc, ["package ws;", "library namespace syslib;", "public s32 triple(s32 x) { return x * 3; }", ""].join("\n"));
+    const syslibObj = join(syslibDir, "syslib.o");
+    let syslibBuilt = false;
+    if (findCompiler) {
+        const r = await compiler.runObjBuild(findCompiler.path, syslibSrc, syslibObj);
+        syslibBuilt = r.ok;
+        if (!syslibBuilt) skip(`系统库对象构建失败：${(r.stderr || r.error || "").trim().split("\n")[0]}`);
+    }
+
     /* 1 initialize */
     const init = await client.request("initialize", {
         processId: process.pid,
         rootUri: uriFor(work),
         workspaceFolders: [{ uri: uriFor(work), name: "lsp-workspace" }],
-        initializationOptions: findCompiler ? { compilerPath: findCompiler.path } : {},
+        initializationOptions: findCompiler
+            ? { compilerPath: findCompiler.path, syslibdirs: [syslibDir], inlayHints: { keywordNames: true } }
+            : {},
         capabilities: {},
     });
     if (init?.capabilities?.textDocumentSync !== 1) fail("initialize 未声明 Full 同步（textDocumentSync != 1）");
@@ -147,6 +166,7 @@ try {
         if (init?.capabilities?.[cap] !== true) fail(`initialize 未声明 ${cap}`);
     }
     if (!init?.capabilities?.renameProvider) fail("initialize 未声明 renameProvider");
+    if (init?.capabilities?.inlayHintProvider !== true) fail("initialize 未声明 inlayHintProvider");
     const semanticLegend = init?.capabilities?.semanticTokensProvider?.legend;
     if (!Array.isArray(semanticLegend?.tokenTypes) || !semanticLegend.tokenTypes.includes("class")) {
         fail("initialize 未声明 semanticTokensProvider legend（含 class）");
@@ -297,6 +317,18 @@ try {
     }
     notes.push(`semanticTokens OK（${stData.length / 5} 个 token，类型 ${[...seenTypes].sort().join("/")}）`);
 
+    /* 行内提示：关键字后的中文名（initializationOptions.inlayHints.keywordNames） */
+    const hints = await client.request("textDocument/inlayHint", {
+        textDocument: { uri: symUri },
+        range: { start: { line: 0, character: 0 }, end: { line: preciseTextEndLine(symText), character: 0 } },
+    });
+    if (!Array.isArray(hints) || !hints.length) fail("inlayHint 为空（keywordNames 已开启）");
+    const symClassLine = symText.split("\n").findIndex((l) => l.startsWith("class Widget"));
+    if (!Array.isArray(hints) || !hints.some((h) => h.label === "类" && h.position?.line === symClassLine)) {
+        fail("inlayHint 缺 class 关键字的中文名「类」（或行号不对）");
+    }
+    notes.push(`inlayHint OK（${hints?.length ?? 0} 个提示）`);
+
     /* definition：`Widget w = ...` 里的 Widget → 类声明行（0-based line 2） */
     const declLine = symText.split("\n").findIndex((l) => l.startsWith("class Widget"));
     const useLine = symText.split("\n").findIndex((l) => l.includes("Widget w"));
@@ -384,6 +416,23 @@ try {
     const ioErrors = (ioDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
     if (ioErrors.length) fail(`stdlib import 解析失败（${ioErrors.map((d) => d.message).join(" | ")}）`);
     notes.push("stdlib import 诊断 OK（随附 stdlib 预编译）");
+
+    /* 系统库目录：--syslibdir 透传 → 从 syslibdir 的 .o 元数据解析 import */
+    if (syslibBuilt) {
+        const sysDocPath = join(work, "sysdoc.mortise");
+        const sysDocUri = uriFor(sysDocPath);
+        const sysDocText = ["package ws;", "import ws.syslib::*;", "s32 main() { return triple(2) == 6 ? 0 : 1; }", ""].join("\n");
+        const sysWait = waitForDiagnostics(client, sysDocUri);
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: sysDocUri, languageId: "mortise", version: 1, text: sysDocText },
+        });
+        const sysDiag = await sysWait;
+        const sysErrors = (sysDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
+        if (sysErrors.length) fail(`系统库 import 解析失败（${sysErrors.map((d) => d.message).join(" | ")}）`);
+        notes.push("系统库目录 import 诊断 OK（--syslibdir）");
+    } else if (findCompiler) {
+        skip("系统库对象未构建，跳过 --syslibdir 诊断测试");
+    }
 
     /* 6d 跨文件 references / rename：twice 声明在 lib/mathlib.mortise，引用在 refapp.mortise */
     const refPath = join(work, "refapp.mortise");

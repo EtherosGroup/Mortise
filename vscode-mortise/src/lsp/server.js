@@ -80,6 +80,7 @@ let compilerPath = null;
 let compilerArgs = [];
 let workspaceFolders = [];
 let initOptions = {};
+let inlayKeywordNames = false;   /* initializationOptions.inlayHints.keywordNames */
 /* 工作区符号索引（定义跳转跨文件用）：只在需要时构建一次，改动后置为过期 */
 const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
@@ -780,6 +781,33 @@ async function handleSemanticTokensFull(id, params) {
     respond(id, { data });
 }
 
+/* 行内提示：关键字后面显示中文名（initializationOptions.inlayHints.keywordNames 开启） */
+async function handleInlayHint(id, params) {
+    if (!inlayKeywordNames) return respond(id, []);
+    const uri = params?.textDocument?.uri;
+    const tokens = await documentTokensFor(uri);
+    if (!tokens) return respond(id, []);
+    const range = params?.range;
+    const hints = [];
+    for (const t of tokens) {
+        if (String(t.kind) !== "keyword") continue;
+        const entry = keywordOf(String(t.text ?? ""));
+        if (!entry) continue;
+        const line = Number(t.line) || 0;
+        const col = Number(t.col) || 0;
+        if (range) {
+            if (line < Number(range.start?.line ?? 0) || line > Number(range.end?.line ?? line)) continue;
+        }
+        hints.push({
+            position: { line, character: col + String(t.text ?? "").length },
+            label: entry.name,
+            kind: 1,             /* InlayHintKind.Type */
+            paddingLeft: true,
+        });
+    }
+    respond(id, hints);
+}
+
 async function handleDocumentSymbol(id, params) {
     const uri = params?.textDocument?.uri;
     const symbols = await documentSymbolsFor(uri);
@@ -977,6 +1005,14 @@ function handleInitialize(id, params) {
     const found = compilerApi.locateCompiler(options);
     compilerPath = found?.path ?? null;
     compilerArgs = Array.isArray(initOptions.args) ? initOptions.args.map(String) : [];
+    /* 系统库/私有库目录：透传 --syslibdir / --libdir（import 解析、元数据加载都走编译器） */
+    const pushDirs = (list, flag) => {
+        if (!Array.isArray(list)) return;
+        for (const d of list) if (typeof d === "string" && d.trim()) compilerArgs.push(flag, d);
+    };
+    pushDirs(initOptions.libdirs, "--libdir");
+    pushDirs(initOptions.syslibdirs, "--syslibdir");
+    inlayKeywordNames = initOptions?.inlayHints?.keywordNames === true;
     log("compiler:", compilerPath ?? "<not found>");
 
     respond(id, {
@@ -992,6 +1028,7 @@ function handleInitialize(id, params) {
                 legend: { tokenTypes: SEMANTIC_TYPES, tokenModifiers: [] },
                 full: true,
             },
+            inlayHintProvider: true,
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1023,6 +1060,7 @@ function dispatch(message) {
         if (method === "textDocument/prepareRename") return handlePrepareRename(id, message.params);
         if (method === "textDocument/rename") return handleRename(id, message.params);
         if (method === "textDocument/semanticTokens/full") return handleSemanticTokensFull(id, message.params);
+        if (method === "textDocument/inlayHint") return handleInlayHint(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */

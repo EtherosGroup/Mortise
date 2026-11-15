@@ -39,6 +39,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 悬停 | `textDocument/hover`：光标下是关键字 / 上下文关键字 / 基础类型时返回 Markdown（中文名、语义、规范出处、文档位置） |
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型，带说明；按光标前的标识符前缀过滤 |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符 |
+| 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（与 VS Code 扩展同款；通过 `initializationOptions.inlayHints.keywordNames` 开启，默认关） |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
@@ -49,8 +50,18 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 `initialize` 的 `initializationOptions` 支持：
 
 ```json
-{ "compilerPath": "/path/to/mortisec", "args": ["--lib", "build/mylib.lib"] }
+{
+  "compilerPath": "/path/to/mortisec",
+  "args": ["--lib", "build/mylib.lib"],
+  "libdirs": ["/path/to/private-libs"],
+  "syslibdirs": ["/sys/lib"],
+  "inlayHints": { "keywordNames": true }
+}
 ```
+
+- `args`：原样追加给每次 `mortisec check`（库/开关等）；
+- `libdirs` / `syslibdirs`：追加 `--libdir` / `--syslibdir`（import 解析、元数据加载走编译器；系统库目录里的 `.o`/`.lib` 可直接被 import）；
+- `inlayHints.keywordNames`：关键字后的中文名行内提示（默认关）。
 
 不传 `compilerPath` 时按扩展同一套顺序查找：PATH → 工作区的 `compiler/build/mortisec`
 （`workspaceFolders` 由客户端传入）。
