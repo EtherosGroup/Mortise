@@ -41,8 +41,8 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
-| 引用 | `textDocument/references`：当前文档内的全部词法出现位置（注释/字符串内容不计） |
-| 重命名 | `textDocument/rename` + `prepareRename`：把当前文档内同名的声明与出现位置一起替换（词法作用域近似；跨文件/同名不同作用域请配合审查） |
+| 引用 | `textDocument/references`：当前文档 + 工作区符号索引里文件的全部词法出现位置（注释/字符串内容不计） |
+| 重命名 | `textDocument/rename` + `prepareRename`：当前文档与工作区文件里的声明和出现位置一起替换，返回跨文件 `WorkspaceEdit`（词法作用域近似；同名不同作用域请配合预览审查） |
 | 文档同步 | Full 同步（`textDocumentSync: 1`）：`didOpen` / `didChange` / `didSave` / `didClose` |
 
 `initialize` 的 `initializationOptions` 支持：
@@ -84,8 +84,9 @@ language-servers = ["mortise-lsp"]
 - 只编译**当前打开的文件**（与扩展的内置诊断一致）；工作区里被 import 的源文件不会一起并入，
   跨文件依赖可能产生误报；
 - 列号按 UTF-16 换算，但编译器输出里的列对非 ASCII 行可能按字节/码点计数，中文出现在错误位置之前时列号可能偏差；
-- `documentSymbol` / `references` / `rename` 只作用于**当前文档**（符号来自 `mortisec --symbols-json` 的单文件快照）；
-  `definition` 会额外查工作区符号索引（只解析语法、按文件缓存，`didChange` 后失效重建）；
+- `documentSymbol` 只作用于当前文档（符号来自 `mortisec --symbols-json` 的单文件快照）；
+  `definition` / `references` / `rename` 会额外查工作区符号索引（只解析语法、按文件缓存；`didChange` 后失效重建，
+  定义未命中时还会重建一次以覆盖运行期新建的工作区文件）；
 - 精确作用域（同名局部变量/字段）仍按词法近似，批量重命名前请查看预览；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。

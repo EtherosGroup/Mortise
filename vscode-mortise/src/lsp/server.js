@@ -60,7 +60,7 @@ const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
 const WS_MAX_BYTES = 200000;
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
-let workspaceIndex = { built: false, building: null, byName: new Map() };
+let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
 /* 工作区库单元 / 随附 stdlib 预编译成 `.lib`（--obj），检查时用 --lib 传入以解析 import */
 let libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
 let shuttingDown = false;
@@ -251,7 +251,7 @@ function changeDocument(params) {
     const full = changes.filter((c) => typeof c.text === "string").pop();
     if (full) doc.text = String(full.text);
     doc.version = Number(td.version) || doc.version + 1;
-    workspaceIndex = { built: false, building: null, byName: new Map() };
+    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
     invalidateLibsFor(td.uri);
     scheduleDiagnostics(td.uri);
 }
@@ -448,7 +448,7 @@ function invalidateLibsFor(uri) {
     if (!libCache.sources || !libCache.sources.has(file)) return;
     cleanupLibCache();
     libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
-    workspaceIndex = { built: false, building: null, byName: new Map() };
+    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
     log("lib cache invalidated by:", file);
 }
 
@@ -499,6 +499,7 @@ function buildWorkspaceIndex() {
     if (workspaceIndex.building) return workspaceIndex.building;
     workspaceIndex.building = (async () => {
         const byName = new Map();
+        const filesText = new Map();
         if (compilerPath) {
             const files = collectWorkspaceFiles();
             for (const file of files) {
@@ -509,9 +510,10 @@ function buildWorkspaceIndex() {
                 else {
                     try { text = readFileSync(file, "utf8"); } catch { continue; }
                 }
+                filesText.set(file, text);
                 try {
                     const result = await compilerApi.runSymbolsJson(compilerPath, file, text);
-                    if (!result.ok) continue;
+                    if (!result.ok) { log("workspace symbols skip:", file, result.error ?? ""); continue; }
                     for (const sym of result.symbols) {
                         if (!sym?.name) continue;
                         if (!byName.has(sym.name)) byName.set(sym.name, []);
@@ -522,7 +524,7 @@ function buildWorkspaceIndex() {
                 }
             }
         }
-        workspaceIndex = { built: true, building: null, byName };
+        workspaceIndex = { built: true, building: null, byName, files: filesText };
         log("workspace index:", workspaceIndex.byName.size, "names");
         return workspaceIndex;
     })();
@@ -533,7 +535,11 @@ function buildWorkspaceIndex() {
 async function symbolHoverFor(uri, word) {
     const symbols = await documentSymbolsFor(uri);
     if (!symbols) return null;
-    const sym = symbols.find((s) => s.name === word);
+    let sym = symbols.find((s) => s.name === word);
+    if (!sym && workspaceIndex.built) {
+        const remote = workspaceIndex.byName.get(word);
+        if (remote && remote.length) sym = remote[0];
+    }
     if (!sym) return null;
     const kindText = sym.kind + (sym.container ? ` · ${sym.container}` : "");
     return [
@@ -581,9 +587,14 @@ async function handleDefinition(id, params) {
         const locations = localMatches.map((s) => symbolLocation(s, uri));
         return respond(id, locations.length === 1 ? locations[0] : locations);
     }
-    /* 当前文档没有：查工作区符号索引（跨文件定义） */
-    const index = await buildWorkspaceIndex();
-    const remote = index.byName.get(word) ?? [];
+    /* 当前文档没有：查工作区符号索引（跨文件定义）；未命中的话重建一次（覆盖运行期新建的文件） */
+    let index = await buildWorkspaceIndex();
+    let remote = index.byName.get(word) ?? [];
+    if (!remote.length) {
+        workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+        index = await buildWorkspaceIndex();
+        remote = index.byName.get(word) ?? [];
+    }
     if (!remote.length) return respond(id, null);
     const locations = remote.map((sym) => ({
         uri: sym.uri,
@@ -595,6 +606,33 @@ async function handleDefinition(id, params) {
     respond(id, locations.length === 1 ? locations[0] : locations);
 }
 
+/* 解析名字的声明：当前文档优先；查工作区符号索引（跨文件） */
+async function resolveDeclaration(uri, word) {
+    const local = await documentSymbolsFor(uri);
+    const localMatches = (local ?? []).filter((s) => s.name === word);
+    if (localMatches.length) {
+        return localMatches.map((s) => ({ sym: s, uri, local: true }));
+    }
+    const index = await buildWorkspaceIndex();
+    const remote = index.byName.get(word) ?? [];
+    return remote.map((s) => ({ sym: s, uri: s.uri, local: false }));
+}
+
+/* 当前文档 + 工作区索引里的全部文本（用于跨文件 references/rename；同一路径去重） */
+async function occurrenceTexts(uri) {
+    const doc = documents.get(uri);
+    const out = [];
+    const seen = new Set();
+    if (doc?.filePath) seen.add(doc.filePath);
+    if (doc) out.push({ uri, text: doc.text });
+    const index = await buildWorkspaceIndex();
+    for (const [file, text] of index.files) {
+        if (seen.has(file)) continue;
+        out.push({ uri: pathToFileURL(file).href, text });
+    }
+    return out;
+}
+
 async function handleReferences(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -602,14 +640,20 @@ async function handleReferences(id, params) {
     const offset = positionToOffset(doc.text, params.position);
     const word = wordAtOffset(doc.text, offset);
     if (!word) return respond(id, []);
-    const symbols = await documentSymbolsFor(uri);
-    if (!symbols || !symbols.some((s) => s.name === word)) return respond(id, []);
+    const declarations = await resolveDeclaration(uri, word);
+    if (!declarations.length) return respond(id, []);
     const includeDeclaration = params?.context?.includeDeclaration !== false;
-    const declarations = symbols.filter((s) => s.name === word).map((s) => symbolRange(s));
-    const samePlace = (a, b) => a.start.line === b.start.line && a.start.character === b.start.character;
-    respond(id, identifierOccurrences(doc.text, word)
-        .filter((r) => includeDeclaration || !declarations.some((d) => samePlace(d, r)))
-        .map((range) => ({ uri, range })));
+    const samePlace = (loc, range) => loc.uri === range.uri
+        && loc.sym.line === range.start.line && loc.sym.col === range.start.character;
+    const results = [];
+    for (const { uri: fileUri, text } of await occurrenceTexts(uri)) {
+        for (const range of identifierOccurrences(text, word)) {
+            const decl = declarations.find((d) => samePlace(d, { uri: fileUri, ...range }));
+            if (!includeDeclaration && decl) continue;
+            results.push({ uri: fileUri, range });
+        }
+    }
+    respond(id, results);
 }
 
 function handlePrepareRename(id, params) {
@@ -633,11 +677,15 @@ async function handleRename(id, params) {
     const offset = positionToOffset(doc.text, params.position);
     const word = wordAtOffset(doc.text, offset);
     if (!word) return respond(id, null);
-    const symbols = await documentSymbolsFor(uri);
-    if (!symbols || !symbols.some((s) => s.name === word)) return respond(id, null);
-    const edits = identifierOccurrences(doc.text, word).map((range) => ({ range, newText: newName }));
-    if (!edits.length) return respond(id, null);
-    respond(id, { changes: { [uri]: edits } });
+    const declarations = await resolveDeclaration(uri, word);
+    if (!declarations.length) return respond(id, null);
+    const changes = {};
+    for (const { uri: fileUri, text } of await occurrenceTexts(uri)) {
+        const edits = identifierOccurrences(text, word).map((range) => ({ range, newText: newName }));
+        if (edits.length) changes[fileUri] = edits;
+    }
+    if (!Object.keys(changes).length) return respond(id, null);
+    respond(id, { changes });
 }
 
 function handleInitialize(id, params) {

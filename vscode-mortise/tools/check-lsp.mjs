@@ -366,6 +366,42 @@ try {
     if (ioErrors.length) fail(`stdlib import 解析失败（${ioErrors.map((d) => d.message).join(" | ")}）`);
     notes.push("stdlib import 诊断 OK（随附 stdlib 预编译）");
 
+    /* 6d 跨文件 references / rename：twice 声明在 lib/mathlib.mortise，引用在 refapp.mortise */
+    const refPath = join(work, "refapp.mortise");
+    const refUri = uriFor(refPath);
+    const libUri = uriFor(join(work, "lib", "mathlib.mortise"));
+    const refText = ["package ws;", "import ws.mlib::*;", "s32 main() { return twice(2) == 4 ? 0 : 1; }", ""].join("\n");
+    const refWait = waitForDiagnostics(client, refUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: refUri, languageId: "mortise", version: 1, text: refText },
+    });
+    await refWait.catch(() => null);
+    const refLines = refText.split("\n");
+    const twiceLine = refLines.findIndex((l) => l.includes("twice("));
+    const twiceCol = refLines[twiceLine].indexOf("twice") + 1;
+    const wsRefs = await client.request("textDocument/references", {
+        textDocument: { uri: refUri },
+        position: { line: twiceLine, character: twiceCol },
+        context: { includeDeclaration: true },
+    });
+    if (!Array.isArray(wsRefs) || wsRefs.length < 2) fail(`跨文件 references 少于 2 处（got ${wsRefs?.length}）`);
+    if (Array.isArray(wsRefs) && !wsRefs.some((r) => r.uri === libUri)) fail("references 未包含库文件里的声明");
+    if (Array.isArray(wsRefs) && !wsRefs.some((r) => r.uri === refUri)) fail("references 未包含当前文档的引用");
+    notes.push(`跨文件 references OK（${wsRefs?.length ?? 0} 处）`);
+
+    const wsRename = await client.request("textDocument/rename", {
+        textDocument: { uri: refUri },
+        position: { line: twiceLine, character: twiceCol },
+        newName: "thrice",
+    });
+    const wsChanges = wsRename?.changes ?? {};
+    const changedUris = Object.keys(wsChanges);
+    if (!changedUris.includes(libUri) || !changedUris.includes(refUri)) {
+        fail(`跨文件 rename 未同时改库与引用文件（got ${changedUris.join(",")}）`);
+    }
+    if (!changedUris.every((u) => wsChanges[u].every((e) => e.newText === "thrice"))) fail("跨文件 rename 的 newText 不对");
+    notes.push(`跨文件 rename OK（${changedUris.length} 个文件）`);
+
     }
 
     /* 7 关闭 */
@@ -378,7 +414,7 @@ try {
 } finally {
     try { child.kill(); } catch { /* ignore */ }
     try { rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
-    if (stderr.trim()) notes.push(`server stderr：\n${stderr.trim().split("\n").slice(-12).join("\n")}`);
+    if (stderr.trim()) notes.push(`server stderr：\n${stderr.trim().split("\n").slice(-40).join("\n")}`);
 }
 
 const passed = problems.length === 0;
