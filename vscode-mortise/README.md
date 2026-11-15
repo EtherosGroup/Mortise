@@ -46,7 +46,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
 | 折叠范围 | `textDocument/foldingRange`：按词法 token 的花括号配对返回可折叠区（字符串/注释里的括号不计入） |
 | 选择范围 | `textDocument/selectionRange`：标识符 → 行 → 折叠块 → 整文档 的逐层扩大选择 |
-| 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断） |
+| 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断）；③ **未使用变量重命名为 `_name`**（下划线前缀豁免警告） |
 | 调用层级 | `textDocument/prepareCallHierarchy` + `callHierarchy/incomingCalls` / `outgoingCalls`：基于 `--refs-json` 的 calls 数据（caller 函数 → callee 声明，含调用点范围），跨工作区文件解析调用者 |
 | 文档链接 | `textDocument/documentLink`：`import a.b.ns[::member];` 若能定位到工作区中声明同名 `package`/`namespace` 的源文件，返回指向该文件的链接 |
 | 代码镜头 | `textDocument/codeLens` + `codeLens/resolve`：顶层类/接口/枚举/函数显示「N 处引用」（统计当前文档 + 工作区源文件）；点击经 `mortise.showReferences` 命令打开引用列表（VS Code 走 `editor.action.showReferences`） |
@@ -129,7 +129,7 @@ language-servers = ["mortise-lsp"]
 仍不做的：折行不拆长字符串/泛型实参、`case` 值列垂直对齐、跨行块注释内容的重新缩进；空行数量保留；`//` 行注释前空白压成一个；
 - 签名帮助按「光标前最近的未配对 `(`」判断调用；被调名在本文档/工作区符号索引里找不到时不返回（不猜）；
 - 折叠范围只由花括号配对产生（块注释/`case` 分支的折叠未实现）；选择范围基于折叠块与行，不做 AST 级选择；
-- 快速修复目前两类：拼写建议、删除未使用 import（后者需 `args: ["--warnings"]` 才会产生警告诊断）；其它诊断暂无自动修复；
+- 快速修复目前三类：拼写建议、删除未使用 import、未使用变量重命名（后两者需 `args: ["--warnings"]` 才会产生警告诊断）；其它诊断暂无自动修复；
 - 编译器**警告**（`--warnings`）会作为 severity=Warning 的诊断展示；默认不带 `--warnings`；
 - 调用层级依赖语义引用的 calls：仅外部 `.lib`（无源码位置）的调用边可能缺失；跨库调用边以库源码作为额外输入时可用；
 - 文档链接只覆盖**工作区**里能声明该 `package`/`namespace` 的源文件；随附 stdlib 与系统库不在工作区索引里 → 不生成链接；

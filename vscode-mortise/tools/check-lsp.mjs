@@ -671,6 +671,31 @@ try {
     const unEdit = unAction.edit?.changes?.[unUri]?.[0];
     if (!unEdit || unEdit.range?.start?.line !== 1 || unEdit.newText !== "") fail("删除未使用 import 的编辑范围不对");
     notes.push(`codeAction 删除未使用 import OK（${unAction.title}）`);
+
+    /* codeAction 未使用变量 → 重命名为 `_name`（诊断范围已指向变量名） */
+    const uvPath = join(work, "unusedvar.mortise");
+    const uvUri = uriFor(uvPath);
+    const uvText = ["package app;", "s32 main() { s32 z = 1; return 0; }", ""].join("\n");
+    const uvWait = waitForDiagnostics(client, uvUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: uvUri, languageId: "mortise", version: 1, text: uvText },
+    });
+    const uvDiag = await uvWait;
+    const uvWarn = (uvDiag.params?.diagnostics ?? []).find((d) => /unused variable 'z'/.test(d.message ?? ""));
+    if (!uvWarn) fail(`未产生 unused variable 警告（got ${JSON.stringify(uvDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const uvActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: uvUri },
+        range: uvWarn.range,
+        context: { diagnostics: [uvWarn] },
+    });
+    const uvAction = (uvActions ?? []).find((a) => String(a.title).includes("重命名"));
+    if (!uvAction) fail("codeAction 未提供未使用变量重命名修复");
+    const uvEdit = uvAction.edit?.changes?.[uvUri]?.[0];
+    const uvCol = uvText.split("\n")[1].indexOf("z");
+    if (!uvEdit || uvEdit.newText !== "_z" || uvEdit.range?.start?.line !== 1 || uvEdit.range?.start?.character !== uvCol) {
+        fail(`未使用变量重命名编辑不对（got ${JSON.stringify(uvEdit)?.slice(0, 160)}，col 期望 ${uvCol}）`);
+    }
+    notes.push(`codeAction 未使用变量重命名 OK（${uvAction.title}）`);
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
