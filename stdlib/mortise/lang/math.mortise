@@ -1,0 +1,81 @@
+/*
+ * mortise.lang.math —— 标准库数学函数（实现扩展；规范未定义该库）
+ *
+ * 语言不支持重载，故按类型加后缀：s32 / s64 / F64 / F32
+ * 浮点函数只依赖四则运算与比较（无需额外编译器内建），两条代码路径行为一致
+ */
+
+package mortise.lang;
+
+library namespace math;
+
+public s32 abs(s32 x) { if (x < 0) return 0 - x; return x; }
+public s32 min(s32 a, s32 b) { if (a < b) return a; return b; }
+public s32 max(s32 a, s32 b) { if (a > b) return a; return b; }
+public s32 clamp(s32 x, s32 lo, s32 hi) { if (x < lo) return lo; if (x > hi) return hi; return x; }
+public s32 sign(s32 x) { if (x < 0) return 0 - 1; if (x > 0) return 1; return 0; }
+public s32 gcd(s32 a, s32 b) {
+    s32 x = abs(a);
+    s32 y = abs(b);
+    while (y != 0) {
+        s32 t = x % y;
+        x = y;
+        y = t;
+    }
+    return x;
+}
+public bool isEven(s32 x) { return x % 2 == 0; }
+public bool isOdd(s32 x) { return x % 2 != 0; }
+public s32 powI(s32 base, s32 exp) {
+    s32 r = 1;
+    s32 i = 0;
+    while (i < exp) { r = r * base; i = i + 1; }
+    return r;
+}
+
+public s64 abs64(s64 x) { if (x < 0) return 0 - x; return x; }
+public s64 min64(s64 a, s64 b) { if (a < b) return a; return b; }
+public s64 max64(s64 a, s64 b) { if (a > b) return a; return b; }
+public s64 clamp64(s64 x, s64 lo, s64 hi) { if (x < lo) return lo; if (x > hi) return hi; return x; }
+
+public f64 absF64(f64 x) { if (x < 0.0) return 0.0 - x; return x; }
+public f64 minF64(f64 a, f64 b) { if (a < b) return a; return b; }
+public f64 maxF64(f64 a, f64 b) { if (a > b) return a; return b; }
+public f64 clampF64(f64 x, f64 lo, f64 hi) { if (x < lo) return lo; if (x > hi) return hi; return x; }
+public f32 absF32(f32 x) { return (f32)absF64((f64)x); }
+
+/* 牛顿迭代：固定 40 次（NaN/Inf 输入不会死循环，结果按 IEEE 传播） */
+public f64 sqrtF64(f64 x) {
+    if (x <= 0.0) return 0.0;
+    f64 g = x;
+    if (x < 1.0) g = 1.0;
+    s32 i = 0;
+    while (i < 40) {
+        g = (g + x / g) * 0.5;
+        i = i + 1;
+    }
+    return g;
+}
+public f32 sqrtF32(f32 x) { return (f32)sqrtF64((f64)x); }
+
+public f64 powF64(f64 base, s32 exp) {
+    f64 r = 1.0;
+    s32 i = 0;
+    s32 e = exp;
+    if (e < 0) e = 0 - e;
+    while (i < e) { r = r * base; i = i + 1; }
+    if (exp < 0) return 1.0 / r;
+    return r;
+}
+
+public f64 floorF64(f64 x) {
+    s64 i = (s64)x;
+    if ((f64)i > x) i = i - 1;
+    return (f64)i;
+}
+public f64 ceilF64(f64 x) {
+    s64 i = (s64)x;
+    if ((f64)i < x) i = i + 1;
+    return (f64)i;
+}
+public f64 roundF64(f64 x) { return floorF64(x + 0.5); }
