@@ -4071,6 +4071,14 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!ot) return NULL;
             if (ot->tkind == MT_PTR) return ot->elem;   /* `p[i]` ≡ `*(p + i)`（规范 3.3 C 语义） */
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
+            /* 定长数组 + 常量下标：编译期越界直接拒绝（运行期 --bounds-check 可另开） */
+            if (ot->size && x->idx) {
+                long long len = 0, iv = 0;
+                if (const_int_value(ot->size, &len) && len >= 0 && const_int_value(x->idx, &iv)
+                    && (iv < 0 || iv >= len))
+                    sema_err(s, x->idx->loc,
+                             "array index %lld is out of bounds for array of length %lld", iv, len);
+            }
             check_place_read(s, n, n->loc);   /* 该元素已被 move 出 → 报错 */
             /* 拥有类元素数组：元素槽由码生清零（未赋值槽为 0）⇒ 读未写元素会 nil 解引用
              * （实测 exit 139）。字面量下标用位图精确判定；非字面量下标只在
