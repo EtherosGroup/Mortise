@@ -1,0 +1,28 @@
+/* mortise.lang.hashset：IntHashSet 开放寻址（两条代码路径） */
+package demo.hashset;
+
+import mortise.lang.hashset::*;
+
+s32 main() {
+    IntHashSet s = new IntHashSet(4);
+    if (s.capacity() != 4 || !s.isEmpty()) return 1;
+    if (!s.add(1) || !s.add(2) || !s.add(3) || !s.add(4)) return 2;
+    if (s.add(2)) return 3;                       /* 重复 */
+    if (s.size() != 4 || !s.contains(1) || !s.contains(4)) return 4;
+    if (s.add(5)) return 5;                       /* 满 */
+    if (!s.remove(2) || s.contains(2)) return 6;
+    if (s.size() != 3) return 7;
+    if (s.remove(2)) return 8;                    /* 已删除 */
+    if (!s.add(5)) return 9;                      /* 复用墓碑 */
+    if (s.size() != 4 || !s.contains(5) || s.contains(2)) return 10;
+    if (s.contains(99)) return 11;
+    s.clear();
+    if (!s.isEmpty() || s.size() != 0) return 12;
+    if (!s.add(-5) || !s.add(0) || !s.add(123456)) return 13;
+    if (!s.contains(-5) || !s.contains(0) || !s.contains(123456)) return 14;
+
+    IntHashSet z = new IntHashSet(0);
+    if (z.capacity() != 2) return 15;
+    if (!z.add(7) || !z.contains(7)) return 16;
+    return 0;
+}
