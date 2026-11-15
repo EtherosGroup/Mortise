@@ -923,6 +923,42 @@ try {
         fail(`未使用枚举常量重命名编辑不对（got ${JSON.stringify(ecEdit)?.slice(0, 160)}，col 期望 ${ecCol}）`);
     }
     notes.push(`codeAction 未使用枚举常量重命名 OK（${ecAction.title}）`);
+
+    /* codeAction 枚举 switch 缺 default → 插入 default 分支 */
+    const esdPath = join(work, "enumswitchdefault.mortise");
+    const esdUri = uriFor(esdPath);
+    const esdText = [
+        "package app;",
+        "private enum F { X, Y, Z }",
+        "s32 fswitch(F v) {",
+        "    switch (v) {",
+        "        case F.X: return 1;",
+        "        case F.Y: return 2;",
+        "    }",
+        "    return 0;",
+        "}",
+        "s32 main() { return fswitch(F.X); }",
+        "",
+    ].join("\n");
+    const esdWait = waitForDiagnostics(client, esdUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: esdUri, languageId: "mortise", version: 1, text: esdText },
+    });
+    const esdDiag = await esdWait;
+    const esdWarn = (esdDiag.params?.diagnostics ?? []).find((d) => /switch on enum 'F'/.test(d.message ?? ""));
+    if (!esdWarn) fail(`未产生 enum switch 未覆盖警告（got ${JSON.stringify(esdDiag.params?.diagnostics)?.slice(0, 220)}）`);
+    const esdActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: esdUri },
+        range: esdWarn.range,
+        context: { diagnostics: [esdWarn] },
+    });
+    const esdAction = (esdActions ?? []).find((a) => String(a.title).includes("插入 default"));
+    if (!esdAction) fail("codeAction 未提供插入 default 修复");
+    const esdEdit = esdAction.edit?.changes?.[esdUri]?.[0];
+    if (!esdEdit || !String(esdEdit.newText).includes("default: break;") || esdEdit.range?.start?.line !== 6) {
+        fail(`插入 default 的编辑不对（got ${JSON.stringify(esdEdit)?.slice(0, 180)}）`);
+    }
+    notes.push("codeAction 枚举 switch 插入 default OK");
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 

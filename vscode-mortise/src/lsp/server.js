@@ -1319,6 +1319,42 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 枚举 switch 未覆盖全部常量（`--warnings`）→ 在 switch 末尾插入 default */
+        const enumSwitchMiss = /switch on enum '([^']*)' does not handle constant '([^']*)' \(no default\)/.exec(message);
+        if (enumSwitchMiss && d.range?.start) {
+            const switchOffset = positionToOffset(doc.text, d.range.start);
+            const braceStart = doc.text.indexOf("{", switchOffset);
+            if (braceStart >= 0) {
+                let depth = 0;
+                let close = -1;
+                for (let i = braceStart; i < doc.text.length; i++) {
+                    if (doc.text[i] === "{") depth++;
+                    else if (doc.text[i] === "}") {
+                        depth--;
+                        if (depth === 0) { close = i; break; }
+                    }
+                }
+                if (close > braceStart) {
+                    const lineStart = doc.text.lastIndexOf("\n", close - 1) + 1;
+                    const indent = doc.text.slice(lineStart, close).match(/^[ \t]*/)[0];
+                    const closePos = offsetToPosition(doc.text, close);
+                    actions.push({
+                        title: "插入 default 分支",
+                        kind: "quickfix",
+                        diagnostics: [d],
+                        edit: {
+                            changes: {
+                                [uri]: [{
+                                    range: { start: closePos, end: closePos },
+                                    newText: `${indent}    default: break;\n${indent}`,
+                                }],
+                            },
+                        },
+                    });
+                }
+            }
+            continue;
+        }
         /* 未使用枚举常量（`--warnings`）→ 重命名为 `_name`（下划线前缀豁免） */
         const unusedEnumConst = /enum constant '([^']+)' is never used/.exec(message);
         if (unusedEnumConst) {
