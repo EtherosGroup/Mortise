@@ -1253,6 +1253,62 @@ async function findFileForNamespace(pkg, ns) {
 
 /* 文档链接：`import a.b.ns[::member];` 若能定位到工作区里的同名 package/namespace 源文件，
  * 返回指向该文件的 DocumentLink（标准库/系统库不在工作区索引里 → 不生成链接） */
+/* 工作区所有文件的语义引用（当前打开文档用内存文本，闭文件走磁盘缓存） */
+async function allWorkspaceRefs() {
+    const out = [];
+    const seenFiles = new Set();
+    for (const [uri, doc] of documents) {
+        const refs = await documentRefsFor(uri);
+        out.push({ uri, file: doc.filePath ?? "", refs: refs ?? [] });
+        if (doc.filePath) seenFiles.add(doc.filePath);
+    }
+    for (const file of collectWorkspaceFiles()) {
+        if (seenFiles.has(file)) continue;
+        const refs = await refsForDiskFile(file);
+        out.push({ uri: pathToFileURL(file).href, file, refs: refs ?? [] });
+    }
+    return out;
+}
+
+const CODE_LENS_KIND = { class: "类", abstractClass: "抽象类", interface: "接口", enum: "枚举", function: "函数", method: "方法" };
+
+/* 代码镜头：声明级符号的「N 处引用」，resolve 时统计工作区引用 */
+async function handleCodeLens(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, []);
+    const symbols = (await documentSymbolsFor(uri)) ?? [];
+    const lenses = [];
+    for (const sym of symbols) {
+        if (!(sym.kind in CODE_LENS_KIND)) continue;
+        const line = Number(sym.line) || 0;
+        const col = Number(sym.col) || 0;
+        lenses.push({
+            range: { start: { line, character: 0 }, end: { line, character: 0 } },
+            data: { name: sym.name, kind: sym.kind, file: doc.filePath ?? "", line, col },
+        });
+    }
+    respond(id, lenses);
+}
+
+async function handleResolveCodeLens(id, params) {
+    const lens = params ?? {};
+    const data = lens.data;
+    if (!data?.name) return respond(id, { ...lens, title: "" });
+    const target = { name: data.name, file: data.file, line: Number(data.line) || 0, col: Number(data.col) || 0 };
+    let count = 0;
+    for (const entry of await allWorkspaceRefs()) {
+        for (const ref of entry.refs ?? []) {
+            if (ref.name !== target.name) continue;
+            if (Number(ref.declLine) !== target.line || Number(ref.declCol) !== target.col) continue;
+            if (target.file && ref.declFile && ref.declFile !== target.file) continue;
+            count++;
+        }
+    }
+    const label = CODE_LENS_KIND[data.kind] ?? "符号";
+    respond(id, { ...lens, title: `${label} · ${count} 处引用` });
+}
+
 async function handleDocumentLink(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -1591,6 +1647,7 @@ function handleInitialize(id, params) {
             codeActionProvider: true,
             callHierarchyProvider: true,
             documentLinkProvider: { resolveProvider: false },
+            codeLensProvider: { resolveProvider: true },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1635,6 +1692,8 @@ function dispatch(message) {
         if (method === "textDocument/foldingRange") return handleFoldingRange(id, message.params);
         if (method === "textDocument/selectionRange") return handleSelectionRange(id, message.params);
         if (method === "textDocument/documentLink") return handleDocumentLink(id, message.params);
+        if (method === "textDocument/codeLens") return handleCodeLens(id, message.params);
+        if (method === "codeLens/resolve") return handleResolveCodeLens(id, message.params);
         if (method === "textDocument/codeAction") return handleCodeAction(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);

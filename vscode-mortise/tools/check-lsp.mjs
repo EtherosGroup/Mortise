@@ -16,7 +16,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -856,6 +856,22 @@ try {
         fail(`outgoingCalls 未包含 twice（got ${JSON.stringify(outgoing)?.slice(0, 200)}）`);
     }
     notes.push(`call hierarchy OK（incoming ${incoming.length}，outgoing ${outgoing.length}）`);
+
+    /* codeLens：库函数 twice 的引用计数（工作区范围，resolve 时统计） */
+    const libText = readFileSync(join(work, "lib", "mathlib.mortise"), "utf8");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: libUri, languageId: "mortise", version: 1, text: libText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const lenses = await client.request("textDocument/codeLens", { textDocument: { uri: libUri } });
+    const twiceLens = (lenses ?? []).find((l) => l.data?.name === "twice");
+    if (!twiceLens) fail(`codeLens 未包含 twice（got ${JSON.stringify(lenses)?.slice(0, 200)}）`);
+    const resolvedLens = await client.request("codeLens/resolve", twiceLens);
+    const lensMatch = /(\d+) 处引用/.exec(String(resolvedLens?.title ?? ""));
+    if (!lensMatch || Number(lensMatch[1]) < 2) {
+        fail(`codeLens twice 引用计数不符（title=${resolvedLens?.title}）`);
+    }
+    notes.push(`codeLens OK（twice ${lensMatch[1]} 处引用）`);
     /* workspace/symbol：工作区符号搜索 */
     const wsSyms = await client.request("workspace/symbol", { query: "twice" });
     if (!Array.isArray(wsSyms) || !wsSyms.length) fail("workspace/symbol 未返回结果");

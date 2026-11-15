@@ -49,6 +49,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断） |
 | 调用层级 | `textDocument/prepareCallHierarchy` + `callHierarchy/incomingCalls` / `outgoingCalls`：基于 `--refs-json` 的 calls 数据（caller 函数 → callee 声明，含调用点范围），跨工作区文件解析调用者 |
 | 文档链接 | `textDocument/documentLink`：`import a.b.ns[::member];` 若能定位到工作区中声明同名 `package`/`namespace` 的源文件，返回指向该文件的链接 |
+| 代码镜头 | `textDocument/codeLens` + `codeLens/resolve`：顶层类/接口/枚举/函数显示「N 处引用」（统计当前文档 + 工作区源文件；仅展示，不带跳转命令） |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
@@ -132,6 +133,7 @@ language-servers = ["mortise-lsp"]
 - 编译器**警告**（`--warnings`）会作为 severity=Warning 的诊断展示；默认不带 `--warnings`；
 - 调用层级依赖语义引用的 calls：仅外部 `.lib`（无源码位置）的调用边可能缺失；跨库调用边以库源码作为额外输入时可用；
 - 文档链接只覆盖**工作区**里能声明该 `package`/`namespace` 的源文件；随附 stdlib 与系统库不在工作区索引里 → 不生成链接；
+- 代码镜头的引用计数只含工作区源文件（外部 `.lib` 的引用不计）；镜头为纯展示，不注册跳转命令；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
 
