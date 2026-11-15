@@ -23,8 +23,10 @@ const DEFAULT_MAX_BUFFER = 1024 * 1024;
 const RE_LEX = /^lex error: line (\d+) col (\d+): (.*)$/;
 const RE_PARSE = /^(.+?): parse error: (.*?) \(line (\d+) col (\d+)\)\s*$/;
 const RE_SEMA = /^sema error: line (\d+) col (\d+): (.*)$/;
-/* 汇总行与警告不是诊断 */
-const RE_IGNORE = /^\s*$|^\s*warning:|^\s*semantic check (?:passed|failed)\b/;
+const RE_WARN = /^warning: line (\d+) col (\d+): (.*)$/;
+/* 汇总行不是诊断；**带行列**的 warning 解析为 severity=warning 诊断，
+ * 命令行级（无行列）的 warning 仍忽略 */
+const RE_IGNORE = /^\s*$|^\s*semantic check (?:passed|failed)\b|^\s*warning:(?! line \d+ col \d+:)/;
 
 function defaultExists(file) {
     try {
@@ -75,14 +77,14 @@ function symbolLength(message) {
     return m ? Math.max(1, m[1].length) : 1;
 }
 
-function makeDiagnostic(line1Based, col0Based, message, code) {
+function makeDiagnostic(line1Based, col0Based, message, code, severity = "error") {
     const line = Math.max(0, Number(line1Based) - 1);
     const col = Math.max(0, Number(col0Based));
     return {
         line,
         col,
         length: symbolLength(message),
-        severity: "error",
+        severity,
         message,
         code,
     };
@@ -106,6 +108,8 @@ function parseDiagnostics(output) {
             diag = makeDiagnostic(m[3], m[4], m[2], "parse");
         } else if ((m = RE_SEMA.exec(line))) {
             diag = makeDiagnostic(m[1], m[2], m[3], "sema");
+        } else if ((m = RE_WARN.exec(line))) {
+            diag = makeDiagnostic(m[1], m[2], m[3], "warning", "warning");
         } else {
             /* 命令行级错误：无行列，原文落到 0:0 */
             const message = line.trim();

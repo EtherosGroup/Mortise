@@ -46,7 +46,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
 | 折叠范围 | `textDocument/foldingRange`：按词法 token 的花括号配对返回可折叠区（字符串/注释里的括号不计入） |
 | 选择范围 | `textDocument/selectionRange`：标识符 → 行 → 折叠块 → 整文档 的逐层扩大选择 |
-| 快速修复 | `textDocument/codeAction`：未定义标识符/函数/类型的**拼写建议**（在本文档 + 工作区符号里找编辑距离 ≤2 的名字并替换） |
+| 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断） |
 | 调用层级 | `textDocument/prepareCallHierarchy` + `callHierarchy/incomingCalls` / `outgoingCalls`：基于 `--refs-json` 的 calls 数据（caller 函数 → callee 声明，含调用点范围），跨工作区文件解析调用者 |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
@@ -121,7 +121,8 @@ language-servers = ["mortise-lsp"]
   不强制运算符两侧空格（`x=1` 保持原样）；空行数量保留；`//` 行注释前的空白会压成一个；
 - 签名帮助按「光标前最近的未配对 `(`」判断调用；被调名在本文档/工作区符号索引里找不到时不返回（不猜）；
 - 折叠范围只由花括号配对产生（块注释/`case` 分支的折叠未实现）；选择范围基于折叠块与行，不做 AST 级选择；
-- 快速修复目前只有「拼写建议」一类（未定义名字 → 编辑距离 ≤2 的近期符号）；其它诊断暂无自动修复；
+- 快速修复目前两类：拼写建议、删除未使用 import（后者需 `args: ["--warnings"]` 才会产生警告诊断）；其它诊断暂无自动修复；
+- 编译器**警告**（`--warnings`）会作为 severity=Warning 的诊断展示；默认不带 `--warnings`；
 - 调用层级依赖语义引用的 calls：仅外部 `.lib`（无源码位置）的调用边可能缺失；跨库调用边以库源码作为额外输入时可用；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。

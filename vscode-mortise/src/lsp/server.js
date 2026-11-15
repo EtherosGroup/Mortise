@@ -1009,6 +1009,7 @@ async function handleCodeAction(id, params) {
     let diagnostics = Array.isArray(params?.context?.diagnostics) ? params.context.diagnostics : [];
     if (!diagnostics.length) diagnostics = diagnosticsCache.get(uri) ?? [];
     const actions = [];
+    const docLines = doc.text.split("\n");
     const names = new Set();
     for (const sym of (await documentSymbolsFor(uri)) ?? []) if (sym?.name) names.add(sym.name);
     const index = await buildWorkspaceIndex();
@@ -1018,7 +1019,28 @@ async function handleCodeAction(id, params) {
         if (++count >= 5000) break;
     }
     for (const d of diagnostics) {
-        const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(String(d?.message ?? ""));
+        const message = String(d?.message ?? "");
+        /* 未使用 import（`--warnings` 诊断）→ 删除整行 */
+        const unusedImport = /unused import '([^']*)'/.exec(message);
+        if (unusedImport) {
+            const line = d.range?.start?.line;
+            const lineText = line !== undefined ? docLines[line] ?? "" : "";
+            if (line !== undefined && /^\s*import\b/.test(lineText)) {
+                const isLast = line >= docLines.length - 1;
+                const range = {
+                    start: { line, character: 0 },
+                    end: isLast ? { line, character: lineText.length } : { line: line + 1, character: 0 },
+                };
+                actions.push({
+                    title: `删除未使用的 import '${unusedImport[1]}'`,
+                    kind: "quickfix",
+                    diagnostics: [d],
+                    edit: { changes: { [uri]: [{ range, newText: "" }] } },
+                });
+            }
+            continue;
+        }
+        const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(message);
         if (!m) continue;
         const word = m[1];
         let best = null, bestDist = 3;

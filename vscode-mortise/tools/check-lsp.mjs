@@ -461,6 +461,32 @@ try {
     if (!fixEdit || fixEdit.newText !== "helper") fail("codeAction 的替换文本不对");
     notes.push(`codeAction OK（${fixAction.title}）`);
 
+    /* codeAction 删除未使用 import：运行时打开 --warnings，再恢复 */
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: ["--warnings"] } } });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const unPath = join(work, "unused.mortise");
+    const unUri = uriFor(unPath);
+    const unText = ["package app;", "import ws.mlib::*;", "", "s32 main() { return 0; }", ""].join("\n");
+    const unWait = waitForDiagnostics(client, unUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: unUri, languageId: "mortise", version: 1, text: unText },
+    });
+    const unDiag = await unWait;
+    const unWarnings = (unDiag.params?.diagnostics ?? []).filter((d) => d.severity === 2 && /unused import/.test(d.message ?? ""));
+    if (!unWarnings.length) fail(`未产生 unused import 警告（got ${JSON.stringify(unDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const unActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: unUri },
+        range: unWarnings[0].range,
+        context: { diagnostics: [unWarnings[0]] },
+    });
+    const unAction = (unActions ?? []).find((a) => String(a.title).includes("未使用"));
+    if (!unAction) fail("codeAction 未提供删除未使用 import 的修复");
+    const unEdit = unAction.edit?.changes?.[unUri]?.[0];
+    if (!unEdit || unEdit.range?.start?.line !== 1 || unEdit.newText !== "") fail("删除未使用 import 的编辑范围不对");
+    notes.push(`codeAction 删除未使用 import OK（${unAction.title}）`);
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
     /* definition：`Widget w = ...` 里的 Widget → 类声明行（0-based line 2） */
     const declLine = symText.split("\n").findIndex((l) => l.startsWith("class Widget"));
     const useLine = symText.split("\n").findIndex((l) => l.includes("Widget w"));
