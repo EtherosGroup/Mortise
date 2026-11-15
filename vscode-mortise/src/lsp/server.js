@@ -18,7 +18,9 @@
 
 "use strict";
 
-const { fileURLToPath } = require("node:url");
+const { readFileSync, readdirSync, statSync } = require("node:fs");
+const { join, extname } = require("node:path");
+const { fileURLToPath, pathToFileURL } = require("node:url");
 
 const { encodeMessage, createMessageReader } = require("./protocol");
 const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf } = require("../keywords");
@@ -50,6 +52,13 @@ const symbolCache = new Map();
 
 let compilerPath = null;
 let compilerArgs = [];
+let workspaceFolders = [];
+/* 工作区符号索引（定义跳转跨文件用）：只在需要时构建一次，改动后置为过期 */
+const WS_MAX_FILES = 200;
+const WS_MAX_DEPTH = 4;
+const WS_MAX_BYTES = 200000;
+const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
+let workspaceIndex = { built: false, building: null, byName: new Map() };
 let shuttingDown = false;
 let initialized = false;
 
@@ -237,6 +246,7 @@ function changeDocument(params) {
     const full = changes.filter((c) => typeof c.text === "string").pop();
     if (full) doc.text = String(full.text);
     doc.version = Number(td.version) || doc.version + 1;
+    workspaceIndex = { built: false, building: null, byName: new Map() };
     scheduleDiagnostics(td.uri);
 }
 
@@ -252,14 +262,17 @@ function closeDocument(params) {
     publishDiagnostics(uri, []);
 }
 
-function handleHover(id, params) {
+async function handleHover(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
     if (!doc) return respond(id, null);
     const offset = positionToOffset(doc.text, params.position);
-    const entry = entryOfWord(wordAtOffset(doc.text, offset));
-    if (!entry) return respond(id, null);
-    respond(id, { contents: { kind: "markdown", value: lspHoverText(entry) } });
+    const word = wordAtOffset(doc.text, offset);
+    const entry = entryOfWord(word);
+    if (entry) return respond(id, { contents: { kind: "markdown", value: lspHoverText(entry) } });
+    const symHover = await symbolHoverFor(uri, word);
+    if (symHover) return respond(id, { contents: { kind: "markdown", value: symHover } });
+    respond(id, null);
 }
 
 function handleCompletion(id, params) {
@@ -346,6 +359,91 @@ function wordRangeAt(doc, offset) {
     return { start: offsetToPosition(text, start), end: offsetToPosition(text, end), name: text.slice(start, end) };
 }
 
+/* 工作区 .mortise / .mor 文件扫描（跳过构建产物目录；有数量/大小上限） */
+function collectWorkspaceFiles() {
+    const files = [];
+    const walk = (dir, depth) => {
+        if (files.length >= WS_MAX_FILES || depth > WS_MAX_DEPTH) return;
+        let entries;
+        try {
+            entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        for (const ent of entries) {
+            if (files.length >= WS_MAX_FILES) return;
+            if (ent.name.startsWith(".")) continue;
+            const full = join(dir, ent.name);
+            if (ent.isDirectory()) {
+                if (WORKSPACE_SKIP_DIRS.has(ent.name)) continue;
+                walk(full, depth + 1);
+            } else if (ent.isFile()) {
+                const ext = extname(ent.name);
+                if (ext !== ".mortise" && ext !== ".mor") continue;
+                try {
+                    if (statSync(full).size > WS_MAX_BYTES) continue;
+                } catch {
+                    continue;
+                }
+                files.push(full);
+            }
+        }
+    };
+    for (const root of workspaceFolders) walk(root, 0);
+    return files;
+}
+
+/* 构建工作区符号索引：文件名 → symbols-json（只解析语法，不运行 sema） */
+function buildWorkspaceIndex() {
+    if (workspaceIndex.built) return Promise.resolve(workspaceIndex);
+    if (workspaceIndex.building) return workspaceIndex.building;
+    workspaceIndex.building = (async () => {
+        const byName = new Map();
+        if (compilerPath) {
+            const files = collectWorkspaceFiles();
+            for (const file of files) {
+                const uri = pathToFileURL(file).href;
+                const doc = documents.get(uri);
+                let text;
+                if (doc) text = doc.text;
+                else {
+                    try { text = readFileSync(file, "utf8"); } catch { continue; }
+                }
+                try {
+                    const result = await compilerApi.runSymbolsJson(compilerPath, file, text);
+                    if (!result.ok) continue;
+                    for (const sym of result.symbols) {
+                        if (!sym?.name) continue;
+                        if (!byName.has(sym.name)) byName.set(sym.name, []);
+                        byName.get(sym.name).push({ ...sym, file, uri });
+                    }
+                } catch (err) {
+                    log("workspace symbols failed:", file, err?.message ?? err);
+                }
+            }
+        }
+        workspaceIndex = { built: true, building: null, byName };
+        log("workspace index:", workspaceIndex.byName.size, "names");
+        return workspaceIndex;
+    })();
+    return workspaceIndex.building;
+}
+
+/* 光标下标识符的符号悬停（本地文档的声明级符号；关键字/类型仍走 keywords.js） */
+async function symbolHoverFor(uri, word) {
+    const symbols = await documentSymbolsFor(uri);
+    if (!symbols) return null;
+    const sym = symbols.find((s) => s.name === word);
+    if (!sym) return null;
+    const kindText = sym.kind + (sym.container ? ` · ${sym.container}` : "");
+    return [
+        `**\`${sym.name}\`** —— ${kindText}`,
+        "",
+        sym.detail ? `\`${sym.detail}\`` : "",
+        sym.file ? `声明：\`${sym.file}:${Number(sym.line) + 1}\`` : "",
+    ].filter((x, i) => x !== "" || i === 1).join("\n");
+}
+
 async function handleDocumentSymbol(id, params) {
     const uri = params?.textDocument?.uri;
     const symbols = await documentSymbolsFor(uri);
@@ -378,9 +476,22 @@ async function handleDefinition(id, params) {
     if (!word) return respond(id, null);
     const symbols = await documentSymbolsFor(uri);
     if (!symbols) return respond(id, null);
-    const matches = symbols.filter((s) => s.name === word);
-    if (!matches.length) return respond(id, null);
-    const locations = matches.map((s) => symbolLocation(s, uri));
+    const localMatches = symbols.filter((s) => s.name === word);
+    if (localMatches.length) {
+        const locations = localMatches.map((s) => symbolLocation(s, uri));
+        return respond(id, locations.length === 1 ? locations[0] : locations);
+    }
+    /* 当前文档没有：查工作区符号索引（跨文件定义） */
+    const index = await buildWorkspaceIndex();
+    const remote = index.byName.get(word) ?? [];
+    if (!remote.length) return respond(id, null);
+    const locations = remote.map((sym) => ({
+        uri: sym.uri,
+        range: {
+            start: { line: Number(sym.line) || 0, character: Number(sym.col) || 0 },
+            end: { line: Number(sym.line) || 0, character: (Number(sym.col) || 0) + String(sym.name).length },
+        },
+    }));
     respond(id, locations.length === 1 ? locations[0] : locations);
 }
 
@@ -433,6 +544,7 @@ function handleInitialize(id, params) {
     const folders = Array.isArray(params?.workspaceFolders)
         ? params.workspaceFolders.map((f) => uriToPath(f?.uri)).filter(Boolean)
         : [];
+    workspaceFolders = folders;
     const initOptions = params?.initializationOptions ?? {};
     const options = {
         configuredPath: initOptions.compilerPath ?? "",

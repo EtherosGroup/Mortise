@@ -16,7 +16,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -126,13 +126,18 @@ try {
     /* 1 initialize */
     const init = await client.request("initialize", {
         processId: process.pid,
-        rootUri: uriFor(repoRoot),
-        workspaceFolders: [{ uri: uriFor(repoRoot), name: "mortise" }],
+        rootUri: uriFor(work),
+        workspaceFolders: [{ uri: uriFor(work), name: "lsp-workspace" }],
+        initializationOptions: findCompiler ? { compilerPath: findCompiler.path } : {},
         capabilities: {},
     });
     if (init?.capabilities?.textDocumentSync !== 1) fail("initialize 未声明 Full 同步（textDocumentSync != 1）");
     if (init?.capabilities?.hoverProvider !== true) fail("initialize 未声明 hoverProvider");
     if (!init?.capabilities?.completionProvider) fail("initialize 未声明 completionProvider");
+    for (const cap of ["documentSymbolProvider", "definitionProvider", "referencesProvider"]) {
+        if (init?.capabilities?.[cap] !== true) fail(`initialize 未声明 ${cap}`);
+    }
+    if (!init?.capabilities?.renameProvider) fail("initialize 未声明 renameProvider");
     client.notify("initialized", {});
     notes.push(`initialize OK（serverInfo=${init?.serverInfo?.name ?? "?"}）`);
 
@@ -201,12 +206,18 @@ try {
     });
     const hoverValue = typeof hover?.contents === "string" ? hover.contents : hover?.contents?.value;
     if (!hoverValue || !hoverValue.includes("类")) fail(`hover 未返回关键字说明（got ${JSON.stringify(hover)?.slice(0, 120)}）`);
+    const hoverSym = await client.request("textDocument/hover", {
+        textDocument: { uri: hoverUri },
+        position: { line: 2, character: 6 },   /* A：当前文档里的类声明 */
+    });
+    const hoverSymValue = typeof hoverSym?.contents === "string" ? hoverSym.contents : hoverSym?.contents?.value;
+    if (!hoverSymValue || !hoverSymValue.includes("class")) fail(`声明的 hover 未返回符号信息（got ${JSON.stringify(hoverSym)?.slice(0, 120)}）`);
     const hoverNone = await client.request("textDocument/hover", {
         textDocument: { uri: hoverUri },
-        position: { line: 2, character: 8 },   /* A：普通标识符 */
+        position: { line: 1, character: 0 },   /* 空行：没有单词 */
     });
-    if (hoverNone !== null) fail("普通标识符的 hover 应为 null");
-    notes.push("hover OK");
+    if (hoverNone !== null) fail("空位置的 hover 应为 null");
+    notes.push("hover OK（关键字 + 声明符号）");
 
     /* 5 completion */
     const completion = await client.request("textDocument/completion", {
@@ -296,6 +307,31 @@ try {
     if (!editList.every((e) => e.newText === "Gadget")) fail("rename 的 newText 不全是 Gadget");
     notes.push(`rename OK（${editList.length} 处编辑）`);
 
+    /* 6b 工作区跨文件定义：Other 声明在 other.mortise，use.mortise 里引用 */
+    const otherText = ["package wslib;", "", "class Other {", "    public s32 v;", "}", ""].join("\n");
+    const otherPath = join(work, "other.mortise");
+    const usePath = join(work, "use.mortise");
+    writeFileSync(otherPath, otherText);
+    const otherUri = uriFor(otherPath);
+    const useUri = uriFor(usePath);
+    const useText = ["package wsapp;", "", "s32 main() {", "    Other o = new Other();", "    return o.v;", "}", ""].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: useUri, languageId: "mortise", version: 1, text: useText },
+    });
+    await waitForDiagnostics(client, useUri).catch(() => null);
+    const useLines = useText.split("\n");
+    const wsUseLine = useLines.findIndex((l) => l.includes("Other o"));
+    const wsUseCol = useLines[wsUseLine].indexOf("Other") + 1;
+    const crossDef = await client.request("textDocument/definition", {
+        textDocument: { uri: useUri },
+        position: { line: wsUseLine, character: wsUseCol },
+    });
+    const crossList = Array.isArray(crossDef) ? crossDef : (crossDef ? [crossDef] : []);
+    const otherDeclLine = otherText.split("\n").findIndex((l) => l.startsWith("class Other"));
+    const hit = crossList.find((loc) => loc.uri === otherUri && loc.range?.start?.line === otherDeclLine);
+    if (!hit) fail(`跨文件 definition 未命中 other.mortise（got ${JSON.stringify(crossDef)?.slice(0, 200)}）`);
+    notes.push("跨文件 definition OK（工作区符号索引）");
+
     }
 
     /* 7 关闭 */
@@ -308,7 +344,7 @@ try {
 } finally {
     try { child.kill(); } catch { /* ignore */ }
     try { rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
-    if (stderr.trim()) notes.push(`server stderr：${stderr.trim().split("\n").slice(-3).join(" | ")}`);
+    if (stderr.trim()) notes.push(`server stderr：\n${stderr.trim().split("\n").slice(-12).join("\n")}`);
 }
 
 const passed = problems.length === 0;
