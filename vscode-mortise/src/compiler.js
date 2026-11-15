@@ -249,7 +249,60 @@ async function runBufferCompiler(compilerPath, file, text, options = {}) {
     };
 }
 
+/* 用内存文本跑一次 `--symbols-json`（LSP documentSymbol / definition / references / rename 用）
+ * 返回 { ok, status, symbols, files, error, writeError }；JSON 里的临时快照路径会换回真实路径
+ * 语法错误时编译器退出码非 0，symbols 为空、error 带 stderr 首行 */
+async function runSymbolsJson(compilerPath, file, text, options = {}) {
+    const {
+        seq = ++tempSeq,
+        timeout = DEFAULT_TIMEOUT,
+        maxBuffer = DEFAULT_MAX_BUFFER,
+        cwd,
+        signal,
+    } = options;
+    let tempPath = null;
+    try {
+        tempPath = tempCheckPath(file, seq);
+        writeFileSync(tempPath, String(text ?? ""), "utf8");
+    } catch (err) {
+        try { if (tempPath) unlinkSync(tempPath); } catch { /* ignore */ }
+        return { ok: false, status: null, symbols: [], files: [], error: `写临时文件失败：${err?.message ?? err}`, writeError: true };
+    }
+    const execArgs = ["--symbols-json", tempPath];
+    const run = new Promise((resolve) => {
+        execFile(compilerPath, execArgs, { timeout, maxBuffer, cwd, signal, windowsHide: true },
+            (error, stdout, stderr) => {
+                resolve({
+                    error,
+                    stdout: String(stdout ?? ""),
+                    stderr: String(stderr ?? ""),
+                });
+            });
+    });
+    let result;
+    try {
+        result = await run;
+    } finally {
+        try { unlinkSync(tempPath); } catch { /* ignore */ }
+    }
+    let parsed = null;
+    if (result.stdout) {
+        try {
+            const raw = replaceTempPath(result.stdout, tempPath, String(file));
+            parsed = JSON.parse(raw);
+        } catch {
+            parsed = null;
+        }
+    }
+    const symbols = Array.isArray(parsed?.symbols) ? parsed.symbols : [];
+    const files = Array.isArray(parsed?.files) ? parsed.files : [];
+    const ok = !result.error && parsed !== null;
+    const errText = result.stderr.trim().split(/\r?\n/)[0] || result.error?.message || "";
+    return { ok, status: result.error?.code ?? (ok ? 0 : null), symbols, files, error: ok ? null : errText, writeError: false };
+}
+
 module.exports = {
+    runSymbolsJson,
     BINARY_NAME,
     DEFAULT_TIMEOUT,
     locateCompiler,

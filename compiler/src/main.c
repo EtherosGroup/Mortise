@@ -14,6 +14,7 @@
 #include "lexer.h"
 #include "parser.h"
 #include "sema.h"
+#include "symbols.h"
 #include "codegen.h"
 #include "elf.h"
 #include "lib.h"
@@ -569,6 +570,7 @@ static int reject_elf_with_lib(const char *argv0)
  * `run`/`iso`/`install` 需要 Tenon 的 Makefile/MUFS（把产物写进 disk.img），不在本仓库 → 明确报错 */
 static const struct { const char *name; const char *flag; } g_subcmds[] = {
     {"build",  "--elf"},     /* 产出可执行 ELF（规范 15.2：mortise build） */
+    {"symbols", "--symbols-json"},   /* 声明级符号 JSON（LSP 用，只解析语法） */
     {"check",  "--check"},   /* 只做词法/语法/语义检查 */
     {"parse",  "--parse"},
     {"emit",   "--emit"},    /* 产出汇编（调试/自检） */
@@ -612,10 +614,11 @@ static int cli_subcommand(int argc, char **argv)
 static void usage(const char *prog, FILE *out)
 {
     fprintf(out,
-            "usage: %s [--parse|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
+            "usage: %s [--parse|--symbols-json|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
             "          [--syslibdir <dir>] [--bounds-check] [--warnings] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
+            "       --symbols-json: 打印声明级符号 JSON（LSP documentSymbol/definition/rename 用；只解析语法）\n"
             "       --check : 只做语义/类型检查\n"
             "       --emit  : 打印 x86_64 汇编文本\n"
             "       --elf   : 可执行 ELF（ET_EXEC，需要 main）\n"
@@ -642,7 +645,7 @@ int main(int argc, char **argv)
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout）
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
-    int parse_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
+    int parse_mode = 0, symbols_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
     int warnings = 0;       /* --warnings：语言警告（未使用变量 / 未使用 import / 不可达代码 / 非 void 缺 return） */
@@ -660,6 +663,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "--parse") == 0) { parse_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--symbols-json") == 0) { symbols_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--check") == 0) { check_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--emit") == 0) { emit_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--elf") == 0) { elf_mode = 1; any_mode = 1; }
@@ -819,6 +823,13 @@ int main(int argc, char **argv)
     int rc = 0;
     if (parse_mode) {
         mc_ast_print(root, 0);
+    } else if (symbols_json_mode) {
+        char *json = mc_symbols_json(root);
+        if (!json) rc = 1;
+        else {
+            fputs(json, stdout);
+            free(json);
+        }
     } else if (check_mode) {
         mc_sema_set_warnings(warnings);
         int errs = mc_sema_check(root);

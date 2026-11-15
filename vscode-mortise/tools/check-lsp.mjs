@@ -219,7 +219,86 @@ try {
     }
     notes.push(`completion OK（${labels.length} 项）`);
 
-    /* 6 关闭 */
+    /* 6 符号索引：documentSymbol / definition / references / rename（依赖 mortisec --symbols-json） */
+    if (!findCompiler) {
+        skip("找不到 mortisec，跳过 documentSymbol/definition/references/rename");
+    } else {
+    const symPath = join(work, "symbols.mortise");
+    const symUri = uriFor(symPath);
+    const symText = [
+        "package lsp.check;",
+        "",
+        "class Widget {",
+        "    public s32 size;",
+        "    public Widget(s32 v) { this.size = v; }",
+        "    public s32 get() { return this.size; }",
+        "}",
+        "",
+        "s32 main() {",
+        "    Widget w = new Widget(3);",
+        "    return w.get() + w.size;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: symUri, languageId: "mortise", version: 1, text: symText },
+    });
+    await waitForDiagnostics(client, symUri).catch(() => null);
+
+    const docSymbols = await client.request("textDocument/documentSymbol", {
+        textDocument: { uri: symUri },
+    });
+    const names = (Array.isArray(docSymbols) ? docSymbols : []).map((s) => s.name);
+    if (!names.includes("Widget")) fail(`documentSymbol 缺 Widget（got ${names.join(",")}）`);
+    if (!names.includes("main")) fail("documentSymbol 缺 main");
+    const widgetSym = (docSymbols ?? []).find((s) => s.name === "Widget");
+    const childNames = (widgetSym?.children ?? []).map((c) => c.name);
+    for (const want of ["size", "get"]) {
+        if (!childNames.includes(want)) fail(`documentSymbol 的 Widget 缺子项 ${want}`);
+    }
+    notes.push(`documentSymbol OK（顶层 ${names.length}，Widget 子项 ${childNames.length}）`);
+
+    /* definition：`Widget w = ...` 里的 Widget → 类声明行（0-based line 2） */
+    const declLine = symText.split("\n").findIndex((l) => l.startsWith("class Widget"));
+    const useLine = symText.split("\n").findIndex((l) => l.includes("Widget w"));
+    const defResult = await client.request("textDocument/definition", {
+        textDocument: { uri: symUri },
+        position: { line: useLine, character: 6 },
+    });
+    const defList = Array.isArray(defResult) ? defResult : (defResult ? [defResult] : []);
+    if (!defList.some((loc) => loc.range?.start?.line === declLine)) {
+        fail(`definition 未指向类声明（got ${JSON.stringify(defResult)?.slice(0, 160)}）`);
+    }
+    notes.push("definition OK");
+
+    const refs = await client.request("textDocument/references", {
+        textDocument: { uri: symUri },
+        position: { line: declLine, character: 7 },
+        context: { includeDeclaration: true },
+    });
+    if (!Array.isArray(refs) || refs.length < 3) fail(`references 少于 3 处（got ${refs?.length}）`);
+    if (Array.isArray(refs) && !refs.some((r) => r.range?.start?.line === declLine)) fail("references 缺声明位置");
+    notes.push(`references OK（${refs?.length ?? 0} 处）`);
+
+    const prepare = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: symUri },
+        position: { line: declLine, character: 7 },
+    });
+    if (prepare?.placeholder !== "Widget") fail(`prepareRename placeholder 不对（got ${JSON.stringify(prepare)}）`);
+
+    const rename = await client.request("textDocument/rename", {
+        textDocument: { uri: symUri },
+        position: { line: declLine, character: 7 },
+        newName: "Gadget",
+    });
+    const editList = rename?.changes?.[symUri] ?? [];
+    if (editList.length < 3) fail(`rename 编辑数少于 3（got ${editList.length}）`);
+    if (!editList.every((e) => e.newText === "Gadget")) fail("rename 的 newText 不全是 Gadget");
+    notes.push(`rename OK（${editList.length} 处编辑）`);
+
+    }
+
+    /* 7 关闭 */
     await client.request("shutdown", null);
     client.notify("exit", null);
     const code = await new Promise((res) => child.on("exit", res));

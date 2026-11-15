@@ -38,6 +38,10 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 诊断 | `textDocument/publishDiagnostics`：本地 lint + `mortisec check` 合并；防抖 300ms，过期版本丢弃；`didChange` 修复后诊断自动清空 |
 | 悬停 | `textDocument/hover`：光标下是关键字 / 上下文关键字 / 基础类型时返回 Markdown（中文名、语义、规范出处、文档位置） |
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型，带说明；按光标前的标识符前缀过滤 |
+| 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
+| 跳转定义 | `textDocument/definition`：当前文档内的声明（按符号名匹配；导入的其它文件声明暂不跨文件解析） |
+| 引用 | `textDocument/references`：当前文档内的全部词法出现位置（注释/字符串内容不计） |
+| 重命名 | `textDocument/rename` + `prepareRename`：把当前文档内同名的声明与出现位置一起替换（词法作用域近似；跨文件/同名不同作用域请配合审查） |
 | 文档同步 | Full 同步（`textDocumentSync: 1`）：`didOpen` / `didChange` / `didSave` / `didClose` |
 
 `initialize` 的 `initializationOptions` 支持：
@@ -79,7 +83,9 @@ language-servers = ["mortise-lsp"]
 - 只编译**当前打开的文件**（与扩展的内置诊断一致）；工作区里被 import 的源文件不会一起并入，
   跨文件依赖可能产生误报；
 - 列号按 UTF-16 换算，但编译器输出里的列对非 ASCII 行可能按字节/码点计数，中文出现在错误位置之前时列号可能偏差；
-- 暂无 `definition` / `references` / `rename` / `formatting` / `semanticTokens`（需要编译器导出结构化符号信息）。
+- `documentSymbol` / `definition` / `references` / `rename` 目前只在**当前文档**内生效（符号来自 `mortisec --symbols-json` 的单文件快照）；
+  跨文件的定义跳转与精确作用域（同名局部变量/字段）需要后续把 sema 解析结果导出，现阶段按词法近似；
+- 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
 
 自检：
 

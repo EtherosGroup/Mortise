@@ -22,7 +22,7 @@ const { fileURLToPath } = require("node:url");
 
 const { encodeMessage, createMessageReader } = require("./protocol");
 const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf } = require("../keywords");
-const { lintText } = require("../lint");
+const { lintText, blankOutLiterals } = require("../lint");
 const compilerApi = require("../compiler");
 
 const SERVER_NAME = "mortise-lsp";
@@ -45,6 +45,8 @@ const COMPLETION_KIND = {
 /* 文档状态：uri → { text, version, filePath } */
 const documents = new Map();
 const pendingTimers = new Map();
+/* 每文档的 symbols-json 缓存：text 相同则复用（LSP 的 documentSymbol / definition / references / rename） */
+const symbolCache = new Map();
 
 let compilerPath = null;
 let compilerArgs = [];
@@ -246,6 +248,7 @@ function closeDocument(params) {
         pendingTimers.delete(uri);
     }
     documents.delete(uri);
+    symbolCache.delete(uri);
     publishDiagnostics(uri, []);
 }
 
@@ -270,6 +273,162 @@ function handleCompletion(id, params) {
     respond(id, { isIncomplete: false, items: completionItems(m ? m[0] : "") });
 }
 
+/* ---------- 符号索引（documentSymbol / definition / references / rename） ---------- */
+
+const LSP_SYMBOL_KIND = {
+    class: 5, abstractClass: 5, annotation: 5, interface: 11, enum: 10,
+    function: 12, method: 6, constructor: 9, destructor: 6, field: 8,
+    enumConstant: 22, transform: 6, from: 6, override: 6, annotationParam: 13,
+};
+
+async function documentSymbolsFor(uri) {
+    const doc = documents.get(uri);
+    if (!doc || !compilerPath || !doc.filePath) return null;
+    const cached = symbolCache.get(uri);
+    if (cached && cached.text === doc.text) return cached.symbols;
+    try {
+        const result = await compilerApi.runSymbolsJson(compilerPath, doc.filePath, doc.text);
+        const symbols = result.ok ? result.symbols : [];
+        symbolCache.set(uri, { text: doc.text, symbols });
+        return symbols;
+    } catch (err) {
+        log("symbols-json failed:", err?.message ?? err);
+        return null;
+    }
+}
+
+/* 字符偏移 → LSP 位置（行/UTF-16 列） */
+function offsetToPosition(text, offset) {
+    const before = text.slice(0, Math.max(0, offset));
+    const line = before.split("\n").length - 1;
+    const lastNl = before.lastIndexOf("\n");
+    return { line, character: offset - (lastNl + 1) };
+}
+
+function escapeRegExp(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/* 当前文档里某个标识符的全部词法出现位置（注释/字符串内容先抹掉，位置不变） */
+function identifierOccurrences(text, name) {
+    if (!name) return [];
+    const code = blankOutLiterals(text);
+    const re = new RegExp(`\\b${escapeRegExp(name)}\\b`, "g");
+    const out = [];
+    let m;
+    while ((m = re.exec(code)) !== null) {
+        const start = offsetToPosition(text, m.index);
+        const end = offsetToPosition(text, m.index + name.length);
+        out.push({ start, end });
+        if (m.index === re.lastIndex) re.lastIndex++;   /* 防零宽匹配死循环 */
+    }
+    return out;
+}
+
+function symbolRange(sym) {
+    const start = { line: Number(sym.line) || 0, character: Number(sym.col) || 0 };
+    const end = { line: start.line, character: start.character + String(sym.name ?? "").length };
+    return { start, end };
+}
+
+function symbolLocation(sym, uri) {
+    return { uri, range: symbolRange(sym) };
+}
+
+function wordRangeAt(doc, offset) {
+    const text = doc.text;
+    const isWord = (ch) => /[A-Za-z0-9_]/.test(ch ?? "");
+    let start = offset;
+    while (start > 0 && isWord(text[start - 1])) start--;
+    let end = offset;
+    while (end < text.length && isWord(text[end])) end++;
+    if (start === end) return null;
+    return { start: offsetToPosition(text, start), end: offsetToPosition(text, end), name: text.slice(start, end) };
+}
+
+async function handleDocumentSymbol(id, params) {
+    const uri = params?.textDocument?.uri;
+    const symbols = await documentSymbolsFor(uri);
+    if (!symbols) return respond(id, []);
+    const tops = symbols.filter((s) => !s.container);
+    const childrenOf = (name) => symbols.filter((s) => s.container === name);
+    respond(id, tops.map((s) => {
+        const range = symbolRange(s);
+        const children = childrenOf(s.name).map((m) => {
+            const r = symbolRange(m);
+            return { name: m.name, kind: LSP_SYMBOL_KIND[m.kind] ?? 13, detail: m.detail ?? "", range: r, selectionRange: r };
+        });
+        return {
+            name: s.name,
+            kind: LSP_SYMBOL_KIND[s.kind] ?? 13,
+            detail: s.detail ?? "",
+            range,
+            selectionRange: range,
+            ...(children.length ? { children } : {}),
+        };
+    }));
+}
+
+async function handleDefinition(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordAtOffset(doc.text, offset);
+    if (!word) return respond(id, null);
+    const symbols = await documentSymbolsFor(uri);
+    if (!symbols) return respond(id, null);
+    const matches = symbols.filter((s) => s.name === word);
+    if (!matches.length) return respond(id, null);
+    const locations = matches.map((s) => symbolLocation(s, uri));
+    respond(id, locations.length === 1 ? locations[0] : locations);
+}
+
+async function handleReferences(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, []);
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordAtOffset(doc.text, offset);
+    if (!word) return respond(id, []);
+    const symbols = await documentSymbolsFor(uri);
+    if (!symbols || !symbols.some((s) => s.name === word)) return respond(id, []);
+    const includeDeclaration = params?.context?.includeDeclaration !== false;
+    const declarations = symbols.filter((s) => s.name === word).map((s) => symbolRange(s));
+    const samePlace = (a, b) => a.start.line === b.start.line && a.start.character === b.start.character;
+    respond(id, identifierOccurrences(doc.text, word)
+        .filter((r) => includeDeclaration || !declarations.some((d) => samePlace(d, r)))
+        .map((range) => ({ uri, range })));
+}
+
+function handlePrepareRename(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordRangeAt(doc, offset);
+    if (!word) return respond(id, null);
+    respond(id, { range: { start: word.start, end: word.end }, placeholder: word.name });
+}
+
+async function handleRename(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    const newName = String(params?.newName ?? "");
+    if (!doc) return respond(id, null);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(newName)) {
+        return respondError(id, -32602, `invalid identifier: ${newName}`);
+    }
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordAtOffset(doc.text, offset);
+    if (!word) return respond(id, null);
+    const symbols = await documentSymbolsFor(uri);
+    if (!symbols || !symbols.some((s) => s.name === word)) return respond(id, null);
+    const edits = identifierOccurrences(doc.text, word).map((range) => ({ range, newText: newName }));
+    if (!edits.length) return respond(id, null);
+    respond(id, { changes: { [uri]: edits } });
+}
+
 function handleInitialize(id, params) {
     const folders = Array.isArray(params?.workspaceFolders)
         ? params.workspaceFolders.map((f) => uriToPath(f?.uri)).filter(Boolean)
@@ -289,6 +448,10 @@ function handleInitialize(id, params) {
             textDocumentSync: 1,               /* Full */
             hoverProvider: true,
             completionProvider: { triggerCharacters: [".", ":", "<"], resolveProvider: false },
+            documentSymbolProvider: true,
+            definitionProvider: true,
+            referencesProvider: true,
+            renameProvider: { prepareProvider: true },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -311,6 +474,11 @@ function dispatch(message) {
 
         if (method === "textDocument/hover") return handleHover(id, message.params);
         if (method === "textDocument/completion") return handleCompletion(id, message.params);
+        if (method === "textDocument/documentSymbol") return handleDocumentSymbol(id, message.params);
+        if (method === "textDocument/definition") return handleDefinition(id, message.params);
+        if (method === "textDocument/references") return handleReferences(id, message.params);
+        if (method === "textDocument/prepareRename") return handlePrepareRename(id, message.params);
+        if (method === "textDocument/rename") return handleRename(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */

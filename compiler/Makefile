@@ -11,7 +11,7 @@ HARNESS        ?= build/asm/harness
 HARNESS_CFLAGS ?= -O1
 BIN_ASAN = build/mortisec-asan
 
-SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c
+SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c symbols.c
 OBJS     := $(SRCS:%.c=$(OBJ_DIR)/%.o)
 DEPS     := $(OBJS:.o=.d)
 
@@ -1094,6 +1094,19 @@ test-cli: $(BIN)
 	  gdb -q -batch -ex 'break build/dbg/app.mortise:2' -ex run ./build/dbg/app.elf >/dev/null 2>&1; gdb_rc=$$?; \
 	  [ "$$gdb_rc" = "0" ] && echo "PASS(cli): gdb 可按 源码:行号 下断点" || { echo "FAIL(cli): gdb 行号断点失败（rc=$$gdb_rc）"; fail=1; }; \
 	  $(BIN) emit -g build/dbg/app.mortise 2>/dev/null | grep -q '^\.loc ' && echo "PASS(cli): --emit -g 输出 .loc 行号指令" || { echo "FAIL(cli): --emit -g 缺 .loc"; fail=1; }; \
+	# ---- --symbols-json（第 558 轮：LSP 符号索引） ---- \
+	  mkdir -p build/sym; \
+	  printf 'package t.sym;\npublic class A { public s32 f; public A(s32 v) { this.f = v; } public s32 m() { return this.f; } }\nenum E { X, Y }\ns32 helper(s32 a) { return a; }\n' > build/sym/a.mortise; \
+	  printf 'package t.sym;\ns32 other() { return 2; }\n' > build/sym/b.mortise; \
+	  $(BIN) --symbols-json build/sym/a.mortise > build/sym/a.json \
+	    || { echo "FAIL(cli): --symbols-json 运行失败"; fail=1; }; \
+	  python3 -c 'import json; d=json.load(open("build/sym/a.json")); ks=[(s["kind"],s["name"]) for s in d["symbols"]]; need=[("class","A"),("field","f"),("method","m"),("constructor","A"),("enum","E"),("enumConstant","X"),("function","helper")]; missing=[x for x in need if x not in ks]; assert not missing, missing; assert d["format"]=="mortise-symbols/1"; assert all("line" in s and "col" in s and "file" in s for s in d["symbols"])' \
+	    && echo "PASS(cli): --symbols-json 输出类/字段/方法/枚举/函数符号" \
+	    || { echo "FAIL(cli): --symbols-json 输出结构不符"; fail=1; }; \
+	  $(BIN) --symbols-json build/sym/a.mortise build/sym/b.mortise > build/sym/ab.json \
+	    && python3 -c 'import json; d=json.load(open("build/sym/ab.json")); assert len(d["files"])==2, d["files"]; assert any(s["name"]=="other" for s in d["symbols"])' \
+	    && echo "PASS(cli): --symbols-json 多文件 files/symbols 归属正确" \
+	    || { echo "FAIL(cli): --symbols-json 多文件输出不符"; fail=1; }; \
 	# ---- DWARF in --obj / --shared（第 556 轮） ---- \
 	  $(BIN) --obj -g build/dbg/app.mortise -o build/dbg/app.o \
 	    || { echo "FAIL(cli): --obj -g 编译失败"; fail=1; }; \
@@ -1161,7 +1174,7 @@ test-lib-sysdir: $(BIN)
 check-asan:
 	@mkdir -p build; \
 	$(CC) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -std=c11 -Isrc \
-	  src/main.c src/lexer.c src/ast.c src/parser.c src/sema.c src/codegen.c src/elf.c src/lib.c \
+	  src/main.c src/lexer.c src/ast.c src/parser.c src/sema.c src/codegen.c src/elf.c src/lib.c src/symbols.c \
 	  -o build/mortisec-asan || { echo "FAIL(asan): 构建失败"; exit 1; }; \
 	log=build/asan.log; : > $$log; n=0; \
 	for f in tests/codegen/*.mortise tests/sema/*.mortise tests/bounds/*.mortise tests/lib/*.mortise; do \

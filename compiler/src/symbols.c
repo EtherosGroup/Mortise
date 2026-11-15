@@ -1,0 +1,318 @@
+/* symbols.c — `--symbols-json`：AST → 声明级符号 JSON（LSP documentSymbol / definition / rename 输入）
+ *
+ * 设计取舍：
+ * - 只解析语法树，不跑 sema：LSP 需要的是「位置 + 结构」，语义诊断由 `--check` 另行提供；
+ * - 行列统一输出 **0-based**（line 已是 0-based，col 沿用编译器 loc.col 的 0-based 约定），
+ *   LSP 端不再换算行号；
+ * - 成员（字段/方法/…）的 `file` 取所属类的 `src_file`（parser 只给顶层节点盖 src_file 章）；
+ * - `detail` 是给人看的一行签名（类型还原），不保证与诊断文本逐字一致
+ */
+
+#include "symbols.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct sbuf {
+    char *d;
+    size_t len, cap;
+};
+
+static int sb_reserve(struct sbuf *b, size_t extra)
+{
+    if (b->len + extra + 1 <= b->cap) return 1;
+    size_t cap = b->cap ? b->cap : 256;
+    while (cap < b->len + extra + 1) cap *= 2;
+    char *nd = (char *)realloc(b->d, cap);
+    if (!nd) return 0;
+    b->d = nd;
+    b->cap = cap;
+    return 1;
+}
+
+static void sb_put(struct sbuf *b, const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (!sb_reserve(b, n)) return;
+    memcpy(b->d + b->len, s, n);
+    b->len += n;
+    b->d[b->len] = 0;
+}
+
+static void sb_printf(struct sbuf *b, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    char tmp[1024];
+    int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof tmp) {
+        char *big = (char *)malloc((size_t)n + 1);
+        if (!big) return;
+        va_start(ap, fmt);
+        vsnprintf(big, (size_t)n + 1, fmt, ap);
+        va_end(ap);
+        sb_put(b, big);
+        free(big);
+        return;
+    }
+    sb_put(b, tmp);
+}
+
+/* JSON 字符串（带引号）：转义 " \ 与控制字符；UTF-8 其它字节原样输出 */
+static void sb_json_str(struct sbuf *b, const char *s)
+{
+    sb_put(b, "\"");
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        switch (*p) {
+            case '"': sb_put(b, "\\\""); break;
+            case '\\': sb_put(b, "\\\\"); break;
+            case '\n': sb_put(b, "\\n"); break;
+            case '\r': sb_put(b, "\\r"); break;
+            case '\t': sb_put(b, "\\t"); break;
+            default:
+                if (*p < 0x20) sb_printf(b, "\\u%04x", *p);
+                else {
+                    char c = (char)*p;
+                    if (!sb_reserve(b, 1)) return;
+                    b->d[b->len++] = c;
+                    b->d[b->len] = 0;
+                }
+        }
+    }
+    sb_put(b, "\"");
+}
+
+/* 类型 → 可读串（声明签名用；不追求与 sema 的 type_str 逐字一致） */
+static void type_text(struct sbuf *b, const struct mc_type *t)
+{
+    if (!t) { sb_put(b, "void"); return; }
+    switch (t->tkind) {
+        case MT_PRIMARY:
+            sb_put(b, t->name ? t->name : "?");
+            if (t->generics && t->generics->params) {
+                sb_put(b, "<");
+                int first = 1;
+                for (const struct mc_node *g = t->generics->params; g; g = g->next) {
+                    if (!first) sb_put(b, ", ");
+                    first = 0;
+                    type_text(b, ((const struct mc_type *)g));
+                }
+                sb_put(b, ">");
+            }
+            break;
+        case MT_PTR: type_text(b, t->elem); sb_put(b, "*"); break;
+        case MT_REF: type_text(b, t->elem); sb_put(b, "&"); break;
+        case MT_ARRAY: type_text(b, t->elem); sb_put(b, "[]"); break;
+        default: sb_put(b, "?"); break;
+    }
+}
+
+static void params_text(struct sbuf *b, const struct mc_node *params)
+{
+    sb_put(b, "(");
+    int first = 1;
+    for (const struct mc_node *p = params; p; p = p->next) {
+        if (p->kind != MCN_PARAM) continue;
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (!first) sb_put(b, ", ");
+        first = 0;
+        if (pa->varargs) sb_put(b, "...");
+        type_text(b, pa->type);
+        if (pa->name) { sb_put(b, " "); sb_put(b, pa->name); }
+    }
+    sb_put(b, ")");
+}
+
+static unsigned line0(const mc_src_loc *loc) { return loc && loc->line > 0 ? loc->line - 1 : 0; }
+static unsigned col0(const mc_src_loc *loc) { return loc ? loc->col : 0; }
+
+/* 符号表构建：files 去重 + symbols 顺序输出 */
+struct symctx {
+    struct sbuf files;      /* JSON 数组内容（不含方括号） */
+    int nfiles;
+    const char *file_seen[256];
+    struct sbuf symbols;    /* JSON 数组内容（不含方括号） */
+    int nsym;
+};
+
+static const char *file_of(const struct mc_node *n, const char *fallback)
+{
+    return (n && n->src_file) ? n->src_file : fallback;
+}
+
+static void remember_file(struct symctx *c, const char *file)
+{
+    if (!file) return;
+    for (int i = 0; i < c->nfiles; i++)
+        if (strcmp(c->file_seen[i], file) == 0) return;
+    if (c->nfiles >= 256) return;
+    c->file_seen[c->nfiles++] = file;
+    if (c->nfiles > 1) sb_put(&c->files, ",");
+    sb_json_str(&c->files, file);
+}
+
+/* 追加一条符号；detail 直接给已拼好的文本 */
+static void add_symbol(struct symctx *c, const char *name, const char *kind,
+                       const char *file, const mc_src_loc *loc,
+                       const char *container, const char *detail)
+{
+    if (!name) return;
+    remember_file(c, file);
+    if (c->nsym++ > 0) sb_put(&c->symbols, ",");
+    sb_put(&c->symbols, "{\"name\":");
+    sb_json_str(&c->symbols, name);
+    sb_put(&c->symbols, ",\"kind\":");
+    sb_json_str(&c->symbols, kind);
+    sb_put(&c->symbols, ",\"file\":");
+    sb_json_str(&c->symbols, file ? file : "");
+    sb_printf(&c->symbols, ",\"line\":%u,\"col\":%u", line0(loc), col0(loc));
+    sb_put(&c->symbols, ",\"container\":");
+    sb_json_str(&c->symbols, container ? container : "");
+    sb_put(&c->symbols, ",\"detail\":");
+    sb_json_str(&c->symbols, detail ? detail : "");
+    sb_put(&c->symbols, "}");
+}
+
+static const char *class_kind_text(enum mc_class_kind k)
+{
+    switch (k) {
+        case MCK_INTERFACE: return "interface";
+        case MCK_ABSTRACT: return "abstractClass";
+        case MCK_ENUM: return "enum";
+        default: return "class";
+    }
+}
+
+/* 成员一条：detail 由调用方拼 */
+static void add_member(struct symctx *c, const struct mc_member *m, const char *kind,
+                       const char *cls_name, const char *file)
+{
+    char detail[512] = {0};
+    if (m->base.kind == MCN_FIELD) {
+        struct sbuf tmp = {0};
+        type_text(&tmp, m->type);
+        snprintf(detail, sizeof detail, "%s", tmp.d ? tmp.d : "");
+        free(tmp.d);
+    } else if (m->base.kind == MCN_METHOD) {
+        struct sbuf tmp = {0};
+        type_text(&tmp, m->type);
+        struct sbuf sig = {0};
+        sb_put(&sig, tmp.d ? tmp.d : "void");
+        if (sig.len) sb_put(&sig, " ");
+        if (m->name) sb_put(&sig, m->name);
+        params_text(&sig, m->params);
+        snprintf(detail, sizeof detail, "%s", sig.d ? sig.d : "");
+        free(tmp.d);
+        free(sig.d);
+    } else if (m->base.kind == MCN_CONSTRUCTOR) {
+        struct sbuf sig = {0};
+        sb_put(&sig, m->name ? m->name : cls_name);
+        params_text(&sig, m->params);
+        snprintf(detail, sizeof detail, "%s", sig.d ? sig.d : "");
+        free(sig.d);
+    } else if (m->base.kind == MCN_DESTRUCTOR) {
+        snprintf(detail, sizeof detail, "~%s()", cls_name ? cls_name : "");
+    } else if (m->base.kind == MCN_TRANSFORM) {
+        struct sbuf tmp = {0};
+        type_text(&tmp, m->type);
+        snprintf(detail, sizeof detail, "transform %s", tmp.d ? tmp.d : "?");
+        free(tmp.d);
+    } else if (m->base.kind == MCN_FROM) {
+        struct sbuf tmp = {0};
+        type_text(&tmp, m->type);
+        snprintf(detail, sizeof detail, "from %s", tmp.d ? tmp.d : "?");
+        free(tmp.d);
+    } else if (m->base.kind == MCN_OVERRIDE) {
+        const struct mc_override *o = (const struct mc_override *)m;
+        snprintf(detail, sizeof detail, "override %s::%s",
+                 o->iface ? o->iface : "?", o->iface_method ? o->iface_method : "?");
+    } else if (m->base.kind == MCN_ENUM_CONST) {
+        const struct mc_enum_const *e = (const struct mc_enum_const *)m;
+        snprintf(detail, sizeof detail, "%s%s", e->is_data ? "data " : "", m->name ? m->name : "");
+    }
+    const char *nm = m->name;
+    if (!nm && m->base.kind == MCN_TRANSFORM) nm = "transform";
+    if (!nm && m->base.kind == MCN_FROM) nm = "from";
+    add_symbol(c, nm, kind, file, &m->base.loc, cls_name, detail);
+}
+
+char *mc_symbols_json(const struct mc_node *root)
+{
+    struct symctx c;
+    memset(&c, 0, sizeof c);
+
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind == MCN_METHOD) {
+            const struct mc_member *m = (const struct mc_member *)n;
+            const char *file = file_of(n, NULL);
+            struct sbuf sig = {0};
+            type_text(&sig, m->type);
+            sb_put(&sig, " ");
+            if (m->name) sb_put(&sig, m->name);
+            params_text(&sig, m->params);
+            add_symbol(&c, m->name, "function", file, &m->base.loc, "", sig.d ? sig.d : "");
+            free(sig.d);
+        } else if (n->kind == MCN_CLASS) {
+            const struct mc_class *cl = (const struct mc_class *)n;
+            const char *file = file_of(n, NULL);
+            char detail[512] = {0};
+            if (cl->parent)
+                snprintf(detail, sizeof detail, "%s %s extends %s", class_kind_text(cl->ckind),
+                         cl->name ? cl->name : "?", cl->parent);
+            else
+                snprintf(detail, sizeof detail, "%s %s", class_kind_text(cl->ckind), cl->name ? cl->name : "?");
+            add_symbol(&c, cl->name, class_kind_text(cl->ckind), file, &n->loc, "", detail);
+            for (const struct mc_node *m = cl->members; m; m = m->next) {
+                const char *kind = NULL;
+                switch (m->kind) {
+                    case MCN_FIELD: kind = "field"; break;
+                    case MCN_METHOD: kind = "method"; break;
+                    case MCN_CONSTRUCTOR: kind = "constructor"; break;
+                    case MCN_DESTRUCTOR: kind = "destructor"; break;
+                    case MCN_TRANSFORM: kind = "transform"; break;
+                    case MCN_FROM: kind = "from"; break;
+                    case MCN_OVERRIDE: kind = "override"; break;
+                    case MCN_ENUM_CONST: kind = "enumConstant"; break;
+                    default: break;
+                }
+                if (m->kind == MCN_ENUM_CONST) {
+                    const struct mc_enum_const *ec = (const struct mc_enum_const *)m;
+                    char d[256];
+                    snprintf(d, sizeof d, "%s", ec->is_data ? "assoc-data constant" : "value constant");
+                    add_symbol(&c, ec->name, "enumConstant", file, &ec->base.loc, cl->name, d);
+                } else if (kind) {
+                    add_member(&c, (const struct mc_member *)m, kind, cl->name, file);
+                }
+            }
+        } else if (n->kind == MCN_ANNOT_DECL) {
+            const struct mc_annot_decl *a = (const struct mc_annot_decl *)n;
+            const char *file = file_of(n, NULL);
+            add_symbol(&c, a->name, "annotation", file, &n->loc, "", "annotation");
+            for (const struct mc_node *p = a->params; p; p = p->next) {
+                if (p->kind != MCN_PARAM) continue;
+                const struct mc_param *pa = (const struct mc_param *)p;
+                struct sbuf tmp = {0};
+                type_text(&tmp, pa->type);
+                char d[256];
+                snprintf(d, sizeof d, "%s %s", tmp.d ? tmp.d : "?", pa->name ? pa->name : "?");
+                free(tmp.d);
+                add_symbol(&c, pa->name, "annotationParam", file, &pa->base.loc, a->name, d);
+            }
+        }
+    }
+
+    struct sbuf out = {0};
+    sb_put(&out, "{\"format\":\"mortise-symbols/1\",\"files\":[");
+    if (c.files.d) sb_put(&out, c.files.d);
+    sb_put(&out, "],\"symbols\":[");
+    if (c.symbols.d) sb_put(&out, c.symbols.d);
+    sb_put(&out, "]}\n");
+
+    free(c.files.d);
+    free(c.symbols.d);
+    return out.d;
+}
