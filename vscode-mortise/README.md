@@ -40,7 +40,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤 |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符 |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（与 VS Code 扩展同款；通过 `initializationOptions.inlayHints.keywordNames` 开启，默认关） |
-| 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表折行**（`formatting.lineWidth`）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
+| 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式折行**（`formatting.lineWidth`）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
 | 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |
 | 签名帮助 | `textDocument/signatureHelp`：在调用括号内显示被调方签名与当前参数序号（函数/方法名解析不到的跨文件符号走工作区索引） |
 | 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
@@ -71,7 +71,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 - `args`：原样追加给每次 `mortisec check`（库/开关等）；
 - `libdirs` / `syslibdirs`：追加 `--libdir` / `--syslibdir`（import 解析、元数据加载走编译器；系统库目录里的 `.o`/`.lib` 可直接被 import）；
 - `inlayHints.keywordNames`：关键字后的中文名行内提示（默认关）；
-- `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行（默认 0 = 不折行；含行注释的行不拆）。
+- `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行、**长二元表达式**在运算符前折行（续行缩进 +1）；默认 0 = 不折行；含行注释的行不拆。
 
 **运行时配置**：客户端发送 `workspace/didChangeConfiguration`（`settings` 放在 `mortise` 对象下或直接放根对象）可更新
 `compilerPath` / `args` / `libdirs` / `syslibdirs` / `inlayHints`，无需重启服务器；变更后清空库对象、工作区索引与语义引用缓存，
@@ -125,7 +125,7 @@ language-servers = ["mortise-lsp"]
 - 格式化会规整缩进与部分行内空白（括号内侧、`,`/`;`、控制关键字与 `(`、`{` 前），并把**一行里的多条语句/块拆成多行**（`for` 头部括号内不拆）；
   运算符空格：`= == != <= >= && || + - / % < >` 规范为两侧一个空格（一元 `+/-` 按前一个操作数/关键字识别）；
 `*` / `&` / `!` / `~` 保持原样（类型后缀/解引用/一元），`<` / `>` 在后一个词首字母大写时按**泛型实参**处理不做拆分；
-仍不做的：折行只作用于实参列表（长二元表达式/字符串不拆）、`case` 值列垂直对齐、跨行块注释内容的重新缩进；空行数量保留；`//` 行注释前空白压成一个；
+仍不做的：折行不拆长字符串/泛型实参、`case` 值列垂直对齐、跨行块注释内容的重新缩进；空行数量保留；`//` 行注释前空白压成一个；
 - 签名帮助按「光标前最近的未配对 `(`」判断调用；被调名在本文档/工作区符号索引里找不到时不返回（不猜）；
 - 折叠范围只由花括号配对产生（块注释/`case` 分支的折叠未实现）；选择范围基于折叠块与行，不做 AST 级选择；
 - 快速修复目前两类：拼写建议、删除未使用 import（后者需 `args: ["--warnings"]` 才会产生警告诊断）；其它诊断暂无自动修复；

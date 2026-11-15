@@ -586,6 +586,42 @@ try {
     });
     if (wlAgain !== null) fail("formatting lineWidth 不幂等（第二次仍返回编辑）");
     notes.push("formatting lineWidth OK（长实参列表折行/幂等）");
+
+    /* formatting lineWidth：长二元表达式折行（续行以运算符开头、缩进 +1，幂等） */
+    const bwPath = join(work, "fmt7.mortise");
+    const bwUri = uriFor(bwPath);
+    const bwText = "s32 main(){ s32 v=1000 + 2000 + 3000 + 4000 + 5000 + 6000 + 7000 + 8000 + 9000 + 10000 + 11000; return v; }\n";
+    const bwWant = [
+        "s32 main() {",
+        "    s32 v = 1000 + 2000 + 3000 + 4000 + 5000 + 6000",
+        "        + 7000 + 8000 + 9000 + 10000 + 11000;",
+        "    return v;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: bwUri, languageId: "mortise", version: 1, text: bwText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const bwEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: bwUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(bwEdits) || !bwEdits.length) fail("formatting（二元表达式折行）未返回编辑");
+    if (bwEdits[0].newText !== bwWant) {
+        fail(`formatting 二元表达式折行输出不符：\n--- got ---\n${bwEdits[0].newText}\n--- want ---\n${bwWant}`);
+    }
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: bwUri, version: 2 },
+        contentChanges: [{ text: bwWant }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const bwAgain = await client.request("textDocument/formatting", {
+        textDocument: { uri: bwUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (bwAgain !== null) fail("formatting 二元表达式折行不幂等");
+    notes.push("formatting binary expr OK（长二元表达式折行/幂等）");
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { formatting: { lineWidth: 0 } } } });
     await new Promise((resolve) => setTimeout(resolve, 120));
 

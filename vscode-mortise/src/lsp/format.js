@@ -356,6 +356,78 @@ function spaceOperators(line) {
     return out;
 }
 
+/* 行是否以二元运算符结尾（续行缩进用） */
+function endsWithBinaryOperator(maskedText) {
+    const t = String(maskedText ?? "").trimEnd();
+    if (!t) return false;
+    if (t.endsWith("&&") || t.endsWith("||") || t.endsWith("==") || t.endsWith("!=") ||
+        t.endsWith("<=") || t.endsWith(">=")) return true;
+    const last = t[t.length - 1];
+    return "+-/%<>=&|".includes(last) && !t.endsWith("++") && !t.endsWith("--");
+}
+
+/* 长二元表达式折行：在括号外找二元运算符，按宽度贪心断行（续行以运算符开头、缩进 +1）
+ * `*`/`&` 不参与（类型后缀/解引用）；`<`/`>` 的大写前缀启发式同 spaceOperators */
+function wrapBinaryExpr(line, width, unit) {
+    if (!width || line.length <= width) return [line];
+    const masked = maskLine(line);
+    if (masked.includes("//")) return [line];
+    const ops = [];
+    let depth = 0, angle = 0;
+    for (let i = 0; i < masked.length; i++) {
+        const ch = masked[i];
+        if (ch === "(" || ch === "[") { depth++; continue; }
+        if (ch === ")" || ch === "]") { depth--; continue; }
+        if (depth !== 0) continue;
+        const two = masked.slice(i, i + 2);
+        if (["==", "!=", "<=", ">=", "&&", "||"].includes(two)) { ops.push(i); i++; continue; }
+        if (ch === "=") { ops.push(i); continue; }
+        if (ch === "+" || ch === "-" || ch === "/" || ch === "%") {
+            let p = i - 1; while (p >= 0 && masked[p] === " ") p--;
+            let n = i + 1; while (n < masked.length && masked[n] === " ") n++;
+            const prevOperand = p >= 0 && /[A-Za-z0-9_$\])]/.test(masked[p]);
+            const nextOperand = n < masked.length && /[A-Za-z0-9_$("'\[]/.test(line[n]);
+            let w = i - 1; while (w >= 0 && masked[w] === " ") w--;
+            let we = w + 1; while (w >= 0 && /[A-Za-z0-9_$]/.test(masked[w])) w--;
+            const word = masked.slice(w + 1, we);
+            const afterKeyword = /^(return|throw|case|if|while|for|switch|catch|new|else|default)$/.test(word);
+            if (prevOperand && nextOperand && !afterKeyword) ops.push(i);
+            continue;
+        }
+        if (ch === "<") {
+            let w = i - 1; while (w >= 0 && masked[w] === " ") w--;
+            const we = w + 1; while (w >= 0 && /[A-Za-z0-9_$]/.test(masked[w])) w--;
+            const word = masked.slice(w + 1, we);
+            if (word && /^[A-Z]/.test(word)) { angle++; continue; }
+            if (angle === 0) ops.push(i);
+            continue;
+        }
+        if (ch === ">" && angle > 0) { angle--; continue; }
+        if (ch === ">") ops.push(i);
+    }
+    if (!ops.length) return [line];
+    const indent = (line.match(/^[ \t]*/) ?? [""])[0];
+    const contIndent = indent + unit;
+    const out = [];
+    let start = 0;
+    while (start < line.length) {
+        const prefix = out.length ? contIndent : indent;
+        const segLen = line.length - start;
+        if (prefix.length + segLen <= width) { out.push(prefix + line.slice(start).trim()); break; }
+        const fit = width - prefix.length;
+        let cut = -1;
+        for (const op of ops) {
+            if (op <= start) continue;
+            if (op - start > fit) break;
+            cut = op;
+        }
+        if (cut < 0) { out.push(prefix + line.slice(start).trim()); break; }
+        out.push(prefix + line.slice(start, cut).trim());
+        start = cut;
+    }
+    return out.filter((x) => x.trim() !== "");
+}
+
 /* 长行折行：只对**含顶层逗号实参列表**的行做（函数调用/声明），把每个实参放到新行；
  * 含行注释、无括号或无顶层逗号的行不拆。返回多行（含原缩进） */
 function wrapLongLine(line, width, unit) {
@@ -407,6 +479,7 @@ function formatIndentation(text, options = {}) {
     const out = [];
     let depth = 0;
     let parenDepth = 0;      /* 跨行未闭合的圆括号（长实参列表的续行缩进用） */
+    let exprCont = 0;        /* 上一行以二元运算符结尾 ⇒ 本行是表达式续行（+1 缩进） */
     const blockStack = [];   /* 花括号框架：{kind:"switch"|"block", inCase} */
     for (const raw of lines) {
         const trimmed = raw.replace(/^[ \t]+/, "");
@@ -430,7 +503,10 @@ function formatIndentation(text, options = {}) {
             const closesSwitch = leadingClosers > 0 && top && top.kind === "switch";
             const caseExtra = top && top.kind === "switch" && top.inCase && !isCaseLabel && !closesSwitch ? 1 : 0;
             const parenExtra = parenDepth > 0 && !startsParenClose ? 1 : 0;
-            const indentDepth = Math.max(0, cur - leadingClosers) + caseExtra + parenExtra;
+            const restMasked = masked.slice(first);
+            const startsBinaryOp = /^(\+|-|\/|%|&&|\|\||==|!=|<=|>=|<|>|=)/.test(restMasked);
+            const contExtra = exprCont || startsBinaryOp ? 1 : 0;
+            const indentDepth = Math.max(0, cur - leadingClosers) + caseExtra + parenExtra + contExtra;
             out.push(unit.repeat(indentDepth) + seg);
             /* 更新花括号框架：`switch (...) {` 记为 switch，其余为普通块 */
             let opens = 0, closes = 0;
@@ -450,6 +526,7 @@ function formatIndentation(text, options = {}) {
         depth = cur;
         /* 该输入行的圆括号净变化（块注释/字符串里的括号已被 maskLine 屏蔽） */
         const lineMasked = maskLine(body);
+        exprCont = endsWithBinaryOperator(lineMasked) ? 1 : 0;
         for (let q = 0; q < lineMasked.length; q++) {
             if (lineMasked[q] === "(") parenDepth++;
             else if (lineMasked[q] === ")") parenDepth = Math.max(0, parenDepth - 1);
@@ -457,7 +534,11 @@ function formatIndentation(text, options = {}) {
     }
     const width = Number.parseInt(options.lineWidth ?? 0, 10) || 0;
     const wrapped = [];
-    for (const line of out) wrapped.push(...wrapLongLine(line, width, indentUnit(options)));
+    for (const line of out) {
+        const parts = wrapLongLine(line, width, unit);
+        if (parts.length > 1) { wrapped.push(...parts); continue; }
+        wrapped.push(...wrapBinaryExpr(line, width, unit));
+    }
     return wrapped.join("\n") + "\n";
 }
 
