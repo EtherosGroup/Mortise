@@ -4732,6 +4732,12 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
         check_body(s, body, ret);
         s->cur_body = prev_body;
     }
+    /* 未使用的形参（--warnings）：名字以下划线开头视为有意忽略（惯例，不告警） */
+    for (struct mc_sym *ps = scope.syms; ps; ps = ps->next) {
+        if (!ps->is_param || ps->used || !ps->name) continue;
+        if (ps->name[0] == '_') continue;
+        sema_warn(s, ps->decl_loc, "unused parameter '%s'", ps->name);
+    }
     /* 非 void 函数：保守判断「可达末尾仍无 return」→ 警告（缺 return 的返回值未定义） */
     if (!is_void_ret(ret)) {
         const struct mc_node *bl = (body && body->kind == MCN_BLOCK)
