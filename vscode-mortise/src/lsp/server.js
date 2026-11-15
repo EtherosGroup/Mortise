@@ -18,8 +18,9 @@
 
 "use strict";
 
-const { readFileSync, readdirSync, statSync } = require("node:fs");
-const { join, extname } = require("node:path");
+const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { dirname, extname, join, resolve } = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 
 const { encodeMessage, createMessageReader } = require("./protocol");
@@ -53,12 +54,15 @@ const symbolCache = new Map();
 let compilerPath = null;
 let compilerArgs = [];
 let workspaceFolders = [];
+let initOptions = {};
 /* 工作区符号索引（定义跳转跨文件用）：只在需要时构建一次，改动后置为过期 */
 const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
 const WS_MAX_BYTES = 200000;
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
 let workspaceIndex = { built: false, building: null, byName: new Map() };
+/* 工作区库单元 / 随附 stdlib 预编译成 `.lib`（--obj），检查时用 --lib 传入以解析 import */
+let libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
 let shuttingDown = false;
 let initialized = false;
 
@@ -213,8 +217,9 @@ async function refreshDiagnostics(uri) {
 
     if (compilerPath && doc.filePath) {
         try {
+            const libArgs = await buildWorkspaceLibs();
             const result = await compilerApi.runBufferCompiler(compilerPath, doc.filePath, text, {
-                extraArgs: compilerArgs,
+                extraArgs: [...compilerArgs, ...libArgs],
             });
             for (const d of result.diagnostics) diagnostics.push(toLspDiagnostic(text, d));
         } catch (err) {
@@ -247,6 +252,7 @@ function changeDocument(params) {
     if (full) doc.text = String(full.text);
     doc.version = Number(td.version) || doc.version + 1;
     workspaceIndex = { built: false, building: null, byName: new Map() };
+    invalidateLibsFor(td.uri);
     scheduleDiagnostics(td.uri);
 }
 
@@ -357,6 +363,100 @@ function wordRangeAt(doc, offset) {
     while (end < text.length && isWord(text[end])) end++;
     if (start === end) return null;
     return { start: offsetToPosition(text, start), end: offsetToPosition(text, end), name: text.slice(start, end) };
+}
+
+/* 随附 stdlib 目录：initializationOptions.stdlibDir，或按 mortisec 路径推断 `<repo>/stdlib` */
+function inferStdlibDir() {
+    const configured = initOptions.stdlibDir ? String(initOptions.stdlibDir) : "";
+    if (configured && existsSync(configured)) return configured;
+    if (compilerPath) {
+        const candidate = resolve(dirname(compilerPath), "..", "..", "stdlib");
+        if (existsSync(candidate)) return candidate;
+    }
+    return null;
+}
+
+/* 递归列出一个目录下的 .mortise / .mor（stdlib 用；规模很小，不做深度上限） */
+function listSourceFiles(dir) {
+    const out = [];
+    let entries;
+    try {
+        entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return out;
+    }
+    for (const ent of entries) {
+        const full = join(dir, ent.name);
+        if (ent.isDirectory()) out.push(...listSourceFiles(full));
+        else if (ent.isFile() && [".mortise", ".mor"].includes(extname(ent.name))) out.push(full);
+    }
+    return out;
+}
+
+/* 工作区里「库单元」候选：文本含 `library namespace`（避免把可执行单元也编成 .lib） */
+function collectLibraryCandidateFiles() {
+    const out = [];
+    for (const file of collectWorkspaceFiles()) {
+        try {
+            const text = readFileSync(file, "utf8");
+            if (/^[ \t]*library[ \t]+namespace\b/m.test(text)) out.push(file);
+        } catch {
+            /* 读不到就跳过 */
+        }
+    }
+    return out;
+}
+
+/* 惰性构建库对象缓存：先随附 stdlib，再工作区库单元；后编译的可用前面已建的 --lib 解析依赖 */
+function buildWorkspaceLibs() {
+    if (libCache.built) return Promise.resolve(libCache.args);
+    if (libCache.building) return libCache.building;
+    libCache.building = (async () => {
+        const args = [];
+        if (compilerPath) {
+            const dir = mkdtempSync(join(tmpdir(), "mortise-lsp-libs-"));
+            const sources = [];
+            const stdlib = inferStdlibDir();
+            if (stdlib) sources.push(...listSourceFiles(stdlib));
+            sources.push(...collectLibraryCandidateFiles());
+            let idx = 0;
+            const sourceSet = new Set(sources);
+            for (const file of sources) {
+                const outPath = join(dir, `lib${idx++}.o`);
+                try {
+                    const result = await compilerApi.runObjBuild(compilerPath, file, outPath, args);
+                    if (result.ok) args.push("--lib", outPath);
+                    else log("lib build failed:", file, (result.stderr || result.error || "").trim().split("\n")[0]);
+                } catch (err) {
+                    log("lib build threw:", file, err?.message ?? err);
+                }
+            }
+            libCache = { built: true, building: null, args, dir, sources: sourceSet };
+            log("workspace libs:", args.length / 2, "objects");
+        } else {
+            libCache = { built: true, building: null, args: [], dir: null, sources: new Set() };
+        }
+        return libCache.args;
+    })();
+    return libCache.building;
+}
+
+/* 库源文件被编辑/保存 → 丢弃预编译对象与工作区符号索引，下次诊断/跳转时重建 */
+function invalidateLibsFor(uri) {
+    const file = uriToPath(uri);
+    if (!file) return;
+    if (!libCache.sources || !libCache.sources.has(file)) return;
+    cleanupLibCache();
+    libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
+    workspaceIndex = { built: false, building: null, byName: new Map() };
+    log("lib cache invalidated by:", file);
+}
+
+function cleanupLibCache() {
+    if (libCache.dir) {
+        try { rmSync(libCache.dir, { recursive: true, force: true }); } catch { /* ignore */ }
+        libCache.dir = null;
+    }
 }
 
 /* 工作区 .mortise / .mor 文件扫描（跳过构建产物目录；有数量/大小上限） */
@@ -545,7 +645,7 @@ function handleInitialize(id, params) {
         ? params.workspaceFolders.map((f) => uriToPath(f?.uri)).filter(Boolean)
         : [];
     workspaceFolders = folders;
-    const initOptions = params?.initializationOptions ?? {};
+    initOptions = params?.initializationOptions ?? {};
     const options = {
         configuredPath: initOptions.compilerPath ?? "",
         workspaceFolders: folders,
@@ -577,11 +677,14 @@ function dispatch(message) {
         if (method === "initialize") return handleInitialize(id, message.params);
         if (method === "initialized") { initialized = true; return; }
         if (method === "shutdown") { shuttingDown = true; return respond(id, null); }
-        if (method === "exit") return process.exit(shuttingDown ? 0 : 1);
+        if (method === "exit") { cleanupLibCache(); return process.exit(shuttingDown ? 0 : 1); }
 
         if (method === "textDocument/didOpen") return openDocument(message.params);
         if (method === "textDocument/didChange") return changeDocument(message.params);
-        if (method === "textDocument/didSave") return scheduleDiagnostics(message.params?.textDocument?.uri);
+        if (method === "textDocument/didSave") {
+            invalidateLibsFor(message.params?.textDocument?.uri);
+            return scheduleDiagnostics(message.params?.textDocument?.uri);
+        }
         if (method === "textDocument/didClose") return closeDocument(message.params);
 
         if (method === "textDocument/hover") return handleHover(id, message.params);
@@ -611,5 +714,5 @@ if (typeof process.stdin?.on === "function") {
         },
         (err) => log("protocol error:", err?.message ?? err),
     );
-    process.stdin.on("end", () => process.exit(shuttingDown ? 0 : 1));
+    process.stdin.on("end", () => { cleanupLibCache(); process.exit(shuttingDown ? 0 : 1); });
 }

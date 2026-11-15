@@ -301,7 +301,26 @@ async function runSymbolsJson(compilerPath, file, text, options = {}) {
     return { ok, status: result.error?.code ?? (ok ? 0 : null), symbols, files, error: ok ? null : errText, writeError: false };
 }
 
+/* 把源文件编译成 ET_REL 对象（LSP 用于给工作区库单元/随附 stdlib 预先建 `.lib`，检查时用 --lib 传入） */
+function runObjBuild(compilerPath, file, outPath, extraArgs = [], options = {}) {
+    const { timeout = DEFAULT_TIMEOUT, maxBuffer = DEFAULT_MAX_BUFFER, cwd, signal } = options;
+    const args = ["--obj", String(file), "-o", String(outPath), ...extraArgs.map(String)];
+    return new Promise((resolve) => {
+        execFile(compilerPath, args, { timeout, maxBuffer, cwd, signal, windowsHide: true },
+            (error, stdout, stderr) => {
+                resolve({
+                    ok: !error,
+                    status: error?.code ?? null,
+                    stdout: String(stdout ?? ""),
+                    stderr: String(stderr ?? ""),
+                    error: error ? String(error.message) : null,
+                });
+            });
+    });
+}
+
 module.exports = {
+    runObjBuild,
     runSymbolsJson,
     BINARY_NAME,
     DEFAULT_TIMEOUT,

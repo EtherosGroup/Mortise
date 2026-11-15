@@ -16,7 +16,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -109,6 +109,15 @@ function waitForDiagnostics(client, uri) {
 /* ---------- 主流程 ---------- */
 
 const work = mkdtempSync(join(tmpdir(), "mortise-lsp-"));
+/* 工作区库单元：诊断测试的 import 解析依赖它（server 会把工作区的 library namespace 单元编成 .lib） */
+/* 放到子目录：同目录源码自动并入不会命中它，只有 server 的「工作区库单元预编译」才能解析 */
+mkdirSync(join(work, "lib"));
+writeFileSync(join(work, "lib", "mathlib.mortise"), [
+    "package ws;",
+    "library namespace mlib;",
+    "public s32 twice(s32 x) { return x + x; }",
+    "",
+].join("\n"));
 const badPath = join(work, "bad.mortise");
 const badUri = uriFor(badPath);
 const hoverPath = join(work, "hover.mortise");
@@ -331,6 +340,31 @@ try {
     const hit = crossList.find((loc) => loc.uri === otherUri && loc.range?.start?.line === otherDeclLine);
     if (!hit) fail(`跨文件 definition 未命中 other.mortise（got ${JSON.stringify(crossDef)?.slice(0, 200)}）`);
     notes.push("跨文件 definition OK（工作区符号索引）");
+
+    /* 6c 诊断的 import 解析：工作区库单元 + 随附 stdlib 由 server 预编成 .lib 传入 --lib */
+    const importPath = join(work, "importapp.mortise");
+    const importUri = uriFor(importPath);
+    const importText = ["package ws;", "import ws.mlib::*;", "s32 main() { return twice(2) == 4 ? 0 : 1; }", ""].join("\n");
+    const importWait = waitForDiagnostics(client, importUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: importUri, languageId: "mortise", version: 1, text: importText },
+    });
+    const importDiag = await importWait;
+    const importErrors = (importDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
+    if (importErrors.length) fail(`工作区 import 解析失败（${importErrors.map((d) => d.message).join(" | ")}）`);
+    notes.push("工作区 import 诊断 OK（--lib 预编译）");
+
+    const ioPath = join(work, "ioapp.mortise");
+    const ioUri = uriFor(ioPath);
+    const ioText = ["package ws;", "import mortise.lang.io::*;", "s32 main() { print(\"x\"); return 0; }", ""].join("\n");
+    const ioWait = waitForDiagnostics(client, ioUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ioUri, languageId: "mortise", version: 1, text: ioText },
+    });
+    const ioDiag = await ioWait;
+    const ioErrors = (ioDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
+    if (ioErrors.length) fail(`stdlib import 解析失败（${ioErrors.map((d) => d.message).join(" | ")}）`);
+    notes.push("stdlib import 诊断 OK（随附 stdlib 预编译）");
 
     }
 
