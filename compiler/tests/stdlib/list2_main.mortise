@@ -33,5 +33,18 @@ s32 main() {
     c.sort();
     if (c.get(0) != -1.5 || c.get(1) != 0.5 || c.get(2) != 2.5) return 17;
     if (c.indexOf(0.5) != 1 || c.indexOf(9.0) != -1) return 18;
+
+    /* 扩容：Int64List / FloatList */
+    Int64List gi = new Int64List(1);
+    if (!gi.pushGrow(9000000000) || !gi.pushGrow(-5) || !gi.pushGrow(123456789)) return 19;
+    if (gi.size() != 3 || gi.capacity() < 3) return 20;
+    if (gi.get(0) != 9000000000 || gi.get(2) != 123456789) return 21;
+    gi.reserve(8);
+    if (gi.capacity() != 8 || gi.get(1) != -5) return 22;
+    FloatList gf = new FloatList(1);
+    if (!gf.pushGrow(1.5) || !gf.pushGrow(2.5)) return 23;
+    if (gf.capacity() < 2 || gf.get(0) != 1.5 || gf.get(1) != 2.5) return 24;
+    gf.reserve(4);
+    if (gf.capacity() != 4 || gf.get(1) != 2.5) return 25;
     return 0;
 }
