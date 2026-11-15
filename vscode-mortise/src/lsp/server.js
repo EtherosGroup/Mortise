@@ -1069,6 +1069,34 @@ async function handleCodeAction(id, params) {
     }
     for (const d of diagnostics) {
         const message = String(d?.message ?? "");
+        /* 不可达语句（本地 lint）→ 删除整行（仅单行且括号平衡的语句） */
+        if (d.code === "unreachable-after-jump") {
+            const line = d.range?.start?.line;
+            const lineText = line !== undefined ? docLines[line] ?? "" : "";
+            const trimmed = lineText.trim();
+            const count = (ch) => (lineText.split(ch).length - 1);
+            const balanced = count("{") === count("}") && count("(") === count(")") && count("[") === count("]");
+            if (line !== undefined && trimmed.endsWith(";") && balanced) {
+                const isLast = line >= docLines.length - 1;
+                actions.push({
+                    title: "删除不可达语句",
+                    kind: "quickfix",
+                    diagnostics: [d],
+                    edit: {
+                        changes: {
+                            [uri]: [{
+                                range: {
+                                    start: { line, character: 0 },
+                                    end: isLast ? { line, character: lineText.length } : { line: line + 1, character: 0 },
+                                },
+                                newText: "",
+                            }],
+                        },
+                    },
+                });
+            }
+            continue;
+        }
         /* 未使用 import（`--warnings` 诊断）→ 删除整行 */
         const unusedImport = /unused import '([^']*)'/.exec(message);
         if (unusedImport) {

@@ -272,6 +272,38 @@ try {
     }
     notes.push("hover local var OK（变量 + 类型）");
 
+    /* codeAction 删除不可达语句（本地 lint） */
+    const urPath = join(work, "unreachable.mortise");
+    const urUri = uriFor(urPath);
+    const urText = [
+        "package app;",
+        "s32 f() {",
+        "    return 1;",
+        "    s32 x = 2;",
+        "}",
+        "s32 main() { return f(); }",
+        "",
+    ].join("\n");
+    const urWait = waitForDiagnostics(client, urUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: urUri, languageId: "mortise", version: 1, text: urText },
+    });
+    const urDiag = await urWait;
+    const urWarn = (urDiag.params?.diagnostics ?? []).find((d) => d.code === "unreachable-after-jump");
+    if (!urWarn) fail(`未产生 unreachable-after-jump 诊断（got ${JSON.stringify(urDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const urActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: urUri },
+        range: urWarn.range,
+        context: { diagnostics: [urWarn] },
+    });
+    const urAction = (urActions ?? []).find((a) => String(a.title).includes("删除不可达语句"));
+    if (!urAction) fail("codeAction 未提供删除不可达语句的修复");
+    const urEdit = urAction.edit?.changes?.[urUri]?.[0];
+    if (!urEdit || urEdit.newText !== "" || urEdit.range?.start?.line !== 3 || urEdit.range?.end?.line !== 4) {
+        fail(`删除不可达语句的编辑范围不对（got ${JSON.stringify(urEdit)?.slice(0, 160)}）`);
+    }
+    notes.push("codeAction 删除不可达语句 OK");
+
     /* 5 completion */
     const completion = await client.request("textDocument/completion", {
         textDocument: { uri: hoverUri },
