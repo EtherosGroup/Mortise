@@ -17,4 +17,8 @@
  *                 "container":"","detail":"class A"} ] } */
 char *mc_symbols_json(const struct mc_node *root);
 
+/* `--refs-json`：语义引用（sema 在 `mc_sema_set_refs(1)` 后收集）→ JSON
+ * 每条：name/file/line/col（出现位置，0-based 行列）+ declFile/declLine/declCol（声明位置）+ kind */
+char *mc_refs_json(const struct mc_node *root);
+
 #endif /* MORTISE_SYMBOLS_H */

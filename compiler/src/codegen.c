@@ -489,6 +489,7 @@ static struct mc_node *clone_node(const struct mc_node *n,
     case MCN_MEMBER: case MCN_NS_MEMBER: {
         struct mc_memberx *s = (struct mc_memberx *)n, *d = (struct mc_memberx *)calloc(1, sizeof *d);
         d->base.kind = n->kind; d->name = strdup(s->name);
+        d->name_loc = s->name_loc;
         d->obj = clone_node(s->obj, gparams, gargs);
         return (struct mc_node *)d;
     }

@@ -50,6 +50,8 @@ const documents = new Map();
 const pendingTimers = new Map();
 /* 每文档的 symbols-json 缓存：text 相同则复用（LSP 的 documentSymbol / definition / references / rename） */
 const symbolCache = new Map();
+/* 语义引用缓存（`--refs-json`）：精确定义/引用/重命名用；text 相同则复用 */
+const refsCache = new Map();
 
 let compilerPath = null;
 let compilerArgs = [];
@@ -265,6 +267,7 @@ function closeDocument(params) {
     }
     documents.delete(uri);
     symbolCache.delete(uri);
+    refsCache.delete(uri);
     publishDiagnostics(uri, []);
 }
 
@@ -314,6 +317,63 @@ async function documentSymbolsFor(uri) {
         log("symbols-json failed:", err?.message ?? err);
         return null;
     }
+}
+
+/* 当前文档的语义引用（`--refs-json`；带工作区/标准库 --lib 以解析 import） */
+async function documentRefsFor(uri) {
+    const doc = documents.get(uri);
+    if (!doc || !compilerPath || !doc.filePath) return null;
+    const cached = refsCache.get(uri);
+    if (cached && cached.text === doc.text) return cached.refs;
+    try {
+        const libArgs = await buildWorkspaceLibs();
+        const result = await compilerApi.runRefsJson(compilerPath, doc.filePath, doc.text, {
+            extraArgs: [...compilerArgs, ...libArgs],
+        });
+        const refs = result.ok ? result.refs : [];
+        refsCache.set(uri, { text: doc.text, refs });
+        return refs;
+    } catch (err) {
+        log("refs-json failed:", err?.message ?? err);
+        return null;
+    }
+}
+
+/* 光标落在哪条引用的标识符范围内 */
+function refAtPosition(refs, position) {
+    if (!refs || !position) return null;
+    for (const r of refs) {
+        if (Number(r.line) !== Number(position.line)) continue;
+        const col = Number(r.col) || 0;
+        const len = String(r.name ?? "").length;
+        if (position.character >= col && position.character < col + len) return r;
+    }
+    return null;
+}
+
+function refIdentity(r) {
+    return `${r.declFile}|${r.declLine}|${r.declCol}|${r.name}`;
+}
+
+/* 声明位置的 URI：当前文档用自身 uri，其它源码文件转 file: URI；非源码（.o/.lib）返回 null */
+function refDeclUri(r, doc, uri) {
+    const file = r.declFile ? String(r.declFile) : "";
+    if (!file) return null;
+    if (doc?.filePath && file === doc.filePath) return uri;
+    if (!/\.(mortise|mor)$/.test(file)) return null;
+    return pathToFileURL(file).href;
+}
+
+function refRange(r) {
+    const line = Number(r.line) || 0;
+    const col = Number(r.col) || 0;
+    return { start: { line, character: col }, end: { line, character: col + String(r.name ?? "").length } };
+}
+
+function refDeclRange(r) {
+    const line = Number(r.declLine) || 0;
+    const col = Number(r.declCol) || 0;
+    return { start: { line, character: col }, end: { line, character: col + String(r.name ?? "").length } };
 }
 
 /* 字符偏移 → LSP 位置（行/UTF-16 列） */
@@ -580,6 +640,14 @@ async function handleDefinition(id, params) {
     const offset = positionToOffset(doc.text, params.position);
     const word = wordAtOffset(doc.text, offset);
     if (!word) return respond(id, null);
+    /* 语义引用优先：精确定位到声明（区分同名局部/字段/方法） */
+    const refs = await documentRefsFor(uri);
+    const hitRef = refAtPosition(refs, params.position);
+    if (hitRef) {
+        const declUri = refDeclUri(hitRef, doc, uri);
+        if (declUri) return respond(id, { uri: declUri, range: refDeclRange(hitRef) });
+        /* 声明在 .o/.lib（外部库）：无源码位置 → 回退工作区索引/符号 */
+    }
     const symbols = await documentSymbolsFor(uri);
     if (!symbols) return respond(id, null);
     const localMatches = symbols.filter((s) => s.name === word);
@@ -640,6 +708,16 @@ async function handleReferences(id, params) {
     const offset = positionToOffset(doc.text, params.position);
     const word = wordAtOffset(doc.text, offset);
     if (!word) return respond(id, []);
+    const refs = await documentRefsFor(uri);
+    const hitRef = refAtPosition(refs, params.position);
+    if (hitRef && refDeclUri(hitRef, doc, uri)) {
+        /* 精确模式：只返回当前文档内同一声明身份的引用（跨文件同名不再混淆） */
+        const identity = refIdentity(hitRef);
+        const includeDeclaration = params?.context?.includeDeclaration !== false;
+        const out = (refs ?? []).filter((r) => refIdentity(r) === identity).map((r) => ({ uri, range: refRange(r) }));
+        if (includeDeclaration) out.push({ uri: refDeclUri(hitRef, doc, uri), range: refDeclRange(hitRef) });
+        return respond(id, out);
+    }
     const declarations = await resolveDeclaration(uri, word);
     if (!declarations.length) return respond(id, []);
     const includeDeclaration = params?.context?.includeDeclaration !== false;
@@ -677,6 +755,25 @@ async function handleRename(id, params) {
     const offset = positionToOffset(doc.text, params.position);
     const word = wordAtOffset(doc.text, offset);
     if (!word) return respond(id, null);
+    const refs = await documentRefsFor(uri);
+    const hitRef = refAtPosition(refs, params.position);
+    if (hitRef && refDeclUri(hitRef, doc, uri) === uri) {
+        /* 精确模式：当前文档内同一声明身份的声明 + 引用（同名不同作用域不会被一起改） */
+        const identity = refIdentity(hitRef);
+        const edits = [];
+        const seen = new Set();
+        const addEdit = (range) => {
+            const key = `${range.start.line}:${range.start.character}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            edits.push({ range, newText: newName });
+        };
+        const declUri = refDeclUri(hitRef, doc, uri);
+        if (declUri === uri) addEdit(refDeclRange(hitRef));
+        for (const r of refs ?? []) if (refIdentity(r) === identity) addEdit(refRange(r));
+        if (!edits.length) return respond(id, null);
+        return respond(id, { changes: { [uri]: edits } });
+    }
     const declarations = await resolveDeclaration(uri, word);
     if (!declarations.length) return respond(id, null);
     const changes = {};

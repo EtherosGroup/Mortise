@@ -402,6 +402,54 @@ try {
     if (!changedUris.every((u) => wsChanges[u].every((e) => e.newText === "thrice"))) fail("跨文件 rename 的 newText 不对");
     notes.push(`跨文件 rename OK（${changedUris.length} 个文件）`);
 
+    /* 6e 语义引用（--refs-json）：同名不同作用域（两个类都有字段 v）不能被一起重命名 */
+    const precisePath = join(work, "precise.mortise");
+    const preciseUri = uriFor(precisePath);
+    const preciseText = [
+        "package lsp.precise;",
+        "",
+        "class A { public s32 v; public A(s32 x) { this.v = x; } }",
+        "class B { public s32 v; public B(s32 x) { this.v = x; } }",
+        "",
+        "s32 main() {",
+        "    A a = new A(1);",
+        "    B b = new B(2);",
+        "    return a.v + b.v;",
+        "}",
+        "",
+    ].join("\n");
+    const preciseWait = waitForDiagnostics(client, preciseUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: preciseUri, languageId: "mortise", version: 1, text: preciseText },
+    });
+    await preciseWait.catch(() => null);
+    const preciseLines = preciseText.split("\n");
+    const aLine = preciseLines.findIndex((l) => l.includes("class A "));
+    const bLine = preciseLines.findIndex((l) => l.includes("class B "));
+    const retLine = preciseLines.findIndex((l) => l.includes("return a.v"));
+    const aDotV = preciseLines[retLine].indexOf("a.v") + 2;   /* a.v 的 v 列 */
+    const bDotV = preciseLines[retLine].indexOf("b.v") + 2;
+    const pRename = await client.request("textDocument/rename", {
+        textDocument: { uri: preciseUri },
+        position: { line: retLine, character: aDotV },
+        newName: "w",
+    });
+    const pEdits = pRename?.changes?.[preciseUri] ?? [];
+    const pLines = pEdits.map((e) => e.range.start.line);
+    if (pEdits.length < 2) fail(`精确 rename 编辑数过少（got ${pEdits.length}）`);
+    if (pEdits.some((e) => e.range.start.line === bLine)) fail("精确 rename 误改到另一个类的同名字段");
+    if (pEdits.some((e) => e.range.start.line === retLine && e.range.start.character === bDotV)) fail("精确 rename 误改到 b.v");
+    if (!pLines.includes(aLine) || !pLines.includes(retLine)) fail("精确 rename 未覆盖 A.v 声明/or a.v 使用");
+    notes.push(`精确 rename OK（${pEdits.length} 处，未波及同名 B.v）`);
+
+    const pDef = await client.request("textDocument/definition", {
+        textDocument: { uri: preciseUri },
+        position: { line: retLine, character: aDotV },
+    });
+    const pDefList = Array.isArray(pDef) ? pDef : (pDef ? [pDef] : []);
+    if (!pDefList.some((loc) => loc.range?.start?.line === aLine)) fail("精确 definition 未指向 A.v 声明行");
+    notes.push("精确 definition OK");
+
     }
 
     /* 7 关闭 */

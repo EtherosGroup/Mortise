@@ -9,6 +9,7 @@
  */
 
 #include "symbols.h"
+#include "sema.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -314,5 +315,50 @@ char *mc_symbols_json(const struct mc_node *root)
 
     free(c.files.d);
     free(c.symbols.d);
+    return out.d;
+}
+
+char *mc_refs_json(const struct mc_node *root)
+{
+    (void)root;
+    struct sbuf files = {0}, refs = {0};
+    const char *seen[512];
+    int nseen = 0;
+    int nref = 0;
+    for (const struct mc_ref *r = mc_sema_refs(); r; r = r->next) {
+        for (int i = 0; i < 2; i++) {
+            const char *f = i == 0 ? r->file : r->decl_file;
+            if (!f) continue;
+            int dup = 0;
+            for (int k = 0; k < nseen && !dup; k++)
+                if (strcmp(seen[k], f) == 0) dup = 1;
+            if (dup || nseen >= 512) continue;
+            seen[nseen++] = f;
+            if (nseen > 1) sb_put(&files, ",");
+            sb_json_str(&files, f);
+        }
+        if (nref++ > 0) sb_put(&refs, ",");
+        sb_put(&refs, "{\"name\":");
+        sb_json_str(&refs, r->name);
+        sb_put(&refs, ",\"kind\":");
+        sb_json_str(&refs, r->kind ? r->kind : "unknown");
+        sb_put(&refs, ",\"file\":");
+        sb_json_str(&refs, r->file ? r->file : "");
+        sb_printf(&refs, ",\"line\":%u,\"col\":%u",
+                  r->loc.line > 0 ? r->loc.line - 1 : 0, r->loc.col);
+        sb_put(&refs, ",\"declFile\":");
+        sb_json_str(&refs, r->decl_file ? r->decl_file : "");
+        sb_printf(&refs, ",\"declLine\":%u,\"declCol\":%u",
+                  r->decl_loc.line > 0 ? r->decl_loc.line - 1 : 0, r->decl_loc.col);
+        sb_put(&refs, "}");
+    }
+    struct sbuf out = {0};
+    sb_put(&out, "{\"format\":\"mortise-refs/1\",\"files\":[");
+    if (files.d) sb_put(&out, files.d);
+    sb_put(&out, "],\"refs\":[");
+    if (refs.d) sb_put(&out, refs.d);
+    sb_put(&out, "]}\n");
+    free(files.d);
+    free(refs.d);
     return out.d;
 }

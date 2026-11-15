@@ -1107,6 +1107,14 @@ test-cli: $(BIN)
 	    && python3 -c 'import json; d=json.load(open("build/sym/ab.json")); assert len(d["files"])==2, d["files"]; assert any(s["name"]=="other" for s in d["symbols"])' \
 	    && echo "PASS(cli): --symbols-json 多文件 files/symbols 归属正确" \
 	    || { echo "FAIL(cli): --symbols-json 多文件输出不符"; fail=1; }; \
+	# ---- --refs-json（第 562 轮：LSP 语义引用） ---- \
+	  mkdir -p build/refs; \
+	  printf 'package t.refs;\nclass A { public s32 f; public A(s32 v) { this.f = v; } public s32 get() { return this.f; } }\ns32 helper(s32 x) { return x + 1; }\ns32 main() { s32 local = 3; A a = new A(local); return a.f + helper(local) + a.get(); }\n' > build/refs/a.mortise; \
+	  $(BIN) --refs-json build/refs/a.mortise > build/refs/a.json \
+	    || { echo "FAIL(cli): --refs-json 运行失败"; fail=1; }; \
+	  python3 -c 'import json; d=json.load(open("build/refs/a.json")); rs=d["refs"]; need=[("var","local"),("param","x"),("field","f"),("function","helper"),("class","A"),("method","get")]; have=[(r["kind"],r["name"]) for r in rs]; missing=[k for k in need if k not in have]; assert not missing, missing; assert all("declLine" in r and "declCol" in r and "file" in r for r in rs); assert d["format"]=="mortise-refs/1"' \
+	    && echo "PASS(cli): --refs-json 输出变量/字段/方法/函数/类的引用与声明位置" \
+	    || { echo "FAIL(cli): --refs-json 输出结构不符"; fail=1; }; \
 	# ---- DWARF in --obj / --shared（第 556 轮） ---- \
 	  $(BIN) --obj -g build/dbg/app.mortise -o build/dbg/app.o \
 	    || { echo "FAIL(cli): --obj -g 编译失败"; fail=1; }; \

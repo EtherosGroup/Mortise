@@ -87,7 +87,9 @@ language-servers = ["mortise-lsp"]
 - `documentSymbol` 只作用于当前文档（符号来自 `mortisec --symbols-json` 的单文件快照）；
   `definition` / `references` / `rename` 会额外查工作区符号索引（只解析语法、按文件缓存；`didChange` 后失效重建，
   定义未命中时还会重建一次以覆盖运行期新建的工作区文件）；
-- 精确作用域（同名局部变量/字段）仍按词法近似，批量重命名前请查看预览；
+- `definition` / `references` / `rename` 优先使用编译器语义引用（`mortisec --refs-json`）：**当前文档内**能区分同名局部变量/字段/方法，
+  不会被词法近似误伤；声明落在外部 `.lib`（如随附 stdlib 的导入符号）时没有源码位置，回退到工作区索引/词法扫描；
+- 精确模式只覆盖当前文档；跨文件重命名在回退路径下仍是词法近似，批量重命名前请查看预览；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
 

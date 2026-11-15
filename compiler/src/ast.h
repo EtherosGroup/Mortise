@@ -228,6 +228,18 @@ struct mc_instance {
     struct mc_type *type;
 };
 
+/* 语义引用（`--refs-json`，LSP 精确定义/引用/重命名用）：
+ * 每个被解析成功的标识符出现位置 + 它的声明位置（文件可跨 .lib 提供的声明） */
+struct mc_ref {
+    char *name;
+    const char *file;          /* 出现位置所在文件 */
+    mc_src_loc loc;            /* 出现位置（行 1-based，列 0-based，与编译器诊断一致） */
+    const char *decl_file;     /* 声明所在文件（外部库为库路径） */
+    mc_src_loc decl_loc;       /* 声明位置 */
+    const char *kind;          /* var / param / field / method / function / class / interface / enum / enumConstant */
+    struct mc_ref *next;
+};
+
 /* ---- 语句 ---- */
 struct mc_block   { struct mc_node base; struct mc_node *body; };     /* body 为语句链 */
 struct mc_stmtexpr { struct mc_node base; struct mc_node *expr; };
@@ -252,7 +264,7 @@ struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
                      /* sema 解析结果（命名空间感知）：顶层函数/类被解析到的声明节点与发射符号名
                       * codegen 用它取代"按名字在 g_root 里线性查找"（同名函数存在于不同命名空间时会找错） */
                      const struct mc_node *resolved_decl; };
-struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; };
+struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; mc_src_loc name_loc; };
 struct mc_index    { struct mc_node base; struct mc_node *obj, *idx; };
 struct mc_new      { struct mc_node base; struct mc_node *type, *args; };
 struct mc_ternary  { struct mc_node base; struct mc_node *cond, *a, *b; };

@@ -1090,11 +1090,11 @@ static struct mc_node *parse_postfix(struct mc_parser *p)
         if (pcur(p, 0, OP_DOT)) {
             adv(p); const mc_token *nm = expect_ident(p);
             struct mc_memberx *m = (struct mc_memberx *)mk(MCN_MEMBER, e ? e->loc : (mc_src_loc){0,0});
-            m->obj = e; if (nm) m->name = strdupz(nm); e = (struct mc_node *)m;
+            m->obj = e; if (nm) { m->name = strdupz(nm); m->name_loc = nm->loc; } e = (struct mc_node *)m;
         } else if (pcur(p, 0, OP_DCOLON)) {
             adv(p); const mc_token *nm = expect_ident(p);
             struct mc_memberx *m = (struct mc_memberx *)mk(MCN_NS_MEMBER, e ? e->loc : (mc_src_loc){0,0});
-            m->obj = e; if (nm) m->name = strdupz(nm); e = (struct mc_node *)m;
+            m->obj = e; if (nm) { m->name = strdupz(nm); m->name_loc = nm->loc; } e = (struct mc_node *)m;
         } else if (pcur(p, 0, OP_LBRACK)) {
             adv(p);
             struct mc_index *x = (struct mc_index *)mk(MCN_INDEX, e ? e->loc : (mc_src_loc){0,0});

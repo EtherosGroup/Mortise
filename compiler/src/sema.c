@@ -148,6 +148,44 @@ struct mc_sema {
     int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
 };
 
+/* ---------- 语义引用收集（`--refs-json`） ---------- */
+static int g_collect_refs = 0;
+static struct mc_ref *g_refs = NULL;
+
+void mc_sema_set_refs(int on) { g_collect_refs = on; }
+const struct mc_ref *mc_sema_refs(void) { return g_refs; }
+
+void mc_sema_free_refs(void)
+{
+    while (g_refs) {
+        struct mc_ref *r = g_refs;
+        g_refs = r->next;
+        free(r->name);
+        free(r);
+    }
+}
+
+static void sema_add_ref_name(struct mc_sema *s, const char *name, mc_src_loc loc,
+                              mc_src_loc decl_loc, const char *decl_file, const char *kind)
+{
+    if (!g_collect_refs || !name || !*name || loc.line == 0) return;
+    const char *file = (s->uctx && s->uctx->file) ? s->uctx->file : NULL;
+    for (struct mc_ref *r = g_refs; r; r = r->next)   /* 同一位置只记一次（读/写路径可能重复） */
+        if (r->loc.line == loc.line && r->loc.col == loc.col && strcmp(r->name, name) == 0) return;
+    struct mc_ref *r = (struct mc_ref *)calloc(1, sizeof *r);
+    if (!r) return;
+    r->name = strdup(name);
+    r->file = file;
+    r->loc = loc;
+    r->decl_file = decl_file;
+    r->decl_loc = decl_loc;
+    r->kind = kind;
+    r->next = g_refs;
+    g_refs = r;
+}
+
+
+
 static struct nsrec *find_nsrec(struct mc_sema *s, const char *name)
 {
     for (struct nsrec *r = s->namespaces; r; r = r->next)
@@ -1945,6 +1983,9 @@ static void check_read(struct mc_sema *s, struct mc_node *n)
             if (sym->state == VS_MOVED) sema_err(s, n->loc, "use of moved value '%s'", id->name);
             else if (sym->state == VS_UNINIT)
                 sema_err(s, n->loc, "use of possibly-uninitialized value '%s'", id->name);
+            sema_add_ref_name(s, id->name, n->loc, sym->decl_loc,
+                              (s->uctx && s->uctx->file) ? s->uctx->file : NULL,
+                              sym->is_param ? "param" : "var");
         }
     }
 }
@@ -2581,6 +2622,9 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                 sema_err(s, n->loc, "cannot assign to '%s' while borrowed", id->name);
             if (sym->state == VS_MOVED || sym->state == VS_UNINIT) sym->state = VS_ALIVE;   /* 赋值 = 初始化 */
             clear_moved_subtree(s, id->name);                       /* 该变量之下的 place 全部重新初始化 */
+            sema_add_ref_name(s, id->name, n->loc, sym->decl_loc,
+                              (s->uctx && s->uctx->file) ? s->uctx->file : NULL,
+                              sym->is_param ? "param" : "var");
             return sym->type;
         }
         case MCN_MEMBER: {
@@ -2594,6 +2638,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                         sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec->name, m->name);
                         return NULL;
                     }
+                    sema_add_ref_name(s, m->name, m->name_loc, kc->base.loc,
+                                      ec->base.src_file, "enumConstant");
                     return mk_primary(ec->name);          /* 常量的类型就是该枚举 */
                 }
             }
@@ -2633,6 +2679,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                                         "(the temporary is destroyed right after this read); "
                                         "bind it to a variable first",
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
+                sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field");
                 return ft;
             }
         }
@@ -2724,7 +2771,13 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
             }
             /* 盖章：这个类型指向的**类声明**（codegen 用它取代「按源码名猜测」，见 ast.h）
              * 泛型用法也盖章，但 codegen 的 class_type_name 对泛型仍走 mangle_type（键=name+实参） */
-            if (cs && cs->kind == SYM_CLASS) t->resolved = (const struct mc_class *)cs->node;
+            if (cs && cs->kind == SYM_CLASS) {
+                t->resolved = (const struct mc_class *)cs->node;
+                const struct mc_class *rc = (const struct mc_class *)cs->node;
+                const char *rkind = (rc->ckind == MCK_INTERFACE) ? "interface"
+                                  : (rc->ckind == MCK_ENUM) ? "enum" : "class";
+                sema_add_ref_name(s, t->name, t->base.loc, rc->base.loc, rc->base.src_file, rkind);
+            }
             if (!cs || cs->kind != SYM_CLASS) {
                 if (cs || vis_hidden(s, t->name))
                     sema_err(s, t->base.loc, "type '%s' is not visible in this file%s",
@@ -3063,6 +3116,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 check_call_args(s, cparams, c->args, c->fn->loc, NULL, NULL);
             }
             c->resolved_decl = sym->node;      /* codegen：构造调用（发射该类的符号名） */
+            sema_add_ref_name(s, id->name, fn->loc, cc->base.loc, cc->base.src_file, "class");
             /* 构造调用表达式的类型必须带**类身份**：否则 `beta::Item b = alpha::Item(3);`
              * 会因为两侧源码名都是 Item 而被判为兼容（H5） */
             struct mc_type *rt = mk_primary(id->name);
@@ -3072,6 +3126,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", id->name); return NULL; }
         ret = sym->type; params = sym->params;
         c->resolved_decl = sym->node;          /* codegen：用解析出的声明（而非按名字猜） */
+        sema_add_ref_name(s, id->name, fn->loc, sym->node->loc, sym->node->src_file, "function");
     } else if (fn->kind == MCN_MEMBER) {
         struct mc_memberx *m = (struct mc_memberx *)fn;
         /* 规范 13.2 / §7.7：`ns.f(...)` 点号形式 —— 对象是**命名空间名**（局部/全局没有同名值）时
@@ -3088,6 +3143,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                     }
                     check_call_args(s, fs->params, c->args, fn->loc, NULL, NULL);
                     c->resolved_decl = fs->node;
+                    sema_add_ref_name(s, m->name, m->name_loc, fs->node->loc, fs->node->src_file, "function");
                     return fs->type;
                 }
             }
@@ -3115,6 +3171,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
+        sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "method");
         /* 规范 10.2：`final T&` 是只读借用 —— 被调方法若可能修改接收者则拒绝（复核 S8：
          * 此前只拦了直接写字段，`f.setX(99)` 这样的调用仍能改） */
         if (m->obj && m->obj->kind == MCN_IDENT) {
@@ -3257,6 +3314,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 check_call_args(s, cparams, c->args, fn->loc, NULL, NULL);
             }
             c->resolved_decl = sym->node;
+            sema_add_ref_name(s, nm->name, fn->loc, cc->base.loc, cc->base.src_file, "class");
             struct mc_type *rt2 = mk_primary(nm->name);
             rt2->resolved = cc;
             return rt2;
@@ -3264,6 +3322,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", nm->name); return NULL; }
         ret = sym->type; params = sym->params;
         c->resolved_decl = sym->node;
+        sema_add_ref_name(s, nm->name, fn->loc, sym->node->loc, sym->node->src_file, "function");
     } else if (fn->kind == MCN_SUPER) {
         /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。只允许出现在构造器里 */
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
@@ -3605,6 +3664,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                         sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec2->name, m->name);
                         return NULL;
                     }
+                    sema_add_ref_name(s, m->name, m->name_loc, kc2->base.loc,
+                                      ec2->base.src_file, "enumConstant");
                     return mk_primary(ec2->name);
                 }
             }
@@ -3656,6 +3717,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                                         "(the temporary is destroyed right after this read); "
                                         "bind it to a variable first",
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
+                sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field");
                 return ft;
             }
         }
@@ -3682,6 +3744,13 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (sym->kind == SYM_CLASS) {
                 sema_err(s, n->loc, "'%s::%s' is not a value", qns, m->name);
                 return NULL;
+            }
+            {
+                const char *kind = (sym->kind == SYM_FUNC) ? "function"
+                                 : (sym->kind == SYM_VAR) ? "var" : "unknown";
+                mc_src_loc dl = sym->node ? sym->node->loc : sym->decl_loc;
+                const char *df = sym->node ? sym->node->src_file : NULL;
+                sema_add_ref_name(s, m->name, m->name_loc, dl, df, kind);
             }
             return sym->type;
         }
@@ -4465,6 +4534,7 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
                      pa->name ? pa->name : "?");
         struct mc_sym *sym = new_sym(SYM_VAR, pa->name);
         sym->is_param = 1;
+        sym->decl_loc = pa->base.loc;
         /* 变参形参（规范 6.4）在函数体里就是 `T[]`（借用视图，由调用方在调用返回后释放） */
         sym->type = pa->varargs ? mk_array(pa->type) : pa->type;
         sym->owns = !pa->varargs && is_owning_type(s, pa->type);
@@ -5790,6 +5860,7 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
 /* ---------- 入口 ---------- */
 int mc_sema_check(const struct mc_node *root)
 {
+    if (g_collect_refs) mc_sema_free_refs();
     struct mc_sema s = {0};
     s.root = root;
     struct mc_scope global = {0};

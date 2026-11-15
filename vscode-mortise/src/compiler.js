@@ -319,8 +319,55 @@ function runObjBuild(compilerPath, file, outPath, extraArgs = [], options = {}) 
     });
 }
 
+/* 用内存文本跑一次 `--refs-json`（LSP 精确定义/引用/重命名用；允许语义错误、返回已解析引用） */
+async function runRefsJson(compilerPath, file, text, options = {}) {
+    const {
+        seq = ++tempSeq,
+        extraArgs = [],
+        timeout = DEFAULT_TIMEOUT,
+        maxBuffer = DEFAULT_MAX_BUFFER,
+        cwd,
+        signal,
+    } = options;
+    let tempPath = null;
+    try {
+        tempPath = tempCheckPath(file, seq);
+        writeFileSync(tempPath, String(text ?? ""), "utf8");
+    } catch (err) {
+        try { if (tempPath) unlinkSync(tempPath); } catch { /* ignore */ }
+        return { ok: false, refs: [], files: [], error: `写临时文件失败：${err?.message ?? err}`, writeError: true };
+    }
+    const args = ["--refs-json", tempPath, ...extraArgs.map(String)];
+    let result;
+    try {
+        result = await new Promise((resolve) => {
+            execFile(compilerPath, args, { timeout, maxBuffer, cwd, signal, windowsHide: true },
+                (error, stdout, stderr) => resolve({
+                    error,
+                    stdout: String(stdout ?? ""),
+                    stderr: String(stderr ?? ""),
+                }));
+        });
+    } finally {
+        try { unlinkSync(tempPath); } catch { /* ignore */ }
+    }
+    let parsed = null;
+    if (result.stdout) {
+        try {
+            parsed = JSON.parse(replaceTempPath(result.stdout, tempPath, String(file)));
+        } catch {
+            parsed = null;
+        }
+    }
+    const refs = Array.isArray(parsed?.refs) ? parsed.refs : [];
+    const files = Array.isArray(parsed?.files) ? parsed.files : [];
+    const errText = result.stderr.trim().split(/\r?\n/)[0] || result.error?.message || "";
+    return { ok: parsed !== null, refs, files, error: parsed !== null ? null : errText };
+}
+
 module.exports = {
     runObjBuild,
+    runRefsJson,
     runSymbolsJson,
     BINARY_NAME,
     DEFAULT_TIMEOUT,

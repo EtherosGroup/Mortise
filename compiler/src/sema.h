@@ -19,6 +19,11 @@
  * 错误逐条打印到 stderr（含 行:列 与描述） */
 /* 语言警告（默认关闭；`--warnings` 打开）：不影响退出码 */
 void mc_sema_set_warnings(int on);
+
+/* 语义引用收集（`--refs-json`）：关闭时零开销；开启后记录解析成功的标识符出现位置 → 声明位置 */
+void mc_sema_set_refs(int on);
+const struct mc_ref *mc_sema_refs(void);
+void mc_sema_free_refs(void);
 int mc_sema_check(const struct mc_node *root);
 
 /* 文件词干（与文件局部符号的前缀同规则，见 sema.c 的 mc_file_stem）
