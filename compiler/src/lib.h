@@ -30,6 +30,8 @@ int mc_lib_count(void);
 /* 第 i 个库的外部声明链（mc_class / mc_method，均 is_external=1）与规范路径
  * 每个库的链独立（互不串接），调用方按 lib_count 遍历 */
 struct mc_node *mc_lib_decls_of(int i);
+/* 库导出的枚举关联数据初始化函数符号（`eninit` 行；无则 NULL）。应用单元在入口调用它 */
+const char *mc_lib_enum_init_sym(int i);
 const char *mc_lib_path_of(int i);
 
 /* 第 i 个库的依赖清单（元数据 `dep` 行，不含 `runtime`）：调用方据此**传递加载**依赖的库

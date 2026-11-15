@@ -1578,6 +1578,54 @@ static void emit_bounds_check(struct buf *b, int is_signed)
 static int g_library_mode = 0;
 void mc_codegen_set_library(int on) { g_library_mode = on; }
 
+/* 库单元身份路径（各顶层声明共同的 `pkg.ns`，与 `.mortise` 的 `path` 行同规则）
+ * 用于给库的枚举初始化函数生成**跨库唯一**的全局符号（多个库同名 `__enum_init` 会链接冲突） */
+static int lib_identity_path(const struct mc_node *root, char *out, size_t n)
+{
+    const char *fpkg = NULL, *fns = NULL;
+    char pkg_fb[512] = {0}, ns_fb[256] = {0};
+    for (const struct mc_node *x = root; x; x = x->next) {
+        const char *p = NULL, *q = NULL;
+        if (x->kind == MCN_CLASS) { p = ((struct mc_class *)x)->decl_pkg; q = ((struct mc_class *)x)->decl_ns; }
+        else if (x->kind == MCN_METHOD) { p = ((struct mc_member *)x)->decl_pkg; q = ((struct mc_member *)x)->decl_ns; }
+        else if (x->kind == MCN_ANNOT_DECL) { p = ((struct mc_annot_decl *)x)->decl_pkg; q = ((struct mc_annot_decl *)x)->decl_ns; }
+        else if (x->kind == MCN_PACKAGE) {
+            if (!pkg_fb[0]) {
+                const struct mc_lexpath *lp = (const struct mc_lexpath *)x;
+                size_t off = 0;
+                for (int i = 0; i < lp->nsegs && off + 2 < sizeof pkg_fb; i++)
+                    off += (size_t)snprintf(pkg_fb + off, sizeof pkg_fb - off, "%s%s",
+                                            i ? "." : "", lp->segs[i]);
+            }
+            continue;
+        } else if (x->kind == MCN_NAMESPACE || x->kind == MCN_LIBRARY) {
+            if (!ns_fb[0]) {
+                const char *nm = (x->kind == MCN_NAMESPACE)
+                               ? ((const struct mc_ident *)x)->name
+                               : (((const struct mc_lexpath *)x)->nsegs > 0
+                                  ? ((const struct mc_lexpath *)x)->segs[0] : NULL);
+                if (nm) snprintf(ns_fb, sizeof ns_fb, "%s", nm);
+            }
+            continue;
+        } else continue;
+        if (q && !fns) { fns = q; fpkg = p; }
+    }
+    if (fns) snprintf(out, n, "%s%s%s", fpkg ? fpkg : "", fpkg ? "." : "", fns);
+    else if (ns_fb[0]) snprintf(out, n, "%s%s%s", pkg_fb[0] ? pkg_fb : "",
+                                pkg_fb[0] ? "." : "", ns_fb);
+    else out[0] = 0;
+    return out[0] != 0;
+}
+
+static void lib_enum_init_symbol(const struct mc_node *root, char *out, size_t n)
+{
+    char path[600];
+    if (lib_identity_path(root, path, sizeof path)) {
+        for (char *p = path; *p; p++) if (*p == '.') *p = '$';
+        snprintf(out, n, "%s$enum_init", path);
+    } else snprintf(out, n, "__lib_enum_init");
+}
+
 /* 正在生成某个 `from <T> v {...}` 体内码时的本类名（供 `construct ...` 简写使用） */
 static const char *g_conv_from_cls = NULL;
 
@@ -6519,6 +6567,12 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
     /* 记录构建该库时的**码生选项**（P2）：消费侧据此做一致性校验，
      * 避免「同名不同实现」（例如 --bounds-check 生成的实例与未生成的混链） */
     if (g_bounds_check) meta_emit_line(b, "cgopt bounds-check");
+    if (g_has_enum_data && g_library_mode) {
+        char initsym[620];
+        lib_enum_init_symbol(root, initsym, sizeof initsym);
+        snprintf(line, sizeof line, "eninit %s", initsym);
+        meta_emit_line(b, line);
+    }
     /* path / unit：semA 把库的规范路径记在 unit 上下文里。codegen 侧从声明信息重建：
      * path = 各声明共同的 pkg.ns；unit = 源文件名 */
     {
@@ -6757,7 +6811,13 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     if (!g_library_mode) {
         braw(b, ".global _start\n");
         braw(b, "_start:\n");
-        if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 关联数据常量单例的初始化 */
+        if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 本单元关联数据常量单例的初始化 */
+        /* 已加载库导出的枚举关联数据初始化（元数据 `eninit` 行）：库内单例由库对象定义，
+         * 但初始化函数必须由**可执行单元**在入口调用（库没有 `_start`） */
+        for (int li = 0; li < mc_lib_count(); li++) {
+            const char *es = mc_lib_enum_init_sym(li);
+            if (es && es[0]) bfmt(b, "    call %s\n", es);
+        }
         /* Linux 进程入口的栈顶是 argc，紧跟 argv[0..] 与 NULL 终止项；`main(char** args)` 收 argv
          * 放在 __enum_init 之后（调用会破坏 rdi）。规范未定义宿主行为，Tenon 侧由 loader 提供 */
         braw(b, "    lea rdi, [rsp + 8]\n");
@@ -6777,17 +6837,15 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             }
         if (entry_void) braw(b, "    xor eax, eax\n");  /* void main：退出码约定为 0 */
         braw(b, "    hlt\n");
-    } else if (g_has_enum_data) {
-        /* 库单元的枚举关联数据单例没有初始化者（原本由 _start 调 __enum_init）→ sema 已拒绝，
-         * 这里再兜一层：宁可硬报错，也不发射"数据永远为 0"的静态单例 */
-        fprintf(stderr, "codegen error: library unit with enum associated-data constants is not supported yet\n");
-        g_cg_error = 1;
     }
     /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段
      * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识。） */
     if (g_has_enum_data) {
-        braw(b, ".global __enum_init\n");
-        braw(b, "__enum_init:\n");
+        char initsym[620];
+        if (g_library_mode) lib_enum_init_symbol(g_root, initsym, sizeof initsym);
+        else snprintf(initsym, sizeof initsym, "__enum_init");
+        bfmt(b, ".global %s\n", initsym);
+        bfmt(b, "%s:\n", initsym);
         braw(b, "    push rbp\n    mov rbp, rsp\n");
         for (const struct mc_node *n = g_root; n; n = n->next) {
             if (n->kind != MCN_CLASS) continue;

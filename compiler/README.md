@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1358 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1359 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -484,7 +484,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1644 个输入，含汇编器与库元数据路径）、
+目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1642 个输入，含汇编器与库元数据路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 
@@ -577,8 +577,8 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 - **库（规范 15.4）**：**阶段 1**（`--obj` 产出 ET_REL + `.mortise` 元数据）、**阶段 2**
   （`--lib` / `--libdir` / `--syslibdir` 消费元数据 + 源码优先自动并入 + 跨 `.lib` 继承 / 实现接口 / 注解 /
   枚举 / 依赖传递 / 泛型实例复用）、**阶段 3**（`--shared` 产出 ET_DYN）均已实现（`make test-lib*`）。
-  剩余：**运行期动态绑定**不在本仓库（Tenon loader）；**包版本钉定**未实现；**含枚举关联数据常量的库单元
-  明确报错**（单例初始化原本由入口点 `__enum_init` 负责，`lib_enum_data_err` + `test-cli`）。
+  剩余：**运行期动态绑定**不在本仓库（Tenon loader）；**包版本钉定**未实现。**含枚举关联数据常量的库单元**已支持
+  （第 569 轮：库发射唯一 `eninit` 初始化函数 + 元数据 `eninit` 行，应用入口调用；`test-cli` 覆盖）。
   库声明只有 `library namespace <名>;` 一种形式（同 namespace 的所有文件必须统一为 library）。
 - **复制类型（`copy class`，规范 10.4）**：按值拷贝（形参/返回含），字段按成员**逐位浅拷贝**、无析构，
   不得含拥有类 / 数组字段；存入字段/元素的对象块由容器释放（`copy_class_field_own` / `copy_class_elem_loop`）。

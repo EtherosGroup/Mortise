@@ -36,6 +36,7 @@ struct mc_lib {
     struct impl_pending *pending_impls;  /* 本库内解析不到的 impl（接口在依赖库里），待全库加载后补 */
     int direct;         /* 本次编译**直接**使用（--lib / 自动发现）；依赖递归加载的为 0 */
     int bounds_check;   /* `.mortise` 的 `cgopt bounds-check`（构建该库时的码生选项） */
+    char *enum_init;    /* `eninit` 行：库内枚举关联数据单例的初始化函数符号（可空） */
     struct mc_lib *next;
 };
 
@@ -55,6 +56,13 @@ struct mc_node *mc_lib_decls_of(int i)
 {
     for (struct mc_lib *l = g_libs; l; l = l->next, i--)
         if (i == 0) return l->decls;
+    return NULL;
+}
+
+const char *mc_lib_enum_init_sym(int i)
+{
+    for (struct mc_lib *l = g_libs; l; l = l->next, i--)
+        if (i == 0) return l->enum_init;
     return NULL;
 }
 
@@ -375,6 +383,10 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 snprintf(errbuf, errlen, "malformed MORTISE header (unexpected extra field)");
                 return -1;
             }
+        } else if (strcmp(cmd, "eninit") == 0) {
+            char *sym = next_tok(&q);
+            if (!sym) { snprintf(errbuf, errlen, "malformed 'eninit' line"); return -1; }
+            l->enum_init = strdup(sym);
         } else if (strcmp(cmd, "cgopt") == 0) {
             /* 构建该库时的**码生选项**（P2）。未知选项静默忽略：元数据是向后兼容的
              * 文本格式（新编译器写入、旧读取器跳过），与未知行同一规则 */

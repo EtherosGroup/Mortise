@@ -962,8 +962,6 @@ test-cli: $(BIN)
 	  $(BIN) --emit tests/codegen/varargs.mortise -o /nonexistent/x.s >/dev/null 2>&1; gotw2=$$?; \
 	  [ "$$gotw2" = "1" ] && echo "PASS(cli): --emit 输出不可写 → exit 1（不段错误）" \
 	    || { echo "FAIL(cli): --emit 不可写 exit $$gotw2"; fail=1; }; \
-	$(BIN) --obj tests/codegen/lib_enum_data_err.mortise -o build/lib_enum.o 2>&1 | grep -q 'library unit with enum associated-data' \
-	  && echo "PASS(cli): 库单元带枚举关联数据 → 明确报错（不发射数据恒 0 的单例）" || { echo "FAIL(cli): 库单元枚举关联数据未报错"; fail=1; }; \
 	printf 'package a;\ns32 x = "abc;\n' > build/cli_lexbad.mortise; \
 	$(BIN) --parse build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
 	  && echo "PASS(cli): --parse 遇词法错误 → lex error 前缀" || { echo "FAIL(cli): 词法错误前缀缺失"; fail=1; }; \
@@ -1131,6 +1129,21 @@ test-cli: $(BIN)
 	  python3 -c 'import json; d=json.load(open("build/tok/a.json")); ts=d["tokens"]; ks=[t["kind"] for t in ts]; assert d["format"]=="mortise-tokens/1"; assert "keyword" in ks and "ident" in ks and "punct" in ks and "int" in ks, sorted(set(ks)); assert any(t["text"]=="class" for t in ts) and any(t["text"]=="A" for t in ts); assert all("line" in t and "col" in t and "len" in t for t in ts)' \
 	    && echo "PASS(cli): --tokens-json 输出词法 token（kind/位置/长度）" \
 	    || { echo "FAIL(cli): --tokens-json 输出结构不符"; fail=1; }; \
+	# ---- 库内枚举关联数据常量（第 569 轮：库导出 eninit，应用入口调用） ---- \
+	  mkdir -p build/libenum; \
+	  printf 'package dl;\nlibrary namespace en;\npublic enum Res {\n    public char[] msg;\n    public s32 code;\n    Res(char[] m, s32 c) { this.msg = m; this.code = c; }\n    Ok = 0,\n    Err("boom", 42),\n}\npublic s32 libCode() { return Res.Err.code; }\n' > build/libenum/lib.mortise; \
+	  printf 'package app;\nimport dl.en::Res;\ns32 main() {\n    if (Res.Err.code != 42) return 1;\n    if (Res.Err.msg[0] != 98) return 2;\n    if (Res.Ok == Res.Err) return 3;\n    return 0;\n}\n' > build/libenum/app.mortise; \
+	  $(BIN) --obj build/libenum/lib.mortise -o build/libenum/lib.o \
+	    || { echo "FAIL(cli): 库内枚举关联数据编译失败"; fail=1; }; \
+	  readelf -p .mortise build/libenum/lib.o 2>/dev/null | grep -q 'eninit ' \
+	    && echo "PASS(cli): 库元数据携带枚举初始化符号（eninit）" \
+	    || { echo "FAIL(cli): 库元数据缺 eninit"; fail=1; }; \
+	  $(BIN) --obj --lib build/libenum/lib.o build/libenum/app.mortise -o build/libenum/app.o \
+	    && ld -e _start -o build/libenum/app.elf build/libenum/app.o build/libenum/lib.o 2>/dev/null \
+	    || { echo "FAIL(cli): 库内枚举关联数据链接失败"; fail=1; }; \
+	  chmod +x build/libenum/app.elf 2>/dev/null; ./build/libenum/app.elf; gotle=$$?; \
+	  [ "$$gotle" = "0" ] && echo "PASS(cli): 库内枚举关联数据常量在入口初始化后可读（exit 0）" \
+	    || { echo "FAIL(cli): 库内枚举关联数据运行 exit $$gotle（期望 0）"; fail=1; }; \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \
