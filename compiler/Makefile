@@ -1214,6 +1214,22 @@ test-cli: $(BIN)
 	  chmod +x build/cast/ok.elf 2>/dev/null; ./build/cast/ok.elf; gotc=$$?; \
 	  [ "$$gotc" = "0" ] && echo "PASS(cli): 类/引用显式转换（向上+向下）可运行" \
 	    || { echo "FAIL(cli): 类转换运行 exit $$gotc（期望 0）"; fail=1; }; \
+	# ---- 未使用私有成员/文件局部函数警告 + --warnings-as-errors（第 577 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package t.warn;\nclass C {\n    private s32 unusedField;\n    public s32 v;\n    public C() { this.v = 0; }\n    private s32 unusedMethod() { return 1; }\n    public s32 used() { return this.v; }\n}\ns32 unusedHelper() { return 3; }\ns32 main() { C c = new C(); return c.used(); }\n' > build/warn/w.mortise; \
+	  $(BIN) --check build/warn/w.mortise 2>&1 | grep -q 'warning:' \
+	    && { echo "FAIL(cli): 默认输出不应有警告"; fail=1; } \
+	    || echo "PASS(cli): 默认不输出新警告（--warnings 关闭）"; \
+	  $(BIN) --warnings --check build/warn/w.mortise > build/warn/w.out 2>&1; \
+	  if grep -q "private field 'C.unusedField' is never used" build/warn/w.out \
+	     && grep -q "private method 'C.unusedMethod' is never used" build/warn/w.out \
+	     && grep -q "function 'unusedHelper' is never used" build/warn/w.out; then \
+	    echo "PASS(cli): --warnings 报未使用私有字段/私有方法/文件局部函数"; \
+	  else echo "FAIL(cli): 新警告缺失"; fail=1; fi; \
+	  $(BIN) --warnings-as-errors --check build/warn/w.mortise > /dev/null 2>&1; gotwae=$$?; \
+	  [ "$$gotwae" = "1" ] && echo "PASS(cli): --warnings-as-errors 警告转错误（exit 1）" \
+	    || { echo "FAIL(cli): --warnings-as-errors exit $$gotwae（期望 1）"; fail=1; }; \
+	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \

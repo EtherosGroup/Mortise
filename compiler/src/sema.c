@@ -50,10 +50,15 @@ static int g_warnings = 0;
 void mc_sema_set_warnings(int on) { g_warnings = on; }
 
 /* 警告：stderr、不影响 errors/退出码；默认关闭（`--warnings`） */
+static int g_warn_count = 0;
+
+int mc_sema_warning_count(void) { return g_warn_count; }
+
 static void sema_warn(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
 {
     (void)s;
     if (!g_warnings) return;
+    g_warn_count++;
     fprintf(stderr, "warning: line %d col %d: ", loc.line, loc.col);
     va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
     fputc('\n', stderr);
@@ -2831,6 +2836,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                                         "bind it to a variable first",
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
                 sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field");
+                if (mb->kind == MCN_FIELD) ((struct mc_member *)mb)->used = 1;
                 return ft;
             }
         }
@@ -3276,6 +3282,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         }
         if (sym->kind != SYM_FUNC) { sema_err(s, fn->loc, "'%s' is not a function", id->name); return NULL; }
         ret = sym->type; params = sym->params;
+        sym->used = 1;                         /* 文件局部顶层函数未使用警告用 */
         c->resolved_decl = sym->node;          /* codegen：用解析出的声明（而非按名字猜） */
         sema_add_ref_name(s, id->name, fn->loc, sym->node->loc, sym->node->src_file, "function");
     } else if (fn->kind == MCN_MEMBER) {
@@ -3294,6 +3301,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                     }
                     check_call_args(s, fs->params, c->args, fn->loc, NULL, NULL);
                     c->resolved_decl = fs->node;
+                    fs->used = 1;
                     sema_add_ref_name(s, m->name, m->name_loc, fs->node->loc, fs->node->src_file, "function");
                     return fs->type;
                 }
@@ -3323,6 +3331,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
         sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "method");
+        if (mb->kind == MCN_METHOD) ((struct mc_member *)mb)->used = 1;
         /* 规范 10.2：`final T&` 是只读借用 —— 被调方法若可能修改接收者则拒绝（复核 S8：
          * 此前只拦了直接写字段，`f.setX(99)` 这样的调用仍能改） */
         if (m->obj && m->obj->kind == MCN_IDENT) {
@@ -3572,6 +3581,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                         struct mc_type *ft = cls_member_type(fm);
                         if (ft) {
                             id->bare_field = 1;
+                            ((struct mc_member *)fm)->used = 1;
                             resolve_type(s, ft);
                             return ft;
                         }
@@ -3874,6 +3884,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                                         "bind it to a variable first",
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
                 sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field");
+                if (mb->kind == MCN_FIELD) ((struct mc_member *)mb)->used = 1;
                 return ft;
             }
         }
@@ -5750,6 +5761,39 @@ static void resolve_imports(struct mc_sema *s, const struct mc_node *root)
     }
 }
 
+/* 未使用的私有成员 / 文件局部函数（--warnings）：只报确定没用到的，避免噪声 */
+static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
+{
+    if (!g_warnings) return;
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind == MCN_CLASS) {
+            const struct mc_class *c = (const struct mc_class *)n;
+            for (const struct mc_node *m = c->members; m; m = m->next) {
+                if (m->kind == MCN_FIELD) {
+                    const struct mc_member *f = (const struct mc_member *)m;
+                    if (f->access == MA_PRIVATE && !f->used && f->name)
+                        sema_warn(s, f->base.loc, "private field '%s.%s' is never used",
+                                  c->name ? c->name : "?", f->name);
+                } else if (m->kind == MCN_METHOD) {
+                    const struct mc_member *f = (const struct mc_member *)m;
+                    if (f->access == MA_PRIVATE && f->body && !f->used && f->name)
+                        sema_warn(s, f->base.loc, "private method '%s.%s' is never used",
+                                  c->name ? c->name : "?", f->name);
+                }
+            }
+        } else if (n->kind == MCN_METHOD) {
+            const struct mc_member *f = (const struct mc_member *)n;
+            if (f->decl_ns || !f->body || !f->name || strcmp(f->name, "main") == 0) continue;
+            for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next) {
+                if (y->kind == SYM_FUNC && y->node == n) {
+                    if (!y->used) sema_warn(s, f->base.loc, "function '%s' is never used", f->name);
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /* 未使用 import 警告（--warnings）：在全部检查后，对没被解析路径命中的 import 项告警
  * 只告警已成功定型的 import（解析失败的已报错） */
 static void warn_unused_imports(struct mc_sema *s)
@@ -6095,6 +6139,7 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
 int mc_sema_check(const struct mc_node *root)
 {
     if (g_collect_refs) mc_sema_free_refs();
+    g_warn_count = 0;
     struct mc_sema s = {0};
     s.root = root;
     struct mc_scope global = {0};
@@ -6111,6 +6156,7 @@ int mc_sema_check(const struct mc_node *root)
     stamp_super_refs(&s, root);   /* 先盖章 extends/implements，供后续类型判定使用 */
     expand_annotations_all(&s, root);   /* 注解必须在检查函数体之前全部展开（含生成的方法） */
     check_top(&s, root);
+    warn_unused_members(&s, root);
     warn_unused_imports(&s);
     return s.errors;
 }

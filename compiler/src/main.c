@@ -640,7 +640,7 @@ static int cli_subcommand(int argc, char **argv)
                "  build <入口.mor> -o <输出.elf>   产出可执行 ELF（规范 15.2）\n"
                "  check|parse|emit|obj|shared ...  只检查 / 产出汇编 / 目标文件 / 共享对象\n"
                "  run|iso|install                  需要 Tenon 工具链（不在本仓库）\n"
-               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check --warnings --heap-size <bytes> -g/--debug\n");
+               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check --warnings [--warnings-as-errors] --heap-size <bytes> -g/--debug\n");
         return -1;
     }
     if (strcmp(argv[1], "version") == 0) {
@@ -666,7 +666,7 @@ static void usage(const char *prog, FILE *out)
 {
     fprintf(out,
             "usage: %s [--parse|--symbols-json|--refs-json|--tokens-json|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
-            "          [--syslibdir <dir>] [--bounds-check] [--warnings] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
+            "          [--syslibdir <dir>] [--bounds-check] [--warnings [--warnings-as-errors]] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
             "       --symbols-json: 打印声明级符号 JSON（LSP documentSymbol/definition/rename 用；只解析语法）\n"
@@ -682,7 +682,8 @@ static void usage(const char *prog, FILE *out)
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
-            "       --warnings: 语言警告（未使用变量 / 未使用 import / 不可达代码 / 非 void 缺 return；默认关闭，不影响退出码）\n"
+            "       --warnings: 语言警告（未使用变量/import、未使用私有成员/文件局部函数、不可达代码、非 void 缺 return；默认关闭）\n"
+            "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
             "       --heap-size: 运行时堆字节数（默认 1048576；范围 [65536, 1GiB]）\n"
             "       -g / --debug: 产出调试行号（.file/.loc；内置汇编器写 DWARF .debug_line）\n"
             "       -o/--output <out>: 输出路径（默认 stdout）\n", prog);
@@ -701,7 +702,8 @@ int main(int argc, char **argv)
     int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, tokens_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
-    int warnings = 0;       /* --warnings：语言警告（未使用变量 / 未使用 import / 不可达代码 / 非 void 缺 return） */
+    int warnings = 0;       /* --warnings：语言警告（未使用变量/import/私有成员/文件局部函数、不可达代码、非 void 缺 return） */
+    int warnings_as_errors = 0;   /* --warnings-as-errors：警告视为错误（退出码 1） */
     long heap_size = 1048576;   /* --heap-size：运行时堆字节数（默认 1 MiB） */
     int debug_info = 0;     /* -g / --debug：产出 .file/.loc（DWARF .debug_line） */
     const char *inputs[64];
@@ -726,6 +728,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
+        else if (strcmp(a, "--warnings-as-errors") == 0) { warnings = 1; warnings_as_errors = 1; }
         else if (strcmp(a, "-g") == 0 || strcmp(a, "--debug") == 0) debug_info = 1;
         else if (strcmp(a, "--heap-size") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--heap-size requires a byte count\n"); return 2; }
@@ -901,11 +904,19 @@ int main(int argc, char **argv)
     } else if (check_mode) {
         mc_sema_set_warnings(warnings);
         int errs = mc_sema_check(root);
+        if (warnings_as_errors && mc_sema_warning_count() > 0) {
+            fprintf(stderr, "%d warning(s) treated as errors\n", mc_sema_warning_count());
+            if (errs == 0) errs = 1;
+        }
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
         else printf("semantic check passed\n");
     } else if (emit_mode || elf_mode || obj_mode || shared_mode) {
         mc_sema_set_warnings(warnings);
         int errs = mc_sema_check(root);
+        if (warnings_as_errors && mc_sema_warning_count() > 0) {
+            fprintf(stderr, "%d warning(s) treated as errors\n", mc_sema_warning_count());
+            if (errs == 0) errs = 1;
+        }
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
         else {
             /* 规范 15.4.1：含 `main` → 可执行单元；无 `main` → 库单元（`.lib`）

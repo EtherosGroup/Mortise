@@ -138,6 +138,7 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     struct mc_node base;
     enum mc_access access;
     int is_final, is_abstract;
+    int used;                             /* 字段/方法：是否被访问/调用（未使用私有成员警告用） */
     int abstract_explicit;                /* 源码里**显式写了** `abstract`（无体方法也会置 is_abstract，两者不同） */
     struct mc_node *annot_uses;
     struct mc_type *type;                 /* 字段/返回/transform 目标/from 来源 */

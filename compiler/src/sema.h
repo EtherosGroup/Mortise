@@ -19,6 +19,8 @@
  * 错误逐条打印到 stderr（含 行:列 与描述） */
 /* 语言警告（默认关闭；`--warnings` 打开）：不影响退出码 */
 void mc_sema_set_warnings(int on);
+/* 已发出的警告条数（`--warnings-as-errors` 用；每次 mc_sema_check 归零） */
+int mc_sema_warning_count(void);
 
 /* 语义引用收集（`--refs-json`）：关闭时零开销；开启后记录解析成功的标识符出现位置 → 声明位置 */
 void mc_sema_set_refs(int on);
