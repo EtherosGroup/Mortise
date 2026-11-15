@@ -1712,7 +1712,7 @@ static int lib_identity_path(const struct mc_node *root, char *out, size_t n)
 
 static void lib_enum_init_symbol(const struct mc_node *root, char *out, size_t n)
 {
-    char path[600];
+    char path[800];
     if (lib_identity_path(root, path, sizeof path)) {
         for (char *p = path; *p; p++) if (*p == '.') *p = '$';
         snprintf(out, n, "%s$enum_init", path);
@@ -6734,7 +6734,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
      * 避免「同名不同实现」（例如 --bounds-check 生成的实例与未生成的混链） */
     if (g_bounds_check) meta_emit_line(b, "cgopt bounds-check");
     if (g_has_enum_data && g_library_mode) {
-        char initsym[620];
+        char initsym[900];
         lib_enum_init_symbol(root, initsym, sizeof initsym);
         snprintf(line, sizeof line, "eninit %s", initsym);
         meta_emit_line(b, line);
@@ -7023,7 +7023,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段
      * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识。） */
     if (g_has_enum_data) {
-        char initsym[620];
+        char initsym[900];
         if (g_library_mode) lib_enum_init_symbol(g_root, initsym, sizeof initsym);
         else snprintf(initsym, sizeof initsym, "__enum_init");
         bfmt(b, ".global %s\n", initsym);
