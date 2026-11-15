@@ -4449,6 +4449,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         braw(b, "    call __exc_matches\n");
                         braw(b, "    test eax, eax\n");
                         bfmt(b, "    jnz .L%d\n", lok);
+                        bfmt(b, "    mov r8d, %d\n", (int)c->base.loc.line);
                         braw(b, "    call __cast_fail\n");   /* 不返回 */
                         bfmt(b, ".L%d:\n", lok);
                         bfmt(b, "    mov rax, [rbp%+d]\n", toff);
@@ -4939,7 +4940,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         bfmt(b, ".Lzd%d:\n", z);
                     }
                     bfmt(b, "    jmp .Lod%d\n", loom);
-                    bfmt(b, ".Lo%d:\n    call __oom\n", loom);
+                    bfmt(b, ".Lo%d:\n", loom);
+                    bfmt(b, "    mov r8d, %d\n", (int)x->base.loc.line);
+                    braw(b, "    call __oom\n");
                     bfmt(b, ".Lod%d:\n", loom);
                 } else {
                     braw(b, "    xor eax, eax\n");             /* new Type[] 空数组 */
@@ -5115,7 +5118,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         bfmt(b, "    mov rax, [rbp%+d]\n", thisoff);   /* 重新取对象指针（堆） */
                     }
                     bfmt(b, "    jmp .Lod%d\n", lnoom);
-                    bfmt(b, ".Lo%d:\n    call __oom\n", lnoom);
+                    bfmt(b, ".Lo%d:\n", lnoom);
+                    bfmt(b, "    mov r8d, %d\n", (int)x->base.loc.line);
+                    braw(b, "    call __oom\n");
                     bfmt(b, ".Lod%d:\n", lnoom);
                     break;
                 }
@@ -6464,6 +6469,8 @@ static const char *entry_sym(const struct mc_node *root)
 #define RT_MSG_UNCAUGHT_AT "runtime error: uncaught exception at line "
 #define RT_MSG_DOUBLE_FREE "runtime error: double free"
 #define RT_MSG_OOM "runtime error: allocation failed (out of memory or invalid array size)"
+#define RT_MSG_OOM_AT "runtime error: allocation failed at line "
+#define RT_MSG_CAST_AT "runtime error: invalid type cast at line "
 #define RT_MSG_CAST "runtime error: invalid type cast"
 #define RT_MSG_BOUNDS "runtime error: array index out of bounds"
 #define RT_MSG_BOUNDS_AT "runtime error: array index out of bounds at line "
@@ -6498,8 +6505,10 @@ static void emit_runtime(struct buf *b)
     bfmt(b, ".LRTERR_UNCAUGHT_AT:\n    .asciz \"%s\"\n", RT_MSG_UNCAUGHT_AT);
     bfmt(b, ".LRTERR_UNCAUGHT_END:\n    .asciz \"\\n\"\n");
     rt_rodata_msg(b, ".LRTERR_DOUBLE_FREE", RT_MSG_DOUBLE_FREE);
-    rt_rodata_msg(b, ".LRTERR_OOM", RT_MSG_OOM);
-    rt_rodata_msg(b, ".LRTERR_CAST", RT_MSG_CAST);
+    bfmt(b, ".LRTERR_OOM_AT:\n    .asciz \"%s\"\n", RT_MSG_OOM_AT);
+    bfmt(b, ".LRTERR_OOM_END:\n    .asciz \"\\n\"\n");
+    bfmt(b, ".LRTERR_CAST_AT:\n    .asciz \"%s\"\n", RT_MSG_CAST_AT);
+    bfmt(b, ".LRTERR_CAST_END:\n    .asciz \"\\n\"\n");
     bfmt(b, ".LRTERR_BOUNDS_AT:\n    .asciz \"%s\"\n", RT_MSG_BOUNDS_AT);
     bfmt(b, ".LRTERR_BOUNDS_END:\n    .asciz \"\\n\"\n");
     bfmt(b, ".LRTERR_LEAK_PROMPT:\n    .asciz \"%s: \"\n", "runtime error: memory leak detected at exit");
@@ -6817,14 +6826,64 @@ static void emit_runtime(struct buf *b)
      * `new` 的调用点 `test rax,rax; jz` 直接跳来（复核 F9：旧实现拿到 0 继续写 → SIGSEGV） */
     braw(b, "    .global __oom\n");
     braw(b, "__oom:\n");
-    rt_write_err(b, ".LRTERR_OOM", RT_MSG_OOM);
+    braw(b, "    sub rsp, 32\n");
+    braw(b, "    mov rax, r8\n");
+    braw(b, "    lea rdi, [rsp + 16]\n");
+    braw(b, "    mov r8, 10\n");
+    braw(b, ".Loom_digits:\n");
+    braw(b, "    xor rdx, rdx\n");
+    braw(b, "    div r8\n");
+    braw(b, "    add edx, 48\n");
+    braw(b, "    sub rdi, 1\n");
+    braw(b, "    mov [rdi], dl\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jnz .Loom_digits\n");
+    braw(b, "    mov r10, rdi\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    lea rsi, [rip + .LRTERR_OOM_AT]\n");
+    bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_OOM_AT));
+    braw(b, "    syscall\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    mov rsi, r10\n");
+    braw(b, "    lea rdx, [rsp + 16]\n");
+    braw(b, "    sub rdx, rsi\n");
+    braw(b, "    syscall\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    lea rsi, [rip + .LRTERR_OOM_END]\n");
+    braw(b, "    mov edx, 1\n");
+    braw(b, "    syscall\n");
     braw(b, "    mov edi, 137\n");
     braw(b, "    mov eax, 60\n");
     braw(b, "    syscall\n");
     /* 非法类型转换（`(B&)a` 的对象实际不是 B/其子类）：退出码 71（EX_OSERR） */
     braw(b, "    .global __cast_fail\n");
     braw(b, "__cast_fail:\n");
-    rt_write_err(b, ".LRTERR_CAST", RT_MSG_CAST);
+    braw(b, "    sub rsp, 32\n");
+    braw(b, "    mov rax, r8\n");
+    braw(b, "    lea rdi, [rsp + 16]\n");
+    braw(b, "    mov r8, 10\n");
+    braw(b, ".Lcast_digits:\n");
+    braw(b, "    xor rdx, rdx\n");
+    braw(b, "    div r8\n");
+    braw(b, "    add edx, 48\n");
+    braw(b, "    sub rdi, 1\n");
+    braw(b, "    mov [rdi], dl\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jnz .Lcast_digits\n");
+    braw(b, "    mov r10, rdi\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    lea rsi, [rip + .LRTERR_CAST_AT]\n");
+    bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_CAST_AT));
+    braw(b, "    syscall\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    mov rsi, r10\n");
+    braw(b, "    lea rdx, [rsp + 16]\n");
+    braw(b, "    sub rdx, rsi\n");
+    braw(b, "    syscall\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    lea rsi, [rip + .LRTERR_CAST_END]\n");
+    braw(b, "    mov edx, 1\n");
+    braw(b, "    syscall\n");
     braw(b, "    mov edi, 71\n");
     braw(b, "    mov eax, 60\n");
     braw(b, "    syscall\n");

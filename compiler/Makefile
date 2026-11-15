@@ -1262,6 +1262,15 @@ test-cli: $(BIN)
 	  [ "$$got" = "134" ] && grep -q "array index out of bounds at line 2" build/bounds.err \
 	    && echo "PASS(cli): --bounds-check stderr 报越界源码行号（exit 134）" \
 	    || { echo "FAIL(cli): --bounds-check exit $$got / 行号缺失"; fail=1; }; \
+	# ---- 分配失败报源码行号（第 672 轮） ---- \
+	  printf 'package app;\ns32 main() { s32 n = 1000000; s32[] a = new s32[n]; a[0] = 1; return a[0]; }\n' > build/rterr/oom.mortise; \
+	  $(BIN) --elf --heap-size 65536 build/rterr/oom.mortise -o build/rterr/oom.elf 2>/dev/null \
+	    || { echo "FAIL(cli): 分配失败用例编译失败"; fail=1; }; \
+	  chmod +x build/rterr/oom.elf 2>/dev/null; ./build/rterr/oom.elf >/dev/null 2>build/rterr/oom.err; goto=$$?; \
+	  [ "$$goto" = "137" ] && grep -q "allocation failed at line 2" build/rterr/oom.err \
+	    && echo "PASS(cli): 分配失败打印 runtime error + 源码行号（exit 137）" \
+	    || { echo "FAIL(cli): 分配失败信息缺失（exit $$goto）"; fail=1; }; \
+	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
@@ -1307,7 +1316,7 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): 未捕获异常信息缺失（exit $$gotru）"; fail=1; }; \
 	  $(BIN) --elf tests/codegen/cast_bad_downcast.mortise -o build/rterr/castbad.elf 2>/dev/null; \
 	  chmod +x build/rterr/castbad.elf 2>/dev/null; ./build/rterr/castbad.elf >/dev/null 2>build/rterr/castbad.err; gotrc=$$?; \
-	  [ "$$gotrc" = "71" ] && grep -q "invalid type cast" build/rterr/castbad.err \
+	  [ "$$gotrc" = "71" ] && grep -q "invalid type cast at line 8" build/rterr/castbad.err \
 	    && echo "PASS(cli): 非法转换打印 runtime error 文本（exit 71）" \
 	    || { echo "FAIL(cli): 非法转换信息缺失（exit $$gotrc）"; fail=1; }; \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
