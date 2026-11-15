@@ -402,6 +402,29 @@ try {
     }
     notes.push("formatting OK（缩进规范化，字符串/注释花括号不影响）");
 
+    /* codeAction：未定义函数 → 拼写建议（编辑距离 ≤2） */
+    const fixPath = join(work, "fix.mortise");
+    const fixUri = uriFor(fixPath);
+    const fixText = ["package app;", "s32 helper(s32 x) { return x + 1; }", "s32 main() { return hepler(2); }", ""].join("\n");
+    const fixWait = waitForDiagnostics(client, fixUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: fixUri, languageId: "mortise", version: 1, text: fixText },
+    });
+    const fixDiagMsg = await fixWait;
+    const fixErrors = fixDiagMsg.params?.diagnostics ?? [];
+    const fixErr = fixErrors.find((d) => d.severity === 1 && /undefined function 'hepler'/.test(d.message ?? ""));
+    if (!fixErr) fail(`codeAction 用例未产生 undefined function 诊断（got ${JSON.stringify(fixErrors).slice(0, 200)}）`);
+    const actions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: fixUri },
+        range: fixErr.range,
+        context: { diagnostics: [fixErr] },
+    });
+    const fixAction = (actions ?? []).find((a) => String(a.title).includes("helper"));
+    if (!fixAction) fail("codeAction 未提供 'helper' 拼写建议");
+    const fixEdit = fixAction.edit?.changes?.[fixUri]?.[0];
+    if (!fixEdit || fixEdit.newText !== "helper") fail("codeAction 的替换文本不对");
+    notes.push(`codeAction OK（${fixAction.title}）`);
+
     /* definition：`Widget w = ...` 里的 Widget → 类声明行（0-based line 2） */
     const declLine = symText.split("\n").findIndex((l) => l.startsWith("class Widget"));
     const useLine = symText.split("\n").findIndex((l) => l.includes("Widget w"));

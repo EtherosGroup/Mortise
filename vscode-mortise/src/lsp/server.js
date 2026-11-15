@@ -72,6 +72,8 @@ const pendingTimers = new Map();
 const symbolCache = new Map();
 /* 语义引用缓存（`--refs-json`）：精确定义/引用/重命名用；text 相同则复用 */
 const refsCache = new Map();
+/* 最近一次发布的诊断（codeAction 的 context.diagnostics 为空时回退用） */
+const diagnosticsCache = new Map();
 const refsDiskCache = new Map();
 /* 词法 token 缓存（semanticTokens）：text 相同则复用 */
 const tokensCache = new Map();
@@ -223,6 +225,7 @@ function collectLintDiagnostics(text) {
 }
 
 function publishDiagnostics(uri, diagnostics) {
+    diagnosticsCache.set(uri, diagnostics);
     notify("textDocument/publishDiagnostics", { uri, diagnostics });
 }
 
@@ -975,6 +978,61 @@ async function handleFoldingRangeData(uri) {
     return ranges;
 }
 
+/* 编辑距离（codeAction 的拼写建议用；长度差 > max 直接剪枝） */
+function editDistance(a, b, max = 2) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        const cur = [i];
+        for (let j = 1; j <= b.length; j++) {
+            cur[j] = Math.min(
+                prev[j] + 1,
+                cur[j - 1] + 1,
+                prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+            );
+        }
+        prev = cur;
+    }
+    return prev[b.length];
+}
+
+/* 快速修复：未定义标识符/函数/类型 → 在本文档与工作区符号里找最接近的名字（编辑距离 ≤2） */
+async function handleCodeAction(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, []);
+    let diagnostics = Array.isArray(params?.context?.diagnostics) ? params.context.diagnostics : [];
+    if (!diagnostics.length) diagnostics = diagnosticsCache.get(uri) ?? [];
+    const actions = [];
+    const names = new Set();
+    for (const sym of (await documentSymbolsFor(uri)) ?? []) if (sym?.name) names.add(sym.name);
+    const index = await buildWorkspaceIndex();
+    let count = 0;
+    for (const name of index.byName.keys()) {
+        names.add(name);
+        if (++count >= 5000) break;
+    }
+    for (const d of diagnostics) {
+        const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(String(d?.message ?? ""));
+        if (!m) continue;
+        const word = m[1];
+        let best = null, bestDist = 3;
+        for (const name of names) {
+            if (name === word) continue;
+            const dist = editDistance(word, name, 2);
+            if (dist < bestDist) { bestDist = dist; best = name; }
+        }
+        if (!best || !d.range) continue;
+        actions.push({
+            title: `替换为 '${best}'（拼写建议）`,
+            kind: "quickfix",
+            diagnostics: [d],
+            edit: { changes: { [uri]: [{ range: d.range, newText: best }] } },
+        });
+    }
+    respond(id, actions);
+}
+
 /* 光标处标识符的起止列（0-based，基于 UTF-16 长度） */
 function wordAtOffsetRange(text, offset) {
     const before = text.slice(0, offset);
@@ -1242,6 +1300,7 @@ function handleInitialize(id, params) {
             workspaceSymbolProvider: true,
             foldingRangeProvider: true,
             selectionRangeProvider: true,
+            codeActionProvider: true,
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1280,6 +1339,7 @@ function dispatch(message) {
         if (method === "workspace/symbol") return handleWorkspaceSymbol(id, message.params);
         if (method === "textDocument/foldingRange") return handleFoldingRange(id, message.params);
         if (method === "textDocument/selectionRange") return handleSelectionRange(id, message.params);
+        if (method === "textDocument/codeAction") return handleCodeAction(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */
