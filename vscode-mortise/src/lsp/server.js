@@ -1159,6 +1159,61 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 未使用私有方法（`--warnings`）→ 删除整个方法（诊断名全文只出现一次、有花括号体） */
+        const unusedPrivateMethod = /private method '([^']+)' is never used/.exec(message);
+        if (unusedPrivateMethod) {
+            const full = unusedPrivateMethod[1];
+            const methodName = full.includes(".") ? full.slice(full.lastIndexOf(".") + 1) : full;
+            const line = d.range?.start?.line;
+            const lineText = line !== undefined ? docLines[line] ?? "" : "";
+            const occurrences = methodName
+                ? (doc.text.match(new RegExp("\\b" + escapeRegExp(methodName) + "\\b", "g")) ?? []).length
+                : 0;
+            if (line !== undefined && methodName && occurrences === 1 && lineText.includes("private") && lineText.includes("(")) {
+                const maskedDoc = blankOutLiterals(doc.text);
+                let startOffset = 0;
+                for (let i = 0; i < line; i++) {
+                    const nl = doc.text.indexOf("\n", startOffset);
+                    if (nl < 0) { startOffset = doc.text.length; break; }
+                    startOffset = nl + 1;
+                }
+                const brace = maskedDoc.indexOf("{", startOffset);
+                const semi = maskedDoc.indexOf(";", startOffset);
+                if (brace >= 0 && (semi < 0 || brace < semi)) {
+                    let depth = 0, end = -1;
+                    for (let i = brace; i < maskedDoc.length; i++) {
+                        const ch = maskedDoc[i];
+                        if (ch === "{") depth++;
+                        else if (ch === "}") {
+                            depth--;
+                            if (depth === 0) { end = i; break; }
+                        }
+                    }
+                    if (end >= 0) {
+                        const endLine = doc.text.slice(0, end).split("\n").length - 1;
+                        const endLineText = docLines[endLine] ?? "";
+                        const isLast = endLine >= docLines.length - 1;
+                        actions.push({
+                            title: `删除未使用的私有方法 '${methodName}'`,
+                            kind: "quickfix",
+                            diagnostics: [d],
+                            edit: {
+                                changes: {
+                                    [uri]: [{
+                                        range: {
+                                            start: { line, character: 0 },
+                                            end: isLast ? { line: endLine, character: endLineText.length } : { line: endLine + 1, character: 0 },
+                                        },
+                                        newText: "",
+                                    }],
+                                },
+                            },
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(message);
         if (!m) continue;
         const word = m[1];

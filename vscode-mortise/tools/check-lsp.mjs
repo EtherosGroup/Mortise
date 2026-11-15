@@ -754,6 +754,38 @@ try {
         fail(`删除未使用私有字段的编辑范围不对（got ${JSON.stringify(pfEdit)?.slice(0, 160)}）`);
     }
     notes.push(`codeAction 删除未使用私有字段 OK（${pfAction.title}）`);
+
+    /* codeAction 未使用私有方法 → 删除整个方法（单行方法体；名字全文只出现一次） */
+    const pmPath = join(work, "unusedmethod.mortise");
+    const pmUri = uriFor(pmPath);
+    const pmText = [
+        "package app;",
+        "class C {",
+        "    private s32 unusedM() { return 1; }",
+        "    public C() { }",
+        "}",
+        "s32 main() { C c = new C(); return 0; }",
+        "",
+    ].join("\n");
+    const pmWait = waitForDiagnostics(client, pmUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: pmUri, languageId: "mortise", version: 1, text: pmText },
+    });
+    const pmDiag = await pmWait;
+    const pmWarn = (pmDiag.params?.diagnostics ?? []).find((d) => /private method 'C\.unusedM' is never used/.test(d.message ?? ""));
+    if (!pmWarn) fail(`未产生 unused private method 警告（got ${JSON.stringify(pmDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const pmActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: pmUri },
+        range: pmWarn.range,
+        context: { diagnostics: [pmWarn] },
+    });
+    const pmAction = (pmActions ?? []).find((a) => String(a.title).includes("删除未使用的私有方法"));
+    if (!pmAction) fail("codeAction 未提供删除未使用私有方法的修复");
+    const pmEdit = pmAction.edit?.changes?.[pmUri]?.[0];
+    if (!pmEdit || pmEdit.newText !== "" || pmEdit.range?.start?.line !== 2 || pmEdit.range?.end?.line !== 3) {
+        fail(`删除未使用私有方法的编辑范围不对（got ${JSON.stringify(pmEdit)?.slice(0, 160)}）`);
+    }
+    notes.push(`codeAction 删除未使用私有方法 OK（${pmAction.title}）`);
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
