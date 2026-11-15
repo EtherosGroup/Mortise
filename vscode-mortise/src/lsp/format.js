@@ -360,6 +360,9 @@ function spaceOperators(line) {
 function endsWithBinaryOperator(maskedText) {
     const t = String(maskedText ?? "").trimEnd();
     if (!t) return false;
+    /* 块注释结束标记与行注释标记不算除法运算符（曾把多行块注释的结束行误判为续行，
+     * 其下一条语句被多缩进一级） */
+    if (t.endsWith("*/") || t.endsWith("//")) return false;
     if (t.endsWith("&&") || t.endsWith("||") || t.endsWith("==") || t.endsWith("!=") ||
         t.endsWith("<=") || t.endsWith(">=")) return true;
     const last = t[t.length - 1];

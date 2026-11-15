@@ -625,6 +625,25 @@ try {
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { formatting: { lineWidth: 0 } } } });
     await new Promise((resolve) => setTimeout(resolve, 120));
 
+    /* formatting 跨行块注释：结束行不应被当作表达式续行（下一条语句多缩进一级） */
+    const bcPath = join(work, "fmt8.mortise");
+    const bcUri = uriFor(bcPath);
+    const bcText = "s32 main() {\n/* line1\n   line2 */\n    return 0;\n}\n";
+    const bcWant = ["s32 main() {", "    /* line1", "    line2 */", "    return 0;", "}", ""].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: bcUri, languageId: "mortise", version: 1, text: bcText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const bcEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: bcUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(bcEdits) || !bcEdits.length) fail("formatting（跨行块注释）未返回编辑");
+    if (bcEdits[0].newText !== bcWant) {
+        fail(`formatting 跨行块注释输出不符：\n--- got ---\n${bcEdits[0].newText}\n--- want ---\n${bcWant}`);
+    }
+    notes.push("formatting 跨行块注释 OK（结束行不误判断行）");
+
     /* codeAction：未定义函数 → 拼写建议（编辑距离 ≤2） */
     const fixPath = join(work, "fix.mortise");
     const fixUri = uriFor(fixPath);
