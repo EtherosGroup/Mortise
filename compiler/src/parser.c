@@ -846,7 +846,8 @@ static struct mc_node *parse_var_decl_stmt(struct mc_parser *p)
     if (kcur(p, 0, MTC_KW_FINAL)) { v->is_final = 1; adv(p); }
     v->type = parse_type(p);
     const mc_token *nm = expect_ident(p);
-    if (nm) v->name = strdupz(nm);
+    if (nm) { v->name = strdupz(nm); v->name_loc = nm->loc; }
+    else v->name_loc = loc;
     if (pcur(p, 0, OP_ASSIGN)) { adv(p); v->init = parse_expr(p); }
     else if (v->type && v->type->tkind == MT_ARRAY && v->type->size) {
         /* 定长数组声明 `s32[4] a;`：语义即**栈数组**（`T[n]` 为内联栈存储），与
@@ -906,7 +907,8 @@ static struct mc_node *parse_foreach(struct mc_parser *p)
     struct mc_vardecl *v = (struct mc_vardecl *)mk(MCN_VAR_DECL, loc);
     v->type = parse_type(p);
     const mc_token *nm = expect_ident(p);
-    if (nm) v->name = strdupz(nm);
+    if (nm) { v->name = strdupz(nm); v->name_loc = nm->loc; }
+    else v->name_loc = loc;
     n->var = (struct mc_node *)v;
     if (tok_is(p, 0, "in")) adv(p);
     n->col = parse_expr(p);

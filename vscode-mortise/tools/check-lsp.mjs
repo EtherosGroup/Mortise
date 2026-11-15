@@ -980,6 +980,25 @@ try {
     if (!pDefList.some((loc) => loc.range?.start?.line === aLine)) fail("精确 definition 未指向 A.v 声明行");
     notes.push("精确 definition OK");
 
+    /* 局部变量 definition 指向变量名（name_loc）：decl 列应为名字起始列 */
+    const nlPath = join(work, "nameloc.mortise");
+    const nlUri = uriFor(nlPath);
+    const nlText = ["package app;", "s32 f() {", "    s32 total = 1;", "    return total;", "}"].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: nlUri, languageId: "mortise", version: 1, text: nlText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const totalCol = nlText.split("\n")[3].indexOf("total");
+    const nlDef = await client.request("textDocument/definition", {
+        textDocument: { uri: nlUri },
+        position: { line: 3, character: totalCol + 1 },
+    });
+    const nlLoc = Array.isArray(nlDef) ? nlDef[0] : nlDef;
+    if (!nlLoc || nlLoc.uri !== nlUri || nlLoc.range?.start?.line !== 2 || nlLoc.range?.start?.character !== 8) {
+        fail(`局部变量 definition 未指向名字（got ${JSON.stringify(nlLoc)?.slice(0, 160)}）`);
+    }
+    notes.push("local definition name-loc OK");
+
     }
 
     /* 7 关闭 */

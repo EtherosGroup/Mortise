@@ -4412,10 +4412,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
              * 初始化 ⇒ 下标访问即崩溃（实测：字段版 exit 139） */
             if (v->type && v->type->tkind == MT_ARRAY && v->type->elem && v->type->elem->tkind == MT_ARRAY)
                 sema_err(s, v->base.loc, "multidimensional arrays are not supported yet");
-            warn_shadow_var(s, s->cur, v->name, v->base.loc);
+            mc_src_loc vloc = v->name_loc.line ? v->name_loc : v->base.loc;
+            warn_shadow_var(s, s->cur, v->name, vloc);
             struct mc_sym *sym = new_sym(SYM_VAR, v->name);
             sym->type = v->type;
-            sym->decl_loc = v->base.loc;
+            sym->decl_loc = vloc;   /* 指向变量名（而非类型起点） */
             sym->is_final = v->is_final;   /* 规范 3.7：final 变量不可再赋值 */
             /* 拥有类元素数组：码生把元素槽清零（未赋值槽为 0，见 codegen 的 `拥有类元素：清零元素槽`），
              * 故「声明后从未写过任何元素」时读元素会 nil 解引用（实测：exit 139）
@@ -4543,10 +4544,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             if (f->var && f->var->kind == MCN_VAR_DECL) {
                 struct mc_vardecl *v = (struct mc_vardecl *)f->var;
                 resolve_type(s, v->type);
-                warn_shadow_var(s, s->cur, v->name, v->base.loc);
+                mc_src_loc vloc = v->name_loc.line ? v->name_loc : v->base.loc;
+                warn_shadow_var(s, s->cur, v->name, vloc);
                 struct mc_sym *sym = new_sym(SYM_VAR, v->name);
                 sym->type = v->type;
-                sym->decl_loc = v->base.loc;
+                sym->decl_loc = vloc;
                 add_sym(s->cur, sym);
             }
             struct mc_type *ct = check_expr(s, f->col);

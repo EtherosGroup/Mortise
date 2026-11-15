@@ -260,7 +260,8 @@ struct mc_call_edge {
 /* ---- 语句 ---- */
 struct mc_block   { struct mc_node base; struct mc_node *body; };     /* body 为语句链 */
 struct mc_stmtexpr { struct mc_node base; struct mc_node *expr; };
-struct mc_vardecl  { struct mc_node base; struct mc_type *type; char *name; struct mc_node *init; int is_final; };
+struct mc_vardecl  { struct mc_node base; struct mc_type *type; char *name; struct mc_node *init; int is_final;
+                     mc_src_loc name_loc;   /* 变量名位置（诊断/引用跳转指向名字而非类型） */ };
 struct mc_if       { struct mc_node base; struct mc_node *cond, *then_body, *else_body; };
 struct mc_for      { struct mc_node base; struct mc_node *init, *cond, *step, *body; };
 struct mc_while    { struct mc_node base; struct mc_node *cond, *body; };

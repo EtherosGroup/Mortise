@@ -1216,7 +1216,7 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): 类转换运行 exit $$gotc（期望 0）"; fail=1; }; \
 	# ---- 未使用私有成员/文件局部函数警告 + --warnings-as-errors（第 577 轮） ---- \
 	  mkdir -p build/warn; \
-	  printf 'package t.warn;\nclass C {\n    private s32 unusedField;\n    public s32 v;\n    public C() { this.v = 0; }\n    private s32 unusedMethod() { return 1; }\n    public s32 used() { return this.v; }\n}\ns32 unusedHelper() { return 3; }\ns32 withParam(s32 neverUsed) { return 1; }\ns32 shadowTest() { s32 y = 1; if (y > 0) { s32 y = 2; return y; } return y; }\ns32 main() { C c = new C(); return c.used() + withParam(0) + shadowTest() - 3; }\n' > build/warn/w.mortise; \
+	  printf 'package t.warn;\nclass C {\n    private s32 unusedField;\n    public s32 v;\n    public C() { this.v = 0; }\n    private s32 unusedMethod() { return 1; }\n    public s32 used() { return this.v; }\n}\ns32 unusedHelper() { return 3; }\ns32 withParam(s32 neverUsed) { return 1; }\ns32 shadowTest() { s32 y = 1; if (y > 0) { s32 y = 2; return y; } return y; }\ns32 unusedVar() { s32 zz = 1; return 0; }\ns32 main() { C c = new C(); return c.used() + withParam(0) + shadowTest() + unusedVar() - 3; }\n' > build/warn/w.mortise; \
 	  $(BIN) --check build/warn/w.mortise 2>&1 | grep -q 'warning:' \
 	    && { echo "FAIL(cli): 默认输出不应有警告"; fail=1; } \
 	    || echo "PASS(cli): 默认不输出新警告（--warnings 关闭）"; \
@@ -1225,8 +1225,9 @@ test-cli: $(BIN)
 	     && grep -q "private method 'C.unusedMethod' is never used" build/warn/w.out \
 	     && grep -q "function 'unusedHelper' is never used" build/warn/w.out \
 	     && grep -q "unused parameter 'neverUsed'" build/warn/w.out \
-	     && grep -q "shadows an outer variable" build/warn/w.out; then \
-	    echo "PASS(cli): --warnings 报未使用私有字段/私有方法/文件局部函数/未使用形参"; \
+	     && grep -q "shadows an outer variable" build/warn/w.out \
+	     && grep -q "warning: line 12 col 22: unused variable 'zz'" build/warn/w.out; then \
+	    echo "PASS(cli): --warnings 报未使用私有字段/私有方法/文件局部函数/未使用形参（变量位置指向名字）"; \
 	  else echo "FAIL(cli): 新警告缺失"; fail=1; fi; \
 	  $(BIN) --warnings-as-errors --check build/warn/w.mortise > /dev/null 2>&1; gotwae=$$?; \
 	  [ "$$gotwae" = "1" ] && echo "PASS(cli): --warnings-as-errors 警告转错误（exit 1）" \
