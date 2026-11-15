@@ -1,0 +1,32 @@
+/* mortise.lang.hash：FNV-1a 32/64、djb2、splitmix64 终混（两条代码路径） */
+package demo.hash;
+
+import mortise.lang.hash::*;
+
+s32 main() {
+    char[] empty = "";
+    char[] a = "a";
+    char[] hello = "hello";
+
+    /* FNV-1a 64 参考值（Python 独立计算） */
+    if (fnv1a64(empty) != 14695981039346656037) return 1;
+    if (fnv1a64(a) != 12638187200555641996) return 2;
+    if (fnv1a64(hello) != 11831194018420276491) return 3;
+
+    /* FNV-1a 32 */
+    if (fnv1a32(empty) != 2166136261) return 4;
+    if (fnv1a32(a) != 3826002220) return 5;
+    if (fnv1a32(hello) != 1335831723) return 6;
+
+    /* djb2 */
+    if (djb2(empty) != 5381) return 7;
+    if (djb2(a) != 177670) return 8;
+    if (djb2(hello) != 210714636441) return 9;
+
+    /* splitmix64 终混 */
+    if (mix64(0) != 0) return 10;
+    if (mix64(1) != 6238072747940578789) return 11;
+    if (mix64(42) != 12058926934050108962) return 12;
+    if (mix64(1) == mix64(2)) return 13;
+    return 0;
+}

@@ -1,0 +1,73 @@
+/*
+ * mortise.lang.hash —— 常用非加密哈希（实现扩展；规范未定义该库）
+ *
+ * FNV-1a 32/64、djb2、splitmix64 终混。输入 char[] 按字节处理（UTF-8 字节序列可直接哈希）
+ * 非密码学安全；用于哈希表/去重等场景
+ */
+
+package mortise.lang;
+
+library namespace hash;
+
+private s32 byteAt(char[] s, s32 i) {
+    s32 n = 0;
+    foreach (char c in s) {
+        if (n == i) return (s32)c & 255;
+        n = n + 1;
+    }
+    return 0;
+}
+
+private s32 sizeOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+/* FNV-1a 64 位（空串 = 14695981039346656037） */
+public u64 fnv1a64(char[] s) {
+    u64 h = 14695981039346656037;
+    s32 n = sizeOf(s);
+    s32 i = 0;
+    while (i < n) {
+        h = h ^ (u64)byteAt(s, i);
+        h = h * 1099511628211;
+        i = i + 1;
+    }
+    return h;
+}
+
+/* FNV-1a 32 位（空串 = 2166136261） */
+public u32 fnv1a32(char[] s) {
+    u32 h = 2166136261;
+    s32 n = sizeOf(s);
+    s32 i = 0;
+    while (i < n) {
+        h = h ^ (u32)byteAt(s, i);
+        h = h * 16777619;
+        i = i + 1;
+    }
+    return h;
+}
+
+/* djb2：h = 5381; h = h*33 + b */
+public u64 djb2(char[] s) {
+    u64 h = 5381;
+    s32 n = sizeOf(s);
+    s32 i = 0;
+    while (i < n) {
+        h = h * 33 + (u64)byteAt(s, i);
+        i = i + 1;
+    }
+    return h;
+}
+
+/* splitmix64 终混：把整数键散布到 64 位全空间 */
+public u64 mix64(u64 x) {
+    x = x ^ (x >> 30);
+    x = x * 13787848793156543929;
+    x = x ^ (x >> 27);
+    x = x * 10723151780598845931;
+    x = x ^ (x >> 31);
+    return x;
+}
