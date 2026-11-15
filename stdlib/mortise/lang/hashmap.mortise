@@ -1,0 +1,124 @@
+/*
+ * mortise.lang.hashmap —— s32 → s32 哈希映射（开放寻址；实现扩展；规范未定义该库）
+ *
+ * `IntHashMap`：固定容量；线性探测（tag: 0 空 / 1 用 / 2 墓碑）
+ * put 已存在键覆盖值返回 false；新键插入返回 true；满（无空槽且无墓碑）返回 false
+ */
+
+package mortise.lang;
+
+library namespace hashmap;
+
+public class IntHashMap {
+    public s32[] keys;
+    public s32[] values;
+    public s32[] tags;      /* 0 空 / 1 用 / 2 墓碑 */
+    public s32 cap;
+    public s32 count;
+
+    public IntHashMap(s32 capacity) {
+        if (capacity < 2) capacity = 2;
+        this.cap = capacity;
+        this.keys = new s32[capacity];
+        this.values = new s32[capacity];
+        this.tags = new s32[capacity];
+        this.count = 0;
+    }
+
+    public s32 size() { return this.count; }
+    public s32 capacity() { return this.cap; }
+    public bool isEmpty() { return this.count == 0; }
+
+    private s32 startOf(s32 k) {
+        u32 x = (u32)k;
+        u64 h = (u64)x;
+        h = h ^ (h >> 16);
+        h = h * 2654435761;
+        h = h ^ (h >> 13);
+        return (s32)(h % (u64)this.cap);
+    }
+
+    public bool containsKey(s32 k) {
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) return false;
+            if (tag == 1 && this.keys[idx] == k) return true;
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public s32 getOrDefault(s32 k, s32 def) {
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) return def;
+            if (tag == 1 && this.keys[idx] == k) return this.values[idx];
+            i = i + 1;
+        }
+        return def;
+    }
+
+    public bool put(s32 k, s32 v) {
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        s32 tomb = -1;
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) {
+                if (tomb >= 0) idx = tomb;
+                this.keys[idx] = k;
+                this.values[idx] = v;
+                this.tags[idx] = 1;
+                this.count = this.count + 1;
+                return true;
+            }
+            if (tag == 1 && this.keys[idx] == k) {
+                this.values[idx] = v;
+                return false;
+            }
+            if (tag == 2 && tomb < 0) tomb = idx;
+            i = i + 1;
+        }
+        if (tomb >= 0) {
+            this.keys[tomb] = k;
+            this.values[tomb] = v;
+            this.tags[tomb] = 1;
+            this.count = this.count + 1;
+            return true;
+        }
+        return false;
+    }
+
+    public bool remove(s32 k) {
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) return false;
+            if (tag == 1 && this.keys[idx] == k) {
+                this.tags[idx] = 2;
+                this.count = this.count - 1;
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public void clear() {
+        s32 i = 0;
+        while (i < this.cap) {
+            this.tags[i] = 0;
+            i = i + 1;
+        }
+        this.count = 0;
+    }
+}

@@ -1,0 +1,29 @@
+/* mortise.lang.hashmap：IntHashMap 开放寻址映射（两条代码路径） */
+package demo.hashmap;
+
+import mortise.lang.hashmap::*;
+
+s32 main() {
+    IntHashMap m = new IntHashMap(4);
+    if (m.capacity() != 4 || !m.isEmpty()) return 1;
+    if (!m.put(1, 10) || !m.put(2, 20) || !m.put(3, 30) || !m.put(4, 40)) return 2;
+    if (m.put(2, 22)) return 3;                    /* 已有键覆盖 */
+    if (m.size() != 4 || m.getOrDefault(2, -1) != 22) return 4;
+    if (m.getOrDefault(5, -7) != -7) return 5;
+    if (m.put(5, 50)) return 6;                    /* 满 */
+    if (!m.containsKey(3) || m.containsKey(5)) return 7;
+    if (!m.remove(2) || m.containsKey(2)) return 8;
+    if (m.size() != 3 || m.getOrDefault(2, -1) != -1) return 9;
+    if (!m.put(5, 50)) return 10;                  /* 复用墓碑 */
+    if (m.size() != 4 || m.getOrDefault(5, -1) != 50) return 11;
+    m.clear();
+    if (!m.isEmpty() || m.size() != 0) return 12;
+    if (!m.put(-5, 1) || !m.put(0, 2) || !m.put(123456, 3)) return 13;
+    if (m.getOrDefault(-5, 0) != 1 || m.getOrDefault(0, 0) != 2) return 14;
+    if (m.getOrDefault(123456, 0) != 3) return 15;
+
+    IntHashMap z = new IntHashMap(0);
+    if (z.capacity() != 2) return 16;
+    if (!z.put(7, 77) || z.getOrDefault(7, 0) != 77) return 17;
+    return 0;
+}
