@@ -329,6 +329,49 @@ try {
     }
     notes.push(`inlayHint OK（${hints?.length ?? 0} 个提示）`);
 
+    /* documentFormatting：仅缩进/行尾空白；字符串与注释里的花括号不影响缩进 */
+    const fmtPath = join(work, "fmt.mortise");
+    const fmtUri = uriFor(fmtPath);
+    const fmtBad = [
+        "package app;",
+        "s32 main() {",
+        "s32 x = 1;",
+        "   char[] s = \"{ not a block }\";",
+        "   /* { comment brace */",
+        "if (x > 0) {",
+        "return x;",
+        "}",
+        " return 0;",
+        "}",
+        "",
+    ].join("\n");
+    const fmtWant = [
+        "package app;",
+        "s32 main() {",
+        "    s32 x = 1;",
+        "    char[] s = \"{ not a block }\";",
+        "    /* { comment brace */",
+        "    if (x > 0) {",
+        "        return x;",
+        "    }",
+        "    return 0;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: fmtUri, languageId: "mortise", version: 1, text: fmtBad },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const fmtEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: fmtUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(fmtEdits) || !fmtEdits.length) fail("formatting 未返回编辑");
+    if (fmtEdits[0].newText !== fmtWant) {
+        fail(`formatting 输出不符：\n--- got ---\n${fmtEdits[0].newText}\n--- want ---\n${fmtWant}`);
+    }
+    notes.push("formatting OK（缩进规范化，字符串/注释花括号不影响）");
+
     /* definition：`Widget w = ...` 里的 Widget → 类声明行（0-based line 2） */
     const declLine = symText.split("\n").findIndex((l) => l.startsWith("class Widget"));
     const useLine = symText.split("\n").findIndex((l) => l.includes("Widget w"));

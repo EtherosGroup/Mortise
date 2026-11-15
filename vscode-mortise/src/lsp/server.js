@@ -25,6 +25,7 @@ const { fileURLToPath, pathToFileURL } = require("node:url");
 
 const { encodeMessage, createMessageReader } = require("./protocol");
 const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf } = require("../keywords");
+const { formatIndentation } = require("./format");
 const { lintText, blankOutLiterals } = require("../lint");
 const compilerApi = require("../compiler");
 
@@ -808,6 +809,25 @@ async function handleInlayHint(id, params) {
     respond(id, hints);
 }
 
+/* 文档格式化：仅规范化缩进与行尾空白（字符串/注释内容原样保留） */
+function handleFormatting(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const formatted = formatIndentation(doc.text, params?.options ?? {});
+    if (formatted === doc.text) return respond(id, null);
+    const lastLine = doc.text.split("\n").length - 1;
+    const lastChar = (doc.text.split("\n")[lastLine] ?? "").length;
+    respond(id, [{
+        range: {
+            start: { line: 0, character: 0 },
+            end: { line: lastLine, character: lastChar },
+        },
+        newText: formatted,
+    }]);
+}
+
+
 async function handleDocumentSymbol(id, params) {
     const uri = params?.textDocument?.uri;
     const symbols = await documentSymbolsFor(uri);
@@ -1029,6 +1049,7 @@ function handleInitialize(id, params) {
                 full: true,
             },
             inlayHintProvider: true,
+            documentFormattingProvider: true,
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1061,6 +1082,7 @@ function dispatch(message) {
         if (method === "textDocument/rename") return handleRename(id, message.params);
         if (method === "textDocument/semanticTokens/full") return handleSemanticTokensFull(id, message.params);
         if (method === "textDocument/inlayHint") return handleInlayHint(id, message.params);
+        if (method === "textDocument/formatting") return handleFormatting(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */

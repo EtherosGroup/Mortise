@@ -40,6 +40,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型，带说明；按光标前的标识符前缀过滤 |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符 |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（与 VS Code 扩展同款；通过 `initializationOptions.inlayHints.keywordNames` 开启，默认关） |
+| 格式化 | `textDocument/formatting`：**缩进/行尾空白**规范化（按 `tabSize` / `insertSpaces`）；字符串、字符与行/块注释原样保留，其中的花括号不参与缩进 |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
@@ -105,6 +106,7 @@ language-servers = ["mortise-lsp"]
   声明位于随附 stdlib 的符号只允许改当前文档，避免批量重命名改动仓库标准库；
 - 无法解析（语义错误、外部 `.lib` 无源码位置）时回退工作区索引/词法路径，此时仍是近似；
 - 语义高亮的注释由语法高亮负责（词法 token 不含注释）；token 长度/列按 UTF-16 计算，非 ASCII 行的列号可能偏差；
+- 格式化只改缩进与行尾空白，**不做空格/换行重排**（不合并长表达式、不调整 `case` 对齐）；空行数量保留；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
 
