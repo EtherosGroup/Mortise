@@ -822,13 +822,25 @@ async function handleSemanticTokensFull(id, params) {
     const symbols = (await documentSymbolsFor(uri)) ?? [];
     const symbolKindByName = new Map();
     for (const sym of symbols) if (sym?.name && !symbolKindByName.has(sym.name)) symbolKindByName.set(sym.name, sym.kind);
+    /* 引用种类（refs-json）精确化使用处的语义类型：泛型类型参数→type、字段→property 等 */
+    const REF_TO_SEMANTIC = {
+        var: "variable", param: "variable", field: "property", method: "method",
+        function: "function", class: "class", interface: "interface", enum: "enum",
+        enumConstant: "enumMember", typeParam: "type",
+    };
+    const refKindAt = new Map();
+    for (const r of (await documentRefsFor(uri)) ?? []) {
+        const rk = REF_TO_SEMANTIC[r.kind];
+        if (rk) refKindAt.set(`${Number(r.line)}:${Number(r.col)}`, rk);
+    }
     const data = [];
     let prevLine = 0, prevCol = 0;
     for (const t of tokens) {
-        const st = semanticTypeOf(t, symbolKindByName);
-        if (!st) continue;
         const line = Number(t.line) || 0;
         const col = Number(t.col) || 0;
+        const st = (String(t.kind) === "ident" ? refKindAt.get(`${line}:${col}`) : null)
+                ?? semanticTypeOf(t, symbolKindByName);
+        if (!st) continue;
         const length = Math.max(1, String(t.text ?? "").length);
         const deltaLine = line - prevLine;
         const deltaStart = deltaLine === 0 ? col - prevCol : col;

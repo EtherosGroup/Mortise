@@ -1007,6 +1007,29 @@ try {
         fail(`documentSymbol 泛型类 detail 未带 <T>（got ${JSON.stringify(gdBox)?.slice(0, 160)}）`);
     }
     notes.push("documentSymbol 泛型类 detail OK（Box<T>）");
+
+    /* semanticTokens：泛型类型参数使用处应为 type（不是 variable） */
+    const stResp = await client.request("textDocument/semanticTokens/full", {
+        textDocument: { uri: gpUri },
+    });
+    const ST_TYPES = ["keyword", "type", "class", "interface", "enum", "function", "method",
+                      "property", "variable", "enumMember", "number", "string", "operator"];
+    const stTokens = [];
+    {
+        let line = 0, col = 0;
+        const raw = stResp?.data ?? [];
+        for (let i = 0; i + 4 < raw.length; i += 5) {
+            const dl = raw[i], ds = raw[i + 1], len = raw[i + 2], type = raw[i + 3];
+            line += dl;
+            col = dl === 0 ? col + ds : ds;
+            stTokens.push({ line, col, len, type: ST_TYPES[type] });
+        }
+    }
+    const gpFieldToken = stTokens.find((t) => t.line === 2 && t.col === gpText.split("\n")[2].indexOf("T"));
+    if (!gpFieldToken || gpFieldToken.type !== "type") {
+        fail(`semanticTokens 泛型类型参数未标成 type（got ${JSON.stringify(gpFieldToken)}）`);
+    }
+    notes.push("semanticTokens 泛型类型参数 OK（type）");
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
