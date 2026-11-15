@@ -43,6 +43,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 格式化 | `textDocument/formatting`：**缩进/行尾空白**规范化（按 `tabSize` / `insertSpaces`）；字符串、字符与行/块注释原样保留，其中的花括号不参与缩进 |
 | 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |
 | 签名帮助 | `textDocument/signatureHelp`：在调用括号内显示被调方签名与当前参数序号（函数/方法名解析不到的跨文件符号走工作区索引） |
+| 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |

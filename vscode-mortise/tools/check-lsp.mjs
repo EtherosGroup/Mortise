@@ -448,6 +448,7 @@ try {
     if (!hit) fail(`跨文件 definition 未命中 other.mortise（got ${JSON.stringify(crossDef)?.slice(0, 200)}）`);
     notes.push("跨文件 definition OK（工作区符号索引）");
 
+
     /* 6c 诊断的 import 解析：工作区库单元 + 随附 stdlib 由 server 预编成 .lib 传入 --lib */
     const importPath = join(work, "importapp.mortise");
     const importUri = uriFor(importPath);
@@ -517,6 +518,13 @@ try {
     if (!sig0 || !String(sig0.label).includes("twice")) fail("signatureHelp 未找到 twice 签名");
     if (!Array.isArray(sig0?.parameters) || !sig0.parameters.length) fail("signatureHelp 参数列表为空");
     notes.push(`signatureHelp OK（${sig0.label}）`);
+    /* workspace/symbol：工作区符号搜索 */
+    const wsSyms = await client.request("workspace/symbol", { query: "twice" });
+    if (!Array.isArray(wsSyms) || !wsSyms.length) fail("workspace/symbol 未返回结果");
+    if (!wsSyms.some((x) => x.location?.uri === libUri)) fail("workspace/symbol 结果未包含库文件里的 twice");
+    if (!wsSyms.every((x) => Number.isInteger(x.kind) && x.location?.range)) fail("workspace/symbol 结果缺少 kind/range");
+    notes.push(`workspace/symbol OK（${wsSyms.length} 条）`);
+
 
     const refLines = refText.split("\n");
     const twiceLine = refLines.findIndex((l) => l.includes("twice("));

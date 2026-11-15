@@ -908,6 +908,31 @@ async function handleSignatureHelp(id, params) {
 
 /* 文档格式化：仅规范化缩进与行尾空白（字符串/注释内容原样保留） */
 
+/* 工作区符号搜索：`workspace/symbol` 按名字子串过滤，定位信息来自工作区符号索引 */
+async function handleWorkspaceSymbol(id, params) {
+    const query = String(params?.query ?? "").trim();
+    const index = await buildWorkspaceIndex();
+    const out = [];
+    for (const [name, entries] of index.byName) {
+        if (query && !name.toLowerCase().includes(query.toLowerCase())) continue;
+        for (const sym of entries) {
+            const line = Number(sym.line) || 0;
+            const col = Number(sym.col) || 0;
+            out.push({
+                name,
+                kind: LSP_SYMBOL_KIND[sym.kind] ?? 13,
+                location: {
+                    uri: sym.uri,
+                    range: { start: { line, character: col }, end: { line, character: col + name.length } },
+                },
+            });
+            if (out.length >= 200) break;
+        }
+        if (out.length >= 200) break;
+    }
+    respond(id, out);
+}
+
 async function handleDocumentSymbol(id, params) {
     const uri = params?.textDocument?.uri;
     const symbols = await documentSymbolsFor(uri);
@@ -1132,6 +1157,7 @@ function handleInitialize(id, params) {
             documentFormattingProvider: true,
             documentHighlightProvider: true,
             signatureHelpProvider: { triggerCharacters: ["(", ","] },
+            workspaceSymbolProvider: true,
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1167,6 +1193,7 @@ function dispatch(message) {
         if (method === "textDocument/formatting") return handleFormatting(id, message.params);
         if (method === "textDocument/documentHighlight") return handleDocumentHighlight(id, message.params);
         if (method === "textDocument/signatureHelp") return handleSignatureHelp(id, message.params);
+        if (method === "workspace/symbol") return handleWorkspaceSymbol(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */
