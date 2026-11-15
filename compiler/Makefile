@@ -1245,6 +1245,28 @@ test-cli: $(BIN)
 	  chmod +x build/psrc/app/app.elf 2>/dev/null; ./build/psrc/app/app.elf; gotps=$$?; \
 	  [ "$$gotps" = "0" ] && echo "PASS(cli): --prefer-source 经元数据 unit 行回退源码后泛型类可实例化" \
 	    || { echo "FAIL(cli): --prefer-source 运行 exit $$gotps（期望 0）"; fail=1; }; \
+	# ---- 运行时错误信息（第 600 轮：失败前写 stderr） ---- \
+	  mkdir -p build/rterr; \
+	  printf 'package t;\ns32 main() { s32[] a = new s32[2]; return a[5]; }\n' > build/rterr/bounds.mortise; \
+	  $(BIN) --elf --bounds-check build/rterr/bounds.mortise -o build/rterr/bounds.elf 2>/dev/null \
+	    || { echo "FAIL(cli): 运行时错误信息用例编译失败"; fail=1; }; \
+	  chmod +x build/rterr/bounds.elf 2>/dev/null; ./build/rterr/bounds.elf >/dev/null 2>build/rterr/bounds.err; gotrb=$$?; \
+	  [ "$$gotrb" = "134" ] && grep -q "array index out of bounds" build/rterr/bounds.err \
+	    && echo "PASS(cli): 越界失败打印 runtime error 文本（exit 134）" \
+	    || { echo "FAIL(cli): 越界失败信息缺失（exit $$gotrb）"; fail=1; }; \
+	  printf 'package t;\nclass E { public E() { } }\ns32 main() { throw new E(); }\n' > build/rterr/uncaught.mortise; \
+	  $(BIN) --elf build/rterr/uncaught.mortise -o build/rterr/uncaught.elf 2>/dev/null \
+	    || { echo "FAIL(cli): 未捕获异常用例编译失败"; fail=1; }; \
+	  chmod +x build/rterr/uncaught.elf 2>/dev/null; ./build/rterr/uncaught.elf >/dev/null 2>build/rterr/uncaught.err; gotru=$$?; \
+	  [ "$$gotru" = "70" ] && grep -q "uncaught exception" build/rterr/uncaught.err \
+	    && echo "PASS(cli): 未捕获异常打印 runtime error 文本（exit 70）" \
+	    || { echo "FAIL(cli): 未捕获异常信息缺失（exit $$gotru）"; fail=1; }; \
+	  $(BIN) --elf tests/codegen/cast_bad_downcast.mortise -o build/rterr/castbad.elf 2>/dev/null; \
+	  chmod +x build/rterr/castbad.elf 2>/dev/null; ./build/rterr/castbad.elf >/dev/null 2>build/rterr/castbad.err; gotrc=$$?; \
+	  [ "$$gotrc" = "71" ] && grep -q "invalid type cast" build/rterr/castbad.err \
+	    && echo "PASS(cli): 非法转换打印 runtime error 文本（exit 71）" \
+	    || { echo "FAIL(cli): 非法转换信息缺失（exit $$gotrc）"; fail=1; }; \
+	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
