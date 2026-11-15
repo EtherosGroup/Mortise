@@ -124,6 +124,7 @@ struct mc_param {
     char *name;
     int   varargs;
     int   has_bound;   /* 泛型类型参数：`type` 是显式 `extends` 约束（不是参数自身） */
+    int   used;        /* 类型参数是否被引用（--warnings 未使用类型参数） */
     struct mc_node *default_value;   /* 注解参数默认值（规范 15.1.1，可省略） */
     int   is_final;    /* `final T& p`：不可变借用（规范 10.2 只读借用） */
 };

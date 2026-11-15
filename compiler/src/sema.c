@@ -2959,7 +2959,7 @@ static int is_type_param(struct mc_sema *s, const char *name)
 {
     for (const struct mc_node *p = s->type_params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
-        if (pa->name && strcmp(pa->name, name) == 0) return 1;
+        if (pa->name && strcmp(pa->name, name) == 0) { pa->used = 1; return 1; }
     }
     return 0;
 }
@@ -6347,6 +6347,23 @@ static void warn_unused_enum_consts(struct mc_sema *s, const struct mc_node *roo
     }
 }
 
+/* --warnings：未使用的泛型类型参数（类级；仅当类有泛型参数） */
+static void warn_unused_type_params(struct mc_sema *s, const struct mc_node *root)
+{
+    if (!g_warnings) return;
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_CLASS) continue;
+        const struct mc_class *cl = (const struct mc_class *)n;
+        if (!cl->generics) continue;
+        for (const struct mc_node *p = cl->generics->params; p; p = p->next) {
+            const struct mc_param *pa = (const struct mc_param *)p;
+            if (pa->used) continue;
+            sema_warn(s, p->loc, "type parameter '%s' of class '%s' is never used",
+                      pa->name ? pa->name : "?", cl->name ? cl->name : "?");
+        }
+    }
+}
+
 /* ---------- 入口 ---------- */
 int mc_sema_check(const struct mc_node *root)
 {
@@ -6370,6 +6387,7 @@ int mc_sema_check(const struct mc_node *root)
     check_top(&s, root);
     warn_unused_members(&s, root);
     warn_unused_enum_consts(&s, root);
+    warn_unused_type_params(&s, root);
     warn_unused_imports(&s);
     return s.errors;
 }
