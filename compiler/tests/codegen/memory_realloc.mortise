@@ -1,0 +1,21 @@
+/* memory::realloc：扩大/原地/收缩/零大小/空指针（两条路径） */
+s32 main() {
+    s32* p = (s32*)memory::alloc(8);
+    p[0] = 11;
+    p[1] = 22;
+    s32* q = memory::realloc(p, 16);
+    if (q == null) return 1;
+    if (q[0] != 11 || q[1] != 22) return 2;
+    q[2] = 33;
+    q[3] = 44;
+    s32* r = memory::realloc(q, 4);          /* 收缩：返回原指针 */
+    if (r == null || r != q) return 3;
+    if (r[0] != 11) return 4;
+    s32* z = memory::realloc(null, 8);       /* null → alloc */
+    if (z == null) return 5;
+    z[0] = 7;
+    if (z[0] != 7) return 6;
+    s32* w = memory::realloc(z, 0);          /* 0 → free，返回 null */
+    if (w != null) return 7;
+    return 0;
+}

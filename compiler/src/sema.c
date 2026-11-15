@@ -3503,6 +3503,31 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             c->resolved_decl = (struct mc_node *)bi;
             return mk_primary(rname);
         }
+        /* `memory::realloc(ptr, size)`：返回同类型裸指针；size 0 = 释放并返回 null */
+        if (strcmp(qns, "memory") == 0 && nm->name && strcmp(nm->name, "realloc") == 0) {
+            struct mc_node *a1 = c->args;
+            struct mc_node *a2 = a1 ? a1->next : NULL;
+            if (!a1 || !a2 || a2->next) {
+                sema_err(s, fn->loc, "memory::realloc expects exactly 2 arguments: (ptr, size)");
+                return mk_primary("void");
+            }
+            struct mc_type *pt = check_expr(s, a1);
+            if (!pt || !(pt->tkind == MT_PTR || pt->tkind == MT_REF || pt->tkind == MT_ARRAY ||
+                         (pt->tkind == MT_PRIMARY && pt->name && strcmp(pt->name, "null") == 0))) {
+                sema_err(s, a1->loc, "memory::realloc expects a pointer as first argument");
+            }
+            struct mc_type *nt = check_expr(s, a2);
+            if (!nt || !(nt->tkind == MT_PRIMARY && is_integer_name(nt->name)))
+                sema_err(s, a2->loc, "memory::realloc size must be an integer");
+            struct mc_member *bi = (struct mc_member *)calloc(1, sizeof *bi);
+            bi->base.kind = MCN_METHOD;
+            bi->name = (char *)nm->name;
+            bi->symname = (char *)"__realloc";
+            c->resolved_decl = (struct mc_node *)bi;
+            if (pt && (pt->tkind == MT_PTR || pt->tkind == MT_REF)) return pt;
+            if (pt && pt->tkind == MT_ARRAY) return mk_ptr(pt->elem);
+            return mk_ptr(NULL);
+        }
         if (strcmp(qns, "memory") == 0 && nm->name &&
             (strcmp(nm->name, "alloc") == 0 || strcmp(nm->name, "free") == 0)) {
             int is_alloc = strcmp(nm->name, "alloc") == 0;

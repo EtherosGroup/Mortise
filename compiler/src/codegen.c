@@ -6655,6 +6655,53 @@ static void emit_runtime(struct buf *b)
     braw(b, ".Lalloc_oom:\n");
     braw(b, "    xor eax, eax\n");
     braw(b, "    ret\n");
+    /* __realloc(ptr, newbytes)：ptr 空 → 等同 alloc；newbytes 0 → free 并返回 0；
+     * 不超过原负载容量 → 原指针；分配新块、复制旧负载、释放旧块 */
+    braw(b, "    .global __realloc\n");
+    braw(b, "__realloc:\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jnz .Lre_have\n");
+    braw(b, "    mov rdi, rsi\n");
+    braw(b, "    jmp __alloc\n");
+    braw(b, ".Lre_have:\n");
+    braw(b, "    test rsi, rsi\n");
+    braw(b, "    jnz .Lre_size\n");
+    braw(b, "    call __free\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lre_size:\n");
+    braw(b, "    mov r10, [rdi - 8]\n");
+    braw(b, "    sub r10, 8\n");                    /* 旧负载容量 */
+    braw(b, "    cmp rsi, r10\n");
+    braw(b, "    ja .Lre_grow\n");
+    braw(b, "    mov rax, rdi\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lre_grow:\n");
+    braw(b, "    mov r8, rdi\n");                   /* 旧指针 */
+    braw(b, "    mov rdi, rsi\n");
+    braw(b, "    call __alloc\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jz __oom\n");
+    braw(b, "    mov r11, rax\n");                  /* 新指针 */
+    /* 复制旧负载：按字节循环（内置汇编器不支持 `shr reg, imm8`，且容量很小，不优化） */
+    braw(b, "    mov rcx, r10\n");
+    braw(b, "    mov rsi, r8\n");
+    braw(b, "    mov rdi, r11\n");
+    braw(b, ".Lre_tail:\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lre_free\n");
+    braw(b, ".Lre_cpb:\n");
+    braw(b, "    mov al, [rsi]\n");
+    braw(b, "    mov [rdi], al\n");
+    braw(b, "    add rsi, 1\n");
+    braw(b, "    add rdi, 1\n");
+    braw(b, "    sub rcx, 1\n");
+    braw(b, "    jnz .Lre_cpb\n");
+    braw(b, ".Lre_free:\n");
+    braw(b, "    mov rdi, r8\n");
+    braw(b, "    call __free\n");
+    braw(b, "    mov rax, r11\n");
+    braw(b, "    ret\n");
     braw(b, "    .global __free\n");
     braw(b, "__free:\n");
     /* free(null) 为空操作：rdi = 0 时 lea [rdi-8] 会写到 -8 并段错误（复核文档实测 139） */
