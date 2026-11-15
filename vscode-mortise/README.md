@@ -76,6 +76,9 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 `compilerPath` / `args` / `libdirs` / `syslibdirs` / `inlayHints`，无需重启服务器；变更后清空库对象、工作区索引与语义引用缓存，
 并对已打开文档重跑诊断。
 
+若客户端配置了文件监视并上报 `workspace/didChangeWatchedFiles`，新建/删除/修改工作区文件也会触发同样的缓存失效与重建
+（新建文件的符号无需重启即可被 `workspace/symbol`、定义跳转与诊断索引到）。
+
 不传 `compilerPath` 时按扩展同一套顺序查找：PATH → 工作区的 `compiler/build/mortisec`
 （`workspaceFolders` 由客户端传入）。
 

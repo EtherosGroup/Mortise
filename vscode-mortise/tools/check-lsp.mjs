@@ -704,6 +704,24 @@ try {
     if (!wsSyms.every((x) => Number.isInteger(x.kind) && x.location?.range)) fail("workspace/symbol 结果缺少 kind/range");
     notes.push(`workspace/symbol OK（${wsSyms.length} 条）`);
 
+    /* didChangeWatchedFiles：新建文件后索引可见，删除后失效 */
+    const watchPath = join(work, "watchme.mortise");
+    writeFileSync(watchPath, ["package app;", "class WatchMe { public s32 v; }", ""].join("\n"));
+    client.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: uriFor(watchPath), type: 1 }] });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const watchFound = await client.request("workspace/symbol", { query: "WatchMe" });
+    if (!Array.isArray(watchFound) || !watchFound.some((x) => x.name === "WatchMe")) {
+        fail("didChangeWatchedFiles 后新文件符号未进入索引");
+    }
+    rmSync(watchPath);
+    client.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: uriFor(watchPath), type: 3 }] });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const watchGone = await client.request("workspace/symbol", { query: "WatchMe" });
+    if (Array.isArray(watchGone) && watchGone.some((x) => x.name === "WatchMe")) {
+        fail("didChangeWatchedFiles 删除文件后索引未失效");
+    }
+    notes.push("didChangeWatchedFiles OK（新建/删除失效重建）");
+
 
     const refLines = refText.split("\n");
     const twiceLine = refLines.findIndex((l) => l.includes("twice("));

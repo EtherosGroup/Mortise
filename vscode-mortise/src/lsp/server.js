@@ -1501,6 +1501,15 @@ function applyConfiguration(settings) {
     log("configuration updated");
 }
 
+
+/* 工作区文件系统变更（客户端 watcher 上报）：丢弃库/索引/引用缓存，让后续请求重建 */
+function handleWatchedFiles(params) {
+    const changes = Array.isArray(params?.changes) ? params.changes : [];
+    if (!changes.length) return;
+    invalidateWorkspaceCaches();
+    log("watched files changed:", changes.length);
+}
+
 function handleInitialize(id, params) {
     const folders = Array.isArray(params?.workspaceFolders)
         ? params.workspaceFolders.map((f) => uriToPath(f?.uri)).filter(Boolean)
@@ -1556,6 +1565,7 @@ function dispatch(message) {
         if (method === "initialize") return handleInitialize(id, message.params);
         if (method === "initialized") { initialized = true; return; }
         if (method === "workspace/didChangeConfiguration") { applyConfiguration(message.params?.settings); return; }
+        if (method === "workspace/didChangeWatchedFiles") { handleWatchedFiles(message.params); return; }
         if (method === "shutdown") { shuttingDown = true; return respond(id, null); }
         if (method === "exit") { cleanupLibCache(); return process.exit(shuttingDown ? 0 : 1); }
 
