@@ -1,0 +1,40 @@
+/* 显式转换到类/接口/数组/指针/引用（规范 §3.8）：
+ * 表示一致（都是地址/整数），显式转换只做静态类型改写；**不做运行期向下转换检查** */
+interface I { s32 get(); }
+
+class A implements I {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    public s32 get() { return this.v; }
+}
+
+class B extends A {
+    public B(s32 x) { super(x); }
+    public s32 extra() { return this.v + 10; }
+}
+
+enum Res { Zero = 0, One = 1 }
+
+s32 main() {
+    A a = new A(5);
+    I& i = (I&)a;
+    if (i.get() != 5) return 1;
+
+    B b = new B(6);
+    A& ba = (A&)b;                      /* 显式向上转换 */
+    if (ba.get() != 6) return 2;
+    B& bb = (B&)ba;                     /* 向下转换（同一对象，安全） */
+    if (bb.extra() != 16) return 3;
+
+    s32[] arr = new s32[2];
+    arr[0] = 7;
+    s32* p = (s32*)arr;                 /* 数组 → 指针 */
+    if (p[0] != 7) return 4;
+    s32[] view = (s32[])p;              /* 指针 → 数组视图 */
+    if (view[0] != 7) return 5;
+    char* cp = (char*)p;                /* 不同元素类型的指针（显式：按地址解释） */
+    s32* p2 = (s32*)cp;
+    if (p2[0] != 7) return 6;
+
+    return 0;
+}

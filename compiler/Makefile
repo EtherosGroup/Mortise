@@ -1202,6 +1202,18 @@ test-cli: $(BIN)
 	    [ "$$gotx" = "0" ] && echo "PASS(cli): 跨库泛型接口多单元链接/运行（weak 特化虚表）" \
 	      || { echo "FAIL(cli): 跨库泛型接口运行 exit $$gotx（期望 0）"; fail=1; }; \
 	  fi; \
+	# ---- 显式转换（第 574 轮） ---- \
+	  mkdir -p build/cast; \
+	  printf 'package t;\nclass A { public s32 v; }\ns32 main() { A a = (A)1; return 0; }\n' > build/cast/bad.mortise; \
+	  $(BIN) --check build/cast/bad.mortise 2>&1 | grep -q "cannot cast 's32' to 'A'" \
+	    && echo "PASS(cli): 标量 → 类 的显式转换被拒（规范 §3.8）" \
+	    || { echo "FAIL(cli): 标量 → 类转换未报错"; fail=1; }; \
+	  printf 'package t;\nclass A { public s32 v; public A(s32 x) { this.v = x; } }\nclass B extends A { public B(s32 x) { super(x); } }\ns32 main() { B b = new B(2); A& a = (A&)b; B& c = (B&)a; return c.v - 2; }\n' > build/cast/ok.mortise; \
+	  $(BIN) --elf build/cast/ok.mortise -o build/cast/ok.elf 2>/dev/null \
+	    || { echo "FAIL(cli): 类引用显式转换编译失败"; fail=1; }; \
+	  chmod +x build/cast/ok.elf 2>/dev/null; ./build/cast/ok.elf; gotc=$$?; \
+	  [ "$$gotc" = "0" ] && echo "PASS(cli): 类/引用显式转换（向上+向下）可运行" \
+	    || { echo "FAIL(cli): 类转换运行 exit $$gotc（期望 0）"; fail=1; }; \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \

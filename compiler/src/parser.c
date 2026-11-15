@@ -187,6 +187,61 @@ static int type_name_token(const mc_token *t)
     for (int i = 0; ts[i]; i++) if (t->text && strcmp(t->text, ts[i]) == 0) return 1;
     return 0;
 }
+
+/* 显式转换 `(类型) 表达式` 的类型模式扫描：parser 没有符号表，
+ * 用「token 形状」判断括号内是否一个类型（类/接口/数组/指针/引用/内置标量），
+ * 并区分无歧义（后跟标识符/字面量/`new`/`(`）与有歧义（`+ - * & ! ~` 也可能是二元/一元运算符） */
+static int cast_type_scan(const struct mc_parser *p, int *end_off, int *strong_out)
+{
+    int i = 1;   /* 相对 `(` 的下一个 token */
+    const mc_token *t = ptok(p, i);
+    if (!t) return 0;
+    if (!(t->kind == MTC_IDENT || t->kind == MTC_KW_VOID)) return 0;
+    int strong = type_name_token(t);
+    int angle = 0, bracket = 0, seen = 0, last_ok = 0;
+    for (;;) {
+        t = ptok(p, i);
+        if (!t) return 0;
+        if (t->kind == MTC_PUNCT) {
+            if (t->op == OP_RPAREN && angle == 0 && bracket == 0) {
+                if (!seen || !last_ok) return 0;
+                *end_off = i;
+                *strong_out = strong;
+                return 1;
+            }
+            switch (t->op) {
+                case OP_DCOLON: case OP_DOT:
+                    strong = 1; last_ok = 0; break;
+                case OP_LT:
+                    angle++; strong = 1; last_ok = 0; break;
+                case OP_GT:
+                    if (angle <= 0) return 0;
+                    angle--; last_ok = 0; break;
+                case OP_SHR:
+                    if (angle < 2) return 0;
+                    angle -= 2; last_ok = 0; break;
+                case OP_LBRACK:
+                    bracket++; strong = 1; last_ok = 0; break;
+                case OP_RBRACK:
+                    if (bracket <= 0) return 0;
+                    bracket--; last_ok = 1; break;
+                case OP_STAR: case OP_AMP:
+                    strong = 1; last_ok = 1; break;
+                case OP_COMMA:
+                    if (angle <= 0) return 0;
+                    last_ok = 0; break;
+                default: return 0;
+            }
+            seen++;
+        } else if (t->kind == MTC_IDENT || t->kind == MTC_KW_VOID) {
+            last_ok = 1; seen++;
+        } else {
+            return 0;
+        }
+        i++;
+    }
+}
+
 static struct mc_generics *parse_generics_if(struct mc_parser *p);
 
 static struct mc_type *parse_type(struct mc_parser *p)
@@ -1160,18 +1215,35 @@ static struct mc_node *parse_primary(struct mc_parser *p)
         case MTC_IDENT: { struct mc_ident *n = (struct mc_ident *)mk(MCN_IDENT, t->loc); n->name = strdupz(t); adv(p); return (struct mc_node *)n; }
         case MTC_PUNCT:
             if (t->op == OP_LPAREN) {
-                /* 显式转换：(类型) 表达式 —— 仅当括号内是内置类型名时判定为转换 */
-                const mc_token *t1 = ptok(p, 1);
-                const mc_token *t2 = ptok(p, 2);
-                if (t1 && t2 && type_name_token(t1) &&
-                    t2->kind == MTC_PUNCT && t2->op == OP_RPAREN) {
-                    adv(p); /* (*/
-                    struct mc_type *ty = parse_type(p);
-                    expect_punct(p, OP_RPAREN);
-                    struct mc_node *operand = parse_unary(p);
-                    struct mc_cast *c = (struct mc_cast *)mk(MCN_CAST, t->loc);
-                    c->type = ty; c->operand = operand;
-                    return (struct mc_node *)c;
+                /* 显式转换：(类型) 表达式 —— 内置标量走原快路径；类/接口/数组/指针/引用
+                 * 用 token 形状扫描（规范 §3.8） */
+                int end_off = 0, strong = 0;
+                if (cast_type_scan(p, &end_off, &strong)) {
+                    const mc_token *nx = ptok(p, end_off + 1);
+                    int ok = 0;
+                    if (nx) {
+                        if (nx->kind == MTC_IDENT || nx->kind == MTC_INT || nx->kind == MTC_FLOAT ||
+                            nx->kind == MTC_CHAR || nx->kind == MTC_STRING ||
+                            nx->kind == MTC_KW_TRUE || nx->kind == MTC_KW_FALSE ||
+                            nx->kind == MTC_KW_NULL || nx->kind == MTC_KW_THIS ||
+                            nx->kind == MTC_KW_SUPER || nx->kind == MTC_KW_NEW)
+                            ok = 1;
+                        else if (nx->kind == MTC_PUNCT && nx->op == OP_LPAREN)
+                            ok = 1;
+                        else if (strong && nx->kind == MTC_PUNCT &&
+                                 (nx->op == OP_MINUS || nx->op == OP_PLUS || nx->op == OP_STAR ||
+                                  nx->op == OP_AMP || nx->op == OP_NOT || nx->op == OP_TILDE))
+                            ok = 1;
+                    }
+                    if (ok) {
+                        adv(p); /* (*/
+                        struct mc_type *ty = parse_type(p);
+                        expect_punct(p, OP_RPAREN);
+                        struct mc_node *operand = parse_unary(p);
+                        struct mc_cast *c = (struct mc_cast *)mk(MCN_CAST, t->loc);
+                        c->type = ty; c->operand = operand;
+                        return (struct mc_node *)c;
+                    }
                 }
                 adv(p);
                 struct mc_node *e = parse_expr(p);

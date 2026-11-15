@@ -4035,7 +4035,25 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_CAST: {
             struct mc_cast *c = (struct mc_cast *)n;
             resolve_type(s, c->type);
-            check_expr(s, c->operand);
+            struct mc_type *src = check_expr(s, c->operand);
+            /* 指针/类表示上的显式转换（规范 §3.8）：类/接口/数组/指针/引用之间按“地址”解释，
+             * 只拒绝明显无意义的标量 → 指针/类（空指针 null 除外）。不做运行期类型检查
+             * （向下转换/无关类之间的转换由调用方保证，见 docs/02） */
+            int dst_ptrlike = c->type && (c->type->tkind == MT_PTR || c->type->tkind == MT_REF ||
+                                          c->type->tkind == MT_ARRAY);
+            int dst_cls = c->type && c->type->tkind == MT_PRIMARY && c->type->resolved &&
+                          c->type->name && !is_basic_name(c->type->name);
+            if (dst_ptrlike || dst_cls) {
+                int src_ptrlike = src && (src->tkind == MT_PTR || src->tkind == MT_REF || src->tkind == MT_ARRAY);
+                int src_cls = src && src->tkind == MT_PRIMARY && src->resolved && src->name &&
+                              !is_basic_name(src->name);
+                int src_null = src && src->tkind == MT_PRIMARY && src->name && strcmp(src->name, "null") == 0;
+                int ok = src_ptrlike || src_cls || src_null;
+                if (!ok)
+                    sema_err(s, n->loc,
+                             "cannot cast '%s' to '%s' (only pointer-like, class or interface values "
+                             "can be cast to that type; 规范 §3.8)", type_str(src), type_str(c->type));
+            }
             return c->type;
         }
         default:
