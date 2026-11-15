@@ -1190,6 +1190,26 @@ try {
     }
     notes.push("implementation OK（Base → Derived）");
 
+    /* 类型层级：Base 的 subtypes → Derived；Derived 的 supertypes → Base */
+    const thBaseLine = implText.split("\n").findIndex((l) => l.includes("class Base"));
+    const thBaseCol = implText.split("\n")[thBaseLine].indexOf("Base");
+    const thBase = await client.request("textDocument/prepareTypeHierarchy", {
+        textDocument: { uri: implUri },
+        position: { line: thBaseLine, character: thBaseCol },
+    });
+    if (!Array.isArray(thBase) || thBase[0]?.name !== "Base") fail(`prepareTypeHierarchy 未返回 Base（got ${JSON.stringify(thBase)?.slice(0, 160)}）`);
+    const thSubs = await client.request("typeHierarchy/subtypes", { item: thBase[0] });
+    if (!Array.isArray(thSubs) || !thSubs.some((x) => x.name === "Derived")) fail(`Base 的 subtypes 缺 Derived（got ${JSON.stringify(thSubs)?.slice(0, 160)}）`);
+    const thDerivedLine = implText.split("\n").findIndex((l) => l.includes("class Derived"));
+    const thDerivedCol = implText.split("\n")[thDerivedLine].indexOf("Derived");
+    const thDerived = await client.request("textDocument/prepareTypeHierarchy", {
+        textDocument: { uri: implUri },
+        position: { line: thDerivedLine, character: thDerivedCol },
+    });
+    const thSupers = await client.request("typeHierarchy/supertypes", { item: thDerived?.[0] });
+    if (!Array.isArray(thSupers) || !thSupers.some((x) => x.name === "Base")) fail(`Derived 的 supertypes 缺 Base（got ${JSON.stringify(thSupers)?.slice(0, 160)}）`);
+    notes.push("type hierarchy OK（Base ↔ Derived）");
+
     }
 
     /* 7 关闭 */

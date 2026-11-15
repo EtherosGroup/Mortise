@@ -1585,6 +1585,88 @@ async function buildImplementationIndex() {
     return map;
 }
 
+/* 类型层级项：类/接口/枚举声明 → TypeHierarchyItem */
+function typeHierarchyItem(name, kind, uri, line, col) {
+    const line0 = Number(line) || 0, col0 = Number(col) || 0;
+    const len = String(name ?? "").length;
+    return {
+        name: String(name ?? ""),
+        kind: LSP_SYMBOL_KIND[kind] ?? 5,
+        uri,
+        range: { start: { line: line0, character: col0 }, end: { line: line0, character: col0 + len } },
+        selectionRange: { start: { line: line0, character: col0 }, end: { line: line0, character: col0 + len } },
+        data: { name: String(name ?? ""), kind },
+    };
+}
+
+const TYPE_HIERARCHY_KINDS = new Set(["class", "abstractClass", "interface", "enum"]);
+
+async function findTypeSymbol(name, preferUri) {
+    if (!name) return null;
+    const localUri = preferUri && documents.has(preferUri) ? preferUri : null;
+    if (localUri) {
+        const local = (await documentSymbolsFor(localUri) ?? []).find((x) => x.name === name && TYPE_HIERARCHY_KINDS.has(x.kind));
+        if (local) return { ...local, uri: localUri };
+    }
+    const index = await buildWorkspaceIndex();
+    const entries = index.byName.get(name) ?? [];
+    const hit = entries.find((x) => TYPE_HIERARCHY_KINDS.has(x.kind) && (!preferUri || x.uri === preferUri))
+        ?? entries.find((x) => TYPE_HIERARCHY_KINDS.has(x.kind));
+    return hit ?? null;
+}
+
+async function handlePrepareTypeHierarchy(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordAtOffset(doc.text, offset);
+    if (!word) return respond(id, null);
+    let sym = (await documentSymbolsFor(uri) ?? []).find((x) => x.name === word && TYPE_HIERARCHY_KINDS.has(x.kind));
+    let symUri = uri;
+    if (!sym) {
+        const remote = await findTypeSymbol(word, uri);
+        if (remote) { sym = remote; symUri = remote.uri; } else return respond(id, null);
+    }
+    respond(id, [typeHierarchyItem(sym.name, sym.kind, symUri, sym.line, sym.col)]);
+}
+
+async function handleTypeHierarchySupertypes(id, params) {
+    const data = params?.item?.data;
+    if (!data?.name) return respond(id, []);
+    const sym = await findTypeSymbol(data.name, params.item.uri);
+    if (!sym) return respond(id, []);
+    const names = [];
+    if (sym.parent) names.push(hierarchyBaseName(sym.parent));
+    for (const im of sym.implements ?? []) names.push(hierarchyBaseName(im));
+    const out = [];
+    const seen = new Set();
+    for (const n of names) {
+        if (!n || seen.has(n)) continue;
+        seen.add(n);
+        const base = await findTypeSymbol(n, null);
+        if (!base) continue;
+        out.push(typeHierarchyItem(base.name, base.kind, base.uri, base.line, base.col));
+    }
+    respond(id, out);
+}
+
+async function handleTypeHierarchySubtypes(id, params) {
+    const data = params?.item?.data;
+    if (!data?.name) return respond(id, []);
+    const map = await buildImplementationIndex();
+    const out = [];
+    const seen = new Set();
+    for (const sym of map.get(data.name) ?? []) {
+        const key = `${sym.uri}|${sym.line}|${sym.col}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(typeHierarchyItem(sym.name, sym.kind, sym.uri, sym.line, sym.col));
+        if (out.length >= 200) break;
+    }
+    respond(id, out);
+}
+
 /* 接口/基类 → 实现类声明（extends / implements） */
 async function handleImplementation(id, params) {
     const uri = params?.textDocument?.uri;
@@ -1901,6 +1983,7 @@ function handleInitialize(id, params) {
             renameProvider: { prepareProvider: true },
             typeDefinitionProvider: true,
             implementationProvider: true,
+            typeHierarchyProvider: true,
             semanticTokensProvider: {
                 legend: { tokenTypes: SEMANTIC_TYPES, tokenModifiers: [] },
                 full: true,
@@ -1947,6 +2030,9 @@ function dispatch(message) {
         if (method === "textDocument/definition") return handleDefinition(id, message.params);
         if (method === "textDocument/typeDefinition") return handleTypeDefinition(id, message.params);
         if (method === "textDocument/implementation") return handleImplementation(id, message.params);
+        if (method === "textDocument/prepareTypeHierarchy") return handlePrepareTypeHierarchy(id, message.params);
+        if (method === "typeHierarchy/supertypes") return handleTypeHierarchySupertypes(id, message.params);
+        if (method === "typeHierarchy/subtypes") return handleTypeHierarchySubtypes(id, message.params);
         if (method === "textDocument/references") return handleReferences(id, message.params);
         if (method === "textDocument/prepareRename") return handlePrepareRename(id, message.params);
         if (method === "textDocument/rename") return handleRename(id, message.params);
