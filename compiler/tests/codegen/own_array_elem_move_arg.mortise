@@ -1,0 +1,29 @@
+/* 数组元素作为拥有类实参 place：`b.take(this.arr[0])` 移出元素、元素槽置 null
+ * 析构计数恰好 1；移出后读元素槽应为 null → exit 0 */
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+class Box {
+    public Box() { }
+    public void take(P v) { }
+}
+class Holder {
+    public P[] arr;
+    public Holder(s32 n) { this.arr = new P[n]; }
+    public void takeArr() { Box b = new Box(); b.take(this.arr[0]); }
+}
+s32 main() {
+    s32* c = memory::alloc(4);
+    *c = 0;
+    {
+        Holder h = new Holder(1);
+        h.arr[0] = new P(c, 1);
+        h.takeArr();
+        if (*c != 1) return 1;
+        if (h.arr[0] != null) return 2;
+    }
+    return *c - 1;
+}
