@@ -37,7 +37,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | --- | --- |
 | 诊断 | `textDocument/publishDiagnostics`：本地 lint + `mortisec check` 合并；防抖 300ms，过期版本丢弃；`didChange` 修复后诊断自动清空 |
 | 悬停 | `textDocument/hover`：光标下是关键字 / 上下文关键字 / 基础类型时返回 Markdown（中文名、语义、规范出处、文档位置） |
-| 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型，带说明；按光标前的标识符前缀过滤 |
+| 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤 |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符 |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（与 VS Code 扩展同款；通过 `initializationOptions.inlayHints.keywordNames` 开启，默认关） |
 | 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |

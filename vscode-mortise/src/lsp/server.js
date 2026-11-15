@@ -317,7 +317,14 @@ async function handleHover(id, params) {
     respond(id, null);
 }
 
-function handleCompletion(id, params) {
+/* 声明级符号 → LSP 补全种类（CompletionItemKind） */
+const COMPLETION_SYMBOL_KIND = {
+    class: 7, abstractClass: 7, annotation: 7, interface: 8, enum: 13,
+    function: 3, method: 2, constructor: 4, destructor: 2, transform: 2, from: 2, override: 2,
+    field: 5, enumConstant: 20, annotationParam: 6,
+};
+
+async function handleCompletion(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
     if (!doc) return respond(id, { isIncomplete: false, items: [] });
@@ -325,7 +332,34 @@ function handleCompletion(id, params) {
     /* 只取当前行光标前的标识符前缀作为过滤词 */
     const before = doc.text.slice(0, offset);
     const m = /[A-Za-z0-9_]*$/.exec(before);
-    respond(id, { isIncomplete: false, items: completionItems(m ? m[0] : "") });
+    const prefix = m ? m[0] : "";
+    const lower = prefix.toLowerCase();
+    const items = completionItems(prefix);
+    const seen = new Set(items.map((it) => it.label));
+    const kindAllowed = new Set(["class", "abstractClass", "annotation", "interface", "enum", "function",
+                                 "method", "field", "enumConstant"]);
+    const add = (name, kind, detail, sortGroup) => {
+        if (!name || seen.has(name)) return;
+        if (lower && !name.toLowerCase().startsWith(lower)) return;
+        if (!kindAllowed.has(kind)) return;
+        seen.add(name);
+        items.push({
+            label: name,
+            kind: COMPLETION_SYMBOL_KIND[kind] ?? 6,
+            ...(detail ? { detail } : {}),
+            sortText: `${sortGroup}_${name}`,
+        });
+    };
+    /* 当前文档的声明级符号 */
+    for (const sym of (await documentSymbolsFor(uri)) ?? []) add(sym.name, sym.kind, sym.detail, "2");
+    /* 工作区符号索引（跨文件可见名字） */
+    const index = await buildWorkspaceIndex();
+    let count = 0;
+    for (const [name, entries] of index.byName) {
+        add(name, entries[0]?.kind, entries[0]?.detail, "3");
+        if (++count >= 500) break;
+    }
+    respond(id, { isIncomplete: false, items });
 }
 
 /* ---------- 符号索引（documentSymbol / definition / references / rename） ---------- */

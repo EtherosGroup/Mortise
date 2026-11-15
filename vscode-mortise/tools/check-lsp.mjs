@@ -734,6 +734,18 @@ try {
     }
     notes.push(`documentLink OK（${docLinks.length} 条）`);
 
+    /* completion 合并工作区符号：前缀 `twi` 应补出跨文件函数 twice */
+    const compLine = refText.split("\n").findIndex((l) => l.includes("twice("));
+    const compCol = refText.split("\n")[compLine].indexOf("twice(") + 3;
+    const dynComp = await client.request("textDocument/completion", {
+        textDocument: { uri: refUri },
+        position: { line: compLine, character: compCol },
+    });
+    const twiceItem = (dynComp?.items ?? []).find((it) => it.label === "twice");
+    if (!twiceItem) fail("completion 未包含工作区符号 twice");
+    if (twiceItem && twiceItem.kind !== 3) fail(`completion twice 的 kind 不是 Function（${twiceItem.kind}）`);
+    notes.push("completion workspace symbols OK（跨文件 twice）");
+
     /* 调用层级：twice 的 incoming（调用者）与 main 的 outgoing（被调） */
     const chLines = refText.split("\n");
     const chLine = chLines.findIndex((l) => l.includes("twice("));
