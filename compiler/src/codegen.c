@@ -4548,11 +4548,22 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 struct mc_node *aargs[MC_MAX_ARGS];
                 for (struct mc_node *a = c->args; a && an < MC_MAX_ARGS; a = a->next) aargs[an++] = a;
                 int aw[MC_MAX_ARGS];
+                /* 父构造器按值接收拥有类实参：实参若为变量，调用前需置 0（move），
+                 * 派生构造器与父构造器各析构一次（运行时 138） */
+                struct cg_var *smv[MC_MAX_ARGS];
+                int nsmv = 0;
                 for (int k = 0; k < an; k++) {
                     const struct mc_node *pp = pparams;
                     for (int j = 0; j < k && pp; j++) pp = pp->next;
                     aw[k] = pp ? float_type_width(((struct mc_param *)pp)->type) : 0;
                     if (!aw[k]) aw[k] = expr_float_width(f, aargs[k]);
+                    if (pp && aargs[k]->kind == MCN_IDENT) {
+                        const struct mc_type *pt = ((struct mc_param *)pp)->type;
+                        if (pt && (type_has_dtor(pt) || type_is_owned_cls(pt))) {
+                            struct cg_var *mv = find_var(f, ((struct mc_ident *)aargs[k])->name);
+                            if (mv && var_owns(mv) && nsmv < MC_MAX_ARGS) smv[nsmv++] = mv;
+                        }
+                    }
                 }
                 for (int k = an - 1; k >= 0; k--) {
                     if (aw[k]) {
@@ -4576,6 +4587,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         }
                     } else if (ireg < 6) bfmt(b, "    pop %s\n", iregs[ireg++]);
                 }
+                for (int j = 0; j < nsmv; j++) null_var(b, smv[j]);
                 if (tv) bfmt(b, "    mov rdi, [rbp%+d]\n", tv->offset);
                 bfmt(b, "    call %s_ctor\n", csym(par));
                 break;

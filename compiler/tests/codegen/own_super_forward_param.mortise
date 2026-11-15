@@ -1,0 +1,25 @@
+/* `super(q)` 转发拥有类形参：派生构造器把 q 交给父构造器后必须把 q 标记 move
+ * （：super(...) 路径此前不收集 movev ⇒ 父构造器与派生构造器各析构一次，
+ * 运行时 138）。析构计数：new Derived(new P(c,1)) 恰好析构一次 → exit 0 */
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+class Base {
+    public Base(P v) { }
+}
+class Derived extends Base {
+    public Derived(P q) { super(q); }
+}
+s32 main() {
+    s32* c = memory::alloc(4);
+    *c = 0;
+    {
+        Derived d = new Derived(new P(c, 1));
+        if (*c != 1) return 1;
+    }
+    if (*c != 1) return 2;
+    return 0;
+}
