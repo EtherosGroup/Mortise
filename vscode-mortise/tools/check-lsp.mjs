@@ -1161,6 +1161,35 @@ try {
     }
     notes.push("typeDefinition OK（p → Point）");
 
+    /* implementation：基类/接口 → 实现类（extends / implements；symbols-json 的 parent/implements） */
+    const implPath = join(work, "implbase.mortise");
+    const implUri = uriFor(implPath);
+    const implText = [
+        "package app;",
+        "public class Base { public Base() { } }",
+        "public class Derived extends Base { public Derived() { super(); } }",
+        "s32 main() { Base b = new Derived(); return 0; }",
+        "",
+    ].join("\n");
+    writeFileSync(implPath, implText);
+    client.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: implUri, type: 1 }] });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: implUri, languageId: "mortise", version: 1, text: implText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const implLine = implText.split("\n").findIndex((l) => l.includes("Base b"));
+    const implCol = implText.split("\n")[implLine].indexOf("Base b");
+    const implResult = await client.request("textDocument/implementation", {
+        textDocument: { uri: implUri },
+        position: { line: implLine, character: implCol },
+    });
+    const implLoc = Array.isArray(implResult) ? implResult[0] : implResult;
+    if (!implLoc || implLoc.uri !== implUri || implLoc.range?.start?.line !== 2) {
+        fail(`implementation 未指向 Derived（got ${JSON.stringify(implResult)?.slice(0, 200)}）`);
+    }
+    notes.push("implementation OK（Base → Derived）");
+
     }
 
     /* 7 关闭 */

@@ -178,6 +178,64 @@ static void add_symbol(struct symctx *c, const char *name, const char *kind,
     sb_put(&c->symbols, "}");
 }
 
+/* implements 项 → 可读类型串（`I` / `I<s32>`；泛型实参取 mc_param 的 type） */
+static void implements_text(struct sbuf *b, const struct mc_node *idn)
+{
+    if (!idn || idn->kind != MCN_IDENT) { sb_put(b, "?"); return; }
+    const struct mc_ident *id = (const struct mc_ident *)idn;
+    sb_put(b, id->name ? id->name : "?");
+    if (id->generics && id->generics->params) {
+        sb_put(b, "<");
+        int first = 1;
+        for (const struct mc_node *g = id->generics->params; g; g = g->next) {
+            if (g->kind != MCN_PARAM) continue;
+            if (!first) sb_put(b, ", ");
+            first = 0;
+            const struct mc_param *pa = (const struct mc_param *)g;
+            if (pa->type) type_text(b, pa->type);
+            else sb_put(b, pa->name ? pa->name : "?");
+        }
+        sb_put(b, ">");
+    }
+}
+
+/* 类/接口/枚举符号 + `parent` / `implements` 字段（LSP implementation / type hierarchy 用） */
+static void add_class_symbol(struct symctx *c, const struct mc_class *cl, const char *file,
+                             const char *kind, const char *detail)
+{
+    if (!cl || !cl->name) return;
+    remember_file(c, file);
+    if (c->nsym++ > 0) sb_put(&c->symbols, ",");
+    sb_put(&c->symbols, "{\"name\":");
+    sb_json_str(&c->symbols, cl->name);
+    sb_put(&c->symbols, ",\"kind\":");
+    sb_json_str(&c->symbols, kind);
+    sb_put(&c->symbols, ",\"file\":");
+    sb_json_str(&c->symbols, file ? file : "");
+    sb_printf(&c->symbols, ",\"line\":%u,\"col\":%u", line0(&cl->base.loc), col0(&cl->base.loc));
+    sb_put(&c->symbols, ",\"container\":\"\"");
+    sb_put(&c->symbols, ",\"detail\":");
+    sb_json_str(&c->symbols, detail ? detail : "");
+    if (cl->parent) {
+        sb_put(&c->symbols, ",\"parent\":");
+        sb_json_str(&c->symbols, cl->parent);
+    }
+    if (cl->implements) {
+        sb_put(&c->symbols, ",\"implements\":[");
+        int first = 1;
+        for (const struct mc_node *im = cl->implements; im; im = im->next) {
+            if (!first) sb_put(&c->symbols, ",");
+            first = 0;
+            struct sbuf tmp = {0};
+            implements_text(&tmp, im);
+            sb_json_str(&c->symbols, tmp.d ? tmp.d : "?");
+            free(tmp.d);
+        }
+        sb_put(&c->symbols, "]");
+    }
+    sb_put(&c->symbols, "}");
+}
+
 static const char *class_kind_text(enum mc_class_kind k)
 {
     switch (k) {
@@ -266,7 +324,7 @@ char *mc_symbols_json(const struct mc_node *root)
                          cl->name ? cl->name : "?", cl->parent);
             else
                 snprintf(detail, sizeof detail, "%s %s", class_kind_text(cl->ckind), cl->name ? cl->name : "?");
-            add_symbol(&c, cl->name, class_kind_text(cl->ckind), file, &n->loc, "", detail);
+            add_class_symbol(&c, cl, file, class_kind_text(cl->ckind), detail);
             for (const struct mc_node *m = cl->members; m; m = m->next) {
                 const char *kind = NULL;
                 switch (m->kind) {

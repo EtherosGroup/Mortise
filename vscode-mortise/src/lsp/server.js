@@ -95,6 +95,7 @@ const WS_MAX_BYTES = 200000;
 const WS_MAX_REF_FILES = 80;   /* 跨文件 references/rename 时最多扫描的文件数 */
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+let implIndexCache = null;   /* 基类/接口名 → 实现类符号列表 */
 /* 工作区库单元 / 随附 stdlib 预编译成 `.lib`（--obj），检查时用 --lib 传入以解析 import */
 let libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
 let shuttingDown = false;
@@ -1556,6 +1557,67 @@ function baseTypeName(typeText) {
 }
 
 /* 类型定义：光标处引用的静态类型 → 类/接口/枚举声明（refs-json 的 `type` 字段） */
+/* 基类/接口名（去泛型实参与空白） */
+function hierarchyBaseName(text) {
+    let t = String(text ?? "").trim();
+    const lt = t.indexOf("<");
+    if (lt >= 0) t = t.slice(0, lt).trim();
+    return t.replace(/[\s\[\]\*&]+$/, "");
+}
+
+/* 反向索引：基类/接口名 → 实现（extends / implements 的类）符号 */
+async function buildImplementationIndex() {
+    if (implIndexCache) return implIndexCache;
+    const index = await buildWorkspaceIndex();
+    const map = new Map();
+    const add = (base, sym) => {
+        if (!base) return;
+        if (!map.has(base)) map.set(base, []);
+        map.get(base).push(sym);
+    };
+    for (const entries of index.byName.values()) {
+        for (const sym of entries) {
+            if (sym.parent) add(hierarchyBaseName(sym.parent), sym);
+            for (const im of sym.implements ?? []) add(hierarchyBaseName(im), sym);
+        }
+    }
+    implIndexCache = map;
+    return map;
+}
+
+/* 接口/基类 → 实现类声明（extends / implements） */
+async function handleImplementation(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordAtOffset(doc.text, offset);
+    const refs = await documentRefsFor(uri);
+    const hit = refAtPosition(refs, params.position);
+    let target = "";
+    if (hit) {
+        if (hit.type) target = baseTypeName(hit.type);
+        if (!target && (hit.kind === "class" || hit.kind === "interface" || hit.kind === "enum")) target = hit.name;
+    }
+    if (!target && word) target = word;
+    if (!target) return respond(id, null);
+    const map = await buildImplementationIndex();
+    const out = [];
+    const seen = new Set();
+    for (const sym of map.get(target) ?? []) {
+        const key = `${sym.uri}|${sym.line}|${sym.col}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const line = Number(sym.line) || 0, col = Number(sym.col) || 0;
+        out.push({
+            uri: sym.uri,
+            range: { start: { line, character: col }, end: { line, character: col + String(sym.name).length } },
+        });
+        if (out.length >= 200) break;
+    }
+    respond(id, out.length ? out : null);
+}
+
 async function handleTypeDefinition(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -1763,6 +1825,7 @@ function rebuildCompilerArgs() {
 
 /* 配置/编译器变化后丢弃库对象、工作区索引与语义引用缓存，并对已打开文档重跑诊断 */
 function invalidateWorkspaceCaches() {
+    implIndexCache = null;
     cleanupLibCache();
     libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
@@ -1837,6 +1900,7 @@ function handleInitialize(id, params) {
             referencesProvider: true,
             renameProvider: { prepareProvider: true },
             typeDefinitionProvider: true,
+            implementationProvider: true,
             semanticTokensProvider: {
                 legend: { tokenTypes: SEMANTIC_TYPES, tokenModifiers: [] },
                 full: true,
@@ -1882,6 +1946,7 @@ function dispatch(message) {
         if (method === "textDocument/documentSymbol") return handleDocumentSymbol(id, message.params);
         if (method === "textDocument/definition") return handleDefinition(id, message.params);
         if (method === "textDocument/typeDefinition") return handleTypeDefinition(id, message.params);
+        if (method === "textDocument/implementation") return handleImplementation(id, message.params);
         if (method === "textDocument/references") return handleReferences(id, message.params);
         if (method === "textDocument/prepareRename") return handlePrepareRename(id, message.params);
         if (method === "textDocument/rename") return handleRename(id, message.params);
