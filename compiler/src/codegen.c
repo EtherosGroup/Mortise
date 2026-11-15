@@ -6493,7 +6493,8 @@ static void emit_runtime(struct buf *b)
     rt_rodata_msg(b, ".LRTERR_OOM", RT_MSG_OOM);
     rt_rodata_msg(b, ".LRTERR_CAST", RT_MSG_CAST);
     rt_rodata_msg(b, ".LRTERR_BOUNDS", RT_MSG_BOUNDS);
-    rt_rodata_msg(b, ".LRTERR_LEAK", RT_MSG_LEAK);
+    bfmt(b, ".LRTERR_LEAK_PROMPT:\n    .asciz \"%s: \"\n", "runtime error: memory leak detected at exit");
+    bfmt(b, ".LRTERR_LEAK_TAIL:\n    .asciz \" block(s)\\n\"\n");
     braw(b, ".section .bss\n");
     braw(b, ".global __exc_top\n");
     braw(b, "__exc_top:\n    .zero 8\n");
@@ -7152,7 +7153,34 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             braw(b, "    mov rcx, [rip + __live_blocks]\n");
             braw(b, "    test rcx, rcx\n");
             braw(b, "    jz .Lno_leak\n");
-            rt_write_err(b, ".LRTERR_LEAK", RT_MSG_LEAK);
+            /* 把泄漏块数转成十进制写入栈缓冲（16 字节足够覆盖 2^64） */
+            braw(b, "    sub rsp, 32\n");
+            braw(b, "    lea rdi, [rsp + 16]\n");
+            braw(b, "    mov rax, rcx\n");
+            braw(b, "    mov r8, 10\n");
+            braw(b, ".Lleak_digits:\n");
+            braw(b, "    xor rdx, rdx\n");
+            braw(b, "    div r8\n");
+            braw(b, "    add dl, 48\n");
+            braw(b, "    sub rdi, 1\n");
+            braw(b, "    mov [rdi], dl\n");
+            braw(b, "    test rax, rax\n");
+            braw(b, "    jnz .Lleak_digits\n");
+            braw(b, "    mov r10, rdi\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    lea rsi, [rip + .LRTERR_LEAK_PROMPT]\n");
+            braw(b, "    mov edx, 45\n");
+            braw(b, "    syscall\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    mov rsi, r10\n");
+            braw(b, "    lea rdx, [rsp + 16]\n");
+            braw(b, "    sub rdx, rsi\n");
+            braw(b, "    syscall\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    lea rsi, [rip + .LRTERR_LEAK_TAIL]\n");
+            braw(b, "    mov edx, 10\n");
+            braw(b, "    syscall\n");
+            braw(b, "    add rsp, 32\n");
             braw(b, "    mov eax, 140\n");
             braw(b, ".Lno_leak:\n");
         }

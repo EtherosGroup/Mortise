@@ -1247,7 +1247,7 @@ test-cli: $(BIN)
 	  printf 'package app;\ns32 main() { s32* p = memory::alloc(8); *p = 1; return 0; }\n' > build/leak.mortise; \
 	  $(BIN) --elf --check-leaks build/leak.mortise -o build/leak.elf || { echo "FAIL(cli): --check-leaks 构建失败"; fail=1; }; \
 	  chmod +x build/leak.elf; ./build/leak.elf 2> build/leak.err; got=$$?; \
-	  [ "$$got" = "140" ] && grep -q "memory leak detected at exit" build/leak.err \
+	  [ "$$got" = "140" ] && grep -q "memory leak detected at exit: 1 block" build/leak.err \
 	    && echo "PASS(cli): --check-leaks 报告未释放堆块（exit 140 + stderr）" \
 	    || { echo "FAIL(cli): --check-leaks exit $$got（期望 140）"; fail=1; }; \
 	  printf 'package app;\ns32 main() { s32* p = memory::alloc(8); *p = 1; memory::free(p); return 0; }\n' > build/noleak.mortise; \
