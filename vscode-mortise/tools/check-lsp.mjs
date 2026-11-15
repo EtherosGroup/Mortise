@@ -438,6 +438,46 @@ try {
     }
     notes.push("formatting spacing OK（括号/逗号/控制关键字/花括号空白规范化）");
 
+    /* formatting 语句重排：一行多语句/块拆成多行；注释与字符串内容保留；幂等 */
+    const rfPath = join(work, "fmt3.mortise");
+    const rfUri = uriFor(rfPath);
+    const rfBad = "s32 main(){ s32 a=1; s32 b=2; /* keep { comment */ if( a<b ){ return b; } return a; }\n";
+    const rfWant = [
+        "s32 main() {",
+        "    s32 a=1;",
+        "    s32 b=2; /* keep { comment */",
+        "    if (a<b) {",
+        "        return b;",
+        "    }",
+        "    return a;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: rfUri, languageId: "mortise", version: 1, text: rfBad },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const rfEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: rfUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(rfEdits) || !rfEdits.length) fail("formatting（语句重排）未返回编辑");
+    if (rfEdits[0].newText !== rfWant) {
+        fail(`formatting 语句重排输出不符：\n--- got ---\n${rfEdits[0].newText}\n--- want ---\n${rfWant}`);
+    }
+    /* 幂等：对格式化结果再格式化应无变化（服务器返回 null） */
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: rfUri, version: 2 },
+        contentChanges: [{ text: rfWant }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const rfAgain = await client.request("textDocument/formatting", {
+        textDocument: { uri: rfUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (rfAgain !== null) fail("formatting 不幂等（第二次仍返回编辑）");
+    notes.push("formatting reflow OK（多语句拆行/注释保留/幂等）");
+
     /* codeAction：未定义函数 → 拼写建议（编辑距离 ≤2） */
     const fixPath = join(work, "fix.mortise");
     const fixUri = uriFor(fixPath);

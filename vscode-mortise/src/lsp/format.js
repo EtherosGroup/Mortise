@@ -162,6 +162,98 @@ function formatLine(line, state) {
     return { text: out, opens, closes };
 }
 
+/* 把字符串/字符/注释替换成空格（保留长度），用于在“规范空格后”的行上找语句边界 */
+function maskLine(line) {
+    const out = line.split("");
+    let i = 0;
+    while (i < line.length) {
+        const ch = line[i], nx = line[i + 1];
+        if (ch === "/" && nx === "/") {
+            for (let k = i; k < line.length; k++) out[k] = " ";
+            break;
+        }
+        if (ch === "/" && nx === "*") {
+            let j = i + 2;
+            while (j < line.length && !(line[j] === "*" && line[j + 1] === "/")) j++;
+            const end = Math.min(line.length, j + 2);
+            for (let k = i; k < end; k++) out[k] = " ";
+            i = end;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            const quote = ch;
+            let j = i + 1;
+            while (j < line.length) {
+                if (line[j] === "\\") { j += 2; continue; }
+                if (line[j] === quote) { j++; break; }
+                j++;
+            }
+            for (let k = i; k < j; k++) out[k] = " ";
+            i = j;
+            continue;
+        }
+        i++;
+    }
+    return out.join("");
+}
+
+/* 把一行按语句边界拆开（仅当一行里有多个语句/块时）：
+ * - `;`（不在括号内）后仍有内容 → 断行
+ * - `{` 后仍有内容（且不是空块 `{}`）→ 断行
+ * - `}` 前有内容 / `}` 后接非 else/catch/finally 的内容 → 断行 */
+function splitStatements(normalized) {
+    const masked = maskLine(normalized);
+    const cuts = new Set();
+    const hasContentAfter = (from) => {
+        for (let i = from; i < masked.length; i++) if (masked[i] !== " ") return true;
+        return false;
+    };
+    const nextNonSpace = (from) => {
+        for (let i = from; i < masked.length; i++) if (masked[i] !== " ") return i;
+        return -1;
+    };
+    let paren = 0, bracket = 0;
+    for (let i = 0; i < masked.length; i++) {
+        const ch = masked[i];
+        if (ch === "(") paren++;
+        else if (ch === ")") paren--;
+        else if (ch === "[") bracket++;
+        else if (ch === "]") bracket--;
+        else if (ch === "{") {
+            const n = nextNonSpace(i + 1);
+            if (n >= 0 && masked[n] !== "}") cuts.add(n);
+        } else if (ch === ";") {
+            if (paren <= 0 && bracket <= 0 && hasContentAfter(i + 1)) {
+                const n = nextNonSpace(i + 1);
+                if (n >= 0) cuts.add(n);
+            }
+        } else if (ch === "}") {
+            /* 前面同一行已有内容 → 断在 `}` 之前 */
+            let prev = -1;
+            for (let k = i - 1; k >= 0; k--) if (masked[k] !== " ") { prev = k; break; }
+            if (prev >= 0) {
+                let segStart = 0;
+                for (const c of [...cuts].sort((a, b) => a - b)) { if (c <= i) segStart = c; }
+                if (prev >= segStart) cuts.add(i);
+            }
+            const n = nextNonSpace(i + 1);
+            if (n >= 0) {
+                const rest = masked.slice(n, n + 8).trimStart();
+                if (!/^(else|catch|finally)\b/.test(rest)) cuts.add(n);
+            }
+        }
+    }
+    if (!cuts.size) return [normalized];
+    const segments = [];
+    let start = 0;
+    for (const c of [...cuts].sort((a, b) => a - b)) {
+        if (c > start) segments.push(normalized.slice(start, c).trim());
+        start = c;
+    }
+    segments.push(normalized.slice(start).trim());
+    return segments.filter((seg) => seg !== "");
+}
+
 function formatIndentation(text, options = {}) {
     const unit = indentUnit(options);
     const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
@@ -172,12 +264,26 @@ function formatIndentation(text, options = {}) {
     for (const raw of lines) {
         const trimmed = raw.replace(/^[ \t]+/, "");
         if (trimmed === "") { out.push(""); continue; }
-        let leadingClosers = 0;
-        while (leadingClosers < trimmed.length && trimmed[leadingClosers] === "}") leadingClosers++;
-        const indentDepth = Math.max(0, depth - leadingClosers);
+        const startedInBlockComment = state.blockComment;
         const { text: body, opens, closes } = formatLine(trimmed, state);
-        out.push(body === "" ? "" : unit.repeat(indentDepth) + body);
-        depth = Math.max(0, depth + opens - closes);
+        if (body === "") { out.push(""); depth = Math.max(0, depth + opens - closes); continue; }
+        const segments = startedInBlockComment ? [body] : splitStatements(body);
+        let cur = depth;
+        for (const seg of segments) {
+            const masked = maskLine(seg);
+            let first = 0;
+            while (first < masked.length && masked[first] === " ") first++;
+            const leadingClosers = masked[first] === "}" ? 1 : 0;
+            const indentDepth = Math.max(0, cur - leadingClosers);
+            out.push(unit.repeat(indentDepth) + seg);
+            let opens = 0, closes = 0;
+            for (let q = 0; q < masked.length; q++) {
+                if (masked[q] === "{") opens++;
+                else if (masked[q] === "}") closes++;
+            }
+            cur = Math.max(0, cur + opens - closes);
+        }
+        depth = cur;
     }
     return out.join("\n") + "\n";
 }
