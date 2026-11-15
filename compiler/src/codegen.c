@@ -1789,6 +1789,8 @@ static const char *callee_fn_name(const struct mc_node *fn)
 
 /* 返回调用 c 中第 k 个实参对应的形参类型；无法确定为 NULL
  * 用于判定"按值移交所有权的类实参"（引用形参 MT_REF 会被 type_has_dtor 自然排除） */
+static const char *expr_class(struct cg_func *f, const struct mc_node *n);   /* 接收者静态类（callee_params 用） */
+
 static const struct mc_node *callee_params(struct cg_func *f, const struct mc_call *c)
 {
     const struct mc_node *params = NULL;
@@ -1821,6 +1823,7 @@ static const struct mc_node *callee_params(struct cg_func *f, const struct mc_ca
         const char *cn = NULL;
         if (ot && ot->tkind == MT_PRIMARY) cn = class_type_name(ot);
         else if (rv && rv->type_name) cn = rv->type_name;
+        else if (m->obj) cn = expr_class(f, m->obj);   /* `this.inner.method(...)` / 链式调用 */
         if (cn) {
             /* `class_type_name` 返回的是**类身份**（通常是限定符号名），故必须用
              * `class_key_match`（同时接受源码名与符号名）比较 —— 早先用 `->name`

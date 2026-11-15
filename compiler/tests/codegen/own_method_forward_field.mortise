@@ -1,0 +1,30 @@
+/* 接收者是非 this 表达式时的 move 标记：`void forwardField(P q) { this.inner.take(q); }`
+ * callee_params 早先只解析 IDENT/THIS 接收者 ⇒ `this.inner`（嵌套成员）查不到形参表 ⇒
+ * q 不置 0 ⇒ 双重析构（运行时 138）。用 expr_class 回退解析任意接收者表达式
+ * 析构计数：q 恰好析构一次 → exit 0 */
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+class Box {
+    public Box() { }
+    public void take(P v) { }
+}
+class Outer {
+    public Box inner;
+    public Outer() { this.inner = new Box(); }
+    public void forwardField(P q) { this.inner.take(q); }
+}
+s32 main() {
+    s32* c = memory::alloc(4);
+    *c = 0;
+    {
+        Outer o = new Outer();
+        o.forwardField(new P(c, 1));
+        if (*c != 1) return 1;
+    }
+    if (*c != 1) return 2;
+    return 0;
+}
