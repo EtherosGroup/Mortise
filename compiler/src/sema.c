@@ -3788,6 +3788,14 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     return NULL;
                 }
             }
+            /* 整数除/模的常量零：运行期会触发 SIGFPE（浮点除零得 inf，不报） */
+            if ((b->op == OP_SLASH || b->op == OP_PERCENT) &&
+                is_numeric_type(l) && is_numeric_type(r) &&
+                !is_float_type(l) && !is_float_type(r)) {
+                long long rv = 0;
+                if (const_int_value(b->r, &rv) && rv == 0)
+                    sema_err(s, b->r->loc, "division by zero");
+            }
             if (is_numeric_type(l) && is_numeric_type(r))
                 return (is_float_type(l) || is_float_type(r)) ? mk_primary("f64") : mk_primary("s32");
             sema_err(s, n->loc, "binary operator requires numeric operands");

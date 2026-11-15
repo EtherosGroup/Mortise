@@ -1,0 +1,4 @@
+sema error: line 3 col 16: division by zero
+sema error: line 4 col 16: division by zero
+sema error: line 5 col 19: division by zero
+semantic check failed: 3 error(s)
