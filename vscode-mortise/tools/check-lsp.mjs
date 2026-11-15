@@ -960,6 +960,48 @@ try {
     }
     notes.push("codeAction 枚举 switch 插入 default OK");
 
+    /* codeAction 删除不可达的 catch（前置 catch 已覆盖） */
+    const ucPath = join(work, "unreachableCatch.mortise");
+    const ucUri = uriFor(ucPath);
+    const ucText = [
+        "package app;",
+        "class EA { public EA() { } }",
+        "class EB extends EA { public EB() { super(); } }",
+        "s32 f() {",
+        "    try {",
+        "        throw new EB();",
+        "    } catch (EA a) {",
+        "        return 1;",
+        "    } catch (EB b) {",
+        "        return 2;",
+        "    }",
+        "    return 0;",
+        "}",
+        "s32 main() { return f(); }",
+        "",
+    ].join("\n");
+    const ucWait = waitForDiagnostics(client, ucUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ucUri, languageId: "mortise", version: 1, text: ucText },
+    });
+    const ucDiag = await ucWait;
+    const ucWarn = (ucDiag.params?.diagnostics ?? []).find((d) => /catch of 'EB' is unreachable/.test(d.message ?? ""));
+    if (!ucWarn) fail(`未产生不可达 catch 警告（got ${JSON.stringify(ucDiag.params?.diagnostics)?.slice(0, 220)}）`);
+    const ucActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: ucUri },
+        range: ucWarn.range,
+        context: { diagnostics: [ucWarn] },
+    });
+    const ucAction = (ucActions ?? []).find((a) => String(a.title).includes("删除不可达的 catch"));
+    if (!ucAction) fail("codeAction 未提供删除不可达 catch 修复");
+    const ucEdit = ucAction.edit?.changes?.[ucUri]?.[0];
+    if (!ucEdit || ucEdit.newText !== "" || ucEdit.range?.start?.line !== 8 ||
+        ucEdit.range?.start?.character !== ucText.split("\n")[8].indexOf("catch") ||
+        ucEdit.range?.end?.line !== 11) {
+        fail(`删除不可达 catch 的编辑范围不对（got ${JSON.stringify(ucEdit)?.slice(0, 180)}）`);
+    }
+    notes.push("codeAction 删除不可达 catch OK");
+
     /* 泛型类型参数：hover 文案 + 重命名（声明 + 全部使用处） */
     const gpPath = join(work, "renameTypeParam.mortise");
     const gpUri = uriFor(gpPath);

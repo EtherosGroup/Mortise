@@ -1331,6 +1331,47 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 不可达 / 重复的 catch（`--warnings`）→ 删除整个 catch 子句（保留前面的 `}`） */
+        if (/^catch of '.+' is unreachable because|^duplicate catch of /.test(message)) {
+            const start = d.range?.start;
+            if (start && typeof start.line === "number" && typeof start.character === "number") {
+                const startOffset = positionToOffset(doc.text, start);
+                /* 诊断位置落在 catch 后的类型名上：回退到同一行的 `catch` 关键字 */
+                const lineStart = doc.text.lastIndexOf("\n", startOffset - 1) + 1;
+                const kw = doc.text.lastIndexOf("catch", startOffset);
+                const delStart = kw >= lineStart ? kw : startOffset;
+                const braceStart = doc.text.indexOf("{", startOffset);
+                if (braceStart >= 0) {
+                    let depth = 0, close = -1;
+                    for (let i = braceStart; i < doc.text.length; i++) {
+                        if (doc.text[i] === "{") depth++;
+                        else if (doc.text[i] === "}") {
+                            depth--;
+                            if (depth === 0) { close = i; break; }
+                        }
+                    }
+                    if (close > braceStart) {
+                        let end = close + 1;
+                        while (end < doc.text.length && (doc.text[end] === " " || doc.text[end] === "\t" || doc.text[end] === "\r")) end++;
+                        if (doc.text[end] === "\n") end++;
+                        actions.push({
+                            title: "删除不可达的 catch",
+                            kind: "quickfix",
+                            diagnostics: [d],
+                            edit: {
+                                changes: {
+                                    [uri]: [{
+                                        range: { start: offsetToPosition(doc.text, delStart), end: offsetToPosition(doc.text, end) },
+                                        newText: "",
+                                    }],
+                                },
+                            },
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         /* 枚举 switch 未覆盖全部常量（`--warnings`）→ 在 switch 末尾插入 default */
         const enumSwitchMiss = /switch on enum '([^']*)' does not handle constant '([^']*)' \(no default\)/.exec(message);
         if (enumSwitchMiss && d.range?.start) {

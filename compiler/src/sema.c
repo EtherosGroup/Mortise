@@ -4844,13 +4844,18 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     int wild = (c->type == NULL);
                     if (!wild && !c->type) continue;
                     for (int k = 0; k < nc; k++) {
-                        if (catchall[k] || (c->type && ct[k] && type_is_subclass(s, c->type, ct[k]))) {
+                        int same = c->type && ct[k] && c->type->name && ct[k]->name &&
+                                   strcmp(c->type->name, ct[k]->name) == 0;
+                        if (catchall[k] || same || (c->type && ct[k] && type_is_subclass(s, c->type, ct[k]))) {
                             const char *jn = c->type && c->type->name ? c->type->name : "...";
                             const char *in = catchall[k] ? "catch (...)" :
                                               (ct[k] && ct[k]->name ? ct[k]->name : "?");
-                            sema_warn(s, cc->loc,
-                                      "catch of '%s' is unreachable because '%s' is caught earlier",
-                                      jn, in);
+                            if (same)
+                                sema_warn(s, cc->loc, "duplicate catch of '%s'", jn);
+                            else
+                                sema_warn(s, cc->loc,
+                                          "catch of '%s' is unreachable because '%s' is caught earlier",
+                                          jn, in);
                             break;
                         }
                     }
