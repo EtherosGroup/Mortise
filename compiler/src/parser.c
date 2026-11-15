@@ -638,6 +638,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                     struct mc_ident *id = (struct mc_ident *)mk(MCN_IDENT, loc);
                     id->name = strdupz(in);
                     id->ns_qual = ins;
+                    if (pcur(p, 0, OP_LT)) id->generics = parse_generics_if(p);   /* `extends I<s32>` */
                     append(&ihead, &itail, (struct mc_node *)id);
                 }
             } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));
@@ -661,6 +662,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                 struct mc_ident *id = (struct mc_ident *)mk(MCN_IDENT, loc);
                 id->name = strdupz(in);
                 id->ns_qual = ins;
+                if (pcur(p, 0, OP_LT)) id->generics = parse_generics_if(p);   /* `implements I<s32>` */
                 append(&ihead, &itail, (struct mc_node *)id);
             }
         } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));

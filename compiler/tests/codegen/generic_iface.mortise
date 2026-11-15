@@ -1,0 +1,85 @@
+/* 泛型接口（规范 7.2）：
+ *  - class implements I<s32> / I<s64>：虚表按名字分派，接口引用调用返回替换后的类型
+ *  - 泛型类 `Box<T> implements I<T>`：特化时 implements 实参一并替换
+ *  - 多参数泛型接口 `Fn<A, R>`
+ *  - 泛型接口继承链：`Child<T> extends Base<T>` 的转换
+ *  - catch 泛型接口：I<s32> 与 I<s64> 按特化虚表区分（同名方法名不串）
+ */
+interface I<T> { T get(); }
+interface Fn<A, R> { R apply(A x); }
+interface Base<T> { T get(); }
+interface Child<T> extends Base<T> { }
+
+class A implements I<s32> {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    public s32 get() { return this.v; }
+}
+
+class B implements I<s64> {
+    public s64 v;
+    public B(s64 x) { this.v = x; }
+    public s64 get() { return this.v; }
+}
+
+class Twice implements Fn<s32, s32> {
+    public s32 apply(s32 x) { return x + x; }
+}
+
+class Box<T> implements I<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+class C implements Child<s32> {
+    public s32 v;
+    public C(s32 x) { this.v = x; }
+    public s32 get() { return this.v; }
+}
+
+s32 main() {
+    A a = new A(7);
+    {
+        I<s32>& ia = a;
+        if (ia.get() != 7) return 1;
+    }
+
+    B b = new B(8);
+    {
+        I<s64>& ib = b;
+        if (ib.get() != 8) return 2;
+    }
+
+    Fn<s32, s32>& f = new Twice();
+    if (f.apply(5) != 10) return 3;
+
+    Box<s32> box = new Box<s32>(9);
+    {
+        I<s32>& ibox = box;
+        if (ibox.get() != 9) return 4;
+    }
+
+    C c = new C(11);
+    {
+        Base<s32>& bc = c;
+        if (bc.get() != 11) return 5;
+    }
+
+    /* catch 按特化接口区分：A 只实现 I<s32> */
+    try {
+        throw a;
+    } catch (I<s64> e) {
+        return 6;
+    } catch (I<s32> e) {
+        if (e.get() != 7) return 7;
+    }
+    try {
+        throw b;
+    } catch (I<s32> e) {
+        return 8;
+    } catch (I<s64> e) {
+        if (e.get() != 8) return 9;
+    }
+    return 0;
+}

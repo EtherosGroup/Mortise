@@ -1,2 +1,2 @@
-sema error: line 3 col 0: cannot implement generic interface 'I' (generic interfaces are not supported)
+sema error: line 3 col 0: interface 'I' is generic: implement it with type arguments (implements I<...>)
 semantic check failed: 1 error(s)

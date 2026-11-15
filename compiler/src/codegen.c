@@ -351,7 +351,23 @@ static struct mc_node *clone_node(const struct mc_node *n,
     }
     case MCN_BOOL_LIT: case MCN_IDENT: {
         struct mc_ident *s = (struct mc_ident *)n, *d = (struct mc_ident *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->name = strdup(s->name); return (struct mc_node *)d;
+        d->base.kind = n->kind; d->name = strdup(s->name);
+        d->ns_qual = s->ns_qual ? strdup(s->ns_qual) : NULL;
+        /* implements 列表里的泛型实参：泛型类特化时按 gparams/gargs 替换（`class G<T> implements I<T>`） */
+        if (s->generics) {
+            d->generics = (struct mc_generics *)calloc(1, sizeof *d->generics);
+            struct mc_node **tp = &d->generics->params;
+            for (const struct mc_node *q = s->generics->params; q; q = q->next) {
+                if (q->kind != MCN_PARAM) continue;
+                struct mc_param *np = (struct mc_param *)calloc(1, sizeof *np);
+                np->base.kind = MCN_PARAM;
+                np->name = ((struct mc_param *)q)->name ? strdup(((struct mc_param *)q)->name) : NULL;
+                np->type = clone_type(((struct mc_param *)q)->type, gparams, gargs);
+                *tp = (struct mc_node *)np;
+                tp = &np->base.next;
+            }
+        }
+        return (struct mc_node *)d;
     }
     case MCN_NULL_LIT: case MCN_THIS: case MCN_SUPER:
     case MCN_BREAK: case MCN_CONTINUE: {
@@ -560,8 +576,8 @@ static struct mc_class *specialize_class(const struct mc_class *c, const struct 
     nc->decl_pkg = c->decl_pkg;   /* 特化体继承基类的声明信息（元数据导出与可见性判定要用） */
     nc->decl_ns = c->decl_ns;
     nc->parent = c->parent ? strdup(c->parent) : NULL;
-    nc->implements = clone_list(c->implements, NULL, NULL);
     const struct mc_node *gparams = c->generics ? c->generics->params : NULL;
+    nc->implements = clone_list(c->implements, gparams, gargs);
     struct mc_node **tail = &nc->members;
     for (const struct mc_node *m = c->members; m; m = m->next) {
         if (m->kind == MCN_FIELD) {
@@ -724,6 +740,20 @@ static void scan_node(const struct mc_node *n)
 /* 扫描整个程序，为每个泛型实例化生成特化类 */
 static void scan_class_members(const struct mc_class *c)
 {
+    /* `implements I<s32>`：把泛型接口按实参特化（catch / IMPL 列表 / 元数据 impl 行要用特化虚表） */
+    for (const struct mc_node *im = c->implements; im; im = im->next) {
+        if (im->kind != MCN_IDENT) continue;
+        const struct mc_ident *id = (const struct mc_ident *)im;
+        if (!id->generics || !id->iface_resolved || !id->iface_resolved->generics) continue;
+        struct mc_type tmp = {0};
+        tmp.base.kind = MCN_TYPE;
+        tmp.tkind = MT_PRIMARY;
+        tmp.name = id->name;
+        tmp.ns_qual = id->ns_qual;
+        tmp.generics = id->generics;
+        tmp.resolved = id->iface_resolved;
+        scan_type(&tmp);
+    }
     for (const struct mc_node *m = c->members; m; m = m->next) {
         if (m->kind == MCN_FIELD) {
             struct mc_member *f = (struct mc_member *)m;
@@ -802,11 +832,23 @@ static struct mc_class *mc_parent(const struct mc_class *c)
     return k ? find_mc_class(k) : NULL;
 }
 
-/* `implements` 列表项的查找键：优先 sema 盖章的解析结果（符号名）；回退源码名 */
+/* `implements` 列表项的查找键：优先 sema 盖章的解析结果（符号名）；回退源码名
+ * 泛型接口 `implements I<s32>` 用**特化实例键**（与 `class_type_name` 对 `I<s32>` 的键一致），
+ * catch / IMPL 列表会引用基接口虚表，`I<s32>` 与 `I<s64>` 无法区分 */
 static const char *iface_key(const struct mc_node *i)
 {
     if (!i || i->kind != MCN_IDENT) return NULL;
     const struct mc_ident *id = (const struct mc_ident *)i;
+    if (id->generics && id->iface_resolved && id->iface_resolved->generics) {
+        struct mc_type tmp = {0};
+        tmp.base.kind = MCN_TYPE;
+        tmp.tkind = MT_PRIMARY;
+        tmp.name = id->name;
+        tmp.ns_qual = id->ns_qual;
+        tmp.generics = id->generics;
+        tmp.resolved = id->iface_resolved;
+        return mangle_spec_type(&tmp);
+    }
     if (id->iface_resolved && id->iface_resolved->symname) return id->iface_resolved->symname;
     return id->name;
 }

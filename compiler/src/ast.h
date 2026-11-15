@@ -83,6 +83,7 @@ struct mc_ident     { struct mc_node base; char *name;
                       char *ns_qual;   /* `ns::name` 的命名空间限定段（无则 NULL） */
                       /* `implements` 列表项的解析结果（sema 盖章；codegen 发接口虚表指针时用它） */
                       const struct mc_class *iface_resolved;     int bare_field;   /* 规范 7.11：裸字段名（`text` 即 `this.text`），由 sema 标记 */
+                      struct mc_generics *generics;  /* `implements I<s32>` / 接口 `extends I<s32>` 的类型实参（无则 NULL） */
 };
 
 struct mc_lexpath {

@@ -1144,6 +1144,20 @@ test-cli: $(BIN)
 	  chmod +x build/libenum/app.elf 2>/dev/null; ./build/libenum/app.elf; gotle=$$?; \
 	  [ "$$gotle" = "0" ] && echo "PASS(cli): 库内枚举关联数据常量在入口初始化后可读（exit 0）" \
 	    || { echo "FAIL(cli): 库内枚举关联数据运行 exit $$gotle（期望 0）"; fail=1; }; \
+	# ---- 泛型接口诊断（第 570 轮） ---- \
+	  mkdir -p build/gi; \
+	  printf 'package t;\ninterface I<T> { T get(); }\nclass C implements I { public s32 get() { return 1; } }\ns32 main() { return 0; }\n' > build/gi/raw.mortise; \
+	  $(BIN) --check build/gi/raw.mortise 2>&1 | grep -q "is generic: implement it with type arguments" \
+	    && echo "PASS(cli): implements 泛型接口缺类型实参 → 明确报错" \
+	    || { echo "FAIL(cli): 泛型接口缺实参未报错"; fail=1; }; \
+	  printf 'package t;\ninterface I<T> { T get(); }\nclass C implements I<s32, s64> { public s32 get() { return 1; } }\ns32 main() { return 0; }\n' > build/gi/count.mortise; \
+	  $(BIN) --check build/gi/count.mortise 2>&1 | grep -q "expects 1 type argument(s), got 2" \
+	    && echo "PASS(cli): implements 泛型接口实参个数校验" \
+	    || { echo "FAIL(cli): 泛型接口实参个数未校验"; fail=1; }; \
+	  printf 'package t;\ninterface I<T> { T get(); }\nclass C implements I<s32> { public s64 get() { return 1; } }\ns32 main() { return 0; }\n' > build/gi/sig.mortise; \
+	  $(BIN) --check build/gi/sig.mortise 2>&1 | grep -q "does not match interface method" \
+	    && echo "PASS(cli): 泛型接口方法签名按实参替换后校验" \
+	    || { echo "FAIL(cli): 泛型接口签名未校验"; fail=1; }; \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \

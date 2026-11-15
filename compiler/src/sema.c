@@ -409,6 +409,16 @@ static void check_annot_uses(struct mc_sema *s, const struct mc_node *uses);
 static int is_type_param(struct mc_sema *s, const char *name);
 static int is_subclass(struct mc_sema *s, const char *sub, const char *base);
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface);
+
+/* 泛型接口：implements / 接口 extends 列表项的实参替换与匹配 */
+static struct mc_type *subst_type(const struct mc_type *t, const struct mc_node *params,
+                                  const struct mc_node *args);
+static int iface_entry_arg_count(const struct mc_node *im);
+static struct mc_type *iface_subst_type(struct mc_sema *s, const struct mc_ident *im,
+                                        const struct mc_class *ic, const struct mc_type *t);
+static int iface_entry_args_match(struct mc_sema *s, const struct mc_ident *im,
+                                  const struct mc_class *ic, const struct mc_type *target,
+                                  const struct mc_type *sub);
 static struct mc_sym *find_sym(struct mc_scope *s, const char *name);
 static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const char *name, int *not_visible);
 /* 父链上是否有「依赖闭包内同名多义」的跨库父类：给成员查找失败的诊断加可操作提示 */
@@ -469,6 +479,50 @@ static struct mc_class *class_of_iface_ref(struct mc_sema *s, const struct mc_no
         y = find_sym(s->global, id->name);
     }
     return (y && y->kind == SYM_CLASS) ? (struct mc_class *)y->node : NULL;
+}
+
+static int iface_entry_arg_count(const struct mc_node *im)
+{
+    if (!im || im->kind != MCN_IDENT) return 0;
+    const struct mc_ident *id = (const struct mc_ident *)im;
+    if (!id->generics) return 0;
+    int n = 0;
+    for (const struct mc_node *p = id->generics->params; p; p = p->next) n++;
+    return n;
+}
+
+/* 接口方法签名（可能是泛型接口的 `T`）按 implements 实参替换后比较 */
+static struct mc_type *iface_subst_type(struct mc_sema *s, const struct mc_ident *im,
+                                        const struct mc_class *ic, const struct mc_type *t)
+{
+    (void)s;
+    if (!t || !im || !ic || !ic->generics || !im->generics) return (struct mc_type *)t;
+    return subst_type(t, ic->generics->params, im->generics->params);
+}
+
+/* 目标接口类型 `I<s32>` 的实参是否与类的 implements 项一致（泛型接口身份 = 基接口 + 实参） */
+static int iface_entry_args_match(struct mc_sema *s, const struct mc_ident *im,
+                                  const struct mc_class *ic, const struct mc_type *target,
+                                  const struct mc_type *sub)
+{
+    (void)s;
+    if (!ic || !ic->generics) return 1;                 /* 非泛型接口：基接口相同即匹配 */
+    if (!target || !target->generics || !im || !im->generics) return 0;
+    const struct mc_node *tp = ic->generics->params;
+    const struct mc_node *ta = target->generics->params;
+    const struct mc_node *ea = im->generics->params;
+    /* 泛型类实例 `Box<s32>` 实现 `I<T>`：entry 实参 T 先按源实例替换成 s32 再比 */
+    const struct mc_node *sp = (sub && sub->generics && sub->resolved && sub->resolved->generics)
+                             ? sub->resolved->generics->params : NULL;
+    const struct mc_node *sa = (sp && sub->generics) ? sub->generics->params : NULL;
+    while (tp && ta && ea) {
+        const struct mc_type *et = ((const struct mc_param *)ea)->type;
+        if (sp && sa) et = subst_type(et, sp, sa);
+        if (!type_eq(((const struct mc_param *)ta)->type, et))
+            return 0;
+        tp = tp->next; ta = ta->next; ea = ea->next;
+    }
+    return !tp && !ta && !ea;
 }
 
 /* 具体（非 abstract / 非 interface / 非 enum）类必须实现祖先链上的所有抽象方法（规范 7.3）
@@ -621,17 +675,22 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
                         }
                         const struct mc_node *p1 = mm->params, *p2 = om->params;
                         for (; p1 && p2; p1 = p1->next, p2 = p2->next) {
-                            if (!type_eq(((struct mc_param *)p1)->type, ((struct mc_param *)p2)->type)) {
+                            struct mc_type *it2 = iface_subst_type(s, (const struct mc_ident *)im, ic,
+                                                                   ((struct mc_param *)p2)->type);
+                            if (!type_eq(((struct mc_param *)p1)->type, it2)) {
                                 sema_err(s, mm->base.loc,
                                          "method '%s' does not match interface method '%s::%s' (parameter types differ)",
                                          mm->name, inm, om->name);
                                 break;
                             }
                         }
-                        if (!type_eq(mm->type, om->type))
-                            sema_err(s, mm->base.loc,
-                                     "method '%s' does not match interface method '%s::%s' (return type differs)",
-                                     mm->name, inm, om->name);
+                        {
+                            struct mc_type *ir = iface_subst_type(s, (const struct mc_ident *)im, ic, om->type);
+                            if (!type_eq(mm->type, ir))
+                                sema_err(s, mm->base.loc,
+                                         "method '%s' does not match interface method '%s::%s' (return type differs)",
+                                         mm->name, inm, om->name);
+                        }
                     }
                 }
             }
@@ -647,11 +706,13 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
         if (!ov->name && !ov->iface_method) continue;
         const struct mc_member *target = NULL;
         const char *tname = NULL;
+        const struct mc_ident *target_im = NULL;
+        const struct mc_class *target_ic = NULL;
         for (const struct mc_class *k = c; k && !target; k = class_parent(s, k)) {
             for (const struct mc_node *im = k->implements; im && !target; im = im->next) {
                 struct mc_class *ic = class_of_iface_ref(s, im);
                 target = find_iface_method_deep(s, ic, ov->iface_method, 0);
-                if (target) tname = ic->name;
+                if (target) { tname = ic->name; target_im = (const struct mc_ident *)im; target_ic = ic; }
             }
         }
         if (!target) {
@@ -684,15 +745,19 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
         }
         const struct mc_node *p1 = ov->params, *p2 = target->params;
         for (; p1 && p2; p1 = p1->next, p2 = p2->next) {
-            if (!type_eq(((struct mc_param *)p1)->type, ((struct mc_param *)p2)->type)) {
+            struct mc_type *it2 = iface_subst_type(s, target_im, target_ic, ((struct mc_param *)p2)->type);
+            if (!type_eq(((struct mc_param *)p1)->type, it2)) {
                 sema_err(s, m->loc, "override of '%s::%s' has different parameter types",
                          tname, target->name);
                 break;
             }
         }
-        if (!type_eq(ov->type, target->type))
-            sema_err(s, m->loc, "override of '%s::%s' has a different return type",
-                     tname, target->name);
+        {
+            struct mc_type *ir = iface_subst_type(s, target_im, target_ic, target->type);
+            if (!type_eq(ov->type, ir))
+                sema_err(s, m->loc, "override of '%s::%s' has a different return type",
+                         tname, target->name);
+        }
     }
 }
 
@@ -798,8 +863,27 @@ static int type_is_subclass(struct mc_sema *s, const struct mc_type *sub, const 
             if (c == base->resolved) return 1;
             for (const struct mc_node *im = c->implements; im; im = im->next) {
                 const struct mc_class *ic = ((const struct mc_ident *)im)->iface_resolved;
-                if (ic == base->resolved) return 1;
-                if (ic && iface_chain_has(ic, base->resolved, 0)) return 1;
+                if (ic == base->resolved && iface_entry_args_match(s, (const struct mc_ident *)im, ic, base, sub))
+                    return 1;
+                if (ic && base->generics == NULL && iface_chain_has(ic, base->resolved, 0)) return 1;
+                /* 泛型接口继承链：`A implements Child<s32>`、`Child<T> extends Base<T>`
+                 * → A 也是 Base<s32>。只解析一层父链的实参替换（足够覆盖常见用法） */
+                if (ic && base->generics && ic->generics && ((const struct mc_ident *)im)->generics) {
+                    for (const struct mc_node *pim = ic->implements; pim; pim = pim->next) {
+                        const struct mc_ident *pid = (const struct mc_ident *)pim;
+                        if (pid->iface_resolved != base->resolved) continue;
+                        int ok = 1;
+                        const struct mc_node *pa = pid->generics ? pid->generics->params : NULL;
+                        const struct mc_node *ba = base->generics->params;
+                        while (pa && ba && ok) {
+                            struct mc_type *st = iface_subst_type(s, (const struct mc_ident *)im, ic,
+                                                                  ((const struct mc_param *)pa)->type);
+                            if (!type_eq(((const struct mc_param *)ba)->type, st)) ok = 0;
+                            pa = pa->next; ba = ba->next;
+                        }
+                        if (ok && !pa && !ba) return 1;
+                    }
+                }
             }
         }
         return 0;
@@ -3202,10 +3286,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 }
             }
         }
-        /* 泛型实例的方法调用：替换类型参数 */
-        if (ot->generics && cls->generics) {
+        /* 泛型实例的方法调用：替换类型参数（引用接收者：实参在 ref_target 上，不在 MT_REF 本身）
+         * 此前读 `ot->generics`，对 `I<s32>& i` 恒为 NULL ⇒ 形参类型停留在类型参数名，
+         * 类型参数名与同名类冲突时被误判（修） */
+        if (ott->generics && cls->generics) {
             gparams = cls->generics->params;
-            gargs = ot->generics->params;
+            gargs = ott->generics->params;
             if (ret) ret = subst_type(ret, gparams, gargs);
         }
     } else if (fn->kind == MCN_NS_MEMBER) {
@@ -4936,12 +5022,38 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
         const char *in = ((struct mc_ident *)im)->name;
         struct mc_class *icls = class_of_iface_ref(s, im);
         if (icls) ((struct mc_ident *)im)->iface_resolved = icls;   /* 盖章：codegen 发接口虚表指针 */
-        /* `implements I` 而 I 是泛型接口：`implements I<s32>` 在 parser 就报错，
-         * 裸写会让类型参数丢失 ⇒ 明确拒绝（不静默忽略） */
-        if (icls && icls->generics)
-            sema_err(s, im->loc,
-                     "cannot implement generic interface '%s' (generic interfaces are not supported)",
-                     icls->name);
+        /* 泛型接口 `implements I<s32>`：实参个数/类型必须是具体类型；
+         * 泛型类内部用类型参数实现泛型接口暂不支持（需要把 implements 列表一并特化） */
+        if (icls && icls->generics) {
+            struct mc_ident *imi = (struct mc_ident *)im;
+            int want = 0, got = iface_entry_arg_count(im);
+            for (const struct mc_node *p = icls->generics->params; p; p = p->next) want++;
+            if (!imi->generics)
+                sema_err(s, im->loc,
+                         "interface '%s' is generic: implement it with type arguments (implements %s<...>)",
+                         icls->name, icls->name);
+            else if (got != want)
+                sema_err(s, im->loc,
+                         "interface '%s' expects %d type argument(s), got %d", icls->name, want, got);
+            else
+                for (const struct mc_node *p = imi->generics->params; p; p = p->next) {
+                    struct mc_param *pa = (struct mc_param *)p;
+                    if (!pa->type) continue;
+                    if (pa->type->tkind == MT_PRIMARY && pa->type->name &&
+                        is_type_param(s, pa->type->name)) {
+                        /* 泛型上下文（`class G<T> implements I<T>` / `interface C<T> extends I<T>`）：
+                         * 实参是类型参数，特化时由 codegen 的 clone 替换 */
+                        if (!c->generics)
+                            sema_err(s, p->loc,
+                                     "generic interface '%s' implemented with a type parameter outside a "
+                                     "generic declaration (use a concrete type)", icls->name);
+                        continue;
+                    }
+                    resolve_type(s, pa->type);
+                }
+        } else if (icls && ((struct mc_ident *)im)->generics) {
+            sema_err(s, im->loc, "interface '%s' is not generic (remove the type arguments)", icls->name);
+        }
         if (!icls)
             sema_err(s, im->loc, "unknown interface '%s'%s", in,
                      ((const struct mc_ident *)im)->ns_qual ? " (qualified name did not resolve)"
