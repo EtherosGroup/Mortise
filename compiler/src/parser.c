@@ -414,6 +414,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
          * 类身份仍是源码名，故多出的一段只是限定段（记下用于诊断） */
         const mc_token *a = expect_ident(p);
         char *deep = a ? extend_qual(p, a->text) : NULL;
+        if (pcur(p, 0, OP_LT)) o->iface_generics = parse_generics_if(p);   /* `override I<s32>::m` */
         expect_punct(p, OP_DCOLON);
         const mc_token *b = expect_ident(p);
         if (pcur(p, 0, OP_DCOLON)) {

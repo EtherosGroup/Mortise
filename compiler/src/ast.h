@@ -165,6 +165,7 @@ struct mc_override {          /* override <iface>::<method> <ret> <name>(params)
     char *iface;              /* 接口类名 */
     char *iface_ns;           /* `override ns::Iface::m` 的命名空间限定段（无则 NULL） */
     char *iface_method;       /* 接口方法名 */
+    struct mc_generics *iface_generics;  /* `override I<s32>::m` 的类型实参（无则 NULL） */
     struct mc_type *type;     /* 返回值 */
     char *name;               /* 实现函数名 */
     struct mc_node *params;

@@ -409,6 +409,7 @@ static void check_annot_uses(struct mc_sema *s, const struct mc_node *uses);
 static int is_type_param(struct mc_sema *s, const char *name);
 static int is_subclass(struct mc_sema *s, const char *sub, const char *base);
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface);
+static void resolve_type(struct mc_sema *s, struct mc_type *t);
 
 /* 泛型接口：implements / 接口 extends 列表项的实参替换与匹配 */
 static struct mc_type *subst_type(const struct mc_type *t, const struct mc_node *params,
@@ -708,11 +709,76 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
         const char *tname = NULL;
         const struct mc_ident *target_im = NULL;
         const struct mc_class *target_ic = NULL;
-        for (const struct mc_class *k = c; k && !target; k = class_parent(s, k)) {
-            for (const struct mc_node *im = k->implements; im && !target; im = im->next) {
-                struct mc_class *ic = class_of_iface_ref(s, im);
-                target = find_iface_method_deep(s, ic, ov->iface_method, 0);
-                if (target) { tname = ic->name; target_im = (const struct mc_ident *)im; target_ic = ic; }
+        int override_iface_bad = 0;
+        /* 泛型接口改名实现 `override I<s32>::get`：先按源码名解析接口，
+         * 校验类型实参，再在类的 implements 列表里找**基接口 + 实参**都匹配的那一项 */
+        if (ov->iface) {
+            struct mc_ident tid = {0};
+            tid.base.kind = MCN_IDENT;
+            tid.name = ov->iface;
+            tid.ns_qual = ov->iface_ns;
+            tid.generics = ov->iface_generics;
+            struct mc_class *oic = class_of_iface_ref(s, (struct mc_node *)&tid);
+            if (oic && oic->generics) {
+                int want = 0, got = 0;
+                for (const struct mc_node *p = oic->generics->params; p; p = p->next) want++;
+                if (ov->iface_generics)
+                    for (const struct mc_node *p = ov->iface_generics->params; p; p = p->next) got++;
+                if (!ov->iface_generics) {
+                    { sema_err(s, m->loc,
+                             "interface '%s' is generic: override it with type arguments (override %s<...>::%s)",
+                             oic->name, oic->name, ov->iface_method ? ov->iface_method : "?");
+                      override_iface_bad = 1; }
+                } else if (want != got) {
+                    sema_err(s, m->loc,
+                             "override interface '%s' expects %d type argument(s), got %d",
+                             oic->name, want, got);
+                    override_iface_bad = 1;
+                } else {
+                    for (const struct mc_node *p = ov->iface_generics->params; p; p = p->next)
+                        if (((struct mc_param *)p)->type) resolve_type(s, ((struct mc_param *)p)->type);
+                    int matched = 0;
+                    for (const struct mc_class *k = c; k && !matched; k = class_parent(s, k)) {
+                        for (const struct mc_node *im = k->implements; im; im = im->next) {
+                            const struct mc_ident *imi = (const struct mc_ident *)im;
+                            if (imi->iface_resolved != oic) continue;
+                            int ok = 1;
+                            const struct mc_node *ep = imi->generics ? imi->generics->params : NULL;
+                            const struct mc_node *op = ov->iface_generics->params;
+                            while (ep && op && ok) {
+                                if (!type_eq(((const struct mc_param *)ep)->type,
+                                             ((const struct mc_param *)op)->type)) ok = 0;
+                                ep = ep->next; op = op->next;
+                            }
+                            if (ok && !ep && !op) {
+                                matched = 1;
+                                target_im = imi;
+                                target_ic = oic;
+                                target = find_iface_method_deep(s, oic, ov->iface_method, 0);
+                                if (target) tname = oic->name;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matched) {
+                        sema_err(s, m->loc,
+                                 "class does not implement interface '%s' with the given type arguments",
+                                 oic->name);
+                        override_iface_bad = 1;
+                    }
+                }
+            } else if (oic && ov->iface_generics) {
+                sema_err(s, m->loc, "interface '%s' is not generic (remove the type arguments)", oic->name);
+                override_iface_bad = 1;
+            }
+        }
+        if (!target && !override_iface_bad) {
+            for (const struct mc_class *k = c; k && !target; k = class_parent(s, k)) {
+                for (const struct mc_node *im = k->implements; im && !target; im = im->next) {
+                    struct mc_class *ic = class_of_iface_ref(s, im);
+                    target = find_iface_method_deep(s, ic, ov->iface_method, 0);
+                    if (target) { tname = ic->name; target_im = (const struct mc_ident *)im; target_ic = ic; }
+                }
             }
         }
         if (!target) {
@@ -729,6 +795,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
             }
         }
         if (!target) {
+            if (override_iface_bad) continue;   /* 泛型接口实参问题已报，不再补「目标不存在」 */
             sema_err(s, m->loc,
                      "override target '%s' not found in implemented interfaces or ancestor classes",
                      ov->iface_method ? ov->iface_method : (ov->name ? ov->name : "?"));

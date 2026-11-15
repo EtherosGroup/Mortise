@@ -32,6 +32,13 @@ class Box<T> implements I<T> {
     public T get() { return this.v; }
 }
 
+/* 泛型接口的改名实现：`override I<s32>::get ... fetch()` */
+class Renamed implements I<s32> {
+    public s32 v;
+    public Renamed(s32 x) { this.v = x; }
+    public override I<s32>::get s32 fetch() { return this.v; }
+}
+
 class C implements Child<s32> {
     public s32 v;
     public C(s32 x) { this.v = x; }
@@ -64,6 +71,12 @@ s32 main() {
     {
         Base<s32>& bc = c;
         if (bc.get() != 11) return 5;
+    }
+
+    Renamed r = new Renamed(12);
+    {
+        I<s32>& ir = r;
+        if (ir.get() != 12) return 10;
     }
 
     /* catch 按特化接口区分：A 只实现 I<s32> */

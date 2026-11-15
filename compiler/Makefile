@@ -1158,6 +1158,19 @@ test-cli: $(BIN)
 	  $(BIN) --check build/gi/sig.mortise 2>&1 | grep -q "does not match interface method" \
 	    && echo "PASS(cli): 泛型接口方法签名按实参替换后校验" \
 	    || { echo "FAIL(cli): 泛型接口签名未校验"; fail=1; }; \
+	# ---- 泛型接口改名实现诊断（第 571 轮） ---- \
+	  printf 'package t;\ninterface I<T> { T get(); }\nclass A implements I<s32> { public s32 get() { return 1; } }\nclass B implements I<s32> { public override I::get s32 fetch() { return 2; } }\ns32 main() { return 0; }\n' > build/gi/ovmiss.mortise; \
+	  $(BIN) --check build/gi/ovmiss.mortise 2>&1 | grep -q "is generic: override it with type arguments" \
+	    && echo "PASS(cli): override 泛型接口缺类型实参 → 明确报错" \
+	    || { echo "FAIL(cli): override 泛型接口缺实参未报错"; fail=1; }; \
+	  printf 'package t;\ninterface I<T> { T get(); }\nclass A implements I<s64> { public s64 get() { return 1; } }\nclass B implements I<s64> { public override I<s32>::get s32 fetch() { return 2; } }\ns32 main() { return 0; }\n' > build/gi/ovargs.mortise; \
+	  $(BIN) --check build/gi/ovargs.mortise 2>&1 | grep -q "does not implement interface .I. with the given type arguments" \
+	    && echo "PASS(cli): override 泛型接口实参不匹配 → 明确报错" \
+	    || { echo "FAIL(cli): override 泛型接口实参不匹配未报错"; fail=1; }; \
+	  printf 'package t;\ninterface I<T> { T get(); }\nclass A implements I<s32> { public s32 get() { return 1; } }\ns32 main() { return 0; }\n' > build/gi/ovok.mortise; \
+	  $(BIN) --check build/gi/ovok.mortise 2>&1 | grep -q "semantic check passed" \
+	    && echo "PASS(cli): 泛型接口同名方法实现（不写 override）通过" \
+	    || { echo "FAIL(cli): 泛型接口同名方法实现失败"; fail=1; }; \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \
