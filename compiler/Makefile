@@ -1302,7 +1302,7 @@ test-cli: $(BIN)
 	  $(BIN) --elf build/rterr/uncaught.mortise -o build/rterr/uncaught.elf 2>/dev/null \
 	    || { echo "FAIL(cli): 未捕获异常用例编译失败"; fail=1; }; \
 	  chmod +x build/rterr/uncaught.elf 2>/dev/null; ./build/rterr/uncaught.elf >/dev/null 2>build/rterr/uncaught.err; gotru=$$?; \
-	  [ "$$gotru" = "70" ] && grep -q "uncaught exception" build/rterr/uncaught.err \
+	  [ "$$gotru" = "70" ] && grep -q "uncaught exception at line 3" build/rterr/uncaught.err \
 	    && echo "PASS(cli): 未捕获异常打印 runtime error 文本（exit 70）" \
 	    || { echo "FAIL(cli): 未捕获异常信息缺失（exit $$gotru）"; fail=1; }; \
 	  $(BIN) --elf tests/codegen/cast_bad_downcast.mortise -o build/rterr/castbad.elf 2>/dev/null; \

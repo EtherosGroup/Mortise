@@ -5950,6 +5950,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    mov [rip + __exc_is_obj], rdi\n");
                     bfmt(b, "    mov edi, %d\n", EK_OBJ);
                     braw(b, "    mov [rip + __exc_kind], rdi\n");
+                    bfmt(b, "    mov r8d, %d\n", (int)x->base.loc.line);
                     braw(b, "    call __throw\n");
                     break;
                 }
@@ -5963,6 +5964,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 braw(b, "    mov [rip + __exc_is_obj], rdi\n");
                 bfmt(b, "    mov edi, %d\n", vfw == 4 ? EK_F32 : EK_F64);
                 braw(b, "    mov [rip + __exc_kind], rdi\n");
+                bfmt(b, "    mov r8d, %d\n", (int)x->base.loc.line);
                 braw(b, "    call __throw_f\n");
                 break;
             }
@@ -5973,6 +5975,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 braw(b, "    mov [rip + __exc_is_obj], rdi\n");
                 bfmt(b, "    mov edi, %d\n", EK_OBJ);
                 braw(b, "    mov [rip + __exc_kind], rdi\n");
+                bfmt(b, "    mov r8d, %d\n", (int)x->base.loc.line);
                 braw(b, "    call __throw\n");
                 break;
             }
@@ -5986,6 +5989,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 bfmt(b, "    mov edi, %d\n", k);
             }
             braw(b, "    mov [rip + __exc_kind], rdi\n");
+            bfmt(b, "    mov r8d, %d\n", (int)x->base.loc.line);
             braw(b, "    call __throw\n");
             break;
         }
@@ -6457,6 +6461,7 @@ static const char *entry_sym(const struct mc_node *root)
 
 /* 运行时：异常回绕链 + 可释放堆分配器 + 越界助手（库单元跳过，见 g_library_mode） */
 #define RT_MSG_UNCAUGHT "runtime error: uncaught exception"
+#define RT_MSG_UNCAUGHT_AT "runtime error: uncaught exception at line "
 #define RT_MSG_DOUBLE_FREE "runtime error: double free"
 #define RT_MSG_OOM "runtime error: allocation failed (out of memory or invalid array size)"
 #define RT_MSG_CAST "runtime error: invalid type cast"
@@ -6490,7 +6495,8 @@ static void emit_runtime(struct buf *b)
      *   [+32]=清理边界（try 建立时 __cleanup_top） [+40]=落地 handler（销毁 try 体拥有变量→恢复 setjmp）
      * 清理帧布局（32 B）：[+0]=next [+8]=rbp [+16]=handler（析构本作用域拥有的变量→jmp __throw_clean） */
     braw(b, ".section .rodata\n");
-    rt_rodata_msg(b, ".LRTERR_UNCAUGHT", RT_MSG_UNCAUGHT);
+    bfmt(b, ".LRTERR_UNCAUGHT_AT:\n    .asciz \"%s\"\n", RT_MSG_UNCAUGHT_AT);
+    bfmt(b, ".LRTERR_UNCAUGHT_END:\n    .asciz \"\\n\"\n");
     rt_rodata_msg(b, ".LRTERR_DOUBLE_FREE", RT_MSG_DOUBLE_FREE);
     rt_rodata_msg(b, ".LRTERR_OOM", RT_MSG_OOM);
     rt_rodata_msg(b, ".LRTERR_CAST", RT_MSG_CAST);
@@ -6510,6 +6516,8 @@ static void emit_runtime(struct buf *b)
     braw(b, ".global __exc_kind\n");           /* 非对象异常的类型标签（见 exc_kind_of_type）：
                                                 * 库单元的抛出点也要写它 → 必须 .global（阶段 2） */
     braw(b, "__exc_kind:\n    .zero 8\n");
+    braw(b, ".global __exc_line\n");
+    braw(b, "__exc_line:\n    .zero 8\n");
     braw(b, ".global __live_blocks\n");
     braw(b, "__live_blocks:\n    .zero 8\n");
     braw(b, ".section .text\n");
@@ -6528,6 +6536,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, ".global __throw\n");
     braw(b, "__throw:\n");
+    braw(b, "    mov [rip + __exc_line], r8\n");     /* 抛出点源码行号（未捕获时报告） */
     braw(b, "    mov [rip + __exc_value], rax\n");   /* 保存抛出值（跨清理帧存活） */
     braw(b, "    mov rsi, [rip + __exc_top]\n");     /* rsi = 最内层 try 帧 */
     braw(b, "    test rsi, rsi\n");
@@ -6549,13 +6558,40 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rsi, [rip + __exc_top]\n");      /* 重新取 try 帧 */
     braw(b, "    jmp [rsi + 40]\n");                  /* try 落地 handler */
     braw(b, ".Lthrow_uncaught:\n");
-    rt_write_err(b, ".LRTERR_UNCAUGHT", RT_MSG_UNCAUGHT);
+    /* 打印 "runtime error: uncaught exception at line N" */
+    braw(b, "    sub rsp, 32\n");
+    braw(b, "    mov rax, [rip + __exc_line]\n");
+    braw(b, "    lea rdi, [rsp + 16]\n");
+    braw(b, "    mov r8, 10\n");
+    braw(b, ".Lunc_digits:\n");
+    braw(b, "    xor rdx, rdx\n");
+    braw(b, "    div r8\n");
+    braw(b, "    add edx, 48\n");
+    braw(b, "    sub rdi, 1\n");
+    braw(b, "    mov [rdi], dl\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jnz .Lunc_digits\n");
+    braw(b, "    mov r10, rdi\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    lea rsi, [rip + .LRTERR_UNCAUGHT_AT]\n");
+    bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_UNCAUGHT_AT));
+    braw(b, "    syscall\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    mov rsi, r10\n");
+    braw(b, "    lea rdx, [rsp + 16]\n");
+    braw(b, "    sub rdx, rsi\n");
+    braw(b, "    syscall\n");
+    braw(b, "    mov eax, 1\n    mov edi, 2\n");
+    braw(b, "    lea rsi, [rip + .LRTERR_UNCAUGHT_END]\n");
+    braw(b, "    mov edx, 1\n");
+    braw(b, "    syscall\n");
     braw(b, "    mov edi, 70\n");     /* 未捕获异常：退出码 70（EX_SOFTWARE），避免 hlt 在用户态崩溃 */
     braw(b, "    mov eax, 60\n");
     braw(b, "    syscall\n");
     /* 浮点异常抛出：位模式已由抛出点 `movsd [__exc_value], xmm0` 存好，此处不再存 rax */
     braw(b, ".global __throw_f\n");
     braw(b, "__throw_f:\n");
+    braw(b, "    mov [rip + __exc_line], r8\n");
     braw(b, "    mov rsi, [rip + __exc_top]\n");
     braw(b, "    test rsi, rsi\n");
     braw(b, "    jz .Lthrow_uncaught\n");
@@ -6804,7 +6840,7 @@ static void emit_runtime(struct buf *b)
         braw(b, ".Lbf_digits:\n");
         braw(b, "    xor rdx, rdx\n");
         braw(b, "    div r8\n");
-        braw(b, "    add dl, 48\n");
+        braw(b, "    add edx, 48\n");
         braw(b, "    sub rdi, 1\n");
         braw(b, "    mov [rdi], dl\n");
         braw(b, "    test rax, rax\n");
@@ -7190,7 +7226,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             braw(b, ".Lleak_digits:\n");
             braw(b, "    xor rdx, rdx\n");
             braw(b, "    div r8\n");
-            braw(b, "    add dl, 48\n");
+            braw(b, "    add edx, 48\n");
             braw(b, "    sub rdi, 1\n");
             braw(b, "    mov [rdi], dl\n");
             braw(b, "    test rax, rax\n");
