@@ -945,7 +945,16 @@ int main(int argc, char **argv)
             print_json_string(stdout, mc_lib_file_of(i) ? mc_lib_file_of(i) : "");
             printf(",\"path\":");
             print_json_string(stdout, mc_lib_path_of(i) ? mc_lib_path_of(i) : "");
-            printf(",\"direct\":%s,\"deps\":[", mc_lib_is_direct(i) ? "true" : "false");
+            printf(",\"direct\":%s,\"boundsCheck\":%s",
+                   mc_lib_is_direct(i) ? "true" : "false", mc_lib_bounds_check(i) ? "true" : "false");
+            {
+                char unit[1024] = {0}, uerr[256] = {0};
+                if (mc_lib_read_unit(mc_lib_file_of(i) ? mc_lib_file_of(i) : "", unit, sizeof unit, uerr, sizeof uerr) == 1 && unit[0]) {
+                    printf(",\"unit\":");
+                    print_json_string(stdout, unit);
+                }
+            }
+            printf(",\"deps\":[");
             for (int k = 0; k < mc_lib_ndeps(i); k++) {
                 if (k) printf(",");
                 print_json_string(stdout, mc_lib_dep_of(i, k) ? mc_lib_dep_of(i, k) : "");

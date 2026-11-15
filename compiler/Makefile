@@ -1239,8 +1239,8 @@ test-cli: $(BIN)
 	  printf 'package app;\nimport dep.mathx::*;\ns32 main() { return triple(2) - 6; }\n' > build/deps/app.mortise; \
 	  $(BIN) --deps-json --lib build/deps/lib.o build/deps/app.mortise > build/deps/app.json \
 	    || { echo "FAIL(cli): --deps-json 运行失败"; fail=1; }; \
-	  python3 -c 'import json; d=json.load(open("build/deps/app.json")); assert d["format"]=="mortise-deps/1", d; assert d["files"]==["build/deps/app.mortise"], d["files"]; assert not d["sources"], d["sources"]; libs=d["libs"]; assert len(libs)==1, libs; assert libs[0]["path"]=="dep.mathx", libs[0]; assert libs[0]["direct"] is True, libs[0]; assert libs[0]["deps"]==[], libs[0]' \
-	    && echo "PASS(cli): --deps-json 输出输入/来源/库与依赖清单" \
+	  python3 -c 'import json; d=json.load(open("build/deps/app.json")); assert d["format"]=="mortise-deps/1", d; assert d["files"]==["build/deps/app.mortise"], d["files"]; assert not d["sources"], d["sources"]; libs=d["libs"]; assert len(libs)==1, libs; assert libs[0]["path"]=="dep.mathx", libs[0]; assert libs[0]["direct"] is True, libs[0]; assert libs[0]["deps"]==[], libs[0]; assert libs[0]["boundsCheck"] is False, libs[0]; assert "lib.mortise" in libs[0].get("unit",""), libs[0]' \
+	    && echo "PASS(cli): --deps-json 输出输入/来源/库与依赖清单（含 unit/boundsCheck）" \
 	    || { echo "FAIL(cli): --deps-json 输出结构不符"; fail=1; }; \
 	# ---- --prefer-source + 元数据 unit 源码回退（第 578 轮） ---- \
 	# ---- --prefer-source + 元数据 unit 源码回退（第 578 轮） ---- \
