@@ -83,3 +83,151 @@ public class IntList {
         }
     }
 }
+
+/* ---- s64 版本（同上，元素类型 s64；空表 pop 返回 0） ---- */
+public class Int64List {
+    public s64[] data;
+    public s32 count;
+
+    public Int64List(s32 cap) {
+        if (cap < 1) cap = 1;
+        this.data = new s64[cap];
+        this.count = 0;
+    }
+
+    public s32 capacity() {
+        s32 n = 0;
+        foreach (s64 v in this.data) { n = n + 1; }
+        return n;
+    }
+
+    public s32 size() { return this.count; }
+    public bool isEmpty() { return this.count == 0; }
+    public bool isFull() { return this.count >= this.capacity(); }
+    public void clear() { this.count = 0; }
+
+    public bool push(s64 v) {
+        if (this.count >= this.capacity()) return false;
+        this.data[this.count] = v;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    public s64 get(s32 i) { return this.data[i]; }
+    public void set(s32 i, s64 v) { this.data[i] = v; }
+
+    public s64 pop() {
+        if (this.count == 0) return 0;
+        this.count = this.count - 1;
+        return this.data[this.count];
+    }
+
+    public s32 indexOf(s64 v) {
+        s32 i = 0;
+        while (i < this.count) {
+            if (this.data[i] == v) return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public bool contains(s64 v) { return this.indexOf(v) >= 0; }
+
+    public s64 sum() {
+        s64 s = 0;
+        s32 i = 0;
+        while (i < this.count) {
+            s = s + this.data[i];
+            i = i + 1;
+        }
+        return s;
+    }
+
+    public void sort() {
+        s32 i = 1;
+        while (i < this.count) {
+            s64 v = this.data[i];
+            s32 j = i - 1;
+            while (j >= 0 && this.data[j] > v) {
+                this.data[j + 1] = this.data[j];
+                j = j - 1;
+            }
+            this.data[j + 1] = v;
+            i = i + 1;
+        }
+    }
+}
+
+/* ---- f64 版本（同上；空表 pop 返回 0.0） ---- */
+public class FloatList {
+    public f64[] data;
+    public s32 count;
+
+    public FloatList(s32 cap) {
+        if (cap < 1) cap = 1;
+        this.data = new f64[cap];
+        this.count = 0;
+    }
+
+    public s32 capacity() {
+        s32 n = 0;
+        foreach (f64 v in this.data) { n = n + 1; }
+        return n;
+    }
+
+    public s32 size() { return this.count; }
+    public bool isEmpty() { return this.count == 0; }
+    public bool isFull() { return this.count >= this.capacity(); }
+    public void clear() { this.count = 0; }
+
+    public bool push(f64 v) {
+        if (this.count >= this.capacity()) return false;
+        this.data[this.count] = v;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    public f64 get(s32 i) { return this.data[i]; }
+    public void set(s32 i, f64 v) { this.data[i] = v; }
+
+    public f64 pop() {
+        if (this.count == 0) return 0.0;
+        this.count = this.count - 1;
+        return this.data[this.count];
+    }
+
+    public s32 indexOf(f64 v) {
+        s32 i = 0;
+        while (i < this.count) {
+            if (this.data[i] == v) return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public bool contains(f64 v) { return this.indexOf(v) >= 0; }
+
+    public f64 sum() {
+        f64 s = 0.0;
+        s32 i = 0;
+        while (i < this.count) {
+            s = s + this.data[i];
+            i = i + 1;
+        }
+        return s;
+    }
+
+    public void sort() {
+        s32 i = 1;
+        while (i < this.count) {
+            f64 v = this.data[i];
+            s32 j = i - 1;
+            while (j >= 0 && this.data[j] > v) {
+                this.data[j + 1] = this.data[j];
+                j = j - 1;
+            }
+            this.data[j + 1] = v;
+            i = i + 1;
+        }
+    }
+}
