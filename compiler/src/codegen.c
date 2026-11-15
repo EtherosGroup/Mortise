@@ -1653,7 +1653,7 @@ void mc_codegen_set_heap_size(long bytes) { if (bytes > 0) g_heap_size = bytes; 
 /* 发射一次边界检查：入口 rcx = 数组基址、rax = 下标（已按宽度扩展，未缩放）
  * 长度头在 [base-8]（`new T[...]` 与字符串常量都带）→ 越界调用 `__bounds_fail`（退出码 134）
  * 只对**数组**类型做（裸指针指向的对象没有长度头，无从判定） */
-static void emit_bounds_check(struct buf *b, int is_signed)
+static void emit_bounds_check(struct buf *b, int is_signed, int line)
 {
     if (!g_bounds_check) return;
     int lok = new_label(), lbf = new_label();
@@ -1664,6 +1664,7 @@ static void emit_bounds_check(struct buf *b, int is_signed)
     braw(b, "    cmp rax, rdx\n");
     bfmt(b, "    jb .L%d\n", lok);
     bfmt(b, ".L%d:\n", lbf);
+    if (line > 0) bfmt(b, "    mov r8d, %d\n", line);
     braw(b, "    call __bounds_fail\n");          /* 不返回 */
     bfmt(b, ".L%d:\n", lok);
 }
@@ -4195,7 +4196,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 gen_int_expr(b, f, x->idx, siw);   /* 下标 */
                 braw(b, "    pop rcx\n");          /* rcx = 基址 */
                 if (sat && sat->tkind == MT_ARRAY)
-                    emit_bounds_check(b, !expr_unsigned(f, x->idx));
+                    emit_bounds_check(b, !expr_unsigned(f, x->idx), (int)x->base.loc.line);
                 if (siw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
                 else bfmt(b, "    imul eax, eax, %d\n", esz);
                 bfmt(b, "    add rcx, rax\n");     /* rcx = &a[i] */
@@ -5217,7 +5218,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             gen_int_expr(b, f, x->idx, iw);    /* 下标 */
             braw(b, "    pop rcx\n");
             if (at && at->tkind == MT_ARRAY)   /* 只对数组（带长度头）做越界检查 */
-                emit_bounds_check(b, !expr_unsigned(f, x->idx));
+                emit_bounds_check(b, !expr_unsigned(f, x->idx), (int)x->base.loc.line);
             if (iw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
             else bfmt(b, "    imul eax, eax, %d\n", esz);
             bfmt(b, "    add rax, rcx\n");     /* rax = &a[i] */
@@ -6460,6 +6461,7 @@ static const char *entry_sym(const struct mc_node *root)
 #define RT_MSG_OOM "runtime error: allocation failed (out of memory or invalid array size)"
 #define RT_MSG_CAST "runtime error: invalid type cast"
 #define RT_MSG_BOUNDS "runtime error: array index out of bounds"
+#define RT_MSG_BOUNDS_AT "runtime error: array index out of bounds at line "
 #define RT_MSG_LEAK "runtime error: memory leak detected at exit"
 
 /* 运行时错误信息：先在 rodata 存字符串，失败路径把消息写到 stderr(fd=2) 再以约定退出码结束
@@ -6492,7 +6494,8 @@ static void emit_runtime(struct buf *b)
     rt_rodata_msg(b, ".LRTERR_DOUBLE_FREE", RT_MSG_DOUBLE_FREE);
     rt_rodata_msg(b, ".LRTERR_OOM", RT_MSG_OOM);
     rt_rodata_msg(b, ".LRTERR_CAST", RT_MSG_CAST);
-    rt_rodata_msg(b, ".LRTERR_BOUNDS", RT_MSG_BOUNDS);
+    bfmt(b, ".LRTERR_BOUNDS_AT:\n    .asciz \"%s\"\n", RT_MSG_BOUNDS_AT);
+    bfmt(b, ".LRTERR_BOUNDS_END:\n    .asciz \"\\n\"\n");
     bfmt(b, ".LRTERR_LEAK_PROMPT:\n    .asciz \"%s: \"\n", "runtime error: memory leak detected at exit");
     bfmt(b, ".LRTERR_LEAK_TAIL:\n    .asciz \" block(s)\\n\"\n");
     braw(b, ".section .bss\n");
@@ -6793,7 +6796,33 @@ static void emit_runtime(struct buf *b)
         /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
         braw(b, ".global __bounds_fail\n");
         braw(b, "__bounds_fail:\n");
-        rt_write_err(b, ".LRTERR_BOUNDS", RT_MSG_BOUNDS);
+        /* r8 = 越界发生的源码行号：转十进制并写 "… at line N\n"（不返回） */
+        braw(b, "    sub rsp, 32\n");
+        braw(b, "    mov rax, r8\n");
+        braw(b, "    lea rdi, [rsp + 16]\n");
+        braw(b, "    mov r8, 10\n");
+        braw(b, ".Lbf_digits:\n");
+        braw(b, "    xor rdx, rdx\n");
+        braw(b, "    div r8\n");
+        braw(b, "    add dl, 48\n");
+        braw(b, "    sub rdi, 1\n");
+        braw(b, "    mov [rdi], dl\n");
+        braw(b, "    test rax, rax\n");
+        braw(b, "    jnz .Lbf_digits\n");
+        braw(b, "    mov r10, rdi\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_BOUNDS_AT]\n");
+        bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_BOUNDS_AT));
+        braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    mov rsi, r10\n");
+        braw(b, "    lea rdx, [rsp + 16]\n");
+        braw(b, "    sub rdx, rsi\n");
+        braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_BOUNDS_END]\n");
+        braw(b, "    mov edx, 1\n");
+        braw(b, "    syscall\n");
         braw(b, "    mov edi, 134\n");
         braw(b, "    mov eax, 60\n");
         braw(b, "    syscall\n");

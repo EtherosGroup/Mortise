@@ -1255,6 +1255,14 @@ test-cli: $(BIN)
 	  chmod +x build/noleak.elf; ./build/noleak.elf 2>/dev/null; got=$$?; \
 	  [ "$$got" = "0" ] && echo "PASS(cli): --check-leaks 无泄漏程序正常退出" \
 	    || { echo "FAIL(cli): --check-leaks 干净程序 exit $$got"; fail=1; }; \
+	# ---- --bounds-check 报源码行号（第 670 轮） ---- \
+	  printf 'package app;\ns32 main() { s32[] a = new s32[2]; a[5] = 1; return a[0]; }\n' > build/bounds.mortise; \
+	  $(BIN) --elf --bounds-check build/bounds.mortise -o build/bounds.elf || { echo "FAIL(cli): --bounds-check 构建失败"; fail=1; }; \
+	  chmod +x build/bounds.elf; ./build/bounds.elf 2> build/bounds.err; got=$$?; \
+	  [ "$$got" = "134" ] && grep -q "array index out of bounds at line 2" build/bounds.err \
+	    && echo "PASS(cli): --bounds-check stderr 报越界源码行号（exit 134）" \
+	    || { echo "FAIL(cli): --bounds-check exit $$got / 行号缺失"; fail=1; }; \
+	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	  mkdir -p build/deps; \
