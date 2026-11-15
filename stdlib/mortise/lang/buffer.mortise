@@ -1,0 +1,60 @@
+/*
+ * mortise.lang.buffer —— 动态 char 缓冲区（实现扩展；规范未定义该库）
+ *
+ * `CharBuffer`：可增长字符序列，用于拼装字符串/输出；内部 `char[]` + count/cap
+ * `toArray()` 返回**新建堆数组**（所有权交给调用方；借用视图规则下需先绑定变量）
+ */
+
+package mortise.lang;
+
+library namespace buffer;
+
+public class CharBuffer {
+    public char[] data;
+    public s32 count;
+    public s32 cap;
+
+    public CharBuffer(s32 initially) {
+        if (initially < 1) initially = 1;
+        this.cap = initially;
+        this.data = new char[initially];
+        this.count = 0;
+    }
+
+    public s32 length() { return this.count; }
+    public s32 capacity() { return this.cap; }
+    public bool isEmpty() { return this.count == 0; }
+    public void clear() { this.count = 0; }
+
+    /* 扩容到 newcap（> cap 时）：标量字符直接拷贝 */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.cap) return;
+        char[] buf = new char[newcap];
+        s32 i = 0;
+        while (i < this.count) { buf[i] = this.data[i]; i = i + 1; }
+        this.data = buf;
+        this.cap = newcap;
+    }
+
+    public void appendChar(char c) {
+        if (this.count >= this.cap) this.reserve(this.cap * 2);
+        this.data[this.count] = c;
+        this.count = this.count + 1;
+    }
+
+    public void append(char[] s) {
+        s32 n = 0;
+        foreach (char c in s) {
+            this.appendChar(c);
+            n = n + 1;
+        }
+    }
+
+    /* 返回**新建堆数组**（所有权交给调用方） */
+    public char[] toArray() {
+        char[] out = new char[this.count];
+        s32 i = 0;
+        while (i < this.count) { out[i] = this.data[i]; i = i + 1; }
+        return out;
+    }
+}
