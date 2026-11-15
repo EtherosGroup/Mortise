@@ -105,3 +105,84 @@ public s64 parseInt64(char[] s) {
     if (neg) return 0 - v;
     return v;
 }
+
+/* 定点小数格式化：v 四舍五入到 decimals 位（0..9），写入 out，返回长度；不够返回 -1
+ * 仅适用于 |v| < 2^63 / 10^decimals 的有限值；NaN/Inf 不检查（结果未定义） */
+public s32 formatF64(f64 v, s32 decimals, char[] out) {
+    s32 cap = capacity(out);
+    if (decimals < 0) decimals = 0;
+    if (decimals > 9) decimals = 9;
+    bool neg = false;
+    if (v < 0.0) { neg = true; v = 0.0 - v; }
+    s64 scale = 1;
+    s32 d = 0;
+    while (d < decimals) { scale = scale * 10; d = d + 1; }
+    /* 上限检查：避免 (s64) 转换溢出 */
+    if (v >= 9223372036854775807.0 / (f64)scale) return -1;
+    s64 n = (s64)(v * (f64)scale + 0.5);
+    s64 ip = n / scale;
+    s64 fp = n % scale;
+    if (ip > 9223372036854775807) return -1;
+
+    char[] buf = out;
+    s32 w = 0;
+    if (neg && (ip != 0 || fp != 0)) {
+        if (w >= cap) return -1;
+        buf[w] = '-';
+        w = w + 1;
+    }
+    /* 整数部分（逆序写入临时栈数组） */
+    char[] tmp = new char[24];
+    s32 len = 0;
+    if (ip == 0) {
+        if (w >= cap) return -1;
+        buf[w] = '0';
+        w = w + 1;
+    } else {
+        while (ip > 0) {
+            tmp[len] = (char)((s32)(ip % 10) + 48);
+            len = len + 1;
+            ip = ip / 10;
+        }
+        while (len > 0) {
+            if (w >= cap) return -1;
+            buf[w] = tmp[len - 1];
+            w = w + 1;
+            len = len - 1;
+        }
+    }
+    if (decimals > 0) {
+        if (w >= cap) return -1;
+        buf[w] = '.';
+        w = w + 1;
+        /* 小数部分左补零到 decimals 位 */
+        s32 fd = decimals;
+        s64 fv = fp;
+        s32 flen = 0;
+        if (fv > 0) {
+            s32 td = 0;
+            while (td < decimals) {
+                tmp[td] = (char)((s32)(fv % 10) + 48);
+                fv = fv / 10;
+                td = td + 1;
+            }
+            flen = decimals;
+            while (flen > 0 && tmp[flen - 1] == '0') flen = flen - 1;
+        }
+        s32 z = decimals - flen;
+        s32 zi = 0;
+        while (zi < z) {
+            if (w >= cap) return -1;
+            buf[w] = '0';
+            w = w + 1;
+            zi = zi + 1;
+        }
+        while (flen > 0) {
+            if (w >= cap) return -1;
+            buf[w] = tmp[flen - 1];
+            w = w + 1;
+            flen = flen - 1;
+        }
+    }
+    return w;
+}
