@@ -1,0 +1,28 @@
+/* mortise.lang.set：泛型集合 Set<T>（标量/浮点；两条代码路径） */
+package demo.set;
+
+import mortise.lang.set::*;
+
+s32 main() {
+    Set<s32> s = new Set<s32>(4);
+    if (s.capacity() != 4 || !s.isEmpty()) return 1;
+    if (!s.add(3) || !s.add(1) || s.add(3)) return 2;      /* 重复 add 返回 false */
+    if (s.size() != 2 || !s.contains(3) || s.contains(9)) return 3;
+    if (!s.remove(3) || s.contains(3) || s.size() != 1) return 4;
+    if (s.remove(9)) return 5;
+    if (s.items[0] != 1) return 6;                          /* remove 后前移 */
+    s.add(3); s.add(2);
+    if (s.size() != 3) return 7;
+    s.sort();
+    if (s.items[0] != 1 || s.items[1] != 2 || s.items[2] != 3) return 8;
+    s.add(4);
+    if (!s.isFull() || s.add(5)) return 9;
+    s.clear();
+    if (!s.isEmpty() || s.size() != 0) return 10;
+
+    Set<f64> f = new Set<f64>(2);
+    if (!f.add(1.5) || f.add(1.5) || !f.contains(1.5)) return 11;
+    if (!f.add(2.5) || !f.isFull()) return 12;
+    if (f.add(3.5)) return 13;
+    return 0;
+}
