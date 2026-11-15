@@ -1542,6 +1542,52 @@ async function handleDocumentSymbol(id, params) {
     }));
 }
 
+const TYPE_DEF_PRIMITIVES = new Set(["s32", "u32", "s64", "u64", "f32", "f64", "char", "bool", "ssize", "void", "null"]);
+
+/* 引用类型串 → 可跳转的类名（去掉数组/指针/引用后缀与泛型实参） */
+function baseTypeName(typeText) {
+    let t = String(typeText ?? "").trim();
+    if (!t) return "";
+    t = t.replace(/[\s\[\]\*&]+$/, "").trim();
+    const lt = t.indexOf("<");
+    if (lt >= 0) t = t.slice(0, lt).trim();
+    t = t.replace(/^(?:const|final)\s+/, "").trim();
+    return t;
+}
+
+/* 类型定义：光标处引用的静态类型 → 类/接口/枚举声明（refs-json 的 `type` 字段） */
+async function handleTypeDefinition(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const refs = await documentRefsFor(uri);
+    const hit = refAtPosition(refs, params.position);
+    if (!hit || !hit.type) return respond(id, null);
+    const base = baseTypeName(hit.type);
+    if (!base || TYPE_DEF_PRIMITIVES.has(base)) return respond(id, null);
+    const wantKinds = new Set(["class", "abstractClass", "interface", "enum"]);
+    const local = (await documentSymbolsFor(uri) ?? []).find((x) => x.name === base && wantKinds.has(x.kind));
+    if (local) {
+        const line = Number(local.line) || 0, col = Number(local.col) || 0;
+        return respond(id, [{
+            uri,
+            range: { start: { line, character: col }, end: { line, character: col + base.length } },
+        }]);
+    }
+    const index = await buildWorkspaceIndex();
+    const out = [];
+    for (const sym of index.byName.get(base) ?? []) {
+        if (!wantKinds.has(sym.kind)) continue;
+        const line = Number(sym.line) || 0, col = Number(sym.col) || 0;
+        out.push({
+            uri: sym.uri,
+            range: { start: { line, character: col }, end: { line, character: col + base.length } },
+        });
+        if (out.length >= 20) break;
+    }
+    respond(id, out.length ? out : null);
+}
+
 async function handleDefinition(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -1790,6 +1836,7 @@ function handleInitialize(id, params) {
             definitionProvider: true,
             referencesProvider: true,
             renameProvider: { prepareProvider: true },
+            typeDefinitionProvider: true,
             semanticTokensProvider: {
                 legend: { tokenTypes: SEMANTIC_TYPES, tokenModifiers: [] },
                 full: true,
@@ -1834,6 +1881,7 @@ function dispatch(message) {
         if (method === "textDocument/completion") return handleCompletion(id, message.params);
         if (method === "textDocument/documentSymbol") return handleDocumentSymbol(id, message.params);
         if (method === "textDocument/definition") return handleDefinition(id, message.params);
+        if (method === "textDocument/typeDefinition") return handleTypeDefinition(id, message.params);
         if (method === "textDocument/references") return handleReferences(id, message.params);
         if (method === "textDocument/prepareRename") return handlePrepareRename(id, message.params);
         if (method === "textDocument/rename") return handleRename(id, message.params);

@@ -49,6 +49,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断）；③ **未使用局部变量/形参重命名为 `_name`**（下划线前缀豁免警告）；④ **删除未使用的私有字段/私有方法**（字段仅单行声明且无引用；方法有花括号体且名字全文只出现一次时提供） |
 | 调用层级 | `textDocument/prepareCallHierarchy` + `callHierarchy/incomingCalls` / `outgoingCalls`：基于 `--refs-json` 的 calls 数据（caller 函数 → callee 声明，含调用点范围），跨工作区文件解析调用者 |
 | 文档链接 | `textDocument/documentLink`：`import a.b.ns[::member];` 若能定位到工作区中声明同名 `package`/`namespace` 的源文件，返回指向该文件的链接 |
+| 类型定义 | `textDocument/typeDefinition`：光标处变量/形参/字段的静态类型（`--refs-json` 的 `type` 字段）→ 类/接口/枚举声明 |
 | 代码镜头 | `textDocument/codeLens` + `codeLens/resolve`：顶层类/接口/枚举/函数显示「N 处引用」（统计当前文档 + 工作区源文件）；点击经 `mortise.showReferences` 命令打开引用列表（VS Code 走 `editor.action.showReferences`） |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |

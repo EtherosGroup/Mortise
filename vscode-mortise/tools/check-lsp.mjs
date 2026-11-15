@@ -1133,6 +1133,34 @@ try {
     }
     notes.push("local definition name-loc OK");
 
+    /* typeDefinition：变量/形参的静态类型 → 类声明（refs-json 的 type 字段） */
+    const tdPath = join(work, "typedef.mortise");
+    const tdUri = uriFor(tdPath);
+    const tdText = [
+        "package app;",
+        "class Point {",
+        "    public s32 x;",
+        "    public Point(s32 x) { this.x = x; }",
+        "}",
+        "s32 use(Point p) { return p.x; }",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: tdUri, languageId: "mortise", version: 1, text: tdText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const tdLine = tdText.split("\n").findIndex((l) => l.includes("p.x"));
+    const tdCol = tdText.split("\n")[tdLine].indexOf("p.x");
+    const tdResult = await client.request("textDocument/typeDefinition", {
+        textDocument: { uri: tdUri },
+        position: { line: tdLine, character: tdCol },
+    });
+    const tdLoc = Array.isArray(tdResult) ? tdResult[0] : tdResult;
+    if (!tdLoc || tdLoc.uri !== tdUri || tdLoc.range?.start?.line !== 1) {
+        fail(`typeDefinition 未指向 Point 声明（got ${JSON.stringify(tdLoc)?.slice(0, 160)}）`);
+    }
+    notes.push("typeDefinition OK（p → Point）");
+
     }
 
     /* 7 关闭 */

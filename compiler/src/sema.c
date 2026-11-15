@@ -166,6 +166,7 @@ void mc_sema_free_refs(void)
         struct mc_ref *r = g_refs;
         g_refs = r->next;
         free(r->name);
+        free(r->type);
         free(r);
     }
 }
@@ -187,6 +188,22 @@ static void sema_add_ref_name(struct mc_sema *s, const char *name, mc_src_loc lo
     r->kind = kind;
     r->next = g_refs;
     g_refs = r;
+}
+
+static const char *type_str(const struct mc_type *t);   /* 定义在后（前向声明） */
+
+/* 带静态类型的引用（type 由调用方给，内部 strdup；LSP typeDefinition） */
+static void sema_add_ref_name_typed(struct mc_sema *s, const char *name, mc_src_loc loc,
+                                    mc_src_loc decl_loc, const char *decl_file, const char *kind,
+                                    const struct mc_type *type)
+{
+    sema_add_ref_name(s, name, loc, decl_loc, decl_file, kind);
+    if (!type) return;
+    for (struct mc_ref *r = g_refs; r; r = r->next)
+        if (r->loc.line == loc.line && r->loc.col == loc.col && r->name && strcmp(r->name, name) == 0) {
+            if (!r->type) r->type = strdup(type_str(type));
+            return;
+        }
 }
 
 /* ---------- 调用边收集（`--refs-json` 的 calls，LSP call hierarchy） ---------- */
@@ -2190,9 +2207,9 @@ static void check_read(struct mc_sema *s, struct mc_node *n)
             if (sym->state == VS_MOVED) sema_err(s, n->loc, "use of moved value '%s'", id->name);
             else if (sym->state == VS_UNINIT)
                 sema_err(s, n->loc, "use of possibly-uninitialized value '%s'", id->name);
-            sema_add_ref_name(s, id->name, n->loc, sym->decl_loc,
-                              (s->uctx && s->uctx->file) ? s->uctx->file : NULL,
-                              sym->is_param ? "param" : "var");
+            sema_add_ref_name_typed(s, id->name, n->loc, sym->decl_loc,
+                                    (s->uctx && s->uctx->file) ? s->uctx->file : NULL,
+                                    sym->is_param ? "param" : "var", sym->type);
         }
     }
 }
@@ -2829,9 +2846,9 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                 sema_err(s, n->loc, "cannot assign to '%s' while borrowed", id->name);
             if (sym->state == VS_MOVED || sym->state == VS_UNINIT) sym->state = VS_ALIVE;   /* 赋值 = 初始化 */
             clear_moved_subtree(s, id->name);                       /* 该变量之下的 place 全部重新初始化 */
-            sema_add_ref_name(s, id->name, n->loc, sym->decl_loc,
-                              (s->uctx && s->uctx->file) ? s->uctx->file : NULL,
-                              sym->is_param ? "param" : "var");
+            sema_add_ref_name_typed(s, id->name, n->loc, sym->decl_loc,
+                                    (s->uctx && s->uctx->file) ? s->uctx->file : NULL,
+                                    sym->is_param ? "param" : "var", sym->type);
             return sym->type;
         }
         case MCN_MEMBER: {
@@ -2886,7 +2903,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                                         "(the temporary is destroyed right after this read); "
                                         "bind it to a variable first",
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
-                sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field");
+                sema_add_ref_name_typed(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field", ft);
                 if (mb->kind == MCN_FIELD) ((struct mc_member *)mb)->used = 1;
                 return ft;
             }
@@ -3999,7 +4016,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                                         "(the temporary is destroyed right after this read); "
                                         "bind it to a variable first",
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
-                sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field");
+                sema_add_ref_name_typed(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field", ft);
                 if (mb->kind == MCN_FIELD) ((struct mc_member *)mb)->used = 1;
                 return ft;
             }

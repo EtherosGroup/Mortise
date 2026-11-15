@@ -240,6 +240,7 @@ struct mc_ref {
     const char *decl_file;     /* 声明所在文件（外部库为库路径） */
     mc_src_loc decl_loc;       /* 声明位置 */
     const char *kind;          /* var / param / field / method / function / class / interface / enum / enumConstant */
+    char *type;                /* 出现位置的静态类型（可空；LSP typeDefinition 用） */
     struct mc_ref *next;
 };
 

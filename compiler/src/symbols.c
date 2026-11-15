@@ -350,6 +350,10 @@ char *mc_refs_json(const struct mc_node *root)
         sb_json_str(&refs, r->decl_file ? r->decl_file : "");
         sb_printf(&refs, ",\"declLine\":%u,\"declCol\":%u",
                   r->decl_loc.line > 0 ? r->decl_loc.line - 1 : 0, r->decl_loc.col);
+        if (r->type) {
+            sb_put(&refs, ",\"type\":");
+            sb_json_str(&refs, r->type);
+        }
         sb_put(&refs, "}");
     }
     /* 调用边（LSP call hierarchy）：callee = 声明位置，caller = 所在函数声明，call* = 调用点 */

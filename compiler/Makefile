@@ -1118,8 +1118,8 @@ test-cli: $(BIN)
 	  printf 'package t.refs;\nclass A { public s32 f; public A(s32 v) { this.f = v; } public s32 get() { return this.f; } }\ns32 helper(s32 x) { return x + 1; }\ns32 main() { s32 local = 3; A a = new A(local); return a.f + helper(local) + a.get(); }\n' > build/refs/a.mortise; \
 	  $(BIN) --refs-json build/refs/a.mortise > build/refs/a.json \
 	    || { echo "FAIL(cli): --refs-json 运行失败"; fail=1; }; \
-	  python3 -c 'import json; d=json.load(open("build/refs/a.json")); rs=d["refs"]; need=[("var","local"),("param","x"),("field","f"),("function","helper"),("class","A"),("method","get")]; have=[(r["kind"],r["name"]) for r in rs]; missing=[k for k in need if k not in have]; assert not missing, missing; assert all("declLine" in r and "declCol" in r and "file" in r for r in rs); cs=d["calls"]; assert any(c["name"]=="helper" and c["callerName"]=="main" for c in cs), cs; assert any(c["name"]=="A" and c["kind"]=="constructor" for c in cs), cs; assert all("callLine" in c and "callerName" in c for c in cs); assert d["format"]=="mortise-refs/1"' \
-	    && echo "PASS(cli): --refs-json 输出变量/字段/方法/函数/类的引用与声明位置" \
+	  python3 -c 'import json; d=json.load(open("build/refs/a.json")); rs=d["refs"]; need=[("var","local"),("param","x"),("field","f"),("function","helper"),("class","A"),("method","get")]; have=[(r["kind"],r["name"]) for r in rs]; missing=[k for k in need if k not in have]; assert not missing, missing; assert all("declLine" in r and "declCol" in r and "file" in r for r in rs); assert any(r.get("type")=="s32" for r in rs), "refs 缺 type 字段"; cs=d["calls"]; assert any(c["name"]=="helper" and c["callerName"]=="main" for c in cs), cs; assert any(c["name"]=="A" and c["kind"]=="constructor" for c in cs), cs; assert all("callLine" in c and "callerName" in c for c in cs); assert d["format"]=="mortise-refs/1"' \
+	    && echo "PASS(cli): --refs-json 输出变量/字段/方法/函数/类的引用、声明位置与静态类型" \
 	    || { echo "FAIL(cli): --refs-json 输出结构不符"; fail=1; }; \
 	# ---- --tokens-json（第 566 轮：LSP semanticTokens） ---- \
 	  mkdir -p build/tok; \
