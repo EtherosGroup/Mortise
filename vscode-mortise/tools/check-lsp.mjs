@@ -696,6 +696,31 @@ try {
         fail(`未使用变量重命名编辑不对（got ${JSON.stringify(uvEdit)?.slice(0, 160)}，col 期望 ${uvCol}）`);
     }
     notes.push(`codeAction 未使用变量重命名 OK（${uvAction.title}）`);
+
+    /* codeAction 未使用形参 → 重命名为 `_name` */
+    const upPath = join(work, "unusedparam.mortise");
+    const upUri = uriFor(upPath);
+    const upText = ["package app;", "s32 f(s32 unused) { return 0; }", "s32 main() { return f(1); }", ""].join("\n");
+    const upWait = waitForDiagnostics(client, upUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: upUri, languageId: "mortise", version: 1, text: upText },
+    });
+    const upDiag = await upWait;
+    const upWarn = (upDiag.params?.diagnostics ?? []).find((d) => /unused parameter 'unused'/.test(d.message ?? ""));
+    if (!upWarn) fail(`未产生 unused parameter 警告（got ${JSON.stringify(upDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const upActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: upUri },
+        range: upWarn.range,
+        context: { diagnostics: [upWarn] },
+    });
+    const upAction = (upActions ?? []).find((a) => String(a.title).includes("重命名"));
+    if (!upAction) fail("codeAction 未提供未使用形参重命名修复");
+    const upEdit = upAction.edit?.changes?.[upUri]?.[0];
+    const upCol = upText.split("\n")[1].indexOf("unused");
+    if (!upEdit || upEdit.newText !== "_unused" || upEdit.range?.start?.line !== 1 || upEdit.range?.start?.character !== upCol) {
+        fail(`未使用形参重命名编辑不对（got ${JSON.stringify(upEdit)?.slice(0, 160)}，col 期望 ${upCol}）`);
+    }
+    notes.push(`codeAction 未使用形参重命名 OK（${upAction.title}）`);
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 

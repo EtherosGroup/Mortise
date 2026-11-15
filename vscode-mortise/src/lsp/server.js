@@ -1075,6 +1075,31 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 未使用形参（`--warnings`）→ 重命名为 `_name`（下划线前缀即豁免） */
+        const unusedParam = /unused parameter '([^']*)'/.exec(message);
+        if (unusedParam && unusedParam[1] && unusedParam[1][0] !== "_") {
+            const name = unusedParam[1];
+            const start = d.range?.start;
+            if (start && typeof start.line === "number" && typeof start.character === "number") {
+                actions.push({
+                    title: `重命名为 '_${name}'`,
+                    kind: "quickfix",
+                    diagnostics: [d],
+                    edit: {
+                        changes: {
+                            [uri]: [{
+                                range: {
+                                    start: { line: start.line, character: start.character },
+                                    end: { line: start.line, character: start.character + name.length },
+                                },
+                                newText: `_${name}`,
+                            }],
+                        },
+                    },
+                });
+            }
+            continue;
+        }
         /* 未使用局部变量（`--warnings`）→ 重命名为 `_name`（下划线前缀即豁免） */
         const unusedVar = /unused variable '([^']*)'/.exec(message);
         if (unusedVar && unusedVar[1] && unusedVar[1][0] !== "_") {
