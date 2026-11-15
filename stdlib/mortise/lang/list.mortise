@@ -1,0 +1,85 @@
+/*
+ * mortise.lang.list —— 固定容量动态数组（实现扩展；规范未定义该库）
+ *
+ * `IntList`：容量在构造时给定（`new s32[cap]`，堆数组，随对象析构自动释放）
+ * 超出容量时 `push` 返回 false（不自动扩容；避免隐式分配与所有权转移）
+ */
+
+package mortise.lang;
+
+library namespace list;
+
+public class IntList {
+    public s32[] data;
+    public s32 count;
+
+    public IntList(s32 cap) {
+        if (cap < 1) cap = 1;
+        this.data = new s32[cap];
+        this.count = 0;
+    }
+
+    public s32 capacity() {
+        s32 n = 0;
+        foreach (s32 v in this.data) { n = n + 1; }
+        return n;
+    }
+
+    public s32 size() { return this.count; }
+    public bool isEmpty() { return this.count == 0; }
+    public bool isFull() { return this.count >= this.capacity(); }
+    public void clear() { this.count = 0; }
+
+    public bool push(s32 v) {
+        if (this.count >= this.capacity()) return false;
+        this.data[this.count] = v;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    public s32 get(s32 i) { return this.data[i]; }
+    public void set(s32 i, s32 v) { this.data[i] = v; }
+
+    /* 空表返回 0（调用方先用 size() 判断） */
+    public s32 pop() {
+        if (this.count == 0) return 0;
+        this.count = this.count - 1;
+        return this.data[this.count];
+    }
+
+    public s32 indexOf(s32 v) {
+        s32 i = 0;
+        while (i < this.count) {
+            if (this.data[i] == v) return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public bool contains(s32 v) { return this.indexOf(v) >= 0; }
+
+    public s32 sum() {
+        s32 s = 0;
+        s32 i = 0;
+        while (i < this.count) {
+            s = s + this.data[i];
+            i = i + 1;
+        }
+        return s;
+    }
+
+    /* 仅在 [0, count) 上插入排序 */
+    public void sort() {
+        s32 i = 1;
+        while (i < this.count) {
+            s32 v = this.data[i];
+            s32 j = i - 1;
+            while (j >= 0 && this.data[j] > v) {
+                this.data[j + 1] = this.data[j];
+                j = j - 1;
+            }
+            this.data[j + 1] = v;
+            i = i + 1;
+        }
+    }
+}
