@@ -5255,13 +5255,32 @@ static int annot_is_builtin(const char *name)
     return name && (strcmp(name, "Getter") == 0 || strcmp(name, "Setter") == 0 || strcmp(name, "Data") == 0);
 }
 
+/* 注解父链解析：优先常规可见性（当前 namespace / import），**
+ * 其次在已加载库的外部注解里按名字查找** —— 跨库父注解的源码里只写 `extends Base`，
+ * 消费方通常只 import 子注解；父注解来自依赖库元数据（`ann`/`aparam` 行）
+ * 多个同名外部注解 → 视为歧义（返回 NULL，由调用方报 unknown/ambiguous） */
+static struct mc_sym *find_annotation_any(struct mc_sema *s, const char *name)
+{
+    if (!name) return NULL;
+    struct mc_sym *y = find_sym(s->cur, name);
+    if (y && y->kind == SYM_ANNOT) return y;
+    struct mc_sym *hit = NULL;
+    int n = 0;
+    for (struct mc_sym *q = s->global ? s->global->syms : NULL; q; q = q->next) {
+        if (q->kind != SYM_ANNOT) continue;
+        if (!q->name || strcmp(q->name, name) != 0) continue;
+        if (q != hit) { hit = q; n++; }
+    }
+    return n == 1 ? hit : NULL;
+}
+
 /* 注解的祖先链里是否有 `builtin`（规范 15.1.1：`extends` 继承全部参数与语义，
  * 所以 `annotation Data extends Getter, Setter {}` 也要生成 getter/setter） */
 static int annot_descends_from(struct mc_sema *s, const char *name, const char *builtin, int depth)
 {
     if (!name || depth > 8) return 0;
     if (strcmp(name, builtin) == 0) return 1;
-    struct mc_sym *y = find_sym(s->cur, name);
+    struct mc_sym *y = find_annotation_any(s, name);
     struct mc_annot_decl *ad = (y && y->kind == SYM_ANNOT) ? (struct mc_annot_decl *)y->node : NULL;
     if (!ad) return 0;
     for (int i = 0; i < ad->nextends; i++)
@@ -5278,7 +5297,7 @@ static struct mc_param *annot_param(struct mc_sema *s, const struct mc_annot_dec
         if (pa->name && pname && strcmp(pa->name, pname) == 0) return pa;
     }
     for (int i = 0; i < ad->nextends; i++) {
-        struct mc_sym *y = find_sym(s->cur, ad->extends[i]);
+        struct mc_sym *y = find_annotation_any(s, ad->extends[i]);
         struct mc_annot_decl *pd = (y && y->kind == SYM_ANNOT) ? (struct mc_annot_decl *)y->node : NULL;
         if (!pd) continue;
         struct mc_param *hit = annot_param(s, pd, pname, depth + 1);
@@ -5289,6 +5308,34 @@ static struct mc_param *annot_param(struct mc_sema *s, const struct mc_annot_dec
 
 /* 注解使用点的参数校验（规范 15.1.2）：命名实参必须匹配声明（含继承）的参数，
  * 参数类型要相容；没有默认值的参数必须给出 */
+/* 继承链上「没有默认值的参数必须给值」：父注解（含跨库 `aext`）声明的参数同样适用；
+ * 子注解若声明同名参数（遮蔽），只需校验一次（annot_param 返回链上第一个） */
+static void annot_check_required(struct mc_sema *s, const struct mc_annot_decl *orig,
+                                 const struct mc_annot_decl *cur, const struct mc_annot_use *au, int depth)
+{
+    if (!orig || !cur || depth > 8) return;
+    for (const struct mc_node *p = cur->params; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (!pa->name || pa->default_value) continue;
+        if (annot_param(s, orig, pa->name, 0) != pa) continue;   /* 被外层声明遮蔽：外层负责校验 */
+        int given = 0;
+        for (const struct mc_node *a = au->args; a && !given; a = a->next) {
+            if (a->kind != MCN_ASSIGN) continue;
+            struct mc_assign *as = (struct mc_assign *)a;
+            if (as->l && as->l->kind == MCN_IDENT &&
+                strcmp(((struct mc_ident *)as->l)->name, pa->name) == 0) given = 1;
+        }
+        if (!given)
+            sema_err(s, au->base.loc, "annotation '@%s' parameter '%s' has no default and is missing",
+                     au->name, pa->name);
+    }
+    for (int i = 0; i < cur->nextends; i++) {
+        struct mc_sym *y = find_annotation_any(s, cur->extends[i]);
+        struct mc_annot_decl *pd = (y && y->kind == SYM_ANNOT) ? (struct mc_annot_decl *)y->node : NULL;
+        annot_check_required(s, orig, pd, au, depth + 1);
+    }
+}
+
 static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, const struct mc_annot_use *au)
 {
     /* 注解未声明任何参数却给了实参：此前**静默忽略**（内置注解走另一分支会报，本地零参数注解不报 ——
@@ -5315,7 +5362,7 @@ static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, 
             sema_err(s, a->loc, "annotation '@%s' has no parameter '%s'", au->name, pname);
             continue;
         }
-        if (!pname && ad->params) {
+        if (!pname && (ad->params || ad->nextends)) {
             sema_err(s, a->loc, "annotation '@%s' parameters must be given by name (name = value)", au->name);
             continue;
         }
@@ -5325,21 +5372,8 @@ static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, 
             sema_err(s, a->loc, "annotation parameter '%s' expects '%s', got '%s'",
                      pname, type_str(pa->type), type_str(vt));
     }
-    /* 没有默认值的参数必须给值 */
-    for (const struct mc_node *p = ad->params; p; p = p->next) {
-        const struct mc_param *pa = (const struct mc_param *)p;
-        if (!pa->name || pa->default_value) continue;
-        int given = 0;
-        for (const struct mc_node *a = au->args; a && !given; a = a->next) {
-            if (a->kind != MCN_ASSIGN) continue;
-            struct mc_assign *as = (struct mc_assign *)a;
-            if (as->l && as->l->kind == MCN_IDENT &&
-                strcmp(((struct mc_ident *)as->l)->name, pa->name) == 0) given = 1;
-        }
-        if (!given)
-            sema_err(s, au->name ? au->base.loc : au->base.loc,
-                     "annotation '@%s' parameter '%s' has no default and is missing", au->name, pa->name);
-    }
+    /* 没有默认值的参数必须给值（含从父注解继承来的参数） */
+    annot_check_required(s, ad, ad, au, 0);
 }
 
 /* 注解使用点检查（规范 4.2/15.1：注解是普通成员，需先 import） */
@@ -5818,7 +5852,7 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
             /* 父注解必须存在且确实是注解（规范 15.1.1）——放在 import 解析之后检查 */
             struct mc_annot_decl *ad = (struct mc_annot_decl *)it;
             for (int i = 0; i < ad->nextends; i++) {
-                struct mc_sym *y = find_sym(s->cur, ad->extends[i]);
+                struct mc_sym *y = find_annotation_any(s, ad->extends[i]);
                 if (!y || y->kind != SYM_ANNOT)
                     sema_err(s, ad->base.loc, "annotation '%s' extends unknown annotation '%s'%s",
                              ad->name ? ad->name : "?", ad->extends[i],

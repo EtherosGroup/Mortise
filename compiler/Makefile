@@ -1131,6 +1131,31 @@ test-cli: $(BIN)
 	  python3 -c 'import json; d=json.load(open("build/tok/a.json")); ts=d["tokens"]; ks=[t["kind"] for t in ts]; assert d["format"]=="mortise-tokens/1"; assert "keyword" in ks and "ident" in ks and "punct" in ks and "int" in ks, sorted(set(ks)); assert any(t["text"]=="class" for t in ts) and any(t["text"]=="A" for t in ts); assert all("line" in t and "col" in t and "len" in t for t in ts)' \
 	    && echo "PASS(cli): --tokens-json 输出词法 token（kind/位置/长度）" \
 	    || { echo "FAIL(cli): --tokens-json 输出结构不符"; fail=1; }; \
+	# ---- 跨库注解继承（aext，第 568 轮） ---- \
+	  mkdir -p build/annx; \
+	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \
+	  printf 'package x;\nlibrary namespace b;\nimport x.a::Base;\npublic annotation Derived extends Base { }\n' > build/annx/b.mortise; \
+	  printf 'package x;\nlibrary namespace c;\nimport x.b::Derived;\npublic annotation More extends Derived { }\n' > build/annx/c.mortise; \
+	  $(BIN) --obj build/annx/a.mortise -o build/annx/a.o \
+	    && $(BIN) --obj --lib build/annx/a.o build/annx/b.mortise -o build/annx/b.o \
+	    && $(BIN) --obj --lib build/annx/a.o --lib build/annx/b.o build/annx/c.mortise -o build/annx/c.o \
+	    || { echo "FAIL(cli): 跨库注解库构建失败"; fail=1; }; \
+	  printf 'package app;\nimport x.b::Derived;\n@Derived(level = 3)\nclass K { public s32 v; }\ns32 main() { return 0; }\n' > build/annx/good.mortise; \
+	  $(BIN) --check --lib build/annx/a.o --lib build/annx/b.o build/annx/good.mortise \
+	    && echo "PASS(cli): 跨库父注解参数（aext）可校验" \
+	    || { echo "FAIL(cli): 跨库父注解参数未生效"; fail=1; }; \
+	  printf 'package app;\nimport x.c::More;\n@More(level = 2)\nclass K2 { }\ns32 main() { return 0; }\n' > build/annx/grand.mortise; \
+	  $(BIN) --check --lib build/annx/a.o --lib build/annx/b.o --lib build/annx/c.o build/annx/grand.mortise \
+	    && echo "PASS(cli): 跨库祖父注解链参数可校验" \
+	    || { echo "FAIL(cli): 跨库祖父注解链未生效"; fail=1; }; \
+	  printf 'package app;\nimport x.b::Derived;\n@Derived\nclass K3 { }\ns32 main() { return 0; }\n' > build/annx/missing.mortise; \
+	  $(BIN) --check --lib build/annx/a.o --lib build/annx/b.o build/annx/missing.mortise 2>&1 | grep -q "parameter 'level' has no default" \
+	    && echo "PASS(cli): 跨库继承参数缺失被拒" \
+	    || { echo "FAIL(cli): 跨库继承参数缺失未报"; fail=1; }; \
+	  printf 'package app;\nimport x.b::Derived;\n@Derived(level = "hi")\nclass K4 { }\ns32 main() { return 0; }\n' > build/annx/badtype.mortise; \
+	  $(BIN) --check --lib build/annx/a.o --lib build/annx/b.o build/annx/badtype.mortise 2>&1 | grep -q "expects 's32'" \
+	    && echo "PASS(cli): 跨库继承参数类型校验" \
+	    || { echo "FAIL(cli): 跨库继承参数类型未报"; fail=1; }; \
 	# ---- DWARF in --obj / --shared（第 556 轮） ---- \
 	  $(BIN) --obj -g build/dbg/app.mortise -o build/dbg/app.o \
 	    || { echo "FAIL(cli): --obj -g 编译失败"; fail=1; }; \
