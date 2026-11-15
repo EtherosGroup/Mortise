@@ -1232,6 +1232,17 @@ test-cli: $(BIN)
 	  $(BIN) --warnings-as-errors --check build/warn/w.mortise > /dev/null 2>&1; gotwae=$$?; \
 	  [ "$$gotwae" = "1" ] && echo "PASS(cli): --warnings-as-errors 警告转错误（exit 1）" \
 	    || { echo "FAIL(cli): --warnings-as-errors exit $$gotwae（期望 1）"; fail=1; }; \
+	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
+	  mkdir -p build/deps; \
+	  printf 'package dep;\nlibrary namespace mathx;\npublic s32 triple(s32 v) { return v * 3; }\n' > build/deps/lib.mortise; \
+	  $(BIN) --obj build/deps/lib.mortise -o build/deps/lib.o || { echo "FAIL(cli): deps 库构建失败"; fail=1; }; \
+	  printf 'package app;\nimport dep.mathx::*;\ns32 main() { return triple(2) - 6; }\n' > build/deps/app.mortise; \
+	  $(BIN) --deps-json --lib build/deps/lib.o build/deps/app.mortise > build/deps/app.json \
+	    || { echo "FAIL(cli): --deps-json 运行失败"; fail=1; }; \
+	  python3 -c 'import json; d=json.load(open("build/deps/app.json")); assert d["format"]=="mortise-deps/1", d; assert d["files"]==["build/deps/app.mortise"], d["files"]; assert not d["sources"], d["sources"]; libs=d["libs"]; assert len(libs)==1, libs; assert libs[0]["path"]=="dep.mathx", libs[0]; assert libs[0]["direct"] is True, libs[0]; assert libs[0]["deps"]==[], libs[0]' \
+	    && echo "PASS(cli): --deps-json 输出输入/来源/库与依赖清单" \
+	    || { echo "FAIL(cli): --deps-json 输出结构不符"; fail=1; }; \
+	# ---- --prefer-source + 元数据 unit 源码回退（第 578 轮） ---- \
 	# ---- --prefer-source + 元数据 unit 源码回退（第 578 轮） ---- \
 	  mkdir -p build/psrc/libdir build/psrc/app; \
 	  printf 'package dl;\nlibrary namespace box;\npublic class Box<T> {\n    public T v;\n    public Box(T x) { this.v = x; }\n    public T get() { return this.v; }\n}\n' > build/psrc/boxlib.mortise; \

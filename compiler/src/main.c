@@ -522,6 +522,9 @@ static int find_source_in_dir(const char *dir, const char *want, char *const *in
 /* `--prefer-source`：源码提供方优先于已安装的 .lib（`unit` 行记录的源文件也参与查找）
  * 场景：库只导出了固定泛型实例，消费方需要新的实参组合 —— 用源码重编才能特化 */
 static int g_prefer_source = 0;
+/* --deps-json：自动并入的源码清单（discover_imports 产出，模式分支打印） */
+static char g_deps_extra[32][1024];
+static int g_deps_nextra = 0;
 
 /* 自动并入源码的上限（显式输入不受此限，另受 argv 上限 64 约束） */
 #define MC_MAX_EXTRA_SRC 32
@@ -634,6 +637,7 @@ static const struct { const char *name; const char *flag; } g_subcmds[] = {
     {"symbols", "--symbols-json"},   /* 声明级符号 JSON（LSP 用，只解析语法） */
     {"refs", "--refs-json"},         /* 语义引用 JSON（LSP 用，跑 sema） */
     {"tokens", "--tokens-json"},     /* 词法 token JSON（LSP 用） */
+    {"deps",   "--deps-json"},       /* 依赖 JSON（构建工具集成用） */
     {"check",  "--check"},   /* 只做词法/语法/语义检查 */
     {"parse",  "--parse"},
     {"emit",   "--emit"},    /* 产出汇编（调试/自检） */
@@ -681,6 +685,7 @@ static void usage(const char *prog, FILE *out)
             "          [--syslibdir <dir>] [--prefer-source] [--bounds-check] [--warnings [--warnings-as-errors]] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
+            "       --deps-json   : 打印依赖 JSON（输入文件 / 已加载库 / 自动并入源码；构建工具集成用）\n"
             "       --symbols-json: 打印声明级符号 JSON（LSP documentSymbol/definition/rename 用；只解析语法）\n"
             "       --refs-json   : 打印语义引用 JSON（LSP 精确定义/引用/重命名用；跑 sema、允许带错误输出已解析部分）\n"
             "       --tokens-json : 打印词法 token JSON（LSP semanticTokens 用；只做词法）\n"
@@ -702,6 +707,25 @@ static void usage(const char *prog, FILE *out)
             "       -o/--output <out>: 输出路径（默认 stdout）\n", prog);
 }
 
+/* --deps-json 用：JSON 字符串（转义 " \\ 与控制字符） */
+static void print_json_string(FILE *out, const char *s)
+{
+    fputc('"', out);
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        switch (*p) {
+            case '"': fputs("\\\"", out); break;
+            case '\\': fputs("\\\\", out); break;
+            case '\n': fputs("\\n", out); break;
+            case '\r': fputs("\\r", out); break;
+            case '\t': fputs("\\t", out); break;
+            default:
+                if (*p < 0x20) fprintf(out, "\\u%04x", *p);
+                else fputc(*p, out);
+        }
+    }
+    fputc('"', out);
+}
+
 int main(int argc, char **argv)
 {
     {
@@ -712,7 +736,7 @@ int main(int argc, char **argv)
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout）
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
-    int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, tokens_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
+    int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, tokens_json_mode = 0, deps_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
     int warnings = 0;       /* --warnings：语言警告（未使用变量/import/私有成员/文件局部函数、不可达代码、非 void 缺 return） */
@@ -735,6 +759,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--symbols-json") == 0) { symbols_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--refs-json") == 0) { refs_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--tokens-json") == 0) { tokens_json_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--deps-json") == 0) { deps_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--check") == 0) { check_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--emit") == 0) { emit_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--elf") == 0) { elf_mode = 1; any_mode = 1; }
@@ -871,6 +896,11 @@ int main(int argc, char **argv)
                     ndropped, MC_MAX_EXTRA_SRC);
             return 1;
         }
+        if (deps_json_mode) {
+            g_deps_nextra = nextra;
+            for (int i = 0; i < nextra && i < 32; i++)
+                snprintf(g_deps_extra[i], sizeof g_deps_extra[i], "%s", extra[i]);
+        }
         if (nextra) {
             struct mc_node *pre = NULL;
             for (int i = 0; i < nextra; i++) {
@@ -897,7 +927,33 @@ int main(int argc, char **argv)
     }
 
     int rc = 0;
-    if (parse_mode) {
+    if (deps_json_mode) {
+        printf("{\"format\":\"mortise-deps/1\",\"files\":[");
+        for (int i = 0; i < ninputs; i++) {
+            if (i) printf(",");
+            print_json_string(stdout, inputs[i]);
+        }
+        printf("],\"sources\":[");
+        for (int i = 0; i < g_deps_nextra; i++) {
+            if (i) printf(",");
+            print_json_string(stdout, g_deps_extra[i]);
+        }
+        printf("],\"libs\":[");
+        for (int i = 0; i < mc_lib_count(); i++) {
+            if (i) printf(",");
+            printf("{\"file\":");
+            print_json_string(stdout, mc_lib_file_of(i) ? mc_lib_file_of(i) : "");
+            printf(",\"path\":");
+            print_json_string(stdout, mc_lib_path_of(i) ? mc_lib_path_of(i) : "");
+            printf(",\"direct\":%s,\"deps\":[", mc_lib_is_direct(i) ? "true" : "false");
+            for (int k = 0; k < mc_lib_ndeps(i); k++) {
+                if (k) printf(",");
+                print_json_string(stdout, mc_lib_dep_of(i, k) ? mc_lib_dep_of(i, k) : "");
+            }
+            printf("]}");
+        }
+        printf("]}\n");
+    } else if (parse_mode) {
         mc_ast_print(root, 0);
     } else if (symbols_json_mode) {
         char *json = mc_symbols_json(root);
