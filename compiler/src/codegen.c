@@ -353,6 +353,7 @@ static struct mc_node *clone_node(const struct mc_node *n,
         struct mc_ident *s = (struct mc_ident *)n, *d = (struct mc_ident *)calloc(1, sizeof *d);
         d->base.kind = n->kind; d->name = strdup(s->name);
         d->ns_qual = s->ns_qual ? strdup(s->ns_qual) : NULL;
+        d->iface_resolved = s->iface_resolved;   /* implements 项：保持盖章的基接口身份 */
         /* implements 列表里的泛型实参：泛型类特化时按 gparams/gargs 替换（`class G<T> implements I<T>`） */
         if (s->generics) {
             d->generics = (struct mc_generics *)calloc(1, sizeof *d->generics);
@@ -1068,6 +1069,32 @@ static struct mc_class *find_mc_class(const char *name)
         mc_hash_put(found->symname, found);
     }
     return found;
+}
+
+/* implements 的**传递闭包**（接口继承链）：IMPL 列表 / 元数据 `impl` 行都要含祖先接口，
+ * `class C implements Child`（`Child extends Base`）的实例 `catch (Base e)` 匹配不到
+ * 键用 strdup 收集（iface_key 的泛型键走轮转缓冲，不能长期持有） */
+#define MC_MAX_IFACE_CLOSURE 64
+static int iface_closure_has(char *const *keys, int n, const char *k)
+{
+    for (int i = 0; i < n; i++) if (strcmp(keys[i], k) == 0) return 1;
+    return 0;
+}
+static void iface_closure_collect(struct mc_class *ac, char *keys[], int *n, int depth)
+{
+    if (!ac || depth > 16 || *n >= MC_MAX_IFACE_CLOSURE) return;
+    for (const struct mc_node *im = ac->implements; im && *n < MC_MAX_IFACE_CLOSURE; im = im->next) {
+        const char *k = iface_key(im);
+        if (!k || !find_class(k)) continue;
+        if (iface_closure_has(keys, *n, k)) continue;
+        keys[(*n)++] = strdup(k);
+        struct mc_class *pc = find_mc_class(k);
+        if (pc && pc->implements) iface_closure_collect(pc, keys, n, depth + 1);
+    }
+}
+static void iface_closure_free(char *keys[], int n)
+{
+    for (int i = 0; i < n; i++) free(keys[i]);
 }
 
 /* 类的**发射符号名**（命名空间限定，规范 4/5）：`package myapp; namespace math; class Vec`
@@ -6803,13 +6830,16 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         /* implements 清单（规范 15.4.4 类型表）：导入方据此做**跨库 is-a 判定** ——
          * 例如把库里的类实例绑定到库导出的接口引用（`Value& v = c;`）
          * 只记解析得出的接口符号；抽象/实现关系与 vtable 一致 */
-        if (c->implements)
-            for (const struct mc_node *im = c->implements; im; im = im->next) {
-                const char *ik = iface_key(im);
-                if (!ik) continue;
-                snprintf(line, sizeof line, "impl %s %s", sym, ik);
+        {
+            char *ikeys[MC_MAX_IFACE_CLOSURE];
+            int nik = 0;
+            iface_closure_collect(c, ikeys, &nik, 0);
+            for (int ii = 0; ii < nik; ii++) {
+                snprintf(line, sizeof line, "impl %s %s", sym, ikeys[ii]);
                 meta_emit_line(b, line);
             }
+            iface_closure_free(ikeys, nik);
+        }
         snprintf(line, sizeof line, "vtb %s %s %d %s", sym, vt_sym(mc_key(c)), g_gmethod_count,
                  drop_sym(mc_key(c)) ? drop_sym(mc_key(c)) : "-");
         meta_emit_line(b, line);
@@ -7075,13 +7105,12 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             bfmt(b, "    .quad %s\n", vt_sym(pkey));
         else
             braw(b, "    .quad 0\n");
-        /* [8] implements 列表指针：有接口才发（列表本体在方法槽之后单独发射） */
-        int has_impl = 0;
-        if (ac)
-            for (const struct mc_node *i = ac->implements; i; i = i->next) {
-                const char *inm = iface_key(i);
-                if (inm && find_class(inm)) { has_impl = 1; break; }
-            }
+        /* [8] implements 列表指针：有接口才发（列表本体在方法槽之后单独发射）
+         * 列表是**传递闭包**（含祖先接口），运行期 is-a 判定才能命中接口继承链 */
+        char *ikeys[MC_MAX_IFACE_CLOSURE];
+        int nik = 0;
+        if (ac) iface_closure_collect(ac, ikeys, &nik, 0);
+        int has_impl = nik > 0;
         if (has_impl) bfmt(b, "    .quad %s$IMPL\n", csym(cg_key(c)));
         else braw(b, "    .quad 0\n");
         for (int slot = 0; slot < g_gmethod_count; slot++) {
@@ -7094,12 +7123,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         if (has_impl) {
             if (!c->filelocal) bfmt(b, ".global %s$IMPL\n", csym(cg_key(c)));
             bfmt(b, "%s$IMPL:\n", csym(cg_key(c)));
-            for (const struct mc_node *i = ac->implements; i; i = i->next) {
-                const char *inm = iface_key(i);
-                if (inm && find_class(inm)) bfmt(b, "    .quad %s\n", vt_sym(inm));
-            }
+            for (int ii = 0; ii < nik; ii++) bfmt(b, "    .quad %s\n", vt_sym(ikeys[ii]));
             braw(b, "    .quad 0\n");
         }
+        iface_closure_free(ikeys, nik);
     }
 
     /* 每个类的**动态 drop** 函数（代码段）：释放拥有字段时按对象自带指针动态分派，

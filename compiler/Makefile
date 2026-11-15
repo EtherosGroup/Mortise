@@ -1171,6 +1171,14 @@ test-cli: $(BIN)
 	  $(BIN) --check build/gi/ovok.mortise 2>&1 | grep -q "semantic check passed" \
 	    && echo "PASS(cli): 泛型接口同名方法实现（不写 override）通过" \
 	    || { echo "FAIL(cli): 泛型接口同名方法实现失败"; fail=1; }; \
+	# ---- 接口继承链的 IMPL 传递闭包（第 572 轮） ---- \
+	  mkdir -p build/ifc; \
+	  printf 'package t;\nlibrary namespace l;\npublic interface Base { s32 get(); }\npublic interface Child extends Base { }\npublic class C implements Child { public s32 v; public C(s32 x) { this.v = x; } public s32 get() { return this.v; } }\n' > build/ifc/lib.mortise; \
+	  $(BIN) --obj build/ifc/lib.mortise -o build/ifc/lib.o \
+	    || { echo "FAIL(cli): 接口继承库构建失败"; fail=1; }; \
+	  readelf -p .mortise build/ifc/lib.o 2>/dev/null | grep -qE "impl .*Base" \
+	    && echo "PASS(cli): 元数据 impl 行含接口继承链（传递闭包）" \
+	    || { echo "FAIL(cli): 元数据 impl 行缺祖先接口"; fail=1; }; \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \

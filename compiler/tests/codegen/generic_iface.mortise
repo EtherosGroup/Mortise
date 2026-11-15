@@ -79,6 +79,13 @@ s32 main() {
         if (ir.get() != 12) return 10;
     }
 
+    /* 接口继承链的 catch：C implements Child<s32>（extends Base<s32>），IMPL 列表含祖先接口 */
+    try {
+        throw new C(11);
+    } catch (Base<s32> e) {
+        if (e.get() != 11) return 11;
+    }
+
     /* catch 按特化接口区分：A 只实现 I<s32> */
     try {
         throw a;
