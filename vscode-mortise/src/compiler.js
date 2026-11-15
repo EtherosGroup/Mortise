@@ -375,9 +375,38 @@ async function runRefsJson(compilerPath, file, text, options = {}) {
     return { ok: parsed !== null, refs, files, error: parsed !== null ? null : errText };
 }
 
+/* 用内存文本跑一次 `--tokens-json`（LSP semanticTokens 用；只做词法） */
+async function runTokensJson(compilerPath, file, text, options = {}) {
+    const { seq = ++tempSeq, timeout = DEFAULT_TIMEOUT, maxBuffer = DEFAULT_MAX_BUFFER, cwd, signal } = options;
+    let tempPath = null;
+    try {
+        tempPath = tempCheckPath(file, seq);
+        writeFileSync(tempPath, String(text ?? ""), "utf8");
+    } catch (err) {
+        try { if (tempPath) unlinkSync(tempPath); } catch { /* ignore */ }
+        return { ok: false, tokens: [], error: `写临时文件失败：${err?.message ?? err}`, writeError: true };
+    }
+    let result;
+    try {
+        result = await new Promise((resolve) => {
+            execFile(compilerPath, ["--tokens-json", tempPath], { timeout, maxBuffer, cwd, signal, windowsHide: true },
+                (error, stdout, stderr) => resolve({ error, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") }));
+        });
+    } finally {
+        try { unlinkSync(tempPath); } catch { /* ignore */ }
+    }
+    let parsed = null;
+    if (result.stdout) {
+        try { parsed = JSON.parse(replaceTempPath(result.stdout, tempPath, String(file))); } catch { parsed = null; }
+    }
+    const tokens = Array.isArray(parsed?.tokens) ? parsed.tokens : [];
+    return { ok: parsed !== null, tokens, error: parsed !== null ? null : (result.stderr.trim().split(/\r?\n/)[0] || result.error?.message || "") };
+}
+
 module.exports = {
     runObjBuild,
     runRefsJson,
+    runTokensJson,
     runSymbolsJson,
     BINARY_NAME,
     DEFAULT_TIMEOUT,

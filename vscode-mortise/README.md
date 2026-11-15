@@ -38,6 +38,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 诊断 | `textDocument/publishDiagnostics`：本地 lint + `mortisec check` 合并；防抖 300ms，过期版本丢弃；`didChange` 修复后诊断自动清空 |
 | 悬停 | `textDocument/hover`：光标下是关键字 / 上下文关键字 / 基础类型时返回 Markdown（中文名、语义、规范出处、文档位置） |
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型，带说明；按光标前的标识符前缀过滤 |
+| 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符 |
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
@@ -92,6 +93,7 @@ language-servers = ["mortise-lsp"]
 - 精确引用/重命名会为每个候选工作区文件跑一次 `--refs-json`（上限 80 个文件，只扫描文本里出现该标识符的文件）；
   声明位于随附 stdlib 的符号只允许改当前文档，避免批量重命名改动仓库标准库；
 - 无法解析（语义错误、外部 `.lib` 无源码位置）时回退工作区索引/词法路径，此时仍是近似；
+- 语义高亮的注释由语法高亮负责（词法 token 不含注释）；token 长度/列按 UTF-16 计算，非 ASCII 行的列号可能偏差；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
 

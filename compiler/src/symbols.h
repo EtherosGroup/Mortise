@@ -8,6 +8,7 @@
 #define MORTISE_SYMBOLS_H
 
 #include "ast.h"
+#include "token.h"
 
 /* 返回 malloc 的 JSON 字符串（调用方 free）；内存不足返回 NULL
  * 形如：
@@ -20,5 +21,10 @@ char *mc_symbols_json(const struct mc_node *root);
 /* `--refs-json`：语义引用（sema 在 `mc_sema_set_refs(1)` 后收集）→ JSON
  * 每条：name/file/line/col（出现位置，0-based 行列）+ declFile/declLine/declCol（声明位置）+ kind */
 char *mc_refs_json(const struct mc_node *root);
+
+/* `--tokens-json`：词法 token 导出（LSP semanticTokens 用；不做语法/语义分析）
+ * files/toks/counts 一一对应（多文件合并导出）；返回 malloc 的 JSON（调用方 free） */
+char *mc_tokens_json(const char *const *files, const mc_token *const *toks,
+                     const int *counts, int nfiles);
 
 #endif /* MORTISE_SYMBOLS_H */

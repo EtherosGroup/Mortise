@@ -362,3 +362,41 @@ char *mc_refs_json(const struct mc_node *root)
     free(refs.d);
     return out.d;
 }
+
+char *mc_tokens_json(const char *const *files, const mc_token *const *toks,
+                     const int *counts, int nfiles)
+{
+    struct sbuf out = {0}, tarr = {0};
+    int ntok = 0;
+    sb_put(&out, "{\"format\":\"mortise-tokens/1\",\"files\":[");
+    for (int i = 0; i < nfiles; i++) {
+        if (i) sb_put(&out, ",");
+        sb_json_str(&out, files && files[i] ? files[i] : "");
+    }
+    sb_put(&out, "],\"tokens\":[");
+    for (int i = 0; i < nfiles; i++) {
+        const mc_token *arr = toks ? toks[i] : NULL;
+        int n = counts ? counts[i] : 0;
+        for (int k = 0; k < n; k++) {
+            const mc_token *t = &arr[k];
+            if (t->kind == MTC_EOF) continue;
+            if (ntok++ > 0) sb_put(&tarr, ",");
+            sb_put(&tarr, "{\"file\":");
+            sb_json_str(&tarr, files && files[i] ? files[i] : "");
+            sb_printf(&tarr, ",\"line\":%u,\"col\":%u,\"len\":%zu,\"kind\":",
+                      t->loc.line > 0 ? t->loc.line - 1 : 0, t->loc.col, t->len);
+            sb_json_str(&tarr, mc_token_kind_name(t->kind));
+            if (t->kind == MTC_PUNCT) {
+                sb_put(&tarr, ",\"op\":");
+                sb_json_str(&tarr, mc_punct_op_name(t->op));
+            }
+            sb_put(&tarr, ",\"text\":");
+            sb_json_str(&tarr, t->text ? t->text : "");
+            sb_put(&tarr, "}");
+        }
+    }
+    if (tarr.d) sb_put(&out, tarr.d);
+    sb_put(&out, "]}\n");
+    free(tarr.d);
+    return out.d;
+}

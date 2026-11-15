@@ -147,6 +147,10 @@ try {
         if (init?.capabilities?.[cap] !== true) fail(`initialize 未声明 ${cap}`);
     }
     if (!init?.capabilities?.renameProvider) fail("initialize 未声明 renameProvider");
+    const semanticLegend = init?.capabilities?.semanticTokensProvider?.legend;
+    if (!Array.isArray(semanticLegend?.tokenTypes) || !semanticLegend.tokenTypes.includes("class")) {
+        fail("initialize 未声明 semanticTokensProvider legend（含 class）");
+    }
     client.notify("initialized", {});
     notes.push(`initialize OK（serverInfo=${init?.serverInfo?.name ?? "?"}）`);
 
@@ -277,6 +281,21 @@ try {
         if (!childNames.includes(want)) fail(`documentSymbol 的 Widget 缺子项 ${want}`);
     }
     notes.push(`documentSymbol OK（顶层 ${names.length}，Widget 子项 ${childNames.length}）`);
+
+    /* 语义高亮：--tokens-json + 图例编码 */
+    const st = await client.request("textDocument/semanticTokens/full", {
+        textDocument: { uri: symUri },
+    });
+    const stData = st?.data ?? [];
+    if (!stData.length) fail("semanticTokens 为空");
+    if (stData.length % 5 !== 0) fail(`semanticTokens data 长度不是 5 的倍数（${stData.length}）`);
+    const legendTypes = Array.isArray(semanticLegend?.tokenTypes) ? semanticLegend.tokenTypes : [];
+    const seenTypes = new Set();
+    for (let i = 0; i + 4 < stData.length; i += 5) seenTypes.add(legendTypes[stData[i + 3]]);
+    for (const want of ["keyword", "class", "number"]) {
+        if (!seenTypes.has(want)) fail(`semanticTokens 缺 ${want} 类型（got ${[...seenTypes].join(",")}）`);
+    }
+    notes.push(`semanticTokens OK（${stData.length / 5} 个 token，类型 ${[...seenTypes].sort().join("/")}）`);
 
     /* definition：`Widget w = ...` 里的 Widget → 类声明行（0-based line 2） */
     const declLine = symText.split("\n").findIndex((l) => l.startsWith("class Widget"));

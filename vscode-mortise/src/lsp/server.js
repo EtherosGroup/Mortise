@@ -40,6 +40,25 @@ function log(...args) {
 /* LSP / JSON-RPC 常量 */
 const SEVERITY = { error: 1, warning: 2, info: 3, hint: 4 };
 const LINT_CODES = new Set(["unreachable-after-jump", "unbalanced-brackets"]);
+/* semanticTokens 图例（顺序即 type 下标，客户端按 initialize 结果解析） */
+const SEMANTIC_TYPES = [
+    "keyword", "type", "class", "interface", "enum", "function",
+    "method", "property", "variable", "enumMember", "number", "string", "operator",
+];
+const SEM_TYPE_INDEX = Object.fromEntries(SEMANTIC_TYPES.map((t, i) => [t, i]));
+const SYMBOL_TO_SEMANTIC = {
+    class: "class", abstractClass: "class", annotation: "class", interface: "interface", enum: "enum",
+    function: "function", method: "method", constructor: "method", destructor: "method",
+    transform: "method", from: "method", override: "method", field: "property",
+    enumConstant: "enumMember", annotationParam: "variable",
+};
+const OPERATOR_TEXTS = new Set([
+    "+", "-", "*", "/", "%", "=", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "!",
+    "~", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+    "&", "|", "^", "?", ":", "::", ".", "->", "=>",
+]);
+/* 语义分类用：关键词/类型/上下文关键词文本 */
+const TYPE_NAME_SET = new Set(TYPES.map((t) => t.id));
 const COMPLETION_KIND = {
     module: 9, class: 7, interface: 8, enum: 13, method: 2, modifier: 14,
     keyword: 14, constructor: 4, operator: 11, type: 6,
@@ -53,6 +72,8 @@ const symbolCache = new Map();
 /* 语义引用缓存（`--refs-json`）：精确定义/引用/重命名用；text 相同则复用 */
 const refsCache = new Map();
 const refsDiskCache = new Map();
+/* 词法 token 缓存（semanticTokens）：text 相同则复用 */
+const tokensCache = new Map();
 let refsInputsCache = null;
 
 let compilerPath = null;
@@ -271,6 +292,7 @@ function closeDocument(params) {
     documents.delete(uri);
     symbolCache.delete(uri);
     refsCache.delete(uri);
+    tokensCache.delete(uri);
     publishDiagnostics(uri, []);
 }
 
@@ -697,6 +719,67 @@ async function symbolHoverFor(uri, word) {
     ].filter((x, i) => x !== "" || i === 1).join("\n");
 }
 
+/* 当前文档的词法 token（`--tokens-json`） */
+async function documentTokensFor(uri) {
+    const doc = documents.get(uri);
+    if (!doc || !compilerPath || !doc.filePath) return null;
+    const cached = tokensCache.get(uri);
+    if (cached && cached.text === doc.text) return cached.tokens;
+    try {
+        const result = await compilerApi.runTokensJson(compilerPath, doc.filePath, doc.text);
+        const tokens = result.ok ? result.tokens : [];
+        tokensCache.set(uri, { text: doc.text, tokens });
+        return tokens;
+    } catch (err) {
+        log("tokens-json failed:", err?.message ?? err);
+        return null;
+    }
+}
+
+/* 语义 token 类型：词法 kind + 当前文档符号表（类/函数/字段…）+ 关键字/类型表 */
+function semanticTypeOf(token, symbolKindByName) {
+    const kind = String(token.kind ?? "");
+    const text = String(token.text ?? "");
+    if (kind === "keyword") return "keyword";
+    if (kind === "int" || kind === "float") return "number";
+    if (kind === "string" || kind === "char") return "string";
+    if (kind === "punct") return OPERATOR_TEXTS.has(text) ? "operator" : null;
+    if (kind === "ident") {
+        if (TYPE_NAME_SET.has(text)) return "type";
+        const sk = symbolKindByName.get(text);
+        if (sk && SYMBOL_TO_SEMANTIC[sk]) return SYMBOL_TO_SEMANTIC[sk];
+        if (contextualOf(text) || keywordOf(text)) return "keyword";
+        return "variable";
+    }
+    return null;
+}
+
+async function handleSemanticTokensFull(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, { data: [] });
+    const tokens = await documentTokensFor(uri);
+    if (!tokens) return respond(id, { data: [] });
+    const symbols = (await documentSymbolsFor(uri)) ?? [];
+    const symbolKindByName = new Map();
+    for (const sym of symbols) if (sym?.name && !symbolKindByName.has(sym.name)) symbolKindByName.set(sym.name, sym.kind);
+    const data = [];
+    let prevLine = 0, prevCol = 0;
+    for (const t of tokens) {
+        const st = semanticTypeOf(t, symbolKindByName);
+        if (!st) continue;
+        const line = Number(t.line) || 0;
+        const col = Number(t.col) || 0;
+        const length = Math.max(1, String(t.text ?? "").length);
+        const deltaLine = line - prevLine;
+        const deltaStart = deltaLine === 0 ? col - prevCol : col;
+        data.push(deltaLine, deltaStart, length, SEM_TYPE_INDEX[st], 0);
+        prevLine = line;
+        prevCol = col;
+    }
+    respond(id, { data });
+}
+
 async function handleDocumentSymbol(id, params) {
     const uri = params?.textDocument?.uri;
     const symbols = await documentSymbolsFor(uri);
@@ -905,6 +988,10 @@ function handleInitialize(id, params) {
             definitionProvider: true,
             referencesProvider: true,
             renameProvider: { prepareProvider: true },
+            semanticTokensProvider: {
+                legend: { tokenTypes: SEMANTIC_TYPES, tokenModifiers: [] },
+                full: true,
+            },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -935,6 +1022,7 @@ function dispatch(message) {
         if (method === "textDocument/references") return handleReferences(id, message.params);
         if (method === "textDocument/prepareRename") return handlePrepareRename(id, message.params);
         if (method === "textDocument/rename") return handleRename(id, message.params);
+        if (method === "textDocument/semanticTokens/full") return handleSemanticTokensFull(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */

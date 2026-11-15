@@ -157,6 +157,55 @@ static int dump_tokens_file(const char *path)
     return 0;
 }
 
+/* `--tokens-json`：导出词法 token（不解析语法；LSP semanticTokens 用）。lex 出错也输出已收集部分 */
+static int dump_tokens_json_files(const char *const *inputs, int n)
+{
+    const char **files = (const char **)calloc((size_t)(n > 0 ? n : 1), sizeof *files);
+    const mc_token **toks = (const mc_token **)calloc((size_t)(n > 0 ? n : 1), sizeof *toks);
+    int *counts = (int *)calloc((size_t)(n > 0 ? n : 1), sizeof *counts);
+    if (!files || !toks || !counts) { free(files); free(toks); free(counts); return 1; }
+    int rc = 0;
+    for (int i = 0; i < n; i++) {
+        files[i] = inputs[i];
+        char *src = read_file(inputs[i]);
+        if (!src) { fprintf(stderr, "cannot read file: %s\n", inputs[i]); rc = 1; continue; }
+        mc_lexer *lx = mc_lexer_create(src);
+        int cap = 256, ntok = 0;
+        mc_token *arr = (mc_token *)malloc(sizeof(mc_token) * (size_t)cap);
+        if (arr) {
+            for (;;) {
+                if (ntok >= cap) {
+                    cap *= 2;
+                    arr = (mc_token *)realloc(arr, sizeof(mc_token) * (size_t)cap);
+                    if (!arr) break;
+                }
+                mc_token t = mc_lex_next_token(lx);
+                if (t.text) t.text = strdup(t.text);
+                arr[ntok++] = t;
+                if (t.kind == MTC_EOF) break;
+            }
+        }
+        if (mc_lex_has_error(lx)) {
+            fprintf(stderr, "lex error: %s\n", mc_lex_error(lx));
+            rc = 1;
+        }
+        mc_lexer_destroy(lx);
+        free(src);
+        toks[i] = arr;
+        counts[i] = ntok;
+    }
+    char *json = mc_tokens_json(files, toks, counts, n);
+    if (!json) rc = 1;
+    else { fputs(json, stdout); free(json); }
+    for (int i = 0; i < n; i++) {
+        if (!toks[i]) continue;
+        for (int k = 0; k < counts[i]; k++) free(toks[i][k].text);
+        free((void *)toks[i]);
+    }
+    free(files); free(toks); free(counts);
+    return rc;
+}
+
 /* 判断路径是否是**普通文件**且可读
  * 早先只用 `fopen(p, "rb")` 判存在 —— 目录也能打开，于是「按规范路径探测库」会把
  * 同名目录当成库候选（`import demo.util` 在 cwd 有 `demo/` 时命中 `./demo`），
@@ -572,6 +621,7 @@ static const struct { const char *name; const char *flag; } g_subcmds[] = {
     {"build",  "--elf"},     /* 产出可执行 ELF（规范 15.2：mortise build） */
     {"symbols", "--symbols-json"},   /* 声明级符号 JSON（LSP 用，只解析语法） */
     {"refs", "--refs-json"},         /* 语义引用 JSON（LSP 用，跑 sema） */
+    {"tokens", "--tokens-json"},     /* 词法 token JSON（LSP 用） */
     {"check",  "--check"},   /* 只做词法/语法/语义检查 */
     {"parse",  "--parse"},
     {"emit",   "--emit"},    /* 产出汇编（调试/自检） */
@@ -615,12 +665,13 @@ static int cli_subcommand(int argc, char **argv)
 static void usage(const char *prog, FILE *out)
 {
     fprintf(out,
-            "usage: %s [--parse|--symbols-json|--refs-json|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
+            "usage: %s [--parse|--symbols-json|--refs-json|--tokens-json|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
             "          [--syslibdir <dir>] [--bounds-check] [--warnings] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
             "       --symbols-json: 打印声明级符号 JSON（LSP documentSymbol/definition/rename 用；只解析语法）\n"
             "       --refs-json   : 打印语义引用 JSON（LSP 精确定义/引用/重命名用；跑 sema、允许带错误输出已解析部分）\n"
+            "       --tokens-json : 打印词法 token JSON（LSP semanticTokens 用；只做词法）\n"
             "       --check : 只做语义/类型检查\n"
             "       --emit  : 打印 x86_64 汇编文本\n"
             "       --elf   : 可执行 ELF（ET_EXEC，需要 main）\n"
@@ -647,7 +698,7 @@ int main(int argc, char **argv)
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout）
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
-    int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
+    int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, tokens_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
     int warnings = 0;       /* --warnings：语言警告（未使用变量 / 未使用 import / 不可达代码 / 非 void 缺 return） */
@@ -667,6 +718,7 @@ int main(int argc, char **argv)
         if (strcmp(a, "--parse") == 0) { parse_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--symbols-json") == 0) { symbols_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--refs-json") == 0) { refs_json_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--tokens-json") == 0) { tokens_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--check") == 0) { check_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--emit") == 0) { emit_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--elf") == 0) { elf_mode = 1; any_mode = 1; }
@@ -773,6 +825,9 @@ int main(int argc, char **argv)
     /* `--elf` 直接产出**静态可执行文件**（内置汇编器要求所有符号有定义），无法把库对象链进来
      * 明确报错比让内置汇编器报 "undefined symbol 'demo$lib$...'" 更可读（规范 15.4 阶段 2 用 --obj + ld） */
     if (elf_mode && reject_elf_with_lib(argv[0])) return 1;
+
+    /* `--tokens-json`：只做词法，不解析/不加载库；lex 出错也输出已收集部分 */
+    if (tokens_json_mode) return dump_tokens_json_files(inputs, ninputs);
 
     /* ---- 解析全部输入文件，合并成一个顶层声明链 ---- */
     struct mc_node *root = NULL;
