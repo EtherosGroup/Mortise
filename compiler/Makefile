@@ -1179,6 +1179,29 @@ test-cli: $(BIN)
 	  readelf -p .mortise build/ifc/lib.o 2>/dev/null | grep -qE "impl .*Base" \
 	    && echo "PASS(cli): 元数据 impl 行含接口继承链（传递闭包）" \
 	    || { echo "FAIL(cli): 元数据 impl 行缺祖先接口"; fail=1; }; \
+	# ---- 跨库泛型接口（第 573 轮：元数据 gparams + 消费侧特化 + weak 符号） ---- \
+	  mkdir -p build/xifc; \
+	  printf 'package x;\nlibrary namespace l;\npublic interface I<T> {\n    T get();\n}\n' > build/xifc/lib.mortise; \
+	  $(BIN) --obj build/xifc/lib.mortise -o build/xifc/lib.o \
+	    || { echo "FAIL(cli): 跨库泛型接口库构建失败"; fail=1; }; \
+	  readelf -p .mortise build/xifc/lib.o 2>/dev/null | grep -q 'gparams ' \
+	    && echo "PASS(cli): 库元数据携带泛型接口参数表（gparams）" \
+	    || { echo "FAIL(cli): 库元数据缺 gparams"; fail=1; }; \
+	  printf 'package app;\nimport x.l::I;\npublic class A1 implements I<s32> {\n    public s32 v;\n    public A1(s32 x) { this.v = x; }\n    public s32 get() { return this.v; }\n}\ns32 use1() { A1 a = new A1(1); I<s32>& i = a; return i.get(); }\n' > build/xifc/a1.mortise; \
+	  printf 'package app;\nimport x.l::I;\npublic class A2 implements I<s32> {\n    public s32 v;\n    public A2(s32 x) { this.v = x; }\n    public s32 get() { return this.v; }\n}\ns32 use2() { A2 a = new A2(2); I<s32>& i = a; return i.get(); }\n' > build/xifc/a2.mortise; \
+	  printf 'package app;\ns32 main() { return 0; }\n' > build/xifc/main.mortise; \
+	  okx=1; \
+	  for f in a1 a2 main; do \
+	    $(BIN) --obj --lib build/xifc/lib.o build/xifc/$$f.mortise -o build/xifc/$$f.o \
+	      || { echo "FAIL(cli): 跨库泛型接口应用单元 $$f 编译失败"; fail=1; okx=0; }; \
+	  done; \
+	  if [ "$$okx" = "1" ]; then \
+	    ld -e _start -o build/xifc/app.elf build/xifc/main.o build/xifc/a1.o build/xifc/a2.o build/xifc/lib.o 2>/dev/null \
+	      || { echo "FAIL(cli): 跨库泛型接口多单元链接失败（weak 符号）"; fail=1; }; \
+	    chmod +x build/xifc/app.elf 2>/dev/null; ./build/xifc/app.elf; gotx=$$?; \
+	    [ "$$gotx" = "0" ] && echo "PASS(cli): 跨库泛型接口多单元链接/运行（weak 特化虚表）" \
+	      || { echo "FAIL(cli): 跨库泛型接口运行 exit $$gotx（期望 0）"; fail=1; }; \
+	  fi; \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \

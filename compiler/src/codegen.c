@@ -49,6 +49,7 @@ struct cg_class { char *name; const char *symname;   /* symname = 限定发射�
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
                   int drop_offset; const char *ext_drop;
                   int filelocal;   /* 1 = 无 namespace（文件局部）⇒ 发射符号不导全局 */
+                  int weak;        /* 外部泛型基声明在消费侧的特化：多单元各发一份，用 STB_WEAK */
                   const char *partial_label;   /* 构造器抛出时的部分清理 helper（按需分配） */
                   struct cg_vmethod *vmethods; int nvmethods; int is_interface; struct cg_class *next; };
 
@@ -212,6 +213,19 @@ static void mangle_ident_into(const struct mc_type *t, char *buf, int n)
         if (t->generics && t->resolved && t->resolved->base.is_external &&
             !t->resolved->generics && t->resolved->symname) {
             snprintf(buf, n, "%s", t->resolved->symname);
+            return;
+        }
+        /* 外部**泛型基声明**（库导出了泛型参数表 `gparams`，如跨库泛型接口）：
+         * 实例键用「限定符号名 + 实参」，与消费侧特化类的 symname 一致 */
+        if (t->generics && t->resolved && t->resolved->base.is_external &&
+            t->resolved->generics && t->resolved->symname) {
+            snprintf(buf, n, "%s", t->resolved->symname);
+            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+                char tmp[256];
+                mangle_ident_into(arg_type((struct mc_param *)a), tmp, sizeof tmp);
+                strncat(buf, "$", (size_t)n - strlen(buf) - 1);
+                strncat(buf, tmp, (size_t)n - strlen(buf) - 1);
+            }
             return;
         }
         if (!t->generics && t->resolved && t->resolved->symname)
@@ -570,6 +584,7 @@ static struct mc_class *specialize_class(const struct mc_class *c, const struct 
     nc->ckind = c->ckind;
     nc->is_copy = c->is_copy;
     nc->is_final = c->is_final;
+    nc->base.is_external = c->base.is_external;   /* 外部泛型接口特化：消费侧本地发射 */
     nc->name = mangle_class_name(c->name, gargs);
     /* 特化体的**发射符号名**同样带上命名空间前缀：`namespace math; class Box<T>` →
      * `myapp$math$Box$s32`（前缀来自基类的 symname，后缀是类型实参 mangle） */
@@ -917,6 +932,7 @@ static void build_class_layout(struct mc_class *c)
     cg->name = c->name;
     cg->symname = c->symname;   /* 类身份键（限定符号名）；find_class 两个键都接受 */
     cg->filelocal = (c->decl_ns == NULL);   /* 无 namespace ⇒ 文件局部：符号不导出 */
+    cg->weak = c->base.is_external;         /* 外部泛型声明（库导出的泛型接口）的特化实例 */
     cg->is_interface = (c->ckind == MCK_INTERFACE);
     int off = 16;                                /* [0] = 虚表指针、[8] = 动态 drop 指针 */
     int fidx = 0;
@@ -1110,6 +1126,14 @@ static const char *csym(const char *name)
     struct mc_class *c = find_mc_class(name);
     if (c && c->symname) return c->symname;
     return name;
+}
+
+/* 类相关全局符号声明：外部泛型基声明的特化实例用 .weak（多个应用单元各自发一份）
+ * 见 cg_class.weak */
+static void emit_global(struct buf *b, int weak, const char *sym)
+{
+    if (weak) bfmt(b, ".weak %s\n", sym);
+    else bfmt(b, ".global %s\n", sym);
 }
 
 /* 虚表符号：`<类的发射符号名>$VT`（规范 15.4 阶段 2）
@@ -6082,6 +6106,11 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     }
     /* 文件局部的函数/方法不导出全局符号：无 namespace 即文件局部（规范 5），
      * 其它单元不可能引用；导出反而会跨单元撞符号。`main` 例外（入口） */
+    int weak_sym_emit = 0;
+    if (is_method && this_type) {
+        struct mc_class *wmc = find_mc_class(this_type);
+        if (wmc && wmc->base.is_external) weak_sym_emit = 1;
+    }
     {
         int fl = 0;
         if (is_method) {
@@ -6090,7 +6119,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         } else {
             fl = (m->decl_ns == NULL) && !(m->name && strcmp(m->name, "main") == 0);
         }
-        if (!fl) bfmt(b, ".global %s\n", sym);
+        if (!fl) emit_global(b, weak_sym_emit, sym);
     }
     bfmt(b, "%s:\n", sym);
 
@@ -6751,6 +6780,19 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                  c->name, cg->alloc_size, cg->fields_size, c->is_copy ? 1 : 0, has_dtor,
                  c->parent ? c->parent : "-", nfield, nmeth);
         meta_emit_line(b, line);
+        /* 泛型接口的参数表：消费侧要按 `implements I<s32>` 在本地特化，
+         * 元数据只带布局/签名会让实例化退化成「找不到泛型参数表」 */
+        if (c->ckind == MCK_INTERFACE && c->generics) {
+            size_t off = (size_t)snprintf(line, sizeof line, "gparams %s", sym);
+            int npar = 0;
+            for (const struct mc_node *p = c->generics->params; p && off + 2 < sizeof line; p = p->next) {
+                const struct mc_param *pa = (const struct mc_param *)p;
+                off += (size_t)snprintf(line + off, sizeof line - off, " %s", pa->name ? pa->name : "?");
+                npar++;
+            }
+            meta_emit_line(b, line);
+            (void)npar;
+        }
         for (const struct mc_node *m = c->members; m; m = m->next) {
             if (m->kind == MCN_FIELD) {
                 const struct mc_member *f = (const struct mc_member *)m;
@@ -7097,7 +7139,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
      * 接口也需要符号（`catch (Iface e)` 要比对），故一并发射（接口不实例化，方法槽全 0） */
     braw(b, ".section .data\n");   /* 虚表是数据：必须显式设段（不能依赖前一个块留下的段状态） */
     for (struct cg_class *c = g_classes; c; c = c->next) {
-        if (!c->filelocal) bfmt(b, ".global %s\n", vt_sym(cg_key(c)));
+        if (!c->filelocal) emit_global(b, c->weak, vt_sym(cg_key(c)));
         bfmt(b, "%s:\n", vt_sym(cg_key(c)));
         struct mc_class *ac = find_mc_class(cg_key(c));
         const char *pkey = ac ? mc_parent_key(ac) : NULL;
@@ -7121,7 +7163,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             else braw(b, "    .quad 0\n");
         }
         if (has_impl) {
-            if (!c->filelocal) bfmt(b, ".global %s$IMPL\n", csym(cg_key(c)));
+            if (!c->filelocal) { char impl_sym[512]; snprintf(impl_sym, sizeof impl_sym, "%s$IMPL", csym(cg_key(c))); emit_global(b, c->weak, impl_sym); }
             bfmt(b, "%s$IMPL:\n", csym(cg_key(c)));
             for (int ii = 0; ii < nik; ii++) bfmt(b, "    .quad %s\n", vt_sym(ikeys[ii]));
             braw(b, "    .quad 0\n");

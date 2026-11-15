@@ -58,7 +58,7 @@ static void wr16_le(void *p, uint16_t v) { for (int i = 0; i < 2; i++) ((unsigne
 enum skind { S_TEXT, S_RODATA, S_DATA, S_BSS, S_META, S_COUNT };
 
 /* ---------- 符号 ---------- */
-struct asym { char *name; uint64_t addr; int sec; int defined, global;
+struct asym { char *name; uint64_t addr; int sec; int defined, global, weak;
               int defpass;   /* 在**哪一遍**被定义（1/2）：两遍汇编都会重新定义，只有同遍内重复才算错 */ 
               struct asym *next; };
 /* 重定位（ET_REL 目标文件用，规范 15.4）：目标要么是符号（sym != NULL），
@@ -143,6 +143,13 @@ static void glob_sym(struct asctx *c, const char *name)
     struct asym *s = find_sym(c, name);
     if (!s) { s = (struct asym *)calloc(1, sizeof *s); s->name = strdup(name); s->next = c->syms; c->syms = s; }
     s->global = 1;
+}
+
+static void weak_sym(struct asctx *c, const char *name)
+{
+    glob_sym(c, name);
+    struct asym *s = find_sym(c, name);
+    if (s) s->weak = 1;
 }
 
 /* 当前绝对地址 = 段基址 + 缓冲内偏移 */
@@ -587,6 +594,7 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         }
         if (strcmp(toks[0], ".intel_syntax") == 0) return;
         if ((strcmp(toks[0], ".globl") == 0 || strcmp(toks[0], ".global") == 0) && nt >= 2) { glob_sym(c, toks[1]); return; }
+        if (strcmp(toks[0], ".weak") == 0 && nt >= 2) { weak_sym(c, toks[1]); return; }
         if (strcmp(toks[0], ".zero") == 0 && nt >= 2) { int n = atoi(toks[1]); for (int i = 0; i < n; i++) apush(ab, 0); return; }
         if (strcmp(toks[0], ".byte") == 0 && nt >= 2) { apush(ab, (unsigned char)atoi(toks[1])); return; }
         if ((strcmp(toks[0], ".asciz") == 0 || strcmp(toks[0], ".string") == 0 || strcmp(toks[0], ".ascii") == 0)) {
@@ -1260,7 +1268,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
             wr32_le(ent, (uint32_t)strtab.len);
             abytes(&strtab, s->name, strlen(s->name) + 1);
             unsigned char type = s->defined ? (s->sec == S_TEXT ? 0x02 : 0x01) : 0x00;
-            ent[4] = (unsigned char)((s->global ? 0x10 : 0x00) | type);   /* bind | type */
+            ent[4] = (unsigned char)((s->weak ? 0x20 : (s->global ? 0x10 : 0x00)) | type);   /* bind | type */
             ent[5] = 0;                        /* other */
             if (s->defined) wr16_le(ent + 6, (uint16_t)(1 + s->sec));  /* shndx: 1-based 节索引 */
             wr64_le(ent + 8, s->defined ? s->addr : 0);
@@ -1478,7 +1486,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
 
     /* ---- 符号表：null + 各段节符号（本地） + 全局/未定义符号 ---- */
     /* 需要进入符号表的全局名：已定义的 global，以及重定位引用到（或 .global 声明过）的名字 */
-    struct { const char *name; int sec; uint64_t off; int defined; int global; } ents[4096];
+    struct { const char *name; int sec; uint64_t off; int defined; int global; int weak; } ents[4096];
     int nent = 0;
     /* 0 号是 null；1..S_COUNT 是节符号 */
     for (struct asym *y = c->syms; y; y = y->next) {
@@ -1493,6 +1501,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         }
         ents[nent].name = y->name; ents[nent].sec = y->sec;
         ents[nent].off = y->addr; ents[nent].defined = y->defined; ents[nent].global = y->global;
+        ents[nent].weak = y->weak;
         nent++;
     }
     /* 重定位引用但连 asym 都没有的名字（理论不发生）→ 补成未定义外部符号
@@ -1534,7 +1543,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
             wr32_le(ent, (uint32_t)strtab.len);
             abytes(&strtab, ents[i].name, strlen(ents[i].name) + 1);
         }
-        ent[4] = 0x10;                                /* STB_GLOBAL | STT_NOTYPE */
+        ent[4] = ents[i].weak ? 0x20 : 0x10;          /* STB_WEAK / STB_GLOBAL | STT_NOTYPE */
         if (ents[i].defined) wr16_le(ent + 6, (uint16_t)(1 + ents[i].sec));
         /* dyn 的 `st_value` = 虚拟地址（节基址 + 段内偏移）；段内偏移会让 `.rela.dyn` 的目标指到段首 */
         wr64_le(ent + 8, ents[i].defined ? (dyn ? sec_vaddr[ents[i].sec] + ents[i].off : ents[i].off) : 0);

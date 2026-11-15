@@ -530,6 +530,31 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 d->ext_is_dtor = 1;
                 c->members = (struct mc_node *)d;
             }
+        } else if (strcmp(cmd, "gparams") == 0) {
+            /* 泛型接口参数表：`gparams <sym> <T1> <T2> ...`
+             * 只记录名字（类型参数无边界时消费侧只需按名替换）—— 让 `I<s32>` 能在消费侧特化 */
+            char *sym = next_tok(&q);
+            if (!sym) { snprintf(errbuf, errlen, "malformed 'gparams' line"); return -1; }
+            struct mc_class *gc = NULL;
+            for (struct mc_node *d = l->decls; d; d = d->next) {
+                if (d->kind != MCN_CLASS) continue;
+                struct mc_class *cc = (struct mc_class *)d;
+                if (cc->symname && strcmp(cc->symname, sym) == 0) { gc = cc; break; }
+            }
+            if (!gc) { snprintf(errbuf, errlen, "orphan 'gparams' (no matching 'cls')"); return -1; }
+            struct mc_generics *g = (struct mc_generics *)calloc(1, sizeof *g);
+            g->base.kind = MCN_TYPE;
+            struct mc_node **gtail = &g->params;
+            for (;;) {
+                char *tn = next_tok(&q);
+                if (!tn) break;
+                struct mc_param *gp = (struct mc_param *)calloc(1, sizeof *gp);
+                gp->base.kind = MCN_PARAM;
+                gp->name = strdup(tn);
+                *gtail = (struct mc_node *)gp;
+                gtail = &gp->base.next;
+            }
+            gc->generics = g;
         } else if (strcmp(cmd, "fld") == 0) {
             char *csym = next_tok(&q), *fname = next_tok(&q);
             char *off = next_tok(&q), *sz = next_tok(&q), *ty = next_tok(&q), *vis = next_tok(&q);
