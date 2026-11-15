@@ -1,0 +1,10 @@
+/* 非法向下转换（规范 §3.8 显式转换的运行时检查）：
+ * A 对象转成 B&（B 是 A 的子类）→ 运行期虚表 is-a 判定失败 → __cast_fail，exit 71 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class B extends A { public B(s32 x) { super(x); } }
+
+s32 main() {
+    A a = new A(1);
+    B& b = (B&)a;       /* 非法：a 的实际类型是 A */
+    return b.v;         /* 不应到达 */
+}

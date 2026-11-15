@@ -4411,6 +4411,36 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             } else {
                 gen_expr(b, f, c->operand);
             }
+            /* 运行期向下转换检查：目标为类引用 `(B&)` / 接口引用 `(I&)` 时，
+             * 对象虚表必须 is-a 目标（`__exc_matches`，与 catch 同一判定）。失败 exit 71
+             * 目标静态类型与源相同、或源不是类值（null/裸指针/数组）时跳过 */
+            {
+                const struct mc_type *cel = c->type;
+                if (cel && (cel->tkind == MT_REF)) cel = cel->elem;
+                else if (cel && cel->tkind != MT_PRIMARY) cel = NULL;
+                int dst_cls_like = cel && cel->tkind == MT_PRIMARY && cel->resolved &&
+                                   cel->resolved->ckind != MCK_ENUM;
+                const char *src_cls = expr_class(f, c->operand);
+                if (dst_cls_like && src_cls && src_cls[0]) {
+                    const char *tkey = class_type_name(cel);
+                    if (!tkey) tkey = cel->name;
+                    if (tkey && strcmp(tkey, src_cls) != 0 && find_class(tkey)) {
+                        int lok = new_label();
+                        int toff = alloc_anon(f, 8);
+                        bfmt(b, "    mov [rbp%+d], rax\n", toff);
+                        braw(b, "    test rax, rax\n");
+                        bfmt(b, "    jz .L%d\n", lok);
+                        braw(b, "    mov rdi, rax\n");
+                        bfmt(b, "    lea rsi, [%s]\n", vt_sym(tkey));
+                        braw(b, "    call __exc_matches\n");
+                        braw(b, "    test eax, eax\n");
+                        bfmt(b, "    jnz .L%d\n", lok);
+                        braw(b, "    call __cast_fail\n");   /* 不返回 */
+                        bfmt(b, ".L%d:\n", lok);
+                        bfmt(b, "    mov rax, [rbp%+d]\n", toff);
+                    }
+                }
+            }
             break;
         }
         case MCN_CALL: {
@@ -6589,6 +6619,12 @@ static void emit_runtime(struct buf *b)
     braw(b, "    .global __oom\n");
     braw(b, "__oom:\n");
     braw(b, "    mov edi, 137\n");
+    braw(b, "    mov eax, 60\n");
+    braw(b, "    syscall\n");
+    /* 非法类型转换（`(B&)a` 的对象实际不是 B/其子类）：退出码 71（EX_OSERR） */
+    braw(b, "    .global __cast_fail\n");
+    braw(b, "__cast_fail:\n");
+    braw(b, "    mov edi, 71\n");
     braw(b, "    mov eax, 60\n");
     braw(b, "    syscall\n");
     if (g_bounds_check) {
