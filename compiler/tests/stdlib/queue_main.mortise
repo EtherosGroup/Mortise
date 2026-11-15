@@ -40,5 +40,21 @@ s32 main() {
         if (!pq.isEmpty()) return 14;
     }
     if (*c != 4) return 15;                      /* 3 个成功元素 + 1 个失败实参，各析构一次 */
+
+    /* 扩容：cap=1 连续 pushGrow */
+    Queue<s32> g = new Queue<s32>(1);
+    if (!g.pushGrow(1) || !g.pushGrow(2) || !g.pushGrow(3)) return 16;
+    if (g.size() != 3 || g.capacity() < 3) return 17;
+    if (g.pop() != 1 || g.pop() != 2 || g.pop() != 3) return 18;
+    s32* c2 = memory::alloc(4); *c2 = 0;
+    {
+        Queue<P> qg = new Queue<P>(1);
+        qg.pushGrow(new P(c2, 1));
+        qg.pushGrow(new P(c2, 2));
+        qg.pushGrow(new P(c2, 3));
+        if (*c2 != 0) return 19;
+        if (qg.pop().v != 1) return 20;
+    }
+    if (*c2 != 3) return 21;
     return 0;
 }

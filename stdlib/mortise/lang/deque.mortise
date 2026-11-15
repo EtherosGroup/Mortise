@@ -3,7 +3,8 @@
  *
  * `Deque<T>`：两端 O(1) 入队/出队（环形缓冲）。容量在构造时给定（`new T[cap]`，随对象析构释放）
  * 元素 T 可为标量/浮点/拥有类：push 按值移动语义接收，pop 把元素移出并交给调用方
- * 前置条件：popFront/popBack 仅在非空时调用（先判 isEmpty()/size()）；满时 push 返回 false
+ * `reserve` / `pushBackGrow` / `pushFrontGrow` 提供倍增扩容（元素经临时变量移动）
+ * 前置条件：popFront/popBack 仅在非空时调用（先判 isEmpty()/size()）；固定容量 push 满时返回 false
  */
 
 package mortise.lang;
@@ -59,6 +60,32 @@ public class Deque<T> {
         T v = this.items[idx];
         this.count = this.count - 1;
         return v;
+    }
+
+    /* 扩容并把逻辑序列搬到新数组（新数组先放局部变量，重插完再替换字段） */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.cap) return;
+        T[] buf = new T[newcap];
+        s32 i = 0;
+        while (i < this.count) {
+            s32 idx = (this.head + i) % this.cap;
+            T tmp = this.items[idx];
+            buf[i] = tmp;
+            i = i + 1;
+        }
+        this.items = buf;
+        this.head = 0;
+        this.cap = newcap;
+    }
+
+    public bool pushBackGrow(T v) {
+        while (this.count >= this.cap) this.reserve(this.cap * 2);
+        return this.pushBack(v);
+    }
+
+    public bool pushFrontGrow(T v) {
+        while (this.count >= this.cap) this.reserve(this.cap * 2);
+        return this.pushFront(v);
     }
 
     public void clear() {

@@ -51,5 +51,22 @@ s32 main() {
         if (dp.popBack().v != 3) return 14;
     }
     if (*c != 4) return 15;
+
+    /* 扩容：cap=1 连续 pushBackGrow / pushFrontGrow */
+    Deque<s32> g = new Deque<s32>(1);
+    if (!g.pushBackGrow(1) || !g.pushBackGrow(2) || !g.pushFrontGrow(0)) return 16;
+    if (g.size() != 3 || g.capacity() < 3) return 17;
+    if (g.popFront() != 0 || g.popFront() != 1 || g.popFront() != 2) return 18;
+    s32* c2 = memory::alloc(4); *c2 = 0;
+    {
+        Deque<P> dg = new Deque<P>(1);
+        dg.pushBackGrow(new P(c2, 1));
+        dg.pushFrontGrow(new P(c2, 2));
+        dg.pushBackGrow(new P(c2, 3));
+        if (*c2 != 0) return 19;
+        if (dg.popFront().v != 2) return 20;
+        if (dg.popBack().v != 3) return 21;
+    }
+    if (*c2 != 3) return 22;
     return 0;
 }
