@@ -1,8 +1,8 @@
 /*
  * mortise.lang.hashset —— s32 哈希集合（开放寻址；实现扩展；规范未定义该库）
  *
- * `IntHashSet`：固定容量；线性探测（tag: 0 空 / 1 用 / 2 墓碑）。哈希为整数混合后取模
- * 删除留墓碑，查找遇到空槽才停止；容量满时 add 返回 false（不自动扩容）
+ * `IntHashSet`：线性探测（tag: 0 空 / 1 用 / 2 墓碑），哈希为整数混合后取模
+ * 删除留墓碑，查找遇到空槽才停止；负载超过约 70% 时自动倍增并重新插入（墓碑一并清理）
  */
 
 package mortise.lang;
@@ -20,6 +20,8 @@ public class IntHashSet {
         this.cap = capacity;
         this.keys = new s32[capacity];
         this.tags = new s32[capacity];
+        s32 i = 0;
+        while (i < capacity) { this.tags[i] = 0; i = i + 1; }   /* 堆数组复用块不保证零初始化 */
         this.count = 0;
     }
 
@@ -27,15 +29,54 @@ public class IntHashSet {
     public s32 capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
 
-    private s32 startOf(s32 k) {
+    /* 扩容到 cap*2 并重新插入所有有效元素（墓碑清零）；仅在负载超过 ~70% 时调用
+     * 新数组先放局部变量，**重新插入完再整体替换字段**——字段替换会释放旧数组，
+     * 旧代码先换字段再遍历旧数组 ⇒ 读到已释放内存（新集合 add 失败/崩溃） */
+    private void grow() {
+        s32 oldcap = this.cap;
+        s32 newcap = oldcap * 2;
+        s32[] nk = new s32[newcap];
+        s32[] nt = new s32[newcap];
+        s32 z = 0;
+        while (z < newcap) { nt[z] = 0; z = z + 1; }   /* 复用块可能带旧数据 */
+        s32 count = 0;
+        s32 i = 0;
+        while (i < oldcap) {
+            if (this.tags[i] == 1) {
+                s32 k = this.keys[i];
+                s32 st = this.startOfCap(k, newcap);
+                s32 j = 0;
+                while (j < newcap) {
+                    s32 idx = (st + j) % newcap;
+                    if (nt[idx] == 0) {
+                        nk[idx] = k;
+                        nt[idx] = 1;
+                        count = count + 1;
+                        break;
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        this.keys = nk;
+        this.tags = nt;
+        this.cap = newcap;
+        this.count = count;
+    }
+
+    private s32 startOfCap(s32 k, s32 cap) {
         u32 x = (u32)k;
         u64 h = (u64)x;
         h = h ^ (h >> 16);
         h = h * 2654435761;
         h = h ^ (h >> 13);
-        return (s32)(h % (u64)this.cap);
+        return (s32)(h % (u64)cap);
     }
 
+    private s32 startOf(s32 k) {
+        return this.startOfCap(k, this.cap);
+    }
     public bool contains(s32 k) {
         s32 i = 0;
         s32 start = this.startOf(k);
@@ -51,6 +92,7 @@ public class IntHashSet {
 
     /* 已存在返回 false；新插入返回 true；满（无空槽且无墓碑可用）返回 false */
     public bool add(s32 k) {
+        if (this.count * 10 >= this.cap * 7) this.grow();
         s32 i = 0;
         s32 start = this.startOf(k);
         s32 tomb = -1;

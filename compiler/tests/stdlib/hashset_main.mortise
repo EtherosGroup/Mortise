@@ -9,20 +9,48 @@ s32 main() {
     if (!s.add(1) || !s.add(2) || !s.add(3) || !s.add(4)) return 2;
     if (s.add(2)) return 3;                       /* 重复 */
     if (s.size() != 4 || !s.contains(1) || !s.contains(4)) return 4;
-    if (s.add(5)) return 5;                       /* 满 */
-    if (!s.remove(2) || s.contains(2)) return 6;
-    if (s.size() != 3) return 7;
-    if (s.remove(2)) return 8;                    /* 已删除 */
-    if (!s.add(5)) return 9;                      /* 复用墓碑 */
-    if (s.size() != 4 || !s.contains(5) || s.contains(2)) return 10;
-    if (s.contains(99)) return 11;
+    if (!s.add(5)) return 5;                      /* 负载 70% → 自动扩容 */
+    if (s.capacity() < 8 || s.size() != 5) return 6;
+    if (!s.remove(2) || s.contains(2)) return 7;
+    if (s.size() != 4) return 8;
+    if (s.remove(2)) return 9;                    /* 已删除 */
+    if (!s.add(6) || !s.contains(6)) return 10;
+    if (s.size() != 5 || s.contains(2)) return 11;
+    if (s.contains(99)) return 12;
     s.clear();
-    if (!s.isEmpty() || s.size() != 0) return 12;
-    if (!s.add(-5) || !s.add(0) || !s.add(123456)) return 13;
-    if (!s.contains(-5) || !s.contains(0) || !s.contains(123456)) return 14;
+    if (!s.isEmpty() || s.size() != 0) return 13;
+    if (!s.add(-5) || !s.add(0) || !s.add(123456)) return 14;
+    if (!s.contains(-5) || !s.contains(0) || !s.contains(123456)) return 15;
 
     IntHashSet z = new IntHashSet(0);
-    if (z.capacity() != 2) return 15;
-    if (!z.add(7) || !z.contains(7)) return 16;
+    if (z.capacity() != 2) return 16;
+    if (!z.add(7) || !z.contains(7)) return 17;
+
+    /* 自动扩容：cap=2 连续插入 50 个 */
+    IntHashSet g = new IntHashSet(2);
+    s32 i = 0;
+    while (i < 50) {
+        if (!g.add(i * 7)) return 18;
+        i = i + 1;
+    }
+    if (g.size() != 50) return 19;
+    if (g.capacity() < 100) return 20;
+    i = 0;
+    while (i < 50) {
+        if (!g.contains(i * 7)) return 21;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 25) {
+        if (!g.remove(i * 7)) return 22;
+        i = i + 1;
+    }
+    if (g.size() != 25) return 23;
+    i = 25;
+    while (i < 75) {
+        if (!g.add(i * 7 + 1)) return 24;          /* 新键（原 25..49 仍在集合里） */
+        i = i + 1;
+    }
+    if (g.size() != 75 || !g.contains(74 * 7 + 1)) return 25;
     return 0;
 }
