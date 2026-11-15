@@ -1281,6 +1281,32 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 未使用枚举常量（`--warnings`）→ 重命名为 `_name`（下划线前缀豁免） */
+        const unusedEnumConst = /enum constant '([^']+)' is never used/.exec(message);
+        if (unusedEnumConst) {
+            const full = unusedEnumConst[1];
+            const name = full.includes(".") ? full.slice(full.lastIndexOf(".") + 1) : full;
+            const start = d.range?.start;
+            if (name && name[0] !== "_" && start && typeof start.line === "number" && typeof start.character === "number") {
+                actions.push({
+                    title: `重命名为 '_${name}'`,
+                    kind: "quickfix",
+                    diagnostics: [d],
+                    edit: {
+                        changes: {
+                            [uri]: [{
+                                range: {
+                                    start: { line: start.line, character: start.character },
+                                    end: { line: start.line, character: start.character + name.length },
+                                },
+                                newText: `_${name}`,
+                            }],
+                        },
+                    },
+                });
+            }
+            continue;
+        }
         const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(message);
         if (!m) continue;
         const word = m[1];

@@ -6371,6 +6371,7 @@ static void warn_unused_enum_consts(struct mc_sema *s, const struct mc_node *roo
             if (m->kind != MCN_ENUM_CONST) continue;
             const struct mc_enum_const *ec = (const struct mc_enum_const *)m;
             if (ec->used) continue;
+            if (ec->name && ec->name[0] == '_') continue;   /* 下划线前缀 = 有意忽略 */
             sema_warn(s, m->loc, "enum constant '%s.%s' is never used",
                       cl->name ? cl->name : "?", ec->name ? ec->name : "?");
         }

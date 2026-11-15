@@ -882,6 +882,37 @@ try {
         fail(`未使用类型参数重命名编辑不对（got ${JSON.stringify(tpEdit)?.slice(0, 160)}，col 期望 ${tpCol}）`);
     }
     notes.push(`codeAction 未使用类型参数重命名 OK（${tpAction.title}）`);
+
+    /* codeAction 未使用枚举常量 → 重命名为 `_B` */
+    const ecPath = join(work, "unusedenumconst.mortise");
+    const ecUri = uriFor(ecPath);
+    const ecText = [
+        "package app;",
+        "private enum E { A, B }",
+        "s32 f() { return (s32)E.A; }",
+        "s32 main() { return f(); }",
+        "",
+    ].join("\n");
+    const ecWait = waitForDiagnostics(client, ecUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ecUri, languageId: "mortise", version: 1, text: ecText },
+    });
+    const ecDiag = await ecWait;
+    const ecWarn = (ecDiag.params?.diagnostics ?? []).find((d) => /enum constant 'E\.B' is never used/.test(d.message ?? ""));
+    if (!ecWarn) fail(`未产生 unused enum constant 警告（got ${JSON.stringify(ecDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const ecActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: ecUri },
+        range: ecWarn.range,
+        context: { diagnostics: [ecWarn] },
+    });
+    const ecAction = (ecActions ?? []).find((a) => String(a.title).includes("重命名"));
+    if (!ecAction) fail("codeAction 未提供未使用枚举常量重命名修复");
+    const ecEdit = ecAction.edit?.changes?.[ecUri]?.[0];
+    const ecCol = ecText.split("\n")[1].indexOf("B");
+    if (!ecEdit || ecEdit.newText !== "_B" || ecEdit.range?.start?.line !== 1 || ecEdit.range?.start?.character !== ecCol) {
+        fail(`未使用枚举常量重命名编辑不对（got ${JSON.stringify(ecEdit)?.slice(0, 160)}，col 期望 ${ecCol}）`);
+    }
+    notes.push(`codeAction 未使用枚举常量重命名 OK（${ecAction.title}）`);
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
