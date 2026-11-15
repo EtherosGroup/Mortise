@@ -1181,6 +1181,25 @@ async function handleCodeAction(id, params) {
                 ? (doc.text.match(new RegExp("\\b" + escapeRegExp(fieldName) + "\\b", "g")) ?? []).length
                 : 0;
             if (line !== undefined && fieldName && declRe.test(lineText) && occurrences === 1) {
+                const nameCol = lineText.indexOf(fieldName);
+                if (nameCol >= 0 && fieldName[0] !== "_") {
+                    actions.push({
+                        title: `重命名为 '_${fieldName}'`,
+                        kind: "quickfix",
+                        diagnostics: [d],
+                        edit: {
+                            changes: {
+                                [uri]: [{
+                                    range: {
+                                        start: { line, character: nameCol },
+                                        end: { line, character: nameCol + fieldName.length },
+                                    },
+                                    newText: `_${fieldName}`,
+                                }],
+                            },
+                        },
+                    });
+                }
                 const isLast = line >= docLines.length - 1;
                 actions.push({
                     title: `删除未使用的私有字段 '${fieldName}'`,
@@ -1234,6 +1253,25 @@ async function handleCodeAction(id, params) {
                     if (end >= 0) {
                         const endLine = doc.text.slice(0, end).split("\n").length - 1;
                         const endLineText = docLines[endLine] ?? "";
+                        const nameCol = lineText.indexOf(methodName);
+                        if (nameCol >= 0 && methodName[0] !== "_") {
+                            actions.push({
+                                title: `重命名为 '_${methodName}'`,
+                                kind: "quickfix",
+                                diagnostics: [d],
+                                edit: {
+                                    changes: {
+                                        [uri]: [{
+                                            range: {
+                                                start: { line, character: nameCol },
+                                                end: { line, character: nameCol + methodName.length },
+                                            },
+                                            newText: `_${methodName}`,
+                                        }],
+                                    },
+                                },
+                            });
+                        }
                         const isLast = endLine >= docLines.length - 1;
                         actions.push({
                             title: `删除未使用的私有方法 '${methodName}'`,

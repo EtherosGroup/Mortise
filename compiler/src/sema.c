@@ -5994,12 +5994,12 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind == MCN_FIELD) {
                     const struct mc_member *f = (const struct mc_member *)m;
-                    if (f->access == MA_PRIVATE && !f->used && f->name)
+                    if (f->access == MA_PRIVATE && !f->used && f->name && f->name[0] != '_')
                         sema_warn(s, f->base.loc, "private field '%s.%s' is never used",
                                   c->name ? c->name : "?", f->name);
                 } else if (m->kind == MCN_METHOD) {
                     const struct mc_member *f = (const struct mc_member *)m;
-                    if (f->access == MA_PRIVATE && f->body && !f->used && f->name)
+                    if (f->access == MA_PRIVATE && f->body && !f->used && f->name && f->name[0] != '_')
                         sema_warn(s, f->base.loc, "private method '%s.%s' is never used",
                                   c->name ? c->name : "?", f->name);
                 }
@@ -6007,6 +6007,7 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
         } else if (n->kind == MCN_METHOD) {
             const struct mc_member *f = (const struct mc_member *)n;
             if (f->decl_ns || !f->body || !f->name || strcmp(f->name, "main") == 0) continue;
+            if (f->name[0] == '_') continue;   /* 下划线前缀 = 有意忽略 */
             for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next) {
                 if (y->kind == SYM_FUNC && y->node == n) {
                     if (!y->used) sema_warn(s, f->base.loc, "function '%s' is never used", f->name);

@@ -46,7 +46,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
 | 折叠范围 | `textDocument/foldingRange`：按词法 token 的花括号配对返回可折叠区（字符串/注释里的括号不计入） |
 | 选择范围 | `textDocument/selectionRange`：标识符 → 行 → 折叠块 → 整文档 的逐层扩大选择 |
-| 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断）；③ **未使用局部变量/形参/泛型类型参数/枚举常量重命名为 `_name`**（下划线前缀豁免警告）；④ **删除未使用的私有字段/私有方法**（字段仅单行声明且无引用；方法有花括号体且名字全文只出现一次时提供）；⑤ **删除不可达语句**（本地 lint 诊断，仅单行且括号平衡的语句） |
+| 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断）；③ **未使用局部变量/形参/泛型类型参数/枚举常量重命名为 `_name`**（下划线前缀豁免警告）；④ **删除未使用私有字段/私有方法**（字段仅单行声明且无引用；方法有花括号体且名字全文只出现一次时提供），同一诊断也提供**重命名为 `_name`**；⑤ **删除不可达语句**（本地 lint 诊断，仅单行且括号平衡的语句） |
 | 调用层级 | `textDocument/prepareCallHierarchy` + `callHierarchy/incomingCalls` / `outgoingCalls`：基于 `--refs-json` 的 calls 数据（caller 函数 → callee 声明，含调用点范围），跨工作区文件解析调用者 |
 | 文档链接 | `textDocument/documentLink`：`import a.b.ns[::member];` 若能定位到工作区中声明同名 `package`/`namespace` 的源文件，返回指向该文件的链接 |
 | 类型层级 | `textDocument/prepareTypeHierarchy` + `typeHierarchy/supertypes` / `subtypes`：基类/接口与实现类双向导航（`--symbols-json` 的 `parent` / `implements`） |

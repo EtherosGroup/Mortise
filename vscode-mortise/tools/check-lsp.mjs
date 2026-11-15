@@ -824,6 +824,11 @@ try {
     if (!pfEdit || pfEdit.newText !== "" || pfEdit.range?.start?.line !== 2 || pfEdit.range?.end?.line !== 3) {
         fail(`删除未使用私有字段的编辑范围不对（got ${JSON.stringify(pfEdit)?.slice(0, 160)}）`);
     }
+    const pfRename = (pfActions ?? []).find((a) => String(a.title).includes("重命名"));
+    const pfRenameEdit = pfRename?.edit?.changes?.[pfUri]?.[0];
+    if (!pfRenameEdit || pfRenameEdit.newText !== "_unusedField" || pfRenameEdit.range?.start?.line !== 2) {
+        fail(`私有字段重命名编辑不对（got ${JSON.stringify(pfRenameEdit)?.slice(0, 160)}）`);
+    }
     notes.push(`codeAction 删除未使用私有字段 OK（${pfAction.title}）`);
 
     /* codeAction 未使用私有方法 → 删除整个方法（单行方法体；名字全文只出现一次） */
@@ -855,6 +860,11 @@ try {
     const pmEdit = pmAction.edit?.changes?.[pmUri]?.[0];
     if (!pmEdit || pmEdit.newText !== "" || pmEdit.range?.start?.line !== 2 || pmEdit.range?.end?.line !== 3) {
         fail(`删除未使用私有方法的编辑范围不对（got ${JSON.stringify(pmEdit)?.slice(0, 160)}）`);
+    }
+    const pmRename = (pmActions ?? []).find((a) => String(a.title).includes("重命名"));
+    const pmRenameEdit = pmRename?.edit?.changes?.[pmUri]?.[0];
+    if (!pmRenameEdit || pmRenameEdit.newText !== "_unusedM" || pmRenameEdit.range?.start?.line !== 2) {
+        fail(`私有方法重命名编辑不对（got ${JSON.stringify(pmRenameEdit)?.slice(0, 160)}）`);
     }
     notes.push(`codeAction 删除未使用私有方法 OK（${pmAction.title}）`);
 
