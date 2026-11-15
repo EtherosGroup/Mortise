@@ -316,6 +316,19 @@ async function handleHover(id, params) {
     if (entry) return respond(id, { contents: { kind: "markdown", value: lspHoverText(entry) } });
     const symHover = await symbolHoverFor(uri, word);
     if (symHover) return respond(id, { contents: { kind: "markdown", value: symHover } });
+    /* 非声明级名字（局部变量/形参/字段用法）：用 refs-json 的静态类型做 hover */
+    if (word) {
+        const refs = await documentRefsFor(uri);
+        const hit = refAtPosition(refs, params.position);
+        if (hit) {
+            const KIND_TEXT = { var: "变量", param: "形参", field: "字段", method: "方法",
+                                function: "函数", class: "类", interface: "接口", enum: "枚举",
+                                enumConstant: "枚举常量" };
+            const lines = [`**\`${hit.name}\`** — ${KIND_TEXT[hit.kind] ?? hit.kind}`];
+            if (hit.type) lines.push("", `类型：\`${hit.type}\``);
+            return respond(id, { contents: { kind: "markdown", value: lines.join("\n") } });
+        }
+    }
     respond(id, null);
 }
 

@@ -252,6 +252,26 @@ try {
     if (hoverNone !== null) fail("空位置的 hover 应为 null");
     notes.push("hover OK（关键字 + 声明符号）");
 
+    /* hover 局部变量用法：refs-json 的静态类型 */
+    const hvPath = join(work, "hovervar.mortise");
+    const hvUri = uriFor(hvPath);
+    const hvText = ["package app;", "s32 f() { s32 total = 1; return total; }", ""].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: hvUri, languageId: "mortise", version: 1, text: hvText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const hvLine = 1;
+    const hvCol = hvText.split("\n")[1].lastIndexOf("total");
+    const hvHover = await client.request("textDocument/hover", {
+        textDocument: { uri: hvUri },
+        position: { line: hvLine, character: hvCol + 1 },
+    });
+    const hvValue = typeof hvHover?.contents === "string" ? hvHover.contents : hvHover?.contents?.value;
+    if (!hvValue || !hvValue.includes("变量") || !hvValue.includes("s32")) {
+        fail(`局部变量 hover 未返回类型（got ${JSON.stringify(hvHover)?.slice(0, 160)}）`);
+    }
+    notes.push("hover local var OK（变量 + 类型）");
+
     /* 5 completion */
     const completion = await client.request("textDocument/completion", {
         textDocument: { uri: hoverUri },
