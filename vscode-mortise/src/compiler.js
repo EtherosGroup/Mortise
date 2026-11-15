@@ -324,20 +324,27 @@ async function runRefsJson(compilerPath, file, text, options = {}) {
     const {
         seq = ++tempSeq,
         extraArgs = [],
+        extraInputs = [],          /* 额外源文件（工作区库单元/随附 stdlib）：让引用解析到**源码**声明位置 */
+        fromDisk = false,          /* true：直接对磁盘文件跑（不写临时快照；跨文件扫描闭文件用） */
         timeout = DEFAULT_TIMEOUT,
         maxBuffer = DEFAULT_MAX_BUFFER,
         cwd,
         signal,
     } = options;
     let tempPath = null;
-    try {
-        tempPath = tempCheckPath(file, seq);
-        writeFileSync(tempPath, String(text ?? ""), "utf8");
-    } catch (err) {
-        try { if (tempPath) unlinkSync(tempPath); } catch { /* ignore */ }
-        return { ok: false, refs: [], files: [], error: `写临时文件失败：${err?.message ?? err}`, writeError: true };
+    let target = String(file);
+    if (!fromDisk) {
+        try {
+            tempPath = tempCheckPath(file, seq);
+            writeFileSync(tempPath, String(text ?? ""), "utf8");
+            target = tempPath;
+        } catch (err) {
+            try { if (tempPath) unlinkSync(tempPath); } catch { /* ignore */ }
+            return { ok: false, refs: [], files: [], error: `写临时文件失败：${err?.message ?? err}`, writeError: true };
+        }
     }
-    const args = ["--refs-json", tempPath, ...extraArgs.map(String)];
+    const inputs = extraInputs.map(String).filter((p) => p && p !== target);
+    const args = ["--refs-json", target, ...inputs, ...extraArgs.map(String)];
     let result;
     try {
         result = await new Promise((resolve) => {
@@ -349,12 +356,15 @@ async function runRefsJson(compilerPath, file, text, options = {}) {
                 }));
         });
     } finally {
-        try { unlinkSync(tempPath); } catch { /* ignore */ }
+        if (tempPath) {
+            try { unlinkSync(tempPath); } catch { /* ignore */ }
+        }
     }
     let parsed = null;
     if (result.stdout) {
         try {
-            parsed = JSON.parse(replaceTempPath(result.stdout, tempPath, String(file)));
+            const raw = tempPath ? replaceTempPath(result.stdout, tempPath, String(file)) : result.stdout;
+            parsed = JSON.parse(raw);
         } catch {
             parsed = null;
         }

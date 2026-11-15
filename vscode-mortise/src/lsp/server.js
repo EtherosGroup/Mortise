@@ -52,6 +52,8 @@ const pendingTimers = new Map();
 const symbolCache = new Map();
 /* 语义引用缓存（`--refs-json`）：精确定义/引用/重命名用；text 相同则复用 */
 const refsCache = new Map();
+const refsDiskCache = new Map();
+let refsInputsCache = null;
 
 let compilerPath = null;
 let compilerArgs = [];
@@ -61,6 +63,7 @@ let initOptions = {};
 const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
 const WS_MAX_BYTES = 200000;
+const WS_MAX_REF_FILES = 80;   /* 跨文件 references/rename 时最多扫描的文件数 */
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
 /* 工作区库单元 / 随附 stdlib 预编译成 `.lib`（--obj），检查时用 --lib 传入以解析 import */
@@ -319,6 +322,86 @@ async function documentSymbolsFor(uri) {
     }
 }
 
+/* 语义引用解析的额外源文件：随附 stdlib + 工作区库单元（作为**输入源**让 decl 指向真实源码，
+ * 比用 --lib 对象更能支撑跨文件精确定义/重命名） */
+function refsExtraInputs() {
+    if (refsInputsCache) return refsInputsCache;
+    const out = [];
+    const stdlib = inferStdlibDir();
+    if (stdlib) out.push(...listSourceFiles(stdlib));
+    out.push(...collectLibraryCandidateFiles());
+    refsInputsCache = [...new Set(out)];
+    return refsInputsCache;
+}
+
+function isUnderStdlib(file) {
+    const stdlib = inferStdlibDir();
+    if (!stdlib || !file) return false;
+    return file === stdlib || file.startsWith(stdlib + require("node:path").sep);
+}
+
+/* 磁盘文件的语义引用（闭文件；缓存按 mtime） */
+async function refsForDiskFile(file) {
+    if (!compilerPath) return [];
+    /* 同一路径若在编辑器中打开，用内存文本（未保存内容） */
+    for (const [uri, doc] of documents) {
+        if (doc.filePath === file) {
+            const refs = await documentRefsFor(uri);
+            return refs ?? [];
+        }
+    }
+    let mtime = 0;
+    try { mtime = statSync(file).mtimeMs; } catch { return []; }
+    const cached = refsDiskCache.get(file);
+    if (cached && cached.mtime === mtime) return cached.refs;
+    try {
+        const result = await compilerApi.runRefsJson(compilerPath, file, null, {
+            fromDisk: true,
+            extraInputs: refsExtraInputs().filter((p) => p !== file),
+        });
+        const refs = result.ok ? result.refs : [];
+        refsDiskCache.set(file, { mtime, refs });
+        return refs;
+    } catch (err) {
+        log("disk refs failed:", file, err?.message ?? err);
+        return [];
+    }
+}
+
+/* 收集同一「声明身份」的全部位置：当前文档 + 工作区文件（含声明位置） */
+async function collectIdentityRefs(hitRef, currentRefs, doc, uri) {
+    const identity = refIdentity(hitRef);
+    const out = [];
+    const seen = new Set();
+    const push = (locUri, range) => {
+        const key = `${locUri}|${range.start.line}:${range.start.character}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({ uri: locUri, range });
+    };
+    const declUri = refDeclUri(hitRef, doc, uri);
+    if (declUri) push(declUri, refDeclRange(hitRef));
+    for (const r of currentRefs ?? []) if (refIdentity(r) === identity) push(uri, refRange(r));
+    /* 直接扫工作区目录（而非缓存索引）：重命名/引用是显式操作，必须覆盖索引建立后新建的文件 */
+    const files = collectWorkspaceFiles();
+    let scanned = 0;
+    for (const file of files) {
+        if (scanned >= WS_MAX_REF_FILES) break;
+        if (doc?.filePath && file === doc.filePath) continue;
+        let text = null;
+        for (const d of documents.values()) if (d.filePath === file) { text = d.text; break; }
+        if (text === null) {
+            try { text = readFileSync(file, "utf8"); } catch { continue; }
+        }
+        if (!String(text).includes(hitRef.name)) continue;
+        scanned++;
+        for (const r of await refsForDiskFile(file)) {
+            if (refIdentity(r) === identity) push(pathToFileURL(file).href, refRange(r));
+        }
+    }
+    return out;
+}
+
 /* 当前文档的语义引用（`--refs-json`；带工作区/标准库 --lib 以解析 import） */
 async function documentRefsFor(uri) {
     const doc = documents.get(uri);
@@ -326,9 +409,10 @@ async function documentRefsFor(uri) {
     const cached = refsCache.get(uri);
     if (cached && cached.text === doc.text) return cached.refs;
     try {
-        const libArgs = await buildWorkspaceLibs();
+        const extraInputs = refsExtraInputs().filter((p) => p !== doc.filePath);
         const result = await compilerApi.runRefsJson(compilerPath, doc.filePath, doc.text, {
-            extraArgs: [...compilerArgs, ...libArgs],
+            extraArgs: compilerArgs,
+            extraInputs,
         });
         const refs = result.ok ? result.refs : [];
         refsCache.set(uri, { text: doc.text, refs });
@@ -509,6 +593,9 @@ function invalidateLibsFor(uri) {
     cleanupLibCache();
     libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+    refsCache.clear();
+    refsDiskCache.clear();
+    refsInputsCache = null;
     log("lib cache invalidated by:", file);
 }
 
@@ -711,12 +798,15 @@ async function handleReferences(id, params) {
     const refs = await documentRefsFor(uri);
     const hitRef = refAtPosition(refs, params.position);
     if (hitRef && refDeclUri(hitRef, doc, uri)) {
-        /* 精确模式：只返回当前文档内同一声明身份的引用（跨文件同名不再混淆） */
-        const identity = refIdentity(hitRef);
+        /* 精确模式：按声明身份跨文件收集（含声明位置；注释/字符串不计、同名不同作用域不混淆） */
         const includeDeclaration = params?.context?.includeDeclaration !== false;
-        const out = (refs ?? []).filter((r) => refIdentity(r) === identity).map((r) => ({ uri, range: refRange(r) }));
-        if (includeDeclaration) out.push({ uri: refDeclUri(hitRef, doc, uri), range: refDeclRange(hitRef) });
-        return respond(id, out);
+        const locs = await collectIdentityRefs(hitRef, refs, doc, uri);
+        const filtered = includeDeclaration
+            ? locs
+            : locs.filter((l) => !(l.uri === refDeclUri(hitRef, doc, uri)
+                && l.range.start.line === Number(hitRef.declLine)
+                && l.range.start.character === Number(hitRef.declCol)));
+        return respond(id, filtered);
     }
     const declarations = await resolveDeclaration(uri, word);
     if (!declarations.length) return respond(id, []);
@@ -757,22 +847,28 @@ async function handleRename(id, params) {
     if (!word) return respond(id, null);
     const refs = await documentRefsFor(uri);
     const hitRef = refAtPosition(refs, params.position);
-    if (hitRef && refDeclUri(hitRef, doc, uri) === uri) {
-        /* 精确模式：当前文档内同一声明身份的声明 + 引用（同名不同作用域不会被一起改） */
-        const identity = refIdentity(hitRef);
-        const edits = [];
-        const seen = new Set();
-        const addEdit = (range) => {
-            const key = `${range.start.line}:${range.start.character}`;
-            if (seen.has(key)) return;
-            seen.add(key);
-            edits.push({ range, newText: newName });
+    if (hitRef && refDeclUri(hitRef, doc, uri)) {
+        /* 精确模式：按声明身份跨文件收集；声明在随附 stdlib（仓库文件）时只改当前文档，避免动标准库 */
+        const stdlibDecl = isUnderStdlib(hitRef.declFile);
+        const editsByUri = new Map();
+        const addEdit = (locUri, range) => {
+            if (stdlibDecl && locUri !== uri) return;
+            const list = editsByUri.get(locUri) ?? [];
+            if (list.some((e) => e.range.start.line === range.start.line &&
+                              e.range.start.character === range.start.character)) return;
+            list.push({ range, newText: newName });
+            editsByUri.set(locUri, list);
         };
-        const declUri = refDeclUri(hitRef, doc, uri);
-        if (declUri === uri) addEdit(refDeclRange(hitRef));
-        for (const r of refs ?? []) if (refIdentity(r) === identity) addEdit(refRange(r));
-        if (!edits.length) return respond(id, null);
-        return respond(id, { changes: { [uri]: edits } });
+        if (!stdlibDecl) {
+            for (const loc of await collectIdentityRefs(hitRef, refs, doc, uri)) addEdit(loc.uri, loc.range);
+        } else {
+            addEdit(uri, refDeclRange(hitRef));
+            for (const r of refs ?? []) if (refIdentity(r) === refIdentity(hitRef)) addEdit(uri, refRange(r));
+        }
+        if (!editsByUri.size) return respond(id, null);
+        const changes = {};
+        for (const [u, edits] of editsByUri) changes[u] = edits;
+        return respond(id, { changes });
     }
     const declarations = await resolveDeclaration(uri, word);
     if (!declarations.length) return respond(id, null);

@@ -41,8 +41,8 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 大纲 | `textDocument/documentSymbol`：类/接口/枚举/注解 + 字段/方法/构造/析构/transform/from/override + 顶层函数 + 枚举常量（来自编译器 `--symbols-json`） |
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
-| 引用 | `textDocument/references`：当前文档 + 工作区符号索引里文件的全部词法出现位置（注释/字符串内容不计） |
-| 重命名 | `textDocument/rename` + `prepareRename`：当前文档与工作区文件里的声明和出现位置一起替换，返回跨文件 `WorkspaceEdit`（词法作用域近似；同名不同作用域请配合预览审查） |
+| 引用 | `textDocument/references`：语义引用（`--refs-json`）按声明身份跨工作区文件收集（注释/字符串不计、同名不同作用域不混淆）；无法解析时回退工作区索引/词法 |
+| 重命名 | `textDocument/rename` + `prepareRename`：返回跨文件 `WorkspaceEdit`；优先按声明身份精确编辑（含声明处），声明位于随附 stdlib 时只改当前文档、不修改仓库标准库 |
 | 文档同步 | Full 同步（`textDocumentSync: 1`）：`didOpen` / `didChange` / `didSave` / `didClose` |
 
 `initialize` 的 `initializationOptions` 支持：
@@ -89,7 +89,9 @@ language-servers = ["mortise-lsp"]
   定义未命中时还会重建一次以覆盖运行期新建的工作区文件）；
 - `definition` / `references` / `rename` 优先使用编译器语义引用（`mortisec --refs-json`）：**当前文档内**能区分同名局部变量/字段/方法，
   不会被词法近似误伤；声明落在外部 `.lib`（如随附 stdlib 的导入符号）时没有源码位置，回退到工作区索引/词法扫描；
-- 精确模式只覆盖当前文档；跨文件重命名在回退路径下仍是词法近似，批量重命名前请查看预览；
+- 精确引用/重命名会为每个候选工作区文件跑一次 `--refs-json`（上限 80 个文件，只扫描文本里出现该标识符的文件）；
+  声明位于随附 stdlib 的符号只允许改当前文档，避免批量重命名改动仓库标准库；
+- 无法解析（语义错误、外部 `.lib` 无源码位置）时回退工作区索引/词法路径，此时仍是近似；
 - 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
 - 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
 

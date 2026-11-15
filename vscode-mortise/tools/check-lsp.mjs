@@ -371,6 +371,10 @@ try {
     const refUri = uriFor(refPath);
     const libUri = uriFor(join(work, "lib", "mathlib.mortise"));
     const refText = ["package ws;", "import ws.mlib::*;", "s32 main() { return twice(2) == 4 ? 0 : 1; }", ""].join("\n");
+    /* 另一个磁盘上的消费方（闭文件）：跨文件精确重命名应一并覆盖 */
+    const ref2Path = join(work, "refapp2.mortise");
+    const ref2Uri = uriFor(ref2Path);
+    writeFileSync(ref2Path, ["package ws;", "import ws.mlib::*;", "s32 twiceUser() { return twice(3); }", ""].join("\n"));
     const refWait = waitForDiagnostics(client, refUri);
     client.notify("textDocument/didOpen", {
         textDocument: { uri: refUri, languageId: "mortise", version: 1, text: refText },
@@ -384,10 +388,11 @@ try {
         position: { line: twiceLine, character: twiceCol },
         context: { includeDeclaration: true },
     });
-    if (!Array.isArray(wsRefs) || wsRefs.length < 2) fail(`跨文件 references 少于 2 处（got ${wsRefs?.length}）`);
+    if (!Array.isArray(wsRefs) || wsRefs.length < 3) fail(`跨文件 references 少于 3 处（got ${wsRefs?.length}）`);
     if (Array.isArray(wsRefs) && !wsRefs.some((r) => r.uri === libUri)) fail("references 未包含库文件里的声明");
     if (Array.isArray(wsRefs) && !wsRefs.some((r) => r.uri === refUri)) fail("references 未包含当前文档的引用");
-    notes.push(`跨文件 references OK（${wsRefs?.length ?? 0} 处）`);
+    if (Array.isArray(wsRefs) && !wsRefs.some((r) => r.uri === ref2Uri)) fail("references 未包含另一个磁盘消费方");
+    notes.push(`跨文件 references OK（${wsRefs?.length ?? 0} 处，精确）`);
 
     const wsRename = await client.request("textDocument/rename", {
         textDocument: { uri: refUri },
@@ -396,11 +401,13 @@ try {
     });
     const wsChanges = wsRename?.changes ?? {};
     const changedUris = Object.keys(wsChanges);
-    if (!changedUris.includes(libUri) || !changedUris.includes(refUri)) {
-        fail(`跨文件 rename 未同时改库与引用文件（got ${changedUris.join(",")}）`);
+    for (const want of [libUri, refUri, ref2Uri]) {
+        if (!changedUris.includes(want)) fail(`跨文件 rename 缺少 ${want.split("/").pop()}（got ${changedUris.join(",")}）`);
     }
     if (!changedUris.every((u) => wsChanges[u].every((e) => e.newText === "thrice"))) fail("跨文件 rename 的 newText 不对");
-    notes.push(`跨文件 rename OK（${changedUris.length} 个文件）`);
+    const totalEdits = changedUris.reduce((n, u) => n + wsChanges[u].length, 0);
+    if (totalEdits < 3) fail(`跨文件 rename 编辑数过少（${totalEdits}）`);
+    notes.push(`跨文件 rename OK（${changedUris.length} 个文件、${totalEdits} 处，精确）`);
 
     /* 6e 语义引用（--refs-json）：同名不同作用域（两个类都有字段 v）不能被一起重命名 */
     const precisePath = join(work, "precise.mortise");
