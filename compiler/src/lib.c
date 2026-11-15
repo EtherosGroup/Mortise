@@ -985,7 +985,10 @@ int mc_lib_link_parents(char *errbuf, size_t errlen)
  * 用途：按规范路径给目录建索引（规范 15.4.2「编译器按此索引，而非靠裸文件名猜测」），
  * 于是 `--lib demo.lib.libmath` 能命中目录里任意文件名的库对象
  * 返回 1 命中（out 写入路径）、0 该文件不是库或没有 path 行、-1 读文件失败 */
-int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, size_t errlen)
+/* 读 `.mortise` 元数据里的某一单行字段（`path `/`unit `）：只读文件、不注册库
+ * 目录 / 超限 / 非库对象都按「静默跳过」返回 0（索引时用） */
+static int read_meta_field(const char *file, const char *prefix, char *out, size_t outn,
+                           char *errbuf, size_t errlen)
 {
     if (errlen) errbuf[0] = '\0';
     /* 只认**普通文件**：`fopen` 一个目录在 Linux 上会成功，而 `fseek(SEEK_END)`/`ftell` 会给出
@@ -1008,15 +1011,26 @@ int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, siz
     char *meta = read_mortise_section(buf, (size_t)sz, &len, errbuf, errlen);
     free(buf);
     if (!meta) return 0;                     /* 不是库对象：索引时静默跳过 */
+    size_t plen = strlen(prefix);
     for (char *p = meta; p < meta + len; p += strlen(p) + 1) {
-        if (strncmp(p, "path ", 5) == 0) {
-            snprintf(out, outn, "%s", p + 5);
+        if (strncmp(p, prefix, plen) == 0) {
+            snprintf(out, outn, "%s", p + plen);
             free(meta);
             return 1;
         }
     }
     free(meta);
     return 0;
+}
+
+int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, size_t errlen)
+{
+    return read_meta_field(file, "path ", out, outn, errbuf, errlen);
+}
+
+int mc_lib_read_unit(const char *file, char *out, size_t outn, char *errbuf, size_t errlen)
+{
+    return read_meta_field(file, "unit ", out, outn, errbuf, errlen);
 }
 
 int mc_lib_load(const char *path, char *errbuf, size_t errlen)

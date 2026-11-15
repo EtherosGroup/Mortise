@@ -519,6 +519,10 @@ static int find_source_in_dir(const char *dir, const char *want, char *const *in
     return hit;
 }
 
+/* `--prefer-source`：源码提供方优先于已安装的 .lib（`unit` 行记录的源文件也参与查找）
+ * 场景：库只导出了固定泛型实例，消费方需要新的实参组合 —— 用源码重编才能特化 */
+static int g_prefer_source = 0;
+
 /* 自动并入源码的上限（显式输入不受此限，另受 argv 上限 64 约束） */
 #define MC_MAX_EXTRA_SRC 32
 
@@ -576,8 +580,16 @@ static void discover_imports(struct mc_node *root, char *const *inputs, int ninp
                 for (int k = 0; k < ndirs && !srcfile[0]; k++)
                     find_source_in_dir(dirs[k], p, inputs, ninputs, srcfile, sizeof srcfile);
             }
-            /* 规范 ①：源码存在且（无库 或 比库新）→ 并入编译；用库 */
-            if (srcfile[0] && (!libfile[0] || mtime_of(srcfile) > mtime_of(libfile))) {
+            /* 没有同目录源码时，回退到库元数据 `unit` 行记录的构建源文件（若仍在磁盘上） */
+            if (!srcfile[0] && libfile[0]) {
+                char usrc[1024] = "";
+                char uerr[128];
+                if (mc_lib_read_unit(libfile, usrc, sizeof usrc, uerr, sizeof uerr) == 1 &&
+                    file_exists(usrc))
+                    snprintf(srcfile, sizeof srcfile, "%s", usrc);
+            }
+            /* 规范 ①：源码存在且（无库 / 比库新 / --prefer-source）→ 并入编译；用库 */
+            if (srcfile[0] && (g_prefer_source || !libfile[0] || mtime_of(srcfile) > mtime_of(libfile))) {
                 int already = 0;
                 for (int i = 0; i < *nextra; i++) if (strcmp(extra[i], srcfile) == 0) already = 1;
                 if (already) continue;
@@ -640,7 +652,7 @@ static int cli_subcommand(int argc, char **argv)
                "  build <入口.mor> -o <输出.elf>   产出可执行 ELF（规范 15.2）\n"
                "  check|parse|emit|obj|shared ...  只检查 / 产出汇编 / 目标文件 / 共享对象\n"
                "  run|iso|install                  需要 Tenon 工具链（不在本仓库）\n"
-               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --bounds-check --warnings [--warnings-as-errors] --heap-size <bytes> -g/--debug\n");
+               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --prefer-source --bounds-check --warnings [--warnings-as-errors] --heap-size <bytes> -g/--debug\n");
         return -1;
     }
     if (strcmp(argv[1], "version") == 0) {
@@ -666,7 +678,7 @@ static void usage(const char *prog, FILE *out)
 {
     fprintf(out,
             "usage: %s [--parse|--symbols-json|--refs-json|--tokens-json|--check|--emit|--elf|--obj|--shared] [--lib <file>] [--libdir <dir>]\n"
-            "          [--syslibdir <dir>] [--bounds-check] [--warnings [--warnings-as-errors]] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
+            "          [--syslibdir <dir>] [--prefer-source] [--bounds-check] [--warnings [--warnings-as-errors]] [--heap-size <bytes>] [-g|--debug] [-o <out>] [-h|--help] <file.mortise>...\n"
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
             "       --symbols-json: 打印声明级符号 JSON（LSP documentSymbol/definition/rename 用；只解析语法）\n"
@@ -682,6 +694,7 @@ static void usage(const char *prog, FILE *out)
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
+            "       --prefer-source: 源码提供方优先于已安装的 .lib（含元数据 unit 行记录的源文件）\n"
             "       --warnings: 语言警告（未使用变量/import、未使用私有成员/文件局部函数、不可达代码、非 void 缺 return；默认关闭）\n"
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
             "       --heap-size: 运行时堆字节数（默认 1048576；范围 [65536, 1GiB]）\n"
@@ -704,6 +717,7 @@ int main(int argc, char **argv)
     int bounds_check = 0;
     int warnings = 0;       /* --warnings：语言警告（未使用变量/import/私有成员/文件局部函数、不可达代码、非 void 缺 return） */
     int warnings_as_errors = 0;   /* --warnings-as-errors：警告视为错误（退出码 1） */
+    g_prefer_source = 0;          /* --prefer-source：源码优先于 .lib（含元数据 unit 行） */
     long heap_size = 1048576;   /* --heap-size：运行时堆字节数（默认 1 MiB） */
     int debug_info = 0;     /* -g / --debug：产出 .file/.loc（DWARF .debug_line） */
     const char *inputs[64];
@@ -729,6 +743,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
         else if (strcmp(a, "--warnings-as-errors") == 0) { warnings = 1; warnings_as_errors = 1; }
+        else if (strcmp(a, "--prefer-source") == 0) g_prefer_source = 1;
         else if (strcmp(a, "-g") == 0 || strcmp(a, "--debug") == 0) debug_info = 1;
         else if (strcmp(a, "--heap-size") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--heap-size requires a byte count\n"); return 2; }

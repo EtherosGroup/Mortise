@@ -1229,6 +1229,21 @@ test-cli: $(BIN)
 	  $(BIN) --warnings-as-errors --check build/warn/w.mortise > /dev/null 2>&1; gotwae=$$?; \
 	  [ "$$gotwae" = "1" ] && echo "PASS(cli): --warnings-as-errors 警告转错误（exit 1）" \
 	    || { echo "FAIL(cli): --warnings-as-errors exit $$gotwae（期望 1）"; fail=1; }; \
+	# ---- --prefer-source + 元数据 unit 源码回退（第 578 轮） ---- \
+	  mkdir -p build/psrc/libdir build/psrc/app; \
+	  printf 'package dl;\nlibrary namespace box;\npublic class Box<T> {\n    public T v;\n    public Box(T x) { this.v = x; }\n    public T get() { return this.v; }\n}\n' > build/psrc/boxlib.mortise; \
+	  $(BIN) --obj build/psrc/boxlib.mortise -o build/psrc/libdir/boxlib.o \
+	    || { echo "FAIL(cli): 泛型类库构建失败"; fail=1; }; \
+	  printf 'package app;\nimport dl.box::Box;\ns32 main() { Box<s32> b = new Box<s32>(5); return b.get() - 5; }\n' > build/psrc/app/app.mortise; \
+	  $(BIN) --check --libdir build/psrc/libdir build/psrc/app/app.mortise 2>&1 | grep -q "cannot instantiate generic class 'Box'" \
+	    && echo "PASS(cli): 未 --prefer-source 时泛型类跨库实例化被拒（提示编译源码）" \
+	    || { echo "FAIL(cli): 泛型类跨库实例化未按预期报错"; fail=1; }; \
+	  $(BIN) --prefer-source --elf --libdir build/psrc/libdir build/psrc/app/app.mortise -o build/psrc/app/app.elf 2>/dev/null \
+	    || { echo "FAIL(cli): --prefer-source 源码回退编译失败"; fail=1; }; \
+	  chmod +x build/psrc/app/app.elf 2>/dev/null; ./build/psrc/app/app.elf; gotps=$$?; \
+	  [ "$$gotps" = "0" ] && echo "PASS(cli): --prefer-source 经元数据 unit 行回退源码后泛型类可实例化" \
+	    || { echo "FAIL(cli): --prefer-source 运行 exit $$gotps（期望 0）"; fail=1; }; \
+	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \

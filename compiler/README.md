@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1379 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1381 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -495,7 +495,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
 `--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）、
 `--syslibdir <目录>`（系统库目录，默认 `/sys/lib`，在 `--libdir` 之后查找）、
-`--bounds-check`（数组下标越界检查，调试用、默认关闭）、`--warnings`（语言警告：未使用变量/import、未使用私有字段/私有方法、未使用文件局部函数、不可达代码、非 void 函数缺 return；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--heap-size <字节>`（运行时堆大小，默认 1048576，范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout）、`-h/--help`。
+`--bounds-check`（数组下标越界检查，调试用、默认关闭）、`--warnings`（语言警告：未使用变量/import、未使用私有字段/私有方法、未使用文件局部函数、不可达代码、非 void 函数缺 return；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--prefer-source`（源码提供方优先于已安装 `.lib`，含库元数据 `unit` 行记录的构建源文件，用于重编库源码/新泛型实例）、`--heap-size <字节>`（运行时堆大小，默认 1048576，范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout）、`-h/--help`。
 完整清单以 `mortisec --help` 为准（`test-doc-sync` 会核对本节与源码里的选项一致）。
 
 `tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、
