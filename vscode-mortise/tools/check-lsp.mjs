@@ -478,6 +478,37 @@ try {
     if (rfAgain !== null) fail("formatting 不幂等（第二次仍返回编辑）");
     notes.push("formatting reflow OK（多语句拆行/注释保留/幂等）");
 
+    /* formatting switch/case：case 标签在 switch 体内一级，case 体再进一级 */
+    const swPath = join(work, "fmt4.mortise");
+    const swUri = uriFor(swPath);
+    const swText = "s32 f(s32 x){ switch(x){ case 1: return 2; case 2: return 3; default: return 0; } }\n";
+    const swWant = [
+        "s32 f(s32 x) {",
+        "    switch (x) {",
+        "        case 1:",
+        "            return 2;",
+        "        case 2:",
+        "            return 3;",
+        "        default:",
+        "            return 0;",
+        "    }",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: swUri, languageId: "mortise", version: 1, text: swText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const swEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: swUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(swEdits) || !swEdits.length) fail("formatting（switch/case）未返回编辑");
+    if (swEdits[0].newText !== swWant) {
+        fail(`formatting switch/case 输出不符：\n--- got ---\n${swEdits[0].newText}\n--- want ---\n${swWant}`);
+    }
+    notes.push("formatting switch/case OK（case 标签与体缩进）");
+
     /* codeAction：未定义函数 → 拼写建议（编辑距离 ≤2） */
     const fixPath = join(work, "fix.mortise");
     const fixUri = uriFor(fixPath);

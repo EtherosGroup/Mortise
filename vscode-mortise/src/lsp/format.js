@@ -213,6 +213,16 @@ function splitStatements(normalized) {
         return -1;
     };
     let paren = 0, bracket = 0;
+    /* `case X:` / `default:` 后还有内容 → 断行（case 体一行一条语句更易读） */
+    if (/^(case\b|default\s*:)/.test(normalized.trim())) {
+        for (let i = 0; i < masked.length; i++) {
+            if (masked[i] === ":" && hasContentAfter(i + 1)) {
+                const n = nextNonSpace(i + 1);
+                if (n >= 0) cuts.add(n);
+                break;
+            }
+        }
+    }
     for (let i = 0; i < masked.length; i++) {
         const ch = masked[i];
         if (ch === "(") paren++;
@@ -254,6 +264,16 @@ function splitStatements(normalized) {
     return segments.filter((seg) => seg !== "");
 }
 
+/* 反复拆行：一行里可能先拆出 `case X:`，其后的语句还需要继续拆 */
+function splitStatementsDeep(normalized, depth = 0) {
+    if (depth > 4) return [normalized];
+    const parts = splitStatements(normalized);
+    if (parts.length <= 1) return parts;
+    const out = [];
+    for (const part of parts) out.push(...splitStatementsDeep(part, depth + 1));
+    return out;
+}
+
 function formatIndentation(text, options = {}) {
     const unit = indentUnit(options);
     const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
@@ -261,25 +281,40 @@ function formatIndentation(text, options = {}) {
     const state = { blockComment: false };
     const out = [];
     let depth = 0;
+    const blockStack = [];   /* 花括号框架：{kind:"switch"|"block", inCase} */
     for (const raw of lines) {
         const trimmed = raw.replace(/^[ \t]+/, "");
         if (trimmed === "") { out.push(""); continue; }
         const startedInBlockComment = state.blockComment;
         const { text: body, opens, closes } = formatLine(trimmed, state);
         if (body === "") { out.push(""); depth = Math.max(0, depth + opens - closes); continue; }
-        const segments = startedInBlockComment ? [body] : splitStatements(body);
+        const segments = startedInBlockComment ? [body] : splitStatementsDeep(body);
         let cur = depth;
         for (const seg of segments) {
             const masked = maskLine(seg);
             let first = 0;
             while (first < masked.length && masked[first] === " ") first++;
             const leadingClosers = masked[first] === "}" ? 1 : 0;
-            const indentDepth = Math.max(0, cur - leadingClosers);
+            const trimmedSeg = seg.trim();
+            const isCaseLabel = /^(case\b|default\s*:)/.test(trimmedSeg);
+            const top = blockStack.length ? blockStack[blockStack.length - 1] : null;
+            if (isCaseLabel && top && top.kind === "switch") top.inCase = true;
+            const closesSwitch = leadingClosers > 0 && top && top.kind === "switch";
+            const caseExtra = top && top.kind === "switch" && top.inCase && !isCaseLabel && !closesSwitch ? 1 : 0;
+            const indentDepth = Math.max(0, cur - leadingClosers) + caseExtra;
             out.push(unit.repeat(indentDepth) + seg);
+            /* 更新花括号框架：`switch (...) {` 记为 switch，其余为普通块 */
             let opens = 0, closes = 0;
             for (let q = 0; q < masked.length; q++) {
-                if (masked[q] === "{") opens++;
-                else if (masked[q] === "}") closes++;
+                if (masked[q] === "{") {
+                    opens++;
+                    const prefix = masked.slice(0, q);
+                    const isSwitch = /\bswitch\b/.test(prefix) && /\bswitch\s*\([^)]*\)\s*$/.test(prefix.trim());
+                    blockStack.push({ kind: isSwitch ? "switch" : "block", inCase: false });
+                } else if (masked[q] === "}") {
+                    closes++;
+                    if (blockStack.length) blockStack.pop();
+                }
             }
             cur = Math.max(0, cur + opens - closes);
         }
