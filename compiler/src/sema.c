@@ -3787,6 +3787,16 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                              type_str(l), type_str(r));
                     return NULL;
                 }
+                /* 常量移位计数：负数或 ≥64 是未定义区（实现按 64 位求值），编译期拒绝 */
+                if (b->op == OP_SHL || b->op == OP_SHR) {
+                    long long rv = 0;
+                    if (const_int_value(b->r, &rv)) {
+                        if (rv < 0)
+                            sema_err(s, b->r->loc, "shift count is negative (%lld)", rv);
+                        else if (rv >= 64)
+                            sema_err(s, b->r->loc, "shift count %lld out of range (0..63)", rv);
+                    }
+                }
             }
             /* 整数除/模的常量零：运行期会触发 SIGFPE（浮点除零得 inf，不报）；
              * 以及 INT_MIN / -1（x86 idiv 同样陷阱） */

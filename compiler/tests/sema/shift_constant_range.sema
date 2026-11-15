@@ -1,0 +1,4 @@
+sema error: line 3 col 20: shift count is negative (-1)
+sema error: line 4 col 17: shift count 64 out of range (0..63)
+sema error: line 5 col 17: shift count 64 out of range (0..63)
+semantic check failed: 3 error(s)
