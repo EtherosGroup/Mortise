@@ -1,0 +1,125 @@
+/*
+ * mortise.lang.utf8 —— UTF-8 编解码工具（实现扩展；规范未定义该库）
+ *
+ * char[] 按无符号字节处理；decode 返回 Unicode 码点（无效返回 -1），encode 把码点写入调用方缓冲区
+ * 纯函数、无分配；不提供字符串分配（decode/encode 都在调用方缓冲区上工作）
+ */
+
+package mortise.lang;
+
+library namespace utf8;
+
+private s32 byteAt(char[] s, s32 i) {
+    s32 n = 0;
+    foreach (char c in s) {
+        if (n == i) return (s32)c & 255;
+        n = n + 1;
+    }
+    return -1;
+}
+
+private s32 sizeOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private bool isCont(s32 b) { return (b & 0xC0) == 0x80; }
+
+/* 位置 index 处码点的字节长度（1..4；无效/越界返回 0） */
+public s32 decodeLength(char[] s, s32 index) {
+    s32 n = sizeOf(s);
+    if (index < 0 || index >= n) return 0;
+    s32 b0 = byteAt(s, index);
+    if (b0 < 0x80) return 1;
+    if ((b0 & 0xE0) == 0xC0) {
+        if (b0 < 0xC2 || index + 1 >= n || !isCont(byteAt(s, index + 1))) return 0;
+        return 2;
+    }
+    if ((b0 & 0xF0) == 0xE0) {
+        if (index + 2 >= n || !isCont(byteAt(s, index + 1)) || !isCont(byteAt(s, index + 2))) return 0;
+        s32 b1 = byteAt(s, index + 1);
+        if (b0 == 0xE0 && b1 < 0xA0) return 0;                  /* 过长编码 */
+        if (b0 == 0xED && b1 >= 0xA0) return 0;                 /* 代理区 */
+        return 3;
+    }
+    if ((b0 & 0xF8) == 0xF0) {
+        if (b0 > 0xF4) return 0;
+        if (index + 3 >= n || !isCont(byteAt(s, index + 1)) ||
+            !isCont(byteAt(s, index + 2)) || !isCont(byteAt(s, index + 3))) return 0;
+        s32 b1 = byteAt(s, index + 1);
+        if (b0 == 0xF0 && b1 < 0x90) return 0;                  /* 过长编码 */
+        if (b0 == 0xF4 && b1 >= 0x90) return 0;                 /* > U+10FFFF */
+        return 4;
+    }
+    return 0;
+}
+
+/* 位置 index 处码点（无效返回 -1） */
+public s32 decodeAt(char[] s, s32 index) {
+    s32 len = decodeLength(s, index);
+    if (len <= 0) return -1;
+    s32 b0 = byteAt(s, index);
+    if (len == 1) return b0;
+    if (len == 2) return ((b0 & 0x1F) << 6) | (byteAt(s, index + 1) & 0x3F);
+    if (len == 3) {
+        return ((b0 & 0x0F) << 12) | ((byteAt(s, index + 1) & 0x3F) << 6) | (byteAt(s, index + 2) & 0x3F);
+    }
+    return ((b0 & 0x07) << 18) | ((byteAt(s, index + 1) & 0x3F) << 12) |
+           ((byteAt(s, index + 2) & 0x3F) << 6) | (byteAt(s, index + 3) & 0x3F);
+}
+
+/* 码点个数（无效位置按 1 字节跳过，不抛错） */
+public s32 charCount(char[] s) {
+    s32 n = sizeOf(s);
+    s32 i = 0;
+    s32 count = 0;
+    while (i < n) {
+        s32 len = decodeLength(s, i);
+        i = i + (len > 0 ? len : 1);
+        count = count + 1;
+    }
+    return count;
+}
+
+public bool isValid(char[] s) {
+    s32 n = sizeOf(s);
+    s32 i = 0;
+    while (i < n) {
+        s32 len = decodeLength(s, i);
+        if (len <= 0) return false;
+        i = i + len;
+    }
+    return true;
+}
+
+/* 把码点编码进 out（返回字节数；无效码点/缓冲区不足返回 -1） */
+public s32 encode(u32 cp, char[] out) {
+    s32 cap = sizeOf(out);
+    if (cp > 0x10FFFF) return -1;
+    if (cp >= 0xD800 && cp <= 0xDFFF) return -1;
+    if (cp < 0x80) {
+        if (cap < 1) return -1;
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        if (cap < 2) return -1;
+        out[0] = (char)(0xC0 | ((s32)cp >> 6));
+        out[1] = (char)(0x80 | ((s32)cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        if (cap < 3) return -1;
+        out[0] = (char)(0xE0 | ((s32)cp >> 12));
+        out[1] = (char)(0x80 | (((s32)cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | ((s32)cp & 0x3F));
+        return 3;
+    }
+    if (cap < 4) return -1;
+    out[0] = (char)(0xF0 | ((s32)cp >> 18));
+    out[1] = (char)(0x80 | (((s32)cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | (((s32)cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | ((s32)cp & 0x3F));
+    return 4;
+}
