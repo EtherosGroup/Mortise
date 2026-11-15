@@ -53,7 +53,7 @@
 > **泛型嵌套单态化**、**foreach `continue` / switch 贯穿语义**、**浮点复合赋值**、**定长栈数组不得存入字段**、
 > **裸指针算术（`p±n` / `p[i]` / `p-q`）**、**未初始化变量检查**、**覆写签名 / 接口实现 / 实例化规则校验**、
 > **`null` 发射码修复**、**枚举关联数据 `Error("msg")`**、
-> **`--bounds-check` 数组越界检查（调试开关）**、**裸指针算术**、**真实程序回归（tokenizer / 求值器）**。
+> **`--bounds-check / --check-leaks` 数组越界检查（调试开关）**、**裸指针算术**、**真实程序回归（tokenizer / 求值器）**。
 >
 > 本批：**命名空间 / `import` 的符号解析**（规范 4/5）——
 > 每个文件的 `package` / `namespace` / `import` 参与解析（`import ns`、`ns::m`、`ns::*`、`pkg.**` 四级形式），
@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1430 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1432 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 

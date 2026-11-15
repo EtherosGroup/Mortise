@@ -656,7 +656,7 @@ static int cli_subcommand(int argc, char **argv)
                "  build <入口.mor> -o <输出.elf>   产出可执行 ELF（规范 15.2）\n"
                "  check|parse|emit|obj|shared ...  只检查 / 产出汇编 / 目标文件 / 共享对象\n"
                "  run|iso|install                  需要 Tenon 工具链（不在本仓库）\n"
-               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --prefer-source --bounds-check --warnings [--warnings-as-errors] --heap-size <bytes> -g/--debug\n");
+               "选项：--lib <库> --libdir <目录> --syslibdir <目录> --prefer-source --bounds-check --check-leaks --warnings [--warnings-as-errors] --heap-size <bytes> -g/--debug\n");
         return -1;
     }
     if (strcmp(argv[1], "version") == 0) {
@@ -699,6 +699,7 @@ static void usage(const char *prog, FILE *out)
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
+            "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --prefer-source: 源码提供方优先于已安装的 .lib（含元数据 unit 行记录的源文件）\n"
             "       --warnings: 语言警告（未使用变量/import、未使用私有成员/文件局部函数、不可达代码、非 void 缺 return；默认关闭）\n"
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
@@ -739,6 +740,7 @@ int main(int argc, char **argv)
     int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, tokens_json_mode = 0, deps_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
+    int check_leaks = 0;   /* --check-leaks：退出时报告未释放堆块（调试） */
     int warnings = 0;       /* --warnings：语言警告（未使用变量/import/私有成员/文件局部函数、不可达代码、非 void 缺 return） */
     int warnings_as_errors = 0;   /* --warnings-as-errors：警告视为错误（退出码 1） */
     g_prefer_source = 0;          /* --prefer-source：源码优先于 .lib（含元数据 unit 行） */
@@ -766,6 +768,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--obj") == 0) { obj_mode = 1; any_mode = 1; }   /* ET_REL 目标文件（库单元 / 可链接单元） */
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
+        else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
         else if (strcmp(a, "--warnings-as-errors") == 0) { warnings = 1; warnings_as_errors = 1; }
         else if (strcmp(a, "--prefer-source") == 0) g_prefer_source = 1;
@@ -1018,6 +1021,7 @@ int main(int argc, char **argv)
                 rc = 1;
             } else {
                 mc_codegen_set_bounds_check(bounds_check);
+                mc_codegen_set_check_leaks(check_leaks);
                 mc_codegen_set_heap_size(heap_size);
                 mc_codegen_set_debug(debug_info);
                 mc_codegen_set_library(is_lib);

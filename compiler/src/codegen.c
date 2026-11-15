@@ -1643,6 +1643,10 @@ static int g_cg_error = 0;
 static int g_bounds_check = 0;
 static int new_label(void);
 void mc_codegen_set_bounds_check(int on) { g_bounds_check = on; }
+
+/* 调试开关：退出时检查未释放堆块（`--check-leaks`） */
+static int g_check_leaks = 0;
+void mc_codegen_set_check_leaks(int on) { g_check_leaks = on; }
 static long g_heap_size = 1048576;   /* 运行时堆字节数（--heap-size） */
 void mc_codegen_set_heap_size(long bytes) { if (bytes > 0) g_heap_size = bytes; }
 
@@ -6456,6 +6460,7 @@ static const char *entry_sym(const struct mc_node *root)
 #define RT_MSG_OOM "runtime error: allocation failed (out of memory or invalid array size)"
 #define RT_MSG_CAST "runtime error: invalid type cast"
 #define RT_MSG_BOUNDS "runtime error: array index out of bounds"
+#define RT_MSG_LEAK "runtime error: memory leak detected at exit"
 
 /* 运行时错误信息：先在 rodata 存字符串，失败路径把消息写到 stderr(fd=2) 再以约定退出码结束
  * 这样 `--bounds-check` / 未捕获异常 / 双重释放等不再“静默退出”，便于定位 */
@@ -6488,6 +6493,7 @@ static void emit_runtime(struct buf *b)
     rt_rodata_msg(b, ".LRTERR_OOM", RT_MSG_OOM);
     rt_rodata_msg(b, ".LRTERR_CAST", RT_MSG_CAST);
     rt_rodata_msg(b, ".LRTERR_BOUNDS", RT_MSG_BOUNDS);
+    rt_rodata_msg(b, ".LRTERR_LEAK", RT_MSG_LEAK);
     braw(b, ".section .bss\n");
     braw(b, ".global __exc_top\n");
     braw(b, "__exc_top:\n    .zero 8\n");
@@ -6500,6 +6506,8 @@ static void emit_runtime(struct buf *b)
     braw(b, ".global __exc_kind\n");           /* 非对象异常的类型标签（见 exc_kind_of_type）：
                                                 * 库单元的抛出点也要写它 → 必须 .global（阶段 2） */
     braw(b, "__exc_kind:\n    .zero 8\n");
+    braw(b, ".global __live_blocks\n");
+    braw(b, "__live_blocks:\n    .zero 8\n");
     braw(b, ".section .text\n");
     braw(b, ".global __setjmp_save\n");
     braw(b, "__setjmp_save:\n");
@@ -6639,6 +6647,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov [rcx + 8], rdx\n");
     braw(b, "    mov [rip + __free_head], rcx\n");
     braw(b, ".Lalloc_ret:\n");
+    if (g_check_leaks) braw(b, "    inc qword ptr [rip + __live_blocks]\n");
     braw(b, "    add rax, 8\n");
     braw(b, "    ret\n");
     braw(b, ".Lalloc_expand:\n");
@@ -6650,6 +6659,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ja .Lalloc_oom\n");
     braw(b, "    mov [rcx], rdi\n");
     braw(b, "    mov [rip + __heap_cur], rsi\n");
+    if (g_check_leaks) braw(b, "    inc qword ptr [rip + __live_blocks]\n");
     braw(b, "    lea rax, [rcx + 8]\n");
     braw(b, "    ret\n");
     braw(b, ".Lalloc_oom:\n");
@@ -6720,6 +6730,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rcx, [rcx + 8]\n");
     braw(b, "    jmp .Lfree_scan\n");
     braw(b, ".Lfree_insert:\n");
+    if (g_check_leaks) braw(b, "    mov rcx, [rip + __live_blocks]\n    sub rcx, 1\n    mov [rip + __live_blocks], rcx\n");
     braw(b, "    mov [rax + 8], rcx\n");
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_sethead\n");
@@ -7137,6 +7148,14 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 break;
             }
         if (entry_void) braw(b, "    xor eax, eax\n");  /* void main：退出码约定为 0 */
+        if (g_check_leaks) {
+            braw(b, "    mov rcx, [rip + __live_blocks]\n");
+            braw(b, "    test rcx, rcx\n");
+            braw(b, "    jz .Lno_leak\n");
+            rt_write_err(b, ".LRTERR_LEAK", RT_MSG_LEAK);
+            braw(b, "    mov eax, 140\n");
+            braw(b, ".Lno_leak:\n");
+        }
         braw(b, "    hlt\n");
     }
     /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段

@@ -1243,6 +1243,19 @@ test-cli: $(BIN)
 	  $(BIN) --warnings-as-errors --check build/warn/w.mortise > /dev/null 2>&1; gotwae=$$?; \
 	  [ "$$gotwae" = "1" ] && echo "PASS(cli): --warnings-as-errors 警告转错误（exit 1）" \
 	    || { echo "FAIL(cli): --warnings-as-errors exit $$gotwae（期望 1）"; fail=1; }; \
+	# ---- --check-leaks（第 663 轮：退出时未释放堆块检查） ---- \
+	  printf 'package app;\ns32 main() { s32* p = memory::alloc(8); *p = 1; return 0; }\n' > build/leak.mortise; \
+	  $(BIN) --elf --check-leaks build/leak.mortise -o build/leak.elf || { echo "FAIL(cli): --check-leaks 构建失败"; fail=1; }; \
+	  chmod +x build/leak.elf; ./build/leak.elf 2> build/leak.err; got=$$?; \
+	  [ "$$got" = "140" ] && grep -q "memory leak detected at exit" build/leak.err \
+	    && echo "PASS(cli): --check-leaks 报告未释放堆块（exit 140 + stderr）" \
+	    || { echo "FAIL(cli): --check-leaks exit $$got（期望 140）"; fail=1; }; \
+	  printf 'package app;\ns32 main() { s32* p = memory::alloc(8); *p = 1; memory::free(p); return 0; }\n' > build/noleak.mortise; \
+	  $(BIN) --elf --check-leaks build/noleak.mortise -o build/noleak.elf || { echo "FAIL(cli): --check-leaks 干净程序构建失败"; fail=1; }; \
+	  chmod +x build/noleak.elf; ./build/noleak.elf 2>/dev/null; got=$$?; \
+	  [ "$$got" = "0" ] && echo "PASS(cli): --check-leaks 无泄漏程序正常退出" \
+	    || { echo "FAIL(cli): --check-leaks 干净程序 exit $$got"; fail=1; }; \
+	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	  mkdir -p build/deps; \
 	  printf 'package dep;\nlibrary namespace mathx;\npublic s32 triple(s32 v) { return v * 3; }\n' > build/deps/lib.mortise; \
