@@ -1216,7 +1216,7 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): 类转换运行 exit $$gotc（期望 0）"; fail=1; }; \
 	# ---- 未使用私有成员/文件局部函数警告 + --warnings-as-errors（第 577 轮） ---- \
 	  mkdir -p build/warn; \
-	  printf 'package t.warn;\nclass C {\n    private s32 unusedField;\n    private s32 _ignoredField;\n    private s32 _ignoredMethod() { return 2; }\n    public s32 v;\n    public C() { this.v = 0; }\n    private s32 unusedMethod() { return 1; }\n    public s32 used() { return this.v; }\n}\ns32 unusedHelper() { return 3; }\ns32 _ignoredHelper() { return 4; }\ns32 withParam(s32 neverUsed) { return 1; }\ns32 shadowTest() { s32 y = 1; if (y > 0) { s32 y = 2; return y; } return y; }\ns32 unusedVar() { s32 zz = 1; return 0; }\ns32 dupSwitch(s32 k) { switch (k) { case 1: return 10; case 1: return 11; default: return 0; default: return 1; } }\nprivate enum E { A, B }\ns32 enumUse() { return (s32)E.A; }\nclass Box<T> { public T v; public Box(T x) { this.v = x; } }\nclass Holder<T> { public s32 x; }\nclass Wrapped<_T> { public s32 x; }\nprivate enum D { _X }\ns32 main() { C c = new C(); return c.used() + withParam(0) + shadowTest() + unusedVar() + dupSwitch(0) + enumUse() - 3 + new Box<s32>(1).v - 1; }\n' > build/warn/w.mortise; \
+	  printf 'package t.warn;\nclass C {\n    private s32 unusedField;\n    private s32 _ignoredField;\n    private s32 _ignoredMethod() { return 2; }\n    public s32 v;\n    public C() { this.v = 0; }\n    private s32 unusedMethod() { return 1; }\n    public s32 used() { return this.v; }\n}\ns32 unusedHelper() { return 3; }\ns32 _ignoredHelper() { return 4; }\ns32 withParam(s32 neverUsed) { return 1; }\ns32 shadowTest() { s32 y = 1; if (y > 0) { s32 y = 2; return y; } return y; }\ns32 unusedVar() { s32 zz = 1; return 0; }\ns32 dupSwitch(s32 k) { switch (k) { case 1: return 10; case 1: return 11; default: return 0; default: return 1; } }\nprivate enum E { A, B }\ns32 enumUse() { return (s32)E.A; }\nclass Box<T> { public T v; public Box(T x) { this.v = x; } }\nclass Holder<T> { public s32 x; }\nclass Wrapped<_T> { public s32 x; }\nprivate enum D { _X }\nprivate enum F { X, Y, Z }\ns32 fswitch(F v) { switch (v) { case F.X: return 1; case F.Y: return 2; } return 0; }\ns32 main() { C c = new C(); return c.used() + withParam(0) + shadowTest() + unusedVar() + dupSwitch(0) + enumUse() + fswitch(F.X) - 3 + new Box<s32>(1).v - 1; }\n' > build/warn/w.mortise; \
 	  $(BIN) --check build/warn/w.mortise 2>&1 | grep -q 'warning:' \
 	    && { echo "FAIL(cli): 默认输出不应有警告"; fail=1; } \
 	    || echo "PASS(cli): 默认不输出新警告（--warnings 关闭）"; \
@@ -1236,7 +1236,8 @@ test-cli: $(BIN)
 	     && grep -q "type parameter 'T' of class 'Holder' is never used" build/warn/w.out \
 	     && ! grep -q "type parameter 'T' of class 'Box' is never used" build/warn/w.out \
 	     && ! grep -q "type parameter '_T' of class 'Wrapped' is never used" build/warn/w.out \
-	     && ! grep -q "enum constant 'D._X' is never used" build/warn/w.out; then \
+	     && ! grep -q "enum constant 'D._X' is never used" build/warn/w.out \
+	     && grep -q "switch on enum 'F' does not handle constant 'Z'" build/warn/w.out; then \
 	    echo "PASS(cli): --warnings 报未使用私有字段/私有方法/文件局部函数/未使用形参/重复 case/枚举常量/类型参数（变量位置指向名字）"; \
 	  else echo "FAIL(cli): 新警告缺失"; fail=1; fi; \
 	  $(BIN) --warnings-as-errors --check build/warn/w.mortise > /dev/null 2>&1; gotwae=$$?; \

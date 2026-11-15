@@ -4669,7 +4669,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_SWITCH: {
             struct mc_switch *sw = (struct mc_switch *)n;
-            check_expr(s, sw->expr);
+            struct mc_type *swt = check_expr(s, sw->expr);
             /* --warnings：重复 case 常量值 / 重复 default */
             if (g_warnings && sw->cases) {
                 long long seen_val[64];
@@ -4696,6 +4696,35 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                         }
                     }
                     if (nseen < 64) { seen_val[nseen] = v; seen_loc[nseen] = c->value->loc; nseen++; }
+                }
+            }
+            /* --warnings：枚举 switch 未覆盖全部常量且无 default */
+            if (g_warnings && swt && swt->tkind == MT_PRIMARY && swt->name && !is_basic_name(swt->name)) {
+                struct mc_sym *es = find_sym(s->global, swt->name);
+                if (es && es->kind == SYM_CLASS && ((struct mc_class *)es->node)->ckind == MCK_ENUM) {
+                    const struct mc_class *ec = (const struct mc_class *)es->node;
+                    int has_default = 0;
+                    for (struct mc_node *cs = sw->cases; cs; cs = cs->next)
+                        if (cs->kind == MCN_CASE && !((struct mc_case *)cs)->value) has_default = 1;
+                    if (!has_default) {
+                        for (const struct mc_node *cm = ec->members; cm; cm = cm->next) {
+                            if (cm->kind != MCN_ENUM_CONST) continue;
+                            const struct mc_enum_const *k = (const struct mc_enum_const *)cm;
+                            if (!k->name) continue;
+                            int covered = 0;
+                            for (struct mc_node *cs = sw->cases; cs && !covered; cs = cs->next) {
+                                if (cs->kind != MCN_CASE) continue;
+                                struct mc_case *c = (struct mc_case *)cs;
+                                if (c->value && c->value->kind == MCN_MEMBER &&
+                                    strcmp(((struct mc_memberx *)c->value)->name, k->name) == 0)
+                                    covered = 1;
+                            }
+                            if (!covered)
+                                sema_warn(s, sw->base.loc,
+                                          "switch on enum '%s' does not handle constant '%s' (no default)",
+                                          ec->name ? ec->name : "?", k->name);
+                        }
+                    }
                 }
             }
             s->in_switch++;
