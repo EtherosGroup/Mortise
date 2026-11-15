@@ -959,6 +959,44 @@ try {
         fail(`插入 default 的编辑不对（got ${JSON.stringify(esdEdit)?.slice(0, 180)}）`);
     }
     notes.push("codeAction 枚举 switch 插入 default OK");
+
+    /* 泛型类型参数：hover 文案 + 重命名（声明 + 全部使用处） */
+    const gpPath = join(work, "renameTypeParam.mortise");
+    const gpUri = uriFor(gpPath);
+    const gpText = [
+        "package app;",
+        "class Box<T> {",
+        "    public T v;",
+        "    public Box(T x) { this.v = x; }",
+        "    public T get() { return this.v; }",
+        "}",
+        "s32 main() { return 0; }",
+        "",
+    ].join("\n");
+    const gpWait = waitForDiagnostics(client, gpUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: gpUri, languageId: "mortise", version: 1, text: gpText },
+    });
+    await gpWait;
+    const gpFieldT = { line: 2, character: gpText.split("\n")[2].indexOf("T") };
+    const gpHover = await client.request("textDocument/hover", {
+        textDocument: { uri: gpUri },
+        position: gpFieldT,
+    });
+    const gpHoverValue = typeof gpHover?.contents === "string" ? gpHover.contents : gpHover?.contents?.value;
+    if (!gpHoverValue || !gpHoverValue.includes("类型参数")) {
+        fail(`泛型类型参数 hover 未显示「类型参数」（got ${JSON.stringify(gpHover)?.slice(0, 160)}）`);
+    }
+    const gpRename = await client.request("textDocument/rename", {
+        textDocument: { uri: gpUri },
+        position: gpFieldT,
+        newName: "U",
+    });
+    const gpEdits = gpRename?.changes?.[gpUri] ?? [];
+    if (gpEdits.length !== 4 || !gpEdits.some((e) => e.newText === "U" && e.range?.start?.line === 1)) {
+        fail(`泛型类型参数重命名编辑不对（got ${JSON.stringify(gpEdits)?.slice(0, 240)}，期望 4 处含声明行）`);
+    }
+    notes.push("rename 泛型类型参数 OK（声明 + 3 处使用）");
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 

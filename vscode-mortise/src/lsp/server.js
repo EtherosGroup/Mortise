@@ -323,7 +323,7 @@ async function handleHover(id, params) {
         if (hit) {
             const KIND_TEXT = { var: "变量", param: "形参", field: "字段", method: "方法",
                                 function: "函数", class: "类", interface: "接口", enum: "枚举",
-                                enumConstant: "枚举常量" };
+                                enumConstant: "枚举常量", typeParam: "类型参数" };
             const lines = [`**\`${hit.name}\`** — ${KIND_TEXT[hit.kind] ?? hit.kind}`];
             if (hit.type) lines.push("", `类型：\`${hit.type}\``);
             return respond(id, { contents: { kind: "markdown", value: lines.join("\n") } });

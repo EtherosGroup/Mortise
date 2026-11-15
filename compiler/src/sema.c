@@ -2964,11 +2964,31 @@ static int is_type_param(struct mc_sema *s, const char *name)
     return 0;
 }
 
+/* 记录泛型类型参数引用（--refs-json 的 typeParam 类型；LSP hover/重命名用）
+ * 同时把参数标记为已使用（--warnings 未使用类型参数） */
+static int type_param_ref(struct mc_sema *s, const struct mc_type *t)
+{
+    for (const struct mc_node *p = s->type_params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        if (pa->name && t->name && strcmp(pa->name, t->name) == 0) {
+            /* 类型参数声明文件 = 类声明所在文件（参数节点自身不带 src_file）；
+             * LSP 重命名要据此把声明与使用处一起改 */
+            const char *decl_file = (s->cur_class && s->cur_class->base.src_file)
+                                  ? s->cur_class->base.src_file
+                                  : ((s->uctx && s->uctx->file) ? s->uctx->file : NULL);
+            pa->used = 1;
+            sema_add_ref_name(s, t->name, t->base.loc, p->loc, decl_file, "typeParam");
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void resolve_type(struct mc_sema *s, struct mc_type *t)
 {
     if (!t) return;
     if (t->tkind == MT_PRIMARY) {
-        if (is_type_param(s, t->name)) return;   /* 泛型参数：有效 */
+        if (type_param_ref(s, t)) return;        /* 泛型参数：有效（并记录引用） */
         if (!is_basic_name(t->name)) {
             struct mc_sym *cs = NULL;
             if (t->ns_qual) {

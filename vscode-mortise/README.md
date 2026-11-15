@@ -36,7 +36,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 能力 | 内容 |
 | --- | --- |
 | 诊断 | `textDocument/publishDiagnostics`：本地 lint + `mortisec check` 合并；防抖 300ms，过期版本丢弃；`didChange` 修复后诊断自动清空 |
-| 悬停 | `textDocument/hover`：关键字/上下文关键字/基础类型返回规范信息；声明级符号返回签名/容器/声明位置；**局部变量/形参/字段用法**用 `--refs-json` 的静态类型显示「变量 + 类型」 |
+| 悬停 | `textDocument/hover`：关键字/上下文关键字/基础类型返回规范信息；声明级符号返回签名/容器/声明位置；**局部变量/形参/字段用法**用 `--refs-json` 的静态类型显示「变量 + 类型」；**泛型类型参数**显示「类型参数」 |
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤 |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符 |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（与 VS Code 扩展同款；通过 `initializationOptions.inlayHints.keywordNames` 开启，默认关） |
@@ -57,7 +57,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
 | 引用 | `textDocument/references`：语义引用（`--refs-json`）按声明身份跨工作区文件收集（注释/字符串不计、同名不同作用域不混淆）；无法解析时回退工作区索引/词法 |
-| 重命名 | `textDocument/rename` + `prepareRename`：返回跨文件 `WorkspaceEdit`；优先按声明身份精确编辑（含声明处），声明位于随附 stdlib 时只改当前文档、不修改仓库标准库 |
+| 重命名 | `textDocument/rename` + `prepareRename`：返回跨文件 `WorkspaceEdit`；优先按声明身份精确编辑（含声明处；支持局部变量/形参/字段/**泛型类型参数**），声明位于随附 stdlib 时只改当前文档、不修改仓库标准库 |
 | 文档同步 | Full 同步（`textDocumentSync: 1`）：`didOpen` / `didChange` / `didSave` / `didClose` |
 
 `initialize` 的 `initializationOptions` 支持：
