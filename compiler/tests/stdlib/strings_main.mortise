@@ -1,0 +1,35 @@
+/* mortise.lang.strings char[] 工具函数（两条代码路径） */
+package demo.strings;
+
+import mortise.lang.strings::*;
+
+s32 main() {
+    char[] a = "hello";
+    char[] b = "world";
+    if (length(a) != 5) return 1;
+    if (!equals(a, "hello")) return 2;
+    if (equals(a, b)) return 3;
+    if (compare("abc", "abd") != -1) return 4;
+    if (compare("abc", "abc") != 0) return 5;
+    if (compare("abd", "abc") != 1) return 6;
+    if (!startsWith(a, "he")) return 7;
+    if (startsWith(a, "lo")) return 8;
+    if (!endsWith(a, "llo")) return 9;
+    if (endsWith(a, "he")) return 10;
+    if (indexOf(a, "ll") != 2) return 11;
+    if (indexOf(a, "zz") != -1) return 12;
+    if (!contains(a, "ell")) return 13;
+    if (contains(a, "zz")) return 14;
+    if (countChar(a, 'l') != 2) return 15;
+    if (!isDigit('7') || isDigit('x')) return 16;
+    if (!isAlpha('A') || isAlpha('5')) return 17;
+    if (!isSpace(' ') || isSpace('x')) return 18;
+    if (!isLetterOrDigit('9')) return 19;
+    if (toUpper('a') != 'A' || toUpper('1') != '1') return 20;
+    if (toLower('Z') != 'z') return 21;
+    char[] c = duplicate(a);
+    if (!equals(c, a)) return 22;
+    char[] d = concat("ab", "cd");
+    if (!equals(d, "abcd")) return 23;
+    return 0;
+}
