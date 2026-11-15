@@ -274,6 +274,88 @@ function splitStatementsDeep(normalized, depth = 0) {
     return out;
 }
 
+/* 二元运算符两侧空格：`= == != <= >= && || + - / % < >`
+ * 一元 `+/-` 通过前一个有效字符判断；`*`/`&` 可能是类型后缀/解引用 ⇒ 不处理；
+ * `<`/`>` 用「上一个词首字母大写 ⇒ 视为泛型实参」的启发式避免拆坏 `I<s32>` */
+function spaceOperators(line) {
+    const masked = maskLine(line);
+    const chars = line.split("");
+    const isOperandEnd = (ch) => ch !== undefined && /[A-Za-z0-9_$\])]/.test(ch);
+    const isOperandStart = (ch) => ch !== undefined && /[A-Za-z0-9_$("'\[]/.test(ch);
+    const before = new Set(), after = new Set();
+    const prevSig = (i) => {
+        for (let k = i - 1; k >= 0; k--) if (masked[k] !== " ") return { ch: masked[k], at: k };
+        return { ch: undefined, at: -1 };
+    };
+    const nextSig = (i) => {
+        for (let k = i + 1; k < masked.length; k++) if (masked[k] !== " ") return { ch: masked[k], at: k };
+        return { ch: undefined, at: -1 };
+    };
+    const prevWord = (i) => {
+        let k = i - 1;
+        while (k >= 0 && masked[k] === " ") k--;
+        const end = k + 1;
+        while (k >= 0 && /[A-Za-z0-9_$]/.test(masked[k])) k--;
+        return masked.slice(k + 1, end);
+    };
+    const mark = (start, len, binary) => {
+        if (!binary) return;
+        if (start > 0 && chars[start - 1] !== " ") before.add(start);
+        if (start + len < chars.length && chars[start + len] !== " ") after.add(start + len - 1);
+    };
+    const TWO = ["==", "!=", "<=", ">=", "&&", "||"];
+    let angle = 0;
+    let i = 0;
+    while (i < masked.length) {
+        const ch = masked[i];
+        const two = masked.slice(i, i + 2);
+        if (TWO.includes(two)) {
+            const p = prevSig(i);
+            mark(i, 2, isOperandEnd(p.ch));
+            i += 2;
+            continue;
+        }
+        if (ch === "=") {
+            mark(i, 1, true);
+            i++;
+            continue;
+        }
+        if (ch === "+" || ch === "-" || ch === "/" || ch === "%") {
+            const p = prevSig(i), n = nextSig(i);
+            const word = prevWord(i);
+            const afterKeyword = /^(return|throw|case|if|while|for|switch|catch|new|else|default)$/.test(word);
+            mark(i, 1, isOperandEnd(p.ch) && isOperandStart(n.ch) && !afterKeyword);
+            i++;
+            continue;
+        }
+        if (ch === "<") {
+            const word = prevWord(i);
+            const isGeneric = word && /^[A-Z]/.test(word);
+            if (isGeneric) { angle++; i++; continue; }
+            const p = prevSig(i), n = nextSig(i);
+            mark(i, 1, isOperandEnd(p.ch) && isOperandStart(n.ch));
+            i++;
+            continue;
+        }
+        if (ch === ">") {
+            if (angle > 0) { angle--; i++; continue; }
+            const p = prevSig(i), n = nextSig(i);
+            mark(i, 1, isOperandEnd(p.ch) && isOperandStart(n.ch));
+            i++;
+            continue;
+        }
+        i++;
+    }
+    if (!before.size && !after.size) return line;
+    let out = "";
+    for (let k = 0; k < chars.length; k++) {
+        if (before.has(k) && out && !out.endsWith(" ") && !out.endsWith("\n")) out += " ";
+        out += chars[k];
+        if (after.has(k) && k + 1 < chars.length && chars[k + 1] !== " ") out += " ";
+    }
+    return out;
+}
+
 function formatIndentation(text, options = {}) {
     const unit = indentUnit(options);
     const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
@@ -286,7 +368,8 @@ function formatIndentation(text, options = {}) {
         const trimmed = raw.replace(/^[ \t]+/, "");
         if (trimmed === "") { out.push(""); continue; }
         const startedInBlockComment = state.blockComment;
-        const { text: body, opens, closes } = formatLine(trimmed, state);
+        let { text: body, opens, closes } = formatLine(trimmed, state);
+        if (!startedInBlockComment && body) body = spaceOperators(body);
         if (body === "") { out.push(""); depth = Math.max(0, depth + opens - closes); continue; }
         const segments = startedInBlockComment ? [body] : splitStatementsDeep(body);
         let cur = depth;

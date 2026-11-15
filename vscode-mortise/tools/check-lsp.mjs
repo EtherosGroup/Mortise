@@ -423,7 +423,7 @@ try {
     const spPath = join(work, "fmt2.mortise");
     const spUri = uriFor(spPath);
     const spBad = ["s32 main(){", "s32  x=1;", "   if( x>0 ){", "return  x ;", "}", "}", ""].join("\n");
-    const spWant = ["s32 main() {", "    s32 x=1;", "    if (x>0) {", "        return x;", "    }", "}", ""].join("\n");
+    const spWant = ["s32 main() {", "    s32 x = 1;", "    if (x > 0) {", "        return x;", "    }", "}", ""].join("\n");
     client.notify("textDocument/didOpen", {
         textDocument: { uri: spUri, languageId: "mortise", version: 1, text: spBad },
     });
@@ -444,9 +444,9 @@ try {
     const rfBad = "s32 main(){ s32 a=1; s32 b=2; /* keep { comment */ if( a<b ){ return b; } return a; }\n";
     const rfWant = [
         "s32 main() {",
-        "    s32 a=1;",
-        "    s32 b=2; /* keep { comment */",
-        "    if (a<b) {",
+        "    s32 a = 1;",
+        "    s32 b = 2; /* keep { comment */",
+        "    if (a < b) {",
         "        return b;",
         "    }",
         "    return a;",
@@ -508,6 +508,40 @@ try {
         fail(`formatting switch/case 输出不符：\n--- got ---\n${swEdits[0].newText}\n--- want ---\n${swWant}`);
     }
     notes.push("formatting switch/case OK（case 标签与体缩进）");
+
+    /* formatting 运算符空格：二元加空格、一元/关键字后的符号不拆、泛型实参不拆 */
+    const opPath = join(work, "fmt5.mortise");
+    const opUri = uriFor(opPath);
+    const opText = "class Box<T> implements I<s32> { public T& v; }\ns32 g(s32 a,s32 b){ s32 x=a+b*2; if(x>=8&&a!=b){ return x-1; } if(a<b){ return -1; } return 0; }\n";
+    const opWant = [
+        "class Box<T> implements I<s32> {",
+        "    public T& v;",
+        "}",
+        "s32 g(s32 a, s32 b) {",
+        "    s32 x = a + b*2;",
+        "    if (x >= 8 && a != b) {",
+        "        return x - 1;",
+        "    }",
+        "    if (a < b) {",
+        "        return -1;",
+        "    }",
+        "    return 0;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: opUri, languageId: "mortise", version: 1, text: opText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const opEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: opUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(opEdits) || !opEdits.length) fail("formatting（运算符）未返回编辑");
+    if (opEdits[0].newText !== opWant) {
+        fail(`formatting 运算符输出不符：\n--- got ---\n${opEdits[0].newText}\n--- want ---\n${opWant}`);
+    }
+    notes.push("formatting operators OK（二元空格/一元/泛型实参不拆）");
 
     /* codeAction：未定义函数 → 拼写建议（编辑距离 ≤2） */
     const fixPath = join(work, "fix.mortise");
