@@ -1285,7 +1285,7 @@ async function handleCodeLens(id, params) {
         const col = Number(sym.col) || 0;
         lenses.push({
             range: { start: { line, character: 0 }, end: { line, character: 0 } },
-            data: { name: sym.name, kind: sym.kind, file: doc.filePath ?? "", line, col },
+            data: { name: sym.name, kind: sym.kind, file: doc.filePath ?? "", line, col, uri },
         });
     }
     respond(id, lenses);
@@ -1297,16 +1297,34 @@ async function handleResolveCodeLens(id, params) {
     if (!data?.name) return respond(id, { ...lens, title: "" });
     const target = { name: data.name, file: data.file, line: Number(data.line) || 0, col: Number(data.col) || 0 };
     let count = 0;
+    const locations = [];
     for (const entry of await allWorkspaceRefs()) {
         for (const ref of entry.refs ?? []) {
             if (ref.name !== target.name) continue;
             if (Number(ref.declLine) !== target.line || Number(ref.declCol) !== target.col) continue;
             if (target.file && ref.declFile && ref.declFile !== target.file) continue;
             count++;
+            if (locations.length < 200) {
+                const locUri = isSourcePath(ref.file) ? pathToFileURL(ref.file).href : entry.uri;
+                const line = Number(ref.line) || 0, col = Number(ref.col) || 0;
+                locations.push({
+                    uri: locUri,
+                    range: { start: { line, character: col }, end: { line, character: col + String(ref.name ?? "").length } },
+                });
+            }
         }
     }
     const label = CODE_LENS_KIND[data.kind] ?? "符号";
-    respond(id, { ...lens, title: `${label} · ${count} 处引用` });
+    const title = `${label} · ${count} 处引用`;
+    respond(id, {
+        ...lens,
+        title,
+        command: {
+            title,
+            command: "mortise.showReferences",
+            arguments: [data.uri ?? (isSourcePath(data.file) ? pathToFileURL(data.file).href : data.uri), { line: target.line, character: target.col }, locations],
+        },
+    });
 }
 
 async function handleDocumentLink(id, params) {

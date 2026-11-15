@@ -871,7 +871,12 @@ try {
     if (!lensMatch || Number(lensMatch[1]) < 2) {
         fail(`codeLens twice 引用计数不符（title=${resolvedLens?.title}）`);
     }
-    notes.push(`codeLens OK（twice ${lensMatch[1]} 处引用）`);
+    if (resolvedLens?.command?.command !== "mortise.showReferences") {
+        fail(`codeLens 未带 mortise.showReferences 命令（got ${JSON.stringify(resolvedLens?.command)?.slice(0, 160)}）`);
+    }
+    const lensLocations = resolvedLens.command?.arguments?.[2];
+    if (!Array.isArray(lensLocations) || !lensLocations.length) fail("codeLens 命令未附引用位置列表");
+    notes.push(`codeLens OK（twice ${lensMatch[1]} 处引用，命令带 ${lensLocations.length} 个位置）`);
     /* workspace/symbol：工作区符号搜索 */
     const wsSyms = await client.request("workspace/symbol", { query: "twice" });
     if (!Array.isArray(wsSyms) || !wsSyms.length) fail("workspace/symbol 未返回结果");

@@ -50,6 +50,10 @@
       {
         "command": "mortise.checkFile",
         "title": "Mortise: 用编译器检查当前文件"
+      },
+      {
+        "command": "mortise.showReferences",
+        "title": "Mortise: 显示引用"
       }
     ],
     "configuration": {

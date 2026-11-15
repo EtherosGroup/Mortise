@@ -34,7 +34,7 @@ const SETTINGS = [
 const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER_PATH, COMPILER_ARGS, INLAY_HINTS] = SETTINGS;
 
 /* 注册的命令（checkFile 在 package.json contributes 里；openDoc 只注册，供文档链接调用） */
-const COMMANDS = ["mortise.checkFile", "mortise.openDoc"];
+const COMMANDS = ["mortise.checkFile", "mortise.openDoc", "mortise.showReferences"];
 
 const KIND = {
     module: "Module", class: "Class", interface: "Interface", method: "Method",
@@ -413,6 +413,24 @@ function activate(context) {
         }
     }
 
+    /* 代码镜头点击：跳到引用列表（LSP Location[] → editor.action.showReferences） */
+    async function showReferencesCommand(targetUri, position, locations) {
+        try {
+            const declUri = typeof targetUri === "string" ? vscode.Uri.parse(targetUri) : targetUri;
+            const pos = new vscode.Position(Number(position?.line) || 0, Number(position?.character) || 0);
+            const locs = (Array.isArray(locations) ? locations : []).map((loc) => {
+                const u = vscode.Uri.parse(String(loc?.uri ?? ""));
+                const r = loc?.range ?? {};
+                const start = new vscode.Position(Number(r.start?.line) || 0, Number(r.start?.character) || 0);
+                const end = new vscode.Position(Number(r.end?.line) || 0, Number(r.end?.character) || 0);
+                return new vscode.Location(u, new vscode.Range(start, end));
+            });
+            await vscode.commands.executeCommand("editor.action.showReferences", declUri, pos, locs);
+        } catch (err) {
+            output.appendLine(`[lsp] showReferences 失败：${err?.message ?? err}`);
+        }
+    }
+
     async function checkFileCommand() {
         const doc = vscode.window.activeTextEditor?.document;
         if (!doc || doc.languageId !== LANGUAGE) {
@@ -434,6 +452,7 @@ function activate(context) {
     context.subscriptions.push(
         vscode.commands.registerCommand("mortise.checkFile", checkFileCommand),
         vscode.commands.registerCommand("mortise.openDoc", openDocCommand),
+        vscode.commands.registerCommand("mortise.showReferences", showReferencesCommand),
     );
 
     /* ---- 悬停 ---- */
