@@ -2862,6 +2862,7 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                         sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec->name, m->name);
                         return NULL;
                     }
+                    kc->used = 1;
                     sema_add_ref_name(s, m->name, m->name_loc, kc->base.loc,
                                       ec->base.src_file, "enumConstant");
                     return mk_primary(ec->name);          /* 常量的类型就是该枚举 */
@@ -3963,7 +3964,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                         sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec2->name, m->name);
                         return NULL;
                     }
-                    sema_add_ref_name(s, m->name, m->name_loc, kc2->base.loc,
+                    kc2->used = 1;
+                sema_add_ref_name(s, m->name, m->name_loc, kc2->base.loc,
                                       ec2->base.src_file, "enumConstant");
                     return mk_primary(ec2->name);
                 }
@@ -6326,6 +6328,25 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
     s->uctx = NULL;
 }
 
+/* --warnings：未使用的枚举常量（仅 private/self 枚举：公开枚举可能被外部单元使用） */
+static void warn_unused_enum_consts(struct mc_sema *s, const struct mc_node *root)
+{
+    if (!g_warnings) return;
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_CLASS) continue;
+        const struct mc_class *cl = (const struct mc_class *)n;
+        if (cl->ckind != MCK_ENUM) continue;
+        if (cl->access != MA_PRIVATE && cl->access != MA_SELF) continue;
+        for (const struct mc_node *m = cl->members; m; m = m->next) {
+            if (m->kind != MCN_ENUM_CONST) continue;
+            const struct mc_enum_const *ec = (const struct mc_enum_const *)m;
+            if (ec->used) continue;
+            sema_warn(s, m->loc, "enum constant '%s.%s' is never used",
+                      cl->name ? cl->name : "?", ec->name ? ec->name : "?");
+        }
+    }
+}
+
 /* ---------- 入口 ---------- */
 int mc_sema_check(const struct mc_node *root)
 {
@@ -6348,6 +6369,7 @@ int mc_sema_check(const struct mc_node *root)
     expand_annotations_all(&s, root);   /* 注解必须在检查函数体之前全部展开（含生成的方法） */
     check_top(&s, root);
     warn_unused_members(&s, root);
+    warn_unused_enum_consts(&s, root);
     warn_unused_imports(&s);
     return s.errors;
 }
