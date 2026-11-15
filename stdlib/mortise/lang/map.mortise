@@ -3,6 +3,7 @@
  *
  * `Map<K, V>`：并行数组 keys/values，按键线性查找（O(n)）；容量在构造时给定
  * 键相等用 `==`，故键只用于**标量/浮点**；值建议标量/浮点（拥有类值按值返回会移动，未支持）
+ * `reserve` / `putGrow` 提供倍增扩容
  */
 
 package mortise.lang;
@@ -38,6 +39,30 @@ public class Map<K, V> {
     }
 
     public bool containsKey(K k) { return this.indexOf(k) >= 0; }
+
+    /* 扩容并搬移键值对（经临时变量，拥有类元素也可安全移动） */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.cap) return;
+        K[] nk = new K[newcap];
+        V[] nv = new V[newcap];
+        s32 i = 0;
+        while (i < this.count) {
+            K tk = this.keys[i];
+            nk[i] = tk;
+            V tv = this.values[i];
+            nv[i] = tv;
+            i = i + 1;
+        }
+        this.keys = nk;
+        this.values = nv;
+        this.cap = newcap;
+    }
+
+    /* 满时倍增再 put */
+    public bool putGrow(K k, V v) {
+        while (this.count >= this.cap) this.reserve(this.cap * 2);
+        return this.put(k, v);
+    }
 
     /* 已有键 → 覆盖值并返回 false；新键成功写入返回 true；满 → false */
     public bool put(K k, V v) {

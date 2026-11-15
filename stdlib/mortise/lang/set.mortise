@@ -3,6 +3,7 @@
  *
  * `Set<T>`：元素唯一（线性查找，O(n)）；容量在构造时给定（`new T[cap]`，随对象析构释放）
  * 元素相等用 `==` 判定，故只用于**标量/浮点**（拥有类元素的 `==` 是指针身份，语义不直观，未支持）
+ * `reserve` / `addGrow` 提供倍增扩容
  */
 
 package mortise.lang;
@@ -33,6 +34,26 @@ public class Set<T> {
             i = i + 1;
         }
         return false;
+    }
+
+    /* 扩容并搬移元素（经临时变量，拥有类元素也可安全移动） */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.cap) return;
+        T[] buf = new T[newcap];
+        s32 i = 0;
+        while (i < this.count) {
+            T tmp = this.items[i];
+            buf[i] = tmp;
+            i = i + 1;
+        }
+        this.items = buf;
+        this.cap = newcap;
+    }
+
+    /* 满时倍增再 add */
+    public bool addGrow(T v) {
+        while (this.count >= this.cap) this.reserve(this.cap * 2);
+        return this.add(v);
     }
 
     /* 已存在或满 → false */

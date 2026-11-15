@@ -24,5 +24,22 @@ s32 main() {
     if (!f.add(1.5) || f.add(1.5) || !f.contains(1.5)) return 11;
     if (!f.add(2.5) || !f.isFull()) return 12;
     if (f.add(3.5)) return 13;
+
+    /* 扩容：cap=2 连续 addGrow 31 个 */
+    Set<s32> g = new Set<s32>(2);
+    s32 i = 0;
+    while (i < 31) {
+        if (!g.addGrow(i * 3)) return 14;
+        i = i + 1;
+    }
+    if (g.size() != 31 || g.capacity() < 31) return 15;
+    i = 0;
+    while (i < 31) {
+        if (!g.contains(i * 3)) return 16;
+        i = i + 1;
+    }
+    if (g.addGrow(0)) return 17;                 /* 重复 */
+    Set<f64> gf = new Set<f64>(1);
+    if (!gf.addGrow(1.5) || !gf.addGrow(2.5) || !gf.contains(2.5)) return 18;
     return 0;
 }
