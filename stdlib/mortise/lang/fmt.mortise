@@ -1,0 +1,107 @@
+/*
+ * mortise.lang.fmt —— 数字/布尔与字符串互转（实现扩展；规范未定义该库）
+ *
+ * 写入函数把结果写进调用方提供的 char[]，返回写入长度；缓冲区不够时返回 -1（不写越界）
+ * 解析函数跳过前导空白，读到非法字符即停止（与 C 的 strtol 习惯一致）
+ */
+
+package mortise.lang;
+
+library namespace fmt;
+
+/* 缓冲区容量（数组头长度，仅用于边界判断） */
+private s32 capacity(char[] buf) {
+    s32 n = 0;
+    foreach (char c in buf) { n = n + 1; }
+    return n;
+}
+
+private s32 putReversed(char[] buf, s32 n, char[] tmp, s32 len) {
+    if (len > n) return -1;
+    s32 i = 0;
+    while (i < len) {
+        buf[i] = tmp[len - 1 - i];
+        i = i + 1;
+    }
+    return len;
+}
+
+public s32 formatInt(s32 v, char[] out) {
+    s32 n = capacity(out);
+    char[] tmp = new char[24];
+    bool neg = false;
+    s64 x = v;
+    if (x < 0) { neg = true; x = 0 - x; }
+    s32 len = 0;
+    if (x == 0) { tmp[len] = '0'; len = len + 1; }
+    while (x > 0) {
+        tmp[len] = (char)((s32)(x % 10) + 48);
+        len = len + 1;
+        x = x / 10;
+    }
+    if (neg) { tmp[len] = '-'; len = len + 1; }
+    return putReversed(out, n, tmp, len);
+}
+
+public s32 formatUInt(u64 v, char[] out) {
+    s32 n = capacity(out);
+    char[] tmp = new char[24];
+    s32 len = 0;
+    if (v == 0) { tmp[len] = '0'; len = len + 1; }
+    while (v > 0) {
+        tmp[len] = (char)((s32)(v % 10) + 48);
+        len = len + 1;
+        v = v / 10;
+    }
+    return putReversed(out, n, tmp, len);
+}
+
+public s32 formatHex(u64 v, char[] out) {
+    s32 n = capacity(out);
+    char[] tmp = new char[20];
+    char[] digits = "0123456789abcdef";
+    s32 len = 0;
+    if (v == 0) { tmp[len] = '0'; len = len + 1; }
+    while (v > 0) {
+        tmp[len] = digits[(s32)(v % 16)];
+        len = len + 1;
+        v = v / 16;
+    }
+    return putReversed(out, n, tmp, len);
+}
+
+public s32 formatBool(bool v, char[] out) {
+    s32 n = capacity(out);
+    if (v) {
+        if (n < 4) return -1;
+        out[0] = 't'; out[1] = 'r'; out[2] = 'u'; out[3] = 'e';
+        return 4;
+    }
+    if (n < 5) return -1;
+    out[0] = 'f'; out[1] = 'a'; out[2] = 'l'; out[3] = 's'; out[4] = 'e';
+    return 5;
+}
+
+private bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+private bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+/* 解析十进制整数：跳过前导空白、可选符号；无数字返回 0。溢出按模运算（实现扩展，未定义） */
+public s32 parseInt(char[] s) { return (s32)parseInt64(s); }
+
+public s64 parseInt64(char[] s) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    bool neg = false;
+    if (i < n && (s[i] == '-' || s[i] == '+')) {
+        neg = s[i] == '-';
+        i = i + 1;
+    }
+    s64 v = 0;
+    while (i < n && isDigit(s[i])) {
+        v = v * 10 + (s[i] - '0');
+        i = i + 1;
+    }
+    if (neg) return 0 - v;
+    return v;
+}
