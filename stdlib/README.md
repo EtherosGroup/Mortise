@@ -5,7 +5,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | `mortise/lang/String.mortise` | `public final class String`：`char[]` 互转（`from` / `transform`）、`length` / `empty` / `at` / `equals` / `equalsChars` / `concat` / `startsWith` |
-| `mortise/lang/io.mortise` | Linux 宿主 I/O：输出 `print` / `println` / `newline` / `printChar` / `printBool` / `printInt` / `printUInt` / `printlnInt` / `printlnUInt` / `printChars` / `printlnChars`；输入（stdin）`read` / `readChar` / `readLine` / `readInt`（依赖编译器内建 `sys::write` / `sys::read`） |
+| `mortise/lang/io.mortise` | Linux 宿主 I/O：输出 `print` / `println` / `newline` / `printChar` / `printBool` / `printInt` / `printUInt` / `printlnInt` / `printlnUInt` / `printChars` / `printlnChars` / `printF64` / `printlnF64` / `printF32` / `printlnF32`；输入（stdin）`read` / `readChar` / `readLine` / `readInt`（依赖编译器内建 `sys::write` / `sys::read`） |
 
 ## 用法
 
@@ -55,6 +55,7 @@ cd compiler
 ./build/mortisec --obj ../stdlib/mortise/lang/io.mortise -o io.o   # 库分发
 ```
 
+浮点输出最多 6 位小数、四舍五入、去尾零；`nan` / `inf` 显式输出。
 输入侧从 stdin（fd 0）读取：`readLine(char[])` 去掉行尾换行并补 `'\0'`，`readInt()` 跳过前导空白读十进制整数，`readChar()` 返回 `-1` 表示 EOF。
 `print`/`println` 按数组头长度整段输出；只写了前 n 字节的缓冲请用 `printChars`/`printlnChars`。
 

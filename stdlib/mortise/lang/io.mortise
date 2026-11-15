@@ -128,3 +128,58 @@ public void printlnChars(char[] s, s32 n) {
     sys::write(1, s, n);
     sys::write(1, "\n");
 }
+
+/* ---------- 浮点输出（最多 6 位小数、四舍五入、去尾零，nan/inf 显式输出） ---------- */
+
+public void printF64(f64 v) {
+    if (v != v) { sys::write(1, "nan"); return; }
+    if (v < 0.0) { sys::write(1, "-"); v = 0.0 - v; }
+    if (v >= 9223372036854775807.0) { sys::write(1, "inf"); return; }
+    s64 ip = (s64)v;
+    f64 frac = v - (f64)ip;
+    s64 scaled = (s64)(frac * 1000000.0 + 0.5);
+    if (scaled >= 1000000) {
+        ip = ip + 1;
+        scaled = 0;
+    }
+    {
+        char[] ib = new char[20];
+        s32 n = 0;
+        u64 t = (u64)ip;
+        if (t == 0) { ib[0] = '0'; n = 1; }
+        while (t > 0) {
+            ib[n] = (char)((t % 10) + 48);
+            n = n + 1;
+            t = t / 10;
+        }
+        char[] rb = new char[20];
+        s32 k = 0;
+        s32 j = n - 1;
+        while (j >= 0) {
+            rb[k] = ib[j];
+            k = k + 1;
+            j = j - 1;
+        }
+        sys::write(1, rb, n);
+    }
+    if (scaled == 0) return;
+    sys::write(1, ".");
+    char[] b = new char[6];
+    s64 div = 100000;
+    s32 i = 0;
+    while (i < 6) {
+        s32 d = (s32)((scaled / div) % 10);
+        b[i] = (char)(d + 48);
+        div = div / 10;
+        i = i + 1;
+    }
+    s32 last = 5;
+    while (last >= 0 && b[last] == '0') last = last - 1;
+    sys::write(1, b, last + 1);
+}
+
+public void printlnF64(f64 v) { printF64(v); newline(); }
+
+public void printF32(f32 v) { printF64((f64)v); }
+
+public void printlnF32(f32 v) { printF64((f64)v); newline(); }
