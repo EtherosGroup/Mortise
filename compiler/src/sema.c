@@ -3474,7 +3474,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          * 与 sys::write/read 同属调试扩展；Tenon 目标由平台库替代 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
             (strcmp(nm->name, "getpid") == 0 || strcmp(nm->name, "time") == 0 ||
-             strcmp(nm->name, "sleepMs") == 0)) {
+             strcmp(nm->name, "timeMs") == 0 || strcmp(nm->name, "sleepMs") == 0)) {
             int an = 0;
             struct mc_node *a1 = NULL;
             for (struct mc_node *a = c->args; a; a = a->next) {
@@ -3483,6 +3483,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             const char *rname = "s32";
             const char *sym = "__sys_getpid";
             if (strcmp(nm->name, "time") == 0) { rname = "s64"; sym = "__sys_time"; }
+            else if (strcmp(nm->name, "timeMs") == 0) { rname = "s64"; sym = "__sys_time_ms"; }
             else if (strcmp(nm->name, "sleepMs") == 0) { sym = "__sys_sleep_ms"; }
             if (strcmp(nm->name, "sleepMs") == 0) {
                 if (an != 1) {

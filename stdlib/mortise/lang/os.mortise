@@ -1,0 +1,23 @@
+/*
+ * mortise.lang.os —— 宿主进程/时间原语（实现扩展；规范未定义该库）
+ *
+ * 包装编译器的 Linux 宿主调试内建（sys::getpid / sys::time / sys::timeMs / sys::sleepMs），
+ * 便于应用层不直接依赖内建名字；Tenon 平台库落地时替换本文件实现即可
+ */
+
+package mortise.lang;
+
+library namespace os;
+
+public s32 getpid() { return sys::getpid(); }
+
+/* Unix 时间戳（秒） */
+public s64 now() { return sys::time(); }
+
+/* Unix 时间戳（毫秒），适合测耗时 */
+public s64 nowMs() { return sys::timeMs(); }
+
+/* 睡眠毫秒；<=0 直接返回 */
+public void sleep(s32 ms) {
+    if (ms > 0) sys::sleepMs(ms);
+}

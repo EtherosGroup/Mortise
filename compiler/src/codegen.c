@@ -4490,6 +4490,23 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    add rsp, 16\n");
                     break;
                 }
+                if (bm->symname && strcmp(bm->symname, "__sys_time_ms") == 0) {
+                    braw(b, "    sub rsp, 16\n");
+                    braw(b, "    xor edi, edi\n");                    /* CLOCK_REALTIME */
+                    braw(b, "    mov rsi, rsp\n");
+                    braw(b, "    mov eax, 228\n");
+                    braw(b, "    syscall\n");
+                    braw(b, "    mov rax, [rsp]\n");                  /* tv_sec */
+                    braw(b, "    imul rax, rax, 1000\n");
+                    braw(b, "    mov r9, rax\n");
+                    braw(b, "    mov rax, [rsp + 8]\n");              /* tv_nsec */
+                    braw(b, "    xor edx, edx\n");
+                    braw(b, "    mov ecx, 1000000\n");
+                    braw(b, "    div rcx\n");                        /* nsec/1e6 */
+                    braw(b, "    add rax, r9\n");                    /* 毫秒时间戳 */
+                    braw(b, "    add rsp, 16\n");
+                    break;
+                }
                 if (bm->symname && strcmp(bm->symname, "__sys_sleep_ms") == 0) {
                     struct mc_node *a1 = c->args;
                     gen_int_expr(b, f, a1, 4);                     /* 毫秒 → eax */
