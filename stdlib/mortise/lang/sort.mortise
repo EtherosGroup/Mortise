@@ -131,3 +131,117 @@ public s32 maxInts(s32[] a) {
     }
     return m;
 }
+
+/* ---- f64 / f32 版本（NaN 行为未定义；插入排序，原地） ---- */
+
+private s32 countF64(f64[] a) {
+    s32 n = 0;
+    foreach (f64 x in a) { n = n + 1; }
+    return n;
+}
+
+public void sortF64(f64[] a) {
+    s32 n = countF64(a);
+    s32 i = 1;
+    while (i < n) {
+        f64 v = a[i];
+        s32 j = i - 1;
+        while (j >= 0 && a[j] > v) {
+            a[j + 1] = a[j];
+            j = j - 1;
+        }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+
+public void sortF64Desc(f64[] a) {
+    s32 n = countF64(a);
+    s32 i = 1;
+    while (i < n) {
+        f64 v = a[i];
+        s32 j = i - 1;
+        while (j >= 0 && a[j] < v) {
+            a[j + 1] = a[j];
+            j = j - 1;
+        }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+
+public bool isSortedF64(f64[] a) {
+    s32 n = countF64(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 二分查找：数组须已升序；找到返回下标； -1（NaN 键未定义） */
+public s32 binarySearchF64(f64[] a, f64 key) {
+    s32 lo = 0;
+    s32 hi = countF64(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        if (a[mid] == key) return mid;
+        if (a[mid] < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+public f64 minF64(f64[] a) {
+    s32 n = countF64(a);
+    f64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public f64 maxF64(f64[] a) {
+    s32 n = countF64(a);
+    f64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+private s32 countF32(f32[] a) {
+    s32 n = 0;
+    foreach (f32 x in a) { n = n + 1; }
+    return n;
+}
+
+public void sortF32(f32[] a) {
+    s32 n = countF32(a);
+    s32 i = 1;
+    while (i < n) {
+        f32 v = a[i];
+        s32 j = i - 1;
+        while (j >= 0 && a[j] > v) {
+            a[j + 1] = a[j];
+            j = j - 1;
+        }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+
+public bool isSortedF32(f32[] a) {
+    s32 n = countF32(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
