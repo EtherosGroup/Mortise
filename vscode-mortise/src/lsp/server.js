@@ -1125,6 +1125,40 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 未使用私有字段（`--warnings`）→ 删除整行（仅当声明是单行且名字在全文只出现一次） */
+        const unusedPrivateField = /private field '([^']+)' is never used/.exec(message);
+        if (unusedPrivateField) {
+            const full = unusedPrivateField[1];
+            const fieldName = full.includes(".") ? full.slice(full.lastIndexOf(".") + 1) : full;
+            const line = d.range?.start?.line;
+            const lineText = line !== undefined ? docLines[line] ?? "" : "";
+            const declRe = new RegExp(
+                "^\\s*(?:public|private|self|protected)\\s+[^=;{}]*\\b" + escapeRegExp(fieldName) + "\\s*;\\s*$"
+            );
+            const occurrences = fieldName
+                ? (doc.text.match(new RegExp("\\b" + escapeRegExp(fieldName) + "\\b", "g")) ?? []).length
+                : 0;
+            if (line !== undefined && fieldName && declRe.test(lineText) && occurrences === 1) {
+                const isLast = line >= docLines.length - 1;
+                actions.push({
+                    title: `删除未使用的私有字段 '${fieldName}'`,
+                    kind: "quickfix",
+                    diagnostics: [d],
+                    edit: {
+                        changes: {
+                            [uri]: [{
+                                range: {
+                                    start: { line, character: 0 },
+                                    end: isLast ? { line, character: lineText.length } : { line: line + 1, character: 0 },
+                                },
+                                newText: "",
+                            }],
+                        },
+                    },
+                });
+            }
+            continue;
+        }
         const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(message);
         if (!m) continue;
         const word = m[1];

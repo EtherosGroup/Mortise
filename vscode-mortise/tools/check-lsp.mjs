@@ -721,6 +721,39 @@ try {
         fail(`未使用形参重命名编辑不对（got ${JSON.stringify(upEdit)?.slice(0, 160)}，col 期望 ${upCol}）`);
     }
     notes.push(`codeAction 未使用形参重命名 OK（${upAction.title}）`);
+
+    /* codeAction 未使用私有字段 → 删除整行（安全条件：单行声明且名字在全文只出现一次） */
+    const pfPath = join(work, "unusedfield.mortise");
+    const pfUri = uriFor(pfPath);
+    const pfText = [
+        "package app;",
+        "class C {",
+        "    private s32 unusedField;",
+        "    public s32 used;",
+        "    public C() { this.used = 0; }",
+        "}",
+        "s32 main() { C c = new C(); return c.used; }",
+        "",
+    ].join("\n");
+    const pfWait = waitForDiagnostics(client, pfUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: pfUri, languageId: "mortise", version: 1, text: pfText },
+    });
+    const pfDiag = await pfWait;
+    const pfWarn = (pfDiag.params?.diagnostics ?? []).find((d) => /private field 'C\.unusedField' is never used/.test(d.message ?? ""));
+    if (!pfWarn) fail(`未产生 unused private field 警告（got ${JSON.stringify(pfDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const pfActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: pfUri },
+        range: pfWarn.range,
+        context: { diagnostics: [pfWarn] },
+    });
+    const pfAction = (pfActions ?? []).find((a) => String(a.title).includes("删除未使用的私有字段"));
+    if (!pfAction) fail("codeAction 未提供删除未使用私有字段的修复");
+    const pfEdit = pfAction.edit?.changes?.[pfUri]?.[0];
+    if (!pfEdit || pfEdit.newText !== "" || pfEdit.range?.start?.line !== 2 || pfEdit.range?.end?.line !== 3) {
+        fail(`删除未使用私有字段的编辑范围不对（got ${JSON.stringify(pfEdit)?.slice(0, 160)}）`);
+    }
+    notes.push(`codeAction 删除未使用私有字段 OK（${pfAction.title}）`);
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
