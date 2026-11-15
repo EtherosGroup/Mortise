@@ -4834,6 +4834,31 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             check_stmt(s, t->body);
             check_stmt_list(s, t->catches);
             if (t->finally_body) check_stmt(s, t->finally_body);
+            /* --warnings：前面的 catch 已覆盖的类型（含 catch(...) 之后的所有 catch） */
+            if (g_warnings && t->catches) {
+                struct mc_type *ct[64];
+                int catchall[64];
+                int nc = 0;
+                for (struct mc_node *cc = t->catches; cc && nc < 64; cc = cc->next) {
+                    struct mc_catch *c = (struct mc_catch *)cc;
+                    int wild = (c->type == NULL);
+                    if (!wild && !c->type) continue;
+                    for (int k = 0; k < nc; k++) {
+                        if (catchall[k] || (c->type && ct[k] && type_is_subclass(s, c->type, ct[k]))) {
+                            const char *jn = c->type && c->type->name ? c->type->name : "...";
+                            const char *in = catchall[k] ? "catch (...)" :
+                                              (ct[k] && ct[k]->name ? ct[k]->name : "?");
+                            sema_warn(s, cc->loc,
+                                      "catch of '%s' is unreachable because '%s' is caught earlier",
+                                      jn, in);
+                            break;
+                        }
+                    }
+                    ct[nc] = c->type;
+                    catchall[nc] = wild;
+                    nc = nc + 1;
+                }
+            }
             break;
         }
         case MCN_CATCH: {
