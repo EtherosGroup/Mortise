@@ -4474,6 +4474,40 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    syscall\n");
                     break;
                 }
+                /* Linux 宿主调试原语：getpid(39) / clock_gettime(228) / nanosleep(35) */
+                if (bm->symname && strcmp(bm->symname, "__sys_getpid") == 0) {
+                    braw(b, "    mov eax, 39\n");
+                    braw(b, "    syscall\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_time") == 0) {
+                    braw(b, "    sub rsp, 16\n");
+                    braw(b, "    xor edi, edi\n");                    /* CLOCK_REALTIME */
+                    braw(b, "    mov rsi, rsp\n");
+                    braw(b, "    mov eax, 228\n");
+                    braw(b, "    syscall\n");
+                    braw(b, "    mov rax, [rsp]\n");                  /* tv_sec */
+                    braw(b, "    add rsp, 16\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_sleep_ms") == 0) {
+                    struct mc_node *a1 = c->args;
+                    gen_int_expr(b, f, a1, 4);                     /* 毫秒 → eax */
+                    braw(b, "    mov ecx, 1000\n");
+                    braw(b, "    xor edx, edx\n");
+                    braw(b, "    div ecx\n");                        /* eax=秒, edx=毫秒余数 */
+                    braw(b, "    sub rsp, 16\n");
+                    braw(b, "    mov [rsp], rax\n");
+                    braw(b, "    imul edx, edx, 1000000\n");        /* tv_nsec */
+                    braw(b, "    mov [rsp + 8], rdx\n");
+                    braw(b, "    mov rdi, rsp\n");                   /* req */
+                    braw(b, "    xor esi, esi\n");                   /* rem = NULL */
+                    braw(b, "    mov eax, 35\n");
+                    braw(b, "    syscall\n");
+                    braw(b, "    add rsp, 16\n");
+                    braw(b, "    xor eax, eax\n");                   /* 返回 0 */
+                    break;
+                }
             }
             /* `super(args)`：调用父类构造器（规范 7.10）。父类无构造器 → 无操作 */
             if (c->fn->kind == MCN_SUPER) {

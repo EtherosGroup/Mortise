@@ -3470,6 +3470,38 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             c->resolved_decl = (struct mc_node *)bi;
             return mk_primary("ssize");
         }
+        /* Linux 宿主调试原语：`sys::getpid()` / `sys::time()`（秒）/ `sys::sleepMs(ms)`
+         * 与 sys::write/read 同属调试扩展；Tenon 目标由平台库替代 */
+        if (strcmp(qns, "sys") == 0 && nm->name &&
+            (strcmp(nm->name, "getpid") == 0 || strcmp(nm->name, "time") == 0 ||
+             strcmp(nm->name, "sleepMs") == 0)) {
+            int an = 0;
+            struct mc_node *a1 = NULL;
+            for (struct mc_node *a = c->args; a; a = a->next) {
+                if (++an == 1) a1 = a;
+            }
+            const char *rname = "s32";
+            const char *sym = "__sys_getpid";
+            if (strcmp(nm->name, "time") == 0) { rname = "s64"; sym = "__sys_time"; }
+            else if (strcmp(nm->name, "sleepMs") == 0) { sym = "__sys_sleep_ms"; }
+            if (strcmp(nm->name, "sleepMs") == 0) {
+                if (an != 1) {
+                    sema_err(s, fn->loc, "sys::sleepMs expects exactly 1 argument (milliseconds)");
+                    return mk_primary("s32");
+                }
+                struct mc_type *tm = check_expr(s, a1);
+                if (!tm || !(tm->tkind == MT_PRIMARY && is_integer_name(tm->name)))
+                    sema_err(s, a1->loc, "sys::sleepMs milliseconds must be an integer");
+            } else if (an != 0) {
+                sema_err(s, fn->loc, "sys::%s expects no arguments", nm->name);
+            }
+            struct mc_member *bi = (struct mc_member *)calloc(1, sizeof *bi);
+            bi->base.kind = MCN_METHOD;
+            bi->name = (char *)nm->name;
+            bi->symname = (char *)sym;
+            c->resolved_decl = (struct mc_node *)bi;
+            return mk_primary(rname);
+        }
         if (strcmp(qns, "memory") == 0 && nm->name &&
             (strcmp(nm->name, "alloc") == 0 || strcmp(nm->name, "free") == 0)) {
             int is_alloc = strcmp(nm->name, "alloc") == 0;
