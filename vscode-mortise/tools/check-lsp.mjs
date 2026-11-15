@@ -342,6 +342,23 @@ try {
     }
     notes.push(`documentHighlight OK（${highlights.length} 处）`);
 
+    /* foldingRange：类体/方法体可按花括号折叠 */
+    const folds = await client.request("textDocument/foldingRange", { textDocument: { uri: symUri } });
+    if (!Array.isArray(folds) || folds.length < 2) fail(`foldingRange 少于 2 段（got ${folds?.length}）`);
+    if (!folds.every((f) => Number.isInteger(f.startLine) && f.endLine > f.startLine)) fail("foldingRange 行范围不合法");
+    notes.push(`foldingRange OK（${folds.length} 段）`);
+
+    /* selectionRange：标识符 → 行 → 折叠块 → 整文档 */
+    const sel = await client.request("textDocument/selectionRange", {
+        textDocument: { uri: symUri },
+        positions: [{ line: hlLine, character: hlCol }],
+    });
+    let selDepth = 0, selLast = null;
+    for (let node = sel?.[0]; node; node = node.parent) { selDepth++; selLast = node.range; }
+    if (!sel?.[0] || selDepth < 3) fail(`selectionRange 层数过少（${selDepth}）`);
+    if (!selLast || selLast.start.line !== 0 || selLast.start.character !== 0) fail("selectionRange 最外层不是整文档");
+    notes.push(`selectionRange OK（${selDepth} 层）`);
+
     /* documentFormatting：仅缩进/行尾空白；字符串与注释里的花括号不影响缩进 */
     const fmtPath = join(work, "fmt.mortise");
     const fmtUri = uriFor(fmtPath);

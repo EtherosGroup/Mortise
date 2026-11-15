@@ -908,6 +908,88 @@ async function handleSignatureHelp(id, params) {
 
 /* 文档格式化：仅规范化缩进与行尾空白（字符串/注释内容原样保留） */
 
+/* 折叠范围：由词法 token 的花括号配对得出（字符串/注释里的括号已被词法忽略，
+ * 不会产生错误折叠；块注释的折叠交给语法高亮/编辑器） */
+async function handleFoldingRange(id, params) {
+    const uri = params?.textDocument?.uri;
+    const ranges = await handleFoldingRangeData(uri);
+    respond(id, ranges.map((r) => ({ ...r, kind: "region" })));
+}
+
+/* 选择范围：标识符 → 行 → 最内层折叠块 → 整文档，逐层扩大的嵌套结构 */
+async function handleSelectionRange(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, []);
+    const positions = Array.isArray(params?.positions) ? params.positions : [];
+    const folds = await handleFoldingRangeData(uri);
+    const lines = doc.text.split("\n");
+    const docRange = {
+        start: { line: 0, character: 0 },
+        end: { line: Math.max(0, lines.length - 1), character: (lines[lines.length - 1] ?? "").length },
+    };
+    const out = [];
+    for (const position of positions) {
+        const line = Number(position?.line) || 0;
+        const offset = positionToOffset(doc.text, position);
+        const word = wordAtOffset(doc.text, offset);
+        let wordRange = null;
+        if (word) {
+            const ws = wordAtOffsetRange(doc.text, offset);
+            if (ws) wordRange = { start: { line: ws.line, character: ws.start }, end: { line: ws.line, character: ws.end } };
+        }
+        const lineRange = { start: { line, character: 0 }, end: { line, character: (lines[line] ?? "").length } };
+        const foldCandidates = folds.filter((f) => f.startLine <= line && line <= f.endLine)
+            .sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine));
+        const chain = [];
+        if (wordRange) chain.push(wordRange);
+        chain.push(lineRange);
+        if (foldCandidates.length) chain.push({ start: { line: foldCandidates[0].startLine, character: 0 }, end: { line: foldCandidates[0].endLine, character: (lines[foldCandidates[0].endLine] ?? "").length } });
+        chain.push(docRange);
+        let node = null;
+        for (let i = chain.length - 1; i >= 0; i--) {
+            const next = { range: chain[i] };
+            if (node) next.parent = node;
+            node = next;
+        }
+        out.push(node);
+    }
+    respond(id, out);
+}
+
+/* 折叠数据（供 selectionRange 复用） */
+async function handleFoldingRangeData(uri) {
+    const tokens = await documentTokensFor(uri);
+    if (!tokens) return [];
+    const stack = [];
+    const ranges = [];
+    for (const t of tokens) {
+        const text = String(t.text ?? "");
+        if (text === "{") stack.push(Number(t.line) || 0);
+        else if (text === "}" && stack.length) {
+            const startLine = stack.pop();
+            const endLine = Number(t.line) || 0;
+            if (endLine > startLine) ranges.push({ startLine, endLine });
+        }
+    }
+    return ranges;
+}
+
+/* 光标处标识符的起止列（0-based，基于 UTF-16 长度） */
+function wordAtOffsetRange(text, offset) {
+    const before = text.slice(0, offset);
+    const lineStart = before.lastIndexOf("\n") + 1;
+    const lineText = text.slice(lineStart).split("\n")[0] ?? "";
+    const col = offset - lineStart;
+    let start = col;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(lineText[start - 1])) start--;
+    let end = col;
+    while (end < lineText.length && /[A-Za-z0-9_$]/.test(lineText[end])) end++;
+    if (start === end) return null;
+    const line = before.split("\n").length - 1;
+    return { line, start, end };
+}
+
 /* 工作区符号搜索：`workspace/symbol` 按名字子串过滤，定位信息来自工作区符号索引 */
 async function handleWorkspaceSymbol(id, params) {
     const query = String(params?.query ?? "").trim();
@@ -1158,6 +1240,8 @@ function handleInitialize(id, params) {
             documentHighlightProvider: true,
             signatureHelpProvider: { triggerCharacters: ["(", ","] },
             workspaceSymbolProvider: true,
+            foldingRangeProvider: true,
+            selectionRangeProvider: true,
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1194,6 +1278,8 @@ function dispatch(message) {
         if (method === "textDocument/documentHighlight") return handleDocumentHighlight(id, message.params);
         if (method === "textDocument/signatureHelp") return handleSignatureHelp(id, message.params);
         if (method === "workspace/symbol") return handleWorkspaceSymbol(id, message.params);
+        if (method === "textDocument/foldingRange") return handleFoldingRange(id, message.params);
+        if (method === "textDocument/selectionRange") return handleSelectionRange(id, message.params);
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */
