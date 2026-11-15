@@ -352,12 +352,40 @@ char *mc_refs_json(const struct mc_node *root)
                   r->decl_loc.line > 0 ? r->decl_loc.line - 1 : 0, r->decl_loc.col);
         sb_put(&refs, "}");
     }
+    /* 调用边（LSP call hierarchy）：callee = 声明位置，caller = 所在函数声明，call* = 调用点 */
+    struct sbuf calls = {0};
+    int ncall = 0;
+    for (const struct mc_call_edge *e = mc_sema_call_edges(); e; e = e->next) {
+        if (ncall++ > 0) sb_put(&calls, ",");
+        sb_put(&calls, "{\"name\":");
+        sb_json_str(&calls, e->callee_name);
+        sb_put(&calls, ",\"kind\":");
+        sb_json_str(&calls, e->kind ? e->kind : "function");
+        sb_put(&calls, ",\"file\":");
+        sb_json_str(&calls, e->callee_file ? e->callee_file : "");
+        sb_printf(&calls, ",\"line\":%u,\"col\":%u",
+                  e->callee_loc.line > 0 ? e->callee_loc.line - 1 : 0, e->callee_loc.col);
+        sb_put(&calls, ",\"callerName\":");
+        sb_json_str(&calls, e->caller_name ? e->caller_name : "");
+        sb_put(&calls, ",\"callerFile\":");
+        sb_json_str(&calls, e->caller_file ? e->caller_file : "");
+        sb_printf(&calls, ",\"callerLine\":%u,\"callerCol\":%u",
+                  e->caller_loc.line > 0 ? e->caller_loc.line - 1 : 0, e->caller_loc.col);
+        sb_put(&calls, ",\"callFile\":");
+        sb_json_str(&calls, e->caller_file ? e->caller_file : "");
+        sb_printf(&calls, ",\"callLine\":%u,\"callCol\":%u",
+                  e->call_loc.line > 0 ? e->call_loc.line - 1 : 0, e->call_loc.col);
+        sb_put(&calls, "}");
+    }
     struct sbuf out = {0};
     sb_put(&out, "{\"format\":\"mortise-refs/1\",\"files\":[");
     if (files.d) sb_put(&out, files.d);
     sb_put(&out, "],\"refs\":[");
     if (refs.d) sb_put(&out, refs.d);
+    sb_put(&out, "],\"calls\":[");
+    if (calls.d) sb_put(&out, calls.d);
     sb_put(&out, "]}\n");
+    free(calls.d);
     free(files.d);
     free(refs.d);
     return out.d;

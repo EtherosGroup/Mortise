@@ -390,7 +390,8 @@ async function refsForDiskFile(file) {
             extraInputs: refsExtraInputs().filter((p) => p !== file),
         });
         const refs = result.ok ? result.refs : [];
-        refsDiskCache.set(file, { mtime, refs });
+        const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
+        refsDiskCache.set(file, { mtime, refs, calls });
         return refs;
     } catch (err) {
         log("disk refs failed:", file, err?.message ?? err);
@@ -445,7 +446,8 @@ async function documentRefsFor(uri) {
             extraInputs,
         });
         const refs = result.ok ? result.refs : [];
-        refsCache.set(uri, { text: doc.text, refs });
+        const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
+        refsCache.set(uri, { text: doc.text, refs, calls });
         return refs;
     } catch (err) {
         log("refs-json failed:", err?.message ?? err);
@@ -1051,6 +1053,136 @@ function wordAtOffsetRange(text, offset) {
     return { line, start, end };
 }
 
+/* 当前文档的调用边（`--refs-json` 的 calls；随 refs 缓存一起取） */
+async function documentCallsFor(uri) {
+    await documentRefsFor(uri);
+    return refsCache.get(uri)?.calls ?? [];
+}
+
+/* 磁盘文件的调用边（打开中的文件用内存文本） */
+async function diskCallsFor(file) {
+    for (const [uri, doc] of documents) {
+        if (doc.filePath === file) return documentCallsFor(uri);
+    }
+    await refsForDiskFile(file);
+    return refsDiskCache.get(file)?.calls ?? [];
+}
+
+function isSourcePath(file) {
+    return /\.(mortise|mor)$/.test(String(file ?? ""));
+}
+
+function callHierarchyItem(name, kind, file, line, col, fallbackUri, detail) {
+    const uri = isSourcePath(file) ? pathToFileURL(file).href : fallbackUri;
+    const line0 = Number(line) || 0, col0 = Number(col) || 0;
+    return {
+        name: String(name ?? ""),
+        kind: LSP_SYMBOL_KIND[kind] ?? 12,
+        ...(detail ? { detail } : {}),
+        uri,
+        range: { start: { line: line0, character: col0 }, end: { line: line0, character: col0 + String(name ?? "").length } },
+        selectionRange: { start: { line: line0, character: col0 }, end: { line: line0, character: col0 + String(name ?? "").length } },
+    };
+}
+
+/* 调用点/声明身份匹配：优先文件 + 行列，缺文件时按名字 + 行列 */
+function callIdentityMatch(a, b) {
+    if (!a || !b) return false;
+    if (a.name !== b.name) return false;
+    if (Number(a.line) !== Number(b.line) || Number(a.col) !== Number(b.col)) return false;
+    if (a.file && b.file && a.file !== b.file) return false;
+    return true;
+}
+
+async function handleOutgoingCalls(id, params) {
+    const data = params?.item?.data;
+    if (!data?.name) return respond(id, []);
+    const itemUri = params?.item?.uri;
+    const calls = [];
+    for (const file of new Set([data.declFile, ...collectWorkspaceFiles()])) {
+        if (!file) continue;
+        if (data.declFile && file !== data.declFile) continue;   /* 只扫描声明所在文件 */
+        calls.push(...(await diskCallsFor(file)));
+        /* 当前打开文档也覆盖到（diskCallsFor 已按 filePath 走内存文本，重复无害） */
+    }
+    const groups = new Map();
+    for (const call of calls) {
+        if (String(call.callerName ?? "") !== data.name) continue;
+        if (Number(call.callerLine) !== Number(data.declLine || 0)) continue;
+        if (Number(call.callerCol) !== Number(data.declCol || 0)) continue;
+        const key = `${call.name}|${call.file}|${call.line}|${call.col}`;
+        let g = groups.get(key);
+        if (!g) {
+            g = { to: callHierarchyItem(call.name, call.kind, call.file, call.line, call.col, itemUri, call.kind), fromRanges: [] };
+            groups.set(key, g);
+        }
+        g.fromRanges.push({
+            start: { line: Number(call.callLine) || 0, character: Number(call.callCol) || 0 },
+            end: { line: Number(call.callLine) || 0, character: (Number(call.callCol) || 0) + String(call.name ?? "").length },
+        });
+    }
+    respond(id, [...groups.values()]);
+}
+
+async function handlePrepareCallHierarchy(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const offset = positionToOffset(doc.text, params.position);
+    const word = wordAtOffset(doc.text, offset);
+    if (!word) return respond(id, null);
+    const refs = await documentRefsFor(uri);
+    const hit = refAtPosition(refs, params.position);
+    if (hit) {
+        const file = hit.declFile ? String(hit.declFile) : "";
+        const item = callHierarchyItem(hit.name, hit.kind === "method" ? "method" : "function",
+                                       file, hit.declLine, hit.declCol, uri, hit.kind);
+        item.data = { name: hit.name, declFile: file, declLine: Number(hit.declLine) || 0, declCol: Number(hit.declCol) || 0 };
+        return respond(id, [item]);
+    }
+    const symbols = (await documentSymbolsFor(uri)) ?? [];
+    const sym = symbols.find((x) => x.name === word && ["function", "method", "constructor"].includes(x.kind));
+    if (!sym) return respond(id, null);
+    const line = Number(sym.line) || 0, col = Number(sym.col) || 0;
+    const item = callHierarchyItem(sym.name, sym.kind, doc.filePath, line, col, uri, sym.detail);
+    item.data = { name: sym.name, declFile: doc.filePath, declLine: line, declCol: col };
+    respond(id, [item]);
+}
+
+async function handleIncomingCalls(id, params) {
+    const data = params?.item?.data;
+    if (!data?.name) return respond(id, []);
+    const itemUri = params?.item?.uri;
+    const fallback = itemUri && documents.has(itemUri) ? itemUri : null;
+    const groups = new Map();
+    const add = (calls, fallbackUri) => {
+        for (const call of calls ?? []) {
+            const target = { name: data.name, file: data.declFile, line: data.declLine, col: data.declCol };
+            if (!callIdentityMatch({ name: call.name, file: call.file, line: call.line, col: call.col }, target)) continue;
+            const callerName = String(call.callerName ?? "?");
+            const callerFile = String(call.callerFile ?? "");
+            const key = `${callerFile}|${call.callerLine}|${call.callerCol}|${callerName}`;
+            let g = groups.get(key);
+            if (!g) {
+                g = { from: callHierarchyItem(callerName, "function", callerFile, call.callerLine, call.callerCol, fallbackUri ?? fallback, "caller"), fromRanges: [] };
+                groups.set(key, g);
+            }
+            g.fromRanges.push({
+                start: { line: Number(call.callLine) || 0, character: Number(call.callCol) || 0 },
+                end: { line: Number(call.callLine) || 0, character: (Number(call.callCol) || 0) + String(call.name ?? "").length },
+            });
+        }
+    };
+    for (const [uri, doc] of documents) add(await documentCallsFor(uri), uri);
+    for (const file of collectWorkspaceFiles()) {
+        let openUri = null;
+        for (const [uri, doc] of documents) if (doc.filePath === file) { openUri = uri; break; }
+        if (openUri) continue;                 /* 已在上面的打开文档循环里处理 */
+        add(await diskCallsFor(file), null);
+    }
+    respond(id, [...groups.values()]);
+}
+
 /* 工作区符号搜索：`workspace/symbol` 按名字子串过滤，定位信息来自工作区符号索引 */
 async function handleWorkspaceSymbol(id, params) {
     const query = String(params?.query ?? "").trim();
@@ -1346,6 +1478,7 @@ function handleInitialize(id, params) {
             foldingRangeProvider: true,
             selectionRangeProvider: true,
             codeActionProvider: true,
+            callHierarchyProvider: true,
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -1383,6 +1516,9 @@ function dispatch(message) {
         if (method === "textDocument/documentHighlight") return handleDocumentHighlight(id, message.params);
         if (method === "textDocument/signatureHelp") return handleSignatureHelp(id, message.params);
         if (method === "workspace/symbol") return handleWorkspaceSymbol(id, message.params);
+        if (method === "textDocument/prepareCallHierarchy") return handlePrepareCallHierarchy(id, message.params);
+        if (method === "callHierarchy/incomingCalls") return handleIncomingCalls(id, message.params);
+        if (method === "callHierarchy/outgoingCalls") return handleOutgoingCalls(id, message.params);
         if (method === "textDocument/foldingRange") return handleFoldingRange(id, message.params);
         if (method === "textDocument/selectionRange") return handleSelectionRange(id, message.params);
         if (method === "textDocument/codeAction") return handleCodeAction(id, message.params);

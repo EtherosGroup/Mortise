@@ -594,6 +594,35 @@ try {
     if (!sig0 || !String(sig0.label).includes("twice")) fail("signatureHelp 未找到 twice 签名");
     if (!Array.isArray(sig0?.parameters) || !sig0.parameters.length) fail("signatureHelp 参数列表为空");
     notes.push(`signatureHelp OK（${sig0.label}）`);
+
+    /* 调用层级：twice 的 incoming（调用者）与 main 的 outgoing（被调） */
+    const chLines = refText.split("\n");
+    const chLine = chLines.findIndex((l) => l.includes("twice("));
+    const chCol = chLines[chLine].indexOf("twice") + 1;
+    const chItems = await client.request("textDocument/prepareCallHierarchy", {
+        textDocument: { uri: refUri },
+        position: { line: chLine, character: chCol },
+    });
+    if (!Array.isArray(chItems) || !chItems.length || chItems[0].name !== "twice") {
+        fail(`prepareCallHierarchy 未返回 twice（got ${JSON.stringify(chItems)?.slice(0, 160)}）`);
+    }
+    const incoming = await client.request("callHierarchy/incomingCalls", { item: chItems[0] });
+    if (!Array.isArray(incoming) || !incoming.length) fail("incomingCalls 为空");
+    if (!incoming.every((c) => c.from?.uri && Array.isArray(c.fromRanges) && c.fromRanges.length)) {
+        fail("incomingCalls 缺少 from/fromRanges");
+    }
+    const mainLine2 = chLines.findIndex((l) => l.includes("s32 main"));
+    const mainCol2 = chLines[mainLine2].indexOf("main") + 1;
+    const mainItems = await client.request("textDocument/prepareCallHierarchy", {
+        textDocument: { uri: refUri },
+        position: { line: mainLine2, character: mainCol2 },
+    });
+    if (!Array.isArray(mainItems) || mainItems[0]?.name !== "main") fail("prepareCallHierarchy 未返回 main");
+    const outgoing = await client.request("callHierarchy/outgoingCalls", { item: mainItems[0] });
+    if (!Array.isArray(outgoing) || !outgoing.some((o) => o.to?.name === "twice")) {
+        fail(`outgoingCalls 未包含 twice（got ${JSON.stringify(outgoing)?.slice(0, 200)}）`);
+    }
+    notes.push(`call hierarchy OK（incoming ${incoming.length}，outgoing ${outgoing.length}）`);
     /* workspace/symbol：工作区符号搜索 */
     const wsSyms = await client.request("workspace/symbol", { query: "twice" });
     if (!Array.isArray(wsSyms) || !wsSyms.length) fail("workspace/symbol 未返回结果");

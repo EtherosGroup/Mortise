@@ -189,6 +189,46 @@ static void sema_add_ref_name(struct mc_sema *s, const char *name, mc_src_loc lo
     g_refs = r;
 }
 
+/* ---------- 调用边收集（`--refs-json` 的 calls，LSP call hierarchy） ---------- */
+static struct mc_call_edge *g_call_edges = NULL;
+static const char *g_cur_fn_name = NULL;
+static const char *g_cur_fn_file = NULL;
+static mc_src_loc g_cur_fn_loc = {0, 0};
+
+const struct mc_call_edge *mc_sema_call_edges(void) { return g_call_edges; }
+
+void mc_sema_free_calls(void)
+{
+    while (g_call_edges) {
+        struct mc_call_edge *e = g_call_edges;
+        g_call_edges = e->next;
+        free(e->callee_name);
+        free(e);
+    }
+}
+
+static void sema_add_call(struct mc_sema *s, const char *callee_name, mc_src_loc callee_loc,
+                          const char *callee_file, const char *kind, mc_src_loc call_loc)
+{
+    if (!g_collect_refs || !g_cur_fn_name || !callee_name || !*callee_name || call_loc.line == 0) return;
+    for (struct mc_call_edge *e = g_call_edges; e; e = e->next)
+        if (e->call_loc.line == call_loc.line && e->call_loc.col == call_loc.col &&
+            e->callee_name && strcmp(e->callee_name, callee_name) == 0) return;
+    struct mc_call_edge *e = (struct mc_call_edge *)calloc(1, sizeof *e);
+    if (!e) return;
+    e->callee_name = strdup(callee_name);
+    e->callee_file = callee_file;
+    e->callee_loc = callee_loc;
+    e->kind = kind;
+    e->caller_name = g_cur_fn_name;
+    e->caller_file = g_cur_fn_file;
+    e->caller_loc = g_cur_fn_loc;
+    e->call_loc = call_loc;
+    e->next = g_call_edges;
+    g_call_edges = e;
+    (void)s;
+}
+
 
 
 static struct nsrec *find_nsrec(struct mc_sema *s, const char *name)
@@ -3274,6 +3314,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             }
             c->resolved_decl = sym->node;      /* codegen：构造调用（发射该类的符号名） */
             sema_add_ref_name(s, id->name, fn->loc, cc->base.loc, cc->base.src_file, "class");
+            sema_add_call(s, cc->name, cc->base.loc, cc->base.src_file, "constructor", fn->loc);
             /* 构造调用表达式的类型必须带**类身份**：否则 `beta::Item b = alpha::Item(3);`
              * 会因为两侧源码名都是 Item 而被判为兼容（H5） */
             struct mc_type *rt = mk_primary(id->name);
@@ -3285,6 +3326,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         sym->used = 1;                         /* 文件局部顶层函数未使用警告用 */
         c->resolved_decl = sym->node;          /* codegen：用解析出的声明（而非按名字猜） */
         sema_add_ref_name(s, id->name, fn->loc, sym->node->loc, sym->node->src_file, "function");
+        sema_add_call(s, sym->name, sym->node->loc, sym->node->src_file, "function", fn->loc);
     } else if (fn->kind == MCN_MEMBER) {
         struct mc_memberx *m = (struct mc_memberx *)fn;
         /* 规范 13.2 / §7.7：`ns.f(...)` 点号形式 —— 对象是**命名空间名**（局部/全局没有同名值）时
@@ -3303,6 +3345,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                     c->resolved_decl = fs->node;
                     fs->used = 1;
                     sema_add_ref_name(s, m->name, m->name_loc, fs->node->loc, fs->node->src_file, "function");
+                    sema_add_call(s, fs->name, fs->node->loc, fs->node->src_file, "function", m->name_loc);
                     return fs->type;
                 }
             }
@@ -3331,7 +3374,10 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
         sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "method");
-        if (mb->kind == MCN_METHOD) ((struct mc_member *)mb)->used = 1;
+        if (mb->kind == MCN_METHOD) {
+            ((struct mc_member *)mb)->used = 1;
+            sema_add_call(s, m->name, mb->loc, cls->base.src_file, "method", m->name_loc);
+        }
         /* 规范 10.2：`final T&` 是只读借用 —— 被调方法若可能修改接收者则拒绝（复核 S8：
          * 此前只拦了直接写字段，`f.setX(99)` 这样的调用仍能改） */
         if (m->obj && m->obj->kind == MCN_IDENT) {
@@ -3488,6 +3534,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         ret = sym->type; params = sym->params;
         c->resolved_decl = sym->node;
         sema_add_ref_name(s, nm->name, fn->loc, sym->node->loc, sym->node->src_file, "function");
+        sema_add_call(s, sym->name, sym->node->loc, sym->node->src_file, "function", fn->loc);
     } else if (fn->kind == MCN_SUPER) {
         /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。只允许出现在构造器里 */
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
@@ -3982,6 +4029,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                         }
                         cparams = ctor ? ((struct mc_member *)ctor)->params : NULL;
                     }
+                    sema_add_call(s, cc->name, cc->base.loc, cc->base.src_file, "constructor", t->base.loc);
                     if (t->generics && cc->generics) { gparams = cc->generics->params; gargs = t->generics->params; }
                 }
             }
@@ -4760,7 +4808,17 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
 {
     struct mc_type *ret = m->type ? m->type : mk_primary("void");
     resolve_type(s, ret);
+    const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
+    mc_src_loc pl = g_cur_fn_loc;
+    g_cur_fn_name = (m->name && m->name[0]) ? m->name
+                  : (m->base.kind == MCN_CONSTRUCTOR ? "<ctor>"
+                  : (m->base.kind == MCN_DESTRUCTOR ? "<dtor>"
+                  : (m->base.kind == MCN_TRANSFORM ? "transform"
+                  : (m->base.kind == MCN_FROM ? "from" : "<fn>"))));
+    g_cur_fn_file = (s->uctx && s->uctx->file) ? s->uctx->file : m->base.src_file;
+    g_cur_fn_loc = m->base.loc;
     check_func_body(s, m->params, m->body, ret, m->base.loc);
+    g_cur_fn_name = pn; g_cur_fn_file = pf; g_cur_fn_loc = pl;
 }
 
 static int annot_descends_from(struct mc_sema *s, const char *name, const char *builtin, int depth);
@@ -5340,7 +5398,15 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             case MCN_OVERRIDE: {
                 struct mc_override *o = (struct mc_override *)m;
                 resolve_type(s, o->type);
-                check_func_body(s, o->params, o->body, o->type, o->base.loc);
+                {
+                    const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
+                    mc_src_loc pl = g_cur_fn_loc;
+                    g_cur_fn_name = o->name ? o->name : "<override>";
+                    g_cur_fn_file = (s->uctx && s->uctx->file) ? s->uctx->file : o->base.src_file;
+                    g_cur_fn_loc = o->base.loc;
+                    check_func_body(s, o->params, o->body, o->type, o->base.loc);
+                    g_cur_fn_name = pn; g_cur_fn_file = pf; g_cur_fn_loc = pl;
+                }
                 break;
             }
             default:
@@ -6144,7 +6210,7 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
 /* ---------- 入口 ---------- */
 int mc_sema_check(const struct mc_node *root)
 {
-    if (g_collect_refs) mc_sema_free_refs();
+    if (g_collect_refs) { mc_sema_free_refs(); mc_sema_free_calls(); }
     g_warn_count = 0;
     struct mc_sema s = {0};
     s.root = root;

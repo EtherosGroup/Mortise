@@ -243,6 +243,20 @@ struct mc_ref {
     struct mc_ref *next;
 };
 
+/* 调用边（`--refs-json` 的 calls 数组，LSP call hierarchy 用）：
+ * caller = 当前正在检查的函数声明；callee = 被调函数/方法/构造器声明 */
+struct mc_call_edge {
+    char *callee_name;
+    const char *callee_file;
+    mc_src_loc callee_loc;
+    const char *kind;          /* function / method / constructor */
+    const char *caller_name;
+    const char *caller_file;
+    mc_src_loc caller_loc;
+    mc_src_loc call_loc;       /* 调用点（被调名位置） */
+    struct mc_call_edge *next;
+};
+
 /* ---- 语句 ---- */
 struct mc_block   { struct mc_node base; struct mc_node *body; };     /* body 为语句链 */
 struct mc_stmtexpr { struct mc_node base; struct mc_node *expr; };

@@ -488,7 +488,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 
-命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--symbols-json`（声明级符号 JSON，LSP 用）、`--refs-json`（语义引用 JSON，LSP 精确定义/重命名用）、`--tokens-json`（词法 token JSON，LSP semanticTokens 用）、`--check`（语义检查）、
+命令行模式：`mortisec <file>`（token 流）、`--parse`（AST）、`--symbols-json`（声明级符号 JSON，LSP 用）、`--refs-json`（语义引用 JSON + calls 调用边，LSP 精确定义/重命名/调用层级用）、`--tokens-json`（词法 token JSON，LSP semanticTokens 用）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、
 `--obj`（出**可链接目标文件** ET_REL；无 `main` 的单元按库单元编译并附 `.mortise` 元数据段）、
 `--shared`（出 **ET_DYN 共享对象**，规范 15.4.3 的 `.lib` 形态）、

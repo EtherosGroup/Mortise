@@ -370,9 +370,10 @@ async function runRefsJson(compilerPath, file, text, options = {}) {
         }
     }
     const refs = Array.isArray(parsed?.refs) ? parsed.refs : [];
+    const calls = Array.isArray(parsed?.calls) ? parsed.calls : [];
     const files = Array.isArray(parsed?.files) ? parsed.files : [];
     const errText = result.stderr.trim().split(/\r?\n/)[0] || result.error?.message || "";
-    return { ok: parsed !== null, refs, files, error: parsed !== null ? null : errText };
+    return { ok: parsed !== null, refs, calls, files, error: parsed !== null ? null : errText };
 }
 
 /* 用内存文本跑一次 `--tokens-json`（LSP semanticTokens 用；只做词法） */

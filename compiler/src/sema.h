@@ -22,6 +22,10 @@ void mc_sema_set_warnings(int on);
 /* 已发出的警告条数（`--warnings-as-errors` 用；每次 mc_sema_check 归零） */
 int mc_sema_warning_count(void);
 
+/* 调用边收集（`--refs-json` 的 calls 数组；随 `mc_sema_set_refs(1)` 一起启用） */
+const struct mc_call_edge *mc_sema_call_edges(void);
+void mc_sema_free_calls(void);
+
 /* 语义引用收集（`--refs-json`）：关闭时零开销；开启后记录解析成功的标识符出现位置 → 声明位置 */
 void mc_sema_set_refs(int on);
 const struct mc_ref *mc_sema_refs(void);
