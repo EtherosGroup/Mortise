@@ -69,6 +69,28 @@ public void printlnInt(s64 v) { printInt(v); newline(); }
 
 public void printlnUInt(u64 v) { printUInt(v); newline(); }
 
+/* 十六进制输出（小写、无前缀；0 → "0"） */
+public void printHex(u64 v) {
+    if (v == 0) { sys::write(1, "0"); return; }
+    char[] out = new char[16];
+    s32 n = 0;
+    u64 t = v;
+    while (t > 0) { n = n + 1; t = t / 16; }
+    s32 pos = n;
+    while (pos > 0) {
+        u64 d = v % 16;
+        if (d < 10) out[pos - 1] = (char)(d + 48);
+        else out[pos - 1] = (char)(d - 10 + 97);
+        v = v / 16;
+        pos = pos - 1;
+    }
+    sys::write(1, out, n);
+}
+
+public void printlnHex(u64 v) { printHex(v); newline(); }
+
+public void printlnChar(char c) { printChar(c); newline(); }
+
 /* ---------- 输入（Linux stdin，fd = 0） ---------- */
 
 /* 从 stdin 读入最多 buf 长度字节，返回实际读到的字节数（0 = EOF，-1 = 错误） */
@@ -117,6 +139,33 @@ public s32 readInt() {
         c = readChar();
     }
     return neg ? 0 - v : v;
+}
+
+/* 读十进制 s64：跳过前导空白，可选负号；按 u64 累加再取负（覆盖 INT64_MIN） */
+public s64 readInt64() {
+    s32 c = readChar();
+    while (c == ' ' || c == '\t' || c == '\r' || c == '\n') c = readChar();
+    bool neg = false;
+    if (c == '-') { neg = true; c = readChar(); }
+    u64 m = 0;
+    while (c >= '0' && c <= '9') {
+        m = m * 10 + (u64)(c - '0');
+        c = readChar();
+    }
+    if (neg) return (s64)((u64)0 - m);
+    return (s64)m;
+}
+
+/* 读十进制 u64（不接受负号）；EOF/非数字返回 0 */
+public u64 readUInt64() {
+    s32 c = readChar();
+    while (c == ' ' || c == '\t' || c == '\r' || c == '\n') c = readChar();
+    u64 m = 0;
+    while (c >= '0' && c <= '9') {
+        m = m * 10 + (u64)(c - '0');
+        c = readChar();
+    }
+    return m;
 }
 
 /* 按显式长度输出/换行（readLine 等只写前 n 字节的场景用；print 按数组头长度整段输出） */
