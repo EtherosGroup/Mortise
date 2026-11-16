@@ -5469,6 +5469,9 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_FOREACH: {
             struct mc_foreach *x = (struct mc_foreach *)n;
+            /* 元素变量作用域限于该 loop（与 sema 一致）：否则外层同名变量会被内层元素槽遮蔽，
+             * 循环后读取外层变量得到的是最后一个元素值（修正） */
+            scope_push(b, f);
             struct mc_vardecl *v = (struct mc_vardecl *)x->var;
             /* 确定集合的数组类型（变量声明或 new Type[size]） */
             const struct mc_type *at = NULL;
@@ -5632,6 +5635,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     }
                 }
             }
+            scope_pop(b, f);
             break;
         }
         case MCN_BREAK:

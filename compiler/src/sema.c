@@ -4703,6 +4703,10 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_FOREACH: {
             struct mc_foreach *f = (struct mc_foreach *)n;
+            /* 元素变量是「每次迭代的独立局部量」（docs/04 §4.3.3）⇒ 作用域限于该 loop */
+            struct mc_scope fescope = {0};
+            fescope.parent = s->cur;
+            s->cur = &fescope;
             if (f->var && f->var->kind == MCN_VAR_DECL) {
                 struct mc_vardecl *v = (struct mc_vardecl *)f->var;
                 resolve_type(s, v->type);
@@ -4753,6 +4757,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             check_stmt(s, f->body);
             s->in_loop--;
             if (guard) { loop_guard_check(s, guard, n->loc, "foreach"); free(guard); }
+            scope_leave(s, &fescope);
             break;
         }
         case MCN_SWITCH: {
