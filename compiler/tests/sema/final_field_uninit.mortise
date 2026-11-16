@@ -1,0 +1,21 @@
+/* final 字段必须初始化：有构造器时每个构造器都要写一次；无构造器则必须带初始值 */
+class A {
+    public final s32 v;
+}
+
+class B {
+    public final s32 v;
+    public B() { s32 v = 2; }
+}
+
+class C {
+    public final s32 v;
+    public C(s32 x) { this.v = x; }
+}
+
+s32 main() {
+    A a = new A();
+    B b = new B();
+    C c = new C(3);
+    return a.v + b.v + c.v;
+}

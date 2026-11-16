@@ -1,0 +1,3 @@
+sema error: line 3 col 4: final field 'A.v' has no initializer and class 'A' has no constructor
+sema error: line 8 col 4: final field 'B.v' is not initialized in this constructor
+semantic check failed: 2 error(s)

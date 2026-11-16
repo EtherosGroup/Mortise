@@ -5747,6 +5747,73 @@ static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_me
                  pc ? pc->name : c->parent);
 }
 
+/* `this.<field> = …` 是否出现在语句链里（构造器对 final 字段的初始化检查用；
+ * 保守判定：任意分支里出现一次就算已初始化——只抓「完全没写」这类真错误） */
+static int expr_assigns_this_field(const struct mc_node *e, const char *field)
+{
+    if (!e || e->kind != MCN_ASSIGN) return 0;
+    const struct mc_assign *a = (const struct mc_assign *)e;
+    if (!a->l || a->l->kind != MCN_MEMBER) return 0;
+    const struct mc_memberx *lm = (const struct mc_memberx *)a->l;
+    return lm->obj && lm->obj->kind == MCN_THIS && lm->name && strcmp(lm->name, field) == 0;
+}
+
+static int stmt_assigns_this_field(const struct mc_node *n, const char *field)
+{
+    for (; n; n = n->next) {
+        switch (n->kind) {
+            case MCN_ASSIGN:
+                if (expr_assigns_this_field(n, field)) return 1;
+                break;
+            case MCN_EXPR_STMT:
+                if (expr_assigns_this_field(((const struct mc_stmtexpr *)n)->expr, field)) return 1;
+                break;
+            case MCN_BLOCK:
+                if (stmt_assigns_this_field(((const struct mc_block *)n)->body, field)) return 1;
+                break;
+            case MCN_IF: {
+                const struct mc_if *i = (const struct mc_if *)n;
+                if (stmt_assigns_this_field(i->then_body, field)) return 1;
+                if (stmt_assigns_this_field(i->else_body, field)) return 1;
+                break;
+            }
+            case MCN_WHILE:
+                if (stmt_assigns_this_field(((const struct mc_while *)n)->body, field)) return 1;
+                break;
+            case MCN_FOR: {
+                const struct mc_for *f = (const struct mc_for *)n;
+                if (stmt_assigns_this_field(f->init, field)) return 1;
+                if (stmt_assigns_this_field(f->body, field)) return 1;
+                if (stmt_assigns_this_field(f->step, field)) return 1;
+                break;
+            }
+            case MCN_FOREACH:
+                if (stmt_assigns_this_field(((const struct mc_foreach *)n)->body, field)) return 1;
+                break;
+            case MCN_SWITCH: {
+                const struct mc_switch *sw = (const struct mc_switch *)n;
+                for (const struct mc_node *c = sw->cases; c; c = c->next)
+                    if (c->kind == MCN_CASE &&
+                        stmt_assigns_this_field(((const struct mc_case *)c)->body, field))
+                        return 1;
+                break;
+            }
+            case MCN_TRY: {
+                const struct mc_try *t = (const struct mc_try *)n;
+                if (stmt_assigns_this_field(t->body, field)) return 1;
+                for (const struct mc_node *c = t->catches; c; c = c->next)
+                    if (c->kind == MCN_CATCH &&
+                        stmt_assigns_this_field(((const struct mc_catch *)c)->body, field))
+                        return 1;
+                if (stmt_assigns_this_field(t->finally_body, field)) return 1;
+                break;
+            }
+            default: break;
+        }
+    }
+    return 0;
+}
+
 static void check_class(struct mc_sema *s, struct mc_class *c)
 {
     /* 抽象方法的**自身**校验（check_abstract_impls 只看祖先链）：
@@ -5827,6 +5894,33 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     if (c->ckind == MCK_ENUM && c->generics)
         sema_err(s, c->base.loc, "enum '%s' cannot declare type parameters (spec §7.4)", c->name);
     check_member_uniqueness(s, c);
+    /* final 字段必须被初始化（构造器里 `this.f = …`，或声明处初始值）：
+     * 未初始化的 final 字段读到的是堆块里的旧数据（fuzz/实测：先释放再分配时非 0）
+     * 有构造器 ⇒ 每个构造器都必须写一次；无构造器 ⇒ final 字段必须带初始值 */
+    if (c->ckind != MCK_ENUM && !c->annot_uses) {   /* 注解会在之后合成构造器/初始化，跳过 */
+        for (const struct mc_node *fm = c->members; fm; fm = fm->next) {
+            if (fm->kind != MCN_FIELD) continue;
+            const struct mc_member *fld = (const struct mc_member *)fm;
+            if (!fld->is_final || fld->init || fld->annot_uses) continue;
+            int has_ctor = 0, missing_ctor = 0;
+            for (const struct mc_node *cm = c->members; cm; cm = cm->next) {
+                if (cm->kind != MCN_CONSTRUCTOR) continue;
+                has_ctor = 1;
+                const struct mc_member *ctor = (const struct mc_member *)cm;
+                if (!stmt_assigns_this_field(ctor->body, fld->name)) {
+                    sema_err(s, cm->loc,
+                             "final field '%s.%s' is not initialized in this constructor",
+                             c->name ? c->name : "?", fld->name ? fld->name : "?");
+                    missing_ctor = 1;
+                }
+            }
+            if (!has_ctor)
+                sema_err(s, fm->loc,
+                         "final field '%s.%s' has no initializer and class '%s' has no constructor",
+                         c->name ? c->name : "?", fld->name ? fld->name : "?", c->name ? c->name : "?");
+            (void)missing_ctor;
+        }
+    }
     if (c->ckind == MCK_ENUM) prepare_enum(s, c);   /* 常量取值 + 合成 __value 字段与 transform */
     /* 泛型参数：设置类型参数作用域，验证约束存在 */
     struct mc_node *saved_tp = s->type_params;
