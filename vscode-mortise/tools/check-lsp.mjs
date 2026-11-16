@@ -1208,6 +1208,55 @@ try {
     }
     notes.push("completion 成员补全 OK（w./w.si/this.）");
 
+    /* 成员补全（链式接收者与数组元素）：`o.inner.` / `arr[0].`
+     * 每个文件只留一个不完整点（编译器要能解析其余部分才能给出类型） */
+    const ccHead = [
+        "package app;",
+        "class Inner {",
+        "    public s32 n;",
+        "    public s32 twice() { return this.n * 2; }",
+        "}",
+        "class Outer {",
+        "    public Inner inner;",
+        "    public Outer() { this.inner = new Inner(); }",
+        "}",
+        "s32 main() {",
+        "    Outer o = new Outer();",
+    ];
+    const ccChainLines = ccHead.concat(["    o.inner.", "    return 0;", "}", ""]);
+    const ccChainPath = join(work, "chainCompletion.mortise");
+    const ccChainUri = uriFor(ccChainPath);
+    const ccChainWait = waitForDiagnostics(client, ccChainUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ccChainUri, languageId: "mortise", version: 1, text: ccChainLines.join("\n") },
+    });
+    await ccChainWait;
+    const ccChain = await client.request("textDocument/completion", {
+        textDocument: { uri: ccChainUri },
+        position: { line: 11, character: ccChainLines[11].length },
+    });
+    const ccChainItems = (ccChain?.items ?? ccChain ?? []).map((it) => String(it.label ?? ""));
+    if (!ccChainItems.includes("n") || !ccChainItems.includes("twice")) {
+        fail(`链式接收者成员补全缺 Inner 成员（got ${ccChainItems.slice(0, 12).join(",")}）`);
+    }
+    const ccElemLines = ccHead.concat(["    Inner[] arr = new Inner[2];", "    arr[0].", "    return 0;", "}", ""]);
+    const ccElemPath = join(work, "elemCompletion.mortise");
+    const ccElemUri = uriFor(ccElemPath);
+    const ccElemWait = waitForDiagnostics(client, ccElemUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ccElemUri, languageId: "mortise", version: 1, text: ccElemLines.join("\n") },
+    });
+    await ccElemWait;
+    const ccElem = await client.request("textDocument/completion", {
+        textDocument: { uri: ccElemUri },
+        position: { line: 12, character: ccElemLines[12].length },
+    });
+    const ccElemItems = (ccElem?.items ?? ccElem ?? []).map((it) => String(it.label ?? ""));
+    if (!ccElemItems.includes("n") || !ccElemItems.includes("twice")) {
+        fail(`数组元素接收者成员补全缺 Inner 成员（got ${ccElemItems.slice(0, 12).join(",")}）`);
+    }
+    notes.push("completion 成员补全 OK（o.inner. / arr[0].）");
+
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 

@@ -368,11 +368,42 @@ function enclosingClassSymbol(symbols, position) {
  * 接收者类型来自 `--refs-json`（先把光标处的空成员名补成占位标识符，让表达式可解析） */
 async function memberCompletionItems(uri, doc, offset, position) {
     const before = doc.text.slice(0, offset);
-    const m = /([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z0-9_]*)$/.exec(before);
+    /* 接收者表达式：标识符链 + 可选下标（`a` / `this` / `a.b` / `arr[i]` / `a.b[0]`） */
+    const m = /((?:[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]\n]*\])?)(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]\n]*\])?)*)\s*\.\s*([A-Za-z0-9_]*)$/.exec(before);
     if (!m) return null;
-    const recv = m[1];
+    const recvExpr = m[1];
     const prefix = m[2];
-    const recvPos = offsetToPosition(doc.text, offset - m[0].length);
+    const recvStartOffset = offset - m[0].length;
+    /* 取接收者表达式最后一个分量的位置与「是否带下标」 */
+    const segs = [];
+    {
+        let i = 0;
+        while (i < recvExpr.length) {
+            while (i < recvExpr.length && /\s/.test(recvExpr[i])) i++;
+            const start = i;
+            while (i < recvExpr.length && /[A-Za-z0-9_]/.test(recvExpr[i])) i++;
+            if (i === start) break;
+            const name = recvExpr.slice(start, i);
+            let subscript = false;
+            while (i < recvExpr.length && /\s/.test(recvExpr[i])) i++;
+            if (recvExpr[i] === "[") {
+                let depth = 0;
+                while (i < recvExpr.length) {
+                    if (recvExpr[i] === "[") depth++;
+                    else if (recvExpr[i] === "]") { depth--; i++; if (depth === 0) break; continue; }
+                    i++;
+                }
+                subscript = true;
+            }
+            segs.push({ name, start, subscript });
+            while (i < recvExpr.length && /\s/.test(recvExpr[i])) i++;
+            if (recvExpr[i] === ".") i++;
+        }
+    }
+    if (!segs.length) return null;
+    const last = segs[segs.length - 1];
+    const recv = last.name;
+    const recvPos = offsetToPosition(doc.text, recvStartOffset + last.start);
     /* 光标处补占位成员名；若当前语句缺 `;`（行尾直接就是空成员）也补上，保证可解析 */
     let eol = doc.text.indexOf("\n", offset);
     if (eol < 0) eol = doc.text.length;
@@ -383,24 +414,33 @@ async function memberCompletionItems(uri, doc, offset, position) {
     if (recv === "this") {
         typeName = enclosingClassSymbol(symbols, position)?.name ?? "";
     } else {
+        /* 链尾是 `this` 的分量（如 `this.inner.`）：成员类型来自该字段的引用类型 */
+        const rawTypeFor = (refsRes) => {
+            if (!refsRes?.ok) return "";
+            const hit = refsRes.refs.find((r) => Number(r.line) === recvPos.line &&
+                Number(r.col) === recvPos.character && r.name === recv);
+            return hit?.type ? String(hit.type) : "";
+        };
         /* 两段式：先只编当前文件（常见情形：接收者类型就在本文件），
          * 找不到类型再带上随附 stdlib / 工作区库源码（慢，但只发生在跨库成员上） */
-        const findRecvType = (result) => {
-            if (!result?.ok) return "";
-            const hit = result.refs.find((r) => Number(r.line) === recvPos.line &&
-                Number(r.col) === recvPos.character && r.name === recv);
-            return hit?.type ? baseTypeName(hit.type) : "";
+        const typeFromRaw = (raw) => {
+            const t = String(raw ?? "").trim();
+            if (!t) return "";
+            if (last.subscript) return baseTypeName(t);            /* `arr[i].` / `a.b[0].`：元素类型 */
+            if (/\[|\*/.test(t)) return "";                        /* 数组/指针接收者（无下标）不提供成员 */
+            return baseTypeName(t);
         };
         try {
-            typeName = findRecvType(await compilerApi.runRefsJson(compilerPath, doc.filePath, patched, {
+            let raw = rawTypeFor(await compilerApi.runRefsJson(compilerPath, doc.filePath, patched, {
                 extraArgs: compilerArgs,
             }));
-            if (!typeName) {
-                typeName = findRecvType(await compilerApi.runRefsJson(compilerPath, doc.filePath, patched, {
+            if (!raw) {
+                raw = rawTypeFor(await compilerApi.runRefsJson(compilerPath, doc.filePath, patched, {
                     extraArgs: compilerArgs,
                     extraInputs: refsExtraInputs().filter((p) => p !== doc.filePath),
                 }));
             }
+            typeName = typeFromRaw(raw);
         } catch (err) {
             log("member completion refs failed:", err?.message ?? err);
         }
