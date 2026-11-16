@@ -923,6 +923,24 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
 
 /* `mortise run <入口.mor> [-- 程序参数...]`：fork 自身编译成临时 ELF → 执行 → 透传退出码 → 清理
  * 返回程序退出码（>128 表示被信号终止，128+signo，与 shell 惯例一致） */
+/* `mortise run` 的便利默认：本仓库布局下（`compiler/build/mortisec` → `stdlib/mortise/lang`）
+ * 自动追加 `--stdlib`，于是 `mortise run examples/wordcount.mortise -- file` 开箱可用
+ * 用户显式给了 `--stdlib` 时不再追加；找不到目录时保持原行为（让编译错误照常报出） */
+static void run_auto_stdlib(char *out, size_t n, const char *me)
+{
+    out[0] = '\0';
+    if (!me || !me[0]) return;
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", me);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return;
+    *slash = '\0';
+    int w = snprintf(out, n, "%s/../../stdlib/mortise/lang", dir);
+    if (w < 0 || (size_t)w >= n) { out[0] = '\0'; return; }
+    struct stat st;
+    if (stat(out, &st) != 0 || !S_ISDIR(st.st_mode)) out[0] = '\0';
+}
+
 static int cli_run(int argc, char **argv)
 {
     int sep = -1;
@@ -941,20 +959,31 @@ static int cli_run(int argc, char **argv)
     snprintf(elfpath, sizeof elfpath, "%s.elf", tmpl);
     unlink(tmpl);
 
-    char *cargv[160];
-    int cn = 0;
-    cargv[cn++] = argv[0];
-    cargv[cn++] = (char *)"--elf";
-    for (int i = 2; i < ncompile && cn < 150; i++) cargv[cn++] = argv[i];
-    cargv[cn++] = (char *)"-o";
-    cargv[cn++] = elfpath;
-    cargv[cn] = NULL;
-
     char me[4096];
     if (self_path(me, sizeof me, argv[0]) != 0) {
         fprintf(stderr, "error: cannot locate own executable for 'run'\n");
         return 2;
     }
+    char *cargv[160];
+    static char autostdlib[4096];
+    int cn = 0;
+    cargv[cn++] = argv[0];
+    cargv[cn++] = (char *)"--elf";
+    int user_stdlib = 0;
+    for (int i = 2; i < ncompile && cn < 148; i++) {
+        cargv[cn++] = argv[i];
+        if (strcmp(argv[i], "--stdlib") == 0) user_stdlib = 1;
+    }
+    if (!user_stdlib) {
+        run_auto_stdlib(autostdlib, sizeof autostdlib, me);
+        if (autostdlib[0]) {
+            cargv[cn++] = (char *)"--stdlib";
+            cargv[cn++] = autostdlib;
+        }
+    }
+    cargv[cn++] = (char *)"-o";
+    cargv[cn++] = elfpath;
+    cargv[cn] = NULL;
     pid_t pid = fork();
     if (pid == 0) { execv(me, cargv); _exit(127); }
     if (pid < 0) { fprintf(stderr, "error: fork failed for 'run'\n"); return 2; }

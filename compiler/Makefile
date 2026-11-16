@@ -1231,6 +1231,11 @@ test-cli: $(BIN)
 	  { [ "$$rrun" = "1" ] && echo "$$outrun" | grep -q "run ok" ; } \
 	    && echo "PASS(cli): mortise run 编译并执行（输出 + 退出码透传）" \
 	    || { echo "FAIL(cli): mortise run exit $$rrun / 输出 '$$outrun'"; fail=1; }; \
+	  mkdir -p build/run; printf 'x y\nz\n' > build/run/in.txt; \
+	  rstdout=$$($(BIN) run ../examples/wordcount.mortise -- build/run/in.txt 2>&1); rstdrc=$$?; \
+	  { [ "$$rstdrc" = "0" ] && [ "$$rstdout" = "2 lines, 3 words, 6 bytes" ]; } \
+	    && echo "PASS(cli): mortise run 自动找到随附标准库（无需 --stdlib）" \
+	    || { echo "FAIL(cli): mortise run 自动 --stdlib exit $$rstdrc / 输出 '$$rstdout'"; fail=1; }; \
 	  $(BIN) run build/run/app.mortise -- a b c >/dev/null 2>&1; rrun2=$$?; \
 	  [ "$$rrun2" = "4" ] && echo "PASS(cli): mortise run -- 程序参数透传（argv 4 项）" \
 	    || { echo "FAIL(cli): mortise run -- 参数透传 exit $$rrun2（期望 4）"; fail=1; }; \
