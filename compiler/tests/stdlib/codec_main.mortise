@@ -1,0 +1,98 @@
+/* mortise.lang.codec：十六进制 / Base64 编解码（RFC 4648 标准字母表） */
+package demo.codec;
+
+import mortise.lang.codec::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool prefixEq(char[] got, s32 gn, char[] want) {
+    s32 wn = lengthOf(want);
+    if (gn != wn) return false;
+    s32 i = 0;
+    while (i < gn) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+bool bytesEq(char[] got, s32 gn, char[] want) {
+    s32 wn = lengthOf(want);
+    if (gn != wn) return false;
+    s32 i = 0;
+    while (i < gn) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    /* 注：codec 的长度一律取**数组视图长度**（[base-8] 头）——编码输出缓冲要按需开，
+     * 解码输入要用长度精确的视图（字面量或精确长度数组） */
+
+    /* hex 往返：Hi → 4869 → Hi */
+    char[] enc4 = new char[4];
+    s32 n = hexEncode("Hi", enc4);
+    if (!prefixEq(enc4, n, "4869")) return 1;
+    char[] dec2 = new char[2];
+    n = hexDecode(enc4, dec2);
+    if (!bytesEq(dec2, n, "Hi")) return 2;
+
+    /* 大写十六进制解码 */
+    char[] out = new char[16];
+    n = hexDecode("4A6F", out);
+    if (!bytesEq(out, n, "Jo")) return 3;
+
+    /* 二进制字节（0x00 / 0xFE / 0xFF） */
+    char[] raw = new char[4];
+    raw[0] = (char)0;
+    raw[1] = (char)1;
+    raw[2] = (char)254;
+    raw[3] = (char)255;
+    char[] enc8 = new char[8];
+    n = hexEncode(raw, enc8);
+    if (!prefixEq(enc8, n, "0001feff")) return 4;
+    char[] back = new char[4];
+    n = hexDecode(enc8, back);
+    if (!bytesEq(back, n, raw)) return 5;
+
+    /* 非法输入 / 缓冲不足 / isHex */
+    if (hexDecode("4", out) != -1) return 6;
+    if (hexDecode("4G", out) != -1) return 7;
+    if (hexEncode("Hi", "12") != -1) return 8;
+    if (hexDecode("4869", new char[1]) != -1) return 9;
+    if (!isHex("deadBEEF") || isHex("deadBEEG")) return 10;
+
+    /* base64 编码（RFC 4648 测试向量） */
+    char[] b0 = new char[1];
+    if (base64Encode("", b0) != 0) return 11;
+    char[] b4 = new char[4];
+    n = base64Encode("f", b4);
+    if (!prefixEq(b4, n, "Zg==")) return 12;
+    n = base64Encode("fo", b4);
+    if (!prefixEq(b4, n, "Zm8=")) return 13;
+    n = base64Encode("foo", b4);
+    if (!prefixEq(b4, n, "Zm9v")) return 14;
+    char[] b8 = new char[8];
+    n = base64Encode("foob", b8);
+    if (!prefixEq(b8, n, "Zm9vYg==")) return 15;
+    n = base64Encode("fooba", b8);
+    if (!prefixEq(b8, n, "Zm9vYmE=")) return 16;
+    n = base64Encode("foobar", b8);
+    if (!prefixEq(b8, n, "Zm9vYmFy")) return 17;
+
+    /* 解码往返 */
+    n = base64Decode("Zm9vYmFy", out);
+    if (!bytesEq(out, n, "foobar")) return 18;
+    n = base64Decode("Zg==", dec2);
+    if (!bytesEq(dec2, n, "f")) return 19;
+    n = base64Decode("Zm8=", dec2);
+    if (!bytesEq(dec2, n, "fo")) return 20;
+
+    /* 非法 base64 / 缓冲不足 */
+    if (base64Decode("Zg", out) != -1) return 21;
+    if (base64Decode("Z!==", out) != -1) return 22;
+    if (base64Decode("Zg==Zg==", out) != -1) return 23;
+    if (base64Encode("foobar", "1234") != -1) return 24;
+    if (base64Decode("Zm9vYmFy", new char[2]) != -1) return 25;
+    return 0;
+}

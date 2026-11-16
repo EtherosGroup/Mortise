@@ -12,6 +12,7 @@
 const STDLIB_NAMESPACES = [
     "mortise.lang.bits",
     "mortise.lang.buffer",
+    "mortise.lang.codec",
     "mortise.lang.csv",
     "mortise.lang.deque",
     "mortise.lang.fmt",
