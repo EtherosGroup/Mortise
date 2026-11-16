@@ -1685,6 +1685,26 @@ static const char *member_typo_hint(struct mc_sema *s, struct mc_class *cls, con
     return buf;
 }
 
+/* 枚举常量拼写建议（沿 extends 链，编辑距离 ≤2） */
+static const char *enum_const_typo_hint(struct mc_sema *s, struct mc_class *ec, const char *name)
+{
+    static char buf[256];
+    if (!ec || !name || strlen(name) < 2) return "";
+    const char *best = NULL;
+    int bestd = 3;
+    for (struct mc_class *c = ec; c; c = class_parent(s, c))
+        for (const struct mc_node *m = c->members; m; m = m->next) {
+            if (m->kind != MCN_ENUM_CONST) continue;
+            const char *cn = ((const struct mc_enum_const *)m)->name;
+            if (!cn || strcmp(cn, name) == 0) continue;
+            int d = edit_distance_capped(name, cn, 2);
+            if (d < bestd) { bestd = d; best = cn; }
+        }
+    if (!best || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '%s'?)", best);
+    return buf;
+}
+
 /* 命名空间成员拼写建议（import 成员名，编辑距离 ≤2） */
 static const char *ns_member_typo_hint(struct mc_sema *s, const char *ns, const char *name)
 {
@@ -2955,7 +2975,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                 if (ec) {
                     struct mc_enum_const *kc = find_enum_const_owner(s, ec, m->name, NULL);
                     if (!kc) {
-                        sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec->name, m->name);
+                        sema_err(s, n->loc, "enum '%s' has no constant '%s'%s", ec->name, m->name,
+                                 enum_const_typo_hint(s, ec, m->name));
                         return NULL;
                     }
                     kc->used = 1;
@@ -4159,7 +4180,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 if (ec2) {
                     struct mc_enum_const *kc2 = find_enum_const_owner(s, ec2, m->name, NULL);
                     if (!kc2) {
-                        sema_err(s, n->loc, "enum '%s' has no constant '%s'", ec2->name, m->name);
+                        sema_err(s, n->loc, "enum '%s' has no constant '%s'%s", ec2->name, m->name,
+                                 enum_const_typo_hint(s, ec2, m->name));
                         return NULL;
                     }
                     kc2->used = 1;
@@ -6003,6 +6025,36 @@ static struct mc_param *annot_param(struct mc_sema *s, const struct mc_annot_dec
     return NULL;
 }
 
+/* 注解参数名拼写建议（含 extends 链，编辑距离 ≤2） */
+static const char *annot_param_typo_hint(struct mc_sema *s, const struct mc_annot_decl *ad, const char *name,
+                                         int depth)
+{
+    static char buf[256];
+    if (!ad || !name || strlen(name) < 3 || depth > 8) return "";
+    const char *best = NULL;
+    int bestd = 3;
+    for (const struct mc_node *p = ad->params; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (!pa->name || strcmp(pa->name, name) == 0) continue;
+        int d = edit_distance_capped(name, pa->name, 2);
+        if (d < bestd) { bestd = d; best = pa->name; }
+    }
+    for (int i = 0; i < ad->nextends; i++) {
+        struct mc_sym *y = find_annotation_any(s, ad->extends[i]);
+        struct mc_annot_decl *pd = (y && y->kind == SYM_ANNOT) ? (struct mc_annot_decl *)y->node : NULL;
+        if (!pd) continue;
+        for (const struct mc_node *p = pd->params; p; p = p->next) {
+            const struct mc_param *pa = (const struct mc_param *)p;
+            if (!pa->name || strcmp(pa->name, name) == 0) continue;
+            int d = edit_distance_capped(name, pa->name, 2);
+            if (d < bestd) { bestd = d; best = pa->name; }
+        }
+    }
+    if (!best || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '%s'?)", best);
+    return buf;
+}
+
 /* 注解使用点的参数校验（规范 15.1.2）：命名实参必须匹配声明（含继承）的参数，
  * 参数类型要相容；没有默认值的参数必须给出 */
 /* 继承链上「没有默认值的参数必须给值」：父注解（含跨库 `aext`）声明的参数同样适用；
@@ -6056,7 +6108,8 @@ static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, 
         }
         struct mc_param *pa = pname ? annot_param(s, ad, pname, 0) : NULL;
         if (pname && !pa) {
-            sema_err(s, a->loc, "annotation '@%s' has no parameter '%s'", au->name, pname);
+            sema_err(s, a->loc, "annotation '@%s' has no parameter '%s'%s", au->name, pname,
+                     annot_param_typo_hint(s, ad, pname, 0));
             continue;
         }
         if (!pname && (ad->params || ad->nextends)) {

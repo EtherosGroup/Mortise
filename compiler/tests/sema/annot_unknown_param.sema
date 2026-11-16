@@ -1,3 +1,3 @@
-sema error: line 2 col 13: annotation '@Author' has no parameter 'nope'
+sema error: line 2 col 13: annotation '@Author' has no parameter 'nope' (did you mean 'name'?)
 sema error: line 2 col 0: annotation '@Author' parameter 'name' has no default and is missing
 semantic check failed: 2 error(s)

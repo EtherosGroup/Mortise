@@ -1,0 +1,3 @@
+sema error: line 4 col 17: enum 'Color' has no constant 'Grene' (did you mean 'Green'?)
+sema error: line 7 col 13: enum 'Color' has no constant 'Bluee' (did you mean 'Blue'?)
+semantic check failed: 2 error(s)
