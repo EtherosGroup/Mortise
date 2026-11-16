@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1500 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1502 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -464,7 +464,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
 | `test-stdlib` | 标准库消费（`stdlib/mortise/lang/*` 由 import 自动发现） |
-| `test-examples` | `examples/*.mortise` 集成示例（wordcount：fs 读文件 + os 取 argv + io 输出；grep：fs + strings 按行匹配；断言输出/命中退出码/缺参数退出码） |
+| `test-examples` | `examples/*.mortise` 集成示例（wordcount：fs 读文件 + os 取 argv + io 输出；grep：fs + strings 按行匹配；jsoncfg：fs + json 读配置；断言输出/命中退出码/缺参数退出码；构建用 `--stdlib`） |
 | `test-stdlib-warnings` | 标准库自身零告警（`--check --warnings` 跑 `stdlib/mortise/lang/*.mortise`，任何 `warning:` 即失败） |
 | `test-bounds` | 数组越界检查（`--bounds-check`，两条路径） |
 | `test-lib` | 库单元回归（`--obj` 出 ET_REL + `.mortise` 元数据段；两条路径链接后运行） |

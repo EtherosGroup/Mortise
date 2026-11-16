@@ -130,9 +130,19 @@ test-examples: $(BIN)
 	  ./build/examples/grep.elf zzz build/examples/grep.txt >/dev/null 2>&1; gmiss=$$?; \
 	  [ "$$gmiss" = "1" ] && echo "PASS(examples): grep 未命中 exit 1" \
 	    || { echo "FAIL(examples): grep 未命中 exit $$gmiss（期望 1）"; fail=1; }; \
-	  wout=$$($(BIN) --check --warnings ../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/os.mortise \
-	         ../stdlib/mortise/lang/io.mortise ../stdlib/mortise/lang/strings.mortise ../examples/wordcount.mortise \
-	         ../examples/grep.mortise 2>&1 | grep "^warning:"); \
+	  printf '{"name":"mortise","port":8080,"debug":true}\n' > build/examples/conf.json; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/jsoncfg.mortise -o build/examples/jsoncfg.elf \
+	    || { echo "FAIL(examples): jsoncfg 构建失败（--stdlib）"; fail=1; }; \
+	  chmod +x build/examples/jsoncfg.elf 2>/dev/null; \
+	  jout=$$(./build/examples/jsoncfg.elf build/examples/conf.json 2>&1); jrc=$$?; \
+	  { [ "$$jrc" = "0" ] && [ "$$jout" = "mortise 8080 true" ]; } \
+	    && echo "PASS(examples): jsoncfg 读 JSON 配置（fs + json + io）" \
+	    || { echo "FAIL(examples): jsoncfg exit $$jrc / 输出 '$$jout'"; fail=1; }; \
+	  ./build/examples/jsoncfg.elf >/dev/null 2>&1; jusage=$$?; \
+	  [ "$$jusage" = "2" ] && echo "PASS(examples): jsoncfg 缺参数 exit 2" \
+	    || { echo "FAIL(examples): jsoncfg 缺参数 exit $$jusage（期望 2）"; fail=1; }; \
+	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
