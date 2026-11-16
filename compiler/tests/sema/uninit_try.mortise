@@ -32,4 +32,24 @@ s32 badCatchEmpty() {
     return v;                 /* 错误：catch 落地但未赋值 */
 }
 
-s32 main() { return okBoth() + okCatchReturn() + okTryThrow() + okFinally(); }
+s32 okMulti() {
+    s32 v;
+    try { v = 1; } catch (E e) { v = 2; } catch (...) { v = 3; }
+    return v;                 /* 两个 handler 都赋值 */
+}
+
+s32 badMulti() {
+    s32 v;
+    try { v = 1; } catch (E e) { v = 2; } catch (...) { }
+    return v;                 /* 错误：catch(...) 未赋值 */
+}
+
+s32 okNested() {
+    s32 v;
+    try {
+        try { v = 1; } catch (E e) { v = 2; }
+    } catch (...) { v = 3; }
+    return v;
+}
+
+s32 main() { return okBoth() + okCatchReturn() + okTryThrow() + okFinally() + okMulti() + okNested(); }
