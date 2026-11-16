@@ -1,0 +1,29 @@
+/* mortise.lang.fmt：parseF64 十进制浮点解析（两条代码路径） */
+package demo.fmt3;
+
+import mortise.lang.fmt::*;
+
+bool nearEq(f64 a, f64 b) {
+    f64 d = a - b;
+    if (d < 0.0) d = 0.0 - d;
+    return d < 0.000000001;
+}
+
+s32 main() {
+    if (parseF64("3.5") != 3.5) return 1;
+    if (parseF64("-0.25") != -0.25) return 2;
+    if (parseF64("+4.5") != 4.5) return 3;
+    if (parseF64("42") != 42.0) return 4;
+    if (parseF64("  7") != 7.0) return 5;
+    if (parseF64("1e3") != 1000.0) return 6;
+    if (parseF64("1E-2") != 0.01) return 7;
+    if (!nearEq(parseF64("2.5e-2"), 0.025)) return 8;
+    if (!nearEq(parseF64("0.1"), 0.1)) return 9;
+    if (parseF64("") != 0.0) return 10;
+    if (parseF64("abc") != 0.0) return 11;
+    if (parseF64("-") != 0.0) return 12;
+    if (parseF64(".") != 0.0) return 13;
+    if (parseF64("1e") != 1.0) return 14;          /* 指数缺数字：按无指数处理 */
+    if (!(parseF64("999999999999999999999") > 0.0)) return 15;
+    return 0;
+}

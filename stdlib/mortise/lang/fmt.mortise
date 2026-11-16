@@ -186,3 +186,59 @@ public s32 formatF64(f64 v, s32 decimals, char[] out) {
     }
     return w;
 }
+
+/* 十进制浮点解析：跳过前导空白，可选 +/-，`整数[.小数][e[+/-]指数]`；
+ * 非法/空输入返回 0.0（与 parseInt 的宽松策略一致）。指数范围夹到 ±400 */
+public f64 parseF64(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    s32 i = 0;
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i = i + 1;
+    bool neg = false;
+    if (i < n && (s[i] == '-' || s[i] == '+')) {
+        if (s[i] == '-') neg = true;
+        i = i + 1;
+    }
+    f64 v = 0.0;
+    bool any = false;
+    while (i < n && s[i] >= '0' && s[i] <= '9') {
+        v = v * 10.0 + (f64)(s[i] - '0');
+        i = i + 1;
+        any = true;
+    }
+    if (i < n && s[i] == '.') {
+        i = i + 1;
+        f64 scale = 0.1;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            v = v + (f64)(s[i] - '0') * scale;
+            scale = scale * 0.1;
+            i = i + 1;
+            any = true;
+        }
+    }
+    if (!any) return 0.0;
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        i = i + 1;
+        bool eneg = false;
+        if (i < n && (s[i] == '-' || s[i] == '+')) {
+            if (s[i] == '-') eneg = true;
+            i = i + 1;
+        }
+        s32 ex = 0;
+        bool eany = false;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            ex = ex * 10 + (s[i] - '0');
+            i = i + 1;
+            eany = true;
+        }
+        if (eany) {
+            if (ex > 400) ex = 400;
+            if (eneg) {
+                while (ex > 0) { v = v / 10.0; ex = ex - 1; }
+            } else {
+                while (ex > 0) { v = v * 10.0; ex = ex - 1; }
+            }
+        }
+    }
+    return neg ? 0.0 - v : v;
+}
