@@ -1311,6 +1311,14 @@ test-cli: $(BIN)
 	  $(BIN) --obj --nil-check build/nil/lib.mortise -o build/nil/lib.o 2>/dev/null \
 	    && echo "PASS(cli): --nil-check 库单元不发射 __nil_fail（--obj 可构建）" \
 	    || { echo "FAIL(cli): --nil-check 库单元构建失败"; fail=1; }; \
+	# ---- 无副作用的表达式语句（--warnings，第 756 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package wn;\ns32 g() { return 1; }\ns32 main() { s32 x = 1; x + 1; x; x++; g(); s32[] a = new s32[2]; a[0] = 2; a[0]; return x; }\n' > build/warn/noeffect.mortise; \
+	  outne=$$($(BIN) --check --warnings build/warn/noeffect.mortise 2>&1); \
+	  if [ "$$(echo "$$outne" | grep -c 'expression statement has no effect')" = "3" ] \
+	     && [ "$$(echo "$$outne" | grep -c 'warning:')" = "3" ]; then \
+	    echo "PASS(cli): --warnings 报无副作用表达式语句（x++ / 调用 / 赋值不误报）"; \
+	  else echo "FAIL(cli): 无副作用表达式语句警告不符"; echo "$$outne" | head -8; fail=1; fi; \
 	# ---- 自赋值 / 恒定条件（--warnings，第 755 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package ws;\ns32 main() { s32 x = 1; x = x; x = x + 1; s32 n = 0; if (true) n = n + 1; if (false) n = n + 2; while (false) { n = n + 4; } while (true) { n = n + 8; break; } return n + x; }\n' > build/warn/selfassign.mortise; \

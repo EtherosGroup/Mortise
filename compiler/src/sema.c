@@ -5329,6 +5329,27 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_EXPR_STMT: {
             struct mc_stmtexpr *e = (struct mc_stmtexpr *)n;
+            /* --warnings：**没有副作用**的表达式语句（`x + 1;` / `flag;` / `a.b;`）几乎总是笔误
+             * （想写赋值/调用却漏了）。调用/new/赋值/自增自减视为有副作用，不告警 */
+            if (g_warnings && e->expr) {
+                int no_effect = 0;
+                switch (e->expr->kind) {
+                    case MCN_INT_LIT: case MCN_FLOAT_LIT: case MCN_CHAR_LIT:
+                    case MCN_STRING_LIT: case MCN_BOOL_LIT:
+                    case MCN_IDENT: case MCN_BINARY: case MCN_TERNARY:
+                    case MCN_CAST: case MCN_MEMBER: case MCN_INDEX: case MCN_THIS:
+                        no_effect = 1;
+                        break;
+                    case MCN_UNARY: case MCN_POSTFIX: {
+                        /* 自增/自减有副作用；其余一元运算（负号、取反、!）没有 */
+                        const struct mc_unary *u = (const struct mc_unary *)e->expr;
+                        if (u->op != OP_INC && u->op != OP_DEC) no_effect = 1;
+                        break;
+                    }
+                    default: break;
+                }
+                if (no_effect) sema_warn(s, e->expr->loc, "expression statement has no effect");
+            }
             check_expr(s, e->expr);
             break;
         }
