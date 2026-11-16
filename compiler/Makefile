@@ -1311,6 +1311,16 @@ test-cli: $(BIN)
 	  $(BIN) --obj --nil-check build/nil/lib.mortise -o build/nil/lib.o 2>/dev/null \
 	    && echo "PASS(cli): --nil-check 库单元不发射 __nil_fail（--obj 可构建）" \
 	    || { echo "FAIL(cli): --nil-check 库单元构建失败"; fail=1; }; \
+	# ---- 常量超出类型范围的比较（--warnings，第 754 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package wc;\ns32 main() { u8 b = 1; s8 c = -1; s32 n = 0; if (b == 300) n = n + 1; if (b < 300) n = n + 2; if (300 > b) n = n + 4; if (c < -200) n = n + 8; if (b < 200) n = n + 16; if (c > -100) n = n + 32; return n; }\n' > build/warn/cmpw.mortise; \
+	  outcw=$$($(BIN) --check --warnings build/warn/cmpw.mortise 2>&1); \
+	  if echo "$$outcw" | grep -q "comparison is always false: constant 300 is outside the range of 'u8'" \
+	     && echo "$$outcw" | grep -q "comparison is always true: constant 300 is outside the range of 'u8'" \
+	     && echo "$$outcw" | grep -q "comparison is always false: constant -200 is outside the range of 's8'" \
+	     && [ "$$(echo "$$outcw" | grep -c 'comparison is always')" = "4" ]; then \
+	    echo "PASS(cli): --warnings 报「常量超出类型范围」的恒真/恒假比较（正常比较不误报）"; \
+	  else echo "FAIL(cli): 比较范围警告不符"; echo "$$outcw" | head -8; fail=1; fi; \
 	# ---- 未使用的文件局部/private 类（--warnings，第 734 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package wu;\nclass NeverUsed { public s32 v; }\nenum UnusedEnum { A, B }\ninterface UnusedIface { s32 m(); }\nclass Used { public s32 v; }\ns32 main() { Used u = new Used(); return u.v; }\n' > build/warn/unusedcls.mortise; \

@@ -4083,6 +4083,36 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     if (!is_bool_type(r)) sema_err(s, b->r->loc, "logical operand must be bool");
                     return mk_primary("bool");
                 case OP_EQ: case OP_NEQ: case OP_LT: case OP_GT: case OP_LE: case OP_GE:
+                    /* --warnings：常量超出另一操作数类型范围 ⇒ 比较结果恒真/恒假
+                     * （`u8 b; b == 300`、`s8 c; c < -200` 之类几乎总是笔误） */
+                    if (g_warnings) {
+                        long long lit = 0, lo = 0, hi = 0;
+                        const struct mc_type *tint = NULL;
+                        int lit_left = 0;
+                        if (const_int_value(b->r, &lit) && l->tkind == MT_PRIMARY && l->name &&
+                            int_type_bounds(l->name, &lo, &hi)) {
+                            tint = l;
+                        } else if (const_int_value(b->l, &lit) && r->tkind == MT_PRIMARY && r->name &&
+                                   int_type_bounds(r->name, &lo, &hi)) {
+                            tint = r;
+                            lit_left = 1;
+                        }
+                        if (tint && (lit < lo || lit > hi)) {
+                            /* 恒真/恒假判定（`lit` 与范围的关系 + 比较方向） */
+                            int always_true = -1;   /* -1 = 恒假，1 = 恒真，0 = 不确定（不告警） */
+                            int lit_high = lit > hi;
+                            if (b->op == OP_EQ) always_true = 0;
+                            else if (b->op == OP_NEQ) always_true = 1;
+                            else if (b->op == OP_LT || b->op == OP_LE)
+                                always_true = lit_left ? !lit_high : lit_high;
+                            else if (b->op == OP_GT || b->op == OP_GE)
+                                always_true = lit_left ? lit_high : !lit_high;
+                            if (always_true >= 0)
+                                sema_warn(s, n->loc,
+                                          "comparison is always %s: constant %lld is outside the range of '%s'",
+                                          always_true ? "true" : "false", lit, tint->name);
+                        }
+                    }
                     return mk_primary("bool");   /* 比较：混合有符号/无符号按 C 语义（文档 675 行） */
                 default: break;
             }
