@@ -194,3 +194,61 @@ public f64 powFF64(f64 base, f64 y) {
     if (y == 0.0) return 1.0;
     return expF64(y * logF64(base));
 }
+
+/* atan：|x|>1 → atan(x)=π/2-atan(1/x)；再做两次半角缩减（t = x/(1+√(1+x²))）后 12 项级数 */
+public f64 atanF64(f64 x) {
+    bool neg = x < 0.0;
+    f64 v = neg ? 0.0 - x : x;
+    bool inv = v > 1.0;
+    if (inv) v = 1.0 / v;
+    v = v / (1.0 + sqrtF64(1.0 + v * v));
+    v = v / (1.0 + sqrtF64(1.0 + v * v));
+    f64 v2 = v * v;
+    f64 term = v;
+    f64 sum = v;
+    s32 k = 1;
+    while (k <= 12) {
+        term = 0.0 - term * v2;
+        sum = sum + term / (f64)(2 * k + 1);
+        k = k + 1;
+    }
+    f64 r = 4.0 * sum;
+    if (inv) r = 1.5707963267948966 - r;
+    if (neg) r = 0.0 - r;
+    return r;
+}
+
+/* atan2(y, x)：按象限选择；x==0 且 y==0 时返回 0 */
+public f64 atan2F64(f64 y, f64 x) {
+    f64 pi = 3.141592653589793;
+    if (x > 0.0) return atanF64(y / x);
+    if (x < 0.0) {
+        if (y >= 0.0) return atanF64(y / x) + pi;
+        return atanF64(y / x) - pi;
+    }
+    if (y > 0.0) return pi / 2.0;
+    if (y < 0.0) return 0.0 - pi / 2.0;
+    return 0.0;
+}
+
+/* asin / acos（|x|>1 时按 IEEE 传播 → 返回 0 由调用方判 |x|） */
+public f64 asinF64(f64 x) {
+    if (x > 1.0 || x < -1.0) return 0.0;
+    return atanF64(x / sqrtF64(1.0 - x * x));
+}
+
+public f64 acosF64(f64 x) {
+    if (x > 1.0 || x < -1.0) return 0.0;
+    return 1.5707963267948966 - asinF64(x);
+}
+
+/* hypot：√(a²+b²)，先按较大者归一化避免中间溢出 */
+public f64 hypotF64(f64 a, f64 b) {
+    f64 aa = a < 0.0 ? 0.0 - a : a;
+    f64 bb = b < 0.0 ? 0.0 - b : b;
+    f64 m = aa > bb ? aa : bb;
+    if (m == 0.0) return 0.0;
+    f64 na = aa / m;
+    f64 nb = bb / m;
+    return m * sqrtF64(na * na + nb * nb);
+}
