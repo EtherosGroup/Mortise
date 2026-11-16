@@ -136,6 +136,22 @@ public class IntHashSet {
         return false;
     }
 
+    /* 迭代：从槽位 start（含）起找下一个已用槽位，返回槽号；没有返回 -1
+     * 用法：`s32 i = nextFilled(0); while (i >= 0) { s32 k = keyAt(i); …; i = nextFilled(i + 1); }`
+     * 先收集再修改可以，但**遍历中途 remove 当前元素**会让后续 nextFilled 跳过墓碑（tags==2），行为安全 */
+    public s32 nextFilled(s32 start) {
+        s32 i = start;
+        if (i < 0) i = 0;
+        while (i < this.cap) {
+            if (this.tags[i] == 1) return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /* 槽位上的键（前置条件：slot 来自 nextFilled） */
+    public s32 keyAt(s32 slot) { return this.keys[slot]; }
+
     public void clear() {
         s32 i = 0;
         while (i < this.cap) {

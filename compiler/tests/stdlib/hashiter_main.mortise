@@ -1,0 +1,60 @@
+/* mortise.lang.hashset / hashmap：迭代（nextFilled + keyAt/valueAt） */
+package demo.hashiter;
+
+import mortise.lang.hashset::*;
+import mortise.lang.hashmap::*;
+
+s32 main() {
+    IntHashSet s = new IntHashSet(8);
+    s.add(10); s.add(20); s.add(30); s.add(40);
+    if (s.size() != 4) return 1;
+    s32 sum = 0;
+    s32 n = 0;
+    s32 i = s.nextFilled(0);
+    while (i >= 0) {
+        sum = sum + s.keyAt(i);
+        n = n + 1;
+        i = s.nextFilled(i + 1);
+    }
+    if (n != 4 || sum != 100) return 2;
+
+    /* 删除后迭代跳过墓碑 */
+    if (!s.remove(20)) return 3;
+    s32 n2 = 0;
+    s32 sum2 = 0;
+    i = s.nextFilled(0);
+    while (i >= 0) {
+        s32 k = s.keyAt(i);
+        if (k == 20) return 4;
+        sum2 = sum2 + k;
+        n2 = n2 + 1;
+        i = s.nextFilled(i + 1);
+    }
+    if (n2 != 3 || sum2 != 80) return 5;
+
+    /* 空集合 */
+    IntHashSet empty = new IntHashSet(4);
+    if (empty.nextFilled(0) != -1) return 6;
+
+    IntHashMap m = new IntHashMap(8);
+    m.put(1, 100); m.put(2, 200); m.put(3, 300);
+    s32 n3 = 0;
+    s32 vs = 0;
+    i = m.nextFilled(0);
+    while (i >= 0) {
+        s32 k = m.keyAt(i);
+        s32 v = m.valueAt(i);
+        if (k < 1 || k > 3) return 7;
+        if (v != k * 100) return 8;
+        vs = vs + v;
+        n3 = n3 + 1;
+        i = m.nextFilled(i + 1);
+    }
+    if (n3 != 3 || vs != 600) return 9;
+    if (!m.remove(2)) return 10;
+    s32 n4 = 0;
+    i = m.nextFilled(0);
+    while (i >= 0) { n4 = n4 + 1; i = m.nextFilled(i + 1); }
+    if (n4 != 2) return 11;
+    return 0;
+}
