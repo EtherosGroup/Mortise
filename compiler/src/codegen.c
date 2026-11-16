@@ -4517,6 +4517,29 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    syscall\n");
                     break;
                 }
+                /* 文件原语：open(2) / close(3) */
+                if (bm->symname && strcmp(bm->symname, "__sys_open") == 0) {
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    int poff = alloc_anon(f, 8);
+                    gen_expr(b, f, a1);                          /* path 基址 → rax */
+                    bfmt(b, "    mov [rbp%+d], rax\n", poff);
+                    gen_int_expr(b, f, a2, 4);                   /* flags → eax */
+                    braw(b, "    mov esi, eax\n");
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", poff);
+                    braw(b, "    mov edx, 420\n");                 /* mode 0644：O_CREAT 时生效（0 会建出 000 文件） */
+                    braw(b, "    mov eax, 2\n");
+                    braw(b, "    syscall\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_close") == 0) {
+                    struct mc_node *a1 = c->args;
+                    gen_int_expr(b, f, a1, 4);
+                    braw(b, "    mov edi, eax\n");
+                    braw(b, "    mov eax, 3\n");
+                    braw(b, "    syscall\n");
+                    break;
+                }
                 /* Linux 宿主调试原语：getpid(39) / clock_gettime(228) / nanosleep(35) */
                 if (bm->symname && strcmp(bm->symname, "__sys_getpid") == 0) {
                     braw(b, "    mov eax, 39\n");

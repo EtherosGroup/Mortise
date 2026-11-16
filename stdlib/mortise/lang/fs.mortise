@@ -1,0 +1,100 @@
+/*
+ * mortise.lang.fs —— Linux 宿主文件读写（实现扩展；规范未定义该库）
+ *
+ * 包装编译器内建 `sys::open` / `sys::close` + `sys::read` / `sys::write`（Linux 系统调用）
+ * 仅用于 `--elf`/`--emit` 在 Linux 宿主上的调试与工具程序；Tenon 目标由平台库替换实现
+ * 路径参数是普通 `char[]`（不求 NUL 结尾）：内部复制并补 `'\0'` 后再 `sys::open`
+ */
+
+package mortise.lang;
+
+library namespace fs;
+
+/* Linux open(2) 标志位（x86_64） */
+public s32 O_RDONLY() { return 0; }
+public s32 O_WRONLY() { return 1; }
+public s32 O_RDWR() { return 2; }
+public s32 O_CREAT() { return 64; }
+public s32 O_TRUNC() { return 512; }
+public s32 O_APPEND() { return 1024; }
+
+/* 复制路径并补 '\0'（返回堆数组，所有权交给调用方） */
+private char[] cpath(char[] path) {
+    s32 n = 0;
+    foreach (char c in path) { n = n + 1; }
+    char[] out = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { out[i] = path[i]; i = i + 1; }
+    out[n] = '\0';
+    return out;
+}
+
+/* 打开文件：成功返回 fd（>=0），失败返回负的 -errno */
+public s32 openRead(char[] path) {
+    char[] p = cpath(path);
+    return sys::open(p, 0);
+}
+
+public s32 openWrite(char[] path) {
+    char[] p = cpath(path);
+    return sys::open(p, 1 | 64 | 512);      /* O_WRONLY | O_CREAT | O_TRUNC */
+}
+
+public s32 openAppend(char[] path) {
+    char[] p = cpath(path);
+    return sys::open(p, 1 | 64 | 1024);     /* O_WRONLY | O_CREAT | O_APPEND */
+}
+
+public s32 close(s32 fd) { return sys::close(fd); }
+
+/* 从 fd 读最多 buf 长度字节，返回读到的字节数（0=EOF，<0 错误） */
+public ssize readInto(s32 fd, char[] buf) { return sys::read(fd, buf); }
+
+/* 把整个 buf 写入 fd（循环处理部分写），返回写入字节数或 -1 */
+public ssize writeAll(s32 fd, char[] buf) {
+    s32 n = 0;
+    foreach (char c in buf) { n = n + 1; }
+    char[] tmp = new char[n];
+    s32 i = 0;
+    while (i < n) { tmp[i] = buf[i]; i = i + 1; }
+    ssize total = 0;
+    while (total < n) {
+        ssize w = sys::write(fd, tmp, n - (s32)total);
+        if (w <= 0) return -1;
+        total = total + w;
+        /* 已写出的部分从下一轮起点去掉：用新数组视图（简单起见重新复制剩余） */
+        s32 left = n - (s32)total;
+        if (left <= 0) break;
+        char[] rest = new char[left];
+        s32 k = 0;
+        while (k < left) { rest[k] = tmp[(s32)total + k]; k = k + 1; }
+        tmp = rest;
+    }
+    return total;
+}
+
+/* 读文件到调用方缓冲区，返回读到的字节数（-1 = 打不开） */
+public ssize readFileInto(char[] path, char[] buf) {
+    s32 fd = openRead(path);
+    if (fd < 0) return -1;
+    ssize n = sys::read(fd, buf);
+    sys::close(fd);
+    return n;
+}
+
+/* 写整个缓冲区到文件（覆盖），成功返回写入字节数，失败 -1 */
+public ssize writeFile(char[] path, char[] data) {
+    s32 fd = openWrite(path);
+    if (fd < 0) return -1;
+    ssize n = writeAll(fd, data);
+    sys::close(fd);
+    return n;
+}
+
+/* 文件是否存在且可读 */
+public bool exists(char[] path) {
+    s32 fd = openRead(path);
+    if (fd < 0) return false;
+    sys::close(fd);
+    return true;
+}

@@ -1,0 +1,54 @@
+/* mortise.lang.fs：Linux 宿主文件读写（两条代码路径） */
+package demo.fs;
+
+import mortise.lang.fs::*;
+
+bool eq(char[] a, char[] b) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] path = "build/fs_test.txt";
+    if (exists(path)) {
+        /* 上一次运行残留：先覆盖写，避免读取旧内容影响断言 */
+    }
+    ssize w = writeFile(path, "hello fs\n");
+    if (w != 9) return 1;
+    if (!exists(path)) return 2;
+
+    char[] buf = new char[64];
+    ssize n = readFileInto(path, buf);
+    if (n != 9) return 3;
+    char[] view = new char[n];
+    s32 i = 0;
+    while (i < n) { view[i] = buf[i]; i = i + 1; }
+    if (!eq(view, "hello fs\n")) return 4;
+
+    /* 追加：O_APPEND */
+    s32 fd = openAppend(path);
+    if (fd < 0) return 5;
+    if (writeAll(fd, "line2\n") != 6) return 6;
+    if (close(fd) != 0) return 7;
+
+    char[] buf2 = new char[64];
+    ssize n2 = readFileInto(path, buf2);
+    if (n2 != 15) return 8;
+    char[] view2 = new char[n2];
+    i = 0;
+    while (i < n2) { view2[i] = buf2[i]; i = i + 1; }
+    if (!eq(view2, "hello fs\nline2\n")) return 9;
+
+    /* 打开失败 / 读不存在文件 / 关闭非法 fd */
+    if (readFileInto("build/no_such_file_xyz.txt", buf) != -1) return 10;
+    if (exists("build/no_such_file_xyz.txt")) return 11;
+    if (openRead("build/no_such_file_xyz.txt") >= 0) return 12;
+    if (close(-1) >= 0) return 13;
+    return 0;
+}

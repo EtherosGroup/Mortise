@@ -3738,6 +3738,45 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             c->resolved_decl = (struct mc_node *)bi;
             return mk_primary("ssize");
         }
+        /* Linux 宿主文件原语：`sys::open(path, flags)` / `sys::close(fd)`
+         * path 必须是 **NUL 结尾**的 char[]（`sys::write` 那种带长度头的数组不行），
+         * 标准库 `mortise.lang.fs` 负责复制并补 `'\0'` */
+        if (strcmp(qns, "sys") == 0 && nm->name &&
+            (strcmp(nm->name, "open") == 0 || strcmp(nm->name, "close") == 0)) {
+            int is_open = strcmp(nm->name, "open") == 0;
+            int an = 0;
+            struct mc_node *a1 = NULL, *a2 = NULL;
+            for (struct mc_node *a = c->args; a; a = a->next) {
+                if (++an == 1) a1 = a;
+                else if (an == 2) a2 = a;
+            }
+            if (is_open) {
+                if (an != 2) {
+                    sema_err(s, fn->loc, "sys::open expects exactly 2 arguments: (path, flags)");
+                    return mk_primary("s32");
+                }
+                struct mc_type *tp = check_expr(s, a1);
+                if (!tp || tp->tkind != MT_ARRAY)
+                    sema_err(s, a1->loc, "sys::open path must be char[] (NUL-terminated)");
+                struct mc_type *tf = check_expr(s, a2);
+                if (!tf || !(tf->tkind == MT_PRIMARY && is_integer_name(tf->name)))
+                    sema_err(s, a2->loc, "sys::open flags must be an integer (Linux O_* 位)");
+            } else {
+                if (an != 1) {
+                    sema_err(s, fn->loc, "sys::close expects exactly 1 argument (fd)");
+                    return mk_primary("s32");
+                }
+                struct mc_type *tf = check_expr(s, a1);
+                if (!tf || !(tf->tkind == MT_PRIMARY && is_integer_name(tf->name)))
+                    sema_err(s, a1->loc, "sys::close fd must be an integer");
+            }
+            struct mc_member *bi = (struct mc_member *)calloc(1, sizeof *bi);
+            bi->base.kind = MCN_METHOD;
+            bi->name = (char *)nm->name;
+            bi->symname = is_open ? (char *)"__sys_open" : (char *)"__sys_close";
+            c->resolved_decl = (struct mc_node *)bi;
+            return mk_primary("s32");
+        }
         /* Linux 宿主调试原语：`sys::getpid()` / `sys::time()`（秒）/ `sys::sleepMs(ms)`
          * 与 sys::write/read 同属调试扩展；Tenon 目标由平台库替代 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
