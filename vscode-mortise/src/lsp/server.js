@@ -78,6 +78,8 @@ const refsDiskCache = new Map();
 /* 词法 token 缓存（semanticTokens）：text 相同则复用 */
 const tokensCache = new Map();
 let refsInputsCache = null;
+/* import 路径补全用的命名空间集合（stdlib + 工作区）；随工作区缓存一起失效 */
+let nsPathsCache = null;
 
 let compilerPath = null;
 let compilerArgs = [];
@@ -515,6 +517,26 @@ async function handleCompletion(id, params) {
     const m = /[A-Za-z0-9_]*$/.exec(before);
     const prefix = m ? m[0] : "";
     const lower = prefix.toLowerCase();
+    /* `import <部分路径>` 语境：只补命名空间路径（与 VS Code 扩展同款） */
+    {
+        const lineText = documentLines(doc.text)[params.position?.line ?? 0] ?? "";
+        const col = clamp(Number(params.position?.character) || 0, 0, lineText.length);
+        const im = /^\s*import\s+([A-Za-z0-9_.]*)$/.exec(lineText.slice(0, col));
+        if (im) {
+            const p = im[1];
+            const items = [];
+            for (const path of collectNamespacePaths()) {
+                if (p && !path.startsWith(p)) continue;
+                items.push({
+                    label: path,
+                    kind: 9,                     /* Module */
+                    detail: "import 命名空间路径",
+                    sortText: `0_${path}`,
+                });
+            }
+            return respond(id, { isIncomplete: false, items });
+        }
+    }
     /* 命名空间内建补全（`memory::` / `sys::`）：只列该命名空间的函数 */
     {
         const qm = /(\bmemory|\bsys)\s*::\s*([A-Za-z0-9_]*)$/.exec(before);
@@ -809,6 +831,29 @@ function listSourceFiles(dir) {
         else if (ent.isFile() && [".mortise", ".mor"].includes(extname(ent.name))) out.push(full);
     }
     return out;
+}
+
+/* import 路径补全的候选命名空间：随附 stdlib（递归）+ 工作区源码里的 `package X;` + `namespace Y;`
+ * 只读文本、不做编译；缓存到工作区索引失效 */
+function collectNamespacePaths() {
+    if (nsPathsCache) return nsPathsCache;
+    const out = new Set();
+    const addFromFile = (file) => {
+        let text;
+        try {
+            text = readFileSync(file, "utf8");
+        } catch {
+            return;
+        }
+        const pkg = /^[ \t]*package[ \t]+([A-Za-z0-9_.]+)[ \t]*;/m.exec(text);
+        const ns = /^[ \t]*(?:library[ \t]+)?namespace[ \t]+([A-Za-z0-9_]+)[ \t]*;/m.exec(text);
+        if (pkg && ns) out.add(`${pkg[1]}.${ns[1]}`);
+    };
+    const stdlib = inferStdlibDir();
+    if (stdlib) for (const file of listSourceFiles(stdlib)) addFromFile(file);
+    for (const file of collectWorkspaceFiles()) addFromFile(file);
+    nsPathsCache = [...out].sort();
+    return nsPathsCache;
 }
 
 /* 工作区里「库单元」候选：文本含 `library namespace`（避免把可执行单元也编成 .lib） */
@@ -2486,6 +2531,7 @@ function rebuildCompilerArgs() {
 
 /* 配置/编译器变化后丢弃库对象、工作区索引与语义引用缓存，并对已打开文档重跑诊断 */
 function invalidateWorkspaceCaches() {
+    nsPathsCache = null;
     implIndexCache = null;
     cleanupLibCache();
     libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };

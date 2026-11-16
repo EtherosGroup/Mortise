@@ -1332,6 +1332,39 @@ try {
     }
     notes.push("completion 成员补全 OK（o.inner. / arr[0].）");
 
+    /* import 命名空间路径补全：标准库（随附 stdlib）+ 工作区 */
+    const impPath = join(work, "importcomplete.mortise");
+    const impUri = uriFor(impPath);
+    const impLines = ["package app;", "import mortise.lang.m", "", "s32 main() { return 0; }", ""];
+    const impWait = waitForDiagnostics(client, impUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: impUri, languageId: "mortise", version: 1, text: impLines.join("\n") },
+    });
+    await impWait;
+    const impComp = await client.request("textDocument/completion", {
+        textDocument: { uri: impUri },
+        position: { line: 1, character: impLines[1].length },
+    });
+    const impLabels = (impComp?.items ?? impComp ?? []).map((it) => String(it.label ?? ""));
+    if (!impLabels.includes("mortise.lang.math") || !impLabels.includes("mortise.lang.map")) {
+        fail(`import 路径补全未列标准库命名空间（got ${impLabels.slice(0, 10).join(",")}）`);
+    }
+    const wsImpPath = join(work, "importcomplete_ws.mortise");
+    const wsImpUri = uriFor(wsImpPath);
+    const wsImpLines = ["package app;", "import ws.", "", "s32 main() { return 0; }", ""];
+    const wsImpWait = waitForDiagnostics(client, wsImpUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: wsImpUri, languageId: "mortise", version: 1, text: wsImpLines.join("\n") },
+    });
+    await wsImpWait;
+    const wsImp = await client.request("textDocument/completion", {
+        textDocument: { uri: wsImpUri },
+        position: { line: 1, character: wsImpLines[1].length },
+    });
+    const wsLabels = (wsImp?.items ?? wsImp ?? []).map((it) => String(it.label ?? ""));
+    if (!wsLabels.includes("ws.mlib")) fail(`import 路径补全未含工作区命名空间（got ${wsLabels.slice(0, 10).join(",")}）`);
+    notes.push("completion import 路径 OK（mortise.lang.* / ws.mlib）");
+
     /* 命名空间内建：hover（memory::alloc / sys::write）+ 补全（sys::） */
     const biPath = join(work, "builtins.mortise");
     const biUri = uriFor(biPath);
