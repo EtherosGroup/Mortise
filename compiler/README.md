@@ -450,14 +450,14 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1513 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1517 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
 | target | 内容 |
 | --- | --- |
 | `test-lex` / `test-parse` | 词法 / 语法（AST）回归（`tests/fixtures/*.expected`、`*.ast`） |
-| `test-cli` | 构建工具 CLI（`mortise build|check|emit|obj|shared|run`，规范 15.2；子命令须在首位、`-o` 无模式报错、`run` 编译并执行且退出码/程序参数透传、`--stdlib` 自动追加目录内标准库源码、子命令二进制模式未给 `-o` 时默认输出 `<stem>.elf/.o/.so`、`--gc` 删除不可达顶层函数等） |
+| `test-cli` | 构建工具 CLI（`mortise build|check|emit|obj|shared|run`，规范 15.2；子命令须在首位、`-o` 无模式报错、`run` 编译并执行且退出码/程序参数透传、`--stdlib` 自动追加目录内标准库源码、子命令二进制模式未给 `-o` 时默认输出 `<stem>.elf/.o/.so`、`--gc` 删除不可达顶层函数、`--nil-check` 空指针行号等） |
 | `test-sema` | 语义/类型检查回归（`tests/sema/*.mortise` + `.sema` 逐字比对） |
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |

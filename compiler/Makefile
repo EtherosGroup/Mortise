@@ -1214,6 +1214,25 @@ test-cli: $(BIN)
 	  $(BIN) run build/run/app.mortise -- a b c >/dev/null 2>&1; rrun2=$$?; \
 	  [ "$$rrun2" = "4" ] && echo "PASS(cli): mortise run -- 程序参数透传（argv 4 项）" \
 	    || { echo "FAIL(cli): mortise run -- 参数透传 exit $$rrun2（期望 4）"; fail=1; }; \
+	# ---- --nil-check：空指针解引用打印行号并 exit 139（第 741 轮） ---- \
+	  mkdir -p build/nil; \
+	  printf 'package t;\nclass W { public s32 v; public s32 get() { return this.v; } }\ns32 main() { W w = null; return w.v; }\n' > build/nil/field.mortise; \
+	  printf 'package t;\nclass W { public s32 v; public s32 get() { return this.v; } }\ns32 main() { W w = null; return w.get(); }\n' > build/nil/call.mortise; \
+	  printf 'package t;\nclass W { public s32 v; public s32 get() { return this.v; } }\ns32 main() { W w = new W(); w.v = 7; return w.get(); }\n' > build/nil/ok.mortise; \
+	  for f in field call; do \
+	    $(BIN) --elf --nil-check build/nil/$$f.mortise -o build/nil/$$f.elf 2>/dev/null; chmod +x build/nil/$$f.elf 2>/dev/null; \
+	    ./build/nil/$$f.elf 2>build/nil/$$f.err; nrc=$$?; \
+	    if [ "$$nrc" = "139" ] && grep -q "null dereference at line 3" build/nil/$$f.err; then \
+	      echo "PASS(cli): --nil-check 报空指针解引用（$$f，exit 139 + 行号）"; \
+	    else echo "FAIL(cli): --nil-check $$f exit $$nrc / 无行号（$$(head -1 build/nil/$$f.err)）"; fail=1; fi; \
+	  done; \
+	  $(BIN) --elf --nil-check build/nil/ok.mortise -o build/nil/ok.elf 2>/dev/null; chmod +x build/nil/ok.elf; ./build/nil/ok.elf; nok=$$?; \
+	  [ "$$nok" = "7" ] && echo "PASS(cli): --nil-check 对非空对象不误报（exit 透传）" \
+	    || { echo "FAIL(cli): --nil-check 正常程序 exit $$nok（期望 7）"; fail=1; }; \
+	  printf 'package t;\nclass W { public s32 v; }\npublic s32 f(W w) { return w.v; }\n' > build/nil/lib.mortise; \
+	  $(BIN) --obj --nil-check build/nil/lib.mortise -o build/nil/lib.o 2>/dev/null \
+	    && echo "PASS(cli): --nil-check 库单元不发射 __nil_fail（--obj 可构建）" \
+	    || { echo "FAIL(cli): --nil-check 库单元构建失败"; fail=1; }; \
 	# ---- 未使用的文件局部/private 类（--warnings，第 734 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package wu;\nclass NeverUsed { public s32 v; }\nenum UnusedEnum { A, B }\ninterface UnusedIface { s32 m(); }\nclass Used { public s32 v; }\ns32 main() { Used u = new Used(); return u.v; }\n' > build/warn/unusedcls.mortise; \

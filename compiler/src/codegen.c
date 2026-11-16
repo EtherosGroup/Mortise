@@ -1644,6 +1644,13 @@ static int g_bounds_check = 0;
 static int new_label(void);
 void mc_codegen_set_bounds_check(int on) { g_bounds_check = on; }
 
+static int g_library_mode;   /* 库单元模式（定义见下；nil 检查需要提前判断） */
+
+/* 调试开关：解引用空指针检查（`--nil-check`）——对象指针为 0 时打印行号并退出 139
+ * 只对**可执行单元**（库单元不发射运行时，nil 检查会引用不存在的 `__nil_fail`） */
+static int g_nil_check = 0;
+void mc_codegen_set_nil_check(int on) { g_nil_check = on; }
+
 /* 调试开关：退出时检查未释放堆块（`--check-leaks`） */
 static int g_check_leaks = 0;
 void mc_codegen_set_check_leaks(int on) { g_check_leaks = on; }
@@ -1669,11 +1676,22 @@ static void emit_bounds_check(struct buf *b, int is_signed, int line)
     bfmt(b, ".L%d:\n", lok);
 }
 
+/* 空指针检查：对寄存器里的对象指针做非 0 断言；失败打行号并以 139 退出 */
+static void emit_nil_check(struct buf *b, const char *reg, int line)
+{
+    if (!g_nil_check || g_library_mode) return;
+    int ok = new_label();
+    bfmt(b, "    test %s, %s\n", reg, reg);
+    bfmt(b, "    jnz .L%d\n", ok);
+    if (line > 0) bfmt(b, "    mov r8d, %d\n", line);
+    braw(b, "    call __nil_fail\n");          /* 不返回 */
+    bfmt(b, ".L%d:\n", ok);
+}
+
 /* 库单元模式（规范 15.4.1）：不发射 `_start` 与运行时实现 —— 库只引用运行时符号
  * （__alloc/__free/__throw/... 留作**未定义外部符号**，由应用单元或 loader 提供），
  * 于是链接后全局只有一个堆/清理链，跨单元的对象分配与释放仍然一致
  * 库单元还会额外发射 `.mortise` 元数据段（见 emit_metadata） */
-static int g_library_mode = 0;
 void mc_codegen_set_library(int on) { g_library_mode = on; }
 
 /* 库单元身份路径（各顶层声明共同的 `pkg.ns`，与 `.mortise` 的 `path` 行同规则）
@@ -4814,6 +4832,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     }
                 }
                 gen_expr(b, f, mr->obj);
+                emit_nil_check(b, "rax", mr->obj->loc.line);
                 if (recv_tmp != -1) bfmt(b, "    mov [rbp%+d], rax\n", recv_tmp);
                 bfmt(b, "    mov [rbp%+d], rax\n", recv_save);
             }
@@ -5312,6 +5331,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     tmpoff = tv->offset;
                 }
                 gen_expr(b, f, m->obj);          /* 对象指针 → rax */
+                emit_nil_check(b, "rax", m->obj->loc.line);
                 if (tmpoff != -1) bfmt(b, "    mov [rbp%+d], rax\n", tmpoff);
                 if (ffloat) {
                     if (fd->size == 4) bfmt(b, "    movss xmm0, [rax%+d]\n", fd->offset);
@@ -6622,6 +6642,7 @@ static const char *entry_sym(const struct mc_node *root)
 #define RT_MSG_CAST "runtime error: invalid type cast"
 #define RT_MSG_BOUNDS "runtime error: array index out of bounds"
 #define RT_MSG_BOUNDS_AT "runtime error: array index out of bounds at line "
+#define RT_MSG_NIL_AT "runtime error: null dereference at line "
 #define RT_MSG_LEAK "runtime error: memory leak detected at exit"
 
 /* 运行时错误信息：先在 rodata 存字符串，失败路径把消息写到 stderr(fd=2) 再以约定退出码结束
@@ -6659,6 +6680,8 @@ static void emit_runtime(struct buf *b)
     bfmt(b, ".LRTERR_CAST_END:\n    .asciz \"\\n\"\n");
     bfmt(b, ".LRTERR_BOUNDS_AT:\n    .asciz \"%s\"\n", RT_MSG_BOUNDS_AT);
     bfmt(b, ".LRTERR_BOUNDS_END:\n    .asciz \"\\n\"\n");
+    bfmt(b, ".LRTERR_NIL_AT:\n    .asciz \"%s\"\n", RT_MSG_NIL_AT);
+    bfmt(b, ".LRTERR_NIL_END:\n    .asciz \"\\n\"\n");
     bfmt(b, ".LRTERR_LEAK_PROMPT:\n    .asciz \"%s: \"\n", "runtime error: memory leak detected at exit");
     bfmt(b, ".LRTERR_LEAK_TAIL:\n    .asciz \" block(s)\\n\"\n");
     braw(b, ".section .bss\n");
@@ -7069,6 +7092,40 @@ static void emit_runtime(struct buf *b)
         braw(b, "    mov edx, 1\n");
         braw(b, "    syscall\n");
         braw(b, "    mov edi, 134\n");
+        braw(b, "    mov eax, 60\n");
+        braw(b, "    syscall\n");
+    }
+    if (g_nil_check && !g_library_mode) {
+        /* 空指针解引用：行号在 r8，打印 "runtime error: null dereference at line N\n" 后 exit 139 */
+        braw(b, ".global __nil_fail\n");
+        braw(b, "__nil_fail:\n");
+        braw(b, "    sub rsp, 32\n");
+        braw(b, "    mov rax, r8\n");
+        braw(b, "    lea rdi, [rsp + 16]\n");
+        braw(b, "    mov r8, 10\n");
+        braw(b, ".Lnf_digits:\n");
+        braw(b, "    xor rdx, rdx\n");
+        braw(b, "    div r8\n");
+        braw(b, "    add edx, 48\n");
+        braw(b, "    sub rdi, 1\n");
+        braw(b, "    mov [rdi], dl\n");
+        braw(b, "    test rax, rax\n");
+        braw(b, "    jnz .Lnf_digits\n");
+        braw(b, "    mov r10, rdi\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_NIL_AT]\n");
+        bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_NIL_AT));
+        braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    mov rsi, r10\n");
+        braw(b, "    lea rdx, [rsp + 16]\n");
+        braw(b, "    sub rdx, rsi\n");
+        braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_NIL_END]\n");
+        braw(b, "    mov edx, 1\n");
+        braw(b, "    syscall\n");
+        braw(b, "    mov edi, 139\n");
         braw(b, "    mov eax, 60\n");
         braw(b, "    syscall\n");
     }

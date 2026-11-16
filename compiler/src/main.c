@@ -751,6 +751,7 @@ static void usage(const char *prog, FILE *out)
             "                        可执行单元默认开启死代码消除，产物不会因此膨胀）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
+            "       --nil-check  : 解引用空指针时打印行号并 exit 139（调试用，默认关闭；仅可执行单元）\n"
             "       --gc   : 死代码消除（**可执行单元默认开启**）：删除从 main 不可达的顶层函数，\n"
             "                以及其它输入文件从未提及的类/枚举/接口；库单元保留全部导出\n"
             "       --no-gc: 关闭死代码消除（保留全部函数/类）\n"
@@ -1011,6 +1012,7 @@ int main(int argc, char **argv)
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
     int check_leaks = 0;   /* --check-leaks：退出时报告未释放堆块（调试） */
+    int nil_check = 0;     /* --nil-check：解引用空指针时打印行号并 exit 139（调试） */
     int warnings = 0;       /* --warnings：语言警告（未使用变量/import/私有成员/文件局部函数、不可达代码、非 void 缺 return） */
     int warnings_as_errors = 0;   /* --warnings-as-errors：警告视为错误（退出码 1） */
     g_prefer_source = 0;          /* --prefer-source：源码优先于 .lib（含元数据 unit 行） */
@@ -1042,6 +1044,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
+        else if (strcmp(a, "--nil-check") == 0) nil_check = 1;         /* 解引用空指针检查（调试） */
         else if (strcmp(a, "--gc") == 0) gc_functions = 1;            /* 死代码消除（默认开） */
         else if (strcmp(a, "--no-gc") == 0) gc_functions = 0;         /* 关闭死代码消除 */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
@@ -1329,6 +1332,7 @@ int main(int argc, char **argv)
                 rc = 1;
             } else {
                 mc_codegen_set_bounds_check(bounds_check);
+                mc_codegen_set_nil_check(nil_check);
                 mc_codegen_set_check_leaks(check_leaks);
                 mc_codegen_set_heap_size(heap_size);
                 mc_codegen_set_debug(debug_info);
