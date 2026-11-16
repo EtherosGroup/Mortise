@@ -25,7 +25,13 @@
 
 grep 示例需要的标准库输入更多（`strings`），编译命令见 `make test-examples` 目标；同样可用 `--stdlib`。
 
-`mortise run` 会自动追加随附标准库目录，直接跑示例最省事：`./build/mortisec run examples/wordcount.mortise -- README.md`。
+`mortise run` / `mortise build` 会自动追加随附标准库目录，直接跑/编示例最省事：
+
+```bash
+cd compiler
+./build/mortisec run   ../examples/wordcount.mortise -- ../examples/README.md
+./build/mortisec build ../examples/wordcount.mortise      # → ../examples/wordcount.elf（可执行）
+```
 
 注意：Linux 交给 `main(char** args)` 的字符串是 **C 字符串**（`'\0'` 结尾、没有 Mortise 数组的 8 字节长度头）。
 要把它传给按数组头取长度的 API（`fs`/`io` 的 `char[]` 参数），先用 `os.argCopy` 复制成堆数组；

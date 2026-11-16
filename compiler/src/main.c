@@ -544,7 +544,7 @@ static int append_stdlib_inputs(const char *dir, const char **inputs, int *pninp
         size_t len = strlen(e->d_name);
         if (len <= 8 || strcmp(e->d_name + len - 8, ".mortise") != 0) continue;
         if (e->d_name[0] == '.') continue;
-        char full[1024];
+        char full[4352];
         snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
         if (!file_exists(full)) continue;
         found[nf++] = strdup(full);
@@ -677,7 +677,9 @@ static int reject_elf_with_lib(const char *argv0)
 /* 规范 15.2 的构建工具入口：`mortise <子命令> [文件...] [选项...]`
  * 子命令只是把内部开关放到 argv[1]（个数不变），随后走同一套参数解析 —— 旧的无子命令用法完全不变
  * `run`/`iso`/`install` 需要 Tenon 的 Makefile/MUFS（把产物写进 disk.img），不在本仓库 → 明确报错 */
-static const char *g_subcmd_name = NULL;   /* 本次调用的子命令名（用于二进制模式的默认输出名） */
+static const char *g_subcmd_name = NULL;
+/* `mortise build` 子命令：仓库布局下自动追加随附标准库（bare --elf 与测试路径不受影响） */
+static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二进制模式的默认输出名） */
 static const struct { const char *name; const char *flag; } g_subcmds[] = {
     {"build",  "--elf"},     /* 产出可执行 ELF（规范 15.2：mortise build） */
     {"symbols", "--symbols-json"},   /* 声明级符号 JSON（LSP 用，只解析语法） */
@@ -718,6 +720,7 @@ static int cli_subcommand(int argc, char **argv)
     for (int k = 0; g_subcmds[k].name; k++)
         if (strcmp(argv[1], g_subcmds[k].name) == 0) {
             g_subcmd_name = g_subcmds[k].name;
+            if (strcmp(g_subcmds[k].name, "build") == 0) g_auto_stdlib_build = 1;
             argv[1] = (char *)g_subcmds[k].flag;   /* 个数不变：按开关解析 */
             return 1;
         }
@@ -1119,6 +1122,15 @@ int main(int argc, char **argv)
         else if (ninputs < 64) inputs[ninputs++] = a;
         else { fprintf(stderr, "too many input files\n"); return 2; }
     }
+    /* `mortise build`：仓库布局下自动追加随附标准库（用户给了 --stdlib 或 --lib 则不介入） */
+    if (g_auto_stdlib_build && !stdlib_dir && elf_mode && nlibs == 0) {
+        static char autostd[4096];
+        char me[4096];
+        if (self_path(me, sizeof me, argv[0]) == 0) {
+            run_auto_stdlib(autostd, sizeof autostd, me);
+            if (autostd[0]) stdlib_dir = autostd;
+        }
+    }
     if (stdlib_dir && append_stdlib_inputs(stdlib_dir, inputs, &ninputs) != 0) return 2;
     /* `--stdlib` 会把整个标准库目录编进同一单元；可执行单元默认开启的死代码消除（--gc）
      * 保证「省心用法」不会让产物膨胀 5–6 倍。库单元（没有 main）不受影响 */
@@ -1390,7 +1402,10 @@ int main(int argc, char **argv)
                     } else {
                         fputs(asm_text, out);
                     }
-                    if (out && out != stdout) fclose(out);
+                    if (out && out != stdout) {
+                        fclose(out);
+                        if (elf_mode && outpath) chmod(outpath, 0755);
+                    }
                     free(asm_text);
                 }
             }

@@ -1189,6 +1189,17 @@ test-cli: $(BIN)
 	  $(BIN) --elf --gc tests/codegen/field_init.mortise -o build/gc/field_init.elf 2>/dev/null; chmod +x build/gc/field_init.elf 2>/dev/null; \
 	  ./build/gc/field_init.elf >/dev/null 2>&1; gcf=$$?; [ "$$gcf" = "7" ] && echo "PASS(cli): --gc 保留字段初始化式调用的函数（field_init exit 7）" \
 	    || { echo "FAIL(cli): --gc 下 field_init exit $$gcf（期望 7）"; fail=1; }; \
+	# ---- `mortise build` 自动追加随附标准库（第 753 轮） ---- \
+	  mkdir -p build/autobuild; \
+	  printf 'package t;\nimport mortise.lang.io::*;\ns32 main() { println("auto-stdlib ok"); return 0; }\n' > build/autobuild/app.mortise; \
+	  rm -f build/autobuild/app.elf; \
+	  $(BIN) build build/autobuild/app.mortise > build/autobuild/stdout.bin 2>&1; abrc=$$?; \
+	  if [ "$$abrc" = "0" ] && [ -x build/autobuild/app.elf ] && [ ! -s build/autobuild/stdout.bin ]; then \
+	    about=$$(./build/autobuild/app.elf); abrc2=$$?; \
+	    { [ "$$abrc2" = "0" ] && [ "$$about" = "auto-stdlib ok" ]; } \
+	      && echo "PASS(cli): mortise build 自动追加随附标准库（无需 --stdlib，默认产物可执行）" \
+	      || { echo "FAIL(cli): 自动构建产物 exit $$abrc2 / 输出 '$$about'"; fail=1; }; \
+	  else echo "FAIL(cli): mortise build 自动 --stdlib 失败（rc=$$abrc）"; head -5 build/autobuild/stdout.bin; fail=1; fi; \
 	# ---- 子命令二进制模式未给 -o：默认输出到输入文件旁边（第 725 轮） ---- \
 	  mkdir -p build/defaultout; printf 'package d; s32 main() { return 0; }\n' > build/defaultout/app.mortise; \
 	  rm -f build/defaultout/app.elf build/defaultout/app.o; \
