@@ -1428,6 +1428,37 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 非空 case 隐式贯穿（`--warnings`）→ 在下一个 case/default 前插入 break; */
+        if (/^case falls through to the next case/.test(message)) {
+            const startLine = d.range?.start?.line;
+            if (typeof startLine === "number") {
+                const lines = doc.text.split("\n");
+                const caseIndent = (lines[startLine] ?? "").match(/^[ \t]*/)[0];
+                let target = -1;
+                for (let i = startLine + 1; i < lines.length; i++) {
+                    const trimmed = lines[i].trimStart();
+                    const indent = lines[i].match(/^[ \t]*/)[0];
+                    if (indent === caseIndent && /^(case\b|default\s*:)/.test(trimmed)) { target = i; break; }
+                    if (indent.length < caseIndent.length && trimmed.startsWith("}")) break;
+                }
+                if (target > 0) {
+                    actions.push({
+                        title: "插入 break",
+                        kind: "quickfix",
+                        diagnostics: [d],
+                        edit: {
+                            changes: {
+                                [uri]: [{
+                                    range: { start: { line: target, character: 0 }, end: { line: target, character: 0 } },
+                                    newText: `${caseIndent}    break;\n`,
+                                }],
+                            },
+                        },
+                    });
+                }
+            }
+            continue;
+        }
         /* 隐式窄化常量越界（`--warnings`）→ 给字面量加显式转换 `(T)`（有意截断的写法） */
         const narrowConst = /constant (-?\d+) does not fit in '([^']+)'/.exec(message);
         if (narrowConst && d.range?.start && d.range?.end) {

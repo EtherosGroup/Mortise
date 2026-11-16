@@ -1096,6 +1096,48 @@ try {
     }
     notes.push(`codeAction 窄化越界插入显式转换 OK（${nwAction.title}）`);
 
+    /* codeAction 隐式贯穿 → 在下一个 case 前插入 break; */
+    const ftPath = join(work, "fallthrough.mortise");
+    const ftUri = uriFor(ftPath);
+    const ftLines = [
+        "package app;",
+        "s32 f(s32 k) {",
+        "    s32 r = 0;",
+        "    switch (k) {",
+        "        case 1:",
+        "            r = 1;",
+        "        case 2:",
+        "            r = 2;",
+        "            break;",
+        "        default:",
+        "            r = 3;",
+        "    }",
+        "    return r;",
+        "}",
+        "s32 main() { return f(1); }",
+        "",
+    ];
+    const ftText = ftLines.join("\n");
+    const ftWait = waitForDiagnostics(client, ftUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ftUri, languageId: "mortise", version: 1, text: ftText },
+    });
+    const ftDiag = await ftWait;
+    const ftWarn = (ftDiag.params?.diagnostics ?? []).find((d) => /case falls through/.test(d.message ?? ""));
+    if (!ftWarn) fail(`未产生 case 贯穿警告（got ${JSON.stringify(ftDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const ftActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: ftUri },
+        range: ftWarn.range,
+        context: { diagnostics: [ftWarn] },
+    });
+    const ftAction = (ftActions ?? []).find((a) => String(a.title).includes("插入 break"));
+    if (!ftAction) fail("codeAction 未提供贯穿插入 break 修复");
+    const ftEdit = ftAction.edit?.changes?.[ftUri]?.[0];
+    if (!ftEdit || !String(ftEdit.newText).includes("break;") || ftEdit.range?.start?.line !== 6) {
+        fail(`贯穿插入 break 的编辑不对（got ${JSON.stringify(ftEdit)?.slice(0, 180)}）`);
+    }
+    notes.push(`codeAction 贯穿插入 break OK（${ftAction.title}）`);
+
     /* 成员补全：`w.` → 该类字段/方法；`w.si` → 前缀过滤；`this.` → 当前类成员 */
     const mcPath = join(work, "memberCompletion.mortise");
     const mcUri = uriFor(mcPath);
