@@ -1599,6 +1599,26 @@ test-cli: $(BIN)
 	  [ "$$got" = "134" ] && grep -q "array index out of bounds at line 2" build/bounds.err \
 	    && echo "PASS(cli): --bounds-check stderr 报越界源码行号（exit 134）" \
 	    || { echo "FAIL(cli): --bounds-check exit $$got / 行号缺失"; fail=1; }; \
+	# ---- CLI 错误路径 / JSON 转义 / 堆大小校验（第 771 轮） ---- \
+	  mkdir -p build/cli; printf 'package t;\ns32 main() { char c = "abc; return 0; }\n' > build/cli/lexerr.mortise; \
+	  $(BIN) tokens build/cli/lexerr.mortise >build/cli/tok.out 2>build/cli/tok.err; lrc=$$?; \
+	  if [ "$$lrc" = "1" ] && grep -q "lex error" build/cli/tok.err && [ -s build/cli/tok.out ]; then \
+	    echo "PASS(cli): tokens 子命令遇词法错误 exit 1 + 已产出部分 token"; \
+	  else echo "FAIL(cli): tokens 词法错误路径不符（rc=$$lrc）"; fail=1; fi; \
+	  printf 'package t;\ns32 main() { char[] s = "a\001b"; return 0; }\n' > build/cli/ctrl.mortise; \
+	  $(BIN) --tokens-json build/cli/ctrl.mortise 2>/dev/null >build/cli/ctrl.json; \
+	  if python3 -c "import json,sys; d=json.load(open('build/cli/ctrl.json')); assert any('\u0001' in (t.get('text') or '') for t in d['tokens'])" 2>/dev/null \
+	     && grep -q '\\u0001' build/cli/ctrl.json; then \
+	    echo "PASS(cli): --tokens-json 控制字符按 JSON 转义（合法 JSON）"; \
+	  else echo "FAIL(cli): --tokens-json 控制字符转义/JSON 合法性不符"; fail=1; fi; \
+	  printf 'package t;\ns32 main() { return 0; }\n' > build/cli/ok.mortise; \
+	  $(BIN) --check --heap-size 100 build/cli/ok.mortise >/dev/null 2>build/cli/hs.err; hrc=$$?; \
+	  $(BIN) --elf --heap-size 65536 build/cli/ok.mortise -o build/cli/ok.elf 2>/dev/null; hvc=$$?; \
+	  chmod +x build/cli/ok.elf 2>/dev/null; ./build/cli/ok.elf; hrun=$$?; \
+	  if [ "$$hrc" = "2" ] && grep -q "heap-size must be an integer" build/cli/hs.err \
+	     && [ "$$hvc" = "0" ] && [ "$$hrun" = "0" ]; then \
+	    echo "PASS(cli): --heap-size 校验（越界 exit 2；合法值可构建运行）"; \
+	  else echo "FAIL(cli): --heap-size 校验不符（bad=$$hrc build=$$hvc run=$$hrun）"; fail=1; fi; \
 	# ---- 循环 + try/finally + 拥有类局部量：--check-leaks 下无泄漏/无双释（第 770 轮） ---- \
 	  $(BIN) --elf --check-leaks tests/codegen/finally_in_loop.mortise -o build/fin_loop.elf 2>/dev/null \
 	    || { echo "FAIL(cli): finally_in_loop 构建失败"; fail=1; }; \
