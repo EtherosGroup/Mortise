@@ -1328,6 +1328,15 @@ test-cli: $(BIN)
 	     && echo "$$sjson2" | grep -q '"path":"demo.ns.util"'; then \
 	    echo "PASS(cli): --symbols-json 输出命名空间索引（stdlib + 工作区路径）"; \
 	  else echo "FAIL(cli): --symbols-json 命名空间字段不符"; fail=1; fi; \
+	# ---- 常量表达式算术溢出（--warnings，第 760 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package wo;\ns32 main() { s32 a = 2147483647 + 1; s32 b = 2000000000 * 2; s64 c = 9223372036854775807 + 1; s64 d = 3000000000 * 3; s64 e = 3000000000 + 1; return (a & 1) + (b & 1) + (c > 0 ? 0 : 0) + (d > 0 ? 0 : 0) + (e > 0 ? 0 : 0); }\n' > build/warn/overflow.mortise; \
+	  outov=$$($(BIN) --check --warnings build/warn/overflow.mortise 2>&1); \
+	  if [ "$$(echo "$$outov" | grep -c 'integer overflow in constant expression')" = "3" ] \
+	     && echo "$$outov" | grep -q "of type 's32'" \
+	     && echo "$$outov" | grep -q "of type 's64'"; then \
+	    echo "PASS(cli): --warnings 报常量表达式算术溢出（2 条 s32 + 1 条 s64；宽字面量不误报）"; \
+	  else echo "FAIL(cli): 常量溢出警告不符"; echo "$$outov" | head -8; fail=1; fi; \
 	# ---- 实参常量窄化越界（--warnings，第 757 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package wa;\nu8 f(u8 x) { return x; }\ns32 main() { if (f(300) == 44) return 1; return 0; }\n' > build/warn/argnarrow.mortise; \

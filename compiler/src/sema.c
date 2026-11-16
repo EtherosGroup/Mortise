@@ -3182,6 +3182,37 @@ static int int_type_bounds(const char *name, long long *lo, long long *hi)
     return 0;
 }
 
+/* 常量整数表达式折叠（`+ - *` 与一元正负号）：成功返回 1；溢出/不可折叠返回 0
+ * 仅用于 `--warnings` 的「常量表达式溢出」检查，不影响求值语义 */
+static int const_fold_int_expr(struct mc_node *n, long long *out)
+{
+    if (!n) return 0;
+    if (n->kind == MCN_INT_LIT) { *out = ((struct mc_int_lit *)n)->value; return 1; }
+    if (n->kind == MCN_UNARY) {
+        struct mc_unary *u = (struct mc_unary *)n;
+        long long v;
+        if ((u->op == OP_MINUS || u->op == OP_PLUS) && const_fold_int_expr(u->operand, &v)) {
+            *out = (u->op == OP_MINUS) ? -v : v;
+            return 1;
+        }
+        return 0;
+    }
+    if (n->kind != MCN_BINARY) return 0;
+    struct mc_binary *b = (struct mc_binary *)n;
+    if (b->op != OP_PLUS && b->op != OP_MINUS && b->op != OP_STAR) return 0;
+    long long a, c;
+    if (!const_fold_int_expr(b->l, &a) || !const_fold_int_expr(b->r, &c)) return 0;
+    long long v;
+    if (__builtin_add_overflow(a, c, &v)) return 0;
+    if (b->op == OP_MINUS) {
+        if (__builtin_sub_overflow(a, c, &v)) return 0;
+    } else if (b->op == OP_STAR) {
+        if (__builtin_mul_overflow(a, c, &v)) return 0;
+    }
+    *out = v;
+    return 1;
+}
+
 /* 隐式转换的常量越界：`u8 b = 300;` / `s32 x = 2147483648;` 此前静默按模截断
  * （运行期得到 44 / -2147483648）。显式转换 `(u8)300` 仍允许（有意截断） */
 /* 只认「字面量 + 一元正负号」形式：折叠后的复杂常量里可能含未定义运算
@@ -4174,6 +4205,34 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 if (const_int_value(b->r, &rv) && const_int_value(b->l, &lv) && rv == -1 &&
                     lv == (-2147483647LL - 1))
                     sema_err(s, n->loc, "integer division overflow (32-bit MIN / -1)");
+            }
+            /* --warnings：常量表达式算术溢出（`2147483647 + 1`、`2000000000 * 2`）
+             * 位宽按操作数实际取值判定：两边都能放进 s32 ⇒ 32 位算术（码生同款）； 64 位 */
+            if (g_warnings && is_numeric_type(l) && is_numeric_type(r) &&
+                !is_float_type(l) && !is_float_type(r) &&
+                (b->op == OP_PLUS || b->op == OP_MINUS || b->op == OP_STAR)) {
+                long long lv = 0, rv = 0, res = 0;
+                if (const_fold_int_expr(b->l, &lv) && const_fold_int_expr(b->r, &rv)) {
+                    int wide = lv < -2147483648LL || lv > 2147483647LL ||
+                               rv < -2147483648LL || rv > 2147483647LL;
+                    int overflow = 0;
+                    if (wide) {
+                        if (b->op == OP_PLUS) overflow = __builtin_add_overflow(lv, rv, &res);
+                        else if (b->op == OP_MINUS) overflow = __builtin_sub_overflow(lv, rv, &res);
+                        else overflow = __builtin_mul_overflow(lv, rv, &res);
+                        if (!overflow) {
+                            /* 有符号/无符号 64 位都放不下时也按 64 位溢出处理（值域按有符号判定） */
+                        }
+                        if (overflow)
+                            sema_warn(s, n->loc, "integer overflow in constant expression of type 's64'");
+                    } else {
+                        if (b->op == OP_PLUS) res = lv + rv;
+                        else if (b->op == OP_MINUS) res = lv - rv;
+                        else res = lv * rv;
+                        if (res < -2147483648LL || res > 2147483647LL)
+                            sema_warn(s, n->loc, "integer overflow in constant expression of type 's32'");
+                    }
+                }
             }
             if (is_numeric_type(l) && is_numeric_type(r))
                 return (is_float_type(l) || is_float_type(r)) ? mk_primary("f64") : mk_primary("s32");
