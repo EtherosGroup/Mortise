@@ -1,0 +1,7 @@
+package demo.scopehint;
+
+/* 未 import namespace：名字可见但不在作用域 ⇒ 诊断要指出「在哪个 namespace、怎么 import」 */
+s32 main() {
+    Point p = null;
+    return twice(2) == 4 ? 0 : 1;
+}
