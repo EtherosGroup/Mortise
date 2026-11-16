@@ -20,7 +20,9 @@ char *mc_symbols_json(const struct mc_node *root);
 
 /* `--refs-json`：语义引用（sema 在 `mc_sema_set_refs(1)` 后收集）→ JSON
  * 每条：name/file/line/col（出现位置，0-based 行列）+ declFile/declLine/declCol（声明位置）+ kind */
-char *mc_refs_json(const struct mc_node *root);
+/* `--refs-json`：语义引用 + 调用边。doc_file 非 NULL 时只导出该文件的引用（`--refs-doc-only`，LSP 用：
+ * 只关心当前文档，额外输入（工作区/随附 stdlib）仅用于把声明位置解析到源码） */
+char *mc_refs_json(const struct mc_node *root, const char *doc_file);
 
 /* `--tokens-json`：词法 token 导出（LSP semanticTokens 用；不做语法/语义分析）
  * files/toks/counts 一一对应（多文件合并导出）；返回 malloc 的 JSON（调用方 free） */

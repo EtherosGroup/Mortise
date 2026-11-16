@@ -665,7 +665,9 @@ async function documentRefsFor(uri) {
     try {
         const extraInputs = refsExtraInputs().filter((p) => p !== doc.filePath);
         const result = await compilerApi.runRefsJson(compilerPath, doc.filePath, doc.text, {
-            extraArgs: compilerArgs,
+            /* `--refs-doc-only`：额外输入（工作区/随附 stdlib）只用于把声明位置解析到源码，
+             * 不把它们的引用也导出 —— payload 从 ~0.9 MB 降到几百字节 */
+            extraArgs: [...compilerArgs, "--refs-doc-only"],
             extraInputs,
         });
         if (!result.ok)

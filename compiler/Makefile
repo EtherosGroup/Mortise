@@ -1113,6 +1113,15 @@ test-cli: $(BIN)
 	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
 	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
+	# ---- --refs-doc-only：只导出第一个输入文件的引用（第 723 轮） ---- \
+	  printf 'package ra;\ns32 g(s32 x) { s32 y = x; return y; }\n' > build/ra_lib.mortise; \
+	  printf 'package ra;\ns32 f() { s32 v = 1; return v; }\ns32 main() { return f(); }\n' > build/ra_app.mortise; \
+	  $(BIN) --refs-json build/ra_app.mortise build/ra_lib.mortise > build/ra_all.json 2>/dev/null; \
+	  $(BIN) --refs-json --refs-doc-only build/ra_app.mortise build/ra_lib.mortise > build/ra_doc.json 2>/dev/null; \
+	  if grep -q '"file":"build/ra_lib.mortise"' build/ra_doc.json; then echo "FAIL(cli): --refs-doc-only 仍导出其它文件引用"; fail=1; \
+	  elif ! grep -q '"file":"build/ra_app.mortise"' build/ra_doc.json; then echo "FAIL(cli): --refs-doc-only 丢了当前文件引用"; fail=1; \
+	  elif ! grep -q '"file":"build/ra_lib.mortise"' build/ra_all.json; then echo "FAIL(cli): 不带 --refs-doc-only 时未导出其它文件引用"; fail=1; \
+	  else echo "PASS(cli): --refs-doc-only 只导出当前文件引用（其余输入仅用于声明定位）"; fi; \
 	# ---- `mortise run`：本机编译并执行，退出码透传（第 722 轮） ---- \
 	  mkdir -p build/run; \
 	  printf 'package runapp;\ns32 main(char** argv) { sys::write(1, "run ok\\n"); s32 n = 0; if (argv != null) { while (argv[n] != null) n = n + 1; } return n; }\n' > build/run/app.mortise; \

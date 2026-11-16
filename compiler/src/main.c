@@ -691,6 +691,7 @@ static void usage(const char *prog, FILE *out)
             "       --deps-json   : 打印依赖 JSON（输入文件 / 已加载库 / 自动并入源码；构建工具集成用）\n"
             "       --symbols-json: 打印声明级符号 JSON（LSP documentSymbol/definition/rename 用；只解析语法）\n"
             "       --refs-json   : 打印语义引用 JSON（LSP 精确定义/引用/重命名用；跑 sema、允许带错误输出已解析部分）\n"
+            "       --refs-doc-only: --refs-json 只导出第一个输入文件（当前文档）的引用；额外输入仅用于声明定位（LSP 用）\n"
             "       --tokens-json : 打印词法 token JSON（LSP semanticTokens 用；只做词法）\n"
             "       --check : 只做语义/类型检查\n"
             "       --emit  : 打印 x86_64 汇编文本\n"
@@ -807,7 +808,7 @@ int main(int argc, char **argv)
     /* 用法：mortisec [--parse|--check|--emit|--elf] [-o <out>] <file.mortise>...
      * 可传多个源文件（**多文件合并编译**成一个编译单元）；`-o` 把输出写入文件（默认 stdout）
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
-    int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, tokens_json_mode = 0, deps_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
+    int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, refs_doc_only = 0, tokens_json_mode = 0, deps_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int bounds_check = 0;
     int check_leaks = 0;   /* --check-leaks：退出时报告未释放堆块（调试） */
@@ -830,6 +831,7 @@ int main(int argc, char **argv)
         if (strcmp(a, "--parse") == 0) { parse_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--symbols-json") == 0) { symbols_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--refs-json") == 0) { refs_json_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--refs-doc-only") == 0) { refs_doc_only = 1; any_mode = 1; }
         else if (strcmp(a, "--tokens-json") == 0) { tokens_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--deps-json") == 0) { deps_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--check") == 0) { check_mode = 1; any_mode = 1; }
@@ -1048,7 +1050,7 @@ int main(int argc, char **argv)
         /* 语义引用：允许带错误（仍输出已解析部分），诊断由 --check 另行提供 */
         mc_sema_set_refs(1);
         mc_sema_check(root);
-        char *json = mc_refs_json(root);
+        char *json = mc_refs_json(root, refs_doc_only && ninputs > 0 ? inputs[0] : NULL);
         if (!json) rc = 1;
         else {
             fputs(json, stdout);

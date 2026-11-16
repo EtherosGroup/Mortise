@@ -388,7 +388,7 @@ char *mc_symbols_json(const struct mc_node *root)
     return out.d;
 }
 
-char *mc_refs_json(const struct mc_node *root)
+char *mc_refs_json(const struct mc_node *root, const char *doc_file)
 {
     (void)root;
     struct sbuf files = {0}, refs = {0};
@@ -396,6 +396,7 @@ char *mc_refs_json(const struct mc_node *root)
     int nseen = 0;
     int nref = 0;
     for (const struct mc_ref *r = mc_sema_refs(); r; r = r->next) {
+        if (doc_file && (!r->file || strcmp(r->file, doc_file) != 0)) continue;
         for (int i = 0; i < 2; i++) {
             const char *f = i == 0 ? r->file : r->decl_file;
             if (!f) continue;
@@ -430,6 +431,8 @@ char *mc_refs_json(const struct mc_node *root)
     struct sbuf calls = {0};
     int ncall = 0;
     for (const struct mc_call_edge *e = mc_sema_call_edges(); e; e = e->next) {
+        /* doc-only：只保留「从本文档发出」的调用边（调用层级看当前函数的出边） */
+        if (doc_file && (!e->caller_file || strcmp(e->caller_file, doc_file) != 0)) continue;
         if (ncall++ > 0) sb_put(&calls, ",");
         sb_put(&calls, "{\"name\":");
         sb_json_str(&calls, e->callee_name);
