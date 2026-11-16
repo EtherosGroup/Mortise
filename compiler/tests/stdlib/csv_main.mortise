@@ -1,0 +1,73 @@
+/* mortise.lang.csv：简单 CSV 读取（两条代码路径） */
+package demo.csv;
+
+import mortise.lang.csv::*;
+
+bool eq(char[] a, char[] b) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 len(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+/* fieldAt 返回堆数组临时量：按借用视图规则先绑定到变量再当实参 */
+bool fieldIs(char[] data, s32 row, s32 col, char[] want) {
+    char[] f = fieldAt(data, row, col);
+    return eq(f, want);
+}
+
+s32 fieldLen(char[] data, s32 row, s32 col) {
+    char[] f = fieldAt(data, row, col);
+    return len(f);
+}
+
+s32 main() {
+    char[] data = "name,age,city\nalice,30,beijing\nbob,25,shanghai\n";
+    if (rowCount(data) != 3) return 1;
+    if (fieldCount(data, 0) != 3) return 2;
+    if (!fieldIs(data, 0, 0, "name")) return 3;
+    if (!fieldIs(data, 0, 2, "city")) return 4;
+    if (!fieldIs(data, 1, 0, "alice")) return 5;
+    if (!fieldIs(data, 2, 2, "shanghai")) return 6;
+    if (parseIntField(data, 1, 1) != 30) return 7;
+    if (parseIntField(data, 2, 1) != 25) return 8;
+    if (parseIntField(data, 0, 0) != 0) return 9;          /* 非数字 → 0 */
+
+    /* 越界 */
+    if (fieldLen(data, 3, 0) != 0) return 10;
+    if (fieldLen(data, 0, 5) != 0) return 11;
+    if (fieldCount(data, 9) != 0) return 12;
+    if (parseIntField(data, 9, 9) != 0) return 13;
+
+    /* CRLF + 末尾空行 + 空输入 */
+    char[] crlf = "a,b\r\nc,d\r\n\r\n";
+    if (rowCount(crlf) != 2) return 14;
+    if (fieldCount(crlf, 0) != 2) return 15;
+    if (!fieldIs(crlf, 0, 1, "b")) return 16;
+    if (!fieldIs(crlf, 1, 0, "c")) return 17;
+    char[] nothing = "";
+    if (rowCount(nothing) != 0) return 18;
+
+    /* 单列 / 空字段 */
+    char[] one = "x,y,\n";
+    if (rowCount(one) != 1) return 19;
+    if (fieldCount(one, 0) != 3) return 20;
+    if (fieldLen(one, 0, 2) != 0) return 21;
+    if (!fieldIs(one, 0, 0, "x")) return 22;
+
+    /* 带前导空格的数字 / 负数 */
+    char[] nums = "  12, -7\n";
+    if (parseIntField(nums, 0, 0) != 12) return 23;
+    if (parseIntField(nums, 0, 1) != -7) return 24;
+    return 0;
+}
