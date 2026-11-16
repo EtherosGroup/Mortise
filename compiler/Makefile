@@ -1279,7 +1279,13 @@ test-cli: $(BIN)
 	  { [ "$$gotcr" = "0" ] && [ ! -s build/catch_rethrow.err ]; } \
 	    && echo "PASS(cli): catch 变量重抛的所有权移出无泄漏（--check-leaks exit 0）" \
 	    || { echo "FAIL(cli): catch 变量重抛 exit $$gotcr / 有泄漏"; fail=1; }; \
-	# ---- 分配失败报源码行号（第 672 轮） ---- \
+	  printf 'package t;\nclass E { public s32 v; public E(s32 x) { this.v = x; } }\nclass D { public s32 v; public D() { this.v = 3; } public ~D() { throw new E(9); } }\ns32 main() { s32 i = 0; while (i < 50) { try { { D d = new D(); } } catch (E e) { if (e.v != 9) return 1; } i = i + 1; } return 0; }\n' > build/rterr/dtorthrow.mortise; \
+	  $(BIN) --elf --check-leaks build/rterr/dtorthrow.mortise -o build/rterr/dtorthrow.elf 2>/dev/null \
+	    || { echo "FAIL(cli): 析构器抛出用例构建失败"; fail=1; }; \
+	  chmod +x build/rterr/dtorthrow.elf 2>/dev/null; ./build/rterr/dtorthrow.elf >/dev/null 2>build/rterr/dtorthrow.err; gotdt=$$?; \
+	  [ "$$gotdt" = "140" ] && grep -q "memory leak detected at exit: 50 block(s)" build/rterr/dtorthrow.err \
+	    && echo "PASS(cli): 析构器抛出后 --check-leaks 正常计数（exit 140，非崩溃）" \
+	    || { echo "FAIL(cli): 析构器抛出 exit $$gotdt（期望 140，修前 139 崩溃）"; fail=1; }; \
 	# ---- 分配失败报源码行号（第 672 轮） ---- \
 	  printf 'package app;\ns32 main() { s32 n = 1000000; s32[] a = new s32[n]; a[0] = 1; return a[0]; }\n' > build/rterr/oom.mortise; \
 	  $(BIN) --elf --heap-size 65536 build/rterr/oom.mortise -o build/rterr/oom.elf 2>/dev/null \

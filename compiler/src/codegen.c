@@ -6826,7 +6826,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rcx, [rcx + 8]\n");
     braw(b, "    jmp .Lfree_scan\n");
     braw(b, ".Lfree_insert:\n");
-    if (g_check_leaks) braw(b, "    mov rcx, [rip + __live_blocks]\n    sub rcx, 1\n    mov [rip + __live_blocks], rcx\n");
+    /* 用 r9：此处 rcx 持有空闲链的 next，clobber 会让链写坏（：--check-leaks 下
+     * 析构器抛出后再次分配 ⇒ 空闲链头变成 1 ⇒ SIGSEGV） */
+    if (g_check_leaks) braw(b, "    mov r9, [rip + __live_blocks]\n    sub r9, 1\n    mov [rip + __live_blocks], r9\n");
     braw(b, "    mov [rax + 8], rcx\n");
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_sethead\n");
