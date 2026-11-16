@@ -106,8 +106,8 @@
     }
   },
   "scripts": {
-    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp.mjs",
-    "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp.mjs",
+    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
+    "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
     "check:engine": "node tools/check-with-vscode-engine.mjs",
     "build": "python3 tools/build-vsix.py",
     "lsp": "node src/lsp/server.js",
