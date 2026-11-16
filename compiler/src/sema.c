@@ -3178,7 +3178,23 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_unary *u = (struct mc_unary *)n;
             if (u->op == OP_STAR) {          /* `*p = v`：通过裸指针写回 */
                 struct mc_type *pt = check_expr(s, u->operand);
-                if (pt && pt->tkind == MT_PTR) return pt->elem;
+                if (pt && pt->tkind == MT_PTR) {
+                    /* 普通类值在表示上就是对象指针：`*p = v` 会覆盖对象首字（虚表指针），
+                     * 不是有意义的「写回」。基础类型/枚举/数组元素的 `*p = v` 保持 C 语义 */
+                    const struct mc_type *e = pt->elem;
+                    struct mc_sym *cs = (e && e->tkind == MT_PRIMARY) ? class_sym_of_type(s, e) : NULL;
+                    if (cs && cs->kind == SYM_CLASS) {
+                        struct mc_class *cc = (struct mc_class *)cs->node;
+                        if (cc->ckind != MCK_ENUM && !cc->is_copy) {
+                            sema_err(s, n->loc,
+                                     "cannot assign a managed class value through '%s*' "
+                                     "(it would overwrite the object header); bind a reference "
+                                     "'%s& r = *p' and assign its fields", type_str(e), type_str(e));
+                            return NULL;
+                        }
+                    }
+                    return pt->elem;
+                }
                 sema_err(s, n->loc, "cannot assign through non-pointer");
                 return NULL;
             }

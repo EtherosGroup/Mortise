@@ -5552,9 +5552,20 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 break;
             }
             if (u->op == OP_STAR) {
-                /* 裸指针解引用 `*p`（规范第 3.3 节，C 语义）：按被指向类型宽度取值 */
+                /* 解引用（规范 3.3 两套语义）：
+                 *  - `T&`：引用即对象地址 ⇒ `*r` 是**恒等**（文档表格「解引用引用」）；
+                 *    此前一律按 C 语义 `mov rax,[r]` 读，`(*r).v` / `A& x = *r` 都会读到
+                 *    对象首字（虚表指针）——实测 (`(*p).v` 得到 0）
+                 *  - `T*` 且 T 为普通类：`&obj` 已是对象地址（与 `T&` 表示一致），同样恒等；
+                 *  - 其它（基础类型/枚举/数组/复制类）保持 C 语义按宽度取值 */
                 const struct mc_type *pt = expr_type(f, u->operand);
                 const struct mc_type *elt = (pt && (pt->tkind == MT_PTR || pt->tkind == MT_REF)) ? pt->elem : NULL;
+                const char *etn = (elt && elt->tkind == MT_PRIMARY) ? class_type_name(elt) : NULL;
+                int elt_managed = etn && find_class(etn) && !class_is_copy(etn) && !class_is_enum(etn);
+                if (pt && (pt->tkind == MT_REF || (pt->tkind == MT_PTR && elt_managed))) {
+                    gen_expr(b, f, u->operand);             /* 引用/类指针：地址本身就是值 */
+                    break;
+                }
                 int sz = elt ? type_size(elt) : 8;
                 gen_expr(b, f, u->operand);                 /* 指针 → rax */
                 if (elt && type_is_float(elt)) {

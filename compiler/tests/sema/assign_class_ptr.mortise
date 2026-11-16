@@ -1,0 +1,24 @@
+/* 普通类值在表示上就是对象指针：`*p = 某个类值` 会覆盖对象首字（虚表指针），拒绝；
+ * 写字段请用 `(*p).f = …` 或先绑定引用。枚举指针的 `*p = X`（C 语义写回变量槽）仍然允许 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+}
+
+enum Tok { A = 1, B = 2 }
+
+s32 bad(A* p) {
+    *p = new A(9);            /* 错误 */
+    return 0;
+}
+
+s32 okEnum(Tok* out) {
+    *out = Tok.B;             /* 允许：枚举指针是变量槽地址 */
+    return 1;
+}
+
+s32 main() {
+    A a = new A(1);
+    Tok t = Tok.A;
+    return bad(&a) + okEnum(&t) + (s32)t;
+}
