@@ -3485,6 +3485,8 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
         if (at && !implicit_ref && !type_compatible(s, pt, at))
             sema_err(s, a->loc, "argument type mismatch: expected '%s', got '%s'",
                      type_str(pt), type_str(at));
+        else if (at && !implicit_ref && pt)
+            check_const_fits(s, pt, a, "argument");   /* 实参常量窄化越界（与赋值/返回同类提示） */
         /* 显式 `&var` 实参传给引用形参：临时借用（调用结束恢复） */
         if (a->kind == MCN_UNARY) {
             struct mc_unary *au = (struct mc_unary *)a;
@@ -3517,6 +3519,8 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
             if (at && et && !type_compatible(s, et, at))
                 sema_err(s, ta->loc, "varargs element type mismatch: expected '%s', got '%s'",
                          type_str(et), type_str(at));
+            else if (at && et)
+                check_const_fits(s, et, ta, "varargs element");
             if (et && is_owning_type(s, et)) move_place(s, ta);
         }
     }

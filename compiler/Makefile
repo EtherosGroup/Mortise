@@ -1311,6 +1311,14 @@ test-cli: $(BIN)
 	  $(BIN) --obj --nil-check build/nil/lib.mortise -o build/nil/lib.o 2>/dev/null \
 	    && echo "PASS(cli): --nil-check 库单元不发射 __nil_fail（--obj 可构建）" \
 	    || { echo "FAIL(cli): --nil-check 库单元构建失败"; fail=1; }; \
+	# ---- 实参常量窄化越界（--warnings，第 757 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package wa;\nu8 f(u8 x) { return x; }\ns32 main() { if (f(300) == 44) return 1; return 0; }\n' > build/warn/argnarrow.mortise; \
+	  outan=$$($(BIN) --check --warnings build/warn/argnarrow.mortise 2>&1); \
+	  if echo "$$outan" | grep -q "argument: constant 300 does not fit in 'u8'" \
+	     && [ "$$(echo "$$outan" | grep -c 'does not fit')" = "1" ]; then \
+	    echo "PASS(cli): --warnings 报实参常量窄化越界（与赋值/返回同类提示）"; \
+	  else echo "FAIL(cli): 实参窄化警告缺失或重复"; echo "$$outan" | head -6; fail=1; fi; \
 	# ---- 无副作用的表达式语句（--warnings，第 756 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package wn;\ns32 g() { return 1; }\ns32 main() { s32 x = 1; x + 1; x; x++; g(); s32[] a = new s32[2]; a[0] = 2; a[0]; return x; }\n' > build/warn/noeffect.mortise; \
