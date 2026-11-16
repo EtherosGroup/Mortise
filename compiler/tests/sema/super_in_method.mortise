@@ -1,0 +1,21 @@
+/* `super(...)` 只允许出现在构造器里：方法体 / 析构 / transform 里都不行（规范 7.10） */
+class Base {
+    public s32 b;
+    public Base() { this.b = 7; }
+}
+
+class Sub extends Base {
+    public s32 s;
+    public Sub() { this.s = 1; }
+    public s32 callSuper() { super(); return this.s; }
+    public ~Sub() { }
+}
+
+class BadNoBase {
+    public BadNoBase() { super(); }
+}
+
+s32 main() {
+    Sub x = new Sub();
+    return x.callSuper();
+}

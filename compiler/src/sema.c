@@ -3989,8 +3989,13 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         sema_add_ref_name(s, nm->name, fn->loc, sym->node->loc, sym->node->src_file, "function");
         sema_add_call(s, sym->name, sym->node->loc, sym->node->src_file, "function", fn->loc);
     } else if (fn->kind == MCN_SUPER) {
-        /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。只允许出现在构造器里 */
+        /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。**只允许出现在构造器里**——
+         * 此前只查了「在类里 / 有父类」，方法体里的 `super()` 静默通过（实测 `Sub.m()` 里调用
+         * 会重跑一遍父类构造器，语义上无意义且易掩盖错误） */
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
+        if (!s->in_ctor)
+            sema_err(s, fn->loc, "'super(...)' is only allowed in a constructor (规范 7.10)");
+
         if (!s->cur_class->parent) { sema_err(s, fn->loc, "class '%s' has no base class for 'super(...)'", s->cur_class->name); return NULL; }
         struct mc_class *pc = class_parent(s, s->cur_class);
         /* 父类未知时 `check_class` 已报「unknown base class」⇒ 这里不再重复一条 */
