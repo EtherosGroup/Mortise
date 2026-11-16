@@ -1311,6 +1311,17 @@ test-cli: $(BIN)
 	  $(BIN) --obj --nil-check build/nil/lib.mortise -o build/nil/lib.o 2>/dev/null \
 	    && echo "PASS(cli): --nil-check 库单元不发射 __nil_fail（--obj 可构建）" \
 	    || { echo "FAIL(cli): --nil-check 库单元构建失败"; fail=1; }; \
+	# ---- 自赋值 / 恒定条件（--warnings，第 755 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package ws;\ns32 main() { s32 x = 1; x = x; x = x + 1; s32 n = 0; if (true) n = n + 1; if (false) n = n + 2; while (false) { n = n + 4; } while (true) { n = n + 8; break; } return n + x; }\n' > build/warn/selfassign.mortise; \
+	  outsa=$$($(BIN) --check --warnings build/warn/selfassign.mortise 2>&1); \
+	  if echo "$$outsa" | grep -q "self-assignment of 'x' has no effect" \
+	     && echo "$$outsa" | grep -q "condition is always true" \
+	     && echo "$$outsa" | grep -q "condition is always false" \
+	     && echo "$$outsa" | grep -q "condition is always false (loop body never runs)" \
+	     && [ "$$(echo "$$outsa" | grep -c 'condition is always')" = "3" ]; then \
+	    echo "PASS(cli): --warnings 报自赋值与恒定条件（while(true) 不误报）"; \
+	  else echo "FAIL(cli): 自赋值/恒定条件警告不符"; echo "$$outsa" | head -8; fail=1; fi; \
 	# ---- 常量超出类型范围的比较（--warnings，第 754 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package wc;\ns32 main() { u8 b = 1; s8 c = -1; s32 n = 0; if (b == 300) n = n + 1; if (b < 300) n = n + 2; if (300 > b) n = n + 4; if (c < -200) n = n + 8; if (b < 200) n = n + 16; if (c > -100) n = n + 32; return n; }\n' > build/warn/cmpw.mortise; \

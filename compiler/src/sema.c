@@ -4243,6 +4243,23 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_ASSIGN: {
             struct mc_assign *a = (struct mc_assign *)n;
+            /* `--warnings`：自赋值（`x = x;` / `this.f = this.f;`）无效果，几乎总是笔误
+             * 只认**语法完全相同**的简单位置，避免把 `a[i] = a[j]` 之类误报 */
+            if (g_warnings && a->op == OP_ASSIGN && a->l->kind == a->r->kind) {
+                if (a->l->kind == MCN_IDENT) {
+                    const struct mc_ident *li = (const struct mc_ident *)a->l;
+                    const struct mc_ident *ri = (const struct mc_ident *)a->r;
+                    if (li->name && ri->name && strcmp(li->name, ri->name) == 0 &&
+                        !li->ns_qual && !ri->ns_qual)
+                        sema_warn(s, a->l->loc, "self-assignment of '%s' has no effect", li->name);
+                } else if (a->l->kind == MCN_MEMBER) {
+                    const struct mc_memberx *lm = (const struct mc_memberx *)a->l;
+                    const struct mc_memberx *rm = (const struct mc_memberx *)a->r;
+                    if (lm->name && rm->name && strcmp(lm->name, rm->name) == 0 &&
+                        lm->obj && rm->obj && lm->obj->kind == MCN_THIS && rm->obj->kind == MCN_THIS)
+                        sema_warn(s, a->l->loc, "self-assignment of 'this.%s' has no effect", lm->name);
+                }
+            }
             /* 通过引用直接赋值（`T& r; r = v;`）不支持：`T&` 在本实现里是「指向对象/数据」的
              * 非拥有别名，写它会就地覆盖被引用的对象（对类/枚举会破坏单例）
              * 给出针对性提示：普通数据用裸指针 `T*` + `*p = v`；类的成员直接写字段 */
@@ -4834,6 +4851,17 @@ static void check_stmt(struct mc_sema *s, struct mc_node *n)
     s->depth--;
 }
 
+/* 条件表达式是否是 bool 字面量（`true`/`false`）；--warnings 的恒定条件检查用 */
+static int bool_literal_value(const struct mc_node *n, int *out)
+{
+    if (!n || n->kind != MCN_BOOL_LIT) return 0;
+    const char *nm = ((const struct mc_ident *)n)->name;
+    if (!nm) return 0;
+    if (strcmp(nm, "true") == 0) { *out = 1; return 1; }
+    if (strcmp(nm, "false") == 0) { *out = 0; return 1; }
+    return 0;
+}
+
 static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return;
@@ -4950,6 +4978,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_IF: {
             struct mc_if *i = (struct mc_if *)n;
+            if (g_warnings) {
+                int bv = 0;
+                if (bool_literal_value(i->cond, &bv))
+                    sema_warn(s, i->cond->loc, "condition is always %s", bv ? "true" : "false");
+            }
             struct mc_type *ct = check_expr(s, i->cond);
             if (ct && !is_bool_type(ct)) sema_err(s, i->cond->loc, "if condition must be bool");
             check_stmt(s, i->then_body);
@@ -4958,6 +4991,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_WHILE: {
             struct mc_while *w = (struct mc_while *)n;
+            if (g_warnings) {
+                int bv = 0;
+                if (bool_literal_value(w->cond, &bv) && !bv)
+                    sema_warn(s, w->cond->loc, "condition is always false (loop body never runs)");
+            }
             struct mc_type *ct = check_expr(s, w->cond);
             if (ct && !is_bool_type(ct)) sema_err(s, w->cond->loc, "while condition must be bool");
             struct loop_move_guard *guard = (struct loop_move_guard *)calloc(1, sizeof *guard);
@@ -4977,6 +5015,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             s->cur = &forscope;
             if (f->init) check_stmt(s, f->init);
             if (f->cond) {
+                if (g_warnings) {
+                    int bv = 0;
+                    if (bool_literal_value(f->cond, &bv) && !bv)
+                        sema_warn(s, f->cond->loc, "condition is always false (loop body never runs)");
+                }
                 struct mc_type *ct = check_expr(s, f->cond);
                 if (ct && !is_bool_type(ct)) sema_err(s, f->cond->loc, "for condition must be bool");
             }
