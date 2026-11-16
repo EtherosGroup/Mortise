@@ -1,0 +1,7 @@
+/* 内建 sys::getenv 的实参校验（补） */
+s32 main() {
+    char* p1 = sys::getenv();              /* 恰好 1 个 */
+    char* p2 = sys::getenv(1);             /* 名字必须是数组 */
+    sys::getenv("A", "B");                 /* 多于 1 个 */
+    return 0;
+}

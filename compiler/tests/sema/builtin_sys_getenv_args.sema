@@ -1,0 +1,4 @@
+sema error: line 3 col 15: sys::getenv expects exactly 1 argument (name)
+sema error: line 4 col 27: sys::getenv name must be char[]/string
+sema error: line 5 col 4: sys::getenv expects exactly 1 argument (name)
+semantic check failed: 3 error(s)
