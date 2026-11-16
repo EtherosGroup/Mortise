@@ -91,7 +91,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-asm-encoding test-stdlib test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
 
 # ---- 产物体积预算（tests/tools/check-size.py）：防止码生/标准库改动让产物意外膨胀 ----
 # 阈值留 ~2× 余量；失败只说明「显著变大」，需人工确认原因（实测基线见脚本注释）。
@@ -225,6 +225,15 @@ check-fuzz: check-asan
 	python3 tests/fuzz/mutate.py --count 4000 --seed 20261010 --deep --two-paths > build/fuzz-deep.log 2>&1 \
 	  || { echo "FAIL(fuzz): 源码深变异发现问题"; tail -30 build/fuzz-deep.log; exit 1; }; \
 	tail -2 build/fuzz-deep.log
+
+# ---- 内置汇编器与 GNU as 的**编码**一致性（tests/tools/check-asm-encoding.py）----
+# check-asm-parity 只比较「是否接受」；这里逐条反汇编比较助记符+操作数（位宽/立即数形式）。
+test-asm-encoding:
+	@if ! command -v python3 >/dev/null 2>&1 || ! command -v objdump >/dev/null 2>&1; then \
+	  echo "SKIP(asm-encoding): 没有 python3 / objdump"; exit 0; fi; \
+	  out=$$(python3 tests/tools/check-asm-encoding.py 2>&1); rc=$$?; \
+	  echo "$$out" | tail -8; \
+	  [ $$rc = 0 ] || exit 1
 
 # ---- 内置汇编器与 GNU as 的判定一致性（tests/tools/check-asm-parity.py）----
 # 同一段汇编，两边必须给出同一判定；`!` 标记的已知分歧会断言其仍然存在（实现了就该更新说明）。

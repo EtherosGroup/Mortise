@@ -35,11 +35,12 @@ mov bl, 300
 add bl, 300
 mov word ptr [rbp-8], 70000
 mov byte ptr [rbp-8], 4294967296
+# 移位立即数：第 749 轮起内置汇编器支持任意 imm8 计数（此前只支持 cl / 1），与 GNU as 一致。
+shr rax, 63
+shl rax, 64
+shr al, 3
+shl byte ptr [rax], 2
 # 已知分歧（已解释，断言仍存在）：
-#   内置汇编器只支持 `cl` 形式的移位计数；编译器**一律**发射 cl 形式（常量计数也走 cl，
-#   见 codegen 的 shl/shr 发射），所以它不可从源码触达。
-! shr rax, 63
-! shl rax, 64
 #   内置汇编器不认 `movabs` 助记符（它把 `mov rax, imm64` 直接编成 movabs 的编码）；
 #   编译器不发射该助记符，故不可达。
 ! movabs rax, 18446744073709551615

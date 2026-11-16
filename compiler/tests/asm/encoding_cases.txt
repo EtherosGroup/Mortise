@@ -1,0 +1,49 @@
+# 内置汇编器 vs GNU as 的**编码一致性**用例（tests/tools/check-asm-encoding.py）
+# 每行一条指令；两边各自汇编/反汇编后比较「助记符 + 操作数」（地址与字节码归一化）。
+# 重点覆盖历史上出过错的「位宽/立即数形式」组合。
+# `!` 前缀：已知分歧（内置汇编器不支持 mov [mem], imm64 —— GNU as 会合成
+# movabs+store；编译器从不生成该形式）。断言分歧仍存在，实现了就该更新这里。
+mov rax, 1
+mov eax, 2
+mov al, 3
+mov byte ptr [rax], 5
+mov word ptr [rax], 300
+mov dword ptr [rax], 70000
+mov qword ptr [rax], -1
+!mov qword ptr [rax], 8589934591
+cmp al, 61
+cmp byte ptr [rax], 61
+cmp ax, 300
+cmp word ptr [rax], 300
+cmp eax, 70000
+cmp dword ptr [rax], 70000
+cmp qword ptr [rax], -1
+add al, 1
+add byte ptr [rax], 1
+sub byte ptr [rax], -1
+and byte ptr [rax], 7
+or byte ptr [rax], 8
+xor byte ptr [rax], 9
+add ax, 300
+add dword ptr [rax], 70000
+test al, 1
+test byte ptr [rax], 1
+test rax, rax
+test eax, 1
+movzx eax, byte ptr [rax]
+movzx rax, word ptr [rax]
+movsx eax, byte ptr [rax]
+movsx rax, byte ptr [rax]
+lea rax, [rax + 8]
+lea rax, [rax + rbx*4 + 16]
+inc dword ptr [rax]
+dec qword ptr [rax]
+neg eax
+not byte ptr [rax]
+shl eax, 3
+shr rax, 1
+sar eax, 2
+imul eax, ebx, 7
+idiv ecx
+push rax
+pop r12

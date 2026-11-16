@@ -690,7 +690,7 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     if (a.type == OT_REG && b_ok && b.type == OT_MEM && !b.size) b.size = a.size;
     if (a.type == OT_MEM && b_ok && b.type == OT_REG && !a.size) a.size = b.size;
     if (a.type == OT_MEM && !b_ok && !a.size) a.size = 8;   /* inc [mem] 默认 qword */
-    if (strcmp(op, "inc") == 0 && a.type == OT_MEM && !a.size) a.size = 8;
+    if ((strcmp(op, "inc") == 0 || strcmp(op, "dec") == 0) && a.type == OT_MEM && !a.size) a.size = 8;
 
 #define EMIT_OP(x) do { x } while (0)
 
@@ -888,20 +888,31 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         emit_rex(ab, sz == 8, &a, &b);
         apush(ab, 0x0F); apush(ab, 0xAF); enc_rm(c, ab, a.reg, &b); return;
     }
-    if (strcmp(op, "inc") == 0) {
+    if (strcmp(op, "inc") == 0 || strcmp(op, "dec") == 0) {
         emit_rex(ab, a.size == 8, NULL, &a);
-        apush(ab, 0xFF); enc_rm(c, ab, 0, &a); return;
+        apush(ab, 0xFF); enc_rm(c, ab, strcmp(op, "inc") == 0 ? 0 : 1, &a); return;
     }
     /* 移位：`shl reg, cl`（D3 /4）与 `shl reg, 1`（D1 /4）两种形式都必须区分宽度
        此前只发 D1（隐含移位 1），码生的 `shl eax, cl` 被静默变成「左移 1 位」 */
-    if (strcmp(op, "shl") == 0 || strcmp(op, "shr") == 0 || strcmp(op, "sar") == 0) {
-        int ext = (strcmp(op, "shl") == 0) ? 4 : (strcmp(op, "shr") == 0) ? 5 : 7;
+    if (strcmp(op, "shl") == 0 || strcmp(op, "shr") == 0 || strcmp(op, "sar") == 0 ||
+        strcmp(op, "sal") == 0) {
+        int ext = (strcmp(op, "shl") == 0 || strcmp(op, "sal") == 0) ? 4 : (strcmp(op, "shr") == 0) ? 5 : 7;
+        int sz = (a.type == OT_REG && a.size) ? a.size : (a.type == OT_MEM && a.size ? a.size : 8);
         int by_cl = (b_ok && b.type == OT_REG && b.reg == 1);
-        int by_one = (b_ok && b.type == OT_IMM && b.imm == 1);
-        if (!by_cl && !by_one) { aerr(e, "unsupported shift form for %s", op); return; }
-        emit_rex(ab, a.type == OT_REG && a.size == 8, NULL, &a);
-        apush(ab, (unsigned char)(by_cl ? 0xD3 : 0xD1));
-        enc_rm(c, ab, ext, &a); return;
+        int by_imm = (b_ok && b.type == OT_IMM);
+        if (!by_cl && !by_imm) { aerr(e, "unsupported shift form for %s", op); return; }
+        if (sz == 2) apush(ab, 0x66);
+        emit_rex(ab, sz == 8, NULL, &a);
+        if (by_cl) {
+            apush(ab, (unsigned char)(sz == 1 ? 0xD2 : 0xD3));   /* 8 位是 D2 */
+            enc_rm(c, ab, ext, &a);
+        } else if (by_imm && b.imm == 1 && sz != 1) {
+            apush(ab, 0xD1); enc_rm(c, ab, ext, &a);   /* 短形式（GNU as 同款） */
+        } else {
+            apush(ab, sz == 1 ? 0xC0 : 0xC1); enc_rm(c, ab, ext, &a);
+            int8_t q = (int8_t)b.imm; abytes(ab, &q, 1);
+        }
+        return;
     }
     if (strcmp(op, "push") == 0) {
         if (a.type == OT_IMM) {

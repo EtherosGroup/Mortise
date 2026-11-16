@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1529 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1530 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -479,6 +479,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-lib-source` | import 驱动的提供方自动发现（源码优先 / 源码较新 / 注解表） |
 | `test-asm` | 汇编器直通夹具（`tests/asm/*.s` + `.exit`；有 `.err` 则断言必须拒绝） |
 | `test-asm-parity` | 内置汇编器与 GNU as 的**判定一致**（`tests/asm/parity_cases.txt`） |
+| `test-asm-encoding` | 内置汇编器与 GNU as 的**编码一致**（`tests/asm/encoding_cases.txt`：逐条反汇编比较助记符+操作数；`!` 标记已知分歧） |
 | `test-determinism` | 同一命令行两次编译逐字节一致 + 换环境变量一致 + 输出无绝对路径/时间戳/指针 |
 | `test-diagnostics` | 每条 `sema/parse/lex` 诊断都带 `line ≥1 col ≥0` |
 | `test-docs` | `docs/*.md` 的示例块实测（两条路径，退出码必须一致） |
