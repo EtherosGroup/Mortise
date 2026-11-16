@@ -1,0 +1,44 @@
+/* mortise.lang.math：超越函数（幂级数；容差比较） */
+package demo.math3;
+
+import mortise.lang.math::*;
+
+bool near(f64 a, f64 b, f64 eps) {
+    f64 d = a - b;
+    if (d < 0.0) d = 0.0 - d;
+    return d <= eps;
+}
+
+s32 main() {
+    if (!near(expF64(0.0), 1.0, 1e-12)) return 1;
+    if (!near(expF64(1.0), 2.718281828459045, 1e-10)) return 2;
+    if (!near(expF64(-2.0), 0.1353352832366127, 1e-10)) return 3;
+    if (!near(expF64(10.0), 22026.465794806718, 1e-6)) return 4;
+
+    if (!near(logF64(1.0), 0.0, 1e-12)) return 5;
+    if (!near(logF64(2.718281828459045), 1.0, 1e-10)) return 6;
+    if (!near(logF64(10.0), 2.302585092994046, 1e-10)) return 7;
+    if (!near(logF64(0.5), -0.6931471805599453, 1e-10)) return 8;
+    if (!(logF64(-1.0) < -1e300)) return 9;              /* 负数 → -inf */
+
+    if (!near(log2F64(8.0), 3.0, 1e-10)) return 10;
+    if (!near(log10F64(1000.0), 3.0, 1e-10)) return 11;
+
+    if (!near(sinF64(0.0), 0.0, 1e-12)) return 12;
+    if (!near(sinF64(1.5707963267948966), 1.0, 1e-10)) return 13;
+    if (!near(sinF64(3.141592653589793), 0.0, 1e-9)) return 14;
+    if (!near(sinF64(-1.5707963267948966), -1.0, 1e-10)) return 15;
+    if (!near(sinF64(7.0), 0.6569865987187891, 1e-9)) return 16;   /* 超出 [-π,π] 的归约 */
+
+    if (!near(cosF64(0.0), 1.0, 1e-12)) return 17;
+    if (!near(cosF64(3.141592653589793), -1.0, 1e-9)) return 18;
+    if (!near(cosF64(1.0471975511965976), 0.5, 1e-10)) return 19;
+    if (!near(tanF64(0.7853981633974483), 1.0, 1e-9)) return 20;
+
+    if (!near(powFF64(2.0, 0.5), 1.4142135623730951, 1e-10)) return 21;
+    if (!near(powFF64(9.0, 0.5), 3.0, 1e-10)) return 22;
+    if (!near(powFF64(2.0, 0.0), 1.0, 1e-12)) return 23;
+    if (!near(powFF64(0.0, 2.0), 0.0, 1e-12)) return 24;
+    if (!near(piF64(), 3.141592653589793, 1e-15)) return 25;
+    return 0;
+}
