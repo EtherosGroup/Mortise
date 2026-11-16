@@ -288,3 +288,78 @@ public char[] padRight(char[] s, s32 width, char pad) {
     while (i < w) { out[i] = pad; i = i + 1; }
     return out;
 }
+
+/* 字符首次出现位置（找不到 -1） */
+public s32 indexOfChar(char[] s, char c) {
+    s32 n = length(s);
+    s32 i = 0;
+    while (i < n) {
+        if (s[i] == c) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* 字符最后出现位置（找不到 -1） */
+public s32 lastIndexOfChar(char[] s, char c) {
+    s32 n = length(s);
+    s32 i = n - 1;
+    while (i >= 0) {
+        if (s[i] == c) return i;
+        i = i - 1;
+    }
+    return -1;
+}
+
+/* 按分隔符切分的段数：空串 0 段，无分隔符 1 段（与 splitAt 一致） */
+public s32 splitCount(char[] s, char sep) {
+    s32 n = length(s);
+    if (n == 0) return 0;
+    s32 cnt = 1;
+    s32 i = 0;
+    while (i < n) {
+        if (s[i] == sep) cnt = cnt + 1;
+        i = i + 1;
+    }
+    return cnt;
+}
+
+/* 第 idx 段（0 起）；越界返回空数组 */
+public char[] splitAt(char[] s, char sep, s32 idx) {
+    s32 n = length(s);
+    if (n == 0 || idx < 0) { s32 z = 0; return new char[z]; }
+    s32 seg = 0;
+    s32 start = 0;
+    s32 i = 0;
+    while (i <= n) {
+        if (i == n || s[i] == sep) {
+            if (seg == idx) {
+                s32 len = i - start;
+                char[] out = new char[len];
+                s32 k = 0;
+                while (k < len) { out[k] = s[start + k]; k = k + 1; }
+                return out;
+            }
+            seg = seg + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    s32 z = 0;
+    return new char[z];
+}
+
+/* 第一个分隔符之前的段（无分隔符 = 整串；空串 = 空数组） */
+public char[] splitFirst(char[] s, char sep) {
+    s32 at = indexOfChar(s, sep);
+    if (at < 0) return duplicate(s);
+    return substring(s, 0, at);
+}
+
+/* 最后一个分隔符之后的段（无分隔符 = 整串；空串 = 空数组） */
+public char[] splitLast(char[] s, char sep) {
+    s32 n = length(s);
+    s32 at = lastIndexOfChar(s, sep);
+    if (at < 0) return duplicate(s);
+    return substring(s, at + 1, n - at - 1);
+}

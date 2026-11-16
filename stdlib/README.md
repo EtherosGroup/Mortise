@@ -12,7 +12,7 @@
 | `mortise/lang/String.mortise` | 规范 §16.2 的 `String` 类：`char[]` 互转、`length` / `empty` / `at` / `equals` / `equalsChars` / `concat` / `startsWith` |
 | `mortise/lang/io.mortise` | Linux 宿主 I/O：输出 `print*` / `println*` / `printF64` 等；输入 `read` / `readChar` / `readLine` / `readInt` |
 | `mortise/lang/math.mortise` | 数学：`abs` / `min` / `max` / `clamp` / `sign` / `gcd` / `powI`（s32）、`abs64` 等（s64）、`sqrtF64` / `powF64` / `floor` / `ceil` / `round` / `trunc` / `fract`（f64 与 f32） |
-| `mortise/lang/strings.mortise` | `char[]` 工具：`trim` / `substring` / `repeat` / `toUpperAll` / `replaceChar` / `replaceAll` / `padLeft` / `padRight` / `lastIndexOf` 等（返回新堆数组） |
+| `mortise/lang/strings.mortise` | `char[]` 工具：`trim` / `substring` / `repeat` / `toUpperAll` / `replaceChar` / `replaceAll` / `padLeft` / `padRight` / `lastIndexOf` / `splitCount` / `splitAt` / `splitFirst` / `splitLast` 等（返回新堆数组） |
 | `mortise/lang/fmt.mortise` | 数字格式化：`formatInt` / `formatUInt` / `formatHex` / `formatBool` / `formatF64`（写入调用方缓冲区） |
 | `mortise/lang/sort.mortise` | 排序/查找：`sortInts` / `sort64` / `sortChars` / `sortF64` / `sortF32`、`binarySearch*`、`min*` / `max*` |
 | `mortise/lang/list.mortise` | `IntList` / `Int64List` / `FloatList`：固定容量 + `reserve` / `pushGrow` 倍增扩容 |
