@@ -1113,6 +1113,20 @@ test-cli: $(BIN)
 	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
 	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
+	# ---- 子命令二进制模式未给 -o：默认输出到输入文件旁边（第 725 轮） ---- \
+	  mkdir -p build/defaultout; printf 'package d; s32 main() { return 0; }\n' > build/defaultout/app.mortise; \
+	  rm -f build/defaultout/app.elf build/defaultout/app.o; \
+	  $(BIN) build build/defaultout/app.mortise > build/defaultout/stdout.bin 2>/dev/null; dbld=$$?; \
+	  if [ "$$dbld" = "0" ] && [ -s build/defaultout/app.elf ] && [ ! -s build/defaultout/stdout.bin ]; then \
+	    chmod +x build/defaultout/app.elf; ./build/defaultout/app.elf; eblt=$$?; \
+	    [ "$$eblt" = "0" ] && echo "PASS(cli): build 未给 -o → 默认输出 <stem>.elf（不写 stdout）" \
+	      || { echo "FAIL(cli): 默认输出 ELF 运行异常"; fail=1; }; \
+	  else echo "FAIL(cli): build 默认输出名不符 (rc=$$dbld)"; fail=1; fi; \
+	  $(BIN) --elf build/defaultout/app.mortise 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n' > build/defaultout/magic.txt; \
+	  [ "$$(cat build/defaultout/magic.txt)" = "7f454c46" ] && echo "PASS(cli): 裸 --elf 仍输出到 stdout（向后兼容）" \
+	    || { echo "FAIL(cli): 裸 --elf 输出不再是 stdout"; fail=1; }; \
+	  $(BIN) obj build/defaultout/app.mortise 2>/dev/null; [ -s build/defaultout/app.o ] \
+	    && echo "PASS(cli): obj 未给 -o → 默认输出 <stem>.o" || { echo "FAIL(cli): obj 默认输出名不符"; fail=1; }; \
 	# ---- --stdlib：目录内全部 *.mortise 追加为输入（第 724 轮） ---- \
 	  mkdir -p build/stdlibflag; printf 'x y\nz\n' > build/stdlibflag/in.txt; \
 	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise -o build/stdlibflag/wc.elf 2>/dev/null \

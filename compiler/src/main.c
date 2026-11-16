@@ -676,6 +676,7 @@ static int reject_elf_with_lib(const char *argv0)
 /* 规范 15.2 的构建工具入口：`mortise <子命令> [文件...] [选项...]`
  * 子命令只是把内部开关放到 argv[1]（个数不变），随后走同一套参数解析 —— 旧的无子命令用法完全不变
  * `run`/`iso`/`install` 需要 Tenon 的 Makefile/MUFS（把产物写进 disk.img），不在本仓库 → 明确报错 */
+static const char *g_subcmd_name = NULL;   /* 本次调用的子命令名（用于二进制模式的默认输出名） */
 static const struct { const char *name; const char *flag; } g_subcmds[] = {
     {"build",  "--elf"},     /* 产出可执行 ELF（规范 15.2：mortise build） */
     {"symbols", "--symbols-json"},   /* 声明级符号 JSON（LSP 用，只解析语法） */
@@ -715,6 +716,7 @@ static int cli_subcommand(int argc, char **argv)
     }
     for (int k = 0; g_subcmds[k].name; k++)
         if (strcmp(argv[1], g_subcmds[k].name) == 0) {
+            g_subcmd_name = g_subcmds[k].name;
             argv[1] = (char *)g_subcmds[k].flag;   /* 个数不变：按开关解析 */
             return 1;
         }
@@ -752,7 +754,8 @@ static void usage(const char *prog, FILE *out)
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
             "       --heap-size: 运行时堆字节数（默认 1048576；范围 [65536, 1GiB]）\n"
             "       -g / --debug: 产出调试行号（.file/.loc；内置汇编器写 DWARF .debug_line）\n"
-            "       -o/--output <out>: 输出路径（默认 stdout）\n", prog);
+            "       -o/--output <out>: 输出路径（默认 stdout；子命令 build/obj/shared 未给 -o 时\n"
+            "                         默认写到输入文件旁边的 <stem>.elf/.o/.so）\n", prog);
 }
 
 /* 读自身可执行路径（/proc/self/exe 优先，取不到时退回 argv[0]） */
@@ -933,6 +936,22 @@ int main(int argc, char **argv)
         usage(argv[0], stderr);
         return 2;
     }
+    /* 子命令的二进制模式没给 -o：默认输出到**输入文件旁边**（`build app.mor` → `app.elf`），
+     * 而不是把二进制写到 stdout；裸开关（`--elf` 等）保持 stdout 行为不变（向后兼容） */
+    if (!outpath && g_subcmd_name && (elf_mode || obj_mode || shared_mode) && ninputs > 0) {
+        static char defout[1024];
+        const char *in = inputs[0];
+        size_t n = strlen(in);
+        if (n > 4 && strcmp(in + n - 4, ".mor") == 0) n -= 4;
+        else if (n > 8 && strcmp(in + n - 8, ".mortise") == 0) n -= 8;
+        if (n < sizeof defout - 8) {
+            memcpy(defout, in, n);
+            defout[n] = '\0';
+            strcat(defout, shared_mode ? ".so" : (obj_mode ? ".o" : ".elf"));
+            outpath = defout;
+        }
+    }
+
     /* 同一次调用里两个输入的文件词干相同 ⇒ 文件局部符号（`<stem>$name`）会撞
      * 此前只能表现为难以理解的重复声明（类）或静默合并（函数），这里显式拒绝 */
     for (int i = 0; i < ninputs; i++)
