@@ -1659,13 +1659,33 @@ void mc_codegen_set_heap_size(long bytes) { if (bytes > 0) g_heap_size = bytes; 
 
 /* 发射一次边界检查：入口 rcx = 数组基址、rax = 下标（已按宽度扩展，未缩放）
  * 长度头在 [base-8]（`new T[...]` 与字符串常量都带）→ 越界调用 `__bounds_fail`（退出码 134）
- * 只对**数组**类型做（裸指针指向的对象没有长度头，无从判定） */
+ * 只对**数组**类型做（裸指针指向的对象没有长度头，无从判定）
+ * `--nil-check`（可执行单元）下：数组基址为 0 走 `__nil_fail`（"null dereference"，139），
+ * 而不是被当成「越界」；只有 `--nil-check` 时也发射基址非 0 检查 */
 static void emit_bounds_check(struct buf *b, int is_signed, int line)
 {
-    if (!g_bounds_check) return;
-    int lok = new_label(), lbf = new_label();
+    int nil_active = g_nil_check && !g_library_mode;
+    if (!g_bounds_check && !nil_active) return;
+    if (!g_bounds_check) {
+        int ok = new_label();
+        braw(b, "    test rcx, rcx\n");
+        bfmt(b, "    jnz .L%d\n", ok);
+        if (line > 0) bfmt(b, "    mov r8d, %d\n", line);
+        braw(b, "    call __nil_fail\n");
+        bfmt(b, ".L%d:\n", ok);
+        return;
+    }
+    int lok = new_label(), lbf = new_label(), lnil = new_label();
+    int use_nil = nil_active;
     braw(b, "    test rcx, rcx\n");
-    bfmt(b, "    jz .L%d\n", lbf);
+    if (use_nil) {
+        bfmt(b, "    jnz .L%d\n", lnil);
+        if (line > 0) bfmt(b, "    mov r8d, %d\n", line);
+        braw(b, "    call __nil_fail\n");
+        bfmt(b, ".L%d:\n", lnil);
+    } else {
+        bfmt(b, "    jz .L%d\n", lbf);
+    }
     if (is_signed) { braw(b, "    test rax, rax\n"); bfmt(b, "    js .L%d\n", lbf); }
     braw(b, "    mov rdx, [rcx - 8]\n");          /* 元素个数 */
     braw(b, "    cmp rax, rdx\n");

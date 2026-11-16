@@ -1229,6 +1229,23 @@ test-cli: $(BIN)
 	  $(BIN) --elf --nil-check build/nil/ok.mortise -o build/nil/ok.elf 2>/dev/null; chmod +x build/nil/ok.elf; ./build/nil/ok.elf; nok=$$?; \
 	  [ "$$nok" = "7" ] && echo "PASS(cli): --nil-check 对非空对象不误报（exit 透传）" \
 	    || { echo "FAIL(cli): --nil-check 正常程序 exit $$nok（期望 7）"; fail=1; }; \
+	  printf 'package t;\ns32 main() { s32[] a = null; return a[0]; }\n' > build/nil/arr.mortise; \
+	  $(BIN) --elf --nil-check build/nil/arr.mortise -o build/nil/arr.elf 2>/dev/null; chmod +x build/nil/arr.elf 2>/dev/null; \
+	  ./build/nil/arr.elf 2>build/nil/arr.err; arc=$$?; \
+	  if [ "$$arc" = "139" ] && grep -q "null dereference at line 2" build/nil/arr.err; then \
+	    echo "PASS(cli): --nil-check 报空数组下标（exit 139 + 行号）"; \
+	  else echo "FAIL(cli): --nil-check 空数组下标 exit $$arc / 无行号"; fail=1; fi; \
+	  printf 'package t;\ns32 main() { s32[] a = null; s32 n = 0; foreach (s32 x in a) { n = n + 1; } return n; }\n' > build/nil/foreach.mortise; \
+	  $(BIN) --elf --nil-check build/nil/foreach.mortise -o build/nil/foreach.elf 2>/dev/null; chmod +x build/nil/foreach.elf 2>/dev/null; \
+	  ./build/nil/foreach.elf; frc=$$?; \
+	  [ "$$frc" = "0" ] && echo "PASS(cli): --nil-check 下 foreach 空数组仍按语义跳过（exit 0）" \
+	    || { echo "FAIL(cli): --nil-check 下 foreach 空数组 exit $$frc（期望 0）"; fail=1; }; \
+	  printf 'package t;\ns32 main() { s32[] a = new s32[2]; return a[5]; }\n' > build/nil/oob.mortise; \
+	  $(BIN) --elf --nil-check --bounds-check build/nil/oob.mortise -o build/nil/oob.elf 2>/dev/null; chmod +x build/nil/oob.elf 2>/dev/null; \
+	  ./build/nil/oob.elf 2>build/nil/oob.err; orc=$$?; \
+	  if [ "$$orc" = "134" ] && grep -q "array index out of bounds at line 2" build/nil/oob.err; then \
+	    echo "PASS(cli): --nil-check + --bounds-check 越界仍报 bounds（exit 134）"; \
+	  else echo "FAIL(cli): 越界检查被 nil-check 覆盖（exit $$orc）"; fail=1; fi; \
 	  printf 'package t;\nclass W { public s32 v; }\npublic s32 f(W w) { return w.v; }\n' > build/nil/lib.mortise; \
 	  $(BIN) --obj --nil-check build/nil/lib.mortise -o build/nil/lib.o 2>/dev/null \
 	    && echo "PASS(cli): --nil-check 库单元不发射 __nil_fail（--obj 可构建）" \
