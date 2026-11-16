@@ -1,0 +1,16 @@
+/* for 初始化变量的作用域：嵌套 for 可复用同名变量；外层同名变量不受影响 */
+s32 main() {
+    s32 i = 100;
+    s32 sum = 0;
+    for (s32 i = 0; i < 3; i = i + 1) {
+        for (s32 i = 0; i < 2; i = i + 1) {
+            sum = sum + 1;
+        }
+        sum = sum + 10;
+    }
+    if (sum != 36) return 1;     /* 3 * (2 + 10) */
+    if (i != 100) return 2;      /* 外层 i 未被内层 for 影响 */
+    for (i = 0; i < 2; i = i + 1) sum = sum + 1;   /* 复用外层变量做 init */
+    if (sum != 38) return 3;
+    return 0;
+}

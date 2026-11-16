@@ -1,0 +1,2 @@
+sema error: line 6 col 11: undefined identifier 'i'
+semantic check failed: 1 error(s)

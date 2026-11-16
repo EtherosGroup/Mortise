@@ -4681,6 +4681,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_FOR: {
             struct mc_for *f = (struct mc_for *)n;
+            /* 初始化里声明的变量**作用域限于该 for**（docs/04 §4.3）：此前没有独立
+             * 作用域 ⇒ `for (s32 i…) {}` 之后 `return i;` 静默通过（与文档不符） */
+            struct mc_scope forscope = {0};
+            forscope.parent = s->cur;
+            s->cur = &forscope;
             if (f->init) check_stmt(s, f->init);
             if (f->cond) {
                 struct mc_type *ct = check_expr(s, f->cond);
@@ -4693,6 +4698,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             check_stmt(s, f->body);
             s->in_loop--;
             if (guard) { loop_guard_check(s, guard, n->loc, "for"); free(guard); }
+            scope_leave(s, &forscope);
             break;
         }
         case MCN_FOREACH: {

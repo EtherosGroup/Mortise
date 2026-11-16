@@ -5442,6 +5442,9 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_FOR: {
             struct mc_for *x = (struct mc_for *)n;
+            /* init 里声明的变量作用域限于该 for（与 sema 一致）：嵌套 for 复用同名变量时
+             * 不能解析到外层槽（此前没有独立作用域 ⇒ 内层 i 覆盖外层 i 的值） */
+            scope_push(b, f);
             if (x->init) gen_stmt(b, f, x->init);
             int lstart = new_label();
             int lstep = new_label();
@@ -5461,6 +5464,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             bfmt(b, "    jmp .L%d\n", lstart);
             bfmt(b, ".L%d:\n", lend);
             f->loops = loop.next;
+            scope_pop(b, f);
             break;
         }
         case MCN_FOREACH: {
