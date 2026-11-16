@@ -3821,6 +3821,13 @@ static const struct mc_type *expr_conv_type(struct cg_func *f, const struct mc_n
     const struct mc_type *t = expr_type(f, n);
     if (t) return t;
     if (!n) return NULL;
+    /* `this` 没有静态类型条目（expr_type 返回 NULL，类名由 expr_class 给出）⇒
+     * 显式转换 `(s32)this` 曾经绕过用户 transform，直接 `cdqe` 把对象指针当值返回
+     * （实测：类里 `(s32)this` 得 184，应为 6）。这里补上类型以便走 transform 路径 */
+    if (n->kind == MCN_THIS) {
+        const char *cls = expr_class(f, n);
+        if (cls) return class_name_type(cls);
+    }
     static struct mc_type arr_buf, prim_buf[4];
     static int idx = 0;
     struct mc_type *elem;

@@ -936,7 +936,10 @@ static void check_one_iface_impls(struct mc_sema *s, struct mc_class *c, struct 
 
 static void check_interface_impls(struct mc_sema *s, struct mc_class *c)
 {
-    if (c->ckind != MCK_CLASS) return;              /* abstract/interface/enum 允许留空 */
+    /* 抽象类 / 接口允许留空；**枚举不行**——`enum X implements I` 的常量是接口调用的
+     * 实际接收者，未实现的接口方法在虚表里是 0 槽，经接口引用调用即 `call 0` 段错误
+     * （实测：漏写 override 的枚举编过、运行 139） */
+    if (c->ckind == MCK_INTERFACE || c->ckind == MCK_ABSTRACT) return;
     for (const struct mc_class *k = c; k; k = class_parent(s, k)) {
         for (const struct mc_node *im = k->implements; im; im = im->next) {
             struct mc_class *ic = class_of_iface_ref(s, im);

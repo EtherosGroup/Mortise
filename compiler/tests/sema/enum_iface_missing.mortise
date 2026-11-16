@@ -1,0 +1,15 @@
+/* 枚举实现接口但漏写 override：必须报错（虚表槽为 0，经接口引用调用即 call 0 段错误） */
+interface Valued {
+    s32 value();
+}
+
+enum Color implements Valued {
+    Red = 1,
+    Green = 2,
+}
+
+s32 main() {
+    Color c = Color.Green;
+    Valued& v = c;
+    return v.value();
+}
