@@ -15,6 +15,7 @@ const path = require("node:path");
 const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf, docLinkUri, hoverMarkdown } = require("./keywords");
 const { lintText, blankOutLiterals } = require("./lint");
 const compiler = require("./compiler");
+const { STDLIB_NAMESPACES, importPathPrefix, filterNamespaces } = require("./imports");
 
 const LANGUAGE = "mortise";
 const CONFIG = "mortise";
@@ -490,8 +491,49 @@ function activate(context) {
         return item;
     }
 
+    /* 工作区命名空间（`package X;` + `namespace/library namespace Y;` → `X.Y`）：import 补全用
+     * 用 5 秒缓存，避免每次按键都扫全工作区（`findFiles` 上限 200 个文件） */
+    let wsNsCache = { at: 0, list: [] };
+    async function workspaceNamespacePaths() {
+        if (Date.now() - wsNsCache.at < 5000) return wsNsCache.list;
+        const out = [];
+        try {
+            const files = await vscode.workspace.findFiles("**/*.mortise", "**/{build,node_modules,dist,out,target}/**", 200);
+            for (const file of files) {
+                let text = "";
+                try {
+                    const bytes = await vscode.workspace.fs.readFile(file);
+                    text = Buffer.from(bytes).toString("utf8");
+                } catch {
+                    continue;
+                }
+                const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(text);
+                const ns = /^\s*(?:library\s+)?namespace\s+([A-Za-z0-9_]+)\s*;/m.exec(text);
+                if (pkg && ns) out.push(`${pkg[1]}.${ns[1]}`);
+            }
+        } catch {
+            /* 工作区不可用（单文件窗口等）：只用标准库表 */
+        }
+        const seen = new Set();
+        wsNsCache = { at: Date.now(), list: out.filter((p) => !seen.has(p) && seen.add(p)) };
+        return wsNsCache.list;
+    }
+
     context.subscriptions.push(vscode.languages.registerCompletionItemProvider(LANGUAGE, {
-        provideCompletionItems() {
+        async provideCompletionItems(document, position) {
+            /* `import <部分路径>` 语境：只补命名空间路径（不混入关键字/类型） */
+            const lineText = document.lineAt(position.line).text.slice(0, position.character);
+            const prefix = importPathPrefix(lineText);
+            if (prefix !== null) {
+                const candidates = [...STDLIB_NAMESPACES, ...(await workspaceNamespacePaths())];
+                return filterNamespaces(candidates, prefix).map((path) => ({
+                    label: path,
+                    kind: vscode.CompletionItemKind.Module,
+                    insertText: path,
+                    detail: "import 命名空间路径",
+                    sortText: `0_${path}`,
+                }));
+            }
             return [
                 ...KEYWORDS.map((entry) => completionItem(vscode, entry, "1")),
                 ...CONTEXTUAL_KEYWORDS.map((entry) => completionItem(vscode, entry, "1")),

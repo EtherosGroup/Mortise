@@ -602,6 +602,46 @@ if (!existsSync(snippetsFile)) {
     }
 }
 
+/* ---------- 11b import 补全数据（src/imports.js） ---------- */
+
+{
+    const before = problems.length;
+    const { STDLIB_NAMESPACES, importPathPrefix, filterNamespaces } = require(resolve(root, "src/imports.js"));
+    if (!Array.isArray(STDLIB_NAMESPACES) || STDLIB_NAMESPACES.length === 0) {
+        fail("imports.js 的 STDLIB_NAMESPACES 为空");
+    } else {
+        const dup = STDLIB_NAMESPACES.filter((n, i) => STDLIB_NAMESPACES.indexOf(n) !== i);
+        if (dup.length) fail(`STDLIB_NAMESPACES 有重复项：${dup.join(", ")}`);
+        for (const ns of STDLIB_NAMESPACES)
+            if (!/^mortise\.lang\.[a-z][a-z0-9]*$/.test(ns))
+                fail(`STDLIB_NAMESPACES 项格式不对：${ns}`);
+        /* 仓库内核对：与 stdlib/mortise/lang/*.mortise 的 `library namespace` 声明一一对应 */
+        const stdlibDir = resolve(repoRoot, "stdlib/mortise/lang");
+        if (existsSync(stdlibDir)) {
+            const actual = [];
+            for (const f of readdirSync(stdlibDir).filter((n) => n.endsWith(".mortise"))) {
+                const text = readFileSync(join(stdlibDir, f), "utf8");
+                const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(text);
+                const ns = /^\s*library\s+namespace\s+([A-Za-z0-9_]+)\s*;/m.exec(text);
+                if (pkg && ns) actual.push(`${pkg[1]}.${ns[1]}`);
+            }
+            actual.sort();
+            const declared = [...STDLIB_NAMESPACES].sort();
+            if (actual.join("|") !== declared.join("|"))
+                fail(`STDLIB_NAMESPACES 与 stdlib 不一致：缺 [${actual.filter((x) => !declared.includes(x)).join(", ")}]，多 [${declared.filter((x) => !actual.includes(x)).join(", ")}]`);
+        }
+        /* 纯函数行为 */
+        if (importPathPrefix("import mortise.lang.m") !== "mortise.lang.m") fail("importPathPrefix 未识别 import 前缀");
+        if (importPathPrefix("import mortise.lang.math::*;") !== null) fail("importPathPrefix 不应匹配已到 :: 的行");
+        if (importPathPrefix("s32 main() {") !== null) fail("importPathPrefix 不应匹配普通代码行");
+        const f1 = filterNamespaces([...STDLIB_NAMESPACES, "ws.mlib"], "mortise.lang.m");
+        if (f1.join("|") !== "mortise.lang.map|mortise.lang.math") fail(`filterNamespaces 前缀过滤不对：${f1.join(", ")}`);
+        const f2 = filterNamespaces(["a.b", "a.b", "a.c"], "a.");
+        if (f2.join("|") !== "a.b|a.c") fail(`filterNamespaces 去重/排序不对：${f2.join(", ")}`);
+        sectionDone(before, `import 补全数据合法（${STDLIB_NAMESPACES.length} 个标准库命名空间，前缀/去重行为已测）`);
+    }
+}
+
 /* ---------- 12 输出 ---------- */
 
 if (typeof ext.activate !== "function" || typeof ext.deactivate !== "function") {
