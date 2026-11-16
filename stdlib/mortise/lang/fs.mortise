@@ -17,6 +17,7 @@ public s32 O_RDWR() { return 2; }
 public s32 O_CREAT() { return 64; }
 public s32 O_TRUNC() { return 512; }
 public s32 O_APPEND() { return 1024; }
+public s32 O_DIRECTORY() { return 65536; }
 
 /* 复制路径并补 '\0'（返回堆数组，所有权交给调用方） */
 private char[] cpath(char[] path) {
@@ -89,6 +90,75 @@ public ssize writeFile(char[] path, char[] data) {
     ssize n = writeAll(fd, data);
     sys::close(fd);
     return n;
+}
+
+/* 目录：创建（mode 0755）/ 删除 / 判断 */
+public s32 mkdir(char[] path) {
+    char[] p = cpath(path);
+    return sys::mkdir(p, 493);             /* 0755 */
+}
+
+public s32 rmdir(char[] path) {
+    char[] p = cpath(path);
+    return sys::rmdir(p);
+}
+
+public bool isDir(char[] path) {
+    char[] p = cpath(path);
+    s32 fd = sys::open(p, 0 | 65536);      /* O_RDONLY | O_DIRECTORY */
+    if (fd < 0) return false;
+    sys::close(fd);
+    return true;
+}
+
+public bool isFile(char[] path) {
+    if (!exists(path)) return false;
+    return !isDir(path);
+}
+
+/* 列出目录项名（跳过 `.` 与 `..`）：名字以 '\0' 分隔写入 out，返回名字个数；
+ * 目录打不开返回 -1；out 空间不足时只写入能容纳的名字（返回值仍为已写入个数）
+ * 顺序为文件系统顺序（不排序） */
+public s32 listDir(char[] path, char[] out, s32 maxNames) {
+    char[] p = cpath(path);
+    s32 fd = sys::open(p, 0 | 65536);
+    if (fd < 0) return -1;
+    s32 outcap = 0;
+    foreach (char c in out) { outcap = outcap + 1; }
+    char[] buf = new char[4096];
+    s32 count = 0;
+    s32 o = 0;
+    bool full = false;
+    while (true) {
+        ssize n = sys::getdents(fd, buf);
+        if (n <= 0) break;
+        s32 i = 0;
+        while (i < (s32)n) {
+            s32 reclen = (s32)buf[i + 16] | ((s32)buf[i + 17] << 8);
+            if (reclen <= 0) break;
+            char c0 = buf[i + 19];
+            char c1 = buf[i + 20];
+            char c2 = buf[i + 21];
+            bool dot = (c0 == '.' && c1 == '\0');
+            bool dotdot = (c0 == '.' && c1 == '.' && c2 == '\0');
+            if (!dot && !dotdot) {
+                if (count >= maxNames) { full = true; }
+                else {
+                    s32 j = 19;
+                    while (i + j < (s32)n && buf[i + j] != '\0') {
+                        if (o + 1 < outcap) { out[o] = buf[i + j]; o = o + 1; }
+                        j = j + 1;
+                    }
+                    if (o + 1 < outcap) { out[o] = '\0'; o = o + 1; }
+                    count = count + 1;
+                }
+            }
+            i = i + reclen;
+        }
+        if (full) break;
+    }
+    sys::close(fd);
+    return count;
 }
 
 /* 文件大小（字节）；打不开返回 -1 */

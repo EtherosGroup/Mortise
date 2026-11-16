@@ -3741,19 +3741,26 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* Linux 宿主文件原语：`sys::open(path, flags)` / `sys::close(fd)`
          * path 必须是 **NUL 结尾**的 char[]（`sys::write` 那种带长度头的数组不行），
          * 标准库 `mortise.lang.fs` 负责复制并补 `'\0'` */
+        /* 文件/目录原语：open / close / unlink / rename / lseek /
+         * mkdir / rmdir / getdents。path 一律须 **NUL 结尾** 的 char[]（`mortise.lang.fs`
+         * 负责复制并补 `'\0'`）；flags/mode/whence 用 Linux 取值 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
             (strcmp(nm->name, "open") == 0 || strcmp(nm->name, "close") == 0 ||
              strcmp(nm->name, "unlink") == 0 || strcmp(nm->name, "rename") == 0 ||
-             strcmp(nm->name, "lseek") == 0)) {
-            int nargs_ok = 1;
+             strcmp(nm->name, "lseek") == 0 || strcmp(nm->name, "mkdir") == 0 ||
+             strcmp(nm->name, "rmdir") == 0 || strcmp(nm->name, "getdents") == 0)) {
             const char *sym = NULL;
             const char *rname = "s32";
             int nwant = 1;
-            if (strcmp(nm->name, "open") == 0) { sym = "__sys_open"; nwant = 2; }
+            unsigned argmask = 0;    /* bit k = 第 k 个实参必须是数组 */
+            if (strcmp(nm->name, "open") == 0) { sym = "__sys_open"; nwant = 2; argmask = 0x1; }
             else if (strcmp(nm->name, "close") == 0) { sym = "__sys_close"; }
-            else if (strcmp(nm->name, "unlink") == 0) { sym = "__sys_unlink"; }
-            else if (strcmp(nm->name, "rename") == 0) { sym = "__sys_rename"; nwant = 2; }
-            else { sym = "__sys_lseek"; nwant = 3; rname = "s64"; }
+            else if (strcmp(nm->name, "unlink") == 0) { sym = "__sys_unlink"; argmask = 0x1; }
+            else if (strcmp(nm->name, "rename") == 0) { sym = "__sys_rename"; nwant = 2; argmask = 0x3; }
+            else if (strcmp(nm->name, "lseek") == 0) { sym = "__sys_lseek"; nwant = 3; rname = "s64"; }
+            else if (strcmp(nm->name, "mkdir") == 0) { sym = "__sys_mkdir"; nwant = 2; argmask = 0x1; }
+            else if (strcmp(nm->name, "rmdir") == 0) { sym = "__sys_rmdir"; argmask = 0x1; }
+            else { sym = "__sys_getdents"; nwant = 2; argmask = 0x2; }
             int an = 0;
             struct mc_node *args[3] = {NULL, NULL, NULL};
             for (struct mc_node *a = c->args; a; a = a->next) {
@@ -3762,17 +3769,13 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             }
             if (an != nwant) {
                 sema_err(s, fn->loc, "sys::%s expects exactly %d argument(s)", nm->name, nwant);
-                nargs_ok = 0;
-            }
-            if (nargs_ok) {
-                int path_args = (strcmp(nm->name, "open") == 0 || strcmp(nm->name, "unlink") == 0 ||
-                                 strcmp(nm->name, "rename") == 0) ? (strcmp(nm->name, "rename") == 0 ? 2 : 1) : 0;
+            } else {
                 for (int k = 0; k < nwant; k++) {
                     struct mc_type *ta = check_expr(s, args[k]);
-                    if (k < path_args) {
+                    if (argmask & (1u << k)) {
                         if (!ta || ta->tkind != MT_ARRAY)
-                            sema_err(s, args[k]->loc, "sys::%s path argument #%d must be char[] (NUL-terminated)",
-                                     nm->name, k + 1);
+                            sema_err(s, args[k]->loc,
+                                     "sys::%s argument #%d must be a char[] array", nm->name, k + 1);
                     } else if (!ta || !(ta->tkind == MT_PRIMARY && is_integer_name(ta->name))) {
                         sema_err(s, args[k]->loc, "sys::%s argument #%d must be an integer", nm->name, k + 1);
                     }

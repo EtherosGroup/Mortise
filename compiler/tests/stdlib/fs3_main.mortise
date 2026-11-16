@@ -1,0 +1,64 @@
+/* mortise.lang.fs：目录创建 / 列举 / 删除（两条代码路径） */
+package demo.fs3;
+
+import mortise.lang.fs::*;
+
+/* 在 NUL 分隔的名字列表里查找 */
+bool hasName(char[] list, s32 names, char[] want) {
+    s32 wn = 0;
+    foreach (char c in want) { wn = wn + 1; }
+    s32 o = 0;
+    s32 k = 0;
+    while (k < names) {
+        s32 start = o;
+        while (list[o] != '\0') o = o + 1;
+        s32 len = o - start;
+        if (len == wn) {
+            bool same = true;
+            s32 j = 0;
+            while (j < len) {
+                if (list[start + j] != want[j]) same = false;
+                j = j + 1;
+            }
+            if (same) return true;
+        }
+        o = o + 1;
+        k = k + 1;
+    }
+    return false;
+}
+
+s32 main() {
+    char[] dir = "build/fs3dir";
+    if (isDir(dir)) {                       /* 上次残留：先清理 */
+        remove("build/fs3dir/a.txt");
+        remove("build/fs3dir/b.txt");
+        rmdir(dir);
+    }
+    if (isDir(dir)) return 1;
+    if (mkdir(dir) != 0) return 2;
+    if (!isDir(dir)) return 3;
+    if (mkdir(dir) >= 0) return 4;          /* 已存在：负 errno */
+    if (writeFile("build/fs3dir/a.txt", "A") != 1) return 5;
+    if (writeFile("build/fs3dir/b.txt", "BB") != 2) return 6;
+    if (!isFile("build/fs3dir/a.txt") || isDir("build/fs3dir/a.txt")) return 7;
+
+    char[] names = new char[128];
+    s32 cnt = listDir(dir, names, 16);
+    if (cnt != 2) return 8;
+    if (!hasName(names, cnt, "a.txt")) return 9;
+    if (!hasName(names, cnt, "b.txt")) return 10;
+
+    /* 空间不足：只写入能容纳的名字 */
+    char[] small = new char[8];
+    s32 cnt2 = listDir(dir, small, 1);
+    if (cnt2 != 1) return 11;
+
+    if (listDir("build/fs3dir/a.txt", names, 16) != -1) return 12;   /* 普通文件不是目录 */
+    if (remove("build/fs3dir/a.txt") != 0) return 13;
+    if (remove("build/fs3dir/b.txt") != 0) return 14;
+    if (rmdir(dir) != 0) return 15;
+    if (isDir(dir)) return 16;
+    if (rmdir(dir) >= 0) return 17;         /* 已删除 */
+    return 0;
+}

@@ -4553,6 +4553,42 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    syscall\n");
                     break;
                 }
+                if (bm->symname && strcmp(bm->symname, "__sys_mkdir") == 0) {
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    int poff = alloc_anon(f, 8);
+                    gen_expr(b, f, a1);
+                    bfmt(b, "    mov [rbp%+d], rax\n", poff);
+                    gen_int_expr(b, f, a2, 4);                   /* mode */
+                    braw(b, "    mov esi, eax\n");
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", poff);
+                    braw(b, "    mov eax, 83\n");                /* mkdir(2) */
+                    braw(b, "    syscall\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_rmdir") == 0) {
+                    struct mc_node *a1 = c->args;
+                    gen_expr(b, f, a1);
+                    braw(b, "    mov rdi, rax\n");
+                    braw(b, "    mov eax, 84\n");                /* rmdir(2) */
+                    braw(b, "    syscall\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_getdents") == 0) {
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    int fdoff = alloc_anon(f, 8), boff = alloc_anon(f, 8);
+                    gen_int_expr(b, f, a1, 4);
+                    bfmt(b, "    mov [rbp%+d], rax\n", fdoff);
+                    gen_expr(b, f, a2);
+                    bfmt(b, "    mov [rbp%+d], rax\n", boff);
+                    braw(b, "    mov rsi, rax\n");
+                    braw(b, "    mov edx, [rsi-8]\n");           /* 缓冲区长度 = 数组头 */
+                    bfmt(b, "    mov edi, [rbp%+d]\n", fdoff);
+                    braw(b, "    mov eax, 217\n");               /* getdents64(2) */
+                    braw(b, "    syscall\n");
+                    break;
+                }
                 if (bm->symname && strcmp(bm->symname, "__sys_lseek") == 0) {
                     struct mc_node *a1 = c->args;
                     struct mc_node *a2 = a1 ? a1->next : NULL;
