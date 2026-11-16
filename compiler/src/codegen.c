@@ -1802,7 +1802,8 @@ static int new_label(void) { return g_seq++; }
 /* 块作用域：记录进入时的变量链表头，用于离开时反向销毁本块的类局部变量 */
 struct cg_scope { struct cg_var *vars_head; struct cg_scope *next; int lab; };
 
-struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; int fin_depth; struct cg_var *vars_at_entry; struct cg_loop *next; };
+struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; int fin_depth; struct cg_var *vars_at_entry; struct cg_loop *next;
+                int is_switch; struct cg_scope *scope_mark; };
 
 /* try/finally 的「待执行 finally」上下文：进入 try 体/各 catch 体时压栈，构造结束弹栈
  *  - return 时必须按内→外顺序执行所有待执行 finally；
@@ -2937,6 +2938,31 @@ static void destroy_until(struct buf *b, struct cg_func *f, struct cg_var *stop)
     int save[CG_MAX_DESTROY];
     for (int i = 0; i < n; i++) { save[i] = vs[i]->alive; destroy_var(b, f, vs[i]); }
     for (int i = 0; i < n; i++) vs[i]->alive = save[i];
+}
+
+/* break 出 switch：只析构**嵌套块**里的变量（switch 作用域自身的变量由 lend 处的 scope_pop 处理，
+ * 这里若一并析构会双重释放——实测 `case 1: P q = new P(); break;` 双释放 138） */
+static void destroy_above_scope(struct buf *b, struct cg_func *f, struct cg_scope *mark)
+{
+    struct cg_scope *sc = f->scopes;
+    struct cg_var *boundary = f->vars;
+    while (sc && sc != mark) {
+        if (sc->next == mark) { boundary = sc->vars_head; break; }
+        sc = sc->next;
+    }
+    if (!sc) return;   /* 不在 expect 的作用域链上（防御） */
+    destroy_until(b, f, boundary);
+}
+
+/* 作用域入口把本作用域**拥有资源**的变量槽清零：块/switch 可能被 `continue`/`break`/`case`
+ * 跳进跳过声明语句的路径（循环第二轮、switch 未命中的 case），槽里是上一轮的旧指针；
+ * 作用域退出/异常 handler 的析构会把它当有效块二次释放（实测 138）
+ * 清零后 emit_destroy_var 的 null 判断自然跳过 */
+static void emit_zero_owned_scope(struct buf *b, struct cg_func *f, struct cg_scope *sc)
+{
+    if (!sc) return;
+    for (struct cg_var *v = f->vars; v && v != sc->vars_head; v = v->next)
+        if (var_owns(v)) bfmt(b, "    mov qword ptr [rbp%+d], 0\n", v->offset);
 }
 
 static void destroy_live_on_return(struct buf *b, struct cg_func *f)
@@ -5609,9 +5635,17 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
     switch (n->kind) {
         case MCN_BLOCK: {
             struct mc_block *x = (struct mc_block *)n;
-            scope_push(b, f);
-            for (struct mc_node *s = x->body; s; s = s->next) gen_stmt(b, f, s);
+            /* 先生成函数体到临时缓冲，再按「帧压栈 → 拥有变量清零 → 体语句 → 弹栈」拼接：
+             * 清零必须在体之前、且需要知道体里声明了哪些变量 */
+            struct buf head = {0}, body = {0};
+            scope_push(&head, f);
+            struct cg_scope *sc = f->scopes;
+            for (struct mc_node *s = x->body; s; s = s->next) gen_stmt(&body, f, s);
+            if (head.s) braw(b, head.s);
+            emit_zero_owned_scope(b, f, sc);
+            if (body.s) braw(b, body.s);
             scope_pop(b, f);
+            free(head.s); free(body.s);
             break;
         }
         case MCN_IF: {
@@ -5636,7 +5670,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             struct mc_while *x = (struct mc_while *)n;
             int lstart = new_label();
             int lend = new_label();
-            struct cg_loop loop = { lend, lstart, 0, 0, 0, NULL, f->loops };
+            struct cg_loop loop = { lend, lstart, 0, 0, 0, NULL, f->loops, 0, NULL };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -5658,7 +5692,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             int lstart = new_label();
             int lstep = new_label();
             int lend = new_label();
-            struct cg_loop loop = { lend, lstep, 0, 0, 0, NULL, f->loops };
+            struct cg_loop loop = { lend, lstep, 0, 0, 0, NULL, f->loops, 0, NULL };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -5766,7 +5800,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                  * 也不能跳回 body 开头，那会原地重复执行 body）
                  * 结构：.Lstart <边界检查+取元素> <body> .Linc <inc> jmp .Lstart .Lend */
                 int lstart = new_label(), linc = new_label(), lend = new_label();
-                struct cg_loop loop = { lend, linc, 0, 0, 0, NULL, f->loops };
+                struct cg_loop loop = { lend, linc, 0, 0, 0, NULL, f->loops, 0, NULL };
                 f->loops = &loop;
                 loop_save(b, f, &loop);
                 /* 空数组（`new T[]` 得到空指针）→ 直接跳过循环（读 [0-8] 会崩） */
@@ -5851,17 +5885,31 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             if (f->in_finally) emit_drop_pending_exc(b, f);
             if (f->fins) emit_pending_fins(b, f, 1);   /* 跳出目标循环：执行其内层 try/finally 的 finally */
             if (f->loops) {
-                /* 跳转绕过被跳过块的 scope_pop → 由这里析构这些块里的拥有变量（只到循环入口为止） */
-                destroy_until(b, f, f->loops->vars_at_entry);
+                /* 跳转绕过被跳过块的 scope_pop → 由这里析构这些块里的拥有变量（只到循环入口为止）
+                 * switch 的 break 目标处（lend）会执行 switch 作用域自己的 scope_pop，故这里只析构
+                 * 嵌套块里的变量，避免双重释放 */
+                if (f->loops->is_switch)
+                    destroy_above_scope(b, f, f->loops->scope_mark);
+                else
+                    destroy_until(b, f, f->loops->vars_at_entry);
                 loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->break_label);
             }
             break;
         case MCN_CONTINUE:
             if (f->in_finally) emit_drop_pending_exc(b, f);
             if (f->fins) emit_pending_fins(b, f, 1);
-            if (f->loops) {
-                destroy_until(b, f, f->loops->vars_at_entry);
-                loop_restore(b, f->loops); bfmt(b, "    jmp .L%d\n", f->loops->continue_label);
+            /* continue 属于**外层真实循环**：`switch` 在码生里也占一个 loop 上下文，但它的
+             * continue_label 是 switch 末尾（实测 `while { switch { case: continue; } }`
+             * 被当成 break，循环体剩余语句照常执行）。这里跳过 switch 上下文找最近的普通循环 */
+            {
+                struct cg_loop *tgt = f->loops;
+                while (tgt && tgt->is_switch) tgt = tgt->next;
+                if (tgt) {
+                    /* 目标循环之外的**所有**作用域（含 switch 自身作用域）都要在此析构：
+                     * 跳转直接到目标循环的 continue 标签，中途的 scope_pop 全被跳过 */
+                    destroy_until(b, f, tgt->vars_at_entry);
+                    loop_restore(b, tgt); bfmt(b, "    jmp .L%d\n", tgt->continue_label);
+                }
             }
             break;
         case MCN_SWITCH: {
@@ -5873,9 +5921,17 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             struct cg_var *sv = add_var(f, "__sw", 8, NULL, NULL);   /* 被切换值（贯穿语义下反复比较） */
             store_var(b, sv);
             int lend = new_label();
-            struct cg_loop loop = { lend, lend, 0, 0, 0, NULL, f->loops };
+            struct cg_loop loop = { lend, lend, 0, 0, 0, NULL, f->loops, 0, NULL };
             f->loops = &loop;
-            loop_save(b, f, &loop);
+            /* switch 作为**作用域**：case 体里无花括号声明的变量归它所有。文本顺序要求
+             * 「压帧 → 清零拥有变量 → 分派 → 语句」；清零需要知道语句里声明了哪些变量，
+             * 因此分派与语句先各自生成到临时缓冲 */
+            struct buf head = {0}, mid = {0}, body = {0};
+            scope_push(&head, f);
+            struct cg_scope *sc = f->scopes;
+            loop_save(&mid, f, &loop);
+            loop.is_switch = 1;
+            loop.scope_mark = sc;
             /* 贯穿语义（C/Java；规范 11 章示例每个 case 都显式 `break` 即依赖贯穿）：
              * 命中某 case 后继续执行**后续 case 的语句**，直到 `break` 或 switch 末尾
              * 实现：① 先把所有 case 值比较一轮，命中即跳到该 case 的**语句标签**；
@@ -5897,24 +5953,30 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 for (const struct mc_node *c = x->cases; c && i < 64; c = c->next, i++) {
                     struct mc_case *ca = (struct mc_case *)c;
                     if (!ca->value) continue;
-                    gen_int_expr(b, f, ca->value, sw_w);        /* rax = case 值 */
-                    if (sw_w == 8) braw(b, "    mov rcx, rax\n");
-                    else braw(b, "    mov ecx, eax\n");
-                    load_var(b, sv);                            /* rax = 被切换值 */
-                    if (sw_w == 8) braw(b, "    cmp rax, rcx\n");
-                    else braw(b, "    cmp eax, ecx\n");
-                    bfmt(b, "    je .L%d\n", lbody[i]);
+                    gen_int_expr(&mid, f, ca->value, sw_w);     /* rax = case 值 */
+                    if (sw_w == 8) braw(&mid, "    mov rcx, rax\n");
+                    else braw(&mid, "    mov ecx, eax\n");
+                    load_var(&mid, sv);                         /* rax = 被切换值 */
+                    if (sw_w == 8) braw(&mid, "    cmp rax, rcx\n");
+                    else braw(&mid, "    cmp eax, ecx\n");
+                    bfmt(&mid, "    je .L%d\n", lbody[i]);
                 }
-                bfmt(b, "    jmp .L%d\n", ldefault);
+                bfmt(&mid, "    jmp .L%d\n", ldefault);
                 /* 语句阶段（顺序排布，彼此贯穿） */
                 i = 0;
                 for (const struct mc_node *c = x->cases; c && i < 64; c = c->next, i++) {
-                    bfmt(b, ".L%d:\n", lbody[i]);
-                    gen_stmt_list(b, f, ((struct mc_case *)c)->body);
+                    bfmt(&body, ".L%d:\n", lbody[i]);
+                    gen_stmt_list(&body, f, ((struct mc_case *)c)->body);
                 }
             }
+            if (head.s) braw(b, head.s);
+            emit_zero_owned_scope(b, f, sc);
+            if (mid.s) braw(b, mid.s);
+            if (body.s) braw(b, body.s);
             bfmt(b, ".L%d:\n", lend);
+            scope_pop(b, f);          /* 正常落地 / break 都经此析构 switch 作用域的变量 */
             f->loops = loop.next;
+            free(head.s); free(mid.s); free(body.s);
             break;
         }
         case MCN_RETURN: {
