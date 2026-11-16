@@ -245,3 +245,106 @@ public bool isSortedF32(f32[] a) {
     }
     return true;
 }
+
+/* ---- s64 / char 的查找与极值（补齐 sort64 / sortChars 的配套） ---- */
+
+private s32 countI64(s64[] a) {
+    s32 n = 0;
+    foreach (s64 x in a) { n = n + 1; }
+    return n;
+}
+
+public bool isSorted64(s64[] a) {
+    s32 n = countI64(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 binarySearch64(s64[] a, s64 key) {
+    s32 lo = 0;
+    s32 hi = countI64(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        if (a[mid] == key) return mid;
+        if (a[mid] < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+public s64 min64(s64[] a) {
+    s32 n = countI64(a);
+    s64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public s64 max64(s64[] a) {
+    s32 n = countI64(a);
+    s64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+private s32 countChars(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+public bool isSortedChars(char[] a) {
+    s32 n = countChars(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 升序 char 数组里找 key（找不到 -1） */
+public s32 binarySearchChars(char[] a, char key) {
+    s32 lo = 0;
+    s32 hi = countChars(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        if (a[mid] == key) return mid;
+        if (a[mid] < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+public char minChars(char[] a) {
+    s32 n = countChars(a);
+    char m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public char maxChars(char[] a) {
+    s32 n = countChars(a);
+    char m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
