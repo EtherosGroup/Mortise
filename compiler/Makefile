@@ -1137,6 +1137,9 @@ test-cli: $(BIN)
 	  $(BIN) --elf --gc tests/codegen/inherit.mortise -o build/gc/inherit.elf 2>/dev/null; chmod +x build/gc/inherit.elf 2>/dev/null; \
 	  ./build/gc/inherit.elf; gci=$$?; [ "$$gci" = "5" ] && echo "PASS(cli): --gc 保留类/虚表（inherit 夹具 exit 5）" \
 	    || { echo "FAIL(cli): --gc 下 inherit exit $$gci（期望 5）"; fail=1; }; \
+	  $(BIN) --elf --gc tests/codegen/field_init.mortise -o build/gc/field_init.elf 2>/dev/null; chmod +x build/gc/field_init.elf 2>/dev/null; \
+	  ./build/gc/field_init.elf >/dev/null 2>&1; gcf=$$?; [ "$$gcf" = "7" ] && echo "PASS(cli): --gc 保留字段初始化式调用的函数（field_init exit 7）" \
+	    || { echo "FAIL(cli): --gc 下 field_init exit $$gcf（期望 7）"; fail=1; }; \
 	# ---- 子命令二进制模式未给 -o：默认输出到输入文件旁边（第 725 轮） ---- \
 	  mkdir -p build/defaultout; printf 'package d; s32 main() { return 0; }\n' > build/defaultout/app.mortise; \
 	  rm -f build/defaultout/app.elf build/defaultout/app.o; \

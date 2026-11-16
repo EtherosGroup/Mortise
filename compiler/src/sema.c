@@ -5898,7 +5898,18 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                     }
                 }
                 if (mb->init) {
+                    /* 字段初始化式会被合成进构造器（见上方 stores 插入），其中的调用**运行时属于构造器**：
+                     * 给调用边一个合成 caller（类名）； `--gc` 的「从 main 可达」看不到这条边，
+                     * 会把初始化式调用的文件局部函数误删（field_init 实测 assemble undefined） */
+                    const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
+                    mc_src_loc pl = g_cur_fn_loc;
+                    g_cur_fn_name = c->name;
+                    g_cur_fn_file = c->base.src_file;
+                    g_cur_fn_loc = c->base.loc;
                     struct mc_type *it = check_expr(s, mb->init);
+                    g_cur_fn_name = pn;
+                    g_cur_fn_file = pf;
+                    g_cur_fn_loc = pl;
                     if (it && !type_compatible(s, mb->type, it))
                         sema_err(s, mb->init->loc, "field '%s' initializer type mismatch", mb->name);
                 }

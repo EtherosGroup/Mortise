@@ -772,8 +772,9 @@ static int self_path(char *out, size_t n, const char *argv0)
 /* `--gc`：可执行单元里**删除从 main 不可达的顶层函数**（namespace 级函数；类方法/虚表不动）
  * 只对 `--elf` 程序单元生效；库单元（`--obj`/`--shared`）保留全部导出函数
  * 可达性用 sema 的调用边（`--refs-json` 同源数据）做定点推导：名字级保守（同名函数一起保留） */
-static int prune_unused_top_functions(struct mc_node *root)
+static int prune_unused_top_functions(struct mc_node **phead)
 {
+    struct mc_node *root = *phead;
     const char *keep[4096];
     int nkeep = 0;
     int dropped = 0;
@@ -821,6 +822,7 @@ static int prune_unused_top_functions(struct mc_node *root)
         }
         n = next;
     }
+    *phead = root;   /* 头部被删时调用方的 root 必须一起更新（整条链只剩被删节点） */
     return dropped;
 }
 
@@ -1212,7 +1214,9 @@ int main(int argc, char **argv)
             int is_lib = !has_main(root);
             /* `--gc`：程序单元（--elf 且有 main）删除不可达顶层函数；库单元保留全部导出 */
             if (gc_functions && elf_mode && !is_lib) {
-                int dropped = prune_unused_top_functions(root);
+                struct mc_node *pruned_head = root;
+                int dropped = prune_unused_top_functions(&pruned_head);
+                root = pruned_head;
                 (void)dropped;
             }
             if (shared_mode && obj_mode) {
