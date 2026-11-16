@@ -45,4 +45,34 @@ public class Rng {
         if (n <= 0) return 0;
         return (s32)(this.next() % (u64)n);
     }
+
+    /* 原地洗牌 s32[]（Fisher–Yates；长度取自数组头） */
+    public void shuffleInts(s32[] a) {
+        s32 n = 0;
+        foreach (s32 v in a) { n = n + 1; }
+        s32 i = n - 1;
+        while (i > 0) {
+            s32 j = this.nextBelow(i + 1);
+            s32 t = a[i];
+            a[i] = a[j];
+            a[j] = t;
+            i = i - 1;
+        }
+    }
+
+    /* 随机取一个元素（空数组返回 0；调用方应自行判空） */
+    public s32 pickInt(s32[] a) {
+        s32 n = 0;
+        foreach (s32 v in a) { n = n + 1; }
+        if (n == 0) return 0;
+        return a[this.nextBelow(n)];
+    }
+
+    /* 随机取一个字符（空数组返回 '\0'） */
+    public char pickChar(char[] a) {
+        s32 n = 0;
+        foreach (char c in a) { n = n + 1; }
+        if (n == 0) return '\0';
+        return a[this.nextBelow(n)];
+    }
 }

@@ -22,7 +22,7 @@
 | `mortise/lang/deque.mortise` | `Deque<T>`：双端队列，`pushBack` / `pushFront` / `popFront` / `popBack` + grow 变体 |
 | `mortise/lang/set.mortise` | `Set<T>`：线性查找集合，`add` / `reserve` / `addGrow` / `sort` |
 | `mortise/lang/map.mortise` | `Map<K,V>`：并行数组映射，`put` / `reserve` / `putGrow` / `getOrDefault` |
-| `mortise/lang/random.mortise` | 确定性伪随机：`nextU64` / `nextInt` / `nextRange` / `nextF64`（可复现种子） |
+| `mortise/lang/random.mortise` | 确定性伪随机 `Rng`：`next` / `nextInt` / `nextIntRange` / `nextFloat` / `nextBelow` / `shuffleInts` / `pickInt` / `pickChar`（可复现种子） |
 | `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `toArray` |
 | `mortise/lang/bits.mortise` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` 等 |
 | `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` |
