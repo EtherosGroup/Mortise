@@ -4925,6 +4925,32 @@ static int bool_literal_value(const struct mc_node *n, int *out)
     return 0;
 }
 
+/* 条件分支汇合处的「确定赋值」分析（`if` 用）：
+ * 快照分支前**未初始化**的可见变量；两个分支都（在会落到 if 之后的路径上）赋值才恢复为已初始化
+ * 循环体内部的赋值不保证执行，故循环不在本分析范围（保持原有行为） */
+struct uninit_guard { struct mc_sym **sym; unsigned char *then_init; unsigned char *else_init; int n; };
+/* 堆分配（每个 if 帧只占指针大小）：`if` 嵌套几千层的夹具不能让分析本身撑爆栈 */
+static void uninit_guard_begin(struct mc_scope *sc, struct uninit_guard *g)
+{
+    int n = 0;
+    for (struct mc_scope *w = sc; w; w = w->parent)
+        for (struct mc_sym *y = w->syms; y; y = y->next)
+            if (y->kind == SYM_VAR && y->state == VS_UNINIT) n++;
+    g->n = n;
+    g->sym = n ? (struct mc_sym **)calloc((size_t)n, sizeof *g->sym) : NULL;
+    g->then_init = n ? (unsigned char *)calloc((size_t)n, 1) : NULL;
+    g->else_init = n ? (unsigned char *)calloc((size_t)n, 1) : NULL;
+    int i = 0;
+    for (struct mc_scope *w = sc; w; w = w->parent)
+        for (struct mc_sym *y = w->syms; y; y = y->next)
+            if (y->kind == SYM_VAR && y->state == VS_UNINIT && g->sym && i < n) g->sym[i++] = y;
+}
+static void uninit_guard_end(struct uninit_guard *g)
+{
+    free(g->sym); free(g->then_init); free(g->else_init);
+    g->sym = NULL; g->then_init = g->else_init = NULL; g->n = 0;
+}
+
 static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return;
@@ -5048,8 +5074,31 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             }
             struct mc_type *ct = check_expr(s, i->cond);
             if (ct && !is_bool_type(ct)) sema_err(s, i->cond->loc, "if condition must be bool");
+            struct uninit_guard g;
+            uninit_guard_begin(s->cur, &g);
             check_stmt(s, i->then_body);
-            if (i->else_body) check_stmt(s, i->else_body);
+            for (int k = 0; k < g.n; k++) g.then_init[k] = g.sym[k]->state != VS_UNINIT;
+            int then_term = stmt_terminates(i->then_body);
+            /* 检查 else 前恢复到分支前状态（两个分支独立分析） */
+            for (int k = 0; k < g.n; k++) g.sym[k]->state = VS_UNINIT;
+            int else_term = 0, has_else = i->else_body != NULL;
+            if (has_else) {
+                check_stmt(s, i->else_body);
+                for (int k = 0; k < g.n; k++) g.else_init[k] = g.sym[k]->state != VS_UNINIT;
+                else_term = stmt_terminates(i->else_body);
+            }
+            /* 汇合：从 if 之后可达的路径上，变量都必须已初始化 */
+            for (int k = 0; k < g.n; k++) {
+                int a_ok = then_term ? 1 : g.then_init[k];        /* then 不落地 ⇒ 该路径不存在 */
+                int b_ok = has_else ? (else_term ? 1 : g.else_init[k]) : 0;   /* 无 else ⇒ 跳过分支未初始化 */
+                if ((then_term && !has_else) || (then_term && else_term))
+                    g.sym[k]->state = VS_UNINIT;                    /* 没有落到 if 之后的路径 */
+                else if (a_ok && b_ok)
+                    g.sym[k]->state = VS_ALIVE;
+                else
+                    g.sym[k]->state = VS_UNINIT;
+            }
+            uninit_guard_end(&g);
             break;
         }
         case MCN_WHILE: {
