@@ -47,3 +47,62 @@ imul eax, ebx, 7
 idiv ecx
 push rax
 pop r12
+# 浮点/转换
+movsd xmm0, [rax]
+movsd [rax], xmm0
+movss xmm1, [rax + 4]
+movss [rax + 8], xmm1
+addsd xmm1, xmm0
+subsd xmm1, xmm0
+mulsd xmm1, xmm0
+divsd xmm1, xmm0
+ucomisd xmm1, xmm0
+cvtsd2ss xmm0, xmm1
+cvtss2sd xmm1, xmm0
+cvttsd2si rax, xmm0
+cvtsi2sd xmm0, rax
+cvtsi2sd xmm0, eax
+xorps xmm0, xmm0
+# 标志位/跳转/系统
+setl al
+setne al
+setnp al
+setb al
+setae al
+setg al
+setge al
+setle al
+seta al
+setbe al
+cdqe
+cdq
+leave
+ret
+hlt
+syscall
+# 通用/访存
+mov r8, rax
+mov r9d, 5
+mov [rsp + 8], rbp
+mov rcx, [rax + 8]
+mov qword ptr [rax + 8], rcx
+mov [rax], rcx
+movzx eax, al
+lea rdi, [rax + rbx]
+and qword ptr [rax], -2
+or qword ptr [rax], 1
+add rsp, 32
+sub rsp, 32
+xor eax, eax
+imul rax, rax, 10
+imul eax, ebx
+div rcx
+idiv rcx
+mul rcx
+neg rax
+not rax
+push 5
+push -1
+pop rcx
+inc byte ptr [rax]
+dec byte ptr [rax]
