@@ -1214,6 +1214,23 @@ test-cli: $(BIN)
 	  $(BIN) run build/run/app.mortise -- a b c >/dev/null 2>&1; rrun2=$$?; \
 	  [ "$$rrun2" = "4" ] && echo "PASS(cli): mortise run -- 程序参数透传（argv 4 项）" \
 	    || { echo "FAIL(cli): mortise run -- 参数透传 exit $$rrun2（期望 4）"; fail=1; }; \
+	# ---- --bounds-check 对静态长度数组用常量比较（第 743 轮） ---- \
+	  mkdir -p build/bstat; \
+	  printf 'package t;\ns32 main() { s32[3] a; a[0] = 1; a[1] = 2; a[2] = 3; return a[0] + a[1] + a[2]; }\n' > build/bstat/in.mortise; \
+	  $(BIN) --elf --bounds-check build/bstat/in.mortise -o build/bstat/in.elf 2>/dev/null; chmod +x build/bstat/in.elf 2>/dev/null; ./build/bstat/in.elf; brc=$$?; \
+	  [ "$$brc" = "6" ] && echo "PASS(cli): --bounds-check 栈上定长数组在界内正常（exit 6）" \
+	    || { echo "FAIL(cli): 定长数组在界内 exit $$brc（期望 6）"; fail=1; }; \
+	  printf 'package t;\ns32 main() { s32[3] a; s32 i = 4; a[i] = 1; return 0; }\n' > build/bstat/oob.mortise; \
+	  $(BIN) --elf --bounds-check build/bstat/oob.mortise -o build/bstat/oob.elf 2>/dev/null; chmod +x build/bstat/oob.elf 2>/dev/null; \
+	  ./build/bstat/oob.elf 2>build/bstat/oob.err; borc=$$?; \
+	  if [ "$$borc" = "134" ] && grep -q "array index out of bounds at line 2" build/bstat/oob.err; then \
+	    echo "PASS(cli): --bounds-check 栈上定长数组越界（常量长度比较，134 + 行号）"; \
+	  else echo "FAIL(cli): 定长数组越界未稳定报错（exit $$borc）"; fail=1; fi; \
+	  printf 'package t;\ns32 main() { s32[] b = new s32[3]; s32 i = 4; b[i] = 1; return 0; }\n' > build/bstat/heap.mortise; \
+	  $(BIN) --elf --bounds-check build/bstat/heap.mortise -o build/bstat/heap.elf 2>/dev/null; chmod +x build/bstat/heap.elf 2>/dev/null; \
+	  ./build/bstat/heap.elf 2>build/bstat/heap.err; bhrc=$$?; \
+	  [ "$$bhrc" = "134" ] && echo "PASS(cli): --bounds-check 字面量长度堆数组越界（134）" \
+	    || { echo "FAIL(cli): 字面量长度堆数组越界 exit $$bhrc（期望 134）"; fail=1; }; \
 	# ---- --nil-check：空指针解引用打印行号并 exit 139（第 741 轮） ---- \
 	  mkdir -p build/nil; \
 	  printf 'package t;\nclass W { public s32 v; public s32 get() { return this.v; } }\ns32 main() { W w = null; return w.v; }\n' > build/nil/field.mortise; \

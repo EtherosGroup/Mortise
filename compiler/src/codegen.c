@@ -1662,10 +1662,31 @@ void mc_codegen_set_heap_size(long bytes) { if (bytes > 0) g_heap_size = bytes; 
  * 只对**数组**类型做（裸指针指向的对象没有长度头，无从判定）
  * `--nil-check`（可执行单元）下：数组基址为 0 走 `__nil_fail`（"null dereference"，139），
  * 而不是被当成「越界」；只有 `--nil-check` 时也发射基址非 0 检查 */
-static void emit_bounds_check(struct buf *b, int is_signed, int line)
+static void emit_bounds_check_ex(struct buf *b, int is_signed, int line, long long static_len)
 {
     int nil_active = g_nil_check && !g_library_mode;
     if (!g_bounds_check && !nil_active) return;
+    /* 编译期已知长度的数组（栈上定长 `s32[3] a;` / `new s32[3]`）：没有长度头，直接与常量比较
+     * 早先统一读 [base-8] —— 对这类数组那是**相邻栈槽**，判定随布局漂移（可能漏判/误判） */
+    if (static_len >= 0 && g_bounds_check) {
+        int ok = new_label(), lbf = new_label();
+        if (nil_active) {
+            int lnil = new_label();
+            braw(b, "    test rcx, rcx\n");
+            bfmt(b, "    jnz .L%d\n", lnil);
+            if (line > 0) bfmt(b, "    mov r8d, %d\n", line);
+            braw(b, "    call __nil_fail\n");
+            bfmt(b, ".L%d:\n", lnil);
+        }
+        if (is_signed) { braw(b, "    test rax, rax\n"); bfmt(b, "    js .L%d\n", lbf); }
+        bfmt(b, "    cmp rax, %lld\n", static_len);
+        bfmt(b, "    jb .L%d\n", ok);
+        bfmt(b, ".L%d:\n", lbf);
+        if (line > 0) bfmt(b, "    mov r8d, %d\n", line);
+        braw(b, "    call __bounds_fail\n");
+        bfmt(b, ".L%d:\n", ok);
+        return;
+    }
     if (!g_bounds_check) {
         int ok = new_label();
         braw(b, "    test rcx, rcx\n");
@@ -1706,6 +1727,15 @@ static void emit_nil_check(struct buf *b, const char *reg, int line)
     if (line > 0) bfmt(b, "    mov r8d, %d\n", line);
     braw(b, "    call __nil_fail\n");          /* 不返回 */
     bfmt(b, ".L%d:\n", ok);
+}
+
+/* 静态长度：`s32[3] a;` / `new s32[3]` 的类型带字面量长度 ⇒ 返回该值； -1（用长度头） */
+static long long static_array_len(const struct mc_type *at)
+{
+    if (!at || at->tkind != MT_ARRAY || !at->size) return -1;
+    if (at->size->kind != MCN_INT_LIT) return -1;
+    long long v = ((struct mc_int_lit *)at->size)->value;
+    return v >= 0 ? v : -1;
 }
 
 /* 库单元模式（规范 15.4.1）：不发射 `_start` 与运行时实现 —— 库只引用运行时符号
@@ -4267,7 +4297,8 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 gen_int_expr(b, f, x->idx, siw);   /* 下标 */
                 braw(b, "    pop rcx\n");          /* rcx = 基址 */
                 if (sat && sat->tkind == MT_ARRAY)
-                    emit_bounds_check(b, !expr_unsigned(f, x->idx), (int)x->base.loc.line);
+                    emit_bounds_check_ex(b, !expr_unsigned(f, x->idx), (int)x->base.loc.line,
+                                         static_array_len(sat));
                 if (siw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
                 else bfmt(b, "    imul eax, eax, %d\n", esz);
                 bfmt(b, "    add rcx, rax\n");     /* rcx = &a[i] */
@@ -5391,8 +5422,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             braw(b, "    push rax\n");
             gen_int_expr(b, f, x->idx, iw);    /* 下标 */
             braw(b, "    pop rcx\n");
-            if (at && at->tkind == MT_ARRAY)   /* 只对数组（带长度头）做越界检查 */
-                emit_bounds_check(b, !expr_unsigned(f, x->idx), (int)x->base.loc.line);
+            if (at && at->tkind == MT_ARRAY)   /* 静态长度用常量比较；运行时长度用长度头 */
+                emit_bounds_check_ex(b, !expr_unsigned(f, x->idx), (int)x->base.loc.line,
+                                     static_array_len(at));
             if (iw == 8) bfmt(b, "    imul rax, rax, %d\n", esz);
             else bfmt(b, "    imul eax, eax, %d\n", esz);
             bfmt(b, "    add rax, rcx\n");     /* rax = &a[i] */
