@@ -114,6 +114,9 @@ DIAG_KNOWN_DEAD = (
      "防御：parser 的表达式深度上限同为 4096，解析阶段先报 ⇒ 语义阶段不可达"),
     ("statement nesting too deep",
      "防御：parser 的语句深度上限同为 4096，解析阶段先报 ⇒ 语义阶段不可达"),
+    ("implemented with a type parameter outside a",
+     "防御：该分支要求 `implements I<T>` 出现在**非泛型**声明里，但此时 `T` 不在类型参数表中 "
+     "⇒ 前面的 resolve_type 先报 unknown type 'T'（实测 `class M implements GI2<T>` 即此路径）"),
 )
 
 
@@ -269,14 +272,24 @@ def main():
     diag_total = 0
     if "sema" in both:
         counts = cov_line_counts.get("sema", {})
-        with open(os.path.join(ROOT, "src", "sema.c"), encoding="utf-8") as fh:
-            for n, line in enumerate(fh, 1):
-                if "sema_err(" in line and "static void sema_err" not in line:
-                    diag_total += 1
-                    if counts.get(n, 0) > 0:
-                        diag_hit += 1
-                    else:
-                        diag_miss.append((n, 0, line.strip()[:88]))
+        sema_lines = open(os.path.join(ROOT, "src", "sema.c"), encoding="utf-8").read().split("\n")
+        for n, line in enumerate(sema_lines, 1):
+            if "sema_err(" in line and "static void sema_err" not in line:
+                diag_total += 1
+                if counts.get(n, 0) > 0:
+                    diag_hit += 1
+                else:
+                    # 文案可能写在下一行（多行调用）：拼上看文案； DIAG_KNOWN_DEAD 的
+                    # 文案匹配永远打不中（只拿到 `sema_err(s, ...` 这一截）
+                    msg = line.strip()
+                    # 多行调用：引号数不成对说明文案续到下一行，拼上（最多 2 行）
+                    k = n
+                    while k < len(sema_lines) and k < n + 3:
+                        if '"' in msg and msg.count('"') % 2 == 0:
+                            break
+                        msg = msg + " " + sema_lines[k].strip()
+                        k += 1
+                    diag_miss.append((n, 0, msg[:200]))
     # 行级证据：低覆盖文件的**具体未执行行号**（只列可执行行）—— 便于判断"是缺口还是只在特殊输入下走"
     # `--dead <名>` 可对指定文件（不受 88% 阈值限制）打印**完整**清单 —— 逐行分类时要用全量，别用截断的
     want = None

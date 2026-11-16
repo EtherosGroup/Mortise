@@ -1,0 +1,16 @@
+/* 内建 sys::* 的实参校验（数量/类型错误逐条诊断） */
+s32 main() {
+    sys::write(1);                          /* 期望 2 或 3 个 */
+    sys::write("x", "y");                   /* fd 必须是整数 */
+    sys::write(1, 5);                       /* data 必须是数组 */
+    sys::write(1, "x", "y");                /* length 必须是整数 */
+    sys::sleepMs(1, 2);                     /* 恰好 1 个 */
+    sys::sleepMs("x");                      /* 毫秒必须是整数 */
+    sys::getpid(1);                         /* 不接受实参 */
+    sys::open("p");                         /* 恰好 2 个 */
+    sys::open(1, 0);                        /* 第 1 个必须是路径数组 */
+    sys::open("p", "x");                    /* 第 2 个必须是整数 */
+    sys::mkdir("p");                        /* 恰好 2 个 */
+    sys::getdents(1, 2);                    /* 第 2 个必须是数组 */
+    return 0;
+}

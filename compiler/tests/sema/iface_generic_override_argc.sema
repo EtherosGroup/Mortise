@@ -1,0 +1,2 @@
+sema error: line 5 col 4: override interface 'GI' expects 2 type argument(s), got 1
+semantic check failed: 1 error(s)

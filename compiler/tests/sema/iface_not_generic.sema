@@ -1,0 +1,3 @@
+sema error: line 4 col 0: interface 'I' is not generic (remove the type arguments)
+sema error: line 10 col 4: interface 'J' is not generic (remove the type arguments)
+semantic check failed: 2 error(s)

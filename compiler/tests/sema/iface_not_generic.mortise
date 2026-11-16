@@ -1,0 +1,13 @@
+/* 非泛型接口带类型实参：implements 与 override 两条路径都拒绝 */
+interface I { s32 id(); }
+
+class C implements I<s32> {
+    public s32 id() { return 1; }
+}
+
+interface J { s32 m(); }
+class D implements J {
+    override J<s32>::m s32 m() { return 2; }
+}
+
+s32 main() { return 0; }
