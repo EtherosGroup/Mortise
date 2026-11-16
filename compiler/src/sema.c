@@ -3039,6 +3039,12 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                         return NULL;
                     }
                     kc->used = 1;
+                    /* 常量被访问 ⇒ 枚举类本身也算「被使用」（只访问常量的枚举会被误报 unused） */
+                    for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next)
+                        if (y->kind == SYM_CLASS && y->node == (const struct mc_node *)ec) {
+                            y->used = 1;
+                            break;
+                        }
                     sema_add_ref_name(s, m->name, m->name_loc, kc->base.loc,
                                       ec->base.src_file, "enumConstant");
                     return mk_primary(ec->name);          /* 常量的类型就是该枚举 */
@@ -4295,7 +4301,12 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                         return NULL;
                     }
                     kc2->used = 1;
-                sema_add_ref_name(s, m->name, m->name_loc, kc2->base.loc,
+                    for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next)
+                        if (y->kind == SYM_CLASS && y->node == (const struct mc_node *)ec2) {
+                            y->used = 1;
+                            break;
+                        }
+                    sema_add_ref_name(s, m->name, m->name_loc, kc2->base.loc,
                                       ec2->base.src_file, "enumConstant");
                     return mk_primary(ec2->name);
                 }
@@ -6464,8 +6475,13 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind == MCN_FIELD) {
                     const struct mc_member *f = (const struct mc_member *)m;
-                    if (f->access == MA_PRIVATE && !f->used && f->name && f->name[0] != '_')
-                        sema_warn(s, f->base.loc, "private field '%s.%s' is never used",
+                    /* private 字段一律检查；文件局部/private/self 类**所有**字段都算「内部实现」，
+                     * 未使用同样告警（这类类不会跨文件暴露） */
+                    int internal_class = !c->decl_ns || c->access == MA_PRIVATE || c->access == MA_SELF;
+                    if ((f->access == MA_PRIVATE || internal_class) && !f->used && f->name &&
+                        f->name[0] != '_')
+                        sema_warn(s, f->base.loc, "%s '%s.%s' is never used",
+                                  f->access == MA_PRIVATE ? "private field" : "field",
                                   c->name ? c->name : "?", f->name);
                 } else if (m->kind == MCN_METHOD) {
                     const struct mc_member *f = (const struct mc_member *)m;
@@ -6837,7 +6853,7 @@ static void warn_unused_enum_consts(struct mc_sema *s, const struct mc_node *roo
         if (n->kind != MCN_CLASS) continue;
         const struct mc_class *cl = (const struct mc_class *)n;
         if (cl->ckind != MCK_ENUM) continue;
-        if (cl->access != MA_PRIVATE && cl->access != MA_SELF) continue;
+        if (cl->decl_ns && cl->access != MA_PRIVATE && cl->access != MA_SELF) continue;
         for (const struct mc_node *m = cl->members; m; m = m->next) {
             if (m->kind != MCN_ENUM_CONST) continue;
             const struct mc_enum_const *ec = (const struct mc_enum_const *)m;

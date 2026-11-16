@@ -1223,6 +1223,17 @@ test-cli: $(BIN)
 	    && echo "$$outcls" | grep -q "interface 'UnusedIface' is never used" \
 	    && { echo "$$outcls" | grep -q "class 'Used' is never used" && { echo "FAIL(cli): 已使用的类被误报未使用"; fail=1; } || echo "PASS(cli): --warnings 报未使用的类/枚举/接口（已用类不误报）"; } \
 	    || { echo "FAIL(cli): 未使用类警告缺失"; echo "$$outcls" | head -5; fail=1; }; \
+	# ---- 文件局部/private 类的字段 & 文件局部枚举常量（--warnings，第 740 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package wf;\nclass LocalC { public s32 usedF; public s32 unusedF; }\nprivate class PrivC { public s32 pUnused; }\nenum LocalE { A, B }\ns32 main() { LocalC c = new LocalC(); c.usedF = 1; if (LocalE.A == LocalE.A) return c.usedF; return 0; }\n' > build/warn/intmembers.mortise; \
+	  outim=$$($(BIN) --check --warnings build/warn/intmembers.mortise 2>&1); \
+	  if echo "$$outim" | grep -q "field 'LocalC.unusedF' is never used" \
+	     && echo "$$outim" | grep -q "field 'PrivC.pUnused' is never used" \
+	     && echo "$$outim" | grep -q "enum constant 'LocalE.B' is never used" \
+	     && ! echo "$$outim" | grep -q "enum 'LocalE' is never used" \
+	     && ! echo "$$outim" | grep -q "field 'LocalC.usedF'"; then \
+	    echo "PASS(cli): --warnings 报内部类的未用字段 / 文件局部枚举未用常量（使用中的不误报）"; \
+	  else echo "FAIL(cli): 内部成员/枚举常量警告不符"; echo "$$outim" | head -8; fail=1; fi; \
 	# ---- while(true) 内含 break：循环之后可达（第 717 轮修复列表遍历漏检） ---- \
 	  printf 'package w;\ns32 f(bool b) {\n    while (true) {\n        s32 x = 1;\n        if (b) break;\n    }\n    return 0;\n}\ns32 main() { return f(false); }\n' > build/warn/loopbr.mortise; \
 	  outlb=$$($(BIN) --check --warnings build/warn/loopbr.mortise 2>&1); \
