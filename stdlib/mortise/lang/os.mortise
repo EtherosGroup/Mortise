@@ -50,6 +50,26 @@ public bool argEquals(char** args, s32 i, char[] want) {
     return true;
 }
 
+/* argv 字符串是宿主传入的 **C 字符串**（以 '\0' 结尾、**没有** Mortise 数组的 8 字节长度头）：
+ * 用 char 扫描求长度，避免对它们做 foreach/length（那会读 [base-8] 的垃圾） */
+public s32 argLength(char** args, s32 i) {
+    if (args == null || i < 0 || i >= argsCount(args)) return 0;
+    char[] s = args[i];
+    s32 n = 0;
+    while (s[n] != '\0') n = n + 1;
+    return n;
+}
+
+/* 把第 i 个参数复制成**带长度头的堆数组**（可以安全传给 fs/io 等按数组头取长度的 API） */
+public char[] argCopy(char** args, s32 i) {
+    s32 n = argLength(args, i);
+    char[] out = new char[n];
+    char[] s = args[i];
+    s32 k = 0;
+    while (k < n) { out[k] = s[k]; k = k + 1; }
+    return out;
+}
+
 /* argv 中是否存在完全等于 want 的参数 */
 public bool hasArg(char** args, char[] want) {
     s32 n = argsCount(args);

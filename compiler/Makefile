@@ -91,7 +91,23 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-stdlib test-examples test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+
+# ---- 示例程序（examples/*.mortise）：标准库集成（fs/os/io）端到端 ----
+test-examples: $(BIN)
+	@fail=0; \
+	  mkdir -p build/examples; \
+	  printf 'hello world\nsecond line\n' > build/examples/input.txt; \
+	  $(BIN) --elf ../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise ../examples/wordcount.mortise -o build/examples/wordcount.elf \
+	    || { echo "FAIL(examples): wordcount 构建失败"; fail=1; }; \
+	  chmod +x build/examples/wordcount.elf 2>/dev/null; \
+	  out=$$(./build/examples/wordcount.elf build/examples/input.txt 2>&1); got=$$?; \
+	  if [ "$$got" = "0" ] && [ "$$out" = "2 lines, 4 words, 24 bytes" ]; then echo "PASS(examples): wordcount 统计行/词/字节（$$out）"; \
+	  else echo "FAIL(examples): wordcount exit $$got / 输出 '$$out'"; fail=1; fi; \
+	  ./build/examples/wordcount.elf >/dev/null 2>&1; got2=$$?; \
+	  [ "$$got2" = "2" ] && echo "PASS(examples): wordcount 缺参数打印用法并 exit 2" \
+	    || { echo "FAIL(examples): wordcount 缺参数 exit $$got2（期望 2）"; fail=1; }; \
+	  exit $$fail
 
 # ---- 文档漂移检查（tests/tools/check-doc-sync.py）：README 的 target 清单/CLI 选项/基线数字 ----
 test-doc-sync: $(BIN)
