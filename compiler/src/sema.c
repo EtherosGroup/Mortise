@@ -1685,6 +1685,23 @@ static const char *member_typo_hint(struct mc_sema *s, struct mc_class *cls, con
     return buf;
 }
 
+/* 命名空间成员拼写建议（import 成员名，编辑距离 ≤2） */
+static const char *ns_member_typo_hint(struct mc_sema *s, const char *ns, const char *name)
+{
+    static char buf[256];
+    if (!s || !s->global || !ns || !name || strlen(name) < 3) return "";
+    const char *best = NULL;
+    int bestd = 3;
+    for (struct mc_sym *y = s->global->syms; y; y = y->next) {
+        if (!y->ns || strcmp(y->ns, ns) != 0 || !y->name || strcmp(y->name, name) == 0) continue;
+        int d = edit_distance_capped(name, y->name, 2);
+        if (d < bestd) { bestd = d; best = y->name; }
+    }
+    if (!best || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '%s'?)", best);
+    return buf;
+}
+
 /* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用；
  * 都不是 → 若存在近似拼写的可见名字，给出拼写建议 */
 static const char *name_hint(struct mc_sema *s, const char *name)
@@ -6218,8 +6235,9 @@ static void resolve_imports(struct mc_sema *s, const struct mc_node *root)
                                             "is not declared in this unit",
                                  e->ns ? e->ns : "?", e->pkg ? e->pkg : "<none>");
                 } else if (e->kind == IMP_MEMBER && !find_sym_q(s, e->pkg, e->ns, e->member)) {
-                    sema_err(s, e->loc, "cannot resolve import: namespace '%s' has no member '%s'",
-                             e->ns, e->member ? e->member : "?");
+                    sema_err(s, e->loc, "cannot resolve import: namespace '%s' has no member '%s'%s",
+                             e->ns, e->member ? e->member : "?",
+                             ns_member_typo_hint(s, e->ns, e->member));
                 }
             } else if (e->kind == IMP_PKG_ALL) {
                 int found = 0;

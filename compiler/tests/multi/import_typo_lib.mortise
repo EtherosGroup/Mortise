@@ -1,0 +1,4 @@
+package demo;
+library namespace typoutil;
+public s32 only(s32 v) { return v; }
+public s32 twice(s32 v) { return v + v; }
