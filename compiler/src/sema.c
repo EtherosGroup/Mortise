@@ -4780,6 +4780,19 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     if (nseen < 64) { seen_val[nseen] = v; seen_loc[nseen] = c->value->loc; nseen++; }
                 }
             }
+            /* --warnings：非空 case 体没有终止语句、且后面还有 case ⇒ 隐式贯穿
+             * （语言是 C 式贯穿语义；空 case 体是正常的堆叠标签，不报） */
+            if (g_warnings && sw->cases) {
+                for (struct mc_node *cs = sw->cases; cs; cs = cs->next) {
+                    if (cs->kind != MCN_CASE) continue;
+                    struct mc_case *c = (struct mc_case *)cs;
+                    if (!c->body || !cs->next) continue;
+                    if (stmt_list_end_kind(c->body) != 0) continue;
+                    sema_warn(s, cs->loc,
+                              "case falls through to the next case (add 'break', 'return' or 'throw' "
+                              "if unintended)");
+                }
+            }
             /* --warnings：枚举 switch 未覆盖全部常量且无 default */
             if (g_warnings && swt && swt->tkind == MT_PRIMARY && swt->name && !is_basic_name(swt->name)) {
                 struct mc_sym *es = find_sym(s->global, swt->name);
