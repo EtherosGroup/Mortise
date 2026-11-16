@@ -317,11 +317,21 @@ def main():
     # 只会把深变异的存活率稀释掉。`--all-bases` 可关掉这个过滤（复现旧行为 / 专门压解析器时用）
     if args.deep and not args.all_bases:
         env0 = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=0", UBSAN_OPTIONS="halt_on_error=0")
+        tmp_elf = os.path.join(args.keep, "base.elf")
         ok = [p for p in corpus
               if subprocess.run([MORTISEC, "--check", p], capture_output=True, env=env0).returncode == 0]
-        print(f"语料：{len(corpus)} 个 .mortise；--deep 只用其中**原样能过 --check** 的 {len(ok)} 个"
-              f"（跳过 {len(corpus) - len(ok)} 个纯负例；--all-bases 可关闭该过滤）")
-        corpus = ok or corpus
+        # 第二道过滤：`--check` 过但**原样 --elf 构建失败**的 base 也排除 ——
+        # 典型是库单元（无 main）与「需要 --lib 才能链接」的 app 单元：深变异体即使在
+        # 语义层存活，也永远进不了码生/链接，只会把"零存活 base"数量堆高（上轮 27/532）
+        ok_elf = []
+        for p in ok:
+            r = subprocess.run([MORTISEC, "--elf", p, "-o", tmp_elf], capture_output=True, env=env0)
+            if r.returncode == 0:
+                ok_elf.append(p)
+        print(f"语料：{len(corpus)} 个 .mortise；--deep 只用其中**原样 --check 且 --elf 都能过**的 "
+              f"{len(ok_elf)} 个（跳过 {len(corpus) - len(ok)} 个纯负例、"
+              f"{len(ok) - len(ok_elf)} 个无 main/需 --lib 的单元；--all-bases 可关闭该过滤）")
+        corpus = ok_elf or ok or corpus
 
     rnd = random.Random(args.seed)
     reached_elf = 0

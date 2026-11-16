@@ -40,7 +40,6 @@ s32 main(char** argv) {
             words = words + 1;
         }
     }
-    char[] buf = new char[24];
     printInt(lines);
     print(" lines, ");
     printInt(words);

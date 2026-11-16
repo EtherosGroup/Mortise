@@ -130,6 +130,11 @@ test-examples: $(BIN)
 	  ./build/examples/grep.elf zzz build/examples/grep.txt >/dev/null 2>&1; gmiss=$$?; \
 	  [ "$$gmiss" = "1" ] && echo "PASS(examples): grep 未命中 exit 1" \
 	    || { echo "FAIL(examples): grep 未命中 exit $$gmiss（期望 1）"; fail=1; }; \
+	  wout=$$($(BIN) --check --warnings ../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/os.mortise \
+	         ../stdlib/mortise/lang/io.mortise ../stdlib/mortise/lang/strings.mortise ../examples/wordcount.mortise \
+	         ../examples/grep.mortise 2>&1 | grep "^warning:"); \
+	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
+	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
 
 # ---- 文档漂移检查（tests/tools/check-doc-sync.py）：README 的 target 清单/CLI 选项/基线数字 ----
