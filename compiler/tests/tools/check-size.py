@@ -2,11 +2,11 @@
 """产物体积预算（防止码生/标准库改动让产物意外膨胀）
 
 阈值刻意留足余量（当前实测值的 ~2×）：失败只说明「显著变大」，需要人工确认为何
-基准（实测）：
+基准（实测，含 --gc 的类裁剪）：
   hello（最小程序）           11 576 B
-  wordcount --stdlib（隐含 gc） 138 143 B
-  grep --stdlib                139 423 B
-  jsoncfg --stdlib             158 553 B
+  wordcount --stdlib（隐含 gc） 19 783 B
+  grep --stdlib                25 124 B
+  jsoncfg --stdlib             40 050 B
 """
 import os
 import subprocess
@@ -39,9 +39,9 @@ def main():
         fh.write(HELLO)
     cases = [
         ("hello（最小程序）", [hello], 20 * 1024),
-        ("wordcount --stdlib", ["--stdlib", STDLIB, os.path.join(EXAMPLES, "wordcount.mortise")], 220 * 1024),
-        ("grep --stdlib", ["--stdlib", STDLIB, os.path.join(EXAMPLES, "grep.mortise")], 220 * 1024),
-        ("jsoncfg --stdlib", ["--stdlib", STDLIB, os.path.join(EXAMPLES, "jsoncfg.mortise")], 240 * 1024),
+        ("wordcount --stdlib", ["--stdlib", STDLIB, os.path.join(EXAMPLES, "wordcount.mortise")], 40 * 1024),
+        ("grep --stdlib", ["--stdlib", STDLIB, os.path.join(EXAMPLES, "grep.mortise")], 50 * 1024),
+        ("jsoncfg --stdlib", ["--stdlib", STDLIB, os.path.join(EXAMPLES, "jsoncfg.mortise")], 80 * 1024),
     ]
     bad = 0
     parts = []

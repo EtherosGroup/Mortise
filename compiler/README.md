@@ -462,7 +462,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
 | `test-gc` | **死代码消除**回归：每个码生夹具都用 `--elf --gc` 编译并运行，退出码必须与 `.exit` 一致（371 个） |
-| `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount`/`grep` `--stdlib` ≤ 220 KB、`jsoncfg` ≤ 240 KB（防止码生/标准库改动让产物意外膨胀） |
+| `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
 | `test-stdlib` | 标准库消费（`stdlib/mortise/lang/*` 由 import 自动发现） |
@@ -499,7 +499,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
 `--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）、
 `--syslibdir <目录>`（系统库目录，默认 `/sys/lib`，在 `--libdir` 之后查找）、`--stdlib <目录>`（把目录里全部 `*.mortise`（排序后）追加为输入——标准库源码随入口一起编译，省去手写 20+ 个文件；**可执行单元隐含 `--gc`**，`wordcount` 实测 330 455 → 138 143 字节）、
-`--bounds-check`（数组下标越界检查，调试用、默认关闭）、`--gc`（死代码消除：可执行单元里删除从 `main` 不可达的**顶层函数**；库方法/虚表不动，库单元保留全部导出；`wordcount + 全部标准库` 实测 330 455 → 138 143 字节）、`--warnings`（语言警告：未使用变量/import/形参、未使用私有字段/私有方法、未使用文件局部函数、未使用文件局部/private/self 类（含枚举、接口）、未使用枚举常量（private/self 枚举）、未使用泛型类型参数、枚举 switch 未覆盖全部常量（无 default）、不可达的 catch（前面的 catch 已覆盖该类型或 catch(...)）、重复 catch 类型、隐式窄化常量越界（值仍按取低位截断）、非空 case 隐式贯穿（C 式贯穿语义下未写 break/return/throw）、内层声明遮蔽外层变量、重复 case 常量值/重复 default、不可达代码、非 void 函数缺 return；以下划线开头的局部变量/形参/泛型类型参数/枚举常量/私有成员/文件局部函数视为有意忽略；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--prefer-source`（源码提供方优先于已安装 `.lib`，含库元数据 `unit` 行记录的构建源文件，用于重编库源码/新泛型实例）、`--heap-size <字节>`（运行时堆大小，默认 1048576，范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout；`build`/`obj`/`shared` 子命令未给 `-o` 时默认写到输入文件旁边的 `<stem>.elf`/`.o`/`.so`，裸开关保持 stdout）、`-h/--help`。
+`--bounds-check`（数组下标越界检查，调试用、默认关闭）、`--gc`（死代码消除：可执行单元里删除从 `main` 不可达的**顶层函数**，以及**在其它输入文件里从未被提及的类/枚举/接口**（保留入口文件、仍有可达函数的文件、以及被其它文件提到的类）；库单元保留全部导出；`wordcount + 全部标准库` 实测 **330 455 → 19 783 字节**）、`--warnings`（语言警告：未使用变量/import/形参、未使用私有字段/私有方法、未使用文件局部函数、未使用文件局部/private/self 类（含枚举、接口）、未使用枚举常量（private/self 枚举）、未使用泛型类型参数、枚举 switch 未覆盖全部常量（无 default）、不可达的 catch（前面的 catch 已覆盖该类型或 catch(...)）、重复 catch 类型、隐式窄化常量越界（值仍按取低位截断）、非空 case 隐式贯穿（C 式贯穿语义下未写 break/return/throw）、内层声明遮蔽外层变量、重复 case 常量值/重复 default、不可达代码、非 void 函数缺 return；以下划线开头的局部变量/形参/泛型类型参数/枚举常量/私有成员/文件局部函数视为有意忽略；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--prefer-source`（源码提供方优先于已安装 `.lib`，含库元数据 `unit` 行记录的构建源文件，用于重编库源码/新泛型实例）、`--heap-size <字节>`（运行时堆大小，默认 1048576，范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout；`build`/`obj`/`shared` 子命令未给 `-o` 时默认写到输入文件旁边的 `<stem>.elf`/`.o`/`.so`，裸开关保持 stdout）、`-h/--help`。
 完整清单以 `mortisec --help` 为准（`test-doc-sync` 会核对本节与源码里的选项一致）。
 
 `tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、

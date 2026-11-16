@@ -9,6 +9,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <ctype.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -769,10 +770,59 @@ static int self_path(char *out, size_t n, const char *argv0)
     return -1;
 }
 
+/* 该标识符是否在「其它输入文件」里以完整单词出现过（`--gc` 类裁剪的保守判据） */
+static char *g_gc_texts[64];
+static const char *g_gc_paths[64];
+static int g_gc_nfiles = 0;
+
+static int ident_mentioned_in_text(const char *text, const char *name)
+{
+    size_t nl = strlen(name);
+    const char *p = text;
+    while ((p = strstr(p, name)) != NULL) {
+        int lb = (p == text) || !(isalnum((unsigned char)p[-1]) || p[-1] == '_');
+        const char *q = p + nl;
+        int rb = !*q || !(isalnum((unsigned char)*q) || *q == '_');
+        if (lb && rb) return 1;
+        p += nl;
+    }
+    return 0;
+}
+
+static int class_name_mentioned_elsewhere(const char *name, const char *own_file)
+{
+    for (int i = 0; i < g_gc_nfiles; i++) {
+        if (own_file && g_gc_paths[i] && strcmp(g_gc_paths[i], own_file) == 0) continue;
+        if (g_gc_texts[i] && ident_mentioned_in_text(g_gc_texts[i], name)) return 1;
+    }
+    return 0;
+}
+
+static void gc_load_texts(const char **paths, int n)
+{
+    g_gc_nfiles = 0;
+    for (int i = 0; i < n && i < 64; i++) {
+        FILE *f = fopen(paths[i], "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz <= 0 || sz > 8 * 1024 * 1024) { fclose(f); continue; }
+        char *buf = (char *)malloc((size_t)sz + 1);
+        if (!buf) { fclose(f); continue; }
+        size_t rd = fread(buf, 1, (size_t)sz, f);
+        fclose(f);
+        buf[rd] = '\0';
+        g_gc_texts[g_gc_nfiles] = buf;
+        g_gc_paths[g_gc_nfiles] = paths[i];
+        g_gc_nfiles++;
+    }
+}
+
 /* `--gc`：可执行单元里**删除从 main 不可达的顶层函数**（namespace 级函数；类方法/虚表不动）
  * 只对 `--elf` 程序单元生效；库单元（`--obj`/`--shared`）保留全部导出函数
  * 可达性用 sema 的调用边（`--refs-json` 同源数据）做定点推导：名字级保守（同名函数一起保留） */
-static int prune_unused_top_functions(struct mc_node **phead)
+static int prune_unused_top_functions(struct mc_node **phead, const char *entry_file)
 {
     struct mc_node *root = *phead;
     const char *keep[4096];
@@ -814,6 +864,48 @@ static int prune_unused_top_functions(struct mc_node **phead)
                 if (nm && strcmp(keep[i], nm) == 0) kept = 1;
         }
         if (is_top_fn && !kept) {
+            if (prev) prev->next = next; else root = next;
+            n->next = NULL;
+            dropped++;
+        } else {
+            prev = n;
+        }
+        n = next;
+    }
+    /* 类裁剪：删除**在其它输入文件里从未被提及**的类/枚举/接口
+     * 判据用「文本是否出现该标识符」而不是语义可达性 —— 语义路径太多（catch 类型、switch
+     * 枚举常量、注解生成、隐式转换、库元数据…），漏标一个就会静默裁掉仍在使用的类
+     * （首版用语义 `used` 标记实测 8 个夹具失败）。自己声明所在的文件不算提及；永不可裁 */
+    /* 函数裁剪后 root 里剩下的顶层函数所在文件：这些文件里的类**一律保留**
+     * （类可能只被同文件的可达函数使用；文本判据看不到） */
+    const char *live_files[64];
+    int nlive = 0;
+    for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
+        if (k->kind != MCN_METHOD || !k->src_file) continue;
+        int dup = 0;
+        for (int i = 0; i < nlive && !dup; i++)
+            if (strcmp(live_files[i], k->src_file) == 0) dup = 1;
+        if (!dup) live_files[nlive++] = k->src_file;
+    }
+    prev = NULL;
+    n = root;
+    while (n) {
+        struct mc_node *next = n->next;
+        int drop = 0;
+        if (n->kind == MCN_CLASS) {
+            const struct mc_class *c = (const struct mc_class *)n;
+            const char *own = c->base.src_file;
+            int keep_cls = 0;
+            if (c->base.is_external || !c->name || strchr(c->name, '$')) keep_cls = 1;
+            else if (!own || (entry_file && strcmp(own, entry_file) == 0)) keep_cls = 1;
+            else {
+                for (int i = 0; i < nlive && !keep_cls; i++)
+                    if (strcmp(live_files[i], own) == 0) keep_cls = 1;
+                if (!keep_cls && class_name_mentioned_elsewhere(c->name, own)) keep_cls = 1;
+            }
+            if (!keep_cls) drop = 1;
+        }
+        if (drop) {
             if (prev) prev->next = next; else root = next;
             n->next = NULL;
             dropped++;
@@ -1214,8 +1306,9 @@ int main(int argc, char **argv)
             int is_lib = !has_main(root);
             /* `--gc`：程序单元（--elf 且有 main）删除不可达顶层函数；库单元保留全部导出 */
             if (gc_functions && elf_mode && !is_lib) {
+                gc_load_texts(inputs, ninputs);
                 struct mc_node *pruned_head = root;
-                int dropped = prune_unused_top_functions(&pruned_head);
+                int dropped = prune_unused_top_functions(&pruned_head, ninputs > 0 ? inputs[0] : NULL);
                 root = pruned_head;
                 (void)dropped;
             }
