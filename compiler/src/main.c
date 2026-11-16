@@ -749,6 +749,7 @@ static void usage(const char *prog, FILE *out)
             "       --stdlib <dir>: 把目录里全部 *.mortise（排序后）追加为输入（标准库源码一起编译）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
+            "       --gc   : 删除从 main 不可达的顶层函数（只对 --elf 程序单元；库单元保留全部导出）\n"
             "       --prefer-source: 源码提供方优先于已安装的 .lib（含元数据 unit 行记录的源文件）\n"
             "       --warnings: 语言警告（未使用变量/import、未使用私有成员/文件局部函数、不可达代码、非 void 缺 return；默认关闭）\n"
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
@@ -765,6 +766,61 @@ static int self_path(char *out, size_t n, const char *argv0)
     if (k > 0) { out[k] = '\0'; return 0; }
     if (argv0 && strchr(argv0, '/')) { snprintf(out, n, "%s", argv0); return 0; }
     return -1;
+}
+
+/* `--gc`：可执行单元里**删除从 main 不可达的顶层函数**（namespace 级函数；类方法/虚表不动）
+ * 只对 `--elf` 程序单元生效；库单元（`--obj`/`--shared`）保留全部导出函数
+ * 可达性用 sema 的调用边（`--refs-json` 同源数据）做定点推导：名字级保守（同名函数一起保留） */
+static int prune_unused_top_functions(struct mc_node *root)
+{
+    const char *keep[4096];
+    int nkeep = 0;
+    int dropped = 0;
+    for (const struct mc_node *n = root; n && nkeep < 4000; n = n->next)
+        if (n->kind == MCN_METHOD && ((const struct mc_member *)n)->name &&
+            strcmp(((const struct mc_member *)n)->name, "main") == 0) {
+            keep[nkeep++] = ((const struct mc_member *)n)->name;
+            break;
+        }
+    if (nkeep == 0) return 0;   /* 找不到 main（库单元）→ 不裁剪 */
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (const struct mc_call_edge *e = mc_sema_call_edges(); e; e = e->next) {
+            if (!e->caller_name || !e->callee_name) continue;
+            int caller_kept = 0;
+            for (int i = 0; i < nkeep && !caller_kept; i++)
+                if (strcmp(keep[i], e->caller_name) == 0) caller_kept = 1;
+            if (!caller_kept) continue;
+            int seen = 0;
+            for (int i = 0; i < nkeep && !seen; i++)
+                if (strcmp(keep[i], e->callee_name) == 0) seen = 1;
+            if (seen) continue;
+            if (nkeep >= 4000) break;
+            keep[nkeep++] = e->callee_name;
+            changed = 1;
+        }
+    }
+    struct mc_node *prev = NULL, *n = root;
+    while (n) {
+        struct mc_node *next = n->next;
+        int is_top_fn = (n->kind == MCN_METHOD && ((const struct mc_member *)n)->body);
+        int kept = 0;
+        if (is_top_fn) {
+            const char *nm = ((const struct mc_member *)n)->name;
+            for (int i = 0; i < nkeep && !kept; i++)
+                if (nm && strcmp(keep[i], nm) == 0) kept = 1;
+        }
+        if (is_top_fn && !kept) {
+            if (prev) prev->next = next; else root = next;
+            n->next = NULL;
+            dropped++;
+        } else {
+            prev = n;
+        }
+        n = next;
+    }
+    return dropped;
 }
 
 /* `mortise run <入口.mor> [-- 程序参数...]`：fork 自身编译成临时 ELF → 执行 → 透传退出码 → 清理
@@ -863,6 +919,7 @@ int main(int argc, char **argv)
     g_prefer_source = 0;          /* --prefer-source：源码优先于 .lib（含元数据 unit 行） */
     long heap_size = 1048576;   /* --heap-size：运行时堆字节数（默认 1 MiB） */
     int debug_info = 0;     /* -g / --debug：产出 .file/.loc（DWARF .debug_line） */
+    int gc_functions = 0;   /* --gc：删除从 main 不可达的顶层函数（只对 --elf 程序单元） */
     const char *inputs[64];
     int ninputs = 0;
     const char *libs[32];
@@ -888,6 +945,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
+        else if (strcmp(a, "--gc") == 0) gc_functions = 1;            /* 死代码消除：未使用的顶层函数 */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
         else if (strcmp(a, "--warnings-as-errors") == 0) { warnings = 1; warnings_as_errors = 1; }
         else if (strcmp(a, "--prefer-source") == 0) g_prefer_source = 1;
@@ -1136,6 +1194,7 @@ int main(int argc, char **argv)
         else printf("semantic check passed\n");
     } else if (emit_mode || elf_mode || obj_mode || shared_mode) {
         mc_sema_set_warnings(warnings);
+        if (gc_functions) mc_sema_set_refs(1);   /* 调用边：--gc 的可达性数据源 */
         int errs = mc_sema_check(root);
         if (warnings_as_errors && mc_sema_warning_count() > 0) {
             fprintf(stderr, "%d warning(s) treated as errors\n", mc_sema_warning_count());
@@ -1147,6 +1206,11 @@ int main(int argc, char **argv)
              * 库单元不发射 `_start`/运行时实现（运行时符号留作未定义引用，由应用单元提供），
              * 并额外发射 `.mortise` 元数据段 */
             int is_lib = !has_main(root);
+            /* `--gc`：程序单元（--elf 且有 main）删除不可达顶层函数；库单元保留全部导出 */
+            if (gc_functions && elf_mode && !is_lib) {
+                int dropped = prune_unused_top_functions(root);
+                (void)dropped;
+            }
             if (shared_mode && obj_mode) {
                 fprintf(stderr, "error: --shared and --obj are mutually exclusive (both write a binary)\n");
                 rc = 1;

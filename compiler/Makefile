@@ -1123,6 +1123,19 @@ test-cli: $(BIN)
 	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
 	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
+	# ---- --gc：删除从 main 不可达的顶层函数（第 729 轮） ---- \
+	  mkdir -p build/gc; printf 'hello world\nsecond line\n' > build/gc/in.txt; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise -o build/gc/wc_nogc.elf 2>/dev/null; \
+	  $(BIN) --elf --gc --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise -o build/gc/wc_gc.elf 2>/dev/null; \
+	  if [ ! -s build/gc/wc_nogc.elf ] || [ ! -s build/gc/wc_gc.elf ]; then echo "FAIL(cli): --gc 构建失败"; fail=1; \
+	  elif [ "$$(stat -c %s build/gc/wc_gc.elf)" -ge "$$(stat -c %s build/gc/wc_nogc.elf)" ]; then echo "FAIL(cli): --gc 未缩小产物"; fail=1; \
+	  else chmod +x build/gc/wc_gc.elf; gcout=$$(./build/gc/wc_gc.elf build/gc/in.txt 2>&1); gcrc=$$?; \
+	    { [ "$$gcrc" = "0" ] && [ "$$gcout" = "2 lines, 4 words, 24 bytes" ]; } \
+	      && echo "PASS(cli): --gc 删除不可达顶层函数（产物更小且运行正确）" \
+	      || { echo "FAIL(cli): --gc 产物运行 exit $$gcrc / 输出 '$$gcout'"; fail=1; }; fi; \
+	  $(BIN) --elf --gc tests/codegen/inherit.mortise -o build/gc/inherit.elf 2>/dev/null; chmod +x build/gc/inherit.elf 2>/dev/null; \
+	  ./build/gc/inherit.elf; gci=$$?; [ "$$gci" = "5" ] && echo "PASS(cli): --gc 保留类/虚表（inherit 夹具 exit 5）" \
+	    || { echo "FAIL(cli): --gc 下 inherit exit $$gci（期望 5）"; fail=1; }; \
 	# ---- 子命令二进制模式未给 -o：默认输出到输入文件旁边（第 725 轮） ---- \
 	  mkdir -p build/defaultout; printf 'package d; s32 main() { return 0; }\n' > build/defaultout/app.mortise; \
 	  rm -f build/defaultout/app.elf build/defaultout/app.o; \
