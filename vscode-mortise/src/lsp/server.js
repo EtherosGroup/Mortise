@@ -1331,6 +1331,36 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 隐式窄化常量越界（`--warnings`）→ 给字面量加显式转换 `(T)`（有意截断的写法） */
+        const narrowConst = /constant (-?\d+) does not fit in '([^']+)'/.exec(message);
+        if (narrowConst && d.range?.start && d.range?.end) {
+            const typeName = narrowConst[2];
+            let from = positionToOffset(doc.text, d.range.start);
+            let to = positionToOffset(doc.text, d.range.end);
+            /* 诊断只带起点（长度按 1 计）：把区间扩到完整数字字面量 */
+            while (from > 0 && /[0-9]/.test(doc.text[from - 1])) from--;
+            while (to < doc.text.length && /[0-9]/.test(doc.text[to])) to++;
+            const literalText = doc.text.slice(from, to);
+            if (/^-?\d+$/.test(literalText)) {
+                actions.push({
+                    title: `插入显式转换 '(${typeName})'`,
+                    kind: "quickfix",
+                    diagnostics: [d],
+                    edit: {
+                        changes: {
+                            [uri]: [{
+                                range: {
+                                    start: offsetToPosition(doc.text, from),
+                                    end: offsetToPosition(doc.text, to),
+                                },
+                                newText: `(${typeName})${literalText}`,
+                            }],
+                        },
+                    },
+                });
+            }
+            continue;
+        }
         /* 不可达 / 重复的 catch（`--warnings`）→ 删除整个 catch 子句（保留前面的 `}`） */
         if (/^catch of '.+' is unreachable because|^duplicate catch of /.test(message)) {
             const start = d.range?.start;

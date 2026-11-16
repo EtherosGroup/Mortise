@@ -1072,6 +1072,30 @@ try {
         fail(`semanticTokens 泛型类型参数未标成 type（got ${JSON.stringify(gpFieldToken)}）`);
     }
     notes.push("semanticTokens 泛型类型参数 OK（type）");
+    /* codeAction 隐式窄化常量越界 → 插入显式转换 (u8) */
+    const nwPath = join(work, "narrowconst.mortise");
+    const nwUri = uriFor(nwPath);
+    const nwText = ["package app;", "s32 main() { u8 c = 300; return (s32)c; }", ""].join("\n");
+    const nwWait = waitForDiagnostics(client, nwUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: nwUri, languageId: "mortise", version: 1, text: nwText },
+    });
+    const nwDiag = await nwWait;
+    const nwWarn = (nwDiag.params?.diagnostics ?? []).find((d) => /does not fit in 'u8'/.test(d.message ?? ""));
+    if (!nwWarn) fail(`未产生窄化越界警告（got ${JSON.stringify(nwDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const nwActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: nwUri },
+        range: nwWarn.range,
+        context: { diagnostics: [nwWarn] },
+    });
+    const nwAction = (nwActions ?? []).find((a) => String(a.title).includes("插入显式转换"));
+    if (!nwAction) fail("codeAction 未提供窄化越界显式转换修复");
+    const nwEdit = nwAction.edit?.changes?.[nwUri]?.[0];
+    if (!nwEdit || nwEdit.newText !== "(u8)300") {
+        fail(`窄化越界显式转换编辑不对（got ${JSON.stringify(nwEdit)?.slice(0, 160)}）`);
+    }
+    notes.push(`codeAction 窄化越界插入显式转换 OK（${nwAction.title}）`);
+
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
