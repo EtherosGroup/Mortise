@@ -124,7 +124,8 @@ test-stdlib-warnings: $(BIN)
 	    out=$$($(BIN) --check --warnings "$$f" 2>&1 | grep "^warning:"); \
 	    if [ -n "$$out" ]; then echo "FAIL(stdlib-warnings): $$f"; echo "$$out" | head -5; bad=1; fi; \
 	  done; \
-	  [ $$bad = 0 ] && echo "PASS(stdlib-warnings): 标准库 21 个文件 --warnings 零告警" || exit 1
+	  nstd=$$(ls ../stdlib/mortise/lang/*.mortise 2>/dev/null | wc -l); \
+	  [ $$bad = 0 ] && echo "PASS(stdlib-warnings): 标准库 $$nstd 个文件 --warnings 零告警" || exit 1
 
 # ---- 示例程序（examples/*.mortise）：标准库集成（fs/os/io）端到端 ----
 test-examples: $(BIN)
@@ -1209,6 +1210,15 @@ test-cli: $(BIN)
 	  $(BIN) run build/run/app.mortise -- a b c >/dev/null 2>&1; rrun2=$$?; \
 	  [ "$$rrun2" = "4" ] && echo "PASS(cli): mortise run -- 程序参数透传（argv 4 项）" \
 	    || { echo "FAIL(cli): mortise run -- 参数透传 exit $$rrun2（期望 4）"; fail=1; }; \
+	# ---- 未使用的文件局部/private 类（--warnings，第 734 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package wu;\nclass NeverUsed { public s32 v; }\nenum UnusedEnum { A, B }\ninterface UnusedIface { s32 m(); }\nclass Used { public s32 v; }\ns32 main() { Used u = new Used(); return u.v; }\n' > build/warn/unusedcls.mortise; \
+	  outcls=$$($(BIN) --check --warnings build/warn/unusedcls.mortise 2>&1); \
+	  echo "$$outcls" | grep -q "class 'NeverUsed' is never used" \
+	    && echo "$$outcls" | grep -q "enum 'UnusedEnum' is never used" \
+	    && echo "$$outcls" | grep -q "interface 'UnusedIface' is never used" \
+	    && { echo "$$outcls" | grep -q "class 'Used' is never used" && { echo "FAIL(cli): 已使用的类被误报未使用"; fail=1; } || echo "PASS(cli): --warnings 报未使用的类/枚举/接口（已用类不误报）"; } \
+	    || { echo "FAIL(cli): 未使用类警告缺失"; echo "$$outcls" | head -5; fail=1; }; \
 	# ---- while(true) 内含 break：循环之后可达（第 717 轮修复列表遍历漏检） ---- \
 	  printf 'package w;\ns32 f(bool b) {\n    while (true) {\n        s32 x = 1;\n        if (b) break;\n    }\n    return 0;\n}\ns32 main() { return f(false); }\n' > build/warn/loopbr.mortise; \
 	  outlb=$$($(BIN) --check --warnings build/warn/loopbr.mortise 2>&1); \

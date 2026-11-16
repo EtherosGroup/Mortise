@@ -3251,6 +3251,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
              * 泛型用法也盖章，但 codegen 的 class_type_name 对泛型仍走 mangle_type（键=name+实参） */
             if (cs && cs->kind == SYM_CLASS) {
                 t->resolved = (const struct mc_class *)cs->node;
+                cs->used = 1;   /* 未使用类警告用（--warnings）：类型出现即算使用 */
                 const struct mc_class *rc = (const struct mc_class *)cs->node;
                 const char *rkind = (rc->ckind == MCK_INTERFACE) ? "interface"
                                   : (rc->ckind == MCK_ENUM) ? "enum" : "class";
@@ -6444,6 +6445,20 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
     for (const struct mc_node *n = root; n; n = n->next) {
         if (n->kind == MCN_CLASS) {
             const struct mc_class *c = (const struct mc_class *)n;
+            /* 未使用的「文件局部 / private / self」类（含枚举、接口）：只报确定没被类型或值使用过的
+             * 跳过：外部声明、泛型特化实例（名字含 '$'）、下划线前缀（有意忽略） */
+            if (!c->base.is_external && c->name && c->name[0] != '_' && !strchr(c->name, '$') &&
+                (!c->decl_ns || c->access == MA_PRIVATE || c->access == MA_SELF)) {
+                for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next) {
+                    if (y->kind != SYM_CLASS || y->node != (const struct mc_node *)c) continue;
+                    if (!y->used) {
+                        const char *kind = c->ckind == MCK_INTERFACE ? "interface"
+                                         : c->ckind == MCK_ENUM ? "enum" : "class";
+                        sema_warn(s, c->base.loc, "%s '%s' is never used", kind, c->name);
+                    }
+                    break;
+                }
+            }
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind == MCN_FIELD) {
                     const struct mc_member *f = (const struct mc_member *)m;
