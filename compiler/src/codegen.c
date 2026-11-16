@@ -2392,11 +2392,16 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
         int z = g_seq++;
         braw(b, "    mov rdi, rax\n");
         bfmt(b, "    mov ecx, %d\n", n);
+        /* 零个尾部实参（`f(base)`）时 n==0：没有这道守卫，`sub rcx,1` 会从 0 下溢成
+         * 2^64-1 → 清零循环一路写到段错误（实测） */
+        braw(b, "    test rcx, rcx\n");
+        bfmt(b, "    jz .Lzd%d\n", z);
         bfmt(b, ".Lz%d:\n", z);
         braw(b, "    mov qword ptr [rdi], 0\n");
         braw(b, "    add rdi, 8\n");
         braw(b, "    sub rcx, 1\n");
         bfmt(b, "    jnz .Lz%d\n", z);
+        bfmt(b, ".Lzd%d:\n", z);
         bfmt(b, "    mov rax, [rbp%+d]\n", bs);   /* 恢复 rax = 元素基址 */
     }
     /* 打包块的专用清理帧：打包中后续实参抛出时，由 handler 释放已打包元素与块；

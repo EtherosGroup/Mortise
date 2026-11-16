@@ -1307,6 +1307,12 @@ test-cli: $(BIN)
 	  $(BIN) --elf --check-leaks tests/codegen/catch_rethrow.mortise -o build/catch_rethrow.elf 2>/dev/null \
 	    || { echo "FAIL(cli): catch_rethrow 构建失败"; fail=1; }; \
 	  chmod +x build/catch_rethrow.elf 2>/dev/null; ./build/catch_rethrow.elf 2>build/catch_rethrow.err; gotcr=$$?; \
+	  $(BIN) --elf --check-leaks tests/codegen/copy_fresh_temp_paths.mortise -o build/copy_fresh.elf 2>/dev/null \
+	    || { echo "FAIL(cli): copy_fresh_temp_paths 构建失败"; fail=1; }; \
+	  chmod +x build/copy_fresh.elf 2>/dev/null; ./build/copy_fresh.elf 2>build/copy_fresh.err; gotcf=$$?; \
+	  { [ "$$gotcf" = "0" ] && [ ! -s build/copy_fresh.err ]; } \
+	    && echo "PASS(cli): 复制类型 fresh 临时量路径无泄漏（--check-leaks exit 0）" \
+	    || { echo "FAIL(cli): copy_fresh_temp_paths exit $$gotcf / 有泄漏"; fail=1; }; \
 	  { [ "$$gotcr" = "0" ] && [ ! -s build/catch_rethrow.err ]; } \
 	    && echo "PASS(cli): catch 变量重抛的所有权移出无泄漏（--check-leaks exit 0）" \
 	    || { echo "FAIL(cli): catch 变量重抛 exit $$gotcr / 有泄漏"; fail=1; }; \
