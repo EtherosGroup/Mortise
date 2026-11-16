@@ -44,23 +44,26 @@ s32 main() {
         if (r1.v != 1) return 20;
         P r2 = lp.pop();
         if (r2.v != 2) return 21;
-        if (lp.size() != 1 || lp.get(0).v != 3) return 22;
-        if (*c != 0) return 23;
+        if (lp.size() != 1) return 22;
+        P r3 = lp.removeAt(0);                         /* T 为拥有类时 get() 会移出元素 ⇒ 用 removeAt 读取 */
+        if (r3.v != 3) return 23;
+        if (!lp.isEmpty()) return 24;
+        if (*c != 0) return 25;
     }
-    if (*c != 3) return 24;                            /* r2、r1、列表中剩余的 P(3) */
+    if (*c != 3) return 26;                            /* r2、r1、r3 在块结束统一析构 */
 
     /* 满容量 insertAt 返回 false（实参临时对象在表达式结束时析构） */
     {
         List<P> full = new List<P>(1);
         if (!full.push(new P(c, 7))) return 25;
-        if (full.insertAt(0, new P(c, 8))) return 26;
-        if (*c != 4) return 27;                        /* 未插入的实参已析构（块前计数 3） */
+        if (full.insertAt(0, new P(c, 8))) return 27;
+        if (*c != 4) return 28;                        /* 未插入的实参已析构（块前计数 3） */
     }
-    if (*c != 5) return 28;                            /* full 的 P(7) 也析构 */
+    if (*c != 5) return 29;                            /* full 的 P(7) 也析构 */
     memory::free(c);
 
     List<f64> lf = new List<f64>(1);
-    if (!lf.pushGrow(1.5) || !lf.pushGrow(2.5)) return 29;
-    if (lf.get(0) != 1.5 || lf.pop() != 2.5) return 30;
+    if (!lf.pushGrow(1.5) || !lf.pushGrow(2.5)) return 30;
+    if (lf.get(0) != 1.5 || lf.pop() != 2.5) return 31;
     return 0;
 }

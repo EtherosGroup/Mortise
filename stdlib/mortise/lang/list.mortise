@@ -11,7 +11,10 @@ library namespace list;
 
 /* 泛型动态数组（实现扩展）：按索引读写、尾部进/出、中间插入/删除（O(n) 搬移）
  * T 可为标量/浮点/拥有类：`push`/`insertAt` 按值移动接收，`pop`/`removeAt` 把元素移出交给调用方；
- * `reserve`/`pushGrow` 倍增扩容。前置条件：`get`/`set`/`pop`/`removeAt` 的下标须在 [0,size) 内 */
+ * `reserve`/`pushGrow` 倍增扩容；`indexOf`/`lastIndexOf`/`contains` 用 `==`（仅对标量/浮点有意义）
+ * 前置条件：`get`/`set`/`pop`/`removeAt` 的下标须在 [0,size) 内
+ * `T` 为拥有类时 `get()` 会把该元素**移出**（与 `pop` 同类语义，列表槽位变空）——
+ * 随机读取请用 `removeAt` 或把元素设计为标量/复制类型（回归 `list4`/`list5`） */
 public class List<T> {
     public T[] items;
     public s32 count;
@@ -56,6 +59,48 @@ public class List<T> {
     public bool pushGrow(T v) {
         while (this.count >= this.cap) this.reserve(this.cap * 2);
         return this.push(v);
+    }
+
+    /* 线性查找（元素相等用 `==` ⇒ 仅对标量/浮点有意义；拥有类请自建比较） */
+    public s32 indexOf(T v) {
+        s32 i = 0;
+        while (i < this.count) {
+            if (this.items[i] == v) return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public s32 lastIndexOf(T v) {
+        s32 i = this.count - 1;
+        while (i >= 0) {
+            if (this.items[i] == v) return i;
+            i = i - 1;
+        }
+        return -1;
+    }
+
+    public bool contains(T v) { return this.indexOf(v) >= 0; }
+
+    /* 原地反转（任意 T：元素经临时变量移动） */
+    public void reverse() {
+        s32 i = 0;
+        s32 j = this.count - 1;
+        while (i < j) {
+            T a = this.items[i];
+            T b = this.items[j];
+            this.items[i] = b;
+            this.items[j] = a;
+            i = i + 1;
+            j = j - 1;
+        }
+    }
+
+    /* 清空：逐个 pop 到循环体局部变量（每轮结束即析构，拥有类元素不延迟到外层块） */
+    public void clear() {
+        while (this.count > 0) {
+            T _v = this.pop();
+        }
     }
 
     /* 前置条件：非空；把末尾元素移出（拥有类元素的唯一所有权交给调用方） */
