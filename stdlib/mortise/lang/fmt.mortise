@@ -241,3 +241,43 @@ public f64 parseF64(char[] s) {
     }
     return neg ? 0.0 - v : v;
 }
+
+/* 任意进制格式化（base 2–36，≥11 用 a–z 小写）：返回写入长度；base 越界或缓冲不够返回 -1
+ * 不写结尾 '\0'（与其它 format* 一致） */
+public s32 formatUIntBase(u64 v, s32 base, char[] out) {
+    if (base < 2 || base > 36) return -1;
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    char[] tmp = new char[72];
+    s32 n = 0;
+    if (v == 0) { tmp[n] = '0'; n = n + 1; }
+    while (v > 0) {
+        s32 d = (s32)(v % (u64)base);
+        tmp[n] = (char)(d < 10 ? 48 + d : 97 + (d - 10));
+        n = n + 1;
+        v = v / (u64)base;
+    }
+    if (n > cap) return -1;
+    s32 i = 0;
+    while (i < n) { out[i] = tmp[n - 1 - i]; i = i + 1; }
+    return n;
+}
+
+/* 带符号任意进制：负号 + 无符号幅值（覆盖 INT64_MIN） */
+public s32 formatIntBase(s64 v, s32 base, char[] out) {
+    if (base < 2 || base > 36) return -1;
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    if (v < 0) {
+        if (cap < 1) return -1;
+        out[0] = '-';
+        u64 mag = (u64)(0 - (v + 1)) + 1;   /* 避免 -INT64_MIN 溢出 */
+        char[] rest = new char[72];
+        s32 n = formatUIntBase(mag, base, rest);
+        if (n < 0 || n + 1 > cap) return -1;
+        s32 i = 0;
+        while (i < n) { out[1 + i] = rest[i]; i = i + 1; }
+        return n + 1;
+    }
+    return formatUIntBase((u64)v, base, out);
+}

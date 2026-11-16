@@ -1,0 +1,31 @@
+/* mortise.lang.bits：32 位辅助（popcount/leadingZeros/trailingZeros/rotl/rotr/bswap） */
+package demo.bits2;
+
+import mortise.lang.bits::*;
+
+s32 main() {
+    if (popcount32(0) != 0) return 1;
+    if (popcount32(0xF0F0) != 8) return 2;
+    if (popcount32(0xFFFFFFFF) != 32) return 3;
+    if (popcount32(0x1F0F0) != 9) return 4;          /* 高位（>32）不计入 */
+
+    if (leadingZeros32(1) != 31) return 5;
+    if (leadingZeros32(0x80000000) != 0) return 6;
+    if (leadingZeros32(0) != 32) return 7;
+
+    if (trailingZeros32(0x100) != 8) return 8;
+    if (trailingZeros32(0x80000000) != 31) return 9;
+    if (trailingZeros32(0) != 32) return 10;
+
+    if (rotl32(0x80000001, 1) != 0x00000003) return 11;
+    if (rotr32(0x80000001, 1) != 0xC0000000) return 12;
+    if (rotl32(0x12345678, 0) != 0x12345678) return 13;
+    if (rotl32(0x12345678, 32) != 0x12345678) return 14;
+    if (rotr32(0x12345678, -1) != rotl32(0x12345678, 1)) return 15;
+    if (rotl32(0xFFFFFFFF, 5) != 0xFFFFFFFF) return 16;
+
+    if (bswap32(0x12345678) != 0x78563412) return 17;
+    if (bswap32(0x000000FF) != 0xFF000000) return 18;
+    if (bswap32(0) != 0) return 19;
+    return 0;
+}

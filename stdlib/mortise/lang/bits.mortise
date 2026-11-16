@@ -67,3 +67,42 @@ public u64 rotr64(u64 x, s32 n) {
     if (n == 0) return x;
     return (x >> n) | (x << (64 - n));
 }
+
+/* ---- 32 位辅助（u32 以 u64 低 32 位承载；高位调用方自行保证为 0） ---- */
+
+public u64 popcount32(u64 x) { return popcount64(x & 0xFFFFFFFF); }
+
+public s32 leadingZeros32(u64 x) {
+    u64 w = x & 0xFFFFFFFF;
+    if (w == 0) return 32;
+    return leadingZeros64(w) - 32;
+}
+
+public s32 trailingZeros32(u64 x) {
+    u64 w = x & 0xFFFFFFFF;
+    if (w == 0) return 32;
+    return trailingZeros64(w);
+}
+
+public u64 rotl32(u64 x, s32 n) {
+    u64 w = x & 0xFFFFFFFF;
+    if (n < 0) return rotr32(w, 0 - n);
+    n = n % 32;
+    if (n == 0) return w;
+    return ((w << n) | (w >> (32 - n))) & 0xFFFFFFFF;
+}
+
+public u64 rotr32(u64 x, s32 n) {
+    u64 w = x & 0xFFFFFFFF;
+    if (n < 0) return rotl32(w, 0 - n);
+    n = n % 32;
+    if (n == 0) return w;
+    return ((w >> n) | (w << (32 - n))) & 0xFFFFFFFF;
+}
+
+/* 字节序翻转（低 32 位） */
+public u64 bswap32(u64 x) {
+    u64 w = x & 0xFFFFFFFF;
+    return ((w & 0x000000FF) << 24) | ((w & 0x0000FF00) << 8) |
+           ((w & 0x00FF0000) >> 8) | ((w & 0xFF000000) >> 24);
+}
