@@ -1,0 +1,11 @@
+/* 消费方：库里 Temp 的两个 transform / 两个 from 都在本单元跨库调用 */
+package demo.lib;
+import demo.lib.libconv::*;
+
+s32 main() {
+    Temp t = 5;                        /* from s32（跨库） */
+    s32 a = (s32)t;                    /* transform s32（跨库） */
+    f64 f = t;                         /* transform f64（跨库） */
+    Temp t2 = (u64)9;                  /* from u64（跨库，构造实参隐式转换） */
+    return a + (s32)f + lib_add(t2);   /* 5 + 5 + 10 = 20 */
+}

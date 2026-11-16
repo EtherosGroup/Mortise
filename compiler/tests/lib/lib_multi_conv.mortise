@@ -1,0 +1,15 @@
+/* 跨库多转换库：同一类 2 个 transform + 2 个 from，符号按类型区分后
+ * 消费方应能分别调用到正确的那一个 */
+package demo.lib;
+library namespace libconv;
+
+class Temp {
+    public s32 c;
+    public Temp(s32 x) { this.c = x; }
+    public transform s32 { return this.c; }
+    public transform f64 { return (f64)this.c + 0.5; }
+    public from s32 v { construct v; }
+    public from u64 v { construct (s32)v; }
+}
+
+public s32 lib_add(Temp t) { return t.c + 1; }

@@ -724,6 +724,23 @@ test-lib: $(BIN)
 	    if [ "$$gotp" = "5" ]; then echo "PASS(lib): 两种容器并存时探测优先 .o（值 5，非 .lib 的 9）"; \
 	    else echo "FAIL(lib): 容器优先级不符（exit $$gotp）"; fail=1; fi; \
 	  fi; \
+	# ---- 跨库多转换（第 774 轮：符号按类型区分后，2 transform + 2 from 都能跨库） ---- \
+	  mkdir -p build/libconv; \
+	  $(BIN) --obj tests/lib/lib_multi_conv.mortise -o build/libconv/lib.o \
+	    || { echo "FAIL(lib): 多转换库构建"; fail=1; }; \
+	  if nm build/libconv/lib.o 2>/dev/null | grep -q 'Temp___transform\$$f64' \
+	     && nm build/libconv/lib.o 2>/dev/null | grep -q 'Temp___from\$$u64'; then \
+	    echo "PASS(lib): 多转换库按类型区分符号（transform\$$f64 / from\$$u64）"; \
+	  else echo "FAIL(lib): 多转换库符号未按类型区分"; fail=1; fi; \
+	  $(BIN) --obj --lib build/libconv/lib.o tests/lib/app_multi_conv.mortise -o build/libconv/app.o \
+	    || { echo "FAIL(lib): 多转换消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libconv/app.elf build/libconv/app.o build/libconv/lib.o 2>/dev/null \
+	      && ./build/libconv/app.elf > /dev/null 2>&1; gotmc=$$?; \
+	    wantmc=$$(cat tests/lib/app_multi_conv.exit); \
+	    if [ "$$gotmc" = "$$wantmc" ]; then echo "PASS(lib): 跨库 2 transform + 2 from 全部命中（exit $$gotmc）"; \
+	    else echo "FAIL(lib): 跨库多转换 exit $$gotmc, want $$wantmc"; fail=1; fi; \
+	  fi; \
 	# ---- 库语义边界：派生类新增拥有字段 / 跨两库泛型实例 ---- \
 	  $(BIN) --obj --lib build/libderived/base.o tests/lib/app_lib_derived_field.mortise -o build/libderived/field.o \
 	    || { echo "FAIL(lib): 派生类新增字段编译"; fail=1; }; \
