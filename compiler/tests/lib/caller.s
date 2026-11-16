@@ -40,7 +40,7 @@ start_here:
     call demo$lib$libmath$makeCounter
     mov [rbp-16], rax
     mov rdi, [rbp-16]
-    call demo$lib$libmath$Counter___transform
+    call demo$lib$libmath$Counter___transform$s32
     add [rbp-8], eax
     mov rdi, [rbp-16]
     call demo$lib$libmath$Counter_dtor

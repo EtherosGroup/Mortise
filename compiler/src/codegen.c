@@ -3791,24 +3791,55 @@ static int cg_type_same(const struct mc_type *a, const struct mc_type *b)
 }
 
 /* 类 cls 是否声明了 `transform <目标类型>`；返回该成员的转换目标类型，无则 NULL */
-static struct mc_type *find_transform_to(const char *cls, const struct mc_type *dst)
+/* 用户转换的符号后缀：把目标/源类型 mangling 成符号安全片段（`Box<s32>` → `Box_s32_`）
+ * 同一类可以有**多个** `transform`/`from`（不同目标/源类型），符号必须按类型区分；
+ * 会撞成重复符号（实测：`transform s32` + `transform f64` ⇒ duplicate symbol） */
+static void conv_type_suffix_into(const struct mc_type *t, char *out, int n)
+{
+    char raw[256];
+    mangle_type_into(t, raw, sizeof raw);
+    size_t o = 0;
+    for (const char *p = raw; *p && o + 1 < (size_t)n; p++)
+        out[o++] = ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                    (*p >= '0' && *p <= '9') || *p == '_' || *p == '$') ? *p : '_';
+    out[o] = '\0';
+    if (!out[0]) snprintf(out, n, "void");
+}
+
+/* `<类符号>___transform$<目标类型>` / `<类符号>___from$<源类型>` */
+static void conv_symbol_into(char *out, int n, const char *cls_sym, int is_transform,
+                             const struct mc_type *t)
+{
+    char suf[256];
+    conv_type_suffix_into(t, suf, sizeof suf);
+    snprintf(out, n, "%s___%s$%s", cls_sym, is_transform ? "transform" : "from", suf);
+}
+
+/* 查找类（含父类）到 dst 的 transform；命中时同时带回**声明该 transform 的类** */
+static struct mc_member *find_transform_to(const char *cls, const struct mc_type *dst,
+                                           const struct mc_class **owner)
 {
     struct mc_class *c = cls ? find_mc_class(cls) : NULL;
     for (; c; c = mc_parent(c))
         for (const struct mc_node *m = c->members; m; m = m->next)
-            if (m->kind == MCN_TRANSFORM && cg_type_same(((struct mc_member *)m)->type, dst))
-                return ((struct mc_member *)m)->type;
+            if (m->kind == MCN_TRANSFORM && cg_type_same(((struct mc_member *)m)->type, dst)) {
+                if (owner) *owner = c;
+                return (struct mc_member *)m;
+            }
     return NULL;
 }
 
-/* 类 cls 是否声明了 `from <源类型>`；返回该成员的来源类型，无则 NULL */
-static struct mc_type *find_from_src(const char *cls, const struct mc_type *src)
+/* 类 cls（含父类）是否有 `from <源类型>`；返回成员与该成员所在类 */
+static struct mc_member *find_from_src(const char *cls, const struct mc_type *src,
+                                       const struct mc_class **owner)
 {
     struct mc_class *c = cls ? find_mc_class(cls) : NULL;
     for (; c; c = mc_parent(c))
         for (const struct mc_node *m = c->members; m; m = m->next)
-            if (m->kind == MCN_FROM && cg_type_same(((struct mc_member *)m)->type, src))
-                return ((struct mc_member *)m)->type;
+            if (m->kind == MCN_FROM && cg_type_same(((struct mc_member *)m)->type, src)) {
+                if (owner) *owner = c;
+                return (struct mc_member *)m;
+            }
     return NULL;
 }
 
@@ -3858,17 +3889,29 @@ static int emit_user_conv(struct buf *b, struct cg_func *f, const struct mc_node
     const char *dcn = class_type_name(dst);
     if (scn && dcn && strcmp(scn, dcn) == 0) return 0;    /* 同类型无需转换 */
     /* 源是类，且该类有到 dst 的 transform（浮点的 transform 由下面的 from 分支处理） */
-    if (scn && !expr_float_width(f, n) && find_transform_to(scn, dst)) {
+    const struct mc_class *owner = NULL;
+    struct mc_member *tm = (scn && !expr_float_width(f, n))
+                               ? find_transform_to(scn, dst, &owner) : NULL;
+    if (tm) {
         gen_expr(b, f, n);                                /* 源对象指针 → rax */
         braw(b, "    mov rdi, rax\n");
-        bfmt(b, "    call %s___transform\n", csym(scn));
+        if (tm->symname) bfmt(b, "    call %s\n", tm->symname);   /* 跨库：用元数据记录的符号 */
+        else {
+            char sym[400];
+            conv_symbol_into(sym, sizeof sym, csym(owner && owner->name ? owner->name : scn), 1, dst);
+            bfmt(b, "    call %s\n", sym);
+        }
         return 1;
     }
     /* 目标是类，且该类有从源类型构造的 from（源可为整数/浮点/数组/类） */
     if (dcn) {
-        struct mc_type *fs = find_from_src(dcn, st);
-        if (!fs && expr_float_width(f, n))   /* 浮点源：f32/f64 隐式互转后匹配 */
-            fs = find_from_src(dcn, class_name_type(expr_float_width(f, n) == 4 ? "f32" : "f64"));
+        const struct mc_class *fowner = NULL;
+        struct mc_member *fm = find_from_src(dcn, st, &fowner);
+        struct mc_type *fs = fm ? fm->type : NULL;
+        if (!fs && expr_float_width(f, n)) {   /* 浮点源：f32/f64 隐式互转后匹配 */
+            fm = find_from_src(dcn, class_name_type(expr_float_width(f, n) == 4 ? "f32" : "f64"), &fowner);
+            fs = fm ? fm->type : NULL;
+        }
         if (fs) {
             int fw = float_type_width(fs);
             if (fw) gen_float_expr(b, f, n, fw);          /* 浮点源 → xmm0 */
@@ -3876,7 +3919,12 @@ static int emit_user_conv(struct buf *b, struct cg_func *f, const struct mc_node
                 gen_int_expr(b, f, n, int_type_width(fs) >= 8 ? 8 : 4);
                 braw(b, "    mov rdi, rax\n");
             }
-            bfmt(b, "    call %s___from\n", csym(dcn));
+            if (fm && fm->symname) bfmt(b, "    call %s\n", fm->symname);
+            else {
+                char sym[400];
+                conv_symbol_into(sym, sizeof sym, csym(fowner && fowner->name ? fowner->name : dcn), 0, fs);
+                bfmt(b, "    call %s\n", sym);
+            }
             return 1;
         }
     }
@@ -6717,19 +6765,27 @@ static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls
     tmp.access = mb->access;
     tmp.body = mb->body;
     if (mb->base.kind == MCN_TRANSFORM) {
-        tmp.name = (char *)"__transform";
+        /* 方法名里带目标类型：`<类>___transform$<类型>`（同类多目标不冲突） */
+        char name[400], suf[256];
+        conv_type_suffix_into(mb->type, suf, sizeof suf);
+        snprintf(name, sizeof name, "__transform$%s", suf);
+        tmp.name = name;
         tmp.type = mb->type;
         gen_func(b, &tmp, 1, cls);            /* 方法：rdi = 本对象（this / v） */
         return;
     }
     /* from：**不是方法**——rdi 是源值而不是对象指针，故按普通函数生成（无 `this`） */
     {
-        char sym[256];
+        char sym[400];
         struct mc_param *p = (struct mc_param *)calloc(1, sizeof *p);
         p->base.kind = MCN_PARAM;
         p->name = mb->from_var ? mb->from_var : (char *)"__src";
         p->type = mb->type;
-        snprintf(sym, sizeof sym, "%s___from", csym(cls));
+        {
+            char suf[256];
+            conv_type_suffix_into(mb->type, suf, sizeof suf);
+            snprintf(sym, sizeof sym, "%s___from$%s", csym(cls), suf);
+        }
         tmp.name = sym;
         tmp.type = (struct mc_type *)class_name_type(cls);
         /* 转换函数的**导出属性跟随类**：`from` 按普通函数生成（rdi 是源值），而
@@ -7544,10 +7600,15 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                 int is_tr = (m->kind == MCN_TRANSFORM);
                 meta_type_into(mm->type, t1, sizeof t1);
                 meta_type_into(class_name_type(mc_key(c)), t2, sizeof t2);
-                snprintf(line, sizeof line, "mth %s %s %s -1 %s___%s %s %d %s",
-                         sym, is_tr ? "transform" : "from", is_tr ? "__transform" : "__from",
-                         sym, is_tr ? "transform" : "from", is_tr ? t1 : t2, is_tr ? 0 : 1,
-                         vis_name(mm->access));
+                {
+                    char csymbuf[400];
+                    /* 两者的 `mm->type` 都是「与外部类型那一端」：transform 是目标类型、
+                     * from 是来源类型（from 的返回类型才是本类，不参与符号后缀） */
+                    conv_symbol_into(csymbuf, sizeof csymbuf, sym, is_tr, mm->type);
+                    snprintf(line, sizeof line, "mth %s %s %s -1 %s %s %d %s",
+                             sym, is_tr ? "transform" : "from", is_tr ? "__transform" : "__from",
+                             csymbuf, is_tr ? t1 : t2, is_tr ? 0 : 1, vis_name(mm->access));
+                }
                 meta_emit_line(b, line);
                 if (!is_tr) {
                     snprintf(line, sizeof line, "  param %s", t1);
