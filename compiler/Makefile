@@ -1113,6 +1113,17 @@ test-cli: $(BIN)
 	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
 	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
+	# ---- --stdlib：目录内全部 *.mortise 追加为输入（第 724 轮） ---- \
+	  mkdir -p build/stdlibflag; printf 'x y\nz\n' > build/stdlibflag/in.txt; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise -o build/stdlibflag/wc.elf 2>/dev/null \
+	    || { echo "FAIL(cli): --stdlib 编译 wordcount 失败"; fail=1; }; \
+	  chmod +x build/stdlibflag/wc.elf 2>/dev/null; \
+	  wcout=$$(./build/stdlibflag/wc.elf build/stdlibflag/in.txt 2>&1); wcrc=$$?; \
+	  { [ "$$wcrc" = "0" ] && [ "$$wcout" = "2 lines, 3 words, 6 bytes" ]; } \
+	    && echo "PASS(cli): --stdlib 自动追加目录内标准库源码（wordcount 统计正确）" \
+	    || { echo "FAIL(cli): --stdlib exit $$wcrc / 输出 '$$wcout'"; fail=1; }; \
+	  $(BIN) --check --stdlib /no/such/dir ../examples/wordcount.mortise 2>&1 | grep -q 'cannot open directory' \
+	    && echo "PASS(cli): --stdlib 目录不存在 → 明确报错" || { echo "FAIL(cli): --stdlib 缺目录未报错"; fail=1; }; \
 	# ---- --refs-doc-only：只导出第一个输入文件的引用（第 723 轮） ---- \
 	  printf 'package ra;\ns32 g(s32 x) { s32 y = x; return y; }\n' > build/ra_lib.mortise; \
 	  printf 'package ra;\ns32 f() { s32 v = 1; return v; }\ns32 main() { return f(); }\n' > build/ra_app.mortise; \

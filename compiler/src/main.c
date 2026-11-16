@@ -524,6 +524,48 @@ static int find_source_in_dir(const char *dir, const char *want, char *const *in
 /* `--prefer-source`：源码提供方优先于已安装的 .lib（`unit` 行记录的源文件也参与查找）
  * 场景：库只导出了固定泛型实例，消费方需要新的实参组合 —— 用源码重编才能特化 */
 static int g_prefer_source = 0;
+/* `--stdlib <dir>`：把目录里全部 `*.mortise`（排序后）追加为输入 —— 让
+ * `mortise build app.mor --stdlib <stdlib/mortise/lang>` 这类用法不必手写 20+ 个文件
+ * 已作为输入出现的路径不重复添加；目录打不开/为空视为错误 */
+static int cmp_str(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int append_stdlib_inputs(const char *dir, const char **inputs, int *pninputs)
+{
+    DIR *d = opendir(dir);
+    if (!d) { fprintf(stderr, "error: --stdlib: cannot open directory '%s'\n", dir); return -1; }
+    char *found[128];
+    int nf = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && nf < 128) {
+        size_t len = strlen(e->d_name);
+        if (len <= 8 || strcmp(e->d_name + len - 8, ".mortise") != 0) continue;
+        if (e->d_name[0] == '.') continue;
+        char full[1024];
+        snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        if (!file_exists(full)) continue;
+        found[nf++] = strdup(full);
+    }
+    closedir(d);
+    if (nf == 0) { fprintf(stderr, "error: --stdlib: no *.mortise in '%s'\n", dir); return -1; }
+    qsort(found, (size_t)nf, sizeof found[0], cmp_str);
+    for (int i = 0; i < nf; i++) {
+        int dup = 0;
+        for (int k = 0; k < *pninputs && !dup; k++)
+            if (strcmp(inputs[k], found[i]) == 0) dup = 1;
+        if (dup) { free(found[i]); continue; }
+        if (*pninputs >= 64) {
+            fprintf(stderr, "error: too many input files (--stdlib adds %d)\n", nf);
+            for (int k = i; k < nf; k++) free(found[k]);
+            return -1;
+        }
+        inputs[(*pninputs)++] = found[i];
+    }
+    return 0;
+}
+
 /* --deps-json：自动并入的源码清单（discover_imports 产出，模式分支打印） */
 static char g_deps_extra[32][1024];
 static int g_deps_nextra = 0;
@@ -702,6 +744,7 @@ static void usage(const char *prog, FILE *out)
             "       --lib   : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
+            "       --stdlib <dir>: 把目录里全部 *.mortise（排序后）追加为输入（标准库源码一起编译）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --prefer-source: 源码提供方优先于已安装的 .lib（含元数据 unit 行记录的源文件）\n"
@@ -825,6 +868,7 @@ int main(int argc, char **argv)
     const char *syslibdir = "/sys/lib";   /* 规范 15.4.2 ②：系统库目录 */
     int nlibdirs = 0;
     const char *outpath = NULL;
+    const char *stdlib_dir = NULL;   /* --stdlib：追加该目录全部 *.mortise 作为输入 */
     int any_mode = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -870,6 +914,11 @@ int main(int argc, char **argv)
             if (i + 1 >= argc) { fprintf(stderr, "--syslibdir requires a directory\n"); return 2; }
             syslibdir = argv[++i];
         }
+        else if (strcmp(a, "--stdlib") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "--stdlib requires a directory\n"); return 2; }
+            if (stdlib_dir) { fprintf(stderr, "too many --stdlib\n"); return 2; }
+            stdlib_dir = argv[++i];
+        }
         else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }
             outpath = argv[++i];
@@ -879,6 +928,7 @@ int main(int argc, char **argv)
         else if (ninputs < 64) inputs[ninputs++] = a;
         else { fprintf(stderr, "too many input files\n"); return 2; }
     }
+    if (stdlib_dir && append_stdlib_inputs(stdlib_dir, inputs, &ninputs) != 0) return 2;
     if (ninputs == 0) {
         usage(argv[0], stderr);
         return 2;

@@ -10,13 +10,18 @@
 编译（在 `compiler/` 下）：
 
 ```bash
+# 推荐：--stdlib 把整个标准库目录一起编入，不必逐个列举文件
+./build/mortisec --elf --stdlib ../stdlib/mortise/lang \
+    ../examples/wordcount.mortise -o wordcount.elf
+./wordcount.elf ../examples/README.md
+
+# 或者只提供真正用到的库源码
 ./build/mortisec --elf ../stdlib/mortise/lang/fs.mortise \
     ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise \
     ../examples/wordcount.mortise -o wordcount.elf
-./wordcount.elf ../examples/README.md
 ```
 
-grep 示例需要的标准库输入更多（`strings`），编译命令见 `make test-examples` 目标。
+grep 示例需要的标准库输入更多（`strings`），编译命令见 `make test-examples` 目标；同样可用 `--stdlib`。
 
 注意：Linux 交给 `main(char** args)` 的字符串是 **C 字符串**（`'\0'` 结尾、没有 Mortise 数组的 8 字节长度头）。
 要把它传给按数组头取长度的 API（`fs`/`io` 的 `char[]` 参数），先用 `os.argCopy` 复制成堆数组；
