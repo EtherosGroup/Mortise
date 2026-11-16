@@ -61,8 +61,9 @@ def main():
         if size is not None:
             print(f"| {name} | 只给用到的 {len(libs)} 个库 | {size} | {dt*1000:.0f} ms |")
     print()
-    print("注：Mortise 不做死代码消除 —— 列进编译单元的函数都会发射进产物，"
-          "`--stdlib` 的省心以体积为代价；库单元可用 `--obj` 单独编译再由链接器裁剪。")
+    print("注：可执行单元默认**不做**死代码消除；`--gc` 消除「从 main 不可达的顶层函数」，"
+          "而 `--stdlib` 在可执行单元里**隐含 --gc**（所以上表 --stdlib 行已含该优化）。"
+          "库单元（`--obj`/`--shared`）保留全部导出，可由链接器裁剪。")
     return 0
 
 

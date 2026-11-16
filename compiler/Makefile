@@ -1125,8 +1125,9 @@ test-cli: $(BIN)
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
 	# ---- --gc：删除从 main 不可达的顶层函数（第 729 轮） ---- \
 	  mkdir -p build/gc; printf 'hello world\nsecond line\n' > build/gc/in.txt; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise -o build/gc/wc_nogc.elf 2>/dev/null; \
-	  $(BIN) --elf --gc --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise -o build/gc/wc_gc.elf 2>/dev/null; \
+	  wclibs='../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise'; \
+	  $(BIN) --elf $$wclibs ../examples/wordcount.mortise -o build/gc/wc_nogc.elf 2>/dev/null; \
+	  $(BIN) --elf --gc $$wclibs ../examples/wordcount.mortise -o build/gc/wc_gc.elf 2>/dev/null; \
 	  if [ ! -s build/gc/wc_nogc.elf ] || [ ! -s build/gc/wc_gc.elf ]; then echo "FAIL(cli): --gc 构建失败"; fail=1; \
 	  elif [ "$$(stat -c %s build/gc/wc_gc.elf)" -ge "$$(stat -c %s build/gc/wc_nogc.elf)" ]; then echo "FAIL(cli): --gc 未缩小产物"; fail=1; \
 	  else chmod +x build/gc/wc_gc.elf; gcout=$$(./build/gc/wc_gc.elf build/gc/in.txt 2>&1); gcrc=$$?; \
@@ -1156,9 +1157,10 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): --stdlib 编译 wordcount 失败"; fail=1; }; \
 	  chmod +x build/stdlibflag/wc.elf 2>/dev/null; \
 	  wcout=$$(./build/stdlibflag/wc.elf build/stdlibflag/in.txt 2>&1); wcrc=$$?; \
-	  { [ "$$wcrc" = "0" ] && [ "$$wcout" = "2 lines, 3 words, 6 bytes" ]; } \
-	    && echo "PASS(cli): --stdlib 自动追加目录内标准库源码（wordcount 统计正确）" \
-	    || { echo "FAIL(cli): --stdlib exit $$wcrc / 输出 '$$wcout'"; fail=1; }; \
+	  if [ "$$wcrc" = "0" ] && [ "$$wcout" = "2 lines, 3 words, 6 bytes" ] \
+	     && [ "$$(stat -c %s build/stdlibflag/wc.elf)" -lt 200000 ]; then \
+	    echo "PASS(cli): --stdlib 自动追加标准库源码（wordcount 统计正确；可执行单元隐含 --gc，产物 < 200 KB）"; \
+	  else echo "FAIL(cli): --stdlib exit $$wcrc / 输出 '$$wcout' / 体积 $$(stat -c %s build/stdlibflag/wc.elf 2>/dev/null)"; fail=1; fi; \
 	  $(BIN) --check --stdlib /no/such/dir ../examples/wordcount.mortise 2>&1 | grep -q 'cannot open directory' \
 	    && echo "PASS(cli): --stdlib 目录不存在 → 明确报错" || { echo "FAIL(cli): --stdlib 缺目录未报错"; fail=1; }; \
 	# ---- --refs-doc-only：只导出第一个输入文件的引用（第 723 轮） ---- \

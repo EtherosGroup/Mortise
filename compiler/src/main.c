@@ -746,7 +746,8 @@ static void usage(const char *prog, FILE *out)
             "       --lib   : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
-            "       --stdlib <dir>: 把目录里全部 *.mortise（排序后）追加为输入（标准库源码一起编译）\n"
+            "       --stdlib <dir>: 把目录里全部 *.mortise（排序后）追加为输入（标准库源码一起编译；\n"
+            "                        可执行单元隐含 --gc，避免把未用函数也发射进产物）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --gc   : 删除从 main 不可达的顶层函数（只对 --elf 程序单元；库单元保留全部导出）\n"
@@ -990,6 +991,9 @@ int main(int argc, char **argv)
         else { fprintf(stderr, "too many input files\n"); return 2; }
     }
     if (stdlib_dir && append_stdlib_inputs(stdlib_dir, inputs, &ninputs) != 0) return 2;
+    /* `--stdlib` 会把整个标准库目录编进同一单元（未使用的函数也发射）；可执行单元隐含 `--gc`，
+     * 使「省心用法」不至于让产物膨胀 5–6 倍。库单元（没有 main）不受影响 */
+    if (stdlib_dir && elf_mode && !gc_functions) gc_functions = 1;
     if (ninputs == 0) {
         usage(argv[0], stderr);
         return 2;

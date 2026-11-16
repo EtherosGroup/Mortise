@@ -11,7 +11,7 @@
 编译（在 `compiler/` 下）：
 
 ```bash
-# 推荐：--stdlib 把整个标准库目录一起编入，不必逐个列举文件
+# 推荐：--stdlib 把整个标准库目录一起编入，不必逐个列举文件（可执行单元隐含 --gc，产物不膨胀）
 ./build/mortisec --elf --stdlib ../stdlib/mortise/lang \
     ../examples/wordcount.mortise -o wordcount.elf
 ./wordcount.elf ../examples/README.md
