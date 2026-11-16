@@ -1,0 +1,49 @@
+/* mortise.lang.fs：整文件读入 / 追加写（两条代码路径） */
+package demo.fs4;
+
+import mortise.lang.fs::*;
+
+bool eq(char[] a, char[] b) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 count(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+s32 main() {
+    char[] p = "build/fs4.txt";
+    char[] e = "build/fs4_empty.txt";
+    if (writeFile(p, "hello fs\n") != 9) return 1;
+    char[] got = readFile(p);
+    if (got == null) return 2;
+    if (!eq(got, "hello fs\n")) return 3;
+    if (appendFile(p, "xyz") != 3) return 4;
+    char[] got2 = readFile(p);
+    if (got2 == null) return 5;
+    if (!eq(got2, "hello fs\nxyz")) return 6;
+    if (size(p) != 12) return 7;
+
+    /* 空文件：返回非 null 的零长度数组 */
+    if (writeFile(e, "") != 0) return 8;
+    char[] empty = readFile(e);
+    if (empty == null) return 9;
+    if (count(empty) != 0) return 10;
+
+    /* 不存在：返回 null */
+    if (readFile("build/fs4_nope.txt") != null) return 11;
+    if (appendFile("build/no_dir_xyz/f.txt", "x") >= 0) return 12;
+
+    if (remove(p) != 0) return 13;
+    if (remove(e) != 0) return 14;
+    return 0;
+}

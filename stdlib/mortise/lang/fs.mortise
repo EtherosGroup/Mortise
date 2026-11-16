@@ -161,6 +161,31 @@ public s32 listDir(char[] path, char[] out, s32 maxNames) {
     return count;
 }
 
+/* 读入整个文件：返回**新建堆数组**（长度 = 文件大小）；打不开返回 null
+ * 实现用一次 read(2)（普通文件足够）；超大文件可能被截断，需分块请用 readInto 自行循环 */
+public char[] readFile(char[] path) {
+    ssize sz = size(path);
+    if (sz < 0) return null;
+    if (sz > 1073741824) return null;          /* 1 GiB 上限，避免 (s32) 溢出 */
+    s32 n = (s32)sz;
+    char[] buf = new char[n];
+    s32 fd = openRead(path);
+    if (fd < 0) return null;
+    ssize got = sys::read(fd, buf);
+    sys::close(fd);
+    if (got < 0) return null;
+    return buf;
+}
+
+/* 追加写（O_APPEND），返回写入字节数或 -1 */
+public ssize appendFile(char[] path, char[] data) {
+    s32 fd = openAppend(path);
+    if (fd < 0) return -1;
+    ssize n = writeAll(fd, data);
+    sys::close(fd);
+    return n;
+}
+
 /* 文件大小（字节）；打不开返回 -1 */
 public ssize size(char[] path) {
     s32 fd = openRead(path);
