@@ -244,9 +244,10 @@ function scheduleDiagnostics(uri) {
     pendingTimers.set(uri, timer);
 }
 
-async function refreshDiagnostics(uri) {
+/* 计算一份文档的诊断（lint + 编译器）；push（publishDiagnostics）与 pull（textDocument/diagnostic）共用 */
+async function computeDiagnostics(uri) {
     const doc = documents.get(uri);
-    if (!doc) return;
+    if (!doc) return null;
     const version = doc.version;
     const text = doc.text;
     const diagnostics = collectLintDiagnostics(text).map((d) => toLspDiagnostic(text, d));
@@ -262,10 +263,24 @@ async function refreshDiagnostics(uri) {
             log("compiler failed:", err?.message ?? err);
         }
     }
+    return { version, text, diagnostics };
+}
 
+async function refreshDiagnostics(uri) {
+    const computed = await computeDiagnostics(uri);
+    if (!computed) return;
     const current = documents.get(uri);
-    if (!current || current.version !== version || current.text !== text) return;
-    publishDiagnostics(uri, diagnostics);
+    if (!current || current.version !== computed.version || current.text !== computed.text) return;
+    publishDiagnostics(uri, computed.diagnostics);
+}
+
+/* 拉模式诊断（LSP 3.17 `textDocument/diagnostic`）：返回 full 报告；同时刷新缓存 */
+async function handlePullDiagnostics(id, params) {
+    const uri = params?.textDocument?.uri;
+    const computed = await computeDiagnostics(uri);
+    if (!computed) return respond(id, { kind: "full", items: [] });
+    diagnosticsCache.set(uri, computed.diagnostics);
+    respond(id, { kind: "full", items: computed.diagnostics });
 }
 
 /* ---------- 请求 / 通知处理 ---------- */
@@ -2563,6 +2578,7 @@ function handleInitialize(id, params) {
             callHierarchyProvider: true,
             documentLinkProvider: { resolveProvider: false },
             codeLensProvider: { resolveProvider: true },
+            diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: false },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -2602,6 +2618,7 @@ function dispatch(message) {
         if (method === "textDocument/rename") return handleRename(id, message.params);
         if (method === "textDocument/semanticTokens/full") return handleSemanticTokensFull(id, message.params);
         if (method === "textDocument/inlayHint") return handleInlayHint(id, message.params);
+        if (method === "textDocument/diagnostic") return handlePullDiagnostics(id, message.params);
         if (method === "textDocument/formatting") return handleFormatting(id, message.params);
         if (method === "textDocument/documentHighlight") return handleDocumentHighlight(id, message.params);
         if (method === "textDocument/signatureHelp") return handleSignatureHelp(id, message.params);

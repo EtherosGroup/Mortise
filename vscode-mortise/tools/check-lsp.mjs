@@ -226,6 +226,34 @@ try {
     if ((clearMsg.params?.diagnostics ?? []).length !== 0) fail("didChange 成合法文本后诊断没有清空");
     notes.push("didChange 后诊断清空 OK");
 
+    /* 拉模式诊断（LSP 3.17 textDocument/diagnostic）：错误文档返回 full 报告，干净文档 items 为空 */
+    const pdErrText = ["package lsp.check;", "s32 main() { return undefinedName; }", ""].join("\n");
+    const pdErrPath = join(work, "pullerr.mortise");
+    const pdErrUri = uriFor(pdErrPath);
+    const pdErrWait = waitForDiagnostics(client, pdErrUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: pdErrUri, languageId: "mortise", version: 1, text: pdErrText },
+    });
+    await pdErrWait;
+    const pdErr = await client.request("textDocument/diagnostic", { textDocument: { uri: pdErrUri } });
+    const pdErrItems = Array.isArray(pdErr?.items) ? pdErr.items : [];
+    if (pdErr?.kind !== "full" || !pdErrItems.some((d) => d.severity === 1 && /undefined identifier/.test(d.message ?? ""))) {
+        fail(`pull 诊断未返回 full 报告/错误项（got ${JSON.stringify(pdErr)?.slice(0, 200)}）`);
+    }
+    const pdOkText = ["package lsp.check;", "s32 main() { return 0; }", ""].join("\n");
+    const pdOkPath = join(work, "pullok.mortise");
+    const pdOkUri = uriFor(pdOkPath);
+    const pdOkWait = waitForDiagnostics(client, pdOkUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: pdOkUri, languageId: "mortise", version: 1, text: pdOkText },
+    });
+    await pdOkWait;
+    const pdOk = await client.request("textDocument/diagnostic", { textDocument: { uri: pdOkUri } });
+    if (pdOk?.kind !== "full" || (pdOk?.items ?? []).length !== 0) {
+        fail(`pull 诊断干净文档应为空（got ${JSON.stringify(pdOk)?.slice(0, 160)}）`);
+    }
+    notes.push("pull 诊断 OK（textDocument/diagnostic 错误/干净文档）");
+
     /* 4 hover */
     const hoverText = ["package lsp.check;", "", "class A {", "}", ""].join("\n");
     client.notify("textDocument/didOpen", {
