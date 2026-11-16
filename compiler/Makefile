@@ -1362,6 +1362,15 @@ test-cli: $(BIN)
 	     && [ "$$(echo "$$outan" | grep -c 'does not fit')" = "1" ]; then \
 	    echo "PASS(cli): --warnings 报实参常量窄化越界（与赋值/返回同类提示）"; \
 	  else echo "FAIL(cli): 实参窄化警告缺失或重复"; echo "$$outan" | head -6; fail=1; fi; \
+	# ---- 未使用的私有用户转换（--warnings，第 775 轮） ---- \
+	  mkdir -p build/warn; \
+	  printf 'package wu;\nclass A { public s32 v; public A(s32 x) { this.v = x; } private transform s32 { return this.v; } private from s32 n { construct n; } public s32 f() { return this.v; } }\nclass B { public s32 v; public B(s32 x) { this.v = x; } private transform s32 { return this.v; } }\ns32 main() { A a = new A(1); B b = new B(2); s32 t = (s32)b; return t; }\n' > build/warn/unusedconv.mortise; \
+	  outuc=$$($(BIN) --check --warnings build/warn/unusedconv.mortise 2>&1); \
+	  if [ "$$(echo "$$outuc" | grep -c 'is never used')" = "2" ] \
+	     && echo "$$outuc" | grep -q "private transform 'A -> s32' is never used" \
+	     && echo "$$outuc" | grep -q "private from 's32 -> A' is never used"; then \
+	    echo "PASS(cli): --warnings 报未使用的私有 transform/from（用到的 B 不误报）"; \
+	  else echo "FAIL(cli): 未使用私有转换告警不符"; echo "$$outuc" | head -6; fail=1; fi; \
 	# ---- 无副作用的表达式语句（--warnings，第 756 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package wn;\ns32 g() { return 1; }\ns32 main() { s32 x = 1; x + 1; x; x++; g(); s32[] a = new s32[2]; a[0] = 2; a[0]; return x; }\n' > build/warn/noeffect.mortise; \

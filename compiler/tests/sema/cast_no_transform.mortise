@@ -1,0 +1,22 @@
+/* 显式 `(T)x` 也是用户转换的上下文（docs/02 §7.2）：类值 → 标量必须存在 `transform`，
+ * 报错（码生无从解释，曾静默把对象指针低位当整数返回） */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    public s32 badThis() { return (s32)this; }
+}
+
+s32 badVar(A a) { return (s32)a; }
+f64 badFloat(A a) { return (f64)a; }
+
+class Ok {
+    public s32 v;
+    public Ok(s32 x) { this.v = x; }
+    public transform s32 { return this.v; }
+    public s32 goodThis() { return (s32)this; }
+}
+
+s32 main() {
+    Ok o = new Ok(2);
+    return badVar(new A(1)) + (s32)badFloat(new A(2)) + o.goodThis();
+}

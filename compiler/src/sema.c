@@ -1084,7 +1084,10 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
         struct mc_class *sc = ss ? (struct mc_class *)ss->node : NULL;
         for (struct mc_class *c = sc; c; c = class_parent(s, c))
             for (const struct mc_node *m = c->members; m; m = m->next)
-                if (m->kind == MCN_TRANSFORM && type_eq(((struct mc_member *)m)->type, dst)) return 1;
+                if (m->kind == MCN_TRANSFORM && type_eq(((struct mc_member *)m)->type, dst)) {
+                    ((struct mc_member *)m)->used = 1;   /* 未使用的私有转换告警用 */
+                    return 1;
+                }
     }
     if (dst->tkind == MT_PRIMARY && dst->name) {
         struct mc_sym *ds = class_sym_of_type(s, dst);
@@ -1095,9 +1098,15 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
                 /* 本单元 `from <源> v`：`type` 就是源类型。**库元数据**里 `mth from` 的
                  * `type` 字段写的是**目标类身份**（元数据格式如此），源类型只在随后的
                  * `param` 行 ⇒ 必须回退到首个形参类型；跨库 from 转换判不出来 */
-                if (type_eq(((struct mc_member *)m)->type, src)) return 1;
+                if (type_eq(((struct mc_member *)m)->type, src)) {
+                    ((struct mc_member *)m)->used = 1;
+                    return 1;
+                }
                 const struct mc_node *p0 = ((struct mc_member *)m)->params;
-                if (p0 && type_eq(((struct mc_param *)p0)->type, src)) return 1;
+                if (p0 && type_eq(((struct mc_param *)p0)->type, src)) {
+                    ((struct mc_member *)m)->used = 1;
+                    return 1;
+                }
             }
     }
     return 0;
@@ -2623,6 +2632,36 @@ static void note_array_ownership(struct mc_sema *s, struct mc_sym *dst, const st
  *  - 成员 / 下标（place）：移出该位置 → 交出
  *  - 变量：仅当该变量自己拥有对象（`owns`）→ 交出（借用内容/别名 → 不交出）
  *  - 三元：两个分支都交出才算交出；显式转换：随其操作数；`&expr` / 其它：借用 → 不交出 */
+/* 表达式**确定不是类值**（标量/数组/字面量/数值运算…）。用于在显式转换处区分
+ * 「`from` 构造出的新对象」（`(A)5`）与「类之间的地址重解释」（`(A)obj`，借用语义）：
+ * 只知道是标量时才把转换结果当成新对象。未知形态返回 0（保守按类/借用处理） */
+static int expr_definitely_non_class(struct mc_sema *s, struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_INT_LIT: case MCN_FLOAT_LIT: case MCN_CHAR_LIT: case MCN_STRING_LIT:
+        case MCN_BOOL_LIT: case MCN_NULL_LIT: case MCN_BINARY: case MCN_UNARY:
+            return 1;
+        case MCN_IDENT: {
+            struct mc_sym *sym = find_sym(s->cur, ((struct mc_ident *)n)->name);
+            if (!sym || sym->kind != SYM_VAR || !sym->type) return 0;
+            if (sym->type->tkind != MT_PRIMARY) return 1;          /* 数组/指针/引用 */
+            return is_basic_name(sym->type->name);
+        }
+        case MCN_CAST: {
+            const struct mc_type *t = ((struct mc_cast *)n)->type;
+            if (!t) return 0;
+            if (t->tkind != MT_PRIMARY) return 1;
+            return is_basic_name(t->name);
+        }
+        case MCN_TERNARY: {
+            struct mc_ternary *t = (struct mc_ternary *)n;
+            return expr_definitely_non_class(s, t->a) && expr_definitely_non_class(s, t->b);
+        }
+        default: return 0;   /* 调用 / 成员 / 下标：可能是类对象 → 保守 */
+    }
+}
+
 static int expr_yields_ownership(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return 0;
@@ -2636,7 +2675,14 @@ static int expr_yields_ownership(struct mc_sema *s, struct mc_node *n)
             struct mc_ternary *t = (struct mc_ternary *)n;
             return expr_yields_ownership(s, t->a) && expr_yields_ownership(s, t->b);
         }
-        case MCN_CAST: return expr_yields_ownership(s, ((struct mc_cast *)n)->operand);
+        case MCN_CAST: {
+            const struct mc_cast *c = (const struct mc_cast *)n;
+            if (c->type && c->type->tkind == MT_PRIMARY && c->type->name &&
+                !is_basic_name(c->type->name) &&
+                expr_definitely_non_class(s, c->operand))
+                return 1;            /* `(A)5` 走 `from`：新构造的拥有对象 */
+            return expr_yields_ownership(s, c->operand);
+        }
         default: return 0;   /* 字面量 / `&expr` / 运算结果 … */
     }
 }
@@ -4052,7 +4098,12 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_NULL_LIT:  return mk_primary("null");
         case MCN_THIS: {
             if (!s->cur_class) { sema_err(s, n->loc, "'this' used outside a class"); return NULL; }
-            return mk_primary(s->cur_class->name);
+            struct mc_type *tt = mk_primary(s->cur_class->name);
+            /* 带上类身份：显式转换 `(s32)this` 要按「类值 → 标量」走用户 transform 校验
+             * （没有 resolved 时下游把 this 当普通标量名，转换检查与 used 标记都被跳过）；
+             * 与 `super` 的处理保持一致 */
+            tt->resolved = s->cur_class;
+            return tt;
         }
         case MCN_SUPER: {
             if (!s->cur_class) { sema_err(s, n->loc, "'super' used outside a class"); return NULL; }
@@ -4677,16 +4728,26 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                                           c->type->tkind == MT_ARRAY);
             int dst_cls = c->type && c->type->tkind == MT_PRIMARY && c->type->resolved &&
                           c->type->name && !is_basic_name(c->type->name);
+            int src_ptrlike = src && (src->tkind == MT_PTR || src->tkind == MT_REF || src->tkind == MT_ARRAY);
+            int src_cls = src && src->tkind == MT_PRIMARY && src->resolved && src->name &&
+                          !is_basic_name(src->name);
+            int src_null = src && src->tkind == MT_PRIMARY && src->name && strcmp(src->name, "null") == 0;
             if (dst_ptrlike || dst_cls) {
-                int src_ptrlike = src && (src->tkind == MT_PTR || src->tkind == MT_REF || src->tkind == MT_ARRAY);
-                int src_cls = src && src->tkind == MT_PRIMARY && src->resolved && src->name &&
-                              !is_basic_name(src->name);
-                int src_null = src && src->tkind == MT_PRIMARY && src->name && strcmp(src->name, "null") == 0;
                 int ok = src_ptrlike || src_cls || src_null;
+                /* 显式 `(T)x` 也走用户定义的 `from`（docs/02 §7.2 的六种转换上下文之一）：
+                 * `class A { from s32 n { … } }` 的 `(A)5` 此前被当成「标量→类指针」拒绝 */
+                if (!ok && user_conv_exists(s, c->type, src)) ok = 1;
                 if (!ok)
                     sema_err(s, n->loc,
                              "cannot cast '%s' to '%s' (only pointer-like, class or interface values "
                              "can be cast to that type; 规范 §3.8)", type_str(src), type_str(c->type));
+            } else if (src_cls) {
+                /* 类值 → 标量/枚举：必须有用户定义的 `transform`（码生只能把对象指针
+                 * 当整数返回，`(s32)obj` 静默拿到指针低位——实测） */
+                if (!user_conv_exists(s, c->type, src))
+                    sema_err(s, n->loc,
+                             "cannot cast '%s' to '%s' (no user-defined transform; 规范 §7.11)",
+                             type_str(src), type_str(c->type));
             }
             return c->type;
         }
@@ -6896,6 +6957,14 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
                     if (f->access == MA_PRIVATE && f->body && !f->used && f->name && f->name[0] != '_')
                         sema_warn(s, f->base.loc, "private method '%s.%s' is never used",
                                   c->name ? c->name : "?", f->name);
+                } else if ((m->kind == MCN_TRANSFORM || m->kind == MCN_FROM) && c->ckind != MCK_ENUM) {
+                    /* 私有用户转换从未被任何转换点使用（枚举的 transform 是合成的，跳过） */
+                    const struct mc_member *f = (const struct mc_member *)m;
+                    if (f->access == MA_PRIVATE && f->body && !f->used)
+                        sema_warn(s, f->base.loc, "private %s '%s -> %s' is never used",
+                                  m->kind == MCN_TRANSFORM ? "transform" : "from",
+                                  m->kind == MCN_TRANSFORM ? (c->name ? c->name : "?") : type_str(f->type),
+                                  m->kind == MCN_TRANSFORM ? type_str(f->type) : (c->name ? c->name : "?"));
                 }
             }
         } else if (n->kind == MCN_METHOD) {
