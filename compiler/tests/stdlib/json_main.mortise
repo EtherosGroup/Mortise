@@ -1,0 +1,78 @@
+/* mortise.lang.json：最小 JSON 读取（两条代码路径） */
+package demo.json;
+
+import mortise.lang.json::*;
+
+bool eq(char[] a, char[] b) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 len(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+bool isField(char[] data, char[] key, char[] want) {
+    char[] v = valueOf(data, key);
+    return eq(v, want);
+}
+
+/* valueOf/unescape 返回堆数组临时量：按借用视图规则先绑定变量再当实参 */
+s32 valueLen(char[] data, char[] key) {
+    char[] v = valueOf(data, key);
+    return len(v);
+}
+
+bool isUnescaped(char[] in, char[] want) {
+    char[] u = unescape(in);
+    return eq(u, want);
+}
+
+s32 main() {
+    char[] doc = "{\"name\":\"mortise\",\"version\":3,\"ok\":true,\"off\":false,\"nested\":{\"a\":1,\"b\":[1,2,3]},\"list\":[true,\"x\"],\"escaped\":\"a\\\"b\\\\c\\nd\"}";
+
+    if (!isField(doc, "name", "mortise")) return 1;
+    if (intValue(doc, "version", -1) != 3) return 2;
+    if (!boolValue(doc, "ok", false)) return 3;
+    if (boolValue(doc, "off", true)) return 4;
+    if (!boolValue(doc, "missing", true)) return 5;          /* fallback */
+    if (intValue(doc, "missing", 42) != 42) return 6;
+
+    /* 嵌套对象/数组原样整段 */
+    if (!isField(doc, "nested", "{\"a\":1,\"b\":[1,2,3]}")) return 7;
+    if (!isField(doc, "list", "[true,\"x\"]")) return 8;
+
+    /* 转义 */
+    if (!isField(doc, "escaped", "a\"b\\c\nd")) return 9;
+
+    /* key 前缀不得误匹配 */
+    if (intValue(doc, "ver", -1) != -1) return 10;
+    if (valueLen(doc, "nam") != 0) return 11;
+    if (!hasKey(doc, "name") || hasKey(doc, "nope")) return 12;
+
+    /* 空字符串值 vs 缺失 */
+    char[] doc2 = "{\"empty\":\"\",\"zero\":0}";
+    if (!isField(doc2, "empty", "")) return 13;
+    if (!hasKey(doc2, "empty")) return 14;
+    if (intValue(doc2, "zero", 9) != 0) return 15;
+
+    /* unescape 直接调用 */
+    if (!isUnescaped("a\\tb", "a\tb")) return 16;
+    if (!isUnescaped("x\\\\y", "x\\y")) return 17;
+    if (!isUnescaped("no-escape", "no-escape")) return 18;
+
+    /* 空输入 / 未闭合 */
+    char[] empty = "";
+    if (valueLen(empty, "a") != 0) return 19;
+    char[] broken = "{\"a\":\"unterminated";
+    if (valueLen(broken, "a") != 0) return 20;
+    return 0;
+}

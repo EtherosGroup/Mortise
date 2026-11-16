@@ -29,6 +29,7 @@
 | `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64` |
 | `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增 |
+| `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；`\uXXXX` 不解码） |
 | `mortise/lang/csv.mortise` | 简单 CSV 读取：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；不支持引号/字段内换行） |
 | `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `isDir` / `isFile` / `listDir`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
 
