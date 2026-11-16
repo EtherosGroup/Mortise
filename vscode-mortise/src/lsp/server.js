@@ -314,6 +314,23 @@ async function handleHover(id, params) {
     const word = wordAtOffset(doc.text, offset);
     const entry = entryOfWord(word);
     if (entry) return respond(id, { contents: { kind: "markdown", value: lspHoverText(entry) } });
+    /* `memory::alloc(...)` / `sys::write(...)`：命名空间内建的 hover */
+    if (word) {
+        /* 光标可能落在词中间：按「该行中光标前的最后一个 word 出现位置」截前缀 */
+        const hovLines = doc.text.split("\n");
+        const hovLine = hovLines[params.position.line] ?? "";
+        const widx = hovLine.lastIndexOf(word, Math.max(0, params.position.character));
+        const beforeWord = widx >= 0 ? hovLine.slice(0, widx) : "";
+        const qm = /(\bmemory|\bsys)\s*::\s*$/.exec(beforeWord);
+        if (qm) {
+            const hit = builtinOfQualified(qm[1], word);
+            if (hit) {
+                const lines = [`**\`${hit.ns}::${hit.name}\`** — 编译器内建（无需 import）`, "",
+                               `\`${hit.entry.sig}\``, "", hit.entry.desc];
+                return respond(id, { contents: { kind: "markdown", value: lines.join("\n") } });
+            }
+        }
+    }
     const symHover = await symbolHoverFor(uri, word);
     if (symHover) return respond(id, { contents: { kind: "markdown", value: symHover } });
     /* 非声明级名字（局部变量/形参/字段用法）：用 refs-json 的静态类型做 hover */
@@ -483,6 +500,26 @@ async function handleCompletion(id, params) {
     const m = /[A-Za-z0-9_]*$/.exec(before);
     const prefix = m ? m[0] : "";
     const lower = prefix.toLowerCase();
+    /* 命名空间内建补全（`memory::` / `sys::`）：只列该命名空间的函数 */
+    {
+        const qm = /(\bmemory|\bsys)\s*::\s*([A-Za-z0-9_]*)$/.exec(before);
+        if (qm) {
+            const table = BUILTIN_NS_FUNCS[qm[1]] ?? {};
+            const lowerPrefix = qm[2].toLowerCase();
+            const items = [];
+            for (const [name, entry] of Object.entries(table)) {
+                if (lowerPrefix && !name.toLowerCase().startsWith(lowerPrefix)) continue;
+                items.push({
+                    label: name,
+                    kind: 3,                      /* Function */
+                    detail: entry.sig,
+                    documentation: { kind: "markdown", value: `\`${qm[1]}::${name}\` — ${entry.desc}` },
+                    sortText: `0_${name}`,
+                });
+            }
+            return respond(id, { isIncomplete: false, items });
+        }
+    }
     /* 成员上下文（`x.` / `this.`）：只补该类型的成员，不混入关键字/全局符号 */
     const memberItems = await memberCompletionItems(uri, doc, offset, params.position);
     if (memberItems) return respond(id, { isIncomplete: false, items: memberItems });
@@ -986,6 +1023,40 @@ async function handleSemanticTokensFull(id, params) {
         prevCol = col;
     }
     respond(id, { data });
+}
+
+/* 编译器内建函数（无需 import）：hover / 补全数据
+ * 与 compiler/src/sema.c 的 `sys::` / `memory::` 内建表对应；签名与说明保持简短 */
+const BUILTIN_NS_FUNCS = {
+    memory: {
+        alloc: { sig: "alloc(s64 size) → void*", desc: "分配 size 字节，失败返回 null（规范 §10.3）" },
+        free: { sig: "free(void* p)", desc: "释放 alloc/realloc 得到的块；free(null) 为空操作" },
+        realloc: { sig: "realloc(void* p, s64 size) → void*", desc: "扩缩块；p 为 null 等同 alloc；size 0 等同 free" },
+    },
+    sys: {
+        write: { sig: "write(s32 fd, char[] data[, s32 n]) → ssize", desc: "Linux write(2)；缺省长度取数组头（调试用）" },
+        read: { sig: "read(s32 fd, char[] buf[, s32 n]) → ssize", desc: "Linux read(2)；返回字节数，0 = EOF" },
+        open: { sig: "open(char[] path, s32 flags) → s32", desc: "Linux open(2)；path 须 NUL 结尾，失败返回负 errno" },
+        close: { sig: "close(s32 fd) → s32", desc: "Linux close(2)" },
+        unlink: { sig: "unlink(char[] path) → s32", desc: "Linux unlink(2)（删除文件）" },
+        rename: { sig: "rename(char[] old, char[] new) → s32", desc: "Linux rename(2)" },
+        lseek: { sig: "lseek(s32 fd, s64 off, s32 whence) → s64", desc: "Linux lseek(2)；whence 0/1/2 = SET/CUR/END" },
+        mkdir: { sig: "mkdir(char[] path, s32 mode) → s32", desc: "Linux mkdir(2)；mode 如 0755" },
+        rmdir: { sig: "rmdir(char[] path) → s32", desc: "Linux rmdir(2)" },
+        getdents: { sig: "getdents(s32 fd, char[] buf) → ssize", desc: "Linux getdents64(2)；缓冲长度取数组头" },
+        getpid: { sig: "getpid() → s32", desc: "当前进程 pid" },
+        time: { sig: "time() → s64", desc: "Unix 时间戳（秒）" },
+        timeMs: { sig: "timeMs() → s64", desc: "Unix 时间戳（毫秒）" },
+        sleepMs: { sig: "sleepMs(s32 ms)", desc: "睡眠毫秒（调试用）" },
+    },
+};
+
+/* `ns::name` 的命名空间内建查询：返回 {ns, name, entry} 或 null */
+function builtinOfQualified(ns, name) {
+    const table = BUILTIN_NS_FUNCS[ns];
+    if (!table || !name) return null;
+    const entry = table[name];
+    return entry ? { ns, name, entry } : null;
 }
 
 /* 行内提示：关键字后面显示中文名（initializationOptions.inlayHints.keywordNames 开启） */

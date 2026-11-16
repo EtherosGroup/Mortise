@@ -1304,6 +1304,52 @@ try {
     }
     notes.push("completion 成员补全 OK（o.inner. / arr[0].）");
 
+    /* 命名空间内建：hover（memory::alloc / sys::write）+ 补全（sys::） */
+    const biPath = join(work, "builtins.mortise");
+    const biUri = uriFor(biPath);
+    const biLines = [
+        "package app;",
+        "s32 main() {",
+        "    s32* p = memory::alloc(8);",
+        "    sys::write(1, \"x\");",
+        "    memory::free(p);",
+        "    sys::",
+        "    return 0;",
+        "}",
+        "",
+    ];
+    const biText = biLines.join("\n");
+    const biWait = waitForDiagnostics(client, biUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: biUri, languageId: "mortise", version: 1, text: biText },
+    });
+    await biWait;
+    const biAllocPos = { line: 2, character: biLines[2].indexOf("alloc") + 2 };
+    const biAllocHover = await client.request("textDocument/hover", {
+        textDocument: { uri: biUri }, position: biAllocPos,
+    });
+    const biAllocValue = typeof biAllocHover?.contents === "string" ? biAllocHover.contents : biAllocHover?.contents?.value;
+    if (!biAllocValue || !biAllocValue.includes("memory::alloc")) {
+        fail(`memory::alloc hover 未返回内建说明（got ${JSON.stringify(biAllocHover)?.slice(0, 160)}）`);
+    }
+    const biWritePos = { line: 3, character: biLines[3].indexOf("write") + 2 };
+    const biWriteHover = await client.request("textDocument/hover", {
+        textDocument: { uri: biUri }, position: biWritePos,
+    });
+    const biWriteValue = typeof biWriteHover?.contents === "string" ? biWriteHover.contents : biWriteHover?.contents?.value;
+    if (!biWriteValue || !biWriteValue.includes("sys::write")) {
+        fail(`sys::write hover 未返回内建说明（got ${JSON.stringify(biWriteHover)?.slice(0, 160)}）`);
+    }
+    const biComp = await client.request("textDocument/completion", {
+        textDocument: { uri: biUri },
+        position: { line: 5, character: biLines[5].length },
+    });
+    const biItems = (biComp?.items ?? biComp ?? []).map((it) => String(it.label ?? ""));
+    if (!biItems.includes("write") || !biItems.includes("open") || biItems.includes("alloc")) {
+        fail(`sys:: 命名空间补全不对（got ${biItems.slice(0, 12).join(",")}）`);
+    }
+    notes.push("命名空间内建的 hover / 补全 OK（memory::alloc、sys::write、sys::）");
+
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
