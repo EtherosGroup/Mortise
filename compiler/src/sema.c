@@ -388,6 +388,14 @@ static int is_integer_name(const char *n)
 }
 static int is_float_name(const char *n)
 { return n && (strcmp(n, "f32") == 0 || strcmp(n, "f64") == 0); }
+/* 指针宽整数（x86_64 下 64 位）：指针/数组 → 整数只允许转到这些类型，
+ * 避免 `(u8)ptr` / `(s32)ptr` 这类**静默截断** */
+static int is_pointer_width_int_name(const char *n)
+{
+    return n && (strcmp(n, "uptr") == 0 || strcmp(n, "sptr") == 0 ||
+                 strcmp(n, "usize") == 0 || strcmp(n, "ssize") == 0 ||
+                 strcmp(n, "u64") == 0 || strcmp(n, "s64") == 0);
+}
 static int is_basic_name(const char *n)
 {
     if (!n) return 0;   /* MT_REF 等形态没有 name（同类加固） */
@@ -4732,6 +4740,14 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             int src_cls = src && src->tkind == MT_PRIMARY && src->resolved && src->name &&
                           !is_basic_name(src->name);
             int src_null = src && src->tkind == MT_PRIMARY && src->name && strcmp(src->name, "null") == 0;
+            /* 引用的语义按**元素**看：`A& r` 是类值别名（要用户转换）、`s32& r` 是基础类型别名
+             * （显式 `(s32)r` 是文档规定的读取方式）、`s32*`/数组才是指针本身 */
+            const struct mc_type *src_eff = (src && src->tkind == MT_REF) ? src->elem : src;
+            int src_ref = src && src->tkind == MT_REF;
+            int src_ref_basic = src_ref && src_eff && src_eff->tkind == MT_PRIMARY &&
+                                is_basic_name(src_eff->name);
+            int src_cls_eff = src_eff && src_eff->tkind == MT_PRIMARY && src_eff->resolved &&
+                              src_eff->name && !is_basic_name(src_eff->name);
             if (dst_ptrlike || dst_cls) {
                 int ok = src_ptrlike || src_cls || src_null;
                 /* 显式 `(T)x` 也走用户定义的 `from`（docs/02 §7.2 的六种转换上下文之一）：
@@ -4741,10 +4757,19 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     sema_err(s, n->loc,
                              "cannot cast '%s' to '%s' (only pointer-like, class or interface values "
                              "can be cast to that type; 规范 §3.8)", type_str(src), type_str(c->type));
-            } else if (src_cls) {
+            } else if ((src && (src->tkind == MT_PTR || src->tkind == MT_ARRAY)) ||
+                       (src_ref && !src_ref_basic && !src_cls_eff)) {
+                /* 裸指针/数组（以及类引用的地址身份）→ 整数：只允许指针宽整数
+                 * （uptr/sptr/usize/ssize/u64/s64），窄化会静默丢掉地址高位 */
+                if (!(c->type && c->type->tkind == MT_PRIMARY && is_pointer_width_int_name(c->type->name)))
+                    sema_err(s, n->loc,
+                             "cannot cast pointer-like value '%s' to narrow scalar '%s' "
+                             "(use a pointer-width integer 'uptr'/'sptr'; 规范 §3.1/§6.7)",
+                             type_str(src), type_str(c->type));
+            } else if (src_cls_eff) {
                 /* 类值 → 标量/枚举：必须有用户定义的 `transform`（码生只能把对象指针
                  * 当整数返回，`(s32)obj` 静默拿到指针低位——实测） */
-                if (!user_conv_exists(s, c->type, src))
+                if (!user_conv_exists(s, c->type, src_eff))
                     sema_err(s, n->loc,
                              "cannot cast '%s' to '%s' (no user-defined transform; 规范 §7.11)",
                              type_str(src), type_str(c->type));
