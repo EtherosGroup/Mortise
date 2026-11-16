@@ -785,10 +785,19 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             int eb = (v >= -128 && v <= 127);
             if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, NULL, &a);
-            apush(ab, (unsigned char)(eb ? 0x83 : 0x81));
-            enc_rm(c, ab, ext, &a);
-            if (eb) { int8_t q=(int8_t)v; abytes(ab,&q,1); }
-            else { imm32_check(c, e, op, v); out_rel(ab, (int64_t)(int32_t)v); }
+            if (sz == 1) {
+                /* 8 位形式是 0x80 /ext ib（0x83 是 dword 形式）——实测：
+                 * `cmp byte ptr [rcx+rdx], 61` 被编成 `cmp dword ptr ..., 0x3d` */
+                apush(ab, 0x80);
+                enc_rm(c, ab, ext, &a);
+                int8_t q = (int8_t)v;
+                abytes(ab, &q, 1);
+            } else {
+                apush(ab, (unsigned char)(eb ? 0x83 : 0x81));
+                enc_rm(c, ab, ext, &a);
+                if (eb) { int8_t q=(int8_t)v; abytes(ab,&q,1); }
+                else { imm32_check(c, e, op, v); out_rel(ab, (int64_t)(int32_t)v); }
+            }
             return;
         }
         if (a.type == OT_REG && b_ok && b.type == OT_REG) {

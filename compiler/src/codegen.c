@@ -4688,6 +4688,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     break;
                 }
                 /* Linux 宿主调试原语：getpid(39) / clock_gettime(228) / nanosleep(35) */
+                if (bm->symname && strcmp(bm->symname, "__sys_getenv") == 0) {
+                    struct mc_node *a1 = c->args;
+                    gen_expr(b, f, a1);                          /* name 基址 → rax */
+                    braw(b, "    mov rdi, rax\n");
+                    braw(b, "    mov rsi, [rax - 8]\n");         /* 名字长度（数组头） */
+                    braw(b, "    call __getenv\n");
+                    break;
+                }
                 if (bm->symname && strcmp(bm->symname, "__sys_getpid") == 0) {
                     braw(b, "    mov eax, 39\n");
                     braw(b, "    syscall\n");
@@ -6743,6 +6751,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "__cleanup_top:\n    .zero 8\n");
     braw(b, ".global __exc_value\n");
     braw(b, "__exc_value:\n    .zero 8\n");
+    braw(b, ".global __envp\n");
+    braw(b, "__envp:\n    .zero 8\n");
     braw(b, ".global __exc_is_obj\n");
     braw(b, "__exc_is_obj:\n    .zero 8\n");   /* 抛出值是否为类实例（1=对象指针 / 0=标量或浮点位模式） */
     braw(b, ".global __exc_kind\n");           /* 非对象异常的类型标签（见 exc_kind_of_type）：
@@ -7147,6 +7157,37 @@ static void emit_runtime(struct buf *b)
         braw(b, "    mov eax, 60\n");
         braw(b, "    syscall\n");
     }
+    /* envp 查找：rdi = 名字数组指针、rsi = 名字长度；命中返回 '=' 之后的值指针，未命中返回 0 */
+    braw(b, ".global __getenv\n");
+    braw(b, "__getenv:\n");
+    braw(b, "    mov rax, [rip + __envp]\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jz .Lge_none\n");
+    braw(b, ".Lge_next:\n");
+    braw(b, "    mov rcx, [rax]\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lge_none\n");
+    braw(b, "    xor edx, edx\n");
+    braw(b, ".Lge_cmp:\n");
+    braw(b, "    cmp rdx, rsi\n");
+    braw(b, "    jae .Lge_eq\n");
+    braw(b, "    mov r8b, [rdi + rdx]\n");
+    braw(b, "    mov r9b, [rcx + rdx]\n");
+    braw(b, "    cmp r8b, r9b\n");
+    braw(b, "    jne .Lge_skip\n");
+    braw(b, "    inc rdx\n");
+    braw(b, "    jmp .Lge_cmp\n");
+    braw(b, ".Lge_eq:\n");
+    braw(b, "    cmp byte ptr [rcx + rdx], 61\n");   /* '=' */
+    braw(b, "    jne .Lge_skip\n");
+    braw(b, "    lea rax, [rcx + rdx + 1]\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lge_skip:\n");
+    braw(b, "    add rax, 8\n");
+    braw(b, "    jmp .Lge_next\n");
+    braw(b, ".Lge_none:\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    ret\n");
     if (g_nil_check && !g_library_mode) {
         /* 空指针解引用：行号在 r8，打印 "runtime error: null dereference at line N\n" 后 exit 139 */
         braw(b, ".global __nil_fail\n");
@@ -7507,6 +7548,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     if (!g_library_mode) {
         braw(b, ".global _start\n");
         braw(b, "_start:\n");
+        /* 记录 envp（`sys::getenv` 用）：[rsp]=argc，argv 后紧跟 envp ⇒ envp = rsp + 16 + 8*argc */
+        braw(b, "    mov rax, [rsp]\n");
+        braw(b, "    lea rax, [rsp + rax*8 + 16]\n");
+        braw(b, "    mov [rip + __envp], rax\n");
         if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 本单元关联数据常量单例的初始化 */
         /* 已加载库导出的枚举关联数据初始化（元数据 `eninit` 行）：库内单例由库对象定义，
          * 但初始化函数必须由**可执行单元**在入口调用（库没有 `_start`） */

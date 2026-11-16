@@ -1225,6 +1225,14 @@ test-cli: $(BIN)
 	  $(BIN) run build/run/app.mortise -- a b c >/dev/null 2>&1; rrun2=$$?; \
 	  [ "$$rrun2" = "4" ] && echo "PASS(cli): mortise run -- 程序参数透传（argv 4 项）" \
 	    || { echo "FAIL(cli): mortise run -- 参数透传 exit $$rrun2（期望 4）"; fail=1; }; \
+	# ---- sys::getenv / os.getenv 传递真实环境值（第 748 轮） ---- \
+	  mkdir -p build/env; \
+	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { char[] b = new char[32]; s32 n = getenv("MORTISE_TEST_ENV", b); if (n < 0) return 1; printChars(b, n); newline(); return 0; }\n' > build/env/app.mortise; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang build/env/app.mortise -o build/env/app.elf 2>/dev/null; chmod +x build/env/app.elf 2>/dev/null; \
+	  eout=$$(MORTISE_TEST_ENV=abc-123 ./build/env/app.elf 2>&1); erc=$$?; \
+	  { [ "$$erc" = "0" ] && [ "$$eout" = "abc-123" ]; } \
+	    && echo "PASS(cli): os.getenv 取到真实环境值（sys::getenv 内建）" \
+	    || { echo "FAIL(cli): os.getenv exit $$erc / 输出 '$$eout'"; fail=1; }; \
 	# ---- --bounds-check 对静态长度数组用常量比较（第 743 轮） ---- \
 	  mkdir -p build/bstat; \
 	  printf 'package t;\ns32 main() { s32[3] a; a[0] = 1; a[1] = 2; a[2] = 3; return a[0] + a[1] + a[2]; }\n' > build/bstat/in.mortise; \

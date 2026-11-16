@@ -43,3 +43,5 @@ mov byte ptr [rbp-8], 4294967296
 #   内置汇编器不认 `movabs` 助记符（它把 `mov rax, imm64` 直接编成 movabs 的编码）；
 #   编译器不发射该助记符，故不可达。
 ! movabs rax, 18446744073709551615
+cmp byte ptr [rax], 61
+cmp byte ptr [rax], -1

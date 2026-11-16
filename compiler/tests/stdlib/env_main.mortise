@@ -1,0 +1,33 @@
+/* mortise.lang.os：环境变量（getenv / hasEnv / getenvIs） */
+package demo.env;
+
+import mortise.lang.os::*;
+
+s32 main() {
+    /* 测试环境必定存在的变量（posix shell 下 PATH 总有值） */
+    if (!hasEnv("PATH")) return 1;
+    if (hasEnv("MORTISE_NO_SUCH_ENV_XYZ")) return 2;
+    char[] buf = new char[4096];
+    s32 n = getenv("PATH", buf);
+    if (n <= 0) return 3;
+    char[] missing = new char[8];
+    if (getenv("MORTISE_NO_SUCH_ENV_XYZ", missing) != -1) return 4;
+
+    /* 缓冲区不足：只写 cap 个字符，返回**完整长度** */
+    char[] tiny = new char[1];
+    s32 full = getenv("PATH", tiny);
+    if (full != n) return 5;
+    if (tiny[0] != buf[0]) return 6;
+
+    /* getenvIs：PATH 不是空串 ⇒ 与空串比较为 false；与自身前缀不完整也为 false */
+    char[] empty = "";
+    if (getenvIs("PATH", empty)) return 7;
+    char[] want = new char[4];
+    s32 k = 0;
+    while (k < 4) { want[k] = buf[k]; k = k + 1; }
+    if (getenvIs("PATH", want)) return 8;      /* 只匹配前 4 个字符不算相等 */
+
+    /* 名字大小写敏感 */
+    if (hasEnv("path")) return 9;
+    return 0;
+}

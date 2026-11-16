@@ -3803,7 +3803,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          * 与 sys::write/read 同属调试扩展；Tenon 目标由平台库替代 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
             (strcmp(nm->name, "getpid") == 0 || strcmp(nm->name, "time") == 0 ||
-             strcmp(nm->name, "timeMs") == 0 || strcmp(nm->name, "sleepMs") == 0)) {
+             strcmp(nm->name, "timeMs") == 0 || strcmp(nm->name, "sleepMs") == 0 ||
+             strcmp(nm->name, "getenv") == 0)) {
             int an = 0;
             struct mc_node *a1 = NULL;
             for (struct mc_node *a = c->args; a; a = a->next) {
@@ -3811,6 +3812,25 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             }
             const char *rname = "s32";
             const char *sym = "__sys_getpid";
+            if (strcmp(nm->name, "getenv") == 0) {
+                /* `sys::getenv(name)` → char*（`=` 之后的值；未设置返回 null） */
+                int gan = 0;
+                struct mc_node *ga1 = NULL;
+                for (struct mc_node *a = c->args; a; a = a->next) { if (++gan == 1) ga1 = a; }
+                if (gan != 1) sema_err(s, fn->loc, "sys::getenv expects exactly 1 argument (name)");
+                else {
+                    struct mc_type *ta = check_expr(s, ga1);
+                    if (!ta || ta->tkind != MT_ARRAY)
+                        sema_err(s, ga1->loc, "sys::getenv name must be char[]/string");
+                }
+                struct mc_member *bg = (struct mc_member *)calloc(1, sizeof *bg);
+                bg->base.kind = MCN_METHOD;
+                bg->name = (char *)nm->name;
+                bg->symname = (char *)"__sys_getenv";
+                c->resolved_decl = (struct mc_node *)bg;
+                struct mc_type *ct = mk_primary("char");
+                return mk_ptr(ct);
+            }
             if (strcmp(nm->name, "time") == 0) { rname = "s64"; sym = "__sys_time"; }
             else if (strcmp(nm->name, "timeMs") == 0) { rname = "s64"; sym = "__sys_time_ms"; }
             else if (strcmp(nm->name, "sleepMs") == 0) { sym = "__sys_sleep_ms"; }
