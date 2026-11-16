@@ -1,0 +1,21 @@
+/* mortise.lang.fs：大小 / 重命名 / 删除（两条代码路径） */
+package demo.fs2;
+
+import mortise.lang.fs::*;
+
+s32 main() {
+    char[] a = "build/fs2_a.txt";
+    char[] b = "build/fs2_b.txt";
+    if (size(a) != -1) return 1;                        /* 尚不存在 */
+    if (writeFile(a, "0123456789") != 10) return 2;
+    if (size(a) != 10) return 3;
+    if (rename(a, b) != 0) return 4;
+    if (exists(a)) return 5;
+    if (!exists(b)) return 6;
+    if (size(b) != 10) return 7;
+    if (remove(b) != 0) return 8;
+    if (exists(b)) return 9;
+    if (remove(b) >= 0) return 10;                      /* 已删除：负 errno */
+    if (size(b) != -1) return 11;
+    return 0;
+}

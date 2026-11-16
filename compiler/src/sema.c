@@ -3742,40 +3742,48 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          * path 必须是 **NUL 结尾**的 char[]（`sys::write` 那种带长度头的数组不行），
          * 标准库 `mortise.lang.fs` 负责复制并补 `'\0'` */
         if (strcmp(qns, "sys") == 0 && nm->name &&
-            (strcmp(nm->name, "open") == 0 || strcmp(nm->name, "close") == 0)) {
-            int is_open = strcmp(nm->name, "open") == 0;
+            (strcmp(nm->name, "open") == 0 || strcmp(nm->name, "close") == 0 ||
+             strcmp(nm->name, "unlink") == 0 || strcmp(nm->name, "rename") == 0 ||
+             strcmp(nm->name, "lseek") == 0)) {
+            int nargs_ok = 1;
+            const char *sym = NULL;
+            const char *rname = "s32";
+            int nwant = 1;
+            if (strcmp(nm->name, "open") == 0) { sym = "__sys_open"; nwant = 2; }
+            else if (strcmp(nm->name, "close") == 0) { sym = "__sys_close"; }
+            else if (strcmp(nm->name, "unlink") == 0) { sym = "__sys_unlink"; }
+            else if (strcmp(nm->name, "rename") == 0) { sym = "__sys_rename"; nwant = 2; }
+            else { sym = "__sys_lseek"; nwant = 3; rname = "s64"; }
             int an = 0;
-            struct mc_node *a1 = NULL, *a2 = NULL;
+            struct mc_node *args[3] = {NULL, NULL, NULL};
             for (struct mc_node *a = c->args; a; a = a->next) {
-                if (++an == 1) a1 = a;
-                else if (an == 2) a2 = a;
+                if (an < 3) args[an] = a;
+                an = an + 1;
             }
-            if (is_open) {
-                if (an != 2) {
-                    sema_err(s, fn->loc, "sys::open expects exactly 2 arguments: (path, flags)");
-                    return mk_primary("s32");
+            if (an != nwant) {
+                sema_err(s, fn->loc, "sys::%s expects exactly %d argument(s)", nm->name, nwant);
+                nargs_ok = 0;
+            }
+            if (nargs_ok) {
+                int path_args = (strcmp(nm->name, "open") == 0 || strcmp(nm->name, "unlink") == 0 ||
+                                 strcmp(nm->name, "rename") == 0) ? (strcmp(nm->name, "rename") == 0 ? 2 : 1) : 0;
+                for (int k = 0; k < nwant; k++) {
+                    struct mc_type *ta = check_expr(s, args[k]);
+                    if (k < path_args) {
+                        if (!ta || ta->tkind != MT_ARRAY)
+                            sema_err(s, args[k]->loc, "sys::%s path argument #%d must be char[] (NUL-terminated)",
+                                     nm->name, k + 1);
+                    } else if (!ta || !(ta->tkind == MT_PRIMARY && is_integer_name(ta->name))) {
+                        sema_err(s, args[k]->loc, "sys::%s argument #%d must be an integer", nm->name, k + 1);
+                    }
                 }
-                struct mc_type *tp = check_expr(s, a1);
-                if (!tp || tp->tkind != MT_ARRAY)
-                    sema_err(s, a1->loc, "sys::open path must be char[] (NUL-terminated)");
-                struct mc_type *tf = check_expr(s, a2);
-                if (!tf || !(tf->tkind == MT_PRIMARY && is_integer_name(tf->name)))
-                    sema_err(s, a2->loc, "sys::open flags must be an integer (Linux O_* 位)");
-            } else {
-                if (an != 1) {
-                    sema_err(s, fn->loc, "sys::close expects exactly 1 argument (fd)");
-                    return mk_primary("s32");
-                }
-                struct mc_type *tf = check_expr(s, a1);
-                if (!tf || !(tf->tkind == MT_PRIMARY && is_integer_name(tf->name)))
-                    sema_err(s, a1->loc, "sys::close fd must be an integer");
             }
             struct mc_member *bi = (struct mc_member *)calloc(1, sizeof *bi);
             bi->base.kind = MCN_METHOD;
             bi->name = (char *)nm->name;
-            bi->symname = is_open ? (char *)"__sys_open" : (char *)"__sys_close";
+            bi->symname = (char *)sym;
             c->resolved_decl = (struct mc_node *)bi;
-            return mk_primary("s32");
+            return mk_primary(rname);
         }
         /* Linux 宿主调试原语：`sys::getpid()` / `sys::time()`（秒）/ `sys::sleepMs(ms)`
          * 与 sys::write/read 同属调试扩展；Tenon 目标由平台库替代 */

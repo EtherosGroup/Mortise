@@ -91,6 +91,28 @@ public ssize writeFile(char[] path, char[] data) {
     return n;
 }
 
+/* 文件大小（字节）；打不开返回 -1 */
+public ssize size(char[] path) {
+    s32 fd = openRead(path);
+    if (fd < 0) return -1;
+    s64 n = sys::lseek(fd, 0, 2);       /* SEEK_END */
+    sys::close(fd);
+    return (ssize)n;
+}
+
+/* 删除文件；成功 0，失败负 errno */
+public s32 remove(char[] path) {
+    char[] p = cpath(path);
+    return sys::unlink(p);
+}
+
+/* 重命名/移动；成功 0，失败负 errno */
+public s32 rename(char[] oldPath, char[] newPath) {
+    char[] a = cpath(oldPath);
+    char[] b = cpath(newPath);
+    return sys::rename(a, b);
+}
+
 /* 文件是否存在且可读 */
 public bool exists(char[] path) {
     s32 fd = openRead(path);

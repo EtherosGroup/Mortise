@@ -29,7 +29,7 @@
 | `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64` |
 | `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增 |
-| `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `writeFile` / `exists`（依赖 `sys::open`/`sys::close`，新建文件 0644） |
+| `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `writeFile` / `exists` / `size` / `remove` / `rename`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`，新建文件 0644） |
 
 ## 用法
 

@@ -4532,6 +4532,43 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    syscall\n");
                     break;
                 }
+                if (bm->symname && strcmp(bm->symname, "__sys_unlink") == 0) {
+                    struct mc_node *a1 = c->args;
+                    gen_expr(b, f, a1);                          /* path 基址 → rax */
+                    braw(b, "    mov rdi, rax\n");
+                    braw(b, "    mov eax, 87\n");               /* unlink(2) */
+                    braw(b, "    syscall\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_rename") == 0) {
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    int boff = alloc_anon(f, 8);
+                    gen_expr(b, f, a1);
+                    bfmt(b, "    mov [rbp%+d], rax\n", boff);
+                    gen_expr(b, f, a2);
+                    braw(b, "    mov rsi, rax\n");
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", boff);
+                    braw(b, "    mov eax, 82\n");               /* rename(2) */
+                    braw(b, "    syscall\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_lseek") == 0) {
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    struct mc_node *a3 = a2 ? a2->next : NULL;
+                    int fdoff = alloc_anon(f, 8);
+                    gen_int_expr(b, f, a1, 4);
+                    bfmt(b, "    mov [rbp%+d], rax\n", fdoff);
+                    gen_int_expr(b, f, a2, 8);
+                    braw(b, "    mov rsi, rax\n");
+                    gen_int_expr(b, f, a3, 4);
+                    braw(b, "    mov edx, eax\n");
+                    bfmt(b, "    mov edi, [rbp%+d]\n", fdoff);
+                    braw(b, "    mov eax, 8\n");                /* lseek(2) */
+                    braw(b, "    syscall\n");
+                    break;
+                }
                 if (bm->symname && strcmp(bm->symname, "__sys_close") == 0) {
                     struct mc_node *a1 = c->args;
                     gen_int_expr(b, f, a1, 4);
