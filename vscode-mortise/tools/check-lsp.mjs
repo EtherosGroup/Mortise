@@ -1384,6 +1384,30 @@ try {
     if (importErrors.length) fail(`工作区 import 解析失败（${importErrors.map((d) => d.message).join(" | ")}）`);
     notes.push("工作区 import 诊断 OK（--lib 预编译）");
 
+    /* codeAction：import 路径拼写建议 → 整段替换（ws.mlibb → ws.mlib） */
+    const ipPath = join(work, "importtypo.mortise");
+    const ipUri = uriFor(ipPath);
+    const ipLines = ["package ws;", "import ws.mlibb::*;", "s32 main() { return 0; }", ""];
+    const ipText = ipLines.join("\n");
+    const ipWait = waitForDiagnostics(client, ipUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ipUri, languageId: "mortise", version: 1, text: ipText },
+    });
+    const ipDiag = await ipWait;
+    const ipErr = (ipDiag.params?.diagnostics ?? []).find((d) => /(cannot resolve import 'ws\.mlibb'|namespace 'mlibb')/.test(d.message ?? ""));
+    if (!ipErr) fail(`未产生 import 路径拼写建议（got ${JSON.stringify(ipDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const ipActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: ipUri }, range: ipErr.range, context: { diagnostics: [ipErr] },
+    });
+    const ipAction = (ipActions ?? []).find((a) => String(a.title).includes("替换为 'mlib'"));
+    if (!ipAction) fail(`import 路径建议未提供替换修复（got ${(ipActions ?? []).map((a) => a.title).join(",")}）`);
+    const ipEdit = ipAction.edit?.changes?.[ipUri]?.[0];
+    if (!ipEdit || ipEdit.newText !== "mlib" || ipEdit.range?.start?.line !== 1 ||
+        ipEdit.range?.start?.character !== ipLines[1].indexOf("mlibb")) {
+        fail(`import 路径替换编辑不对（got ${JSON.stringify(ipEdit)?.slice(0, 160)}）`);
+    }
+    notes.push("codeAction import 路径拼写替换 OK（mlibb→mlib）");
+
     const ioPath = join(work, "ioapp.mortise");
     const ioUri = uriFor(ioPath);
     const ioText = ["package ws;", "import mortise.lang.io::*;", "s32 main() { print(\"x\"); return 0; }", ""].join("\n");

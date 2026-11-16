@@ -1743,6 +1743,23 @@ static const char *import_path_typo_hint(struct mc_sema *s, const char *path)
     return buf;
 }
 
+/* 命名空间名拼写建议（按 ns 名找最近；用于 `namespace 'X' of package 'Y' is not declared`） */
+static const char *ns_name_typo_hint(struct mc_sema *s, const char *name)
+{
+    static char buf[256];
+    if (!s || !s->global || !name || strlen(name) < 2) return "";
+    const char *best = NULL;
+    int bestd = 3;
+    for (struct mc_sym *y = s->global->syms; y; y = y->next) {
+        if (!y->ns || strcmp(y->ns, name) == 0) continue;
+        int d = edit_distance_capped(name, y->ns, 2);
+        if (d < bestd) { bestd = d; best = y->ns; }
+    }
+    if (!best || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '%s'?)", best);
+    return buf;
+}
+
 /* 注解名拼写建议：全局注解符号（内置 @Getter/@Setter/@Data 与已加载的用户注解）里找最近名 */
 static const char *annot_name_typo_hint(struct mc_sema *s, const char *name)
 {
@@ -6329,8 +6346,9 @@ static void resolve_imports(struct mc_sema *s, const struct mc_node *root)
                                  e->ns, other ? other : "<none>", e->pkg ? e->pkg : "<none>");
                     else
                         sema_err(s, e->loc, "cannot resolve import: namespace '%s' of package '%s' "
-                                            "is not declared in this unit",
-                                 e->ns ? e->ns : "?", e->pkg ? e->pkg : "<none>");
+                                            "is not declared in this unit%s",
+                                 e->ns ? e->ns : "?", e->pkg ? e->pkg : "<none>",
+                                 ns_name_typo_hint(s, e->ns));
                 } else if (e->kind == IMP_MEMBER && !find_sym_q(s, e->pkg, e->ns, e->member)) {
                     sema_err(s, e->loc, "cannot resolve import: namespace '%s' has no member '%s'%s",
                              e->ns, e->member ? e->member : "?",

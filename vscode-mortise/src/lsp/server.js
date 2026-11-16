@@ -1529,6 +1529,38 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* import 路径拼写建议（多段点分名）→ 整段替换 */
+        {
+            const importFix = /cannot resolve import '([^']+)'[^()]*\(did you mean '([^']+)'\?\)/.exec(message)
+                ?? /namespace '([^']+)' of package '[^']*' is not declared[^()]*\(did you mean '([^']+)'\?\)/.exec(message);
+            const start = d.range?.start;
+            if (importFix && start && typeof start.line === "number") {
+                const wrong = importFix[1];
+                const right = importFix[2];
+                const docLines = doc.text.split("\n");
+                const lineText = docLines[start.line] ?? "";
+                const at = lineText.indexOf(wrong);
+                if (wrong && right && at >= 0) {
+                    actions.push({
+                        title: `替换为 '${right}'`,
+                        kind: "quickfix",
+                        diagnostics: [d],
+                        edit: {
+                            changes: {
+                                [uri]: [{
+                                    range: {
+                                        start: { line: start.line, character: at },
+                                        end: { line: start.line, character: at + wrong.length },
+                                    },
+                                    newText: right,
+                                }],
+                            },
+                        },
+                    });
+                    continue;
+                }
+            }
+        }
         /* 编译器拼写建议（`(did you mean 'X'?)`）→ 把拼错的名字替换为建议名
          * import 路径建议（多段点分名）不在此处理：单标识符替换无法覆盖整条路径 */
         if (/did you mean '@?[A-Za-z_][A-Za-z0-9_]*'\?\)/.test(message) && !/cannot resolve import/.test(message)) {
