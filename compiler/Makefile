@@ -107,14 +107,14 @@ test-gc: $(BIN)
 	    exp=$$(cat "$$base.exit"); \
 	    [ "$$exp" = "skip" ] && continue; \
 	    total=$$((total+1)); \
-	    $(BIN) --elf --gc "$$f" -o "$$tmp/a.elf" >/dev/null 2>&1 \
+	    $(BIN) --elf "$$f" -o "$$tmp/a.elf" >/dev/null 2>&1 \
 	      || { echo "FAIL(gc): $$f 构建失败"; fails=$$((fails+1)); continue; }; \
 	    chmod +x "$$tmp/a.elf" 2>/dev/null; \
 	    "$$tmp/a.elf" >/dev/null 2>&1; got=$$?; \
 	    [ "$$got" = "$$exp" ] || { echo "FAIL(gc): $$f 期望 exit $$exp，实得 $$got"; fails=$$((fails+1)); }; \
 	  done; \
 	  rm -rf "$$tmp"; \
-	  [ $$fails = 0 ] && echo "PASS(gc): $$total 个码生夹具在 --gc 下编译并运行一致" \
+	  [ $$fails = 0 ] && echo "PASS(gc): $$total 个码生夹具在死代码消除（默认开）下编译并运行一致" \
 	    || { echo "FAIL(gc): $$fails 个夹具在 --gc 下行为不一致"; exit 1; }
 
 # ---- 标准库自身必须零警告（--warnings 全开跑一遍每个 stdlib 文件）----
@@ -1151,7 +1151,7 @@ test-cli: $(BIN)
 	# ---- --gc：删除从 main 不可达的顶层函数（第 729 轮） ---- \
 	  mkdir -p build/gc; printf 'hello world\nsecond line\n' > build/gc/in.txt; \
 	  wclibs='../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise'; \
-	  $(BIN) --elf $$wclibs ../examples/wordcount.mortise -o build/gc/wc_nogc.elf 2>/dev/null; \
+	  $(BIN) --elf --no-gc $$wclibs ../examples/wordcount.mortise -o build/gc/wc_nogc.elf 2>/dev/null; \
 	  $(BIN) --elf --gc $$wclibs ../examples/wordcount.mortise -o build/gc/wc_gc.elf 2>/dev/null; \
 	  if [ ! -s build/gc/wc_nogc.elf ] || [ ! -s build/gc/wc_gc.elf ]; then echo "FAIL(cli): --gc 构建失败"; fail=1; \
 	  elif [ "$$(stat -c %s build/gc/wc_gc.elf)" -ge "$$(stat -c %s build/gc/wc_nogc.elf)" ]; then echo "FAIL(cli): --gc 未缩小产物"; fail=1; \
@@ -1162,6 +1162,10 @@ test-cli: $(BIN)
 	  $(BIN) --elf --gc tests/codegen/inherit.mortise -o build/gc/inherit.elf 2>/dev/null; chmod +x build/gc/inherit.elf 2>/dev/null; \
 	  ./build/gc/inherit.elf; gci=$$?; [ "$$gci" = "5" ] && echo "PASS(cli): --gc 保留类/虚表（inherit 夹具 exit 5）" \
 	    || { echo "FAIL(cli): --gc 下 inherit exit $$gci（期望 5）"; fail=1; }; \
+	  $(BIN) --elf --no-gc $$wclibs ../examples/wordcount.mortise -o build/gc/wc_nogcflag.elf 2>/dev/null; \
+	  if [ "$$(stat -c %s build/gc/wc_gc.elf)" -lt "$$(stat -c %s build/gc/wc_nogcflag.elf)" ]; then \
+	    echo "PASS(cli): 死代码消除默认开启（--no-gc 可关闭，产物更大）"; \
+	  else echo "FAIL(cli): 默认未开启死代码消除"; fail=1; fi; \
 	  $(BIN) --elf --gc tests/codegen/field_init.mortise -o build/gc/field_init.elf 2>/dev/null; chmod +x build/gc/field_init.elf 2>/dev/null; \
 	  ./build/gc/field_init.elf >/dev/null 2>&1; gcf=$$?; [ "$$gcf" = "7" ] && echo "PASS(cli): --gc 保留字段初始化式调用的函数（field_init exit 7）" \
 	    || { echo "FAIL(cli): --gc 下 field_init exit $$gcf（期望 7）"; fail=1; }; \
@@ -1186,8 +1190,8 @@ test-cli: $(BIN)
 	  chmod +x build/stdlibflag/wc.elf 2>/dev/null; \
 	  wcout=$$(./build/stdlibflag/wc.elf build/stdlibflag/in.txt 2>&1); wcrc=$$?; \
 	  if [ "$$wcrc" = "0" ] && [ "$$wcout" = "2 lines, 3 words, 6 bytes" ] \
-	     && [ "$$(stat -c %s build/stdlibflag/wc.elf)" -lt 200000 ]; then \
-	    echo "PASS(cli): --stdlib 自动追加标准库源码（wordcount 统计正确；可执行单元隐含 --gc，产物 < 200 KB）"; \
+	     && [ "$$(stat -c %s build/stdlibflag/wc.elf)" -lt 60000 ]; then \
+	    echo "PASS(cli): --stdlib 自动追加标准库源码（wordcount 统计正确；可执行单元默认死代码消除，产物 < 60 KB）"; \
 	  else echo "FAIL(cli): --stdlib exit $$wcrc / 输出 '$$wcout' / 体积 $$(stat -c %s build/stdlibflag/wc.elf 2>/dev/null)"; fail=1; fi; \
 	  $(BIN) --check --stdlib /no/such/dir ../examples/wordcount.mortise 2>&1 | grep -q 'cannot open directory' \
 	    && echo "PASS(cli): --stdlib 目录不存在 → 明确报错" || { echo "FAIL(cli): --stdlib 缺目录未报错"; fail=1; }; \

@@ -748,10 +748,12 @@ static void usage(const char *prog, FILE *out)
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
             "       --stdlib <dir>: 把目录里全部 *.mortise（排序后）追加为输入（标准库源码一起编译；\n"
-            "                        可执行单元隐含 --gc，避免把未用函数也发射进产物）\n"
+            "                        可执行单元默认开启死代码消除，产物不会因此膨胀）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
-            "       --gc   : 删除从 main 不可达的顶层函数（只对 --elf 程序单元；库单元保留全部导出）\n"
+            "       --gc   : 死代码消除（**可执行单元默认开启**）：删除从 main 不可达的顶层函数，\n"
+            "                以及其它输入文件从未提及的类/枚举/接口；库单元保留全部导出\n"
+            "       --no-gc: 关闭死代码消除（保留全部函数/类）\n"
             "       --prefer-source: 源码提供方优先于已安装的 .lib（含元数据 unit 行记录的源文件）\n"
             "       --warnings: 语言警告（未使用变量/import、未使用私有成员/文件局部函数、不可达代码、非 void 缺 return；默认关闭）\n"
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
@@ -1014,7 +1016,7 @@ int main(int argc, char **argv)
     g_prefer_source = 0;          /* --prefer-source：源码优先于 .lib（含元数据 unit 行） */
     long heap_size = 1048576;   /* --heap-size：运行时堆字节数（默认 1 MiB） */
     int debug_info = 0;     /* -g / --debug：产出 .file/.loc（DWARF .debug_line） */
-    int gc_functions = 0;   /* --gc：删除从 main 不可达的顶层函数（只对 --elf 程序单元） */
+    int gc_functions = 1;   /* 可执行单元默认做死代码消除；--no-gc 关闭（库单元不受影响） */
     const char *inputs[64];
     int ninputs = 0;
     const char *libs[32];
@@ -1040,7 +1042,8 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
-        else if (strcmp(a, "--gc") == 0) gc_functions = 1;            /* 死代码消除：未使用的顶层函数 */
+        else if (strcmp(a, "--gc") == 0) gc_functions = 1;            /* 死代码消除（默认开） */
+        else if (strcmp(a, "--no-gc") == 0) gc_functions = 0;         /* 关闭死代码消除 */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
         else if (strcmp(a, "--warnings-as-errors") == 0) { warnings = 1; warnings_as_errors = 1; }
         else if (strcmp(a, "--prefer-source") == 0) g_prefer_source = 1;
@@ -1085,9 +1088,8 @@ int main(int argc, char **argv)
         else { fprintf(stderr, "too many input files\n"); return 2; }
     }
     if (stdlib_dir && append_stdlib_inputs(stdlib_dir, inputs, &ninputs) != 0) return 2;
-    /* `--stdlib` 会把整个标准库目录编进同一单元（未使用的函数也发射）；可执行单元隐含 `--gc`，
-     * 使「省心用法」不至于让产物膨胀 5–6 倍。库单元（没有 main）不受影响 */
-    if (stdlib_dir && elf_mode && !gc_functions) gc_functions = 1;
+    /* `--stdlib` 会把整个标准库目录编进同一单元；可执行单元默认开启的死代码消除（--gc）
+     * 保证「省心用法」不会让产物膨胀 5–6 倍。库单元（没有 main）不受影响 */
     if (ninputs == 0) {
         usage(argv[0], stderr);
         return 2;
@@ -1305,7 +1307,7 @@ int main(int argc, char **argv)
              * 并额外发射 `.mortise` 元数据段 */
             int is_lib = !has_main(root);
             /* `--gc`：程序单元（--elf 且有 main）删除不可达顶层函数；库单元保留全部导出 */
-            if (gc_functions && elf_mode && !is_lib) {
+            if (gc_functions && (elf_mode || emit_mode) && !is_lib) {
                 gc_load_texts(inputs, ninputs);
                 struct mc_node *pruned_head = root;
                 int dropped = prune_unused_top_functions(&pruned_head, ninputs > 0 ? inputs[0] : NULL);
