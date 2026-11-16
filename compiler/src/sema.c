@@ -5294,14 +5294,35 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             }
             s->in_switch++;
             struct case_accum *acc = (struct case_accum *)calloc(1, sizeof *acc);
+            /* 确定赋值：switch 之后的变量已初始化，当且仅当有 `default`
+             * 且**每个 case 体**在落地/退出前都赋值（break/return/throw 均视为正常出口；
+             * 贯穿到下一 case 后再赋值按保守策略不算——报错只会偏保守） */
+            struct uninit_guard ug;
+            uninit_guard_begin(s->cur, &ug);
+            unsigned char *case_ok = ug.n ? (unsigned char *)calloc((size_t)ug.n, 1) : NULL;
+            for (int k = 0; k < ug.n; k++) case_ok[k] = 1;
+            int sw_has_default = 0, sw_ncases = 0;
+            for (struct mc_node *cs = sw->cases; cs; cs = cs->next)
+                if (cs->kind == MCN_CASE) {
+                    sw_ncases++;
+                    if (!((struct mc_case *)cs)->value) sw_has_default = 1;
+                }
             for (struct mc_node *cs = sw->cases; cs; cs = cs->next) {
                 if (cs->kind != MCN_CASE) { check_stmt(s, cs); continue; }
                 struct mc_case *c = (struct mc_case *)cs;
                 if (c->value) check_expr(s, c->value);
                 struct case_flow_guard *cg = (struct case_flow_guard *)calloc(1, sizeof *cg);
                 if (cg) case_guard_snapshot(s, cg);
+                /* 每个 case 都可能是入口 ⇒ 未初始化变量从「未初始化」开始分析 */
+                for (int k = 0; k < ug.n; k++) ug.sym[k]->state = VS_UNINIT;
                 int endk = stmt_list_end_kind(c->body);
                 check_stmt_list(s, c->body);
+                for (int k = 0; k < ug.n && case_ok; k++) {
+                    int inited = ug.sym[k]->state != VS_UNINIT;
+                    if (endk == 2) inited = 1;          /* return/throw：该路径不落到 switch 之后 */
+                    if (!inited) case_ok[k] = 0;
+                }
+                for (int k = 0; k < ug.n; k++) ug.sym[k]->state = VS_UNINIT;   /* 下一 case 独立分析 */
                 if (cg) {
                     if (endk == 1 && acc) case_accum_add(acc, s, cg);  /* break 出口：带到 switch 之后 */
                     if (endk != 0) case_guard_restore(s, cg);          /* 终止 case 不漏给后续 case */
@@ -5309,6 +5330,12 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 }
             }
             if (acc) { case_accum_apply_and_free(s, acc); free(acc); }
+            for (int k = 0; k < ug.n; k++) {
+                int ok = sw_has_default && sw_ncases > 0 && case_ok && case_ok[k];
+                ug.sym[k]->state = ok ? VS_ALIVE : VS_UNINIT;
+            }
+            free(case_ok);
+            uninit_guard_end(&ug);
             s->in_switch--;
             break;
         }

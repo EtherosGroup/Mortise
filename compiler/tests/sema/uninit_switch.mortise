@@ -1,0 +1,41 @@
+/* switch 之后的确定赋值：有 default 且每个 case 在退出前都赋值才算已初始化；
+ * return/throw 的 case 不落到 switch 之后，不影响汇合 */
+s32 okCovered(s32 n) {
+    s32 x;
+    switch (n) {
+        case 1: x = 1; break;
+        case 2: x = 2; break;
+        default: x = 3; break;
+    }
+    return x;
+}
+
+s32 badDefault(s32 n) {
+    s32 y;
+    switch (n) {
+        case 1: y = 1; break;
+        default: break;
+    }
+    return y;                 /* 错误：default 未赋值 */
+}
+
+s32 badNoDefault(s32 n) {
+    s32 z;
+    switch (n) {
+        case 1: z = 1; break;
+        case 2: z = 2; break;
+    }
+    return z;                 /* 错误：无 default */
+}
+
+s32 okReturn(s32 n) {
+    s32 w;
+    switch (n) {
+        case 1: w = 1; break;
+        case 2: return 5;
+        default: w = 3; break;
+    }
+    return w;                 /* 通过：case 2 不落地 */
+}
+
+s32 main() { return okCovered(1) + okReturn(1); }
