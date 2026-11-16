@@ -91,7 +91,26 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-examples test-stdlib-warnings test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-stdlib test-examples test-stdlib-warnings test-gc test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+
+# ---- `--gc` 全量回归：每个码生夹具在死代码消除下仍编译成功且行为一致（第 732 轮）----
+test-gc: $(BIN)
+	@tmp=$$(mktemp -d); fails=0; total=0; \
+	  for f in tests/codegen/*.mortise; do \
+	    base=$${f%.mortise}; \
+	    [ -f "$$base.exit" ] || continue; \
+	    exp=$$(cat "$$base.exit"); \
+	    [ "$$exp" = "skip" ] && continue; \
+	    total=$$((total+1)); \
+	    $(BIN) --elf --gc "$$f" -o "$$tmp/a.elf" >/dev/null 2>&1 \
+	      || { echo "FAIL(gc): $$f 构建失败"; fails=$$((fails+1)); continue; }; \
+	    chmod +x "$$tmp/a.elf" 2>/dev/null; \
+	    "$$tmp/a.elf" >/dev/null 2>&1; got=$$?; \
+	    [ "$$got" = "$$exp" ] || { echo "FAIL(gc): $$f 期望 exit $$exp，实得 $$got"; fails=$$((fails+1)); }; \
+	  done; \
+	  rm -rf "$$tmp"; \
+	  [ $$fails = 0 ] && echo "PASS(gc): $$total 个码生夹具在 --gc 下编译并运行一致" \
+	    || { echo "FAIL(gc): $$fails 个夹具在 --gc 下行为不一致"; exit 1; }
 
 # ---- 标准库自身必须零警告（--warnings 全开跑一遍每个 stdlib 文件）----
 test-stdlib-warnings: $(BIN)
