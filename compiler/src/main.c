@@ -9,6 +9,8 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "token.h"
 #include "lexer.h"
@@ -655,7 +657,8 @@ static int cli_subcommand(int argc, char **argv)
         printf("mortise <子命令> [文件...] [选项...]\n"
                "  build <入口.mor> -o <输出.elf>   产出可执行 ELF（规范 15.2）\n"
                "  check|parse|emit|obj|shared ...  只检查 / 产出汇编 / 目标文件 / 共享对象\n"
-               "  run|iso|install                  需要 Tenon 工具链（不在本仓库）\n"
+               "  run <入口.mor> [-- 程序参数...]   本机编译并立即执行（Linux 宿主；退出码透传）\n"
+               "  iso|install                      需要 Tenon 工具链（不在本仓库）\n"
                "选项：--lib <库> --libdir <目录> --syslibdir <目录> --prefer-source --bounds-check --check-leaks --warnings [--warnings-as-errors] --heap-size <bytes> -g/--debug\n");
         return -1;
     }
@@ -663,7 +666,7 @@ static int cli_subcommand(int argc, char **argv)
         printf("mortise compiler (ABI 1, x86_64 little-endian)\n");
         return -1;
     }
-    if (strcmp(argv[1], "run") == 0 || strcmp(argv[1], "iso") == 0 || strcmp(argv[1], "install") == 0) {
+    if (strcmp(argv[1], "iso") == 0 || strcmp(argv[1], "install") == 0) {
         fprintf(stderr, "error: 'mortise %s' needs the Tenon toolchain (Makefile / MUFS disk.img), which is "
                         "not part of this repository; use 'mortise build' to produce the ELF\n", argv[1]);
         return -2;
@@ -708,6 +711,72 @@ static void usage(const char *prog, FILE *out)
             "       -o/--output <out>: 输出路径（默认 stdout）\n", prog);
 }
 
+/* 读自身可执行路径（/proc/self/exe 优先，取不到时退回 argv[0]） */
+static int self_path(char *out, size_t n, const char *argv0)
+{
+    ssize_t k = readlink("/proc/self/exe", out, n - 1);
+    if (k > 0) { out[k] = '\0'; return 0; }
+    if (argv0 && strchr(argv0, '/')) { snprintf(out, n, "%s", argv0); return 0; }
+    return -1;
+}
+
+/* `mortise run <入口.mor> [-- 程序参数...]`：fork 自身编译成临时 ELF → 执行 → 透传退出码 → 清理
+ * 返回程序退出码（>128 表示被信号终止，128+signo，与 shell 惯例一致） */
+static int cli_run(int argc, char **argv)
+{
+    int sep = -1;
+    for (int i = 2; i < argc; i++)
+        if (strcmp(argv[i], "--") == 0) { sep = i; break; }
+    int ncompile = (sep < 0 ? argc : sep);
+    if (ncompile < 3) {
+        fprintf(stderr, "error: 'mortise run' needs an entry file: mortise run <入口.mor> [-- 程序参数...]\n");
+        return 2;
+    }
+    char tmpl[] = "/tmp/mortise-run-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) { fprintf(stderr, "error: cannot create temp file for 'run'\n"); return 2; }
+    close(fd);
+    char elfpath[4096];
+    snprintf(elfpath, sizeof elfpath, "%s.elf", tmpl);
+    unlink(tmpl);
+
+    char *cargv[160];
+    int cn = 0;
+    cargv[cn++] = argv[0];
+    cargv[cn++] = (char *)"--elf";
+    for (int i = 2; i < ncompile && cn < 150; i++) cargv[cn++] = argv[i];
+    cargv[cn++] = (char *)"-o";
+    cargv[cn++] = elfpath;
+    cargv[cn] = NULL;
+
+    char me[4096];
+    if (self_path(me, sizeof me, argv[0]) != 0) {
+        fprintf(stderr, "error: cannot locate own executable for 'run'\n");
+        return 2;
+    }
+    pid_t pid = fork();
+    if (pid == 0) { execv(me, cargv); _exit(127); }
+    if (pid < 0) { fprintf(stderr, "error: fork failed for 'run'\n"); return 2; }
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) { fprintf(stderr, "error: wait failed for 'run'\n"); return 2; }
+    int crc = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 1);
+    if (crc != 0) { unlink(elfpath); return crc; }
+
+    char *pargv[40];
+    int pn = 0;
+    pargv[pn++] = elfpath;
+    for (int i = sep + 1; sep >= 0 && i < argc && pn < 38; i++) pargv[pn++] = argv[i];
+    pargv[pn] = NULL;
+    chmod(elfpath, 0755);
+    pid = fork();
+    if (pid == 0) { execv(elfpath, pargv); _exit(127); }
+    if (pid < 0) { unlink(elfpath); return 2; }
+    if (waitpid(pid, &st, 0) < 0) { unlink(elfpath); return 2; }
+    int prc = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 1);
+    unlink(elfpath);
+    return prc;
+}
+
 /* --deps-json 用：JSON 字符串（转义 " \\ 与控制字符） */
 static void print_json_string(FILE *out, const char *s)
 {
@@ -729,6 +798,7 @@ static void print_json_string(FILE *out, const char *s)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "run") == 0) return cli_run(argc, argv);
     {
         int r = cli_subcommand(argc, argv);
         if (r == -1) return 0;

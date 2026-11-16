@@ -985,8 +985,8 @@ test-cli: $(BIN)
 	    *) echo "FAIL(cli): --lib 传目录未报 not a regular file"; fail=1;; esac; \
 	$(BIN) --emit build/a-b.mortise 2>/dev/null | grep -qF 'a_b$$sum' \
 	  && echo "PASS(cli): 词干里非字母数字 → 换成 _（a-b.mortise 的符号前缀变为 a_b，doc 01 §2.1）" || { echo "FAIL(cli): 词干替换不符"; fail=1; }; \
-	$(BIN) run 2>&1 | grep -q 'Tenon toolchain' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \
-	  && echo "PASS(cli): run/iso 明确提示需要 Tenon 工具链（不在本仓库）" || { echo "FAIL(cli): run/iso 报错"; fail=1; }; \
+	$(BIN) run 2>&1 | grep -q 'needs an entry file' && $(BIN) iso 2>&1 | grep -q 'Tenon toolchain' \
+	  && echo "PASS(cli): run 缺入口文件报错 / iso 明确提示需要 Tenon 工具链" || { echo "FAIL(cli): run/iso 报错不符"; fail=1; }; \
 	$(BIN) -o build/cli_misuse.elf tests/codegen/varargs.mortise 2>&1 | grep -q 'without a mode' \
 	  && echo "PASS(cli): -o 但没有模式 → 明确报错（不再静默退化）" || { echo "FAIL(cli): -o 无模式未报错"; fail=1; }; \
 	$(BIN) -o build/cli_misuse.elf build tests/codegen/varargs.mortise 2>&1 | grep -q 'must be the first argument' \
@@ -1113,6 +1113,16 @@ test-cli: $(BIN)
 	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
 	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
+	# ---- `mortise run`：本机编译并执行，退出码透传（第 722 轮） ---- \
+	  mkdir -p build/run; \
+	  printf 'package runapp;\ns32 main(char** argv) { sys::write(1, "run ok\\n"); s32 n = 0; if (argv != null) { while (argv[n] != null) n = n + 1; } return n; }\n' > build/run/app.mortise; \
+	  outrun=$$($(BIN) run build/run/app.mortise 2>&1); rrun=$$?; \
+	  { [ "$$rrun" = "1" ] && echo "$$outrun" | grep -q "run ok" ; } \
+	    && echo "PASS(cli): mortise run 编译并执行（输出 + 退出码透传）" \
+	    || { echo "FAIL(cli): mortise run exit $$rrun / 输出 '$$outrun'"; fail=1; }; \
+	  $(BIN) run build/run/app.mortise -- a b c >/dev/null 2>&1; rrun2=$$?; \
+	  [ "$$rrun2" = "4" ] && echo "PASS(cli): mortise run -- 程序参数透传（argv 4 项）" \
+	    || { echo "FAIL(cli): mortise run -- 参数透传 exit $$rrun2（期望 4）"; fail=1; }; \
 	# ---- while(true) 内含 break：循环之后可达（第 717 轮修复列表遍历漏检） ---- \
 	  printf 'package w;\ns32 f(bool b) {\n    while (true) {\n        s32 x = 1;\n        if (b) break;\n    }\n    return 0;\n}\ns32 main() { return f(false); }\n' > build/warn/loopbr.mortise; \
 	  outlb=$$($(BIN) --check --warnings build/warn/loopbr.mortise 2>&1); \
