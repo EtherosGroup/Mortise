@@ -1096,6 +1096,76 @@ try {
     }
     notes.push(`codeAction 窄化越界插入显式转换 OK（${nwAction.title}）`);
 
+    /* 成员补全：`w.` → 该类字段/方法；`w.si` → 前缀过滤；`this.` → 当前类成员 */
+    const mcPath = join(work, "memberCompletion.mortise");
+    const mcUri = uriFor(mcPath);
+    const mcLines = [
+        "package app;",
+        "class Widget {",
+        "    public s32 size;",
+        "    public s32 area() { return this.size; }",
+        "}",
+        "s32 main() {",
+        "    Widget w = new Widget();",
+        "    w.",
+        "    return 0;",
+        "}",
+        "",
+    ];
+    const mcText = mcLines.join("\n");
+    const mcWait = waitForDiagnostics(client, mcUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: mcUri, languageId: "mortise", version: 1, text: mcText },
+    });
+    await mcWait;
+    const mcPos = { line: 7, character: mcLines[7].indexOf("w.") + 2 };
+    const mcResult = await client.request("textDocument/completion", {
+        textDocument: { uri: mcUri },
+        position: mcPos,
+    });
+    const mcItems = (mcResult?.items ?? mcResult ?? []).map((it) => String(it.label ?? ""));
+    if (!mcItems.includes("size") || !mcItems.includes("area")) {
+        fail(`成员补全缺 Widget 成员（got ${mcItems.slice(0, 12).join(",")}）`);
+    }
+    if (mcItems.includes("package")) fail("成员补全混入了非成员项（关键字）");
+
+    /* 前缀过滤：把光标前的行改成 `w.si` 再请求 */
+    const mcPrefixLines = mcLines.slice();
+    mcPrefixLines[7] = "    w.si";
+    const mcPrefixText = mcPrefixLines.join("\n");
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: mcUri, version: 2 },
+        contentChanges: [{ text: mcPrefixText }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const mcFiltered = await client.request("textDocument/completion", {
+        textDocument: { uri: mcUri },
+        position: { line: 7, character: mcPrefixLines[7].length },
+    });
+    const mcFilteredItems = (mcFiltered?.items ?? mcFiltered ?? []).map((it) => String(it.label ?? ""));
+    if (!mcFilteredItems.includes("size") || mcFilteredItems.includes("area")) {
+        fail(`成员补全前缀过滤不对（got ${mcFilteredItems.slice(0, 12).join(",")}）`);
+    }
+
+    /* this. → 当前类成员（光标在 area() 体内的 `this.size` 前；其余行保持完整可解析） */
+    const mcThisLines = mcLines.slice();
+    mcThisLines[7] = "    w.size;";
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: mcUri, version: 3 },
+        contentChanges: [{ text: mcThisLines.join("\n") }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const mcThisPos = { line: 3, character: mcLines[3].indexOf("this.") + 5 };
+    const mcThis = await client.request("textDocument/completion", {
+        textDocument: { uri: mcUri },
+        position: mcThisPos,
+    });
+    const mcThisItems = (mcThis?.items ?? mcThis ?? []).map((it) => String(it.label ?? ""));
+    if (!mcThisItems.includes("size") || !mcThisItems.includes("area")) {
+        fail(`this. 成员补全缺成员（got ${mcThisItems.slice(0, 12).join(",")}）`);
+    }
+    notes.push("completion 成员补全 OK（w./w.si/this.）");
+
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 200));
 

@@ -339,6 +339,100 @@ const COMPLETION_SYMBOL_KIND = {
     field: 5, enumConstant: 20, annotationParam: 6,
 };
 
+/* 用任意文本跑一次 symbols-json（不写缓存：成员补全的文本是打了补丁的） */
+async function symbolsForText(uri, text) {
+    const doc = documents.get(uri);
+    if (!doc || !compilerPath || !doc.filePath) return null;
+    try {
+        const result = await compilerApi.runSymbolsJson(compilerPath, doc.filePath, text);
+        return result.ok ? result.symbols : [];
+    } catch (err) {
+        log("symbols-json (patched) failed:", err?.message ?? err);
+        return null;
+    }
+}
+
+/* 光标所在的顶层类（语言只允许顶层类声明 ⇒ 取最后一个起始行 ≤ 光标的类） */
+function enclosingClassSymbol(symbols, position) {
+    const kinds = new Set(["class", "abstractClass", "interface", "enum", "annotation"]);
+    let best = null;
+    for (const sym of symbols ?? []) {
+        if (sym.container || !kinds.has(sym.kind)) continue;
+        if (Number(sym.line) > Number(position.line)) continue;
+        if (!best || Number(sym.line) > Number(best.line)) best = sym;
+    }
+    return best;
+}
+
+/* 成员补全：`recv.` / `this.` / `recv.pre`
+ * 接收者类型来自 `--refs-json`（先把光标处的空成员名补成占位标识符，让表达式可解析） */
+async function memberCompletionItems(uri, doc, offset, position) {
+    const before = doc.text.slice(0, offset);
+    const m = /([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z0-9_]*)$/.exec(before);
+    if (!m) return null;
+    const recv = m[1];
+    const prefix = m[2];
+    const recvPos = offsetToPosition(doc.text, offset - m[0].length);
+    /* 光标处补占位成员名；若当前语句缺 `;`（行尾直接就是空成员）也补上，保证可解析 */
+    let eol = doc.text.indexOf("\n", offset);
+    if (eol < 0) eol = doc.text.length;
+    const insert = doc.text.slice(offset, eol).trim() ? "x" : "x;";
+    const patched = doc.text.slice(0, offset) + insert + doc.text.slice(offset);
+    const symbols = await symbolsForText(uri, patched);
+    let typeName = "";
+    if (recv === "this") {
+        typeName = enclosingClassSymbol(symbols, position)?.name ?? "";
+    } else {
+        /* 两段式：先只编当前文件（常见情形：接收者类型就在本文件），
+         * 找不到类型再带上随附 stdlib / 工作区库源码（慢，但只发生在跨库成员上） */
+        const findRecvType = (result) => {
+            if (!result?.ok) return "";
+            const hit = result.refs.find((r) => Number(r.line) === recvPos.line &&
+                Number(r.col) === recvPos.character && r.name === recv);
+            return hit?.type ? baseTypeName(hit.type) : "";
+        };
+        try {
+            typeName = findRecvType(await compilerApi.runRefsJson(compilerPath, doc.filePath, patched, {
+                extraArgs: compilerArgs,
+            }));
+            if (!typeName) {
+                typeName = findRecvType(await compilerApi.runRefsJson(compilerPath, doc.filePath, patched, {
+                    extraArgs: compilerArgs,
+                    extraInputs: refsExtraInputs().filter((p) => p !== doc.filePath),
+                }));
+            }
+        } catch (err) {
+            log("member completion refs failed:", err?.message ?? err);
+        }
+    }
+    if (!typeName) return null;
+    const classSym = (symbols ?? []).find((sym) => sym.name === typeName &&
+        ["class", "abstractClass", "interface", "enum"].includes(sym.kind));
+    if (!classSym) return null;
+    const memberKinds = new Set(["field", "method", "constructor", "enumConstant", "transform", "from"]);
+    const lower = prefix.toLowerCase();
+    const items = [];
+    const seen = new Set();
+    const pushMembers = (containerName) => {
+        for (const sym of symbols ?? []) {
+            if (sym.container !== containerName) continue;
+            if (!memberKinds.has(sym.kind)) continue;
+            if (!sym.name || seen.has(sym.name)) continue;
+            if (lower && !sym.name.toLowerCase().startsWith(lower)) continue;
+            seen.add(sym.name);
+            items.push({
+                label: sym.name,
+                kind: COMPLETION_SYMBOL_KIND[sym.kind] ?? 2,
+                ...(sym.detail ? { detail: sym.detail } : {}),
+                sortText: `0_${sym.name}`,
+            });
+        }
+    };
+    pushMembers(typeName);
+    if (classSym.parent) pushMembers(classSym.parent);
+    return items;
+}
+
 async function handleCompletion(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -349,6 +443,9 @@ async function handleCompletion(id, params) {
     const m = /[A-Za-z0-9_]*$/.exec(before);
     const prefix = m ? m[0] : "";
     const lower = prefix.toLowerCase();
+    /* 成员上下文（`x.` / `this.`）：只补该类型的成员，不混入关键字/全局符号 */
+    const memberItems = await memberCompletionItems(uri, doc, offset, params.position);
+    if (memberItems) return respond(id, { isIncomplete: false, items: memberItems });
     const items = completionItems(prefix);
     const seen = new Set(items.map((it) => it.label));
     const kindAllowed = new Set(["class", "abstractClass", "annotation", "interface", "enum", "function",
