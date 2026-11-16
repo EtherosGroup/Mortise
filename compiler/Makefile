@@ -1599,6 +1599,13 @@ test-cli: $(BIN)
 	  [ "$$got" = "134" ] && grep -q "array index out of bounds at line 2" build/bounds.err \
 	    && echo "PASS(cli): --bounds-check stderr 报越界源码行号（exit 134）" \
 	    || { echo "FAIL(cli): --bounds-check exit $$got / 行号缺失"; fail=1; }; \
+	# ---- 循环 + try/finally + 拥有类局部量：--check-leaks 下无泄漏/无双释（第 770 轮） ---- \
+	  $(BIN) --elf --check-leaks tests/codegen/finally_in_loop.mortise -o build/fin_loop.elf 2>/dev/null \
+	    || { echo "FAIL(cli): finally_in_loop 构建失败"; fail=1; }; \
+	  ./build/fin_loop.elf 2>build/fin_loop.err; gotfl=$$?; \
+	  if [ "$$gotfl" = "6" ] && [ ! -s build/fin_loop.err ]; then \
+	    echo "PASS(cli): 循环 + finally + 拥有类局部量（--check-leaks exit 6，无泄漏）"; \
+	  else echo "FAIL(cli): finally_in_loop exit $$gotfl / 输出 $$(head -1 build/fin_loop.err)"; fail=1; fi; \
 	# ---- finally 覆写异常时的对象释放（第 687 轮：--check-leaks 下必须无泄漏） ---- \
 	  $(BIN) --elf --check-leaks tests/codegen/finally_override.mortise -o build/fin_override.elf 2>/dev/null \
 	    || { echo "FAIL(cli): finally_override 构建失败"; fail=1; }; \
