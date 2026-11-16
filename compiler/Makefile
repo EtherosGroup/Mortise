@@ -1267,6 +1267,13 @@ test-cli: $(BIN)
 	  [ "$$got" = "134" ] && grep -q "array index out of bounds at line 2" build/bounds.err \
 	    && echo "PASS(cli): --bounds-check stderr 报越界源码行号（exit 134）" \
 	    || { echo "FAIL(cli): --bounds-check exit $$got / 行号缺失"; fail=1; }; \
+	# ---- finally 覆写异常时的对象释放（第 687 轮：--check-leaks 下必须无泄漏） ---- \
+	  $(BIN) --elf --check-leaks tests/codegen/finally_override.mortise -o build/fin_override.elf 2>/dev/null \
+	    || { echo "FAIL(cli): finally_override 构建失败"; fail=1; }; \
+	  chmod +x build/fin_override.elf 2>/dev/null; ./build/fin_override.elf 2>build/fin_override.err; gotfo=$$?; \
+	  [ "$$gotfo" = "0" ] && { [ -s build/fin_override.err ] && { echo "FAIL(cli): finally 覆写异常仍有泄漏/错误输出"; fail=1; } || echo "PASS(cli): finally 覆写异常对象释放（--check-leaks exit 0）"; }; \
+	  [ "$$gotfo" = "0" ] || { echo "FAIL(cli): finally 覆写用例 exit $$gotfo"; fail=1; }; \
+	# ---- 分配失败报源码行号（第 672 轮） ---- \
 	# ---- 分配失败报源码行号（第 672 轮） ---- \
 	  printf 'package app;\ns32 main() { s32 n = 1000000; s32[] a = new s32[n]; a[0] = 1; return a[0]; }\n' > build/rterr/oom.mortise; \
 	  $(BIN) --elf --heap-size 65536 build/rterr/oom.mortise -o build/rterr/oom.elf 2>/dev/null \

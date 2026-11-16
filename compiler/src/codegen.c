@@ -1753,6 +1753,7 @@ struct cg_func {
     int fin_depth;         /* 当前 finally 栈深度（循环入口快照用） */
     const struct mc_type *ret; /* 本函数返回类型（浮点返回宽度转换用） */
     int depth;             /* 递归深度（gen_expr/gen_stmt）：超限报错而非爆栈 */
+    int in_finally;        /* 正在生成 finally 体：其 return/break/continue/throw 会覆写待处理异常 */
     struct buf land;       /* try 落地 handler 缓冲区（函数尾发射） */
 };
 
@@ -2805,6 +2806,30 @@ static void destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
     v->alive = 0;
 }
 
+/* finally 体里的控制转移（return/break/continue）或再次 throw 会**丢弃**正在传播的异常：
+ * 异常对象由 `__exc_value` 拥有（`__exc_is_obj` 非 0 时是堆对象的指针），不释放就泄漏
+ * （`finally { return 7; }` 吞掉 `throw new E()` ⇒ --check-leaks 报 1 块，修复）
+ * 被 catch 接管的异常会把 `__exc_value` 清零，因此这里只看「尚未接管」的残留值 */
+static void emit_drop_pending_exc(struct buf *b, struct cg_func *f)
+{
+    int lskip = new_label();
+    char nm[40];
+    snprintf(nm, sizeof nm, "__exc_tmp_%d", g_seq++);
+    struct cg_var *tv = add_var(f, nm, 8, NULL, NULL);
+    tv->is_owned_cls = 1;
+    braw(b, "    mov rax, [rip + __exc_value]\n");
+    braw(b, "    test rax, rax\n");
+    bfmt(b, "    jz .L%d\n", lskip);
+    braw(b, "    mov rcx, [rip + __exc_is_obj]\n");
+    braw(b, "    test rcx, rcx\n");
+    bfmt(b, "    jz .L%d\n", lskip);
+    bfmt(b, "    mov [rbp%+d], rax\n", tv->offset);
+    braw(b, "    mov qword ptr [rip + __exc_value], 0\n");
+    braw(b, "    mov qword ptr [rip + __exc_is_obj], 0\n");
+    destroy_var(b, f, tv);
+    bfmt(b, ".L%d:\n", lskip);
+}
+
 /* 该变量是否持有需在退出作用域时析构/释放的资源 */
 static int var_owns(struct cg_var *v)
 {
@@ -2882,8 +2907,11 @@ static void emit_pending_fins(struct buf *b, struct cg_func *f, int filter_loop)
     for (struct cg_fin *x = f->fins; x; x = x->next) {
         if (filter_loop && x->loop_depth < target) break;   /* 该 finally 在目标循环之外 → 不执行 */
         struct cg_fin *keep = f->fins;
+        int keep_if = f->in_finally;
         f->fins = x->next;                                  /* 暂时摘掉自身及其内层 */
+        f->in_finally = 1;
         if (x->body) gen_stmt(b, f, x->body);
+        f->in_finally = keep_if;
         f->fins = keep;
     }
 }
@@ -5639,6 +5667,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             break;
         }
         case MCN_BREAK:
+            if (f->in_finally) emit_drop_pending_exc(b, f);
             if (f->fins) emit_pending_fins(b, f, 1);   /* 跳出目标循环：执行其内层 try/finally 的 finally */
             if (f->loops) {
                 /* 跳转绕过被跳过块的 scope_pop → 由这里析构这些块里的拥有变量（只到循环入口为止） */
@@ -5647,6 +5676,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             break;
         case MCN_CONTINUE:
+            if (f->in_finally) emit_drop_pending_exc(b, f);
             if (f->fins) emit_pending_fins(b, f, 1);
             if (f->loops) {
                 destroy_until(b, f, f->loops->vars_at_entry);
@@ -5708,6 +5738,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_RETURN: {
             struct mc_return *r = (struct mc_return *)n;
+            if (f->in_finally) emit_drop_pending_exc(b, f);
             /* 执行顺序：**先把返回值求值并存进临时槽**，再跑待执行的 finally
              * 曾经先跑 finally —— 于是 `x = 3; try { return x + 2; } finally { x = 99; }`
              * 会返回 101（finally 的副作用污染了「本应已求值」的返回值） */
@@ -5943,6 +5974,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_THROW: {
             struct mc_throw *x = (struct mc_throw *)n;
+            if (f->in_finally) emit_drop_pending_exc(b, f);
             /* 规范：异常是类实例、**按值移动** → 抛出方把所有权交给异常；
              * `throw Ex;`（裸类型名）= 默认构造该异常类型
              * 抛出值分三类：类实例（对象指针 + is_obj=1）、浮点（f64 位模式存 __exc_value）、标量（is_obj=0）；
@@ -6145,6 +6177,10 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                  * 于是同名变量（`catch (E1 e)` / `catch (E2 e)`）在生成子句体时会被 find_var 解析到
                  * **另一个子句**的槽 → 读到未初始化/别的异常对象 → 段错误
                  * 生成某个子句体前，把其它子句的变量临时改名为唯一的内部名，生成完再还原 */
+                /* 异常已被本子句接管：清空异常槽，避免 finally 里的控制转移重复释放
+                 * （对象所有权在 catch 变量/隐藏变量上，随作用域退出销毁） */
+                braw(b, "    mov qword ptr [rip + __exc_value], 0\n");
+                braw(b, "    mov qword ptr [rip + __exc_is_obj], 0\n");
                 char save_tmp[64][32];          /* 子句上限 64（与上面的 cvs[64] 一致；此前留 8 → 越界） */
                 const char *save_nm[64];
                 for (int cj = 0; cj < ncatches; cj++) {
@@ -6178,8 +6214,11 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 braw(b, "    add rsp, 32\n");
                 {
                     struct cg_fin *keep = f->fins;
+                    int keep_if = f->in_finally;
                     f->fins = fin_ctx ? fin_ctx->next : NULL;   /* 生成 finally 体时摘掉其自身 */
+                    f->in_finally = 1;
                     gen_stmt(b, f, x->finally_body);
+                    f->in_finally = keep_if;
                     f->fins = keep;
                 }
                 bfmt(b, "    cmp qword ptr [rbp%+d], 0\n", fin_mode_off);

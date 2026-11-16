@@ -1,0 +1,45 @@
+/* finally 体内的控制转移会**覆写**待处理异常（实现行为，规范未定义）：
+ *  - return 覆写返回值/吞掉异常对象（对象必须释放；泄漏）
+ *  - 正常路径上的 finally return 不应对已处理的旧异常做任何释放
+ *  - finally 里再次 throw 则丢弃旧异常对象（也不能泄漏） */
+class E { public s32 v; public E(s32 x) { this.v = x; } }
+class E2 { public s32 v; public E2() { this.v = 2; } }
+
+s32 normalReturnOverrides() {
+    try { return 1; } finally { return 2; }
+}
+
+s32 throwSwallowed() {
+    try { throw new E(1); } finally { return 7; }
+}
+
+s32 nestedOverride() {
+    try {
+        throw new E(3);
+    } finally {
+        try { throw new E2(); } finally { return 9; }   /* 旧异常被丢弃、新异常再被 return 丢弃 */
+    }
+}
+
+s32 breakSwallows() {
+    s32 r = 0;
+    for (s32 i = 0; i < 3; i = i + 1) {
+        try { throw new E(4); } finally { r = r + 1; break; }
+    }
+    return r;
+}
+
+s32 catchStillWorks() {
+    try { throw new E(5); }
+    catch (E e) { return 6; }     /* catch 变量拥有对象，作用域退出时释放 */
+    finally { }
+}
+
+s32 main() {
+    if (normalReturnOverrides() != 2) return 1;
+    if (throwSwallowed() != 7) return 2;
+    if (nestedOverride() != 9) return 3;
+    if (breakSwallows() != 1) return 4;
+    if (catchStillWorks() != 6) return 5;
+    return 0;
+}
