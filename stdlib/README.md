@@ -29,6 +29,7 @@
 | `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64` |
 | `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增；迭代 `nextFilled` / `keyAt` / `valueAt` |
+| `mortise/lang/path.mortise` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 | `mortise/lang/time.mortise` | UTC 日历时间：`year` / `month` / `day` / `hour` / `minute` / `second` / `weekday` / `dayOfYear` / `isLeapYear` / `daysInMonth` / `daysFromCivil` / `civilFromDays` / `makeTimestamp` / `formatIso` / `formatDate` / `formatTime`（proleptic Gregorian；越界返回 -1） |
 | `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；`\uXXXX` 不解码） |
 | `mortise/lang/csv.mortise` | 简单 CSV 读取：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；不支持引号/字段内换行） |

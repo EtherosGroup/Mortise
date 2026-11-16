@@ -1,0 +1,60 @@
+/* mortise.lang.path：join / dirname / basename / extension / stem / normalize */
+package demo.path;
+
+import mortise.lang.path::*;
+
+bool prefixEq(char[] got, s32 gn, char[] want) {
+    s32 wn = 0;
+    foreach (char c in want) { wn = wn + 1; }
+    if (gn != wn) return false;
+    s32 i = 0;
+    while (i < gn) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+s32 main() {
+    if (!isAbsolute("/a/b")) return 1;
+    if (isAbsolute("a/b")) return 2;
+    if (!endsWithSlash("a/")) return 3;
+    if (endsWithSlash("a")) return 4;
+    { char[] r = join("a", "b"); if (!prefixEq(r, lengthOf(r), "a/b")) return 5; }
+    { char[] r = join("a/", "b"); if (!prefixEq(r, lengthOf(r), "a/b")) return 6; }
+    { char[] r = join("a", "/b"); if (!prefixEq(r, lengthOf(r), "/b")) return 7; }
+    { char[] r = join("a/", "/b"); if (!prefixEq(r, lengthOf(r), "/b")) return 8; }
+    { char[] r = join("a", "/abs"); if (!prefixEq(r, lengthOf(r), "/abs")) return 9; }
+    { char[] r = join("", "b"); if (!prefixEq(r, lengthOf(r), "b")) return 10; }
+    { char[] r = join("a", ""); if (!prefixEq(r, lengthOf(r), "a")) return 11; }
+    { char[] r = dirname("a/b"); if (!prefixEq(r, lengthOf(r), "a")) return 12; }
+    { char[] r = dirname("/a"); if (!prefixEq(r, lengthOf(r), "/")) return 13; }
+    { char[] r = dirname("a"); if (!prefixEq(r, lengthOf(r), ".")) return 14; }
+    { char[] r = dirname("a//b"); if (!prefixEq(r, lengthOf(r), "a")) return 15; }
+    { char[] r = dirname("a/b/"); if (!prefixEq(r, lengthOf(r), "a")) return 16; }
+    { char[] r = dirname("a/b/c"); if (!prefixEq(r, lengthOf(r), "a/b")) return 17; }
+    { char[] r = basename("a/b"); if (!prefixEq(r, lengthOf(r), "b")) return 18; }
+    { char[] r = basename("a/b/"); if (!prefixEq(r, lengthOf(r), "b")) return 19; }
+    { char[] r = basename("/"); if (!prefixEq(r, lengthOf(r), "/")) return 20; }
+    { char[] r = basename("a"); if (!prefixEq(r, lengthOf(r), "a")) return 21; }
+    { char[] r = extension("a/b.txt"); if (!prefixEq(r, lengthOf(r), ".txt")) return 22; }
+    { char[] r = extension("a/b"); if (!prefixEq(r, lengthOf(r), "")) return 23; }
+    { char[] r = extension(".hidden"); if (!prefixEq(r, lengthOf(r), "")) return 24; }
+    { char[] r = stem("a/b.txt"); if (!prefixEq(r, lengthOf(r), "b")) return 25; }
+    { char[] r = stem("a/b"); if (!prefixEq(r, lengthOf(r), "b")) return 26; }
+    { char[] r = stem(".hidden"); if (!prefixEq(r, lengthOf(r), ".hidden")) return 27; }
+    { char[] r = normalize(""); if (!prefixEq(r, lengthOf(r), ".")) return 28; }
+    { char[] r = normalize("/"); if (!prefixEq(r, lengthOf(r), "/")) return 29; }
+    { char[] r = normalize("a/./b"); if (!prefixEq(r, lengthOf(r), "a/b")) return 30; }
+    { char[] r = normalize("a//b"); if (!prefixEq(r, lengthOf(r), "a/b")) return 31; }
+    { char[] r = normalize("/a/../b"); if (!prefixEq(r, lengthOf(r), "/b")) return 32; }
+    { char[] r = normalize("a/../../b"); if (!prefixEq(r, lengthOf(r), "../b")) return 33; }
+    { char[] r = normalize("a/b/.."); if (!prefixEq(r, lengthOf(r), "a")) return 34; }
+    { char[] r = normalize("../../a"); if (!prefixEq(r, lengthOf(r), "../../a")) return 35; }
+    { char[] r = normalize("./a"); if (!prefixEq(r, lengthOf(r), "a")) return 36; }
+    { char[] r = normalize("a/./b/../c"); if (!prefixEq(r, lengthOf(r), "a/c")) return 37; }
+    return 0;
+}

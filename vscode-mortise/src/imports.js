@@ -26,6 +26,7 @@ const STDLIB_NAMESPACES = [
     "mortise.lang.math",
     "mortise.lang.os",
     "mortise.lang.queue",
+    "mortise.lang.path",
     "mortise.lang.random",
     "mortise.lang.set",
     "mortise.lang.sort",
