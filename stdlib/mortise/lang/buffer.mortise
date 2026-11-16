@@ -57,4 +57,43 @@ public class CharBuffer {
         while (i < this.count) { out[i] = this.data[i]; i = i + 1; }
         return out;
     }
+/* 十进制无符号追加（内部） */
+private void appendU64(u64 v) {
+    if (v == 0) { this.appendChar('0'); return; }
+    char[] tmp = new char[24];
+    s32 n = 0;
+    while (v > 0) {
+        char d = (char)((s32)(v % 10) + 48);
+        tmp[n] = d;
+        v = v / 10;
+        n = n + 1;
+    }
+    while (n > 0) {
+        n = n - 1;
+        this.appendChar(tmp[n]);
+    }
+}
+
+public void appendUInt(u64 v) { this.appendU64(v); }
+
+public void appendInt(s32 v) {
+    s64 x = (s64)v;
+    if (x < 0) { this.appendChar('-'); x = 0 - x; }
+    this.appendU64((u64)x);
+}
+
+public void appendInt64(s64 v) {
+    if (v < 0) {
+        this.appendChar('-');
+        u64 m = (u64)(0 - (v + 1)) + 1;      /* 避免 -(INT64_MIN) 溢出 */
+        this.appendU64(m);
+        return;
+    }
+    this.appendU64((u64)v);
+}
+
+public void appendBool(bool v) {
+    if (v) this.append("true");
+    else this.append("false");
+}
 }
