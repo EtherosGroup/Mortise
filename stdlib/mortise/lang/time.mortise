@@ -1,0 +1,194 @@
+/*
+ * mortise.lang.time —— 日历时间换算与格式化（UTC，proleptic Gregorian）
+ *
+ * 与 `mortise.lang.os` 的时间戳接口配套：`os.now()` / `nowMs()` 给出 Unix 秒/毫秒，
+ * 本库把秒数换算成年月日时分秒并格式化（不依赖本地时区/夏令时）
+ *
+ * 纪元：Unix 1970-01-01T00:00:00Z = 0；1970 之前用负数表示（`floor` 语义按天取整）
+ * 年份范围：换算支持全部 s32 年份；`format*` 仅支持 0000..9999（越界返回 -1）
+ */
+package mortise.lang;
+library namespace time;
+
+public bool isLeapYear(s32 y) {
+    if (y % 4 != 0) return false;
+    if (y % 100 != 0) return true;
+    return y % 400 == 0;
+}
+
+public s32 daysInMonth(s32 y, s32 m) {
+    if (m < 1 || m > 12) return 0;
+    if (m == 2) { if (isLeapYear(y)) return 29; return 28; }
+    if (m == 4 || m == 6 || m == 9 || m == 11) return 30;
+    return 31;
+}
+
+/* 向下取整除法（s64）：`a / b` 在 C 语义下向零截断，负数时间戳需要 floor */
+private s64 floorDiv(s64 a, s64 b) {
+    s64 q = a / b;
+    s64 r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) q = q - 1;
+    return q;
+}
+
+private s64 floorMod(s64 a, s64 b) {
+    s64 r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) r = r + b;
+    return r;
+}
+
+/* 1970-01-01 起的天数 → 公历年月日（Howard Hinnant 的 civil_from_days） */
+public void civilFromDays(s64 days, s32* year, s32* month, s32* day) {
+    s64 z = days + 719468;
+    s64 era = floorDiv(z, 146097);
+    s64 doe = z - era * 146097;                        /* [0, 146096] */
+    s64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    s64 y = yoe + era * 400;
+    s64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    s64 mp = (5 * doy + 2) / 153;
+    s64 d = doy - (153 * mp + 2) / 5 + 1;
+    s64 m = mp + (mp < 10 ? 3 : -9);
+    if (m <= 2) y = y + 1;
+    *year = (s32)y;
+    *month = (s32)m;
+    *day = (s32)d;
+}
+
+/* 公历年月日 → 1970-01-01 起的天数（civil_from_days 的逆） */
+public s64 daysFromCivil(s32 y, s32 m, s32 d) {
+    s64 yy = (s64)y;
+    s64 mm = (s64)m;
+    s64 dd = (s64)d;
+    if (mm <= 2) yy = yy - 1;
+    s64 era = floorDiv(yy, 400);
+    s64 yoe = yy - era * 400;
+    s64 doy = (153 * (mm + (mm > 2 ? -3 : 9)) + 2) / 5 + dd - 1;
+    s64 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+/* 某时间戳所在当天的 00:00:00 对应的时间戳（负数时间戳按 floor） */
+public s64 dayStart(s64 unixSec) { return floorDiv(unixSec, 86400) * 86400; }
+
+public s64 days(s64 unixSec) { return floorDiv(unixSec, 86400); }
+
+public s32 year(s64 unixSec) {
+    s32 y = 0; s32 m = 0; s32 d = 0;
+    civilFromDays(days(unixSec), &y, &m, &d);
+    return y;
+}
+public s32 month(s64 unixSec) {
+    s32 y = 0; s32 m = 0; s32 d = 0;
+    civilFromDays(days(unixSec), &y, &m, &d);
+    return m;
+}
+public s32 day(s64 unixSec) {
+    s32 y = 0; s32 m = 0; s32 d = 0;
+    civilFromDays(days(unixSec), &y, &m, &d);
+    return d;
+}
+
+public s32 hour(s64 unixSec) {
+    s64 s = floorMod(unixSec, 86400);
+    return (s32)(s / 3600);
+}
+public s32 minute(s64 unixSec) {
+    s64 s = floorMod(unixSec, 86400);
+    return (s32)((s % 3600) / 60);
+}
+public s32 second(s64 unixSec) {
+    s64 s = floorMod(unixSec, 86400);
+    return (s32)(s % 60);
+}
+
+/* 星期：0=周日、1=周一 … 6=周六（1970-01-01 是周四） */
+public s32 weekday(s64 unixSec) {
+    s64 d = days(unixSec);
+    return (s32)floorMod(d + 4, 7);
+}
+
+/* 当年第几天：1..366 */
+public s32 dayOfYear(s64 unixSec) {
+    s64 d = days(unixSec);
+    s32 y = year(unixSec);
+    return (s32)(d - daysFromCivil(y, 1, 1)) + 1;
+}
+
+/* 构造时间戳：合法返回 Unix 秒，非法（月/日/时分秒越界）返回 -1 */
+public s64 makeTimestamp(s32 y, s32 m, s32 d, s32 hh, s32 mm, s32 ss) {
+    if (m < 1 || m > 12) return -1;
+    if (d < 1 || d > daysInMonth(y, m)) return -1;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return -1;
+    return daysFromCivil(y, m, d) * 86400 + (s64)hh * 3600 + (s64)mm * 60 + (s64)ss;
+}
+
+/* 4 位十进制年份（0..9999）写入 out；位置从 pos 起，返回写后的位置 */
+private s32 putYear(char[] out, s32 pos, s32 y) {
+    if (y < 0 || y > 9999) return -1;
+    out[pos] = (char)(48 + y / 1000);
+    out[pos + 1] = (char)(48 + (y / 100) % 10);
+    out[pos + 2] = (char)(48 + (y / 10) % 10);
+    out[pos + 3] = (char)(48 + y % 10);
+    return pos + 4;
+}
+
+private s32 put2(char[] out, s32 pos, s32 v) {
+    if (v < 0 || v > 99) return -1;
+    out[pos] = (char)(48 + v / 10);
+    out[pos + 1] = (char)(48 + v % 10);
+    return pos + 2;
+}
+
+/* "YYYY-MM-DDTHH:MM:SS"（19 字符；out 至少 19）。返回写入长度，越界返回 -1 */
+public s32 formatIso(s64 unixSec, char[] out) {
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    if (cap < 19) return -1;
+    s32 y = year(unixSec);
+    s32 mo = month(unixSec);
+    s32 d = day(unixSec);
+    if (y < 0 || y > 9999) return -1;
+    s32 pos = 0;
+    pos = putYear(out, pos, y);
+    out[pos] = '-'; pos = pos + 1;
+    pos = put2(out, pos, mo);
+    out[pos] = '-'; pos = pos + 1;
+    pos = put2(out, pos, d);
+    out[pos] = 'T'; pos = pos + 1;
+    pos = put2(out, pos, hour(unixSec));
+    out[pos] = ':'; pos = pos + 1;
+    pos = put2(out, pos, minute(unixSec));
+    out[pos] = ':'; pos = pos + 1;
+    pos = put2(out, pos, second(unixSec));
+    return pos;
+}
+
+/* "YYYY-MM-DD"（10 字符） */
+public s32 formatDate(s64 unixSec, char[] out) {
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    if (cap < 10) return -1;
+    s32 y = year(unixSec);
+    if (y < 0 || y > 9999) return -1;
+    s32 pos = 0;
+    pos = putYear(out, pos, y);
+    out[pos] = '-'; pos = pos + 1;
+    pos = put2(out, pos, month(unixSec));
+    out[pos] = '-'; pos = pos + 1;
+    pos = put2(out, pos, day(unixSec));
+    return pos;
+}
+
+/* "HH:MM:SS"（8 字符） */
+public s32 formatTime(s64 unixSec, char[] out) {
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    if (cap < 8) return -1;
+    s32 pos = 0;
+    pos = put2(out, pos, hour(unixSec));
+    out[pos] = ':'; pos = pos + 1;
+    pos = put2(out, pos, minute(unixSec));
+    out[pos] = ':'; pos = pos + 1;
+    pos = put2(out, pos, second(unixSec));
+    return pos;
+}

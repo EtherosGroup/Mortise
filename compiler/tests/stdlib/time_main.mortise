@@ -1,0 +1,75 @@
+/* mortise.lang.time：日历换算与 UTC 格式化 */
+package demo.time;
+
+import mortise.lang.time::*;
+
+bool prefixEq(char[] got, s32 n, char[] want) {
+    s32 wl = 0;
+    foreach (char c in want) { wl = wl + 1; }
+    if (n != wl) return false;
+    s32 i = 0;
+    while (i < wl) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    /* 纪元 */
+    if (year(0) != 1970 || month(0) != 1 || day(0) != 1) return 1;
+    if (hour(0) != 0 || minute(0) != 0 || second(0) != 0) return 2;
+    if (weekday(0) != 4) return 3;               /* 1970-01-01 是周四 */
+    if (dayOfYear(0) != 1) return 4;
+
+    /* 闰年 */
+    if (!isLeapYear(2000)) return 5;
+    if (isLeapYear(1900)) return 6;
+    if (!isLeapYear(2024)) return 7;
+    if (daysInMonth(2000, 2) != 29) return 8;
+    if (daysInMonth(1900, 2) != 28) return 9;
+
+    /* 闰日时间戳：2000-02-29T00:00:00Z = 951782400 */
+    if (makeTimestamp(2000, 2, 29, 0, 0, 0) != 951782400) return 10;
+    if (year(951782400) != 2000 || month(951782400) != 2 || day(951782400) != 29) return 11;
+    if (weekday(951782400) != 2) return 12;      /* 周二 */
+
+    /* 2020-09-13T12:26:40Z = 1600000000 */
+    s64 ts = 1600000000;
+    if (year(ts) != 2020 || month(ts) != 9 || day(ts) != 13) return 13;
+    if (hour(ts) != 12 || minute(ts) != 26 || second(ts) != 40) return 14;
+    if (weekday(ts) != 0) return 15;             /* 周日 */
+    if (dayOfYear(ts) != 257) return 16;         /* 2020 闰年：31+29+31+30+31+30+31+31+12 */
+
+    /* 负时间戳（1970 之前） */
+    if (year(-86400) != 1969 || month(-86400) != 12 || day(-86400) != 31) return 17;
+    if (hour(-1) != 23 || minute(-1) != 59 || second(-1) != 59) return 18;
+    if (dayStart(-1) != -86400) return 19;
+
+    /* 往返 */
+    s64 t2 = makeTimestamp(2024, 2, 29, 23, 59, 58);
+    if (year(t2) != 2024 || month(t2) != 2 || day(t2) != 29) return 20;
+    if (hour(t2) != 23 || minute(t2) != 59 || second(t2) != 58) return 21;
+
+    /* 非法日期 */
+    if (makeTimestamp(2023, 2, 29, 0, 0, 0) != -1) return 22;
+    if (makeTimestamp(2020, 13, 1, 0, 0, 0) != -1) return 23;
+    if (makeTimestamp(2020, 1, 1, 24, 0, 0) != -1) return 24;
+
+    /* 格式化 */
+    char[] buf = new char[32];
+    s32 n = formatIso(1600000000, buf);
+    if (!prefixEq(buf, n, "2020-09-13T12:26:40")) return 25;
+    n = formatDate(1600000000, buf);
+    if (!prefixEq(buf, n, "2020-09-13")) return 26;
+    n = formatTime(1600000000, buf);
+    if (!prefixEq(buf, n, "12:26:40")) return 27;
+    n = formatIso(0, buf);
+    if (!prefixEq(buf, n, "1970-01-01T00:00:00")) return 28;
+    n = formatIso(-86400, buf);
+    if (!prefixEq(buf, n, "1969-12-31T00:00:00")) return 29;
+
+    /* 缓冲不足 */
+    char[] small = new char[4];
+    if (formatIso(1600000000, small) != -1) return 30;
+    char[] tiny = new char[7];
+    if (formatDate(1600000000, tiny) != -1) return 31;
+    return 0;
+}
