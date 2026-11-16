@@ -1311,6 +1311,23 @@ test-cli: $(BIN)
 	  $(BIN) --obj --nil-check build/nil/lib.mortise -o build/nil/lib.o 2>/dev/null \
 	    && echo "PASS(cli): --nil-check 库单元不发射 __nil_fail（--obj 可构建）" \
 	    || { echo "FAIL(cli): --nil-check 库单元构建失败"; fail=1; }; \
+	# ---- --deps-json 构建选项 / --symbols-json 命名空间索引（第 758 轮） ---- \
+	  mkdir -p build/meta; \
+	  djson=$$($(BIN) --deps-json --no-gc ../examples/stats.mortise 2>/dev/null); \
+	  djson2=$$($(BIN) --deps-json --stdlib ../stdlib/mortise/lang ../examples/stats.mortise 2>/dev/null); \
+	  if echo "$$djson" | grep -q '"gc":false' \
+	     && echo "$$djson2" | grep -q '"gc":true' \
+	     && echo "$$djson2" | grep -q '"stdlib":"../stdlib/mortise/lang"'; then \
+	    echo "PASS(cli): --deps-json 记录 gc 与 stdlib 构建选项"; \
+	  else echo "FAIL(cli): --deps-json 构建选项字段不符"; fail=1; fi; \
+	  sjson=$$($(BIN) --symbols-json ../stdlib/mortise/lang/math.mortise 2>/dev/null); \
+	  printf 'package demo.ns;\nnamespace util;\npublic s32 f() { return 1; }\n' > build/meta/ns.mortise; \
+	  sjson2=$$($(BIN) --symbols-json build/meta/ns.mortise 2>/dev/null); \
+	  if echo "$$sjson" | grep -q '"path":"mortise.lang.math"' \
+	     && echo "$$sjson" | grep -q '"library":true' \
+	     && echo "$$sjson2" | grep -q '"path":"demo.ns.util"'; then \
+	    echo "PASS(cli): --symbols-json 输出命名空间索引（stdlib + 工作区路径）"; \
+	  else echo "FAIL(cli): --symbols-json 命名空间字段不符"; fail=1; fi; \
 	# ---- 实参常量窄化越界（--warnings，第 757 轮） ---- \
 	  mkdir -p build/warn; \
 	  printf 'package wa;\nu8 f(u8 x) { return x; }\ns32 main() { if (f(300) == 44) return 1; return 0; }\n' > build/warn/argnarrow.mortise; \

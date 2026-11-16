@@ -1307,7 +1307,10 @@ int main(int argc, char **argv)
             }
             printf("]}");
         }
-        printf("]}\n");
+        /* 构建选项：工具链据此复现构建（gc 默认开；stdlib 目录若由 --stdlib/自动追加给出） */
+        printf("],\"gc\":%s,\"stdlib\":", gc_functions ? "true" : "false");
+        print_json_string(stdout, stdlib_dir ? stdlib_dir : "");
+        printf("}\n");
     } else if (parse_mode) {
         mc_ast_print(root, 0);
     } else if (symbols_json_mode) {

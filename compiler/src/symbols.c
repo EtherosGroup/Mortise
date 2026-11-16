@@ -376,12 +376,69 @@ char *mc_symbols_json(const struct mc_node *root)
         }
     }
 
+    /* 命名空间索引：每个编译单元声明的 `package.namespace` 路径
+     * 供 LSP / 外部工具做 import 补全与「这份文件属于哪个命名空间」查询（只解析语法即可得到） */
+    struct sbuf nsjson = {0};
+    {
+        struct { int unit; char pkg[512]; char ns[128]; int lib; const char *file; } units[64];
+        int nu = 0;
+        for (const struct mc_node *n = root; n; n = n->next) {
+            int u = n->unit_id;
+            int idx = -1;
+            for (int i = 0; i < nu; i++) if (units[i].unit == u) { idx = i; break; }
+            if (idx < 0) {
+                if (nu >= 64) continue;
+                idx = nu++;
+                units[idx].unit = u;
+                units[idx].pkg[0] = 0;
+                units[idx].ns[0] = 0;
+                units[idx].lib = 0;
+                units[idx].file = n->src_file;
+            }
+            if (n->kind == MCN_PACKAGE) {
+                const struct mc_lexpath *lp = (const struct mc_lexpath *)n;
+                size_t off = 0;
+                for (int i = 0; i < lp->nsegs && off + 2 < sizeof units[idx].pkg; i++)
+                    off += (size_t)snprintf(units[idx].pkg + off, sizeof units[idx].pkg - off,
+                                            "%s%s", i ? "." : "", lp->segs[i]);
+            } else if (n->kind == MCN_NAMESPACE) {
+                const struct mc_ident *id = (const struct mc_ident *)n;
+                if (id->name) snprintf(units[idx].ns, sizeof units[idx].ns, "%s", id->name);
+            } else if (n->kind == MCN_LIBRARY) {
+                const struct mc_lexpath *lp = (const struct mc_lexpath *)n;
+                units[idx].lib = 1;
+                if (lp->nsegs > 0 && lp->segs[0])
+                    snprintf(units[idx].ns, sizeof units[idx].ns, "%s", lp->segs[0]);
+            }
+        }
+        int first = 1;
+        for (int i = 0; i < nu; i++) {
+            if (!units[i].ns[0]) continue;
+            if (!first) sb_put(&nsjson, ",");
+            first = 0;
+            sb_put(&nsjson, "{\"path\":");
+            char path[640];
+            snprintf(path, sizeof path, "%s%s%s", units[i].pkg, units[i].pkg[0] ? "." : "", units[i].ns);
+            sb_json_str(&nsjson, path);
+            sb_put(&nsjson, ",\"library\":");
+            sb_put(&nsjson, units[i].lib ? "true" : "false");
+            if (units[i].file) {
+                sb_put(&nsjson, ",\"file\":");
+                sb_json_str(&nsjson, units[i].file);
+            }
+            sb_put(&nsjson, "}");
+        }
+    }
+
     struct sbuf out = {0};
     sb_put(&out, "{\"format\":\"mortise-symbols/1\",\"files\":[");
     if (c.files.d) sb_put(&out, c.files.d);
+    sb_put(&out, "],\"namespaces\":[");
+    if (nsjson.d) sb_put(&out, nsjson.d);
     sb_put(&out, "],\"symbols\":[");
     if (c.symbols.d) sb_put(&out, c.symbols.d);
     sb_put(&out, "]}\n");
+    free(nsjson.d);
 
     free(c.files.d);
     free(c.symbols.d);
