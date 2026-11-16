@@ -1,0 +1,2 @@
+sema error: line 32 col 11: use of possibly-uninitialized value 'v'
+semantic check failed: 1 error(s)

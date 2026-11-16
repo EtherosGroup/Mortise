@@ -5405,9 +5405,48 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     sema_err(s, n->loc, "too many catch clauses (%d > 64)", ncatch);
             }
             struct mc_try *t = (struct mc_try *)n;
+            /* 确定赋值：try/catch 汇合 —— 落到 try 之后的路径必须都已初始化：
+             * 不终止的 try 体、每个不终止的 catch 体各自都要赋值；`finally` 里的赋值对
+             * 所有路径都生效（finally 总执行） */
+            struct uninit_guard ug;
+            uninit_guard_begin(s->cur, &ug);
+            unsigned char *try_init = ug.n ? (unsigned char *)calloc((size_t)ug.n, 1) : NULL;
             check_stmt(s, t->body);
-            check_stmt_list(s, t->catches);
-            if (t->finally_body) check_stmt(s, t->finally_body);
+            int try_term = stmt_terminates(t->body);
+            for (int k = 0; k < ug.n; k++) try_init[k] = ug.sym[k]->state != VS_UNINIT;
+            int ncatch = 0;
+            for (struct mc_node *cc = t->catches; cc; cc = cc->next) ncatch++;
+            unsigned char *catch_init = (ug.n && ncatch) ? (unsigned char *)calloc((size_t)(ug.n * ncatch), 1) : NULL;
+            unsigned char catch_term[64];
+            int ci = 0;
+            for (struct mc_node *cc = t->catches; cc; cc = cc->next, ci++) {
+                for (int k = 0; k < ug.n; k++) ug.sym[k]->state = VS_UNINIT;   /* 每个 handler 独立分析 */
+                check_stmt(s, cc);
+                if (ci < 64) catch_term[ci] = (unsigned char)(cc->kind == MCN_CATCH &&
+                                                             stmt_terminates(((struct mc_catch *)cc)->body));
+                if (catch_init && ci < 64)
+                    for (int k = 0; k < ug.n; k++)
+                        catch_init[ci * ug.n + k] = (unsigned char)(ug.sym[k]->state != VS_UNINIT);
+            }
+            unsigned char *fin_init = ug.n ? (unsigned char *)calloc((size_t)ug.n, 1) : NULL;
+            if (t->finally_body) {
+                for (int k = 0; k < ug.n; k++) ug.sym[k]->state = VS_UNINIT;
+                check_stmt(s, t->finally_body);
+                for (int k = 0; k < ug.n; k++) fin_init[k] = (unsigned char)(ug.sym[k]->state != VS_UNINIT);
+            }
+            for (int k = 0; k < ug.n; k++) {
+                int any_path = 0, ok = 1;
+                if (!try_term) { any_path = 1; ok = ok && try_init[k]; }
+                for (int cj = 0; cj < ncatch && cj < 64; cj++) {
+                    if (catch_term[cj]) continue;      /* 该 handler 不落地 ⇒ 不参与汇合 */
+                    any_path = 1;
+                    ok = ok && catch_init && catch_init[cj * ug.n + k];
+                }
+                if (fin_init[k]) { any_path = 1; ok = 1; }
+                ug.sym[k]->state = (any_path && ok) ? VS_ALIVE : VS_UNINIT;
+            }
+            free(try_init); free(catch_init); free(fin_init);
+            uninit_guard_end(&ug);
             /* --warnings：前面的 catch 已覆盖的类型（含 catch(...) 之后的所有 catch） */
             if (g_warnings && t->catches) {
                 struct mc_type *ct[64];
