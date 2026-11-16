@@ -1273,6 +1273,12 @@ test-cli: $(BIN)
 	  chmod +x build/fin_override.elf 2>/dev/null; ./build/fin_override.elf 2>build/fin_override.err; gotfo=$$?; \
 	  [ "$$gotfo" = "0" ] && { [ -s build/fin_override.err ] && { echo "FAIL(cli): finally 覆写异常仍有泄漏/错误输出"; fail=1; } || echo "PASS(cli): finally 覆写异常对象释放（--check-leaks exit 0）"; }; \
 	  [ "$$gotfo" = "0" ] || { echo "FAIL(cli): finally 覆写用例 exit $$gotfo"; fail=1; }; \
+	  $(BIN) --elf --check-leaks tests/codegen/catch_rethrow.mortise -o build/catch_rethrow.elf 2>/dev/null \
+	    || { echo "FAIL(cli): catch_rethrow 构建失败"; fail=1; }; \
+	  chmod +x build/catch_rethrow.elf 2>/dev/null; ./build/catch_rethrow.elf 2>build/catch_rethrow.err; gotcr=$$?; \
+	  { [ "$$gotcr" = "0" ] && [ ! -s build/catch_rethrow.err ]; } \
+	    && echo "PASS(cli): catch 变量重抛的所有权移出无泄漏（--check-leaks exit 0）" \
+	    || { echo "FAIL(cli): catch 变量重抛 exit $$gotcr / 有泄漏"; fail=1; }; \
 	# ---- 分配失败报源码行号（第 672 轮） ---- \
 	# ---- 分配失败报源码行号（第 672 轮） ---- \
 	  printf 'package app;\ns32 main() { s32 n = 1000000; s32[] a = new s32[n]; a[0] = 1; return a[0]; }\n' > build/rterr/oom.mortise; \

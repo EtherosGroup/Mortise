@@ -4963,6 +4963,9 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     struct mc_sym *sym = new_sym(SYM_VAR, c->var);
                     sym->type = c->type;
                     sym->decl_loc = c->base.loc;
+                    /* docs/04 §4.7：`catch (<类> v)` 按值接收异常对象并**拥有**它 ⇒ 声明为拥有变量，
+                     * 于是 `throw v;`（重抛）是合法的所有权移出（码生同步清槽），作用域退出时也会释放 */
+                    sym->owns = is_owning_type(s, c->type);
                     add_sym(s->cur, sym);
                 }
             }
