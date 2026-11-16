@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1465 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1466 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -478,7 +478,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-determinism` | 同一命令行两次编译逐字节一致 + 换环境变量一致 + 输出无绝对路径/时间戳/指针 |
 | `test-diagnostics` | 每条 `sema/parse/lex` 诊断都带 `line ≥1 col ≥0` |
 | `test-docs` | `docs/*.md` 的示例块实测（两条路径，退出码必须一致） |
-| `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字） |
+| `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字）+ 标准库 API 文档核对（`docs/tools/check-stdlib-api.mjs`：每个 `public class`/顶层函数必须出现在 docs/08，库文件与类名必须出现在 `stdlib/README.md`） |
 
 不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其

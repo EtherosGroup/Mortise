@@ -17,7 +17,7 @@
 | `mortise/lang/sort.mortise` | 排序/查找：`sortInts` / `sort64` / `sortChars` / `sortF64` / `sortF32`、`binarySearch*`（s32/s64/char/f64）、`isSorted*`、`min*` / `max*` |
 | `mortise/lang/list.mortise` | `IntList` / `Int64List` / `FloatList`（标量）+ 泛型 `List<T>`（`push`/`pop`/`get`/`set`/`insertAt`/`removeAt`/`indexOf`/`reverse`/`clear`/`reserve`/`pushGrow`） |
 | `mortise/lang/os.mortise` | 宿主进程/时间：`getpid` / `now` / `nowMs` / `sleep`；argv：`argsCount` / `argAt` / `argEquals` / `hasArg` |
-| `mortise/lang/stack.mortise` | `Stack<T>`：`push` / `pop` / `peek` / `reserve` / `pushGrow` |
+| `mortise/lang/stack.mortise` | `Stack<T>`：`push` / `pop` / `reserve` / `pushGrow`（无 `peek`：泛型值返回会移出元素，需要时先 `pop` 再 `push` 回去） |
 | `mortise/lang/queue.mortise` | `Queue<T>`：环形 FIFO，`push` / `pop` / `reserve` / `pushGrow` |
 | `mortise/lang/deque.mortise` | `Deque<T>`：双端队列，`pushBack` / `pushFront` / `popFront` / `popBack` + grow 变体 |
 | `mortise/lang/set.mortise` | `Set<T>`：线性查找集合，`add` / `reserve` / `addGrow` / `sort` |

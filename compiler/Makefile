@@ -98,8 +98,9 @@ test-doc-sync: $(BIN)
 	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(doc-sync): 没有 python3"; exit 0; fi; \
 	  out=$$(python3 tests/tools/check-doc-sync.py); rc=$$?; \
 	  echo "$$out" | tail -3; \
-	  [ $$rc = 0 ] && echo "PASS(doc-sync): README/文档与源码、构建、基线一致" \
-	    || { echo "$$out" | head -20; echo "FAIL(doc-sync): 文档漂移（见上）"; exit 1; }
+	  [ $$rc = 0 ] || { echo "$$out" | head -20; echo "FAIL(doc-sync): 文档漂移（见上）"; exit 1; }; \
+	  echo "PASS(doc-sync): README/文档与源码、构建、基线一致"; \
+	  node ../docs/tools/check-stdlib-api.mjs || exit 1
 
 # ---- 两条后端路径的指令级等价（tests/tools/check-codegen-parity.py，约 4 秒）----
 # 归一化后逐条比较反汇编：`--elf`（内置汇编器）vs `--emit`+gcc+ld（GNU as）。
