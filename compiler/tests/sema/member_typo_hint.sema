@@ -1,0 +1,4 @@
+sema error: line 10 col 12: class 'Widget' has no member 'szie' (did you mean 'size'?)
+sema error: line 11 col 12: class 'Widget' has no method 'are' (did you mean 'area'?)
+sema error: line 12 col 12: class 'Widget' has no member 'cuont' (did you mean 'count'?)
+semantic check failed: 3 error(s)

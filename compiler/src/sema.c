@@ -1658,6 +1658,33 @@ static const char *typo_hint(struct mc_sema *s, const char *name)
     return buf;
 }
 
+/* 成员名拼写建议（沿父类链，编辑距离 ≤2） */
+static const char *member_typo_hint(struct mc_sema *s, struct mc_class *cls, const char *name)
+{
+    static char buf[256];
+    if (!cls || !name || strlen(name) < 3) return "";
+    /* `setX` 是注解/`final` 字段的**生成 setter**：用户写 `setY` 的真实原因是 Y 只读，
+     * 建议到另一个字段的 setter 会误导 ⇒ 这一家族不给拼写建议 */
+    if (strncmp(name, "set", 3) == 0) return "";
+    const char *best = NULL;
+    int bestd = 3;
+    for (struct mc_class *c = cls; c; c = class_parent(s, c)) {
+        for (const struct mc_node *m = c->members; m; m = m->next) {
+            const char *mn = NULL;
+            if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_CONSTRUCTOR)
+                mn = ((const struct mc_member *)m)->name;
+            else if (m->kind == MCN_ENUM_CONST)
+                mn = ((const struct mc_enum_const *)m)->name;
+            if (!mn || strcmp(mn, name) == 0) continue;
+            int d = edit_distance_capped(name, mn, 2);
+            if (d < bestd) { bestd = d; best = mn; }
+        }
+    }
+    if (!best || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '%s'?)", best);
+    return buf;
+}
+
 /* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用；
  * 都不是 → 若存在近似拼写的可见名字，给出拼写建议 */
 static const char *name_hint(struct mc_sema *s, const char *name)
@@ -2937,8 +2964,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             if (!mb) {
                 if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
                                      m->name, cls->name, member_vis_hint(s, cls, m->name));
-                else sema_err(s, n->loc, "class '%s' has no member '%s'%s", cls->name, m->name,
-                              parent_ambiguity_hint(cls));
+                else sema_err(s, n->loc, "class '%s' has no member '%s'%s%s", cls->name, m->name,
+                              parent_ambiguity_hint(cls), member_typo_hint(s, cls, m->name));
                 return NULL;
             }
             { char path[256];                                       /* 重新赋值该字段 = 重新初始化 */
@@ -3527,8 +3554,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 sema_err(s, fn->loc, "method '%s' of class '%s' is not accessible from this file%s",
                          m->name, cls->name, member_vis_hint(s, cls, m->name));
             else
-                sema_err(s, fn->loc, "class '%s' has no method '%s'%s", cls->name, m->name,
-                         parent_ambiguity_hint(cls));
+                sema_err(s, fn->loc, "class '%s' has no method '%s'%s%s", cls->name, m->name,
+                         parent_ambiguity_hint(cls), member_typo_hint(s, cls, m->name));
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
@@ -4153,8 +4180,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!mb) {
                 if (hidden) sema_err(s, n->loc, "member '%s' of class '%s' is not accessible from this file%s",
                                      m->name, cls->name, member_vis_hint(s, cls, m->name));
-                else sema_err(s, n->loc, "class '%s' has no member '%s'%s", cls->name, m->name,
-                              parent_ambiguity_hint(cls));
+                else sema_err(s, n->loc, "class '%s' has no member '%s'%s%s", cls->name, m->name,
+                              parent_ambiguity_hint(cls), member_typo_hint(s, cls, m->name));
                 return NULL;
             }
             check_place_read(s, n, n->loc);   /* 该字段已被 move 出 → 报错 */
