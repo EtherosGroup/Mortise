@@ -668,6 +668,8 @@ async function documentRefsFor(uri) {
             extraArgs: compilerArgs,
             extraInputs,
         });
+        if (!result.ok)
+            log("refs-json 未成功：", (result.stderr || result.error || "unknown").toString().trim().split("\n")[0]);
         const refs = result.ok ? result.refs : [];
         const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
         refsCache.set(uri, { text: doc.text, refs, calls });

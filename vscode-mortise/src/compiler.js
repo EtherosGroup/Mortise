@@ -18,7 +18,10 @@ const { basename, delimiter, dirname, extname, join } = require("node:path");
 
 const BINARY_NAME = process.platform === "win32" ? "mortisec.exe" : "mortisec";
 const DEFAULT_TIMEOUT = 10000;
-const DEFAULT_MAX_BUFFER = 1024 * 1024;
+/* refs-json 会带上「当前文档 + 工作区 + 随附 stdlib」全部引用的位置；随 stdlib 增长，
+ * 1 MiB 已不够（实测 `stdout maxBuffer length exceeded` 会让 hover/调用层级
+ * 静默失效）—— 放宽到 8 MiB */
+const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
 
 const RE_LEX = /^lex error: line (\d+) col (\d+): (.*)$/;
 const RE_PARSE = /^(.+?): parse error: (.*?) \(line (\d+) col (\d+)\)\s*$/;
