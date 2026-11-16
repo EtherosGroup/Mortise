@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1507 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1508 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -462,6 +462,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
 | `test-gc` | **死代码消除**回归：每个码生夹具都用 `--elf --gc` 编译并运行，退出码必须与 `.exit` 一致（371 个） |
+| `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount`/`grep` `--stdlib` ≤ 220 KB、`jsoncfg` ≤ 240 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
 | `test-stdlib` | 标准库消费（`stdlib/mortise/lang/*` 由 import 自动发现） |

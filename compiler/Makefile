@@ -91,7 +91,12 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-examples test-stdlib-warnings test-gc test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-stdlib test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+
+# ---- 产物体积预算（tests/tools/check-size.py）：防止码生/标准库改动让产物意外膨胀 ----
+# 阈值留 ~2× 余量；失败只说明「显著变大」，需人工确认原因（实测基线见脚本注释）。
+test-size: $(BIN)
+	@python3 tests/tools/check-size.py
 
 # ---- `--gc` 全量回归：每个码生夹具在死代码消除下仍编译成功且行为一致（第 732 轮）----
 test-gc: $(BIN)
