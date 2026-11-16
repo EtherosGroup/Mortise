@@ -155,10 +155,12 @@ struct mc_sema {
 };
 
 /* ---------- 语义引用收集（`--refs-json`） ---------- */
-static int g_collect_refs = 0;
+static int g_collect_refs = 0;   /* --refs-json：记录引用位置 */
+static int g_collect_calls = 0;  /* --gc：只记录调用边（不建 refs 数组，省时间/内存） */
 static struct mc_ref *g_refs = NULL;
 
 void mc_sema_set_refs(int on) { g_collect_refs = on; }
+void mc_sema_set_calls(int on) { g_collect_calls = on; }
 const struct mc_ref *mc_sema_refs(void) { return g_refs; }
 
 void mc_sema_free_refs(void)
@@ -228,7 +230,7 @@ void mc_sema_free_calls(void)
 static void sema_add_call(struct mc_sema *s, const char *callee_name, mc_src_loc callee_loc,
                           const char *callee_file, const char *kind, mc_src_loc call_loc)
 {
-    if (!g_collect_refs || !g_cur_fn_name || !callee_name || !*callee_name || call_loc.line == 0) return;
+    if (!(g_collect_refs || g_collect_calls) || !g_cur_fn_name || !callee_name || !*callee_name || call_loc.line == 0) return;
     for (struct mc_call_edge *e = g_call_edges; e; e = e->next)
         if (e->call_loc.line == call_loc.line && e->call_loc.col == call_loc.col &&
             e->callee_name && strcmp(e->callee_name, callee_name) == 0) return;
@@ -6868,7 +6870,8 @@ static void warn_unused_type_params(struct mc_sema *s, const struct mc_node *roo
 /* ---------- 入口 ---------- */
 int mc_sema_check(const struct mc_node *root)
 {
-    if (g_collect_refs) { mc_sema_free_refs(); mc_sema_free_calls(); }
+    if (g_collect_refs) mc_sema_free_refs();
+    if (g_collect_refs || g_collect_calls) mc_sema_free_calls();
     g_warn_count = 0;
     struct mc_sema s = {0};
     s.root = root;

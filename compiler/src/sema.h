@@ -28,6 +28,8 @@ void mc_sema_free_calls(void);
 
 /* 语义引用收集（`--refs-json`）：关闭时零开销；开启后记录解析成功的标识符出现位置 → 声明位置 */
 void mc_sema_set_refs(int on);
+/* 只收集**调用边**（`--gc` 的可达性数据源）：不建引用位置表，比 set_refs 轻 */
+void mc_sema_set_calls(int on);
 const struct mc_ref *mc_sema_refs(void);
 void mc_sema_free_refs(void);
 int mc_sema_check(const struct mc_node *root);

@@ -1294,7 +1294,7 @@ int main(int argc, char **argv)
         else printf("semantic check passed\n");
     } else if (emit_mode || elf_mode || obj_mode || shared_mode) {
         mc_sema_set_warnings(warnings);
-        if (gc_functions) mc_sema_set_refs(1);   /* 调用边：--gc 的可达性数据源 */
+        if (gc_functions) mc_sema_set_calls(1);   /* 只收集调用边（--gc 用，比 refs 轻） */
         int errs = mc_sema_check(root);
         if (warnings_as_errors && mc_sema_warning_count() > 0) {
             fprintf(stderr, "%d warning(s) treated as errors\n", mc_sema_warning_count());
