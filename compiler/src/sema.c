@@ -5112,9 +5112,14 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             if (ct && !is_bool_type(ct)) sema_err(s, w->cond->loc, "while condition must be bool");
             struct loop_move_guard *guard = (struct loop_move_guard *)calloc(1, sizeof *guard);
             if (guard) loop_guard_snapshot(s, guard);
+            /* 循环体可能一次都不执行 ⇒ 体内的赋值不保证发生（确定赋值分析） */
+            struct uninit_guard ug;
+            uninit_guard_begin(s->cur, &ug);
             s->in_loop++;
             check_stmt(s, w->body);
             s->in_loop--;
+            for (int k = 0; k < ug.n; k++) ug.sym[k]->state = VS_UNINIT;
+            uninit_guard_end(&ug);
             if (guard) { loop_guard_check(s, guard, n->loc, "while"); free(guard); }
             break;
         }
@@ -5138,9 +5143,14 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             if (f->step) check_expr(s, f->step);
             struct loop_move_guard *guard = (struct loop_move_guard *)calloc(1, sizeof *guard);
             if (guard) loop_guard_snapshot(s, guard);
+            /* 初始化式**总会执行**（快照在它之后）；循环体/步进可能不执行 ⇒ 不计为确定赋值 */
+            struct uninit_guard ug;
+            uninit_guard_begin(s->cur, &ug);
             s->in_loop++;
             check_stmt(s, f->body);
             s->in_loop--;
+            for (int k = 0; k < ug.n; k++) ug.sym[k]->state = VS_UNINIT;
+            uninit_guard_end(&ug);
             if (guard) { loop_guard_check(s, guard, n->loc, "for"); free(guard); }
             scope_leave(s, &forscope);
             break;
@@ -5198,9 +5208,13 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 guard->drop_last_if_name = f->var && f->var->kind == MCN_VAR_DECL
                                          ? ((struct mc_vardecl *)f->var)->name : NULL;
             }
+            struct uninit_guard ug;
+            uninit_guard_begin(s->cur, &ug);
             s->in_loop++;
             check_stmt(s, f->body);
             s->in_loop--;
+            for (int k = 0; k < ug.n; k++) ug.sym[k]->state = VS_UNINIT;
+            uninit_guard_end(&ug);
             if (guard) { loop_guard_check(s, guard, n->loc, "foreach"); free(guard); }
             scope_leave(s, &fescope);
             break;
