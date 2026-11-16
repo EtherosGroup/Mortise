@@ -2984,6 +2984,64 @@ static int type_param_ref(struct mc_sema *s, const struct mc_type *t)
     return 0;
 }
 
+/* 整数类型的取值范围（常量初值/赋值/返回值的越界检查）
+ * 只覆盖可精确表示的宽度；64 位类型不在此列（字面量本身就是 long long） */
+static int int_type_bounds(const char *name, long long *lo, long long *hi)
+{
+    if (!name) return 0;
+    struct { const char *n; long long lo, hi; } t[] = {
+        {"u8", 0, 255}, {"s8", -128, 127},
+        {"u16", 0, 65535}, {"s16", -32768, 32767},
+        {"u32", 0, 4294967295LL}, {"s32", -2147483648LL, 2147483647LL},
+        {"char", 0, 255},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (strcmp(t[i].n, name) == 0) { *lo = t[i].lo; *hi = t[i].hi; return 1; }
+    return 0;
+}
+
+/* 隐式转换的常量越界：`u8 b = 300;` / `s32 x = 2147483648;` 此前静默按模截断
+ * （运行期得到 44 / -2147483648）。显式转换 `(u8)300` 仍允许（有意截断） */
+/* 只认「字面量 + 一元正负号」形式：折叠后的复杂常量里可能含未定义运算
+ * （如 `1 << (0-1)`、`INT_MIN / -1`），对它们的越界判定会与既有诊断重复 */
+static int const_literal_int(struct mc_node *n, long long *out)
+{
+    if (!n) return 0;
+    if (n->kind == MCN_INT_LIT) { *out = ((struct mc_int_lit *)n)->value; return 1; }
+    if (n->kind == MCN_CHAR_LIT) {
+        const char *t = ((struct mc_ident *)n)->name;
+        if (!t || !t[0]) return 0;
+        if (t[1] == '\\' && t[2]) {
+            char e = t[2];
+            *out = (e == 'n') ? '\n' : (e == 't') ? '\t' : (e == 'r') ? '\r' : (e == '0') ? 0 : e;
+        } else *out = (unsigned char)t[1];
+        return 1;
+    }
+    if (n->kind == MCN_UNARY) {
+        struct mc_unary *u = (struct mc_unary *)n;
+        long long v = 0;
+        if (u->op == OP_MINUS && const_literal_int(u->operand, &v)) { *out = -v; return 1; }
+        if (u->op == OP_PLUS && const_literal_int(u->operand, &v)) { *out = v; return 1; }
+    }
+    return 0;
+}
+
+static void check_const_fits(struct mc_sema *s, const struct mc_type *dst,
+                             struct mc_node *rhs, const char *what)
+{
+    if (!dst || !rhs) return;
+    if (dst->tkind != MT_PRIMARY) return;
+    long long lo = 0, hi = 0;
+    if (!int_type_bounds(dst->name, &lo, &hi)) return;
+    long long v = 0;
+    if (!const_literal_int(rhs, &v)) return;
+    if (v < lo || v > hi)
+        sema_warn(s, rhs->loc,
+                  "%s: constant %lld does not fit in '%s' (range %lld..%lld); "
+                  "the value is truncated to the low bits (规范未定义，实现行为)",
+                  what, v, dst->name, lo, hi);
+}
+
 static void resolve_type(struct mc_sema *s, struct mc_type *t)
 {
     if (!t) return;
@@ -3955,6 +4013,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 else
                     sema_err(s, n->loc, "assignment type mismatch: cannot assign '%s' to '%s'",
                              type_str(r), type_str(l));
+            } else if (a->op == OP_ASSIGN) {
+                check_const_fits(s, l, a->r, "assignment");
             }
             /* 右侧为所有权类型的 place → 所有权移出；目标必须由「交出所有权」的来源赋值 */
             if (is_owning_type(s, r)) {
@@ -4538,6 +4598,8 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     sema_err(s, v->base.loc, "variable '%s' initializer type mismatch: expected '%s', got '%s'%s",
                              v->name, type_str(init_target), type_str(it),
                              type_identity_hint(init_target, it));
+                else if (it)
+                    check_const_fits(s, init_target, v->init, "variable initializer");
                 /* 借用：引用类型变量初始化自另一变量 */
                 if (v->type->tkind == MT_REF && v->init->kind == MCN_IDENT) {
                     struct mc_ident *id = (struct mc_ident *)v->init;
@@ -4785,6 +4847,8 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     else if (vt && !type_compatible(s, s->cur_ret, vt))
                         sema_err(s, r->base.loc, "return type mismatch: expected '%s', got '%s'",
                                  type_str(s->cur_ret), type_str(vt));
+                    else if (vt)
+                        check_const_fits(s, s->cur_ret, r->value, "return value");
                 }
                 /* 禁止跨函数返回定长栈数组：其存储在被调用方栈帧里，返回后即悬空 */
                 if (s->cur_ret && s->cur_ret->tkind == MT_ARRAY &&
