@@ -107,6 +107,20 @@ test-examples: $(BIN)
 	  ./build/examples/wordcount.elf >/dev/null 2>&1; got2=$$?; \
 	  [ "$$got2" = "2" ] && echo "PASS(examples): wordcount 缺参数打印用法并 exit 2" \
 	    || { echo "FAIL(examples): wordcount 缺参数 exit $$got2（期望 2）"; fail=1; }; \
+	  printf 'alpha\nbeta\ngamma\nbeta2\n' > build/examples/grep.txt; \
+	  $(BIN) --elf ../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/strings.mortise \
+	         ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise \
+	         ../examples/grep.mortise -o build/examples/grep.elf \
+	    || { echo "FAIL(examples): grep 构建失败"; fail=1; }; \
+	  chmod +x build/examples/grep.elf 2>/dev/null; \
+	  printf 'beta\nbeta2\n' > build/examples/grep.expected; \
+	  ./build/examples/grep.elf beta build/examples/grep.txt > build/examples/grep.out 2>&1; ggot=$$?; \
+	  if [ "$$ggot" = "0" ] && diff -q build/examples/grep.expected build/examples/grep.out >/dev/null 2>&1; then echo "PASS(examples): grep 逐行匹配子串"; \
+	  else echo "FAIL(examples): grep exit $$ggot / 输出不符"; fail=1; fi; \
+	  ./build/examples/grep.elf beta build/examples/grep.txt >/dev/null 2>&1; \
+	  ./build/examples/grep.elf zzz build/examples/grep.txt >/dev/null 2>&1; gmiss=$$?; \
+	  [ "$$gmiss" = "1" ] && echo "PASS(examples): grep 未命中 exit 1" \
+	    || { echo "FAIL(examples): grep 未命中 exit $$gmiss（期望 1）"; fail=1; }; \
 	  exit $$fail
 
 # ---- 文档漂移检查（tests/tools/check-doc-sync.py）：README 的 target 清单/CLI 选项/基线数字 ----
