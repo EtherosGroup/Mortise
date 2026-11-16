@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRCS = ("main", "lexer", "ast", "parser", "sema", "codegen", "elf", "lib")
+SRCS = ("main", "lexer", "ast", "parser", "sema", "codegen", "elf", "lib", "symbols")
 COV = os.path.join(ROOT, "build", "mortisec-cov")
 WORK = "/tmp/mortise-cov"
 
@@ -46,9 +46,11 @@ def sweep_calls():
     扫描集从语料 glob 派生（新增夹具自动纳入），仍然不需要手维护"该跑哪些模式"的清单
     """
     calls = []
-    modes = ("--check", "--emit", "--parse", "--elf", "--obj", "--shared")
+    modes = ("--check", "--emit", "--parse", "--elf", "--obj", "--shared",
+             "--symbols-json", "--refs-json", "--tokens-json", "--deps-json")
     for f in sorted(glob.glob(os.path.join(ROOT, "tests", "**", "*.mortise"), recursive=True)):
         calls.append([COV, f])                       # 裸 `<file>`：token 流
+        calls.append([COV, "--check", "--warnings", f])   # 警告路径（未使用/遮蔽/可达性等）
         for m in modes:
             if m == "--elf":
                 calls.append([COV, m, f, "-o", os.path.join(WORK, "s.elf")])
