@@ -1,0 +1,4 @@
+sema error: line 6 col 19: unknown type 'WIdget' (did you mean 'Widget'?)
+sema error: line 8 col 12: undefined function 'helpr' (did you mean 'helper'?)
+sema error: line 9 col 12: undefined identifier 'coun' (did you mean 'count'?)
+semantic check failed: 3 error(s)

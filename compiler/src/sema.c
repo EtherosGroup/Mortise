@@ -1609,12 +1609,64 @@ static const char *scope_hint(struct mc_sema *s, const char *name)
     return "";
 }
 
-/* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用 */
+/* 编辑距离（截断到 limit 以上直接返回 limit+1，省 DP） */
+static int edit_distance_capped(const char *a, const char *b, int limit)
+{
+    int la = a ? (int)strlen(a) : 0, lb = b ? (int)strlen(b) : 0;
+    if (la > 96 || lb > 96) return limit + 1;
+    if (abs(la - lb) > limit) return limit + 1;
+    int prev[100], cur[100];
+    for (int j = 0; j <= lb; j++) prev[j] = j;
+    for (int i = 1; i <= la; i++) {
+        cur[0] = i;
+        int row_min = cur[0];
+        for (int j = 1; j <= lb; j++) {
+            int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            int v = prev[j - 1] + cost;
+            if (prev[j] + 1 < v) v = prev[j] + 1;
+            if (cur[j - 1] + 1 < v) v = cur[j - 1] + 1;
+            cur[j] = v;
+            if (v < row_min) row_min = v;
+        }
+        if (row_min > limit) return limit + 1;
+        for (int j = 0; j <= lb; j++) prev[j] = cur[j];
+    }
+    return prev[lb];
+}
+
+/* 未解析到名字时若存在**近似拼写**的可见名字，给出建议（编辑距离 ≤2） */
+static const char *typo_hint(struct mc_sema *s, const char *name)
+{
+    static char buf[256];
+    if (!name || !*name || strlen(name) < 3) return "";
+    const char *best = NULL;
+    int bestd = 3;
+    for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next) {
+        if (!y->name || strcmp(y->name, name) == 0) continue;
+        if (!sym_visible_from(s, y, s->uctx)) continue;
+        int d = edit_distance_capped(name, y->name, 2);
+        if (d < bestd) { bestd = d; best = y->name; }
+    }
+    for (struct mc_scope *sc = s->cur; sc; sc = sc->parent)
+        for (struct mc_sym *y = sc->syms; y; y = y->next) {
+            if (!y->name || strcmp(y->name, name) == 0) continue;
+            int d = edit_distance_capped(name, y->name, 2);
+            if (d < bestd) { bestd = d; best = y->name; }
+        }
+    if (!best || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '%s'?)", best);
+    return buf;
+}
+
+/* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用；
+ * 都不是 → 若存在近似拼写的可见名字，给出拼写建议 */
 static const char *name_hint(struct mc_sema *s, const char *name)
 {
     const char *h = vis_hint(s, name);
     if (h && *h) return h;
-    return scope_hint(s, name);
+    h = scope_hint(s, name);
+    if (h && *h) return h;
+    return typo_hint(s, name);
 }
 
 /* 顶层声明登记命名空间身份 + 发射符号名（collect_top 用） */

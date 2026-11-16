@@ -1,0 +1,11 @@
+/* 未定义名字的拼写建议（编辑距离 ≤2，只在没有可见性/导入提示时给出） */
+class Widget { public s32 v; }
+s32 helper(s32 a) { return a; }
+
+s32 main() {
+    Widget w = new WIdget();
+    s32 count = 1;
+    s32 x = helpr(1);
+    s32 y = coun + 1;
+    return w.v + x + y + count;
+}
