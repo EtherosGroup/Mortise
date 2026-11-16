@@ -10,7 +10,7 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 | 悬停 | 42 个关键字 + 2 个上下文关键字（`finally`、`in`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
 | 补全 | 同上三类，带与悬停相同的说明；`import <路径>` 语境下补全**命名空间路径**（标准库 23 个 `mortise.lang.*` + 工作区 `package.namespace`，按前缀过滤、5 秒缓存） |
 | 代码片段 | 27 条当前语法片段：类、泛型、复制类型、接口、抽象类、枚举、注解、控制流、转换、构造函数 / 析构函数、导入等，输入前缀后从补全列表展开 |
-| 行内提示 | 可选：在每个关键字后就地显示中文名（默认关） |
+| 行内提示 | 可选：关键字后就地显示中文名；调用点实参前显示**形参名**（`mortise.inlayHints.parameterNames`，默认关；签名来自 `--symbols-json`） |
 
 ## 支持的文件
 
@@ -39,7 +39,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 悬停 | `textDocument/hover`：关键字/上下文关键字/基础类型返回规范信息；声明级符号返回签名/容器/声明位置；**局部变量/形参/字段用法**用 `--refs-json` 的静态类型显示「变量 + 类型」；**泛型类型参数**显示「类型参数」；编译器内建命名空间函数（`memory::alloc` / `sys::write` 等）显示签名与说明 |
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤；**成员补全** `recv.` / `this.`，接收者支持标识符链与下标（`a.b.` / `arr[i].` / `a.b[0].`；接收者类型来自 `--refs-json`，成员来自 `--symbols-json`，含父类一层；`.` 已注册为触发字符）；**命名空间内建补全** `memory::` / `sys::`（只列该命名空间的函数）；**`import` 命名空间路径**（stdlib 动态扫描 + 工作区 `package.namespace`，kind=Module） |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表 + `--refs-json` 引用种类，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符；泛型类型参数使用处标为 `type` |
-| 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（与 VS Code 扩展同款；通过 `initializationOptions.inlayHints.keywordNames` 开启，默认关） |
+| 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（`initializationOptions.inlayHints.keywordNames`）；调用点实参前显示**形参名**（`inlayHints.parameterNames`，签名来自 `--symbols-json`；与 VS Code 扩展同款，均默认关） |
 | 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式折行**（`formatting.lineWidth`）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
 | 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |
 | 签名帮助 | `textDocument/signatureHelp`：在调用括号内显示被调方签名与当前参数序号（函数/方法名解析不到的跨文件符号走工作区索引） |
@@ -68,13 +68,14 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
   "args": ["--lib", "build/mylib.lib"],
   "libdirs": ["/path/to/private-libs"],
   "syslibdirs": ["/sys/lib"],
-  "inlayHints": { "keywordNames": true }
+  "inlayHints": { "keywordNames": true, "parameterNames": true }
 }
 ```
 
 - `args`：原样追加给每次 `mortisec check`（库/开关等）；
 - `libdirs` / `syslibdirs`：追加 `--libdir` / `--syslibdir`（import 解析、元数据加载走编译器；系统库目录里的 `.o`/`.lib` 可直接被 import）；
 - `inlayHints.keywordNames`：关键字后的中文名行内提示（默认关）；
+- `inlayHints.parameterNames`：调用点实参前的形参名行内提示（默认关；文档需能被编译器解析出符号）；
 - `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行、**长二元表达式**在运算符前折行（续行缩进 +1）；默认 0 = 不折行；含行注释的行不拆。
 
 **运行时配置**：客户端发送 `workspace/didChangeConfiguration`（`settings` 放在 `mortise` 对象下或直接放根对象）可更新
@@ -157,6 +158,7 @@ node tools/check-lsp.mjs
 | `mortise.compiler.path` | `""` | `mortisec` 可执行文件路径；留空则依次查找 PATH 与 `<工作区>/compiler/build/mortisec` |
 | `mortise.compiler.args` | `[]` | 传给 `mortisec` 的额外参数（如 `--lib build/mylib.lib`） |
 | `mortise.inlayHints.keywordNames` | `false` | 在每个关键字后就地显示中文名（行内提示） |
+| `mortise.inlayHints.parameterNames` | `false` | 在调用点每个实参前显示形参名（行内提示；需要能找到编译器） |
 
 ## 诊断
 

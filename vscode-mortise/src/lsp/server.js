@@ -25,6 +25,7 @@ const { fileURLToPath, pathToFileURL } = require("node:url");
 
 const { encodeMessage, createMessageReader } = require("./protocol");
 const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf } = require("../keywords");
+const { parameterHints } = require("../inlay");
 const { formatIndentation } = require("./format");
 const { lintText, blankOutLiterals } = require("../lint");
 const compilerApi = require("../compiler");
@@ -86,6 +87,7 @@ let compilerArgs = [];
 let workspaceFolders = [];
 let initOptions = {};
 let inlayKeywordNames = false;   /* initializationOptions.inlayHints.keywordNames */
+let inlayParamNames = false;     /* initializationOptions.inlayHints.parameterNames */
 let baseArgs = [];               /* initializationOptions.args 的原始值（配置变更时重建） */
 let initLibdirs = [];
 let initSyslibdirs = [];
@@ -1123,29 +1125,56 @@ function builtinOfQualified(ns, name) {
     return entry ? { ns, name, entry } : null;
 }
 
-/* 行内提示：关键字后面显示中文名（initializationOptions.inlayHints.keywordNames 开启） */
+/* 行内提示：
+ *  - keywordNames（initializationOptions.inlayHints.keywordNames）：关键字后显示中文名；
+ *  - parameterNames（inlayHints.parameterNames）：调用点每个实参前显示「形参名:」 */
 async function handleInlayHint(id, params) {
-    if (!inlayKeywordNames) return respond(id, []);
+    if (!inlayKeywordNames && !inlayParamNames) return respond(id, []);
     const uri = params?.textDocument?.uri;
-    const tokens = await documentTokensFor(uri);
-    if (!tokens) return respond(id, []);
     const range = params?.range;
     const hints = [];
-    for (const t of tokens) {
-        if (String(t.kind) !== "keyword") continue;
-        const entry = keywordOf(String(t.text ?? ""));
-        if (!entry) continue;
-        const line = Number(t.line) || 0;
-        const col = Number(t.col) || 0;
-        if (range) {
-            if (line < Number(range.start?.line ?? 0) || line > Number(range.end?.line ?? line)) continue;
+    const inRange = (line) => {
+        if (!range) return true;
+        return line >= Number(range.start?.line ?? 0) && line <= Number(range.end?.line ?? line);
+    };
+    if (inlayKeywordNames) {
+        const tokens = await documentTokensFor(uri);
+        for (const t of tokens ?? []) {
+            if (String(t.kind) !== "keyword") continue;
+            const entry = keywordOf(String(t.text ?? ""));
+            if (!entry) continue;
+            const line = Number(t.line) || 0;
+            if (!inRange(line)) continue;
+            hints.push({
+                position: { line, character: (Number(t.col) || 0) + String(t.text ?? "").length },
+                label: entry.name,
+                kind: 1,             /* InlayHintKind.Type */
+                paddingLeft: true,
+            });
         }
-        hints.push({
-            position: { line, character: col + String(t.text ?? "").length },
-            label: entry.name,
-            kind: 1,             /* InlayHintKind.Type */
-            paddingLeft: true,
-        });
+    }
+    if (inlayParamNames) {
+        const doc = documents.get(uri);
+        const symbols = await documentSymbolsFor(uri);
+        if (doc && Array.isArray(symbols)) {
+            const functions = [];
+            for (const sym of symbols) {
+                if (!sym || !sym.name) continue;
+                if (sym.kind !== "function" && sym.kind !== "method" && sym.kind !== "constructor") continue;
+                const m = /\(([^)]*)\)/.exec(String(sym.detail ?? ""));
+                if (!m || !m[1].trim()) continue;
+                const params = m[1].split(",").map((seg) => {
+                    const words = String(seg).trim().split(/\s+/);
+                    return words[words.length - 1] || "";
+                }).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+                if (params.length) functions.push({ name: sym.name, params });
+            }
+            for (const h of parameterHints(doc.text, functions)) {
+                const line = Number(h.line) || 0;
+                if (!inRange(line)) continue;
+                hints.push({ position: { line, character: h.character }, label: h.label, kind: 2, paddingRight: true });
+            }
+        }
     }
     respond(id, hints);
 }
@@ -2559,6 +2588,7 @@ function applyConfiguration(settings) {
     if (Array.isArray(cfg.syslibdirs)) initSyslibdirs = cleanDirs(cfg.syslibdirs);
     if (cfg.inlayHints && typeof cfg.inlayHints === "object") {
         inlayKeywordNames = cfg.inlayHints.keywordNames === true;
+        inlayParamNames = cfg.inlayHints.parameterNames === true;
     }
     if (cfg.formatting && typeof cfg.formatting === "object") {
         formatLineWidth = Number(cfg.formatting.lineWidth) || 0;
@@ -2594,6 +2624,7 @@ function handleInitialize(id, params) {
     initSyslibdirs = cleanDirs(initOptions.syslibdirs);
     rebuildCompilerArgs();
     inlayKeywordNames = initOptions?.inlayHints?.keywordNames === true;
+    inlayParamNames = initOptions?.inlayHints?.parameterNames === true;
     formatLineWidth = Number(initOptions?.formatting?.lineWidth) || 0;
     log("compiler:", compilerPath ?? "<not found>");
 

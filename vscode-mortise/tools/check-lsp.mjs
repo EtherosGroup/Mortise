@@ -155,7 +155,7 @@ try {
         rootUri: uriFor(work),
         workspaceFolders: [{ uri: uriFor(work), name: "lsp-workspace" }],
         initializationOptions: findCompiler
-            ? { compilerPath: findCompiler.path, syslibdirs: [syslibDir], inlayHints: { keywordNames: true } }
+            ? { compilerPath: findCompiler.path, syslibdirs: [syslibDir], inlayHints: { keywordNames: true, parameterNames: true } }
             : {},
         capabilities: {},
     });
@@ -420,10 +420,32 @@ try {
     if (!Array.isArray(hintsOff) || hintsOff.length !== 0) {
         fail(`didChangeConfiguration 关闭 inlayHints 未生效（got ${hintsOff?.length}）`);
     }
-    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { keywordNames: true } } } });
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { keywordNames: true, parameterNames: true } } } });
     await new Promise((resolve) => setTimeout(resolve, 150));
     const hintsOn = await client.request("textDocument/inlayHint", hintReq);
     if (!Array.isArray(hintsOn) || !hintsOn.length) fail("didChangeConfiguration 重新开启 inlayHints 未生效");
+    /* 形参名行内提示（inlayHints.parameterNames） */
+    const ipPath2 = join(work, "inlayparam.mortise");
+    const ipUri2 = uriFor(ipPath2);
+    const ipLines2 = ["package app;", "s32 twice(s32 x) { return x * 2; }", "s32 main() { return twice(2); }", ""];
+    const ipText2 = ipLines2.join("\n");
+    const ipWait2 = waitForDiagnostics(client, ipUri2);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: ipUri2, languageId: "mortise", version: 1, text: ipText2 },
+    });
+    await ipWait2;
+    const ipHints = await client.request("textDocument/inlayHint", {
+        textDocument: { uri: ipUri2 },
+        range: { start: { line: 0, character: 0 }, end: { line: preciseTextEndLine(ipText2), character: 0 } },
+    });
+    const paramHints = (Array.isArray(ipHints) ? ipHints : []).filter((h) => String(h.label ?? "").endsWith(":"));
+    const callLine = ipLines2.findIndex((l) => l.includes("twice(2)"));
+    const callCol = ipLines2[callLine].indexOf("(2)") + 1;
+    const paramHit = paramHints.find((h) => h.label === "x:" && h.position?.line === callLine && h.position?.character === callCol);
+    if (!paramHit) fail(`形参名行内提示缺失（got ${JSON.stringify(paramHints)?.slice(0, 240)}）`);
+    const defLine = ipLines2.findIndex((l) => l.startsWith("s32 twice"));
+    if (paramHints.some((h) => h.position?.line === defLine)) fail("形参定义处不应有行内提示");
+    notes.push("inlayHint 形参名 OK（调用点 x:，定义处不提示）");
     notes.push("didChangeConfiguration OK（inlayHints 运行时切换）");
 
     /* documentHighlight：Widget 在同一文档里的声明与使用 */

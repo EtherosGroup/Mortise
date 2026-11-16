@@ -536,6 +536,46 @@ if (!existsSync(compilerExe)) {
     }
 }
 
+/* ---------- 9b 形参名行内提示纯逻辑（src/inlay.js） ---------- */
+
+{
+    const before = problems.length;
+    const { parameterHints } = require(resolve(root, "src/inlay.js"));
+    const text = [
+        "package a;",
+        "s32 twice(s32 x) { return x * 2; }",
+        "s32 f(s32 base, s32 step) { return base; }",
+        "s32 main() { return twice(2) + f(1, 3); }",
+        "",
+    ].join("\n");
+    const hints = parameterHints(text, [
+        { name: "twice", params: ["x"] },
+        { name: "f", params: ["base", "step"] },
+    ]);
+    const callLine = 3;
+    const want = [
+        { line: callLine, label: "x:" },
+        { line: callLine, label: "base:" },
+        { line: callLine, label: "step:" },
+    ];
+    if (hints.length !== want.length) fail(`parameterHints 数量不对：${JSON.stringify(hints)}`);
+    for (const w of want) {
+        if (!hints.some((h) => h.line === w.line && h.label === w.label))
+            fail(`parameterHints 缺 ${w.label}（行 ${w.line}）`);
+    }
+    if (hints.some((h) => h.line === 1 || h.line === 2)) fail("parameterHints 不应在函数定义处提示");
+    if (parameterHints("package a;\ns32 main() { return 1; }\n", [{ name: "twice", params: ["x"] }]).length !== 0)
+        fail("parameterHints 对未出现的函数不应提示");
+    if (parameterHints("", [{ name: "f", params: ["x"] }]).length !== 0) fail("parameterHints 空文本应为空");
+    /* 实参个数不匹配不提示 */
+    if (parameterHints("package a;\ns32 main() { return f(1); }\n", [{ name: "f", params: ["a", "b"] }]).length !== 0)
+        fail("parameterHints 实参个数不匹配时不应提示");
+    /* 实参文本与形参名相同不提示 */
+    if (parameterHints("package a;\ns32 main() { s32 x = 1; return f(x); }\n", [{ name: "f", params: ["x"] }]).length !== 0)
+        fail("parameterHints 实参名等于形参名时不应提示");
+    sectionDone(before, "形参名行内提示纯逻辑合法（调用点提示 / 定义处与不匹配不提示）");
+}
+
 /* ---------- 10 package.json 一致性 ---------- */
 
 before = problems.length;

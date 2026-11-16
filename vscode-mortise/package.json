@@ -101,6 +101,11 @@
           "type": "boolean",
           "default": false,
           "description": "在每个关键字后就地显示中文名（行内提示）"
+        },
+        "mortise.inlayHints.parameterNames": {
+          "type": "boolean",
+          "default": false,
+          "description": "在调用点每个实参前显示形参名（行内提示；需要编译器 --symbols-json）"
         }
       }
     }

@@ -16,6 +16,7 @@ const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf, d
 const { lintText, blankOutLiterals } = require("./lint");
 const compiler = require("./compiler");
 const { STDLIB_NAMESPACES, importPathPrefix, filterNamespaces } = require("./imports");
+const { parameterHints } = require("./inlay");
 
 const LANGUAGE = "mortise";
 const CONFIG = "mortise";
@@ -31,8 +32,9 @@ const SETTINGS = [
     "mortise.compiler.path",
     "mortise.compiler.args",
     "mortise.inlayHints.keywordNames",
+    "mortise.inlayHints.parameterNames",
 ];
-const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER_PATH, COMPILER_ARGS, INLAY_HINTS] = SETTINGS;
+const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER_PATH, COMPILER_ARGS, INLAY_HINTS, INLAY_PARAMS] = SETTINGS;
 
 /* 注册的命令（checkFile 在 package.json contributes 里；openDoc 只注册，供文档链接调用） */
 const COMMANDS = ["mortise.checkFile", "mortise.openDoc", "mortise.showReferences"];
@@ -539,6 +541,61 @@ function activate(context) {
                 ...CONTEXTUAL_KEYWORDS.map((entry) => completionItem(vscode, entry, "1")),
                 ...TYPES.map((entry) => completionItem(vscode, entry, "2")),
             ];
+        },
+    }));
+
+    /* ---- 行内提示：形参名（默认关；从编译器 --symbols-json 取函数签名，缓存 2 秒） ---- */
+    const paramHintCache = new Map();   /* uriString -> { text, functions } */
+    let paramHintLastAt = 0;
+    async function symbolsForParameterHints(doc) {
+        const key = doc.uri.toString();
+        const cached = paramHintCache.get(key);
+        if (cached && cached.text === doc.getText()) return cached.functions;
+        if (Date.now() - paramHintLastAt < 2000 && !cached) return [];
+        paramHintLastAt = Date.now();
+        const found = locate();
+        if (!found) return [];
+        const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+        let result = null;
+        try {
+            result = await compiler.runSymbolsJson(found.path, doc.uri.fsPath, doc.getText(), {
+                cwd: folder?.uri.fsPath,
+            });
+        } catch {
+            return [];
+        }
+        const functions = [];
+        for (const sym of result?.symbols ?? []) {
+            if (!sym || !sym.name) continue;
+            if (sym.kind !== "function" && sym.kind !== "method" && sym.kind !== "constructor") continue;
+            const m = /\(([^)]*)\)/.exec(String(sym.detail ?? ""));
+            if (!m || !m[1].trim()) continue;
+            const params = m[1].split(",").map((seg) => {
+                const words = String(seg).trim().split(/\s+/);
+                return words[words.length - 1] || "";
+            }).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+            if (params.length) functions.push({ name: sym.name, params });
+        }
+        paramHintCache.set(key, { text: doc.getText(), functions });
+        return functions;
+    }
+
+    context.subscriptions.push(vscode.languages.registerInlayHintsProvider(LANGUAGE, {
+        async provideInlayHints(document, range) {
+            if (!setting(INLAY_PARAMS, false)) return [];
+            if (!compilerEnabled()) return [];
+            const functions = await symbolsForParameterHints(document);
+            if (!functions.length) return [];
+            const out = [];
+            for (const h of parameterHints(document.getText(), functions)) {
+                if (h.line < range.start.line || h.line > range.end.line) continue;
+                out.push(new vscode.InlayHint(
+                    new vscode.Position(h.line, h.character),
+                    h.label,
+                    vscode.InlayHintKind.Parameter,
+                ));
+            }
+            return out;
         },
     }));
 
