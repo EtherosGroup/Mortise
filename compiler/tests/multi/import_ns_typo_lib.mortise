@@ -1,0 +1,3 @@
+package demo;
+library namespace typoimport;
+public s32 only(s32 v) { return v; }

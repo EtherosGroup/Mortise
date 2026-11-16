@@ -1,0 +1,2 @@
+sema error: line 2 col 0: unknown annotation '@Geter' (did you mean '@Getter'?)
+semantic check failed: 1 error(s)

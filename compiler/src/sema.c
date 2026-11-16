@@ -1722,6 +1722,44 @@ static const char *ns_member_typo_hint(struct mc_sema *s, const char *ns, const 
     return buf;
 }
 
+/* import 路径拼写建议：在「已知命名空间路径」与「命名空间::成员」里找编辑距离 ≤2 的（≤2 段时） */
+static const char *import_path_typo_hint(struct mc_sema *s, const char *path)
+{
+    static char buf[300];
+    if (!s || !s->global || !path || !*path) return "";
+    if (strlen(path) < 3 || strlen(path) > 120) return "";
+    char best[200] = {0};           /* 必须**拷贝**：cand 是循环内局部缓冲 */
+    int bestd = 3;
+    for (struct mc_sym *y = s->global->syms; y; y = y->next) {
+        if (!y->ns) continue;
+        char cand[200];
+        if (y->pkg && *y->pkg) snprintf(cand, sizeof cand, "%s.%s", y->pkg, y->ns);
+        else snprintf(cand, sizeof cand, "%s", y->ns);
+        int d = edit_distance_capped(path, cand, 2);
+        if (d < bestd) { bestd = d; snprintf(best, sizeof best, "%s", cand); }
+    }
+    if (!best[0] || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '%s'?)", best);
+    return buf;
+}
+
+/* 注解名拼写建议：全局注解符号（内置 @Getter/@Setter/@Data 与已加载的用户注解）里找最近名 */
+static const char *annot_name_typo_hint(struct mc_sema *s, const char *name)
+{
+    static char buf[256];
+    if (!s || !s->global || !name || strlen(name) < 3) return "";
+    const char *best = NULL;
+    int bestd = 3;
+    for (struct mc_sym *y = s->global->syms; y; y = y->next) {
+        if (y->kind != SYM_ANNOT || !y->name || strcmp(y->name, name) == 0) continue;
+        int d = edit_distance_capped(name, y->name, 2);
+        if (d < bestd) { bestd = d; best = y->name; }
+    }
+    if (!best || bestd > 2) return "";
+    snprintf(buf, sizeof buf, " (did you mean '@%s'?)", best);
+    return buf;
+}
+
 /* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用；
  * 都不是 → 若存在近似拼写的可见名字，给出拼写建议 */
 static const char *name_hint(struct mc_sema *s, const char *name)
@@ -6157,7 +6195,8 @@ static void check_annot_uses(struct mc_sema *s, const struct mc_node *uses)
                                     "declarations yet; compile the library source instead)",
                          au->name);
             else
-                sema_err(s, a->loc, "unknown annotation '@%s'", au->name);
+                sema_err(s, a->loc, "unknown annotation '@%s'%s", au->name,
+                         annot_name_typo_hint(s, au->name));
     }
 }
 
@@ -6266,8 +6305,13 @@ static void resolve_imports(struct mc_sema *s, const struct mc_node *root)
                     free(pkg_m);
                 }
                 free(pkg_ns);
-                sema_err(s, e->loc, "cannot resolve import '%s' (no such namespace or member in this unit)",
-                         join_segs(e->segs, n));
+                {
+                    char ipath[200];
+                    snprintf(ipath, sizeof ipath, "%s", join_segs(e->segs, n));
+                    sema_err(s, e->loc,
+                             "cannot resolve import '%s' (no such namespace or member in this unit)%s",
+                             ipath, import_path_typo_hint(s, ipath));
+                }
                 e->kind = IMP_NS;   /* 已报错：退化为空导入，避免后续重复报错 */
                 e->ns = strdup(ns_nm);
                 continue;

@@ -1,0 +1,5 @@
+package app;
+
+import demo.typoimprot;
+
+s32 main() { return 0; }
