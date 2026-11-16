@@ -79,3 +79,25 @@ public f64 ceilF64(f64 x) {
     return (f64)i;
 }
 public f64 roundF64(f64 x) { return floorF64(x + 0.5); }
+
+/* 截断取整（向零）：NaN/超 s64 范围的原样返回（避免 cvttsd2si 的未定义结果） */
+public f64 truncF64(f64 x) {
+    if (x != x) return x;
+    if (x >= 9223372036854775807.0 || x <= -9223372036854775808.0) return x;
+    return (f64)((s64)x);
+}
+
+/* 小数部分：x - floor(x)，结果落在 [0, 1)（NaN/Inf 按 IEEE 传播） */
+public f64 fractF64(f64 x) { return x - floorF64(x); }
+
+public f64 signF64(f64 x) {
+    if (x < 0.0) return 0.0 - 1.0;
+    if (x > 0.0) return 1.0;
+    return 0.0;
+}
+
+public f32 floorF32(f32 x) { return (f32)floorF64((f64)x); }
+public f32 ceilF32(f32 x) { return (f32)ceilF64((f64)x); }
+public f32 roundF32(f32 x) { return (f32)roundF64((f64)x); }
+public f32 truncF32(f32 x) { return (f32)truncF64((f64)x); }
+public f32 fractF32(f32 x) { return (f32)((f64)x - floorF64((f64)x)); }

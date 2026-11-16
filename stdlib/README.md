@@ -1,11 +1,34 @@
 # stdlib —— Mortise 随附标准库
 
-目前有 `mortise.lang.String`（规范 §3.5 / §16.2）与 Linux 宿主输出库 `mortise.lang.io`
+规范库 `mortise.lang.String`（§3.5 / §16.2）与 Linux 宿主库 `mortise.lang.io`；其余为**实现扩展**（规范未定义，随编译器分发）
 
 | 文件 | 内容 |
 | --- | --- |
 | `mortise/lang/String.mortise` | `public final class String`：`char[]` 互转（`from` / `transform`）、`length` / `empty` / `at` / `equals` / `equalsChars` / `concat` / `startsWith` |
 | `mortise/lang/io.mortise` | Linux 宿主 I/O：输出 `print` / `println` / `newline` / `printChar` / `printBool` / `printInt` / `printUInt` / `printlnInt` / `printlnUInt` / `printChars` / `printlnChars` / `printF64` / `printlnF64` / `printF32` / `printlnF32`；输入（stdin）`read` / `readChar` / `readLine` / `readInt`（依赖编译器内建 `sys::write` / `sys::read`） |
+
+| 文件 | 内容 |
+| --- | --- |
+| `mortise/lang/String.mortise` | 规范 §16.2 的 `String` 类：`char[]` 互转、`length` / `empty` / `at` / `equals` / `equalsChars` / `concat` / `startsWith` |
+| `mortise/lang/io.mortise` | Linux 宿主 I/O：输出 `print*` / `println*` / `printF64` 等；输入 `read` / `readChar` / `readLine` / `readInt` |
+| `mortise/lang/math.mortise` | 数学：`abs` / `min` / `max` / `clamp` / `sign` / `gcd` / `powI`（s32）、`abs64` 等（s64）、`sqrtF64` / `powF64` / `floor` / `ceil` / `round` / `trunc` / `fract`（f64 与 f32） |
+| `mortise/lang/strings.mortise` | `char[]` 工具：`trim` / `substring` / `repeat` / `toUpperAll` / `replaceChar` / `replaceAll` / `padLeft` / `padRight` / `lastIndexOf` 等（返回新堆数组） |
+| `mortise/lang/fmt.mortise` | 数字格式化：`formatInt` / `formatUInt` / `formatHex` / `formatBool` / `formatF64`（写入调用方缓冲区） |
+| `mortise/lang/sort.mortise` | 排序/查找：`sortInts` / `sort64` / `sortChars` / `sortF64` / `sortF32`、`binarySearch*`、`min*` / `max*` |
+| `mortise/lang/list.mortise` | `IntList` / `Int64List` / `FloatList`：固定容量 + `reserve` / `pushGrow` 倍增扩容 |
+| `mortise/lang/os.mortise` | 宿主进程/时间：`getpid` / `now` / `nowMs` / `sleep`；argv：`argsCount` / `argAt` / `argEquals` / `hasArg` |
+| `mortise/lang/stack.mortise` | `Stack<T>`：`push` / `pop` / `peek` / `reserve` / `pushGrow` |
+| `mortise/lang/queue.mortise` | `Queue<T>`：环形 FIFO，`push` / `pop` / `reserve` / `pushGrow` |
+| `mortise/lang/deque.mortise` | `Deque<T>`：双端队列，`pushBack` / `pushFront` / `popFront` / `popBack` + grow 变体 |
+| `mortise/lang/set.mortise` | `Set<T>`：线性查找集合，`add` / `reserve` / `addGrow` / `sort` |
+| `mortise/lang/map.mortise` | `Map<K,V>`：并行数组映射，`put` / `reserve` / `putGrow` / `getOrDefault` |
+| `mortise/lang/random.mortise` | 确定性伪随机：`nextU64` / `nextInt` / `nextRange` / `nextF64`（可复现种子） |
+| `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `toString` |
+| `mortise/lang/bits.mortise` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` 等 |
+| `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` |
+| `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64` |
+| `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
+| `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增 |
 
 ## 用法
 
