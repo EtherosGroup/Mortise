@@ -1138,6 +1138,53 @@ try {
     }
     notes.push(`codeAction 贯穿插入 break OK（${ftAction.title}）`);
 
+    /* codeAction：编译器拼写建议 → 替换为建议名（函数名 + 类成员两条路径） */
+    const tyPath = join(work, "typoReplace.mortise");
+    const tyUri = uriFor(tyPath);
+    const tyLines = [
+        "package app;",
+        "class Widget {",
+        "    public s32 size;",
+        "}",
+        "s32 helper(s32 a) { return a; }",
+        "s32 main() {",
+        "    Widget w = new Widget();",
+        "    s32 x = helpr(1);",
+        "    return w.szie + x;",
+        "}",
+        "",
+    ];
+    const tyText = tyLines.join("\n");
+    const tyWait = waitForDiagnostics(client, tyUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: tyUri, languageId: "mortise", version: 1, text: tyText },
+    });
+    const tyDiag = await tyWait;
+    const tyFn = (tyDiag.params?.diagnostics ?? []).find((d) => /helpr/.test(d.message ?? ""));
+    if (!tyFn) fail(`未产生拼写建议诊断（got ${JSON.stringify(tyDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const tyActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: tyUri }, range: tyFn.range, context: { diagnostics: [tyFn] },
+    });
+    const tyAction = (tyActions ?? []).find((a) => String(a.title).includes("替换为 'helper'"));
+    if (!tyAction) fail(`拼写建议未提供替换修复（got ${(tyActions ?? []).map((a) => a.title).join(",")}）`);
+    const tyEdit = tyAction.edit?.changes?.[tyUri]?.[0];
+    if (!tyEdit || tyEdit.newText !== "helper" || tyEdit.range?.start?.line !== 7 ||
+        tyEdit.range?.start?.character !== tyLines[7].indexOf("helpr")) {
+        fail(`拼写替换编辑不对（got ${JSON.stringify(tyEdit)?.slice(0, 160)}）`);
+    }
+    const tyMem = (tyDiag.params?.diagnostics ?? []).find((d) => /has no member 'szie'/.test(d.message ?? ""));
+    if (!tyMem) fail("未产生成员名拼写建议诊断");
+    const tyMemActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: tyUri }, range: tyMem.range, context: { diagnostics: [tyMem] },
+    });
+    const tyMemAction = (tyMemActions ?? []).find((a) => String(a.title).includes("替换为 'size'"));
+    const tyMemEdit = tyMemAction?.edit?.changes?.[tyUri]?.[0];
+    if (!tyMemEdit || tyMemEdit.newText !== "size" ||
+        tyMemEdit.range?.start?.character !== tyLines[8].indexOf("szie")) {
+        fail(`成员名拼写替换编辑不对（got ${JSON.stringify(tyMemEdit)?.slice(0, 160)}）`);
+    }
+    notes.push("codeAction 拼写建议替换 OK（helpr→helper、szie→size）");
+
     /* 成员补全：`w.` → 该类字段/方法；`w.si` → 前缀过滤；`this.` → 当前类成员 */
     const mcPath = join(work, "memberCompletion.mortise");
     const mcUri = uriFor(mcPath);

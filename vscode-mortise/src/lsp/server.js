@@ -1529,6 +1529,41 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 编译器拼写建议（`(did you mean 'X'?)`）→ 把拼错的名字替换为建议名
+         * import 路径建议（多段点分名）不在此处理：单标识符替换无法覆盖整条路径 */
+        if (/did you mean '@?[A-Za-z_][A-Za-z0-9_]*'\?\)/.test(message) && !/cannot resolve import/.test(message)) {
+            const tm = /'([^']*)'[^']*\(did you mean '@?([A-Za-z_][A-Za-z0-9_]*)'\?\)/.exec(message);
+            const start = d.range?.start;
+            if (tm && start && typeof start.line === "number" && typeof start.character === "number") {
+                const wrong = tm[1].replace(/^@/, "");
+                const right = tm[2];
+                const docLines = doc.text.split("\n");
+                const lineText = docLines[start.line] ?? "";
+                if (wrong && wrong !== right && lineText) {
+                    let at = lineText.indexOf(wrong, Math.max(0, start.character - 2));
+                    if (at < 0) at = lineText.indexOf(wrong);
+                    if (at >= 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(wrong)) {
+                        actions.push({
+                            title: `替换为 '${right}'`,
+                            kind: "quickfix",
+                            diagnostics: [d],
+                            edit: {
+                                changes: {
+                                    [uri]: [{
+                                        range: {
+                                            start: { line: start.line, character: at },
+                                            end: { line: start.line, character: at + wrong.length },
+                                        },
+                                        newText: right,
+                                    }],
+                                },
+                            },
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         /* 不可达 / 重复的 catch（`--warnings`）→ 删除整个 catch 子句（保留前面的 `}`） */
         if (/^catch of '.+' is unreachable because|^duplicate catch of /.test(message)) {
             const start = d.range?.start;
