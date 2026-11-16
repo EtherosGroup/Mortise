@@ -90,7 +90,7 @@ public class Deque<T> {
 
     public void clear() {
         while (this.count > 0) {
-            T tmp = this.popFront();
+            T _v = this.popFront();
         }
     }
 }

@@ -34,6 +34,7 @@ struct mc_sym {
     int is_final;              /* SYM_VAR：`final` 只读（规范 3.7：一旦赋值不可再修改） */
     int used;                  /* SYM_VAR：是否被读取（未使用变量警告用） */
     int is_param;              /* SYM_VAR：形参（未使用形参不警告） */
+    int is_iter;               /* SYM_VAR：foreach 元素变量（只用于迭代/计数时不警告未使用） */
     mc_src_loc decl_loc;    /* 声明位置（未使用变量警告用） */
     /* 顶层声明（SYM_FUNC / SYM_CLASS）的命名空间身份（规范 4/5） */
     const char *ns;            /* 所在 namespace（NULL = 文件局部） */
@@ -2390,7 +2391,8 @@ static void scope_leave(struct mc_sema *s, struct mc_scope *scope)
 {
     if (g_warnings)
         for (struct mc_sym *y = scope->syms; y; y = y->next)
-            if (y->kind == SYM_VAR && !y->is_param && !y->used && y->name && y->name[0] != '_')
+            if (y->kind == SYM_VAR && !y->is_param && !y->is_iter && !y->used && y->name &&
+                y->name[0] != '_')
                 sema_warn(s, y->decl_loc, "unused variable '%s'", y->name);
     for (struct mc_borrow *b = scope->borrows; b; b = b->next)
         if (b->target) b->target->state = b->prev;
@@ -4938,6 +4940,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 struct mc_sym *sym = new_sym(SYM_VAR, v->name);
                 sym->type = v->type;
                 sym->decl_loc = vloc;
+                sym->is_iter = 1;
                 add_sym(s->cur, sym);
             }
             struct mc_type *ct = check_expr(s, f->col);
@@ -5244,7 +5247,14 @@ static int loop_has_break_out(const struct mc_node *n)
     if (!n) return 0;
     switch (n->kind) {
         case MCN_BREAK: return 1;
-        case MCN_BLOCK: return loop_has_break_out(((const struct mc_block *)n)->body);
+        /* 语句**列表**：必须逐条检查 —— 早先只递归第一条语句，
+         * `while (true) { ssize n = read(...); if (n <= 0) break; }` 因此漏掉 break
+         * ⇒ 循环后的代码被误报「unreachable code」（由 stdlib 自检抓到） */
+        case MCN_BLOCK: {
+            for (const struct mc_node *st = ((const struct mc_block *)n)->body; st; st = st->next)
+                if (loop_has_break_out(st)) return 1;
+            return 0;
+        }
         case MCN_IF: {
             const struct mc_if *i = (const struct mc_if *)n;
             return loop_has_break_out(i->then_body) || loop_has_break_out(i->else_body);

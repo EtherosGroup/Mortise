@@ -91,7 +91,16 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-stdlib test-examples test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-stdlib test-examples test-stdlib-warnings test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+
+# ---- 标准库自身必须零警告（--warnings 全开跑一遍每个 stdlib 文件）----
+test-stdlib-warnings: $(BIN)
+	@bad=0; \
+	  for f in ../stdlib/mortise/lang/*.mortise; do \
+	    out=$$($(BIN) --check --warnings "$$f" 2>&1 | grep "^warning:"); \
+	    if [ -n "$$out" ]; then echo "FAIL(stdlib-warnings): $$f"; echo "$$out" | head -5; bad=1; fi; \
+	  done; \
+	  [ $$bad = 0 ] && echo "PASS(stdlib-warnings): 标准库 21 个文件 --warnings 零告警" || exit 1
 
 # ---- 示例程序（examples/*.mortise）：标准库集成（fs/os/io）端到端 ----
 test-examples: $(BIN)
@@ -1099,6 +1108,12 @@ test-cli: $(BIN)
 	  echo "$$outw" | grep -q 'unreachable code' && echo "PASS(cli): --warnings 报不可达代码" || { echo "FAIL(cli): 不可达代码警告缺失"; fail=1; }; \
 	  outz=$$($(BIN) --check build/warn/app.mortise 2>&1); \
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
+	# ---- while(true) 内含 break：循环之后可达（第 717 轮修复列表遍历漏检） ---- \
+	  printf 'package w;\ns32 f(bool b) {\n    while (true) {\n        s32 x = 1;\n        if (b) break;\n    }\n    return 0;\n}\ns32 main() { return f(false); }\n' > build/warn/loopbr.mortise; \
+	  outlb=$$($(BIN) --check --warnings build/warn/loopbr.mortise 2>&1); \
+	  echo "$$outlb" | grep -q 'unreachable code' \
+	    && { echo "FAIL(cli): while(true){} 内 break 后代码被误报不可达"; fail=1; } \
+	    || echo "PASS(cli): while(true){} 内 break 后代码可达（不误报不可达）"; \
 	# ---- 未使用 import 警告（--warnings，第 546 轮） ---- \
 	  mkdir -p build/wimp; \
 	  printf 'package p;\nnamespace nb;\npublic s32 f() { return 1; }\n' > build/wimp/b.mortise; \

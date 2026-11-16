@@ -156,7 +156,6 @@ public s32 formatF64(f64 v, s32 decimals, char[] out) {
         buf[w] = '.';
         w = w + 1;
         /* 小数部分左补零到 decimals 位 */
-        s32 fd = decimals;
         s64 fv = fp;
         s32 flen = 0;
         if (fv > 0) {

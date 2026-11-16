@@ -64,7 +64,7 @@ public class Stack<T> {
     /* 逐个弹出并销毁剩余元素 */
     public void clear() {
         while (this.count > 0) {
-            T tmp = this.pop();
+            T _v = this.pop();
         }
     }
 }
