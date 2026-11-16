@@ -1,0 +1,77 @@
+/*
+ * stats —— 统计文本文件里的整数（行数/和/最小/最大/中位数）
+ *
+ * 用法：stats <文件>
+ * 输入格式：任意空白分隔的十进制整数（可跨行）
+ * 依赖：mortise.lang.fs（读文件）+ mortise.lang.list（攒结果）+ mortise.lang.sort（排序取中位数）
+ *       + mortise.lang.os（argv）+ mortise.lang.io（输出）
+ * 编译：./build/mortisec --elf --stdlib ../stdlib/mortise/lang ../examples/stats.mortise -o stats.elf
+ */
+package example;
+
+import mortise.lang.fs::*;
+import mortise.lang.list::*;
+import mortise.lang.sort::*;
+import mortise.lang.os::*;
+import mortise.lang.io::*;
+
+bool isDigitChar(char c) { return c >= '0' && c <= '9'; }
+s32 main(char** argv) {
+    if (argsCount(argv) < 2) {
+        println("usage: stats <file>");
+        return 2;
+    }
+    char[] path = argCopy(argv, 1);
+    char[] data = readFile(path);
+    if (data == null) {
+        print("stats: cannot read ");
+        println(path);
+        return 1;
+    }
+    s32 n = 0;
+    foreach (char c in data) { n = n + 1; }
+    List<s64> values = new List<s64>(4);
+    s32 i = 0;
+    while (i < n) {
+        if (!isDigitChar(data[i])) { i = i + 1; continue; }
+        s64 v = 0;
+        while (i < n && isDigitChar(data[i])) {
+            v = v * 10 + (s64)(data[i] - '0');
+            i = i + 1;
+        }
+        values.pushGrow(v);
+    }
+    s32 cnt = values.size();
+    if (cnt == 0) {
+        println("stats: no integers");
+        return 3;
+    }
+    s64 sum = 0;
+    s32 k = 0;
+    while (k < cnt) {
+        sum = sum + values.get(k);
+        k = k + 1;
+    }
+    s64[] arr = new s64[cnt];
+    k = 0;
+    while (k < cnt) {
+        arr[k] = values.get(k);
+        k = k + 1;
+    }
+    sort64(arr);
+    s64 median = arr[cnt / 2];
+    if (cnt % 2 == 0) median = (arr[cnt / 2 - 1] + arr[cnt / 2]) / 2;
+
+    print("count=");
+    printInt(cnt);
+    print(" sum=");
+    printInt(sum);
+    print(" min=");
+    printInt(arr[0]);
+    print(" max=");
+    printInt(arr[cnt - 1]);
+    print(" median=");
+    printInt(median);
+    newline();
+    return 0;
+}

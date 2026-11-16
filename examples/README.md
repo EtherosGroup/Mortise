@@ -7,6 +7,7 @@
 | `wordcount.mortise` | `fs` + `os` + `io` | 统计文件的行数 / 单词数 / 字节数：读文件（`fs.readFile`）、`char** argv` 取值（`os.argCopy`，argv 是 C 字符串）、`io.printInt` 输出 |
 | `grep.mortise` | `fs` + `strings` + `os` + `io` | 逐行查找包含子串的行：按 `'\n'` 切分（`strings.splitCount` / `splitAt`）、`contains` 匹配、命中返回 0、未命中返回 1、缺参数返回 2 |
 | `jsoncfg.mortise` | `fs` + `json` + `os` + `io` | 读 JSON 配置并打印字段：`fs.readFile` → `json.valueOf` / `intValue` / `boolValue` → `io` 输出；缺参数返回 2、读不到文件返回 1 |
+| `stats.mortise` | `fs` + `list` + `sort` + `os` + `io` | 统计文本里的整数（任意空白分隔）：`List<s64>.pushGrow` 攒值、`sort64` 排序取中位数，输出 `count/sum/min/max/median`；缺参数 2、无整数 3 |
 
 编译（在 `compiler/` 下）：
 

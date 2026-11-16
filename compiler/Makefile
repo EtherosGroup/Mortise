@@ -166,8 +166,19 @@ test-examples: $(BIN)
 	  ./build/examples/jsoncfg.elf >/dev/null 2>&1; jusage=$$?; \
 	  [ "$$jusage" = "2" ] && echo "PASS(examples): jsoncfg 缺参数 exit 2" \
 	    || { echo "FAIL(examples): jsoncfg 缺参数 exit $$jusage（期望 2）"; fail=1; }; \
+	  printf '5 1 4 2 3\n' > build/examples/nums.txt; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/stats.mortise -o build/examples/stats.elf \
+	    || { echo "FAIL(examples): stats 构建失败"; fail=1; }; \
+	  chmod +x build/examples/stats.elf 2>/dev/null; \
+	  sout=$$(./build/examples/stats.elf build/examples/nums.txt 2>&1); src=$$?; \
+	  { [ "$$src" = "0" ] && [ "$$sout" = "count=5 sum=15 min=1 max=5 median=3" ]; } \
+	    && echo "PASS(examples): stats 统计整数（fs + list + sort + io）" \
+	    || { echo "FAIL(examples): stats exit $$src / 输出 '$$sout'"; fail=1; }; \
+	  ./build/examples/stats.elf >/dev/null 2>&1; susage=$$?; \
+	  [ "$$susage" = "2" ] && echo "PASS(examples): stats 缺参数 exit 2" \
+	    || { echo "FAIL(examples): stats 缺参数 exit $$susage（期望 2）"; fail=1; }; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
