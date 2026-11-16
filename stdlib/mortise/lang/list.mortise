@@ -9,6 +9,91 @@ package mortise.lang;
 
 library namespace list;
 
+/* 泛型动态数组（实现扩展）：按索引读写、尾部进/出、中间插入/删除（O(n) 搬移）
+ * T 可为标量/浮点/拥有类：`push`/`insertAt` 按值移动接收，`pop`/`removeAt` 把元素移出交给调用方；
+ * `reserve`/`pushGrow` 倍增扩容。前置条件：`get`/`set`/`pop`/`removeAt` 的下标须在 [0,size) 内 */
+public class List<T> {
+    public T[] items;
+    public s32 count;
+    public s32 cap;
+
+    public List(s32 capacity) {
+        if (capacity < 1) capacity = 1;
+        this.cap = capacity;
+        this.items = new T[capacity];
+        this.count = 0;
+    }
+
+    public s32 size() { return this.count; }
+    public s32 capacity() { return this.cap; }
+    public bool isEmpty() { return this.count == 0; }
+    public bool isFull() { return this.count >= this.cap; }
+
+    public T get(s32 i) { return this.items[i]; }
+    public void set(s32 i, T v) { this.items[i] = v; }
+
+    /* 扩容到 newcap（> cap 时）：新数组逐个移动旧元素（临时变量），再替换字段 */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.cap) return;
+        T[] buf = new T[newcap];
+        s32 i = 0;
+        while (i < this.count) {
+            T tmp = this.items[i];
+            buf[i] = tmp;
+            i = i + 1;
+        }
+        this.items = buf;
+        this.cap = newcap;
+    }
+
+    public bool push(T v) {
+        if (this.count >= this.cap) return false;
+        this.items[this.count] = v;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    public bool pushGrow(T v) {
+        while (this.count >= this.cap) this.reserve(this.cap * 2);
+        return this.push(v);
+    }
+
+    /* 前置条件：非空；把末尾元素移出（拥有类元素的唯一所有权交给调用方） */
+    public T pop() {
+        this.count = this.count - 1;
+        return this.items[this.count];
+    }
+
+    /* 在下标 i 处插入（0..size；i==size 等价 push）；满时返回 false */
+    public bool insertAt(s32 i, T v) {
+        if (this.count >= this.cap) return false;
+        if (i < 0) i = 0;
+        if (i > this.count) i = this.count;
+        s32 k = this.count;
+        while (k > i) {
+            T tmp = this.items[k - 1];
+            this.items[k] = tmp;
+            k = k - 1;
+        }
+        this.items[i] = v;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    /* 删除下标 i 的元素并移出返回（后续元素前移） */
+    public T removeAt(s32 i) {
+        T out = this.items[i];
+        s32 k = i;
+        while (k + 1 < this.count) {
+            T tmp = this.items[k + 1];
+            this.items[k] = tmp;
+            k = k + 1;
+        }
+        this.count = this.count - 1;
+        return out;
+    }
+}
+
 public class IntList {
     public s32[] data;
     public s32 count;

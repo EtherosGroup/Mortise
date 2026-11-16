@@ -15,7 +15,7 @@
 | `mortise/lang/strings.mortise` | `char[]` 工具：`trim` / `substring` / `repeat` / `toUpperAll` / `replaceChar` / `replaceAll` / `padLeft` / `padRight` / `lastIndexOf` / `splitCount` / `splitAt` / `splitFirst` / `splitLast` 等（返回新堆数组） |
 | `mortise/lang/fmt.mortise` | 数字格式化：`formatInt` / `formatUInt` / `formatHex` / `formatBool` / `formatF64`（写入调用方缓冲区） |
 | `mortise/lang/sort.mortise` | 排序/查找：`sortInts` / `sort64` / `sortChars` / `sortF64` / `sortF32`、`binarySearch*`（s32/s64/char/f64）、`isSorted*`、`min*` / `max*` |
-| `mortise/lang/list.mortise` | `IntList` / `Int64List` / `FloatList`：固定容量 + `reserve` / `pushGrow` 倍增扩容 |
+| `mortise/lang/list.mortise` | `IntList` / `Int64List` / `FloatList`（标量）+ 泛型 `List<T>`（`push`/`pop`/`get`/`set`/`insertAt`/`removeAt`/`reserve`/`pushGrow`） |
 | `mortise/lang/os.mortise` | 宿主进程/时间：`getpid` / `now` / `nowMs` / `sleep`；argv：`argsCount` / `argAt` / `argEquals` / `hasArg` |
 | `mortise/lang/stack.mortise` | `Stack<T>`：`push` / `pop` / `peek` / `reserve` / `pushGrow` |
 | `mortise/lang/queue.mortise` | `Queue<T>`：环形 FIFO，`push` / `pop` / `reserve` / `pushGrow` |
