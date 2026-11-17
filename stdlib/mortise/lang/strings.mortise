@@ -363,3 +363,70 @@ public char[] splitLast(char[] s, char sep) {
     if (at < 0) return duplicate(s);
     return substring(s, at + 1, n - at - 1);
 }
+
+/* ---- 补充：空判定 / 行处理 / 带起点查找 ---- */
+
+public bool isEmpty(char[] s) {
+    foreach (char c in s) { return false; }
+    return true;
+}
+
+/* 行数：按 '\n' 分隔；空串 0 行，末尾换行不多算一行 */
+public s32 countLines(char[] s) {
+    s32 n = 0;
+    s32 lines = 0;
+    bool lastBreak = true;
+    foreach (char c in s) {
+        n = n + 1;
+        if (c == '\n') { lines = lines + 1; lastBreak = true; }
+        else lastBreak = false;
+    }
+    if (n > 0 && !lastBreak) lines = lines + 1;
+    return lines;
+}
+
+/* 第 idx 行（0 起）的内容，去掉行尾 '\r'；越界返回 "" */
+public char[] lineAt(char[] s, s32 idx) {
+    if (idx < 0) return "";
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    s32 line = 0;
+    s32 i = 0;
+    while (i < n) {
+        if (line == idx) {
+            s32 j = i;
+            while (j < n && s[j] != '\n') j = j + 1;
+            s32 len = j - i;
+            if (len > 0 && s[i + len - 1] == '\r') len = len - 1;
+            char[] out = new char[len];
+            s32 k = 0;
+            while (k < len) { out[k] = s[i + k]; k = k + 1; }
+            return out;
+        }
+        if (s[i] == '\n') line = line + 1;
+        i = i + 1;
+    }
+    return "";
+}
+
+/* 从 from（含）开始查找子串，返回下标或 -1 */
+public s32 indexOfFrom(char[] s, char[] needle, s32 start) {
+    s32 sn = 0;
+    foreach (char c in s) { sn = sn + 1; }
+    s32 nn = 0;
+    foreach (char c in needle) { nn = nn + 1; }
+    if (nn == 0) return start <= sn ? start : -1;
+    if (start < 0) start = 0;
+    s32 i = start;
+    while (i + nn <= sn) {
+        s32 k = 0;
+        bool match = true;
+        while (k < nn) {
+            if (s[i + k] != needle[k]) { match = false; break; }
+            k = k + 1;
+        }
+        if (match) return i;
+        i = i + 1;
+    }
+    return -1;
+}
