@@ -1656,6 +1656,15 @@ test-cli: $(BIN)
 	     && [ "$$hvc" = "0" ] && [ "$$hrun" = "0" ]; then \
 	    echo "PASS(cli): --heap-size 校验（越界 exit 2；合法值可构建运行）"; \
 	  else echo "FAIL(cli): --heap-size 校验不符（bad=$$hrc build=$$hvc run=$$hrun）"; fail=1; fi; \
+	# ---- os 类型化环境变量（getenvInt / getenvBool，第 785 轮） ---- \
+	  mkdir -p build/env2; \
+	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { s32 n = getenvInt("MORTISE_INT", -1); bool b = getenvBool("MORTISE_BOOL", false); printInt(n); print(" "); printBool(b); newline(); return 0; }\n' > build/env2/app.mortise; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang build/env2/app.mortise -o build/env2/app.elf 2>/dev/null; chmod +x build/env2/app.elf 2>/dev/null; \
+	  eout2=$$(MORTISE_INT=-42 MORTISE_BOOL=yes ./build/env2/app.elf 2>&1); erc2=$$?; \
+	  eout3=$$(MORTISE_INT=abc MORTISE_BOOL=maybe ./build/env2/app.elf 2>&1); erc3=$$?; \
+	  if [ "$$erc2" = "0" ] && [ "$$eout2" = "-42 true" ] && [ "$$erc3" = "0" ] && [ "$$eout3" = "-1 false" ]; then \
+	    echo "PASS(cli): os.getenvInt / getenvBool 解析环境值（非法回退默认）"; \
+	  else echo "FAIL(cli): 类型化环境变量 exit $$erc2/$$erc3 输出 '$$eout2' / '$$eout3'"; fail=1; fi; \
 	# ---- 循环 + try/finally + 拥有类局部量：--check-leaks 下无泄漏/无双释（第 770 轮） ---- \
 	  $(BIN) --elf --check-leaks tests/codegen/finally_in_loop.mortise -o build/fin_loop.elf 2>/dev/null \
 	    || { echo "FAIL(cli): finally_in_loop 构建失败"; fail=1; }; \
