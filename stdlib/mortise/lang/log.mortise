@@ -1,0 +1,71 @@
+/*
+ * mortise.lang.log —— 简单分级日志（Linux 宿主，写 stderr）
+ *
+ * 与 `mortise.lang.io` 分开：日志固定写 **fd 2（stderr）**，格式为 `[INFO app] message`，
+ * 便于把诊断输出与程序正常输出（stdout）分流。依赖编译器内建 `sys::write`（无需 import）
+ */
+package mortise.lang;
+library namespace log;
+
+public enum Level {
+    Debug = 0,
+    Info = 1,
+    Warn = 2,
+    Error = 3,
+}
+
+public s32 levelValue(Level l) { return (s32)l; }
+
+public char[] levelName(Level l) {
+    if ((s32)l == 0) return "DEBUG";
+    if ((s32)l == 1) return "INFO";
+    if ((s32)l == 2) return "WARN";
+    return "ERROR";
+}
+
+/* 日志器：只有 level >= min 的调用会输出；tag 用于区分来源（可为空串） */
+public class Logger {
+    public Level min;
+    public char[] tag;
+
+    public Logger(Level min, char[] tag) {
+        this.min = min;
+        this.tag = tag;
+    }
+
+    private s32 lenOf(char[] s) {
+        s32 n = 0;
+        foreach (char c in s) { n = n + 1; }
+        return n;
+    }
+
+    private void emit(Level l, char[] msg) {
+        if ((s32)l < (s32)this.min) return;
+        char[] name = levelName(l);
+        s32 nn = this.lenOf(name);
+        s32 tn = this.lenOf(this.tag);
+        s32 mn = this.lenOf(msg);
+        s32 cap = nn + tn + mn + 8;
+        char[] out = new char[cap];
+        s32 k = 0;
+        out[k] = '['; k = k + 1;
+        s32 i = 0;
+        while (i < nn) { out[k] = name[i]; k = k + 1; i = i + 1; }
+        if (tn > 0) {
+            out[k] = ' '; k = k + 1;
+            i = 0;
+            while (i < tn) { out[k] = this.tag[i]; k = k + 1; i = i + 1; }
+        }
+        out[k] = ']'; k = k + 1;
+        out[k] = ' '; k = k + 1;
+        i = 0;
+        while (i < mn) { out[k] = msg[i]; k = k + 1; i = i + 1; }
+        out[k] = '\n'; k = k + 1;
+        sys::write(2, out, k);
+    }
+
+    public void debug(char[] msg) { this.emit(Level.Debug, msg); }
+    public void info(char[] msg) { this.emit(Level.Info, msg); }
+    public void warn(char[] msg) { this.emit(Level.Warn, msg); }
+    public void error(char[] msg) { this.emit(Level.Error, msg); }
+}

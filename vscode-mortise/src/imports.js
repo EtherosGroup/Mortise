@@ -23,6 +23,7 @@ const STDLIB_NAMESPACES = [
     "mortise.lang.io",
     "mortise.lang.json",
     "mortise.lang.list",
+    "mortise.lang.log",
     "mortise.lang.map",
     "mortise.lang.math",
     "mortise.lang.os",

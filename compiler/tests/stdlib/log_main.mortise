@@ -1,0 +1,25 @@
+/* mortise.lang.log：分级过滤 + 级别名/数值 */
+package demo.log;
+
+import mortise.lang.log::*;
+
+s32 main() {
+    /* 级别数值与名称 */
+    if (levelValue(Level.Debug) != 0 || levelValue(Level.Info) != 1) return 1;
+    if (levelValue(Level.Warn) != 2 || levelValue(Level.Error) != 3) return 2;
+    char[] n = levelName(Level.Warn);
+    if (n[0] != 'W' || n[1] != 'A' || n[2] != 'R' || n[3] != 'N') return 3;   /* "WARN" */
+
+    /* 过滤：min=Warn 时 info 不输出，通过 exit code 间接验证不会崩/不会误判 */
+    Logger quiet = new Logger(Level.Warn, "q");
+    quiet.info("hidden");
+    quiet.debug("hidden");
+    quiet.warn("shown");
+    quiet.error("shown");
+    Logger loud = new Logger(Level.Debug, "l");
+    loud.debug("d");
+    loud.info("i");
+    loud.warn("w");
+    loud.error("e");
+    return 0;
+}

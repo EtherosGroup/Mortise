@@ -1656,6 +1656,19 @@ test-cli: $(BIN)
 	     && [ "$$hvc" = "0" ] && [ "$$hrun" = "0" ]; then \
 	    echo "PASS(cli): --heap-size 校验（越界 exit 2；合法值可构建运行）"; \
 	  else echo "FAIL(cli): --heap-size 校验不符（bad=$$hrc build=$$hvc run=$$hrun）"; fail=1; fi; \
+	# ---- log 分级日志（写 stderr，第 786 轮） ---- \
+	  mkdir -p build/log; \
+	  printf 'package t;\nimport mortise.lang.log::*;\ns32 main() { Logger a = new Logger(Level.Debug, "app"); a.debug("dbg"); a.info("inf"); a.warn("wrn"); a.error("err"); return 0; }\n' > build/log/app.mortise; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang build/log/app.mortise -o build/log/app.elf 2>/dev/null; chmod +x build/log/app.elf 2>/dev/null; \
+	  ./build/log/app.elf 2>build/log/app.err; lrc=$$?; \
+	  ln=$$(wc -l < build/log/app.err | tr -d ' '); \
+	  if [ "$$lrc" = "0" ] && [ "$$ln" = "4" ] \
+	     && grep -qxF "[DEBUG app] dbg" build/log/app.err \
+	     && grep -qxF "[INFO app] inf" build/log/app.err \
+	     && grep -qxF "[WARN app] wrn" build/log/app.err \
+	     && grep -qxF "[ERROR app] err" build/log/app.err; then \
+	    echo "PASS(cli): log 分级输出到 stderr（格式 [LEVEL tag] msg）"; \
+	  else echo "FAIL(cli): log 输出不符（rc=$$lrc, 行数=$$ln）"; head -6 build/log/app.err; fail=1; fi; \
 	# ---- os 类型化环境变量（getenvInt / getenvBool，第 785 轮） ---- \
 	  mkdir -p build/env2; \
 	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { s32 n = getenvInt("MORTISE_INT", -1); bool b = getenvBool("MORTISE_BOOL", false); printInt(n); print(" "); printBool(b); newline(); return 0; }\n' > build/env2/app.mortise; \
