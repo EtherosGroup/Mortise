@@ -570,3 +570,41 @@ fld ...Holder v 16 8 T public                   ← 泛型声明：字段仍是 
    在 sema/lib 侧复刻一份（或抽成共享函数）；
 2. `sema.c` 泛型检查里，`gc->base.is_external && want != got` 时先查该实例化名；
 3. 翻转 的负向断言（`test-lib` 里那条「仍不可用」）。
+
+## 语义限制：泛型容器对拥有型元素的**非移除读取**会移出元素（第 804 轮，文档化，不修）
+
+**现象**（最小复现）：
+
+```mortise
+package t;
+import mortise.lang.list::*;
+
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+
+s32 main() {
+    List<A> l = new List<A>(4);
+    l.pushGrow(new A(1));
+    l.pushGrow(new A(2));
+    A a = l.get(0);        /* 移动语义：元素被移出，items[0] 被清空 */
+    if (l.items[0] == null) return 2;   /* 实测 exit 2 */
+    A b = l.get(0);        /* 再次读取得到 null；访问 b.v 即段错误 */
+    return 0;
+}
+```
+
+`Map<K,V>.getOrDefault` 同理（`V` 为普通类时第一次取后该键值变为 `null`，第二次**得到 `null`**——键仍在，不会回退 `def`）。
+
+**原因**：语言的所有权规则把「返回数组元素」当作**移出**；泛型容器按值语义保存 `T`，又没有泛型引用返回
+（`public T& at(...)` 当前被拒绝：`return type mismatch: expected 'T&', got 'T'`），所以
+`return this.items[i];` 只能移出。`pop` / `removeAt` 因为同时减少 `count`，语义是正确的；
+`indexOf` / `contains` 只比较指针，不受影响；标量元素没有所有权，不受影响。
+
+**处置**：作为**已知限制**文档化（docs/08 §4.0.28、`stdlib/README.md` 顶部说明）。规避：
+
+1. 只读访问用公开数组字段的引用：`A& r = l.items[i];`（不移动）；
+2. 需要取出时用 `pop` / `removeAt`（同时删除）；
+3. 容器里只放标量或句柄/ID。
+
+**若将来要修**：给泛型加「引用返回」能力（`T&` 泛型方法），或为容器提供特化类（`ListA` 之类），
+或让库内部对拥有型元素改用「拷贝 + 置空」以外的策略（需要语言层支持）。
+

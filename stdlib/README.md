@@ -37,6 +37,13 @@
 | `mortise/lang/csv.mortise` | 简单 CSV 读取：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；不支持引号/字段内换行）；写侧 `csvEncodeField` |
 | `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `copyFile`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
 
+## 拥有型元素（重要限制）
+
+泛型容器（`List<T>` / `Stack<T>` / `Queue<T>` / `Deque<T>` / `Set<T>` / `Map<K,V>`）按值语义实现：`T` 为普通类时，
+返回元素的方法会按所有权规则**移出**元素（如 `List.get`、`Map.getOrDefault`），被移出的槽位清空而 `count` 不变——
+再次读取同一位置得到 `null`。只读访问请用公开数组字段的引用（`A& r = l.items[i];`），或使用会同时移除的
+`pop` / `removeAt`。详见 `docs/08` §4.0.28 与 `compiler/tests/known-issues/README.md`。
+
 ## 用法
 
 与其他单元一起编译（`.lib` 分发时用 `--obj` + `--lib`）：
