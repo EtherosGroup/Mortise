@@ -1724,6 +1724,14 @@ test-cli: $(BIN)
 	  [ "$$dcombo1" = "2" ] && [ "$$dcombo2" = "2" ] \
 	    && echo "PASS(cli): --diagnostics-json 与其它 JSON/产物模式互斥 exit 2" \
 	    || { echo "FAIL(cli): --diagnostics-json 组合模式 exit $$dcombo1/$$dcombo2（期望 2）"; fail=1; }; \
+	  dwerr=$$($(BIN) --diagnostics-json --warnings-as-errors build/diagjson/bad.mortise 2>/dev/null); dwerc=$$?; \
+	  [ "$$dwerc" = "1" ] && printf '%s' "$$dwerr" | grep -q '"warningsAsErrors":true' \
+	    && echo "PASS(cli): --diagnostics-json 带 warningsAsErrors 字段（exit 1）" \
+	    || { echo "FAIL(cli): --diagnostics-json --warnings-as-errors rc=$$dwerc"; fail=1; }; \
+	  $(BIN) build --diagnostics-json build/diagjson/bad.mortise >/dev/null 2>build/diagjson/build.err; dbrc=$$?; \
+	  [ "$$dbrc" = "2" ] && grep -q "only valid with" build/diagjson/build.err \
+	    && echo "PASS(cli): --diagnostics-json 与产物子命令互斥（明确提示）" \
+	    || { echo "FAIL(cli): build + diagnostics-json rc=$$dbrc"; head -1 build/diagjson/build.err; fail=1; }; \
 	# ---- os 类型化环境变量（getenvInt / getenvBool，第 785 轮） ---- \
 	  mkdir -p build/env2; \
 	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { s32 n = getenvInt("MORTISE_INT", -1); bool b = getenvBool("MORTISE_BOOL", false); printInt(n); print(" "); printBool(b); newline(); return 0; }\n' > build/env2/app.mortise; \

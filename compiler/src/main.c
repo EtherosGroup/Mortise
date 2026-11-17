@@ -686,6 +686,7 @@ static const char *g_subcmd_name = NULL;
 static FILE *g_diag_tmp = NULL;
 static int g_diag_saved_fd = -1;
 static int g_diag_json = 0;
+static int g_diag_warn_as_err = 0;
 
 static void diag_json_string(FILE *o, const char *s)
 {
@@ -766,7 +767,8 @@ static void diag_json_finish(void)
     if (g_diag_saved_fd >= 0) { dup2(g_diag_saved_fd, 2); close(g_diag_saved_fd); g_diag_saved_fd = -1; }
     fflush(g_diag_tmp);
     fseek(g_diag_tmp, 0, SEEK_SET);
-    printf("{\"format\":\"mortise-diagnostics/1\",\"diagnostics\":[");
+    printf("{\"format\":\"mortise-diagnostics/1\",\"warningsAsErrors\":%s,\"diagnostics\":[",
+           g_diag_warn_as_err ? "true" : "false");
     char line[2048];
     int first = 1;
     while (fgets(line, sizeof line, g_diag_tmp)) {
@@ -1317,7 +1319,11 @@ int main(int argc, char **argv)
     }
 
     if (diagnostics_json_mode) {
-        if (outpath) { fprintf(stderr, "error: --diagnostics-json cannot be combined with -o\n"); return 2; }
+        if (outpath) {
+            fprintf(stderr, "error: --diagnostics-json is only valid with 'mortise check' / --check%s\n",
+                    g_subcmd_name ? "（该子命令会产出文件，不能同时用诊断 JSON）" : "（不能与 -o 同用）");
+            return 2;
+        }
         /* 与其它 JSON/产物模式同开会向 stdout 混入两段 JSON（实测 symbols/deps 组合
          * 会输出两个对象），显式拒绝 */
         if (parse_mode || symbols_json_mode || refs_json_mode || tokens_json_mode || deps_json_mode ||
@@ -1327,6 +1333,7 @@ int main(int argc, char **argv)
             return 2;
         }
         g_diag_json = 1;
+        g_diag_warn_as_err = warnings_as_errors;
         diag_json_begin();
     }
 
