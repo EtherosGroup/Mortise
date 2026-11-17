@@ -116,3 +116,47 @@ public s32 parseIntField(char[] data, s32 row, s32 col) {
     }
     return neg ? 0 - v : v;
 }
+
+/* ---- 补充：CSV 字段编码（写 CSV 用；读取仍走 fieldCount/fieldAt） ---- */
+
+/* 编码一个 CSV 字段：含逗号 / 双引号 / 换行时用双引号包裹，内部 `"` 双写；原样复制
+ * 返回写入长度；缓冲不足 -1 */
+public s32 csvEncodeField(char[] s, char[] out) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    bool needQuote = false;
+    s32 i = 0;
+    while (i < n) {
+        char c = s[i];
+        if (c == ',' || c == '"' || c == '\n' || c == '\r') { needQuote = true; break; }
+        i = i + 1;
+    }
+    if (!needQuote) {
+        if (cap < n) return -1;
+        i = 0;
+        while (i < n) { out[i] = s[i]; i = i + 1; }
+        return n;
+    }
+    s32 need = 2;
+    i = 0;
+    while (i < n) {
+        if (s[i] == '"') need = need + 2;
+        else need = need + 1;
+        i = i + 1;
+    }
+    if (cap < need) return -1;
+    s32 o = 0;
+    out[o] = '"'; o = o + 1;
+    i = 0;
+    while (i < n) {
+        char c = s[i];
+        if (c == '"') { out[o] = '"'; o = o + 1; }
+        out[o] = c;
+        o = o + 1;
+        i = i + 1;
+    }
+    out[o] = '"'; o = o + 1;
+    return o;
+}

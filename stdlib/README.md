@@ -33,8 +33,8 @@
 | `mortise/lang/codec.mortise` | 编解码：`hexEncode` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1） |
 | `mortise/lang/path.mortise` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 | `mortise/lang/time.mortise` | UTC 日历时间：`year` / `month` / `day` / `hour` / `minute` / `second` / `weekday` / `dayOfYear` / `isLeapYear` / `daysInMonth` / `daysFromCivil` / `civilFromDays` / `makeTimestamp` / `formatIso` / `formatDate` / `formatTime`（proleptic Gregorian；越界返回 -1） |
-| `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；`\uXXXX` 不解码） |
-| `mortise/lang/csv.mortise` | 简单 CSV 读取：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；不支持引号/字段内换行） |
+| `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；`\uXXXX` 不解码）；写侧 `jsonEscape` / `jsonQuote` |
+| `mortise/lang/csv.mortise` | 简单 CSV 读取：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；不支持引号/字段内换行）；写侧 `csvEncodeField` |
 | `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `isDir` / `isFile` / `listDir`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
 
 ## 用法
