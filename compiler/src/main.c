@@ -1318,6 +1318,14 @@ int main(int argc, char **argv)
 
     if (diagnostics_json_mode) {
         if (outpath) { fprintf(stderr, "error: --diagnostics-json cannot be combined with -o\n"); return 2; }
+        /* 与其它 JSON/产物模式同开会向 stdout 混入两段 JSON（实测 symbols/deps 组合
+         * 会输出两个对象），显式拒绝 */
+        if (parse_mode || symbols_json_mode || refs_json_mode || tokens_json_mode || deps_json_mode ||
+            emit_mode || elf_mode || obj_mode || shared_mode) {
+            fprintf(stderr, "error: --diagnostics-json cannot be combined with --parse/--symbols-json/"
+                            "--refs-json/--tokens-json/--deps-json/--emit/--elf/--obj/--shared\n");
+            return 2;
+        }
         g_diag_json = 1;
         diag_json_begin();
     }

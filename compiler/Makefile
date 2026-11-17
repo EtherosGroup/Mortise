@@ -1705,6 +1705,11 @@ test-cli: $(BIN)
 	  $(BIN) --diagnostics-json -o /tmp/dj.out build/diagjson/bad.mortise >/dev/null 2>&1; drc=$$?; \
 	  [ "$$drc" = "2" ] && echo "PASS(cli): --diagnostics-json 与 -o 互斥 exit 2" \
 	    || { echo "FAIL(cli): --diagnostics-json -o exit $$drc（期望 2）"; fail=1; }; \
+	  $(BIN) --diagnostics-json --symbols-json build/diagjson/bad.mortise >/dev/null 2>&1; dcombo1=$$?; \
+	  $(BIN) --diagnostics-json --emit build/diagjson/bad.mortise >/dev/null 2>&1; dcombo2=$$?; \
+	  [ "$$dcombo1" = "2" ] && [ "$$dcombo2" = "2" ] \
+	    && echo "PASS(cli): --diagnostics-json 与其它 JSON/产物模式互斥 exit 2" \
+	    || { echo "FAIL(cli): --diagnostics-json 组合模式 exit $$dcombo1/$$dcombo2（期望 2）"; fail=1; }; \
 	# ---- os 类型化环境变量（getenvInt / getenvBool，第 785 轮） ---- \
 	  mkdir -p build/env2; \
 	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { s32 n = getenvInt("MORTISE_INT", -1); bool b = getenvBool("MORTISE_BOOL", false); printInt(n); print(" "); printBool(b); newline(); return 0; }\n' > build/env2/app.mortise; \
