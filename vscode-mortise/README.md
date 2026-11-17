@@ -8,7 +8,7 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 | 编译器诊断 | 打开或保存时调用 `mortisec check`（未保存内容写同目录临时快照再检查），把词法 / 语法 / 语义错误显示为问题，来源标注 `mortisec` |
 | 本地诊断 | 不依赖编译器的轻量规则：跳转之后的不可达语句、括号不平衡，来源标注 `mortise` |
 | 悬停 | 42 个关键字 + 2 个上下文关键字（`finally`、`in`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
-| 补全 | 同上三类，带与悬停相同的说明；`import <路径>` 语境下补全**命名空间路径**（标准库 23 个 `mortise.lang.*` + 工作区 `package.namespace`，按前缀过滤、5 秒缓存） |
+| 补全 | 同上三类，带与悬停相同的说明；`import <路径>` 语境下补全**命名空间路径**（标准库 27 个 `mortise.lang.*` + 工作区 `package.namespace`，按前缀过滤、5 秒缓存） |
 | 代码片段 | 27 条当前语法片段：类、泛型、复制类型、接口、抽象类、枚举、注解、控制流、转换、构造函数 / 析构函数、导入等，输入前缀后从补全列表展开 |
 | 行内提示 | 可选：关键字后就地显示中文名；调用点实参前显示**形参名**（`mortise.inlayHints.parameterNames`，默认关；签名来自 `--symbols-json`） |
 
@@ -40,13 +40,13 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤；**成员补全** `recv.` / `this.`，接收者支持标识符链与下标（`a.b.` / `arr[i].` / `a.b[0].`；接收者类型来自 `--refs-json`，成员来自 `--symbols-json`，含父类一层；`.` 已注册为触发字符）；**命名空间内建补全** `memory::` / `sys::`（只列该命名空间的函数）；**`import` 命名空间路径**（stdlib 动态扫描 + 工作区 `package.namespace`，kind=Module） |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表 + `--refs-json` 引用种类，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符；泛型类型参数使用处标为 `type` |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（`initializationOptions.inlayHints.keywordNames`）；调用点实参前显示**形参名**（`inlayHints.parameterNames`，签名来自 `--symbols-json`；与 VS Code 扩展同款，均默认关） |
-| 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式折行**（`formatting.lineWidth`）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
+| 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式折行**（`formatting.lineWidth`）+ 可选**同一 `switch` 内 `case` 值列右对齐**（`formatting.alignCaseValues`，默认关）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
 | 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |
 | 签名帮助 | `textDocument/signatureHelp`：在调用括号内显示被调方签名与当前参数序号（函数/方法名解析不到的跨文件符号走工作区索引） |
 | 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
 | 折叠范围 | `textDocument/foldingRange`：按词法 token 的花括号配对返回可折叠区（字符串/注释里的括号不计入） |
 | 选择范围 | `textDocument/selectionRange`：标识符 → 行 → 折叠块 → 整文档 的逐层扩大选择 |
-| 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断）；③ **未使用局部变量/形参/泛型类型参数/枚举常量重命名为 `_name`**（下划线前缀豁免警告）；④ **删除未使用私有字段/私有方法**（字段仅单行声明且无引用；方法有花括号体且名字全文只出现一次时提供），同一诊断也提供**重命名为 `_name`**；⑤ **删除不可达语句**（本地 lint 诊断，仅单行且括号平衡的语句）；⑥ **枚举 switch 未覆盖全部常量时插入 `default`**（`--warnings` 诊断）；⑦ **删除不可达/重复的 catch**（`--warnings` 诊断，保留前面的 `}`）；⑧ **隐式窄化常量越界时插入显式转换 `(T)`**、⑨ **case 隐式贯穿时在下一个 case 前插入 `break;`**（均为 `--warnings` 诊断）；**编译器拼写建议 `(did you mean 'X'?)` → 一键替换为建议名**（类型/函数/变量/类成员/枚举常量/注解参数/注解名；`import` 的命名空间名建议同样一键替换，多段完整路径建议不替换） |
+| 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断），并可一次**删除工作区全部未使用的 import**（跨文件 `WorkspaceEdit`；当前文件带未使用 import 诊断时提供；扫描上限 40 个文件，只读不写源文件）；③ **未使用局部变量/形参/泛型类型参数/枚举常量重命名为 `_name`**（下划线前缀豁免警告）；④ **删除未使用私有字段/私有方法**（字段仅单行声明且无引用；方法有花括号体且名字全文只出现一次时提供），同一诊断也提供**重命名为 `_name`**；⑤ **删除不可达语句**（本地 lint 诊断，仅单行且括号平衡的语句）；⑥ **枚举 switch 未覆盖全部常量时插入 `default`**（`--warnings` 诊断）；⑦ **删除不可达/重复的 catch**（`--warnings` 诊断，保留前面的 `}`）；⑧ **隐式窄化常量越界时插入显式转换 `(T)`**、⑨ **case 隐式贯穿时在下一个 case 前插入 `break;`**（均为 `--warnings` 诊断）；**编译器拼写建议 `(did you mean 'X'?)` → 一键替换为建议名**（类型/函数/变量/类成员/枚举常量/注解参数/注解名；`import` 的命名空间名建议同样一键替换，多段完整路径建议不替换） |
 | 调用层级 | `textDocument/prepareCallHierarchy` + `callHierarchy/incomingCalls` / `outgoingCalls`：基于 `--refs-json` 的 calls 数据（caller 函数 → callee 声明，含调用点范围），跨工作区文件解析调用者 |
 | 文档链接 | `textDocument/documentLink`：`import a.b.ns[::member];` 若能定位到工作区中声明同名 `package`/`namespace` 的源文件，返回指向该文件的链接 |
 | 类型层级 | `textDocument/prepareTypeHierarchy` + `typeHierarchy/supertypes` / `subtypes`：基类/接口与实现类双向导航（`--symbols-json` 的 `parent` / `implements`） |
@@ -57,7 +57,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 跳转定义 | `textDocument/definition`：当前文档内的声明；当前文档没有时**查工作区符号索引**跨文件跳转（工作区 `.mortise`/`.mor` 文件，限 200 个 / 深度 4 / 200KB，跳过 `build`/`node_modules`/`dist` 等目录） |
 | 符号悬停 | 光标在声明的标识符上（类/函数/字段/方法等）时显示 `kind · 容器`、签名与声明位置 |
 | 引用 | `textDocument/references`：语义引用（`--refs-json`）按声明身份跨工作区文件收集（注释/字符串不计、同名不同作用域不混淆）；无法解析时回退工作区索引/词法 |
-| 重命名 | `textDocument/rename` + `prepareRename`：返回跨文件 `WorkspaceEdit`；优先按声明身份精确编辑（含声明处；支持局部变量/形参/字段/**泛型类型参数**），声明位于随附 stdlib 时只改当前文档、不修改仓库标准库 |
+| 重命名 | `textDocument/rename` + `prepareRename`：返回跨文件 `WorkspaceEdit`；优先按声明身份精确编辑（含声明处；支持局部变量/形参/字段/**泛型类型参数**），声明位于随附 stdlib 时只改当前文档、不修改仓库标准库；`prepareRename` 只对**可重命名符号**返回精确 range（光标在引用上且声明可定位到源码、或本地声明级符号、或局部变量/形参/类型参数的声明处），关键字/数字/未解析名/外部 `.lib` 无源码符号返回 `null`（客户端显示不可重命名） |
 | 文档同步 | Full 同步（`textDocumentSync: 1`）：`didOpen` / `didChange` / `didSave` / `didClose` |
 
 `initialize` 的 `initializationOptions` 支持：
@@ -68,7 +68,8 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
   "args": ["--lib", "build/mylib.lib"],
   "libdirs": ["/path/to/private-libs"],
   "syslibdirs": ["/sys/lib"],
-  "inlayHints": { "keywordNames": true, "parameterNames": true }
+  "inlayHints": { "keywordNames": true, "parameterNames": true },
+  "formatting": { "lineWidth": 0, "alignCaseValues": false }
 }
 ```
 
@@ -76,10 +77,11 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 - `libdirs` / `syslibdirs`：追加 `--libdir` / `--syslibdir`（import 解析、元数据加载走编译器；系统库目录里的 `.o`/`.lib` 可直接被 import）；
 - `inlayHints.keywordNames`：关键字后的中文名行内提示（默认关）；
 - `inlayHints.parameterNames`：调用点实参前的形参名行内提示（默认关；文档需能被编译器解析出符号）；
-- `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行、**长二元表达式**在运算符前折行（续行缩进 +1）；默认 0 = 不折行；含行注释的行不拆。
+- `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行、**长二元表达式**在运算符前折行（续行缩进 +1）；默认 0 = 不折行；含行注释的行不拆；
+- `formatting.alignCaseValues`：`true` 时格式化把同一 `switch` 内 `case` 标签的值右对齐成列（`case   1:` / `case  10:`，列宽按该 switch 内最长的值），`default:` 不参与；默认 `false`（保持原样）。
 
 **运行时配置**：客户端发送 `workspace/didChangeConfiguration`（`settings` 放在 `mortise` 对象下或直接放根对象）可更新
-`compilerPath` / `args` / `libdirs` / `syslibdirs` / `inlayHints`，无需重启服务器；变更后清空库对象、工作区索引与语义引用缓存，
+`compilerPath` / `args` / `libdirs` / `syslibdirs` / `inlayHints` / `formatting`，无需重启服务器；变更后清空库对象、工作区索引与语义引用缓存，
 并对已打开文档重跑诊断。
 
 若客户端配置了文件监视并上报 `workspace/didChangeWatchedFiles`，新建/删除/修改工作区文件也会触发同样的缓存失效与重建
@@ -130,16 +132,16 @@ language-servers = ["mortise-lsp"]
 - 格式化会规整缩进与部分行内空白（括号内侧、`,`/`;`、控制关键字与 `(`、`{` 前），并把**一行里的多条语句/块拆成多行**（`for` 头部括号内不拆）；
   运算符空格：`= == != <= >= && || + - / % < >` 规范为两侧一个空格（一元 `+/-` 按前一个操作数/关键字识别）；
 `*` / `&` / `!` / `~` 保持原样（类型后缀/解引用/一元），`<` / `>` 在后一个词首字母大写时按**泛型实参**处理不做拆分；
-仍不做的：折行不拆长字符串/泛型实参、`case` 值列垂直对齐；跨行块注释的续行只按当前代码深度缩进（不保留注释内部对齐）；空行数量保留；`//` 行注释前空白压成一个；
+仍不做的：折行不拆长字符串/泛型实参；跨行块注释的续行只按当前代码深度缩进（不保留注释内部对齐）；空行数量保留；`//` 行注释前空白压成一个；
+`formatting.alignCaseValues` 只对齐**单行** `case 标签行` 的值列（`default:` 不参与；同一 switch 内按最长值补空格，用空格不用制表符）；
 - 签名帮助按「光标前最近的未配对 `(`」判断调用；被调名在本文档/工作区符号索引里找不到时不返回（不猜）；
 - 折叠范围只由花括号配对产生（块注释/`case` 分支的折叠未实现）；选择范围基于折叠块与行，不做 AST 级选择；
-- 快速修复目前十二类：拼写建议、删除未使用 import、未使用局部变量/形参/泛型类型参数/枚举常量重命名、删除未使用私有字段/私有方法（以上需 `args: ["--warnings"]` 产生警告诊断，两类删除带安全条件）、删除不可达语句（本地 lint）、插入 `default`（枚举 switch 覆盖检查）、删除不可达 catch（catch 覆盖检查）、插入显式窄化转换（窄化越界检查）；其它诊断暂无自动修复；
+- 快速修复覆盖：拼写建议、删除未使用 import（本文件；以及一次跨文件删除**工作区全部**未使用 import——当前文件带未使用 import 诊断时提供，只读扫描工作区，上限 40 个文件）、未使用局部变量/形参/泛型类型参数/枚举常量重命名、删除未使用私有字段/私有方法（以上需 `args: ["--warnings"]` 产生警告诊断，两类删除带安全条件）、删除不可达语句（本地 lint）、插入 `default`（枚举 switch 覆盖检查）、删除不可达 catch（catch 覆盖检查）、插入显式窄化转换（窄化越界检查）、case 贯穿插入 `break;`（贯穿检查）；其它诊断暂无自动修复；
 - 编译器**警告**（`--warnings`）会作为 severity=Warning 的诊断展示；默认不带 `--warnings`；
 - 调用层级依赖语义引用的 calls：仅外部 `.lib`（无源码位置）的调用边可能缺失；跨库调用边以库源码作为额外输入时可用；
 - 文档链接只覆盖**工作区**里能声明该 `package`/`namespace` 的源文件；随附 stdlib 与系统库不在工作区索引里 → 不生成链接；
 - 代码镜头的引用计数只含工作区源文件（外部 `.lib` 的引用不计）；点击跳转需客户端支持 `mortise.showReferences` 命令（随扩展注册；其它客户端可忽略命令参数）；
-- 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中；
-- 暂无 `formatting` / `semanticTokens` / `signatureHelp`。
+- 工作区索引只覆盖工作区目录下的源文件，跨仓库/系统库（`/sys/lib`）里的声明不在索引中。
 
 自检：
 
@@ -159,6 +161,8 @@ node tools/check-lsp.mjs
 | `mortise.compiler.args` | `[]` | 传给 `mortisec` 的额外参数（如 `--lib build/mylib.lib`） |
 | `mortise.inlayHints.keywordNames` | `false` | 在每个关键字后就地显示中文名（行内提示） |
 | `mortise.inlayHints.parameterNames` | `false` | 在调用点每个实参前显示形参名（行内提示；需要能找到编译器） |
+| `mortise.formatting.lineWidth` | `0` | 格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式在运算符前折行；0 = 不折行（LSP `formatting.lineWidth` 同义） |
+| `mortise.formatting.alignCaseValues` | `false` | 格式化时把同一 `switch` 内 `case` 标签的值右对齐成列（如 `case   1:` / `case  10:`；LSP `formatting.alignCaseValues` 同义） |
 
 ## 诊断
 

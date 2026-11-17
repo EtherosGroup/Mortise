@@ -106,6 +106,16 @@
           "type": "boolean",
           "default": false,
           "description": "在调用点每个实参前显示形参名（行内提示；需要编译器 --symbols-json）"
+        },
+        "mortise.formatting.lineWidth": {
+          "type": "number",
+          "default": 0,
+          "description": "格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式在运算符前折行（LSP formatting.lineWidth 同义）；0 = 不折行"
+        },
+        "mortise.formatting.alignCaseValues": {
+          "type": "boolean",
+          "default": false,
+          "description": "格式化时把同一 switch 内 case 标签的值右对齐成列（如 case   1: / case  10:；LSP formatting.alignCaseValues 同义）"
         }
       }
     }

@@ -5,7 +5,9 @@
  *   `,` 后保留一个空格；`{` 前保留一个空格；控制关键字（if/while/for/switch/catch/foreach）
  *   与 `(` 之间保留一个空格；标识符与 `(` 之间不留空格；
  * - 字符串、字符、行注释与块注释的内容原样保留；空行数量保留；
- * - **不重排换行**（不合并长表达式、不调整 `case` 对齐） */
+ * - **不重排换行**（不合并长表达式）；
+ * - 可选 `alignCaseValues`（默认关）：同一 `switch` 内的 `case` 值列右对齐，
+ *   如 `case   1:` / `case  10:`（列宽按该 `switch` 内最长的值计算；`default:` 不参与） */
 
 function indentUnit(options = {}) {
     const tabSize = Number.isInteger(options.tabSize) && options.tabSize > 0 ? options.tabSize : 4;
@@ -474,8 +476,26 @@ function wrapLongLine(line, width, unit) {
     return out;
 }
 
+/* `case` 值列右对齐（alignCaseValues）：把同一 switch 内已规范化的 `case 值:` 行改成
+ * `case` + 空格 + 值右对齐到等宽 + `:`，列宽取该组最长的值（`1 + 1` 这类表达式按字符数计）
+ * 只在 switch 闭括号处对已收集的行索引整体重写，不改变其它行 */
+function alignCaseValues(lines, indices) {
+    const items = [];
+    for (const index of indices) {
+        const m = /^([ \t]*case[ \t]+)(.*):$/.exec(String(lines[index] ?? "").trimEnd());
+        if (!m) continue;
+        items.push({ index, indent: m[1], value: m[2] });
+    }
+    if (items.length < 2) return;
+    const width = Math.max(...items.map((it) => it.value.length));
+    for (const it of items) {
+        lines[it.index] = it.indent + " ".repeat(width - it.value.length) + it.value + ":";
+    }
+}
+
 function formatIndentation(text, options = {}) {
     const unit = indentUnit(options);
+    const alignCase = options.alignCaseValues === true;
     const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
     const state = { blockComment: false };
@@ -483,7 +503,7 @@ function formatIndentation(text, options = {}) {
     let depth = 0;
     let parenDepth = 0;      /* 跨行未闭合的圆括号（长实参列表的续行缩进用） */
     let exprCont = 0;        /* 上一行以二元运算符结尾 ⇒ 本行是表达式续行（+1 缩进） */
-    const blockStack = [];   /* 花括号框架：{kind:"switch"|"block", inCase} */
+    const blockStack = [];   /* 花括号框架：{kind:"switch"|"block", inCase, caseLines} */
     for (const raw of lines) {
         const trimmed = raw.replace(/^[ \t]+/, "");
         if (trimmed === "") { out.push(""); continue; }
@@ -502,7 +522,11 @@ function formatIndentation(text, options = {}) {
             const trimmedSeg = seg.trim();
             const isCaseLabel = /^(case\b|default\s*:)/.test(trimmedSeg);
             const top = blockStack.length ? blockStack[blockStack.length - 1] : null;
-            if (isCaseLabel && top && top.kind === "switch") top.inCase = true;
+            if (isCaseLabel && top && top.kind === "switch") {
+                top.inCase = true;
+                /* 值列对齐在 switch 闭括号处统一做：先记下该 case 标签行（即将 push 的下标） */
+                if (alignCase) top.caseLines.push(out.length);
+            }
             const closesSwitch = leadingClosers > 0 && top && top.kind === "switch";
             const caseExtra = top && top.kind === "switch" && top.inCase && !isCaseLabel && !closesSwitch ? 1 : 0;
             const parenExtra = parenDepth > 0 && !startsParenClose ? 1 : 0;
@@ -518,10 +542,12 @@ function formatIndentation(text, options = {}) {
                     opens++;
                     const prefix = masked.slice(0, q);
                     const isSwitch = /\bswitch\b/.test(prefix) && /\bswitch\s*\([^)]*\)\s*$/.test(prefix.trim());
-                    blockStack.push({ kind: isSwitch ? "switch" : "block", inCase: false });
+                    blockStack.push({ kind: isSwitch ? "switch" : "block", inCase: false, caseLines: [] });
                 } else if (masked[q] === "}") {
                     closes++;
-                    if (blockStack.length) blockStack.pop();
+                    const closed = blockStack.length ? blockStack.pop() : null;
+                    /* switch 结束：对该 switch 里的 case 标签行做值列右对齐 */
+                    if (alignCase && closed && closed.kind === "switch") alignCaseValues(out, closed.caseLines);
                 }
             }
             cur = Math.max(0, cur + opens - closes);

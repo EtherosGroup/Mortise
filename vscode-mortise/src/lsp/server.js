@@ -81,6 +81,8 @@ const tokensCache = new Map();
 let refsInputsCache = null;
 /* import 路径补全用的命名空间集合（stdlib + 工作区）；随工作区缓存一起失效 */
 let nsPathsCache = null;
+/* 工作区未使用 import 扫描缓存（跨文件批量清理用）：打开/编辑/关闭/配置/监视变更时置空 */
+let unusedImportScanCache = null;
 
 let compilerPath = null;
 let compilerArgs = [];
@@ -92,11 +94,13 @@ let baseArgs = [];               /* initializationOptions.args 的原始值（�
 let initLibdirs = [];
 let initSyslibdirs = [];
 let formatLineWidth = 0;   /* formatting.lineWidth：>0 时长实参列表折行；0 = 不折行 */
+let formatAlignCaseValues = false;   /* formatting.alignCaseValues：同一 switch 内 case 值列右对齐 */
 /* 工作区符号索引（定义跳转跨文件用）：只在需要时构建一次，改动后置为过期 */
 const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
 const WS_MAX_BYTES = 200000;
 const WS_MAX_REF_FILES = 80;   /* 跨文件 references/rename 时最多扫描的文件数 */
+const WS_MAX_IMPORT_SCAN_FILES = 40;   /* 工作区「未使用 import 批量清理」一次最多检查的文件数 */
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
 let implIndexCache = null;   /* 基类/接口名 → 实现类符号列表 */
@@ -294,6 +298,7 @@ function openDocument(params) {
     if (!td?.uri) return;
     const uri = td.uri;
     documents.set(uri, { text: String(td.text ?? ""), version: Number(td.version) || 0, filePath: uriToPath(uri) });
+    unusedImportScanCache = null;
     scheduleDiagnostics(uri);
 }
 
@@ -307,6 +312,7 @@ function changeDocument(params) {
     if (full) doc.text = String(full.text);
     doc.version = Number(td.version) || doc.version + 1;
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
+    unusedImportScanCache = null;
     invalidateLibsFor(td.uri);
     scheduleDiagnostics(td.uri);
 }
@@ -322,6 +328,7 @@ function closeDocument(params) {
     symbolCache.delete(uri);
     refsCache.delete(uri);
     tokensCache.delete(uri);
+    unusedImportScanCache = null;
     publishDiagnostics(uri, []);
 }
 
@@ -1187,7 +1194,11 @@ function handleFormatting(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
     if (!doc) return respond(id, null);
-    const formatted = formatIndentation(doc.text, { ...(params?.options ?? {}), lineWidth: formatLineWidth });
+    const formatted = formatIndentation(doc.text, {
+        ...(params?.options ?? {}),
+        lineWidth: formatLineWidth,
+        alignCaseValues: formatAlignCaseValues,
+    });
     if (formatted === doc.text) return respond(id, null);
     const lastLine = doc.text.split("\n").length - 1;
     const lastChar = (doc.text.split("\n")[lastLine] ?? "").length;
@@ -1366,6 +1377,91 @@ function editDistance(a, b, max = 2) {
     return prev[b.length];
 }
 
+/* ---------- 工作区未使用 import 批量清理 ---------- */
+
+/* 跨文件扫描「未使用 import」：对工作区里出现 import 的 .mortise/.mor 强制带 --warnings 跑一次 check
+ * （打开中的文档用内存文本 + 临时快照；闭文件直接读盘），收集 `unused import` 警告所在行 → 删除整行的编辑
+ * 只读：不修改任何源文件。文件数上限 WS_MAX_IMPORT_SCAN_FILES；结果按工作区状态缓存
+ * （打开/编辑/关闭/配置/监视变更时由调用方置空缓存） */
+async function scanWorkspaceUnusedImports(preferFile) {
+    if (!compilerPath) return null;
+    if (unusedImportScanCache) return unusedImportScanCache;
+    const libArgs = await buildWorkspaceLibs();
+    /* 强制打开 --warnings（去掉用户参数里已有的同名项）；没有未使用 import 诊断可复用 */
+    const extraArgs = ["--warnings", ...compilerArgs.filter((a) => String(a) !== "--warnings"), ...libArgs];
+    const files = collectWorkspaceFiles();
+    /* 发起请求的文档优先扫描，避免文件数上限把它挤掉 */
+    const ordered = preferFile && files.includes(preferFile)
+        ? [preferFile, ...files.filter((f) => f !== preferFile)]
+        : files;
+    const result = { changes: {}, fileCount: 0, importCount: 0 };
+    let scanned = 0;
+    for (const file of ordered) {
+        if (scanned >= WS_MAX_IMPORT_SCAN_FILES) break;
+        let text = null;
+        let openUri = null;
+        for (const [uri, d] of documents) {
+            if (d.filePath === file) { text = d.text; openUri = uri; break; }
+        }
+        if (text === null) {
+            try { text = readFileSync(file, "utf8"); } catch { continue; }
+        }
+        if (!/\bimport\b/.test(text)) continue;      /* 不含 import 的文件不必跑编译器 */
+        scanned++;
+        let diagnostics = [];
+        try {
+            const res = openUri
+                ? await compilerApi.runBufferCompiler(compilerPath, file, text, { extraArgs })
+                : await compilerApi.runCompiler(compilerPath, file, { extraArgs });
+            diagnostics = Array.isArray(res.diagnostics) ? res.diagnostics : [];
+        } catch (err) {
+            log("unused import scan failed:", file, err?.message ?? err);
+            continue;
+        }
+        const lines = String(text).split("\n");
+        const edits = [];
+        for (const d of diagnostics) {
+            if (!/unused import '/.test(String(d?.message ?? ""))) continue;
+            const line = Number(d?.line) || 0;
+            const lineText = lines[line] ?? "";
+            if (!/^\s*import\b/.test(lineText)) continue;
+            if (edits.some((e) => e.range.start.line === line)) continue;
+            const isLast = line >= lines.length - 1;
+            edits.push({
+                range: {
+                    start: { line, character: 0 },
+                    end: isLast ? { line, character: lineText.length } : { line: line + 1, character: 0 },
+                },
+                newText: "",
+            });
+        }
+        if (!edits.length) continue;
+        result.changes[openUri ?? pathToFileURL(file).href] = edits;
+        result.fileCount++;
+        result.importCount += edits.length;
+    }
+    unusedImportScanCache = result;
+    log("workspace unused import scan:", result.fileCount, "files /", result.importCount, "imports");
+    return result;
+}
+
+/* 一条 code action 删除工作区里全部未使用的 import：仅当**当前文档**带未使用 import 诊断时提供
+ * （避免每次 codeAction 请求都扫全工作区），返回覆盖多个文件的 WorkspaceEdit */
+async function workspaceUnusedImportAction(uri, diagnostics) {
+    if (!compilerPath) return null;
+    const own = (diagnostics ?? []).filter((d) => /unused import '/.test(String(d?.message ?? "")));
+    if (!own.length) return null;
+    const doc = documents.get(uri);
+    const scan = await scanWorkspaceUnusedImports(doc?.filePath ?? null);
+    if (!scan || !scan.fileCount || !scan.changes[uri]) return null;
+    return {
+        title: `删除工作区全部未使用的 import（${scan.fileCount} 个文件 / ${scan.importCount} 处）`,
+        kind: "quickfix",
+        diagnostics: own,
+        edit: { changes: scan.changes },
+    };
+}
+
 /* 快速修复：未定义标识符/函数/类型 → 在本文档与工作区符号里找最接近的名字（编辑距离 ≤2） */
 async function handleCodeAction(id, params) {
     const uri = params?.textDocument?.uri;
@@ -1413,6 +1509,11 @@ async function handleCodeAction(id, params) {
                 edit: { changes: { [uri]: edits } },
             });
         }
+    }
+    /* 工作区级批量删除未使用 import（跨文件 WorkspaceEdit）：当前文档带未使用 import 诊断时才扫描 */
+    {
+        const wsAction = await workspaceUnusedImportAction(uri, diagnostics);
+        if (wsAction) actions.push(wsAction);
     }
     for (const d of diagnostics) {
         const message = String(d?.message ?? "");
@@ -2566,14 +2667,49 @@ async function handleReferences(id, params) {
     respond(id, results);
 }
 
-function handlePrepareRename(id, params) {
+/* 光标是否落在「本文件声明」的位置：局部变量/形参/泛型类型参数在 symbols-json 里没有条目，
+ * 但 refs-json 的每条引用都带声明行列（其中局部变量/形参/类型参数的声明列是名字起始列） */
+function refDeclAtPosition(refs, doc, position, name) {
+    if (!doc?.filePath || !name) return null;
+    for (const r of refs ?? []) {
+        if (String(r?.name ?? "") !== name) continue;
+        if (String(r?.declFile ?? "") !== doc.filePath) continue;
+        const line = Number(r.declLine) || 0;
+        const col = Number(r.declCol) || 0;
+        if (line !== Number(position?.line)) continue;
+        if (position.character >= col && position.character < col + name.length) return r;
+    }
+    return null;
+}
+
+/* 光标是否落在声明级符号（类/接口/枚举/函数/字段/方法/枚举常量…）的名字上：
+ * symbols-json 的 col 是声明起始列（可能落在修饰符/关键字上），按「同一行 + 同名」判断即可 */
+function symbolDeclAtPosition(symbols, position, name) {
+    for (const sym of symbols ?? []) {
+        if (String(sym?.name ?? "") !== name) continue;
+        if (Number(sym.line) !== Number(position?.line)) continue;
+        return sym;
+    }
+    return null;
+}
+
+/* 重命名预览：仅对可重命名的符号返回精确 range（光标所在标识符），其余返回 null（客户端显示不可重命名）
+ * 可重命名判定与 handleRename 的路径一致：① 光标在引用上（跨文件声明以 refs-json 能否定位到源码为准）；
+ * ② 光标在声明级符号名字上；③ 光标在局部变量/形参/类型参数的声明上 */
+async function handlePrepareRename(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
     if (!doc) return respond(id, null);
     const offset = positionToOffset(doc.text, params.position);
     const word = wordRangeAt(doc, offset);
     if (!word) return respond(id, null);
-    respond(id, { range: { start: word.start, end: word.end }, placeholder: word.name });
+    const result = { range: { start: word.start, end: word.end }, placeholder: word.name };
+    const refs = await documentRefsFor(uri);
+    const hitRef = refAtPosition(refs, params.position);
+    if (hitRef && refDeclUri(hitRef, doc, uri)) return respond(id, result);
+    if (symbolDeclAtPosition(await documentSymbolsFor(uri), params.position, word.name)) return respond(id, result);
+    if (refDeclAtPosition(refs, doc, params.position, word.name)) return respond(id, result);
+    respond(id, null);
 }
 
 async function handleRename(id, params) {
@@ -2639,6 +2775,7 @@ function rebuildCompilerArgs() {
 function invalidateWorkspaceCaches() {
     nsPathsCache = null;
     implIndexCache = null;
+    unusedImportScanCache = null;
     cleanupLibCache();
     libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
@@ -2669,6 +2806,7 @@ function applyConfiguration(settings) {
     }
     if (cfg.formatting && typeof cfg.formatting === "object") {
         formatLineWidth = Number(cfg.formatting.lineWidth) || 0;
+        formatAlignCaseValues = cfg.formatting.alignCaseValues === true;
     }
     rebuildCompilerArgs();
     invalidateWorkspaceCaches();
@@ -2703,6 +2841,7 @@ function handleInitialize(id, params) {
     inlayKeywordNames = initOptions?.inlayHints?.keywordNames === true;
     inlayParamNames = initOptions?.inlayHints?.parameterNames === true;
     formatLineWidth = Number(initOptions?.formatting?.lineWidth) || 0;
+    formatAlignCaseValues = initOptions?.formatting?.alignCaseValues === true;
     log("compiler:", compilerPath ?? "<not found>");
 
     respond(id, {

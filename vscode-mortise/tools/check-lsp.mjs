@@ -611,6 +611,89 @@ try {
     }
     notes.push("formatting switch/case OK（case 标签与体缩进）");
 
+    /* formatting alignCaseValues：开启时同一 switch 内 case 值列右对齐；关闭时保持单空格现状 */
+    client.notify("workspace/didChangeConfiguration", {
+        settings: { mortise: { formatting: { lineWidth: 0, alignCaseValues: true } } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const acPath = join(work, "fmt9.mortise");
+    const acUri = uriFor(acPath);
+    const acText = "s32 f(s32 x){ switch(x){ case 1: return 1; case 10: return 2; case 100: return 3; default: return 0; } }\n";
+    const acWantOff = [
+        "s32 f(s32 x) {",
+        "    switch (x) {",
+        "        case 1:",
+        "            return 1;",
+        "        case 10:",
+        "            return 2;",
+        "        case 100:",
+        "            return 3;",
+        "        default:",
+        "            return 0;",
+        "    }",
+        "}",
+        "",
+    ].join("\n");
+    const acWantOn = [
+        "s32 f(s32 x) {",
+        "    switch (x) {",
+        "        case   1:",
+        "            return 1;",
+        "        case  10:",
+        "            return 2;",
+        "        case 100:",
+        "            return 3;",
+        "        default:",
+        "            return 0;",
+        "    }",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: acUri, languageId: "mortise", version: 1, text: acText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const acEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: acUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(acEdits) || !acEdits.length) fail("formatting（alignCaseValues）未返回编辑");
+    if (acEdits[0]?.newText !== acWantOn) {
+        fail(`formatting alignCaseValues 开启输出不符：\n--- got ---\n${acEdits[0]?.newText}\n--- want ---\n${acWantOn}`);
+    }
+    /* 幂等：对已对齐结果再格式化应无变化（服务器返回 null） */
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: acUri, version: 2 },
+        contentChanges: [{ text: acWantOn }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const acAgain = await client.request("textDocument/formatting", {
+        textDocument: { uri: acUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (acAgain !== null) fail("formatting alignCaseValues 不幂等（第二次仍返回编辑）");
+    notes.push("formatting alignCaseValues 开 OK（case 值列右对齐/幂等）");
+
+    /* 关闭 alignCaseValues：恢复单空格现状 */
+    client.notify("workspace/didChangeConfiguration", {
+        settings: { mortise: { formatting: { lineWidth: 0, alignCaseValues: false } } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: acUri, version: 3 },
+        contentChanges: [{ text: acText }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const acOffEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: acUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(acOffEdits) || !acOffEdits.length) fail("formatting（alignCaseValues 关闭）未返回编辑");
+    if (acOffEdits[0]?.newText !== acWantOff) {
+        fail(`formatting alignCaseValues 关闭输出不符：\n--- got ---\n${acOffEdits[0]?.newText}\n--- want ---\n${acWantOff}`);
+    }
+    notes.push("formatting alignCaseValues 关 OK（保持单空格现状）");
+
     /* formatting 运算符空格：二元加空格、一元/关键字后的符号不拆、泛型实参不拆 */
     const opPath = join(work, "fmt5.mortise");
     const opUri = uriFor(opPath);
@@ -868,6 +951,87 @@ try {
             if (ubLeft.length) fail(`批量删除后仍有 ${ubLeft.length} 条 unused import 警告`);
             else notes.push(`codeAction 批量删除未使用 import OK（${ubAction.title}）`);
         }
+    }
+
+    /* codeAction 跨文件批量删除工作区全部未使用 import：一次动作返回两个文件的 WorkspaceEdit */
+    {
+        /* 先把前面用例留下的 unused.mortise 清干净，避免影响工作区扫描结果 */
+        const unCleanWait = waitForDiagnostics(client, unUri);
+        client.notify("textDocument/didChange", {
+            textDocument: { uri: unUri, version: 2 },
+            contentChanges: [{ text: ["package app;", "", "s32 main() { return 0; }", ""].join("\n") }],
+        });
+        await unCleanWait.catch(() => null);
+
+        const uwPathA = join(work, "unusedwsA.mortise");
+        const uwUriA = uriFor(uwPathA);
+        const uwPathB = join(work, "unusedwsB.mortise");
+        const uwUriB = uriFor(uwPathB);
+        const uwLinesA = ["package app;", "import ws.mlib::*;", "", "s32 main() { return 0; }", ""];
+        const uwLinesB = ["package app;", "import ws.mlib::*;", "", "s32 f() { return 1; }", ""];
+        /* 工作区扫描只覆盖**磁盘上的**工作区文件（打开中的文档用内存文本），所以两个文件都要落到磁盘 */
+        writeFileSync(uwPathA, uwLinesA.join("\n"));
+        writeFileSync(uwPathB, uwLinesB.join("\n"));
+        const uwWaitA = waitForDiagnostics(client, uwUriA);
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: uwUriA, languageId: "mortise", version: 1, text: uwLinesA.join("\n") },
+        });
+        const uwDiagA = await uwWaitA;
+        const uwWaitB = waitForDiagnostics(client, uwUriB);
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: uwUriB, languageId: "mortise", version: 1, text: uwLinesB.join("\n") },
+        });
+        await uwWaitB;
+        const uwWarnA = (uwDiagA.params?.diagnostics ?? [])
+            .filter((d) => d.severity === 2 && /unused import/.test(d.message ?? ""));
+        if (!uwWarnA.length) fail(`跨文件批量清理用例：A 未产生 unused import 警告（got ${JSON.stringify(uwDiagA.params?.diagnostics)?.slice(0, 200)}）`);
+
+        const uwActions = await client.request("textDocument/codeAction", {
+            textDocument: { uri: uwUriA },
+            range: uwWarnA[0]?.range ?? { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } },
+            context: { diagnostics: uwWarnA },
+        });
+        const uwAction = (uwActions ?? []).find((a) => String(a.title).startsWith("删除工作区全部未使用的 import"));
+        if (!uwAction) fail(`未提供跨文件批量删除未使用 import 动作（got ${(uwActions ?? []).map((a) => a.title).join(",")}）`);
+        const uwChanges = uwAction?.edit?.changes ?? {};
+        const uwUris = Object.keys(uwChanges);
+        if (uwUris.length !== 2 || !uwUris.includes(uwUriA) || !uwUris.includes(uwUriB)) {
+            fail(`跨文件批量删除应覆盖 2 个文件（got ${uwUris.map((u) => u.split("/").pop()).join(",")}）`);
+        }
+        for (const [wantUri, label] of [[uwUriA, "A"], [uwUriB, "B"]]) {
+            const edits = uwChanges[wantUri] ?? [];
+            const edit = edits[0];
+            if (edits.length !== 1 || !edit || edit.newText !== "" ||
+                edit.range?.start?.line !== 1 || edit.range?.start?.character !== 0 ||
+                edit.range?.end?.line !== 2 || edit.range?.end?.character !== 0) {
+                fail(`跨文件批量删除 ${label} 的编辑范围不精确（got ${JSON.stringify(edits)?.slice(0, 200)}）`);
+            }
+        }
+        /* 应用两处编辑 → 两份文档的 unused import 警告都应消失 */
+        for (const [uri, lines] of [[uwUriA, uwLinesA], [uwUriB, uwLinesB]]) {
+            const fixedLines = lines.slice();
+            fixedLines.splice(1, 1);
+            const fixedWait = waitForDiagnostics(client, uri);
+            client.notify("textDocument/didChange", {
+                textDocument: { uri, version: 2 },
+                contentChanges: [{ text: fixedLines.join("\n") }],
+            });
+            const fixedDiag = await fixedWait;
+            const left = (fixedDiag.params?.diagnostics ?? []).filter((d) => /unused import/.test(d.message ?? ""));
+            if (left.length) fail(`应用跨文件批量删除后仍有 ${left.length} 条 unused import 警告`);
+        }
+        notes.push(`codeAction 跨文件批量删除未使用 import OK（${uwAction?.title ?? "?"}）`);
+
+        /* 工作区已没有未使用 import 时不应再提供该动作（当前文档也没有警告 → 不扫描） */
+        const uwCleanActions = await client.request("textDocument/codeAction", {
+            textDocument: { uri: uwUriA },
+            range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } },
+            context: { diagnostics: [] },
+        });
+        if ((uwCleanActions ?? []).some((a) => String(a.title).startsWith("删除工作区全部未使用的 import"))) {
+            fail("工作区没有未使用 import 时仍提供跨文件清理动作");
+        }
+        notes.push("codeAction 跨文件批量删除未使用 import OK（工作区无剩余时返回空）");
     }
 
     /* codeAction 未使用变量 → 重命名为 `_name`（诊断范围已指向变量名） */
@@ -1551,6 +1715,47 @@ try {
     if (!editList.every((e) => e.newText === "Gadget")) fail("rename 的 newText 不全是 Gadget");
     notes.push(`rename OK（${editList.length} 处编辑）`);
 
+    /* prepareRename 精确化：声明处/引用处返回精确 range；关键字/数字/未解析名返回 null */
+    const symDeclCol = symText.split("\n")[declLine].indexOf("Widget");
+    const prDecl = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: symUri },
+        position: { line: declLine, character: symDeclCol + 1 },
+    });
+    if (prDecl?.placeholder !== "Widget" ||
+        prDecl?.range?.start?.line !== declLine || prDecl?.range?.start?.character !== symDeclCol ||
+        prDecl?.range?.end?.line !== declLine || prDecl?.range?.end?.character !== symDeclCol + "Widget".length) {
+        fail(`prepareRename 声明处 range 不精确（got ${JSON.stringify(prDecl)?.slice(0, 200)}）`);
+    }
+    const symUseCol = symText.split("\n")[useLine].indexOf("Widget");
+    const prUse = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: symUri },
+        position: { line: useLine, character: symUseCol + 1 },
+    });
+    if (prUse?.placeholder !== "Widget" ||
+        prUse?.range?.start?.line !== useLine || prUse?.range?.start?.character !== symUseCol ||
+        prUse?.range?.end?.character !== symUseCol + "Widget".length) {
+        fail(`prepareRename 引用处 range 不精确（got ${JSON.stringify(prUse)?.slice(0, 200)}）`);
+    }
+    const prKeyword = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: symUri },
+        position: { line: declLine, character: 1 },     /* class 关键字 */
+    });
+    if (prKeyword !== null) fail(`prepareRename 对关键字应为 null（got ${JSON.stringify(prKeyword)?.slice(0, 120)}）`);
+    const symNumLine = symText.split("\n").findIndex((l) => l.includes("new Widget(3)"));
+    const symNumCol = symText.split("\n")[symNumLine].indexOf("3");
+    const prNumber = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: symUri },
+        position: { line: symNumLine, character: symNumCol },
+    });
+    if (prNumber !== null) fail(`prepareRename 对数字字面量应为 null（got ${JSON.stringify(prNumber)?.slice(0, 120)}）`);
+    const prUndefLine = fixText.split("\n").findIndex((l) => l.includes("hepler"));
+    const prUndef = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: fixUri },     /* 未定义函数名：rename 也没有可用声明 */
+        position: { line: prUndefLine, character: fixText.split("\n")[prUndefLine].indexOf("hepler") + 1 },
+    });
+    if (prUndef !== null) fail(`prepareRename 对未解析名应为 null（got ${JSON.stringify(prUndef)?.slice(0, 120)}）`);
+    notes.push("prepareRename 精确化 OK（声明/引用精确 range，关键字/数字/未解析名 null）");
+
     /* 6b 工作区跨文件定义：Other 声明在 other.mortise，use.mortise 里引用 */
     const otherText = ["package wslib;", "", "class Other {", "    public s32 v;", "}", ""].join("\n");
     const otherPath = join(work, "other.mortise");
@@ -1861,6 +2066,28 @@ try {
         fail(`局部变量 definition 未指向名字（got ${JSON.stringify(nlLoc)?.slice(0, 160)}）`);
     }
     notes.push("local definition name-loc OK");
+
+    /* prepareRename：局部变量声明处（refs-json 的声明行列）与使用处都可重命名 */
+    const nlDeclTotal = 8;   /* "    s32 total = 1;" 里 total 的列 */
+    const nlPrepDecl = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: nlUri },
+        position: { line: 2, character: nlDeclTotal + 1 },
+    });
+    if (nlPrepDecl?.placeholder !== "total" ||
+        nlPrepDecl?.range?.start?.line !== 2 || nlPrepDecl?.range?.start?.character !== nlDeclTotal ||
+        nlPrepDecl?.range?.end?.character !== nlDeclTotal + "total".length) {
+        fail(`prepareRename 局部变量声明处不对（got ${JSON.stringify(nlPrepDecl)?.slice(0, 200)}）`);
+    }
+    const nlPrepUse = await client.request("textDocument/prepareRename", {
+        textDocument: { uri: nlUri },
+        position: { line: 3, character: totalCol + 1 },
+    });
+    if (nlPrepUse?.placeholder !== "total" ||
+        nlPrepUse?.range?.start?.line !== 3 || nlPrepUse?.range?.start?.character !== totalCol ||
+        nlPrepUse?.range?.end?.character !== totalCol + "total".length) {
+        fail(`prepareRename 局部变量使用处不对（got ${JSON.stringify(nlPrepUse)?.slice(0, 200)}）`);
+    }
+    notes.push("prepareRename 局部变量 OK（声明处与使用处均可）");
 
     /* typeDefinition：变量/形参的静态类型 → 类声明（refs-json 的 type 字段） */
     const tdPath = join(work, "typedef.mortise");

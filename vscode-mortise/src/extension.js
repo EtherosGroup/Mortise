@@ -23,7 +23,8 @@ const CONFIG = "mortise";
 const OUTPUT_NAME = "Mortise";
 const DEBOUNCE_MS = 800;
 
-/* 代码读取的全部设置项（完整键名）；tools/check-extension.mjs 与 package.json 比对 */
+/* 代码读取的全部设置项（完整键名）；tools/check-extension.mjs 与 package.json 比对
+ * formatting.* 只被 LSP（src/lsp/server.js）使用，这里与 package.json 声明保持一致，供设置界面展示 */
 const SETTINGS = [
     "mortise.diagnostics.enabled",
     "mortise.diagnostics.severity",
@@ -33,6 +34,8 @@ const SETTINGS = [
     "mortise.compiler.args",
     "mortise.inlayHints.keywordNames",
     "mortise.inlayHints.parameterNames",
+    "mortise.formatting.lineWidth",
+    "mortise.formatting.alignCaseValues",
 ];
 const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER_PATH, COMPILER_ARGS, INLAY_HINTS, INLAY_PARAMS] = SETTINGS;
 

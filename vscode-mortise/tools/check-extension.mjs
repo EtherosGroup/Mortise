@@ -8,7 +8,7 @@
  * 4  docs 映射：每个关键字/上下文关键字/类型的 docs.file 存在、docs.heading 是文件里的真实标题行；docLinkUri 可解码
  * 5  编译器诊断解析单测（真实输出样本）；locateCompiler / buildArgs 单测
  * 6  真实编译器集成（二进制存在时）：坏样例、多错误、通过样例、脏缓冲区临时快照、CLI 级错误、samples/showcase.mortise
- * 7  package.json 一致性：7 个设置键与代码 SETTINGS 一致、mortise.checkFile 命令与注册
+ * 7  package.json 一致性：10 个设置键与代码 SETTINGS / README 设置表一致、mortise.checkFile 命令与注册
  * 8  snippets/mortise.json 结构校验
  * 9  require 得动 src/ 下的模块（extension.js 不能在无 vscode 环境下崩溃）
  *
@@ -602,7 +602,20 @@ if (pkg) {
     for (const id of ext.COMMANDS) {
         if (!extSource.includes(`registerCommand("${id}"`)) fail(`extension.js 没有注册命令 ${id}`);
     }
-    sectionDone(before, `package.json 设置 ${Object.keys(props).length} 项与代码 SETTINGS 一致，命令 mortise.checkFile / openDoc 已注册`);
+    /* README 的「设置」表必须与 package.json / 代码 SETTINGS 一一对应（键名与数量一致） */
+    const readmeSource = readFileSync(resolve(root, "README.md"), "utf8");
+    const readmeSettings = [...readmeSource.matchAll(/^\|\s*`(mortise\.[A-Za-z0-9_.]+)`\s*\|/gm)]
+        .map((m) => m[1]);
+    if (readmeSettings.length !== codeSettings.length) {
+        fail(`README「设置」表 ${readmeSettings.length} 项，与代码 SETTINGS ${codeSettings.length} 项不一致`);
+    }
+    for (const key of codeSettings) {
+        if (!readmeSettings.includes(key)) fail(`README「设置」表缺 ${key}`);
+    }
+    for (const key of readmeSettings) {
+        if (!codeSettings.includes(key)) fail(`README「设置」表多出代码没有的 ${key}`);
+    }
+    sectionDone(before, `package.json 设置 ${Object.keys(props).length} 项与代码 SETTINGS、README「设置」表一致，命令 mortise.checkFile / openDoc 已注册`);
 }
 
 /* ---------- 11 snippets 结构校验 ---------- */
