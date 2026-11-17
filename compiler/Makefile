@@ -874,6 +874,7 @@ test-lib: $(BIN)
 	    if [ "$$gotie" = "$$wantie" ]; then echo "PASS(lib): 库枚举经接口分派 + 跨库引用上转（exit $$gotie）"; \
 	    else echo "FAIL(lib): 接口枚举 exit $$gotie, want $$wantie"; fail=1; fi; \
 	  fi; \
+	rm -f tests/lib/*.o tests/lib/*.elf; \
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----
@@ -1917,6 +1918,7 @@ test-lib-sysdir: $(BIN)
 	  ./build/libsys/app2.elf; got=$$?; want=$$(cat tests/lib/app_libmath.exit); \
 	  if [ "$$got" = "$$want" ]; then echo "PASS(libsysdirgcc): exit $$got"; else echo "FAIL(libsysdirgcc): exit $$got, want $$want"; fail=1; fi; \
 	fi; \
+	rm -f tests/lib/*.o tests/lib/*.elf; \
 	exit $$fail
 
 # ---- 编译器自身的 sanitizer 自检（ASan + UBSan 跑一遍全部输入；不属于 make test）----
