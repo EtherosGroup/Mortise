@@ -832,6 +832,44 @@ try {
     if (!unEdit || unEdit.range?.start?.line !== 1 || unEdit.newText !== "") fail("删除未使用 import 的编辑范围不对");
     notes.push(`codeAction 删除未使用 import OK（${unAction.title}）`);
 
+    /* codeAction：批量删除全部未使用 import（两行以上时出现一条动作） */
+    {
+        const ubPath = join(work, "unusedbatch.mortise");
+        const ubUri = uriFor(ubPath);
+        const ubText = ["package app;", "import ws.mlib::*;", "import ws.mlib::*;", "", "s32 main() { return 0; }", ""].join("\n");
+        const ubWait = waitForDiagnostics(client, ubUri);
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: ubUri, languageId: "mortise", version: 1, text: ubText },
+        });
+        const ubDiag = await ubWait;
+        const ubWarnings = (ubDiag.params?.diagnostics ?? []).filter((d) => d.severity === 2 && /unused import/.test(d.message ?? ""));
+        if (ubWarnings.length < 2) fail(`批量删除 import 用例未产生 2 条警告（got ${JSON.stringify(ubDiag.params?.diagnostics)?.slice(0, 200)}）`);
+        const ubActions = await client.request("textDocument/codeAction", {
+            textDocument: { uri: ubUri },
+            range: ubWarnings[0].range,
+            context: { diagnostics: ubWarnings },
+        });
+        const ubAction = (ubActions ?? []).find((a) => String(a.title).startsWith("删除全部未使用的 import"));
+        const ubEdits = ubAction?.edit?.changes?.[ubUri] ?? [];
+        if (!ubAction || ubEdits.length !== 2 || ubEdits.some((e) => e.newText !== "")) {
+            fail(`批量删除 import 动作不对（got ${JSON.stringify(ubAction)?.slice(0, 200)}）`);
+        } else {
+            const lines = ubText.split("\n");
+            const del = ubEdits.map((e) => e.range.start.line).sort((a, b) => b - a);
+            for (const line of del) lines.splice(line, 1);
+            const ubFixed = lines.join("\n");
+            const ubWait2 = waitForDiagnostics(client, ubUri);
+            client.notify("textDocument/didChange", {
+                textDocument: { uri: ubUri, version: 2 },
+                contentChanges: [{ text: ubFixed }],
+            });
+            const ubDiag2 = await ubWait2;
+            const ubLeft = (ubDiag2.params?.diagnostics ?? []).filter((d) => /unused import/.test(d.message ?? ""));
+            if (ubLeft.length) fail(`批量删除后仍有 ${ubLeft.length} 条 unused import 警告`);
+            else notes.push(`codeAction 批量删除未使用 import OK（${ubAction.title}）`);
+        }
+    }
+
     /* codeAction 未使用变量 → 重命名为 `_name`（诊断范围已指向变量名） */
     const uvPath = join(work, "unusedvar.mortise");
     const uvUri = uriFor(uvPath);

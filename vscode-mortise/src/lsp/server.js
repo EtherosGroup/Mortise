@@ -1383,6 +1383,37 @@ async function handleCodeAction(id, params) {
         names.add(name);
         if (++count >= 5000) break;
     }
+    /* 批量删除全部未使用 import：一条动作删掉多行，避免逐个点 */
+    {
+        const unused = [];
+        for (const d of diagnostics) {
+            const m = /unused import '([^']*)'/.exec(String(d?.message ?? ""));
+            const line = d?.range?.start?.line;
+            if (m && typeof line === "number" && /^\s*import\b/.test(docLines[line] ?? "")) unused.push({ d, line });
+        }
+        if (unused.length >= 2) {
+            const edits = [];
+            const seen = new Set();
+            for (const { line } of unused.sort((a, b) => b.line - a.line)) {
+                if (seen.has(line)) continue;
+                seen.add(line);
+                const isLast = line >= docLines.length - 1;
+                edits.push({
+                    range: {
+                        start: { line, character: 0 },
+                        end: isLast ? { line, character: (docLines[line] ?? "").length } : { line: line + 1, character: 0 },
+                    },
+                    newText: "",
+                });
+            }
+            actions.push({
+                title: `删除全部未使用的 import（${edits.length} 个）`,
+                kind: "quickfix",
+                diagnostics: unused.map((u) => u.d),
+                edit: { changes: { [uri]: edits } },
+            });
+        }
+    }
     for (const d of diagnostics) {
         const message = String(d?.message ?? "");
         /* 不可达语句（本地 lint）→ 删除整行（仅单行且括号平衡的语句） */
