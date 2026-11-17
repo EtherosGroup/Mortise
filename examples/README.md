@@ -8,6 +8,7 @@
 | `grep.mortise` | `fs` + `strings` + `os` + `io` | 逐行查找包含子串的行：按 `'\n'` 切分（`strings.splitCount` / `splitAt`）、`contains` 匹配、命中返回 0、未命中返回 1、缺参数返回 2 |
 | `jsoncfg.mortise` | `fs` + `json` + `os` + `io` | 读 JSON 配置并打印字段：`fs.readFile` → `json.valueOf` / `intValue` / `boolValue` → `io` 输出；缺参数返回 2、读不到文件返回 1 |
 | `stats.mortise` | `fs` + `list` + `sort` + `os` + `io` | 统计文本里的整数（任意空白分隔）：`List<s64>.pushGrow` 攒值、`sort64` 排序取中位数，输出 `count/sum/min/max/median`；缺参数 2、无整数 3 |
+| `tail.mortise` | `fs` + `strings` + `fmt` + `log` + `os` + `io` | 打印文件最后 N 行（默认 10）：`strings.countLines`/`lineAt` 取行、`fmt.parseInt` 解析 N、`log` 写 stderr 错误；缺参数 2、读不到文件 1 |
 | `checksums.mortise` | `fs` + `hash` + `os` + `io` | 打印文件的字节数与 CRC-32 / Adler-32：`fs.readFile` → `hash.crc32` / `adler32` → `io` 输出；缺参数 2、读不到文件 1 |
 
 编译（在 `compiler/` 下）：

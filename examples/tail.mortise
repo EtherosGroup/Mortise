@@ -1,0 +1,46 @@
+/*
+ * tail —— 打印文件最后 N 行（默认 10）
+ *
+ * 用法：tail <文件> [行数]
+ * 依赖：mortise.lang.fs（读文件）+ mortise.lang.strings（行数/按行取内容）
+ *       + mortise.lang.fmt（整数解析）+ mortise.lang.log（错误日志写 stderr）
+ *       + mortise.lang.os（argv）+ mortise.lang.io（输出）
+ * 编译：./build/mortisec run examples/tail.mortise -- 文件 [N]
+ */
+package example;
+
+import mortise.lang.fs::*;
+import mortise.lang.strings::*;
+import mortise.lang.fmt::*;
+import mortise.lang.log::*;
+import mortise.lang.os::*;
+import mortise.lang.io::*;
+
+s32 main(char** argv) {
+    if (argsCount(argv) < 2) {
+        println("usage: tail <file> [n]");
+        return 2;
+    }
+    Logger log = new Logger(Level.Error, "tail");
+    char[] path = argCopy(argv, 1);
+    char[] data = readFile(path);
+    if (data == null) {
+        log.error("cannot read file");
+        return 1;
+    }
+    s32 want = 10;
+    if (argsCount(argv) >= 3) {
+        char[] narg = argCopy(argv, 2);
+        want = parseInt(narg);
+    }
+    s32 lines = countLines(data);
+    s32 start = 0;
+    if (want > 0 && want < lines) start = lines - want;
+    s32 i = start;
+    while (i < lines) {
+        char[] ln = lineAt(data, i);
+        println(ln);
+        i = i + 1;
+    }
+    return 0;
+}

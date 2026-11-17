@@ -166,6 +166,19 @@ test-examples: $(BIN)
 	  ./build/examples/jsoncfg.elf >/dev/null 2>&1; jusage=$$?; \
 	  [ "$$jusage" = "2" ] && echo "PASS(examples): jsoncfg 缺参数 exit 2" \
 	    || { echo "FAIL(examples): jsoncfg 缺参数 exit $$jusage（期望 2）"; fail=1; }; \
+	  printf 'a\nb\nc\nd\n' > build/examples/lines.txt; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/tail.mortise -o build/examples/tail.elf \
+	    || { echo "FAIL(examples): tail 构建失败"; fail=1; }; \
+	  chmod +x build/examples/tail.elf 2>/dev/null; \
+	  tout=$$(./build/examples/tail.elf build/examples/lines.txt 2 2>&1); trc=$$?; \
+	  tlines=$$(printf '%s\n' "$$tout" | wc -l | tr -d ' '); \
+	  { [ "$$trc" = "0" ] && [ "$$tlines" = "2" ] && printf '%s\n' "$$tout" | grep -qxF 'c' \
+	     && printf '%s\n' "$$tout" | grep -qxF 'd'; } \
+	    && echo "PASS(examples): tail 取最后 N 行（fs + strings + fmt + log）" \
+	    || { echo "FAIL(examples): tail exit $$trc / 输出 '$$tout'"; fail=1; }; \
+	  ./build/examples/tail.elf >/dev/null 2>&1; tusage=$$?; \
+	  [ "$$tusage" = "2" ] && echo "PASS(examples): tail 缺参数 exit 2" \
+	    || { echo "FAIL(examples): tail 缺参数 exit $$tusage（期望 2）"; fail=1; }; \
 	  printf '123456789' > build/examples/checksums.txt; \
 	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/checksums.mortise -o build/examples/checksums.elf \
 	    || { echo "FAIL(examples): checksums 构建失败"; fail=1; }; \
@@ -189,7 +202,7 @@ test-examples: $(BIN)
 	  [ "$$susage" = "2" ] && echo "PASS(examples): stats 缺参数 exit 2" \
 	    || { echo "FAIL(examples): stats 缺参数 exit $$susage（期望 2）"; fail=1; }; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
