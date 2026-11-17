@@ -26,7 +26,7 @@
 | `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `toArray` |
 | `mortise/lang/bits.mortise` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` 等 |
 | `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` |
-| `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64` |
+| `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加） |
 | `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增；迭代 `nextFilled` / `keyAt` / `valueAt` |
 | `mortise/lang/codec.mortise` | 编解码：`hexEncode` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1） |

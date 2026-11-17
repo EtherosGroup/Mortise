@@ -71,3 +71,44 @@ public u64 mix64(u64 x) {
     x = x ^ (x >> 31);
     return x;
 }
+
+/* CRC-32（IEEE 802.3，反射多项式 0xEDB88320）：校验和，不是非加密哈希的替代
+ * `crc32Update` 支持分块累加：把上一次的返回值作为 `crc` 传入 */
+public u32 crc32Update(u32 crc, char[] s) {
+    u64 c = ((u64)crc ^ 4294967295) & 4294967295;
+    s64 n = 0;
+    foreach (char ch in s) { n = n + 1; }
+    s64 i = 0;
+    while (i < n) {
+        char ch = s[i];
+        c = (c ^ (u64)((s32)ch & 255)) & 4294967295;
+        s32 k = 0;
+        while (k < 8) {
+            if ((c & 1) != 0) c = ((c >> 1) ^ 3988292384) & 4294967295;
+            else c = (c >> 1) & 4294967295;
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return (u32)((c ^ 4294967295) & 4294967295);
+}
+
+public u32 crc32(char[] s) { return crc32Update(0, s); }
+
+/* Adler-32（RFC 1950）：`adler32Update` 的 state 低 16 位 = s1、高 16 位 = s2（与 zlib 同序） */
+public u32 adler32Update(u32 adler, char[] s) {
+    u64 s1 = (u64)adler & 65535;
+    u64 s2 = ((u64)adler >> 16) & 65535;
+    s64 n = 0;
+    foreach (char ch in s) { n = n + 1; }
+    s64 i = 0;
+    while (i < n) {
+        char ch = s[i];
+        s1 = (s1 + (u64)((s32)ch & 255)) % 65521;
+        s2 = (s2 + s1) % 65521;
+        i = i + 1;
+    }
+    return (u32)((s2 << 16) | s1);
+}
+
+public u32 adler32(char[] s) { return adler32Update(1, s); }
