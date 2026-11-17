@@ -1,0 +1,73 @@
+/*
+ * csv2json —— 把简单 CSV 转成 JSON 对象数组（首行为列名，值一律按字符串输出）
+ *
+ * 用法：csv2json <文件.csv>
+ * 依赖：mortise.lang.fs（读文件）+ mortise.lang.csv（行/字段）+ mortise.lang.json（转义）
+ *       + mortise.lang.strings（行数）+ mortise.lang.os（argv）+ mortise.lang.io（输出）
+ * 说明：csv 库不支持引号字段（见 docs/08 §4.0.21），本示例同样只处理简单逗号分隔
+ * 编译：./build/mortisec run examples/csv2json.mortise -- 文件.csv
+ */
+package example;
+
+import mortise.lang.fs::*;
+import mortise.lang.csv::*;
+import mortise.lang.json::*;
+import mortise.lang.strings::*;
+import mortise.lang.os::*;
+import mortise.lang.io::*;
+
+s32 lengthOf(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+void printEscaped(char[] s) {
+    s32 n = lengthOf(s);
+    s32 cap = n * 6 + 1;
+    char[] buf = new char[cap];
+    s32 written = jsonEscape(s, buf);
+    if (written < 0) return;
+    printChars(buf, written);
+}
+
+s32 main(char** argv) {
+    if (argsCount(argv) < 2) {
+        println("usage: csv2json <file.csv>");
+        return 2;
+    }
+    char[] path = argCopy(argv, 1);
+    char[] data = readFile(path);
+    if (data == null) {
+        println("csv2json: cannot read file");
+        return 1;
+    }
+    s32 rows = countLines(data);
+    if (rows <= 0) {
+        println("[]");
+        return 0;
+    }
+    s32 cols = fieldCount(data, 0);
+    if (cols <= 0) {
+        println("[]");
+        return 0;
+    }
+    print("[");
+    s32 r = 1;
+    while (r < rows) {
+        if (r > 1) print(",");
+        print("{");
+        s32 c = 0;
+        while (c < cols) {
+            if (c > 0) print(",");
+            char[] key = fieldAt(data, 0, c);
+            char[] value = fieldAt(data, r, c);
+            print("\"");
+            printEscaped(key);
+            print("\":\"");
+            printEscaped(value);
+            print("\"");
+            c = c + 1;
+        }
+        print("}");
+        r = r + 1;
+    }
+    println("]");
+    return 0;
+}

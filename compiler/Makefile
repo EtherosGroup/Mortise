@@ -166,6 +166,20 @@ test-examples: $(BIN)
 	  ./build/examples/jsoncfg.elf >/dev/null 2>&1; jusage=$$?; \
 	  [ "$$jusage" = "2" ] && echo "PASS(examples): jsoncfg 缺参数 exit 2" \
 	    || { echo "FAIL(examples): jsoncfg 缺参数 exit $$jusage（期望 2）"; fail=1; }; \
+	  printf 'name,age\nalice,30\nbob,25\n' > build/examples/people.csv; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/csv2json.mortise -o build/examples/csv2json.elf \
+	    || { echo "FAIL(examples): csv2json 构建失败"; fail=1; }; \
+	  chmod +x build/examples/csv2json.elf 2>/dev/null; \
+	  cjout=$$(./build/examples/csv2json.elf build/examples/people.csv 2>&1); cjrc=$$?; \
+	  { [ "$$cjrc" = "0" ] && [ "$$cjout" = '[{"name":"alice","age":"30"},{"name":"bob","age":"25"}]' ]; } \
+	    && echo "PASS(examples): csv2json 转 JSON 对象数组（csv + json 转义）" \
+	    || { echo "FAIL(examples): csv2json exit $$cjrc / 输出 '$$cjout'"; fail=1; }; \
+	  ./build/examples/csv2json.elf >/dev/null 2>&1; cjusage=$$?; \
+	  [ "$$cjusage" = "2" ] && echo "PASS(examples): csv2json 缺参数 exit 2" \
+	    || { echo "FAIL(examples): csv2json 缺参数 exit $$cjusage（期望 2）"; fail=1; }; \
+	  ./build/examples/csv2json.elf build/examples/no_such.csv >/dev/null 2>&1; cjmiss=$$?; \
+	  [ "$$cjmiss" = "1" ] && echo "PASS(examples): csv2json 读不到文件 exit 1" \
+	    || { echo "FAIL(examples): csv2json 缺文件 exit $$cjmiss（期望 1）"; fail=1; }; \
 	  printf 'a\nb\nc\nd\n' > build/examples/lines.txt; \
 	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/tail.mortise -o build/examples/tail.elf \
 	    || { echo "FAIL(examples): tail 构建失败"; fail=1; }; \
@@ -202,7 +216,7 @@ test-examples: $(BIN)
 	  [ "$$susage" = "2" ] && echo "PASS(examples): stats 缺参数 exit 2" \
 	    || { echo "FAIL(examples): stats 缺参数 exit $$susage（期望 2）"; fail=1; }; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
