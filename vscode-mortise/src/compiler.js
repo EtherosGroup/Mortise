@@ -303,9 +303,10 @@ async function runSymbolsJson(compilerPath, file, text, options = {}) {
     }
     const symbols = Array.isArray(parsed?.symbols) ? parsed.symbols : [];
     const files = Array.isArray(parsed?.files) ? parsed.files : [];
+    const namespaces = Array.isArray(parsed?.namespaces) ? parsed.namespaces : [];
     const ok = !result.error && parsed !== null;
     const errText = result.stderr.trim().split(/\r?\n/)[0] || result.error?.message || "";
-    return { ok, status: result.error?.code ?? (ok ? 0 : null), symbols, files, error: ok ? null : errText, writeError: false };
+    return { ok, status: result.error?.code ?? (ok ? 0 : null), symbols, files, namespaces, error: ok ? null : errText, writeError: false };
 }
 
 /* 把源文件编译成 ET_REL 对象（LSP 用于给工作区库单元/随附 stdlib 预先建 `.lib`，检查时用 --lib 传入） */

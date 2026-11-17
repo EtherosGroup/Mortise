@@ -769,6 +769,45 @@ try {
     if (!fixEdit || fixEdit.newText !== "helper") fail("codeAction 的替换文本不对");
     notes.push(`codeAction OK（${fixAction.title}）`);
 
+    /* codeAction：未定义函数但在工作区库单元里有声明 → 添加 import */
+    const imPath = join(work, "importfix.mortise");
+    const imUri = uriFor(imPath);
+    const imText = ["package app;", "", "s32 main() { return twice(2); }", ""].join("\n");
+    const imWait = waitForDiagnostics(client, imUri);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: imUri, languageId: "mortise", version: 1, text: imText },
+    });
+    const imDiag = await imWait;
+    const imErr = (imDiag.params?.diagnostics ?? []).find((d) => d.severity === 1 && /undefined function 'twice'/.test(d.message ?? ""));
+    if (!imErr) fail(`import 修复用例未产生 undefined function 'twice' 诊断（got ${JSON.stringify(imDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    else {
+        const imActions = await client.request("textDocument/codeAction", {
+            textDocument: { uri: imUri },
+            range: imErr.range,
+            context: { diagnostics: [imErr] },
+        });
+        const imAction = (imActions ?? []).find((a) => String(a.title).startsWith("添加 import"));
+        if (!imAction) fail("codeAction 未提供添加 import 的修复");
+        const imEdit = imAction?.edit?.changes?.[imUri]?.[0];
+        if (!imEdit || imEdit.newText !== "import ws.mlib::*;\n" || imEdit.range?.start?.line !== 1) {
+            fail(`添加 import 编辑不对：${JSON.stringify(imEdit)}`);
+        } else {
+            /* 应用编辑 → 诊断应消失（无编译错误） */
+            const lines = imText.split("\n");
+            lines.splice(1, 0, "import ws.mlib::*;");
+            const imFixed = lines.join("\n");
+            const imWait2 = waitForDiagnostics(client, imUri);
+            client.notify("textDocument/didChange", {
+                textDocument: { uri: imUri, version: 2 },
+                contentChanges: [{ text: imFixed }],
+            });
+            const imDiag2 = await imWait2;
+            const stillErr = (imDiag2.params?.diagnostics ?? []).find((d) => d.severity === 1);
+            if (stillErr) fail(`应用 import 修复后仍有错误：${stillErr.message}`);
+            else notes.push(`codeAction 添加 import OK（${imAction.title}）`);
+        }
+    }
+
     /* codeAction 删除未使用 import：运行时打开 --warnings，再恢复 */
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { args: ["--warnings"] } } });
     await new Promise((resolve) => setTimeout(resolve, 250));

@@ -98,7 +98,7 @@ const WS_MAX_DEPTH = 4;
 const WS_MAX_BYTES = 200000;
 const WS_MAX_REF_FILES = 80;   /* 跨文件 references/rename 时最多扫描的文件数 */
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
-let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
 let implIndexCache = null;   /* 基类/接口名 → 实现类符号列表 */
 /* 工作区库单元 / 随附 stdlib 预编译成 `.lib`（--obj），检查时用 --lib 传入以解析 import */
 let libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
@@ -306,7 +306,7 @@ function changeDocument(params) {
     const full = changes.filter((c) => typeof c.text === "string").pop();
     if (full) doc.text = String(full.text);
     doc.version = Number(td.version) || doc.version + 1;
-    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
     invalidateLibsFor(td.uri);
     scheduleDiagnostics(td.uri);
 }
@@ -913,7 +913,7 @@ function invalidateLibsFor(uri) {
     if (!libCache.sources || !libCache.sources.has(file)) return;
     cleanupLibCache();
     libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
-    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
     refsCache.clear();
     refsDiskCache.clear();
     refsInputsCache = null;
@@ -968,6 +968,7 @@ function buildWorkspaceIndex() {
     workspaceIndex.building = (async () => {
         const byName = new Map();
         const filesText = new Map();
+        const namespacesByFile = new Map();
         if (compilerPath) {
             const files = collectWorkspaceFiles();
             for (const file of files) {
@@ -982,6 +983,8 @@ function buildWorkspaceIndex() {
                 try {
                     const result = await compilerApi.runSymbolsJson(compilerPath, file, text);
                     if (!result.ok) { log("workspace symbols skip:", file, result.error ?? ""); continue; }
+                    if (Array.isArray(result.namespaces) && result.namespaces.length)
+                        namespacesByFile.set(file, result.namespaces);
                     for (const sym of result.symbols) {
                         if (!sym?.name) continue;
                         if (!byName.has(sym.name)) byName.set(sym.name, []);
@@ -992,7 +995,7 @@ function buildWorkspaceIndex() {
                 }
             }
         }
-        workspaceIndex = { built: true, building: null, byName, files: filesText };
+        workspaceIndex = { built: true, building: null, byName, files: filesText, namespacesByFile };
         log("workspace index:", workspaceIndex.byName.size, "names");
         return workspaceIndex;
     })();
@@ -1863,6 +1866,49 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
+        /* 未定义名字但在工作区其它文件里有声明 → 添加对应的 import
+         * 只对顶层符号生效（class/interface/enum/annotation/function）；命名空间取自该文件的
+         * `namespaces` 索引（`import <pkg.namespace>::*;`） */
+        {
+            const undef = /(?:undefined identifier|undefined function|unknown type|undefined class|undefined interface|undefined enum|undefined annotation) '([^']+)'/.exec(message);
+            const allowedKinds = new Set(["function", "class", "interface", "enum", "annotation"]);
+            if (undef) {
+                const word = undef[1];
+                const candidates = index.byName.get(word) ?? [];
+                for (const cand of candidates) {
+                    if (!allowedKinds.has(cand.kind) || cand.container) continue;
+                    if (cand.file === doc.filePath) continue;
+                    const nsList = index.namespacesByFile?.get(cand.file) ?? [];
+                    const nsPath = nsList.find((n) => n?.path)?.path ?? "";
+                    if (!nsPath) continue;
+                    if (doc.text.includes(`import ${nsPath}::`)) continue;
+                    let insertLine = 0;
+                    let lastImport = -1;
+                    for (let i = 0; i < docLines.length; i++) {
+                        const t = docLines[i].trim();
+                        if (/^package\b/.test(t)) insertLine = i + 1;
+                        if (/^import\b/.test(t)) lastImport = i;
+                    }
+                    const at = lastImport >= 0 ? lastImport + 1 : insertLine;
+                    const newText = `import ${nsPath}::*;\n`;
+                    actions.push({
+                        title: `添加 import '${nsPath}::*;'（来自 ${cand.name}）`,
+                        kind: "quickfix",
+                        diagnostics: [d],
+                        edit: {
+                            changes: {
+                                [uri]: [{
+                                    range: { start: { line: at, character: 0 }, end: { line: at, character: 0 } },
+                                    newText,
+                                }],
+                            },
+                        },
+                    });
+                    break;
+                }
+                if (actions.length && actions[actions.length - 1].title.startsWith("添加 import")) continue;
+            }
+        }
         const m = /(?:undefined identifier|undefined function|unknown type) '([^']+)'/.exec(message);
         if (!m) continue;
         const word = m[1];
@@ -2411,7 +2457,7 @@ async function handleDefinition(id, params) {
     let index = await buildWorkspaceIndex();
     let remote = index.byName.get(word) ?? [];
     if (!remote.length) {
-        workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+        workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
         index = await buildWorkspaceIndex();
         remote = index.byName.get(word) ?? [];
     }
@@ -2564,7 +2610,7 @@ function invalidateWorkspaceCaches() {
     implIndexCache = null;
     cleanupLibCache();
     libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
-    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map() };
+    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
     refsCache.clear();
     refsDiskCache.clear();
     refsInputsCache = null;
