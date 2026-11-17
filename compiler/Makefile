@@ -166,6 +166,17 @@ test-examples: $(BIN)
 	  ./build/examples/jsoncfg.elf >/dev/null 2>&1; jusage=$$?; \
 	  [ "$$jusage" = "2" ] && echo "PASS(examples): jsoncfg 缺参数 exit 2" \
 	    || { echo "FAIL(examples): jsoncfg 缺参数 exit $$jusage（期望 2）"; fail=1; }; \
+	  printf '123456789' > build/examples/checksums.txt; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/checksums.mortise -o build/examples/checksums.elf \
+	    || { echo "FAIL(examples): checksums 构建失败"; fail=1; }; \
+	  chmod +x build/examples/checksums.elf 2>/dev/null; \
+	  cout=$$(./build/examples/checksums.elf build/examples/checksums.txt 2>&1); crc2=$$?; \
+	  { [ "$$crc2" = "0" ] && [ "$$cout" = "size=9 crc32=3421780262 adler32=152961502" ]; } \
+	    && echo "PASS(examples): checksums 文件体积 + CRC32/Adler32（fs + hash + io）" \
+	    || { echo "FAIL(examples): checksums exit $$crc2 / 输出 '$$cout'"; fail=1; }; \
+	  ./build/examples/checksums.elf >/dev/null 2>&1; cusage=$$?; \
+	  [ "$$cusage" = "2" ] && echo "PASS(examples): checksums 缺参数 exit 2" \
+	    || { echo "FAIL(examples): checksums 缺参数 exit $$cusage（期望 2）"; fail=1; }; \
 	  printf '5 1 4 2 3\n' > build/examples/nums.txt; \
 	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/stats.mortise -o build/examples/stats.elf \
 	    || { echo "FAIL(examples): stats 构建失败"; fail=1; }; \
@@ -178,7 +189,7 @@ test-examples: $(BIN)
 	  [ "$$susage" = "2" ] && echo "PASS(examples): stats 缺参数 exit 2" \
 	    || { echo "FAIL(examples): stats 缺参数 exit $$susage（期望 2）"; fail=1; }; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail

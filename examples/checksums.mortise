@@ -1,0 +1,38 @@
+/*
+ * checksums —— 打印文件的字节数、CRC-32 与 Adler-32
+ *
+ * 用法：checksums <文件>
+ * 依赖：mortise.lang.fs（读文件）+ mortise.lang.hash（校验和）
+ *       + mortise.lang.os（argv）+ mortise.lang.io（输出）
+ * 编译：./build/mortisec run examples/checksums.mortise -- 文件
+ */
+package example;
+
+import mortise.lang.fs::*;
+import mortise.lang.hash::*;
+import mortise.lang.os::*;
+import mortise.lang.io::*;
+
+s32 main(char** argv) {
+    if (argsCount(argv) < 2) {
+        println("usage: checksums <file>");
+        return 2;
+    }
+    char[] path = argCopy(argv, 1);
+    char[] data = readFile(path);
+    if (data == null) {
+        print("checksums: cannot read ");
+        println(path);
+        return 1;
+    }
+    s32 n = 0;
+    foreach (char c in data) { n = n + 1; }
+    print("size=");
+    printInt(n);
+    print(" crc32=");
+    printUInt(crc32(data));
+    print(" adler32=");
+    printUInt(adler32(data));
+    newline();
+    return 0;
+}
