@@ -679,6 +679,131 @@ static int reject_elf_with_lib(const char *argv0)
  * `run`/`iso`/`install` 需要 Tenon 的 Makefile/MUFS（把产物写进 disk.img），不在本仓库 → 明确报错 */
 static const char *g_subcmd_name = NULL;
 /* `mortise build` 子命令：仓库布局下自动追加随附标准库（bare --elf 与测试路径不受影响） */
+
+/* ---- --diagnostics-json：把 stderr 诊断收集成机器可读 JSON ----
+ * 做法：检查期间把 stderr 重定向到临时文件，退出时（atexit）解析回 JSON 输出到 stdout
+ * 这样 lex/parse/sema/警告/运行时前后所有诊断（无论来自哪个阶段）都能收进来 */
+static FILE *g_diag_tmp = NULL;
+static int g_diag_saved_fd = -1;
+static int g_diag_json = 0;
+
+static void diag_json_string(FILE *o, const char *s)
+{
+    fputc('"', o);
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { fputc('\\', o); fputc(c, o); }
+        else if (c == '\n') fputs("\\n", o);
+        else if (c == '\r') fputs("\\r", o);
+        else if (c == '\t') fputs("\\t", o);
+        else if (c < 0x20) fprintf(o, "\\u%04x", c);
+        else fputc(c, o);
+    }
+    fputc('"', o);
+}
+
+/* 解析一行诊断，形如：
+ *   `sema error: line 5 col 3: msg` / `warning: line 2 col 1: msg`
+ *   `path: parse error: msg` / `lex error: msg`
+ * 返回 1 表示是诊断行；file/severity/msg 写入调用方缓冲 */
+static int diag_json_parse_line(char *line, char *file, size_t fcap,
+                                unsigned *ln, unsigned *col, char *sev, size_t scap,
+                                char *msg, size_t mcap)
+{
+    static const char *marks[] = { "lex error: ", "parse error: ", "sema error: ", "warning: " };
+    char *m = NULL;
+    int is_warn = 0;
+    for (size_t k = 0; k < sizeof marks / sizeof marks[0]; k++) {
+        m = strstr(line, marks[k]);
+        if (m) { is_warn = (k == 3); break; }
+    }
+    if (!m) return 0;
+    if (strstr(line, "semantic check failed") || strstr(line, "treated as errors")) return 0;
+    file[0] = '\0';
+    if (m > line) {
+        size_t n = (size_t)(m - line);
+        if (n >= fcap) n = fcap - 1;
+        memcpy(file, line, n);
+        file[n] = '\0';
+        while (n > 0 && (file[n - 1] == ' ' || file[n - 1] == ':')) file[--n] = '\0';
+    }
+    snprintf(sev, scap, "%s", is_warn ? "warning" : "error");
+    const char *p = m + strlen(marks[is_warn ? 3 : 2]);
+    if (!is_warn) {
+        if (strncmp(m, "lex", 3) == 0) p = m + strlen("lex error: ");
+        else if (strncmp(m, "parse", 5) == 0) p = m + strlen("parse error: ");
+        else p = m + strlen("sema error: ");
+    }
+    *ln = 0; *col = 0;
+    unsigned a = 0, b = 0;
+    if (sscanf(p, " line %u col %u:", &a, &b) == 2) {
+        *ln = a; *col = b;
+        const char *r = strstr(p, ": ");
+        if (r) p = r + 2;
+    }
+    /* 单行诊断（parse/lex）把位置写在消息末尾：`expected type name (line 3 col 12)` */
+    char loc[64];
+    snprintf(loc, sizeof loc, "%s", p);
+    char *lp = strstr(loc, "(line ");
+    if (*ln == 0 && lp) {
+        unsigned a2 = 0, b2 = 0;
+        if (sscanf(lp, "(line %u col %u)", &a2, &b2) == 2) {
+            *ln = a2; *col = b2;
+            size_t keep = (size_t)(lp - loc);
+            while (keep > 0 && loc[keep - 1] == ' ') keep--;
+            loc[keep] = '\0';
+            p = loc;
+        }
+    }
+    snprintf(msg, mcap, "%s", p);
+    return 1;
+}
+
+static void diag_json_finish(void)
+{
+    if (!g_diag_tmp) return;
+    fflush(stderr);
+    if (g_diag_saved_fd >= 0) { dup2(g_diag_saved_fd, 2); close(g_diag_saved_fd); g_diag_saved_fd = -1; }
+    fflush(g_diag_tmp);
+    fseek(g_diag_tmp, 0, SEEK_SET);
+    printf("{\"format\":\"mortise-diagnostics/1\",\"diagnostics\":[");
+    char line[2048];
+    int first = 1;
+    while (fgets(line, sizeof line, g_diag_tmp)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (n == 0) continue;
+        char file[512], sev[16], msg[1600];
+        unsigned ln = 0, col = 0;
+        if (!diag_json_parse_line(line, file, sizeof file, &ln, &col, sev, sizeof sev, msg, sizeof msg))
+            continue;
+        if (!first) printf(",");
+        first = 0;
+        printf("{\"file\":"); diag_json_string(stdout, file);
+        printf(",\"line\":%u,\"col\":%u,\"severity\":", ln, col); diag_json_string(stdout, sev);
+        printf(",\"message\":"); diag_json_string(stdout, msg);
+        printf("}");
+    }
+    printf("]}\n");
+    fflush(stdout);
+    fclose(g_diag_tmp);
+    g_diag_tmp = NULL;
+}
+
+static void diag_json_begin(void)
+{
+    g_diag_tmp = tmpfile();
+    if (!g_diag_tmp) { fprintf(stderr, "warning: --diagnostics-json: cannot create temp file; falling back to stderr\n"); g_diag_json = 0; return; }
+    fflush(stderr);
+    g_diag_saved_fd = dup(2);
+    if (g_diag_saved_fd < 0 || dup2(fileno(g_diag_tmp), 2) < 0) {
+        fprintf(stderr, "warning: --diagnostics-json: cannot redirect stderr\n");
+        g_diag_json = 0;
+        if (g_diag_tmp) { fclose(g_diag_tmp); g_diag_tmp = NULL; }
+        return;
+    }
+    atexit(diag_json_finish);
+}
 static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二进制模式的默认输出名） */
 static const struct { const char *name; const char *flag; } g_subcmds[] = {
     {"build",  "--elf"},     /* 产出可执行 ELF（规范 15.2：mortise build） */
@@ -737,6 +862,7 @@ static void usage(const char *prog, FILE *out)
             "       multiple input files are compiled together into one unit\n"
             "       --parse : 打印 AST\n"
             "       --deps-json   : 打印依赖 JSON（输入文件 / 已加载库 / 自动并入源码；构建工具集成用）\n"
+            "       --diagnostics-json : 诊断（错误+警告）以 JSON 输出到 stdout（隐含 --check；编辑器/CI 集成用）\n"
             "       --symbols-json: 打印声明级符号 JSON（LSP documentSymbol/definition/rename 用；只解析语法）\n"
             "       --refs-json   : 打印语义引用 JSON（LSP 精确定义/引用/重命名用；跑 sema、允许带错误输出已解析部分）\n"
             "       --refs-doc-only: --refs-json 只导出第一个输入文件（当前文档）的引用；额外输入仅用于声明定位（LSP 用）\n"
@@ -1042,6 +1168,7 @@ int main(int argc, char **argv)
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
     int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, refs_doc_only = 0, tokens_json_mode = 0, deps_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
+    int diagnostics_json_mode = 0;   /* --diagnostics-json：诊断以 JSON 输出到 stdout（隐含 --check） */
     int bounds_check = 0;
     int check_leaks = 0;   /* --check-leaks：退出时报告未释放堆块（调试） */
     int nil_check = 0;     /* --nil-check：解引用空指针时打印行号并 exit 139（调试） */
@@ -1070,6 +1197,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--tokens-json") == 0) { tokens_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--deps-json") == 0) { deps_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--check") == 0) { check_mode = 1; any_mode = 1; }
+        else if (strcmp(a, "--diagnostics-json") == 0) { diagnostics_json_mode = 1; check_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--emit") == 0) { emit_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--elf") == 0) { elf_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--obj") == 0) { obj_mode = 1; any_mode = 1; }   /* ET_REL 目标文件（库单元 / 可链接单元） */
@@ -1186,6 +1314,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "error: -o given without a mode; use a subcommand (mortise build|check|emit|obj|shared) "
                         "or a flag (--check/--emit/--elf/--obj/--shared)\n");
         return 2;
+    }
+
+    if (diagnostics_json_mode) {
+        if (outpath) { fprintf(stderr, "error: --diagnostics-json cannot be combined with -o\n"); return 2; }
+        g_diag_json = 1;
+        diag_json_begin();
     }
 
     /* ---- 读入库的外部声明表（在 sema 之前，因为 import 解析要用它） ---- */
@@ -1338,7 +1472,7 @@ int main(int argc, char **argv)
             if (errs == 0) errs = 1;
         }
         if (errs > 0) { fprintf(stderr, "semantic check failed: %d error(s)\n", errs); rc = 1; }
-        else printf("semantic check passed\n");
+        else if (!g_diag_json) printf("semantic check passed\n");
     } else if (emit_mode || elf_mode || obj_mode || shared_mode) {
         mc_sema_set_warnings(warnings);
         if (gc_functions) mc_sema_set_calls(1);   /* 只收集调用边（--gc 用，比 refs 轻） */

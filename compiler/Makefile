@@ -1682,6 +1682,29 @@ test-cli: $(BIN)
 	     && grep -qxF "[ERROR app] err" build/log/app.err; then \
 	    echo "PASS(cli): log 分级输出到 stderr（格式 [LEVEL tag] msg）"; \
 	  else echo "FAIL(cli): log 输出不符（rc=$$lrc, 行数=$$ln）"; head -6 build/log/app.err; fail=1; fi; \
+	# ---- --diagnostics-json（第 797 轮）：诊断 JSON、隐含 --check、与 -o 互斥 ---- \
+	  mkdir -p build/diagjson; \
+	  printf 'package t;\ns32 main() {\n    s32 unused = 3;\n    return nope();\n}\n' > build/diagjson/bad.mortise; \
+	  printf 'package t;\ns32 main() { return 0; }\ns32 broken( { return 1; }\n' > build/diagjson/parsebad.mortise; \
+	  djson=$$($(BIN) --diagnostics-json --warnings build/diagjson/bad.mortise 2>/dev/null); \
+	  if printf '%s' "$$djson" | grep -q '^{"format":"mortise-diagnostics/1"' \
+	     && printf '%s' "$$djson" | grep -q '"severity":"warning"' \
+	     && printf '%s' "$$djson" | grep -q '"severity":"error"' \
+	     && printf '%s' "$$djson" | grep -q '"message":"unused variable' \
+	     && printf '%s' "$$djson" | grep -q '"message":"undefined function' \
+	     && printf '%s' "$$djson" | grep -q '"line":3' \
+	     && printf '%s' "$$djson" | grep -q '"line":4' \
+	     && ! printf '%s' "$$djson" | grep -q 'semantic check passed'; then \
+	    echo "PASS(cli): --diagnostics-json 输出错误+警告条目（文件/行列/severity/message）"; \
+	  else echo "FAIL(cli): --diagnostics-json 输出不符"; echo "$$djson" | head -3; fail=1; fi; \
+	  pjson=$$($(BIN) --diagnostics-json build/diagjson/parsebad.mortise 2>/dev/null); \
+	  if printf '%s' "$$pjson" | grep -q '"severity":"error"' && printf '%s' "$$pjson" | grep -q '"file":"build/diagjson/parsebad.mortise"' \
+	     && printf '%s' "$$pjson" | grep -q '"line":3'; then \
+	    echo "PASS(cli): --diagnostics-json 解析错误带 file + 行列"; \
+	  else echo "FAIL(cli): --diagnostics-json 解析错误输出不符"; echo "$$pjson" | head -2; fail=1; fi; \
+	  $(BIN) --diagnostics-json -o /tmp/dj.out build/diagjson/bad.mortise >/dev/null 2>&1; drc=$$?; \
+	  [ "$$drc" = "2" ] && echo "PASS(cli): --diagnostics-json 与 -o 互斥 exit 2" \
+	    || { echo "FAIL(cli): --diagnostics-json -o exit $$drc（期望 2）"; fail=1; }; \
 	# ---- os 类型化环境变量（getenvInt / getenvBool，第 785 轮） ---- \
 	  mkdir -p build/env2; \
 	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { s32 n = getenvInt("MORTISE_INT", -1); bool b = getenvBool("MORTISE_BOOL", false); printInt(n); print(" "); printBool(b); newline(); return 0; }\n' > build/env2/app.mortise; \
