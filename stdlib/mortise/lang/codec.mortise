@@ -1,5 +1,5 @@
 /*
- * mortise.lang.codec —— 十六进制与 Base64 编解码（RFC 4648 标准字母表）
+ * mortise.lang.codec —— 十六进制与 Base64 编解码（RFC 4648：标准字母表 + URL-safe 字母表）
  *
  * 纯字节运算：输入 `char[]` 视作字节串（元素取值 0..255），输出写入调用方的 `char[]`
  * 所有函数返回**写入长度**；缓冲不足、输入非法（长度/字符）返回 -1，且不写越界数据
@@ -160,4 +160,48 @@ public s32 base64Decode(char[] b64, char[] out) {
         i = i + 1;
     }
     return need;
+}
+
+/* ---- 补充：URL-safe Base64（RFC 4648 §5：字母表 `-` `_` 代替 `+` `/`） ----
+ * 编码复用标准实现后原地替换字母表；解码先补/校验填充再转回标准字母表，
+ * 因此标准路径的行为完全不变。解码兼容省略 `=` 填充（JWT 风格），但严格拒绝 `+` `/` */
+
+/* URL-safe Base64 编码（带 '=' 填充，输出字母表 `A–Z a–z 0–9 - _`）
+ * 返回输出长度（0 输入 → 0），缓冲不足 -1 */
+public s32 base64UrlEncode(char[] data, char[] out) {
+    s32 n = base64Encode(data, out);
+    if (n < 0) return -1;
+    s32 i = 0;
+    while (i < n) {
+        if (out[i] == '+') out[i] = '-';
+        else if (out[i] == '/') out[i] = '_';
+        i = i + 1;
+    }
+    return n;
+}
+
+/* 解码 URL-safe Base64（允许省略末尾 '='；`-`/`_` 字母表；长度 mod 4 为 1 或字符合法性不符时 -1） */
+public s32 base64UrlDecode(char[] b64, char[] out) {
+    s32 n = clen(b64);
+    s32 rest = n % 4;
+    if (rest == 1) return -1;
+    s32 pad = 0;
+    if (rest == 2) pad = 2;
+    else if (rest == 3) pad = 1;
+    s32 m = n + pad;
+    char[] tmp = new char[m];
+    s32 i = 0;
+    bool sawPad = false;
+    while (i < n) {
+        char c = b64[i];
+        if (c == '-') tmp[i] = '+';
+        else if (c == '_') tmp[i] = '/';
+        else if (c == '+' || c == '/') return -1;
+        else if (c == '=') { tmp[i] = c; sawPad = true; }
+        else tmp[i] = c;
+        i = i + 1;
+    }
+    if (sawPad && rest != 0) return -1;      /* 已带填充就必须是 4 的倍数；不接受半截补齐 */
+    while (i < m) { tmp[i] = '='; i = i + 1; }
+    return base64Decode(tmp, out);
 }

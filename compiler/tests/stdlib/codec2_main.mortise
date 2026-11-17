@@ -1,0 +1,99 @@
+/* mortise.lang.codec 补充：URL-safe Base64（RFC 4648 §5，`-`/`_` 字母表，解码兼容省略填充） */
+package demo.codec2;
+
+import mortise.lang.codec::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool prefixEq(char[] got, s32 gn, char[] want) {
+    s32 wn = lengthOf(want);
+    if (gn != wn) return false;
+    s32 i = 0;
+    while (i < gn) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+bool bytesEq(char[] got, s32 gn, char[] want) {
+    s32 wn = lengthOf(want);
+    if (gn != wn) return false;
+    s32 i = 0;
+    while (i < gn) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] enc = new char[4];
+    char[] dec = new char[16];
+    char[] b4 = new char[4];
+    char[] b8 = new char[8];
+
+    /* 编码：与标准 Base64 相同向量（字符都在公共子集内） */
+    if (base64UrlEncode("", b4) != 0) return 1;
+    s32 n = base64UrlEncode("f", b4);
+    if (!prefixEq(b4, n, "Zg==")) return 2;
+    n = base64UrlEncode("fo", b4);
+    if (!prefixEq(b4, n, "Zm8=")) return 3;
+    n = base64UrlEncode("foo", b4);
+    if (!prefixEq(b4, n, "Zm9v")) return 4;
+    n = base64UrlEncode("foob", b8);
+    if (!prefixEq(b8, n, "Zm9vYg==")) return 5;
+    n = base64UrlEncode("fooba", b8);
+    if (!prefixEq(b8, n, "Zm9vYmE=")) return 6;
+    n = base64UrlEncode("foobar", b8);
+    if (!prefixEq(b8, n, "Zm9vYmFy")) return 7;
+
+    /* 会落到标准字母表 `+` `/` 的字节：URL-safe 输出 `-` `_` */
+    char[] raw = new char[3];
+    raw[0] = (char)0xFB; raw[1] = (char)0xFF; raw[2] = (char)0xBF;
+    if (base64Encode(raw, b4) != 4 || !prefixEq(b4, 4, "+/+/")) return 8;   /* 标准路径不变 */
+    n = base64UrlEncode(raw, b4);
+    if (!prefixEq(b4, n, "-_-_")) return 9;
+    char[] one = new char[1];
+    one[0] = (char)0xFB;
+    n = base64UrlEncode(one, b4);
+    if (!prefixEq(b4, n, "-w==")) return 10;                                /* 标准 "+w==" → URL "-w==" */
+
+    /* 编码缓冲不足 */
+    if (base64UrlEncode("foobar", "1234") != -1) return 11;
+    if (base64UrlEncode(raw, new char[2]) != -1) return 12;
+
+    /* 解码：带填充 / 省略填充 / 纯 URL-safe 字母表 */
+    n = base64UrlDecode("Zg==", dec);
+    if (!bytesEq(dec, n, "f")) return 13;
+    n = base64UrlDecode("Zg", dec);
+    if (!bytesEq(dec, n, "f")) return 14;
+    n = base64UrlDecode("Zm8=", dec);
+    if (!bytesEq(dec, n, "fo")) return 15;
+    n = base64UrlDecode("Zm8", dec);
+    if (!bytesEq(dec, n, "fo")) return 16;
+    n = base64UrlDecode("Zm9v", dec);
+    if (!bytesEq(dec, n, "foo")) return 17;
+    n = base64UrlDecode("Zm9vYmFy", dec);
+    if (!bytesEq(dec, n, "foobar")) return 18;
+    n = base64UrlDecode("-_-_", dec);
+    if (!bytesEq(dec, n, raw)) return 19;
+    n = base64UrlDecode("-w==", dec);
+    if (!bytesEq(dec, n, one)) return 20;
+
+    /* 编解码往返 */
+    s32 en = base64UrlEncode(raw, enc);
+    n = base64UrlDecode(enc, dec);
+    if (en != 4 || !bytesEq(dec, n, raw)) return 21;
+
+    /* 非法输入：长度 mod 4 == 1、标准字母表、坏字符、填充位置错误、缓冲不足 */
+    if (base64UrlDecode("Z", dec) != -1) return 22;
+    if (base64UrlDecode("+/+/", dec) != -1) return 23;
+    if (base64UrlDecode("Z!", dec) != -1) return 24;
+    if (base64UrlDecode("Zg==Zg==", dec) != -1) return 25;
+    if (base64UrlDecode("Zm9vYmFy", new char[2]) != -1) return 26;
+
+    if (base64UrlDecode("Zg=", dec) != -1) return 27;    /* 半截填充：长度非 4 的倍数却带 '='，拒绝 */
+
+    /* 空输入 */
+    if (base64UrlDecode("", b4) != 0) return 28;
+    return 0;
+}

@@ -2,7 +2,8 @@
  * mortise.lang.json —— 最小 JSON 读取（实现扩展；规范未定义该库）
  *
  * 不构造 DOM：只按 key 取出**原始值片段**（字符串去外层引号并解常见转义；数字/布尔/对象/数组原样）
- * 限制：不校验整体 JSON 合法性；同名 key 取第一个；`\uXXXX` 不解码（原样保留）；不支持 JSONL 多值文档
+ * 限制：不校验整体 JSON 合法性；同名 key 取第一个；`\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制
+ * 原样保留；不支持 JSONL 多值文档
  */
 
 package mortise.lang;
@@ -37,7 +38,55 @@ private s32 skipString(char[] data, s32 i) {
     return -1;
 }
 
-/* 解常见转义（\" \\ \/ \n \t \r \b \f）；\u 原样保留 */
+/* 十六进制数字值（0–15；非法字符 -1） */
+private s32 hexValue(char c) {
+    if (c >= '0' && c <= '9') return (s32)c - 48;
+    if (c >= 'a' && c <= 'f') return (s32)c - 87;
+    if (c >= 'A' && c <= 'F') return (s32)c - 55;
+    return -1;
+}
+
+/* 读 s[i..i+3] 的 4 位十六进制；越界/非法返回 -1 */
+private s32 readHex4(char[] s, s32 i, s32 n) {
+    if (i + 4 > n) return -1;
+    s32 v = 0;
+    s32 k = 0;
+    while (k < 4) {
+        s32 d = hexValue(s[i + k]);
+        if (d < 0) return -1;
+        v = v * 16 + d;
+        k = k + 1;
+    }
+    return v;
+}
+
+/* 把一个码点按 UTF-8 追加到 out[w..]，返回新的写位置（调用方保证至少 4 字节余量） */
+private s32 appendUtf8(char[] out, s32 w, s32 cp) {
+    if (cp < 0x80) {
+        out[w] = (char)cp;
+        return w + 1;
+    }
+    if (cp < 0x800) {
+        out[w] = (char)(0xC0 | (cp >> 6));
+        out[w + 1] = (char)(0x80 | (cp & 0x3F));
+        return w + 2;
+    }
+    if (cp < 0x10000) {
+        out[w] = (char)(0xE0 | (cp >> 12));
+        out[w + 1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[w + 2] = (char)(0x80 | (cp & 0x3F));
+        return w + 3;
+    }
+    out[w] = (char)(0xF0 | (cp >> 18));
+    out[w + 1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[w + 2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[w + 3] = (char)(0x80 | (cp & 0x3F));
+    return w + 4;
+}
+
+/* 解常见转义（\" \\ \/ \n \t \r \b \f）与 \uXXXX：
+ * BMP 码点按 UTF-8 追加；高代理 + 低代理（D800–DBFF、DC00–DFFF）合成一个补充平面码点；
+ * 孤立代理与非法十六进制**原样保留** 6 字符序列（不丢数据、不报错，与既有「未知转义原样保留」一致） */
 public char[] unescape(char[] s) {
     s32 n = lengthOf(s);
     char[] out = new char[n];
@@ -45,26 +94,61 @@ public char[] unescape(char[] s) {
     s32 w = 0;
     while (i < n) {
         char c = s[i];
-        if (c == '\\' && i + 1 < n) {
-            char e = s[i + 1];
-            char r = e;
-            if (e == '"') r = '"';
-            else if (e == '\\') r = '\\';
-            else if (e == '/') r = '/';
-            else if (e == 'n') r = '\n';
-            else if (e == 't') r = '\t';
-            else if (e == 'r') r = '\r';
-            else if (e == 'b') r = '\b';
-            else if (e == 'f') r = '\f';
-            else { out[w] = c; w = w + 1; r = e; }
-            out[w] = r;
-            w = w + 1;
-            i = i + 2;
-        } else {
+        if (c != '\\' || i + 1 >= n) {
             out[w] = c;
             w = w + 1;
             i = i + 1;
+            continue;
         }
+        char e = s[i + 1];
+        if (e == 'u') {
+            s32 cp = readHex4(s, i + 2, n);
+            if (cp < 0) {
+                /* 非法十六进制：保留 `\u` 字面，余下字符按普通字符继续复制 */
+                out[w] = '\\';
+                out[w + 1] = 'u';
+                w = w + 2;
+                i = i + 2;
+                continue;
+            }
+            if (cp >= 0xD800 && cp <= 0xDBFF) {
+                s32 lo = -1;
+                if (i + 12 <= n && s[i + 6] == '\\' && s[i + 7] == 'u')
+                    lo = readHex4(s, i + 8, n);
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    s32 full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    w = appendUtf8(out, w, full);
+                    i = i + 12;
+                    continue;
+                }
+                s32 t = 0;
+                while (t < 6) { out[w] = s[i + t]; w = w + 1; t = t + 1; }
+                i = i + 6;
+                continue;
+            }
+            if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                s32 t = 0;
+                while (t < 6) { out[w] = s[i + t]; w = w + 1; t = t + 1; }
+                i = i + 6;
+                continue;
+            }
+            w = appendUtf8(out, w, cp);
+            i = i + 6;
+            continue;
+        }
+        char r = e;
+        if (e == '"') r = '"';
+        else if (e == '\\') r = '\\';
+        else if (e == '/') r = '/';
+        else if (e == 'n') r = '\n';
+        else if (e == 't') r = '\t';
+        else if (e == 'r') r = '\r';
+        else if (e == 'b') r = '\b';
+        else if (e == 'f') r = '\f';
+        else { out[w] = c; w = w + 1; r = e; }
+        out[w] = r;
+        w = w + 1;
+        i = i + 2;
     }
     char[] res = new char[w];
     s32 k = 0;
