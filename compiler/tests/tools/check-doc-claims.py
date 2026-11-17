@@ -34,8 +34,8 @@ def strip_path(s):
     return PATH_RE.sub('', s).strip()
 
 
-def run(args):
-    return subprocess.run(args, capture_output=True, text=True)
+def run(args, cwd=None):
+    return subprocess.run(args, capture_output=True, text=True, cwd=cwd)
 
 
 def parse_blocks(text):
@@ -118,7 +118,7 @@ def check_block(blk, verbose):
         if r.returncode != 0:
             return ['`mortise run` 块编译失败：%s' % (r.stderr.strip().split('\n')[0][:110])]
         os.chmod(elf, 0o755)
-        rr = run([elf])
+        rr = run([elf], d)
         # 正文窗口必须在**下一个围栏**处截止：否则下一块的注释/表格会被误当成本块的声明
         window = []
         for l in blk['lines'][blk['end'] + 1:]:

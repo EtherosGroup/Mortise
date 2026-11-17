@@ -68,9 +68,10 @@ function blocks(path) {
     return out;
 }
 
-function run(args) {
+function run(args, cwd) {
     try {
-        const stdout = execFileSync(args[0], args.slice(1), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        const stdout = execFileSync(args[0], args.slice(1),
+            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...(cwd ? { cwd } : {}) });
         return { code: 0, out: stdout };
     } catch (e) {
         return { code: e.status ?? 1, out: `${e.stdout ?? ""}${e.stderr ?? ""}` };
@@ -150,7 +151,7 @@ for (const file of files) {
                 continue;
             }
             try { execFileSync("chmod", ["+x", elf]); } catch { /* 无 chmod 时忽略 */ }
-            const r = run([elf]);
+            const r = run([elf], work);
             /* 退出码断言：info 里的 `exit=N` 优先；读块后正文的「实测退出码 N」
              * 两者都让文档里的实测说法变成机器可核对，防的是「代码改了、文档没跟上」 */
             const want = /\bexit=(\d+)/.exec(tag);
@@ -183,7 +184,7 @@ for (const file of files) {
                         lines.push(`  ✗ L${b.start} gcc/ld 构建失败`);
                     } else {
                         try { execFileSync("chmod", ["+x", gElf]); } catch { /* 无 chmod 时忽略 */ }
-                        const g = run([gElf]);
+                        const g = run([gElf], work);
                         gcode = g.code;
                         if (g.code !== r.code) {
                             failures.push(`${file}:${b.start} 两条路径退出码不一致：--elf ${r.code}，gcc ${g.code}`);
