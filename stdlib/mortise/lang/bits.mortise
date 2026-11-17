@@ -106,3 +106,30 @@ public u64 bswap32(u64 x) {
     return ((w & 0x000000FF) << 24) | ((w & 0x0000FF00) << 8) |
            ((w & 0x00FF0000) >> 8) | ((w & 0xFF000000) >> 24);
 }
+
+/* ---- 补充：2 的幂 / 奇偶校验 / gcd ---- */
+
+public bool isPow2(u64 v) { return v != 0 && (v & (v - 1)) == 0; }
+
+/* 向上取整到 2 的幂（0/1 → 1；已是 2 的幂保持不变；溢出时返回 0） */
+public u64 nextPow2(u64 v) {
+    if (v <= 1) return 1;
+    if (isPow2(v)) return v;
+    if (v > 9223372036854775808) return 0;
+    u64 p = 1;
+    while (p < v) p = p << 1;
+    return p;
+}
+
+/* 1 的个数奇偶：奇数个 1 返回 1，偶数个返回 0 */
+public s32 parity(u64 v) { return popcount64(v) & 1; }
+
+/* 无符号最大公约数（gcd(0,0)=0） */
+public u64 gcd64(u64 a, u64 b) {
+    while (b != 0) {
+        u64 t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}

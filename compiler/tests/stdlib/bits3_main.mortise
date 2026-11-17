@@ -1,0 +1,37 @@
+/* mortise.lang.bits 补充：isPow2 / nextPow2 / parity / gcd64 */
+package demo.bits3;
+
+import mortise.lang.bits::*;
+
+s32 main() {
+    /* isPow2 */
+    if (isPow2(0)) return 1;
+    if (!isPow2(1)) return 2;
+    if (!isPow2(64)) return 3;
+    if (isPow2(65)) return 4;
+    if (!isPow2(9223372036854775808)) return 5;   /* 2^63 */
+
+    /* nextPow2：0/1 → 1；恰好幂保持；向上 */
+    if (nextPow2(0) != 1) return 6;
+    if (nextPow2(1) != 1) return 7;
+    if (nextPow2(2) != 2) return 8;
+    if (nextPow2(3) != 4) return 9;
+    if (nextPow2(1000) != 1024) return 10;
+    if (nextPow2(1024) != 1024) return 11;
+    if (nextPow2(9223372036854775808) != 9223372036854775808) return 12;
+
+    /* parity：1 的个数奇偶（奇=1） */
+    if (parity(0) != 0) return 13;
+    if (parity(1) != 1) return 14;
+    if (parity(3) != 0) return 15;
+    if (parity(7) != 1) return 16;
+    if (parity(0xFF) != 0) return 17;
+
+    /* gcd64 */
+    if (gcd64(12, 18) != 6) return 18;
+    if (gcd64(17, 5) != 1) return 19;
+    if (gcd64(0, 9) != 9) return 20;
+    if (gcd64(9, 0) != 9) return 21;
+    if (gcd64(0, 0) != 0) return 22;
+    return 0;
+}
