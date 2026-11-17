@@ -7681,6 +7681,16 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
     }
 }
 
+/* P0：程序单元里**泛型声明类的非特化骨架**
+ * （方法体 / `$VT` / `$drop`）是死代码 —— 语言层无法使用未特化泛型类，特化实例各自有完整副本；
+ * 骨架在 `--elf`/`--emit` 产物里 0 引用，却占 .text 的 5%–23%（实测见设计文档）
+ * 库单元（`--obj`/`--shared`）保持原样发射（元数据/导出符号不变，避免跨单元 ABI 变化）；
+ * 泛型**接口**不在此列（无方法体，其虚表参与 is-a 判定） */
+static int cg_skip_generic_skeleton(const struct mc_class *c)
+{
+    return !g_library_mode && c && c->generics && c->ckind != MCK_INTERFACE;
+}
+
 /* 生成整个程序 */
 static void gen_program(struct buf *b, const struct mc_node *root)
 {
@@ -7831,6 +7841,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         } else if (n->kind == MCN_CLASS) {
             struct mc_class *c = (struct mc_class *)n;
             if (c->base.src_file) g_cur_src_file = c->base.src_file;
+            if (cg_skip_generic_skeleton(c)) continue;   /* 泛型非特化骨架：死代码，不发射 */
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
                     gen_func(b, (struct mc_member *)m, 1, mc_key(c));
@@ -7942,9 +7953,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
      * 接口也需要符号（`catch (Iface e)` 要比对），故一并发射（接口不实例化，方法槽全 0） */
     braw(b, ".section .data\n");   /* 虚表是数据：必须显式设段（不能依赖前一个块留下的段状态） */
     for (struct cg_class *c = g_classes; c; c = c->next) {
+        struct mc_class *ac = find_mc_class(cg_key(c));
+        if (cg_skip_generic_skeleton(ac)) continue;   /* 骨架虚表随骨架方法一起跳过（槽引用未定义符号） */
         if (!c->filelocal) emit_global(b, c->weak, vt_sym(cg_key(c)));
         bfmt(b, "%s:\n", vt_sym(cg_key(c)));
-        struct mc_class *ac = find_mc_class(cg_key(c));
         const char *pkey = ac ? mc_parent_key(ac) : NULL;
         if (pkey && find_class(pkey))
             bfmt(b, "    .quad %s\n", vt_sym(pkey));
@@ -7975,10 +7987,13 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     }
 
     /* 每个类的**动态 drop** 函数（代码段）：释放拥有字段时按对象自带指针动态分派，
-     * 静态类型是基类/接口也能释放到具体类的字段（复核 D5），且递归在运行期（D6） */
+     * 静态类型是基类/接口也能释放到具体类的字段（复核 D5），且递归在运行期（D6）
+     * 泛型非特化骨架的 drop 同样跳过（P0；与骨架方法/虚表一致） */
     braw(b, ".section .text\n");
-    for (struct cg_class *c = g_classes; c; c = c->next) emit_class_drop(b, c);
-    for (struct cg_class *c = g_classes; c; c = c->next) emit_class_partial(b, c);
+    for (struct cg_class *c = g_classes; c; c = c->next)
+        if (!cg_skip_generic_skeleton(find_mc_class(cg_key(c)))) emit_class_drop(b, c);
+    for (struct cg_class *c = g_classes; c; c = c->next)
+        if (!cg_skip_generic_skeleton(find_mc_class(cg_key(c)))) emit_class_partial(b, c);
     for (struct cg_class *c = g_ext_classes; c; c = c->next) emit_class_partial(b, c);
 
     /* `.mortise` 元数据段（规范 15.4.4）：只在库单元发射（可执行文件不需要导出元数据）

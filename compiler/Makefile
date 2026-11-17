@@ -122,20 +122,25 @@ test-gc: $(BIN)
 	  ./$(BIN) --no-gc --emit tests/codegen/gc_private_method.mortise -o "$$tmp/nogc.s" >/dev/null 2>&1 \
 	    || { echo "FAIL(gc): 类方法级裁剪（--no-gc --emit 失败）"; rm -rf "$$tmp"; exit 1; }; \
 	  for sym in 'gc_private_method$$Counter_unusedScale' 'gc_private_method$$Counter___transform$$s32' \
-	             'gc_private_method$$Counter___from$$s32' 'gc_private_method$$Box_unusedHelper' \
-	             'gc_private_method$$Box$$s32_unusedHelper'; do \
+	             'gc_private_method$$Counter___from$$s32' 'gc_private_method$$Box$$s32_unusedHelper'; do \
 	    grep -q "^$$sym:" "$$tmp/gc.s" \
 	      && { echo "FAIL(gc): 类方法级裁剪未删除 $$sym"; fails=1; }; \
 	    grep -q "^$$sym:" "$$tmp/nogc.s" \
 	      || { echo "FAIL(gc): --no-gc 下应保留 $$sym"; fails=1; }; \
 	  done; \
+	  for sym in 'gc_private_method$$Box_unusedHelper' 'gc_private_method$$Box_liveHelper'; do \
+	    grep -q "^$$sym:" "$$tmp/gc.s" \
+	      && { echo "FAIL(gc): 泛型非特化骨架应被删除（P0）$$sym"; fails=1; }; \
+	    grep -q "^$$sym:" "$$tmp/nogc.s" \
+	      && { echo "FAIL(gc): 泛型非特化骨架删除与 --gc 无关，应始终不存在 $$sym"; fails=1; }; \
+	  done; \
 	  for sym in 'gc_private_method$$Counter_bump' 'gc_private_method$$Counter_area' \
-	             'gc_private_method$$Box_liveHelper' 'gc_private_method$$Box$$s32_liveHelper'; do \
+	             'gc_private_method$$Box$$s32_liveHelper'; do \
 	    grep -q "^$$sym:" "$$tmp/gc.s" \
 	      || { echo "FAIL(gc): 类方法级裁剪误删 $$sym"; fails=1; }; \
 	  done; \
 	  rm -rf "$$tmp"; \
-	  [ $$fails = 0 ] && echo "PASS(gc): 类方法级裁剪删除未使用的 private 方法/转换（含泛型特化实例），保留被调用者与覆写" \
+	  [ $$fails = 0 ] && echo "PASS(gc): 类方法级裁剪删除未使用的 private 方法/转换（含泛型特化实例），保留被调用者与覆写；泛型非特化骨架始终不发射（P0）" \
 	    || { echo "FAIL(gc): 类方法级裁剪断言失败"; exit 1; }
 
 # ---- 标准库自身必须零警告（--warnings 全开跑一遍每个 stdlib 文件）----
@@ -1905,6 +1910,22 @@ test-cli: $(BIN)
 	  chmod +x build/argv/app.elf; ./build/argv/app.elf hello; gota=$$?; \
 	  [ "$$gota" = "0" ] && echo "PASS(cli): 宿主 argv 传给 main（含嵌套指针下标 args[1][0]）" \
 	    || { echo "FAIL(cli): argv/嵌套下标 exit $$gota（期望 0）"; fail=1; }; \
+	# ---- 泛型特化内存共享 P0（第 816 轮）：程序单元不发射泛型非特化骨架；库单元保持导出 ---- \
+	  mkdir -p build/p0; \
+	  printf 'package t;\nclass Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }\ns32 main() { Box<s32> b = new Box<s32>(5); return b.get(); }\n' > build/p0/prog.mortise; \
+	  $(BIN) --emit build/p0/prog.mortise -o build/p0/prog.s \
+	    || { echo "FAIL(cli): P0 程序单元 --emit 失败"; fail=1; }; \
+	  grep -qF 'prog$$Box_ctor:' build/p0/prog.s \
+	    && { echo "FAIL(cli): P0 程序单元仍发射泛型非特化骨架"; fail=1; }; \
+	  grep -qF 'prog$$Box$$s32_ctor:' build/p0/prog.s \
+	    && echo "PASS(cli): P0 程序单元不发射泛型非特化骨架（特化实例照常）" \
+	    || { echo "FAIL(cli): P0 特化实例方法缺失"; fail=1; }; \
+	  printf 'package demo.lib;\nlibrary namespace p0lib;\npublic class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }\ninstance Box<s32>;\n' > build/p0/lib.mortise; \
+	  $(BIN) --obj build/p0/lib.mortise -o build/p0/lib.o \
+	    || { echo "FAIL(cli): P0 库单元 --obj 失败"; fail=1; }; \
+	  nm build/p0/lib.o 2>/dev/null | grep -qF 'demo$$lib$$p0lib$$Box_ctor' \
+	    && echo "PASS(cli): P0 库单元仍导出泛型非特化骨架（元数据/ABI 不变）" \
+	    || { echo "FAIL(cli): P0 库单元骨架未导出"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----
