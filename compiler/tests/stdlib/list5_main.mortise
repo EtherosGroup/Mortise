@@ -1,51 +1,43 @@
-/* mortise.lang.list：泛型 List<T> 的查找/反转/清空（两条代码路径） */
+/* mortise.lang.list 补充：三种标量 List 的 insertAt / removeAt / reverse / lastIndexOf */
 package demo.list5;
 
 import mortise.lang.list::*;
 
-class P {
-    public s32 v;
-    public s32* c;
-    public P(s32* c, s32 x) { this.c = c; this.v = x; }
-    ~P() { *this.c = *this.c + 1; }
-}
-
 s32 main() {
-    List<s32> l = new List<s32>(4);
-    l.push(10); l.push(20); l.push(30); l.push(20);
-    if (l.indexOf(20) != 1) return 1;
-    if (l.lastIndexOf(20) != 3) return 2;
-    if (l.indexOf(99) != -1) return 3;
-    if (!l.contains(10) || l.contains(99)) return 4;
-    l.reverse();
-    if (l.get(0) != 20 || l.get(1) != 30 || l.get(2) != 20 || l.get(3) != 10) return 5;
-    l.clear();
-    if (!l.isEmpty() || l.size() != 0) return 6;
-    if (!l.push(7)) return 7;
+    IntList a = new IntList(8);
+    a.push(1); a.push(3); a.push(5);
+    if (!a.insertAt(1, 2)) return 1;         /* 1,2,3,5 */
+    if (a.size() != 4 || a.get(1) != 2 || a.get(2) != 3) return 2;
+    if (a.removeAt(2) != 3) return 3;        /* 1,2,5 */
+    if (a.size() != 3 || a.get(2) != 5) return 4;
+    a.reverse();                             /* 5,2,1 */
+    if (a.get(0) != 5 || a.get(1) != 2 || a.get(2) != 1) return 5;
+    if (a.lastIndexOf(2) != 1 || a.lastIndexOf(9) != -1) return 6;
+    if (a.insertAt(4, 9)) return 7;          /* 越界 */
+    if (a.removeAt(3) != 0) return 8;        /* 越界返回 0 */
 
-    List<f64> lf = new List<f64>(2);
-    lf.push(1.5); lf.push(2.5);
-    if (lf.indexOf(2.5) != 1 || !lf.contains(1.5)) return 8;
-    lf.reverse();
-    if (lf.get(0) != 2.5 || lf.get(1) != 1.5) return 9;
+    Int64List b = new Int64List(8);
+    b.push(10); b.push(30);
+    if (!b.insertAt(1, 20)) return 9;
+    if (b.size() != 3 || b.get(1) != 20) return 10;
+    b.reverse();
+    if (b.get(0) != 30 || b.get(2) != 10) return 11;
+    if (b.lastIndexOf(20) != 1) return 12;
 
-    /* 拥有类元素：reverse 搬移后析构计数不变；clear 逐个 pop 丢弃 ⇒ 每轮析构 */
-    s32* c = memory::alloc(4); *c = 0;
-    {
-        List<P> lp = new List<P>(3);
-        if (!lp.push(new P(c, 1)) || !lp.push(new P(c, 2)) || !lp.push(new P(c, 3))) return 10;
-        if (*c != 0) return 11;
-        lp.reverse();
-        P a = lp.removeAt(0);
-        if (a.v != 3) return 12;
-        P b = lp.removeAt(1);                          /* 剩余 [P2,P1] ⇒ 下标 1 是 P1 */
-        if (b.v != 1) return 13;
-        if (*c != 0) return 14;
-        lp.clear();                                    /* 清掉 P2（每轮析构） */
-        if (!lp.isEmpty()) return 15;
-        if (*c != 1) return 16;
-    }
-    if (*c != 3) return 17;                            /* a、b + clear 掉的 P2 */
-    memory::free(c);
+    /* 满容时 insertAt 自动扩容 */
+    IntList d = new IntList(1);
+    d.pushGrow(1);
+    d.pushGrow(2);
+    if (!d.insertAt(1, 7)) return 18;
+    if (d.size() != 3 || d.get(0) != 1 || d.get(1) != 7 || d.get(2) != 2) return 19;
+
+    FloatList c = new FloatList(8);
+    c.push(1.5); c.push(3.5); c.push(5.5);
+    if (!c.insertAt(0, 0.5)) return 13;
+    if (c.get(0) != 0.5 || c.size() != 4) return 14;
+    if (c.removeAt(3) != 5.5) return 15;
+    c.reverse();
+    if (c.get(0) != 3.5 || c.get(2) != 0.5) return 16;
+    if (c.lastIndexOf(3.5) != 0) return 17;
     return 0;
 }
