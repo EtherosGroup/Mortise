@@ -2,11 +2,11 @@
 """产物体积预算（防止码生/标准库改动让产物意外膨胀）
 
 阈值刻意留足余量（当前实测值的 ~2×）：失败只说明「显著变大」，需要人工确认为何
-基准（实测，含 --gc 的类裁剪）：
-  hello（最小程序）           11 576 B
-  wordcount --stdlib（隐含 gc） 19 783 B
-  grep --stdlib                25 124 B
-  jsoncfg --stdlib             40 050 B
+基准（实测、复核，含 --gc 的类/方法裁剪）：
+  hello（最小程序）           11 934 B
+  wordcount --stdlib（隐含 gc） 20 141 B
+  grep --stdlib                25 482 B
+  jsoncfg --stdlib             40 408 B
 """
 import os
 import subprocess

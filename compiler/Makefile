@@ -116,6 +116,27 @@ test-gc: $(BIN)
 	  rm -rf "$$tmp"; \
 	  [ $$fails = 0 ] && echo "PASS(gc): $$total 个码生夹具在死代码消除（默认开）下编译并运行一致" \
 	    || { echo "FAIL(gc): $$fails 个夹具在 --gc 下行为不一致"; exit 1; }
+	@tmp=$$(mktemp -d); fails=0; \
+	  ./$(BIN) --emit tests/codegen/gc_private_method.mortise -o "$$tmp/gc.s" >/dev/null 2>&1 \
+	    || { echo "FAIL(gc): 类方法级裁剪（--emit 失败）"; rm -rf "$$tmp"; exit 1; }; \
+	  ./$(BIN) --no-gc --emit tests/codegen/gc_private_method.mortise -o "$$tmp/nogc.s" >/dev/null 2>&1 \
+	    || { echo "FAIL(gc): 类方法级裁剪（--no-gc --emit 失败）"; rm -rf "$$tmp"; exit 1; }; \
+	  for sym in 'gc_private_method$$Counter_unusedScale' 'gc_private_method$$Counter___transform$$s32' \
+	             'gc_private_method$$Counter___from$$s32' 'gc_private_method$$Box_unusedHelper' \
+	             'gc_private_method$$Box$$s32_unusedHelper'; do \
+	    grep -q "^$$sym:" "$$tmp/gc.s" \
+	      && { echo "FAIL(gc): 类方法级裁剪未删除 $$sym"; fails=1; }; \
+	    grep -q "^$$sym:" "$$tmp/nogc.s" \
+	      || { echo "FAIL(gc): --no-gc 下应保留 $$sym"; fails=1; }; \
+	  done; \
+	  for sym in 'gc_private_method$$Counter_bump' 'gc_private_method$$Counter_area' \
+	             'gc_private_method$$Box_liveHelper' 'gc_private_method$$Box$$s32_liveHelper'; do \
+	    grep -q "^$$sym:" "$$tmp/gc.s" \
+	      || { echo "FAIL(gc): 类方法级裁剪误删 $$sym"; fails=1; }; \
+	  done; \
+	  rm -rf "$$tmp"; \
+	  [ $$fails = 0 ] && echo "PASS(gc): 类方法级裁剪删除未使用的 private 方法/转换（含泛型特化实例），保留被调用者与覆写" \
+	    || { echo "FAIL(gc): 类方法级裁剪断言失败"; exit 1; }
 
 # ---- 标准库自身必须零警告（--warnings 全开跑一遍每个 stdlib 文件）----
 test-stdlib-warnings: $(BIN)
@@ -1767,6 +1788,7 @@ test-cli: $(BIN)
 	  { [ "$$gotcr" = "0" ] && [ ! -s build/catch_rethrow.err ]; } \
 	    && echo "PASS(cli): catch 变量重抛的所有权移出无泄漏（--check-leaks exit 0）" \
 	    || { echo "FAIL(cli): catch 变量重抛 exit $$gotcr / 有泄漏"; fail=1; }; \
+	  mkdir -p build/rterr; \
 	  printf 'package t;\nclass E { public s32 v; public E(s32 x) { this.v = x; } }\nclass D { public s32 v; public D() { this.v = 3; } public ~D() { throw new E(9); } }\ns32 main() { s32 i = 0; while (i < 50) { try { { D d = new D(); } } catch (E e) { if (e.v != 9) return 1; } i = i + 1; } return 0; }\n' > build/rterr/dtorthrow.mortise; \
 	  $(BIN) --elf --check-leaks build/rterr/dtorthrow.mortise -o build/rterr/dtorthrow.elf 2>/dev/null \
 	    || { echo "FAIL(cli): 析构器抛出用例构建失败"; fail=1; }; \

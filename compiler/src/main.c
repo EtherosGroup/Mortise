@@ -883,9 +883,10 @@ static void usage(const char *prog, FILE *out)
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --nil-check  : 解引用空指针时打印行号并 exit 139（调试用，默认关闭；仅可执行单元）\n"
-            "       --gc   : 死代码消除（**可执行单元默认开启**）：删除从 main 不可达的顶层函数，\n"
-            "                以及其它输入文件从未提及的类/枚举/接口；库单元保留全部导出\n"
-            "       --no-gc: 关闭死代码消除（保留全部函数/类）\n"
+            "       --gc   : 死代码消除（**可执行单元默认开启**）：删除从 main 不可达的顶层函数、\n"
+            "                其它输入文件从未提及的类/枚举/接口，以及可达类里未使用的 private 方法/转换；\n"
+            "                库单元保留全部导出\n"
+            "       --no-gc: 关闭死代码消除（保留全部函数/类/方法）\n"
             "       --prefer-source: 源码提供方优先于已安装的 .lib（含元数据 unit 行记录的源文件）\n"
             "       --warnings: 语言警告（未使用变量/import、未使用私有成员/文件局部函数、不可达代码、非 void 缺 return；默认关闭）\n"
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
@@ -1049,6 +1050,47 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
         n = next;
     }
     *phead = root;   /* 头部被删时调用方的 root 必须一起更新（整条链只剩被删节点） */
+    return dropped;
+}
+
+/* `--gc` 的**类方法级**裁剪：可达类里从未被任何调用点解析到的 private 方法 /
+ * private 用户转换（`from` / `transform`）一并删除。判据是 sema 的 `used` 标记（与
+ * `--warnings` 的「未使用私有成员」同一份数据，故两者口径一致）：
+ *  - 只删 `MCN_METHOD` 与（非枚举的）`MCN_FROM` / `MCN_TRANSFORM`，且必须有函数体、access 为 private；
+ *  - public / self / override / 构造器 / 析构器 / 抽象方法一律不动（虚表与外部可见性由它们承载）；
+ *  - 外部类（`.lib` 声明）与泛型特化类（名字带 `$`）跳过；泛型**声明**类照常裁剪 ——
+ *    codegen 之后从裁剪过的声明克隆特化类，特化实例的方法随之变少
+ * 只对「程序单元 + --gc」生效（与顶层函数/类裁剪同一调用点），库单元保留全部成员 */
+static int prune_unused_class_members(struct mc_node *root)
+{
+    int dropped = 0;
+    for (struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_CLASS) continue;
+        struct mc_class *c = (struct mc_class *)n;
+        if (c->base.is_external) continue;
+        if (c->name && strchr(c->name, '$')) continue;   /* 泛型特化实例（防御；正常不在 root 链） */
+        int is_enum = (c->ckind == MCK_ENUM);
+        struct mc_node *prev = NULL, *m = c->members;
+        while (m) {
+            struct mc_node *next = m->next;
+            int drop = 0;
+            if (m->kind == MCN_METHOD) {
+                const struct mc_member *f = (const struct mc_member *)m;
+                if (f->access == MA_PRIVATE && f->body && !f->used) drop = 1;
+            } else if (!is_enum && (m->kind == MCN_FROM || m->kind == MCN_TRANSFORM)) {
+                const struct mc_member *f = (const struct mc_member *)m;
+                if (f->access == MA_PRIVATE && f->body && !f->used) drop = 1;
+            }
+            if (drop) {
+                if (prev) prev->next = next; else c->members = next;
+                m->next = NULL;
+                dropped++;
+            } else {
+                prev = m;
+            }
+            m = next;
+        }
+    }
     return dropped;
 }
 
@@ -1508,6 +1550,7 @@ int main(int argc, char **argv)
                 struct mc_node *pruned_head = root;
                 int dropped = prune_unused_top_functions(&pruned_head, ninputs > 0 ? inputs[0] : NULL);
                 root = pruned_head;
+                dropped += prune_unused_class_members(root);   /* ：类内未使用的 private 方法/转换 */
                 (void)dropped;
             }
             if (shared_mode && obj_mode) {
