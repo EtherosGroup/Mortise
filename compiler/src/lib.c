@@ -142,6 +142,17 @@ static char *read_mortise_section(const unsigned char *f, size_t n, size_t *outl
         snprintf(errbuf, errlen, "unsupported ELF class/endianness (need ELF64 little-endian)");
         return NULL;
     }
+    /* 只有 ET_REL（.o）与 ET_DYN（--shared 库）才是库形态。**链接产物（ET_EXEC）会继承
+     * 库对象的 `.mortise` 段**——若按「有没有元数据段」判定，目录索引会把可执行文件当成
+     * 库候选（发现：ld 出来的 app.elf 能被 --deps-json 报成库；修）
+     * 显式 `--lib <可执行文件>` 也在这里得到明确诊断，而不是静默当库用 */
+    unsigned e_type = (unsigned)rd16(f + 16);
+    if (e_type != 1 && e_type != 3) {
+        snprintf(errbuf, errlen,
+                 "not a relocatable object or shared library (ELF type %u; a linked executable "
+                 "and other ELF types cannot be used as a library)", e_type);
+        return NULL;
+    }
     uint64_t shoff = rd64(f + 40);
     uint16_t shentsize = rd16(f + 58);
     uint16_t shnum = rd16(f + 60);

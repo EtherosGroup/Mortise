@@ -900,6 +900,23 @@ test-lib: $(BIN)
 	    if [ "$$gotie" = "$$wantie" ]; then echo "PASS(lib): 库枚举经接口分派 + 跨库引用上转（exit $$gotie）"; \
 	    else echo "FAIL(lib): 接口枚举 exit $$gotie, want $$wantie"; fail=1; fi; \
 	  fi; \
+	# ---- 库候选可信度：链接产物（ET_EXEC）继承 .mortise 段，不能被当成库（第 817 轮） ---- \
+	  mkdir -p build/libexe/onlyexe; \
+	  $(BIN) --obj tests/lib/lib_math.mortise -o build/libexe/lm.o \
+	    && $(BIN) --obj tests/lib/lib_runtime_app.mortise -o build/libexe/rt.o \
+	    && gcc -c tests/lib/caller.s -o build/libexe/caller.o 2>/dev/null \
+	    && ld -e start_here -o build/libexe/libprog.elf build/libexe/caller.o build/libexe/rt.o build/libexe/lm.o 2>/dev/null \
+	    || { echo "FAIL(lib): ET_EXEC 判定用例的链接产物构建失败"; fail=1; }; \
+	  $(BIN) --check --lib build/libexe/libprog.elf tests/lib/app_libmath.mortise 2>&1 \
+	    | grep -q 'not a relocatable object or shared library' \
+	    && echo "PASS(lib): 可执行文件（ET_EXEC）显式 --lib → 明确拒绝（不当作库）" \
+	    || { echo "FAIL(lib): ET_EXEC 作 --lib 未被拒绝"; fail=1; }; \
+	  cp build/libexe/libprog.elf build/libexe/onlyexe/lib_math.o; \
+	  printf 'package app.exeonly;\nimport demo.lib.libmath::*;\ns32 main() { return f(); }\n' > build/libexe/app2.mortise; \
+	  $(BIN) --check --libdir build/libexe/onlyexe --lib demo.lib.libmath build/libexe/app2.mortise 2>&1 \
+	    | grep -q 'not found' \
+	    && echo "PASS(lib): 库目录里只有链接产物（ET_EXEC）→ 不被目录索引当成库候选" \
+	    || { echo "FAIL(lib): ET_EXEC 仍被目录索引当作库候选"; fail=1; }; \
 	rm -f tests/lib/*.o tests/lib/*.elf; \
 	exit $$fail
 
@@ -1858,9 +1875,6 @@ test-cli: $(BIN)
 	  [ "$$gotrc" = "71" ] && grep -q "invalid type cast at line 8" build/rterr/castbad.err \
 	    && echo "PASS(cli): 非法转换打印 runtime error 文本（exit 71）" \
 	    || { echo "FAIL(cli): 非法转换信息缺失（exit $$gotrc）"; fail=1; }; \
-	# ---- 跨库注解继承（aext，第 568 轮） ---- \
-	# ---- 跨库注解继承（aext，第 568 轮） ---- \
-	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	# ---- 跨库注解继承（aext，第 568 轮） ---- \
 	  mkdir -p build/annx; \
 	  printf 'package x;\nlibrary namespace a;\npublic annotation Base { s32 level; }\n' > build/annx/a.mortise; \
