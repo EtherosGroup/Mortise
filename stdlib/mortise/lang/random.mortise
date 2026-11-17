@@ -75,4 +75,40 @@ public class Rng {
         if (n == 0) return '\0';
         return a[this.nextBelow(n)];
     }
+
+    /* 原地洗牌 s64[]（Fisher–Yates） */
+    public void shuffle64(s64[] a) {
+        s32 n = 0;
+        foreach (s64 v in a) { n = n + 1; }
+        s32 i = n - 1;
+        while (i > 0) {
+            s32 j = this.nextBelow(i + 1);
+            s64 t = a[i];
+            a[i] = a[j];
+            a[j] = t;
+            i = i - 1;
+        }
+    }
+
+    /* 原地洗牌 f64[]（Fisher–Yates） */
+    public void shuffleF64(f64[] a) {
+        s32 n = 0;
+        foreach (f64 v in a) { n = n + 1; }
+        s32 i = n - 1;
+        while (i > 0) {
+            s32 j = this.nextBelow(i + 1);
+            f64 t = a[i];
+            a[i] = a[j];
+            a[j] = t;
+            i = i - 1;
+        }
+    }
+
+    /* 随机取一个 s64（空数组返回 0；调用方应自行判空） */
+    public s64 pickInt64(s64[] a) {
+        s32 n = 0;
+        foreach (s64 v in a) { n = n + 1; }
+        if (n == 0) return 0;
+        return a[this.nextBelow(n)];
+    }
 }

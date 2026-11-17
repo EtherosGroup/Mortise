@@ -13,7 +13,7 @@
 | `mortise/lang/io.mortise` | Linux 宿主 I/O：输出 `print*` / `println*` / `printHex` / `printF64` 等；输入 `read` / `readChar` / `readLine` / `readInt` / `readInt64` / `readUInt64` |
 | `mortise/lang/math.mortise` | 数学：`abs` / `min` / `max` / `clamp` / `sign` / `gcd` / `powI`（s32）、`abs64` 等（s64）、`sqrtF64` / `powF64` / `floor` / `ceil` / `round` / `trunc` / `fract`（f64 与 f32） |
 | `mortise/lang/strings.mortise` | `char[]` 工具：`trim` / `substring` / `repeat` / `toUpperAll` / `replaceChar` / `replaceAll` / `padLeft` / `padRight` / `lastIndexOf` / `splitCount` / `splitAt` / `splitFirst` / `splitLast`、`isEmpty` / `countLines` / `lineAt` / `indexOfFrom` 等（返回新堆数组） |
-| `mortise/lang/fmt.mortise` | 数字格式化：`formatInt` / `formatUInt` / `formatHex` / `formatBool` / `formatF64` / `formatUIntBase` / `formatIntBase`（任意进制 2–36）、`parseInt` / `parseInt64` / `parseF64` |
+| `mortise/lang/fmt.mortise` | 数字格式化：`formatInt` / `formatUInt` / `formatHex` / `formatBool` / `formatF64` / `formatUIntBase` / `formatIntBase`（任意进制 2–36）、`parseInt` / `parseInt64` / `parseF64` / `parseBool` / `tryParseBool` / `tryParseHex` |
 | `mortise/lang/sort.mortise` | 排序/查找：`sortInts` / `sort64` / `sortChars` / `sortF64` / `sortF32`、`binarySearch*`（s32/s64/char/f64）、`isSorted*`、`min*` / `max*` |
 | `mortise/lang/list.mortise` | `IntList` / `Int64List` / `FloatList`（标量）+ 泛型 `List<T>`（`push`/`pop`/`get`/`set`/`insertAt`/`removeAt`/`indexOf`/`reverse`/`clear`/`reserve`/`pushGrow`） |
 | `mortise/lang/os.mortise` | 宿主进程/时间：`getpid` / `now` / `nowMs` / `sleep`；argv：`argsCount` / `argAt` / `argEquals` / `hasArg` |
@@ -22,7 +22,7 @@
 | `mortise/lang/deque.mortise` | `Deque<T>`：双端队列，`pushBack` / `pushFront` / `popFront` / `popBack` + grow 变体 |
 | `mortise/lang/set.mortise` | `Set<T>`：线性查找集合，`add` / `reserve` / `addGrow` / `sort` |
 | `mortise/lang/map.mortise` | `Map<K,V>`：并行数组映射，`put` / `reserve` / `putGrow` / `getOrDefault` |
-| `mortise/lang/random.mortise` | 确定性伪随机 `Rng`：`next` / `nextInt` / `nextIntRange` / `nextFloat` / `nextBelow` / `shuffleInts` / `pickInt` / `pickChar`（可复现种子） |
+| `mortise/lang/random.mortise` | 确定性伪随机 `Rng`：`next` / `nextInt` / `nextIntRange` / `nextFloat` / `nextBelow` / `shuffleInts` / `shuffle64` / `shuffleF64` / `pickInt` / `pickInt64` / `pickChar`（可复现种子） |
 | `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `toArray` |
 | `mortise/lang/bits.mortise` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` 等 |
 | `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` |

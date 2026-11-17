@@ -1,0 +1,60 @@
+/* mortise.lang.random 补充：shuffle64 / shuffleF64 / pickInt64 */
+package demo.random3;
+
+import mortise.lang.random::*;
+
+s32 main() {
+    /* shuffle64：元素集合不变（和与个数）、同种子可复现、范围正确 */
+    s64[] a = new s64[8];
+    s32 i = 0;
+    while (i < 8) { a[i] = (s64)i * 10; i = i + 1; }
+    s64 before = 0;
+    i = 0;
+    while (i < 8) { before = before + a[i]; i = i + 1; }
+    Rng r1 = new Rng(42);
+    r1.shuffle64(a);
+    s64 after = 0;
+    i = 0;
+    while (i < 8) {
+        if (a[i] < 0 || a[i] > 70 || a[i] % 10 != 0) return 1;
+        after = after + a[i];
+        i = i + 1;
+    }
+    if (after != before) return 2;
+
+    /* 同种子两次结果一致 */
+    s64[] b = new s64[8];
+    i = 0;
+    while (i < 8) { b[i] = (s64)i * 10; i = i + 1; }
+    Rng r2 = new Rng(42);
+    r2.shuffle64(b);
+    i = 0;
+    while (i < 8) { if (a[i] != b[i]) return 3; i = i + 1; }
+
+    /* shuffleF64 */
+    f64[] f = new f64[5];
+    f[0] = 0.5; f[1] = 1.5; f[2] = 2.5; f[3] = 3.5; f[4] = 4.5;
+    f64 fsum = 0.0;
+    i = 0;
+    while (i < 5) { fsum = fsum + f[i]; i = i + 1; }
+    Rng r3 = new Rng(7);
+    r3.shuffleF64(f);
+    f64 fsum2 = 0.0;
+    i = 0;
+    while (i < 5) { fsum2 = fsum2 + f[i]; i = i + 1; }
+    if (fsum2 != fsum) return 4;
+
+    /* pickInt64：只取数组内元素；空数组 0 */
+    s64[] pick = new s64[3];
+    pick[0] = -5; pick[1] = 0; pick[2] = 5;
+    Rng r4 = new Rng(99);
+    i = 0;
+    while (i < 20) {
+        s64 v = r4.pickInt64(pick);
+        if (v != -5 && v != 0 && v != 5) return 5;
+        i = i + 1;
+    }
+    s64[] empty = new s64[0];
+    if (r4.pickInt64(empty) != 0) return 6;
+    return 0;
+}

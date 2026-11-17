@@ -281,3 +281,71 @@ public s32 formatIntBase(s64 v, s32 base, char[] out) {
     }
     return formatUIntBase((u64)v, base, out);
 }
+
+/* ---- 补充：布尔 / 十六进制解析（带成功标志的版本 + 便捷版） ---- */
+
+/* 解析布尔：跳过前导空白；`1/true/yes/on` → true，`0/false/no/off` → false（ASCII 忽略大小写）
+ * 成功写 *out 并返回 1；其它内容返回 0（*out 不变） */
+public s32 tryParseBool(char[] s, bool* out) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    s32 j = n;
+    while (j > i && isSpace(s[j - 1])) j = j - 1;
+    s32 len = j - i;
+    if (len == 1 && s[i] == '1') { *out = true; return 1; }
+    if (len == 1 && s[i] == '0') { *out = false; return 1; }
+    char[] w = new char[len];
+    s32 k = 0;
+    while (k < len) {
+        char c = s[i + k];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        w[k] = c;
+        k = k + 1;
+    }
+    if (len == 4 && w[0] == 't' && w[1] == 'r' && w[2] == 'u' && w[3] == 'e') { *out = true; return 1; }
+    if (len == 3 && w[0] == 'y' && w[1] == 'e' && w[2] == 's') { *out = true; return 1; }
+    if (len == 2 && w[0] == 'o' && w[1] == 'n') { *out = true; return 1; }
+    if (len == 5 && w[0] == 'f' && w[1] == 'a' && w[2] == 'l' && w[3] == 's' && w[4] == 'e') { *out = false; return 1; }
+    if (len == 2 && w[0] == 'n' && w[1] == 'o') { *out = false; return 1; }
+    if (len == 3 && w[0] == 'o' && w[1] == 'f' && w[2] == 'f') { *out = false; return 1; }
+    return 0;
+}
+
+/* 便捷版：解析失败返回 false */
+public bool parseBool(char[] s) {
+    bool v = false;
+    s32 ok = tryParseBool(s, &v);
+    if (ok == 0) return false;
+    return v;
+}
+
+private s32 hexDigitValue(char c) {
+    if (c >= '0' && c <= '9') return (s32)c - 48;
+    if (c >= 'a' && c <= 'f') return (s32)c - 87;
+    if (c >= 'A' && c <= 'F') return (s32)c - 55;
+    return -1;
+}
+
+/* 解析十六进制：跳过前导空白、可选 `0x`/`0X` 前缀；成功写 *out 返回 1
+ * 溢出按 u64 模运算（实现扩展，未定义）；没有数字/非法字符返回 0 */
+public s32 tryParseHex(char[] s, u64* out) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    if (i + 1 < n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) i = i + 2;
+    s32 digits = 0;
+    u64 v = 0;
+    while (i < n) {
+        s32 d = hexDigitValue(s[i]);
+        if (d < 0) break;
+        v = v * 16 + (u64)d;
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if (digits == 0) return 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    if (i != n) return 0;
+    *out = v;
+    return 1;
+}
