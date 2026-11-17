@@ -21,6 +21,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))          # compiler/
 DOCS = os.path.abspath(os.path.join(ROOT, "..", "docs"))
+STDLIB = os.path.abspath(os.path.join(ROOT, "..", "stdlib", "mortise", "lang"))
 _BIN_ENV = os.environ.get("BIN")
 BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
        else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
@@ -79,12 +80,20 @@ def block_flags(blk):
     return re.findall(r'(?:^|\s)(--[A-Za-z0-9-]+)', blk['kind'])
 
 
+def stdlib_flags(blk):
+    """块里 import 了标准库命名空间时补 `--stdlib`（文档示例也能跑标准库）"""
+    body = "\n".join(blk['body'])
+    if "mortise.lang." not in body:
+        return []
+    return ["--stdlib", STDLIB] if os.path.isdir(STDLIB) else []
+
+
 def check_block(blk, verbose):
     d = tempfile.mkdtemp(prefix='docclaim.')
     src = os.path.join(d, 'x.mortise')
     with open(src, 'w', encoding='utf-8') as f:
         f.write('\n'.join(blk['body']) + '\n')
-    flags = block_flags(blk)
+    flags = block_flags(blk) + stdlib_flags(blk)
     if blk['kind'] == 'mortise error':
         r = run([BIN, '--check', *flags, src])
         if r.returncode == 0:

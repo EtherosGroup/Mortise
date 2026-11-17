@@ -27,6 +27,8 @@ const mortisec = binEnv
     ? resolve(root, "compiler", binEnv)
     : resolve(root, "compiler", "build", "mortisec");
 const work = "/tmp/mortise-docs";
+/* 块里 import 了标准库命名空间时补 `--stdlib`（与 check-doc-claims.py 同规则） */
+const stdlibDir = resolve(root, "stdlib", "mortise", "lang");
 const reportOnly = process.argv.includes("--report");
 /* --two-paths：`mortise run` 块除 `--elf`（内置汇编器）外，再走一遍 `--emit` + gcc -c + ld 链接
  * 套件对测试夹具是两条路径都跑，文档示例此前只有一条 —— 这里补上，
@@ -92,6 +94,8 @@ for (const file of files) {
          * 只有带 main 的块或错误块才会用到；旗标同时传给 --check / --elf / --emit，
          * 于是「需要开关才成立的行为」也能进机器验证 */
         const flags = [...tag.matchAll(/(?:^|\s)(--[A-Za-z0-9-]+)/g)].map((m) => m[1]);
+        if (/import\s+mortise\.lang\./.test(b.code) && existsSync(stdlibDir))
+            flags.push("--stdlib", stdlibDir);
         const src = resolve(work, `${file.replace(/\.md$/, "")}-${i}.mortise`);
         writeFileSync(src, b.code + "\n");
         const check = run([mortisec, "--check", ...flags, src]);
