@@ -215,3 +215,37 @@ public bool exists(char[] path) {
     sys::close(fd);
     return true;
 }
+
+/* ---- 补充：整文件复制 / 递归建目录 ---- */
+
+/* 复制文件（读入内存再覆盖写；返回写入字节数，源打不开或目标写失败 -1） */
+public ssize copyFile(char[] src, char[] dst) {
+    char[] data = readFile(src);
+    if (data == null) return -1;
+    return writeFile(dst, data);
+}
+
+/* 递归创建目录（等价 `mkdir -p`；已存在也算成功）。成功 0，失败 -1 */
+public s32 mkdirAll(char[] path) {
+    s32 n = 0;
+    foreach (char c in path) { n = n + 1; }
+    if (n == 0) return -1;
+    s32 i = 1;
+    while (i < n) {
+        if (path[i] == '/') {
+            char[] part = new char[i];
+            s32 k = 0;
+            while (k < i) { part[k] = path[k]; k = k + 1; }
+            if (!isDir(part)) {
+                s32 r = mkdir(part);
+                if (r != 0 && !isDir(part)) return -1;
+            }
+        }
+        i = i + 1;
+    }
+    if (!isDir(path)) {
+        s32 r = mkdir(path);
+        if (r != 0 && !isDir(path)) return -1;
+    }
+    return 0;
+}
