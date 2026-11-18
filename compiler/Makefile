@@ -91,7 +91,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
 
 # ---- 产物体积预算（tests/tools/check-size.py）：防止码生/标准库改动让产物意外膨胀 ----
 # 阈值留 ~2× 余量；失败只说明「显著变大」，需人工确认原因（实测基线见脚本注释）。
@@ -294,6 +294,29 @@ test-doc-sync: $(BIN)
 	  [ $$rc = 0 ] || { echo "$$out" | head -20; echo "FAIL(doc-sync): 文档漂移（见上）"; exit 1; }; \
 	  echo "PASS(doc-sync): README/文档与源码、构建、基线一致"; \
 	  node ../docs/tools/check-stdlib-api.mjs || exit 1
+
+# ---- stdlib 夹具的 --check-leaks 体检（第 843 轮）：所有权/释放回归门禁 ----
+# 每个夹具用 --check-leaks 编译并运行，退出码必须与 .exit 一致（泄漏 = 运行期 exit 140）。
+test-stdlib-leaks: $(BIN)
+	@fail=0; n=0; \
+	for lf in tests/stdlib/*.files; do \
+	  base=$${lf%.files}; \
+	  [ -f "$$base.exit" ] || continue; \
+	  want=$$(cat "$$base.exit"); \
+	  srcs=$$(cat "$$lf"); \
+	  ./$(BIN) --check-leaks --elf $$srcs -o "$$base.leak.elf" >/dev/null 2>&1 \
+	    || { echo "FAIL(stdlib-leaks): $$lf (--check-leaks 编译失败)"; fail=1; continue; }; \
+	  chmod +x "$$base.leak.elf"; \
+	  if [ -f "$$base.in" ]; then ./"$$base.leak.elf" < "$$base.in" >/dev/null 2>&1; got=$$?; else ./"$$base.leak.elf" >/dev/null 2>&1; got=$$?; fi; \
+	  rm -f "$$base.leak.elf"; \
+	  if [ "$$got" != "$$want" ]; then \
+	    echo "FAIL(stdlib-leaks): $$lf (exit $$got, want $$want；泄漏会以 140 失败)"; fail=1; continue; \
+	  fi; \
+	  n=$$((n+1)); \
+	done; \
+	if [ $$fail = 0 ]; then echo "PASS(stdlib-leaks): $$n 个夹具在 --check-leaks 下 0 泄漏"; \
+	else echo "FAIL(stdlib-leaks): 有夹具在 --check-leaks 下泄漏或行为不一致"; fi; \
+	exit $$fail
 
 # ---- 两条后端路径的指令级等价（tests/tools/check-codegen-parity.py，约 4 秒）----
 # 归一化后逐条比较反汇编：`--elf`（内置汇编器）vs `--emit`+gcc+ld（GNU as）。
