@@ -40,7 +40,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤；**成员补全** `recv.` / `this.`，接收者支持标识符链与下标（`a.b.` / `arr[i].` / `a.b[0].`；接收者类型来自 `--refs-json`，成员来自 `--symbols-json`，含父类一层；`.` 已注册为触发字符）；**命名空间内建补全** `memory::` / `sys::`（只列该命名空间的函数）；**`import` 命名空间路径**（stdlib 动态扫描 + 工作区 `package.namespace`，kind=Module） |
 | 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表 + `--refs-json` 引用种类，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符；泛型类型参数使用处标为 `type` |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（`initializationOptions.inlayHints.keywordNames`）；调用点实参前显示**形参名**（`inlayHints.parameterNames`，签名来自 `--symbols-json`；与 VS Code 扩展同款，均默认关） |
-| 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式折行**（`formatting.lineWidth`）+ 可选**同一 `switch` 内 `case` 值列右对齐**（`formatting.alignCaseValues`，默认关）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
+| 格式化 | `textDocument/formatting`：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式/控制条件（`if`/`while`/`switch`/`catch`/`foreach` 括号内条件）与 `for` 子句折行**（`formatting.lineWidth`）+ 可选**同一 `switch` 内 `case` 值列右对齐**（`formatting.alignCaseValues`，默认关）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
 | 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |
 | 签名帮助 | `textDocument/signatureHelp`：在调用括号内显示被调方签名与当前参数序号（函数/方法名解析不到的跨文件符号走工作区索引） |
 | 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
@@ -77,7 +77,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 - `libdirs` / `syslibdirs`：追加 `--libdir` / `--syslibdir`（import 解析、元数据加载走编译器；系统库目录里的 `.o`/`.lib` 可直接被 import）；
 - `inlayHints.keywordNames`：关键字后的中文名行内提示（默认关）；
 - `inlayHints.parameterNames`：调用点实参前的形参名行内提示（默认关；文档需能被编译器解析出符号）；
-- `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行、**长二元表达式**在运算符前折行（续行缩进 +1）；默认 0 = 不折行；含行注释的行不拆；
+- `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行、**长二元表达式**在运算符前折行（续行缩进 +1）、**控制条件**（`if`/`while`/`switch`/`catch`/`foreach` 括号内）在顶层二元运算符前折行、**`for` 子句**在顶层 `;` 后折行（续行按「是否以运算符开头」缩进 +1/+2 级）；默认 0 = 不折行；含行注释的行不拆；
 - `formatting.alignCaseValues`：`true` 时格式化把同一 `switch` 内 `case` 标签的值右对齐成列（`case   1:` / `case  10:`，列宽按该 switch 内最长的值），`default:` 不参与；默认 `false`（保持原样）。
 
 **运行时配置**：客户端发送 `workspace/didChangeConfiguration`（`settings` 放在 `mortise` 对象下或直接放根对象）可更新
@@ -132,7 +132,7 @@ language-servers = ["mortise-lsp"]
 - 格式化会规整缩进与部分行内空白（括号内侧、`,`/`;`、控制关键字与 `(`、`{` 前），并把**一行里的多条语句/块拆成多行**（`for` 头部括号内不拆）；
   运算符空格：`= == != <= >= && || + - / % < >` 规范为两侧一个空格（一元 `+/-` 按前一个操作数/关键字识别）；
 `*` / `&` / `!` / `~` 保持原样（类型后缀/解引用/一元），`<` / `>` 在后一个词首字母大写时按**泛型实参**处理不做拆分；
-仍不做的：折行不拆长字符串/泛型实参；跨行块注释的续行只按当前代码深度缩进（不保留注释内部对齐）；空行数量保留；`//` 行注释前空白压成一个；
+仍不做的：折行只在**实参列表 / 二元表达式 / 控制条件（含 `for` 子句）**处断行，不拆长字符串、泛型实参、无顶层断点的长单操作数与 `} else if` 行；跨行块注释的续行只按当前代码深度缩进（不保留注释内部对齐）；空行数量保留；`//` 行注释前空白压成一个；
 `formatting.alignCaseValues` 只对齐**单行** `case 标签行` 的值列（`default:` 不参与；同一 switch 内按最长值补空格，用空格不用制表符）；
 - 签名帮助按「光标前最近的未配对 `(`」判断调用；被调名在本文档/工作区符号索引里找不到时不返回（不猜）；
 - 折叠范围只由花括号配对产生（块注释/`case` 分支的折叠未实现）；选择范围基于折叠块与行，不做 AST 级选择；
@@ -161,7 +161,7 @@ node tools/check-lsp.mjs
 | `mortise.compiler.args` | `[]` | 传给 `mortisec` 的额外参数（如 `--lib build/mylib.lib`） |
 | `mortise.inlayHints.keywordNames` | `false` | 在每个关键字后就地显示中文名（行内提示） |
 | `mortise.inlayHints.parameterNames` | `false` | 在调用点每个实参前显示形参名（行内提示；需要能找到编译器） |
-| `mortise.formatting.lineWidth` | `0` | 格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式在运算符前折行；0 = 不折行（LSP `formatting.lineWidth` 同义） |
+| `mortise.formatting.lineWidth` | `0` | 格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式/控制条件在顶层运算符前折行、`for` 子句在 `;` 后折行；0 = 不折行（LSP `formatting.lineWidth` 同义） |
 | `mortise.formatting.alignCaseValues` | `false` | 格式化时把同一 `switch` 内 `case` 标签的值右对齐成列（如 `case   1:` / `case  10:`；LSP `formatting.alignCaseValues` 同义） |
 
 ## 诊断

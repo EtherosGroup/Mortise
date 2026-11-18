@@ -476,6 +476,98 @@ function wrapLongLine(line, width, unit) {
     return out;
 }
 
+/* 控制条件折行（完整换行重排）：`if` / `while` / `switch` / `catch` / `foreach` 的括号内条件
+ * （以及 `for (a; b; c)` 的分号子句）超过宽度时，在**括号内顶层**断行：
+ *  - 条件：在顶层二元运算符**前**断（续行以运算符开头，与既有 wrapBinaryExpr 风格一致）；
+ *  - `for`：在顶层 `;` **后**断（续行以子句开头）
+ * 续行缩进遵循本格式化器二次格式化时的既有规则（括号未闭合 +1 级；行首是二元运算符再 +1 级），
+ * 因此结果幂等。含行注释、无顶层可断点、或行首是 `}`（`} else if` 形式）的行不处理 */
+function wrapControlCondition(line, width, unit) {
+    if (!width || line.length <= width) return [line];
+    const masked = maskLine(line);
+    if (masked.includes("//")) return [line];
+    const m = /^([ \t]*)((?:else\s+)?(?:if|while|for|switch|catch|foreach))\s*\(/.exec(masked);
+    if (!m) return [line];
+    const keyword = m[2].replace(/^else\s+/, "");
+    const indent = m[1];
+    const open = m.index + m[0].length - 1;
+    let depth = 0, close = -1;
+    for (let i = open; i < masked.length; i++) {
+        if (masked[i] === "(") depth++;
+        else if (masked[i] === ")") {
+            depth--;
+            if (depth === 0) { close = i; break; }
+        }
+    }
+    if (close < 0) return [line];
+    const cuts = [];
+    if (keyword === "for") {
+        depth = 0;
+        for (let i = open + 1; i < close; i++) {
+            const ch = masked[i];
+            if (ch === "(" || ch === "[") depth++;
+            else if (ch === ")" || ch === "]") depth--;
+            else if (ch === ";" && depth === 0) cuts.push({ at: i + 1, after: true });
+        }
+    } else {
+        depth = 0;
+        let angle = 0;
+        for (let i = open + 1; i < close; i++) {
+            const ch = masked[i];
+            if (ch === "(" || ch === "[") { depth++; continue; }
+            if (ch === ")" || ch === "]") { depth--; continue; }
+            if (depth !== 0) continue;
+            const two = masked.slice(i, i + 2);
+            if (["==", "!=", "<=", ">=", "&&", "||"].includes(two)) { cuts.push({ at: i, after: false }); i++; continue; }
+            if (ch === "=") { cuts.push({ at: i, after: false }); continue; }
+            if (ch === "+" || ch === "-" || ch === "/" || ch === "%") {
+                let p = i - 1; while (p > open && masked[p] === " ") p--;
+                let n = i + 1; while (n < close && masked[n] === " ") n++;
+                const prevOperand = p > open && /[A-Za-z0-9_$\])]/.test(masked[p]);
+                const nextOperand = n < close && /[A-Za-z0-9_$("'\[]/.test(line[n]);
+                if (prevOperand && nextOperand) cuts.push({ at: i, after: false });
+                continue;
+            }
+            if (ch === "<") {
+                let w = i - 1; while (w > open && masked[w] === " ") w--;
+                const we = w + 1; while (w > open && /[A-Za-z0-9_$]/.test(masked[w])) w--;
+                const word = masked.slice(w + 1, we);
+                if (word && /^[A-Z]/.test(word)) { angle++; continue; }
+                if (angle === 0) cuts.push({ at: i, after: false });
+                continue;
+            }
+            if (ch === ">" && angle > 0) { angle--; continue; }
+            if (ch === ">") cuts.push({ at: i, after: false });
+        }
+    }
+    if (!cuts.length) return [line];
+    const segs = [];
+    let start = open + 1;
+    for (const cut of cuts) {
+        segs.push(line.slice(start, cut.at).trim());
+        start = cut.at;
+    }
+    segs.push(line.slice(start, close).trim());
+    if (!segs.length || (segs.length === 1 && !segs[0])) return [line];
+    const prefix = line.slice(indent.length, open + 1).replace(/\s+$/, "");
+    const suffix = line.slice(close);
+    const startsWithOp = (t) => /^(\+|-|\/|%|&&|\|\||==|!=|<=|>=|<|>|=)/.test(t);
+    const out = [];
+    /* 贪心装行：首行以 `<keyword> (` 起头，续行按「行首是否二元运算符」决定 +1 / +2 级缩进
+     * （与二次格式化的 parenExtra / contExtra 规则一致 ⇒ 幂等） */
+    let cur = { indent, text: prefix + segs[0] };
+    for (let i = 1; i < segs.length; i++) {
+        const last = i === segs.length - 1;
+        const segText = last ? segs[i] + suffix : segs[i];
+        const trial = cur.text + " " + segText;
+        if ((cur.indent + trial).length <= width) { cur.text = trial; continue; }
+        out.push((cur.indent + cur.text).replace(/\s+$/, ""));
+        cur = { indent: indent + unit.repeat(startsWithOp(segs[i]) ? 2 : 1), text: segText };
+    }
+    out.push((cur.indent + cur.text).replace(/\s+$/, ""));
+    return out;
+}
+
 /* `case` 值列右对齐（alignCaseValues）：把同一 switch 内已规范化的 `case 值:` 行改成
  * `case` + 空格 + 值右对齐到等宽 + `:`，列宽取该组最长的值（`1 + 1` 这类表达式按字符数计）
  * 只在 switch 闭括号处对已收集的行索引整体重写，不改变其它行 */
@@ -566,6 +658,8 @@ function formatIndentation(text, options = {}) {
     for (const line of out) {
         const parts = wrapLongLine(line, width, unit);
         if (parts.length > 1) { wrapped.push(...parts); continue; }
+        const cond = wrapControlCondition(line, width, unit);
+        if (cond.length > 1) { wrapped.push(...cond); continue; }
         wrapped.push(...wrapBinaryExpr(line, width, unit));
     }
     return wrapped.join("\n") + "\n";

@@ -807,6 +807,89 @@ try {
     });
     if (bwAgain !== null) fail("formatting 二元表达式折行不幂等");
     notes.push("formatting binary expr OK（长二元表达式折行/幂等）");
+
+    /* formatting lineWidth：控制条件折行（`if` 条件在顶层二元运算符前断行；续行以运算符开头、
+     * 缩进 +2 级；幂等） */
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { formatting: { lineWidth: 40 } } } });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const condPath = join(work, "fmt10.mortise");
+    const condUri = uriFor(condPath);
+    const condText =
+        "s32 f(s32 a, s32 b){ if (aaaa1111&&bbbb2222&&cccc3333&&dddd4444&&eeee5555) { return 1; } return 0; }\n";
+    const condWant = [
+        "s32 f(s32 a, s32 b) {",
+        "    if (aaaa1111 && bbbb2222 && cccc3333",
+        "            && dddd4444 && eeee5555) {",
+        "        return 1;",
+        "    }",
+        "    return 0;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: condUri, languageId: "mortise", version: 1, text: condText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const condEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: condUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(condEdits) || !condEdits.length) fail("formatting（控制条件折行）未返回编辑");
+    if (condEdits[0]?.newText !== condWant) {
+        fail(`formatting 控制条件折行输出不符：\n--- got ---\n${condEdits[0]?.newText}\n--- want ---\n${condWant}`);
+    }
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: condUri, version: 2 },
+        contentChanges: [{ text: condWant }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const condAgain = await client.request("textDocument/formatting", {
+        textDocument: { uri: condUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (condAgain !== null) fail("formatting 控制条件折行不幂等");
+    notes.push("formatting 控制条件折行 OK（if 条件顶层运算符断行/幂等）");
+
+    /* formatting lineWidth：`for` 子句折行（顶层 `;` 后断行；续行 +1 级；幂等） */
+    const forPath = join(work, "fmt11.mortise");
+    const forUri = uriFor(forPath);
+    const forText =
+        "s32 g(){ for (s32 i = 0; i < someLongLimitName + 100; i = i + 1) { s32 x = i; } return 0; }\n";
+    const forWant = [
+        "s32 g() {",
+        "    for (s32 i = 0;",
+        "        i < someLongLimitName + 100;",
+        "        i = i + 1) {",
+        "        s32 x = i;",
+        "    }",
+        "    return 0;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: forUri, languageId: "mortise", version: 1, text: forText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const forEdits = await client.request("textDocument/formatting", {
+        textDocument: { uri: forUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(forEdits) || !forEdits.length) fail("formatting（for 子句折行）未返回编辑");
+    if (forEdits[0]?.newText !== forWant) {
+        fail(`formatting for 子句折行输出不符：\n--- got ---\n${forEdits[0]?.newText}\n--- want ---\n${forWant}`);
+    }
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: forUri, version: 2 },
+        contentChanges: [{ text: forWant }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const forAgain = await client.request("textDocument/formatting", {
+        textDocument: { uri: forUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (forAgain !== null) fail("formatting for 子句折行不幂等");
+    notes.push("formatting for 子句折行 OK（顶层 `;` 后断行/幂等）");
+
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { formatting: { lineWidth: 0 } } } });
     await new Promise((resolve) => setTimeout(resolve, 120));
 
