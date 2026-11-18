@@ -1,0 +1,53 @@
+/*
+ * examples/dirstat.mortise —— 目录清单：按名字排序输出「字节数<TAB>名字」，末行汇总
+ *
+ * 用法：dirstat <目录>
+ * 缺参数 exit 2；目录打不开 exit 1
+ * 演示：fs.listDirSorted（稳定字节序）、path.join、strings.substring、CharBuffer 拼行、io 输出
+ */
+package app.dirstat;
+
+import mortise.lang.buffer::*;
+import mortise.lang.fs::*;
+import mortise.lang.io::*;
+import mortise.lang.os::*;
+import mortise.lang.path::*;
+import mortise.lang.strings::*;
+
+s32 main(char** args) {
+    if (args == null) return 2;
+    if (argsCount(args) < 2) return 2;
+    char[] dir = argCopy(args, 1);   /* argv 是 C 字符串：复制成带长度头的堆数组 */
+    char[] names = new char[8192];
+    s32 count = listDirSorted(dir, names, 256);
+    if (count < 0) return 1;
+    s64 total = 0;
+    s32 start = 0;
+    s32 k = 0;
+    while (k < count) {
+        s32 e = start;
+        while (e < 8192 && names[e] != '\0') e = e + 1;
+        char[] nm = substring(names, start, e - start);
+        char[] p = join(dir, nm);
+        ssize sz = size(p);
+        if (sz < 0) sz = 0;
+        CharBuffer line = new CharBuffer(32);
+        line.appendInt64((s64)sz);
+        line.appendChar('\t');
+        line.append(nm);
+        char[] text = line.toArray();
+        println(text);
+        total = total + (s64)sz;
+        start = e + 1;
+        k = k + 1;
+    }
+    CharBuffer sum = new CharBuffer(48);
+    sum.append("total ");
+    sum.appendInt(count);
+    sum.append(" entries, ");
+    sum.appendInt64(total);
+    sum.append(" bytes");
+    char[] tail = sum.toArray();
+    println(tail);
+    return 0;
+}

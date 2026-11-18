@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1632 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1635 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -466,7 +466,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
 | `test-stdlib` | 标准库消费（`stdlib/mortise/lang/*` 由 import 自动发现） |
-| `test-examples` | `examples/*.mortise` 集成示例（**7 个**：wordcount：fs + os + io；grep：fs + strings；jsoncfg：fs + json；stats：fs + list + sort 统计整数；checksums：fs + hash 打印 CRC32/Adler32；tail：fs + strings + fmt + log 取最后 N 行；csv2json：csv + json 转对象数组；断言输出/命中退出码/缺参数退出码；构建用 `--stdlib`） |
+| `test-examples` | `examples/*.mortise` 集成示例（**8 个**：wordcount：fs + os + io；grep：fs + strings；jsoncfg：fs + json；stats：fs + list + sort 统计整数；checksums：fs + hash 打印 CRC32/Adler32；tail：fs + strings + fmt + log 取最后 N 行；csv2json：csv + json 转对象数组；dirstat：fs.listDirSorted + path + buffer 输出目录清单；断言输出/命中退出码/缺参数退出码；构建用 `--stdlib`） |
 | `test-stdlib-warnings` | 标准库自身零告警（`--check --warnings` 跑 `stdlib/mortise/lang/*.mortise`，任何 `warning:` 即失败） |
 | `test-bounds` | 数组越界检查（`--bounds-check`，两条路径） |
 | `test-lib` | 库单元回归（`--obj` 出 ET_REL + `.mortise` 元数据段；两条路径链接后运行；含 **ET_EXEC 拒绝**：链接产物不得被当作库候选——显式 `--lib` 明确报错、目录索引跳过） |
@@ -489,7 +489,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1777 个输入，含汇编器与库元数据路径）、
+目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1921 个输入，含汇编器、库元数据与标准库夹具路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集 + JSON 工具模式（`--symbols-json`/`--refs-json`/`--tokens-json`/`--deps-json`/`--diagnostics-json`）与 `--warnings` 跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 

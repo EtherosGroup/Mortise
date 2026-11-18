@@ -241,8 +241,28 @@ test-examples: $(BIN)
 	  ./build/examples/stats.elf >/dev/null 2>&1; susage=$$?; \
 	  [ "$$susage" = "2" ] && echo "PASS(examples): stats 缺参数 exit 2" \
 	    || { echo "FAIL(examples): stats 缺参数 exit $$susage（期望 2）"; fail=1; }; \
+	  mkdir -p build/examples/dirstat_tmp; \
+	  printf 'aaa' > build/examples/dirstat_tmp/a.txt; \
+	  printf 'bb' > build/examples/dirstat_tmp/b.txt; \
+	  printf 'c' > build/examples/dirstat_tmp/c.txt; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/dirstat.mortise -o build/examples/dirstat.elf \
+	    || { echo "FAIL(examples): dirstat 构建失败"; fail=1; }; \
+	  chmod +x build/examples/dirstat.elf 2>/dev/null; \
+	  dout=$$(./build/examples/dirstat.elf build/examples/dirstat_tmp 2>&1); drc=$$?; \
+	  dwant=$$(printf '3\ta.txt\n2\tb.txt\n1\tc.txt\ntotal 3 entries, 6 bytes'); \
+	  { [ "$$drc" = "0" ] && [ "$$dout" = "$$dwant" ]; } \
+	    && echo "PASS(examples): dirstat 按名字排序输出字节数（fs.listDirSorted + path + buffer + io）" \
+	    || { echo "FAIL(examples): dirstat exit $$drc / 输出 '$$dout'"; fail=1; }; \
+	  ./build/examples/dirstat.elf >/dev/null 2>&1; dusage=$$?; \
+	  [ "$$dusage" = "2" ] && echo "PASS(examples): dirstat 缺参数 exit 2" \
+	    || { echo "FAIL(examples): dirstat 缺参数 exit $$dusage（期望 2）"; fail=1; }; \
+	  ./build/examples/dirstat.elf build/examples/no_such_dir_xyz >/dev/null 2>&1; dmiss=$$?; \
+	  [ "$$dmiss" = "1" ] && echo "PASS(examples): dirstat 目录打不开 exit 1" \
+	    || { echo "FAIL(examples): dirstat 缺目录 exit $$dmiss（期望 1）"; fail=1; }; \
+	  rm -f build/examples/dirstat_tmp/a.txt build/examples/dirstat_tmp/b.txt build/examples/dirstat_tmp/c.txt; \
+	  rmdir build/examples/dirstat_tmp; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
@@ -2023,6 +2043,18 @@ check-asan:
 	  n=$$((n+1)); files=$$(cat "$$f"); \
 	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
 	    ./build/mortisec-asan --emit $$files >/dev/null 2>>$$log; \
+	done; \
+	# 标准库夹具（`.files` 多输入联编，两条路径）：此前不在 ASan 语料里 —— 标准库源码/CSV/JSON/fs \
+	# 等路径缺少 sanitizer 覆盖（第 822 轮补） \
+	for f in tests/stdlib/*.files; do \
+	  [ -f "$${f%.files}.exit" ] || continue; \
+	  files=$$(cat "$$f"); \
+	  n=$$((n+1)); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    ./build/mortisec-asan --emit $$files >/dev/null 2>>$$log; \
+	  n=$$((n+1)); \
+	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
+	    ./build/mortisec-asan --elf $$files -o build/asan-stdlib.elf >>$$log 2>&1; \
 	done; \
 	mkdir -p build/asan-lib; \
 	ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
