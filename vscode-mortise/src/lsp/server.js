@@ -1211,6 +1211,48 @@ function handleFormatting(id, params) {
     }]);
 }
 
+/* 区域格式化：把请求范围**扩展到整行**，按文档中该行起始处的花括号深度补前缀后再格式化，
+ * 最后返回整行替换编辑（与全文格式化同一套缩进/空白/折行规则；`-g` 无关） */
+async function handleRangeFormatting(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const lines = doc.text.split("\n");
+    if (!lines.length) return respond(id, null);
+    const clampLine = (v) => Math.max(0, Math.min(lines.length - 1, Number.isFinite(v) ? v : 0));
+    const startLine = clampLine(Number(params?.range?.start?.line));
+    let endLine = clampLine(Number(params?.range?.end?.line));
+    if (endLine < startLine) endLine = startLine;
+    const selection = lines.slice(startLine, endLine + 1).join("\n") + "\n";
+    if (selection.trim() === "") return respond(id, null);
+    /* 该行起始处的花括号深度（token 已排除字符串/注释里的括号） */
+    const tokens = await documentTokensFor(uri);
+    let depth = 0;
+    for (const t of tokens ?? []) {
+        const line = Number(t.line) || 0;
+        if (line >= startLine) break;
+        const text = String(t.text ?? "");
+        if (text === "{") depth++;
+        else if (text === "}") depth = Math.max(0, depth - 1);
+    }
+    const prefix = depth > 0 ? "{\n".repeat(depth) : "";
+    const formatted = formatIndentation(prefix + selection, {
+        ...(params?.options ?? {}),
+        lineWidth: formatLineWidth,
+        alignCaseValues: formatAlignCaseValues,
+    });
+    const formattedLines = formatted.replace(/\n$/, "").split("\n").slice(depth);
+    const newText = formattedLines.join("\n") + "\n";
+    if (newText === selection) return respond(id, null);
+    const end = endLine + 1 < lines.length
+        ? { line: endLine + 1, character: 0 }
+        : { line: endLine, character: (lines[endLine] ?? "").length };
+    respond(id, [{
+        range: { start: { line: startLine, character: 0 }, end },
+        newText,
+    }]);
+}
+
 
 /* 文档内高亮：当前光标下符号在同一文档里的全部出现位置（语义引用优先，回退词法） */
 async function handleDocumentHighlight(id, params) {
@@ -3019,6 +3061,7 @@ function handleInitialize(id, params) {
             },
             inlayHintProvider: true,
             documentFormattingProvider: true,
+            documentRangeFormattingProvider: true,
             documentHighlightProvider: true,
             signatureHelpProvider: { triggerCharacters: ["(", ","] },
             workspaceSymbolProvider: true,
@@ -3070,6 +3113,7 @@ function dispatch(message) {
         if (method === "textDocument/inlayHint") return handleInlayHint(id, message.params);
         if (method === "textDocument/diagnostic") return handlePullDiagnostics(id, message.params);
         if (method === "textDocument/formatting") return handleFormatting(id, message.params);
+        if (method === "textDocument/rangeFormatting") return handleRangeFormatting(id, message.params);
         if (method === "textDocument/documentHighlight") return handleDocumentHighlight(id, message.params);
         if (method === "textDocument/signatureHelp") return handleSignatureHelp(id, message.params);
         if (method === "workspace/symbol") return handleWorkspaceSymbol(id, message.params);

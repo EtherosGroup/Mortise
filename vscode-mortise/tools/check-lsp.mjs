@@ -624,6 +624,66 @@ try {
     }
     notes.push("formatting spacing OK（括号/逗号/控制关键字/花括号空白规范化）");
 
+    /* formatting rangeFormatting：选区按行格式化（按行起始花括号深度补缩进；幂等） */
+    const rgPath = join(work, "fmt-range.mortise");
+    const rgUri = uriFor(rgPath);
+    const rgText = [
+        "package app;",
+        "s32 f() {",
+        "s32 x = 1;",
+        "if (x > 0) {",
+        "s32 y = 2;",
+        "}",
+        "return 0;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: rgUri, languageId: "mortise", version: 1, text: rgText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const rgRange = { start: { line: 2, character: 0 }, end: { line: 5, character: 0 } };
+    const rgEdits = await client.request("textDocument/rangeFormatting", {
+        textDocument: { uri: rgUri },
+        range: rgRange,
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(rgEdits) || !rgEdits.length) fail("rangeFormatting 未返回编辑");
+    const rgEdit = rgEdits?.[0];
+    const rgWantText = [
+        "    s32 x = 1;",
+        "    if (x > 0) {",
+        "        s32 y = 2;",
+        "    }",
+        "",
+    ].join("\n");
+    if (rgEdit?.newText !== rgWantText || rgEdit?.range?.start?.line !== 2 || rgEdit?.range?.end?.line !== 6) {
+        fail(`rangeFormatting 输出不符（got ${JSON.stringify(rgEdit)?.slice(0, 220)}）`);
+    }
+    const rgApplied = [
+        "package app;",
+        "s32 f() {",
+        "    s32 x = 1;",
+        "    if (x > 0) {",
+        "        s32 y = 2;",
+        "    }",
+        "return 0;",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: rgUri, version: 2 },
+        contentChanges: [{ text: rgApplied }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const rgAgain = await client.request("textDocument/rangeFormatting", {
+        textDocument: { uri: rgUri },
+        range: rgRange,
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (rgAgain !== null) fail("rangeFormatting 已格式化后仍返回编辑（不幂等）");
+    notes.push("formatting range OK（选区按行格式化 / 幂等）");
+
     /* formatting 语句重排：一行多语句/块拆成多行；注释与字符串内容保留；幂等 */
     const rfPath = join(work, "fmt3.mortise");
     const rfUri = uriFor(rfPath);

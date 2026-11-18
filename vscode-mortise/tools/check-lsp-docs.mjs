@@ -35,6 +35,7 @@ const CAPABILITY_METHODS = {
     semanticTokensProvider: ["textDocument/semanticTokens/full"],
     inlayHintProvider: ["textDocument/inlayHint"],
     documentFormattingProvider: ["textDocument/formatting"],
+    documentRangeFormattingProvider: ["textDocument/rangeFormatting"],
     documentHighlightProvider: ["textDocument/documentHighlight"],
     signatureHelpProvider: ["textDocument/signatureHelp"],
     workspaceSymbolProvider: ["workspace/symbol"],
