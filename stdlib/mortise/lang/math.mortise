@@ -252,3 +252,28 @@ public f64 hypotF64(f64 a, f64 b) {
     f64 nb = bb / m;
     return m * sqrtF64(na * na + nb * nb);
 }
+
+/* ---- IEEE 特殊值判定与构造：不依赖 max 常量，用 x*0 的 NaN 传播判定 Inf ---- */
+
+/* NaN（`x != x` 是 IEEE 下唯一自比较为假的值） */
+public bool isNanF64(f64 x) { return x != x; }
+public bool isNanF32(f32 x) { return x != x; }
+
+/* ±Inf：有限值的 `x*0.0` 等于自身；Inf*0 = NaN（`NaN != NaN`），NaN 由 `x == x` 先排除 */
+public bool isInfF64(f64 x) { return x == x && (x * 0.0) != (x * 0.0); }
+public bool isInfF32(f32 x) { return x == x && (x * 0.0) != (x * 0.0); }
+
+public bool isFiniteF64(f64 x) { return x == x && (x * 0.0) == (x * 0.0); }
+public bool isFiniteF32(f32 x) { return x == x && (x * 0.0) == (x * 0.0); }
+
+/* 负号判定（不含 -0.0：IEEE 下 -0.0 < 0.0 为假） */
+public bool isNegativeF64(f64 x) { return x < 0.0; }
+public bool isNegativeF32(f32 x) { return x < 0.0; }
+
+/* 特殊值构造（用局部变量 `0.0`/`1.0` 避开编译期常量折叠） */
+public f64 nanF64() { f64 z = 0.0; return z / z; }
+public f64 infF64() { f64 z = 0.0; return 1.0 / z; }
+public f64 negInfF64() { f64 z = 0.0; return 0.0 - 1.0 / z; }
+public f32 nanF32() { f32 z = 0.0; return z / z; }
+public f32 infF32() { f32 z = 0.0; return (f32)(1.0 / (f64)z); }
+public f32 negInfF32() { f32 z = 0.0; return (f32)(0.0 - 1.0 / (f64)z); }
