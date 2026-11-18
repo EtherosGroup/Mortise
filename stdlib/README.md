@@ -21,7 +21,7 @@
 | `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `insertAt` / `insertStringAt` / `removeAt` / `toArray` |
 | `mortise/lang/bits.mortise` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` / `bswap32` / `isPow2` / `nextPow2` / `parity` / `gcd64` 等 |
 | `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` / `isValid` / `sliceCodepoints`（按码点切片） |
-| `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加） |
+| `mortise/lang/hash.mortise` | 哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`（非加密）；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加）；第 845 轮补 `sha256`（FIPS 180-4，输出 64 个小写十六进制字符） |
 | `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增；迭代 `nextFilled` / `keyAt` / `valueAt` |
 | `mortise/lang/log.mortise` | 分级日志：`Level`（Debug/Info/Warn/Error）+ `Logger(min, tag)` 的 `debug` / `info` / `warn` / `error`（写 stderr，`[LEVEL tag] msg`；低于 min 过滤）+ `levelName` / `levelValue` |

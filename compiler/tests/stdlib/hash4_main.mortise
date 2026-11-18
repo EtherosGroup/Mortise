@@ -1,0 +1,66 @@
+/* mortise.lang.hash 补充：SHA-256（FIPS 180-4，64 个小写十六进制字符）
+ * 用标准测试向量 + padding 边界长度（55/56/64/65/119/120）+ 二进制字节 + UTF-8 + 长消息 */
+package demo.hash4;
+
+import mortise.lang.hash::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+char[] rep(char c, s32 n) {
+    char[] a = new char[n];
+    s32 i = 0;
+    while (i < n) { a[i] = c; i = i + 1; }
+    return a;
+}
+
+/* 计算 SHA-256 并与期望值逐字符比较（data 可以是临时数组：借用视图实参，调用方释放） */
+bool check(char[] data, char[] want) {
+    char[] out = new char[64];
+    if (sha256(data, out) != 64) return false;
+    return eq(out, want);
+}
+
+s32 main() {
+    /* 标准向量 */
+    if (!check("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) return 1;
+    if (!check("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) return 2;
+    if (!check("123456789", "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225")) return 3;
+    if (!check("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+               "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")) return 4;
+
+    /* padding 边界长度（55 单块 / 56 双块 / 64 整块 / 65 / 119 / 120） */
+    if (!check(rep('A', 55), "8963cc0afd622cc7574ac2011f93a3059b3d65548a77542a1559e3d202e6ab00")) return 5;
+    if (!check(rep('B', 56), "821c30ffb748ac6d776ad4972a6cbc7ca32e6aaf63b68808e7fe92321dfbb6b8")) return 6;
+    if (!check(rep('C', 64), "27d926a6708d6769d97d065e7a5a860ab496eab272c03d1cebc55ec71b954fa2")) return 7;
+    if (!check(rep('D', 65), "8962877bcbfa6624156431148a6669e5ef6002da24404f435814cd7a2a253ddd")) return 8;
+    if (!check(rep('E', 119), "118d248ae5bc36d8b63881e6325152e3b08cc29bcfc4f2a2520875a6205e9a05")) return 9;
+    if (!check(rep('F', 120), "d1bc55b0ba5f54d69a1419a846166c6ce9713059ba17f3ad405ee5554b2ce790")) return 10;
+
+    /* 二进制字节（含 0x00 / 0xFF） */
+    char[] bin = new char[6];
+    bin[0] = (char)0;
+    bin[1] = (char)1;
+    bin[2] = (char)127;
+    bin[3] = (char)128;
+    bin[4] = (char)200;
+    bin[5] = (char)255;
+    if (!check(bin, "41955dcf41ce31cc32a3dc7e834dc5d7f0b35137905970bc70bfbee0bebcdd9c")) return 11;
+
+    /* UTF-8（"中" 3 字节）与长消息（1000 字节） */
+    if (!check("中", "a567bdaa11367f260f0708391f4d10766b5962f565d9e432f17981a3584fe1e2")) return 12;
+    if (!check(rep('x', 1000), "44f8354494a5ba03ba1792a8d3e9c534c47a9181980fde7a3f44b06ef2ae7c7f")) return 13;
+
+    /* 缓冲不足 64 → -1；恰好 64 → 64 */
+    char[] small = new char[63];
+    if (sha256("abc", small) != -1) return 14;
+    char[] exact = new char[64];
+    if (sha256("abc", exact) != 64) return 15;
+    return 0;
+}
