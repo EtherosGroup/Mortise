@@ -246,6 +246,93 @@ public bool isSortedF32(f32[] a) {
     return true;
 }
 
+/* ---- 降序排序 / 降序判定（：补齐 s64 / char / f32 与 s32 的对称性） ---- */
+
+public void sort64Desc(s64[] a) {
+    s32 n = countI64(a);
+    s32 i = 1;
+    while (i < n) {
+        s64 v = a[i];
+        s32 j = i - 1;
+        while (j >= 0 && a[j] < v) {
+            a[j + 1] = a[j];
+            j = j - 1;
+        }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+
+public void sortCharsDesc(char[] a) {
+    s32 n = count(a);
+    s32 i = 1;
+    while (i < n) {
+        char v = a[i];
+        s32 j = i - 1;
+        while (j >= 0 && a[j] < v) {
+            a[j + 1] = a[j];
+            j = j - 1;
+        }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+
+public void sortF32Desc(f32[] a) {
+    s32 n = countF32(a);
+    s32 i = 1;
+    while (i < n) {
+        f32 v = a[i];
+        s32 j = i - 1;
+        while (j >= 0 && a[j] < v) {
+            a[j + 1] = a[j];
+            j = j - 1;
+        }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+
+public bool isSortedIntsDesc(s32[] a) {
+    s32 n = countInts(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool isSorted64Desc(s64[] a) {
+    s32 n = countI64(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool isSortedCharsDesc(char[] a) {
+    s32 n = count(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool isSortedF32Desc(f32[] a) {
+    s32 n = countF32(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
 /* ---- s64 / char 的查找与极值（补齐 sort64 / sortChars 的配套） ---- */
 
 private s32 countI64(s64[] a) {

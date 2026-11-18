@@ -1,0 +1,37 @@
+/* mortise.lang.sort 补充：降序排序/降序判定（s64 / char / f32 与 s32 对称） */
+package demo.sort4;
+
+import mortise.lang.sort::*;
+
+s32 main() {
+    /* s64 降序 */
+    s64[] a = new s64[4];
+    a[0] = 3; a[1] = 9000000000; a[2] = 1; a[3] = -2;
+    sort64Desc(a);
+    if (!isSorted64Desc(a)) return 1;
+    if (a[0] != 9000000000 || a[1] != 3 || a[2] != 1 || a[3] != -2) return 2;
+    /* char 降序 */
+    char[] c = new char[4];
+    c[0] = 'b'; c[1] = 'd'; c[2] = 'a'; c[3] = 'c';
+    sortCharsDesc(c);
+    if (!isSortedCharsDesc(c)) return 3;
+    if (c[0] != 'd' || c[3] != 'a') return 4;
+    /* f32 降序 */
+    f32[] f = new f32[3];
+    f[0] = 1.5; f[1] = -2.5; f[2] = 3.5;
+    sortF32Desc(f);
+    if (!isSortedF32Desc(f)) return 5;
+    if (f[0] != 3.5 || f[2] > f[1]) return 6;
+    /* s32 降序判定 */
+    s32[] b = new s32[3];
+    b[0] = 3; b[1] = 2; b[2] = 1;
+    if (!isSortedIntsDesc(b)) return 7;
+    b[2] = 5;
+    if (isSortedIntsDesc(b)) return 8;
+    /* 升序判定仍正确（对照） */
+    s32[] d = new s32[3];
+    d[0] = 1; d[1] = 2; d[2] = 3;
+    if (!isSortedInts(d)) return 9;
+    if (isSortedIntsDesc(d)) return 10;
+    return 0;
+}

@@ -1,0 +1,38 @@
+/* mortise.lang.utf8 补充：sliceCodepoints 按码点切片 */
+package demo.utf8c;
+
+import mortise.lang.utf8::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] s = "A中B";                       /* 字节：A(1) + 中(3) + B(1) = 5 */
+    if (charCount(s) != 3) return 1;
+    if (!isValid(s)) return 2;
+    char[] a = sliceCodepoints(s, 1, 1);    /* 中：3 字节 E4 B8 AD */
+    if (len(a) != 3) return 3;
+    if (((s32)a[0] & 255) != 0xE4 || ((s32)a[1] & 255) != 0xB8 || ((s32)a[2] & 255) != 0xAD) return 4;
+    char[] b = sliceCodepoints(s, 0, 1);
+    if (!eq(b, "A")) return 5;
+    char[] c = sliceCodepoints(s, 2, 1);
+    if (!eq(c, "B")) return 6;
+    char[] d = sliceCodepoints(s, 1, 0);
+    if (len(d) != 0) return 7;
+    char[] e = sliceCodepoints(s, -2, 2);   /* startCp 夹到 0、取 2 个码点 → "A中"（4 字节） */
+    if (len(e) != 4) return 8;
+    char[] f = sliceCodepoints(s, 2, 5);    /* 从第 2 个码点取到结尾 → "B" */
+    if (len(f) != 1 || f[0] != 'B') return 9;
+    char[] g = sliceCodepoints(s, 9, 2);    /* 起点越界 → 空数组 */
+    if (len(g) != 0) return 10;
+    char[] empty = "";
+    char[] h = sliceCodepoints(empty, 0, 3);
+    if (len(h) != 0) return 11;
+    return 0;
+}

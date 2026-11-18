@@ -9,7 +9,7 @@
 | `mortise/lang/math.mortise` | 数学：`abs` / `min` / `max` / `clamp` / `sign` / `gcd` / `powI`（s32）、`abs64` 等（s64）、`sqrtF64` / `powF64` / `floor` / `ceil` / `round` / `trunc` / `fract`（f64 与 f32） |
 | `mortise/lang/strings.mortise` | `char[]` 工具：`trim` / `substring` / `repeat` / `toUpperAll` / `replaceChar` / `replaceAll` / `padLeft` / `padRight` / `lastIndexOf` / `splitCount` / `splitAt` / `splitFirst` / `splitLast`、`isEmpty` / `countLines` / `lineAt` / `indexOfFrom` 等（返回新堆数组） |
 | `mortise/lang/fmt.mortise` | 数字格式化：`formatInt` / `formatUInt` / `formatHex` / `formatBool` / `formatF64` / `formatUIntBase` / `formatIntBase`（任意进制 2–36）、`parseInt` / `parseInt64` / `parseUInt64` / `parseF64` / `parseBool` / `tryParseBool` / `tryParseHex` |
-| `mortise/lang/sort.mortise` | 排序/查找：`sortInts` / `sort64` / `sortChars` / `sortF64` / `sortF32`、`binarySearch*`（s32/s64/char/f64）、`isSorted*`、`min*` / `max*` |
+| `mortise/lang/sort.mortise` | 排序/查找：`sortInts` / `sortIntsDesc` / `sort64` / `sort64Desc` / `sortChars` / `sortCharsDesc` / `sortF64` / `sortF64Desc` / `sortF32` / `sortF32Desc`、`binarySearch*`（s32/s64/char/f64）、`isSorted*`（含 `*Desc` 降序判定）、`min*` / `max*` |
 | `mortise/lang/list.mortise` | `IntList` / `Int64List` / `FloatList`（标量）+ 泛型 `List<T>`（`push`/`pop`/`get`/`set`/`insertAt`/`removeAt`/`indexOf`/`reverse`/`clear`/`reserve`/`pushGrow`）；标量三种 List 同样有 `insertAt`/`removeAt`/`reverse`/`lastIndexOf`（第 792 轮对齐） |
 | `mortise/lang/os.mortise` | 宿主进程/时间：`getpid` / `now` / `nowMs` / `sleep`；argv：`argsCount` / `argAt` / `argEquals` / `hasArg` |
 | `mortise/lang/stack.mortise` | `Stack<T>`：`push` / `pop` / `reserve` / `pushGrow`（无 `peek`：泛型值返回会移出元素，需要时先 `pop` 再 `push` 回去） |
@@ -20,13 +20,13 @@
 | `mortise/lang/random.mortise` | 确定性伪随机 `Rng`：`next` / `nextInt` / `nextIntRange` / `nextFloat` / `nextBelow` / `shuffleInts` / `shuffle64` / `shuffleF64` / `pickInt` / `pickInt64` / `pickChar`（可复现种子） |
 | `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `insertAt` / `removeAt` / `toArray` |
 | `mortise/lang/bits.mortise` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` / `bswap32` / `isPow2` / `nextPow2` / `parity` / `gcd64` 等 |
-| `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` |
+| `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` / `isValid` / `sliceCodepoints`（按码点切片） |
 | `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加） |
 | `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增；迭代 `nextFilled` / `keyAt` / `valueAt` |
 | `mortise/lang/log.mortise` | 分级日志：`Level`（Debug/Info/Warn/Error）+ `Logger(min, tag)` 的 `debug` / `info` / `warn` / `error`（写 stderr，`[LEVEL tag] msg`；低于 min 过滤）+ `levelName` / `levelValue` |
 | `mortise/lang/codec.mortise` | 编解码：`hexEncode` / `hexEncodeUpper` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1）；第 813 轮 URL-safe `base64UrlEncode` / `base64UrlDecode`（`-`/`_` 字母表，解码兼容省略填充） |
-| `mortise/lang/path.mortise` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
+| `mortise/lang/path.mortise` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `stripExtension` / `withExtension` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 | `mortise/lang/time.mortise` | UTC 日历时间：`year` / `month` / `day` / `hour` / `minute` / `second` / `weekday` / `dayOfYear` / `isLeapYear` / `daysInMonth` / `daysFromCivil` / `civilFromDays` / `makeTimestamp` / `formatIso` / `formatDate` / `formatTime`（proleptic Gregorian；越界返回 -1） |
 | `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；第 813 轮 `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |
 | `mortise/lang/csv.mortise` | CSV 读写：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；第 813 轮 RFC 4180 引号字段：引号内逗号/`""` 转义/引号内换行；第 821 轮跳过 UTF-8 BOM）；写侧 `csvEncodeField`（与 `fieldAt` 互逆） |

@@ -82,6 +82,34 @@ public s32 charCount(char[] s) {
     return count;
 }
 
+/* 按**码点**切片：返回从第 `from` 个码点起、共 `count` 个码点对应的 UTF-8 字节
+ * （新建堆数组，调用方拥有）。startCp < 0 视为 0、countCp < 0 视为 0；越界自动夹取；
+ * 无效字节按 1 字节跳过（与 charCount 同口径） */
+public char[] sliceCodepoints(char[] s, s32 startCp, s32 countCp) {
+    s32 n = sizeOf(s);
+    if (startCp < 0) startCp = 0;
+    if (countCp < 0) countCp = 0;
+    s32 i = 0;
+    s32 k = 0;
+    while (i < n && k < startCp) {
+        s32 len = decodeLength(s, i);
+        i = i + (len > 0 ? len : 1);
+        k = k + 1;
+    }
+    s32 start = i;
+    s32 end = start;
+    k = 0;
+    while (end < n && k < countCp) {
+        s32 len = decodeLength(s, end);
+        end = end + (len > 0 ? len : 1);
+        k = k + 1;
+    }
+    char[] out = new char[end - start];
+    s32 j = 0;
+    while (start + j < end) { out[j] = s[start + j]; j = j + 1; }
+    return out;
+}
+
 public bool isValid(char[] s) {
     s32 n = sizeOf(s);
     s32 i = 0;
