@@ -163,6 +163,43 @@ public s32 formatIso(s64 unixSec, char[] out) {
     return pos;
 }
 
+/* 一位十进制数字值；非法返回 -1 */
+private s32 asciiDigit(char c) {
+    if (c >= '0' && c <= '9') return (s32)c - 48;
+    return -1;
+}
+
+/* 读 s[pos..pos+n) 的十进制数；越界/非数字返回 -1 */
+private s32 readDigits(char[] s, s32 pos, s32 n) {
+    s32 v = 0;
+    s32 i = 0;
+    while (i < n) {
+        s32 d = asciiDigit(s[pos + i]);
+        if (d < 0) return -1;
+        v = v * 10 + d;
+        i = i + 1;
+    }
+    return v;
+}
+
+/* 解析 "YYYY-MM-DDTHH:MM:SS"（19 字符，允许末尾一个 'Z' 共 20 字符）为 Unix 时间戳（UTC）；
+ * 格式/日期非法返回 -1。与 formatIso 互逆 */
+public s64 parseIso(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    if (n != 19 && n != 20) return -1;
+    if (n == 20 && s[19] != 'Z') return -1;
+    if (s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':') return -1;
+    s32 y = readDigits(s, 0, 4);
+    s32 mo = readDigits(s, 5, 2);
+    s32 d = readDigits(s, 8, 2);
+    s32 hh = readDigits(s, 11, 2);
+    s32 mi = readDigits(s, 14, 2);
+    s32 ss = readDigits(s, 17, 2);
+    if (y < 0 || mo < 0 || d < 0 || hh < 0 || mi < 0 || ss < 0) return -1;
+    return makeTimestamp(y, mo, d, hh, mi, ss);
+}
+
 /* "YYYY-MM-DD"（10 字符） */
 public s32 formatDate(s64 unixSec, char[] out) {
     s32 cap = 0;

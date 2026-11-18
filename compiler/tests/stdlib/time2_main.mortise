@@ -1,0 +1,33 @@
+/* mortise.lang.time 补充：parseIso（ISO 8601 UTC 解析，与 formatIso 互逆） */
+package demo.time2;
+
+import mortise.lang.time::*;
+
+s32 main() {
+    char[] fmt = new char[19];
+    /* 往返：formatIso → parseIso（含纪元 / 闰日 / 负时间戳 / 常见时间戳） */
+    s64[] ts = new s64[5];
+    ts[0] = 0;              /* 1970-01-01T00:00:00 */
+    ts[1] = 951782400;     /* 2000-02-29T00:00:00（闰日） */
+    ts[2] = -86400;        /* 1969-12-31T00:00:00 */
+    ts[3] = 1600000000;    /* 2020-09-13T12:26:40 */
+    ts[4] = 1709164800;    /* 2024-02-29T00:00:00（闰日） */
+    s32 i = 0;
+    while (i < 5) {
+        if (formatIso(ts[i], fmt) != 19) return 1;
+        if (parseIso(fmt) != ts[i]) return 2;
+        i = i + 1;
+    }
+    /* 允许末尾一个 'Z' */
+    if (parseIso("1970-01-01T00:00:00Z") != 0) return 3;
+    /* 非法输入 → -1 */
+    if (parseIso("1970-01-01T00:00:0") != -1) return 4;       /* 18 字符 */
+    if (parseIso("1970-01-01T00:00:00ZZ") != -1) return 5;    /* 21 字符 */
+    if (parseIso("1970/01/01T00:00:00") != -1) return 6;      /* 分隔符错 */
+    if (parseIso("1970-13-01T00:00:00") != -1) return 7;      /* 月份越界 */
+    if (parseIso("2023-02-29T00:00:00") != -1) return 8;      /* 非闰年 2 月 29 */
+    if (parseIso("1970-01-01T24:00:00") != -1) return 9;      /* 小时越界 */
+    if (parseIso("1970-01-01T00:00:00X") != -1) return 10;    /* 末尾非 Z */
+    if (parseIso("197a-01-01T00:00:00") != -1) return 11;     /* 非数字位 */
+    return 0;
+}
