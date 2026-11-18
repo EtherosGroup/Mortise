@@ -1,0 +1,46 @@
+/* mortise.lang.fs 补充：listDirSorted（listDir 仍为文件系统顺序） */
+package demo.fs6;
+
+import mortise.lang.fs::*;
+
+s32 main() {
+    char[] dir = "build/fs6_dir";
+    /* 清理可能残留 */
+    remove("build/fs6_dir/a.txt");
+    remove("build/fs6_dir/b.txt");
+    remove("build/fs6_dir/c.txt");
+    rmdir(dir);
+    if (mkdir(dir) != 0) return 1;
+    if (writeFile("build/fs6_dir/c.txt", "c") != 1) return 2;
+    if (writeFile("build/fs6_dir/a.txt", "a") != 1) return 3;
+    if (writeFile("build/fs6_dir/b.txt", "b") != 1) return 4;
+    char[] out = new char[256];
+    s32 n = listDirSorted(dir, out, 16);
+    if (n != 3) return 5;
+    /* 名字按字节序：a.txt < b.txt < c.txt */
+    s32 o = 0;
+    if (out[0] != 'a') return 6;
+    while (o < 256 && out[o] != '\0') o = o + 1;
+    o = o + 1;
+    if (o >= 256 || out[o] != 'b') return 7;
+    while (o < 256 && out[o] != '\0') o = o + 1;
+    o = o + 1;
+    if (o >= 256 || out[o] != 'c') return 8;
+    /* 条目集合与 listDir 一致（顺序不保证，这里只查个数） */
+    char[] out2 = new char[256];
+    if (listDir(dir, out2, 16) != 3) return 9;
+    /* 空目录 → 0 */
+    rmdir("build/fs6_empty");
+    if (mkdir("build/fs6_empty") != 0) return 10;
+    char[] out3 = new char[64];
+    if (listDirSorted("build/fs6_empty", out3, 8) != 0) return 11;
+    /* 不存在的目录 → -1 */
+    if (listDirSorted("build/fs6_nope_xyz", out3, 8) != -1) return 12;
+    /* 清理 */
+    if (remove("build/fs6_dir/a.txt") != 0) return 13;
+    if (remove("build/fs6_dir/b.txt") != 0) return 14;
+    if (remove("build/fs6_dir/c.txt") != 0) return 15;
+    if (rmdir("build/fs6_dir") != 0) return 16;
+    if (rmdir("build/fs6_empty") != 0) return 17;
+    return 0;
+}

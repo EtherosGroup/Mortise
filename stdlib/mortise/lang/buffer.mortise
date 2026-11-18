@@ -50,6 +50,26 @@ public class CharBuffer {
         }
     }
 
+    /* 在 idx 处插入一个字符（idx 允许 0..count；越界返回 false）。容量不足时倍增扩容 */
+    public bool insertAt(s32 idx, char c) {
+        if (idx < 0 || idx > this.count) return false;
+        if (this.count >= this.cap) this.reserve(this.cap * 2);
+        s32 i = this.count;
+        while (i > idx) { this.data[i] = this.data[i - 1]; i = i - 1; }
+        this.data[idx] = c;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    /* 删除 idx 处字符（越界返回 false），其后的字符依次前移 */
+    public bool removeAt(s32 idx) {
+        if (idx < 0 || idx >= this.count) return false;
+        s32 i = idx;
+        while (i + 1 < this.count) { this.data[i] = this.data[i + 1]; i = i + 1; }
+        this.count = this.count - 1;
+        return true;
+    }
+
     /* 返回**新建堆数组**（所有权交给调用方） */
     public char[] toArray() {
         char[] out = new char[this.count];

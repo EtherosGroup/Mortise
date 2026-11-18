@@ -3,7 +3,7 @@
  *
  * 支持：RFC 4180 风格引号字段（引号内含逗号、`""` 转义为一个引号、引号内换行）、按行/字段读取、
  * CRLF（引号外 '\r' 一律忽略）、末尾空行忽略
- * 限制：不校验整体 RFC 4180 合法性（引号后多余字符按普通字符追加）；不处理 BOM/注释行；
+ * 限制：不校验整体 RFC 4180 合法性（引号后多余字符按普通字符追加）；不处理注释行（UTF-8 BOM 会跳过）；
  * 只按字节处理、不校验 UTF-8；`rowCount` 忽略空行，而 `fieldCount`/`fieldAt` 的 row 是行号（空行占一行）
  */
 
@@ -17,13 +17,22 @@ private char[] emptyChars() {
     return new char[z];
 }
 
+/* 内容起始下标：跳过开头的 UTF-8 BOM（EF BB BF），无 BOM 时为 0 */
+private s32 contentStart(char[] data) {
+    s32 n = 0;
+    foreach (char c in data) { n = n + 1; }
+    if (n >= 3 && ((s32)data[0] & 255) == 239 && ((s32)data[1] & 255) == 187 && ((s32)data[2] & 255) == 191)
+        return 3;
+    return 0;
+}
+
 /* 该逻辑行在 data 中的起始下标；引号内的 '\n' 不算行边界，空行也占一个行号；row 越界返回 -1 */
 private s32 rowStart(char[] data, s32 row) {
     s32 n = 0;
     foreach (char c in data) { n = n + 1; }
     if (row < 0) return -1;
     s32 cur = 0;
-    s32 i = 0;
+    s32 i = contentStart(data);
     bool inQuotes = false;
     bool atFieldStart = true;
     while (i < n && cur < row) {
@@ -62,7 +71,7 @@ public s32 rowCount(char[] data) {
     foreach (char c in data) { n = n + 1; }
     if (n == 0) return 0;
     s32 rows = 0;
-    s32 i = 0;
+    s32 i = contentStart(data);
     bool hasData = false;
     bool inQuotes = false;
     bool atFieldStart = true;

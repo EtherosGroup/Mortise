@@ -161,6 +161,66 @@ public s32 listDir(char[] path, char[] out, s32 maxNames) {
     return count;
 }
 
+/* 比较 out 里两个 '\0' 结尾名字的字节序（与 strings.compare 同口径：按 char 值比较） */
+private s32 bufStrCmp(char[] buf, s32 a, s32 b, s32 cap) {
+    while (a < cap && b < cap) {
+        char ca = buf[a];
+        char cb = buf[b];
+        if (ca != cb) return ca < cb ? -1 : 1;
+        if (ca == '\0') return 0;
+        a = a + 1;
+        b = b + 1;
+    }
+    return 0;
+}
+
+/* 列出目录项名并**按字节序排序**（跳过 `.`/`..`）：写入格式与 `listDir` 相同（名字以 '\0' 分隔），
+ * 返回名字个数；目录打不开返回 -1；out 空间不足时只写入能容纳的名字
+ * 顺序稳定 ⇒ 工具输出可复现（`listDir` 为文件系统顺序） */
+public s32 listDirSorted(char[] path, char[] out, s32 maxNames) {
+    s32 count = listDir(path, out, maxNames);
+    if (count <= 1) return count;
+    s32 outcap = 0;
+    foreach (char c in out) { outcap = outcap + 1; }
+    if (outcap <= 0) return 0;
+    s32[] offs = new s32[count];
+    s32 i = 0;
+    s32 o = 0;
+    while (i < count && o < outcap) {
+        offs[i] = o;
+        while (o < outcap && out[o] != '\0') { o = o + 1; }
+        o = o + 1;
+        i = i + 1;
+    }
+    if (i < count) return i;
+    s32 k = 1;
+    while (k < count) {
+        s32 key = offs[k];
+        s32 b = k - 1;
+        while (b >= 0 && bufStrCmp(out, offs[b], key, outcap) > 0) {
+            offs[b + 1] = offs[b];
+            b = b - 1;
+        }
+        offs[b + 1] = key;
+        k = k + 1;
+    }
+    char[] tmp = new char[outcap];
+    s32 w = 0;
+    s32 q = 0;
+    while (q < count) {
+        s32 j = offs[q];
+        while (j < outcap && out[j] != '\0') {
+            if (w + 1 < outcap) { tmp[w] = out[j]; w = w + 1; }
+            j = j + 1;
+        }
+        if (w + 1 < outcap) { tmp[w] = '\0'; w = w + 1; }
+        q = q + 1;
+    }
+    s32 m = 0;
+    while (m < w) { out[m] = tmp[m]; m = m + 1; }
+    return count;
+}
+
 /* 读入整个文件：返回**新建堆数组**（长度 = 文件大小）；打不开返回 null
  * 实现用一次 read(2)（普通文件足够）；超大文件可能被截断，需分块请用 readInto 自行循环 */
 public char[] readFile(char[] path) {

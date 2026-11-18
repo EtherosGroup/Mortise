@@ -45,6 +45,19 @@ public s32 hexEncode(char[] data, char[] out) {
     return n * 2;
 }
 
+/* 每字节两个**大写**十六进制字符（`hexEncode` 的姊妹接口）。返回 2*len，缓冲不足 -1 */
+public s32 hexEncodeUpper(char[] data, char[] out) {
+    s32 n = hexEncode(data, out);
+    if (n < 0) return -1;
+    s32 i = 0;
+    while (i < n) {
+        char c = out[i];
+        if (c >= 'a' && c <= 'f') out[i] = (char)(c - 32);
+        i = i + 1;
+    }
+    return n;
+}
+
 /* 十六进制串 → 字节；长度必须为偶数、字符必须合法； -1 */
 public s32 hexDecode(char[] hex, char[] out) {
     s32 n = clen(hex);

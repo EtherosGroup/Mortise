@@ -1,0 +1,54 @@
+/* mortise.lang.csv 补充：UTF-8 BOM 跳过（其余行为不变） */
+package demo.csv4;
+
+import mortise.lang.csv::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+/* 在普通字符串前加 UTF-8 BOM（EF BB BF）；语言字符串不解析 \xNN，故按数值构造 */
+char[] withBom(char[] s) {
+    s32 n = len(s);
+    char[] out = new char[n + 3];
+    out[0] = (char)239;
+    out[1] = (char)187;
+    out[2] = (char)191;
+    s32 i = 0;
+    while (i < n) { out[i + 3] = s[i]; i = i + 1; }
+    return out;
+}
+
+s32 main() {
+    char[] d = withBom("name,age\nalice,30\n");
+    if (rowCount(d) != 2) return 1;
+    char[] f00 = fieldAt(d, 0, 0);
+    if (!eq(f00, "name")) return 2;
+    char[] f01 = fieldAt(d, 0, 1);
+    if (!eq(f01, "age")) return 3;
+    char[] f10 = fieldAt(d, 1, 0);
+    if (!eq(f10, "alice")) return 4;
+    char[] f11 = fieldAt(d, 1, 1);
+    if (!eq(f11, "30")) return 5;
+    /* 无 BOM 行为不变 */
+    char[] plain = "a,b\nc,d\n";
+    if (rowCount(plain) != 2) return 6;
+    char[] p00 = fieldAt(plain, 0, 0);
+    if (!eq(p00, "a")) return 7;
+    /* 只有 BOM 的文件 = 空内容 */
+    char[] only = withBom("");
+    if (rowCount(only) != 0) return 8;
+    /* BOM 后紧跟引号：仍识别为字段起点的引号字段 */
+    char[] q = withBom("\"a,b\",c\n");
+    if (rowCount(q) != 1) return 9;
+    char[] q00 = fieldAt(q, 0, 0);
+    if (!eq(q00, "a,b")) return 10;
+    char[] q01 = fieldAt(q, 0, 1);
+    if (!eq(q01, "c")) return 11;
+    return 0;
+}

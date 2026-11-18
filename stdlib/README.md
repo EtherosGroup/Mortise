@@ -23,19 +23,19 @@
 | `mortise/lang/set.mortise` | `Set<T>`：线性查找集合，`add` / `reserve` / `addGrow` / `sort` |
 | `mortise/lang/map.mortise` | `Map<K,V>`：并行数组映射，`put` / `reserve` / `putGrow` / `getOrDefault` |
 | `mortise/lang/random.mortise` | 确定性伪随机 `Rng`：`next` / `nextInt` / `nextIntRange` / `nextFloat` / `nextBelow` / `shuffleInts` / `shuffle64` / `shuffleF64` / `pickInt` / `pickInt64` / `pickChar`（可复现种子） |
-| `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `toArray` |
+| `mortise/lang/buffer.mortise` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `insertAt` / `removeAt` / `toArray` |
 | `mortise/lang/bits.mortise` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` / `bswap32` / `isPow2` / `nextPow2` / `parity` / `gcd64` 等 |
 | `mortise/lang/utf8.mortise` | UTF-8：`encode` / `decode` / `toCodepoints` / `fromCodepoints` / `charCount` |
 | `mortise/lang/hash.mortise` | 非加密哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加） |
 | `mortise/lang/hashset.mortise` | `IntHashSet`：开放寻址（线性探测 + 墓碑），负载 70% 自动倍增 |
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增；迭代 `nextFilled` / `keyAt` / `valueAt` |
 | `mortise/lang/log.mortise` | 分级日志：`Level`（Debug/Info/Warn/Error）+ `Logger(min, tag)` 的 `debug` / `info` / `warn` / `error`（写 stderr，`[LEVEL tag] msg`；低于 min 过滤）+ `levelName` / `levelValue` |
-| `mortise/lang/codec.mortise` | 编解码：`hexEncode` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1）；第 812 轮 URL-safe `base64UrlEncode` / `base64UrlDecode`（`-`/`_` 字母表，解码兼容省略填充） |
+| `mortise/lang/codec.mortise` | 编解码：`hexEncode` / `hexEncodeUpper` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1）；第 813 轮 URL-safe `base64UrlEncode` / `base64UrlDecode`（`-`/`_` 字母表，解码兼容省略填充） |
 | `mortise/lang/path.mortise` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 | `mortise/lang/time.mortise` | UTC 日历时间：`year` / `month` / `day` / `hour` / `minute` / `second` / `weekday` / `dayOfYear` / `isLeapYear` / `daysInMonth` / `daysFromCivil` / `civilFromDays` / `makeTimestamp` / `formatIso` / `formatDate` / `formatTime`（proleptic Gregorian；越界返回 -1） |
-| `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；第 812 轮 `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |
-| `mortise/lang/csv.mortise` | CSV 读写：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；第 812 轮 RFC 4180 引号字段：引号内逗号/`""` 转义/引号内换行）；写侧 `csvEncodeField`（与 `fieldAt` 互逆） |
-| `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `copyFile`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
+| `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；第 813 轮 `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |
+| `mortise/lang/csv.mortise` | CSV 读写：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；第 813 轮 RFC 4180 引号字段：引号内逗号/`""` 转义/引号内换行；第 821 轮跳过 UTF-8 BOM）；写侧 `csvEncodeField`（与 `fieldAt` 互逆） |
+| `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `listDirSorted` / `copyFile`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
 
 ## 拥有型元素（重要限制）
 

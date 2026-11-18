@@ -1,0 +1,57 @@
+/* mortise.lang.buffer 补充：insertAt / removeAt */
+package demo.buffer3;
+
+import mortise.lang.buffer::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    CharBuffer b = new CharBuffer(1);
+    b.append("abc");
+    if (!b.insertAt(1, 'X')) return 1;
+    char[] s1 = b.toArray();
+    if (!eq(s1, "aXbc")) return 2;
+    if (!b.insertAt(0, '[')) return 3;
+    char[] s2 = b.toArray();
+    if (!eq(s2, "[aXbc")) return 4;
+    if (!b.insertAt(b.length(), ']')) return 5;
+    char[] s3 = b.toArray();
+    if (!eq(s3, "[aXbc]")) return 6;
+    if (b.insertAt(-1, 'z')) return 7;
+    if (b.insertAt(b.length() + 1, 'z')) return 8;
+    /* 容量边界：count == cap 时插入要扩容 */
+    CharBuffer c = new CharBuffer(2);
+    c.append("ab");
+    if (!c.insertAt(1, '-')) return 9;
+    char[] s4 = c.toArray();
+    if (!eq(s4, "a-b") || c.length() != 3 || c.capacity() < 3) return 10;
+    /* removeAt */
+    if (!b.removeAt(0)) return 11;
+    char[] s5 = b.toArray();
+    if (!eq(s5, "aXbc]")) return 12;
+    if (!b.removeAt(2)) return 13;
+    char[] s6 = b.toArray();
+    if (!eq(s6, "aXc]")) return 14;
+    if (!b.removeAt(b.length() - 1)) return 15;
+    char[] s7 = b.toArray();
+    if (!eq(s7, "aXc")) return 16;
+    if (b.removeAt(-1) || b.removeAt(b.length())) return 17;
+    /* 空表删除 */
+    CharBuffer e = new CharBuffer(1);
+    if (e.removeAt(0)) return 18;
+    /* 反复插删（含扩容）后长度仍正确 */
+    s32 i = 0;
+    while (i < 20) { e.insertAt(0, 'x'); i = i + 1; }
+    if (e.length() != 20) return 19;
+    i = 0;
+    while (i < 20) { e.removeAt(0); i = i + 1; }
+    if (!e.isEmpty()) return 20;
+    return 0;
+}
