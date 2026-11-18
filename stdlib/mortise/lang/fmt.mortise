@@ -106,6 +106,20 @@ public s64 parseInt64(char[] s) {
     return v;
 }
 
+/* 解析十进制无符号 64 位：跳过前导空白；**不接受负号**（遇到非数字即停，结果为已读数字）；
+ * 溢出按模运算（未定义，与 parseInt64 同口径） */
+public u64 parseUInt64(char[] s) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    u64 v = 0;
+    while (i < n && isDigit(s[i])) {
+        v = v * 10 + (u64)(s[i] - '0');
+        i = i + 1;
+    }
+    return v;
+}
+
 /* 定点小数格式化：v 四舍五入到 decimals 位（0..9），写入 out，返回长度；不够返回 -1
  * 仅适用于 |v| < 2^63 / 10^decimals 的有限值；NaN/Inf 不检查（结果未定义） */
 public s32 formatF64(f64 v, s32 decimals, char[] out) {

@@ -127,6 +127,28 @@ public s32 readLine(char[] buf) {
     return i;
 }
 
+/* 读一个空白分隔的 token（跳过前导空白；到空白/EOF 结束），返回**新建堆数组**（长度 = token 长度；
+ * 超过 4096 字节的 token 截断到 4096）。EOF 且无 token 时返回空数组
+ * 与 fmt.parseF64 / fmt.parseUInt64 等配合，可从 stdin 读浮点/无符号数等任意词 */
+public char[] readToken() {
+    s32 c = readChar();
+    while (c == ' ' || c == '\t' || c == '\r' || c == '\n') c = readChar();
+    s32 cap = 4096;
+    char[] buf = new char[cap];
+    s32 total = 0;
+    while (c >= 0) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') break;
+        if (total < cap) buf[total] = (char)c;
+        total = total + 1;
+        c = readChar();
+    }
+    s32 len = total < cap ? total : cap;
+    char[] out = new char[len];
+    s32 i = 0;
+    while (i < len) { out[i] = buf[i]; i = i + 1; }
+    return out;
+}
+
 /* 读十进制整数：跳过前导空白，可选负号；EOF/非数字返回 0 */
 public s32 readInt() {
     s32 c = readChar();
