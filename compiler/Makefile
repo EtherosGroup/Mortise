@@ -261,8 +261,27 @@ test-examples: $(BIN)
 	    || { echo "FAIL(examples): dirstat 缺目录 exit $$dmiss（期望 1）"; fail=1; }; \
 	  rm -f build/examples/dirstat_tmp/a.txt build/examples/dirstat_tmp/b.txt build/examples/dirstat_tmp/c.txt; \
 	  rmdir build/examples/dirstat_tmp; \
+	  rm -rf build/examples/du_tree; \
+	  mkdir -p build/examples/du_tree/sub/deep; \
+	  printf 'aaa' > build/examples/du_tree/a.txt; \
+	  printf 'bb' > build/examples/du_tree/sub/b.txt; \
+	  printf 'c' > build/examples/du_tree/sub/deep/c.txt; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/du.mortise -o build/examples/du.elf \
+	    || { echo "FAIL(examples): du 构建失败"; fail=1; }; \
+	  chmod +x build/examples/du.elf 2>/dev/null; \
+	  duout=$$(./build/examples/du.elf build/examples/du_tree 2>&1); durc=$$?; \
+	  { [ "$$durc" = "0" ] && [ "$$duout" = "total 3 files, 6 bytes" ]; } \
+	    && echo "PASS(examples): du 递归统计目录文件数与字节数（fs.listDirSorted + path + 指针出参）" \
+	    || { echo "FAIL(examples): du exit $$durc / 输出 '$$duout'"; fail=1; }; \
+	  ./build/examples/du.elf >/dev/null 2>&1; duusage=$$?; \
+	  [ "$$duusage" = "2" ] && echo "PASS(examples): du 缺参数 exit 2" \
+	    || { echo "FAIL(examples): du 缺参数 exit $$duusage（期望 2）"; fail=1; }; \
+	  ./build/examples/du.elf build/examples/no_such_dir_xyz >/dev/null 2>&1; dumiss=$$?; \
+	  [ "$$dumiss" = "1" ] && echo "PASS(examples): du 目录打不开 exit 1" \
+	    || { echo "FAIL(examples): du 缺目录 exit $$dumiss（期望 1）"; fail=1; }; \
+	  rm -rf build/examples/du_tree; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise ../examples/du.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
