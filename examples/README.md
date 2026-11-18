@@ -11,6 +11,7 @@
 | `csv2json.mortise` | `fs` + `csv` + `json` + `strings` + `os` + `io` | 简单 CSV → JSON 对象数组（首行为列名，值按字符串 + `jsonEscape` 转义）；缺参数 2、读不到文件 1 |
 | `tail.mortise` | `fs` + `strings` + `fmt` + `log` + `os` + `io` | 打印文件最后 N 行（默认 10）：`strings.countLines`/`lineAt` 取行、`fmt.parseInt` 解析 N、`log` 写 stderr 错误；缺参数 2、读不到文件 1 |
 | `checksums.mortise` | `fs` + `hash` + `os` + `io` | 打印文件的字节数、CRC-32、Adler-32 与 SHA-256：`fs.readFile` → `hash.crc32` / `adler32` / `sha256` → `io` 输出；缺参数 2、读不到文件 1 |
+| `hexdump.mortise` | `fs` + `buffer` + `os` + `io` | 十六进制转储文件：`fs.readFile` 二进制 → 每 16 字节一行 `offset: hex  |ascii|`（不可打印字节显示 `.`）；缺参数 2、读不到文件 1 |
 | `dirstat.mortise` | `fs` + `path` + `strings` + `buffer` + `os` + `io` | 目录清单：`fs.listDirSorted` 按字节序取名字、`path.join` 拼路径、`fs.size` 取字节数，`CharBuffer` 拼「字节数<TAB>名字」并逐行输出，末行 `total N entries, M bytes`；缺参数 2、目录打不开 1 |
 | `du.mortise` | `fs` + `path` + `strings` + `buffer` + `os` + `io` | 递归统计目录下普通文件个数与总字节数（类似 `du -s`）：`fs.listDirSorted` 递归、`path.join` 拼路径、`fs.isDir` / `fs.size`、基础类型指针出参累计；缺参数 2、目录打不开 1 |
 

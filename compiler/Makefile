@@ -279,9 +279,31 @@ test-examples: $(BIN)
 	  ./build/examples/du.elf build/examples/no_such_dir_xyz >/dev/null 2>&1; dumiss=$$?; \
 	  [ "$$dumiss" = "1" ] && echo "PASS(examples): du 目录打不开 exit 1" \
 	    || { echo "FAIL(examples): du 缺目录 exit $$dumiss（期望 1）"; fail=1; }; \
-	  rm -rf build/examples/du_tree; \
+	  printf 'ABC\000\377\n' > build/examples/hd.bin; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/hexdump.mortise -o build/examples/hexdump.elf \
+	    || { echo "FAIL(examples): hexdump 构建失败"; fail=1; }; \
+	  chmod +x build/examples/hexdump.elf 2>/dev/null; \
+	  hdout=$$(./build/examples/hexdump.elf build/examples/hd.bin 2>&1); hdrc=$$?; \
+	  hdlines=$$(printf '%s\n' "$$hdout" | grep -c ''); \
+	  { [ "$$hdrc" = "0" ] && [ "$$hdlines" = "1" ] \
+	      && case "$$hdout" in *"00000000: 41424300ff0a"*"|ABC...|"*) true;; *) false;; esac; } \
+	    && echo "PASS(examples): hexdump 十六进制转储（offset + hex + ASCII，不可打印为 '.'）" \
+	    || { echo "FAIL(examples): hexdump exit $$hdrc / 行数 $$hdlines / 输出 '$$hdout'"; fail=1; }; \
+	  printf '0123456789abcdefghij' > build/examples/hd2.bin; \
+	  hd2out=$$(./build/examples/hexdump.elf build/examples/hd2.bin 2>&1); hd2rc=$$?; \
+	  hd2lines=$$(printf '%s\n' "$$hd2out" | grep -c ''); \
+	  { [ "$$hd2rc" = "0" ] && [ "$$hd2lines" = "2" ] \
+	      && case "$$hd2out" in *"00000010: 6768696a"*"|ghij|"*) true;; *) false;; esac; } \
+	    && echo "PASS(examples): hexdump 多块行偏移与短尾行" \
+	    || { echo "FAIL(examples): hexdump 多块 exit $$hd2rc / 行数 $$hd2lines / 输出 '$$hd2out'"; fail=1; }; \
+	  ./build/examples/hexdump.elf >/dev/null 2>&1; hdusage=$$?; \
+	  [ "$$hdusage" = "2" ] && echo "PASS(examples): hexdump 缺参数 exit 2" \
+	    || { echo "FAIL(examples): hexdump 缺参数 exit $$hdusage（期望 2）"; fail=1; }; \
+	  ./build/examples/hexdump.elf build/examples/no_such_hexdump.bin >/dev/null 2>&1; hdmiss=$$?; \
+	  [ "$$hdmiss" = "1" ] && echo "PASS(examples): hexdump 读不到文件 exit 1" \
+	    || { echo "FAIL(examples): hexdump 缺文件 exit $$hdmiss（期望 1）"; fail=1; }; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise ../examples/du.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise ../examples/du.mortise ../examples/hexdump.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail
