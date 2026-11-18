@@ -684,6 +684,47 @@ try {
     if (rgAgain !== null) fail("rangeFormatting 已格式化后仍返回编辑（不幂等）");
     notes.push("formatting range OK（选区按行格式化 / 幂等）");
 
+    /* formatting onTypeFormatting：回车自动缩进（按块深度；case 体多一层）、键入 } 回外层 */
+    const otfPath = join(work, "fmt-ontype.mortise");
+    const otfUri = uriFor(otfPath);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: otfUri, languageId: "mortise", version: 1, text: "package app;\n" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const otfAsk = async (text, version, line, character, ch) => {
+        client.notify("textDocument/didChange", {
+            textDocument: { uri: otfUri, version },
+            contentChanges: [{ text }],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return client.request("textDocument/onTypeFormatting", {
+            textDocument: { uri: otfUri },
+            position: { line, character },
+            ch,
+            options: { tabSize: 4, insertSpaces: true },
+        });
+    };
+    /* 函数体开括号后回车：新行 4 空格（深度已含 `{`，不再额外加一层） */
+    const otf1 = await otfAsk("package app;\ns32 f() {\n\n}\n", 2, 2, 0, "\n");
+    if (!Array.isArray(otf1) || otf1.length !== 1 || otf1[0].newText !== "    "
+        || otf1[0].range?.start?.line !== 2 || otf1[0].range?.start?.character !== 0
+        || otf1[0].range?.end?.character !== 0) {
+        fail(`onTypeFormatting 函数体缩进不符（got ${JSON.stringify(otf1)?.slice(0, 200)}）`);
+    }
+    /* 嵌套块（两层）：8 空格 */
+    const otf2 = await otfAsk("package app;\ns32 f(s32 x) {\n    if (x > 0) {\n\n}\n", 3, 3, 0, "\n");
+    if (!Array.isArray(otf2) || otf2[0]?.newText !== "        ") fail(`onTypeFormatting 嵌套缩进不符（got ${JSON.stringify(otf2)?.slice(0, 160)}）`);
+    /* case 标签后回车：标签体多一层（switch 深度 2 + 1 = 12 空格） */
+    const otf3 = await otfAsk("package app;\ns32 f(s32 x) {\n    switch (x) {\n    case 1:\n\n}\n", 4, 4, 0, "\n");
+    if (!Array.isArray(otf3) || otf3[0]?.newText !== "            ") fail(`onTypeFormatting case 缩进不符（got ${JSON.stringify(otf3)?.slice(0, 160)}）`);
+    /* 键入 `}` 回外层（if 内 → 4 空格） */
+    const otf4 = await otfAsk("package app;\ns32 f() {\n    if (x) {\n}\n", 5, 3, 1, "}");
+    if (!Array.isArray(otf4) || otf4[0]?.newText !== "    ") fail(`onTypeFormatting 收尾大括号缩进不符（got ${JSON.stringify(otf4)?.slice(0, 160)}）`);
+    /* 已正确缩进 → 无编辑 */
+    const otf5 = await otfAsk("package app;\ns32 f() {\n    \n}\n", 6, 2, 4, "\n");
+    if (!Array.isArray(otf5) || otf5.length !== 0) fail(`onTypeFormatting 已正确缩进仍返回编辑（got ${JSON.stringify(otf5)?.slice(0, 160)}）`);
+    notes.push("formatting onTypeFormatting OK（回车自动缩进 / case 多一层 / } 回外层）");
+
     /* formatting 语句重排：一行多语句/块拆成多行；注释与字符串内容保留；幂等 */
     const rfPath = join(work, "fmt3.mortise");
     const rfUri = uriFor(rfPath);

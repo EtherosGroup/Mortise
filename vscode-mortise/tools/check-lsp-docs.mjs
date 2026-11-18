@@ -36,6 +36,7 @@ const CAPABILITY_METHODS = {
     inlayHintProvider: ["textDocument/inlayHint"],
     documentFormattingProvider: ["textDocument/formatting"],
     documentRangeFormattingProvider: ["textDocument/rangeFormatting"],
+    documentOnTypeFormattingProvider: ["textDocument/onTypeFormatting"],
     documentHighlightProvider: ["textDocument/documentHighlight"],
     signatureHelpProvider: ["textDocument/signatureHelp"],
     workspaceSymbolProvider: ["workspace/symbol"],

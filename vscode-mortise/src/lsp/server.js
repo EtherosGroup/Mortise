@@ -1211,6 +1211,51 @@ function handleFormatting(id, params) {
     }]);
 }
 
+/* 键入时格式化（onTypeFormatting）：回车后按当前块深度自动缩进新行（`{` 后多一层、
+ * `case X:` / `default:` 后多一层），键入 `}` 时回到外层缩进。其它触发字符返回空数组 */
+async function handleOnTypeFormatting(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const ch = String(params?.ch ?? "");
+    if (ch !== "\n" && ch !== "}") return respond(id, []);
+    const lines = doc.text.split("\n");
+    if (!lines.length) return respond(id, []);
+    const rawLine = Number(params?.position?.line);
+    const line = Math.max(0, Math.min(lines.length - 1, Number.isFinite(rawLine) ? rawLine : 0));
+    const rawChar = Number(params?.position?.character);
+    const char = Math.max(0, Math.min((lines[line] ?? "").length, Number.isFinite(rawChar) ? rawChar : 0));
+    const options = params?.options ?? {};
+    const tabSize = Number.isInteger(options.tabSize) && options.tabSize > 0 ? options.tabSize : 4;
+    const unit = options.insertSpaces === false ? "\t" : " ".repeat(tabSize);
+    /* 光标前的块深度（token 已排除字符串/注释里的括号；同一行只算光标之前的花括号） */
+    const tokens = await documentTokensFor(uri);
+    let depth = 0;
+    for (const t of tokens ?? []) {
+        const tl = Number(t.line) || 0;
+        const col = Number(t.col) || 0;
+        if (tl > line || (tl === line && col >= char)) break;
+        const text = String(t.text ?? "");
+        if (text === "{") depth++;
+        else if (text === "}") depth = Math.max(0, depth - 1);
+    }
+    let extra = 0;
+    if (ch === "\n") {
+        let prevLine = line - 1;
+        while (prevLine >= 0 && (lines[prevLine] ?? "").trim() === "") prevLine--;
+        const prev = prevLine >= 0 ? (lines[prevLine] ?? "").trim() : "";
+        /* `{` 已经由深度计入；只有 `case X:` / `default:` 的语句体比标签多一层 */
+        if (prev === "default:" || /^case\b.*:$/.test(prev)) extra = 1;
+    }
+    const indent = unit.repeat(depth + extra);
+    const leading = ((lines[line] ?? "").match(/^[ \t]*/) ?? [""])[0];
+    if (indent === leading) return respond(id, []);
+    respond(id, [{
+        range: { start: { line, character: 0 }, end: { line, character: leading.length } },
+        newText: indent,
+    }]);
+}
+
 /* 区域格式化：把请求范围**扩展到整行**，按文档中该行起始处的花括号深度补前缀后再格式化，
  * 最后返回整行替换编辑（与全文格式化同一套缩进/空白/折行规则；`-g` 无关） */
 async function handleRangeFormatting(id, params) {
@@ -3062,6 +3107,7 @@ function handleInitialize(id, params) {
             inlayHintProvider: true,
             documentFormattingProvider: true,
             documentRangeFormattingProvider: true,
+            documentOnTypeFormattingProvider: { firstTriggerCharacter: "\n", moreTriggerCharacter: ["}"] },
             documentHighlightProvider: true,
             signatureHelpProvider: { triggerCharacters: ["(", ","] },
             workspaceSymbolProvider: true,
@@ -3114,6 +3160,7 @@ function dispatch(message) {
         if (method === "textDocument/diagnostic") return handlePullDiagnostics(id, message.params);
         if (method === "textDocument/formatting") return handleFormatting(id, message.params);
         if (method === "textDocument/rangeFormatting") return handleRangeFormatting(id, message.params);
+        if (method === "textDocument/onTypeFormatting") return handleOnTypeFormatting(id, message.params);
         if (method === "textDocument/documentHighlight") return handleDocumentHighlight(id, message.params);
         if (method === "textDocument/signatureHelp") return handleSignatureHelp(id, message.params);
         if (method === "workspace/symbol") return handleWorkspaceSymbol(id, message.params);
