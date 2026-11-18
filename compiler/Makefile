@@ -2001,6 +2001,15 @@ test-cli: $(BIN)
 	  cmp -s build/icf/same-g.s build/icf/same-gn.s \
 	    && echo "PASS(cli): -g 下跳过 ICF（输出与 --no-icf 逐字节一致）" \
 	    || { echo "FAIL(cli): -g 下 ICF 未跳过"; fail=1; }; \
+	# ---- 「null 或堆数组」返回值所有权（第 841 轮）：null 可安全 free，成功分支必须接管 ---- \
+	  $(BIN) --check-leaks --elf tests/codegen/leak_null_or_heap.mortise -o build/icf/leaknull.elf \
+	    && chmod +x build/icf/leaknull.elf && ./build/icf/leaknull.elf; lnrc=$$?; \
+	  [ "$$lnrc" = "0" ] && echo "PASS(cli): 「null 或堆数组」返回值由调用方接管（--check-leaks 0 泄漏）" \
+	    || { echo "FAIL(cli): null/堆数组返回值泄漏（exit $$lnrc，期望 0）"; fail=1; }; \
+	  $(BIN) --check-leaks --elf ../stdlib/mortise/lang/fs.mortise tests/stdlib/fs7_main.mortise -o build/icf/leakfs7.elf \
+	    && chmod +x build/icf/leakfs7.elf && ./build/icf/leakfs7.elf; lfrc=$$?; \
+	  [ "$$lfrc" = "0" ] && echo "PASS(cli): readFile（null 或堆数组）调用方接管后无泄漏" \
+	    || { echo "FAIL(cli): readFile 返回值泄漏（exit $$lfrc，期望 0）"; fail=1; }; \
 	# ---- 方法返回堆数组的所有权（第 840 轮）：调用方必须接管并释放，--check-leaks 下不泄漏 ---- \
 	  $(BIN) --check-leaks --elf tests/codegen/leak_method_array.mortise -o build/icf/leakarr.elf \
 	    && chmod +x build/icf/leakarr.elf && ./build/icf/leakarr.elf; larc=$$?; \

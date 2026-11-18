@@ -35,5 +35,6 @@ s32 main() {
         if (*c != 2) return 8;
     }
     if (*c != 3) return 9;
+    memory::free(c);
     return 0;
 }

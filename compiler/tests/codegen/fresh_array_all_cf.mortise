@@ -15,5 +15,8 @@ s32 take(s32[] a) { return a == null ? 7 : 0; }
 s32 main(char** args) {
     s32 n = 3;
     s32[] arr = new s32[n];
-    return take(mk(n)) + take(loop_it(arr));
+    /* 同上：拥有返回的临时数组先绑定再传参（守卫见 tests/sema/arr_temp_arg.sema） */
+    s32[] a = mk(n);
+    s32[] b = loop_it(arr);
+    return take(a) + take(b);
 }

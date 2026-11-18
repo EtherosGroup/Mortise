@@ -455,6 +455,10 @@ int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node
             const struct mc_node *fn = find_fn_node(root, ((const struct mc_call *)expr)->fn);
             return fn ? mc_fn_returns_owned_array(root, fn) : 0;
         }
+        /* ：`return null;` 视为「调用方可接管的返回」——空指针 free 是安全的
+         * （所有释放点都先判空），于是 `readFile` 这类「失败 null / 成功堆数组」的 API
+         * 也能被识别成所有权移交；「混合分支」永远判否 ⇒ 成功分支的堆数组在调用方泄漏 */
+        case MCN_NULL_LIT: return 1;
         default: return 0;   /* 成员/下标/三元/转换/字面量：视图或不确定 → 保守判否 */
     }
 }

@@ -35,5 +35,6 @@ s32 main() {
         if (ps.capacity() != 4) return 10;
     }
     if (*c != 4) return 11;        /* 栈内 3 个 + 弹出临时 1 个，各析构一次 */
+    memory::free(c);
     return 0;
 }

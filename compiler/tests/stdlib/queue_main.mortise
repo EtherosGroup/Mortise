@@ -56,5 +56,7 @@ s32 main() {
         if (qg.pop().v != 1) return 20;
     }
     if (*c2 != 3) return 21;
+    memory::free(c);
+    memory::free(c2);
     return 0;
 }

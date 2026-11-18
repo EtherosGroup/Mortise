@@ -2,7 +2,9 @@
  * mortise.lang.path —— 路径字符串工具（POSIX 风格、与 mortise.lang.fs 配套）
  *
  * 纯字符串运算、不访问文件系统；返回的 char[] 都是**新堆数组**（调用方拥有），
- * 输入参数只借用、不会被修改。常量结果（"." / "/" / ""）返回字符串字面量视图
+ * 输入参数只借用、不会被修改。常量结果（"." / "/" / ""）也返回**堆数组副本**
+ * （统一所有 return 分支的堆所有权；「部分分支字面量视图、部分堆数组」的函数
+ *  无法在调用方判定所有权 ⇒ 堆分支泄漏，见 docs/06）
  */
 package mortise.lang;
 library namespace path;
@@ -53,30 +55,30 @@ public char[] join(char[] a, char[] b) {
 /* 目录部分：`a/b` → `a`、`/a` → `/`、`a` → `.`、`a//b` → `a`、`a/` → `.` */
 public char[] dirname(char[] p) {
     s32 n = plen(p);
-    if (n == 0) return ".";
+    if (n == 0) return copyRange(".", 0, 1);
     s32 end = n;
     while (end > 1 && p[end - 1] == '/') end = end - 1;
-    if (end == 1 && p[0] == '/') return "/";
+    if (end == 1 && p[0] == '/') return copyRange("/", 0, 1);
     s32 i = end - 1;
     while (i >= 0 && p[i] != '/') i = i - 1;
-    if (i < 0) return ".";
+    if (i < 0) return copyRange(".", 0, 1);
     s32 dend = i;
     while (dend > 1 && p[dend - 1] == '/') dend = dend - 1;
-    if (dend == 0) return "/";
+    if (dend == 0) return copyRange("/", 0, 1);
     return copyRange(p, 0, dend);
 }
 
 /* 最后一段：`a/b` → `b`、`a/b/` → `b`、`/` → `/`、空 → `""` */
 public char[] basename(char[] p) {
     s32 n = plen(p);
-    if (n == 0) return "";
+    if (n == 0) return copyRange("", 0, 0);
     s32 end = n;
     while (end > 1 && p[end - 1] == '/') end = end - 1;
-    if (end == 1 && p[0] == '/') return "/";
+    if (end == 1 && p[0] == '/') return copyRange("/", 0, 1);
     s32 i = end - 1;
     while (i >= 0 && p[i] != '/') i = i - 1;
     s32 start = i + 1;
-    if (start >= end) return "";
+    if (start >= end) return copyRange("", 0, 0);
     return copyRange(p, start, end - start);
 }
 
@@ -86,7 +88,7 @@ public char[] extension(char[] p) {
     s32 n = plen(b);
     s32 i = n - 1;
     while (i >= 0 && b[i] != '.') i = i - 1;
-    if (i <= 0) return "";
+    if (i <= 0) return copyRange("", 0, 0);
     return copyRange(b, i, n - i);
 }
 
@@ -96,7 +98,7 @@ public char[] stem(char[] p) {
     s32 n = plen(b);
     s32 i = n - 1;
     while (i >= 0 && b[i] != '.') i = i - 1;
-    if (i <= 0) return b;
+    if (i <= 0) return copyRange(b, 0, n);
     return copyRange(b, 0, i);
 }
 
@@ -132,7 +134,7 @@ public char[] withExtension(char[] p, char[] ext) {
  * `""` → `.`、`/` → `/`、相对路径里无法消解的 `..` 保留在最前 */
 public char[] normalize(char[] p) {
     s32 n = plen(p);
-    if (n == 0) return ".";
+    if (n == 0) return copyRange(".", 0, 1);
     bool abs = p[0] == '/';
     char[] buf = new char[n + 2];
     s32[] starts = new s32[n + 2];
@@ -176,7 +178,7 @@ public char[] normalize(char[] p) {
         while (k < seglen) { buf[outn] = p[start + k]; outn = outn + 1; k = k + 1; }
         depth = depth + 1;
     }
-    if (outn == 0) return ".";
-    if (abs && outn == 1 && buf[0] == '/') return "/";
+    if (outn == 0) return copyRange(".", 0, 1);
+    if (abs && outn == 1 && buf[0] == '/') return copyRange("/", 0, 1);
     return copyRange(buf, 0, outn);
 }

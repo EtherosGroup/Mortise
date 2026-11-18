@@ -1,0 +1,17 @@
+/* 「失败 null / 成功堆数组」的函数由调用方接管（修复）：
+ * `return null;` 参与所有权判定（空指针 free 是安全的）；混合分支永远判否 ⇒
+ * 成功分支的堆数组在调用方不释放（`readFile` 这类 API 每次成功读取都泄漏） */
+package leaknull;
+
+char[] maybe(s32 k) {
+    if (k < 0) return null;
+    return new char[k + 1];
+}
+
+s32 main() {
+    char[] a = maybe(-1);
+    if (a != null) return 1;          /* null 分支合法 */
+    char[] b = maybe(3);
+    if (b == null || b[0] != 0) return 2;
+    return 0;
+}
