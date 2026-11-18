@@ -1982,6 +1982,20 @@ test-cli: $(BIN)
 	  cmp -s build/icf/same-g.s build/icf/same-gn.s \
 	    && echo "PASS(cli): -g 下跳过 ICF（输出与 --no-icf 逐字节一致）" \
 	    || { echo "FAIL(cli): -g 下 ICF 未跳过"; fail=1; }; \
+	# ---- --gc 字段级裁剪（第 825 轮）：未读写的 private 字段从布局删除，带初始值的字段保留 ---- \
+	  $(BIN) --emit tests/codegen/gc_private_field.mortise -o build/icf/field-gc.s \
+	    && $(BIN) --no-gc --emit tests/codegen/gc_private_field.mortise -o build/icf/field-nogc.s \
+	    || { echo "FAIL(cli): 字段级裁剪夹具 --emit 失败"; fail=1; }; \
+	  fgc=$$(grep -B1 'call __alloc' build/icf/field-gc.s | grep -o 'mov edi, [0-9]*' | head -1); \
+	  fnogc=$$(grep -B1 'call __alloc' build/icf/field-nogc.s | grep -o 'mov edi, [0-9]*' | head -1); \
+	  { [ "$$fgc" = "mov edi, 56" ] && [ "$$fnogc" = "mov edi, 64" ]; } \
+	    && echo "PASS(cli): 字段级裁剪删除未使用 private 字段（对象分配 $$fnogc → $$fgc，带初始值字段保留）" \
+	    || { echo "FAIL(cli): 字段级裁剪分配大小不符（gc='$$fgc', no-gc='$$fnogc'，期望 56/64）"; fail=1; }; \
+	  $(BIN) --no-gc --elf tests/codegen/gc_private_field.mortise -o build/icf/field-nogc.elf \
+	    && chmod +x build/icf/field-nogc.elf && ./build/icf/field-nogc.elf; fng=$$?; \
+	  [ "$$fng" = "11" ] \
+	    && echo "PASS(cli): --no-gc 下字段布局完整且行为一致（exit 11）" \
+	    || { echo "FAIL(cli): --no-gc 字段夹具 exit $$fng（期望 11）"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

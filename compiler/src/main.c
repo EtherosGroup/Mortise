@@ -884,7 +884,7 @@ static void usage(const char *prog, FILE *out)
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --nil-check  : 解引用空指针时打印行号并 exit 139（调试用，默认关闭；仅可执行单元）\n"
             "       --gc   : 死代码消除（**可执行单元默认开启**）：删除从 main 不可达的顶层函数、\n"
-            "                其它输入文件从未提及的类/枚举/接口，以及可达类里未使用的 private 方法/转换；\n"
+            "                其它输入文件从未提及的类/枚举/接口，以及可达类里未使用的 private 方法/转换/字段；\n"
             "                库单元保留全部导出\n"
             "       --no-gc: 关闭死代码消除（保留全部函数/类/方法）\n"
             "       --no-icf: 关闭汇编文本层的函数体去重（ICF；程序单元默认开启，\n"
@@ -1055,13 +1055,15 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
     return dropped;
 }
 
-/* `--gc` 的**类方法级**裁剪：可达类里从未被任何调用点解析到的 private 方法 /
- * private 用户转换（`from` / `transform`）一并删除。判据是 sema 的 `used` 标记（与
- * `--warnings` 的「未使用私有成员」同一份数据，故两者口径一致）：
- *  - 只删 `MCN_METHOD` 与（非枚举的）`MCN_FROM` / `MCN_TRANSFORM`，且必须有函数体、access 为 private；
+/* `--gc` 的**类方法级 + 字段级**裁剪：可达类里从未被任何调用点解析到的
+ * private 方法 / private 用户转换（`from` / `transform`）与从未被读写的 private 字段一并删除
+ * 判据是 sema 的 `used` 标记（与 `--warnings` 的「未使用私有成员」同一份数据，故两者口径一致）：
+ *  - 方法只删 `MCN_METHOD` 与（非枚举的）`MCN_FROM` / `MCN_TRANSFORM`，且必须有函数体、access 为 private；
+ *  - 字段只删 private、无初始值的字段（有初始值的字段不裁：初始值表达式可能带副作用，
+ *    裁剪会改变可观察行为；字段从未被读写 ⇒ 布局里删掉不改变任何可观察行为）；
  *  - public / self / override / 构造器 / 析构器 / 抽象方法一律不动（虚表与外部可见性由它们承载）；
  *  - 外部类（`.lib` 声明）与泛型特化类（名字带 `$`）跳过；泛型**声明**类照常裁剪 ——
- *    codegen 之后从裁剪过的声明克隆特化类，特化实例的方法随之变少
+ *    codegen 之后从裁剪过的声明克隆特化类，特化实例的方法/字段随之变少
  * 只对「程序单元 + --gc」生效（与顶层函数/类裁剪同一调用点），库单元保留全部成员 */
 static int prune_unused_class_members(struct mc_node *root)
 {
@@ -1082,6 +1084,9 @@ static int prune_unused_class_members(struct mc_node *root)
             } else if (!is_enum && (m->kind == MCN_FROM || m->kind == MCN_TRANSFORM)) {
                 const struct mc_member *f = (const struct mc_member *)m;
                 if (f->access == MA_PRIVATE && f->body && !f->used) drop = 1;
+            } else if (m->kind == MCN_FIELD) {
+                const struct mc_member *f = (const struct mc_member *)m;
+                if (f->access == MA_PRIVATE && !f->used && !f->init) drop = 1;
             }
             if (drop) {
                 if (prev) prev->next = next; else c->members = next;

@@ -1,0 +1,19 @@
+/* `--gc` 字段级裁剪：**从未读写的 private 字段**从对象布局中删除（行为不变、对象更小）；
+ * 被读写的 private 字段、公开字段、以及**带初始值的字段**保留（初始值表达式可能有副作用，裁剪会改变行为）
+ * Makefile 的 test-cli 用 --emit 的 `mov edi, <size>` 断言两种模式的分配大小差异 */
+package gcprivf;
+
+class C {
+    private s32 unused1;
+    private s32 unused2;
+    private s32 keptInit = 9;   /* 有初始值 ⇒ 不裁 */
+    private s32 used;
+    public s32 pub;
+    C(s32 x) { this.used = x; this.pub = x + 1; }
+    public s32 usedVal() { return this.used; }
+}
+
+s32 main() {
+    C c = new C(5);
+    return c.usedVal() + c.pub;   /* 5 + 6 = 11 */
+}
