@@ -224,8 +224,8 @@ test-examples: $(BIN)
 	    || { echo "FAIL(examples): checksums 构建失败"; fail=1; }; \
 	  chmod +x build/examples/checksums.elf 2>/dev/null; \
 	  cout=$$(./build/examples/checksums.elf build/examples/checksums.txt 2>&1); crc2=$$?; \
-	  { [ "$$crc2" = "0" ] && [ "$$cout" = "size=9 crc32=3421780262 adler32=152961502" ]; } \
-	    && echo "PASS(examples): checksums 文件体积 + CRC32/Adler32（fs + hash + io）" \
+	  { [ "$$crc2" = "0" ] && [ "$$cout" = "size=9 crc32=3421780262 adler32=152961502 sha256=15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225" ]; } \
+	    && echo "PASS(examples): checksums 文件体积 + CRC32/Adler32/SHA-256（fs + hash + io）" \
 	    || { echo "FAIL(examples): checksums exit $$crc2 / 输出 '$$cout'"; fail=1; }; \
 	  ./build/examples/checksums.elf >/dev/null 2>&1; cusage=$$?; \
 	  [ "$$cusage" = "2" ] && echo "PASS(examples): checksums 缺参数 exit 2" \

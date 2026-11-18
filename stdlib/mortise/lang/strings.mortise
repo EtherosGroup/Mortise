@@ -25,6 +25,26 @@ public bool equals(char[] a, char[] b) {
     return true;
 }
 
+/* 子串出现次数（**不重叠**；needle 为空返回 0）。补充 */
+public s32 countSubstring(char[] s, char[] needle) {
+    s32 n = length(s);
+    s32 m = length(needle);
+    if (m <= 0) return 0;
+    s32 count = 0;
+    s32 i = 0;
+    while (i + m <= n) {
+        bool hit = true;
+        s32 k = 0;
+        while (k < m) {
+            if (s[i + k] != needle[k]) { hit = false; break; }
+            k = k + 1;
+        }
+        if (hit) { count = count + 1; i = i + m; }
+        else i = i + 1;
+    }
+    return count;
+}
+
 /* ---- 忽略 ASCII 大小写的比较（非 ASCII 字节按原值） ---- */
 
 public bool equalsIgnoreCase(char[] a, char[] b) {
@@ -325,6 +345,25 @@ public char[] padRight(char[] s, s32 width, char pad) {
     s32 i = 0;
     while (i < n) { out[i] = s[i]; i = i + 1; }
     while (i < w) { out[i] = pad; i = i + 1; }
+    return out;
+}
+
+/* 居中：左右补 pad 到 width（已够宽返回副本；两侧差额 1 时**右侧**多补一个）
+ * 补充，与 padLeft / padRight 一致返回新建堆数组 */
+public char[] padCenter(char[] s, s32 width, char pad) {
+    s32 n = length(s);
+    s32 w = width;
+    if (w <= n) return duplicate(s);
+    char[] out = new char[w];
+    s32 total = w - n;
+    s32 left = total / 2;
+    s32 right = total - left;
+    s32 i = 0;
+    while (i < left) { out[i] = pad; i = i + 1; }
+    s32 j = 0;
+    while (j < n) { out[left + j] = s[j]; j = j + 1; }
+    i = 0;
+    while (i < right) { out[left + n + i] = pad; i = i + 1; }
     return out;
 }
 
