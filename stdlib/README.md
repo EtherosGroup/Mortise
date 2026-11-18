@@ -30,7 +30,7 @@
 | `mortise/lang/time.mortise` | UTC 日历时间：`year` / `month` / `day` / `hour` / `minute` / `second` / `weekday` / `dayOfYear` / `isLeapYear` / `daysInMonth` / `daysFromCivil` / `civilFromDays` / `makeTimestamp` / `formatIso` / `formatIsoZ` / `parseIso` / `formatDate` / `formatTime`（proleptic Gregorian；越界返回 -1） |
 | `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `boolValue` / `unescape`（不建 DOM；第 813 轮 `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |
 | `mortise/lang/csv.mortise` | CSV 读写：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；第 813 轮 RFC 4180 引号字段：引号内逗号/`""` 转义/引号内换行；第 821 轮跳过 UTF-8 BOM）；写侧 `csvEncodeField`（与 `fieldAt` 互逆） |
-| `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `listDirSorted` / `copyFile`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
+| `mortise/lang/fs.mortise` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `listDirSorted` / `copyFile`、`readFile` 分块补齐（第 839 轮）（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
 
 ## 拥有型元素（重要限制）
 

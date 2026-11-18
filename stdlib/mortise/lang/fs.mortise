@@ -222,7 +222,8 @@ public s32 listDirSorted(char[] path, char[] out, s32 maxNames) {
 }
 
 /* 读入整个文件：返回**新建堆数组**（长度 = 文件大小）；打不开返回 null
- * 实现用一次 read(2)（普通文件足够）；超大文件可能被截断，需分块请用 readInto 自行循环 */
+ * 起：先按数组长度做一次 read(2)，**未读满时用 64 KiB 分块循环补齐**
+ * （普通文件一般一次读满；文件被并发截短/EOF 提前结束则尾部保持未定义，长度不变） */
 public char[] readFile(char[] path) {
     ssize sz = size(path);
     if (sz < 0) return null;
@@ -231,9 +232,28 @@ public char[] readFile(char[] path) {
     char[] buf = new char[n];
     s32 fd = openRead(path);
     if (fd < 0) return null;
-    ssize got = sys::read(fd, buf);
+    ssize first = sys::read(fd, buf);
+    if (first < 0) {
+        sys::close(fd);
+        return null;
+    }
+    s32 got = (s32)first;
+    if (got < n) {
+        char[] chunk = new char[65536];
+        while (got < n) {
+            ssize r = sys::read(fd, chunk);
+            if (r <= 0) break;
+            s32 lim = (s32)r;
+            if (lim > n - got) lim = n - got;
+            s32 k = 0;
+            while (k < lim) {
+                buf[got + k] = chunk[k];
+                k = k + 1;
+            }
+            got = got + lim;
+        }
+    }
     sys::close(fd);
-    if (got < 0) return null;
     return buf;
 }
 
