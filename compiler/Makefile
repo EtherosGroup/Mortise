@@ -11,7 +11,7 @@ HARNESS        ?= build/asm/harness
 HARNESS_CFLAGS ?= -O1
 BIN_ASAN = build/mortisec-asan
 
-SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c symbols.c
+SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c symbols.c icf.c
 OBJS     := $(SRCS:%.c=$(OBJ_DIR)/%.o)
 DEPS     := $(OBJS:.o=.d)
 
@@ -1940,6 +1940,28 @@ test-cli: $(BIN)
 	  nm build/p0/lib.o 2>/dev/null | grep -qF 'demo$$lib$$p0lib$$Box_ctor' \
 	    && echo "PASS(cli): P0 库单元仍导出泛型非特化骨架（元数据/ABI 不变）" \
 	    || { echo "FAIL(cli): P0 库单元骨架未导出"; fail=1; }; \
+	# ---- ICF（P1）：同形函数体去重、立即数不归一、-g 跳过 ---- \
+	  mkdir -p build/icf; \
+	  $(BIN) --emit tests/codegen/icf_same_body.mortise -o build/icf/same.s \
+	    || { echo "FAIL(cli): ICF 夹具 --emit 失败"; fail=1; }; \
+	  $(BIN) --no-icf --emit tests/codegen/icf_same_body.mortise -o build/icf/same-n.s \
+	    || { echo "FAIL(cli): ICF 夹具 --no-icf --emit 失败"; fail=1; }; \
+	  nl=$$(wc -l < build/icf/same.s); nln=$$(wc -l < build/icf/same-n.s); \
+	  [ "$$nl" -lt "$$nln" ] \
+	    && echo "PASS(cli): ICF 合并同形函数体（--emit 行数 $$nln → $$nl）且行为不变" \
+	    || { echo "FAIL(cli): ICF 未合并同形函数体（$$nl vs $$nln）"; fail=1; }; \
+	  $(BIN) --emit tests/codegen/icf_distinct_immediates.mortise -o build/icf/imm.s \
+	    || { echo "FAIL(cli): ICF 负向夹具 --emit 失败"; fail=1; }; \
+	  cnt=$$(grep -A1 -E '^icf_distinct_immediates\$$[AB]_[fg]:$$' build/icf/imm.s | grep -cE '^icf_distinct_immediates\$$[AB]_[fg]:$$'); \
+	  [ "$$cnt" = "4" ] \
+	    && echo "PASS(cli): ICF 不合并只有立即数不同的方法体（4 个方法各自有体）" \
+	    || { echo "FAIL(cli): ICF 误合并只有立即数不同的方法体（标签计数 $$cnt）"; fail=1; }; \
+	  $(BIN) -g --emit tests/codegen/icf_same_body.mortise -o build/icf/same-g.s \
+	    && $(BIN) -g --no-icf --emit tests/codegen/icf_same_body.mortise -o build/icf/same-gn.s \
+	    || { echo "FAIL(cli): ICF -g 夹具编译失败"; fail=1; }; \
+	  cmp -s build/icf/same-g.s build/icf/same-gn.s \
+	    && echo "PASS(cli): -g 下跳过 ICF（输出与 --no-icf 逐字节一致）" \
+	    || { echo "FAIL(cli): -g 下 ICF 未跳过"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----
@@ -1984,7 +2006,7 @@ test-lib-sysdir: $(BIN)
 check-asan:
 	@mkdir -p build; \
 	$(CC) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -std=c11 -Isrc \
-	  src/main.c src/lexer.c src/ast.c src/parser.c src/sema.c src/codegen.c src/elf.c src/lib.c src/symbols.c \
+	  src/main.c src/lexer.c src/ast.c src/parser.c src/sema.c src/codegen.c src/elf.c src/lib.c src/symbols.c src/icf.c \
 	  -o build/mortisec-asan || { echo "FAIL(asan): 构建失败"; exit 1; }; \
 	log=build/asan.log; : > $$log; n=0; \
 	for f in tests/codegen/*.mortise tests/sema/*.mortise tests/bounds/*.mortise tests/lib/*.mortise; do \

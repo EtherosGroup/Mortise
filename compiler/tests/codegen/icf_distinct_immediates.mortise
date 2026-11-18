@@ -1,0 +1,19 @@
+/* ICF 负向夹具：方法体只有**立即数**不同 ⇒ 不得合并（本实现不归一化立即数/位移）
+ * 若误合并，返回值会变成 22+22+44+44=132 或其它错误值，而不是 110 */
+package icf_imm;
+
+class A {
+    public s32 f() { return 11; }
+    public s32 g() { return 22; }
+}
+
+class B {
+    public s32 f() { return 33; }
+    public s32 g() { return 44; }
+}
+
+s32 main() {
+    A a = new A();
+    B b = new B();
+    return a.f() + a.g() + b.f() + b.g();   /* 110 */
+}

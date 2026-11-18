@@ -4,6 +4,7 @@
  * 约定：表达式结果放 eax/rax；局部变量在栈帧（rbp 负偏移）
  */
 #include "codegen.h"
+#include "icf.h"
 #include "lib.h"
 
 #define _POSIX_C_SOURCE 200809L
@@ -1589,10 +1590,13 @@ static int g_seq = 0;
 /* 调试行号：`-g` 时在汇编里发 `.file`/`.loc`（内置汇编器据此产 .debug_line；
  * `--emit` 交给 GNU as 也接受同一形式） */
 static int g_debug = 0;
+/* 汇编文本层函数体去重（ICF，P1）：程序单元默认开启；库单元与 `-g` 不走（见 mc_codegen 末尾） */
+static int g_icf = 1;
 static const char *g_dbg_files[64];
 static int g_dbg_nfiles = 0;
 static const char *g_cur_src_file = NULL;   /* 当前生成中的函数所属文件（嵌套节点无 src_file） */
 void mc_codegen_set_debug(int on) { g_debug = on; }
+void mc_codegen_set_icf(int on) { g_icf = on; }
 static int dbg_file_idx(const char *f)
 {
     if (!f) return 1;
@@ -8013,5 +8017,11 @@ char *mc_codegen(const struct mc_node *root)
     build_vtables();
     gen_program(&b, root);
     if (g_cg_error) { free(b.s); return NULL; }
+    /* P1：汇编文本层的函数体去重（ICF）。库单元保持原样发射（导出符号/元数据/产物字节不变）；
+     * `-g` 时跳过（多个函数名同址会让 `.debug_line` 只覆盖代表块）；`--no-icf` 可显式关闭 */
+    if (g_icf && !g_library_mode && !g_debug) {
+        char *dedup = mc_icf_apply(b.s);
+        if (dedup) { free(b.s); return dedup; }
+    }
     return b.s;
 }

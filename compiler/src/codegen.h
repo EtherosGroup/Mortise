@@ -20,5 +20,8 @@ void mc_codegen_set_heap_size(long bytes);
 void mc_codegen_set_library(int on);
 /* 调试信息（`-g`/`--debug`）：产出 `.file`/`.loc` 汇编行号指令（DWARF `.debug_line` 的输入） */
 void mc_codegen_set_debug(int on);
+/* 汇编文本层函数体去重（ICF，P1）：程序单元默认开启；`--no-icf` 关闭，`-g` 自动跳过
+ * 见 src/icf.c 与 */
+void mc_codegen_set_icf(int on);
 
 #endif /* MORTISE_CODEGEN_H */
