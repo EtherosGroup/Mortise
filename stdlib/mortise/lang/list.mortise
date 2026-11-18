@@ -35,6 +35,12 @@ public class List<T> {
     public T get(s32 i) { return this.items[i]; }
     public void set(s32 i, T v) { this.items[i] = v; }
 
+    /* 第 i 个元素的**引用**（不移动，可读可写；前置条件 0 <= i < count，越界为未定义行为，
+     * 需要判界用 `itemPtr`）。引用在列表增删/扩容后失效（数组可能重新分配） */
+    public T& at(s32 i) {
+        return &this.items[i];
+    }
+
     /* 只读访问第 i 个元素的**指针**（不移动元素；i 越界返回 null）
      * 用于 `T` 为拥有类时只读遍历/取字段——`get()` 会按移动语义移出元素，而取指针不会
      * 指针在列表发生 push/pop/insert/remove/reserve 之后失效（数组可能重新分配或搬移） */

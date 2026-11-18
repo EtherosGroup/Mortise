@@ -571,7 +571,7 @@ fld ...Holder v 16 8 T public                   ← 泛型声明：字段仍是 
 2. `sema.c` 泛型检查里，`gc->base.is_external && want != got` 时先查该实例化名；
 3. 翻转 的负向断言（`test-lib` 里那条「仍不可用」）。
 
-## 语义限制：泛型容器对拥有型元素的**非移除读取**会移出元素（第 804 轮，文档化，不修）
+## 语义说明：泛型容器对拥有型元素的**非移除读取**会移出元素（第 804 轮记录；第 831 轮更正「语言无泛型引用返回」的错误结论，已提供引用访问器）
 
 **现象**（最小复现）：
 
@@ -594,19 +594,25 @@ s32 main() {
 
 `Map<K,V>.getOrDefault` 同理（`V` 为普通类时第一次取后该键值变为 `null`，第二次**得到 `null`**——键仍在，不会回退 `def`）。
 
-**原因**：语言的所有权规则把「返回数组元素」当作**移出**；泛型容器按值语义保存 `T`，又没有泛型引用返回
-（`public T& at(...)` 当前被拒绝：`return type mismatch: expected 'T&', got 'T'`），所以
-`return this.items[i];` 只能移出。`pop` / `removeAt` 因为同时减少 `count`，语义是正确的；
-`indexOf` / `contains` 只比较指针，不受影响；标量元素没有所有权，不受影响。
+**原因**：语言的所有权规则把「按值返回数组元素」当作**移出**；泛型容器按值语义保存 `T`，
+所以 `get` / `getOrDefault` 这类**返回值** API 只能移出。`pop` / `removeAt` 因为同时减少 `count`，
+语义是正确的；`indexOf` / `contains` 只比较指针，不受影响；标量元素没有所有权，不受影响。
 
-**处置**：作为**已知限制**文档化（docs/08 §4.0.28、`stdlib/README.md` 顶部说明）。规避：
+**更正（第 831 轮）**：第 804 轮把原因写成「语言没有泛型引用返回（`public T& at(...)` 被拒绝）」是**错误结论**——
+当时的探针写的是 `return this.items[i];`（值 → 引用不存在隐式转换）。实际语言**支持**泛型引用返回，
+只要写 `return &this.items[i];`（取地址）；探针 `class Box<T> { public T& getRef() { return &this.v; } }`
+与 `List` 形态的 `T& at(i) { return &this.items[i]; }` 均通过 `--check` 并正确运行。
 
-1. 只读访问用公开数组字段的引用：`A& r = l.items[i];`（不移动）；
-2. 需要取出时用 `pop` / `removeAt`（同时删除）；
-3. 容器里只放标量或句柄/ID。
+**处置**：作为**API 语义**说明文档化（docs/08 §4.0.28、`stdlib/README.md` 顶部说明）；非移除访问用引用/指针访问器：
 
-**若将来要修**：给泛型加「引用返回」能力（`T&` 泛型方法），或为容器提供特化类（`ListA` 之类），
-或让库内部对拥有型元素改用「拷贝 + 置空」以外的策略（需要语言层支持）。
+1. **引用访问（读 + 就地写，不移动）**：`List.at(i)` / `Set.at(i)` / `Map.valueRef(k)` / `Stack.top()` /
+   `Queue.front()` / `Deque.at(i)`（第 831 轮；`A& r = l.at(i); r.v = 9;` 或 `l.at(i).v = 9;`；引用在容器变更后失效，回归 `refat`）；
+2. **指针访问（只读，可判空）**：`itemPtr` / `valuePtr` / `topPtr` / `frontPtr`（第 829 轮；指针在容器变更后失效，回归 `ownptr`）；
+3. 需要取出所有权时用 `pop` / `removeAt`（同时删除）；
+4. 容器里只放标量或句柄/ID。
+
+**若仍希望 `get` 不再移出**：只能改 API 语义/加特化类（`ListA` 之类），或用引用访问器代替；
+不需要再等语言层「泛型引用返回」——该能力已可用。
 
 **补充（第 829 轮）**：该限制的**只读场景已可直接规避**——标准库新增指针访问器
 `List.itemPtr(i)` / `Set.itemPtr(i)` / `Map.valuePtr(k)` / `Stack.topPtr()` / `Queue.frontPtr()` /

@@ -56,6 +56,11 @@ public class Stack<T> {
     }
 
     /* 满时倍增再 push（新容量不足再倍增，循环到够） */
+    /* 栈顶元素的**引用**（不弹出，可读可写；前置条件：非空）；引用在栈变更后失效 */
+    public T& top() {
+        return &this.items[this.count - 1];
+    }
+
     /* 栈顶元素的**指针**（不弹出；空栈返回 null）；指针在栈变更后失效 */
     public T* topPtr() {
         if (this.count <= 0) return null;

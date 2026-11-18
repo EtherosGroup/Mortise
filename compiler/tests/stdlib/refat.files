@@ -1,0 +1,7 @@
+../stdlib/mortise/lang/deque.mortise
+../stdlib/mortise/lang/list.mortise
+../stdlib/mortise/lang/map.mortise
+../stdlib/mortise/lang/queue.mortise
+../stdlib/mortise/lang/set.mortise
+../stdlib/mortise/lang/stack.mortise
+tests/stdlib/refat_main.mortise

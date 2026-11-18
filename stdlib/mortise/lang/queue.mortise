@@ -38,6 +38,11 @@ public class Queue<T> {
         return true;
     }
 
+    /* 队首元素的**引用**（不弹出，可读可写；前置条件：非空）；引用在队列变更/扩容后失效 */
+    public T& front() {
+        return &this.items[this.head];
+    }
+
     /* 队首元素的**指针**（不弹出；空队列返回 null）；指针在队列变更/扩容后失效 */
     public T* frontPtr() {
         if (this.count <= 0) return null;

@@ -27,6 +27,11 @@ public class Set<T> {
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
+    /* 第 i 个元素的**引用**（不移动，可读可写；前置条件 0 <= i < count）；引用在集合变更后失效 */
+    public T& at(s32 i) {
+        return &this.items[i];
+    }
+
     /* 只读访问第 i 个元素的**指针**（不移动元素；i 越界返回 null）；指针在集合变更后失效 */
     public T* itemPtr(s32 i) {
         if (i < 0 || i >= this.count) return null;
