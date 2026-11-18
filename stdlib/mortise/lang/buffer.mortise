@@ -50,6 +50,27 @@ public class CharBuffer {
         }
     }
 
+    /* 在 idx 处插入一段字符串（idx 允许 0..count；越界返回 false）。容量不足时倍增扩容 */
+    public bool insertStringAt(s32 idx, char[] s) {
+        if (idx < 0 || idx > this.count) return false;
+        s32 n = 0;
+        foreach (char c in s) { n = n + 1; }
+        if (n == 0) return true;
+        while (this.count + n > this.cap) this.reserve(this.cap * 2);
+        s32 i = this.count;
+        while (i > idx) {
+            this.data[i + n - 1] = this.data[i - 1];
+            i = i - 1;
+        }
+        s32 k = 0;
+        while (k < n) {
+            this.data[idx + k] = s[k];
+            k = k + 1;
+        }
+        this.count = this.count + n;
+        return true;
+    }
+
     /* 在 idx 处插入一个字符（idx 允许 0..count；越界返回 false）。容量不足时倍增扩容 */
     public bool insertAt(s32 idx, char c) {
         if (idx < 0 || idx > this.count) return false;

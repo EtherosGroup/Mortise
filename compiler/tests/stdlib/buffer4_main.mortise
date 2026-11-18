@@ -1,0 +1,40 @@
+/* mortise.lang.buffer 补充：insertStringAt */
+package demo.buffer4;
+
+import mortise.lang.buffer::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    CharBuffer b = new CharBuffer(2);
+    b.append("hello");
+    if (!b.insertStringAt(0, ">> ")) return 1;
+    char[] s1 = b.toArray();
+    if (!eq(s1, ">> hello")) return 2;
+    if (!b.insertStringAt(b.length(), " <<")) return 3;
+    char[] s2 = b.toArray();
+    if (!eq(s2, ">> hello <<")) return 4;
+    if (!b.insertStringAt(3, "XY")) return 5;
+    char[] s3 = b.toArray();
+    if (!eq(s3, ">> XYhello <<")) return 6;
+    /* 中间插入（触发扩容） */
+    CharBuffer c = new CharBuffer(1);
+    c.append("ac");
+    if (!c.insertStringAt(1, "b")) return 7;
+    char[] s4 = c.toArray();
+    if (!eq(s4, "abc") || c.length() != 3 || c.capacity() < 3) return 8;
+    /* 空串插入 = 无操作；越界返回 false */
+    if (!b.insertStringAt(2, "")) return 9;
+    char[] s5 = b.toArray();
+    if (!eq(s5, ">> XYhello <<")) return 10;
+    if (b.insertStringAt(-1, "x")) return 11;
+    if (b.insertStringAt(b.length() + 1, "x")) return 12;
+    return 0;
+}

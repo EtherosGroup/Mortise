@@ -200,6 +200,17 @@ public s64 parseIso(char[] s) {
     return makeTimestamp(y, mo, d, hh, mi, ss);
 }
 
+/* "YYYY-MM-DDTHH:MM:SSZ"（20 字符，带 'Z' 后缀；与 `parseIso` 的 20 字符形式互逆） */
+public s32 formatIsoZ(s64 unixSec, char[] out) {
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    if (cap < 20) return -1;
+    s32 n = formatIso(unixSec, out);
+    if (n != 19) return -1;
+    out[19] = 'Z';
+    return 20;
+}
+
 /* "YYYY-MM-DD"（10 字符） */
 public s32 formatDate(s64 unixSec, char[] out) {
     s32 cap = 0;
