@@ -467,6 +467,48 @@ try {
     if (!folds.every((f) => Number.isInteger(f.startLine) && f.endLine > f.startLine)) fail("foldingRange 行范围不合法");
     notes.push(`foldingRange OK（${folds.length} 段）`);
 
+    /* foldingRange 扩展：import 块 / 多行块注释 / switch 的 case 分支 */
+    const foldPath = join(work, "fold2.mortise");
+    const foldUri = uriFor(foldPath);
+    const foldText = [
+        "package app;",
+        "import mortise.lang.io::*;",
+        "import mortise.lang.fs::*;",
+        "",
+        "/*",
+        " * 多行块注释",
+        " * 第二行",
+        " */",
+        "class K {",
+        "    s32 f(s32 x) {",
+        "        switch (x) {",
+        "            case 1:",
+        "                return 10;",
+        "            case 2:",
+        "                return 20;",
+        "            default:",
+        "                return 0;",
+        "        }",
+        "    }",
+        "}",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: foldUri, languageId: "mortise", version: 1, text: foldText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const folds2 = await client.request("textDocument/foldingRange", { textDocument: { uri: foldUri } });
+    if (!Array.isArray(folds2) || !folds2.length) fail("foldingRange（扩展）未返回结果");
+    const hasFold = (startLine, endLine, kind) =>
+        (folds2 ?? []).some((f) => f.startLine === startLine && f.endLine === endLine && (!kind || f.kind === kind));
+    if (!hasFold(1, 2, "imports")) fail(`foldingRange 缺 import 块折叠（1..2）`);
+    if (!hasFold(4, 7, "comment")) fail(`foldingRange 缺块注释折叠（4..7）`);
+    if (!hasFold(11, 12, "region")) fail(`foldingRange 缺 case 1 分支折叠（11..12）`);
+    if (!hasFold(13, 14, "region")) fail(`foldingRange 缺 case 2 分支折叠（13..14）`);
+    if (!hasFold(15, 16, "region")) fail(`foldingRange 缺 default 分支折叠（15..16）`);
+    if (!hasFold(8, 19, "region")) fail(`foldingRange 缺类体折叠（8..19）`);
+    notes.push("foldingRange 扩展 OK（import 块 / 块注释 / case 分支）");
+
     /* selectionRange：标识符 → 行 → 折叠块 → 整文档 */
     const sel = await client.request("textDocument/selectionRange", {
         textDocument: { uri: symUri },

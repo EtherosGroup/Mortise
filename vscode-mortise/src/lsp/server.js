@@ -1292,12 +1292,17 @@ async function handleSignatureHelp(id, params) {
 
 /* 文档格式化：仅规范化缩进与行尾空白（字符串/注释内容原样保留） */
 
-/* 折叠范围：由词法 token 的花括号配对得出（字符串/注释里的括号已被词法忽略，
- * 不会产生错误折叠；块注释的折叠交给语法高亮/编辑器） */
+/* 折叠范围：花括号配对（token，字符串/注释里的括号已被词法忽略）+ `switch` 的 `case` 分支 +
+ * 多行块注释（`kind: "comment"`）+ 文件头连续的 `import` 块（`kind: "imports"`）
+ * 块注释/import 块需要源码文本，走打开中的文档缓冲 */
 async function handleFoldingRange(id, params) {
     const uri = params?.textDocument?.uri;
     const ranges = await handleFoldingRangeData(uri);
-    respond(id, ranges.map((r) => ({ ...r, kind: "region" })));
+    respond(id, ranges.map((r) => ({
+        startLine: r.startLine,
+        endLine: r.endLine,
+        kind: r.kind ?? "region",
+    })));
 }
 
 /* 选择范围：标识符 → 行 → 最内层折叠块 → 整文档，逐层扩大的嵌套结构 */
@@ -1341,12 +1346,101 @@ async function handleSelectionRange(id, params) {
     respond(id, out);
 }
 
-/* 折叠数据（供 selectionRange 复用） */
+/* 多行块注释的折叠范围：逐行扫描（字符串/字符/行注释内不算），注释不嵌套（规范）；未闭合的忽略 */
+function scanBlockCommentFolds(text) {
+    const lines = String(text ?? "").split("\n");
+    const ranges = [];
+    let inBlock = false, startLine = 0;
+    for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+        let i = 0;
+        let inStr = null;
+        while (i < line.length) {
+            if (inBlock) {
+                const end = line.indexOf("*/", i);
+                if (end < 0) break;
+                inBlock = false;
+                if (li > startLine) ranges.push({ startLine, endLine: li, kind: "comment" });
+                i = end + 2;
+                continue;
+            }
+            const ch = line[i], nx = line[i + 1];
+            if (inStr) {
+                if (ch === "\\") { i += 2; continue; }
+                if (ch === inStr) inStr = null;
+                i++;
+                continue;
+            }
+            if (ch === "/" && nx === "/") break;
+            if (ch === "/" && nx === "*") { inBlock = true; startLine = li; i += 2; continue; }
+            if (ch === '"' || ch === "'") { inStr = ch; i++; continue; }
+            i++;
+        }
+    }
+    return ranges;
+}
+
+/* 文件头连续 `import` 块（中间只允许空行）的折叠范围；少于两行不折叠 */
+function scanImportFolds(text) {
+    const lines = String(text ?? "").split("\n");
+    let first = -1, last = -1;
+    for (let i = 0; i < lines.length; i++) {
+        if (/^\s*import\b/.test(lines[i])) {
+            if (first < 0) first = i;
+            last = i;
+            continue;
+        }
+        if (first >= 0 && lines[i].trim() !== "") break;
+    }
+    return first >= 0 && last > first ? [{ startLine: first, endLine: last, kind: "imports" }] : [];
+}
+
+/* `switch` 内各 `case`/`default` 分支的折叠范围：花括号配对后，在 switch 体内深度 0 处收集
+ * case/default 标签行；分支范围到下一个标签前一行（最后一个分支到 switch 闭括号前一行） */
+function computeCaseFolds(tokens) {
+    const stack = [];
+    const match = new Map();
+    for (let i = 0; i < tokens.length; i++) {
+        const text = String(tokens[i].text ?? "");
+        if (text === "{") stack.push(i);
+        else if (text === "}" && stack.length) match.set(stack.pop(), i);
+    }
+    const ranges = [];
+    for (let i = 0; i < tokens.length; i++) {
+        if (String(tokens[i].text ?? "") !== "switch") continue;
+        let open = -1;
+        for (let j = i + 1; j < tokens.length; j++) {
+            const text = String(tokens[j].text ?? "");
+            if (text === "{") { open = j; break; }
+            if (text === ";" || text === "}") break;
+        }
+        if (open < 0 || !match.has(open)) continue;
+        const close = match.get(open);
+        const labels = [];
+        let depth = 0;
+        for (let j = open + 1; j < close; j++) {
+            const text = String(tokens[j].text ?? "");
+            if (text === "{") { depth++; continue; }
+            if (text === "}") { depth--; continue; }
+            if (depth === 0 && (text === "case" || text === "default"))
+                labels.push(Number(tokens[j].line) || 0);
+        }
+        const switchEnd = Number(tokens[close].line) || 0;
+        for (let k = 0; k < labels.length; k++) {
+            const startLine = labels[k];
+            const endLine = k + 1 < labels.length ? labels[k + 1] - 1 : switchEnd - 1;
+            if (endLine > startLine) ranges.push({ startLine, endLine });
+        }
+    }
+    return ranges;
+}
+
+/* 折叠数据（供 selectionRange 复用）：花括号 → case 分支 → 块注释 → import 块；按行排序去重 */
 async function handleFoldingRangeData(uri) {
     const tokens = await documentTokensFor(uri);
     if (!tokens) return [];
-    const stack = [];
     const ranges = [];
+    const stack = [];
     for (const t of tokens) {
         const text = String(t.text ?? "");
         if (text === "{") stack.push(Number(t.line) || 0);
@@ -1356,7 +1450,20 @@ async function handleFoldingRangeData(uri) {
             if (endLine > startLine) ranges.push({ startLine, endLine });
         }
     }
-    return ranges;
+    for (const r of computeCaseFolds(tokens)) ranges.push(r);
+    const doc = documents.get(uri);
+    if (doc) {
+        for (const r of scanBlockCommentFolds(doc.text)) ranges.push(r);
+        for (const r of scanImportFolds(doc.text)) ranges.push(r);
+    }
+    ranges.sort((a, b) => (a.startLine - b.startLine) || (b.endLine - a.endLine));
+    const out = [];
+    for (const r of ranges) {
+        const last = out[out.length - 1];
+        if (last && last.startLine === r.startLine && last.endLine === r.endLine) continue;
+        out.push(r);
+    }
+    return out;
 }
 
 /* 编辑距离（codeAction 的拼写建议用；长度差 > max 直接剪枝） */

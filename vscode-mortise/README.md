@@ -44,7 +44,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |
 | 签名帮助 | `textDocument/signatureHelp`：在调用括号内显示被调方签名与当前参数序号（函数/方法名解析不到的跨文件符号走工作区索引） |
 | 工作区符号 | `workspace/symbol`：按名字子串搜索工作区符号索引（类/接口/枚举/函数/方法/字段/枚举常量），返回定义位置 |
-| 折叠范围 | `textDocument/foldingRange`：按词法 token 的花括号配对返回可折叠区（字符串/注释里的括号不计入） |
+| 折叠范围 | `textDocument/foldingRange`：花括号配对（词法 token，字符串/注释里的括号不计入）+ `switch` 的 `case`/`default` 分支 + 多行块注释（`kind: "comment"`）+ 文件头连续 `import` 块（`kind: "imports"`） |
 | 选择范围 | `textDocument/selectionRange`：标识符 → 行 → 折叠块 → 整文档 的逐层扩大选择 |
 | 快速修复 | `textDocument/codeAction`：① 未定义标识符/函数/类型的**拼写建议**（本文档 + 工作区符号里编辑距离 ≤2 的名字）；② **删除未使用的 import**（需开启 `--warnings` 诊断），并可一次**删除工作区全部未使用的 import**（跨文件 `WorkspaceEdit`；当前文件带未使用 import 诊断时提供；扫描上限 40 个文件，只读不写源文件）；③ **未使用局部变量/形参/泛型类型参数/枚举常量重命名为 `_name`**（下划线前缀豁免警告）；④ **删除未使用私有字段/私有方法**（字段仅单行声明且无引用；方法有花括号体且名字全文只出现一次时提供），同一诊断也提供**重命名为 `_name`**；⑤ **删除不可达语句**（本地 lint 诊断，仅单行且括号平衡的语句）；⑥ **枚举 switch 未覆盖全部常量时插入 `default`**（`--warnings` 诊断）；⑦ **删除不可达/重复的 catch**（`--warnings` 诊断，保留前面的 `}`）；⑧ **隐式窄化常量越界时插入显式转换 `(T)`**、⑨ **case 隐式贯穿时在下一个 case 前插入 `break;`**（均为 `--warnings` 诊断）；**编译器拼写建议 `(did you mean 'X'?)` → 一键替换为建议名**（类型/函数/变量/类成员/枚举常量/注解参数/注解名；`import` 的命名空间名建议同样一键替换，多段完整路径建议不替换） |
 | 调用层级 | `textDocument/prepareCallHierarchy` + `callHierarchy/incomingCalls` / `outgoingCalls`：基于 `--refs-json` 的 calls 数据（caller 函数 → callee 声明，含调用点范围），跨工作区文件解析调用者 |
@@ -135,7 +135,7 @@ language-servers = ["mortise-lsp"]
 仍不做的：折行只在**实参列表 / 二元表达式 / 控制条件（含 `for` 子句）**处断行，不拆长字符串、泛型实参、无顶层断点的长单操作数与 `} else if` 行；跨行块注释的续行只按当前代码深度缩进（不保留注释内部对齐）；空行数量保留；`//` 行注释前空白压成一个；
 `formatting.alignCaseValues` 只对齐**单行** `case 标签行` 的值列（`default:` 不参与；同一 switch 内按最长值补空格，用空格不用制表符）；
 - 签名帮助按「光标前最近的未配对 `(`」判断调用；被调名在本文档/工作区符号索引里找不到时不返回（不猜）；
-- 折叠范围只由花括号配对产生（块注释/`case` 分支的折叠未实现）；选择范围基于折叠块与行，不做 AST 级选择；
+- 折叠范围由花括号配对 + `case` 分支 + 多行块注释 + 文件头 `import` 块产生（单行块注释/单行 case 分支不折叠；注释不嵌套按规范）；选择范围基于折叠块与行，不做 AST 级选择；
 - 快速修复覆盖：拼写建议、删除未使用 import（本文件；以及一次跨文件删除**工作区全部**未使用 import——当前文件带未使用 import 诊断时提供，只读扫描工作区，上限 40 个文件）、未使用局部变量/形参/泛型类型参数/枚举常量重命名、删除未使用私有字段/私有方法（以上需 `args: ["--warnings"]` 产生警告诊断，两类删除带安全条件）、删除不可达语句（本地 lint）、插入 `default`（枚举 switch 覆盖检查）、删除不可达 catch（catch 覆盖检查）、插入显式窄化转换（窄化越界检查）、case 贯穿插入 `break;`（贯穿检查）；其它诊断暂无自动修复；
 - 编译器**警告**（`--warnings`）会作为 severity=Warning 的诊断展示；默认不带 `--warnings`；
 - 调用层级依赖语义引用的 calls：仅外部 `.lib`（无源码位置）的调用边可能缺失；跨库调用边以库源码作为额外输入时可用；
