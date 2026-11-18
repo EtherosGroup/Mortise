@@ -2001,6 +2001,12 @@ test-cli: $(BIN)
 	  cmp -s build/icf/same-g.s build/icf/same-gn.s \
 	    && echo "PASS(cli): -g 下跳过 ICF（输出与 --no-icf 逐字节一致）" \
 	    || { echo "FAIL(cli): -g 下 ICF 未跳过"; fail=1; }; \
+	# ---- 方法返回堆数组的所有权（第 840 轮）：调用方必须接管并释放，--check-leaks 下不泄漏 ---- \
+	  $(BIN) --check-leaks --elf tests/codegen/leak_method_array.mortise -o build/icf/leakarr.elf \
+	    && chmod +x build/icf/leakarr.elf && ./build/icf/leakarr.elf; larc=$$?; \
+	  [ "$$larc" = "0" ] \
+	    && echo "PASS(cli): 方法返回的堆数组被调用方接管（--check-leaks 0 泄漏）" \
+	    || { echo "FAIL(cli): 方法返回堆数组泄漏（exit $$larc，期望 0）"; fail=1; }; \
 	# ---- --gc 字段级裁剪（第 825 轮）：未读写的 private 字段从布局删除，带初始值的字段保留 ---- \
 	  $(BIN) --emit tests/codegen/gc_private_field.mortise -o build/icf/field-gc.s \
 	    && $(BIN) --no-gc --emit tests/codegen/gc_private_field.mortise -o build/icf/field-nogc.s \

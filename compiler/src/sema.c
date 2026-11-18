@@ -3771,6 +3771,21 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return NULL;
         }
         ret = cls_member_type(mb); params = cls_member_params(mb);
+        /* ：方法调用的声明也记进 resolved_decl —— codegen 的
+         * `call_returns_heap_array` / `call_returns_fresh_copy` 只认 resolved_decl，
+         * 此前方法调用不设 ⇒ 方法返回的堆运行时数组/复制类对象在调用方**不接管所有权**
+         * （`--check-leaks` 实测泄漏 1 块）。**只对返回数组 / 复制类的声明设置**：codegen 的
+         * `callee_param_type` 也优先用 resolved_decl 取形参，若对 `push(T v)` 这类泛型方法也设置，
+         * 形参类型停留在类型参数 `T`（未替换）⇒ 按值 move 判定漏判，出现双重释放
+         * （实测 `Item a = new Item(1); l.push(a);` → 运行期 double free） */
+        {
+            const struct mc_type *mrt = cls_member_type(mb);
+            /* 只对**返回数组**的方法设置：复制类返回值已有既有路径（`call_returns_fresh_copy`
+             * 的按名回退 + 复制语义），再标 resolved_decl 会让 `call_returns_fresh_copy` 也命中
+             * ⇒ 调用方把复制类对象当拥有块释放，与返回时的复制/临时量清理叠加成双重释放
+             * （实测 `return_new_and_ret_type` 夹具 heap 被踩坏）。数组返回值没有复制语义，安全 */
+            if (mrt && mrt->tkind == MT_ARRAY) c->resolved_decl = mb;
+        }
         sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "method");
         if (mb->kind == MCN_METHOD) {
             ((struct mc_member *)mb)->used = 1;

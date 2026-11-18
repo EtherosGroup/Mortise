@@ -450,18 +450,18 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1654 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1657 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
 | target | 内容 |
 | --- | --- |
 | `test-lex` / `test-parse` | 词法 / 语法（AST）回归（`tests/fixtures/*.expected`、`*.ast`） |
-| `test-cli` | 构建工具 CLI（`mortise build|check|emit|obj|shared|run`，规范 15.2；子命令须在首位、`-o` 无模式报错、`run`/`build` 在仓库布局下**自动追加随附标准库**、`run` 退出码/程序参数透传、`--stdlib` 显式追加、子命令二进制模式未给 `-o` 时默认输出 `<stem>.elf/.o/.so`、`--gc` 删除不可达顶层函数、`--nil-check` 空指针行号等）；**P0**：程序单元不发射泛型非特化骨架、特化实例照常，库单元仍导出骨架（元数据/ABI 不变）；**ICF**：同形函数体合并（行数下降）、只有立即数不同的体不合并、`-g` 下跳过；**字段级 gc**：未读写的 private 字段从布局删除、带初始值的字段保留 |
+| `test-cli` | 构建工具 CLI（`mortise build|check|emit|obj|shared|run`，规范 15.2；子命令须在首位、`-o` 无模式报错、`run`/`build` 在仓库布局下**自动追加随附标准库**、`run` 退出码/程序参数透传、`--stdlib` 显式追加、子命令二进制模式未给 `-o` 时默认输出 `<stem>.elf/.o/.so`、`--gc` 删除不可达顶层函数、`--nil-check` 空指针行号等）；**P0**：程序单元不发射泛型非特化骨架、特化实例照常，库单元仍导出骨架（元数据/ABI 不变）；**ICF**：同形函数体合并（行数下降）、只有立即数不同的体不合并、`-g` 下跳过；**字段级 gc**：未读写的 private 字段从布局删除、带初始值的字段保留；**方法返回堆数组的所有权**：`--check-leaks` 下 0 泄漏（第 840 轮） |
 | `test-sema` | 语义/类型检查回归（`tests/sema/*.mortise` + `.sema` 逐字比对） |
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
-| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（387 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
+| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（388 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
@@ -489,7 +489,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1947 个输入，含汇编器、库元数据与标准库夹具路径）、
+目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 1949 个输入，含汇编器、库元数据与标准库夹具路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集 + JSON 工具模式（`--symbols-json`/`--refs-json`/`--tokens-json`/`--deps-json`/`--diagnostics-json`）与 `--warnings` 跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 
