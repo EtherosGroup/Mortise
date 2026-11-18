@@ -35,6 +35,14 @@ public class List<T> {
     public T get(s32 i) { return this.items[i]; }
     public void set(s32 i, T v) { this.items[i] = v; }
 
+    /* 只读访问第 i 个元素的**指针**（不移动元素；i 越界返回 null）
+     * 用于 `T` 为拥有类时只读遍历/取字段——`get()` 会按移动语义移出元素，而取指针不会
+     * 指针在列表发生 push/pop/insert/remove/reserve 之后失效（数组可能重新分配或搬移） */
+    public T* itemPtr(s32 i) {
+        if (i < 0 || i >= this.count) return null;
+        return &this.items[i];
+    }
+
     /* 扩容到 newcap（> cap 时）：新数组逐个移动旧元素（临时变量），再替换字段 */
     public void reserve(s32 newcap) {
         if (newcap <= this.cap) return;

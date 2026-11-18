@@ -27,6 +27,12 @@ public class Set<T> {
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
+    /* 只读访问第 i 个元素的**指针**（不移动元素；i 越界返回 null）；指针在集合变更后失效 */
+    public T* itemPtr(s32 i) {
+        if (i < 0 || i >= this.count) return null;
+        return &this.items[i];
+    }
+
     public bool contains(T v) {
         s32 i = 0;
         while (i < this.count) {
@@ -56,9 +62,16 @@ public class Set<T> {
         return this.add(v);
     }
 
-    /* 已存在或满 → false */
+    /* 已存在或满 → false
+     * 这里**内联**做重复检查而**不调用 contains(v)** —— `contains` 的形参 `T v` 是按值传递，
+     * 对拥有类元素会把调用方的值 move 进来，再回存 `v` 就变成 null（用 `Set<Item>` 探针
+     * 发现并修复：add 返回 true 但元素槽为 null）。直接比较元素不会移动元素 */
     public bool add(T v) {
-        if (this.contains(v)) return false;
+        s32 i = 0;
+        while (i < this.count) {
+            if (this.items[i] == v) return false;
+            i = i + 1;
+        }
         if (this.count >= this.cap) return false;
         this.items[this.count] = v;
         this.count = this.count + 1;

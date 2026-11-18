@@ -30,6 +30,14 @@ public class Deque<T> {
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
+    /* 按逻辑序号只读访问元素的**指针**（0 = 队头，不移动元素；越界返回 null）；
+     * 指针在队列变更/扩容后失效（环形缓冲可能搬移） */
+    public T* itemPtr(s32 i) {
+        if (i < 0 || i >= this.count) return null;
+        s32 slot = (this.head + i) % this.cap;
+        return &this.items[slot];
+    }
+
     public bool pushBack(T v) {
         if (this.count >= this.cap) return false;
         s32 idx = (this.head + this.count) % this.cap;

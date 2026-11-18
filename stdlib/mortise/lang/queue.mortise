@@ -38,6 +38,12 @@ public class Queue<T> {
         return true;
     }
 
+    /* 队首元素的**指针**（不弹出；空队列返回 null）；指针在队列变更/扩容后失效 */
+    public T* frontPtr() {
+        if (this.count <= 0) return null;
+        return &this.items[this.head];
+    }
+
     /* 前置条件：非空；把队首元素移出（数组槽被移出后为 null） */
     public T pop() {
         T v = this.items[this.head];

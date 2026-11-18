@@ -79,6 +79,13 @@ public class Map<K, V> {
     }
 
     /* 键不存在时返回 def（V 按值返回，限标量/浮点） */
+    /* 按键只读访问值的**指针**（不移动值；键不存在返回 null）；指针在映射变更后失效 */
+    public V* valuePtr(K k) {
+        s32 idx = this.indexOf(k);
+        if (idx < 0) return null;
+        return &this.values[idx];
+    }
+
     public V getOrDefault(K k, V def) {
         s32 idx = this.indexOf(k);
         if (idx >= 0) return this.values[idx];
