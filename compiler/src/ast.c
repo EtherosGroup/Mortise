@@ -455,6 +455,14 @@ int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node
             const struct mc_node *fn = find_fn_node(root, ((const struct mc_call *)expr)->fn);
             return fn ? mc_fn_returns_owned_array(root, fn) : 0;
         }
+        /* ：三元表达式两侧都是「本函数新产生的堆运行时数组」时，结果也交出所有权
+         * 这让 sema 的「临时数组不能直接作数组实参」守卫仍能拦住 `use(c ? f() : g())`
+         * （codegen 只清理 MCN_CALL / MCN_NEW 形态的临时代码，三元不清理 ⇒ 必须拒绝） */
+        case MCN_TERNARY: {
+            const struct mc_ternary *t = (const struct mc_ternary *)expr;
+            return mc_expr_is_fresh_heap_array(root, body, t->a, depth - 1) &&
+                   mc_expr_is_fresh_heap_array(root, body, t->b, depth - 1);
+        }
         /* ：`return null;` 视为「调用方可接管的返回」——空指针 free 是安全的
          * （所有释放点都先判空），于是 `readFile` 这类「失败 null / 成功堆数组」的 API
          * 也能被识别成所有权移交；「混合分支」永远判否 ⇒ 成功分支的堆数组在调用方泄漏 */

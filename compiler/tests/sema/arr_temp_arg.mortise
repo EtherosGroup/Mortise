@@ -1,5 +1,6 @@
 s32[] make(s32 n) { return new s32[n]; }
+s32[] other(s32 n) { return new s32[n]; }
 void use(s32[] a) { }
-void f() {
-    use(make(4));      /* 返回堆数组的调用作为数组形参实参 → 临时量无人释放 → 报错 */
+void f(s32 c) {
+    use(c > 0 ? make(1) : other(2));   /* 三元临时量不清理 → 仍拒绝（调用/new 形态已允许） */
 }

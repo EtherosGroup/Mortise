@@ -2834,6 +2834,23 @@ static void emit_free_array(struct buf *b, const char *reg)
     braw(b, "    call __free\n");
 }
 
+/* 释放「调用返回的堆数组临时实参」（借用视图入参，调用后没人用）：
+ * 先释放拥有类元素（若有），再 __free 整块；空指针（null 或堆数组 API 的失败分支）跳过
+ * 调用方需自行保存/恢复返回值（rax/xmm0）。：修 `eq(lineAt(...), "a")` 这类
+ * 临时数组实参泄漏（`--check-leaks` 体检最后一个 stdlib 夹具模式） */
+static void emit_free_temp_array(struct buf *b, int slot, const struct mc_type *array_type)
+{
+    int id = g_seq++;
+    bfmt(b, "    mov rax, [rbp%+d]\n", slot);
+    braw(b, "    test rax, rax\n");
+    bfmt(b, "    jz .Lta%d\n", id);
+    if (array_type && type_element_needs_release(array_type))
+        emit_release_elem_loop(b, id, slot, array_type->elem, -1);
+    bfmt(b, "    mov rdi, [rbp%+d]\n", slot);
+    emit_free_array(b, "rdi");
+    bfmt(b, ".Lta%d:\n", id);
+}
+
 static void emit_destroy_var(struct buf *b, struct cg_func *f, struct cg_var *v)
 {
     (void)f;   /* 释放不再内联展开 drop（改为调用对象自带的动态 drop），f 仅为调用点一致性保留 */
@@ -4982,9 +4999,27 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             /* 复制类型临时量实参：先分配保存槽，供调用返回后释放（-1 表示不需要） */
             int ctmp[MC_MAX_ARGS];
+            int atmp[MC_MAX_ARGS];   /* 临时堆数组实参的保存槽（-1 = 不适用） */
             for (int k = 0; k < npush; k++) {
+                atmp[k] = -1;
                 if (vix >= 0 && k == vix) { ctmp[k] = -1; continue; }   /* 变参位：尾部实参归数组所有 */
                 ctmp[k] = (!pmove[k] && arg_is_fresh_copy(f, args[k])) ? alloc_anon(f, 8) : -1;
+                /* 实参是「调用返回的堆数组」→ 调用后释放（数组形参是借用视图，被调方不拥有）
+                 * 只在非 place move、非变参位时登记 */
+                if (!pmove[k] && ctmp[k] == -1) {
+                    const struct mc_type *at = expr_type(f, args[k]);
+                    if (at && at->tkind == MT_ARRAY) {
+                        int heapish = 0;
+                        if (args[k]->kind == MCN_CALL)
+                            heapish = call_returns_heap_array((struct mc_call *)args[k]);
+                        else if (args[k]->kind == MCN_NEW) {
+                            const struct mc_new *nx = (const struct mc_new *)args[k];
+                            const struct mc_type *nt = (const struct mc_type *)nx->type;
+                            heapish = nt && nt->tkind == MT_ARRAY && nt->size && nt->size->kind != MCN_INT_LIT;
+                        }
+                        if (heapish) atmp[k] = alloc_anon(f, 8);
+                    }
+                }
             }
             /* 变参打包：在固定实参求值之前生成（尾部实参当场求值进堆数组） */
             int vbs = -1, vks = -1, vframe = -1;
@@ -5011,6 +5046,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     if (pmove[k]) emit_move_out_expr(b, f, args[k]);
                     else if (!emit_user_conv(b, f, args[k], ptc)) gen_int_expr(b, f, args[k], argi[k]);
                     if (ctmp[k] != -1) bfmt(b, "    mov [rbp%+d], rax\n", ctmp[k]);
+                    if (atmp[k] != -1) bfmt(b, "    mov [rbp%+d], rax\n", atmp[k]);
                     bfmt(b, "    mov [rbp%+d], rax\n", aslot[k]);
                 }
             }
@@ -5167,6 +5203,22 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         bfmt(b, "    jz .Lcf%d\n", sk);
                         braw(b, "    call __free\n");
                         bfmt(b, ".Lcf%d:\n", sk);
+                    }
+                    braw(b, "    movsd xmm0, [rsp]\n    add rsp, 16\n");
+                    bfmt(b, "    mov rax, [rbp%+d]\n", ro);
+                }
+            }
+            /* 释放「调用返回的临时堆数组实参」（借用视图入参，调用后没人用）；结果（rax/xmm0）先保住 */
+            {
+                int any = 0;
+                for (int k = 0; k < npush; k++) if (atmp[k] != -1) any = 1;
+                if (any) {
+                    int ro = alloc_anon(f, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", ro);
+                    braw(b, "    sub rsp, 16\n    movsd [rsp], xmm0\n");
+                    for (int k = 0; k < npush; k++) {
+                        if (atmp[k] == -1) continue;
+                        emit_free_temp_array(b, atmp[k], expr_type(f, args[k]));
                     }
                     braw(b, "    movsd xmm0, [rsp]\n    add rsp, 16\n");
                     bfmt(b, "    mov rax, [rbp%+d]\n", ro);

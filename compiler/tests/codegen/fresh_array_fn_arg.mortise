@@ -5,8 +5,6 @@ s32[] make(s32 n) {
 }
 s32 take(s32[] a) { return a[0]; }
 s32 main(char** args) {
-    /* 起 `make`（null 或堆数组）被识别为拥有返回 ⇒ 临时数组不能直接传给数组形参
-     * （借用视图，会泄漏），必须先绑定变量再传；守卫本身由 tests/sema/arr_temp_arg.sema 覆盖 */
-    s32[] t = make(4);
-    return take(t);
+    /* ：返回堆数组的调用可直接作数组实参——codegen 在调用返回后释放该临时块 */
+    return take(make(4));
 }

@@ -2001,6 +2001,11 @@ test-cli: $(BIN)
 	  cmp -s build/icf/same-g.s build/icf/same-gn.s \
 	    && echo "PASS(cli): -g 下跳过 ICF（输出与 --no-icf 逐字节一致）" \
 	    || { echo "FAIL(cli): -g 下 ICF 未跳过"; fail=1; }; \
+	# ---- 返回堆数组的调用直接作数组实参（第 842 轮）：codegen 调用后释放临时块 ---- \
+	  $(BIN) --check-leaks --elf tests/codegen/leak_temp_arg.mortise -o build/icf/leaktmp.elf \
+	    && chmod +x build/icf/leaktmp.elf && ./build/icf/leaktmp.elf; ltrc=$$?; \
+	  [ "$$ltrc" = "10" ] && echo "PASS(cli): 返回堆数组的调用直接作实参（--check-leaks 0 泄漏，exit 10）" \
+	    || { echo "FAIL(cli): 临时数组实参泄漏/行为不符（exit $$ltrc，期望 10）"; fail=1; }; \
 	# ---- 「null 或堆数组」返回值所有权（第 841 轮）：null 可安全 free，成功分支必须接管 ---- \
 	  $(BIN) --check-leaks --elf tests/codegen/leak_null_or_heap.mortise -o build/icf/leaknull.elf \
 	    && chmod +x build/icf/leaknull.elf && ./build/icf/leaknull.elf; lnrc=$$?; \

@@ -424,9 +424,16 @@ public s32 countLines(char[] s) {
     return lines;
 }
 
+/* 空数组的**堆**版本：返回 `new char[0]` 会把 0 当编译期字面量 → 栈数组，
+ * 与本文件其它分支的堆数组混合后所有权判定失败；这里用运行时长度变量强制堆分配 */
+private char[] emptyHeap() {
+    s32 z = 0;
+    return new char[z];
+}
+
 /* 第 idx 行（0 起）的内容，去掉行尾 '\r'；越界返回 "" */
 public char[] lineAt(char[] s, s32 idx) {
-    if (idx < 0) return "";
+    if (idx < 0) return emptyHeap();
     s32 n = 0;
     foreach (char c in s) { n = n + 1; }
     s32 line = 0;
@@ -445,7 +452,7 @@ public char[] lineAt(char[] s, s32 idx) {
         if (s[i] == '\n') line = line + 1;
         i = i + 1;
     }
-    return "";
+    return emptyHeap();
 }
 
 /* 从 from（含）开始查找子串，返回下标或 -1 */
