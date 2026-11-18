@@ -1569,6 +1569,46 @@ async function workspaceUnusedImportAction(uri, diagnostics) {
     };
 }
 
+/* 整理 import（`source.organizeImports`）：把文件头**连续的 import 行**按行文本排序并去重
+ * 只处理纯粹的 import 段（段内不允许注释/其它语句；允许空行，整理后空行合并掉）；
+ * 少于 2 条 import、或整理结果与当前完全一致时返回 null */
+function buildOrganizeImportsEdit(doc) {
+    const lines = doc.text.split("\n");
+    let first = -1, last = -1, count = 0;
+    for (let i = 0; i < lines.length; i++) {
+        if (/^\s*import\b/.test(lines[i])) {
+            if (first < 0) first = i;
+            last = i;
+            count++;
+            continue;
+        }
+        if (first >= 0 && lines[i].trim() === "") continue;   /* 段内空行允许 */
+        if (first >= 0) break;
+    }
+    if (first < 0 || count < 2) return null;
+    const block = lines.slice(first, last + 1);
+    if (block.some((ln) => ln.trim() !== "" && !/^\s*import\b/.test(ln))) return null;
+    const unique = [];
+    const seen = new Set();
+    for (const ln of block) {
+        const t = ln.replace(/\s+$/, "");
+        if (t.trim() === "" || seen.has(t)) continue;
+        seen.add(t);
+        unique.push(t);
+    }
+    const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const current = block.join("\n");
+    const next = sorted.join("\n");
+    if (next === current) return null;
+    const end = last + 1 < lines.length
+        ? { line: last + 1, character: 0 }
+        : { line: last, character: (lines[last] ?? "").length };
+    return {
+        range: { start: { line: first, character: 0 }, end },
+        newText: sorted.map((ln) => ln + "\n").join(""),
+    };
+}
+
 /* 快速修复：未定义标识符/函数/类型 → 在本文档与工作区符号里找最接近的名字（编辑距离 ≤2） */
 async function handleCodeAction(id, params) {
     const uri = params?.textDocument?.uri;
@@ -1577,6 +1617,16 @@ async function handleCodeAction(id, params) {
     let diagnostics = Array.isArray(params?.context?.diagnostics) ? params.context.diagnostics : [];
     if (!diagnostics.length) diagnostics = diagnosticsCache.get(uri) ?? [];
     const actions = [];
+    {
+        const edit = buildOrganizeImportsEdit(doc);
+        if (edit) {
+            actions.push({
+                title: "整理 import（排序 + 去重）",
+                kind: "source.organizeImports",
+                edit: { changes: { [uri]: [edit] } },
+            });
+        }
+    }
     const docLines = doc.text.split("\n");
     const names = new Set();
     for (const sym of (await documentSymbolsFor(uri)) ?? []) if (sym?.name) names.add(sym.name);

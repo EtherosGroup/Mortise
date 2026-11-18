@@ -332,6 +332,48 @@ try {
     }
     notes.push("codeAction 删除不可达语句 OK");
 
+    /* codeAction source.organizeImports：文件头 import 段排序 + 去重（整理后再请求不再提供） */
+    const orgPath = join(work, "organize.mortise");
+    const orgUri = uriFor(orgPath);
+    const orgText = [
+        "package app;",
+        "import mortise.lang.list::*;",
+        "import mortise.lang.fs::*;",
+        "import mortise.lang.list::*;",
+        "",
+        "class K { }",
+        "",
+    ].join("\n");
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: orgUri, languageId: "mortise", version: 1, text: orgText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const orgActions = await client.request("textDocument/codeAction", {
+        textDocument: { uri: orgUri },
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+        context: { diagnostics: [], only: ["source.organizeImports"] },
+    });
+    const orgAction = (orgActions ?? []).find((a) => a.kind === "source.organizeImports");
+    if (!orgAction) fail("codeAction 未提供整理 import 动作");
+    const orgEdit = orgAction?.edit?.changes?.[orgUri]?.[0];
+    const orgWantText = "import mortise.lang.fs::*;\nimport mortise.lang.list::*;\n";
+    if (!orgEdit || orgEdit.newText !== orgWantText || orgEdit.range?.start?.line !== 1 || orgEdit.range?.end?.line !== 4) {
+        fail(`整理 import 编辑不符（got ${JSON.stringify(orgEdit)?.slice(0, 220)}）`);
+    }
+    const orgApplied = ["package app;", orgWantText.replace(/\n$/, "").split("\n").join("\n"), "", "class K { }", ""].join("\n");
+    client.notify("textDocument/didChange", {
+        textDocument: { uri: orgUri, version: 2 },
+        contentChanges: [{ text: orgApplied }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const orgAgain = await client.request("textDocument/codeAction", {
+        textDocument: { uri: orgUri },
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+        context: { diagnostics: [], only: ["source.organizeImports"] },
+    });
+    if ((orgAgain ?? []).some((a) => a.kind === "source.organizeImports")) fail("整理 import 已有序/去重后仍提供动作");
+    notes.push("codeAction 整理 import OK（排序 + 去重 / 幂等）");
+
     /* 5 completion */
     const completion = await client.request("textDocument/completion", {
         textDocument: { uri: hoverUri },
