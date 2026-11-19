@@ -1,0 +1,191 @@
+#!/usr/bin/env node
+/*
+ * LSP 客户端传输自检（headless，不需要 VS Code）
+ *
+ * 1 帧协议单测：encodeMessage / MessageParser（逐字节投喂、两个消息粘包）
+ * 2 真实拉起 src/lsp/server.js：initialize 握手（capabilities / serverInfo / compilerPath）
+ * 3 didOpen 坏文件 → publishDiagnostics 推送（含 undefined identifier）
+ * 4 hover / documentSymbol / formatting / foldingRange 请求
+ * 5 shutdown → exit 通知 → 进程以 0 退出
+ *
+ * 用法：cd vscode-mortise && node tools/check-lspclient.mjs
+ * 编译器不存在时打印 SKIP 并退出 0（与 check-extension / check-mcp 同规则）
+ */
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const extensionRoot = resolve(here, "..");
+const repoRoot = resolve(extensionRoot, "..");
+const require = createRequire(import.meta.url);
+const { LspClient, MessageParser, encodeMessage } = require(resolve(extensionRoot, "src", "lspclient.js"));
+
+const compiler = (process.env.MORTISE_COMPILER || "").trim() || join(repoRoot, "compiler", "build", "mortisec");
+const notes = [];
+const problems = [];
+const fail = (m) => problems.push(m);
+const sectionDone = (before, message) => { if (problems.length === before) notes.push(message); };
+
+if (!existsSync(compiler)) {
+    console.log(`SKIP(lspclient): 未找到编译器 ${compiler}（先在 compiler/ 下 make）`);
+    process.exit(0);
+}
+
+/* ---------- 1 帧协议单测 ---------- */
+
+let before = problems.length;
+{
+    const msg = { jsonrpc: "2.0", id: 1, method: "x", params: { s: "中文\0换行\n" } };
+    const frame = encodeMessage(msg);
+    const header = frame.slice(0, frame.indexOf("\r\n\r\n")).toString("ascii");
+    const bodyLen = Number(/Content-Length: (\d+)/i.exec(header)?.[1] ?? -1);
+    if (bodyLen !== frame.length - frame.indexOf("\r\n\r\n") - 4) fail(`encodeMessage 的 Content-Length 不对（${bodyLen}）`);
+    const two = Buffer.concat([encodeMessage({ jsonrpc: "2.0", id: 2, method: "a" }), encodeMessage({ jsonrpc: "2.0", id: 3, method: "b" })]);
+    const parser = new MessageParser();
+    const got = [];
+    for (let i = 0; i < two.length; i++) got.push(...parser.push(two.slice(i, i + 1)));
+    if (got.length !== 2 || got[0].id !== 2 || got[1].id !== 3) fail(`逐字节投喂解析失败：${JSON.stringify(got)}`);
+    const oneShot = new MessageParser().push(two);
+    if (oneShot.length !== 2) fail(`粘包解析失败：${oneShot.length}`);
+}
+sectionDone(before, "帧协议 OK（Content-Length、逐字节投喂、粘包）");
+
+/* ---------- 2..5 真实服务器 ---------- */
+
+const work = mkdtempSync(join(repoRoot, "compiler", "build", "lspclient-test-"));
+const uriFor = (p) => LspClient.pathToUri(p);
+const writeFile = (name, text) => {
+    const p = join(work, name);
+    writeFileSync(p, text, "utf8");
+    return p;
+};
+
+const client = new LspClient({
+    serverPath: join(extensionRoot, "src", "lsp", "server.js"),
+    cwd: repoRoot,
+    requestTimeoutMs: 15000,
+});
+const notifications = [];
+client.on("notification", (method, params) => notifications.push({ method, params }));
+client.on("protocolError", (m) => fail(`协议解析错误：${m}`));
+
+function waitFor(predicate, timeoutMs, what) {
+    return new Promise((resolvePromise, rejectPromise) => {
+        const started = Date.now();
+        const timer = setInterval(() => {
+            const hit = notifications.find(predicate);
+            if (hit) { clearInterval(timer); resolvePromise(hit); return; }
+            if (Date.now() - started > timeoutMs) {
+                clearInterval(timer);
+                rejectPromise(new Error(`等待通知超时：${what}`));
+            }
+        }, 40);
+    });
+}
+
+try {
+    /* 2 初始化 */
+    before = problems.length;
+    const rootUri = uriFor(repoRoot);
+    const init = await client.initialize({
+        processId: process.pid,
+        rootUri,
+        workspaceFolders: [{ uri: rootUri, name: "mortise" }],
+        capabilities: {
+            textDocument: {
+                synchronization: { dynamicRegistration: false },
+                hover: { contentFormat: ["markdown", "plaintext"] },
+                publishDiagnostics: { versionSupport: false },
+                formatting: {},
+                documentSymbol: { hierarchicalDocumentSymbolSupport: false },
+                foldingRange: {},
+            },
+            workspace: { workspaceFolders: true },
+        },
+        initializationOptions: {
+            compilerPath: compiler,
+            formatting: { lineWidth: 0, alignCaseValues: false },
+            inlayHints: { keywordNames: false, parameterNames: false },
+        },
+    });
+    if (!init?.capabilities || typeof init.capabilities !== "object") fail("initialize 未返回 capabilities");
+    for (const key of ["hoverProvider", "completionProvider", "documentSymbolProvider", "documentFormattingProvider", "foldingRangeProvider", "diagnosticProvider"]) {
+        if (!(key in (init?.capabilities ?? {}))) fail(`capabilities 缺 ${key}`);
+    }
+    if (!init?.serverInfo?.name) fail("serverInfo 缺 name");
+    sectionDone(before, `initialize OK（serverInfo=${init?.serverInfo?.name}，capabilities 含 hover/completion/symbol/formatting/folding/diagnostic）`);
+
+    /* 3 坏文件诊断推送 */
+    before = problems.length;
+    const badPath = writeFile("bad.mortise", "package app;\ns32 main() { return nope + 1; }\n");
+    const badUri = uriFor(badPath);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: badUri, languageId: "mortise", version: 1, text: "package app;\ns32 main() { return nope + 1; }\n" },
+    });
+    const diagNote = await waitFor(
+        (n) => n.method === "textDocument/publishDiagnostics" && n.params?.uri === badUri && Array.isArray(n.params?.diagnostics) && n.params.diagnostics.length > 0,
+        15000,
+        "publishDiagnostics（bad.mortise）",
+    );
+    const diags = diagNote.params.diagnostics;
+    if (!diags.some((d) => String(d.message ?? "").includes("undefined identifier"))) {
+        fail(`诊断内容缺 undefined identifier：${JSON.stringify(diags).slice(0, 300)}`);
+    }
+    sectionDone(before, `publishDiagnostics OK（${diags.length} 条，含 undefined identifier）`);
+
+    /* 4 hover / symbols / formatting / folding */
+    before = problems.length;
+    const goodText = "package app;\ns32 add(s32 a, s32 b) { return a + b; }\ns32 main() { return add(1, 2); }\n";
+    const goodPath = writeFile("good.mortise", goodText);
+    const goodUri = uriFor(goodPath);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: goodUri, languageId: "mortise", version: 1, text: goodText },
+    });
+    await new Promise((r) => setTimeout(r, 350));   /* 让服务器完成 debounce 后的符号索引（容错：请求本身会等待） */
+
+    const hover = await client.request("textDocument/hover", {
+        textDocument: { uri: goodUri },
+        position: { line: 1, character: 4 },     /* return 关键字 */
+    });
+    if (!hover || !hover.contents) fail(`hover 无内容：${JSON.stringify(hover)?.slice(0, 200)}`);
+
+    const symbols = await client.request("textDocument/documentSymbol", { textDocument: { uri: goodUri } });
+    if (!Array.isArray(symbols) || !symbols.some((s) => s.name === "main")) fail(`documentSymbol 缺 main：${JSON.stringify(symbols)?.slice(0, 300)}`);
+
+    const messy = "package app;\ns32 main() {\ns32 x=1;\nreturn x;\n}\n";
+    const messyPath = writeFile("messy.mortise", messy);
+    const messyUri = uriFor(messyPath);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: messyUri, languageId: "mortise", version: 1, text: messy },
+    });
+    const edits = await client.request("textDocument/formatting", {
+        textDocument: { uri: messyUri },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(edits) || !edits.length) fail(`formatting 未返回编辑：${JSON.stringify(edits)?.slice(0, 200)}`);
+    else if (!String(edits[0]?.newText ?? "").includes("s32 x = 1;")) fail(`formatting 结果不符：${String(edits[0]?.newText).slice(0, 200)}`);
+
+    const folds = await client.request("textDocument/foldingRange", { textDocument: { uri: goodUri } });
+    if (!Array.isArray(folds)) fail(`foldingRange 返回非数组：${JSON.stringify(folds)?.slice(0, 120)}`);
+    sectionDone(before, "hover / documentSymbol / formatting / foldingRange OK（真实服务器）");
+
+    /* 5 关闭 */
+    before = problems.length;
+    const code = await client.shutdown({ timeoutMs: 5000 });
+    if (code !== 0) fail(`shutdown 后退出码 ${code}（期望 0）`);
+    sectionDone(before, "shutdown OK（exit 通知 → exit 0）");
+} catch (err) {
+    fail(`异常：${err?.stack ?? err}`);
+} finally {
+    client.kill();
+    try { rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (client.stderr.trim() && problems.length) notes.push(`server stderr：${client.stderr.trim().split("\n").slice(-20).join("\n")}`);
+}
+
+const passed = problems.length === 0;
+console.log(`LSP 客户端：${passed ? "PASS" : "FAIL"}`);
+for (const n of notes) console.log(`  · ${n}`);
+for (const p of problems) console.log(`  ✗ ${p}`);
+process.exit(passed ? 0 : 1);

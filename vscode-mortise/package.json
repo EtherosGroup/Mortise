@@ -55,6 +55,14 @@
       {
         "command": "mortise.showReferences",
         "title": "Mortise: 显示引用"
+      },
+      {
+        "command": "mortise.showOutput",
+        "title": "Mortise: 打开输出通道"
+      },
+      {
+        "command": "mortise.copyMcpConfig",
+        "title": "Mortise: 复制 MCP 客户端配置"
       }
     ],
     "configuration": {
@@ -122,14 +130,15 @@
     }
   },
   "scripts": {
-    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs",
+    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs && node tools/check-lspclient.mjs && node tools/check-mcp.mjs",
     "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
     "check:engine": "node tools/check-with-vscode-engine.mjs",
     "build": "python3 tools/build-vsix.py",
     "lsp": "node src/lsp/server.js",
     "check:lsp": "node tools/check-lsp.mjs",
     "check:mcp": "node tools/check-mcp.mjs",
-    "mcp": "node src/mcp/server.mjs"
+    "mcp": "node src/mcp/server.mjs",
+    "check:lspclient": "node tools/check-lspclient.mjs"
   },
   "bin": {
     "mortise-lsp": "src/lsp/server.js",

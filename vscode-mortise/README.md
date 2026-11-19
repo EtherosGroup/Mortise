@@ -166,9 +166,11 @@ node src/mcp/server.mjs --root <仓库根目录> --compiler <仓库>/compiler/bu
 `$MORTISE_COMPILER` → `PATH` → `<root>/compiler/build/mortisec` 查找。找不到编译器时服务器仍能启动
 （`initialize` / `tools/list` / `resources` 可用），调用编译类工具时返回可操作的错误提示。
 
-MCP 服务器**随 VSIX 一起分发**（payload 17 个文件，含 `src/mcp/*.mjs`）：安装扩展后也可直接用
+MCP 服务器**随 VSIX 一起分发**（payload 含 `src/mcp/*.mjs` 与 `src/lspclient.js`）：安装扩展后也可直接用
 扩展目录里的入口 `~/.vscode/extensions/mortise.mortise-language-<版本>/src/mcp/server.mjs`
 （`--compiler` 仍指向本机的 `mortisec`）。
+扩展也提供命令 `Mortise: 复制 MCP 客户端配置`（`mortise.copyMcpConfig`）：按当前工作区与找到的编译器
+路径生成同样的配置 JSON 并写入剪贴板，不必手写路径。
 
 MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 
@@ -236,6 +238,18 @@ node tools/check-mcp.mjs    # 真实拉起服务器，跑完 initialize → tool
 | `mortise.formatting.lineWidth` | `0` | 格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式/控制条件在顶层运算符前折行、`for` 子句在 `;` 后折行；0 = 不折行（LSP `formatting.lineWidth` 同义） |
 | `mortise.formatting.alignCaseValues` | `false` | 格式化时把同一 `switch` 内 `case` 标签的值右对齐成列（如 `case   1:` / `case  10:`；LSP `formatting.alignCaseValues` 同义） |
 
+## 命令与状态栏
+
+| 命令 id | 命令面板标题 | 作用 |
+| --- | --- | --- |
+| `mortise.checkFile` | Mortise: 用编译器检查当前文件 | 立即用 `mortisec check` 检查当前文件（含未保存内容），刷新诊断并弹结果 |
+| `mortise.showOutput` | Mortise: 打开输出通道 | 打开「Mortise」输出面板（检查耗时、编译器路径、MCP 配置等日志） |
+| `mortise.copyMcpConfig` | Mortise: 复制 MCP 客户端配置 | 生成 `mcpServers.mortise` 配置 JSON（服务器入口 + `--root` + `--compiler`）到剪贴板 |
+| `mortise.openDoc` / `mortise.showReferences` | —（内部命令） | 悬停里的文档链接、代码镜头「N 处引用」点击时调用 |
+
+状态栏左侧显示 **Mortise**（找到 `mortisec`）或 **Mortise ⚠**（未找到）；悬停显示编译器路径与设置提示，
+点击打开输出通道。修改 `mortise.compiler.path` 等设置后自动刷新。
+
 ## 诊断
 
 ### 本地轻量规则
@@ -299,8 +313,9 @@ npx @vscode/vsce package
 
 ```
 cd vscode-mortise
-npm run check           # grammar + extension + LSP 文档/端到端 + MCP 端到端（全纯 Node）
+npm run check           # grammar + extension + LSP 文档/端到端 + LSP 客户端 headless + MCP 端到端（全纯 Node）
 npm run check:corpus    # 同上，再加编译器真实用例当语料
+npm run check:lspclient # 只跑 LSP 客户端传输自检（真实 LSP 服务器，无需 VS Code）
 npm run check:mcp       # 只跑 MCP 服务器端到端自检
 npm run check:engine    # 用 VS Code 自带 textmate + oniguruma 真跑 grammar（可加 -- --corpus）
 npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/build-vsix.py --dry-run）
@@ -308,7 +323,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**LSP 端到端 81 项**与 **MCP 端到端 10 组**（tools/resources/安全/超时/退出） |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs && node tools/check-lspclient.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**LSP 端到端 81 项**、**LSP 客户端传输 5 组**（帧协议/initialize/诊断推送/hover·符号·格式化·折叠/shutdown）与 **MCP 端到端 10 组**（tools/resources/安全/超时/退出） |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |

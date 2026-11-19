@@ -17,6 +17,7 @@ const { lintText, blankOutLiterals } = require("./lint");
 const compiler = require("./compiler");
 const { STDLIB_NAMESPACES, importPathPrefix, filterNamespaces } = require("./imports");
 const { parameterHints } = require("./inlay");
+const mcpconfig = require("./mcpconfig");
 
 const LANGUAGE = "mortise";
 const CONFIG = "mortise";
@@ -40,7 +41,13 @@ const SETTINGS = [
 const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER_PATH, COMPILER_ARGS, INLAY_HINTS, INLAY_PARAMS] = SETTINGS;
 
 /* 注册的命令（checkFile 在 package.json contributes 里；openDoc 只注册，供文档链接调用） */
-const COMMANDS = ["mortise.checkFile", "mortise.openDoc", "mortise.showReferences"];
+const COMMANDS = [
+    "mortise.checkFile",
+    "mortise.openDoc",
+    "mortise.showReferences",
+    "mortise.copyMcpConfig",
+    "mortise.showOutput",
+];
 
 const KIND = {
     module: "Module", class: "Class", interface: "Interface", method: "Method",
@@ -346,6 +353,7 @@ function activate(context) {
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (!event.affectsConfiguration(CONFIG)) return;
             if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;
+            updateStatusBar();
             const enabled = compilerEnabled();
             for (const doc of vscode.workspace.textDocuments) {
                 if (doc.languageId !== LANGUAGE) continue;
@@ -455,10 +463,57 @@ function activate(context) {
         else vscode.window.showInformationMessage(`Mortise: ${count} 条编译器诊断`);
     }
 
+    async function showOutputCommand() {
+        output.show(true);
+    }
+
+    /* 复制 MCP 客户端配置（mcpServers.mortise）：把扩展目录里的 MCP 服务器入口、
+     * 当前工作区根目录与找到的编译器路径写进剪贴板，便于粘贴到 MCP 客户端配置 */
+    async function copyMcpConfigCommand() {
+        const folders = vscode.workspace.workspaceFolders ?? [];
+        if (!folders.length) {
+            vscode.window.showWarningMessage("Mortise: 请先打开工作区，再复制 MCP 配置");
+            return;
+        }
+        const found = locate();
+        if (!found) reportMissingCompiler();
+        const json = mcpconfig.buildMcpConfigJson({
+            extensionRoot: context.extensionPath,
+            root: folders[0].uri.fsPath,
+            compiler: found?.path ?? "",
+            nodePath: process.execPath,
+        });
+        try {
+            await vscode.env.clipboard.writeText(json);
+            output.appendLine("[mcp] 已复制 MCP 客户端配置（mcpServers.mortise）：");
+            output.appendLine(json);
+            vscode.window.showInformationMessage("Mortise: 已复制 MCP 客户端配置到剪贴板");
+        } catch (err) {
+            output.appendLine(`[mcp] 写入剪贴板失败：${err?.message ?? err}`);
+            output.show(true);
+        }
+    }
+
+    /* 状态栏：显示 Mortise 是否可用（能找到 mortisec）：点击打开输出通道 */
+    const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+    status.command = "mortise.showOutput";
+    function updateStatusBar() {
+        const found = locate();
+        status.text = found ? "Mortise" : "Mortise ⚠";
+        status.tooltip = found
+            ? `Mortise 语言支持\n编译器：${found.path}\n点击打开输出通道`
+            : "Mortise：未找到 mortisec\n设置 mortise.compiler.path 或把 mortisec 放进 PATH\n点击打开输出通道";
+        status.show();
+    }
+    updateStatusBar();
+
     context.subscriptions.push(
+        status,
         vscode.commands.registerCommand("mortise.checkFile", checkFileCommand),
         vscode.commands.registerCommand("mortise.openDoc", openDocCommand),
         vscode.commands.registerCommand("mortise.showReferences", showReferencesCommand),
+        vscode.commands.registerCommand("mortise.showOutput", showOutputCommand),
+        vscode.commands.registerCommand("mortise.copyMcpConfig", copyMcpConfigCommand),
     );
 
     /* ---- 悬停 ---- */

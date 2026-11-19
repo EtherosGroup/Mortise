@@ -10,6 +10,7 @@
  * 6  真实编译器集成（二进制存在时）：坏样例、多错误、通过样例、脏缓冲区临时快照、CLI 级错误、samples/showcase.mortise
  * 7  package.json 一致性：10 个设置键与代码 SETTINGS / README 设置表一致、mortise.checkFile 命令与注册
  * 8  snippets/mortise.json 结构校验
+ * 11 MCP 配置生成（mcpconfig.js）：入口存在、参数序列、JSON 可解析
  * 9  require 得动 src/ 下的模块（extension.js 不能在无 vscode 环境下崩溃）
  *
  * 用法：cd vscode-mortise && node tools/check-extension.mjs [--corpus]
@@ -36,6 +37,7 @@ const { KEYWORDS, CONTEXTUAL_KEYWORDS, TYPES, keywordOf, contextualOf, typeOf, d
 const { lintText } = require(resolve(root, "src/lint.js"));
 const ext = require(resolve(root, "src/extension.js"));
 const compiler = require(resolve(root, "src/compiler.js"));
+const mcpconfig = require(resolve(root, "src/mcpconfig.js"));
 
 /* ---------- 1 关键字表 vs 规范 §2.3 ---------- */
 
@@ -604,7 +606,12 @@ if (pkg) {
     }
     /* README 的「设置」表必须与 package.json / 代码 SETTINGS 一一对应（键名与数量一致） */
     const readmeSource = readFileSync(resolve(root, "README.md"), "utf8");
-    const readmeSettings = [...readmeSource.matchAll(/^\|\s*`(mortise\.[A-Za-z0-9_.]+)`\s*\|/gm)]
+    /* 只取「## 设置」到下一个二级标题之间的表格，避免把「命令与状态栏」等其它表里的
+     * `mortise.xxx` 误当成设置项（新增命令表后暴露） */
+    const settingsStart = readmeSource.indexOf("## 设置");
+    const settingsEnd = settingsStart < 0 ? -1 : readmeSource.indexOf("\n## ", settingsStart + 4);
+    const settingsSection = settingsStart < 0 ? "" : readmeSource.slice(settingsStart, settingsEnd < 0 ? readmeSource.length : settingsEnd);
+    const readmeSettings = [...settingsSection.matchAll(/^\|\s*`(mortise\.[A-Za-z0-9_.]+)`\s*\|/gm)]
         .map((m) => m[1]);
     if (readmeSettings.length !== codeSettings.length) {
         fail(`README「设置」表 ${readmeSettings.length} 项，与代码 SETTINGS ${codeSettings.length} 项不一致`);
@@ -693,6 +700,31 @@ if (!existsSync(snippetsFile)) {
         if (f2.join("|") !== "a.b|a.c") fail(`filterNamespaces 去重/排序不对：${f2.join(", ")}`);
         sectionDone(before, `import 补全数据合法（${STDLIB_NAMESPACES.length} 个标准库命名空间，前缀/去重行为已测）`);
     }
+}
+
+/* ---------- 11 MCP 配置生成（纯函数） ---------- */
+
+before = problems.length;
+{
+    const server = mcpconfig.mcpServerPath(root);
+    if (!server.endsWith(join("src", "mcp", "server.mjs"))) fail(`mcpServerPath 形状不对：${server}`);
+    if (!existsSync(server)) fail(`MCP 服务器入口不存在：${server}`);
+    const base = mcpconfig.buildMcpConfig({ extensionRoot: root });
+    const baseArgs = base?.mcpServers?.mortise?.args ?? [];
+    if (base?.mcpServers?.mortise?.command !== process.execPath) fail("默认 command 不是当前 Node 可执行文件");
+    if (baseArgs.length !== 1 || baseArgs[0] !== server) fail(`默认参数应只有服务器入口：${JSON.stringify(baseArgs)}`);
+    const full = mcpconfig.buildMcpConfig({
+        extensionRoot: root, root: "/tmp/ws", compiler: "/tmp/compiler/build/mortisec", nodePath: "/usr/bin/node",
+    });
+    const args = full?.mcpServers?.mortise?.args ?? [];
+    const expect = [server, "--root", "/tmp/ws", "--compiler", "/tmp/compiler/build/mortisec"];
+    if (args.join("\u0000") !== expect.join("\u0000")) fail(`带 root/compiler 的参数序列不符：${JSON.stringify(args)}`);
+    if (full.mcpServers.mortise.command !== "/usr/bin/node") fail("nodePath 覆盖未生效");
+    const json = mcpconfig.buildMcpConfigJson({ extensionRoot: root, root: "/tmp/ws" });
+    let parsed = null;
+    try { parsed = JSON.parse(json); } catch (err) { fail(`buildMcpConfigJson 输出不是合法 JSON：${err.message}`); }
+    if (!parsed?.mcpServers?.mortise) fail("buildMcpConfigJson 缺 mcpServers.mortise");
+    sectionDone(before, "MCP 配置生成 OK（默认/带 root+compiler/JSON 可解析）");
 }
 
 /* ---------- 12 输出 ---------- */
