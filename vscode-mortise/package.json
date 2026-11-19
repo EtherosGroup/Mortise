@@ -1,7 +1,7 @@
 {
   "name": "mortise-language",
   "displayName": "Mortise",
-  "description": "Mortise 语言支持：语法高亮、编译器诊断、悬停与补全、代码片段",
+  "description": "Mortise 语言支持：语法高亮、编译器诊断、悬停与补全、代码片段、LSP 与 MCP 服务器",
   "version": "0.2.0",
   "publisher": "mortise",
   "main": "./src/extension.js",
@@ -16,7 +16,8 @@
   ],
   "keywords": [
     "mortise",
-    "tenon"
+    "tenon",
+    "mcp"
   ],
   "contributes": {
     "languages": [
@@ -121,14 +122,17 @@
     }
   },
   "scripts": {
-    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
+    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs",
     "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
     "check:engine": "node tools/check-with-vscode-engine.mjs",
     "build": "python3 tools/build-vsix.py",
     "lsp": "node src/lsp/server.js",
-    "check:lsp": "node tools/check-lsp.mjs"
+    "check:lsp": "node tools/check-lsp.mjs",
+    "check:mcp": "node tools/check-mcp.mjs",
+    "mcp": "node src/mcp/server.mjs"
   },
   "bin": {
-    "mortise-lsp": "src/lsp/server.js"
+    "mortise-lsp": "src/lsp/server.js",
+    "mortise-mcp": "src/mcp/server.mjs"
   }
 }

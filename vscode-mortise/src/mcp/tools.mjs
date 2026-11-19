@@ -1,0 +1,395 @@
+/*
+ * MCP 工具实现（mortise.*）：
+ *   mortise_version / mortise_check / mortise_build / mortise_run /
+ *   mortise_format / mortise_symbols / mortise_deps / mortise_tokens
+ *
+ * 约定：所有路径参数都必须在 --root 工作区内；编译器调用一律 argv 直传（不经过 shell）
+ * 返回给协议层的是字符串（JSON / 纯文本），由 server.mjs 包成 MCP content
+ */
+import { createRequire } from "node:module";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+    extensionRoot,
+    detectStdlibDir,
+    makeTempDir,
+    pathInside,
+    removeDir,
+    runCompiler,
+    runProgram,
+    clip,
+    MAX_TIMEOUT_MS,
+} from "./compiler-bridge.mjs";
+
+const require = createRequire(import.meta.url);
+const { formatIndentation } = require(join(extensionRoot, "src", "lsp", "format.js"));
+
+/* 工具调用参数错误（协议层会包成 isError:true，而不是 JSON-RPC 错误） */
+export class ToolError extends Error {}
+
+const str = { type: "string" };
+const bool = { type: "boolean" };
+const int = { type: "integer" };
+const strArray = { type: "array", items: { type: "string" } };
+
+function requireString(args, key, { allowEmpty = false } = {}) {
+    const v = args?.[key];
+    if (typeof v !== "string" || (!allowEmpty && v.trim() === "")) throw new ToolError(`参数 '${key}' 必须是非空字符串`);
+    return v;
+}
+
+function optionalString(args, key) {
+    const v = args?.[key];
+    if (v === undefined || v === null) return "";
+    if (typeof v !== "string") throw new ToolError(`参数 '${key}' 必须是字符串`);
+    return v;
+}
+
+function optionalBoolean(args, key, def) {
+    const v = args?.[key];
+    if (v === undefined || v === null) return def;
+    if (typeof v !== "boolean") throw new ToolError(`参数 '${key}' 必须是布尔值`);
+    return v;
+}
+
+function optionalInt(args, key, def, { min = 1, max = 1 << 30 } = {}) {
+    const v = args?.[key];
+    if (v === undefined || v === null) return def;
+    if (!Number.isInteger(v) || v < min || v > max) throw new ToolError(`参数 '${key}' 必须是 ${min}..${max} 的整数`);
+    return v;
+}
+
+function parseJsonOutput(text, what) {
+    const raw = String(text ?? "").trim();
+    if (!raw) throw new ToolError(`${what} 没有输出（编译可能失败）`);
+    try {
+        return JSON.parse(raw);
+    } catch (err) {
+        const c = clip(raw, 4096);
+        throw new ToolError(`${what} 输出不是合法 JSON：${err.message}；原文：${c.text}`);
+    }
+}
+
+/* 公共上下文由 server.mjs 创建：{root, compiler} */
+export function createHandlers(ctx) {
+    const { root } = ctx;
+    /* 编译器缺失时不阻止服务器启动（initialize/tools/list 仍可用），只在调用需要编译器的工具时报可操作错误 */
+    const compilerOf = () => {
+        if (!ctx.compiler) {
+            throw new ToolError(
+                "未找到 mortisec：请用 --compiler 指定，或设置 MORTISE_COMPILER，" +
+                "或把 mortisec 放进 PATH / <root>/compiler/build/",
+            );
+        }
+        return ctx.compiler;
+    };
+    const stdlibOf = (args) => {
+        const user = optionalString(args, "stdlib");
+        if (user) return pathInside(root, user, { what: "stdlib 目录" });
+        return detectStdlibDir(root, compilerOf());
+    };
+    const stdlibArgs = (args) => {
+        const dir = stdlibOf(args);
+        return dir ? ["--stdlib", dir] : [];
+    };
+    const commonFlags = (args) => {
+        const out = [];
+        if (optionalBoolean(args, "warnings", false) === true) out.push("--warnings");
+        if (optionalBoolean(args, "debug", false) === true) out.push("-g");
+        if (optionalBoolean(args, "noGc", false) === true) out.push("--no-gc");
+        if (optionalBoolean(args, "noIcf", false) === true) out.push("--no-icf");
+        if (optionalBoolean(args, "boundsCheck", false) === true) out.push("--bounds-check");
+        return out;
+    };
+
+    return {
+        "mortise_version": async () => {
+            const r = await runCompiler(compilerOf(), ["version"]);
+            return {
+                ok: r.code === 0,
+                compiler: compilerOf(),
+                root,
+                output: r.stdout.trim() || r.stderr.trim(),
+                node: process.version,
+                platform: `${process.platform}-${process.arch}`,
+            };
+        },
+
+        "mortise_check": async (args) => {
+            const text = optionalString(args, "text");
+            const warnings = optionalBoolean(args, "warnings", true);
+            const flags = [...(warnings ? ["--warnings"] : []), ...stdlibArgs(args)];
+            let dir = null;
+            let file;
+            try {
+                if (text.trim() !== "") {
+                    dir = makeTempDir("mortise-mcp-check-");
+                    file = join(dir, "snippet.mortise");
+                    const { writeFileSync } = await import("node:fs");
+                    writeFileSync(file, text, "utf8");
+                } else {
+                    file = pathInside(root, requireString(args, "path"), {
+                        mustExist: true, ext: [".mortise", ".mor"], what: "path",
+                    });
+                }
+                const r = await runCompiler(compilerOf(), ["--diagnostics-json", file, ...flags], { cwd: root });
+                let parsed = null;
+                try { parsed = JSON.parse(String(r.stdout ?? "").trim() || "null"); } catch { parsed = null; }
+                const diagnostics = Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : [];
+                const stderr = clip(r.stderr, 8192);
+                return {
+                    ok: r.code === 0,
+                    exitCode: r.code,
+                    diagnostics,
+                    diagnosticCount: diagnostics.length,
+                    warningsAsErrors: parsed?.warningsAsErrors === true,
+                    stderr: stderr.text,
+                    stderrTruncated: stderr.truncated,
+                    durationMs: r.durationMs,
+                };
+            } finally {
+                if (dir) removeDir(dir);
+            }
+        },
+
+        "mortise_build": async (args) => {
+            const entry = pathInside(root, requireString(args, "entry"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "entry",
+            });
+            const userOut = optionalString(args, "out");
+            const out = userOut
+                ? pathInside(root, userOut, { ext: [".elf"], what: "out" })
+                : join(makeTempDir("mortise-mcp-build-"), "prog.elf");
+            const heap = optionalInt(args, "heapSize", 0, { min: 65536, max: 1073741824 });
+            const flags = [...commonFlags(args), ...stdlibArgs(args)];
+            if (heap > 0) flags.push("--heap-size", String(heap));
+            const r = await runCompiler(compilerOf(), ["--elf", entry, "-o", out, ...flags], { cwd: root });
+            let sizeBytes = -1;
+            try { sizeBytes = statSync(out).size; } catch { /* ignore */ }
+            return {
+                ok: r.code === 0,
+                exitCode: r.code,
+                outputPath: r.code === 0 ? out : null,
+                sizeBytes,
+                stdout: clip(r.stdout, 8192).text,
+                stderr: clip(r.stderr, 16384).text,
+                durationMs: r.durationMs,
+            };
+        },
+
+        "mortise_run": async (args) => {
+            const entry = pathInside(root, requireString(args, "entry"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "entry",
+            });
+            const progArgs = args?.args;
+            if (progArgs !== undefined && progArgs !== null) {
+                if (!Array.isArray(progArgs) || progArgs.some((x) => typeof x !== "string"))
+                    throw new ToolError("参数 'args' 必须是字符串数组");
+            }
+            const stdin = optionalString(args, "stdin");
+            const timeoutMs = optionalInt(args, "timeoutMs", 5000, { min: 100, max: MAX_TIMEOUT_MS });
+            const heap = optionalInt(args, "heapSize", 0, { min: 65536, max: 1073741824 });
+            const flags = [...commonFlags(args), ...stdlibArgs(args)];
+            if (heap > 0) flags.push("--heap-size", String(heap));
+            const dir = makeTempDir("mortise-mcp-run-");
+            const elf = join(dir, "prog.elf");
+            try {
+                const build = await runCompiler(compilerOf(), ["--elf", entry, "-o", elf, ...flags], { cwd: root });
+                if (build.code !== 0) {
+                    return {
+                        ok: false,
+                        phase: "build",
+                        exitCode: build.code,
+                        stdout: clip(build.stdout, 8192).text,
+                        stderr: clip(build.stderr, 16384).text,
+                        durationMs: build.durationMs,
+                    };
+                }
+                const run = await runProgram(elf, progArgs ?? [], { cwd: root, timeoutMs, input: stdin });
+                const out = clip(run.stdout, 256 * 1024);
+                const err = clip(run.stderr, 64 * 1024);
+                return {
+                    ok: run.code === 0 && !run.timedOut && run.signal === null,
+                    phase: "run",
+                    exitCode: run.code,
+                    signal: run.signal,
+                    timedOut: run.timedOut,
+                    stdout: out.text,
+                    stdoutTruncated: out.truncated,
+                    stderr: err.text,
+                    stderrTruncated: err.truncated,
+                    durationMs: run.durationMs,
+                };
+            } finally {
+                removeDir(dir);
+            }
+        },
+
+        "mortise_format": async (args) => {
+            const text = requireString(args, "text", { allowEmpty: true });
+            if (text.length > 2 * 1024 * 1024) throw new ToolError("text 超过 2 MiB，拒绝格式化");
+            const o = args?.options ?? {};
+            if (o !== null && typeof o !== "object") throw new ToolError("参数 'options' 必须是对象");
+            const options = {
+                tabSize: Number.isInteger(o.tabSize) && o.tabSize > 0 ? o.tabSize : 4,
+                insertSpaces: o.insertSpaces !== false,
+                lineWidth: Number.isInteger(o.lineWidth) && o.lineWidth > 0 ? o.lineWidth : 0,
+                alignCaseValues: o.alignCaseValues === true,
+            };
+            const formatted = formatIndentation(text, options);
+            return { ok: true, changed: formatted !== text, text: formatted, options };
+        },
+
+        "mortise_symbols": async (args) => {
+            const file = pathInside(root, requireString(args, "path"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "path",
+            });
+            const r = await runCompiler(compilerOf(), ["--symbols-json", file], { cwd: root });
+            if (r.code !== 0 && !String(r.stdout ?? "").trim())
+                throw new ToolError(`--symbols-json 失败：${clip(r.stderr, 4096).text || "(无输出)"}`);
+            return parseJsonOutput(r.stdout, "--symbols-json");
+        },
+
+        "mortise_deps": async (args) => {
+            const file = pathInside(root, requireString(args, "path"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "path",
+            });
+            const r = await runCompiler(compilerOf(), ["--deps-json", file, ...stdlibArgs(args)], { cwd: root });
+            if (r.code !== 0 && !String(r.stdout ?? "").trim())
+                throw new ToolError(`--deps-json 失败：${clip(r.stderr, 4096).text || "(无输出)"}`);
+            return parseJsonOutput(r.stdout, "--deps-json");
+        },
+
+        "mortise_tokens": async (args) => {
+            const file = pathInside(root, requireString(args, "path"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "path",
+            });
+            const r = await runCompiler(compilerOf(), ["--tokens-json", file], { cwd: root });
+            if (r.code !== 0 && !String(r.stdout ?? "").trim())
+                throw new ToolError(`--tokens-json 失败：${clip(r.stderr, 4096).text || "(无输出)"}`);
+            return parseJsonOutput(r.stdout, "--tokens-json");
+        },
+    };
+}
+
+/* MCP tools/list 用的清单（描述面向 AI 客户端；schema 只用 object/properties/required/items 等） */
+export const TOOL_DEFS = [
+    {
+        name: "mortise_version",
+        description: "返回 Mortise 编译器版本、可执行文件路径、工作区根目录与运行环境（确认工具链可用）。",
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+    {
+        name: "mortise_check",
+        description: "用 mortisec 做语义/类型检查，返回 JSON 诊断（1-based 行号）。可传文件 path，或直接传 text（临时文件检查，不写工作区）。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                path: { type: "string", description: "工作区内的 .mortise/.mor 文件（与 text 二选一）" },
+                text: { type: "string", description: "要检查的源码文本（优先于 path；用于未保存内容/片段）" },
+                warnings: { type: "boolean", description: "是否带 --warnings 检查语言警告（默认 true）" },
+                stdlib: { type: "string", description: "自定义标准库目录（工作区内；默认自动探测 <root>/stdlib/mortise/lang）" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_build",
+        description: "把入口文件编译成 Linux x86_64 ELF 可执行文件（--elf）。默认输出到系统临时目录；需要保留产物时传工作区内的 out 路径。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                entry: { type: "string", description: "入口 .mortise/.mor（工作区内）" },
+                out: { type: "string", description: "输出 .elf 路径（工作区内）；省略则写到临时目录" },
+                warnings: { type: "boolean", description: "是否带 --warnings" },
+                debug: { type: "boolean", description: "-g：产出调试行号（DWARF）" },
+                noGc: { type: "boolean", description: "--no-gc：保留全部函数/类/方法/字段" },
+                noIcf: { type: "boolean", description: "--no-icf：关闭函数体去重" },
+                boundsCheck: { type: "boolean", description: "--bounds-check：打开数组越界检查（调试）" },
+                heapSize: { type: "integer", description: "运行时堆字节数（64 KiB–1 GiB；默认 1 MiB）" },
+                stdlib: { type: "string", description: "自定义标准库目录" },
+            },
+            required: ["entry"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_run",
+        description: "编译并运行入口文件（编译到临时 ELF 后执行，stdin/args/超时可控），返回退出码、stdout、stderr；不会把内容写进工作区。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                entry: { type: "string", description: "入口 .mortise/.mor（工作区内）" },
+                args: { type: "array", items: { type: "string" }, description: "传给程序的命令行参数（argv[1..]）" },
+                stdin: { type: "string", description: "写入程序 stdin 的文本" },
+                timeoutMs: { type: "integer", description: "运行超时毫秒（100–30000，默认 5000）" },
+                warnings: { type: "boolean", description: "编译时带 --warnings" },
+                debug: { type: "boolean", description: "-g" },
+                noGc: { type: "boolean", description: "--no-gc" },
+                noIcf: { type: "boolean", description: "--no-icf" },
+                boundsCheck: { type: "boolean", description: "--bounds-check" },
+                heapSize: { type: "integer", description: "运行时堆字节数" },
+                stdlib: { type: "string", description: "自定义标准库目录" },
+            },
+            required: ["entry"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_format",
+        description: "用扩展内置格式化器格式化 Mortise 源码（缩进/空白/语句重排/可选折行与 case 对齐），返回格式化后的全文。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                text: { type: "string", description: "要格式化的源码文本" },
+                options: {
+                    type: "object",
+                    description: "格式化选项（同 LSP formatting.*）",
+                    properties: {
+                        tabSize: { type: "integer", description: "缩进宽度（默认 4）" },
+                        insertSpaces: { type: "boolean", description: "false 用 Tab（默认 true）" },
+                        lineWidth: { type: "integer", description: ">0 时按宽度折行（默认 0 = 不折）" },
+                        alignCaseValues: { type: "boolean", description: "switch case 值列右对齐（默认 false）" },
+                    },
+                    additionalProperties: false,
+                },
+            },
+            required: ["text"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_symbols",
+        description: "返回文件的声明级符号 JSON（--symbols-json）：函数/类/字段/方法等，含位置与 detail（LSP documentSymbol 同源）。",
+        inputSchema: {
+            type: "object",
+            properties: { path: { type: "string", description: "工作区内 .mortise/.mor" } },
+            required: ["path"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_deps",
+        description: "返回依赖 JSON（--deps-json）：输入文件、已加载库、自动并入的标准库源码，供构建集成使用。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                path: { type: "string", description: "工作区内 .mortise/.mor" },
+                stdlib: { type: "string", description: "自定义标准库目录" },
+            },
+            required: ["path"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_tokens",
+        description: "返回词法 token JSON（--tokens-json）：语法高亮/编辑器集成用；只做词法，不做语义分析。",
+        inputSchema: {
+            type: "object",
+            properties: { path: { type: "string", description: "工作区内 .mortise/.mor" } },
+            required: ["path"],
+            additionalProperties: false,
+        },
+    },
+];

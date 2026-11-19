@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+/*
+ * Mortise MCP 服务器（stdio 传输，零依赖）
+ *
+ * 协议：JSON-RPC 2.0，每行一条消息（MCP stdio transport 的 newline-delimited JSON）
+ * 能力：tools（mortise.* 工具）+ resources（仓库文档 / 标准库 API 与源码，只读）
+ *
+ * 启动：
+ *   node src/mcp/server.mjs [--root <工作区>] [--compiler <mortisec>] [--help] [--version]
+ * 或由 MCP 客户端在配置里拉起（见 README「MCP 服务器」一节）
+ *
+ * 约束：
+ *  - stdout 只写协议消息；日志写 stderr（MORTISE_MCP_DEBUG=1 时更详细）；
+ *  - 工具收到的路径必须在 --root 工作区内（防止越权读写）；
+ *  - 所有编译器调用都是 argv 直传，不经过 shell
+ */
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import readline from "node:readline";
+
+import { extensionRoot, resolveCompiler, resolveRoot } from "./compiler-bridge.mjs";
+import { TOOL_DEFS, ToolError, createHandlers } from "./tools.mjs";
+
+const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const DEFAULT_PROTOCOL = SUPPORTED_PROTOCOLS[0];
+const SERVER_NAME = "mortise-mcp";
+const DEBUG = process.env.MORTISE_MCP_DEBUG === "1";
+
+let extVersion = "0.2.0";
+try {
+    extVersion = JSON.parse(readFileSync(join(extensionRoot, "package.json"), "utf8")).version || extVersion;
+} catch { /* ignore */ }
+
+const SERVER_INFO = {
+    name: SERVER_NAME,
+    title: "Mortise（VS Code 扩展随附的 MCP 服务器）",
+    version: extVersion,
+};
+
+const INSTRUCTIONS =
+    "Mortise 语言工具链：可在工作区里检查/编译/运行 Mortise 程序、格式化源码、读取符号/依赖/词法 JSON，" +
+    "并读取仓库文档与标准库源码（resources）。路径参数都相对工作区根目录；" +
+    "mortise_run 的程序 stdin 与服务器协议通道隔离。";
+
+function log(...parts) {
+    if (DEBUG) process.stderr.write(`[mortise-mcp] ${parts.join(" ")}\n`);
+}
+
+/* ---------- CLI 参数 ---------- */
+
+function parseCli(argv) {
+    const out = { root: "", compiler: "", help: false, version: false };
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a === "--root") { out.root = argv[++i] ?? ""; continue; }
+        if (a.startsWith("--root=")) { out.root = a.slice("--root=".length); continue; }
+        if (a === "--compiler") { out.compiler = argv[++i] ?? ""; continue; }
+        if (a.startsWith("--compiler=")) { out.compiler = a.slice("--compiler=".length); continue; }
+        if (a === "--help" || a === "-h") { out.help = true; continue; }
+        if (a === "--version") { out.version = true; continue; }
+        throw new Error(`未知参数：${a}（支持 --root/--compiler/--help/--version）`);
+    }
+    return out;
+}
+
+function usage() {
+    return [
+        "usage: node src/mcp/server.mjs [--root <工作区>] [--compiler <mortisec>] [--help] [--version]",
+        "",
+        "MCP（Model Context Protocol）stdio 服务器：JSON-RPC 2.0，每行一条消息。",
+        "  --root      工具路径的边界（默认 $MORTISE_ROOT，其次当前目录）",
+        "  --compiler  mortisec 路径（默认 $MORTISE_COMPILER，其次 PATH、<root>/compiler/build）",
+        "  工具：mortise_version / check / build / run / format / symbols / deps / tokens",
+        "  资源：mortise://docs/*、mortise://intro、mortise://spec、mortise://stdlib/api、mortise://stdlib/source/*",
+        "调试：MORTISE_MCP_DEBUG=1 时把日志写到 stderr（stdout 永远只走协议）。",
+    ].join("\n");
+}
+
+/* ---------- 资源（只读） ---------- */
+
+function discoverResources(root) {
+    const map = new Map();
+    const add = (abs, uri, name, mimeType) => {
+        try {
+            if (!statSync(abs).isFile()) return;
+            map.set(uri, { abs, name, mimeType });
+        } catch { /* ignore */ }
+    };
+    const addDir = (dir, filter, uriOf, nameOf, mimeType) => {
+        let entries = [];
+        try { entries = readdirSync(dir).sort(); } catch { return; }
+        for (const f of entries) {
+            if (!filter(f)) continue;
+            add(join(dir, f), uriOf(f), nameOf(f), mimeType);
+        }
+    };
+
+    addDir(join(root, "docs"), (f) => f.endsWith(".md"),
+        (f) => `mortise://docs/${f.slice(0, -3)}`, (f) => `docs/${f}`, "text/markdown");
+    add(join(root, "mortise.md"), "mortise://intro", "项目简介（mortise.md）", "text/markdown");
+    add(join(root, "mortise-spec.md"), "mortise://spec", "语言规范（mortise-spec.md）", "text/markdown");
+    add(join(root, "stdlib", "README.md"), "mortise://stdlib/api", "标准库 API 总览", "text/markdown");
+    addDir(join(root, "stdlib", "mortise", "lang"), (f) => f.endsWith(".mortise"),
+        (f) => `mortise://stdlib/source/${f.slice(0, -8)}`, (f) => `标准库源码 ${f}`, "text/plain");
+    return map;
+}
+
+/* ---------- JSON-RPC over stdio ---------- */
+
+function main() {
+    let cli;
+    try {
+        cli = parseCli(process.argv.slice(2));
+    } catch (err) {
+        process.stderr.write(`mortise-mcp: ${err.message}\n`);
+        process.exit(2);
+    }
+    if (cli.help) { process.stdout.write(usage() + "\n"); return; }
+    if (cli.version) {
+        process.stdout.write(`${SERVER_NAME} ${extVersion}（协议 ${SUPPORTED_PROTOCOLS.join(" / ")}）\n`);
+        return;
+    }
+
+    let root;
+    try {
+        root = resolveRoot(cli.root);
+    } catch (err) {
+        process.stderr.write(`mortise-mcp: ${err.message}\n`);
+        process.exit(2);
+    }
+    let compiler = "";
+    try {
+        compiler = resolveCompiler(root, cli.compiler);
+    } catch (err) {
+        /* 编译器缺失不阻塞启动：initialize / tools/list / resources 仍可用，调用编译类工具时再报错 */
+        process.stderr.write(`mortise-mcp: 警告：${err.message}\n`);
+    }
+    const resources = discoverResources(root);
+    const handlers = createHandlers({ root, compiler });
+    log(`root=${root}`, `compiler=${compiler || "(未找到)"}`, `resources=${resources.size}`);
+
+    let clientProtocol = "";
+
+    const send = (obj) => {
+        try {
+            process.stdout.write(JSON.stringify(obj) + "\n");
+        } catch (err) {
+            log("write failed:", err?.message ?? err);
+        }
+    };
+    const sendResult = (id, result) => send({ jsonrpc: "2.0", id, result });
+    const sendError = (id, code, message, data) => {
+        const error = { code, message };
+        if (data !== undefined) error.data = data;
+        send({ jsonrpc: "2.0", id, error });
+    };
+
+    const negotiateProtocol = (requested) => {
+        const v = typeof requested === "string" ? requested : "";
+        return SUPPORTED_PROTOCOLS.includes(v) ? v : DEFAULT_PROTOCOL;
+    };
+
+    const handleRequest = async (id, method, params) => {
+        switch (method) {
+            case "initialize": {
+                clientProtocol = params?.protocolVersion ?? "";
+                return sendResult(id, {
+                    protocolVersion: negotiateProtocol(clientProtocol),
+                    capabilities: {
+                        tools: { listChanged: false },
+                        resources: { subscribe: false, listChanged: false },
+                        logging: {},
+                    },
+                    serverInfo: SERVER_INFO,
+                    instructions: INSTRUCTIONS,
+                });
+            }
+            case "ping":
+                return sendResult(id, {});
+            case "tools/list":
+                return sendResult(id, { tools: TOOL_DEFS });
+            case "tools/call": {
+                const name = params?.name;
+                if (typeof name !== "string" || !name) return sendError(id, -32602, "tools/call 缺少 name");
+                const handler = handlers[name];
+                if (!handler) return sendError(id, -32602, `未知工具：${name}`);
+                const args = params?.arguments ?? {};
+                if (args !== null && typeof args !== "object") return sendError(id, -32602, "arguments 必须是对象");
+                try {
+                    const result = await handler(args);
+                    const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
+                    return sendResult(id, { content: [{ type: "text", text }], isError: false });
+                } catch (err) {
+                    const msg = err instanceof ToolError ? err.message : `工具执行失败：${err?.message ?? err}`;
+                    log(`tool ${name} failed:`, msg);
+                    return sendResult(id, { content: [{ type: "text", text: `错误：${msg}` }], isError: true });
+                }
+            }
+            case "resources/list":
+                return sendResult(id, {
+                    resources: [...resources.entries()].map(([uri, r]) => ({
+                        uri, name: r.name, mimeType: r.mimeType,
+                    })),
+                });
+            case "resources/templates/list":
+                return sendResult(id, { resourceTemplates: [] });
+            case "resources/read": {
+                const uri = params?.uri;
+                if (typeof uri !== "string" || !uri) return sendError(id, -32602, "resources/read 缺少 uri");
+                const r = resources.get(uri);
+                if (!r) return sendError(id, -32002, `资源不存在：${uri}`);
+                try {
+                    return sendResult(id, {
+                        contents: [{ uri, mimeType: r.mimeType, text: readFileSync(r.abs, "utf8") }],
+                    });
+                } catch (err) {
+                    return sendError(id, -32603, `读取资源失败：${err?.message ?? err}`);
+                }
+            }
+            case "prompts/list":
+                return sendResult(id, { prompts: [] });
+            case "logging/setLevel":
+                return sendResult(id, {});
+            case "shutdown":
+                return sendResult(id, {});
+            default:
+                return sendError(id, -32601, `方法未实现：${method}`);
+        }
+    };
+
+    const handleNotification = (method, params) => {
+        if (method === "notifications/initialized") { log(`客户端已初始化（${clientProtocol || "未声明版本"}）`); return; }
+        if (method === "notifications/cancelled") return;
+        if (method === "exit") { process.exit(0); }
+        log(`忽略通知：${method}`, JSON.stringify(params ?? {}).slice(0, 200));
+    };
+
+    const handleLine = (line) => {
+        const text = line.trim();
+        if (!text) return;
+        let msg;
+        try {
+            msg = JSON.parse(text);
+        } catch {
+            return sendError(null, -32700, "JSON 解析失败");
+        }
+        if (!msg || typeof msg !== "object" || Array.isArray(msg)) return sendError(null, -32600, "无效的 JSON-RPC 消息");
+        if (msg.jsonrpc !== "2.0") return sendError(msg.id ?? null, -32600, "缺少 jsonrpc: 2.0");
+        if (typeof msg.method === "string") {
+            if (msg.id === undefined || msg.id === null) { handleNotification(msg.method, msg.params); return; }
+            Promise.resolve(handleRequest(msg.id, msg.method, msg.params)).catch((err) => {
+                log("请求处理异常:", err?.stack ?? err);
+                sendError(msg.id, -32603, `内部错误：${err?.message ?? err}`);
+            });
+            return;
+        }
+        /* 客户端不该给服务器回响应（本服务器不发起请求），忽略之 */
+        log("忽略响应消息");
+    };
+
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    rl.on("line", handleLine);
+    rl.on("close", () => { log("stdin 关闭，退出"); process.exit(0); });
+    process.stdin.on("error", (err) => log("stdin 错误:", err?.message ?? err));
+    /* 下游（客户端/管道）关闭时 EPIPE 不应把服务器打成崩溃：静默退出 */
+    process.stdout.on("error", (err) => {
+        if (err?.code === "EPIPE") process.exit(0);
+        process.stderr.write(`mortise-mcp: stdout 错误：${err?.message ?? err}\n`);
+        process.exit(1);
+    });
+    process.on("SIGINT", () => process.exit(0));
+    process.on("SIGTERM", () => process.exit(0));
+    process.on("uncaughtException", (err) => {
+        process.stderr.write(`mortise-mcp: 未捕获异常：${err?.stack ?? err}\n`);
+        process.exit(1);
+    });
+    log("服务器已启动，等待客户端消息");
+    return rl;
+}
+
+main();

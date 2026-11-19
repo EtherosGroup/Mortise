@@ -149,6 +149,78 @@ language-servers = ["mortise-lsp"]
 node tools/check-lsp.mjs
 ```
 
+## MCP 服务器
+
+除 LSP 外，本扩展还随附一个**零依赖 MCP（Model Context Protocol）服务器** `src/mcp/server.mjs`：
+用 stdio + JSON-RPC 2.0（每行一条消息）把 Mortise 工具链暴露给 AI 客户端，让模型能直接
+检查 / 编译 / 运行程序、格式化源码、读取符号与文档。
+
+### 启动
+
+```bash
+# 直接在终端里跑（会等 MCP 客户端发消息；--help 看用法）
+node src/mcp/server.mjs --root <仓库根目录> --compiler <仓库>/compiler/build/mortisec
+```
+
+`--root` 是工具路径的安全边界（默认 `$MORTISE_ROOT`，其次当前目录）；`--compiler` 默认按
+`$MORTISE_COMPILER` → `PATH` → `<root>/compiler/build/mortisec` 查找。找不到编译器时服务器仍能启动
+（`initialize` / `tools/list` / `resources` 可用），调用编译类工具时返回可操作的错误提示。
+
+MCP 服务器**随 VSIX 一起分发**（payload 17 个文件，含 `src/mcp/*.mjs`）：安装扩展后也可直接用
+扩展目录里的入口 `~/.vscode/extensions/mortise.mortise-language-<版本>/src/mcp/server.mjs`
+（`--compiler` 仍指向本机的 `mortisec`）。
+
+MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
+
+```json
+{
+  "mcpServers": {
+    "mortise": {
+      "command": "node",
+      "args": [
+        "/path/to/mortise/vscode-mortise/src/mcp/server.mjs",
+        "--root", "/path/to/mortise",
+        "--compiler", "/path/to/mortise/compiler/build/mortisec"
+      ]
+    }
+  }
+}
+```
+
+### 工具
+
+| 工具 | 说明 | 主要参数 |
+| --- | --- | --- |
+| `mortise_version` | 编译器版本 / 路径 / 工作区根 / 运行环境 | — |
+| `mortise_check` | 语义类型检查，返回 JSON 诊断 | `path` 或 `text`、`warnings`（默认 true）、`stdlib` |
+| `mortise_build` | 编译成 Linux x86_64 ELF | `entry`、`out`（工作区内）、`debug` / `noGc` / `noIcf` / `boundsCheck` / `heapSize` |
+| `mortise_run` | 编译到临时 ELF 后执行，返回退出码/stdout/stderr | `entry`、`args`、`stdin`、`timeoutMs`（默认 5000，上限 30000） |
+| `mortise_format` | 用扩展内置格式化器格式化源码（同 LSP） | `text`、`options.{tabSize,insertSpaces,lineWidth,alignCaseValues}` |
+| `mortise_symbols` | 声明级符号 JSON（`--symbols-json`） | `path` |
+| `mortise_deps` | 依赖 JSON（`--deps-json`） | `path`、`stdlib` |
+| `mortise_tokens` | 词法 token JSON（`--tokens-json`） | `path` |
+
+### 资源（只读）
+
+`resources/list` 暴露仓库文档与标准库：`mortise://docs/*`（`docs/` 全部 Markdown）、`mortise://intro`、
+`mortise://spec`、`mortise://stdlib/api`（标准库 API 总览）、`mortise://stdlib/source/<库名>`（27 个库源码）。
+
+### 安全与限制
+
+- **路径边界**：所有文件参数都必须是 `--root` 工作区内路径，越界直接拒绝（`/etc/passwd` 这类会被拒）。
+- **不经过 shell**：编译器调用一律 argv 直传；参数只来自白名单化的布尔/数值/路径选项。
+- **协议通道隔离**：stdout 只写 JSON-RPC；日志走 stderr（`MORTISE_MCP_DEBUG=1` 打开详细日志）；
+  `mortise_run` 的程序 stdin 与服务端协议 stdin 隔离，不会污染协议流。
+- **平台**：编译产物是 Linux x86_64 ELF（与编译器 `--elf` 一致）；MCP 服务器本身是纯 Node，可在任意平台跑。
+- **超时/输出上限**：编译 15 s、运行默认 5 s（可调到 30 s）；输出截断上限 256 KiB（stdout）/ 64 KiB（stderr）。
+
+### 自检
+
+```bash
+cd vscode-mortise
+node tools/check-mcp.mjs    # 真实拉起服务器，跑完 initialize → tools/resources → 退出共 10 组检查
+```
+
 ## 设置
 
 | 设置 | 默认 | 说明 |
@@ -227,15 +299,16 @@ npx @vscode/vsce package
 
 ```
 cd vscode-mortise
-npm run check           # grammar + extension 两套纯 Node 自检
+npm run check           # grammar + extension + LSP 文档/端到端 + MCP 端到端（全纯 Node）
 npm run check:corpus    # 同上，再加编译器真实用例当语料
+npm run check:mcp       # 只跑 MCP 服务器端到端自检
 npm run check:engine    # 用 VS Code 自带 textmate + oniguruma 真跑 grammar（可加 -- --corpus）
 npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/build-vsix.py --dry-run）
 ```
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写） |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**LSP 端到端 81 项**与 **MCP 端到端 10 组**（tools/resources/安全/超时/退出） |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |

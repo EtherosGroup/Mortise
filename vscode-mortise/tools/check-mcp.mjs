@@ -1,0 +1,300 @@
+#!/usr/bin/env node
+/*
+ * MCP 服务器端到端自检（零依赖）
+ *
+ * 起一个真实的 `node src/mcp/server.mjs`（stdio JSON-RPC），逐项验证：
+ *   1 initialize / 协议版本 / serverInfo / capabilities
+ *   2 tools/list：8 个工具、描述与 inputSchema 完整
+ *   3 mortise_version / mortise_check（text 合法、text 非法、文件）
+ *   4 mortise_format（未格式化 → 缩进/运算符空格）
+ *   5 mortise_symbols / mortise_deps / mortise_tokens JSON 形状
+ *   6 mortise_build（产物存在且非空）
+ *   7 mortise_run（stdout / 参数 / exit 3 / stdin / 超时）
+ *   8 resources/list 与 resources/read；未知资源错误码
+ *   9 安全边界（工作区外路径被拒）、未知方法/未知工具错误码、出错后 ping 仍可用
+ *  10 stdin 关闭后服务器以 0 退出
+ *
+ * 用法：cd vscode-mortise && node tools/check-mcp.mjs
+ * 编译器不存在时打印 SKIP 并退出 0（与 check-extension 的集成测试同规则）
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const extensionRoot = resolve(here, "..");
+const repoRoot = resolve(extensionRoot, "..");
+const serverPath = join(extensionRoot, "src", "mcp", "server.mjs");
+const compiler =
+    (process.env.MORTISE_COMPILER || "").trim() ||
+    join(repoRoot, "compiler", "build", "mortisec");
+
+const notes = [];
+const problems = [];
+const fail = (m) => problems.push(m);
+const sectionDone = (before, message) => { if (problems.length === before) notes.push(message); };
+
+if (!existsSync(compiler)) {
+    console.log(`SKIP(mcp): 未找到编译器 ${compiler}（先在 compiler/ 下 make）`);
+    process.exit(0);
+}
+
+class RpcError extends Error {
+    constructor(code, message) { super(message); this.code = code; }
+}
+
+function startServer() {
+    const child = spawn(process.execPath, [serverPath, "--root", repoRoot, "--compiler", compiler], {
+        cwd: repoRoot,
+        stdio: ["pipe", "pipe", "pipe"],
+    });
+    let buf = "";
+    let stderr = "";
+    const pending = new Map();
+    let nextId = 1;
+    let closed = false;
+
+    const onLine = (line) => {
+        if (!line.trim()) return;
+        let msg;
+        try { msg = JSON.parse(line); } catch { return; }
+        if (msg.id === undefined || msg.id === null) return;   /* 服务器不主动发通知，忽略 */
+        const p = pending.get(msg.id);
+        if (!p) return;
+        pending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.error) p.reject(new RpcError(msg.error.code, msg.error.message));
+        else p.resolve(msg.result);
+    };
+    child.stdout.on("data", (d) => {
+        buf += d.toString("utf8");
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+            onLine(buf.slice(0, i));
+            buf = buf.slice(i + 1);
+        }
+    });
+    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.on("exit", () => { closed = true; for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error("服务器已退出")); } });
+
+    const request = (method, params, timeoutMs = 30000) => new Promise((res, rej) => {
+        const id = nextId++;
+        const timer = setTimeout(() => {
+            pending.delete(id);
+            rej(new Error(`请求超时：${method}`));
+        }, timeoutMs);
+        pending.set(id, { resolve: res, reject: rej, timer });
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+    const notify = (method, params) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+    const close = async () => {
+        if (closed) return 0;
+        child.stdin.end();
+        return await new Promise((res) => {
+            if (closed) return res(child.exitCode ?? 0);
+            child.once("exit", (code) => res(code ?? 0));
+            setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } res(-1); }, 5000);
+        });
+    };
+    return { request, notify, close, stderr: () => stderr };
+}
+
+/* 工具返回：content[0].text 是 JSON（结构化工具）或纯文本；返回 {isError, text, json} */
+async function callTool(client, name, args = {}) {
+    const result = await client.request("tools/call", { name, arguments: args });
+    const text = result?.content?.[0]?.text ?? "";
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* 纯文本工具 */ }
+    return { isError: result?.isError === true, text, json };
+}
+
+const work = mkdtempSync(join(repoRoot, "compiler", "build", "mcp-test-"));
+const file = (name, text) => {
+    const p = join(work, name);
+    writeFileSync(p, text, "utf8");
+    return p;
+};
+const okFile = file("ok.mortise", "package app;\ns32 main() { return 0; }\n");
+const badFile = file("bad.mortise", "package app;\ns32 main() { return nope + 1; }\n");
+const echoFile = file("echo.mortise", 'package app;\nimport mortise.lang.io::*;\ns32 main() { println("hi"); return 0; }\n');
+const argvFile = file("argv.mortise", [
+    "package app;",
+    "import mortise.lang.io::*;",
+    "import mortise.lang.os::*;",
+    "s32 main(char** args) { println(argCopy(args, 1)); return 3; }",
+    "",
+].join("\n"));
+const stdinFile = file("stdin.mortise", [
+    "package app;",
+    "import mortise.lang.io::*;",
+    "s32 main() { char[] t = readToken(); println(t); return 0; }",
+    "",
+].join("\n"));
+const spinFile = file("spin.mortise", "package app;\ns32 main() { while (true) { } return 0; }\n");
+
+let client = null;
+try {
+    client = startServer();
+
+    /* 1 初始化 */
+    let before = problems.length;
+    const init = await client.request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "check-mcp", version: "1" },
+    });
+    if (!["2025-06-18", "2025-03-26", "2024-11-05"].includes(init?.protocolVersion))
+        fail(`initialize 协议版本异常：${init?.protocolVersion}`);
+    if (init?.serverInfo?.name !== "mortise-mcp") fail(`serverInfo.name 不是 mortise-mcp：${JSON.stringify(init?.serverInfo)}`);
+    if (typeof init?.serverInfo?.version !== "string" || !init.serverInfo.version) fail("serverInfo.version 缺失");
+    if (!init?.capabilities?.tools || !init?.capabilities?.resources) fail("capabilities 缺 tools/resources");
+    if (typeof init?.instructions !== "string" || !init.instructions) fail("initialize 缺 instructions");
+    client.notify("notifications/initialized");
+    sectionDone(before, `initialize OK（protocolVersion=${init?.protocolVersion}，serverInfo.name=mortise-mcp）`);
+
+    /* 2 tools/list */
+    before = problems.length;
+    const list = await client.request("tools/list");
+    const tools = Array.isArray(list?.tools) ? list.tools : [];
+    const expected = [
+        "mortise_version", "mortise_check", "mortise_build", "mortise_run",
+        "mortise_format", "mortise_symbols", "mortise_deps", "mortise_tokens",
+    ];
+    const names = tools.map((t) => t.name);
+    for (const n of expected) if (!names.includes(n)) fail(`tools/list 缺工具：${n}`);
+    if (tools.length !== expected.length) fail(`tools/list 数量 ${tools.length}（期望 ${expected.length}）`);
+    for (const t of tools) {
+        if (typeof t.description !== "string" || t.description.length < 10) fail(`工具 ${t.name} 的 description 太短`);
+        if (!t.inputSchema || t.inputSchema.type !== "object" || typeof t.inputSchema.properties !== "object")
+            fail(`工具 ${t.name} 的 inputSchema 形状不对`);
+    }
+    const runTool = tools.find((t) => t.name === "mortise_run");
+    if (!Array.isArray(runTool?.inputSchema?.required) || !runTool.inputSchema.required.includes("entry"))
+        fail("mortise_run 的 inputSchema 缺 required: [entry]");
+    sectionDone(before, `tools/list OK（${tools.length} 个工具，描述与 inputSchema 完整）`);
+
+    /* 3 version / check */
+    before = problems.length;
+    const ver = await callTool(client, "mortise_version");
+    if (ver.isError || ver.json?.ok !== true) fail(`mortise_version 失败：${ver.text.slice(0, 200)}`);
+    if (!String(ver.json?.output ?? "").includes("mortise compiler")) fail(`version 输出不含 'mortise compiler'：${ver.json?.output}`);
+    if (ver.json?.compiler !== compiler) fail(`version 返回的编译器路径不符：${ver.json?.compiler}`);
+    const okCheck = await callTool(client, "mortise_check", { text: readFileSync(okFile, "utf8") });
+    if (okCheck.isError || okCheck.json?.ok !== true) fail(`合法片段检查应通过：${okCheck.text.slice(0, 300)}`);
+    if (okCheck.json?.diagnosticCount !== 0) fail(`合法片段诊断数应为 0：${okCheck.json?.diagnosticCount}`);
+    const badCheck = await callTool(client, "mortise_check", { text: readFileSync(badFile, "utf8") });
+    if (badCheck.isError || badCheck.json?.ok !== false) fail(`非法片段应报错：${badCheck.text.slice(0, 300)}`);
+    const diags = Array.isArray(badCheck.json?.diagnostics) ? badCheck.json.diagnostics : [];
+    if (!diags.some((d) => String(d.message).includes("undefined identifier")))
+        fail(`非法片段诊断缺 undefined identifier：${JSON.stringify(diags).slice(0, 200)}`);
+    const fileCheck = await callTool(client, "mortise_check", { path: badFile });
+    if (fileCheck.isError || fileCheck.json?.ok !== false || !fileCheck.json?.diagnosticCount) fail("按 path 检查坏文件应报 1 条以上诊断");
+    sectionDone(before, "mortise_version / mortise_check OK（text 合法/非法/文件路径、诊断内容）");
+
+    /* 4 format */
+    before = problems.length;
+    const messy = "package app;\ns32 main() {\ns32 x=1;\nif(x>0){\nreturn x;\n}\nreturn 0;\n}\n";
+    const fmt = await callTool(client, "mortise_format", { text: messy });
+    if (fmt.isError || fmt.json?.ok !== true || fmt.json?.changed !== true) fail(`格式化成败/变更标记不对：${fmt.text.slice(0, 200)}`);
+    const formatted = String(fmt.json?.text ?? "");
+    if (!formatted.includes("    s32 x = 1;")) fail(`格式化未缩进/加空格：\n${formatted}`);
+    if (!formatted.includes("    if (x > 0) {")) fail(`if 行格式化不符：\n${formatted}`);
+    if (!formatted.includes("        return x;")) fail(`嵌套缩进不符：\n${formatted}`);
+    const fmtSame = await callTool(client, "mortise_format", { text: formatted });
+    if (fmtSame.json?.changed !== false) fail("已格式化文本再次格式化仍报 changed=true（不幂等）");
+    sectionDone(before, "mortise_format OK（缩进/运算符空格/幂等）");
+
+    /* 5 symbols / deps / tokens */
+    before = problems.length;
+    const sym = await callTool(client, "mortise_symbols", { path: okFile });
+    if (sym.isError || sym.json?.format !== "mortise-symbols/1") fail(`symbols 格式不符：${sym.text.slice(0, 200)}`);
+    if (!Array.isArray(sym.json?.symbols) || !sym.json.symbols.some((s) => s.name === "main")) fail("symbols 缺 main 符号");
+    const deps = await callTool(client, "mortise_deps", { path: okFile });
+    if (deps.isError || deps.json?.format !== "mortise-deps/1") fail(`deps 格式不符：${deps.text.slice(0, 200)}`);
+    const toks = await callTool(client, "mortise_tokens", { path: okFile });
+    if (toks.isError || toks.json?.format !== "mortise-tokens/1") fail(`tokens 格式不符：${toks.text.slice(0, 200)}`);
+    if (!Array.isArray(toks.json?.tokens) || toks.json.tokens.length < 3) fail("tokens 为空或过少");
+    sectionDone(before, "mortise_symbols / mortise_deps / mortise_tokens OK（JSON 形状与内容）");
+
+    /* 6 build */
+    before = problems.length;
+    const outElf = join(work, "out.elf");
+    const build = await callTool(client, "mortise_build", { entry: echoFile, out: outElf });
+    if (build.isError || build.json?.ok !== true) fail(`构建失败：${build.text.slice(0, 300)}`);
+    if (build.json?.outputPath !== outElf) fail(`构建输出路径不符：${build.json?.outputPath}`);
+    if (!existsSync(outElf) || statSync(outElf).size <= 0) fail("构建产物不存在或为空");
+    sectionDone(before, `mortise_build OK（产物 ${build.json?.sizeBytes} 字节）`);
+
+    /* 7 run */
+    before = problems.length;
+    const runEcho = await callTool(client, "mortise_run", { entry: echoFile });
+    if (runEcho.isError || runEcho.json?.ok !== true) fail(`运行 echo 失败：${runEcho.text.slice(0, 300)}`);
+    if (runEcho.json?.stdout !== "hi\n") fail(`echo stdout 不符：${JSON.stringify(runEcho.json?.stdout)}`);
+    if (runEcho.json?.exitCode !== 0) fail(`echo exit 不符：${runEcho.json?.exitCode}`);
+    const runArgv = await callTool(client, "mortise_run", { entry: argvFile, args: ["foo"] });
+    if (runArgv.json?.exitCode !== 3) fail(`argv 程序 exit 不符：${runArgv.json?.exitCode}`);
+    if (runArgv.json?.stdout !== "foo\n") fail(`argv 程序 stdout 不符：${JSON.stringify(runArgv.json?.stdout)}`);
+    if (runArgv.json?.ok !== false) fail("非 0 退出时 ok 应为 false");
+    const runStdin = await callTool(client, "mortise_run", { entry: stdinFile, stdin: "hello\n" });
+    if (runStdin.json?.stdout !== "hello\n") fail(`stdin 程序 stdout 不符：${JSON.stringify(runStdin.json?.stdout)}`);
+    if (runStdin.json?.ok !== true) fail(`stdin 程序应成功：${runStdin.text.slice(0, 200)}`);
+    const runSpin = await callTool(client, "mortise_run", { entry: spinFile, timeoutMs: 300 });
+    if (runSpin.json?.timedOut !== true) fail(`超时程序未标记 timedOut：${runSpin.text.slice(0, 200)}`);
+    sectionDone(before, "mortise_run OK（stdout / argv / exit 3 / stdin / 300ms 超时）");
+
+    /* 8 resources */
+    before = problems.length;
+    const rl = await client.request("resources/list");
+    const resList = Array.isArray(rl?.resources) ? rl.resources : [];
+    if (resList.length < 10) fail(`resources/list 过少：${resList.length}`);
+    for (const r of resList) {
+        if (typeof r.uri !== "string" || typeof r.name !== "string" || typeof r.mimeType !== "string")
+            fail(`资源条目字段不完整：${JSON.stringify(r)}`);
+    }
+    const spec = await client.request("resources/read", { uri: "mortise://spec" });
+    const specText = spec?.contents?.[0]?.text ?? "";
+    if (specText.length < 1000) fail(`mortise://spec 内容过短：${specText.length}`);
+    const stdlibApi = await client.request("resources/read", { uri: "mortise://stdlib/api" });
+    if ((stdlibApi?.contents?.[0]?.text ?? "").length < 100) fail("mortise://stdlib/api 内容过短");
+    let rpcErr = null;
+    try { await client.request("resources/read", { uri: "mortise://nope" }); } catch (e) { rpcErr = e; }
+    if (rpcErr?.code !== -32002) fail(`未知资源错误码应为 -32002，实得 ${rpcErr?.code}`);
+    sectionDone(before, `resources OK（${resList.length} 个资源，spec/stdlib/api 可读，未知资源 -32002）`);
+
+    /* 9 安全 / 错误处理 / 存活 */
+    before = problems.length;
+    const outside = await callTool(client, "mortise_check", { path: "/etc/passwd" });
+    if (outside.isError !== true || !String(outside.text).includes("工作区根目录内"))
+        fail(`工作区外路径未被拒：${outside.text.slice(0, 200)}`);
+    let unknownMethod = null;
+    try { await client.request("nope/nothing"); } catch (e) { unknownMethod = e; }
+    if (unknownMethod?.code !== -32601) fail(`未知方法错误码应为 -32601，实得 ${unknownMethod?.code}`);
+    let unknownTool = null;
+    try { await client.request("tools/call", { name: "nope_tool", arguments: {} }); } catch (e) { unknownTool = e; }
+    if (unknownTool?.code !== -32602) fail(`未知工具错误码应为 -32602，实得 ${unknownTool?.code}`);
+    const ping = await client.request("ping");
+    if (ping === undefined || ping === null) fail("错误请求之后 ping 无响应");
+    sectionDone(before, "安全与错误处理 OK（越界路径拒绝、-32601/-32602、出错后 ping 可用）");
+
+    /* 10 退出 */
+    before = problems.length;
+    const code = await client.close();
+    if (code !== 0) fail(`stdin 关闭后退出码 ${code}（期望 0）`);
+    sectionDone(before, "退出 OK（stdin EOF → exit 0）");
+} catch (err) {
+    fail(`异常：${err instanceof RpcError ? `[${err.code}] ${err.message}` : (err?.stack ?? err)}`);
+} finally {
+    try { if (client) await client.close(); } catch { /* ignore */ }
+    try { rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+if (problems.length) {
+    const err = client?.stderr?.() ?? "";
+    if (err.trim()) notes.push(`server stderr：${err.trim().split("\n").slice(-20).join("\n")}`);
+}
+const passed = problems.length === 0;
+console.log(`MCP 端到端：${passed ? "PASS" : "FAIL"}`);
+for (const n of notes) console.log(`  · ${n}`);
+for (const p of problems) console.log(`  ✗ ${p}`);
+process.exit(passed ? 0 : 1);

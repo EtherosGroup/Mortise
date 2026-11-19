@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """打包 VSIX —— 只用标准库 zipfile，不需要 vsce 与网络
 
-payload 从 package.json 推导：main、语言配置、grammar、snippets、src/ 下全部 .js，
+payload 从 package.json 推导：main、语言配置、grammar、snippets、src/ 下全部 .js 与 .mjs，
 外加 package.json 与 README.md。缺文件直接报错，不产出半成品
+（起包含 src/mcp/*.mjs：MCP 服务器随扩展一起分发，用户可在扩展目录直接 node 启动。）
 
 用法：
   python3 vscode-mortise/tools/build-vsix.py                  # 产物 dist/<name>-<version>.vsix
@@ -73,7 +74,7 @@ if not os.path.isdir(src_dir):
     fail("缺少目录 src/")
 for base, _dirs, files in os.walk(src_dir):
     for file_name in sorted(files):
-        if file_name.endswith(".js"):
+        if file_name.endswith(".js") or file_name.endswith(".mjs"):
             payload.append(
                 posixpath.normpath(
                     os.path.relpath(os.path.join(base, file_name), root).replace(os.sep, "/")
