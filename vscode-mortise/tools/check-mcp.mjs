@@ -120,6 +120,39 @@ async function callTool(client, name, args = {}) {
     return { isError: result?.isError === true, text, json, structured: result?.structuredContent ?? null };
 }
 
+/* outputSchema 的最小校验器（type/required/properties/items/enum/type 数组） */
+function jsType(v) { return v === null ? "null" : (Array.isArray(v) ? "array" : typeof v); }
+function typeMatches(v, t) {
+    switch (t) {
+        case "object": return v !== null && typeof v === "object" && !Array.isArray(v);
+        case "array": return Array.isArray(v);
+        case "integer": return Number.isInteger(v);
+        case "number": return typeof v === "number";
+        case "string": return typeof v === "string";
+        case "boolean": return typeof v === "boolean";
+        case "null": return v === null;
+        default: return true;
+    }
+}
+function validateSchema(value, schema, path, errors) {
+    if (!schema || typeof schema !== "object") return;
+    const types = Array.isArray(schema.type) ? schema.type : (schema.type ? [schema.type] : []);
+    if (types.length && !types.some((t) => typeMatches(value, t))) {
+        errors.push(`${path}: 类型应为 ${types.join("|")}，实为 ${jsType(value)}`);
+        return;
+    }
+    if (types.includes("object") && value && typeof value === "object" && !Array.isArray(value)) {
+        for (const req of schema.required ?? []) if (!(req in value)) errors.push(`${path}.${req}: 缺必填字段`);
+        for (const [k, sub] of Object.entries(schema.properties ?? {})) {
+            if (k in value) validateSchema(value[k], sub, `${path}.${k}`, errors);
+        }
+    }
+    if (types.includes("array") && Array.isArray(value) && schema.items) {
+        value.slice(0, 3).forEach((v, i) => validateSchema(v, schema.items, `${path}[${i}]`, errors));
+    }
+    if (Array.isArray(schema.enum) && !schema.enum.includes(value)) errors.push(`${path}: 值不在 enum 内`);
+}
+
 const work = mkdtempSync(join(repoRoot, "compiler", "build", "mcp-test-"));
 const file = (name, text) => {
     const p = join(work, name);
@@ -185,7 +218,10 @@ try {
         const a = t.annotations;
         if (!a || typeof a.title !== "string" || typeof a.readOnlyHint !== "boolean")
             fail(`工具 ${t.name} 缺 annotations/title/readOnlyHint`);
+        if (!t.outputSchema || t.outputSchema.type !== "object")
+            fail(`工具 ${t.name} 缺 outputSchema（type: object）`);
     }
+    const schemas = new Map(tools.filter((t) => t.outputSchema).map((t) => [t.name, t.outputSchema]));
     const readonly = tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name);
     if (readonly.length !== 8) fail(`只读工具数应为 8，实得 ${readonly.length}：${readonly.join(",")}`);
     const runTool = tools.find((t) => t.name === "mortise_run");
@@ -298,6 +334,34 @@ try {
     const runSpin = await callTool(client, "mortise_run", { entry: spinFile, timeoutMs: 300 });
     if (runSpin.json?.timedOut !== true) fail(`超时程序未标记 timedOut：${runSpin.text.slice(0, 200)}`);
     sectionDone(before, "mortise_run OK（stdout / argv / exit 3 / stdin / 300ms 超时）");
+
+    /* 7b outputSchema 校验（结构化输出契约） */
+    before = problems.length;
+    {
+        const schemaCalls = [
+            ["mortise_version", {}],
+            ["mortise_check", { text: readFileSync(okFile, "utf8") }],
+            ["mortise_format", { text: "package app;\ns32 main() {\ns32 x=1;\nreturn x;\n}\n" }],
+            ["mortise_symbols", { path: okFile }],
+            ["mortise_deps", { path: okFile }],
+            ["mortise_refs", { path: refsFile }],
+            ["mortise_workspace_symbols", { query: "Holder", limit: 5 }],
+            ["mortise_build", { entry: echoFile, out: join(work, "schema.elf") }],
+            ["mortise_run", { entry: echoFile }],
+            ["mortise_tokens", { path: okFile }],
+        ];
+        for (const [name, args] of schemaCalls) {
+            const res = await callTool(client, name, args);
+            const schema = schemas.get(name);
+            if (!schema) { fail(`工具 ${name} 无 outputSchema 可校验`); continue; }
+            if (res.isError) { fail(`${name} 调用失败，无法校验 outputSchema：${res.text.slice(0, 160)}`); continue; }
+            if (!res.structured || typeof res.structured !== "object") { fail(`${name} 缺 structuredContent`); continue; }
+            const errors = [];
+            validateSchema(res.structured, schema, name, errors);
+            if (errors.length) fail(`${name} 的 structuredContent 不符合 outputSchema：${errors.slice(0, 3).join("；")}`);
+        }
+    }
+    sectionDone(before, `outputSchema 校验 OK（${schemas.size} 个工具，10 次调用）`);
 
     /* 8 resources */
     before = problems.length;

@@ -485,3 +485,41 @@ const TOOL_ANNOTATIONS = {
 for (const def of TOOL_DEFS) {
     if (TOOL_ANNOTATIONS[def.name]) def.annotations = TOOL_ANNOTATIONS[def.name];
 }
+
+/* MCP outputSchema（2025-06-18）：结构化输出契约；客户端可据此校验 structuredContent
+ * 只描述稳定的顶层形状（数组元素不逐字段约束，避免与编译器 JSON 版本强耦合） */
+const sStr = { type: "string" };
+const sInt = { type: "integer" };
+const sBool = { type: "boolean" };
+const sArr = (item) => ({ type: "array", items: item ?? {} });
+const sObj = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: true });
+const nullableString = { type: ["string", "null"] };
+const TOOL_OUTPUT_SCHEMAS = {
+    "mortise_version": sObj({
+        ok: sBool, compiler: sStr, root: sStr, output: sStr, node: sStr, platform: sStr,
+    }, ["ok", "compiler", "root", "output"]),
+    "mortise_check": sObj({
+        ok: sBool, exitCode: sInt, diagnosticCount: sInt, diagnostics: sArr(),
+        warningsAsErrors: sBool, stderr: sStr, stderrTruncated: sBool, durationMs: sInt,
+    }, ["ok", "exitCode", "diagnostics", "diagnosticCount"]),
+    "mortise_build": sObj({
+        ok: sBool, exitCode: sInt, outputPath: nullableString, sizeBytes: sInt,
+        stdout: sStr, stderr: sStr, durationMs: sInt,
+    }, ["ok", "exitCode", "outputPath", "sizeBytes"]),
+    "mortise_run": sObj({
+        ok: sBool, phase: sStr, exitCode: sInt, signal: nullableString, timedOut: sBool,
+        stdout: sStr, stdoutTruncated: sBool, stderr: sStr, stderrTruncated: sBool, durationMs: sInt,
+    }, ["ok"]),
+    "mortise_format": sObj({
+        ok: sBool, changed: sBool, text: sStr,
+        options: sObj({ tabSize: sInt, insertSpaces: sBool, lineWidth: sInt, alignCaseValues: sBool }),
+    }, ["ok", "changed", "text", "options"]),
+    "mortise_symbols": sObj({ format: sStr, files: sArr(str), symbols: sArr() }, ["format", "symbols"]),
+    "mortise_deps": sObj({ format: sStr, files: sArr(str) }, ["format"]),
+    "mortise_refs": sObj({ format: sStr, files: sArr(str), refs: sArr(), calls: sArr() }, ["format"]),
+    "mortise_workspace_symbols": sObj({ count: sInt, truncated: sBool, symbols: sArr() }, ["count", "truncated", "symbols"]),
+    "mortise_tokens": sObj({ format: sStr, files: sArr(str), tokens: sArr() }, ["format", "tokens"]),
+};
+for (const def of TOOL_DEFS) {
+    if (TOOL_OUTPUT_SCHEMAS[def.name]) def.outputSchema = TOOL_OUTPUT_SCHEMAS[def.name];
+}
