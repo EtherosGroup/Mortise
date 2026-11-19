@@ -117,7 +117,7 @@ async function callTool(client, name, args = {}) {
     const text = result?.content?.[0]?.text ?? "";
     let json = null;
     try { json = JSON.parse(text); } catch { /* 纯文本工具 */ }
-    return { isError: result?.isError === true, text, json };
+    return { isError: result?.isError === true, text, json, structured: result?.structuredContent ?? null };
 }
 
 const work = mkdtempSync(join(repoRoot, "compiler", "build", "mcp-test-"));
@@ -170,7 +170,8 @@ try {
     const tools = Array.isArray(list?.tools) ? list.tools : [];
     const expected = [
         "mortise_version", "mortise_check", "mortise_build", "mortise_run",
-        "mortise_format", "mortise_symbols", "mortise_deps", "mortise_refs", "mortise_tokens",
+        "mortise_format", "mortise_symbols", "mortise_deps", "mortise_refs",
+        "mortise_workspace_symbols", "mortise_tokens",
     ];
     const names = tools.map((t) => t.name);
     for (const n of expected) if (!names.includes(n)) fail(`tools/list 缺工具：${n}`);
@@ -180,10 +181,17 @@ try {
         if (!t.inputSchema || t.inputSchema.type !== "object" || typeof t.inputSchema.properties !== "object")
             fail(`工具 ${t.name} 的 inputSchema 形状不对`);
     }
+    for (const t of tools) {
+        const a = t.annotations;
+        if (!a || typeof a.title !== "string" || typeof a.readOnlyHint !== "boolean")
+            fail(`工具 ${t.name} 缺 annotations/title/readOnlyHint`);
+    }
+    const readonly = tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name);
+    if (readonly.length !== 8) fail(`只读工具数应为 8，实得 ${readonly.length}：${readonly.join(",")}`);
     const runTool = tools.find((t) => t.name === "mortise_run");
     if (!Array.isArray(runTool?.inputSchema?.required) || !runTool.inputSchema.required.includes("entry"))
         fail("mortise_run 的 inputSchema 缺 required: [entry]");
-    sectionDone(before, `tools/list OK（${tools.length} 个工具，描述与 inputSchema 完整）`);
+    sectionDone(before, `tools/list OK（${tools.length} 个工具，描述与 inputSchema 完整，annotations 齐全（8 个只读））`);
 
     /* 3 version / check */
     before = problems.length;
@@ -191,9 +199,11 @@ try {
     if (ver.isError || ver.json?.ok !== true) fail(`mortise_version 失败：${ver.text.slice(0, 200)}`);
     if (!String(ver.json?.output ?? "").includes("mortise compiler")) fail(`version 输出不含 'mortise compiler'：${ver.json?.output}`);
     if (ver.json?.compiler !== compiler) fail(`version 返回的编译器路径不符：${ver.json?.compiler}`);
+    if (ver.structured?.compiler !== compiler) fail("version 缺 structuredContent（或与文本不等价）");
     const okCheck = await callTool(client, "mortise_check", { text: readFileSync(okFile, "utf8") });
     if (okCheck.isError || okCheck.json?.ok !== true) fail(`合法片段检查应通过：${okCheck.text.slice(0, 300)}`);
     if (okCheck.json?.diagnosticCount !== 0) fail(`合法片段诊断数应为 0：${okCheck.json?.diagnosticCount}`);
+    if (okCheck.structured?.ok !== true) fail("mortise_check 缺 structuredContent（ok）");
     const badCheck = await callTool(client, "mortise_check", { text: readFileSync(badFile, "utf8") });
     if (badCheck.isError || badCheck.json?.ok !== false) fail(`非法片段应报错：${badCheck.text.slice(0, 300)}`);
     const diags = Array.isArray(badCheck.json?.diagnostics) ? badCheck.json.diagnostics : [];
@@ -221,6 +231,7 @@ try {
     const sym = await callTool(client, "mortise_symbols", { path: okFile });
     if (sym.isError || sym.json?.format !== "mortise-symbols/1") fail(`symbols 格式不符：${sym.text.slice(0, 200)}`);
     if (!Array.isArray(sym.json?.symbols) || !sym.json.symbols.some((s) => s.name === "main")) fail("symbols 缺 main 符号");
+    if (sym.structured?.format !== "mortise-symbols/1") fail("mortise_symbols 缺 structuredContent（format）");
     const deps = await callTool(client, "mortise_deps", { path: okFile });
     if (deps.isError || deps.json?.format !== "mortise-deps/1") fail(`deps 格式不符：${deps.text.slice(0, 200)}`);
     const toks = await callTool(client, "mortise_tokens", { path: okFile });
@@ -245,6 +256,22 @@ try {
     const refsAll = await callTool(client, "mortise_refs", { path: refsFile, docOnly: false });
     if (refsAll.isError || refsAll.json?.format !== "mortise-refs/1") fail(`refs(docOnly=false) 失败：${refsAll.text.slice(0, 200)}`);
     sectionDone(before, "mortise_refs OK（引用/声明位置、main→add 调用关系、docOnly 开关）");
+
+    /* 5c 工作区符号搜索（复用 LSP workspace 索引；仓库测试夹具里必然有 Holder/Box 等名字） */
+    before = problems.length;
+    {
+        const wsSym = await callTool(client, "mortise_workspace_symbols", { query: "Holder", limit: 10 });
+        if (wsSym.isError) fail(`workspace_symbols 失败：${wsSym.text.slice(0, 300)}`);
+        else if (!(wsSym.json?.count >= 1) || !wsSym.json.symbols.some((item) => item.name.includes("Holder")))
+            fail(`workspace_symbols 未命中 Holder：${JSON.stringify(wsSym.json).slice(0, 300)}`);
+        else if (!wsSym.json.symbols[0].location?.uri) fail("workspace_symbols 结果缺 location.uri");
+        if (wsSym.structured?.count !== wsSym.json?.count) fail("workspace_symbols 缺 structuredContent");
+        const empty = await callTool(client, "mortise_workspace_symbols", { query: "绝不可能命中的名字_zzz", limit: 5 });
+        if (empty.isError || empty.json?.count !== 0) fail("workspace_symbols 空查询结果不符");
+        const capped = await callTool(client, "mortise_workspace_symbols", { query: "", limit: 3 });
+        if (capped.isError || capped.json?.symbols?.length !== 3) fail("workspace_symbols limit 截断不符");
+    }
+    sectionDone(before, "mortise_workspace_symbols OK（LSP workspace 索引命中 Holder / 空结果 / limit 截断）");
 
     /* 6 build */
     before = problems.length;

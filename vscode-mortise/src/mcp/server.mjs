@@ -188,8 +188,12 @@ function main() {
                 if (args !== null && typeof args !== "object") return sendError(id, -32602, "arguments 必须是对象");
                 try {
                     const result = await handler(args);
+                    const isObject = result !== null && typeof result === "object" && !Array.isArray(result);
                     const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
-                    return sendResult(id, { content: [{ type: "text", text }], isError: false });
+                    const payload = { content: [{ type: "text", text }], isError: false };
+                    /* MCP 2025-06-18：结构化结果（与 content 文本等价；客户端可直接消费对象） */
+                    if (isObject) payload.structuredContent = result;
+                    return sendResult(id, payload);
                 } catch (err) {
                     const msg = err instanceof ToolError ? err.message : `工具执行失败：${err?.message ?? err}`;
                     log(`tool ${name} failed:`, msg);

@@ -24,6 +24,34 @@ import {
 
 const require = createRequire(import.meta.url);
 const { formatIndentation } = require(join(extensionRoot, "src", "lsp", "format.js"));
+const { pathToUri } = require(join(extensionRoot, "src", "lspconvert.js"));
+
+/* 工作区符号搜索复用 LSP 服务器的 workspace 索引（懒启动；进程退出时由 stdio 关闭收尾） */
+let lspSession = null;
+function lspClientFor(ctx) {
+    if (lspSession) return lspSession;
+    lspSession = (async () => {
+        const { LspClient } = require(join(extensionRoot, "src", "lspclient.js"));
+        const client = new LspClient({
+            serverPath: join(extensionRoot, "src", "lsp", "server.js"),
+            cwd: ctx.root,
+        });
+        client.on("exit", () => { lspSession = null; });
+        const rootUri = pathToUri(ctx.root);
+        await client.initialize({
+            processId: process.pid,
+            rootUri,
+            workspaceFolders: [{ uri: rootUri, name: "workspace" }],
+            capabilities: { workspace: { symbol: {} }, textDocument: {} },
+            initializationOptions: { compilerPath: ctx.compiler || "" },
+        });
+        return client;
+    })().catch((err) => {
+        lspSession = null;
+        throw err;
+    });
+    return lspSession;
+}
 
 /* 工具调用参数错误（协议层会包成 isError:true，而不是 JSON-RPC 错误） */
 export class ToolError extends Error {}
@@ -273,6 +301,15 @@ export function createHandlers(ctx) {
             return parseJsonOutput(r.stdout, "--refs-json");
         },
 
+        "mortise_workspace_symbols": async (args) => {
+            const query = optionalString(args, "query");
+            const limit = optionalInt(args, "limit", 100, { min: 1, max: 500 });
+            const client = await lspClientFor(ctx);
+            const result = await client.request("workspace/symbol", { query });
+            const symbols = Array.isArray(result) ? result.slice(0, limit) : [];
+            return { count: symbols.length, truncated: Array.isArray(result) && result.length > limit, symbols };
+        },
+
         "mortise_tokens": async (args) => {
             const file = pathInside(root, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
@@ -409,6 +446,18 @@ export const TOOL_DEFS = [
         },
     },
     {
+        name: "mortise_workspace_symbols",
+        description: "在工作区里搜索声明级符号（类/接口/枚举/函数/方法/字段/枚举常量），按名字子串匹配，带定义位置；复用 LSP 的 workspace 索引。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                query: { type: "string", description: "名字子串（空字符串 = 列出前 N 个）" },
+                limit: { type: "integer", description: "最多返回条数（1–500，默认 100）" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
         name: "mortise_tokens",
         description: "返回词法 token JSON（--tokens-json）：语法高亮/编辑器集成用；只做词法，不做语义分析。",
         inputSchema: {
@@ -419,3 +468,20 @@ export const TOOL_DEFS = [
         },
     },
 ];
+
+/* MCP tool annotations（2025-06-18）：只读/幂等提示，客户端可据此决定是否要用户确认 */
+const TOOL_ANNOTATIONS = {
+    "mortise_version": { title: "编译器版本", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_check": { title: "语义检查", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_build": { title: "编译为 ELF", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_run": { title: "编译并运行", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    "mortise_format": { title: "格式化源码", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_symbols": { title: "声明符号", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_deps": { title: "依赖信息", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_refs": { title: "引用与调用", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_workspace_symbols": { title: "工作区符号搜索", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_tokens": { title: "词法 token", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+for (const def of TOOL_DEFS) {
+    if (TOOL_ANNOTATIONS[def.name]) def.annotations = TOOL_ANNOTATIONS[def.name];
+}

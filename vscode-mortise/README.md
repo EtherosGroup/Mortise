@@ -210,8 +210,11 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 | `mortise_format` | 用扩展内置格式化器格式化源码（同 LSP） | `text`、`options.{tabSize,insertSpaces,lineWidth,alignCaseValues}` |
 | `mortise_symbols` | 声明级符号 JSON（`--symbols-json`） | `path` |
 | `mortise_refs` | 语义引用/调用 JSON（`--refs-json`）：引用/声明位置 + caller→callee | `path`、`docOnly`（默认 true）、`stdlib` |
+| `mortise_workspace_symbols` | 工作区符号搜索（复用 LSP workspace 索引）：按名字子串，带定义位置 | `query`、`limit`（默认 100） |
 | `mortise_deps` | 依赖 JSON（`--deps-json`） | `path`、`stdlib` |
 | `mortise_tokens` | 词法 token JSON（`--tokens-json`） | `path` |
+
+每个工具带 MCP `annotations`（只读/幂等提示）；返回对象的工具同时给 `structuredContent`（与文本等价的 JSON 对象）。
 
 ### 资源（只读）
 
@@ -242,7 +245,7 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 
 ```bash
 cd vscode-mortise
-node tools/check-mcp.mjs    # 真实拉起服务器，跑完 initialize → tools/resources → 退出共 12 组检查
+node tools/check-mcp.mjs    # 真实拉起服务器，跑完 initialize → tools/resources → 退出共 13 组检查
 ```
 
 ## 设置
@@ -351,7 +354,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-package.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（默认 + LSP 模式）、**打包元数据 1 组**（icon/CHANGELOG/README 章节/VSIX payload）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 5 组**与 **MCP 端到端 12 组** |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-package.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（默认 + LSP 模式）、**打包元数据 1 组**（icon/CHANGELOG/README 章节/VSIX payload）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 5 组**与 **MCP 端到端 13 组** |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |
