@@ -18,6 +18,8 @@ const compiler = require("./compiler");
 const { STDLIB_NAMESPACES, importPathPrefix, filterNamespaces } = require("./imports");
 const { parameterHints } = require("./inlay");
 const mcpconfig = require("./mcpconfig");
+const { LspClient } = require("./lspclient");
+const { registerLspFeatures } = require("./lspwiring");
 
 const LANGUAGE = "mortise";
 const CONFIG = "mortise";
@@ -37,8 +39,12 @@ const SETTINGS = [
     "mortise.inlayHints.parameterNames",
     "mortise.formatting.lineWidth",
     "mortise.formatting.alignCaseValues",
+    "mortise.lsp.enabled",
+    "mortise.lsp.trace",
 ];
 const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER_PATH, COMPILER_ARGS, INLAY_HINTS, INLAY_PARAMS] = SETTINGS;
+const LSP_ENABLED = "mortise.lsp.enabled";
+const LSP_TRACE = "mortise.lsp.trace";
 
 /* 注册的命令（checkFile 在 package.json contributes 里；openDoc 只注册，供文档链接调用） */
 const COMMANDS = [
@@ -95,6 +101,7 @@ function activate(context) {
     const vscode = require("vscode");
 
     const config = () => vscode.workspace.getConfiguration(CONFIG);
+    const lspEnabled = setting(LSP_ENABLED, false);   /* 实验性：需重载窗口生效 */
     /* 完整键名 → getConfiguration("mortise").get(去掉前缀) */
     const setting = (fullKey, fallback) => {
         const key = fullKey.startsWith(`${CONFIG}.`) ? fullKey.slice(CONFIG.length + 1) : fullKey;
@@ -102,7 +109,8 @@ function activate(context) {
     };
 
     const output = vscode.window.createOutputChannel(OUTPUT_NAME);
-    const collection = vscode.languages.createDiagnosticCollection(LANGUAGE);
+    /* 启用 LSP 时诊断由 LSP 客户端接管（单独的 DiagnosticCollection），避免两套诊断打架 */
+    const collection = lspEnabled ? null : vscode.languages.createDiagnosticCollection(LANGUAGE);
     context.subscriptions.push(output, collection);
 
     const state = {
@@ -113,7 +121,8 @@ function activate(context) {
         controllers: new Map(), // uriString -> AbortController
         missingNotified: false,
     };
-    runtime = { state, output, collection };
+    runtime = { state, output, collection, lsp: null };
+    let lspClient = null;
 
     const keyOf = (doc) => doc.uri.toString();
     const compilerEnabled = () => setting(COMPILER_ENABLED, true);
@@ -146,6 +155,7 @@ function activate(context) {
     /* ---- 诊断集合：本地 lint + 编译器诊断 ---- */
 
     function publish(doc) {
+        if (!collection) return;
         const key = keyOf(doc);
         const items = [...(state.lint.get(key) ?? []), ...(state.compiled.get(key) ?? [])];
         if (items.length) collection.set(doc.uri, items);
@@ -180,6 +190,7 @@ function activate(context) {
     }
 
     function refreshLint(doc) {
+        if (lspEnabled) return;   /* LSP 客户端自带 lint + 编译器诊断 */
         if (doc.languageId !== LANGUAGE) return;
         const key = keyOf(doc);
         const enabled = setting(DIAG_ENABLED, true);
@@ -276,6 +287,7 @@ function activate(context) {
     /* 运行编译器检查；同一文档已有运行则复用同一个 Promise，运行期间的新请求合并成一次重跑
      * options.ignoreDisabled：手动命令不受 mortise.diagnostics.compiler 关闭影响 */
     function runCompilerFor(doc, options = {}) {
+        if (lspEnabled) return Promise.resolve(null);   /* 由 LSP 客户端负责；手动检查走 pull diagnostics */
         if (!doc || doc.languageId !== LANGUAGE) return Promise.resolve(null);
         const key = keyOf(doc);
         const existing = state.runs.get(key);
@@ -348,12 +360,13 @@ function activate(context) {
             state.runs.delete(key);
             state.lint.delete(key);
             state.compiled.delete(key);
-            collection.delete(doc.uri);
+            collection?.delete(doc.uri);
         }),
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (!event.affectsConfiguration(CONFIG)) return;
             if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;
             updateStatusBar();
+            if (lspEnabled) return;   /* LSP 适配层自行转发 didChangeConfiguration */
             const enabled = compilerEnabled();
             for (const doc of vscode.workspace.textDocuments) {
                 if (doc.languageId !== LANGUAGE) continue;
@@ -452,6 +465,23 @@ function activate(context) {
             output.show(true);
             return;
         }
+        if (lspEnabled) {
+            if (!lspClient) {
+                vscode.window.showWarningMessage("Mortise: LSP 客户端尚未就绪（查看输出通道 Mortise）");
+                output.show(true);
+                return;
+            }
+            try {
+                const res = await lspClient.request("textDocument/diagnostic", { textDocument: { uri: doc.uri.toString() } });
+                const count = Array.isArray(res?.items) ? res.items.length : 0;
+                if (count === 0) vscode.window.showInformationMessage("Mortise: 编译器检查通过（LSP）");
+                else vscode.window.showInformationMessage(`Mortise: ${count} 条诊断（LSP）`);
+            } catch (err) {
+                output.appendLine(`[lsp] 检查失败：${err?.message ?? err}`);
+                output.show(true);
+            }
+            return;
+        }
         refreshLint(doc);
         const result = await runCompilerFor(doc, { ignoreDisabled: true });
         if (!result) {
@@ -515,6 +545,67 @@ function activate(context) {
         vscode.commands.registerCommand("mortise.showOutput", showOutputCommand),
         vscode.commands.registerCommand("mortise.copyMcpConfig", copyMcpConfigCommand),
     );
+
+    /* ---- LSP 客户端（mortise.lsp.enabled，实验性：切换后需重载窗口） ---- */
+    if (lspEnabled) {
+        const startLspClient = async () => {
+            const folders = vscode.workspace.workspaceFolders ?? [];
+            const serverPath = path.join(context.extensionPath, "src", "lsp", "server.js");
+            const client = new LspClient({ serverPath, cwd: folders[0]?.uri.fsPath ?? context.extensionPath });
+            client.on("error", (err) => output.appendLine(`[lsp] 启动失败：${err?.message ?? err}`));
+            client.on("exit", (code, signal) => output.appendLine(`[lsp] 服务器退出（code=${code}${signal ? `, signal=${signal}` : ""}）`));
+            if (setting(LSP_TRACE, false)) client.on("notification", (method) => output.appendLine(`[lsp] ← ${method}`));
+            const found = locate();
+            const cfg = config();
+            try {
+                await client.initialize({
+                    processId: process.pid,
+                    clientInfo: { name: "mortise-vscode", version: context.extension?.packageJSON?.version ?? "0.2.0" },
+                    rootUri: folders[0]?.uri.toString() ?? null,
+                    workspaceFolders: folders.map((folder) => ({ uri: folder.uri.toString(), name: folder.name })),
+                    capabilities: {
+                        textDocument: {
+                            synchronization: { dynamicRegistration: false, didSave: true },
+                            publishDiagnostics: { relatedInformation: true },
+                            hover: { contentFormat: ["markdown", "plaintext"] },
+                            completion: { completionItem: { snippetSupport: false, documentationFormat: ["markdown", "plaintext"] } },
+                            documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+                            rename: { prepareSupport: true },
+                        },
+                        workspace: { workspaceFolders: true },
+                    },
+                    initializationOptions: {
+                        compilerPath: found?.path ?? "",
+                        args: Array.isArray(cfg.get("compiler.args", [])) ? cfg.get("compiler.args", []) : [],
+                        formatting: {
+                            lineWidth: cfg.get("formatting.lineWidth", 0),
+                            alignCaseValues: cfg.get("formatting.alignCaseValues", false),
+                        },
+                        inlayHints: {
+                            keywordNames: cfg.get("inlayHints.keywordNames", false),
+                            parameterNames: cfg.get("inlayHints.parameterNames", false),
+                        },
+                    },
+                });
+                const features = registerLspFeatures({ vscode, client, output });
+                context.subscriptions.push({
+                    dispose() { for (const d of features.disposables) { try { d.dispose(); } catch { /* ignore */ } } },
+                });
+                lspClient = client;
+                if (runtime && runtime.state === state) runtime.lsp = client;
+                output.appendLine(`[lsp] 客户端已启动（${serverPath}）`);
+            } catch (err) {
+                output.appendLine(`[lsp] initialize 失败：${err?.message ?? err}`);
+                client.kill();
+            }
+        };
+        void startLspClient();
+        context.subscriptions.push({
+            dispose() { const c = lspClient; if (c) { void c.shutdown({ timeoutMs: 1500 }); } },
+        });
+    }
+
+    if (!lspEnabled) {
 
     /* ---- 悬停 ---- */
 
@@ -676,6 +767,7 @@ function activate(context) {
             return hints;
         },
     }));
+    }   /* end if (!lspEnabled) */
 }
 
 function deactivate() {
@@ -686,6 +778,8 @@ function deactivate() {
     for (const controller of current.state.controllers.values()) controller.abort();
     current.state.controllers.clear();
     current.state.runs.clear();
+    const lsp = current.lsp;
+    if (lsp) { try { void lsp.shutdown({ timeoutMs: 1500 }); } catch { /* ignore */ } }
     runtime = null;
 }
 

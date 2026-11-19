@@ -125,12 +125,22 @@
           "type": "boolean",
           "default": false,
           "description": "格式化时把同一 switch 内 case 标签的值右对齐成列（如 case   1: / case  10:；LSP formatting.alignCaseValues 同义）"
+        },
+        "mortise.lsp.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "启用内置 LSP 客户端（实验性）：由 src/lsp/server.js 提供诊断/悬停/补全/跳转/引用/重命名/格式化/代码操作/代码镜头/行内提示/类型层级/调用层级；切换后需重载窗口"
+        },
+        "mortise.lsp.trace": {
+          "type": "boolean",
+          "default": false,
+          "description": "把 LSP 客户端收到的通知方法名写到「Mortise」输出通道（调试用）"
         }
       }
     }
   },
   "scripts": {
-    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs && node tools/check-lspclient.mjs && node tools/check-mcp.mjs",
+    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs",
     "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
     "check:engine": "node tools/check-with-vscode-engine.mjs",
     "build": "python3 tools/build-vsix.py",
@@ -138,7 +148,9 @@
     "check:lsp": "node tools/check-lsp.mjs",
     "check:mcp": "node tools/check-mcp.mjs",
     "mcp": "node src/mcp/server.mjs",
-    "check:lspclient": "node tools/check-lspclient.mjs"
+    "check:lspclient": "node tools/check-lspclient.mjs",
+    "check:lspconvert": "node tools/check-lspconvert.mjs",
+    "check:lspwiring": "node tools/check-lspwiring.mjs"
   },
   "bin": {
     "mortise-lsp": "src/lsp/server.js",

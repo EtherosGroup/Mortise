@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+/*
+ * LSP → VS Code 适配层自检（fake vscode，不需要 VS Code / 编译器）
+ *
+ * 用最小 fake vscode（类 + 注册器记录）驱动 src/lspwiring.js：
+ *  1 注册的 provider 种类齐全（hover/completion/definition/.../callHierarchy）
+ *  2 publishDiagnostics → DiagnosticCollection（severity 0 起）
+ *  3 各 provider 把 fake client 的 LSP 响应转换成 VS Code 类型（hover/completion/format/
+ *    definition/codeAction/inlayHint/rename/selectionRange/documentSymbol/folding/highlight/
+ *    signature/workspaceSymbol/typeHierarchy/callHierarchy）
+ *  4 文本同步（didOpen/didChange/didSave/didClose）与配置转发
+ *
+ * 用法：cd vscode-mortise && node tools/check-lspwiring.mjs
+ */
+import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, "..");
+const require = createRequire(import.meta.url);
+
+const notes = [];
+const problems = [];
+const fail = (m) => problems.push(m);
+const sectionDone = (before, message) => { if (problems.length === before) notes.push(message); };
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/* ---------- fake vscode ---------- */
+
+class Position { constructor(line, character) { this.line = line; this.character = character; } }
+class Range {
+    constructor(a, b, c, d) {
+        if (a instanceof Position) { this.start = a; this.end = b; }
+        else { this.start = new Position(a, b); this.end = new Position(c, d); }
+    }
+}
+class Uri { constructor(s) { this.s = String(s); } static parse(s) { return new Uri(s); } toString() { return this.s; } }
+class MarkdownString { constructor(value) { this.value = value; } }
+class Hover { constructor(contents, range) { this.contents = contents; this.range = range; } }
+class Diagnostic { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity; } }
+class DiagnosticRelatedInformation { constructor(location, message) { this.location = location; this.message = message; } }
+class TextEdit { constructor(range, newText) { this.range = range; this.newText = newText; } }
+class WorkspaceEdit { constructor() { this.entries = []; } set(uri, edits) { this.entries.push({ uri, edits }); } }
+class CompletionItem { constructor(label, kind) { this.label = label; this.kind = kind; } }
+class CompletionList { constructor(items, isIncomplete) { this.items = items; this.isIncomplete = isIncomplete; } }
+class DocumentSymbol { constructor(name, detail, kind, range, selectionRange) { Object.assign(this, { name, detail, kind, range, selectionRange }); } }
+class SymbolInformation { constructor(name, kind, containerName, location) { Object.assign(this, { name, kind, containerName, location }); } }
+class Location { constructor(uri, range) { this.uri = uri; this.range = range; } }
+class FoldingRange { constructor(startLine, endLine) { this.startLine = startLine; this.endLine = endLine; } }
+class SelectionRange { constructor(range, parent) { this.range = range; this.parent = parent; } }
+class DocumentHighlight { constructor(range, kind) { this.range = range; this.kind = kind; } }
+class SignatureHelp { constructor() { this.signatures = []; } }
+class SignatureInformation { constructor(label) { this.label = label; this.parameters = []; } }
+class ParameterInformation { constructor(label) { this.label = label; } }
+class DocumentLink { constructor(range, target) { this.range = range; this.target = target; } }
+class InlayHint { constructor(position, label) { this.position = position; this.label = label; } }
+class InlayHintLabelPart { constructor(value) { this.value = value; } }
+class CodeAction { constructor(title, kind) { this.title = title; this.kind = kind; } }
+class CodeLens { constructor(range, command) { this.range = range; this.command = command; } }
+class Command { constructor(title, command, ...args) { this.title = title; this.command = command; this.arguments = args; } }
+class TypeHierarchyItem { constructor(kind, name, detail, uri, range, selectionRange) { Object.assign(this, { kind, name, detail, uri, range, selectionRange }); } }
+class CallHierarchyItem { constructor(kind, name, detail, uri, range, selectionRange) { Object.assign(this, { kind, name, detail, uri, range, selectionRange }); } }
+
+const record = [];
+const mkDisposable = () => ({ dispose() { /* ignore */ } });
+class FakeCollection {
+    constructor(name) { this.name = name; this.entries = new Map(); }
+    set(uri, diags) { this.entries.set(uri.toString(), diags); }
+    delete(uri) { this.entries.delete(uri.toString()); }
+    dispose() { /* ignore */ }
+}
+const registrar = (type, argIndex) => (...args) => {
+    record.push({ type, provider: args[argIndex] });
+    return mkDisposable();
+};
+const fakeLanguages = {
+    createDiagnosticCollection: (name) => new FakeCollection(name),
+    registerHoverProvider: registrar("hover", 1),
+    registerCompletionItemProvider: registrar("completion", 1),
+    registerDefinitionProvider: registrar("definition", 1),
+    registerTypeDefinitionProvider: registrar("typeDefinition", 1),
+    registerImplementationProvider: registrar("implementation", 1),
+    registerReferenceProvider: registrar("references", 1),
+    registerDocumentSymbolProvider: registrar("documentSymbol", 1),
+    registerDocumentHighlightProvider: registrar("documentHighlight", 1),
+    registerSignatureHelpProvider: registrar("signatureHelp", 1),
+    registerFoldingRangeProvider: registrar("foldingRange", 1),
+    registerSelectionRangeProvider: registrar("selectionRange", 1),
+    registerDocumentLinkProvider: registrar("documentLink", 1),
+    registerCodeActionsProvider: registrar("codeAction", 1),
+    registerCodeLensProvider: registrar("codeLens", 1),
+    registerInlayHintsProvider: registrar("inlayHint", 1),
+    registerDocumentFormattingEditProvider: registrar("formatting", 1),
+    registerDocumentRangeFormattingEditProvider: registrar("rangeFormatting", 1),
+    registerOnTypeFormattingEditProvider: registrar("onTypeFormatting", 1),
+    registerRenameProvider: registrar("rename", 1),
+    registerWorkspaceSymbolProvider: registrar("workspaceSymbol", 0),
+    registerTypeHierarchyProvider: registrar("typeHierarchy", 1),
+    registerCallHierarchyProvider: registrar("callHierarchy", 1),
+};
+const fakeWorkspace = {
+    textDocuments: [],
+    onDidOpenTextDocument: (cb) => { record.push({ type: "openListener", cb }); return mkDisposable(); },
+    onDidChangeTextDocument: (cb) => { record.push({ type: "changeListener", cb }); return mkDisposable(); },
+    onDidSaveTextDocument: (cb) => { record.push({ type: "saveListener", cb }); return mkDisposable(); },
+    onDidCloseTextDocument: (cb) => { record.push({ type: "closeListener", cb }); return mkDisposable(); },
+    onDidChangeConfiguration: (cb) => { record.push({ type: "configListener", cb }); return mkDisposable(); },
+    getConfiguration: () => ({ get: (_key, def) => def }),
+};
+const fakeVscode = {
+    Position, Range, Uri, MarkdownString, Hover, Diagnostic, DiagnosticRelatedInformation,
+    TextEdit, WorkspaceEdit, CompletionItem, CompletionList, DocumentSymbol, SymbolInformation,
+    Location, FoldingRange, SelectionRange, DocumentHighlight, SignatureHelp, SignatureInformation,
+    ParameterInformation, DocumentLink, InlayHint, InlayHintLabelPart, CodeAction, CodeLens, Command,
+    TypeHierarchyItem, CallHierarchyItem,
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    InlayHintKind: { Type: 1, Parameter: 2 },
+    InsertTextFormat: { PlainText: 1, Snippet: 2 },
+    SymbolKind: { Class: 4, Method: 5, Function: 11 },
+    CodeActionKind: {
+        Empty: { value: "" }, QuickFix: { value: "quickfix" },
+        Refactor: { value: "refactor" }, Source: { value: "source" },
+    },
+    languages: fakeLanguages,
+    workspace: fakeWorkspace,
+};
+
+/* ---------- fake LSP client ---------- */
+
+const range = { start: { line: 1, character: 2 }, end: { line: 1, character: 5 } };
+const docUri = "file:///tmp/a.mortise";
+class FakeClient extends EventEmitter {
+    constructor() { super(); this.requests = []; this.notifications = []; }
+    async request(method, params) {
+        this.requests.push({ method, params });
+        switch (method) {
+            case "textDocument/hover": return { contents: { kind: "markdown", value: "**返回**" }, range };
+            case "textDocument/completion": return { isIncomplete: false, items: [{ label: "add", kind: 3, detail: "s32 add()" }] };
+            case "textDocument/definition":
+            case "textDocument/typeDefinition":
+            case "textDocument/implementation":
+            case "textDocument/references": return [{ uri: docUri, range }];
+            case "textDocument/documentSymbol": return [{
+                name: "C", detail: "class C", kind: 5, range, selectionRange: range,
+                children: [{ name: "m", kind: 6, range, selectionRange: range }],
+            }];
+            case "textDocument/documentHighlight": return [{ range, kind: 2 }];
+            case "textDocument/signatureHelp": return { signatures: [{ label: "add(s32 a)", parameters: [{ label: "s32 a" }] }], activeSignature: 0, activeParameter: 0 };
+            case "textDocument/foldingRange": return [{ startLine: 1, endLine: 3, kind: "region" }];
+            case "textDocument/selectionRange": return [{ range }];
+            case "textDocument/documentLink": return [{ range, target: "file:///tmp/b.mortise" }];
+            case "textDocument/codeAction": return [{ title: "修复", kind: "quickfix", isPreferred: true, edit: { changes: { [docUri]: [{ range, newText: "" }] } } }];
+            case "textDocument/codeLens":
+            case "codeLens/resolve": return [{ range, command: { title: "1 处引用", command: "mortise.showReferences", arguments: [] } }];
+            case "textDocument/inlayHint": return [{ position: { line: 2, character: 4 }, label: " 长度", kind: 1, paddingLeft: true }];
+            case "textDocument/formatting":
+            case "textDocument/rangeFormatting":
+            case "textDocument/onTypeFormatting": return [{ range, newText: "    s32 x = 1;" }];
+            case "textDocument/prepareRename": return { range, placeholder: "x" };
+            case "textDocument/rename": return { changes: { [docUri]: [{ range, newText: "y" }] } };
+            case "workspace/symbol": return [{ name: "add", kind: 12, containerName: "app", location: { uri: docUri, range } }];
+            case "textDocument/prepareTypeHierarchy": return [{ name: "Base", kind: 5, uri: docUri, range, selectionRange: range }];
+            case "typeHierarchy/supertypes": return [{ name: "Root", kind: 5, uri: docUri, range, selectionRange: range }];
+            case "typeHierarchy/subtypes": return [];
+            case "textDocument/prepareCallHierarchy": return [{ name: "main", kind: 12, uri: docUri, range, selectionRange: range }];
+            case "callHierarchy/incomingCalls": return [{ from: { name: "caller", kind: 12, uri: docUri, range, selectionRange: range }, fromRanges: [range] }];
+            case "callHierarchy/outgoingCalls": return [{ to: { name: "callee", kind: 12, uri: docUri, range, selectionRange: range }, fromRanges: [range] }];
+            default: return null;
+        }
+    }
+    notify(method, params) { this.notifications.push({ method, params }); }
+}
+
+/* ---------- 测试 ---------- */
+
+let before = problems.length;
+const client = new FakeClient();
+const fakeDoc = { uri: Uri.parse(docUri), languageId: "mortise", version: 1, getText: () => "package app;\ns32 main() { return 0; }\n" };
+fakeWorkspace.textDocuments = [fakeDoc];
+const output = { appendLine() { /* ignore */ } };
+const { registerLspFeatures } = require(resolve(root, "src", "lspwiring.js"));
+const reg = registerLspFeatures({ vscode: fakeVscode, client, output });
+const types = new Set(record.map((r) => r.type));
+const expected = [
+    "hover", "completion", "definition", "typeDefinition", "implementation", "references",
+    "documentSymbol", "documentHighlight", "signatureHelp", "foldingRange", "selectionRange",
+    "documentLink", "codeAction", "codeLens", "inlayHint", "formatting", "rangeFormatting",
+    "onTypeFormatting", "rename", "workspaceSymbol", "typeHierarchy", "callHierarchy",
+];
+for (const t of expected) if (!types.has(t)) fail(`未注册 provider：${t}`);
+if (!reg.disposables.length || !reg.diagnostics) fail("registerLspFeatures 返回值不完整");
+if (!client.notifications.some((n) => n.method === "textDocument/didOpen")) fail("初始已打开文档未发送 didOpen");
+sectionDone(before, `provider 注册 OK（${expected.length} 类，disposables ${reg.disposables.length}，初始 didOpen 已发）`);
+
+const byType = (t) => record.find((r) => r.type === t).provider;
+const pos = new Position(1, 2);
+
+before = problems.length;
+{
+    client.emit("notification", "textDocument/publishDiagnostics", {
+        uri: docUri, diagnostics: [{ range, severity: 1, message: "undefined identifier 'x'" }],
+    });
+    const stored = reg.diagnostics.entries.get(docUri);
+    if (!stored || stored.length !== 1) fail("publishDiagnostics 未写入 DiagnosticCollection");
+    else if (stored[0].severity !== 0) fail(`诊断 severity 应为 0（LSP 1 → VS Code 0），实得 ${stored[0].severity}`);
+    client.emit("notification", "textDocument/publishDiagnostics", { uri: docUri, diagnostics: [] });
+    if (reg.diagnostics.entries.has(docUri)) fail("空诊断应删除集合项");
+}
+sectionDone(before, "publishDiagnostics → DiagnosticCollection OK（severity 映射/空诊断清除）");
+
+before = problems.length;
+{
+    const hover = await byType("hover").provideHover(fakeDoc, pos);
+    if (!(hover instanceof Hover) || hover.contents.value !== "**返回**") fail(`hover 适配不对：${JSON.stringify(hover)}`);
+    const comp = await byType("completion").provideCompletionItems(fakeDoc, pos);
+    if (!(comp instanceof CompletionList) || comp.items[0].kind !== 2) fail(`completion 适配不对：${JSON.stringify(comp)}`);
+    const defs = await byType("definition").provideDefinition(fakeDoc, pos);
+    if (!Array.isArray(defs) || !(defs[0] instanceof Location)) fail("definition 适配不对");
+    const symbols = await byType("documentSymbol").provideDocumentSymbols(fakeDoc);
+    if (!(symbols[0] instanceof DocumentSymbol) || symbols[0].kind !== 4 || symbols[0].children[0].kind !== 5) fail(`documentSymbol 适配不对：${JSON.stringify(symbols[0])}`);
+    const folds = await byType("foldingRange").provideFoldingRanges(fakeDoc);
+    if (!(folds[0] instanceof FoldingRange)) fail("foldingRange 适配不对");
+    const sel = await byType("selectionRange").provideSelectionRanges(fakeDoc, [pos]);
+    if (!(sel[0] instanceof SelectionRange)) fail("selectionRange 适配不对");
+    const links = await byType("documentLink").provideDocumentLinks(fakeDoc);
+    if (!(links[0] instanceof DocumentLink) || links[0].target.toString() !== "file:///tmp/b.mortise") fail("documentLink 适配不对");
+    const hints = await byType("inlayHint").provideInlayHints(fakeDoc, new Range(0, 0, 5, 0));
+    if (!(hints[0] instanceof InlayHint) || hints[0].label !== " 长度" || hints[0].kind !== 1) fail(`inlayHint 适配不对：${JSON.stringify(hints[0])}`);
+    const sig = await byType("signatureHelp").provideSignatureHelp(fakeDoc, pos);
+    if (!(sig instanceof SignatureHelp) || sig.signatures[0].label !== "add(s32 a)") fail("signatureHelp 适配不对");
+    sectionDone(before, "hover / completion / definition / documentSymbol / 折叠 / 选择 / 链接 / 行内提示 / 签名 OK");
+}
+
+before = problems.length;
+{
+    const edits = await byType("formatting").provideDocumentFormattingEdits(fakeDoc, { tabSize: 4, insertSpaces: true });
+    if (!(edits[0] instanceof TextEdit) || edits[0].newText !== "    s32 x = 1;") fail("formatting 适配不对");
+    const rangeEdits = await byType("rangeFormatting").provideDocumentRangeFormattingEdits(fakeDoc, new Range(0, 0, 1, 0), { tabSize: 4, insertSpaces: true });
+    if (!(rangeEdits[0] instanceof TextEdit)) fail("rangeFormatting 适配不对");
+    const onType = await byType("onTypeFormatting").provideOnTypeFormattingEdits(fakeDoc, pos, "\n", { tabSize: 4, insertSpaces: true });
+    if (!(onType[0] instanceof TextEdit)) fail("onTypeFormatting 适配不对");
+    const actions = await byType("codeAction").provideCodeActions(fakeDoc, new Range(0, 0, 1, 0), { diagnostics: [], only: undefined });
+    const action = actions[0];
+    if (!(action instanceof CodeAction) || !action.isPreferred || action.kind.value !== "quickfix") fail(`codeAction 适配不对：${JSON.stringify(action)}`);
+    if (!(action.edit instanceof WorkspaceEdit) || action.edit.entries.length !== 1) fail("codeAction 的 WorkspaceEdit 不对");
+    const lenses = await byType("codeLens").provideCodeLenses(fakeDoc);
+    if (!(lenses[0] instanceof CodeLens)) fail("codeLens 适配不对");
+    const resolved = await byType("codeLens").resolveCodeLens(lenses[0]);
+    if (!resolved.command || resolved.command.command !== "mortise.showReferences") fail("codeLens resolve 适配不对");
+    const prepare = await byType("rename").prepareRename(fakeDoc, pos);
+    if (!(prepare instanceof Range)) fail("prepareRename 适配不对");
+    const we = await byType("rename").provideRenameEdits(fakeDoc, pos, "y");
+    if (!(we instanceof WorkspaceEdit) || we.entries[0].edits[0].newText !== "y") fail("rename WorkspaceEdit 不对");
+    sectionDone(before, "formatting / rangeFormatting / onTypeFormatting / codeAction / codeLens / rename OK");
+}
+
+before = problems.length;
+{
+    const wsSymbols = await byType("workspaceSymbol").provideWorkspaceSymbols("ad");
+    if (!(wsSymbols[0] instanceof SymbolInformation) || wsSymbols[0].kind !== 11) fail("workspaceSymbol 适配不对");
+    const th = await byType("typeHierarchy").prepareTypeHierarchy(fakeDoc, pos);
+    if (!(th[0] instanceof TypeHierarchyItem)) fail("typeHierarchy prepare 适配不对");
+    const supers = await byType("typeHierarchy").provideTypeHierarchySupertypes(th[0]);
+    if (!(supers[0] instanceof TypeHierarchyItem) || supers[0].name !== "Root") fail("typeHierarchy supertypes 适配不对");
+    const ch = await byType("callHierarchy").prepareCallHierarchy(fakeDoc, pos);
+    if (!(ch[0] instanceof CallHierarchyItem)) fail("callHierarchy prepare 适配不对");
+    const incoming = await byType("callHierarchy").provideCallHierarchyIncomingCalls(ch[0]);
+    if (!(incoming[0].from instanceof CallHierarchyItem) || incoming[0].fromRanges.length !== 1) fail("callHierarchy incoming 适配不对");
+    const outgoing = await byType("callHierarchy").provideCallHierarchyOutgoingCalls(ch[0]);
+    if (!(outgoing[0].to instanceof CallHierarchyItem)) fail("callHierarchy outgoing 适配不对");
+    sectionDone(before, "workspaceSymbol / typeHierarchy / callHierarchy OK");
+}
+
+before = problems.length;
+{
+    const open = record.find((r) => r.type === "changeListener");
+    open.cb({ document: fakeDoc });
+    if (!client.notifications.some((n) => n.method === "textDocument/didChange")) fail("didChange 未转发");
+    record.find((r) => r.type === "saveListener").cb(fakeDoc);
+    if (!client.notifications.some((n) => n.method === "textDocument/didSave")) fail("didSave 未转发");
+    record.find((r) => r.type === "closeListener").cb(fakeDoc);
+    if (!client.notifications.some((n) => n.method === "textDocument/didClose")) fail("didClose 未转发");
+    record.find((r) => r.type === "configListener").cb({ affectsConfiguration: () => true });
+    const cfgNote = client.notifications.find((n) => n.method === "workspace/didChangeConfiguration");
+    if (!cfgNote || !cfgNote.params?.settings?.mortise) fail("didChangeConfiguration 未转发");
+    const newDoc = { uri: Uri.parse("file:///tmp/new.mortise"), languageId: "mortise", version: 1, getText: () => "" };
+    record.find((r) => r.type === "openListener").cb(newDoc);
+    if (!client.notifications.filter((n) => n.method === "textDocument/didOpen").some((n) => n.params.textDocument.uri === "file:///tmp/new.mortise")) fail("新文档 didOpen 未转发");
+    sectionDone(before, "文本同步与配置转发 OK（didOpen/didChange/didSave/didClose/didChangeConfiguration）");
+}
+
+const passed = problems.length === 0;
+console.log(`LSP 适配层：${passed ? "PASS" : "FAIL"}`);
+for (const n of notes) console.log(`  · ${n}`);
+for (const p of problems) console.log(`  ✗ ${p}`);
+process.exit(passed ? 0 : 1);
