@@ -228,7 +228,17 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 - **平台**：编译产物是 Linux x86_64 ELF（与编译器 `--elf` 一致）；MCP 服务器本身是纯 Node，可在任意平台跑。
 - **超时/输出上限**：编译 15 s、运行默认 5 s（可调到 30 s）；输出截断上限 256 KiB（stdout）/ 64 KiB（stderr）。
 
-### 自检
+### 发布前检查
+
+- `npm run check:package`：校验 Marketplace 元数据——图标 128×128 PNG、`galleryBanner`、
+  `CHANGELOG.md` 的 `[Unreleased]` 与当前版本段、README 关键章节，以及 VSIX payload
+  （icon / CHANGELOG / MCP 服务器 / LSP 客户端）。
+- 需**人工决定**的项（检查以 `!` 提示，不判失败）：`license`（当前 `UNLICENSED`）、
+  `repository` / `bugs` / `homepage`（当前未声明）。
+- 本地打包：`npm run build`（不联网）；上架：`npx @vscode/vsce publish`（需要 publisher 账号与
+  Personal Access Token，本仓库未配置；CI 示例可按需添加）。
+
+## 自检
 
 ```bash
 cd vscode-mortise
@@ -327,9 +337,10 @@ npx @vscode/vsce package
 
 ```
 cd vscode-mortise
-npm run check           # grammar + extension + 激活冒烟 + LSP 文档/转换/适配层/客户端 + LSP 端到端 + MCP 端到端
+npm run check           # grammar + extension + 激活冒烟 + 打包元数据 + LSP 文档/转换/适配层/客户端 + LSP 端到端 + MCP 端到端
 npm run check:corpus    # 同上，再加编译器真实用例当语料
 npm run check:activate  # fake vscode 真跑 activate/deactivate（抓激活期异常）
+npm run check:package   # 打包/发布元数据（icon/CHANGELOG/README 章节/VSIX payload）
 npm run check:lspconvert # LSP 响应 → 描述对象转换单测
 npm run check:lspwiring # LSP → VS Code 适配层单测（fake vscode）
 npm run check:lspclient # LSP 客户端传输自检（真实 LSP 服务器，无需 VS Code）
@@ -340,7 +351,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（fake vscode 真跑 activate/deactivate：默认 + LSP 模式）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 5 组**与 **MCP 端到端 12 组** |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-package.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（默认 + LSP 模式）、**打包元数据 1 组**（icon/CHANGELOG/README 章节/VSIX payload）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 5 组**与 **MCP 端到端 12 组** |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |

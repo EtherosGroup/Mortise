@@ -69,6 +69,14 @@ for snippet in contributes.get("snippets", []):
     if not snippet.get("path"):
         fail("package.json 的 contributes.snippets 缺 path")
     payload.append(rel_path(snippet["path"]))
+# 图标与发布元数据：icon 必须存在于 payload；CHANGELOG/LICENSE 存在则一并打包
+icon = pkg.get("icon")
+if icon:
+    payload.append(rel_path(icon))
+for extra in ("CHANGELOG.md", "LICENSE", "LICENSE.md", "LICENSE.txt"):
+    if os.path.isfile(os.path.join(root, extra)):
+        payload.append(extra)
+
 src_dir = os.path.join(root, "src")
 if not os.path.isdir(src_dir):
     fail("缺少目录 src/")

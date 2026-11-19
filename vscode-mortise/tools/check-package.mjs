@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+/*
+ * 扩展打包/发布元数据自检（无 VS Code、无网络）
+ *
+ * 校验 package.json 的 Marketplace 必备字段、图标（128×128 PNG）、CHANGELOG 版本、
+ * README 关键章节，以及 build-vsix --dry-run 的 payload 是否包含 icon/CHANGELOG/MCP/LSP 入口
+ * 许可证/仓库地址等「发布前需人工决定」的项只作为提示（notes），不判失败
+ *
+ * 用法：cd vscode-mortise && node tools/check-package.mjs
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, "..");
+
+const notes = [];
+const warnings = [];
+const problems = [];
+const fail = (m) => problems.push(m);
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function readPngSize(file) {
+    const buf = readFileSync(file);
+    if (buf.length < 24) return null;
+    const sig = buf.subarray(0, 8);
+    if (!sig.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return null;
+    if (buf.toString("ascii", 12, 16) !== "IHDR") return null;
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+/* ---------- package.json ---------- */
+
+let pkg = null;
+try {
+    pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+} catch (err) {
+    fail(`package.json 无法解析：${err.message}`);
+}
+
+let before = problems.length;
+if (pkg) {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(String(pkg.name ?? ""))) fail(`name 不合规：${pkg.name}`);
+    if (!String(pkg.displayName ?? "").trim()) fail("缺 displayName");
+    if (!String(pkg.description ?? "").trim()) fail("缺 description");
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(pkg.version ?? ""))) fail(`version 不是 semver：${pkg.version}`);
+    if (!String(pkg.publisher ?? "").trim()) fail("缺 publisher");
+    if (!String(pkg.engines?.vscode ?? "").trim()) fail("缺 engines.vscode");
+    if (!Array.isArray(pkg.categories) || !pkg.categories.includes("Programming Languages")) fail("categories 缺 Programming Languages");
+    if (!Array.isArray(pkg.activationEvents) || !pkg.activationEvents.includes("onLanguage:mortise")) fail("activationEvents 缺 onLanguage:mortise");
+    if (!Array.isArray(pkg.keywords) || !pkg.keywords.includes("mortise")) fail("keywords 缺 mortise");
+    if (new Set(pkg.keywords ?? []).size !== (pkg.keywords ?? []).length) fail("keywords 有重复项");
+
+    const contributes = pkg.contributes ?? {};
+    const lang = (contributes.languages ?? []).find((l) => l.id === "mortise");
+    if (!lang) fail("contributes.languages 缺 mortise");
+    if (lang && !(lang.extensions ?? []).includes(".mortise")) fail("languages.mortise 缺 .mortise 扩展名");
+    for (const [what, list, key] of [
+        ["grammars", contributes.grammars, "path"],
+        ["snippets", contributes.snippets, "path"],
+    ]) {
+        for (const item of list ?? []) {
+            if (!item?.[key]) fail(`${what} 条目缺 ${key}`);
+            else if (!existsSync(join(root, item[key]))) fail(`${what} 文件不存在：${item[key]}`);
+        }
+    }
+    if (lang?.configuration && !existsSync(join(root, lang.configuration))) fail(`language configuration 不存在：${lang.configuration}`);
+    if (pkg.main && !existsSync(join(root, pkg.main))) fail(`main 不存在：${pkg.main}`);
+
+    /* 设置项与 README 表格由 check-extension 负责；这里只看发布相关字段 */
+
+    /* 图标 */
+    const icon = pkg.icon;
+    if (!icon) fail("缺 icon（Marketplace 列表图标）");
+    else {
+        const iconPath = join(root, icon);
+        if (!existsSync(iconPath)) fail(`icon 文件不存在：${icon}`);
+        else {
+            const size = readPngSize(iconPath);
+            if (!size) fail(`icon 不是 PNG：${icon}`);
+            else if (size.width !== 128 || size.height !== 128) fail(`icon 应为 128×128，实为 ${size.width}×${size.height}`);
+            else notes.push(`icon OK（${icon}，128×128 PNG，${statSync(iconPath).size} 字节）`);
+        }
+    }
+
+    /* galleryBanner */
+    const banner = pkg.galleryBanner;
+    if (!banner) warnings.push("未声明 galleryBanner（可选，列表页横幅配色）");
+    else {
+        if (!/^#[0-9a-fA-F]{6}$/.test(String(banner.color ?? ""))) fail(`galleryBanner.color 不是 #RRGGBB：${banner.color}`);
+        if (!["dark", "light"].includes(banner.theme)) fail(`galleryBanner.theme 应为 dark/light：${banner.theme}`);
+    }
+
+    /* 发布前需人工决定的项：只提示 */
+    if (!pkg.license || pkg.license === "UNLICENSED") warnings.push("license 为 UNLICENSED/未声明——正式发布前需选择许可证并替换");
+    if (!pkg.repository) warnings.push("未声明 repository（Marketplace 展示与源码链接需要）");
+    if (!pkg.bugs) warnings.push("未声明 bugs（issue 链接，可选）");
+    if (!pkg.homepage && !pkg.repository) warnings.push("未声明 homepage/repository（可选）");
+
+    /* CHANGELOG */
+    const changelog = join(root, "CHANGELOG.md");
+    if (!existsSync(changelog)) fail("缺 CHANGELOG.md");
+    else {
+        const text = readFileSync(changelog, "utf8");
+        if (!text.includes("## [Unreleased]")) fail("CHANGELOG 缺 ## [Unreleased] 段");
+        if (!text.includes(`## [${pkg.version}]`)) fail(`CHANGELOG 缺当前版本段 ## [${pkg.version}]`);
+        else notes.push(`CHANGELOG OK（Unreleased + [${pkg.version}]）`);
+    }
+
+    /* README 关键章节 */
+    const readmePath = join(root, "README.md");
+    if (!existsSync(readmePath)) fail("缺 README.md");
+    else {
+        const readme = readFileSync(readmePath, "utf8");
+        for (const heading of ["## 安装", "## 设置", "## 自检", "## 命令与状态栏", "## MCP 服务器", "## 语言服务器（LSP）"]) {
+            if (!readme.includes(heading)) fail(`README 缺章节：${heading}`);
+        }
+        if (!notes.some((n) => n.startsWith("README"))) notes.push("README 关键章节齐全（安装/设置/自检/命令/ MCP / LSP）");
+    }
+}
+if (problems.length === before && pkg) {
+    const contributes = pkg.contributes ?? {};
+    notes.unshift(`package.json 元数据齐全（${pkg.name} ${pkg.version}，${(contributes.commands ?? []).length} 命令、${Object.keys(contributes.configuration?.properties ?? {}).length} 设置）`);
+}
+
+/* ---------- VSIX payload（build-vsix --dry-run） ---------- */
+
+before = problems.length;
+if (pkg) {
+    try {
+        const out = execFileSync("python3", [join(root, "tools", "build-vsix.py"), "--dry-run"], {
+            cwd: root, encoding: "utf8", timeout: 30000,
+        });
+        for (const want of ["icon.png", "CHANGELOG.md", "src/mcp/server.mjs", "src/lspwiring.js", "src/lspclient.js"]) {
+            if (!out.includes(want)) fail(`VSIX payload 缺 ${want}`);
+        }
+        const m = /payload：(\d+) 个文件/.exec(out);
+        if (!m) fail("build-vsix --dry-run 输出缺 payload 统计");
+        else notes.push(`VSIX payload OK（${m[1]} 个文件，含 icon/CHANGELOG/MCP/LSP）`);
+    } catch (err) {
+        fail(`build-vsix --dry-run 失败：${err?.stderr ?? err?.message ?? err}`);
+    }
+}
+
+/* ---------- 输出 ---------- */
+
+const passed = problems.length === 0;
+console.log(`打包元数据：${passed ? "PASS" : "FAIL"}`);
+for (const n of notes) console.log(`  · ${n}`);
+for (const w of warnings) console.log(`  ! ${w}`);
+for (const p of problems) console.log(`  ✗ ${p}`);
+process.exit(passed ? 0 : 1);
