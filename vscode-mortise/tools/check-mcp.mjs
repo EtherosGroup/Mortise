@@ -52,6 +52,7 @@ function startServer() {
     let buf = "";
     let stderr = "";
     const pending = new Map();
+    const messages = [];
     let nextId = 1;
     let closed = false;
 
@@ -59,6 +60,7 @@ function startServer() {
         if (!line.trim()) return;
         let msg;
         try { msg = JSON.parse(line); } catch { return; }
+        messages.push(msg);
         if (msg.id === undefined || msg.id === null) return;   /* 服务器不主动发通知，忽略 */
         const p = pending.get(msg.id);
         if (!p) return;
@@ -88,6 +90,15 @@ function startServer() {
         child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
     const notify = (method, params) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+    const raw = (line) => child.stdin.write(line + "\n");
+    const waitMessage = (predicate, timeoutMs = 5000) => new Promise((res, rej) => {
+        const started = Date.now();
+        const timer = setInterval(() => {
+            const hit = messages.find(predicate);
+            if (hit) { clearInterval(timer); res(hit); return; }
+            if (Date.now() - started > timeoutMs) { clearInterval(timer); rej(new Error("等待原始响应超时")); }
+        }, 30);
+    });
     const close = async () => {
         if (closed) return 0;
         child.stdin.end();
@@ -97,7 +108,7 @@ function startServer() {
             setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } res(-1); }, 5000);
         });
     };
-    return { request, notify, close, stderr: () => stderr };
+    return { request, notify, raw, waitMessage, close, stderr: () => stderr };
 }
 
 /* 工具返回：content[0].text 是 JSON（结构化工具）或纯文本；返回 {isError, text, json} */
@@ -159,7 +170,7 @@ try {
     const tools = Array.isArray(list?.tools) ? list.tools : [];
     const expected = [
         "mortise_version", "mortise_check", "mortise_build", "mortise_run",
-        "mortise_format", "mortise_symbols", "mortise_deps", "mortise_tokens",
+        "mortise_format", "mortise_symbols", "mortise_deps", "mortise_refs", "mortise_tokens",
     ];
     const names = tools.map((t) => t.name);
     for (const n of expected) if (!names.includes(n)) fail(`tools/list 缺工具：${n}`);
@@ -217,6 +228,24 @@ try {
     if (!Array.isArray(toks.json?.tokens) || toks.json.tokens.length < 3) fail("tokens 为空或过少");
     sectionDone(before, "mortise_symbols / mortise_deps / mortise_tokens OK（JSON 形状与内容）");
 
+    /* 5b refs */
+    before = problems.length;
+    const refsFile = file("refs.mortise", [
+        "package app;",
+        "s32 add(s32 a, s32 b) { return a + b; }",
+        "s32 main() { return add(1, 2) + add(3, 4); }",
+        "",
+    ].join("\n"));
+    const refs = await callTool(client, "mortise_refs", { path: refsFile });
+    if (refs.isError || refs.json?.format !== "mortise-refs/1") fail(`refs 格式不符：${refs.text.slice(0, 200)}`);
+    if (!Array.isArray(refs.json?.refs) || !refs.json.refs.some((r) => r.name === "add" && r.kind === "function"))
+        fail("refs 缺 add 的函数引用");
+    if (!Array.isArray(refs.json?.calls) || !refs.json.calls.some((c) => c.name === "add" && c.callerName === "main"))
+        fail("refs 缺 main → add 的调用关系");
+    const refsAll = await callTool(client, "mortise_refs", { path: refsFile, docOnly: false });
+    if (refsAll.isError || refsAll.json?.format !== "mortise-refs/1") fail(`refs(docOnly=false) 失败：${refsAll.text.slice(0, 200)}`);
+    sectionDone(before, "mortise_refs OK（引用/声明位置、main→add 调用关系、docOnly 开关）");
+
     /* 6 build */
     before = problems.length;
     const outElf = join(work, "out.elf");
@@ -257,10 +286,19 @@ try {
     if (specText.length < 1000) fail(`mortise://spec 内容过短：${specText.length}`);
     const stdlibApi = await client.request("resources/read", { uri: "mortise://stdlib/api" });
     if ((stdlibApi?.contents?.[0]?.text ?? "").length < 100) fail("mortise://stdlib/api 内容过短");
+    const tmpl = await client.request("resources/templates/list");
+    const templates = Array.isArray(tmpl?.resourceTemplates) ? tmpl.resourceTemplates : [];
+    if (!templates.some((t) => String(t.uriTemplate).startsWith("mortise://workspace/")))
+        fail(`resources/templates/list 缺工作区文件模板：${JSON.stringify(tmpl).slice(0, 200)}`);
+    const wsRead = await client.request("resources/read", { uri: "mortise://workspace/" + encodeURIComponent("mortise-spec.md") });
+    if ((wsRead?.contents?.[0]?.text ?? "").length < 1000) fail("通过模板读取工作区 mortise-spec.md 失败");
+    let outsideRes = null;
+    try { await client.request("resources/read", { uri: "mortise://workspace/" + encodeURIComponent("../../etc/passwd") }); } catch (e) { outsideRes = e; }
+    if (!outsideRes) fail("模板资源未拦截工作区外路径");
     let rpcErr = null;
     try { await client.request("resources/read", { uri: "mortise://nope" }); } catch (e) { rpcErr = e; }
     if (rpcErr?.code !== -32002) fail(`未知资源错误码应为 -32002，实得 ${rpcErr?.code}`);
-    sectionDone(before, `resources OK（${resList.length} 个资源，spec/stdlib/api 可读，未知资源 -32002）`);
+    sectionDone(before, `resources OK（${resList.length} 个静态资源 + 工作区文件模板，spec/stdlib/api 可读，越界/未知资源被拒）`);
 
     /* 9 安全 / 错误处理 / 存活 */
     before = problems.length;
@@ -276,6 +314,18 @@ try {
     const ping = await client.request("ping");
     if (ping === undefined || ping === null) fail("错误请求之后 ping 无响应");
     sectionDone(before, "安全与错误处理 OK（越界路径拒绝、-32601/-32602、出错后 ping 可用）");
+
+    /* 9b 协议边界：非法 JSON / 缺 jsonrpc → 标准错误码，且服务器不退出 */
+    before = problems.length;
+    client.raw("{oops");
+    const parseErr = await client.waitMessage((m) => m?.error?.code === -32700);
+    if (!parseErr) fail("非法 JSON 未返回 -32700");
+    client.raw(JSON.stringify({ id: 999, method: "ping" }));
+    const invalidReq = await client.waitMessage((m) => m?.id === 999 && m?.error?.code === -32600);
+    if (!invalidReq) fail("缺 jsonrpc 的请求未返回 -32600");
+    const ping2 = await client.request("ping");
+    if (ping2 === undefined || ping2 === null) fail("协议错误之后服务器不可用");
+    sectionDone(before, "协议边界 OK（-32700 / -32600，错误后服务器仍可用）");
 
     /* 10 退出 */
     before = problems.length;

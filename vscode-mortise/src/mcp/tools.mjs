@@ -261,6 +261,18 @@ export function createHandlers(ctx) {
             return parseJsonOutput(r.stdout, "--deps-json");
         },
 
+        "mortise_refs": async (args) => {
+            const file = pathInside(root, requireString(args, "path"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "path",
+            });
+            const docOnly = optionalBoolean(args, "docOnly", true);
+            const flags = [...(docOnly ? ["--refs-doc-only"] : []), ...stdlibArgs(args)];
+            const r = await runCompiler(ctx.compiler, ["--refs-json", file, ...flags], { cwd: root });
+            if (r.code !== 0 && !String(r.stdout ?? "").trim())
+                throw new ToolError(`--refs-json 失败：${clip(r.stderr, 4096).text || "(无输出)"}`);
+            return parseJsonOutput(r.stdout, "--refs-json");
+        },
+
         "mortise_tokens": async (args) => {
             const file = pathInside(root, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
@@ -376,6 +388,20 @@ export const TOOL_DEFS = [
             type: "object",
             properties: {
                 path: { type: "string", description: "工作区内 .mortise/.mor" },
+                stdlib: { type: "string", description: "自定义标准库目录" },
+            },
+            required: ["path"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_refs",
+        description: "返回语义引用/调用 JSON（--refs-json）：变量/形参/函数/字段的引用位置与声明位置、调用关系（caller→callee）。用于“这个符号在哪用/谁调用了我”。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                path: { type: "string", description: "工作区内 .mortise/.mor" },
+                docOnly: { type: "boolean", description: "只导出该文档（第一个输入）的引用；默认 true（额外输入仅用于声明定位）" },
                 stdlib: { type: "string", description: "自定义标准库目录" },
             },
             required: ["path"],

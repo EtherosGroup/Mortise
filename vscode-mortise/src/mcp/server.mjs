@@ -18,7 +18,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import readline from "node:readline";
 
-import { extensionRoot, resolveCompiler, resolveRoot } from "./compiler-bridge.mjs";
+import { extensionRoot, pathInside, resolveCompiler, resolveRoot } from "./compiler-bridge.mjs";
 import { TOOL_DEFS, ToolError, createHandlers } from "./tools.mjs";
 
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -203,10 +203,37 @@ function main() {
                     })),
                 });
             case "resources/templates/list":
-                return sendResult(id, { resourceTemplates: [] });
+                return sendResult(id, {
+                    resourceTemplates: [{
+                        uriTemplate: "mortise://workspace/{+path}",
+                        name: "工作区文件（只读，文本）",
+                        description: "读取 --root 工作区内任意相对路径的文本文件（.mortise/.mor/.md/.json 等，≤2 MiB）",
+                        mimeType: "text/plain",
+                    }],
+                });
             case "resources/read": {
                 const uri = params?.uri;
                 if (typeof uri !== "string" || !uri) return sendError(id, -32602, "resources/read 缺少 uri");
+                /* 模板资源：mortise://workspace/<相对路径>（只读、限制在 root 内、≤2 MiB） */
+                if (uri.startsWith("mortise://workspace/")) {
+                    const rel = decodeURIComponent(uri.slice("mortise://workspace/".length));
+                    let abs;
+                    try {
+                        abs = pathInside(root, rel, { mustExist: true, what: "工作区文件" });
+                    } catch (err) {
+                        return sendError(id, -32602, String(err?.message ?? err));
+                    }
+                    try {
+                        const st = statSync(abs);
+                        if (!st.isFile()) return sendError(id, -32002, `不是普通文件：${uri}`);
+                        if (st.size > 2 * 1024 * 1024) return sendError(id, -32603, `文件超过 2 MiB，拒绝读取：${uri}`);
+                        const ext = abs.slice(abs.lastIndexOf(".")).toLowerCase();
+                        const mime = ext === ".md" ? "text/markdown" : (ext === ".json" ? "application/json" : "text/plain");
+                        return sendResult(id, { contents: [{ uri, mimeType: mime, text: readFileSync(abs, "utf8") }] });
+                    } catch (err) {
+                        return sendError(id, -32603, `读取资源失败：${err?.message ?? err}`);
+                    }
+                }
                 const r = resources.get(uri);
                 if (!r) return sendError(id, -32002, `资源不存在：${uri}`);
                 try {
