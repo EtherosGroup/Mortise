@@ -290,6 +290,19 @@ function convertWorkspaceSymbols(result) {
         }));
 }
 
+/* SemanticTokens：data 是相对编码的 u32 序列（deltaLine/deltaStart/length/type/modifiers×5），
+ * 原样保留为普通数组；legend 单独透传（由 lspwiring 构造 SemanticTokensLegend） */
+function convertSemanticTokens(result) {
+    const data = Array.isArray(result?.data) ? result.data : [];
+    return { data: data.map((n) => (Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0)) };
+}
+
+function convertSemanticTokensLegend(legend) {
+    const tokenTypes = Array.isArray(legend?.tokenTypes) ? legend.tokenTypes.map(String) : [];
+    const tokenModifiers = Array.isArray(legend?.tokenModifiers) ? legend.tokenModifiers.map(String) : [];
+    return { tokenTypes, tokenModifiers };
+}
+
 function convertHierarchyItem(item) {
     if (!item || !item.uri) return null;
     return {
@@ -339,4 +352,6 @@ module.exports = {
     convertWorkspaceSymbols,
     convertHierarchyItem,
     convertHierarchyItems,
+    convertSemanticTokens,
+    convertSemanticTokensLegend,
 };

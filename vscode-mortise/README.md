@@ -29,8 +29,8 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 扩展会启动内置 LSP 客户端（`src/lspclient.js` 传输 + `src/lspwiring.js` 适配），把本节的 LSP 能力接进 VS Code：
 诊断（push + pull）、悬停、补全、定义/类型定义/实现跳转、引用、重命名、文档符号、文档高亮、签名帮助、
 折叠/选择范围、文档链接、代码操作、代码镜头、行内提示、格式化（全文/选区/键入时）、工作区符号、
-类型层级、调用层级。此时诊断由 LSP 发布（`mortise.checkFile` 走 pull diagnostics），不再使用扩展自研诊断。
-`mortise.lsp.trace` 打开时把 LSP 通知写到输出通道。语义高亮（semanticTokens）尚未接入 VS Code（仍由 TextMate grammar 着色）。
+类型层级、调用层级、**语义高亮（semanticTokens full）**。此时诊断由 LSP 发布（`mortise.checkFile` 走 pull diagnostics），不再使用扩展自研诊断。
+`mortise.lsp.trace` 打开时把 LSP 通知写到输出通道。启用后语义高亮也由 LSP 提供（semanticTokens full；TextMate grammar 仍作为回退）。
 
 
 `src/lsp/server.js` 是一个零依赖的 stdio 语言服务器，复用扩展里的纯 Node 逻辑
@@ -340,7 +340,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 1 组**（fake vscode 真跑 activate/deactivate）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 5 组**与 **MCP 端到端 12 组** |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（fake vscode 真跑 activate/deactivate：默认 + LSP 模式）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 5 组**与 **MCP 端到端 12 组** |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |

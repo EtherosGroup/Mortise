@@ -164,6 +164,13 @@ before = problems.length;
 
     const items = c.convertHierarchyItems([{ name: "C", kind: 5, uri: "file:///tmp/a.mortise", range: range(0, 0, 2, 0), selectionRange: range(0, 6, 0, 7), data: { x: 1 } }]);
     if (items.length !== 1 || items[0].kind !== 4 || items[0].data.x !== 1) fail("层级项转换不对");
+
+    /* 语义高亮：data 原样（相对编码 u32），legend 透传 */
+    const sem = c.convertSemanticTokens({ data: [0, 0, 5, 1, 0, 1, 2, 3, 0, 0, -1, 2] });
+    if (sem.data.join(",") !== "0,0,5,1,0,1,2,3,0,0,0,2") fail(`语义高亮 data 归一不对：${JSON.stringify(sem.data)}`);
+    const legend = c.convertSemanticTokensLegend({ tokenTypes: ["keyword", "type"], tokenModifiers: [] });
+    if (!eq(legend, { tokenTypes: ["keyword", "type"], tokenModifiers: [] })) fail("语义高亮 legend 转换不对");
+    if (c.convertSemanticTokens(null).data.length !== 0) fail("空语义高亮应返回空 data");
 }
 sectionDone(before, "CodeAction / CodeLens / 高亮 / 签名 / 链接 / InlayHint / 符号 / 层级 OK");
 

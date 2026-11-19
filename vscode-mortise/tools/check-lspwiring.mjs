@@ -62,6 +62,8 @@ class CodeLens { constructor(range, command) { this.range = range; this.command 
 class Command { constructor(title, command, ...args) { this.title = title; this.command = command; this.arguments = args; } }
 class TypeHierarchyItem { constructor(kind, name, detail, uri, range, selectionRange) { Object.assign(this, { kind, name, detail, uri, range, selectionRange }); } }
 class CallHierarchyItem { constructor(kind, name, detail, uri, range, selectionRange) { Object.assign(this, { kind, name, detail, uri, range, selectionRange }); } }
+class SemanticTokensLegend { constructor(tokenTypes, tokenModifiers) { this.tokenTypes = tokenTypes; this.tokenModifiers = tokenModifiers; } }
+class SemanticTokens { constructor(data) { this.data = data; } }
 
 const record = [];
 const mkDisposable = () => ({ dispose() { /* ignore */ } });
@@ -99,6 +101,7 @@ const fakeLanguages = {
     registerWorkspaceSymbolProvider: registrar("workspaceSymbol", 0),
     registerTypeHierarchyProvider: registrar("typeHierarchy", 1),
     registerCallHierarchyProvider: registrar("callHierarchy", 1),
+    registerDocumentSemanticTokensProvider: (...args) => { record.push({ type: "semanticTokens", provider: args[1], legend: args[2] }); return mkDisposable(); },
 };
 const fakeWorkspace = {
     textDocuments: [],
@@ -114,7 +117,7 @@ const fakeVscode = {
     TextEdit, WorkspaceEdit, CompletionItem, CompletionList, DocumentSymbol, SymbolInformation,
     Location, FoldingRange, SelectionRange, DocumentHighlight, SignatureHelp, SignatureInformation,
     ParameterInformation, DocumentLink, InlayHint, InlayHintLabelPart, CodeAction, CodeLens, Command,
-    TypeHierarchyItem, CallHierarchyItem,
+    TypeHierarchyItem, CallHierarchyItem, SemanticTokensLegend, SemanticTokens,
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     InlayHintKind: { Type: 1, Parameter: 2 },
     InsertTextFormat: { PlainText: 1, Snippet: 2 },
@@ -132,7 +135,12 @@ const fakeVscode = {
 const range = { start: { line: 1, character: 2 }, end: { line: 1, character: 5 } };
 const docUri = "file:///tmp/a.mortise";
 class FakeClient extends EventEmitter {
-    constructor() { super(); this.requests = []; this.notifications = []; }
+    constructor() {
+        super();
+        this.requests = [];
+        this.notifications = [];
+        this.serverCapabilities = { semanticTokensProvider: { legend: { tokenTypes: ["keyword", "type"], tokenModifiers: [] } } };
+    }
     async request(method, params) {
         this.requests.push({ method, params });
         switch (method) {
@@ -167,6 +175,7 @@ class FakeClient extends EventEmitter {
             case "textDocument/prepareCallHierarchy": return [{ name: "main", kind: 12, uri: docUri, range, selectionRange: range }];
             case "callHierarchy/incomingCalls": return [{ from: { name: "caller", kind: 12, uri: docUri, range, selectionRange: range }, fromRanges: [range] }];
             case "callHierarchy/outgoingCalls": return [{ to: { name: "callee", kind: 12, uri: docUri, range, selectionRange: range }, fromRanges: [range] }];
+            case "textDocument/semanticTokens/full": return { data: [0, 0, 5, 1, 0] };
             default: return null;
         }
     }
@@ -188,6 +197,7 @@ const expected = [
     "documentSymbol", "documentHighlight", "signatureHelp", "foldingRange", "selectionRange",
     "documentLink", "codeAction", "codeLens", "inlayHint", "formatting", "rangeFormatting",
     "onTypeFormatting", "rename", "workspaceSymbol", "typeHierarchy", "callHierarchy",
+    "semanticTokens",
 ];
 for (const t of expected) if (!types.has(t)) fail(`未注册 provider：${t}`);
 if (!reg.disposables.length || !reg.diagnostics) fail("registerLspFeatures 返回值不完整");
@@ -270,7 +280,11 @@ before = problems.length;
     if (!(incoming[0].from instanceof CallHierarchyItem) || incoming[0].fromRanges.length !== 1) fail("callHierarchy incoming 适配不对");
     const outgoing = await byType("callHierarchy").provideCallHierarchyOutgoingCalls(ch[0]);
     if (!(outgoing[0].to instanceof CallHierarchyItem)) fail("callHierarchy outgoing 适配不对");
-    sectionDone(before, "workspaceSymbol / typeHierarchy / callHierarchy OK");
+    const semRecord = record.find((r) => r.type === "semanticTokens");
+    if (!semRecord || !(semRecord.legend instanceof SemanticTokensLegend)) fail("semanticTokens legend 未构造");
+    const tokens = await semRecord.provider.provideDocumentSemanticTokens(fakeDoc);
+    if (!(tokens instanceof SemanticTokens) || !(tokens.data instanceof Uint32Array) || tokens.data.length !== 5) fail("semanticTokens 适配不对");
+    sectionDone(before, "workspaceSymbol / typeHierarchy / callHierarchy / semanticTokens OK");
 }
 
 before = problems.length;

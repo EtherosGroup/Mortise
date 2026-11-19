@@ -519,6 +519,20 @@ function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) 
         },
     }));
 
+    /* ---- 语义高亮（semanticTokens/full；能力在 initialize 的 legend 里） ---- */
+    const semCaps = client.serverCapabilities?.semanticTokensProvider;
+    if (semCaps?.legend && typeof vscode.languages.registerDocumentSemanticTokensProvider === "function") {
+        const legendData = conv.convertSemanticTokensLegend(semCaps.legend);
+        const legend = new vscode.SemanticTokensLegend(legendData.tokenTypes, legendData.tokenModifiers);
+        disposables.push(vscode.languages.registerDocumentSemanticTokensProvider(LANGUAGE, {
+            async provideDocumentSemanticTokens(doc) {
+                const result = await safeRequest("textDocument/semanticTokens/full", { textDocument: { uri: docUri(doc) } });
+                const converted = conv.convertSemanticTokens(result);
+                return new vscode.SemanticTokens(new Uint32Array(converted.data));
+            },
+        }, legend));
+    }
+
     disposables.push(...extraDisposables);
     return { diagnostics, disposables };
 }
