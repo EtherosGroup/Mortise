@@ -101,17 +101,18 @@ function activate(context) {
     const vscode = require("vscode");
 
     const config = () => vscode.workspace.getConfiguration(CONFIG);
-    const lspEnabled = setting(LSP_ENABLED, false);   /* 实验性：需重载窗口生效 */
     /* 完整键名 → getConfiguration("mortise").get(去掉前缀) */
     const setting = (fullKey, fallback) => {
         const key = fullKey.startsWith(`${CONFIG}.`) ? fullKey.slice(CONFIG.length + 1) : fullKey;
         return config().get(key, fallback);
     };
+    const lspEnabled = setting(LSP_ENABLED, false);   /* 实验性：需重载窗口生效（必须在 setting 之后取值） */
 
     const output = vscode.window.createOutputChannel(OUTPUT_NAME);
     /* 启用 LSP 时诊断由 LSP 客户端接管（单独的 DiagnosticCollection），避免两套诊断打架 */
     const collection = lspEnabled ? null : vscode.languages.createDiagnosticCollection(LANGUAGE);
-    context.subscriptions.push(output, collection);
+    context.subscriptions.push(output);
+    if (collection) context.subscriptions.push(collection);
 
     const state = {
         lint: new Map(),        // uriString -> vscode.Diagnostic[]
