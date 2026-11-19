@@ -30,7 +30,7 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 诊断（push + pull）、悬停、补全、定义/类型定义/实现跳转、引用、重命名、文档符号、文档高亮、签名帮助、
 折叠/选择范围、文档链接、代码操作、代码镜头、行内提示、格式化（全文/选区/键入时）、工作区符号、
 类型层级、调用层级、**语义高亮（semanticTokens full）**。此时诊断由 LSP 发布（`mortise.checkFile` 走 pull diagnostics），不再使用扩展自研诊断。
-`mortise.lsp.trace` 打开时把 LSP 通知写到输出通道。启用后语义高亮也由 LSP 提供（semanticTokens full；TextMate grammar 仍作为回退）。
+`mortise.lsp.trace` 打开时把 LSP 通知写到输出通道。启用后语义高亮也由 LSP 提供（semanticTokens full + delta 增量；TextMate grammar 仍作为回退）。
 
 
 `src/lsp/server.js` 是一个零依赖的 stdio 语言服务器，复用扩展里的纯 Node 逻辑
@@ -48,7 +48,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 诊断 | `textDocument/publishDiagnostics`（push）：本地 lint + `mortisec check` 合并；防抖 300ms，过期版本丢弃；`didChange` 修复后诊断自动清空。另实现 LSP 3.17 **拉模式** `textDocument/diagnostic`（返回 `{kind:"full", items}`；push/pull 共用同一份计算，供支持 pull 模型的客户端使用） |
 | 悬停 | `textDocument/hover`：关键字/上下文关键字/基础类型返回规范信息；声明级符号返回签名/容器/声明位置；**局部变量/形参/字段用法**用 `--refs-json` 的静态类型显示「变量 + 类型」；**泛型类型参数**显示「类型参数」；编译器内建命名空间函数（`memory::alloc` / `sys::write` 等）显示签名与说明 |
 | 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤；**成员补全** `recv.` / `this.`，接收者支持标识符链与下标（`a.b.` / `arr[i].` / `a.b[0].`；接收者类型来自 `--refs-json`，成员来自 `--symbols-json`，含父类一层；`.` 已注册为触发字符）；**命名空间内建补全** `memory::` / `sys::`（只列该命名空间的函数）；**`import` 命名空间路径**（stdlib 动态扫描 + 工作区 `package.namespace`，kind=Module） |
-| 语义高亮 | `textDocument/semanticTokens/full`：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表 + `--refs-json` 引用种类，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符；泛型类型参数使用处标为 `type` |
+| 语义高亮 | `textDocument/semanticTokens/full` + `textDocument/semanticTokens/full/delta`（5 元组对齐的增量编辑，未变化返回 null）：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表 + `--refs-json` 引用种类，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符；泛型类型参数使用处标为 `type` |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（`initializationOptions.inlayHints.keywordNames`）；调用点实参前显示**形参名**（`inlayHints.parameterNames`，签名来自 `--symbols-json`；与 VS Code 扩展同款，均默认关） |
 | 格式化 | `textDocument/formatting` + `textDocument/rangeFormatting`（选区按行格式化，同一套规则、按行起始花括号深度补缩进）+ `textDocument/onTypeFormatting`（回车自动缩进：按块深度，`case`/`default` 体多一层；键入 `}` 回外层）：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式/控制条件（`if`/`while`/`switch`/`catch`/`foreach` 括号内条件）与 `for` 子句折行**（`formatting.lineWidth`）+ 可选**同一 `switch` 内 `case` 值列右对齐**（`formatting.alignCaseValues`，默认关）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
 | 文档高亮 | `textDocument/documentHighlight`：光标下符号在当前文档里的声明与使用（语义引用优先，回退词法近似） |

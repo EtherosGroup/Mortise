@@ -1063,12 +1063,12 @@ function semanticTypeOf(token, symbolKindByName) {
     return null;
 }
 
-async function handleSemanticTokensFull(id, params) {
-    const uri = params?.textDocument?.uri;
+/* 语义高亮数据（full/delta 共用）：返回相对编码的 u32 序列 */
+async function computeSemanticTokensData(uri) {
     const doc = documents.get(uri);
-    if (!doc) return respond(id, { data: [] });
+    if (!doc) return [];
     const tokens = await documentTokensFor(uri);
-    if (!tokens) return respond(id, { data: [] });
+    if (!tokens) return [];
     const symbols = (await documentSymbolsFor(uri)) ?? [];
     const symbolKindByName = new Map();
     for (const sym of symbols) if (sym?.name && !symbolKindByName.has(sym.name)) symbolKindByName.set(sym.name, sym.kind);
@@ -1098,7 +1098,56 @@ async function handleSemanticTokensFull(id, params) {
         prevLine = line;
         prevCol = col;
     }
-    respond(id, { data });
+    return data;
+}
+
+/* 语义高亮缓存（uri → {text, data, resultId}）：full/delta 共用；text 相同即复用 */
+const semanticCache = new Map();
+let semanticResultSeq = 0;
+
+async function handleSemanticTokensFull(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, { data: [], resultId: "" });
+    const data = await computeSemanticTokensData(uri);
+    const resultId = String(++semanticResultSeq);
+    semanticCache.set(uri, { text: doc.text, data, resultId });
+    return respond(id, { data, resultId });
+}
+
+/* semanticTokens/full/delta：无变化返回 null；有变化返回单个 5 元组对齐的 edit；
+ * 缓存缺失/previousResultId 不匹配时按规范返回完整 SemanticTokens（而不是 delta） */
+async function handleSemanticTokensFullDelta(id, params) {
+    const uri = params?.textDocument?.uri;
+    const doc = documents.get(uri);
+    if (!doc) return respond(id, null);
+    const prevId = String(params?.previousResultId ?? "");
+    const cached = semanticCache.get(uri);
+    if (cached && cached.text === doc.text) {
+        if (cached.resultId === prevId) return respond(id, null);
+        return respond(id, { resultId: cached.resultId, data: cached.data });
+    }
+    const data = await computeSemanticTokensData(uri);
+    const resultId = String(++semanticResultSeq);
+    const prev = cached && cached.resultId === prevId ? cached.data : null;
+    semanticCache.set(uri, { text: doc.text, data, resultId });
+    if (!prev) return respond(id, { resultId, data });
+    let prefix = 0;
+    const max = Math.min(prev.length, data.length);
+    while (prefix + 5 <= max &&
+           prev[prefix] === data[prefix] && prev[prefix + 1] === data[prefix + 1] &&
+           prev[prefix + 2] === data[prefix + 2] && prev[prefix + 3] === data[prefix + 3] &&
+           prev[prefix + 4] === data[prefix + 4]) prefix += 5;
+    let suffix = 0;
+    while (suffix + 5 <= max - prefix &&
+           prev[prev.length - 5 - suffix] === data[data.length - 5 - suffix] &&
+           prev[prev.length - 4 - suffix] === data[data.length - 4 - suffix] &&
+           prev[prev.length - 3 - suffix] === data[data.length - 3 - suffix] &&
+           prev[prev.length - 2 - suffix] === data[data.length - 2 - suffix] &&
+           prev[prev.length - 1 - suffix] === data[data.length - 1 - suffix]) suffix += 5;
+    const deleteCount = prev.length - prefix - suffix;
+    const insert = data.slice(prefix, data.length - suffix);
+    return respond(id, { resultId, edits: [{ start: prefix, deleteCount, data: insert }] });
 }
 
 /* 编译器内建函数（无需 import）：hover / 补全数据
@@ -3102,7 +3151,7 @@ function handleInitialize(id, params) {
             typeHierarchyProvider: true,
             semanticTokensProvider: {
                 legend: { tokenTypes: SEMANTIC_TYPES, tokenModifiers: [] },
-                full: true,
+                full: { delta: true },
             },
             inlayHintProvider: true,
             documentFormattingProvider: true,
@@ -3156,6 +3205,7 @@ function dispatch(message) {
         if (method === "textDocument/prepareRename") return handlePrepareRename(id, message.params);
         if (method === "textDocument/rename") return handleRename(id, message.params);
         if (method === "textDocument/semanticTokens/full") return handleSemanticTokensFull(id, message.params);
+        if (method === "textDocument/semanticTokens/full/delta") return handleSemanticTokensFullDelta(id, message.params);
         if (method === "textDocument/inlayHint") return handleInlayHint(id, message.params);
         if (method === "textDocument/diagnostic") return handlePullDiagnostics(id, message.params);
         if (method === "textDocument/formatting") return handleFormatting(id, message.params);

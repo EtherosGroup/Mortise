@@ -115,6 +115,8 @@ try {
         if (!(key in (init?.capabilities ?? {}))) fail(`capabilities 缺 ${key}`);
     }
     if (!init?.serverInfo?.name) fail("serverInfo 缺 name");
+    if (init?.capabilities?.semanticTokensProvider?.full?.delta !== true)
+        fail("semanticTokensProvider.full.delta 未声明");
     sectionDone(before, `initialize OK（serverInfo=${init?.serverInfo?.name}，capabilities 含 hover/completion/symbol/formatting/folding/diagnostic）`);
 
     /* 3 坏文件诊断推送 */
@@ -169,7 +171,37 @@ try {
 
     const folds = await client.request("textDocument/foldingRange", { textDocument: { uri: goodUri } });
     if (!Array.isArray(folds)) fail(`foldingRange 返回非数组：${JSON.stringify(folds)?.slice(0, 120)}`);
-    sectionDone(before, "hover / documentSymbol / formatting / foldingRange OK（真实服务器）");
+
+    /* 语义高亮：full → delta（无变化 → null；改文本 → edits 应用后与 full 一致） */
+    const sem = await client.request("textDocument/semanticTokens/full", { textDocument: { uri: goodUri } });
+    if (!sem || !Array.isArray(sem.data)) fail("semanticTokens/full 返回形状不对");
+    else {
+        const beforeId = String(sem.resultId ?? "");
+        const noChange = await client.request("textDocument/semanticTokens/full/delta", {
+            textDocument: { uri: goodUri }, previousResultId: beforeId,
+        });
+        if (noChange !== null) fail(`未修改文档的 delta 应返回 null：${JSON.stringify(noChange)?.slice(0, 120)}`);
+        const changedText = goodText.replace("return add(1, 2);", "s32 z = 3;\n    return add(1, z);");
+        client.notify("textDocument/didChange", {
+            textDocument: { uri: goodUri, version: 2 }, contentChanges: [{ text: changedText }],
+        });
+        await new Promise((r) => setTimeout(r, 150));
+        const delta = await client.request("textDocument/semanticTokens/full/delta", {
+            textDocument: { uri: goodUri }, previousResultId: beforeId,
+        });
+        if (!delta) fail("修改文档后 delta 不应为 null");
+        else {
+            const next = Array.isArray(delta.edits)
+                ? applySemanticEdits(sem.data, delta.edits)
+                : (Array.isArray(delta.data) ? delta.data : null);
+            if (!next) fail("delta 既无 edits 也无 data");
+            else {
+                const fresh = await client.request("textDocument/semanticTokens/full", { textDocument: { uri: goodUri } });
+                if (JSON.stringify(next) !== JSON.stringify(fresh?.data)) fail("delta 应用结果与新的 full 不一致");
+            }
+        }
+    }
+    sectionDone(before, "hover / documentSymbol / formatting / foldingRange / semanticTokens 与 delta OK（真实服务器）");
 
     /* 5 关闭 */
     before = problems.length;
@@ -182,6 +214,17 @@ try {
     client.kill();
     try { rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
     if (client.stderr.trim() && problems.length) notes.push(`server stderr：${client.stderr.trim().split("\n").slice(-20).join("\n")}`);
+}
+
+function applySemanticEdits(oldData, edits) {
+    let data = oldData.slice();
+    for (const edit of edits) {
+        const start = Math.max(0, Number(edit.start) || 0);
+        const deleteCount = Math.max(0, Number(edit.deleteCount) || 0);
+        const insert = Array.isArray(edit.data) ? edit.data : [];
+        data = [...data.slice(0, start), ...insert, ...data.slice(start + deleteCount)];
+    }
+    return data;
 }
 
 const passed = problems.length === 0;

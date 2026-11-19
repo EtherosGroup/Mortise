@@ -63,7 +63,9 @@ class Command { constructor(title, command, ...args) { this.title = title; this.
 class TypeHierarchyItem { constructor(kind, name, detail, uri, range, selectionRange) { Object.assign(this, { kind, name, detail, uri, range, selectionRange }); } }
 class CallHierarchyItem { constructor(kind, name, detail, uri, range, selectionRange) { Object.assign(this, { kind, name, detail, uri, range, selectionRange }); } }
 class SemanticTokensLegend { constructor(tokenTypes, tokenModifiers) { this.tokenTypes = tokenTypes; this.tokenModifiers = tokenModifiers; } }
-class SemanticTokens { constructor(data) { this.data = data; } }
+class SemanticTokens { constructor(data, resultId) { this.data = data; this.resultId = resultId; } }
+class SemanticTokensEdit { constructor(start, deleteCount, data) { Object.assign(this, { start, deleteCount, data }); } }
+class SemanticTokensEdits { constructor(edits, resultId) { this.edits = edits; this.resultId = resultId; } }
 
 const record = [];
 const mkDisposable = () => ({ dispose() { /* ignore */ } });
@@ -117,7 +119,7 @@ const fakeVscode = {
     TextEdit, WorkspaceEdit, CompletionItem, CompletionList, DocumentSymbol, SymbolInformation,
     Location, FoldingRange, SelectionRange, DocumentHighlight, SignatureHelp, SignatureInformation,
     ParameterInformation, DocumentLink, InlayHint, InlayHintLabelPart, CodeAction, CodeLens, Command,
-    TypeHierarchyItem, CallHierarchyItem, SemanticTokensLegend, SemanticTokens,
+    TypeHierarchyItem, CallHierarchyItem, SemanticTokensLegend, SemanticTokens, SemanticTokensEdit, SemanticTokensEdits,
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     InlayHintKind: { Type: 1, Parameter: 2 },
     InsertTextFormat: { PlainText: 1, Snippet: 2 },
@@ -175,7 +177,8 @@ class FakeClient extends EventEmitter {
             case "textDocument/prepareCallHierarchy": return [{ name: "main", kind: 12, uri: docUri, range, selectionRange: range }];
             case "callHierarchy/incomingCalls": return [{ from: { name: "caller", kind: 12, uri: docUri, range, selectionRange: range }, fromRanges: [range] }];
             case "callHierarchy/outgoingCalls": return [{ to: { name: "callee", kind: 12, uri: docUri, range, selectionRange: range }, fromRanges: [range] }];
-            case "textDocument/semanticTokens/full": return { data: [0, 0, 5, 1, 0] };
+            case "textDocument/semanticTokens/full": return { data: [0, 0, 5, 1, 0], resultId: "1" };
+            case "textDocument/semanticTokens/full/delta": return { resultId: "2", edits: [{ start: 0, deleteCount: 5, data: [0, 0, 3, 2, 0] }] };
             default: return null;
         }
     }
@@ -284,6 +287,12 @@ before = problems.length;
     if (!semRecord || !(semRecord.legend instanceof SemanticTokensLegend)) fail("semanticTokens legend 未构造");
     const tokens = await semRecord.provider.provideDocumentSemanticTokens(fakeDoc);
     if (!(tokens instanceof SemanticTokens) || !(tokens.data instanceof Uint32Array) || tokens.data.length !== 5) fail("semanticTokens 适配不对");
+    if (typeof semRecord.provider.provideDocumentSemanticTokensEdits !== "function") fail("semanticTokens 缺 provideDocumentSemanticTokensEdits");
+    else {
+        const edits = await semRecord.provider.provideDocumentSemanticTokensEdits(fakeDoc, tokens.resultId);
+        if (!(edits instanceof SemanticTokensEdits) || !(edits.edits[0] instanceof SemanticTokensEdit)) fail("semanticTokens delta 适配不对");
+        else if (!(edits.edits[0].data instanceof Uint32Array) || edits.edits[0].data.length !== 5) fail("semanticTokens delta data 未转 Uint32Array");
+    }
     sectionDone(before, "workspaceSymbol / typeHierarchy / callHierarchy / semanticTokens OK");
 }
 

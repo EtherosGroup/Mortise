@@ -528,7 +528,25 @@ function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) 
             async provideDocumentSemanticTokens(doc) {
                 const result = await safeRequest("textDocument/semanticTokens/full", { textDocument: { uri: docUri(doc) } });
                 const converted = conv.convertSemanticTokens(result);
-                return new vscode.SemanticTokens(new Uint32Array(converted.data));
+                return new vscode.SemanticTokens(new Uint32Array(converted.data), converted.resultId);
+            },
+            async provideDocumentSemanticTokensEdits(doc, previousResultId) {
+                if (typeof vscode.SemanticTokensEdits !== "function") {
+                    /* 客户端不支持 delta：退回 full（VS Code 会再次请求 full） */
+                    return this.provideDocumentSemanticTokens(doc);
+                }
+                const result = await safeRequest("textDocument/semanticTokens/full/delta", {
+                    textDocument: { uri: docUri(doc) }, previousResultId,
+                });
+                const converted = conv.convertSemanticTokensDelta(result);
+                if (converted === null) return null;
+                if (Array.isArray(converted.edits)) {
+                    return new vscode.SemanticTokensEdits(
+                        converted.edits.map((e) => new vscode.SemanticTokensEdit(e.start, e.deleteCount, new Uint32Array(e.data))),
+                        converted.resultId,
+                    );
+                }
+                return new vscode.SemanticTokens(new Uint32Array(converted.data ?? []), converted.resultId);
             },
         }, legend));
     }

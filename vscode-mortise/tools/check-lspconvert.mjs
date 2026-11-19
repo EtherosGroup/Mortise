@@ -171,6 +171,11 @@ before = problems.length;
     const legend = c.convertSemanticTokensLegend({ tokenTypes: ["keyword", "type"], tokenModifiers: [] });
     if (!eq(legend, { tokenTypes: ["keyword", "type"], tokenModifiers: [] })) fail("语义高亮 legend 转换不对");
     if (c.convertSemanticTokens(null).data.length !== 0) fail("空语义高亮应返回空 data");
+    if (c.convertSemanticTokensDelta(null) !== null) fail("delta null 应返回 null");
+    const delta = c.convertSemanticTokensDelta({ resultId: "7", edits: [{ start: 5, deleteCount: 5, data: [0, 1, 2, 3, 4] }] });
+    if (delta.resultId !== "7" || delta.edits[0].start !== 5 || delta.edits[0].data.join(",") !== "0,1,2,3,4") fail("delta edits 转换不对");
+    const fullFallback = c.convertSemanticTokensDelta({ resultId: "8", data: [0, 0, 1, 1, 0] });
+    if (fullFallback.resultId !== "8" || fullFallback.data.length !== 5) fail("delta 回退完整数据转换不对");
 }
 sectionDone(before, "CodeAction / CodeLens / 高亮 / 签名 / 链接 / InlayHint / 符号 / 层级 OK");
 

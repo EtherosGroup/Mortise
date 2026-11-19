@@ -297,6 +297,28 @@ function convertSemanticTokens(result) {
     return { data: data.map((n) => (Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0)) };
 }
 
+/* semanticTokens/full/delta 响应 → 描述对象：
+ *   null                         → null（无变化）
+ *   { resultId, data }           → 完整数据（服务端在缓存失效时按规范回退）
+ *   { resultId, edits: [...] }   → 增量 */
+function convertSemanticTokensDelta(result) {
+    if (result === null || result === undefined) return null;
+    if (Array.isArray(result.edits)) {
+        return {
+            resultId: result.resultId === undefined ? undefined : String(result.resultId),
+            edits: result.edits.map((e) => ({
+                start: Math.max(0, Math.trunc(Number(e?.start) || 0)),
+                deleteCount: Math.max(0, Math.trunc(Number(e?.deleteCount) || 0)),
+                data: (Array.isArray(e?.data) ? e.data : []).map((n) => (Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0)),
+            })),
+        };
+    }
+    return {
+        resultId: result.resultId === undefined ? undefined : String(result.resultId),
+        data: convertSemanticTokens(result).data,
+    };
+}
+
 function convertSemanticTokensLegend(legend) {
     const tokenTypes = Array.isArray(legend?.tokenTypes) ? legend.tokenTypes.map(String) : [];
     const tokenModifiers = Array.isArray(legend?.tokenModifiers) ? legend.tokenModifiers.map(String) : [];
@@ -353,5 +375,6 @@ module.exports = {
     convertHierarchyItem,
     convertHierarchyItems,
     convertSemanticTokens,
+    convertSemanticTokensDelta,
     convertSemanticTokensLegend,
 };
