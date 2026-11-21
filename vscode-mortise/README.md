@@ -1,5 +1,7 @@
 # Mortise for VS Code
 
+本扩展是 **Mortise 仓库的一部分**（`vscode-mortise/`，与编译器、标准库同仓），以 **Apache-2.0** 授权（全文见仓库根 `LICENSE`、归属声明见 `NOTICE`）。
+
 Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、代码片段。
 
 | 能力 | 内容 |
@@ -219,6 +221,12 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 
 每个工具带 MCP `annotations`（只读/幂等提示）与 **`outputSchema`**（结构化输出契约）；返回对象的工具同时给 `structuredContent`（与文本等价的 JSON 对象，`check-mcp` 会按 schema 校验）。
 
+### 提示词（prompts）
+
+`prompts/list` 暴露 5 个内置工作流提示：`check-file`（检查单个文件）、`fix-file`（循环修复到干净）、
+`workspace-health`（工作区体检 + 优先修复清单）、`explain-code`（结构/数据流解释）、`format-file`
+（格式化差异）。每个提示都带 `arguments`（如 `path` / `limit`），`prompts/get` 会把参数填进提示正文。
+
 ### 资源（只读）
 
 `resources/list` 暴露仓库文档与标准库：`mortise://docs/*`（`docs/` 全部 Markdown）、`mortise://intro`、
@@ -236,11 +244,11 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 
 ### 发布前检查
 
-- `npm run check:package`：校验 Marketplace 元数据——图标 128×128 PNG、`galleryBanner`、
+- **许可证**：`package.json` 为 `Apache-2.0`，仓库根 `LICENSE`（Apache-2.0 全文）+ `NOTICE`（归属声明）；打包时两者自动附在 VSIX 里（`extension/LICENSE`、`extension/NOTICE`）。
+- `npm run check:package`：校验 Marketplace 元数据——许可证（SPDX + 全文 + NOTICE）、图标 128×128 PNG、`galleryBanner`、
   `CHANGELOG.md` 的 `[Unreleased]` 与当前版本段、README 关键章节，以及 VSIX payload
   （icon / CHANGELOG / MCP 服务器 / LSP 客户端）。
-- 需**人工决定**的项（检查以 `!` 提示，不判失败）：`license`（当前 `UNLICENSED`）、
-  `repository` / `bugs` / `homepage`（当前未声明）。
+- 仍需**人工决定**的项（检查以 `!` 提示，不判失败）：`repository` / `bugs` / `homepage`——本地仓库暂无 remote，上架前指向公开仓库即可。
 - 本地打包：`npm run build`（不联网）；上架：`npx @vscode/vsce publish`（需要 publisher 账号与
   Personal Access Token，本仓库未配置；CI 示例可按需添加）。
 
@@ -365,7 +373,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-meta.mjs && node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、**设置项与代码一致（13 项）**、**命令表与 `COMMANDS` 双向一致**、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**自检元检查 1 组**（工具↔脚本↔聚合链↔README 是否接齐）、**激活冒烟 3 组**（默认 / LSP 开关切换 / LSP 模式）、**工作区诊断扁平化 4 组**、**工作区检查流程 6 组**（命令→集合→保存增量→关闭移除→集合生命周期→惰性）、**打包元数据 1 组**、**MCP 工具 ↔ README 一致性 1 组**（名称/必填参数/schema 字段）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 7 组**、**LSP 客户端传输 7 组**与 **MCP 端到端 16 组**（含多根工作区） |
+| `npm run check`（`node tools/check-meta.mjs && node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、**设置项与代码一致（13 项）**、**命令表与 `COMMANDS` 双向一致**、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**自检元检查 1 组**（工具↔脚本↔聚合链↔README 是否接齐）、**激活冒烟 3 组**（默认 / LSP 开关切换 / LSP 模式）、**工作区诊断扁平化 4 组**、**工作区检查流程 6 组**（命令→集合→保存增量→关闭移除→集合生命周期→惰性）、**打包元数据 1 组**、**MCP 工具 ↔ README 一致性 1 组**（名称/必填参数/schema 字段）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 7 组**、**LSP 客户端传输 7 组**与 **MCP 端到端 17 组**（含多根工作区与 prompts） |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |

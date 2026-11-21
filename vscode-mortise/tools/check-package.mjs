@@ -93,9 +93,31 @@ if (pkg) {
         if (!["dark", "light"].includes(banner.theme)) fail(`galleryBanner.theme 应为 dark/light：${banner.theme}`);
     }
 
+    /* 许可证：package.json 必须给 SPDX 标识，仓库根必须有全文 + NOTICE */
+    const repoRoot = resolve(root, "..");
+    const licenseId = String(pkg.license ?? "");
+    if (!licenseId || licenseId === "UNLICENSED") {
+        fail("package.json 缺 license（应为 SPDX 标识，如 Apache-2.0）");
+    } else {
+        const licensePath = join(repoRoot, "LICENSE");
+        if (!existsSync(licensePath)) fail("仓库根缺 LICENSE（许可证全文）");
+        else {
+            const text = readFileSync(licensePath, "utf8");
+            if (licenseId === "Apache-2.0") {
+                if (!/Apache License\s+Version 2\.0/.test(text) && !text.includes("Apache License") ) fail("LICENSE 不是 Apache-2.0 全文");
+                if (!text.includes("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION")) fail("LICENSE 缺 Apache-2.0 正文");
+                if (!text.includes("END OF TERMS AND CONDITIONS")) fail("LICENSE 缺 Apache-2.0 结尾");
+            }
+            notes.push(`LICENSE OK（${licenseId}，仓库根 ${text.length} 字节）`);
+        }
+        const noticePath = join(repoRoot, "NOTICE");
+        if (licenseId === "Apache-2.0") {
+            if (!existsSync(noticePath)) fail("Apache-2.0 要求随分发附带 NOTICE（仓库根缺 NOTICE）");
+            else notes.push(`NOTICE OK（${readFileSync(noticePath, "utf8").length} 字节）`);
+        }
+    }
     /* 发布前需人工决定的项：只提示 */
-    if (!pkg.license || pkg.license === "UNLICENSED") warnings.push("license 为 UNLICENSED/未声明——正式发布前需选择许可证并替换");
-    if (!pkg.repository) warnings.push("未声明 repository（Marketplace 展示与源码链接需要）");
+    if (!pkg.repository) warnings.push("未声明 repository（本地仓库无 remote；上架前需指向公开仓库）");
     if (!pkg.bugs) warnings.push("未声明 bugs（issue 链接，可选）");
     if (!pkg.homepage && !pkg.repository) warnings.push("未声明 homepage/repository（可选）");
 
@@ -133,12 +155,17 @@ if (pkg) {
         const out = execFileSync("python3", [join(root, "tools", "build-vsix.py"), "--dry-run"], {
             cwd: root, encoding: "utf8", timeout: 30000,
         });
-        for (const want of ["icon.png", "CHANGELOG.md", "src/mcp/server.mjs", "src/lspwiring.js", "src/lspclient.js"]) {
+        for (const want of ["icon.png", "CHANGELOG.md", "LICENSE", "NOTICE", "src/mcp/server.mjs", "src/lspwiring.js", "src/lspclient.js"]) {
             if (!out.includes(want)) fail(`VSIX payload 缺 ${want}`);
         }
         const m = /payload：(\d+) 个文件/.exec(out);
         if (!m) fail("build-vsix --dry-run 输出缺 payload 统计");
-        else notes.push(`VSIX payload OK（${m[1]} 个文件，含 icon/CHANGELOG/MCP/LSP）`);
+        else {
+            /* 仓库根的 LICENSE/NOTICE 是额外附加项，不在 payload 计数里 */
+            const extra = /另附仓库根 ([^）]+)/.exec(out);
+            if (!extra) fail("build-vsix 未附加仓库根 LICENSE/NOTICE");
+            notes.push(`VSIX payload OK（${m[1]} 个文件 + 仓库根 ${extra ? extra[1] : "?"}，含 icon/CHANGELOG/MCP/LSP）`);
+        }
     } catch (err) {
         fail(`build-vsix --dry-run 失败：${err?.stderr ?? err?.message ?? err}`);
     }

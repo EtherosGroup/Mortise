@@ -37,6 +37,66 @@ const SERVER_INFO = {
     version: extVersion,
 };
 
+/* 内置 MCP prompts：把「检查/修复/工作区体检」等常见工作流固化成可复用提示词
+ * 只描述该调用哪些工具、按什么顺序、注意什么；具体工具行为仍由 tools 决定 */
+const PROMPTS = [
+    {
+        name: "check-file",
+        title: "检查单个 Mortise 文件",
+        description: "对指定文件跑语义检查并给出修复建议（基于 mortise_check 的 JSON 诊断）。",
+        arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
+        build: (args) => [
+            `请用 mortise_check 检查文件 \`${args.path ?? "<path>"}\`（warnings=true）。`,
+            "然后：1) 按行列汇总诊断（1-based）；2) 对每条错误给出最小修复建议；3) 若没有诊断，指出该文件通过了哪些检查。",
+            "不要修改文件，除非我明确要求。",
+        ],
+    },
+    {
+        name: "fix-file",
+        title: "修复单个文件的诊断",
+        description: "用 mortise_check 找到诊断并逐个修复，每轮修复后重跑检查直到干净。",
+        arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
+        build: (args) => [
+            `请循环修复文件 \`${args.path ?? "<path>"}\`：`,
+            "1) 调 mortise_check（path 模式、warnings=true）拿诊断；",
+            "2) 一次只改一处最小代码（不要重排格式、不要顺手改无关代码）；",
+            "3) 重新检查确认该条消失、且没有引入新问题；",
+            "4) 重复直到诊断数为 0，最后用 mortise_run 或 mortise_build 验证仍可构建。",
+        ],
+    },
+    {
+        name: "workspace-health",
+        title: "工作区体检",
+        description: "对整个工作区做诊断汇总，按文件排序给出优先修复清单。",
+        arguments: [{ name: "limit", description: "最多检查的文件数（默认 50）", required: false }],
+        build: (args) => [
+            `请用 mortise_workspace_check 体检整个工作区（limit=${args.limit ?? "50"}，warnings=true）。`,
+            "然后：1) 给出「文件 → 诊断数」汇总表（按诊断数降序）；2) 列出前 5 条最值得先修的诊断及原因；3) 若为 0，说明检查了多少文件、耗时。",
+            "也可以用 mortise_workspace_symbols 了解项目结构后再给建议。",
+        ],
+    },
+    {
+        name: "explain-code",
+        title: "解释一段 Mortise 代码",
+        description: "结合符号/引用/词法信息解释文件结构与关键逻辑。",
+        arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
+        build: (args) => [
+            `请解释文件 \`${args.path ?? "<path>"}\`：先用 mortise_symbols 取声明结构、mortise_refs 取引用/调用关系（docOnly=false 可看全量）。`,
+            "输出：1) 顶层结构（类/接口/函数）；2) 关键数据流；3) 值得注意的所有权/借用或格式化约束（参考 mortise://docs 与 mortise://spec 资源）。",
+        ],
+    },
+    {
+        name: "format-file",
+        title: "格式化约束检查",
+        description: "用扩展内置格式化器检查文件是否符合格式化规则，并给出差异。",
+        arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
+        build: (args) => [
+            `请读取 \`${args.path ?? "<path>"}\` 的内容，用 mortise_format 格式化（lineWidth=100），比较差异并只列出需要改动的地方（不要直接写回）。`,
+            "如需应用，告诉我你会写回哪些行，等我确认。",
+        ],
+    },
+];
+
 const INSTRUCTIONS =
     "Mortise 语言工具链：可在工作区里检查/编译/运行 Mortise 程序、格式化源码、读取符号/依赖/词法 JSON，" +
     "并读取仓库文档与标准库源码（resources）。路径参数都相对工作区根目录；" +
@@ -139,7 +199,7 @@ function main() {
     }
     const resources = discoverResources(root);
     const handlers = createHandlers({ root, roots, compiler });
-    log(`roots=${roots.join(",")}`, `compiler=${compiler || "(未找到)"}`, `resources=${resources.size}`);
+    log(`roots=${roots.join(",")}`, `compiler=${compiler || "(未找到)"}`, `resources=${resources.size}`, `prompts=${PROMPTS.length}`);
 
     let clientProtocol = "";
 
@@ -251,7 +311,17 @@ function main() {
                 }
             }
             case "prompts/list":
-                return sendResult(id, { prompts: [] });
+                return sendResult(id, { prompts: PROMPTS.map(({ name, title, description, arguments: args }) => ({ name, title, description, arguments: args })) });
+            case "prompts/get": {
+                const name = params?.name;
+                const prompt = PROMPTS.find((p) => p.name === name);
+                if (!prompt) return sendError(id, -32602, `未知 prompt：${name}`);
+                const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
+                return sendResult(id, {
+                    description: prompt.description,
+                    messages: prompt.build(args).map((text) => ({ role: "user", content: { type: "text", text } })),
+                });
+            }
             case "logging/setLevel":
                 return sendResult(id, {});
             case "shutdown":

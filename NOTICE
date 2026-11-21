@@ -1,0 +1,12 @@
+Mortise
+
+Copyright 2026 Mortise contributors
+
+本产品包含由 Mortise 项目开发的软件。
+
+本项目以 Apache License 2.0 授权（全文见 LICENSE）。分发本项目的改动版本时，
+请遵守 Apache License 2.0 第 4 条：随分发附带本 NOTICE 文件的内容，并保留
+LICENSE 与源码中的版权、专利、商标与归属声明。
+
+第三方组件：本仓库的运行时不包含第三方依赖；vscode-mortise/（VS Code 扩展）
+零运行时依赖，其语法高亮、语言服务器、MCP 服务器均在本仓库内实现。

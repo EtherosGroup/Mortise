@@ -489,6 +489,27 @@ try {
     if (ping2 === undefined || ping2 === null) fail("协议错误之后服务器不可用");
     sectionDone(before, "协议边界 OK（-32700 / -32600，错误后服务器仍可用）");
 
+    /* 9c MCP prompts：内置工作流提示词可列出、可取回（带参数替换） */
+    before = problems.length;
+    {
+        const pl = await client.request("prompts/list");
+        const prompts = Array.isArray(pl?.prompts) ? pl.prompts : [];
+        const expect = ["check-file", "fix-file", "workspace-health", "explain-code", "format-file"];
+        for (const name of expect) if (!prompts.some((p) => p.name === name)) fail(`prompts/list 缺 ${name}`);
+        for (const p of prompts) {
+            if (typeof p.description !== "string" || !p.description) fail(`prompt ${p.name} 缺 description`);
+            if (!Array.isArray(p.arguments)) fail(`prompt ${p.name} 缺 arguments 数组`);
+        }
+        const got = await client.request("prompts/get", { name: "check-file", arguments: { path: "src/a.mortise" } });
+        const text = got?.messages?.[0]?.content?.text ?? "";
+        if (!text.includes("src/a.mortise")) fail(`prompts/get 未替换参数：${text.slice(0, 160)}`);
+        if (got?.messages?.[0]?.role !== "user") fail("prompts/get 的 role 应为 user");
+        let unknown = null;
+        try { await client.request("prompts/get", { name: "nope-prompt", arguments: {} }); } catch (e) { unknown = e; }
+        if (unknown?.code !== -32602) fail(`未知 prompt 错误码应为 -32602，实得 ${unknown?.code}`);
+    }
+    sectionDone(before, "MCP prompts OK（5 个内置提示 / 参数替换 / 未知 prompt -32602）");
+
     /* 10 退出 */
     before = problems.length;
     const code = await client.close();

@@ -73,9 +73,17 @@ for snippet in contributes.get("snippets", []):
 icon = pkg.get("icon")
 if icon:
     payload.append(rel_path(icon))
-for extra in ("CHANGELOG.md", "LICENSE", "LICENSE.md", "LICENSE.txt"):
+for extra in ("CHANGELOG.md", "LICENSE", "LICENSE.md", "LICENSE.txt", "NOTICE"):
     if os.path.isfile(os.path.join(root, extra)):
         payload.append(extra)
+
+# 仓库根的 LICENSE / NOTICE（：扩展作为仓库一部分，许可证文件在仓库根）
+repo_root = os.path.dirname(root)
+repo_license_files = []
+for extra in ("LICENSE", "NOTICE"):
+    src = os.path.join(repo_root, extra)
+    if os.path.isfile(src) and extra not in payload:
+        repo_license_files.append((src, extra))
 
 src_dir = os.path.join(root, "src")
 if not os.path.isdir(src_dir):
@@ -97,7 +105,7 @@ if missing:
     fail("缺文件，打包中止：\n  " + "\n  ".join(missing))
 
 if dry_run:
-    print(f"payload：{len(payload)} 个文件")
+    print(f"payload：{len(payload)} 个文件" + (f"（另附仓库根 {', '.join(n for _s, n in repo_license_files)}）" if repo_license_files else ""))
     for rel in payload:
         print(f"  {rel}")
     print(f"将写入：{os.path.join(out_dir, f'{name}-{version}.vsix')}")
@@ -144,5 +152,7 @@ with zipfile.ZipFile(vsix, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("extension.vsixmanifest", manifest)
     for rel in payload:
         z.write(os.path.join(root, rel), "extension/" + rel)
+    for src, name in repo_license_files:
+        z.write(src, "extension/" + name)
 
 print(vsix)

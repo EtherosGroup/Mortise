@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 新增
+
+- MCP 提示词（prompts）：`check-file` / `fix-file` / `workspace-health` / `explain-code` / `format-file`。
+- MCP 多根工作区：`--root` 可重复，工具路径边界覆盖所有根。
+
+### 变更
+
+- 许可证确定为 **Apache-2.0**（`LICENSE` 在仓库根，`NOTICE` 为归属声明），VSIX 自动附带两者。
+
 ## [0.2.0] - 2026-11-19
 
 ### 新增
