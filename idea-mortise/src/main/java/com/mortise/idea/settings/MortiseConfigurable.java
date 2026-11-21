@@ -122,6 +122,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         settings.setFormatLineWidth(lineWidthSpinner.getNumber());
 
         ToolchainStatus.invalidate();
+        com.mortise.idea.lsp.MortiseLspProvider.invalidateAvailability();
         settings.notifyChanged();
 
         /*

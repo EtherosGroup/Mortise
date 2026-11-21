@@ -44,10 +44,12 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
             return null;
         }
         /*
-         * LSP 开启时诊断由语言服务器发布：注解器再跑一遍会为每个文件多起一个 mortisec 进程，
+         * LSP 真的能起来时诊断由语言服务器发布：注解器再跑一遍会为每个文件多起一个 mortisec 进程，
          * 两份诊断还会在编辑器里叠加（同一行两条相同波浪线）
+         * 判据取「LSP 可用」而不是「LSP 开关」：Node 或运行时缺失时 LSP 起不来，
+         * 此时注解器必须继续工作；用户一条诊断都看不到
          */
-        if (settings.isLspEnabled()) {
+        if (com.mortise.idea.lsp.MortiseLspProvider.isAvailable()) {
             return null;
         }
         String path = sourcePath(file);

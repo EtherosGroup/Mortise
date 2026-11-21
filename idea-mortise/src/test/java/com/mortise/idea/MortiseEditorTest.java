@@ -179,6 +179,41 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         }
     }
 
+    public void testAnnotatorDefersOnlyWhenLspAvailable() {
+        /*
+         * 让位条件必须是「LSP 真的能起来」，不是「LSP 开关打开」：
+         * Node/运行时缺失时 LSP 起不来，注解器若也让位，用户一条诊断都看不到
+         *
+         * 测试里可控的只有开关这一维（PATH 里的 node 无法在进程内摘掉），
+         * 所以断言：开关关闭 → isAvailable 为 false 且注解器继续工作
+         */
+        com.mortise.idea.settings.MortiseSettings settings =
+                com.mortise.idea.settings.MortiseSettings.getInstance();
+        boolean previousLsp = settings.isLspEnabled();
+        boolean previousDiagnostics = settings.isCompilerDiagnostics();
+        try {
+            settings.setLspEnabled(false);
+            settings.setCompilerDiagnostics(true);
+            com.mortise.idea.lsp.MortiseLspProvider.invalidateAvailability();
+            assertFalse("LSP 关闭时不应判定为可用",
+                    com.mortise.idea.lsp.MortiseLspProvider.isAvailable());
+            PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
+            assertNotNull("LSP 关闭时注解器必须接管（返回请求）",
+                    new com.mortise.idea.lang.MortiseCompilerAnnotator().collectInformation(file));
+
+            settings.setLspEnabled(true);
+            com.mortise.idea.lsp.MortiseLspProvider.invalidateAvailability();
+            boolean available = com.mortise.idea.lsp.MortiseLspProvider.isAvailable();
+            assertTrue("测试机应能找到 Node（PATH 里有 node）", available);
+            assertNull("LSP 可用时注解器让位（返回 null）",
+                    new com.mortise.idea.lang.MortiseCompilerAnnotator().collectInformation(file));
+        } finally {
+            settings.setLspEnabled(previousLsp);
+            settings.setCompilerDiagnostics(previousDiagnostics);
+            com.mortise.idea.lsp.MortiseLspProvider.invalidateAvailability();
+        }
+    }
+
     public void testNoUnexpectedHighlightInfos() {
         myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
         List<HighlightInfo> errors = myFixture.doHighlighting();

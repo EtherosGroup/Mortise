@@ -968,6 +968,29 @@ function checkConventions() {
         }
     });
 
+    check("注解器让位判据：用 LSP 可用性而非开关", () => {
+        /*
+         * 只看 isLspEnabled 会在 Node / 运行时缺失时让诊断一起消失：
+         * LSP 起不来、注解器又不工作，用户一条诊断都看不到
+         */
+        const annotator = stripComments(
+            readText(path.join(JAVA_SRC, "com/mortise/idea/lang/MortiseCompilerAnnotator.java")));
+        if (!/MortiseLspProvider\.isAvailable\s*\(/.test(annotator)) {
+            fail("MortiseCompilerAnnotator 未使用 MortiseLspProvider.isAvailable() 判定是否让位");
+        }
+        if (/\bsettings\.isLspEnabled\s*\(/.test(annotator)) {
+            fail("MortiseCompilerAnnotator 直接读 isLspEnabled()：LSP 起不来时会让诊断一起消失");
+        }
+        const provider = stripComments(
+            readText(path.join(JAVA_SRC, "com/mortise/idea/lsp/MortiseLspProvider.java")));
+        if (!/static boolean isAvailable\s*\(/.test(provider)) {
+            fail("MortiseLspProvider 缺少 isAvailable()");
+        }
+        if (!/Toolchain\.nodeExecutable\s*\(/.test(provider) || !/lspServerEntry\s*\(/.test(provider)) {
+            fail("isAvailable() 必须同时校验 Node 与运行时入口");
+        }
+    });
+
     check("设置页：plugin.xml 的 applicationConfigurable 类存在", () => {
         const file = path.join(JAVA_SRC, "com/mortise/idea/settings/MortiseConfigurable.java");
         if (!fs.existsSync(file)) fail("缺少 MortiseConfigurable.java");
