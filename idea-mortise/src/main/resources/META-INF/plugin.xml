@@ -50,6 +50,10 @@
     <enterHandlerDelegate implementation="com.mortise.idea.lang.MortiseEnterHandler"/>
     <configurationType implementation="com.mortise.idea.run.MortiseRunConfigurationType"/>
     <runConfigurationProducer implementation="com.mortise.idea.run.MortiseRunConfigurationProducer"/>
+    <runLineMarkerContributor language="mortise"
+                              implementationClass="com.mortise.idea.run.MortiseRunLineMarkerContributor"/>
+    <internalFileTemplate name="Mortise File"/>
+    <internalFileTemplate name="Mortise Program"/>
 
     <!-- 服务与基础设施 -->
     <notificationGroup id="Mortise" displayType="BALLOON" key="notification.group.mortise"/>

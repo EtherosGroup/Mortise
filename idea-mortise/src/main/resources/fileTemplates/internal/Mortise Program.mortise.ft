@@ -1,0 +1,6 @@
+package ${PACKAGE_NAME};
+
+s32 main() {
+    #[[$END$]]#
+    return 0;
+}
