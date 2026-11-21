@@ -56,7 +56,7 @@ public final class MortiseToolchainReport {
         text.append("MCP 入口 · ").append(pathText(runtime.mcpServerEntry())).append('\n');
         text.append("格式化入口 · ").append(pathText(runtime.formatEntry())).append('\n');
         text.append("LSP · ").append(snapshot.lspEnabled()
-                ? "已启用 · " + MortiseLspSupport.clientCount(project) + " 个客户端"
+                ? MortiseLspSupport.stateSummary(project)
                 : "未启用").append('\n');
         text.append("编译器诊断 · ").append(snapshot.compilerDiagnostics() ? "已启用" : "未启用").append('\n');
         text.append("warning · ").append(snapshot.warnings() ? "显示" : "隐藏").append('\n');

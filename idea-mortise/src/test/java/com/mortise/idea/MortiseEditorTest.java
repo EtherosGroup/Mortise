@@ -208,6 +208,8 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
             assertNull("LSP 可用时注解器让位（返回 null）",
                     new com.mortise.idea.lang.MortiseCompilerAnnotator().collectInformation(file));
         } finally {
+            /* 收尾：真起过的 LSP 客户端要停掉；它会以「意外退出」状态留在共享测试项目里 */
+            com.mortise.idea.lsp.MortiseLspSupport.stop(getProject());
             settings.setLspEnabled(previousLsp);
             settings.setCompilerDiagnostics(previousDiagnostics);
             com.mortise.idea.lsp.MortiseLspProvider.invalidateAvailability();

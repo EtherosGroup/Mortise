@@ -85,6 +85,8 @@ public final class MortiseStatusBarWidget implements StatusBarWidget, StatusBarW
             return "Mortise";
         }
         if (!snapshot.complete()) return "Mortise ⚠";
+        /* 语言服务器意外退出时切到警示态：否则用户只看到诊断静默消失 */
+        if (MortiseLspSupport.hasCrashedClient(project)) return "Mortise ⚠ LSP";
         MortiseCheckResult result = MortiseStatusService.getInstance(project).last();
         if (result == null) return "Mortise";
         return "Mortise " + result.badge();
@@ -107,7 +109,7 @@ public final class MortiseStatusBarWidget implements StatusBarWidget, StatusBarW
         html.append("<br>标准库：").append(locationText(snapshot.stdlib()));
         html.append("<br>Node：").append(locationText(snapshot.node()));
         html.append("<br>LSP：").append(snapshot.lspEnabled()
-                ? "已启用 · " + MortiseLspSupport.clientCount(project) + " 个客户端"
+                ? MortiseLspSupport.stateSummary(project)
                 : "未启用");
         MortiseCheckResult result = MortiseStatusService.getInstance(project).last();
         if (result != null) {

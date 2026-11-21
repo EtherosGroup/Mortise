@@ -80,6 +80,11 @@ final class MortiseLspClientDescriptor extends ProjectWideLspClientDescriptor {
     }
 
     @Override
+    public @NotNull com.intellij.platform.lsp.api.LspServerListener getLspServerListener() {
+        return new MortiseLspListener(getProject());
+    }
+
+    @Override
     public @NotNull LspCustomization getLspCustomization() {
         return new LspCustomization();
     }

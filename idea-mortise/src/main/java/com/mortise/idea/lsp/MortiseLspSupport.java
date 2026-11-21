@@ -2,7 +2,9 @@
 package com.mortise.idea.lsp;
 
 import com.intellij.openapi.project.Project;
+import com.intellij.platform.lsp.api.LspClient;
 import com.intellij.platform.lsp.api.LspClientManager;
+import com.intellij.platform.lsp.api.LspServerState;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -17,13 +19,56 @@ public final class MortiseLspSupport {
         return MortiseLspProvider.class;
     }
 
+    /**
+     * 本项目的客户端
+     *
+     * LspClientManager.getClients 会连带返回其它项目的客户端；不过滤会让
+     * A 项目 LSP 崩溃影响 B 项目的状态栏
+     */
+    private static @NotNull java.util.List<LspClient> clientsOf(@NotNull Project project) {
+        try {
+            java.util.List<LspClient> result = new java.util.ArrayList<>();
+            for (LspClient client : LspClientManager.getInstance(project).getClients(providerClass())) {
+                if (client.getProject() == project) result.add(client);
+            }
+            return result;
+        } catch (RuntimeException e) {
+            return java.util.List.of();
+        }
+    }
+
     public static int clientCount(@Nullable Project project) {
         if (project == null || project.isDisposed()) return 0;
-        try {
-            return LspClientManager.getInstance(project).getClients(providerClass()).size();
-        } catch (RuntimeException e) {
-            return 0;
+        return clientsOf(project).size();
+    }
+
+    /** 运行状态摘要：给状态栏与输出面板用，未启用/无客户端各自有文案 */
+    public static @NotNull String stateSummary(@Nullable Project project) {
+        if (project == null || project.isDisposed()) return "未启用";
+        java.util.List<LspClient> clients = clientsOf(project);
+        if (clients.isEmpty()) return "无客户端";
+        int running = 0;
+        int initializing = 0;
+        int crashed = 0;
+        for (LspClient client : clients) {
+            LspServerState state = client.getState();
+            if (state == LspServerState.Running) running++;
+            else if (state == LspServerState.Initializing) initializing++;
+            else if (state == LspServerState.ShutdownUnexpectedly) crashed++;
         }
+        if (crashed > 0) return "已意外退出（" + crashed + "/" + clients.size() + "）";
+        if (initializing > 0) return "启动中（" + initializing + "/" + clients.size() + "）";
+        if (running == clients.size()) return "运行中（" + running + "）";
+        return "已停止（" + clients.size() + "）";
+    }
+
+    /** 是否有客户端意外退出：状态栏据此切到警示态 */
+    public static boolean hasCrashedClient(@Nullable Project project) {
+        if (project == null || project.isDisposed()) return false;
+        for (LspClient client : clientsOf(project)) {
+            if (client.getState() == LspServerState.ShutdownUnexpectedly) return true;
+        }
+        return false;
     }
 
     public static void restart(@NotNull Project project) {
