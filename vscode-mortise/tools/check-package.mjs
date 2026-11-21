@@ -53,6 +53,16 @@ if (pkg) {
     if (!String(pkg.engines?.vscode ?? "").trim()) fail("缺 engines.vscode");
     if (!Array.isArray(pkg.categories) || !pkg.categories.includes("Programming Languages")) fail("categories 缺 Programming Languages");
     if (!Array.isArray(pkg.activationEvents) || !pkg.activationEvents.includes("onLanguage:mortise")) fail("activationEvents 缺 onLanguage:mortise");
+    /* ：命令与工作区也要能激活扩展——否则没打开 Mortise 文件时状态栏不出现、
+     * `mortise.copyMcpConfig` 这类命令在命令面板里跑不了（原 activationEvents 只有 onLanguage） */
+    const events = new Set(pkg.activationEvents ?? []);
+    for (const cmd of pkg.contributes?.commands ?? []) {
+        if (!events.has(`onCommand:${cmd.command}`)) fail(`activationEvents 缺 onCommand:${cmd.command}`);
+    }
+    for (const glob of ["workspaceContains:**/*.mortise", "workspaceContains:**/*.mor"]) {
+        if (!events.has(glob)) fail(`activationEvents 缺 ${glob}（打开含 Mortise 文件的工作区时应激活）`);
+    }
+    if (new Set(pkg.activationEvents ?? []).size !== (pkg.activationEvents ?? []).length) fail("activationEvents 有重复项");
     if (!Array.isArray(pkg.keywords) || !pkg.keywords.includes("mortise")) fail("keywords 缺 mortise");
     if (new Set(pkg.keywords ?? []).size !== (pkg.keywords ?? []).length) fail("keywords 有重复项");
 
