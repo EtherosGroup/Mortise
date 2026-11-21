@@ -127,7 +127,7 @@ function activate(context) {
         controllers: new Map(), // uriString -> AbortController
         missingNotified: false,
     };
-    runtime = { state, output, collection, lsp: null, get workspaceCollection() { return workspaceCollection; } };
+    runtime = { state, output, collection, lsp: null, lspClients: [], get workspaceCollection() { return workspaceCollection; } };
     let lspClient = null;
     /* 工作区检查结果落在独立集合里（只读性质：每次命令运行整体替换，不参与实时诊断） */
     let workspaceCollection = null;
@@ -653,7 +653,26 @@ function activate(context) {
             }
             try {
                 const lspwiring = require("./lspwiring");
-                const report = await lspwiring.requestWorkspaceDiagnostics(lspClient);
+                const clients = (runtime && runtime.lspClients && runtime.lspClients.length)
+                    ? runtime.lspClients
+                    : [lspClient];
+                let report = { items: [] };
+                if (clients.length === 1) {
+                    report = await lspwiring.requestWorkspaceDiagnostics(clients[0]);
+                } else {
+                    /* 多根：每个根一个 LSP 客户端，逐个取报告再合并（同 URI 以先到者为准） */
+                    const seen = new Set();
+                    const merged = [];
+                    for (const c of clients) {
+                        const part = await lspwiring.requestWorkspaceDiagnostics(c);
+                        for (const item of part.items ?? []) {
+                            if (!item?.uri || seen.has(item.uri)) continue;
+                            seen.add(item.uri);
+                            merged.push(item);
+                        }
+                    }
+                    report = { items: merged };
+                }
                 const flat = publishWorkspaceDiagnostics(report);
                 output.appendLine(`[workspace] LSP 工作区诊断：${workspacediag.summarize(report)}，${Date.now() - startedAt} ms`);
                 for (const it of report.items ?? []) {
@@ -768,12 +787,14 @@ function activate(context) {
         vscode.commands.registerCommand("mortise.checkWorkspace", checkWorkspaceCommand),
     );
 
-    /* ---- LSP 客户端（mortise.lsp.enabled，实验性：切换后需重载窗口） ---- */
+    /* ---- LSP 客户端（mortise.lsp.enabled，实验性：切换后需重载窗口） ----
+     * 多根工作区：**每个文件夹一个 LSP 客户端**（各自 initialize 时只登记自己的 root，
+     * 于是工作区索引/诊断/符号都按根隔离，不会互相覆盖）。单个根时行为与之前一致 */
     if (lspEnabled) {
-        const startLspClient = async () => {
-            const folders = vscode.workspace.workspaceFolders ?? [];
+        const lspClients = [];
+        const startLspClient = async (folder) => {
             const serverPath = path.join(context.extensionPath, "src", "lsp", "server.js");
-            const client = new LspClient({ serverPath, cwd: folders[0]?.uri.fsPath ?? context.extensionPath });
+            const client = new LspClient({ serverPath, cwd: folder?.uri.fsPath ?? context.extensionPath });
             client.on("error", (err) => output.appendLine(`[lsp] 启动失败：${err?.message ?? err}`));
             client.on("exit", (code, signal) => output.appendLine(`[lsp] 服务器退出（code=${code}${signal ? `, signal=${signal}` : ""}）`));
             if (setting(LSP_TRACE, false)) client.on("notification", (method) => output.appendLine(`[lsp] ← ${method}`));
@@ -783,8 +804,8 @@ function activate(context) {
                 await client.initialize({
                     processId: process.pid,
                     clientInfo: { name: "mortise-vscode", version: context.extension?.packageJSON?.version ?? "0.2.0" },
-                    rootUri: folders[0]?.uri.toString() ?? null,
-                    workspaceFolders: folders.map((folder) => ({ uri: folder.uri.toString(), name: folder.name })),
+                    rootUri: folder?.uri.toString() ?? null,
+                    workspaceFolders: folder ? [{ uri: folder.uri.toString(), name: folder.name }] : [],
                     capabilities: {
                         textDocument: {
                             synchronization: { dynamicRegistration: false, didSave: true },
@@ -813,17 +834,28 @@ function activate(context) {
                 context.subscriptions.push({
                     dispose() { for (const d of features.disposables) { try { d.dispose(); } catch { /* ignore */ } } },
                 });
-                lspClient = client;
-                if (runtime && runtime.state === state) runtime.lsp = client;
-                output.appendLine(`[lsp] 客户端已启动（${serverPath}）`);
+                lspClients.push(client);
+                lspClient = lspClients[0] ?? client;
+                if (runtime && runtime.state === state) {
+                    runtime.lsp = lspClient;
+                    runtime.lspClients = lspClients.slice();
+                }
+                output.appendLine(`[lsp] 客户端已启动（${folder ? folder.name : "无工作区"}：${serverPath}）`);
             } catch (err) {
                 output.appendLine(`[lsp] initialize 失败：${err?.message ?? err}`);
                 client.kill();
             }
         };
-        void startLspClient();
+        const foldersForLsp = vscode.workspace.workspaceFolders ?? [];
+        if (foldersForLsp.length <= 1) {
+            void startLspClient(foldersForLsp[0]);
+        } else {
+            void Promise.all(foldersForLsp.map((folder) => startLspClient(folder)));
+        }
         context.subscriptions.push({
-            dispose() { const c = lspClient; if (c) { void c.shutdown({ timeoutMs: 1500 }); } },
+            dispose() {
+                for (const c of lspClients) { try { void c.shutdown({ timeoutMs: 1500 }); } catch { /* ignore */ } }
+            },
         });
     }
 
@@ -1001,8 +1033,8 @@ function deactivate() {
     current.state.controllers.clear();
     current.state.runs.clear();
     if (current.workspaceCollection) { try { current.workspaceCollection.dispose(); } catch { /* ignore */ } }
-    const lsp = current.lsp;
-    if (lsp) { try { void lsp.shutdown({ timeoutMs: 1500 }); } catch { /* ignore */ } }
+    const clients = Array.isArray(current.lspClients) && current.lspClients.length ? current.lspClients : (current.lsp ? [current.lsp] : []);
+    for (const c of clients) { try { void c.shutdown({ timeoutMs: 1500 }); } catch { /* ignore */ } }
     runtime = null;
 }
 

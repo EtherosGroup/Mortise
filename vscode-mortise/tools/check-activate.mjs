@@ -10,8 +10,10 @@
  *
  * 用法：cd vscode-mortise && node tools/check-activate.mjs
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { installVscode, makeFakeVscode } from "./fake-vscode.mjs";
@@ -71,28 +73,44 @@ let before = problems.length;
 before = problems.length;
 {
     restore();
-    fake = makeFakeVscode({ lspEnabled: true });
+    /* 多根工作区：两个文件夹 → 每个根一个 LSP 客户端（semanticTokens provider 应出现 2 次） */
+    const rootA = mkdtempSync(join(tmpdir(), "mortise-rootA-"));
+    const rootB = mkdtempSync(join(tmpdir(), "mortise-rootB-"));
+    writeFileSync(join(rootA, "a.mortise"), "package a;\ns32 main() { return 0; }\n", "utf8");
+    writeFileSync(join(rootB, "b.mortise"), "package b;\ns32 b() { return 1; }\n", "utf8");
+    fake = makeFakeVscode({
+        lspEnabled: true,
+        workspaceFolders: [
+            { uri: { toString: () => `file://${rootA}`, fsPath: rootA }, name: "rootA", index: 0 },
+            { uri: { toString: () => `file://${rootB}`, fsPath: rootB }, name: "rootB", index: 1 },
+        ],
+    });
     restore = installVscode(fake.vscode);
     const context = makeContext();
     try { ext.activate(context); } catch (err) { fail(`LSP 模式 activate 抛异常：${err?.stack ?? err}`); }
     const startedAt = Date.now();
-    while (Date.now() - startedAt < 8000) {
-        if (fake.record.providers.some((p) => p.type === "semanticTokens")) break;
+    while (Date.now() - startedAt < 15000) {
+        if (fake.record.providers.filter((p) => p.type === "semanticTokens").length >= 2) break;
         await sleep(100);
     }
     const types = new Set(fake.record.providers.map((p) => p.type));
     if (!types.has("hover")) fail(`LSP 模式缺 hover provider（got ${[...types].join(",")}）`);
     if (!types.has("semanticTokens")) fail("LSP 模式缺 semanticTokens provider（server 已声明 legend）");
     const hovers = fake.record.providers.filter((p) => p.type === "hover").length;
-    if (hovers !== 1) fail(`LSP 模式应只有 LSP 的 hover provider（got ${hovers}）`);
+    if (hovers !== 2) fail(`多根 LSP 模式应有 2 个 hover provider（每根一个，got ${hovers}）`);
+    const semCount = fake.record.providers.filter((p) => p.type === "semanticTokens").length;
+    if (semCount !== 2) fail(`多根 LSP 模式应有 2 个 semanticTokens provider（got ${semCount}）`);
+    const startedLines = fake.record.outputLines.filter((l) => l.includes("客户端已启动"));
+    if (startedLines.length !== 2) fail(`应有两个「客户端已启动」日志（got ${startedLines.length}）`);
     for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig"])
         if (!fake.record.commands.has(id)) fail(`LSP 模式未注册命令：${id}`);
     if (!fake.record.collections.length) fail("LSP 模式未创建诊断集合");
     try { ext.deactivate(); } catch (err) { fail(`LSP 模式 deactivate 抛异常：${err?.stack ?? err}`); }
     for (const sub of context.subscriptions) { try { sub?.dispose?.(); } catch { /* ignore */ } }
     await sleep(600);
+    for (const dir of [rootA, rootB]) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
     if (problems.length === before) {
-        notes.push(`LSP 模式 activate/deactivate OK（真实 LSP 服务器；${fake.record.providers.length} 类 provider、含 semanticTokens）`);
+        notes.push(`多根 LSP 模式 activate/deactivate OK（两个根各一个真实 LSP 服务器；共 ${fake.record.providers.length} 个 provider 注册）`);
     } else if (fake.record.outputLines.length) {
         notes.push(`输出通道尾部：\n${fake.record.outputLines.slice(-8).join("\n")}`);
     }
