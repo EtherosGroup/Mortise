@@ -273,7 +273,7 @@ node tools/check-mcp.mjs    # 真实拉起服务器，跑完 initialize → tool
 | 命令 id | 命令面板标题 | 作用 |
 | --- | --- | --- |
 | `mortise.checkFile` | Mortise: 用编译器检查当前文件 | 立即用 `mortisec check` 检查当前文件（含未保存内容），刷新诊断并弹结果 |
-| `mortise.checkWorkspace` | Mortise: 检查整个工作区 | 对工作区源文件跑一次诊断（LSP 模式走 `workspace/diagnostic`，默认模式逐文件 `mortisec check`；上限 50 文件）：结果**写入独立的只读诊断集合**（问题面板可见，来源 `mortise（工作区）`）并弹汇总；之后**保存文件只增量刷新该文件条目**（修好即消失、再出错即恢复），关闭文件即移除条目 |
+| `mortise.checkWorkspace` | Mortise: 检查整个工作区 | 对工作区源文件跑一次诊断（LSP 模式走 `workspace/diagnostic`，默认模式逐文件 `mortisec check`；上限 50 文件）：结果**写入独立的只读诊断集合**（问题面板可见，来源 `mortise（工作区）`）并弹汇总；之后**保存文件只增量刷新该文件条目**（修好即消失、再出错即恢复）；关闭文件即移除条目，**关闭最后一个 Mortise 文件或工作区文件夹变化时整表清空**，删除/重命名文件会剪掉对应条目（含旧 URI） |
 | `mortise.showOutput` | Mortise: 打开输出通道 | 打开「Mortise」输出面板（检查耗时、编译器路径、MCP 配置等日志） |
 | `mortise.copyMcpConfig` | Mortise: 复制 MCP 客户端配置 | 生成 `mcpServers.mortise` 配置 JSON（服务器入口 + `--root` + `--compiler`）到剪贴板 |
 | `mortise.openDoc` / `mortise.showReferences` | —（内部命令） | 悬停里的文档链接、代码镜头「N 处引用」点击时调用 |
@@ -361,7 +361,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、**设置项与代码一致（13 项）**、**命令表与 `COMMANDS` 双向一致**、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（默认 + LSP 模式）、**工作区诊断扁平化 4 组**、**工作区检查流程 5 组**（命令→集合→保存增量→关闭移除→惰性）、**打包元数据 1 组**、**MCP 工具 ↔ README 一致性 1 组**（名称/必填参数/schema 字段）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 7 组**与 **MCP 端到端 15 组** |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、**设置项与代码一致（13 项）**、**命令表与 `COMMANDS` 双向一致**、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（默认 + LSP 模式）、**工作区诊断扁平化 4 组**、**工作区检查流程 6 组**（命令→集合→保存增量→关闭移除→集合生命周期→惰性）、**打包元数据 1 组**、**MCP 工具 ↔ README 一致性 1 组**（名称/必填参数/schema 字段）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 7 组**与 **MCP 端到端 15 组** |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |

@@ -115,6 +115,44 @@ try {
     if (collection().map.size !== 0) fail(`关闭文件后集合条目应清空，实得 ${collection().map.size}`);
     if (problems.length === before) notes.push("关闭文件 OK（条目删除）");
 
+    /* 4b 生命周期：删除文件 → 剪枝；重命名 → 旧 URI 剪枝；关闭全部 → 清空；工作区变化 → 清空 */
+    before = problems.length;
+    {
+        /* 重新跑一次工作区检查，把 bad.mortise 的条目建立起来 */
+        writeFileSync(badPath, badText, "utf8");
+        await fake.record.commands.get("mortise.checkWorkspace")();
+        await sleep(300);
+        const sizeAfterCheck = collection().map.size;
+        if (sizeAfterCheck !== 1) fail(`重新检查后应有 1 个条目，实得 ${sizeAfterCheck}`);
+        /* 删除事件 → 条目剪掉 */
+        fake.record.listeners.deleteFiles?.({ files: [fake.vscode.Uri.file(badPath)] });
+        await sleep(150);
+        if (collection().map.size !== 0) fail(`删除文件后条目应被剪掉，实得 ${collection().map.size}`);
+        /* 重命名事件（旧 URI）→ 条目剪掉 */
+        await fake.record.commands.get("mortise.checkWorkspace")();
+        await sleep(300);
+        if (collection().map.size !== 1) fail(`再次检查后应有 1 个条目，实得 ${collection().map.size}`);
+        fake.record.listeners.renameFiles?.({
+            files: [{ oldUri: fake.vscode.Uri.file(badPath), newUri: fake.vscode.Uri.file(join(work, "renamed.mortise")) }],
+        });
+        await sleep(150);
+        if (collection().map.size !== 0) fail(`重命名后旧 URI 条目应被剪掉，实得 ${collection().map.size}`);
+        /* 关闭全部 Mortise 文档 → 清空 */
+        await fake.record.commands.get("mortise.checkWorkspace")();
+        await sleep(300);
+        if (collection().map.size !== 1) fail(`清空前应有 1 个条目，实得 ${collection().map.size}`);
+        fake.record.listeners.close({ languageId: "mortise", uri: fake.vscode.Uri.file(goodPath) });
+        await sleep(150);
+        if (collection().map.size !== 0) fail(`关闭全部 Mortise 文档后集合应清空，实得 ${collection().map.size}`);
+        /* 工作区文件夹变化 → 清空 */
+        await fake.record.commands.get("mortise.checkWorkspace")();
+        await sleep(300);
+        fake.record.listeners.workspaceFolders?.({ added: [], removed: [] });
+        await sleep(150);
+        if (collection().map.size !== 0) fail(`工作区变化后集合应清空，实得 ${collection().map.size}`);
+    }
+    if (problems.length === before) notes.push("集合生命周期 OK（删除/重命名剪枝、关闭全部清空、工作区变化清空）");
+
     /* 5 未跑过工作区检查的保存不写集合 */
     before = problems.length;
     ext.deactivate();

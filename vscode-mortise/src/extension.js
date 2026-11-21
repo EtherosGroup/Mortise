@@ -154,6 +154,31 @@ function activate(context) {
         workspaceCollection.set(textUri, diags);
     }
 
+    /* 工作区集合的重置：清空集合与被覆盖 URI（工作区根变化 / 需要整体重算时用） */
+    function resetWorkspaceDiagnostics(reason) {
+        if (!workspaceCollection) return;
+        workspaceCollection.clear();
+        workspaceCheckedUris.clear();
+        if (reason) output.appendLine(`[workspace] 已清空工作区诊断（${reason}）`);
+    }
+
+    /* 删除/重命名后的剪枝：文件没了，它的工作区条目也不该留着 */
+    function dropWorkspaceEntries(uris, reason) {
+        if (!workspaceCollection || !Array.isArray(uris) || !uris.length) return;
+        let dropped = 0;
+        for (const raw of uris) {
+            const text = typeof raw === "string" ? raw : String(raw ?? "");
+            if (!text) continue;
+            const uri = vscode.Uri.parse(text);
+            if (workspaceCollection.has?.(uri) ?? true) {
+                workspaceCollection.delete(uri);
+                workspaceCheckedUris.delete(uri.toString());
+                dropped += 1;
+            }
+        }
+        if (dropped) output.appendLine(`[workspace] 已移除 ${dropped} 个条目的工作区诊断（${reason}）`);
+    }
+
     function publishWorkspaceDiagnostics(report) {
         if (!workspaceCollection) workspaceCollection = vscode.languages.createDiagnosticCollection("mortise-workspace");
         workspaceCollection.clear();
@@ -445,7 +470,26 @@ function activate(context) {
             collection?.delete(doc.uri);
             workspaceCollection?.delete(doc.uri);
             workspaceCheckedUris.delete(doc.uri.toString());
+            /* 关掉最后一个 Mortise 文件时清空整张表：之后再有诊断应当来自新的工作区检查，
+             * 而不是上一轮的残留（问题面板会显示「幽灵」条目） */
+            const stillOpen = (vscode.workspace.textDocuments ?? []).some((d) => d.languageId === LANGUAGE && d !== doc);
+            if (!stillOpen) resetWorkspaceDiagnostics("所有 Mortise 文件已关闭");
         }),
+        /* 工作区根变化：旧根下的诊断不再成立，整体清空 */
+        vscode.workspace.onDidChangeWorkspaceFolders
+            ? vscode.workspace.onDidChangeWorkspaceFolders(() => resetWorkspaceDiagnostics("工作区文件夹已变化"))
+            : { dispose() { /* 老版本 VS Code 无此事件 */ } },
+        /* 删除/重命名文件：剪掉对应条目（重命名时旧 URI 的条目失效） */
+        vscode.workspace.onDidDeleteFiles
+            ? vscode.workspace.onDidDeleteFiles((event) => {
+                dropWorkspaceEntries((event?.files ?? []).map((f) => f?.toString?.() ?? String(f)), "文件已删除");
+            })
+            : { dispose() { /* ignore */ } },
+        vscode.workspace.onDidRenameFiles
+            ? vscode.workspace.onDidRenameFiles((event) => {
+                dropWorkspaceEntries((event?.files ?? []).map((pair) => pair?.oldUri?.toString?.() ?? String(pair?.oldUri ?? "")), "文件已重命名");
+            })
+            : { dispose() { /* ignore */ } },
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (!event.affectsConfiguration(CONFIG)) return;
             if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;

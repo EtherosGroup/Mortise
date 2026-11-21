@@ -37,6 +37,7 @@ export function makeFakeVscode({
     class FakeCollection {
         constructor(name) { this.name = name; this.map = new Map(); record.collections.push(this); }
         set(uri, diags) { this.map.set(String(uri), diags); }
+        has(uri) { return this.map.has(String(uri)); }
         delete(uri) { this.map.delete(String(uri)); }
         clear() { this.map.clear(); }
         entries() { return this.map.entries(); }
@@ -136,6 +137,7 @@ export function makeFakeVscode({
             onDidCreateFiles: listener("createFiles"),
             onDidDeleteFiles: listener("deleteFiles"),
             onDidRenameFiles: listener("renameFiles"),
+            onDidChangeWorkspaceFolders: listener("workspaceFolders"),
         },
         languages,
         commands: {
