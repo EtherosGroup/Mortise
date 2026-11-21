@@ -29,8 +29,12 @@ const mkDisposable = () => ({ dispose() { /* ignore */ } });
 function makeFakeVscode({ lspEnabled }) {
     const record = { providers: [], commands: [], collections: [], statusBars: [], outputLines: [] };
     class FakeCollection {
-        constructor(name) { this.name = name; record.collections.push(this); }
-        set() { /* ignore */ } delete() { /* ignore */ } dispose() { /* ignore */ }
+        constructor(name) { this.name = name; this.map = new Map(); record.collections.push(this); }
+        set(uri, diags) { this.map.set(String(uri), diags); }
+        delete(uri) { this.map.delete(String(uri)); }
+        clear() { this.map.clear(); }
+        entries() { return this.map.entries(); }
+        dispose() { /* ignore */ }
     }
     class FakeOutput {
         appendLine(line) { record.outputLines.push(String(line)); }
