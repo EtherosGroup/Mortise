@@ -6,13 +6,39 @@
 
 ### 新增
 
-- MCP 提示词（prompts）：`check-file` / `fix-file` / `workspace-health` / `explain-code` / `format-file`。
-- MCP 多根工作区：`--root` 可重复，工具路径边界覆盖所有根。
+- MCP 工具（11 → 13 个）：`mortise_workspace_check`（工作区诊断汇总）、`mortise_workspace_symbols`
+  （工作区符号搜索）、`mortise_hover` / `mortise_definition`（复用 LSP 的悬停与跳转定义，
+  1-based 行列入参；同一文件内容未变时不重复同步文档）。
+- MCP 提示词（prompts，5 个）：`check-file` / `fix-file` / `workspace-health` / `explain-code` / `format-file`。
+- MCP 多根工作区：`--root` 可重复，工具路径边界覆盖所有根；`workspace/diagnostic` 与
+  `workspace/symbol` 在路由层合并各根结果。
+- MCP 工具统一 `annotations`（只读提示）、`outputSchema` 与 `structuredContent`；`--warnings`
+  通过按开关分桶的 LSP 会话真实生效。
+- 扩展命令：`mortise.checkWorkspace`（检查整个工作区）、`mortise.restartLsp`（就地重启语言服务器）、
+  `mortise.statusMenu`（状态栏点击弹出快捷菜单）。
+- 工作区诊断：`mortise.checkWorkspace` 结果写入独立只读诊断集合（问题面板可见，来源 `mortise（工作区）`）；
+  保存时只增量刷新该文件条目，关闭最后一个文件/工作区变化时整表清空，删除与重命名剪掉对应条目。
+- LSP 客户端：多根工作区每个文件夹各起一个语言服务器，并新增 `createClientRouter`——provider 只注册
+  一套、按文档 URI 归属分派（工作区级请求合并、文件操作按 `files[]` 分桶、嵌套根取最长前缀）。
+- LSP 协议面：`workspace/diagnostic`（拉取式工作区诊断，50 文件上限 + `previousResultIds` → unchanged）、
+  `workspace/willRenameFiles` / `didRenameFiles`（文件操作）与 `workspace.fileOperations` 能力声明。
+- 设置 `mortise.lsp.enabled` 切换时提示「需要重载窗口」并提供「立即重载」按钮。
 
 ### 变更
 
 - 许可证确定为 **Apache-2.0**（`LICENSE` 在仓库根，`NOTICE` 为归属声明），VSIX 自动附带两者；
   `src/` 与 `tools/` 下 33 个 JS/MJS 文件头补齐 `SPDX-License-Identifier: Apache-2.0` 短标识（`check-package` 校验）。
+- 自检体系扩展到 **十四段**（新增自检元检查 `check-meta`、MCP 工具 ↔ README 一致性 `check-mcp-docs`、
+  工作区诊断扁平化 `check-workspacediag`、工作区检查流程 `check-workspaceflow`）；
+  `check-activate` 覆盖默认 / LSP 开关切换 / 多根 LSP 三种模式。
+
+### 修复
+
+- 多根工作区下 provider 重复注册（每个根各注册一套 → 同一语言被询问两次，可能拿到另一个根的
+  空结果或重复的格式化/代码操作项）。
+- MCP `mortise_workspace_check` 的 `warnings` 参数此前未真正生效（现在按开关使用不同 LSP 会话）。
+- `activate` 期 TDZ 崩溃、EPIPE 崩溃、`MarkedString[]` 悬停缺代码块、空标题代码操作泄漏等
+  （由自检逐轮抓出并修复）。
 
 ## [0.2.0] - 2026-11-19
 

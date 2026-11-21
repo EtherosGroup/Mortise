@@ -148,6 +148,32 @@ if (problems.length === before && pkg) {
     notes.unshift(`package.json 元数据齐全（${pkg.name} ${pkg.version}，${(contributes.commands ?? []).length} 命令、${Object.keys(contributes.configuration?.properties ?? {}).length} 设置）`);
 }
 
+/* ---------- CHANGELOG 与实现一致性 ----------
+ * Unreleased 里点名的工具/命令/设置必须真实存在（防止「写进变更记录但没实现」或名字拼错） */
+before = problems.length;
+{
+    const changelog = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+    const unreleasedStart = changelog.indexOf("## [Unreleased]");
+    const unreleasedEnd = changelog.indexOf("\n## ", unreleasedStart + 5);
+    const section = unreleasedStart < 0 ? "" : changelog.slice(unreleasedStart, unreleasedEnd < 0 ? changelog.length : unreleasedEnd);
+    if (!section) fail("CHANGELOG 缺 [Unreleased] 小节");
+    const toolsSrc = readFileSync(join(root, "src", "mcp", "tools.mjs"), "utf8");
+    const extSrc = readFileSync(join(root, "src", "extension.js"), "utf8");
+    const names = [...section.matchAll(/`(mortise_[a-z_]+)`/g)].map((m) => m[1]);
+    for (const name of [...new Set(names)]) {
+        if (!toolsSrc.includes(`name: "${name}"`)) fail(`CHANGELOG 提到的 MCP 工具未实现：${name}`);
+    }
+    const commands = [...section.matchAll(/`(mortise\.[A-Za-z0-9_]+)`/g)].map((m) => m[1]);
+    for (const id of [...new Set(commands)]) {
+        if (!extSrc.includes(`"${id}"`)) fail(`CHANGELOG 提到的命令/设置未实现：${id}`);
+    }
+    const settings = [...section.matchAll(/`(mortise\.[a-z]+\.[A-Za-z0-9_]+)`/g)].map((m) => m[1]);
+    for (const key of [...new Set(settings)]) {
+        if (!extSrc.includes(`"${key}"`)) fail(`CHANGELOG 提到的设置未实现：${key}`);
+    }
+    if (problems.length === before) notes.push(`CHANGELOG ↔ 实现 OK（${new Set(names).size} 工具 / ${new Set(commands).size} 命令或设置名可在代码中找到）`);
+}
+
 /* ---------- SPDX 短标识：源码/工具文件头必须声明 Apache-2.0 ---------- */
 
 before = problems.length;
