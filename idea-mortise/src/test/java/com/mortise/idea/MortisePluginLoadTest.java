@@ -33,6 +33,33 @@ public final class MortisePluginLoadTest extends BasePlatformTestCase {
         assertEquals("文件类型图标高度必须是 16", 16, MortiseIcons.FILE.getIconHeight());
     }
 
+    public void testLiveTemplatesRegistered() {
+        /* 片段来自 liveTemplates/Mortise.xml：验证模板集真被平台加载，且分组与数量对得上 */
+        com.intellij.codeInsight.template.impl.TemplateSettings settings =
+                com.intellij.codeInsight.template.impl.TemplateSettings.getInstance();
+        com.intellij.codeInsight.template.impl.TemplateImpl packageTemplate =
+                settings.getTemplate("package", "Mortise");
+        assertNotNull("Mortise 的 package 片段未加载", packageTemplate);
+        assertTrue("片段正文应为包声明", packageTemplate.getString().startsWith("package "));
+
+        com.intellij.codeInsight.template.impl.TemplateImpl classTemplate =
+                settings.getTemplate("class", "Mortise");
+        assertNotNull("Mortise 的 class 片段未加载", classTemplate);
+        assertTrue("class 片段正文应含类声明", classTemplate.getString().contains("class "));
+
+        int mortiseTemplates = 0;
+        for (com.intellij.codeInsight.template.impl.TemplateImpl template : settings.getTemplates()) {
+            if ("Mortise".equals(template.getGroupName())) mortiseTemplates++;
+        }
+        assertTrue("Mortise 片段数应不少于 27，实际 " + mortiseTemplates, mortiseTemplates >= 27);
+    }
+
+    public void testTemplateContextIsMortiseOnly() {
+        com.mortise.idea.lang.MortiseTemplateContextType context = new com.mortise.idea.lang.MortiseTemplateContextType();
+        assertEquals("MORTISE", context.getContextId());
+        assertEquals("Mortise", context.getPresentableName());
+    }
+
     public void testSettingsService() {
         MortiseSettings settings = MortiseSettings.getInstance();
         assertNotNull("设置服务未注册", settings);

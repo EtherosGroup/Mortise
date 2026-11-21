@@ -35,6 +35,7 @@ node tools/check-plugin.mjs
 node tools/check-runtime.mjs
 node tools/check-docs.mjs
 node tools/check-icon.mjs
+node tools/gen-snippets.mjs --check
 [ -f tools/check-lang.mjs ] && node tools/check-lang.mjs
 [ -f tools/check-integration.mjs ] && node tools/check-integration.mjs
 

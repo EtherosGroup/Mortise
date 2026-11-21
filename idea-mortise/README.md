@@ -11,6 +11,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 编译器诊断 | `mortisec --check --diagnostics-json`，错误与警告进编辑器标注；来源 `mortisec` |
 | LSP | 随插件分发的零依赖 Node 语言服务器：诊断（push + pull）、悬停、补全、定义 / 类型定义 / 实现跳转、引用、重命名、文档符号、文档高亮、签名帮助、折叠、选择范围、文档链接、代码操作、代码镜头、行内提示、格式化（全文 / 选区 / 键入时）、工作区符号、类型层级、调用层级、语义高亮 |
 | 补全与提示 | LSP 未启用时回退到本地词表补全；行内提示可显示关键字中文名与调用点形参名 |
+| 代码片段 | 27 组 / 44 个 Live Template：package、import、main、类、泛型类、复制类型、接口、抽象类、枚举、注解、函数、构造 / 析构、`from` / `transform`、控制流、`new` 数组、指针 / 引用形参；与 VS Code 扩展同一份片段来源 |
 | 动作与状态栏 | 检查当前文件 / 检查工作区 / 重启语言服务器 / 复制 MCP 配置 / 显示工具链信息；状态栏显示工具链是否就绪 |
 | MCP | 随插件分发 Node MCP 服务器（stdio JSON-RPC 2.0），并向 IDE 内置 MCP 服务器贡献 Mortise 工具 |
 
@@ -138,6 +139,7 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 | `node tools/check-integration.mjs` | 诊断 JSON 解析边界、工具链定位顺序、MCP 配置 JSON、运行时清单 |
 | `node tools/check-mcp.mjs` | 真实拉起 Node MCP 服务器跑 initialize → tools/list → tools/call，并与 Java 侧工具名比对 |
 | `node tools/check-docs.mjs` | 本文的命令 / 设置 / 数字与实现一致 |
+| `node tools/gen-snippets.mjs --check` | 代码片段与 `vscode-mortise/snippets/mortise.json` 一致（改任何一侧都要重新生成） |
 | `node tools/check-icon.mjs` | 图标固有尺寸（文件类型 16×16 / 插件 40×40）、用 IDEA 自带 jsvg 渲染后 M 与榫头两色真实出现、16px 三根竖笔都在、四角透明 |
 | `./tools/check.sh` | 以上全部 + `verifyPluginStructure` + IDE 内装载冒烟（`--skip-ide` 跳过最后一段） |
 
