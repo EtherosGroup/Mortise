@@ -43,8 +43,18 @@ let before = problems.length;
     const types = new Set(fake.record.providers.map((p) => p.type));
     for (const t of ["hover", "completion", "inlayHint"]) if (!types.has(t)) fail(`默认模式缺 provider：${t}（got ${[...types].join(",")}）`);
     if (types.has("semanticTokens")) fail("默认模式不应注册 LSP semanticTokens");
-    for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.openDoc", "mortise.showReferences", "mortise.showOutput", "mortise.copyMcpConfig"])
+    for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.openDoc", "mortise.showReferences", "mortise.showOutput", "mortise.copyMcpConfig", "mortise.restartLsp"])
         if (!fake.record.commands.has(id)) fail(`默认模式未注册命令：${id}`);
+    /* 非 LSP 模式下执行 restartLsp → 应提示「未启用」而不是抛异常 */
+    {
+        const before = problems.length;
+        fake.record.messages.length = 0;
+        await fake.record.commands.get("mortise.restartLsp")();
+        await sleep(80);
+        const warned = fake.record.messages.find((m) => m.kind === "warn" && /LSP 客户端未启用/.test(m.message));
+        if (!warned) fail(`非 LSP 模式执行 restartLsp 应给出「未启用」提示（got ${JSON.stringify(fake.record.messages).slice(0, 200)}）`);
+        if (problems.length === before) notes.push("restartLsp 在非 LSP 模式 OK（提示未启用，不抛异常）");
+    }
     if (!fake.record.collections.length) fail("默认模式未创建诊断集合");
     if (!fake.record.statusBars[0]?.shown) fail("默认模式状态栏未 show");
     if (problems.length === before) {
@@ -57,7 +67,7 @@ let before = problems.length;
     fake.configValues["lsp.enabled"] = true;
     fake.record.listeners.config?.({ affectsConfiguration: (k) => String(k).startsWith("mortise") });
     await sleep(120);
-    const reloadMsg = fake.record.messages.find((m) => /重载窗口/.test(m.message));
+    const reloadMsg = fake.record.messages.find((m) => m.kind === "info" && /重载窗口/.test(m.message));
     if (!reloadMsg) fail("LSP 开关切换未提示需要重载窗口");
     else if (!(reloadMsg.items ?? []).includes("立即重载")) fail("重载提示缺「立即重载」按钮");
     const executed = (fake.record.executed ?? []).slice(executedBefore).map((e) => e.id);
@@ -107,6 +117,23 @@ before = problems.length;
     if (providerTypes.size < 20) fail(`路由模式下 provider 种类过少：${providerTypes.size}`);
     const startedLines = fake.record.outputLines.filter((l) => l.includes("客户端已启动"));
     if (startedLines.length !== 2) fail(`应有两个「客户端已启动」日志（got ${startedLines.length}）`);
+
+    /* restartLsp：不需要重载窗口，dispose 旧 provider 后重新拉起两个根的客户端 */
+    {
+        const before = problems.length;
+        const providersBefore = fake.record.providers.length;
+        await fake.record.commands.get("mortise.restartLsp")();
+        const restartStarted = Date.now();
+        while (Date.now() - restartStarted < 15000) {
+            if (fake.record.outputLines.filter((l) => l.includes("客户端已启动")).length >= 4) break;
+            await sleep(100);
+        }
+        const startedAfter = fake.record.outputLines.filter((l) => l.includes("客户端已启动"));
+        if (startedAfter.length < 4) fail(`restartLsp 后应再起 2 个客户端（「客户端已启动」共 ≥4 条，实得 ${startedAfter.length}）`);
+        if (!fake.record.outputLines.some((l) => l.includes("语言服务器已重启"))) fail("restartLsp 缺完成日志");
+        if (fake.record.providers.length <= providersBefore) fail(`restartLsp 后应重新注册 provider（before ${providersBefore}, after ${fake.record.providers.length}）`);
+        if (problems.length === before) notes.push("restartLsp 在多根 LSP 模式 OK（无需重载窗口，dispose 后重建 2 个客户端并重注册 provider）");
+    }
     for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig"])
         if (!fake.record.commands.has(id)) fail(`LSP 模式未注册命令：${id}`);
     if (!fake.record.collections.length) fail("LSP 模式未创建诊断集合");

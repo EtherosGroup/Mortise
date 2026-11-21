@@ -56,6 +56,7 @@ const COMMANDS = [
     "mortise.copyMcpConfig",
     "mortise.showOutput",
     "mortise.checkWorkspace",
+    "mortise.restartLsp",
 ];
 
 /* 工作区检查（命令/默认模式）一次最多检查的文件数 */
@@ -130,6 +131,10 @@ function activate(context) {
     };
     runtime = { state, output, collection, lsp: null, lspClients: [], get workspaceCollection() { return workspaceCollection; } };
     let lspClient = null;
+    /* LSP 模式下载入真正的重启实现；默认给出「未启用」提示 */
+    let restartLsp = async () => {
+        vscode.window.showWarningMessage("Mortise: LSP 客户端未启用（设置 mortise.lsp.enabled 后重载窗口）");
+    };
     /* 工作区检查结果落在独立集合里（只读性质：每次命令运行整体替换，不参与实时诊断） */
     let workspaceCollection = null;
     /* 上次工作区检查覆盖的文件（含没有诊断的）：保存后据此决定是否增量刷新该文件，
@@ -786,6 +791,7 @@ function activate(context) {
         vscode.commands.registerCommand("mortise.showOutput", showOutputCommand),
         vscode.commands.registerCommand("mortise.copyMcpConfig", copyMcpConfigCommand),
         vscode.commands.registerCommand("mortise.checkWorkspace", checkWorkspaceCommand),
+        vscode.commands.registerCommand("mortise.restartLsp", async () => { await restartLsp(); }),
     );
 
     /* ---- LSP 客户端（mortise.lsp.enabled，实验性：切换后需重载窗口） ----
@@ -795,6 +801,7 @@ function activate(context) {
         const lspClients = [];
         let featuresRegistered = false;
         let lspRouter = null;
+        let featuresDisposable = null;
         const lspwiring = require("./lspwiring");
         const startLspClient = async (folder) => {
             const serverPath = path.join(context.extensionPath, "src", "lsp", "server.js");
@@ -848,9 +855,10 @@ function activate(context) {
                     });
                     lspRouter = router;
                     const features = registerLspFeatures({ vscode, client: router, output });
-                    context.subscriptions.push({
+                    featuresDisposable = {
                         dispose() { for (const d of features.disposables) { try { d.dispose(); } catch { /* ignore */ } } },
-                    });
+                    };
+                    context.subscriptions.push(featuresDisposable);
                 } else if (lspRouter) {
                     /* 后续根陆续就绪：更新路由的客户端列表（同一个 router 对象，provider 不重注册） */
                     lspRouter.update(lspClients.slice(), lspClients.map((c) => c.cwd ?? ""));
@@ -864,16 +872,45 @@ function activate(context) {
                 client.kill();
             }
         };
-        const foldersForLsp = vscode.workspace.workspaceFolders ?? [];
-        if (foldersForLsp.length <= 1) {
-            void startLspClient(foldersForLsp[0]);
-        } else {
-            void Promise.all(foldersForLsp.map((folder) => startLspClient(folder)));
-        }
+        const startAllLspClients = async () => {
+            const foldersForLsp = vscode.workspace.workspaceFolders ?? [];
+            if (foldersForLsp.length <= 1) {
+                await startLspClient(foldersForLsp[0]);
+            } else {
+                await Promise.all(foldersForLsp.map((folder) => startLspClient(folder)));
+            }
+        };
+        const stopAllLspClients = async () => {
+            if (featuresDisposable) {
+                try { featuresDisposable.dispose(); } catch { /* ignore */ }
+                featuresDisposable = null;
+            }
+            featuresRegistered = false;
+            lspRouter = null;
+            const clients = lspClients.splice(0, lspClients.length);
+            lspClient = null;
+            if (runtime && runtime.state === state) { runtime.lsp = null; runtime.lspClients = []; }
+            await Promise.all(clients.map((c) => {
+                try { return c.shutdown({ timeoutMs: 1500 }); } catch { return Promise.resolve(-1); }
+            }));
+        };
+        let starting = null;
+        const startOrJoin = () => {
+            if (!starting) {
+                starting = startAllLspClients().finally(() => { starting = null; });
+            }
+            return starting;
+        };
+        void startOrJoin();
+        /* 重启语言服务器：不需要重载窗口（先 dispose provider，再按当前工作区根重新拉起） */
+        restartLsp = async () => {
+            output.appendLine("[lsp] 正在重启语言服务器…");
+            await stopAllLspClients();
+            await startOrJoin();
+            output.appendLine("[lsp] 语言服务器已重启");
+        };
         context.subscriptions.push({
-            dispose() {
-                for (const c of lspClients) { try { void c.shutdown({ timeoutMs: 1500 }); } catch { /* ignore */ } }
-            },
+            dispose() { for (const c of lspClients) { try { void c.shutdown({ timeoutMs: 1500 }); } catch { /* ignore */ } } },
         });
     }
 

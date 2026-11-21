@@ -67,6 +67,10 @@
       {
         "command": "mortise.copyMcpConfig",
         "title": "Mortise: 复制 MCP 客户端配置"
+      },
+      {
+        "command": "mortise.restartLsp",
+        "title": "Mortise: 重启语言服务器"
       }
     ],
     "configuration": {
