@@ -119,10 +119,10 @@ if (pkg) {
             else notes.push(`NOTICE OK（${readFileSync(noticePath, "utf8").length} 字节）`);
         }
     }
-    /* 发布前需人工决定的项：只提示 */
-    if (!pkg.repository) warnings.push("未声明 repository（本地仓库无 remote；上架前需指向公开仓库）");
-    if (!pkg.bugs) warnings.push("未声明 bugs（issue 链接，可选）");
-    if (!pkg.homepage && !pkg.repository) warnings.push("未声明 homepage/repository（可选）");
+    /* 发布前需人工决定的项：只提示。用户已明确「后续提供」，因此这里恒为提示、不阻断 */
+    if (!pkg.repository || !pkg.bugs || !pkg.homepage) {
+        warnings.push("repository / bugs / homepage 暂留空（用户已确认后续提供，上架前补上即可）");
+    }
 
     /* CHANGELOG */
     const changelog = join(root, "CHANGELOG.md");

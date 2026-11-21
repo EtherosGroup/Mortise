@@ -8,6 +8,7 @@
  *  ② MCP prompts 数（`server.mjs` 里 PROMPTS 条目数）
  *  ③ MCP 端到端组数（`tools/check-mcp.mjs` 里 `sectionDone(` 的调用数）
  *  ④ LSP 方法数（`src/lsp/server.js` 的 dispatch 分支数；与 `check-lsp-docs` 口径一致）
+ *  ⑤ `docs/09` §2.4 的单行 bullet 长度（≤ 500 字符，防止又堆成长句）
  * 出现在 `docs/09-实现状态与路线图.md`、`docs/10-性能、体积与质量基线.md`、
  * `vscode-mortise/README.md` 里的「**N 个工具**」「**N 组端到端**」「**N 个内置 prompts**」
  * 「**N 个 LSP 方法**」都要与实算值一致
@@ -86,8 +87,24 @@ for (const metric of METRICS) {
     if (!seen.has(metric.label)) fail(`三份文档里都没出现「${metric.label}」的声明（无法校验）`);
 }
 
+/* ⑤ 可读性：docs/09 §2.4 的单行 bullet 不得超过 500 字符（防止再次堆积成 2000 字符的长句） */
+{
+    const doc09 = readFileSync(join(repoRoot, "docs", "09-实现状态与路线图.md"), "utf8");
+    const secStart = doc09.indexOf("### 2.4 工具链/编辑器侧");
+    const secEnd = secStart < 0 ? -1 : doc09.indexOf("\n## ", secStart);
+    if (secStart < 0) fail("docs/09 缺「### 2.4 工具链/编辑器侧」小节");
+    else {
+        const section = doc09.slice(secStart, secEnd < 0 ? doc09.length : secEnd);
+        for (const line of section.split("\n")) {
+            if (!line.startsWith("- ")) continue;
+            if (line.length > 500) fail(`docs/09 §2.4 单行 bullet 过长（${line.length} 字符 > 500）：${line.slice(0, 60)}…`);
+        }
+    }
+}
+
 if (problems.length === 0) {
     notes.push(`文档数字一致（${toolCount} 工具 / ${promptCount} prompts / ${mcpGroups} 组 MCP 端到端 / ${lspMethods} 个 LSP 方法，三份文档均一致）`);
+    notes.push("docs/09 §2.4 单行 bullet 均 ≤ 500 字符（可读性）");
 }
 
 const passed = problems.length === 0;

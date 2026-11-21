@@ -289,7 +289,7 @@ MCP 客户端配置（路径按本机替换；`mortise.copyMcpConfig` 会直接�
 - `npm run check:package`：校验 Marketplace 元数据——许可证（SPDX + 全文 + NOTICE）、**CHANGELOG `[Unreleased]` 点名的工具/命令/设置必须真实存在**、图标 128×128 PNG、`galleryBanner`、
   `CHANGELOG.md` 的 `[Unreleased]` 与当前版本段、README 关键章节，以及 VSIX payload
   （icon / CHANGELOG / MCP 服务器 / LSP 客户端）。
-- 仍需**人工决定**的项（检查以 `!` 提示，不判失败）：`repository` / `bugs` / `homepage`——本地仓库暂无 remote，上架前指向公开仓库即可。
+- `repository` / `bugs` / `homepage`：**暂留空**（用户已确认后续提供），`check:package` 只以 `!` 提示、不判失败。
 - 本地打包：`npm run build`（不联网）；上架：`npx @vscode/vsce publish`（需要 publisher 账号与
   Personal Access Token，本仓库未配置；CI 示例可按需添加）。
 
