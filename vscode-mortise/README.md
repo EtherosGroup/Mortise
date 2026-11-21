@@ -186,7 +186,7 @@ MCP 服务器**随 VSIX 一起分发**（payload 含 `src/mcp/*.mjs` 与 `src/ls
 扩展也提供命令 `Mortise: 复制 MCP 客户端配置`（`mortise.copyMcpConfig`）：按当前工作区与找到的编译器
 路径生成同样的配置 JSON 并写入剪贴板，不必手写路径。
 
-MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
+MCP 客户端配置（路径按本机替换；`mortise.copyMcpConfig` 会直接生成这段 JSON 到剪贴板）：
 
 ```json
 {
@@ -202,6 +202,21 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
   }
 }
 ```
+
+各客户端放哪里：
+
+| 客户端 | 配置文件 | 备注 |
+| --- | --- | --- |
+| Claude Desktop | `claude_desktop_config.json`（macOS：`~/Library/Application Support/Claude/`；Windows：`%APPDATA%\Claude\`） | 顶层 `mcpServers`，改完需完全退出重启 |
+| Cursor | 设置 → MCP → `mcp.json`（或项目内 `.cursor/mcp.json`） | 与上面结构一致 |
+| Cline / Roo Code（VS Code 扩展） | 扩展设置里的 MCP Servers 面板（JSON 模式同一结构） | 支持 `resources` 与 `prompts` 面板 |
+| Continue | `config.json` 的 `mcpServers` 段 | 结构一致 |
+| 自写客户端 | 直接 `spawn` 上面 `args`（stdio JSON-RPC，逐行分隔） | 见下一节「协议细节」 |
+
+多根工作区：把 `--root` 再写一次即可（`"--root", "/path/a", "--root", "/path/b"`）。
+
+排查：服务器启动失败时先手跑一次上面的命令——`--help` 看用法、`--version` 只看版本；
+加 `MORTISE_MCP_DEBUG=1` 可让 stderr 打印调试日志（协议日志则用 `logging/setLevel`）。
 
 ### 工具
 

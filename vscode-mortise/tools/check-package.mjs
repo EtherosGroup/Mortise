@@ -10,10 +10,12 @@
  * 用法：cd vscode-mortise && node tools/check-package.mjs
  */
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 
@@ -146,6 +148,41 @@ if (pkg) {
 if (problems.length === before && pkg) {
     const contributes = pkg.contributes ?? {};
     notes.unshift(`package.json 元数据齐全（${pkg.name} ${pkg.version}，${(contributes.commands ?? []).length} 命令、${Object.keys(contributes.configuration?.properties ?? {}).length} 设置）`);
+}
+
+/* ---------- README 的 MCP 客户端配置 ----------
+ * ① 示例 JSON 必须可解析且形状为 {mcpServers:{mortise:{command,args}}}；
+ * ② 生成的配置要能被 `mcpconfig.buildMcpConfig` 复现（与 `mortise.copyMcpConfig` 同源）；
+ * ③ 常见客户端名都要在表格里出现（Claude Desktop / Cursor / Cline / Continue） */
+before = problems.length;
+{
+    const readme = readFileSync(join(root, "README.md"), "utf8");
+    const start = readme.indexOf("MCP 客户端配置（");
+    const section = start < 0 ? "" : readme.slice(start, start + 4000);
+    if (!section) fail("README 缺「MCP 客户端配置」小节");
+    const jsonMatch = /```json\n([\s\S]*?)```/.exec(section);
+    if (!jsonMatch) fail("README 的 MCP 客户端配置缺 json 代码块");
+    else {
+        let parsed = null;
+        try { parsed = JSON.parse(jsonMatch[1]); } catch (err) { fail(`README 的 MCP 配置示例 JSON 解析失败：${err.message}`); }
+        const entry = parsed?.mcpServers?.mortise;
+        if (!entry) fail("README 的 MCP 配置示例缺 mcpServers.mortise");
+        else {
+            if (typeof entry.command !== "string" || !entry.command) fail("README 的 MCP 配置示例缺 command");
+            if (!Array.isArray(entry.args) || !entry.args.some((a) => String(a).endsWith("mcp/server.mjs")))
+                fail("README 的 MCP 配置示例 args 未指向 src/mcp/server.mjs");
+            if (!entry.args.includes("--root")) fail("README 的 MCP 配置示例 args 缺 --root");
+        }
+        /* 与扩展生成器同源校验 */
+        const { buildMcpConfig } = require(resolve(root, "src", "mcpconfig.js"));
+        const generated = buildMcpConfig({ extensionRoot: "/ext", root: "/repo", compiler: "/repo/compiler/build/mortisec", nodePath: "node" });
+        if (!generated.mcpServers?.mortise?.args?.includes("--compiler")) fail("buildMcpConfig 未生成 --compiler");
+        if (generated.mcpServers.mortise.command !== "node") fail(`buildMcpConfig 的 command 应为传入的 nodePath（got ${generated.mcpServers.mortise.command}）`);
+    }
+    for (const client of ["Claude Desktop", "Cursor", "Cline", "Continue"]) {
+        if (!section.includes(client)) fail(`README 的 MCP 客户端表缺 ${client}`);
+    }
+    if (problems.length === before) notes.push("README 的 MCP 客户端配置 OK（示例 JSON 可解析 / 与 buildMcpConfig 同源 / 4 个客户端已列）");
 }
 
 /* ---------- CHANGELOG 与实现一致性 ----------
