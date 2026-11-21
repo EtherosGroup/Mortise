@@ -123,6 +123,33 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         assertEquals("文件类型应是 Mortise", MortiseFileType.INSTANCE, file.getFileType());
     }
 
+    public void testAnnotatorSkipsWhenLspEnabled() {
+        /* LSP 开启时注解器必须让位：否则每个文件多起一个 mortisec 进程，诊断还会叠加 */
+        com.mortise.idea.settings.MortiseSettings settings =
+                com.mortise.idea.settings.MortiseSettings.getInstance();
+        boolean previousLsp = settings.isLspEnabled();
+        boolean previousDiagnostics = settings.isCompilerDiagnostics();
+        try {
+            settings.setLspEnabled(true);
+            settings.setCompilerDiagnostics(true);
+            com.mortise.idea.lang.MortiseCompilerAnnotator annotator =
+                    new com.mortise.idea.lang.MortiseCompilerAnnotator();
+            PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
+            assertNull("LSP 开启时注解器不应收集信息", annotator.collectInformation(file));
+
+            settings.setLspEnabled(false);
+            /* LSP 关闭后注解器接管；没有编译器时也只能返回 null，故只断言不抛异常 */
+            try {
+                annotator.collectInformation(file);
+            } catch (RuntimeException e) {
+                fail("LSP 关闭时注解器不应抛异常：" + e);
+            }
+        } finally {
+            settings.setLspEnabled(previousLsp);
+            settings.setCompilerDiagnostics(previousDiagnostics);
+        }
+    }
+
     public void testNoUnexpectedHighlightInfos() {
         myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
         List<HighlightInfo> errors = myFixture.doHighlighting();

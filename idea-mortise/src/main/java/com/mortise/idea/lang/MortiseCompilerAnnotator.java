@@ -43,6 +43,13 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
         if (!settings.isCompilerDiagnostics()) {
             return null;
         }
+        /*
+         * LSP 开启时诊断由语言服务器发布：注解器再跑一遍会为每个文件多起一个 mortisec 进程，
+         * 两份诊断还会在编辑器里叠加（同一行两条相同波浪线）
+         */
+        if (settings.isLspEnabled()) {
+            return null;
+        }
         String path = sourcePath(file);
         if (path == null) {
             return null;
