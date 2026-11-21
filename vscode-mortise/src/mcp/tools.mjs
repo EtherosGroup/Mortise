@@ -266,6 +266,7 @@ export function createHandlers(ctx) {
             const dir = makeTempDir("mortise-mcp-run-");
             const elf = join(dir, "prog.elf");
             try {
+                ctx.reportProgress?.(1, 2, "编译中");
                 const build = await runCompiler(compilerOf(), ["--elf", entry, "-o", elf, ...flags], { cwd: root, signal: ctx.signal });
                 if (build.code !== 0) {
                     return {
@@ -277,6 +278,7 @@ export function createHandlers(ctx) {
                         durationMs: build.durationMs,
                     };
                 }
+                ctx.reportProgress?.(2, 2, "运行中");
                 const run = await runProgram(elf, progArgs ?? [], { cwd: root, timeoutMs, input: stdin, signal: ctx.signal });
                 const out = clip(run.stdout, 256 * 1024);
                 const err = clip(run.stderr, 64 * 1024);
@@ -399,6 +401,7 @@ export function createHandlers(ctx) {
              * false 时只报编译器错误。两个会话各自缓存 */
             const warnings = optionalBoolean(args, "warnings", true);
             const client = await lspClientFor(ctx, { warnings });
+            ctx.reportProgress?.(1, 1, "收集工作区诊断");
             const report = await client.request("workspace/diagnostic", { previousResultIds: [] });
             /* 与扩展共用同一套扁平化（severity 归一 0..3、过滤 unchanged/无诊断项、length 回退），
              * 再映射成 MCP 的 1-based 形状——避免两处转换逻辑漂移 */

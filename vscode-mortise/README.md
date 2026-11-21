@@ -223,6 +223,12 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 
 每个工具带 MCP `annotations`（只读/幂等提示）与 **`outputSchema`**（结构化输出契约）；返回对象的工具同时给 `structuredContent`（与文本等价的 JSON 对象，`check-mcp` 会按 schema 校验）。
 
+### 进度
+
+支持 MCP 进度：`tools/call` 的 `params._meta.progressToken` 非空时，长任务（`mortise_run` 编译/运行两阶段、
+`mortise_workspace_check` 收集阶段）会推 `notifications/progress`（`{progressToken, progress, total?, message?}`）；
+**不给 token 就不推送**。
+
 ### 取消
 
 支持 `notifications/cancelled {requestId}`：服务器为每个请求准备 `AbortController`，取消时对
@@ -395,7 +401,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-meta.mjs && node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、**设置项与代码一致（13 项）**、**命令表与 `COMMANDS` 双向一致**、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**自检元检查 1 组**（工具↔脚本↔聚合链↔README 是否接齐）、**激活冒烟**（默认模式含 **restartLsp 未启用提示** 与 **状态栏菜单** / LSP 开关切换提示重载 / **多根 LSP 模式含 restartLsp 重启与含重启项的状态栏菜单**）、**工作区诊断扁平化 4 组**、**工作区检查流程 6 组**（命令→集合→保存增量→关闭移除→集合生命周期→惰性）、**打包元数据 1 组**、**MCP 工具 ↔ README 一致性 1 组**（名称/必填参数/schema 字段）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 8 组**（含多根路由：归属分派/工作区合并/文件操作分桶/嵌套根/update）、**LSP 客户端传输 7 组**与 **MCP 端到端 22 组**（含多根工作区、资源订阅、prompts、日志、**请求取消**、LSP 查询与文档同步缓存） |
+| `npm run check`（`node tools/check-meta.mjs && node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、**设置项与代码一致（13 项）**、**命令表与 `COMMANDS` 双向一致**、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**自检元检查 1 组**（工具↔脚本↔聚合链↔README 是否接齐）、**激活冒烟**（默认模式含 **restartLsp 未启用提示** 与 **状态栏菜单** / LSP 开关切换提示重载 / **多根 LSP 模式含 restartLsp 重启与含重启项的状态栏菜单**）、**工作区诊断扁平化 4 组**、**工作区检查流程 6 组**（命令→集合→保存增量→关闭移除→集合生命周期→惰性）、**打包元数据 1 组**、**MCP 工具 ↔ README 一致性 1 组**（名称/必填参数/schema 字段）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 8 组**（含多根路由：归属分派/工作区合并/文件操作分桶/嵌套根/update）、**LSP 客户端传输 7 组**与 **MCP 端到端 23 组**（含多根工作区、资源订阅、prompts、日志、**进度**、**请求取消**、LSP 查询与文档同步缓存） |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |

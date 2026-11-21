@@ -335,6 +335,21 @@ function main() {
                 if (args !== null && typeof args !== "object") return sendError(id, -32602, "arguments 必须是对象");
                 const startedAt = Date.now();
                 handlers.ctx.signal = signal;
+                /* MCP 进度：客户端在 params._meta.progressToken 里给 token，
+                 * 工具实现若调用 ctx.reportProgress 就会推 notifications/progress */
+                const token = params?._meta?.progressToken;
+                handlers.ctx.reportProgress = token === undefined || token === null
+                    ? null
+                    : (progress, total, message) => send({
+                        jsonrpc: "2.0",
+                        method: "notifications/progress",
+                        params: {
+                            progressToken: token,
+                            progress,
+                            ...(total === undefined ? {} : { total }),
+                            ...(message ? { message: String(message) } : {}),
+                        },
+                    });
                 try {
                     const result = await handler(args);
                     /* 取消发生在工具内部被 SIGKILL 收尾、但工具没抛错的情况也要如实回报 */

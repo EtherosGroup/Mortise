@@ -640,6 +640,35 @@ try {
     }
     sectionDone(before, "请求取消 OK（notifications/cancelled → -32800 / 快速返回 / 之后仍可用）");
 
+    /* 10c 进度通知：tools/call 带 _meta.progressToken → 收到 notifications/progress（含 token） */
+    before = problems.length;
+    {
+        const token = "probe-progress-1";
+        const startedAt = Date.now();
+        const res = await client.request("tools/call", {
+            name: "mortise_run",
+            arguments: { entry: echoFile, timeoutMs: 5000 },
+            _meta: { progressToken: token },
+        });
+        if (res?.isError) fail(`带 progressToken 的 mortise_run 失败：${JSON.stringify(res).slice(0, 200)}`);
+        const seen = client.messages.filter((m) => m.method === "notifications/progress" && m.params?.progressToken === token);
+        if (!seen.length) fail("带 progressToken 的调用未收到 notifications/progress");
+        else {
+            const p = seen[0].params;
+            if (typeof p.progress !== "number") fail(`progress 应为数字：${JSON.stringify(p)}`);
+            if (p.total !== undefined && typeof p.total !== "number") fail(`total 应为数字或缺省：${JSON.stringify(p)}`);
+            if (seen.length < 2) fail(`mortise_run 应至少推 2 条进度（编译/运行），实得 ${seen.length}`);
+        }
+        /* 未给 token 时不应推进度 */
+        const beforeNoToken = client.messages.filter((m) => m.method === "notifications/progress").length;
+        await client.request("tools/call", { name: "mortise_run", arguments: { entry: echoFile, timeoutMs: 5000 } });
+        await sleep(150);
+        const afterNoToken = client.messages.filter((m) => m.method === "notifications/progress").length;
+        if (afterNoToken !== beforeNoToken) fail("未提供 progressToken 时不应推送进度");
+        if (Date.now() - startedAt > 15000) fail("带进度的调用耗时异常");
+    }
+    sectionDone(before, "进度通知 OK（progressToken → notifications/progress / 无 token 不推）");
+
     /* 10 退出 */
     before = problems.length;
     const code = await client.close();
