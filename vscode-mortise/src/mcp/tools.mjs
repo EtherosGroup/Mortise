@@ -25,6 +25,7 @@ import {
 const require = createRequire(import.meta.url);
 const { formatIndentation } = require(join(extensionRoot, "src", "lsp", "format.js"));
 const { pathToUri } = require(join(extensionRoot, "src", "lspconvert.js"));
+const workspacediag = require(join(extensionRoot, "src", "workspacediag.js"));
 
 /* 工作区符号/诊断复用 LSP 服务器的索引与诊断（懒启动；进程退出时由 stdio 关闭收尾）
  * `--warnings` 只能在 initialize 时确定，故按 warnings 开关**分桶缓存**（最多两个会话） */
@@ -324,32 +325,27 @@ export function createHandlers(ctx) {
             const warnings = optionalBoolean(args, "warnings", true);
             const client = await lspClientFor(ctx, { warnings });
             const report = await client.request("workspace/diagnostic", { previousResultIds: [] });
-            const items = Array.isArray(report?.items) ? report.items.slice(0, limit) : [];
-            let total = 0;
-            const files = items.map((it) => {
-                const uri = String(it.uri ?? "");
-                const rel = uri.startsWith("file://") ? uri.slice("file://".length) : uri;
-                const diagnostics = Array.isArray(it.items) ? it.items : [];
-                total += diagnostics.length;
-                return {
-                    file: rel,
-                    kind: it.kind === "unchanged" ? "unchanged" : "full",
-                    resultId: it.resultId === undefined ? undefined : String(it.resultId),
-                    diagnostics: diagnostics.map((d) => ({
-                        line: (d.range?.start?.line ?? 0) + 1,
-                        col: (d.range?.start?.character ?? 0) + 1,
-                        severity: d.severity === 1 ? "warning" : "error",
-                        message: String(d.message ?? ""),
-                    })),
-                };
-            });
+            /* 与扩展共用同一套扁平化（severity 归一 0..3、过滤 unchanged/无诊断项、length 回退），
+             * 再映射成 MCP 的 1-based 形状——避免两处转换逻辑漂移 */
+            const flat = workspacediag.reportToDiagnostics(report);
+            const SEVERITY_TEXT = ["error", "warning", "info", "hint"];
+            const files = flat.byUri.slice(0, limit).map((entry) => ({
+                file: entry.uri.startsWith("file://") ? entry.uri.slice("file://".length) : entry.uri,
+                diagnostics: entry.diagnostics.map((d) => ({
+                    line: d.line + 1,
+                    col: d.col + 1,
+                    severity: SEVERITY_TEXT[d.severity] ?? "error",
+                    message: d.message,
+                })),
+            }));
             return {
-                ok: total === 0,
-                fileCount: files.length,
-                diagnosticCount: total,
-                truncated: Array.isArray(report?.items) && report.items.length > limit,
+                ok: flat.diagnosticCount === 0,
+                fileCount: Math.min(flat.fileCount, limit),
+                diagnosticCount: flat.diagnosticCount,
+                filesWithDiagnostics: files.length,
+                truncated: flat.fileCount > limit,
                 warnings,
-                files: files.filter((f) => f.diagnostics.length > 0 || files.length <= limit),
+                files,
             };
         },
 
@@ -573,7 +569,7 @@ const TOOL_OUTPUT_SCHEMAS = {
     "mortise_symbols": sObj({ format: sStr, files: sArr(str), symbols: sArr() }, ["format", "symbols"]),
     "mortise_deps": sObj({ format: sStr, files: sArr(str) }, ["format"]),
     "mortise_refs": sObj({ format: sStr, files: sArr(str), refs: sArr(), calls: sArr() }, ["format"]),
-    "mortise_workspace_check": sObj({ ok: sBool, fileCount: sInt, diagnosticCount: sInt, truncated: sBool, warnings: sBool, files: sArr() }, ["ok", "fileCount", "diagnosticCount", "files"]),
+    "mortise_workspace_check": sObj({ ok: sBool, fileCount: sInt, diagnosticCount: sInt, filesWithDiagnostics: sInt, truncated: sBool, warnings: sBool, files: sArr() }, ["ok", "fileCount", "diagnosticCount", "filesWithDiagnostics", "files"]),
     "mortise_workspace_symbols": sObj({ count: sInt, truncated: sBool, symbols: sArr() }, ["count", "truncated", "symbols"]),
     "mortise_tokens": sObj({ format: sStr, files: sArr(str), tokens: sArr() }, ["format", "tokens"]),
 };

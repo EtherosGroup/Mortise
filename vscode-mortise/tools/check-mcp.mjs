@@ -321,6 +321,15 @@ try {
             if (!Array.isArray(r.files)) fail("workspace_check 缺 files 数组");
             else if (r.files.some((f) => !Array.isArray(f.diagnostics))) fail("workspace_check 的 files[].diagnostics 不是数组");
             if (r.ok !== (r.diagnosticCount === 0)) fail("workspace_check 的 ok 与 diagnosticCount 不一致");
+            if (r.filesWithDiagnostics !== r.files.length) fail(`filesWithDiagnostics 应等于 files 条数（${r.filesWithDiagnostics} vs ${r.files.length}）`);
+            for (const f of r.files) {
+                for (const d of f.diagnostics) {
+                    if (!["error", "warning", "info", "hint"].includes(d.severity))
+                        fail(`诊断 severity 文本非法：${d.severity}`);
+                    if (!Number.isInteger(d.line) || d.line < 1 || !Number.isInteger(d.col) || d.col < 1)
+                        fail(`诊断行列应为 1-based 整数：${JSON.stringify(d)}`);
+                }
+            }
             if (wsCheck.structured?.fileCount !== r.fileCount) fail("workspace_check 缺 structuredContent");
             const tiny = await callTool(client, "mortise_workspace_check", { limit: 1 });
             if (tiny.isError || tiny.json?.fileCount !== 1) fail(`workspace_check limit=1 应只返回 1 个文件，实得 ${tiny.json?.fileCount}`);
