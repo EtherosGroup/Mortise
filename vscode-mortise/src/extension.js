@@ -18,6 +18,7 @@ const compiler = require("./compiler");
 const { STDLIB_NAMESPACES, importPathPrefix, filterNamespaces } = require("./imports");
 const { parameterHints } = require("./inlay");
 const mcpconfig = require("./mcpconfig");
+const workspacediag = require("./workspacediag");
 const { LspClient } = require("./lspclient");
 const { registerLspFeatures } = require("./lspwiring");
 
@@ -126,8 +127,27 @@ function activate(context) {
         controllers: new Map(), // uriString -> AbortController
         missingNotified: false,
     };
-    runtime = { state, output, collection, lsp: null };
+    runtime = { state, output, collection, lsp: null, get workspaceCollection() { return workspaceCollection; } };
     let lspClient = null;
+    /* 工作区检查结果落在独立集合里（只读性质：每次命令运行整体替换，不参与实时诊断） */
+    let workspaceCollection = null;
+    function publishWorkspaceDiagnostics(report) {
+        if (!workspaceCollection) workspaceCollection = vscode.languages.createDiagnosticCollection("mortise-workspace");
+        workspaceCollection.clear();
+        const flat = workspacediag.reportToDiagnostics(report);
+        for (const entry of flat.byUri) {
+            const uri = vscode.Uri.parse(entry.uri);
+            const diags = entry.diagnostics.map((d) => {
+                const range = new vscode.Range(d.line, d.col, d.line, d.col + d.length);
+                const diag = new vscode.Diagnostic(range, d.message, d.severity);
+                diag.source = "mortise（工作区）";
+                if (d.code !== undefined) diag.code = d.code;
+                return diag;
+            });
+            workspaceCollection.set(uri, diags);
+        }
+        return flat;
+    }
 
     const keyOf = (doc) => doc.uri.toString();
     const compilerEnabled = () => setting(COMPILER_ENABLED, true);
@@ -516,16 +536,17 @@ function activate(context) {
             try {
                 const lspwiring = require("./lspwiring");
                 const report = await lspwiring.requestWorkspaceDiagnostics(lspClient);
-                const items = report.items ?? [];
-                const total = items.reduce((n, it) => n + (it.diagnostics?.length ?? 0), 0);
-                output.appendLine(`[workspace] LSP 工作区诊断：${items.length} 个文件、${total} 条诊断，${Date.now() - startedAt} ms`);
-                for (const it of items) {
+                const flat = publishWorkspaceDiagnostics(report);
+                output.appendLine(`[workspace] LSP 工作区诊断：${workspacediag.summarize(report)}，${Date.now() - startedAt} ms`);
+                for (const it of report.items ?? []) {
                     for (const d of it.diagnostics ?? []) {
                         output.appendLine(`  ${it.path}:${d.range.start.line + 1}:${d.range.start.character + 1} ${d.message}`);
                     }
                 }
                 vscode.window.showInformationMessage(
-                    total === 0 ? `Mortise: 工作区检查通过（${items.length} 个文件）` : `Mortise: 工作区 ${total} 条诊断（${items.length} 个文件）`,
+                    flat.diagnosticCount === 0
+                        ? `Mortise: 工作区检查通过（${flat.fileCount} 个文件）`
+                        : `Mortise: 工作区 ${flat.diagnosticCount} 条诊断（${flat.filesWithDiagnostics} 个文件）`,
                 );
             } catch (err) {
                 output.appendLine(`[workspace] LSP 工作区诊断失败：${err?.message ?? err}`);
@@ -548,19 +569,30 @@ function activate(context) {
             output.show(true);
             return;
         }
+        const reportItems = [];
         let total = 0;
-        let scanned = 0;
         for (const file of files) {
             const result = await compiler.runCompiler(found.path, file, { extraArgs: normalizeArgs(setting(COMPILER_ARGS, [])) });
-            scanned += 1;
-            total += result.diagnostics.length;
+            const uri = vscode.Uri.file(file).toString();
+            const diagnostics = result.diagnostics.map((d) => ({
+                range: { start: { line: d.line, character: d.col }, end: { line: d.line, character: d.col + (d.length ?? 1) } },
+                severity: d.severity === "warning" ? 1 : 0,
+                message: d.message,
+                source: "mortisec",
+                code: d.code,
+            }));
+            total += diagnostics.length;
             for (const d of result.diagnostics) {
                 output.appendLine(`  ${file}:${d.line + 1}:${d.col + 1} ${d.message}`);
             }
+            reportItems.push({ uri, path: file, kind: "full", diagnostics });
         }
-        output.appendLine(`[workspace] 编译器工作区检查：${scanned} 个文件、${total} 条诊断，${Date.now() - startedAt} ms（${found.path}）`);
+        const flat = publishWorkspaceDiagnostics({ items: reportItems });
+        output.appendLine(`[workspace] 编译器工作区检查：${flat.fileCount} 个文件、${flat.diagnosticCount} 条诊断，${Date.now() - startedAt} ms（${found.path}）`);
         vscode.window.showInformationMessage(
-            total === 0 ? `Mortise: 工作区检查通过（${scanned} 个文件）` : `Mortise: 工作区 ${total} 条诊断（${scanned} 个文件）`,
+            flat.diagnosticCount === 0
+                ? `Mortise: 工作区检查通过（${flat.fileCount} 个文件）`
+                : `Mortise: 工作区 ${flat.diagnosticCount} 条诊断（${flat.filesWithDiagnostics} 个文件）`,
         );
     }
 
@@ -850,6 +882,7 @@ function deactivate() {
     for (const controller of current.state.controllers.values()) controller.abort();
     current.state.controllers.clear();
     current.state.runs.clear();
+    if (current.workspaceCollection) { try { current.workspaceCollection.dispose(); } catch { /* ignore */ } }
     const lsp = current.lsp;
     if (lsp) { try { void lsp.shutdown({ timeoutMs: 1500 }); } catch { /* ignore */ } }
     runtime = null;
