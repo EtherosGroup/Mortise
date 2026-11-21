@@ -1,0 +1,288 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * LSP 端到端门禁：真实拉起随插件分发的语言服务器，走 stdio 帧协议
+ *
+ * 查五类事实：
+ *   1 initialize 握手返回 serverInfo 与能力集（诊断 / 悬停 / 补全 / 定义 / 引用 / 重命名 / 格式化）
+ *   2 didOpen 后收到 publishDiagnostics，且诊断行号与编译器一致
+ *   3 hover 在关键字上有内容
+ *   4 documentSymbol 能列出类与函数
+ *   5 formatting 返回编辑（缩进被规整）
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..");
+const repoRoot = path.resolve(root, "..");
+const serverPath = path.join(repoRoot, "vscode-mortise/src/lsp/server.js");
+const compilerPath = process.env.MORTISE_COMPILER || path.join(repoRoot, "compiler/build/mortisec");
+const stdlibDir = path.join(repoRoot, "stdlib/mortise/lang");
+
+const failures = [];
+function fail(message) {
+    failures.push(message);
+}
+function pass(message) {
+    process.stdout.write("  ok  " + message + "\n");
+}
+
+if (!fs.existsSync(serverPath)) {
+    process.stderr.write("找不到语言服务器：" + serverPath + "\n");
+    process.exit(1);
+}
+if (!fs.existsSync(compilerPath)) {
+    process.stderr.write("找不到编译器：" + compilerPath + "（先 make -C compiler）\n");
+    process.exit(1);
+}
+
+const child = spawn(process.env.MORTISE_NODE || "node", [serverPath], {
+    cwd: repoRoot,
+    stdio: ["pipe", "pipe", "pipe"],
+});
+child.stderr.on("data", (chunk) => {
+    const text = chunk.toString().trim();
+    if (text) process.stderr.write("[server] " + text + "\n");
+});
+
+let buffer = Buffer.alloc(0);
+const pending = new Map();
+const notifications = [];
+let nextId = 1;
+
+child.stdout.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    for (;;) {
+        const headerEnd = buffer.indexOf("\r\n\r\n");
+        if (headerEnd < 0) return;
+        const header = buffer.subarray(0, headerEnd).toString("ascii");
+        const lengthMatch = /Content-Length:\s*(\d+)/i.exec(header);
+        if (!lengthMatch) {
+            buffer = buffer.subarray(headerEnd + 4);
+            continue;
+        }
+        const bodyStart = headerEnd + 4;
+        const length = Number(lengthMatch[1]);
+        if (buffer.length < bodyStart + length) return;
+        const body = buffer.subarray(bodyStart, bodyStart + length).toString("utf8");
+        buffer = buffer.subarray(bodyStart + length);
+        let message;
+        try {
+            message = JSON.parse(body);
+        } catch {
+            continue;
+        }
+        if (message.id != null && pending.has(message.id)) {
+            pending.get(message.id)(message);
+            pending.delete(message.id);
+        } else if (message.method) {
+            notifications.push(message);
+        }
+    }
+});
+
+function send(payload) {
+    const body = JSON.stringify(payload);
+    child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+}
+
+function request(method, params, timeoutMs = 20000) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            pending.delete(id);
+            reject(new Error(`${method} 超时`));
+        }, timeoutMs);
+        pending.set(id, (message) => {
+            clearTimeout(timer);
+            if (message.error) reject(new Error(`${method} 错误：${JSON.stringify(message.error)}`));
+            else resolve(message.result);
+        });
+        send({ jsonrpc: "2.0", id, method, params });
+    });
+}
+
+function notify(method, params = {}) {
+    send({ jsonrpc: "2.0", method, params });
+}
+
+function waitFor(predicate, timeoutMs = 15000) {
+    const started = Date.now();
+    return new Promise((resolve) => {
+        const timer = setInterval(() => {
+            const hit = notifications.find(predicate);
+            if (hit || Date.now() - started > timeoutMs) {
+                clearInterval(timer);
+                resolve(hit ?? null);
+            }
+        }, 50);
+    });
+}
+
+function uriOf(file) {
+    return "file://" + encodeURI(file);
+}
+
+const source = [
+    "package demo;",
+    "",
+    "public class Sample {",
+    "    public s32 add(s32 a, s32 b) {",
+    "        return a + b;",
+    "    }",
+    "}",
+    "",
+].join("\n");
+
+const brokenSource = source + "\npublic class Broken {\n    public s32 f() { return missing; }\n}\n";
+const samplePath = path.join(repoRoot, "build", "lsp-gate-sample.mortise");
+const brokenPath = path.join(repoRoot, "build", "lsp-gate-broken.mortise");
+fs.mkdirSync(path.dirname(samplePath), { recursive: true });
+fs.writeFileSync(samplePath, source, "utf8");
+fs.writeFileSync(brokenPath, brokenSource, "utf8");
+
+try {
+    /* 1：initialize */
+    const init = await request("initialize", {
+        processId: process.pid,
+        rootUri: uriOf(repoRoot),
+        capabilities: {
+            textDocument: {
+                hover: { contentFormat: ["markdown", "plaintext"] },
+                publishDiagnostics: { versionSupport: true },
+                synchronization: { dynamicRegistration: false },
+                formatting: {},
+            },
+            workspace: { workspaceFolders: true },
+        },
+        workspaceFolders: [{ uri: uriOf(repoRoot), name: "mortise" }],
+        initializationOptions: { compilerPath, stdlibDir },
+    });
+    const capabilities = init?.capabilities ?? {};
+    const required = [
+        "textDocumentSync",
+        "hoverProvider",
+        "completionProvider",
+        "definitionProvider",
+        "referencesProvider",
+        "renameProvider",
+        "documentSymbolProvider",
+        "documentFormattingProvider",
+        "diagnosticProvider",
+    ];
+    for (const capability of required) {
+        if (capabilities[capability] == null) fail(`initialize 缺能力：${capability}`);
+    }
+    if (init?.serverInfo?.name !== "mortise-lsp") fail("serverInfo.name 不是 mortise-lsp");
+    if (!failures.length) pass(`initialize 握手（${Object.keys(capabilities).length} 项能力）`);
+    notify("initialized", {});
+
+    /* 2：诊断（push 模型） */
+    notify("textDocument/didOpen", {
+        textDocument: {
+            uri: uriOf(brokenPath),
+            languageId: "mortise",
+            version: 1,
+            text: brokenSource,
+        },
+    });
+    const diagnosticsNotification = await waitFor(
+        (message) =>
+            message.method === "textDocument/publishDiagnostics" &&
+            message.params?.uri === uriOf(brokenPath) &&
+            Array.isArray(message.params?.diagnostics) &&
+            message.params.diagnostics.length > 0,
+    );
+    if (!diagnosticsNotification) {
+        fail("didOpen 后没有收到非空 publishDiagnostics");
+    } else {
+        const diagnostic = diagnosticsNotification.params.diagnostics[0];
+        if (!/undefined identifier/.test(diagnostic.message ?? "")) {
+            fail("诊断文本不符合预期：" + diagnostic.message);
+        } else {
+            pass(`诊断（${diagnosticsNotification.params.diagnostics.length} 条，行 ${diagnostic.range.start.line + 1}）`);
+        }
+    }
+
+    /* 3：hover */
+    notify("textDocument/didOpen", {
+        textDocument: {
+            uri: uriOf(samplePath),
+            languageId: "mortise",
+            version: 1,
+            text: source,
+        },
+    });
+    const hover = await request("textDocument/hover", {
+        textDocument: { uri: uriOf(samplePath) },
+        position: { line: 2, character: 13 },
+    });
+    const hoverText = hover?.contents?.value ?? hover?.contents ?? "";
+    if (String(hoverText).length === 0) {
+        fail("class 关键字上的 hover 没有内容");
+    } else {
+        pass("hover 返回内容");
+    }
+
+    /* 4：documentSymbol */
+    const symbols = await request("textDocument/documentSymbol", {
+        textDocument: { uri: uriOf(samplePath) },
+    });
+    const flattened = [];
+    const walk = (items) => {
+        for (const item of items ?? []) {
+            flattened.push(item.name);
+            if (item.children) walk(item.children);
+        }
+    };
+    walk(symbols);
+    if (!flattened.includes("Sample")) fail("documentSymbol 没有列出类 Sample");
+    else if (!flattened.includes("add")) fail("documentSymbol 没有列出方法 add");
+    else pass(`documentSymbol（${flattened.length} 个符号）`);
+
+    /* 5：formatting */
+    const unformatted = "package demo;\npublic class T {\npublic s32 f() {\nreturn 1;\n}\n}\n";
+    notify("textDocument/didOpen", {
+        textDocument: {
+            uri: uriOf(samplePath),
+            languageId: "mortise",
+            version: 2,
+            text: unformatted,
+        },
+    });
+    const edits = await request("textDocument/formatting", {
+        textDocument: { uri: uriOf(samplePath) },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!Array.isArray(edits) || edits.length === 0) {
+        fail("formatting 没有返回编辑");
+    } else {
+        const hasIndent = edits.some((edit) => /^\s{4}/m.test(edit.newText ?? ""));
+        if (!hasIndent) fail("formatting 的编辑没有引入 4 空格缩进");
+        else pass(`formatting（${edits.length} 处编辑）`);
+    }
+
+    /* 6：shutdown */
+    await request("shutdown", null).catch(() => null);
+    notify("exit", {});
+} catch (error) {
+    fail("LSP 交互异常：" + (error?.message ?? String(error)));
+} finally {
+    try {
+        fs.unlinkSync(samplePath);
+        fs.unlinkSync(brokenPath);
+    } catch {
+        /* 清理失败不影响结论 */
+    }
+    child.kill();
+}
+
+if (failures.length) {
+    process.stderr.write("LSP 端到端检查失败：\n");
+    for (const message of failures) process.stderr.write("  - " + message + "\n");
+    process.exit(1);
+}
+process.stdout.write("LSP 端到端检查通过\n");

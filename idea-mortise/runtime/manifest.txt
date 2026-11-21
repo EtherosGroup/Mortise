@@ -1,0 +1,19 @@
+# Node 运行时负载清单
+# src/ 前缀的条目来自仓库 ../vscode-mortise/src；其余来自本目录 runtime/
+# tools/check-runtime.mjs 会按 require 闭包核对这份清单
+src/compiler.js
+src/inlay.js
+src/keywords.js
+src/lint.js
+src/stdlib.js
+src/workspacediag.js
+src/lspconvert.js
+src/lspclient.js
+src/lsp/server.js
+src/lsp/protocol.js
+src/lsp/format.js
+src/mcp/server.mjs
+src/mcp/tools.mjs
+src/mcp/compiler-bridge.mjs
+cli/format.mjs
+package.json

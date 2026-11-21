@@ -1,0 +1,21 @@
+# Changelog
+
+本文件记录 `idea-mortise`（JetBrains IDEA 插件）的可见变更。格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
+
+## [Unreleased]
+
+### 新增
+
+- 文件类型 `.mortise` / `.mor`，语言 id `mortise`，独立图标
+- 语法高亮：注释、字符串、字符、数字、注解、关键字（含 `finally` / `in`）、基础类型、内置常量、运算符、泛型
+- 颜色设置页与 Default / Darcula 两套配色
+- 注释器、括号匹配、折叠（花括号、`case` 分支、块注释、`import` 块）、引号处理
+- 关键字 / 上下文关键字 / 基础类型补全（LSP 关闭时的回退路径）
+- 编译器诊断：`mortisec --check --diagnostics-json`，支持未保存内容快照
+- LSP 语言服务器接入：随插件分发零依赖 Node 服务器，诊断 / 悬停 / 补全 / 定义 / 引用 / 重命名 / 格式化 / 代码操作 / 行内提示 / 语义高亮
+- 设置页：编译器路径、标准库路径、Node 路径、额外参数、LSP 开关、诊断开关、警告开关、行内提示、格式化选项
+- 状态栏组件：工具链就绪状态，点击弹快捷菜单
+- 命令：检查当前文件、检查工作区、重启语言服务器、复制 MCP 配置、显示工具链信息
+- 编辑器顶部提示：找不到 `mortisec` / Node / 标准库时提示一次
+- MCP：随插件分发 Node MCP 服务器，并向 IDE 内置 MCP 服务器贡献 Mortise 工具
+- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、`verifyPluginStructure`、IDE 内装载冒烟

@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+package com.mortise.idea.ui;
+
+import com.intellij.openapi.project.Project;
+import com.mortise.idea.lsp.MortiseLspSupport;
+import com.mortise.idea.toolchain.Location;
+import com.mortise.idea.toolchain.ToolchainStatus;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.nio.file.Path;
+
+// 工具链信息文本：与 VS Code 输出通道里的定位结论同形
+public final class MortiseToolchainReport {
+
+    private MortiseToolchainReport() {
+    }
+
+    public static @NotNull String format(@Nullable Project project,
+                                         @NotNull ToolchainStatus.Snapshot snapshot,
+                                         @NotNull ToolchainStatus.Runtime runtime,
+                                         @Nullable String pluginVersion,
+                                         boolean builtinMcpInstalled) {
+        StringBuilder text = new StringBuilder();
+        text.append("插件版本 · ").append(pluginVersion == null ? "未知" : pluginVersion).append('\n');
+        text.append("编译器 · ").append(location(snapshot.compiler())).append('\n');
+        text.append("标准库 · ").append(location(snapshot.stdlib())).append('\n');
+        text.append("Node · ").append(location(snapshot.node())).append('\n');
+        text.append("运行时 · ").append(entryText(runtime.dir(), runtime.problem())).append('\n');
+        text.append("LSP 入口 · ").append(pathText(runtime.lspServerEntry())).append('\n');
+        text.append("MCP 入口 · ").append(pathText(runtime.mcpServerEntry())).append('\n');
+        text.append("格式化入口 · ").append(pathText(runtime.formatEntry())).append('\n');
+        text.append("LSP · ").append(snapshot.lspEnabled()
+                ? "已启用 · " + MortiseLspSupport.clientCount(project) + " 个客户端"
+                : "未启用").append('\n');
+        text.append("编译器诊断 · ").append(snapshot.compilerDiagnostics() ? "已启用" : "未启用").append('\n');
+        text.append("warning · ").append(snapshot.warnings() ? "显示" : "隐藏").append('\n');
+        text.append("MCP 内置集成 · ").append(builtinMcpInstalled ? "已安装" : "未安装").append('\n');
+        text.append("MCP 客户端配置 · ").append(runtime.mcpServerEntry() != null && snapshot.node() != null
+                ? "可生成" : "不可生成");
+        return text.toString();
+    }
+
+    private static @NotNull String location(@Nullable Location location) {
+        if (location == null) return "未找到";
+        return location.path() + "（" + location.source() + "）";
+    }
+
+    private static @NotNull String entryText(@Nullable Path dir, @Nullable String problem) {
+        if (dir != null) return dir.toString();
+        return problem == null ? "不可用" : "不可用：" + problem;
+    }
+
+    private static @NotNull String pathText(@Nullable Path path) {
+        return path == null ? "不可用" : path.toString();
+    }
+}

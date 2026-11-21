@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+package com.mortise.idea;
+
+import com.intellij.ide.plugins.IdeaPluginDescriptor;
+import com.intellij.ide.plugins.PluginManager;
+import com.intellij.openapi.extensions.PluginId;
+import com.intellij.testFramework.fixtures.BasePlatformTestCase;
+import com.mortise.idea.lang.MortiseFileType;
+import com.mortise.idea.lang.MortiseLanguage;
+import com.mortise.idea.settings.MortiseSettings;
+
+/**
+ * 插件装载冒烟：真实 IDE 环境里加载插件、验证语言/文件类型/设置服务可用
+ * 这类测试能抓到 plugin.xml 写错、EP 实现类缺失、服务注册失败
+ */
+public final class MortisePluginLoadTest extends BasePlatformTestCase {
+
+    public void testPluginRegistered() {
+        IdeaPluginDescriptor descriptor = PluginManager.getPlugin(PluginId.getId(MortisePlugin.PLUGIN_ID));
+        assertNotNull("插件未注册", descriptor);
+        assertEquals(MortisePlugin.PLUGIN_ID, descriptor.getPluginId().getIdString());
+    }
+
+    public void testLanguageAndFileType() {
+        assertEquals("mortise", MortiseLanguage.INSTANCE.getID());
+        assertEquals("mortise", MortiseFileType.INSTANCE.getDefaultExtension());
+        assertEquals("Mortise", MortiseFileType.INSTANCE.getName());
+    }
+
+    public void testSettingsService() {
+        MortiseSettings settings = MortiseSettings.getInstance();
+        assertNotNull("设置服务未注册", settings);
+        assertTrue(settings.isLspEnabled());
+        assertNotNull(settings.getState());
+    }
+
+    public void testFileTypeRegistered() {
+        /* 按扩展名反查文件类型注册：不创建文档，headless 与有头环境都成立 */
+        com.intellij.openapi.fileTypes.FileTypeManager manager =
+                com.intellij.openapi.fileTypes.FileTypeManager.getInstance();
+        for (String extension : MortisePlugin.EXTENSIONS) {
+            com.intellij.openapi.fileTypes.FileType type = manager.getFileTypeByExtension(extension);
+            assertEquals("扩展名 ." + extension + " 未映射到 Mortise 文件类型",
+                    MortiseFileType.INSTANCE, type);
+        }
+    }
+}

@@ -1,0 +1,104 @@
+<idea-plugin>
+  <id>com.mortise.idea</id>
+  <name>Mortise</name>
+  <version>0.1.0</version>
+  <vendor url="https://github.com/mortise-lang/mortise">mortise</vendor>
+
+  <description><![CDATA[
+    <p>Mortise language support: file type and syntax highlighting, semantic diagnostics from <code>mortisec</code>,
+    LSP language server integration (diagnostics / hover / completion / navigation / references / rename / formatting / code actions),
+    inlay hints, status bar, settings page, MCP server and built-in MCP tools.</p>
+    <p>Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP 语言服务器、行内提示、状态栏与设置页、MCP 服务器与内置 MCP 工具。</p>
+  ]]></description>
+
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.lang</depends>
+  <depends>com.intellij.modules.lsp</depends>
+  <depends config-file="mortise-mcp.xml" optional="true">com.intellij.mcpServer</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <!-- 语言与文件类型 -->
+    <fileType
+        name="Mortise"
+        implementationClass="com.mortise.idea.lang.MortiseFileType"
+        fieldName="INSTANCE"
+        language="mortise"
+        extensions="mortise;mor"/>
+    <lang.parserDefinition language="mortise"
+                           implementationClass="com.mortise.idea.lang.MortiseParserDefinition"/>
+    <lang.syntaxHighlighterFactory language="mortise"
+                                   implementationClass="com.mortise.idea.lang.MortiseSyntaxHighlighterFactory"/>
+    <lang.commenter language="mortise"
+                    implementationClass="com.mortise.idea.lang.MortiseCommenter"/>
+    <lang.braceMatcher language="mortise"
+                       implementationClass="com.mortise.idea.lang.MortiseBraceMatcher"/>
+    <lang.foldingBuilder language="mortise"
+                         implementationClass="com.mortise.idea.lang.MortiseFoldingBuilder"/>
+    <lang.quoteHandler language="mortise"
+                       implementationClass="com.mortise.idea.lang.MortiseQuoteHandler"/>
+    <colorSettingsPage implementation="com.mortise.idea.lang.MortiseColorSettingsPage"/>
+    <additionalTextAttributes scheme="Default" file="colorSchemes/MortiseDefault.xml"/>
+    <additionalTextAttributes scheme="Darcula" file="colorSchemes/MortiseDarcula.xml"/>
+    <completion.contributor language="mortise"
+                            implementationClass="com.mortise.idea.lang.MortiseCompletionContributor"/>
+    <externalAnnotator language="mortise"
+                       implementationClass="com.mortise.idea.lang.MortiseCompilerAnnotator"/>
+
+    <!-- 服务与基础设施 -->
+    <notificationGroup id="Mortise" displayType="BALLOON" key="notification.group.mortise"/>
+    <postStartupActivity implementation="com.mortise.idea.MortiseStartupActivity"/>
+    <applicationService serviceImplementation="com.mortise.idea.settings.MortiseSettings"/>
+    <applicationConfigurable
+        instance="com.mortise.idea.settings.MortiseConfigurable"
+        id="com.mortise.idea.settings"
+        displayName="Mortise"
+        parentId="tools"/>
+    <statusBarWidgetFactory id="Mortise" implementation="com.mortise.idea.ui.MortiseStatusBarWidgetFactory"/>
+    <editorNotificationProvider implementation="com.mortise.idea.ui.MortiseToolchainNotificationProvider"/>
+  </extensions>
+
+  <!-- LSP 接入 -->
+  <extensions defaultExtensionNs="com.intellij.platform.lsp">
+    <integrationProvider implementation="com.mortise.idea.lsp.MortiseLspProvider"/>
+  </extensions>
+
+  <actions>
+    <action id="Mortise.CheckFile"
+            class="com.mortise.idea.action.CheckFileAction"
+            text="用编译器检查当前文件"
+            description="对当前 Mortise 文件跑 mortisec --check">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+      <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift M"/>
+    </action>
+    <action id="Mortise.CheckWorkspace"
+            class="com.mortise.idea.action.CheckWorkspaceAction"
+            text="检查工作区 Mortise 文件"
+            description="对工作区内所有 Mortise 源文件跑 mortisec --check">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </action>
+    <action id="Mortise.RestartLsp"
+            class="com.mortise.idea.action.RestartLspAction"
+            text="重启语言服务器"
+            description="停止并重新启动 Mortise LSP 客户端">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </action>
+    <action id="Mortise.CopyMcpConfig"
+            class="com.mortise.idea.action.CopyMcpConfigAction"
+            text="复制 MCP 客户端配置"
+            description="把 MCP 客户端配置 JSON 复制到剪贴板">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </action>
+    <action id="Mortise.OpenSettings"
+            class="com.mortise.idea.action.OpenSettingsAction"
+            text="打开 Mortise 设置"
+            description="打开 设置 → 工具 → Mortise">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </action>
+    <action id="Mortise.ShowToolchain"
+            class="com.mortise.idea.action.ShowToolchainAction"
+            text="显示工具链信息"
+            description="显示 mortisec、标准库、Node 与运行时的定位结果">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </action>
+  </actions>
+</idea-plugin>

@@ -22,3 +22,9 @@ compiler/tests/stdlib/*.out2
 
 # 打包产物（VSIX）
 vscode-mortise/dist/
+
+# JetBrains 插件的构建产物与本地平台缓存
+idea-mortise/build/
+idea-mortise/.gradle/
+idea-mortise/.intellijPlatform/
+idea-mortise/dist/
