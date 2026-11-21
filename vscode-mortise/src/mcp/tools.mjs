@@ -28,6 +28,10 @@ const { formatIndentation } = require(join(extensionRoot, "src", "lsp", "format.
 const { pathToUri } = require(join(extensionRoot, "src", "lspconvert.js"));
 const workspacediag = require(join(extensionRoot, "src", "workspacediag.js"));
 
+/* 已送进 LSP 会话的文档内容（按会话分桶："errors"/"warnings" → Map<uri, text>），
+ * 用于避免 hover/definition 每次都重发 didOpen（服务器侧会重建索引/诊断，纯浪费） */
+const sentDocs = new Map();
+
 /* 工作区符号/诊断复用 LSP 服务器的索引与诊断（懒启动；进程退出时由 stdio 关闭收尾）
  * `--warnings` 只能在 initialize 时确定，故按 warnings 开关**分桶缓存**（最多两个会话） */
 const lspSessions = new Map();
@@ -124,6 +128,33 @@ export function createHandlers(ctx) {
         }
         return ctx.compiler;
     };
+    /* 把文件内容同步进某个 LSP 会话：首次 didOpen，内容变化时 didChange（版本递增），
+     * 内容完全相同则什么都不发——hover/definition 这类只读查询不该每次重建服务器状态 */
+    function ensureDocSynced(client, sessionKey, file, text) {
+        const bucketName = sessionKey ?? "errors";
+        let bucket = sentDocs.get(bucketName);
+        if (!bucket) {
+            bucket = new Map();
+            sentDocs.set(bucketName, bucket);
+        }
+        const uri = pathToUri(file);
+        const prev = bucket.get(uri);
+        if (prev === text) return { uri, opened: false, changed: false };
+        const version = prev === undefined ? 1 : (bucket.get(`${uri}#v`) ?? 1) + 1;
+        if (prev === undefined) {
+            client.notify("textDocument/didOpen", {
+                textDocument: { uri, languageId: "mortise", version, text },
+            });
+        } else {
+            client.notify("textDocument/didChange", {
+                textDocument: { uri, version }, contentChanges: [{ text }],
+            });
+        }
+        bucket.set(uri, text);
+        bucket.set(`${uri}#v`, version);
+        return { uri, opened: prev === undefined, changed: prev !== undefined };
+    }
+
     const stdlibOf = (args) => {
         const user = optionalString(args, "stdlib");
         if (user) return pathInsideAny(roots, user, { what: "stdlib 目录" });
@@ -320,12 +351,9 @@ export function createHandlers(ctx) {
             const line = optionalInt(args, "line", 1, { min: 1, max: 1000000 });
             const col = optionalInt(args, "col", 1, { min: 1, max: 1000000 });
             const client = await lspClientFor(ctx, { warnings: false });
-            const uri = pathToUri(file);
             /* LSP 的行列都是 0 起；MCP 参数用 1 起（与诊断一致，便于人读） */
             const text = (() => { try { return readFileSync(file, "utf8"); } catch { return ""; } })();
-            client.notify("textDocument/didOpen", {
-                textDocument: { uri, languageId: "mortise", version: 1, text },
-            });
+            const { uri } = ensureDocSynced(client, "errors", file, text);
             const result = await client.request("textDocument/hover", {
                 textDocument: { uri }, position: { line: line - 1, character: col - 1 },
             });
@@ -341,11 +369,8 @@ export function createHandlers(ctx) {
             const line = optionalInt(args, "line", 1, { min: 1, max: 1000000 });
             const col = optionalInt(args, "col", 1, { min: 1, max: 1000000 });
             const client = await lspClientFor(ctx, { warnings: false });
-            const uri = pathToUri(file);
             const text = (() => { try { return readFileSync(file, "utf8"); } catch { return ""; } })();
-            client.notify("textDocument/didOpen", {
-                textDocument: { uri, languageId: "mortise", version: 1, text },
-            });
+            const { uri } = ensureDocSynced(client, "errors", file, text);
             const result = await client.request("textDocument/definition", {
                 textDocument: { uri }, position: { line: line - 1, character: col - 1 },
             });

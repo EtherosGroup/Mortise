@@ -318,6 +318,22 @@ try {
     }
     sectionDone(before, "mortise_hover / mortise_definition OK（LSP 悬停与跨文件定义，1-based 位置）");
 
+    /* 5b3 文档同步缓存：同一文件重复查询不重复 didOpen；内容变化后同一会话仍能命中 */
+    before = problems.length;
+    {
+        /* 用可观察的方式验证：连续两次 hover 都应命中（若第二次因 didOpen 重建状态而失败会暴露） */
+        const h1 = await callTool(client, "mortise_hover", { path: refsFile, line: 3, col: 16 });
+        const h2 = await callTool(client, "mortise_hover", { path: refsFile, line: 3, col: 16 });
+        if (h1.json?.found !== true || h2.json?.found !== true) fail("重复 hover 应稳定命中（文档同步缓存异常）");
+        if (h1.json?.markdown !== h2.json?.markdown) fail("重复 hover 返回内容不一致");
+        /* 内容变化（改文件后 hover 仍工作：内部走 didChange 而不是重复 didOpen） */
+        const changed = readFileSync(refsFile, "utf8").replace("+ add(3, 4)", "+ add(5, 6)");
+        writeFileSync(refsFile, changed, "utf8");
+        const h3 = await callTool(client, "mortise_hover", { path: refsFile, line: 3, col: 16 });
+        if (h3.json?.found !== true) fail("文件内容变化后 hover 应仍命中（didChange 路径）");
+    }
+    sectionDone(before, "文档同步缓存 OK（重复查询稳定命中 / 内容变化后仍命中）");
+
     /* 5c 工作区符号搜索（复用 LSP workspace 索引；仓库测试夹具里必然有 Holder/Box 等名字） */
     before = problems.length;
     {
