@@ -138,6 +138,7 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 | `node tools/check-integration.mjs` | 诊断 JSON 解析边界、工具链定位顺序、MCP 配置 JSON、运行时清单 |
 | `node tools/check-mcp.mjs` | 真实拉起 Node MCP 服务器跑 initialize → tools/list → tools/call，并与 Java 侧工具名比对 |
 | `node tools/check-docs.mjs` | 本文的命令 / 设置 / 数字与实现一致 |
+| `node tools/check-icon.mjs` | 图标固有尺寸（文件类型 16×16 / 插件 40×40）、用 IDEA 自带 jsvg 渲染后 M 与榫头两色真实出现、16px 三根竖笔都在、四角透明 |
 | `./tools/check.sh` | 以上全部 + `verifyPluginStructure` + IDE 内装载冒烟（`--skip-ide` 跳过最后一段） |
 
 冒烟测试（`./tools/check.sh` 最后一段）在真实 IntelliJ 平台里加载插件，验证插件注册、语言与文件类型、

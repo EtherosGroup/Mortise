@@ -34,6 +34,7 @@ step 2 "静态门禁"
 node tools/check-plugin.mjs
 node tools/check-runtime.mjs
 node tools/check-docs.mjs
+node tools/check-icon.mjs
 [ -f tools/check-lang.mjs ] && node tools/check-lang.mjs
 [ -f tools/check-integration.mjs ] && node tools/check-integration.mjs
 

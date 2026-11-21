@@ -27,6 +27,12 @@ public final class MortisePluginLoadTest extends BasePlatformTestCase {
         assertEquals("Mortise", MortiseFileType.INSTANCE.getName());
     }
 
+    public void testFileTypeIconSize() {
+        /* 文件树按图标固有尺寸绘制：16px 网格的图标必须是 16x16 */
+        assertEquals("文件类型图标宽度必须是 16", 16, MortiseIcons.FILE.getIconWidth());
+        assertEquals("文件类型图标高度必须是 16", 16, MortiseIcons.FILE.getIconHeight());
+    }
+
     public void testSettingsService() {
         MortiseSettings settings = MortiseSettings.getInstance();
         assertNotNull("设置服务未注册", settings);
