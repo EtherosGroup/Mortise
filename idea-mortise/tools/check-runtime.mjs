@@ -10,6 +10,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -97,6 +98,33 @@ for (const entry of entries) {
         const detail = (error.stderr || "").toString().trim().split("\n")[0] ?? String(error);
         fail(`node --check 失败：${entry}：${detail}`);
     }
+}
+
+/* 组装后的运行期目录：格式化 CLI 必须真的能跑（mortise_format 依赖它） */
+const assembled = path.join(root, "build/generated/runtime-resources/mortise-runtime");
+if (fs.existsSync(path.join(assembled, "cli", "format.mjs"))) {
+    const sample = path.join(os.tmpdir(), "mortise-format-gate-" + process.pid + ".mor");
+    try {
+        fs.writeFileSync(sample, "package p;\ns32 main() {\nreturn 0;\n}\n", "utf8");
+        const output = execFileSync(
+            nodeBinary, [path.join(assembled, "cli", "format.mjs"), "--options", '{"tabSize":4}', sample],
+            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        if (!/^ {4}return 0;/m.test(output)) {
+            fail("组装后的格式化 CLI 没有产生 4 空格缩进：" + JSON.stringify(output.slice(0, 120)));
+        } else {
+            process.stdout.write("  ok  组装后的格式化 CLI 可运行\n");
+        }
+    } catch (error) {
+        fail("组装后的格式化 CLI 运行失败：" + String(error.stderr || error.message).split("\n")[0]);
+    } finally {
+        try {
+            fs.unlinkSync(sample);
+        } catch {
+            /* 清理失败不影响结论 */
+        }
+    }
+} else {
+    process.stdout.write("  skip 组装后的格式化 CLI（还没跑过构建）\n");
 }
 
 /* 运行期目录必须带 package.json（MCP 服务器读版本号） */

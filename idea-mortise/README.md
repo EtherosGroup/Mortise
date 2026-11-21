@@ -69,10 +69,11 @@ cd idea-mortise
 | `Mortise.CheckWorkspace` | 检查工作区 Mortise 文件 | 遍历工作区源文件批量检查，汇总错误与警告 |
 | `Mortise.RestartLsp` | 重启语言服务器 | 停止并重新拉起 LSP 客户端 |
 | `Mortise.CopyMcpConfig` | 复制 MCP 客户端配置 | 生成外部客户端可用的 MCP 配置 JSON 并复制 |
+| `Mortise.FormatFile` | 用 Mortise 格式化器格式化当前文件 | 与语言服务器同一份格式化器；LSP 关闭时也能用（`Ctrl+Alt+L`） |
 | `Mortise.OpenSettings` | 打开 Mortise 设置 | 打开 设置 → 工具 → Mortise |
 | `Mortise.ShowToolchain` | 显示工具链信息 | 弹窗显示 mortisec / 标准库 / Node / 运行时定位结果 |
 
-命令 6 个，均挂在 `Tools` 菜单下。插件支持 2 个扩展名：`.mortise` 与 `.mor`。
+命令 7 个，均挂在 `Tools` 菜单下。插件支持 2 个扩展名：`.mortise` 与 `.mor`。
 
 ## LSP
 

@@ -84,30 +84,34 @@ final class MortiseRunProfileState extends CommandLineState {
         return handler;
     }
 
+    /**
+     * 产物目录
+     *
+     * 默认放 IDE 系统目录下的 mortise-run/<路径哈希>，不污染用户源码树；
+     * 运行配置里显式指定工作目录时才落到该目录下的 .mortise-run
+     */
     private Path outputDirectory(@NotNull Path mainFile) {
         String configured = configuration.getOptions().getWorkingDirectory();
         if (!configured.isBlank()) {
-            Path path = Path.of(configured);
-            if (!path.isAbsolute()) {
-                String basePath = configuration.getProject().getBasePath();
-                if (basePath != null) path = Path.of(basePath).resolve(path);
-            }
-            return path.normalize().resolve(".mortise-run");
+            return resolveWorkingDirectory(configured).resolve(".mortise-run");
         }
-        Path parent = mainFile.getParent();
-        return (parent == null ? mainFile.toAbsolutePath().getParent() : parent).resolve(".mortise-run");
+        String key = Integer.toHexString(mainFile.toAbsolutePath().toString().hashCode());
+        return Path.of(com.intellij.openapi.application.PathManager.getSystemPath())
+                .resolve("mortise-run")
+                .resolve(key);
+    }
+
+    private @NotNull Path resolveWorkingDirectory(@NotNull String configured) {
+        Path path = Path.of(configured);
+        if (path.isAbsolute()) return path.normalize();
+        String basePath = configuration.getProject().getBasePath();
+        if (basePath == null) return path.toAbsolutePath().normalize();
+        return Path.of(basePath).resolve(path).normalize();
     }
 
     private Path workingDirectory(@NotNull Path mainFile, @NotNull Path fallback) {
         String configured = configuration.getOptions().getWorkingDirectory();
-        if (!configured.isBlank()) {
-            Path path = Path.of(configured);
-            if (!path.isAbsolute()) {
-                String basePath = configuration.getProject().getBasePath();
-                if (basePath != null) path = Path.of(basePath).resolve(path);
-            }
-            return path.normalize();
-        }
+        if (!configured.isBlank()) return resolveWorkingDirectory(configured);
         Path parent = mainFile.getParent();
         return parent == null ? fallback : parent;
     }
