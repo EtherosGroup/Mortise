@@ -28,7 +28,7 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 ### 在 VS Code 内启用（实验性）
 
 扩展默认使用自研的轻量诊断/悬停/补全；把 `mortise.lsp.enabled` 设为 `true` 并**重载窗口**后，
-扩展会启动内置 LSP 客户端（`src/lspclient.js` 传输 + `src/lspwiring.js` 适配），把本节的 LSP 能力接进 VS Code（**多根工作区时每个文件夹各起一个 LSP 客户端**，索引/诊断按根隔离；provider 只注册一套，由 `createClientRouter` **按文档 URI 归属分派**——工作区级请求（`workspace/diagnostic`/`workspace/symbol`）合并各根结果，文件操作按 `files[]` 归属分桶；`mortise.checkWorkspace` 也会合并各根报告）：
+扩展会启动内置 LSP 客户端（`src/lspclient.js` 传输 + `src/lspwiring.js` 适配），把本节的 LSP 能力接进 VS Code（**多根工作区时每个文件夹各起一个 LSP 客户端**，索引/诊断按根隔离；provider 与 `mortise.checkFile` 都走同一套 `createClientRouter`，**按文档 URI 归属分派**——工作区级请求（`workspace/diagnostic`/`workspace/symbol`）合并各根结果，文件操作按 `files[]` 归属分桶；`mortise.checkWorkspace` 也会合并各根报告）：
 诊断（push + pull）、悬停、补全、定义/类型定义/实现跳转、引用、重命名、文档符号、文档高亮、签名帮助、
 折叠/选择范围、文档链接、代码操作、代码镜头、行内提示、格式化（全文/选区/键入时）、工作区符号、
 类型层级、调用层级、**语义高亮（semanticTokens full）**。此时诊断由 LSP 发布（`mortise.checkFile` 走 pull diagnostics），不再使用扩展自研诊断。

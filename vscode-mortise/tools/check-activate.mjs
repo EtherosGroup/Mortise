@@ -163,6 +163,25 @@ before = problems.length;
     }
     for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig", "mortise.statusMenu"])
         if (!fake.record.commands.has(id)) fail(`LSP 模式未注册命令：${id}`);
+
+    /* checkFile 在 LSP 模式下应走 router：给一个「活动编辑器」文档后调用命令，应拿到诊断计数提示 */
+    {
+        const before = problems.length;
+        const docUri = { toString: () => `file://${join(rootA, "a.mortise")}` };
+        const doc = {
+            languageId: "mortise", uri: docUri, fileName: "a.mortise", isDirty: false, version: 1,
+            getText: () => "package a;\ns32 main() { return 0; }\n",
+            lineCount: 2, lineAt: () => ({ text: "" }), offsetAt: () => 0,
+        };
+        fake.vscode.window.activeTextEditor = { document: doc };
+        fake.record.messages.length = 0;
+        await fake.record.commands.get("mortise.checkFile")();
+        await sleep(300);
+        const msgs = fake.record.messages.map((m) => m.message).join(" | ");
+        if (!/LSP/.test(msgs)) fail(`LSP 模式 checkFile 应走 LSP（提示里带 LSP）：${msgs || "无消息"}`);
+        if (problems.length === before) notes.push("checkFile 走路由 OK（LSP 模式经 textDocument/diagnostic 返回）");
+        fake.vscode.window.activeTextEditor = undefined;
+    }
     {
         fake.record.quickPicks.length = 0;
         fake.record.quickPickChoice = 3;

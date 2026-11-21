@@ -616,13 +616,15 @@ function activate(context) {
             return;
         }
         if (lspEnabled) {
-            if (!lspClient) {
+            /* 多根：走 router（按文档 URI 归属分派到对应根的客户端）；单根时 router 直通 */
+            const client = (runtime && runtime.lsp) || lspClient;
+            if (!client) {
                 vscode.window.showWarningMessage("Mortise: LSP 客户端尚未就绪（查看输出通道 Mortise）");
                 output.show(true);
                 return;
             }
             try {
-                const res = await lspClient.request("textDocument/diagnostic", { textDocument: { uri: doc.uri.toString() } });
+                const res = await client.request("textDocument/diagnostic", { textDocument: { uri: doc.uri.toString() } });
                 const count = Array.isArray(res?.items) ? res.items.length : 0;
                 if (count === 0) vscode.window.showInformationMessage("Mortise: 编译器检查通过（LSP）");
                 else vscode.window.showInformationMessage(`Mortise: ${count} 条诊断（LSP）`);
@@ -662,7 +664,7 @@ function activate(context) {
                 const lspwiring = require("./lspwiring");
                 const clients = (runtime && runtime.lspClients && runtime.lspClients.length)
                     ? runtime.lspClients
-                    : [lspClient];
+                    : (lspClient ? [lspClient] : []);
                 let report = { items: [] };
                 if (clients.length === 1) {
                     report = await lspwiring.requestWorkspaceDiagnostics(clients[0]);
