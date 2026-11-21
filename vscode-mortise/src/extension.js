@@ -530,13 +530,14 @@ function activate(context) {
             if (!event.affectsConfiguration(CONFIG)) return;
             if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;
             updateStatusBar();
-    /* 启动时明确写出标准库结论：用户报过「本机识别不到标准库」，有这一行就能自查 */
-    {
-        const stdlib = resolveStdlib();
-        output.appendLine(stdlib.dir
-            ? `[stdlib] ${stdlibmod.describeStdlib(stdlib)}`
-            : `[stdlib] ${stdlibmod.describeStdlib(stdlib)}`);
-    }
+            /* 标准库路径变化：LSP 侧的 stdlib 缓存要重建。配置会经 didChangeConfiguration 转发
+             * （lspwiring 已在监听），这里只需让本地的解析缓存失效并重启语言服务器 */
+            if (event.affectsConfiguration("mortise.stdlib.path") && lspEnabled) {
+                stdlibCache = { key: "", result: null };
+                output.appendLine(`[stdlib] 标准库路径已更改为「${setting("mortise.stdlib.path", "") || "(自动)"}」，正在重启语言服务器…`);
+                void restartLsp();
+                return;
+            }
             /* LSP 开关只能在激活时决定（客户端与 provider 都已注册好）→ 明确提示需要重载窗口，
              * 并给一个「立即重载」按钮，避免用户以为设置没生效 */
             if (event.affectsConfiguration(LSP_ENABLED) && setting(LSP_ENABLED, false) !== lspEnabled) {
@@ -841,6 +842,11 @@ function activate(context) {
         await vscode.commands.executeCommand(picked.command);
     }
     updateStatusBar();
+    /* 启动时明确写出标准库结论：用户报过「本机识别不到标准库」，有这一行就能自查 */
+    {
+        const stdlib = resolveStdlib();
+        output.appendLine(`[stdlib] ${stdlibmod.describeStdlib(stdlib)}`);
+    }
 
     context.subscriptions.push(
         status,

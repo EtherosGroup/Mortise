@@ -377,6 +377,7 @@ function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) 
                     mortise: {
                         compilerPath: cfg.get("compiler.path", ""),
                         args: cfg.get("compiler.args", []),
+                        stdlibDir: cfg.get("stdlib.path", ""),
                         formatting: {
                             lineWidth: cfg.get("formatting.lineWidth", 0),
                             alignCaseValues: cfg.get("formatting.alignCaseValues", false),

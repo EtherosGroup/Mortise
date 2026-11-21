@@ -313,7 +313,7 @@ node tools/check-mcp-docs.mjs   # 工具清单 ↔ 本文工具表一致性（�
 | `mortise.diagnostics.compilerOnType` | `false` | 输入时也运行编译器检查（默认只在打开与保存时） |
 | `mortise.compiler.path` | `""` | `mortisec` 可执行文件路径；留空则依次查找 PATH 与 `<工作区>/compiler/build/mortisec` |
 | `mortise.compiler.args` | `[]` | 传给 `mortisec` 的额外参数（如 `--lib build/mylib.lib`） |
-| `mortise.stdlib.path` | `""` | 标准库目录（`stdlib/mortise/lang`）。留空时依次查找：`$MORTISE_STDLIB` → 每个工作区根下的 `stdlib/mortise/lang` → `mortisec` 上两级（仓库布局 `compiler/build/mortisec`）→ 扩展目录上两级 → 扩展目录内；找不到会写进输出通道提示 |
+| `mortise.stdlib.path` | `""` | 标准库目录（`stdlib/mortise/lang`）。留空时依次查找：`$MORTISE_STDLIB` → 每个工作区根下的 `stdlib/mortise/lang` → `mortisec` 上两级（仓库布局 `compiler/build/mortisec`）→ 扩展目录上两级 → 扩展目录内；找不到会写进输出通道提示；**修改后会自动重启语言服务器**（不必重载窗口） |
 | `mortise.inlayHints.keywordNames` | `false` | 在每个关键字后就地显示中文名（行内提示） |
 | `mortise.inlayHints.parameterNames` | `false` | 在调用点每个实参前显示形参名（行内提示；需要能找到编译器） |
 | `mortise.formatting.lineWidth` | `0` | 格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式/控制条件在顶层运算符前折行、`for` 子句在 `;` 后折行；0 = 不折行（LSP `formatting.lineWidth` 同义） |

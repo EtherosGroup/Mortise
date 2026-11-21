@@ -90,7 +90,7 @@ try {
         uri: fake.vscode.Uri.file(path), languageId: "mortise", fileName: path.split("/").pop(),
         isDirty: false, version, getText: () => text, lineCount: 2, lineAt: () => ({ text: "" }),
     });
-    fake.record.listeners.save(saveDoc(badPath, goodText, 2));
+    fake.record.fire("save", saveDoc(badPath, goodText, 2));
     await sleep(2500);
     if (collection().map.size !== 0) fail(`修好并保存后集合条目应清空，实得 ${collection().map.size}`);
     if (problems.length === before) notes.push("保存后增量更新 OK（修好 → 条目删除）");
@@ -98,7 +98,7 @@ try {
     /* 3 再弄坏并保存 → 条目回来 */
     before = problems.length;
     writeFileSync(badPath, badText, "utf8");
-    fake.record.listeners.save(saveDoc(badPath, badText, 3));
+    fake.record.fire("save", saveDoc(badPath, badText, 3));
     await sleep(2500);
     const back = collection().map;
     if (back.size !== 1) fail(`再弄坏并保存后应有 1 个条目，实得 ${back.size}`);
@@ -111,7 +111,7 @@ try {
 
     /* 4 关闭文件 → 条目删除 */
     before = problems.length;
-    fake.record.listeners.close({ languageId: "mortise", uri: fake.vscode.Uri.file(badPath) });
+    fake.record.fire("close", { languageId: "mortise", uri: fake.vscode.Uri.file(badPath) });
     await sleep(200);
     if (collection().map.size !== 0) fail(`关闭文件后集合条目应清空，实得 ${collection().map.size}`);
     if (problems.length === before) notes.push("关闭文件 OK（条目删除）");
@@ -126,14 +126,14 @@ try {
         const sizeAfterCheck = collection().map.size;
         if (sizeAfterCheck !== 1) fail(`重新检查后应有 1 个条目，实得 ${sizeAfterCheck}`);
         /* 删除事件 → 条目剪掉 */
-        fake.record.listeners.deleteFiles?.({ files: [fake.vscode.Uri.file(badPath)] });
+        fake.record.fire("deleteFiles", { files: [fake.vscode.Uri.file(badPath)] });
         await sleep(150);
         if (collection().map.size !== 0) fail(`删除文件后条目应被剪掉，实得 ${collection().map.size}`);
         /* 重命名事件（旧 URI）→ 条目剪掉 */
         await fake.record.commands.get("mortise.checkWorkspace")();
         await sleep(300);
         if (collection().map.size !== 1) fail(`再次检查后应有 1 个条目，实得 ${collection().map.size}`);
-        fake.record.listeners.renameFiles?.({
+        fake.record.fire("renameFiles", {
             files: [{ oldUri: fake.vscode.Uri.file(badPath), newUri: fake.vscode.Uri.file(join(work, "renamed.mortise")) }],
         });
         await sleep(150);
@@ -142,13 +142,13 @@ try {
         await fake.record.commands.get("mortise.checkWorkspace")();
         await sleep(300);
         if (collection().map.size !== 1) fail(`清空前应有 1 个条目，实得 ${collection().map.size}`);
-        fake.record.listeners.close({ languageId: "mortise", uri: fake.vscode.Uri.file(goodPath) });
+        fake.record.fire("close", { languageId: "mortise", uri: fake.vscode.Uri.file(goodPath) });
         await sleep(150);
         if (collection().map.size !== 0) fail(`关闭全部 Mortise 文档后集合应清空，实得 ${collection().map.size}`);
         /* 工作区文件夹变化 → 清空 */
         await fake.record.commands.get("mortise.checkWorkspace")();
         await sleep(300);
-        fake.record.listeners.workspaceFolders?.({ added: [], removed: [] });
+        fake.record.fire("workspaceFolders", { added: [], removed: [] });
         await sleep(150);
         if (collection().map.size !== 0) fail(`工作区变化后集合应清空，实得 ${collection().map.size}`);
     }
@@ -159,7 +159,7 @@ try {
     ext.deactivate();
     ext.activate({ subscriptions: [], extensionPath: root, extension: { packageJSON: { version: "0.2.0" } } });
     await sleep(200);
-    fake.record.listeners.save(saveDoc(badPath, badText, 4));
+    fake.record.fire("save", saveDoc(badPath, badText, 4));
     await sleep(1200);
     const collNew = fake.record.collections.filter((c) => c.name === "mortise-workspace");
     const last = collNew[collNew.length - 1];

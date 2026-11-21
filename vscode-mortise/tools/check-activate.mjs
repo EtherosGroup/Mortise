@@ -84,6 +84,12 @@ let before = problems.length;
     }
     if (!fake.record.collections.length) fail("默认模式未创建诊断集合");
     if (!fake.record.statusBars[0]?.shown) fail("默认模式状态栏未 show");
+    /* 标准库结论必须写进输出通道（用户自查入口） */
+    {
+        const line = fake.record.outputLines.find((l) => l.includes("[stdlib]"));
+        if (!line) fail(`启动时未把标准库结论写进输出通道（got ${JSON.stringify(fake.record.outputLines.slice(0, 3))}）`);
+        else if (!/标准库：|未找到标准库/.test(line)) fail(`[stdlib] 行格式不对：${line}`);
+    }
     if (problems.length === before) {
         notes.push(`默认模式 activate/deactivate OK（${fake.record.providers.length} 个自研 provider、${fake.record.commands.size} 个命令、${fake.record.collections.length} 个诊断集合）`);
     }
@@ -92,7 +98,7 @@ let before = problems.length;
     before = problems.length;
     const executedBefore = (fake.record.executed ?? []).length;
     fake.configValues["lsp.enabled"] = true;
-    fake.record.listeners.config?.({ affectsConfiguration: (k) => String(k).startsWith("mortise") });
+    fake.record.fire("config", { affectsConfiguration: (k) => String(k).startsWith("mortise") });
     await sleep(120);
     const reloadMsg = fake.record.messages.find((m) => m.kind === "info" && /重载窗口/.test(m.message));
     if (!reloadMsg) fail("LSP 开关切换未提示需要重载窗口");
@@ -144,6 +150,25 @@ before = problems.length;
     if (providerTypes.size < 20) fail(`路由模式下 provider 种类过少：${providerTypes.size}`);
     const startedLines = fake.record.outputLines.filter((l) => l.includes("客户端已启动"));
     if (startedLines.length !== 2) fail(`应有两个「客户端已启动」日志（got ${startedLines.length}）`);
+
+    /* stdlib.path 变化：应让本地缓存失效并重启语言服务器（配置经 didChangeConfiguration 转发） */
+    {
+        const before = problems.length;
+        const startedBefore = fake.record.outputLines.filter((l) => l.includes("客户端已启动")).length;
+        fake.configValues["stdlib.path"] = join(rootA, "stdlib", "mortise", "lang");
+        fake.record.fire("config", { affectsConfiguration: (k) => String(k).startsWith("mortise") });
+        const startedAt = Date.now();
+        while (Date.now() - startedAt < 15000) {
+            if (fake.record.outputLines.some((l) => l.includes("语言服务器已重启"))) break;
+            await sleep(100);
+        }
+        if (!fake.record.outputLines.some((l) => l.includes("标准库路径已更改"))) fail("stdlib.path 变化时应写日志");
+        if (!fake.record.outputLines.some((l) => l.includes("语言服务器已重启"))) fail("stdlib.path 变化应重启语言服务器");
+        const startedAfter = fake.record.outputLines.filter((l) => l.includes("客户端已启动")).length;
+        if (startedAfter <= startedBefore) fail(`重启后应再起客户端（before ${startedBefore}, after ${startedAfter}）`);
+        fake.configValues["stdlib.path"] = "";
+        if (problems.length === before) notes.push("stdlib.path 变化 OK（写日志 + 自动重启语言服务器）");
+    }
 
     /* restartLsp：不需要重载窗口，dispose 旧 provider 后重新拉起两个根的客户端 */
     {

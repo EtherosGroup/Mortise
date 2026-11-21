@@ -16,6 +16,7 @@
  *
  * 用法：cd vscode-mortise && node tools/check-stdlib-detect.mjs
  */
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -102,6 +103,21 @@ before = problems.length;
     if (stdlib.hasStdlibArg(null)) fail("hasStdlibArg(null) 应为 false");
 }
 if (problems.length === before) notes.push("提示与参数检查 OK（未命中给出设置项与已尝试位置、hasStdlibArg 两种写法）");
+
+/* ---------- 4 配置转发：stdlib.path 变更要能到 LSP ---------- */
+before = problems.length;
+{
+    const wiring = fs.readFileSync(join(root, "src", "lspwiring.js"), "utf8");
+    if (!/stdlibDir:\s*cfg\.get\("stdlib\.path"/.test(wiring))
+        fail("lspwiring 未把 mortise.stdlib.path 转发为 stdlibDir（改设置后 LSP 不知道新路径）");
+    const lspServer = fs.readFileSync(join(root, "src", "lsp", "server.js"), "utf8");
+    if (!/if \(typeof cfg\.stdlibDir === "string"\) initOptions\.stdlibDir = cfg\.stdlibDir;/.test(lspServer))
+        fail("LSP applyConfiguration 未接受 stdlibDir（运行期改设置不生效）");
+    const ext = fs.readFileSync(join(root, "src", "extension.js"), "utf8");
+    if (!/affectsConfiguration\("mortise\.stdlib\.path"\)/.test(ext))
+        fail("扩展未在 stdlib.path 变更时失效缓存并重启语言服务器");
+}
+if (problems.length === before) notes.push("配置转发 OK（扩展 → didChangeConfiguration → LSP，且设置变更触发重启）");
 
 const passed = problems.length === 0;
 console.log(`标准库定位：${passed ? "PASS" : "FAIL"}`);

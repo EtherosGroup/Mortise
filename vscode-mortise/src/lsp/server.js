@@ -3190,6 +3190,7 @@ function applyConfiguration(settings) {
         const found = compilerApi.locateCompiler({ configuredPath: cfg.compilerPath, workspaceFolders });
         compilerPath = found?.path ?? null;
     }
+    if (typeof cfg.stdlibDir === "string") initOptions.stdlibDir = cfg.stdlibDir;
     if (Array.isArray(cfg.args)) baseArgs = cfg.args;
     if (Array.isArray(cfg.libdirs)) initLibdirs = cleanDirs(cfg.libdirs);
     if (Array.isArray(cfg.syslibdirs)) initSyslibdirs = cleanDirs(cfg.syslibdirs);

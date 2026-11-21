@@ -109,7 +109,17 @@ export function makeFakeVscode({
     };
     for (const [type, name] of Object.entries(PROVIDER_NAMES)) languages[`register${name}`] = register(type);
 
-    const listener = (key) => (cb) => { record.listeners[key] = cb; return mkDisposable(); };
+    /* VS Code 允许多个监听器：每个事件 key 存数组，`fire()` 依次触发（真实行为） */
+    const listener = (key) => (cb) => {
+        if (!Array.isArray(record.listeners[key])) record.listeners[key] = [];
+        record.listeners[key].push(cb);
+        return mkDisposable();
+    };
+    record.fire = (key, ...args) => {
+        const list = Array.isArray(record.listeners[key]) ? record.listeners[key] : [];
+        for (const cb of list) cb(...args);
+        return list.length;
+    };
     const config = { "lsp.enabled": lspEnabled, "lsp.trace": false, "compiler.path": compilerPath, ...configValues };
     const vscode = {
         window: {
