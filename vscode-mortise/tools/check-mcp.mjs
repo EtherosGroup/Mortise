@@ -204,7 +204,7 @@ try {
     const expected = [
         "mortise_version", "mortise_check", "mortise_build", "mortise_run",
         "mortise_format", "mortise_symbols", "mortise_deps", "mortise_refs",
-        "mortise_workspace_symbols", "mortise_tokens",
+        "mortise_workspace_check", "mortise_workspace_symbols", "mortise_tokens",
     ];
     const names = tools.map((t) => t.name);
     for (const n of expected) if (!names.includes(n)) fail(`tools/list 缺工具：${n}`);
@@ -223,11 +223,11 @@ try {
     }
     const schemas = new Map(tools.filter((t) => t.outputSchema).map((t) => [t.name, t.outputSchema]));
     const readonly = tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name);
-    if (readonly.length !== 8) fail(`只读工具数应为 8，实得 ${readonly.length}：${readonly.join(",")}`);
+    if (readonly.length !== 9) fail(`只读工具数应为 9，实得 ${readonly.length}：${readonly.join(",")}`);
     const runTool = tools.find((t) => t.name === "mortise_run");
     if (!Array.isArray(runTool?.inputSchema?.required) || !runTool.inputSchema.required.includes("entry"))
         fail("mortise_run 的 inputSchema 缺 required: [entry]");
-    sectionDone(before, `tools/list OK（${tools.length} 个工具，描述与 inputSchema 完整，annotations 齐全（8 个只读））`);
+    sectionDone(before, `tools/list OK（${tools.length} 个工具，描述与 inputSchema 完整，annotations 齐全（9 个只读））`);
 
     /* 3 version / check */
     before = problems.length;
@@ -309,6 +309,25 @@ try {
     }
     sectionDone(before, "mortise_workspace_symbols OK（LSP workspace 索引命中 Holder / 空结果 / limit 截断）");
 
+    /* 5d 工作区诊断（workspace/diagnostic）：仓库里必然有可诊断文件，只断言形状与数量关系 */
+    before = problems.length;
+    {
+        const wsCheck = await callTool(client, "mortise_workspace_check", { limit: 20 });
+        if (wsCheck.isError) fail(`workspace_check 失败：${wsCheck.text.slice(0, 300)}`);
+        else {
+            const r = wsCheck.json ?? {};
+            if (typeof r.fileCount !== "number" || r.fileCount < 1) fail(`workspace_check 应检查到 ≥1 个文件，实得 ${r.fileCount}`);
+            if (typeof r.diagnosticCount !== "number") fail("workspace_check 缺 diagnosticCount");
+            if (!Array.isArray(r.files)) fail("workspace_check 缺 files 数组");
+            else if (r.files.some((f) => !Array.isArray(f.diagnostics))) fail("workspace_check 的 files[].diagnostics 不是数组");
+            if (r.ok !== (r.diagnosticCount === 0)) fail("workspace_check 的 ok 与 diagnosticCount 不一致");
+            if (wsCheck.structured?.fileCount !== r.fileCount) fail("workspace_check 缺 structuredContent");
+            const tiny = await callTool(client, "mortise_workspace_check", { limit: 1 });
+            if (tiny.isError || tiny.json?.fileCount !== 1) fail(`workspace_check limit=1 应只返回 1 个文件，实得 ${tiny.json?.fileCount}`);
+        }
+    }
+    sectionDone(before, "mortise_workspace_check OK（文件数/诊断数/ok 一致性/limit 截断）");
+
     /* 6 build */
     before = problems.length;
     const outElf = join(work, "out.elf");
@@ -345,6 +364,7 @@ try {
             ["mortise_symbols", { path: okFile }],
             ["mortise_deps", { path: okFile }],
             ["mortise_refs", { path: refsFile }],
+            ["mortise_workspace_check", { limit: 5 }],
             ["mortise_workspace_symbols", { query: "Holder", limit: 5 }],
             ["mortise_build", { entry: echoFile, out: join(work, "schema.elf") }],
             ["mortise_run", { entry: echoFile }],
@@ -361,7 +381,7 @@ try {
             if (errors.length) fail(`${name} 的 structuredContent 不符合 outputSchema：${errors.slice(0, 3).join("；")}`);
         }
     }
-    sectionDone(before, `outputSchema 校验 OK（${schemas.size} 个工具，10 次调用）`);
+    sectionDone(before, `outputSchema 校验 OK（${schemas.size} 个工具，11 次调用）`);
 
     /* 8 resources */
     before = problems.length;

@@ -104,7 +104,7 @@ let before = problems.length;
     const types = new Set(current.record.providers.map((p) => p.type));
     for (const t of ["hover", "completion", "inlayHint"]) if (!types.has(t)) fail(`默认模式缺 provider：${t}（got ${[...types].join(",")}）`);
     if (types.has("semanticTokens")) fail("默认模式不应注册 LSP semanticTokens");
-    for (const id of ["mortise.checkFile", "mortise.openDoc", "mortise.showReferences", "mortise.showOutput", "mortise.copyMcpConfig"])
+    for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.openDoc", "mortise.showReferences", "mortise.showOutput", "mortise.copyMcpConfig"])
         if (!current.record.commands.includes(id)) fail(`默认模式未注册命令：${id}`);
     if (!current.record.collections.length) fail("默认模式未创建诊断集合");
     if (!current.record.statusBars[0]?.shown) fail("默认模式状态栏未 show");
@@ -133,7 +133,7 @@ current = makeFakeVscode({ lspEnabled: true });
     if (!current.record.collections.length) fail("LSP 模式未创建诊断集合");
     const selfHover = current.record.providers.filter((p) => p.type === "hover").length;
     if (selfHover !== 1) fail(`LSP 模式应只有 LSP 的 hover provider（got ${selfHover}）`);
-    for (const id of ["mortise.checkFile", "mortise.copyMcpConfig"]) if (!current.record.commands.includes(id)) fail(`LSP 模式未注册命令：${id}`);
+    for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig"]) if (!current.record.commands.includes(id)) fail(`LSP 模式未注册命令：${id}`);
     try { ext.deactivate(); } catch (err) { fail(`LSP 模式 deactivate 抛异常：${err?.stack ?? err}`); }
     for (const sub of context.subscriptions) { try { sub?.dispose?.(); } catch { /* ignore */ } }
     await sleep(600);

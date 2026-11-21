@@ -602,6 +602,11 @@ if (pkg) {
     if (!ext.COMMANDS.includes("mortise.checkFile")) fail("extension.js 的 COMMANDS 缺 mortise.checkFile");
     if (!ext.COMMANDS.includes("mortise.openDoc")) fail("extension.js 的 COMMANDS 缺 mortise.openDoc");
     for (const id of ext.COMMANDS) {
+        /* 用户可见命令（非内部）必须出现在 contributes.commands 里 */
+        if (id === "mortise.openDoc" || id === "mortise.showReferences") continue;
+        if (!commands.includes(id)) fail(`package.json contributes.commands 缺 ${id}`);
+    }
+    for (const id of ext.COMMANDS) {
         if (!extSource.includes(`registerCommand("${id}"`)) fail(`extension.js 没有注册命令 ${id}`);
     }
     /* README 的「设置」表必须与 package.json / 代码 SETTINGS 一一对应（键名与数量一致） */

@@ -310,6 +310,40 @@ export function createHandlers(ctx) {
             return { count: symbols.length, truncated: Array.isArray(result) && result.length > limit, symbols };
         },
 
+        "mortise_workspace_check": async (args) => {
+            const limit = optionalInt(args, "limit", 50, { min: 1, max: 200 });
+            const warnings = optionalBoolean(args, "warnings", true);
+            const client = await lspClientFor(ctx);
+            const report = await client.request("workspace/diagnostic", { previousResultIds: [] });
+            const items = Array.isArray(report?.items) ? report.items.slice(0, limit) : [];
+            let total = 0;
+            const files = items.map((it) => {
+                const uri = String(it.uri ?? "");
+                const rel = uri.startsWith("file://") ? uri.slice("file://".length) : uri;
+                const diagnostics = Array.isArray(it.items) ? it.items : [];
+                total += diagnostics.length;
+                return {
+                    file: rel,
+                    kind: it.kind === "unchanged" ? "unchanged" : "full",
+                    resultId: it.resultId === undefined ? undefined : String(it.resultId),
+                    diagnostics: diagnostics.map((d) => ({
+                        line: (d.range?.start?.line ?? 0) + 1,
+                        col: (d.range?.start?.character ?? 0) + 1,
+                        severity: d.severity === 1 ? "warning" : "error",
+                        message: String(d.message ?? ""),
+                    })),
+                };
+            });
+            return {
+                ok: total === 0,
+                fileCount: files.length,
+                diagnosticCount: total,
+                truncated: Array.isArray(report?.items) && report.items.length > limit,
+                warnings,
+                files: files.filter((f) => f.diagnostics.length > 0 || files.length <= limit),
+            };
+        },
+
         "mortise_tokens": async (args) => {
             const file = pathInside(root, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
@@ -446,6 +480,18 @@ export const TOOL_DEFS = [
         },
     },
     {
+        name: "mortise_workspace_check",
+        description: "对整个工作区做一次诊断（复用 LSP 的 workspace/diagnostic）：返回每个文件的诊断（1-based 行列，severity error/warning）与总数；文件数上限可调。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                limit: { type: "integer", description: "最多检查的文件数（1–200，默认 50）" },
+                warnings: { type: "boolean", description: "是否包含 warning（当前由服务端能力决定，默认 true）" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
         name: "mortise_workspace_symbols",
         description: "在工作区里搜索声明级符号（类/接口/枚举/函数/方法/字段/枚举常量），按名字子串匹配，带定义位置；复用 LSP 的 workspace 索引。",
         inputSchema: {
@@ -479,6 +525,7 @@ const TOOL_ANNOTATIONS = {
     "mortise_symbols": { title: "声明符号", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_deps": { title: "依赖信息", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_refs": { title: "引用与调用", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_workspace_check": { title: "工作区诊断", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_workspace_symbols": { title: "工作区符号搜索", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_tokens": { title: "词法 token", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
@@ -517,6 +564,7 @@ const TOOL_OUTPUT_SCHEMAS = {
     "mortise_symbols": sObj({ format: sStr, files: sArr(str), symbols: sArr() }, ["format", "symbols"]),
     "mortise_deps": sObj({ format: sStr, files: sArr(str) }, ["format"]),
     "mortise_refs": sObj({ format: sStr, files: sArr(str), refs: sArr(), calls: sArr() }, ["format"]),
+    "mortise_workspace_check": sObj({ ok: sBool, fileCount: sInt, diagnosticCount: sInt, truncated: sBool, warnings: sBool, files: sArr() }, ["ok", "fileCount", "diagnosticCount", "files"]),
     "mortise_workspace_symbols": sObj({ count: sInt, truncated: sBool, symbols: sArr() }, ["count", "truncated", "symbols"]),
     "mortise_tokens": sObj({ format: sStr, files: sArr(str), tokens: sArr() }, ["format", "tokens"]),
 };

@@ -53,7 +53,11 @@ const COMMANDS = [
     "mortise.showReferences",
     "mortise.copyMcpConfig",
     "mortise.showOutput",
+    "mortise.checkWorkspace",
 ];
+
+/* 工作区检查（命令/默认模式）一次最多检查的文件数 */
+const WORKSPACE_CHECK_MAX_FILES = 50;
 
 const KIND = {
     module: "Module", class: "Class", interface: "Interface", method: "Method",
@@ -494,6 +498,72 @@ function activate(context) {
         else vscode.window.showInformationMessage(`Mortise: ${count} 条编译器诊断`);
     }
 
+    /* 工作区检查：LSP 模式走 workspace/diagnostic；默认模式用编译器逐个文件 check
+     * 结果汇总写到输出通道并弹提示（不在编辑器里刷诊断——避免覆盖已打开文档的实时诊断） */
+    async function checkWorkspaceCommand() {
+        const folders = vscode.workspace.workspaceFolders ?? [];
+        if (!folders.length) {
+            vscode.window.showWarningMessage("Mortise: 请先打开工作区");
+            return;
+        }
+        const startedAt = Date.now();
+        if (lspEnabled) {
+            if (!lspClient) {
+                vscode.window.showWarningMessage("Mortise: LSP 客户端尚未就绪（查看输出通道 Mortise）");
+                output.show(true);
+                return;
+            }
+            try {
+                const fsPath = require("./lspwiring");
+                const report = await fsPath.requestWorkspaceDiagnostics(lspClient);
+                const items = report.items ?? [];
+                const total = items.reduce((n, it) => n + (it.diagnostics?.length ?? 0), 0);
+                output.appendLine(`[workspace] LSP 工作区诊断：${items.length} 个文件、${total} 条诊断，${Date.now() - startedAt} ms`);
+                for (const it of items) {
+                    for (const d of it.diagnostics ?? []) {
+                        output.appendLine(`  ${it.path}:${d.range.start.line + 1}:${d.range.start.character + 1} ${d.message}`);
+                    }
+                }
+                vscode.window.showInformationMessage(
+                    total === 0 ? `Mortise: 工作区检查通过（${items.length} 个文件）` : `Mortise: 工作区 ${total} 条诊断（${items.length} 个文件）`,
+                );
+            } catch (err) {
+                output.appendLine(`[workspace] LSP 工作区诊断失败：${err?.message ?? err}`);
+                output.show(true);
+            }
+            return;
+        }
+        const found = locate();
+        if (!found) {
+            reportMissingCompiler();
+            output.show(true);
+            return;
+        }
+        let files = [];
+        try {
+            files = (await vscode.workspace.findFiles("**/*.mortise", "**/{build,node_modules,dist,out,target}/**", WORKSPACE_CHECK_MAX_FILES))
+                .map((uri) => uri.fsPath);
+        } catch (err) {
+            output.appendLine(`[workspace] 枚举文件失败：${err?.message ?? err}`);
+            output.show(true);
+            return;
+        }
+        let total = 0;
+        let scanned = 0;
+        for (const file of files) {
+            const result = await compiler.runCompiler(found.path, file, { extraArgs: normalizeArgs(setting(COMPILER_ARGS, [])) });
+            scanned += 1;
+            total += result.diagnostics.length;
+            for (const d of result.diagnostics) {
+                output.appendLine(`  ${file}:${d.line + 1}:${d.col + 1} ${d.message}`);
+            }
+        }
+        output.appendLine(`[workspace] 编译器工作区检查：${scanned} 个文件、${total} 条诊断，${Date.now() - startedAt} ms（${found.path}）`);
+        vscode.window.showInformationMessage(
+            total === 0 ? `Mortise: 工作区检查通过（${scanned} 个文件）` : `Mortise: 工作区 ${total} 条诊断（${scanned} 个文件）`,
+        );
+    }
+
     async function showOutputCommand() {
         output.show(true);
     }
@@ -545,6 +615,7 @@ function activate(context) {
         vscode.commands.registerCommand("mortise.showReferences", showReferencesCommand),
         vscode.commands.registerCommand("mortise.showOutput", showOutputCommand),
         vscode.commands.registerCommand("mortise.copyMcpConfig", copyMcpConfigCommand),
+        vscode.commands.registerCommand("mortise.checkWorkspace", checkWorkspaceCommand),
     );
 
     /* ---- LSP 客户端（mortise.lsp.enabled，实验性：切换后需重载窗口） ---- */
