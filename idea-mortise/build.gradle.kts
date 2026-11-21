@@ -47,6 +47,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     intellijPlatform {
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
+        /* 可选依赖：测试里显式加载 IDEA 自带 MCP 服务器插件，才能验证 EP 注册 */
+        testBundledPlugin("com.intellij.mcpServer")
     }
 }
 
