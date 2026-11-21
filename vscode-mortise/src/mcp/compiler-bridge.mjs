@@ -24,6 +24,18 @@ export const MAX_TIMEOUT_MS = 30000;
 export const DEFAULT_TIMEOUT_MS = 15000;
 export const MAX_OUTPUT = 4 * 1024 * 1024;
 
+/* 解析多个 root（`--root` 可重复）：去重保序；任一不存在则报错 */
+export function resolveRoots(argRoots) {
+    const list = (Array.isArray(argRoots) ? argRoots : [argRoots]).filter((r) => typeof r === "string" && r.trim() !== "");
+    if (!list.length) return [resolveRoot("")];
+    const out = [];
+    for (const raw of list) {
+        const root = resolveRoot(raw);
+        if (!out.includes(root)) out.push(root);
+    }
+    return out;
+}
+
 /* 解析 root：--root / MORTISE_ROOT / cwd，必须是目录 */
 export function resolveRoot(argRoot) {
     const root = resolve(argRoot || process.env.MORTISE_ROOT || process.cwd());
@@ -74,6 +86,21 @@ export function pathInside(root, p, { mustExist = false, ext = null, what = "路
         if (!st || !st.isFile()) throw new Error(`${what}不存在或不是文件：${p}`);
     }
     return abs;
+}
+
+/* 多根版 pathInside：路径落在**任一** root 内即合法（返回绝对路径）；都不在则报错 */
+export function pathInsideAny(roots, p, opts = {}) {
+    const list = Array.isArray(roots) && roots.length ? roots : [resolveRoot("")];
+    const errors = [];
+    for (const root of list) {
+        try {
+            return pathInside(root, p, opts);
+        } catch (err) {
+            errors.push(err?.message ?? String(err));
+        }
+    }
+    const what = opts.what ?? "路径";
+    throw new Error(`${what}必须是工作区根目录内的路径：${p}（根：${list.join("、")}）`);
 }
 
 /* 运行 mortisec（execFile，不经过 shell）；返回 {code,stdout,stderr,signal,timedOut,durationMs} */

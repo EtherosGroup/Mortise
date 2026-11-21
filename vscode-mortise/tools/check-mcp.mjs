@@ -44,8 +44,9 @@ class RpcError extends Error {
     constructor(code, message) { super(message); this.code = code; }
 }
 
-function startServer() {
-    const child = spawn(process.execPath, [serverPath, "--root", repoRoot, "--compiler", compiler], {
+function startServer(roots = [repoRoot]) {
+    const rootArgs = roots.flatMap((r) => ["--root", r]);
+    const child = spawn(process.execPath, [serverPath, ...rootArgs, "--compiler", compiler], {
         cwd: repoRoot,
         stdio: ["pipe", "pipe", "pipe"],
     });
@@ -440,6 +441,41 @@ try {
     const ping = await client.request("ping");
     if (ping === undefined || ping === null) fail("错误请求之后 ping 无响应");
     sectionDone(before, "安全与错误处理 OK（越界路径拒绝、-32601/-32602、出错后 ping 可用）");
+
+    /* 9a 多根工作区：第二个 --root 里的文件同样可访问，两侧之外的仍被拒 */
+    before = problems.length;
+    {
+        const second = mkdtempSync(join(repoRoot, "compiler", "build", "mcp-root2-"));
+        const file2 = join(second, "second.mortise");
+        writeFileSync(file2, "package app2;\ns32 main() { return 0; }\n", "utf8");
+        const multi = startServer([repoRoot, second]);
+        try {
+            const init2 = await multi.request("initialize", {
+                protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "multi-root", version: "1" },
+            });
+            if (!init2?.serverInfo?.name) fail("多根服务器 initialize 失败");
+            const call = async (name, args) => {
+                const res = await multi.request("tools/call", { name, arguments: args });
+                return { isError: res?.isError === true, text: res?.content?.[0]?.text ?? "", json: (() => { try { return JSON.parse(res?.content?.[0]?.text ?? ""); } catch { return null; } })() };
+            };
+            const okIn2 = await call("mortise_check", { path: file2 });
+            if (okIn2.isError) fail(`第二个根内的文件应可检查：${okIn2.text.slice(0, 200)}`);
+            else if (okIn2.json?.ok !== true) fail(`第二个根内文件应通过检查：${JSON.stringify(okIn2.json).slice(0, 200)}`);
+            const okIn1 = await call("mortise_check", { path: okFile });
+            if (okIn1.isError) fail(`第一个根内的文件仍应可检查：${okIn1.text.slice(0, 200)}`);
+            const outside = await call("mortise_check", { path: "/etc/passwd" });
+            if (!outside.isError) fail("两个根之外的路径仍应被拒");
+            /* 模板资源也应支持第二个根 */
+            const readSecond = await multi.request("resources/read", {
+                uri: "mortise://workspace/" + encodeURIComponent(file2),
+            });
+            if ((readSecond?.contents?.[0]?.text ?? "").length < 10) fail("模板资源未支持第二个根");
+        } finally {
+            try { await multi.close(); } catch { /* ignore */ }
+            try { rmSync(second, { recursive: true, force: true }); } catch { /* ignore */ }
+        }
+    }
+    sectionDone(before, "多根工作区 OK（第二个 --root 可访问 / 两个根之外仍被拒 / 模板资源同样支持）");
 
     /* 9b 协议边界：非法 JSON / 缺 jsonrpc → 标准错误码，且服务器不退出 */
     before = problems.length;

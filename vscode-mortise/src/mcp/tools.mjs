@@ -14,7 +14,7 @@ import {
     extensionRoot,
     detectStdlibDir,
     makeTempDir,
-    pathInside,
+    pathInsideAny,
     removeDir,
     runCompiler,
     runProgram,
@@ -41,11 +41,12 @@ function lspClientFor(ctx, { warnings = false } = {}) {
             cwd: ctx.root,
         });
         client.on("exit", () => { lspSessions.delete(key); });
+        const sessionRoots = Array.isArray(ctx.roots) && ctx.roots.length ? ctx.roots : [ctx.root];
         const rootUri = pathToUri(ctx.root);
         await client.initialize({
             processId: process.pid,
             rootUri,
-            workspaceFolders: [{ uri: rootUri, name: key === "warnings" ? "workspace-warn" : "workspace" }],
+            workspaceFolders: sessionRoots.map((r, i) => ({ uri: pathToUri(r), name: `workspace-${i}` })),
             capabilities: { workspace: { symbol: {}, diagnostics: {} }, textDocument: {} },
             initializationOptions: {
                 compilerPath: ctx.compiler || "",
@@ -110,6 +111,8 @@ function parseJsonOutput(text, what) {
 /* 公共上下文由 server.mjs 创建：{root, compiler} */
 export function createHandlers(ctx) {
     const { root } = ctx;
+    /* 多根工作区：roots 为全部合法边界（缺省回退到单个 root） */
+    const roots = Array.isArray(ctx.roots) && ctx.roots.length ? ctx.roots : [root];
     /* 编译器缺失时不阻止服务器启动（initialize/tools/list 仍可用），只在调用需要编译器的工具时报可操作错误 */
     const compilerOf = () => {
         if (!ctx.compiler) {
@@ -122,7 +125,7 @@ export function createHandlers(ctx) {
     };
     const stdlibOf = (args) => {
         const user = optionalString(args, "stdlib");
-        if (user) return pathInside(root, user, { what: "stdlib 目录" });
+        if (user) return pathInsideAny(roots, user, { what: "stdlib 目录" });
         return detectStdlibDir(root, compilerOf());
     };
     const stdlibArgs = (args) => {
@@ -165,7 +168,7 @@ export function createHandlers(ctx) {
                     const { writeFileSync } = await import("node:fs");
                     writeFileSync(file, text, "utf8");
                 } else {
-                    file = pathInside(root, requireString(args, "path"), {
+                    file = pathInsideAny(roots, requireString(args, "path"), {
                         mustExist: true, ext: [".mortise", ".mor"], what: "path",
                     });
                 }
@@ -190,12 +193,12 @@ export function createHandlers(ctx) {
         },
 
         "mortise_build": async (args) => {
-            const entry = pathInside(root, requireString(args, "entry"), {
+            const entry = pathInsideAny(roots, requireString(args, "entry"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "entry",
             });
             const userOut = optionalString(args, "out");
             const out = userOut
-                ? pathInside(root, userOut, { ext: [".elf"], what: "out" })
+                ? pathInsideAny(roots, userOut, { ext: [".elf"], what: "out" })
                 : join(makeTempDir("mortise-mcp-build-"), "prog.elf");
             const heap = optionalInt(args, "heapSize", 0, { min: 65536, max: 1073741824 });
             const flags = [...commonFlags(args), ...stdlibArgs(args)];
@@ -215,7 +218,7 @@ export function createHandlers(ctx) {
         },
 
         "mortise_run": async (args) => {
-            const entry = pathInside(root, requireString(args, "entry"), {
+            const entry = pathInsideAny(roots, requireString(args, "entry"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "entry",
             });
             const progArgs = args?.args;
@@ -278,7 +281,7 @@ export function createHandlers(ctx) {
         },
 
         "mortise_symbols": async (args) => {
-            const file = pathInside(root, requireString(args, "path"), {
+            const file = pathInsideAny(roots, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
             });
             const r = await runCompiler(compilerOf(), ["--symbols-json", file], { cwd: root });
@@ -288,7 +291,7 @@ export function createHandlers(ctx) {
         },
 
         "mortise_deps": async (args) => {
-            const file = pathInside(root, requireString(args, "path"), {
+            const file = pathInsideAny(roots, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
             });
             const r = await runCompiler(compilerOf(), ["--deps-json", file, ...stdlibArgs(args)], { cwd: root });
@@ -298,7 +301,7 @@ export function createHandlers(ctx) {
         },
 
         "mortise_refs": async (args) => {
-            const file = pathInside(root, requireString(args, "path"), {
+            const file = pathInsideAny(roots, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
             });
             const docOnly = optionalBoolean(args, "docOnly", true);
@@ -350,7 +353,7 @@ export function createHandlers(ctx) {
         },
 
         "mortise_tokens": async (args) => {
-            const file = pathInside(root, requireString(args, "path"), {
+            const file = pathInsideAny(roots, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
             });
             const r = await runCompiler(compilerOf(), ["--tokens-json", file], { cwd: root });

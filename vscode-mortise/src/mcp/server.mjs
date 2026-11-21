@@ -18,7 +18,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import readline from "node:readline";
 
-import { extensionRoot, pathInside, resolveCompiler, resolveRoot } from "./compiler-bridge.mjs";
+import { extensionRoot, pathInsideAny, resolveCompiler, resolveRoots } from "./compiler-bridge.mjs";
 import { TOOL_DEFS, ToolError, createHandlers } from "./tools.mjs";
 
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -49,11 +49,12 @@ function log(...parts) {
 /* ---------- CLI 参数 ---------- */
 
 function parseCli(argv) {
-    const out = { root: "", compiler: "", help: false, version: false };
+    /* `--root` 可重复：每个工作区根都作为工具的合法边界（多根工作区） */
+    const out = { roots: [], compiler: "", help: false, version: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
-        if (a === "--root") { out.root = argv[++i] ?? ""; continue; }
-        if (a.startsWith("--root=")) { out.root = a.slice("--root=".length); continue; }
+        if (a === "--root") { const v = argv[++i] ?? ""; if (v) out.roots.push(v); continue; }
+        if (a.startsWith("--root=")) { const v = a.slice("--root=".length); if (v) out.roots.push(v); continue; }
         if (a === "--compiler") { out.compiler = argv[++i] ?? ""; continue; }
         if (a.startsWith("--compiler=")) { out.compiler = a.slice("--compiler=".length); continue; }
         if (a === "--help" || a === "-h") { out.help = true; continue; }
@@ -65,10 +66,10 @@ function parseCli(argv) {
 
 function usage() {
     return [
-        "usage: node src/mcp/server.mjs [--root <工作区>] [--compiler <mortisec>] [--help] [--version]",
+        "usage: node src/mcp/server.mjs [--root <工作区>]... [--compiler <mortisec>] [--help] [--version]",
         "",
         "MCP（Model Context Protocol）stdio 服务器：JSON-RPC 2.0，每行一条消息。",
-        "  --root      工具路径的边界（默认 $MORTISE_ROOT，其次当前目录）",
+        "  --root      工具路径的边界，**可重复**（多根工作区；默认 $MORTISE_ROOT，其次当前目录）",
         "  --compiler  mortisec 路径（默认 $MORTISE_COMPILER，其次 PATH、<root>/compiler/build）",
         "  工具：mortise_version / check / build / run / format / symbols / deps / tokens",
         "  资源：mortise://docs/*、mortise://intro、mortise://spec、mortise://stdlib/api、mortise://stdlib/source/*",
@@ -121,13 +122,14 @@ function main() {
         return;
     }
 
-    let root;
+    let roots;
     try {
-        root = resolveRoot(cli.root);
+        roots = resolveRoots(cli.roots);
     } catch (err) {
         process.stderr.write(`mortise-mcp: ${err.message}\n`);
         process.exit(2);
     }
+    const root = roots[0];
     let compiler = "";
     try {
         compiler = resolveCompiler(root, cli.compiler);
@@ -136,8 +138,8 @@ function main() {
         process.stderr.write(`mortise-mcp: 警告：${err.message}\n`);
     }
     const resources = discoverResources(root);
-    const handlers = createHandlers({ root, compiler });
-    log(`root=${root}`, `compiler=${compiler || "(未找到)"}`, `resources=${resources.size}`);
+    const handlers = createHandlers({ root, roots, compiler });
+    log(`roots=${roots.join(",")}`, `compiler=${compiler || "(未找到)"}`, `resources=${resources.size}`);
 
     let clientProtocol = "";
 
@@ -223,7 +225,7 @@ function main() {
                     const rel = decodeURIComponent(uri.slice("mortise://workspace/".length));
                     let abs;
                     try {
-                        abs = pathInside(root, rel, { mustExist: true, what: "工作区文件" });
+                        abs = pathInsideAny(roots, rel, { mustExist: true, what: "工作区文件" });
                     } catch (err) {
                         return sendError(id, -32602, String(err?.message ?? err));
                     }
