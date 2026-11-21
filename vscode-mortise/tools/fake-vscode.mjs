@@ -33,6 +33,8 @@ export function makeFakeVscode({
         outputLines: [],
         messages: [],
         listeners: {},
+        quickPicks: [],
+        quickPickChoice: 0,
     };
 
     class FakeCollection {
@@ -121,6 +123,13 @@ export function makeFakeVscode({
             showWarningMessage: (m, ...items) => {
                 record.messages.push({ kind: "warn", message: String(m), items });
                 return Promise.resolve(items.length ? items[0] : undefined);
+            },
+            showQuickPick: (items, options) => {
+                record.quickPicks.push({ items, options });
+                const choice = record.quickPickChoice === undefined ? 0 : record.quickPickChoice;
+                if (choice === null) return Promise.resolve(undefined);
+                const list = Array.isArray(items) ? items : [];
+                return Promise.resolve(list[choice]);
             },
             activeTextEditor: undefined,
         },

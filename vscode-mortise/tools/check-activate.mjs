@@ -55,6 +55,33 @@ let before = problems.length;
         if (!warned) fail(`非 LSP 模式执行 restartLsp 应给出「未启用」提示（got ${JSON.stringify(fake.record.messages).slice(0, 200)}）`);
         if (problems.length === before) notes.push("restartLsp 在非 LSP 模式 OK（提示未启用，不抛异常）");
     }
+    /* 状态栏菜单：默认模式 4 项（无「重启语言服务器」），选中项会被 executeCommand 执行 */
+    {
+        const before = problems.length;
+        fake.record.quickPicks.length = 0;
+        const executedBefore = (fake.record.executed ?? []).length;
+        fake.record.quickPickChoice = 0;
+        await fake.record.commands.get("mortise.statusMenu")();
+        await sleep(80);
+        const pick = fake.record.quickPicks[0];
+        if (!pick) fail("状态栏菜单未调用 showQuickPick");
+        else {
+            const commands = (pick.items ?? []).map((i) => i.command);
+            for (const id of ["mortise.showOutput", "mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig"])
+                if (!commands.includes(id)) fail(`状态栏菜单缺 ${id}（got ${commands.join(",")}）`);
+            if (commands.includes("mortise.restartLsp")) fail("非 LSP 模式的状态栏菜单不应含「重启语言服务器」");
+            const executed = (fake.record.executed ?? []).slice(executedBefore).map((e) => e.id);
+            if (!executed.includes("mortise.showOutput")) fail(`状态栏菜单未执行选中项（executed=${executed.join(",") || "无"}）`);
+        }
+        /* 取消选择（undefined）时不应执行任何命令 */
+        const executedBefore2 = (fake.record.executed ?? []).length;
+        fake.record.quickPickChoice = null;
+        await fake.record.commands.get("mortise.statusMenu")();
+        await sleep(80);
+        if ((fake.record.executed ?? []).length !== executedBefore2) fail("取消状态栏菜单后不应执行命令");
+        fake.record.quickPickChoice = 0;
+        if (problems.length === before) notes.push("状态栏菜单 OK（默认 4 项 / 选中项被执行 / 取消不执行）");
+    }
     if (!fake.record.collections.length) fail("默认模式未创建诊断集合");
     if (!fake.record.statusBars[0]?.shown) fail("默认模式状态栏未 show");
     if (problems.length === before) {
@@ -134,8 +161,18 @@ before = problems.length;
         if (fake.record.providers.length <= providersBefore) fail(`restartLsp 后应重新注册 provider（before ${providersBefore}, after ${fake.record.providers.length}）`);
         if (problems.length === before) notes.push("restartLsp 在多根 LSP 模式 OK（无需重载窗口，dispose 后重建 2 个客户端并重注册 provider）");
     }
-    for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig"])
+    for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig", "mortise.statusMenu"])
         if (!fake.record.commands.has(id)) fail(`LSP 模式未注册命令：${id}`);
+    {
+        fake.record.quickPicks.length = 0;
+        fake.record.quickPickChoice = 3;
+        await fake.record.commands.get("mortise.statusMenu")();
+        await sleep(80);
+        const commands = (fake.record.quickPicks[0]?.items ?? []).map((i) => i.command);
+        if (!commands.includes("mortise.restartLsp")) fail(`LSP 模式状态栏菜单应含「重启语言服务器」（got ${commands.join(",")}）`);
+        if (commands.length !== 5) fail(`LSP 模式状态栏菜单应为 5 项（got ${commands.length}）`);
+        fake.record.quickPickChoice = 0;
+    }
     if (!fake.record.collections.length) fail("LSP 模式未创建诊断集合");
     try { ext.deactivate(); } catch (err) { fail(`LSP 模式 deactivate 抛异常：${err?.stack ?? err}`); }
     for (const sub of context.subscriptions) { try { sub?.dispose?.(); } catch { /* ignore */ } }

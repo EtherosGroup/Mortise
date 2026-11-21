@@ -71,6 +71,10 @@
       {
         "command": "mortise.restartLsp",
         "title": "Mortise: 重启语言服务器"
+      },
+      {
+        "command": "mortise.statusMenu",
+        "title": "Mortise: 状态栏菜单"
       }
     ],
     "configuration": {

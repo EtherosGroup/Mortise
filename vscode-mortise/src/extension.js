@@ -57,6 +57,7 @@ const COMMANDS = [
     "mortise.showOutput",
     "mortise.checkWorkspace",
     "mortise.restartLsp",
+    "mortise.statusMenu",
 ];
 
 /* 工作区检查（命令/默认模式）一次最多检查的文件数 */
@@ -772,14 +773,34 @@ function activate(context) {
 
     /* 状态栏：显示 Mortise 是否可用（能找到 mortisec）：点击打开输出通道 */
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
-    status.command = "mortise.showOutput";
+    status.command = "mortise.statusMenu";
     function updateStatusBar() {
         const found = locate();
         status.text = found ? "Mortise" : "Mortise ⚠";
         status.tooltip = found
-            ? `Mortise 语言支持\n编译器：${found.path}\n点击打开输出通道`
-            : "Mortise：未找到 mortisec\n设置 mortise.compiler.path 或把 mortisec 放进 PATH\n点击打开输出通道";
+            ? `Mortise 语言支持\n编译器：${found.path}\n点击打开菜单`
+            : "Mortise：未找到 mortisec\n设置 mortise.compiler.path 或把 mortisec 放进 PATH\n点击打开菜单";
         status.show();
+    }
+
+    /* 状态栏菜单：把高频动作收在一处（不必记命令面板里的名字） */
+    const STATUS_MENU = [
+        { label: "$(output) 打开输出通道", command: "mortise.showOutput" },
+        { label: "$(check) 检查当前文件", command: "mortise.checkFile" },
+        { label: "$(list-unordered) 检查整个工作区", command: "mortise.checkWorkspace" },
+        { label: "$(sync) 重启语言服务器", command: "mortise.restartLsp", whenLsp: true },
+        { label: "$(clippy) 复制 MCP 客户端配置", command: "mortise.copyMcpConfig" },
+    ];
+    async function statusMenuCommand() {
+        const items = STATUS_MENU
+            .filter((item) => !item.whenLsp || lspEnabled)
+            .map((item) => ({ label: item.label, description: item.command, command: item.command }));
+        const picked = await vscode.window.showQuickPick(items, {
+            title: "Mortise",
+            placeHolder: locate() ? "选择要执行的操作" : "未找到 mortisec（可先设置 mortise.compiler.path）",
+        });
+        if (!picked?.command) return;
+        await vscode.commands.executeCommand(picked.command);
     }
     updateStatusBar();
 
@@ -792,6 +813,7 @@ function activate(context) {
         vscode.commands.registerCommand("mortise.copyMcpConfig", copyMcpConfigCommand),
         vscode.commands.registerCommand("mortise.checkWorkspace", checkWorkspaceCommand),
         vscode.commands.registerCommand("mortise.restartLsp", async () => { await restartLsp(); }),
+        vscode.commands.registerCommand("mortise.statusMenu", statusMenuCommand),
     );
 
     /* ---- LSP 客户端（mortise.lsp.enabled，实验性：切换后需重载窗口） ----
