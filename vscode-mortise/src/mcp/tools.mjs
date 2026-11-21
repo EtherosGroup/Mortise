@@ -174,7 +174,7 @@ export function createHandlers(ctx) {
         return out;
     };
 
-    return {
+    const result = {
         "mortise_version": async () => {
             const r = await runCompiler(compilerOf(), ["version"]);
             return {
@@ -204,7 +204,7 @@ export function createHandlers(ctx) {
                         mustExist: true, ext: [".mortise", ".mor"], what: "path",
                     });
                 }
-                const r = await runCompiler(compilerOf(), ["--diagnostics-json", file, ...flags], { cwd: root });
+                const r = await runCompiler(compilerOf(), ["--diagnostics-json", file, ...flags], { cwd: root, signal: ctx.signal });
                 let parsed = null;
                 try { parsed = JSON.parse(String(r.stdout ?? "").trim() || "null"); } catch { parsed = null; }
                 const diagnostics = Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : [];
@@ -235,7 +235,7 @@ export function createHandlers(ctx) {
             const heap = optionalInt(args, "heapSize", 0, { min: 65536, max: 1073741824 });
             const flags = [...commonFlags(args), ...stdlibArgs(args)];
             if (heap > 0) flags.push("--heap-size", String(heap));
-            const r = await runCompiler(compilerOf(), ["--elf", entry, "-o", out, ...flags], { cwd: root });
+            const r = await runCompiler(compilerOf(), ["--elf", entry, "-o", out, ...flags], { cwd: root, signal: ctx.signal });
             let sizeBytes = -1;
             try { sizeBytes = statSync(out).size; } catch { /* ignore */ }
             return {
@@ -266,7 +266,7 @@ export function createHandlers(ctx) {
             const dir = makeTempDir("mortise-mcp-run-");
             const elf = join(dir, "prog.elf");
             try {
-                const build = await runCompiler(compilerOf(), ["--elf", entry, "-o", elf, ...flags], { cwd: root });
+                const build = await runCompiler(compilerOf(), ["--elf", entry, "-o", elf, ...flags], { cwd: root, signal: ctx.signal });
                 if (build.code !== 0) {
                     return {
                         ok: false,
@@ -277,7 +277,7 @@ export function createHandlers(ctx) {
                         durationMs: build.durationMs,
                     };
                 }
-                const run = await runProgram(elf, progArgs ?? [], { cwd: root, timeoutMs, input: stdin });
+                const run = await runProgram(elf, progArgs ?? [], { cwd: root, timeoutMs, input: stdin, signal: ctx.signal });
                 const out = clip(run.stdout, 256 * 1024);
                 const err = clip(run.stderr, 64 * 1024);
                 return {
@@ -316,7 +316,7 @@ export function createHandlers(ctx) {
             const file = pathInsideAny(roots, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
             });
-            const r = await runCompiler(compilerOf(), ["--symbols-json", file], { cwd: root });
+            const r = await runCompiler(compilerOf(), ["--symbols-json", file], { cwd: root, signal: ctx.signal });
             if (r.code !== 0 && !String(r.stdout ?? "").trim())
                 throw new ToolError(`--symbols-json 失败：${clip(r.stderr, 4096).text || "(无输出)"}`);
             return parseJsonOutput(r.stdout, "--symbols-json");
@@ -326,7 +326,7 @@ export function createHandlers(ctx) {
             const file = pathInsideAny(roots, requireString(args, "path"), {
                 mustExist: true, ext: [".mortise", ".mor"], what: "path",
             });
-            const r = await runCompiler(compilerOf(), ["--deps-json", file, ...stdlibArgs(args)], { cwd: root });
+            const r = await runCompiler(compilerOf(), ["--deps-json", file, ...stdlibArgs(args)], { cwd: root, signal: ctx.signal });
             if (r.code !== 0 && !String(r.stdout ?? "").trim())
                 throw new ToolError(`--deps-json 失败：${clip(r.stderr, 4096).text || "(无输出)"}`);
             return parseJsonOutput(r.stdout, "--deps-json");
@@ -434,6 +434,9 @@ export function createHandlers(ctx) {
             return parseJsonOutput(r.stdout, "--tokens-json");
         },
     };
+    /* 挂上 ctx：server 在每个请求前把 AbortSignal 写进 ctx.signal（取消支持） */
+    result.ctx = ctx;
+    return result;
 }
 
 /* MCP tools/list 用的清单（描述面向 AI 客户端；schema 只用 object/properties/required/items 等） */

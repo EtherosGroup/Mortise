@@ -56,6 +56,7 @@ function startServer(roots = [repoRoot]) {
     const pending = new Map();
     const messages = [];
     let nextId = 1;
+    let lastId = 0;
     let closed = false;
 
     const onLine = (line) => {
@@ -84,6 +85,7 @@ function startServer(roots = [repoRoot]) {
 
     const request = (method, params, timeoutMs = 30000) => new Promise((res, rej) => {
         const id = nextId++;
+        lastId = id;
         const timer = setTimeout(() => {
             pending.delete(id);
             rej(new Error(`请求超时：${method}`));
@@ -110,7 +112,7 @@ function startServer(roots = [repoRoot]) {
             setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } res(-1); }, 5000);
         });
     };
-    return { request, notify, raw, waitMessage, close, stderr: () => stderr, messages };
+    return { request, notify, raw, waitMessage, close, stderr: () => stderr, messages, lastId: () => lastId };
 }
 
 /* 工具返回：content[0].text 是 JSON（结构化工具）或纯文本；返回 {isError, text, json} */
@@ -610,10 +612,39 @@ try {
     }
     sectionDone(before, "MCP 日志 OK（setLevel 生效 / notifications/message / 未知级别 -32602）");
 
+    /* 10b 请求取消：长任务执行中发 notifications/cancelled → 请求以 -32800 收尾且很快返回 */
+    before = problems.length;
+    {
+        const startedAt = Date.now();
+        const slow = client.request("tools/call", {
+            name: "mortise_run",
+            arguments: { entry: spinFile, timeoutMs: 30000 },
+        });
+        /* 等任务真的跑起来（≥300ms）再取消 */
+        await sleep(500);
+        client.notify("notifications/cancelled", { requestId: client.lastId(), reason: "测试取消" });
+        let cancelledErr = null;
+        try {
+            const r = await slow;
+            cancelledErr = { code: "resolved", message: JSON.stringify(r).slice(0, 120) };
+        } catch (err) {
+            cancelledErr = err;
+        }
+        const elapsed = Date.now() - startedAt;
+        if (cancelledErr?.code !== -32800) fail(`取消后应以 -32800 收尾，实得 ${cancelledErr?.code ?? "成功"}（${cancelledErr?.message ?? ""}）`);
+        if (elapsed > 10000) fail(`取消应尽快返回（实耗 ${elapsed} ms）`);
+        if (!client.messages.some((m) => m.method === "notifications/message" && /取消/.test(String(m.params?.data))))
+            fail("取消后应有日志通知（notifications/message）");
+        /* 取消后服务器仍可用 */
+        await client.request("ping");
+    }
+    sectionDone(before, "请求取消 OK（notifications/cancelled → -32800 / 快速返回 / 之后仍可用）");
+
     /* 10 退出 */
     before = problems.length;
     const code = await client.close();
     if (code !== 0) fail(`stdin 关闭后退出码 ${code}（期望 0）`);
+
     sectionDone(before, "退出 OK（stdin EOF → exit 0）");
 } catch (err) {
     fail(`异常：${err instanceof RpcError ? `[${err.code}] ${err.message}` : (err?.stack ?? err)}`);

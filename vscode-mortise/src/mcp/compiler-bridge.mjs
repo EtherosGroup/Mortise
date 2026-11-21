@@ -105,7 +105,7 @@ export function pathInsideAny(roots, p, opts = {}) {
 }
 
 /* 运行 mortisec（execFile，不经过 shell）；返回 {code,stdout,stderr,signal,timedOut,durationMs} */
-export function runCompiler(compilerPath, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, input = null } = {}) {
+export function runCompiler(compilerPath, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, input = null, signal = null } = {}) {
     const started = Date.now();
     const tmo = Math.min(MAX_TIMEOUT_MS, Math.max(100, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
     return new Promise((resolvePromise) => {
@@ -131,11 +131,23 @@ export function runCompiler(compilerPath, args, { cwd, timeoutMs = DEFAULT_TIMEO
             child.stdin.on("error", () => { /* 程序可能不读 stdin 就退出：EPIPE 不影响结果 */ });
             child.stdin.end(String(input));
         }
+        attachAbort(child, signal);
     });
 }
 
+/* 把 AbortSignal 接到子进程：触发时 SIGKILL（清理回调里会补齐 cancelled 标记） */
+function attachAbort(child, signal, onAbort) {
+    if (!signal) return;
+    if (signal.aborted) { try { child.kill("SIGKILL"); } catch { /* ignore */ } ; if (onAbort) onAbort(); return; }
+    const abort = () => {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        if (onAbort) onAbort();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+}
+
 /* 运行编译出来的 ELF（run 工具用）：stdin 由调用方给内容，超时 SIGKILL */
-export function runProgram(elfPath, args, { cwd, timeoutMs = 5000, input = "" } = {}) {
+export function runProgram(elfPath, args, { cwd, timeoutMs = 5000, input = "", signal = null } = {}) {
     const started = Date.now();
     const tmo = Math.min(MAX_TIMEOUT_MS, Math.max(100, Number(timeoutMs) || 5000));
     return new Promise((resolvePromise) => {
@@ -163,6 +175,7 @@ export function runProgram(elfPath, args, { cwd, timeoutMs = 5000, input = "" } 
             child.stdin.on("error", () => { /* ignore */ });
             child.stdin.end(String(input ?? ""));
         }
+        attachAbort(child, signal);
     });
 }
 

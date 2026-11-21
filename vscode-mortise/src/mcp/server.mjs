@@ -227,6 +227,11 @@ function main() {
 
     let clientProtocol = "";
 
+    /* ---------- 请求取消----------
+     * 客户端发 `notifications/cancelled {requestId}` 时，abort 对应请求的 AbortController：
+     * 工具里跑的编译器/程序子进程收到 SIGKILL，随后请求以 -32800（RequestCancelled）收尾 */
+    const inFlight = new Map();   /* id → AbortController */
+
     /* ---------- 资源订阅----------
      * `resources/subscribe` 登记 URI，之后后台每 `MORTISE_MCP_WATCH_MS`（默认 1000ms，>=200）
      * 检查一次文件指纹（mtime + size）；变化时推 `notifications/resources/updated`
@@ -302,7 +307,7 @@ function main() {
         return SUPPORTED_PROTOCOLS.includes(v) ? v : DEFAULT_PROTOCOL;
     };
 
-    const handleRequest = async (id, method, params) => {
+    const handleRequest = async (id, method, params, signal = null) => {
         switch (method) {
             case "initialize": {
                 clientProtocol = params?.protocolVersion ?? "";
@@ -329,8 +334,15 @@ function main() {
                 const args = params?.arguments ?? {};
                 if (args !== null && typeof args !== "object") return sendError(id, -32602, "arguments 必须是对象");
                 const startedAt = Date.now();
+                handlers.ctx.signal = signal;
                 try {
                     const result = await handler(args);
+                    /* 取消发生在工具内部被 SIGKILL 收尾、但工具没抛错的情况也要如实回报 */
+                    if (signal?.aborted) {
+                        logMessage("notice", `tools/call ${name} 已被客户端取消（${Date.now() - startedAt} ms）`, "mortise-mcp");
+                        sendError(id, -32800, "请求已取消");
+                        return;
+                    }
                     logMessage("debug", `tools/call ${name} 完成（${Date.now() - startedAt} ms）`, "mortise-mcp");
                     const isObject = result !== null && typeof result === "object" && !Array.isArray(result);
                     const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
@@ -339,6 +351,11 @@ function main() {
                     if (isObject) payload.structuredContent = result;
                     return sendResult(id, payload);
                 } catch (err) {
+                    if (signal?.aborted) {
+                        logMessage("notice", `tools/call ${name} 已被客户端取消`, "mortise-mcp");
+                        sendError(id, -32800, "请求已取消");
+                        return;
+                    }
                     logMessage("warning", `tools/call ${name} 失败（${Date.now() - startedAt} ms）：${err?.message ?? err}`, "mortise-mcp");
                     const msg = err instanceof ToolError ? err.message : `工具执行失败：${err?.message ?? err}`;
                     log(`tool ${name} failed:`, msg);
@@ -439,7 +456,17 @@ function main() {
 
     const handleNotification = (method, params) => {
         if (method === "notifications/initialized") { log(`客户端已初始化（${clientProtocol || "未声明版本"}）`); return; }
-        if (method === "notifications/cancelled") return;
+        if (method === "notifications/cancelled") {
+            const rid = params?.requestId;
+            const controller = inFlight.get(rid);
+            if (controller) {
+                controller.abort();
+                logMessage("notice", `已取消请求 ${rid}`);
+            } else {
+                logMessage("debug", `忽略取消：请求 ${rid} 不在执行中`);
+            }
+            return;
+        }
         if (method === "exit") { stopWatcher(); process.exit(0); }
         log(`忽略通知：${method}`, JSON.stringify(params ?? {}).slice(0, 200));
     };
@@ -457,10 +484,18 @@ function main() {
         if (msg.jsonrpc !== "2.0") return sendError(msg.id ?? null, -32600, "缺少 jsonrpc: 2.0");
         if (typeof msg.method === "string") {
             if (msg.id === undefined || msg.id === null) { handleNotification(msg.method, msg.params); return; }
-            Promise.resolve(handleRequest(msg.id, msg.method, msg.params)).catch((err) => {
-                log("请求处理异常:", err?.stack ?? err);
-                sendError(msg.id, -32603, `内部错误：${err?.message ?? err}`);
-            });
+            const controller = new AbortController();
+            inFlight.set(msg.id, controller);
+            Promise.resolve(handleRequest(msg.id, msg.method, msg.params, controller.signal))
+                .catch((err) => {
+                    if (controller.signal.aborted) {
+                        sendError(msg.id, -32800, "请求已取消");
+                        return;
+                    }
+                    log("请求处理异常:", err?.stack ?? err);
+                    sendError(msg.id, -32603, `内部错误：${err?.message ?? err}`);
+                })
+                .finally(() => { inFlight.delete(msg.id); });
             return;
         }
         /* 客户端不该给服务器回响应（本服务器不发起请求），忽略之 */
