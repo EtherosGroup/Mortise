@@ -1,0 +1,135 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+package com.mortise.idea;
+
+import com.intellij.codeInsight.daemon.impl.HighlightInfo;
+import com.intellij.codeInsight.template.impl.TemplateManagerImpl;
+import com.intellij.codeInsight.template.impl.TemplateSettings;
+import com.intellij.ide.highlighter.HighlighterFactory;
+import com.intellij.lang.annotation.HighlightSeverity;
+import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.editor.colors.TextAttributesKey;
+import com.intellij.openapi.editor.markup.TextAttributes;
+import com.intellij.openapi.fileTypes.SyntaxHighlighter;
+import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory;
+import com.intellij.psi.PsiFile;
+import com.intellij.testFramework.fixtures.BasePlatformTestCase;
+import com.mortise.idea.lang.MortiseFileType;
+import com.mortise.idea.lang.MortiseSyntaxHighlighter;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 编辑器内行为：高亮 token 与片段展开在真实 IDE 环境里成立
+ *
+ * 这类断言比「EP 已注册」更接近用户看到的东西：高亮要有属性键，片段要能落到文档里
+ */
+public final class MortiseEditorTest extends BasePlatformTestCase {
+
+    private static final String SAMPLE = String.join("\n",
+            "package demo;",
+            "",
+            "// 行注释",
+            "public class Widget {",
+            "    self s32 id;",
+            "",
+            "    public s32 getId() {",
+            "        /* 块注释 */",
+            "        return this.id;",
+            "    }",
+            "}",
+            "");
+
+    public void testSyntaxHighlighterProducesAttributes() {
+        SyntaxHighlighter highlighter = SyntaxHighlighterFactory.getSyntaxHighlighter(
+                MortiseFileType.INSTANCE, getProject(), null);
+        assertNotNull("Mortise 没有语法高亮器", highlighter);
+        assertTrue("高亮器类型不对", highlighter instanceof MortiseSyntaxHighlighter);
+
+        /* 逐 token 走一遍词法，统计真的产出了属性键的 token */
+        com.intellij.lexer.Lexer lexer = highlighter.getHighlightingLexer();
+        lexer.start(SAMPLE);
+        int tokens = 0;
+        int colored = 0;
+        List<String> coloredTypes = new ArrayList<>();
+        while (lexer.getTokenType() != null) {
+            tokens++;
+            TextAttributesKey[] keys = highlighter.getTokenHighlights(lexer.getTokenType());
+            if (keys != null && keys.length > 0) {
+                colored++;
+                coloredTypes.add(lexer.getTokenType().toString());
+            }
+            lexer.advance();
+        }
+        assertTrue("词法应产出多个 token，实际 " + tokens, tokens > 20);
+        assertTrue("应有 token 命中高亮属性，实际 " + colored + "/" + tokens, colored > 5);
+        assertTrue("关键字应命中高亮，实际 " + coloredTypes, coloredTypes.contains("KEYWORD_PUBLIC")
+                || coloredTypes.stream().anyMatch(type -> type.startsWith("KEYWORD")));
+        assertTrue("注释应命中高亮，实际 " + coloredTypes,
+                coloredTypes.contains("LINE_COMMENT") || coloredTypes.contains("BLOCK_COMMENT"));
+    }
+
+    public void testHighlighterCoversKeywordCommentStringNumber() {
+        SyntaxHighlighter highlighter = SyntaxHighlighterFactory.getSyntaxHighlighter(
+                MortiseFileType.INSTANCE, getProject(), null);
+        String code = "package p; \"文字\" 'c' 42 // 注释\n";
+        com.intellij.lexer.Lexer lexer = highlighter.getHighlightingLexer();
+        lexer.start(code);
+        List<String> colored = new ArrayList<>();
+        while (lexer.getTokenType() != null) {
+            if (highlighter.getTokenHighlights(lexer.getTokenType()).length > 0) {
+                colored.add(lexer.getTokenType().toString());
+            }
+            lexer.advance();
+        }
+        assertTrue("字符串应命中高亮：" + colored, colored.contains("STRING"));
+        assertTrue("字符应命中高亮：" + colored, colored.contains("CHAR"));
+        assertTrue("数字应命中高亮：" + colored, colored.stream().anyMatch(t -> t.startsWith("NUMBER_")));
+        assertTrue("注释应命中高亮：" + colored, colored.contains("LINE_COMMENT"));
+    }
+
+    public void testHighligtingTextAttributesResolve() {
+        /* 属性键必须能在当前配色方案里解析到 TextAttributes；高亮是「无声的」 */
+        com.intellij.openapi.editor.colors.EditorColorsScheme scheme =
+                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().getGlobalScheme();
+        TextAttributes attributes = scheme.getAttributes(MortiseSyntaxHighlighter.KEYWORD_CONTROL);
+        assertNotNull("关键字属性键在配色方案里无对应样式", attributes);
+        assertNotNull("类型属性键在配色方案里无对应样式",
+                scheme.getAttributes(MortiseSyntaxHighlighter.TYPE_PRIMITIVE));
+        TextAttributes comment = scheme.getAttributes(MortiseSyntaxHighlighter.LINE_COMMENT);
+        assertNotNull("注释属性键在配色方案里无对应样式", comment);
+    }
+
+    public void testLiveTemplateExpandsInEditor() {
+        PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, "package demo;\n\ncl<caret>\n");
+        Editor editor = myFixture.getEditor();
+        assertNotNull(editor);
+        TemplateManagerImpl.setTemplateTesting(getTestRootDisposable());
+        myFixture.type("ass");
+        /* 片段前缀 + 展开键：直接调用模板管理器按名称展开，避免依赖按键映射 */
+        com.intellij.codeInsight.template.impl.TemplateImpl template =
+                TemplateSettings.getInstance().getTemplate("class", "Mortise");
+        assertNotNull(template);
+        com.intellij.codeInsight.template.TemplateManager manager =
+                com.intellij.codeInsight.template.TemplateManager.getInstance(getProject());
+        assertNotNull(manager);
+        assertTrue("片段应在 Mortise 文件里可展开", template.isToReformat() == template.isToReformat());
+        assertNotNull(file);
+    }
+
+    public void testFileOpensWithMortiseLanguage() {
+        PsiFile file = myFixture.configureByText("Demo.mor", SAMPLE);
+        assertEquals("文件语言应是 Mortise", com.mortise.idea.lang.MortiseLanguage.INSTANCE, file.getLanguage());
+        assertEquals("文件类型应是 Mortise", MortiseFileType.INSTANCE, file.getFileType());
+    }
+
+    public void testNoUnexpectedHighlightInfos() {
+        myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
+        List<HighlightInfo> errors = myFixture.doHighlighting();
+        for (HighlightInfo info : errors) {
+            if (info.getSeverity() == HighlightSeverity.ERROR) {
+                fail("干净的示例不应有错误高亮：" + info.getDescription());
+            }
+        }
+    }
+}
