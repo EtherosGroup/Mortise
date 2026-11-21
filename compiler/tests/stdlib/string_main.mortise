@@ -16,11 +16,12 @@ s32 main(char** args) {
     if (s.at(9) != '\0') return 4;          /* 越界取 '\0' */
     if (s.empty()) return 5;
 
-    /* transform char[]：char[] t = s; */
+    /* transform char[]：char[] t = s; —— 起缓冲不含终止符，
+     * 视图长度 == length()，于是 println(s) 不会多打一个不可见 '\0' */
     char[] t = s;
     if (t[0] != 'h') return 6;
     if (t[4] != 'o') return 7;
-    if (t[5] != '\0') return 8;             /* 尾部终止符 */
+    if (s.length() != 5) return 8;
 
     /* 拼接、比较、前缀 */
     String a = new String("ab");

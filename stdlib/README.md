@@ -59,7 +59,7 @@ import mortise.lang.std::String;
 
 s32 main(char** args) {
     String s = "hello";          /* from char[] */
-    char[] chars = s;            /* transform char[] */
+    char[] chars = s;            /* transform char[]：长度 == s.length()，无终止符 */
     String t = s.concat(s);
     if (t.length() != 10) return 1;
     return 0;

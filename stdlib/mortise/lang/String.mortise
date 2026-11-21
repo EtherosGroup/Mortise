@@ -5,6 +5,10 @@
  * 这里改用拥有类型数组，由编译器在对象析构时自动释放，语义等价且不会漏 free）
  *
  * 与 char[] 的互转按规范 7.11：`from char[]` 构造、`transform char[]` 取值
+ *
+ * 缓冲**不带** C 风格终止符：长度就是字符数，于是 `char[] t = s;` 得到的是
+ * 恰好 `s.length()` 个字符的视图 —— `println(s)` / `print(s)` 不会多打一个不可见 `'\0'`
+ * 构造时仍兼容「带 `'\0'` 的 char[]」（如 `io.readLine` 的返回值）：计数遇到 `'\0'` 即停
  */
 
 package mortise.lang;
@@ -12,7 +16,7 @@ package mortise.lang;
 library namespace std;
 
 public final class String {
-    self char[] buf;      /* 自己的缓冲，尾部留一个 0（C 风格终止符） */
+    self char[] buf;      /* 自己的缓冲；长度 == len，**不含**终止符 */
     self s32 len;         /* 字符数（不含终止符） */
 
     /* 有效字符数：遇到 '\0' 停（数组里可能带 C 风格终止符，正常是末元素） */
@@ -28,14 +32,13 @@ public final class String {
     public String(char[] value) {
         s32 n = this.countChars(value);
         this.len = n;
-        this.buf = new char[n + 1];
+        this.buf = new char[n];
         s32 i = 0;
         foreach (char c in value) {
             if (i >= n) { break; }
             this.buf[i] = c;
             i = i + 1;
         }
-        this.buf[n] = '\0';
     }
 
     /* 规范 7.11：char[] → String，用于 `String s = "text";` */
@@ -43,7 +46,8 @@ public final class String {
         return new String(value);
     }
 
-    /* 规范 7.11：String → char[]，用于 `char[] t = s;`（返回内部缓冲的借用视图） */
+    /* 规范 7.11：String → char[]，用于 `char[] t = s;`（返回内部缓冲的借用视图，
+     * 长度 == length()，不含终止符 —— 可直接 println/print） */
     transform char[] {
         return this.buf;
     }
@@ -85,7 +89,7 @@ public final class String {
 
     public String concat(final String& other) {
         s32 n = this.len + other.len;
-        char[] merged = new char[n + 1];
+        char[] merged = new char[n];
         s32 i = 0;
         while (i < this.len) {
             merged[i] = this.buf[i];
@@ -96,7 +100,6 @@ public final class String {
             merged[this.len + j] = other.buf[j];
             j = j + 1;
         }
-        merged[n] = '\0';
         return new String(merged);
     }
 
