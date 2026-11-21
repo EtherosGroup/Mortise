@@ -104,6 +104,51 @@ before = problems.length;
 }
 if (problems.length === before) notes.push("提示与参数检查 OK（未命中给出设置项与已尝试位置、hasStdlibArg 两种写法）");
 
+/* ---------- 3b 真实安装布局：向上查找 & PATH 兜底 ---------- */
+before = problems.length;
+{
+    /* 造两种常见布局：A `/opt/<x>/bin/mortisec`（向上 2 级）；B `<root>/build/mortisec`（向上 1 级） */
+    const base = mkdtempSync(join(tmpdir(), "mortise-layout-"));
+    const mk = (binDir, stdDir) => {
+        mkdirSync(binDir, { recursive: true });
+        mkdirSync(stdDir, { recursive: true });
+        writeFileSync(join(stdDir, "io.mortise"), "package mortise.lang.io;\n", "utf8");
+        const bin = join(binDir, "mortisec");
+        writeFileSync(bin, "#!/bin/sh\n", "utf8");
+        return bin;
+    };
+    try {
+        const layoutA = join(base, "optlang", "mortise");
+        const binA = mk(join(layoutA, "bin"), join(layoutA, "stdlib", "mortise", "lang"));
+        const layoutB = join(base, "b");
+        const binB = mk(join(layoutB, "build"), join(layoutB, "stdlib", "mortise", "lang"));
+
+        const ra = stdlib.detectStdlib({ compilerPath: binA, env: "", workspaceRoots: [] });
+        if (ra.dir !== join(layoutA, "stdlib", "mortise", "lang"))
+            fail(`/opt 式布局未命中（实得 ${ra.dir}，source=${ra.source}）`);
+        if (!/向上查找/.test(ra.source)) fail(`/opt 式布局的 source 应说明是向上查找（实得 ${ra.source}）`);
+
+        const rb = stdlib.detectStdlib({ compilerPath: binB, env: "", workspaceRoots: [] });
+        if (rb.dir !== join(layoutB, "stdlib", "mortise", "lang"))
+            fail(`build 式布局未命中（实得 ${rb.dir}，source=${rb.source}）`);
+
+        /* PATH 兜底：把 A 的 bin 放进 PATH、编译器参数指向别处的不存在路径 → 应能从 PATH 找到 */
+        const oldPath = process.env.PATH;
+        process.env.PATH = `${join(layoutA, "bin")}${require("node:path").delimiter}${oldPath ?? ""}`;
+        try {
+            const rp = stdlib.detectStdlib({ compilerPath: "/tmp/definitely/not/here/mortisec", env: "", workspaceRoots: [] });
+            if (rp.dir !== join(layoutA, "stdlib", "mortise", "lang"))
+                fail(`PATH 兜底未命中（实得 ${rp.dir}，source=${rp.source}）`);
+            if (!/PATH/.test(rp.source)) fail(`PATH 兜底的 source 文案不对（实得 ${rp.source}）`);
+        } finally {
+            process.env.PATH = oldPath;
+        }
+    } finally {
+        rmSync(base, { recursive: true, force: true });
+    }
+}
+if (problems.length === before) notes.push("真实布局 OK（/opt 式与 build 式向上查找都能命中、PATH 兜底可用）");
+
 /* ---------- 4 配置转发：stdlib.path 变更要能到 LSP ---------- */
 before = problems.length;
 {

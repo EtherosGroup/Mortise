@@ -12,8 +12,11 @@
  *   2 `$MORTISE_STDLIB`
  *   3 每个工作区根下的 `stdlib/mortise/lang`
  *   4 编译器上两级：`<dir of mortisec>/../../stdlib/mortise/lang`（仓库布局 `compiler/build/mortisec`）
- *   5 扩展目录的上两级：`<extensionPath>/../stdlib/mortise/lang`（扩展在仓库内时即仓库根）
- *   6 扩展目录内的 `stdlib/mortise/lang`（将来若把标准库打进 VSIX）
+ *   5 **从编译器目录逐级向上**（最多 6 级）找 `stdlib/mortise/lang`——覆盖
+ *     `/opt/mortise/bin/mortisec`、`~/mortise/build/mortisec` 这类非标准布局
+ *   6 **PATH 里其它 mortisec** 的同级/上级 `stdlib`（用户装了多份或符号链接时）
+ *   7 扩展目录的上两级：`<extensionPath>/../stdlib/mortise/lang`（扩展在仓库内时即仓库根）
+ *   8 扩展目录内的 `stdlib/mortise/lang`（将来若把标准库打进 VSIX）
  *
  * 返回 `{ dir, source }`；`dir` 为 null 时 `source` 说明已经试过哪些位置，便于在输出通道提示
  */
@@ -85,6 +88,36 @@ function detectStdlib(opts = {}) {
         attempts.push(["编译器路径上两级", () => {
             const dir = joinSuffix(path.resolve(path.dirname(compilerPath), "..", ".."));
             return isStdlibDir(dir) ? dir : null;
+        }]);
+    }
+    if (compilerPath) {
+        /* 从编译器目录逐级向上（覆盖非标准布局，如 /opt/mortise/bin、~/x/build） */
+        attempts.push(["编译器目录向上查找", () => {
+            let dir = path.resolve(path.dirname(compilerPath));
+            for (let i = 0; i < 6; i++) {
+                const candidate = joinSuffix(dir);
+                if (isStdlibDir(candidate)) return candidate;
+                const parent = path.dirname(dir);
+                if (parent === dir) break;
+                dir = parent;
+            }
+            return null;
+        }]);
+        /* PATH 里其它 mortisec：同级与上两级的 stdlib（多份安装 / 符号链接场景） */
+        attempts.push(["PATH 中 mortisec 旁", () => {
+            const dirs = String(process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+            for (const d of dirs) {
+                for (const bin of ["mortisec", "mortise"]) {
+                    const candidateBin = path.join(d, bin);
+                    let realBin = candidateBin;
+                    try { realBin = fs.realpathSync(candidateBin); } catch { continue; }
+                    for (const base of [path.dirname(realBin), path.dirname(path.dirname(realBin))]) {
+                        const candidate = joinSuffix(base);
+                        if (isStdlibDir(candidate)) return candidate;
+                    }
+                }
+            }
+            return null;
         }]);
     }
     if (extensionPath) {
