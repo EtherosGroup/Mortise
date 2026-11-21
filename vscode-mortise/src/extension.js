@@ -131,9 +131,36 @@ function activate(context) {
     let lspClient = null;
     /* 工作区检查结果落在独立集合里（只读性质：每次命令运行整体替换，不参与实时诊断） */
     let workspaceCollection = null;
+    /* 上次工作区检查覆盖的文件（含没有诊断的）：保存后据此决定是否增量刷新该文件，
+     * 这样「修好 → 条目消失」之后「再次弄坏 → 条目重新出现」也能覆盖 */
+    const workspaceCheckedUris = new Set();
+    /* 工作区集合的**单项增量更新**（保存/关闭/重命名时用）：只替换该 URI 的条目，
+     * 不动其它文件的诊断——避免每次保存都整体重算/清空问题面板 */
+    function updateWorkspaceDiagnosticFor(uri, flatDiagnostics) {
+        if (!workspaceCollection) return;
+        const textUri = typeof uri === "string" ? vscode.Uri.parse(uri) : uri;
+        /* 语义与 workspacediag.upsertEntry 一致：空诊断 → 删除该 URI 条目 */
+        if (!Array.isArray(flatDiagnostics) || flatDiagnostics.length === 0) {
+            workspaceCollection.delete(textUri);
+            return;
+        }
+        const diags = flatDiagnostics.map((d) => {
+            const range = new vscode.Range(d.line, d.col, d.line, d.col + d.length);
+            const diag = new vscode.Diagnostic(range, d.message, d.severity);
+            diag.source = "mortise（工作区）";
+            if (d.code !== undefined) diag.code = d.code;
+            return diag;
+        });
+        workspaceCollection.set(textUri, diags);
+    }
+
     function publishWorkspaceDiagnostics(report) {
         if (!workspaceCollection) workspaceCollection = vscode.languages.createDiagnosticCollection("mortise-workspace");
         workspaceCollection.clear();
+        workspaceCheckedUris.clear();
+        for (const item of report?.items ?? []) {
+            if (typeof item?.uri === "string") workspaceCheckedUris.add(item.uri);
+        }
         const flat = workspacediag.reportToDiagnostics(report);
         for (const entry of flat.byUri) {
             const uri = vscode.Uri.parse(entry.uri);
@@ -341,6 +368,35 @@ function activate(context) {
         return entry.promise;
     }
 
+    /* 保存后只刷新「工作区集合」里已有该文件的条目：单文件 check → 扁平化 → 替换条目
+     * 集合里没有该 URI（用户没跑过工作区检查）时什么都不做，避免平白多跑编译器 */
+    async function refreshWorkspaceEntryFor(doc) {
+        if (!workspaceCollection || doc.languageId !== LANGUAGE) return;
+        if (!workspaceCheckedUris.has(doc.uri.toString())) return;   /* 上次工作区检查没覆盖它 */
+        const found = locate();
+        if (!found) return;
+        try {
+            const result = await compiler.runCompiler(found.path, doc.uri.fsPath, {
+                extraArgs: normalizeArgs(setting(COMPILER_ARGS, [])),
+            });
+            const flat = workspacediag.reportToDiagnostics({
+                items: [{
+                    uri: doc.uri.toString(),
+                    kind: "full",
+                    diagnostics: result.diagnostics.map((d) => ({
+                        range: { start: { line: d.line, character: d.col }, end: { line: d.line, character: d.col + (d.length ?? 1) } },
+                        severity: d.severity === "warning" ? 1 : 0,
+                        message: d.message,
+                        code: d.code,
+                    })),
+                }],
+            });
+            updateWorkspaceDiagnosticFor(doc.uri, flat.byUri[0]?.diagnostics ?? []);
+        } catch (err) {
+            output.appendLine(`[workspace] 增量刷新失败（${doc.fileName}）：${err?.message ?? err}`);
+        }
+    }
+
     /* 输入时运行：debounce；脏缓冲区在 runOnce 里写同目录临时快照检查 */
     function scheduleCompiler(doc, delay = DEBOUNCE_MS) {
         const key = keyOf(doc);
@@ -376,6 +432,7 @@ function activate(context) {
             clearTimer(keyOf(doc));
             refreshLint(doc);
             if (compilerEnabled()) void runCompilerFor(doc);
+            void refreshWorkspaceEntryFor(doc);
         }),
         vscode.workspace.onDidCloseTextDocument((doc) => {
             const key = keyOf(doc);
@@ -386,6 +443,8 @@ function activate(context) {
             state.lint.delete(key);
             state.compiled.delete(key);
             collection?.delete(doc.uri);
+            workspaceCollection?.delete(doc.uri);
+            workspaceCheckedUris.delete(doc.uri.toString());
         }),
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (!event.affectsConfiguration(CONFIG)) return;

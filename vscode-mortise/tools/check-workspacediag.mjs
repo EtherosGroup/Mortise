@@ -78,6 +78,24 @@ before = problems.length;
 }
 sectionDone(before, "summarize OK（常规 / truncated / 空报告）");
 
+before = problems.length;
+{
+    const a = { uri: "file:///a", diagnostics: [{ line: 0, col: 0, length: 1, severity: 0, message: "a", source: "mortise" }] };
+    const b = { uri: "file:///b", diagnostics: [{ line: 0, col: 0, length: 1, severity: 0, message: "b", source: "mortise" }] };
+    const base = [a, b];
+    const replaced = w.upsertEntry(base, "file:///a", [{ line: 2, col: 1, length: 3, severity: 1, message: "a2", source: "mortise" }]);
+    if (replaced.length !== 2) fail(`upsert 替换应保持 2 条，实得 ${replaced.length}`);
+    if (replaced[0].uri !== "file:///a" || replaced[0].diagnostics[0].message !== "a2") fail("upsert 未在原位置替换");
+    if (replaced[1].uri !== "file:///b") fail("upsert 替换影响到了其它条目");
+    if (base[0].diagnostics[0].message !== "a") fail("upsert 不应修改入参数组");
+    const removed = w.upsertEntry(base, "file:///a", []);
+    if (removed.length !== 1 || removed[0].uri !== "file:///b") fail("upsert 空诊断应删除该条目");
+    const added = w.upsertEntry(base, "file:///c", [{ line: 0, col: 0, length: 1, severity: 0, message: "c", source: "mortise" }]);
+    if (added.length !== 3 || added[2].uri !== "file:///c") fail("upsert 新 uri 应追加到末尾");
+    if (w.upsertEntry(null, "file:///x", []).length !== 0) fail("upsert 空列表应返回空数组");
+}
+sectionDone(before, "upsertEntry OK（原位置替换 / 空诊断删除 / 新增追加 / 不改入参）");
+
 const passed = problems.length === 0;
 console.log(`工作区诊断扁平化：${passed ? "PASS" : "FAIL"}`);
 for (const n of notes) console.log(`  · ${n}`);

@@ -50,6 +50,21 @@ function reportToDiagnostics(report) {
     return { byUri, fileCount: items.length, diagnosticCount, filesWithDiagnostics: byUri.length };
 }
 
+/* 单文件增量：在既有条目列表里替换/插入/删除某个 uri 的条目（返回新数组，不改入参）
+ * entries 形如 [{uri, diagnostics}]；diagnostics 为空 → 删除该 uri 条目 */
+function upsertEntry(entries, uri, diagnostics) {
+    const list = Array.isArray(entries) ? entries : [];
+    const rest = list.filter((e) => e && e.uri !== uri);
+    if (!Array.isArray(diagnostics) || diagnostics.length === 0) return rest;
+    const index = list.findIndex((e) => e && e.uri === uri);
+    const entry = { uri, diagnostics };
+    if (index < 0) return [...rest, entry];
+    /* 保持原有顺序：在原位置替换 */
+    const out = list.slice();
+    out[index] = entry;
+    return out;
+}
+
 /* 一行摘要（写输出通道 / 弹提示用）；limit 用于提示文件数上限被截断 */
 function summarize(report, { truncated = false } = {}) {
     const s = reportToDiagnostics(report);
@@ -57,4 +72,4 @@ function summarize(report, { truncated = false } = {}) {
     return `工作区 ${s.fileCount} 个文件、${s.diagnosticCount} 条诊断（${s.filesWithDiagnostics} 个文件有诊断${suffix}）`;
 }
 
-module.exports = { reportToDiagnostics, summarize, symbolLength, toFlatDiagnostic };
+module.exports = { reportToDiagnostics, summarize, symbolLength, toFlatDiagnostic, upsertEntry };

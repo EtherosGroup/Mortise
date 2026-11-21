@@ -144,7 +144,7 @@
     }
   },
   "scripts": {
-    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-package.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs",
+    "check": "node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs",
     "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
     "check:engine": "node tools/check-with-vscode-engine.mjs",
     "build": "python3 tools/build-vsix.py",
@@ -157,7 +157,8 @@
     "check:lspwiring": "node tools/check-lspwiring.mjs",
     "check:activate": "node tools/check-activate.mjs",
     "check:package": "node tools/check-package.mjs",
-    "check:workspacediag": "node tools/check-workspacediag.mjs"
+    "check:workspacediag": "node tools/check-workspacediag.mjs",
+    "check:workspaceflow": "node tools/check-workspaceflow.mjs"
   },
   "bin": {
     "mortise-lsp": "src/lsp/server.js",
