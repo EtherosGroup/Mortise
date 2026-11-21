@@ -470,6 +470,34 @@ try {
     if (rpcErr?.code !== -32002) fail(`未知资源错误码应为 -32002，实得 ${rpcErr?.code}`);
     sectionDone(before, `resources OK（${resList.length} 个静态资源 + 工作区文件模板，spec/stdlib/api 可读，越界/未知资源被拒）`);
 
+    /* 12b 资源订阅：subscribe → 文件变化后收到 notifications/resources/updated；unsubscribe 后不再推 */
+    before = problems.length;
+    {
+        const subInit = await client.request("initialize", {
+            protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "sub", version: "1" },
+        });
+        if (subInit?.capabilities?.resources?.subscribe !== true) fail("capabilities.resources.subscribe 应为 true");
+        const watched = file("watched.mortise", "package app;\ns32 main() { return 0; }\n");
+        const uri = "mortise://workspace/" + encodeURIComponent(watched);
+        await client.request("resources/subscribe", { uri });
+        const countUpdates = () => client.messages.filter((m) => m.method === "notifications/resources/updated" && m.params?.uri === uri).length;
+        const beforeCount = countUpdates();
+        await sleep(500);
+        if (countUpdates() !== beforeCount) fail("文件未变化时不应推送 updated");
+        writeFileSync(watched, "package app;\ns32 main() { return 1; }\n", "utf8");
+        await client.waitMessage((m) => m.method === "notifications/resources/updated" && m.params?.uri === uri, 8000);
+        if (countUpdates() <= beforeCount) fail("文件变化后应推送 notifications/resources/updated");
+        await client.request("resources/unsubscribe", { uri });
+        const afterUnsub = countUpdates();
+        writeFileSync(watched, "package app;\ns32 main() { return 2; }\n", "utf8");
+        await sleep(600);
+        if (countUpdates() !== afterUnsub) fail("取消订阅后不应再推送 updated");
+        let badSub = null;
+        try { await client.request("resources/subscribe", { uri: "mortise://nope" }); } catch (e) { badSub = e; }
+        if (badSub?.code !== -32602) fail(`订阅未知资源应为 -32602，实得 ${badSub?.code}`);
+    }
+    sectionDone(before, "资源订阅 OK（subscribe 生效 / 变化推 updated / 未变化不推 / unsubscribe 后停止）");
+
     /* 9 安全 / 错误处理 / 存活 */
     before = problems.length;
     const outside = await callTool(client, "mortise_check", { path: "/etc/passwd" });

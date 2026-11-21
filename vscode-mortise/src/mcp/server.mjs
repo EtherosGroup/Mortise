@@ -227,6 +227,60 @@ function main() {
 
     let clientProtocol = "";
 
+    /* ---------- 资源订阅----------
+     * `resources/subscribe` 登记 URI，之后后台每 `MORTISE_MCP_WATCH_MS`（默认 1000ms，>=200）
+     * 检查一次文件指纹（mtime + size）；变化时推 `notifications/resources/updated`
+     * 只允许订阅「已知资源」（静态资源或工作区文件模板解析出的工作区内文件） */
+    const subscriptions = new Map();   /* uri → { fingerprint, kind } */
+    let watchTimer = null;
+    const WATCH_MS = Math.max(200, Number(process.env.MORTISE_MCP_WATCH_MS) || 1000);
+
+    const fingerprintOf = (absPath) => {
+        try {
+            const st = statSync(absPath);
+            return `${st.mtimeMs}:${st.size}`;
+        } catch {
+            return "missing";
+        }
+    };
+    /* 解析一个 uri：静态资源直接查表；工作区模板还原出绝对路径 */
+    const resolveSubscribable = (uri) => {
+        if (resources.has(uri)) return { kind: "static", path: null, fingerprint: "" };
+        const prefix = "mortise://workspace/";
+        if (typeof uri === "string" && uri.startsWith(prefix)) {
+            const rel = decodeURIComponent(uri.slice(prefix.length));
+            try {
+                const abs = pathInsideAny(roots, rel, { mustExist: true, what: "工作区文件" });
+                return { kind: "workspace", path: abs, fingerprint: fingerprintOf(abs) };
+            } catch {
+                return null;
+            }
+        }
+        return null;
+    };
+    const notifyUpdated = (uri) => send({
+        jsonrpc: "2.0", method: "notifications/resources/updated", params: { uri },
+    });
+    const startWatcher = () => {
+        if (watchTimer) return;
+        watchTimer = setInterval(() => {
+            for (const [uri, info] of subscriptions) {
+                if (info.kind !== "workspace" || !info.path) continue;
+                const next = fingerprintOf(info.path);
+                if (info.fingerprint && next !== info.fingerprint) {
+                    info.fingerprint = next;
+                    notifyUpdated(uri);
+                } else if (!info.fingerprint) {
+                    info.fingerprint = next;
+                }
+            }
+        }, WATCH_MS);
+        if (typeof watchTimer.unref === "function") watchTimer.unref();
+    };
+    const stopWatcher = () => {
+        if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
+    };
+
     const send = (obj) => {
         try {
             process.stdout.write(JSON.stringify(obj) + "\n");
@@ -256,7 +310,7 @@ function main() {
                     protocolVersion: negotiateProtocol(clientProtocol),
                     capabilities: {
                         tools: { listChanged: false },
-                        resources: { subscribe: false, listChanged: false },
+                        resources: { subscribe: true, listChanged: false },
                         logging: {},
                     },
                     serverInfo: SERVER_INFO,
@@ -306,6 +360,24 @@ function main() {
                         mimeType: "text/plain",
                     }],
                 });
+            case "resources/subscribe": {
+                const uri = params?.uri;
+                if (typeof uri !== "string" || !uri) return sendError(id, -32602, "resources/subscribe 缺少 uri");
+                const info = resolveSubscribable(uri);
+                if (!info) return sendError(id, -32602, `不支持订阅的 uri：${uri}`);
+                subscriptions.set(uri, info);
+                startWatcher();
+                logMessage("debug", `订阅资源 ${uri}（共 ${subscriptions.size} 个）`);
+                return sendResult(id, {});
+            }
+            case "resources/unsubscribe": {
+                const uri = params?.uri;
+                if (typeof uri !== "string" || !uri) return sendError(id, -32602, "resources/unsubscribe 缺少 uri");
+                const existed = subscriptions.delete(uri);
+                if (!subscriptions.size) stopWatcher();
+                logMessage("debug", `取消订阅资源 ${uri}（${existed ? "已移除" : "原本未订阅"}）`);
+                return sendResult(id, {});
+            }
             case "resources/read": {
                 const uri = params?.uri;
                 if (typeof uri !== "string" || !uri) return sendError(id, -32602, "resources/read 缺少 uri");
@@ -368,7 +440,7 @@ function main() {
     const handleNotification = (method, params) => {
         if (method === "notifications/initialized") { log(`客户端已初始化（${clientProtocol || "未声明版本"}）`); return; }
         if (method === "notifications/cancelled") return;
-        if (method === "exit") { process.exit(0); }
+        if (method === "exit") { stopWatcher(); process.exit(0); }
         log(`忽略通知：${method}`, JSON.stringify(params ?? {}).slice(0, 200));
     };
 
@@ -397,7 +469,7 @@ function main() {
 
     const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     rl.on("line", handleLine);
-    rl.on("close", () => { log("stdin 关闭，退出"); process.exit(0); });
+    rl.on("close", () => { log("stdin 关闭，退出"); stopWatcher(); process.exit(0); });
     process.stdin.on("error", (err) => log("stdin 错误:", err?.message ?? err));
     /* 下游（客户端/管道）关闭时 EPIPE 不应把服务器打成崩溃：静默退出 */
     process.stdout.on("error", (err) => {
