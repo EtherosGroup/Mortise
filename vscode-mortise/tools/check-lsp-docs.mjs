@@ -43,6 +43,7 @@ const CAPABILITY_METHODS = {
     foldingRangeProvider: ["textDocument/foldingRange"],
     selectionRangeProvider: ["textDocument/selectionRange"],
     codeActionProvider: ["textDocument/codeAction"],
+    diagnosticProvider: ["textDocument/diagnostic", "workspace/diagnostic"],
     callHierarchyProvider: [
         "textDocument/prepareCallHierarchy",
         "callHierarchy/incomingCalls",

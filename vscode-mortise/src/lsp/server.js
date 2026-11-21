@@ -100,7 +100,9 @@ const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
 const WS_MAX_BYTES = 200000;
 const WS_MAX_REF_FILES = 80;   /* 跨文件 references/rename 时最多扫描的文件数 */
-const WS_MAX_IMPORT_SCAN_FILES = 40;   /* 工作区「未使用 import 批量清理」一次最多检查的文件数 */
+const WS_MAX_IMPORT_SCAN_FILES = 40;
+/* workspace/diagnostic（工作区拉取式诊断）：一次最多计算的文件数（每个文件跑一次编译器） */
+const WS_MAX_DIAG_FILES = 50;   /* 工作区「未使用 import 批量清理」一次最多检查的文件数 */
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
 let implIndexCache = null;   /* 基类/接口名 → 实现类符号列表 */
@@ -289,6 +291,79 @@ async function handlePullDiagnostics(id, params) {
     if (!computed) return respond(id, { kind: "full", items: [] });
     diagnosticsCache.set(uri, computed.diagnostics);
     respond(id, { kind: "full", items: computed.diagnostics });
+}
+
+/* 工作区拉取式诊断（LSP 3.17 `workspace/diagnostic`）：对工作区源文件逐个计算诊断，
+ * 返回 full 报告集合（已打开文档用内存文本，其余读盘）；数量上限 WS_MAX_DIAG_FILES
+ * 支持 `previousResultIds`：文本未变的文件按 resultId 回复 unchanged（减少重复传输） */
+async function handleWorkspaceDiagnostic(id, params) {
+    const previous = new Map();
+    for (const item of Array.isArray(params?.previousResultIds) ? params.previousResultIds : []) {
+        if (item?.uri) previous.set(String(item.uri), String(item.value ?? ""));
+    }
+    const files = collectWorkspaceFiles();
+    const items = [];
+    let computed = 0;
+    for (const file of files) {
+        const uri = pathToFileURL(file).href;
+        if (computed >= WS_MAX_DIAG_FILES) break;
+        /* 优先用已打开文档（内存文本 + 版本）；读盘构造临时“文档”算一次 */
+        const open = documents.get(uri);
+        let text = null;
+        let version = null;
+        if (open) {
+            text = open.text;
+            version = open.version;
+        } else {
+            try {
+                text = readFileSync(file, "utf8");
+            } catch {
+                continue;
+            }
+        }
+        const textNow = text;
+        const resultId = workspaceDiagResultId(textNow);
+        const prev = previous.get(uri);
+        if (prev && prev === resultId) {
+            items.push({ kind: "unchanged", uri, version, resultId });
+            continue;
+        }
+        /* 已打开文档走缓存计算（含 lint）；磁盘文件直接跑编译器检查 */
+        let diagnostics = [];
+        if (open) {
+            const cached = await computeDiagnostics(uri);
+            diagnostics = cached ? cached.diagnostics : [];
+        } else if (compilerPath) {
+            try {
+                const res = await compilerApi.runCompiler(compilerPath, file, { extraArgs: compilerArgs });
+                for (const d of res.diagnostics) diagnostics.push(toLspDiagnostic(textNow, d));
+            } catch (err) {
+                log("workspace diagnostic failed:", file, err?.message ?? err);
+            }
+        }
+        computed += 1;
+        if (version === null) {
+            /* 磁盘文件没有版本号：只回 full（字段可选） */
+            items.push({ kind: "full", uri, items: diagnostics, resultId });
+        } else {
+            items.push({ kind: "full", uri, version, items: diagnostics, resultId });
+        }
+    }
+    log("workspace/diagnostic:", items.length, "files（计算", computed, "）");
+    respond(id, { items });
+}
+
+/* 文本 → 稳定的 resultId（用于 previousResultIds 的 unchanged 判定；非加密用途） */
+function workspaceDiagResultId(text) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        h1 = (h1 ^ c) >>> 0;
+        h1 = Math.imul(h1, 16777619) >>> 0;
+        h2 = (h2 + c * (i + 1)) >>> 0;
+    }
+    return `${h1.toString(16)}-${h2.toString(16)}`;
 }
 
 /* ---------- 请求 / 通知处理 ---------- */
@@ -3166,7 +3241,7 @@ function handleInitialize(id, params) {
             callHierarchyProvider: true,
             documentLinkProvider: { resolveProvider: false },
             codeLensProvider: { resolveProvider: true },
-            diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: false },
+            diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: true },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -3208,6 +3283,7 @@ function dispatch(message) {
         if (method === "textDocument/semanticTokens/full/delta") return handleSemanticTokensFullDelta(id, message.params);
         if (method === "textDocument/inlayHint") return handleInlayHint(id, message.params);
         if (method === "textDocument/diagnostic") return handlePullDiagnostics(id, message.params);
+        if (method === "workspace/diagnostic") return handleWorkspaceDiagnostic(id, message.params);
         if (method === "textDocument/formatting") return handleFormatting(id, message.params);
         if (method === "textDocument/rangeFormatting") return handleRangeFormatting(id, message.params);
         if (method === "textDocument/onTypeFormatting") return handleOnTypeFormatting(id, message.params);

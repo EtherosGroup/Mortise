@@ -77,6 +77,31 @@ function convertDiagnostics(params) {
     };
 }
 
+/* workspace/diagnostic 响应 → 扁平描述：{items: [{uri, path, version, kind, resultId, diagnostics}]} */
+function convertWorkspaceDiagnostics(result) {
+    const items = Array.isArray(result?.items) ? result.items : [];
+    return {
+        items: items
+            .filter((it) => it && typeof it.uri === "string")
+            .map((it) => ({
+                uri: String(it.uri),
+                path: uriToPath(String(it.uri)),
+                version: it.version === undefined ? null : it.version,
+                kind: it.kind === "unchanged" ? "unchanged" : "full",
+                resultId: it.resultId === undefined ? undefined : String(it.resultId),
+                diagnostics: Array.isArray(it.items)
+                    ? it.items.map((d) => ({
+                        range: asRange(d?.range),
+                        severity: mapSeverity(d?.severity),
+                        message: String(d?.message ?? ""),
+                        source: d?.source ? String(d.source) : "mortise",
+                        code: d?.code === undefined ? undefined : String(d.code),
+                    }))
+                    : [],
+            })),
+    };
+}
+
 function convertHover(hover) {
     if (!hover || hover.contents === null || hover.contents === undefined) return null;
     const text = markdownOf(hover.contents);
@@ -355,6 +380,7 @@ module.exports = {
     pathToUri,
     markdownOf,
     convertDiagnostics,
+    convertWorkspaceDiagnostics,
     convertHover,
     convertCompletion,
     convertCompletionItem,

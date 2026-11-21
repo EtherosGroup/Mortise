@@ -62,6 +62,19 @@ before = problems.length;
     if (!eq(d.range, range(1, 2, 1, 8))) fail("诊断 range 不对");
     if (d.relatedInformation?.[0]?.message !== "declared here") fail("诊断 relatedInformation 不对");
     if (c.convertDiagnostics(null).diagnostics.length !== 0) fail("空诊断参数应返回空数组");
+    const wsDiag = c.convertWorkspaceDiagnostics({
+        items: [
+            { kind: "full", uri: "file:///tmp/a.mortise", version: 3, resultId: "r1",
+              items: [{ range: range(1, 0, 1, 4), severity: 1, message: "undefined identifier 'x'" }] },
+            { kind: "unchanged", uri: "file:///tmp/b.mortise", version: 1, resultId: "r2" },
+            { kind: "full" },
+        ],
+    });
+    if (wsDiag.items.length !== 2) fail(`workspace 诊断应过滤无 uri 项，实得 ${wsDiag.items.length}`);
+    if (wsDiag.items[0].path !== "/tmp/a.mortise" || wsDiag.items[0].kind !== "full") fail("workspace full 报告转换不对");
+    if (wsDiag.items[0].diagnostics[0].severity !== 0) fail("workspace 诊断 severity 未映射");
+    if (wsDiag.items[1].kind !== "unchanged" || wsDiag.items[1].diagnostics.length !== 0) fail("workspace unchanged 转换不对");
+    if (c.convertWorkspaceDiagnostics(null).items.length !== 0) fail("空 workspace 报告应为空数组");
 }
 sectionDone(before, "convertDiagnostics OK（range/severity/code/relatedInformation）");
 

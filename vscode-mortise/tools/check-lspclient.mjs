@@ -203,6 +203,60 @@ try {
     }
     sectionDone(before, "hover / documentSymbol / formatting / foldingRange / semanticTokens 与 delta OK（真实服务器）");
 
+    /* 4b 工作区拉取式诊断（workspace/diagnostic）：full 报告 + previousResultIds → unchanged */
+    before = problems.length;
+    {
+        const wsRoot = mkdtempSync(join(repoRoot, "compiler", "build", "lspclient-ws-"));
+        try {
+            writeFileSync(join(wsRoot, "good.mortise"), "package app;\ns32 main() { return 0; }\n", "utf8");
+            writeFileSync(join(wsRoot, "bad.mortise"), "package app;\ns32 main() { return nope + 1; }\n", "utf8");
+            const wsRootUri = uriFor(wsRoot);
+            const wsClient = new LspClient({
+                serverPath: join(extensionRoot, "src", "lsp", "server.js"),
+                cwd: wsRoot,
+                requestTimeoutMs: 20000,
+            });
+            try {
+                const wsInit = await wsClient.initialize({
+                    processId: process.pid,
+                    rootUri: wsRootUri,
+                    workspaceFolders: [{ uri: wsRootUri, name: "ws" }],
+                    capabilities: { workspace: { diagnostics: {} }, textDocument: {} },
+                    initializationOptions: { compilerPath: compiler },
+                });
+                if (wsInit?.capabilities?.diagnosticProvider?.workspaceDiagnostics !== true)
+                    fail("capabilities 未声明 diagnosticProvider.workspaceDiagnostics");
+                const report = await wsClient.request("workspace/diagnostic", { previousResultIds: [] });
+                const items = Array.isArray(report?.items) ? report.items : [];
+                if (items.length !== 2) fail(`workspace/diagnostic 应返回 2 个文件，实得 ${items.length}`);
+                const bad = items.find((it) => String(it.uri).endsWith("bad.mortise"));
+                const good = items.find((it) => String(it.uri).endsWith("good.mortise"));
+                if (!bad || bad.kind !== "full") fail("workspace/diagnostic 缺 bad.mortise 的 full 报告");
+                else if (!Array.isArray(bad.items) || !bad.items.some((d) => String(d.message).includes("undefined identifier")))
+                    fail(`bad.mortise 报告缺 undefined identifier：${JSON.stringify(bad).slice(0, 300)}`);
+                else if (typeof bad.resultId !== "string" || !bad.resultId) fail("workspace/diagnostic 报告缺 resultId");
+                if (!good || good.kind !== "full" || (good.items ?? []).length !== 0)
+                    fail(`good.mortise 应为无诊断的 full 报告：${JSON.stringify(good).slice(0, 200)}`);
+                /* previousResultIds：文本未变 → unchanged */
+                const prevIds = items.map((it) => ({ uri: it.uri, value: it.resultId }));
+                const again = await wsClient.request("workspace/diagnostic", { previousResultIds: prevIds });
+                const unchanged = (again?.items ?? []).filter((it) => it.kind === "unchanged");
+                if (unchanged.length !== 2) fail(`previousResultIds 命中时应有 2 个 unchanged，实得 ${unchanged.length}`);
+                /* 改一个文件 → 该文件回到 full */
+                writeFileSync(join(wsRoot, "good.mortise"), "package app;\ns32 main() { return 1; }\n", "utf8");
+                const third = await wsClient.request("workspace/diagnostic", { previousResultIds: prevIds });
+                const good2 = (third?.items ?? []).find((it) => String(it.uri).endsWith("good.mortise"));
+                if (!good2 || good2.kind !== "full") fail("修改后的文件应回到 full 报告");
+            } finally {
+                try { await wsClient.shutdown({ timeoutMs: 3000 }); } catch { /* ignore */ }
+                wsClient.kill();
+            }
+        } finally {
+            try { rmSync(wsRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+        }
+    }
+    sectionDone(before, "workspace/diagnostic OK（full 报告 / previousResultIds → unchanged / 改动回到 full）");
+
     /* 5 关闭 */
     before = problems.length;
     const code = await client.shutdown({ timeoutMs: 5000 });

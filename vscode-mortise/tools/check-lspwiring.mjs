@@ -179,6 +179,7 @@ class FakeClient extends EventEmitter {
             case "callHierarchy/outgoingCalls": return [{ to: { name: "callee", kind: 12, uri: docUri, range, selectionRange: range }, fromRanges: [range] }];
             case "textDocument/semanticTokens/full": return { data: [0, 0, 5, 1, 0], resultId: "1" };
             case "textDocument/semanticTokens/full/delta": return { resultId: "2", edits: [{ start: 0, deleteCount: 5, data: [0, 0, 3, 2, 0] }] };
+            case "workspace/diagnostic": return { items: [{ kind: "full", uri: docUri, version: 1, resultId: "r1", items: [{ range, severity: 1, message: "undefined identifier 'x'" }] }] };
             default: return null;
         }
     }
@@ -187,12 +188,13 @@ class FakeClient extends EventEmitter {
 
 /* ---------- 测试 ---------- */
 
+
 let before = problems.length;
 const client = new FakeClient();
 const fakeDoc = { uri: Uri.parse(docUri), languageId: "mortise", version: 1, getText: () => "package app;\ns32 main() { return 0; }\n" };
 fakeWorkspace.textDocuments = [fakeDoc];
 const output = { appendLine() { /* ignore */ } };
-const { registerLspFeatures } = require(resolve(root, "src", "lspwiring.js"));
+const { registerLspFeatures, requestWorkspaceDiagnostics } = require(resolve(root, "src", "lspwiring.js"));
 const reg = registerLspFeatures({ vscode: fakeVscode, client, output });
 const types = new Set(record.map((r) => r.type));
 const expected = [
@@ -312,6 +314,16 @@ before = problems.length;
     record.find((r) => r.type === "openListener").cb(newDoc);
     if (!client.notifications.filter((n) => n.method === "textDocument/didOpen").some((n) => n.params.textDocument.uri === "file:///tmp/new.mortise")) fail("新文档 didOpen 未转发");
     sectionDone(before, "文本同步与配置转发 OK（didOpen/didChange/didSave/didClose/didChangeConfiguration）");
+
+before = problems.length;
+{
+    const wsReport = await requestWorkspaceDiagnostics(client, { previousResultIds: [] });
+    if (!Array.isArray(wsReport?.items) || wsReport.items.length !== 1) fail("requestWorkspaceDiagnostics 结果形状不对");
+    else if (wsReport.items[0].kind !== "full" || wsReport.items[0].diagnostics[0].severity !== 0)
+        fail(`workspace 诊断转换不对：${JSON.stringify(wsReport.items[0]).slice(0, 200)}`);
+    if (!client.requests.some((r) => r.method === "workspace/diagnostic")) fail("未发出 workspace/diagnostic 请求");
+    sectionDone(before, "workspace/diagnostic 客户端helper OK（full 报告 → 描述对象）");
+}
 }
 
 const passed = problems.length === 0;

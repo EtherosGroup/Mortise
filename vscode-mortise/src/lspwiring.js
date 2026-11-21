@@ -555,4 +555,13 @@ function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) 
     return { diagnostics, disposables };
 }
 
-module.exports = { registerLspFeatures, LANGUAGE };
+/* 工作区诊断（LSP 3.17 workspace/diagnostic）：
+ * VS Code 目前没有对应 API（WorkspaceDiagnosticProvider 尚不可用），扩展里不注册 provider；
+ * 这里提供客户端调用 + 结果转换，供诊断面板/命令/自检复用。previousResultIds 传上一次的
+ * [{uri, value}] 时服务端对被判定 unchanged 的文件只回 resultId */
+async function requestWorkspaceDiagnostics(client, { previousResultIds = [] } = {}) {
+    const result = await client.request("workspace/diagnostic", { previousResultIds });
+    return conv.convertWorkspaceDiagnostics(result);
+}
+
+module.exports = { registerLspFeatures, requestWorkspaceDiagnostics, LANGUAGE };
