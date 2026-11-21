@@ -891,14 +891,38 @@ function wordRangeAt(doc, offset) {
 }
 
 /* 随附 stdlib 目录：initializationOptions.stdlibDir，或按 mortisec 路径推断 `<repo>/stdlib` */
+/* 标准库目录：initialize 的 stdlibDir → $MORTISE_STDLIB → 编译器上两级 →
+ * 工作区根下的 `stdlib` → 本文件所在扩展目录的上两级（：与 src/stdlib.js 同序，
+ * 但这里只做「路径解析」，不重复它的 .mortise 探测） */
 function inferStdlibDir() {
+    const candidates = [];
     const configured = initOptions.stdlibDir ? String(initOptions.stdlibDir) : "";
-    if (configured && existsSync(configured)) return configured;
-    if (compilerPath) {
-        const candidate = resolve(dirname(compilerPath), "..", "..", "stdlib");
-        if (existsSync(candidate)) return candidate;
+    if (configured) candidates.push(configured);
+    if (process.env.MORTISE_STDLIB) candidates.push(String(process.env.MORTISE_STDLIB));
+    if (compilerPath) candidates.push(resolve(dirname(compilerPath), "..", "..", "stdlib"));
+    for (const folder of workspaceFolders ?? []) {
+        const fsPath = folderUriToPath(folder?.uri);
+        if (fsPath) candidates.push(resolve(fsPath, "stdlib"));
+    }
+    candidates.push(resolve(extensionRootGuess(), "..", "stdlib"));
+    for (const c of candidates) {
+        try {
+            if (c && statSync(c).isDirectory()) return c;
+        } catch { /* ignore */ }
     }
     return null;
+}
+
+/* 本文件所在位置：<ext>/src/lsp/server.js → <ext>（本文件是 CJS，用 __dirname） */
+function extensionRootGuess() {
+    return resolve(__dirname, "..", "..");
+}
+
+/* 工作区 folder 的 uri → 本地路径（file:// 才处理） */
+function folderUriToPath(uri) {
+    const text = String(uri ?? "");
+    if (!text.startsWith("file://")) return "";
+    try { return decodeURIComponent(text.slice("file://".length)); } catch { return ""; }
 }
 
 /* 递归列出一个目录下的 .mortise / .mor（stdlib 用；规模很小，不做深度上限） */

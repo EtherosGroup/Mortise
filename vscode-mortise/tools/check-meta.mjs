@@ -31,7 +31,7 @@ if (!aggregate) fail("package.json 缺 check 聚合脚本");
 /* 只做「更重或依赖外部环境」的检查，允许不进默认门禁 */
 const INTENTIONALLY_EXCLUDED = new Set(["corpus", "engine"]);
 /* 文件名与脚本名不一致的历史别名（工具名 → 脚本名） */
-const SCRIPT_ALIAS = { "with-vscode-engine": "engine" };
+const SCRIPT_ALIAS = { "with-vscode-engine": "engine", "stdlib-detect": "stdlib" };
 /* 组合脚本：没有独立工具文件（是对其它工具带不同参数的再组合） */
 const COMPOSITE_SCRIPTS = new Set(["corpus"]);
 

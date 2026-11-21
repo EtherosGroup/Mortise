@@ -20,6 +20,7 @@ const { STDLIB_NAMESPACES, importPathPrefix, filterNamespaces } = require("./imp
 const { parameterHints } = require("./inlay");
 const mcpconfig = require("./mcpconfig");
 const workspacediag = require("./workspacediag");
+const stdlibmod = require("./stdlib");
 const { LspClient } = require("./lspclient");
 const { registerLspFeatures } = require("./lspwiring");
 
@@ -37,6 +38,7 @@ const SETTINGS = [
     "mortise.diagnostics.compilerOnType",
     "mortise.compiler.path",
     "mortise.compiler.args",
+    "mortise.stdlib.path",
     "mortise.inlayHints.keywordNames",
     "mortise.inlayHints.parameterNames",
     "mortise.formatting.lineWidth",
@@ -296,6 +298,33 @@ function activate(context) {
         publish(doc);
     }
 
+    /* 标准库定位：设置 → 环境变量 → 工作区根 → 编译器上两级 → 扩展目录（详见 src/stdlib.js）
+     * 结果缓存到 (compilerPath, 根列表, 设置值) 变化为止，避免每次检查都 stat 一遍 */
+    let stdlibCache = { key: "", result: null };
+    function resolveStdlib() {
+        const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+        const found = locate();
+        const configured = setting("mortise.stdlib.path", "") || "";
+        const key = [found?.path ?? "", configured, ...folders].join("\u0000");
+        if (stdlibCache.result && stdlibCache.key === key) return stdlibCache.result;
+        const result = stdlibmod.detectStdlib({
+            configured,
+            workspaceRoots: folders,
+            compilerPath: found?.path ?? "",
+            extensionPath: context.extensionPath,
+        });
+        stdlibCache = { key, result };
+        return result;
+    }
+
+    /* 编译器参数：用户的 mortise.compiler.args + 自动追加 --stdlib（用户已显式给过则不重复加） */
+    function compilerArgsFor() {
+        const args = normalizeArgs(setting(COMPILER_ARGS, []));
+        if (stdlibmod.hasStdlibArg(args)) return args;
+        const stdlib = resolveStdlib();
+        return stdlib.dir ? [...args, "--stdlib", stdlib.dir] : args;
+    }
+
     function normalizeArgs(value) {
         if (!Array.isArray(value)) return [];
         return value.filter((arg) => typeof arg === "string" && arg.trim() !== "");
@@ -321,7 +350,7 @@ function activate(context) {
         const version = doc.version;
         const startedAt = Date.now();
         const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
-        const extraArgs = normalizeArgs(setting(COMPILER_ARGS, []));
+        const extraArgs = compilerArgsFor();
         const cwd = folder?.uri.fsPath;
         let result = null;
 
@@ -409,7 +438,7 @@ function activate(context) {
         if (!found) return;
         try {
             const result = await compiler.runCompiler(found.path, doc.uri.fsPath, {
-                extraArgs: normalizeArgs(setting(COMPILER_ARGS, [])),
+                extraArgs: compilerArgsFor(),
             });
             const flat = workspacediag.reportToDiagnostics({
                 items: [{
@@ -501,6 +530,13 @@ function activate(context) {
             if (!event.affectsConfiguration(CONFIG)) return;
             if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;
             updateStatusBar();
+    /* 启动时明确写出标准库结论：用户报过「本机识别不到标准库」，有这一行就能自查 */
+    {
+        const stdlib = resolveStdlib();
+        output.appendLine(stdlib.dir
+            ? `[stdlib] ${stdlibmod.describeStdlib(stdlib)}`
+            : `[stdlib] ${stdlibmod.describeStdlib(stdlib)}`);
+    }
             /* LSP 开关只能在激活时决定（客户端与 provider 都已注册好）→ 明确提示需要重载窗口，
              * 并给一个「立即重载」按钮，避免用户以为设置没生效 */
             if (event.affectsConfiguration(LSP_ENABLED) && setting(LSP_ENABLED, false) !== lspEnabled) {
@@ -718,7 +754,7 @@ function activate(context) {
         const reportItems = [];
         let total = 0;
         for (const file of files) {
-            const result = await compiler.runCompiler(found.path, file, { extraArgs: normalizeArgs(setting(COMPILER_ARGS, [])) });
+            const result = await compiler.runCompiler(found.path, file, { extraArgs: compilerArgsFor() });
             const uri = vscode.Uri.file(file).toString();
             const diagnostics = result.diagnostics.map((d) => ({
                 range: { start: { line: d.line, character: d.col }, end: { line: d.line, character: d.col + (d.length ?? 1) } },
@@ -855,6 +891,8 @@ function activate(context) {
                     initializationOptions: {
                         compilerPath: found?.path ?? "",
                         args: Array.isArray(cfg.get("compiler.args", [])) ? cfg.get("compiler.args", []) : [],
+                        /* 标准库：显式传给 LSP，避免它只能从编译器路径猜 */
+                        stdlibDir: resolveStdlib().dir ?? "",
                         formatting: {
                             lineWidth: cfg.get("formatting.lineWidth", 0),
                             alignCaseValues: cfg.get("formatting.alignCaseValues", false),

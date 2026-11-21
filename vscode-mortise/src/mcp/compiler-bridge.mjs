@@ -61,17 +61,18 @@ export function resolveCompiler(root, argCompiler) {
 
 /* 探测标准库目录：优先 root 下，其次与编译器同仓库布局（compiler/build/mortisec → ../../stdlib/...） */
 export function detectStdlibDir(root, compilerPath) {
-    const candidates = [join(root, "stdlib", "mortise", "lang")];
-    if (compilerPath) {
-        const guess = resolve(dirname(compilerPath), "..", "..", "stdlib", "mortise", "lang");
-        candidates.push(guess);
-    }
-    candidates.push(join(repoRootGuess, "stdlib", "mortise", "lang"));
-    for (const c of candidates) {
-        try { if (statSync(c).isDirectory()) return c; } catch { /* ignore */ }
-    }
+    /* 起与扩展共用同一套发现顺序（src/stdlib.js）：设置/环境变量 → 工作区根 →
+     * 编译器上两级 → 扩展目录；这里多一个「仓库根猜测」兜底（服务器常从仓库里启动） */
+    const { detectStdlib } = require(join(extensionRoot, "src", "stdlib.js"));
+    const result = detectStdlib({ workspaceRoots: [root], compilerPath });
+    if (result.dir) return result.dir;
+    const guess = join(repoRootGuess, "stdlib", "mortise", "lang");
+    try {
+        if (statSync(guess).isDirectory()) return guess;
+    } catch { /* ignore */ }
     return null;
 }
+
 
 /* root 内路径断言：相对路径按 root 解析；越界抛错；可选要求文件存在 */
 export function pathInside(root, p, { mustExist = false, ext = null, what = "路径" } = {}) {
