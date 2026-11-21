@@ -11,7 +11,7 @@
  * 用法：cd vscode-mortise && node tools/check-lspclient.mjs
  * 编译器不存在时打印 SKIP 并退出 0（与 check-extension / check-mcp 同规则）
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -202,6 +202,66 @@ try {
         }
     }
     sectionDone(before, "hover / documentSymbol / formatting / foldingRange / semanticTokens 与 delta OK（真实服务器）");
+
+    /* 4a 文件重命名（workspace/didRenameFiles）：旧 URI 诊断清空、新 URI 仍可服务 */
+    before = problems.length;
+    {
+        const renameRoot = mkdtempSync(join(repoRoot, "compiler", "build", "lspclient-rename-"));
+        try {
+            const oldPath = join(renameRoot, "old.mortise");
+            const newPath = join(renameRoot, "new.mortise");
+            writeFileSync(oldPath, "package app;\ns32 helper() { return 1; }\n", "utf8");
+            const renameClient = new LspClient({
+                serverPath: join(extensionRoot, "src", "lsp", "server.js"),
+                cwd: renameRoot,
+                requestTimeoutMs: 15000,
+            });
+            const notesSeen = [];
+            renameClient.on("notification", (method, params) => notesSeen.push({ method, params }));
+            try {
+                const rootUri = uriFor(renameRoot);
+                const initRes = await renameClient.initialize({
+                    processId: process.pid,
+                    rootUri,
+                    workspaceFolders: [{ uri: rootUri, name: "rename" }],
+                    capabilities: { workspace: { workspaceFolders: true }, textDocument: {} },
+                    initializationOptions: { compilerPath: compiler },
+                });
+                const fileOps = initRes?.capabilities?.workspace?.fileOperations;
+                if (!fileOps?.willRename || !fileOps?.didRename) fail("capabilities 缺 workspace.fileOperations.willRename/didRename");
+                const oldUri = uriFor(oldPath);
+                renameClient.notify("textDocument/didOpen", {
+                    textDocument: { uri: oldUri, languageId: "mortise", version: 1, text: readFileSync(oldPath, "utf8") },
+                });
+                await new Promise((r) => setTimeout(r, 600));
+                /* willRenameFiles：服务器应回 null（无需文件级重命名编辑） */
+                const willRename = await renameClient.request("workspace/willRenameFiles", {
+                    files: [{ oldUri, newUri: uriFor(newPath) }],
+                });
+                if (willRename !== null) fail(`willRenameFiles 应返回 null，实得 ${JSON.stringify(willRename)?.slice(0, 120)}`);
+                /* didRenameFiles：通知（无响应） */
+                renameClient.notify("workspace/didRenameFiles", { files: [{ oldUri, newUri: uriFor(newPath) }] });
+                await new Promise((r) => setTimeout(r, 400));
+                const cleared = notesSeen.some((n) => n.method === "textDocument/publishDiagnostics"
+                    && n.params?.uri === oldUri && Array.isArray(n.params?.diagnostics) && n.params.diagnostics.length === 0);
+                if (!cleared) fail("didRenameFiles 后未清空旧 URI 的诊断");
+                /* 新 URI 仍能提供符号（注册表迁移成功） */
+                writeFileSync(newPath, readFileSync(oldPath, "utf8"), "utf8");
+                renameClient.notify("textDocument/didOpen", {
+                    textDocument: { uri: uriFor(newPath), languageId: "mortise", version: 1, text: "package app;\ns32 helper() { return 1; }\n" },
+                });
+                const symbols = await renameClient.request("textDocument/documentSymbol", { textDocument: { uri: uriFor(newPath) } });
+                if (!Array.isArray(symbols) || !symbols.some((sym) => sym.name === "helper"))
+                    fail(`重命名后的文档符号查询失败：${JSON.stringify(symbols)?.slice(0, 160)}`);
+            } finally {
+                try { await renameClient.shutdown({ timeoutMs: 3000 }); } catch { /* ignore */ }
+                renameClient.kill();
+            }
+        } finally {
+            try { rmSync(renameRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+        }
+    }
+    sectionDone(before, "workspace/willRenameFiles + didRenameFiles OK（回 null / 旧诊断清空 / 新 URI 可用）");
 
     /* 4b 工作区拉取式诊断（workspace/diagnostic）：full 报告 + previousResultIds → unchanged */
     before = problems.length;

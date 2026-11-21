@@ -112,6 +112,9 @@ const fakeWorkspace = {
     onDidSaveTextDocument: (cb) => { record.push({ type: "saveListener", cb }); return mkDisposable(); },
     onDidCloseTextDocument: (cb) => { record.push({ type: "closeListener", cb }); return mkDisposable(); },
     onDidChangeConfiguration: (cb) => { record.push({ type: "configListener", cb }); return mkDisposable(); },
+    onDidCreateFiles: (cb) => { record.push({ type: "createFilesListener", cb }); return mkDisposable(); },
+    onDidDeleteFiles: (cb) => { record.push({ type: "deleteFilesListener", cb }); return mkDisposable(); },
+    onDidRenameFiles: (cb) => { record.push({ type: "renameFilesListener", cb }); return mkDisposable(); },
     getConfiguration: () => ({ get: (_key, def) => def }),
 };
 const fakeVscode = {
@@ -314,6 +317,27 @@ before = problems.length;
     record.find((r) => r.type === "openListener").cb(newDoc);
     if (!client.notifications.filter((n) => n.method === "textDocument/didOpen").some((n) => n.params.textDocument.uri === "file:///tmp/new.mortise")) fail("新文档 didOpen 未转发");
     sectionDone(before, "文本同步与配置转发 OK（didOpen/didChange/didSave/didClose/didChangeConfiguration）");
+
+{
+    const problemsBefore = problems.length;
+    const uriA = Uri.parse("file:///tmp/created.mortise");
+    record.find((r) => r.type === "createFilesListener").cb({ files: [uriA] });
+    if (!client.notifications.some((n) => n.method === "workspace/didCreateFiles" && n.params.files[0].uri === "file:///tmp/created.mortise"))
+        fail("didCreateFiles 未转发");
+    record.find((r) => r.type === "deleteFilesListener").cb({ files: [uriA] });
+    if (!client.notifications.some((n) => n.method === "workspace/didDeleteFiles")) fail("didDeleteFiles 未转发");
+    record.find((r) => r.type === "renameFilesListener").cb({
+        files: [{ oldUri: Uri.parse("file:///tmp/old.mortise"), newUri: Uri.parse("file:///tmp/new.mortise") }],
+    });
+    const rename = client.notifications.filter((n) => n.method === "workspace/didRenameFiles").pop();
+    if (!rename || rename.params.files[0].oldUri !== "file:///tmp/old.mortise" || rename.params.files[0].newUri !== "file:///tmp/new.mortise")
+        fail("didRenameFiles 未转发或字段不对");
+    /* 空事件不应发通知 */
+    const before = client.notifications.filter((n) => n.method === "workspace/didRenameFiles").length;
+    record.find((r) => r.type === "renameFilesListener").cb({ files: [] });
+    if (client.notifications.filter((n) => n.method === "workspace/didRenameFiles").length !== before) fail("空 rename 事件不应发通知");
+    if (problems.length === problemsBefore) notes.push("文件创建/删除/重命名转发 OK（空事件不发送）");
+}
 
 before = problems.length;
 {

@@ -3183,6 +3183,33 @@ function applyConfiguration(settings) {
 
 
 /* 工作区文件系统变更（客户端 watcher 上报）：丢弃库/索引/引用缓存，让后续请求重建 */
+/* workspace/didRenameFiles：旧路径的文档（若有打开）按新 URI 重新登记，并让所有缓存在下次
+ * 请求时重建（工作区索引、文档链接、命名空间表、引用缓存） */
+function handleRenamedFiles(params) {
+    const files = Array.isArray(params?.files) ? params.files : [];
+    if (!files.length) return;
+    for (const entry of files) {
+        const oldUri = entry?.oldUri;
+        const newUri = entry?.newUri;
+        if (!oldUri || !newUri) continue;
+        const doc = documents.get(oldUri);
+        if (doc) {
+            documents.delete(oldUri);
+            documents.set(newUri, { ...doc, filePath: uriToPath(newUri) });
+            pendingTimers.delete(oldUri);
+            diagnosticsCache.delete(oldUri);
+            /* 旧 URI 上发布的诊断清空（文件已不在原路径） */
+            notify("textDocument/publishDiagnostics", { uri: oldUri, diagnostics: [] });
+        }
+        /* 打开文档的语义缓存是按 uri 存的 → 一并迁移/清理 */
+        symbolCache.delete(oldUri);
+        refsCache.delete(oldUri);
+        tokensCache.delete(oldUri);
+    }
+    invalidateWorkspaceCaches();
+    log("renamed files:", files.length);
+}
+
 function handleWatchedFiles(params) {
     const changes = Array.isArray(params?.changes) ? params.changes : [];
     if (!changes.length) return;
@@ -3242,6 +3269,12 @@ function handleInitialize(id, params) {
             documentLinkProvider: { resolveProvider: false },
             codeLensProvider: { resolveProvider: true },
             diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: true },
+            workspace: {
+                fileOperations: {
+                    willRename: { filters: [{ scheme: "file", pattern: { glob: "**/*.{mortise,mor}" } }] },
+                    didRename: { filters: [{ scheme: "file", pattern: { glob: "**/*.{mortise,mor}" } }] },
+                },
+            },
         },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
     });
@@ -3256,6 +3289,12 @@ function dispatch(message) {
         if (method === "initialized") { initialized = true; return; }
         if (method === "workspace/didChangeConfiguration") { applyConfiguration(message.params?.settings); return; }
         if (method === "workspace/didChangeWatchedFiles") { handleWatchedFiles(message.params); return; }
+        /* 文件重命名（LSP 3.16 fileOperations）：Mortise 的 import 走 **package/namespace** 而非路径，
+         * 所以重命名源文件通常不需要改 import —— 但工作区索引、文档链接（命名空间→文件）与各种
+         * 缓存都要失效；willRenameFiles 决定是否需要客户端把编辑发给服务器（这里恒返回 null：
+         * 无需额外的文件级重命名编辑） */
+        if (method === "workspace/willRenameFiles") { respond(id, null); return; }
+        if (method === "workspace/didRenameFiles") { handleRenamedFiles(message.params); return; }
         if (method === "shutdown") { shuttingDown = true; return respond(id, null); }
         if (method === "exit") { cleanupLibCache(); return process.exit(shuttingDown ? 0 : 1); }
 

@@ -218,6 +218,32 @@ function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) 
     disposables.push(vscode.workspace.onDidCloseTextDocument((doc) => {
         if (doc.languageId === LANGUAGE) client.notify("textDocument/didClose", { textDocument: { uri: docUri(doc) } });
     }));
+    /* 文件创建/删除/重命名：转发给服务器让工作区索引与文档链接缓存失效
+     * （Mortise 的 import 走 package/namespace，重命名源文件不需要改 import，但索引要重建） */
+    const sendFileOp = (method, uris, extra) => {
+        if (!Array.isArray(uris) || !uris.length) return;
+        client.notify(method, { files: uris.map((u) => ({ uri: String(u), ...(extra ?? {}) })) });
+    };
+    if (typeof vscode.workspace.onDidCreateFiles === "function") {
+        disposables.push(vscode.workspace.onDidCreateFiles((event) => {
+            sendFileOp("workspace/didCreateFiles", (event?.files ?? []).map((f) => f?.toString?.() ?? f));
+        }));
+    }
+    if (typeof vscode.workspace.onDidDeleteFiles === "function") {
+        disposables.push(vscode.workspace.onDidDeleteFiles((event) => {
+            sendFileOp("workspace/didDeleteFiles", (event?.files ?? []).map((f) => f?.toString?.() ?? f));
+        }));
+    }
+    if (typeof vscode.workspace.onDidRenameFiles === "function") {
+        disposables.push(vscode.workspace.onDidRenameFiles((event) => {
+            const files = (event?.files ?? [])
+                .map((pair) => ({ oldUri: String(pair?.oldUri ?? ""), newUri: String(pair?.newUri ?? "") }))
+                .filter((pair) => pair.oldUri && pair.newUri);
+            if (!files.length) return;
+            client.notify("workspace/didRenameFiles", { files });
+        }));
+    }
+
     if (typeof vscode.workspace.onDidChangeConfiguration === "function") {
         disposables.push(vscode.workspace.onDidChangeConfiguration((event) => {
             if (!event.affectsConfiguration?.("mortise")) return;
