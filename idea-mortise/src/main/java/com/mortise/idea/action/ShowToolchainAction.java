@@ -30,6 +30,7 @@ public final class ShowToolchainAction extends DumbAwareAction {
 
     // 运行时解包与路径探测走后台任务，弹窗只负责呈现结果
     public static void showDialog(@Nullable Project project) {
+        com.mortise.idea.ui.MortiseToolchainReport.writeToLog(project);
         if (project == null || project.isDisposed()) {
             present(project, ToolchainStatus.detect(null), ToolchainStatus.runtime());
             return;

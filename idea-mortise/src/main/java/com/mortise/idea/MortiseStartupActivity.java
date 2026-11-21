@@ -20,6 +20,14 @@ public final class MortiseStartupActivity implements ProjectActivity {
         if (!snapshot.complete()) {
             MortiseToolchainNotifier.reportMissing(project, snapshot);
         }
+        /* 启动时把工具链结论写进「Mortise」面板，排障时用户有地方可看 */
+        com.mortise.idea.ui.MortiseLog log = com.mortise.idea.ui.MortiseLog.getInstance(project);
+        log.info("项目打开 · 工具链探测");
+        log.info("  mortisec · " + (snapshot.compiler() == null ? "未找到" : snapshot.compiler().path()));
+        log.info("  标准库 · " + (snapshot.stdlib() == null ? "未找到" : snapshot.stdlib().path()));
+        log.info("  Node · " + (snapshot.node() == null ? "未找到" : snapshot.node().path()));
+        log.info("  LSP · " + (snapshot.lspEnabled() ? "启用" : "关闭")
+                + " · 可用=" + com.mortise.idea.lsp.MortiseLspProvider.isAvailable());
         return Unit.INSTANCE;
     }
 }

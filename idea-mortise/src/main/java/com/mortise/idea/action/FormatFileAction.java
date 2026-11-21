@@ -20,6 +20,7 @@ import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.mortise.idea.MortiseNotifications;
+import com.mortise.idea.ui.MortiseLog;
 import com.mortise.idea.settings.MortiseSettings;
 import com.mortise.idea.toolchain.MortiseFiles;
 import com.mortise.idea.toolchain.RuntimeInstaller;
@@ -85,6 +86,7 @@ public final class FormatFileAction extends DumbAwareAction {
             @Override
             public void onFinished() {
                 if (problem != null) {
+                    com.mortise.idea.ui.MortiseLog.getInstance(project).error("格式化失败 · " + problem);
                     MortiseNotifications.error(project, "Mortise 格式化", problem);
                     return;
                 }
@@ -151,6 +153,7 @@ public final class FormatFileAction extends DumbAwareAction {
         Document document = FileDocumentManager.getInstance().getDocument(file);
         if (document == null) return;
         if (document.getText().equals(formatted)) {
+            MortiseLog.getInstance(project).info("格式化 · " + file.getName() + " · 已规范");
             MortiseNotifications.info(project, "Mortise 格式化", "已是规范格式");
             return;
         }
@@ -162,6 +165,7 @@ public final class FormatFileAction extends DumbAwareAction {
                 editor.getCaretModel().moveToOffset(Math.min(caret, document.getTextLength()));
             }
         });
+        MortiseLog.getInstance(project).info("格式化 · " + file.getName() + " · 已写入");
     }
 
     private static @Nullable VirtualFile fileOf(@NotNull AnActionEvent event) {

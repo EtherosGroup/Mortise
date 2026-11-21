@@ -16,6 +16,31 @@ public final class MortiseToolchainReport {
     private MortiseToolchainReport() {
     }
 
+    /**
+     * 把当前工具链结论写进「Mortise」面板
+     *
+     * 后台线程取快照（会扫文件系统），写面板本身是线程安全的
+     */
+    public static void writeToLog(@Nullable Project project) {
+        if (project == null || project.isDisposed()) return;
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            ToolchainStatus.Snapshot snapshot = ToolchainStatus.detect(project);
+            ToolchainStatus.Runtime runtime = ToolchainStatus.runtime();
+            boolean builtinMcpInstalled = com.intellij.ide.plugins.PluginManager.isPluginInstalled(
+                    com.intellij.openapi.extensions.PluginId.getId("com.intellij.mcpServer"));
+            String report = format(project, snapshot, runtime, pluginVersionText(), builtinMcpInstalled);
+            MortiseLog log = MortiseLog.getInstance(project);
+            log.info("工具链探测");
+            log.block("INFO", report);
+        });
+    }
+
+    private static @Nullable String pluginVersionText() {
+        var descriptor = com.intellij.ide.plugins.PluginManager.getPlugin(
+                com.intellij.openapi.extensions.PluginId.getId(com.mortise.idea.MortisePlugin.PLUGIN_ID));
+        return descriptor == null ? null : descriptor.getVersion();
+    }
+
     public static @NotNull String format(@Nullable Project project,
                                          @NotNull ToolchainStatus.Snapshot snapshot,
                                          @NotNull ToolchainStatus.Runtime runtime,

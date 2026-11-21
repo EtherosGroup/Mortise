@@ -65,6 +65,12 @@
         displayName="Mortise"
         parentId="tools"/>
     <statusBarWidgetFactory id="Mortise" implementation="com.mortise.idea.ui.MortiseStatusBarWidgetFactory"/>
+    <toolWindow id="Mortise"
+                anchor="bottom"
+                icon="com.mortise.idea.MortiseIcons.FILE"
+                factoryClass="com.mortise.idea.ui.MortiseLogToolWindowFactory"
+                canCloseContents="true"
+                doNotActivateOnStart="true"/>
     <editorNotificationProvider implementation="com.mortise.idea.ui.MortiseToolchainNotificationProvider"/>
   </extensions>
 
