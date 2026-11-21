@@ -221,6 +221,105 @@ before = problems.length;
     if (problems.length === before) notes.push(`CHANGELOG ↔ 实现 OK（${new Set(names).size} 工具 / ${new Set(commands).size} 命令或设置名可在代码中找到）`);
 }
 
+/* ---------- 图标几何----------
+ * 用户肉眼报过「右下角方块没盖住 M 的右下角」。用像素判定锁定：
+ * ① icon.png 是 128×128 RGBA、四角透明；② 存在青色的 M 与橙色的榫头；
+ * ③ **榫头矩形区域内不得有青色像素**（即竖笔末端被完全盖住，不露青边）；
+ * ④ 同时存在 `icon.svg` 且 `<rect>` 的 x/y/宽高与 `make-icon.py` 的 TENON_* 一致 */
+before = problems.length;
+{
+    const decoder = readFileSync(join(root, "tools", "make-icon.py"), "utf8");
+    const grab = (name) => {
+        const m = new RegExp(`^${name} = ([0-9.]+)`, "m").exec(decoder);
+        return m ? Number(m[1]) : NaN;
+    };
+    const tenonX = grab("TENON_X");
+    const tenonY = grab("TENON_Y");
+    const tenonSize = grab("TENON_SIZE");
+    const markRightX = grab("MARK_RIGHT_X");
+    const markStroke = grab("MARK_STROKE");
+    const markBottomY = grab("MARK_BOTTOM_Y");
+    if ([tenonX, tenonY, tenonSize, markRightX, markStroke, markBottomY].some((v) => Number.isNaN(v)))
+        fail("make-icon.py 缺 TENON_* / MARK_* 常量");
+    /* M 右竖笔左缘与外接矩形（由常量推导，与生成器同源） */
+    const stemLeft = markRightX - markStroke / 2;
+    const stemBottom = markBottomY + markStroke / 2;
+
+    /* 用 Python 读回 PNG 像素做几何判定（复用同一解释器，避免在 Node 里手写 PNG） */
+    const bandTop = Math.floor(tenonY);
+    const bandBottom = Math.ceil(tenonY + tenonSize);
+    const stemLeftPx = Math.floor(stemLeft) - 1;
+    const script = `
+import zlib, struct, sys
+d = open(${JSON.stringify(join(root, "icon.png"))}, "rb").read()
+pos, idat = 8, b""
+w = h = ct = 0
+while pos < len(d):
+    ln = struct.unpack(">I", d[pos:pos+4])[0]; tag = d[pos+4:pos+8]
+    if tag == b"IHDR": w, h, _bd, ct = struct.unpack(">IIBB", d[pos+8:pos+18])
+    elif tag == b"IDAT": idat += d[pos+8:pos+8+ln]
+    pos += 12 + ln
+raw = zlib.decompress(idat); stride = w*4; rows=[]; prev=bytearray(stride); i=0
+for _ in range(h):
+    f = raw[i]; i += 1; line = bytearray(raw[i:i+stride]); i += stride
+    if f == 1:
+        for x in range(4, stride): line[x] = (line[x] + line[x-4]) & 255
+    elif f == 2:
+        for x in range(stride): line[x] = (line[x] + prev[x]) & 255
+    rows.append(bytes(line)); prev = line
+def px(x, y):
+    o = x*4; return tuple(rows[y][o:o+4])
+isC = lambda p: p[2] > 200 and p[3] > 200 and p[0] < 150
+isO = lambda p: p[0] > 180 and 100 < p[1] < 210 and p[2] < 90 and p[3] > 100
+corners = [px(0,0)[3], px(w-1,0)[3], px(0,h-1)[3], px(w-1,h-1)[3]]
+cx = [x for y in range(h) for x in range(w) if isC(px(x,y))]
+ox = [x for y in range(h) for x in range(w) if isO(px(x,y))]
+oy = [y for y in range(h) for x in range(w) if isO(px(x,y))]
+# 缺陷判定：榫头所在的横带内、竖笔左缘以右（含榫头左右两侧）都不得有青色 —— 
+# 这样「方块偏右露出竖笔左壁」与「方块偏左没盖住」两类失败都能抓到
+band_top, band_bottom, stem_left = ${bandTop}, ${bandBottom}, ${stemLeftPx}
+leak = sum(1 for y in range(max(0, band_top), min(h, band_bottom))
+           for x in range(max(0, stem_left), w) if isC(px(x, y)))
+print(f"{w} {h} {ct} {max(corners)} {int(len(cx) > 0)} {int(len(ox) > 0)} {leak} {min(ox)} {max(ox)} {min(oy)} {max(oy)}")
+`;
+    let out = "";
+    try {
+        out = execFileSync("python3", ["-c", script], { cwd: root, encoding: "utf8", timeout: 60000 }).trim();
+    } catch (err) {
+        fail(`读回 icon.png 失败：${err?.stderr ?? err?.message ?? err}`);
+    }
+    if (out) {
+        const [w, h, ct, maxCornerAlpha, hasCyan, hasOrange, leak, ox0, ox1, oy0, oy1] = out.split(/\s+/).map(Number);
+        if (w !== 128 || h !== 128) fail(`icon.png 尺寸应为 128×128（实得 ${w}×${h}）`);
+        if (ct !== 6) fail(`icon.png 颜色类型应为 6（RGBA，实得 ${ct}）`);
+        if (maxCornerAlpha !== 0) fail(`icon.png 四角应透明（最大 alpha ${maxCornerAlpha}）`);
+        if (!hasCyan) fail("icon.png 里找不到青色 M");
+        if (!hasOrange) fail("icon.png 里找不到橙色榫头");
+        if (leak !== 0)
+            fail(`榫头横带（y ${bandTop}..${bandBottom}，x ≥ ${stemLeftPx}）内仍有 ${leak} 个青色像素——M 右竖笔没被完全盖住`);
+        /* 榫头矩形应与 make-icon.py 的常量一致（容差 2px：抗锯齿边界） */
+        const rectOf = (a, b) => Math.abs(a - b) <= 2;
+        if (!rectOf(ox0, tenonX) || !rectOf(oy0, tenonY)) fail(`icon.png 榫头左上 ${ox0},${oy0} 与 TENON_X/Y=${tenonX},${tenonY} 不符`);
+        if (!rectOf(ox1 - ox0 + 1, tenonSize) || !rectOf(oy1 - oy0 + 1, tenonSize)) fail(`icon.png 榫头尺寸与 TENON_SIZE=${tenonSize} 不符`);
+
+        /* SVG：<rect> 的 x/y/width/height 必须与常量一致 */
+        const svg = readFileSync(join(root, "icon.svg"), "utf8");
+        const rects = [...svg.matchAll(/<rect x="([0-9.]+)" y="([0-9.]+)" width="([0-9.]+)" height="([0-9.]+)"/g)]
+            .map((m) => m.slice(1).map(Number));
+        const tenon = rects.find(([, , wd, ht]) => wd === tenonSize && ht === tenonSize);
+        if (!tenon) fail(`icon.svg 里找不到 ${tenonSize}×${tenonSize} 的榫头 rect`);
+        else if (tenon[0] !== tenonX || tenon[1] !== tenonY) fail(`icon.svg 榫头位置 ${tenon[0]},${tenon[1]} 与 TENON_X/Y 不符`);
+        /* 常量层面：方块左上必须越过竖笔左缘、且方块要盖到竖笔底端 */
+        if (tenonX >= stemLeft) fail(`TENON_X=${tenonX} 未越过竖笔左缘 ${stemLeft}（会露青边）`);
+        if (tenonY >= stemBottom) fail(`TENON_Y=${tenonY} 不在竖笔底端 ${stemBottom} 之上（没压住笔画末端）`);
+        if (tenonX + tenonSize < markRightX + markStroke / 2) fail("方块右缘未盖住竖笔右侧");
+        if (tenonY + tenonSize < stemBottom) fail("方块下缘未盖住竖笔底端");
+        if (!svg.includes('viewBox="0 0 128 128"')) fail("icon.svg 缺 viewBox=\"0 0 128 128\"");
+        if (/<text|<image|xlink:href/.test(svg)) fail("icon.svg 不应包含文本或外部引用（纯图形）");
+    }
+    if (problems.length === before) notes.push(`图标几何 OK（128×128 RGBA / 四角透明 / 榫头盖住竖笔 0 青像素 / SVG 与常量一致）`);
+}
+
 /* ---------- SPDX 短标识：源码/工具文件头必须声明 Apache-2.0 ---------- */
 
 before = problems.length;

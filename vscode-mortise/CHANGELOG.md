@@ -6,6 +6,9 @@
 
 ### 新增
 
+- 图标改为**同一份几何参数**生成 `icon.png` + 新 `icon.svg`（`tools/make-icon.py`，纯标准库）；
+  修掉「橙色榫头没盖住 M 右下角」的缺陷（方块左缘 88 → 86，`check-package` 加像素级门禁）。
+
 - MCP 工具（11 → 13 个）：`mortise_workspace_check`（工作区诊断汇总）、`mortise_workspace_symbols`
   （工作区符号搜索）、`mortise_hover` / `mortise_definition`（复用 LSP 的悬停与跳转定义，
   1-based 行列入参；同一文件内容未变时不重复同步文档）。

@@ -52,7 +52,7 @@ try {
     /* ---------- 2 关键文件与 package.json ---------- */
     let before = problems.length;
     const required = [
-        "package.json", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "icon.png",
+        "package.json", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "icon.png", "icon.svg",
         "src/extension.js", "src/mcp/server.mjs", "src/mcp/tools.mjs", "src/mcp/compiler-bridge.mjs",
         "src/lsp/server.js", "src/lspclient.js", "src/lspwiring.js", "src/lspconvert.js",
         "syntaxes/mortise.tmLanguage.json",

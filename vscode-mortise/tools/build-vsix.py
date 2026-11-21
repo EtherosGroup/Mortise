@@ -73,6 +73,9 @@ for snippet in contributes.get("snippets", []):
 icon = pkg.get("icon")
 if icon:
     payload.append(rel_path(icon))
+# ：icon.svg 是 icon.png 的矢量源（同一份几何生成），一并分发便于再生成/放大使用
+if os.path.isfile(os.path.join(root, "icon.svg")):
+    payload.append("icon.svg")
 for extra in ("CHANGELOG.md", "LICENSE", "LICENSE.md", "LICENSE.txt", "NOTICE"):
     if os.path.isfile(os.path.join(root, extra)):
         payload.append(extra)

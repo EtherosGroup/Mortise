@@ -285,6 +285,7 @@ MCP 客户端配置（路径按本机替换；`mortise.copyMcpConfig` 会直接�
 
 ### 发布前检查
 
+- **图标**：`icon.png`（128×128 RGBA，VSIX 用）与 `icon.svg`（矢量源）由 `tools/make-icon.py` **同一份几何参数**生成——深色圆角底 + 青色 M + 右下橙色「榫头」小方块（方块左上压住 M 右竖笔末端，`check-package` 用像素判定锁定「不露青边」）；改图标只需改脚本常量后重跑。
 - **许可证**：`package.json` 为 `Apache-2.0`，仓库根 `LICENSE`（Apache-2.0 全文）+ `NOTICE`（归属声明）；**所有 `src/` 与 `tools/` 下的 JS/MJS 文件头都有 `SPDX-License-Identifier: Apache-2.0` 短标识**（`check-package` 逐个校验）；打包时 `LICENSE`/`NOTICE` 自动附在 VSIX 里（`extension/LICENSE`、`extension/NOTICE`）。
 - `npm run check:package`：校验 Marketplace 元数据——许可证（SPDX + 全文 + NOTICE）、**CHANGELOG `[Unreleased]` 点名的工具/命令/设置必须真实存在**、图标 128×128 PNG、`galleryBanner`、
   `CHANGELOG.md` 的 `[Unreleased]` 与当前版本段、README 关键章节，以及 VSIX payload
