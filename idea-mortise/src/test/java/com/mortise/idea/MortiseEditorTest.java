@@ -214,6 +214,45 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         }
     }
 
+    public void testEnterIndentsAfterOpenBrace() {
+        assertEquals("class A { 之后回车缩进一层", "    ", enterIndentAt("class A {<caret>\n}\n"));
+    }
+
+    public void testEnterKeepsDepthInsideNestedBlock() {
+        assertEquals("嵌套块内回车缩进两层", "        ",
+                enterIndentAt("class A {\n    void f() {\n        s32 x = 1;<caret>\n    }\n}\n"));
+    }
+
+    public void testEnterIndentsCaseBody() {
+        /* case 标签后正文比标签再深一层：两层花括号 + case 一层 = 12 */
+        assertEquals("case 标签后回车多缩一层", "            ",
+                enterIndentAt("s32 f(s32 v) {\n    switch (v) {\n        case 1:<caret>\n    }\n}\n"));
+    }
+
+    public void testEnterKeepsExistingIndentWhenAlreadyRight() {
+        /* 已经是正确缩进时不叠加：再按一次回车仍是一层 */
+        myFixture.configureByText(MortiseFileType.INSTANCE, "class A {\n<caret>\n}\n");
+        myFixture.type("\n");
+        com.intellij.openapi.editor.Document document = myFixture.getEditor().getDocument();
+        int line = document.getLineNumber(myFixture.getEditor().getCaretModel().getOffset());
+        String current = document.getText(new com.intellij.openapi.util.TextRange(
+                document.getLineStartOffset(line), document.getLineEndOffset(line)));
+        assertEquals("正确缩进不应被叠加", "    ", current);
+    }
+
+    /** 打字后光标所在行的缩进 */
+    private String enterIndentAt(String source) {
+        myFixture.configureByText(MortiseFileType.INSTANCE, source);
+        myFixture.type("\n");
+        com.intellij.openapi.editor.Document document = myFixture.getEditor().getDocument();
+        int line = document.getLineNumber(myFixture.getEditor().getCaretModel().getOffset());
+        String text = document.getText(new com.intellij.openapi.util.TextRange(
+                document.getLineStartOffset(line), document.getLineEndOffset(line)));
+        int index = 0;
+        while (index < text.length() && text.charAt(index) == ' ') index++;
+        return text.substring(0, index);
+    }
+
     public void testNoUnexpectedHighlightInfos() {
         myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
         List<HighlightInfo> errors = myFixture.doHighlighting();

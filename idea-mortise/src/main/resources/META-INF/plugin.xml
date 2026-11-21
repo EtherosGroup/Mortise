@@ -47,6 +47,7 @@
                          implementation="com.mortise.idea.lang.MortiseTemplateContextType"/>
     <defaultLiveTemplates file="liveTemplates/Mortise.xml"/>
     <fileTypeIndentOptionsProvider implementation="com.mortise.idea.lang.MortiseIndentOptionsProvider"/>
+    <enterHandlerDelegate implementation="com.mortise.idea.lang.MortiseEnterHandler"/>
 
     <!-- 服务与基础设施 -->
     <notificationGroup id="Mortise" displayType="BALLOON" key="notification.group.mortise"/>
