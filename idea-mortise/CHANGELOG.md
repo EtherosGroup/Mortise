@@ -21,6 +21,9 @@
 - 运行程序：Run Configuration「Mortise 程序」（编译成 ELF 后执行），支持程序参数、工作目录、
   `-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小；
   在编辑器或文件树右键即可运行当前文件
+- Node 自动探测补版本管理器：nvm / volta / fnm / asdf（按版本号取最新），
+  修「IDEA 从桌面启动时 PATH 里没有 nvm，导致判为找不到 Node、LSP 不启动」
+- 设置页三个路径字段加提示：标准库可填三层里任意一层、Node 留空时的查找顺序
 - 语言服务器状态可见：状态栏 tooltip 显示运行中 / 启动中 / 已停止 / 意外退出，意外退出时状态栏切警示态并弹重启通知；客户端按项目过滤（避免 A 项目崩溃影响 B 项目）
 - 工具链报告补内置 MCP 状态行（开关 / 端口 / 是否运行）
 - 输出面板：底部「Mortise」工具窗口，记录工具链探测、格式化与错误；带复制全部 / 清空 / 重新探测
@@ -31,4 +34,4 @@
 - 代码片段：27 组 / 44 个 Live Template，与 VS Code 扩展同一份片段来源（`tools/gen-snippets.mjs` 生成，`--check` 守一致性）
 - 缩进默认值：4 空格、不用制表符（可在 设置 → 编辑器 → 代码样式 → Mortise 调整）
 - 图标：文件类型 16×16、插件 40×40，各带深色变体；`tools/check-icon.mjs` 用 IDEA 自带 jsvg 真渲染做像素级断言
-- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、图标、片段一致性、`verifyPluginStructure`、IDE 内装载冒烟（58 项测试：装载 8 / 编辑器 17 / MCP 3 / 运行配置 9 / 入口标记与模板 4 / 格式化 3 / 输出面板 6 / LSP 状态 8）
+- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、图标、片段一致性、`verifyPluginStructure`、IDE 内装载冒烟（70 项测试：装载 8 / 编辑器 17 / MCP 3 / 运行配置 9 / 入口标记与模板 4 / 格式化 3 / 输出面板 6 / LSP 状态 8 / 工具链定位 12）

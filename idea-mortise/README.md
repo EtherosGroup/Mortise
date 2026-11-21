@@ -25,9 +25,9 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 依赖 | 要求 | 说明 |
 | --- | --- | --- |
 | IDE | 2026.2 及以上 | 使用 IntelliJ Platform Gradle Plugin 2.20.1 构建，`since-build=262` |
-| Node.js | 18 及以上 | LSP 与 MCP 服务器运行时；也可在设置里指定绝对路径 |
+| Node.js | 18 及以上 | LSP 与 MCP 服务器运行时。留空依次取 `$MORTISE_NODE` → `PATH` → 常见安装位置 → nvm / volta / fnm / asdf（取最新版本）；IDE 从桌面启动时不继承 shell PATH，版本管理器装法靠这一步兜住 |
 | mortisec | 本仓库编译器 | 路径依次取：设置项 → `$MORTISE_COMPILER` → `PATH` → `<工作区>/compiler/build/mortisec` |
-| 标准库 | 本仓库 `stdlib/mortise/lang` | 路径依次取：设置项 → `$MORTISE_STDLIB` → 工作区根 → `mortisec` 上两级 → 从 `mortisec` 目录逐级向上 |
+| 标准库 | 本仓库 `stdlib/mortise/lang` | 设置项可填仓库根（含 `stdlib/`）、`stdlib/`、`stdlib/mortise` 或 `stdlib/mortise/lang` 任一层；留空依次取 `$MORTISE_STDLIB` → 工作区根 → `mortisec` 上两级 → 从 `mortisec` 目录逐级向上 |
 
 三者任一缺失时插件仍可加载：只在编辑器顶部提示一次、状态栏显示 `Mortise ⚠`，LSP 不启动。
 

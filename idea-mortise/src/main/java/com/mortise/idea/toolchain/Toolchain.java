@@ -105,7 +105,87 @@ public final class Toolchain {
             Path path = Paths.get(candidate);
             if (Files.isRegularFile(path)) return new Location(path, "常见安装位置");
         }
+        /* 版本管理器安装：IDEA 从桌面启动时不继承 shell 的 PATH，nvm / volta / fnm 里的 node 找不到 */
+        Location versionManager = locateVersionManagerNode(windows);
+        if (versionManager != null) return versionManager;
         return null;
+    }
+
+    /** 版本管理器里的 node：nvm → volta → fnm → asdf，先命中先用 */
+    private static @Nullable Location locateVersionManagerNode(boolean windows) {
+        String home = System.getProperty("user.home", "");
+        if (home.isEmpty()) return null;
+        return locateVersionManagerNode(Paths.get(home), windows);
+    }
+
+    private static @Nullable Location locateVersionManagerNode(@NotNull Path homePath, boolean windows) {
+        String exe = windows ? "node.exe" : "node";
+
+        Location nvm = newestVersionedNode(
+                homePath.resolve(".nvm").resolve("versions").resolve("node"), "bin", exe);
+        if (nvm != null) return new Location(nvm.path(), "nvm");
+
+        Path volta = homePath.resolve(".volta").resolve("bin").resolve(exe);
+        if (Files.isRegularFile(volta)) return new Location(volta, "volta");
+
+        Location fnm = newestVersionedNode(
+                homePath.resolve(".fnm").resolve("node-versions"), Paths.get("installation", "bin"), exe);
+        if (fnm != null) return new Location(fnm.path(), "fnm");
+
+        Path asdf = homePath.resolve(".asdf").resolve("shims").resolve(exe);
+        if (Files.isRegularFile(asdf)) return new Location(asdf, "asdf");
+        return null;
+    }
+
+    /** 版本目录下取最新版本的 node：按版本号数值比较，v26 比 v9 新 */
+    private static @Nullable Location newestVersionedNode(@NotNull Path versionsDir,
+                                                          @NotNull String binDir,
+                                                          @NotNull String exe) {
+        return newestVersionedNode(versionsDir, Paths.get(binDir), exe);
+    }
+
+    private static @Nullable Location newestVersionedNode(@NotNull Path versionsDir,
+                                                          @NotNull Path binDir,
+                                                          @NotNull String exe) {
+        if (!Files.isDirectory(versionsDir)) return null;
+        try (java.util.stream.Stream<Path> stream = Files.list(versionsDir)) {
+            java.util.List<Path> versions = stream
+                    .filter(Files::isDirectory)
+                    .sorted(Toolchain::compareVersionDesc)
+                    .toList();
+            for (Path version : versions) {
+                Path candidate = version.resolve(binDir).resolve(exe);
+                if (Files.isRegularFile(candidate)) return new Location(candidate, "");
+            }
+        } catch (java.io.IOException ignored) {
+            // 目录读不了按未安装处理
+        }
+        return null;
+    }
+
+    /** 版本目录名倒序比较：v26.12.1 > v24.22.1 > v9.0.0 */
+    private static int compareVersionDesc(@NotNull Path left, @NotNull Path right) {
+        return -compareVersion(left.getFileName().toString(), right.getFileName().toString());
+    }
+
+    private static int compareVersion(@NotNull String left, @NotNull String right) {
+        String[] leftParts = left.replaceFirst("^v", "").split("[.\\-+]");
+        String[] rightParts = right.replaceFirst("^v", "").split("[.\\-+]");
+        int length = Math.max(leftParts.length, rightParts.length);
+        for (int index = 0; index < length; index++) {
+            int leftValue = index < leftParts.length ? numberOrZero(leftParts[index]) : 0;
+            int rightValue = index < rightParts.length ? numberOrZero(rightParts[index]) : 0;
+            if (leftValue != rightValue) return Integer.compare(leftValue, rightValue);
+        }
+        return left.compareTo(right);
+    }
+
+    private static int numberOrZero(@NotNull String text) {
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** 项目工作区根（多根工作区返回多个） */
@@ -120,6 +200,21 @@ public final class Toolchain {
         }
         if (roots.isEmpty()) roots.add(Paths.get(base.getPath()));
         return roots;
+    }
+
+    /** 测试入口：标准库目录容错 */
+    static @Nullable Path normalizeStdlibForTest(@NotNull Path base) {
+        return normalizeStdlib(base);
+    }
+
+    /** 测试入口：版本管理器 node 探测 */
+    static @Nullable Location locateVersionManagerNodeForTest(@NotNull Path home, boolean windows) {
+        return locateVersionManagerNode(home, windows);
+    }
+
+    /** 测试入口：版本号比较 */
+    static int compareVersionForTest(@NotNull String left, @NotNull String right) {
+        return compareVersion(left, right);
     }
 
     private static @Nullable Path normalizeStdlib(@NotNull Path base) {

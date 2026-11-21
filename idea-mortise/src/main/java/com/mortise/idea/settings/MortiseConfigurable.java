@@ -155,10 +155,20 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         panel = null;
     }
 
+    /** 字段提示：鼠标悬停可见；JTextField 没有 emptyText，用 tooltip 表达 */
+    private static void hint(@NotNull TextFieldWithBrowseButton field, @NotNull String text) {
+        field.getTextField().setToolTipText(text);
+        field.setToolTipText(text);
+    }
+
     private @NotNull JPanel buildPanel() {
         compilerField = fileField("选择 mortisec 可执行文件", false);
         stdlibField = fileField("选择标准库目录", true);
         nodeField = fileField("选择 Node 可执行文件", false);
+        /* 留空即可自动查找；把「填哪一层」写进提示，这是实际最容易填错的地方 */
+        hint(compilerField, "留空自动查找：PATH / 工作区 compiler/build");
+        hint(stdlibField, "留空自动查找；也可填仓库根或 stdlib 目录");
+        hint(nodeField, "留空自动查找：PATH / nvm / volta / fnm / asdf");
 
         extraArgsModel = new CollectionListModel<>(new ArrayList<>());
         extraArgsList = new JBList<>(extraArgsModel);
@@ -192,6 +202,10 @@ public final class MortiseConfigurable implements SearchableConfigurable {
                 .addComponent(alignCaseBox)
                 .addLabeledComponent("格式化折行宽度（0 = 默认）", lineWidthSpinner)
                 .addComponent(new JBLabel("编译器路径留空时依次查找 MORTISE_COMPILER、PATH、工作区 compiler/build"))
+                .addComponent(new JBLabel("标准库路径可填仓库根（含 stdlib/）、stdlib/ 或 stdlib/mortise/lang；"
+                        + "留空时依次查找 MORTISE_STDLIB、工作区根、mortisec 上级目录"))
+                .addComponent(new JBLabel("Node 路径留空时依次查找 MORTISE_NODE、PATH、"
+                        + "常见安装位置、nvm / volta / fnm / asdf（取最新版本）"))
                 .addComponentFillVertically(new JPanel(), 0)
                 .getPanel();
         loadFields(MortiseSettings.getInstance());
