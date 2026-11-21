@@ -35,6 +35,21 @@ public final class MortiseToolchainReport {
         });
     }
 
+    /** 内置 MCP 服务器的开关与实际端口；未装插件时返回「不可用」 */
+    private static @NotNull String builtinMcpStatus() {
+        java.util.Map<String, Object> state = com.mortise.idea.mcp.McpBuiltinServer.describe();
+        if (state == null || state.isEmpty()) return "不可用";
+        Object available = state.get("available");
+        if (!Boolean.TRUE.equals(available)) return "不可用";
+        StringBuilder text = new StringBuilder(Boolean.TRUE.equals(state.get("enabled")) ? "已开启" : "未开启");
+        Object port = state.get("port");
+        if (port == null) port = state.get("configuredPort");
+        if (port != null) text.append(" · 端口 ").append(port);
+        Object running = state.get("running");
+        text.append(Boolean.TRUE.equals(running) ? " · 运行中" : " · 未运行");
+        return text.toString();
+    }
+
     private static @Nullable String pluginVersionText() {
         var descriptor = com.intellij.ide.plugins.PluginManager.getPlugin(
                 com.intellij.openapi.extensions.PluginId.getId(com.mortise.idea.MortisePlugin.PLUGIN_ID));
@@ -61,6 +76,9 @@ public final class MortiseToolchainReport {
         text.append("编译器诊断 · ").append(snapshot.compilerDiagnostics() ? "已启用" : "未启用").append('\n');
         text.append("warning · ").append(snapshot.warnings() ? "显示" : "隐藏").append('\n');
         text.append("MCP 内置集成 · ").append(builtinMcpInstalled ? "已安装" : "未安装").append('\n');
+        if (builtinMcpInstalled) {
+            text.append("MCP 内置状态 · ").append(builtinMcpStatus()).append('\n');
+        }
         text.append("MCP 客户端配置 · ").append(runtime.mcpServerEntry() != null && snapshot.node() != null
                 ? "可生成" : "不可生成");
         return text.toString();

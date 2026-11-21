@@ -277,6 +277,45 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         assertEquals("配色页展示名", "Mortise", page.getDisplayName());
     }
 
+    public void testNestedGenericTokens() {
+        /*
+         * 嵌套泛型 Box<Box<s32>>：编译器把 >> 当单个 punct，高亮侧切成两个 GENERIC_GT
+         * 断言「尖括号配平」——不管切成几个 token，左右数量必须相等，
+         * 折叠与括号匹配会错位。用例放在 class 体内与 new 之后，这才是泛型常见的上下文
+         */
+        com.intellij.openapi.fileTypes.SyntaxHighlighter highlighter =
+                com.intellij.openapi.fileTypes.SyntaxHighlighterFactory.getSyntaxHighlighter(
+                        MortiseFileType.INSTANCE, getProject(), null);
+        com.intellij.lexer.Lexer lexer = highlighter.getHighlightingLexer();
+        lexer.start("class A {\n    Box<Box<s32>> g;\n    new Box<Box<s32>>();\n}\n");
+        int open = 0;
+        int close = 0;
+        while (lexer.getTokenType() != null) {
+            String type = lexer.getTokenType().toString();
+            if (type.startsWith("GENERIC_LT")) open++;
+            else if (type.startsWith("GENERIC_GT")) close++;
+            lexer.advance();
+        }
+        assertTrue("应识别出泛型左尖括号，实际 " + open, open >= 2);
+        assertEquals("泛型尖括号应配平：开 " + open + " 闭 " + close, open, close);
+    }
+
+    public void testLessThanInComparisonIsNotGeneric() {
+        /* 比较运算不应被当成泛型：否则折叠与括号匹配会错位 */
+        com.intellij.openapi.fileTypes.SyntaxHighlighter highlighter =
+                com.intellij.openapi.fileTypes.SyntaxHighlighterFactory.getSyntaxHighlighter(
+                        MortiseFileType.INSTANCE, getProject(), null);
+        com.intellij.lexer.Lexer lexer = highlighter.getHighlightingLexer();
+        lexer.start("s32 f(s32 a, s32 b) {\n    return a < b;\n}\n");
+        int generic = 0;
+        while (lexer.getTokenType() != null) {
+            String type = lexer.getTokenType().toString();
+            if (type.startsWith("GENERIC_")) generic++;
+            lexer.advance();
+        }
+        assertEquals("比较运算不应产生泛型 token", 0, generic);
+    }
+
     public void testNoUnexpectedHighlightInfos() {
         myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
         List<HighlightInfo> errors = myFixture.doHighlighting();
