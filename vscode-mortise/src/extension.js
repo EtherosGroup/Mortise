@@ -450,6 +450,21 @@ function activate(context) {
             if (!event.affectsConfiguration(CONFIG)) return;
             if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;
             updateStatusBar();
+            /* LSP 开关只能在激活时决定（客户端与 provider 都已注册好）→ 明确提示需要重载窗口，
+             * 并给一个「立即重载」按钮，避免用户以为设置没生效 */
+            if (event.affectsConfiguration(LSP_ENABLED) && setting(LSP_ENABLED, false) !== lspEnabled) {
+                const want = setting(LSP_ENABLED, false);
+                output.appendLine(`[lsp] mortise.lsp.enabled 已改为 ${want}：需要重载窗口生效（当前会话仍是 ${lspEnabled}）`);
+                void vscode.window.showInformationMessage(
+                    `Mortise: 需要重载窗口才能${want ? "启用" : "停用"} LSP 客户端`,
+                    "立即重载",
+                ).then((choice) => {
+                    if (choice === "立即重载") {
+                        void vscode.commands.executeCommand("workbench.action.reloadWindow");
+                    }
+                });
+                return;   /* 其它设置等重载后再应用，避免半启用状态 */
+            }
             if (lspEnabled) return;   /* LSP 适配层自行转发 didChangeConfiguration */
             const enabled = compilerEnabled();
             for (const doc of vscode.workspace.textDocuments) {

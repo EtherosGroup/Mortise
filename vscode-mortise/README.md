@@ -265,7 +265,7 @@ node tools/check-mcp.mjs    # 真实拉起服务器，跑完 initialize → tool
 | `mortise.inlayHints.parameterNames` | `false` | 在调用点每个实参前显示形参名（行内提示；需要能找到编译器） |
 | `mortise.formatting.lineWidth` | `0` | 格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式/控制条件在顶层运算符前折行、`for` 子句在 `;` 后折行；0 = 不折行（LSP `formatting.lineWidth` 同义） |
 | `mortise.formatting.alignCaseValues` | `false` | 格式化时把同一 `switch` 内 `case` 标签的值右对齐成列（如 `case   1:` / `case  10:`；LSP `formatting.alignCaseValues` 同义） |
-| `mortise.lsp.enabled` | `false` | **实验性**：启用内置 LSP 客户端（`src/lspclient.js` + `src/lspwiring.js`），诊断/悬停/补全/跳转/引用/重命名/格式化/代码操作/代码镜头/行内提示/类型层级/调用层级改由 `src/lsp/server.js` 提供；**切换后需重载窗口** |
+| `mortise.lsp.enabled` | `false` | **实验性**：启用内置 LSP 客户端（`src/lspclient.js` + `src/lspwiring.js`），诊断/悬停/补全/跳转/引用/重命名/格式化/代码操作/代码镜头/行内提示/类型层级/调用层级/语义高亮改由 `src/lsp/server.js` 提供；**切换后需重载窗口**（会弹提示 + 「立即重载」按钮） |
 | `mortise.lsp.trace` | `false` | LSP 客户端把收到的通知方法名写到「Mortise」输出通道（调试用） |
 
 ## 命令与状态栏

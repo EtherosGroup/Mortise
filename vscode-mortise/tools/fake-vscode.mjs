@@ -111,8 +111,15 @@ export function makeFakeVscode({
         window: {
             createOutputChannel: () => new FakeOutput(),
             createStatusBarItem: () => new FakeStatus(),
-            showInformationMessage: (m) => { record.messages.push({ kind: "info", message: String(m) }); return Promise.resolve(); },
-            showWarningMessage: (m) => { record.messages.push({ kind: "warn", message: String(m) }); return Promise.resolve(); },
+            showInformationMessage: (m, ...items) => {
+                record.messages.push({ kind: "info", message: String(m), items });
+                /* 默认选第一个按钮（模拟用户点击），便于测试「重载窗口」等动作链 */
+                return Promise.resolve(items.length ? items[0] : undefined);
+            },
+            showWarningMessage: (m, ...items) => {
+                record.messages.push({ kind: "warn", message: String(m), items });
+                return Promise.resolve(items.length ? items[0] : undefined);
+            },
             activeTextEditor: undefined,
         },
         workspace: {
@@ -131,7 +138,14 @@ export function makeFakeVscode({
             onDidRenameFiles: listener("renameFiles"),
         },
         languages,
-        commands: { registerCommand: (id, fn) => { record.commands.set(id, fn); return mkDisposable(); } },
+        commands: {
+            registerCommand: (id, fn) => { record.commands.set(id, fn); return mkDisposable(); },
+            executeCommand: (id, ...args) => {
+                record.executed = record.executed ?? [];
+                record.executed.push({ id, args });
+                return Promise.resolve(undefined);
+            },
+        },
         StatusBarAlignment: { Left: 1, Right: 2 },
         DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
         Diagnostic: FakeDiagnostic,
@@ -149,7 +163,7 @@ export function makeFakeVscode({
         CodeActionKind: { Empty: { value: "" }, QuickFix: { value: "quickfix" }, Refactor: { value: "refactor" }, Source: { value: "source" } },
         SemanticTokensLegend, SemanticTokens, SemanticTokensEdit, SemanticTokensEdits,
     };
-    return { vscode, record };
+    return { vscode, record, configValues: config };
 }
 
 /* patch Module._load 让 require("vscode") 拿到 fake；返回 restore() */
