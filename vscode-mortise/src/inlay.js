@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 行内提示的纯逻辑（供 LSP 服务端与 VS Code 扩展共用；可直接单测）
  *

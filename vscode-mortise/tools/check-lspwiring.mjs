@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * LSP → VS Code 适配层自检（fake vscode，不需要 VS Code / 编译器）
  *

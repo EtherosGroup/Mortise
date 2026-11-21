@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 测试用 fake `vscode` 模块（check-activate / check-workspaceflow 共用）
  *

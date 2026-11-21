@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 "use strict";
 /* 缩进 + 行内空白的规范化（textDocument/formatting）：
  * - 每行前导空白按花括号深度重排（字符串/字符/注释里的花括号不参与）；

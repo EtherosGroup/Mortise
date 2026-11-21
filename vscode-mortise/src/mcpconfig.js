@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * MCP 客户端配置生成（纯函数，零依赖）
  *

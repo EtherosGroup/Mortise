@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * MCP 工具实现（mortise.*）：
  *   mortise_version / mortise_check / mortise_build / mortise_run /

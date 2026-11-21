@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * LSP 客户端传输自检（headless，不需要 VS Code）
  *

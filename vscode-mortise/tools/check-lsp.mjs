@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 语言服务器（LSP MVP）端到端自检（纯 Node，不需要编辑器）
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 简单语法规则诊断（纯函数，便于 tools/check-extension.mjs 直接单测）
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * MCP 服务器的编译器桥（纯 Node，无依赖）
  *

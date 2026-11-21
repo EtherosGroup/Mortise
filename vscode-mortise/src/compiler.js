@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 编译器接口：定位 mortisec、拼参数、解析诊断、运行 check（纯 Node，不依赖 vscode）
  *

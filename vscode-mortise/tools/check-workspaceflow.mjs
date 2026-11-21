@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 「工作区检查 → 问题面板集合 → 保存后增量更新」端到端自检（fake vscode + 真实 mortisec）
  *

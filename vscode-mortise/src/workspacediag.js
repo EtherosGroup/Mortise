@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 工作区诊断 → VS Code 友好的纯数据（零依赖，不 require vscode）
  *

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 工作区诊断扁平化自检（纯函数，无 VS Code）
  *

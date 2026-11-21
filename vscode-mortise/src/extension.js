@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Mortise 扩展入口：诊断、悬停 / 补全、行内提示
  *

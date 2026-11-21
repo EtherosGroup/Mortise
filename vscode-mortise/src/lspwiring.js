@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * LSP → VS Code 适配层（由 extension.js 在 mortise.lsp.enabled 打开时调用）
  *

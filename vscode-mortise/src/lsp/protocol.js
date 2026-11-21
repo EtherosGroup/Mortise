@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * LSP 传输层：Content-Length 帧的编码与增量解析（纯 Node，无依赖）
  *

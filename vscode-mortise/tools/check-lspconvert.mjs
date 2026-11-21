@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * LSP → 扁平描述转换自检（纯函数，不需要 VS Code / 编译器）
  *

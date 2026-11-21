@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* LSP 能力 ↔ README 一致性检查：
  *  ① `src/lsp/server.js` 的 dispatch 里处理的每个 LSP 方法（以及 initialize 的 capabilities 隐含方法）
  *     必须在 README.md 里有记录；

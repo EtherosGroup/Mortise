@@ -11,7 +11,8 @@
 
 ### 变更
 
-- 许可证确定为 **Apache-2.0**（`LICENSE` 在仓库根，`NOTICE` 为归属声明），VSIX 自动附带两者。
+- 许可证确定为 **Apache-2.0**（`LICENSE` 在仓库根，`NOTICE` 为归属声明），VSIX 自动附带两者；
+  `src/` 与 `tools/` 下 33 个 JS/MJS 文件头补齐 `SPDX-License-Identifier: Apache-2.0` 短标识（`check-package` 校验）。
 
 ## [0.2.0] - 2026-11-19
 

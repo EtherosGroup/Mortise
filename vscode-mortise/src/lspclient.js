@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 最小 LSP 客户端（stdio + Content-Length 帧），零依赖、不依赖 vscode
  *

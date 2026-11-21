@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 用 VS Code 自带的 TextMate + Oniguruma 引擎验证 grammar
  *

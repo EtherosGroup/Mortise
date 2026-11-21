@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 扩展打包/发布元数据自检（无 VS Code、无网络）
  *
@@ -9,7 +10,7 @@
  * 用法：cd vscode-mortise && node tools/check-package.mjs
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -145,6 +146,25 @@ if (pkg) {
 if (problems.length === before && pkg) {
     const contributes = pkg.contributes ?? {};
     notes.unshift(`package.json 元数据齐全（${pkg.name} ${pkg.version}，${(contributes.commands ?? []).length} 命令、${Object.keys(contributes.configuration?.properties ?? {}).length} 设置）`);
+}
+
+/* ---------- SPDX 短标识：源码/工具文件头必须声明 Apache-2.0 ---------- */
+
+before = problems.length;
+{
+    const dirs = ["src", "src/lsp", "src/mcp", "tools"];
+    const files = [];
+    for (const dir of dirs) {
+        for (const f of readdirSync(join(root, dir))) {
+            if (/\.(js|mjs)$/.test(f)) files.push(join(dir, f));
+        }
+    }
+    if (!files.length) fail("未找到 src/ 或 tools/ 下的源码文件");
+    for (const rel of files) {
+        const head = readFileSync(join(root, rel), "utf8").split("\n").slice(0, 4).join("\n");
+        if (!head.includes("SPDX-License-Identifier: Apache-2.0")) fail(`源文件头缺 SPDX 标识：${rel}`);
+    }
+    if (problems.length === before) notes.push(`SPDX 标识 OK（${files.length} 个 src/tools 文件头均为 Apache-2.0）`);
 }
 
 /* ---------- VSIX payload（build-vsix --dry-run） ---------- */

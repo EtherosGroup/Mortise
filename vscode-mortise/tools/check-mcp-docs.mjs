@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * MCP 工具清单 ↔ README 一致性检查（无网络、不需要编译器）
  *

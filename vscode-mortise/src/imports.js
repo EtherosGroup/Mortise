@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * import 路径补全数据与纯函数（供 extension.js 与 tools/check-extension.mjs 共用）
  *

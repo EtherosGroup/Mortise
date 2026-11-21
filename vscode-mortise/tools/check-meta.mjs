@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 自检体系自身的元检查（防止「新增一个检查工具却忘了接进门禁」）
  *

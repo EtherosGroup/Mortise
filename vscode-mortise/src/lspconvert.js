@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * LSP 响应 → 扁平 JS 描述对象（纯函数，零依赖，不 require vscode）
  *

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * 扩展激活冒烟自检（fake vscode，不需要 VS Code）
  *
