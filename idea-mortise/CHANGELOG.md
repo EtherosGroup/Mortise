@@ -18,4 +18,7 @@
 - 命令：检查当前文件、检查工作区、重启语言服务器、复制 MCP 配置、显示工具链信息
 - 编辑器顶部提示：找不到 `mortisec` / Node / 标准库时提示一次
 - MCP：随插件分发 Node MCP 服务器，并向 IDE 内置 MCP 服务器贡献 Mortise 工具
-- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、`verifyPluginStructure`、IDE 内装载冒烟
+- 代码片段：27 组 / 44 个 Live Template，与 VS Code 扩展同一份片段来源（`tools/gen-snippets.mjs` 生成，`--check` 守一致性）
+- 缩进默认值：4 空格、不用制表符（可在 设置 → 编辑器 → 代码样式 → Mortise 调整）
+- 图标：文件类型 16×16、插件 40×40，各带深色变体；`tools/check-icon.mjs` 用 IDEA 自带 jsvg 真渲染做像素级断言
+- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、图标、片段一致性、`verifyPluginStructure`、IDE 内装载冒烟（8 项测试）

@@ -60,6 +60,17 @@ public final class MortisePluginLoadTest extends BasePlatformTestCase {
         assertEquals("Mortise", context.getPresentableName());
     }
 
+    public void testIndentOptions() {
+        /* 缩进默认值：4 空格、不用制表符 */
+        com.intellij.psi.codeStyle.CommonCodeStyleSettings.IndentOptions options =
+                com.intellij.psi.codeStyle.CodeStyleSettingsManager.getSettings(getProject())
+                        .getIndentOptions(MortiseFileType.INSTANCE);
+        assertNotNull("Mortise 文件类型没有缩进配置", options);
+        assertEquals("缩进宽度应为 4", 4, options.INDENT_SIZE);
+        assertFalse("默认不用制表符", options.USE_TAB_CHARACTER);
+        assertEquals("制表宽度应为 4", 4, options.TAB_SIZE);
+    }
+
     public void testSettingsService() {
         MortiseSettings settings = MortiseSettings.getInstance();
         assertNotNull("设置服务未注册", settings);
