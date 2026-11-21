@@ -253,6 +253,28 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         return text.substring(0, index);
     }
 
+    public void testColorSettingsPageExposesAllKeys() {
+        /* 配色页要能列出全部属性键：否则用户看不到、也改不了某个 token 的颜色 */
+        com.mortise.idea.lang.MortiseColorSettingsPage page =
+                new com.mortise.idea.lang.MortiseColorSettingsPage();
+        com.intellij.openapi.options.colors.AttributesDescriptor[] descriptors =
+                page.getAttributeDescriptors();
+        assertNotNull(descriptors);
+        assertTrue("配色页属性太少：" + descriptors.length, descriptors.length >= 30);
+        java.util.Set<com.intellij.openapi.editor.colors.TextAttributesKey> exposed = new java.util.HashSet<>();
+        for (com.intellij.openapi.options.colors.AttributesDescriptor descriptor : descriptors) {
+            assertNotNull("属性描述缺 key", descriptor.getKey());
+            assertNotNull("属性描述 " + descriptor.getKey().getExternalName() + " 缺展示名",
+                    descriptor.getDisplayName());
+            exposed.add(descriptor.getKey());
+        }
+        for (com.intellij.openapi.editor.colors.TextAttributesKey key
+                : com.mortise.idea.lang.MortiseSyntaxHighlighter.ALL_KEYS) {
+            assertTrue("配色页缺少属性键：" + key.getExternalName(), exposed.contains(key));
+        }
+        assertEquals("配色页展示名", "Mortise", page.getDisplayName());
+    }
+
     public void testNoUnexpectedHighlightInfos() {
         myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
         List<HighlightInfo> errors = myFixture.doHighlighting();
