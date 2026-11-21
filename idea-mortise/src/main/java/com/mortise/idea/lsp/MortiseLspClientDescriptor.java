@@ -86,21 +86,6 @@ final class MortiseLspClientDescriptor extends ProjectWideLspClientDescriptor {
 
     // 与 vscode-mortise 的 mortise.* 设置同形：初始化解包，不做 mortise 包装
     private @NotNull Map<String, Object> settingsMap() {
-        MortiseSettings settings = MortiseSettings.getInstance();
-        Map<String, Object> config = new LinkedHashMap<>();
-        Location compiler = Toolchain.locateCompiler(getProject());
-        if (compiler != null) config.put("compilerPath", compiler.path().toString());
-        Location stdlib = Toolchain.locateStdlib(getProject());
-        if (stdlib != null) config.put("stdlibDir", stdlib.path().toString());
-        config.put("args", new ArrayList<>(settings.extraArgs()));
-        Map<String, Object> inlayHints = new LinkedHashMap<>();
-        inlayHints.put("keywordNames", settings.isKeywordInlayHints());
-        inlayHints.put("parameterNames", settings.isParameterInlayHints());
-        config.put("inlayHints", inlayHints);
-        Map<String, Object> formatting = new LinkedHashMap<>();
-        formatting.put("lineWidth", settings.formatLineWidth());
-        formatting.put("alignCaseValues", settings.isAlignCaseValues());
-        config.put("formatting", formatting);
-        return config;
+        return MortiseLspSettings.fromSettings(getProject());
     }
 }

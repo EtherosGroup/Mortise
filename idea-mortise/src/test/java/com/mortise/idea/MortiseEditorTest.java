@@ -150,6 +150,35 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         }
     }
 
+    public void testLspSettingsShape() {
+        /* 初始化与运行期下发必须同形：服务端 handleInitialize 直接读扁平字段 */
+        java.util.Map<String, Object> settings =
+                com.mortise.idea.lsp.MortiseLspSettings.fromSettings(getProject());
+        assertTrue("应包含 args", settings.containsKey("args"));
+        assertTrue("应包含 inlayHints", settings.containsKey("inlayHints"));
+        assertTrue("应包含 formatting", settings.containsKey("formatting"));
+        assertFalse("不应做 mortise 包装（服务端读扁平字段）", settings.containsKey("mortise"));
+
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> inlay = (java.util.Map<String, Object>) settings.get("inlayHints");
+        assertTrue("inlayHints 应含 keywordNames", inlay.containsKey("keywordNames"));
+        assertTrue("inlayHints 应含 parameterNames", inlay.containsKey("parameterNames"));
+
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> formatting = (java.util.Map<String, Object>) settings.get("formatting");
+        assertTrue("formatting 应含 lineWidth", formatting.containsKey("lineWidth"));
+        assertTrue("formatting 应含 alignCaseValues", formatting.containsKey("alignCaseValues"));
+    }
+
+    public void testSettingsPushDoesNotThrowWithoutClient() {
+        /* 没有运行中的 LSP 客户端时下发应静默返回，不影响设置保存 */
+        try {
+            com.mortise.idea.lsp.MortiseLspSettingsSync.push(getProject());
+        } catch (RuntimeException e) {
+            fail("无客户端时下发不应抛异常：" + e);
+        }
+    }
+
     public void testNoUnexpectedHighlightInfos() {
         myFixture.configureByText(MortiseFileType.INSTANCE, SAMPLE);
         List<HighlightInfo> errors = myFixture.doHighlighting();

@@ -265,7 +265,29 @@ try {
         else pass(`formatting（${edits.length} 处编辑）`);
     }
 
-    /* 6：shutdown */
+    /* 6：运行期配置下发（IDE 设置页改动走这条路，不重启服务器） */
+    notify("workspace/didChangeConfiguration", {
+        settings: {
+            compilerPath,
+            stdlibDir,
+            args: [],
+            inlayHints: { keywordNames: true, parameterNames: true },
+            formatting: { lineWidth: 80, alignCaseValues: true },
+        },
+    });
+    /* 第 5 步已把该文档换成未格式化文本，这里按新内容取位置（行 1 是 "public class T {"） */
+    const hoverAfterConfig = await request("textDocument/hover", {
+        textDocument: { uri: uriOf(samplePath) },
+        position: { line: 1, character: 8 },
+    });
+    const configHoverText = hoverAfterConfig?.contents?.value ?? hoverAfterConfig?.contents ?? "";
+    if (String(configHoverText).length === 0) {
+        fail("下发 workspace/didChangeConfiguration 后 hover 失效（配置形状与服务端不匹配？）");
+    } else {
+        pass("运行期配置下发后会话仍可用");
+    }
+
+    /* 7：shutdown */
     await request("shutdown", null).catch(() => null);
     notify("exit", {});
 } catch (error) {

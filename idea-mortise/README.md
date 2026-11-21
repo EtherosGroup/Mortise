@@ -88,7 +88,8 @@ cd idea-mortise
 }
 ```
 
-改动设置后需要重启语言服务器（`Mortise.RestartLsp`）让新参数生效。
+设置页改动后自动下发 `workspace/didChangeConfiguration` 给运行中的语言服务器（配置形状与本节的 `initializationOptions` 同形），
+不必重载窗口；只有 `mortise.lspEnabled` 开关本身仍需重启语言服务器（`Mortise.RestartLsp`）。
 
 ## MCP
 

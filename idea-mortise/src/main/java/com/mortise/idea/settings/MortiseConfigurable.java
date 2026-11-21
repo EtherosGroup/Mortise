@@ -23,6 +23,7 @@ import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBList;
 import com.intellij.util.ui.FormBuilder;
 import com.mortise.idea.MortiseNotifications;
+import com.mortise.idea.lsp.MortiseLspSettingsSync;
 import com.mortise.idea.MortisePlugin;
 import com.mortise.idea.lsp.MortiseLspSupport;
 import com.mortise.idea.toolchain.Toolchain;
@@ -123,7 +124,19 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         ToolchainStatus.invalidate();
         settings.notifyChanged();
 
-        if (!before.equals(lspFingerprint(settings))) {
+        /*
+         * 语言服务器支持 workspace/didChangeConfiguration 热更新：把新设置直接推给运行中的客户端，
+         * 不必重载窗口。推不到的字段（如 lspEnabled 开关本身）仍提示重启
+         */
+        boolean changed = !before.equals(lspFingerprint(settings));
+        boolean pushed = false;
+        if (changed) {
+            for (Project project : ProjectManager.getInstance().getOpenProjects()) {
+                MortiseLspSettingsSync.push(project);
+                pushed = true;
+            }
+        }
+        if (changed && !pushed) {
             MortiseNotifications.info(null, "Mortise LSP 设置已变更",
                     "重载窗口或点「重启语言服务器」后生效",
                     MortiseConfigurable::attachRestartAction);
