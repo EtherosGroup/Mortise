@@ -110,7 +110,7 @@ function startServer(roots = [repoRoot]) {
             setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } res(-1); }, 5000);
         });
     };
-    return { request, notify, raw, waitMessage, close, stderr: () => stderr };
+    return { request, notify, raw, waitMessage, close, stderr: () => stderr, messages };
 }
 
 /* 工具返回：content[0].text 是 JSON（结构化工具）或纯文本；返回 {isError, text, json} */
@@ -155,6 +155,7 @@ function validateSchema(value, schema, path, errors) {
     if (Array.isArray(schema.enum) && !schema.enum.includes(value)) errors.push(`${path}: 值不在 enum 内`);
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const work = mkdtempSync(join(repoRoot, "compiler", "build", "mcp-test-"));
 const file = (name, text) => {
     const p = join(work, name);
@@ -551,6 +552,35 @@ try {
         if (unknown?.code !== -32602) fail(`未知 prompt 错误码应为 -32602，实得 ${unknown?.code}`);
     }
     sectionDone(before, "MCP prompts OK（5 个内置提示 / 参数替换 / 未知 prompt -32602）");
+
+    /* 9d MCP 日志：logging/setLevel 设置级别 + notifications/message 推送 */
+    before = problems.length;
+    {
+        const countLogs = () => client.messages.filter((m) => m.method === "notifications/message" && m.params?.logger === "mortise-mcp").length;
+        const logsSince = (n) => client.messages.filter((m) => m.method === "notifications/message" && m.params?.logger === "mortise-mcp").slice(n);
+        /* 先设到 debug，随后一次 tools/call 应产生 debug 级通知 */
+        const logsBefore = countLogs();
+        await client.request("logging/setLevel", { level: "debug" });
+        await sleep(120);
+        const setLevelLogs = logsSince(logsBefore);
+        if (!setLevelLogs.some((m) => ["notice", "debug"].includes(m.params?.level)))
+            fail(`setLevel 后应收到通知（实得 ${JSON.stringify(setLevelLogs.map((m) => m.params?.level))}）`);
+        await callTool(client, "mortise_version", {});
+        await client.waitMessage((m) => m.method === "notifications/message" && /tools\/call mortise_version/.test(String(m.params?.data)));
+        /* 未知级别 → -32602 */
+        let unknown = null;
+        try { await client.request("logging/setLevel", { level: "verbose" }); } catch (e) { unknown = e; }
+        if (unknown?.code !== -32602) fail(`未知日志级别应为 -32602，实得 ${unknown?.code}`);
+        /* 设回 warning：debug 级调用日志不再推送 */
+        await client.request("logging/setLevel", { level: "warning" });
+        const beforeCount = client.messages.filter((m) => m.method === "notifications/message").length;
+        await callTool(client, "mortise_version", {});
+        await sleep(120);
+        const afterCount = client.messages.filter((m) => m.method === "notifications/message").length;
+        if (afterCount !== beforeCount) fail(`warning 级别下不应再推 debug 日志（多了 ${afterCount - beforeCount} 条）`);
+        await client.request("logging/setLevel", { level: "info" });
+    }
+    sectionDone(before, "MCP 日志 OK（setLevel 生效 / notifications/message / 未知级别 -32602）");
 
     /* 10 退出 */
     before = problems.length;

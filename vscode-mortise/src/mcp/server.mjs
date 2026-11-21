@@ -38,6 +38,29 @@ const SERVER_INFO = {
     version: extVersion,
 };
 
+/* MCP 日志：客户端用 `logging/setLevel` 设最低级别，服务器用
+ * `notifications/message` 推送结构化日志（不用 stderr 的纯文本，便于客户端聚合）
+ * 级别顺序沿用 syslog：debug < info < notice < warning < error < critical < alert < emergency */
+const LOG_LEVELS = ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"];
+let logLevel = "info";
+
+function levelEnabled(level) {
+    const a = LOG_LEVELS.indexOf(level);
+    const b = LOG_LEVELS.indexOf(logLevel);
+    if (a < 0 || b < 0) return true;
+    return a >= b;
+}
+
+/* 日志通知的发送器由 main() 注入（模块级状态，便于各处直接记日志）
+ * 未注入时静默（如 `--help` 之类的早期路径） */
+let logSink = null;
+function setLogSink(fn) { logSink = fn; }
+function logMessage(level, data, logger) {
+    if (!levelEnabled(level)) return;
+    if (!logSink) return;
+    try { logSink({ level, logger: logger ?? "mortise-mcp", data }); } catch { /* ignore */ }
+}
+
 /* 内置 MCP prompts：把「检查/修复/工作区体检」等常见工作流固化成可复用提示词
  * 只描述该调用哪些工具、按什么顺序、注意什么；具体工具行为仍由 tools 决定 */
 const PROMPTS = [
@@ -212,6 +235,8 @@ function main() {
         }
     };
     const sendResult = (id, result) => send({ jsonrpc: "2.0", id, result });
+    /* 日志走 notifications/message（不占 id，不影响请求/响应配对） */
+    setLogSink((payload) => send({ jsonrpc: "2.0", method: "notifications/message", params: payload }));
     const sendError = (id, code, message, data) => {
         const error = { code, message };
         if (data !== undefined) error.data = data;
@@ -249,8 +274,10 @@ function main() {
                 if (!handler) return sendError(id, -32602, `未知工具：${name}`);
                 const args = params?.arguments ?? {};
                 if (args !== null && typeof args !== "object") return sendError(id, -32602, "arguments 必须是对象");
+                const startedAt = Date.now();
                 try {
                     const result = await handler(args);
+                    logMessage("debug", `tools/call ${name} 完成（${Date.now() - startedAt} ms）`, "mortise-mcp");
                     const isObject = result !== null && typeof result === "object" && !Array.isArray(result);
                     const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
                     const payload = { content: [{ type: "text", text }], isError: false };
@@ -258,6 +285,7 @@ function main() {
                     if (isObject) payload.structuredContent = result;
                     return sendResult(id, payload);
                 } catch (err) {
+                    logMessage("warning", `tools/call ${name} 失败（${Date.now() - startedAt} ms）：${err?.message ?? err}`, "mortise-mcp");
                     const msg = err instanceof ToolError ? err.message : `工具执行失败：${err?.message ?? err}`;
                     log(`tool ${name} failed:`, msg);
                     return sendResult(id, { content: [{ type: "text", text: `错误：${msg}` }], isError: true });
@@ -323,8 +351,13 @@ function main() {
                     messages: prompt.build(args).map((text) => ({ role: "user", content: { type: "text", text } })),
                 });
             }
-            case "logging/setLevel":
+            case "logging/setLevel": {
+                const level = String(params?.level ?? "");
+                if (!LOG_LEVELS.includes(level)) return sendError(id, -32602, `未知日志级别：${level}（支持 ${LOG_LEVELS.join("/")}）`);
+                logLevel = level;
+                logMessage("notice", `日志级别已设为 ${level}`);
                 return sendResult(id, {});
+            }
             case "shutdown":
                 return sendResult(id, {});
             default:
