@@ -351,6 +351,82 @@ before = problems.length;
 }
 }
 
+/* ---------- createClientRouter：多根分派 ---------- */
+
+before = problems.length;
+{
+    const { createClientRouter } = require(resolve(root, "src", "lspwiring.js"));
+    const madeClients = () => {
+        const calls = { requests: [], notifications: [] };
+        return {
+            calls,
+            client: {
+                serverCapabilities: { hoverProvider: true },
+                request: async (method, params) => { calls.requests.push({ method, params }); return { method }; },
+                notify: (method, params) => calls.notifications.push({ method, params }),
+                on: () => { /* ignore */ },
+                kill: () => { /* ignore */ },
+                shutdown: async () => 0,
+            },
+        };
+    };
+    const a = madeClients();
+    const b = madeClients();
+    const router = createClientRouter({ clients: [a.client, b.client], roots: ["/ws/a", "/ws/b"] });
+    if (router.clients.length !== 2) fail("router.clients 应为 2");
+
+    /* 文档 URI 归属分派：/ws/b 的文件只发给 b */
+    await router.request("textDocument/hover", { textDocument: { uri: "file:///ws/b/x.mortise" } });
+    if (b.calls.requests.length !== 1 || a.calls.requests.length !== 0) fail("router 未按 URI 归属分派到 b");
+    await router.request("textDocument/hover", { textDocument: { uri: "file:///ws/a/y.mortise" } });
+    if (a.calls.requests.length !== 1) fail("router 未按 URI 归属分派到 a");
+
+    /* 工作区级合并：workspace/diagnostic 合并 items、workspace/symbol 拼接数组 */
+    a.calls.requests.length = 0; b.calls.requests.length = 0;
+    b.client.request = async () => ({ items: [{ uri: "file:///ws/b/1" }] });
+    a.client.request = async () => ({ items: [{ uri: "file:///ws/a/1" }] });
+    const merged = await router.request("workspace/diagnostic", { previousResultIds: [] });
+    if (!Array.isArray(merged?.items) || merged.items.length !== 2) fail(`router workspace/diagnostic 未合并：${JSON.stringify(merged)}`);
+    a.client.request = async () => [{ name: "A" }];
+    b.client.request = async () => [{ name: "B" }];
+    const syms = await router.request("workspace/symbol", { query: "" });
+    if (!Array.isArray(syms) || syms.length !== 2) fail(`router workspace/symbol 未拼接：${JSON.stringify(syms)}`);
+
+    /* 单 URI notify 归属；无归属 notify 发全部 */
+    router.notify("textDocument/didChange", { textDocument: { uri: "file:///ws/b/z.mortise" }, contentChanges: [] });
+    if (b.calls.notifications.filter((n) => n.method === "textDocument/didChange").length !== 1) fail("router notify 未按归属发送");
+    if (a.calls.notifications.some((n) => n.method === "textDocument/didChange")) fail("router notify 误发到无关根");
+    router.notify("workspace/didChangeConfiguration", { settings: {} });
+    if (a.calls.notifications.filter((n) => n.method === "workspace/didChangeConfiguration").length !== 1
+        || b.calls.notifications.filter((n) => n.method === "workspace/didChangeConfiguration").length !== 1)
+        fail("router 无归属 notify 应发给全部客户端");
+
+    /* 文件操作按 files[] 归属分桶 */
+    a.calls.notifications.length = 0; b.calls.notifications.length = 0;
+    router.notify("workspace/didRenameFiles", { files: [
+        { oldUri: "file:///ws/a/old.mortise", newUri: "file:///ws/a/new.mortise" },
+        { oldUri: "file:///ws/b/old.mortise", newUri: "file:///ws/b/new.mortise" },
+    ] });
+    const aRename = a.calls.notifications.filter((n) => n.method === "workspace/didRenameFiles");
+    const bRename = b.calls.notifications.filter((n) => n.method === "workspace/didRenameFiles");
+    if (aRename.length !== 1 || bRename.length !== 1) fail("router 文件操作未按归属分桶");
+    else if (!aRename[0].params.files.every((f) => String(f.oldUri).includes("/ws/a/"))) fail("router 分桶内容错（a）");
+    else if (!bRename[0].params.files.every((f) => String(f.oldUri).includes("/ws/b/"))) fail("router 分桶内容错（b）");
+
+    /* 嵌套根：更长前缀优先 */
+    const c = madeClients();
+    const nested = createClientRouter({ clients: [b.client, c.client], roots: ["/ws", "/ws/deep"] });
+    await nested.request("textDocument/hover", { textDocument: { uri: "file:///ws/deep/x.mortise" } });
+    if (c.calls.requests.length !== 1) fail("router 嵌套根未取最长匹配");
+
+    /* update(): 后续根补进来 */
+    const single = createClientRouter({ clients: [a.client], roots: ["/ws/a"] });
+    if (single.clients.length !== 1) fail("单根 router.clients 应为 1");
+    single.update([a.client, b.client], ["/ws/a", "/ws/b"]);
+    if (single.clients.length !== 2) fail("router.update 未补入新客户端");
+}
+if (problems.length === before) notes.push("createClientRouter OK（归属分派 / 工作区合并 / 文件操作分桶 / 嵌套根 / update）");
+
 const passed = problems.length === 0;
 console.log(`LSP 适配层：${passed ? "PASS" : "FAIL"}`);
 for (const n of notes) console.log(`  · ${n}`);

@@ -160,6 +160,129 @@ const toRangeParams = (vscode, r) => ({
 const toPositionParams = (doc, position) => ({ line: position.line, character: position.character });
 const docUri = (doc) => doc.uri.toString();
 
+/* ---------- 多根路由 ----------
+ * 多根工作区里每个文件夹一个 LSP 客户端。把它包成**同一接口**的路由对象，provider 与注册逻辑
+ * 完全不用改：`request`/`notify` 按文档 URI 归属分派，`on` 订阅全部客户端
+ *
+ * 归属判定：URI 落在哪个根的目录前缀下（取**最长**匹配的根，支持嵌套根）
+ * 无法判定时的策略：
+ *   - 合并型工作区请求（workspace/diagnostic、workspace/symbol）→ 合并全部客户端结果；
+ *   - 其它工作区级请求 → 取第一个有结果的客户端；
+ *   - 单 URI 的 notify 无归属 → 发给全部（保守）；
+ *   - `files[]` 的 notify（didRenameFiles 等）→ 按文件归属分桶，无归属的文件发给全部
+ *
+ * 客户端列表是**活的**：多根下 initialize 并发，先就绪的根先注册 provider，后续根用 `update()` 补进来
+ */
+function createClientRouter({ clients, roots, log = () => {} }) {
+    const state = {
+        list: (Array.isArray(clients) ? clients : []).filter(Boolean),
+        roots: (Array.isArray(roots) ? roots : []).map((r) => String(r ?? "")),
+    };
+    if (!state.list.length) throw new Error("createClientRouter: 至少需要一个客户端");
+
+    const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const uriToPath = (uri) => {
+        const t = String(uri ?? "");
+        if (!t) return "";
+        return norm(t.startsWith("file://") ? decodeURIComponentSafe(t.slice("file://".length)) : t);
+    };
+    const decodeURIComponentSafe = (t) => { try { return decodeURIComponent(t); } catch { return t; } };
+    const clientIndexFor = (uri) => {
+        const path = uriToPath(uri);
+        if (!path) return -1;
+        let best = -1;
+        let bestLen = -1;
+        state.roots.forEach((raw, i) => {
+            const root = norm(raw);
+            if (!root) return;
+            if ((path === root || path.startsWith(root + "/")) && root.length > bestLen) {
+                bestLen = root.length;
+                best = i;
+            }
+        });
+        return best < state.list.length ? best : -1;
+    };
+    const uriOfParams = (params) => params?.textDocument?.uri ?? params?.item?.uri ?? null;
+    const WORKSPACE_MERGE = {
+        "workspace/diagnostic": (results) => ({ items: results.flatMap((r) => (Array.isArray(r?.items) ? r.items : [])) }),
+        "workspace/symbol": (results) => results.flatMap((r) => (Array.isArray(r) ? r : [])),
+    };
+
+    const router = {
+        get serverCapabilities() { return state.list[0]?.serverCapabilities; },
+        get clients() { return state.list; },
+        get roots() { return state.roots; },
+        /* 后续根就绪时更新（保持同一 router 对象，provider 无需重注册） */
+        update(nextClients, nextRoots) {
+            state.list = (Array.isArray(nextClients) ? nextClients : []).filter(Boolean);
+            if (Array.isArray(nextRoots)) state.roots = nextRoots.map((r) => String(r ?? ""));
+            return router;
+        },
+        clientFor(uri) {
+            const idx = clientIndexFor(uri);
+            return idx >= 0 ? state.list[idx] : state.list[0];
+        },
+        async request(method, params, opts) {
+            const uri = uriOfParams(params);
+            const idx = uri ? clientIndexFor(uri) : -1;
+            if (idx >= 0) return state.list[idx].request(method, params, opts);
+            const merge = WORKSPACE_MERGE[method];
+            if (merge) {
+                const results = await Promise.all(state.list.map((c) => c.request(method, params, opts).catch((err) => {
+                    log(`${method} 失败（某根）：${err?.message ?? err}`);
+                    return null;
+                })));
+                return merge(results);
+            }
+            for (const c of state.list) {
+                try {
+                    const r = await c.request(method, params, opts);
+                    if (r !== null && r !== undefined) return r;
+                } catch (err) {
+                    log(`${method} 失败（某根）：${err?.message ?? err}`);
+                }
+            }
+            return null;
+        },
+        notify(method, params) {
+            const files = Array.isArray(params?.files) ? params.files : null;
+            if (files) {
+                const buckets = new Map();
+                const orphans = [];
+                for (const f of files) {
+                    const key = f?.uri ?? f?.oldUri ?? f?.newUri ?? "";
+                    let idx = clientIndexFor(key);
+                    if (idx < 0 && f?.newUri) idx = clientIndexFor(f.newUri);
+                    if (idx >= 0) {
+                        const c = state.list[idx];
+                        if (!buckets.has(c)) buckets.set(c, []);
+                        buckets.get(c).push(f);
+                    } else {
+                        orphans.push(f);
+                    }
+                }
+                for (const [c, part] of buckets) c.notify(method, { ...params, files: part });
+                if (orphans.length) for (const c of state.list) c.notify(method, { ...params, files: orphans });
+                return;
+            }
+            const uri = uriOfParams(params);
+            const idx = uri ? clientIndexFor(uri) : -1;
+            if (idx >= 0) { state.list[idx].notify(method, params); return; }
+            for (const c of state.list) c.notify(method, params);
+        },
+        on(event, cb) {
+            for (const c of state.list) c.on(event, cb);
+            return router;
+        },
+        kill() { for (const c of state.list) { try { c.kill(); } catch { /* ignore */ } } },
+        async shutdown(opts) {
+            const codes = await Promise.all(state.list.map((c) => c.shutdown(opts).catch(() => -1)));
+            return codes.every((x) => x === 0) ? 0 : (codes[0] ?? -1);
+        },
+    };
+    return router;
+}
+
 /**
  * @param {object} opts
  * @param {object} opts.vscode       vscode 模块
@@ -591,4 +714,4 @@ async function requestWorkspaceDiagnostics(client, { previousResultIds = [] } = 
     return conv.convertWorkspaceDiagnostics(result);
 }
 
-module.exports = { registerLspFeatures, requestWorkspaceDiagnostics, LANGUAGE };
+module.exports = { registerLspFeatures, requestWorkspaceDiagnostics, createClientRouter, LANGUAGE };

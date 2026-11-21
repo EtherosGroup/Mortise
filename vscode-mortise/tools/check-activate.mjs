@@ -97,10 +97,14 @@ before = problems.length;
     const types = new Set(fake.record.providers.map((p) => p.type));
     if (!types.has("hover")) fail(`LSP 模式缺 hover provider（got ${[...types].join(",")}）`);
     if (!types.has("semanticTokens")) fail("LSP 模式缺 semanticTokens provider（server 已声明 legend）");
+    /* 起：多根通过**客户端路由**（createClientRouter）只注册**一套** provider，
+     * 由路由按文档 URI 分派到对应根的 LSP 客户端 → provider 数量应为 1 套（23 类） */
     const hovers = fake.record.providers.filter((p) => p.type === "hover").length;
-    if (hovers !== 2) fail(`多根 LSP 模式应有 2 个 hover provider（每根一个，got ${hovers}）`);
+    if (hovers !== 1) fail(`路由模式下应只有 1 套 provider（got ${hovers} 个 hover）`);
     const semCount = fake.record.providers.filter((p) => p.type === "semanticTokens").length;
-    if (semCount !== 2) fail(`多根 LSP 模式应有 2 个 semanticTokens provider（got ${semCount}）`);
+    if (semCount !== 1) fail(`路由模式下应只有 1 个 semanticTokens provider（got ${semCount}）`);
+    const providerTypes = new Set(fake.record.providers.map((p) => p.type));
+    if (providerTypes.size < 20) fail(`路由模式下 provider 种类过少：${providerTypes.size}`);
     const startedLines = fake.record.outputLines.filter((l) => l.includes("客户端已启动"));
     if (startedLines.length !== 2) fail(`应有两个「客户端已启动」日志（got ${startedLines.length}）`);
     for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.copyMcpConfig"])
@@ -111,7 +115,7 @@ before = problems.length;
     await sleep(600);
     for (const dir of [rootA, rootB]) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
     if (problems.length === before) {
-        notes.push(`多根 LSP 模式 activate/deactivate OK（两个根各一个真实 LSP 服务器；共 ${fake.record.providers.length} 个 provider 注册）`);
+        notes.push(`多根 LSP 模式 activate/deactivate OK（两个根各一个真实 LSP 服务器 + 1 套路由 provider / ${providerTypes.size} 类）`);
     } else if (fake.record.outputLines.length) {
         notes.push(`输出通道尾部：\n${fake.record.outputLines.slice(-8).join("\n")}`);
     }

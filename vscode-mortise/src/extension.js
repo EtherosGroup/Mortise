@@ -793,6 +793,9 @@ function activate(context) {
      * 于是工作区索引/诊断/符号都按根隔离，不会互相覆盖）。单个根时行为与之前一致 */
     if (lspEnabled) {
         const lspClients = [];
+        let featuresRegistered = false;
+        let lspRouter = null;
+        const lspwiring = require("./lspwiring");
         const startLspClient = async (folder) => {
             const serverPath = path.join(context.extensionPath, "src", "lsp", "server.js");
             const client = new LspClient({ serverPath, cwd: folder?.uri.fsPath ?? context.extensionPath });
@@ -831,17 +834,31 @@ function activate(context) {
                         },
                     },
                 });
-                const features = registerLspFeatures({ vscode, client, output });
-                context.subscriptions.push({
-                    dispose() { for (const d of features.disposables) { try { d.dispose(); } catch { /* ignore */ } } },
-                });
                 lspClients.push(client);
                 lspClient = lspClients[0] ?? client;
+                output.appendLine(`[lsp] 客户端已启动（${folder ? folder.name : "无工作区"}：${serverPath}）`);
+                if (!featuresRegistered) {
+                    featuresRegistered = true;
+                    /* 多根：用路由把 N 个客户端包成同一接口（单根时路由直通）；
+                     * 等首批客户端都就绪再注册，避免中途重复注册 provider */
+                    const router = lspwiring.createClientRouter({
+                        clients: lspClients,
+                        roots: lspClients.map((c) => c.cwd ?? ""),
+                        log: (m) => output.appendLine(`[lsp] ${m}`),
+                    });
+                    lspRouter = router;
+                    const features = registerLspFeatures({ vscode, client: router, output });
+                    context.subscriptions.push({
+                        dispose() { for (const d of features.disposables) { try { d.dispose(); } catch { /* ignore */ } } },
+                    });
+                } else if (lspRouter) {
+                    /* 后续根陆续就绪：更新路由的客户端列表（同一个 router 对象，provider 不重注册） */
+                    lspRouter.update(lspClients.slice(), lspClients.map((c) => c.cwd ?? ""));
+                }
                 if (runtime && runtime.state === state) {
-                    runtime.lsp = lspClient;
+                    runtime.lsp = lspRouter ?? lspClient;
                     runtime.lspClients = lspClients.slice();
                 }
-                output.appendLine(`[lsp] 客户端已启动（${folder ? folder.name : "无工作区"}：${serverPath}）`);
             } catch (err) {
                 output.appendLine(`[lsp] initialize 失败：${err?.message ?? err}`);
                 client.kill();
