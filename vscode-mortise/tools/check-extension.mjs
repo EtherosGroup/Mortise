@@ -621,6 +621,36 @@ if (pkg) {
     if (readmeSettings.length !== codeSettings.length) {
         fail(`README「设置」表 ${readmeSettings.length} 项，与代码 SETTINGS ${codeSettings.length} 项不一致`);
     }
+    /* README 的「命令与状态栏」表必须与代码 COMMANDS 一一对应：
+     * 一行可以写多个命令（如 `mortise.openDoc` / `mortise.showReferences`），逐个抽取后双向比对 */
+    const cmdStart = readmeSource.indexOf("## 命令与状态栏");
+    const cmdEnd = cmdStart < 0 ? -1 : readmeSource.indexOf("\n## ", cmdStart + 4);
+    const cmdSection = cmdStart < 0 ? "" : readmeSource.slice(cmdStart, cmdEnd < 0 ? readmeSource.length : cmdEnd);
+    const readmeCommands = [];
+    for (const line of cmdSection.split("\n")) {
+        if (!line.startsWith("|")) continue;
+        for (const m of line.matchAll(/`(mortise\.[A-Za-z0-9_]+)`/g)) readmeCommands.push(m[1]);
+    }
+    if (!cmdSection) fail("README 缺「## 命令与状态栏」小节");
+    const uniqReadmeCommands = [...new Set(readmeCommands)];
+    for (const id of ext.COMMANDS) {
+        if (!uniqReadmeCommands.includes(id)) fail(`README「命令与状态栏」表缺命令 ${id}`);
+    }
+    for (const id of uniqReadmeCommands) {
+        if (!ext.COMMANDS.includes(id)) fail(`README「命令与状态栏」表多出代码没有的命令 ${id}`);
+    }
+    /* 每个用户可见命令（非内部）还要出现在 package.json contributes.commands 里（上面已查），
+     * 并确认 README 该命令所在行里有命令面板标题（`Mortise: ...`）或明确标注内部命令 */
+    for (const line of cmdSection.split("\n")) {
+        if (!line.startsWith("|")) continue;
+        const ids = [...line.matchAll(/`(mortise\.[A-Za-z0-9_]+)`/g)].map((m) => m[1]);
+        const isInternal = /内部命令/.test(line);
+        if (ids.length && !ids.some((id) => id === "mortise.openDoc" || id === "mortise.showReferences") &&
+            !/Mortise:/.test(line) && !isInternal) {
+            fail(`README 命令表行缺少命令面板标题（Mortise: …）：${line.slice(0, 60)}…`);
+        }
+    }
+
     for (const key of codeSettings) {
         if (!readmeSettings.includes(key)) fail(`README「设置」表缺 ${key}`);
     }
