@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* symbols.c — `--symbols-json`：AST → 声明级符号 JSON（LSP documentSymbol / definition / rename 输入）
  *
  * 设计取舍：

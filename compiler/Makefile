@@ -315,7 +315,8 @@ test-doc-sync: $(BIN)
 	  echo "$$out" | tail -3; \
 	  [ $$rc = 0 ] || { echo "$$out" | head -20; echo "FAIL(doc-sync): 文档漂移（见上）"; exit 1; }; \
 	  echo "PASS(doc-sync): README/文档与源码、构建、基线一致"; \
-	  node ../docs/tools/check-stdlib-api.mjs || exit 1
+	  node ../docs/tools/check-stdlib-api.mjs || exit 1; \
+	  python3 tests/tools/check-spdx.py || { echo "FAIL(doc-sync): 编译器源文件缺 SPDX 短标识"; exit 1; }
 
 # ---- stdlib 夹具的 --check-leaks 体检（第 843 轮）：所有权/释放回归门禁 ----
 # 每个夹具用 --check-leaks 编译并运行，退出码必须与 .exit 一致（泄漏 = 运行期 exit 140）。

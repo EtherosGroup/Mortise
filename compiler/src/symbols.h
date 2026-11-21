@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* symbols.h — AST 结构化符号导出（`--symbols-json`，LSP 第二阶段的输入）
  *
  * 只走语法树、不做语义分析：输出声明级符号（类/接口/枚举/注解、字段/方法/构造/析构/

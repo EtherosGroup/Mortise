@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* sema.c — Mortise 语义 / 类型检查器实现 */
 #include "sema.h"
 #include "lib.h"

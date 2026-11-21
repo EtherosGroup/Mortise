@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* lexer.c — Mortise 词法分析器
  * 依据 mortise-spec.md (v0.2)，支持：
  *  - 注释：单行（双斜杠）与块注释（块注释同时兼容文档注释）

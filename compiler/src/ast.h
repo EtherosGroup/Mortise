@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ast.h — Mortise 抽象语法树定义
  *
  * 约定：每个节点以 struct mc_node 作为首基类（可强转）。`next` 仅用于"同层列表"

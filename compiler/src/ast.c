@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* ast.c — AST 打印与释放 */
 #include "ast.h"
 

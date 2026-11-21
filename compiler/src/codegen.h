@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* codegen.h — 后端代码生成：AST → x86_64 汇编（Intel 语法） */
 #ifndef MORTISE_CODEGEN_H
 #define MORTISE_CODEGEN_H

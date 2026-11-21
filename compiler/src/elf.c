@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* elf.c — 受限 x86_64 汇编器 + ELF64(ET_EXEC) 写入器
  *
  * 只识别 mortisec 后端（src/codegen.c）发射的指令/段指令形式。两遍扫描：

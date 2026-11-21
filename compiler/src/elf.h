@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* elf.h — 直接把后端生成的 Intel 语法汇编文本组装并链接为裸机 Tenon (x86_64) 静态 ELF
  *
  * 取代外部 "gcc -c + ld" 两步：本模块内置一个受限的 x86_64 汇编器 + ELF64 写入器，

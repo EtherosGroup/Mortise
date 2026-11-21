@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* parser.h — Mortise 语法分析器对外 API */
 #ifndef MORTISE_PARSER_H
 #define MORTISE_PARSER_H

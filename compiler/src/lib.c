@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* lib.c — `.lib` 消费侧实现（规范 15.4 阶段 2）：
  *   1) 从 ELF 里取出 `.mortise` 段（阶段 1 的文本行格式）；
  *   2) 逐行解析成**外部声明** AST 节点（函数 / 类 / 字段 / 方法 / 构造器 / 析构 / transform / from / 枚举常量）

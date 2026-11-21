@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* parser.c — Mortise 递归下降语法分析器
  * 依据 mortise-spec.md (v0.2)
  *  - 点分路径（package/import）允许关键字作路径段（用户已确认），如 mortise.util.annotation

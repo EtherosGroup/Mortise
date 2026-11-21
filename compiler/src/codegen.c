@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* codegen.c — 后端代码生成：AST → x86_64 汇编（Intel 语法）
  *
  * 目标：Tenon (x86_64) 裸机 ELF。入口 _start 调用 main 后 hlt

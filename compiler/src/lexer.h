@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* lexer.h — Mortise 词法分析器对外 API */
 #ifndef MORTISE_LEXER_H
 #define MORTISE_LEXER_H

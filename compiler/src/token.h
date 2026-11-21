@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* token.h — Mortise 编译器的词法单元定义
  * 依据 mortise-spec.md (v0.2)
  */

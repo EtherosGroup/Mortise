@@ -484,7 +484,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-determinism` | 同一命令行两次编译逐字节一致 + 换环境变量一致 + 输出无绝对路径/时间戳/指针 |
 | `test-diagnostics` | 每条 `sema/parse/lex` 诊断都带 `line ≥1 col ≥0` |
 | `test-docs` | `docs/*.md` 的示例块实测（两条路径，退出码必须一致） |
-| `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字）+ 标准库 API 文档核对（`docs/tools/check-stdlib-api.mjs`：每个 `public class`/顶层函数必须出现在 docs/08，库文件与类名必须出现在 `stdlib/README.md`） |
+| `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字）+ 标准库 API 文档核对（`docs/tools/check-stdlib-api.mjs`：每个 `public class`/顶层函数必须出现在 docs/08，库文件与类名必须出现在 `stdlib/README.md`） | 另外校验 `src` 下的 `.c` / `.h` 文件头都有 `SPDX-License-Identifier: Apache-2.0`（`tests/tools/check-spdx.py`）。
 
 不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
@@ -598,3 +598,10 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 - **ELF 后端**：可执行 ELF、ET_REL 目标文件（`.o`）、ET_DYN 共享对象（`.lib`）三种产物均支持；
   内置汇编器（`--elf`）与 GNU as 托管（`--emit`）两条路径要求指令级等价（`test-codegen-parity`），
   汇编器与 GNU as 的判定一致性由 `test-asm-parity` 锁定。
+
+## 许可证
+
+本项目以 **Apache License 2.0** 授权：全文见仓库根 [LICENSE](../LICENSE)，归属声明见 [NOTICE](../NOTICE)。
+编译器源码（`src/*.c` / `src/*.h`，20 个文件）与扩展源码（`vscode-mortise/src`、`vscode-mortise/tools`，
+33 个文件）的文件头均带 `SPDX-License-Identifier: Apache-2.0` 短标识；两处分别由
+`tests/tools/check-spdx.py`（随 `make test-doc-sync` 执行）与 `vscode-mortise/tools/check-package.mjs` 校验。

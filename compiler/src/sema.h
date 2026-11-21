@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* sema.h — Mortise 语义 / 类型检查器
  *
  * 阶段：在语法分析（AST）之后、代码生成之前运行

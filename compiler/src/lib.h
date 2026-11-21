@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* lib.h — `.lib` 消费侧（规范 15.4 阶段 2）：读库对象文件的 `.mortise` 元数据段，
  * 构造「外部声明表」（is_external 的 AST 节点），供 sema 当外部符号表、codegen 当外部类布局/槽位表
  *

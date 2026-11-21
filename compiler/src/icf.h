@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* icf.h — 汇编文本层的函数体去重
  *
  * 输入是 codegen 产出的完整汇编文本（`.intel_syntax` 那一份），输出是**同一份语义**的文本：

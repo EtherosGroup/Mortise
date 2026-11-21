@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* icf.c — 汇编文本层的函数体去重（P1）
  *
  * 算法：

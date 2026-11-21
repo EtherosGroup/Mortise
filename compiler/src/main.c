@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* main.c — Mortise 编译器入口
  * 阶段一：驱动词法分析与语法分析，支持两种输出：
  *   <file.mortise>         打印 token 流（用于词法回归测试）
