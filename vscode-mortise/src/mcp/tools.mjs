@@ -313,6 +313,52 @@ export function createHandlers(ctx) {
             return parseJsonOutput(r.stdout, "--refs-json");
         },
 
+        "mortise_hover": async (args) => {
+            const file = pathInsideAny(roots, requireString(args, "path"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "path",
+            });
+            const line = optionalInt(args, "line", 1, { min: 1, max: 1000000 });
+            const col = optionalInt(args, "col", 1, { min: 1, max: 1000000 });
+            const client = await lspClientFor(ctx, { warnings: false });
+            const uri = pathToUri(file);
+            /* LSP 的行列都是 0 起；MCP 参数用 1 起（与诊断一致，便于人读） */
+            const text = (() => { try { return readFileSync(file, "utf8"); } catch { return ""; } })();
+            client.notify("textDocument/didOpen", {
+                textDocument: { uri, languageId: "mortise", version: 1, text },
+            });
+            const result = await client.request("textDocument/hover", {
+                textDocument: { uri }, position: { line: line - 1, character: col - 1 },
+            });
+            const conv = require(join(extensionRoot, "src", "lspconvert.js"));
+            const hover = conv.convertHover(result);
+            return hover ? { found: true, markdown: hover.markdown } : { found: false, markdown: "" };
+        },
+
+        "mortise_definition": async (args) => {
+            const file = pathInsideAny(roots, requireString(args, "path"), {
+                mustExist: true, ext: [".mortise", ".mor"], what: "path",
+            });
+            const line = optionalInt(args, "line", 1, { min: 1, max: 1000000 });
+            const col = optionalInt(args, "col", 1, { min: 1, max: 1000000 });
+            const client = await lspClientFor(ctx, { warnings: false });
+            const uri = pathToUri(file);
+            const text = (() => { try { return readFileSync(file, "utf8"); } catch { return ""; } })();
+            client.notify("textDocument/didOpen", {
+                textDocument: { uri, languageId: "mortise", version: 1, text },
+            });
+            const result = await client.request("textDocument/definition", {
+                textDocument: { uri }, position: { line: line - 1, character: col - 1 },
+            });
+            const conv = require(join(extensionRoot, "src", "lspconvert.js"));
+            const locations = conv.convertLocations(result).map((loc) => ({
+                uri: loc.uri,
+                file: loc.uri.startsWith("file://") ? loc.uri.slice("file://".length) : loc.uri,
+                line: loc.range.start.line + 1,
+                col: loc.range.start.character + 1,
+            }));
+            return { count: locations.length, locations };
+        },
+
         "mortise_workspace_symbols": async (args) => {
             const query = optionalString(args, "query");
             const limit = optionalInt(args, "limit", 100, { min: 1, max: 500 });
@@ -489,6 +535,34 @@ export const TOOL_DEFS = [
         },
     },
     {
+        name: "mortise_hover",
+        description: "查询某位置的悬停信息（关键字/类型/符号签名/局部变量类型），返回 markdown；复用 LSP 的 hover 能力。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                path: { type: "string", description: "工作区内 .mortise/.mor" },
+                line: { type: "integer", description: "行号（1-based，默认 1）" },
+                col: { type: "integer", description: "列号（1-based，默认 1）" },
+            },
+            required: ["path"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "mortise_definition",
+        description: "跳转到某位置的声明（跨文件，返回 file/line/col 列表）；复用 LSP 的定义跳转。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                path: { type: "string", description: "工作区内 .mortise/.mor" },
+                line: { type: "integer", description: "行号（1-based，默认 1）" },
+                col: { type: "integer", description: "列号（1-based，默认 1）" },
+            },
+            required: ["path"],
+            additionalProperties: false,
+        },
+    },
+    {
         name: "mortise_workspace_check",
         description: "对整个工作区做一次诊断（复用 LSP 的 workspace/diagnostic）：返回每个文件的诊断（1-based 行列，severity error/warning）与总数；文件数上限可调，warnings=false 时只报编译器错误。",
         inputSchema: {
@@ -534,6 +608,8 @@ const TOOL_ANNOTATIONS = {
     "mortise_symbols": { title: "声明符号", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_deps": { title: "依赖信息", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_refs": { title: "引用与调用", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_hover": { title: "悬停信息", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    "mortise_definition": { title: "跳转定义", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_workspace_check": { title: "工作区诊断", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_workspace_symbols": { title: "工作区符号搜索", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     "mortise_tokens": { title: "词法 token", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -573,6 +649,8 @@ const TOOL_OUTPUT_SCHEMAS = {
     "mortise_symbols": sObj({ format: sStr, files: sArr(str), symbols: sArr() }, ["format", "symbols"]),
     "mortise_deps": sObj({ format: sStr, files: sArr(str) }, ["format"]),
     "mortise_refs": sObj({ format: sStr, files: sArr(str), refs: sArr(), calls: sArr() }, ["format"]),
+    "mortise_hover": sObj({ found: sBool, markdown: sStr }, ["found", "markdown"]),
+    "mortise_definition": sObj({ count: sInt, locations: sArr() }, ["count", "locations"]),
     "mortise_workspace_check": sObj({ ok: sBool, fileCount: sInt, diagnosticCount: sInt, filesWithDiagnostics: sInt, truncated: sBool, warnings: sBool, files: sArr() }, ["ok", "fileCount", "diagnosticCount", "filesWithDiagnostics", "files"]),
     "mortise_workspace_symbols": sObj({ count: sInt, truncated: sBool, symbols: sArr() }, ["count", "truncated", "symbols"]),
     "mortise_tokens": sObj({ format: sStr, files: sArr(str), tokens: sArr() }, ["format", "tokens"]),

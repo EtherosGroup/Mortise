@@ -206,6 +206,7 @@ try {
     const expected = [
         "mortise_version", "mortise_check", "mortise_build", "mortise_run",
         "mortise_format", "mortise_symbols", "mortise_deps", "mortise_refs",
+        "mortise_hover", "mortise_definition",
         "mortise_workspace_check", "mortise_workspace_symbols", "mortise_tokens",
     ];
     const names = tools.map((t) => t.name);
@@ -225,11 +226,11 @@ try {
     }
     const schemas = new Map(tools.filter((t) => t.outputSchema).map((t) => [t.name, t.outputSchema]));
     const readonly = tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name);
-    if (readonly.length !== 9) fail(`只读工具数应为 9，实得 ${readonly.length}：${readonly.join(",")}`);
+    if (readonly.length !== 11) fail(`只读工具数应为 11，实得 ${readonly.length}：${readonly.join(",")}`);
     const runTool = tools.find((t) => t.name === "mortise_run");
     if (!Array.isArray(runTool?.inputSchema?.required) || !runTool.inputSchema.required.includes("entry"))
         fail("mortise_run 的 inputSchema 缺 required: [entry]");
-    sectionDone(before, `tools/list OK（${tools.length} 个工具，描述与 inputSchema 完整，annotations 齐全（9 个只读））`);
+    sectionDone(before, `tools/list OK（${tools.length} 个工具，描述与 inputSchema 完整，annotations 齐全（11 个只读））`);
 
     /* 3 version / check */
     before = problems.length;
@@ -294,6 +295,28 @@ try {
     const refsAll = await callTool(client, "mortise_refs", { path: refsFile, docOnly: false });
     if (refsAll.isError || refsAll.json?.format !== "mortise-refs/1") fail(`refs(docOnly=false) 失败：${refsAll.text.slice(0, 200)}`);
     sectionDone(before, "mortise_refs OK（引用/声明位置、main→add 调用关系、docOnly 开关）");
+
+    /* 5b2 hover / definition（复用 LSP） */
+    before = problems.length;
+    {
+        /* hoist 里 main 在第 2 行（1-based），return 关键字列 */
+        const hover = await callTool(client, "mortise_hover", { path: refsFile, line: 3, col: 16 });
+        if (hover.isError) fail(`hover 失败：${hover.text.slice(0, 200)}`);
+        else if (hover.json?.found !== true) fail(`hover 应找到内容：${JSON.stringify(hover.json).slice(0, 200)}`);
+        else if (!String(hover.json?.markdown ?? "").trim()) fail("hover 的 markdown 为空");
+        const def = await callTool(client, "mortise_definition", { path: refsFile, line: 3, col: 21 });
+        if (def.isError) fail(`definition 失败：${def.text.slice(0, 200)}`);
+        else if (!(def.json?.count >= 1)) fail(`definition 应至少命中 1 个位置：${JSON.stringify(def.json).slice(0, 200)}`);
+        else {
+            const loc = def.json.locations[0];
+            if (!Number.isInteger(loc.line) || loc.line < 1 || !Number.isInteger(loc.col) || loc.col < 1)
+                fail(`definition 位置应为 1-based 整数：${JSON.stringify(loc)}`);
+            if (!String(loc.uri).startsWith("file://")) fail(`definition 应返回 file:// URI：${loc.uri}`);
+        }
+        if (hover.structured?.found !== hover.json?.found) fail("hover 缺 structuredContent");
+        if (def.structured?.count !== def.json?.count) fail("definition 缺 structuredContent");
+    }
+    sectionDone(before, "mortise_hover / mortise_definition OK（LSP 悬停与跨文件定义，1-based 位置）");
 
     /* 5c 工作区符号搜索（复用 LSP workspace 索引；仓库测试夹具里必然有 Holder/Box 等名字） */
     before = problems.length;
@@ -381,6 +404,8 @@ try {
             ["mortise_symbols", { path: okFile }],
             ["mortise_deps", { path: okFile }],
             ["mortise_refs", { path: refsFile }],
+            ["mortise_hover", { path: refsFile, line: 3, col: 16 }],
+            ["mortise_definition", { path: refsFile, line: 3, col: 21 }],
             ["mortise_workspace_check", { limit: 5 }],
             ["mortise_workspace_symbols", { query: "Holder", limit: 5 }],
             ["mortise_build", { entry: echoFile, out: join(work, "schema.elf") }],
@@ -398,7 +423,7 @@ try {
             if (errors.length) fail(`${name} 的 structuredContent 不符合 outputSchema：${errors.slice(0, 3).join("；")}`);
         }
     }
-    sectionDone(before, `outputSchema 校验 OK（${schemas.size} 个工具，11 次调用）`);
+    sectionDone(before, `outputSchema 校验 OK（${schemas.size} 个工具，13 次调用）`);
 
     /* 8 resources */
     before = problems.length;
