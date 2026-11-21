@@ -353,6 +353,7 @@ npm run check:package   # 打包/发布元数据（icon/CHANGELOG/README 章节/
 npm run check:lspconvert # LSP 响应 → 描述对象转换单测
 npm run check:lspwiring # LSP → VS Code 适配层单测（fake vscode）
 npm run check:lspclient # LSP 客户端传输自检（真实 LSP 服务器，无需 VS Code）
+npm run check:mcp-docs  # MCP 工具清单 ↔ README 工具表一致性（不需要编译器）
 npm run check:mcp       # 只跑 MCP 服务器端到端自检
 npm run check:engine    # 用 VS Code 自带 textmate + oniguruma 真跑 grammar（可加 -- --corpus）
 npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/build-vsix.py --dry-run）
@@ -360,7 +361,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 | 命令 | 查什么 |
 | --- | --- |
-| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（默认 + LSP 模式）、**工作区诊断扁平化 4 组**、**工作区检查流程 5 组**（命令→集合→保存增量→关闭移除→惰性）、**打包元数据 1 组**（icon/CHANGELOG/README 章节/VSIX payload）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 7 组**与 **MCP 端到端 15 组** |
+| `npm run check`（`node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs`） | 词表与顺序、正则写法、清单一致性；关键字 / 基础类型与规范双向一致、上下文关键字与保留字表不相交、docs 映射、codicon 图标真实存在、诊断规则单测、悬停 / 补全数据、设置项与代码一致、snippets 结构、**import 补全命名空间表与仓库 stdlib 一致**；**LSP 能力与 README 双向一致**（dispatch/capabilities ↔ README 方法名，允许后缀简写）；**激活冒烟 2 组**（默认 + LSP 模式）、**工作区诊断扁平化 4 组**、**工作区检查流程 5 组**（命令→集合→保存增量→关闭移除→惰性）、**打包元数据 1 组**、**MCP 工具 ↔ README 一致性 1 组**（名称/必填参数/schema 字段）、**LSP 端到端 81 项**、**LSP 转换 6 组**、**LSP 适配层 6 组**、**LSP 客户端传输 7 组**与 **MCP 端到端 15 组** |
 | `npm run check:corpus`（两者加 `--corpus`） | 在上面基础上把编译器真实用例当语料：着色不误判、本地诊断误报不超预算；`check-grammar` 还会在有编译器时实跑样例（keywords 过 `parse`、showcase 过 `check`） |
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |
