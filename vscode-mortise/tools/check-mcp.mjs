@@ -324,9 +324,15 @@ try {
             if (wsCheck.structured?.fileCount !== r.fileCount) fail("workspace_check 缺 structuredContent");
             const tiny = await callTool(client, "mortise_workspace_check", { limit: 1 });
             if (tiny.isError || tiny.json?.fileCount !== 1) fail(`workspace_check limit=1 应只返回 1 个文件，实得 ${tiny.json?.fileCount}`);
+            /* warnings 开关真实生效：false 时诊断数应 ≤ true 时的数量（同一仓库） */
+            const noWarn = await callTool(client, "mortise_workspace_check", { limit: 20, warnings: false });
+            if (noWarn.isError) fail(`workspace_check(warnings=false) 失败：${noWarn.text.slice(0, 200)}`);
+            else if (typeof noWarn.json?.diagnosticCount !== "number") fail("workspace_check(warnings=false) 缺 diagnosticCount");
+            else if (noWarn.json.diagnosticCount > (r.diagnosticCount ?? 0))
+                fail(`warnings=false 的诊断数不应多于 true（${noWarn.json.diagnosticCount} > ${r.diagnosticCount}）`);
         }
     }
-    sectionDone(before, "mortise_workspace_check OK（文件数/诊断数/ok 一致性/limit 截断）");
+    sectionDone(before, "mortise_workspace_check OK（文件数/诊断数/ok 一致性/limit 截断/warnings 开关）");
 
     /* 6 build */
     before = problems.length;

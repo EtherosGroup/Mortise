@@ -26,31 +26,38 @@ const require = createRequire(import.meta.url);
 const { formatIndentation } = require(join(extensionRoot, "src", "lsp", "format.js"));
 const { pathToUri } = require(join(extensionRoot, "src", "lspconvert.js"));
 
-/* 工作区符号搜索复用 LSP 服务器的 workspace 索引（懒启动；进程退出时由 stdio 关闭收尾） */
-let lspSession = null;
-function lspClientFor(ctx) {
-    if (lspSession) return lspSession;
-    lspSession = (async () => {
+/* 工作区符号/诊断复用 LSP 服务器的索引与诊断（懒启动；进程退出时由 stdio 关闭收尾）
+ * `--warnings` 只能在 initialize 时确定，故按 warnings 开关**分桶缓存**（最多两个会话） */
+const lspSessions = new Map();
+function lspClientFor(ctx, { warnings = false } = {}) {
+    const key = warnings ? "warnings" : "errors";
+    const cached = lspSessions.get(key);
+    if (cached) return cached;
+    const session = (async () => {
         const { LspClient } = require(join(extensionRoot, "src", "lspclient.js"));
         const client = new LspClient({
             serverPath: join(extensionRoot, "src", "lsp", "server.js"),
             cwd: ctx.root,
         });
-        client.on("exit", () => { lspSession = null; });
+        client.on("exit", () => { lspSessions.delete(key); });
         const rootUri = pathToUri(ctx.root);
         await client.initialize({
             processId: process.pid,
             rootUri,
-            workspaceFolders: [{ uri: rootUri, name: "workspace" }],
-            capabilities: { workspace: { symbol: {} }, textDocument: {} },
-            initializationOptions: { compilerPath: ctx.compiler || "" },
+            workspaceFolders: [{ uri: rootUri, name: key === "warnings" ? "workspace-warn" : "workspace" }],
+            capabilities: { workspace: { symbol: {}, diagnostics: {} }, textDocument: {} },
+            initializationOptions: {
+                compilerPath: ctx.compiler || "",
+                args: warnings ? ["--warnings"] : [],
+            },
         });
         return client;
     })().catch((err) => {
-        lspSession = null;
+        lspSessions.delete(key);
         throw err;
     });
-    return lspSession;
+    lspSessions.set(key, session);
+    return session;
 }
 
 /* 工具调用参数错误（协议层会包成 isError:true，而不是 JSON-RPC 错误） */
@@ -304,7 +311,7 @@ export function createHandlers(ctx) {
         "mortise_workspace_symbols": async (args) => {
             const query = optionalString(args, "query");
             const limit = optionalInt(args, "limit", 100, { min: 1, max: 500 });
-            const client = await lspClientFor(ctx);
+            const client = await lspClientFor(ctx, { warnings: false });
             const result = await client.request("workspace/symbol", { query });
             const symbols = Array.isArray(result) ? result.slice(0, limit) : [];
             return { count: symbols.length, truncated: Array.isArray(result) && result.length > limit, symbols };
@@ -312,8 +319,10 @@ export function createHandlers(ctx) {
 
         "mortise_workspace_check": async (args) => {
             const limit = optionalInt(args, "limit", 50, { min: 1, max: 200 });
+            /* warnings=true 时用带 `--warnings` 初始化的 LSP 会话（语言警告也计入）；
+             * false 时只报编译器错误。两个会话各自缓存 */
             const warnings = optionalBoolean(args, "warnings", true);
-            const client = await lspClientFor(ctx);
+            const client = await lspClientFor(ctx, { warnings });
             const report = await client.request("workspace/diagnostic", { previousResultIds: [] });
             const items = Array.isArray(report?.items) ? report.items.slice(0, limit) : [];
             let total = 0;
@@ -481,7 +490,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_workspace_check",
-        description: "对整个工作区做一次诊断（复用 LSP 的 workspace/diagnostic）：返回每个文件的诊断（1-based 行列，severity error/warning）与总数；文件数上限可调。",
+        description: "对整个工作区做一次诊断（复用 LSP 的 workspace/diagnostic）：返回每个文件的诊断（1-based 行列，severity error/warning）与总数；文件数上限可调，warnings=false 时只报编译器错误。",
         inputSchema: {
             type: "object",
             properties: {

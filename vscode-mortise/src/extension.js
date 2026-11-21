@@ -514,8 +514,8 @@ function activate(context) {
                 return;
             }
             try {
-                const fsPath = require("./lspwiring");
-                const report = await fsPath.requestWorkspaceDiagnostics(lspClient);
+                const lspwiring = require("./lspwiring");
+                const report = await lspwiring.requestWorkspaceDiagnostics(lspClient);
                 const items = report.items ?? [];
                 const total = items.reduce((n, it) => n + (it.diagnostics?.length ?? 0), 0);
                 output.appendLine(`[workspace] LSP 工作区诊断：${items.length} 个文件、${total} 条诊断，${Date.now() - startedAt} ms`);

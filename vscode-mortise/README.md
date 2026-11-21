@@ -212,7 +212,7 @@ MCP 客户端配置（Claude Desktop / Cursor 等，路径按本机替换）：
 | `mortise_symbols` | 声明级符号 JSON（`--symbols-json`） | `path` |
 | `mortise_refs` | 语义引用/调用 JSON（`--refs-json`）：引用/声明位置 + caller→callee | `path`、`docOnly`（默认 true）、`stdlib` |
 | `mortise_workspace_symbols` | 工作区符号搜索（复用 LSP workspace 索引）：按名字子串，带定义位置 | `query`、`limit`（默认 100） |
-| `mortise_workspace_check` | 工作区诊断（复用 `workspace/diagnostic`）：每文件诊断（1-based 行列）+ 汇总 | `limit`（默认 50）、`warnings` |
+| `mortise_workspace_check` | 工作区诊断（复用 `workspace/diagnostic`）：每文件诊断（1-based 行列）+ 汇总 | `limit`（默认 50）、`warnings`（**真实生效**：true 用带 `--warnings` 的 LSP 会话，false 只报错误） |
 | `mortise_deps` | 依赖 JSON（`--deps-json`） | `path`、`stdlib` |
 | `mortise_tokens` | 词法 token JSON（`--tokens-json`） | `path` |
 
