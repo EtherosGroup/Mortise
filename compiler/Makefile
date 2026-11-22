@@ -302,8 +302,16 @@ test-examples: $(BIN)
 	  ./build/examples/hexdump.elf build/examples/no_such_hexdump.bin >/dev/null 2>&1; hdmiss=$$?; \
 	  [ "$$hdmiss" = "1" ] && echo "PASS(examples): hexdump 读不到文件 exit 1" \
 	    || { echo "FAIL(examples): hexdump 缺文件 exit $$hdmiss（期望 1）"; fail=1; }; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/ringbuffer.mortise -o build/examples/ringbuffer.elf \
+	    || { echo "FAIL(examples): ringbuffer 构建失败"; fail=1; }; \
+	  chmod +x build/examples/ringbuffer.elf 2>/dev/null; \
+	  rbout=$$(./build/examples/ringbuffer.elf 2>&1); rbrc=$$?; \
+	  rbwant=$$(printf '3\n8\n12'); \
+	  { [ "$$rbrc" = "0" ] && [ "$$rbout" = "$$rbwant" ]; } \
+	    && echo "PASS(examples): ringbuffer 自定义容器 iteration（接口纯声明 + override + 虚分派）" \
+	    || { echo "FAIL(examples): ringbuffer exit $$rbrc / 输出 '$$rbout'"; fail=1; }; \
 	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
-	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise ../examples/du.mortise ../examples/hexdump.mortise 2>&1 | grep "^warning:"); \
+	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise ../examples/du.mortise ../examples/hexdump.mortise ../examples/ringbuffer.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
 	  exit $$fail

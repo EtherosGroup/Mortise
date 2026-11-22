@@ -1,0 +1,51 @@
+/* 环形缓冲：用 `iteration` 让自定义容器可以被 `foreach` 直接遍历
+ *
+ * 演示：① 接口纯声明 `iteration T;` ② 实现类 `override iteration T` ③ 经接口静态类型虚分派
+ *
+ * `iteration` 返回的是**内部数组的借用视图**（不拷贝），所以遍历范围就是该数组的长度——
+ * 本例返回容量为 8 的缓冲区，未写入的槽是 0（真实容器应维护"已用长度"并在迭代时只产出有效元素，
+ * 那需要切片或视图对象，本实现暂不提供） */
+import mortise.lang.io::printlnInt;
+
+interface Iterable<T> {
+    iteration T;
+}
+
+class Ring implements Iterable<s32> {
+    self s32[] buf;
+    self s32 used;
+    self s32 cap;
+    Ring(s32 capacity) {
+        s32 n = capacity;
+        this.buf = new s32[n];
+        this.used = 0;
+        this.cap = capacity;
+    }
+    void push(s32 v) {
+        if (this.used < this.cap) { this.buf[this.used] = v; this.used = this.used + 1; }
+    }
+    override iteration s32 { return this.buf; }
+}
+
+/* 只读遍历：接口静态类型 → 虚分派到 Ring 的实现 */
+s32 total(final Iterable<s32>& it) {
+    s32 t = 0;
+    foreach (s32 v in it) { t = t + v; }
+    return t;
+}
+
+s32 main() {
+    Ring r = new Ring(8);
+    r.push(3); r.push(4); r.push(5);
+    printlnInt(r.used);                    // 已写入 3 个
+
+    /* 直接遍历具体类型：返回的视图长度 = 缓冲区容量 */
+    s32 n = 0;
+    foreach (s32 v in r) { n = n + 1; }
+    printlnInt(n);
+
+    /* 经接口遍历（虚分派）：求和只看前 3 个有效元素 */
+    Iterable<s32>& it = r;
+    printlnInt(total(it));                 // 3 + 4 + 5 = 12
+    return 0;
+}

@@ -628,6 +628,17 @@ static struct mc_class *specialize_class(const struct mc_class *c, const struct 
             d->params = clone_list(s->params, gparams, gargs);
             d->body = clone_list(s->body, gparams, gargs);
             *tail = (struct mc_node *)d; tail = &d->base.next;
+            } else if (m->kind == MCN_ITERATION) {
+                /* iteration 必须一起特化：`type` 是元素类型（可能是类型参数 A），实现体里的
+                 * `new A[n]` / `this.xs` 也按实参替换。漏掉这支会让特化类没有 iteration，
+                 * 调用回落到泛型骨架 → 按未替换的类型读数组（实测段错误） */
+                struct mc_member *s = (struct mc_member *)m, *d = (struct mc_member *)calloc(1, sizeof *d);
+                d->base.kind = MCN_ITERATION;
+                d->access = s->access;
+                d->iter_override = s->iter_override;
+                d->type = clone_type(s->type, gparams, gargs);
+                d->body = clone_list(s->body, gparams, gargs);
+                *tail = (struct mc_node *)d; tail = &d->base.next;
             } else if (m->kind == MCN_FROM || m->kind == MCN_TRANSFORM) {
                 /* 转换成员（`from` / `transform`）同样要特化。此前漏掉这一支：特化类没有转换成员，
                  * 调用点于是回落到**泛型**类的转换函数，而那个函数体里的 `construct n;` 仍调用
@@ -1286,6 +1297,9 @@ static void register_all_methods(void)
         for (const struct mc_node *m = cl->members; m; m = m->next) {
             if (m->kind == MCN_METHOD) global_vslot(((struct mc_member *)m)->name);
             else if (m->kind == MCN_OVERRIDE) global_vslot(((struct mc_override *)m)->iface_method);
+            /* iteration在虚表里与普通方法同构：固定槽名 `__iteration`，
+             * 于是接口声明 + 实现类 override 天然拿到同一个槽号（跨库复用 vtb 机制） */
+            else if (m->kind == MCN_ITERATION) global_vslot("__iteration");
         }
     }
 }
@@ -1325,6 +1339,12 @@ static void build_vtable_for(struct cg_class *c)
             /* 槽名 = 接口方法名（调用方按它分派）；槽内符号 = 覆盖声明自己的函数名 */
             struct mc_override *ov = (struct mc_override *)m;
             add_vmethod(c, ov->iface_method, cg_key(c), ov->name);
+        } else if (m->kind == MCN_ITERATION) {
+            /* iteration：固定槽名 `__iteration`；接口无体 → 抽象槽（0），
+             * 类有体 → 槽内填本类发射的 `<类>___iteration` */
+            struct mc_member *mm = (struct mc_member *)m;
+            int has_body = mm->body != NULL && cl->ckind != MCK_INTERFACE;
+            add_vmethod(c, "__iteration", has_body ? cg_key(c) : NULL, "__iteration");
         }
     }
 }
@@ -1572,6 +1592,11 @@ static int find_vslot(const struct cg_class *c, const char *name)
 {
     for (struct cg_vmethod *vm = c->vmethods; vm; vm = vm->next)
         if (strcmp(vm->name, name) == 0) return vm->slot;
+    /* 回退到**全局槽表**：接口特化实例（`Iterable<s32>`）没有自己的 vmethods，
+     * 而槽号是全局按名字分配的（——`iteration` 走接口静态类型时靠这条命中，
+     * 退化成静态调用 `Iterable___iteration` → undefined symbol） */
+    for (struct cg_gmethod *g = g_gmethods; g; g = g->next)
+        if (strcmp(g->name, name) == 0) return g->slot;
     return -1;
 }
 
@@ -2023,11 +2048,27 @@ static const struct mc_type *callee_ret_type(struct cg_func *f, const struct mc_
         const char *cn = expr_class(f, m->obj);
         struct mc_class *cl = cn ? find_mc_class(cn) : NULL;
         while (cl) {
-            for (const struct mc_node *mm = cl->members; mm; mm = mm->next)
+            for (const struct mc_node *mm = cl->members; mm; mm = mm->next) {
+                /* iteration 在 codegen 里的协议名是 `__iteration`，返回类型是 T[] */
+                if (mm->kind == MCN_ITERATION) {
+                    if (strcmp(m->name, "__iteration") == 0) {
+                        const struct mc_member *im = (const struct mc_member *)mm;
+                        if (!im->iter_ret) {
+                            struct mc_type *arr = (struct mc_type *)calloc(1, sizeof *arr);
+                            arr->base.kind = MCN_TYPE;
+                            arr->tkind = MT_ARRAY;
+                            arr->elem = im->type;
+                            ((struct mc_member *)im)->iter_ret = arr;
+                        }
+                        return im->iter_ret;
+                    }
+                    continue;
+                }
                 if (mm->kind == MCN_METHOD || mm->kind == MCN_OVERRIDE) {
                     const char *mn = member_name_of(mm);
                     if (mn && strcmp(mn, m->name) == 0) return member_type_of(mm);
                 }
+            }
             cl = mc_parent(cl);
         }
     }
@@ -2143,6 +2184,12 @@ static const char *expr_class(struct cg_func *f, const struct mc_node *n)
     if (n->kind == MCN_MEMBER) {
         const char *en = enum_prefix(((struct mc_memberx *)n)->obj);
         if (en) return en;
+    }
+    /* 变量只有 `type_name`（没有 `type`）时直接给名字：接口/泛型静态类型下
+     * `expr_type` 可能返回 NULL，但 `type_name` 仍带着类名 */
+    if (n->kind == MCN_IDENT) {
+        struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name);
+        if (v && v->type_name) return v->type_name;
     }
     const struct mc_type *t = expr_type(f, n);
     return t ? class_type_name(t) : NULL;
@@ -5985,6 +6032,65 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 /* 其它集合表达式（成员 `this.text`、字符串常量、下标、参数……）：用静态类型定元素宽度，
                  * 长度一律从数组头 [base-8] 读（字符串常量与 `new T[...]` 都带长度头） */
                 at = expr_type(f, x->col);
+                /* `foreach (T v in iterable)` 经 sema 归一成 `coll.__iteration()`
+                 * 接口/泛型静态类型下 callee_ret_type 可能给不出元素类型 ⇒ 按受体的
+                 * iteration 声明补一次（沿类与 implements 链找） */
+                if (!at && x->col->kind == MCN_CALL) {
+                    const struct mc_call *cc = (const struct mc_call *)x->col;
+                    if (cc->fn && cc->fn->kind == MCN_MEMBER &&
+                        strcmp(((const struct mc_memberx *)cc->fn)->name, "__iteration") == 0) {
+                        const char *rcn = expr_class(f, ((const struct mc_memberx *)cc->fn)->obj);
+                        struct mc_class *rcl = rcn ? find_mc_class(rcn) : NULL;
+                        if (!rcl) {
+                            /* 集合表达式的静态类型（`Iterable<s32>`）→ 取类身份 */
+                            const struct mc_type *rct = expr_type(f, ((const struct mc_memberx *)cc->fn)->obj);
+                            if (rct) {
+                                const struct mc_type *rt = rct;
+                                while (rt && (rt->tkind == MT_REF || rt->tkind == MT_PTR) && rt->elem) rt = rt->elem;
+                                if (rt && rt->resolved) rcl = (struct mc_class *)rt->resolved;
+                                else if (rt && rt->name) rcl = find_mc_class(rt->name);
+                            }
+                        }
+                        if (!rcl && rcn) {
+                            /* 泛型特化实例名形如 `Iterable$s32`：退回泛型骨架（元素类型是类型参数，
+                             * 由实现类的 override 保证一致——sema 已校验） */
+                            char base[256];
+                            const char *dollar = strchr(rcn, '$');
+                            if (dollar) {
+                                size_t bl = (size_t)(dollar - rcn);
+                                if (bl < sizeof base) {
+                                    memcpy(base, rcn, bl);
+                                    base[bl] = 0;
+                                    rcl = find_mc_class(base);
+                                }
+                            }
+                        }
+                        for (struct mc_class *cl = rcl; cl && !at;) {
+                            for (const struct mc_node *mm = cl->members; mm && !at; mm = mm->next)
+                                if (mm->kind == MCN_ITERATION) {
+                                    struct mc_type *arr = (struct mc_type *)calloc(1, sizeof *arr);
+                                    arr->base.kind = MCN_TYPE;
+                                    arr->tkind = MT_ARRAY;
+                                    arr->elem = ((const struct mc_member *)mm)->type;
+                                    at = arr;
+                                }
+                            for (const struct mc_node *im = cl->implements; im && !at; im = im->next) {
+                                const char *ik = iface_key(im);
+                                struct mc_class *ic = ik ? find_mc_class(ik) : NULL;
+                                for (const struct mc_node *mm = ic ? ic->members : NULL; mm; mm = mm->next)
+                                    if (mm->kind == MCN_ITERATION) {
+                                        struct mc_type *arr = (struct mc_type *)calloc(1, sizeof *arr);
+                                        arr->base.kind = MCN_TYPE;
+                                        arr->tkind = MT_ARRAY;
+                                        arr->elem = ((const struct mc_member *)mm)->type;
+                                        at = arr;
+                                        break;
+                                    }
+                            }
+                            cl = mc_parent(cl);
+                        }
+                    }
+                }
                 if (!at && x->col->kind == MCN_STRING_LIT) {
                     /* 字符串字面量：char[]（用固定的静态类型对象，生命周期长于本次生成） */
                     static struct mc_type str_elem, str_arr;
@@ -5994,7 +6100,17 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     str_arr.elem = &str_elem;
                     at = &str_arr;
                 }
-                if (at && at->tkind == MT_ARRAY && at->elem) varcount = -1;
+            }
+            if (at && at->tkind == MT_ARRAY && at->elem && x->col->kind == MCN_CALL) varcount = -1;
+            /* sema 归一 `foreach (T x in iterable)` 为 `coll.__iteration()` 时盖章了元素类型：
+             * 直接用它组数组类型（接口/泛型特化下按名字反查类不可靠） */
+            if (x->col->kind == MCN_CALL && ((const struct mc_call *)x->col)->iter_elem) {
+                struct mc_type *arr = (struct mc_type *)calloc(1, sizeof *arr);
+                arr->base.kind = MCN_TYPE;
+                arr->tkind = MT_ARRAY;
+                arr->elem = (struct mc_type *)((const struct mc_call *)x->col)->iter_elem;
+                at = arr;
+                varcount = -1;
             }
             int esz = 0, cnt = 0;
             int is_runtime = 0;   /* 运行时长度数组（长度在堆块头 [base-8]） */
@@ -6951,6 +7067,11 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     if (f.land.s) { braw(b, f.land.s); free(f.land.s); }
 }
 
+/* `iteration T { ... }`：发射成虚表方法 `<类>___iteration`，返回 `T[]`
+ * 复用 gen_func 的方法通道（rdi = 本对象）；返回类型包成 `T[]`——与 sema 的 check_func 对称
+ * 接口里的无体声明不发射函数（虚表槽为 0，实现类覆盖） */
+static void gen_iteration_member(struct buf *b, struct mc_member *mb, const char *cls);
+
 /* 把 `transform <T> {...}` / `from <S> v {...}` 编译成类方法 `<类>___transform` / `<类>___from`
  * - transform：无参、返回目标类型，体内 `this`/`v` 都是本对象；
  * - from：单参（源值，名字取自声明），返回本类（体内 `construct ...` 或 `return new 本类(...)`） */
@@ -6998,6 +7119,25 @@ static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls
         gen_func(b, &tmp, 0, NULL);
         g_conv_from_cls = NULL;
     }
+}
+
+/* `iteration T { ... }`：发射成 `<类>___iteration`（返回 T[]），供虚表槽复用 */
+static void gen_iteration_member(struct buf *b, struct mc_member *mb, const char *cls)
+{
+    if (!mb->body) return;                 /* 接口纯声明：虚表槽 0，无需发射 */
+    struct mc_member tmp = {0};
+    tmp.base.kind = MCN_METHOD;
+    tmp.access = mb->access;
+    tmp.name = (char *)"__iteration";
+    tmp.body = mb->body;
+    {
+        struct mc_type *arr = (struct mc_type *)calloc(1, sizeof *arr);
+        arr->base.kind = MCN_TYPE;
+        arr->tkind = MT_ARRAY;
+        arr->elem = mb->type;
+        tmp.type = arr;
+    }
+    gen_func(b, &tmp, 1, cls);
 }
 
 /* 入口符号名：顶层 `main` 的限定符号名（sema 写入 mc_member.symname）
@@ -8045,6 +8185,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 }
                 else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
                     gen_conv_member(b, (struct mc_member *)m, mc_key(c));
+                else if (m->kind == MCN_ITERATION)
+                    gen_iteration_member(b, (struct mc_member *)m, mc_key(c));
             }
         }
     }
@@ -8068,6 +8210,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             }
             else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
                 gen_conv_member(b, (struct mc_member *)m, mc_key(c));
+            else if (m->kind == MCN_ITERATION)
+                gen_iteration_member(b, (struct mc_member *)m, mc_key(c));
         }
     }
 

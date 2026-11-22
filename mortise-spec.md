@@ -67,15 +67,16 @@ Mortise 是一门**编译型**、**静态类型**、**面向对象**的系统编
 
 ```
 package  import  namespace  class  copy  extends  interface  implements
-override  enum  abstract  annotation  transform  from  construct  new
-self  public  private  final  super  throw  try  catch  if  else  for
+override  enum  abstract  annotation  transform  from  iteration  construct
+new  self  public  private  final  super  throw  try  catch  if  else  for
 while  foreach  switch  case  default  break  continue  return  void
 true  false  null  this  library  instance
 ```
 
 > 注：`self` 是权限级别修饰符（文件内可见），与 `this`（当前实例成员访问）不同，见[第 7.2 节](#72-字段)与[第 7.3 节](#73-实例成员访问)。<br>
 > `copy` 是类修饰符，声明**复制类型**（赋值=拷贝），见[第 10.4 节](#104-复制类型copy-类)。<br>
-> `annotation` 声明**注解类型**，见[第 15.1 节](#151-注解annotation)。
+> `annotation` 声明**注解类型**，见[第 15.1 节](#151-注解annotation)。<br>
+> `iteration` 声明**迭代协议**（`iteration T { return T[]; }`），见[第 7.12 节](#712-迭代协议iteration)。
 
 ### 2.4 字面量
 
@@ -550,6 +551,49 @@ from s32 v
 ```
 
 用法：`String a = "";`。
+
+### 7.12 迭代协议 `iteration`
+
+**`iteration <元素类型>`** 声明本类**可以被 `foreach` 遍历**。实现体必须返回该元素类型的数组：
+
+```
+iteration <元素类型>
+{
+    return <T[] 表达式>;
+}
+```
+
+- 一个类**至多一个** `iteration`（遍历方向唯一）。
+- 实现体返回的数组是**借用视图**：通常直接 `return this.items;`，不拷贝、零分配。
+  迭代期间修改容器使该视图失效 —— 见下方借用规则。
+- 接口可**纯声明**（无方法体），实现类必须提供实现：
+
+```
+interface Iterable<T>
+{
+    iteration T;            // 声明：可迭代出 T；实现必须返回 T[]
+}
+
+class Bag implements Iterable<s32>
+{
+    self s32[] box;
+    override iteration s32 { return this.box; }
+}
+```
+
+- 接口里的 `iteration` 是**虚方法**（虚表槽名 `__iteration`），因此通过接口静态类型遍历会分派到实现类的版本。
+- 同一个类里 `iteration` 与 `transform` / `from` 无冲突；`transform` / `from` 仍是**编译期静态解析**。
+
+用法：`foreach (s32 x in bag) { ... }`（`bag` 为 `Bag` 或 `Iterable<s32>`）。
+
+**借用规则（Rust 式）**：`foreach (x in coll)` 对 `coll` 取**不可变借用**，循环体内对 `coll` 的写操作
+（下标赋值、字段赋值、方法调用、`++`/`--`、取可变引用）是编译错误：
+
+```
+cannot modify 'coll' while iterating over it (foreach takes an immutable borrow of the collection, Rust-style)
+```
+
+需要边遍历边修改时，先复制到临时数组再遍历副本。
 
 ---
 

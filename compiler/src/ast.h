@@ -31,6 +31,7 @@ enum mc_node_kind {
     MCN_DESTRUCTOR,
     MCN_TRANSFORM,
     MCN_FROM,
+    MCN_ITERATION,        /* iteration T; / iteration T { return T[]; } */
     MCN_PARAM,
     /* 语句 */
     MCN_BLOCK,
@@ -159,6 +160,10 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     int ext_size;     /* MCN_FIELD：字段大小 */
     int ext_slot;     /* MCN_METHOD/MCN_OVERRIDE：虚表槽位（-1 = 非虚方法） */
     int ext_is_dtor;  /* MCN_DESTRUCTOR：占位成员（仅为 class_has_dtor 提供信息，不发射） */
+    /* MCN_ITERATION：`type` 是**元素类型**，调用结果是它的数组
+     * 缓存在这里，让 sema / codegen 取到同一个类型对象 */
+    struct mc_type *iter_ret;
+    int iter_override;   /* MCN_ITERATION：由 `override iteration T {...}` 声明（实现接口的协议） */
 };
 
 enum mc_class_kind { MCK_CLASS, MCK_INTERFACE, MCK_ABSTRACT, MCK_ENUM };
@@ -285,7 +290,11 @@ struct mc_assign   { struct mc_node base; enum mc_punct_op op; struct mc_node *l
 struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
                      /* sema 解析结果（命名空间感知）：顶层函数/类被解析到的声明节点与发射符号名
                       * codegen 用它取代"按名字在 g_root 里线性查找"（同名函数存在于不同命名空间时会找错） */
-                     const struct mc_node *resolved_decl; };
+                     const struct mc_node *resolved_decl;
+                     /* `foreach (T x in iterable)` 归一出的一次 `coll.__iteration()`：
+                      * sema 在此盖章**元素类型**，codegen 的 foreach 直接取用（接口/泛型特化下
+                      * 按名字反查类不可靠）。NULL = 普通调用 */
+                     const struct mc_type *iter_elem; };
 struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; mc_src_loc name_loc; };
 struct mc_index    { struct mc_node base; struct mc_node *obj, *idx; };
 struct mc_new      { struct mc_node base; struct mc_node *type, *args;

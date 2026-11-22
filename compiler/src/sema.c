@@ -316,8 +316,9 @@ static struct mc_node *mk_node(enum mc_node_kind k)
     size_t sz = sizeof(struct mc_node);
     switch (k) {
         case MCN_METHOD: case MCN_FIELD: case MCN_CONSTRUCTOR:
-        case MCN_DESTRUCTOR: case MCN_TRANSFORM: case MCN_FROM:
+        case MCN_DESTRUCTOR: case MCN_TRANSFORM: case MCN_FROM: case MCN_ITERATION:
             sz = sizeof(struct mc_member); break;
+        case MCN_CALL: sz = sizeof(struct mc_call); break;
         case MCN_ENUM_CONST: sz = sizeof(struct mc_enum_const); break;
         case MCN_PARAM: sz = sizeof(struct mc_param); break;
         case MCN_MEMBER: case MCN_NS_MEMBER: sz = sizeof(struct mc_memberx); break;
@@ -488,6 +489,16 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t);
 /* 泛型接口：implements / 接口 extends 列表项的实参替换与匹配 */
 static struct mc_type *subst_type(const struct mc_type *t, const struct mc_node *params,
                                   const struct mc_node *args);
+static int is_type_param_of_any(const struct mc_class *c, const char *name)
+{
+    if (!c || !name) return 0;
+    for (const struct mc_node *g = c->generics ? c->generics->params : NULL; g; g = g->next) {
+        const struct mc_param *pa = (const struct mc_param *)g;
+        if (pa->name && strcmp(pa->name, name) == 0) return 1;
+    }
+    return 0;
+}
+
 static int iface_entry_arg_count(const struct mc_node *im);
 static struct mc_type *iface_subst_type(struct mc_sema *s, const struct mc_ident *im,
                                         const struct mc_class *ic, const struct mc_type *t);
@@ -539,6 +550,10 @@ static struct mc_class *class_parent(struct mc_sema *s, const struct mc_class *c
 }
 
 /* 解析 `implements` 列表里的一项（支持 `ns::Iface`） */
+/* 名字是否是某个类/接口（沿 implements 链）声明的**类型参数**
+ * 泛型接口的 `iteration T` 里的 T 就是这种；比对元素类型时必须跳过它 */
+static int is_type_param_of_any(const struct mc_class *c, const char *name);
+
 static struct mc_class *class_of_iface_ref(struct mc_sema *s, const struct mc_node *im)
 {
     if (!im || im->kind != MCN_IDENT) return NULL;
@@ -928,6 +943,23 @@ static void check_one_iface_impls(struct mc_sema *s, struct mc_class *c, struct 
 {
     if (!ic || depth > 16) return;
     for (const struct mc_node *mm = ic->members; mm; mm = mm->next) {
+        /* iteration 也是契约：接口里的 `iteration T;` 必须在实现类里给实现，
+         * 虚表槽为 0 → 经接口静态类型遍历即 call 0 崩溃。实现形式是 `override iteration T` */
+        if (mm->kind == MCN_ITERATION) {
+            int has = 0;
+            for (const struct mc_node *k = c->members; k; k = k->next)
+                if (k->kind == MCN_ITERATION) { has = 1; break; }
+            /* 祖先类里的 iteration 也算（继承实现） */
+            for (struct mc_class *p = class_parent(s, c); p && !has; p = class_parent(s, p))
+                for (const struct mc_node *k = p->members; k; k = k->next)
+                    if (k->kind == MCN_ITERATION) { has = 1; break; }
+            if (!has)
+                sema_err(s, c->base.loc,
+                         "class '%s' does not implement interface iteration '%s::iteration' "
+                         "(add 'override iteration %s { return <array>; }')",
+                         c->name, ic->name, type_str(((struct mc_member *)mm)->type));
+            continue;
+        }
         if (mm->kind != MCN_METHOD) continue;
         struct mc_member *meth = (struct mc_member *)mm;
         if (!meth->name) continue;   /* 接口里每个方法都是必须实现的契约（不看 is_abstract） */
@@ -1965,6 +1997,8 @@ static const char *cls_member_name(const struct mc_node *m)
     if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->name;
     /* 枚举常量同样不以 mc_member 开头，不能强转（读到的是垃圾指针） */
     if (m->kind == MCN_ENUM_CONST) return ((const struct mc_enum_const *)m)->name;
+    /* iteration 没有名字（`type` 是元素类型）→ 固定协议名 `__iteration` */
+    if (m->kind == MCN_ITERATION) return "__iteration";
     return ((const struct mc_member *)m)->name;
 }
 static const char *cls_member_iface_method(const struct mc_node *m)
@@ -1975,6 +2009,19 @@ static struct mc_type *cls_member_type(const struct mc_node *m)
 {
     if (!m) return NULL;
     if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->type;
+    /* iteration 的 `type` 是**元素类型**，调用结果类型是它的数组
+     * 缓存到节点的 `iter_ret` 上，保证两种取用方看到同一个类型对象（结构比较用） */
+    if (m->kind == MCN_ITERATION) {
+        struct mc_member *mm = (struct mc_member *)m;
+        if (!mm->iter_ret) {
+            struct mc_type *arr = (struct mc_type *)calloc(1, sizeof *arr);
+            arr->base.kind = MCN_TYPE;
+            arr->tkind = MT_ARRAY;
+            arr->elem = mm->type;
+            mm->iter_ret = arr;
+        }
+        return mm->iter_ret;
+    }
     return ((const struct mc_member *)m)->type;
 }
 static struct mc_node *cls_member_params(const struct mc_node *m)
@@ -1985,7 +2032,9 @@ static struct mc_node *cls_member_params(const struct mc_node *m)
 }
 static int cls_member_is_method(const struct mc_node *m)
 {
-    return m && (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE);
+    /* iteration 在语义层以固定名 `__iteration` 参与调用解析：
+     * `foreach` 的归一化会合成 `coll.__iteration()`，虚表槽也用它 */
+    return m && (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE || m->kind == MCN_ITERATION);
 }
 
 /* 类成员对**当前文件**的可见性（规范 6.2，与顶层声明同表）：
@@ -2069,9 +2118,12 @@ static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_cl
 {
     if (hidden) *hidden = 0;
     for (const struct mc_node *m = c->members; m; m = m->next) {
-        if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+        if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE ||
+            m->kind == MCN_ITERATION) {
             const char *mn = cls_member_name(m);
             int hit = (mn && strcmp(mn, name) == 0);
+            /* iteration 的调用名固定为 `__iteration`（内部协议名，不对用户暴露） */
+            if (!hit && m->kind == MCN_ITERATION && strcmp(name, "__iteration") == 0) hit = 1;
             if (!hit) {
                 const char *im = cls_member_iface_method(m);   /* 也允许按接口方法名调用 */
                 hit = (im && strcmp(im, name) == 0);
@@ -4903,6 +4955,185 @@ static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts)
  * 命中被清空的槽位 ⇒ SIGSEGV（实测 139）
  * 这里在进入体前快照「外部可见且未移动的变量」，体检查完再看谁变成了 MOVED
  * ⇒ 报错（重新赋值的会被状态机清回 ALIVE，故 `f = new Foo();` 的合法写法不受影响） */
+/* 收集「对某个变量的写操作」（Rust 式迭代借用检查用）
+ *
+ * `foreach (T x in coll)` 在 Rust 里等价于对 `coll` 的**不可变借用**：循环体内再写它
+ * （`coll[0] = ...` / `coll.f = ...` / `coll.add(...)` / `coll++`）会借用冲突
+ * 这里只做**句法层**收集：目标变量的裸名、`v[...]`、`v.f`、`v.m(...)`、`&v`(可变借用位置)
+ * 保守但零误判的边界：`--warnings` 之外的诊断只在明确命中时给 */
+struct iter_write_scan {
+    const char *name;      /* 被借用的变量名 */
+    const char *msg;       /* 首个命中的写法（诊断用） */
+    mc_src_loc loc;
+    int hit;
+};
+
+static void iter_scan_expr(const struct mc_node *n, struct iter_write_scan *w);
+
+static int iter_target_name(const struct mc_node *n, const char *name)
+{
+    if (!n) return 0;
+    if (n->kind == MCN_IDENT) {
+        const struct mc_ident *id = (const struct mc_ident *)n;
+        return id->name && strcmp(id->name, name) == 0;
+    }
+    return 0;
+}
+
+/* `v.f` / `v[i]` / `v.m()` 的**根**是不是目标变量 */
+static int iter_root_is(const struct mc_node *n, const char *name)
+{
+    while (n) {
+        if (n->kind == MCN_MEMBER) { n = ((const struct mc_memberx *)n)->obj; continue; }
+        if (n->kind == MCN_NS_MEMBER) { n = ((const struct mc_memberx *)n)->obj; continue; }
+        if (n->kind == MCN_INDEX) { n = ((const struct mc_index *)n)->obj; continue; }
+        if (n->kind == MCN_UNARY) {
+            const struct mc_unary *u = (const struct mc_unary *)n;
+            if (u->op == OP_STAR) { n = u->operand; continue; }
+            break;
+        }
+        break;
+    }
+    return iter_target_name(n, name);
+}
+
+static void iter_note(struct iter_write_scan *w, const char *what, mc_src_loc loc)
+{
+    if (w->hit) return;
+    w->hit = 1; w->msg = what; w->loc = loc;
+}
+
+static void iter_scan_stmt(const struct mc_node *n, struct iter_write_scan *w)
+{
+    if (!n || w->hit) return;
+    switch (n->kind) {
+        case MCN_ASSIGN: {
+            const struct mc_assign *a = (const struct mc_assign *)n;
+            if (iter_root_is(a->l, w->name)) { iter_note(w, "assign", a->base.loc); return; }
+            iter_scan_expr(a->r, w); iter_scan_expr(a->l, w);
+            return;
+        }
+        case MCN_EXPR_STMT: iter_scan_expr(((const struct mc_stmtexpr *)n)->expr, w); return;
+        case MCN_RETURN: iter_scan_expr(((const struct mc_return *)n)->value, w); return;
+        case MCN_THROW: iter_scan_expr(((const struct mc_throw *)n)->value, w); return;
+        case MCN_BLOCK:
+            for (const struct mc_node *c = ((const struct mc_block *)n)->body; c && !w->hit; c = c->next)
+                iter_scan_stmt(c, w);
+            return;
+        case MCN_IF: {
+            const struct mc_if *i = (const struct mc_if *)n;
+            iter_scan_expr(i->cond, w);
+            for (const struct mc_node *c = i->then_body; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            for (const struct mc_node *c = i->else_body; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            return;
+        }
+        case MCN_WHILE: {
+            const struct mc_while *v = (const struct mc_while *)n;
+            iter_scan_expr(v->cond, w);
+            for (const struct mc_node *c = v->body; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            return;
+        }
+        case MCN_FOR: {
+            const struct mc_for *f = (const struct mc_for *)n;
+            iter_scan_stmt(f->init, w); iter_scan_expr(f->cond, w); iter_scan_expr(f->step, w);
+            for (const struct mc_node *c = f->body; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            return;
+        }
+        case MCN_FOREACH: {
+            const struct mc_foreach *f = (const struct mc_foreach *)n;
+            iter_scan_expr(f->col, w);
+            for (const struct mc_node *c = f->body; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            return;
+        }
+        case MCN_VAR_DECL: iter_scan_expr(((const struct mc_vardecl *)n)->init, w); return;
+        case MCN_SWITCH:
+            iter_scan_expr(((const struct mc_switch *)n)->expr, w);
+            for (const struct mc_node *c = ((const struct mc_switch *)n)->cases; c && !w->hit; c = c->next)
+                iter_scan_stmt(c, w);
+            return;
+        case MCN_CASE:
+            iter_scan_expr(((const struct mc_case *)n)->value, w);
+            for (const struct mc_node *c = ((const struct mc_case *)n)->body; c && !w->hit; c = c->next)
+                iter_scan_stmt(c, w);
+            return;
+        case MCN_TRY: {
+            const struct mc_try *t = (const struct mc_try *)n;
+            for (const struct mc_node *c = t->body; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            for (const struct mc_node *c = t->catches; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            for (const struct mc_node *c = t->finally_body; c && !w->hit; c = c->next) iter_scan_stmt(c, w);
+            return;
+        }
+        case MCN_CATCH:
+            for (const struct mc_node *c = ((const struct mc_catch *)n)->body; c && !w->hit; c = c->next)
+                iter_scan_stmt(c, w);
+            return;
+        default: return;
+    }
+}
+
+static void iter_scan_expr(const struct mc_node *n, struct iter_write_scan *w)
+{
+    if (!n || w->hit) return;
+    switch (n->kind) {
+        case MCN_ASSIGN: {
+            const struct mc_assign *a = (const struct mc_assign *)n;
+            if (iter_root_is(a->l, w->name)) { iter_note(w, "assign", a->base.loc); return; }
+            iter_scan_expr(a->l, w); iter_scan_expr(a->r, w);
+            return;
+        }
+        case MCN_UNARY: case MCN_POSTFIX: {
+            const struct mc_unary *u = (const struct mc_unary *)n;
+            if ((u->op == OP_INC || u->op == OP_DEC) && iter_root_is(u->operand, w->name)) {
+                iter_note(w, "increment", u->base.loc);
+                return;
+            }
+            /* `&v`（可取可变引用）也算潜在写：Rust 里可变借用与不可变借用互斥 */
+            if (u->op == OP_AMP && iter_target_name(u->operand, w->name)) {
+                iter_note(w, "borrow", u->base.loc);
+                return;
+            }
+            iter_scan_expr(u->operand, w);
+            return;
+        }
+        case MCN_CALL: {
+            const struct mc_call *c = (const struct mc_call *)n;
+            /* `v.m(...)`：方法可能修改 v —— Rust 里需要 &mut self，与不可变借用冲突 */
+            if (c->fn && (c->fn->kind == MCN_MEMBER || c->fn->kind == MCN_NS_MEMBER) &&
+                iter_root_is(((const struct mc_memberx *)c->fn)->obj, w->name)) {
+                iter_note(w, "method call", c->base.loc);
+                return;
+            }
+            for (const struct mc_node *a = c->args; a && !w->hit; a = a->next) iter_scan_expr(a, w);
+            if (!w->hit && c->fn) iter_scan_expr(c->fn, w);
+            return;
+        }
+        case MCN_BINARY: {
+            const struct mc_binary *b = (const struct mc_binary *)n;
+            iter_scan_expr(b->l, w); iter_scan_expr(b->r, w); return;
+        }
+        case MCN_TERNARY: {
+            const struct mc_ternary *t = (const struct mc_ternary *)n;
+            iter_scan_expr(t->cond, w); iter_scan_expr(t->a, w); iter_scan_expr(t->b, w); return;
+        }
+        case MCN_CAST: iter_scan_expr(((const struct mc_cast *)n)->operand, w); return;
+        case MCN_INDEX: {
+            const struct mc_index *x = (const struct mc_index *)n;
+            iter_scan_expr(x->idx, w);
+            /* 下标写由 MCN_ASSIGN 统一判；纯读不报 */
+            iter_scan_expr(x->obj, w);
+            return;
+        }
+        case MCN_MEMBER: case MCN_NS_MEMBER: iter_scan_expr(((const struct mc_memberx *)n)->obj, w); return;
+        case MCN_NEW: {
+            const struct mc_new *nn = (const struct mc_new *)n;
+            for (const struct mc_node *a = nn->elems; a && !w->hit; a = a->next) iter_scan_expr(a, w);
+            for (const struct mc_node *a = nn->args; a && !w->hit; a = a->next) iter_scan_expr(a, w);
+            return;
+        }
+        default: return;
+    }
+}
+
 struct loop_move_guard {
     const struct mc_sym *syms[64];
     int n;
@@ -5365,8 +5596,94 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 add_sym(s->cur, sym);
             }
             struct mc_type *ct = check_expr(s, f->col);
+            /* 集合是**声明了 iteration 的类**→ 归一成对该类迭代协议的调用：
+             * `foreach (T x in coll)` ⟺ `foreach (T x in coll.__iteration())`
+             * 归一放在 sema（此时类型已知），codegen 的 foreach 只处理数组，无需改动
+             * 虚分派由 codegen 按成员调用的既有机制给出（接口静态类型 → 虚表槽 `__iteration`） */
+            struct mc_type *ctr = (struct mc_type *)ref_target(ct);   /* `Iterable<s32>&` → `Iterable<s32>` */
+            if (ctr && ctr->tkind == MT_PRIMARY && ctr->name && !is_basic_name(ctr->name)) {
+                struct mc_sym *cs = class_sym_of_type(s, ctr);
+                struct mc_class *cc = cs ? (struct mc_class *)cs->node : NULL;
+                struct mc_member *iter = NULL;
+                struct mc_class *iter_owner = NULL;             /* 声明 iteration 的类/接口 */
+                const struct mc_ident *iter_iface = NULL;       /* 若来自接口：那条 implements 项 */
+                for (struct mc_class *k = cc; k; k = class_parent(s, k)) {
+                    for (const struct mc_node *m = k->members; m; m = m->next)
+                        if (m->kind == MCN_ITERATION) {
+                            iter = (struct mc_member *)m; iter_owner = k;
+                            /* 声明在泛型接口自身上（静态类型 `Iterable<s32>`）：用静态类型的实参替换 */
+                            if (k->generics && ct->generics)
+                                iter_iface = (const struct mc_ident *)0x1;   /* 标记：用静态类型替换 */
+                            break;
+                        }
+                    if (iter) break;
+                    /* 接口：`implements` 链上找 iteration 声明 */
+                    for (const struct mc_node *im = k->implements; im; im = im->next) {
+                        struct mc_class *ic = class_of_iface_ref(s, im);
+                        if (!ic) continue;
+                        for (const struct mc_node *m = ic->members; m; m = m->next)
+                            if (m->kind == MCN_ITERATION) {
+                                iter = (struct mc_member *)m; iter_owner = ic;
+                                iter_iface = (im->kind == MCN_IDENT) ? (const struct mc_ident *)im : NULL;
+                                break;
+                            }
+                        if (iter) break;
+                    }
+                    if (iter) break;
+                }
+                if (iter) {
+                    /* 合成 `coll.__iteration()` 调用节点替换集合表达式 */
+                    struct mc_memberx *mem = (struct mc_memberx *)mk_node(MCN_MEMBER);
+                    mem->obj = f->col;
+                    mem->name = (char *)"__iteration";
+                    mem->name_loc = f->col->loc;
+                    struct mc_call *call = (struct mc_call *)mk_node(MCN_CALL);
+                    call->fn = (struct mc_node *)mem;
+                    call->base.loc = f->col->loc;
+                    /* 盖章**实际元素类型**：接口声明的 `iteration T` 里 T 是类型参数，必须按
+                     * `implements I<s32>` 的实参替换成 s32；按 8 字节读 4 字节数组
+                     * （实测读出 0x800000007）。替换走 iface_subst_type（与接口方法签名同源） */
+                    if (ct && ct->tkind == MT_ARRAY && ct->elem) call->iter_elem = ct->elem;
+                    else if (iter->type) call->iter_elem = iter->type;
+                    /* 元素类型若仍是**类型参数**，按实参替换成具体类型（元素宽度按 8 字节算，
+                     * 遍历 s32[] 会读到 0x800000007 这类垃圾）。实参来源有三种：
+                     *   ① 集合静态类型自带（`Iterable<s32> it` / `Iterable<s32>& it`）
+                     *   ② implements 项（`class Bag implements Iterable<s32>`）
+                     *   ③ 无需替换（非泛型） */
+                    if (call->iter_elem && iter_owner && iter_owner->generics) {
+                        const struct mc_node *sp = iter_owner->generics->params;
+                        const struct mc_node *sa = NULL;
+                        struct mc_type *ctg = (ctr && ctr->generics) ? ctr : ct;
+                        if (ctg && ctg->generics) sa = ctg->generics->params;
+                        else if (iter_iface && iter_iface != (const struct mc_ident *)0x1 && iter_iface->generics)
+                            sa = iter_iface->generics->params;
+                        if (sa) {
+                            struct mc_type *sub = subst_type(call->iter_elem, sp, sa);
+                            if (sub) call->iter_elem = sub;
+                        }
+                    }
+                    f->col = (struct mc_node *)call;
+                    /* 元素类型以 iteration 声明为准（实现体返回 T[]，sema 已校验一致） */
+                    struct mc_type *declared = iter->type;
+                    ct = check_expr(s, f->col);
+                    /* 元素类型以 iteration 声明为准。泛型接口的 `iteration T` 里 T 是**类型参数**
+                     * （声明在接口上），与实现类实际返回的 `s32[]` 不可直接比 ⇒ 只有「声明方不是
+                     * 泛型类型参数」时才比对（类型参数的具体化由实现类的 override 保证） */
+                    int declared_is_param = declared && declared->tkind == MT_PRIMARY && declared->name &&
+                        is_type_param_of_any(cc, declared->name);
+                    if (ct && ct->tkind == MT_ARRAY && declared && !declared_is_param && ct->elem && !type_eq(ct->elem, declared))
+                        sema_err(s, f->col->loc,
+                                 "iteration of '%s' declares element type '%s' but returns '%s[]'",
+                                 cc ? cc->name : "?", type_str(declared), type_str(ct->elem));
+                } else {
+                    sema_err(s, f->col->loc,
+                             "foreach collection must be an array or an iterable class "
+                             "(class '%s' declares no 'iteration')", ctr->name);
+                }
+            }
             if (ct && ct->tkind != MT_ARRAY) {
-                sema_err(s, f->col->loc, "foreach collection must be an array");
+                if (!(ctr && ctr->tkind == MT_PRIMARY && ctr->name && !is_basic_name(ctr->name)))
+                    sema_err(s, f->col->loc, "foreach collection must be an array");
             } else if (ct && ct->elem && f->var && f->var->kind == MCN_VAR_DECL) {
                 /* 元素变量类型必须与数组元素类型**一致**：此前完全不校验，
                  * `foreach (s64 v in s32[])` 会按 8 字节读 4 字节元素 ⇒ 静默越界读数
@@ -5399,6 +5716,30 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 loop_guard_snapshot(s, guard);
                 guard->drop_last_if_name = f->var && f->var->kind == MCN_VAR_DECL
                                          ? ((struct mc_vardecl *)f->var)->name : NULL;
+            }
+            /* Rust 式迭代借用：`foreach (x in coll)` 是对 coll 的**不可变借用**，
+             * 循环体内写 coll（下标赋值 / 字段赋值 / 方法调用 / ++--）在借用期内非法
+             * 只在集合是**本体变量**时检查（临时量、字面量无从写） */
+            const struct mc_ident *borrow_id = (f->col->kind == MCN_IDENT)
+                ? (const struct mc_ident *)f->col : NULL;
+            const char *borrowed = NULL;
+            if (borrow_id) {
+                struct mc_sym *bs = find_sym(s->cur, borrow_id->name);
+                if (bs && bs->kind == SYM_VAR) borrowed = bs->name;
+            }
+            if (borrowed && f->body) {
+                struct iter_write_scan iw;
+                memset(&iw, 0, sizeof iw);
+                iw.name = borrowed;
+                for (const struct mc_node *c = f->body; c && !iw.hit; c = c->next)
+                    iter_scan_stmt(c, &iw);
+                if (iw.hit) {
+                    const char *how = strcmp(iw.msg, "method call") == 0 ? "a method that may modify it"
+                                    : (strcmp(iw.msg, "borrow") == 0 ? "a mutable reference" : "a write");
+                    sema_err(s, iw.loc,
+                             "cannot modify '%s' while iterating over it (foreach takes an immutable borrow "
+                             "of the collection, Rust-style): %s", borrowed, how);
+                }
             }
             struct uninit_guard ug;
             uninit_guard_begin(s->cur, &ug);
@@ -5872,7 +6213,21 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
 
 static void check_func(struct mc_sema *s, struct mc_member *m)
 {
-    struct mc_type *ret = m->type ? m->type : mk_primary("void");
+    /* iteration 的 `type` 是**元素类型**，实际返回的是它的数组：
+     * 这里包一层，让 return 校验 / 所有权 / 逃逸分析都按 `T[]` 走 */
+    struct mc_type *ret;
+    if (m->base.kind == MCN_ITERATION && m->type) {
+        struct mc_type *arr = (struct mc_type *)mk_node(MCN_TYPE);
+        if (arr) {
+            arr->tkind = MT_ARRAY;
+            arr->elem = m->type;
+            ret = arr;
+        } else {
+            ret = m->type;
+        }
+    } else {
+        ret = m->type ? m->type : mk_primary("void");
+    }
     resolve_type(s, ret);
     const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
     mc_src_loc pl = g_cur_fn_loc;
@@ -5999,8 +6354,16 @@ static void expand_annotations(struct mc_sema *s, struct mc_class *c)
  * 名字槽（字段查找静默取后一个，前一个永远不可达）。此前两个构造器会**静默调用错的那个** */
 static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
 {
-    int nctor = 0, ndtor = 0;
+    int nctor = 0, ndtor = 0, niter = 0;
     for (struct mc_node *a = c->members; a; a = a->next) {
+        if (a->kind == MCN_ITERATION) {
+            if (++niter > 1)
+                sema_err(s, a->loc,
+                         "class '%s' declares more than one 'iteration' (a class can be iterated in exactly "
+                         "one way; use one iteration returning an array of a composite element type)",
+                         c->name ? c->name : "?");
+            continue;
+        }
         if (a->kind == MCN_CONSTRUCTOR) {
             if (++nctor > 1)
                 sema_err(s, a->loc, "class '%s' declares more than one constructor: overloading is not "
@@ -6518,6 +6881,47 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                     g_cur_fn_loc = pl;
                     if (it && !type_compatible(s, mb->type, it))
                         sema_err(s, mb->init->loc, "field '%s' initializer type mismatch", mb->name);
+                }
+                break;
+            }
+            case MCN_ITERATION: {
+                /* `iteration T { ... }`
+                 *   ① 实现体必须 return T[]（元素类型严格等于 T，不做隐式收窄）
+                 *   ② 只有**接口**允许无体声明（`iteration T;`）—— 实现类必须提供实现
+                 *   ③ `override iteration T { ... }` 用于覆盖父类/接口的实现
+                 *   ④ 体内 `v` 即 this（与 transform 一致） */
+                struct mc_member *mb = (struct mc_member *)m;
+                resolve_type(s, mb->type);
+                if (mb->type && mb->type->tkind == MT_ARRAY)
+                    sema_err(s, mb->base.loc,
+                             "iteration declares the ELEMENT type (write 'iteration %s', not 'iteration %s[]'); "
+                             "the implementation returns an array of it",
+                             type_str(mb->type->elem), type_str(mb->type->elem));
+                if (c->ckind != MCK_INTERFACE && !mb->body) {
+                    sema_err(s, mb->base.loc,
+                             "iteration of class '%s' needs a body returning %s[] "
+                             "(only interfaces may declare 'iteration %s;' without a body)",
+                             c->name, type_str(mb->type), type_str(mb->type));
+                    break;
+                }
+                if (c->ckind == MCK_INTERFACE && mb->body) {
+                    sema_err(s, mb->base.loc,
+                             "interface '%s' cannot provide a body for iteration "
+                             "(interface iteration is a pure declaration; implement it in the class)",
+                             c->name);
+                    break;
+                }
+                if (!mb->body) break;   /* 接口纯声明：没有体可查 */
+                {
+                    struct mc_scope scope = {0};
+                    scope.parent = s->cur;
+                    s->cur = &scope;
+                    struct mc_sym *vs = new_sym(SYM_VAR, "v");
+                    vs->type = mk_primary(c->name);
+                    vs->used = 1;
+                    add_sym(s->cur, vs);
+                    check_func(s, mb);
+                    scope_leave(s, &scope);
                 }
                 break;
             }

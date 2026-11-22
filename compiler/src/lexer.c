@@ -131,7 +131,7 @@ enum mc_token_kind mc_keyword_lookup(const char *name, size_t len)
         {"interface", MTC_KW_INTERFACE}, {"implements", MTC_KW_IMPLEMENTS},
         {"override", MTC_KW_OVERRIDE}, {"enum", MTC_KW_ENUM},
         {"annotation", MTC_KW_ANNOTATION},
-        {"transform", MTC_KW_TRANSFORM}, {"from", MTC_KW_FROM},
+        {"transform", MTC_KW_TRANSFORM}, {"from", MTC_KW_FROM}, {"iteration", MTC_KW_ITERATION},
         {"construct", MTC_KW_CONSTRUCT},
         {"new", MTC_KW_NEW}, {"self", MTC_KW_SELF},
         {"public", MTC_KW_PUBLIC}, {"private", MTC_KW_PRIVATE},

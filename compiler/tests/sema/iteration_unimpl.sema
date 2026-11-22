@@ -1,0 +1,2 @@
+sema error: line 5 col 0: class 'NoImpl' does not implement interface iteration 'Iterable::iteration' (add 'override iteration T { return <array>; }')
+semantic check failed: 1 error(s)

@@ -45,7 +45,7 @@ static struct mc_node *mk(enum mc_node_kind k, mc_src_loc loc)
         case MCN_CLASS: sz = sizeof(struct mc_class); break;
         case MCN_ENUM_CONST: sz = sizeof(struct mc_enum_const); break;
         case MCN_FIELD: case MCN_METHOD: case MCN_CONSTRUCTOR:
-        case MCN_DESTRUCTOR: case MCN_TRANSFORM: case MCN_FROM:
+        case MCN_DESTRUCTOR: case MCN_TRANSFORM: case MCN_FROM: case MCN_ITERATION:
             sz = sizeof(struct mc_member); break;
         case MCN_OVERRIDE: sz = sizeof(struct mc_override); break;
         case MCN_PARAM: sz = sizeof(struct mc_param); break;
@@ -498,6 +498,17 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         if (is_abstract)
             set_err("override cannot be 'abstract'");
         adv(p);
+        /* `override iteration T { ... }`：实现接口声明的迭代协议
+         * 与普通 override 不同，它没有「接口::方法名」——协议名固定 `__iteration` */
+        if (kcur(p, 0, MTC_KW_ITERATION)) {
+            adv(p);
+            struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
+            m->access = MA_PUBLIC;
+            m->iter_override = 1;
+            m->type = parse_type(p);
+            m->body = parse_body_list(p);
+            return (struct mc_node *)m;
+        }
         struct mc_override *o = (struct mc_override *)mk(MCN_OVERRIDE, loc);
         /* `override Iface::m` 或 `override ns::Iface::m`（规范 4.2 限定名）
          * 类身份仍是源码名，故多出的一段只是限定段（记下用于诊断） */
@@ -553,6 +564,20 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         m->type = parse_type(p);
         const mc_token *vn = expect_ident(p);
         if (vn) m->from_var = strdupz(vn);
+        m->body = parse_body_list(p);
+        return (struct mc_node *)m;
+    }
+    /* iteration：`iteration T;`（接口里的纯声明）或 `iteration T { return T[]; }`（实现体）
+     *   - `type` 是**元素类型** T；实现体必须 return T[]（sema 校验）
+     *   - 一个类最多一个（sema 校验）；可 `override iteration T` 覆盖父类/接口的实现
+     *   - 只有 iteration 允许在接口里无体声明（transform/from 仍要求方法体，保持不变） */
+    if (kcur(p, 0, MTC_KW_ITERATION)) {
+        adv(p);
+        struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
+        m->access = access;
+        m->type = parse_type(p);
+        /* 接口/抽象声明：`iteration T;`（无体）——是否允许由 sema 按类种类判定 */
+        if (pcur(p, 0, OP_SEMI)) { adv(p); return (struct mc_node *)m; }
         m->body = parse_body_list(p);
         return (struct mc_node *)m;
     }

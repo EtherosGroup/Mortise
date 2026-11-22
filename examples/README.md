@@ -14,6 +14,7 @@
 | `hexdump.mortise` | `fs` + `buffer` + `os` + `io` | 十六进制转储文件：`fs.readFile` 二进制 → 每 16 字节一行 `offset: hex  |ascii|`（不可打印字节显示 `.`）；缺参数 2、读不到文件 1 |
 | `dirstat.mortise` | `fs` + `path` + `strings` + `buffer` + `os` + `io` | 目录清单：`fs.listDirSorted` 按字节序取名字、`path.join` 拼路径、`fs.size` 取字节数，`CharBuffer` 拼「字节数<TAB>名字」并逐行输出，末行 `total N entries, M bytes`；缺参数 2、目录打不开 1 |
 | `du.mortise` | `fs` + `path` + `strings` + `buffer` + `os` + `io` | 递归统计目录下普通文件个数与总字节数（类似 `du -s`）：`fs.listDirSorted` 递归、`path.join` 拼路径、`fs.isDir` / `fs.size`、基础类型指针出参累计；缺参数 2、目录打不开 1 |
+| `ringbuffer.mortise` | `io` | 自定义容器的**迭代协议**（`iteration`）：接口纯声明 `iteration T;`、实现类 `override iteration T { return this.buf; }`、经接口静态类型遍历走虚分派；同时演示 Rust 式迭代借用（`foreach` 期间不得改容器） |
 
 编译（在 `compiler/` 下）：
 

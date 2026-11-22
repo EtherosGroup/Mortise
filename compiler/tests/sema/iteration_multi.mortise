@@ -1,0 +1,11 @@
+/* 一个类至多一个 iteration */
+class Bad {
+    self s32[] xs;
+    Bad() { s32 n = 1; this.xs = new s32[n]; }
+    iteration s32 { return this.xs; }
+    iteration s32 { return this.xs; }
+}
+s32 main() {
+    Bad b = new Bad();
+    return 0;
+}

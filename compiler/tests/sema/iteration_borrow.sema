@@ -1,0 +1,2 @@
+sema error: line 5 col 32: cannot modify 'a' while iterating over it (foreach takes an immutable borrow of the collection, Rust-style): a write
+semantic check failed: 1 error(s)

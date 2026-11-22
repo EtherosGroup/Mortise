@@ -41,6 +41,7 @@ enum mc_token_kind {
     MTC_KW_ANNOTATION,
     MTC_KW_TRANSFORM,
     MTC_KW_FROM,
+    MTC_KW_ITERATION,   /* iteration：声明本类的迭代协议 */
     MTC_KW_CONSTRUCT,
     MTC_KW_NEW,
     MTC_KW_SELF,
