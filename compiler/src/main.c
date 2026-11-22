@@ -534,36 +534,82 @@ static int cmp_str(const void *a, const void *b)
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-static int append_stdlib_inputs(const char *dir, const char **inputs, int *pninputs)
+/* 递归收集 `dir` 下的 `*.mortise`（含**子目录**）
+ *
+ * 为什么要递归：标准库目录可以分层（如 `stdlib/mortise/lang/util/iterable.mortise`），
+ * 此前只扫描直接子项 ⇒ 子目录里的库**永远不会被编进来**、用户 `import` 报
+ * 「namespace ... is not declared」。递归后 `--stdlib <目录>` 收录整棵树
+ *
+ * 细节：
+ *  - 跳过隐藏项（`.` 开头）与符号链接循环（用 `lstat` 判目录，不跟随链接）；
+ *  - 目录深度上限 8 层，防病态目录树；
+ *  - 排序用完整路径（`qsort` + `strcmp`）：**同一调用内的输入顺序稳定**，
+ *    产物可复现（此前平铺也排序，递归后保持一致）
+ *  - 上限 512 项：平铺时有 128 上限，递归后树可能更大 */
+#define MC_STDLIB_MAX_FILES 512
+#define MC_STDLIB_MAX_DEPTH 8
+
+struct mc_stdlib_scan {
+    char *files[MC_STDLIB_MAX_FILES];
+    int n;
+    int overflow;
+};
+
+static void stdlib_scan_dir(const char *dir, int depth, struct mc_stdlib_scan *out)
 {
+    if (depth > MC_STDLIB_MAX_DEPTH) return;
     DIR *d = opendir(dir);
-    if (!d) { fprintf(stderr, "error: --stdlib: cannot open directory '%s'\n", dir); return -1; }
-    char *found[128];
-    int nf = 0;
+    if (!d) return;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && nf < 128) {
-        size_t len = strlen(e->d_name);
-        if (len <= 8 || strcmp(e->d_name + len - 8, ".mortise") != 0) continue;
-        if (e->d_name[0] == '.') continue;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;             /* `.` / `..` / 隐藏项 */
         char full[4352];
         snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
-        if (!file_exists(full)) continue;
-        found[nf++] = strdup(full);
+        struct stat st;
+        if (lstat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            stdlib_scan_dir(full, depth + 1, out);      /* 子目录：递归 */
+            continue;
+        }
+        size_t len = strlen(e->d_name);
+        if (len <= 8 || strcmp(e->d_name + len - 8, ".mortise") != 0) continue;
+        if (!S_ISREG(st.st_mode)) continue;
+        if (out->n >= MC_STDLIB_MAX_FILES) { out->overflow = 1; continue; }
+        out->files[out->n++] = strdup(full);
     }
     closedir(d);
-    if (nf == 0) { fprintf(stderr, "error: --stdlib: no *.mortise in '%s'\n", dir); return -1; }
-    qsort(found, (size_t)nf, sizeof found[0], cmp_str);
-    for (int i = 0; i < nf; i++) {
+}
+
+static int append_stdlib_inputs(const char *dir, const char **inputs, int *pninputs)
+{
+    struct stat st;
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        fprintf(stderr, "error: --stdlib: cannot open directory '%s'\n", dir);
+        return -1;
+    }
+    struct mc_stdlib_scan scan;
+    scan.n = 0;
+    scan.overflow = 0;
+    stdlib_scan_dir(dir, 0, &scan);
+    if (scan.overflow)
+        fprintf(stderr, "warning: --stdlib: more than %d *.mortise files under '%s'; only the first %d are used\n",
+                MC_STDLIB_MAX_FILES, dir, MC_STDLIB_MAX_FILES);
+    if (scan.n == 0) {
+        fprintf(stderr, "error: --stdlib: no *.mortise in '%s' (searched subdirectories too)\n", dir);
+        return -1;
+    }
+    qsort(scan.files, (size_t)scan.n, sizeof scan.files[0], cmp_str);
+    for (int i = 0; i < scan.n; i++) {
         int dup = 0;
         for (int k = 0; k < *pninputs && !dup; k++)
-            if (strcmp(inputs[k], found[i]) == 0) dup = 1;
-        if (dup) { free(found[i]); continue; }
+            if (strcmp(inputs[k], scan.files[i]) == 0) dup = 1;
+        if (dup) { free(scan.files[i]); continue; }
         if (*pninputs >= 64) {
-            fprintf(stderr, "error: too many input files (--stdlib adds %d)\n", nf);
-            for (int k = i; k < nf; k++) free(found[k]);
+            fprintf(stderr, "error: too many input files (--stdlib adds %d)\n", scan.n);
+            for (int k = i; k < scan.n; k++) free(scan.files[k]);
             return -1;
         }
-        inputs[(*pninputs)++] = found[i];
+        inputs[(*pninputs)++] = scan.files[i];
     }
     return 0;
 }

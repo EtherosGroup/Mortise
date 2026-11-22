@@ -1,0 +1,30 @@
+/*
+ * mortise.lang.util.iterable —— 迭代协议接口（规范 §7.12）
+ *
+ * `Iterable<T>` 声明「可迭代出 T」：`iteration T;` 是纯声明，实现类必须提供
+ *
+ *     override iteration T { return <T[] 表达式>; }
+ *
+ * 于是 `foreach (T x in coll)` 可直接遍历该类的实例；经接口静态类型遍历走
+ * 虚表槽 `__iteration`（真虚调用，分派到实现类）
+ *
+ * 位置：`lang/util/`（标准库的子目录）。`--stdlib <目录>` 自起**递归**收录
+ * 子目录，所以照常 `--stdlib stdlib/mortise/lang` 就能用
+ */
+
+package mortise.lang.util;
+
+library namespace iterable;
+
+/**
+ * 可迭代协议：本接口的实现类能被 `foreach` 遍历，产出元素类型 `T`
+ *
+ * 契约：
+ *   - 实现类的 `override iteration T` 必须返回 `T[]`（元素类型严格一致）
+ *   - 一个类至多一个 iteration（遍历方向唯一）
+ *   - 返回的是内部数组的**借用视图**（不拷贝）；`foreach` 期间写集合本身是编译错误
+ *     （Rust 式借用检查）
+ */
+public interface Iterable<T> {
+    iteration T;
+}

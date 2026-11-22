@@ -5,7 +5,7 @@
  * 以及历史轮次里「声称更新了文档但文本没匹配上」的静默遗漏（加入）
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -17,11 +17,24 @@ const docs = readFileSync(docsPath, "utf8");
 const readme = readFileSync(readmePath, "utf8");
 
 const problems = [];
-const files = readdirSync(libDir).filter((f) => f.endsWith(".mortise")).sort();
-for (const file of files) {
-    const rel = `mortise/lang/${file}`;
+/* 递归列出 `stdlib/mortise/lang` 下的全部 `.mortise`（含子目录，起标准库可分层）
+ * 只扫一层会让子目录里的库逃过「必须写进 docs/08 与 stdlib/README」的校验 */
+function listStdlibFiles(dir) {
+    const out = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith(".")) continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) { out.push(...listStdlibFiles(full)); continue; }
+        if (entry.isFile() && entry.name.endsWith(".mortise")) out.push(full);
+    }
+    return out.sort();
+}
+
+const files = listStdlibFiles(libDir);
+for (const full of files) {
+    const rel = `mortise/lang/${relative(libDir, full).split(sep).join("/")}`;
     if (!readme.includes(rel)) problems.push(`${rel}: 缺 stdlib/README.md 索引行`);
-    const text = readFileSync(join(libDir, file), "utf8");
+    const text = readFileSync(full, "utf8");
     const classNames = [...text.matchAll(/^\s*public\s+class\s+(\w+)/gm)].map((m) => m[1]);
     const fnNames = [...text.matchAll(/^\s*public\s+[\w[\]<>,.*& ]+?\s+(\w+)\s*\(/gm)].map((m) => m[1]);
     for (const name of classNames) {

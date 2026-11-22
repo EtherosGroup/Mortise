@@ -1,6 +1,9 @@
 # stdlib —— Mortise 随附标准库
 
-规范库 `mortise.lang.String`（§3.5 / §16.2）与 Linux 宿主库 `mortise.lang.io`；其余为**实现扩展**（规范未定义，随编译器分发）
+规范库 `mortise.lang.String`（§3.5 / §16.2）与 Linux 宿主库 `mortise.lang.io`；其余为**实现扩展**（规范未定义，随编译器分发）。
+
+目录可以**分层**：`--stdlib <目录>` 递归收录其子目录下的全部 `*.mortise`（第 905 轮），因此
+`mortise/lang/util/iterable.mortise` 照常 `--stdlib stdlib/mortise/lang` 即可用。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -26,6 +29,7 @@
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增；迭代 `nextFilled` / `keyAt` / `valueAt` |
 | `mortise/lang/log.mortise` | 分级日志：`Level`（Debug/Info/Warn/Error）+ `Logger(min, tag)` 的 `debug` / `info` / `warn` / `error`（写 stderr，`[LEVEL tag] msg`；低于 min 过滤）+ `levelName` / `levelValue` |
 | `mortise/lang/codec.mortise` | 编解码：`hexEncode` / `hexEncodeUpper` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1）；第 813 轮 URL-safe `base64UrlEncode` / `base64UrlDecode`（`-`/`_` 字母表，解码兼容省略填充） |
+| `mortise/lang/util/iterable.mortise` | 迭代协议 `Iterable<T>`：`iteration T;` 纯声明，实现类用 `override iteration T` 返回 `T[]`，于是 `foreach` 可遍历该类实例；经接口静态类型遍历走虚表槽 `__iteration`（真虚调用）。**子目录**（`--stdlib` 自第 905 轮起递归收录） |
 | `mortise/lang/path.mortise` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `stripExtension` / `withExtension` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 | `mortise/lang/time.mortise` | UTC 日历时间：`year` / `month` / `day` / `hour` / `minute` / `second` / `weekday` / `dayOfYear` / `isLeapYear` / `daysInMonth` / `daysFromCivil` / `civilFromDays` / `makeTimestamp` / `formatIso` / `formatIsoZ` / `parseIso` / `formatDate` / `formatTime`（proleptic Gregorian；越界返回 -1） |
 | `mortise/lang/json.mortise` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `int64Value` / `f64Value` / `boolValue` / `unescape`（不建 DOM；第 813 轮 `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |

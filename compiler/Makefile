@@ -146,11 +146,12 @@ test-gc: $(BIN)
 # ---- 标准库自身必须零警告（--warnings 全开跑一遍每个 stdlib 文件）----
 test-stdlib-warnings: $(BIN)
 	@bad=0; \
-	  for f in ../stdlib/mortise/lang/*.mortise; do \
+	  list=$$(find ../stdlib/mortise/lang -name '*.mortise' | sort); \
+	  for f in $$list; do \
 	    out=$$($(BIN) --check --warnings "$$f" 2>&1 | grep "^warning:"); \
 	    if [ -n "$$out" ]; then echo "FAIL(stdlib-warnings): $$f"; echo "$$out" | head -5; bad=1; fi; \
 	  done; \
-	  nstd=$$(ls ../stdlib/mortise/lang/*.mortise 2>/dev/null | wc -l); \
+	  nstd=$$(printf '%s\n' $$list | wc -l); \
 	  [ $$bad = 0 ] && echo "PASS(stdlib-warnings): 标准库 $$nstd 个文件 --warnings 零告警" || exit 1
 
 # ---- 示例程序（examples/*.mortise）：标准库集成（fs/os/io）端到端 ----
@@ -1160,6 +1161,37 @@ test-asm:
 test-cli: $(BIN)
 	@fail=0; \
 	$(BIN) version | grep -q 'mortise compiler' || { echo "FAIL(cli): version"; fail=1; }; \
+	  rm -rf build/cli-stdlib-rec build/cli-stdlib-app; \
+	  mkdir -p build/cli-stdlib-rec/sub/deep; \
+	  printf 'package rec;\nlibrary namespace root;\npublic class Root { public Root() { } }\n' > build/cli-stdlib-rec/root.mortise; \
+	  printf 'package rec.sub;\nlibrary namespace mid;\npublic class Mid { public Mid() { } }\n' > build/cli-stdlib-rec/sub/mid.mortise; \
+	  printf 'package rec.sub.deep;\nlibrary namespace deep;\npublic class Deep { public Deep() { } }\n' > build/cli-stdlib-rec/sub/deep/deep.mortise; \
+	  printf 'package app;\nimport rec.root::Root;\nimport rec.sub.mid::Mid;\nimport rec.sub.deep.deep::Deep;\n' > build/cli-stdlib-rec/app.mortise; \
+	  printf 's32 main() { Root r = new Root(); Mid m = new Mid(); Deep d = new Deep(); return 0; }\n' >> build/cli-stdlib-rec/app.mortise; \
+	  $(BIN) --check --stdlib build/cli-stdlib-rec build/cli-stdlib-rec/app.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): --stdlib 递归收录子目录（3 层）" \
+	    || { echo "FAIL(cli): --stdlib 未递归收录子目录"; fail=1; }; \
+	  printf 'package app2;\nimport rec.root::Root;\n' > build/cli-stdlib-rec/one.mortise; \
+	  printf 's32 main() { Root r = new Root(); return 0; }\n' >> build/cli-stdlib-rec/one.mortise; \
+	  mkdir -p build/cli-stdlib-app; \
+	  printf 'package appx;\nimport rec.sub.mid::Mid;\ns32 main() { Mid m = new Mid(); return 0; }\n' > build/cli-stdlib-app/main.mortise; \
+	  djson=$$($(BIN) --deps-json --stdlib build/cli-stdlib-rec/sub build/cli-stdlib-app/main.mortise 2>/dev/null); \
+	  case "$$djson" in \
+	    *"cli-stdlib-rec/root.mortise"*) echo "FAIL(cli): --stdlib 传 sub 时不应收录父目录的 root.mortise"; fail=1;; \
+	    *) echo "PASS(cli): --stdlib 递归范围限定在该目录子树内（不向上越界）";; \
+	  esac; \
+	  case "$$djson" in \
+	    *"cli-stdlib-rec/sub/deep/deep.mortise"*) echo "PASS(cli): --deps-json 列出递归收录的深层文件";; \
+	    *) echo "FAIL(cli): --deps-json 未列出 sub/deep/deep.mortise"; fail=1;; \
+	  esac; \
+	  mkdir -p build/cli-stdlib-rec/empty_dir; \
+	  $(BIN) --check --stdlib build/cli-stdlib-rec/empty_dir build/cli-stdlib-rec/one.mortise 2>&1 | grep -q "no \*.mortise in" \
+	    && echo "PASS(cli): --stdlib 空目录（含子目录）报 no *.mortise" \
+	    || { echo "FAIL(cli): --stdlib 空目录应报 no *.mortise"; fail=1; }; \
+	  $(BIN) --check --stdlib build/cli-stdlib-rec/no_such_dir build/cli-stdlib-rec/one.mortise 2>&1 | grep -q "cannot open directory" \
+	    && echo "PASS(cli): --stdlib 目录不存在 exit 非 0 且有提示" \
+	    || { echo "FAIL(cli): --stdlib 缺目录应报 cannot open directory"; fail=1; }; \
+	  rm -rf build/cli-stdlib-rec build/cli-stdlib-app; \
 	$(BIN) help | grep -q 'build <入口.mor>' || { echo "FAIL(cli): help"; fail=1; }; \
 	$(BIN) build tests/codegen/varargs.mortise -o build/cli_app.elf || { echo "FAIL(cli): build"; fail=1; }; \
 	chmod +x build/cli_app.elf; ./build/cli_app.elf; got=$$?; \

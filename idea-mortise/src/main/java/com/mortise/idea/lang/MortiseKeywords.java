@@ -49,6 +49,8 @@ public final class MortiseKeywords {
             new Entry("annotation", MortiseTokenTypes.KEYWORD_DECLARATION, Group.KEYWORD, "注解声明", "声明注解类型", "§15.1"),
             new Entry("transform", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "转换为", "本类 → 其它类型的转换", "§7.11"),
             new Entry("from", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "来源转换", "其它类型 → 本类的转换", "§7.11"),
+            new Entry("iteration", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "迭代协议",
+                    "声明本类可被 foreach 遍历（返回 T[]）", "§7.12"),
             new Entry("construct", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "构造", "转换体里给出构造结果", "§7.11"),
             new Entry("new", MortiseTokenTypes.KEYWORD_NEW, Group.KEYWORD, "新建", "在堆上创建对象或数组", "§7.8"),
             new Entry("self", MortiseTokenTypes.KEYWORD_MODIFIER, Group.KEYWORD, "文件内可见", "权限：仅本文件可见", "§6.2"),

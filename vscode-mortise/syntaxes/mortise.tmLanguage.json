@@ -266,7 +266,7 @@
         },
         {
           "name": "keyword.other.mortise",
-          "match": "\\b(?:package|import|namespace|extends|implements|transform|from|construct)\\b"
+          "match": "\\b(?:package|import|namespace|extends|implements|transform|from|iteration|construct)\\b"
         },
         {
           "name": "keyword.operator.new.mortise",

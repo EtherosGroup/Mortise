@@ -136,7 +136,7 @@ const CONTROL = ["if", "else", "for", "while", "foreach", "switch", "case", "def
     "break", "continue", "return", "try", "catch", "throw"];
 const DECLARATION = ["class", "interface", "enum", "annotation", "copy", "library", "instance"];
 const MODIFIER = ["public", "private", "self", "final", "abstract", "override"];
-const OTHER = ["package", "import", "namespace", "extends", "implements", "transform", "from", "construct"];
+const OTHER = ["package", "import", "namespace", "extends", "implements", "transform", "from", "iteration", "construct"];
 const REFERENCE = ["this", "super"];
 const TYPES = ["void", "bool", "char", "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64",
     "f32", "f64", "usize", "ssize", "uptr", "sptr"];

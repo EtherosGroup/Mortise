@@ -9,7 +9,9 @@
 
 "use strict";
 
-/* 与 stdlib/mortise/lang/*.mortise 的 `library namespace <name>;` 一一对应 */
+/* 与 `stdlib/mortise/lang` 下的全部 `.mortise` 的 `package` + `library namespace` 一一对应
+ * 标准库可以分层（如 `lang/util/iterable.mortise` → `mortise.lang.util.iterable`），
+ * 因此条目允许**多个点分段** */
 const STDLIB_NAMESPACES = [
     "mortise.lang.bits",
     "mortise.lang.buffer",
@@ -37,6 +39,7 @@ const STDLIB_NAMESPACES = [
     "mortise.lang.std",
     "mortise.lang.strings",
     "mortise.lang.time",
+    "mortise.lang.util.iterable",
     "mortise.lang.utf8",
 ];
 

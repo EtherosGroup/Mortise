@@ -708,19 +708,28 @@ if (!existsSync(snippetsFile)) {
     } else {
         const dup = STDLIB_NAMESPACES.filter((n, i) => STDLIB_NAMESPACES.indexOf(n) !== i);
         if (dup.length) fail(`STDLIB_NAMESPACES 有重复项：${dup.join(", ")}`);
+        /* 条目允许多段：标准库可分层（`mortise.lang.util.iterable`） */
         for (const ns of STDLIB_NAMESPACES)
-            if (!/^mortise\.lang\.[a-z][a-z0-9]*$/.test(ns))
+            if (!/^mortise\.lang(\.[a-z][a-z0-9]*)+$/.test(ns))
                 fail(`STDLIB_NAMESPACES 项格式不对：${ns}`);
         /* 仓库内核对：与 stdlib/mortise/lang/*.mortise 的 `library namespace` 声明一一对应 */
         const stdlibDir = resolve(repoRoot, "stdlib/mortise/lang");
         if (existsSync(stdlibDir)) {
+            /* 递归扫描（标准库可分层）：命名空间由文件里的 `package` + `library namespace` 决定 */
             const actual = [];
-            for (const f of readdirSync(stdlibDir).filter((n) => n.endsWith(".mortise"))) {
-                const text = readFileSync(join(stdlibDir, f), "utf8");
-                const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(text);
-                const ns = /^\s*library\s+namespace\s+([A-Za-z0-9_]+)\s*;/m.exec(text);
-                if (pkg && ns) actual.push(`${pkg[1]}.${ns[1]}`);
-            }
+            const walk = (dir) => {
+                for (const ent of readdirSync(dir, { withFileTypes: true })) {
+                    if (ent.name.startsWith(".")) continue;
+                    const full = join(dir, ent.name);
+                    if (ent.isDirectory()) { walk(full); continue; }
+                    if (!ent.isFile() || !ent.name.endsWith(".mortise")) continue;
+                    const text = readFileSync(full, "utf8");
+                    const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(text);
+                    const ns = /^\s*library\s+namespace\s+([A-Za-z0-9_]+)\s*;/m.exec(text);
+                    if (pkg && ns) actual.push(`${pkg[1]}.${ns[1]}`);
+                }
+            };
+            walk(stdlibDir);
             actual.sort();
             const declared = [...STDLIB_NAMESPACES].sort();
             if (actual.join("|") !== declared.join("|"))
