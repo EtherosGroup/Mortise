@@ -6,6 +6,11 @@
 
 ### 修复
 
+- **`./gradlew` 报 `Cannot find a Java installation … {languageVersion=25}`**：新增
+  `tools/gen-config.sh` 把一个 `javac ≥ 25` 的 JDK 登记到 `~/.gradle/gradle.properties`
+  （Gradle 只在启动早期读该属性，写在构建脚本里无效）；`build.sh` / `check.sh` 内置
+  `MORTISE_JAVA_HOME` → IDE `jbr` → 系统 JDK 的回退；字节码目标固定 `release = 25`，
+  因此用更高版本 JDK（如 27）也能构建。
 - 格式化器把 `new T[]{...}` 的花括号当成代码块 → 拆行并在 `}` 后插分号，产出**语法错误**的代码（LSP 侧修复，插件复用同一份 `format.js`）
 
 ### 新增

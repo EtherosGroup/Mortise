@@ -1,3 +1,4 @@
+import java.io.File
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
 
@@ -52,10 +53,26 @@ dependencies {
     }
 }
 
+/*
+ * Java toolchain（修：让 `./gradlew` 在「系统只装了 JRE 25」的机器上也能构建）
+ *
+ * 工具链的实际「登记」在 settings.gradle.kts + `.gradle-toolchain.properties`（Gradle 只在
+ * 启动早期读 `org.gradle.java.installations.paths`，脚本里设置太晚）。这里只负责：
+ *   - 语言版本可用 `-PjavaToolchainVersion=<大版本>` 覆盖（默认 25）；
+ *   - **字节码固定 release = 25**（插件 `since-build=262` 的要求；用更高版本的 javac
+ *     交叉编译出 25 的 class 完全合法）
+ */
+val javaToolchainVersion: Int =
+    (providers.gradleProperty("javaToolchainVersion").orNull ?: "25").toInt()
+
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(25))
+        languageVersion.set(JavaLanguageVersion.of(javaToolchainVersion))
     }
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(25)
 }
 
 intellijPlatform {

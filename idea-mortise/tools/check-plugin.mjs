@@ -7,11 +7,13 @@
  *   2 action / extensionPoint 没有重复 id
  *   3 depends 的模块 id 在支持集合内（避免写错模块名导致插件加载失败）
  *   4 mcp 配置文件存在且只注册 mcpToolsProvider
+ *   5 tools/*.sh 可执行、`bash -n` 通过、带 SPDX 头；README 里 `./tools/xxx.sh` 提到的脚本都存在
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -125,6 +127,38 @@ if (!languageId) {
     const actual = extensions ? extensions[1].split(";") : [];
     for (const candidate of expected) {
         if (!actual.includes(candidate)) fail(`fileType 缺少扩展名：${candidate}`);
+    }
+}
+
+/* ---------- 5 tools/*.sh 与 README 引用一致性 ---------- */
+
+{
+    const toolsDir = path.join(root, "tools");
+    const scripts = fs.readdirSync(toolsDir).filter((f) => f.endsWith(".sh"));
+    if (!scripts.length) fail("tools/ 下没有 .sh 脚本");
+
+    for (const name of scripts) {
+        const full = path.join(toolsDir, name);
+        const text = fs.readFileSync(full, "utf8");
+        if (!text.startsWith("#!/usr/bin/env bash") && !text.startsWith("#!/bin/bash")) {
+            fail(`tools/${name} 缺 bash shebang`);
+        }
+        if (!text.includes("SPDX-License-Identifier: Apache-2.0")) {
+            fail(`tools/${name} 缺 SPDX 短标识`);
+        }
+        let mode = 0;
+        try { mode = fs.statSync(full).mode; } catch { /* ignore */ }
+        if (!(mode & 0o111)) fail(`tools/${name} 没有可执行位（chmod +x）`);
+        /* bash -n：语法检查（不执行） */
+        const check = spawnSync("bash", ["-n", full], { encoding: "utf8" });
+        if (check.status !== 0) fail(`tools/${name} 语法错误：${(check.stderr || "").trim().slice(0, 200)}`);
+    }
+
+    /* README 里提到的 ./tools/*.sh 必须存在（防止文档承诺不存在的脚本） */
+    const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
+    const referenced = new Set([...readme.matchAll(/\.\/tools\/([A-Za-z0-9_-]+\.sh)/g)].map((m) => m[1]));
+    for (const name of referenced) {
+        if (!scripts.includes(name)) fail(`README 引用了不存在的脚本 tools/${name}`);
     }
 }
 

@@ -36,9 +36,38 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 ```
 cd idea-mortise
 ./tools/gen-classpath.sh      # 一次性：生成本地 IDEA 的编译 classpath
+./tools/gen-config.sh         # 一次性：登记 Java toolchain（见下）
 ./tools/check.sh              # 全量自检（编译 / 静态门禁 / Node 端到端 / 结构校验 / IDE 冒烟）
 ./tools/build.sh              # 产物 build/distributions/idea-mortise-<version>.zip
 ```
+
+**Java toolchain**（`./gradlew` 直接报 `Cannot find a Java installation … matching {languageVersion=25}` 时看这里）
+
+插件要求 **Java 25 字节码**（IDEA 2026.2 起 `since-build=262`）。这条报错几乎都不是「没装 Java」，而是：
+
+| 常见情况 | 为什么不行 |
+| --- | --- |
+| 发行版 `openjdk-25` 包 | 多是 **JRE**（没有 `javac`），Gradle 要的是 JDK |
+| IDEA 自带 JBR | 虽是 25 且有 `javac`，但它是 `-nomod` 变体（无 `jmods/`），Gradle 启发式判成 JRE（`./gradlew javaToolchains` 里 `Is JDK: false`） |
+| 只装了更高版本（如 27） | 默认值写死 25，不会自动降级 |
+
+Gradle 只在**启动早期**读 `org.gradle.java.installations.paths`——写在 `build.gradle.kts` / `settings.gradle.kts` 里再用 `System.setProperty` **太晚，实测无效**。所以：
+
+```
+./tools/gen-config.sh          # 探测一个 javac ≥ 25 的 JDK，写入 ~/.gradle/gradle.properties
+./tools/gen-config.sh --print  # 只看会选哪个
+```
+
+或手动三选一：
+
+```
+./gradlew buildPlugin -Porg.gradle.java.installations.paths=/path/to/jdk-25   # 单次
+JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 单次
+# 或把 org.gradle.java.installations.paths=/path/to/jdk-25 写进 ~/.gradle/gradle.properties（永久）
+```
+
+用更高版本 JDK 也可以（`-PjavaToolchainVersion=27`）：`build.gradle.kts` 把编译目标固定为 `release = 25`，字节码仍是 25。
+`tools/build.sh` 与 `tools/check.sh` 已内置上述回退（优先 `MORTISE_JAVA_HOME`，其次 IDE 的 `jbr`，再次系统 JDK ≥ 25）。
 
 安装：`设置 → 插件 → ⚙ → 从磁盘安装插件…`，选择 `build/distributions/idea-mortise-0.1.0.zip`，重启 IDE。
 

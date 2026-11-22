@@ -44,7 +44,18 @@ step 3 "Node 侧端到端"
 node tools/check-lsp.mjs
 
 step 4 "插件结构校验"
-export JAVA_HOME="${MORTISE_IDEA_HOME:-$HOME/.local/share/JetBrains/Toolbox/apps/intellij-idea}/jbr"
+# Java toolchain：优先 MORTISE_JAVA_HOME，其次 IDE 自带 JBR（含 javac）
+idea_home="${MORTISE_IDEA_HOME:-$HOME/.local/share/JetBrains/Toolbox/apps/intellij-idea}"
+if [ -n "${MORTISE_JAVA_HOME:-}" ]; then
+  export JAVA_HOME="$MORTISE_JAVA_HOME"
+elif [ -x "$idea_home/jbr/bin/javac" ]; then
+  export JAVA_HOME="$idea_home/jbr"
+else
+  # 回退：让 gen-config.sh 找一个 ≥25 的系统 JDK（其结果由 gradle 自己读取）
+  picked="$(./tools/gen-config.sh --print 2>/dev/null || true)"
+  if [ -n "$picked" ]; then export JAVA_HOME="$picked"
+  else echo "未找到含 javac 的 JDK 25+：请安装 JDK 25+ 或设置 MORTISE_JAVA_HOME" >&2; exit 2; fi
+fi
 gradle_bin="${MORTISE_GRADLE_BIN:-$(ls -d "$HOME"/.gradle/wrapper/dists/gradle-9.2.0-all/*/gradle-9.2.0/bin/gradle 2>/dev/null | head -1)}"
 if [ -z "$gradle_bin" ] || [ ! -x "$gradle_bin" ]; then
   echo "找不到 Gradle 9.2.0，可设置 MORTISE_GRADLE_BIN" >&2
