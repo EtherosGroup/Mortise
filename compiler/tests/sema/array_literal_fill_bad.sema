@@ -1,0 +1,2 @@
+sema error: line 4 col 29: ascending-fill ',,' is only allowed for integer element types (got 'f64'); list the elements explicitly
+semantic check failed: 1 error(s)

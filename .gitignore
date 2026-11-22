@@ -28,3 +28,6 @@ idea-mortise/build/
 idea-mortise/.gradle/
 idea-mortise/.intellijPlatform/
 idea-mortise/dist/
+
+# IDE 本地配置（不纳入版本控制）
+.idea/

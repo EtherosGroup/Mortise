@@ -4717,6 +4717,65 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             } else if (x->args) {
                 for (struct mc_node *a = x->args; a; a = a->next) check_expr(s, a);
             }
+            /* `new T[]{...}` 数组字面量：
+             *  ① elems 逐项按**元素类型**检查（整数字面量可隐式收窄，与变量初始化一致）；
+             *  ② 多元素时要求各元素类型兼容；
+             *  ③ `MCN_FILL` 升序填充段只允许整数类元素类型，且两侧必须是常量整数、
+             *     左 < 右（无法推出填充个数 → 报可操作错误）；
+             *  ④ 空字面量 `new T[]{}` 合法（等价 `new T[0]`） */
+            if (t && t->tkind == MT_ARRAY && x->lit) {
+                struct mc_type *elem = t->elem;
+                int seen_fill = 0;
+                for (struct mc_node *a = x->elems; a; a = a->next) {
+                    if (a->kind == MCN_FILL) {
+                        seen_fill = 1;
+                        if (!elem || elem->tkind != MT_PRIMARY || !is_integer_name(elem->name))
+                            sema_err(s, a->loc,
+                                     "ascending-fill ',,' is only allowed for integer element types "
+                                     "(got '%s'); list the elements explicitly",
+                                     type_str(elem ? elem : NULL));
+                        continue;
+                    }
+                    struct mc_type *et = check_expr(s, a);
+                    if (et && elem && !type_compatible(s, elem, et))
+                        sema_err(s, a->loc, "array literal element type mismatch: expected '%s', got '%s'%s",
+                                 type_str(elem), type_str(et), type_identity_hint(elem, et));
+                    else if (et && elem)
+                        check_const_fits(s, elem, a, "array literal element");
+                }
+                /* 填充段必须夹在两个**常量整数**之间，且左 < 右 */
+                int fill_type_ok = elem && elem->tkind == MT_PRIMARY && is_integer_name(elem->name);
+                /* 拥有类元素（含 String/自定义 class）：字面量要求逐元素**构造对象块**并登记所有权，
+                 * 码生尚未实现（存指针会得到悬空/崩溃）。明确报错而不是产出坏程序 */
+                if (elem && elem->tkind == MT_PRIMARY && is_owning_type(s, elem)) {
+                    sema_err(s, x->base.loc,
+                             "array literal of owning-class elements ('%s') is not supported yet; "
+                             "use 'new %s[n]' then assign each element", type_str(elem), type_str(elem));
+                }
+                if (seen_fill && fill_type_ok) {
+                    for (struct mc_node *a = x->elems; a; a = a->next) {
+                        if (a->kind != MCN_FILL) continue;
+                        struct mc_node *prev = NULL, *nextn = NULL;
+                        for (struct mc_node *q = x->elems; q && q != a; q = q->next) if (q->kind != MCN_FILL) prev = q;
+                        for (struct mc_node *q = a->next; q; q = q->next) if (q->kind != MCN_FILL) { nextn = q; break; }
+                        long long lo = 0, hi = 0;
+                        if (!prev || !nextn) {
+                            sema_err(s, a->loc, "ascending-fill ',,' needs an element on both sides "
+                                                "(for example: new s32[]{1,,9})");
+                            continue;
+                        }
+                        if (!const_int_value(prev, &lo) || !const_int_value(nextn, &hi)) {
+                            sema_err(s, a->loc, "ascending-fill ',,' requires constant integer bounds on both sides");
+                            continue;
+                        }
+                        if (hi <= lo)
+                            sema_err(s, a->loc, "ascending-fill ',,' needs left < right (got %lld and %lld)", lo, hi);
+                        else if (hi - lo > 4096)
+                            sema_err(s, a->loc, "ascending-fill ',,' spans %lld elements (limit 4096); "
+                                                "use 'new T[n]' with a loop for larger ranges", hi - lo);
+                    }
+                }
+            }
             /* 多维数组（`new T[a][b]`）尚未实现：parser 能解析嵌套的数组类型后缀，
              * 但码生只为最外层分配块、内层指针不会被初始化 → 下标访问读到垃圾并崩溃
              * 与其静默出错，这里明确报错 */
@@ -5111,8 +5170,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             /* 拥有类元素数组：码生把元素槽清零（未赋值槽为 0，见 codegen 的 `拥有类元素：清零元素槽`），
              * 故「声明后从未写过任何元素」时读元素会 nil 解引用（实测：exit 139）
              * 这里置位，读取处报警、写元素后清除 */
+            /* 数组字面量 `new T[]{...}`：每个元素都在初始化式里显式给出值，
+             * 码生会逐元素写满，不存在「未写槽」⇒ 不置 elems_uninit（读元素会误报未初始化） */
+            int lit_full = v->init && v->init->kind == MCN_NEW && ((struct mc_new *)v->init)->lit;
             sym->elems_uninit = (v->type && v->type->tkind == MT_ARRAY && v->type->elem
-                                 && is_owning_type(s, v->type->elem)) ? 1 : 0;
+                                 && is_owning_type(s, v->type->elem) && !lit_full) ? 1 : 0;
             sym->elems_written = 0;
             add_sym(s->cur, sym);
             int owning_decl = is_owning_type(s, v->type);

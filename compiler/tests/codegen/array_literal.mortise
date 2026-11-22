@@ -1,0 +1,68 @@
+/* `new T[]{...}` 数组字面量 + `{a,,b}` 升序填充糖
+ *
+ * 覆盖：显式元素 / 填充段 / 混合 / 各宽度整数 / 浮点 / 空字面量 / 作实参与返回值
+ * 退出码 0 表示全部断言通过 */
+s32 sumOf(s32[] xs) {
+    s32 t = 0;
+    foreach (s32 x in xs) { t = t + x; }
+    return t;
+}
+
+s32[] makeThree() {
+    return new s32[]{5, 6, 7};
+}
+
+s32 main() {
+    /* 显式元素：长度由元素个数推出 */
+    usize[] numbers = new usize[]{1, 2, 3};
+    usize sum = 0;
+    foreach (usize v in numbers) { sum = sum + v; }
+    if (sum != 6) return 1;
+
+    /* 填充糖：{1,,9} == {1,2,3,4,5,6,7,8,9}（介绍里的例子） */
+    s32[] digits = new s32[]{1,,9};
+    s32 n = 0;
+    foreach (s32 d in digits) { n = n + 1; }
+    if (n != 9) return 2;
+    if (digits[0] != 1 || digits[4] != 5 || digits[8] != 9) return 3;
+
+    /* 混合：两端显式 + 中间填充 */
+    s32[] mixed = new s32[]{0, 1,,4, 100};
+    if (mixed[0] != 0 || mixed[1] != 1 || mixed[2] != 2 || mixed[3] != 3 || mixed[4] != 4 || mixed[5] != 100) return 4;
+
+    /* char 也属于整数类 → 可用填充糖 */
+    char[] letters = new char[]{'a',,'e'};
+    if (letters[0] != 'a' || letters[2] != 'c' || letters[4] != 'e') return 5;
+
+    /* 各宽度整数 */
+    u8[] bs = new u8[]{1, 2, 255};
+    if (bs[2] != 255) return 6;
+    s64[] vs = new s64[]{-1, 9223372036854775807};
+    if (vs[0] != -1) return 7;
+    if (vs[1] != 9223372036854775807) return 8;
+
+    /* 浮点元素 */
+    f64[] ds = new f64[]{1.5, 2.5};
+    if (ds[0] != 1.5) return 9;
+    if (ds[1] != 2.5) return 10;
+
+    /* 空字面量：等价 new T[0]，foreach 一次也不执行 */
+    s32[] none = new s32[]{};
+    s32 k = 0;
+    foreach (s32 z in none) { k = k + 1; }
+    if (k != 0) return 11;
+
+    /* 作实参 */
+    if (sumOf(new s32[]{10, 20, 30}) != 60) return 12;
+
+    /* 作返回值 */
+    s32[] three = makeThree();
+    if (three[0] != 5 || three[2] != 7) return 13;
+
+    /* 字面量支持 `,,` 出现在多个位置 */
+    s32[] multi = new s32[]{1,,3, 10,,12};
+    if (multi[0] != 1 || multi[1] != 2 || multi[2] != 3) return 14;
+    if (multi[3] != 10 || multi[4] != 11 || multi[5] != 12) return 15;
+
+    return 0;
+}

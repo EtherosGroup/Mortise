@@ -3129,6 +3129,63 @@ static const char *resolve_type_param_bound(struct cg_func *f, const char *name)
 }
 
 
+static int char_lit_value(const char *text);   /* 定义见下方「字符字面量」处 */
+
+/* 数组字面量用：把常量整数表达式折叠成值（`{1,,9}` 的填充边界要它）
+ * sema 已保证两侧是常量整数，这里只覆盖实际会出现的形态（字面量 / 字符 / 一元负号），
+ * 折叠失败返回 0（调用方跳过该填充段——不会产出错误代码，sema 已先报错） */
+static int cg_const_int(const struct mc_node *n, long long *out)
+{
+    if (!n) return 0;
+    if (n->kind == MCN_INT_LIT) { *out = ((const struct mc_int_lit *)n)->value; return 1; }
+    if (n->kind == MCN_CHAR_LIT) {
+        const char *t = ((const struct mc_str_lit *)n)->text;
+        if (!t) return 0;
+        *out = char_lit_value(t);   /* 复用字符字面量解析（含 '\n' 这类转义） */
+        return 1;
+    }
+    if (n->kind == MCN_UNARY) {
+        const struct mc_unary *u = (const struct mc_unary *)n;
+        if (u->op == OP_MINUS) {
+            long long v = 0;
+            if (cg_const_int(u->operand, &v)) { *out = -v; return 1; }
+        }
+    }
+    return 0;
+}
+
+/* 数组字面量用：把常量存进 `rdx` 指向的元素槽（第 idx 个元素，宽度 esz）
+ * 立即数按宽度截断 —— 与变量初始化的收窄语义一致（sema 已做 check_const_fits） */
+static void store_scalar_imm(struct buf *b, int esz, long long v, long long idx)
+{
+    long long off = idx * (long long)esz;
+    switch (esz) {
+        case 1: bfmt(b, "    mov byte ptr [rdx%+lld], %d\n", off, (int)(unsigned char)v); break;
+        case 2: bfmt(b, "    mov word ptr [rdx%+lld], %d\n", off, (int)(unsigned short)v); break;
+        case 4: bfmt(b, "    mov dword ptr [rdx%+lld], %d\n", off, (int)(unsigned int)v); break;
+        default: bfmt(b, "    mov qword ptr [rdx%+lld], %lld\n", off, v); break;
+    }
+}
+
+/* 数组字面量用：把 gen_expr 的结果（整数在 rax / 浮点在 xmm0）存进 `rdx` 指向的元素槽
+ * `need_sign_ext` 用于 8 字节元素：`-1` 这类表达式的结果可能只在 32 位寄存器里（如一元负号发
+ * `neg eax`），直接存 rax 会把高 32 位残留写进去 ⇒ 按 32 位符号扩展到 64 位再存 */
+static void store_scalar_reg(struct buf *b, int esz, long long idx, int need_sign_ext)
+{
+    long long off = idx * (long long)esz;
+    switch (esz) {
+        case 1: bfmt(b, "    mov byte ptr [rdx%+lld], al\n", off); break;
+        case 2: bfmt(b, "    mov word ptr [rdx%+lld], ax\n", off); break;
+        case 4: bfmt(b, "    mov dword ptr [rdx%+lld], eax\n", off); break;
+        default:
+            if (need_sign_ext) {
+                braw(b, "    movsxd rax, eax\n");
+            }
+            bfmt(b, "    mov qword ptr [rdx%+lld], rax\n", off);
+            break;
+    }
+}
+
 static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n);
 static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_node *n);
 static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_node *n);
@@ -5230,6 +5287,77 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         case MCN_NEW: {
             struct mc_new *x = (struct mc_new *)n;
             struct mc_type *t = (struct mc_type *)x->type;
+            /* `new T[]{...}` 数组字面量：**堆**数组（长度由元素个数推出），
+             * 块布局与 `new T[n]` 完全一致（[base-8] = 元素个数），于是 foreach / 越界检查 /
+             * 数组形参与字段都能直接使用。先算元素个数（含 `,,` 升序填充段），再逐个存值 */
+            if (t && t->tkind == MT_ARRAY && t->elem && x->lit) {
+                int esz = type_size(t->elem);
+                /* 元素个数 = 显式元素数 + 各填充段的跨度（代码生成期常量求值，sema 已保证合法） */
+                long long cnt = 0;
+                for (const struct mc_node *a = x->elems; a; a = a->next) {
+                    if (a->kind == MCN_FILL) {
+                        long long lo = 0, hi = 0;
+                        const struct mc_node *prev = NULL, *nextn = NULL;
+                        for (const struct mc_node *q = x->elems; q && q != a; q = q->next) if (q->kind != MCN_FILL) prev = q;
+                        for (const struct mc_node *q = a->next; q; q = q->next) if (q->kind != MCN_FILL) { nextn = q; break; }
+                        if (prev && nextn && cg_const_int(prev, &lo)
+                            && cg_const_int(nextn, &hi) && hi > lo)
+                            cnt += hi - lo - 1;     /* 中间补的元素个数（两侧端点已各算一次） */
+                        continue;
+                    }
+                    cnt += 1;
+                }
+                if (cnt <= 0) {
+                    braw(b, "    xor eax, eax\n");   /* 空字面量 = 空指针，与 new T[] 一致 */
+                    break;
+                }
+                /* 分配 8 + esz*cnt，块首写元素个数 */
+                bfmt(b, "    mov edi, %lld\n", (long long)(8 + (long long)esz * cnt));
+                braw(b, "    call __alloc\n");
+                int loom = g_seq++;
+                braw(b, "    test rax, rax\n");
+                bfmt(b, "    jz .Lo%d\n", loom);
+                bfmt(b, "    mov qword ptr [rax], %lld\n", cnt);
+                braw(b, "    add rax, 8\n");
+                /* 结果（数组指针）存进临时槽：逐个元素求值时 eax 会被占用 */
+                int base = alloc_anon(f, 8);
+                bfmt(b, "    mov [rbp%+d], rax\n", base);
+                long long idx = 0;
+                for (const struct mc_node *a = x->elems; a; a = a->next) {
+                    if (a->kind == MCN_FILL) {
+                        long long lo = 0, hi = 0;
+                        const struct mc_node *prev = NULL, *nextn = NULL;
+                        for (const struct mc_node *q = x->elems; q && q != a; q = q->next) if (q->kind != MCN_FILL) prev = q;
+                        for (const struct mc_node *q = a->next; q; q = q->next) if (q->kind != MCN_FILL) { nextn = q; break; }
+                        if (!prev || !nextn || !cg_const_int(prev, &lo)
+                            || !cg_const_int(nextn, &hi) || hi <= lo) continue;
+                        for (long long v = lo + 1; v < hi; v++, idx++) {
+                            bfmt(b, "    mov rdx, [rbp%+d]\n", base);
+                            store_scalar_imm(b, esz, v, idx);
+                        }
+                        continue;
+                    }
+                    gen_expr(b, f, a);
+                    bfmt(b, "    mov rdx, [rbp%+d]\n", base);
+                    if (type_is_float(t->elem)) {
+                        long long off = idx * (long long)esz;
+                        if (esz == 4) bfmt(b, "    movss dword ptr [rdx%+lld], xmm0\n", off);
+                        else bfmt(b, "    movsd qword ptr [rdx%+lld], xmm0\n", off);
+                    } else {
+                        /* 8 字节元素：结果为 32 位宽（如一元负号 / 窄整数混合）时先符号扩展 */
+                        int need_ext = (esz == 8) && (expr_int_width(f, a) < 8) && !expr_unsigned(f, a);
+                        store_scalar_reg(b, esz, idx, need_ext);
+                    }
+                    idx += 1;
+                }
+                bfmt(b, "    mov rax, [rbp%+d]\n", base);
+                bfmt(b, "    jmp .Lod%d\n", loom);
+                bfmt(b, ".Lo%d:\n", loom);
+                bfmt(b, "    mov r8d, %d\n", (int)x->base.loc.line);
+                braw(b, "    call __oom\n");
+                bfmt(b, ".Lod%d:\n", loom);
+                break;
+            }
             if (t && t->tkind == MT_ARRAY && t->elem) {
                 /* new Type[size]：定长数组栈上分配；运行时（非常量）size 走堆 __alloc */
                 int esz = type_size(t->elem);

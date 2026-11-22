@@ -1,0 +1,2 @@
+sema error: line 3 col 27: ascending-fill ',,' needs left < right (got 9 and 1)
+semantic check failed: 1 error(s)

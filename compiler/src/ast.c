@@ -67,7 +67,16 @@ static void dump_expr(const struct mc_node *n)
         case MCN_NEW: {
             struct mc_new *x = (struct mc_new *)n;
             fputs("new ", stdout); dump_type(mc_to_type(x->type));
-            if (x->args) {
+            if (x->lit) {
+                /* `new T[]{...}`：MCN_FILL 打印成空槽，便于对照源码 */
+                fputs("{", stdout);
+                for (struct mc_node *a = x->elems; a; a = a->next) {
+                    if (a != x->elems) fputs(", ", stdout);
+                    if (a->kind == MCN_FILL) continue;
+                    dump_expr(a);
+                }
+                fputs("}", stdout);
+            } else if (x->args) {
                 fputs("(", stdout);
                 for (struct mc_node *a = x->args; a; a = a->next) { if (a != x->args) fputs(", ", stdout); dump_expr(a); }
                 fputs(")", stdout);

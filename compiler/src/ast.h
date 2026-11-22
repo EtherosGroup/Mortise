@@ -55,7 +55,7 @@ enum mc_node_kind {
     MCN_IDENT, MCN_THIS, MCN_SUPER,
     MCN_ASSIGN, MCN_BINARY, MCN_UNARY, MCN_POSTFIX,
     MCN_CALL, MCN_MEMBER, MCN_NS_MEMBER, MCN_INDEX,
-    MCN_NEW, MCN_TERNARY, MCN_CAST,
+    MCN_NEW, MCN_FILL, MCN_TERNARY, MCN_CAST,
     MCN_TYPE,
 };
 
@@ -288,7 +288,15 @@ struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
                      const struct mc_node *resolved_decl; };
 struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; mc_src_loc name_loc; };
 struct mc_index    { struct mc_node base; struct mc_node *obj, *idx; };
-struct mc_new      { struct mc_node base; struct mc_node *type, *args; };
+struct mc_new      { struct mc_node base; struct mc_node *type, *args;
+                      /* `new T[]{...}` 数组字面量：elems 非 NULL 表示字面量形式，
+                       * type 仍是 `T[]`（size 为空）；args 不用
+                       * elems 的每个元素若 kind == MCN_FILL，表示「此处是升序填充段」：
+                       * `{1,,9}` → elems = [1, FILL, 9]，语义 = 从上一个元素的下一个整数
+                       * 递增到下一个元素减一；元素类型必须是整数类（sema 校验） */
+                      struct mc_node *elems;
+                      int lit;   /* 1 = 本节点是 `new T[]{...}` 字面量（区分「空字面量」与「非字面量」） */
+                    };
 struct mc_ternary  { struct mc_node base; struct mc_node *cond, *a, *b; };
 struct mc_cast     { struct mc_node base; struct mc_type *type; struct mc_node *operand; };
 

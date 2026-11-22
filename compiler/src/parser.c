@@ -70,6 +70,7 @@ static struct mc_node *mk(enum mc_node_kind k, mc_src_loc loc)
         case MCN_MEMBER: case MCN_NS_MEMBER: sz = sizeof(struct mc_memberx); break;
         case MCN_INDEX: sz = sizeof(struct mc_index); break;
         case MCN_NEW: sz = sizeof(struct mc_new); break;
+        case MCN_FILL: sz = sizeof(struct mc_node); break;
         case MCN_TERNARY: sz = sizeof(struct mc_ternary); break;
         case MCN_CAST: sz = sizeof(struct mc_cast); break;
         case MCN_TYPE: sz = sizeof(struct mc_type); break;
@@ -384,6 +385,38 @@ static struct mc_node *parse_expr_list(struct mc_parser *p)
         break;
     }
     expect_punct(p, OP_RPAREN);
+    return head;
+}
+
+/* `new T[]{...}` 的元素列表。规则：
+ *   - 空槽（两个逗号相邻，如 `{1,,9}`）产生一个 MCN_FILL 标记节点，表示升序填充段；
+ *   - 空字面量 `new T[]{}` 也允许（得到空数组，等价 `new T[0]`）；
+ *   - 末尾允许一个多余逗号（`{1,2,}`）
+ * 元素本身是普通表达式；类型与合法性在 sema 判定（要按元素类型限制填充段） */
+static struct mc_node *parse_array_lit_elems(struct mc_parser *p)
+{
+    struct mc_node *head = NULL, *tail = NULL;
+    if (pcur(p, 0, OP_RBRACE)) { adv(p); return head; }
+    for (;;) {
+        if (pcur(p, 0, OP_COMMA)) {
+            /* 空槽 → 填充标记 */
+            struct mc_node *f = mk(MCN_FILL, cur(p)->loc);
+            append(&head, &tail, f);
+            adv(p);
+            if (pcur(p, 0, OP_RBRACE)) { adv(p); break; }
+            continue;
+        }
+        struct mc_node *e = parse_expr(p);
+        append(&head, &tail, e);
+        if (pcur(p, 0, OP_COMMA)) {
+            adv(p);
+            if (pcur(p, 0, OP_RBRACE)) { adv(p); break; }
+            continue;
+        }
+        if (pcur(p, 0, OP_RBRACE)) { adv(p); break; }
+        set_err("expected ',' or '}' in array literal");
+        break;
+    }
     return head;
 }
 
@@ -1212,6 +1245,20 @@ static struct mc_node *parse_primary(struct mc_parser *p)
             adv(p);
             struct mc_new *n = (struct mc_new *)mk(MCN_NEW, t->loc);
             n->type = (struct mc_node *)parse_type(p);
+            /* `new T[]{...}`：类型是**空长度数组** `T[]`，随后跟花括号元素列表
+             * `new T[n]{...}` 不采用（长度由元素个数推出，两处写长度会不一致） */
+            if (pcur(p, 0, OP_LBRACE)) {
+                struct mc_type *at = (struct mc_type *)n->type;
+                if (at && at->tkind == MT_ARRAY) {
+                    adv(p);
+                    n->lit = 1;
+                    n->elems = parse_array_lit_elems(p);
+                    return (struct mc_node *)n;
+                }
+                /* 非数组类型后跟 `{`：明确报错（落到通用 parse error） */
+                set_err("array literal '{}' is only allowed after 'new T[]' (for example: new s32[]{1, 2, 3})");
+                return (struct mc_node *)n;
+            }
             if (pcur(p, 0, OP_LPAREN)) { adv(p); n->args = parse_expr_list(p); }
             return (struct mc_node *)n;
         }
