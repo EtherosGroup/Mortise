@@ -265,6 +265,21 @@ try {
         else pass(`formatting（${edits.length} 处编辑）`);
     }
 
+    /* 5b：数组字面量 `new T[]{...}` 与升序填充糖不得被当成代码块拆行 */
+    const litSrc = "package demo;\ns32 main(){\ns32[] a=new s32[]{1,,9};\ns32[] b = new s32[]{1, 2, 3};\nreturn 0;\n}\n";
+    const litWant = "package demo;\ns32 main() {\n    s32[] a = new s32[]{1,,9};\n    s32[] b = new s32[]{1, 2, 3};\n    return 0;\n}\n";
+    notify("textDocument/didOpen", {
+        textDocument: { uri: uriOf(samplePath), languageId: "mortise", version: 3, text: litSrc },
+    });
+    const litEdits = await request("textDocument/formatting", {
+        textDocument: { uri: uriOf(samplePath) },
+        options: { tabSize: 4, insertSpaces: true },
+    });
+    const litText = Array.isArray(litEdits) && litEdits.length ? (litEdits[0].newText ?? "") : "";
+    if (!litText) fail("数组字面量的 formatting 没有返回编辑");
+    else if (litText !== litWant) fail(`数组字面量格式化不符（数组字面量被当成代码块拆行？）\n--- got ---\n${litText}`);
+    else pass("formatting 数组字面量（不拆行 / 填充糖空格保持）");
+
     /* 6：运行期配置下发（IDE 设置页改动走这条路，不重启服务器） */
     notify("workspace/didChangeConfiguration", {
         settings: {

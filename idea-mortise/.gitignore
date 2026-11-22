@@ -3,3 +3,8 @@ build/
 dist/
 *.iml
 .idea/
+
+# Gradle wrapper 由 tools/gen-classpath.sh / 本地 Gradle 安装生成，不入库
+gradle/
+gradlew
+gradlew.bat

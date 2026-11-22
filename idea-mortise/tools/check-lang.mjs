@@ -549,6 +549,21 @@ function checkLexicalCoverage(oracle) {
         }
     }
 
+    /* 数组字面量 `new T[]{...}` 与升序填充糖 `{1,,9}`：
+     * 花括号仍是普通 LBRACE/RBRACE、`,,` 是两个 COMMA，词法不得报错也不得粘连 */
+    {
+        const lit = lex("s32[] a = new s32[]{1,,9};\ns32[] b = new s32[]{1, 2, 3};\ns32[] e = new s32[]{};\n");
+        const kinds = lit.map((t) => t.type);
+        if (!kinds.includes("LBRACE") || !kinds.includes("RBRACE")) fail("数组字面量的花括号未产生 LBRACE/RBRACE");
+        /* 逗号：`{1,,9}` 2 个 + `{1, 2, 3}` 2 个 = 4 个 */
+        const commas = lit.filter((t) => t.type === "COMMA").length;
+        if (commas !== 4) fail(`数组字面量的逗号数不对（期望 4，实得 ${commas}）`);
+        /* 数字：`{1,,9}` 2 个 + `{1, 2, 3}` 3 个 = 5 个 */
+        const numbers = lit.filter((t) => t.type === "NUMBER_INT").length;
+        if (numbers !== 5) fail(`数组字面量的数字 token 数不对（期望 5，实得 ${numbers}）`);
+        if (kinds.includes("BAD_CHARACTER")) fail("数组字面量里出现了 BAD_CHARACTER");
+    }
+
     // 注释 / 字符串 / 字符里的花括号不产生括号 token
     const guarded = lex('s32 s = "a { b } c";\nchar c = \'{\';\n// { }\n/* { } */\n');
     const braceCount = guarded.filter((t) => t.type === "LBRACE" || t.type === "RBRACE").length;

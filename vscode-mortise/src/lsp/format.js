@@ -141,7 +141,9 @@ function formatLine(line, state) {
         }
         if (ch === "{") {
             flushSpace();
-            if (out && !out.endsWith(" ") && !out.endsWith("(")) out += " ";
+            /* `new T[]{...}`：数组字面量的 `{` 紧跟 `[]`，不加空格 */
+            const isArrayLit = out.endsWith("[]");
+            if (!isArrayLit && out && !out.endsWith(" ") && !out.endsWith("(")) out += " ";
             push("{");
             opens++;
             word = "";
@@ -151,7 +153,9 @@ function formatLine(line, state) {
         }
 
         if (pendingSpace) {
-            if (out && !out.endsWith(" ") && !out.endsWith("(") && !out.endsWith("[")) out += " ";
+            /* `,,`（升序填充糖）之后不加空格：保持 `{1,,9}` 原样 */
+            const afterFill = out.endsWith(",,");
+            if (!afterFill && out && !out.endsWith(" ") && !out.endsWith("(") && !out.endsWith("[")) out += " ";
             pendingSpace = false;
         }
         if (lastCh === "}" && isIdentChar(ch)) out += " ";   /* `} else` */
@@ -200,12 +204,34 @@ function maskLine(line) {
     return out.join("");
 }
 
+/* 找出**数组字面量**的花括号位置：`new T[]{...}` 里的 `{}`
+ *
+ * 词法上 `{` 有两种含义——代码块 与 数组字面量。格式化器此前一律按代码块处理，于是
+ * `s32[] a = new s32[]{1, 2, 3};` 会被拆成多行并在 `}` 后插分号，产出**语法错误**的代码
+ * 判据：`{` 前面（跳过空白）紧邻一个**空方括号对** `[]`，即 `new T[]{` 形态
+ * 返回 masked 里属于数组字面量的 `{`/`}` 下标集合（按配对栈匹配） */
+function arrayLitBraces(masked) {
+    const marks = new Set();
+    const stack = [];
+    for (let i = 0; i < masked.length; i++) {
+        if (masked[i] === "{") {
+            let p = i - 1;
+            while (p >= 0 && masked[p] === " ") p--;
+            if (p >= 1 && masked[p] === "]" && masked[p - 1] === "[") stack.push(i);
+        } else if (masked[i] === "}") {
+            if (stack.length) { marks.add(stack.pop()); marks.add(i); }
+        }
+    }
+    return marks;
+}
+
 /* 把一行按语句边界拆开（仅当一行里有多个语句/块时）：
  * - `;`（不在括号内）后仍有内容 → 断行
  * - `{` 后仍有内容（且不是空块 `{}`）→ 断行
  * - `}` 前有内容 / `}` 后接非 else/catch/finally 的内容 → 断行 */
 function splitStatements(normalized) {
     const masked = maskLine(normalized);
+    const litBraces = arrayLitBraces(masked);
     const cuts = new Set();
     const hasContentAfter = (from) => {
         for (let i = from; i < masked.length; i++) if (masked[i] !== " ") return true;
@@ -233,6 +259,7 @@ function splitStatements(normalized) {
         else if (ch === "[") bracket++;
         else if (ch === "]") bracket--;
         else if (ch === "{") {
+            if (litBraces.has(i)) continue;          /* 数组字面量：不是块，不在此断行 */
             const n = nextNonSpace(i + 1);
             if (n >= 0 && masked[n] !== "}") cuts.add(n);
         } else if (ch === ";") {
@@ -241,6 +268,7 @@ function splitStatements(normalized) {
                 if (n >= 0) cuts.add(n);
             }
         } else if (ch === "}") {
+            if (litBraces.has(i)) continue;          /* 数组字面量的收尾花括号：不拆行 */
             /* 前面同一行已有内容 → 断在 `}` 之前 */
             let prev = -1;
             for (let k = i - 1; k >= 0; k--) if (masked[k] !== " ") { prev = k; break; }
@@ -608,9 +636,10 @@ function formatIndentation(text, options = {}) {
         let cur = depth;
         for (const seg of segments) {
             const masked = maskLine(seg);
+            const litBraces = arrayLitBraces(masked);
             let first = 0;
             while (first < masked.length && masked[first] === " ") first++;
-            const leadingClosers = masked[first] === "}" ? 1 : 0;
+            const leadingClosers = masked[first] === "}" && !litBraces.has(first) ? 1 : 0;
             const startsParenClose = masked[first] === ")";
             const trimmedSeg = seg.trim();
             const isCaseLabel = /^(case\b|default\s*:)/.test(trimmedSeg);
@@ -631,6 +660,7 @@ function formatIndentation(text, options = {}) {
             /* 更新花括号框架：`switch (...) {` 记为 switch，其余为普通块 */
             let opens = 0, closes = 0;
             for (let q = 0; q < masked.length; q++) {
+                if (litBraces.has(q)) continue;      /* 数组字面量花括号：不参与块框架 */
                 if (masked[q] === "{") {
                     opens++;
                     const prefix = masked.slice(0, q);

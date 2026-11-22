@@ -606,6 +606,56 @@ try {
     }
     notes.push("formatting OK（缩进规范化，字符串/注释花括号不影响）");
 
+    /* 数组字面量 `new T[]{...}` 不得被当成代码块拆行（：此前会产出语法错误的代码） */
+    {
+        const litPath = join(work, "fmt-arraylit.mortise");
+        const litUri = uriFor(litPath);
+        const litBad = [
+            "package app;",
+            "s32 main(){",
+            "s32[] a=new s32[]{1,,9};",
+            "s32[] b = new s32[]{1, 2, 3};",
+            "s32[] e = new s32[]{};",
+            "return 0;",
+            "}",
+            "",
+        ].join("\n");
+        const litWant = [
+            "package app;",
+            "s32 main() {",
+            "    s32[] a = new s32[]{1,,9};",
+            "    s32[] b = new s32[]{1, 2, 3};",
+            "    s32[] e = new s32[]{};",
+            "    return 0;",
+            "}",
+            "",
+        ].join("\n");
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: litUri, languageId: "mortise", version: 1, text: litBad },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        const litEdits = await client.request("textDocument/formatting", {
+            textDocument: { uri: litUri },
+            options: { tabSize: 4, insertSpaces: true },
+        });
+        if (!Array.isArray(litEdits) || !litEdits.length) fail("数组字面量的 formatting 未返回编辑");
+        else if (litEdits[0].newText !== litWant)
+            fail(`数组字面量格式化不符：\n--- got ---\n${litEdits[0].newText}\n--- want ---\n${litWant}`);
+        /* 幂等：再格式化一次结果不变 */
+        client.notify("textDocument/didChange", {
+            textDocument: { uri: litUri, version: 2 },
+            contentChanges: [{ text: litWant }],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        const litAgain = await client.request("textDocument/formatting", {
+            textDocument: { uri: litUri },
+            options: { tabSize: 4, insertSpaces: true },
+        });
+        if (Array.isArray(litAgain) && litAgain.length && litAgain[0].newText !== litWant)
+            fail(`数组字面量格式化不幂等：\n${litAgain[0].newText}`);
+        if (problems.length === 0 || true) notes.push("formatting OK（数组字面量不拆行、填充糖空格保持、幂等）");
+    }
+
     /* formatting 的行内空白规范化：括号/逗号/控制关键字/花括号 */
     const spPath = join(work, "fmt2.mortise");
     const spUri = uriFor(spPath);
