@@ -1,0 +1,68 @@
+/* `List<T>` 实现 `Collection<T>`
+ *
+ * 覆盖：接口契约（size/isEmpty/add/contains/indexOf/eraseAt）、
+ * 越界与负下标、以及容器的 `removeAt`（删除并返回元素）与接口的 `eraseAt`（删除并丢弃）并存
+ */
+import mortise.lang.util.list::*;
+import mortise.lang.util.collection::*;
+import mortise.lang.io::printlnInt;
+
+class Item {
+    self s32 v;
+    Item(s32 x) { this.v = x; }
+    ~Item() { }
+}
+
+s32 main() {
+    /* 用接口静态类型接收实现类：证明契约真的被满足 */
+    List<s32> lst = new List<s32>(4);
+    Collection<s32>& c = lst;
+
+    if (!c.isEmpty()) return 1;
+    if (c.size() != 0) return 2;
+    if (c.indexOf(7) != -1) return 3;
+
+    if (!c.add(10)) return 4;
+    if (!c.add(20)) return 5;
+    if (!c.add(30)) return 6;
+    if (c.size() != 3) return 7;
+    if (c.isEmpty()) return 8;
+
+    /* indexOf / contains 经接口 */
+    if (c.indexOf(20) != 1) return 9;
+    if (c.indexOf(99) != -1) return 10;
+    if (!c.contains(30)) return 11;
+    if (c.contains(99)) return 12;
+
+    /* eraseAt：删除并丢弃 */
+    if (!c.eraseAt(1)) return 13;
+    if (c.size() != 2) return 14;
+    if (c.contains(20)) return 15;
+    if (c.indexOf(30) != 1) return 16;
+
+    /* 越界与负下标都返回 false，不崩溃 */
+    if (c.eraseAt(99)) return 17;
+    if (c.eraseAt(-1)) return 18;
+    if (c.size() != 2) return 19;
+
+    /* 容器自己的 removeAt（删除并返回元素）不受接口影响 */
+    if (lst.removeAt(0) != 10) return 20;
+    if (lst.size() != 1) return 21;
+
+    /* 容量满时 add 返回 false（不自动扩容） */
+    List<s32> full = new List<s32>(2);
+    if (!full.add(1)) return 22;
+    if (!full.add(2)) return 23;
+    if (full.add(3)) return 24;
+    if (full.size() != 2) return 25;
+
+    /* 拥有类元素：eraseAt 让被删元素就地析构，不泄漏 */
+    List<Item> items = new List<Item>(3);
+    items.add(new Item(1));
+    items.add(new Item(2));
+    if (!items.eraseAt(0)) return 26;
+    if (items.size() != 1) return 27;
+
+    printlnInt((s64)c.size());
+    return 0;
+}

@@ -2,14 +2,18 @@
  * mortise.lang.util.list —— 固定容量动态数组（实现扩展；规范未定义该库）
  *
  * 位置：`lang/util/`（标准库子目录；`--stdlib` 自起递归收录）
- * 本库**尚未**实现 `Collection<E>` —— 两者 `removeAt` 的返回契约不同
- * （本库返回移出的元素，`Collection` 要求返回 `bool`），等设计定稿后再接
+ * `List<T>` 实现 `Collection<E>`（`mortise.lang.util.collection`）：接口的方法名与本库
+ * 既有 API 对齐后即可复用（`add` 是 `push` 的别名、`eraseAt` 是「删除并丢弃」）
+ * 容器的 `removeAt(ssize) -> T`（删除并**返回**元素）与接口的 `eraseAt(ssize) -> bool`
+ * 并存 —— 语言无重载，所以两者用不同名字
  *
  * `IntList`：容量在构造时给定（`new s32[cap]`，堆数组，随对象析构自动释放）
  * 超出容量时 `push` 返回 false（不自动扩容；避免隐式分配与所有权转移）
  */
 
 package mortise.lang.util;
+
+import mortise.lang.util.collection::Collection;
 
 library namespace list;
 
@@ -19,7 +23,7 @@ library namespace list;
  * 前置条件：`get`/`set`/`pop`/`removeAt` 的下标须在 [0,size) 内
  * `T` 为拥有类时 `get()` 会把该元素**移出**（与 `pop` 同类语义，列表槽位变空）——
  * 随机读取请用 `removeAt` 或把元素设计为标量/复制类型（回归 `list4`/`list5`） */
-public class List<T> {
+public class List<T> implements Collection<T> {
     public T[] items;
     public usize count;
     public usize cap;
@@ -77,6 +81,20 @@ public class List<T> {
     public bool pushGrow(T v) {
         while (this.count >= this.cap) this.reserve(this.cap * 2);
         return this.push(v);
+    }
+
+    /* ---- Collection<E> 契约（`add` 是 `push` 的别名；`eraseAt` 是「删除并丢弃」） ---- */
+
+    /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
+    public bool add(T item) { return this.push(item); }
+
+    /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界返回 false，不报错）
+     * `removeAt` 返回被移出的元素；这里显式丢掉它 —— 拥有类元素会就地析构，
+     * 与 `removeAt` 的「移出并交给调用方」不同（这是本方法与 `removeAt` 并存的理由） */
+    public bool eraseAt(ssize index) {
+        if (index < 0 || (usize)index >= this.count) return false;
+        this.removeAt(index);
+        return true;
     }
 
     /* 线性查找（元素相等用 `==` ⇒ 仅对标量/浮点有意义；拥有类请自建比较） */
