@@ -175,7 +175,7 @@ public class List<T> implements Collection<T> {
     }
 }
 
-public class IntList {
+public class IntList implements Collection<s32> {
     public s32[] data;
     public usize count;
 
@@ -216,6 +216,18 @@ public class IntList {
     public bool pushGrow(s32 v) {
         while (this.count >= this.capacity()) this.reserve(this.capacity() * 2);
         return this.push(v);
+    }
+
+    /* ---- Collection<s32> 契约（`add` 是 `push` 的别名；`eraseAt` 是「删除并丢弃」） ---- */
+
+    /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
+    public bool add(s32 item) { return this.push(item); }
+
+    /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界或负下标返回 false） */
+    public bool eraseAt(ssize index) {
+        if (index < 0 || (usize)index >= this.count) return false;
+        this.removeAt(index);
+        return true;
     }
 
     public s32 get(ssize i) { return this.data[i]; }
@@ -308,7 +320,7 @@ public class IntList {
 }
 
 /* ---- s64 版本（同上，元素类型 s64；空表 pop 返回 0） ---- */
-public class Int64List {
+public class Int64List implements Collection<s64> {
     public s64[] data;
     public usize count;
 
@@ -352,6 +364,18 @@ public class Int64List {
     public bool pushGrow(s64 v) {
         while (this.count >= this.capacity()) this.reserve(this.capacity() * 2);
         return this.push(v);
+    }
+
+    /* ---- Collection<s64> 契约（`add` 是 `push` 的别名；`eraseAt` 是「删除并丢弃」） ---- */
+
+    /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
+    public bool add(s64 item) { return this.push(item); }
+
+    /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界或负下标返回 false） */
+    public bool eraseAt(ssize index) {
+        if (index < 0 || (usize)index >= this.count) return false;
+        this.removeAt(index);
+        return true;
     }
 
     public s64 pop() {
@@ -439,7 +463,7 @@ public class Int64List {
 }
 
 /* ---- f64 版本（同上；空表 pop 返回 0.0） ---- */
-public class FloatList {
+public class FloatList implements Collection<f64> {
     public f64[] data;
     public usize count;
 
@@ -483,6 +507,18 @@ public class FloatList {
     public bool pushGrow(f64 v) {
         while (this.count >= this.capacity()) this.reserve(this.capacity() * 2);
         return this.push(v);
+    }
+
+    /* ---- Collection<f64> 契约（`add` 是 `push` 的别名；`eraseAt` 是「删除并丢弃」） ---- */
+
+    /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
+    public bool add(f64 item) { return this.push(item); }
+
+    /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界或负下标返回 false） */
+    public bool eraseAt(ssize index) {
+        if (index < 0 || (usize)index >= this.count) return false;
+        this.removeAt(index);
+        return true;
     }
 
     public f64 pop() {
