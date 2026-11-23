@@ -26,19 +26,19 @@ public interface Collection<E> extends Iterable<E> {
     ssize indexOf(E item);
     bool removeAt(usize index);
 }/*
- * 待决策（两个，都不在接口本身）：
+ * 待决策：本接口暂时无法被 List 等「容量 > 元素个数」的容器实现，有两个语言级约束：
  *
- * 一、removeAt 的返回契约。本接口定为 bool（是否删除成功），但 List 系列的 removeAt
- *     返回被移出的元素（T、s32、s64、f64），两者不能兼得（语言无重载）
- *     可选方案：接口改成删除即丢弃并在别处返回元素；或接口保留 bool 而 List 不实现
+ * 一、removeAt 返回契约冲突。本接口是 bool（是否删除成功），而 List 系列返回被移出的
+ *     元素（T/s32/s64/f64）。语言无重载，同一方法只能有一个返回类型
  *
- * 二、iteration 只能返回「整个数组」。协议签名是 iteration E { return E[]; }，
- *     数组长度即遍历长度；而容器通常「容量 > 元素个数」（实测 List<s32>(8) 放 3 个
- *     元素后 foreach 仍遍历 8 次，尾部读到未写入槽）。于是实现 Collection 的容器
- *     无法靠 iteration 只暴露前 size() 个元素 —— 这需要语言层支持
- *     （例如 iteration 允许返回「视图 + 长度」，或引入 size 感知的遍历协议）
+ * 二、iteration 无法表达「只遍历 size 个」（更根本）。iteration 返回 E[]，
+ *     foreach 的遍历长度取自数组头，而容器数组长度是**容量**而非元素个数
+ *     ⇒ 实测 size()==2 的容器 foreach 循环体执行 4 次（容量）
+ *     在 iteration 里按 size 精确拷一份新数组能遍历正确，但 foreach 假定返回值是
+ *     借用视图、不释放 ⇒ --check-leaks 报 1 块泄漏
  *
- * 决定前 List 等不实现本接口（见 list.mortise 文件头注释）
+ * 完整分析、实测数据与三个可选方向见 docs/11-并发与原子化设计.md 附录
+ * 定稿前 List 等不实现本接口（见 list.mortise 文件头注释）
  */
 
 
