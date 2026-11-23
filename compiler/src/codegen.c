@@ -1774,6 +1774,23 @@ static long long static_array_len(const struct mc_type *at)
  * 库单元还会额外发射 `.mortise` 元数据段（见 emit_metadata） */
 void mc_codegen_set_library(int on) { g_library_mode = on; }
 
+/* 帧链槽位的寻址文本
+ *
+ * 应用单元里帧链是**每线程**的：`[r14 + 偏移]`（r14 由 `_start` 指向主线程状态块）
+ * 但**库单元**（`--obj`）不发射运行时、也不经过 `_start`，r14 没有定义 ⇒ 库里必须回退到
+ * `[rip + __cleanup_top]` / `[rip + __exc_top]` 这两个全局别名
+ *
+ * 别名与主线程状态块**同址**（见 `.bss` 里的顺序定义），所以库函数在主线程里调用时
+ * 写的就是主线程的槽位，行为与改造前完全一致
+ *
+ * 多线程尚未接入：届时新线程需要把自己的状态块装进 r14，而库代码仍走全局别名
+ * —— 这要求库也在编译时知道线程模型。当前阶段多线程不可用，这一点已写进 docs/11 */
+static const char *frame_slot_ref(int is_exc)
+{
+    if (g_library_mode) return is_exc ? "[rip + __exc_top]" : "[rip + __cleanup_top]";
+    return is_exc ? "[r14 + 8]" : "[r14]";
+}
+
 /* 库单元身份路径（各顶层声明共同的 `pkg.ns`，与 `.mortise` 的 `path` 行同规则）
  * 用于给库的枚举初始化函数生成**跨库唯一**的全局符号（多个库同名 `__enum_init` 会链接冲突） */
 static int lib_identity_path(const struct mc_node *root, char *out, size_t n)
@@ -2547,13 +2564,13 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
      * 正常路径在调用返回后（emit_varargs_free 之后）弹出（复核 F7b 角落） */
     int vapf = g_seq++;
     braw(b, "    sub rsp, 32\n");
-    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
     braw(b, "    mov [rsp], rax\n");
     braw(b, "    mov [rsp+8], rbp\n");
     bfmt(b, "    lea rax, [rip + __vapf_%d]\n", vapf);
     braw(b, "    mov [rsp+16], rax\n");
     braw(b, "    mov rax, rsp\n");
-    braw(b, "    mov [rip + __cleanup_top], rax\n");
+    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
     {
         struct cg_var tmp = {0};
         tmp.offset = bs;
@@ -3111,13 +3128,13 @@ static void scope_push(struct buf *b, struct cg_func *f)
     s->lab = g_seq++;
     /* 运行时清理帧（32 B）：[+0]=next [+8]=rbp [+16]=handler(__bsc_<lab>) */
     braw(b, "    sub rsp, 32\n");
-    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
     braw(b, "    mov [rsp], rax\n");
     braw(b, "    mov [rsp+8], rbp\n");
     bfmt(b, "    lea rax, [rip + __bsc_%d]\n", s->lab);
     braw(b, "    mov [rsp+16], rax\n");
     braw(b, "    mov rax, rsp\n");
-    braw(b, "    mov [rip + __cleanup_top], rax\n");
+    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
     f->scopes = s;
 }
 
@@ -3129,7 +3146,7 @@ static void scope_pop(struct buf *b, struct cg_func *f)
     if (!s) return;
     /* 弹出运行时清理帧（rsp 此刻指向该帧 [+0]=next） */
     braw(b, "    mov rax, [rsp]\n");
-    braw(b, "    mov [rip + __cleanup_top], rax\n");
+    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
     braw(b, "    add rsp, 32\n");
     /* 块清理 handler：异常回绕经过本块时析构「本块直接拥有」的变量（alive 过滤掉已由嵌套块帧处理的） */
     bfmt(&f->land, "__bsc_%d:\n", s->lab);
@@ -5187,13 +5204,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     bfmt(b, "    mov qword ptr [rbp%+d], 0\n", recv_tmp);
                     recv_frame = g_seq++;
                     braw(b, "    sub rsp, 32\n");
-                    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                     braw(b, "    mov [rsp], rax\n");
                     braw(b, "    mov [rsp+8], rbp\n");
                     bfmt(b, "    lea rax, [rip + __recvf_%d]\n", recv_frame);
                     braw(b, "    mov [rsp+16], rax\n");
                     braw(b, "    mov rax, rsp\n");
-                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                     {
                         struct cg_var rtmp = {0};
                         rtmp.offset = recv_tmp;
@@ -5380,7 +5397,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     int rs = alloc_anon(f, 8);
                     bfmt(b, "    mov [rbp%+d], rax\n", rs);
                     braw(b, "    mov rax, [rsp]\n");
-                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                     braw(b, "    add rsp, 32\n");
                     bfmt(b, "    mov rax, [rbp%+d]\n", rs);
                 }
@@ -5405,7 +5422,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     int rs = alloc_anon(f, 8);
                     bfmt(b, "    mov [rbp%+d], rax\n", rs);
                     braw(b, "    mov rax, [rsp]\n");
-                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                     braw(b, "    add rsp, 32\n");
                     bfmt(b, "    mov rax, [rbp%+d]\n", rs);
                 }
@@ -5618,13 +5635,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                          * （用户析构不执行 —— 对象未构造完成；复核 F6） */
                         ctorf = g_seq++;
                         braw(b, "    sub rsp, 32\n");
-                        braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                        bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                         braw(b, "    mov [rsp], rax\n");
                         braw(b, "    mov [rsp+8], rbp\n");
                         bfmt(b, "    lea rax, [rip + __ctorf_%d]\n", ctorf);
                         braw(b, "    mov [rsp+16], rax\n");
                         braw(b, "    mov rax, rsp\n");
-                        braw(b, "    mov [rip + __cleanup_top], rax\n");
+                        bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                         {
                             const char *pl = ensure_partial(c);
                             int cfd = g_seq++;
@@ -5750,7 +5767,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         }
                         if (ctorf >= 0) {   /* 构造器正常返回：弹出部分清理帧 */
                             braw(b, "    mov rax, [rsp]\n");
-                            braw(b, "    mov [rip + __cleanup_top], rax\n");
+                            bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                             braw(b, "    add rsp, 32\n");
                         }
                         bfmt(b, "    mov rax, [rbp%+d]\n", thisoff);   /* 重新取对象指针（堆） */
@@ -6020,14 +6037,14 @@ static void loop_save(struct buf *b, struct cg_func *f, struct cg_loop *l)
     l->fin_depth = f->fin_depth;   /* 进入循环时的 finally 栈深度（break/continue 过滤用） */
     l->vars_at_entry = f->vars;    /* 进入循环时的变量表头：break/continue 只析构**更内层**作用域的变量 */
     bfmt(b, "    mov [rbp%+d], rsp\n", rs->offset);
-    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
     bfmt(b, "    mov [rbp%+d], rax\n", cs->offset);
 }
 static void loop_restore(struct buf *b, struct cg_loop *l)
 {
     bfmt(b, "    mov rsp, [rbp%+d]\n", l->rsp_off);
     bfmt(b, "    mov rax, [rbp%+d]\n", l->cln_off);
-    braw(b, "    mov [rip + __cleanup_top], rax\n");
+    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
 }
 
 /* 生成语句 */
@@ -6259,13 +6276,13 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     bfmt(b, "    mov qword ptr [rbp%+d], 0\n", bv->offset);
                     colframe = g_seq++;
                     braw(b, "    sub rsp, 32\n");
-                    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                     braw(b, "    mov [rsp], rax\n");
                     braw(b, "    mov [rsp+8], rbp\n");
                     bfmt(b, "    lea rax, [rip + __colf_%d]\n", colframe);
                     braw(b, "    mov [rsp+16], rax\n");
                     braw(b, "    mov rax, rsp\n");
-                    braw(b, "    mov [rip + __cleanup_top], rax\n");
+                    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                     {
                         struct cg_var tmp = {0};
                         tmp.offset = bv->offset;
@@ -6358,7 +6375,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     bfmt(b, ".LF%d:\n", fl);
                     if (colframe >= 0) {   /* 临时集合已释放：弹出清理帧 */
                         braw(b, "    mov rax, [rsp]\n");
-                        braw(b, "    mov [rip + __cleanup_top], rax\n");
+                        bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                         braw(b, "    add rsp, 32\n");
                     }
                 }
@@ -6502,7 +6519,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             /* return：恢复清理链到函数入口值（弹出可能被 return 跳过的块帧）；用 rcx 以免破坏返回值 */
             bfmt(b, "    mov rcx, [rbp%+d]\n", -32);
-            braw(b, "    mov [rip + __cleanup_top], rcx\n");
+            bfmt(b, "    mov %s, rcx\n", frame_slot_ref(0));
             braw(b, "    leave\n    ret\n");
             break;
         }
@@ -6787,13 +6804,13 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", fin_mode_off);
                 int finlab = g_seq++;
                 braw(b, "    sub rsp, 32\n");
-                braw(b, "    mov rax, [rip + __cleanup_top]\n");
+                bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                 braw(b, "    mov [rsp], rax\n");
                 braw(b, "    mov [rsp+8], rbp\n");
                 bfmt(b, "    lea rax, [rip + __finf_%d]\n", finlab);
                 braw(b, "    mov [rsp+16], rax\n");
                 braw(b, "    mov rax, rsp\n");
-                braw(b, "    mov [rip + __cleanup_top], rax\n");
+                bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                 /* guard handler：执行 finally 体后继续向外传播（此帧已被 __throw 弹出，不会重复执行） */
                 bfmt(&f->land, "__finf_%d:\n", finlab);
                 braw(&f->land, "    mov rbp, [rdi+8]\n");
@@ -6807,13 +6824,13 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 fin_ctx = fin_push(f, x->finally_body);   /* 后续生成的 try 体/catch 体都带上该上下文 */
             }
             braw(b, "    sub rsp, 48\n");
-            braw(b, "    mov rax, [rip + __exc_top]\n");
+            bfmt(b, "    mov rax, %s\n", frame_slot_ref(1));
             braw(b, "    mov [rsp+24], rax\n");          /* prev __exc_top */
-            braw(b, "    mov rax, [rip + __cleanup_top]\n");
+            bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
             braw(b, "    mov [rsp+32], rax\n");          /* 清理边界 */
             bfmt(b, "    lea rax, [rip + %s]\n", tlsym); /* 落地 handler */
             braw(b, "    mov [rsp+40], rax\n");
-            braw(b, "    mov [rip + __exc_top], rsp\n");
+            bfmt(b, "    mov %s, rsp\n", frame_slot_ref(1));
             braw(b, "    mov rdi, rsp\n");
             braw(b, "    call __setjmp_save\n");
             braw(b, "    test eax, eax\n");
@@ -6850,7 +6867,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             gen_stmt(b, f, x->body);
             /* 正常完成：弹出异常帧 → 跑 finally → 结束 */
             braw(b, "    mov rax, [rsp+24]\n");
-            braw(b, "    mov [rip + __exc_top], rax\n");
+            bfmt(b, "    mov %s, rax\n", frame_slot_ref(1));
             braw(b, "    add rsp, 48\n");
             bfmt(b, "    jmp .L%d\n", lfin);
             bfmt(b, ".L%d:\n", lcatch);
@@ -6945,7 +6962,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             bfmt(b, ".L%d:\n", lfin);
             if (x->finally_body) {
                 braw(b, "    mov rax, [rsp]\n");             /* 弹出 finally 清理帧（此刻 rsp 正指向它） */
-                braw(b, "    mov [rip + __cleanup_top], rax\n");
+                bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
                 braw(b, "    add rsp, 32\n");
                 {
                     struct cg_fin *keep = f->fins;
@@ -6971,7 +6988,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
              * （如 3.5 = 0x400C000000000000）会被误判为「正常完成」而跳过 catch */
             braw(&f->land, "    mov eax, 1\n");
             braw(&f->land, "    mov rdx, [rsi+24]\n");
-            braw(&f->land, "    mov [rip + __exc_top], rdx\n");
+            bfmt(&f->land, "    mov %s, rdx\n", frame_slot_ref(1));
             braw(&f->land, "    mov rsp, [rsi]\n");
             braw(&f->land, "    mov rbp, [rsi+8]\n");
             braw(&f->land, "    jmp [rsi+16]\n");
@@ -7080,13 +7097,13 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     braw(b, "    push rbp\n    mov rbp, rsp\n");
     /* 函数清理帧（固定 32 B，位于 rbp-32..rbp-1；f.frame 已预留）：
      * [+0]=入口 __cleanup_top（返回时恢复） [+8]=rbp [+16]=func_cleanup handler */
-    braw(b, "    mov rax, [rip + __cleanup_top]\n");
+    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
     braw(b, "    mov [rbp-32], rax\n");
     braw(b, "    mov [rbp-24], rbp\n");
     bfmt(b, "    lea rax, [rip + %s]\n", fclab);
     braw(b, "    mov [rbp-16], rax\n");
     braw(b, "    mov rax, rbp\n    sub rax, 32\n");
-    braw(b, "    mov [rip + __cleanup_top], rax\n");
+    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
     /* 帧内**拥有型局部变量**槽位先清零：块清理 handler 可能在本函数内任何抛出点回绕，
      * 而声明语句可能尚未执行（`throw` 之后的 `A r = ...` 等未初始化槽会被当对象指针释放）
      * 参数槽随后由传参代码覆盖，故清零放在传参之前（复核：handler 对未声明局部
@@ -7176,7 +7193,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
 
     /* 弹出函数清理帧（用 rbp-32 存的人口链值恢复链指针）；用 rcx 以免破坏返回值 */
     bfmt(b, "    mov rcx, [rbp%+d]\n", -32);
-    braw(b, "    mov [rip + __cleanup_top], rcx\n");
+    bfmt(b, "    mov %s, rcx\n", frame_slot_ref(0));
 
     /* 兜底返回（无 return 时） */
     braw(b, "    leave\n    ret\n");
@@ -7331,10 +7348,36 @@ static void emit_runtime(struct buf *b)
     bfmt(b, ".LRTERR_LEAK_PROMPT:\n    .asciz \"%s: \"\n", "runtime error: memory leak detected at exit");
     bfmt(b, ".LRTERR_LEAK_TAIL:\n    .asciz \" block(s)\\n\"\n");
     braw(b, ".section .bss\n");
-    braw(b, ".global __exc_top\n");
-    braw(b, "__exc_top:\n    .zero 8\n");
-    braw(b, ".global __cleanup_top\n");
-    braw(b, "__cleanup_top:\n    .zero 8\n");
+    /* ---- 每线程状态块（并发 P0）----
+     *
+     * 布局（r14 指向块首）：
+     *   [r14 +  0] = __cleanup_top   作用域清理帧链栈顶
+     *   [r14 +  8] = __exc_top       异常清理帧链栈顶
+     *   [r14 + 16] = 当前线程 id（0 = 主线程）
+     *
+     * **为什么需要它**：`clone` 出的两个线程若共享这两个帧链，一个线程抛异常 /
+     * 退出作用域会把另一个线程的帧当成自己的 → 帧链错乱、跳回错误地址
+     * 改成 r14 相对后，每个线程有自己的块，帧链天然隔离
+     *
+     * 目前只有主线程一份（`__tstate_main`），多线程创建（`clone`）尚未接入；
+     * 但接口已经就位：新线程只要把自己那块的首地址装进 r14 即可
+     *
+     * `__exc_top` / `__cleanup_top` 两个全局**保留为别名**：库单元（`--obj` 产物）
+     * 与已编译的旧对象仍按 `[rip + __cleanup_top]` 访问，主线程必须与它们同址，
+     * 库里的 try/catch 会写到与主程序不同的槽位 */
+    /* 三个符号**顺序紧邻**定义，于是 __tstate_main 就是块首：
+     *   __cleanup_top   = +0（旧对象/库单元按 `[rip + __cleanup_top]` 访问的就是这一格）
+     *   __exc_top       = +8
+     *   __tstate_tid    = +16
+     * 主线程把 r14 指向 __tstate_main，就与这两个旧符号**同址**，库里的 try/catch 照旧工作 */
+    braw(b, "    .global __tstate_main\n");
+    braw(b, "    .global __cleanup_top\n");
+    braw(b, "__cleanup_top:\n");
+    braw(b, "__tstate_main:\n    .zero 8\n");   /* [r14 + 0] */
+    braw(b, "    .global __exc_top\n");
+    braw(b, "__exc_top:\n    .zero 8\n");       /* [r14 + 8] */
+    braw(b, "    .global __tstate_tid\n");
+    braw(b, "__tstate_tid:\n    .zero 8\n");    /* [r14 + 16] */
     braw(b, ".global __exc_value\n");
     braw(b, "__exc_value:\n    .zero 8\n");
     braw(b, ".global __envp\n");
@@ -7366,24 +7409,24 @@ static void emit_runtime(struct buf *b)
     braw(b, "__throw:\n");
     braw(b, "    mov [rip + __exc_line], r8\n");     /* 抛出点源码行号（未捕获时报告） */
     braw(b, "    mov [rip + __exc_value], rax\n");   /* 保存抛出值（跨清理帧存活） */
-    braw(b, "    mov rsi, [rip + __exc_top]\n");     /* rsi = 最内层 try 帧 */
+    bfmt(b, "    mov rsi, %s\n", frame_slot_ref(1));     /* rsi = 最内层 try 帧 */
     braw(b, "    test rsi, rsi\n");
     braw(b, "    jz .Lthrow_uncaught\n");
     braw(b, ".global __throw_clean\n");   /* 库单元的清理帧 handler 会跨对象引用它 */
     braw(b, "__throw_clean:\n");
     /* 每轮都从 try 帧重读边界：清理 handler 会破坏 rax/rsi（调用 __free/析构），
      * 若只加载一次则后续轮次比较会用到被破坏的边界值导致过度回绕 */
-    braw(b, "    mov rsi, [rip + __exc_top]\n");      /* rsi = try 帧 */
+    bfmt(b, "    mov rsi, %s\n", frame_slot_ref(1));      /* rsi = try 帧 */
     braw(b, "    mov rax, [rsi + 32]\n");             /* rax = 清理边界 */
-    braw(b, "    mov rbx, [rip + __cleanup_top]\n"); /* 当前清理帧 */
+    bfmt(b, "    mov rbx, %s\n", frame_slot_ref(0)); /* 当前清理帧 */
     braw(b, "    cmp rbx, rax\n");
     braw(b, "    jz .Lthrow_land\n");                 /* 到达 try 边界 → 落地 */
     braw(b, "    mov rdx, [rbx]\n");                  /* rdx = 下一清理帧 */
-    braw(b, "    mov [rip + __cleanup_top], rdx\n");  /* 弹出 */
+    bfmt(b, "    mov %s, rdx\n", frame_slot_ref(0));  /* 弹出 */
     braw(b, "    mov rdi, rbx\n");                    /* 传清理帧给 handler */
     braw(b, "    jmp [rbx + 16]\n");                  /* handler：析构作用域→jmp __throw_clean */
     braw(b, ".Lthrow_land:\n");
-    braw(b, "    mov rsi, [rip + __exc_top]\n");      /* 重新取 try 帧 */
+    bfmt(b, "    mov rsi, %s\n", frame_slot_ref(1));      /* 重新取 try 帧 */
     braw(b, "    jmp [rsi + 40]\n");                  /* try 落地 handler */
     braw(b, ".Lthrow_uncaught:\n");
     /* 打印 "runtime error: uncaught exception at line N" */
@@ -7420,7 +7463,7 @@ static void emit_runtime(struct buf *b)
     braw(b, ".global __throw_f\n");
     braw(b, "__throw_f:\n");
     braw(b, "    mov [rip + __exc_line], r8\n");
-    braw(b, "    mov rsi, [rip + __exc_top]\n");
+    bfmt(b, "    mov rsi, %s\n", frame_slot_ref(1));
     braw(b, "    test rsi, rsi\n");
     braw(b, "    jz .Lthrow_uncaught\n");
     braw(b, "    jmp __throw_clean\n");
@@ -7470,6 +7513,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "__heap_cur:\n    .zero 8\n");
     braw(b, "    .globl __free_head\n");
     braw(b, "__free_head:\n    .zero 8\n");
+
     bfmt(b, "__heap_start:\n    .zero %ld\n", g_heap_size);
     braw(b, "__heap_end:\n");
     braw(b, ".section .text\n");
@@ -7582,7 +7626,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, "    .global __free\n");
     braw(b, "__free:\n");
-    /* free(null) 为空操作：rdi = 0 时 lea [rdi-8] 会写到 -8 并段错误（复核文档实测 139） */
+    /* free(null) 为空操作：rdi = 0 时 lea [rdi-8] 会写到 -8 并段错误（复核文档实测 139）
+     * 判空在**加锁之前**：null 不必碰堆，也不需要同步 */
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_null\n");
     braw(b, "    lea rax, [rdi - 8]\n");
@@ -8181,6 +8226,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     if (!g_library_mode) {
         braw(b, ".global _start\n");
         braw(b, "_start:\n");
+        /* 主线程状态块装进 r14（并发 P0）：之后所有帧链访问都是 `[r14 + 偏移]`，
+         * 线程之间天然隔离。r14 是 callee-saved 且码生代码从不改它（全文 grep 为 0 处），
+         * 所以跨调用一直有效；新线程由创建方在入口把自己的块首装进 r14 即可 */
+        braw(b, "    lea r14, [rip + __tstate_main]\n");
         /* 记录 envp（`sys::getenv` 用）：[rsp]=argc，argv 后紧跟 envp ⇒ envp = rsp + 16 + 8*argc */
         braw(b, "    mov rax, [rsp]\n");
         braw(b, "    lea rax, [rsp + rax*8 + 16]\n");

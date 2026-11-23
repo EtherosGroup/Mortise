@@ -668,6 +668,9 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     }
     /* 全屏障（`mfence`，无操作数） */
     if (strcmp(op, "mfence") == 0) { apush(ab, 0x0F); apush(ab, 0xAE); apush(ab, 0xF0); return; }
+    /* 自旋等待提示（自旋锁用）：`pause` = F3 90。无操作数，
+     * 必须放在上面的「缺操作数就报错」之前；会被当成 malformed */
+    if (strcmp(op, "pause") == 0) { apush(ab, 0xF3); apush(ab, 0x90); return; }
 
 
 
