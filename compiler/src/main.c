@@ -995,6 +995,40 @@ static char *g_gc_texts[64];
 static const char *g_gc_paths[64];
 static int g_gc_nfiles = 0;
 
+/* 位置 `at` 是否落在**注释或字符串字面量**里（从文件头单遍扫描到 `at`，O(n) 但只在 GC 期跑一次）
+ * 只需要判断「是否在注释/字符串内」，不必精确到具体是哪一个 */
+static int pos_in_comment_or_string(const char *text, const char *at)
+{
+    int in_block = 0, in_line = 0, in_str = 0, in_char = 0, esc = 0;
+    for (const char *p = text; p < at; p++) {
+        if (esc) { esc = 0; continue; }
+        if (in_line) { if (*p == '\n') in_line = 0; continue; }
+        if (in_block) { if (p[0] == '*' && p[1] == '/') { in_block = 0; p++; } continue; }
+        if (in_str) {
+            if (*p == '\\') esc = 1;
+            else if (*p == '"') in_str = 0;
+            continue;
+        }
+        if (in_char) {
+            if (*p == '\\') esc = 1;
+            else if (*p == '\'') in_char = 0;
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '/') { in_line = 1; p++; continue; }
+        if (p[0] == '/' && p[1] == '*') { in_block = 1; p++; continue; }
+        if (*p == '"') { in_str = 1; continue; }
+        if (*p == '\'') { in_char = 1; continue; }
+    }
+    return in_line || in_block || in_str || in_char;
+}
+
+/* 在 `text` 里找独立标识符 `name`（两侧非标识符字符）
+ *
+ * **注释与字符串字面量里的出现不算引用**（修）：类裁剪原来直接在原始源文本上
+ * `strstr`，于是注释里写到某个类名就会让该类被当成「被引用」而**保留**下来 ⇒ 产物显著变大
+ * 实测：给 `util/collection.mortise` 加一行提到 `` `List<T>` 与 `IntList` `` 的注释，
+ * 不 import 它的 `examples/wordcount.mortise` 产物从 25 540 B 涨到 34 406 B；整段 17 行注释
+ * 更是涨到 56 145 B（`test-size` 门禁失败）。注释是给人看的，不该影响代码裁剪 */
 static int ident_mentioned_in_text(const char *text, const char *name)
 {
     size_t nl = strlen(name);
@@ -1003,7 +1037,7 @@ static int ident_mentioned_in_text(const char *text, const char *name)
         int lb = (p == text) || !(isalnum((unsigned char)p[-1]) || p[-1] == '_');
         const char *q = p + nl;
         int rb = !*q || !(isalnum((unsigned char)*q) || *q == '_');
-        if (lb && rb) return 1;
+        if (lb && rb && !pos_in_comment_or_string(text, p)) return 1;
         p += nl;
     }
     return 0;

@@ -45,6 +45,38 @@ def main():
     ]
     bad = 0
     parts = []
+    # 注释里的类名不能影响 GC 裁剪（修）：
+    # `--gc` 的类裁剪用「文本是否出现该标识符」判断某个类是否被引用，但原先**注释里的出现
+    # 也算引用** ⇒ 注释提到某个类名就会让该类被保留、产物变大（实测 25 540 B → 56 145 B）
+    # 这里把同一段程序写成两种输入：注释提到库里的类 vs 不提，尺寸必须一致
+    cmt_dir = os.path.join(tmp, "gccmt")
+    os.makedirs(cmt_dir, exist_ok=True)
+    methods = "\n".join(f"    public s32 m{i}(s32 a) {{ return a + {i}; }}" for i in range(30))
+    with open(os.path.join(cmt_dir, "lib.mortise"), "w", encoding="utf-8") as fh:
+        fh.write("package p;\nlibrary namespace x;\npublic class Big {\n    public s32 v;\n"
+                 + methods + "\n}\n")
+    with open(os.path.join(cmt_dir, "main.mortise"), "w", encoding="utf-8") as fh:
+        fh.write("package app;\ns32 main() { return 0; }\n")
+    with open(os.path.join(cmt_dir, "anno.mortise"), "w", encoding="utf-8") as fh:
+        # 注释里提到 Big，但代码里从不使用它（helper 也不被调用）
+        fh.write("package app;\n/* 这里提到 Big，纯注释。 */\ns32 helper() { return 1; }\n")
+    size_cmt = build(["--stdlib", cmt_dir,
+                      os.path.join(cmt_dir, "anno.mortise"),
+                      os.path.join(cmt_dir, "main.mortise")], os.path.join(tmp, "c.elf"))
+    with open(os.path.join(cmt_dir, "anno.mortise"), "w", encoding="utf-8") as fh:
+        fh.write("package app;\ns32 helper() { return 1; }\n")
+    size_plain = build(["--stdlib", cmt_dir,
+                        os.path.join(cmt_dir, "anno.mortise"),
+                        os.path.join(cmt_dir, "main.mortise")], os.path.join(tmp, "p.elf"))
+    if size_cmt is None or size_plain is None:
+        print("FAIL(size): 注释裁剪回归用例构建失败")
+        bad += 1
+    elif size_cmt != size_plain:
+        print(f"FAIL(size): 注释里的类名影响了 GC 裁剪（含注释 {size_cmt} B ≠ 无注释 {size_plain} B）")
+        bad += 1
+    else:
+        parts.append(f"注释不影响裁剪={size_cmt}B")
+
     for name, args, limit in cases:
         size = build(args, os.path.join(tmp, "a.elf"))
         if size is None:
