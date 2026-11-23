@@ -14,8 +14,9 @@
  */
 
 const { execFile } = require("node:child_process");
-const { statSync, unlinkSync, writeFileSync } = require("node:fs");
+const { appendFileSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
 const { basename, delimiter, dirname, extname, join } = require("node:path");
+const { homedir } = require("node:os");
 
 const BINARY_NAME = process.platform === "win32" ? "mortisec.exe" : "mortisec";
 const DEFAULT_TIMEOUT = 10000;
@@ -137,6 +138,19 @@ function firstNonEmptyLine(text) {
 
 /* 运行 mortisec check <file>；返回 { ok, status, diagnostics, raw, stdout, stderr, error }
  * options: extraArgs / timeout / maxBuffer / cwd / signal（AbortSignal，deactivate 时中止子进程） */
+/* 诊断开关：`MORTISE_DEBUG_ARGS=1` 时把完整命令行追加到 `~/.mortise-idea-args.log`
+ * （与 IDEA 的 CompilerRunner 同一份），用于排查「编辑器里报了但手工复现不出来」的诊断
+ * 默认关闭、零开销 */
+function logArgsIfRequested(compilerPath, args) {
+    if (!process.env.MORTISE_DEBUG_ARGS) return;
+    try {
+        appendFileSync(join(homedir(), ".mortise-idea-args.log"),
+            `${new Date().toISOString()} ${compilerPath} ${args.join(" ")}\n`);
+    } catch {
+        /* 日志写失败不影响编译 */
+    }
+}
+
 function runCompiler(compilerPath, file, options = {}) {
     const {
         extraArgs = [],
@@ -161,6 +175,7 @@ function runCompiler(compilerPath, file, options = {}) {
         });
     }
 
+    logArgsIfRequested(compilerPath, args);
     return new Promise((resolve) => {
         execFile(compilerPath, args, { timeout, maxBuffer, cwd, signal, windowsHide: true },
             (error, stdout, stderr) => {
@@ -325,6 +340,7 @@ async function runSymbolsJson(compilerPath, file, text, options = {}) {
 function runObjBuild(compilerPath, file, outPath, extraArgs = [], options = {}) {
     const { timeout = DEFAULT_TIMEOUT, maxBuffer = DEFAULT_MAX_BUFFER, cwd, signal } = options;
     const args = ["--obj", String(file), "-o", String(outPath), ...extraArgs.map(String)];
+    logArgsIfRequested(compilerPath, args);
     return new Promise((resolve) => {
         execFile(compilerPath, args, { timeout, maxBuffer, cwd, signal, windowsHide: true },
             (error, stdout, stderr) => {

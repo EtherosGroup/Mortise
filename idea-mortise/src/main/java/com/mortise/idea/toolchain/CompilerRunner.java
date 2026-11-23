@@ -56,7 +56,11 @@ public final class CompilerRunner {
              * `--stdlib` 会把原文件也收录进来 ⇒ 同一批声明进单元两次，报
              * `duplicate declaration of class 'Iterable' in namespace 'iterable'`
              * 把原文件从 `--stdlib` 结果里排除掉（快照路径与原文件路径不同，编译器无法自行识别） */
-            return run(project, snapshot, args, DEFAULT_TIMEOUT_MS, sourceFile);
+            /* 快照与**被它替代的原文件**都从 `--stdlib` 收录里排除：
+             * 两者内容相同，任何一个被 `--stdlib` 收录都会与显式输入重复
+             * （快照名 `.mortise-idea-*.mortise` 虽以点开头、当前扫描会跳过，
+             *  但环境差异下仍可能落入扫描范围，排除是双保险） */
+            return run(project, snapshot, args, DEFAULT_TIMEOUT_MS, sourceFile, snapshot);
         } finally {
             if (snapshot != null) {
                 try {
@@ -100,6 +104,18 @@ public final class CompilerRunner {
                                       @NotNull List<String> args,
                                       int timeoutMs,
                                       @Nullable Path excludeFromStdlib) throws Exception {
+        return run(project, inputFile, args, timeoutMs, excludeFromStdlib, null);
+    }
+
+    /**
+     * 同上，另加一个需要排除的文件（编辑器快照本身）
+     */
+    public static @NotNull Result run(@Nullable Project project,
+                                      @NotNull Path inputFile,
+                                      @NotNull List<String> args,
+                                      int timeoutMs,
+                                      @Nullable Path excludeFromStdlib,
+                                      @Nullable Path excludeExtra) throws Exception {
         Path compiler = Toolchain.compilerPath(project);
         if (compiler == null) {
             throw new MissingCompilerException("找不到 mortisec：设置 → 工具 → Mortise → 编译器路径");
@@ -116,9 +132,26 @@ public final class CompilerRunner {
                 command.add("--stdlib-exclude");
                 command.add(excludeFromStdlib.toString());
             }
+            if (excludeExtra != null) {
+                command.add("--stdlib-exclude");
+                command.add(excludeExtra.toString());
+            }
         }
         command.addAll(MortiseSettings.getInstance().extraArgs());
 
+        /* 诊断开关：`MORTISE_DEBUG_ARGS=1` 时把完整命令行追加到
+         * `~/.mortise-idea-args.log`，用于排查「编辑器里报了但手工复现不出来」的编译诊断
+         * （：duplicate declaration 反复出现而命令行未知）。默认关闭、零开销 */
+        if (System.getenv("MORTISE_DEBUG_ARGS") != null) {
+            try {
+                java.nio.file.Path log = Path.of(System.getProperty("user.home"), ".mortise-idea-args.log");
+                String line = java.time.LocalTime.now() + " " + String.join(" ", command) + System.lineSeparator();
+                Files.writeString(log, line,
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+                // 诊断日志写失败不影响编译
+            }
+        }
         GeneralCommandLine cmd = new GeneralCommandLine(command);
         cmd.setCharset(StandardCharsets.UTF_8);
         Path parent = inputFile.toAbsolutePath().getParent();
