@@ -4075,8 +4075,10 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          * 与 `sys::atomic*` 同级 —— 宿主原语，不改变语言语义
          * 入口必须是**无参顶层函数名**（语言没有函数指针值） */
         if (strcmp(qns, "sys") == 0 && nm->name &&
-            (strcmp(nm->name, "spawnThread") == 0 || strcmp(nm->name, "threadYield") == 0)) {
+            (strcmp(nm->name, "spawnThread") == 0 || strcmp(nm->name, "threadYield") == 0 ||
+             strcmp(nm->name, "joinThread") == 0)) {
             int is_spawn = strcmp(nm->name, "spawnThread") == 0;
+            int is_join = strcmp(nm->name, "joinThread") == 0;
             struct mc_node *a1 = c->args;
             if (is_spawn) {
                 if (!a1 || a1->next || a1->kind != MCN_IDENT) {
@@ -4093,13 +4095,22 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                     sema_err(s, a1->loc, "sys::spawnThread: '%s' is not a top-level function with a body", fname);
                     return mk_primary("s32");
                 }
+            } else if (is_join) {
+                if (!a1 || a1->next) {
+                    sema_err(s, fn->loc, "sys::joinThread expects exactly 1 argument (thread id)");
+                    return mk_primary("s32");
+                }
+                struct mc_type *at = check_expr(s, a1);
+                if (!at || !(at->tkind == MT_PRIMARY && at->name && is_integer_name(at->name)))
+                    sema_err(s, a1->loc, "sys::joinThread expects an integer thread id");
             } else if (a1) {
                 sema_err(s, fn->loc, "sys::threadYield expects no arguments");
             }
             struct mc_member *bt = (struct mc_member *)calloc(1, sizeof *bt);
             bt->base.kind = MCN_METHOD;
             bt->name = (char *)nm->name;
-            bt->symname = (char *)(is_spawn ? "__sys_spawn_thread" : "__sys_thread_yield");
+            bt->symname = (char *)(is_spawn ? "__sys_spawn_thread"
+                              : (is_join ? "__sys_join_thread" : "__sys_thread_yield"));
             c->resolved_decl = (struct mc_node *)bt;
             return mk_primary("s32");
         }

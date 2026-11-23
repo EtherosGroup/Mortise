@@ -4972,6 +4972,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    call __thread_spawn\n");
                     break;
                 }
+                if (bm->symname && strcmp(bm->symname, "__sys_join_thread") == 0) {
+                    struct mc_node *ta = c->args;
+                    if (ta) gen_expr(b, f, ta);
+                    braw(b, "    mov rdi, rax\n");
+                    braw(b, "    call __thread_join\n");
+                    break;
+                }
                 if (bm->symname && strcmp(bm->symname, "__sys_thread_yield") == 0) {
                     braw(b, "    call __thread_yield\n");
                     break;
@@ -7546,7 +7553,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    .globl __thread_next\n");
     braw(b, "__thread_next:\n    .zero 8\n");
     braw(b, "__thread_stacks:\n    .zero 262144\n");
-    braw(b, "__thread_states:\n    .zero 128\n");
+    braw(b, "__thread_states:\n    .zero 192\n");   /* 4 槽 × 48 字节；[32]=pid */
     braw(b, "    .globl __heap_lock\n");
     braw(b, "__heap_lock:\n    .zero 4\n");
 
@@ -7586,6 +7593,16 @@ static void emit_runtime(struct buf *b)
     braw(b, "    and rsp, -16\n");                /* SysV：调用前 16 字节对齐 */
     braw(b, "    mov rax, [rbx + 24]\n");         /* 入口地址 */
     braw(b, "    call rax\n");
+    /* 完成标志（join 用）：写 state[40] = 1 并 futex 唤醒等待者
+     * **不能用 wait4** —— CLONE_THREAD 创建的线程不是进程，`wait4` 对它返回 -ECHILD，
+     * join 会「立即返回」而子线程还在跑（实测输出顺序固定为 main 在前） */
+    braw(b, "    mov dword ptr [rbx + 40], 1\n");
+    braw(b, "    mov eax, 202\n");                /* __NR_futex */
+    braw(b, "    lea rdi, [rbx + 40]\n");
+    braw(b, "    mov esi, 1\n");                  /* FUTEX_WAKE */
+    braw(b, "    mov edx, 2147483647\n");         /* INT_MAX：唤醒所有等待者 */
+    braw(b, "    xor r10d, r10d\n");
+    braw(b, "    syscall\n");
     braw(b, "    xor edi, edi\n");                /* 线程结束：exit(0) */
     braw(b, "    mov eax, 60\n");
     braw(b, "    syscall\n");
@@ -7606,7 +7623,10 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov [rbp-16], rax\n");            /* slot */
     /* 状态块 = __thread_states + slot*32 */
     braw(b, "    mov rcx, rax\n");
-    braw(b, "    shl rcx, 5\n");
+    braw(b, "    shl rcx, 5\n");                  /* slot*32 */
+    braw(b, "    mov r8, rax\n");
+    braw(b, "    shl r8, 4\n");                   /* slot*16 */
+    braw(b, "    add rcx, r8\n");                 /* slot*48 */
     braw(b, "    lea rdx, [rip + __thread_states]\n");
     braw(b, "    add rdx, rcx\n");
     braw(b, "    mov [rbp-24], rdx\n");            /* state */
@@ -7642,12 +7662,63 @@ static void emit_runtime(struct buf *b)
     braw(b, "    lea rax, [rip + __thread_tramp]\n");
     braw(b, "    jmp rax\n");
     braw(b, ".Lts_parent:\n");
+    /* rax = 子线程的内核 pid ⇒ 存进状态块 [32]，供 `sys::joinThread(tid)` 用 wait4 等待 */
+    braw(b, "    mov rdx, [rbp-24]\n");
+    braw(b, "    mov [rdx + 32], rax\n");
     braw(b, "    mov rax, [rbp-16]\n");
     braw(b, "    add rax, 1\n");                   /* tid */
     braw(b, "    leave\n    ret\n");
     braw(b, ".Lts_full:\n");
     braw(b, ".Lts_fail:\n");
     braw(b, "    xor eax, eax\n");
+    braw(b, "    leave\n    ret\n");
+    /* `__thread_join(rdi = tid)`：等该线程结束
+     * tid 从 1 开始 ⇒ slot = tid - 1；pid 存在状态块 [32]
+     * 用 wait4(pid, &status, 0, NULL)（sysno 61），返回后把该槽的 pid 清零并回收槽位 */
+    braw(b, "    .global __thread_join\n");
+    braw(b, "__thread_join:\n");
+    braw(b, "    push rbp\n    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 32\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jz .Ltj_ret\n");                  /* tid 0（失败句柄）直接返回 */
+    braw(b, "    mov [rbp-8], rdi\n");             /* tid */
+    /* 上界检查：tid 必须在 [1, __thread_next] 之内；是无效句柄 ——
+     * 不检查会去等一个**从未 spawn 的槽**，其完成标志永远是 0 ⇒ futex 永久阻塞
+     * （实测 `test-gc` 整套卡死） */
+    braw(b, "    mov rax, [rip + __thread_next]\n");
+    braw(b, "    cmp rdi, rax\n");
+    braw(b, "    ja .Ltj_ret\n");                  /* tid > 已分配数 → 无效 */
+    braw(b, "    sub rdi, 1\n");                   /* slot */
+    braw(b, "    mov rcx, rdi\n");
+    braw(b, "    shl rcx, 5\n");
+    braw(b, "    mov r8, rdi\n");
+    braw(b, "    shl r8, 4\n");
+    braw(b, "    add rcx, r8\n");                  /* slot*48 */
+    braw(b, "    lea rdx, [rip + __thread_states]\n");
+    braw(b, "    add rdx, rcx\n");
+    braw(b, "    mov [rbp-16], rdx\n");            /* state */
+    /* futex 等待：state[40] 从 0 等到 1
+     * FUTEX_WAIT(addr, expected=0) 在 *addr == 0 时睡眠，被唤醒或值变化后返回；
+     * 子线程结束时写 1 并 FUTEX_WAKE */
+    braw(b, ".Ltj_wait:\n");
+    braw(b, "    mov eax, dword ptr [rdx + 40]\n");
+    braw(b, "    test eax, eax\n");
+    braw(b, "    jnz .Ltj_reap\n");                /* 已完成 */
+    braw(b, "    mov [rbp-24], rdx\n");            /* 保存 state（syscall 破坏 rdx/rdi/rsi） */
+    braw(b, "    lea rdi, [rdx + 40]\n");
+    braw(b, "    xor esi, esi\n");                 /* FUTEX_WAIT */
+    braw(b, "    xor edx, edx\n");                 /* expected = 0 */
+    braw(b, "    xor r10d, r10d\n");
+    braw(b, "    mov eax, 202\n");                 /* __NR_futex */
+    braw(b, "    syscall\n");
+    braw(b, "    mov rdx, [rbp-24]\n");            /* 恢复 state，重查标志 */
+    braw(b, "    jmp .Ltj_wait\n");
+    braw(b, ".Ltj_reap:\n");
+    /* 回收：pid 清零（槽位仍留在 next 之上，见 docs 说明：静态池不重用） */
+    braw(b, "    mov rdx, [rbp-16]\n");
+    braw(b, "    mov qword ptr [rdx + 32], 0\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, ".Ltj_ret:\n");
     braw(b, "    leave\n    ret\n");
     braw(b, "    .global __thread_yield\n");
     braw(b, "__thread_yield:\n");

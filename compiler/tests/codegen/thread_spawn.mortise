@@ -5,7 +5,7 @@
  *   - 子线程从**独立 trampoline** 起跑（只用 `clone` 保留的 rbx 拿自己的状态块）；
  *   - 子线程有自己的帧链状态块（帧链每线程，见）
  *
- * 本夹具只断言**确定性**的部分（tid 分配、池上界、yield 不崩）；
+ * 本夹具只断言**确定性**的部分（tid 分配、池上界、yield/join 不崩）；
  * 真正的并行执行时序不确定，不做时序断言
  */
 package app;
@@ -36,6 +36,23 @@ s32 main() {
 
     /* yield 不崩、返回 0 */
     if (sys::threadYield() != 0) return 6;
+
+    /* join：等待已创建的两个线程
+     * - 正常 join 返回 0；
+     * - 重复 join 同一 tid 安全（pid 已清零）；
+     * - 无效 tid（0 / 超界）安全返回 0 */
+    if (sys::joinThread(a) != 0) return 7;
+    if (sys::joinThread(a) != 0) return 8;      /* 重复 join */
+    if (sys::joinThread(b) != 0) return 9;
+    if (sys::joinThread(0) != 0) return 10;     /* 失败句柄 */
+    if (sys::joinThread(99) != 0) return 11;    /* 超界 */
+    if (sys::joinThread(c) != 0) return 12;
+    if (sys::joinThread(d) != 0) return 13;
+
+    /* 未 spawn 过的 tid（3 号槽之前都空着）必须立即返回，**不能**阻塞 ——
+     * 早期版本缺上界检查，会去等一个永不为 1 的完成标志 ⇒ futex 永久阻塞
+     * （实测整套 test-gc 卡死） */
+    if (sys::joinThread(1) != 0) return 14;
 
     /* 主线程继续跑（与子线程并发），不崩即可 */
     s32 i = 0;
