@@ -31,6 +31,8 @@ public final class MortiseSettings implements PersistentStateComponent<MortiseSe
         public boolean compilerDiagnostics = true;
         public boolean warnings = false;
         public boolean keywordInlayHints = false;
+        /** 声明签名**右侧**显示「N 处引用」（行内提示；从代码镜头上方挪过来，默认开） */
+        public boolean referenceCountInlayHints = true;
         public boolean parameterInlayHints = false;
         public int formatLineWidth = 0;
         public boolean alignCaseValues = false;
@@ -135,6 +137,14 @@ public final class MortiseSettings implements PersistentStateComponent<MortiseSe
 
     public void setKeywordInlayHints(boolean value) {
         state.keywordInlayHints = value;
+    }
+
+    public boolean isReferenceCountInlayHints() {
+        return state.referenceCountInlayHints;
+    }
+
+    public void setReferenceCountInlayHints(boolean value) {
+        state.referenceCountInlayHints = value;
     }
 
     public boolean isParameterInlayHints() {

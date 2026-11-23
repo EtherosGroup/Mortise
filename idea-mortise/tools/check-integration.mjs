@@ -910,7 +910,7 @@ const ACTION_FILES = [
 ];
 const PERSISTED_FIELDS = ["compilerPath", "stdlibPath", "nodePath", "extraArgs", "lspEnabled",
     "compilerDiagnostics", "warnings", "keywordInlayHints", "parameterInlayHints",
-    "formatLineWidth", "alignCaseValues"];
+    "referenceCountInlayHints", "formatLineWidth", "alignCaseValues"];
 
 // 去掉行注释与块注释：注释里提到废弃类名不算引用
 function stripComments(source) {

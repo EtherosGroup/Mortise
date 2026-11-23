@@ -1,11 +1,15 @@
 /*
- * mortise.lang.list —— 固定容量动态数组（实现扩展；规范未定义该库）
+ * mortise.lang.util.list —— 固定容量动态数组（实现扩展；规范未定义该库）
+ *
+ * 位置：`lang/util/`（标准库子目录；`--stdlib` 自起递归收录）
+ * 本库**尚未**实现 `Collection<E>` —— 两者 `removeAt` 的返回契约不同
+ * （本库返回移出的元素，`Collection` 要求返回 `bool`），等设计定稿后再接
  *
  * `IntList`：容量在构造时给定（`new s32[cap]`，堆数组，随对象析构自动释放）
  * 超出容量时 `push` 返回 false（不自动扩容；避免隐式分配与所有权转移）
  */
 
-package mortise.lang;
+package mortise.lang.util;
 
 library namespace list;
 

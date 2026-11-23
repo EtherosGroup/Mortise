@@ -12,7 +12,7 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 | 悬停 | 42 个关键字 + 2 个上下文关键字（`finally`、`in`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
 | 补全 | 同上三类，带与悬停相同的说明；`import <路径>` 语境下补全**命名空间路径**（标准库 27 个 `mortise.lang.*` + 工作区 `package.namespace`，按前缀过滤、5 秒缓存） |
 | 代码片段 | 27 条当前语法片段：类、泛型、复制类型、接口、抽象类、枚举、注解、控制流、转换、构造函数 / 析构函数、导入等，输入前缀后从补全列表展开 |
-| 行内提示 | 可选：关键字后就地显示中文名；调用点实参前显示**形参名**（`mortise.inlayHints.parameterNames`，默认关；签名来自 `--symbols-json`） |
+| 行内提示 | 可选：关键字后就地显示中文名；调用点实参前显示**形参名**（`mortise.inlayHints.parameterNames`，默认关；签名来自 `--symbols-json`）；声明签名**右侧**显示「N 处引用」（`mortise.inlayHints.referenceCounts`，默认开 —— 取代原先占一行的代码镜头） |
 
 ## 支持的文件
 
@@ -91,6 +91,8 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 - `libdirs` / `syslibdirs`：追加 `--libdir` / `--syslibdir`（import 解析、元数据加载走编译器；系统库目录里的 `.o`/`.lib` 可直接被 import）；
 - `inlayHints.keywordNames`：关键字后的中文名行内提示（默认关）；
 - `inlayHints.parameterNames`：调用点实参前的形参名行内提示（默认关；文档需能被编译器解析出符号）；
+- `inlayHints.referenceCounts`：声明签名**右侧**显示「N 处引用」（默认开）。开启时不再发代码镜头，
+  避免同一信息在行上方与行尾各出现一次；关掉即回退到代码镜头；
 - `formatting.lineWidth`：>0 时格式化把超过该宽度的**实参列表**按顶层逗号折行、**长二元表达式**在运算符前折行（续行缩进 +1）、**控制条件**（`if`/`while`/`switch`/`catch`/`foreach` 括号内）在顶层二元运算符前折行、**`for` 子句**在顶层 `;` 后折行（续行按「是否以运算符开头」缩进 +1/+2 级）；默认 0 = 不折行；含行注释的行不拆；
 - `formatting.alignCaseValues`：`true` 时格式化把同一 `switch` 内 `case` 标签的值右对齐成列（`case   1:` / `case  10:`，列宽按该 switch 内最长的值），`default:` 不参与；默认 `false`（保持原样）。
 
@@ -317,6 +319,7 @@ node tools/check-mcp-docs.mjs   # 工具清单 ↔ 本文工具表一致性（�
 | `mortise.stdlib.path` | `""` | 标准库目录（`stdlib/mortise/lang`）。留空时依次查找：`$MORTISE_STDLIB` → 每个工作区根下的 `stdlib/mortise/lang` → `mortisec` 上两级（仓库布局）→ **从 `mortisec` 目录逐级向上**（覆盖 `/opt/x/bin`、`x/build` 这类布局）→ **PATH 中其它 `mortisec` 旁** → 扩展目录上两级 → 扩展目录内；找不到会写进输出通道提示；**修改后会自动重启语言服务器**（不必重载窗口） |
 | `mortise.inlayHints.keywordNames` | `false` | 在每个关键字后就地显示中文名（行内提示） |
 | `mortise.inlayHints.parameterNames` | `false` | 在调用点每个实参前显示形参名（行内提示；需要能找到编译器） |
+| `mortise.inlayHints.referenceCounts` | `true` | 在声明（类/接口/枚举/函数/方法）签名的**右侧**显示「N 处引用」（行内提示）。开启时不再发代码镜头，避免同一信息在行上方与行尾各出现一次；关掉即回退到代码镜头 |
 | `mortise.formatting.lineWidth` | `0` | 格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式/控制条件在顶层运算符前折行、`for` 子句在 `;` 后折行；0 = 不折行（LSP `formatting.lineWidth` 同义） |
 | `mortise.formatting.alignCaseValues` | `false` | 格式化时把同一 `switch` 内 `case` 标签的值右对齐成列（如 `case   1:` / `case  10:`；LSP `formatting.alignCaseValues` 同义） |
 | `mortise.lsp.enabled` | `false` | **实验性**：启用内置 LSP 客户端（`src/lspclient.js` + `src/lspwiring.js`），诊断/悬停/补全/跳转/引用/重命名/格式化/代码操作/代码镜头/行内提示/类型层级/调用层级/语义高亮改由 `src/lsp/server.js` 提供；**切换后需重载窗口**（会弹提示 + 「立即重载」按钮） |

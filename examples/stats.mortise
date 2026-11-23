@@ -3,14 +3,14 @@
  *
  * 用法：stats <文件>
  * 输入格式：任意空白分隔的十进制整数（可跨行）
- * 依赖：mortise.lang.fs（读文件）+ mortise.lang.list（攒结果）+ mortise.lang.sort（排序取中位数）
+ * 依赖：mortise.lang.fs（读文件）+ mortise.lang.util.list（攒结果）+ mortise.lang.sort（排序取中位数）
  *       + mortise.lang.os（argv）+ mortise.lang.io（输出）
  * 编译：./build/mortisec --elf --stdlib ../stdlib/mortise/lang ../examples/stats.mortise -o stats.elf
  */
 package example;
 
 import mortise.lang.fs::*;
-import mortise.lang.list::*;
+import mortise.lang.util.list::*;
 import mortise.lang.sort::*;
 import mortise.lang.os::*;
 import mortise.lang.io::*;

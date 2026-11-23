@@ -1,5 +1,5 @@
 ../stdlib/mortise/lang/deque.mortise
-../stdlib/mortise/lang/list.mortise
+../stdlib/mortise/lang/util/list.mortise
 ../stdlib/mortise/lang/map.mortise
 ../stdlib/mortise/lang/queue.mortise
 ../stdlib/mortise/lang/set.mortise

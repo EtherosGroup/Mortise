@@ -1,7 +1,7 @@
-/* mortise.lang.list：IntList 固定容量动态数组（两条代码路径） */
+/* mortise.lang.util.list：IntList 固定容量动态数组（两条代码路径） */
 package demo.list;
 
-import mortise.lang.list::*;
+import mortise.lang.util.list::*;
 
 s32 main() {
     IntList l = new IntList(3);

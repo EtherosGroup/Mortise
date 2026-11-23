@@ -34,6 +34,7 @@ public final class MortiseLspSettings {
         Map<String, Object> inlayHints = new LinkedHashMap<>();
         inlayHints.put("keywordNames", settings.isKeywordInlayHints());
         inlayHints.put("parameterNames", settings.isParameterInlayHints());
+        inlayHints.put("referenceCounts", settings.isReferenceCountInlayHints());
         config.put("inlayHints", inlayHints);
         Map<String, Object> formatting = new LinkedHashMap<>();
         formatting.put("lineWidth", settings.formatLineWidth());

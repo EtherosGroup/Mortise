@@ -3,7 +3,7 @@
 package demo.ownptr;
 
 import mortise.lang.deque::*;
-import mortise.lang.list::*;
+import mortise.lang.util.list::*;
 import mortise.lang.map::*;
 import mortise.lang.queue::*;
 import mortise.lang.set::*;

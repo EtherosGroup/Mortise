@@ -41,6 +41,7 @@ const SETTINGS = [
     "mortise.stdlib.path",
     "mortise.inlayHints.keywordNames",
     "mortise.inlayHints.parameterNames",
+    "mortise.inlayHints.referenceCounts",
     "mortise.formatting.lineWidth",
     "mortise.formatting.alignCaseValues",
     "mortise.lsp.enabled",
@@ -906,6 +907,7 @@ function activate(context) {
                         inlayHints: {
                             keywordNames: cfg.get("inlayHints.keywordNames", false),
                             parameterNames: cfg.get("inlayHints.parameterNames", false),
+                            referenceCounts: cfg.get("inlayHints.referenceCounts", true),
                         },
                     },
                 });

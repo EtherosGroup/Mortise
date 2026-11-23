@@ -2491,6 +2491,24 @@ static struct mc_type *field_type_of(const struct cg_field *fd)
     return mk_primary_of(fd->type_name);
 }
 
+/* 变参转发：尾部恰有 1 个实参、且它的静态类型就是 `T[]`（与变参元素类型一致）
+ *
+ *     void logAll(s32... xs) { }
+ *     s32  sum(s32... xs) { return forward(xs); }   // 把收到的 xs 再传出去
+ *
+ * 此时**不能二次打包**（会把数组指针当成一个元素存进去 → 读到垃圾），而是直接把这个数组
+ * 当作已打包结果传给被调方；所有权仍在调用方（借用视图），调用后**不释放** */
+static int varargs_forwarding_arg(struct cg_func *f, struct mc_node **args, int nargs, int first,
+                                  const struct mc_type *elem)
+{
+    if (!elem || nargs - first != 1) return 0;
+    const struct mc_type *at = expr_type(f, args[first]);
+    if (!at || at->tkind != MT_ARRAY || !at->elem) return 0;
+    return type_size(at->elem) == type_size(elem) && at->elem->tkind == elem->tkind &&
+           ((at->elem->tkind != MT_PRIMARY) ||
+            (at->elem->name && elem->name && strcmp(at->elem->name, elem->name) == 0));
+}
+
 /* 变参打包（规范 6.4）：把 args[first..nargs-1] 求值进一个**运行时堆数组**，
  * 返回 [base_slot, blk_slot]（base = 数组指针、blk = 块首）。拥有类元素按值移交（源被置 0），
  * 数组作为借用视图传给被调方，由调用方在调用返回后释放（见 emit_varargs_free） */
@@ -4393,7 +4411,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         v->is_owned_cls = 1;
                     } else if (v && a->r->kind == MCN_NEW) {
                         struct mc_type *nt = (struct mc_type *)((struct mc_new *)a->r)->type;
-                        if (nt && nt->tkind == MT_ARRAY && nt->size) {
+                        /* `new T[]{…}` 数组字面量：长度由元素个数推出、**总是堆数组**，
+                         * 但没有 `size` ⇒ 下面按 `size` 分流的逻辑整段不命中 → `is_arr_owned` 未置位
+                         * ⇒ 局部变量退出作用域时**不释放**该块（`--check-leaks` 实测泄漏 1 块，修） */
+                        if (nt && nt->tkind == MT_ARRAY && ((struct mc_new *)a->r)->lit) {
+                            v->is_arr_owned = 1;
+                            v->arr_stack_owned = 0;
+                        }
+                        else if (nt && nt->tkind == MT_ARRAY && nt->size) {
                             if (nt->size->kind == MCN_INT_LIT) {
                                 /* new T[字面量]：定长栈数组（元素为拥有类时才需逐元素释放，不释放数组本身） */
                                 if (((struct mc_int_lit *)nt->size)->value > 0 && type_element_needs_release(nt)) {
@@ -5126,10 +5151,19 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     }
                 }
             }
-            /* 变参打包：在固定实参求值之前生成（尾部实参当场求值进堆数组） */
+            /* 变参打包：在固定实参求值之前生成（尾部实参当场求值进堆数组）
+             * **转发形态**（尾部唯一实参已经是 `T[]`）不再二次打包：直接把该数组当作已打包结果，
+             * 且 `vframe` 保持 -1 ⇒ 调用后不释放（所有权在调用方，是借用视图） */
             int vbs = -1, vks = -1, vframe = -1;
-            if (vix >= 0)
-                emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks, &vframe);
+            if (vix >= 0) {
+                if (varargs_forwarding_arg(f, args, nargs, vix, velem)) {
+                    vbs = alloc_anon(f, 8);
+                    gen_expr(b, f, args[vix]);
+                    bfmt(b, "    mov [rbp%+d], rax\n", vbs);
+                } else {
+                    emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks, &vframe);
+                }
+            }
             /* 实参先求值到**各自的临时槽**（SysV 分配需要按实参顺序决定寄存器/栈；
              * 旧的「全部压栈再弹栈」无法表达「第 k 个在栈、第 k+1 个在寄存器」，
              * 且会让溢出实参被接收者的 pop 抢走 —— 复核 S1） */
@@ -5280,7 +5314,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             /* 释放变参打包出来的数组（元素 + 整块；调用后没人用）；随后把临时量标记为已释放，
              * 作用域退出/异常清理帧不再重复处理（复核 4a/4b） */
-            if (vix >= 0 && vbs != -1) {
+            if (vix >= 0 && vbs != -1 && vframe >= 0) {   /* 仅真打包过的需释放；转发不释放 */
                 emit_varargs_free(b, f, vbs, velem);
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", vbs);
                 if (vframe >= 0) {   /* 打包块已释放：保存结果、弹出清理帧、恢复结果 */
@@ -6473,7 +6507,14 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
              * 定长数组 / 字符串字面量 / `new T[]` 空数组 均不拥有，不释放 */
             if (v->init && v->init->kind == MCN_NEW) {
                 struct mc_type *nt = (struct mc_type *)((struct mc_new *)v->init)->type;
-                if (nt && nt->tkind == MT_ARRAY && nt->size) {
+                /* `new T[]{…}` 数组字面量：**堆数组**（长度由元素个数推出），
+                 * 但没有 `size` ⇒ 下面按 `size` 分流的逻辑不命中 → `is_arr_owned` 未置位
+                 * → 局部变量退出作用域不释放该块（`--check-leaks` 实测泄漏 1 块，修） */
+                if (nt && nt->tkind == MT_ARRAY && ((struct mc_new *)v->init)->lit) {
+                    cv->count = -1;          /* 长度从 [base-8] 读（与运行时长度数组一致） */
+                    cv->is_arr_owned = 1;
+                }
+                else if (nt && nt->tkind == MT_ARRAY && nt->size) {
                     if (nt->size->kind == MCN_INT_LIT) {
                         cv->count = (int)((struct mc_int_lit *)nt->size)->value;
                         /* 定长数组（栈内联）且元素为拥有类 → 退出作用域逐元素释放元素，数组本身不 __free */

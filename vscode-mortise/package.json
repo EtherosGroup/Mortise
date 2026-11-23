@@ -142,6 +142,11 @@
           "default": false,
           "description": "在调用点每个实参前显示形参名（行内提示；需要编译器 --symbols-json）"
         },
+        "mortise.inlayHints.referenceCounts": {
+          "type": "boolean",
+          "default": true,
+          "description": "在声明（类/接口/枚举/函数/方法）签名的**右侧**显示「N 处引用」（行内提示，不占单独一行）；关掉即只剩代码镜头的默认行为"
+        },
         "mortise.formatting.lineWidth": {
           "type": "number",
           "default": 0,

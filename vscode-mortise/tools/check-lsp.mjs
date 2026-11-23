@@ -338,9 +338,9 @@ try {
     const orgUri = uriFor(orgPath);
     const orgText = [
         "package app;",
-        "import mortise.lang.list::*;",
+        "import mortise.lang.util.list::*;",
         "import mortise.lang.fs::*;",
-        "import mortise.lang.list::*;",
+        "import mortise.lang.util.list::*;",
         "",
         "class K { }",
         "",
@@ -357,7 +357,7 @@ try {
     const orgAction = (orgActions ?? []).find((a) => a.kind === "source.organizeImports");
     if (!orgAction) fail("codeAction 未提供整理 import 动作");
     const orgEdit = orgAction?.edit?.changes?.[orgUri]?.[0];
-    const orgWantText = "import mortise.lang.fs::*;\nimport mortise.lang.list::*;\n";
+    const orgWantText = "import mortise.lang.fs::*;\nimport mortise.lang.util.list::*;\n";
     if (!orgEdit || orgEdit.newText !== orgWantText || orgEdit.range?.start?.line !== 1 || orgEdit.range?.end?.line !== 4) {
         fail(`整理 import 编辑不符（got ${JSON.stringify(orgEdit)?.slice(0, 220)}）`);
     }
@@ -457,13 +457,15 @@ try {
         textDocument: { uri: symUri },
         range: { start: { line: 0, character: 0 }, end: { line: preciseTextEndLine(symText), character: 0 } },
     };
-    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { keywordNames: false } } } });
+    client.notify("workspace/didChangeConfiguration", {
+        settings: { mortise: { inlayHints: { keywordNames: false, parameterNames: false, referenceCounts: false } } },
+    });
     await new Promise((resolve) => setTimeout(resolve, 150));
     const hintsOff = await client.request("textDocument/inlayHint", hintReq);
     if (!Array.isArray(hintsOff) || hintsOff.length !== 0) {
         fail(`didChangeConfiguration 关闭 inlayHints 未生效（got ${hintsOff?.length}）`);
     }
-    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { keywordNames: true, parameterNames: true } } } });
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { keywordNames: true, parameterNames: true, referenceCounts: true } } } });
     await new Promise((resolve) => setTimeout(resolve, 150));
     const hintsOn = await client.request("textDocument/inlayHint", hintReq);
     if (!Array.isArray(hintsOn) || !hintsOn.length) fail("didChangeConfiguration 重新开启 inlayHints 未生效");
@@ -2244,10 +2246,33 @@ try {
     }
     notes.push(`call hierarchy OK（incoming ${incoming.length}，outgoing ${outgoing.length}）`);
 
-    /* codeLens：库函数 twice 的引用计数（工作区范围，resolve 时统计） */
+    /* 引用计数：默认以**行内提示**显示在签名右侧（用户要求从码镜头上方挪到右边）；
+     * 关闭 `inlayHints.referenceCounts` 后才回退到旧的代码镜头行为。两态都验 */
     const libText = readFileSync(join(work, "lib", "mathlib.mortise"), "utf8");
     client.notify("textDocument/didOpen", {
         textDocument: { uri: libUri, languageId: "mortise", version: 1, text: libText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const refHintReq = {
+        textDocument: { uri: libUri },
+        range: { start: { line: 0, character: 0 }, end: { line: 400, character: 0 } },
+    };
+    const refHints = await client.request("textDocument/inlayHint", refHintReq);
+    const refHint = (refHints ?? []).find((h) => String(h.label ?? "").includes("处引用"));
+    if (!refHint) fail(`引用计数未以行内提示出现在签名右侧（got ${JSON.stringify(refHints)?.slice(0, 200)}）`);
+    else {
+        const hm = /(\d+) 处引用/.exec(String(refHint.label ?? ""));
+        if (!hm || Number(hm[1]) < 2) fail(`行内提示的 twice 引用计数不符（label=${refHint.label}）`);
+        else notes.push(`引用计数行内提示 OK（twice ${hm[1]} 处引用，位于签名右侧）`);
+    }
+    /* 默认不再发代码镜头（同一信息不重复出现在行上方） */
+    const lensesDefault = await client.request("textDocument/codeLens", { textDocument: { uri: libUri } });
+    if (Array.isArray(lensesDefault) && lensesDefault.length) {
+        fail(`referenceCounts 默认开启时不应再发 codeLens（got ${lensesDefault.length}）`);
+    }
+    /* 关闭 referenceCounts → 回退到代码镜头 */
+    client.notify("workspace/didChangeConfiguration", {
+        settings: { mortise: { inlayHints: { referenceCounts: false } } },
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
     const lenses = await client.request("textDocument/codeLens", { textDocument: { uri: libUri } });
@@ -2263,7 +2288,9 @@ try {
     }
     const lensLocations = resolvedLens.command?.arguments?.[2];
     if (!Array.isArray(lensLocations) || !lensLocations.length) fail("codeLens 命令未附引用位置列表");
-    notes.push(`codeLens OK（twice ${lensMatch[1]} 处引用，命令带 ${lensLocations.length} 个位置）`);
+    notes.push(`codeLens OK（关闭 referenceCounts 后回退：twice ${lensMatch[1]} 处引用，命令带 ${lensLocations.length} 个位置）`);
+    client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { referenceCounts: true } } } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
     /* workspace/symbol：工作区符号搜索 */
     const wsSyms = await client.request("workspace/symbol", { query: "twice" });
     if (!Array.isArray(wsSyms) || !wsSyms.length) fail("workspace/symbol 未返回结果");

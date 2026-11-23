@@ -61,6 +61,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
     private JBCheckBox warningsBox;
     private JBCheckBox keywordInlayBox;
     private JBCheckBox parameterInlayBox;
+    private JBCheckBox referenceCountBox;
     private JBCheckBox alignCaseBox;
     private JBIntSpinner lineWidthSpinner;
     private JPanel panel;
@@ -100,6 +101,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
                 || warningsBox.isSelected() != settings.isWarnings()
                 || keywordInlayBox.isSelected() != settings.isKeywordInlayHints()
                 || parameterInlayBox.isSelected() != settings.isParameterInlayHints()
+                || referenceCountBox.isSelected() != settings.isReferenceCountInlayHints()
                 || alignCaseBox.isSelected() != settings.isAlignCaseValues()
                 || lineWidthSpinner.getNumber() != settings.formatLineWidth();
     }
@@ -118,6 +120,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         settings.setWarnings(warningsBox.isSelected());
         settings.setKeywordInlayHints(keywordInlayBox.isSelected());
         settings.setParameterInlayHints(parameterInlayBox.isSelected());
+        settings.setReferenceCountInlayHints(referenceCountBox.isSelected());
         settings.setAlignCaseValues(alignCaseBox.isSelected());
         settings.setFormatLineWidth(lineWidthSpinner.getNumber());
 
@@ -185,6 +188,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         warningsBox = new JBCheckBox("显示 warning");
         keywordInlayBox = new JBCheckBox("关键字行内提示");
         parameterInlayBox = new JBCheckBox("形参名行内提示");
+        referenceCountBox = new JBCheckBox("引用计数显示在签名右侧");
         alignCaseBox = new JBCheckBox("case 值对齐");
         lineWidthSpinner = new JBIntSpinner(0, 0, LINE_WIDTH_MAX);
 
@@ -199,6 +203,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
                 .addComponent(warningsBox)
                 .addComponent(keywordInlayBox)
                 .addComponent(parameterInlayBox)
+                .addComponent(referenceCountBox)
                 .addComponent(alignCaseBox)
                 .addLabeledComponent("格式化折行宽度（0 = 默认）", lineWidthSpinner)
                 .addComponent(new JBLabel("编译器路径留空时依次查找 MORTISE_COMPILER、PATH、工作区 compiler/build"))
@@ -223,6 +228,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         warningsBox.setSelected(settings.isWarnings());
         keywordInlayBox.setSelected(settings.isKeywordInlayHints());
         parameterInlayBox.setSelected(settings.isParameterInlayHints());
+        referenceCountBox.setSelected(settings.isReferenceCountInlayHints());
         alignCaseBox.setSelected(settings.isAlignCaseValues());
         lineWidthSpinner.setNumber(settings.formatLineWidth());
     }

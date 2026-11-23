@@ -1,7 +1,7 @@
-/* mortise.lang.list：Int64List / FloatList（两条代码路径） */
+/* mortise.lang.util.list：Int64List / FloatList（两条代码路径） */
 package demo.list2;
 
-import mortise.lang.list::*;
+import mortise.lang.util.list::*;
 
 s32 main() {
     Int64List a = new Int64List(3);

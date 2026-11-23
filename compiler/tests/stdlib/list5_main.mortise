@@ -1,7 +1,7 @@
-/* mortise.lang.list 补充：三种标量 List 的 insertAt / removeAt / reverse / lastIndexOf */
+/* mortise.lang.util.list 补充：三种标量 List 的 insertAt / removeAt / reverse / lastIndexOf */
 package demo.list5;
 
-import mortise.lang.list::*;
+import mortise.lang.util.list::*;
 
 s32 main() {
     IntList a = new IntList(8);

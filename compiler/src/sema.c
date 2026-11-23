@@ -3669,20 +3669,45 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
         if (is_owning_type(s, pt))
             move_place(s, a);
     }
-    /* 变参尾部实参：逐个按元素类型检查（打包成 `T[]`）；拥有类元素所有权移交数组 */
+    /* 变参尾部实参：逐个按元素类型检查（打包成 `T[]`）；拥有类元素所有权移交数组
+     *
+     * **转发的特例**：尾部恰有 1 个实参、其类型是 `T[]` 且与变参元素类型 `T` 相同时，
+     * 视为「把已有的 `T[]` 整体转发给变参」—— 常见写法
+     *
+     *     void logAll(s32... xs) { }
+     *     s32  sum(s32... xs)  { return forward(xs); }   // 把 xs 再传出去
+     *
+     * 语义等价于 `f(xs[0], xs[1], …)`（codegen 直接把这个数组当作已打包结果，不再二次打包）
+     * 只允许**元素类型完全相同**；`s32[]` 传给 `s64...` 这类仍需显式逐元素转换 */
     if (vparam) {
         struct mc_type *et = vparam->type;
         if (gparams && gargs) et = subst_type(et, gparams, gargs);
         struct mc_node *ta = args;
         for (int i = 0; i < np - 1 && ta; i++) ta = ta->next;
-        for (; ta; ta = ta->next) {
+        int tail = 0;
+        for (struct mc_node *q = ta; q; q = q->next) tail++;
+        /* 转发形态：唯一尾部实参且静态类型就是 `T[]` */
+        int forwarding = 0;
+        if (tail == 1 && ta && et) {
             struct mc_type *at = check_expr(s, ta);
-            if (at && et && !type_compatible(s, et, at))
+            if (at && at->tkind == MT_ARRAY && at->elem && type_eq(at->elem, et)) forwarding = 1;
+            else if (at && et && !type_compatible(s, et, at))
                 sema_err(s, ta->loc, "varargs element type mismatch: expected '%s', got '%s'",
                          type_str(et), type_str(at));
             else if (at && et)
                 check_const_fits(s, et, ta, "varargs element");
-            if (et && is_owning_type(s, et)) move_place(s, ta);
+            /* 转发的源数组是**借用视图**：所有权留在调用方，不 move */
+            if (!forwarding && et && is_owning_type(s, et)) move_place(s, ta);
+        } else {
+            for (; ta; ta = ta->next) {
+                struct mc_type *at = check_expr(s, ta);
+                if (at && et && !type_compatible(s, et, at))
+                    sema_err(s, ta->loc, "varargs element type mismatch: expected '%s', got '%s'",
+                             type_str(et), type_str(at));
+                else if (at && et)
+                    check_const_fits(s, et, ta, "varargs element");
+                if (et && is_owning_type(s, et)) move_place(s, ta);
+            }
         }
     }
     /* 调用结束：恢复引用实参的临时借用。**逆序**恢复：同一目标可有多个借用，

@@ -91,6 +91,9 @@ let workspaceFolders = [];
 let initOptions = {};
 let inlayKeywordNames = false;   /* initializationOptions.inlayHints.keywordNames */
 let inlayParamNames = false;     /* initializationOptions.inlayHints.parameterNames */
+let inlayReferenceCounts = true;  /* initializationOptions.inlayHints.referenceCounts：
+                                   * 声明签名**右侧**显示「N 处引用」（：原来是代码镜头、
+                                   * 单独占一行在签名上方，用户要求挪到右边） */
 let baseArgs = [];               /* initializationOptions.args 的原始值（配置变更时重建） */
 let initLibdirs = [];
 let initSyslibdirs = [];
@@ -1013,21 +1016,95 @@ function buildWorkspaceLibs() {
              * 同一批声明以「源码 + 库元数据」两种身份进入单元 ⇒
              * `duplicate declaration of class 'Iterable' in namespace 'iterable'` */
             const bySource = new Map();
-            /* **不把已编好的库作为 `--lib` 传给后面的库**：`--obj` 会把命令行上的每个 `--lib`
-             * 记进产物元数据的 `dep` 行（"直接依赖"），于是链式累积会让后面的库**声称依赖**
-             * 前面每一个库。而 dep 行会被消费方**传递加载** ⇒ 编译 A 的源码时会顺带把 A 自己
-             * 也加载一次（A 被更早的库列为 dep）→ `duplicate declaration of A`
-             * （实测：`iterable.o` 的 dep 里含 `mortise.lang.util.collection`，
-             * 编译 `collection.mortise` 时它被传递加载 → duplicate）
-             * 各库源码都自带 import，不依赖 `--lib` 也能编；编译**应用**时才需要这些对象 */
-            for (const file of uniqueSources) {
+            /* **编译库对象时必须用 `--lib` 提供它的依赖**；编译器会把依赖库的**源码**并进本单元
+             * ⇒ 两个 `.lib` 各自**定义**同一批符号 ⇒ 一起作为 `--lib` 使用时
+             * `duplicate external symbol ... (loaded twice under different paths, or exported by two libraries)`
+             * （实测：`collection.mortise` import 了 `iterable`，于是 `collection.o` 里也
+             * 定义了 `Iterable`，与 `iterable.o` 撞）
+             *
+             * 但也不能**链式**传前面所有库：`--obj` 会把命令行上的每个 `--lib` 记进产物 `dep` 行，
+             * 而 `dep` 会被消费方**传递加载** ⇒ 编译 A 源码时 A 自己又被加载一次（坑）
+             * 折中：**按 import 关系**只传该文件真正需要的依赖（拓扑序逐个解析） */
+            const builtByPath = new Map();          /* 库规范路径 → 已编好的对象路径 */
+            const pathOfSource = new Map();         /* 源文件 → 库规范路径 */
+            const depCache = new Map();             /* 源文件 → 它 import 的库规范路径集合 */
+            const libPathOf = (file) => {
+                if (pathOfSource.has(file)) return pathOfSource.get(file);
+                let out = null;
+                try {
+                    const text = readFileSync(file, "utf8");
+                    const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(text);
+                    const ns = /^\s*library\s+namespace\s+([A-Za-z0-9_]+)\s*;/m.exec(text);
+                    if (pkg && ns) out = `${pkg[1]}.${ns[1]}`;
+                } catch {
+                    /* 读不到就当没有路径 */
+                }
+                pathOfSource.set(file, out);
+                return out;
+            };
+            const depsOf = (file) => {
+                if (depCache.has(file)) return depCache.get(file);
+                const own = libPathOf(file);
+                const deps = new Set();
+                try {
+                    const text = readFileSync(file, "utf8");
+                    for (const m of text.matchAll(/^[ \t]*import\s+([A-Za-z0-9_$.]+)/gm)) {
+                        const full = m[1].split("::")[0].replace(/\.\*\*?$/, "");
+                        if (!full || full === own) continue;
+                        deps.add(full);
+                    }
+                } catch {
+                    /* 忽略 */
+                }
+                depCache.set(file, deps);
+                return deps;
+            };
+            /* 拓扑序：先编没有（未编）依赖的库；依赖成环时按原序兜底（编译器会报具体错误） */
+            const pending = [...uniqueSources];
+            let guard = 0;
+            while (pending.length && guard++ < uniqueSources.length + 8) {
+                let progressed = false;
+                for (let pi = 0; pi < pending.length; pi++) {
+                    const file = pending[pi];
+                    const deps = depsOf(file);
+                    const ready = [...deps].every((d) => !builtByPath.has(d) || builtByPath.get(d) !== undefined);
+                    const unmet = [...deps].some((d) => !builtByPath.has(d) && [...uniqueSources].some((f) => libPathOf(f) === d));
+                    if (unmet) continue;
+                    pending.splice(pi, 1);
+                    pi--;
+                    progressed = true;
+                    const outPath = join(dir, `lib${idx++}.o`);
+                    const depArgs = [];
+                    for (const d of deps) {
+                        const obj = builtByPath.get(d);
+                        if (obj) depArgs.push("--lib", obj);
+                    }
+                    try {
+                        const result = await compilerApi.runObjBuild(compilerPath, file, outPath, depArgs);
+                        if (result.ok) {
+                            args.push("--lib", outPath);
+                            bySource.set(file, outPath);
+                            const p = libPathOf(file);
+                            if (p) builtByPath.set(p, outPath);
+                        } else {
+                            log("lib build failed:", file, (result.stderr || result.error || "").trim().split("\n")[0]);
+                            const p = libPathOf(file);
+                            if (p) builtByPath.set(p, undefined);   /* 标记已尝试，避免死循环 */
+                        }
+                    } catch (err) {
+                        log("lib build threw:", file, err?.message ?? err);
+                    }
+                }
+                if (!progressed) break;      /* 剩下的互相依赖：按原序硬编 */
+            }
+            for (const file of pending) {
                 const outPath = join(dir, `lib${idx++}.o`);
                 try {
                     const result = await compilerApi.runObjBuild(compilerPath, file, outPath, []);
                     if (result.ok) { args.push("--lib", outPath); bySource.set(file, outPath); }
-                    else log("lib build failed:", file, (result.stderr || result.error || "").trim().split("\n")[0]);
+                    else log("lib build failed (cyclic deps):", file, (result.stderr || result.error || "").trim().split("\n")[0]);
                 } catch (err) {
-                    log("lib build threw:", file, err?.message ?? err);
+                    log("lib build threw (cyclic deps):", file, err?.message ?? err);
                 }
             }
             libCache = { built: true, building: null, args, dir, sources: sourceSet, bySource };
@@ -1342,7 +1419,7 @@ function builtinOfQualified(ns, name) {
  *  - keywordNames（initializationOptions.inlayHints.keywordNames）：关键字后显示中文名；
  *  - parameterNames（inlayHints.parameterNames）：调用点每个实参前显示「形参名:」 */
 async function handleInlayHint(id, params) {
-    if (!inlayKeywordNames && !inlayParamNames) return respond(id, []);
+    if (!inlayKeywordNames && !inlayParamNames && !inlayReferenceCounts) return respond(id, []);
     const uri = params?.textDocument?.uri;
     const range = params?.range;
     const hints = [];
@@ -1386,6 +1463,39 @@ async function handleInlayHint(id, params) {
                 const line = Number(h.line) || 0;
                 if (!inRange(line)) continue;
                 hints.push({ position: { line, character: h.character }, label: h.label, kind: 2, paddingRight: true });
+            }
+        }
+    }
+    /* 引用数：**放在声明签名右侧**（行内提示），不再用代码镜头单独占一行
+     *
+     * 代码镜头（codeLens）在 VS Code / IDEA 里都被画在**行上方**，用户明确要求挪到签名右边
+     * 。行内提示天然落在文本流里，且只在可视范围内计算 —— 引用统计较贵
+     * （要扫工作区 refs），这里按「可见行」过滤后再逐个查，避免整文件全量计算 */
+    if (inlayReferenceCounts) {
+        const symbols = (await documentSymbolsFor(uri)) ?? [];
+        const wanted = symbols.filter((sym) => sym && sym.name && sym.kind in CODE_LENS_KIND && inRange(Number(sym.line) || 0));
+        if (wanted.length) {
+            let refs = null;
+            for (const sym of wanted) {
+                const line = Number(sym.line) || 0;
+                const col = Number(sym.col) || 0;
+                if (refs === null) refs = await allWorkspaceRefs();
+                let count = 0;
+                for (const entry of refs) {
+                    for (const ref of entry.refs ?? []) {
+                        if (ref.name !== sym.name) continue;
+                        if (Number(ref.declLine) !== line || Number(ref.declCol) !== col) continue;
+                        count++;
+                    }
+                }
+                if (count <= 0) continue;
+                /* 位置：符号名之后（`col + 名字长度`），同一行内联显示 */
+                hints.push({
+                    position: { line, character: col + String(sym.name).length },
+                    label: ` · ${count} 处引用`,
+                    kind: 2,
+                    paddingLeft: false,
+                });
             }
         }
     }
@@ -2691,6 +2801,9 @@ async function handleCodeLens(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
     if (!doc) return respond(id, []);
+    /* `referenceCounts` 开启时引用数已作为**行内提示**显示在签名右侧 ⇒ 不再发代码镜头，
+     * 同一信息在行上方与行尾各出现一次。关闭该设置则退回代码镜头 */
+    if (inlayReferenceCounts) return respond(id, []);
     const symbols = (await documentSymbolsFor(uri)) ?? [];
     const lenses = [];
     for (const sym of symbols) {
@@ -3252,6 +3365,7 @@ function applyConfiguration(settings) {
     if (cfg.inlayHints && typeof cfg.inlayHints === "object") {
         inlayKeywordNames = cfg.inlayHints.keywordNames === true;
         inlayParamNames = cfg.inlayHints.parameterNames === true;
+    if (typeof cfg.inlayHints.referenceCounts === "boolean") inlayReferenceCounts = cfg.inlayHints.referenceCounts;
     }
     if (cfg.formatting && typeof cfg.formatting === "object") {
         formatLineWidth = Number(cfg.formatting.lineWidth) || 0;
@@ -3316,6 +3430,7 @@ function handleInitialize(id, params) {
     rebuildCompilerArgs();
     inlayKeywordNames = initOptions?.inlayHints?.keywordNames === true;
     inlayParamNames = initOptions?.inlayHints?.parameterNames === true;
+    inlayReferenceCounts = initOptions?.inlayHints?.referenceCounts !== false;
     formatLineWidth = Number(initOptions?.formatting?.lineWidth) || 0;
     formatAlignCaseValues = initOptions?.formatting?.alignCaseValues === true;
     log("compiler:", compilerPath ?? "<not found>");
