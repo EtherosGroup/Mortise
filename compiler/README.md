@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1703 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1704 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -466,7 +466,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
 | `test-stdlib` | 标准库消费（`stdlib/mortise/lang/*` 由 import 自动发现） |
-| `test-stdlib-leaks` | 标准库夹具的 `--check-leaks` 体检：91 个夹具逐个用 `--check-leaks` 编译/运行，退出码必须与 `.exit` 一致（泄漏 = 运行期 exit 140，门禁失败） |
+| `test-stdlib-leaks` | 标准库夹具的 `--check-leaks` 体检：92 个夹具逐个用 `--check-leaks` 编译/运行，退出码必须与 `.exit` 一致（泄漏 = 运行期 exit 140，门禁失败） |
 | `test-examples` | `examples/*.mortise` 集成示例（**11 个**：wordcount：fs + os + io；grep：fs + strings；jsoncfg：fs + json；stats：fs + list + sort 统计整数；checksums：fs + hash 打印 CRC32/Adler32；tail：fs + strings + fmt + log 取最后 N 行；csv2json：csv + json 转对象数组；dirstat：fs.listDirSorted + path + buffer 输出目录清单；du：递归统计目录文件数与字节数（listDirSorted + path + 指针出参）；hexdump：十六进制转储（offset/hex/ascii）；ringbuffer：自定义容器 `iteration` 迭代协议；断言输出/命中退出码/缺参数退出码；构建用 `--stdlib`） |
 | `test-stdlib-warnings` | 标准库自身零告警（`--check --warnings` 跑 `stdlib/mortise/lang/*.mortise`，任何 `warning:` 即失败） |
 | `test-bounds` | 数组越界检查（`--bounds-check`，两条路径） |
