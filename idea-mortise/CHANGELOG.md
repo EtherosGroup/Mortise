@@ -6,6 +6,11 @@
 
 ### 修复
 
+- **插件升级后仍跑旧 Node 运行时**：`RuntimeInstaller` 原来按**插件版本号**缓存解压结果
+  （`mortise-runtime/0.1.0`），只要 `.complete` 标记在就跳过解包 ⇒ 开发期版本号常年不变，
+  改了运行时源码（LSP/MCP）后 IDEA 一直用旧副本。现在缓存目录名带**负载内容指纹**
+  （manifest 每个文件名字+字节的 SHA-256，取前 12 位十六进制），内容一变就换目录并重新解包；
+  同时清理同一版本号下的旧指纹目录。新增 `RuntimeInstallerTest` 锁定该行为。
 - **`./gradlew` 报 `Cannot find a Java installation … {languageVersion=25}`**：新增
   `tools/gen-config.sh` 把一个 `javac ≥ 25` 的 JDK 登记到 `~/.gradle/gradle.properties`
   （Gradle 只在启动早期读该属性，写在构建脚本里无效）；`build.sh` / `check.sh` 内置
