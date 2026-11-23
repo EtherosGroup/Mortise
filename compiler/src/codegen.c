@@ -7886,6 +7886,13 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         struct mc_class *c = find_mc_class(cg_key(cg));   /* 身份键（同名类不取错） */
         if (!c) continue;
         if (!c->decl_ns) continue;                       /* 文件局部 → 不导出 */
+        /* **泛型接口的特化实例不导出**（修）：`List<T> implements Collection<T>` 会让
+         * codegen 克隆出 `Collection$T` 这样的特化骨架；它没有实体（接口无方法体），
+         * 写进元数据只会让导入方去解析一个不存在的类型 —— 实测报
+         * `library '...list' metadata references type 'T' that cannot be resolved`
+         * 泛型**声明**（`Collection`）已由 `gparams` 行导出，消费方按 `implements I<s32>`
+         * 在本地特化，不需要别人的特化实例 */
+        if (c->ckind == MCK_INTERFACE && c->name && strchr(c->name, '$')) continue;
         char kind[16];
         meta_class_kind(c, kind, sizeof kind);
         const char *sym = mc_key(c);
@@ -8007,7 +8014,32 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
             int nik = 0;
             iface_closure_collect(c, ikeys, &nik, 0);
             for (int ii = 0; ii < nik; ii++) {
-                snprintf(line, sizeof line, "impl %s %s", sym, ikeys[ii]);
+                /* 泛型接口的实现关系要记**泛型声明**而不是特化实例（修）
+                 *
+                 * `iface_closure_collect` 对带泛型实参的接口返回特化符号（如
+                 * `...$collection$Collection$T`），但**本库只发射了泛型声明**
+                 * （`Collection`）—— 特化实例只在使用方按需克隆，不写进 `cls` 表
+                 * 于是导入方看到 `impl List ...Collection$T` 却找不到该类型 ⇒
+                 * `library '...list' metadata references type 'T' that cannot be resolved`
+                 * 归一：名字里带 `$` 且对应的泛型声明存在时，改记泛型声明名 */
+                const char *ikey = ikeys[ii];
+                if (ikey && strchr(ikey, '$')) {
+                    size_t base_len = strlen(ikey);
+                    while (base_len > 0) {
+                        size_t cut = 0;
+                        for (size_t k = base_len; k > 0; k--) {
+                            if (ikey[k - 1] == '$') { cut = k - 1; break; }
+                        }
+                        if (cut == 0) break;
+                        char cand[512];
+                        if (cut >= sizeof cand) break;
+                        memcpy(cand, ikey, cut);
+                        cand[cut] = '\0';
+                        if (find_mc_class(cand)) { ikey = cand; break; }
+                        base_len = cut;
+                    }
+                }
+                snprintf(line, sizeof line, "impl %s %s", sym, ikey);
                 meta_emit_line(b, line);
             }
             iface_closure_free(ikeys, nik);

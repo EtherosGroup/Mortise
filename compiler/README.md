@@ -450,7 +450,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1697 PASS / 44 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1700 PASS / 44 SKIP / 0 FAIL）
 ```
 `make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
 
@@ -475,6 +475,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-lib-sema` | 库消费侧语义负例（缺成员 / 错命名空间 / override 签名与继承方法不一致） |
 | `test-lib-robust` | 元数据读取健壮性（18 条断言：畸形/冲突对象、目录/FIFO/软链、头字段与 ABI 核对） |
 | `test-lib-dep` | 依赖清单传递解析（应用只给上层库；缺依赖 / 重复导出两条负例） |
+| `test-lib-giface` | 跨库泛型接口的元数据卫生（泛型类实现别库泛型接口时，特化骨架 `Collection$T` 不得进元数据；`impl` 行须指向泛型声明；库可被第三方加载） |
 | `test-lib-shared` | `--shared` ET_DYN 产物形态（节集 / 导出符号 / 重定位 / 元数据与 `--obj` 逐行一致） |
 | `test-lib-sysdir` | 库查找顺序（工程源码 → `--libdir` → `--syslibdir`）与规范路径 |
 | `test-lib-source` | import 驱动的提供方自动发现（源码优先 / 源码较新 / 注解表） |

@@ -91,7 +91,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
 
 # ---- 产物体积预算（tests/tools/check-size.py）：防止码生/标准库改动让产物意外膨胀 ----
 # 阈值留 ~2× 余量；失败只说明「显著变大」，需人工确认原因（实测基线见脚本注释）。
@@ -2348,6 +2348,32 @@ test-lib-shared: $(BIN)
 # lib_dep_user 编译时用 `--lib libbase.o` → 元数据记录 `dep demo.lib.libbase`；
 # 应用只 `--lib libuser.o`，编译器要顺着 dep 把**同目录**的 libbase 也读进来；
 # 依赖缺失必须是编译期硬错误。两条路径都把三个对象链接起来跑。
+# 跨库**泛型接口**的元数据卫生（第 914 轮回归）：泛型类实现别库的泛型接口时，codegen 会
+# 克隆以**类型参数**为实参的特化骨架（`Collection$T`）。该特化**不能**写进元数据 ——
+# 泛型声明由 base 库的 `gparams` 导出，消费方按 `implements I<s32>` 自行特化；写进去会让
+# 导入方去解析一个只存在于别库的类型，报
+# `metadata references type 'T' that cannot be resolved`（实测踩到过）。
+#
+# 本目标只验**元数据卫生**（不许出现特化骨架、impl 行指向泛型声明、库能被加载）：
+# 跨库泛型**特化**本身仍是已知限制（消费 `.o` 里的 `List<s32>` 不在支持范围），故不做端到端。
+test-lib-giface: $(BIN)
+	@fail=0; \
+	mkdir -p build/libgi; \
+	STD=../stdlib/mortise/lang; \
+	$(BIN) --obj $$STD/util/collection.mortise -o build/libgi/base.o || { echo "FAIL(libgi): emit collection"; fail=1; }; \
+	$(BIN) --obj --lib build/libgi/base.o $$STD/util/list.mortise -o build/libgi/user.o || { echo "FAIL(libgi): emit list"; fail=1; }; \
+	strings build/libgi/user.o 2>/dev/null | grep -qE '^cls .*\$$[A-Z]+ ' \
+	  && { echo "FAIL(libgi): 泛型接口特化骨架被写进元数据"; fail=1; } \
+	  || echo "PASS(libgi): 泛型接口特化不导出"; \
+	strings build/libgi/user.o 2>/dev/null | grep -q '^impl .*Collection\$$' \
+	  && { echo "FAIL(libgi): impl 行仍指向特化实例"; fail=1; } \
+	  || echo "PASS(libgi): impl 行指向泛型声明"; \
+	printf 'package t;\nimport mortise.lang.util.list::IntList;\ns32 main() { IntList l = new IntList(4); l.push(1); return l.size() == 1 ? 0 : 1; }\n' > build/libgi/app.mortise; \
+	$(BIN) --check --lib build/libgi/user.o --lib build/libgi/base.o build/libgi/app.mortise \
+	  && echo "PASS(libgi): 库可被第三方加载并解析（同库非泛型类可用）" \
+	  || { echo "FAIL(libgi): 库加载/解析失败"; fail=1; }; \
+	[ $$fail = 0 ]
+
 test-lib-dep: $(BIN)
 	@fail=0; \
 	mkdir -p build/libdep; \
