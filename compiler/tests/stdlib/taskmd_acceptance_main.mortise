@@ -1,0 +1,93 @@
+package app;
+
+/* task.md 五项验收：一个程序里同时用到
+ *   ① Collection 契约（List<T> / IntList）
+ *   ② 泛型类变参 T...
+ *   ③ 原子操作 sys::atomic*
+ *   ④ 线程 sys::spawnThread / joinThread / threadYield
+ *   ⑤ 协作式执行器 Executor
+ */
+import mortise.lang.util.list::*;
+import mortise.lang.util.collection::*;
+import mortise.lang.util.executor::*;
+import mortise.lang.io::*;
+
+/* ---- ⑤ 协作式任务 ---- */
+class Ticker implements Task {
+    self s32 left;
+    Ticker(s32 n) { this.left = n; }
+    public bool step() {
+        if (this.left > 0) this.left = this.left - 1;
+        return this.left == 0;
+    }
+}
+
+/* ---- ② 泛型类 + 变参 ---- */
+class Bag<T> {
+    self T[] items;
+    self usize used;
+    Bag() { s32 k = 8; this.items = new T[k]; this.used = 0; }
+    void addAll(T... more) {
+        foreach (T v in more) {
+            if (this.used < 8) { this.items[this.used] = v; this.used = this.used + 1; }
+        }
+    }
+    usize size() { return this.used; }
+    T at(usize i) { return this.items[i]; }
+}
+
+/* ---- ④ 线程入口（无参顶层函数）---- */
+void worker() {
+    s32 i = 0;
+    while (i < 1000) { i = i + 1; }
+}
+
+s32 main() {
+    /* ① Collection：泛型 List 与标量 IntList 都经接口静态类型使用 */
+    List<s32> lst = new List<s32>(4);
+    Collection<s32>& c = lst;
+    c.add(1); c.add(2); c.add(3);
+    if (c.size() != 3) return 1;
+    if (c.indexOf(2) != 1) return 2;
+    if (!c.eraseAt(1)) return 3;
+    if (c.size() != 2) return 4;
+
+    IntList il = new IntList(4);
+    Collection<s32>& c2 = il;
+    c2.add(7);
+    if (c2.size() != 1) return 5;
+    if (c2.indexOf(7) != 0) return 6;
+
+    /* ② 泛型类变参 */
+    Bag<s32> bag = new Bag<s32>();
+    bag.addAll(10, 20, 30);
+    if (bag.size() != 3) return 7;
+    if (bag.at(2) != 30) return 8;
+
+    /* ⑤ 协作式执行器：两个任务轮转 */
+    Executor ex = new Executor(2);
+    ex.spawn(new Ticker(2));
+    ex.spawn(new Ticker(3));
+    ssize rounds = ex.runToCompletion(10);
+    if (rounds != 3) return 9;
+    if (ex.pending() != 0) return 10;
+
+    /* ④ 线程：spawn 两个、join 两个（复用槽位） */
+    s32 t1 = sys::spawnThread(worker);
+    if (t1 != 1) return 11;
+    s32 t2 = sys::spawnThread(worker);
+    if (t2 != 2) return 12;
+    if (sys::joinThread(t1) != 0) return 13;
+    if (sys::joinThread(t2) != 0) return 14;
+
+    /* ③ 原子操作：单线程下语义确定（返回旧值） */
+    s64 n = 5;
+    if (sys::atomicAdd(&n, 3) != 5) return 15;
+    if (n != 8) return 16;
+    if (!sys::atomicCas(&n, 8, 100)) return 17;
+    if (n != 100) return 18;
+    sys::atomicFence();
+
+    printlnInt((s64)n);
+    return 0;
+}
