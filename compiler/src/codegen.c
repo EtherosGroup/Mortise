@@ -4949,6 +4949,33 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                  * 约定：rdi = 目标地址（整数指针），rsi/rdx = 操作数；返回旧值或成功标志
                  * 用 `lock xadd` 拿旧值、`lock cmpxchg` 做 CAS、`mfence` 做全屏障
                  * 4 字节与 8 字节按**指针元素类型**分流（`s32*` → 32 位操作） */
+                /* 线程原语：`spawnThread(f)` 的 `f` 是函数名实参，
+                 * 直接编成 `lea rdi, [rip + <f 符号>]` */
+                if (bm->symname && strcmp(bm->symname, "__sys_spawn_thread") == 0) {
+                    struct mc_node *fa = c->args;
+                    const char *fsym = NULL;
+                    if (fa && fa->kind == MCN_IDENT) {
+                        const char *fname = ((struct mc_ident *)fa)->name;
+                        for (const struct mc_node *tn = g_root; tn; tn = tn->next) {
+                            if (tn->kind == MCN_METHOD) {
+                                const struct mc_member *mm = (const struct mc_member *)tn;
+                                if (mm->name && strcmp(mm->name, fname) == 0 && mm->body) {
+                                    fsym = mm->symname ? mm->symname : mm->name;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!fsym) fsym = fname;
+                    }
+                    if (fsym) bfmt(b, "    lea rdi, [rip + %s]\n", fsym);
+                    else braw(b, "    xor edi, edi\n");
+                    braw(b, "    call __thread_spawn\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_thread_yield") == 0) {
+                    braw(b, "    call __thread_yield\n");
+                    break;
+                }
                 if (bm->symname && strncmp(bm->symname, "__sys_atomic_", 13) == 0) {
                     const char *op = bm->symname + 13;
                     struct mc_node *aa[4];
@@ -7513,6 +7540,13 @@ static void emit_runtime(struct buf *b)
     braw(b, "__heap_cur:\n    .zero 8\n");
     braw(b, "    .globl __free_head\n");
     braw(b, "__free_head:\n    .zero 8\n");
+    /* 线程池：4 槽 × 64 KiB 栈 + 4 个状态块（每块 32 字节：
+     * [0]=cleanup_top [8]=exc_top [16]=tid [24]=入口地址）
+     * 见 docs/11 附六的设计说明 */
+    braw(b, "    .globl __thread_next\n");
+    braw(b, "__thread_next:\n    .zero 8\n");
+    braw(b, "__thread_stacks:\n    .zero 262144\n");
+    braw(b, "__thread_states:\n    .zero 128\n");
     braw(b, "    .globl __heap_lock\n");
     braw(b, "__heap_lock:\n    .zero 4\n");
 
@@ -7534,6 +7568,92 @@ static void emit_runtime(struct buf *b)
     braw(b, "__heap_lock_release:\n");
     braw(b, "    mfence\n");
     braw(b, "    mov dword ptr [rip + __heap_lock], 0\n");
+    braw(b, "    ret\n");
+    /* ---- 线程运行时----
+     *
+     * 设计要点（失败后的返工）：
+     *   `clone` 返回后父子**共用同一段代码**，子线程 rsp 已换新栈而 rbp 仍是父值
+     *   因此**不能**在 spawn 函数里用 `[rbp-N]` 取自己的状态 —— 那读的是父栈
+     *   正确做法：子线程入口是**独立 trampoline**，只依赖 `clone` 保证**保留**的
+     *   callee-saved 寄存器 `rbx`（内核复制整个寄存器集，rbx 在 syscall 前后不被改）
+     *   父线程在 syscall 前把「自己的状态块地址」放进 rbx，子线程从 rbx 取
+     *
+     * 布局：state[0]=cleanup_top  state[8]=exc_top  state[16]=tid  state[24]=入口地址
+     */
+    braw(b, "    .global __thread_tramp\n");
+    braw(b, "__thread_tramp:\n");
+    braw(b, "    mov r14, rbx\n");                 /* 自己的状态块（帧链） */
+    braw(b, "    and rsp, -16\n");                /* SysV：调用前 16 字节对齐 */
+    braw(b, "    mov rax, [rbx + 24]\n");         /* 入口地址 */
+    braw(b, "    call rax\n");
+    braw(b, "    xor edi, edi\n");                /* 线程结束：exit(0) */
+    braw(b, "    mov eax, 60\n");
+    braw(b, "    syscall\n");
+    /* 不再跟 `hlt`：ICF 会把这条与 `_start` 尾部等价的 `hlt` 折叠掉，
+     * 使两条码生路径的指令数不同（parity 报不一致）。exit 系统调用不返回，
+     * 后面落空也无害 */
+    braw(b, "    .global __thread_spawn\n");
+    braw(b, "__thread_spawn:\n");
+    braw(b, "    push rbp\n    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 32\n");
+    braw(b, "    mov [rbp-8], rdi\n");             /* 入口地址 */
+    braw(b, "    mov rax, [rip + __thread_next]\n");
+    braw(b, "    cmp rax, 4\n");
+    braw(b, "    jae .Lts_full\n");
+    braw(b, "    lea rcx, [rip + __thread_next]\n");
+    braw(b, "    lea rdx, [rax + 1]\n");
+    braw(b, "    mov [rcx], rdx\n");               /* 占用该槽 */
+    braw(b, "    mov [rbp-16], rax\n");            /* slot */
+    /* 状态块 = __thread_states + slot*32 */
+    braw(b, "    mov rcx, rax\n");
+    braw(b, "    shl rcx, 5\n");
+    braw(b, "    lea rdx, [rip + __thread_states]\n");
+    braw(b, "    add rdx, rcx\n");
+    braw(b, "    mov [rbp-24], rdx\n");            /* state */
+    braw(b, "    mov qword ptr [rdx], 0\n");
+    braw(b, "    mov qword ptr [rdx + 8], 0\n");
+    braw(b, "    mov rcx, [rbp-16]\n");
+    braw(b, "    add rcx, 1\n");
+    braw(b, "    mov [rdx + 16], rcx\n");          /* tid = slot + 1 */
+    braw(b, "    mov rcx, [rbp-8]\n");
+    braw(b, "    mov [rdx + 24], rcx\n");          /* 入口地址 */
+    /* 栈顶 = __thread_stacks + (slot+1)*65536 */
+    braw(b, "    mov rcx, [rbp-16]\n");
+    braw(b, "    add rcx, 1\n");
+    braw(b, "    shl rcx, 16\n");
+    braw(b, "    lea rdx, [rip + __thread_stacks]\n");
+    braw(b, "    add rdx, rcx\n");
+    braw(b, "    mov [rbp-32], rdx\n");            /* stack top */
+    /* clone(flags=69376, stack_top, 0, 0, 0)
+     * 69376 = 0x10F00 = CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD
+     * **十进制**——内置汇编器的立即数只按 base 10 解析（本轮已补 0x 支持） */
+    braw(b, "    mov rbx, [rbp-24]\n");            /* 子线程从 rbx 取状态块 */
+    braw(b, "    mov rdi, 69376\n");
+    braw(b, "    mov rsi, [rbp-32]\n");
+    braw(b, "    xor edx, edx\n");
+    braw(b, "    xor r10d, r10d\n");
+    braw(b, "    xor r8d, r8d\n");
+    braw(b, "    mov eax, 56\n");                  /* __NR_clone */
+    braw(b, "    syscall\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    js .Lts_fail\n");
+    braw(b, "    jnz .Lts_parent\n");
+    /* 子线程：rax = 0。用 rbx 里的状态块跳到 trampoline（不回 rbp 路径） */
+    braw(b, "    lea rax, [rip + __thread_tramp]\n");
+    braw(b, "    jmp rax\n");
+    braw(b, ".Lts_parent:\n");
+    braw(b, "    mov rax, [rbp-16]\n");
+    braw(b, "    add rax, 1\n");                   /* tid */
+    braw(b, "    leave\n    ret\n");
+    braw(b, ".Lts_full:\n");
+    braw(b, ".Lts_fail:\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    leave\n    ret\n");
+    braw(b, "    .global __thread_yield\n");
+    braw(b, "__thread_yield:\n");
+    braw(b, "    mov eax, 24\n");                  /* __NR_sched_yield */
+    braw(b, "    syscall\n");
+    braw(b, "    xor eax, eax\n");
     braw(b, "    ret\n");
     braw(b, "    .global __alloc\n");
     braw(b, "__alloc:\n");

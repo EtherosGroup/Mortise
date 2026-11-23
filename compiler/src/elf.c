@@ -292,8 +292,14 @@ static int parse_oper(const char *s, struct oper *o)
     if (*s == '-' || isdigit((unsigned char)*s)) {
         int neg = (*s == '-');
         const char *digits = neg ? s + 1 : s;
+        /* `0x…` / `0b…` 前缀（修）：`strtoull(digits, NULL, 10)` 只读到前导 `0`，
+         * 于是 `mov rdi, 0x10F00` 被**静默编成 0**（GNU as 得 69376）。codegen 目前发出的
+         * 立即数都是十进制，但用户手写汇编与未来需要十六进制常量的场景都会中招 */
+        int ibase = 10;
+        if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) { ibase = 16; digits += 2; }
+        else if (digits[0] == '0' && (digits[1] == 'b' || digits[1] == 'B')) { ibase = 2; digits += 2; }
         errno = 0;
-        unsigned long long uv = strtoull(digits, NULL, 10);
+        unsigned long long uv = strtoull(digits, NULL, ibase);
         /* 判据与 GNU as 逐条校准过：幅度 ≤ 2^64-1 一律接受（负值按模 2^64 绕回，例如
          * `-18446744073709551615` 编成 1），幅度 ≥ 2^64 才拒绝 —— 那正好是 strtoull 的 ERANGE
          * 不额外限制 `-2^63` 以下：GNU as 接受 `-9223372036854775809` */
@@ -1006,7 +1012,14 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         return;
     }
     if (strcmp(op, "jmp") == 0) {
-        if (a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 4, &a); }
+        /* `jmp r/m64`（FF /4）：`jmp rax` 这类**间接跳转**原先落到 else 分支被当成
+         * 符号引用 ⇒ 生成空符号名，汇编期报 `undefined symbol ''`（实测：
+         * 线程 trampoline 的 `jmp rax` 触发）。GNU as 两种形式都支持 */
+        if (a.type == OT_REG || a.type == OT_MEM) {
+            /* GNU as 对 `jmp rax` 发 `FF /4` **不带** REX.W（实测 `ff e0`）——
+             * 与之保持一致；两条码生路径的编码长度不同（parity 报不一致） */
+            emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 4, &a);
+        }
         else { apush(ab, 0xE9); emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_, 0); }
         return;
     }

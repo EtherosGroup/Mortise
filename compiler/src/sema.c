@@ -4071,6 +4071,38 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          *   - `load` / `store`：读 / 写一个 8 或 4 字节整数
          *   - `fence`：全屏障（`mfence`），无实参无返回
          */
+        /* 线程原语：`sys::spawnThread(入口函数)` / `sys::threadYield()`
+         * 与 `sys::atomic*` 同级 —— 宿主原语，不改变语言语义
+         * 入口必须是**无参顶层函数名**（语言没有函数指针值） */
+        if (strcmp(qns, "sys") == 0 && nm->name &&
+            (strcmp(nm->name, "spawnThread") == 0 || strcmp(nm->name, "threadYield") == 0)) {
+            int is_spawn = strcmp(nm->name, "spawnThread") == 0;
+            struct mc_node *a1 = c->args;
+            if (is_spawn) {
+                if (!a1 || a1->next || a1->kind != MCN_IDENT) {
+                    sema_err(s, fn->loc, "sys::spawnThread expects exactly 1 argument: a top-level function name");
+                    return mk_primary("s32");
+                }
+                const char *fname = ((struct mc_ident *)a1)->name;
+                int found = 0;
+                for (const struct mc_node *n = s->root; fname && n && !found; n = n->next)
+                    if (n->kind == MCN_METHOD && ((const struct mc_member *)n)->name &&
+                        strcmp(((const struct mc_member *)n)->name, fname) == 0 &&
+                        ((const struct mc_member *)n)->body) found = 1;
+                if (!found) {
+                    sema_err(s, a1->loc, "sys::spawnThread: '%s' is not a top-level function with a body", fname);
+                    return mk_primary("s32");
+                }
+            } else if (a1) {
+                sema_err(s, fn->loc, "sys::threadYield expects no arguments");
+            }
+            struct mc_member *bt = (struct mc_member *)calloc(1, sizeof *bt);
+            bt->base.kind = MCN_METHOD;
+            bt->name = (char *)nm->name;
+            bt->symname = (char *)(is_spawn ? "__sys_spawn_thread" : "__sys_thread_yield");
+            c->resolved_decl = (struct mc_node *)bt;
+            return mk_primary("s32");
+        }
         if (strcmp(qns, "sys") == 0 && nm->name && strncmp(nm->name, "atomic", 6) == 0) {
             const char *an2 = nm->name + 6;          /* `atomic` 之后的后缀 */
             int nargs = 0;

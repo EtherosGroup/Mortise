@@ -1089,6 +1089,33 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             break;
         }
     if (nkeep == 0) return 0;   /* 找不到 main（库单元）→ 不裁剪 */
+    /* 线程入口是**额外的根**：`sys::spawnThread(worker)` 里的 `worker`
+     * 不是普通调用 —— 调用边收集覆盖不到它，不显式保留就会被当死代码裁掉，
+     * 产物里 `lea rdi, [rip + worker]` 指向不存在的符号
+     * 用**文本扫描**（与类裁剪同一风格）：`spawnThread(` 之后的标识符一律保留 */
+    for (int i = 0; i < g_gc_nfiles; i++) {
+        const char *t = g_gc_texts[i];
+        if (!t) continue;
+        const char *p2 = t;
+        while ((p2 = strstr(p2, "spawnThread")) != NULL) {
+            p2 += 11;
+            while (*p2 == ' ' || *p2 == '\t') p2++;
+            if (*p2 != '(') continue;
+            p2++;
+            while (*p2 == ' ' || *p2 == '\t' || *p2 == '\n' || *p2 == '\r') p2++;
+            const char *st = p2;
+            while (isalnum((unsigned char)*p2) || *p2 == '_') p2++;
+            size_t len = (size_t)(p2 - st);
+            if (len == 0 || len >= 256) continue;
+            char fname[256];
+            memcpy(fname, st, len);
+            fname[len] = '\0';
+            int seen2 = 0;
+            for (int k = 0; k < nkeep; k++)
+                if (strcmp(keep[k], fname) == 0) seen2 = 1;
+            if (!seen2 && nkeep < 4000) keep[nkeep++] = strdup(fname);
+        }
+    }
     int changed = 1;
     while (changed) {
         changed = 0;
