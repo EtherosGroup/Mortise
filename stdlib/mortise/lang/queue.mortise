@@ -13,8 +13,8 @@ library namespace queue;
 
 public class Queue<T> {
     public T[] items;
-    public s32 count;
-    public s32 cap;
+    public usize count;
+    public usize cap;
     public s32 head;
 
     public Queue(s32 capacity) {
@@ -25,8 +25,8 @@ public class Queue<T> {
         this.head = 0;
     }
 
-    public s32 size() { return this.count; }
-    public s32 capacity() { return this.cap; }
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
@@ -61,7 +61,7 @@ public class Queue<T> {
     public void reserve(s32 newcap) {
         if (newcap <= this.cap) return;
         T[] buf = new T[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             s32 idx = (this.head + i) % this.cap;
             T tmp = this.items[idx];

@@ -29,7 +29,7 @@
 | `mortise/lang/hashmap.mortise` | `IntHashMap`：s32→s32 开放寻址映射，负载 70% 自动倍增；迭代 `nextFilled` / `keyAt` / `valueAt` |
 | `mortise/lang/log.mortise` | 分级日志：`Level`（Debug/Info/Warn/Error）+ `Logger(min, tag)` 的 `debug` / `info` / `warn` / `error`（写 stderr，`[LEVEL tag] msg`；低于 min 过滤）+ `levelName` / `levelValue` |
 | `mortise/lang/codec.mortise` | 编解码：`hexEncode` / `hexEncodeUpper` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1）；第 813 轮 URL-safe `base64UrlEncode` / `base64UrlDecode`（`-`/`_` 字母表，解码兼容省略填充） |
-| `mortise/lang/util/collection.mortise` | 集合契约 `Collection<E>`：`size` / `isEmpty` / `add`（纯接口，实现由具体容器提供）。**子目录** |
+| `mortise/lang/util/collection.mortise` | 集合契约 `Collection<E>`（`extends Iterable<E>`）：`usize size()` / `bool isEmpty()` / `bool add(E)` / `bool contains(E)` / `ssize indexOf(E)`（`-1` 未找到）/ `bool removeAt(usize)`。**长度用 `usize`（永不为负）、下标与哨兵用 `ssize`**。纯接口，实现由具体容器提供。**子目录** |
 | `mortise/lang/util/iterable.mortise` | 迭代协议 `Iterable<T>`：`iteration T;` 纯声明，实现类用 `override iteration T` 返回 `T[]`，于是 `foreach` 可遍历该类实例；经接口静态类型遍历走虚表槽 `__iteration`（真虚调用）。**子目录**（`--stdlib` 自第 905 轮起递归收录） |
 | `mortise/lang/path.mortise` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `stripExtension` / `withExtension` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 | `mortise/lang/time.mortise` | UTC 日历时间：`year` / `month` / `day` / `hour` / `minute` / `second` / `weekday` / `dayOfYear` / `isLeapYear` / `daysInMonth` / `daysFromCivil` / `civilFromDays` / `makeTimestamp` / `formatIso` / `formatIsoZ` / `parseIso` / `formatDate` / `formatTime`（proleptic Gregorian；越界返回 -1） |

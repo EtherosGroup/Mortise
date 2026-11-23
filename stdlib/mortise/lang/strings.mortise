@@ -26,7 +26,7 @@ public bool equals(char[] a, char[] b) {
 }
 
 /* 子串出现次数（**不重叠**；needle 为空返回 0）。补充 */
-public s32 countSubstring(char[] s, char[] needle) {
+public usize countSubstring(char[] s, char[] needle) {
     s32 n = length(s);
     s32 m = length(needle);
     if (m <= 0) return 0;
@@ -121,7 +121,7 @@ public bool endsWith(char[] s, char[] suffix) {
     return true;
 }
 
-public s32 indexOf(char[] s, char[] needle) {
+public ssize indexOf(char[] s, char[] needle) {
     s32 n = length(s);
     s32 m = length(needle);
     if (m == 0) return 0;
@@ -274,7 +274,7 @@ public char[] replaceChar(char[] s, char oldc, char newc) {
 }
 
 /* 最后一次出现位置（空 needle 返回串长；找不到 -1） */
-public s32 lastIndexOf(char[] s, char[] needle) {
+public ssize lastIndexOf(char[] s, char[] needle) {
     s32 n = length(s);
     s32 m = length(needle);
     if (m == 0) return n;
@@ -368,7 +368,7 @@ public char[] padCenter(char[] s, s32 width, char pad) {
 }
 
 /* 字符首次出现位置（找不到 -1） */
-public s32 indexOfChar(char[] s, char c) {
+public ssize indexOfChar(char[] s, char c) {
     s32 n = length(s);
     s32 i = 0;
     while (i < n) {
@@ -379,7 +379,7 @@ public s32 indexOfChar(char[] s, char c) {
 }
 
 /* 字符最后出现位置（找不到 -1） */
-public s32 lastIndexOfChar(char[] s, char c) {
+public ssize lastIndexOfChar(char[] s, char c) {
     s32 n = length(s);
     s32 i = n - 1;
     while (i >= 0) {
@@ -390,7 +390,7 @@ public s32 lastIndexOfChar(char[] s, char c) {
 }
 
 /* 按分隔符切分的段数：空串 0 段，无分隔符 1 段（与 splitAt 一致） */
-public s32 splitCount(char[] s, char sep) {
+public usize splitCount(char[] s, char sep) {
     s32 n = length(s);
     if (n == 0) return 0;
     s32 cnt = 1;
@@ -450,7 +450,7 @@ public bool isEmpty(char[] s) {
 }
 
 /* 行数：按 '\n' 分隔；空串 0 行，末尾换行不多算一行 */
-public s32 countLines(char[] s) {
+public usize countLines(char[] s) {
     s32 n = 0;
     s32 lines = 0;
     bool lastBreak = true;
@@ -495,7 +495,7 @@ public char[] lineAt(char[] s, s32 idx) {
 }
 
 /* 从 from（含）开始查找子串，返回下标或 -1 */
-public s32 indexOfFrom(char[] s, char[] needle, s32 start) {
+public ssize indexOfFrom(char[] s, char[] needle, ssize start) {
     s32 sn = 0;
     foreach (char c in s) { sn = sn + 1; }
     s32 nn = 0;

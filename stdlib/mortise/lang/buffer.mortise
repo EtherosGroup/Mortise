@@ -11,8 +11,8 @@ library namespace buffer;
 
 public class CharBuffer {
     public char[] data;
-    public s32 count;
-    public s32 cap;
+    public usize count;
+    public usize cap;
 
     public CharBuffer(s32 initially) {
         if (initially < 1) initially = 1;
@@ -21,16 +21,16 @@ public class CharBuffer {
         this.count = 0;
     }
 
-    public s32 length() { return this.count; }
-    public s32 capacity() { return this.cap; }
+    public usize length() { return this.count; }
+    public usize capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
     public void clear() { this.count = 0; }
 
     /* 扩容到 newcap（> cap 时）：标量字符直接拷贝 */
-    public void reserve(s32 newcap) {
+    public void reserve(usize newcap) {
         if (newcap <= this.cap) return;
         char[] buf = new char[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) { buf[i] = this.data[i]; i = i + 1; }
         this.data = buf;
         this.cap = newcap;
@@ -51,7 +51,7 @@ public class CharBuffer {
     }
 
     /* 在 idx 处插入一段字符串（idx 允许 0..count；越界返回 false）。容量不足时倍增扩容 */
-    public bool insertStringAt(s32 idx, char[] s) {
+    public bool insertStringAt(ssize idx, char[] s) {
         if (idx < 0 || idx > this.count) return false;
         s32 n = 0;
         foreach (char c in s) { n = n + 1; }
@@ -72,7 +72,7 @@ public class CharBuffer {
     }
 
     /* 在 idx 处插入一个字符（idx 允许 0..count；越界返回 false）。容量不足时倍增扩容 */
-    public bool insertAt(s32 idx, char c) {
+    public bool insertAt(ssize idx, char c) {
         if (idx < 0 || idx > this.count) return false;
         if (this.count >= this.cap) this.reserve(this.cap * 2);
         s32 i = this.count;
@@ -83,7 +83,7 @@ public class CharBuffer {
     }
 
     /* 删除 idx 处字符（越界返回 false），其后的字符依次前移 */
-    public bool removeAt(s32 idx) {
+    public bool removeAt(ssize idx) {
         if (idx < 0 || idx >= this.count) return false;
         s32 i = idx;
         while (i + 1 < this.count) { this.data[i] = this.data[i + 1]; i = i + 1; }
@@ -94,7 +94,7 @@ public class CharBuffer {
     /* 返回**新建堆数组**（所有权交给调用方） */
     public char[] toArray() {
         char[] out = new char[this.count];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) { out[i] = this.data[i]; i = i + 1; }
         return out;
     }

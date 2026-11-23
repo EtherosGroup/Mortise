@@ -17,7 +17,7 @@ library namespace std;
 
 public final class String {
     self char[] buf;      /* 自己的缓冲；长度 == len，**不含**终止符 */
-    self s32 len;         /* 字符数（不含终止符） */
+    self usize len;       /* 字符数（不含终止符）；不可能为负 → usize */
 
     /* 有效字符数：遇到 '\0' 停（数组里可能带 C 风格终止符，正常是末元素） */
     private s32 countChars(char[] v) {
@@ -52,7 +52,7 @@ public final class String {
         return this.buf;
     }
 
-    public s32 length() {
+    public usize length() {
         return this.len;
     }
 
@@ -61,7 +61,7 @@ public final class String {
     }
 
     /* 越界返回 '\0'（与 --bounds-check 关闭时的确定性行为一致） */
-    public char at(s32 i) {
+    public char at(ssize i) {
         if (i < 0 || i >= this.len) return '\0';
         return this.buf[i];
     }

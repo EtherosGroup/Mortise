@@ -12,8 +12,8 @@ library namespace set;
 
 public class Set<T> {
     public T[] items;
-    public s32 count;
-    public s32 cap;
+    public usize count;
+    public usize cap;
 
     public Set(s32 capacity) {
         if (capacity < 1) capacity = 1;
@@ -22,8 +22,8 @@ public class Set<T> {
         this.count = 0;
     }
 
-    public s32 size() { return this.count; }
-    public s32 capacity() { return this.cap; }
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
@@ -39,7 +39,7 @@ public class Set<T> {
     }
 
     public bool contains(T v) {
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             if (this.items[i] == v) return true;
             i = i + 1;
@@ -51,7 +51,7 @@ public class Set<T> {
     public void reserve(s32 newcap) {
         if (newcap <= this.cap) return;
         T[] buf = new T[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             T tmp = this.items[i];
             buf[i] = tmp;
@@ -72,7 +72,7 @@ public class Set<T> {
      * 对拥有类元素会把调用方的值 move 进来，再回存 `v` 就变成 null（用 `Set<Item>` 探针
      * 发现并修复：add 返回 true 但元素槽为 null）。直接比较元素不会移动元素 */
     public bool add(T v) {
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             if (this.items[i] == v) return false;
             i = i + 1;
@@ -85,7 +85,7 @@ public class Set<T> {
 
     /* 删除后把后续元素前移（保持紧凑） */
     public bool remove(T v) {
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             if (this.items[i] == v) {
                 s32 j = i;

@@ -13,8 +13,8 @@ library namespace map;
 public class Map<K, V> {
     public K[] keys;
     public V[] values;
-    public s32 count;
-    public s32 cap;
+    public usize count;
+    public usize cap;
 
     public Map(s32 capacity) {
         if (capacity < 1) capacity = 1;
@@ -24,13 +24,13 @@ public class Map<K, V> {
         this.count = 0;
     }
 
-    public s32 size() { return this.count; }
-    public s32 capacity() { return this.cap; }
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
     private s32 indexOf(K k) {
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             if (this.keys[i] == k) return i;
             i = i + 1;
@@ -45,7 +45,7 @@ public class Map<K, V> {
         if (newcap <= this.cap) return;
         K[] nk = new K[newcap];
         V[] nv = new V[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             K tk = this.keys[i];
             nk[i] = tk;

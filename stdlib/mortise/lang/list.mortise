@@ -17,8 +17,8 @@ library namespace list;
  * 随机读取请用 `removeAt` 或把元素设计为标量/复制类型（回归 `list4`/`list5`） */
 public class List<T> {
     public T[] items;
-    public s32 count;
-    public s32 cap;
+    public usize count;
+    public usize cap;
 
     public List(s32 capacity) {
         if (capacity < 1) capacity = 1;
@@ -27,33 +27,33 @@ public class List<T> {
         this.count = 0;
     }
 
-    public s32 size() { return this.count; }
-    public s32 capacity() { return this.cap; }
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
-    public T get(s32 i) { return this.items[i]; }
-    public void set(s32 i, T v) { this.items[i] = v; }
+    public T get(ssize i) { return this.items[i]; }
+    public void set(ssize i, T v) { this.items[i] = v; }
 
     /* 第 i 个元素的**引用**（不移动，可读可写；前置条件 0 <= i < count，越界为未定义行为，
      * 需要判界用 `itemPtr`）。引用在列表增删/扩容后失效（数组可能重新分配） */
-    public T& at(s32 i) {
+    public T& at(ssize i) {
         return &this.items[i];
     }
 
     /* 只读访问第 i 个元素的**指针**（不移动元素；i 越界返回 null）
      * 用于 `T` 为拥有类时只读遍历/取字段——`get()` 会按移动语义移出元素，而取指针不会
      * 指针在列表发生 push/pop/insert/remove/reserve 之后失效（数组可能重新分配或搬移） */
-    public T* itemPtr(s32 i) {
+    public T* itemPtr(ssize i) {
         if (i < 0 || i >= this.count) return null;
         return &this.items[i];
     }
 
     /* 扩容到 newcap（> cap 时）：新数组逐个移动旧元素（临时变量），再替换字段 */
-    public void reserve(s32 newcap) {
+    public void reserve(usize newcap) {
         if (newcap <= this.cap) return;
         T[] buf = new T[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             T tmp = this.items[i];
             buf[i] = tmp;
@@ -76,8 +76,8 @@ public class List<T> {
     }
 
     /* 线性查找（元素相等用 `==` ⇒ 仅对标量/浮点有意义；拥有类请自建比较） */
-    public s32 indexOf(T v) {
-        s32 i = 0;
+    public ssize indexOf(T v) {
+        usize i = 0;
         while (i < this.count) {
             if (this.items[i] == v) return i;
             i = i + 1;
@@ -85,8 +85,8 @@ public class List<T> {
         return -1;
     }
 
-    public s32 lastIndexOf(T v) {
-        s32 i = this.count - 1;
+    public ssize lastIndexOf(T v) {
+        ssize i = (ssize)this.count - 1;
         while (i >= 0) {
             if (this.items[i] == v) return i;
             i = i - 1;
@@ -99,7 +99,7 @@ public class List<T> {
     /* 原地反转（任意 T：元素经临时变量移动） */
     public void reverse() {
         s32 i = 0;
-        s32 j = this.count - 1;
+        ssize j = (ssize)this.count - 1;
         while (i < j) {
             T a = this.items[i];
             T b = this.items[j];
@@ -124,7 +124,7 @@ public class List<T> {
     }
 
     /* 在下标 i 处插入（0..size；i==size 等价 push）；满时返回 false */
-    public bool insertAt(s32 i, T v) {
+    public bool insertAt(ssize i, T v) {
         if (this.count >= this.cap) return false;
         if (i < 0) i = 0;
         if (i > this.count) i = this.count;
@@ -140,7 +140,7 @@ public class List<T> {
     }
 
     /* 删除下标 i 的元素并移出返回（后续元素前移） */
-    public T removeAt(s32 i) {
+    public T removeAt(ssize i) {
         T out = this.items[i];
         s32 k = i;
         while (k + 1 < this.count) {
@@ -155,7 +155,7 @@ public class List<T> {
 
 public class IntList {
     public s32[] data;
-    public s32 count;
+    public usize count;
 
     public IntList(s32 cap) {
         if (cap < 1) cap = 1;
@@ -169,7 +169,7 @@ public class IntList {
         return n;
     }
 
-    public s32 size() { return this.count; }
+    public usize size() { return this.count; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.capacity(); }
     public void clear() { this.count = 0; }
@@ -182,10 +182,10 @@ public class IntList {
     }
 
     /* 扩容到 newcap（> 当前容量时）：标量元素直接拷贝，字段换新数组 */
-    public void reserve(s32 newcap) {
+    public void reserve(usize newcap) {
         if (newcap <= this.capacity()) return;
         s32[] buf = new s32[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) { buf[i] = this.data[i]; i = i + 1; }
         this.data = buf;
     }
@@ -196,8 +196,8 @@ public class IntList {
         return this.push(v);
     }
 
-    public s32 get(s32 i) { return this.data[i]; }
-    public void set(s32 i, s32 v) { this.data[i] = v; }
+    public s32 get(ssize i) { return this.data[i]; }
+    public void set(ssize i, s32 v) { this.data[i] = v; }
 
     /* 空表返回 0（调用方先用 size() 判断） */
     public s32 pop() {
@@ -206,8 +206,8 @@ public class IntList {
         return this.data[this.count];
     }
 
-    public s32 indexOf(s32 v) {
-        s32 i = 0;
+    public ssize indexOf(s32 v) {
+        usize i = 0;
         while (i < this.count) {
             if (this.data[i] == v) return i;
             i = i + 1;
@@ -219,7 +219,7 @@ public class IntList {
 
     public s32 sum() {
         s32 s = 0;
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             s = s + this.data[i];
             i = i + 1;
@@ -242,7 +242,7 @@ public class IntList {
         }
     }
     /* 补充：插入 / 删除 / 反转 / 末次出现（与泛型 List 对齐） */
-    public bool insertAt(s32 i, s32 v) {
+    public bool insertAt(ssize i, s32 v) {
         if (i < 0 || i > this.count) return false;
         while (this.count >= this.capacity()) this.reserve(this.capacity() * 2);
         s32 k = this.count;
@@ -253,7 +253,7 @@ public class IntList {
     }
 
     /* 删除下标 i 的元素并返回它；越界返回 0 */
-    public s32 removeAt(s32 i) {
+    public s32 removeAt(ssize i) {
         if (i < 0 || i >= this.count) return 0;
         s32 v = this.data[i];
         s32 k = i;
@@ -264,7 +264,7 @@ public class IntList {
 
     public void reverse() {
         s32 i = 0;
-        s32 j = this.count - 1;
+        ssize j = (ssize)this.count - 1;
         while (i < j) {
             s32 tmp = this.data[i];
             this.data[i] = this.data[j];
@@ -274,8 +274,8 @@ public class IntList {
         }
     }
 
-    public s32 lastIndexOf(s32 v) {
-        s32 i = this.count - 1;
+    public ssize lastIndexOf(s32 v) {
+        ssize i = (ssize)this.count - 1;
         while (i >= 0) {
             if (this.data[i] == v) return i;
             i = i - 1;
@@ -288,7 +288,7 @@ public class IntList {
 /* ---- s64 版本（同上，元素类型 s64；空表 pop 返回 0） ---- */
 public class Int64List {
     public s64[] data;
-    public s32 count;
+    public usize count;
 
     public Int64List(s32 cap) {
         if (cap < 1) cap = 1;
@@ -302,7 +302,7 @@ public class Int64List {
         return n;
     }
 
-    public s32 size() { return this.count; }
+    public usize size() { return this.count; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.capacity(); }
     public void clear() { this.count = 0; }
@@ -314,14 +314,14 @@ public class Int64List {
         return true;
     }
 
-    public s64 get(s32 i) { return this.data[i]; }
-    public void set(s32 i, s64 v) { this.data[i] = v; }
+    public s64 get(ssize i) { return this.data[i]; }
+    public void set(ssize i, s64 v) { this.data[i] = v; }
 
     /* 扩容到 newcap（> 当前容量时）：标量元素直接拷贝，字段换新数组 */
-    public void reserve(s32 newcap) {
+    public void reserve(usize newcap) {
         if (newcap <= this.capacity()) return;
         s64[] buf = new s64[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) { buf[i] = this.data[i]; i = i + 1; }
         this.data = buf;
     }
@@ -338,8 +338,8 @@ public class Int64List {
         return this.data[this.count];
     }
 
-    public s32 indexOf(s64 v) {
-        s32 i = 0;
+    public ssize indexOf(s64 v) {
+        usize i = 0;
         while (i < this.count) {
             if (this.data[i] == v) return i;
             i = i + 1;
@@ -351,7 +351,7 @@ public class Int64List {
 
     public s64 sum() {
         s64 s = 0;
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             s = s + this.data[i];
             i = i + 1;
@@ -373,7 +373,7 @@ public class Int64List {
         }
     }
     /* 补充：插入 / 删除 / 反转 / 末次出现（与泛型 List 对齐） */
-    public bool insertAt(s32 i, s64 v) {
+    public bool insertAt(ssize i, s64 v) {
         if (i < 0 || i > this.count) return false;
         while (this.count >= this.capacity()) this.reserve(this.capacity() * 2);
         s32 k = this.count;
@@ -384,7 +384,7 @@ public class Int64List {
     }
 
     /* 删除下标 i 的元素并返回它；越界返回 0 */
-    public s64 removeAt(s32 i) {
+    public s64 removeAt(ssize i) {
         if (i < 0 || i >= this.count) return 0;
         s64 v = this.data[i];
         s32 k = i;
@@ -395,7 +395,7 @@ public class Int64List {
 
     public void reverse() {
         s32 i = 0;
-        s32 j = this.count - 1;
+        ssize j = (ssize)this.count - 1;
         while (i < j) {
             s64 tmp = this.data[i];
             this.data[i] = this.data[j];
@@ -405,8 +405,8 @@ public class Int64List {
         }
     }
 
-    public s32 lastIndexOf(s64 v) {
-        s32 i = this.count - 1;
+    public ssize lastIndexOf(s64 v) {
+        ssize i = (ssize)this.count - 1;
         while (i >= 0) {
             if (this.data[i] == v) return i;
             i = i - 1;
@@ -419,7 +419,7 @@ public class Int64List {
 /* ---- f64 版本（同上；空表 pop 返回 0.0） ---- */
 public class FloatList {
     public f64[] data;
-    public s32 count;
+    public usize count;
 
     public FloatList(s32 cap) {
         if (cap < 1) cap = 1;
@@ -433,7 +433,7 @@ public class FloatList {
         return n;
     }
 
-    public s32 size() { return this.count; }
+    public usize size() { return this.count; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.capacity(); }
     public void clear() { this.count = 0; }
@@ -445,14 +445,14 @@ public class FloatList {
         return true;
     }
 
-    public f64 get(s32 i) { return this.data[i]; }
-    public void set(s32 i, f64 v) { this.data[i] = v; }
+    public f64 get(ssize i) { return this.data[i]; }
+    public void set(ssize i, f64 v) { this.data[i] = v; }
 
     /* 扩容到 newcap（> 当前容量时）：标量元素直接拷贝，字段换新数组 */
-    public void reserve(s32 newcap) {
+    public void reserve(usize newcap) {
         if (newcap <= this.capacity()) return;
         f64[] buf = new f64[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) { buf[i] = this.data[i]; i = i + 1; }
         this.data = buf;
     }
@@ -469,8 +469,8 @@ public class FloatList {
         return this.data[this.count];
     }
 
-    public s32 indexOf(f64 v) {
-        s32 i = 0;
+    public ssize indexOf(f64 v) {
+        usize i = 0;
         while (i < this.count) {
             if (this.data[i] == v) return i;
             i = i + 1;
@@ -482,7 +482,7 @@ public class FloatList {
 
     public f64 sum() {
         f64 s = 0.0;
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             s = s + this.data[i];
             i = i + 1;
@@ -504,7 +504,7 @@ public class FloatList {
         }
     }
     /* 补充：插入 / 删除 / 反转 / 末次出现（与泛型 List 对齐） */
-    public bool insertAt(s32 i, f64 v) {
+    public bool insertAt(ssize i, f64 v) {
         if (i < 0 || i > this.count) return false;
         while (this.count >= this.capacity()) this.reserve(this.capacity() * 2);
         s32 k = this.count;
@@ -515,7 +515,7 @@ public class FloatList {
     }
 
     /* 删除下标 i 的元素并返回它；越界返回 0.0 */
-    public f64 removeAt(s32 i) {
+    public f64 removeAt(ssize i) {
         if (i < 0 || i >= this.count) return 0.0;
         f64 v = this.data[i];
         s32 k = i;
@@ -526,7 +526,7 @@ public class FloatList {
 
     public void reverse() {
         s32 i = 0;
-        s32 j = this.count - 1;
+        ssize j = (ssize)this.count - 1;
         while (i < j) {
             f64 tmp = this.data[i];
             this.data[i] = this.data[j];
@@ -536,8 +536,8 @@ public class FloatList {
         }
     }
 
-    public s32 lastIndexOf(f64 v) {
-        s32 i = this.count - 1;
+    public ssize lastIndexOf(f64 v) {
+        ssize i = (ssize)this.count - 1;
         while (i >= 0) {
             if (this.data[i] == v) return i;
             i = i - 1;

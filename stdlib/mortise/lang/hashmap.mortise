@@ -13,8 +13,8 @@ public class IntHashMap {
     public s32[] keys;
     public s32[] values;
     public s32[] tags;      /* 0 空 / 1 用 / 2 墓碑 */
-    public s32 cap;
-    public s32 count;
+    public usize cap;
+    public usize count;
 
     public IntHashMap(s32 capacity) {
         if (capacity < 2) capacity = 2;
@@ -27,8 +27,8 @@ public class IntHashMap {
         this.count = 0;
     }
 
-    public s32 size() { return this.count; }
-    public s32 capacity() { return this.cap; }
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
 
     /* 扩容到 cap*2 并重新插入所有有效键值；仅在负载超过 ~70% 时调用 */
@@ -162,18 +162,19 @@ public class IntHashMap {
 
     /* 迭代：从槽位 start（含）起找下一个已用槽位，返回槽号；没有返回 -1
      * 用法：`s32 i = nextFilled(0); while (i >= 0) { s32 k = keyAt(i); s32 v = valueAt(i); …; i = nextFilled(i + 1); }` */
-    public s32 nextFilled(s32 start) {
-        s32 i = start;
+    public ssize nextFilled(ssize start) {
+        ssize i = start;
         if (i < 0) i = 0;
-        while (i < this.cap) {
+        ssize n = (ssize)this.cap;
+        while (i < n) {
             if (this.tags[i] == 1) return i;
             i = i + 1;
         }
         return -1;
     }
 
-    public s32 keyAt(s32 slot) { return this.keys[slot]; }
-    public s32 valueAt(s32 slot) { return this.values[slot]; }
+    public s32 keyAt(ssize slot) { return this.keys[slot]; }
+    public s32 valueAt(ssize slot) { return this.values[slot]; }
 
     public void clear() {
         s32 i = 0;

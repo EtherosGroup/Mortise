@@ -13,8 +13,8 @@ library namespace stack;
 
 public class Stack<T> {
     public T[] items;
-    public s32 count;
-    public s32 cap;
+    public usize count;
+    public usize cap;
 
     public Stack(s32 capacity) {
         if (capacity < 1) capacity = 1;
@@ -23,8 +23,8 @@ public class Stack<T> {
         this.count = 0;
     }
 
-    public s32 size() { return this.count; }
-    public s32 capacity() { return this.cap; }
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
@@ -45,7 +45,7 @@ public class Stack<T> {
     public void reserve(s32 newcap) {
         if (newcap <= this.cap) return;
         T[] buf = new T[newcap];
-        s32 i = 0;
+        usize i = 0;
         while (i < this.count) {
             T tmp = this.items[i];
             buf[i] = tmp;

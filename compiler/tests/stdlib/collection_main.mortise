@@ -1,0 +1,78 @@
+/* mortise.lang.util.collection —— Collection<E> 契约（usize 长度 / ssize 下标） */
+import mortise.lang.util.collection::Collection;
+import mortise.lang.util.iterable::Iterable;
+import mortise.lang.io::printlnInt;
+import mortise.lang.io::printInt;
+
+class Box implements Collection<s32> {
+    self s32[] xs;
+    self usize used;
+    Box() {
+        s32 n = 4;
+        this.xs = new s32[n];
+        this.used = 0;
+    }
+    public usize size() { return this.used; }
+    public bool isEmpty() { return this.used == 0; }
+    public bool add(s32 item) {
+        if (this.used >= 4) return false;
+        this.xs[this.used] = item;
+        this.used = this.used + 1;
+        return true;
+    }
+    public bool contains(s32 item) { return this.indexOf(item) >= 0; }
+    public ssize indexOf(s32 item) {
+        usize i = 0;
+        while (i < this.used) {
+            if (this.xs[i] == item) return (ssize)i;
+            i = i + 1;
+        }
+        return -1;
+    }
+    public bool removeAt(usize index) {
+        if (index >= this.used) return false;
+        usize k = index;
+        while (k + 1 < this.used) { this.xs[k] = this.xs[k + 1]; k = k + 1; }
+        this.used = this.used - 1;
+        return true;
+    }
+    override iteration s32 { return this.xs; }
+}
+
+s32 main() {
+    Box b = new Box();
+    /* 空容器 */
+    if (!b.isEmpty()) return 1;
+    if (b.size() != 0) return 2;
+    if (b.indexOf(1) != -1) return 3;
+
+    b.add(3);
+    b.add(4);
+    b.add(3);
+    if (b.size() != 3) return 4;
+    if (b.isEmpty()) return 5;
+
+    /* 下标语义：首次 / 是否存在 / 未找到 */
+    if (b.indexOf(4) != 1) return 6;
+    if (b.indexOf(3) != 0) return 7;
+    if (b.indexOf(9) != -1) return 8;
+    if (!b.contains(4)) return 9;
+    if (b.contains(9)) return 10;
+
+    /* removeAt：删除后 size 减少、元素左移 */
+    if (!b.removeAt(1)) return 11;
+    if (b.size() != 2) return 12;
+    if (b.indexOf(4) != -1) return 13;
+    if (b.indexOf(3) != 0) return 14;
+    if (b.removeAt(99)) return 15;        /* 越界 → false */
+
+    /* 遍历（iteration 协议）：返回的是**整个缓冲区**的借用视图，
+     * 长度 = 容量（4），且 `removeAt` 只左移不清尾槽 ⇒ 尾部残留旧值 */
+    s32 nseen = 0;
+    foreach (s32 v in b) { nseen = nseen + 1; }
+    if (nseen != 4) return 16;          /* 视图长度 = 缓冲区容量，而非 size() */
+
+    printlnInt((s64)b.size());
+    printlnInt((s64)b.indexOf(3));
+    return 0;
+}
