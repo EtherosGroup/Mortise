@@ -1177,6 +1177,15 @@ test-cli: $(BIN)
 	    *) echo "FAIL(cli): --stdlib-exclude 不存在的文件行为异常：$$out_excl"; fail=1;; \
 	  esac; \
 	  rm -rf build/cli-stdlib-excl; \
+	  mkdir -p build/cli-hidden; \
+	  printf 'package hid;\nlibrary namespace lib;\npublic interface Pub { }\n' > build/cli-hidden/pub.mortise; \
+	  cp build/cli-hidden/pub.mortise build/cli-hidden/.mortise-check-pub-1.mortise; \
+	  djson_h=$$($(BIN) --deps-json --stdlib build/cli-hidden build/cli-hidden/pub.mortise 2>/dev/null); \
+	  case "$$djson_h" in \
+	    *".mortise-check-pub-1.mortise"*) echo "FAIL(cli): --stdlib 不应收录点开头的快照文件"; fail=1;; \
+	    *) echo "PASS(cli): --stdlib 跳过点开头的临时快照（第 907 轮根因）";; \
+	  esac; \
+	  rm -rf build/cli-hidden; \
 	  mkdir -p build/cli-stdlib-rec/sub/deep; \
 	  printf 'package rec;\nlibrary namespace root;\npublic class Root { public Root() { } }\n' > build/cli-stdlib-rec/root.mortise; \
 	  printf 'package rec.sub;\nlibrary namespace mid;\npublic class Mid { public Mid() { } }\n' > build/cli-stdlib-rec/sub/mid.mortise; \

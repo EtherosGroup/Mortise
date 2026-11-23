@@ -108,7 +108,7 @@ const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "ta
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
 let implIndexCache = null;   /* 基类/接口名 → 实现类符号列表 */
 /* 工作区库单元 / 随附 stdlib 预编译成 `.lib`（--obj），检查时用 --lib 传入以解析 import */
-let libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
+let libCache = { built: false, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
 let shuttingDown = false;
 let initialized = false;
 
@@ -265,7 +265,8 @@ async function computeDiagnostics(uri) {
 
     if (compilerPath && doc.filePath) {
         try {
-            const libArgs = await buildWorkspaceLibs();
+            await buildWorkspaceLibs();          /* 先保证 libCache 就绪（libArgsFor 读它） */
+            const libArgs = libArgsFor(doc.filePath);
             const result = await compilerApi.runBufferCompiler(compilerPath, doc.filePath, text, {
                 extraArgs: [...compilerArgs, ...libArgs],
             });
@@ -935,6 +936,11 @@ function listSourceFiles(dir) {
         return out;
     }
     for (const ent of entries) {
+        /* 跳过点文件/点目录：编辑器把未保存缓冲区写成 `.mortise-check-<stem>-<seq>.mortise`
+         * （内容 = 某个库源码的**副本**）。若把它们当库源码收录，同一批声明会以两个文件的形式
+         * 进入单元 ⇒ `duplicate declaration of class 'Iterable' in namespace 'iterable'`
+         * 正常源文件不会以点开头，隐藏项一律跳过 */
+        if (ent.name.startsWith(".")) continue;
         const full = join(dir, ent.name);
         if (ent.isDirectory()) out.push(...listSourceFiles(full));
         else if (ent.isFile() && [".mortise", ".mor"].includes(extname(ent.name))) out.push(full);
@@ -993,24 +999,48 @@ function buildWorkspaceLibs() {
             sources.push(...collectLibraryCandidateFiles());
             let idx = 0;
             const sourceSet = new Set(sources);
+            /* `.lib` 对象 → 它的源文件：编译某个库源码的**缓冲区快照**时必须把该源文件的 `.lib` 去掉，
+             * 同一批声明以「源码 + 库元数据」两种身份进入单元 ⇒
+             * `duplicate declaration of class 'Iterable' in namespace 'iterable'` */
+            const bySource = new Map();
             for (const file of sources) {
                 const outPath = join(dir, `lib${idx++}.o`);
                 try {
                     const result = await compilerApi.runObjBuild(compilerPath, file, outPath, args);
-                    if (result.ok) args.push("--lib", outPath);
+                    if (result.ok) { args.push("--lib", outPath); bySource.set(file, outPath); }
                     else log("lib build failed:", file, (result.stderr || result.error || "").trim().split("\n")[0]);
                 } catch (err) {
                     log("lib build threw:", file, err?.message ?? err);
                 }
             }
-            libCache = { built: true, building: null, args, dir, sources: sourceSet };
+            libCache = { built: true, building: null, args, dir, sources: sourceSet, bySource };
             log("workspace libs:", args.length / 2, "objects");
         } else {
-            libCache = { built: true, building: null, args: [], dir: null, sources: new Set() };
+            libCache = { built: true, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
         }
         return libCache.args;
     })();
     return libCache.building;
+}
+
+/* 取用于编译 `file` 的 `--lib` 参数：**排除该文件自己预编译出的 `.lib`**
+ *
+ * 编辑器把缓冲区快照（内容 = 该文件的未保存版本）交给编译器时，若该文件自己也有 `.lib`，
+ * 同一批声明会以「源码 + 库元数据」两种身份进入单元 ⇒
+ * `duplicate declaration of class 'Iterable' in namespace 'iterable'`（实测复现）
+ * 其它库的 `.lib` 照常传入（它们不是本次编译的输入） */
+function libArgsFor(file) {
+    const args = libCache.args ?? [];
+    const own = file && libCache.bySource ? libCache.bySource.get(file) : null;
+    if (!own) return args;
+    const out = [];
+    for (let i = 0; i < args.length; i++) {
+        if (args[i] !== "--lib") { out.push(args[i]); continue; }
+        const value = args[i + 1];
+        i++;
+        if (value !== own) out.push("--lib", value);
+    }
+    return out;
 }
 
 /* 库源文件被编辑/保存 → 丢弃预编译对象与工作区符号索引，下次诊断/跳转时重建 */
@@ -1019,7 +1049,7 @@ function invalidateLibsFor(uri) {
     if (!file) return;
     if (!libCache.sources || !libCache.sources.has(file)) return;
     cleanupLibCache();
-    libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
+    libCache = { built: false, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
     refsCache.clear();
     refsDiskCache.clear();
@@ -1729,7 +1759,8 @@ function editDistance(a, b, max = 2) {
 async function scanWorkspaceUnusedImports(preferFile) {
     if (!compilerPath) return null;
     if (unusedImportScanCache) return unusedImportScanCache;
-    const libArgs = await buildWorkspaceLibs();
+    await buildWorkspaceLibs();
+    const libArgs = libArgsFor(preferFile);
     /* 强制打开 --warnings（去掉用户参数里已有的同名项）；没有未使用 import 诊断可复用 */
     const extraArgs = ["--warnings", ...compilerArgs.filter((a) => String(a) !== "--warnings"), ...libArgs];
     const files = collectWorkspaceFiles();
@@ -3170,7 +3201,7 @@ function invalidateWorkspaceCaches() {
     implIndexCache = null;
     unusedImportScanCache = null;
     cleanupLibCache();
-    libCache = { built: false, building: null, args: [], dir: null, sources: new Set() };
+    libCache = { built: false, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
     refsCache.clear();
     refsDiskCache.clear();

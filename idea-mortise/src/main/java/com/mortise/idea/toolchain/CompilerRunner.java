@@ -52,7 +52,11 @@ public final class CompilerRunner {
         try {
             snapshot = writeSnapshot(sourceFile, text);
             List<String> args = checkArgs(warnings);
-            return run(project, snapshot, args, DEFAULT_TIMEOUT_MS);
+            /* 快照替代的是**原文件**：原文件若在标准库目录里（编辑标准库源码时就是这样），
+             * `--stdlib` 会把原文件也收录进来 ⇒ 同一批声明进单元两次，报
+             * `duplicate declaration of class 'Iterable' in namespace 'iterable'`
+             * 把原文件从 `--stdlib` 结果里排除掉（快照路径与原文件路径不同，编译器无法自行识别） */
+            return run(project, snapshot, args, DEFAULT_TIMEOUT_MS, sourceFile);
         } finally {
             if (snapshot != null) {
                 try {
@@ -82,6 +86,20 @@ public final class CompilerRunner {
                                       @NotNull Path inputFile,
                                       @NotNull List<String> args,
                                       int timeoutMs) throws Exception {
+        return run(project, inputFile, args, timeoutMs, null);
+    }
+
+    /**
+     * 任意子命令；args 里不含输入文件路径
+     *
+     * @param excludeFromStdlib 需要从 `--stdlib` 收录结果里排除的文件（编辑器快照场景：传**被快照替代的
+     *                          原文件**）。null 表示不排除
+     */
+    public static @NotNull Result run(@Nullable Project project,
+                                      @NotNull Path inputFile,
+                                      @NotNull List<String> args,
+                                      int timeoutMs,
+                                      @Nullable Path excludeFromStdlib) throws Exception {
         Path compiler = Toolchain.compilerPath(project);
         if (compiler == null) {
             throw new MissingCompilerException("找不到 mortisec：设置 → 工具 → Mortise → 编译器路径");
@@ -94,6 +112,10 @@ public final class CompilerRunner {
         if (stdlib != null && !args.contains("--stdlib") && !args.contains("--no-stdlib")) {
             command.add("--stdlib");
             command.add(stdlib.toString());
+            if (excludeFromStdlib != null) {
+                command.add("--stdlib-exclude");
+                command.add(excludeFromStdlib.toString());
+            }
         }
         command.addAll(MortiseSettings.getInstance().extraArgs());
 

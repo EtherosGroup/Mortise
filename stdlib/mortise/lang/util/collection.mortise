@@ -11,7 +11,7 @@ package mortise.lang.util;
 
 library namespace collection;
 
-/**
+/*
  * 集合契约：`size` 返回元素个数，`isEmpty` 判断是否为空，`add` 追加一个元素
  *
  * 接口只有签名，实现由具体容器类提供
@@ -19,5 +19,5 @@ library namespace collection;
 public interface Collection<E> {
     usize size();
     bool isEmpty();
-    bool add(E e);
+    bool add(E item);
 }
