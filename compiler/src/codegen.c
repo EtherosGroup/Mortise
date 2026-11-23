@@ -7552,6 +7552,14 @@ static void emit_runtime(struct buf *b)
      * 见 docs/11 附六的设计说明 */
     braw(b, "    .globl __thread_next\n");
     braw(b, "__thread_next:\n    .zero 8\n");
+    /* 槽位占用表：每槽 1 字节。1 = 已 spawn 且未 join
+     * `__thread_next` 仍记录「用过的最大槽 + 1」，用于句柄上界检查；
+     * 真正的分配改为**扫描本表找空闲槽** ⇒ join 过的槽可复用（线程池回收） */
+    braw(b, "__thread_busy:\n    .zero 4\n");
+    /* 对齐到 16 字节（实测）：`__thread_stacks` 必须是 16 的倍数，
+     * `and rsp,-16` 之后的栈顶与「栈块边界」错位，子线程写栈会踩到相邻数据
+     * —— 表现为**与该夹具无关**的死循环（实测 14 个 codegen 夹具在 --emit 路径卡死） */
+    braw(b, "__thread_pad:\n    .zero 12\n");
     braw(b, "__thread_stacks:\n    .zero 262144\n");
     braw(b, "__thread_states:\n    .zero 192\n");   /* 4 槽 × 48 字节；[32]=pid */
     braw(b, "    .globl __heap_lock\n");
@@ -7614,12 +7622,30 @@ static void emit_runtime(struct buf *b)
     braw(b, "    push rbp\n    mov rbp, rsp\n");
     braw(b, "    sub rsp, 32\n");
     braw(b, "    mov [rbp-8], rdi\n");             /* 入口地址 */
-    braw(b, "    mov rax, [rip + __thread_next]\n");
-    braw(b, "    cmp rax, 4\n");
+    /* 扫描 `__thread_busy` 找**空闲槽**（：join 过的槽可复用）
+     * 之前用 `__thread_next` 单调自增，线程池只能创建 4 个就永久耗尽 */
+    braw(b, "    xor ecx, ecx\n");                 /* slot = 0 */
+    braw(b, ".Lts_scan:\n");
+    braw(b, "    cmp rcx, 4\n");
     braw(b, "    jae .Lts_full\n");
-    braw(b, "    lea rcx, [rip + __thread_next]\n");
-    braw(b, "    lea rdx, [rax + 1]\n");
-    braw(b, "    mov [rcx], rdx\n");               /* 占用该槽 */
+    braw(b, "    lea rax, [rip + __thread_busy]\n");
+    braw(b, "    movzx edx, byte ptr [rax + rcx]\n");
+    braw(b, "    test edx, edx\n");
+    braw(b, "    jz .Lts_found\n");                /* busy == 0 ⇒ 空闲 */
+    braw(b, "    add rcx, 1\n");
+    braw(b, "    jmp .Lts_scan\n");
+    braw(b, ".Lts_found:\n");
+    braw(b, "    lea rax, [rip + __thread_busy]\n");
+    braw(b, "    mov byte ptr [rax + rcx], 1\n");  /* 标记占用 */
+    /* 维护 `__thread_next` 作为「用过的最大槽 + 1」（句柄上界检查用） */
+    braw(b, "    mov rax, rcx\n");
+    braw(b, "    add rax, 1\n");
+    braw(b, "    mov rdx, [rip + __thread_next]\n");
+    braw(b, "    cmp rax, rdx\n");
+    braw(b, "    jbe .Lts_next_ok\n");
+    braw(b, "    mov [rip + __thread_next], rax\n");
+    braw(b, ".Lts_next_ok:\n");
+    braw(b, "    mov rax, rcx\n");                 /* rax = slot（后续代码按此用） */
     braw(b, "    mov [rbp-16], rax\n");            /* slot */
     /* 状态块 = __thread_states + slot*32 */
     braw(b, "    mov rcx, rax\n");
@@ -7700,6 +7726,15 @@ static void emit_runtime(struct buf *b)
     /* futex 等待：state[40] 从 0 等到 1
      * FUTEX_WAIT(addr, expected=0) 在 *addr == 0 时睡眠，被唤醒或值变化后返回；
      * 子线程结束时写 1 并 FUTEX_WAKE */
+    /* **槽位空闲 ⇒ 立即返回**（修）：join 一次后槽位被回收
+     * （busy=0、完成标志清 0），此时再 join 同一 tid 会去等一个永远为 0 的标志
+     * ⇒ futex 永久阻塞（实测 `thread_spawn` 夹具卡死） */
+    braw(b, "    mov rcx, [rbp-8]\n");            /* tid */
+    braw(b, "    sub rcx, 1\n");
+    braw(b, "    lea rax, [rip + __thread_busy]\n");
+    braw(b, "    movzx r8d, byte ptr [rax + rcx]\n");
+    braw(b, "    test r8d, r8d\n");
+    braw(b, "    jz .Ltj_ret\n");                  /* 已回收 → 无需等待 */
     braw(b, ".Ltj_wait:\n");
     braw(b, "    mov eax, dword ptr [rdx + 40]\n");
     braw(b, "    test eax, eax\n");
@@ -7714,9 +7749,15 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rdx, [rbp-24]\n");            /* 恢复 state，重查标志 */
     braw(b, "    jmp .Ltj_wait\n");
     braw(b, ".Ltj_reap:\n");
-    /* 回收：pid 清零（槽位仍留在 next 之上，见 docs 说明：静态池不重用） */
+    /* 回收槽位：清 pid、清完成标志、清占用表 ⇒ 该槽可被下次 spawn 复用
+     * 必须**先清 busy 再返回**；线程池仍会单调耗尽 */
     braw(b, "    mov rdx, [rbp-16]\n");
     braw(b, "    mov qword ptr [rdx + 32], 0\n");
+    braw(b, "    mov dword ptr [rdx + 40], 0\n");
+    braw(b, "    mov rax, [rbp-8]\n");             /* tid */
+    braw(b, "    sub rax, 1\n");                   /* slot */
+    braw(b, "    lea rcx, [rip + __thread_busy]\n");
+    braw(b, "    mov byte ptr [rcx + rax], 0\n");
     braw(b, "    xor eax, eax\n");
     braw(b, ".Ltj_ret:\n");
     braw(b, "    leave\n    ret\n");

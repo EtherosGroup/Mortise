@@ -54,6 +54,15 @@ s32 main() {
      * （实测整套 test-gc 卡死） */
     if (sys::joinThread(1) != 0) return 14;
 
+    /* 线程池回收：join 掉 4 个之后，槽位应全部释放，能再 spawn 满 4 个
+     * 早期实现用 `__thread_next` 单调自增、从不回收 ⇒ 线程池用满 4 次就永久耗尽 */
+    s32 e2 = sys::spawnThread(worker);
+    if (e2 != 1) return 15;         /* 槽位 0 已回收 ⇒ 复用为 tid 1 */
+    s32 f2 = sys::spawnThread(worker);
+    if (f2 != 2) return 16;
+    if (sys::joinThread(e2) != 0) return 17;
+    if (sys::joinThread(f2) != 0) return 18;
+
     /* 主线程继续跑（与子线程并发），不崩即可 */
     s32 i = 0;
     while (i < 100000) { i = i + 1; }

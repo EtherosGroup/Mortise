@@ -127,3 +127,6 @@ mov qword ptr [rip + __lk], 0
 mov rdi, 0x10F00
 mov eax, 0xFF
 mov rsi, 0b1010
+# 基址+索引寻址的字节存取（第 925 轮：线程槽位表用）
+mov byte ptr [rcx + rax], 0
+movzx edx, byte ptr [rax + rcx]
