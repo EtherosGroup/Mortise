@@ -25,4 +25,11 @@ public interface Collection<E> extends Iterable<E> {
     bool contains(E item);
     ssize indexOf(E item);
     bool removeAt(usize index);
-}
+}/*
+ * 待决策：`removeAt` 的返回契约。本接口定为 bool（是否删除成功），但 List 系列的
+ * removeAt 返回被移出的元素（T、s32、s64、f64），两者不能兼得（语言无重载）
+ * 可选方案：接口改成删除即丢弃并在别处返回元素；或接口保留 bool 而 List 不实现本接口
+ * 决定前 List 等不实现本接口（见 list.mortise 文件头注释）
+ */
+
+
