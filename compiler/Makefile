@@ -1186,6 +1186,18 @@ test-cli: $(BIN)
 	    *) echo "PASS(cli): --stdlib 跳过点开头的临时快照（第 907 轮根因）";; \
 	  esac; \
 	  rm -rf build/cli-hidden; \
+	  mkdir -p build/cli-deptrans; \
+	  printf 'package dt;\nlibrary namespace alib;\npublic interface A { }\n' > build/cli-deptrans/a.mortise; \
+	  printf 'package dt;\nlibrary namespace blib;\npublic interface B { }\n' > build/cli-deptrans/b.mortise; \
+	  $(BIN) --obj build/cli-deptrans/a.mortise -o build/cli-deptrans/a.o >/dev/null 2>&1; \
+	  $(BIN) --obj build/cli-deptrans/b.mortise -o build/cli-deptrans/b.o --lib build/cli-deptrans/a.o >/dev/null 2>&1; \
+	  strings build/cli-deptrans/b.o 2>/dev/null | grep -q "^dep dt.alib" \
+	    && echo "PASS(cli): --obj 把命令行 --lib 记进 dep 行（传递依赖机制）" \
+	    || { echo "FAIL(cli): --obj 未记录 --lib 为 dep"; fail=1; }; \
+	  $(BIN) --check build/cli-deptrans/a.mortise --lib build/cli-deptrans/b.o >/dev/null 2>&1 \
+	    && { echo "FAIL(cli): b.o 的 dep 会传递加载 a → 与输入 a.mortise 重复声明"; fail=1; } \
+	    || echo "PASS(cli): dep 传递加载会导致输入重复（编辑器必须逐库独立编译，第 908 轮根因）"; \
+	  rm -rf build/cli-deptrans; \
 	  mkdir -p build/cli-stdlib-rec/sub/deep; \
 	  printf 'package rec;\nlibrary namespace root;\npublic class Root { public Root() { } }\n' > build/cli-stdlib-rec/root.mortise; \
 	  printf 'package rec.sub;\nlibrary namespace mid;\npublic class Mid { public Mid() { } }\n' > build/cli-stdlib-rec/sub/mid.mortise; \

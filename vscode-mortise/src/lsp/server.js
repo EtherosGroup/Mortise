@@ -997,16 +997,33 @@ function buildWorkspaceLibs() {
             const stdlib = inferStdlibDir();
             if (stdlib) sources.push(...listSourceFiles(stdlib));
             sources.push(...collectLibraryCandidateFiles());
+            /* **必须去重**：仓库布局下随附 stdlib 本身就在工作区内，`collectLibraryCandidateFiles()`
+             * 会把同一批文件再收一遍 ⇒ 同一源文件被编成两个 `.lib`，`libArgsFor` 只滤掉一个，
+             * 另一个仍与源码快照重复声明（实测：29 个 stdlib 文件全部重复）✓ */
+            const seenSource = new Set();
+            const uniqueSources = sources.filter((f) => {
+                const abs = resolve(f);
+                if (seenSource.has(abs)) return false;
+                seenSource.add(abs);
+                return true;
+            });
             let idx = 0;
-            const sourceSet = new Set(sources);
+            const sourceSet = new Set(uniqueSources);
             /* `.lib` 对象 → 它的源文件：编译某个库源码的**缓冲区快照**时必须把该源文件的 `.lib` 去掉，
              * 同一批声明以「源码 + 库元数据」两种身份进入单元 ⇒
              * `duplicate declaration of class 'Iterable' in namespace 'iterable'` */
             const bySource = new Map();
-            for (const file of sources) {
+            /* **不把已编好的库作为 `--lib` 传给后面的库**：`--obj` 会把命令行上的每个 `--lib`
+             * 记进产物元数据的 `dep` 行（"直接依赖"），于是链式累积会让后面的库**声称依赖**
+             * 前面每一个库。而 dep 行会被消费方**传递加载** ⇒ 编译 A 的源码时会顺带把 A 自己
+             * 也加载一次（A 被更早的库列为 dep）→ `duplicate declaration of A`
+             * （实测：`iterable.o` 的 dep 里含 `mortise.lang.util.collection`，
+             * 编译 `collection.mortise` 时它被传递加载 → duplicate）
+             * 各库源码都自带 import，不依赖 `--lib` 也能编；编译**应用**时才需要这些对象 */
+            for (const file of uniqueSources) {
                 const outPath = join(dir, `lib${idx++}.o`);
                 try {
-                    const result = await compilerApi.runObjBuild(compilerPath, file, outPath, args);
+                    const result = await compilerApi.runObjBuild(compilerPath, file, outPath, []);
                     if (result.ok) { args.push("--lib", outPath); bySource.set(file, outPath); }
                     else log("lib build failed:", file, (result.stderr || result.error || "").trim().split("\n")[0]);
                 } catch (err) {
@@ -1032,13 +1049,20 @@ function buildWorkspaceLibs() {
 function libArgsFor(file) {
     const args = libCache.args ?? [];
     const own = file && libCache.bySource ? libCache.bySource.get(file) : null;
-    if (!own) return args;
     const out = [];
     for (let i = 0; i < args.length; i++) {
         if (args[i] !== "--lib") { out.push(args[i]); continue; }
         const value = args[i + 1];
         i++;
-        if (value !== own) out.push("--lib", value);
+        if (value === own) continue;
+        /* 临时目录可能已被清理（配置变更 / 关闭文档时 `cleanupLibCache()` 删掉了它），
+         * 此时把死路径传给编译器会得到 `error: library "..." not found (searched: /sys/lib)`
+         * 只保留**仍然存在**的对象，并让缓存失效以便下次重建 */
+        if (!value || !existsSync(value)) {   /* 目录已回收：丢弃并把缓存标记为待重建 */
+            libCache.built = false;
+            continue;
+        }
+        out.push("--lib", value);
     }
     return out;
 }
