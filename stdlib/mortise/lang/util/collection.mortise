@@ -26,9 +26,18 @@ public interface Collection<E> extends Iterable<E> {
     ssize indexOf(E item);
     bool removeAt(usize index);
 }/*
- * 待决策：`removeAt` 的返回契约。本接口定为 bool（是否删除成功），但 List 系列的
- * removeAt 返回被移出的元素（T、s32、s64、f64），两者不能兼得（语言无重载）
- * 可选方案：接口改成删除即丢弃并在别处返回元素；或接口保留 bool 而 List 不实现本接口
+ * 待决策（两个，都不在接口本身）：
+ *
+ * 一、removeAt 的返回契约。本接口定为 bool（是否删除成功），但 List 系列的 removeAt
+ *     返回被移出的元素（T、s32、s64、f64），两者不能兼得（语言无重载）
+ *     可选方案：接口改成删除即丢弃并在别处返回元素；或接口保留 bool 而 List 不实现
+ *
+ * 二、iteration 只能返回「整个数组」。协议签名是 iteration E { return E[]; }，
+ *     数组长度即遍历长度；而容器通常「容量 > 元素个数」（实测 List<s32>(8) 放 3 个
+ *     元素后 foreach 仍遍历 8 次，尾部读到未写入槽）。于是实现 Collection 的容器
+ *     无法靠 iteration 只暴露前 size() 个元素 —— 这需要语言层支持
+ *     （例如 iteration 允许返回「视图 + 长度」，或引入 size 感知的遍历协议）
+ *
  * 决定前 List 等不实现本接口（见 list.mortise 文件头注释）
  */
 
