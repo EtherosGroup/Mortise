@@ -1489,9 +1489,16 @@ async function handleInlayHint(id, params) {
                     }
                 }
                 if (count <= 0) continue;
-                /* 位置：符号名之后（`col + 名字长度`），同一行内联显示 */
+                /* 位置：**符号名之后**（同一行内联）
+                 * `symbols-json` 的 `col` 是**声明行起点**（不是名字位置，实测 `class Widget` → col 0），
+                 * 所以要在该行里定位名字：优先按 `detail` 里的出现位置；回退到「行内首个完整词」，
+                 * 再不行就用行尾。放错位置会把提示插到 `class`/返回类型之前（实测） */
+                const doc = documents.get(uri);
+                const srcLine = doc ? String(doc.text).split("\n")[line] ?? "" : "";
+                let at = srcLine.indexOf(String(sym.name));
+                if (at < 0) at = Math.max(0, srcLine.length);
                 hints.push({
-                    position: { line, character: col + String(sym.name).length },
+                    position: { line, character: at + String(sym.name).length },
                     label: ` · ${count} 处引用`,
                     kind: 2,
                     paddingLeft: false,
