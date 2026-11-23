@@ -580,6 +580,39 @@ static void stdlib_scan_dir(const char *dir, int depth, struct mc_stdlib_scan *o
     closedir(d);
 }
 
+/* `--stdlib-exclude <文件>`：从 `--stdlib` 收录结果里**排除**指定文件
+ *
+ * 用途：编辑器把未保存的缓冲区写成同目录临时快照（`.mortise-check-*.mortise`）再交给编译器，
+ * 此时 `--stdlib` 会把被快照替代的**原文件**也收录进来 ⇒ 同一批声明进入单元两次，报
+ * 「duplicate declaration of function 'println' in namespace 'io'」。编辑器用本选项排除原文件
+ * 路径按 `realpath` 归一后比较（相对/绝对、`./x`、尾斜杠都能命中） */
+#define MC_STDLIB_MAX_EXCLUDES 64
+static char *g_stdlib_excludes[MC_STDLIB_MAX_EXCLUDES];
+static int g_stdlib_nexcludes = 0;
+
+static void add_stdlib_exclude(const char *path)
+{
+    if (!path || !path[0]) return;
+    if (g_stdlib_nexcludes >= MC_STDLIB_MAX_EXCLUDES) {
+        fprintf(stderr, "warning: too many --stdlib-exclude (max %d); ignoring '%s'\n",
+                MC_STDLIB_MAX_EXCLUDES, path);
+        return;
+    }
+    char resolved[4096];
+    const char *keep = realpath(path, resolved) ? resolved : path;
+    g_stdlib_excludes[g_stdlib_nexcludes++] = strdup(keep);
+}
+
+static int stdlib_is_excluded(const char *path)
+{
+    if (!path) return 0;
+    char resolved[4096];
+    const char *norm = realpath(path, resolved) ? resolved : path;
+    for (int i = 0; i < g_stdlib_nexcludes; i++)
+        if (strcmp(g_stdlib_excludes[i], norm) == 0) return 1;
+    return 0;
+}
+
 static int append_stdlib_inputs(const char *dir, const char **inputs, int *pninputs)
 {
     struct stat st;
@@ -600,6 +633,7 @@ static int append_stdlib_inputs(const char *dir, const char **inputs, int *pninp
     }
     qsort(scan.files, (size_t)scan.n, sizeof scan.files[0], cmp_str);
     for (int i = 0; i < scan.n; i++) {
+        if (stdlib_is_excluded(scan.files[i])) { free(scan.files[i]); continue; }   /* --stdlib-exclude */
         int dup = 0;
         for (int k = 0; k < *pninputs && !dup; k++)
             if (strcmp(inputs[k], scan.files[i]) == 0) dup = 1;
@@ -925,8 +959,10 @@ static void usage(const char *prog, FILE *out)
             "       --lib   : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2），\n"
             "                于是 import 库符号无需库源码；--libdir 追加查找目录\n"
             "       --syslibdir: 系统库目录（默认 /sys/lib，规范 15.4.2；在 --libdir 之后查找）\n"
-            "       --stdlib <dir>: 把目录里全部 *.mortise（排序后）追加为输入（标准库源码一起编译；\n"
-            "                        可执行单元默认开启死代码消除，产物不会因此膨胀）\n"
+            "       --stdlib <dir>: 把目录及子目录里全部 *.mortise（按路径排序）追加为输入（标准库源码\n"
+            "                        一起编译；可执行单元默认开启死代码消除，产物不会因此膨胀）\n"
+            "       --stdlib-exclude <文件>: 从 --stdlib 结果里排除该文件（编辑器用：缓冲区快照替代\n"
+            "                        的原文件不能再被收录，否则同一批声明进单元两次；可重复）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --nil-check  : 解引用空指针时打印行号并 exit 139（调试用，默认关闭；仅可执行单元）\n"
@@ -1340,6 +1376,10 @@ int main(int argc, char **argv)
             if (i + 1 >= argc) { fprintf(stderr, "--stdlib requires a directory\n"); return 2; }
             if (stdlib_dir) { fprintf(stderr, "too many --stdlib\n"); return 2; }
             stdlib_dir = argv[++i];
+        }
+        else if (strcmp(a, "--stdlib-exclude") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "--stdlib-exclude requires a path\n"); return 2; }
+            add_stdlib_exclude(argv[++i]);
         }
         else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "-o requires a path\n"); return 2; }

@@ -236,10 +236,21 @@ async function runBufferCompiler(compilerPath, file, text, options = {}) {
         };
     }
 
+    /* 快照替代的是**原文件**：若原文件本身在 `--stdlib` 目录里（编辑标准库源码时就是这样），
+     * `--stdlib` 会把原文件也收录进来 ⇒ 同一批声明进单元两次，报
+     * 「duplicate declaration of function 'println' in namespace 'io'」
+     * 这里显式告诉编译器把原文件排除掉。原文件不存在（新建未保存）时无需排除 */
+    const args = [...extraArgs];
+    const hasStdlib = args.some((arg) => arg === "--stdlib");
+    const alreadyExcluded = args.some((arg, i, all) => arg === "--stdlib-exclude");
+    if (hasStdlib && !alreadyExcluded && defaultExists(file)) {
+        args.push("--stdlib-exclude", String(file));
+    }
+
     let result = null;
     let cleanupError = null;
     try {
-        result = await runCompiler(compilerPath, tempPath, { extraArgs, timeout, maxBuffer, cwd, signal });
+        result = await runCompiler(compilerPath, tempPath, { extraArgs: args, timeout, maxBuffer, cwd, signal });
     } finally {
         try { unlinkSync(tempPath); } catch (err) { cleanupError = String(err?.message ?? err); }
     }

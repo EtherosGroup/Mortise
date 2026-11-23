@@ -1,0 +1,23 @@
+/*
+ * mortise.lang.util.collection —— 集合接口（实现扩展）
+ *
+ * `Collection<E>` 是容器的最小契约：大小、空判定、添加。实现类按需再实现
+ * `Iterable<E>`（`iteration E` 返回内部数组）即可被 `foreach` 遍历
+ *
+ * 位置：`lang/util/`（标准库子目录；`--stdlib` 自起递归收录）
+ */
+
+package mortise.lang.util;
+
+library namespace collection;
+
+/**
+ * 集合契约：`size` 返回元素个数，`isEmpty` 判断是否为空，`add` 追加一个元素
+ *
+ * 接口只有签名，实现由具体容器类提供
+ */
+public interface Collection<E> {
+    usize size();
+    bool isEmpty();
+    bool add(E e);
+}

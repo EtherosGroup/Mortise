@@ -726,12 +726,18 @@ if (!existsSync(snippetsFile)) {
                     const text = readFileSync(full, "utf8");
                     const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(text);
                     const ns = /^\s*library\s+namespace\s+([A-Za-z0-9_]+)\s*;/m.exec(text);
+                    /* 同一 namespace 可以分布在多个文件（接口拆分是正常写法，如
+                     * `util/iterable.mortise` 与 `util/collection.mortise` 同属一个 package+namespace）：
+                     * 这里按**去重后的命名空间集合**比对，不能按文件数比对 */
                     if (pkg && ns) actual.push(`${pkg[1]}.${ns[1]}`);
                 }
             };
             walk(stdlibDir);
-            actual.sort();
-            const declared = [...STDLIB_NAMESPACES].sort();
+            const uniq = (list) => [...new Set(list)].sort();
+            const actualNames = uniq(actual);
+            const declared = uniq(STDLIB_NAMESPACES);
+            actual.length = 0;
+            actual.push(...actualNames);
             if (actual.join("|") !== declared.join("|"))
                 fail(`STDLIB_NAMESPACES 与 stdlib 不一致：缺 [${actual.filter((x) => !declared.includes(x)).join(", ")}]，多 [${declared.filter((x) => !actual.includes(x)).join(", ")}]`);
         }

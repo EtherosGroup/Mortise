@@ -6187,14 +6187,17 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
         check_body(s, body, ret);
         s->cur_body = prev_body;
     }
-    /* 未使用的形参（--warnings）：名字以下划线开头视为有意忽略（惯例，不告警） */
-    for (struct mc_sym *ps = scope.syms; ps; ps = ps->next) {
+    /* 未使用的形参（--warnings）：名字以下划线开头视为有意忽略（惯例，不告警）
+     * 接口方法声明（无方法体）不参与：形参是给实现类用的契约，天然"未使用" */
+    for (struct mc_sym *ps = body ? scope.syms : NULL; ps; ps = ps->next) {
         if (!ps->is_param || ps->used || !ps->name) continue;
         if (ps->name[0] == '_') continue;
         sema_warn(s, ps->decl_loc, "unused parameter '%s'", ps->name);
     }
-    /* 非 void 函数：保守判断「可达末尾仍无 return」→ 警告（缺 return 的返回值未定义） */
-    if (!is_void_ret(ret)) {
+    /* 非 void 函数：保守判断「可达末尾仍无 return」→ 警告（缺 return 的返回值未定义）
+     * **接口里的方法声明没有方法体**（规范 7.5：纯签名，由实现类提供），不能按「函数体缺 return」判 ——
+     * `public interface Collection<E> { usize size(); bool isEmpty(); }` 每个声明都会告警 */
+    if (!is_void_ret(ret) && body) {
         const struct mc_node *bl = (body && body->kind == MCN_BLOCK)
                                  ? ((const struct mc_block *)body)->body : body;
         int falls = 1;

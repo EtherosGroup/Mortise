@@ -1162,6 +1162,21 @@ test-cli: $(BIN)
 	@fail=0; \
 	$(BIN) version | grep -q 'mortise compiler' || { echo "FAIL(cli): version"; fail=1; }; \
 	  rm -rf build/cli-stdlib-rec build/cli-stdlib-app; \
+	  mkdir -p build/cli-stdlib-excl; \
+	  printf 'package excl;\nlibrary namespace io;\npublic void print(s32 v) { }\n' > build/cli-stdlib-excl/io.mortise; \
+	  cp build/cli-stdlib-excl/io.mortise build/cli-stdlib-excl/.mortise-check-io-1.mortise; \
+	  $(BIN) --check build/cli-stdlib-excl/.mortise-check-io-1.mortise --stdlib build/cli-stdlib-excl --stdlib-exclude build/cli-stdlib-excl/io.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): --stdlib-exclude 排除被快照替代的原文件" \
+	    || { echo "FAIL(cli): --stdlib-exclude 未生效"; fail=1; }; \
+	  $(BIN) --check build/cli-stdlib-excl/.mortise-check-io-1.mortise --stdlib build/cli-stdlib-excl 2>&1 | grep -q "duplicate declaration" \
+	    && echo "PASS(cli): 不加 --stdlib-exclude 时确实报 duplicate declaration（回归护栏）" \
+	    || { echo "FAIL(cli): 该场景应报 duplicate declaration"; fail=1; }; \
+	  out_excl=$$($(BIN) --check build/cli-stdlib-excl/.mortise-check-io-1.mortise --stdlib build/cli-stdlib-excl --stdlib-exclude build/cli-stdlib-excl/no_such.mortise 2>&1); \
+	  case "$$out_excl" in \
+	    *"duplicate declaration"*) echo "PASS(cli): --stdlib-exclude 指向不存在的文件被优雅忽略（仍报重复，未崩）";; \
+	    *) echo "FAIL(cli): --stdlib-exclude 不存在的文件行为异常：$$out_excl"; fail=1;; \
+	  esac; \
+	  rm -rf build/cli-stdlib-excl; \
 	  mkdir -p build/cli-stdlib-rec/sub/deep; \
 	  printf 'package rec;\nlibrary namespace root;\npublic class Root { public Root() { } }\n' > build/cli-stdlib-rec/root.mortise; \
 	  printf 'package rec.sub;\nlibrary namespace mid;\npublic class Mid { public Mid() { } }\n' > build/cli-stdlib-rec/sub/mid.mortise; \

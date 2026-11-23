@@ -39,6 +39,7 @@ const STDLIB_NAMESPACES = [
     "mortise.lang.std",
     "mortise.lang.strings",
     "mortise.lang.time",
+    "mortise.lang.util.collection",
     "mortise.lang.util.iterable",
     "mortise.lang.utf8",
 ];

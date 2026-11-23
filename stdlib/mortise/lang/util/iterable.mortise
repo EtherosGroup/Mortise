@@ -25,6 +25,6 @@ library namespace iterable;
  *   - 返回的是内部数组的**借用视图**（不拷贝）；`foreach` 期间写集合本身是编译错误
  *     （Rust 式借用检查）
  */
-public interface Iterable<T> {
-    iteration T;
+public interface Iterable<E> {
+    iteration E;
 }
