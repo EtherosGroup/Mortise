@@ -18,7 +18,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 HARNESS = os.path.join(ROOT, "build", "asm", "harness")
 WORK = "/tmp/mortise-asm-encoding"
 CASES = os.path.join(ROOT, "tests", "asm", "encoding_cases.txt")
-PROLOGUE = "    .intel_syntax noprefix\n    .global _start\n_start:\n"
+PROLOGUE = ("    .intel_syntax noprefix\n    .global _start\n_start:\n"
+            # 用例里需要引用的数据符号（rip 相对寻址用）：
+            "    .section .bss\n__lk:\n    .zero 8\n"
+            "    .section .text\n")
 EPILOGUE = "    mov edi, 0\n    mov eax, 60\n    syscall\n"
 
 ADDR_BYTES = re.compile(r"^\s*[0-9a-f]+:\s+(?:[0-9a-f]{2}\s+)+\s*")

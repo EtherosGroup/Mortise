@@ -120,3 +120,6 @@ lock xor qword ptr [rdi], rdx
 lock add qword ptr [rdi], rdx
 lock sub qword ptr [rdi], rdx
 mfence
+# `mov [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（第 920 轮修）
+mov dword ptr [rip + __lk], 0
+mov qword ptr [rip + __lk], 0

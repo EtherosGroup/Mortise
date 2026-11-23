@@ -744,7 +744,14 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                 if (sz == 2) apush(ab, 0x66);
                 emit_rex(ab, sz == 8, NULL, &a);
                 apush(ab, sz == 1 ? 0xC6 : 0xC7);
+                /* `[rip + sym]` 的 disp32 是**相对下一条指令**的偏移，而本指令在 disp32
+                 * 之后还有立即数字节 ⇒ 必须告诉重定位逻辑「后面还有几个字节」
+                 * 此前 g_rip_tail 恒为 0，`mov dword ptr [rip + sym], imm32` 的偏移
+                 * 少算 4 ⇒ 实际写到 `sym + 4`（实测：释放锁时写到锁的 +4，
+                 * 真正那把锁永不解 → 第二次分配即死锁）。GNU as 的编码是正确的 */
+                g_rip_tail = (sz == 1) ? 1 : 4;
                 enc_rm(c, ab, 0, &a);
+                g_rip_tail = 0;
                 if (sz == 1) { int8_t q=(int8_t)b.imm; abytes(ab,&q,1); }
                 else { imm32_check(c, e, "mov [mem], imm", b.imm); out_rel(ab, (int64_t)(int32_t)b.imm); }
             }
