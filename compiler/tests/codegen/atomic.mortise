@@ -1,0 +1,52 @@
+/* 原子操作内建 `sys::atomic*`
+ *
+ * 全部编译成**单条 `lock` 前缀指令**（或 `mfence`），不依赖库/运行时，
+ * 单线程下语义就是「读改写、返回旧值」，因此可确定地断言
+ * 真实多线程用法见 `docs/11-并发与原子化设计.md`
+ */
+package app;
+
+s32 main() {
+    /* add / sub：返回**旧值** */
+    s64 n = 10;
+    if (sys::atomicAdd(&n, 5) != 10) return 1;
+    if (n != 15) return 2;
+    if (sys::atomicSub(&n, 3) != 15) return 3;
+    if (n != 12) return 4;
+
+    /* load / store */
+    if (sys::atomicLoad(&n) != 12) return 5;
+    sys::atomicStore(&n, 99);
+    if (n != 99) return 6;
+
+    /* xchg：返回旧值 */
+    if (sys::atomicXchg(&n, 7) != 99) return 7;
+    if (n != 7) return 8;
+
+    /* cas：成功返回 true 并写入；失败返回 false 且不写 */
+    s64 v = 5;
+    if (!sys::atomicCas(&v, 5, 9)) return 9;
+    if (v != 9) return 10;
+    if (sys::atomicCas(&v, 5, 1)) return 11;
+    if (v != 9) return 12;
+
+    /* 逻辑操作（无旧值语义，返回写后值） */
+    s64 m = 12;                       /* 0b1100 */
+    sys::atomicOr(&m, 3);
+    if (m != 15) return 13;
+    sys::atomicAnd(&m, 10);
+    if (m != 10) return 14;
+    sys::atomicXor(&m, 15);
+    if (m != 5) return 15;
+
+    /* 32 位指针走 32 位编码 */
+    s32 w = 7;
+    if (sys::atomicAdd(&w, 3) != 7) return 16;
+    if (w != 10) return 17;
+
+    /* fence 不改变语义 */
+    sys::atomicFence();
+    if (n != 7) return 18;
+
+    return 0;
+}

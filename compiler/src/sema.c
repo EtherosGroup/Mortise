@@ -4057,6 +4057,83 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             c->resolved_decl = (struct mc_node *)bi;
             return mk_primary(rname);
         }
+        /* 原子操作：`sys::atomic*` 系列，编译成单条 `lock` 前缀指令
+         *
+         * 之所以放在 `sys::` 下而不是新增 `atomic::` 命名空间：这几个操作就是
+         * 「对一块内存做不可分割的读改写」，与 `sys::*` 的其它宿主原语同级；
+         * 而且**不引入任何库/运行时依赖** —— 不需要线程安全分配器（见 `docs/11`），
+         * 单线程下也完全可验证（`--check-leaks` 等门禁照常跑）
+         *
+         * 全部要求第一个实参是指针（`s32*` / `s64*` / `usize*` 等整数指针），
+         * 其余实参是整数。返回值按族统一：
+         *   - `add` / `sub` / `and` / `or` / `xor` / `xchg`：**返回旧值**（读改写语义）
+         *   - `cas`（compare-and-swap）：返回**是否交换成功**（bool）
+         *   - `load` / `store`：读 / 写一个 8 或 4 字节整数
+         *   - `fence`：全屏障（`mfence`），无实参无返回
+         */
+        if (strcmp(qns, "sys") == 0 && nm->name && strncmp(nm->name, "atomic", 6) == 0) {
+            const char *an2 = nm->name + 6;          /* `atomic` 之后的后缀 */
+            int nargs = 0;
+            struct mc_node *a1 = NULL;
+            for (struct mc_node *a = c->args; a; a = a->next) {
+                if (++nargs == 1) a1 = a;
+            }
+            /* 后缀转小写后比较：`sys::atomicAdd` 与 `sys::atomicadd` 等价
+             * （标准库/文档统一用驼峰，但容忍全小写写法） */
+            char opname[32];
+            {
+                size_t oi = 0;
+                for (; an2[oi] && oi + 1 < sizeof opname; oi++)
+                    opname[oi] = (char)((an2[oi] >= 'A' && an2[oi] <= 'Z') ? an2[oi] - 'A' + 'a' : an2[oi]);
+                opname[oi] = '\0';
+            }
+            const char *sym2 = NULL;
+            const char *rname2 = "s32";
+            int want_min = 0, want_max = 0;
+            if (strcmp(opname, "add") == 0) { sym2 = "__sys_atomic_add"; want_min = 2; want_max = 2; rname2 = "s64"; }
+            else if (strcmp(opname, "sub") == 0) { sym2 = "__sys_atomic_sub"; want_min = 2; want_max = 2; rname2 = "s64"; }
+            else if (strcmp(opname, "and") == 0) { sym2 = "__sys_atomic_and"; want_min = 2; want_max = 2; rname2 = "s64"; }
+            else if (strcmp(opname, "or") == 0) { sym2 = "__sys_atomic_or"; want_min = 2; want_max = 2; rname2 = "s64"; }
+            else if (strcmp(opname, "xor") == 0) { sym2 = "__sys_atomic_xor"; want_min = 2; want_max = 2; rname2 = "s64"; }
+            else if (strcmp(opname, "xchg") == 0) { sym2 = "__sys_atomic_xchg"; want_min = 2; want_max = 2; rname2 = "s64"; }
+            else if (strcmp(opname, "cas") == 0) { sym2 = "__sys_atomic_cas"; want_min = 3; want_max = 3; rname2 = "bool"; }
+            else if (strcmp(opname, "load") == 0) { sym2 = "__sys_atomic_load"; want_min = 1; want_max = 1; rname2 = "s64"; }
+            else if (strcmp(opname, "store") == 0) { sym2 = "__sys_atomic_store"; want_min = 2; want_max = 2; rname2 = "void"; }
+            else if (strcmp(opname, "fence") == 0) { sym2 = "__sys_atomic_fence"; want_min = 0; want_max = 0; rname2 = "void"; }
+            else {
+                sema_err(s, fn->loc, "unknown atomic operation 'sys::%s'", nm->name);
+                return mk_primary("void");
+            }
+            if (nargs < want_min || nargs > want_max) {
+                sema_err(s, fn->loc, "sys::%s expects %s argument(s), got %d",
+                         nm->name, want_min == want_max ? (want_min == 1 ? "exactly 1" :
+                          (want_min == 0 ? "no" : (want_min == 3 ? "exactly 3" : "exactly 2"))) : "2 or 3",
+                         nargs);
+                return mk_primary(rname2);
+            }
+            if (a1) {
+                struct mc_type *pt = check_expr(s, a1);
+                int ok = pt && (pt->tkind == MT_PTR || pt->tkind == MT_REF);
+                if (ok && pt->elem) {
+                    const struct mc_type *et = pt->elem;
+                    ok = et->tkind == MT_PRIMARY && et->name && is_integer_name(et->name);
+                }
+                if (!ok)
+                    sema_err(s, a1->loc, "sys::%s first argument must be a pointer to an integer", nm->name);
+            }
+            for (struct mc_node *a = (a1 ? a1->next : NULL); a; a = a->next) {
+                struct mc_type *at = check_expr(s, a);
+                if (!at || !(at->tkind == MT_PRIMARY && at->name && is_integer_name(at->name)))
+                    sema_err(s, a->loc, "sys::%s arguments after the pointer must be integers", nm->name);
+            }
+            struct mc_member *bi2 = (struct mc_member *)calloc(1, sizeof *bi2);
+            bi2->base.kind = MCN_METHOD;
+            bi2->name = (char *)nm->name;
+            bi2->symname = (char *)sym2;
+            c->resolved_decl = (struct mc_node *)bi2;
+            if (strcmp(rname2, "void") == 0) return mk_primary("void");
+            return mk_primary(rname2);
+        }
         /* `memory::realloc(ptr, size)`：返回同类型裸指针；size 0 = 释放并返回 null */
         if (strcmp(qns, "memory") == 0 && nm->name && strcmp(nm->name, "realloc") == 0) {
             struct mc_node *a1 = c->args;

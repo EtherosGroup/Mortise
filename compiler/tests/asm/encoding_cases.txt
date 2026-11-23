@@ -106,3 +106,17 @@ push -1
 pop rcx
 inc byte ptr [rax]
 dec byte ptr [rax]
+# 原子操作（第 916 轮）：`lock` 前缀与原子读改写指令
+lock xadd qword ptr [rdi], rdx
+lock xadd dword ptr [rdi], edx
+lock xadd qword ptr [rsp], rax
+lock xchg qword ptr [rdi], rdx
+lock xchg dword ptr [rdi], edx
+lock cmpxchg qword ptr [rdi], rdx
+lock cmpxchg dword ptr [rdi], edx
+lock or qword ptr [rdi], rdx
+lock and qword ptr [rdi], rdx
+lock xor qword ptr [rdi], rdx
+lock add qword ptr [rdi], rdx
+lock sub qword ptr [rdi], rdx
+mfence

@@ -652,6 +652,25 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     /* 指令：mnemonic 为第一个词，操作数文本取原行剩余部分（保留逗号） */
     const char *op = toks[0];
 
+    /* `lock` 前缀（原子操作需要）：`lock xadd [mem], reg` 里 `lock` 是独立一个词
+     * 这里是**指令解析入口之后再分词**的位置，所以直接在 op 取定后跳过它并把剩余文本
+     * 重新当一条指令解析 —— 发 0xF0 后把 s 前移，重新分词即可复用全套既有编码逻辑 */
+    if (strcmp(op, "lock") == 0) {
+        const char *ls2 = s;
+        while (*ls2 && !isspace((unsigned char)*ls2)) ls2++;     /* 跳过 "lock" */
+        while (isspace((unsigned char)*ls2)) ls2++;
+        if (!*ls2) { aerr(e, "missing instruction after lock"); return; }
+        apush(ab, 0xF0);
+        s = ls2;
+        /* 重新分词（与函数开头同一套规则） */
+        process_line_inner(c, s, real, e);
+        return;
+    }
+    /* 全屏障（`mfence`，无操作数） */
+    if (strcmp(op, "mfence") == 0) { apush(ab, 0x0F); apush(ab, 0xAE); apush(ab, 0xF0); return; }
+
+
+
     /* 无操作数指令 */
     /* 符号扩展/清零助记符（无操作数） */
     if (strcmp(op, "cdq") == 0) { apush(ab, 0x99); return; }
@@ -771,6 +790,35 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     if (strcmp(op, "lea") == 0) {
         emit_rex(ab, 1, &a, &b); apush(ab, 0x8D); enc_rm(c, ab, a.reg, &b); return;
     }
+    /* 原子读改写：`xadd`（交换并相加，返回旧值）与 `cmpxchg`（比较并交换）
+     * 二者常带 `lock` 前缀（前缀由上面的 lock 分支发出） */
+    if (strcmp(op, "xadd") == 0 && b_ok) {
+        /* Intel 记法 `xadd r/m, reg`：opcode 0F C1 /r，reg 字段是**源**（第二个操作数） */
+        int sz = (a.type == OT_MEM) ? a.size : (b.type == OT_REG ? b.size : 8);
+        if (sz == 2) apush(ab, 0x66);
+        emit_rex(ab, sz == 8, &b, &a);
+        apush(ab, 0x0F); apush(ab, 0xC1);
+        enc_rm(c, ab, b.reg, &a);
+        return;
+    }
+    if (strcmp(op, "xchg") == 0 && b_ok) {
+        /* `xchg r/m, reg`：opcode 87 /r */
+        int sz = (a.type == OT_MEM) ? a.size : (b.type == OT_REG ? b.size : 8);
+        if (sz == 2) apush(ab, 0x66);
+        emit_rex(ab, sz == 8, &b, &a);
+        apush(ab, 0x87);
+        enc_rm(c, ab, b.reg, &a);
+        return;
+    }
+    if (strcmp(op, "cmpxchg") == 0 && b_ok) {
+        /* `cmpxchg r/m, reg`：opcode 0F B1 /r */
+        int sz = (a.type == OT_MEM) ? a.size : (b.type == OT_REG ? b.size : 8);
+        if (sz == 2) apush(ab, 0x66);
+        emit_rex(ab, sz == 8, &b, &a);
+        apush(ab, 0x0F); apush(ab, 0xB1);
+        enc_rm(c, ab, b.reg, &a);
+        return;
+    }
     if (strcmp(op,"add")==0 || strcmp(op,"sub")==0 || strcmp(op,"and")==0 || strcmp(op,"or")==0 ||
         strcmp(op,"xor")==0 || strcmp(op,"cmp")==0) {
         int base_oc, ext;
@@ -816,6 +864,16 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             emit_rex(ab, sz == 8, &a, &b);
             apush(ab, (unsigned char)((sz == 1 ? 0x02 : 0x03) | base_oc));    /* reg, r/m */
             enc_rm(c, ab, a.reg, &b);
+            return;
+        }
+        /* `add/or/and/sub/xor [mem], reg`（`lock` 前缀的原子读改写需要）：
+         * 基码 +1 即 r/m←reg 形式（0x00/0x08/0x20/0x28/0x30 的 +1） */
+        if (a.type == OT_MEM && b_ok && b.type == OT_REG) {
+            int sz = (b.size ? b.size : (a.size ? a.size : 8));
+            if (sz == 2) apush(ab, 0x66);
+            emit_rex(ab, sz == 8, &b, &a);
+            apush(ab, (unsigned char)((sz == 1 ? 0x00 : 0x01) | base_oc));    /* r/m, reg */
+            enc_rm(c, ab, b.reg, &a);
             return;
         }
         aerr(e, "unknown alu operands for %s", op); return;

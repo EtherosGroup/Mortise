@@ -4928,6 +4928,90 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    call __getenv\n");
                     break;
                 }
+                /* 原子操作：单条 `lock` 前缀指令，无需库/运行时支持
+                 * 约定：rdi = 目标地址（整数指针），rsi/rdx = 操作数；返回旧值或成功标志
+                 * 用 `lock xadd` 拿旧值、`lock cmpxchg` 做 CAS、`mfence` 做全屏障
+                 * 4 字节与 8 字节按**指针元素类型**分流（`s32*` → 32 位操作） */
+                if (bm->symname && strncmp(bm->symname, "__sys_atomic_", 13) == 0) {
+                    const char *op = bm->symname + 13;
+                    struct mc_node *aa[4];
+                    int nan = 0;
+                    for (struct mc_node *a = c->args; a && nan < 4; a = a->next) aa[nan++] = a;
+                    int wide = 1;
+                    if (nan >= 1) {
+                        const struct mc_type *pt = expr_type(f, aa[0]);
+                        if (pt && pt->elem) {
+                            int w = int_type_width(pt->elem);
+                            wide = (w >= 8) ? 1 : 0;
+                        } else {
+                            wide = (int_type_width(pt) >= 8) ? 1 : 0;
+                        }
+                    }
+                    const char *ax = wide ? "rax" : "eax";
+                    const char *dx = wide ? "rdx" : "edx";
+                    const char *sz = wide ? "qword ptr" : "dword ptr";
+                    /* 先把目标地址与操作数求值到临时槽（表达式可含调用，rdi/rsi 会被破坏） */
+                    int s_base = alloc_anon(f, 8);
+                    int s_val = alloc_anon(f, 8);
+                    int s_val2 = alloc_anon(f, 8);
+                    if (nan >= 1) {
+                        gen_expr(b, f, aa[0]);
+                        bfmt(b, "    mov [rbp%+d], rax\n", s_base);
+                    }
+                    if (nan >= 2) {
+                        gen_expr(b, f, aa[1]);
+                        bfmt(b, "    mov [rbp%+d], rax\n", s_val);
+                    }
+                    if (nan >= 3) {
+                        gen_expr(b, f, aa[2]);
+                        bfmt(b, "    mov [rbp%+d], rax\n", s_val2);
+                    }
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", s_base);
+                    if (strcmp(op, "fence") == 0) {
+                        braw(b, "    mfence\n");
+                        braw(b, "    xor eax, eax\n");
+                        break;
+                    }
+                    if (strcmp(op, "load") == 0) {
+                        bfmt(b, "    mov %s, %s [rdi]\n", ax, sz);
+                        break;
+                    }
+                    if (strcmp(op, "store") == 0) {
+                        bfmt(b, "    mov %s, [rbp%+d]\n", dx, s_val);
+                        bfmt(b, "    mov %s [rdi], %s\n", sz, dx);
+                        braw(b, "    xor eax, eax\n");
+                        break;
+                    }
+                    if (strcmp(op, "cas") == 0) {
+                        /* cas(ptr, expected, desired)：相等则写入 desired，返回是否成功 */
+                        bfmt(b, "    mov %s, [rbp%+d]\n", ax, s_val);      /* expected */
+                        bfmt(b, "    mov %s, [rbp%+d]\n", dx, s_val2);     /* desired */
+                        bfmt(b, "    lock cmpxchg %s [rdi], %s\n", sz, dx);
+                        braw(b, "    sete al\n    movzx eax, al\n");
+                        break;
+                    }
+                    bfmt(b, "    mov %s, [rbp%+d]\n", dx, s_val);
+                    if (strcmp(op, "add") == 0)      bfmt(b, "    lock xadd %s [rdi], %s\n", sz, dx);
+                    else if (strcmp(op, "sub") == 0) {
+                        /* `lock xadd [mem], dx` 语义：mem += dx，且 **dx = 旧 mem**
+                         * 所以「减」只需把 dx 预先取负；xadd 之后 dx 就是**旧值**，
+                         * 直接返回即可 —— 再 neg 一次会得到 -old（实测返回 -15 而非 15） */
+                        bfmt(b, "    neg %s\n", dx);
+                        bfmt(b, "    lock xadd %s [rdi], %s\n", sz, dx);
+                    }
+                    else if (strcmp(op, "and") == 0) bfmt(b, "    lock and %s [rdi], %s\n", sz, dx);
+                    else if (strcmp(op, "or") == 0)  bfmt(b, "    lock or %s [rdi], %s\n", sz, dx);
+                    else if (strcmp(op, "xor") == 0) bfmt(b, "    lock xor %s [rdi], %s\n", sz, dx);
+                    else if (strcmp(op, "xchg") == 0) bfmt(b, "    lock xchg %s [rdi], %s\n", sz, dx);
+                    /* 返回：xadd/xchg 在 dx 里给出旧值；and/or/xor 没有旧值 —— 重新读一次
+                     * （这三个操作不需要返回旧值，但接口统一返回 s64，给它一个确定的值） */
+                    if (strcmp(op, "and") == 0 || strcmp(op, "or") == 0 || strcmp(op, "xor") == 0) {
+                        bfmt(b, "    mov %s, %s [rdi]\n", ax, sz);
+                    } else {
+                        bfmt(b, "    mov %s, %s\n", ax, dx);
+                    }
+                    break;
+                }
                 if (bm->symname && strcmp(bm->symname, "__sys_getpid") == 0) {
                     braw(b, "    mov eax, 39\n");
                     braw(b, "    syscall\n");
