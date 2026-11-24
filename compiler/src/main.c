@@ -1156,44 +1156,66 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
 
     /* 保留类的方法名也是根。此时还没做类裁剪，凡 class_is_kept 为真的类，
      * 其方法体一定会发射，方法里调到的顶层函数就必须保留 */
-    /* 先按「已保留的顶层函数所在文件」算出 live_files —— 类裁剪阶段用的是同一份数据，
-     * 这里有它才能让 class_is_kept 提前给出与最终一致的判断 */
+    /* ---- 统一不动点：方法根 + 调用闭包 + 类文件收敛 ----
+     *
+     * 这里有三个互相依赖的量：
+     *   keep[]      被保留的函数/方法名（决定哪些顶层函数发射）
+     *   live_files[] 被保留的函数/类所在文件（决定哪些类被视为"可达文件"）
+     *   class_is_kept 依赖 live_files，而保留类的方法名又要进 keep —— 循环依赖
+     *
+     * 单趟一定会漏。实测：`net.mortise` 的 `TcpConn` 只被同文件的 `httpGet` 用，
+     * 而 `httpGet` 由 main 调用是保留的；但 `net.mortise` 作为库文件本来没有"保留的顶层
+     * 函数"，第一趟里它不在 live_files ⇒ TcpConn 被判可裁 ⇒ 它的方法名没进 keep ⇒
+     * 它调用的 `tsys::socketListen` 也被裁 ⇒ 产物 `undefined symbol` / `cannot resolve class`
+     *
+     * 所以把三件事放进同一个 while，任何一项变化就再来一轮，直到完全稳定 */
     const char *live_files[64];
     int nlive = 0;
-    for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
-        if (k->kind != MCN_METHOD || !k->src_file) continue;
-        const struct mc_member *km = (const struct mc_member *)k;
-        if (!name_in_keep(keep, nkeep, km->name)) continue;
-        int dup = 0;
-        for (int i = 0; i < nlive && !dup; i++)
-            if (strcmp(live_files[i], k->src_file) == 0) dup = 1;
-        if (!dup) live_files[nlive++] = k->src_file;
-    }
+    int fixpoint = 1;
+    while (fixpoint) {
+        fixpoint = 0;
 
-    /* 类成员挂在 mc_class::members 上（不在顶层 n->next 链里），遍历要注意 */
-    for (const struct mc_node *k = root; k && nkeep < 4000; k = k->next) {
-        if (k->kind != MCN_CLASS) continue;
-        const struct mc_class *ck = (const struct mc_class *)k;
-        if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
-        for (const struct mc_node *m = ck->members; m; m = m->next) {
-            if (m->kind != MCN_METHOD) continue;
-            const struct mc_member *mm = (const struct mc_member *)m;
-            if (!mm->name || name_in_keep(keep, nkeep, mm->name)) continue;
-            if (nkeep >= 4000) break;
-            keep[nkeep++] = mm->name;
+        /* (a) 已保留的函数所在文件 → live_files */
+        for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
+            if (k->kind != MCN_METHOD || !k->src_file) continue;
+            const struct mc_member *km = (const struct mc_member *)k;
+            if (!name_in_keep(keep, nkeep, km->name)) continue;
+            int dup = 0;
+            for (int i = 0; i < nlive && !dup; i++)
+                if (strcmp(live_files[i], k->src_file) == 0) dup = 1;
+            if (!dup) { live_files[nlive++] = k->src_file; fixpoint = 1; }
         }
-    }
 
-    int changed = 1;
-    while (changed) {
-        changed = 0;
+        /* (b) 保留类：其文件进 live_files，其方法名进 keep */
+        for (const struct mc_node *k = root; k && nkeep < 4000; k = k->next) {
+            if (k->kind != MCN_CLASS) continue;
+            const struct mc_class *ck = (const struct mc_class *)k;
+            if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
+            if (ck->base.src_file) {
+                int dup = 0;
+                for (int i = 0; i < nlive && !dup; i++)
+                    if (strcmp(live_files[i], ck->base.src_file) == 0) dup = 1;
+                if (!dup && nlive < 64) { live_files[nlive++] = ck->base.src_file; fixpoint = 1; }
+            }
+            /* 类成员挂在 mc_class::members 上（不在顶层链里） */
+            for (const struct mc_node *m = ck->members; m; m = m->next) {
+                if (m->kind != MCN_METHOD) continue;
+                const struct mc_member *mm = (const struct mc_member *)m;
+                if (!mm->name || name_in_keep(keep, nkeep, mm->name)) continue;
+                if (nkeep >= 4000) break;
+                keep[nkeep++] = mm->name;
+                fixpoint = 1;
+            }
+        }
+
+        /* (c) 调用闭包：保留者调到的名字也保留 */
         for (const struct mc_call_edge *e = mc_sema_call_edges(); e; e = e->next) {
             if (!e->caller_name || !e->callee_name) continue;
             if (!name_in_keep(keep, nkeep, e->caller_name)) continue;
             if (name_in_keep(keep, nkeep, e->callee_name)) continue;
             if (nkeep >= 4000) break;
             keep[nkeep++] = e->callee_name;
-            changed = 1;
+            fixpoint = 1;
         }
     }
 
@@ -1242,6 +1264,27 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
     }
 
     /* live_files 已在上面算好（与类裁剪阶段共用同一份） */
+    /* 闭包补完后 live_files 可能新增了文件（那些文件里的类也必须保留）——
+     * 再迭代一轮到定点；「库文件里的类只在库内部互相 new」会被裁掉
+     * （实测：net 库里 TcpConn 只被 httpGet 用，而 httpGet 是保留的 ⇒ 文件进 live_files，
+     *  但第一版在闭包之前就定了 live_files，导致 TcpConn 仍被裁 → codegen 报
+     *  cannot resolve class） */
+    {
+        int again = 1;
+        while (again) {
+            again = 0;
+            for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
+                if (k->kind != MCN_CLASS) continue;
+                const struct mc_class *ck = (const struct mc_class *)k;
+                if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
+                if (!ck->base.src_file) continue;
+                int dup = 0;
+                for (int i = 0; i < nlive && !dup; i++)
+                    if (strcmp(live_files[i], ck->base.src_file) == 0) dup = 1;
+                if (!dup && nlive < 64) { live_files[nlive++] = ck->base.src_file; again = 1; }
+            }
+        }
+    }
     prev = NULL;
     n = root;
     while (n) {
