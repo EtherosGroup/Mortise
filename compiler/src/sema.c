@@ -4298,6 +4298,34 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             if (pt && pt->tkind == MT_ARRAY) return mk_ptr(pt->elem);
             return mk_ptr(NULL);
         }
+        /* `memory::ptr(addr)`：把整数地址转成裸指针
+         *
+         * 为什么需要它：语言规范 §3.8 只允许「指针 → 整数」的显式转换，反方向没有通道
+         * 而操作系统接口经常**返回地址**而不是指针 —— 特别是 Tenon 的 SYS_SHM_MAP：
+         * 共享内存映射成功后返回内核分配的虚拟地址（u64）。没有这条原语，
+         * 平台库就无法把映射结果变成可写的 u8 指针 / u32 指针，SHM 类接口（桌面像素缓冲、
+         * 事件环）全都落不了地
+         *
+         * 语义：**零成本**（不生成任何指令，值原样使用）。类型安全由调用方负责 ——
+         * 传进来的整数必须是有效、已映射、且与目标类型对齐的地址。用于「外部给的地址」
+         * 而不是日常分配（日常分配直接用 memory::alloc 的返回值） */
+        if (strcmp(qns, "memory") == 0 && nm->name && strcmp(nm->name, "ptr") == 0) {
+            struct mc_node *a1 = c->args;
+            if (!a1 || a1->next) {
+                sema_err(s, fn->loc, "memory::ptr expects exactly 1 argument (an address)");
+                return mk_ptr(NULL);
+            }
+            struct mc_type *at = check_expr(s, a1);
+            if (!at || !(at->tkind == MT_PRIMARY && is_integer_name(at->name)))
+                sema_err(s, a1->loc, "memory::ptr address must be an integer");
+            struct mc_member *bp = (struct mc_member *)calloc(1, sizeof *bp);
+            bp->base.kind = MCN_METHOD;
+            bp->name = (char *)nm->name;
+            bp->symname = (char *)"__mem_ptr";
+            c->resolved_decl = (struct mc_node *)bp;
+            return mk_ptr(NULL);
+        }
+
         if (strcmp(qns, "memory") == 0 && nm->name &&
             (strcmp(nm->name, "alloc") == 0 || strcmp(nm->name, "free") == 0)) {
             int is_alloc = strcmp(nm->name, "alloc") == 0;

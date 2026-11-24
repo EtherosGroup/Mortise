@@ -4958,6 +4958,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    syscall\n");
                     break;
                 }
+                /* `memory::ptr(addr)`：整数地址 → 裸指针，**零成本**（值原样用）
+                 * 见 sema.c 的同名分支：规范 §3.8 只允许指针→整数，而 Tenon 的 SYS_SHM_MAP
+                 * 返回的是地址，没有这条原语就无法构造可写的字节/字视图 */
+                if (bm->symname && strcmp(bm->symname, "__mem_ptr") == 0) {
+                    gen_expr(b, f, c->args);   /* 地址表达式的结果就在 rax */
+                    break;
+                }
+
                 /* `sys::invoke(nr, a1..a6)`：裸系统调用，Tenon 平台库的唯一通道
                  *
                  * SysV x86_64 syscall ABI（Linux 与 Tenon 相同）：nr=rax、a1..a6=rdi/rsi/rdx/r10/r8/r9、

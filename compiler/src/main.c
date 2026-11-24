@@ -1085,6 +1085,37 @@ static void gc_load_texts(const char **paths, int n)
 /* `--gc`：可执行单元里**删除从 main 不可达的顶层函数**（namespace 级函数；类方法/虚表不动）
  * 只对 `--elf` 程序单元生效；库单元（`--obj`/`--shared`）保留全部导出函数
  * 可达性用 sema 的调用边（`--refs-json` 同源数据）做定点推导：名字级保守（同名函数一起保留） */
+/* --gc 的通达性判定辅助：类保留判据与「方法名也算根」共用一个函数，
+ * 避免两处判据漂移 */
+static int name_in_keep(const char *const *keep, int nkeep, const char *name)
+{
+    if (!name) return 0;
+    for (int i = 0; i < nkeep; i++)
+        if (keep[i] && strcmp(keep[i], name) == 0) return 1;
+    return 0;
+}
+
+/* 类是否被保留（外部类 / 泛型特化类 / 本文件声明 / 所在文件还有保留函数 / 名字被别的文件提及） */
+static int class_is_kept(const struct mc_class *c, const char *entry_file,
+                         const char *const *live_files, int nlive)
+{
+    const char *own = c->base.src_file;
+    if (c->base.is_external || !c->name || strchr(c->name, '$')) return 1;
+    if (!own || (entry_file && strcmp(own, entry_file) == 0)) return 1;
+    for (int i = 0; i < nlive; i++)
+        if (strcmp(live_files[i], own) == 0) return 1;
+    return class_name_mentioned_elsewhere(c->name, own);
+}
+
+/* --gc：可执行单元里删除从 main 不可达的顶层函数（namespace 级函数；类方法/虚表不动）
+ * 只对 --elf 程序单元生效；库单元（--obj/--shared）保留全部导出函数
+ *
+ * 修：**类方法调用的顶层函数也必须算根**。调用边的 caller_name 是函数/方法
+ * 短名（类方法叫 bump 而不是 C.bump），而 keep 表里放的是顶层函数名 => 「可达类的方法
+ * 调用同文件顶层函数」这条边在 caller 侧永远匹配不上，函数被误裁，产物里留下未定义的
+ * call。实测形态：桌面库 DeskWin::openLayer 调 addrOf，addrOf 被裁 =>
+ * elf assemble failed: undefined symbol。修法：先把保留的类收集出来，把方法名并入 keep，
+ * 再跑函数可达性定点推导 */
 static int prune_unused_top_functions(struct mc_node **phead, const char *entry_file)
 {
     struct mc_node *root = *phead;
@@ -1098,10 +1129,10 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             break;
         }
     if (nkeep == 0) return 0;   /* 找不到 main（库单元）→ 不裁剪 */
-    /* 线程入口是**额外的根**：`sys::spawnThread(worker)` 里的 `worker`
-     * 不是普通调用 —— 调用边收集覆盖不到它，不显式保留就会被当死代码裁掉，
-     * 产物里 `lea rdi, [rip + worker]` 指向不存在的符号
-     * 用**文本扫描**（与类裁剪同一风格）：`spawnThread(` 之后的标识符一律保留 */
+
+    /* 线程入口是额外的根：sys::spawnThread(worker) 里的 worker 不是普通调用，
+     * 调用边收集覆盖不到它，不显式保留就会被当死代码裁掉（产物里 lea 指向不存在的符号）
+     * 用文本扫描（与类裁剪同一风格）：spawnThread(之后的标识符一律保留 */
     for (int i = 0; i < g_gc_nfiles; i++) {
         const char *t = g_gc_texts[i];
         if (!t) continue;
@@ -1119,41 +1150,62 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             char fname[256];
             memcpy(fname, st, len);
             fname[len] = '\0';
-            int seen2 = 0;
-            for (int k = 0; k < nkeep; k++)
-                if (strcmp(keep[k], fname) == 0) seen2 = 1;
-            if (!seen2 && nkeep < 4000) keep[nkeep++] = strdup(fname);
+            if (!name_in_keep(keep, nkeep, fname) && nkeep < 4000) keep[nkeep++] = strdup(fname);
         }
     }
+
+    /* 保留类的方法名也是根。此时还没做类裁剪，凡 class_is_kept 为真的类，
+     * 其方法体一定会发射，方法里调到的顶层函数就必须保留 */
+    /* 先按「已保留的顶层函数所在文件」算出 live_files —— 类裁剪阶段用的是同一份数据，
+     * 这里有它才能让 class_is_kept 提前给出与最终一致的判断 */
+    const char *live_files[64];
+    int nlive = 0;
+    for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
+        if (k->kind != MCN_METHOD || !k->src_file) continue;
+        const struct mc_member *km = (const struct mc_member *)k;
+        if (!name_in_keep(keep, nkeep, km->name)) continue;
+        int dup = 0;
+        for (int i = 0; i < nlive && !dup; i++)
+            if (strcmp(live_files[i], k->src_file) == 0) dup = 1;
+        if (!dup) live_files[nlive++] = k->src_file;
+    }
+
+    /* 类成员挂在 mc_class::members 上（不在顶层 n->next 链里），遍历要注意 */
+    for (const struct mc_node *k = root; k && nkeep < 4000; k = k->next) {
+        if (k->kind != MCN_CLASS) continue;
+        const struct mc_class *ck = (const struct mc_class *)k;
+        if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
+        for (const struct mc_node *m = ck->members; m; m = m->next) {
+            if (m->kind != MCN_METHOD) continue;
+            const struct mc_member *mm = (const struct mc_member *)m;
+            if (!mm->name || name_in_keep(keep, nkeep, mm->name)) continue;
+            if (nkeep >= 4000) break;
+            keep[nkeep++] = mm->name;
+        }
+    }
+
     int changed = 1;
     while (changed) {
         changed = 0;
         for (const struct mc_call_edge *e = mc_sema_call_edges(); e; e = e->next) {
             if (!e->caller_name || !e->callee_name) continue;
-            int caller_kept = 0;
-            for (int i = 0; i < nkeep && !caller_kept; i++)
-                if (strcmp(keep[i], e->caller_name) == 0) caller_kept = 1;
-            if (!caller_kept) continue;
-            int seen = 0;
-            for (int i = 0; i < nkeep && !seen; i++)
-                if (strcmp(keep[i], e->callee_name) == 0) seen = 1;
-            if (seen) continue;
+            if (!name_in_keep(keep, nkeep, e->caller_name)) continue;
+            if (name_in_keep(keep, nkeep, e->callee_name)) continue;
             if (nkeep >= 4000) break;
             keep[nkeep++] = e->callee_name;
             changed = 1;
         }
     }
+
     struct mc_node *prev = NULL, *n = root;
     while (n) {
         struct mc_node *next = n->next;
-        int is_top_fn = (n->kind == MCN_METHOD && ((const struct mc_member *)n)->body);
-        int kept = 0;
-        if (is_top_fn) {
-            const char *nm = ((const struct mc_member *)n)->name;
-            for (int i = 0; i < nkeep && !kept; i++)
-                if (nm && strcmp(keep[i], nm) == 0) kept = 1;
+        int drop = 0;
+        if (n->kind == MCN_METHOD) {
+            const struct mc_member *m = (const struct mc_member *)n;
+            if (m->name && !name_in_keep(keep, nkeep, m->name)) drop = 1;
         }
-        if (is_top_fn && !kept) {
+        if (drop) {
             if (prev) prev->next = next; else root = next;
             n->next = NULL;
             dropped++;
@@ -1162,39 +1214,42 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
         }
         n = next;
     }
-    /* 类裁剪：删除**在其它输入文件里从未被提及**的类/枚举/接口
-     * 判据用「文本是否出现该标识符」而不是语义可达性 —— 语义路径太多（catch 类型、switch
-     * 枚举常量、注解生成、隐式转换、库元数据…），漏标一个就会静默裁掉仍在使用的类
-     * （首版用语义 `used` 标记实测 8 个夹具失败）。自己声明所在的文件不算提及；永不可裁 */
-    /* 函数裁剪后 root 里剩下的顶层函数所在文件：这些文件里的类**一律保留**
-     * （类可能只被同文件的可达函数使用；文本判据看不到） */
-    const char *live_files[64];
-    int nlive = 0;
-    for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
-        if (k->kind != MCN_METHOD || !k->src_file) continue;
-        int dup = 0;
-        for (int i = 0; i < nlive && !dup; i++)
-            if (strcmp(live_files[i], k->src_file) == 0) dup = 1;
-        if (!dup) live_files[nlive++] = k->src_file;
+
+    /* 类裁剪：删除在其它输入文件里从未被提及的类/枚举/接口
+     * 判据用「文本是否出现该标识符」而不是语义可达性（语义路径太多，漏标一个就会
+     * 静默裁掉仍在使用的类）。自己声明所在的文件不算提及；永不可裁 */
+    /* 类→类依赖的闭包：一个保留的类，其成员体里可能 `new` 另一个类
+     * （DeskWin 的构造器 new DeskPalette）。类裁剪原来只看「本文件还有保留的顶层函数」
+     * 与「名字被别的文件提及」，两条都不覆盖这条边 ⇒ DeskPalette 被裁，而 DeskWin 的
+     * 构造器仍在发射，codegen 报 `cannot resolve class in new DeskPalette`
+     * 修法：**保留类的源文件并入 live_files**，再迭代到定点（同文件里的类一并保留）——
+     * 与「保留函数所在文件的类一律保留」是同一条保守规则，只是把「保留类」也算进来 */
+    {
+        int changed_cls = 1;
+        while (changed_cls) {
+            changed_cls = 0;
+            for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
+                if (k->kind != MCN_CLASS) continue;
+                const struct mc_class *ck = (const struct mc_class *)k;
+                if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
+                if (!ck->base.src_file) continue;
+                int dup = 0;
+                for (int i = 0; i < nlive && !dup; i++)
+                    if (strcmp(live_files[i], ck->base.src_file) == 0) dup = 1;
+                if (!dup && nlive < 64) { live_files[nlive++] = ck->base.src_file; changed_cls = 1; }
+            }
+        }
     }
+
+    /* live_files 已在上面算好（与类裁剪阶段共用同一份） */
     prev = NULL;
     n = root;
     while (n) {
         struct mc_node *next = n->next;
         int drop = 0;
-        if (n->kind == MCN_CLASS) {
-            const struct mc_class *c = (const struct mc_class *)n;
-            const char *own = c->base.src_file;
-            int keep_cls = 0;
-            if (c->base.is_external || !c->name || strchr(c->name, '$')) keep_cls = 1;
-            else if (!own || (entry_file && strcmp(own, entry_file) == 0)) keep_cls = 1;
-            else {
-                for (int i = 0; i < nlive && !keep_cls; i++)
-                    if (strcmp(live_files[i], own) == 0) keep_cls = 1;
-                if (!keep_cls && class_name_mentioned_elsewhere(c->name, own)) keep_cls = 1;
-            }
-            if (!keep_cls) drop = 1;
-        }
+        if (n->kind == MCN_CLASS &&
+            !class_is_kept((const struct mc_class *)n, entry_file, live_files, nlive))
+            drop = 1;
         if (drop) {
             if (prev) prev->next = next; else root = next;
             n->next = NULL;
