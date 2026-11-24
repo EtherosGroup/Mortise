@@ -13,7 +13,7 @@ class P {
 }
 
 s32 main() {
-    List<s32> l = new List<s32>(2);
+    ArrayList<s32> l = new ArrayList<s32>(2);
     if (!l.isEmpty() || l.size() != 0 || l.capacity() != 2) return 1;
     if (!l.push(10) || !l.push(20)) return 2;
     if (!l.isFull() || l.push(30)) return 3;
@@ -34,7 +34,7 @@ s32 main() {
     /* 拥有类元素：移动语义 + 析构计数（块结束统一析构） */
     s32* c = memory::alloc(4); *c = 0;
     {
-        List<P> lp = new List<P>(1);
+        ArrayList<P> lp = new ArrayList<P>(1);
         if (!lp.pushGrow(new P(c, 1))) return 16;
         if (!lp.pushGrow(new P(c, 2))) return 17;
         lp.reserve(4);                                 /* insertAt 不自动扩容 */
@@ -54,7 +54,7 @@ s32 main() {
 
     /* 满容量 insertAt 返回 false（实参临时对象在表达式结束时析构） */
     {
-        List<P> full = new List<P>(1);
+        ArrayList<P> full = new ArrayList<P>(1);
         if (!full.push(new P(c, 7))) return 25;
         if (full.insertAt(0, new P(c, 8))) return 27;
         if (*c != 4) return 28;                        /* 未插入的实参已析构（块前计数 3） */
@@ -62,7 +62,7 @@ s32 main() {
     if (*c != 5) return 29;                            /* full 的 P(7) 也析构 */
     memory::free(c);
 
-    List<f64> lf = new List<f64>(1);
+    ArrayList<f64> lf = new ArrayList<f64>(1);
     if (!lf.pushGrow(1.5) || !lf.pushGrow(2.5)) return 30;
     if (lf.get(0) != 1.5 || lf.pop() != 2.5) return 31;
     return 0;

@@ -30,7 +30,7 @@ s32 main(char** argv) {
     }
     usize n = 0;
     foreach (char c in data) { n = n + 1; }
-    List<s64> values = new List<s64>(4);
+    List<s64> values = new ArrayList<s64>(4);
     usize i = 0;
     while (i < n) {
         if (!isDigitChar(data[i])) { i = i + 1; continue; }

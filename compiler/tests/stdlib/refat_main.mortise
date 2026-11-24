@@ -16,7 +16,7 @@ class Item {
 
 s32 main() {
     /* List：at 读 + 就地写，元素不被移出 */
-    List<Item> l = new List<Item>(4);
+    ArrayList<Item> l = new ArrayList<Item>(4);
     l.push(new Item(1));
     if (l.at(0).v != 1) return 1;
     l.at(0).v = 11;

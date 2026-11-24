@@ -5,7 +5,7 @@ package demo.list5;
 import mortise.lang.util.list::*;
 
 s32 main() {
-    List<s32> a = new List<s32>(8);
+    List<s32> a = new ArrayList<s32>(8);
     a.push(1); a.push(3); a.push(5);
     if (!a.insertAt(1, 2)) return 1;         /* 1,2,3,5 */
     if (a.size() != 4 || a.get(1) != 2 || a.get(2) != 3) return 2;
@@ -15,7 +15,7 @@ s32 main() {
     if (a.get(0) != 5 || a.get(1) != 2 || a.get(2) != 1) return 5;
     if (a.lastIndexOf(2) != 1 || a.lastIndexOf(9) != -1) return 6;
 
-    List<s64> b = new List<s64>(8);
+    List<s64> b = new ArrayList<s64>(8);
     b.push(10); b.push(30);
     if (!b.insertAt(1, 20)) return 9;
     if (b.size() != 3 || b.get(1) != 20) return 10;
@@ -24,7 +24,7 @@ s32 main() {
     if (b.lastIndexOf(20) != 1) return 12;
 
     /* 满容时 insertAt 返回 false（**不自动扩容**，需要先 reserve）*/
-    List<s32> d = new List<s32>(1);
+    ArrayList<s32> d = new ArrayList<s32>(1);
     d.pushGrow(1);
     d.pushGrow(2);
     if (d.insertAt(1, 7)) return 18;
@@ -32,7 +32,7 @@ s32 main() {
     if (!d.insertAt(1, 7)) return 19;
     if (d.size() != 3 || d.get(0) != 1 || d.get(1) != 7 || d.get(2) != 2) return 20;
 
-    List<f64> c = new List<f64>(8);
+    List<f64> c = new ArrayList<f64>(8);
     c.push(1.5); c.push(3.5); c.push(5.5);
     if (!c.insertAt(0, 0.5)) return 13;
     if (c.get(0) != 0.5 || c.size() != 4) return 14;

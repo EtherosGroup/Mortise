@@ -5,7 +5,7 @@ package demo.list3;
 import mortise.lang.util.list::*;
 
 s32 main() {
-    List<s32> l = new List<s32>(1);
+    ArrayList<s32> l = new ArrayList<s32>(1);
     if (!l.pushGrow(1) || !l.pushGrow(2) || !l.pushGrow(3) || !l.pushGrow(4)) return 1;
     if (l.size() != 4 || l.capacity() != 4) return 2;
     if (l.get(0) != 1 || l.get(3) != 4) return 3;

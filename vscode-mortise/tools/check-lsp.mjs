@@ -2196,15 +2196,16 @@ try {
         }
         notes.push("编辑标准库源码零假报错 OK（无 duplicate declaration）");
 
-        /* 6e 泛型类走**源码**而非 .lib 元数据：`List<s64>` 必须能实例化
-         * （旧实现在这里报 cannot instantiate generic class ... from library metadata） */
+        /* 6e 泛型类走**源码**而非 .lib 元数据：`ArrayList<s64>` 必须能实例化
+         * （旧实现在这里报 cannot instantiate generic class ... from library metadata
+         * `List<T>` 已拆成接口，实例化的是实现类 `ArrayList`。） */
         const genPath = join(work, "genericapp.mortise");
         const genUri = uriFor(genPath);
         const genText = [
             "package ws;",
             "import mortise.lang.util.list::*;",
             "s32 main() {",
-            "    List<s64> v = new List<s64>(4);",
+            "    ArrayList<s64> v = new ArrayList<s64>(4);",
             "    v.push(7);",
             "    return v.size() == 1 ? 0 : 1;",
             "}",
@@ -2216,8 +2217,8 @@ try {
         });
         const genDiag = await genWait;
         const genErrors = (genDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
-        if (genErrors.length) fail(`泛型 List<s64> 出现假报错（${genErrors.map((d) => d.message).join(" | ")}）`);
-        notes.push("泛型类实例化零假报错 OK（List<s64> 走源码）");
+        if (genErrors.length) fail(`泛型 ArrayList<s64> 出现假报错（${genErrors.map((d) => d.message).join(" | ")}）`);
+        notes.push("泛型类实例化零假报错 OK（ArrayList<s64> 走源码）");
     }
 
     /* 系统库目录：--syslibdir 透传 → 从 syslibdir 的 .o 元数据解析 import */

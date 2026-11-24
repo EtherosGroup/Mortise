@@ -44,7 +44,7 @@ void worker() {
 
 s32 main() {
     /* ① Collection：泛型 List 经接口静态类型使用（删掉标量容器） */
-    List<s32> lst = new List<s32>(4);
+    List<s32> lst = new ArrayList<s32>(4);
     Collection<s32>& c = lst;
     c.add(1); c.add(2); c.add(3);
     if (c.size() != 3) return 1;
@@ -52,7 +52,7 @@ s32 main() {
     if (!c.eraseAt(1)) return 3;
     if (c.size() != 2) return 4;
 
-    List<f64> lf = new List<f64>(4);
+    List<f64> lf = new ArrayList<f64>(4);
     Collection<f64>& c2 = lf;
     c2.add(7.5);
     if (c2.size() != 1) return 5;

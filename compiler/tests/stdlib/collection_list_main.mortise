@@ -15,7 +15,7 @@ class Item {
 
 s32 main() {
     /* 用接口静态类型接收实现类：证明契约真的被满足 */
-    List<s32> lst = new List<s32>(4);
+    List<s32> lst = new ArrayList<s32>(4);
     Collection<s32>& c = lst;
 
     if (!c.isEmpty()) return 1;
@@ -50,14 +50,14 @@ s32 main() {
     if (lst.size() != 1) return 21;
 
     /* 容量满时 add 返回 false（不自动扩容） */
-    List<s32> full = new List<s32>(2);
+    List<s32> full = new ArrayList<s32>(2);
     if (!full.add(1)) return 22;
     if (!full.add(2)) return 23;
     if (full.add(3)) return 24;
     if (full.size() != 2) return 25;
 
     /* 拥有类元素：eraseAt 让被删元素就地析构，不泄漏 */
-    List<Item> items = new List<Item>(3);
+    List<Item> items = new ArrayList<Item>(3);
     items.add(new Item(1));
     items.add(new Item(2));
     if (!items.eraseAt(0)) return 26;

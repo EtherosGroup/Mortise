@@ -1157,6 +1157,17 @@ test-stdlib: $(BIN)
 	    echo "PASS(stdlib): $$lf (exit $$got，两条路径)"; rm -f "$$base.s" "$$base.o" "$$base.elf" "$$base.elf2" "$$base.out1" "$$base.out2"; \
 	  else echo "FAIL(stdlib): $$lf (gcc 路径 exit $$got, want $$want 或 stdout 不一致)"; fail=1; fi; \
 	done; \
+	echo "-- List<T> 接口约束（第 934 轮）--"; \
+	printf 'package t;\nimport mortise.lang.util.list::*;\ns32 main() { List<s32> l = new List<s32>(4); return 0; }\n' > build/list_iface_new.mortise; \
+	./$(BIN) --check --stdlib ../stdlib/mortise/lang build/list_iface_new.mortise 2>&1 | grep -q "interface 'List' cannot be instantiated" \
+	  && echo "PASS(stdlib): List<T> 是接口，new 直接报错（接口不可实例化）" || { echo "FAIL(stdlib): List<T> 接口可被实例化"; fail=1; }; \
+	printf 'package t;\nimport mortise.lang.util.list::*;\ns32 main() { List<s32> l = new ArrayList<s32>(4); return (s32)l.capacity(); }\n' > build/list_iface_cap.mortise; \
+	./$(BIN) --check --stdlib ../stdlib/mortise/lang build/list_iface_cap.mortise 2>&1 | grep -q "class 'List' has no method 'capacity'" \
+	  && echo "PASS(stdlib): 数组布局特有 API 不在 List<T> 契约里（capacity 被拒）" || { echo "FAIL(stdlib): List<T> 上能调到 capacity"; fail=1; }; \
+	printf 'package t;\nimport mortise.lang.util.list::*;\nclass Bad<T> implements List<T> { public usize size() { return 0; } }\ns32 main() { return 0; }\n' > build/list_iface_bad.mortise; \
+	./$(BIN) --check --stdlib ../stdlib/mortise/lang build/list_iface_bad.mortise 2>&1 | grep -q "does not implement interface method 'List::get'" \
+	  && echo "PASS(stdlib): 未实现 List<T> 全部契约的类被拦" || { echo "FAIL(stdlib): 缺实现未被拦"; fail=1; }; \
+	rm -f build/list_iface_new.mortise build/list_iface_cap.mortise build/list_iface_bad.mortise; \
 	exit $$fail
 
 # ---- 内置汇编器直通回归：把 asm 文本直接交给 mc_elf_assemble 并按行为断言 ----

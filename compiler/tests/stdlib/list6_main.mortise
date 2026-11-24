@@ -1,0 +1,69 @@
+/* mortise.lang.util.list：`List<T>` 接口 vs `ArrayList<T>` 实现（拆分后的回归）
+ * 覆盖三件事：
+ *   ① **接口静态类型**可用：`List<T>` 变量能调用全部契约方法、能 `foreach`、能转 `Collection<T>&`；
+ *   ② **实现类静态类型**才有数组布局特有的 `capacity` / `isFull` / `reserve` / `at` / `itemPtr`；
+ *   ③ 拥有类元素经接口静态类型进出仍遵守移动语义（不重复析构） */
+package demo.list6;
+
+import mortise.lang.util.list::*;
+import mortise.lang.util.collection::Collection;
+
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+
+s32 main() {
+    /* ① 接口静态类型：契约方法 + foreach + 转父接口 */
+    List<s32> l = new ArrayList<s32>(2);
+    if (!l.push(10) || !l.push(20)) return 1;
+    if (l.push(30)) return 2;                  /* 容量 2，满 */
+    if (!l.pushGrow(30)) return 3;
+    if (l.size() != 3) return 4;
+    s32 sum = 0;
+    foreach (s32 x in l) { sum = sum + x; }
+    if (sum != 60) return 5;
+    Collection<s32>& c = l;
+    if (!c.contains(20) || c.indexOf(30) != 2) return 6;
+    if (!c.eraseAt(0)) return 7;               /* 10 被删除 */
+    if (l.size() != 2 || l.get(0) != 20) return 8;
+    if (l.lastIndexOf(20) != 0 || l.lastIndexOf(99) != -1) return 9;
+    l.reverse();
+    if (l.get(0) != 30 || l.get(1) != 20) return 10;
+    if (!l.insertAt(1, 25)) return 11;         /* 30,25,20（满 3） */
+    if (l.removeAt(1) != 25) return 12;
+    if (l.pop() != 20) return 13;
+    l.clear();
+    if (!l.isEmpty()) return 14;
+
+    /* ② 数组布局特有 API：必须用实现类静态类型 */
+    ArrayList<s32> a = new ArrayList<s32>(4);
+    if (a.capacity() != 4 || a.isFull()) return 15;
+    a.push(1); a.push(2); a.push(3); a.push(4);
+    if (!a.isFull()) return 16;
+    a.reserve(8);
+    if (a.capacity() != 8 || a.isFull()) return 17;
+    s32* p0 = a.itemPtr(0);                    /* 标量引用不可直接比较 ⇒ 走指针 */
+    if (p0 == null || *p0 != 1) return 18;
+    s32* ptr = a.itemPtr(3);
+    if (ptr == null || *ptr != 4) return 19;
+    if (a.itemPtr(-1) != null || a.itemPtr(4) != null) return 20;
+
+    /* ③ 拥有类元素经接口静态类型：push 传入 / pop 移出，块结束才析构 */
+    s32* cnt = memory::alloc(4); *cnt = 0;
+    {
+        List<P> ps = new ArrayList<P>(2);
+        ps.push(new P(cnt, 1));
+        ps.push(new P(cnt, 2));
+        if (*cnt != 0) return 21;
+        P out = ps.pop();
+        if (out.v != 2 || *cnt != 0) return 22;
+        P r1 = ps.removeAt(0);                 /* 经接口静态类型移出元素 */
+        if (r1.v != 1) return 23;
+    }
+    if (*cnt != 2) return 24;                  /* 两个对象各析构一次（全程按移动语义，不多不少） */
+    memory::free(cnt);
+    return 0;
+}

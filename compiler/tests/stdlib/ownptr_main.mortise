@@ -16,7 +16,7 @@ class Item {
 
 s32 main() {
     /* List：itemPtr 只读，不移动元素 */
-    List<Item> l = new List<Item>(4);
+    ArrayList<Item> l = new ArrayList<Item>(4);
     Item a = new Item(11);
     l.push(a);
     Item b = new Item(22);
