@@ -462,7 +462,13 @@ static int lib_loaded_with_path(const char *want)
  * 场景：`--lib /A/liba.o --lib /B/libb.o` 且 libb 依赖 liba —— 先加载 libb 时，
  * 它的 `dep` 只按目录找会找不到 liba（liba 是后面的参数、位于另一个目录）
  * 加载前先把全部显式 `--lib` 的元数据路径读出来（`mc_lib_read_path` 只读 path 行、不注册） */
-#define MC_MAX_EXPL_LIBS 32
+/* `--lib` 个数的上限（：32 → 128）。原上限 32 的来历是「够用就行」，但**标准库
+ * 自己就有 30 个库单元** ⇒ 一旦工作区里再有 3 个自有库就报 `too many --lib`（**exit 2 用法
+ * 错误**，用户很难看出是「库太多」而不是「库坏了」）。128 给到 4 倍余量；真正该拦的「依赖链
+ * 过深」是另一条独立上限（32 层，见 load_one），不受这里影响 */
+#define MC_MAX_LIBS 128
+/* 显式 `--lib` 的规范路径索引容量：必须与 MC_MAX_LIBS 一致；超出部分查不到依赖 */
+#define MC_MAX_EXPL_LIBS MC_MAX_LIBS
 static struct { char path[512]; char file[1024]; } g_expl_libs[MC_MAX_EXPL_LIBS];
 static int g_nexpl_libs;
 
@@ -1376,7 +1382,7 @@ int main(int argc, char **argv)
     int icf = 1;            /* 汇编文本层函数体去重（ICF）：程序单元默认开启；--no-icf 关闭 */
     const char *inputs[64];
     int ninputs = 0;
-    const char *libs[32];
+    const char *libs[MC_MAX_LIBS];
     int nlibs = 0;
     const char *libdirs[16];
     const char *syslibdir = "/sys/lib";   /* 规范 15.4.2 ②：系统库目录 */
@@ -1420,8 +1426,13 @@ int main(int argc, char **argv)
         }
         else if (strcmp(a, "--lib") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--lib requires a path or library name\n"); return 2; }
-            if (nlibs < 32) libs[nlibs++] = argv[++i];
-            else { fprintf(stderr, "too many --lib\n"); return 2; }
+            if (nlibs < MC_MAX_LIBS) libs[nlibs++] = argv[++i];
+            else {
+                /* 明确点名上限，别让用户以为是库文件坏了 */
+                fprintf(stderr, "too many --lib (max %d); pass fewer libraries or use --libdir\n",
+                        MC_MAX_LIBS);
+                return 2;
+            }
         }
         else if (strcmp(a, "--libdir") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--libdir requires a directory\n"); return 2; }

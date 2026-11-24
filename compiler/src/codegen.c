@@ -690,6 +690,17 @@ static void scan_type(const struct mc_type *t)
             struct mc_class *c = (t->resolved && t->resolved->generics)
                                ? (struct mc_class *)t->resolved
                                : find_mc_class(t->name);
+            /* （gparams 开始覆盖泛型类后暴露）：**外部**泛型类不能本地特化
+             * 元数据只有布局与签名、没有方法体 ⇒ 特化出来的类方法是空的，轻则链接期
+             * undefined symbol，重则在这里就崩（方法形参没有名字，gen_func 的 add_var
+             * 对 NULL strdup）。语义上库必须**预编译**实例（sema 已强制）；sema 命中后
+             * `t->resolved` 指向库里那个实例类（外部、无 gparams）→ 直接复用，不特化
+             * 泛型**接口**例外：接口本就无方法体，消费侧本地特化是既有设计
+             * —— `specialize_class` 对它是 weak 发射 */
+            if (t->resolved && t->resolved->base.is_external && !t->resolved->generics)
+                c = NULL;                                  /* 库里已预编译的实例：直接复用 */
+            else if (c && c->generics && c->base.is_external && c->ckind != MCK_INTERFACE)
+                c = NULL;                                  /* 外部泛型类（未预编译）：sema 已报错，不生成 */
             if (c && c->generics) {
                 /* 去重与命名都按**类身份**（symname + 实参）：同名泛型类各特化一份 */
                 char *ident = mangle_class_name(c->symname ? c->symname : c->name, t->generics->params);
@@ -8380,9 +8391,17 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                  c->name, cg->alloc_size, cg->fields_size, c->is_copy ? 1 : 0, has_dtor,
                  c->parent ? c->parent : "-", nfield, nmeth);
         meta_emit_line(b, line);
-        /* 泛型接口的参数表：消费侧要按 `implements I<s32>` 在本地特化，
-         * 元数据只带布局/签名会让实例化退化成「找不到泛型参数表」 */
-        if (c->ckind == MCK_INTERFACE && c->generics) {
+        /* 泛型参数表（接口 / 泛型类）：消费侧要按 `implements I<s32>` 在本地特化，
+         * 或判断 `Holder<s32>` 的实参个数与绑定，元数据只带布局/签名会让实例化退化成
+         * 「找不到泛型参数表」
+         *
+         * ：此前**只有 interface** 发射（`codegen.c` 原为 `c->ckind == MCK_INTERFACE`），
+         * 于是库里导出的泛型**类**在消费侧 `want = 0` ⇒ 连「写了几个实参」都无法核对：
+         * ① 无实参 `Holder h;` 被静默接受（源码侧会报 requires type arguments）；
+         * ② 已预编译实例之外的实例化只能报 cannot instantiate ...（措辞也误导，见 sema）
+         * 泛型类的参数表与接口的参数表语义相同（都只是**名字**，边界不进元数据），
+         * 故统一发射；消费侧按 `want` 判定 arity，再按实例键找库里已预编译的实例 */
+        if (c->generics) {
             size_t off = (size_t)snprintf(line, sizeof line, "gparams %s", sym);
             int npar = 0;
             for (const struct mc_node *p = c->generics->params; p && off + 2 < sizeof line; p = p->next) {

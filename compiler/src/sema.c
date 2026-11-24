@@ -3450,9 +3450,52 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                 struct mc_class *gc = (struct mc_class *)cs->node;
                 if (gc->generics) for (struct mc_node *p = gc->generics->params; p; p = p->next) want++;
                 for (struct mc_node *a = t->generics->params; a; a = a->next) { got++; resolve_type(s, ((struct mc_param *)a)->type); }
+                /* 库里的泛型**类**（非接口）：元数据只有布局与签名，**没有方法体** ⇒ 消费侧
+                 * 不能本地特化（特化出来的类方法体是空的，链接期 undefined symbol，或更糟：
+                 * 静默生成错代码）。必须复用库里**已预编译**的实例（`instance Holder<s32>;`）
+                 * 接口是例外：接口没有方法体，消费侧按 `implements I<s32>` 本地特化即可
+                 * （gparams 就是为它加的）⇒ 走下面原来的逻辑
+                 *
+                 * ：此前泛型**类**的参数表不进元数据（`want` 恒 0），这段只在
+                 * `want != got` 时才生效 —— 那意味着「实参个数恰好等于 0」的实例化……
+                 * 碰不到；而一旦把 gparams 补上（want 正确），`want == got` 会绕过它，
+                 * 于是「库里没预编译 Holder<f64>」被静默接受 ⇒ 必须在 arity 之外单独判 */
+                if (gc->base.is_external && gc->ckind != MCK_INTERFACE && gc->generics) {
+                    if (want != got)
+                        sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
+                                 t->name, want, got);
+                    else {
+                        /* 先看库里是否**已预编译**该实例化：元数据里有 `cls …Holder$s32`
+                         * （字段类型已按实参替换），直接取用即可，无需库带泛型源码 */
+                        char ikey[512];
+                        mangle_inst_key(t, ikey, sizeof ikey, 0, gc->base.src_file);
+                        struct mc_class *inst = find_class_by_name(s, ikey);
+                        if (!inst && gc->symname) {
+                            /* 裸名键歧义（两个库导出同名泛型类）⇒ 模板符号名 + 实参身份的键唯一 */
+                            char qkey[1024];
+                            snprintf(qkey, sizeof qkey, "%s", gc->symname);
+                            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+                                char tmp[256];
+                                mangle_inst_key(((const struct mc_param *)a)->type, tmp, sizeof tmp, 1,
+                                                gc->base.src_file);
+                                strncat(qkey, "$", sizeof qkey - strlen(qkey) - 1);
+                                strncat(qkey, tmp, sizeof qkey - strlen(qkey) - 1);
+                            }
+                            inst = find_class_by_symname(s, qkey);
+                        }
+                        if (inst) { t->resolved = inst; return; }
+                        sema_err(s, t->base.loc,
+                                 "library metadata has generic class '%s' but no precompiled instance for these "
+                                 "type arguments; instantiate it inside the library (e.g. 'instance %s<...>;') "
+                                 "or compile the library source together with this unit",
+                                 t->name, t->name);
+                    }
+                    return;
+                }
                 if (want != got) {
-                    /* 来自 `.lib` 元数据的类是外部声明：元数据只带布局与签名，**不带泛型参数表、也不带泛型体**
-                     * 只补参数表会让错误推迟到链接期（undefined symbol），所以这里直接说清为什么、怎么办 */
+                    /* ：元数据现在**也**记泛型类的参数表（codegen `gparams`），
+                     * 所以 want 对库类同样可靠 ⇒ 实参个数本身错了就照实报 arity；
+                     * 只有「个数对、但库里没预编译这个实例」才归为「库没这个实例化」 */
                     if (gc->base.is_external) {
                         /* 先看库里是否**已预编译**该实例化：元数据里有 `cls …Holder$As32`
                          * （字段类型已按实参替换），直接取用即可，无需库带泛型源码 */
@@ -3474,13 +3517,22 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                         }
                         if (inst) { t->resolved = inst; return; }
                     }
-                    if (gc->base.is_external)
+                    if (gc->base.is_external && !gc->generics)
+                        /* 老库（之前编的 `.lib`）连 gparams 都没有 ⇒ 元数据里查不到参数表，
+                         * 保留原来那条消息（它已经把「两条出路」说清楚了） */
                         sema_err(s, t->base.loc,
                                  "cannot instantiate generic class '%s' from library metadata: the library was "
                                  "compiled without this instantiation, and its type parameters are not recorded; "
                                  "compile the library source instead (pass the .mor as an input, or make the "
                                  "source newer than the installed .lib so source priority applies)",
                                  t->name);
+                    else if (gc->base.is_external)
+                        /* 新库：参数表在元数据里、实参个数也对，只是库里确实没预编译这个实例 */
+                        sema_err(s, t->base.loc,
+                                 "library metadata has generic class '%s' but no precompiled instance for these "
+                                 "type arguments; instantiate it inside the library (e.g. 'instance %s<...>;') "
+                                 "or compile the library source together with this unit",
+                                 t->name, t->name);
                     else {
                         sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
                                  t->name, want, got);

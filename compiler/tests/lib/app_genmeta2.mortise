@@ -1,0 +1,10 @@
+/* 消费方：复用库已预编译的 Holder<s32> / Holder<f64>，链接后运行
+ * 期望 exit 5（2 + (s32)3.5 = 2 + 3 = 5） */
+package demo.lib;
+import demo.lib.genmeta2::*;
+
+s32 main(char** args) {
+    Holder<s32> a = new Holder<s32>(2);
+    Holder<f64> b = new Holder<f64>(3.5);
+    return a.get() + (s32)b.get();
+}

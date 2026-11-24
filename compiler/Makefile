@@ -500,7 +500,7 @@ test-lib-source: $(BIN)
 	$(BIN) --obj build/libsrc/gap/proj/lib_gen.mortise -o build/libsrc/gap/proj/lib_gen.o; \
 	$(BIN) --obj build/libsrc/gap/proj/lib_ann.mortise -o build/libsrc/gap/proj/lib_ann.o; \
 	sleep 1; touch build/libsrc/gap/proj/lib_gen.o build/libsrc/gap/proj/lib_ann.o; \
-	$(BIN) --check build/libsrc/gap/proj/app_gen.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
+	$(BIN) --check build/libsrc/gap/proj/app_gen.mortise 2>&1 | grep -qE 'cannot instantiate generic class|no precompiled instance' \
 	  && echo "PASS(libsrc): 从库元数据实例化泛型 → 可操作诊断（元数据只有布局/签名）" \
 	  || { echo "FAIL(libsrc): 泛型跨库诊断不对"; fail=1; }; \
 	  sleep 1; touch build/libsrc/gap/proj/lib_gen.mortise; \
@@ -636,8 +636,34 @@ test-lib: $(BIN)
 	    else echo "FAIL(lib): 泛型类实参 exit $$gotgc, want $$wantgc"; fail=1; fi; \
 	  fi; \
 	  printf 'package demo.lib;\nimport demo.lib.libgc::*;\nclass Mine { public s32 x; public Mine() { this.x = 1; } }\ns32 main(char** args) { Holder<Mine> h = new Holder<Mine>(new Mine()); return h.v.x; }\n' > build/libgc_neg.mortise; \
-	  $(BIN) --check --lib build/libgc/lib.o build/libgc_neg.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
+	  $(BIN) --check --lib build/libgc/lib.o build/libgc_neg.mortise 2>&1 | grep -qE 'cannot instantiate generic class|no precompiled instance' \
 	    && echo "PASS(lib): 库未预编译的实参仍被拒绝（Holder<Mine>）" || { echo "FAIL(lib): 未预编译实例未被拒"; fail=1; }; \
+	  mkdir -p build/libgenmeta2; \
+	  $(BIN) --obj tests/lib/lib_genmeta2.mortise -o build/libgenmeta2/lib.o || { echo "FAIL(lib): 泛型类参数表库构建"; fail=1; }; \
+	  readelf -p .mortise build/libgenmeta2/lib.o 2>/dev/null | grep -q 'gparams .*genmeta2.*Holder' \
+	    && echo "PASS(lib): 泛型**类**的参数表进元数据（gparams）" \
+	    || { echo "FAIL(lib): 泛型类缺 gparams 行"; fail=1; }; \
+	  $(BIN) --obj --lib build/libgenmeta2/lib.o tests/lib/app_genmeta2.mortise -o build/libgenmeta2/app.o \
+	    || { echo "FAIL(lib): 泛型类预编译实例消费方编译"; fail=1; }; \
+	  if [ $$fail = 0 ]; then \
+	    ld -e _start -o build/libgenmeta2/app.elf build/libgenmeta2/app.o build/libgenmeta2/lib.o 2>/dev/null \
+	      && ./build/libgenmeta2/app.elf > /dev/null 2>&1; gotgm=$$?; \
+	    wantgm=$$(cat tests/lib/app_genmeta2.exit); \
+	    if [ "$$gotgm" = "$$wantgm" ]; then echo "PASS(lib): 泛型类两个预编译实例（s32/f64）可被消费（exit $$gotgm）"; \
+	    else echo "FAIL(lib): 泛型类实例消费 exit $$gotgm, want $$wantgm"; fail=1; fi; \
+	  fi; \
+	  printf 'package app;\nimport demo.lib.genmeta2::*;\ns32 main() { Holder h; return 0; }\n' > build/libgenmeta2/neg1.mortise; \
+	  $(BIN) --check --lib build/libgenmeta2/lib.o build/libgenmeta2/neg1.mortise 2>&1 | grep -q "requires type arguments" \
+	    && echo "PASS(lib): 泛型类缺实参被拒（元数据有参数表后与源码侧一致）" \
+	    || { echo "FAIL(lib): 缺实参未被拒（gparams 没生效）"; fail=1; }; \
+	  printf 'package app;\nimport demo.lib.genmeta2::*;\ns32 main() { Holder<s32,s32> h; return 0; }\n' > build/libgenmeta2/neg2.mortise; \
+	  $(BIN) --check --lib build/libgenmeta2/lib.o build/libgenmeta2/neg2.mortise 2>&1 | grep -q 'expects 1 type argument(s), got 2' \
+	    && echo "PASS(lib): 泛型类实参个数错按 arity 报（不再误报成「库没实例化」）" \
+	    || { echo "FAIL(lib): 实参个数错未按 arity 报"; fail=1; }; \
+	  printf 'package app;\nimport demo.lib.genmeta2::*;\ns32 main() { Holder<u8> h = new Holder<u8>(1); return 0; }\n' > build/libgenmeta2/neg3.mortise; \
+	  $(BIN) --check --lib build/libgenmeta2/lib.o build/libgenmeta2/neg3.mortise 2>&1 | grep -q 'no precompiled instance' \
+	    && echo "PASS(lib): 库里未预编译的实例给出定点诊断（no precompiled instance）" \
+	    || { echo "FAIL(lib): 未预编译实例诊断措辞不对"; fail=1; }; \
 	  mkdir -p build/libderived; \
 	  $(BIN) --obj tests/lib/lib_derived_base.mortise -o build/libderived/base.o || { echo "FAIL(lib): 基础库构建"; fail=1; }; \
 	  $(BIN) --obj --lib build/libderived/base.o tests/lib/lib_derived_kid.mortise -o build/libderived/kid.o || { echo "FAIL(lib): 派生库构建"; fail=1; }; \
@@ -1333,9 +1359,13 @@ test-cli: $(BIN)
 	printf 'package a;\ns32 x = "abc;\n' > build/cli_lexbad.mortise; \
 	$(BIN) --parse build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
 	  && echo "PASS(cli): --parse 遇词法错误 → lex error 前缀" || { echo "FAIL(cli): 词法错误前缀缺失"; fail=1; }; \
-	  a33=""; i=0; while [ $$i -lt 33 ]; do a33="$$a33 --lib x$$i"; i=$$((i+1)); done; \
-	  $(BIN) $$a33 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --lib' \
-	    && echo "PASS(cli): --lib 超过 32 → 明确报错" || { echo "FAIL(cli): --lib 上限未报错"; fail=1; }; \
+	  a129=""; i=0; while [ $$i -lt 129 ]; do a129="$$a129 --lib x$$i"; i=$$((i+1)); done; \
+	  $(BIN) $$a129 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --lib (max 128)' \
+	    && echo "PASS(cli): --lib 超过 128 → 明确报错并点名上限" || { echo "FAIL(cli): --lib 上限未报错"; fail=1; }; \
+	  a128=""; i=0; while [ $$i -lt 128 ]; do a128="$$a128 --lib x$$i"; i=$$((i+1)); done; \
+	  $(BIN) $$a128 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --lib' \
+	    && { echo "FAIL(cli): 128 个 --lib 不该被拒"; fail=1; } \
+	    || echo "PASS(cli): 128 个 --lib 不被拒（上限边界正确）"; \
 	  d17=""; i=0; while [ $$i -lt 17 ]; do d17="$$d17 --libdir d$$i"; i=$$((i+1)); done; \
 	  $(BIN) $$d17 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --libdir' \
 	    && echo "PASS(cli): --libdir 超过 16 → 明确报错" || { echo "FAIL(cli): --libdir 上限未报错"; fail=1; }; \
@@ -2015,7 +2045,7 @@ test-cli: $(BIN)
 	  $(BIN) --obj build/psrc/boxlib.mortise -o build/psrc/libdir/boxlib.o \
 	    || { echo "FAIL(cli): 泛型类库构建失败"; fail=1; }; \
 	  printf 'package app;\nimport dl.box::Box;\ns32 main() { Box<s32> b = new Box<s32>(5); return b.get() - 5; }\n' > build/psrc/app/app.mortise; \
-	  $(BIN) --check --libdir build/psrc/libdir build/psrc/app/app.mortise 2>&1 | grep -q "cannot instantiate generic class 'Box'" \
+	  $(BIN) --check --libdir build/psrc/libdir build/psrc/app/app.mortise 2>&1 | grep -qE "cannot instantiate generic class 'Box'|no precompiled instance" \
 	    && echo "PASS(cli): 未 --prefer-source 时泛型类跨库实例化被拒（提示编译源码）" \
 	    || { echo "FAIL(cli): 泛型类跨库实例化未按预期报错"; fail=1; }; \
 	  $(BIN) --prefer-source --elf --libdir build/psrc/libdir build/psrc/app/app.mortise -o build/psrc/app/app.elf 2>/dev/null \
@@ -2329,7 +2359,7 @@ test-lib-shared: $(BIN)
 	$(BIN) --check --lib build/libshared/gc.lib tests/lib/app_generic_class.mortise 2>&1 | grep -q 'semantic check passed' \
 	  && echo "PASS(libshared): 类作类型实参的预编译实例可从 .lib 复用（P0 路径）" || { echo "FAIL(libshared): .lib 泛型实例不可用"; fail=1; }; \
 	printf 'package demo.lib;\nimport demo.lib.libgc::*;\nclass Mine { public s32 x; public Mine() { this.x = 1; } }\ns32 main(char** args) { Holder<Mine> h = new Holder<Mine>(new Mine()); return h.v.x; }\n' > build/libshared/gen_neg.mortise; \
-	$(BIN) --check --lib build/libshared/gc.lib build/libshared/gen_neg.mortise 2>&1 | grep -q 'cannot instantiate generic class' \
+	$(BIN) --check --lib build/libshared/gc.lib build/libshared/gen_neg.mortise 2>&1 | grep -qE 'cannot instantiate generic class|no precompiled instance' \
 	  && echo "PASS(libshared): .lib 里未预编译的实参仍被拒绝" || { echo "FAIL(libshared): .lib 未预编译实参未被拒"; fail=1; }; \
 	$(BIN) --shared --bounds-check tests/lib/lib_math.mortise -o build/libshared/bc.lib || { echo "FAIL(libshared): emit bc.lib"; fail=1; }; \
 	readelf -p .mortise build/libshared/bc.lib 2>/dev/null | grep -q 'cgopt bounds-check' \
