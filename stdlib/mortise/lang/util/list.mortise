@@ -189,7 +189,7 @@ public class IntList implements Collection<s32> {
         this.count = 0;
     }
 
-    public s32 capacity() {
+    public usize capacity() {
         s32 n = 0;
         foreach (s32 v in this.data) { n = n + 1; }
         return n;
@@ -337,7 +337,7 @@ public class Int64List implements Collection<s64> {
         this.count = 0;
     }
 
-    public s32 capacity() {
+    public usize capacity() {
         s32 n = 0;
         foreach (s64 v in this.data) { n = n + 1; }
         return n;
@@ -483,7 +483,7 @@ public class FloatList implements Collection<f64> {
         this.count = 0;
     }
 
-    public s32 capacity() {
+    public usize capacity() {
         s32 n = 0;
         foreach (f64 v in this.data) { n = n + 1; }
         return n;

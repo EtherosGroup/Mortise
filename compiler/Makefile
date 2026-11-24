@@ -91,7 +91,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types
 
 # ---- 产物体积预算（tests/tools/check-size.py）：防止码生/标准库改动让产物意外膨胀 ----
 # 阈值留 ~2× 余量；失败只说明「显著变大」，需人工确认原因（实测基线见脚本注释）。
@@ -326,6 +326,14 @@ test-doc-sync: $(BIN)
 	  echo "PASS(doc-sync): README/文档与源码、构建、基线一致"; \
 	  node ../docs/tools/check-stdlib-api.mjs || exit 1; \
 	  python3 tests/tools/check-spdx.py || { echo "FAIL(doc-sync): 编译器源文件缺 SPDX 短标识"; exit 1; }
+
+# ---- 尺寸类类型约定（第 930 轮）：长度/容量/个数必须是 usize ----
+# `s32` 与 `usize` 可隐式互转 ⇒ 编译器不报错；这条门禁兜住「语义对但类型不精确」。
+test-size-types: $(BIN)
+	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(size-types): 没有 python3"; exit 0; fi; \
+	  out=$$(python3 tests/tools/check-size-types.py); rc=$$?; \
+	  echo "$$out" | tail -12; \
+	  [ $$rc = 0 ] || exit 1
 
 # ---- stdlib 夹具的 --check-leaks 体检（第 843 轮）：所有权/释放回归门禁 ----
 # 每个夹具用 --check-leaks 编译并运行，退出码必须与 .exit 一致（泄漏 = 运行期 exit 140）。
@@ -2686,4 +2694,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync check-coverage test-fuzz
+.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync test-size-types check-coverage test-fuzz
