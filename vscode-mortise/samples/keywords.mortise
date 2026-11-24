@@ -44,7 +44,7 @@ class Derived extends Base implements Sized {
     public ~Derived() { }
     from s32 n { construct n; }
     transform s32 { return this.value * 2; }
-    iteration s32 { return this.values(); }
+    iteration s32 { s32[] vs = this.values(); return vs, vs.size; }
     s32[] values() { s32[] one = new s32[]{this.value}; return one; }
 }
 

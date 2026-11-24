@@ -24,7 +24,7 @@ class Ring implements Iterable<s32> {
     void push(s32 v) {
         if (this.used < this.cap) { this.buf[this.used] = v; this.used = this.used + 1; }
     }
-    override iteration s32 { return this.buf; }
+    override iteration s32 { return this.buf, this.used; }
 }
 
 /* 只读遍历：接口静态类型 → 虚分派到 Ring 的实现 */
@@ -39,10 +39,11 @@ s32 main() {
     r.push(3); r.push(4); r.push(5);
     printlnInt(r.used);                    // 已写入 3 个
 
-    /* 直接遍历具体类型：返回的视图长度 = 缓冲区容量 */
+    /* 直接遍历具体类型：只遍历**已写入**的 3 个元素（数组长度是容量，由第二个
+     * 返回值告诉 foreach 有效个数 ——  `return 数组, 有效个数;`） */
     s32 n = 0;
     foreach (s32 v in r) { n = n + 1; }
-    printlnInt(n);
+    printlnInt(n);                          // 3（不是容量 8）
 
     /* 经接口遍历（虚分派）：求和只看前 3 个有效元素 */
     Iterable<s32>& it = r;

@@ -307,7 +307,7 @@ test-examples: $(BIN)
 	    || { echo "FAIL(examples): ringbuffer 构建失败"; fail=1; }; \
 	  chmod +x build/examples/ringbuffer.elf 2>/dev/null; \
 	  rbout=$$(./build/examples/ringbuffer.elf 2>&1); rbrc=$$?; \
-	  rbwant=$$(printf '3\n8\n12'); \
+	  rbwant=$$(printf '3\n3\n12'); \
 	  { [ "$$rbrc" = "0" ] && [ "$$rbout" = "$$rbwant" ]; } \
 	    && echo "PASS(examples): ringbuffer 自定义容器 iteration（接口纯声明 + override + 虚分派）" \
 	    || { echo "FAIL(examples): ringbuffer exit $$rbrc / 输出 '$$rbout'"; fail=1; }; \

@@ -2,8 +2,8 @@
 class Bad {
     self s32[] xs;
     Bad() { s32 n = 1; this.xs = new s32[n]; }
-    iteration s32 { return this.xs; }
-    iteration s32 { return this.xs; }
+    iteration s32 { return this.xs, 0; }
+    iteration s32 { return this.xs, 0; }
 }
 s32 main() {
     Bad b = new Bad();

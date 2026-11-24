@@ -1,8 +1,10 @@
 /* `iteration` 双返回值：`return <数组>, <有效个数>;`
  *
- * 动机：容器的数组长度是**容量**，不等于元素个数。单返回值时 `foreach` 按数组头遍历
- * （容量次），于是 Collection 无法继承 Iterable（Java 的做法）。双返回值让遍历长度
- * 由实现类自己决定 ⇒ `Collection extends Iterable` 成立
+ * 动机：容器的数组长度是**容量**，不等于元素个数。双返回值让遍历长度由实现类
+ * 自己决定 ⇒ `Collection extends Iterable`（与 Java 一致）成立
+ *
+ * 起**强制**双返回值：单返回值会让 `foreach` 按容量静默遍历，是错误来源，
+ * 故取消兼容层（本仓库无外部使用者）
  */
 package app;
 
@@ -26,7 +28,7 @@ class Bag {
 class Raw {
     self s32[] xs;
     Raw() { s32 k = 4; this.xs = new s32[k]; this.xs[0] = 9; }
-    override iteration s32 { return this.xs; }
+    override iteration s32 { return this.xs, 1; }   /* 容量 4，有效 1 */
 }
 
 s32 main() {
@@ -47,11 +49,11 @@ s32 main() {
     foreach (s32 v in e) { m = m + 1; }
     if (m != 0) return 4;
 
-    /* 单返回值旧写法：按数组头遍历 4 次 */
+    /* count 优先于数组头：容量 4、count 1 ⇒ 遍历 1 次（若按数组头会是 4） */
     Raw r = new Raw();
     s32 k = 0;
     foreach (s32 v in r) { k = k + 1; }
-    if (k != 4) return 5;
+    if (k != 1) return 5;
 
     return 0;
 }

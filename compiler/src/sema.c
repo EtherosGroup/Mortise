@@ -6064,6 +6064,16 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             }
             /* 双返回值：只用于 `iteration` 的 `return <数组>, <有效长度>;`
              * 第一个值必须是元素数组（普通 return 检查已覆盖），第二个必须是整数 */
+            /* `iteration` 体**必须**写双返回值（：取消兼容层）
+             * 单返回值只能按数组头遍历，而容器的数组长度通常是**容量** —— 那是静默错误
+             * 的来源。与其保留一条容易踩的旧路径，不如强制标准形式 */
+            if (s->in_iteration && !r->value2 && r->value) {
+                sema_err(s, r->base.loc,
+                         "iteration must report the valid element count: "
+                         "write 'return <array>, <valid_count>;' (强制双返回值；"
+                         "单返回值会让 foreach 按**容量**遍历)");
+                break;
+            }
             if (r->value2) {
                 /* `iteration` 体的返回类型是「元素类型的数组」（见 gen_iteration_member），
                  * 而普通函数也可能返回数组 ⇒ 光看 cur_ret 不够，必须用**独立标志**

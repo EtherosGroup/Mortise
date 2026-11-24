@@ -14,7 +14,7 @@ class Bag implements Iterable<s32> {
         this.box = new s32[n];
         this.box[0] = 7; this.box[1] = 8; this.box[2] = 9;
     }
-    override iteration s32 { return this.box; }
+    override iteration s32 { return this.box, 3; }
 }
 
 class Other implements Iterable<s32> {
@@ -24,21 +24,23 @@ class Other implements Iterable<s32> {
         this.box = new s32[n];
         this.box[0] = 42; this.box[1] = 43;
     }
-    override iteration s32 { return this.box; }
+    override iteration s32 { return this.box, 2; }
 }
 
 /* 普通类：直接声明（无接口） */
 class Pair {
     self s32[] xs;
     Pair(s32 n) { this.xs = new s32[n]; this.xs[0] = 1; this.xs[1] = 2; }
-    iteration s32 { return this.xs; }
+    iteration s32 { return this.xs, 2; }
 }
 
 /* 泛型类：iteration 的元素类型是类型参数，特化后必须按实参替换 */
 class Box<T> {
     self T[] xs;
-    Box(s32 n) { s32 k = n; this.xs = new T[k]; }
-    iteration T { return this.xs; }
+    self usize cnt;
+    Box(s32 n) { s32 k = n; this.xs = new T[k]; this.cnt = (usize)k; }
+    /* 起 iteration **必须**报有效个数（单返回值已取消兼容） */
+    iteration T { return this.xs, this.cnt; }
 }
 
 s32 sumOf(final Iterable<s32>& it) {

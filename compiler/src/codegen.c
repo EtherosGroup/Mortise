@@ -6369,17 +6369,10 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                      * **必须在判空之后**：null 数组读 [rax-8] 会 SIGSEGV */
                     nv = add_var(f, "__n", 8, NULL, NULL);
                     if (is_iter_call) {
-                        int lhdr = new_label(), ldone = new_label();
+                        /* 长度 = `__iteration` 的第二返回值（起 sema **强制**
+                         * 提供有效个数，故不再回退到数组头） */
                         bfmt(b, "    mov rcx, [rbp%+d]\n", irv->offset);
-                        braw(b, "    test rcx, rcx\n");
-                        bfmt(b, "    js .L%d\n", lhdr);      /* -1 ⇒ 用数组头 */
                         bfmt(b, "    mov [rbp%+d], rcx\n", nv->offset);
-                        bfmt(b, "    jmp .L%d\n", ldone);
-                        bfmt(b, ".L%d:\n", lhdr);
-                        bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
-                        braw(b, "    mov eax, [rax-8]\n");
-                        bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
-                        bfmt(b, ".L%d:\n", ldone);
                     } else {
                         bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
                         braw(b, "    mov eax, [rax-8]\n");
