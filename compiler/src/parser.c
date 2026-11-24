@@ -108,7 +108,9 @@ static char **append_str(char **arr, int *n, const char *s)
 
 /* ---------- token 访问 ---------- */
 struct mc_parser { const mc_token *toks; int ntok, idx; int pending_gt;
-                    int depth; };   /* 递归深度（表达式/语句/类型）：超限报错而非爆栈 */   /* pending_gt：`>>` 欠下的一个 `>` */
+                    int depth;      /* 递归深度（表达式/语句/类型）：超限报错而非爆栈 */
+                    int in_iteration; };  /* 正在解析 `iteration` 体：
+                                           * 只有这里允许 `return <数组>, <长度>;` 双返回值 */
 
 static const mc_token *ptok(const struct mc_parser *p, int off)
 { int i = p->idx + off; return (i >= 0 && i < p->ntok) ? &p->toks[i] : NULL; }
@@ -506,7 +508,13 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             m->access = MA_PUBLIC;
             m->iter_override = 1;
             m->type = parse_type(p);
-            m->body = parse_body_list(p);
+            /* 体里允许双返回值 `return arr, len;` */
+            {
+                int saved = p->in_iteration;
+                p->in_iteration = 1;
+                m->body = parse_body_list(p);
+                p->in_iteration = saved;
+            }
             return (struct mc_node *)m;
         }
         struct mc_override *o = (struct mc_override *)mk(MCN_OVERRIDE, loc);
@@ -578,7 +586,13 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         m->type = parse_type(p);
         /* 接口/抽象声明：`iteration T;`（无体）——是否允许由 sema 按类种类判定 */
         if (pcur(p, 0, OP_SEMI)) { adv(p); return (struct mc_node *)m; }
-        m->body = parse_body_list(p);
+        /* 体里允许双返回值 `return arr, len;` */
+        {
+            int saved = p->in_iteration;
+            p->in_iteration = 1;
+            m->body = parse_body_list(p);
+            p->in_iteration = saved;
+        }
         return (struct mc_node *)m;
     }
     /* 构造函数：ident 紧跟 '(' 且名字==类名（或任意，宽松） */
@@ -1054,6 +1068,13 @@ static struct mc_node *parse_stmt_inner(struct mc_parser *p)
             adv(p);
             struct mc_return *r = (struct mc_return *)mk(MCN_RETURN, loc);
             if (!pcur(p, 0, OP_SEMI)) r->value = parse_expr(p);
+            /* 双返回值：**只允许在 `iteration` 体内**写
+             *   `return <数组>, <有效长度>;`
+             * 其它位置的 `,` 仍按语法错误处理（语言没有逗号运算符） */
+            if (p->in_iteration && pcur(p, 0, OP_COMMA)) {
+                adv(p);
+                r->value2 = parse_expr(p);
+            }
             expect_punct(p, OP_SEMI);
             return (struct mc_node *)r;
         }

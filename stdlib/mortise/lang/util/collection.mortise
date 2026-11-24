@@ -27,6 +27,8 @@
 
 package mortise.lang.util;
 
+import mortise.lang.util.iterable::Iterable;
+
 library namespace collection;
 
 /*
@@ -39,7 +41,7 @@ library namespace collection;
  * - `indexOf(E)`：首次出现的下标，未找到返回 `-1`（需要负值 → `ssize`）
  * - `eraseAt(ssize)`：删除指定下标的元素并丢弃，返回是否删除成功
  */
-public interface Collection<E> {
+public interface Collection<E> extends Iterable<E> {
     usize size();
     bool isEmpty();
     bool add(E item);

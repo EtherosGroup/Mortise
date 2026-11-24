@@ -277,7 +277,10 @@ struct mc_while    { struct mc_node base; struct mc_node *cond, *body; };
 struct mc_foreach  { struct mc_node base; struct mc_node *var, *col, *body; };
 struct mc_switch   { struct mc_node base; struct mc_node *expr, *cases; };
 struct mc_case     { struct mc_node base; struct mc_node *value, *body; };
-struct mc_return   { struct mc_node base; struct mc_node *value; };
+/* MCN_RETURN：`value` 是常规返回值；`value2` 只用于 `iteration` 的**双返回值**
+ * `return <数组>, <长度>;`—— 见 docs/02 迭代协议
+ * 其它位置的 `value2` 恒为 NULL（parser 只在 iteration 体里允许逗号形式） */
+struct mc_return   { struct mc_node base; struct mc_node *value; struct mc_node *value2; };
 struct mc_throw    { struct mc_node base; struct mc_node *value; };
 struct mc_construct { struct mc_node base; struct mc_node *args; };  /* construct v1, v2, v3; */
 struct mc_try      { struct mc_node base; struct mc_node *body, *catches, *finally_body; };

@@ -455,6 +455,9 @@ static struct mc_node *clone_node(const struct mc_node *n,
     case MCN_RETURN: {
         struct mc_return *s = (struct mc_return *)n, *d = (struct mc_return *)calloc(1, sizeof *d);
         d->base.kind = n->kind; d->value = clone_node(s->value, gparams, gargs);
+        /* `value2` 也要克隆：iteration 的双返回值若不特化，
+         * 特化类的 `__iteration` 会退化成单返回值 ⇒ foreach 按容量遍历（实测 8 而非 3） */
+        if (s->value2) d->value2 = clone_node(s->value2, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_THROW: {
@@ -755,7 +758,7 @@ static void scan_node(const struct mc_node *n)
     case MCN_FOREACH: { struct mc_foreach *x = (struct mc_foreach *)n; scan_node(x->var); scan_node(x->col); scan_list(x->body); break; }
     case MCN_SWITCH: { struct mc_switch *x = (struct mc_switch *)n; scan_node(x->expr); scan_list(x->cases); break; }
     case MCN_CASE: { struct mc_case *x = (struct mc_case *)n; scan_node(x->value); scan_list(x->body); break; }
-    case MCN_RETURN: { struct mc_return *x = (struct mc_return *)n; scan_node(x->value); break; }
+    case MCN_RETURN: { struct mc_return *x = (struct mc_return *)n; scan_node(x->value); if (x->value2) scan_node(x->value2); break; }
     case MCN_THROW: { struct mc_throw *x = (struct mc_throw *)n; scan_node(x->value); break; }
     case MCN_CONSTRUCT: { struct mc_construct *x = (struct mc_construct *)n; scan_list(x->args); break; }
     case MCN_TRY: { struct mc_try *x = (struct mc_try *)n; scan_list(x->body); scan_list(x->catches); scan_list(x->finally_body); break; }
@@ -1675,6 +1678,10 @@ static int new_label(void);
 void mc_codegen_set_bounds_check(int on) { g_bounds_check = on; }
 
 static int g_library_mode;   /* 库单元模式（定义见下；nil 检查需要提前判断） */
+/* 正在生成 `__iteration` 的体：`return <数组>, <有效长度>;` 的第二值写 rdx
+ * codegen 是单趟顺序生成，用全局标志即可（gen_iteration_member 进出时设置） */
+static int g_gen_iteration;
+
 
 /* 调试开关：解引用空指针检查（`--nil-check`）——对象指针为 0 时打印行号并退出 139
  * 只对**可执行单元**（库单元不发射运行时，nil 检查会引用不存在的 `__nil_fail`） */
@@ -1870,6 +1877,7 @@ struct cg_func {
     const struct mc_type *ret; /* 本函数返回类型（浮点返回宽度转换用） */
     int depth;             /* 递归深度（gen_expr/gen_stmt）：超限报错而非爆栈 */
     int in_finally;        /* 正在生成 finally 体：其 return/break/continue/throw 会覆写待处理异常 */
+    int is_iteration;      /* 正在生成 `__iteration` 体：`return a, b;` 的第二值写 rdx */
     struct buf land;       /* try 落地 handler 缓冲区（函数尾发射） */
 };
 
@@ -6281,6 +6289,9 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 at = arr;
                 varcount = -1;
             }
+            /* 是否经 `__iteration()` 遍历：是的话 `rdx` 带回「有效长度」，
+             * ≥0 就用它，-1 则回退到数组头 */
+            int is_iter_call = (x->col->kind == MCN_CALL && ((const struct mc_call *)x->col)->iter_elem) ? 1 : 0;
             int esz = 0, cnt = 0;
             int is_runtime = 0;   /* 运行时长度数组（长度在堆块头 [base-8]） */
             if (at && at->tkind == MT_ARRAY && at->elem) {
@@ -6329,6 +6340,13 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     }
                 }
                 gen_expr(b, f, x->col);                 /* 集合基址 → rax */
+                struct cg_var *irv = NULL;
+                if (is_iter_call) {
+                    /* rdx = 有效长度（-1 表示按数组头）。必须**紧接着**调用保存，
+                     * 后续任何操作都可能破坏 rdx */
+                    irv = add_var(f, "__itern", 8, NULL, NULL);
+                    bfmt(b, "    mov [rbp%+d], rdx\n", irv->offset);
+                }
                 store_var(b, bv);
 
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", iv->offset);
@@ -6345,12 +6363,28 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 bfmt(b, "    jz .L%d\n", lend);
                 struct cg_var *nv = NULL;
                 if (is_runtime) {
-                    /* 长度 = [base-8]（堆块头存的元素个数）。**必须在判空之后**：
-                     * null 数组（`new T[0]` / 未初始化）读 [rax-8] 会 SIGSEGV（复核文档实测） */
+                    /* 长度来源：
+                     *   `__iteration()` 遍历 → rdx 带回有效长度；≥0 用它，-1 回退数组头
+                     *   普通数组           → 用数组头 [base-8]
+                     * **必须在判空之后**：null 数组读 [rax-8] 会 SIGSEGV */
                     nv = add_var(f, "__n", 8, NULL, NULL);
-                    bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
-                    braw(b, "    mov eax, [rax-8]\n");
-                    bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
+                    if (is_iter_call) {
+                        int lhdr = new_label(), ldone = new_label();
+                        bfmt(b, "    mov rcx, [rbp%+d]\n", irv->offset);
+                        braw(b, "    test rcx, rcx\n");
+                        bfmt(b, "    js .L%d\n", lhdr);      /* -1 ⇒ 用数组头 */
+                        bfmt(b, "    mov [rbp%+d], rcx\n", nv->offset);
+                        bfmt(b, "    jmp .L%d\n", ldone);
+                        bfmt(b, ".L%d:\n", lhdr);
+                        bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
+                        braw(b, "    mov eax, [rax-8]\n");
+                        bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
+                        bfmt(b, ".L%d:\n", ldone);
+                    } else {
+                        bfmt(b, "    mov rax, [rbp%+d]\n", bv->offset);
+                        braw(b, "    mov eax, [rax-8]\n");
+                        bfmt(b, "    mov [rbp%+d], rax\n", nv->offset);
+                    }
                 }
                 bfmt(b, ".L%d:\n", lstart);
                 bfmt(b, "    mov rax, [rbp%+d]\n", iv->offset);
@@ -6521,6 +6555,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             /* 执行顺序：**先把返回值求值并存进临时槽**，再跑待执行的 finally
              * 曾经先跑 finally —— 于是 `x = 3; try { return x + 2; } finally { x = 99; }`
              * 会返回 101（finally 的副作用污染了「本应已求值」的返回值） */
+            int iter_cnt_off = -1;   /* iteration 第二返回值的临时槽 */
             if (r->value) {
                 /* 返回 place（成员/下标）且返回类型为拥有类 → 当场把该位置移出（清掩码位/清槽），
                  * 所有权交回调用方；普通求值 */
@@ -6534,6 +6569,13 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 if (rw) store_xmm(b, rw, off);
                 else if (expr_float(f, r->value)) bfmt(b, "    movsd [rbp%+d], xmm0\n", off);
                 else bfmt(b, "    mov [rbp%+d], rax\n", off);
+                /* ：iteration 的第二返回值先求值存槽（不能留到最后求值——
+                 * 那时 rax 已是恢复好的返回值，再求值会覆盖它） */
+                if (g_gen_iteration && r->value2) {
+                    iter_cnt_off = alloc_anon(f, 8);
+                    gen_int_expr(b, f, r->value2, 8);
+                    bfmt(b, "    mov [rbp%+d], rax\n", iter_cnt_off);
+                }
                 /* move：返回拥有资源的变量 → 所有权交回调用方，置 0 其槽位，避免 destroy_live 误析构返回对象 */
                 if (r->value->kind == MCN_IDENT) {
                     struct cg_var *rv = find_var(f, ((struct mc_ident *)r->value)->name);
@@ -6550,6 +6592,12 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             } else {
                 if (f->fins) emit_pending_fins(b, f, 0);
                 destroy_live_on_return(b, f);
+            }
+            /* ：iteration 的第二返回值在**前面**求值并存槽，这里只装进 rdx
+             * （此时 rax 已是恢复好的返回值，不能再求值——会覆盖 rax） */
+            if (g_gen_iteration) {
+                if (iter_cnt_off != -1) bfmt(b, "    mov rdx, [rbp%+d]\n", iter_cnt_off);  /* 栈槽偏移是负值，不能用 >= 0 */
+                else braw(b, "    mov rdx, -1\n");
             }
             /* return：恢复清理链到函数入口值（弹出可能被 return 跳过的块帧）；用 rcx 以免破坏返回值 */
             bfmt(b, "    mov rcx, [rbp%+d]\n", -32);
@@ -7313,7 +7361,15 @@ static void gen_iteration_member(struct buf *b, struct mc_member *mb, const char
         arr->elem = mb->type;
         tmp.type = arr;
     }
-    gen_func(b, &tmp, 1, cls);
+    /* `__iteration` 的**第二返回值**：`rdx` = 有效元素个数；
+     * `-1` 表示「未提供，调用方按数组头遍历」（现有实现全部走这条 ⇒ 零改动）
+     * 由 return 的码生负责写 rdx（见 MCN_RETURN 分支） */
+    {
+        int saved = g_gen_iteration;
+        g_gen_iteration = 1;
+        gen_func(b, &tmp, 1, cls);
+        g_gen_iteration = saved;
+    }
 }
 
 /* 入口符号名：顶层 `main` 的限定符号名（sema 写入 mc_member.symname）

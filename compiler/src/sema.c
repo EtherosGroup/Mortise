@@ -139,6 +139,7 @@ struct mc_sema {
     int in_ctor;                  /* 当前检查的函数是否为构造器（final 字段只许在构造器里初始化） */
     int in_from;                  /* 当前函数体是否是 `from` 体（`construct` 仅限其中） */
     struct mc_type *cur_ret;      /* 当前函数返回类型 */
+    int in_iteration;             /* 正在检查 `iteration` 体：允许双返回值 */
     struct mc_node *type_params;  /* 当前类的泛型类型参数（mc_param 链） */
     struct nsrec *namespaces;     /* 已见命名空间及其库属性 */
     struct mc_moved *moved;       /* 本函数内已 move 出的 place 路径（见 mc_moved） */
@@ -2048,6 +2049,11 @@ static int member_visible_from(struct mc_sema *s, const struct mc_class *c, cons
     else if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_CONSTRUCTOR ||
              m->kind == MCN_DESTRUCTOR || m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)
         a = ((const struct mc_member *)m)->access;
+    /* `iteration` 是**语言级协议**：`foreach` 由编译器在**调用方文件**里
+     * 归一成 `__iteration()` 调用，所以它必须像 `override` 一样**隐式 public** ——
+     * 集合在别的文件里就无法 `foreach`（实测 `method '__iteration' of class 'IntList'
+     * is not accessible from this file`） */
+    else if (m->kind == MCN_ITERATION) a = MA_PUBLIC;
     /* 规范 7.5：接口方法**隐式 public**（实现方通过 override 继承该权限） */
     if (c->ckind == MCK_INTERFACE && m->kind != MCN_CONSTRUCTOR) a = MA_PUBLIC;
     const char *file = c->decl_file ? c->decl_file : c->base.src_file;
@@ -5159,7 +5165,12 @@ static void iter_scan_stmt(const struct mc_node *n, struct iter_write_scan *w)
             return;
         }
         case MCN_EXPR_STMT: iter_scan_expr(((const struct mc_stmtexpr *)n)->expr, w); return;
-        case MCN_RETURN: iter_scan_expr(((const struct mc_return *)n)->value, w); return;
+        case MCN_RETURN: {
+            const struct mc_return *r = (const struct mc_return *)n;
+            iter_scan_expr(r->value, w);
+            if (r->value2) iter_scan_expr(r->value2, w);   /* ：双返回值也参与借用检查 */
+            return;
+        }
         case MCN_THROW: iter_scan_expr(((const struct mc_throw *)n)->value, w); return;
         case MCN_BLOCK:
             for (const struct mc_node *c = ((const struct mc_block *)n)->body; c && !w->hit; c = c->next)
@@ -6051,6 +6062,26 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 if (s->cur_ret && !type_is_void(s->cur_ret))
                     sema_err(s, r->base.loc, "return value required");
             }
+            /* 双返回值：只用于 `iteration` 的 `return <数组>, <有效长度>;`
+             * 第一个值必须是元素数组（普通 return 检查已覆盖），第二个必须是整数 */
+            if (r->value2) {
+                /* `iteration` 体的返回类型是「元素类型的数组」（见 gen_iteration_member），
+                 * 而普通函数也可能返回数组 ⇒ 光看 cur_ret 不够，必须用**独立标志**
+                 * （s->in_iteration，由 check_func 按成员种类设置） */
+                if (!s->in_iteration) {
+                    sema_err(s, r->value2->loc,
+                             "two-value return is only allowed in an 'iteration' body "
+                             "('return <array>, <valid_count>;')");
+                    break;
+                }
+                struct mc_type *ct = check_expr(s, r->value2);
+                if (!ct || !(ct->tkind == MT_PRIMARY && ct->name && is_integer_name(ct->name)))
+                    sema_err(s, r->value2->loc,
+                             "iteration's second return value must be the valid element count (an integer), got '%s'",
+                             type_str(ct));
+            }
+            /* 单个返回值在 iteration 体里**同样合法**（按数组头长度遍历）——
+             * 现有 17 处实现无需任何改动 */
             break;
         }
         case MCN_THROW: {
@@ -7068,7 +7099,10 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                     vs->type = mk_primary(c->name);
                     vs->used = 1;
                     add_sym(s->cur, vs);
+                    int saved_iter = s->in_iteration;
+                    s->in_iteration = 1;      /* 体里允许 `return arr, len;` */
                     check_func(s, mb);
+                    s->in_iteration = saved_iter;
                     scope_leave(s, &scope);
                 }
                 break;

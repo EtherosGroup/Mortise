@@ -88,6 +88,10 @@ public class List<T> implements Collection<T> {
     /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
     public bool add(T item) { return this.push(item); }
 
+    /* `Iterable<T>` 协议：返回**内部数组 + 有效个数**
+     * 第二个返回值让 `foreach` 只遍历前 count 个（数组长度是**容量**，不是元素个数） */
+    override iteration T { return this.items, this.count; }
+
     /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界返回 false，不报错）
      * `removeAt` 返回被移出的元素；这里显式丢掉它 —— 拥有类元素会就地析构，
      * 与 `removeAt` 的「移出并交给调用方」不同（这是本方法与 `removeAt` 并存的理由） */
@@ -222,6 +226,9 @@ public class IntList implements Collection<s32> {
 
     /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
     public bool add(s32 item) { return this.push(item); }
+
+    /* `Iterable<s32>` 协议：数组 + 有效个数 */
+    override iteration s32 { return this.data, this.count; }
 
     /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界或负下标返回 false） */
     public bool eraseAt(ssize index) {
@@ -371,6 +378,9 @@ public class Int64List implements Collection<s64> {
     /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
     public bool add(s64 item) { return this.push(item); }
 
+    /* `Iterable<s64>` 协议：数组 + 有效个数 */
+    override iteration s64 { return this.data, this.count; }
+
     /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界或负下标返回 false） */
     public bool eraseAt(ssize index) {
         if (index < 0 || (usize)index >= this.count) return false;
@@ -513,6 +523,9 @@ public class FloatList implements Collection<f64> {
 
     /* 追加一个元素：容量满时返回 false（不自动扩容，与本类 `push` 语义一致） */
     public bool add(f64 item) { return this.push(item); }
+
+    /* `Iterable<f64>` 协议：数组 + 有效个数 */
+    override iteration f64 { return this.data, this.count; }
 
     /* 删除下标 index 的元素并丢弃，返回是否删除成功（越界或负下标返回 false） */
     public bool eraseAt(ssize index) {

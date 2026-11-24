@@ -148,7 +148,7 @@ test-stdlib-warnings: $(BIN)
 	@bad=0; \
 	  list=$$(find ../stdlib/mortise/lang -name '*.mortise' | sort); \
 	  for f in $$list; do \
-	    out=$$($(BIN) --check --warnings "$$f" 2>&1 | grep "^warning:"); \
+	    out=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang --stdlib-exclude "$$f" "$$f" 2>&1 | grep "^warning:"); \
 	    if [ -n "$$out" ]; then echo "FAIL(stdlib-warnings): $$f"; echo "$$out" | head -5; bad=1; fi; \
 	  done; \
 	  nstd=$$(printf '%s\n' $$list | wc -l); \
@@ -2360,8 +2360,9 @@ test-lib-giface: $(BIN)
 	@fail=0; \
 	mkdir -p build/libgi; \
 	STD=../stdlib/mortise/lang; \
-	$(BIN) --obj $$STD/util/collection.mortise -o build/libgi/base.o || { echo "FAIL(libgi): emit collection"; fail=1; }; \
-	$(BIN) --obj --lib build/libgi/base.o $$STD/util/list.mortise -o build/libgi/user.o || { echo "FAIL(libgi): emit list"; fail=1; }; \
+	$(BIN) --obj $$STD/util/iterable.mortise -o build/libgi/iter.o || { echo "FAIL(libgi): emit iterable"; fail=1; }; \
+	$(BIN) --obj --lib build/libgi/iter.o $$STD/util/collection.mortise -o build/libgi/base.o || { echo "FAIL(libgi): emit collection"; fail=1; }; \
+	$(BIN) --obj --lib build/libgi/iter.o --lib build/libgi/base.o $$STD/util/list.mortise -o build/libgi/user.o || { echo "FAIL(libgi): emit list"; fail=1; }; \
 	strings build/libgi/user.o 2>/dev/null | grep -qE '^cls .*\$$[A-Z]+ ' \
 	  && { echo "FAIL(libgi): 泛型接口特化骨架被写进元数据"; fail=1; } \
 	  || echo "PASS(libgi): 泛型接口特化不导出"; \
@@ -2369,7 +2370,7 @@ test-lib-giface: $(BIN)
 	  && { echo "FAIL(libgi): impl 行仍指向特化实例"; fail=1; } \
 	  || echo "PASS(libgi): impl 行指向泛型声明"; \
 	printf 'package t;\nimport mortise.lang.util.list::IntList;\ns32 main() { IntList l = new IntList(4); l.push(1); return l.size() == 1 ? 0 : 1; }\n' > build/libgi/app.mortise; \
-	$(BIN) --check --lib build/libgi/user.o --lib build/libgi/base.o build/libgi/app.mortise \
+	$(BIN) --check --lib build/libgi/user.o --lib build/libgi/base.o --lib build/libgi/iter.o build/libgi/app.mortise \
 	  && echo "PASS(libgi): 库可被第三方加载并解析（同库非泛型类可用）" \
 	  || { echo "FAIL(libgi): 库加载/解析失败"; fail=1; }; \
 	[ $$fail = 0 ]
