@@ -133,8 +133,16 @@ language-servers = ["mortise-lsp"]
 
 限制（MVP）：
 
-- 只编译**当前打开的文件**（与扩展的内置诊断一致）；工作区里被 import 的源文件不会一起并入，
-  跨文件依赖可能产生误报；
+- 编译范围 = 当前文件（未保存内容写成同目录快照）+ **随附标准库整棵源码**（`--stdlib`）+
+  当前文件 import 闭包里的**工作区库单元源码**（按 `package`/`library namespace` 索引，一个库单元
+  拆在多个文件里时全收；最多 24 个，每次按需重建索引、不缓存，见 `checkArgsFor` / `librarySourceIndex`）。随附 stdlib 走源码而不是预编译 `.lib`（第 931 轮）：元数据不带泛型参数表
+  （`List<s64>` 会报 "cannot instantiate generic class ... from library metadata"）、且 `.lib` 的 `dep` 行
+  会被消费方**传递加载**（编辑标准库库单元源码时报
+  `duplicate declaration of class 'Iterable' in namespace 'iterable'`）—— 两类都只是编辑器里的假报错；
+  普通源文件（非库单元）之间不互相并入，因此**跨普通源的符号解析仍是单文件语义**；
+- 编译器诊断**不带文件名**（`sema error: line N col M` 只报行列），所以当 import 闭包里的**工作区库单元自身有错**
+  时，那几条诊断会按行号落在**当前文档**上；旧实现（预编译 `.lib`）在这种情况下报的是
+  `cannot resolve import`，同样不是真错 —— 两种都不理想，但前者至少能看到库里的真实错误文本；
 - 列号按 UTF-16 换算，但编译器输出里的列对非 ASCII 行可能按字节/码点计数，中文出现在错误位置之前时列号可能偏差；
 - `documentSymbol` 只作用于当前文档（符号来自 `mortisec --symbols-json` 的单文件快照）；
   `definition` / `references` / `rename` 会额外查工作区符号索引（只解析语法、按文件缓存；`didChange` 后失效重建，

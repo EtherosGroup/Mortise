@@ -19,8 +19,7 @@
 
 "use strict";
 
-const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } = require("node:fs");
-const { tmpdir } = require("node:os");
+const { readdirSync, readFileSync, statSync } = require("node:fs");
 const { dirname, extname, join, resolve } = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 
@@ -110,8 +109,6 @@ const WS_MAX_DIAG_FILES = 50;   /* 工作区「未使用 import 批量清理」�
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
 let implIndexCache = null;   /* 基类/接口名 → 实现类符号列表 */
-/* 工作区库单元 / 随附 stdlib 预编译成 `.lib`（--obj），检查时用 --lib 传入以解析 import */
-let libCache = { built: false, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
 let shuttingDown = false;
 let initialized = false;
 
@@ -268,10 +265,8 @@ async function computeDiagnostics(uri) {
 
     if (compilerPath && doc.filePath) {
         try {
-            await buildWorkspaceLibs();          /* 先保证 libCache 就绪（libArgsFor 读它） */
-            const libArgs = libArgsFor(doc.filePath);
             const result = await compilerApi.runBufferCompiler(compilerPath, doc.filePath, text, {
-                extraArgs: [...compilerArgs, ...libArgs],
+                extraArgs: checkArgsFor(doc.filePath, text),
             });
             for (const d of result.diagnostics) diagnostics.push(toLspDiagnostic(text, d));
         } catch (err) {
@@ -340,7 +335,7 @@ async function handleWorkspaceDiagnostic(id, params) {
             diagnostics = cached ? cached.diagnostics : [];
         } else if (compilerPath) {
             try {
-                const res = await compilerApi.runCompiler(compilerPath, file, { extraArgs: compilerArgs });
+                const res = await compilerApi.runCompiler(compilerPath, file, { extraArgs: checkArgsFor(file, textNow) });
                 for (const d of res.diagnostics) diagnostics.push(toLspDiagnostic(textNow, d));
             } catch (err) {
                 log("workspace diagnostic failed:", file, err?.message ?? err);
@@ -393,7 +388,6 @@ function changeDocument(params) {
     doc.version = Number(td.version) || doc.version + 1;
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
     unusedImportScanCache = null;
-    invalidateLibsFor(td.uri);
     scheduleDiagnostics(td.uri);
 }
 
@@ -988,181 +982,119 @@ function collectLibraryCandidateFiles() {
     return out;
 }
 
-/* 惰性构建库对象缓存：先随附 stdlib，再工作区库单元；后编译的可用前面已建的 --lib 解析依赖 */
-function buildWorkspaceLibs() {
-    if (libCache.built) return Promise.resolve(libCache.args);
-    if (libCache.building) return libCache.building;
-    libCache.building = (async () => {
-        const args = [];
-        if (compilerPath) {
-            const dir = mkdtempSync(join(tmpdir(), "mortise-lsp-libs-"));
-            const sources = [];
-            const stdlib = inferStdlibDir();
-            if (stdlib) sources.push(...listSourceFiles(stdlib));
-            sources.push(...collectLibraryCandidateFiles());
-            /* **必须去重**：仓库布局下随附 stdlib 本身就在工作区内，`collectLibraryCandidateFiles()`
-             * 会把同一批文件再收一遍 ⇒ 同一源文件被编成两个 `.lib`，`libArgsFor` 只滤掉一个，
-             * 另一个仍与源码快照重复声明（实测：29 个 stdlib 文件全部重复）✓ */
-            const seenSource = new Set();
-            const uniqueSources = sources.filter((f) => {
-                const abs = resolve(f);
-                if (seenSource.has(abs)) return false;
-                seenSource.add(abs);
-                return true;
-            });
-            let idx = 0;
-            const sourceSet = new Set(uniqueSources);
-            /* `.lib` 对象 → 它的源文件：编译某个库源码的**缓冲区快照**时必须把该源文件的 `.lib` 去掉，
-             * 同一批声明以「源码 + 库元数据」两种身份进入单元 ⇒
-             * `duplicate declaration of class 'Iterable' in namespace 'iterable'` */
-            const bySource = new Map();
-            /* **编译库对象时必须用 `--lib` 提供它的依赖**；编译器会把依赖库的**源码**并进本单元
-             * ⇒ 两个 `.lib` 各自**定义**同一批符号 ⇒ 一起作为 `--lib` 使用时
-             * `duplicate external symbol ... (loaded twice under different paths, or exported by two libraries)`
-             * （实测：`collection.mortise` import 了 `iterable`，于是 `collection.o` 里也
-             * 定义了 `Iterable`，与 `iterable.o` 撞）
-             *
-             * 但也不能**链式**传前面所有库：`--obj` 会把命令行上的每个 `--lib` 记进产物 `dep` 行，
-             * 而 `dep` 会被消费方**传递加载** ⇒ 编译 A 源码时 A 自己又被加载一次（坑）
-             * 折中：**按 import 关系**只传该文件真正需要的依赖（拓扑序逐个解析） */
-            const builtByPath = new Map();          /* 库规范路径 → 已编好的对象路径 */
-            const pathOfSource = new Map();         /* 源文件 → 库规范路径 */
-            const depCache = new Map();             /* 源文件 → 它 import 的库规范路径集合 */
-            const libPathOf = (file) => {
-                if (pathOfSource.has(file)) return pathOfSource.get(file);
-                let out = null;
-                try {
-                    const text = readFileSync(file, "utf8");
-                    const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/m.exec(text);
-                    const ns = /^\s*library\s+namespace\s+([A-Za-z0-9_]+)\s*;/m.exec(text);
-                    if (pkg && ns) out = `${pkg[1]}.${ns[1]}`;
-                } catch {
-                    /* 读不到就当没有路径 */
-                }
-                pathOfSource.set(file, out);
-                return out;
-            };
-            const depsOf = (file) => {
-                if (depCache.has(file)) return depCache.get(file);
-                const own = libPathOf(file);
-                const deps = new Set();
-                try {
-                    const text = readFileSync(file, "utf8");
-                    for (const m of text.matchAll(/^[ \t]*import\s+([A-Za-z0-9_$.]+)/gm)) {
-                        const full = m[1].split("::")[0].replace(/\.\*\*?$/, "");
-                        if (!full || full === own) continue;
-                        deps.add(full);
-                    }
-                } catch {
-                    /* 忽略 */
-                }
-                depCache.set(file, deps);
-                return deps;
-            };
-            /* 拓扑序：先编没有（未编）依赖的库；依赖成环时按原序兜底（编译器会报具体错误） */
-            const pending = [...uniqueSources];
-            let guard = 0;
-            while (pending.length && guard++ < uniqueSources.length + 8) {
-                let progressed = false;
-                for (let pi = 0; pi < pending.length; pi++) {
-                    const file = pending[pi];
-                    const deps = depsOf(file);
-                    const ready = [...deps].every((d) => !builtByPath.has(d) || builtByPath.get(d) !== undefined);
-                    const unmet = [...deps].some((d) => !builtByPath.has(d) && [...uniqueSources].some((f) => libPathOf(f) === d));
-                    if (unmet) continue;
-                    pending.splice(pi, 1);
-                    pi--;
-                    progressed = true;
-                    const outPath = join(dir, `lib${idx++}.o`);
-                    const depArgs = [];
-                    for (const d of deps) {
-                        const obj = builtByPath.get(d);
-                        if (obj) depArgs.push("--lib", obj);
-                    }
-                    try {
-                        const result = await compilerApi.runObjBuild(compilerPath, file, outPath, depArgs);
-                        if (result.ok) {
-                            args.push("--lib", outPath);
-                            bySource.set(file, outPath);
-                            const p = libPathOf(file);
-                            if (p) builtByPath.set(p, outPath);
-                        } else {
-                            log("lib build failed:", file, (result.stderr || result.error || "").trim().split("\n")[0]);
-                            const p = libPathOf(file);
-                            if (p) builtByPath.set(p, undefined);   /* 标记已尝试，避免死循环 */
-                        }
-                    } catch (err) {
-                        log("lib build threw:", file, err?.message ?? err);
-                    }
-                }
-                if (!progressed) break;      /* 剩下的互相依赖：按原序硬编 */
-            }
-            for (const file of pending) {
-                const outPath = join(dir, `lib${idx++}.o`);
-                try {
-                    const result = await compilerApi.runObjBuild(compilerPath, file, outPath, []);
-                    if (result.ok) { args.push("--lib", outPath); bySource.set(file, outPath); }
-                    else log("lib build failed (cyclic deps):", file, (result.stderr || result.error || "").trim().split("\n")[0]);
-                } catch (err) {
-                    log("lib build threw (cyclic deps):", file, err?.message ?? err);
-                }
-            }
-            libCache = { built: true, building: null, args, dir, sources: sourceSet, bySource };
-            log("workspace libs:", args.length / 2, "objects");
-        } else {
-            libCache = { built: true, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
-        }
-        return libCache.args;
-    })();
-    return libCache.building;
+/* ---------- 诊断/检查的编译输入：**源码**，不再预编译 .lib ---------- */
+
+/*
+ * 为什么不再把标准库与工作区库单元预编译成 `.lib` 再以 `--lib` 传入：
+ * 起编辑器这么做，想省掉每个文件都编译整棵标准库的时间。但 `.lib` 是**编译产物的元数据**，
+ * 与源码并不等价，于是产生三类「用户看到红波浪线、命令行却复现不出来」的假报错：
+ *   1 元数据只带布局与签名，**不带泛型参数表**：`List<s64>` 这类实例化直接报
+ *     「cannot instantiate generic class 'List' from library metadata」
+ *     （`examples/stats.mortise` 实测 5 条）；
+ *   2 元数据的 `dep` 行会被消费方**传递加载**：检查 `util/iterable.mortise` 时传入
+ *     `collection.o`（它 dep iterable），`iterable` 的声明既来自源文件又来自库元数据 ⇒
+ *     `duplicate declaration of class 'Iterable' in namespace 'iterable'`（用户报的那条）；
+ *   3 预编译本身可能失败（库单元之间互相依赖、目录里有副本…），失败即被静默跳过 ⇒
+ *     用户看到的是「cannot resolve import」，同样不是真错
+ * 改成与命令行/构建脚本**完全一致**的语义：整棵标准库用 `--stdlib` 收录源码；工作区里
+ * 跨目录的库单元按当前文档的 import 闭包**作为额外输入**传入（编译器按源码提供方解析 import）
+ */
+
+/* 源文件的库规范路径（`package X;` + `library namespace Y;` → `X.Y`）；不是库单元返回 null */
+function sourceLibraryPath(text) {
+    const src = String(text ?? "");
+    const pkg = /^[ \t]*package[ \t]+([A-Za-z0-9_.]+)[ \t]*;/m.exec(src);
+    const ns = /^[ \t]*library[ \t]+namespace[ \t]+([A-Za-z0-9_]+)[ \t]*;/m.exec(src);
+    return pkg && ns ? `${pkg[1]}.${ns[1]}` : null;
 }
 
-/* 取用于编译 `file` 的 `--lib` 参数：**排除该文件自己预编译出的 `.lib`**
+/* 库规范路径 → 源文件：随附 stdlib（递归）+ 工作区里的库单元。只读文本、不编译
  *
- * 编辑器把缓冲区快照（内容 = 该文件的未保存版本）交给编译器时，若该文件自己也有 `.lib`，
- * 同一批声明会以「源码 + 库元数据」两种身份进入单元 ⇒
- * `duplicate declaration of class 'Iterable' in namespace 'iterable'`（实测复现）
- * 其它库的 `.lib` 照常传入（它们不是本次编译的输入） */
-function libArgsFor(file) {
-    const args = libCache.args ?? [];
-    const own = file && libCache.bySource ? libCache.bySource.get(file) : null;
+ * **不做缓存**：实测重建一次的代价约 3 ms（32 个库单元 + 读 30 个 stdlib 文件），
+ * 而每次诊断本身要跑一次编译器（约 80 ms）⇒ 缓存省不下什么，却要维护一整套失效逻辑
+ * （didChange / didSave / didOpen / didChangeWatchedFiles / didRenameFiles）。实测揪出的
+ * 真实坑：拆分库单元（同 namespace 两个文件）里客户端没打开分片文件时，缓存会一直少一个
+ * 分片 ⇒ 报 undefined function（假报错）。缓存收益不抵复杂度，直接每次重建 */
+function librarySourceIndex() {
+    const byPath = new Map();
+    const add = (file) => {
+        let text;
+        try { text = readFileSync(file, "utf8"); } catch { return; }
+        const path = sourceLibraryPath(text);
+        if (!path) return;
+        /* 一个库单元可以拆在多个文件里（同一个 library namespace，编译器允许
+         * `--obj a.mortise b.mortise -o lib.o`）⇒ 一个路径要能对应多个源文件 */
+        const list = byPath.get(path);
+        if (list) { if (!list.includes(file)) list.push(file); }
+        else byPath.set(path, [file]);
+    };
+    const stdlib = inferStdlibDir();
+    if (stdlib) for (const file of listSourceFiles(stdlib)) add(file);
+    for (const file of collectLibraryCandidateFiles()) add(file);
+    return byPath;
+}
+
+/* 源文件里 import 的库路径（`import a.b.c::x;` → `a.b.c`，`import a.b.*;` → `a.b`） */
+function importedLibraryPaths(text) {
     const out = [];
-    for (let i = 0; i < args.length; i++) {
-        if (args[i] !== "--lib") { out.push(args[i]); continue; }
-        const value = args[i + 1];
-        i++;
-        if (value === own) continue;
-        /* 临时目录可能已被清理（配置变更 / 关闭文档时 `cleanupLibCache()` 删掉了它），
-         * 此时把死路径传给编译器会得到 `error: library "..." not found (searched: /sys/lib)`
-         * 只保留**仍然存在**的对象，并让缓存失效以便下次重建 */
-        if (!value || !existsSync(value)) {   /* 目录已回收：丢弃并把缓存标记为待重建 */
-            libCache.built = false;
-            continue;
+    for (const m of String(text ?? "").matchAll(/^[ \t]*import[ \t]+([A-Za-z0-9_$.]+)/gm))
+        out.push(m[1].split("::")[0].replace(/\.\*\*?$/, ""));
+    return out;
+}
+
+/* 库路径 → 提供它的源文件：与编译器同款**最长前缀**匹配（`import a.b.c.d` 可能由 `a.b.c` 提供） */
+function sourceFilesForLibraryPath(path, byPath) {
+    const parts = String(path ?? "").split(".").filter(Boolean);
+    for (let cut = parts.length; cut >= 1; cut--) {
+        const hit = byPath.get(parts.slice(0, cut).join("."));
+        if (hit && hit.length) return hit;
+    }
+    return [];
+}
+
+/* 额外源码输入的上限：编译器显式输入上限 64（--stdlib 已占 30 左右） */
+const MAX_LIBRARY_SOURCE_INPUTS = 24;
+
+/* 当前文档 import 闭包里需要作为**源码输入**的库单元：
+ * 随附 stdlib 已由 `--stdlib` 整棵收录（stdlibCovered）时不再重复传；当前文档自身排除
+ * （它由缓冲区快照代表） */
+function librarySourceInputs(file, text, stdlibCovered) {
+    const byPath = librarySourceIndex();
+    const out = [];
+    const seen = new Set();
+    const queue = [{ text: String(text ?? ""), file }];
+    while (queue.length && out.length < MAX_LIBRARY_SOURCE_INPUTS) {
+        const current = queue.shift();
+        for (const path of importedLibraryPaths(current.text)) {
+            for (const hit of sourceFilesForLibraryPath(path, byPath)) {
+                if (!hit || seen.has(hit) || hit === file) continue;
+                seen.add(hit);
+                if (stdlibCovered && isUnderStdlib(hit)) continue;   /* --stdlib 已收录 */
+                out.push(hit);
+                if (out.length >= MAX_LIBRARY_SOURCE_INPUTS) break;
+                try { queue.push({ text: readFileSync(hit, "utf8"), file: hit }); } catch { /* 读不到就跳过 */ }
+            }
+            if (out.length >= MAX_LIBRARY_SOURCE_INPUTS) break;
         }
-        out.push("--lib", value);
     }
     return out;
 }
 
-/* 库源文件被编辑/保存 → 丢弃预编译对象与工作区符号索引，下次诊断/跳转时重建 */
-function invalidateLibsFor(uri) {
-    const file = uriToPath(uri);
-    if (!file) return;
-    if (!libCache.sources || !libCache.sources.has(file)) return;
-    cleanupLibCache();
-    libCache = { built: false, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
-    workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
-    refsCache.clear();
-    refsDiskCache.clear();
-    refsInputsCache = null;
-    log("lib cache invalidated by:", file);
-}
-
-function cleanupLibCache() {
-    if (libCache.dir) {
-        try { rmSync(libCache.dir, { recursive: true, force: true }); } catch { /* ignore */ }
-        libCache.dir = null;
+/* 一次检查要传给编译器的完整参数（不含输入文件本身）：
+ * 用户参数 + `--stdlib <目录>`（用户没显式给 `--stdlib` / `--no-stdlib` 时）+ 文档需要的
+ * **工作区库源码**。快照替代的原文件的 `--stdlib-exclude` 由 compiler.js 的
+ * runBufferCompiler 自动追加（编辑标准库源码时不会重复声明） */
+function checkArgsFor(file, text) {
+    const args = [...compilerArgs];
+    const hasStdlib = args.some((arg) => String(arg) === "--stdlib" || String(arg).startsWith("--stdlib="));
+    const noStdlib = args.some((arg) => String(arg) === "--no-stdlib");
+    const stdlib = hasStdlib || noStdlib ? null : inferStdlibDir();
+    if (stdlib) args.push("--stdlib", stdlib);
+    if (/^[ \t]*import[ \t]+/m.test(String(text ?? ""))) {
+        /* 显式 --stdlib / --no-stdlib 时标准库源码由用户决定；随附 stdlib 已整棵收录 ⇒ 都不再补 */
+        args.push(...librarySourceInputs(file, text, hasStdlib || noStdlib || Boolean(stdlib)));
     }
+    return args;
 }
 
 /* 工作区 .mortise / .mor 文件扫描（跳过构建产物目录；有数量/大小上限） */
@@ -1873,6 +1805,43 @@ async function handleFoldingRangeData(uri) {
     return out;
 }
 
+/* 「import 路径写错」的本地拼写建议：
+ * 消息形如 `cannot resolve import: namespace 'mlibb' of package 'ws' is not declared in this unit`，
+ * 把「package + namespace」拼回完整路径，在 collectNamespacePaths()（stdlib + 工作区，只读文本）
+ * 里找编辑距离 ≤2 的最近项，按编译器 `(did you mean 'X'?)` 那句的**同形**返回它的两段，
+ * 于是同一条 codeAction 分支（整段替换）继续可用
+ * 只在 worktree 里找不到更精确信息时给出；同一文件有多个候选时按距离再按字典序取第一个（稳定） */
+function closestNamespaceSuggestion(message) {
+    const m = /namespace '([^']+)' of package '([^']+)' is not declared/.exec(String(message ?? ""));
+    if (!m) return null;
+    const namespace = m[1];
+    const pkg = m[2];
+    let best = null;   /* [距离, 完整路径] */
+    for (const full of collectNamespacePaths()) {
+        const dot = full.lastIndexOf(".");
+        if (dot <= 0) continue;
+        if (full.slice(0, dot) !== pkg) continue;   /* 同类包优先，避免跨包误建议 */
+        const candNs = full.slice(dot + 1);
+        const dist = editDistance(namespace, candNs, 2);
+        if (dist > 2) continue;
+        if (!best || dist < best[0] || (dist === best[0] && full < best[1])) best = [dist, full];
+    }
+    if (!best) {
+        for (const full of collectNamespacePaths()) {
+            const dot = full.lastIndexOf(".");
+            const candNs = dot >= 0 ? full.slice(dot + 1) : full;
+            const dist = editDistance(namespace, candNs, 2);
+            if (dist > 2) continue;
+            if (!best || dist < best[0] || (dist === best[0] && full < best[1])) best = [dist, full];
+        }
+    }
+    if (!best) return null;
+    const betterNs = best[1].slice(best[1].lastIndexOf(".") + 1);
+    if (betterNs === namespace) return null;
+    /* 与编译器消息同形：索引 1 = 写错的那段，索引 2 = 建议 */
+    return [null, namespace, betterNs];
+}
+
 /* 编辑距离（codeAction 的拼写建议用；长度差 > max 直接剪枝） */
 function editDistance(a, b, max = 2) {
     if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -1900,10 +1869,6 @@ function editDistance(a, b, max = 2) {
 async function scanWorkspaceUnusedImports(preferFile) {
     if (!compilerPath) return null;
     if (unusedImportScanCache) return unusedImportScanCache;
-    await buildWorkspaceLibs();
-    const libArgs = libArgsFor(preferFile);
-    /* 强制打开 --warnings（去掉用户参数里已有的同名项）；没有未使用 import 诊断可复用 */
-    const extraArgs = ["--warnings", ...compilerArgs.filter((a) => String(a) !== "--warnings"), ...libArgs];
     const files = collectWorkspaceFiles();
     /* 发起请求的文档优先扫描，避免文件数上限把它挤掉 */
     const ordered = preferFile && files.includes(preferFile)
@@ -1923,6 +1888,9 @@ async function scanWorkspaceUnusedImports(preferFile) {
         }
         if (!/\bimport\b/.test(text)) continue;      /* 不含 import 的文件不必跑编译器 */
         scanned++;
+        /* 强制打开 --warnings（去掉用户参数里已有的同名项）；没有未使用 import 诊断可复用；
+         * 其余参数（--stdlib / 工作区库源码）按当前文件算 —— 与诊断走同一条输入路径 */
+        const extraArgs = ["--warnings", ...checkArgsFor(file, text).filter((a) => String(a) !== "--warnings")];
         let diagnostics = [];
         try {
             const res = openUri
@@ -2393,10 +2361,15 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
-        /* import 路径拼写建议（多段点分名）→ 整段替换 */
+        /* import 路径拼写建议（多段点分名）→ 整段替换
+         *
+         * 编译器只在**它看得见**的命名空间里给 (did you mean ...)：编辑器不再预编译 .lib 之后，
+         * 未解析的 import 不会让编译器看到工作区里的库源码 ⇒ 建议消失。这里用
+         * collectNamespacePaths()（stdlib + 工作区，只读文本）兜底算同一个建议 */
         {
             const importFix = /cannot resolve import '([^']+)'[^()]*\(did you mean '([^']+)'\?\)/.exec(message)
-                ?? /namespace '([^']+)' of package '[^']*' is not declared[^()]*\(did you mean '([^']+)'\?\)/.exec(message);
+                ?? /namespace '([^']+)' of package '[^']*' is not declared[^()]*\(did you mean '([^']+)'\?\)/.exec(message)
+                ?? closestNamespaceSuggestion(message);
             const start = d.range?.start;
             if (importFix && start && typeof start.line === "number") {
                 const wrong = importFix[1];
@@ -3339,13 +3312,11 @@ function rebuildCompilerArgs() {
     for (const d of initSyslibdirs) compilerArgs.push("--syslibdir", d);
 }
 
-/* 配置/编译器变化后丢弃库对象、工作区索引与语义引用缓存，并对已打开文档重跑诊断 */
+/* 配置/编译器变化后丢弃工作区索引与语义引用缓存，并对已打开文档重跑诊断 */
 function invalidateWorkspaceCaches() {
     nsPathsCache = null;
     implIndexCache = null;
     unusedImportScanCache = null;
-    cleanupLibCache();
-    libCache = { built: false, building: null, args: [], dir: null, sources: new Set(), bySource: new Map() };
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
     refsCache.clear();
     refsDiskCache.clear();
@@ -3499,14 +3470,11 @@ function dispatch(message) {
         if (method === "workspace/willRenameFiles") { respond(id, null); return; }
         if (method === "workspace/didRenameFiles") { handleRenamedFiles(message.params); return; }
         if (method === "shutdown") { shuttingDown = true; return respond(id, null); }
-        if (method === "exit") { cleanupLibCache(); return process.exit(shuttingDown ? 0 : 1); }
+        if (method === "exit") return process.exit(shuttingDown ? 0 : 1);
 
         if (method === "textDocument/didOpen") return openDocument(message.params);
         if (method === "textDocument/didChange") return changeDocument(message.params);
-        if (method === "textDocument/didSave") {
-            invalidateLibsFor(message.params?.textDocument?.uri);
-            return scheduleDiagnostics(message.params?.textDocument?.uri);
-        }
+        if (method === "textDocument/didSave") return scheduleDiagnostics(message.params?.textDocument?.uri);
         if (method === "textDocument/didClose") return closeDocument(message.params);
 
         if (method === "textDocument/hover") return handleHover(id, message.params);
@@ -3561,5 +3529,5 @@ if (typeof process.stdin?.on === "function") {
         },
         (err) => log("protocol error:", err?.message ?? err),
     );
-    process.stdin.on("end", () => { cleanupLibCache(); process.exit(shuttingDown ? 0 : 1); });
+    process.stdin.on("end", () => { process.exit(shuttingDown ? 0 : 1); });
 }

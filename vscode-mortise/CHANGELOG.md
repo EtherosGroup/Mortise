@@ -37,6 +37,22 @@
 
 ### 修复
 
+- 诊断不再把标准库与工作区库单元预编译成 `.lib` 再传 `--lib`（第 931 轮）。旧实现有三类
+  **只在编辑器里出现**的假报错，命令行 `mortisec check <file> --stdlib <dir>` 都复现不出来：
+  ① 编辑 `stdlib/.../util/iterable.mortise` 报 `duplicate declaration of class 'Iterable' in namespace
+  'iterable'` —— 传进去的 `collection.o` 元数据带 `dep mortise.lang.util.iterable`，编译器
+  按 `dep` 传递加载，于是同一批声明既来自源文件又来自库元数据（用户报的就是这条）；
+  ② 使用泛型标准库类（`List<s64>` / `HashMap<...>`）报 `cannot instantiate generic class ... from
+  library metadata` —— 库元数据只对 **interface** 记 `gparams`，泛型类没记，消费方无法实例化；
+  ③ 工作区库单元超过 2 个后整个诊断塌缩成一条 `too many --lib`（`--lib` 上限 32，标准库自己占 30）。
+  现在改成与命令行/构建脚本一致的语义：标准库整棵源码走 `--stdlib`（快照替代的原文件自动
+  `--stdlib-exclude`），工作区库单元按当前文档的 **import 闭包**作为源码输入（`checkArgsFor` /
+  `librarySourceInputs`，只读文本、最多 24 个；一个库单元可**拆在多个文件**里（同一 `library namespace`），
+  索引按路径收齐所有分片；索引每次按需重建**不缓存**——实测重建约 3 ms 而一次诊断要跑编译器约 80 ms，
+  缓存省不下时间却会因客户端没打开分片文件而漏掉它，反而制造 `undefined function` 假报错）。
+  顺带修好旧实现下"标准库源码改了但编辑器看不见"的隐患（源码永远重编，不再有预编译缓存）。
+  `check-lsp` 新增三条回归断言：编辑标准库库单元零假报错、`List<s64>` 实例化零假报错、
+  拆分库单元（同 namespace 两文件）零假报错。
 - 多根工作区下 provider 重复注册（每个根各注册一套 → 同一语言被询问两次，可能拿到另一个根的
   空结果或重复的格式化/代码操作项）。
 - MCP `mortise_workspace_check` 的 `warnings` 参数此前未真正生效（现在按开关使用不同 LSP 会话）。

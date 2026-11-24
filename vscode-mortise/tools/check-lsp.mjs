@@ -17,7 +17,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -115,7 +115,7 @@ function waitForDiagnostics(client, uri) {
 
 const work = mkdtempSync(join(tmpdir(), "mortise-lsp-"));
 /* 工作区库单元：诊断测试的 import 解析依赖它（server 会把工作区的 library namespace 单元编成 .lib） */
-/* 放到子目录：同目录源码自动并入不会命中它，只有 server 的「工作区库单元预编译」才能解析 */
+/* 放到子目录：同目录源码自动并入不会命中它，只有 server 把工作区库单元**作为源码输入**传进去才能解析 */
 mkdirSync(join(work, "lib"));
 writeFileSync(join(work, "lib", "mathlib.mortise"), [
     "package ws;",
@@ -2103,7 +2103,30 @@ try {
     notes.push("跨文件 definition OK（工作区符号索引）");
 
 
-    /* 6c 诊断的 import 解析：工作区库单元 + 随附 stdlib 由 server 预编成 .lib 传入 --lib */
+    /* 6c-0 库单元**拆在多个文件**里（同一个 `library namespace`，编译器允许 `--obj a b -o lib.o`）：
+     * 两个文件都要作为源码输入；用户看到的是"undefined function"（不是真错） */
+    {
+        const splitDir = join(work, "libsplit");
+        mkdirSync(splitDir);
+        writeFileSync(join(splitDir, "part_a.mortise"),
+            ["package ws.split;", "library namespace spl;", "public class SA { public s32 v; public SA(s32 x) { this.v = x; } }", ""].join("\n"));
+        writeFileSync(join(splitDir, "part_b.mortise"),
+            ["package ws.split;", "library namespace spl;", "public s32 use_sa(s32 k) { SA a = new SA(k); return a.v + 1; }", ""].join("\n"));
+        const splitPath = join(work, "splitapp.mortise");
+        const splitUri = uriFor(splitPath);
+        const splitText = ["package wsp;", "import ws.split.spl::*;", "s32 main() { return use_sa(3) == 4 ? 0 : 1; }", ""].join("\n");
+        const splitWait = waitForDiagnostics(client, splitUri);
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: splitUri, languageId: "mortise", version: 1, text: splitText },
+        });
+        const splitDiag = await splitWait;
+        const splitErrors = (splitDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
+        if (splitErrors.length) fail(`拆分库单元（同 namespace 两文件）出现假报错（${splitErrors.map((d) => d.message).join(" | ")}）`);
+        notes.push("拆分库单元零假报错 OK（两文件同 library namespace）");
+    }
+
+    /* 6c 诊断的 import 解析：工作区库单元作为**源码输入**、随附 stdlib 走 --stdlib 源码收录
+     * （：此前是预编成 .lib 传 --lib，会因元数据缺泛型参数表 / dep 传递加载产生假报错） */
     const importPath = join(work, "importapp.mortise");
     const importUri = uriFor(importPath);
     const importText = ["package ws;", "import ws.mlib::*;", "s32 main() { return twice(2) == 4 ? 0 : 1; }", ""].join("\n");
@@ -2114,7 +2137,7 @@ try {
     const importDiag = await importWait;
     const importErrors = (importDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
     if (importErrors.length) fail(`工作区 import 解析失败（${importErrors.map((d) => d.message).join(" | ")}）`);
-    notes.push("工作区 import 诊断 OK（--lib 预编译）");
+    notes.push("工作区 import 诊断 OK（库源码作输入）");
 
     /* codeAction：import 路径拼写建议 → 整段替换（ws.mlibb → ws.mlib） */
     const ipPath = join(work, "importtypo.mortise");
@@ -2150,7 +2173,52 @@ try {
     const ioDiag = await ioWait;
     const ioErrors = (ioDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
     if (ioErrors.length) fail(`stdlib import 解析失败（${ioErrors.map((d) => d.message).join(" | ")}）`);
-    notes.push("stdlib import 诊断 OK（随附 stdlib 预编译）");
+    notes.push("stdlib import 诊断 OK（随附 stdlib 源码收录）");
+
+    /* 6d 编辑**标准库库单元源码**：旧实现在这里必报 duplicate declaration
+     * （把 stdlib 预编译成 .lib 后，其它库的 dep 行会把它再加载一次；
+     *  用户报的 `duplicate declaration of class 'Iterable' in namespace 'iterable'` 就是这条）
+     * 现在标准库走 --stdlib 源码收录 + 快照替代原文件，源码只进单元一次 ⇒ 必须干净 */
+    if (findCompiler) {
+        for (const rel of ["stdlib/mortise/lang/util/iterable.mortise", "stdlib/mortise/lang/util/collection.mortise"]) {
+            const abs = join(repoRoot, rel);
+            if (!existsSync(abs)) continue;
+            const libText = readFileSync(abs, "utf8");
+            const libUri = uriFor(abs);
+            const libWait = waitForDiagnostics(client, libUri);
+            client.notify("textDocument/didOpen", {
+                textDocument: { uri: libUri, languageId: "mortise", version: 1, text: libText },
+            });
+            const libDiag = await libWait;
+            const libErrors = (libDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
+            if (libErrors.length) fail(`编辑 ${rel} 出现假报错（${libErrors.map((d) => d.message).join(" | ")}）`);
+            client.notify("textDocument/didClose", { textDocument: { uri: libUri } });
+        }
+        notes.push("编辑标准库源码零假报错 OK（无 duplicate declaration）");
+
+        /* 6e 泛型类走**源码**而非 .lib 元数据：`List<s64>` 必须能实例化
+         * （旧实现在这里报 cannot instantiate generic class ... from library metadata） */
+        const genPath = join(work, "genericapp.mortise");
+        const genUri = uriFor(genPath);
+        const genText = [
+            "package ws;",
+            "import mortise.lang.util.list::*;",
+            "s32 main() {",
+            "    List<s64> v = new List<s64>(4);",
+            "    v.push(7);",
+            "    return v.size() == 1 ? 0 : 1;",
+            "}",
+            "",
+        ].join("\n");
+        const genWait = waitForDiagnostics(client, genUri);
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: genUri, languageId: "mortise", version: 1, text: genText },
+        });
+        const genDiag = await genWait;
+        const genErrors = (genDiag.params?.diagnostics ?? []).filter((d) => d.severity === 1);
+        if (genErrors.length) fail(`泛型 List<s64> 出现假报错（${genErrors.map((d) => d.message).join(" | ")}）`);
+        notes.push("泛型类实例化零假报错 OK（List<s64> 走源码）");
+    }
 
     /* 系统库目录：--syslibdir 透传 → 从 syslibdir 的 .o 元数据解析 import */
     if (syslibBuilt) {
