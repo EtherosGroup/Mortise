@@ -1702,6 +1702,32 @@ void mc_codegen_set_nil_check(int on) { g_nil_check = on; }
 /* 调试开关：退出时检查未释放堆块（`--check-leaks`） */
 static int g_check_leaks = 0;
 void mc_codegen_set_check_leaks(int on) { g_check_leaks = on; }
+
+/* 目标平台（`--target`）：
+ *   MC_TARGET_HOST  （默认）Linux 宿主：_start 从栈上读 argc/argv/envp，退出走 exit(60)；
+ *   MC_TARGET_TENON  Tenon 内核用户态：loader 只设置 rsp（栈顶-8）与 rip（_start），
+ *                    **不压 argc**，故 _start 不得读栈参数；退出走 SYS_EXIT(28)、
+ *                    控制台输出走 SYS_MORTISE_WRITE(11)（参数是 **NUL 结尾**字符串）
+ * 运行时致命路径（未捕获异常/双重释放/OOM/越界/空引用）也按目标选编号 */
+static int g_target = MC_TARGET_HOST;
+void mc_codegen_set_target(int t) { g_target = t; }
+static int target_tenon(void) { return g_target == MC_TARGET_TENON; }
+
+/* 以寄存器值作为退出码终止进程
+ *   host ：mov eax,60（__NR_exit）—— 宿主内核回收；
+ *   Tenon：mov eax,28（SYS_EXIT）—— 内核 task_exit()，ring3 下 **不能** 用 hlt（#GP） */
+static void emit_exit_code(struct buf *b, const char *code_operand)
+{
+    bfmt(b, "    mov edi, %s\n", code_operand);
+    bfmt(b, "    mov eax, %d\n", target_tenon() ? 28 : 60);
+    braw(b, "    syscall\n");
+    if (target_tenon()) {
+        /* SYS_EXIT 不返回；万一返回就原地停住（内置汇编器不支持 jmp $ 写法） */
+        int hl = new_label();
+        bfmt(b, ".Lexit_halt_%d:\n", hl);
+        bfmt(b, "    jmp .Lexit_halt_%d\n", hl);
+    }   /* SYS_EXIT 不返回；落空时自陷，别跑飞 */
+}
 static long g_heap_size = 1048576;   /* 运行时堆字节数（--heap-size） */
 void mc_codegen_set_heap_size(long bytes) { if (bytes > 0) g_heap_size = bytes; }
 
@@ -4834,6 +4860,79 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
              * 加的「Linux 简单标准库」底层原语；Tenon 目标将由平台库替代 */
             if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD) {
                 const struct mc_member *bm = (const struct mc_member *)c->resolved_decl;
+                if (bm->symname && target_tenon() &&
+                    (strcmp(bm->symname, "__sys_write") == 0 || strcmp(bm->symname, "__sys_read") == 0)) {
+                    /* ---- Tenon 目标：把 sys::write/read 映射到 Tenon 系统调用 ----
+                     *
+                     * Tenon **没有 fd**，输出接口是 SYS_MORTISE_WRITE(11)：参数只有**一个**
+                     * NUL 结尾字符串指针（内核把它同时写到 framebuffer 终端与串口）
+                     * 输入是 SYS_MORTISE_READ(10)：(buf, max) → 字节数
+                     *
+                     * 调用点传的是带**长度头**的 char[]（stdlib 的 print/println 都这样用），
+                     * 而系统调用要 NUL 结尾 ⇒ 先看长度头指向的末字节是不是 '\0'：
+                     * 是就直接传（字符串字面量、以及按 NUL 填充过的缓冲都命中，零拷贝）；
+                     * 不是就拷到运行时栈缓冲里补 '\0'（有上限，超出截断）
+                     *
+                     * 返回值约定与宿主一致：写入返回字节数（Tenon 的 mortise_write 无返回值 ⇒
+                     * 返回请求长度）、读取返回内核给的字节数 */
+                    int is_read = strcmp(bm->symname, "__sys_read") == 0;
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    struct mc_node *a3 = a2 ? a2->next : NULL;
+                    int boff = alloc_anon(f, 8);
+                    gen_expr(b, f, a2);                           /* data 基址 → rax */
+                    bfmt(b, "    mov [rbp%+d], rax\n", boff);
+                    if (is_read) {
+                        /* SYS_MORTISE_READ(buf, max)：读取到 a2 缓冲，返回字节数 */
+                        if (a3) gen_int_expr(b, f, a3, 8);
+                        else { bfmt(b, "    mov rsi, [rbp%+d]\n", boff); braw(b, "    mov eax, [rsi-8]\n"); }
+                        braw(b, "    mov rsi, rax\n");
+                        bfmt(b, "    mov rdi, [rbp%+d]\n", boff);
+                        braw(b, "    mov eax, 10\n");            /* SYS_MORTISE_READ */
+                        braw(b, "    syscall\n");
+                        break;
+                    }
+                    /* 写入：需要 NUL 结尾的字符串。rax = 长度 */
+                    if (a3) gen_int_expr(b, f, a3, 8);
+                    else { bfmt(b, "    mov rsi, [rbp%+d]\n", boff); braw(b, "    mov eax, [rsi-8]\n"); }
+                    int twlab = new_label();
+                    bfmt(b, "    mov rcx, [rbp%+d]\n", boff);       /* rcx = 基址 */
+                    braw(b, "    mov r8, rax\n");                 /* r8  = 请求长度（返回给调用方） */
+                    /* 常见情况：长度头指向的末字节已是 NUL ⇒ 原地传，零拷贝 */
+                    braw(b, "    lea rdx, [rcx + rax]\n");
+                    braw(b, "    cmp byte ptr [rdx], 0\n");
+                    bfmt(b, "    je .Ltw_direct_%d\n", twlab);
+                    /* 拷到栈上 512 字节缓冲补 NUL（超出截断到 511） */
+                    braw(b, "    cmp rax, 511\n");
+                    bfmt(b, "    jbe .Ltw_len_ok_%d\n", twlab);
+                    braw(b, "    mov eax, 511\n");
+                    braw(b, "    mov r8, rax\n");
+                    bfmt(b, ".Ltw_len_ok_%d:\n", twlab);
+                    braw(b, "    sub rsp, 512\n");
+                    braw(b, "    xor edx, edx\n");
+                    bfmt(b, ".Ltw_copy_%d:\n", twlab);
+                    braw(b, "    cmp rdx, rax\n");
+                    bfmt(b, "    jae .Ltw_copied_%d\n", twlab);
+                    braw(b, "    mov r9b, [rcx + rdx]\n");
+                    braw(b, "    mov [rsp + rdx], r9b\n");
+                    braw(b, "    add rdx, 1\n");
+                    bfmt(b, "    jmp .Ltw_copy_%d\n", twlab);
+                    bfmt(b, ".Ltw_copied_%d:\n", twlab);
+                    braw(b, "    mov byte ptr [rsp + rax], 0\n");
+                    braw(b, "    mov rdi, rsp\n");
+                    braw(b, "    mov eax, 11\n");               /* SYS_MORTISE_WRITE */
+                    braw(b, "    syscall\n");
+                    braw(b, "    add rsp, 512\n");
+                    braw(b, "    mov rax, r8\n");
+                    bfmt(b, "    jmp .Ltw_done_%d\n", twlab);
+                    bfmt(b, ".Ltw_direct_%d:\n", twlab);
+                    braw(b, "    mov rdi, rcx\n");
+                    braw(b, "    mov eax, 11\n");               /* SYS_MORTISE_WRITE */
+                    braw(b, "    syscall\n");
+                    braw(b, "    mov rax, r8\n");
+                    bfmt(b, ".Ltw_done_%d:\n", twlab);
+                    break;
+                }
                 if (bm->symname && (strcmp(bm->symname, "__sys_write") == 0 ||
                                     strcmp(bm->symname, "__sys_read") == 0)) {
                     int is_read = strcmp(bm->symname, "__sys_read") == 0;
@@ -4859,6 +4958,33 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    syscall\n");
                     break;
                 }
+                /* `sys::invoke(nr, a1..a6)`：裸系统调用，Tenon 平台库的唯一通道
+                 *
+                 * SysV x86_64 syscall ABI（Linux 与 Tenon 相同）：nr=rax、a1..a6=rdi/rsi/rdx/r10/r8/r9、
+                 * 返回 rax、破坏 rcx/r11。7 个实参先全部算到栈槽，再按寄存器装载 ——
+                 * 后算的实参会把先算结果占用的寄存器冲掉（实参里可能有函数调用） */
+                if (bm->symname && strcmp(bm->symname, "__sys_invoke") == 0) {
+                    struct mc_node *a[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                    int an = 0;
+                    for (struct mc_node *x = c->args; x && an < 7; x = x->next) a[an++] = x;
+                    int off[7];
+                    for (int k = 0; k < 7; k++) {
+                        off[k] = alloc_anon(f, 8);
+                        if (a[k]) gen_expr(b, f, a[k]);
+                        else braw(b, "    xor eax, eax\n");
+                        bfmt(b, "    mov [rbp%+d], rax\n", off[k]);
+                    }
+                    bfmt(b, "    mov rax, [rbp%+d]\n", off[0]);   /* nr */
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", off[1]);
+                    bfmt(b, "    mov rsi, [rbp%+d]\n", off[2]);
+                    bfmt(b, "    mov rdx, [rbp%+d]\n", off[3]);
+                    bfmt(b, "    mov r10, [rbp%+d]\n", off[4]);
+                    bfmt(b, "    mov r8,  [rbp%+d]\n", off[5]);
+                    bfmt(b, "    mov r9,  [rbp%+d]\n", off[6]);
+                    braw(b, "    syscall\n");
+                    break;
+                }
+
                 /* 文件原语：open(2) / close(3) */
                 if (bm->symname && strcmp(bm->symname, "__sys_open") == 0) {
                     struct mc_node *a1 = c->args;
@@ -7410,6 +7536,14 @@ static void rt_rodata_msg(struct buf *b, const char *label, const char *msg)
 }
 static void rt_write_err(struct buf *b, const char *label, const char *msg)
 {
+    if (target_tenon()) {
+        /* Tenon 没有 fd 概念：SYS_MORTISE_WRITE(11) 只收**一个** NUL 结尾字符串指针
+         * （内核把它同时写到 framebuffer 终端与串口）。消息直接进 rdi，不带长度 */
+        bfmt(b, "    lea rdi, [rip + %s]\n", label);
+        braw(b, "    mov eax, 11\n");
+        braw(b, "    syscall\n");
+        return;
+    }
     bfmt(b, "    mov eax, 1\n");
     bfmt(b, "    mov edi, 2\n");
     bfmt(b, "    lea rsi, [rip + %s]\n", label);
@@ -7523,36 +7657,39 @@ static void emit_runtime(struct buf *b)
     bfmt(b, "    mov rsi, %s\n", frame_slot_ref(1));      /* 重新取 try 帧 */
     braw(b, "    jmp [rsi + 40]\n");                  /* try 落地 handler */
     braw(b, ".Lthrow_uncaught:\n");
-    /* 打印 "runtime error: uncaught exception at line N" */
-    braw(b, "    sub rsp, 32\n");
-    braw(b, "    mov rax, [rip + __exc_line]\n");
-    braw(b, "    lea rdi, [rsp + 16]\n");
-    braw(b, "    mov r8, 10\n");
-    braw(b, ".Lunc_digits:\n");
-    braw(b, "    xor rdx, rdx\n");
-    braw(b, "    div r8\n");
-    braw(b, "    add edx, 48\n");
-    braw(b, "    sub rdi, 1\n");
-    braw(b, "    mov [rdi], dl\n");
-    braw(b, "    test rax, rax\n");
-    braw(b, "    jnz .Lunc_digits\n");
-    braw(b, "    mov r10, rdi\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    lea rsi, [rip + .LRTERR_UNCAUGHT_AT]\n");
-    bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_UNCAUGHT_AT));
-    braw(b, "    syscall\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    mov rsi, r10\n");
-    braw(b, "    lea rdx, [rsp + 16]\n");
-    braw(b, "    sub rdx, rsi\n");
-    braw(b, "    syscall\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    lea rsi, [rip + .LRTERR_UNCAUGHT_END]\n");
-    braw(b, "    mov edx, 1\n");
-    braw(b, "    syscall\n");
-    braw(b, "    mov edi, 70\n");     /* 未捕获异常：退出码 70（EX_SOFTWARE），避免 hlt 在用户态崩溃 */
-    braw(b, "    mov eax, 60\n");
-    braw(b, "    syscall\n");
+    if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+        /* 打印 "runtime error: uncaught exception at line N" */
+        braw(b, "    sub rsp, 32\n");
+        braw(b, "    mov rax, [rip + __exc_line]\n");
+        braw(b, "    lea rdi, [rsp + 16]\n");
+        braw(b, "    mov r8, 10\n");
+        braw(b, ".Lunc_digits:\n");
+        braw(b, "    xor rdx, rdx\n");
+        braw(b, "    div r8\n");
+        braw(b, "    add edx, 48\n");
+        braw(b, "    sub rdi, 1\n");
+        braw(b, "    mov [rdi], dl\n");
+        braw(b, "    test rax, rax\n");
+        braw(b, "    jnz .Lunc_digits\n");
+        braw(b, "    mov r10, rdi\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_UNCAUGHT_AT]\n");
+        bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_UNCAUGHT_AT));
+        braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    mov rsi, r10\n");
+        braw(b, "    lea rdx, [rsp + 16]\n");
+        braw(b, "    sub rdx, rsi\n");
+        braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_UNCAUGHT_END]\n");
+        braw(b, "    mov edx, 1\n");
+        braw(b, "    syscall\n");
+        /* 未捕获异常：退出码 70（EX_SOFTWARE）。目标相关的退出序列见 emit_exit_code */
+    } else {
+        rt_write_err(b, ".LRTERR_UNCAUGHT_AT", RT_MSG_UNCAUGHT_AT);
+    }
+    emit_exit_code(b, "70");
     /* 浮点异常抛出：位模式已由抛出点 `movsd [__exc_value], xmm0` 存好，此处不再存 rax */
     braw(b, ".global __throw_f\n");
     braw(b, "__throw_f:\n");
@@ -7671,9 +7808,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov edx, 2147483647\n");         /* INT_MAX：唤醒所有等待者 */
     braw(b, "    xor r10d, r10d\n");
     braw(b, "    syscall\n");
-    braw(b, "    xor edi, edi\n");                /* 线程结束：exit(0) */
-    braw(b, "    mov eax, 60\n");
-    braw(b, "    syscall\n");
+    emit_exit_code(b, "0");                     /* 线程结束：exit(0) */
     /* 不再跟 `hlt`：ICF 会把这条与 `_start` 尾部等价的 `hlt` 折叠掉，
      * 使两条码生路径的指令数不同（parity 报不一致）。exit 系统调用不返回，
      * 后面落空也无害 */
@@ -8033,97 +8168,30 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, ".Lfree_dup:\n");
     rt_write_err(b, ".LRTERR_DOUBLE_FREE", RT_MSG_DOUBLE_FREE);
-    braw(b, "    mov edi, 138\n");
-    braw(b, "    mov eax, 60\n");
-    braw(b, "    syscall\n");
+    emit_exit_code(b, "138");
     braw(b, ".Lfree_null:\n");
     braw(b, "    ret\n");
     /* 运行时致命失败（`new` 分配失败 / 运行期数组长度为负）：以退出码 137 结束
      * `new` 的调用点 `test rax,rax; jz` 直接跳来（复核 F9：旧实现拿到 0 继续写 → SIGSEGV） */
     braw(b, "    .global __oom\n");
     braw(b, "__oom:\n");
-    braw(b, "    sub rsp, 32\n");
-    braw(b, "    mov rax, r8\n");
-    braw(b, "    lea rdi, [rsp + 16]\n");
-    braw(b, "    mov r8, 10\n");
-    braw(b, ".Loom_digits:\n");
-    braw(b, "    xor rdx, rdx\n");
-    braw(b, "    div r8\n");
-    braw(b, "    add edx, 48\n");
-    braw(b, "    sub rdi, 1\n");
-    braw(b, "    mov [rdi], dl\n");
-    braw(b, "    test rax, rax\n");
-    braw(b, "    jnz .Loom_digits\n");
-    braw(b, "    mov r10, rdi\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    lea rsi, [rip + .LRTERR_OOM_AT]\n");
-    bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_OOM_AT));
-    braw(b, "    syscall\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    mov rsi, r10\n");
-    braw(b, "    lea rdx, [rsp + 16]\n");
-    braw(b, "    sub rdx, rsi\n");
-    braw(b, "    syscall\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    lea rsi, [rip + .LRTERR_OOM_END]\n");
-    braw(b, "    mov edx, 1\n");
-    braw(b, "    syscall\n");
-    braw(b, "    mov edi, 137\n");
-    braw(b, "    mov eax, 60\n");
-    braw(b, "    syscall\n");
-    /* 非法类型转换（`(B&)a` 的对象实际不是 B/其子类）：退出码 71（EX_OSERR） */
-    braw(b, "    .global __cast_fail\n");
-    braw(b, "__cast_fail:\n");
-    braw(b, "    sub rsp, 32\n");
-    braw(b, "    mov rax, r8\n");
-    braw(b, "    lea rdi, [rsp + 16]\n");
-    braw(b, "    mov r8, 10\n");
-    braw(b, ".Lcast_digits:\n");
-    braw(b, "    xor rdx, rdx\n");
-    braw(b, "    div r8\n");
-    braw(b, "    add edx, 48\n");
-    braw(b, "    sub rdi, 1\n");
-    braw(b, "    mov [rdi], dl\n");
-    braw(b, "    test rax, rax\n");
-    braw(b, "    jnz .Lcast_digits\n");
-    braw(b, "    mov r10, rdi\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    lea rsi, [rip + .LRTERR_CAST_AT]\n");
-    bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_CAST_AT));
-    braw(b, "    syscall\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    mov rsi, r10\n");
-    braw(b, "    lea rdx, [rsp + 16]\n");
-    braw(b, "    sub rdx, rsi\n");
-    braw(b, "    syscall\n");
-    braw(b, "    mov eax, 1\n    mov edi, 2\n");
-    braw(b, "    lea rsi, [rip + .LRTERR_CAST_END]\n");
-    braw(b, "    mov edx, 1\n");
-    braw(b, "    syscall\n");
-    braw(b, "    mov edi, 71\n");
-    braw(b, "    mov eax, 60\n");
-    braw(b, "    syscall\n");
-    if (g_bounds_check) {
-        /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
-        braw(b, ".global __bounds_fail\n");
-        braw(b, "__bounds_fail:\n");
-        /* r8 = 越界发生的源码行号：转十进制并写 "… at line N\n"（不返回） */
+    if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
         braw(b, "    sub rsp, 32\n");
         braw(b, "    mov rax, r8\n");
         braw(b, "    lea rdi, [rsp + 16]\n");
         braw(b, "    mov r8, 10\n");
-        braw(b, ".Lbf_digits:\n");
+        braw(b, ".Loom_digits:\n");
         braw(b, "    xor rdx, rdx\n");
         braw(b, "    div r8\n");
         braw(b, "    add edx, 48\n");
         braw(b, "    sub rdi, 1\n");
         braw(b, "    mov [rdi], dl\n");
         braw(b, "    test rax, rax\n");
-        braw(b, "    jnz .Lbf_digits\n");
+        braw(b, "    jnz .Loom_digits\n");
         braw(b, "    mov r10, rdi\n");
         braw(b, "    mov eax, 1\n    mov edi, 2\n");
-        braw(b, "    lea rsi, [rip + .LRTERR_BOUNDS_AT]\n");
-        bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_BOUNDS_AT));
+        braw(b, "    lea rsi, [rip + .LRTERR_OOM_AT]\n");
+        bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_OOM_AT));
         braw(b, "    syscall\n");
         braw(b, "    mov eax, 1\n    mov edi, 2\n");
         braw(b, "    mov rsi, r10\n");
@@ -8131,12 +8199,83 @@ static void emit_runtime(struct buf *b)
         braw(b, "    sub rdx, rsi\n");
         braw(b, "    syscall\n");
         braw(b, "    mov eax, 1\n    mov edi, 2\n");
-        braw(b, "    lea rsi, [rip + .LRTERR_BOUNDS_END]\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_OOM_END]\n");
         braw(b, "    mov edx, 1\n");
         braw(b, "    syscall\n");
-        braw(b, "    mov edi, 134\n");
-        braw(b, "    mov eax, 60\n");
+    } else {
+        rt_write_err(b, ".LRTERR_OOM_AT", RT_MSG_OOM_AT);
+    }
+    emit_exit_code(b, "137");
+    /* 非法类型转换（`(B&)a` 的对象实际不是 B/其子类）：退出码 71（EX_OSERR） */
+    braw(b, "    .global __cast_fail\n");
+    braw(b, "__cast_fail:\n");
+    if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+        braw(b, "    sub rsp, 32\n");
+        braw(b, "    mov rax, r8\n");
+        braw(b, "    lea rdi, [rsp + 16]\n");
+        braw(b, "    mov r8, 10\n");
+        braw(b, ".Lcast_digits:\n");
+        braw(b, "    xor rdx, rdx\n");
+        braw(b, "    div r8\n");
+        braw(b, "    add edx, 48\n");
+        braw(b, "    sub rdi, 1\n");
+        braw(b, "    mov [rdi], dl\n");
+        braw(b, "    test rax, rax\n");
+        braw(b, "    jnz .Lcast_digits\n");
+        braw(b, "    mov r10, rdi\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_CAST_AT]\n");
+        bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_CAST_AT));
         braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    mov rsi, r10\n");
+        braw(b, "    lea rdx, [rsp + 16]\n");
+        braw(b, "    sub rdx, rsi\n");
+        braw(b, "    syscall\n");
+        braw(b, "    mov eax, 1\n    mov edi, 2\n");
+        braw(b, "    lea rsi, [rip + .LRTERR_CAST_END]\n");
+        braw(b, "    mov edx, 1\n");
+        braw(b, "    syscall\n");
+    } else {
+        rt_write_err(b, ".LRTERR_CAST_AT", RT_MSG_CAST_AT);
+    }
+    emit_exit_code(b, "71");
+    if (g_bounds_check) {
+        /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
+        braw(b, ".global __bounds_fail\n");
+        braw(b, "__bounds_fail:\n");
+        if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+            /* r8 = 越界发生的源码行号：转十进制并写 "… at line N\n"（不返回） */
+            braw(b, "    sub rsp, 32\n");
+            braw(b, "    mov rax, r8\n");
+            braw(b, "    lea rdi, [rsp + 16]\n");
+            braw(b, "    mov r8, 10\n");
+            braw(b, ".Lbf_digits:\n");
+            braw(b, "    xor rdx, rdx\n");
+            braw(b, "    div r8\n");
+            braw(b, "    add edx, 48\n");
+            braw(b, "    sub rdi, 1\n");
+            braw(b, "    mov [rdi], dl\n");
+            braw(b, "    test rax, rax\n");
+            braw(b, "    jnz .Lbf_digits\n");
+            braw(b, "    mov r10, rdi\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    lea rsi, [rip + .LRTERR_BOUNDS_AT]\n");
+            bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_BOUNDS_AT));
+            braw(b, "    syscall\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    mov rsi, r10\n");
+            braw(b, "    lea rdx, [rsp + 16]\n");
+            braw(b, "    sub rdx, rsi\n");
+            braw(b, "    syscall\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    lea rsi, [rip + .LRTERR_BOUNDS_END]\n");
+            braw(b, "    mov edx, 1\n");
+            braw(b, "    syscall\n");
+        } else {
+            rt_write_err(b, ".LRTERR_BOUNDS_AT", RT_MSG_BOUNDS_AT);
+        }
+        emit_exit_code(b, "134");
     }
     /* envp 查找：rdi = 名字数组指针、rsi = 名字长度；命中返回 '=' 之后的值指针，未命中返回 0 */
     braw(b, ".global __getenv\n");
@@ -8173,35 +8312,37 @@ static void emit_runtime(struct buf *b)
         /* 空指针解引用：行号在 r8，打印 "runtime error: null dereference at line N\n" 后 exit 139 */
         braw(b, ".global __nil_fail\n");
         braw(b, "__nil_fail:\n");
-        braw(b, "    sub rsp, 32\n");
-        braw(b, "    mov rax, r8\n");
-        braw(b, "    lea rdi, [rsp + 16]\n");
-        braw(b, "    mov r8, 10\n");
-        braw(b, ".Lnf_digits:\n");
-        braw(b, "    xor rdx, rdx\n");
-        braw(b, "    div r8\n");
-        braw(b, "    add edx, 48\n");
-        braw(b, "    sub rdi, 1\n");
-        braw(b, "    mov [rdi], dl\n");
-        braw(b, "    test rax, rax\n");
-        braw(b, "    jnz .Lnf_digits\n");
-        braw(b, "    mov r10, rdi\n");
-        braw(b, "    mov eax, 1\n    mov edi, 2\n");
-        braw(b, "    lea rsi, [rip + .LRTERR_NIL_AT]\n");
-        bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_NIL_AT));
-        braw(b, "    syscall\n");
-        braw(b, "    mov eax, 1\n    mov edi, 2\n");
-        braw(b, "    mov rsi, r10\n");
-        braw(b, "    lea rdx, [rsp + 16]\n");
-        braw(b, "    sub rdx, rsi\n");
-        braw(b, "    syscall\n");
-        braw(b, "    mov eax, 1\n    mov edi, 2\n");
-        braw(b, "    lea rsi, [rip + .LRTERR_NIL_END]\n");
-        braw(b, "    mov edx, 1\n");
-        braw(b, "    syscall\n");
-        braw(b, "    mov edi, 139\n");
-        braw(b, "    mov eax, 60\n");
-        braw(b, "    syscall\n");
+        if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+            braw(b, "    sub rsp, 32\n");
+            braw(b, "    mov rax, r8\n");
+            braw(b, "    lea rdi, [rsp + 16]\n");
+            braw(b, "    mov r8, 10\n");
+            braw(b, ".Lnf_digits:\n");
+            braw(b, "    xor rdx, rdx\n");
+            braw(b, "    div r8\n");
+            braw(b, "    add edx, 48\n");
+            braw(b, "    sub rdi, 1\n");
+            braw(b, "    mov [rdi], dl\n");
+            braw(b, "    test rax, rax\n");
+            braw(b, "    jnz .Lnf_digits\n");
+            braw(b, "    mov r10, rdi\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    lea rsi, [rip + .LRTERR_NIL_AT]\n");
+            bfmt(b, "    mov edx, %d\n", (int)strlen(RT_MSG_NIL_AT));
+            braw(b, "    syscall\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    mov rsi, r10\n");
+            braw(b, "    lea rdx, [rsp + 16]\n");
+            braw(b, "    sub rdx, rsi\n");
+            braw(b, "    syscall\n");
+            braw(b, "    mov eax, 1\n    mov edi, 2\n");
+            braw(b, "    lea rsi, [rip + .LRTERR_NIL_END]\n");
+            braw(b, "    mov edx, 1\n");
+            braw(b, "    syscall\n");
+        } else {
+            rt_write_err(b, ".LRTERR_NIL_AT", RT_MSG_NIL_AT);
+        }
+        emit_exit_code(b, "139");
     }
 }
 
@@ -8588,10 +8729,18 @@ static void gen_program(struct buf *b, const struct mc_node *root)
          * 线程之间天然隔离。r14 是 callee-saved 且码生代码从不改它（全文 grep 为 0 处），
          * 所以跨调用一直有效；新线程由创建方在入口把自己的块首装进 r14 即可 */
         braw(b, "    lea r14, [rip + __tstate_main]\n");
-        /* 记录 envp（`sys::getenv` 用）：[rsp]=argc，argv 后紧跟 envp ⇒ envp = rsp + 16 + 8*argc */
-        braw(b, "    mov rax, [rsp]\n");
-        braw(b, "    lea rax, [rsp + rax*8 + 16]\n");
-        braw(b, "    mov [rip + __envp], rax\n");
+        if (target_tenon()) {
+            /* Tenon 的 ELF 加载器（kernel/elf/elf.c）只设置 rip=e_entry 与
+             * rsp=USER_STACK 顶-8，**不压 argc/argv/envp**（用户程序没有命令行参数）
+             * 读 [rsp] 会拿到未映射/零页的垃圾 → 不能沿用宿主的栈布局假设 */
+            braw(b, "    xor eax, eax\n");
+            braw(b, "    mov [rip + __envp], rax\n");   /* 没有环境变量 */
+        } else {
+            /* 记录 envp（`sys::getenv` 用）：[rsp]=argc，argv 后紧跟 envp ⇒ envp = rsp + 16 + 8*argc */
+            braw(b, "    mov rax, [rsp]\n");
+            braw(b, "    lea rax, [rsp + rax*8 + 16]\n");
+            braw(b, "    mov [rip + __envp], rax\n");
+        }
         if (g_has_enum_data) braw(b, "    call __enum_init\n");   /* 本单元关联数据常量单例的初始化 */
         /* 已加载库导出的枚举关联数据初始化（元数据 `eninit` 行）：库内单例由库对象定义，
          * 但初始化函数必须由**可执行单元**在入口调用（库没有 `_start`） */
@@ -8600,8 +8749,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             if (es && es[0]) bfmt(b, "    call %s\n", es);
         }
         /* Linux 进程入口的栈顶是 argc，紧跟 argv[0..] 与 NULL 终止项；`main(char** args)` 收 argv
-         * 放在 __enum_init 之后（调用会破坏 rdi）。规范未定义宿主行为，Tenon 侧由 loader 提供 */
-        braw(b, "    lea rdi, [rsp + 8]\n");
+         * 放在 __enum_init 之后（调用会破坏 rdi）。Tenon 侧 loader 不提供参数 ⇒ 传 null */
+        if (target_tenon()) braw(b, "    xor edi, edi\n");
+        else braw(b, "    lea rdi, [rsp + 8]\n");
         bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
         /* `void main()` 也被接受（docs/03 §3.7）：但此前 `call main` 后 eax 是未初始化
          * 的值，而 `--elf` 把 `hlt` 换成 exit 系统调用 ⇒ void main 的退出码未定义
@@ -8617,7 +8767,15 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 break;
             }
         if (entry_void) braw(b, "    xor eax, eax\n");  /* void main：退出码约定为 0 */
-        if (g_check_leaks) {
+        if (g_check_leaks && target_tenon()) {
+            /* Tenon：没有 fd，泄漏报告只打一条静态消息后以 140 结束 */
+            braw(b, "    mov rcx, [rip + __live_blocks]\n");
+            braw(b, "    test rcx, rcx\n");
+            braw(b, "    jz .Lno_leak\n");
+            rt_write_err(b, ".LRTERR_LEAK_PROMPT", RT_MSG_LEAK);
+            emit_exit_code(b, "140");
+            braw(b, ".Lno_leak:\n");
+        } else if (g_check_leaks) {
             braw(b, "    mov rcx, [rip + __live_blocks]\n");
             braw(b, "    test rcx, rcx\n");
             braw(b, "    jz .Lno_leak\n");
@@ -8649,10 +8807,11 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             braw(b, "    mov edx, 10\n");
             braw(b, "    syscall\n");
             braw(b, "    add rsp, 32\n");
-            braw(b, "    mov eax, 140\n");
+            emit_exit_code(b, "140");
             braw(b, ".Lno_leak:\n");
         }
-        braw(b, "    hlt\n");
+        if (target_tenon()) emit_exit_code(b, "eax");   /* Tenon：main 的返回值就是退出码 */
+        else braw(b, "    hlt\n");                          /* 宿主：halt（外层会把 hlt 换成 exit） */
     }
     /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段
      * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识。） */

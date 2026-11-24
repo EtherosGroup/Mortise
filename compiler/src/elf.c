@@ -104,6 +104,10 @@ struct asctx {
 static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, int reltype, int tail);
 static char *replace_hlt(char *src, size_t srclen);
 
+/* 目标平台（0 = host，1 = tenon）：只决定 hlt 的替换序列，由 main.c 在汇编前设置 */
+static int g_elf_target;
+void mc_elf_set_target(int t) { g_elf_target = t; }
+
 static struct asym *find_sym(struct asctx *c, const char *name)
 {
     for (struct asym *s = c->syms; s; s = s->next)
@@ -1509,7 +1513,10 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
 static char *replace_hlt(char *src, size_t srclen)
 {
     const char *pat = "    hlt\n";
-    const char *rep = "    mov edi, eax\n    mov eax, 60\n    syscall\n";
+    /* host：Linux 宿主 exit(60)；tenon：SYS_EXIT(28)，后面不能再跟 hlt（ring3 下 #GP） */
+    const char *rep = g_elf_target == 1
+        ? "    mov edi, eax\n    mov eax, 28\n    syscall\n"
+        : "    mov edi, eax\n    mov eax, 60\n    syscall\n";
     size_t pl = strlen(pat), rl = strlen(rep);
     size_t n = 0;
     for (size_t i = 0; i + pl <= srclen; i++) if (strncmp(src + i, pat, pl) == 0) n++;

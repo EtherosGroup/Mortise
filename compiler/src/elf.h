@@ -14,6 +14,10 @@
 
 /* 把 asm 文本组装为 ELF。成功：*out 为新分配缓冲、*outlen 为字节数，返回 0
  * 失败：返回 -1（错误信息写入 errbuf，errlen 字节） */
+/* 目标平台（--target）：0 = host（默认，Linux 宿主 exit(60)），1 = tenon（SYS_EXIT(28)）
+ * 只影响汇编文本里 hlt 的替换序列 */
+void mc_elf_set_target(int t);
+
 int mc_elf_assemble(const char *asm_src, size_t srclen,
                     char **out, size_t *outlen,
                     char *errbuf, size_t errlen);

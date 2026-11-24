@@ -25,4 +25,14 @@ void mc_codegen_set_debug(int on);
  * 见 src/icf.c 与 */
 void mc_codegen_set_icf(int on);
 
+/* 目标平台（`--target`）：
+ *   MC_TARGET_HOST （默认）Linux 宿主语义：_start 读栈上 argc/argv/envp，退出用 __NR_exit(60)
+ *   MC_TARGET_TENON   Tenon 内核用户态：Tenon 的 ELF 加载器（kernel/elf/elf.c）只设置
+ *                     rip=e_entry 与 rsp=栈顶-8，**不构造 argc/argv**；退出用 SYS_EXIT(28)，
+ *                     控制台输出用 SYS_MORTISE_WRITE(11)（NUL 结尾字符串）
+ * 差异只影响入口与运行时致命路径的少量汇编；语言语义与生成代码主体完全一致 */
+#define MC_TARGET_HOST  0
+#define MC_TARGET_TENON 1
+void mc_codegen_set_target(int t);
+
 #endif /* MORTISE_CODEGEN_H */

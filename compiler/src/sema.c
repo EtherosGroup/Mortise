@@ -4235,6 +4235,44 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             if (strcmp(rname2, "void") == 0) return mk_primary("void");
             return mk_primary(rname2);
         }
+        /* `sys::invoke(nr, a1, a2, a3, a4, a5, a6)`：直接发起一次 Tenon 系统调用
+         *
+         * 这是平台库（mortise.tenon.*）访问内核的**唯一**通道：Tenon 的系统调用号与 ABI
+         * 固定在 user/syscall.h（nr=rax、a1..a6=rdi/rsi/rdx/r10/r8/r9、返回 rax），
+         * 而语言层不提供 syscall 声明语法（规范 §8 未定）。把它做成内建原语，
+         * 平台库就是把编号表 + 参数类型包装成有名字的函数，应用层不接触系统号
+         *
+         * 返回 u64（内核原始返回值）；调用方按各系统调用的约定解释（-1 = 失败等）
+         * nr 与 6 个参数都必须能当整数用（整数/指针/枚举都行 —— 指针要传地址时直接传它）
+         */
+        if (strcmp(qns, "sys") == 0 && nm->name && strcmp(nm->name, "invoke") == 0) {
+            struct mc_node *args[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+            int an = 0;
+            for (struct mc_node *a = c->args; a; a = a->next) {
+                if (an < 7) args[an] = a;
+                an++;
+            }
+            if (an != 7) {
+                sema_err(s, fn->loc, "sys::invoke expects exactly 7 arguments: (nr, a1, a2, a3, a4, a5, a6)");
+                return mk_primary("u64");
+            }
+            const char *argnames[7] = {"nr", "a1", "a2", "a3", "a4", "a5", "a6"};
+            for (int k = 0; k < 7; k++) {
+                struct mc_type *at = check_expr(s, args[k]);
+                int ok = at && (at->tkind == MT_PTR || at->tkind == MT_REF || at->tkind == MT_ARRAY ||
+                                (at->tkind == MT_PRIMARY && (is_integer_name(at->name) ||
+                                 (at->name && strcmp(at->name, "null") == 0))));
+                if (!ok)
+                    sema_err(s, args[k]->loc, "sys::invoke %s must be an integer or a pointer", argnames[k]);
+            }
+            struct mc_member *biv = (struct mc_member *)calloc(1, sizeof *biv);
+            biv->base.kind = MCN_METHOD;
+            biv->name = (char *)nm->name;
+            biv->symname = (char *)"__sys_invoke";
+            c->resolved_decl = (struct mc_node *)biv;
+            return mk_primary("u64");
+        }
+
         /* `memory::realloc(ptr, size)`：返回同类型裸指针；size 0 = 释放并返回 null */
         if (strcmp(qns, "memory") == 0 && nm->name && strcmp(nm->name, "realloc") == 0) {
             struct mc_node *a1 = c->args;

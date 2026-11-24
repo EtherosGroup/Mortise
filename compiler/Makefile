@@ -1203,6 +1203,8 @@ test-asm:
 	exit $$fail
 
 # ---- 规范 15.2 的构建工具 CLI：`mortise <子命令> ...`（旧的无子命令用法保持可用） ----
+# --target（第 935 轮）：tenon 产物不能含 hlt（ring3 会 #GP）、退出必须是 SYS_EXIT(28)；
+# 只验产物形状，不验运行 —— tenon 上的端到端在 tenon 仓库的 mortise/tools/verify.py。
 test-cli: $(BIN)
 	@fail=0; \
 	$(BIN) version | grep -q 'mortise compiler' || { echo "FAIL(cli): version"; fail=1; }; \
@@ -2206,6 +2208,23 @@ test-cli: $(BIN)
 	  [ "$$fng" = "11" ] \
 	    && echo "PASS(cli): --no-gc 下字段布局完整且行为一致（exit 11）" \
 	    || { echo "FAIL(cli): --no-gc 字段夹具 exit $$fng（期望 11）"; fail=1; }; \
+	  for tgt in host tenon; do \
+	    $(BIN) --elf --target $$tgt tests/codegen/varargs.mortise --stdlib ../stdlib/mortise/lang -o build/icf/tgt-$$tgt.elf \
+	      || { echo "FAIL(cli): --target $$tgt 编译失败"; fail=1; }; \
+	  done; \
+	  n=$$(objdump -d build/icf/tgt-tenon.elf 2>/dev/null | grep -c 'hlt'); \
+	  [ "$$n" = "0" ] \
+	    && echo "PASS(cli): --target tenon 产物不含 hlt（ring3 #GP）" \
+	    || { echo "FAIL(cli): tenon 产物仍有 $$n 处 hlt"; fail=1; }; \
+	  objdump -d build/icf/tgt-tenon.elf 2>/dev/null | grep -q 'mov    \$$0x1c,%eax' \
+	    && echo "PASS(cli): --target tenon 退出走 SYS_EXIT(28)" \
+	    || { echo "FAIL(cli): tenon 产物没有 SYS_EXIT(28)"; fail=1; }; \
+	  objdump -d build/icf/tgt-host.elf 2>/dev/null | grep -q 'mov    \$$0x3c,%eax' \
+	    && echo "PASS(cli): --target host 仍用 Linux exit(60)（默认目标不变）" \
+	    || { echo "FAIL(cli): host 产物的 exit(60) 丢了"; fail=1; }; \
+	  $(BIN) --elf --target solaris tests/codegen/varargs.mortise 2>&1 | grep -q "unknown --target 'solaris'" \
+	    && echo "PASS(cli): 未知 --target 明确报错" \
+	    || { echo "FAIL(cli): 未知 --target 未报错"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

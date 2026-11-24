@@ -969,6 +969,9 @@ static void usage(const char *prog, FILE *out)
             "                        一起编译；可执行单元默认开启死代码消除，产物不会因此膨胀）\n"
             "       --stdlib-exclude <文件>: 从 --stdlib 结果里排除该文件（编辑器用：缓冲区快照替代\n"
             "                        的原文件不能再被收录，否则同一批声明进单元两次；可重复）\n"
+            "       --target <host|tenon>: 目标平台（默认 host = Linux 宿主语义，回归用；\n"
+            "                        tenon = Tenon 内核用户态：入口不读栈上 argc/argv、\n"
+            "                        退出走 SYS_EXIT(28)、控制台输出走 SYS_MORTISE_WRITE(11)）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --nil-check  : 解引用空指针时打印行号并 exit 139（调试用，默认关闭；仅可执行单元）\n"
@@ -1371,6 +1374,9 @@ int main(int argc, char **argv)
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
     int diagnostics_json_mode = 0;   /* --diagnostics-json：诊断以 JSON 输出到 stdout（隐含 --check） */
     int bounds_check = 0;
+    /* 目标平台（`--target`）：host = Linux 宿主（默认，回归用）；tenon = Tenon 内核用户态
+     * 只影响入口/退出/运行时错误输出的少量汇编，语言语义与产物主体不变 */
+    int target = MC_TARGET_HOST;
     int check_leaks = 0;   /* --check-leaks：退出时报告未释放堆块（调试） */
     int nil_check = 0;     /* --nil-check：解引用空指针时打印行号并 exit 139（调试） */
     int warnings = 0;       /* --warnings：语言警告（未使用变量/import/私有成员/文件局部函数、不可达代码、非 void 缺 return） */
@@ -1388,7 +1394,11 @@ int main(int argc, char **argv)
     const char *syslibdir = "/sys/lib";   /* 规范 15.4.2 ②：系统库目录 */
     int nlibdirs = 0;
     const char *outpath = NULL;
-    const char *stdlib_dir = NULL;   /* --stdlib：追加该目录全部 *.mortise 作为输入 */
+    /* --stdlib：追加该目录（递归）全部 *.mortise 作为输入。可重复给出 ——
+     * 平台库（如 tenon 的 mortise.tenon.*）与语言标准库分处不同目录时需要并列 */
+    const char *stdlib_dirs[8];
+    int nstdlib_dirs = 0;
+    const char *stdlib_dir = NULL;   /* 第一个 --stdlib（--deps-json 输出用） */
     int any_mode = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -1405,6 +1415,14 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--obj") == 0) { obj_mode = 1; any_mode = 1; }   /* ET_REL 目标文件（库单元 / 可链接单元） */
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
+        else if (strcmp(a, "--target") == 0) {
+            /* 目标平台：host（默认，Linux 宿主语义，测试用）/ tenon（Tenon 内核用户态） */
+            if (i + 1 >= argc) { fprintf(stderr, "--target requires 'host' or 'tenon'\n"); return 2; }
+            const char *tv = argv[++i];
+            if (strcmp(tv, "tenon") == 0) target = MC_TARGET_TENON;
+            else if (strcmp(tv, "host") == 0) target = MC_TARGET_HOST;
+            else { fprintf(stderr, "unknown --target '%s' (expected 'host' or 'tenon')\n", tv); return 2; }
+        }
         else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
         else if (strcmp(a, "--nil-check") == 0) nil_check = 1;         /* 解引用空指针检查（调试） */
         else if (strcmp(a, "--gc") == 0) gc_functions = 1;            /* 死代码消除（默认开） */
@@ -1446,8 +1464,13 @@ int main(int argc, char **argv)
         }
         else if (strcmp(a, "--stdlib") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--stdlib requires a directory\n"); return 2; }
-            if (stdlib_dir) { fprintf(stderr, "too many --stdlib\n"); return 2; }
-            stdlib_dir = argv[++i];
+            if (nstdlib_dirs >= (int)(sizeof stdlib_dirs / sizeof stdlib_dirs[0])) {
+                fprintf(stderr, "too many --stdlib (max %d)\n",
+                        (int)(sizeof stdlib_dirs / sizeof stdlib_dirs[0]));
+                return 2;
+            }
+            stdlib_dirs[nstdlib_dirs++] = argv[++i];
+            if (!stdlib_dir) stdlib_dir = stdlib_dirs[0];
         }
         else if (strcmp(a, "--stdlib-exclude") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "--stdlib-exclude requires a path\n"); return 2; }
@@ -1463,15 +1486,16 @@ int main(int argc, char **argv)
         else { fprintf(stderr, "too many input files\n"); return 2; }
     }
     /* `mortise build`：仓库布局下自动追加随附标准库（用户给了 --stdlib 或 --lib 则不介入） */
-    if (g_auto_stdlib_build && !stdlib_dir && elf_mode && nlibs == 0) {
+    if (g_auto_stdlib_build && nstdlib_dirs == 0 && elf_mode && nlibs == 0) {
         static char autostd[4096];
         char me[4096];
         if (self_path(me, sizeof me, argv[0]) == 0) {
             run_auto_stdlib(autostd, sizeof autostd, me);
-            if (autostd[0]) stdlib_dir = autostd;
+            if (autostd[0]) { stdlib_dirs[nstdlib_dirs++] = autostd; stdlib_dir = autostd; }
         }
     }
-    if (stdlib_dir && append_stdlib_inputs(stdlib_dir, inputs, &ninputs) != 0) return 2;
+    for (int si = 0; si < nstdlib_dirs; si++)
+        if (append_stdlib_inputs(stdlib_dirs[si], inputs, &ninputs) != 0) return 2;
     /* `--stdlib` 会把整个标准库目录编进同一单元；可执行单元默认开启的死代码消除（--gc）
      * 保证「省心用法」不会让产物膨胀 5–6 倍。库单元（没有 main）不受影响 */
     if (ninputs == 0) {
@@ -1742,6 +1766,7 @@ int main(int argc, char **argv)
                 mc_codegen_set_debug(debug_info);
                 mc_codegen_set_library(is_lib);
                 mc_codegen_set_icf(icf);
+                mc_codegen_set_target(target);
                 char *asm_text = mc_codegen(root);
                 if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
                 else {
@@ -1750,6 +1775,7 @@ int main(int argc, char **argv)
                         fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
                         out = NULL;   /* 打开失败：收尾处不能 fclose(NULL)（此前会段错误、rc=139） */
                     } else if (elf_mode || obj_mode || shared_mode) {
+                        mc_elf_set_target(target);
                         char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
                         int aerr = shared_mode
                             ? mc_elf_assemble_shared(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
