@@ -24,9 +24,9 @@ s32 main(char** argv) {
         println(path);
         return 1;
     }
-    s32 lines = splitCount(data, '\n');
-    s32 hits = 0;
-    s32 i = 0;
+    usize lines = splitCount(data, '\n');
+    usize hits = 0;
+    usize i = 0;
     while (i < lines) {
         char[] line = splitAt(data, '\n', i);
         if (contains(line, pattern)) {

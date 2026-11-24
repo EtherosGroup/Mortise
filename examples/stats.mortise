@@ -28,10 +28,10 @@ s32 main(char** argv) {
         println(path);
         return 1;
     }
-    s32 n = 0;
+    usize n = 0;
     foreach (char c in data) { n = n + 1; }
     List<s64> values = new List<s64>(4);
-    s32 i = 0;
+    usize i = 0;
     while (i < n) {
         if (!isDigitChar(data[i])) { i = i + 1; continue; }
         s64 v = 0;

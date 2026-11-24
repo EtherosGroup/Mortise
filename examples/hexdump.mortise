@@ -36,7 +36,7 @@ s32 main(char** argv) {
         println(path);
         return 1;
     }
-    s32 n = 0;
+    usize n = 0;
     foreach (char c in data) { n = n + 1; }
     s32 off = 0;
     while (off < n) {

@@ -9,8 +9,9 @@ package mortise.lang;
 
 library namespace strings;
 
-public s32 length(char[] s) {
-    s32 n = 0;
+/* 返回元素个数 ⇒ usize（规范 §3.2；与 `String.length()` 一致） */
+public usize length(char[] s) {
+    usize n = 0;
     foreach (char c in s) { n = n + 1; }
     return n;
 }
@@ -142,8 +143,9 @@ public ssize indexOf(char[] s, char[] needle) {
 
 public bool contains(char[] s, char[] needle) { return indexOf(s, needle) >= 0; }
 
-public s32 countChar(char[] s, char c) {
-    s32 n = 0;
+/* 返回元素个数 ⇒ usize（规范 §3.2：尺寸类用指针宽整数） */
+public usize countChar(char[] s, char c) {
+    usize n = 0;
     foreach (char x in s) { if (x == c) n = n + 1; }
     return n;
 }

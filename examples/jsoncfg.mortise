@@ -13,7 +13,7 @@ import mortise.lang.os::*;
 import mortise.lang.io::*;
 
 s32 len(char[] a) {
-    s32 n = 0;
+    usize n = 0;
     foreach (char c in a) { n = n + 1; }
     return n;
 }

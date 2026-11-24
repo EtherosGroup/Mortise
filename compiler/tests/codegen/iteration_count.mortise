@@ -12,7 +12,7 @@ class Bag {
     self s32[] xs;
     self usize used;
     Bag() {
-        s32 k = 8;                  /* 容量 8 */
+        usize k = 8;                /* 容量（usize，规范 3.2） */
         this.xs = new s32[k];
         this.used = 0;
     }
@@ -27,7 +27,7 @@ class Bag {
 /* 单返回值（旧写法）仍合法：按数组头遍历，不受影响 */
 class Raw {
     self s32[] xs;
-    Raw() { s32 k = 4; this.xs = new s32[k]; this.xs[0] = 9; }
+    Raw() { usize k = 4; this.xs = new s32[k]; this.xs[0] = 9; }
     override iteration s32 { return this.xs, 1; }   /* 容量 4，有效 1 */
 }
 
@@ -37,7 +37,7 @@ s32 main() {
     if (b.size() != 3) return 1;
 
     /* 双返回值 ⇒ 遍历 3 次（不是容量 8） */
-    s32 n = 0;
+    usize n = 0;
     s32 sum = 0;
     foreach (s32 v in b) { n = n + 1; sum = sum + v; }
     if (n != 3) return 2;
@@ -51,7 +51,7 @@ s32 main() {
 
     /* count 优先于数组头：容量 4、count 1 ⇒ 遍历 1 次（若按数组头会是 4） */
     Raw r = new Raw();
-    s32 k = 0;
+    usize k = 0;
     foreach (s32 v in r) { k = k + 1; }
     if (k != 1) return 5;
 

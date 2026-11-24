@@ -10,7 +10,7 @@ public interface Iterable<T> {
 class Bag implements Iterable<s32> {
     self s32[] box;
     Bag() {
-        s32 n = 3;
+        usize n = 3;
         this.box = new s32[n];
         this.box[0] = 7; this.box[1] = 8; this.box[2] = 9;
     }
@@ -20,7 +20,7 @@ class Bag implements Iterable<s32> {
 class Other implements Iterable<s32> {
     self s32[] box;
     Other() {
-        s32 n = 2;
+        usize n = 2;
         this.box = new s32[n];
         this.box[0] = 42; this.box[1] = 43;
     }
@@ -38,7 +38,7 @@ class Pair {
 class Box<T> {
     self T[] xs;
     self usize cnt;
-    Box(s32 n) { s32 k = n; this.xs = new T[k]; this.cnt = (usize)k; }
+    Box(usize n) { usize k = n; this.xs = new T[k]; this.cnt = k; }
     /* 起 iteration **必须**报有效个数（单返回值已取消兼容） */
     iteration T { return this.xs, this.cnt; }
 }
@@ -52,7 +52,7 @@ s32 sumOf(final Iterable<s32>& it) {
 s32 main() {
     /* ① 具体类型遍历 */
     Bag b = new Bag();
-    s32 n = 0;
+    usize n = 0;
     s32 total = 0;
     foreach (s32 v in b) { total = total + v; n = n + 1; }
     if (n != 3) return 1;

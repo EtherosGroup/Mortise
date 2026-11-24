@@ -16,7 +16,7 @@ import mortise.lang.strings::*;
 import mortise.lang.os::*;
 import mortise.lang.io::*;
 
-s32 lengthOf(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+usize lengthOf(char[] s) { usize n = 0; foreach (char c in s) { n = n + 1; } return n; }
 
 void printEscaped(char[] s) {
     s32 n = lengthOf(s);

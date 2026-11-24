@@ -13,10 +13,10 @@ interface Iterable<T> {
 
 class Ring implements Iterable<s32> {
     self s32[] buf;
-    self s32 used;
-    self s32 cap;
-    Ring(s32 capacity) {
-        s32 n = capacity;
+    self usize used;       /* 已写入个数（容量类语义 → usize，规范 3.2） */
+    self usize cap;
+    Ring(usize capacity) {
+        usize n = capacity;
         this.buf = new s32[n];
         this.used = 0;
         this.cap = capacity;
@@ -41,7 +41,7 @@ s32 main() {
 
     /* 直接遍历具体类型：只遍历**已写入**的 3 个元素（数组长度是容量，由第二个
      * 返回值告诉 foreach 有效个数 ——  `return 数组, 有效个数;`） */
-    s32 n = 0;
+    usize n = 0;
     foreach (s32 v in r) { n = n + 1; }
     printlnInt(n);                          // 3（不是容量 8）
 
