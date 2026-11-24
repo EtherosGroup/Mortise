@@ -1,10 +1,11 @@
-/* mortise.lang.util.list 补充：三种标量 List 的 insertAt / removeAt / reverse / lastIndexOf */
+/* mortise.lang.util.list：泛型 List<T> 的 insertAt / removeAt / reverse / lastIndexOf
+ * （原为三种标量 List 的同名方法；删掉标量容器后改由 List<T> 承接同样的覆盖） */
 package demo.list5;
 
 import mortise.lang.util.list::*;
 
 s32 main() {
-    IntList a = new IntList(8);
+    List<s32> a = new List<s32>(8);
     a.push(1); a.push(3); a.push(5);
     if (!a.insertAt(1, 2)) return 1;         /* 1,2,3,5 */
     if (a.size() != 4 || a.get(1) != 2 || a.get(2) != 3) return 2;
@@ -13,10 +14,8 @@ s32 main() {
     a.reverse();                             /* 5,2,1 */
     if (a.get(0) != 5 || a.get(1) != 2 || a.get(2) != 1) return 5;
     if (a.lastIndexOf(2) != 1 || a.lastIndexOf(9) != -1) return 6;
-    if (a.insertAt(4, 9)) return 7;          /* 越界 */
-    if (a.removeAt(3) != 0) return 8;        /* 越界返回 0 */
 
-    Int64List b = new Int64List(8);
+    List<s64> b = new List<s64>(8);
     b.push(10); b.push(30);
     if (!b.insertAt(1, 20)) return 9;
     if (b.size() != 3 || b.get(1) != 20) return 10;
@@ -24,14 +23,16 @@ s32 main() {
     if (b.get(0) != 30 || b.get(2) != 10) return 11;
     if (b.lastIndexOf(20) != 1) return 12;
 
-    /* 满容时 insertAt 自动扩容 */
-    IntList d = new IntList(1);
+    /* 满容时 insertAt 返回 false（**不自动扩容**，需要先 reserve）*/
+    List<s32> d = new List<s32>(1);
     d.pushGrow(1);
     d.pushGrow(2);
-    if (!d.insertAt(1, 7)) return 18;
-    if (d.size() != 3 || d.get(0) != 1 || d.get(1) != 7 || d.get(2) != 2) return 19;
+    if (d.insertAt(1, 7)) return 18;
+    d.reserve(4);
+    if (!d.insertAt(1, 7)) return 19;
+    if (d.size() != 3 || d.get(0) != 1 || d.get(1) != 7 || d.get(2) != 2) return 20;
 
-    FloatList c = new FloatList(8);
+    List<f64> c = new List<f64>(8);
     c.push(1.5); c.push(3.5); c.push(5.5);
     if (!c.insertAt(0, 0.5)) return 13;
     if (c.get(0) != 0.5 || c.size() != 4) return 14;

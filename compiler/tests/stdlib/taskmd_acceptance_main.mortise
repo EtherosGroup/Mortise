@@ -1,7 +1,7 @@
 package app;
 
 /* task.md 五项验收：一个程序里同时用到
- *   ① Collection 契约（List<T> / IntList）
+ *   ① Collection 契约（List<T>）
  *   ② 泛型类变参 T...
  *   ③ 原子操作 sys::atomic*
  *   ④ 线程 sys::spawnThread / joinThread / threadYield
@@ -43,7 +43,7 @@ void worker() {
 }
 
 s32 main() {
-    /* ① Collection：泛型 List 与标量 IntList 都经接口静态类型使用 */
+    /* ① Collection：泛型 List 经接口静态类型使用（删掉标量容器） */
     List<s32> lst = new List<s32>(4);
     Collection<s32>& c = lst;
     c.add(1); c.add(2); c.add(3);
@@ -52,11 +52,11 @@ s32 main() {
     if (!c.eraseAt(1)) return 3;
     if (c.size() != 2) return 4;
 
-    IntList il = new IntList(4);
-    Collection<s32>& c2 = il;
-    c2.add(7);
+    List<f64> lf = new List<f64>(4);
+    Collection<f64>& c2 = lf;
+    c2.add(7.5);
     if (c2.size() != 1) return 5;
-    if (c2.indexOf(7) != 0) return 6;
+    if (c2.indexOf(7.5) != 0) return 6;
 
     /* ② 泛型类变参 */
     Bag<s32> bag = new Bag<s32>();

@@ -2394,6 +2394,8 @@ test-lib-shared: $(BIN)
 #
 # 本目标只验**元数据卫生**（不许出现特化骨架、impl 行指向泛型声明、库能被加载）：
 # 跨库泛型**特化**本身仍是已知限制（消费 `.o` 里的 `List<s32>` 不在支持范围），故不做端到端。
+# 第 933 轮：该库现在只导出泛型 `List<T>`（标量容器已删除）⇒ 最后一条断言改成「只 import
+# 命名空间、不实例化泛型」——验的仍是「元数据能被第三方加载并解析」。
 test-lib-giface: $(BIN)
 	@fail=0; \
 	mkdir -p build/libgi; \
@@ -2407,9 +2409,9 @@ test-lib-giface: $(BIN)
 	strings build/libgi/user.o 2>/dev/null | grep -q '^impl .*Collection\$$' \
 	  && { echo "FAIL(libgi): impl 行仍指向特化实例"; fail=1; } \
 	  || echo "PASS(libgi): impl 行指向泛型声明"; \
-	printf 'package t;\nimport mortise.lang.util.list::IntList;\ns32 main() { IntList l = new IntList(4); l.push(1); return l.size() == 1 ? 0 : 1; }\n' > build/libgi/app.mortise; \
+	printf 'package t;\nimport mortise.lang.util.list::*;\ns32 main() { return 0; }\n' > build/libgi/app.mortise; \
 	$(BIN) --check --lib build/libgi/user.o --lib build/libgi/base.o --lib build/libgi/iter.o build/libgi/app.mortise \
-	  && echo "PASS(libgi): 库可被第三方加载并解析（同库非泛型类可用）" \
+	  && echo "PASS(libgi): 库元数据可被第三方加载并解析（泛型声明经 gparams 导出）" \
 	  || { echo "FAIL(libgi): 库加载/解析失败"; fail=1; }; \
 	[ $$fail = 0 ]
 

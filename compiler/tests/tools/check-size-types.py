@@ -9,8 +9,10 @@
 实测代价：定下「容器尺寸统一 `usize`」时**只扫了标准库**，
 于是示例、编辑器样例、以及后续新写的夹具与文档示例里长期留着 `s32`；
 更隐蔽的是标准库自己也有遗漏 —— `strings::length()`（同族的 `String.length()` 是
-`usize`）、`strings::countChar()`、三个标量容器的 `capacity()`
-（而 `List<T>::capacity()` 是 `usize`）。全是用户读代码时一眼看出来的
+`usize`）、`strings::countChar()`。全是用户读代码时一眼看出来的
+
+（这条门禁最先抓到的三处正是三个标量容器 `IntList`/`Int64List`/`FloatList` 的
+`capacity()`；那三个类已整体删除，改由 `List<T>` 统一提供。）
 
 ## 检查范围（只查**跨单元契约**，不查函数内部）
 

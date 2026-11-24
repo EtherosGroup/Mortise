@@ -2,9 +2,11 @@ package app;
 import mortise.lang.util.list::*;
 import mortise.lang.util.collection::*;
 import mortise.lang.io::*;
+/* ：三种标量 List（IntList/Int64List/FloatList）已删除，容器只用泛型 List<T>
+ * 本夹具保留原有语义检查：不同元素类型的 List 各自经 Collection<...>& 静态类型走完整契约
+ * （含 eraseAt 的越界/负下标，以及容器自带的 removeAt 与接口 eraseAt 并存） */
 s32 main() {
-    /* 三种标量 List 都经接口静态类型使用 */
-    IntList a = new IntList(4);
+    List<s32> a = new List<s32>(4);
     Collection<s32>& ca = a;
     ca.add(1); ca.add(2); ca.add(3);
     if (ca.size() != 3) return 1;
@@ -18,14 +20,14 @@ s32 main() {
     /* 容器的 removeAt 仍返回元素 */
     if (a.removeAt(0) != 1) return 9;
 
-    Int64List b = new Int64List(4);
+    List<s64> b = new List<s64>(4);
     Collection<s64>& cb = b;
     cb.add(10); cb.add(20);
     if (cb.size() != 2) return 10;
     if (!cb.eraseAt(0)) return 11;
     if (cb.size() != 1) return 12;
 
-    FloatList c = new FloatList(4);
+    List<f64> c = new List<f64>(4);
     Collection<f64>& cc = c;
     cc.add(1.5); cc.add(2.5);
     if (cc.size() != 2) return 13;

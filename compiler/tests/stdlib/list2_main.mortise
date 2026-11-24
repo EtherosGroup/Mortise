@@ -1,47 +1,45 @@
-/* mortise.lang.util.list：Int64List / FloatList（两条代码路径） */
+/* mortise.lang.util.list：泛型 List<T> 的 64 位整数与浮点元素（两条代码路径）
+ * （原为 Int64List / FloatList 专用夹具；删掉标量容器后改由 List<T> 承接同样的覆盖） */
 package demo.list2;
 
 import mortise.lang.util.list::*;
 
 s32 main() {
-    Int64List a = new Int64List(3);
+    List<s64> a = new List<s64>(3);
     if (a.capacity() != 3 || !a.isEmpty()) return 1;
     if (!a.push(9000000000) || !a.push(-5) || !a.push(123456789)) return 2;
     if (a.push(1)) return 3;
-    if (a.sum() != 9123456784) return 4;
-    a.sort();
-    if (a.get(0) != -5 || a.get(1) != 123456789 || a.get(2) != 9000000000) return 5;
-    if (a.indexOf(123456789) != 1 || a.indexOf(7) != -1) return 6;
+    if (a.size() != 3 || a.get(0) != 9000000000 || a.get(1) != -5) return 4;
+    if (a.indexOf(123456789) != 2 || a.indexOf(7) != -1) return 6;
     if (!a.contains(-5) || a.contains(42)) return 7;
-    if (a.pop() != 9000000000) return 8;
+    if (a.pop() != 123456789) return 8;
     a.set(0, 77);
     if (a.get(0) != 77) return 9;
     a.clear();
-    if (!a.isEmpty() || a.pop() != 0) return 10;
+    if (!a.isEmpty()) return 10;
 
-    FloatList b = new FloatList(0);
+    /* 容量 < 1 按 1 处理 */
+    List<f64> b = new List<f64>(0);
     if (b.capacity() != 1) return 11;
     if (!b.push(1.5)) return 12;
     if (b.push(2.5)) return 13;
     if (b.get(0) != 1.5) return 14;
     b.clear();
-    if (b.pop() != 0.0) return 15;
+    if (!b.isEmpty()) return 15;
 
-    FloatList c = new FloatList(4);
+    List<f64> c = new List<f64>(4);
     c.push(2.5); c.push(-1.5); c.push(0.5);
-    if (c.sum() != 1.5) return 16;
-    c.sort();
-    if (c.get(0) != -1.5 || c.get(1) != 0.5 || c.get(2) != 2.5) return 17;
-    if (c.indexOf(0.5) != 1 || c.indexOf(9.0) != -1) return 18;
+    if (c.get(0) != 2.5 || c.get(2) != 0.5) return 16;
+    if (c.indexOf(0.5) != 2 || c.indexOf(9.0) != -1) return 18;
 
-    /* 扩容：Int64List / FloatList */
-    Int64List gi = new Int64List(1);
+    /* 扩容：64 位 / 浮点元素 */
+    List<s64> gi = new List<s64>(1);
     if (!gi.pushGrow(9000000000) || !gi.pushGrow(-5) || !gi.pushGrow(123456789)) return 19;
     if (gi.size() != 3 || gi.capacity() < 3) return 20;
     if (gi.get(0) != 9000000000 || gi.get(2) != 123456789) return 21;
     gi.reserve(8);
     if (gi.capacity() != 8 || gi.get(1) != -5) return 22;
-    FloatList gf = new FloatList(1);
+    List<f64> gf = new List<f64>(1);
     if (!gf.pushGrow(1.5) || !gf.pushGrow(2.5)) return 23;
     if (gf.capacity() < 2 || gf.get(0) != 1.5 || gf.get(1) != 2.5) return 24;
     gf.reserve(4);

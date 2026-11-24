@@ -1,16 +1,17 @@
-/* mortise.lang.util.list：IntList.reserve / pushGrow（倍增扩容，标量元素；两条代码路径） */
+/* mortise.lang.util.list：泛型 List<T> 的 reserve / pushGrow（倍增扩容；两条代码路径）
+ * （原为 IntList 专用夹具；删掉标量容器后改由 List<T> 承接同样的覆盖） */
 package demo.list3;
 
 import mortise.lang.util.list::*;
 
 s32 main() {
-    IntList l = new IntList(1);
+    List<s32> l = new List<s32>(1);
     if (!l.pushGrow(1) || !l.pushGrow(2) || !l.pushGrow(3) || !l.pushGrow(4)) return 1;
     if (l.size() != 4 || l.capacity() != 4) return 2;
     if (l.get(0) != 1 || l.get(3) != 4) return 3;
     l.reserve(8);
     if (l.capacity() != 8 || l.size() != 4 || l.get(3) != 4) return 4;
-    l.reserve(2);
+    l.reserve(2);                             /* 不缩容 */
     if (l.capacity() != 8) return 5;
     if (l.pop() != 4 || l.size() != 3) return 6;
     l.clear();
