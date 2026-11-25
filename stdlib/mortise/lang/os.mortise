@@ -32,18 +32,36 @@ public s32 argsCount(char** args) {
     return n;
 }
 
-/* 第 i 个参数；越界返回空串（不返回 null，调用方无需判空） */
+/* 第 i 个参数；越界返回**零长度堆数组**（不返回 null）
+ *
+ * argv 里是 **char*（裸指针，没有数组长度头）**。直接 return args[i] 会把
+ * 裸指针当 char[] 用，而 char[] 的长度存在 [base-8] —— 裸指针前面是别人的内存，
+ * 读出来的长度是垃圾值（实测常见为 0，foreach 直接空转；也见过超大值导致越界崩溃）
+ * 所以这里必须**复制成带长度头的堆数组**再返回
+ * 所有权：**总是**返回新分配的堆数组（越界也一样）。char[] 由作用域自动释放，
+ * 调用方**不** memory::free（规范 §6.8：char[] 不是手动管理的裸指针，手动 free 会双释放）
+ * 早点版本越界时返回字面量 ""，与堆数组混在一起 ⇒ 调用方 free 字面量会崩（exit 138） */
 public char[] argAt(char** args, s32 i) {
-    if (args == null || i < 0 || i >= argsCount(args)) return "";
-    return args[i];
+    s32 zero = 0;
+    if (args == null || i < 0 || i >= argsCount(args)) return new char[zero];
+    char* raw = args[i];
+    if (raw == null) return new char[zero];
+    s32 n = 0;
+    while (raw[n] != '\0') n = n + 1;
+    char[] out = new char[n];
+    s32 k = 0;
+    while (k < n) { out[k] = raw[k]; k = k + 1; }
+    return out;
 }
 
 /* 第 i 个参数是否等于 want（逐字符比较，长度必须一致） */
 public bool argEquals(char** args, s32 i, char[] want) {
     if (args == null || i < 0 || i >= argsCount(args)) return false;
-    char[] s = args[i];
+    /* argv 里是裸 char*（无长度头），不能当 char[] 用 —— 逐字符比到 '\0' 止 */
+    char* s = args[i];
+    if (s == null) return false;
     s32 k = 0;
-    while (s[k] != (char)0 || want[k] != (char)0) {
+    while (s[k] != '\0' || want[k] != '\0') {
         if (s[k] != want[k]) return false;
         k = k + 1;
     }

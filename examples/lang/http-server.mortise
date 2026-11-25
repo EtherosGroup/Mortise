@@ -1,0 +1,84 @@
+/*
+ * http-server —— 用 mortise.lang.net 写的 HTTP 服务器
+ *
+ * 路由：
+ *   GET  /        200 + HTML
+ *   GET  /health  200 + "ok"
+ *   POST /echo    200 + 原样回显请求 body
+ *   其它          404
+ *
+ * 编译运行：
+ *   ./build/mortisec --elf examples/lang/http-server.mortise \
+ *       --stdlib stdlib/mortise/lang -o build/http-server.elf
+ *   chmod +x build/http-server.elf && ./build/http-server.elf
+ *   curl http://127.0.0.1:8080/
+ *
+ * 单线程 + 顺序 accept。需要并发时把 client 塞进 PollSet 做多路复用，
+ * 或用 sys::spawnThread（共享状态的同步）
+ */
+package app;
+
+import mortise.lang.io::*;
+import mortise.lang.net::*;
+
+s32 main() {
+    Listener l = new Listener();
+    s64 r = l.listen(addrAny(8080));
+    if (isErr(r)) {
+        print("listen failed: ");
+        println(errName(errnoOf(r)));
+        return 1;
+    }
+    println("listening on http://127.0.0.1:8080/");
+
+    s32 headCap = 4096;
+    s32 bodyCap = 65536;
+
+    while (true) {
+        TcpConn c = new TcpConn();
+        s64 ar = l.accept(c);
+        if (isErr(ar)) {
+            print("accept: ");
+            println(errName(errnoOf(ar)));
+            continue;
+        }
+
+        char[] head = new char[headCap];
+        char[] body = new char[bodyCap];
+        HttpRequest req = new HttpRequest();
+
+        s64 n = readRequest(c, head, headCap, body, bodyCap, req);
+        if (isErr(n)) {
+            print("read: ");
+            println(errName(errnoOf(n)));
+            c.close();
+            continue;
+        }
+
+        print(req.method);
+        print(" ");
+        print(req.path);
+        if (n > 0) {
+            print(" (");
+            printInt(n);
+            print(" body bytes)");
+        }
+        newline();
+
+        if (req.isGet() && streq(req.path, "/")) {
+            writeText(c, 200, "<h1>Hello from Mortise</h1><p>这是 mortise 写的 HTTP 服务器。</p>");
+        } else if (req.isGet() && streq(req.path, "/health")) {
+            writeText(c, 200, "ok");
+        } else if (req.isPost() && streq(req.path, "/echo")) {
+            s32 bn = (s32)n;
+            u8[] rb = new u8[bn];
+            s32 i = 0;
+            while (i < bn) { rb[i] = (u8)body[i]; i = i + 1; }
+            writeResponse(c, 200, rb, bn);
+        } else {
+            writeText(c, 404, "not found");
+        }
+
+        c.close();
+    }
+}
