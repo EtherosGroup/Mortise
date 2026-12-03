@@ -743,6 +743,14 @@ function isUnderStdlib(file) {
     return file === stdlib || file.startsWith(stdlib + require("node:path").sep);
 }
 
+/* 额外输入的取舍：refsExtraInputs() 含整棵标准库（56 个文件），
+ * 每次 --refs-json 都要重新解析，单次约 1 s —— 跨文件扫描的主要成本
+ * 没有 import 的文件用不到它们，跳过 */
+function refsExtraInputsFor(file, text) {
+    if (!/^[ \t]*import[ \t]+/m.test(String(text ?? ""))) return [];
+    return refsExtraInputs().filter((p) => p !== file);
+}
+
 /* 磁盘文件的语义引用（闭文件；缓存按 mtime） */
 async function refsForDiskFile(file) {
     if (!compilerPath) return [];
@@ -758,9 +766,10 @@ async function refsForDiskFile(file) {
     const cached = refsDiskCache.get(file);
     if (cached && cached.mtime === mtime) return cached.refs;
     try {
+        const text = readFileSync(file, "utf8");
         const result = await compilerApi.runRefsJson(compilerPath, file, null, {
             fromDisk: true,
-            extraInputs: refsExtraInputs().filter((p) => p !== file),
+            extraInputs: refsExtraInputsFor(file, text),
         });
         const refs = result.ok ? result.refs : [];
         const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
@@ -813,7 +822,7 @@ async function documentRefsFor(uri) {
     const cached = refsCache.get(uri);
     if (cached && cached.text === doc.text) return cached.refs;
     try {
-        const extraInputs = refsExtraInputs().filter((p) => p !== doc.filePath);
+        const extraInputs = refsExtraInputsFor(doc.filePath, doc.text);
         const result = await compilerApi.runRefsJson(compilerPath, doc.filePath, doc.text, {
             /* `--refs-doc-only`：额外输入（工作区/随附 stdlib）只用于把声明位置解析到源码，
              * 不把它们的引用也导出 —— payload 从 ~0.9 MB 降到几百字节 */
@@ -2841,11 +2850,28 @@ async function handleIncomingCalls(id, params) {
             });
         }
     };
-    for (const [uri, doc] of documents) add(await documentCallsFor(uri), uri);
+    /* 调用点必然含被调名：按文本预筛，每个命中文件只需一次 --refs-json
+     * （整棵标准库的解析开销让无过滤的全工作区扫描超时） */
+    const name = String(data.name);
+    const declFile = String(data.declFile ?? "");
+    /* 标准库不引用工作区代码：目标在工作区时跳过标准库文件 */
+    const skipStdlib = !isUnderStdlib(declFile);
+    for (const [uri, doc] of documents) {
+        if (skipStdlib && isUnderStdlib(doc.filePath)) continue;
+        if (!String(doc.text ?? "").includes(name)) continue;
+        add(await documentCallsFor(uri), uri);
+    }
+    let scanned = 0;
     for (const file of collectWorkspaceFiles()) {
+        if (scanned >= WS_MAX_REF_FILES) break;
+        if (skipStdlib && isUnderStdlib(file)) continue;
         let openUri = null;
         for (const [uri, doc] of documents) if (doc.filePath === file) { openUri = uri; break; }
         if (openUri) continue;                 /* 已在上面的打开文档循环里处理 */
+        let text = null;
+        try { text = readFileSync(file, "utf8"); } catch { continue; }
+        if (!text.includes(name)) continue;
+        scanned++;
         add(await diskCallsFor(file), null);
     }
     respond(id, [...groups.values()]);
