@@ -1,0 +1,7 @@
+/* §10.4：类自己的 f() 同时被 A::f(s32) 与 B::f(f64) 两个接口契约占用且返回类型不同 → 冲突 */
+interface A { s32 f(); }
+interface B { f64 f(); }
+class C implements A, B {
+    s32 f() { return 3; }
+}
+s32 main() { return 0; }

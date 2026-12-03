@@ -1,0 +1,16 @@
+/* 顶层函数重载：命名空间内重载 + 非限定 / ns::f / ns.f 三种调用形式 */
+package demo.fn;
+namespace math;
+
+s32 pick(s32 x) { return x + 1; }
+s32 pick(s64 x) { return (s32)x + 2; }
+
+s32 main() {
+    if (pick(5) != 6) return 1;               /* 非限定 */
+    if (pick((s64)5) != 7) return 2;
+    if (math::pick(5) != 6) return 3;         /* 限定 :: */
+    if (math::pick((s64)5) != 7) return 4;
+    if (math.pick(5) != 6) return 5;          /* 点号形式 */
+    if (math.pick((s64)5) != 7) return 6;
+    return pick(1) * 10 + pick((s64)1);       /* 2*10 + 3 = 23 */
+}

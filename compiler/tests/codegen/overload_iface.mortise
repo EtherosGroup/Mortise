@@ -1,0 +1,27 @@
+/* 接口重载：接口同名不同签名 = 两个虚表槽，经接口引用分别分派
+ * B 用「override + 同签名普通方法」混合实现两个槽 */
+interface I {
+    s32 v();
+    s32 v(s32 x);
+}
+class A implements I {
+    self s32 k;
+    A(s32 kk) { this.k = kk; }
+    override I::v s32 v() { return this.k; }
+    override I::v s32 v(s32 x) { return this.k + x; }
+}
+class B implements I {
+    self s32 k;
+    B(s32 kk) { this.k = kk; }
+    override I::v s32 v() { return this.k * 10; }
+    s32 v(s32 x) { return this.k * 10 + x; }   /* 同签名普通方法也能实现接口槽 */
+}
+s32 main() {
+    A a = new A(7);
+    { I& i = a; if (i.v() != 7) return 51; if (i.v(3) != 10) return 52; }
+    B b = new B(4);
+    { I& i2 = b; if (i2.v() != 40) return 53; if (i2.v(2) != 42) return 54; }
+    if (a.v() != 7 || a.v(3) != 10) return 55;
+    if (b.v() != 40 || b.v(2) != 42) return 56;
+    return a.v() + a.v(3) + b.v() / 10 + b.v(2) % 10;   /* 7 + 10 + 4 + 2 = 23 */
+}

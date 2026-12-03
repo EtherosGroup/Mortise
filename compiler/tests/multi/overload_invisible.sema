@@ -1,0 +1,5 @@
+sema error: line 13 col 12: method 'f' of class 'Box' is not accessible from this file ('f' is 'private' to namespace 'n' — 规范 6.2)
+sema error: line 14 col 12: method 'f' of class 'SelfBox' is not accessible from this file ('f' is 'self' (file-private) and declared in tests/multi/overload_invisible_a.mortise — 规范 6.2)
+sema error: line 15 col 12: no overload of 'f' matches arguments (s32); candidates: f()
+sema error: line 16 col 12: no overload of 'f' matches arguments (s32); candidates: f()
+semantic check failed: 4 error(s)

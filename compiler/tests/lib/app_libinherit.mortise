@@ -21,7 +21,7 @@ class Filler {
 }
 
 class LoudCounter extends Counter {
-    public LoudCounter(s32 start) { super(start); }   /* 调用库里的 Counter_ctor */
+    public LoudCounter(s32 start) { super(start); }   /* 调用库里的 Counter_ctor$s32（符号带签名） */
     public s32 value() { return 100; }                /* 覆写：与库同一个槽 */
     public s32 extra() { return 5; }                  /* 新方法：库槽位之后的空位 */
     public s32 parentValue() { return super.value(); } /* super.m()：静态调用**库里的实现** */

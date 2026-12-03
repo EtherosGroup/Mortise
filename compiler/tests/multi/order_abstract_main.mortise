@@ -1,0 +1,6 @@
+package demo.an;
+namespace an;
+s32 main() {
+    Base& b = new Sub();
+    return b.m(3);
+}

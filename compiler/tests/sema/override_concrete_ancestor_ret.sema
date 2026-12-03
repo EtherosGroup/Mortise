@@ -1,0 +1,3 @@
+sema error: line 5 col 20: override of ancestor class method 'f' has a different return type (expected 's32', got 's64')
+sema error: line 7 col 20: cannot override 'final' method 'g' of class 'C'
+semantic check failed: 2 error(s)

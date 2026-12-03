@@ -1,0 +1,21 @@
+/* 构造器重载：实参列表决定选中哪个构造器（用字段值验证）
+ * 也覆盖无 new 的构造调用语法 C(x) */
+class C {
+    self s32 tag;
+    self s32 a;
+    self s32 b;
+    C() { this.tag = 1; this.a = 10; this.b = 20; }
+    C(s32 x) { this.tag = 2; this.a = x; this.b = 0; }
+    C(s32 x, s32 y) { this.tag = 3; this.a = x; this.b = y; }
+}
+s32 main() {
+    C c0 = new C();
+    if (c0.tag != 1 || c0.a != 10 || c0.b != 20) return 31;
+    C c1 = new C(5);
+    if (c1.tag != 2 || c1.a != 5 || c1.b != 0) return 32;
+    C c2 = new C(3, 4);
+    if (c2.tag != 3 || c2.a != 3 || c2.b != 4) return 33;
+    C c3 = C(7);
+    if (c3.tag != 2 || c3.a != 7) return 34;
+    return c0.tag * 100 + c1.tag * 10 + c2.tag;   /* 100 + 20 + 3 = 123 */
+}

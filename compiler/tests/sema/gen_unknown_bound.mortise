@@ -1,2 +1,2 @@
 package t;
-class List<T extends Missing> { }
+class List<T require Missing> { }

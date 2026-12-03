@@ -1,0 +1,19 @@
+/* move 只接受数组 place；对 List/其它类报可操作错误 */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+class List<T> {
+    self T[] items;
+    self s32 n;
+    List(T[] xs) { this.items = xs; this.n = 2; }
+    iteration T { return this.items, this.n; }
+}
+s32 main() {
+    List<Str> l = new List<Str>(new Str[]{ "a", "bb" });
+    s32 t = 0;
+    foreach (Str s in move l) { t = t + s.len(); }   /* move 非数组 → 报错 */
+    return t;
+}

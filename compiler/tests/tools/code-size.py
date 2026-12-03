@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""代码体积/编译耗时报告（信息性；不进 `make test`）
+"""代码体积与编译耗时报告（信息性；不进 `make test`）
 
-对比同一示例的两种构建方式：
-  ① `--stdlib <全部标准库>`：省心，但会把这些源文件里的**所有**函数都发射进产物；
-  ② 只显式给真正用到的标准库文件：产物最小
-同时给「最小程序」基线，便于判断标准库带来的固定开销
+同一示例的两种构建：
+  `--stdlib <全部标准库>`：标准库源文件里的所有函数都进产物
+  只显式给用到的标准库文件：产物最小
+附「最小程序」基线，用于判断标准库的固定开销
 """
 import os
 import subprocess
@@ -14,7 +14,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BIN = os.path.join(ROOT, "build", "mortisec")
-STDLIB = os.path.join(ROOT, "..", "stdlib", "mortise", "lang")
+STDLIB = os.path.join(ROOT, "..", "stdlib", "mortise")
 EXAMPLES = os.path.join(ROOT, "..", "examples")
 
 CASES = [

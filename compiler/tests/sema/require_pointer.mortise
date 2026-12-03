@@ -1,0 +1,7 @@
+/* 要求必须是名义类型（类/接口/枚举/基础类型）；指针 / 引用 / 数组写法非法 */
+package t;
+interface A { s32 a(); }
+class P<T require A*> { self T v; }
+class R<T require A&> { self T v; }
+class Q<T require A[]> { self T v; }
+s32 main() { return 0; }

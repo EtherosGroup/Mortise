@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """SPDX 短标识检查（Apache-2.0）
 
-校验编译器源码（`src/*.c` / `src/*.h`）文件头第一行是
-`/* SPDX-License-Identifier: Apache-2.0 */`——许可证全文在仓库根 `LICENSE`，
-短标识让单个文件被复制/引用时也能自证许可
+编译器源码（`src/*.c` / `src/*.h`）文件头第一行为
+`/* SPDX-License-Identifier: Apache-2.0 */`
+许可证全文在仓库根 `LICENSE`；短标识使单文件被复制或引用时自带许可声明
 
-退出码：0 全部带标识；1 有缺失（打印文件清单与修复提示）
+退出码：0 全部带标识；1 有缺失（打印清单）
 用法：python3 tests/tools/check-spdx.py
 """
 

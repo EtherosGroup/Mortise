@@ -1,0 +1,8 @@
+/* 普通方法 f(s32) 与 override I::f g(s32) 占同一虚表槽
+ * （槽键 = 接口方法名 + 参数签名）→ 虚表槽冲突 */
+interface I { s32 f(s32 x); }
+class C implements I {
+    public s32 f(s32 x) { return x; }
+    public override I::f s32 g(s32 x) { return x + 1; }
+}
+s32 main() { C c = new C(); return c.f(1); }

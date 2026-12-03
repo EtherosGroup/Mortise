@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* lib.c — `.lib` 消费侧实现（规范 15.4 阶段 2）：
- *   1) 从 ELF 里取出 `.mortise` 段（阶段 1 的文本行格式）；
+/* lib.c — `.lib` 消费侧实现（规范 15.4 阶段 2）
+ *   1) 从 ELF 里取出 `.mortise` 段（阶段 1 的文本行格式）
  *   2) 逐行解析成**外部声明** AST 节点（函数 / 类 / 字段 / 方法 / 构造器 / 析构 / transform / from / 枚举常量）
  *
- * 这些节点的用途：
+ * 节点的用途：
  *   - sema：注册进全局符号表 → `import <pkg>.<ns>::m;` 与限定名 `<ns>::m` 无需库源码即可解析，
- *           签名（返回/形参类型）按元数据校验；
+ *           签名（返回/形参类型）按元数据校验
  *   - codegen：`find_mc_class`/`find_class` 找到它们 → `new 库里的类` 用元数据的分配大小与
  *           **导出虚表符号**初始化对象、方法按元数据槽位间接分派、构造函数按 `<sym>_ctor` 调用
  *
@@ -22,8 +22,8 @@
 #include <stdint.h>
 #include <limits.h>
 
-/* `impl` 行的暂存项：解析完整段后再解析成接口类指针（接口类可能写在类之后，
- * 也可能在**另一个库**里 —— 后者要等全部库加载完，见 mc_lib_link_parents） */
+/* `impl` 行的暂存项：解析完整段后再解析成接口类指针
+ * 接口类可能写在类之后，也可能在**另一个库**里（后者等全部库加载完，见 mc_lib_link_parents） */
 struct impl_pending { char *cls; char *iface; struct impl_pending *next; };
 
 /* ---------- 已加载的库 ---------- */
@@ -131,7 +131,7 @@ static uint64_t rd64(const unsigned char *p)
 }
 
 /* 取出名为 `.mortise` 的节内容（malloc + NUL 结尾），*outlen 为节字节数
- * 节内容是**多条 .asciz**（NUL 分隔），故必须用节长度而不是 strlen 去解析 */
+ * 节内容是**多条 .asciz**（NUL 分隔）：用节长度解析，不用 strlen */
 static char *read_mortise_section(const unsigned char *f, size_t n, size_t *outlen,
                                   char *errbuf, size_t errlen)
 {
@@ -143,10 +143,10 @@ static char *read_mortise_section(const unsigned char *f, size_t n, size_t *outl
         snprintf(errbuf, errlen, "unsupported ELF class/endianness (need ELF64 little-endian)");
         return NULL;
     }
-    /* 只有 ET_REL（.o）与 ET_DYN（--shared 库）才是库形态。**链接产物（ET_EXEC）会继承
-     * 库对象的 `.mortise` 段**——若按「有没有元数据段」判定，目录索引会把可执行文件当成
-     * 库候选（发现：ld 出来的 app.elf 能被 --deps-json 报成库；修）
-     * 显式 `--lib <可执行文件>` 也在这里得到明确诊断，而不是静默当库用 */
+    /* 只有 ET_REL（.o）与 ET_DYN（--shared 库）才是库形态
+     * **链接产物（ET_EXEC）会继承库对象的 `.mortise` 段** ⇒ 不能按「有没有元数据段」判定：
+     * 那样目录索引会把可执行文件当成库候选（实测：ld 出来的 app.elf 被 --deps-json 报成库）
+     * 显式 `--lib <可执行文件>` 同样在这里得到诊断 */
     unsigned e_type = (unsigned)rd16(f + 16);
     if (e_type != 1 && e_type != 3) {
         snprintf(errbuf, errlen,
@@ -158,8 +158,8 @@ static char *read_mortise_section(const unsigned char *f, size_t n, size_t *outl
     uint16_t shentsize = rd16(f + 58);
     uint16_t shnum = rd16(f + 60);
     uint16_t shstrndx = rd16(f + 62);
-    /* 边界检查一律用「减法」形式：`shoff + shentsize*shnum` 这类求和会**整数回绕**，
-     * 恶意/损坏的 `.o` 能让检查通过并读越界（本文件处理的是外部输入，必须当不可信数据） */
+    /* 边界检查用「减法」形式：`shoff + shentsize*shnum` 这类求和会**整数回绕**，
+     * 恶意/损坏的 `.o` 能让检查通过并读越界（外部输入，按不可信数据对待） */
     if (shoff == 0 || shnum == 0 || shentsize < 64 ||
         shoff > n || (uint64_t)shentsize * shnum > n - shoff) {
         snprintf(errbuf, errlen, "bad section header table");
@@ -178,8 +178,7 @@ static char *read_mortise_section(const unsigned char *f, size_t n, size_t *outl
         uint32_t nameoff = rd32(s + 0);
         uint64_t off = rd64(s + 24), sz = rd64(s + 32);
         if (off > n || sz > n - off) continue;
-        /* 节名偏移必须落在节名字符串表内，且表内必须有终止 NUL —— 否则 strcmp 读越界
-         * （损坏的 `.o` 曾让编译器直接 SIGSEGV 而不是报错。） */
+        /* 节名偏移必须落在节名字符串表内，且表内必须有终止 NUL（缺 NUL 时下面的 strcmp 读越界） */
         if ((uint64_t)nameoff >= shstr_sz) continue;
         const char *nm = (const char *)(shstr + nameoff);
         if (memchr(nm, '\0', (size_t)(shstr_sz - nameoff)) == NULL) continue;
@@ -293,7 +292,7 @@ static struct mc_class *find_ext_class_by_name(struct mc_lib *l, const char *nam
 }
 
 /* 元数据整数解析（槽号 / 槽数 / 字段偏移大小）：非数字、有残留字符、超范围 → -1
- * 元数据是不可信输入，上限用于挡住天文数字导致的码生循环 */
+ * 元数据是不可信输入，上限挡住天文数字导致的码生循环 */
 static int parse_num(const char *s, int allow_neg, int max, int *out)
 {
     if (!s || !*s) return -1;
@@ -311,7 +310,7 @@ static int parse_num(const char *s, int allow_neg, int max, int *out)
 
 /* 外部声明里的**类型**：把同库中的类按源码名解析并盖章（`mc_type.resolved`）
  * 导入方的 `class_type_name`（码生）/`type_compatible`（sema）因此按**类身份**走，
- * 不会因为两个 namespace 里有同名类而取错（H1/H2/H5 的共同根因之一） */
+ * 两个 namespace 里的同名类不会混淆 */
 static void stamp_ext_type(struct mc_lib *l, struct mc_type *t)
 {
     if (!t) return;
@@ -336,15 +335,53 @@ static void stamp_ext_member(struct mc_lib *l, const struct mc_node *m)
     }
 }
 
+/* 签名键长度上限（设计 §1.1/§5）：元数据行本身的上限是 1024 字节，签名键再单独收紧 ——
+ * 它会被拼进发射符号与虚表槽键（下游按数百字节的缓冲拼接），过长一律拒绝加载 */
+#define EXT_SIG_MAX 512
+
+/* 校验签名键文本：`$0`（无参）或 `$` + 逐形参类型键，只含符号安全字符（字母/数字/_/$）
+ * 返回 0 = 合法，1 = 畸形，2 = 超长
+ * 元数据是不可信输入：畸形键会让外部成员的符号/槽键与源码侧算出的键对不上
+ * （链接期缺符号，或虚分派进错实现），加载期拒绝 */
+static int ext_sig_check(const char *sig)
+{
+    if (!sig || sig[0] != '$') return 1;
+    size_t n = strlen(sig);
+    if (n < 2) return 1;                     /* 只有 '$'：没有类型键 */
+    if (n > EXT_SIG_MAX) return 2;
+    for (size_t i = 1; i < n; i++) {
+        unsigned char c = (unsigned char)sig[i];
+        int safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '_' || c == '$';
+        if (!safe) return 1;
+    }
+    /* '$0' 是「无参」的专用写法，不与其它类型键混用（`$0$s32` 说明发射侧不自洽）
+     * 其余类型键非空（`$` / `$$` 没有类型键） */
+    const char *p = sig + 1;
+    int nseg = 0;
+    for (;;) {
+        const char *q = strchr(p, '$');
+        size_t sl = q ? (size_t)(q - p) : strlen(p);
+        if (sl == 0) return 1;
+        if (sl == 1 && p[0] == '0') {
+            if (nseg != 0 || q) return 1;
+            break;
+        }
+        nseg++;
+        if (!q) break;
+        p = q + 1;
+    }
+    return 0;
+}
+
 /* 解析一段 `.mortise` 文本（NUL 分隔的行）
- * **边解析边挂到 `l->decls`**（而不是解析完再赋值）：`fld`/`mth`/`vtb`/`enumc` 行只带类符号名，
- * 需要回查**已经解析过的**类；若等函数返回后再赋值，解析期间 `l->decls` 恒为 NULL →
- * 合法元数据也会被误判成 "orphan 'fld' line"
+ * **边解析边挂到 `l->decls`**：`fld`/`mth`/`vtb`/`enumc` 行只带类符号名，
+ * 需要回查**已经解析过的**类；解析完再赋值时 `l->decls` 在解析期间恒为 NULL，
+ * 合法元数据会被误判成 "orphan 'fld' line"
  * 成功返回 0；元数据破损时返回 -1 并把原因写入 errbuf（`l->decls` 的中间产物由调用方丢弃） */
 static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                           char *errbuf, size_t errlen)
 {
-    int ctor_seen = 0;
     struct mc_class *cur_cls = NULL;
     struct mc_node *last_sub = NULL;      /* 最近一个会带 `param` 行的成员（函数/方法/构造/from） */
     int seen_header = 0;
@@ -371,14 +408,15 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         if (strcmp(cmd, "MORTISE") == 0) {
             char *abi = next_tok(&q), *arch = next_tok(&q), *endian = next_tok(&q);
             seen_header = 1;
-            if (!abi || strcmp(abi, "1") != 0) {
-                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 1)",
+            if (!abi || strcmp(abi, "2") != 0) {
+                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 2)",
                          abi ? abi : "?");
                 return -1;
             }
-            /* 规范 15.4.3：头记录 ABI 版本 / 目标架构 / 端序。三项都必须写全且与本编译器一致 ——
-             * 缺字段或目标不符都要拒绝；会把别的目标的库当本目标用（端序此前完全没查：
-             * 实测 `MORTISE 1 x86_64 big` 被接受）。多余字段同样拒绝：头格式变了就升 ABI 版本 */
+            /* 规范 15.4.3：头记录 ABI 版本 / 目标架构 / 端序。三项都要写全且与本编译器一致 ——
+             * 缺字段或目标不符一律拒绝（会把别的目标的库当本目标用）
+             * 多余字段同样拒绝：头格式变了就升 ABI 版本
+             * 只接受 ABI 2：方法/构造器的发射符号与虚表槽键都带签名，ABI 1 库无法链接 */
             if (!arch || !endian) {
                 snprintf(errbuf, errlen, "malformed MORTISE header (need 'MORTISE <abi> <arch> <endian>')");
                 return -1;
@@ -407,7 +445,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 if (strcmp(o, "bounds-check") == 0) l->bounds_check = 1;
         } else if (strcmp(cmd, "path") == 0) {
             /* 立刻登记：`path` 行在所有 fn/cls 行之前，节点的 `src_file` 要用它做可见性诊断的
-             * 「声明方文件」（用库规范路径而不是命令行给的 .o 路径 → 诊断可读且与调用形式无关） */
+             * 「声明方文件」—— 用库规范路径，不用命令行给的 .o 路径（诊断与调用形式无关） */
             char *v = next_tok(&q);
             l->path = (v && strcmp(v, "-") != 0) ? strdup(v) : NULL;
         } else if (strcmp(cmd, "unit") == 0 || strcmp(cmd, "dep") == 0) {
@@ -495,7 +533,6 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 ad->params = (struct mc_node *)f;
             }
         } else if (strcmp(cmd, "cls") == 0) {
-            ctor_seen = 0;
             char *sym = next_tok(&q), *kind = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
             char *ns = next_tok(&q), *name = next_tok(&q), *alloc = next_tok(&q), *fsize = next_tok(&q);
             char *copy = next_tok(&q), *dtor = next_tok(&q), *parent = next_tok(&q);
@@ -573,7 +610,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
             if (!c || !fname) { snprintf(errbuf, errlen, "orphan 'fld' line"); return -1; }
-            last_sub = NULL;   /* 字段不带 param 行：防止后续 stray param 改到前一个方法的签名 */
+            last_sub = NULL;   /* 字段不带 param 行：stray param 不得改到前一个方法的签名 */
             struct mc_member *f = mk_member(MCN_FIELD);
             f->name = strdup(fname);
             f->type = parse_type(ty);
@@ -593,22 +630,49 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             char *csym = next_tok(&q), *kind = next_tok(&q), *mname = next_tok(&q);
             char *slot = next_tok(&q), *msym = next_tok(&q), *ret = next_tok(&q);
             char *npar = next_tok(&q), *vis = next_tok(&q);   /* npar 已由 param 行体现 */
+            char *sig = next_tok(&q);   /* 第 9 字段：签名键（元数据 ABI 2） */
             (void)npar;
             struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
                                   strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
             if (!c || !kind || !mname) { snprintf(errbuf, errlen, "orphan 'mth' line"); return -1; }
             struct mc_member *m = NULL;
-            if (strcmp(kind, "ctor") == 0) {
-                /* 规范没有重载：一个类的元数据里出现多个构造器说明对象文件本身不自洽（都发射 <类>_ctor） */
-                if (ctor_seen) { snprintf(errbuf, errlen, "library declares more than one constructor for class '%s'",
-                                          c->name ? c->name : "?"); return -1; }
-                ctor_seen = 1;
-                m = mk_member(MCN_CONSTRUCTOR);
-            }
+            if (strcmp(kind, "ctor") == 0) m = mk_member(MCN_CONSTRUCTOR);
             else if (strcmp(kind, "dtor") == 0) m = mk_member(MCN_DESTRUCTOR);
             else if (strcmp(kind, "transform") == 0) m = mk_member(MCN_TRANSFORM);
             else if (strcmp(kind, "from") == 0) m = mk_member(MCN_FROM);
-            else m = mk_member(MCN_METHOD);   /* method / abstract */
+            else m = mk_member(MCN_METHOD);   /* method / abstract（未知种类按方法处理） */
+            /* 方法/构造器的发射符号与虚表槽键都按签名拼 → method/abstract/ctor
+             * 必带签名键；dtor/transform/from 没有重载概念，写 '-'（缺省同样接受）
+             * 一个类可以有多条 ctor 行（构造器重载），但签名必须互不相同 */
+            if (m->base.kind == MCN_METHOD || m->base.kind == MCN_CONSTRUCTOR) {
+                if (!sig || strcmp(sig, "-") == 0) {
+                    snprintf(errbuf, errlen,
+                             "library method '%s::%s' has no signature key (metadata ABI 2 requires it)",
+                             c->name ? c->name : "?", mname);
+                    return -1;
+                }
+                int sc = ext_sig_check(sig);
+                if (sc == 2) {
+                    snprintf(errbuf, errlen,
+                             "signature key too long (%zu > %d bytes) in 'mth' line: %s::%s",
+                             strlen(sig), EXT_SIG_MAX, c->name ? c->name : "?", mname);
+                    return -1;
+                }
+                if (sc != 0) {
+                    snprintf(errbuf, errlen,
+                             "malformed signature key '%.80s' in 'mth' line: %s::%s "
+                             "(expected '$' then symbol-safe type keys)",
+                             sig, c->name ? c->name : "?", mname);
+                    return -1;
+                }
+                m->sig_text = strdup(sig);
+            } else if (sig && strcmp(sig, "-") != 0) {
+                snprintf(errbuf, errlen,
+                         "unexpected signature key '%.80s' in 'mth' line: %s::%s "
+                         "(only method/abstract/ctor carry one)",
+                         sig, c->name ? c->name : "?", mname);
+                return -1;
+            }
             m->name = strdup(mname);
             m->type = parse_type(ret);
             if (parse_num(slot, 1, 4096, &m->ext_slot) != 0) {
@@ -619,6 +683,26 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             m->is_abstract = (strcmp(kind, "abstract") == 0);
             m->access = parse_access(vis);   /* 成员级访问修饰符（规范 6.2）；缺省 = 同 package */
             m->base.src_file = l->path ? l->path : l->file;
+            /* 同类同 name+sig 的重复主行 → 元数据与源码侧「同签名即重复声明」的规则冲突 */
+            if (m->sig_text) {
+                for (const struct mc_node *x = c->members; x; x = x->next) {
+                    if (x->kind != m->base.kind) continue;
+                    const struct mc_member *om = (const struct mc_member *)x;
+                    if (!om->sig_text || strcmp(om->sig_text, m->sig_text) != 0) continue;
+                    if (m->base.kind == MCN_METHOD &&
+                        (!om->name || strcmp(om->name, m->name) != 0)) continue;
+                    if (m->base.kind == MCN_CONSTRUCTOR) {
+                        snprintf(errbuf, errlen,
+                                 "duplicate constructor signature '%s' in library class '%s'",
+                                 m->sig_text, c->name ? c->name : "?");
+                    } else {
+                        snprintf(errbuf, errlen,
+                                 "duplicate method signature '%s%s' in library class '%s'",
+                                 m->name, m->sig_text, c->name ? c->name : "?");
+                    }
+                    return -1;
+                }
+            }
             if (m->base.kind == MCN_FROM) {
                 /* from 的源码变量名：元数据不记，语义上无关（成员查询只用类型/参数） */
                 m->from_var = NULL;
@@ -627,7 +711,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 while (*pp) pp = &(*pp)->next;
                 *pp = (struct mc_node *)m;
             } else {
-                /* 析构占位已存在时避免重复（class_has_dtor 只关心存在性） */
+                /* 析构占位已存在时不重复追加（class_has_dtor 只关心存在性） */
                 if (m->base.kind == MCN_DESTRUCTOR && c->ext_has_dtor) {
                     /* 更新已有析构占位的符号名即可 */
                     for (struct mc_node *x = c->members; x; x = x->next)
@@ -686,8 +770,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             while (*pp) pp = &(*pp)->next;
             *pp = (struct mc_node *)pa;
         } else {
-            /* 未知行类型：忽略而非报错 —— 元数据是**向后兼容**的文本格式，
-             * 新版本编译器可能写入本版本不认识的表（注解表/泛型实例表等） */
+            /* 未知行类型忽略：元数据是**向后兼容**的文本格式，
+             * 新版本编译器会写入本版本不认识的表（注解表/泛型实例表等） */
         }
     }
     if (!seen_header) { snprintf(errbuf, errlen, "missing MORTISE header line"); return -1; }
@@ -695,8 +779,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
     /* 第二遍之前：**外部 `from` 成员的源类型回填**
      * 元数据 `mth … from` 的 `type` 字段写的是**目标类身份**（格式如此），源类型只在
      * 随后的 `param` 行；而 sema/codegen 的转换匹配（user_conv_exists / find_from_src）
-     * 都按成员 `type` 找源类型 ⇒ 不回填则**跨库 from 转换不可用**（此前实测：编译能过、
-     * 运行崩溃）。本单元源码里的 `from <源> v` 的 `type` 本来就是源类型，无需处理 */
+     * 都按成员 `type` 找源类型 ⇒ 不回填则**跨库 from 转换不可用**（实测：编译能过、运行崩溃）
+     * 本单元源码里的 `from <源> v` 的 `type` 本来就是源类型，无需处理 */
     for (struct mc_node *dn = l->decls; dn; dn = dn->next) {
         if (dn->kind != MCN_CLASS) continue;
         for (struct mc_node *m = ((struct mc_class *)dn)->members; m; m = m->next) {
@@ -708,9 +792,9 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         }
     }
 
-    /* 第二遍（本库内部解析）：
+    /* 第二遍（本库内部解析）
      *  - `impl <类符号> <接口符号>` → 给该类挂一条 implements 项并**指向接口类指针**：
-     *    导入方的 `type_is_subclass` 就是按类指针比较的（跨库 is-a 判定，如 `Value& v = c;`）；
+     *    导入方的 `type_is_subclass` 按类指针比较（跨库 is-a 判定，如 `Value& v = c;`）
      *  - `cls ... <parent>`（源码名）→ 解析到同库的类（外部类的父链，供 is-a 与布局用）
      * 跨**另一个库**的接口/父类本阶段看不到，留到 mc_lib_link_parents（全部库加载后按依赖闭包补） */
     for (struct impl_pending *pw = pendings, *pw_next = NULL; pw; pw = pw_next) {
@@ -747,10 +831,11 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
 }
 
 /* ---------- 跨库父类 / 接口解析（全部库加载完后调用） ---------- */
-/* 一个库的类可以继承**另一个库**（作为 `--lib` 依赖加载）的类、实现它的接口：
+/* 一个库的类可以继承**另一个库**（作为 `--lib` 依赖加载）的类、实现它的接口
  * 单库解析阶段只看得到自己的 decls，这里按**依赖闭包**补齐 `parent_resolved` 与
- * implements 的 `iface_resolved`。父类按源码名（元数据 `parent` 记源码名），
- * 接口按**符号名**（元数据 `impl` 记的是接口符号）；闭包内同名多义保持未解析 */
+ * implements 的 `iface_resolved`
+ * 父类按源码名（元数据 `parent` 记源码名），接口按**符号名**（元数据 `impl` 记的是接口符号）
+ * 闭包内同名多义保持未解析 */
 static struct mc_lib *lib_by_path(const char *path)
 {
     if (!path) return NULL;
@@ -759,9 +844,9 @@ static struct mc_lib *lib_by_path(const char *path)
     return NULL;
 }
 
-/* 在 owner 的依赖闭包里找类：按**依赖距离**由近到远逐层找，某个距离上唯一命中才算；
- * 同一层多个同名 → 置 *ambiguous（跨库真正歧义）。先找直接依赖可避免把「自己的直接父类」
- * 让位给传递依赖里的同名类（复核 F3） */
+/* 在 owner 的依赖闭包里找类：按**依赖距离**由近到远逐层找，某个距离上唯一命中才算
+ * 同一层多个同名 → 置 *ambiguous（跨库真正歧义）
+ * 直接依赖先找：「自己的直接父类」不会让位给传递依赖里的同名类 */
 static struct mc_class *find_class_in_closure(struct mc_lib *owner, const char *name, int by_sym,
                                               int *ambiguous)
 {
@@ -803,8 +888,9 @@ static struct mc_class *find_class_in_closure(struct mc_lib *owner, const char *
     return NULL;
 }
 
-/* 把一个签名 / 字段里的类型名解析到**声明库的依赖闭包**里（按依赖距离由近到远；
- * 同距离同名多义保持未解析）。名字可能是源码名，也可能是「依赖库实例的限定符号名」 */
+/* 把一个签名 / 字段里的类型名解析到**声明库的依赖闭包**里（按依赖距离由近到远，
+ * 同距离同名多义保持未解析）
+ * 名字可能是源码名，也可能是「依赖库实例的限定符号名」 */
 static void link_ext_type(struct mc_lib *owner, struct mc_type *t)
 {
     if (!t) return;
@@ -815,7 +901,7 @@ static void link_ext_type(struct mc_lib *owner, struct mc_type *t)
             if (!c) c = find_class_in_closure(owner, t->name, 1, &amb);
             if (c) t->resolved = c;
             /* 解析不到/歧义 → 保持 NULL：sema 侧把「外部声明的未解析名」当显式错误
-             * （不能走 error type 短路，复核 F2），于是坏元数据变成编译错误 */
+             * （不走 error type 短路），坏元数据因此变成编译错误 */
         }
     } else {
         link_ext_type(owner, t->elem);
@@ -873,7 +959,7 @@ static int ext_member_unresolved(const struct mc_node *m, int allow_params, cons
 }
 
 /* 坏元数据检查：函数 / 注解参数 / **已具体化的实例类**（类名带 `$`）的类型必须能解析
- * 解析不到时返回 -1 并写 errbuf（调用方据此拒绝加载），避免类型检查被 error type 短路 */
+ * 解析不到时返回 -1 并写 errbuf（调用方据此拒绝加载），类型检查不会落到 error type 短路 */
 static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
 {
     for (struct mc_node *n = l->decls; n; n = n->next) {
@@ -888,8 +974,8 @@ static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
             const struct mc_class *c = (const struct mc_class *)n;
             int allow_params = 1;
             if (c->name && strchr(c->name, '$')) allow_params = 0;   /* 实例类：类型必须已具体化 */
-            /* 布局自洽：alloc = 16（虚表 + drop）+ fsize（字段区）+ 8（字段掩码，copy 类没有）；
-             * 字段必须落在字段区内。不自洽的布局会让码生写出分配之外（实测 alloc 0/8 破坏堆） */
+            /* 布局自洽：alloc = 16（虚表 + drop）+ fsize（字段区）+ 8（字段掩码，copy 类没有）
+             * 字段落在字段区内。不自洽的布局会让码生写出分配之外（实测 alloc 0/8 破坏堆） */
             int want_alloc = 16 + c->ext_fields_size + (c->is_copy ? 0 : 8);
             if (c->ext_fields_size < 16 || c->ext_fields_size % 8 != 0 ||
                 c->ext_alloc_size != want_alloc) {
@@ -914,7 +1000,7 @@ static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
                     }
                 } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
                     const struct mc_member *mm = (const struct mc_member *)m;
-                    /* 非抽象虚方法：槽号必须落在该类的 vtb 槽数内（抽象方法允许登记在
+                    /* 非抽象虚方法：槽号落在该类的 vtb 槽数内（抽象方法可登记在
                      * 抽象类/接口上而没有 vtb 行） */
                     if (mm->ext_slot >= 0 && !mm->is_abstract &&
                         mm->ext_slot >= c->ext_nslot) {
@@ -994,7 +1080,7 @@ int mc_lib_link_parents(char *errbuf, size_t errlen)
 
 /* ---------- 对外入口 ---------- */
 /* 只读一个库文件的**规范路径**（元数据 `path` 行），**不注册**该库
- * 用途：按规范路径给目录建索引（规范 15.4.2「编译器按此索引，而非靠裸文件名猜测」），
+ * 用途：按规范路径给目录建索引（规范 15.4.2「编译器按此索引」，不看裸文件名），
  * 于是 `--lib demo.lib.libmath` 能命中目录里任意文件名的库对象
  * 返回 1 命中（out 写入路径）、0 该文件不是库或没有 path 行、-1 读文件失败 */
 /* 读 `.mortise` 元数据里的某一单行字段（`path `/`unit `）：只读文件、不注册库
@@ -1004,8 +1090,8 @@ static int read_meta_field(const char *file, const char *prefix, char *out, size
 {
     if (errlen) errbuf[0] = '\0';
     /* 只认**普通文件**：`fopen` 一个目录在 Linux 上会成功，而 `fseek(SEEK_END)`/`ftell` 会给出
-     * LONG_MAX，于是 malloc(0x7fff…) —— ASan 直接以 allocation-size-too-big 中止
-     * 目录索引会遍历目录项，因此这里必须挡住（大小另有上限，防止畸形文件撑爆内存） */
+     * LONG_MAX，于是 malloc(0x7fff…)，ASan 以 allocation-size-too-big 中止
+     * 目录索引会遍历目录项，这里先挡住目录（大小另有 64 MiB 上限） */
     struct stat st;
     if (stat(file, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
     if ((unsigned long long)st.st_size > (64ull << 20)) return 0;
@@ -1090,7 +1176,7 @@ int mc_lib_load(const char *path, char *errbuf, size_t errlen)
 
     struct mc_lib *l = (struct mc_lib *)calloc(1, sizeof *l);
     l->file = strdup(key);
-    /* 解析期间边解析边把声明挂到 l->decls（`fld`/`mth`/`vtb`/`enumc` 要回查已解析的类）；
+    /* 解析期间边解析边把声明挂到 l->decls（`fld`/`mth`/`vtb`/`enumc` 要回查已解析的类）
      * 失败时整条链作废、不登记该库（空库是合法的：decls == NULL） */
     int prc = parse_metadata(l, meta, metalen, errbuf, errlen);
     free(meta);

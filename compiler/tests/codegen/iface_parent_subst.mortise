@@ -1,0 +1,14 @@
+/* §10.5：父接口继承链上的方法形参必须用替换后的类型参与候选构建与实参校验
+ * Child<s32> 的父接口 Base<E>::f(E) 实际形参是 s32；ch.f(5) 必须精确选中 Base::f(s32)=1 */
+interface Base<E> { s32 f(E x); }
+interface Child<T> extends Base<T> { s32 f(s64 x); }
+class C implements Child<s32> {
+    s32 f(s32 x) { return 1; }
+    s32 f(s64 x) { return 2; }
+}
+s32 main() {
+    C c = new C();
+    { Child<s32>& ch = c; if (ch.f(5) != 1) return 1; }
+    { Base<s32>& b = c; if (b.f(5) != 1) return 2; }
+    return 0;
+}

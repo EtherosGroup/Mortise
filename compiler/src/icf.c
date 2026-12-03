@@ -13,7 +13,7 @@
  *     **别名标签**（同址多标签；GNU as 与内置汇编器都支持，不引入 `.set`）
  *
  * 保守性（宁可少合并）：结尾不是 `ret`/`hlt`/`jmp` 的块（会落入下一块）以及它的**下一块**不合并
- * （落空链位置会改变）；被其它块跨块引用 `.l` 局部标签的块不合并（删除后标签消失）
+ * （落空链位置会改变）；被其它块跨块引用 `.L` 局部标签的块不合并（删除后标签消失）
  * 库单元（`.lib`）与 `-g` 不走本 pass（见 codegen.c / main.c）
  */
 
@@ -514,7 +514,7 @@ static char *emit_text(struct icf *c)
         }
     }
     for (int i = 0; i < c->nblk; i++) if (c->blk[i].alias_of >= 0) rep_at[c->blk[i].label] = -1;
-    /* 逐行输出；代表块标签后追加别名标签 */
+    /* 逐行输出，代表块标签后追加别名标签 */
     for (int i = 0; i < c->nlines; i++) {
         if (skip[i]) continue;
         sb_put(&out, c->lp[i], (size_t)c->ln[i]);

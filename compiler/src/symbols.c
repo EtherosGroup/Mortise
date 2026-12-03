@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* symbols.c — `--symbols-json`：AST → 声明级符号 JSON（LSP documentSymbol / definition / rename 输入）
  *
- * 设计取舍：
- * - 只解析语法树，不跑 sema：LSP 需要的是「位置 + 结构」，语义诊断由 `--check` 另行提供；
+ * 约束：
+ * - 只解析语法树，不跑 sema：输出「位置 + 结构」，语义诊断由 `--check` 另行提供
  * - 行列统一输出 **0-based**（line 已是 0-based，col 沿用编译器 loc.col 的 0-based 约定），
- *   LSP 端不再换算行号；
- * - 成员（字段/方法/…）的 `file` 取所属类的 `src_file`（parser 只给顶层节点盖 src_file 章）；
- * - `detail` 是给人看的一行签名（类型还原），不保证与诊断文本逐字一致
+ *   LSP 端不换算行号
+ * - 成员（字段/方法/…）的 `file` 取所属类的 `src_file`（parser 只给顶层节点盖 src_file 章）
+ * - `detail` 是给人看的一行签名（类型还原），不与诊断文本逐字一致
  */
 
 #include "symbols.h"

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""诊断质量扫描：实跑编译器收集诊断，检查「能不能定位」与「说不说怎么改」
+"""诊断质量扫描：实跑编译器收集诊断，检查定位信息与可操作线索
 
 硬性检查（失败即退出码 1）：
-  - 每条 `sema error` / `parse error` / `lex error` 都必须带 `line <n≥1> col <m≥0>`；
-    位置缺失或 `line 0` 都会让人无法定位
+  `sema error` / `parse error` / `lex error` 均带 `line <n≥1> col <m≥0>`
+  位置缺失或 `line 0` 即失败
 软性清单（只报告，不失败）：
-  - 消息里没有任何可操作线索（use / add / remove / instead / declare / 需要 / 请 / 规范 …）
-  - 消息里出现内部术语（node / NULL / internal / unexpected …）—— 用户读不懂
+  无可操作线索（use / add / remove / instead / declare / 需要 / 请 / 规范 …）
+  含内部术语（node / NULL / internal / unexpected …）
 
 用法：
     cd compiler && make
@@ -23,23 +23,22 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))          # compiler/
-# 尊重 Makefile 传入的 `BIN=`（默认仍是普通构建）：否则本目标的执行不计入覆盖率
-# （查明，与 check-determinism.py 同源）
+# 尊重 Makefile 传入的 `BIN=`（默认普通构建）；硬编码会让覆盖率工具漏计
 _BIN_ENV = os.environ.get("BIN")
 BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
        else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
 
 LOC = re.compile(r"^line ([0-9]+) col ([0-9]+):")
 ERR = re.compile(r"^(sema|parse|lex) error\b")
-# 「可操作」的判据要覆盖提示助手的实际用词：可见性/作用域/导入/歧义/文件局部
-# （例如 name_hint 会给 "(a class with this name exists but is not visible here? import its namespace)"）
+# 可操作线索的判据：覆盖提示助手的实际用词（可见性 / 作用域 / 导入 / 歧义 / 文件局部）
+# 例：name_hint 的 "(a class with this name exists but is not visible here? import its namespace)"
 HINT = re.compile(r"use\b|add\b|remove\b|instead|declare|must\b|requires?\b|expected\b|"
                   r"not visible|file-local|import|namespace|ambiguous|not declared|"
                   r"需要|请|规范|改|建议|提示")
 JARGON = re.compile(r"\bnode\b|\bNULL\b|\binternal\b|\bunexpected\b|assert", re.I)
-# 级联起点：import / 未知类型 / 未定义名字 一旦出现，后续诊断多半是同一个根因的余波
-# 单独编译多文件用例里的某一个文件时尤其明显（比如只编 string_main.mortise 会把
-# 库命名空间解析失败之后的诊断全变成 'String' is not a class）
+# 级联起点：import / 未知类型 / 未定义名字出现后，后续诊断多为同一根因的余波
+# 单独编译多文件用例的某个文件时最明显（只编 string_main.mortise：库命名空间解析失败后
+# 诊断全变成 'String' is not a class）
 CASCADE = re.compile(r"cannot resolve import|unknown type|undefined identifier|"
                      r"is not visible in this file|unknown namespace")
 MAX_SOFT = 15
@@ -54,13 +53,13 @@ def run(args):
 
 
 def collect_inputs():
-    """(命令行参数列表, 说明) 列表：单文件 + multi 的 .files 清单"""
+    """(命令行参数列表, 说明) 列表：单文件 + multi 的 `.files` 清单"""
     groups = []
     grouped = set()
     for f in sorted(glob.glob(os.path.join(ROOT, "tests", "**", "*.files"), recursive=True)):
         with open(f, encoding="utf-8") as fh:
-            # 每行可以是**空格分隔的多个文件名**（Makefile 用 cat + 词拆分读取），
-            # 按行拆会把整行当成一个含空格的文件名 → 那些多文件用例会被静默跳过
+            # 每行是空格分隔的多个文件名（Makefile 用 cat + 词拆分读取）
+            # 按行拆会把整行当成一个含空格的文件名，该多文件用例静默跳过
             files = []
             for ln in fh:
                 if ln.strip().startswith("#"):
@@ -75,8 +74,8 @@ def collect_inputs():
     for f in sorted(glob.glob(os.path.join(ROOT, "tests", "**", "*.mortise"), recursive=True)):
         if "/fuzz/" in f or "/tools/" in f:
             continue
-        # 出现在 .files 清单里的文件不单独编译：脱离上下文会制造大量级联噪音
-        # （例如只编 string_main.mortise 时库命名空间解析失败，后面全变成 'String' is not a class）
+        # `.files` 清单内的文件不单独编译：脱离上下文产生大量级联噪音
+        # （只编 string_main.mortise：库命名空间解析失败后全变成 'String' is not a class）
         if os.path.normpath(f) in grouped:
             continue
         out.append(([os.path.relpath(f, ROOT)], os.path.relpath(f, ROOT)))

@@ -1,0 +1,17 @@
+/* 定参 vs 变参：f(s32) 与 f(s32...)。单个 s32 选定参；
+ * 多实参 / s32[] 转发走变参 */
+class C {
+    s32 f(s32 x) { return 1; }
+    s32 f(s32... xs) { return 2; }
+}
+s32 main() {
+    C c = new C();
+    if (c.f(5) != 1) return 41;          /* 定参优先 */
+    if (c.f(5, 6) != 2) return 42;       /* 变参 */
+    if (c.f() != 2) return 43;           /* 零元变参 */
+    s32[] arr = new s32[2];
+    arr[0] = 1;
+    arr[1] = 2;
+    if (c.f(arr) != 2) return 44;        /* 数组转发到变参 */
+    return c.f(5) + c.f(5, 6) + c.f() + c.f(arr);   /* 1 + 2 + 2 + 2 = 7 */
+}

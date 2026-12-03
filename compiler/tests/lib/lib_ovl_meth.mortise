@@ -1,0 +1,13 @@
+/* 库：方法重载 + 构造器重载。导出符号带签名（`Acc_ctor$0` / `Acc_add$s32$s32` ...），
+ * 消费方按元数据 `mth` 第 9 字段的签名键做重载解析 */
+package demo.ovl;
+library namespace ovlmeth;
+
+public class Acc {
+    public s32 v;
+    public Acc() { this.v = 0; }
+    public Acc(s32 a) { this.v = a; }
+    public Acc(s32 a, s32 b) { this.v = a * 10 + b; }
+    public s32 add(s32 x) { return this.v + x; }
+    public s32 add(s32 x, s32 y) { return this.v + x * 10 + y; }
+}

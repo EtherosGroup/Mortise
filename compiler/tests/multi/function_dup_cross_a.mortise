@@ -1,0 +1,5 @@
+/* 跨文件同 namespace 同参数签名 → 仍是重复声明（同一重载集合） */
+package p;
+namespace n;
+
+s32 dup(s32 x) { return x; }

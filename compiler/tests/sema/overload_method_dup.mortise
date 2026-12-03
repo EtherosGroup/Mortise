@@ -1,0 +1,13 @@
+/* ：方法重载允许同名不同参数；**参数类型列表相同**即重复声明
+ * 返回类型不参与签名：只改返回类型同样算重复 */
+class A {
+    public s32 f(s32 x) { return x; }
+    public s32 f(s32 y) { return y + 1; }
+}
+
+class B {
+    public s32 g(s32 x) { return x; }
+    public s64 g(s32 y) { return (s64)y + 2; }
+}
+
+s32 main() { A a = new A(); B b = new B(); return a.f(1) + (s32)b.g(1); }

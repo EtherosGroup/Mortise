@@ -1,2 +1,2 @@
-sema error: line 4 col 0: class 'C' does not implement interface method 'A::fa' (add 'override A::fa ...' or a same-named method, or declare the class 'abstract')
+sema error: line 4 col 0: class 'C' does not implement interface method 'A::fa()' (add 'override A::fa ...' or a same-signature method, or declare the class 'abstract')
 semantic check failed: 1 error(s)

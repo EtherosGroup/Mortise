@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""变异 fuzz：对语料做确定性随机变异，找出会让编译器**崩溃**（信号/Sanitizer）
-或长时间不返回的输入
+"""变异 fuzz：对语料做确定性随机变异，找出编译器崩溃（信号 / Sanitizer）或超时的输入
 
 用法：
   python3 tests/tools/fuzz-mutate.py [--iters N] [--seed S] [--bin PATH]
                                      [--mode emit|elf|check] [--corpus DIR ...]
                                      [--timeout SEC]
 
-- 变异策略：字节级（删除/插入/替换/截断/重复行 —— 主要打词法/语法/错误恢复路径）
-  与 token 级（删/重/换/移 token，把关键字换成别的关键字等 —— 能穿过语法层、
-  打到语义/码生路径）；--strategy bytes|tokens|both（默认 both）
-- 只把「非正常退出」视为问题：正常退出码（0 或 1）都算通过；信号（如 139）
-  与超时算失败，失败输入保存到 build/fuzz-fail-<n>.mortise 供复现
-- 默认预算故意小（tests/tools 的冒烟），大规模跑法见 README
+变异策略：字节级（删除 / 插入 / 替换 / 截断 / 重复行，覆盖词法、语法与错误恢复路径）
+　与 token 级（删 / 重 / 换 / 移 token，穿过语法层到达语义与码生路径）
+　`--strategy bytes|tokens|both`（默认 both）
+判定：退出码 0 / 1 为正常；信号（如 139）与超时计为失败
+失败输入存 `build/fuzz-fail-<n>.mortise`，fuzz-reduce.py 以其为输入做最小化
+默认预算为 tests/tools 的冒烟规模；大规模跑法见 README
 """
 import argparse, os, random, signal, subprocess, sys, time
 
-# 变异字符集：常用标点/括号/运算符/空白（下标 92 是反斜杠）
+# 变异字符集：常用标点 / 括号 / 运算符 / 空白（下标 92 为反斜杠）
 MUT_CHARS = b"{}()[];:,.<>+*/=!&|^~%#@ \n" + bytes([92])
 
 
@@ -32,7 +31,7 @@ KEYWORDS = [b"class", b"interface", b"enum", b"abstract", b"final", b"copy", b"p
 
 
 def mutate_tokens(data: bytes, rnd: random.Random) -> bytes:
-    """token 级变异：保留整体结构，只做 token 层面的删/重/换/移"""
+    """token 级变异：保留整体结构，只做 token 层的删 / 重 / 换 / 移"""
     toks = TOKEN_RE.findall(data)
     if not toks:
         return mutate(data, rnd)
@@ -40,16 +39,16 @@ def mutate_tokens(data: bytes, rnd: random.Random) -> bytes:
     if not sig:
         return mutate(data, rnd)
     op = rnd.randrange(5)
-    if op == 0:                                  # 删一个 token
+    if op == 0:                                  # 删 token
         del toks[rnd.choice(sig)]
-    elif op == 1:                                # 复制一个 token
+    elif op == 1:                                # 复制 token
         i = rnd.choice(sig); toks.insert(i, toks[i])
     elif op == 2:                                # 换关键字
         i = rnd.choice(sig); toks[i] = rnd.choice(KEYWORDS)
     elif op == 3 and len(sig) > 1:               # 交换相邻 token
         i = rnd.choice(sig); j = min(i + 1, len(toks) - 1)
         toks[i], toks[j] = toks[j], toks[i]
-    else:                                        # 换成随机标点/标识符
+    else:                                        # 换成随机标点或标识符
         i = rnd.choice(sig)
         toks[i] = rnd.choice([b"(", b")", b"{", b"}", b";", b",", b".", b":", b"=",
                               b"<", b">", b"&", b"*", b"x", b"s32"])
@@ -59,7 +58,7 @@ def mutate_tokens(data: bytes, rnd: random.Random) -> bytes:
 def mutate(data: bytes, rnd: random.Random) -> bytes:
     b = bytearray(data)
     op = rnd.randrange(6)
-    if op == 0 and b:                      # 删除一段
+    if op == 0 and b:                      # 删除字节段
         i = rnd.randrange(len(b)); n = rnd.randrange(1, min(16, len(b) - i) + 1)
         del b[i:i+n]
     elif op == 1:                          # 插入随机可见字符
@@ -100,9 +99,8 @@ def main() -> int:
         print("FAIL(fuzz): 语料为空"); return 1
 
     os.makedirs("build", exist_ok=True)
-    # 复制一份可执行文件再跑：`make` 正在重建 ./build/mortisec 时直接 exec 原路径会
-    # 触发 PermissionError/ETXTBSY（实测与 make 并发时频繁发生）。快照到
-    # build/fuzz-bin 后与构建解耦
+    # 复制可执行文件再跑：make 重建 ./build/mortisec 时直接 exec 原路径会触发
+    # PermissionError / ETXTBSY（与 make 并发时常见）；快照到 build/fuzz-bin 后与构建解耦
     import shutil
     fuzz_bin = os.path.join("build", "fuzz-bin")
     try:
@@ -135,8 +133,8 @@ def main() -> int:
             runs += 1
             env = dict(os.environ)
             if "asan" in os.path.basename(a.bin):
-                # ASan 构建默认开泄漏检测：编译器有意长期持有内存（AST/符号表），
-                # 泄漏报告会把每次运行都标红 ⇒ 只关心越界/UAF/UB，关掉泄漏检测
+                # ASan 构建默认开泄漏检测；编译器有意长期持有内存（AST / 符号表），
+                # 泄漏报告使每次运行标红。关注范围为越界 / UAF / UB，泄漏检测关闭
                 env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=0"
                 env["UBSAN_OPTIONS"] = "halt_on_error=0"
             try:
@@ -146,11 +144,11 @@ def main() -> int:
                 err = (p.stderr or b"").decode("utf-8", "replace")
             except subprocess.TimeoutExpired:
                 rc, err = -999, ""
-            # ASan/UBSan 用 halt_on_error=0 时退出码可能仍正常 —— 必须扫 stderr
+            # `halt_on_error=0` 时退出码可能正常，故扫 stderr
             if ("AddressSanitizer" in err or "runtime error:" in err or
                     ("Sanitizer" in err and "LeakSanitizer" not in err)):
                 rc = -998
-            # 0/1 是正常结果（编译成功 / 语法错误）；其它一律视为异常
+            # 0 / 1 为正常结果（编译成功 / 语法错误），其余为异常
             if rc not in (0, 1):
                 fails += 1
                 out = f"build/fuzz-fail-{fails}.mortise"

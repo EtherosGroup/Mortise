@@ -1,0 +1,25 @@
+/* 精确匹配优先于宽化：s32 实参同时兼容 pick(s32) / pick(s64) / pick(f64) / pick(char)，
+ * 精确期（类型身份相同）必须选中对应类型的那个重载
+ * 只有一个候选时仍走既有实参检查路径（s32 宽化到 s64） */
+class C {
+    s32 pick(s32 x) { return 1; }
+    s32 pick(s64 x) { return 2; }
+    s32 pick(f64 x) { return 3; }
+    s32 pick(char c) { return 4; }
+}
+class Widener {
+    s32 f(s64 x) { return 7; }   /* 唯一候选：s32 实参宽化到 s64 */
+}
+s32 main() {
+    C c = new C();
+    s32 i = 7;
+    if (c.pick(i) != 1) return 81;
+    if (c.pick((s64)i) != 2) return 82;
+    if (c.pick((f64)i) != 3) return 83;
+    if (c.pick('a') != 4) return 84;
+    if (c.pick(1.5) != 3) return 85;
+    Widener w = new Widener();
+    if (w.f(3) != 7) return 86;
+    /* 加权和：每种实参静态类型都选中对应的重载 → 1 + 4 + 9 + 16 = 30 */
+    return c.pick(i) + c.pick((s64)i) * 2 + c.pick((f64)i) * 3 + c.pick('a') * 4;
+}

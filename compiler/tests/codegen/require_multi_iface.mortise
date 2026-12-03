@@ -1,0 +1,19 @@
+/* require 多接口要求（&）：泛型体内可访问多个接口的成员；实参类型须实现全部接口 */
+interface A { s32 a(); }
+interface B { s32 b(); }
+class Both implements A, B {
+    public s32 v;
+    public Both() { this.v = 2; }
+    public override A::a s32 a() { return this.v; }
+    public override B::b s32 b() { return this.v + 1; }
+}
+class Wrap<T require A & B> {
+    public T v;
+    public Wrap(T x) { this.v = x; }
+    public s32 sum() { return this.v.a() + this.v.b(); }
+}
+s32 main() {
+    Wrap<Both> w = new Wrap<Both>(new Both());
+    if (w.sum() != 5) return 1;           /* 2 + 3 */
+    return 0;
+}

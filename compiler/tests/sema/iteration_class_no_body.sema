@@ -1,0 +1,2 @@
+sema error: line 6 col 4: iteration of class 'Bad' needs a body returning s32[] (only interfaces may declare 'iteration s32;' without a body)
+semantic check failed: 1 error(s)

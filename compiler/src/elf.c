@@ -4,7 +4,7 @@
  * 只识别 mortisec 后端（src/codegen.c）发射的指令/段指令形式。两遍扫描：
  *   第一遍统计各段大小并记录符号地址；第二遍编码机器码
  * 产出静态可执行 ELF，入口 _start，两个 PT_LOAD：
- *   段 A(RX) .text ；段 B(RW) .rodata+.data+.bss（bss 无文件内容，仅加长 memsz）
+ *   段 A(RX) .text；段 B(RW) .rodata+.data+.bss（bss 无文件内容，仅加长 memsz）
  */
 #include "elf.h"
 
@@ -115,9 +115,9 @@ static struct asym *find_sym(struct asctx *c, const char *name)
     return NULL;
 }
 /* 符号地址。**第二遍**若符号找不到（或只有 .global 没有定义）就报错：
- * 旧实现把未定义符号静默编成地址 0 —— `call 0` 运行期崩、`lea rax,[rip+sym]` 变成
- * 指向基址的指针，都会把"符号名写错"这类错误藏到运行期（例如命名空间 mangle 漏改一处）
- * 第一遍（real==0）不能报错：符号表尚未收集完，前向引用完全合法 */
+ * 未定义符号被静默编成地址 0 时，`call 0` 运行期崩、`lea rax,[rip+sym]` 指向基址，
+ * 符号名写错（如命名空间 mangle 漏改一处）会被藏到运行期
+ * 第一遍（real==0）不报错：符号表尚未收集完，前向引用合法 */
 static uint64_t sym_addr(struct asctx *c, const char *name)
 {
     struct asym *s = find_sym(c, name);
@@ -131,9 +131,8 @@ static uint64_t sym_addr(struct asctx *c, const char *name)
 static void def_sym(struct asctx *c, const char *name, uint64_t addr, int sec)
 {
     struct asym *s = find_sym(c, name);
-    /* 同一符号定义两次必须报错：此前静默覆盖 → 生成 ELF 里前一份实现被丢掉，
-     * 而 GNU as 会报 "symbol already defined"，两条路径行为不一致且前者是**静默错编**
-     * 
+    /* 同一符号定义两次报错：静默覆盖会丢掉 ELF 里前一份实现，而 GNU as 报
+     * "symbol already defined"，两条路径行为不一致且前者是**静默错编**
      * `.` 开头的局部标签（`.L*`/`.LEN_*`/`.LS*`）允许重复定义，与本项目的发射约定一致 */
     int pass = c->real ? 2 : 1;
     if (s && s->defined && s->defpass == pass && name[0] != '.') {
@@ -170,7 +169,7 @@ struct oper {
     int base;       /* 内存基址 0..7 或 -1 */
     int index;      /* 内存变址 0..7 或 -1（[base + index*scale]） */
     int scale;      /* 变址比例 1/2/4/8 */
-    int64_t disp;   /* 位移：**不收窄成 int** —— 收窄会在解析处静默截断（`[rbp+4294967296]` 变 0） */
+    int64_t disp;   /* 位移：收窄成 int 会在解析处静默截断（`[rbp+4294967296]` 变 0） */
     int is_rip;     /* 内存为 RIP 相对 */
     char sym[256];  /* RIP 相对或裸符号名 */
 };
@@ -238,8 +237,8 @@ static int parse_mem(const char *inner, struct oper *o)
             while (*dv && isspace((unsigned char)*dv)) dv++;
             if (neg && *dv == '-') dv++;
             while (*dv && isspace((unsigned char)*dv)) dv++;  /* 允许 "[rbp - 16]" */
-            /* [base + index] / [base + index*scale]（此前把 index 当 disp 解析 → 静默丢变址，
-             * `lea rsi,[rdi+rdx]` 被编成 `lea rsi,[rdi]`，堆分配器合并逻辑因此失效） */
+            /* [base + index] / [base + index*scale]：把 index 当 disp 解析会静默丢变址，
+             * `lea rsi,[rdi+rdx]` 变成 `lea rsi,[rdi]`，堆分配器合并逻辑因此失效 */
             if (!neg) {
                 char tok[64]; size_t tl = 0;
                 while (dv[tl] && dv[tl] != '+' && dv[tl] != '-' && !isspace((unsigned char)dv[tl]) &&
@@ -290,13 +289,13 @@ static int parse_oper(const char *s, struct oper *o)
     while (*s && isspace((unsigned char)*s)) s++;
     if (!*s) return -1;
     /* 立即数：用**无符号 64 位**解析 + 自己处理符号
-     * 此前用 strtoll：`mov rax, 18446744073709551615`（u64 上限）被饱和成 INT64_MAX →
-     * 编出来的位模式是 0x7FFF…（实测 `shr rax, 63` 得 0，而 GNU as 得 1）—— 静默错值
+     * strtoll 把 `mov rax, 18446744073709551615`（u64 上限）饱和成 INT64_MAX →
+     * 位模式成 0x7FFF…（`shr rax, 63` 得 0，GNU as 得 1）—— 静默错值
      * 超出 64 位（含 `-2^63` 以下）置 g_imm_overflow，由 process_line 外层统一报错（与 GNU as 一致） */
     if (*s == '-' || isdigit((unsigned char)*s)) {
         int neg = (*s == '-');
         const char *digits = neg ? s + 1 : s;
-        /* `0x…` / `0b…` 前缀（修）：`strtoull(digits, NULL, 10)` 只读到前导 `0`，
+        /* `0x…` / `0b…` 前缀：`strtoull(digits, NULL, 10)` 只读到前导 `0`，
          * 于是 `mov rdi, 0x10F00` 被**静默编成 0**（GNU as 得 69376）。codegen 目前发出的
          * 立即数都是十进制，但用户手写汇编与未来需要十六进制常量的场景都会中招 */
         int ibase = 10;
@@ -311,7 +310,7 @@ static int parse_oper(const char *s, struct oper *o)
             g_imm_overflow = 1;
         o->type = OT_IMM;
         /* 取负走**无符号**运算：`-(int64_t)uv` 在 uv == 2^63（即源码里的 -9223372036854775808）时
-         * 是对 INT64_MIN 取负 → UB（UBSan 实测报 "negation … cannot be represented"）
+         * 是对 INT64_MIN 取负 → UB（UBSan 报 "negation … cannot be represented"）
          * 无符号取负得到同一位置模式，且没有未定义行为 */
         o->imm = neg ? (int64_t)(0ULL - uv) : (int64_t)uv;
         return 0;
@@ -362,18 +361,18 @@ static int g_rip_tail = 0;
 
 static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct oper *m)
 {
-    /* ModRM.reg 只有 3 位：regf 为 r8–r15（8–15）时**必须掩到低 3 位**，
+    /* ModRM.reg 只有 3 位：regf 为 r8–r15（8–15）时**掩到低 3 位**，
      * 高位溢进 mod 字段（mod 变 11 → 当成寄存器操作数、disp32 丢失）
-     * 复现：`mov r8, [rbp-192]` 被编成 `mov r8, rbp` 随后指令流失步（复核 S1 的内置汇编器障碍根因） */
+     * 症状：`mov r8, [rbp-192]` 编成 `mov r8, rbp` 随后指令流失步 */
     regf &= 7;
     if (m->is_rip) {
         apush(ab, (unsigned char)((0 << 6) | (regf << 3) | 5));   /* mod=00 rm=101 */
         emit_rel32_sym(c, ab, m->sym, R_X86_64_PC32_, g_rip_tail);   /* disp32 字段（RIP 相对）；g_rip_tail 见下 */
         return;
     }
-    /* disp32 字段是**符号扩展**的 32 位：越界必须报错。此前 `(int)` 解析 + 低 4 字节照写 →
-     * `[rbp+4294967296]` / `[rbp+2147483648]` / `[rbp+4294967295]` 都静默编出错值，而 GNU as 一律拒绝
-     * 。`[rbp-2147483648]` 与 `[rbp+2147483647]` 两边都接受 */
+    /* disp32 字段是**符号扩展**的 32 位：越界报错。`(int)` 解析 + 低 4 字节照写会
+     * 把 `[rbp+4294967296]` / `[rbp+2147483648]` / `[rbp+4294967295]` 静默编出错值，而 GNU as 一律拒绝
+     * `[rbp-2147483648]` 与 `[rbp+2147483647]` 两边都接受 */
     if (m->disp < -2147483648LL || m->disp > 2147483647LL) {
         if (c->err && !c->err->buf[0])
             aerr(c->err, "displacement 0x%llx does not fit in 32 bits", (unsigned long long)m->disp);
@@ -393,7 +392,7 @@ static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct ope
         else if (mod == 2) abytes(ab, (unsigned char[4]){(unsigned char)m->disp, (unsigned char)(m->disp >> 8), (unsigned char)(m->disp >> 16), (unsigned char)(m->disp >> 24)}, 4);
         return;
     }
-    if ((base & 7) == 4) {   /* rsp/r12 → 必须 SIB */
+    if ((base & 7) == 4) {   /* rsp/r12 → SIB */
         int mod = (m->disp == 0) ? 0 : (m->disp >= -128 && m->disp <= 127 ? 1 : 2);
         apush(ab, (unsigned char)((mod << 6) | (regf << 3) | 4)); /* rm=SIB */
         apush(ab, 0x24);   /* scale0 index=none base=rsp（低 3 位） */
@@ -431,9 +430,9 @@ static void out_imm64(struct abuf *ab, int64_t v)
     abytes(ab, t, 8);
 }
 
-/* 统一发射 REX 前缀（必须在操作码之前、0x66/F2/F3 等传统前缀之后）
+/* 统一发射 REX 前缀（在操作码之前、0x66/F2/F3 等传统前缀之后）
  * regop → ModRM.reg 字段所在操作数；rmop → ModRM.r/m（或 SIB.base）字段所在操作数
- * r8–r15 需要 REX.R / REX.B，之前只发 0x48（REX.W）会让 r8/r9 被编码成 rax/rcx */
+ * r8–r15 需要 REX.R / REX.B，只发 0x48（REX.W）时 r8/r9 被编码成 rax/rcx */
 static void emit_rex(struct abuf *ab, int w, const struct oper *regop, const struct oper *rmop)
 {
     int r = 0, b = 0, x = 0;
@@ -484,7 +483,7 @@ static void obj_reloc(struct asctx *c, const char *name, int type, uint64_t p, i
  * 调用前位移字段尚未写入（ab 当前位置即字段地址 P） */
 /* 写 PC 相对 disp32。`tail` = disp32 之后**还有几字节**（如 `imul r, rm, imm8`
  * 的 1 字节立即数）—— RIP 相对寻址的基准是**指令末尾**，漏掉尾部会把目标算偏，
- * 3 操作数 imul 的内存形式因此读到野地址（缺陷见 known-issues 更正） */
+ * 3 操作数 imul 的内存形式因此读到野地址 */
 static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, int reltype, int tail)
 {
     uint64_t p = here(c, ab);
@@ -499,10 +498,10 @@ static void emit_rel32_sym(struct asctx *c, struct abuf *ab, const char *name, i
 
 /* ---------- 立即数字段的范围检查 ----------
  * `push imm32` / `add r, imm32` / `imul r, rm, imm32` / `mov [mem], imm32` 这些字段只有 32 位
- * 此前一律 `(int64_t)(int32_t)v` **静默截断**：`push 0x1FFFFFFFF` 内置汇编器接受（编出错值），
+ * `(int64_t)(int32_t)v` 静默截断时，`push 0x1FFFFFFFF` 内置汇编器接受（编出错值），
  * GNU as 报错 —— 两条路径行为不一致，且前者是静默错码
  * 判定：**只接受有符号 32 位**。这些字段都是**符号扩展**的，GNU as 也拒绝无符号写法
- * （实测：`push 4294967295` / `and rax, 4294967295` / `mov qword ptr [rbp-8], 4294967295` 都被 GNU as 拒绝，
+ * （`push 4294967295` / `and rax, 4294967295` / `mov qword ptr [rbp-8], 4294967295` 都被 GNU as 拒绝，
  * 而 `mov eax, 4294967295` 是另一种字段语义（按位模式）不在此列） */
 static int imm32_fits(int64_t v)
 {
@@ -645,9 +644,9 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         if (strcmp(toks[0], ".quad") == 0 && nt >= 2) {
             if (isdigit((unsigned char)toks[1][0]) || toks[1][0] == '-') { int64_t v = strtoll(toks[1], NULL, 10); abytes(ab, &v, 8); }
             else if (c->obj) {
-                /* 数据里的符号引用（虚表条目）：ET_REL **必须一律发 R_X86_64_64 重定位**，
+                /* 数据里的符号引用（虚表条目）：ET_REL **一律发 R_X86_64_64 重定位**，
                  * 包括同节（`.data` → `.data`）的引用 —— 同节写「节内偏移」是错的：
-                 * 链接/加载后节基址变化，裸偏移会变成野指针。实测症状：枚举实现接口时
+                 * 链接/加载后节基址变化，裸偏移会变成野指针。症状：枚举实现接口时
                  * 单例里的虚表指针存的是 0x60（.data 内偏移），`[VT+16]` 取到 0x70 ⇒
                  * SIGSEGV（`docs/05` 的「枚举实现接口」示例因此崩溃） */
                 obj_reloc(c, toks[1], R_X86_64_64_, here(c, ab), 0);
@@ -679,7 +678,7 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     /* 全屏障（`mfence`，无操作数） */
     if (strcmp(op, "mfence") == 0) { apush(ab, 0x0F); apush(ab, 0xAE); apush(ab, 0xF0); return; }
     /* 自旋等待提示（自旋锁用）：`pause` = F3 90。无操作数，
-     * 必须放在上面的「缺操作数就报错」之前；会被当成 malformed */
+     * 位置在「缺操作数就报错」之前；落到那里会被当成 malformed */
     if (strcmp(op, "pause") == 0) { apush(ab, 0xF3); apush(ab, 0x90); return; }
 
 
@@ -739,14 +738,14 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                 else if (a.size == 4) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_rel(ab, v); }
                 else if (v >= -2147483648LL && v <= 2147483647LL) {
                     /* 能放进有符号 32 位的 r64 立即数：用 `C7 /0` + imm32（GNU as 的选择），
-                     * 比 movabs（B8+rd + imm64）少 2 字节。此前一律走 movabs → 两条路径的
-                     * 编码不同（指令级等价工具实测 225 个用例里唯一一处） */
+                     * 比 movabs（B8+rd + imm64）少 2 字节。一律走 movabs 时两条路径的
+                     * 编码不同（指令级等价工具 225 个用例里唯一一处） */
                     emit_rex(ab, 1, NULL, &a); apush(ab, 0xC7); enc_rm(c, ab, 0, &a);
                     out_rel(ab, (int64_t)(int32_t)v);
                 }
                 else {
                     /* mov r64, imm64（movabs）：REX.W + B8+rd + 8 字节立即数
-                       REX.W 下的 B8+rd 是**10 字节**指令，必须写满 8 字节立即数 */
+                     * REX.W 下的 B8+rd 是**10 字节**指令，立即数写满 8 字节 */
                     emit_rex(ab, 1, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_imm64(ab, v);
                 }
             } else { /* mov [mem], imm */
@@ -755,9 +754,9 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                 emit_rex(ab, sz == 8, NULL, &a);
                 apush(ab, sz == 1 ? 0xC6 : 0xC7);
                 /* `[rip + sym]` 的 disp32 是**相对下一条指令**的偏移，而本指令在 disp32
-                 * 之后还有立即数字节 ⇒ 必须告诉重定位逻辑「后面还有几个字节」
-                 * 此前 g_rip_tail 恒为 0，`mov dword ptr [rip + sym], imm32` 的偏移
-                 * 少算 4 ⇒ 实际写到 `sym + 4`（实测：释放锁时写到锁的 +4，
+                 * 之后还有立即数字节 ⇒ 需要告诉重定位逻辑「后面还有几个字节」
+                 * g_rip_tail 恒为 0 时，`mov dword ptr [rip + sym], imm32` 的偏移
+                 * 少算 4 ⇒ 实际写到 `sym + 4`（释放锁时写到锁的 +4，
                  * 真正那把锁永不解 → 第二次分配即死锁）。GNU as 的编码是正确的 */
                 g_rip_tail = (sz == 1) ? 1 : 4;
                 enc_rm(c, ab, 0, &a);
@@ -855,8 +854,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, NULL, &a);
             if (sz == 1) {
-                /* 8 位形式是 0x80 /ext ib（0x83 是 dword 形式）——实测：
-                 * `cmp byte ptr [rcx+rdx], 61` 被编成 `cmp dword ptr ..., 0x3d` */
+                /* 8 位形式是 0x80 /ext ib（0x83 是 dword 形式）：
+                 * 用 0x83 时 `cmp byte ptr [rcx+rdx], 61` 变成 `cmp dword ptr ..., 0x3d` */
                 apush(ab, 0x80);
                 enc_rm(c, ab, ext, &a);
                 int8_t q = (int8_t)v;
@@ -873,8 +872,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             int sz = a.size ? a.size : 8;
             if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, &b, &a);
-            /* 8 位形式用 0x00 基码（0x01 是 32 位形式）：否则 `and al, cl` 被编成
-             * `and eax, ecx`（复核 NaN 修法在 --elf 路径暴露） */
+            /* 8 位形式用 0x00 基码（0x01 是 32 位形式）；用 0x01 时 `and al, cl` 变成
+             * `and eax, ecx` */
             apush(ab, (unsigned char)((sz == 1 ? 0x00 : 0x01) | base_oc));   /* r/m, reg */
             enc_rm(c, ab, b.reg, &a);
             return;
@@ -936,9 +935,9 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             *cm2 = 0;
             const char *q1 = p1, *q2 = p2, *q3 = cm2 + 1;
             /* 三个操作数都要先剥掉 `dword ptr` 之类宽度前缀 —— 通用路径（约 574 行）
-             * 用 strip_ptr 做这件事，这里此前漏了：于是 `imul eax, dword ptr [rip+var], 3`
+             * 用 strip_ptr 做这件事，这里漏掉时 `imul eax, dword ptr [rip+var], 3`
              * 把 `dword` 当**符号**解析（is_rip=0、base=-1），编出 `imul eax, [rdi], 3`，
-             * 运行时读野地址 → SIGSEGV（缺陷见 known-issues） */
+             * 运行时读野地址 → SIGSEGV */
             int psz1 = strip_ptr(&q1), psz2 = strip_ptr(&q2);
             (void)strip_ptr(&q3);            /* 立即数上的宽度前缀无意义 */
             if (parse_oper(q1, &d) != 0) return;
@@ -954,8 +953,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             return;
         }
         /* 两操作数 imul r, r/m；第二操作数是**立即数**时为 `imul r, imm`
-         * （Intel 写法 `imul eax, 5`），必须走 0x6B/0x69 —— 此前一律按 `0x0F AF`
-         * 编，立即数被当成内存操作数，编出 `imul eax, [rdi]`（缺陷见 known-issues） */
+         * （Intel 写法 `imul eax, 5`），走 0x6B/0x69 —— 按 `0x0F AF` 编时
+         * 立即数被当成内存操作数，编出 `imul eax, [rdi]` */
         int sz = (a.type == OT_REG && a.size) ? a.size : 8;
         if (b.type == OT_IMM) {
             int64_t v = b.imm;
@@ -971,8 +970,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         emit_rex(ab, a.size == 8, NULL, &a);
         apush(ab, 0xFF); enc_rm(c, ab, strcmp(op, "inc") == 0 ? 0 : 1, &a); return;
     }
-    /* 移位：`shl reg, cl`（D3 /4）与 `shl reg, 1`（D1 /4）两种形式都必须区分宽度
-       此前只发 D1（隐含移位 1），码生的 `shl eax, cl` 被静默变成「左移 1 位」 */
+    /* 移位：`shl reg, cl`（D3 /4）与 `shl reg, 1`（D1 /4）两种形式都要区分宽度
+     * 只发 D1（隐含移位 1）时，码生的 `shl eax, cl` 变成「左移 1 位」 */
     if (strcmp(op, "shl") == 0 || strcmp(op, "shr") == 0 || strcmp(op, "sar") == 0 ||
         strcmp(op, "sal") == 0) {
         int ext = (strcmp(op, "shl") == 0 || strcmp(op, "sal") == 0) ? 4 : (strcmp(op, "shr") == 0) ? 5 : 7;
@@ -995,8 +994,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     }
     if (strcmp(op, "push") == 0) {
         if (a.type == OT_IMM) {
-            /* push imm：此前把立即数当寄存器 → 一律编成 `push rax`（静默错码）
-             * imm8 用 0x6A /5； imm32 用 0x68 */
+            /* push imm：把立即数当寄存器时一律编成 `push rax`（静默错码）
+             * imm8 用 0x6A /5；imm32 用 0x68 */
             if (a.imm >= -128 && a.imm <= 127) { apush(ab, 0x6A); int8_t q = (int8_t)a.imm; abytes(ab, &q, 1); }
             else { apush(ab, 0x68); imm32_check(c, e, "push", a.imm); out_rel(ab, (int64_t)(int32_t)a.imm); }
             return;
@@ -1016,11 +1015,11 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         return;
     }
     if (strcmp(op, "jmp") == 0) {
-        /* `jmp r/m64`（FF /4）：`jmp rax` 这类**间接跳转**原先落到 else 分支被当成
-         * 符号引用 ⇒ 生成空符号名，汇编期报 `undefined symbol ''`（实测：
-         * 线程 trampoline 的 `jmp rax` 触发）。GNU as 两种形式都支持 */
+        /* `jmp r/m64`（FF /4）：`jmp rax` 这类**间接跳转**落到 else 分支会当成
+         * 符号引用 ⇒ 生成空符号名，汇编期报 `undefined symbol ''`（线程 trampoline 的 `jmp rax`）
+         * GNU as 两种形式都支持 */
         if (a.type == OT_REG || a.type == OT_MEM) {
-            /* GNU as 对 `jmp rax` 发 `FF /4` **不带** REX.W（实测 `ff e0`）——
+            /* GNU as 对 `jmp rax` 发 `FF /4` **不带** REX.W（`ff e0`）——
              * 与之保持一致；两条码生路径的编码长度不同（parity 报不一致） */
             emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 4, &a);
         }
@@ -1141,8 +1140,8 @@ static int run_passes(struct asctx *c, const char *src, struct asm_err *e)
         }
         return 0;
     }
-    /* 布局段基址。关键：.rodata+.data+.bss（RW）必须从 .text（RX）之后的
-       新页面开始；与文本页重叠会令内核把该页降为 NX（SEGV_ACCERR） */
+    /* 布局段基址：.rodata+.data+.bss（RW）从 .text（RX）之后的
+     * 新页面开始；与文本页重叠会令内核把该页降为 NX（SEGV_ACCERR） */
     uint64_t base = 0x00401000;
     c->base[S_TEXT] = base;
     base = (base + c->count[S_TEXT].len + 0xFFF) & ~0xFFFull;    /* 翻到下一页 */
@@ -1427,11 +1426,11 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     wr64_le(ph+32, text_size); wr64_le(ph+40, text_size);   /* filesz, memsz */
     wr64_le(ph+48, 0x1000);                          /* align */
     /* PH[1]: rodata+data+bss RW
-     * 段大小**不能**写成 rodata_size+data_size —— 各段基址是按对齐算的，
+     * 段大小不是 rodata_size+data_size —— 各段基址是按对齐算的，
      * `.rodata` 与 `.data` 之间、`.data` 与 `.bss` 之间可能有对齐间隙（alignment gap）
      * 按「各段长度相加」算会少算间隙：`.data` 的尾部文件字节落在 p_filesz 之外，
-     * 内核不加载它（运行期读到的是 0）—— 虚表变长后曾因此让 `call [vt+16]` 跳到地址 0
-     * 正确做法：用**结束地址**减段起始地址 */
+     * 内核不加载它（运行期读到的是 0）—— 虚表变长后 `call [vt+16]` 会跳到地址 0
+     * 计算用**结束地址**减段起始地址 */
     unsigned char *ph1 = ph + 56;
     wr32_le(ph1+0, 1); wr32_le(ph1+4, 6);
     wr64_le(ph1+8, rodata_off); wr64_le(ph1+16, c->base[S_RODATA]);
@@ -1513,7 +1512,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
 static char *replace_hlt(char *src, size_t srclen)
 {
     const char *pat = "    hlt\n";
-    /* host：Linux 宿主 exit(60)；tenon：SYS_EXIT(28)，后面不能再跟 hlt（ring3 下 #GP） */
+    /* host：Linux 宿主 exit(60)；tenon：SYS_EXIT(28)，后面跟 hlt 在 ring3 下 #GP */
     const char *rep = g_elf_target == 1
         ? "    mov edi, eax\n    mov eax, 28\n    syscall\n"
         : "    mov edi, eax\n    mov eax, 60\n    syscall\n";
@@ -1560,7 +1559,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
 
     /* dyn：给**被加载的节**分配虚拟地址（ET_DYN 以 0 为基址、各 alloc 节按对齐连续排布）
      * 非 alloc 节（.dynsym/.dynstr/.rela.dyn/.shstrtab）不参与加载 → sh_addr = 0
-     * 符号的 `st_value` 也要用这个基址（H7），故必须在构造符号表**之前**算出来 */
+     * 符号的 `st_value` 也要用这个基址（H7），故在构造符号表**之前**算出 */
     uint64_t sec_vaddr[S_COUNT] = {0};
     if (dyn) {
         uint64_t va = 0;
@@ -1614,8 +1613,8 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         nent++;
     }
     /* 重定位引用但连 asym 都没有的名字（理论不发生）→ 补成未定义外部符号
-     * 同一符号常被多个重定位引用（`__cleanup_top` 等运行时符号），必须按名字去重，
-     * `.symtab`/`.dynsym` 里每条重定位一条重复项（nm/readelf 噪音，loader 也白解析） */
+     * 同一符号常被多个重定位引用（`__cleanup_top` 等运行时符号），按名字去重；
+     * 不去重时 `.symtab`/`.dynsym` 里每条重定位一条重复项（nm/readelf 噪音，loader 也白解析） */
     for (struct areloc *r = c->relocs; r; r = r->next) {
         if (!r->sym) continue;
         int found = 0;
@@ -1637,8 +1636,8 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         unsigned char ent[24] = {0};
         ent[4] = 0x03;                                /* STB_LOCAL | STT_SECTION */
         wr16_le(ent + 6, (uint16_t)(1 + i));
-        /* ET_DYN 里 alloc 节已有虚拟地址：节符号的 `st_value` 必须是节基址，
-         * `.rela.dyn` 的「节符号 + 加数」目标会按 S=0 算错（常量池/字符串全指到 0）
+        /* ET_DYN 里 alloc 节已有虚拟地址：节符号的 `st_value` 是节基址，
+         * 按 0 算会让 `.rela.dyn` 的「节符号 + 加数」目标算错（常量池/字符串全指到 0）
          * ET_REL 里节地址未知，保持 0（由链接器补） */
         if (dyn) wr64_le(ent + 8, sec_vaddr[i]);
         abytes(&symtab, ent, 24);
@@ -1858,7 +1857,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         wr64_le(x+24, rela_off[i]);
         wr64_le(x+32, dyn ? reladyn.len : rela[i].len);
         wr32_le(x+40, (uint32_t)symtab_idx);            /* sh_link → dynsym / symtab */
-        wr32_le(x+44, dyn ? 0 : (uint32_t)idx[i]);      /* sh_info：.rela.dyn 用 0；目标节 */
+        wr32_le(x+44, dyn ? 0 : (uint32_t)idx[i]);      /* sh_info：.rela.dyn 用 0，其余为目标节 */
         wr64_le(x+48, 8);
         wr64_le(x+56, 24);                              /* entsize */
     }

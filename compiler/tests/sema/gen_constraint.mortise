@@ -1,6 +1,6 @@
 package t;
 interface Drawable { }
-class Shape<T extends Drawable> {
+class Shape<T require Drawable> {
     self T item;
     T get() { return this.item; }
 }

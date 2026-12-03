@@ -1,0 +1,5 @@
+/* 见 function_dup_cross_a.mortise：签名相同 → 报重复函数 */
+package p;
+namespace n;
+
+s32 dup(s32 y) { return y; }

@@ -1,0 +1,12 @@
+/* sys::spawnThreadArg：entry 形参必须是类/接口**引用**（线程借用对象；
+ * 按值会让线程析构线程外仍拥有的对象 → double free） */
+package app;
+class Job implements ThreadSafe { public s32 v; Job() { this.v = 0; } }
+void entry(Job j) { j.v = 1; }
+s32 main() {
+    Job j = new Job();
+    usize h = sys::spawnThreadArg(entry, j);
+    return (h == 0) ? 1 : 0;
+}
+
+interface ThreadSafe { }

@@ -1,0 +1,15 @@
+/* 库：泛型类 Box<T> 及其预编译实例 Box<s32>；Base::f(Box<s32>) 的形参是**本库**的 Box */
+package demo.gid;
+library namespace gid;
+
+public class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+}
+instance Box<s32>;
+
+public class Base {
+    public Base() { }
+    public s32 f(Box<s32> x) { return x.v; }
+    public s32 run() { Box<s32> b = new Box<s32>(5); return this.f(b); }
+}

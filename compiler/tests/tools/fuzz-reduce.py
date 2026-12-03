@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""把「触发某种诊断/崩溃」的输入**自动最小化**（delta debugging），产出可直读的
-最小回归用例 —— fuzz 或人工审计发现问题的最后一步：把大文件削到只剩根因
+"""输入自动最小化（delta debugging）：把触发诊断 / 崩溃的输入削到只剩根因
 
-判定谓词（--expect 与 --rc 组合）：
-  - 运行编译器（--bin/--mode），退出码必须等于 --rc（默认：与原输入的退出码相同）；
-  - 若给 --expect，则 stdout+stderr 必须still包含该子串（错误信息/诊断前缀）
+判定谓词（`--expect` 与 `--rc` 组合）：
+  编译器（`--bin` / `--mode`）的退出码等于 `--rc`（默认与原输入相同）
+  给定 `--expect` 时 stdout+stderr 包含该子串（错误信息 / 诊断前缀）
 
 用法：
   python3 tests/tools/fuzz-reduce.py IN.mortise --expect "duplicate member"
@@ -58,7 +57,7 @@ def ddmin_lines(lines, pred):
     return lines
 
 def reduce_tokens(text, pred):
-    """在行级结果上再做 token 级删除（贪心单遍，能去掉行内多余 token）"""
+    """行级结果上的 token 级删除（贪心单遍，去掉行内多余 token）"""
     import re
     toks = re.findall(r"\s+|[A-Za-z_][A-Za-z0-9_]*|[0-9]+\.?[0-9]*|\S", text)
     i = 0

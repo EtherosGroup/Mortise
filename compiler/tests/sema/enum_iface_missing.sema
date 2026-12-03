@@ -1,2 +1,2 @@
-sema error: line 6 col 0: class 'Color' does not implement interface method 'Valued::value' (add 'override Valued::value ...' or a same-named method, or declare the class 'abstract')
+sema error: line 6 col 0: class 'Color' does not implement interface method 'Valued::value()' (add 'override Valued::value ...' or a same-signature method, or declare the class 'abstract')
 semantic check failed: 1 error(s)

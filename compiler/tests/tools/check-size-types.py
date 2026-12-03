@@ -1,55 +1,44 @@
 #!/usr/bin/env python3
-"""尺寸类类型的类型约定检查（规范 §3.2）：长度/容量/个数必须用 `usize`，下标哨兵用 `ssize`
+"""尺寸类类型的类型约定检查（规范 §3.2）：长度 / 容量 / 个数用 `usize`，下标哨兵用 `ssize`
 
-## 为什么需要这条门禁
+`s32` 与 `usize` / `ssize` 全部可隐式转换，长度写成 `s32` 时编译器不报错
+「语义对但类型不精确」只能靠门禁或人眼发现
 
-`s32` 与 `usize`/`ssize` **全部可隐式转换**，所以把长度写成 `s32` 编译器**不会报错** ——
-这类「语义对但类型不精确」的问题只能靠约定或人眼发现
+检查范围（跨单元契约，不含函数内部）：
+  1 `public` 函数 / 方法的返回类型：名字为尺寸语义（length / count / size / capacity / …）
+    却声明 `s32` / `s64`
+  2 `public` / `self` 字段：名字为尺寸语义却声明 `s32` / `s64`
+不在范围：
+  函数体内的局部变量（不构成契约；标准库实测 60+ 处）
+  `ssize`（下标 `-1` 哨兵的正确写法）
+例外（`ALLOW` 名单）：
+  `popcount*` / `parity` 等位计数 API：按位运算语义返回窄类型，属性为位模式而非尺寸
+  `compare` 的 `s32`：-1 / 0 / 1 三值比较
 
-实测代价：定下「容器尺寸统一 `usize`」时**只扫了标准库**，
-于是示例、编辑器样例、以及后续新写的夹具与文档示例里长期留着 `s32`；
-更隐蔽的是标准库自己也有遗漏 —— `strings::length()`（同族的 `String.length()` 是
-`usize`）、`strings::countChar()`。全是用户读代码时一眼看出来的
+历史：
+  容器尺寸统一 `usize` 时只扫了标准库，示例、编辑器样例与后续夹具长期留 `s32`
+  `strings::length()`、`strings::countChar()` 为标准库自身的遗漏
+  该门禁抓到的三处为 `IntList` / `Int64List` / `FloatList` 的 `capacity()`
+  这三个类删除，改由 `List<T>` 统一提供
 
-（这条门禁最先抓到的三处正是三个标量容器 `IntList`/`Int64List`/`FloatList` 的
-`capacity()`；那三个类已整体删除，改由 `List<T>` 统一提供。）
-
-## 检查范围（只查**跨单元契约**，不查函数内部）
-
-1. `public` 函数/方法的**返回类型**：名字是尺寸语义（length/count/size/capacity/…）
-   却声明为 `s32`/`s64`
-2. `public` / `self` 字段：名字是尺寸语义却声明为 `s32`/`s64`
-
-**故意不查函数体内的局部变量** —— 那里不构成契约，且数量极多（实测标准库 60+ 处），
-强行统一只会制造噪音、挡住真正的调用方可见问题
-
-**也不查 `ssize`**：下标用 `ssize` 是正确写法（`-1` 哨兵），不属于违规
-
-## 允许的例外
-
-- 位计数类 API（`popcount*` / `parity`）按位运算语义返回窄类型是合理的 ——
-  它们不是「尺寸」而是「位模式属性」。列入 `ALLOW` 名单并注明理由
-- `compare` 返回 `s32`（-1/0/1 三值）不是尺寸
-
-退出码：0 全部合规；1 有违规（逐个打印 file:line + 建议改法）
+退出码：0 全部合规；1 有违规（逐条打印 file:line）
 """
 import os
 import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-STDLIB = os.path.join(ROOT, "mortise", "stdlib") if False else os.path.join(
-    os.path.dirname(ROOT), "stdlib", "mortise", "lang")
+STDLIB = os.path.join(os.path.dirname(ROOT), "stdlib", "mortise")
 
 # 尺寸语义的名字（按前缀匹配，`count` 也匹配 `countChar`/`countLines`）
 SIZE_NAMES = r"(?:length|len|count|size|capacity|cap|used|bytes|chars|lines|elements|items|entries|slots)"
 
-# `public <ret> <name>(` —— 只看公开 API 的返回类型
+# `public <ret> <name>(` —— 公开 API 的返回类型
 RET = re.compile(r"^\s*public\s+(s32|s64)\s+(" + SIZE_NAMES + r"[A-Za-z0-9_]*)\s*\(", re.I)
-# `public|self <ret> <name>;` 或 `= ...` —— 看字段
+# `public|self <ret> <name>;` 或 `= ...` —— 字段
 FLD = re.compile(r"^\s*(?:public|self)\s+(s32|s64)\s+(" + SIZE_NAMES + r")\s*[;=]", re.I)
 
-# 允许的例外：name -> 理由
+# 例外项：name → 理由
 ALLOW = {
     "popcount64": "位计数（按位运算语义，不是元素个数）",
     "popcount32": "位计数（按位运算语义，不是元素个数）",

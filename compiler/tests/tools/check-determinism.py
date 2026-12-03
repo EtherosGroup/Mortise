@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""可复现性扫描：同一输入必须产出**逐字节一致**的输出
+"""可复现性扫描：同一输入的输出逐字节一致
 
-非确定性缺陷不崩、不报错，但会让构建不可复现、缓存失效、diff 噪声不断。三件事：
-  1 重复稳定：同一命令行连跑两次，stdout/stderr/退出码/ELF 字节必须完全一致
-  2 环境稳定：换 TZ / LANG / LC_ALL / COLUMNS 后输出必须一致
-  3 环境痕迹：输出里不应出现**绝对路径**、时间戳、裸指针地址
-    —— 一律用**相对路径**调用（cwd=仓库根），这样输入自身带来的路径是相对路径；
-    输出里再出现绝对路径就只可能是编译器的安装路径或环境泄漏
-    元数据里的 `unit <路径>` 是**按调用时给出的路径原样记录**的（设计如此，用于跨单元诊断），
-    所以同一文件用相对/绝对路径编译出的对象字节不同，构建想逐字节一致就得固定调用形式
+缺陷形态：不崩不报错，但破坏构建可复现性、缓存与 diff 信噪比
+  1 重复稳定：两次运行的 stdout / stderr / 退出码 / ELF 字节一致
+  2 环境稳定：TZ / LANG / LC_ALL / COLUMNS 变化后输出一致
+  3 环境痕迹：输出不含绝对路径、时间戳、裸指针地址
+    调用一律用相对路径（cwd=仓库根），输入自带的路径即为相对路径
+    元数据 `unit <路径>` 按调用路径原样记录（设计如此，用于跨单元诊断）
+    ⇒ 相对路径与绝对路径编译出的对象字节不同；逐字节一致依赖固定的调用形式
 
 用法：
-    cd compiler && make            # 先出 build/mortisec（用普通构建，才是用户实际用的）
+    cd compiler && make            # 先出 build/mortisec（普通构建，即用户实际用的）
     python3 tests/tools/check-determinism.py                 # 扫 tests/ 全部 .mortise
     python3 tests/tools/check-determinism.py --files tests/codegen
 """
@@ -27,15 +26,14 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))          # compiler/
 REPO = os.path.abspath(os.path.join(ROOT, ".."))
-# 尊重 Makefile 传入的 `BIN=`：默认仍是普通构建（用户实际用的那个），
-# 但 `make test BIN=build/mortisec-cov`（覆盖率工具就是这样跑的）下会改用插桩版，
-# 本目标的执行**不计入覆盖率**（查明：硬编码会让工具漏计）
+# 尊重 Makefile 传入的 `BIN=`（默认普通构建，即用户实际用的）
+# `make test BIN=build/mortisec-cov` 下改用插桩版；硬编码会让覆盖率工具漏计
 _BIN_ENV = os.environ.get("BIN")
 BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
        else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
 WORK = "/tmp/mortise-determinism"
 
-# 输出里出现这些就是环境痕迹（默认路径来自本机工作区）
+# 环境痕迹判据（路径取自本机工作区）
 TRACE = [REPO, os.path.expanduser("~"), "/tmp/mortise"]
 HEXPTR = re.compile(rb"0x[0-9a-f]{9,}")                          # 裸指针地址
 STAMP = re.compile(rb"20\d\d-\d\d-\d\d|\d\d:\d\d:\d\d")
@@ -56,9 +54,9 @@ def run(args, extra_env=None):
 
 
 def check_file(path, emit_out, elf_out):
-    """返回问题列表；每项是一句说明"""
+    """问题列表 + 是否编译通过"""
     problems = []
-    rel = os.path.relpath(path, REPO)     # 相对调用：输入带来的路径就是相对路径
+    rel = os.path.relpath(path, REPO)     # 相对调用：输入自带的路径为相对路径
 
     # 1) 重复稳定（--emit 到 stdout）
     a = run([BIN, "--emit", rel])
@@ -70,7 +68,7 @@ def check_file(path, emit_out, elf_out):
         c = run([BIN, "--emit", rel], extra)
         if c != a:
             problems.append(f"{rel}: --emit 在环境 {extra} 下与默认环境不一致")
-    # 3) 环境痕迹（只看成功输出，报错里的路径是文档化的既有行为）
+    # 3) 环境痕迹（只看成功输出；报错里的路径是文档化行为）
     if a[0] == 0:
         for what in TRACE:
             if what.encode() in a[1]:
@@ -85,7 +83,7 @@ def check_file(path, emit_out, elf_out):
         try:
             with open(elf_out, "rb") as fh:
                 return fh.read()
-        except FileNotFoundError:      # 编译失败时不产物，属正常
+        except FileNotFoundError:      # 编译失败时无产物
             return b""
 
     e1 = run([BIN, "--elf", rel, "-o", elf_out])

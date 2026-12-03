@@ -1,0 +1,14 @@
+/* §10.2：两个不同泛型接口的同名方法（I<s32>::f 与 J<s64>::f）是**两个槽**，
+ * 不得互撞：经各自接口引用分派到对应实现 */
+interface I<T> { s32 f(T x); }
+interface J<T> { s32 f(T x); }
+class C implements I<s32>, J<s64> {
+    s32 f(s32 x) { return 1; }
+    s32 f(s64 x) { return 2; }
+}
+s32 main() {
+    C c = new C();
+    { I<s32>& i = c; if (i.f(3) != 1) return 1; }
+    { J<s64>& j = c; if (j.f((s64)3) != 2) return 2; }
+    return 0;
+}

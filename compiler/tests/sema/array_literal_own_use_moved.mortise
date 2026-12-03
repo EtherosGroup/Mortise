@@ -1,0 +1,13 @@
+/* 拥有类字面量：place 元素被 move 进字面量后，源变量不得再使用 */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+s32 main() {
+    Str x = "hi";
+    Str[] a = new Str[]{ x };
+    if (a[0].len() != 2) return 1;
+    return x.len();                    /* x 已 move 进字面量 → use of moved value */
+}

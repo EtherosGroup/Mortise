@@ -1,0 +1,51 @@
+/* iteration 上下文关键字正例：
+ * 声明形态（接口 iteration T; / 类 iteration T {...}）与普通标识符用法（字段/方法形参/
+ * 局部变量/类名）共存，行为不变 */
+interface Iterable {
+    iteration s32;
+}
+class Bag implements Iterable {
+    self s32[] box;
+    self s32 iteration;                        /* iteration 作字段名 */
+    Bag() {
+        s32 n = 2;
+        this.box = new s32[n];
+        this.box[0] = 4;
+        this.box[1] = 5;
+        this.iteration = 30;
+    }
+    override iteration s32 { return this.box, 2; }
+    s32 bump(s32 iteration) { return iteration + this.iteration; }   /* 作形参名 */
+}
+class Pair {
+    self s32[] xs;
+    Pair() {
+        s32 n = 2;
+        this.xs = new s32[n];
+        this.xs[0] = 1;
+        this.xs[1] = 2;
+    }
+    iteration s32 { return this.xs, 2; }       /* 普通类的实现形态 */
+}
+class Namer {
+    s32 iteration(s32 iteration) { return iteration + 100; }   /* 作方法名 + 形参名 */
+}
+class iteration { public s32 v; iteration(s32 x) { this.v = x; } }   /* 作类名 */
+s32 main() {
+    s32 iteration = 3;                         /* 作局部变量名 */
+    Bag b = new Bag();
+    s32 t = 0;
+    foreach (s32 v in b) { t = t + v; }
+    if (t != 9) return 1;
+    if (b.bump(2) != 32) return 2;
+    Pair p = new Pair();
+    s32 u = 0;
+    foreach (s32 v in p) { u = u + v; }
+    if (u != 3) return 3;
+    iteration c = new iteration(7);            /* 作类型名 */
+    if (c.v != 7) return 4;
+    Namer nm = new Namer();
+    if (nm.iteration(2) != 102) return 6;
+    if (iteration != 3) return 5;
+    return 0;
+}

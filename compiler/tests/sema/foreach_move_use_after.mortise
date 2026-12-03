@@ -1,0 +1,14 @@
+/* 按值遍历：move 消费数组后，循环外再使用该变量必须报 moved */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+s32 main() {
+    Str[] arr = new Str[]{ "a", "bb" };
+    s32 t = 0;
+    foreach (Str s in move arr) { t = t + s.len(); }
+    if (t != 3) return 1;
+    return arr[0].len();               /* arr 已被消费 → use of moved value */
+}

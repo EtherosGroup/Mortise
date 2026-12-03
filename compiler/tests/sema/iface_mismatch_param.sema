@@ -1,2 +1,2 @@
-sema error: line 5 col 38: method 'm' does not match interface method 'I::m' (parameter types differ)
+sema error: line 5 col 0: class 'C' does not implement interface method 'I::m(s32)' (add 'override I::m ...' or a same-signature method, or declare the class 'abstract')
 semantic check failed: 1 error(s)

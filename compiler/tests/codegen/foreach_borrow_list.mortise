@@ -1,0 +1,23 @@
+/* 借用遍历不变：有 iteration 的类（List 语义）foreach 得到借用视图，
+ * 循环里读元素/调方法可以，循环后容器仍完整（元素未被移走） */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+class Box {
+    self Str[] items;
+    self s32 n;
+    Box(Str[] xs) { this.items = xs; this.n = 2; }
+    iteration Str { return this.items, this.n; }
+}
+s32 main() {
+    Box b = new Box(new Str[]{ "ab", "c" });
+    s32 total = 0;
+    foreach (Str s in b) { total = total + s.len(); }
+    if (total != 3) return 1;
+    if (b.items[0].len() != 2) return 2;    /* 借用：元素未被 move 走 */
+    if (b.items[1].len() != 1) return 3;
+    return 0;
+}

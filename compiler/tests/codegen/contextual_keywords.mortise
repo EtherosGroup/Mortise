@@ -1,0 +1,33 @@
+/* 上下文关键字 transform / from / move（引入，convert 回退为 from）：
+ * 非声明位置是普通标识符（字段/方法/参数/局部变量/类名/函数名），
+ * 类成员起始处的声明形态（transform <类型> { / from <类型> <变量> {）仍是转换声明 */
+class Str {
+    self char[] text;
+    public s32 transform;                 /* transform 作字段名 */
+    public s32 from;                   /* from 作字段名 */
+    Str(char[] v) { this.text = v; this.transform = 0; this.from = 0; }
+    from char[] value { construct value; }   /* 声明形态：char[] → Str */
+    transform char[] { return this.text; }      /* 声明形态：Str → char[] */
+    s32 move(s32 from) { return from + this.transform + this.from; }  /* 方法名 + 参数名 */
+}
+class transform { public s32 v; transform(s32 x) { this.v = x; } }   /* 类名 */
+class from { public s32 v; from(s32 x) { this.v = x; } }       /* 类名 */
+s32 move(s32 x) { return x + 1; }                                    /* 全局函数名 */
+s32 callMove() { return move(2); }
+
+s32 main() {
+    Str s = "hi";                         /* from 声明形态生效 */
+    char[] t = s;                         /* transform 声明形态生效 */
+    if (t[0] != 'h' || t[1] != 'i') return 1;
+    s.transform = 3;
+    s.from = 4;
+    if (s.move(5) != 12) return 2;
+    transform x = new transform(7);       /* transform 作类型名 */
+    if (x.v != 7) return 3;
+    from y = new from(8);           /* from 作类型名 */
+    if (y.v != 8) return 4;
+    s32 move = 9;                         /* move 作局部变量名 */
+    if (move != 9) return 5;
+    if (callMove() != 3) return 6;
+    return 0;
+}

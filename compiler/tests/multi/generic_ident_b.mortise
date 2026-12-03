@@ -1,0 +1,4 @@
+/* §10.3：见 generic_ident_a.mortise（同源码名、不同 namespace） */
+package demo.nskb;
+namespace b;
+public class Box<T> { public T v; public Box(T x) { this.v = x; } }

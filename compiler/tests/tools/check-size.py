@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""产物体积预算（防止码生/标准库改动让产物意外膨胀）
+"""产物体积预算：码生 / 标准库改动后的产物膨胀门禁
 
-阈值刻意留足余量（当前实测值的 ~2×）：失败只说明「显著变大」，需要人工确认为何
-基准（实测，含 --gc 的类/方法裁剪、泛型骨架 P0 与函数体去重 ICF P1）：
-  hello（最小程序）           11 934 B
-  wordcount --stdlib（隐含 gc） 20 141 B
-  grep --stdlib                25 482 B
-  jsoncfg --stdlib             46 608 B
+阈值取实测值的约 1.4–1.8×；失败即显著变大，原因需人工确认
+基准（实测，含 --gc 精确到重载声明的裁剪、泛型骨架 P0 与函数体去重 ICF P1）：
+  hello（最小程序）           13 011 B
+  wordcount --stdlib（隐含 gc） 27 769 B
+  grep --stdlib                27 923 B
+  jsoncfg --stdlib             49 155 B
 """
 import os
 import subprocess
@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BIN = os.path.join(ROOT, "build", "mortisec")
-STDLIB = os.path.join(ROOT, "..", "stdlib", "mortise", "lang")
+STDLIB = os.path.join(ROOT, "..", "stdlib", "mortise")
 EXAMPLES = os.path.join(ROOT, "..", "examples")
 
 HELLO = 'package app;\ns32 main() { return 0; }\n'
@@ -45,10 +45,10 @@ def main():
     ]
     bad = 0
     parts = []
-    # 注释里的类名不能影响 GC 裁剪（修）：
-    # `--gc` 的类裁剪用「文本是否出现该标识符」判断某个类是否被引用，但原先**注释里的出现
-    # 也算引用** ⇒ 注释提到某个类名就会让该类被保留、产物变大（实测 25 540 B → 56 145 B）
-    # 这里把同一段程序写成两种输入：注释提到库里的类 vs 不提，尺寸必须一致
+    # 注释里的类名不影响 GC 裁剪（修）
+    # `--gc` 的类裁剪按「文本是否出现该标识符」判断引用；原先注释里的出现也算引用
+    # ⇒ 注释提到类名即保留该类、产物变大（实测 25 540 B → 56 145 B）
+    # 此处同一程序写成两种输入（注释提到库里的类 / 不提），尺寸一致
     cmt_dir = os.path.join(tmp, "gccmt")
     os.makedirs(cmt_dir, exist_ok=True)
     methods = "\n".join(f"    public s32 m{i}(s32 a) {{ return a + {i}; }}" for i in range(30))
@@ -58,7 +58,7 @@ def main():
     with open(os.path.join(cmt_dir, "main.mortise"), "w", encoding="utf-8") as fh:
         fh.write("package app;\ns32 main() { return 0; }\n")
     with open(os.path.join(cmt_dir, "anno.mortise"), "w", encoding="utf-8") as fh:
-        # 注释里提到 Big，但代码里从不使用它（helper 也不被调用）
+        # 注释提到 Big，代码未使用（helper 亦未被调用）
         fh.write("package app;\n/* 这里提到 Big，纯注释。 */\ns32 helper() { return 1; }\n")
     size_cmt = build(["--stdlib", cmt_dir,
                       os.path.join(cmt_dir, "anno.mortise"),

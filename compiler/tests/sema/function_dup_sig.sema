@@ -1,0 +1,3 @@
+sema error: line 3 col 0: duplicate function 'f' with the same parameter types (return type is not part of the overload signature)
+sema error: line 5 col 0: duplicate function 'g' with the same parameter types (return type is not part of the overload signature)
+semantic check failed: 2 error(s)

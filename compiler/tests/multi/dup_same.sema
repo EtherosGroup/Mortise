@@ -1,2 +1,2 @@
-sema error: line 4 col 0: duplicate declaration of function 'shared'
+sema error: line 4 col 0: duplicate function 'shared' with the same parameter types (return type is not part of the overload signature)
 semantic check failed: 1 error(s)

@@ -194,7 +194,7 @@
   27:24  punct     <
         punct op = <
   27:25  ident     T
-  27:27  keyword   extends
+  27:27  ident     require
   27:35  ident     Drawable
   27:43  punct     >
         punct op = >
@@ -264,7 +264,7 @@
         punct op = ;
   39:4   punct     }
         punct op = }
-  40:4   keyword   transform
+  40:4   ident     transform
   40:14  ident     Drawable
   40:23  punct     {
         punct op = {
@@ -283,7 +283,7 @@
         punct op = ;
   42:4   punct     }
         punct op = }
-  43:4   keyword   from
+  43:4   ident     from
   43:9   ident     s32
   43:13  ident     v
   43:15  punct     {

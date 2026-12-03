@@ -1,0 +1,17 @@
+/* 顶层函数重载 + 递归：不同签名的递归各自调用自己的重载
+ * 整数二元表达式静态类型是 s32（语言既有规则），故用 s64 中间变量保证实参类型 */
+s32 countdown(s32 n) {
+    if (n <= 0) return 0;
+    s32 m = n - 1;
+    return countdown(m) + 1;
+}
+s64 countdown(s64 n) {
+    if (n <= 0) return 0;
+    s64 m = n - 1;
+    return countdown(m) + 2;
+}
+s32 main() {
+    if (countdown(3) != 3) return 1;           /* s32 重载：每层 +1 */
+    if (countdown((s64)3) != 6) return 2;      /* s64 重载：每层 +2 */
+    return countdown(3) * 10 + (s32)countdown((s64)3);   /* 3*10 + 6 = 36 */
+}

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""真实代码覆盖率（gcov）：把编译器用 `--coverage` 插桩后，按 `make test` 的**模式集**跑一遍
-全部夹具，再对每个源文件报「已执行行数 / 总行数」
+"""真实代码覆盖率（gcov）：插桩编译器按 `make test` 的模式集跑全部夹具，
+按源文件报「已执行行数 / 总行数」
 
-为什么按模式集跑而不是随便跑几个：`--check` / `--emit` / `--elf` / `--obj` / `--shared` / `--lib`
-各自走不同代码（前端 / 码生 / 内置汇编器与 ELF 写入器 / 元数据读写信道），少一个模式就会把
-整条路径算成"未覆盖"，得出的低覆盖数字就不可信
-
-信息性检查：不设阈值、不影响 `make test`（`make check-coverage` 手动跑，约 20 秒）
+模式集取值：`--check` / `--emit` / `--elf` / `--obj` / `--shared` / `--lib` 各走不同代码
+（前端 / 码生 / 内置汇编器与 ELF 写入器 / 元数据读写信道）；缺一个模式，整条路径计入未覆盖
+信息性检查：不设阈值、不进 `make test`；`make check-coverage` 手动跑，约 20 秒
 """
 import glob
 import gzip
@@ -38,12 +36,11 @@ def build():
 
 
 def sweep_calls():
-    """**广度扫描**：对 `tests/**` 下每个 `.mortise` 都跑一遍全部模式
+    """广度扫描：`tests/**` 下每个 `.mortise` 跑一遍全部模式
 
-    与"套件驱动"互补：套件按特性挑文件（例如只对 bounds 用例加 `--bounds-check`），
-    广度扫描则**均匀**覆盖 —— 两者都要；会各漏一半（实测：只有套件时 `lexer.c` 94.3%、
-    `ast.c` 81.0%；只有广度扫描时 `lib.c` 81.7%、`main.c` 91.6%；两者相加见下）
-    扫描集从语料 glob 派生（新增夹具自动纳入），仍然不需要手维护"该跑哪些模式"的清单
+    与套件驱动互补：套件按特性挑文件（只有 bounds 用例加 `--bounds-check`），广度扫描均匀覆盖
+    实测：只有套件时 `lexer.c` 94.3%、`ast.c` 81.0%；只有广度扫描时 `lib.c` 81.7%、`main.c` 91.6%
+    扫描集从语料 glob 派生（新增夹具自动纳入），模式清单无需手维护
     """
     calls = []
     modes = ("--check", "--emit", "--parse", "--elf", "--obj", "--shared",
@@ -73,7 +70,7 @@ def sweep_calls():
                 for ln in fh:
                     if ln.strip().startswith("#"):
                         continue
-                    files += ln.split()              # 每行是空格分隔的多个文件名（别按行拆）
+                    files += ln.split()              # 每行是空格分隔的多个文件名
             files = [os.path.join(mp, x) for x in files]
             calls.append([COV, "--check"] + files)
             calls.append([COV, "--emit"] + files)
@@ -82,14 +79,14 @@ def sweep_calls():
 
 
 def suite_calls():
-    """**直接让套件跑在插桩编译器上**：`make test BIN=build/mortisec-cov`（约 1 分钟）
+    """套件跑在插桩编译器上：`make test BIN=build/mortisec-cov`（约 1 分钟）
 
-    这样"模式集"自动等于套件实际跑的东西 —— 不再手维护模式清单。此前手维护漏过五处
+    模式集自动等于套件实际执行的命令集；手维护版本漏过五处
     （`--parse`/裸 token 流、畸形元数据、`--bounds-check`、`--lib <库名>`+`--libdir`/`--syslibdir`、
-    依赖链），每一处都得出过假低覆盖。返回 (FAIL 行数, SKIP 行数, 前几条 FAIL)
+    依赖链），每处都产生过假低覆盖。返回 (FAIL 行数, SKIP 行数, 前几条 FAIL)
     """
-    # 同时把**汇编 harness** 也建成插桩版：asm 夹具（tests/asm/*.s）只经过它
-    # 变量走**环境**而不是 make 命令行（含空格的 `VAR=a b c` 会被 make 当成目标名）
+    # 汇编 harness 同时建成插桩版：asm 夹具（tests/asm/*.s）只经过它
+    # 变量走环境而非 make 命令行（含空格的 `VAR=a b c` 会被 make 当作目标名）
     env = dict(os.environ)
     env["HARNESS"] = "build/asm/harness-cov"
     env["HARNESS_CFLAGS"] = "-g --coverage -O0"
@@ -100,11 +97,10 @@ def suite_calls():
     return len(fails), len(skips), fails[:3]
 
 
-# 诊断文案里**已判定**的未触发项：行号 → 理由。这些是**防御分支 / 被遮蔽的重复实现**，
-# 不是缺口
-# 有了这份清单，`--diagnostics` 里**新增**的未触发项才是真信号
-# **按文案**做键（不是行号 —— 行号会随源码增删整体位移，就踩过：
-# 给 sema.c 加了个助手，三条从 1491/3016/3279 移到 1515/3048/3311）
+# 诊断文案中已判定的未触发项：文案 → 理由（防御分支 / 被遮蔽的重复实现，非缺口）
+# 证据 与 tests/known-issues/README.md
+# `--diagnostics` 里新增的未触发项即真信号
+# 键取文案而非行号：行号随源码增删整体位移（加助手，三条从 1491/3016/3279 移到 1515/3048/3311）
 DIAG_KNOWN_DEAD = (
     ("cannot move '%s' while borrowed",
      "被遮蔽的重复实现（同文案另有 3 处都先 return）"),
@@ -126,14 +122,14 @@ def diag_known_reason(msg):
             return why
     return None
 
-cov_line_counts = {}    # {源文件: {行号: 执行次数}} —— `--diagnostics` 用它查每条 sema_err 是否触发
+cov_line_counts = {}    # {源文件: {行号: 执行次数}}；`--diagnostics` 用它查 sema_err 是否触发
 
 
 def measure():
     """跑一遍 gcov，返回 {源文件: (百分比, 已执行行, 总行)}，并填充 `cov_line_counts`
 
-    用 `gcov -j`（JSON）取**精确行数**：早先用 `-n` 的百分比反算行数，四舍五入会把微小增量
-    吃掉（两栏只差几行时看起来"完全没变"，实测踩过）。gcov 把 JSON 写到当前目录，用完即删
+    用 `gcov -j`（JSON）取精确行数：`-n` 的百分比反算行数会因四舍五入吃掉微小增量
+    （两栏相差几行时显示不变）。gcov 把 JSON 写到当前目录，用完即删
     """
     got = {}
     cov_line_counts.clear()
@@ -145,7 +141,7 @@ def measure():
         for gcno in gcnos:
             if not os.path.exists(gcno):
                 continue
-            # gcov 把 JSON 写到**当前目录**、名字取自 gcno 的 basename（不在 gcno 旁边）
+            # gcov 的 JSON 写在当前目录，名字取 gcno 的 basename
             json_path = os.path.join(ROOT, os.path.basename(gcno)[:-len(".gcno")] + ".gcov.json.gz")
             sh(["gcov", "-j", gcno])
             if not os.path.exists(json_path):
@@ -173,13 +169,13 @@ def measure():
 
 
 def fuzz_calls(count, seed):
-    """一小批**变异输入**：复用 tests/fuzz/mutate.py 里的变异函数（它本身可被 import）
+    """一小批变异输入：复用 `tests/fuzz/mutate.py` 的变异函数（可 import）
 
-    为什么要分两栏：`lib.c`/`sema.c` 的一部分防御分支只在畸形/极端输入下才走到，而畸形输入来自
-    变异扫描、不在套件的调用集内 —— 不分开看就会把"被 fuzz 覆盖"误判成"缺口"
+    分栏原因：`lib.c` / `sema.c` 的部分防御分支只在畸形输入下走到，畸形输入不在套件调用集内
+    两栏合看会把 fuzz 覆盖误判成缺口
     """
     sys.path.insert(0, os.path.join(ROOT, "tests", "fuzz"))
-    sys.dont_write_bytecode = True          # 别在 tests/fuzz/ 下留 __pycache__
+    sys.dont_write_bytecode = True          # 不在 tests/fuzz/ 下留 __pycache__
     import mutate as fz                                   # noqa: E402
     import random                                         # noqa: E402
     rnd = random.Random(seed)
@@ -201,13 +197,13 @@ def fuzz_calls(count, seed):
 
 
 def lib_fuzz_calls(count, seed):
-    """**元数据变异**输入：源码变异碰不到 `lib.c` 的元数据防御分支，只有变异**库对象字节**才会
+    """元数据变异输入：`lib.c` 的元数据防御分支只经变异库对象字节到达
 
-    复用 `tests/fuzz/mutate_lib.py` 的 `mutate_meta`/`mutate_elf`（模块可 import）。基准对象用插桩
-    编译器自己造（顺便覆盖写入侧）
+    复用 `tests/fuzz/mutate_lib.py` 的 `mutate_meta` / `mutate_elf`（模块可 import）
+    基准对象由插桩编译器生成（同时覆盖写入侧）
     """
     sys.path.insert(0, os.path.join(ROOT, "tests", "fuzz"))
-    sys.dont_write_bytecode = True                        # 别在 tests/fuzz/ 下留 __pycache__
+    sys.dont_write_bytecode = True                        # 不在 tests/fuzz/ 下留 __pycache__
     import mutate_lib as fl                               # noqa: E402
     import random                                         # noqa: E402
     base_o = os.path.join(WORK, "cov-base.o")
@@ -267,7 +263,7 @@ def main():
     tot_all = sum(v[2] for v in both.values())
     if tot_all:
         print("合计（两栏相加）%4d/%d 行 = %.1f%%" % (tot_ex, tot_all, 100.0 * tot_ex / tot_all))
-    # 诊断文案覆盖：`sema_err(` 调用点里多少被触发过（默认打印一行；`--diagnostics` 打印完整清单）
+    # 诊断文案覆盖：`sema_err(` 调用点的触发数（默认一行；`--diagnostics` 打完整清单）
     diag_hit, diag_miss = 0, []
     diag_total = 0
     if "sema" in both:
@@ -279,10 +275,10 @@ def main():
                 if counts.get(n, 0) > 0:
                     diag_hit += 1
                 else:
-                    # 文案可能写在下一行（多行调用）：拼上看文案； DIAG_KNOWN_DEAD 的
-                    # 文案匹配永远打不中（只拿到 `sema_err(s, ...` 这一截）
+                    # 文案可能写在下一行（多行调用）：只拿到 `sema_err(s, ...` 这一截时
+                    # DIAG_KNOWN_DEAD 的文案匹配打不中
                     msg = line.strip()
-                    # 多行调用：引号数不成对说明文案续到下一行，拼上（最多 2 行）
+                    # 多行调用：引号数不成对即文案续行，拼上（最多 2 行）
                     k = n
                     while k < len(sema_lines) and k < n + 3:
                         if '"' in msg and msg.count('"') % 2 == 0:
@@ -290,8 +286,8 @@ def main():
                         msg = msg + " " + sema_lines[k].strip()
                         k += 1
                     diag_miss.append((n, 0, msg[:200]))
-    # 行级证据：低覆盖文件的**具体未执行行号**（只列可执行行）—— 便于判断"是缺口还是只在特殊输入下走"
-    # `--dead <名>` 可对指定文件（不受 88% 阈值限制）打印**完整**清单 —— 逐行分类时要用全量，别用截断的
+    # 行级证据：低覆盖文件的未执行行号（只列可执行行）
+    # `--dead <名>` 对指定文件（不受 88% 阈值限制）打印全量清单，逐行分类用全量
     want = None
     if "--dead" in sys.argv:
         i = sys.argv.index("--dead")
@@ -301,16 +297,15 @@ def main():
         s = want.replace("src/", "").replace(".c", "")
         if s in both:
             pct, _ex, _tot, dead = both[s]
-            # 两栏语义：只有**两栏都没覆盖**才算暗（此前只取第二栏，偏悲观）
+            # 两栏语义：两栏都未覆盖才算暗（只取第二栏时偏悲观）
             dead = sorted(set(dead) & set(suite.get(s, (0.0, 0, 1, []))[3]))
             print("src/%s.c 未执行 %d 行（全量）：%s" % (s, len(dead), ", ".join(str(x) for x in dead)))
-            # 按**所属函数**分组（大括号配对，不是"缩进看起来像"）—— 未覆盖行常常整族集中在
-            # 一个函数的少数分支上，先看分布再决定读哪一段，比从头翻 300 行快得多
+            # 按所属函数分组（大括号配对，非缩进）—— 未覆盖行常集中在单个函数的少数分支
+            # 先看分布再决定读哪一段
             funcs = []
             srcl = open(os.path.join(ROOT, "src", s + ".c"), encoding="utf-8").read().split("\n")
-            # 定义行可能**跨行**（返回类型一行、函数名一行），故用"列 0 起始 + 往后几行凑齐
-            # `(` 与 `{`"来识别 —— 只按单行匹配会漏掉这类定义，把它们内部的未覆盖行全算成
-            # "不在任何函数内"（早先版本就这样漏了 92 行）
+            # 定义行可能跨行（返回类型一行、函数名一行）：按「列 0 起始 + 往后凑齐 `(` 与 `{`」识别
+            # 单行匹配漏掉这类定义，其内部未覆盖行计入「不在任何函数内」（早先版本漏 92 行）
             for i, l in enumerate(srcl):
                 if not l or l[0].isspace() or l.startswith(("#", "}", "/*", "*", "//")):
                     continue
@@ -345,8 +340,8 @@ def main():
         else:
             print("没有这个源文件：", want)
         return 0
-    # `--diagnostics`：**诊断文案覆盖** —— `sema_err(` 调用点里有多少被真正触发过
-    # 行覆盖率会被"没走到的普通分支"稀释；这个指标直接对应"每条错误文案是否都有用例"
+    # `--diagnostics`：诊断文案覆盖 —— `sema_err(` 调用点的触发数
+    # 行覆盖率被未走到的普通分支稀释；该指标对应「每条错误文案是否都有用例」
     _known = sum(1 for _n, _c, _m in diag_miss if diag_known_reason(_m))
     print("诊断文案覆盖：%d/%d 条 `sema_err(` 调用点被触发（%.0f%%）；"
           "未触发 %d 条，其中 **%d 条已判定为非缺口**（防御/被遮蔽，见 DIAG_KNOWN_DEAD）"
@@ -384,7 +379,7 @@ def main():
             counts[fam] = counts.get(fam, 0) + 1
         for fam, cnt in sorted(counts.items(), key=lambda kv: -kv[1]):
             print("  %-14s %d" % (fam, cnt))
-        # 收敛提示：清单越短，剩下的越是"成对路径的第二半 / 防御性兜底"，不必每轮重新判断一遍
+        # 收敛提示的构成
         print("收敛提示：剩余项多为① 成对路径的第二半（读/写、裸名/限定名、表达式/声明初始化）；"
               "② 防御性兜底（`unexpected expression|statement node`，读码 + 探针支持不可达）；"
               "③ 需 `--lib` 构造的库侧诊断。挑用例时**按行号**取，且先读该分支的到达条件。")

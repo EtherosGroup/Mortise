@@ -1,4 +1,4 @@
-/* `import <pkg>.<ns>.<成员>;`（点分形式，规范 4.2「导入类成员 WindowHandle」）：
+/* `import <pkg>.<ns>.<成员>;`（点分形式，规范 4.2「导入类成员 Widget」）：
  * 末段是命名空间时是"导入命名空间"；是"导入该命名空间下的成员"（类/函数）
  * 成员级修饰符生效（规范 6.2）：使用方在 package app，故被使用的构造器与方法要 public */
 package demo.lib;

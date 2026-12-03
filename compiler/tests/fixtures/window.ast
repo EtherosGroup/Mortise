@@ -1,15 +1,1 @@
-package myApp;
-import tenon.display.desktop.WindowHandle;
-import tenon.display.desktop.structure::*;
-import tenon.display.desktop.service;
-namespace main;
-func s32 main(char** args) {
-  {
-    var CommonWindow window = new CommonWindow;
-    window.setTitle("myAppWindow").setSizeX(100).setLocateY(-10);
-    var WindowHandle handle = service::createWindow(window);
-    if (((handle != null) && (window == handle)))
-    return 0;
-    return 1;
-  }
-}
+tests/fixtures/window.mortise: parse error: expected punctuation (line 20 col 11)

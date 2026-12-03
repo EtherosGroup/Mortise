@@ -1,0 +1,4 @@
+/* §10.3：a::Box<s32> 与 b::Box<s32> 的类身份不同 → 签名键不同，两个重载合法 */
+package demo.nska;
+namespace a;
+public class Box<T> { public T v; public Box(T x) { this.v = x; } }

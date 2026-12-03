@@ -1,2 +1,3 @@
-sema error: line 3 col 38: override target 'n' not found in implemented interfaces or ancestor classes
-semantic check failed: 1 error(s)
+sema error: line 3 col 0: class 'C' does not implement interface method 'I::m()' (add 'override I::m ...' or a same-signature method, or declare the class 'abstract')
+sema error: line 3 col 38: interface 'I' has no method matching 'n()'
+semantic check failed: 2 error(s)

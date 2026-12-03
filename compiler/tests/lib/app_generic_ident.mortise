@@ -1,0 +1,19 @@
+/* 跨库泛型身份：本单元的 Box<T> 与库里的 Box<T> 是**不同类**（类身份不同 ⇒ 签名键不同），
+ * Kid::f(本单元 Box<s32>) 不是对库 Base::f(库 Box<s32>) 的覆写；Base& b = new Kid() 后
+ * b.run() 经虚分派调用**库里的** f 并返回 5（误判成覆写会返回 77） */
+package demo.app;
+import demo.gid.gid::Base;
+
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+}
+
+class Kid extends Base {
+    public s32 f(Box<s32> x) { return 77; }
+}
+
+s32 main() {
+    Base& b = new Kid();
+    return b.run();
+}

@@ -1,0 +1,7 @@
+/* 按值遍历：临时标量数组的堆块必须在循环结束释放（--check-leaks 0；泄漏 exit 140） */
+s32 main() {
+    s32 t = 0;
+    foreach (s32 v in new s32[]{ 1, 2, 3 }) { t = t + v; }
+    if (t != 6) return 1;
+    return 0;
+}

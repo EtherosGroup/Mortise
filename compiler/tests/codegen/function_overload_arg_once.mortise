@@ -1,0 +1,18 @@
+/* 顶层函数重载：实参只求值一次（x++ 传给多候选重载，x 只加一次） */
+s32 f(s32 x) { return x; }
+s32 f(s64 x) { return (s32)x + 100; }
+s32 f(char c) { return 200; }
+
+s32 main() {
+    s32 x = 0;
+    s32 r = f(x++);
+    if (x != 1) return 1;
+    if (r != 0) return 2;
+    s32 y = 5;
+    s32 r2 = f(y++);
+    if (y != 6) return 3;
+    if (r2 != 5) return 4;
+    char ch = 'a';
+    if (f(ch) != 200) return 5;
+    return 0;
+}

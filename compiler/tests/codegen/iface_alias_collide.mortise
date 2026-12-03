@@ -1,0 +1,15 @@
+/* §10.2：接口槽键必须带接口身份。C<T> 自身有 f(s32) 与 f(T) 两个重载，
+ * 同时 implements I<s32>；接口别名（I<s32>::f）不得覆盖实现类自己的 f(s32) 槽
+ * 期望：经 I<s32>& 分派选中 f(s32)=10，类内 f(T)（T=s64）不被别名劫持 */
+interface I<T> { s32 f(T x); }
+class C<T> implements I<s32> {
+    s32 f(s32 x) { return 10; }
+    s32 f(T x) { return 20; }
+}
+s32 main() {
+    C<s64> c = new C<s64>();
+    { I<s32>& i = c; if (i.f(3) != 10) return 1; }
+    if (c.f((s64)5) != 20) return 2;
+    if (c.f(7) != 10) return 3;
+    return 0;
+}

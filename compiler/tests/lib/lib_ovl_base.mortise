@@ -1,0 +1,10 @@
+/* 库：可被继承的基类（跨库继承 + 重载） */
+package demo.ovl;
+library namespace ovlbase;
+
+public class Base {
+    public s32 n;
+    public Base(s32 start) { this.n = start; }
+    public s32 get() { return this.n; }
+    public s32 calc(s32 x) { return this.n + x; }
+}

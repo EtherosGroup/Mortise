@@ -68,7 +68,7 @@ static void dump_expr(const struct mc_node *n)
             struct mc_new *x = (struct mc_new *)n;
             fputs("new ", stdout); dump_type(mc_to_type(x->type));
             if (x->lit) {
-                /* `new T[]{...}`：MCN_FILL 打印成空槽，便于对照源码 */
+                /* 数组字面量：MCN_FILL 打印成空槽，与源码形状一致 */
                 fputs("{", stdout);
                 for (struct mc_node *a = x->elems; a; a = a->next) {
                     if (a != x->elems) fputs(", ", stdout);
@@ -171,7 +171,9 @@ static void dump_stmt(const struct mc_node *n, int l)
                 struct mc_vardecl *v = (struct mc_vardecl *)f->var;
                 dump_type(v->type); printf(" %s", v->name);
             } else { dump_stmt(f->var, 0); }
-            fputs(" in ", stdout); dump_expr(f->col); fputs(")\n", stdout); dump_stmt(f->body, l); break;
+            fputs(" in ", stdout);
+            if (f->iter_move) fputs("move ", stdout);
+            dump_expr(f->col); fputs(")\n", stdout); dump_stmt(f->body, l); break;
         }
         case MCN_RETURN: {
             struct mc_return *r = (struct mc_return *)n;
@@ -451,12 +453,15 @@ int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node
             const struct mc_new *x = (const struct mc_new *)expr;
             const struct mc_type *t = (const struct mc_type *)x->type;
             if (!t || t->tkind != MT_ARRAY) return 0;
-            /* 只认非常量长度（堆分配）；定长栈数组的存储在被调用方栈帧里，不能跨函数交出 */
+            /* 数组字面量 `new T[]{...}`：**堆**分配（长度由元素个数推出），块可由调用方接管
+             * 按栈数组处理会让 `foreach (x in makeStrs())` 与字面量实参被判为借用视图 */
+            if (x->lit) return 1;
+            /* 其余只认非常量长度（堆分配）；定长栈数组的存储在被调用方栈帧里，不能跨函数交出 */
             return t->size && t->size->kind != MCN_INT_LIT;
         }
         case MCN_IDENT: {
             const struct mc_ident *id = (const struct mc_ident *)expr;
-            /* body 可能是**语句列表**（`body_returns_all` 递归后传入），用列表查找才能扫完整个函数体 */
+            /* body 可能是**语句列表**（`body_returns_all` 递归时传入），按列表查找 */
             const struct mc_vardecl *d = find_local_decl_list(body, id->name);
             if (!d || !d->type || d->type->tkind != MT_ARRAY) return 0;   /* 不是本函数数组局部变量 → 视图 */
             return mc_expr_is_fresh_heap_array(root, body, d->init, depth - 1);
@@ -465,19 +470,19 @@ int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node
             const struct mc_node *fn = find_fn_node(root, ((const struct mc_call *)expr)->fn);
             return fn ? mc_fn_returns_owned_array(root, fn) : 0;
         }
-        /* ：三元表达式两侧都是「本函数新产生的堆运行时数组」时，结果也交出所有权
-         * 这让 sema 的「临时数组不能直接作数组实参」守卫仍能拦住 `use(c ? f() : g())`
-         * （codegen 只清理 MCN_CALL / MCN_NEW 形态的临时代码，三元不清理 ⇒ 必须拒绝） */
+        /* 三元：两侧都是「本函数新产生的堆运行时数组」时结果也交出所有权
+         * codegen 不清理三元形态的临时代码（只清理 MCN_CALL / MCN_NEW）
+         * ⇒ sema 的「临时数组不能直接作数组实参」守卫仍拦住 `use(c ? f() : g())` */
         case MCN_TERNARY: {
             const struct mc_ternary *t = (const struct mc_ternary *)expr;
             return mc_expr_is_fresh_heap_array(root, body, t->a, depth - 1) &&
                    mc_expr_is_fresh_heap_array(root, body, t->b, depth - 1);
         }
-        /* ：`return null;` 视为「调用方可接管的返回」——空指针 free 是安全的
-         * （所有释放点都先判空），于是 `readFile` 这类「失败 null / 成功堆数组」的 API
-         * 也能被识别成所有权移交；「混合分支」永远判否 ⇒ 成功分支的堆数组在调用方泄漏 */
+        /* `return null;` 视作「调用方可接管的返回」：所有释放点先判空，free(NULL) 安全
+         * 于是「失败 null / 成功堆数组」的 API 也归为所有权移交
+         * 混合分支判否 ⇒ 成功分支的堆数组在调用方泄漏 */
         case MCN_NULL_LIT: return 1;
-        default: return 0;   /* 成员/下标/三元/转换/字面量：视图或不确定 → 保守判否 */
+        default: return 0;   /* 成员/下标/转换/字面量：视图或不确定 → 保守判否 */
     }
 }
 

@@ -1,7 +1,2 @@
-sema error: line 8 col 28: generic type 'C' expects 2 type argument(s), got 1
-sema error: line 8 col 28: note: 'C' declares type parameter(s) 'T' (has a bound), 'B'
-sema error: line 8 col 28: note: multi-bound 'T extends A, B' is not supported (规范 9.2 supports a single upper bound); the trailing name was parsed as a separate type parameter — declare a single bound
-sema error: line 8 col 41: generic type 'C' expects 2 type argument(s), got 1
-sema error: line 8 col 41: note: 'C' declares type parameter(s) 'T' (has a bound), 'B'
-sema error: line 8 col 41: note: multi-bound 'T extends A, B' is not supported (规范 9.2 supports a single upper bound); the trailing name was parsed as a separate type parameter — declare a single bound
-semantic check failed: 6 error(s)
+sema error: line 16 col 12: type parameter 'T' has more than one non-interface requirement ('Base' and 'E'); at most one class/enum/basic type is allowed, interfaces are unlimited (requirements: Base & E)
+semantic check failed: 1 error(s)

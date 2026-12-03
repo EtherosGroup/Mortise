@@ -1,0 +1,33 @@
+/* docs/05 §5.7 形态（task-12 回归）：具体基类方法 area() + 接口 override 同名同签名
+ * override 接管接口槽的同时**也必须接管祖先具体方法的类槽** —— 后果：
+ *   - twice() 里的虚分派会调到 Figure::area → 0*2 而不是 9*2；
+ *   - 经 Figure& 引用调用会拿到 0 而不是 25
+ * 期望：自身/基类引用/接口引用都虚分派到最派生实现；super.area() 仍是父类实现 */
+package doc.c05;
+
+interface Shape { s32 area(); }
+
+class Figure {
+    public s32 k;
+    public Figure(s32 k) { this.k = k; }
+    public s32 area() { return 0; }
+    public s32 twice() { return this.area() * 2; }
+}
+class Square extends Figure implements Shape {
+    public s32 side;
+    public Square(s32 s) { super(1); this.side = s; }
+    public override Shape::area s32 area() { return this.side * this.side; }
+    public s32 parentArea() { return super.area(); }
+}
+
+s32 main() {
+    Square s = new Square(3);
+    if (s.area() != 9) return 1;
+    if (s.twice() != 18) return 2;
+    if (s.parentArea() != 0) return 3;
+    Shape sh = new Square(4);
+    if (sh.area() != 16) return 4;
+    Figure f = new Square(5);
+    if (f.area() != 25) return 5;
+    return 0;
+}

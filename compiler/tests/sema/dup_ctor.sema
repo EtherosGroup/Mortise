@@ -1,2 +1,2 @@
-sema error: line 6 col 4: class 'A' declares more than one constructor: overloading is not supported (every constructor would emit 'A_ctor')
+sema error: line 6 col 4: duplicate constructor in class 'A': the same parameter types are declared twice
 semantic check failed: 1 error(s)

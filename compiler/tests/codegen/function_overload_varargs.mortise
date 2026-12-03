@@ -1,0 +1,14 @@
+/* 顶层函数重载：定参 vs 变参（f(s32) 与 f(s32...)）；多候选走重载解析，s32[] 转发到变参 */
+s32 total(s32 x) { return 1; }
+s32 total(s32... xs) { s32 n = 0; foreach (s32 v in xs) { n = n + 1; } return n + 10; }
+
+s32 main() {
+    if (total(5) != 1) return 1;               /* 单个 s32 → 定参 */
+    if (total(5, 6) != 12) return 2;           /* 两个实参 → 变参（2 + 10） */
+    if (total() != 10) return 3;               /* 零元变参 */
+    s32[] arr = new s32[2];
+    arr[0] = 1;
+    arr[1] = 2;
+    if (total(arr) != 12) return 4;            /* 数组转发 → 变参（2 + 10） */
+    return total(5) + total(5, 6) + total() + total(arr);   /* 1 + 12 + 10 + 12 = 35 */
+}

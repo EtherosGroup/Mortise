@@ -1,0 +1,23 @@
+/* 覆写 + 新增重载共存在同一个类里：
+ * 同签名 = 覆写（经基类引用虚分派到子类），不同签名 = 新重载（静态按实参选） */
+class Base {
+    s32 m() { return 1; }
+    s32 m(s32 x) { return x; }
+    s32 m(s32 x, s32 y) { return x + y; }
+}
+class Sub extends Base {
+    s32 m() { return 2; }                    /* 覆写 Base::m() */
+    s32 m(s32 x, s32 y) { return x * y; }    /* 新增重载（基类没有这个签名） */
+}
+s32 main() {
+    Base b1 = new Sub();
+    if (b1.m() != 2) return 61;              /* 虚分派到 Sub::m() */
+    if (b1.m(5) != 5) return 62;             /* 基类重载 */
+    Base b2 = new Base();
+    if (b2.m() != 1) return 63;
+    Sub s = new Sub();
+    if (s.m() != 2) return 64;
+    if (s.m(5) != 5) return 65;              /* 继承来的重载 */
+    if (s.m(5, 6) != 30) return 66;          /* 子类新增重载 */
+    return s.m() + s.m(5) + s.m(5, 6) / 10;  /* 2 + 5 + 3 = 10 */
+}

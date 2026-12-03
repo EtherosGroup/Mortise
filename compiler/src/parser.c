@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* parser.c — Mortise 递归下降语法分析器
  * 依据 mortise-spec.md (v0.2)
- *  - 点分路径（package/import）允许关键字作路径段（用户已确认），如 mortise.util.annotation
+ *  - 点分路径（package/import）允许关键字作路径段（已确认的语法），如 mortise.util.annotation
  *  - '**' 通配由 '.' '*','*' 组合识别；'char**' 为指针的指针（'*','*'）
  */
 #define _POSIX_C_SOURCE 200809L
@@ -15,10 +15,9 @@ static char g_errbuf[256];
 static int  g_err = 0;
 static unsigned g_cur_line, g_cur_col;
 static void set_err(const char *m) {
-    /* **首个错误优先**：`set_err` 是覆盖写，而解析错误会**级联** ——
-     * 后面的 expected punctuation 之类常把**根因**（如「C 风格类型名不采用」）盖掉 ✗
-     * 根因优先，后来的错误不再覆盖。这会改变若干解析消息，故 `docs/` 里
-     * **逐字引用编译器输出**的引文需同步再生（本轮已一并处理 ✓） */
+    /* **首个错误优先**：`set_err` 是覆盖写，而解析错误会**级联**，
+     * 后面的 expected punctuation 常把**根因**盖掉
+     * 根因优先，后来的错误不再覆盖。`docs/` 里**逐字引用编译器输出**的引文随之再生 */
     if (g_err) return;
     g_err = 1;
     snprintf(g_errbuf, sizeof g_errbuf, "%s (line %u col %u)", m,
@@ -127,6 +126,24 @@ static int pcur(const struct mc_parser *p, int off, enum mc_punct_op op)
 static int tok_is(const struct mc_parser *p, int off, const char *name)
 { const mc_token *t = ptok(p, off); return t && t->text && strcmp(t->text, name) == 0; }
 static void adv(struct mc_parser *p) { if (p->idx < p->ntok) p->idx++; }
+
+/* ---------- 上下文关键字试探 ----------
+ * transform / from / move / iteration 不进保留字表：解析器在**语法形态明确的位置**按文本识别，
+ * 其余位置当普通标识符。试探失败要完整回滚（token 位置 + 首个错误状态）：
+ * 不回滚时「方法返回类型恰好叫 transform」这类合法代码被误报解析错误 */
+struct parse_ckpt { int idx; int err; char msg[256]; };
+static void ckpt_save(struct mc_parser *p, struct parse_ckpt *c)
+{
+    c->idx = p->idx;
+    c->err = g_err;
+    snprintf(c->msg, sizeof c->msg, "%s", g_errbuf);
+}
+static void ckpt_restore(struct mc_parser *p, const struct parse_ckpt *c)
+{
+    p->idx = c->idx;
+    g_err = c->err;
+    snprintf(g_errbuf, sizeof g_errbuf, "%s", c->msg);
+}
 static const mc_token *expect_ident(struct mc_parser *p)
 {
     const mc_token *t = cur(p);
@@ -145,8 +162,7 @@ static struct mc_type *parse_type(struct mc_parser *p);
 static struct mc_type *parse_type_inner(struct mc_parser *p);
 static struct mc_node *parse_stmt_inner(struct mc_parser *p);
 
-/* 递归深度上限：parser 每层栈帧不大，但 3~4 万层嵌套仍会爆栈（实测 4 万层括号
- * ⇒ SIGSEGV）。取 4096 层作为上限，正常程序远达不到 */
+/* 递归深度上限：3~4 万层嵌套会爆栈（实测 4 万层括号 ⇒ SIGSEGV），上限取 4096 层 */
 #define MC_PARSE_MAX_DEPTH 4096
 static struct mc_node *parse_stmt(struct mc_parser *p);
 static struct mc_node *parse_expr(struct mc_parser *p);
@@ -156,7 +172,7 @@ static int path_seg_ok(const mc_token *t)
 {
     if (!t) return 0;
     if (t->kind == MTC_IDENT) return 1;
-    /* 允许关键字作包/namespace 段（用户已确认），但不含 '@' 等 */
+    /* 允许关键字作包/namespace 段，不含 '@' 等 */
     return t->kind > MTC_KW_PACKAGE && t->kind <= MTC_KW_THIS;
 }
 static struct mc_lexpath *parse_path_segs(struct mc_parser *p)
@@ -266,8 +282,8 @@ static struct mc_type *parse_type_inner(struct mc_parser *p)
     if (t->kind == MTC_KW_VOID) { ty = new_type(MT_PRIMARY, loc); ty->name = strdup("void"); adv(p); }
     else if (t->kind == MTC_IDENT) {
         /* 规范 3.1：C 风格 `int`/`short`/`long`/`float`/`double` **不采用**，一律用定宽类型
-         * 这些名字出现在**类型位置**时给出规范引文（只会报通用的 expected punctuation ✗；
-         * 因「首个错误优先」已落地，本条不会被后续级联错误覆盖 ✓） */
+         * 这些名字出现在**类型位置**时给出规范引文（通用报错是 expected punctuation，
+         * 指不到根因；首个错误优先，本条不会被后续级联错误覆盖） */
         if (t->text && (strcmp(t->text, "int") == 0 || strcmp(t->text, "short") == 0 ||
                         strcmp(t->text, "long") == 0 || strcmp(t->text, "float") == 0 ||
                         strcmp(t->text, "double") == 0)) {
@@ -337,13 +353,134 @@ static struct mc_generics *parse_generics_if(struct mc_parser *p)
     for (;;) {
         /* 泛型实参按**类型**解析：sema 据此检查未知类型，码生据此按类身份 mangle
          * 名字取自解析结果（声明里的类型参数靠 `name` 做替换匹配）
-         * `extends` 约束覆盖 `pa->type` */
+         * 约束覆盖 `pa->type` */
         struct mc_type *at = parse_type(p);
         if (!at) return g;
         struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, at->base.loc);
         if (at->name) pa->name = strdup(at->name);
         pa->type = at;
-        if (kcur(p, 0, MTC_KW_EXTENDS)) { adv(p); pa->type = parse_type(p); pa->has_bound = 1; }
+        /* 约束只允许出现在**类声明**的类型参数表里（parse_generics_decl）
+         * 使用侧出现 extends/require 按语法错误处理 */
+        if (kcur(p, 0, MTC_KW_EXTENDS)) {
+            set_err("generic constraints now use 'require': write '<T require X>' instead of '<T extends X>'");
+            return g;
+        }
+        if (tok_is(p, 0, "require")) {
+            set_err("generic constraints are only allowed in a class's type parameter list "
+                    "('class C<T require X>'), not at a use site");
+            return g;
+        }
+        append(&head, &tail, (struct mc_node *)pa);
+        if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
+        break;
+    }
+    close_generic(p);
+    g->params = head;
+    return g;
+}
+
+/* 泛型约束 `require` 要求列表 —— `class C<T require A & B, E require D>`
+ * 要求类型只允许**名义**类型：基础类型名，或类/接口名（可 `ns::Type` 限定）
+ * `*` / `[]` / 泛型实参后缀都不允许（`&` 是要求分隔符） */
+static struct mc_type *parse_bound_type(struct mc_parser *p)
+{
+    const mc_token *t = cur(p);
+    if (!t || t->kind != MTC_IDENT) { set_err("expected requirement type name"); return NULL; }
+    mc_src_loc loc = t->loc;
+    struct mc_type *ty = new_type(MT_PRIMARY, loc);
+    ty->name = strdupz(t);
+    adv(p);
+    /* 限定名 `ns::Type` / `a.b::Type`（与普通类型同一套规则） */
+    {
+        char *deep = ty->name ? extend_qual(p, ty->name) : NULL;
+        if (deep) {
+            expect_punct(p, OP_DCOLON);
+            const mc_token *tn = cur(p);
+            ty->ns_qual = deep;
+            ty->name = strdupz(tn);
+            adv(p);
+        } else if (pcur(p, 0, OP_DCOLON) && ptok(p, 1) && path_seg_ok(ptok(p, 1))) {
+            adv(p);
+            const mc_token *tn = cur(p);
+            ty->ns_qual = ty->name;
+            ty->name = strdupz(tn);
+            adv(p);
+        }
+    }
+    /* 后缀照常解析（`A*` / `A&` / `A[]`）——**是否合法由 sema 判**（诊断要落在 require 处）
+     * `&` 二义：紧跟类型起始 token 时是要求分隔符（`A & B`）；是引用后缀（`A&`） */
+    for (;;) {
+        if (pcur(p, 0, OP_STAR)) {
+            adv(p);
+            struct mc_type *w = new_type(MT_PTR, loc);
+            w->elem = ty;
+            ty = w;
+        } else if (pcur(p, 0, OP_LBRACK)) {
+            adv(p);
+            struct mc_type *w = new_type(MT_ARRAY, loc);
+            w->elem = ty;
+            if (pcur(p, 0, OP_RBRACK)) adv(p);
+            else { w->size = parse_expr(p); expect_punct(p, OP_RBRACK); }
+            ty = w;
+        } else if (pcur(p, 0, OP_AMP)) {
+            const mc_token *nx = ptok(p, 1);
+            if (nx && (nx->kind == MTC_IDENT || nx->kind == MTC_KW_VOID)) break;   /* 分隔符 */
+            adv(p);
+            struct mc_type *w = new_type(MT_REF, loc);
+            w->elem = ty;
+            ty = w;
+        } else break;
+    }
+    return ty;
+}
+
+/* 类声明的类型参数表：`<T>` / `<T require A & B, E require D>`
+ * 旧 `extends` 写法报迁移错误 */
+static struct mc_generics *parse_generics_decl(struct mc_parser *p)
+{
+    if (!pcur(p, 0, OP_LT)) return NULL;
+    const mc_token *tl = cur(p);
+    mc_src_loc loc = tl ? tl->loc : (mc_src_loc){0, 0};
+    adv(p);   /* < */
+    struct mc_generics *g = (struct mc_generics *)calloc(1, sizeof *g);
+    g->base.kind = MCN_TYPE;
+    g->base.loc = loc;
+    struct mc_node *head = NULL, *tail = NULL;
+    for (;;) {
+        const mc_token *nt = cur(p);
+        if (!nt || nt->kind != MTC_IDENT) { set_err("expected type parameter name"); return g; }
+        struct mc_param *pa = (struct mc_param *)mk(MCN_PARAM, nt->loc);
+        pa->name = strdupz(nt);
+        adv(p);
+        if (kcur(p, 0, MTC_KW_EXTENDS)) {
+            /* 一次性迁移错误：诊断落在**类型参数名**上（与 tests 的 golden 一致） */
+            unsigned sl = g_cur_line, sc = g_cur_col;
+            g_cur_line = nt->loc.line;
+            g_cur_col = nt->loc.col;
+            set_err("the old generic bound syntax '<T extends X>' is no longer supported; "
+                    "use '<T require X>' (multiple constraints: '<T require A & B>')");
+            g_cur_line = sl;
+            g_cur_col = sc;
+            return g;
+        }
+        if (tok_is(p, 0, "require")) {
+            const mc_token *rt = cur(p);
+            mc_src_loc rloc = rt ? rt->loc : nt->loc;   /* 要求诊断统一报在 `require` 处 */
+            adv(p);
+            struct mc_node *bh = NULL, *btail = NULL;
+            for (;;) {
+                struct mc_type *bt = parse_bound_type(p);
+                if (!bt) return g;
+                bt->base.loc = rloc;   /* 覆盖整棵要求类型的定位（sema 诊断用） */
+                append(&bh, &btail, (struct mc_node *)bt);
+                pa->n_bounds++;
+                if (pcur(p, 0, OP_AMP)) { adv(p); continue; }
+                break;
+            }
+            pa->bounds = bh;
+            pa->type = (struct mc_type *)bh;   /* 兼容：旧代码按第一个上界当 `type` */
+            pa->has_bound = pa->n_bounds > 0;
+        }
         append(&head, &tail, (struct mc_node *)pa);
         if (pcur(p, 0, OP_COMMA)) { adv(p); continue; }
         break;
@@ -490,9 +627,9 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 
     /* override <iface>::<method> <ret> <name>(params) {} */
     if (kcur(p, 0, MTC_KW_OVERRIDE)) {
-        /* `mc_override` 结构体没有访问/性质字段 ⇒ 此前这些修饰符被**静默丢弃**
-         * 规范 §7.5：override **继承接口方法的 public 权限** ⇒ 显式非 public 是错误；
-         * `final`/`abstract` 在 override 上也无意义（目标的可覆写性由接口声明决定） */
+        /* `mc_override` 结构体没有访问/性质字段，这些修饰符只在此处校验
+         * 规范 §7.5：override **继承接口方法的 public 权限** ⇒ 显式非 public 是错误
+         * `final`/`abstract` 在 override 上无意义（可覆写性由接口声明决定） */
         if (had_acc && access != MA_PUBLIC)
             set_err("override must be 'public' (it inherits the interface method's public access)");
         if (is_final)
@@ -501,8 +638,9 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             set_err("override cannot be 'abstract'");
         adv(p);
         /* `override iteration T { ... }`：实现接口声明的迭代协议
-         * 与普通 override 不同，它没有「接口::方法名」——协议名固定 `__iteration` */
-        if (kcur(p, 0, MTC_KW_ITERATION)) {
+         * 没有「接口::方法名」——协议名固定 `__iteration`
+         * iteration 是上下文关键字：`override iteration::m ...`（接口名叫 iteration）走普通 override 路径 */
+        if (tok_is(p, 0, "iteration") && !pcur(p, 1, OP_DCOLON)) {
             adv(p);
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = MA_PUBLIC;
@@ -550,50 +688,75 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         const mc_token *dn = expect_ident(p);
         struct mc_member *m = (struct mc_member *)mk(MCN_DESTRUCTOR, loc);
         if (dn) m->name = strdupz(dn);
-        m->access = access;              /* 修饰符必须落到成员上（成员级可见性判定读不到） */
+        m->access = access;              /* 修饰符落到成员上：成员级可见性判定读这里 */
         m->annot_uses = annots;
         m->params = parse_params(p);
         m->body = parse_body_list(p);
         return (struct mc_node *)m;
     }
-    /* transform / from */
-    if (kcur(p, 0, MTC_KW_TRANSFORM)) {
+    /* transform / from（上下文关键字）：
+     * 只在**类成员起始位置**按声明形态识别：`transform <类型> {` / `from <类型> <变量> {`
+     * 形态不符则完整回滚，继续走下面的通用路径 —— 可作返回类型、字段/变量名、方法名、类名 */
+    if (tok_is(p, 0, "transform")) {
+        struct parse_ckpt ck;
+        ckpt_save(p, &ck);
         adv(p);
-        struct mc_member *m = (struct mc_member *)mk(MCN_TRANSFORM, loc);
-        m->access = access;
-        m->type = parse_type(p);
-        m->body = parse_body_list(p);
-        return (struct mc_node *)m;
-    }
-    if (kcur(p, 0, MTC_KW_FROM)) {
-        adv(p);
-        struct mc_member *m = (struct mc_member *)mk(MCN_FROM, loc);
-        m->access = access;
-        m->type = parse_type(p);
-        const mc_token *vn = expect_ident(p);
-        if (vn) m->from_var = strdupz(vn);
-        m->body = parse_body_list(p);
-        return (struct mc_node *)m;
-    }
-    /* iteration：`iteration T;`（接口里的纯声明）或 `iteration T { return T[]; }`（实现体）
-     *   - `type` 是**元素类型** T；实现体必须 return T[]（sema 校验）
-     *   - 一个类最多一个（sema 校验）；可 `override iteration T` 覆盖父类/接口的实现
-     *   - 只有 iteration 允许在接口里无体声明（transform/from 仍要求方法体，保持不变） */
-    if (kcur(p, 0, MTC_KW_ITERATION)) {
-        adv(p);
-        struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
-        m->access = access;
-        m->type = parse_type(p);
-        /* 接口/抽象声明：`iteration T;`（无体）——是否允许由 sema 按类种类判定 */
-        if (pcur(p, 0, OP_SEMI)) { adv(p); return (struct mc_node *)m; }
-        /* 体里允许双返回值 `return arr, len;` */
-        {
-            int saved = p->in_iteration;
-            p->in_iteration = 1;
+        struct mc_type *ty = parse_type(p);
+        if (!g_err && ty && pcur(p, 0, OP_LBRACE)) {
+            struct mc_member *m = (struct mc_member *)mk(MCN_TRANSFORM, loc);
+            m->access = access;
+            m->type = ty;
             m->body = parse_body_list(p);
-            p->in_iteration = saved;
+            return (struct mc_node *)m;
         }
-        return (struct mc_node *)m;
+        ckpt_restore(p, &ck);
+    }
+    if (tok_is(p, 0, "from")) {
+        struct parse_ckpt ck;
+        ckpt_save(p, &ck);
+        adv(p);
+        struct mc_type *ty = parse_type(p);
+        const mc_token *vn = (!g_err && ty) ? expect_ident(p) : NULL;
+        if (!g_err && ty && vn && pcur(p, 0, OP_LBRACE)) {
+            struct mc_member *m = (struct mc_member *)mk(MCN_FROM, loc);
+            m->access = access;
+            m->type = ty;
+            m->from_var = strdupz(vn);
+            m->body = parse_body_list(p);
+            return (struct mc_node *)m;
+        }
+        ckpt_restore(p, &ck);
+    }
+    /* iteration（上下文关键字）：`iteration T { ... }` 实现体；`iteration T;` 纯声明
+     * `type` 是**元素类型** T，实现体必须 return T[]；一个类最多一个（均由 sema 校验）
+     * 形态不符则回滚 —— iteration 可作返回类型/字段名/方法名/类名
+     * 无体声明只在**没有访问修饰符前缀**时识别：`self iteration f;`（类型名为 iteration 的字段）不是声明
+     * 只有 iteration 允许在接口里无体声明（transform/from 仍要求方法体） */
+    if (tok_is(p, 0, "iteration")) {
+        struct parse_ckpt ck;
+        ckpt_save(p, &ck);
+        adv(p);
+        struct mc_type *ty = parse_type(p);
+        if (!g_err && ty && pcur(p, 0, OP_LBRACE)) {
+            struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
+            m->access = access;
+            m->type = ty;
+            {
+                int saved = p->in_iteration;
+                p->in_iteration = 1;
+                m->body = parse_body_list(p);
+                p->in_iteration = saved;
+            }
+            return (struct mc_node *)m;
+        }
+        if (!g_err && ty && pcur(p, 0, OP_SEMI) && !had_acc) {
+            adv(p);
+            struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
+            m->access = access;
+            m->type = ty;
+            return (struct mc_node *)m;
+        }
+        ckpt_restore(p, &ck);
     }
     /* 构造函数：ident 紧跟 '(' 且名字==类名（或任意，宽松） */
     const mc_token *c0 = cur(p);
@@ -671,7 +834,7 @@ static struct mc_node *parse_annot_decl(struct mc_parser *p, enum mc_access acce
     expect_punct(p, OP_LBRACE);
     struct mc_node *head = NULL, *tail = NULL;
     while (!pcur(p, 0, OP_RBRACE) && !is_eof(cur(p)) && !g_err) {
-        const mc_token *before = cur(p);          /* 防止不前进导致死循环 */
+        const mc_token *before = cur(p);          /* 不前进即报错，避免死循环 */
         if (kcur(p, 0, MTC_KW_SELF)) adv(p);       /* 注解参数可用 self 前缀 */
         struct mc_type *ty = parse_type(p);
         const mc_token *pn = expect_ident(p);
@@ -694,7 +857,7 @@ static char *extend_qual(struct mc_parser *p, const char *first)
 {
     char buf[512];
     snprintf(buf, sizeof buf, "%s", first ? first : "");
-    /* 前瞻：`.` ident (`.` ident)* `::` 才消费；原样返回 NULL（不消费） */
+/* 前瞻：`.` ident (`.` ident)* `::` 才消费，其余原样返回 NULL（不消费） */
     int k = 0;
     while (ptok(p, k) && ptok(p, k)->kind == MTC_PUNCT && ptok(p, k)->op == OP_DOT &&
            ptok(p, k + 1) && path_seg_ok(ptok(p, k + 1))) {
@@ -752,7 +915,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
     c->annot_uses = annots;
     const mc_token *nm = expect_ident(p);
     if (nm) c->name = strdupz(nm);
-    c->generics = parse_generics_if(p);
+    c->generics = parse_generics_decl(p);
     if (kcur(p, 0, MTC_KW_EXTENDS)) {
         adv(p);
         if (ckind == MCK_INTERFACE) {
@@ -780,8 +943,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
     }
     if (kcur(p, 0, MTC_KW_IMPLEMENTS)) {
         /* 规范 7.2：接口用 `extends 父接口[, ...]`，**接口不 implements**（该子句只用于类/枚举）
-         * 此前对任何 ckind 都接受 `implements`，等于**静默扩展**了语法（内部会把它当父接口集）；
-         * 规范逐章核对抓到 ⇒ 对接口报解析错误 */
+         * 对接口出现 implements 按解析错误处理（静默接受会把子句当成父接口集） */
         adv(p);
         struct mc_node *ihead = NULL, *itail = NULL;
         do {
@@ -796,8 +958,8 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
             }
         } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));
         c->implements = ihead;
-        /* **报错即止**：`set_err` 是覆盖写，若继续解析，后续的 `expected punctuation` 会盖掉
-         * 本条规范引文。主驱动见到错误标志即中止编译，不会使用这个半成品节点 */
+        /* **报错即止**：`set_err` 是覆盖写，继续解析时后续的 `expected punctuation` 会盖掉
+         * 本条规范引文。主驱动见到错误标志即中止编译，半成品节点不会被使用 */
         if (ckind == MCK_INTERFACE) {
             set_err("interface cannot use 'implements' (规范 7.2: use 'extends <父接口>')");
             return (struct mc_node *)c;
@@ -864,8 +1026,8 @@ static int looks_like_decl(struct mc_parser *p)
         const mc_token *tt = ptok(p, i);
         if (tt && (tt->kind == MTC_KW_VOID || tt->kind == MTC_IDENT)) {
             i++;
-            /* 限定类型名 `ns::Type`（规范 4.2/8）：`service::WindowHandle h = ...;`
-             * 也必须是声明语句；会被当成 `ns::member` 表达式语句 */
+            /* 限定类型名 `ns::Type`（规范 4.2）：`demo::Widget h = ...;` 也按声明语句解析
+             * 不这样看就会被当成 `ns::member` 表达式语句 */
             if (ptok(p, i) && ptok(p, i)->kind == MTC_PUNCT && ptok(p, i)->op == OP_DCOLON &&
                 ptok(p, i + 1) && path_seg_ok(ptok(p, i + 1)))
                 i += 2;
@@ -925,9 +1087,8 @@ static struct mc_node *parse_var_decl_stmt(struct mc_parser *p)
     else if (v->type && v->type->tkind == MT_ARRAY && v->type->size) {
         /* 定长数组声明 `s32[4] a;`：语义即**栈数组**（`T[n]` 为内联栈存储），与
          * `new T[n]`（字面量长度亦为栈数组）同构 ⇒ 合成为后者，复用既有的栈分配与元素寻址
-         * 不合成则该声明**没有真实存储**：实测，sema 放行后生成程序**段错误**
-         * （当时靠 `use of possibly-uninitialized` 诊断挡住）。视图 `s32[] a;`（size == 0）
-         * 不合成，仍按未初始化处理 */
+         * 不合成则该声明**没有真实存储**，sema 放行后生成的程序**段错误**（实测）
+         * 视图 `s32[] a;`（size == 0）不合成，按未初始化处理 */
         struct mc_new *nn = (struct mc_new *)mk(MCN_NEW, loc);
         nn->type = (struct mc_node *)v->type;
         v->init = (struct mc_node *)nn;
@@ -984,6 +1145,18 @@ static struct mc_node *parse_foreach(struct mc_parser *p)
     else v->name_loc = loc;
     n->var = (struct mc_node *)v;
     if (tok_is(p, 0, "in")) adv(p);
+    /* `move` 是上下文关键字：只有后面紧跟一个 place 起点、且不是函数调用 `move(...)` 时
+     * 才视为「按值消费数组」前缀
+     * `foreach (T x in move)`（变量名叫 move）/ `move.arr` 仍按普通标识符解析 */
+    if (tok_is(p, 0, "move")) {
+        int place_start = (kcur(p, 1, MTC_IDENT) && !pcur(p, 2, OP_LPAREN)) ||
+                          kcur(p, 1, MTC_KW_THIS) || kcur(p, 1, MTC_KW_SUPER) ||
+                          pcur(p, 1, OP_STAR);
+        if (place_start) {
+            n->iter_move = 1;
+            adv(p);
+        }
+    }
     n->col = parse_expr(p);
     expect_punct(p, OP_RPAREN);
     n->body = parse_stmt(p);
@@ -1166,13 +1339,13 @@ static int prec(enum mc_punct_op op)
 }
 
 /* 整数立即数：用 strtoull 解析后按位模式存入 long long
- * 此前用 strtoll：`0xFFFFFFFFFFFFFFFF` / `18446744073709551615` 会被饱和成 INT64_MAX
- * （于是 `u64 x = <u64 max>;` 编译成 9223372036854775807），且大值字面量的位模式丢失 */
+ * strtoll 会把 `0xFFFFFFFFFFFFFFFF` / `18446744073709551615` 饱和成 INT64_MAX
+ * （`u64 x = <u64 max>;` 编译成 9223372036854775807），大值字面量的位模式丢失 */
 static long long parse_int_val(const mc_token *t)
 {
     const char *s = t->text;
     unsigned long long v;
-    /* 范围检查在**词法层**（lex_number）：那边首个错误即定、且带 line/col；
+    /* 范围检查在**词法层**（lex_number）：那边首个错误即定、且带 line/col
      * 放在这里会被后续的语法错误覆盖（set_err 是后写覆盖） */
     if (s[0]=='0' && (s[1]=='x'||s[1]=='X')) v = strtoull(s+2, NULL, 16);
     else if (s[0]=='0' && (s[1]=='b'||s[1]=='B')) v = strtoull(s+2, NULL, 2);
@@ -1189,7 +1362,7 @@ static struct mc_node *parse_assign(struct mc_parser *p);
 
 /* `Box<s32>(...)` / `ns::Box<s32>(...)`：**不带 `new`** 的泛型构造调用
  * `IDENT <` 与小于运算在语法上无法区分（`a < b > (c)` 也合法），识别条件三条：
- *   ① 基名大写字母开头（本语言类型名写法，规范示例与全部夹具一致）
+ *   ① 基名大写字母开头（本语言类型名写法）
  *   ② `<` 有配对的 `>`（`>>` 收两级）
  *   ③ 紧跟 `(`
  * 不满足则按比较运算符解析；带 `new` 的写法不受影响 */
@@ -1311,7 +1484,7 @@ static struct mc_node *parse_primary(struct mc_parser *p)
         case MTC_IDENT: { struct mc_ident *n = (struct mc_ident *)mk(MCN_IDENT, t->loc); n->name = strdupz(t); adv(p); return (struct mc_node *)n; }
         case MTC_PUNCT:
             if (t->op == OP_LPAREN) {
-                /* 显式转换：(类型) 表达式 —— 内置标量走原快路径；类/接口/数组/指针/引用
+                /* 显式转换：(类型) 表达式 —— 内置标量走快路径；类/接口/数组/指针/引用
                  * 用 token 形状扫描（规范 §3.8） */
                 int end_off = 0, strong = 0;
                 if (cast_type_scan(p, &end_off, &strong)) {
@@ -1424,8 +1597,8 @@ static struct mc_node *parse_import(struct mc_parser *p)
         if (pcur(p, 0, OP_STAR)) { adv(p); path->base.kind = MCN_IMPORT_NS; }
         else {
             const mc_token *nm = expect_ident(p);
-            /* `import a.b.ns::m;`：显式成员导入。成员单独存 member（不再拼进 segs），
-             * 于是 sema 能区分「导入命名空间 ns」与「导入 ns 下的成员 m」（规范 4.2） */
+            /* `import a.b.ns::m;`：显式成员导入。成员单独存 member（不拼进 segs），
+             * sema 据此区分「导入命名空间 ns」与「导入 ns 下的成员 m」（规范 4.2） */
             if (nm) path->member = strdupz(nm);
             path->base.kind = MCN_IMPORT_SIMPLE;
         }
@@ -1458,8 +1631,8 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         case MTC_KW_LIBRARY: {
             /* `library namespace <名>;` —— 声明本文件的 namespace 是 <名>，且该 namespace 是**库命名空间**
              * （本单元按库编译，规范 15.4.1）。库的**身份就是它的命名空间**：声明为 library 的 namespace，
-             * 其所有文件都必须用这一形式声明（不能与普通 `namespace <名>;` 混用，见 sema 的 nsrec 检查）
-             * 规范 15.4.1 写的 `library package <路径>;` **有意不支持**（作者决定，只有 namespace 形式） */
+             * 其所有文件都必须用这一形式声明，不可与普通 `namespace <名>;` 混用（见 sema 的 nsrec 检查）
+             * 规范 15.4.1 的 `library package <路径>;` 形式不支持，只有 namespace 形式 */
             adv(p);
             if (!kcur(p, 0, MTC_KW_NAMESPACE)) { set_err("expected 'namespace' after 'library'"); return NULL; }
             adv(p);
@@ -1513,9 +1686,8 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         return parse_class(p, access, is_final, is_copy, MCK_ENUM, annots);
     if (kcur(p, 0, MTC_KW_ANNOTATION))
         return parse_annot_decl(p, access);
-    /* `final` / `copy` 只对类或类方法有意义（规范 §6.3 / §10.4）：顶层函数不可被
-     * 重写、也没有"复制函数"——此前这两个修饰符被 parse_function 静默接收后丢弃
-     * （实测 `final s32 f()` / `copy s32 f()` 都能通过） */
+    /* `final` / `copy` 只对类或类方法有意义（规范 §6.3 / §10.4）
+     * 顶层函数不可被重写、也没有「复制函数」，两个修饰符在此报错（parse_function 会丢弃它们） */
     if (is_final)
         set_err("'final' only applies to a class or a class method (a top-level function cannot be overridden)");
     if (is_copy)

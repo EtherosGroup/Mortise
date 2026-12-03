@@ -1,0 +1,9 @@
+/* 类型实参必须名义上满足类要求（无继承关系不满足） */
+package t;
+class Animal { public s32 legs; public Animal(s32 n) { this.legs = n; } }
+class Car { public s32 wheels; public Car(s32 w) { this.wheels = w; } }
+class Holder<T require Animal> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+s32 main() { Holder<Car> h = new Holder<Car>(new Car(4)); return h.v.wheels; }

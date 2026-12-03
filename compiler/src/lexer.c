@@ -131,7 +131,8 @@ enum mc_token_kind mc_keyword_lookup(const char *name, size_t len)
         {"interface", MTC_KW_INTERFACE}, {"implements", MTC_KW_IMPLEMENTS},
         {"override", MTC_KW_OVERRIDE}, {"enum", MTC_KW_ENUM},
         {"annotation", MTC_KW_ANNOTATION},
-        {"transform", MTC_KW_TRANSFORM}, {"from", MTC_KW_FROM}, {"iteration", MTC_KW_ITERATION},
+        /* transform / from / move / iteration 是**上下文关键字**：只在语法形态明确的位置
+         * 由 parser 按文本识别，不进保留字表，可作普通标识符（变量/字段/方法/类名）。保留字共 40 个 */
         {"construct", MTC_KW_CONSTRUCT},
         {"new", MTC_KW_NEW}, {"self", MTC_KW_SELF},
         {"public", MTC_KW_PUBLIC}, {"private", MTC_KW_PRIVATE},
@@ -232,11 +233,10 @@ static mc_token lex_number(mc_lexer *lx, mc_src_loc loc)
         }
     }
     size_t len = lx->pos - start;
-    /* 超出 64 位的整数字面量报错：`strtoull` 溢出会**饱和到 ULLONG_MAX**，于是
-     * `s64 x = 999999999999999999999;` 会静默变成 18446744073709551615 —— 与用户写的数毫无关系，
-     * 而两条后端路径都照单全收（GNU as 只看码生发出的形式）。规范 §2.4 未定义更大的范围，
-     * 本语言标量恒为定宽 64 位 → 取「报错」而不是「猜一个值」
-     * 放在词法层是因为 lex_error 首个错误即定、且带 line/col（解析层的 set_err 会被后续语法错误覆盖） */
+    /* 超出 64 位的整数字面量报错：`strtoull` 溢出**饱和到 ULLONG_MAX**，
+     * `s64 x = 999999999999999999999;` 会静默变成 18446744073709551615
+     * 规范 §2.4 未定义更大范围，本语言标量恒为定宽 64 位
+     * 放在词法层：lex_error 首个错误即定且带 line/col，解析层 set_err 会被后续语法错误覆盖 */
     if (!is_float) {
         const char *txt = lx->src + start;
         const char *digits = txt;

@@ -1,0 +1,4 @@
+/* §10.3（跨类身份版）：demo.ga.a 的 Box<T>（字段 v/z，双参构造器） */
+package demo.ga;
+namespace a;
+public class Box<T> { public T v; public T z; public Box(T x, T y) { this.v = x; this.z = y; } }

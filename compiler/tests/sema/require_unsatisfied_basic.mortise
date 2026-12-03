@@ -1,0 +1,7 @@
+/* 基础类型要求是名义相等的上界：s64 实参不满足 s32 要求（与类上界的 is-a 不同） */
+package t;
+class Box<T require s32> {
+    public T v;
+    public Box(T x) { this.v = x; }
+}
+s32 main() { Box<s64> b = new Box<s64>((s64)1); return 0; }

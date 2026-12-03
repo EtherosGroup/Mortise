@@ -1,0 +1,10 @@
+/* 枚举类至多一个构造器（关联数据常量按它校验）→ 枚举构造器不能重载 */
+enum E {
+    self s32 v;
+    E(s32 x) { this.v = x; }
+    E(char[] s) { this.v = 0; }
+    A = 0,
+    B = 1,
+}
+
+s32 main() { return E.B.v; }

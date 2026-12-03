@@ -1,0 +1,10 @@
+/* import 具体成员时，同一 (pkg,ns,name) 的**全部重载**一起导入 */
+package p;
+namespace n;
+
+s32 g(s32 x) { return x + 1; }
+s32 g(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n + 10;
+}

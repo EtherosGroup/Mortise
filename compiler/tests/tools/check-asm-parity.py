@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""内置汇编器与 GNU as 的**判定一致性**回归（每轮 `make test` 跑）
+"""内置汇编器与 GNU as 的判定一致性回归（每轮 make test）
 
-背景： 的另一面 —— 内置汇编器曾经更宽松（重复符号、imm32/disp32 越界静默截断）
-甚至更糟（64 位立即数被 strtoll 饱和 → 编出错值）。逐个修完之后，这里把判据固化成常驻用例：
-同一段汇编，内置汇编器与 GNU as 必须给出**同一判定**（都接受或都拒绝）
+同一段汇编，内置汇编器与 GNU as 给出同一判定（都接受或都拒绝）
+判定面覆盖重复符号、imm32/disp32 越界截断、64 位立即数饱和
 
 用例文件 tests/asm/parity_cases.txt：
-  普通行         两边判定必须一致
-  `!` 前缀行     已知且已解释的分歧 —— 断言它**仍然存在**（若哪天实现了，这里会红，提醒更新说明）
-  # 开头         注释
+  普通行      两边判定一致
+  `!` 前缀行  已知且已解释的分歧；实现后此处转红，用例表与说明随之更新
+  # 开头      注释
 
 退出码：0 全部一致；1 有未解释的分歧
+选项：--harness 指定夹具路径；--asan 以 ASan+UBSan 重建夹具，sanitizer 报告计为失败
 """
 import argparse
 import os
@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-HARNESS = os.path.join(ROOT, "build", "asm", "harness")   # 可被 --harness 覆盖（如 ASan 版本）
+HARNESS = os.path.join(ROOT, "build", "asm", "harness")   # 可被 --harness 覆盖
 WORK = "/tmp/mortise-asm-parity"
 CASES = os.path.join(ROOT, "tests", "asm", "parity_cases.txt")
 
@@ -47,7 +47,7 @@ def cases():
 
 
 def one(ins, harness, asan):
-    """返回 (内置接受?, gcc 接受?, 内置报错文本, sanitizer 报告?)"""
+    """内置接受 / gcc 接受 / 内置报错文本 / sanitizer 报告"""
     os.makedirs(WORK, exist_ok=True)
     s_path = os.path.join(WORK, "case.s")
     with open(s_path, "w", encoding="utf-8") as fh:

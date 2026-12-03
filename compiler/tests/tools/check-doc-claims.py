@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""文档声明核对：`docs/*.md` 里引用的**诊断文本**与**退出码**必须与本编译器实测一致
+"""文档声明核对：`docs/*.md` 引用的诊断文本与退出码与本编译器实测一致
 
-检查两类机器可核的声明：
-  - ```mortise error ``` 块：`--check` 必须失败；块后（正文或紧随的普通围栏）若引用诊断
-    （`sema error:` / `parse error:` / `lex error:`），其消息体必须出现在实测输出里
-  - ```mortise run ``` 块：正文若声明「退出码 N」，`--elf` 运行结果必须等于 N
-
-比较前统一剥掉临时目录前缀（`/tmp/…/x.mortise: `）与「…」截断：文档常写
-「sema error: … use of moved value …」这类省略式引用，按非空片段依序出现来核对
+两类机器可核声明：
+  `mortise error` 块：`--check` 失败；块后（正文或紧随的普通围栏）引用的诊断
+  （`sema error:` / `parse error:` / `lex error:`）消息体出现在实测输出里
+  `mortise run` 块：正文声明「退出码 N」时，`--elf` 运行结果的退出码为 N
+比较前剥掉临时目录前缀（`/tmp/…/x.mortise: `）与「…」截断：省略式引用按非空片段依序核对
 
 用法：cd compiler && python3 tests/tools/check-doc-claims.py [--verbose]
 """
@@ -21,7 +19,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))          # compiler/
 DOCS = os.path.abspath(os.path.join(ROOT, "..", "docs"))
-STDLIB = os.path.abspath(os.path.join(ROOT, "..", "stdlib", "mortise", "lang"))
+STDLIB = os.path.abspath(os.path.join(ROOT, "..", "stdlib", "mortise"))
 _BIN_ENV = os.environ.get("BIN")
 BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
        else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
@@ -56,7 +54,7 @@ def parse_blocks(text):
 
 
 def claims_after(lines, blk, window=20):
-    """块**结束围栏之后** window 行内的诊断引用（紧随的普通围栏整行 + 正文行内代码）"""
+    """块结束围栏之后 window 行内的诊断引用（紧随的普通围栏整行 + 正文行内代码）"""
     out, i, seen = [], blk['end'] + 1, 0
     while i < len(lines) and seen < window:
         l = lines[i]
@@ -70,7 +68,7 @@ def claims_after(lines, blk, window=20):
 
 
 def fragments(claim):
-    """把「…」截断式引用拆成需要依序出现的片段"""
+    """「…」截断式引用拆成依序出现的片段"""
     parts = [p.strip() for p in re.split(r'…|\.\.\.', claim)]
     return [p for p in parts if p]
 
@@ -81,9 +79,9 @@ def block_flags(blk):
 
 
 def stdlib_flags(blk):
-    """块里 import 了标准库命名空间时补 `--stdlib`（文档示例也能跑标准库）"""
+    """块内 import 标准库命名空间时补 `--stdlib`"""
     body = "\n".join(blk['body'])
-    if "mortise.lang." not in body:
+    if "mortise." not in body:
         return []
     return ["--stdlib", STDLIB] if os.path.isdir(STDLIB) else []
 
@@ -119,7 +117,7 @@ def check_block(blk, verbose):
             return ['`mortise run` 块编译失败：%s' % (r.stderr.strip().split('\n')[0][:110])]
         os.chmod(elf, 0o755)
         rr = run([elf], d)
-        # 正文窗口必须在**下一个围栏**处截止：否则下一块的注释/表格会被误当成本块的声明
+        # 正文窗口在下个围栏处截止；跨块的注释/表格会误判为本块声明
         window = []
         for l in blk['lines'][blk['end'] + 1:]:
             if l.startswith('```'):
@@ -150,7 +148,7 @@ def main():
         for blk in blocks:
             kind = blk['kind']
             if kind.startswith('mortise run'):
-                blk['kind'] = 'mortise run'     # 允许 `mortise run exit=N` 这类带标签的块
+                blk['kind'] = 'mortise run'     # 允许 `mortise run exit=N` 这类带标签块
             elif kind.startswith('mortise error'):
                 blk['kind'] = 'mortise error'
             else:

@@ -5,7 +5,7 @@ class Person implements Named {
     public Person(s32 id) { this.n = "p"; this.id = id; }
     override Named::name char[] name() { return this.n; }
 }
-class Holder<T extends Named> {
+class Holder<T require Named> {
     public T v;
     public Holder(T x) { this.v = x; }
 }

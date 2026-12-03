@@ -1,0 +1,1 @@
+tests/sema/require_old_extends.mortise: parse error: the old generic bound syntax '<T extends X>' is no longer supported; use '<T require X>' (multiple constraints: '<T require A & B>') (line 4 col 8)

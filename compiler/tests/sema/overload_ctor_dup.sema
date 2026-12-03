@@ -1,0 +1,2 @@
+sema error: line 6 col 4: duplicate constructor in class 'C': the same parameter types are declared twice
+semantic check failed: 1 error(s)

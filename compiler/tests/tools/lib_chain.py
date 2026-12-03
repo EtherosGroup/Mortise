@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""构造 `.lib` 依赖链夹具（`--shared` 产物），用于测试 `dep` 传递解析的边界
+"""构造 `.lib` 依赖链夹具（`--shared` 产物），覆盖 `dep` 传递解析的边界
 
 用法：python3 tests/tools/lib_chain.py --chain <层数> <输出目录>
       python3 tests/tools/lib_chain.py --circular <输出目录>
 
-- `--chain N`：生成 N 个库 l0..l(N-1)，每个导入上一层并调用其函数（于是元数据里有
-  `dep chain.l<k>.l<k>`）。打印顶层库路径（供 Makefile 断言用）
-- `--circular`：先建 A（无依赖）、再建 B（依赖 A），最后尝试用 B 重建 A
-  （A 源码导入 B）——本语言**拒绝**这种自引用：加载 B 会连带加载它依赖的 A，
-  A 的导出 `f` 与源码里重新声明的 `f` 同名 ⇒ `duplicate declaration`
-  该模式只验证"循环无法被构造出来"，退出码 0/1 表示是否被拒
+`--chain N`：生成库 l0..l(N-1)，每个导入上一层并调用其函数（元数据记 `dep chain.l<k>.l<k>`）
+　打印顶层库路径，供 Makefile 断言
+`--circular`：先建 A（无依赖），再建 B（依赖 A），最后用 B 重建 A（A 源码导入 B）
+　本语言拒绝该自引用：加载 B 连带加载它依赖的 A，A 的导出 `f` 与源码重新声明的 `f` 同名
+　⇒ `duplicate declaration`；该模式只验证循环无法构造，退出码 0 / 1 表示是否被拒
 """
 import argparse
 import os
@@ -70,7 +69,7 @@ def build_circular(outdir):
              "import cyc.aa.aa::*;\npublic s32 g() { return f() + 1; }\n")
     if run([BIN, "--shared", "--lib", alib, b, "-o", blib]).returncode != 0:
         sys.stderr.write("build B failed\n"); return 1
-    # 尝试用「依赖 B」的源码重建 A：应被拒（自引用链无法构造）
+    # 用依赖 B 的源码重建 A：被拒（自引用链无法构造）
     write(a, "package cyc.aa;\nlibrary namespace aa;\n"
              "import cyc.bb.bb::*;\npublic s32 f() { return g() - 1; }\n")
     r = run([BIN, "--shared", "--lib", blib, a, "-o", alib])

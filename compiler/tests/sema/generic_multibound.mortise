@@ -1,8 +1,21 @@
-/* 规范 §9.2「暂只支持单上界」：`T extends A, B` 在语法上与两个类型参数同形，
- * 会被解析成 `T`（上界 A）+ `B`（无上界）。按 1 个实参实例化时，除「expects 2」
- * 外还附带参数列表与**多上界提示**，把常见误写点出来 */
+/* ：多约束用 & —— 接口要求不限个数；非接口（类/枚举/基础类型）每参数至多一个
+ * 旧写法 `T extends A, B` 已被 require 取代（见 require_old_extends 负例） */
 package t;
 interface A { s32 a(); }
-class C<T extends A, B> { self T v; public C(T x) { this.v = x; } }
-class D implements A { public D() { } public override A::a s32 a() { return 1; } }
-s32 main() { D d = new D(); C<D> c = new C<D>(d); return 0; }
+interface B { s32 b(); }
+enum E { X }
+class Base { public s32 n; public Base() { this.n = 1; } }
+
+/* 合法：两个接口要求 */
+class Multi<T require A & B> {
+    self T v;
+    public Multi(T x) { this.v = x; }
+}
+
+/* 非法：两个非接口要求（Base 与 E 都是名义类型但非接口） */
+class Bad<T require Base & E> {
+    self T v;
+    public Bad(T x) { this.v = x; }
+}
+
+s32 main() { return 0; }

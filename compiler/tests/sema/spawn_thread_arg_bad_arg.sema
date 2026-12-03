@@ -1,0 +1,2 @@
+sema error: line 7 col 35: sys::spawnThreadArg: the second argument must be a class/interface value, got 's32'
+semantic check failed: 1 error(s)

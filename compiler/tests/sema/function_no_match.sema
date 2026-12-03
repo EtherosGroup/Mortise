@@ -1,0 +1,2 @@
+sema error: line 6 col 11: no overload of 'f' matches the argument types (f64)
+semantic check failed: 1 error(s)

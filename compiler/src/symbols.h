@@ -13,9 +13,9 @@
 
 /* 返回 malloc 的 JSON 字符串（调用方 free）；内存不足返回 NULL
  * 形如：
- * { "format": "mortise-symbols/1",
- *   "files": ["a.mortise"],
- *   "symbols": [ {"name":"A","kind":"class","file":"a.mortise","line":2,"col":0,
+ * { "format": "mortise-symbols/1"
+ *   "files": ["a.mortise"]
+ *   "symbols": [ {"name":"A","kind":"class","file":"a.mortise","line":2,"col":0
  *                 "container":"","detail":"class A"} ] } */
 char *mc_symbols_json(const struct mc_node *root);
 

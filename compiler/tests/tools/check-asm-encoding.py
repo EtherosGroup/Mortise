@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""内置汇编器与 GNU as 的**编码一致性**回归（每轮 `make test` 跑）
+"""内置汇编器与 GNU as 的编码一致性回归（每轮 make test）
 
-`check-asm-parity.py` 只比较「两边是否接受」；本脚本进一步比较**编码**：同一段汇编由
-内置汇编器（`tests/elf_asm_harness.c` + `src/elf.c`）与 GNU as（`gcc -c`）各自产出后，
-用 `objdump -d` 反汇编、归一化地址/字节码/重定位注释，逐条比较助记符与操作数
-
-历史背景：`cmp byte ptr [mem], imm8` 曾被编成 `cmp dword ptr`（0x83 而非 0x80），
-只有「跑起来行为不对」才会发现（sys::getenv 的 '=' 判断）。这里的用例表
-（tests/asm/encoding_cases.txt）用于把这类位宽/立即数形式组合固化成常驻回归
+同一段汇编两路产出：内置汇编器（tests/elf_asm_harness.c + src/elf.c）与 GNU as（gcc -c）
+两侧都用 objdump -d 反汇编，归一化地址、字节码与重定位注释后逐条比较助记符与操作数
+判定口径：check-asm-parity.py 比「是否接受」，本脚本比「编出的字节」
+用例表 tests/asm/encoding_cases.txt：位宽与立即数形式的组合；`!` 前缀 = 已知分歧
+已知分歧：cmp byte ptr [mem], imm8 曾编成 0x83（dword ptr）而非 0x80，
+由 sys::getenv 的 '=' 判断暴露
+退出码：0 一致；1 有未解释差异
 """
 import os
 import re
@@ -19,7 +19,7 @@ HARNESS = os.path.join(ROOT, "build", "asm", "harness")
 WORK = "/tmp/mortise-asm-encoding"
 CASES = os.path.join(ROOT, "tests", "asm", "encoding_cases.txt")
 PROLOGUE = ("    .intel_syntax noprefix\n    .global _start\n_start:\n"
-            # 用例里需要引用的数据符号（rip 相对寻址用）：
+            # 用例引用的数据符号（rip 相对寻址）
             "    .section .bss\n__lk:\n    .zero 8\n"
             "    .section .text\n")
 EPILOGUE = "    mov edi, 0\n    mov eax, 60\n    syscall\n"
@@ -70,7 +70,7 @@ def one(ins):
     if builtin is None or gnu is None:
         return ("反汇编失败", "")
     if builtin != gnu:
-        # 只报第一条差异，便于定位
+        # 只报第一条差异
         n = max(len(builtin), len(gnu))
         for i in range(n):
             a = builtin[i] if i < len(builtin) else "<缺>"
@@ -98,7 +98,7 @@ def main():
     for ins, known in cases:
         r = one(ins)
         if known:
-            # 已知分歧：内置必须仍然拒绝（若开始接受且编码一致 ⇒ 实现了，需要删 ! 标记）
+            # 已知分歧：内置仍应拒绝；编码一致即已实现，用例表的 ! 标记随同删除
             if r and r[0] == "内置拒绝":
                 known_n += 1
                 continue

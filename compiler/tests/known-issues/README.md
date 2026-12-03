@@ -142,7 +142,7 @@ s32 main(char** args) { s32 v = 7; return deref(&v); }        /* 得 7 ✓ */
 状态：**已修（特性 274）** → 回归用例 `tests/codegen/float_ptr_deref.mortise`
 （`f64*`/`f32*` 解引用 + 整型对照，两条路径 exit 12）。
 
-根因（**修正本节上面写的初步判断**）：`gen_expr` 的 OP_STAR 分支其实**是对的** ——
+根因（**修正本节的初判**）：`gen_expr` 的 OP_STAR 分支**正确** ——
 插桩确认 `eltname=f64`、`isfloat=1`，汇编里也确有 `movsd xmm0, [rax]`。
 真正的缺口在**宽度查询**：`expr_float_width` 的 `MCN_UNARY` 分支只处理 `-`/`+`，
 `OP_STAR` 直接落到 `return 0` —— 于是 `(s32)(*p)` 认为操作数**不是浮点**，
@@ -158,7 +158,7 @@ mov [rbp-72], rax      ; ✗ 存的是指针，而非转换 xmm0
 
 验牙：撤销该支 → `float_ptr_deref` 得 **95**（want 12）；恢复后双路径 exit 12、
 零警告、`src/codegen.c` md5 `662e1e1195c9`。**同一修复还点亮了 4232/4233（浮点间接读）、
-3108（f64 裸字段读）、3223（浮点减法）** —— 缺失的宽度识别此前压着好几条同族路径。
+3108（f64 裸字段读）、3223（浮点减法）** —— 缺失的宽度识别此前掩盖了数条同族路径。
 
 ## 新发现（2026-10-10 记录，**未修 → 见下「已修」小节**）
 
@@ -217,13 +217,13 @@ fprintf(stderr, "[DBG imul2] a.type=%d a.reg=%d a.size=%d | b.type=%d b.reg=%d b
 应在**编码字的写出**（`0F AF` + `enc_rm(c, ab, a.reg, &b)` 对内存操作数的处理）
 或**两遍的长度计算不一致**上。
 
-下一步建议：
+后续排查方向：
 - 直接读生成 ELF 的 `.text` **原始字节**对比 `mov eax, [rsp+4]`（正确）与
   `imul eax, [rsp+4]`（错），看 ModRM/SIB/位移差在哪 —— 本仓库 objdump 解不出
   该极简 ELF（无节表），要自己按字节读；
 - 或查 `enc_rm` 在 `rm` 为内存时是否与 `emit_rex` 的 rm 参数一致。
 
-### 更正（2026-10-10，第 112 轮：上面"任何内存操作数都错"的判断**过头了**）
+### 更正（2026-10-10，第 112 轮：「任何内存操作数都错」的判断不成立）
 
 按字节读生成 ELF 的 `.text` + 用**正确初始化**的寄存器重测后，事实是：
 
@@ -234,10 +234,9 @@ fprintf(stderr, "[DBG imul2] a.type=%d a.reg=%d a.size=%d | b.type=%d b.reg=%d b
 | `imul eax, ecx, 3`（3 操作数，寄存器） | **正确**（→ 21） |
 | `imul eax, dword ptr [rip + var], 3`（**3 操作数，内存**） | **SIGSEGV** ← **唯一真正的问题形式** |
 
-先前"任何内存操作数都错"的判断**是错的**，根因是**我自己的测试有 bug**：
-① 用 `[rbp - 8]` 却没先设 `rbp`（未初始化 → 必然段错误）；
-② `imul eax, ecx` 是 `eax × ecx`，而我没给 `eax` 初值（eax=0 → 结果 0，
-看起来"静默错"其实是**对的**）。
+先前「任何内存操作数都错」的判断**不成立**，根因是测试用例的两处缺陷：
+① 用 `[rbp - 8]` 而未先设 `rbp`（未初始化 → 段错误）；
+② `imul eax, ecx` 为 `eax × ecx`，用例未给 `eax` 初值（eax=0 → 结果 0，「静默错」实为正确结果）。
 
 更正后的结论：缺陷范围**只有** 3 操作数 + 内存 `src` 一处（`0x69`/`0x6B`
 分支里 `enc_rm(c, ab, d.reg, &s2)` 对内存 `s2` 的处理）。可用形式已加回归：
@@ -403,13 +402,13 @@ codegen 里枚举值本就是「**编译期单例的指针**」（见 `gen_expr`
 **最终修法（窄而安全）**：在 `codegen.c` 的 `MCN_BINARY` 操作数生成处，仅当
 
 - 是**比较运算符**，且
-- **一侧是枚举类型**（用类型名识别：`class_type_name` 之外再按 `t->name` 查 `class_is_enum`，
-  否则 `*p` 这类会漏判 —— 这正是第 138 轮回归的根因），且
+- **一侧是枚举类型**（用类型名识别：`class_type_name` 之外再按 `t->name` 查 `class_is_enum`；
+  `*p` 这类会漏判，即第 138 轮回归的根因），且
 - **另一侧是整数字面量**（`MCN_INT_LIT` / `MCN_CHAR_LIT` / `MCN_BOOL_LIT`）
 
 时，把**枚举常量那一侧**用 `mc_enum_const.ival`（sema 已解析的元数据值）发**立即数**。
 
-**为什么必须这么窄**：枚举变量的**存储**是「单例指针」（`enum_addr` 依赖此语义）。
+**范围收窄的原因**：枚举变量的**存储**是「单例指针」（`enum_addr` 依赖此语义）。
 若在 `*p != Tok.C` 里只把常量一侧换成整数，就成了「指针 vs 整数」→ 回归 `enum_addr`。
 故**非枚举侧必须是字面量**才转换。
 
@@ -445,19 +444,19 @@ codegen 里枚举值本就是「**编译期单例的指针**」（见 `gen_expr`
 
 ⇒ **枚举与整数比较的三种形态（常量 / 变量 / 解引用）现已全部按整数进行** ✓。
 
-## 规范建议 vs 工程实际：`mortise` 命令行（第 182 轮）
+## 规范取向 vs 工程实际：`mortise` 命令行（第 182 轮）
 
-规范 §15.2 的**构建工具**一节建议提供 `mortise` 命令行：
+规范 §15.2 的**构建工具**一节给出 `mortise` 命令行：
 
 ```
 mortise build   # 编译当前包/入口，产出 ELF 到 disk.img
 mortise run / mortise iso
 ```
 
-并附有「**建议**：`mortise build` 复用 Tenon 的 Makefile 流程」✓，§17-1 亦把编译流程标为「**已定（作者决定）**：编译为 ELF，复刻 Tenon Makefile 写入 disk.img」✓
+并附有「`mortise build` 复用 Tenon 的 Makefile 流程」（规范原文的语气为提议）✓，§17-1 亦把编译流程标为「**已定（作者决定）**：编译为 ELF，复刻 Tenon Makefile 写入 disk.img」✓
 
 ⇒ 本工程的**实际形态**是编译器 **`mortisec`**（`--elf` / `--obj` / `--shared` / `--check` 等子选项 ✓）配合 **Tenon Makefile** 路线 ✓，**没有** `mortise build/run/iso` 子命令 ✗。
-判定：规范用的是**建议**语气且作者已在 §17-1 定下流程 ✓ ⇒ **非缺陷** ✗，仅记此处以便对照（若将来要做 `mortise` 前端，可直接包装现有 `mortisec` 选项 ✓）。
+判定：规范用的是**提议**语气且作者已在 §17-1 定下流程 ✓ ⇒ **非缺陷** ✗，仅记此处以便对照（若将来要做 `mortise` 前端，可直接包装现有 `mortisec` 选项 ✓）。
 
 ## 规范空白：派生类里的「同签名裸重声明」被静默遮蔽（第 180 轮）
 
@@ -471,26 +470,34 @@ class Derived2 extends Base2 { public s32 f() { return 2; } }   // 裸声明
 // d.f() 实际返回 **1**（基类实现）⇒ 子类方法成了死代码
 ```
 
-⇒ 建议规范二选一：**要求 `override`**（否则报错）✓，或**明确允许遮蔽**并给出警告 ✓。
+⇒ 规范两种可选取向：**要求 `override`**（缺失即报错），或**明确允许遮蔽**并给出警告。
 对照：写成 `override Base2::f s32 f()` 时**一切正常** ✓（端到端 exit 2 ✓）。
 
 ## 规范自相矛盾：`final Foo&` 与示例里的 `FinalFoo&`（第 179 轮）
 
 `mortise-spec.md` 第 **665** 行说「**不可变借用**以 `final Foo&` 声明：只读，可多个并存」✓，但第 **669** 行的示例写的是 `void read(FinalFoo& f) { ... }` ✗（多了一个 class 名 `FinalFoo` ✗）。第 **1253** 行「已定：与『默认可变、`final` 只读』统一」支持前者的说法 ✓。
 
-⇒ 判定：**示例疑为笔误** ✓，正确写法是 `final Foo&`（本轮探针即用此写法，**通过** ✓，并已固化为 `tests/codegen/final_borrow_multi*` ✓）。**建议规范把第 669 行改为 `final Foo&`** ✓。
+⇒ 判定：**示例疑为笔误** ✓，正确写法是 `final Foo&`（本轮探针即用此写法，**通过** ✓，并已固化为 `tests/codegen/final_borrow_multi*` ✓）。**规范第 669 行待改为 `final Foo&`** ✓。
 
-## 规范歧义：多上界 `T extends A, B` 与多形参 `<T extends A, U>` 不可区分（第 175 轮）
+## 多上界歧义：`T extends A, B` 与多形参 `<T extends A, U>` 不可区分（第 175 轮记录；**第 948 轮已解决**）
 
-`mortise-spec.md` §9.2 说「暂只支持**单上界**；多上界（`T extends A, B`）留待以后扩展」✓，但**类型形参列表本身用逗号分隔** ✗ ⇒ 这两种写法在语法上**不可区分**：
+`mortise-spec.md` §9.2 当时说「暂只支持**单上界**；多上界（`T extends A, B`）留待以后扩展」✓，但**类型形参列表本身用逗号分隔** ✗ ⇒ 这两种写法在语法上**不可区分**：
 
 ```
 class Two<T extends A, B>   // 是「多上界（应拒绝）」还是「两个形参、第一个有上界」？
-class Two<T extends A, U>   // 显然是后者
+class Two<T extends A, U>   // 两个形参、第一个有上界
 ```
 
-本实现按**后者**解析（`B` 成为**第二个类型参数**）✓ ⇒ 因此它**既不接受多上界、也不会报错** ✓。
-这不算实现缺陷 ✗，而是**规范需要澄清**的歧义 ✓（或引入显式分隔符）。本轮只记录，未改代码。
+当时实现按**后者**解析（`B` 成为**第二个类型参数**）✓ ⇒ 既不接受多上界、也不会报错。
+
+**第 948 轮已解决** ✓：泛型约束改为显式 `require` 关键字语法，多约束用 `&` 分隔，歧义消失：
+
+```
+class Multi<T require A & B>     // 多接口约束（合法，接口不限个数）
+class Two<T require A, U>        // 两个形参，第一个有约束
+```
+
+`&` 是显式分隔符 ⇒ 逗号只分隔类型形参；旧 `<T extends X>` 写法被 parser 报**迁移错误**（提示改用 `require`）。本项关闭。
 
 ## 泛型实例表：技术澄清（2026-10-10，第 147 轮）
 
@@ -508,13 +515,13 @@ class Two<T extends A, U>   // 显然是后者
 > **规范要求它在库里实例化**；库里没有时的编译期报错是**合规且可操作**的行为
 > （第 149 轮已验证其两条出路）。**本项不再有待办。**
 >
-> 附：本节第 147 / 149 轮的两次框架（「需要你定夺的设计问题」/「需要方案 ② 的窄缺口」）
+> 附：本节第 147 / 149 轮的两次框架（「待定的设计问题」/「方案 ② 的窄缺口」）
 > **均已被本结论取代**。
 
  里长期挂着「泛型实例表」待定项（① 库预编译实例化 / ② 元数据携带泛型源码或 IR）。
 本轮把它**从设计问题降级为实现缺口**，证据如下。
 
-**元数据里其实已经有实例化类**（`mortisec --obj lib_genarr.mortise` 后用 `strings` 看）：
+**元数据里已有实例化类**（`mortisec --obj lib_genarr.mortise` 后用 `strings` 看）：
 
 ```
 cls ...Holder$As32 class public demo.lib libgenarr Holder$As32 48 24 0 0 - 1 1
@@ -526,7 +533,7 @@ fld ...Holder v 16 8 T public                   ← 泛型声明：字段仍是 
 
 且**没有任何** `gpar` / 类型形参记录（`grep -ci 'gpar|typeparam|generic'` = **0**）。
 
-**消费侧为什么仍报错**：`sema.c` 的泛型检查只在**实参数量不匹配**时才会走到那条错误
+**消费侧报错的原因**：`sema.c` 的泛型检查只在**实参数量不匹配**时才会走到那条错误
 （`want != got`），而外部类的 `want` 来自元数据记录的形参表 —— 元数据**没记** ⇒ `want = 0` ≠ `got = 1`
 ⇒ 报「the library was compiled without this instantiation, and its type parameters are not recorded」。
 
@@ -603,7 +610,7 @@ s32 main() {
 只要写 `return &this.items[i];`（取地址）；探针 `class Box<T> { public T& getRef() { return &this.v; } }`
 与 `List` 形态的 `T& at(i) { return &this.items[i]; }` 均通过 `--check` 并正确运行。
 
-**处置**：作为**API 语义**说明文档化（docs/08 §4.0.28、`stdlib/README.md` 顶部说明）；非移除访问用引用/指针访问器：
+**处置**：作为**API 语义**说明文档化（docs/08 §4.0.28、`stdlib/README.md` 顶部说明）；非移除访问的两种访问器：
 
 1. **引用访问（读 + 就地写，不移动）**：`List.at(i)` / `Set.at(i)` / `Map.valueRef(k)` / `Stack.top()` /
    `Queue.front()` / `Deque.at(i)`（第 831 轮；`A& r = l.at(i); r.v = 9;` 或 `l.at(i).v = 9;`；引用在容器变更后失效，回归 `refat`）；
@@ -611,8 +618,8 @@ s32 main() {
 3. 需要取出所有权时用 `pop` / `removeAt`（同时删除）；
 4. 容器里只放标量或句柄/ID。
 
-**若仍希望 `get` 不再移出**：只能改 API 语义/加特化类（`ListA` 之类），或用引用访问器代替；
-不需要再等语言层「泛型引用返回」——该能力已可用。
+**`get` 不再移出元素的途径**：改 API 语义或加特化类（`ListA` 之类），或用引用访问器代替；
+语言层「泛型引用返回」已可用。
 
 **补充（第 829 轮）**：该限制的**只读场景已可直接规避**——标准库新增指针访问器
 `List.itemPtr(i)` / `Set.itemPtr(i)` / `Map.valuePtr(k)` / `Stack.topPtr()` / `Queue.frontPtr()` /
@@ -623,7 +630,7 @@ s32 main() {
 
 ## 块注释内容影响产物体积（第 912 轮发现，第 913 轮**已修**）
 
-**现象**：给 `stdlib/mortise/lang/util/collection.mortise` 加一段 17 行块注释后，
+**现象**：给 `stdlib/mortise/util/collection.mortise` 加一段 17 行块注释后，
 `examples/wordcount.mortise` 的 `--stdlib` 产物从 **25 540 B 涨到 56 145 B**
 （`.text` 从 `0x218c` → `0x6cd8`，`check-size` 门禁失败）。注释所在文件甚至**没有被 import**。
 
@@ -677,16 +684,16 @@ class G<T> {
 借用（`sym->owns == 0`），但**赋值目标**的拥有性判定不出来 ⇒ 检查不发生。
 
 **影响**：泛型类里凡「以类型参数为元素类型」的所有权转移都没被检查 ——
-包括 `foreach` 元���移出、`T out = xs[i]` 之类的搬移。特化为标量/复制类型时无害，
+包括 `foreach` 元素移出、`T out = xs[i]` 之类的搬移。特化为标量/复制类型时无害，
 特化为拥有类时导致泄漏或双重释放。
 
-**为什么没有立即修**：正确做法是**特化后重新做所有权检查**（在 `specialize_class`
+**未立即修复的原因**：正确做法是**特化后重新做所有权检查**（在 `specialize_class`
 之后跑一遍 move 分析）。保守地在泛型体里一律拒绝会误伤 `Bag<s32>` 这类完全合法的用法
 （标量特化没有所有权问题），代价过大。这属于「泛型与所有权分析」的结构性问题，
 需要单独设计（可参考 Rust 在 monomorphization 之后做 borrowck 的顺序）。
 
-**规避**：泛型类里的变参/元素搬移只用于**标量或复制类型**；
-需要容器持有拥有类元素时，用非泛型类（会正确检查）。
+**规避写法**：泛型类里的变参 / 元素搬移限于**标量或复制类型**；
+容器持有拥有类元素时改用非泛型类（走完整检查）。
 
 **回归**：`tests/stdlib/generic_varargs` 只断言标量特化与转发路径。
 

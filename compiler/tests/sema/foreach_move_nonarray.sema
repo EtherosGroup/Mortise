@@ -1,0 +1,2 @@
+sema error: line 17 col 27: move requires an array value; iterate a List by reference
+semantic check failed: 1 error(s)

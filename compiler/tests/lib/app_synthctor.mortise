@@ -1,0 +1,10 @@
+/* 消费方：new Point() 必须能加载并执行库合成的默认构造器（字段初值 5/6） */
+package demo.app;
+import demo.syn.syn::Point;
+
+s32 main() {
+    Point p = new Point();
+    if (p.x != 5) return 1;
+    if (p.y != 6) return 2;
+    return 0;
+}

@@ -1,0 +1,16 @@
+/* §10.3：Pick::f(a::Box<s32>) 与 Pick::f(b::Box<s32>) 必须是两个不同签名 → 合法重载
+ * 退出码 = f(x)*10 + f(y) = 1*10 + 2 = 12 */
+package demo.nskm;
+namespace m;
+import demo.nska.a;
+import demo.nskb.b;
+class Pick {
+    s32 f(a::Box<s32> x) { return 1; }
+    s32 f(b::Box<s32> y) { return 2; }
+}
+s32 main() {
+    Pick p = new Pick();
+    a::Box<s32> x = new a::Box<s32>(1);
+    b::Box<s32> y = new b::Box<s32>(2);
+    return p.f(x) * 10 + p.f(y);
+}

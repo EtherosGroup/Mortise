@@ -1,0 +1,2 @@
+sema error: line 5 col 4: conflicting interface contracts for 'f()': 'A::f' returns s32, 'B::f' returns f64
+semantic check failed: 1 error(s)

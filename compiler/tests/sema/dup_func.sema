@@ -1,2 +1,2 @@
-sema error: line 2 col 0: duplicate declaration of function 'f'
+sema error: line 2 col 0: duplicate function 'f' with the same parameter types (return type is not part of the overload signature)
 semantic check failed: 1 error(s)

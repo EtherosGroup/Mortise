@@ -1,0 +1,9 @@
+/* 两个接口都声明同名成员时，泛型体内经多要求访问成员 → owner 歧义 */
+package t;
+interface A { s32 m(); }
+interface B { s32 m(); }
+class C<T require A & B> {
+    self T v;
+    s32 call() { return this.v.m(); }
+}
+s32 main() { return 0; }

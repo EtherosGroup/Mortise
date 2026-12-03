@@ -1,4 +1,4 @@
-class Box<T extends s32> {
+class Box<T require s32> {
     s32[] p;
     Box(s32[] t) { this.p = t; }
     ~Box() { this.p[0] = 55; }

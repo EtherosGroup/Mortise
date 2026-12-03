@@ -1,0 +1,2 @@
+sema error: line 4 col 8: duplicate requirement 'A' for type parameter 'T'
+semantic check failed: 1 error(s)

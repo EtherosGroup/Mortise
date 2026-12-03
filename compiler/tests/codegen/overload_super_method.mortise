@@ -1,0 +1,20 @@
+/* super.m(...) 选中父类的指定重载（静态调用，不走虚表） */
+class Base {
+    s32 m() { return 1; }
+    s32 m(s32 x) { return x + 1; }
+    s32 m(s32 x, s32 y) { return x * y + 1; }
+}
+class Sub extends Base {
+    s32 m() { return 10; }                /* 覆写 Base::m() */
+    s32 m(s32 x) { return x + 100; }      /* 覆写 Base::m(s32) */
+    s32 test() {
+        return super.m() * 100 + super.m(5) * 10 + super.m(2, 3);   /* 100 + 60 + 7 = 167 */
+    }
+}
+s32 main() {
+    Sub s = new Sub();
+    if (s.test() != 167) return 11;
+    if (s.m() != 10) return 12;
+    if (s.m(5) != 105) return 13;
+    return s.test() - 167;   /* 0 */
+}

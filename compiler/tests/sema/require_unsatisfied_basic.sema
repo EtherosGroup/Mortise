@@ -1,0 +1,3 @@
+sema error: line 7 col 13: type argument 's64' for type parameter 'T' does not satisfy its requirement 's32'
+sema error: line 7 col 30: type argument 's64' for type parameter 'T' does not satisfy its requirement 's32'
+semantic check failed: 2 error(s)

@@ -120,7 +120,7 @@ typedef struct mc_token {
 const char *mc_token_kind_name(enum mc_token_kind k);
 const char *mc_punct_op_name(enum mc_punct_op o);
 
-/* 关键字：由标识符文本解析，返回关键字 kind； MTC_IDENT */
+/* 关键字：由标识符文本解析，返回关键字 kind；MTC_IDENT */
 enum mc_token_kind mc_keyword_lookup(const char *name, size_t len);
 
 #endif /* MORTISE_TOKEN_H */

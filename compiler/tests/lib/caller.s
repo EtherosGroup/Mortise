@@ -23,12 +23,12 @@ start_here:
     mov [rbp-16], rax
     /* acc += c.value() = 30 → 42 */
     mov rdi, [rbp-16]
-    call demo$lib$libmath$Counter_value
+    call demo$lib$libmath$Counter_value$0
     add [rbp-8], eax
     /* acc += c.bump(8) = 38 → 80 */
     mov rdi, [rbp-16]
     mov esi, 8
-    call demo$lib$libmath$Counter_bump
+    call demo$lib$libmath$Counter_bump$s32
     add [rbp-8], eax
     /* 调析构 + 归还给共享堆 */
     mov rdi, [rbp-16]

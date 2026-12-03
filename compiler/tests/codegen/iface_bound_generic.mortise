@@ -1,4 +1,4 @@
-/* 泛型**接口上界** + 接口继承链：`Box<T extends A>` 用实现了 `D extends B extends A` 的类作实参，
+/* 泛型**接口上界** + 接口继承链：`Box<T require A>` 用实现了 `D extends B extends A` 的类作实参，
  * 上界校验必须沿接口链递归（sema.c 的 implements_interface → iface_extends）
  * 此前该路径无夹具覆盖 */
 package doc.cg;
@@ -15,7 +15,7 @@ class C implements D {
     public override D::d s32 d() { return this.v + 2; }
 }
 
-class Box<T extends A> {
+class Box<T require A> {
     public T v;
     public Box(T x) { this.v = x; }
     public s32 get() { return this.v.a(); }

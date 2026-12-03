@@ -24,7 +24,7 @@ class Handler implements EventHandler {
     }
 }
 
-public final class Shape<T extends Drawable> extends Base {
+public final class Shape<T require Drawable> extends Base {
     self s32 area;
     final self f64 scale = 1.0;
 

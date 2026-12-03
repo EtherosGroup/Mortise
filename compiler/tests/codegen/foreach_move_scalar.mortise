@@ -1,0 +1,24 @@
+/* 按值遍历的标量数组：临时数组消费 / move 变量消费 / 无 move 的借用视图不变 */
+s32 main() {
+    s32 t = 0;
+    foreach (s32 v in new s32[]{ 1, 2, 3 }) { t = t + v; }   /* 临时数组按值消费 */
+    if (t != 6) return 1;
+
+    s32[] arr = new s32[]{ 4, 5 };
+    s32 u = 0;
+    foreach (s32 v in move arr) { u = u + v; }               /* move 变量消费 */
+    if (u != 9) return 2;
+
+    /* 无 move：借用视图，循环后数组仍可读 */
+    s32[] b = new s32[]{ 7, 8 };
+    s32 w = 0;
+    foreach (s32 v in b) { w = w + v; }
+    if (w != 15) return 3;
+    if (b[0] != 7 || b[1] != 8) return 4;
+
+    /* 定长栈数组 / 数组形参仍走借用视图 */
+    s32 m = 0;
+    foreach (s32 v in b) { m = m + 1; }
+    if (m != 2) return 5;
+    return 0;
+}

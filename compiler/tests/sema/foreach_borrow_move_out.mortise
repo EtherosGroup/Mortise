@@ -1,0 +1,19 @@
+/* 按值遍历：无 move 的 foreach 是借用视图，不能把元素 move 出去 */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+class StrList {
+    self Str[] items;
+    self s32 n;
+    StrList() { s32 cap = 8; this.items = new Str[cap]; this.n = 0; }
+    void add(Str s) { this.items[this.n] = s; this.n = this.n + 1; }
+}
+s32 main() {
+    Str[] arr = new Str[]{ "a", "bb" };
+    StrList out = new StrList();
+    foreach (Str s in arr) { out.add(s); }   /* 借用视图里 move 出元素 → 报错 */
+    return 0;
+}

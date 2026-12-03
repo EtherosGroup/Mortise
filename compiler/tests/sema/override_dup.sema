@@ -1,2 +1,2 @@
-sema error: line 6 col 4: duplicate member 'm' in class 'C': overloading is not supported
+sema error: line 6 col 4: class 'C' implements interface method 'I::m' twice (at most one 'override' per interface method)
 semantic check failed: 1 error(s)

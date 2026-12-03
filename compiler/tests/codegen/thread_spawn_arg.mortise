@@ -1,0 +1,25 @@
+/* raw 动态线程原语：sys::spawnThreadArg(entry, arg) / sys::joinThreadArg(handle)
+ * entry 在 OS 新线程里收到 arg（类值 → 对象指针）；形参必须用**引用** T& 接收
+ * （按值接收会在 entry 返回时析构对象 → 双释放，见本轮根因）
+ * 不依赖旧 4 槽静态池（旧 thread_spawn 夹具保持原样） */
+package app;
+
+interface ThreadSafe { }
+
+class Job implements ThreadSafe {
+    public s32 in;
+    public s32 out;
+    Job(s32 v) { this.in = v; this.out = 0; }
+}
+
+void entry(Job& j) { j.out = j.in * 2 + 1; }
+
+s32 main() {
+    Job j = new Job(20);
+    usize h = sys::spawnThreadArg(entry, j);
+    if (h == 0) return 1;                 /* spawn 失败 → handle 0 */
+    if (sys::joinThreadArg(h) != 0) return 2;
+    if (j.out != 41) return 3;            /* entry 收到 arg 并执行 */
+    if (sys::joinThreadArg(0) == 0) return 4;   /* 无效句柄（0）必须返回失败而不是崩溃/挂起 */
+    return 41;
+}

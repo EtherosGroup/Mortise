@@ -1,22 +1,23 @@
-// window.mortise — 词法测试 fixture（摘自规范示例，覆盖多种 token）
-// 注释：单行注释
-package myApp;
+/* window.mortise — 词法/解析测试 fixture：package/import/namespace/链式调用/比较 */
+package demo.app;
 
-import tenon.display.desktop.WindowHandle;
-import tenon.display.desktop.structure::*;
-import tenon.display.desktop.service;
+import demo.gui.Widget;
+import demo.gui.structure::*;
+import demo.gui.service;
 
 namespace main;
 
 s32 main(char** args)
 {
-    CommonWindow window = new CommonWindow;
-    window
-        .setTitle("myAppWindow")
+    Widget widget = new Widget;
+    widget
+        .setTitle("demoWindow")
         .setSizeX(100)
+        .setSizeY(100)
+        .setLocateX(0)
         .setLocateY(-10);
 
-    WindowHandle handle = service::createWindow(window);
-    if (handle != null && window == handle) return 0;
+    Widget copy = widget;
+    if (copy != null) return 0;
     return 1;
 }

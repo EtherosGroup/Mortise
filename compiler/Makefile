@@ -6,7 +6,7 @@ LDFLAGS ?=
 SRC_DIR  := src
 OBJ_DIR  := build/obj
 BIN      := build/mortisec
-# 汇编 harness 的路径与编译参数可被外部覆盖（覆盖率量具要建**插桩版**）
+# 汇编 harness 的路径与编译参数可被外部覆盖（覆盖率量具用插桩版）
 HARNESS        ?= build/asm/harness
 HARNESS_CFLAGS ?= -O1
 BIN_ASAN = build/mortisec-asan
@@ -73,7 +73,7 @@ test-sema: $(BIN)
 	done; \
 	exit $$fail
 
-# ---- 代码生成回归：--emit 汇编 → 托管 ELF → 运行比对退出码 ----
+# ---- 代码生成回归：--emit 汇编 → ELF → 运行退出码与 .exit 比对 ----
 test-codegen: $(BIN)
 	@fail=0; \
 	for f in tests/codegen/*.mortise; do \
@@ -91,14 +91,14 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types
 
-# ---- 产物体积预算（tests/tools/check-size.py）：防止码生/标准库改动让产物意外膨胀 ----
-# 阈值留 ~2× 余量；失败只说明「显著变大」，需人工确认原因（实测基线见脚本注释）。
+# ---- 产物体积预算（tests/tools/check-size.py）：码生 / 标准库改动后的膨胀门禁 ----
+# 阈值取实测值的约 1.4–1.8×；失败即显著变大，原因需人工确认
 test-size: $(BIN)
 	@python3 tests/tools/check-size.py
 
-# ---- `--gc` 全量回归：每个码生夹具在死代码消除下仍编译成功且行为一致（第 732 轮）----
+# ---- --gc 全量回归：码生夹具在死代码消除下编译成功且行为一致（第 732 轮） ----
 test-gc: $(BIN)
 	@tmp=$$(mktemp -d); fails=0; total=0; \
 	  for f in tests/codegen/*.mortise; do \
@@ -121,21 +121,21 @@ test-gc: $(BIN)
 	    || { echo "FAIL(gc): 类方法级裁剪（--emit 失败）"; rm -rf "$$tmp"; exit 1; }; \
 	  ./$(BIN) --no-gc --emit tests/codegen/gc_private_method.mortise -o "$$tmp/nogc.s" >/dev/null 2>&1 \
 	    || { echo "FAIL(gc): 类方法级裁剪（--no-gc --emit 失败）"; rm -rf "$$tmp"; exit 1; }; \
-	  for sym in 'gc_private_method$$Counter_unusedScale' 'gc_private_method$$Counter___transform$$s32' \
-	             'gc_private_method$$Counter___from$$s32' 'gc_private_method$$Box$$s32_unusedHelper'; do \
+	  for sym in 'gc_private_method$$Counter_unusedScale$$s32' 'gc_private_method$$Counter___transform$$s32' \
+	             'gc_private_method$$Counter___from$$s32' 'gc_private_method$$Box$$s32_unusedHelper$$s32'; do \
 	    grep -q "^$$sym:" "$$tmp/gc.s" \
 	      && { echo "FAIL(gc): 类方法级裁剪未删除 $$sym"; fails=1; }; \
 	    grep -q "^$$sym:" "$$tmp/nogc.s" \
 	      || { echo "FAIL(gc): --no-gc 下应保留 $$sym"; fails=1; }; \
 	  done; \
-	  for sym in 'gc_private_method$$Box_unusedHelper' 'gc_private_method$$Box_liveHelper'; do \
+	  for sym in 'gc_private_method$$Box_unusedHelper$$s32' 'gc_private_method$$Box_liveHelper$$s32'; do \
 	    grep -q "^$$sym:" "$$tmp/gc.s" \
 	      && { echo "FAIL(gc): 泛型非特化骨架应被删除（P0）$$sym"; fails=1; }; \
 	    grep -q "^$$sym:" "$$tmp/nogc.s" \
 	      && { echo "FAIL(gc): 泛型非特化骨架删除与 --gc 无关，应始终不存在 $$sym"; fails=1; }; \
 	  done; \
-	  for sym in 'gc_private_method$$Counter_bump' 'gc_private_method$$Counter_area' \
-	             'gc_private_method$$Box$$s32_liveHelper'; do \
+	  for sym in 'gc_private_method$$Counter_bump$$s32' 'gc_private_method$$Counter_area$$0' \
+	             'gc_private_method$$Box$$s32_liveHelper$$s32'; do \
 	    grep -q "^$$sym:" "$$tmp/gc.s" \
 	      || { echo "FAIL(gc): 类方法级裁剪误删 $$sym"; fails=1; }; \
 	  done; \
@@ -143,12 +143,12 @@ test-gc: $(BIN)
 	  [ $$fails = 0 ] && echo "PASS(gc): 类方法级裁剪删除未使用的 private 方法/转换（含泛型特化实例），保留被调用者与覆写；泛型非特化骨架始终不发射（P0）" \
 	    || { echo "FAIL(gc): 类方法级裁剪断言失败"; exit 1; }
 
-# ---- 标准库自身必须零警告（--warnings 全开跑一遍每个 stdlib 文件）----
+# ---- 标准库零警告（--warnings 全开跑每个 stdlib 文件） ----
 test-stdlib-warnings: $(BIN)
 	@bad=0; \
-	  list=$$(find ../stdlib/mortise/lang -name '*.mortise' | sort); \
+	  list=$$(find ../stdlib/mortise -name '*.mortise' | sort); \
 	  for f in $$list; do \
-	    out=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang --stdlib-exclude "$$f" "$$f" 2>&1 | grep "^warning:"); \
+	    out=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise --stdlib-exclude "$$f" "$$f" 2>&1 | grep "^warning:"); \
 	    if [ -n "$$out" ]; then echo "FAIL(stdlib-warnings): $$f"; echo "$$out" | head -5; bad=1; fi; \
 	  done; \
 	  nstd=$$(printf '%s\n' $$list | wc -l); \
@@ -159,7 +159,7 @@ test-examples: $(BIN)
 	@fail=0; \
 	  mkdir -p build/examples; \
 	  printf 'hello world\nsecond line\n' > build/examples/input.txt; \
-	  $(BIN) --elf ../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise ../examples/wordcount.mortise -o build/examples/wordcount.elf \
+	  $(BIN) --elf ../stdlib/mortise/io/fs.mortise ../stdlib/mortise/lang/system.mortise ../stdlib/mortise/io/stdio.mortise ../examples/wordcount.mortise -o build/examples/wordcount.elf \
 	    || { echo "FAIL(examples): wordcount 构建失败"; fail=1; }; \
 	  chmod +x build/examples/wordcount.elf 2>/dev/null; \
 	  out=$$(./build/examples/wordcount.elf build/examples/input.txt 2>&1); got=$$?; \
@@ -169,8 +169,8 @@ test-examples: $(BIN)
 	  [ "$$got2" = "2" ] && echo "PASS(examples): wordcount 缺参数打印用法并 exit 2" \
 	    || { echo "FAIL(examples): wordcount 缺参数 exit $$got2（期望 2）"; fail=1; }; \
 	  printf 'alpha\nbeta\ngamma\nbeta2\n' > build/examples/grep.txt; \
-	  $(BIN) --elf ../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/strings.mortise \
-	         ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise \
+	  $(BIN) --elf ../stdlib/mortise/io/fs.mortise ../stdlib/mortise/text/strings.mortise \
+	         ../stdlib/mortise/lang/system.mortise ../stdlib/mortise/io/stdio.mortise \
 	         ../examples/grep.mortise -o build/examples/grep.elf \
 	    || { echo "FAIL(examples): grep 构建失败"; fail=1; }; \
 	  chmod +x build/examples/grep.elf 2>/dev/null; \
@@ -183,7 +183,7 @@ test-examples: $(BIN)
 	  [ "$$gmiss" = "1" ] && echo "PASS(examples): grep 未命中 exit 1" \
 	    || { echo "FAIL(examples): grep 未命中 exit $$gmiss（期望 1）"; fail=1; }; \
 	  printf '{"name":"mortise","port":8080,"debug":true}\n' > build/examples/conf.json; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/jsoncfg.mortise -o build/examples/jsoncfg.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/jsoncfg.mortise -o build/examples/jsoncfg.elf \
 	    || { echo "FAIL(examples): jsoncfg 构建失败（--stdlib）"; fail=1; }; \
 	  chmod +x build/examples/jsoncfg.elf 2>/dev/null; \
 	  jout=$$(./build/examples/jsoncfg.elf build/examples/conf.json 2>&1); jrc=$$?; \
@@ -194,7 +194,7 @@ test-examples: $(BIN)
 	  [ "$$jusage" = "2" ] && echo "PASS(examples): jsoncfg 缺参数 exit 2" \
 	    || { echo "FAIL(examples): jsoncfg 缺参数 exit $$jusage（期望 2）"; fail=1; }; \
 	  printf 'name,age\nalice,30\nbob,25\n' > build/examples/people.csv; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/csv2json.mortise -o build/examples/csv2json.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/csv2json.mortise -o build/examples/csv2json.elf \
 	    || { echo "FAIL(examples): csv2json 构建失败"; fail=1; }; \
 	  chmod +x build/examples/csv2json.elf 2>/dev/null; \
 	  cjout=$$(./build/examples/csv2json.elf build/examples/people.csv 2>&1); cjrc=$$?; \
@@ -208,7 +208,7 @@ test-examples: $(BIN)
 	  [ "$$cjmiss" = "1" ] && echo "PASS(examples): csv2json 读不到文件 exit 1" \
 	    || { echo "FAIL(examples): csv2json 缺文件 exit $$cjmiss（期望 1）"; fail=1; }; \
 	  printf 'a\nb\nc\nd\n' > build/examples/lines.txt; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/tail.mortise -o build/examples/tail.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/tail.mortise -o build/examples/tail.elf \
 	    || { echo "FAIL(examples): tail 构建失败"; fail=1; }; \
 	  chmod +x build/examples/tail.elf 2>/dev/null; \
 	  tout=$$(./build/examples/tail.elf build/examples/lines.txt 2 2>&1); trc=$$?; \
@@ -221,7 +221,7 @@ test-examples: $(BIN)
 	  [ "$$tusage" = "2" ] && echo "PASS(examples): tail 缺参数 exit 2" \
 	    || { echo "FAIL(examples): tail 缺参数 exit $$tusage（期望 2）"; fail=1; }; \
 	  printf '123456789' > build/examples/checksums.txt; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/checksums.mortise -o build/examples/checksums.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/checksums.mortise -o build/examples/checksums.elf \
 	    || { echo "FAIL(examples): checksums 构建失败"; fail=1; }; \
 	  chmod +x build/examples/checksums.elf 2>/dev/null; \
 	  cout=$$(./build/examples/checksums.elf build/examples/checksums.txt 2>&1); crc2=$$?; \
@@ -232,7 +232,7 @@ test-examples: $(BIN)
 	  [ "$$cusage" = "2" ] && echo "PASS(examples): checksums 缺参数 exit 2" \
 	    || { echo "FAIL(examples): checksums 缺参数 exit $$cusage（期望 2）"; fail=1; }; \
 	  printf '5 1 4 2 3\n' > build/examples/nums.txt; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/stats.mortise -o build/examples/stats.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/stats.mortise -o build/examples/stats.elf \
 	    || { echo "FAIL(examples): stats 构建失败"; fail=1; }; \
 	  chmod +x build/examples/stats.elf 2>/dev/null; \
 	  sout=$$(./build/examples/stats.elf build/examples/nums.txt 2>&1); src=$$?; \
@@ -246,7 +246,7 @@ test-examples: $(BIN)
 	  printf 'aaa' > build/examples/dirstat_tmp/a.txt; \
 	  printf 'bb' > build/examples/dirstat_tmp/b.txt; \
 	  printf 'c' > build/examples/dirstat_tmp/c.txt; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/dirstat.mortise -o build/examples/dirstat.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/dirstat.mortise -o build/examples/dirstat.elf \
 	    || { echo "FAIL(examples): dirstat 构建失败"; fail=1; }; \
 	  chmod +x build/examples/dirstat.elf 2>/dev/null; \
 	  dout=$$(./build/examples/dirstat.elf build/examples/dirstat_tmp 2>&1); drc=$$?; \
@@ -267,7 +267,7 @@ test-examples: $(BIN)
 	  printf 'aaa' > build/examples/du_tree/a.txt; \
 	  printf 'bb' > build/examples/du_tree/sub/b.txt; \
 	  printf 'c' > build/examples/du_tree/sub/deep/c.txt; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/du.mortise -o build/examples/du.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/du.mortise -o build/examples/du.elf \
 	    || { echo "FAIL(examples): du 构建失败"; fail=1; }; \
 	  chmod +x build/examples/du.elf 2>/dev/null; \
 	  duout=$$(./build/examples/du.elf build/examples/du_tree 2>&1); durc=$$?; \
@@ -281,7 +281,7 @@ test-examples: $(BIN)
 	  [ "$$dumiss" = "1" ] && echo "PASS(examples): du 目录打不开 exit 1" \
 	    || { echo "FAIL(examples): du 缺目录 exit $$dumiss（期望 1）"; fail=1; }; \
 	  printf 'ABC\000\377\n' > build/examples/hd.bin; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/hexdump.mortise -o build/examples/hexdump.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/hexdump.mortise -o build/examples/hexdump.elf \
 	    || { echo "FAIL(examples): hexdump 构建失败"; fail=1; }; \
 	  chmod +x build/examples/hexdump.elf 2>/dev/null; \
 	  hdout=$$(./build/examples/hexdump.elf build/examples/hd.bin 2>&1); hdrc=$$?; \
@@ -303,7 +303,7 @@ test-examples: $(BIN)
 	  ./build/examples/hexdump.elf build/examples/no_such_hexdump.bin >/dev/null 2>&1; hdmiss=$$?; \
 	  [ "$$hdmiss" = "1" ] && echo "PASS(examples): hexdump 读不到文件 exit 1" \
 	    || { echo "FAIL(examples): hexdump 缺文件 exit $$hdmiss（期望 1）"; fail=1; }; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/ringbuffer.mortise -o build/examples/ringbuffer.elf \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/ringbuffer.mortise -o build/examples/ringbuffer.elf \
 	    || { echo "FAIL(examples): ringbuffer 构建失败"; fail=1; }; \
 	  chmod +x build/examples/ringbuffer.elf 2>/dev/null; \
 	  rbout=$$(./build/examples/ringbuffer.elf 2>&1); rbrc=$$?; \
@@ -311,7 +311,7 @@ test-examples: $(BIN)
 	  { [ "$$rbrc" = "0" ] && [ "$$rbout" = "$$rbwant" ]; } \
 	    && echo "PASS(examples): ringbuffer 自定义容器 iteration（接口纯声明 + override + 虚分派）" \
 	    || { echo "FAIL(examples): ringbuffer exit $$rbrc / 输出 '$$rbout'"; fail=1; }; \
-	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise \
+	  wout=$$($(BIN) --check --warnings --stdlib ../stdlib/mortise ../examples/wordcount.mortise \
 	         ../examples/grep.mortise ../examples/jsoncfg.mortise ../examples/stats.mortise ../examples/checksums.mortise ../examples/tail.mortise ../examples/csv2json.mortise ../examples/dirstat.mortise ../examples/du.mortise ../examples/hexdump.mortise ../examples/ringbuffer.mortise 2>&1 | grep "^warning:"); \
 	  [ -z "$$wout" ] && echo "PASS(examples): 示例 --warnings 零告警" \
 	    || { echo "FAIL(examples): 示例有告警"; echo "$$wout" | head -5; fail=1; }; \
@@ -327,8 +327,8 @@ test-doc-sync: $(BIN)
 	  node ../docs/tools/check-stdlib-api.mjs || exit 1; \
 	  python3 tests/tools/check-spdx.py || { echo "FAIL(doc-sync): 编译器源文件缺 SPDX 短标识"; exit 1; }
 
-# ---- 尺寸类类型约定（第 930 轮）：长度/容量/个数必须是 usize ----
-# `s32` 与 `usize` 可隐式互转 ⇒ 编译器不报错；这条门禁兜住「语义对但类型不精确」。
+# ---- 尺寸类类型约定（第 930 轮）：长度 / 容量 / 个数用 usize ----
+# `s32` 与 `usize` 可隐式互转 ⇒ 编译器不报错；门禁兜住「语义对但类型不精确」
 test-size-types: $(BIN)
 	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(size-types): 没有 python3"; exit 0; fi; \
 	  out=$$(python3 tests/tools/check-size-types.py); rc=$$?; \
@@ -336,7 +336,7 @@ test-size-types: $(BIN)
 	  [ $$rc = 0 ] || exit 1
 
 # ---- stdlib 夹具的 --check-leaks 体检（第 843 轮）：所有权/释放回归门禁 ----
-# 每个夹具用 --check-leaks 编译并运行，退出码必须与 .exit 一致（泄漏 = 运行期 exit 140）。
+# 每个夹具用 --check-leaks 编译并运行，退出码与 .exit 一致（泄漏 = 运行期 exit 140）
 test-stdlib-leaks: $(BIN)
 	@fail=0; n=0; \
 	for lf in tests/stdlib/*.files; do \
@@ -358,9 +358,34 @@ test-stdlib-leaks: $(BIN)
 	else echo "FAIL(stdlib-leaks): 有夹具在 --check-leaks 下泄漏或行为不一致"; fi; \
 	exit $$fail
 
+# ---- 语言级泄漏回归（第 944 轮）：tests/leaks/*.mortise + .exit ----
+# 与 test-stdlib-leaks 同一口径：每个夹具用 --elf --check-leaks 编译并运行
+# 退出码等于 .exit（泄漏 = 运行期 exit 140，门禁失败）；覆盖拥有类数组字面量、
+# 按值遍历等新特性的异常与部分构造清理
+test-leaks: $(BIN)
+	@fail=0; n=0; \
+	for f in tests/leaks/*.mortise; do \
+	  [ -f "$$f" ] || continue; \
+	  base=$${f%.mortise}; exp=$$base.exit; \
+	  [ -f "$$exp" ] || { echo "SKIP(leaks): $$f (no .exit)"; continue; }; \
+	  want=$$(cat "$$exp"); \
+	  ./$(BIN) --elf --check-leaks "$$f" -o "$$base.leak.elf" >/dev/null 2>&1 \
+	    || { echo "FAIL(leaks): $$f (--check-leaks 编译失败)"; fail=1; continue; }; \
+	  chmod +x "$$base.leak.elf"; \
+	  ./"$$base.leak.elf" >/dev/null 2>&1; got=$$?; \
+	  rm -f "$$base.leak.elf"; \
+	  if [ "$$got" != "$$want" ]; then \
+	    echo "FAIL(leaks): $$f (exit $$got, want $$want；泄漏会以 140 失败)"; fail=1; continue; \
+	  fi; \
+	  n=$$((n+1)); \
+	done; \
+	if [ $$fail = 0 ]; then echo "PASS(leaks): $$n 个夹具在 --check-leaks 下 0 泄漏"; \
+	else echo "FAIL(leaks): 有夹具在 --check-leaks 下泄漏或行为不一致"; fi; \
+	exit $$fail
+
 # ---- 两条后端路径的指令级等价（tests/tools/check-codegen-parity.py，约 4 秒）----
-# 归一化后逐条比较反汇编：`--elf`（内置汇编器）vs `--emit`+gcc+ld（GNU as）。
-# 抹掉地址渲染与对齐填充，保留指令形状 —— 编码差异会在这里现形（例如 movabs vs mov imm32）。
+# 归一化后逐条比较反汇编：--elf（内置汇编器）vs --emit+gcc+ld（GNU as）
+# 抹掉地址渲染与对齐填充，保留指令形状；编码差异在此现形（如 movabs vs mov imm32）
 test-codegen-parity: $(BIN)
 	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(codegen-parity): 没有 python3"; exit 0; fi; \
 	  out=$$(python3 tests/tools/check-codegen-parity.py); rc=$$?; \
@@ -369,15 +394,15 @@ test-codegen-parity: $(BIN)
 	    || { echo "$$out" | head -20; echo "FAIL(codegen-parity): 两条路径指令序列不一致"; exit 1; }
 
 # ---- 真实代码覆盖率（tests/tools/check-coverage.py，手动跑，约 30 秒）----
-# 用 --coverage 插桩编译器，按 make test 的**模式集**跑全部夹具，再用 gcov 报每个源文件的
-# 「已执行行 / 总行」。信息性：不设阈值、不进 make test（覆盖率低处多是"只该在特定模式下走"的分支）。
+# --coverage 插桩编译器，按 make test 的模式集跑全部夹具，gcov 报每个源文件的「已执行行 / 总行」
+# 信息性：不设阈值、不进 make test（低覆盖处多为只在特定模式下走的分支）
 check-coverage:
 	@python3 tests/tools/check-coverage.py
 
-# ---- 变异扫描（不进 `make test`：慢且随机；改动前端/元数据/汇编器后手动跑一次）----
-# 依赖 check-asan（保证 mortisec-asan 是当前源码构建的；两个脚本也会在构建陈旧时告警）。
-# 三个脚本的输出先落 build/ 下的日志再 tail —— `python3 | tail` 会把脚本退出码换成 tail 的 0，
-# 失败信号就此被吞掉（第 529 轮实测：sanitizer 报告出现时 make 仍报成功）。
+# ---- 变异扫描（不进 make test：慢且随机；前端 / 元数据 / 汇编器改动后的手动门禁）----
+# 依赖 check-asan（mortisec-asan 由当前源码构建；两个脚本在构建陈旧时告警）
+# 三个脚本的输出先落 build/ 下的日志再 tail；`python3 | tail` 会把退出码换成 tail 的 0
+# 失败信号被吞（第 529 轮实测：sanitizer 报告出现时 make 仍报成功）
 check-fuzz: check-asan
 	@mkdir -p build; \
 	echo "== 库元数据变异（obj + shared）=="; \
@@ -393,7 +418,7 @@ check-fuzz: check-asan
 	tail -2 build/fuzz-deep.log
 
 # ---- 内置汇编器与 GNU as 的**编码**一致性（tests/tools/check-asm-encoding.py）----
-# check-asm-parity 只比较「是否接受」；这里逐条反汇编比较助记符+操作数（位宽/立即数形式）。
+# check-asm-parity 比「是否接受」；这里逐条反汇编比较助记符与操作数（位宽 / 立即数形式）
 test-asm-encoding:
 	@if ! command -v python3 >/dev/null 2>&1 || ! command -v objdump >/dev/null 2>&1; then \
 	  echo "SKIP(asm-encoding): 没有 python3 / objdump"; exit 0; fi; \
@@ -402,7 +427,7 @@ test-asm-encoding:
 	  [ $$rc = 0 ] || exit 1
 
 # ---- 内置汇编器与 GNU as 的判定一致性（tests/tools/check-asm-parity.py）----
-# 同一段汇编，两边必须给出同一判定；`!` 标记的已知分歧会断言其仍然存在（实现了就该更新说明）。
+# 同一段汇编两边给出同一判定；`!` 标记的已知分歧断言仍然存在（实现后更新说明）
 test-asm-parity: $(BIN)
 	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(asm-parity): 没有 python3"; exit 0; fi; \
 	  out=$$(python3 tests/tools/check-asm-parity.py); rc=$$?; \
@@ -410,9 +435,9 @@ test-asm-parity: $(BIN)
 	  [ $$rc = 0 ] && echo "PASS(asm-parity): 判定与 GNU as 一致（已知分歧已解释）" \
 	    || { echo "FAIL(asm-parity): 存在未解释的判定分歧"; exit 1; }
 
-# ---- 文档示例也要两条路径都过（docs/tools/check-examples.mjs --two-paths）----
-# 文档里的 ```mortise run 块此前只在 --elf（内置汇编器）上跑过；这里再走 --emit + gcc -c + ld，
-# 两条路径的运行退出码必须一致。无 node 时 SKIP。
+# ---- 文档示例的双路径门禁（docs/tools/check-examples.mjs --two-paths）----
+# 文档里的 ```mortise run 块在 --elf（内置汇编器）与 --emit + gcc -c + ld 两条路径下运行
+# 退出码一致；无 node 时 SKIP
 test-docs: $(BIN)
 	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(docs-claims): 没有 python3"; else \
 	  out=$$(python3 tests/tools/check-doc-claims.py 2>&1); rc=$$?; \
@@ -439,8 +464,8 @@ test-docs: $(BIN)
 	[ $$rc = 0 ] && echo "PASS(docs): 文档示例两条路径全过" \
 	  || { echo "$$out" | tail -20; echo "FAIL(docs): 文档示例失败或两条路径退出码不一致"; exit 1; }
 
-# ---- 可复现性（规范无关，但是构建工具的基本要求）：同一命令行两次编译必须逐字节一致 ----
-# 覆盖：重复运行、TZ/LANG/LC_ALL/COLUMNS 变化、输出里不得出现绝对路径/时间戳/裸指针地址。
+# ---- 可复现性：同一命令行两次编译逐字节一致 ----
+# 覆盖：重复运行、TZ / LANG / LC_ALL / COLUMNS 变化、输出不含绝对路径 / 时间戳 / 裸指针地址
 test-determinism: $(BIN)
 	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(determinism): 没有 python3"; exit 0; fi; \
 	out=$$(python3 tests/tools/check-determinism.py); rc=$$?; \
@@ -448,7 +473,7 @@ test-determinism: $(BIN)
 	[ $$rc = 0 ] && echo "PASS(determinism): 全部输入可复现" \
 	  || { echo "$$out" | tail -20; echo "FAIL(determinism): 有输入不可复现或输出含环境痕迹"; exit 1; }
 
-# ---- 诊断质量：每条 sema/parse/lex 诊断都必须带可定位的 line/col ----
+# ---- 诊断质量：sema / parse / lex 诊断均带可定位的 line / col ----
 test-diagnostics: $(BIN)
 	@if ! command -v python3 >/dev/null 2>&1; then echo "SKIP(diagnostics): 没有 python3"; exit 0; fi; \
 	out=$$(python3 tests/tools/check-diagnostics.py); rc=$$?; \
@@ -530,7 +555,7 @@ test-lib-source: $(BIN)
 	$(BIN) --check build/libsrc/gap/proj/app_ann.mortise | grep -q 'semantic check passed' \
 	  && echo "PASS(libsrc): 源码比库新 → 库注解可用" \
 	  || { echo "FAIL(libsrc): 源码优先下注解应通过"; fail=1; }; \
-	# ---- 自动并入源码：上限 32（超出明确报错）/ 普通命名空间文件须显式输入 ---- \
+	# ---- 自动并入源码：上限 32（超出报错）/ 普通命名空间文件须显式输入 ---- \
 	  mkdir -p build/libsrc/many build/libsrc/plain build/libsrc/over; \
 	  for i in $$(seq 1 30); do \
 	    printf 'package src.s%d;\nlibrary namespace s%d;\npublic s32 f%d() { return %d; }\n' $$i $$i $$i $$i > build/libsrc/many/s$$i.mortise; \
@@ -586,9 +611,9 @@ test-lib-source: $(BIN)
 	exit $$fail
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
-# 两条路径都跑：内置汇编器+ELF 写入器（--obj）与 GNU as（--emit + gcc -c），
-# 然后用 ld 把「库对象 + 运行时对象 + 手写调用方」链接成可执行文件并断言退出码。
-# 断言还检查元数据段存在且内容包含导出的限定符号名（readelf -p .mortise）。
+# 两条路径都跑：内置汇编器 + ELF 写入器（--obj）与 GNU as（--emit + gcc -c）
+# 用 ld 把「库对象 + 运行时对象 + 手写调用方」链接成可执行文件并断言退出码
+# 另检查元数据段存在且含导出的限定符号名（readelf -p .mortise）
 test-lib: $(BIN)
 	@fail=0; \
 	base=tests/lib/lib_math; \
@@ -793,7 +818,7 @@ test-lib: $(BIN)
 	  $(BIN) --check --lib build/libtyperr/d.o --lib build/libtyperr/c.o --lib build/libtyperr/a.o build/libtyperr/app2.mortise 2>&1 | grep -q 'semantic check passed' \
 	    && echo "PASS(lib): 同名跨库签名类型按依赖闭包解析（顺序二，旧版按加载顺序误绑）" \
 	    || { echo "FAIL(lib): 同名跨库签名类型（顺序二）被加载顺序影响"; fail=1; }; \
-	  # ---- 仅含注解声明的库：元数据 path/unit 必须正常（否则按路径 --lib 找不到、去重失效） ---- \
+	  # ---- 仅含注解声明的库：元数据 path / unit 正常（异常时按路径 --lib 找不到、去重失效） ---- \
 	  mkdir -p build/libannsolo/dir; \
 	  printf 'package ps2;\nlibrary namespace lsa;\npublic annotation Marked { char[] tag = ""; s32 n = 1; }\n' > build/libannsolo/annsolo.mortise; \
 	  $(BIN) --obj build/libannsolo/annsolo.mortise -o build/libannsolo/annsolo.o || { echo "FAIL(lib): 注解库构建"; fail=1; }; \
@@ -1028,7 +1053,7 @@ test-lib: $(BIN)
 	    if [ "$$gotie" = "$$wantie" ]; then echo "PASS(lib): 库枚举经接口分派 + 跨库引用上转（exit $$gotie）"; \
 	    else echo "FAIL(lib): 接口枚举 exit $$gotie, want $$wantie"; fail=1; fi; \
 	  fi; \
-	# ---- 库候选可信度：链接产物（ET_EXEC）继承 .mortise 段，不能被当成库（第 817 轮） ---- \
+	# ---- 库候选可信度：链接产物（ET_EXEC）继承 .mortise 段，不视作库（第 817 轮） ---- \
 	  mkdir -p build/libexe/onlyexe; \
 	  $(BIN) --obj tests/lib/lib_math.mortise -o build/libexe/lm.o \
 	    && $(BIN) --obj tests/lib/lib_runtime_app.mortise -o build/libexe/rt.o \
@@ -1049,11 +1074,11 @@ test-lib: $(BIN)
 	exit $$fail
 
 # ---- 库**消费侧**回归（规范 15.4 阶段 2）：编译器读 `.mortise` 元数据 ----
-# `tests/lib/app_libmath.mortise` 是**真正的 Mortise 应用单元**，编译时**不提供库源码**：
-# 只靠 `--lib <库对象>` 把元数据当外部声明表（限定符号名 / 签名 / 类布局 / 虚表槽 / 虚表符号）。
-# 两条路径都跑：`--obj`（内置汇编器）与 `--emit`+`gcc -c`（GNU as），都与库对象 `ld` 链接后断言退出码。
-# 另有断言：元数据 `vtb` 行记录导出虚表符号、`nm` 能看到 `Counter$VT`（跨单元 new / 异常分派的前提）；
-# 以及 CLI 负例（缺库 / 无元数据的对象 / `--libdir` 查找）。
+# tests/lib/app_libmath.mortise 为真正的 Mortise 应用单元，编译时不提供库源码
+# 仅靠 --lib <库对象> 把元数据当外部声明表（限定符号名 / 签名 / 类布局 / 虚表槽 / 虚表符号）
+# 两条路径都跑：--obj（内置汇编器）与 --emit + gcc -c（GNU as），与库对象 ld 链接后断言退出码
+# 另断言：元数据 vtb 行记录导出虚表符号、nm 能看到 Counter$VT（跨单元 new / 异常分派的前提）
+# 以及 CLI 负例（缺库 / 无元数据的对象 / --libdir 查找）
 test-lib-consume: $(BIN)
 	@fail=0; \
 	base=tests/lib/app_libmath; \
@@ -1122,6 +1147,21 @@ test-lib-consume: $(BIN)
 	cp build/libconsume/lib_math.o build/libconsume/stage2lib.lib; \
 	$(BIN) --check --lib stage2lib --libdir build/libconsume $$base.mortise > /dev/null 2>&1 || { echo "FAIL(lib2): --libdir 查找失败"; fail=1; }; \
 	echo "PASS(lib2): --libdir 查找 (exit 0)"; \
+	# ---- 跨库方法/构造器重载（第 942 轮） ---- \
+	mkdir -p build/libovl; \
+	for pair in "lib_ovl_meth:app_ovl_meth" "lib_ovl_iface:app_ovl_iface" "lib_ovl_base:app_ovl_inherit" \
+	            "lib_generic_ident:app_generic_ident" "lib_synthctor:app_synthctor"; do \
+	  lib=$${pair%%:*}; app=$${pair#*:}; \
+	  $(BIN) --obj tests/lib/$$lib.mortise -o build/libovl/$$lib.o \
+	    || { echo "FAIL(libovl): $$lib emit"; fail=1; continue; }; \
+	  $(BIN) --obj --lib build/libovl/$$lib.o tests/lib/$$app.mortise -o build/libovl/$$app.o \
+	    || { echo "FAIL(libovl): $$app emit"; fail=1; continue; }; \
+	  ld -e _start -o build/libovl/$$app.elf build/libovl/$$app.o build/libovl/$$lib.o 2>/dev/null \
+	    || { echo "FAIL(libovl): $$app link"; fail=1; continue; }; \
+	  ./build/libovl/$$app.elf; got=$$?; want=$$(cat tests/lib/$$app.exit); \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(libovl): $$app (exit $$got)"; \
+	  else echo "FAIL(libovl): $$app exit $$got, want $$want"; fail=1; fi; \
+	done; \
 	exit $$fail
 
 # ---- 标准库（stdlib/）回归：.files 里的路径相对 compiler/，两条代码路径都跑 ----
@@ -1158,21 +1198,21 @@ test-stdlib: $(BIN)
 	  else echo "FAIL(stdlib): $$lf (gcc 路径 exit $$got, want $$want 或 stdout 不一致)"; fail=1; fi; \
 	done; \
 	echo "-- List<T> 接口约束（第 934 轮）--"; \
-	printf 'package t;\nimport mortise.lang.util.list::*;\ns32 main() { List<s32> l = new List<s32>(4); return 0; }\n' > build/list_iface_new.mortise; \
-	./$(BIN) --check --stdlib ../stdlib/mortise/lang build/list_iface_new.mortise 2>&1 | grep -q "interface 'List' cannot be instantiated" \
+	printf 'package t;\nimport mortise.util.list::*;\ns32 main() { List<s32> l = new List<s32>(4); return 0; }\n' > build/list_iface_new.mortise; \
+	./$(BIN) --check --stdlib ../stdlib/mortise build/list_iface_new.mortise 2>&1 | grep -q "interface 'List' cannot be instantiated" \
 	  && echo "PASS(stdlib): List<T> 是接口，new 直接报错（接口不可实例化）" || { echo "FAIL(stdlib): List<T> 接口可被实例化"; fail=1; }; \
-	printf 'package t;\nimport mortise.lang.util.list::*;\ns32 main() { List<s32> l = new ArrayList<s32>(4); return (s32)l.capacity(); }\n' > build/list_iface_cap.mortise; \
-	./$(BIN) --check --stdlib ../stdlib/mortise/lang build/list_iface_cap.mortise 2>&1 | grep -q "class 'List' has no method 'capacity'" \
+	printf 'package t;\nimport mortise.util.list::*;\ns32 main() { List<s32> l = new ArrayList<s32>(4); return (s32)l.capacity(); }\n' > build/list_iface_cap.mortise; \
+	./$(BIN) --check --stdlib ../stdlib/mortise build/list_iface_cap.mortise 2>&1 | grep -q "class 'List' has no method 'capacity'" \
 	  && echo "PASS(stdlib): 数组布局特有 API 不在 List<T> 契约里（capacity 被拒）" || { echo "FAIL(stdlib): List<T> 上能调到 capacity"; fail=1; }; \
-	printf 'package t;\nimport mortise.lang.util.list::*;\nclass Bad<T> implements List<T> { public usize size() { return 0; } }\ns32 main() { return 0; }\n' > build/list_iface_bad.mortise; \
-	./$(BIN) --check --stdlib ../stdlib/mortise/lang build/list_iface_bad.mortise 2>&1 | grep -q "does not implement interface method 'List::get'" \
+	printf 'package t;\nimport mortise.util.list::*;\nclass Bad<T> implements List<T> { public usize size() { return 0; } }\ns32 main() { return 0; }\n' > build/list_iface_bad.mortise; \
+	./$(BIN) --check --stdlib ../stdlib/mortise build/list_iface_bad.mortise 2>&1 | grep -q "does not implement interface method 'List::get[(]" \
 	  && echo "PASS(stdlib): 未实现 List<T> 全部契约的类被拦" || { echo "FAIL(stdlib): 缺实现未被拦"; fail=1; }; \
 	rm -f build/list_iface_new.mortise build/list_iface_cap.mortise build/list_iface_bad.mortise; \
 	exit $$fail
 
 # ---- 内置汇编器直通回归：把 asm 文本直接交给 mc_elf_assemble 并按行为断言 ----
-# 动机：两处**静默错码**（enc_mem 未掩 ModRM.reg → `mov r8,[rbp+disp32]` 丢位移；
-# `push imm` 编成 `push rax`）都是靠这个直通夹具定位的，故固化成常驻用例。
+# 两处静默错码：enc_mem 未掩 ModRM.reg → mov r8,[rbp+disp32] 丢位移；push imm 编成 push rax
+# 两处均由该直通夹具定位，后固化为常驻用例
 test-asm:
 	@fail=0; \
 	mkdir -p build/asm; \
@@ -1203,8 +1243,8 @@ test-asm:
 	exit $$fail
 
 # ---- 规范 15.2 的构建工具 CLI：`mortise <子命令> ...`（旧的无子命令用法保持可用） ----
-# --target（第 935 轮）：tenon 产物不能含 hlt（ring3 会 #GP）、退出必须是 SYS_EXIT(28)；
-# 只验产物形状，不验运行 —— tenon 上的端到端在 tenon 仓库的 mortise/tools/verify.py。
+# --target（第 935 轮）：tenon 产物不含 hlt（ring3 会 #GP），退出用 SYS_EXIT(28)
+# 只验产物形状；tenon 上的端到端在 tenon 仓库的 mortise/tools/verify.py
 test-cli: $(BIN)
 	@fail=0; \
 	$(BIN) version | grep -q 'mortise compiler' || { echo "FAIL(cli): version"; fail=1; }; \
@@ -1215,15 +1255,39 @@ test-cli: $(BIN)
 	  $(BIN) --check build/cli-stdlib-excl/.mortise-check-io-1.mortise --stdlib build/cli-stdlib-excl --stdlib-exclude build/cli-stdlib-excl/io.mortise >/dev/null 2>&1 \
 	    && echo "PASS(cli): --stdlib-exclude 排除被快照替代的原文件" \
 	    || { echo "FAIL(cli): --stdlib-exclude 未生效"; fail=1; }; \
-	  $(BIN) --check build/cli-stdlib-excl/.mortise-check-io-1.mortise --stdlib build/cli-stdlib-excl 2>&1 | grep -q "duplicate declaration" \
-	    && echo "PASS(cli): 不加 --stdlib-exclude 时确实报 duplicate declaration（回归护栏）" \
-	    || { echo "FAIL(cli): 该场景应报 duplicate declaration"; fail=1; }; \
+	  $(BIN) --check build/cli-stdlib-excl/.mortise-check-io-1.mortise --stdlib build/cli-stdlib-excl 2>&1 | grep -q "duplicate function" \
+	    && echo "PASS(cli): 不加 --stdlib-exclude 时确实报 duplicate function（回归护栏）" \
+	    || { echo "FAIL(cli): 该场景应报 duplicate function"; fail=1; }; \
 	  out_excl=$$($(BIN) --check build/cli-stdlib-excl/.mortise-check-io-1.mortise --stdlib build/cli-stdlib-excl --stdlib-exclude build/cli-stdlib-excl/no_such.mortise 2>&1); \
 	  case "$$out_excl" in \
-	    *"duplicate declaration"*) echo "PASS(cli): --stdlib-exclude 指向不存在的文件被优雅忽略（仍报重复，未崩）";; \
+	    *"duplicate function"*) echo "PASS(cli): --stdlib-exclude 指向不存在的文件被优雅忽略（仍报重复，未崩）";; \
 	    *) echo "FAIL(cli): --stdlib-exclude 不存在的文件行为异常：$$out_excl"; fail=1;; \
 	  esac; \
-	  rm -rf build/cli-stdlib-excl; \
+	  rm -rf build/cli-stdlib-legacy; \
+	  mkdir -p build/cli-stdlib-legacy/mortise/lang build/cli-stdlib-legacy/mortise/util; \
+	  printf 'package mortise.lang;\nlibrary namespace std;\npublic final class String { }\n' > build/cli-stdlib-legacy/mortise/lang/std.mortise; \
+	  printf 'package mortise.util;\nlibrary namespace list;\npublic interface List<T> { }\n' > build/cli-stdlib-legacy/mortise/util/list.mortise; \
+	  printf 'package legacy;\nimport mortise.util.list::List;\ns32 main() { return 0; }\n' > build/cli-stdlib-legacy/app.mortise; \
+	  legacy_out=$$($(BIN) --check --stdlib build/cli-stdlib-legacy/mortise/lang build/cli-stdlib-legacy/app.mortise 2>&1); \
+	  echo "$$legacy_out" | grep -q "pre-layering root" \
+	    && echo "PASS(cli): --stdlib 传旧根（mortise/lang）时给出迁移 warning" \
+	    || { echo "FAIL(cli): --stdlib 旧根缺少迁移 warning：$$legacy_out"; fail=1; }; \
+	  case "$$legacy_out" in \
+	    *"semantic check passed"*) echo "PASS(cli): --stdlib 旧根自动向上归一，分层库仍可 import";; \
+	    *) echo "FAIL(cli): --stdlib 旧根未归一：$$legacy_out"; fail=1;; \
+	  esac; \
+	  new_out=$$($(BIN) --check --stdlib build/cli-stdlib-legacy/mortise build/cli-stdlib-legacy/app.mortise 2>&1); \
+	  echo "$$new_out" | grep -q "pre-layering root" \
+	    && { echo "FAIL(cli): --stdlib 新根不该出迁移 warning"; fail=1; } \
+	    || echo "PASS(cli): --stdlib 传新根（mortise）时无迁移 warning"; \
+	  mkdir -p build/cli-stdlib-custom/mylib/lang; \
+	  printf 'package mylib;\nlibrary namespace core;\npublic s32 f() { return 0; }\n' > build/cli-stdlib-custom/mylib/lang/core.mortise; \
+	  printf 'package app;\nimport mylib.core::*;\ns32 main() { return f(); }\n' > build/cli-stdlib-custom/app.mortise; \
+	  custom_out=$$($(BIN) --check --stdlib build/cli-stdlib-custom/mylib/lang build/cli-stdlib-custom/app.mortise 2>&1); \
+	  echo "$$custom_out" | grep -q "pre-layering root" \
+	    && { echo "FAIL(cli): 自定义 x/lang 布局不该触发迁移 warning"; fail=1; } \
+	    || echo "PASS(cli): 自定义 x/lang 布局不触发迁移归一（只在父目录名是 mortise 时）"; \
+	  rm -rf build/cli-stdlib-legacy build/cli-stdlib-custom; \
 	  mkdir -p build/cli-hidden; \
 	  printf 'package hid;\nlibrary namespace lib;\npublic interface Pub { }\n' > build/cli-hidden/pub.mortise; \
 	  cp build/cli-hidden/pub.mortise build/cli-hidden/.mortise-check-pub-1.mortise; \
@@ -1454,7 +1518,7 @@ test-cli: $(BIN)
 	    && [ $$(echo "$$outi" | grep -c 'inheritance chain too deep') = 1 ] \
 	    && echo "PASS(cli): 600 层继承链 ⇒ 只报一条明确错误（rc=1）" \
 	    || { echo "FAIL(cli): 继承链上限诊断不符（rc=$$rci）"; fail=1; }; \
-	# ---- 码生性能护栏：500 层继承链 --obj 应在 3s 内（类名哈希 + 父类缓存） ---- \
+	# ---- 码生性能护栏：500 层继承链 --obj 在 3s 内（类名哈希 + 父类缓存） ---- \
 	  mkdir -p build/deep; \
 	  { echo 'package d.dp2;'; echo 'class B0 { public s32 v; public B0() { this.v = 1; } }'; \
 	    i=1; while [ $$i -le 500 ]; do echo "class B$$i extends B$$((i-1)) { public B$$i() { super(); } }"; i=$$((i+1)); done; \
@@ -1481,7 +1545,7 @@ test-cli: $(BIN)
 	  echo "$$outz" | grep -q 'warning:' && { echo "FAIL(cli): 默认模式不应输出警告"; fail=1; } || echo "PASS(cli): 警告默认关闭（需 --warnings）"; \
 	# ---- --gc：删除从 main 不可达的顶层函数（第 729 轮） ---- \
 	  mkdir -p build/gc; printf 'hello world\nsecond line\n' > build/gc/in.txt; \
-	  wclibs='../stdlib/mortise/lang/fs.mortise ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise'; \
+	  wclibs='../stdlib/mortise/io/fs.mortise ../stdlib/mortise/lang/system.mortise ../stdlib/mortise/io/stdio.mortise'; \
 	  $(BIN) --elf --no-gc $$wclibs ../examples/wordcount.mortise -o build/gc/wc_nogc.elf 2>/dev/null; \
 	  $(BIN) --elf --gc $$wclibs ../examples/wordcount.mortise -o build/gc/wc_gc.elf 2>/dev/null; \
 	  if [ ! -s build/gc/wc_nogc.elf ] || [ ! -s build/gc/wc_gc.elf ]; then echo "FAIL(cli): --gc 构建失败"; fail=1; \
@@ -1502,7 +1566,7 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): --gc 下 field_init exit $$gcf（期望 7）"; fail=1; }; \
 	# ---- `mortise build` 自动追加随附标准库（第 753 轮） ---- \
 	  mkdir -p build/autobuild; \
-	  printf 'package t;\nimport mortise.lang.io::*;\ns32 main() { println("auto-stdlib ok"); return 0; }\n' > build/autobuild/app.mortise; \
+	  printf 'package t;\nimport mortise.io.stdio::*;\ns32 main() { println("auto-stdlib ok"); return 0; }\n' > build/autobuild/app.mortise; \
 	  rm -f build/autobuild/app.elf; \
 	  $(BIN) build build/autobuild/app.mortise > build/autobuild/stdout.bin 2>&1; abrc=$$?; \
 	  if [ "$$abrc" = "0" ] && [ -x build/autobuild/app.elf ] && [ ! -s build/autobuild/stdout.bin ]; then \
@@ -1527,7 +1591,7 @@ test-cli: $(BIN)
 	    && echo "PASS(cli): obj 未给 -o → 默认输出 <stem>.o" || { echo "FAIL(cli): obj 默认输出名不符"; fail=1; }; \
 	# ---- --stdlib：目录内全部 *.mortise 追加为输入（第 724 轮） ---- \
 	  mkdir -p build/stdlibflag; printf 'x y\nz\n' > build/stdlibflag/in.txt; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang ../examples/wordcount.mortise -o build/stdlibflag/wc.elf 2>/dev/null \
+	  $(BIN) --elf --stdlib ../stdlib/mortise ../examples/wordcount.mortise -o build/stdlibflag/wc.elf 2>/dev/null \
 	    || { echo "FAIL(cli): --stdlib 编译 wordcount 失败"; fail=1; }; \
 	  chmod +x build/stdlibflag/wc.elf 2>/dev/null; \
 	  wcout=$$(./build/stdlibflag/wc.elf build/stdlibflag/in.txt 2>&1); wcrc=$$?; \
@@ -1563,8 +1627,8 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): mortise run -- 参数透传 exit $$rrun2（期望 4）"; fail=1; }; \
 	# ---- sys::getenv / os.getenv 传递真实环境值（第 748 轮） ---- \
 	  mkdir -p build/env; \
-	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { char[] b = new char[32]; s32 n = getenv("MORTISE_TEST_ENV", b); if (n < 0) return 1; printChars(b, n); newline(); return 0; }\n' > build/env/app.mortise; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang build/env/app.mortise -o build/env/app.elf 2>/dev/null; chmod +x build/env/app.elf 2>/dev/null; \
+	  printf 'package t;\nimport mortise.lang.system::*;\nimport mortise.io.stdio::*;\ns32 main() { char[] b = new char[32]; s32 n = getenv("MORTISE_TEST_ENV", b); if (n < 0) return 1; print(b, n); newline(); return 0; }\n' > build/env/app.mortise; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise build/env/app.mortise -o build/env/app.elf 2>/dev/null; chmod +x build/env/app.elf 2>/dev/null; \
 	  eout=$$(MORTISE_TEST_ENV=abc-123 ./build/env/app.elf 2>&1); erc=$$?; \
 	  { [ "$$erc" = "0" ] && [ "$$eout" = "abc-123" ]; } \
 	    && echo "PASS(cli): os.getenv 取到真实环境值（sys::getenv 内建）" \
@@ -1625,10 +1689,10 @@ test-cli: $(BIN)
 	# ---- --deps-json 构建选项 / --symbols-json 命名空间索引（第 758 轮） ---- \
 	  mkdir -p build/meta; \
 	  djson=$$($(BIN) --deps-json --no-gc ../examples/stats.mortise 2>/dev/null); \
-	  djson2=$$($(BIN) --deps-json --stdlib ../stdlib/mortise/lang ../examples/stats.mortise 2>/dev/null); \
+	  djson2=$$($(BIN) --deps-json --stdlib ../stdlib/mortise ../examples/stats.mortise 2>/dev/null); \
 	  if echo "$$djson" | grep -q '"gc":false' \
 	     && echo "$$djson2" | grep -q '"gc":true' \
-	     && echo "$$djson2" | grep -q '"stdlib":"../stdlib/mortise/lang"'; then \
+	     && echo "$$djson2" | grep -q '"stdlib":"../stdlib/mortise"'; then \
 	    echo "PASS(cli): --deps-json 记录 gc 与 stdlib 构建选项"; \
 	  else echo "FAIL(cli): --deps-json 构建选项字段不符"; fail=1; fi; \
 	  sjson=$$($(BIN) --symbols-json ../stdlib/mortise/lang/math.mortise 2>/dev/null); \
@@ -1729,18 +1793,23 @@ test-cli: $(BIN)
 	  echo "$$outi" | grep -q "unused import 'p.nb'" && echo "PASS(cli): --warnings 报未使用 import" || { echo "FAIL(cli): 未使用 import 警告缺失"; fail=1; }; \
 	  outj=$$($(BIN) --check --warnings build/wimp/used.mortise build/wimp/b.mortise 2>&1); \
 	  echo "$$outj" | grep -q 'unused import' && { echo "FAIL(cli): 已使用 import 被误报"; fail=1; } || echo "PASS(cli): 已使用 import 不告警"; \
-	# ---- --heap-size 可配堆（第 547 轮） ---- \
+	# ---- 堆：默认无固定上限（按需向 OS 扩展）；--heap-size 是可选硬上限（第 952 轮） ---- \
 	  printf 'package t.hs;\ns32 main() { s32 n = 500000; s32[] a = new s32[n]; return a == null ? 1 : 0; }\n' > build/warn/hs.mortise; \
 	  $(BIN) --elf build/warn/hs.mortise -o build/warn/hs1.elf \
-	    || { echo "FAIL(cli): heap-size 夹具编译"; fail=1; }; \
+	    || { echo "FAIL(cli): heap 夹具编译"; fail=1; }; \
 	  chmod +x build/warn/hs1.elf; ./build/warn/hs1.elf; goth1=$$?; \
-	  [ "$$goth1" = "137" ] && echo "PASS(cli): 默认 1MiB 堆下 2MB 分配显式失败（exit 137）" \
-	    || { echo "FAIL(cli): 默认堆 2MB 分配 exit $$goth1（期望 137）"; fail=1; }; \
-	  $(BIN) --elf --heap-size 4194304 build/warn/hs.mortise -o build/warn/hs2.elf \
-	    || { echo "FAIL(cli): --heap-size 夹具编译"; fail=1; }; \
+	  [ "$$goth1" = "0" ] && echo "PASS(cli): 默认堆无固定 1MiB 上限，2MB 分配成功" \
+	    || { echo "FAIL(cli): 默认堆 2MB 分配 exit $$goth1（期望 0）"; fail=1; }; \
+	  $(BIN) --elf --heap-size 65536 build/warn/hs.mortise -o build/warn/hs2.elf \
+	    || { echo "FAIL(cli): --heap-size 上限夹具编译"; fail=1; }; \
 	  chmod +x build/warn/hs2.elf; ./build/warn/hs2.elf; goth2=$$?; \
-	  [ "$$goth2" = "0" ] && echo "PASS(cli): --heap-size 放大后 2MB 分配成功" \
-	    || { echo "FAIL(cli): --heap-size 分配 exit $$goth2（期望 0）"; fail=1; }; \
+	  [ "$$goth2" = "137" ] && echo "PASS(cli): --heap-size 65536 作为硬上限，2MB 分配 exit 137" \
+	    || { echo "FAIL(cli): --heap-size 上限分配 exit $$goth2（期望 137）"; fail=1; }; \
+	  $(BIN) --elf --heap-size 0 build/warn/hs.mortise -o build/warn/hs3.elf \
+	    || { echo "FAIL(cli): --heap-size 0 夹具编译"; fail=1; }; \
+	  chmod +x build/warn/hs3.elf; ./build/warn/hs3.elf; goth3=$$?; \
+	  [ "$$goth3" = "0" ] && echo "PASS(cli): --heap-size 0 表示不限制，2MB 分配成功" \
+	    || { echo "FAIL(cli): --heap-size 0 分配 exit $$goth3（期望 0）"; fail=1; }; \
 	# ---- DWARF 行号（-g，第 555 轮） ---- \
 	  mkdir -p build/dbg; \
 	  printf 'package t.dbg;\ns32 add(s32 a, s32 b) { return a + b; }\ns32 main() { s32 x = 1; s32 y = 2; return add(x, y); }\n' > build/dbg/app.mortise; \
@@ -1935,14 +2004,14 @@ test-cli: $(BIN)
 	  $(BIN) --check --heap-size 100 build/cli/ok.mortise >/dev/null 2>build/cli/hs.err; hrc=$$?; \
 	  $(BIN) --elf --heap-size 65536 build/cli/ok.mortise -o build/cli/ok.elf 2>/dev/null; hvc=$$?; \
 	  chmod +x build/cli/ok.elf 2>/dev/null; ./build/cli/ok.elf; hrun=$$?; \
-	  if [ "$$hrc" = "2" ] && grep -q "heap-size must be an integer" build/cli/hs.err \
+	  if [ "$$hrc" = "2" ] && grep -q "heap-size must be 0 (unlimited) or an integer" build/cli/hs.err \
 	     && [ "$$hvc" = "0" ] && [ "$$hrun" = "0" ]; then \
 	    echo "PASS(cli): --heap-size 校验（越界 exit 2；合法值可构建运行）"; \
 	  else echo "FAIL(cli): --heap-size 校验不符（bad=$$hrc build=$$hvc run=$$hrun）"; fail=1; fi; \
 	# ---- log 分级日志（写 stderr，第 786 轮） ---- \
 	  mkdir -p build/log; \
-	  printf 'package t;\nimport mortise.lang.log::*;\ns32 main() { Logger a = new Logger(Level.Debug, "app"); a.debug("dbg"); a.info("inf"); a.warn("wrn"); a.error("err"); return 0; }\n' > build/log/app.mortise; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang build/log/app.mortise -o build/log/app.elf 2>/dev/null; chmod +x build/log/app.elf 2>/dev/null; \
+	  printf 'package t;\nimport mortise.util.logging::*;\ns32 main() { Logger a = new Logger(Level.Debug, "app"); a.debug("dbg"); a.info("inf"); a.warn("wrn"); a.error("err"); return 0; }\n' > build/log/app.mortise; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise build/log/app.mortise -o build/log/app.elf 2>/dev/null; chmod +x build/log/app.elf 2>/dev/null; \
 	  ./build/log/app.elf 2>build/log/app.err; lrc=$$?; \
 	  ln=$$(wc -l < build/log/app.err | tr -d ' '); \
 	  if [ "$$lrc" = "0" ] && [ "$$ln" = "4" ] \
@@ -1990,8 +2059,8 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): build + diagnostics-json rc=$$dbrc"; head -1 build/diagjson/build.err; fail=1; }; \
 	# ---- os 类型化环境变量（getenvInt / getenvBool，第 785 轮） ---- \
 	  mkdir -p build/env2; \
-	  printf 'package t;\nimport mortise.lang.os::*;\nimport mortise.lang.io::*;\ns32 main() { s32 n = getenvInt("MORTISE_INT", -1); bool b = getenvBool("MORTISE_BOOL", false); printInt(n); print(" "); printBool(b); newline(); return 0; }\n' > build/env2/app.mortise; \
-	  $(BIN) --elf --stdlib ../stdlib/mortise/lang build/env2/app.mortise -o build/env2/app.elf 2>/dev/null; chmod +x build/env2/app.elf 2>/dev/null; \
+	  printf 'package t;\nimport mortise.lang.system::*;\nimport mortise.io.stdio::*;\ns32 main() { s32 n = getenvInt("MORTISE_INT", -1); bool b = getenvBool("MORTISE_BOOL", false); print(n); print(" "); print(b); newline(); return 0; }\n' > build/env2/app.mortise; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise build/env2/app.mortise -o build/env2/app.elf 2>/dev/null; chmod +x build/env2/app.elf 2>/dev/null; \
 	  eout2=$$(MORTISE_INT=-42 MORTISE_BOOL=yes ./build/env2/app.elf 2>&1); erc2=$$?; \
 	  eout3=$$(MORTISE_INT=abc MORTISE_BOOL=maybe ./build/env2/app.elf 2>&1); erc3=$$?; \
 	  if [ "$$erc2" = "0" ] && [ "$$eout2" = "-42 true" ] && [ "$$erc3" = "0" ] && [ "$$eout3" = "-1 false" ]; then \
@@ -2039,9 +2108,6 @@ test-cli: $(BIN)
 	    && echo "PASS(cli): 分配失败打印 runtime error + 源码行号（exit 137）" \
 	    || { echo "FAIL(cli): 分配失败信息缺失（exit $$goto）"; fail=1; }; \
 	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
-	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
-	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
-	# ---- --deps-json（第 642 轮：构建工具依赖清单） ---- \
 	  mkdir -p build/deps; \
 	  printf 'package dep;\nlibrary namespace mathx;\npublic s32 triple(s32 v) { return v * 3; }\n' > build/deps/lib.mortise; \
 	  $(BIN) --obj build/deps/lib.mortise -o build/deps/lib.o || { echo "FAIL(cli): deps 库构建失败"; fail=1; }; \
@@ -2051,7 +2117,6 @@ test-cli: $(BIN)
 	  python3 -c 'import json; d=json.load(open("build/deps/app.json")); assert d["format"]=="mortise-deps/1", d; assert d["files"]==["build/deps/app.mortise"], d["files"]; assert not d["sources"], d["sources"]; libs=d["libs"]; assert len(libs)==1, libs; assert libs[0]["path"]=="dep.mathx", libs[0]; assert libs[0]["direct"] is True, libs[0]; assert libs[0]["deps"]==[], libs[0]; assert libs[0]["boundsCheck"] is False, libs[0]; assert "lib.mortise" in libs[0].get("unit",""), libs[0]' \
 	    && echo "PASS(cli): --deps-json 输出输入/来源/库与依赖清单（含 unit/boundsCheck）" \
 	    || { echo "FAIL(cli): --deps-json 输出结构不符"; fail=1; }; \
-	# ---- --prefer-source + 元数据 unit 源码回退（第 578 轮） ---- \
 	# ---- --prefer-source + 元数据 unit 源码回退（第 578 轮） ---- \
 	  mkdir -p build/psrc/libdir build/psrc/app; \
 	  printf 'package dl;\nlibrary namespace box;\npublic class Box<T> {\n    public T v;\n    public Box(T x) { this.v = x; }\n    public T get() { return this.v; }\n}\n' > build/psrc/boxlib.mortise; \
@@ -2141,15 +2206,15 @@ test-cli: $(BIN)
 	  printf 'package t;\nclass Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }\ns32 main() { Box<s32> b = new Box<s32>(5); return b.get(); }\n' > build/p0/prog.mortise; \
 	  $(BIN) --emit build/p0/prog.mortise -o build/p0/prog.s \
 	    || { echo "FAIL(cli): P0 程序单元 --emit 失败"; fail=1; }; \
-	  grep -qF 'prog$$Box_ctor:' build/p0/prog.s \
+	  grep -qF 'prog$$Box_ctor$$T:' build/p0/prog.s \
 	    && { echo "FAIL(cli): P0 程序单元仍发射泛型非特化骨架"; fail=1; }; \
-	  grep -qF 'prog$$Box$$s32_ctor:' build/p0/prog.s \
+	  grep -qF 'prog$$Box$$s32_ctor$$T:' build/p0/prog.s \
 	    && echo "PASS(cli): P0 程序单元不发射泛型非特化骨架（特化实例照常）" \
 	    || { echo "FAIL(cli): P0 特化实例方法缺失"; fail=1; }; \
 	  printf 'package demo.lib;\nlibrary namespace p0lib;\npublic class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }\ninstance Box<s32>;\n' > build/p0/lib.mortise; \
 	  $(BIN) --obj build/p0/lib.mortise -o build/p0/lib.o \
 	    || { echo "FAIL(cli): P0 库单元 --obj 失败"; fail=1; }; \
-	  nm build/p0/lib.o 2>/dev/null | grep -qF 'demo$$lib$$p0lib$$Box_ctor' \
+	  nm build/p0/lib.o 2>/dev/null | grep -qF 'demo$$lib$$p0lib$$Box_ctor$$T' \
 	    && echo "PASS(cli): P0 库单元仍导出泛型非特化骨架（元数据/ABI 不变）" \
 	    || { echo "FAIL(cli): P0 库单元骨架未导出"; fail=1; }; \
 	# ---- ICF（P1）：同形函数体去重、立即数不归一、-g 跳过 ---- \
@@ -2164,7 +2229,7 @@ test-cli: $(BIN)
 	    || { echo "FAIL(cli): ICF 未合并同形函数体（$$nl vs $$nln）"; fail=1; }; \
 	  $(BIN) --emit tests/codegen/icf_distinct_immediates.mortise -o build/icf/imm.s \
 	    || { echo "FAIL(cli): ICF 负向夹具 --emit 失败"; fail=1; }; \
-	  cnt=$$(grep -A1 -E '^icf_distinct_immediates\$$[AB]_[fg]:$$' build/icf/imm.s | grep -cE '^icf_distinct_immediates\$$[AB]_[fg]:$$'); \
+	  cnt=$$(grep -A1 -E '^icf_distinct_immediates\$$[AB]_[fg]\$$0:$$' build/icf/imm.s | grep -cE '^icf_distinct_immediates\$$[AB]_[fg]\$$0:$$'); \
 	  [ "$$cnt" = "4" ] \
 	    && echo "PASS(cli): ICF 不合并只有立即数不同的方法体（4 个方法各自有体）" \
 	    || { echo "FAIL(cli): ICF 误合并只有立即数不同的方法体（标签计数 $$cnt）"; fail=1; }; \
@@ -2179,12 +2244,12 @@ test-cli: $(BIN)
 	    && chmod +x build/icf/leaktmp.elf && ./build/icf/leaktmp.elf; ltrc=$$?; \
 	  [ "$$ltrc" = "10" ] && echo "PASS(cli): 返回堆数组的调用直接作实参（--check-leaks 0 泄漏，exit 10）" \
 	    || { echo "FAIL(cli): 临时数组实参泄漏/行为不符（exit $$ltrc，期望 10）"; fail=1; }; \
-	# ---- 「null 或堆数组」返回值所有权（第 841 轮）：null 可安全 free，成功分支必须接管 ---- \
+	# ---- 「null 或堆数组」返回值所有权（第 841 轮）：null 可安全 free，成功分支接管 ---- \
 	  $(BIN) --check-leaks --elf tests/codegen/leak_null_or_heap.mortise -o build/icf/leaknull.elf \
 	    && chmod +x build/icf/leaknull.elf && ./build/icf/leaknull.elf; lnrc=$$?; \
 	  [ "$$lnrc" = "0" ] && echo "PASS(cli): 「null 或堆数组」返回值由调用方接管（--check-leaks 0 泄漏）" \
 	    || { echo "FAIL(cli): null/堆数组返回值泄漏（exit $$lnrc，期望 0）"; fail=1; }; \
-	  $(BIN) --check-leaks --elf ../stdlib/mortise/lang/fs.mortise tests/stdlib/fs7_main.mortise -o build/icf/leakfs7.elf \
+	  $(BIN) --check-leaks --elf ../stdlib/mortise/io/fs.mortise tests/stdlib/fs7_main.mortise -o build/icf/leakfs7.elf \
 	    && chmod +x build/icf/leakfs7.elf && ./build/icf/leakfs7.elf; lfrc=$$?; \
 	  [ "$$lfrc" = "0" ] && echo "PASS(cli): readFile（null 或堆数组）调用方接管后无泄漏" \
 	    || { echo "FAIL(cli): readFile 返回值泄漏（exit $$lfrc，期望 0）"; fail=1; }; \
@@ -2209,7 +2274,7 @@ test-cli: $(BIN)
 	    && echo "PASS(cli): --no-gc 下字段布局完整且行为一致（exit 11）" \
 	    || { echo "FAIL(cli): --no-gc 字段夹具 exit $$fng（期望 11）"; fail=1; }; \
 	  for tgt in host tenon; do \
-	    $(BIN) --elf --target $$tgt tests/codegen/varargs.mortise --stdlib ../stdlib/mortise/lang -o build/icf/tgt-$$tgt.elf \
+	    $(BIN) --elf --target $$tgt tests/codegen/varargs.mortise --stdlib ../stdlib/mortise -o build/icf/tgt-$$tgt.elf \
 	      || { echo "FAIL(cli): --target $$tgt 编译失败"; fail=1; }; \
 	  done; \
 	  n=$$(objdump -d build/icf/tgt-tenon.elf 2>/dev/null | grep -c 'hlt'); \
@@ -2222,6 +2287,17 @@ test-cli: $(BIN)
 	  objdump -d build/icf/tgt-host.elf 2>/dev/null | grep -q 'mov    \$$0x3c,%eax' \
 	    && echo "PASS(cli): --target host 仍用 Linux exit(60)（默认目标不变）" \
 	    || { echo "FAIL(cli): host 产物的 exit(60) 丢了"; fail=1; }; \
+	  $(BIN) --emit --target tenon tests/codegen/varargs.mortise -o build/icf/tgt-tenon.s \
+	    && $(BIN) --emit tests/codegen/varargs.mortise -o build/icf/tgt-host.s \
+	    || { echo "FAIL(cli): 堆增长夹具 --emit 失败"; fail=1; }; \
+	  hg_tenon=$$(awk '/^__heap_grow:/{f=1} f{print} /^\.Lhg_fail:/{exit}' build/icf/tgt-tenon.s); \
+	  hg_host=$$(awk '/^__heap_grow:/{f=1} f{print} /^\.Lhg_fail:/{exit}' build/icf/tgt-host.s); \
+	  { echo "$$hg_tenon" | grep -q 'mov eax, 36' && ! echo "$$hg_tenon" | grep -q 'mov eax, 9'; } \
+	    && echo "PASS(cli): --target tenon 堆增长走 SYS_SBRK(36)" \
+	    || { echo "FAIL(cli): --target tenon 堆增长未改用 SYS_SBRK(36)"; fail=1; }; \
+	  { echo "$$hg_host" | grep -q 'mov eax, 9' && ! echo "$$hg_host" | grep -q 'mov eax, 36'; } \
+	    && echo "PASS(cli): host 堆增长仍走 mmap(9)（默认目标不变）" \
+	    || { echo "FAIL(cli): host 堆增长被误改"; fail=1; }; \
 	  $(BIN) --elf --target solaris tests/codegen/varargs.mortise 2>&1 | grep -q "unknown --target 'solaris'" \
 	    && echo "PASS(cli): 未知 --target 明确报错" \
 	    || { echo "FAIL(cli): 未知 --target 未报错"; fail=1; }; \
@@ -2264,8 +2340,8 @@ test-lib-sysdir: $(BIN)
 	exit $$fail
 
 # ---- 编译器自身的 sanitizer 自检（ASan + UBSan 跑一遍全部输入；不属于 make test）----
-# 编译器用 `-fsanitize=address,undefined` 重新构建，然后对语料库每个输入跑 `--emit`；
-# 出现任何 sanitizer 报告即失败。用于发现编译器自身（而非产物）的越界/UB。
+# 编译器用 -fsanitize=address,undefined 重新构建，再对语料库每个输入跑 --emit
+# 出现 sanitizer 报告即失败；覆盖对象为编译器自身（非产物）的越界 / UB
 check-asan:
 	@mkdir -p build; \
 	$(CC) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -std=c11 -Isrc \
@@ -2287,8 +2363,8 @@ check-asan:
 	  ASAN_OPTIONS=detect_leaks=0:halt_on_error=0 UBSAN_OPTIONS=halt_on_error=0 \
 	    ./build/mortisec-asan --emit $$files >/dev/null 2>>$$log; \
 	done; \
-	# 标准库夹具（`.files` 多输入联编，两条路径）：此前不在 ASan 语料里 —— 标准库源码/CSV/JSON/fs \
-	# 等路径缺少 sanitizer 覆盖（第 822 轮补） \
+	# 标准库夹具（.files 多输入联编，两条路径）；第 822 轮补入 ASan 语料 \
+	# 补前标准库源码 / CSV / JSON / fs 路径缺少 sanitizer 覆盖 \
 	for f in tests/stdlib/*.files; do \
 	  [ -f "$${f%.files}.exit" ] || continue; \
 	  files=$$(cat "$$f"); \
@@ -2338,9 +2414,9 @@ test-fuzz: $(BIN)
 	@python3 tests/tools/fuzz-mutate.py --iters 3 --seed 20240101 --bin ./$(BIN) \
 	  || { echo "FAIL(fuzz): 存在崩溃/超时输入（见 build/fuzz-fail-*）"; exit 1; }
 # ---- 阶段 3 产物形态回归（规范 15.4.3）：`.lib` = 单一 ET_DYN + `.mortise` ----
-# `--shared` 产出共享对象：节 = .text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise + .rela.dyn；
-# 断言 e_type=DYN、导出符号在 .dynsym、元数据与 `--obj` 版本**逐行一致**、重定位存在；
-# 另外：应用能**直接**用 `--lib <共享对象>` 读元数据；有 main 的单元与 --obj 互斥都报错。
+# --shared 产出共享对象：节 = .text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise + .rela.dyn
+# 断言 e_type=DYN、导出符号在 .dynsym、元数据与 --obj 版本逐行一致、重定位存在
+# 另：应用可直接用 --lib <共享对象> 读元数据；有 main 的单元与 --obj 互斥报错
 test-lib-shared: $(BIN)
 	@fail=0; \
 	mkdir -p build/libshared; \
@@ -2352,8 +2428,8 @@ test-lib-shared: $(BIN)
 	done; \
 	readelf -sW build/libshared/lib_math.so 2>/dev/null | grep -q 'demo\$$lib\$$libmath\$$triple' || { echo "FAIL(libshared): .dynsym 缺少导出符号"; fail=1; }; \
 	readelf -rW build/libshared/lib_math.so 2>/dev/null | grep -q 'R_X86_64' || { echo "FAIL(libshared): 缺少 .rela.dyn 重定位"; fail=1; }; \
-	# H7：dynsym 的 st_value 必须是**虚拟地址**（>= 所属节的 sh_addr），不能是段内偏移。\
-	# 定宽十六进制字符串可以按字典序比较（两者长度相同）。\
+	# H7：dynsym 的 st_value 为虚拟地址（>= 所属节的 sh_addr），非段内偏移\
+	# 定宽十六进制字符串可按字典序比较（两者长度相同）\
 	data_addr=$$(readelf -SW build/libshared/lib_math.so 2>/dev/null | awk '$$3==".data"{print $$5}'); \
 	smallest=$$(readelf -sW --dyn-syms build/libshared/lib_math.so 2>/dev/null | awk '$$7=="3" && $$4!="SECTION"{print $$2}' | sort | head -1); \
 	awk -v a="$$data_addr" -v b="$$smallest" 'BEGIN{exit !(b >= a)}' \
@@ -2412,24 +2488,23 @@ test-lib-shared: $(BIN)
 	  || { echo "FAIL(libshared): .symtab 里 __cleanup_top 出现 $$cnt 次"; fail=1; }; \
 	exit $$fail
 
-# ---- 依赖清单传递解析回归（规范 15.4.4 `dep` 行 / 15.4.2 查找）：应用只给上层库 ----
-# lib_dep_user 编译时用 `--lib libbase.o` → 元数据记录 `dep demo.lib.libbase`；
-# 应用只 `--lib libuser.o`，编译器要顺着 dep 把**同目录**的 libbase 也读进来；
-# 依赖缺失必须是编译期硬错误。两条路径都把三个对象链接起来跑。
-# 跨库**泛型接口**的元数据卫生（第 914 轮回归）：泛型类实现别库的泛型接口时，codegen 会
-# 克隆以**类型参数**为实参的特化骨架（`Collection$T`）。该特化**不能**写进元数据 ——
-# 泛型声明由 base 库的 `gparams` 导出，消费方按 `implements I<s32>` 自行特化；写进去会让
-# 导入方去解析一个只存在于别库的类型，报
-# `metadata references type 'T' that cannot be resolved`（实测踩到过）。
+# ---- 依赖清单传递解析回归（规范 15.4.4 dep 行 / 15.4.2 查找）：应用只给上层库 ----
+# lib_dep_user 编译时用 --lib libbase.o → 元数据记录 dep demo.lib.libbase
+# 应用只 --lib libuser.o，编译器顺 dep 把同目录的 libbase 一并读入
+# 依赖缺失为编译期硬错误；两条路径都把三个对象链接起来跑
+# 跨库泛型接口的元数据卫生（第 914 轮回归）：泛型类实现其他库的泛型接口时，codegen 克隆
+# 以类型参数为实参的特化骨架（Collection$T）。该特化不进元数据 ——
+# 泛型声明由 base 库的 gparams 导出，消费方按 implements I<s32> 自行特化；写入后会令
+# 导入方解析只存在于其他库的类型，报 metadata references type 'T' that cannot be resolved
 #
-# 本目标只验**元数据卫生**（不许出现特化骨架、impl 行指向泛型声明、库能被加载）：
-# 跨库泛型**特化**本身仍是已知限制（消费 `.o` 里的 `List<s32>` 不在支持范围），故不做端到端。
-# 第 933 轮：该库现在只导出泛型 `List<T>`（标量容器已删除）⇒ 最后一条断言改成「只 import
-# 命名空间、不实例化泛型」——验的仍是「元数据能被第三方加载并解析」。
+# 本目标只验元数据卫生（无特化骨架、impl 行指向泛型声明、库可加载）
+# 跨库泛型特化为已知限制（消费 .o 里的 List<s32> 不在支持范围），不做端到端
+# 第 933 轮：该库只导出泛型 List<T>（标量容器已删除）⇒ 最后一条断言改为「只 import
+# 命名空间、不实例化泛型」，验的仍是元数据能被第三方加载并解析
 test-lib-giface: $(BIN)
 	@fail=0; \
 	mkdir -p build/libgi; \
-	STD=../stdlib/mortise/lang; \
+	STD=../stdlib/mortise; \
 	$(BIN) --obj $$STD/util/iterable.mortise -o build/libgi/iter.o || { echo "FAIL(libgi): emit iterable"; fail=1; }; \
 	$(BIN) --obj --lib build/libgi/iter.o $$STD/util/collection.mortise -o build/libgi/base.o || { echo "FAIL(libgi): emit collection"; fail=1; }; \
 	$(BIN) --obj --lib build/libgi/iter.o --lib build/libgi/base.o $$STD/util/list.mortise -o build/libgi/user.o || { echo "FAIL(libgi): emit list"; fail=1; }; \
@@ -2439,7 +2514,7 @@ test-lib-giface: $(BIN)
 	strings build/libgi/user.o 2>/dev/null | grep -q '^impl .*Collection\$$' \
 	  && { echo "FAIL(libgi): impl 行仍指向特化实例"; fail=1; } \
 	  || echo "PASS(libgi): impl 行指向泛型声明"; \
-	printf 'package t;\nimport mortise.lang.util.list::*;\ns32 main() { return 0; }\n' > build/libgi/app.mortise; \
+	printf 'package t;\nimport mortise.util.list::*;\ns32 main() { return 0; }\n' > build/libgi/app.mortise; \
 	$(BIN) --check --lib build/libgi/user.o --lib build/libgi/base.o --lib build/libgi/iter.o build/libgi/app.mortise \
 	  && echo "PASS(libgi): 库元数据可被第三方加载并解析（泛型声明经 gparams 导出）" \
 	  || { echo "FAIL(libgi): 库加载/解析失败"; fail=1; }; \
@@ -2527,7 +2602,7 @@ test-lib-dep: $(BIN)
 	exit $$fail
 
 # ---- 库消费侧的语义负例：`--check --lib <库>` 的输出与 `.sema` 逐字比对 ----
-# （import 不存在成员 / 错误命名空间 / 跨 .lib 继承未实现 → 都必须编译期明确报错）
+# （import 不存在成员 / 错误命名空间 / 跨 .lib 继承未实现 → 编译期明确报错）
 test-lib-sema: $(BIN)
 	@fail=0; \
 	mkdir -p build/libconsume; \
@@ -2541,10 +2616,10 @@ test-lib-sema: $(BIN)
 	done; \
 	exit $$fail
 
-# ---- 库元数据读取的健壮性：畸形的 ET_REL / 元数据必须报错，不能读越界或误报 ----
-# `--lib` 处理的是**外部输入**（可能是损坏的 `.o`）：节名偏移越界、偏移/长度求和回绕、
-# 元数据行顺序、stray `param` 都不能让编译器崩溃或把合法元数据判成非法。
-# 畸形对象由 tests/lib/craft_meta.py 在原对象上打补丁构造（需要 python3；没有则跳过）。
+# ---- 库元数据读取的健壮性：畸形 ET_REL / 元数据报错，不读越界、不误报 ----
+# --lib 处理外部输入（可能是损坏的 .o）：节名偏移越界、偏移 / 长度求和回绕、
+# 元数据行顺序、stray param 均不使编译器崩溃，也不把合法元数据判成非法
+# 畸形对象由 tests/lib/craft_meta.py 在原对象上打补丁构造（无 python3 则跳过）
 test-lib-robust: $(BIN)
 	@fail=0; \
 	mkdir -p build/librobust; \
@@ -2611,7 +2686,13 @@ test-lib-robust: $(BIN)
 	            "badlayout:implausible field layout" \
 	            "two_aparam:semantic check passed" \
 	            "from_member:semantic check passed" \
-	            "two_ctors:more than one constructor" \
+	            "two_ctors:semantic check passed" \
+	            "mth_no_sig:has no signature key" \
+	            "badsig:malformed signature key" \
+	            "longsig:signature key too long" \
+	            "dup_method_sig:duplicate method signature" \
+	            "dup_ctor_sig:duplicate constructor signature" \
+	            "dtor_sig:unexpected signature key" \
 	            "overlong_line:metadata line too long"; do \
 	  name=$${case%%:*}; want=$${case#*:}; \
 	  out=$$($(BIN) --check --lib build/librobust/$$name.o build/librobust/app.mortise 2>&1); rc=$$?; \
@@ -2659,8 +2740,9 @@ test-lib-robust: $(BIN)
 	out=$$($(BIN) --check --lib build/librobust/noarch.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "malformed MORTISE header" && echo "PASS(librob): 缺字段的头被拒绝" \
 	  || { echo "FAIL(librob): 缺字段的头未被拒绝：$$out"; fail=1; }; \
-	out=$$($(BIN) --check --lib build/librobust/abi2.o build/librobust/app.mortise 2>&1); \
-	echo "$$out" | grep -q "ABI version" && echo "PASS(librob): 不支持的 ABI 版本被拒绝" \
+	out=$$($(BIN) --check --lib build/librobust/abi1.o build/librobust/app.mortise 2>&1); \
+	echo "$$out" | grep -q "unsupported metadata ABI version ('1', this compiler speaks 2)" \
+	  && echo "PASS(librob): 不支持的 ABI 版本（1）被拒绝" \
 	  || { echo "FAIL(librob): ABI 版本未被拒绝：$$out"; fail=1; }; \
 	out=$$($(BIN) --check --lib build/librobust/extrafield.o build/librobust/app.mortise 2>&1); \
 	echo "$$out" | grep -q "unexpected extra field" && echo "PASS(librob): 头多出字段被拒绝" \

@@ -1,7 +1,7 @@
 # 演示：泛型跨库实例化 —— 有限闭包与显式补充
 
-**一句话**：库会把「自己用过 / 导出声明里出现过」的泛型实例**特化成普通类**写进元数据，消费方按 mangle 名直接取用；
-**库从没提过的实参**不可用 —— 库作者用 `instance X<Args>;` 主动补充（规范 §9.3）。
+库把「自己用过 / 导出声明里出现过」的泛型实例**特化成普通类**写进元数据，消费方按 mangle 名直接取用
+**库从没提过的实参**不可用；库作者用 `instance X<Args>;` 主动补充（规范 §9.3）
 
 ## 运行
 
@@ -48,7 +48,7 @@ Holder$u64  Holder$u64$drop  Holder$u64$VT  Holder$u64_ctor  Holder$VT
 
 应用 C 运行 **exit 10**（`Holder<u64>` 值为 2^32 + 10）。
 
-## 现状（都可复现）
+## 当前实现
 
 | 事实 | 代码位置 |
 | --- | --- |
@@ -67,7 +67,7 @@ Holder$u64  Holder$u64$drop  Holder$u64$VT  Holder$u64_ctor  Holder$VT
 - 重复声明同一实例是幂等的。
 - `instance` 只补充「库预编译哪些实例」，不改变语言其它语义，也不升元数据 ABI。
 
-## 注意
+## 计数与扩展名
 
 - 本目录**不在** `tests/**` 语料里，`make test` / `check-asan` / fuzz 的计数不受影响。
 - `instance_syntax.mor` 用 `.mor` 扩展名，与 `.mortise` 按同一规则编译（扩展名不参与判定）。

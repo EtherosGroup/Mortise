@@ -1,0 +1,10 @@
+/* sys::spawnThreadArg：entry 形参类型必须带 ThreadSafe 标记（B-推荐版边界检查）
+ * Job 没实现 ThreadSafe → entry 与第二实参都报错 */
+package app;
+class Job { public s32 v; Job() { this.v = 0; } }
+void entry(Job& j) { j.v = 1; }
+s32 main() {
+    Job j = new Job();
+    usize h = sys::spawnThreadArg(entry, j);
+    return (h == 0) ? 1 : 0;
+}

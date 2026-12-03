@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* ast.h — Mortise 抽象语法树定义
  *
- * 约定：每个节点以 struct mc_node 作为首基类（可强转）。`next` 仅用于"同层列表"
- * 链接（声明表、成员表、语句表、实参表、形参表等）。子节点一律用显式字段持有
+ * 约定：每个节点以 struct mc_node 作为首基类（可强转）
+ * `next` 仅用于"同层列表"链接（声明表、成员表、语句表、实参表、形参表等）
+ * 子节点用显式字段持有
  */
 #ifndef MORTISE_AST_H
 #define MORTISE_AST_H
@@ -110,8 +111,8 @@ struct mc_type {
      * 类的身份因此从「源码名」变成「限定符号名」（`ns` 同名的两个类不再混淆）
      * 只有非泛型类类型会被盖章（泛型实例的键仍是 name+实参，见 mangle_type） */
     const struct mc_class *resolved;
-    /* 1 = 来自 `.lib` 元数据（lib.c 构造的声明）：其未解析类型名不能被当作
-     * 「源侧已报错的 error type」短路（元数据坏掉必须变成显式诊断，见复核 F2） */
+    /* 1 = 来自 `.lib` 元数据（lib.c 构造的声明）：其未解析类型名不走
+     * 「源侧已报错的 error type」短路 —— 元数据坏掉时转成显式诊断（见 lib.c 的坏元数据检查） */
     int from_external;
     char   *ns_qual;          /* `ns::Type` 的命名空间限定段（解析用；符号名仍由 name 决定） */
     char   *qual;             /* 可选的 'final ' 等前导限定 */
@@ -125,7 +126,9 @@ struct mc_param {
     struct mc_type *type;
     char *name;
     int   varargs;
-    int   has_bound;   /* 泛型类型参数：`type` 是显式 `extends` 约束（不是参数自身） */
+    int   has_bound;   /* 兼容：n_bounds > 0（`type` = 第一个要求类型） */
+    int   n_bounds;    /* 泛型类型参数的要求个数（`require A & B`） */
+    struct mc_node *bounds;   /* MCN_TYPE 节点链：要求类型（名义类/接口/基础类型） */
     int   used;        /* 类型参数是否被引用（--warnings 未使用类型参数） */
     struct mc_node *default_value;   /* 注解参数默认值（规范 15.1.1，可省略） */
     int   is_final;    /* `final T& p`：不可变借用（规范 10.2 只读借用） */
@@ -161,9 +164,12 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     int ext_slot;     /* MCN_METHOD/MCN_OVERRIDE：虚表槽位（-1 = 非虚方法） */
     int ext_is_dtor;  /* MCN_DESTRUCTOR：占位成员（仅为 class_has_dtor 提供信息，不发射） */
     /* MCN_ITERATION：`type` 是**元素类型**，调用结果是它的数组
-     * 缓存在这里，让 sema / codegen 取到同一个类型对象 */
+     * 缓存在这里，sema / codegen 取到同一个类型对象 */
     struct mc_type *iter_ret;
     int iter_override;   /* MCN_ITERATION：由 `override iteration T {...}` 声明（实现接口的协议） */
+    /* 重载签名文本：形参类型的规范化键，`$0` = 无参；`$<type_key>` 串接
+     * 本地成员由 sema 计算；外部成员从元数据 `mth` 行读入。用途：重载身份、符号后缀、虚表槽键 */
+    char *sig_text;
 };
 
 enum mc_class_kind { MCK_CLASS, MCK_INTERFACE, MCK_ABSTRACT, MCK_ENUM };
@@ -178,6 +184,12 @@ struct mc_override {          /* override <iface>::<method> <ret> <name>(params)
     char *name;               /* 实现函数名 */
     struct mc_node *params;
     struct mc_node *body;
+    /* 参数签名文本：槽键 = iface_method + sig_text，符号 = <类>_<name><sig_text> */
+    char *sig_text;
+    /* 目标接口声明（sema 按 `override <iface>::<method>` 显式定位后盖章）：
+     * codegen 的接口槽键 = "$i$" + 接口身份 + "$" + iface_method + sig_text
+     * 未定位到时为 NULL（codegen 回退到 iface 源码名） */
+    const struct mc_class *iface_resolved;
 };
 
 struct mc_class {
@@ -190,8 +202,8 @@ struct mc_class {
     char *parent;                 /* extends 基类名（限定写法时只存末段名） */
     char *parent_ns;              /* `extends ns::Base` 的命名空间限定段（无则 NULL） */
     const struct mc_class *parent_resolved;  /* sema 解析出的基类声明（codegen 用它，不按名猜） */
-    /* 跨库父类在**依赖闭包内同名多义**时的标记：置位后禁止 sema 按名回退（会绑到错误父类），
-     * 使用该类的继承成员时报错（复核 F3） */
+    /* 跨库父类在**依赖闭包内同名多义**时的标记：置位后 sema 不按名回退（会绑到错误父类），
+     * 使用该类的继承成员时报错（见 lib.c 的依赖距离查找） */
     int parent_ambiguous;
     struct mc_node *implements;   /* implements 接口类名列表（mc_ident 链） */
     struct mc_node *annot_uses;
@@ -202,6 +214,10 @@ struct mc_class {
      * `self`（同文件）与「无 namespace = 文件局部」都要拿它比对 */
     const char *decl_file;
     const char *symname;
+    /* 泛型特化克隆：被特化**声明类**的 symname（接口槽键身份；声明类为 NULL）
+     * 特化克隆的 symname 带 `$实参` 后缀，接口槽键必须回到声明身份；经接口静态类型
+     * 调用（resolved_owner = 声明接口）与特化接口自身的虚表键对不上 */
+    const char *origin_symname;
     /* 外部类（`.lib` 元数据，is_external=1）：布局/虚表信息由库编译时决定，不能本地重算 */
     int ext_alloc_size;    /* `new` 的分配大小 */
     int ext_fields_size;   /* 字段区总大小（含基类字段） */
@@ -270,19 +286,23 @@ struct mc_call_edge {
 struct mc_block   { struct mc_node base; struct mc_node *body; };     /* body 为语句链 */
 struct mc_stmtexpr { struct mc_node base; struct mc_node *expr; };
 struct mc_vardecl  { struct mc_node base; struct mc_type *type; char *name; struct mc_node *init; int is_final;
-                     mc_src_loc name_loc;   /* 变量名位置（诊断/引用跳转指向名字而非类型） */ };
+                     mc_src_loc name_loc;   /* 变量名位置（诊断与引用跳转指向名字） */ };
 struct mc_if       { struct mc_node base; struct mc_node *cond, *then_body, *else_body; };
 struct mc_for      { struct mc_node base; struct mc_node *init, *cond, *step, *body; };
 struct mc_while    { struct mc_node base; struct mc_node *cond, *body; };
-struct mc_foreach  { struct mc_node base; struct mc_node *var, *col, *body; };
+/* `iter_move`：`foreach (T x in move <place>)` —— 按值消费该数组，
+ * 元素从槽位移出给循环变量；未写 move 时是借用视图（临时数组仍按值消费） */
+struct mc_foreach  { struct mc_node base; struct mc_node *var, *col, *body; int iter_move; };
 struct mc_switch   { struct mc_node base; struct mc_node *expr, *cases; };
 struct mc_case     { struct mc_node base; struct mc_node *value, *body; };
 /* MCN_RETURN：`value` 是常规返回值；`value2` 只用于 `iteration` 的**双返回值**
- * `return <数组>, <长度>;`—— 见 docs/02 迭代协议
+ * `return <数组>, <长度>;` —— 见 docs/02 迭代协议
  * 其它位置的 `value2` 恒为 NULL（parser 只在 iteration 体里允许逗号形式） */
 struct mc_return   { struct mc_node base; struct mc_node *value; struct mc_node *value2; };
-struct mc_throw    { struct mc_node base; struct mc_node *value; };
-struct mc_construct { struct mc_node base; struct mc_node *args; };  /* construct v1, v2, v3; */
+struct mc_throw    { struct mc_node base; struct mc_node *value;
+                     const struct mc_node *resolved_ctor;   /* `throw Ex;` 选中的无参构造器（可空） */ };
+struct mc_construct { struct mc_node base; struct mc_node *args;
+                     const struct mc_node *resolved_ctor; };  /* construct v1, v2, v3; */
 struct mc_try      { struct mc_node base; struct mc_node *body, *catches, *finally_body; };
 struct mc_catch    { struct mc_node base; struct mc_type *type; char *var; struct mc_node *body; };
 
@@ -297,7 +317,11 @@ struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
                      /* `foreach (T x in iterable)` 归一出的一次 `coll.__iteration()`：
                       * sema 在此盖章**元素类型**，codegen 的 foreach 直接取用（接口/泛型特化下
                       * 按名字反查类不可靠）。NULL = 普通调用 */
-                     const struct mc_type *iter_elem; };
+                     const struct mc_type *iter_elem;
+                     /* 重载解析结果。方法调用 → 选中的 METHOD/OVERRIDE，
+                      * 构造调用 → 选中的 CONSTRUCTOR。codegen 用它们取槽键与发射符号 */
+                     const struct mc_node *resolved_member;
+                     const struct mc_class *resolved_owner;   /* resolved_member 的声明类 */ };
 struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; mc_src_loc name_loc; };
 struct mc_index    { struct mc_node base; struct mc_node *obj, *idx; };
 struct mc_new      { struct mc_node base; struct mc_node *type, *args;
@@ -308,6 +332,7 @@ struct mc_new      { struct mc_node base; struct mc_node *type, *args;
                        * 递增到下一个元素减一；元素类型必须是整数类（sema 校验） */
                       struct mc_node *elems;
                       int lit;   /* 1 = 本节点是 `new T[]{...}` 字面量（区分「空字面量」与「非字面量」） */
+                      const struct mc_node *resolved_ctor;   /* 重载解析选中的构造器 */
                     };
 struct mc_ternary  { struct mc_node base; struct mc_node *cond, *a, *b; };
 struct mc_cast     { struct mc_node base; struct mc_type *type; struct mc_node *operand; };

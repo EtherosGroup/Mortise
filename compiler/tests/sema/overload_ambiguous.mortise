@@ -1,0 +1,12 @@
+/* 歧义调用：u8 与 char 都能接收 s32（整数互转），都不是精确匹配，
+ * 且互不更具体 → 歧义；候选要列出来 */
+class C {
+    public s32 f(u8 x) { return 1; }
+    public s32 f(char c) { return 2; }
+}
+
+s32 main() {
+    C c = new C();
+    s32 x = 65;
+    return c.f(x);
+}
