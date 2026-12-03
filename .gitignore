@@ -21,6 +21,10 @@ compiler/tests/stdlib/*.out2
 # --check 失败时残留的源码快照（成功时由各检查脚本清理）
 .mortise-check-*.mortise
 
+# Python 字节码（检查脚本被 import 时生成）
+__pycache__/
+*.pyc
+
 # 编辑器 / 系统
 .DS_Store
 *.swp
