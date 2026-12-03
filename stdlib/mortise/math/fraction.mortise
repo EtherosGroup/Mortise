@@ -1,0 +1,118 @@
+/*
+ * mortise.math.fraction —— 有理数（实现扩展；规范未定义该库）
+ *
+ * Fraction：s64 分子/分母，构造时约分、分母为正；分母 0 规范化成 0/1
+ * 加/减/乘/除、比较、转 f64、toString（"a/b"）。溢出未定义（s64 直接运算）
+ */
+
+package mortise.math;
+
+library namespace fraction;
+
+public class Fraction {
+    public s64 num;
+    public s64 den;
+
+    public Fraction(s64 num, s64 den) {
+        if (den == 0) {
+            this.num = 0;
+            this.den = 1;
+            return;
+        }
+        if (den < 0) {
+            num = -num;
+            den = -den;
+        }
+        s64 a = num;
+        if (a < 0) a = -a;
+        s64 b = den;
+        if (b < 0) b = -b;
+        while (b != 0) {
+            s64 t = a % b;
+            a = b;
+            b = t;
+        }
+        if (a == 0) a = 1;
+        this.num = num / a;
+        this.den = den / a;
+    }
+
+    public Fraction(s64 num) {
+        this.num = num;
+        this.den = 1;
+    }
+
+    public bool isZero() { return this.num == 0; }
+    public bool isNegative() { return this.num < 0; }
+    public f64 toF64() { return (f64)this.num / (f64)this.den; }
+
+    public Fraction add(Fraction& other) {
+        return new Fraction(this.num * other.den + other.num * this.den, this.den * other.den);
+    }
+
+    public Fraction sub(Fraction& other) {
+        return new Fraction(this.num * other.den - other.num * this.den, this.den * other.den);
+    }
+
+    public Fraction mul(Fraction& other) {
+        return new Fraction(this.num * other.num, this.den * other.den);
+    }
+
+    public Fraction div(Fraction& other) {
+        if (other.num == 0) return new Fraction(0, 1);
+        return new Fraction(this.num * other.den, this.den * other.num);
+    }
+
+    public Fraction neg() { return new Fraction(-this.num, this.den); }
+
+    public s32 compareTo(Fraction& other) {
+        s64 lhs = this.num * other.den;
+        s64 rhs = other.num * this.den;
+        if (lhs < rhs) return -1;
+        if (lhs > rhs) return 1;
+        return 0;
+    }
+
+    public bool equals(Fraction& other) {
+        return this.num == other.num && this.den == other.den;
+    }
+
+    /* "a/b"（已约分，分母正）；返回新堆数组 */
+    public char[] toString() {
+        bool neg = this.num < 0;
+        s64 n = this.num;
+        if (neg) n = -n;
+        s32 dn = 1;
+        s64 t = n;
+        while (t >= 10) { t = t / 10; dn = dn + 1; }
+        s32 dd = 1;
+        t = this.den;
+        while (t >= 10) { t = t / 10; dd = dd + 1; }
+        s32 sign = 0;
+        if (neg) sign = 1;
+        s32 total = sign + dn + 1 + dd;
+        char[] out = new char[total];
+        s32 oi = 0;
+        if (neg) { out[oi] = '-'; oi = oi + 1; }
+        s64 p = 1;
+        s32 k = 1;
+        while (k < dn) { p = p * 10; k = k + 1; }
+        while (p > 0) {
+            out[oi] = (char)(48 + (s32)(n / p) % 10);
+            oi = oi + 1;
+            p = p / 10;
+        }
+        out[oi] = '/';
+        oi = oi + 1;
+        p = 1;
+        k = 1;
+        while (k < dd) { p = p * 10; k = k + 1; }
+        s64 d = this.den;
+        while (p > 0) {
+            out[oi] = (char)(48 + (s32)(d / p) % 10);
+            oi = oi + 1;
+            p = p / 10;
+        }
+        return out;
+    }
+}

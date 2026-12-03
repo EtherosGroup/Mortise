@@ -1,7 +1,7 @@
-/* mortise.lang.hash：FNV-1a 32/64、djb2、splitmix64 终混（两条代码路径） */
+/* mortise.security.hash：FNV-1a 32/64、djb2、splitmix64 终混（两条代码路径） */
 package demo.hash;
 
-import mortise.lang.hash::*;
+import mortise.security.hash::*;
 
 s32 main() {
     char[] empty = "";

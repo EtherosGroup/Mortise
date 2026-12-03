@@ -2,14 +2,14 @@
  * grep —— 逐行查找包含指定子串的行（标准库集成示例）
  *
  * 用法：grep <模式> <文件>
- * 依赖：mortise.lang.fs（读文件）+ mortise.lang.strings（按行切分 / 子串查找）+ mortise.lang.os（argv）+ mortise.lang.io（输出）
+ * 依赖：mortise.io.fs（读文件）+ mortise.text.strings（按行切分 / 子串查找）+ mortise.lang.system（argv）+ mortise.io.stdio（输出）
  */
 package example;
 
-import mortise.lang.fs::*;
-import mortise.lang.strings::*;
-import mortise.lang.os::*;
-import mortise.lang.io::*;
+import mortise.io.fs::*;
+import mortise.text.strings::*;
+import mortise.lang.system::*;
+import mortise.io.stdio::*;
 
 s32 main(char** argv) {
     if (argsCount(argv) < 3) {
@@ -30,7 +30,7 @@ s32 main(char** argv) {
     while (i < lines) {
         char[] line = splitAt(data, '\n', i);
         if (contains(line, pattern)) {
-            printChars(line, length(line));
+            print(line, length(line));
             println("");
             hits = hits + 1;
         }

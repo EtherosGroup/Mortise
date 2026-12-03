@@ -1,0 +1,440 @@
+/*
+ * mortise.data.json —— 最小 JSON 读取（实现扩展；规范未定义该库）
+ *
+ * 不构造 DOM：只按 key 取出**原始值片段**（字符串去外层引号并解常见转义；数字/布尔/对象/数组原样）
+ * 限制：不校验整体 JSON 合法性；同名 key 取第一个；`\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制
+ * 原样保留；不支持 JSONL 多值文档
+ */
+
+package mortise.data;
+
+library namespace json;
+
+private char[] emptyChars() {
+    s32 z = 0;
+    return new char[z];
+}
+
+private s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private bool isSpaceChar(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+/* 从 i（指向 '"'）跳到字符串结束后的下标；未闭合返回 -1 */
+private s32 skipString(char[] data, s32 i) {
+    s32 n = lengthOf(data);
+    if (i >= n || data[i] != '"') return -1;
+    i = i + 1;
+    while (i < n) {
+        if (data[i] == '\\') { i = i + 2; continue; }
+        if (data[i] == '"') return i + 1;
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* 十六进制数字值（0–15；非法字符 -1） */
+private s32 hexValue(char c) {
+    if (c >= '0' && c <= '9') return (s32)c - 48;
+    if (c >= 'a' && c <= 'f') return (s32)c - 87;
+    if (c >= 'A' && c <= 'F') return (s32)c - 55;
+    return -1;
+}
+
+/* 读 s[i..i+3] 的 4 位十六进制；越界/非法返回 -1 */
+private s32 readHex4(char[] s, s32 i, s32 n) {
+    if (i + 4 > n) return -1;
+    s32 v = 0;
+    s32 k = 0;
+    while (k < 4) {
+        s32 d = hexValue(s[i + k]);
+        if (d < 0) return -1;
+        v = v * 16 + d;
+        k = k + 1;
+    }
+    return v;
+}
+
+/* 把一个码点按 UTF-8 追加到 out[w..]，返回新的写位置（调用方保证至少 4 字节余量） */
+private s32 appendUtf8(char[] out, s32 w, s32 cp) {
+    if (cp < 0x80) {
+        out[w] = (char)cp;
+        return w + 1;
+    }
+    if (cp < 0x800) {
+        out[w] = (char)(0xC0 | (cp >> 6));
+        out[w + 1] = (char)(0x80 | (cp & 0x3F));
+        return w + 2;
+    }
+    if (cp < 0x10000) {
+        out[w] = (char)(0xE0 | (cp >> 12));
+        out[w + 1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[w + 2] = (char)(0x80 | (cp & 0x3F));
+        return w + 3;
+    }
+    out[w] = (char)(0xF0 | (cp >> 18));
+    out[w + 1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[w + 2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[w + 3] = (char)(0x80 | (cp & 0x3F));
+    return w + 4;
+}
+
+/* 解常见转义（\" \\ \/ \n \t \r \b \f）与 \uXXXX：
+ * BMP 码点按 UTF-8 追加；高代理 + 低代理（D800–DBFF、DC00–DFFF）合成一个补充平面码点；
+ * 孤立代理与非法十六进制**原样保留** 6 字符序列（不丢数据、不报错，与既有「未知转义原样保留」一致） */
+public char[] unescape(char[] s) {
+    s32 n = lengthOf(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    s32 w = 0;
+    while (i < n) {
+        char c = s[i];
+        if (c != '\\' || i + 1 >= n) {
+            out[w] = c;
+            w = w + 1;
+            i = i + 1;
+            continue;
+        }
+        char e = s[i + 1];
+        if (e == 'u') {
+            s32 cp = readHex4(s, i + 2, n);
+            if (cp < 0) {
+                /* 非法十六进制：保留 `\u` 字面，余下字符按普通字符继续复制 */
+                out[w] = '\\';
+                out[w + 1] = 'u';
+                w = w + 2;
+                i = i + 2;
+                continue;
+            }
+            if (cp >= 0xD800 && cp <= 0xDBFF) {
+                s32 lo = -1;
+                if (i + 12 <= n && s[i + 6] == '\\' && s[i + 7] == 'u')
+                    lo = readHex4(s, i + 8, n);
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    s32 full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    w = appendUtf8(out, w, full);
+                    i = i + 12;
+                    continue;
+                }
+                s32 t = 0;
+                while (t < 6) { out[w] = s[i + t]; w = w + 1; t = t + 1; }
+                i = i + 6;
+                continue;
+            }
+            if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                s32 t = 0;
+                while (t < 6) { out[w] = s[i + t]; w = w + 1; t = t + 1; }
+                i = i + 6;
+                continue;
+            }
+            w = appendUtf8(out, w, cp);
+            i = i + 6;
+            continue;
+        }
+        char r = e;
+        if (e == '"') r = '"';
+        else if (e == '\\') r = '\\';
+        else if (e == '/') r = '/';
+        else if (e == 'n') r = '\n';
+        else if (e == 't') r = '\t';
+        else if (e == 'r') r = '\r';
+        else if (e == 'b') r = '\b';
+        else if (e == 'f') r = '\f';
+        else { out[w] = c; w = w + 1; r = e; }
+        out[w] = r;
+        w = w + 1;
+        i = i + 2;
+    }
+    char[] res = new char[w];
+    s32 k = 0;
+    while (k < w) { res[k] = out[k]; k = k + 1; }
+    return res;
+}
+
+/* 找 key 对应的原始值：[字符串] 去外层引号并解转义；[对象/数组] 原样整段；[其它] 到 ','/'}' 前。找不到返回空数组 */
+public char[] valueOf(char[] data, char[] key) {
+    s32 n = lengthOf(data);
+    s32 kn = lengthOf(key);
+    s32 i = 0;
+    while (i < n) {
+        if (data[i] != '"') { i = i + 1; continue; }
+        s32 ks = i + 1;
+        s32 ke = skipString(data, i);
+        if (ke < 0) return emptyChars();
+        if (ke - 1 != ks + kn) { i = ke; continue; }
+        bool same = true;
+        s32 k = 0;
+        while (k < kn) {
+            if (data[ks + k] != key[k]) { same = false; break; }
+            k = k + 1;
+        }
+        if (!same) { i = ke; continue; }
+        s32 j = ke;
+        while (j < n && isSpaceChar(data[j])) j = j + 1;
+        if (j >= n || data[j] != ':') { i = ke; continue; }
+        j = j + 1;
+        while (j < n && isSpaceChar(data[j])) j = j + 1;
+        if (j >= n) return emptyChars();
+        if (data[j] == '"') {
+            s32 vs = j + 1;
+            s32 ve = skipString(data, j);
+            if (ve < 0) return emptyChars();
+            s32 len = ve - 1 - vs;
+            char[] raw = new char[len];
+            s32 t = 0;
+            while (t < len) { raw[t] = data[vs + t]; t = t + 1; }
+            return unescape(raw);
+        }
+        if (data[j] == '{' || data[j] == '[') {
+            char open = data[j];
+            char close = open == '{' ? '}' : ']';
+            s32 depth = 0;
+            s32 vs = j;
+            s32 ve = j;
+            while (j < n) {
+                if (data[j] == '"') { j = skipString(data, j); if (j < 0) return emptyChars(); continue; }
+                if (data[j] == open) depth = depth + 1;
+                else if (data[j] == close) {
+                    depth = depth - 1;
+                    if (depth == 0) { ve = j + 1; break; }
+                }
+                j = j + 1;
+            }
+            if (ve <= vs) return emptyChars();
+            s32 len = ve - vs;
+            char[] raw = new char[len];
+            s32 t = 0;
+            while (t < len) { raw[t] = data[vs + t]; t = t + 1; }
+            return raw;
+        }
+        s32 vs = j;
+        while (j < n && data[j] != ',' && data[j] != '}' && data[j] != ']' && !isSpaceChar(data[j])) j = j + 1;
+        s32 len = j - vs;
+        char[] raw = new char[len];
+        s32 t = 0;
+        while (t < len) { raw[t] = data[vs + t]; t = t + 1; }
+        return raw;
+    }
+    return emptyChars();
+}
+
+public bool hasKey(char[] data, char[] key) {
+    char[] v = valueOf(data, key);
+    return lengthOf(v) > 0 || foundEmptyValue(data, key);
+}
+
+/* valueOf 返回空数组无法区分「空字符串值」与「没有该 key」：这里按同一扫描逻辑只判有无 */
+private bool foundEmptyValue(char[] data, char[] key) {
+    s32 n = lengthOf(data);
+    s32 kn = lengthOf(key);
+    s32 i = 0;
+    while (i < n) {
+        if (data[i] != '"') { i = i + 1; continue; }
+        s32 ks = i + 1;
+        s32 ke = skipString(data, i);
+        if (ke < 0) return false;
+        if (ke - 1 == ks + kn) {
+            bool same = true;
+            s32 k = 0;
+            while (k < kn) {
+                if (data[ks + k] != key[k]) { same = false; break; }
+                k = k + 1;
+            }
+            if (same) {
+                s32 j = ke;
+                while (j < n && isSpaceChar(data[j])) j = j + 1;
+                if (j < n && data[j] == ':') return true;
+            }
+        }
+        i = ke;
+    }
+    return false;
+}
+
+/* 整数字段（十进制；非数字返回 fallback） */
+public s32 intValue(char[] data, char[] key, s32 fallback) {
+    char[] v = valueOf(data, key);
+    s32 n = lengthOf(v);
+    if (n == 0) return fallback;
+    s32 i = 0;
+    while (i < n && isSpaceChar(v[i])) i = i + 1;
+    bool neg = false;
+    if (i < n && (v[i] == '-' || v[i] == '+')) {
+        if (v[i] == '-') neg = true;
+        i = i + 1;
+    }
+    if (i >= n || v[i] < '0' || v[i] > '9') return fallback;
+    s32 r = 0;
+    while (i < n && v[i] >= '0' && v[i] <= '9') {
+        r = r * 10 + (v[i] - '0');
+        i = i + 1;
+    }
+    return neg ? 0 - r : r;
+}
+
+/* ---- 补充：浮点 / s64 字段（自带最小解析，不依赖 fmt） ---- */
+
+/* 尽力解析十进制浮点（可带指数；`0x`/`inf`/`nan` 不识别）；失败返回 false 并不写 *out */
+private bool tryParseF64Loose(char[] v, f64* out) {
+    s32 n = lengthOf(v);
+    s32 i = 0;
+    while (i < n && isSpaceChar(v[i])) i = i + 1;
+    bool neg = false;
+    if (i < n && (v[i] == '-' || v[i] == '+')) {
+        if (v[i] == '-') neg = true;
+        i = i + 1;
+    }
+    bool any = false;
+    f64 val = 0.0;
+    while (i < n && v[i] >= '0' && v[i] <= '9') {
+        val = val * 10.0 + (f64)(v[i] - '0');
+        i = i + 1;
+        any = true;
+    }
+    if (i < n && v[i] == '.') {
+        i = i + 1;
+        f64 scale = 0.1;
+        while (i < n && v[i] >= '0' && v[i] <= '9') {
+            val = val + (f64)(v[i] - '0') * scale;
+            scale = scale / 10.0;
+            i = i + 1;
+            any = true;
+        }
+    }
+    if (!any) return false;
+    if (i < n && (v[i] == 'e' || v[i] == 'E')) {
+        i = i + 1;
+        s32 es = 1;
+        if (i < n && (v[i] == '+' || v[i] == '-')) {
+            if (v[i] == '-') es = 0 - 1;
+            i = i + 1;
+        }
+        s32 e = 0;
+        while (i < n && v[i] >= '0' && v[i] <= '9') {
+            e = e * 10 + (v[i] - '0');
+            i = i + 1;
+        }
+        if (e > 400) e = 400;
+        while (e > 0) {
+            if (es > 0) val = val * 10.0;
+            else val = val / 10.0;
+            e = e - 1;
+        }
+    }
+    *out = neg ? 0.0 - val : val;
+    return true;
+}
+
+/* 浮点字段（十进制，可带指数；非数字返回 fallback） */
+public f64 f64Value(char[] data, char[] key, f64 fallback) {
+    char[] v = valueOf(data, key);
+    f64 r = 0.0;
+    if (!tryParseF64Loose(v, &r)) return fallback;
+    return r;
+}
+
+/* s64 整数字段（十进制；非数字返回 fallback；超出 s64 未定义） */
+public s64 int64Value(char[] data, char[] key, s64 fallback) {
+    char[] v = valueOf(data, key);
+    s32 n = lengthOf(v);
+    if (n == 0) return fallback;
+    s32 i = 0;
+    while (i < n && isSpaceChar(v[i])) i = i + 1;
+    bool neg = false;
+    if (i < n && (v[i] == '-' || v[i] == '+')) {
+        if (v[i] == '-') neg = true;
+        i = i + 1;
+    }
+    if (i >= n || v[i] < '0' || v[i] > '9') return fallback;
+    s64 r = 0;
+    while (i < n && v[i] >= '0' && v[i] <= '9') {
+        r = r * 10 + (s64)(v[i] - '0');
+        i = i + 1;
+    }
+    return neg ? 0 - r : r;
+}
+
+/* 布尔字段（"true"/"false"；其它返回 fallback） */
+public bool boolValue(char[] data, char[] key, bool fallback) {
+    char[] v = valueOf(data, key);
+    s32 n = lengthOf(v);
+    if (n == 4) {
+        if (v[0] == 't' && v[1] == 'r' && v[2] == 'u' && v[3] == 'e') return true;
+    }
+    if (n == 5) {
+        if (v[0] == 'f' && v[1] == 'a' && v[2] == 'l' && v[3] == 's' && v[4] == 'e') return false;
+    }
+    return fallback;
+}
+
+/* ---- 补充：JSON 字符串转义（写 JSON 用；读取仍走 valueOf/unescape） ---- */
+
+private char hexLower(s32 v) {
+    if (v < 10) return (char)(48 + v);
+    return (char)(97 + (v - 10));
+}
+
+/* 把 s 转义成 JSON 字符串**内容**（不含首尾引号），写入 out，返回长度；缓冲不足 -1
+ * 转义 `"` `\\` 与常见控制字符；其它 < 0x20 的字符写成 `\u00XX`（小写十六进制） */
+public s32 jsonEscape(char[] s, char[] out) {
+    s32 n = lengthOf(s);
+    s32 cap = lengthOf(out);
+    s32 o = 0;
+    s32 i = 0;
+    while (i < n) {
+        char c = s[i];
+        if (c == '"' || c == '\\') {
+            if (o + 2 > cap) return -1;
+            out[o] = '\\'; o = o + 1;
+            out[o] = c; o = o + 1;
+        } else if (c == '\n') {
+            if (o + 2 > cap) return -1;
+            out[o] = '\\'; o = o + 1; out[o] = 'n'; o = o + 1;
+        } else if (c == '\r') {
+            if (o + 2 > cap) return -1;
+            out[o] = '\\'; o = o + 1; out[o] = 'r'; o = o + 1;
+        } else if (c == '\t') {
+            if (o + 2 > cap) return -1;
+            out[o] = '\\'; o = o + 1; out[o] = 't'; o = o + 1;
+        } else if ((s32)c == 8) {
+            if (o + 2 > cap) return -1;
+            out[o] = '\\'; o = o + 1; out[o] = 'b'; o = o + 1;
+        } else if ((s32)c == 12) {
+            if (o + 2 > cap) return -1;
+            out[o] = '\\'; o = o + 1; out[o] = 'f'; o = o + 1;
+        } else if ((s32)c < 32) {
+            if (o + 6 > cap) return -1;
+            s32 v = (s32)c & 255;
+            out[o] = '\\'; out[o + 1] = 'u'; out[o + 2] = '0'; out[o + 3] = '0';
+            out[o + 4] = hexLower(v / 16);
+            out[o + 5] = hexLower(v % 16);
+            o = o + 6;
+        } else {
+            if (o + 1 > cap) return -1;
+            out[o] = c;
+            o = o + 1;
+        }
+        i = i + 1;
+    }
+    return o;
+}
+
+/* 带首尾引号的完整 JSON 字符串字面量；缓冲不足 -1 */
+public s32 jsonQuote(char[] s, char[] out) {
+    s32 cap = lengthOf(out);
+    if (cap < 2) return -1;
+    s32 inner = jsonEscape(s, out);
+    if (inner < 0) return -1;
+    s32 need = inner + 2;
+    if (cap < need) return -1;
+    s32 k = inner;
+    while (k > 0) { out[k] = out[k - 1]; k = k - 1; }
+    out[0] = '"';
+    out[inner + 1] = '"';
+    return need;
+}

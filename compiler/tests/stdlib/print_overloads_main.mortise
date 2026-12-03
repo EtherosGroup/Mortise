@@ -1,0 +1,69 @@
+/* stdlib mortise.io.stdio 消费测试（print/println 重载合并）：
+ * 覆盖 print(char[]/char[]+n/char/bool/各整数宽度/f32/f64) 与 println 全套重载；
+ * printHex/printlnHex/newline 保留入口。输出由 print_overloads.out 断言 */
+package demo.printov;
+
+import mortise.io.stdio::*;
+
+s32 main() {
+    char[] buf = "hello";
+    print(buf);
+    newline();
+    print(buf, 3);
+    newline();
+    print('A');
+    newline();
+    print(true);
+    newline();
+    print(false);
+    newline();
+    s8 i8 = -8;
+    print(i8);
+    newline();
+    s16 i16 = -16;
+    print(i16);
+    newline();
+    s32 i32 = -32;
+    print(i32);
+    newline();
+    s64 i64 = -64;
+    print(i64);
+    newline();
+    ssize ss = -7;
+    print(ss);
+    newline();
+    u8 u8v = 8;
+    print(u8v);
+    newline();
+    u16 u16v = 16;
+    print(u16v);
+    newline();
+    u32 u32v = 32;
+    print(u32v);
+    newline();
+    u64 u64v = 64;
+    print(u64v);
+    newline();
+    usize us = 7;
+    print(us);
+    newline();
+    f32 fv = 1.5;
+    print(fv);
+    newline();
+    f64 dv = 2.25;
+    print(dv);
+    newline();
+    println();
+    println("done");
+    println(buf);
+    println(buf, 3);
+    println('Z');
+    println(true);
+    println(123);
+    println((s64)123);
+    println(1.5);
+    printHex(255);
+    newline();
+    printlnHex(16);
+    return 0;
+}

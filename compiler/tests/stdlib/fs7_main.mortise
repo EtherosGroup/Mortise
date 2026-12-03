@@ -1,7 +1,7 @@
-/* mortise.lang.fs 补充：readFile 大文件分块读补齐 */
+/* mortise.io.fs 补充：readFile 大文件分块读补齐 */
 package demo.fs7;
 
-import mortise.lang.fs::*;
+import mortise.io.fs::*;
 
 s32 main() {
     char[] dir = "build/stdlib/fs7";

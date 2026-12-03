@@ -1,7 +1,7 @@
-/* mortise.lang.fs 补充：listDirSorted（listDir 仍为文件系统顺序） */
+/* mortise.io.fs 补充：listDirSorted（listDir 仍为文件系统顺序） */
 package demo.fs6;
 
-import mortise.lang.fs::*;
+import mortise.io.fs::*;
 
 s32 main() {
     char[] dir = "build/fs6_dir";

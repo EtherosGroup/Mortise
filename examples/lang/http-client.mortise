@@ -1,15 +1,15 @@
 /*
- * http-client —— 用 mortise.lang.net 发一个 HTTP GET 并打印响应
+ * http-client —— 用 mortise.net.socket 发一个 HTTP GET 并打印响应
  *
  *   ./build/mortisec --elf examples/lang/http-client.mortise \
- *       --stdlib stdlib/mortise/lang -o build/http-client.elf
+ *       --stdlib stdlib/mortise -o build/http-client.elf
  *   ./build/http-client.elf 127.0.0.1 8080 /
  */
 package app;
 
-import mortise.lang.io::*;
-import mortise.lang.os::*;
-import mortise.lang.net::*;
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+import mortise.net.socket::*;
 
 s32 main(char** args) {
     if (argsCount(args) < 4) {
@@ -24,8 +24,10 @@ s32 main(char** args) {
     }
     s32 port = 0;
     char[] ps = argAt(args, 2);
+    /* argAt 返回带长度头的 char[]，不带 NUL 终止符；必须按 arrLen 遍历 */
+    s32 pn = arrLen(ps);
     s32 i = 0;
-    while (ps[i] != (char)0) {
+    while (i < pn) {
         s32 d = (s32)(ps[i] - '0');
         if (d < 0 || d > 9) { println("bad port"); return 1; }
         port = port * 10 + d;
@@ -74,11 +76,11 @@ s32 main(char** args) {
     c.close();
 
     print("received ");
-    printInt(total);
+    print(total);
     println(" bytes:");
     s32 p = 0;
     while (p < (s32)total) {
-        printChar((char)buf[p]);
+        print((char)buf[p]);
         p = p + 1;
     }
     return 0;

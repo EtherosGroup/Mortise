@@ -1,0 +1,33 @@
+/* mortise.security.hmac：RFC 4231 / 经典 HMAC-SHA256 向量 */
+import mortise.security.hmac::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] out = new char[64];
+
+    char[] key = "key";
+    char[] msg = "The quick brown fox jumps over the lazy dog";
+    if (hmacSha256(key, msg, out) != 64) return 1;
+    if (!equalsChars(out, "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")) return 2;
+
+    char[] ek = "";
+    char[] em = "";
+    if (hmacSha256(ek, em, out) != 64) return 3;
+    if (!equalsChars(out, "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")) return 4;
+
+    char[] k20 = new char[20];
+    s32 i = 0;
+    while (i < 20) { k20[i] = (char)0x0b; i = i + 1; }
+    if (hmacSha256(k20, "Hi There", out) != 64) return 5;
+    if (!equalsChars(out, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")) return 6;
+
+    char[] k131 = new char[131];
+    i = 0;
+    while (i < 131) { k131[i] = (char)0xaa; i = i + 1; }
+    if (hmacSha256(k131, "Test Using Larger Than Block-Size Key - Hash Key First", out) != 64) return 7;
+    if (!equalsChars(out, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")) return 8;
+
+    char[] small = new char[63];
+    if (hmacSha256(key, msg, small) != -1) return 9;
+    return 0;
+}

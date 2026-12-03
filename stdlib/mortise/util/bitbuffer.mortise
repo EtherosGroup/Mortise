@@ -1,0 +1,92 @@
+/*
+ * mortise.util.bitbuffer —— 位读写（实现扩展；规范未定义该库）
+ *
+ * BitWriter：固定容量 u8 缓冲，按 LSB-first 写 n 位（n 0..32），返回是否成功
+ * BitReader：在 u8[] + 位长上按 LSB-first 读 n 位。数组是借用视图，调用方负责生命周期
+ * 不支持变长扩容/跳过/对齐填充
+ */
+
+package mortise.util;
+
+library namespace bitbuffer;
+
+public class BitWriter {
+    self u8[] buf;
+    self usize cap;
+    self usize bits;
+
+    public BitWriter(usize capacity) {
+        if (capacity < 1) capacity = 1;
+        this.cap = capacity;
+        this.buf = new u8[capacity];
+        this.bits = 0;
+    }
+
+    public usize bitLength() { return this.bits; }
+    public usize byteLength() { return (this.bits + 7) / 8; }
+    public usize capacityBytes() { return this.cap; }
+    public void clear() { this.bits = 0; }
+
+    public bool write(u32 value, s32 n) {
+        if (n < 0 || n > 32) return false;
+        if (this.bits + (usize)n > this.cap * 8) return false;
+        s32 i = 0;
+        while (i < n) {
+            u32 bit = (value >> i) & 1;
+            if (bit != 0) {
+                usize pos = this.bits + (usize)i;
+                usize bi = pos / 8;
+                s32 sh = (s32)(pos % 8);
+                this.buf[bi] = (u8)((s32)this.buf[bi] | (1 << sh));
+            }
+            i = i + 1;
+        }
+        this.bits = this.bits + (usize)n;
+        return true;
+    }
+
+    /* 复制完整字节到 out；返回字节数，out 不足返回 -1 */
+    public s32 copyTo(char[] out) {
+        usize need = this.byteLength();
+        usize capOut = 0;
+        foreach (char c in out) { capOut = capOut + 1; }
+        if (capOut < need) return -1;
+        usize i = 0;
+        while (i < need) { out[i] = (char)this.buf[i]; i = i + 1; }
+        return (s32)need;
+    }
+}
+
+public class BitReader {
+    self u8[] data;
+    self usize bitCap;
+    self usize pos;
+
+    public BitReader(u8[] data, usize bitCapacity) {
+        this.data = data;
+        this.bitCap = bitCapacity;
+        this.pos = 0;
+    }
+
+    public usize bitLength() { return this.bitCap; }
+    public usize position() { return this.pos; }
+    public usize remaining() { return this.bitCap - this.pos; }
+
+    public bool read(s32 n, u32* out) {
+        if (n < 0 || n > 32) return false;
+        if (this.pos + (usize)n > this.bitCap) return false;
+        u32 v = 0;
+        s32 i = 0;
+        while (i < n) {
+            usize bitPos = this.pos + (usize)i;
+            usize bi = bitPos / 8;
+            s32 sh = (s32)(bitPos % 8);
+            u32 bit = (u32)(((s32)this.data[bi] >> sh) & 1);
+            v = v | (bit << i);
+            i = i + 1;
+        }
+        this.pos = this.pos + (usize)n;
+        *out = v;
+        return true;
+    }
+}

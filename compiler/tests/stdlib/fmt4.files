@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/fmt.mortise
+../stdlib/mortise/text/fmt.mortise
 tests/stdlib/fmt4_main.mortise

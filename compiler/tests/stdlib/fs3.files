@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/fs.mortise
+../stdlib/mortise/io/fs.mortise
 tests/stdlib/fs3_main.mortise

@@ -1,0 +1,72 @@
+/*
+ * mortise.math.vector —— 2D/3D 向量（实现扩展；规范未定义该库）
+ *
+ * Vec2：x/y；Vec3：x/y/z。add/sub/scale/dot/length/normalize/equals，
+ * Vec3 另有 cross；normalize 零向量返回零向量（不抛异常）。全部 f64
+ */
+
+package mortise.math;
+
+library namespace vector;
+
+import mortise.lang.math::sqrtF64;
+
+public class Vec2 {
+    public f64 x;
+    public f64 y;
+
+    public Vec2(f64 x, f64 y) { this.x = x; this.y = y; }
+
+    public Vec2 add(Vec2& other) { return new Vec2(this.x + other.x, this.y + other.y); }
+    public Vec2 sub(Vec2& other) { return new Vec2(this.x - other.x, this.y - other.y); }
+    public Vec2 scale(f64 s) { return new Vec2(this.x * s, this.y * s); }
+    public f64 dot(Vec2& other) { return this.x * other.x + this.y * other.y; }
+    public f64 lengthSq() { return this.x * this.x + this.y * this.y; }
+    public f64 length() { return sqrtF64(this.lengthSq()); }
+
+    public Vec2 normalize() {
+        f64 len = this.length();
+        if (len == 0.0) return new Vec2(0.0, 0.0);
+        return new Vec2(this.x / len, this.y / len);
+    }
+
+    public bool equals(Vec2& other) { return this.x == other.x && this.y == other.y; }
+}
+
+public class Vec3 {
+    public f64 x;
+    public f64 y;
+    public f64 z;
+
+    public Vec3(f64 x, f64 y, f64 z) { this.x = x; this.y = y; this.z = z; }
+
+    public Vec3 add(Vec3& other) {
+        return new Vec3(this.x + other.x, this.y + other.y, this.z + other.z);
+    }
+
+    public Vec3 sub(Vec3& other) {
+        return new Vec3(this.x - other.x, this.y - other.y, this.z - other.z);
+    }
+
+    public Vec3 scale(f64 s) { return new Vec3(this.x * s, this.y * s, this.z * s); }
+    public f64 dot(Vec3& other) { return this.x * other.x + this.y * other.y + this.z * other.z; }
+
+    public Vec3 cross(Vec3& other) {
+        return new Vec3(this.y * other.z - this.z * other.y,
+                        this.z * other.x - this.x * other.z,
+                        this.x * other.y - this.y * other.x);
+    }
+
+    public f64 lengthSq() { return this.x * this.x + this.y * this.y + this.z * this.z; }
+    public f64 length() { return sqrtF64(this.lengthSq()); }
+
+    public Vec3 normalize() {
+        f64 len = this.length();
+        if (len == 0.0) return new Vec3(0.0, 0.0, 0.0);
+        return new Vec3(this.x / len, this.y / len, this.z / len);
+    }
+
+    public bool equals(Vec3& other) {
+        return this.x == other.x && this.y == other.y && this.z == other.z;
+    }
+}

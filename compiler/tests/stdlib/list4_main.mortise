@@ -1,9 +1,9 @@
-/* mortise.lang.util.list：泛型 List<T>（两条代码路径）
+/* mortise.util.list：泛型 List<T>（两条代码路径）
  * 临时拥有对象（`new P(...)` 实参 / 按值返回的临时接收者）生命周期延长到所在块作用域结束，
  * 因此析构计数在块结束时才累加（docs/06 §6） */
 package demo.list4;
 
-import mortise.lang.util.list::*;
+import mortise.util.list::*;
 
 class P {
     public s32 v;

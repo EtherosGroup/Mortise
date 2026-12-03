@@ -1,1 +1,1 @@
-../stdlib/mortise/lang/String.mortise tests/stdlib/string_main.mortise
+../stdlib/mortise/lang/std.mortise tests/stdlib/string_main.mortise

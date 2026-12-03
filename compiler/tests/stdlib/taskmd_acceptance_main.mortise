@@ -7,10 +7,10 @@ package app;
  *   ④ 线程 sys::spawnThread / joinThread / threadYield
  *   ⑤ 协作式执行器 Executor
  */
-import mortise.lang.util.list::*;
-import mortise.lang.util.collection::*;
-import mortise.lang.util.executor::*;
-import mortise.lang.io::*;
+import mortise.util.list::*;
+import mortise.util.collection::*;
+import mortise.util.concurrent.executor::*;
+import mortise.io.stdio::*;
 
 /* ---- ⑤ 协作式任务 ---- */
 class Ticker implements Task {
@@ -88,6 +88,6 @@ s32 main() {
     if (n != 100) return 18;
     sys::atomicFence();
 
-    printlnInt((s64)n);
+    println((s64)n);
     return 0;
 }

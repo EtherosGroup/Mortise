@@ -1,7 +1,7 @@
-/* mortise.lang.sort：s64 / char 的排序、查找与极值（两条代码路径） */
+/* mortise.util.sort：s64 / char 的排序、查找与极值（两条代码路径） */
 package demo.sort3;
 
-import mortise.lang.sort::*;
+import mortise.util.sort::*;
 
 s32 main() {
     s64[] a = new s64[5];

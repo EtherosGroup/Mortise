@@ -2,16 +2,16 @@
  * checksums —— 打印文件的字节数、CRC-32、Adler-32 与 SHA-256
  *
  * 用法：checksums <文件>
- * 依赖：mortise.lang.fs（读文件）+ mortise.lang.hash（校验和/摘要）
- *       + mortise.lang.os（argv）+ mortise.lang.io（输出）
+ * 依赖：mortise.io.fs（读文件）+ mortise.security.hash（校验和/摘要）
+ *       + mortise.lang.system（argv）+ mortise.io.stdio（输出）
  * 编译：./build/mortisec run examples/checksums.mortise -- 文件
  */
 package example;
 
-import mortise.lang.fs::*;
-import mortise.lang.hash::*;
-import mortise.lang.os::*;
-import mortise.lang.io::*;
+import mortise.io.fs::*;
+import mortise.security.hash::*;
+import mortise.lang.system::*;
+import mortise.io.stdio::*;
 
 s32 main(char** argv) {
     if (argsCount(argv) < 2) {
@@ -28,11 +28,11 @@ s32 main(char** argv) {
     usize n = 0;
     foreach (char c in data) { n = n + 1; }
     print("size=");
-    printInt(n);
+    print(n);
     print(" crc32=");
-    printUInt(crc32(data));
+    print(crc32(data));
     print(" adler32=");
-    printUInt(adler32(data));
+    print(adler32(data));
     print(" sha256=");
     char[] sha = new char[64];
     if (sha256(data, sha) != 64) return 3;

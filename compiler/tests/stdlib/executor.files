@@ -1,1 +1,1 @@
-../stdlib/mortise/lang/io.mortise ../stdlib/mortise/lang/util/executor.mortise tests/stdlib/executor_main.mortise
+../stdlib/mortise/io/stdio.mortise ../stdlib/mortise/util/concurrent/executor.mortise tests/stdlib/executor_main.mortise

@@ -1,0 +1,141 @@
+/*
+ * mortise.util.strmap —— 字符串→s32 映射（实现扩展；规范未定义该库）
+ *
+ * 线性扫描 + 扁平 char 区存储键（不依赖 String 类，避免 --gc 跨文件保留核心类）
+ * 适合小配置表；O(n)，不适合大表
+ */
+
+package mortise.util;
+
+library namespace strmap;
+
+public class StrIntMap {
+    self char[] data;
+    self s32[] offs;
+    self s32[] lens;
+    self s32[] vals;
+    self usize count;
+    self usize cap;
+    self usize used;
+
+    public StrIntMap(usize capacity) {
+        if (capacity < 1) capacity = 1;
+        this.cap = capacity;
+        usize dcap = capacity * 8;
+        if (dcap < 8) dcap = 8;
+        this.data = new char[dcap];
+        this.offs = new s32[capacity];
+        this.lens = new s32[capacity];
+        this.vals = new s32[capacity];
+        this.count = 0;
+        this.used = 0;
+    }
+
+    public usize size() { return this.count; }
+    public bool isEmpty() { return this.count == 0; }
+    public usize capacity() { return this.cap; }
+
+    private void ensureSlots(usize need) {
+        if (need <= this.cap) return;
+        usize ncap = this.cap * 2;
+        if (ncap < need) ncap = need;
+        s32[] no = new s32[ncap];
+        s32[] nl = new s32[ncap];
+        s32[] nv = new s32[ncap];
+        usize i = 0;
+        while (i < this.count) {
+            no[i] = this.offs[i];
+            nl[i] = this.lens[i];
+            nv[i] = this.vals[i];
+            i = i + 1;
+        }
+        this.offs = no;
+        this.lens = nl;
+        this.vals = nv;
+        this.cap = ncap;
+    }
+
+    private void ensureData(usize extra) {
+        usize need = this.used + extra;
+        usize dcap = 0;
+        foreach (char c in this.data) { dcap = dcap + 1; }
+        if (need <= dcap) return;
+        usize ncap = dcap * 2;
+        if (ncap < need) ncap = need;
+        char[] nd = new char[ncap];
+        usize i = 0;
+        while (i < this.used) { nd[i] = this.data[i]; i = i + 1; }
+        this.data = nd;
+    }
+
+    private s32 indexOf(char[] key) {
+        s32 klen = 0;
+        foreach (char c in key) { klen = klen + 1; }
+        s32 i = 0;
+        s32 n = (s32)this.count;
+        while (i < n) {
+            if (this.lens[i] == klen) {
+                bool eq = true;
+                s32 j = 0;
+                while (j < klen) {
+                    if (this.data[this.offs[i] + j] != key[j]) { eq = false; break; }
+                    j = j + 1;
+                }
+                if (eq) return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public bool containsKey(char[] key) { return this.indexOf(key) >= 0; }
+
+    public s32 get(char[] key, s32 fallback) {
+        s32 i = this.indexOf(key);
+        if (i < 0) return fallback;
+        return this.vals[i];
+    }
+
+    public void put(char[] key, s32 value) {
+        s32 i = this.indexOf(key);
+        if (i >= 0) { this.vals[i] = value; return; }
+        s32 klen = 0;
+        foreach (char c in key) { klen = klen + 1; }
+        this.ensureSlots(this.count + 1);
+        this.ensureData((usize)klen);
+        this.offs[this.count] = (s32)this.used;
+        this.lens[this.count] = klen;
+        this.vals[this.count] = value;
+        s32 j = 0;
+        while (j < klen) {
+            this.data[this.used] = key[j];
+            this.used = this.used + 1;
+            j = j + 1;
+        }
+        this.count = this.count + 1;
+    }
+
+    public bool remove(char[] key) {
+        s32 i = this.indexOf(key);
+        if (i < 0) return false;
+        s32 n = (s32)this.count;
+        s32 k = i;
+        while (k + 1 < n) {
+            this.offs[k] = this.offs[k + 1];
+            this.lens[k] = this.lens[k + 1];
+            this.vals[k] = this.vals[k + 1];
+            k = k + 1;
+        }
+        this.count = this.count - 1;
+        return true;
+    }
+
+    public void clear() {
+        this.count = 0;
+        this.used = 0;
+    }
+
+    public void reserve(usize capacity) {
+        this.ensureSlots(capacity);
+    }
+}

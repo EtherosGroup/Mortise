@@ -1,0 +1,20 @@
+/* 泄漏回归：字段初始化式走隐式用户转换（char[] -> String）时必须置拥有掩码，
+ * String 内部 char[] 缓冲泄漏（--check-leaks 会以 140 失败）
+ * 同时覆盖“转换赋值覆盖旧值”（释放旧值、再置掩码）不双释放 */
+import mortise.lang.std::String;
+
+class C {
+    self String s;
+    C() { this.s = "abc"; }
+    public void set(char[] x) { this.s = x; }
+}
+
+s32 main() {
+    C c = new C();
+    if ((s32)c.s.length() != 3) return 1;
+    c.set("hello");
+    if ((s32)c.s.length() != 5) return 2;
+    c.set("hi");
+    if ((s32)c.s.length() != 2) return 3;
+    return 0;
+}

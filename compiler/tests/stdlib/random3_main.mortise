@@ -1,7 +1,7 @@
-/* mortise.lang.random 补充：shuffle64 / shuffleF64 / pickInt64 */
+/* mortise.util.random 补充：shuffle64 / shuffleF64 / pickInt64 */
 package demo.random3;
 
-import mortise.lang.random::*;
+import mortise.util.random::*;
 
 s32 main() {
     /* shuffle64：元素集合不变（和与个数）、同种子可复现、范围正确 */

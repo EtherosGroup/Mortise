@@ -1,7 +1,7 @@
-/* mortise.lang.fs：目录创建 / 列举 / 删除（两条代码路径） */
+/* mortise.io.fs：目录创建 / 列举 / 删除（两条代码路径） */
 package demo.fs3;
 
-import mortise.lang.fs::*;
+import mortise.io.fs::*;
 
 /* 在 NUL 分隔的名字列表里查找 */
 bool hasName(char[] list, s32 names, char[] want) {

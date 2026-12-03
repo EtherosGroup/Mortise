@@ -1,7 +1,7 @@
-/* mortise.lang.codec 补充：URL-safe Base64（RFC 4648 §5，`-`/`_` 字母表，解码兼容省略填充） */
+/* mortise.text.codec 补充：URL-safe Base64（RFC 4648 §5，`-`/`_` 字母表，解码兼容省略填充） */
 package demo.codec2;
 
-import mortise.lang.codec::*;
+import mortise.text.codec::*;
 
 s32 lengthOf(char[] s) {
     s32 n = 0;

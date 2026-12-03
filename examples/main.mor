@@ -1,5 +1,5 @@
-import mortise.lang.io::println;
-import mortise.lang.io::printInt;
+import mortise.io.stdio::println;
+import mortise.io.stdio::printInt;
 import mortise.lang.std::*;
 
 s32 main(char** args) {

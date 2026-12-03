@@ -1,7 +1,7 @@
-/* mortise.lang.codec：十六进制 / Base64 编解码（RFC 4648 标准字母表） */
+/* mortise.text.codec：十六进制 / Base64 编解码（RFC 4648 标准字母表） */
 package demo.codec;
 
-import mortise.lang.codec::*;
+import mortise.text.codec::*;
 
 s32 lengthOf(char[] s) {
     s32 n = 0;

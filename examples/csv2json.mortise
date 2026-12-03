@@ -2,19 +2,19 @@
  * csv2json —— 把简单 CSV 转成 JSON 对象数组（首行为列名，值一律按字符串输出）
  *
  * 用法：csv2json <文件.csv>
- * 依赖：mortise.lang.fs（读文件）+ mortise.lang.csv（行/字段）+ mortise.lang.json（转义）
- *       + mortise.lang.strings（行数）+ mortise.lang.os（argv）+ mortise.lang.io（输出）
+ * 依赖：mortise.io.fs（读文件）+ mortise.data.csv（行/字段）+ mortise.data.json（转义）
+ *       + mortise.text.strings（行数）+ mortise.lang.system（argv）+ mortise.io.stdio（输出）
  * 说明：csv 库不支持引号字段（见 docs/08 §4.0.21），本示例同样只处理简单逗号分隔
  * 编译：./build/mortisec run examples/csv2json.mortise -- 文件.csv
  */
 package example;
 
-import mortise.lang.fs::*;
-import mortise.lang.csv::*;
-import mortise.lang.json::*;
-import mortise.lang.strings::*;
-import mortise.lang.os::*;
-import mortise.lang.io::*;
+import mortise.io.fs::*;
+import mortise.data.csv::*;
+import mortise.data.json::*;
+import mortise.text.strings::*;
+import mortise.lang.system::*;
+import mortise.io.stdio::*;
 
 usize lengthOf(char[] s) { usize n = 0; foreach (char c in s) { n = n + 1; } return n; }
 
@@ -24,7 +24,7 @@ void printEscaped(char[] s) {
     char[] buf = new char[cap];
     s32 written = jsonEscape(s, buf);
     if (written < 0) return;
-    printChars(buf, written);
+    print(buf, written);
 }
 
 s32 main(char** argv) {

@@ -1,0 +1,51 @@
+/*
+ * mortise.util.uuid —— UUID v4（实现扩展；规范未定义该库）
+ *
+ * 随机源复用 mortise.util.random.Rng（非密码学安全；种子可复现）
+ * 返回 36 字符 char[]，格式 8-4-4-4-12，版本位 4、variant 位 10xx
+ */
+
+package mortise.util;
+
+library namespace uuid;
+
+import mortise.util.random::Rng;
+
+private char hexDigit(s32 v) {
+    if (v < 10) return (char)(v + 48);
+    return (char)(v - 10 + 97);
+}
+
+public char[] uuidV4(Rng& rng) {
+    u8[] b = new u8[16];
+    s32 i = 0;
+    while (i < 16) {
+        u64 x = rng.next();
+        b[i] = (u8)(x & 255);
+        i = i + 1;
+    }
+    b[6] = (u8)((b[6] & 15) | 64);    /* version 4 */
+    b[8] = (u8)((b[8] & 63) | 128);   /* variant 10xx */
+
+    s32 n = 36;
+    char[] out = new char[n];
+    s32 oi = 0;
+    s32 bi = 0;
+    while (bi < 16) {
+        if (bi == 4 || bi == 6 || bi == 8 || bi == 10) {
+            out[oi] = '-';
+            oi = oi + 1;
+        }
+        s32 v = (s32)b[bi];
+        out[oi] = hexDigit(v >> 4);
+        out[oi + 1] = hexDigit(v & 15);
+        oi = oi + 2;
+        bi = bi + 1;
+    }
+    return out;
+}
+
+public char[] uuidV4FromSeed(u64 seed) {
+    Rng rng = new Rng(seed);
+    return uuidV4(rng);
+}

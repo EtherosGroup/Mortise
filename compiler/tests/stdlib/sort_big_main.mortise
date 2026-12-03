@@ -1,0 +1,63 @@
+/* mortise.util.sort：大数组快排（>16 走快排）+ 全相等/已排序/逆序/降序/64/char/f64 */
+import mortise.util.sort::*;
+
+s32 main() {
+    s32 n = 1000;
+    s32[] a = new s32[n];
+    s64 x = 123456789;
+    s32 i = 0;
+    while (i < n) {
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        a[i] = (s32)(x & 65535) - 32768;
+        i = i + 1;
+    }
+    sortInts(a);
+    if (!isSortedInts(a)) return 1;
+    if (binarySearchInts(a, a[n / 2]) < 0) return 2;
+    sortIntsDesc(a);
+    if (!isSortedIntsDesc(a)) return 3;
+
+    s32[] eq = new s32[100];
+    i = 0;
+    while (i < 100) { eq[i] = 7; i = i + 1; }
+    sortInts(eq);
+    if (!isSortedInts(eq)) return 4;
+
+    s32[] rev = new s32[100];
+    i = 0;
+    while (i < 100) { rev[i] = 100 - i; i = i + 1; }
+    sortInts(rev);
+    if (!isSortedInts(rev)) return 5;
+    if (rev[0] != 1 || rev[99] != 100) return 6;
+
+    s64[] b = new s64[100];
+    i = 0;
+    while (i < 100) { b[i] = (s64)(i * 37 % 101) - 50; i = i + 1; }
+    sort64(b);
+    if (!isSorted64(b)) return 7;
+    sort64Desc(b);
+    if (!isSorted64Desc(b)) return 8;
+
+    char[] c = new char[100];
+    i = 0;
+    while (i < 100) { c[i] = (char)(122 - i % 26); i = i + 1; }
+    sortChars(c);
+    if (!isSortedChars(c)) return 9;
+
+    f64[] f = new f64[100];
+    i = 0;
+    while (i < 100) { f[i] = (f64)(i % 17) * 1.5 - 10.0; i = i + 1; }
+    sortF64(f);
+    if (!isSortedF64(f)) return 10;
+
+    f32[] g = new f32[100];
+    i = 0;
+    while (i < 100) { g[i] = (f32)(i % 13) * 0.5; i = i + 1; }
+    sortF32(g);
+    if (!isSortedF32(g)) return 11;
+    sortF32Desc(g);
+    if (!isSortedF32Desc(g)) return 12;
+    return 0;
+}

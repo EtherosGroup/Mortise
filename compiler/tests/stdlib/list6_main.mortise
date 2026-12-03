@@ -1,12 +1,12 @@
-/* mortise.lang.util.list：`List<T>` 接口 vs `ArrayList<T>` 实现（拆分后的回归）
+/* mortise.util.list：`List<T>` 接口 vs `ArrayList<T>` 实现（拆分后的回归）
  * 覆盖三件事：
  *   ① **接口静态类型**可用：`List<T>` 变量能调用全部契约方法、能 `foreach`、能转 `Collection<T>&`；
  *   ② **实现类静态类型**才有数组布局特有的 `capacity` / `isFull` / `reserve` / `at` / `itemPtr`；
  *   ③ 拥有类元素经接口静态类型进出仍遵守移动语义（不重复析构） */
 package demo.list6;
 
-import mortise.lang.util.list::*;
-import mortise.lang.util.collection::Collection;
+import mortise.util.list::*;
+import mortise.util.collection::Collection;
 
 class P {
     public s32 v;

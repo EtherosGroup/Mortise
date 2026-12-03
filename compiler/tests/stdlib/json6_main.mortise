@@ -1,7 +1,7 @@
-/* mortise.lang.json 补充：f64Value / int64Value */
+/* mortise.data.json 补充：f64Value / int64Value */
 package demo.json6;
 
-import mortise.lang.json::*;
+import mortise.data.json::*;
 
 bool eqF(f64 a, f64 b) {
     f64 d = a - b;

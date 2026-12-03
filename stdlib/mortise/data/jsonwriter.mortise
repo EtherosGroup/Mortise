@@ -1,0 +1,265 @@
+/*
+ * mortise.data.jsonwriter —— 简易 JSON 对象写入器（实现扩展；规范未定义该库）
+ *
+ * JsonObjectWriter：顺序写一个扁平 JSON 对象（string/int/bool/null），不做嵌套/数组
+ * 内部动态 char 缓冲；finish(out) 写右花括号并复制到调用方缓冲，返回总长度或 -1
+ * 字符串按 JSON 规则转义（" \ \b \f \n \r \t 和 <0x20 的 \u00XX）
+ */
+
+package mortise.data;
+
+library namespace jsonwriter;
+
+public class JsonObjectWriter {
+    self char[] buf;
+    self usize count;
+    self usize cap;
+    self bool first;
+
+    public JsonObjectWriter(usize initialCap) {
+        if (initialCap < 8) initialCap = 8;
+        this.cap = initialCap;
+        this.buf = new char[initialCap];
+        this.buf[0] = '{';
+        this.count = 1;
+        this.first = true;
+    }
+
+    private void ensure(usize extra) {
+        usize need = this.count + extra;
+        if (need <= this.cap) return;
+        usize ncap = this.cap * 2;
+        if (ncap < need) ncap = need;
+        char[] nb = new char[ncap];
+        usize i = 0;
+        while (i < this.count) { nb[i] = this.buf[i]; i = i + 1; }
+        this.buf = nb;
+        this.cap = ncap;
+    }
+
+    private void putChar(char c) {
+        this.ensure(1);
+        this.buf[this.count] = c;
+        this.count = this.count + 1;
+    }
+
+    private char hexChar(s32 v) {
+        if (v < 10) return (char)(48 + v);
+        return (char)(97 + v - 10);
+    }
+
+    private void appendQuoted(char[] s) {
+        this.putChar('"');
+        ssize i = 0;
+        while (i < (ssize)this.lenOf(s)) {
+            char c = s[i];
+            if (c == '"') { this.putChar('\\'); this.putChar('"'); }
+            else if (c == '\\') { this.putChar('\\'); this.putChar('\\'); }
+            else if ((s32)c == 8) { this.putChar('\\'); this.putChar('b'); }
+            else if ((s32)c == 12) { this.putChar('\\'); this.putChar('f'); }
+            else if (c == '\n') { this.putChar('\\'); this.putChar('n'); }
+            else if ((s32)c == 13) { this.putChar('\\'); this.putChar('r'); }
+            else if ((s32)c == 9) { this.putChar('\\'); this.putChar('t'); }
+            else if ((s32)c < 32) {
+                this.putChar('\\'); this.putChar('u'); this.putChar('0'); this.putChar('0');
+                this.putChar(this.hexChar((s32)c / 16));
+                this.putChar(this.hexChar((s32)c % 16));
+            } else {
+                this.putChar(c);
+            }
+            i = i + 1;
+        }
+        this.putChar('"');
+    }
+
+    private usize lenOf(char[] s) {
+        usize n = 0;
+        foreach (char c in s) { n = n + 1; }
+        return n;
+    }
+
+    private void comma() {
+        if (!this.first) this.putChar(',');
+        this.first = false;
+    }
+
+    public void putString(char[] key, char[] value) {
+        this.comma();
+        this.appendQuoted(key);
+        this.putChar(':');
+        this.appendQuoted(value);
+    }
+
+    private void appendInt64(s64 v) {
+        if (v == 0) { this.putChar('0'); return; }
+        bool neg = false;
+        if (v < 0) { neg = true; v = -v; }
+        char[] tmp = new char[24];
+        s32 n = 0;
+        while (v > 0) {
+            tmp[n] = (char)(48 + (s32)(v % 10));
+            n = n + 1;
+            v = v / 10;
+        }
+        if (neg) this.putChar('-');
+        s32 i = n - 1;
+        while (i >= 0) { this.putChar(tmp[i]); i = i - 1; }
+    }
+
+    public void putInt(char[] key, s64 value) {
+        this.comma();
+        this.appendQuoted(key);
+        this.putChar(':');
+        this.appendInt64(value);
+    }
+
+    public void putBool(char[] key, bool value) {
+        this.comma();
+        this.appendQuoted(key);
+        this.putChar(':');
+        if (value) {
+            this.putChar('t'); this.putChar('r'); this.putChar('u'); this.putChar('e');
+        } else {
+            this.putChar('f'); this.putChar('a'); this.putChar('l'); this.putChar('s'); this.putChar('e');
+        }
+    }
+
+    public void putNull(char[] key) {
+        this.comma();
+        this.appendQuoted(key);
+        this.putChar(':');
+        this.putChar('n'); this.putChar('u'); this.putChar('l'); this.putChar('l');
+    }
+
+    /* 关闭对象并复制到 out；out 不足返回 -1 */
+    public s32 finish(char[] out) {
+        this.ensure(1);
+        this.buf[this.count] = '}';
+        this.count = this.count + 1;
+        usize capOut = this.lenOf(out);
+        if (capOut < this.count) return -1;
+        usize i = 0;
+        while (i < this.count) { out[i] = this.buf[i]; i = i + 1; }
+        return (s32)this.count;
+    }
+}
+
+/* ---------- 扁平 JSON 数组 ---------- */
+
+public class JsonArrayWriter {
+    self char[] buf;
+    self usize count;
+    self usize cap;
+    self bool first;
+
+    public JsonArrayWriter(usize initialCap) {
+        if (initialCap < 8) initialCap = 8;
+        this.cap = initialCap;
+        this.buf = new char[initialCap];
+        this.buf[0] = '[';
+        this.count = 1;
+        this.first = true;
+    }
+
+    private void ensure(usize extra) {
+        usize need = this.count + extra;
+        if (need <= this.cap) return;
+        usize ncap = this.cap * 2;
+        if (ncap < need) ncap = need;
+        char[] nb = new char[ncap];
+        usize i = 0;
+        while (i < this.count) { nb[i] = this.buf[i]; i = i + 1; }
+        this.buf = nb;
+        this.cap = ncap;
+    }
+
+    private void putChar(char c) {
+        this.ensure(1);
+        this.buf[this.count] = c;
+        this.count = this.count + 1;
+    }
+
+    private char hexChar(s32 v) {
+        if (v < 10) return (char)(48 + v);
+        return (char)(97 + v - 10);
+    }
+
+    private usize lenOf(char[] s) {
+        usize n = 0;
+        foreach (char c in s) { n = n + 1; }
+        return n;
+    }
+
+    private void appendQuoted(char[] s) {
+        this.putChar('"');
+        ssize i = 0;
+        while (i < (ssize)this.lenOf(s)) {
+            char c = s[i];
+            if (c == '"') { this.putChar('\\'); this.putChar('"'); }
+            else if (c == '\\') { this.putChar('\\'); this.putChar('\\'); }
+            else if ((s32)c == 8) { this.putChar('\\'); this.putChar('b'); }
+            else if ((s32)c == 12) { this.putChar('\\'); this.putChar('f'); }
+            else if (c == '\n') { this.putChar('\\'); this.putChar('n'); }
+            else if ((s32)c == 13) { this.putChar('\\'); this.putChar('r'); }
+            else if ((s32)c == 9) { this.putChar('\\'); this.putChar('t'); }
+            else if ((s32)c < 32) {
+                this.putChar('\\'); this.putChar('u'); this.putChar('0'); this.putChar('0');
+                this.putChar(this.hexChar((s32)c / 16));
+                this.putChar(this.hexChar((s32)c % 16));
+            } else {
+                this.putChar(c);
+            }
+            i = i + 1;
+        }
+        this.putChar('"');
+    }
+
+    private void comma() {
+        if (!this.first) this.putChar(',');
+        this.first = false;
+    }
+
+    private void appendInt64(s64 v) {
+        if (v == 0) { this.putChar('0'); return; }
+        bool neg = false;
+        if (v < 0) { neg = true; v = -v; }
+        char[] tmp = new char[24];
+        s32 n = 0;
+        while (v > 0) {
+            tmp[n] = (char)(48 + (s32)(v % 10));
+            n = n + 1;
+            v = v / 10;
+        }
+        if (neg) this.putChar('-');
+        s32 i = n - 1;
+        while (i >= 0) { this.putChar(tmp[i]); i = i - 1; }
+    }
+
+    public void putString(char[] value) { this.comma(); this.appendQuoted(value); }
+    public void putInt(s64 value) { this.comma(); this.appendInt64(value); }
+
+    public void putBool(bool value) {
+        this.comma();
+        if (value) {
+            this.putChar('t'); this.putChar('r'); this.putChar('u'); this.putChar('e');
+        } else {
+            this.putChar('f'); this.putChar('a'); this.putChar('l'); this.putChar('s'); this.putChar('e');
+        }
+    }
+
+    public void putNull() {
+        this.comma();
+        this.putChar('n'); this.putChar('u'); this.putChar('l'); this.putChar('l');
+    }
+
+    public s32 finish(char[] out) {
+        this.ensure(1);
+        this.buf[this.count] = ']';
+        this.count = this.count + 1;
+        usize capOut = this.lenOf(out);
+        if (capOut < this.count) return -1;
+        usize i = 0;
+        while (i < this.count) { out[i] = this.buf[i]; i = i + 1; }
+        return (s32)this.count;
+    }
+}

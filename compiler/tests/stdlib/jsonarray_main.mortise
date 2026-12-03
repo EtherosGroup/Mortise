@@ -1,0 +1,34 @@
+/* mortise.data.jsonwriter：JsonArrayWriter 扁平数组、空数组、转义、缓冲 */
+import mortise.data.jsonwriter::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    JsonArrayWriter a = new JsonArrayWriter(1);
+    a.putString("x");
+    a.putInt(1);
+    a.putBool(false);
+    a.putNull();
+    char[] out = new char[18];
+    s32 n = a.finish(out);
+    if (n != 18) return 1;
+    if (!equalsChars(out, "[\"x\",1,false,null]")) return 2;
+
+    JsonArrayWriter e = new JsonArrayWriter(1);
+    char[] eo = new char[2];
+    if (e.finish(eo) != 2 || !equalsChars(eo, "[]")) return 3;
+
+    JsonArrayWriter q = new JsonArrayWriter(8);
+    char[] qv = new char[3];
+    qv[0] = 'a'; qv[1] = '"'; qv[2] = 'b';
+    q.putString(qv);
+    char[] qo = new char[8];
+    s32 qn = q.finish(qo);
+    if (qn != 8) return 4;
+    if (qo[0] != '[' || qo[1] != '"' || qo[2] != 'a' || qo[3] != '\\' || qo[4] != '"' || qo[5] != 'b' || qo[6] != '"' || qo[7] != ']') return 5;
+
+    JsonArrayWriter s = new JsonArrayWriter(8);
+    s.putInt(1);
+    char[] small = new char[2];
+    if (s.finish(small) != -1) return 6;
+    return 0;
+}

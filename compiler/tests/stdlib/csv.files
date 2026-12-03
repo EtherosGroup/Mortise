@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/csv.mortise
+../stdlib/mortise/data/csv.mortise
 tests/stdlib/csv_main.mortise

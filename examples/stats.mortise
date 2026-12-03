@@ -3,17 +3,17 @@
  *
  * 用法：stats <文件>
  * 输入格式：任意空白分隔的十进制整数（可跨行）
- * 依赖：mortise.lang.fs（读文件）+ mortise.lang.util.list（攒结果）+ mortise.lang.sort（排序取中位数）
- *       + mortise.lang.os（argv）+ mortise.lang.io（输出）
- * 编译：./build/mortisec --elf --stdlib ../stdlib/mortise/lang ../examples/stats.mortise -o stats.elf
+ * 依赖：mortise.io.fs（读文件）+ mortise.util.list（攒结果）+ mortise.util.sort（排序取中位数）
+ *       + mortise.lang.system（argv）+ mortise.io.stdio（输出）
+ * 编译：./build/mortisec --elf --stdlib ../stdlib/mortise ../examples/stats.mortise -o stats.elf
  */
 package example;
 
-import mortise.lang.fs::*;
-import mortise.lang.util.list::*;
-import mortise.lang.sort::*;
-import mortise.lang.os::*;
-import mortise.lang.io::*;
+import mortise.io.fs::*;
+import mortise.util.list::*;
+import mortise.util.sort::*;
+import mortise.lang.system::*;
+import mortise.io.stdio::*;
 
 bool isDigitChar(char c) { return c >= '0' && c <= '9'; }
 s32 main(char** argv) {
@@ -63,15 +63,15 @@ s32 main(char** argv) {
     if (cnt % 2 == 0) median = (arr[cnt / 2 - 1] + arr[cnt / 2]) / 2;
 
     print("count=");
-    printInt(cnt);
+    print(cnt);
     print(" sum=");
-    printInt(sum);
+    print(sum);
     print(" min=");
-    printInt(arr[0]);
+    print(arr[0]);
     print(" max=");
-    printInt(arr[cnt - 1]);
+    print(arr[cnt - 1]);
     print(" median=");
-    printInt(median);
+    print(median);
     newline();
     return 0;
 }

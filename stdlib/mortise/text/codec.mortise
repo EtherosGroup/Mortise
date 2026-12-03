@@ -1,0 +1,220 @@
+/*
+ * mortise.text.codec —— 十六进制与 Base64 编解码（RFC 4648：标准字母表 + URL-safe 字母表）
+ *
+ * 纯字节运算：输入 `char[]` 视作字节串（元素取值 0..255），输出写入调用方的 `char[]`
+ * 所有函数返回**写入长度**；缓冲不足、输入非法（长度/字符）返回 -1，且不写越界数据
+ */
+package mortise.text;
+library namespace codec;
+
+private s32 clen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private char hexDigit(s32 v) {
+    if (v < 10) return (char)(48 + v);
+    return (char)(97 + (v - 10));          /* 小写 a-f */
+}
+
+private s32 hexValue(char c) {
+    if (c >= '0' && c <= '9') return (s32)c - 48;
+    if (c >= 'a' && c <= 'f') return (s32)c - 87;
+    if (c >= 'A' && c <= 'F') return (s32)c - 55;
+    return -1;
+}
+
+public bool isHex(char[] s) {
+    foreach (char c in s) { if (hexValue(c) < 0) return false; }
+    return true;
+}
+
+/* 每字节两个小写十六进制字符。返回 2*len，缓冲不足 -1 */
+public s32 hexEncode(char[] data, char[] out) {
+    s32 n = clen(data);
+    s32 cap = clen(out);
+    if (cap < n * 2) return -1;
+    s32 i = 0;
+    while (i < n) {
+        s32 v = (s32)data[i] & 255;
+        out[i * 2] = hexDigit(v / 16);
+        out[i * 2 + 1] = hexDigit(v % 16);
+        i = i + 1;
+    }
+    return n * 2;
+}
+
+/* 每字节两个**大写**十六进制字符（`hexEncode` 的姊妹接口）。返回 2*len，缓冲不足 -1 */
+public s32 hexEncodeUpper(char[] data, char[] out) {
+    s32 n = hexEncode(data, out);
+    if (n < 0) return -1;
+    s32 i = 0;
+    while (i < n) {
+        char c = out[i];
+        if (c >= 'a' && c <= 'f') out[i] = (char)(c - 32);
+        i = i + 1;
+    }
+    return n;
+}
+
+/* 十六进制串 → 字节；长度必须为偶数、字符必须合法； -1 */
+public s32 hexDecode(char[] hex, char[] out) {
+    s32 n = clen(hex);
+    s32 cap = clen(out);
+    if (n % 2 != 0) return -1;
+    s32 need = n / 2;
+    if (cap < need) return -1;
+    s32 i = 0;
+    while (i < need) {
+        s32 hi = hexValue(hex[i * 2]);
+        s32 lo = hexValue(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (char)(hi * 16 + lo);
+        i = i + 1;
+    }
+    return need;
+}
+
+private char b64Char(s32 v) {
+    /* 标准字母表 "ABC…xyz0123456789+/"（按段返回，避免长字面量索引） */
+    if (v < 26) return (char)(65 + v);
+    if (v < 52) return (char)(97 + (v - 26));
+    if (v < 62) return (char)(48 + (v - 52));
+    if (v == 62) return '+';
+    return '/';
+}
+
+private s32 b64Value(char c) {
+    if (c >= 'A' && c <= 'Z') return (s32)c - 65;
+    if (c >= 'a' && c <= 'z') return (s32)c - 97 + 26;
+    if (c >= '0' && c <= '9') return (s32)c - 48 + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* 标准 Base64 编码（带 '=' 填充）。返回输出长度（0 输入 → 0），缓冲不足 -1 */
+public s32 base64Encode(char[] data, char[] out) {
+    s32 n = clen(data);
+    s32 cap = clen(out);
+    s32 full = n / 3;
+    s32 rem = n % 3;
+    s32 need = full * 4 + (rem == 0 ? 0 : 4);
+    if (cap < need) return -1;
+    s32 i = 0;
+    s32 o = 0;
+    while (i < full) {
+        s32 b0 = (s32)data[i * 3] & 255;
+        s32 b1 = (s32)data[i * 3 + 1] & 255;
+        s32 b2 = (s32)data[i * 3 + 2] & 255;
+        out[o] = b64Char(b0 / 4);
+        out[o + 1] = b64Char((b0 % 4) * 16 + b1 / 16);
+        out[o + 2] = b64Char((b1 % 16) * 4 + b2 / 64);
+        out[o + 3] = b64Char(b2 % 64);
+        o = o + 4;
+        i = i + 1;
+    }
+    s32 base = full * 3;
+    if (rem == 1) {
+        s32 b0 = (s32)data[base] & 255;
+        out[o] = b64Char(b0 / 4);
+        out[o + 1] = b64Char((b0 % 4) * 16);
+        out[o + 2] = '=';
+        out[o + 3] = '=';
+        o = o + 4;
+    } else if (rem == 2) {
+        s32 b0 = (s32)data[base] & 255;
+        s32 b1 = (s32)data[base + 1] & 255;
+        out[o] = b64Char(b0 / 4);
+        out[o + 1] = b64Char((b0 % 4) * 16 + b1 / 16);
+        out[o + 2] = b64Char((b1 % 16) * 4);
+        out[o + 3] = '=';
+        o = o + 4;
+    }
+    return need;
+}
+
+/* 解码标准 Base64（允许末尾 '='；长度必须是 4 的倍数、字符合法； -1） */
+public s32 base64Decode(char[] b64, char[] out) {
+    s32 n = clen(b64);
+    s32 cap = clen(out);
+    if (n % 4 != 0) return -1;
+    s32 pad = 0;
+    if (n >= 4) {
+        if (b64[n - 1] == '=') pad = pad + 1;
+        if (b64[n - 2] == '=') pad = pad + 1;
+    }
+    s32 need = n / 4 * 3 - pad;
+    if (need < 0 || cap < need) return -1;
+    s32 o = 0;
+    s32 i = 0;
+    while (i < n / 4) {
+        s32 base = i * 4;
+        s32 c0 = b64Value(b64[base]);
+        s32 c1 = b64Value(b64[base + 1]);
+        if (c0 < 0 || c1 < 0) return -1;
+        s32 c2 = (b64[base + 2] == '=') ? 0 : b64Value(b64[base + 2]);
+        s32 c3 = (b64[base + 3] == '=') ? 0 : b64Value(b64[base + 3]);
+        if (c2 < 0 || c3 < 0) return -1;
+        /* 填充只允许出现在最后一组 */
+        bool last = i + 1 == n / 4;
+        if (!last && (b64[base + 2] == '=' || b64[base + 3] == '=')) return -1;
+        out[o] = (char)(c0 * 4 + c1 / 16);
+        o = o + 1;
+        if (o < need) {
+            out[o] = (char)(((c1 % 16) * 16) + c2 / 4);
+            o = o + 1;
+        }
+        if (o < need) {
+            out[o] = (char)(((c2 % 4) * 64) + c3);
+            o = o + 1;
+        }
+        i = i + 1;
+    }
+    return need;
+}
+
+/* ---- 补充：URL-safe Base64（RFC 4648 §5：字母表 `-` `_` 代替 `+` `/`） ----
+ * 编码复用标准实现后原地替换字母表；解码先补/校验填充再转回标准字母表，
+ * 因此标准路径的行为完全不变。解码兼容省略 `=` 填充（JWT 风格），但严格拒绝 `+` `/` */
+
+/* URL-safe Base64 编码（带 '=' 填充，输出字母表 `A–Z a–z 0–9 - _`）
+ * 返回输出长度（0 输入 → 0），缓冲不足 -1 */
+public s32 base64UrlEncode(char[] data, char[] out) {
+    s32 n = base64Encode(data, out);
+    if (n < 0) return -1;
+    s32 i = 0;
+    while (i < n) {
+        if (out[i] == '+') out[i] = '-';
+        else if (out[i] == '/') out[i] = '_';
+        i = i + 1;
+    }
+    return n;
+}
+
+/* 解码 URL-safe Base64（允许省略末尾 '='；`-`/`_` 字母表；长度 mod 4 为 1 或字符合法性不符时 -1） */
+public s32 base64UrlDecode(char[] b64, char[] out) {
+    s32 n = clen(b64);
+    s32 rest = n % 4;
+    if (rest == 1) return -1;
+    s32 pad = 0;
+    if (rest == 2) pad = 2;
+    else if (rest == 3) pad = 1;
+    s32 m = n + pad;
+    char[] tmp = new char[m];
+    s32 i = 0;
+    bool sawPad = false;
+    while (i < n) {
+        char c = b64[i];
+        if (c == '-') tmp[i] = '+';
+        else if (c == '_') tmp[i] = '/';
+        else if (c == '+' || c == '/') return -1;
+        else if (c == '=') { tmp[i] = c; sawPad = true; }
+        else tmp[i] = c;
+        i = i + 1;
+    }
+    if (sawPad && rest != 0) return -1;      /* 已带填充就必须是 4 的倍数；不接受半截补齐 */
+    while (i < m) { tmp[i] = '='; i = i + 1; }
+    return base64Decode(tmp, out);
+}

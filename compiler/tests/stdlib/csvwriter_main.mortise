@@ -1,0 +1,31 @@
+/* mortise.data.csv：CsvWriter 逗号/引号/换行转义、空字段、finish */
+import mortise.data.csv::*;
+
+s32 main() {
+    CsvWriter w = new CsvWriter(1);
+    char[] f1 = "a";
+    char[] f2 = new char[3]; f2[0] = 'b'; f2[1] = ','; f2[2] = 'c';
+    char[] f3 = new char[3]; f3[0] = 'd'; f3[1] = '"'; f3[2] = 'e';
+    char[] f4 = new char[2]; f4[0] = 'f'; f4[1] = (char)10;
+    w.field(f1); w.field(f2); w.field(f3); w.field(f4); w.endRow();
+    char[] x = "x";
+    char[] empty = new char[0];
+    char[] y = "y";
+    w.field(x); w.field(empty); w.field(y); w.endRow();
+
+    char[] out = new char[25];
+    s32 n = w.finish(out);
+    if (n != 25) return 1;
+    if (out[0] != 'a' || out[1] != ',' || out[2] != '"') return 2;
+    if (out[7] != ',' || out[8] != '"' || out[9] != 'd') return 3;
+    if (out[13] != '"' || out[14] != ',' || out[15] != '"' || out[16] != 'f' || out[17] != (char)10) return 4;
+    if (out[20] != 'x' || out[21] != ',' || out[22] != ',' || out[23] != 'y') return 5;
+
+    CsvWriter e = new CsvWriter(1);
+    char[] eo = new char[1];
+    if (e.finish(eo) != 0) return 6;
+
+    char[] small = new char[2];
+    if (w.finish(small) != -1) return 7;
+    return 0;
+}

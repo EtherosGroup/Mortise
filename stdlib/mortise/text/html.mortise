@@ -1,0 +1,161 @@
+/*
+ * mortise.text.html —— HTML 实体转义/反转义（实现扩展；规范未定义该库）
+ *
+ * escape：& < > " ' → &amp; &lt; &gt; &quot; &#39;
+ * unescape：命名实体 + 十进制/十六进制数字实体；未知/不完整实体按原样保留
+ * 写入调用方缓冲，返回写入长度；缓冲不足返回 -1（不越界）。escapeNew/unescapeNew 返回新堆数组
+ */
+
+package mortise.text;
+
+library namespace html;
+
+private s32 len(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private s32 cap(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+/* 单字符转义后的长度：普通字符 1，& < > " ' 为 5（&quot; 6，&#39; 5） */
+private s32 escapedLen(char c) {
+    if (c == '&') return 5;
+    if (c == '<') return 4;
+    if (c == '>') return 4;
+    if (c == '"') return 6;
+    if (c == '\'') return 5;
+    return 1;
+}
+
+public s32 escape(char[] in, char[] out) {
+    s32 need = 0;
+    foreach (char c in in) { need = need + escapedLen(c); }
+    if (cap(out) < need) return -1;
+    s32 oi = 0;
+    foreach (char c in in) {
+        if (c == '&') {
+            out[oi] = '&'; out[oi+1] = 'a'; out[oi+2] = 'm'; out[oi+3] = 'p'; out[oi+4] = ';'; oi = oi + 5;
+        } else if (c == '<') {
+            out[oi] = '&'; out[oi+1] = 'l'; out[oi+2] = 't'; out[oi+3] = ';'; oi = oi + 4;
+        } else if (c == '>') {
+            out[oi] = '&'; out[oi+1] = 'g'; out[oi+2] = 't'; out[oi+3] = ';'; oi = oi + 4;
+        } else if (c == '"') {
+            out[oi] = '&'; out[oi+1] = 'q'; out[oi+2] = 'u'; out[oi+3] = 'o'; out[oi+4] = 't'; out[oi+5] = ';'; oi = oi + 6;
+        } else if (c == '\'') {
+            out[oi] = '&'; out[oi+1] = '#'; out[oi+2] = '3'; out[oi+3] = '9'; out[oi+4] = ';'; oi = oi + 5;
+        } else {
+            out[oi] = c; oi = oi + 1;
+        }
+    }
+    return oi;
+}
+
+private s32 nameLen(char[] s, s32 start) {
+    s32 i = start;
+    while (i < len(s) && s[i] != ';') i = i + 1;
+    return i;
+}
+
+private bool matchAt(char[] s, s32 start, s32 end, char[] name) {
+    s32 n = end - start;
+    if (n != len(name)) return false;
+    s32 i = 0;
+    while (i < n) {
+        if (s[start + i] != name[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+private s32 hexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* 解析 &...; 实体，返回码点、写入 consumed（含 & 和 ;）；不是可识别实体返回 -1 */
+private s32 parseEntity(char[] in, s32 start, s32* consumed) {
+    s32 n = len(in);
+    s32 semi = nameLen(in, start + 1);
+    if (semi >= n) return -1;
+    s32 ns = start + 1;
+    s32 ne = semi;
+    if (ne > ns && in[ns] == '#') {
+        bool hex = false;
+        s32 di = ns + 1;
+        if (di < ne && (in[di] == 'x' || in[di] == 'X')) { hex = true; di = di + 1; }
+        if (di >= ne) return -1;
+        s32 v = 0;
+        while (di < ne) {
+            s32 d = hexVal(in[di]);
+            if (d < 0) return -1;
+            v = v * (hex ? 16 : 10) + d;
+            di = di + 1;
+        }
+        *consumed = ne + 1 - start;
+        return v;
+    }
+    if (matchAt(in, ns, ne, "amp")) { *consumed = ne + 1 - start; return '&'; }
+    if (matchAt(in, ns, ne, "lt")) { *consumed = ne + 1 - start; return '<'; }
+    if (matchAt(in, ns, ne, "gt")) { *consumed = ne + 1 - start; return '>'; }
+    if (matchAt(in, ns, ne, "quot")) { *consumed = ne + 1 - start; return '"'; }
+    if (matchAt(in, ns, ne, "apos")) { *consumed = ne + 1 - start; return '\''; }
+    return -1;
+}
+
+public s32 unescape(char[] in, char[] out) {
+    s32 n = len(in);
+    s32 oi = 0;
+    s32 i = 0;
+    while (i < n) {
+        if (in[i] == '&') {
+            s32 used = 0;
+            s32 cp = parseEntity(in, i, &used);
+            if (cp >= 0 && cp <= 0x10FFFF && oi < cap(out)) {
+                /* 只处理 BMP：非 BMP 原样输出 '?' 以避免引入 UTF-8 编码依赖 */
+                if (cp <= 0xFFFF) out[oi] = (char)cp;
+                else out[oi] = '?';
+                oi = oi + 1;
+                i = i + used;
+                continue;
+            }
+        }
+        if (oi >= cap(out)) return -1;
+        out[oi] = in[i];
+        oi = oi + 1;
+        i = i + 1;
+    }
+    return oi;
+}
+
+public char[] escapeNew(char[] in) {
+    s32 need = 0;
+    foreach (char c in in) { need = need + escapedLen(c); }
+    char[] out = new char[need];
+    escape(in, out);
+    return out;
+}
+
+public char[] unescapeNew(char[] in) {
+    s32 n = len(in);
+    s32 need = 0;
+    s32 i = 0;
+    while (i < n) {
+        if (in[i] == '&') {
+            s32 used = 0;
+            s32 cp = parseEntity(in, i, &used);
+            if (cp >= 0 && cp <= 0x10FFFF) { need = need + 1; i = i + used; continue; }
+        }
+        need = need + 1;
+        i = i + 1;
+    }
+    char[] out = new char[need];
+    unescape(in, out);
+    return out;
+}

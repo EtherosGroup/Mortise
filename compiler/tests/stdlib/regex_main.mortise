@@ -1,0 +1,49 @@
+/* mortise.text.regex：字面量、.、* + ?、字符类、锚点、转义、回溯 */
+import mortise.text.regex::*;
+
+s32 main() {
+    if (regexFind("abc", "xxabcxx") != 2) return 1;
+    if (!regexContains("a.c", "xxabc")) return 2;
+    if (regexFind("a.c", "abbbc") != -1) return 3;
+
+    if (regexFind("^abc", "abcdef") != 0) return 4;
+    if (regexFind("^abc", "zabc") != -1) return 5;
+    if (regexFind("abc$", "xxabc") != 2) return 6;
+    if (regexFind("abc$", "abcx") != -1) return 7;
+
+    if (regexFind("a*", "") != 0) return 8;
+    if (!regexFullMatch("a*", "")) return 9;
+    if (!regexFullMatch("a*", "aaa")) return 10;
+    if (regexFullMatch("a*", "b")) return 11;
+    if (regexFind("a+", "baa") != 1) return 12;
+    if (regexFullMatch("a+", "")) return 13;
+    if (!regexFullMatch("a+", "aaa")) return 14;
+
+    if (!regexFullMatch("colou?r", "color")) return 15;
+    if (!regexFullMatch("colou?r", "colour")) return 16;
+    if (!regexFullMatch("a*ab", "aaab")) return 17;
+    if (!regexFullMatch("a*b", "aaab")) return 18;
+
+    if (!regexFullMatch("[a-z]+", "hello")) return 19;
+    if (regexFullMatch("[a-z]+", "hello1")) return 20;
+    if (!regexFullMatch("[^0-9]+", "abc")) return 21;
+    if (regexFullMatch("[^0-9]+", "ab1")) return 22;
+    if (!regexFullMatch("\\d+", "12345")) return 23;
+    if (regexFullMatch("\\d+", "12a")) return 24;
+    if (!regexFullMatch("\\w+", "a_1")) return 25;
+    if (!regexFullMatch("\\s+", " \t")) return 26;
+    if (!regexFullMatch("[\\d]+", "42")) return 27;
+
+    if (!regexFullMatch("a\\.c", "a.c")) return 28;
+    if (regexFullMatch("a\\.c", "abc")) return 29;
+
+    if (!regexFullMatch("a.c", "abc")) return 30;
+    if (regexFullMatch("a.c", "abcd")) return 31;
+    if (!regexFullMatch("", "")) return 32;
+    if (regexFullMatch("", "x")) return 33;
+    if (regexFind("", "abc") != 0) return 34;
+
+    if (!regexContains("^$", "")) return 35;
+    if (regexContains("^$", "x")) return 36;
+    return 0;
+}

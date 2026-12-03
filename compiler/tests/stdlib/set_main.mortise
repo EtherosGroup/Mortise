@@ -1,7 +1,7 @@
-/* mortise.lang.set：泛型集合 Set<T>（标量/浮点；两条代码路径） */
+/* mortise.util.set：泛型集合 Set<T>（标量/浮点；两条代码路径） */
 package demo.set;
 
-import mortise.lang.set::*;
+import mortise.util.set::*;
 
 s32 main() {
     Set<s32> s = new Set<s32>(4);

@@ -1,0 +1,51 @@
+/* mortise.util.heap 扩展：Int64Heap / F64Heap 小根/大根、扩容、tryPop */
+import mortise.util.heap::*;
+
+s32 main() {
+    Int64Heap h = new Int64Heap(2);
+    h.push(9000000000);
+    h.push(-5);
+    h.push(123456789);
+    h.push(0);
+    if (h.size() != 4) return 1;
+    if (h.peek() != -5) return 2;
+    if (h.pop() != -5 || h.pop() != 0 || h.pop() != 123456789 || h.pop() != 9000000000) return 3;
+    if (!h.isEmpty()) return 4;
+    s64 o = 7;
+    if (h.tryPop(&o) || o != 7) return 5;
+    if (h.pop() != 0) return 6;
+
+    Int64Heap mx = new Int64Heap(1, true);
+    mx.push(1); mx.push(9); mx.push(-3);
+    if (mx.peek() != 9) return 7;
+    if (mx.pop() != 9 || mx.pop() != 1 || mx.pop() != -3) return 8;
+
+    Int64Heap grow = new Int64Heap(1);
+    s64 i = 0;
+    while (i < 100) { grow.push(100 - i); i = i + 1; }
+    if (grow.size() != 100) return 9;
+    s64 prev = -1;
+    i = 0;
+    while (i < 100) {
+        s64 v = grow.pop();
+        if (v < prev) return 10;
+        prev = v;
+        i = i + 1;
+    }
+
+    F64Heap f = new F64Heap(2);
+    f.push(2.5);
+    f.push(-1.5);
+    f.push(0.0);
+    if (f.size() != 3 || f.peek() != -1.5) return 11;
+    if (f.pop() != -1.5 || f.pop() != 0.0 || f.pop() != 2.5) return 12;
+    if (!f.isEmpty()) return 13;
+
+    F64Heap fm = new F64Heap(1, true);
+    fm.push(-2.0); fm.push(3.5); fm.push(1.0);
+    if (fm.peek() != 3.5) return 14;
+    if (fm.pop() != 3.5 || fm.pop() != 1.0 || fm.pop() != -2.0) return 15;
+    f64 out = 0.0;
+    if (fm.tryPop(&out) || out != 0.0) return 16;
+    return 0;
+}

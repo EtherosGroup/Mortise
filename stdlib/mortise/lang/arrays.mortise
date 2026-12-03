@@ -1,0 +1,528 @@
+/*
+ * mortise.lang.arrays —— 数组工具（规范 §4.2/§16.1 提到、此前未实现的 namespace）
+ *
+ * 数组形参是**借用视图**，不拥有；本库只在原地修改或新建返回数组，不接管所有权
+ * 语言没有数组 length 内建，统一用 foreach 计数；元素类型没有泛型重载，故按类型加后缀
+ * 空数组约定：size=0，sum=0，min/max=0（调用方需要区分时先判 size）
+ */
+
+package mortise.lang;
+
+library namespace arrays;
+
+/* ---------- s32[] ---------- */
+
+public usize sizeInts(s32[] a) {
+    s32 n = 0;
+    foreach (s32 v in a) { n = n + 1; }
+    return n;
+}
+
+public bool equalsInts(s32[] a, s32[] b) {
+    if (sizeInts(a) != sizeInts(b)) return false;
+    s32 i = 0;
+    s32 n = sizeInts(a);
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 indexOfInt(s32[] a, s32 v) {
+    s32 i = 0;
+    s32 n = sizeInts(a);
+    while (i < n) {
+        if (a[i] == v) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+public s32 lastIndexOfInt(s32[] a, s32 v) {
+    s32 i = sizeInts(a) - 1;
+    while (i >= 0) {
+        if (a[i] == v) return i;
+        i = i - 1;
+    }
+    return -1;
+}
+
+public void fillInts(s32[] a, s32 v) {
+    s32 i = 0;
+    s32 n = sizeInts(a);
+    while (i < n) {
+        a[i] = v;
+        i = i + 1;
+    }
+}
+
+/* [from, to) 左闭右开；越界部分截断，from > to 时不做任何事 */
+public void fillRangeInts(s32[] a, s32 from, s32 to, s32 v) {
+    s32 n = sizeInts(a);
+    if (from < 0) from = 0;
+    if (to > n) to = n;
+    s32 i = from;
+    while (i < to) {
+        a[i] = v;
+        i = i + 1;
+    }
+}
+
+public s32[] copyInts(s32[] a) {
+    s32 n = sizeInts(a);
+    s32[] out = new s32[n];
+    s32 i = 0;
+    while (i < n) {
+        out[i] = a[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+/* Java Arrays.copyOf 语义：newLen 小于原长截断，大于原长补 0 */
+public s32[] copyIntsN(s32[] a, s32 newLen) {
+    if (newLen < 0) newLen = 0;
+    s32[] out = new s32[newLen];
+    s32 n = sizeInts(a);
+    s32 m = n;
+    if (m > newLen) m = newLen;
+    s32 i = 0;
+    while (i < m) {
+        out[i] = a[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+public void reverseInts(s32[] a) {
+    s32 i = 0;
+    s32 j = sizeInts(a) - 1;
+    while (i < j) {
+        s32 t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+        i = i + 1;
+        j = j - 1;
+    }
+}
+
+public s64 sumInts(s32[] a) {
+    s64 s = 0;
+    foreach (s32 v in a) { s = s + (s64)v; }
+    return s;
+}
+
+public s32 minInts(s32[] a) {
+    s32 n = sizeInts(a);
+    if (n == 0) return 0;
+    s32 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public s32 maxInts(s32[] a) {
+    s32 n = sizeInts(a);
+    if (n == 0) return 0;
+    s32 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+/* 升序数组二分查找；找到返回下标，未找到 -1 */
+public s32 binarySearchInts(s32[] a, s32 key) {
+    s32 lo = 0;
+    s32 hi = sizeInts(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        s32 v = a[mid];
+        if (v == key) return mid;
+        if (v < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+/* ---------- s64[] ---------- */
+
+public usize size64(s64[] a) {
+    s32 n = 0;
+    foreach (s64 v in a) { n = n + 1; }
+    return n;
+}
+
+public bool equals64(s64[] a, s64[] b) {
+    if (size64(a) != size64(b)) return false;
+    s32 i = 0;
+    s32 n = size64(a);
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 indexOf64(s64[] a, s64 v) {
+    s32 i = 0;
+    s32 n = size64(a);
+    while (i < n) {
+        if (a[i] == v) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+public void fill64(s64[] a, s64 v) {
+    s32 i = 0;
+    s32 n = size64(a);
+    while (i < n) {
+        a[i] = v;
+        i = i + 1;
+    }
+}
+
+public s64[] copy64(s64[] a) {
+    s32 n = size64(a);
+    s64[] out = new s64[n];
+    s32 i = 0;
+    while (i < n) {
+        out[i] = a[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+public void reverse64(s64[] a) {
+    s32 i = 0;
+    s32 j = size64(a) - 1;
+    while (i < j) {
+        s64 t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+        i = i + 1;
+        j = j - 1;
+    }
+}
+
+public s64 sum64(s64[] a) {
+    s64 s = 0;
+    foreach (s64 v in a) { s = s + v; }
+    return s;
+}
+
+public s64 min64(s64[] a) {
+    s32 n = size64(a);
+    if (n == 0) return 0;
+    s64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public s64 max64(s64[] a) {
+    s32 n = size64(a);
+    if (n == 0) return 0;
+    s64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+/* ---------- char[] ---------- */
+
+public usize sizeChars(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+public bool equalsChars(char[] a, char[] b) {
+    if (sizeChars(a) != sizeChars(b)) return false;
+    s32 i = 0;
+    s32 n = sizeChars(a);
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 indexOfChar(char[] a, char c) {
+    s32 i = 0;
+    s32 n = sizeChars(a);
+    while (i < n) {
+        if (a[i] == c) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+public s32 lastIndexOfChar(char[] a, char c) {
+    s32 i = sizeChars(a) - 1;
+    while (i >= 0) {
+        if (a[i] == c) return i;
+        i = i - 1;
+    }
+    return -1;
+}
+
+public void fillChars(char[] a, char c) {
+    s32 i = 0;
+    s32 n = sizeChars(a);
+    while (i < n) {
+        a[i] = c;
+        i = i + 1;
+    }
+}
+
+public char[] copyChars(char[] a) {
+    s32 n = sizeChars(a);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        out[i] = a[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+public void reverseChars(char[] a) {
+    s32 i = 0;
+    s32 j = sizeChars(a) - 1;
+    while (i < j) {
+        char t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+        i = i + 1;
+        j = j - 1;
+    }
+}
+
+/* ---------- f64[] ---------- */
+
+public usize sizeF64(f64[] a) {
+    usize n = 0;
+    foreach (f64 v in a) { n = n + 1; }
+    return n;
+}
+
+public bool equalsF64(f64[] a, f64[] b) {
+    if (sizeF64(a) != sizeF64(b)) return false;
+    usize i = 0;
+    usize n = sizeF64(a);
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 indexOfF64(f64[] a, f64 v) {
+    s32 i = 0;
+    s32 n = (s32)sizeF64(a);
+    while (i < n) {
+        if (a[i] == v) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+public void fillF64(f64[] a, f64 v) {
+    s32 i = 0;
+    s32 n = (s32)sizeF64(a);
+    while (i < n) { a[i] = v; i = i + 1; }
+}
+
+public void fillRangeF64(f64[] a, s32 from, s32 to, f64 v) {
+    s32 n = (s32)sizeF64(a);
+    if (from < 0) from = 0;
+    if (to > n) to = n;
+    s32 i = from;
+    while (i < to) { a[i] = v; i = i + 1; }
+}
+
+public f64[] copyF64(f64[] a) {
+    s32 n = (s32)sizeF64(a);
+    f64[] out = new f64[n];
+    s32 i = 0;
+    while (i < n) { out[i] = a[i]; i = i + 1; }
+    return out;
+}
+
+public f64[] copyF64N(f64[] a, s32 newLen) {
+    if (newLen < 0) newLen = 0;
+    f64[] out = new f64[newLen];
+    s32 n = (s32)sizeF64(a);
+    s32 m = n;
+    if (m > newLen) m = newLen;
+    s32 i = 0;
+    while (i < m) { out[i] = a[i]; i = i + 1; }
+    return out;
+}
+
+public void reverseF64(f64[] a) {
+    s32 i = 0;
+    s32 j = (s32)sizeF64(a) - 1;
+    while (i < j) {
+        f64 t = a[i]; a[i] = a[j]; a[j] = t;
+        i = i + 1; j = j - 1;
+    }
+}
+
+public f64 sumF64(f64[] a) {
+    f64 s = 0.0;
+    foreach (f64 v in a) { s = s + v; }
+    return s;
+}
+
+public f64 minF64(f64[] a) {
+    s32 n = (s32)sizeF64(a);
+    if (n == 0) return 0.0;
+    f64 m = a[0];
+    s32 i = 1;
+    while (i < n) { if (a[i] < m) m = a[i]; i = i + 1; }
+    return m;
+}
+
+public f64 maxF64(f64[] a) {
+    s32 n = (s32)sizeF64(a);
+    if (n == 0) return 0.0;
+    f64 m = a[0];
+    s32 i = 1;
+    while (i < n) { if (a[i] > m) m = a[i]; i = i + 1; }
+    return m;
+}
+
+/* ---------- u8[]（字节串） ---------- */
+
+public usize sizeU8(u8[] a) {
+    usize n = 0;
+    foreach (u8 v in a) { n = n + 1; }
+    return n;
+}
+
+public bool equalsU8(u8[] a, u8[] b) {
+    if (sizeU8(a) != sizeU8(b)) return false;
+    usize i = 0;
+    usize n = sizeU8(a);
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 indexOfU8(u8[] a, u8 v) {
+    s32 i = 0;
+    s32 n = (s32)sizeU8(a);
+    while (i < n) { if (a[i] == v) return i; i = i + 1; }
+    return -1;
+}
+
+public void fillU8(u8[] a, u8 v) {
+    s32 i = 0;
+    s32 n = (s32)sizeU8(a);
+    while (i < n) { a[i] = v; i = i + 1; }
+}
+
+public u8[] copyU8(u8[] a) {
+    s32 n = (s32)sizeU8(a);
+    u8[] out = new u8[n];
+    s32 i = 0;
+    while (i < n) { out[i] = a[i]; i = i + 1; }
+    return out;
+}
+
+public void reverseU8(u8[] a) {
+    s32 i = 0;
+    s32 j = (s32)sizeU8(a) - 1;
+    while (i < j) {
+        u8 t = a[i]; a[i] = a[j]; a[j] = t;
+        i = i + 1; j = j - 1;
+    }
+}
+
+public u64 sumU8(u8[] a) {
+    u64 s = 0;
+    foreach (u8 v in a) { s = s + (u64)v; }
+    return s;
+}
+
+/* ---------- bool[] ---------- */
+
+public usize sizeBools(bool[] a) {
+    usize n = 0;
+    foreach (bool v in a) { n = n + 1; }
+    return n;
+}
+
+public bool equalsBools(bool[] a, bool[] b) {
+    if (sizeBools(a) != sizeBools(b)) return false;
+    usize i = 0;
+    usize n = sizeBools(a);
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 indexOfBool(bool[] a, bool v) {
+    s32 i = 0;
+    s32 n = (s32)sizeBools(a);
+    while (i < n) { if (a[i] == v) return i; i = i + 1; }
+    return -1;
+}
+
+public void fillBools(bool[] a, bool v) {
+    s32 i = 0;
+    s32 n = (s32)sizeBools(a);
+    while (i < n) { a[i] = v; i = i + 1; }
+}
+
+public bool[] copyBools(bool[] a) {
+    s32 n = (s32)sizeBools(a);
+    bool[] out = new bool[n];
+    s32 i = 0;
+    while (i < n) { out[i] = a[i]; i = i + 1; }
+    return out;
+}
+
+public void reverseBools(bool[] a) {
+    s32 i = 0;
+    s32 j = (s32)sizeBools(a) - 1;
+    while (i < j) {
+        bool t = a[i]; a[i] = a[j]; a[j] = t;
+        i = i + 1; j = j - 1;
+    }
+}
+
+public usize countBools(bool[] a) {
+    usize n = 0;
+    foreach (bool v in a) { if (v) n = n + 1; }
+    return n;
+}
+
+public bool anyBools(bool[] a) {
+    foreach (bool v in a) { if (v) return true; }
+    return false;
+}
+
+public bool allBools(bool[] a) {
+    foreach (bool v in a) { if (!v) return false; }
+    return true;
+}

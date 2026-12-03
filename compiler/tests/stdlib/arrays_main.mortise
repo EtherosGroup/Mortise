@@ -1,0 +1,54 @@
+/* mortise.lang.arrays：数组工具回归（s32/s64/char） */
+import mortise.lang.arrays::*;
+
+s32 main() {
+    s32[] a = new s32[5];
+    fillInts(a, 7);
+    if (sizeInts(a) != 5) return 1;
+    if (!equalsInts(a, copyIntsN(a, 5))) return 2;
+    s32[] b = copyIntsN(a, 7);
+    if (b[5] != 0) return 3;
+    if (b[6] != 0) return 4;
+
+    fillRangeInts(a, 1, 4, 9);
+    if (a[0] != 7 || a[1] != 9 || a[3] != 9 || a[4] != 7) return 5;
+    fillRangeInts(a, -3, 99, 2);
+    if (a[0] != 2 || a[4] != 2) return 6;
+
+    b = copyIntsN(a, 5);
+    reverseInts(b);
+    if (b[0] != a[4] || b[4] != a[0]) return 7;
+    if (indexOfInt(b, 2) < 0) return 8;       /* 上面整段已被 fillRangeInts 填成 2 */
+    if (lastIndexOfInt(b, 2) < 0) return 9;
+    if (indexOfInt(b, 12345) != -1) return 10;
+
+    s32[] sorted = new s32[5];
+    sorted[0] = 1; sorted[1] = 3; sorted[2] = 5; sorted[3] = 8; sorted[4] = 13;
+    if (binarySearchInts(sorted, 8) != 3) return 11;
+    if (binarySearchInts(sorted, 4) != -1) return 12;
+    if (sumInts(sorted) != 30) return 13;
+    if (minInts(sorted) != 1 || maxInts(sorted) != 13) return 14;
+    s32 zero = 0;
+    s32[] empty = new s32[zero];
+    if (minInts(empty) != 0 || maxInts(empty) != 0 || sumInts(empty) != 0) return 15;
+
+    s64[] d = new s64[3];
+    fill64(d, 4);
+    d[2] = 10;
+    if (size64(d) != 3 || sum64(d) != 18) return 16;
+    if (min64(d) != 4 || max64(d) != 10) return 17;
+    if (!equals64(d, copy64(d))) return 18;
+    reverse64(d);
+    if (d[0] != 10 || d[2] != 4 || indexOf64(d, 4) != 1) return 19;
+
+    char[] c = new char[4];
+    fillChars(c, 'x');
+    c[1] = 'a';
+    if (sizeChars(c) != 4 || indexOfChar(c, 'a') != 1) return 20;
+    if (lastIndexOfChar(c, 'x') != 3) return 21;
+    char[] cc = copyChars(c);
+    if (!equalsChars(c, cc)) return 22;
+    reverseChars(cc);
+    if (cc[0] != c[3] || cc[3] != c[0]) return 23;
+    return 0;
+}

@@ -2,12 +2,12 @@
  * 只读访问元素，不再触发「取元素 = 移动出」的已知限制（docs/08 §4.0.28） */
 package demo.ownptr;
 
-import mortise.lang.deque::*;
-import mortise.lang.util.list::*;
-import mortise.lang.map::*;
-import mortise.lang.queue::*;
-import mortise.lang.set::*;
-import mortise.lang.stack::*;
+import mortise.util.deque::*;
+import mortise.util.list::*;
+import mortise.util.map::*;
+import mortise.util.queue::*;
+import mortise.util.set::*;
+import mortise.util.stack::*;
 
 class Item {
     public s32 v;

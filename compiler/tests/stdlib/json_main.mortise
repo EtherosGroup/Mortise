@@ -1,7 +1,7 @@
-/* mortise.lang.json：最小 JSON 读取（两条代码路径） */
+/* mortise.data.json：最小 JSON 读取（两条代码路径） */
 package demo.json;
 
-import mortise.lang.json::*;
+import mortise.data.json::*;
 
 bool eq(char[] a, char[] b) {
     s32 n = 0;

@@ -1,7 +1,7 @@
-/* mortise.lang.random：确定性伪随机 Rng（两条代码路径） */
+/* mortise.util.random：确定性伪随机 Rng（两条代码路径） */
 package demo.random;
 
-import mortise.lang.random::*;
+import mortise.util.random::*;
 
 s32 main() {
     Rng a = new Rng(12345);

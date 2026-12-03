@@ -2,17 +2,17 @@
  * wordcount —— 统计文件的行数 / 单词数 / 字节数（标准库集成示例）
  *
  * 用法：wordcount <文件>
- * 依赖：mortise.lang.fs（读文件）+ mortise.lang.os（argv 辅助）+ mortise.lang.io（输出）
- * 编译：./build/mortisec --elf ../stdlib/mortise/lang/fs.mortise \
- *           ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise \
+ * 依赖：mortise.io.fs（读文件）+ mortise.lang.system（argv 辅助）+ mortise.io.stdio（输出）
+ * 编译：./build/mortisec --elf ../stdlib/mortise/io/fs.mortise \
+ *           ../stdlib/mortise/lang/system.mortise ../stdlib/mortise/io/stdio.mortise \
  *           wordcount.mortise -o wordcount.elf
  */
 package example;
 
-import mortise.lang.fs::*;
-import mortise.lang.os::*;
+import mortise.io.fs::*;
+import mortise.lang.system::*;
 
-import mortise.lang.io::*;
+import mortise.io.stdio::*;
 
 s32 main(char** argv) {
     if (argsCount(argv) < 2) {
@@ -40,11 +40,11 @@ s32 main(char** argv) {
             words = words + 1;
         }
     }
-    printInt(lines);
+    print(lines);
     print(" lines, ");
-    printInt(words);
+    print(words);
     print(" words, ");
-    printInt(bytes);
+    print(bytes);
     print(" bytes\n");
     return 0;
 }

@@ -1,0 +1,5 @@
+../stdlib/mortise/math/statistics.mortise
+../stdlib/mortise/util/sort.mortise
+../stdlib/mortise/lang/arrays.mortise
+../stdlib/mortise/lang/math.mortise
+tests/stdlib/stats_main.mortise

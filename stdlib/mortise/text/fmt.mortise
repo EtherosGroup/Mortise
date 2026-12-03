@@ -1,0 +1,365 @@
+/*
+ * mortise.text.fmt —— 数字/布尔与字符串互转（实现扩展；规范未定义该库）
+ *
+ * 写入函数把结果写进调用方提供的 char[]，返回写入长度；缓冲区不够时返回 -1（不写越界）
+ * 解析函数跳过前导空白，读到非法字符即停止（与 C 的 strtol 习惯一致）
+ */
+
+package mortise.text;
+
+library namespace fmt;
+
+/* 缓冲区容量（数组头长度，仅用于边界判断） */
+private s32 capacity(char[] buf) {
+    s32 n = 0;
+    foreach (char c in buf) { n = n + 1; }
+    return n;
+}
+
+private s32 putReversed(char[] buf, s32 n, char[] tmp, s32 len) {
+    if (len > n) return -1;
+    s32 i = 0;
+    while (i < len) {
+        buf[i] = tmp[len - 1 - i];
+        i = i + 1;
+    }
+    return len;
+}
+
+public s32 formatInt(s32 v, char[] out) {
+    s32 n = capacity(out);
+    char[] tmp = new char[24];
+    bool neg = false;
+    s64 x = v;
+    if (x < 0) { neg = true; x = 0 - x; }
+    s32 len = 0;
+    if (x == 0) { tmp[len] = '0'; len = len + 1; }
+    while (x > 0) {
+        tmp[len] = (char)((s32)(x % 10) + 48);
+        len = len + 1;
+        x = x / 10;
+    }
+    if (neg) { tmp[len] = '-'; len = len + 1; }
+    return putReversed(out, n, tmp, len);
+}
+
+public s32 formatUInt(u64 v, char[] out) {
+    s32 n = capacity(out);
+    char[] tmp = new char[24];
+    s32 len = 0;
+    if (v == 0) { tmp[len] = '0'; len = len + 1; }
+    while (v > 0) {
+        tmp[len] = (char)((s32)(v % 10) + 48);
+        len = len + 1;
+        v = v / 10;
+    }
+    return putReversed(out, n, tmp, len);
+}
+
+public s32 formatHex(u64 v, char[] out) {
+    s32 n = capacity(out);
+    char[] tmp = new char[20];
+    char[] digits = "0123456789abcdef";
+    s32 len = 0;
+    if (v == 0) { tmp[len] = '0'; len = len + 1; }
+    while (v > 0) {
+        tmp[len] = digits[(s32)(v % 16)];
+        len = len + 1;
+        v = v / 16;
+    }
+    return putReversed(out, n, tmp, len);
+}
+
+public s32 formatBool(bool v, char[] out) {
+    s32 n = capacity(out);
+    if (v) {
+        if (n < 4) return -1;
+        out[0] = 't'; out[1] = 'r'; out[2] = 'u'; out[3] = 'e';
+        return 4;
+    }
+    if (n < 5) return -1;
+    out[0] = 'f'; out[1] = 'a'; out[2] = 'l'; out[3] = 's'; out[4] = 'e';
+    return 5;
+}
+
+private bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+private bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+/* 解析十进制整数：跳过前导空白、可选符号；无数字返回 0。溢出按模运算（实现扩展，未定义） */
+public s32 parseInt(char[] s) { return (s32)parseInt64(s); }
+
+public s64 parseInt64(char[] s) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    bool neg = false;
+    if (i < n && (s[i] == '-' || s[i] == '+')) {
+        neg = s[i] == '-';
+        i = i + 1;
+    }
+    s64 v = 0;
+    while (i < n && isDigit(s[i])) {
+        v = v * 10 + (s[i] - '0');
+        i = i + 1;
+    }
+    if (neg) return 0 - v;
+    return v;
+}
+
+/* 解析十进制无符号 64 位：跳过前导空白；**不接受负号**（遇到非数字即停，结果为已读数字）；
+ * 溢出按模运算（未定义，与 parseInt64 同口径） */
+public u64 parseUInt64(char[] s) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    u64 v = 0;
+    while (i < n && isDigit(s[i])) {
+        v = v * 10 + (u64)(s[i] - '0');
+        i = i + 1;
+    }
+    return v;
+}
+
+/* 定点小数格式化：v 四舍五入到 decimals 位（0..9），写入 out，返回长度；不够返回 -1
+ * 仅适用于 |v| < 2^63 / 10^decimals 的有限值；NaN/Inf 不检查（结果未定义） */
+public s32 formatF64(f64 v, s32 decimals, char[] out) {
+    s32 cap = capacity(out);
+    if (decimals < 0) decimals = 0;
+    if (decimals > 9) decimals = 9;
+    bool neg = false;
+    if (v < 0.0) { neg = true; v = 0.0 - v; }
+    s64 scale = 1;
+    s32 d = 0;
+    while (d < decimals) { scale = scale * 10; d = d + 1; }
+    /* 上限检查：避免 (s64) 转换溢出 */
+    if (v >= 9223372036854775807.0 / (f64)scale) return -1;
+    s64 n = (s64)(v * (f64)scale + 0.5);
+    s64 ip = n / scale;
+    s64 fp = n % scale;
+    if (ip > 9223372036854775807) return -1;
+
+    char[] buf = out;
+    s32 w = 0;
+    if (neg && (ip != 0 || fp != 0)) {
+        if (w >= cap) return -1;
+        buf[w] = '-';
+        w = w + 1;
+    }
+    /* 整数部分（逆序写入临时栈数组） */
+    char[] tmp = new char[24];
+    s32 len = 0;
+    if (ip == 0) {
+        if (w >= cap) return -1;
+        buf[w] = '0';
+        w = w + 1;
+    } else {
+        while (ip > 0) {
+            tmp[len] = (char)((s32)(ip % 10) + 48);
+            len = len + 1;
+            ip = ip / 10;
+        }
+        while (len > 0) {
+            if (w >= cap) return -1;
+            buf[w] = tmp[len - 1];
+            w = w + 1;
+            len = len - 1;
+        }
+    }
+    if (decimals > 0) {
+        if (w >= cap) return -1;
+        buf[w] = '.';
+        w = w + 1;
+        /* 小数部分左补零到 decimals 位 */
+        s64 fv = fp;
+        s32 flen = 0;
+        if (fv > 0) {
+            s32 td = 0;
+            while (td < decimals) {
+                tmp[td] = (char)((s32)(fv % 10) + 48);
+                fv = fv / 10;
+                td = td + 1;
+            }
+            flen = decimals;
+            while (flen > 0 && tmp[flen - 1] == '0') flen = flen - 1;
+        }
+        s32 z = decimals - flen;
+        s32 zi = 0;
+        while (zi < z) {
+            if (w >= cap) return -1;
+            buf[w] = '0';
+            w = w + 1;
+            zi = zi + 1;
+        }
+        while (flen > 0) {
+            if (w >= cap) return -1;
+            buf[w] = tmp[flen - 1];
+            w = w + 1;
+            flen = flen - 1;
+        }
+    }
+    return w;
+}
+
+/* 十进制浮点解析：跳过前导空白，可选 +/-，`整数[.小数][e[+/-]指数]`；
+ * 非法/空输入返回 0.0（与 parseInt 的宽松策略一致）。指数范围夹到 ±400 */
+public f64 parseF64(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    s32 i = 0;
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i = i + 1;
+    bool neg = false;
+    if (i < n && (s[i] == '-' || s[i] == '+')) {
+        if (s[i] == '-') neg = true;
+        i = i + 1;
+    }
+    f64 v = 0.0;
+    bool any = false;
+    while (i < n && s[i] >= '0' && s[i] <= '9') {
+        v = v * 10.0 + (f64)(s[i] - '0');
+        i = i + 1;
+        any = true;
+    }
+    if (i < n && s[i] == '.') {
+        i = i + 1;
+        f64 scale = 0.1;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            v = v + (f64)(s[i] - '0') * scale;
+            scale = scale * 0.1;
+            i = i + 1;
+            any = true;
+        }
+    }
+    if (!any) return 0.0;
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        i = i + 1;
+        bool eneg = false;
+        if (i < n && (s[i] == '-' || s[i] == '+')) {
+            if (s[i] == '-') eneg = true;
+            i = i + 1;
+        }
+        s32 ex = 0;
+        bool eany = false;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            ex = ex * 10 + (s[i] - '0');
+            i = i + 1;
+            eany = true;
+        }
+        if (eany) {
+            if (ex > 400) ex = 400;
+            if (eneg) {
+                while (ex > 0) { v = v / 10.0; ex = ex - 1; }
+            } else {
+                while (ex > 0) { v = v * 10.0; ex = ex - 1; }
+            }
+        }
+    }
+    return neg ? 0.0 - v : v;
+}
+
+/* 任意进制格式化（base 2–36，≥11 用 a–z 小写）：返回写入长度；base 越界或缓冲不够返回 -1
+ * 不写结尾 '\0'（与其它 format* 一致） */
+public s32 formatUIntBase(u64 v, s32 base, char[] out) {
+    if (base < 2 || base > 36) return -1;
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    char[] tmp = new char[72];
+    s32 n = 0;
+    if (v == 0) { tmp[n] = '0'; n = n + 1; }
+    while (v > 0) {
+        s32 d = (s32)(v % (u64)base);
+        tmp[n] = (char)(d < 10 ? 48 + d : 97 + (d - 10));
+        n = n + 1;
+        v = v / (u64)base;
+    }
+    if (n > cap) return -1;
+    s32 i = 0;
+    while (i < n) { out[i] = tmp[n - 1 - i]; i = i + 1; }
+    return n;
+}
+
+/* 带符号任意进制：负号 + 无符号幅值（覆盖 INT64_MIN） */
+public s32 formatIntBase(s64 v, s32 base, char[] out) {
+    if (base < 2 || base > 36) return -1;
+    s32 cap = 0;
+    foreach (char c in out) { cap = cap + 1; }
+    if (v < 0) {
+        if (cap < 1) return -1;
+        out[0] = '-';
+        u64 mag = (u64)(0 - (v + 1)) + 1;   /* 避免 -INT64_MIN 溢出 */
+        char[] rest = new char[72];
+        s32 n = formatUIntBase(mag, base, rest);
+        if (n < 0 || n + 1 > cap) return -1;
+        s32 i = 0;
+        while (i < n) { out[1 + i] = rest[i]; i = i + 1; }
+        return n + 1;
+    }
+    return formatUIntBase((u64)v, base, out);
+}
+
+/* ---- 补充：布尔 / 十六进制解析（带成功标志的版本 + 便捷版） ---- */
+
+/* 解析布尔：跳过前导空白；`1/true/yes/on` → true，`0/false/no/off` → false（ASCII 忽略大小写）
+ * 成功写 *out 并返回 1；其它内容返回 0（*out 不变） */
+public s32 tryParseBool(char[] s, bool* out) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    s32 j = n;
+    while (j > i && isSpace(s[j - 1])) j = j - 1;
+    s32 len = j - i;
+    if (len == 1 && s[i] == '1') { *out = true; return 1; }
+    if (len == 1 && s[i] == '0') { *out = false; return 1; }
+    char[] w = new char[len];
+    s32 k = 0;
+    while (k < len) {
+        char c = s[i + k];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        w[k] = c;
+        k = k + 1;
+    }
+    if (len == 4 && w[0] == 't' && w[1] == 'r' && w[2] == 'u' && w[3] == 'e') { *out = true; return 1; }
+    if (len == 3 && w[0] == 'y' && w[1] == 'e' && w[2] == 's') { *out = true; return 1; }
+    if (len == 2 && w[0] == 'o' && w[1] == 'n') { *out = true; return 1; }
+    if (len == 5 && w[0] == 'f' && w[1] == 'a' && w[2] == 'l' && w[3] == 's' && w[4] == 'e') { *out = false; return 1; }
+    if (len == 2 && w[0] == 'n' && w[1] == 'o') { *out = false; return 1; }
+    if (len == 3 && w[0] == 'o' && w[1] == 'f' && w[2] == 'f') { *out = false; return 1; }
+    return 0;
+}
+
+/* 便捷版：解析失败返回 false */
+public bool parseBool(char[] s) {
+    bool v = false;
+    s32 ok = tryParseBool(s, &v);
+    if (ok == 0) return false;
+    return v;
+}
+
+private s32 hexDigitValue(char c) {
+    if (c >= '0' && c <= '9') return (s32)c - 48;
+    if (c >= 'a' && c <= 'f') return (s32)c - 87;
+    if (c >= 'A' && c <= 'F') return (s32)c - 55;
+    return -1;
+}
+
+/* 解析十六进制：跳过前导空白、可选 `0x`/`0X` 前缀；成功写 *out 返回 1
+ * 溢出按 u64 模运算（实现扩展，未定义）；没有数字/非法字符返回 0 */
+public s32 tryParseHex(char[] s, u64* out) {
+    s32 n = capacity(s);
+    s32 i = 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    if (i + 1 < n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) i = i + 2;
+    s32 digits = 0;
+    u64 v = 0;
+    while (i < n) {
+        s32 d = hexDigitValue(s[i]);
+        if (d < 0) break;
+        v = v * 16 + (u64)d;
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if (digits == 0) return 0;
+    while (i < n && isSpace(s[i])) i = i + 1;
+    if (i != n) return 0;
+    *out = v;
+    return 1;
+}

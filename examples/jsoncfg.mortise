@@ -2,15 +2,15 @@
  * jsoncfg —— 读 JSON 配置文件并打印字段（fs + json + io 集成示例）
  *
  * 用法：jsoncfg <配置文件.json>
- * 依赖：mortise.lang.fs（整文件读入）+ mortise.lang.json（按 key 取值）+ mortise.lang.os（argv）+ mortise.lang.io（输出）
- * 编译：./build/mortisec --elf --stdlib ../stdlib/mortise/lang ../examples/jsoncfg.mortise -o jsoncfg.elf
+ * 依赖：mortise.io.fs（整文件读入）+ mortise.data.json（按 key 取值）+ mortise.lang.system（argv）+ mortise.io.stdio（输出）
+ * 编译：./build/mortisec --elf --stdlib ../stdlib/mortise ../examples/jsoncfg.mortise -o jsoncfg.elf
  */
 package example;
 
-import mortise.lang.fs::*;
-import mortise.lang.json::*;
-import mortise.lang.os::*;
-import mortise.lang.io::*;
+import mortise.io.fs::*;
+import mortise.data.json::*;
+import mortise.lang.system::*;
+import mortise.io.stdio::*;
 
 s32 len(char[] a) {
     usize n = 0;
@@ -33,11 +33,11 @@ s32 main(char** argv) {
     char[] name = valueOf(data, "name");
     s32 port = intValue(data, "port", 0);
     bool debug = boolValue(data, "debug", false);
-    printChars(name, len(name));
+    print(name, len(name));
     print(" ");
-    printInt(port);
+    print(port);
     print(" ");
-    printBool(debug);
+    print(debug);
     newline();
     return 0;
 }

@@ -1,7 +1,7 @@
-/* mortise.lang.strings：字符查找与按分隔符切分（两条代码路径） */
+/* mortise.text.strings：字符查找与按分隔符切分（两条代码路径） */
 package demo.strings4;
 
-import mortise.lang.strings::*;
+import mortise.text.strings::*;
 
 s32 main() {
     char[] s = "a,b,c";

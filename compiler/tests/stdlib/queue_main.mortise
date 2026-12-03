@@ -1,7 +1,7 @@
-/* mortise.lang.queue：泛型环形队列 Queue<T>（标量/浮点/拥有类元素，两条代码路径） */
+/* mortise.util.queue：泛型环形队列 Queue<T>（标量/浮点/拥有类元素，两条代码路径） */
 package demo.queue;
 
-import mortise.lang.queue::*;
+import mortise.util.queue::*;
 
 class P {
     public s32 v;

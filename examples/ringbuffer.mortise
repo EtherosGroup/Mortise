@@ -5,7 +5,7 @@
  * `iteration` 返回的是**内部数组的借用视图**（不拷贝），所以遍历范围就是该数组的长度——
  * 本例返回容量为 8 的缓冲区，未写入的槽是 0（真实容器应维护"已用长度"并在迭代时只产出有效元素，
  * 那需要切片或视图对象，本实现暂不提供） */
-import mortise.lang.io::printlnInt;
+import mortise.io.stdio::println;
 
 interface Iterable<T> {
     iteration T;
@@ -37,16 +37,16 @@ s32 total(final Iterable<s32>& it) {
 s32 main() {
     Ring r = new Ring(8);
     r.push(3); r.push(4); r.push(5);
-    printlnInt(r.used);                    // 已写入 3 个
+    println(r.used);                    // 已写入 3 个
 
     /* 直接遍历具体类型：只遍历**已写入**的 3 个元素（数组长度是容量，由第二个
      * 返回值告诉 foreach 有效个数 ——  `return 数组, 有效个数;`） */
     usize n = 0;
     foreach (s32 v in r) { n = n + 1; }
-    printlnInt(n);                          // 3（不是容量 8）
+    println(n);                          // 3（不是容量 8）
 
     /* 经接口遍历（虚分派）：求和只看前 3 个有效元素 */
     Iterable<s32>& it = r;
-    printlnInt(total(it));                 // 3 + 4 + 5 = 12
+    println(total(it));                 // 3 + 4 + 5 = 12
     return 0;
 }

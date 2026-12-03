@@ -1,0 +1,329 @@
+/*
+ * mortise.data.ini —— INI 配置读取（实现扩展；规范未定义该库）
+ *
+ * 只读解析：支持 [section]、key = value、前后空白、空行、';' / '#' 行注释；
+ * 全局键用空 section 访问。section/key 大小写敏感；重复键取第一次；不支持行内注释
+ * 返回值是新分配的 char[]（空值也返回空数组）；查找用 iniHas 区分"不存在"和"空值"
+ */
+
+package mortise.data;
+
+library namespace ini;
+
+private s32 len(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private bool isSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+private s32 trimStart(char[] s, s32 start, s32 end) {
+    while (start < end && isSpace(s[start])) start = start + 1;
+    return start;
+}
+
+private s32 trimEnd(char[] s, s32 start, s32 end) {
+    while (end > start && isSpace(s[end - 1])) end = end - 1;
+    return end;
+}
+
+private bool rangeEq(char[] s, s32 a, s32 b, char[] t) {
+    if (b - a != len(t)) return false;
+    s32 i = 0;
+    while (a + i < b) {
+        if (s[a + i] != t[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+private char[] copyRange(char[] s, s32 start, s32 end) {
+    s32 n = end - start;
+    if (n < 0) n = 0;
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        out[i] = s[start + i];
+        i = i + 1;
+    }
+    return out;
+}
+
+private char[] emptyChars() {
+    s32 z = 0;
+    return new char[z];
+}
+
+/* 查找 (section,key) 的 value 区间；找到返回 true 并写 [vs,ve)
+ * section 长度 0 表示全局键；inSection 表示当前行属于某个 section */
+private bool findValue(char[] data, char[] section, char[] key,
+                       s32* vsOut, s32* veOut) {
+    s32 n = len(data);
+    bool wantGlobal = len(section) == 0;
+    s32 i = 0;
+    s32 lineStart = 0;
+    s32 secStart = 0;
+    s32 secEnd = 0;
+    bool inSection = false;
+
+    while (i <= n) {
+        if (i == n || data[i] == '\n') {
+            s32 a = lineStart;
+            s32 b = i;
+            a = trimStart(data, a, b);
+            b = trimEnd(data, a, b);
+
+            if (a < b && data[a] != ';' && data[a] != '#') {
+                if (data[a] == '[' && data[b - 1] == ']') {
+                    secStart = trimStart(data, a + 1, b - 1);
+                    secEnd = trimEnd(data, secStart, b - 1);
+                    inSection = true;
+                } else {
+                    s32 eq = a;
+                    while (eq < b && data[eq] != '=') eq = eq + 1;
+                    if (eq < b) {
+                        s32 ks = trimStart(data, a, eq);
+                        s32 ke = trimEnd(data, ks, eq);
+                        s32 vs = trimStart(data, eq + 1, b);
+                        s32 ve = trimEnd(data, vs, b);
+                        bool secMatch = false;
+                        if (!inSection) secMatch = wantGlobal;
+                        else secMatch = rangeEq(data, secStart, secEnd, section);
+                        if (secMatch && rangeEq(data, ks, ke, key)) {
+                            *vsOut = vs;
+                            *veOut = ve;
+                            return true;
+                        }
+                    }
+                }
+            }
+            lineStart = i + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/* 读取字符串值；不存在返回空 char[]（用 iniHas 区分空值） */
+public char[] iniGet(char[] data, char[] section, char[] key) {
+    s32 vs = 0;
+    s32 ve = 0;
+    if (!findValue(data, section, key, &vs, &ve)) return emptyChars();
+    return copyRange(data, vs, ve);
+}
+
+public bool iniHas(char[] data, char[] section, char[] key) {
+    s32 vs = 0;
+    s32 ve = 0;
+    return findValue(data, section, key, &vs, &ve);
+}
+
+/* 十进制整数（允许可选 +/-，只允许数字）；不存在/非法返回 fallback */
+public s32 iniGetInt(char[] data, char[] section, char[] key, s32 fallback) {
+    s32 vs = 0;
+    s32 ve = 0;
+    if (!findValue(data, section, key, &vs, &ve)) return fallback;
+    if (vs >= ve) return fallback;
+    bool neg = false;
+    if (data[vs] == '+' || data[vs] == '-') {
+        neg = data[vs] == '-';
+        vs = vs + 1;
+    }
+    if (vs >= ve) return fallback;
+    s64 v = 0;
+    while (vs < ve) {
+        char c = data[vs];
+        if (c < '0' || c > '9') return fallback;
+        v = v * 10 + (s64)(c - '0');
+        if (v > 2147483647) return fallback;
+        vs = vs + 1;
+    }
+    if (neg) v = -v;
+    return (s32)v;
+}
+
+private char lower(char c) {
+    if (c >= 'A' && c <= 'Z') return (char)(c - 'A' + 'a');
+    return c;
+}
+
+private bool rangeEqIgnoreCase(char[] data, s32 a, s32 b, char[] t) {
+    if (b - a != len(t)) return false;
+    s32 i = 0;
+    while (a + i < b) {
+        if (lower(data[a + i]) != lower(t[i])) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* true/false、1/0、yes/no、on/off（忽略大小写）；不存在/非法返回 fallback */
+public bool iniGetBool(char[] data, char[] section, char[] key, bool fallback) {
+    s32 vs = 0;
+    s32 ve = 0;
+    if (!findValue(data, section, key, &vs, &ve)) return fallback;
+    if (rangeEqIgnoreCase(data, vs, ve, "true")) return true;
+    if (rangeEqIgnoreCase(data, vs, ve, "false")) return false;
+    if (rangeEqIgnoreCase(data, vs, ve, "yes")) return true;
+    if (rangeEqIgnoreCase(data, vs, ve, "no")) return false;
+    if (rangeEqIgnoreCase(data, vs, ve, "on")) return true;
+    if (rangeEqIgnoreCase(data, vs, ve, "off")) return false;
+    if (rangeEqIgnoreCase(data, vs, ve, "1")) return true;
+    if (rangeEqIgnoreCase(data, vs, ve, "0")) return false;
+    return fallback;
+}
+
+/* ---------- 写入/替换：iniSetInto（写入调用方缓冲；不足返回 -1） ---------- */
+
+private s32 cap(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private s32 firstSectionStart(char[] data) {
+    s32 n = len(data);
+    s32 i = 0;
+    s32 lineStart = 0;
+    while (i <= n) {
+        if (i == n || data[i] == '\n') {
+            s32 a = trimStart(data, lineStart, i);
+            s32 b = trimEnd(data, a, i);
+            if (a < b && data[a] == '[' && data[b - 1] == ']') return lineStart;
+            lineStart = i + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+/* 目标 section 的插入点（下一个 section 头或文件尾）；exists 表示 section 是否存在 */
+private s32 sectionInsert(char[] data, char[] section, bool* exists) {
+    s32 n = len(data);
+    s32 i = 0;
+    s32 lineStart = 0;
+    s32 insert = -1;
+    bool seen = false;
+    bool inTarget = false;
+    while (i <= n) {
+        if (i == n || data[i] == '\n') {
+            s32 a = trimStart(data, lineStart, i);
+            s32 b = trimEnd(data, a, i);
+            if (a < b && data[a] == '[' && data[b - 1] == ']') {
+                if (inTarget && insert < 0) insert = lineStart;
+                s32 ss = trimStart(data, a + 1, b - 1);
+                s32 se = trimEnd(data, ss, b - 1);
+                if (rangeEq(data, ss, se, section)) {
+                    seen = true;
+                    inTarget = true;
+                } else {
+                    inTarget = false;
+                }
+            }
+            lineStart = i + 1;
+        }
+        i = i + 1;
+    }
+    if (seen && insert < 0) insert = n;
+    if (!seen) insert = n;
+    *exists = seen;
+    return insert;
+}
+
+private s32 copyInto(char[] src, s32 a, s32 b, char[] out, s32 oi) {
+    while (a < b) {
+        out[oi] = src[a];
+        oi = oi + 1;
+        a = a + 1;
+    }
+    return oi;
+}
+
+private s32 putStr(char[] s, char[] out, s32 oi) {
+    s32 n = len(s);
+    s32 i = 0;
+    while (i < n) { out[oi] = s[i]; oi = oi + 1; i = i + 1; }
+    return oi;
+}
+
+/* 设置/替换 (section,key) 的值为 value，保留其余行；返回写入长度或 -1（缓冲不足）
+ * 不存在时：section 存在则插到该 section 末尾（下一个 section 前）；追加 [section]；
+ * 全局键插到第一个 section 之前 */
+public s32 iniSetInto(char[] data, char[] section, char[] key, char[] value, char[] out) {
+    s32 n = len(data);
+    s32 vs = 0;
+    s32 ve = 0;
+    s32 need = 0;
+    s32 oi = 0;
+
+    if (findValue(data, section, key, &vs, &ve)) {
+        need = vs + len(value) + (n - ve);
+        if (cap(out) < need) return -1;
+        oi = copyInto(data, 0, vs, out, 0);
+        oi = putStr(value, out, oi);
+        oi = copyInto(data, ve, n, out, oi);
+        return oi;
+    }
+
+    s32 insert = 0;
+    bool needHeader = false;
+    if (len(section) == 0) {
+        insert = firstSectionStart(data);
+    } else {
+        bool exists = false;
+        insert = sectionInsert(data, section, &exists);
+        needHeader = !exists;
+    }
+    s32 preNl = 0;
+    if (insert > 0 && data[insert - 1] != '\n') preNl = 1;
+    s32 headerLen = 0;
+    if (needHeader) headerLen = len(section) + 3;   /* [ + section + ] + \n */
+    s32 lineLen = len(key) + len(value) + 4;        /* key + " = " + value + \n */
+    need = insert + preNl + headerLen + lineLen + (n - insert);
+    if (cap(out) < need) return -1;
+
+    oi = copyInto(data, 0, insert, out, 0);
+    if (preNl != 0) { out[oi] = '\n'; oi = oi + 1; }
+    if (needHeader) {
+        out[oi] = '['; oi = oi + 1;
+        oi = putStr(section, out, oi);
+        out[oi] = ']'; oi = oi + 1;
+        out[oi] = '\n'; oi = oi + 1;
+    }
+    oi = putStr(key, out, oi);
+    out[oi] = ' '; oi = oi + 1;
+    out[oi] = '='; oi = oi + 1;
+    out[oi] = ' '; oi = oi + 1;
+    oi = putStr(value, out, oi);
+    out[oi] = '\n'; oi = oi + 1;
+    oi = copyInto(data, insert, n, out, oi);
+    return oi;
+}
+
+/* 删除 (section,key) 所在整行（含行尾换行）；键不存在时输出原文副本
+ * 写入调用方缓冲，返回长度或 -1（缓冲不足） */
+public s32 iniRemoveInto(char[] data, char[] section, char[] key, char[] out) {
+    s32 n = len(data);
+    s32 vs = 0;
+    s32 ve = 0;
+    if (!findValue(data, section, key, &vs, &ve)) {
+        if (cap(out) < n) return -1;
+        s32 i = 0;
+        while (i < n) { out[i] = data[i]; i = i + 1; }
+        return n;
+    }
+    s32 ls = vs;
+    while (ls > 0 && data[ls - 1] != '\n') ls = ls - 1;
+    s32 le = ve;
+    while (le < n && data[le] != '\n') le = le + 1;
+    s32 remEnd = le;
+    if (le < n) remEnd = le + 1;   /* 连同换行删除 */
+    s32 need = ls + (n - remEnd);
+    if (cap(out) < need) return -1;
+    s32 oi = copyInto(data, 0, ls, out, 0);
+    oi = copyInto(data, remEnd, n, out, oi);
+    return oi;
+}

@@ -3,9 +3,9 @@
  * 覆盖：接口契约（size/isEmpty/add/contains/indexOf/eraseAt）、
  * 越界与负下标、以及容器的 `removeAt`（删除并返回元素）与接口的 `eraseAt`（删除并丢弃）并存
  */
-import mortise.lang.util.list::*;
-import mortise.lang.util.collection::*;
-import mortise.lang.io::printlnInt;
+import mortise.util.list::*;
+import mortise.util.collection::*;
+import mortise.io.stdio::println;
 
 class Item {
     self s32 v;
@@ -63,6 +63,6 @@ s32 main() {
     if (!items.eraseAt(0)) return 26;
     if (items.size() != 1) return 27;
 
-    printlnInt((s64)c.size());
+    println((s64)c.size());
     return 0;
 }

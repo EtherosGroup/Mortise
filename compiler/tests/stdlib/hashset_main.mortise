@@ -1,7 +1,7 @@
-/* mortise.lang.hashset：IntHashSet 开放寻址（两条代码路径） */
+/* mortise.util.hashset：IntHashSet 开放寻址（两条代码路径） */
 package demo.hashset;
 
-import mortise.lang.hashset::*;
+import mortise.util.hashset::*;
 
 s32 main() {
     IntHashSet s = new IntHashSet(4);

@@ -2,7 +2,7 @@
  *
  * 语义等价于 `f(xs[0], xs[1], …)` —— codegen 不二次打包，直接把该数组当作已打包结果，
  * 且不释放（所有权在调用方，是借用视图） */
-import mortise.lang.io::printlnInt;
+import mortise.io.stdio::println;
 
 s32 sum(s32... xs) {
     s32 t = 0;
@@ -78,6 +78,6 @@ s32 main() {
     /* 固定参数 + 变参，由另一层转发 */
     if (mid(5, 6) != 14) return 10;
 
-    printlnInt(15);
+    println(15);
     return 0;
 }

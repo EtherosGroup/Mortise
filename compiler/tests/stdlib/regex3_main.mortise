@@ -1,0 +1,30 @@
+/* mortise.text.regex：顶层 | 选择（锚点/转义/字符类/空备选） */
+import mortise.text.regex::*;
+
+s32 main() {
+    if (regexFind("cat|dog", "xxdog") != 2) return 1;
+    if (regexFind("cat|dog", "xxcow") != -1) return 2;
+    if (!regexContains("x|y", "aax")) return 3;
+    if (regexFind("dog|cat", "cat dog") != 0) return 4;
+
+    if (!regexFullMatch("cat|dog", "cat")) return 5;
+    if (!regexFullMatch("cat|dog", "dog")) return 6;
+    if (regexFullMatch("cat|dog", "cow")) return 7;
+    if (regexFullMatch("cat|dog", "catdog")) return 8;
+
+    if (!regexContains("^cat|^dog", "dogfood")) return 9;
+    if (regexContains("^cat|^dog", "xdog")) return 10;
+    if (!regexContains("cat$|dog$", "hotdog")) return 11;
+    if (regexContains("cat$|dog$", "dogx")) return 12;
+
+    if (!regexFullMatch("a\\|b", "a|b")) return 13;
+    if (!regexFullMatch("[|]", "|")) return 14;
+    if (!regexFullMatch("ab|cd", "ab")) return 15;
+    if (!regexFullMatch("ab|cd", "cd")) return 16;
+    if (regexFullMatch("ab|cd", "abcd")) return 17;
+
+    if (!regexFullMatch("a|", "")) return 18;
+    if (!regexFullMatch("a|", "a")) return 19;
+    if (!regexContains("x|y", "y")) return 20;
+    return 0;
+}

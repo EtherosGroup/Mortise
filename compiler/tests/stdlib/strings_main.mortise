@@ -1,7 +1,7 @@
-/* mortise.lang.strings char[] 工具函数（两条代码路径） */
+/* mortise.text.strings char[] 工具函数（两条代码路径） */
 package demo.strings;
 
-import mortise.lang.strings::*;
+import mortise.text.strings::*;
 
 s32 main() {
     char[] a = "hello";

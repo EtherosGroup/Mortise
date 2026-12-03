@@ -1,7 +1,7 @@
-/* mortise.lang.sort 补充：降序排序/降序判定（s64 / char / f32 与 s32 对称） */
+/* mortise.util.sort 补充：降序排序/降序判定（s64 / char / f32 与 s32 对称） */
 package demo.sort4;
 
-import mortise.lang.sort::*;
+import mortise.util.sort::*;
 
 s32 main() {
     /* s64 降序 */

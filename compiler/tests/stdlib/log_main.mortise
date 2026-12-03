@@ -1,7 +1,7 @@
-/* mortise.lang.log：分级过滤 + 级别名/数值 */
+/* mortise.util.logging：分级过滤 + 级别名/数值 */
 package demo.log;
 
-import mortise.lang.log::*;
+import mortise.util.logging::*;
 
 s32 main() {
     /* 级别数值与名称 */

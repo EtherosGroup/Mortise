@@ -1,7 +1,7 @@
-/* mortise.lang.csv：简单 CSV 读取（两条代码路径） */
+/* mortise.data.csv：简单 CSV 读取（两条代码路径） */
 package demo.csv;
 
-import mortise.lang.csv::*;
+import mortise.data.csv::*;
 
 bool eq(char[] a, char[] b) {
     s32 n = 0;

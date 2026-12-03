@@ -1,7 +1,7 @@
-/* mortise.lang.strings：trim/substring/repeat/toUpperAll/toLowerAll/replaceChar（返回新数组，两条路径） */
+/* mortise.text.strings：trim/substring/repeat/toUpperAll/toLowerAll/replaceChar（返回新数组，两条路径） */
 package demo.strings2;
 
-import mortise.lang.strings::*;
+import mortise.text.strings::*;
 
 s32 main() {
     char[] a = trim("  hello \t\n");

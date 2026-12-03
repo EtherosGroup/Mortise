@@ -1,0 +1,25 @@
+/* mortise.data.ini：全局/分节、空白、注释、空值、重复键、整数/布尔 */
+import mortise.data.ini::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] data = "; comment\nname = Alice\n\n[server]\nhost=127.0.0.1\nport = 8080\nport = 8081\nenabled=ON\nempty=\nnum=12x\n[other]\nname=Bob\nport=99\n";
+    if (!iniHas(data, "", "name")) return 1;
+    if (!equalsChars(iniGet(data, "", "name"), "Alice")) return 2;
+    if (!equalsChars(iniGet(data, "server", "host"), "127.0.0.1")) return 3;
+    if (iniGetInt(data, "server", "port", -1) != 8080) return 4;   /* 重复键取第一次 */
+    if (iniGetInt(data, "other", "port", -1) != 99) return 5;
+    if (iniGetInt(data, "server", "missing", -7) != -7) return 6;
+    if (iniGetInt(data, "server", "num", -9) != -9) return 7;       /* 非法整数 */
+    if (!iniGetBool(data, "server", "enabled", false)) return 8;
+    if (!iniHas(data, "server", "empty")) return 9;
+    if (sizeChars(iniGet(data, "server", "empty")) != 0) return 10;
+    if (!equalsChars(iniGet(data, "other", "name"), "Bob")) return 11;
+    if (iniHas(data, "Server", "host")) return 12;                  /* section 大小写敏感 */
+    if (!iniGetBool(data, "server", "missing", true)) return 13;
+
+    char[] crlf = "a=1\r\n[s]\r\nb=true\r\n";
+    if (iniGetInt(crlf, "", "a", 0) != 1) return 14;
+    if (!iniGetBool(crlf, "s", "b", false)) return 15;
+    return 0;
+}

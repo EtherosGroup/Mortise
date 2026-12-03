@@ -20,13 +20,13 @@
 
 ```bash
 # 推荐：--stdlib 把整个标准库目录一起编入，不必逐个列举文件（可执行单元默认开启死代码消除，产物不膨胀）
-./build/mortisec --elf --stdlib ../stdlib/mortise/lang \
+./build/mortisec --elf --stdlib ../stdlib/mortise \
     ../examples/wordcount.mortise -o wordcount.elf
 ./wordcount.elf ../examples/README.md
 
 # 或者只提供真正用到的库源码
-./build/mortisec --elf ../stdlib/mortise/lang/fs.mortise \
-    ../stdlib/mortise/lang/os.mortise ../stdlib/mortise/lang/io.mortise \
+./build/mortisec --elf ../stdlib/mortise/io/fs.mortise \
+    ../stdlib/mortise/lang/system.mortise ../stdlib/mortise/io/stdio.mortise \
     ../examples/wordcount.mortise -o wordcount.elf
 ```
 

@@ -9,11 +9,11 @@
 package app.du;
 
 import mortise.lang.buffer::*;
-import mortise.lang.fs::*;
-import mortise.lang.io::*;
-import mortise.lang.os::*;
-import mortise.lang.path::*;
-import mortise.lang.strings::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+import mortise.io.path::*;
+import mortise.text.strings::*;
 
 /* 递归累计：total = 总字节数，files = 普通文件个数；超过 32 层或目录打不开返回 false */
 bool walk(char[] dir, s32 depth, s64* total, s32* files) {

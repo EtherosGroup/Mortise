@@ -1,7 +1,7 @@
-/* mortise.lang.path：join / dirname / basename / extension / stem / normalize */
+/* mortise.io.path：join / dirname / basename / extension / stem / normalize */
 package demo.path;
 
-import mortise.lang.path::*;
+import mortise.io.path::*;
 
 bool prefixEq(char[] got, s32 gn, char[] want) {
     s32 wn = 0;

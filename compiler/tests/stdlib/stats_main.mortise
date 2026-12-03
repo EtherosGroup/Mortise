@@ -1,0 +1,37 @@
+/* mortise.math.stats：mean/variance/stddev/median/percentile */
+import mortise.math.statistics::*;
+
+s32 main() {
+    s32 zero = 0;
+    f64[] e = new f64[zero];
+    if (mean(e) != 0.0) return 1;
+    if (variance(e, false) != 0.0) return 2;
+    if (median(e) != 0.0) return 3;
+    if (percentile(e, 0.5) != 0.0) return 4;
+
+    f64[] a = new f64[4];
+    a[0] = 1.0; a[1] = 2.0; a[2] = 3.0; a[3] = 4.0;
+    if (mean(a) != 2.5) return 5;
+    if (variance(a, false) != 1.25) return 6;
+    f64 sv = variance(a, true);
+    if (sv < 1.666 || sv > 1.667) return 7;
+    f64 sd = stddev(a, false);
+    if (sd < 1.118 || sd > 1.119) return 8;
+    if (median(a) != 2.5) return 9;
+
+    f64[] b = new f64[5];
+    b[0] = 5.0; b[1] = 1.0; b[2] = 3.0; b[3] = 2.0; b[4] = 4.0;
+    if (median(b) != 3.0) return 10;
+    if (percentile(b, 0.0) != 1.0) return 11;
+    if (percentile(b, 0.25) != 2.0) return 12;
+    if (percentile(b, 0.5) != 3.0) return 13;
+    if (percentile(b, 1.0) != 5.0) return 14;
+    if (percentile(b, -1.0) != 1.0) return 15;
+    if (percentile(b, 2.0) != 5.0) return 16;
+
+    f64[] one = new f64[1];
+    one[0] = 7.0;
+    if (mean(one) != 7.0 || median(one) != 7.0) return 17;
+    if (variance(one, true) != 0.0) return 18;
+    return 0;
+}

@@ -1,7 +1,7 @@
-/* mortise.lang.sort：f64 / f32 排序与查找（两条代码路径） */
+/* mortise.util.sort：f64 / f32 排序与查找（两条代码路径） */
 package demo.sort2;
 
-import mortise.lang.sort::*;
+import mortise.util.sort::*;
 
 s32 main() {
     f64[] a = new f64[5];

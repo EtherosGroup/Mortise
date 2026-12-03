@@ -8,11 +8,11 @@
 package app.dirstat;
 
 import mortise.lang.buffer::*;
-import mortise.lang.fs::*;
-import mortise.lang.io::*;
-import mortise.lang.os::*;
-import mortise.lang.path::*;
-import mortise.lang.strings::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+import mortise.io.path::*;
+import mortise.text.strings::*;
 
 s32 main(char** args) {
     if (args == null) return 2;

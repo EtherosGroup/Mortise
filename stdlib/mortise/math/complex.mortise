@@ -1,0 +1,67 @@
+/*
+ * mortise.math.complex —— 复数（实现扩展；规范未定义该库）
+ *
+ * Complex：f64 实部/虚部；加减乘除、共轭、模/模平方、取负、相等
+ * 除法按 (c+di)/(a+bi) = ((c+di)(a-bi))/(a^2+b^2)；分母为 0 时返回 0+0i（不抛异常）
+ */
+
+package mortise.math;
+
+library namespace complex;
+
+import mortise.lang.math::sqrtF64;
+
+public class Complex {
+    public f64 re;
+    public f64 im;
+
+    public Complex(f64 re, f64 im) {
+        this.re = re;
+        this.im = im;
+    }
+
+    public Complex(f64 re) {
+        this.re = re;
+        this.im = 0.0;
+    }
+
+    public Complex add(Complex& other) {
+        return new Complex(this.re + other.re, this.im + other.im);
+    }
+
+    public Complex sub(Complex& other) {
+        return new Complex(this.re - other.re, this.im - other.im);
+    }
+
+    public Complex mul(Complex& other) {
+        return new Complex(this.re * other.re - this.im * other.im,
+                           this.re * other.im + this.im * other.re);
+    }
+
+    public Complex div(Complex& other) {
+        f64 den = other.re * other.re + other.im * other.im;
+        if (den == 0.0) return new Complex(0.0, 0.0);
+        return new Complex((this.re * other.re + this.im * other.im) / den,
+                           (this.im * other.re - this.re * other.im) / den);
+    }
+
+    public Complex neg() {
+        return new Complex(-this.re, -this.im);
+    }
+
+    public Complex conjugate() {
+        return new Complex(this.re, -this.im);
+    }
+
+    public f64 absSq() {
+        return this.re * this.re + this.im * this.im;
+    }
+
+    public f64 abs() {
+        return sqrtF64(this.absSq());
+    }
+
+    public bool equals(Complex& other) {
+        return this.re == other.re && this.im == other.im;
+    }
+}

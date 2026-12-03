@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/net.mortise
+../stdlib/mortise/net/socket.mortise
 tests/stdlib/net_main.mortise

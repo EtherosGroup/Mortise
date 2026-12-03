@@ -1,7 +1,7 @@
-/* mortise.lang.os：argv 辅助（两条代码路径） */
+/* mortise.lang.system：argv 辅助（两条代码路径） */
 package demo.os2;
 
-import mortise.lang.os::*;
+import mortise.lang.system::*;
 
 /* 数组长度（按数组头；argv 是裸 char*，必须经 argAt 复制后才有长度头） */
 private s32 lenOf(char[] s) {

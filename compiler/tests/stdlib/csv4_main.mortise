@@ -1,7 +1,7 @@
-/* mortise.lang.csv 补充：UTF-8 BOM 跳过（其余行为不变） */
+/* mortise.data.csv 补充：UTF-8 BOM 跳过（其余行为不变） */
 package demo.csv4;
 
-import mortise.lang.csv::*;
+import mortise.data.csv::*;
 
 s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

@@ -1,7 +1,7 @@
-/* mortise.lang.csv 补充：csvEncodeField（写 CSV） */
+/* mortise.data.csv 补充：csvEncodeField（写 CSV） */
 package demo.csv2;
 
-import mortise.lang.csv::*;
+import mortise.data.csv::*;
 
 s32 lengthOf(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

@@ -1,7 +1,7 @@
-/* mortise.lang.json 补充：\uXXXX 解码（BMP / 代理对 / 孤立代理与非法十六进制原样保留） */
+/* mortise.data.json 补充：\uXXXX 解码（BMP / 代理对 / 孤立代理与非法十六进制原样保留） */
 package demo.json5;
 
-import mortise.lang.json::*;
+import mortise.data.json::*;
 
 s32 lengthOf(char[] s) {
     s32 n = 0;

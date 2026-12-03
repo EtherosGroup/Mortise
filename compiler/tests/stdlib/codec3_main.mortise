@@ -1,7 +1,7 @@
-/* mortise.lang.codec 补充：hexEncodeUpper（原 hexEncode 仍输出小写） */
+/* mortise.text.codec 补充：hexEncodeUpper（原 hexEncode 仍输出小写） */
 package demo.codec3;
 
-import mortise.lang.codec::*;
+import mortise.text.codec::*;
 
 s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

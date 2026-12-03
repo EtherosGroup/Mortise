@@ -1,7 +1,7 @@
-/* mortise.lang.deque：泛型双端队列 Deque<T>（标量/浮点/拥有类元素，两条代码路径） */
+/* mortise.util.deque：泛型双端队列 Deque<T>（标量/浮点/拥有类元素，两条代码路径） */
 package demo.deque;
 
-import mortise.lang.deque::*;
+import mortise.util.deque::*;
 
 class P {
     public s32 v;

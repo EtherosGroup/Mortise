@@ -1,7 +1,7 @@
-/* mortise.lang.fmt：任意进制格式化（formatUIntBase / formatIntBase，base 2–36） */
+/* mortise.text.fmt：任意进制格式化（formatUIntBase / formatIntBase，base 2–36） */
 package demo.fmt4;
 
-import mortise.lang.fmt::*;
+import mortise.text.fmt::*;
 
 bool eq(char[] a, char[] b) {
     s32 n = 0;

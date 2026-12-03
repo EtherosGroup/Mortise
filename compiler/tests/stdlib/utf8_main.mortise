@@ -1,7 +1,7 @@
-/* mortise.lang.utf8：UTF-8 解码/编码校验（两条代码路径） */
+/* mortise.text.utf8：UTF-8 解码/编码校验（两条代码路径） */
 package demo.utf8;
 
-import mortise.lang.utf8::*;
+import mortise.text.utf8::*;
 
 s32 main() {
     char[] ascii = "abc";

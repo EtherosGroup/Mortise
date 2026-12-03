@@ -2,12 +2,12 @@
  * 标准库各容器因此提供 at/valueRef/top/front —— 读与**就地写**都不会移出元素 */
 package demo.refat;
 
-import mortise.lang.deque::*;
-import mortise.lang.util.list::*;
-import mortise.lang.map::*;
-import mortise.lang.queue::*;
-import mortise.lang.set::*;
-import mortise.lang.stack::*;
+import mortise.util.deque::*;
+import mortise.util.list::*;
+import mortise.util.map::*;
+import mortise.util.queue::*;
+import mortise.util.set::*;
+import mortise.util.stack::*;
 
 class Item {
     public s32 v;

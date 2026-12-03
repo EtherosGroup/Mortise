@@ -1,7 +1,7 @@
-/* mortise.lang.fs 补充：copyFile / mkdirAll */
+/* mortise.io.fs 补充：copyFile / mkdirAll */
 package demo.fs5;
 
-import mortise.lang.fs::*;
+import mortise.io.fs::*;
 
 s32 lengthOf(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

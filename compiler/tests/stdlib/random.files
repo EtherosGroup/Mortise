@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/random.mortise
+../stdlib/mortise/util/random.mortise
 tests/stdlib/random_main.mortise

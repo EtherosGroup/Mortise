@@ -1,7 +1,7 @@
-/* mortise.lang.utf8 补充：sliceCodepoints 按码点切片 */
+/* mortise.text.utf8 补充：sliceCodepoints 按码点切片 */
 package demo.utf8c;
 
-import mortise.lang.utf8::*;
+import mortise.text.utf8::*;
 
 s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

@@ -1,7 +1,7 @@
-/* mortise.lang.time 补充：formatIsoZ（带 'Z' 后缀的 20 字符 ISO） */
+/* mortise.time.calendar 补充：formatIsoZ（带 'Z' 后缀的 20 字符 ISO） */
 package demo.time3;
 
-import mortise.lang.time::*;
+import mortise.time.calendar::*;
 
 s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

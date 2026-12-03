@@ -1,0 +1,3 @@
+../stdlib/mortise/math/vector.mortise
+../stdlib/mortise/lang/math.mortise
+tests/stdlib/vector_main.mortise

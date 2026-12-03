@@ -1,7 +1,7 @@
-/* mortise.lang.strings 补充：padCenter / countSubstring */
+/* mortise.text.strings 补充：padCenter / countSubstring */
 package demo.strings7;
 
-import mortise.lang.strings::*;
+import mortise.text.strings::*;
 
 s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

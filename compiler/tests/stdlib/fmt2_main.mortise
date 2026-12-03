@@ -1,7 +1,7 @@
-/* mortise.lang.fmt：formatF64 定点小数格式化（两条代码路径） */
+/* mortise.text.fmt：formatF64 定点小数格式化（两条代码路径） */
 package demo.fmt2;
 
-import mortise.lang.fmt::*;
+import mortise.text.fmt::*;
 
 bool eqPrefix(char[] a, s32 n, char[] b) {
     s32 m = 0;

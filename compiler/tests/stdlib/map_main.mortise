@@ -1,7 +1,7 @@
-/* mortise.lang.map：泛型映射 Map<K,V>（标量键/值；两条代码路径） */
+/* mortise.util.map：泛型映射 Map<K,V>（标量键/值；两条代码路径） */
 package demo.map;
 
-import mortise.lang.map::*;
+import mortise.util.map::*;
 
 s32 main() {
     Map<s32, s32> m = new Map<s32, s32>(3);

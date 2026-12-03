@@ -1,8 +1,8 @@
-/* mortise.lang.util.list：泛型 List<T> 的 insertAt / removeAt / reverse / lastIndexOf
+/* mortise.util.list：泛型 List<T> 的 insertAt / removeAt / reverse / lastIndexOf
  * （原为三种标量 List 的同名方法；删掉标量容器后改由 List<T> 承接同样的覆盖） */
 package demo.list5;
 
-import mortise.lang.util.list::*;
+import mortise.util.list::*;
 
 s32 main() {
     List<s32> a = new ArrayList<s32>(8);

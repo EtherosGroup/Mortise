@@ -1,5 +1,5 @@
 /*
- * `mortise.lang.String`（stdlib/mortise/lang/String.mortise）的行为回归
+ * `mortise.lang.String`（stdlib/mortise/lang/std.mortise）的行为回归
  *
  * 与库文件一起联编：见同目录 string_stdlib.files
  */

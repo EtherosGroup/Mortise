@@ -1,7 +1,7 @@
-/* mortise.lang.hashmap：IntHashMap 开放寻址映射（两条代码路径） */
+/* mortise.util.hashmap：IntHashMap 开放寻址映射（两条代码路径） */
 package demo.hashmap;
 
-import mortise.lang.hashmap::*;
+import mortise.util.hashmap::*;
 
 s32 main() {
     IntHashMap m = new IntHashMap(4);

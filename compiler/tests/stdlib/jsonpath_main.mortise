@@ -1,0 +1,29 @@
+/* mortise.data.jsonpath：嵌套对象/数组路径、整数/布尔、缺失/缓冲 */
+import mortise.data.jsonpath::*;
+
+s32 main() {
+    char[] d = "{\"name\":\"AB\",\"n\":42,\"ok\":true,\"arr\":[{\"x\":1},{\"x\":2}],\"nested\":{\"a\":{\"b\":\"deep\"}},\"nil\":null,\"u\":\"\\u0041\"}";
+
+    char[] out = new char[16];
+    s32 n = jsonPath(d, "name", out);
+    if (n != 2 || out[0] != 'A' || out[1] != 'B') return 1;
+    n = jsonPath(d, "nested.a.b", out);
+    if (n != 4 || out[0] != 'd') return 2;
+    n = jsonPath(d, "u", out);
+    if (n != 1 || out[0] != 'A') return 3;
+    n = jsonPath(d, "n", out);
+    if (n != 2 || out[0] != '4' || out[1] != '2') return 4;
+
+    if (jsonPathInt(d, "n", -1) != 42) return 5;
+    if (jsonPathInt(d, "arr[1].x", -1) != 2) return 6;
+    if (jsonPathInt(d, "missing", -7) != -7) return 7;
+    if (jsonPathInt(d, "arr[9].x", -8) != -8) return 8;
+    if (!jsonPathBool(d, "ok", false)) return 9;
+    if (jsonPathBool(d, "nil", true) != true) return 10;
+    if (jsonPathBool(d, "missing", false) != false) return 11;
+
+    if (jsonPath(d, "missing", out) != -1) return 12;
+    char[] small = new char[1];
+    if (jsonPath(d, "name", small) != -1) return 13;
+    return 0;
+}

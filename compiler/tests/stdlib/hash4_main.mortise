@@ -1,8 +1,8 @@
-/* mortise.lang.hash 补充：SHA-256（FIPS 180-4，64 个小写十六进制字符）
+/* mortise.security.hash 补充：SHA-256（FIPS 180-4，64 个小写十六进制字符）
  * 用标准测试向量 + padding 边界长度（55/56/64/65/119/120）+ 二进制字节 + UTF-8 + 长消息 */
 package demo.hash4;
 
-import mortise.lang.hash::*;
+import mortise.security.hash::*;
 
 s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

@@ -1,0 +1,25 @@
+/* mortise.security.hash：sha256Raw 原始 32 字节摘要（abc 向量） */
+import mortise.security.hash::*;
+
+s32 main() {
+    char[] out = new char[32];
+    if (sha256Raw("abc", out) != 32) return 1;
+    /* SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad */
+    s32[] want = new s32[32];
+    want[0] = 0xba; want[1] = 0x78; want[2] = 0x16; want[3] = 0xbf;
+    want[4] = 0x8f; want[5] = 0x01; want[6] = 0xcf; want[7] = 0xea;
+    want[8] = 0x41; want[9] = 0x41; want[10] = 0x40; want[11] = 0xde;
+    want[12] = 0x5d; want[13] = 0xae; want[14] = 0x22; want[15] = 0x23;
+    want[16] = 0xb0; want[17] = 0x03; want[18] = 0x61; want[19] = 0xa3;
+    want[20] = 0x96; want[21] = 0x17; want[22] = 0x7a; want[23] = 0x9c;
+    want[24] = 0xb4; want[25] = 0x10; want[26] = 0xff; want[27] = 0x61;
+    want[28] = 0xf2; want[29] = 0x00; want[30] = 0x15; want[31] = 0xad;
+    s32 i = 0;
+    while (i < 32) {
+        if (((s32)out[i] & 255) != want[i]) return 2;
+        i = i + 1;
+    }
+    char[] small = new char[31];
+    if (sha256Raw("abc", small) != -1) return 3;
+    return 0;
+}

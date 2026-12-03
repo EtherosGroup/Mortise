@@ -1,0 +1,38 @@
+/* mortise.math.vector：Vec2/Vec3 加减数乘点积叉积长度归一化 */
+import mortise.math.vector::*;
+
+s32 main() {
+    Vec2 a = new Vec2(3.0, 4.0);
+    Vec2 b = new Vec2(1.0, 2.0);
+    Vec2 sum = new Vec2(4.0, 6.0);
+    Vec2 diff = new Vec2(2.0, 2.0);
+    Vec2 scaled = new Vec2(6.0, 8.0);
+    if (!a.add(b).equals(sum)) return 1;
+    if (!a.sub(b).equals(diff)) return 2;
+    if (!a.scale(2.0).equals(scaled)) return 3;
+    if (a.dot(b) != 11.0) return 4;
+    if (a.lengthSq() != 25.0 || a.length() != 5.0) return 5;
+    Vec2 n = a.normalize();
+    if (n.x < 0.5999 || n.x > 0.6001 || n.y < 0.7999 || n.y > 0.8001) return 6;
+    Vec2 z = new Vec2(0.0, 0.0);
+    if (!z.normalize().equals(z)) return 7;
+
+    Vec3 p = new Vec3(1.0, 0.0, 0.0);
+    Vec3 q = new Vec3(0.0, 1.0, 0.0);
+    Vec3 cross = new Vec3(0.0, 0.0, 1.0);
+    if (!p.cross(q).equals(cross)) return 8;
+    if (p.dot(q) != 0.0) return 9;
+    Vec3 d = new Vec3(2.0, 3.0, 6.0);
+    if (d.length() != 7.0) return 10;
+    Vec3 n3 = d.normalize();
+    if (n3.x < 0.2857 || n3.x > 0.2858 || n3.z < 0.8571 || n3.z > 0.8572) return 11;
+    Vec3 zero3 = new Vec3(0.0, 0.0, 0.0);
+    if (!zero3.normalize().equals(zero3)) return 12;
+    Vec3 pq = new Vec3(1.0, 1.0, 0.0);
+    if (!p.add(q).equals(pq)) return 13;
+    Vec3 dq = new Vec3(2.0, 2.0, 6.0);
+    if (!d.sub(q).equals(dq)) return 14;
+    Vec3 p3 = new Vec3(3.0, 0.0, 0.0);
+    if (!p.scale(3.0).equals(p3)) return 15;
+    return 0;
+}

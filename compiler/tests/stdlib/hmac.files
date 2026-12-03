@@ -1,0 +1,4 @@
+../stdlib/mortise/security/hmac.mortise
+../stdlib/mortise/security/hash.mortise
+../stdlib/mortise/lang/arrays.mortise
+tests/stdlib/hmac_main.mortise

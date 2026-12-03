@@ -1,0 +1,67 @@
+/*
+ * mortise.security.hmac —— HMAC-SHA256（实现扩展；规范未定义该库）
+ *
+ * 输出 64 个小写十六进制字符（与 hash.sha256 的文本格式一致）
+ * 内部使用 hash.sha256Raw 做密钥/内层摘要，避免 hex 往返；密钥 >64 字节先哈希
+ */
+
+package mortise.security;
+
+library namespace hmac;
+
+import mortise.security.hash::sha256;
+import mortise.security.hash::sha256Raw;
+
+private s32 len(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private s32 cap(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private char[] concat(char[] a, char[] b) {
+    s32 an = len(a);
+    s32 bn = len(b);
+    char[] out = new char[an + bn];
+    s32 i = 0;
+    while (i < an) { out[i] = a[i]; i = i + 1; }
+    s32 j = 0;
+    while (j < bn) { out[an + j] = b[j]; j = j + 1; }
+    return out;
+}
+
+/* key/message 按字节串处理（char 取低 8 位）；out 至少 64 字符。返回 64 或 -1 */
+public s32 hmacSha256(char[] key, char[] message, char[] out) {
+    if (cap(out) < 64) return -1;
+    char[] k = new char[64];
+    s32 i = 0;
+    while (i < 64) { k[i] = (char)0; i = i + 1; }
+    s32 kn = len(key);
+    if (kn > 64) {
+        if (sha256Raw(key, k) != 32) return -1;
+    } else {
+        i = 0;
+        while (i < kn) { k[i] = key[i]; i = i + 1; }
+    }
+
+    char[] ipad = new char[64];
+    char[] opad = new char[64];
+    i = 0;
+    while (i < 64) {
+        ipad[i] = (char)((s32)k[i] & 255) ^ (char)0x36;
+        opad[i] = (char)((s32)k[i] & 255) ^ (char)0x5c;
+        i = i + 1;
+    }
+
+    char[] innerData = concat(ipad, message);
+    char[] innerRaw = new char[32];
+    if (sha256Raw(innerData, innerRaw) != 32) return -1;
+
+    char[] outerData = concat(opad, innerRaw);
+    return sha256(outerData, out);
+}

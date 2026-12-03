@@ -1,7 +1,7 @@
-/* mortise.lang.fmt：数字/布尔 → char[]，以及 parseInt/parseInt64（两条代码路径） */
+/* mortise.text.fmt：数字/布尔 → char[]，以及 parseInt/parseInt64（两条代码路径） */
 package demo.fmt;
 
-import mortise.lang.fmt::*;
+import mortise.text.fmt::*;
 
 bool eqPrefix(char[] a, s32 n, char[] b) {
     s32 m = 0;

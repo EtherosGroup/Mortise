@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/hash.mortise
+../stdlib/mortise/security/hash.mortise
 tests/stdlib/hash3_main.mortise

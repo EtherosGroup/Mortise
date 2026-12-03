@@ -1,1 +1,1 @@
-../stdlib/mortise/lang/io.mortise tests/stdlib/generic_varargs_main.mortise
+../stdlib/mortise/io/stdio.mortise tests/stdlib/generic_varargs_main.mortise

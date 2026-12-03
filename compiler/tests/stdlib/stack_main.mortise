@@ -1,7 +1,7 @@
-/* mortise.lang.stack：泛型 Stack<T>（标量/浮点/拥有类元素与析构计数；两条代码路径） */
+/* mortise.util.stack：泛型 Stack<T>（标量/浮点/拥有类元素与析构计数；两条代码路径） */
 package demo.stack;
 
-import mortise.lang.stack::*;
+import mortise.util.stack::*;
 
 class P {
     public s32 v;

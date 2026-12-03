@@ -1,8 +1,8 @@
-/* mortise.lang.hashset / hashmap：迭代（nextFilled + keyAt/valueAt） */
+/* mortise.util.hashset / hashmap：迭代（nextFilled + keyAt/valueAt） */
 package demo.hashiter;
 
-import mortise.lang.hashset::*;
-import mortise.lang.hashmap::*;
+import mortise.util.hashset::*;
+import mortise.util.hashmap::*;
 
 s32 main() {
     IntHashSet s = new IntHashSet(8);

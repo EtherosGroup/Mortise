@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/json.mortise
+../stdlib/mortise/data/json.mortise
 tests/stdlib/json_main.mortise

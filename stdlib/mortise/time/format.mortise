@@ -1,0 +1,95 @@
+/*
+ * mortise.time.format —— 日期时间模式格式化（实现扩展；规范未定义该库）
+ *
+ * 支持 token：YYYY(4 位年) MM(月) DD(日) hh(时) mm(分) ss(秒)；
+ * 其它字符原样输出；反斜杠转义下一个字符。输出到调用方缓冲区，返回长度，不足 -1
+ * 只做 UTC（与 calendar 一致），不做解析/本地时区
+ */
+
+package mortise.time;
+
+library namespace format;
+
+import mortise.time.calendar::*;
+
+private s32 len(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private s32 cap(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private s32 tokenLen(char[] p, s32 i, s32 n) {
+    if (i + 3 < n && p[i] == 'Y' && p[i+1] == 'Y' && p[i+2] == 'Y' && p[i+3] == 'Y') return 4;
+    if (i + 1 < n) {
+        char a = p[i];
+        char b = p[i+1];
+        if ((a == 'M' && b == 'M') || (a == 'D' && b == 'D') ||
+            (a == 'h' && b == 'h') || (a == 'm' && b == 'm') ||
+            (a == 's' && b == 's')) return 2;
+    }
+    return 0;
+}
+
+private s32 twoDigits(s32 v, char[] out, s32 oi) {
+    if (v < 0) v = 0;
+    out[oi] = (char)(48 + v / 10 % 10);
+    out[oi + 1] = (char)(48 + v % 10);
+    return oi + 2;
+}
+
+public s32 formatPattern(s64 unixSec, char[] pattern, char[] out) {
+    s32 pn = len(pattern);
+    s32 need = 0;
+    s32 i = 0;
+    while (i < pn) {
+        if (pattern[i] == '\\' && i + 1 < pn) { need = need + 1; i = i + 2; continue; }
+        s32 tl = tokenLen(pattern, i, pn);
+        if (tl == 4) { need = need + 4; i = i + 4; }
+        else if (tl == 2) { need = need + 2; i = i + 2; }
+        else { need = need + 1; i = i + 1; }
+    }
+    if (cap(out) < need) return -1;
+
+    s32 y = year(unixSec);
+    if (y < 0 || y > 9999) return -1;
+    s32 oi = 0;
+    i = 0;
+    while (i < pn) {
+        if (pattern[i] == '\\' && i + 1 < pn) {
+            out[oi] = pattern[i + 1];
+            oi = oi + 1;
+            i = i + 2;
+            continue;
+        }
+        s32 tl = tokenLen(pattern, i, pn);
+        if (tl == 4) {
+            out[oi] = (char)(48 + y / 1000 % 10);
+            out[oi+1] = (char)(48 + y / 100 % 10);
+            out[oi+2] = (char)(48 + y / 10 % 10);
+            out[oi+3] = (char)(48 + y % 10);
+            oi = oi + 4;
+            i = i + 4;
+        } else if (tl == 2) {
+            char a = pattern[i];
+            s32 v = 0;
+            if (a == 'M') v = month(unixSec);
+            else if (a == 'D') v = day(unixSec);
+            else if (a == 'h') v = hour(unixSec);
+            else if (a == 'm') v = minute(unixSec);
+            else if (a == 's') v = second(unixSec);
+            oi = twoDigits(v, out, oi);
+            i = i + 2;
+        } else {
+            out[oi] = pattern[i];
+            oi = oi + 1;
+            i = i + 1;
+        }
+    }
+    return oi;
+}

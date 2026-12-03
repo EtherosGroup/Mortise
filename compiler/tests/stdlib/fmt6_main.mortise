@@ -1,7 +1,7 @@
-/* mortise.lang.fmt 补充：tryParseBool / parseBool / tryParseHex */
+/* mortise.text.fmt 补充：tryParseBool / parseBool / tryParseHex */
 package demo.fmt6;
 
-import mortise.lang.fmt::*;
+import mortise.text.fmt::*;
 
 s32 main() {
     bool b = false;

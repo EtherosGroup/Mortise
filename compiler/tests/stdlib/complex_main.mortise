@@ -1,0 +1,35 @@
+/* mortise.math.complex：加减乘除、共轭、模、相等、零除 */
+import mortise.math.complex::*;
+
+s32 main() {
+    Complex a = new Complex(1.0, 2.0);
+    Complex b = new Complex(3.0, -4.0);
+
+    Complex s = a.add(b);
+    if (s.re != 4.0 || s.im != -2.0) return 1;
+    Complex d = a.sub(b);
+    if (d.re != -2.0 || d.im != 6.0) return 2;
+    Complex m = a.mul(b);
+    if (m.re != 11.0 || m.im != 2.0) return 3;
+
+    Complex q = a.div(b);
+    if (q.re < -0.201 || q.re > -0.199) return 4;
+    if (q.im < 0.399 || q.im > 0.401) return 5;
+
+    Complex c = b.conjugate();
+    if (c.re != 3.0 || c.im != 4.0) return 6;
+    if (b.absSq() != 25.0 || b.abs() != 5.0) return 7;
+    Complex n = a.neg();
+    if (n.re != -1.0 || n.im != -2.0) return 8;
+
+    Complex z = new Complex(0.0, 0.0);
+    Complex dz = a.div(z);
+    if (dz.re != 0.0 || dz.im != 0.0) return 9;
+
+    Complex e = new Complex(1.0, 2.0);
+    if (!a.equals(e)) return 10;
+    if (a.equals(b)) return 11;
+    Complex r = new Complex(7.0);
+    if (r.re != 7.0 || r.im != 0.0) return 12;
+    return 0;
+}

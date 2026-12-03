@@ -1,7 +1,7 @@
-/* mortise.lang.time：日历换算与 UTC 格式化 */
+/* mortise.time.calendar：日历换算与 UTC 格式化 */
 package demo.time;
 
-import mortise.lang.time::*;
+import mortise.time.calendar::*;
 
 bool prefixEq(char[] got, s32 n, char[] want) {
     s32 wl = 0;

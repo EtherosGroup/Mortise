@@ -1,8 +1,8 @@
-/* mortise.lang.util.list：泛型 List<T> 的 reserve / pushGrow（倍增扩容；两条代码路径）
+/* mortise.util.list：泛型 List<T> 的 reserve / pushGrow（倍增扩容；两条代码路径）
  * （原为 IntList 专用夹具；删掉标量容器后改由 List<T> 承接同样的覆盖） */
 package demo.list3;
 
-import mortise.lang.util.list::*;
+import mortise.util.list::*;
 
 s32 main() {
     ArrayList<s32> l = new ArrayList<s32>(1);

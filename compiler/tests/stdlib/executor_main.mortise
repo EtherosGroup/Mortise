@@ -1,6 +1,6 @@
 package app;
-import mortise.lang.util.executor::*;
-import mortise.lang.io::*;
+import mortise.util.concurrent.executor::*;
+import mortise.io.stdio::*;
 
 /* 3 步完成的任务 */
 class Countdown implements Task {
@@ -77,6 +77,6 @@ s32 main() {
     if (shared.seq[3] != 66) return 18;
     if (shared.seq[4] != 65) return 19;
 
-    printlnInt(3);
+    println(3);
     return 0;
 }

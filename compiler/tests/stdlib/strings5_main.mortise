@@ -1,7 +1,7 @@
-/* mortise.lang.strings 补充：isEmpty / countLines / lineAt / indexOfFrom */
+/* mortise.text.strings 补充：isEmpty / countLines / lineAt / indexOfFrom */
 package demo.strings5;
 
-import mortise.lang.strings::*;
+import mortise.text.strings::*;
 
 bool eq(char[] a, char[] b) { return equals(a, b); }
 

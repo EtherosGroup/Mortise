@@ -1,0 +1,50 @@
+/* mortise.lang.arrays 扩展：f64 / u8 / bool 数组工具 */
+import mortise.lang.arrays::*;
+
+s32 main() {
+    f64[] f = new f64[4];
+    fillF64(f, 1.5);
+    if (sizeF64(f) != 4) return 1;
+    if (!equalsF64(f, copyF64(f))) return 2;
+    if (f[0] != 1.5) return 3;
+    fillRangeF64(f, 1, 3, 2.5);
+    if (f[0] != 1.5 || f[1] != 2.5 || f[2] != 2.5 || f[3] != 1.5) return 4;
+    f[3] = 9.0;
+    if (indexOfF64(f, 9.0) != 3) return 5;
+    if (indexOfF64(f, 7.0) != -1) return 6;
+    if (sumF64(f) != 15.5) return 7;
+    if (minF64(f) != 1.5 || maxF64(f) != 9.0) return 8;
+    f64[] f2 = copyF64N(f, 6);
+    if (sizeF64(f2) != 6 || f2[5] != 0.0) return 9;
+    reverseF64(f2);
+    if (f2[0] != 0.0) return 10;
+    s32 zero = 0;
+    f64[] fe = new f64[zero];
+    if (minF64(fe) != 0.0 || maxF64(fe) != 0.0 || sumF64(fe) != 0.0) return 11;
+
+    u8[] b = new u8[3];
+    b[0] = 1; b[1] = 2; b[2] = 255;
+    if (sizeU8(b) != 3 || sumU8(b) != 258) return 12;
+    if (indexOfU8(b, 2) != 1 || indexOfU8(b, 9) != -1) return 13;
+    u8[] bc = copyU8(b);
+    if (!equalsU8(b, bc)) return 14;
+    reverseU8(bc);
+    if (bc[0] != 255 || bc[2] != 1) return 15;
+    fillU8(b, 7);
+    if (b[0] != 7 || b[2] != 7) return 16;
+
+    bool[] bs = new bool[5];
+    fillBools(bs, false);
+    bs[0] = true; bs[3] = true;
+    if (sizeBools(bs) != 5) return 17;
+    if (indexOfBool(bs, true) != 0) return 18;
+    if (countBools(bs) != 2) return 19;
+    if (!anyBools(bs) || allBools(bs)) return 20;
+    bool[] bsc = copyBools(bs);
+    if (!equalsBools(bs, bsc)) return 21;
+    reverseBools(bsc);
+    if (!bsc[1] || !bsc[4]) return 22;
+    fillBools(bs, true);
+    if (!allBools(bs) || countBools(bs) != 5) return 23;
+    return 0;
+}

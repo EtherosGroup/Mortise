@@ -1,0 +1,38 @@
+/* mortise.data.ini 写入：替换全局/分节、追加分节/全局键、新增 section、缓冲不足 */
+import mortise.data.ini::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] data = "; c\nname = Alice\n[server]\nhost = 127.0.0.1\nport = 80\n[other]\nx = 1\n";
+    char[] out = new char[512];
+
+    s32 n = iniSetInto(data, "", "name", "Bob", out);
+    if (n <= 0) return 1;
+    if (!equalsChars(iniGet(out, "", "name"), "Bob")) return 2;
+    if (iniGetInt(out, "server", "port", -1) != 80) return 3;
+
+    n = iniSetInto(data, "server", "port", "8080", out);
+    if (n <= 0) return 4;
+    if (iniGetInt(out, "server", "port", -1) != 8080) return 5;
+    if (!equalsChars(iniGet(out, "server", "host"), "127.0.0.1")) return 6;
+    if (iniGetInt(out, "other", "x", -1) != 1) return 7;
+
+    n = iniSetInto(data, "server", "enabled", "true", out);
+    if (n <= 0) return 8;
+    if (!iniGetBool(out, "server", "enabled", false)) return 9;
+    if (iniGetInt(out, "other", "x", -1) != 1) return 10;
+
+    n = iniSetInto(data, "", "version", "1", out);
+    if (n <= 0) return 11;
+    if (iniGetInt(out, "", "version", -1) != 1) return 12;
+    if (!equalsChars(iniGet(out, "", "name"), "Alice")) return 13;
+
+    n = iniSetInto(data, "new", "k", "v", out);
+    if (n <= 0) return 14;
+    if (!equalsChars(iniGet(out, "new", "k"), "v")) return 15;
+    if (iniGetInt(out, "server", "port", -1) != 80) return 16;
+
+    char[] small = new char[4];
+    if (iniSetInto(data, "server", "port", "8080", small) != -1) return 17;
+    return 0;
+}

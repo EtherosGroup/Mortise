@@ -1,7 +1,7 @@
-/* mortise.lang.strings：lastIndexOf / replaceAll / padLeft / padRight（两条代码路径） */
+/* mortise.text.strings：lastIndexOf / replaceAll / padLeft / padRight（两条代码路径） */
 package demo.strings3;
 
-import mortise.lang.strings::*;
+import mortise.text.strings::*;
 
 s32 main() {
     char[] a = "abcabc";

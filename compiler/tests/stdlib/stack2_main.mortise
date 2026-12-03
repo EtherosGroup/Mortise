@@ -1,7 +1,7 @@
-/* mortise.lang.stack：reserve / pushGrow（倍增扩容；标量/浮点/拥有类元素，两条代码路径） */
+/* mortise.util.stack：reserve / pushGrow（倍增扩容；标量/浮点/拥有类元素，两条代码路径） */
 package demo.stack2;
 
-import mortise.lang.stack::*;
+import mortise.util.stack::*;
 
 class P {
     public s32 v;

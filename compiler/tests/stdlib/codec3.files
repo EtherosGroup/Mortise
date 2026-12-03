@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/codec.mortise
+../stdlib/mortise/text/codec.mortise
 tests/stdlib/codec3_main.mortise

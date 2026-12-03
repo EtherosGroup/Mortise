@@ -1,0 +1,38 @@
+/* mortise.util.heap：IntHeap 小根/大根、扩容、peek/tryPop/pop、重复值 */
+import mortise.util.heap::*;
+
+s32 main() {
+    IntHeap h = new IntHeap(2);
+    if (!h.isEmpty() || h.size() != 0 || h.peek() != 0) return 1;
+    h.push(5); h.push(1); h.push(3); h.push(2);
+    if (h.size() != 4) return 2;
+    if (h.peek() != 1) return 3;
+    if (h.pop() != 1 || h.pop() != 2 || h.pop() != 3 || h.pop() != 5) return 4;
+    if (!h.isEmpty()) return 5;
+    s32 out = 99;
+    if (h.tryPop(&out) || out != 99) return 6;
+    if (h.pop() != 0) return 7;
+
+    IntHeap mx = new IntHeap(1, true);
+    mx.push(-1); mx.push(9); mx.push(4); mx.push(9);
+    if (mx.peek() != 9) return 8;
+    if (mx.pop() != 9 || mx.pop() != 9 || mx.pop() != 4 || mx.pop() != -1) return 9;
+
+    h.clear();
+    h.push(7);
+    if (h.size() != 1 || h.peek() != 7) return 10;
+
+    IntHeap grow = new IntHeap(1);
+    s32 i = 0;
+    while (i < 100) { grow.push(100 - i); i = i + 1; }
+    if (grow.size() != 100) return 11;
+    s32 prev = -1;
+    i = 0;
+    while (i < 100) {
+        s32 v = grow.pop();
+        if (v < prev) return 12;
+        prev = v;
+        i = i + 1;
+    }
+    return 0;
+}

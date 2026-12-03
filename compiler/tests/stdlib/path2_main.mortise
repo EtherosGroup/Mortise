@@ -1,7 +1,7 @@
-/* mortise.lang.path 补充：stripExtension / withExtension */
+/* mortise.io.path 补充：stripExtension / withExtension */
 package demo.path2;
 
-import mortise.lang.path::*;
+import mortise.io.path::*;
 
 s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
 

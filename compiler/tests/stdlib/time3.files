@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/time.mortise
+../stdlib/mortise/time/calendar.mortise
 tests/stdlib/time3_main.mortise

@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/sort.mortise
+../stdlib/mortise/util/sort.mortise
 tests/stdlib/sort4_main.mortise

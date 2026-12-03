@@ -1,8 +1,8 @@
-/* mortise.lang.net：纯逻辑部分（地址编码/解析/格式化、HTTP 头解析与构造）
+/* mortise.net.socket：纯逻辑部分（地址编码/解析/格式化、HTTP 头解析与构造）
  * 这些不需要真网络，可作为常规回归夹具 */
 package demo.net;
 
-import mortise.lang.net::*;
+import mortise.net.socket::*;
 
 s32 main() {
     /* ① 地址编码：127.0.0.1:8080 的 sockaddr_in 字节 */

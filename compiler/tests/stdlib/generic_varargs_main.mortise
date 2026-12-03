@@ -4,7 +4,7 @@
  * 以类类型参数为元素类型的变参：`class Bag<T> { void addAll(T... xs) }`
  * 特化到 `Bag<s32>` / `Bag<Item>` 后，变参打包按特化后的元素类型进行
  */
-import mortise.lang.io::printlnInt;
+import mortise.io.stdio::println;
 
 class Item {
     self s32 v;
@@ -85,6 +85,6 @@ s32 main() {
     Bag<Item> objs = new Bag<Item>();
     if (objs.size() != 0) return 7;
 
-    printlnInt((s64)nums.size());
+    println((s64)nums.size());
     return 0;
 }

@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/io.mortise
+../stdlib/mortise/io/stdio.mortise
 tests/stdlib/io2_main.mortise

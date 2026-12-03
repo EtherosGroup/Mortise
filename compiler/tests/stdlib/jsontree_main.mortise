@@ -1,0 +1,60 @@
+/* mortise.data.jsontree：嵌套对象/数组、非法顺序、finish 检查 */
+import mortise.data.jsontree::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    JsonWriter w = new JsonWriter(4);
+    if (!w.beginObject()) return 1;
+    if (!w.key("a")) return 2;
+    if (!w.string("x")) return 3;
+    if (!w.key("b")) return 4;
+    if (!w.beginArray()) return 5;
+    if (!w.integer(1)) return 6;
+    if (!w.boolean(true)) return 7;
+    if (!w.string("y")) return 8;
+    if (!w.endArray()) return 9;
+    if (!w.key("c")) return 10;
+    if (!w.beginObject()) return 11;
+    if (!w.key("d")) return 12;
+    if (!w.nullValue()) return 13;
+    if (!w.endObject()) return 14;
+    if (!w.endObject()) return 15;
+    char[] out = new char[41];
+    s32 n = w.finish(out);
+    if (n != 41) return 16;
+    if (!equalsChars(out, "{\"a\":\"x\",\"b\":[1,true,\"y\"],\"c\":{\"d\":null}}")) return 17;
+
+    JsonWriter e = new JsonWriter(1);
+    e.beginObject(); e.endObject();
+    char[] eo = new char[2];
+    if (e.finish(eo) != 2 || !equalsChars(eo, "{}")) return 18;
+
+    JsonWriter a = new JsonWriter(1);
+    a.beginArray(); a.endArray();
+    char[] ao = new char[2];
+    if (a.finish(ao) != 2 || !equalsChars(ao, "[]")) return 19;
+
+    JsonWriter bad = new JsonWriter(8);
+    bad.beginArray();
+    if (bad.key("x")) return 20;          /* 数组不允许 key */
+    bad.integer(1);
+    if (bad.key("y")) return 21;
+    if (!bad.endArray()) return 22;
+
+    JsonWriter obj = new JsonWriter(8);
+    obj.beginObject();
+    if (obj.integer(1)) return 23;        /* 对象必须先 key */
+    if (!obj.endObject()) return 24;
+
+    JsonWriter inc = new JsonWriter(8);
+    inc.beginObject();
+    char[] io = new char[8];
+    if (inc.finish(io) != -1) return 25;
+    if (!inc.endObject()) return 26;
+
+    JsonWriter small = new JsonWriter(8);
+    small.beginObject(); small.endObject();
+    char[] so = new char[1];
+    if (small.finish(so) != -1) return 27;
+    return 0;
+}

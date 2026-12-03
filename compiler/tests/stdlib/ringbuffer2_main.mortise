@@ -1,0 +1,35 @@
+/* mortise.util.bytering：peekAt / skip / writeAll / readFull */
+import mortise.util.bytering::*;
+
+s32 main() {
+    ByteRing r = new ByteRing(4);
+    u8 v = 0;
+    if (r.peekAt(0, &v)) return 1;
+    if (!r.push(10) || !r.push(20) || !r.push(30)) return 2;
+    if (!r.peekAt(0, &v) || v != 10) return 3;
+    if (!r.peekAt(1, &v) || v != 20) return 4;
+    if (!r.peekAt(2, &v) || v != 30) return 5;
+    if (r.peekAt(3, &v)) return 6;
+
+    if (r.skip(2) != 2) return 7;
+    if (r.size() != 1) return 8;
+    if (!r.peekAt(0, &v) || v != 30) return 9;
+    if (r.skip(5) != 1) return 10;
+    if (!r.isEmpty()) return 11;
+
+    u8[] a = new u8[3];
+    a[0] = 1; a[1] = 2; a[2] = 3;
+    if (r.writeAll(a) != 3) return 12;
+    u8[] b = new u8[2];
+    b[0] = 4; b[1] = 5;
+    if (r.writeAll(b) != 1) return 13;
+    if (r.size() != 4) return 14;
+
+    u8[] d1 = new u8[2];
+    if (!r.readFull(d1) || d1[0] != 1 || d1[1] != 2) return 15;
+    u8[] d2 = new u8[3];
+    if (r.readFull(d2)) return 16;
+    if (d2[0] != 3 || d2[1] != 4) return 17;
+    if (r.size() != 0) return 18;
+    return 0;
+}

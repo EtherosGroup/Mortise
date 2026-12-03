@@ -1,7 +1,7 @@
-/* mortise.lang.os：getpid / now / nowMs / sleep（包装宿主调试内建；两条代码路径） */
+/* mortise.lang.system：getpid / now / nowMs / sleep（包装宿主调试内建；两条代码路径） */
 package demo.os;
 
-import mortise.lang.os::*;
+import mortise.lang.system::*;
 
 s32 main() {
     if (getpid() <= 0) return 1;

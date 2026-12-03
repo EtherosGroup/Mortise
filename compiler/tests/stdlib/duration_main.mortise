@@ -1,0 +1,46 @@
+/* mortise.time.duration：Duration 规范化/运算/比较/格式化 + Stopwatch */
+import mortise.time.duration::*;
+import mortise.lang.system::*;
+
+s32 main() {
+    Duration a = new Duration(1, 500000000);
+    if (a.seconds != 1 || a.nanos != 500000000) return 1;
+    if (a.toMillis() != 1500) return 2;
+
+    Duration b = new Duration(0, 600000000);
+    Duration c = a.plus(b);
+    if (c.seconds != 2 || c.nanos != 100000000) return 3;
+    Duration d = c.minus(b);
+    if (d.seconds != 1 || d.nanos != 500000000) return 4;
+    if (c.compareTo(a) != 1 || a.compareTo(c) != -1 || a.compareTo(d) != 0) return 5;
+
+    Duration neg = new Duration(0, -500000000);
+    if (neg.seconds != -1 || neg.nanos != 500000000) return 6;
+    Duration neg2 = neg.negated();
+    if (neg2.seconds != 0 || neg2.nanos != 500000000) return 7;
+    if (!neg.isNegative()) return 8;
+
+    Duration m = durationFromMillis(1500);
+    if (m.seconds != 1 || m.nanos != 500000000) return 9;
+    Duration mn = durationFromMillis(-1500);
+    if (mn.seconds != -2 || mn.nanos != 500000000) return 10;
+    Duration n = durationFromNanos(2500000000);
+    if (n.seconds != 2 || n.nanos != 500000000) return 11;
+
+    Duration mul = new Duration(1, 250000000).multiplied(2);
+    if (mul.seconds != 2 || mul.nanos != 500000000) return 12;
+
+    char[] s = a.toString();
+    if (s[0] != '1' || s[1] != '.') return 13;
+    char[] sn = neg.toString();
+    if (sn[0] != '-' || sn[1] != '0') return 14;
+
+    Stopwatch w = new Stopwatch();
+    sleep(5);
+    if (w.elapsedMs() < 0) return 15;
+    w.reset();
+    if (w.elapsedMs() < 0) return 16;
+    Duration e = w.elapsed();
+    if (e.isNegative()) return 17;
+    return 0;
+}

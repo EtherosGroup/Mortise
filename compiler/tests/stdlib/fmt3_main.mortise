@@ -1,7 +1,7 @@
-/* mortise.lang.fmt：parseF64 十进制浮点解析（两条代码路径） */
+/* mortise.text.fmt：parseF64 十进制浮点解析（两条代码路径） */
 package demo.fmt3;
 
-import mortise.lang.fmt::*;
+import mortise.text.fmt::*;
 
 bool nearEq(f64 a, f64 b) {
     f64 d = a - b;

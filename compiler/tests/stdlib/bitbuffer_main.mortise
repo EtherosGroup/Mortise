@@ -1,0 +1,38 @@
+/* mortise.util.bitbuffer：LSB-first 位写/读、跨字节、容量、clear */
+import mortise.util.bitbuffer::*;
+
+s32 main() {
+    BitWriter w = new BitWriter(2);
+    if (w.capacityBytes() != 2 || w.bitLength() != 0) return 1;
+    if (!w.write(5, 3)) return 2;
+    if (!w.write(3, 2)) return 3;
+    if (!w.write(10, 4)) return 4;
+    if (w.bitLength() != 9 || w.byteLength() != 2) return 5;
+    char[] bytes = new char[2];
+    if (w.copyTo(bytes) != 2) return 6;
+    if (((s32)bytes[0] & 255) != 93) return 7;   /* 0b01011101 */
+    if (((s32)bytes[1] & 255) != 1) return 8;
+
+    u8[] raw = new u8[2];
+    raw[0] = (u8)((s32)bytes[0] & 255);
+    raw[1] = (u8)((s32)bytes[1] & 255);
+    BitReader r = new BitReader(raw, 9);
+    u32 v = 0;
+    if (!r.read(3, &v) || v != 5) return 9;
+    if (!r.read(2, &v) || v != 3) return 10;
+    if (!r.read(4, &v) || v != 10) return 11;
+    if (r.remaining() != 0) return 12;
+    if (r.read(1, &v)) return 13;
+
+    BitWriter small = new BitWriter(1);
+    if (!small.write(31, 5)) return 14;
+    if (small.write(15, 4)) return 15;
+    small.clear();
+    if (small.bitLength() != 0) return 16;
+    if (!small.write(255, 8)) return 17;
+    char[] one = new char[1];
+    if (small.copyTo(one) != 1 || ((s32)one[0] & 255) != 255) return 18;
+    char[] zero = new char[0];
+    if (small.copyTo(zero) != -1) return 19;
+    return 0;
+}

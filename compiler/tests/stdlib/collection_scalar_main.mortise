@@ -1,7 +1,7 @@
 package app;
-import mortise.lang.util.list::*;
-import mortise.lang.util.collection::*;
-import mortise.lang.io::*;
+import mortise.util.list::*;
+import mortise.util.collection::*;
+import mortise.io.stdio::*;
 /* ：三种标量 List（IntList/Int64List/FloatList）已删除，容器只用泛型 List<T>
  * 本夹具保留原有语义检查：不同元素类型的 List 各自经 Collection<...>& 静态类型走完整契约
  * （含 eraseAt 的越界/负下标，以及容器自带的 removeAt 与接口 eraseAt 并存） */
@@ -35,6 +35,6 @@ s32 main() {
     if (!cc.eraseAt(1)) return 15;
     if (cc.size() != 1) return 16;
 
-    printlnInt(1);
+    println(1);
     return 0;
 }

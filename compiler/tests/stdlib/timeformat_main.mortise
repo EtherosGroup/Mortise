@@ -1,0 +1,33 @@
+/* mortise.time.format：YYYY/MM/DD/hh/mm/ss、字面量、转义、缓冲区 */
+import mortise.time.format::*;
+import mortise.time.calendar::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] p1 = "YYYY-MM-DD hh:mm:ss";
+    char[] out = new char[19];
+    s32 n = formatPattern(0, p1, out);
+    if (n != 19) return 1;
+    if (!equalsChars(out, "1970-01-01 00:00:00")) return 2;
+
+    s64 t = makeTimestamp(2024, 2, 29, 12, 34, 56);
+    char[] out2 = new char[19];
+    s32 n2 = formatPattern(t, p1, out2);
+    if (n2 != 19) return 3;
+    if (!equalsChars(out2, "2024-02-29 12:34:56")) return 4;
+
+    char[] p2 = "YYYY/MM/DD";
+    char[] out3 = new char[10];
+    s32 n3 = formatPattern(0, p2, out3);
+    if (n3 != 10 || !equalsChars(out3, "1970/01/01")) return 5;
+
+    char[] p3 = "\\Y MM";
+    char[] out4 = new char[4];
+    s32 n4 = formatPattern(0, p3, out4);
+    if (n4 != 4) return 6;
+    if (out4[0] != 'Y' || out4[1] != ' ') return 7;
+
+    char[] small = new char[5];
+    if (formatPattern(0, p1, small) != -1) return 8;
+    return 0;
+}

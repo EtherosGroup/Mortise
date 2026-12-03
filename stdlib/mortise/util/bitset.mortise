@@ -1,0 +1,191 @@
+/*
+ * mortise.util.bitset —— 动态位集合（实现扩展；规范未定义该库）
+ *
+ * 以 u64 字数组存储，按需倍增；Java BitSet 风格：
+ * set/clear/flip/get、and/or/xor/andNot、cardinality/length/isEmpty、
+ * nextSetBit（无则 -1）。位下标 usize；nextSetBit 返回 ssize
+ */
+
+package mortise.util;
+
+library namespace bitset;
+
+public class BitSet {
+    public u64[] words;
+    public usize nwords;
+
+    public BitSet(usize initialBits) {
+        usize need = initialBits / 64;
+        if (initialBits % 64 != 0) need = need + 1;
+        if (need == 0) need = 1;
+        this.nwords = need;
+        this.words = new u64[need];
+    }
+
+    public BitSet() {
+        usize one = 1;
+        this.nwords = one;
+        this.words = new u64[one];
+    }
+
+    public usize size() {
+        return this.nwords * 64;
+    }
+
+    private void ensure(usize bit) {
+        usize need = bit / 64 + 1;
+        if (need <= this.nwords) return;
+        usize cap = this.nwords * 2;
+        if (cap < need) cap = need;
+        u64[] nw = new u64[cap];
+        usize i = 0;
+        while (i < this.nwords) {
+            nw[i] = this.words[i];
+            i = i + 1;
+        }
+        this.words = nw;
+        this.nwords = cap;
+    }
+
+    public void set(usize bit) {
+        this.ensure(bit);
+        usize wi = bit / 64;
+        usize sh = bit % 64;
+        this.words[wi] = this.words[wi] | ((u64)1 << sh);
+    }
+
+    public void clear(usize bit) {
+        usize wi = bit / 64;
+        if (wi >= this.nwords) return;
+        usize sh = bit % 64;
+        this.words[wi] = this.words[wi] & ~((u64)1 << sh);
+    }
+
+    public void flip(usize bit) {
+        this.ensure(bit);
+        usize wi = bit / 64;
+        usize sh = bit % 64;
+        this.words[wi] = this.words[wi] ^ ((u64)1 << sh);
+    }
+
+    public bool get(usize bit) {
+        usize wi = bit / 64;
+        if (wi >= this.nwords) return false;
+        usize sh = bit % 64;
+        return (this.words[wi] & ((u64)1 << sh)) != 0;
+    }
+
+    public void clearAll() {
+        usize i = 0;
+        while (i < this.nwords) {
+            this.words[i] = 0;
+            i = i + 1;
+        }
+    }
+
+    public usize cardinality() {
+        usize total = 0;
+        usize i = 0;
+        while (i < this.nwords) {
+            u64 v = this.words[i];
+            while (v != 0) {
+                v = v & (v - 1);
+                total = total + 1;
+            }
+            i = i + 1;
+        }
+        return total;
+    }
+
+    public bool isEmpty() {
+        return this.cardinality() == 0;
+    }
+
+    /* 最高置位 +1；空集返回 0 */
+    public usize length() {
+        usize i = this.nwords;
+        while (i > 0) {
+            i = i - 1;
+            u64 v = this.words[i];
+            if (v != 0) {
+                usize top = i * 64 + 63;
+                u64 mask = (u64)1 << 63;
+                while (mask != 0) {
+                    if ((v & mask) != 0) return top + 1;
+                    mask = mask >> 1;
+                    top = top - 1;
+                }
+            }
+        }
+        return 0;
+    }
+
+    /* 从 from 开始的下一个置位下标；无则 -1 */
+    public ssize nextSetBit(usize from) {
+        usize wi = from / 64;
+        if (wi >= this.nwords) return -1;
+        usize sh = from % 64;
+        u64 v = this.words[wi] >> sh;
+        while (true) {
+            if (v != 0) {
+                usize off = 0;
+                while ((v & 1) == 0) {
+                    v = v >> 1;
+                    off = off + 1;
+                }
+                return (ssize)(wi * 64 + sh + off);
+            }
+            wi = wi + 1;
+            if (wi >= this.nwords) return -1;
+            v = this.words[wi];
+            sh = 0;
+        }
+    }
+
+    public void or(BitSet& other) {
+        if (other.nwords > this.nwords) this.ensure(other.nwords * 64 - 1);
+        usize i = 0;
+        while (i < other.nwords) {
+            this.words[i] = this.words[i] | other.words[i];
+            i = i + 1;
+        }
+    }
+
+    public void and(BitSet& other) {
+        usize i = 0;
+        while (i < this.nwords) {
+            if (i < other.nwords) this.words[i] = this.words[i] & other.words[i];
+            else this.words[i] = 0;
+            i = i + 1;
+        }
+    }
+
+    public void xor(BitSet& other) {
+        if (other.nwords > this.nwords) this.ensure(other.nwords * 64 - 1);
+        usize i = 0;
+        while (i < other.nwords) {
+            this.words[i] = this.words[i] ^ other.words[i];
+            i = i + 1;
+        }
+    }
+
+    public void andNot(BitSet& other) {
+        usize i = 0;
+        usize n = this.nwords;
+        if (other.nwords < n) n = other.nwords;
+        while (i < n) {
+            this.words[i] = this.words[i] & ~other.words[i];
+            i = i + 1;
+        }
+    }
+
+    public bool equals(BitSet& other) {
+        if (this.nwords != other.nwords) return false;
+        usize i = 0;
+        while (i < this.nwords) {
+            if (this.words[i] != other.words[i]) return false;
+            i = i + 1;
+        }
+        return true;
+    }
+}

@@ -1,2 +1,2 @@
-../stdlib/mortise/lang/deque.mortise
+../stdlib/mortise/util/deque.mortise
 tests/stdlib/deque_main.mortise

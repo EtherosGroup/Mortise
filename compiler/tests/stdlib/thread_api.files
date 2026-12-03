@@ -1,0 +1,4 @@
+../stdlib/mortise/lang/std.mortise
+../stdlib/mortise/io/stdio.mortise
+../stdlib/mortise/util/concurrent/thread.mortise
+tests/stdlib/thread_api_main.mortise

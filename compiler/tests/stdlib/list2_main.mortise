@@ -1,8 +1,8 @@
-/* mortise.lang.util.list：泛型 List<T> 的 64 位整数与浮点元素（两条代码路径）
+/* mortise.util.list：泛型 List<T> 的 64 位整数与浮点元素（两条代码路径）
  * （原为 Int64List / FloatList 专用夹具；删掉标量容器后改由 List<T> 承接同样的覆盖） */
 package demo.list2;
 
-import mortise.lang.util.list::*;
+import mortise.util.list::*;
 
 s32 main() {
     ArrayList<s64> a = new ArrayList<s64>(3);

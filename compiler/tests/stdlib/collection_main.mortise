@@ -1,7 +1,6 @@
-/* mortise.lang.util.collection —— Collection<E> 契约（usize 长度 / ssize 下标） */
-import mortise.lang.util.collection::Collection;
-import mortise.lang.io::printlnInt;
-import mortise.lang.io::printInt;
+/* mortise.util.collection —— Collection<E> 契约（usize 长度 / ssize 下标） */
+import mortise.util.collection::Collection;
+import mortise.io.stdio::println;
 
 class Box implements Collection<s32> {
     self s32[] xs;
@@ -69,7 +68,7 @@ s32 main() {
     if (b.eraseAt(99)) return 15;         /* 越界 → false */
 
 
-    printlnInt((s64)b.size());
-    printlnInt((s64)b.indexOf(3));
+    println((s64)b.size());
+    println((s64)b.indexOf(3));
     return 0;
 }

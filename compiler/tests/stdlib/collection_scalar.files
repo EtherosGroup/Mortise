@@ -1,1 +1,1 @@
-../stdlib/mortise/lang/io.mortise ../stdlib/mortise/lang/util/list.mortise ../stdlib/mortise/lang/util/iterable.mortise ../stdlib/mortise/lang/util/collection.mortise tests/stdlib/collection_scalar_main.mortise
+../stdlib/mortise/io/stdio.mortise ../stdlib/mortise/util/list.mortise ../stdlib/mortise/util/iterable.mortise ../stdlib/mortise/util/collection.mortise tests/stdlib/collection_scalar_main.mortise

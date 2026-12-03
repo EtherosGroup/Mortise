@@ -1,5 +1,5 @@
 /*
- * http-server —— 用 mortise.lang.net 写的 HTTP 服务器
+ * http-server —— 用 mortise.net.socket 写的 HTTP 服务器
  *
  * 路由：
  *   GET  /        200 + HTML
@@ -9,7 +9,7 @@
  *
  * 编译运行：
  *   ./build/mortisec --elf examples/lang/http-server.mortise \
- *       --stdlib stdlib/mortise/lang -o build/http-server.elf
+ *       --stdlib stdlib/mortise -o build/http-server.elf
  *   chmod +x build/http-server.elf && ./build/http-server.elf
  *   curl http://127.0.0.1:8080/
  *
@@ -18,8 +18,8 @@
  */
 package app;
 
-import mortise.lang.io::*;
-import mortise.lang.net::*;
+import mortise.io.stdio::*;
+import mortise.net.socket::*;
 
 s32 main() {
     Listener l = new Listener();
@@ -60,7 +60,7 @@ s32 main() {
         print(req.path);
         if (n > 0) {
             print(" (");
-            printInt(n);
+            print(n);
             print(" body bytes)");
         }
         newline();

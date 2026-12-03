@@ -11,9 +11,9 @@
 package example;
 
 import mortise.lang.buffer::*;
-import mortise.lang.fs::*;
-import mortise.lang.io::*;
-import mortise.lang.os::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
 
 char hexDigit(s32 v) {
     if (v < 10) return (char)(48 + v);
