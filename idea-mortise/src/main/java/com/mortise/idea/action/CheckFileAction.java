@@ -129,7 +129,7 @@ public final class CheckFileAction extends DumbAwareAction {
         return editor == null ? null : editor.getVirtualFile();
     }
 
-    // 未保存内容取文档文本；没有文档时返回 null，退化为检查磁盘文件
+    // 未保存内容取文档文本，无文档时返回 null
     private static @Nullable String documentText(@NotNull VirtualFile file) {
         Document document = FileDocumentManager.getInstance().getDocument(file);
         if (document == null) return null;

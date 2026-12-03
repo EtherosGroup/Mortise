@@ -24,11 +24,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Mortise 运行配置：编译成 ELF 后执行
- *
- * 编译与执行两步合一 —— 用户在 Run 里点一次就能跑，不需要手动 build 再运行
- */
+// Mortise 运行配置：编译成 ELF 后执行
+//
+// 编译与执行两步合一，Run 里点一次即完成编译与运行
 public final class MortiseRunConfiguration extends LocatableConfigurationBase<MortiseRunConfigurationOptions> {
 
     private static final String TAG = "MortiseRunConfiguration";
@@ -107,7 +105,7 @@ public final class MortiseRunConfiguration extends LocatableConfigurationBase<Mo
         JDOMExternalizerUtil.writeField(element, "noIcf", String.valueOf(options.isNoIcf()));
     }
 
-    /** 入口文件绝对路径；配置里存的是工作区相对路径时按项目根解析 */
+    /** 入口文件绝对路径，配置里存工作区相对路径时按项目根解析 */
     public @Nullable Path resolveMainFile(@NotNull String mainFile) {
         Path path = Path.of(mainFile);
         if (path.isAbsolute()) return path;

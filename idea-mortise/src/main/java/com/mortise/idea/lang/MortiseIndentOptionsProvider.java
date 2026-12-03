@@ -6,12 +6,10 @@ import com.intellij.psi.codeStyle.CommonCodeStyleSettings;
 import com.intellij.psi.codeStyle.FileTypeIndentOptionsProvider;
 import org.jetbrains.annotations.NotNull;
 
-/**
- * 缩进默认值
- *
- * 默认 4 空格、不用制表符，与格式化器与样例代码一致；
- * 用户仍可在 设置 → 编辑器 → 代码样式 → Mortise 里改
- */
+// 缩进默认值
+//
+// 默认 4 空格、不用制表符，与格式化器和样例代码一致
+// 设置 → 编辑器 → 代码样式 → Mortise 可改
 public final class MortiseIndentOptionsProvider implements FileTypeIndentOptionsProvider {
 
     private static final int DEFAULT_INDENT = 4;

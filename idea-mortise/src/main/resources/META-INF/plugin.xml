@@ -1,14 +1,16 @@
 <idea-plugin>
   <id>com.mortise.idea</id>
   <name>Mortise</name>
-  <version>0.1.0</version>
+  <version>0.1.2</version>
   <vendor url="https://github.com/mortise-lang/mortise">mortise</vendor>
 
   <description><![CDATA[
     <p>Mortise language support: file type and syntax highlighting, semantic diagnostics from <code>mortisec</code>,
     LSP language server integration (diagnostics / hover / completion / navigation / references / rename / formatting / code actions),
-    inlay hints, status bar, settings page, MCP server and built-in MCP tools.</p>
-    <p>Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP 语言服务器、行内提示、状态栏与设置页、MCP 服务器与内置 MCP 工具。</p>
+    local symbol completion across the current file, project libraries and the standard library (camel-hump matching,
+    automatic <code>import</code>), inlay hints, status bar, settings page, MCP server and built-in MCP tools.</p>
+    <p>Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP 语言服务器、本地符号补全（当前文件 / 工程库单元 / 标准库，
+    驼峰匹配并自动补 <code>import</code>）、行内提示、状态栏与设置页、MCP 服务器与内置 MCP 工具。</p>
   ]]></description>
 
   <depends>com.intellij.modules.platform</depends>
@@ -43,6 +45,8 @@
                             implementationClass="com.mortise.idea.lang.MortiseCompletionContributor"/>
     <externalAnnotator language="mortise"
                        implementationClass="com.mortise.idea.lang.MortiseCompilerAnnotator"/>
+    <annotator language="mortise"
+               implementationClass="com.mortise.idea.lang.MortiseContextualKeywordAnnotator"/>
     <liveTemplateContext contextId="MORTISE"
                          implementation="com.mortise.idea.lang.MortiseTemplateContextType"/>
     <defaultLiveTemplates file="liveTemplates/Mortise.xml"/>
@@ -83,14 +87,14 @@
     <action id="Mortise.CheckFile"
             class="com.mortise.idea.action.CheckFileAction"
             text="用编译器检查当前文件"
-            description="对当前 Mortise 文件跑 mortisec --check">
+            description="对当前 Mortise 文件执行 mortisec --check">
       <add-to-group group-id="ToolsMenu" anchor="last"/>
       <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift M"/>
     </action>
     <action id="Mortise.CheckWorkspace"
             class="com.mortise.idea.action.CheckWorkspaceAction"
             text="检查工作区 Mortise 文件"
-            description="对工作区内所有 Mortise 源文件跑 mortisec --check">
+            description="对工作区内全部 Mortise 源文件执行 mortisec --check">
       <add-to-group group-id="ToolsMenu" anchor="last"/>
     </action>
     <action id="Mortise.RestartLsp"
@@ -108,7 +112,7 @@
     <action id="Mortise.FormatFile"
             class="com.mortise.idea.action.FormatFileAction"
             text="用 Mortise 格式化器格式化当前文件"
-            description="格式化结果与语言服务器一致；LSP 关闭时也可用">
+            description="格式化结果与语言服务器一致（LSP 关闭时可用）">
       <add-to-group group-id="ToolsMenu" anchor="last"/>
       <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt L"/>
     </action>

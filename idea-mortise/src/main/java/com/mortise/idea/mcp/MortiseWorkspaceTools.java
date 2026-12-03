@@ -14,24 +14,22 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/**
- * 工作区与定位类工具
- *
- * 编译器 JSON 已在词法/引用层给出位置与类型，hover 与 definition 由 tokens + refs + symbols 组合得出
- * 与 VS Code 侧走 LSP 的实现相比，这里不依赖额外的 LSP 会话
- */
+// 工作区与定位类工具
+//
+// 编译器 JSON 已在词法/引用层给出位置与类型，hover 与 definition 由 tokens + refs + symbols 组合得出
+// 与 VS Code 侧走 LSP 的实现相比，这里不依赖额外的 LSP 会话
 final class MortiseWorkspaceTools {
 
-    /** 工作区符号扫描上限：限制进程调用次数与总耗时 */
+    // 工作区符号扫描上限：限制进程调用次数与总耗时
     private static final int SCAN_LIMIT = 2000;
 
-    /** 单次编译器调用的输入文件上限（编译器上限 64） */
+    // 单次编译器调用的输入文件上限（编译器上限 64）
     private static final int BATCH_SIZE = 60;
 
     private MortiseWorkspaceTools() {
     }
 
-    /** 位置悬停 */
+    // 位置悬停
     static @NotNull McpToolCallResult hover(@NotNull McpContext context) throws Exception {
         Target target = targetAt(context);
         Map<String, Object> value = McpJson.object();
@@ -40,7 +38,7 @@ final class MortiseWorkspaceTools {
         return McpJson.result(value);
     }
 
-    /** 位置定义 */
+    // 位置定义
     static @NotNull McpToolCallResult definition(@NotNull McpContext context) throws Exception {
         Target target = targetAt(context);
         List<Object> locations = McpJson.array();
@@ -59,7 +57,7 @@ final class MortiseWorkspaceTools {
         return McpJson.result(value);
     }
 
-    /** 工作区诊断：逐文件跑 --check --diagnostics-json */
+    // 工作区诊断：逐文件跑 --check --diagnostics-json
     static @NotNull McpToolCallResult workspaceCheck(@NotNull McpContext context) throws Exception {
         context.requireCompiler();
         int limit = context.args().integer("limit", 50, 1, 200);
@@ -100,7 +98,7 @@ final class MortiseWorkspaceTools {
         return McpJson.result(value);
     }
 
-    /** 工作区符号：逐文件 --symbols-json，按名字子串过滤 */
+    // 工作区符号：逐文件 --symbols-json，按名字子串过滤
     static @NotNull McpToolCallResult workspaceSymbols(@NotNull McpContext context) throws Exception {
         context.requireCompiler();
         String query = context.args().optionalString("query");
@@ -116,7 +114,7 @@ final class MortiseWorkspaceTools {
             try {
                 reports.add(MortiseMcpTools.compilerJsonForFiles(context, batch, List.of("--symbols-json"), "--symbols-json"));
             } catch (McpToolError batchError) {
-                /* 批次里有无法解析的文件时逐文件重试，单个文件失败不影响其余结果 */
+                // 批次里有无法解析的文件时逐文件重试，单个文件失败不影响其余结果
                 for (Path file : batch) {
                     try {
                         reports.add(MortiseMcpTools.compilerJson(context, file, List.of("--symbols-json"), "--symbols-json"));
@@ -148,15 +146,15 @@ final class MortiseWorkspaceTools {
 
     // ---------- 位置查询 ----------
 
-    /** 位置目标：markdown 与可选的声明位置 */
+    // 位置目标：markdown 与可选的声明位置
     private record Target(@NotNull String markdown, @Nullable Declaration declaration) {
     }
 
-    /** 声明位置，行列 1-based */
+    // 声明位置，行列 1-based
     private record Declaration(@NotNull String file, int line, int col) {
     }
 
-    /** 位置上的词法 token，行列 0-based */
+    // 位置上的词法 token，行列 0-based
     private record Token(@NotNull String text, @NotNull String kind, int line, int col, int length) {
         boolean contains(int targetLine, int targetColumn) {
             return line == targetLine && targetColumn >= col && targetColumn < col + length;
@@ -235,7 +233,7 @@ final class MortiseWorkspaceTools {
         return null;
     }
 
-    /** 符号匹配：先按「名字 + 声明行」，再退回「行列完全一致」（声明首列是类型名而非符号名） */
+    // 符号匹配：先按「名字 + 声明行」，再退回「行列完全一致」（声明首列是类型名而非符号名）
     private static @Nullable Map<?, ?> findSymbol(List<Object> symbols, Path file, Token token) {
         for (Object item : symbols) {
             if (!(item instanceof Map<?, ?> symbol)) continue;

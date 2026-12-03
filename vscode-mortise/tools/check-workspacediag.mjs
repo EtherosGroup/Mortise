@@ -4,7 +4,7 @@
  * 工作区诊断扁平化自检（纯函数，无 VS Code）
  *
  * 覆盖 src/workspacediag.js：
- *  1 有诊断的 full 项 → byUri 扁平条目（0-based 行列、length 优先取 range 宽度、否则取符号名长度）
+ *  1 有诊断的 full 项 → byUri 扁平条目（0-based 行列、length 优先取 range 宽度，缺省取符号名长度）
  *  2 无诊断项 / unchanged 项被过滤；统计字段正确
  *  3 severity 夹取到 0..3；source 缺省 mortise、code 转字符串
  *  4 summarize 文案（含 truncated）

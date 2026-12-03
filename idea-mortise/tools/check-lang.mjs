@@ -7,8 +7,8 @@
  *   1  关键字 / 上下文关键字 / 基础类型表与 vscode-mortise/src/keywords.js 双向一致
  *      （词、分组、中文名、语义说明、规范出处）
  *   2  Java 侧 token 常量、高亮映射、两套颜色方案 XML 的键一致（无漏映射 / 漏配色）
- *   3  内嵌 JS 版词法复核：42 关键字命 KEYWORD、16 类型命 TYPE_PRIMITIVE、
- *      finally/in 命 KEYWORD_CONTEXTUAL、注释/字符串/字符/数字/泛型/类型后缀各命中
+ *   3  内嵌 JS 版词法复核：40 关键字命 KEYWORD、16 类型命 TYPE_PRIMITIVE、
+ *      上下文关键字 from/transform/move/iteration/finally/in 按 ident 处理（声明位置由 annotator 着色）、注释/字符串/字符/数字/泛型/类型后缀各命中
  *   4  compiler/tests 下全部 .mortise 语料：词法不抛异常、token 连续覆盖全文、括号与折叠冒烟
  *   5  词法结果与编译器 --tokens-json 对齐（标识符 / 关键字 / 字面量边界一致）
  *
@@ -136,18 +136,17 @@ const CONTROL = ["if", "else", "for", "while", "foreach", "switch", "case", "def
     "break", "continue", "return", "try", "catch", "throw"];
 const DECLARATION = ["class", "interface", "enum", "annotation", "copy", "library", "instance"];
 const MODIFIER = ["public", "private", "self", "final", "abstract", "override"];
-const OTHER = ["package", "import", "namespace", "extends", "implements", "transform", "from", "iteration", "construct"];
+const OTHER = ["package", "import", "namespace", "extends", "implements", "construct"];
 const REFERENCE = ["this", "super"];
 const TYPES = ["void", "bool", "char", "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64",
     "f32", "f64", "usize", "ssize", "uptr", "sptr"];
 const CONSTANTS = ["true", "false", "null"];
-const CONTEXTUAL = ["finally", "in"];
+const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in"];
 
 /** 与 MortiseKeywords 一致的关键字归类 */
 function keywordToken(word) {
     if (TYPES.includes(word)) return "TYPE_PRIMITIVE";
     if (CONSTANTS.includes(word)) return "CONSTANT_LANGUAGE";
-    if (CONTEXTUAL.includes(word)) return "KEYWORD_CONTEXTUAL";
     if (CONTROL.includes(word)) return "KEYWORD_CONTROL";
     if (DECLARATION.includes(word)) return "KEYWORD_DECLARATION";
     if (MODIFIER.includes(word)) return "KEYWORD_MODIFIER";
@@ -486,7 +485,7 @@ const KEYWORD_FAMILY = [
 function checkLexicalCoverage(oracle) {
     const words = [
         ...oracle.KEYWORDS.map((k) => ({ word: k.id, expect: "keyword" })),
-        ...oracle.CONTEXTUAL_KEYWORDS.map((k) => ({ word: k.id, expect: "contextual" })),
+        ...oracle.CONTEXTUAL_KEYWORDS.map((k) => ({ word: k.id, expect: "identifier" })),
         ...oracle.TYPES.map((t) => ({ word: t.id, expect: "type" })),
     ];
     let checked = 0;
@@ -500,8 +499,8 @@ function checkLexicalCoverage(oracle) {
         if (expect === "keyword" && !KEYWORD_FAMILY.includes(type)) {
             fail(`关键字 ${word} 命中的不是 KEYWORD 族：${type}`);
         }
-        if (expect === "contextual" && type !== "KEYWORD_CONTEXTUAL") {
-            fail(`上下文关键字 ${word} 未命中 KEYWORD_CONTEXTUAL：${type}`);
+        if (expect === "identifier" && type !== "IDENTIFIER") {
+            fail(`上下文关键字 ${word} 应按标识符处理：${type}`);
         }
         if (expect === "type" && type !== "TYPE_PRIMITIVE") {
             fail(`基础类型 ${word} 未命中 TYPE_PRIMITIVE：${type}`);
@@ -690,7 +689,7 @@ function checkStructure(rel, text, tokens) {
  *     storage.type.annotation 覆盖 @Name），比较时把 ANNOTATION 拆回 [@][名字]
  *   2 类型后缀：编译器把 [] ** .** >> 拆成独立标点，高亮侧各有合并 token，比较时两侧都不计
  *   3 偏移单位：编译器 line/col/len 是 UTF-8 字节，高亮侧是 Java 字符，比较前把字节偏移
- *     换成字符偏移（非 ASCII 的内容否则会错位）
+ *     换成字符偏移（非 ASCII 内容在字节偏移下错位）
  */
 const COMPARABLE = new Set([
     "IDENTIFIER", "TYPE_DECLARATION", "TYPE_REFERENCE", "TYPE_ARGUMENT",
@@ -824,7 +823,7 @@ function checkLexerCKeywordTable(oracle) {
             fail(`上下文关键字被 lexer.c 当保留字：${word}`);
         }
     }
-    note(`lexer.c 关键字表 ${words.size} 个与规范词表一致（finally / in 不占保留字）`);
+    note(`lexer.c 关键字表 ${words.size} 个与规范词表一致（上下文关键字不占保留字）`);
 }
 
 /* ---------- 7. Java 文件头与注释标点 ---------- */
@@ -842,6 +841,24 @@ function checkJavaFileStyle(javaSource) {
         }
     }
     note(`Java 语言层 ${javaSource.length} 个文件，SPDX 头与注释标点已核对`);
+}
+
+/* ---------- 7. 上下文关键字着色链 ---------- */
+
+function checkContextualHighlighting() {
+    const words = path.join(langDir, "MortiseContextualWords.java");
+    const annotator = path.join(langDir, "MortiseContextualKeywordAnnotator.java");
+    if (!fs.existsSync(words)) {
+        fail("缺少 MortiseContextualWords.java（上下文关键字位置判定）");
+    }
+    if (!fs.existsSync(annotator)) {
+        fail("缺少 MortiseContextualKeywordAnnotator.java（上下文关键字着色）");
+    }
+    const pluginXml = read(path.join(pluginRoot, "src/main/resources/META-INF/plugin.xml"));
+    if (!pluginXml.includes("MortiseContextualKeywordAnnotator")) {
+        fail("plugin.xml 未注册 MortiseContextualKeywordAnnotator");
+    }
+    note("上下文关键字：词法按 ident 输出 + annotator 按声明位置着色");
 }
 
 /* ---------- 主流程 ---------- */
@@ -878,6 +895,7 @@ function main() {
     if (oracle) checkLexicalCoverage(oracle);
 
     checkJavaFileStyle(javaSource);
+    checkContextualHighlighting();
     checkLexerCKeywordTable(oracle);
 
     const corpus = checkCorpus();

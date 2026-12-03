@@ -74,8 +74,8 @@ const start = headingMatch ? headingMatch.index : -1;
 const end = start < 0 ? -1 : readme.indexOf("\n## ", start + 4);
 const section = start < 0 ? "" : readme.slice(start, end < 0 ? readme.length : end);
 if (!section) fail("README 缺「## 自检」小节");
-/* README 自检小节要提到每个工具文件（表格里的 `npm run check` 那一行列了完整链路），
- * 以及聚合命令本身——不求逐个列 `npm run check:xxx`（那属于「怎么单独跑」的可选说明） */
+/* README 自检小节要提到每个工具文件（表格里的 `npm run check` 那一行列了完整链路）
+ * 以及聚合命令本身；逐个 `npm run check:xxx` 属可选说明 */
 if (!section.includes("npm run check")) fail("README「自检」小节未提到 `npm run check`");
 for (const name of checkTools) {
     const tool = `tools/check-${name}.mjs`;

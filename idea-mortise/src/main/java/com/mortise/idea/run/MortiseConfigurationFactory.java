@@ -7,7 +7,7 @@ import com.intellij.execution.configurations.RunConfiguration;
 import com.intellij.openapi.project.Project;
 import org.jetbrains.annotations.NotNull;
 
-/** 运行配置工厂：新建的都是空入口文件，由设置页选定 */
+// 运行配置工厂：新建的都是空入口文件，由设置页选定
 public final class MortiseConfigurationFactory extends ConfigurationFactory {
 
     public MortiseConfigurationFactory(@NotNull ConfigurationType type) {

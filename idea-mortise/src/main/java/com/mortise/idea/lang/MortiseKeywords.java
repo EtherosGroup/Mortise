@@ -10,13 +10,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 关键字、上下文关键字与基础类型词表
- *
- * 与 vscode-mortise/src/keywords.js 逐条对应（词、分组、中文名、语义说明、规范出处）；
- * 分组决定高亮 token：控制流、上下文、声明、修饰符、其它、new、引用、基础类型、内置常量
- * tools/check-lang.mjs 双向核对两边的词与分组
- */
+// 关键字、上下文关键字与基础类型词表
+//
+// 与 vscode-mortise/src/keywords.js 逐条对应（词、分组、中文名、语义说明、规范出处）
+// 分组决定高亮 token：控制流、上下文、声明、修饰符、其它、new、引用、基础类型、内置常量
+// tools/check-lang.mjs 双向核对两边的词与分组
 public final class MortiseKeywords {
 
     /** 词表来源分组 */
@@ -47,10 +45,6 @@ public final class MortiseKeywords {
             new Entry("enum", MortiseTokenTypes.KEYWORD_DECLARATION, Group.KEYWORD, "枚举", "声明枚举类", "§7.4"),
             new Entry("abstract", MortiseTokenTypes.KEYWORD_MODIFIER, Group.KEYWORD, "抽象", "抽象类 / 抽象方法（无实现）", "§7.1"),
             new Entry("annotation", MortiseTokenTypes.KEYWORD_DECLARATION, Group.KEYWORD, "注解声明", "声明注解类型", "§15.1"),
-            new Entry("transform", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "转换为", "本类 → 其它类型的转换", "§7.11"),
-            new Entry("from", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "来源转换", "其它类型 → 本类的转换", "§7.11"),
-            new Entry("iteration", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "迭代协议",
-                    "声明本类可被 foreach 遍历（返回 T[]）", "§7.12"),
             new Entry("construct", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "构造", "转换体里给出构造结果", "§7.11"),
             new Entry("new", MortiseTokenTypes.KEYWORD_NEW, Group.KEYWORD, "新建", "在堆上创建对象或数组", "§7.8"),
             new Entry("self", MortiseTokenTypes.KEYWORD_MODIFIER, Group.KEYWORD, "文件内可见", "权限：仅本文件可见", "§6.2"),
@@ -78,7 +72,11 @@ public final class MortiseKeywords {
             new Entry("null", MortiseTokenTypes.CONSTANT_LANGUAGE, Group.KEYWORD, "空", "空对象 / 空指针", "§2.4"),
             new Entry("this", MortiseTokenTypes.KEYWORD_REFERENCE, Group.KEYWORD, "当前实例", "当前对象", "§7.3"),
 
-            // 上下文关键字：§11 foreach ... in ... 与 §12 finally 是语法，规范 §2.3 保留字表未收
+            // 上下文关键字（规范 §2.3）：只在语法形态明确的位置才是关键字，其余位置是标识符
+            new Entry("from", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "来源转换", "其它类型 → 本类的转换（仅声明位置）", "§7.11"),
+            new Entry("transform", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "转换为", "本类 → 其它类型的转换（仅声明位置）", "§7.11"),
+            new Entry("move", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "按值遍历", "foreach 里按值消费数组（循环后源失效）", "§11"),
+            new Entry("iteration", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "迭代协议", "声明本类可被 foreach 遍历（返回 T[]，仅声明位置）", "§7.12"),
             new Entry("finally", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "异常收尾", "无论是否抛出都执行", "§12"),
             new Entry("in", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "遍历中", "foreach 的集合分隔", "§11"),
 
@@ -121,7 +119,7 @@ public final class MortiseKeywords {
         return TABLE;
     }
 
-    /** 按词查条目；不是关键字或基础类型时返回 null */
+    /** 按词查条目，非关键字或基础类型时返回 null */
     public static @Nullable Entry of(@Nullable String word) {
         return word == null ? null : BY_WORD.get(word);
     }

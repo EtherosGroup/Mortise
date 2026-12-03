@@ -12,12 +12,10 @@ import org.jetbrains.annotations.NotNull;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 设置变更下发到运行中的语言服务器
- *
- * 服务端 applyConfiguration 两种形状都吃；这里发扁平的 mortise.* 段，
- * 与 VS Code 侧 workspace/didChangeConfiguration 的内容一致
- */
+// 设置变更下发到运行中的语言服务器
+//
+// 服务端 applyConfiguration 两种形状都接受；这里发扁平的 mortise.* 段
+// 与 VS Code 侧 workspace/didChangeConfiguration 的内容一致
 public final class MortiseLspSettingsSync {
 
     private static final Logger LOG = Logger.getInstance(MortiseLspSettingsSync.class);
@@ -25,7 +23,7 @@ public final class MortiseLspSettingsSync {
     private MortiseLspSettingsSync() {
     }
 
-    /** 把当前设置推给所有 Mortise LSP 客户端；没有运行中的客户端时静默返回 */
+    /** 当前设置推给所有 Mortise LSP 客户端，无客户端时静默返回 */
     public static void push(@NotNull Project project) {
         if (project.isDisposed()) return;
         List<LspClient> clients;

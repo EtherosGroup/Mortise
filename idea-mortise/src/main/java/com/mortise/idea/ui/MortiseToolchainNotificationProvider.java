@@ -25,7 +25,7 @@ public final class MortiseToolchainNotificationProvider implements EditorNotific
     public @Nullable Function<FileEditor, JComponent> collectNotificationData(@NotNull Project project,
                                                                              @NotNull VirtualFile file) {
         if (!MortiseFiles.isMortiseFile(file)) return null;
-        // 只读缓存；缓存缺失时后台探测，完成后刷新编辑器提示
+        // 只读缓存，缓存缺失时后台探测并在完成后刷新编辑器提示
         ToolchainStatus.Snapshot snapshot = ToolchainStatus.peek(project);
         if (snapshot == null) {
             ToolchainStatus.refreshAsync(project,

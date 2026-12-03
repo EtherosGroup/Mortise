@@ -9,10 +9,8 @@ import com.mortise.idea.lang.MortiseFileType;
 import com.mortise.idea.lang.MortiseLanguage;
 import com.mortise.idea.settings.MortiseSettings;
 
-/**
- * 插件装载冒烟：真实 IDE 环境里加载插件、验证语言/文件类型/设置服务可用
- * 这类测试能抓到 plugin.xml 写错、EP 实现类缺失、服务注册失败
- */
+// 插件装载冒烟：真实 IDE 环境里加载插件，验证语言、文件类型与设置服务
+// 覆盖 plugin.xml 写错、EP 实现类缺失、服务注册失败
 public final class MortisePluginLoadTest extends BasePlatformTestCase {
 
     public void testPluginRegistered() {
@@ -28,13 +26,13 @@ public final class MortisePluginLoadTest extends BasePlatformTestCase {
     }
 
     public void testFileTypeIconSize() {
-        /* 文件树按图标固有尺寸绘制：16px 网格的图标必须是 16x16 */
+        // 文件树按图标固有尺寸绘制，16px 网格的图标必须是 16x16
         assertEquals("文件类型图标宽度必须是 16", 16, MortiseIcons.FILE.getIconWidth());
         assertEquals("文件类型图标高度必须是 16", 16, MortiseIcons.FILE.getIconHeight());
     }
 
     public void testLiveTemplatesRegistered() {
-        /* 片段来自 liveTemplates/Mortise.xml：验证模板集真被平台加载，且分组与数量对得上 */
+        // 片段来自 liveTemplates/Mortise.xml：模板集真被平台加载，分组与数量对得上
         com.intellij.codeInsight.template.impl.TemplateSettings settings =
                 com.intellij.codeInsight.template.impl.TemplateSettings.getInstance();
         com.intellij.codeInsight.template.impl.TemplateImpl packageTemplate =
@@ -61,7 +59,7 @@ public final class MortisePluginLoadTest extends BasePlatformTestCase {
     }
 
     public void testIndentOptions() {
-        /* 缩进默认值：4 空格、不用制表符 */
+        // 缩进默认值：4 空格、不用制表符
         com.intellij.psi.codeStyle.CommonCodeStyleSettings.IndentOptions options =
                 com.intellij.psi.codeStyle.CodeStyleSettingsManager.getSettings(getProject())
                         .getIndentOptions(MortiseFileType.INSTANCE);
@@ -79,7 +77,7 @@ public final class MortisePluginLoadTest extends BasePlatformTestCase {
     }
 
     public void testFileTypeRegistered() {
-        /* 按扩展名反查文件类型注册：不创建文档，headless 与有头环境都成立 */
+        // 按扩展名反查文件类型注册，不创建文档，headless 与有头环境都成立
         com.intellij.openapi.fileTypes.FileTypeManager manager =
                 com.intellij.openapi.fileTypes.FileTypeManager.getInstance();
         for (String extension : MortisePlugin.EXTENSIONS) {

@@ -36,11 +36,9 @@ import org.jetbrains.annotations.Nullable;
 import java.awt.Component;
 import java.awt.event.MouseEvent;
 
-/*
- * 状态栏：Mortise / Mortise ⚠ 两态
- * 点击弹出快捷菜单；工具链缺失或最近一次检查有错误时显示 ⚠
- * 设置变更与检查结果变更都刷新文案
- */
+// 状态栏：Mortise / Mortise ⚠ 两态
+// 点击弹出快捷菜单；工具链缺失或最近一次检查有错误时显示 ⚠
+// 设置变更与检查结果变更都刷新文案
 public final class MortiseStatusBarWidget implements StatusBarWidget, StatusBarWidget.TextPresentation {
 
     private final Project project;
@@ -78,14 +76,14 @@ public final class MortiseStatusBarWidget implements StatusBarWidget, StatusBarW
 
     @Override
     public @NotNull String getText() {
-        // 只读缓存：UI 线程不扫文件系统，缓存缺失时由后台探测回填
+        // 只读缓存，UI 线程不扫文件系统，缓存缺失时由后台探测回填
         ToolchainStatus.Snapshot snapshot = ToolchainStatus.peek(project);
         if (snapshot == null) {
             ToolchainStatus.refreshAsync(project, this::scheduleRefresh);
             return "Mortise";
         }
         if (!snapshot.complete()) return "Mortise ⚠";
-        /* 语言服务器意外退出时切到警示态：否则用户只看到诊断静默消失 */
+        // 语言服务器意外退出时切到警示态
         if (MortiseLspSupport.hasCrashedClient(project)) return "Mortise ⚠ LSP";
         MortiseCheckResult result = MortiseStatusService.getInstance(project).last();
         if (result == null) return "Mortise";

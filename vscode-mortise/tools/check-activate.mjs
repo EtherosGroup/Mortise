@@ -45,7 +45,7 @@ let before = problems.length;
     if (types.has("semanticTokens")) fail("默认模式不应注册 LSP semanticTokens");
     for (const id of ["mortise.checkFile", "mortise.checkWorkspace", "mortise.openDoc", "mortise.showReferences", "mortise.showOutput", "mortise.copyMcpConfig", "mortise.restartLsp"])
         if (!fake.record.commands.has(id)) fail(`默认模式未注册命令：${id}`);
-    /* 非 LSP 模式下执行 restartLsp → 应提示「未启用」而不是抛异常 */
+    /* 非 LSP 模式下执行 restartLsp → 提示「未启用」 */
     {
         const before = problems.length;
         fake.record.messages.length = 0;
@@ -155,7 +155,7 @@ before = problems.length;
     {
         const before = problems.length;
         const startedBefore = fake.record.outputLines.filter((l) => l.includes("客户端已启动")).length;
-        fake.configValues["stdlib.path"] = join(rootA, "stdlib", "mortise", "lang");
+        fake.configValues["stdlib.path"] = join(rootA, "stdlib", "mortise");
         fake.record.fire("config", { affectsConfiguration: (k) => String(k).startsWith("mortise") });
         const startedAt = Date.now();
         while (Date.now() - startedAt < 15000) {

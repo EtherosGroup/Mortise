@@ -11,12 +11,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/**
- * 子进程调用：argv 直传、UTF-8、可选 stdin、超时强制结束
- *
- * 不依赖平台进程基础设施：工具调用在后台协程里同步等待，超时直接 destroyForcibly
- * 与 CompilerRunner 的差异：本类不追加 --stdlib，供只做词法/语法解析的子命令使用
- */
+// 子进程调用：argv 直传、UTF-8、可选 stdin、超时强制结束
+//
+// 不依赖平台进程基础设施：工具调用在后台协程里同步等待，超时直接 destroyForcibly
+// 与 CompilerRunner 的差异：本类不追加 --stdlib，供只做词法语法解析的子命令使用
 final class McpProcessRunner {
 
     private McpProcessRunner() {
@@ -44,7 +42,7 @@ final class McpProcessRunner {
         return new Result(exitCode, stdout.text(), stderr.text(), !finished, System.currentTimeMillis() - started);
     }
 
-    /** stdin 写入放到独立线程：程序不读 stdin 时 EPIPE 不影响退出码 */
+    // stdin 写入放到独立线程，程序不读 stdin 时 EPIPE 不影响退出码
     private static void writeStdin(@NotNull Process process, @Nullable String stdin) {
         byte[] bytes = stdin == null ? new byte[0] : stdin.getBytes(StandardCharsets.UTF_8);
         Thread writer = new Thread(() -> {
@@ -59,7 +57,7 @@ final class McpProcessRunner {
         writer.start();
     }
 
-    /** 输出收集：读线程与进程并行，避免管道缓冲互等 */
+    // 输出收集：读线程与进程并行，避免管道缓冲互等
     private static final class StreamReader extends Thread {
 
         private final InputStream stream;
@@ -102,7 +100,7 @@ final class McpProcessRunner {
         }
     }
 
-    /** 调用结果 */
+    // 调用结果
     record Result(int exitCode, @NotNull String stdout, @NotNull String stderr,
                   boolean timedOut, long durationMs) {
         boolean succeeded() {

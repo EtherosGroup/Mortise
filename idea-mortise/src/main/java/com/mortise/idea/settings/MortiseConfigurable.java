@@ -39,10 +39,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/*
- * 设置页：工具链路径、编译器诊断开关、LSP 与格式化参数
- * 字段名与 MortiseSettings.State 同名，改动会丢用户已有配置
- */
+// 设置页：工具链路径、编译器诊断开关、LSP 与格式化参数
+// 字段名与 MortiseSettings.State 同名，改动会丢用户已有配置
 public final class MortiseConfigurable implements SearchableConfigurable {
 
     private static final int LINE_WIDTH_MAX = 400;
@@ -128,10 +126,8 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         com.mortise.idea.lsp.MortiseLspProvider.invalidateAvailability();
         settings.notifyChanged();
 
-        /*
-         * 语言服务器支持 workspace/didChangeConfiguration 热更新：把新设置直接推给运行中的客户端，
-         * 不必重载窗口。推不到的字段（如 lspEnabled 开关本身）仍提示重启
-         */
+        // 语言服务器支持 workspace/didChangeConfiguration 热更新：新设置直接推给运行中的客户端
+        // 推不到的字段（如 lspEnabled 开关本身）仍提示重启
         boolean changed = !before.equals(lspFingerprint(settings));
         boolean pushed = false;
         if (changed) {
@@ -142,7 +138,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         }
         if (changed && !pushed) {
             MortiseNotifications.info(null, "Mortise LSP 设置已变更",
-                    "重载窗口或点「重启语言服务器」后生效",
+                    "生效方式：重载窗口，或「重启语言服务器」",
                     MortiseConfigurable::attachRestartAction);
         }
     }
@@ -158,7 +154,7 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         panel = null;
     }
 
-    /** 字段提示：鼠标悬停可见；JTextField 没有 emptyText，用 tooltip 表达 */
+    // 字段提示：JTextField 没有 emptyText，用 tooltip 表达
     private static void hint(@NotNull TextFieldWithBrowseButton field, @NotNull String text) {
         field.getTextField().setToolTipText(text);
         field.setToolTipText(text);
@@ -168,10 +164,10 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         compilerField = fileField("选择 mortisec 可执行文件", false);
         stdlibField = fileField("选择标准库目录", true);
         nodeField = fileField("选择 Node 可执行文件", false);
-        /* 留空即可自动查找；把「填哪一层」写进提示，这是实际最容易填错的地方 */
-        hint(compilerField, "留空自动查找：PATH / 工作区 compiler/build");
-        hint(stdlibField, "留空自动查找；也可填仓库根或 stdlib 目录");
-        hint(nodeField, "留空自动查找：PATH / nvm / volta / fnm / asdf");
+        // 留空即自动查找；「填哪一层」写进提示
+        hint(compilerField, "查找顺序：PATH、工作区 compiler/build（留空即自动查找）");
+        hint(stdlibField, "可填仓库根或 stdlib 目录（留空即自动查找）");
+        hint(nodeField, "查找顺序：PATH、nvm / volta / fnm / asdf（留空即自动查找）");
 
         extraArgsModel = new CollectionListModel<>(new ArrayList<>());
         extraArgsList = new JBList<>(extraArgsModel);
@@ -185,11 +181,11 @@ public final class MortiseConfigurable implements SearchableConfigurable {
 
         lspEnabledBox = new JBCheckBox("启用语言服务器（LSP）");
         compilerDiagnosticsBox = new JBCheckBox("编译器诊断");
-        warningsBox = new JBCheckBox("显示 warning");
+        warningsBox = new JBCheckBox("显示 warning（--warnings）");
         keywordInlayBox = new JBCheckBox("关键字行内提示");
         parameterInlayBox = new JBCheckBox("形参名行内提示");
-        referenceCountBox = new JBCheckBox("引用计数显示在签名右侧");
-        alignCaseBox = new JBCheckBox("case 值对齐");
+        referenceCountBox = new JBCheckBox("签名右侧显示引用计数");
+        alignCaseBox = new JBCheckBox("case 值列对齐");
         lineWidthSpinner = new JBIntSpinner(0, 0, LINE_WIDTH_MAX);
 
         JPanel built = FormBuilder.createFormBuilder()
@@ -205,11 +201,11 @@ public final class MortiseConfigurable implements SearchableConfigurable {
                 .addComponent(parameterInlayBox)
                 .addComponent(referenceCountBox)
                 .addComponent(alignCaseBox)
-                .addLabeledComponent("格式化折行宽度（0 = 默认）", lineWidthSpinner)
-                .addComponent(new JBLabel("编译器路径留空时依次查找 MORTISE_COMPILER、PATH、工作区 compiler/build"))
-                .addComponent(new JBLabel("标准库路径可填仓库根（含 stdlib/）、stdlib/ 或 stdlib/mortise/lang；"
-                        + "留空时依次查找 MORTISE_STDLIB、工作区根、mortisec 上级目录"))
-                .addComponent(new JBLabel("Node 路径留空时依次查找 MORTISE_NODE、PATH、"
+                .addLabeledComponent("格式化折行宽度（0 = 不折行）", lineWidthSpinner)
+                .addComponent(new JBLabel("编译器路径查找顺序：MORTISE_COMPILER、PATH、工作区 compiler/build"))
+                .addComponent(new JBLabel("标准库路径取值：仓库根（含 stdlib/）、stdlib/、stdlib/mortise（分层标准库根）"
+                        + "；查找顺序：MORTISE_STDLIB、工作区根、mortisec 上级目录"))
+                .addComponent(new JBLabel("Node 路径查找顺序：MORTISE_NODE、PATH、"
                         + "常见安装位置、nvm / volta / fnm / asdf（取最新版本）"))
                 .addComponentFillVertically(new JPanel(), 0)
                 .getPanel();

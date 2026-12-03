@@ -35,12 +35,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 用插件内置格式化器格式化当前文件
- *
- * LSP 关闭时 IDE 的「重新格式化代码」没有格式化模型可用；这条路给一个确定可用的入口，
- * 实现与 LSP 侧同一份格式化器（mortise-runtime/cli/format.mjs）
- */
+// 用插件内置格式化器格式化当前文件
+//
+// LSP 关闭时 IDE 的「重新格式化代码」没有格式化模型可用
+// 实现与 LSP 侧同一份格式化器（mortise-runtime/cli/format.mjs）
 public final class FormatFileAction extends DumbAwareAction {
 
     private static final int TIMEOUT_MS = 15_000;
@@ -60,7 +58,7 @@ public final class FormatFileAction extends DumbAwareAction {
         }
         Path node = Toolchain.nodeExecutable();
         if (node == null) {
-            MortiseNotifications.error(project, "Mortise 格式化", "找不到 Node：设置 → 工具 → Mortise → Node 路径");
+            MortiseNotifications.error(project, "Mortise 格式化", "未找到 Node（设置 → 工具 → Mortise → Node 路径）");
             return;
         }
         Path formatter = RuntimeInstaller.formatEntry();
@@ -96,7 +94,7 @@ public final class FormatFileAction extends DumbAwareAction {
         });
     }
 
-    /** 把编辑器内容写成临时文件交给格式化器，未保存的改动也算进去 */
+    // 编辑器内容写成临时文件交给格式化器
     private static @NotNull String runFormatter(@NotNull Path node,
                                                 @NotNull Path formatter,
                                                 @NotNull VirtualFile file,

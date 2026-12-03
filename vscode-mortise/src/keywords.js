@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * 关键字与基础类型表：中文名、图标、补全类别、一句话语义、规范出处、文档映射
+ * 关键字与基础类型表：中文名、图标、补全类别、语义、规范出处、文档映射
  *
- * 关键字词表与规范 §2.3 一一对应；上下文关键字是语法需要但 §2.3 保留字表漏收的词；
- * 基础类型与规范 §3.1 一一对应（tools/check-extension.mjs 会把两边逐字比对）
+ * 关键字与规范 §2.3 对应；上下文关键字是语法需要但 §2.3 保留字表未收的词
+ * 基础类型与规范 §3.1 对应（tools/check-extension.mjs 逐字比对）
  * icon 用 VS Code codicon id，悬停与补全里以 $(id) 显示
- * docs.file 相对仓库 docs/ 目录，docs.heading 是文件里真实存在的标题文本（去掉 # 前缀）
+ * docs.file 相对仓库 docs/ 目录，docs.heading 是文件里的标题文本
  */
 
 const KEYWORDS = [
@@ -23,9 +23,6 @@ const KEYWORDS = [
     { id: "enum",       name: "枚举",       icon: "symbol-enum",        kind: "enum",        doc: "声明枚举类",                              spec: "§7.4",  docs: { file: "05-类、接口与泛型.md", heading: "5.11 枚举" } },
     { id: "abstract",   name: "抽象",       icon: "symbol-struct",      kind: "class",       doc: "抽象类 / 抽象方法（无实现）",             spec: "§7.1",  docs: { file: "05-类、接口与泛型.md", heading: "5.8 抽象类" } },
     { id: "annotation", name: "注解声明",   icon: "tag",                kind: "class",       doc: "声明注解类型",                            spec: "§15.1", docs: { file: "05-类、接口与泛型.md", heading: "5.13 注解声明与使用" } },
-    { id: "transform",  name: "转换为",     icon: "arrow-swap",         kind: "operator",    doc: "本类 → 其它类型的转换",                   spec: "§7.11", docs: { file: "02-词法与类型.md", heading: "7.2 用户定义转换 `transform` / `from`" } },
-    { id: "from",       name: "来源转换",   icon: "arrow-right",        kind: "operator",    doc: "其它类型 → 本类的转换",                   spec: "§7.11", docs: { file: "02-词法与类型.md", heading: "7.2 用户定义转换 `transform` / `from`" } },
-    { id: "iteration",  name: "迭代协议",   icon: "debug-stackframe-dot", kind: "operator", doc: "声明本类可被 foreach 遍历（返回 T[]）", spec: "§7.12", docs: { file: "02-词法与类型.md", heading: "4.2.2 迭代协议 `iteration`（第 904 轮）" } },
     { id: "construct",  name: "构造",       icon: "symbol-constructor", kind: "constructor", doc: "转换体里给出构造结果",                    spec: "§7.11", docs: { file: "02-词法与类型.md", heading: "7.2 用户定义转换 `transform` / `from`" } },
     { id: "new",        name: "新建",       icon: "add",                kind: "constructor", doc: "在堆上创建对象或数组",                    spec: "§7.8",  docs: { file: "03-声明、作用域与表达式.md", heading: "3.6.2 对象创建：`new`" } },
     { id: "self",       name: "文件内可见", icon: "eye",                kind: "modifier",    doc: "权限：仅本文件可见",                      spec: "§6.2",  docs: { file: "03-声明、作用域与表达式.md", heading: "3.1.6 顶层声明的访问修饰符" } },
@@ -54,10 +51,17 @@ const KEYWORDS = [
     { id: "this",       name: "当前实例",   icon: "symbol-variable",    kind: "variable",    doc: "当前对象",                                spec: "§7.3",  docs: { file: "05-类、接口与泛型.md", heading: "5.3 实例成员访问" } },
 ];
 
-/* 上下文关键字：语法里有、规范 §2.3 的 42 个保留字表漏收的两个词 */
+/* 上下文关键字（规范 §2.3）：只在语法形态明确的位置是关键字
+ * from / transform 在类成员声明位置（from <类型> <变量> { / transform <类型> {）
+ * iteration 在类成员声明位置（iteration <类型> ; 或 {）；move 在 foreach 的 in 之后的 place 前
+ * finally / in 由 parser 按文本匹配 */
 const CONTEXTUAL_KEYWORDS = [
-    { id: "finally", name: "异常收尾", icon: "debug-step-over", kind: "keyword", doc: "无论是否抛出都执行", spec: "§12", docs: { file: "04-语句与控制流.md", heading: "4.7.4 `finally`" } },
-    { id: "in",      name: "遍历中",   icon: "arrow-right",      kind: "keyword", doc: "foreach 的集合分隔",   spec: "§11", docs: { file: "04-语句与控制流.md", heading: "4.3.3 `foreach`" } },
+    { id: "from",      name: "来源转换",   icon: "arrow-right",     kind: "keyword", doc: "其它类型 → 本类的转换（仅声明位置）",   spec: "§7.11", docs: { file: "02-词法与类型.md", heading: "7.2 用户定义转换 `transform` / `from`" } },
+    { id: "transform", name: "转换为",     icon: "arrow-swap",      kind: "keyword", doc: "本类 → 其它类型的转换（仅声明位置）",   spec: "§7.11", docs: { file: "02-词法与类型.md", heading: "7.2 用户定义转换 `transform` / `from`" } },
+    { id: "move",      name: "按值遍历",   icon: "arrow-right",     kind: "keyword", doc: "foreach 里按值消费数组（循环后源失效）", spec: "§11",   docs: { file: "04-语句与控制流.md", heading: "4.3.3 `foreach`" } },
+    { id: "iteration", name: "迭代协议",   icon: "debug-stackframe-dot", kind: "keyword", doc: "声明本类可被 foreach 遍历（返回 T[]，仅声明位置）", spec: "§7.12", docs: { file: "02-词法与类型.md", heading: "4.2.2 迭代协议 `iteration`（第 904 轮）" } },
+    { id: "finally",   name: "异常收尾",   icon: "debug-step-over", kind: "keyword", doc: "无论是否抛出都执行",                     spec: "§12",   docs: { file: "04-语句与控制流.md", heading: "4.7.4 `finally`" } },
+    { id: "in",        name: "遍历中",     icon: "arrow-right",     kind: "keyword", doc: "foreach 的集合分隔",                     spec: "§11",   docs: { file: "04-语句与控制流.md", heading: "4.3.3 `foreach`" } },
 ];
 
 /* 规范 §3.1 的 16 个非 void 基础类型；void 在关键字表里 */
@@ -96,14 +100,14 @@ function typeOf(word) {
     return TYPE_BY_ID.get(word) ?? null;
 }
 
-/* 文档链接：command:mortise.openDoc?<encodeURIComponent(JSON.stringify(args))>
- * VS Code 的 command URI 参数按 JSON 数组传；openDoc 两种形态都接受 */
+// 文档链接：command:mortise.openDoc?<encodeURIComponent(JSON.stringify(args))>
+// openDoc 接受 JSON 数组与对象两种形态
 function docLinkUri(docs) {
     const target = [{ file: docs.file, heading: docs.heading }];
     return `command:mortise.openDoc?${encodeURIComponent(JSON.stringify(target))}`;
 }
 
-/* 悬停正文：codicon + id + 中文名 + 语义 + 规范出处 + 可点击文档链接（关键字 / 类型通用） */
+// 悬停正文：codicon + id + 中文名 + 语义 + 规范出处 + 文档链接
 function hoverMarkdown(entry) {
     return {
         value: [

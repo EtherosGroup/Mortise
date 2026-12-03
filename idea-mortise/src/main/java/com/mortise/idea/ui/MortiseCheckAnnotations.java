@@ -20,11 +20,9 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 
-/*
- * 检查结果标注：用 RangeHighlighter 在编辑器里画波浪线 + 侧栏标记
- * 不进高亮系统（不改 lang/ 包的 annotator），结果只反映最近一次手动检查
- * 文档内容一变就清空，避免标注位置过期
- */
+// 检查结果标注：用 RangeHighlighter 在编辑器里画波浪线 + 侧栏标记
+// 不进高亮系统（不改 lang/ 包的 annotator），结果只反映最近一次手动检查
+// 文档内容一变就清空
 public final class MortiseCheckAnnotations {
 
     private static final List<RangeHighlighter> ACTIVE = new ArrayList<>();
@@ -81,7 +79,7 @@ public final class MortiseCheckAnnotations {
         ACTIVE.clear();
     }
 
-    // 文档一改就清空：标注位置随编辑失效
+    // 文档一改就清空，标注位置随编辑失效
     private static void watch(@NotNull Project project, @NotNull Document document) {
         if (watched == document) return;
         unwatch();
@@ -112,7 +110,7 @@ public final class MortiseCheckAnnotations {
         return new TextRange(start, Math.max(start, end));
     }
 
-    // 消息里第一个引号内的符号长度；拿不到就用 1
+    // 消息里第一个引号内的符号长度，拿不到用 1
     private static int symbolLength(@NotNull String message) {
         for (String quote : new String[]{"'", "\"", "`"}) {
             int first = message.indexOf(quote);

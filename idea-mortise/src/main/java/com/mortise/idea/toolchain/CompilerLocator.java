@@ -28,7 +28,7 @@ public final class CompilerLocator {
         return locate(configured, env, pathEntries, workspaceRoots, Files::isRegularFile);
     }
 
-    // 存在性判断可注入：tools/check-integration.mjs 用它复核定位顺序
+    // 存在性判断可注入，tools/check-integration.mjs 用它复核定位顺序
     public static @Nullable Location locate(@Nullable String configured,
                                             @Nullable String env,
                                             @NotNull List<String> pathEntries,

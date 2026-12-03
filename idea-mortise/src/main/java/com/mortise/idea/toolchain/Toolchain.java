@@ -17,19 +17,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/*
- * 工具链定位：mortisec、标准库目录、Node 可执行文件
- * 顺序与 vscode-mortise/src/compiler.js、stdlib.js 一致，同一台机器上两种编辑器拿到同一结果
- */
+// 工具链定位：mortisec、标准库目录、Node 可执行文件
+// 顺序与 vscode-mortise/src/compiler.js、stdlib.js 一致，同一台机器上两种编辑器拿到同一结果
 public final class Toolchain {
 
     public static final String COMPILER_NAME = "mortisec";
-    private static final String[] STDLIB_SUFFIX = {"stdlib", "mortise", "lang"};
+    // 标准库根后缀：`<仓库>/stdlib/mortise`（分层布局，根下只有层目录，没有直接的 .mortise）
+    private static final String[] STDLIB_SUFFIX = {"stdlib", "mortise"};
+    // 递归探测深度：标准库最深是 `util/concurrent/`，限 3 避免把仓库根误判成标准库根
+    private static final int STDLIB_MAX_DEPTH = 3;
 
     private Toolchain() {
     }
 
-    /** mortisec 路径；找不到返回 null */
+    /** mortisec 路径，找不到返回 null */
     public static @Nullable Path compilerPath(@Nullable Project project) {
         Location location = locateCompiler(project);
         return location == null ? null : location.path();
@@ -44,7 +45,7 @@ public final class Toolchain {
                 workspaceRoots(project));
     }
 
-    /** 标准库目录（含 *.mortise 的那一层）；找不到返回 null */
+    /** 标准库目录（含 *.mortise 的那一层），找不到返回 null */
     public static @Nullable Path stdlibDir(@Nullable Project project) {
         Location location = locateStdlib(project);
         return location == null ? null : location.path();
@@ -63,14 +64,14 @@ public final class Toolchain {
             if (normalized != null) return new Location(normalized, "环境变量 MORTISE_STDLIB");
         }
         for (Path root : workspaceRoots(project)) {
-            Path candidate = root.resolve("stdlib").resolve("mortise").resolve("lang");
-            if (isStdlib(candidate)) return new Location(candidate, "工作区 stdlib/mortise/lang");
+            Path candidate = root.resolve("stdlib").resolve("mortise");
+            if (isStdlib(candidate)) return new Location(candidate, "工作区 stdlib/mortise");
         }
         Path compiler = compilerPath(project);
         if (compiler != null) {
             Path dir = compiler.getParent();
             for (int level = 0; level < 6 && dir != null; level++) {
-                Path candidate = dir.resolve("stdlib").resolve("mortise").resolve("lang");
+                Path candidate = dir.resolve("stdlib").resolve("mortise");
                 if (isStdlib(candidate)) return new Location(candidate, "编译器上级目录");
                 dir = dir.getParent();
             }
@@ -78,7 +79,7 @@ public final class Toolchain {
         return null;
     }
 
-    /** Node 可执行文件；找不到返回 null */
+    /** Node 可执行文件，找不到返回 null */
     public static @Nullable Path nodeExecutable() {
         Location location = locateNode();
         return location == null ? null : location.path();
@@ -105,13 +106,13 @@ public final class Toolchain {
             Path path = Paths.get(candidate);
             if (Files.isRegularFile(path)) return new Location(path, "常见安装位置");
         }
-        /* 版本管理器安装：IDEA 从桌面启动时不继承 shell 的 PATH，nvm / volta / fnm 里的 node 找不到 */
+        // 版本管理器安装：IDEA 从桌面启动时不继承 shell 的 PATH
         Location versionManager = locateVersionManagerNode(windows);
         if (versionManager != null) return versionManager;
         return null;
     }
 
-    /** 版本管理器里的 node：nvm → volta → fnm → asdf，先命中先用 */
+    // 版本管理器里的 node：nvm、volta、fnm、asdf，先命中先用
     private static @Nullable Location locateVersionManagerNode(boolean windows) {
         String home = System.getProperty("user.home", "");
         if (home.isEmpty()) return null;
@@ -137,7 +138,7 @@ public final class Toolchain {
         return null;
     }
 
-    /** 版本目录下取最新版本的 node：按版本号数值比较，v26 比 v9 新 */
+    // 版本目录下取最新版本的 node：按版本号数值比较，v26 比 v9 新
     private static @Nullable Location newestVersionedNode(@NotNull Path versionsDir,
                                                           @NotNull String binDir,
                                                           @NotNull String exe) {
@@ -163,7 +164,7 @@ public final class Toolchain {
         return null;
     }
 
-    /** 版本目录名倒序比较：v26.12.1 > v24.22.1 > v9.0.0 */
+    // 版本目录名倒序比较：v26.12.1 大于 v24.22.1，v24.22.1 大于 v9.0.0
     private static int compareVersionDesc(@NotNull Path left, @NotNull Path right) {
         return -compareVersion(left.getFileName().toString(), right.getFileName().toString());
     }
@@ -202,36 +203,68 @@ public final class Toolchain {
         return roots;
     }
 
-    /** 测试入口：标准库目录容错 */
+    // 测试入口：标准库目录容错
     static @Nullable Path normalizeStdlibForTest(@NotNull Path base) {
         return normalizeStdlib(base);
     }
 
-    /** 测试入口：版本管理器 node 探测 */
+    // 测试入口：版本管理器 node 探测
     static @Nullable Location locateVersionManagerNodeForTest(@NotNull Path home, boolean windows) {
         return locateVersionManagerNode(home, windows);
     }
 
-    /** 测试入口：版本号比较 */
+    // 测试入口：版本号比较
     static int compareVersionForTest(@NotNull String left, @NotNull String right) {
         return compareVersion(left, right);
     }
 
+    // 把用户填的任意层级归一到标准库根 `stdlib/mortise`：仓库根、`stdlib`、根本身都接受
+    // 迁移前的旧根（`…/mortise/lang`）也向上归一，那层现在只有核心库
     private static @Nullable Path normalizeStdlib(@NotNull Path base) {
-        if (isStdlib(base)) return base;
-        Path nested = base.resolve("stdlib").resolve("mortise").resolve("lang");
+        // 旧布局 .../mortise/lang → .../mortise
+        Path fileName = base.getFileName();
+        Path parent = base.getParent();
+        if (parent != null && fileName != null && parent.getFileName() != null
+                && "lang".equals(fileName.toString())
+                && "mortise".equals(parent.getFileName().toString())
+                && isStdlib(parent)) {
+            return parent;
+        }
+        // 给到仓库根：<base>/stdlib/mortise
+        Path nested = base.resolve("stdlib").resolve("mortise");
         if (isStdlib(nested)) return nested;
-        Path mortise = base.resolve("mortise").resolve("lang");
+        // 给到 `stdlib` 这一层：<base>/mortise
+        Path mortise = base.resolve("mortise");
         if (isStdlib(mortise)) return mortise;
-        Path lang = base.resolve("lang");
-        if (isStdlib(lang)) return lang;
+        // 已经是标准库根（或更内层）
+        if (isStdlib(base)) return base;
         return null;
     }
 
+    // 目录里（含限深度的子目录）有没有 .mortise：新根 `stdlib/mortise` 下只有子目录
+    // 只看直接文件会永远判否
     private static boolean isStdlib(@Nullable Path dir) {
         if (dir == null || !Files.isDirectory(dir)) return false;
-        File[] files = dir.toFile().listFiles((d, name) -> name.endsWith(".mortise"));
-        return files != null && files.length > 0;
+        return hasMortiseSource(dir, 0);
+    }
+
+    private static boolean hasMortiseSource(@NotNull Path dir, int depth) {
+        File[] entries = dir.toFile().listFiles();
+        if (entries == null) return false;
+        for (File entry : entries) {
+            String name = entry.getName();
+            // 跳过点文件与点目录：编辑器快照（.mortise-check-*.mortise）不算库源码
+            if (name.startsWith(".")) continue;
+            if (entry.isFile()) {
+                if (name.endsWith(".mortise")) return true;
+                continue;
+            }
+            if (entry.isDirectory() && depth + 1 < STDLIB_MAX_DEPTH
+                    && hasMortiseSource(entry.toPath(), depth + 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static @NotNull List<String> pathEntries() {
@@ -244,7 +277,8 @@ public final class Toolchain {
         return entries;
     }
 
-    static boolean isStdlibPath(@NotNull Path path) {
+    /** 目录是否是标准库根（递归探测 .mortise，MCP 侧兜底也用它） */
+    public static boolean isStdlibPath(@NotNull Path path) {
         return isStdlib(path);
     }
 

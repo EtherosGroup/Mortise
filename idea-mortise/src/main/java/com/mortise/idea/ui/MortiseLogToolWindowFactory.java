@@ -21,11 +21,9 @@ import javax.swing.JPanel;
 import java.awt.BorderLayout;
 import java.awt.datatransfer.StringSelection;
 
-/**
- * 「Mortise」工具窗口：工具链探测结果、LSP 与 MCP 状态、动作执行记录
- *
- * 只读文本 + 复制/清空两个按钮；面板关闭后缓冲保留，重开继续追加
- */
+// 「Mortise」工具窗口：工具链探测结果、LSP 与 MCP 状态、动作执行记录
+//
+// 只读文本 + 复制/清空两个按钮；面板关闭后缓冲保留，重开继续追加
 public final class MortiseLogToolWindowFactory implements ToolWindowFactory, DumbAware {
 
     @Override
@@ -61,7 +59,7 @@ public final class MortiseLogToolWindowFactory implements ToolWindowFactory, Dum
         toolWindow.getContentManager().addContent(content);
     }
 
-    /** 复制全部输出 */
+    // 复制全部输出
     private static final class CopyAction extends AnAction {
         private final JBTextArea textArea;
 
@@ -81,7 +79,7 @@ public final class MortiseLogToolWindowFactory implements ToolWindowFactory, Dum
         }
     }
 
-    /** 清空缓冲与面板 */
+    // 清空缓冲与面板
     private static final class ClearAction extends AnAction {
         private final MortiseLog log;
         private final JBTextArea textArea;
@@ -104,7 +102,7 @@ public final class MortiseLogToolWindowFactory implements ToolWindowFactory, Dum
         }
     }
 
-    /** 重新探测工具链并把结果写进面板 */
+    // 重新探测工具链并把结果写进面板
     private static final class RefreshAction extends AnAction {
         private final Project project;
 

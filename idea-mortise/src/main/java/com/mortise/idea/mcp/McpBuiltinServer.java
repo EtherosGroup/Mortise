@@ -6,12 +6,10 @@ import org.jetbrains.annotations.NotNull;
 import java.lang.reflect.Method;
 import java.util.Map;
 
-/**
- * IDEA 内置 MCP 服务器状态
- *
- * 读取 com.intellij.mcpserver 的设置与运行状态：端口、开关、运行中、连接地址
- * 反射调用，主插件未安装 MCP 服务器插件时不产生类链接
- */
+// IDEA 内置 MCP 服务器状态
+//
+// 读取 com.intellij.mcpserver 的设置与运行状态：端口、开关、运行中、连接地址
+// 反射调用，主插件未安装 MCP 服务器插件时不产生类链接
 public final class McpBuiltinServer {
 
     private static final String SETTINGS_CLASS = "com.intellij.mcpserver.settings.McpServerSettings";
@@ -25,7 +23,7 @@ public final class McpBuiltinServer {
         return McpJson.stringify(describe());
     }
 
-    /** 状态字段；插件未安装时返回空表 */
+    /** 状态字段，插件未安装时返回空表 */
     public static @NotNull Map<String, Object> describe() {
         Boolean enabled = enabled();
         Integer configuredPort = configuredPort();

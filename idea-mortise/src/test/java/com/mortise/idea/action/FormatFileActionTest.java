@@ -8,11 +8,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-/**
- * 本地格式化入口：内置格式化器在测试环境里能跑出规范格式
- *
- * 这条路径与 LSP 关闭时的「用 Mortise 格式化器」动作一致，只差 IDE 里的文档回写
- */
+// 本地格式化入口：内置格式化器在测试环境里能跑出规范格式
+//
+// 这条路径与 LSP 关闭时的「用 Mortise 格式化器」动作一致，只差 IDE 里的文档回写
 public final class FormatFileActionTest extends BasePlatformTestCase {
 
     public void testBundledFormatterNormalizesIndent() throws Exception {
@@ -78,7 +76,7 @@ public final class FormatFileActionTest extends BasePlatformTestCase {
         return runFormatter(node, formatter, file, 0);
     }
 
-    /** 进程调用放到后台线程：平台测试禁止在 EDT 上同步执行外部进程 */
+    // 进程调用放到后台线程，平台测试禁止在 EDT 上同步执行外部进程
     private String runFormatter(Path node, Path formatter, Path file, int lineWidth) throws Exception {
         java.util.concurrent.atomic.AtomicReference<String> stdout = new java.util.concurrent.atomic.AtomicReference<>();
         java.util.concurrent.atomic.AtomicReference<Exception> failure = new java.util.concurrent.atomic.AtomicReference<>();

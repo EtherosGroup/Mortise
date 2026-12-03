@@ -107,17 +107,17 @@
         "mortise.diagnostics.compiler": {
           "type": "boolean",
           "default": true,
-          "description": "打开或保存时调用 mortisec check，把编译器诊断显示为问题；未保存内容用同目录临时快照检查"
+          "description": "打开或保存时调用 mortisec check，编译器诊断显示为问题；未保存内容走同目录临时快照"
         },
         "mortise.diagnostics.compilerOnType": {
           "type": "boolean",
           "default": false,
-          "description": "输入时也运行编译器检查（默认只在打开与保存时）"
+          "description": "输入时也运行编译器检查（默认仅打开与保存时）"
         },
         "mortise.compiler.path": {
           "type": "string",
           "default": "",
-          "description": "mortisec 可执行文件路径；留空则依次查找 PATH 与 <工作区>/compiler/build/mortisec"
+          "description": "mortisec 可执行文件路径；查找顺序：PATH、<工作区>/compiler/build/mortisec（留空即自动查找）"
         },
         "mortise.compiler.args": {
           "type": "array",
@@ -130,42 +130,42 @@
         "mortise.stdlib.path": {
           "type": "string",
           "default": "",
-          "description": "标准库目录（stdlib/mortise/lang）；留空则依次在 $MORTISE_STDLIB、每个工作区根、mortisec 上两级、扩展目录上两级查找"
+          "description": "标准库目录（stdlib/mortise，分层布局）；查找顺序：$MORTISE_STDLIB、每个工作区根、mortisec 上两级、扩展目录上两级（留空即自动查找）"
         },
         "mortise.inlayHints.keywordNames": {
           "type": "boolean",
           "default": false,
-          "description": "在每个关键字后就地显示中文名（行内提示）"
+          "description": "关键字后就地显示中文名（行内提示）"
         },
         "mortise.inlayHints.parameterNames": {
           "type": "boolean",
           "default": false,
-          "description": "在调用点每个实参前显示形参名（行内提示；需要编译器 --symbols-json）"
+          "description": "调用点每个实参前显示形参名（行内提示；需要编译器 --symbols-json）"
         },
         "mortise.inlayHints.referenceCounts": {
           "type": "boolean",
           "default": true,
-          "description": "在声明（类/接口/枚举/函数/方法）签名的**右侧**显示「N 处引用」（行内提示，不占单独一行）；关掉即只剩代码镜头的默认行为"
+          "description": "声明（类/接口/枚举/函数/方法）签名**右侧**显示「N 处引用」（行内提示，不占单独一行）；关闭后回退代码镜头"
         },
         "mortise.formatting.lineWidth": {
           "type": "number",
           "default": 0,
-          "description": "格式化折行宽度：>0 时把长实参列表按顶层逗号折行、长二元表达式在运算符前折行（LSP formatting.lineWidth 同义）；0 = 不折行"
+          "description": "格式化折行宽度：>0 时长实参列表按顶层逗号折行、长二元表达式在运算符前折行（LSP formatting.lineWidth 同义）；0 = 不折行"
         },
         "mortise.formatting.alignCaseValues": {
           "type": "boolean",
           "default": false,
-          "description": "格式化时把同一 switch 内 case 标签的值右对齐成列（如 case   1: / case  10:；LSP formatting.alignCaseValues 同义）"
+          "description": "格式化时同一 switch 内 case 标签的值右对齐成列（如 case   1: / case  10:；LSP formatting.alignCaseValues 同义）"
         },
         "mortise.lsp.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "启用内置 LSP 客户端（实验性）：由 src/lsp/server.js 提供诊断/悬停/补全/跳转/引用/重命名/格式化/代码操作/代码镜头/行内提示/类型层级/调用层级；切换后需重载窗口"
+          "description": "启用内置 LSP 客户端（实验性）：由 src/lsp/server.js 提供诊断、悬停、补全、跳转、引用、重命名、格式化、代码操作、代码镜头、行内提示、类型层级、调用层级；切换后需重载窗口"
         },
         "mortise.lsp.trace": {
           "type": "boolean",
           "default": false,
-          "description": "把 LSP 客户端收到的通知方法名写到「Mortise」输出通道（调试用）"
+          "description": "LSP 客户端收到的通知方法名写入「Mortise」输出通道（调试用）"
         }
       }
     }

@@ -206,8 +206,8 @@ function maskLine(line) {
 
 /* 找出**数组字面量**的花括号位置：`new T[]{...}` 里的 `{}`
  *
- * 词法上 `{` 有两种含义——代码块 与 数组字面量。格式化器此前一律按代码块处理，于是
- * `s32[] a = new s32[]{1, 2, 3};` 会被拆成多行并在 `}` 后插分号，产出**语法错误**的代码
+ * 词法上 `{` 有两种含义：代码块与数组字面量；按代码块处理会把
+ * `s32[] a = new s32[]{1, 2, 3};` 拆成多行并在 `}` 后插分号，产出**语法错误**的代码
  * 判据：`{` 前面（跳过空白）紧邻一个**空方括号对** `[]`，即 `new T[]{` 形态
  * 返回 masked 里属于数组字面量的 `{`/`}` 下标集合（按配对栈匹配） */
 function arrayLitBraces(masked) {
@@ -242,7 +242,7 @@ function splitStatements(normalized) {
         return -1;
     };
     let paren = 0, bracket = 0;
-    /* `case X:` / `default:` 后还有内容 → 断行（case 体一行一条语句更易读） */
+    /* `case X:` / `default:` 后还有内容 → 断行（case 体一行一条语句） */
     if (/^(case\b|default\s*:)/.test(normalized.trim())) {
         for (let i = 0; i < masked.length; i++) {
             if (masked[i] === ":" && hasContentAfter(i + 1)) {
@@ -259,7 +259,7 @@ function splitStatements(normalized) {
         else if (ch === "[") bracket++;
         else if (ch === "]") bracket--;
         else if (ch === "{") {
-            if (litBraces.has(i)) continue;          /* 数组字面量：不是块，不在此断行 */
+            if (litBraces.has(i)) continue;          /* 数组字面量：不在此断行 */
             const n = nextNonSpace(i + 1);
             if (n >= 0 && masked[n] !== "}") cuts.add(n);
         } else if (ch === ";") {
@@ -391,8 +391,7 @@ function spaceOperators(line) {
 function endsWithBinaryOperator(maskedText) {
     const t = String(maskedText ?? "").trimEnd();
     if (!t) return false;
-    /* 块注释结束标记与行注释标记不算除法运算符（曾把多行块注释的结束行误判为续行，
-     * 其下一条语句被多缩进一级） */
+    /* 块注释结束标记与行注释标记按非运算符处理（多行块注释的结束行曾被误判为续行） */
     if (t.endsWith("*/") || t.endsWith("//")) return false;
     if (t.endsWith("&&") || t.endsWith("||") || t.endsWith("==") || t.endsWith("!=") ||
         t.endsWith("<=") || t.endsWith(">=")) return true;
@@ -463,7 +462,7 @@ function wrapBinaryExpr(line, width, unit) {
 }
 
 /* 长行折行：只对**含顶层逗号实参列表**的行做（函数调用/声明），把每个实参放到新行；
- * 含行注释、无括号或无顶层逗号的行不拆。返回多行（含原缩进） */
+ * 含行注释、无括号或无顶层逗号的行不拆；返回多行（含原缩进） */
 function wrapLongLine(line, width, unit) {
     if (!width || line.length <= width) return [line];
     const masked = maskLine(line);
@@ -510,7 +509,7 @@ function wrapLongLine(line, width, unit) {
  *  - 条件：在顶层二元运算符**前**断（续行以运算符开头，与既有 wrapBinaryExpr 风格一致）；
  *  - `for`：在顶层 `;` **后**断（续行以子句开头）
  * 续行缩进遵循本格式化器二次格式化时的既有规则（括号未闭合 +1 级；行首是二元运算符再 +1 级），
- * 因此结果幂等。含行注释、无顶层可断点、或行首是 `}`（`} else if` 形式）的行不处理 */
+ * 因此结果幂等；含行注释、无顶层可断点、或行首是 `}`（`} else if` 形式）的行不处理 */
 function wrapControlCondition(line, width, unit) {
     if (!width || line.length <= width) return [line];
     const masked = maskLine(line);

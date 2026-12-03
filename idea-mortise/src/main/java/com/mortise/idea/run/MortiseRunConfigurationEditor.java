@@ -17,7 +17,7 @@ import org.jetbrains.annotations.NotNull;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 
-/** 运行配置设置页：入口文件、程序参数、工作目录、编译器开关 */
+// 运行配置设置页：入口文件、程序参数、工作目录、编译器开关
 public final class MortiseRunConfigurationEditor extends SettingsEditor<RunConfiguration> {
 
     private final Project project;

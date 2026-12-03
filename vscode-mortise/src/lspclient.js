@@ -1,13 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * 最小 LSP 客户端（stdio + Content-Length 帧），零依赖、不依赖 vscode
+ * 最小 LSP 客户端（stdio + Content-Length 帧，零依赖）
  *
- * 用途：给 VS Code 扩展（后续轮次）和 headless 自检提供与 src/lsp/server.js 通信的能力
- * 只实现客户端需要的最小协议面：initialize / initialized / didOpen / didChange / didClose /
- * 任意 request/notify、publishDiagnostics 等通知事件、shutdown / exit
- *
- * 设计：纯 Node（EventEmitter + child_process），vscode 相关适配不放在这里，便于
- * tools/check-lspclient.mjs 在无 VS Code 环境里跑真实端到端
+ * 协议面：initialize / initialized / didOpen / didChange / didClose / 任意 request 与 notify
+ *         publishDiagnostics 等通知事件、shutdown / exit
+ * 纯 Node（EventEmitter + child_process），vscode 适配在 lspwiring.js
  */
 
 const { spawn } = require("node:child_process");
@@ -21,7 +18,7 @@ function encodeMessage(message) {
     return Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii"), body]);
 }
 
-/* 增量帧解析器：push(chunk) → 返回本次解析出的消息数组（跨 chunk 的半包留在内部） */
+// 增量帧解析：push(chunk) 返回本次的消息数组，半包留在内部
 class MessageParser {
     constructor() { this.buffer = Buffer.alloc(0); }
     push(chunk) {
@@ -33,7 +30,7 @@ class MessageParser {
             const header = this.buffer.slice(0, headerEnd).toString("ascii");
             const m = /content-length:\s*(\d+)/i.exec(header);
             if (!m) {
-                /* 头非法：丢掉这段头，避免死循环 */
+                // 头非法：丢弃
                 this.buffer = this.buffer.slice(headerEnd + HEADER_END.length);
                 continue;
             }
@@ -45,7 +42,7 @@ class MessageParser {
             try {
                 out.push(JSON.parse(body));
             } catch (err) {
-                /* 非法 JSON 交给调用方通过 onError 报；这里跳过该帧 */
+                // 非法 JSON：跳过该帧
                 out.push({ __parseError: String(err?.message ?? err) });
             }
         }
@@ -54,15 +51,8 @@ class MessageParser {
 }
 
 class LspClient extends EventEmitter {
-    /**
-     * @param {object} opts
-     * @param {string} opts.serverPath  LSP 服务器入口（node 脚本）
-     * @param {string[]} [opts.serverArgs]
-     * @param {string} [opts.cwd]
-     * @param {object} [opts.env]
-     * @param {string} [opts.nodePath]  默认 process.execPath
-     * @param {number} [opts.requestTimeoutMs] 默认 20000
-     */
+    // opts：serverPath（LSP 服务器入口）、serverArgs、cwd、env、
+    //       nodePath（默认 process.execPath）、requestTimeoutMs（默认 20000）
     constructor(opts = {}) {
         super();
         if (!opts.serverPath) throw new Error("LspClient: 缺少 serverPath");
@@ -155,7 +145,7 @@ class LspClient extends EventEmitter {
         this._write({ jsonrpc: "2.0", method, params });
     }
 
-    /* initialize 握手（成功后发送 initialized 通知），返回服务器 capabilities 等原始结果 */
+    // initialize 握手（成功后发 initialized 通知），返回服务器 capabilities
     async initialize(params = {}) {
         const result = await this.request("initialize", params);
         this.serverCapabilities = result?.capabilities ?? {};
@@ -164,7 +154,7 @@ class LspClient extends EventEmitter {
         return result;
     }
 
-    /* 优雅关闭：shutdown 请求 → exit 通知 → 等待进程退出（超时则 kill） */
+    // 优雅关闭：shutdown → exit → 等进程退出，超时 kill
     async shutdown({ timeoutMs = 5000 } = {}) {
         if (!this._started || this.exited) return this.exitCode;
         try { await this.request("shutdown", null, { timeoutMs }); } catch { /* 服务器可能已退出 */ }
@@ -180,14 +170,14 @@ class LspClient extends EventEmitter {
         return this.exitCode;
     }
 
-    /* 强制结束（测试清理用） */
+    // 强制结束（测试清理用）
     kill() {
         if (this.child && !this.exited) {
             try { this.child.kill("SIGKILL"); } catch { /* ignore */ }
         }
     }
 
-    /* 把文件路径转 file:// URI（POSIX；Windows 盘符也做基本处理） */
+    // 文件路径 → file:// URI（POSIX；Windows 盘符做基本处理）
     static pathToUri(path) {
         const p = String(path ?? "").replace(/\\/g, "/");
         if (/^[A-Za-z]:\//.test(p)) return `file:///${p}`;

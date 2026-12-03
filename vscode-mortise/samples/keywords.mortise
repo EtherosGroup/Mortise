@@ -63,6 +63,15 @@ s32 total(s32... xs) {
     return acc;
 }
 
+/* 上下文关键字 move：foreach 的 in 之后按值消费数组 */
+s32 consume(s32[] items) {
+    s32 acc = 0;
+    foreach (s32 x in move items) {
+        acc = acc + x;
+    }
+    return acc;
+}
+
 s32 main(char** argv) {
     final s32 limit = 10;
     bool flag = true;

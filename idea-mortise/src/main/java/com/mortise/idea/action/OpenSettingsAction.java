@@ -7,7 +7,7 @@ import com.intellij.openapi.project.DumbAwareAction;
 import com.mortise.idea.settings.MortiseConfigurable;
 import org.jetbrains.annotations.NotNull;
 
-// 打开 Mortise 设置页：状态栏菜单入口
+// 打开 Mortise 设置页，状态栏菜单入口
 public final class OpenSettingsAction extends DumbAwareAction {
 
     public OpenSettingsAction() {

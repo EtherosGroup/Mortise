@@ -19,12 +19,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 工具结果 JSON
- *
- * 文本与 structuredContent 由同一份值生成，协议两侧同源
- * Gson 负责排版，kotlinx 负责结构化内容
- */
+// 工具结果 JSON
+//
+// 文本与 structuredContent 由同一份值生成
+// Gson 负责排版，kotlinx 负责结构化内容
 final class McpJson {
 
     private static final Gson GSON = new GsonBuilder()
@@ -35,13 +33,13 @@ final class McpJson {
     private McpJson() {
     }
 
-    /** 工具成功结果 */
+    // 工具成功结果
     static @NotNull McpToolCallResult result(@NotNull Map<String, ?> value) {
         String text = GSON.toJson(value);
         return McpToolCallResult.Companion.text(text, objectOrNull(text));
     }
 
-    /** 工具错误结果 */
+    // 工具错误结果
     static @NotNull McpToolCallResult error(@NotNull String message) {
         Map<String, Object> value = object();
         value.put("ok", false);
@@ -49,25 +47,25 @@ final class McpJson {
         return error(value);
     }
 
-    /** 工具错误结果，带字段 */
+    // 带字段的工具错误结果
     static @NotNull McpToolCallResult error(@NotNull Map<String, ?> value) {
         String text = GSON.toJson(value);
         return McpToolCallResult.Companion.error(text, objectOrNull(text));
     }
 
-    /** 编译器 JSON 透传 */
+    // 编译器 JSON 透传
     static @NotNull McpToolCallResult payload(@Nullable JsonElement element) {
         if (element == null) return error("编译器无 JSON 输出");
         String text = GSON.toJson(toJava(element));
         return McpToolCallResult.Companion.text(text, element instanceof JsonObject object ? object : null);
     }
 
-    /** 新建有序对象 */
+    // 有序空对象
     static @NotNull Map<String, Object> object() {
         return new LinkedHashMap<>();
     }
 
-    /** 新建数组 */
+    // 新建数组
     static @NotNull List<Object> array() {
         return new ArrayList<>();
     }
@@ -102,7 +100,7 @@ final class McpJson {
         return primitive.isString() ? primitive.getContent() : null;
     }
 
-    /** 标量原文：数字与布尔也返回内容 */
+    // 标量原文，数字与布尔也返回内容
     static @Nullable String rawMember(@Nullable JsonObject object, @NotNull String key) {
         if (object == null) return null;
         JsonElement element = object.get(key);
@@ -123,7 +121,7 @@ final class McpJson {
         return fallback;
     }
 
-    /** 数组元素转为 Java 值（对象 → Map，数组 → List） */
+    // 数组元素转 Java 值：对象转 Map，数组转 List
     static @NotNull List<Object> toJavaList(@Nullable JsonElement element) {
         List<Object> values = array();
         if (!(element instanceof JsonArray array)) return values;
@@ -131,7 +129,7 @@ final class McpJson {
         return values;
     }
 
-    /** kotlinx JSON → Java 值 */
+    // kotlinx JSON 转 Java 值
     static @Nullable Object toJava(@Nullable JsonElement element) {
         if (element == null || element instanceof JsonNull) return null;
         if (element instanceof JsonObject object) {
@@ -163,7 +161,7 @@ final class McpJson {
         }
     }
 
-    /** 输出截断 */
+    // 输出截断
     static @NotNull Clip clip(@Nullable String text, int limit) {
         String value = text == null ? "" : text;
         if (value.length() <= limit) return new Clip(value, false, value.length());
@@ -174,7 +172,7 @@ final class McpJson {
         return path == null ? "" : path.toString();
     }
 
-    /** 截断结果 */
+    // 截断结果
     record Clip(@NotNull String text, boolean truncated, int bytes) {
     }
 }

@@ -2,14 +2,13 @@
 /*
  * 工作区诊断 → VS Code 友好的纯数据（零依赖，不 require vscode）
  *
- * 供扩展的 `mortise.checkWorkspace` 命令把 LSP `workspace/diagnostic` 报告（经
- * lspwiring.requestWorkspaceDiagnostics 转换后的扁平描述）落进一个**只读**诊断集合，
- * 让整工作区诊断出现在「问题」面板里；也便于无 VS Code 环境下单测
+ * mortise.checkWorkspace 把 LSP workspace/diagnostic 报告（lspwiring.requestWorkspaceDiagnostics
+ * 转换后的扁平描述）落进只读诊断集合，整工作区诊断进「问题」面板
  *
  * 输入：{ items: [{ uri, path, version, kind, resultId, diagnostics: [{range, severity, message, source, code}] }] }
- * 输出：{ byUri: [{ uri, diagnostics: [{ line, col, length, severity, message, source, code }] }],
+ * 输出：{ byUri: [{ uri, diagnostics: [{ line, col, length, severity, message, source, code }] }]
  *        fileCount, diagnosticCount, filesWithDiagnostics }
- *   - line/col 为 0-based（与 vscode.Diagnostic 一致）；length 取消息里第一个符号名，取不到为 1；
+ *   - line/col 为 0-based（与 vscode.Diagnostic 一致）；length 取消息里第一个符号名，取不到为 1
  *   - severity 沿用 lspconvert 的 0 起映射（0=Error, 1=Warning, 2=Info, 3=Hint）
  */
 
@@ -51,8 +50,8 @@ function reportToDiagnostics(report) {
     return { byUri, fileCount: items.length, diagnosticCount, filesWithDiagnostics: byUri.length };
 }
 
-/* 单文件增量：在既有条目列表里替换/插入/删除某个 uri 的条目（返回新数组，不改入参）
- * entries 形如 [{uri, diagnostics}]；diagnostics 为空 → 删除该 uri 条目 */
+// 单文件增量：替换 / 插入 / 删除某个 uri 的条目，返回新数组
+// entries 形如 [{uri, diagnostics}]；diagnostics 为空删除该 uri 条目
 function upsertEntry(entries, uri, diagnostics) {
     const list = Array.isArray(entries) ? entries : [];
     const rest = list.filter((e) => e && e.uri !== uri);
@@ -60,13 +59,13 @@ function upsertEntry(entries, uri, diagnostics) {
     const index = list.findIndex((e) => e && e.uri === uri);
     const entry = { uri, diagnostics };
     if (index < 0) return [...rest, entry];
-    /* 保持原有顺序：在原位置替换 */
+    // 原位置替换
     const out = list.slice();
     out[index] = entry;
     return out;
 }
 
-/* 一行摘要（写输出通道 / 弹提示用）；limit 用于提示文件数上限被截断 */
+// 一行摘要（输出通道 / 提示用）；truncated 表示文件数截断
 function summarize(report, { truncated = false } = {}) {
     const s = reportToDiagnostics(report);
     const suffix = truncated ? `，已截断（前 ${s.fileCount} 个文件）` : "";

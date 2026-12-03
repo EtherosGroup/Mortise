@@ -16,12 +16,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/*
- * mortisec 调用封装
- *
- * 参数一律 argv 直传，不经过 shell；工作目录取源文件所在目录，
- * 便于编译器按相对路径解析 import
- */
+// mortisec 调用封装
+//
+// 参数一律 argv 直传，不经过 shell；工作目录取源文件所在目录，
+// 便于编译器按相对路径解析 import
 public final class CompilerRunner {
 
     public static final int DEFAULT_TIMEOUT_MS = 30_000;
@@ -52,14 +50,10 @@ public final class CompilerRunner {
         try {
             snapshot = writeSnapshot(sourceFile, text);
             List<String> args = checkArgs(warnings);
-            /* 快照替代的是**原文件**：原文件若在标准库目录里（编辑标准库源码时就是这样），
-             * `--stdlib` 会把原文件也收录进来 ⇒ 同一批声明进单元两次，报
-             * `duplicate declaration of class 'Iterable' in namespace 'iterable'`
-             * 把原文件从 `--stdlib` 结果里排除掉（快照路径与原文件路径不同，编译器无法自行识别） */
-            /* 快照与**被它替代的原文件**都从 `--stdlib` 收录里排除：
-             * 两者内容相同，任何一个被 `--stdlib` 收录都会与显式输入重复
-             * （快照名 `.mortise-idea-*.mortise` 虽以点开头、当前扫描会跳过，
-             *  但环境差异下仍可能落入扫描范围，排除是双保险） */
+            // 快照替代的是原文件：原文件若在标准库目录里，`--stdlib` 会把原文件也收录进来
+            // 同一批声明进单元两次，报 duplicate declaration
+            // 快照与被替代的原文件都从 `--stdlib` 收录里排除（快照路径与原文件路径不同）
+            // （快照名 `.mortise-idea-*.mortise` 以点开头，当前扫描会跳过）
             return run(project, snapshot, args, DEFAULT_TIMEOUT_MS, sourceFile, snapshot);
         } finally {
             if (snapshot != null) {
@@ -85,7 +79,7 @@ public final class CompilerRunner {
         return args;
     }
 
-    /** 任意子命令；args 里不含输入文件路径 */
+    /** 任意子命令，args 里不含输入文件路径 */
     public static @NotNull Result run(@Nullable Project project,
                                       @NotNull Path inputFile,
                                       @NotNull List<String> args,
@@ -93,12 +87,9 @@ public final class CompilerRunner {
         return run(project, inputFile, args, timeoutMs, null);
     }
 
-    /**
-     * 任意子命令；args 里不含输入文件路径
-     *
-     * @param excludeFromStdlib 需要从 `--stdlib` 收录结果里排除的文件（编辑器快照场景：传**被快照替代的
-     *                          原文件**）。null 表示不排除
-     */
+    // 任意子命令，args 里不含输入文件路径
+    //
+    // @param excludeFromStdlib 需要从 `--stdlib` 收录结果里排除的文件（编辑器快照场景传被替代的原文件），null 表示不排除
     public static @NotNull Result run(@Nullable Project project,
                                       @NotNull Path inputFile,
                                       @NotNull List<String> args,
@@ -107,9 +98,7 @@ public final class CompilerRunner {
         return run(project, inputFile, args, timeoutMs, excludeFromStdlib, null);
     }
 
-    /**
-     * 同上，另加一个需要排除的文件（编辑器快照本身）
-     */
+    // 同上，另加一个需要排除的文件（编辑器快照本身）
     public static @NotNull Result run(@Nullable Project project,
                                       @NotNull Path inputFile,
                                       @NotNull List<String> args,
@@ -139,9 +128,8 @@ public final class CompilerRunner {
         }
         command.addAll(MortiseSettings.getInstance().extraArgs());
 
-        /* 诊断开关：`MORTISE_DEBUG_ARGS=1` 时把完整命令行追加到
-         * `~/.mortise-idea-args.log`，用于排查「编辑器里报了但手工复现不出来」的编译诊断
-         * （：duplicate declaration 反复出现而命令行未知）。默认关闭、零开销 */
+        // 诊断开关：`MORTISE_DEBUG_ARGS=1` 时把完整命令行追加到 `~/.mortise-idea-args.log`
+        // 用于排查「编辑器里报了但手工复现不出来」的编译诊断，默认关闭
         if (System.getenv("MORTISE_DEBUG_ARGS") != null) {
             try {
                 java.nio.file.Path log = Path.of(System.getProperty("user.home"), ".mortise-idea-args.log");
@@ -175,12 +163,12 @@ public final class CompilerRunner {
         return snapshot;
     }
 
-    /** 取消/超时判定：ProcessOutput 未正常结束 */
+    /** 超时判定：ProcessOutput 是否超时 */
     public static boolean timedOut(@NotNull ProcessOutput output) {
         return output.isTimeout();
     }
 
-    /** 进度条文案用 */
+    /** 检查进度指示器是否已取消 */
     public static void checkCanceled(@Nullable ProgressIndicator indicator) {
         if (indicator != null && indicator.isCanceled()) {
             throw new com.intellij.openapi.progress.ProcessCanceledException();

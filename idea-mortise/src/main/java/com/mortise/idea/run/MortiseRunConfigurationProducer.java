@@ -11,11 +11,9 @@ import org.jetbrains.annotations.NotNull;
 
 import java.nio.file.Path;
 
-/**
- * 右键 / 运行按钮：当前打开的是 Mortise 文件就直接可运行
- *
- * 入口文件取当前编辑器里的文件；工作区相对路径便于配置随项目移动
- */
+// 右键 / 运行按钮：当前打开的是 Mortise 文件即可运行
+//
+// 入口文件取当前编辑器里的文件；工作区相对路径便于配置随项目移动
 public final class MortiseRunConfigurationProducer extends LazyRunConfigurationProducer<MortiseRunConfiguration> {
 
     @Override

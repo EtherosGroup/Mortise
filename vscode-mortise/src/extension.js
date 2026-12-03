@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Mortise 扩展入口：诊断、悬停 / 补全、行内提示
+ * Mortise 扩展入口：诊断、悬停、补全、行内提示
  *
  * 诊断两路来源，合并进同一个 DiagnosticCollection：
- * - mortise：本地轻量规则（lint.js），随输入实时刷新
- * - mortisec：真实编译器 check（compiler.js），打开 / 保存时运行；compilerOnType 时输入也运行
- *   未保存内容写同目录临时快照再编译，结束后删除，诊断位置仍映射回编辑器
- * 悬停与补全：关键字（含上下文关键字）+ 基础类型，带中文名、语义、规范出处与本地文档链接
+ * - mortise：本地轻量规则（lint.js）
+ * - mortisec：编译器 check（compiler.js），打开与保存时运行，compilerOnType 时输入也运行
+ * 未保存内容写同目录临时快照再编译，诊断位置映射回编辑器
+ * 悬停与补全：关键字、上下文关键字、基础类型
  *
- * 纯逻辑放在 keywords.js / lint.js / compiler.js，这里只做 vscode 接线，便于 tools/check-extension.mjs 单测
+ * 纯逻辑在 keywords.js / lint.js / compiler.js，本文件只做 vscode 接线
  */
 
 const path = require("node:path");
@@ -29,8 +29,8 @@ const CONFIG = "mortise";
 const OUTPUT_NAME = "Mortise";
 const DEBOUNCE_MS = 800;
 
-/* 代码读取的全部设置项（完整键名）；tools/check-extension.mjs 与 package.json 比对
- * formatting.* 只被 LSP（src/lsp/server.js）使用，这里与 package.json 声明保持一致，供设置界面展示 */
+// 设置项完整键名，tools/check-extension.mjs 与 package.json 比对
+// formatting.* 只被 LSP（src/lsp/server.js）使用
 const SETTINGS = [
     "mortise.diagnostics.enabled",
     "mortise.diagnostics.severity",
@@ -51,7 +51,7 @@ const [DIAG_ENABLED, DIAG_SEVERITY, COMPILER_ENABLED, COMPILER_ON_TYPE, COMPILER
 const LSP_ENABLED = "mortise.lsp.enabled";
 const LSP_TRACE = "mortise.lsp.trace";
 
-/* 注册的命令（checkFile 在 package.json contributes 里；openDoc 只注册，供文档链接调用） */
+// 注册的命令
 const COMMANDS = [
     "mortise.checkFile",
     "mortise.openDoc",
@@ -74,7 +74,7 @@ const KIND = {
 
 let runtime = null;
 
-/* 光标处的词；顺序：关键字 → 上下文关键字 → 基础类型 */
+// 光标处的词（关键字 → 上下文关键字 → 基础类型）
 function symbolAt(documentText, offset) {
     let start = offset, end = offset;
     const isWord = (c) => c !== undefined && /[A-Za-z0-9_]/.test(c);
@@ -90,14 +90,14 @@ function symbolAt(documentText, offset) {
     return null;
 }
 
-/* 光标处的关键字（标识符为界），保留旧签名 */
+// 光标处的关键字
 function keywordAt(documentText, offset) {
     const hit = symbolAt(documentText, offset);
     if (!hit || hit.kind !== "keyword") return null;
     return { kw: hit.kw, start: hit.start, end: hit.end };
 }
 
-/* 一行里出现的所有关键字（含上下文关键字；注释/字符串已屏蔽） */
+// 一行里的关键字（注释与字符串已屏蔽）
 function keywordsInLine(rawLine) {
     const blanked = blankOutLiterals(rawLine);
     const out = [];
@@ -112,15 +112,15 @@ function activate(context) {
     const vscode = require("vscode");
 
     const config = () => vscode.workspace.getConfiguration(CONFIG);
-    /* 完整键名 → getConfiguration("mortise").get(去掉前缀) */
+// 完整键名取设置值
     const setting = (fullKey, fallback) => {
         const key = fullKey.startsWith(`${CONFIG}.`) ? fullKey.slice(CONFIG.length + 1) : fullKey;
         return config().get(key, fallback);
     };
-    const lspEnabled = setting(LSP_ENABLED, false);   /* 实验性：需重载窗口生效（必须在 setting 之后取值） */
+    const lspEnabled = setting(LSP_ENABLED, false);   // 激活时取值，改动需重载窗口
 
     const output = vscode.window.createOutputChannel(OUTPUT_NAME);
-    /* 启用 LSP 时诊断由 LSP 客户端接管（单独的 DiagnosticCollection），避免两套诊断打架 */
+    // LSP 模式：诊断由客户端接管
     const collection = lspEnabled ? null : vscode.languages.createDiagnosticCollection(LANGUAGE);
     context.subscriptions.push(output);
     if (collection) context.subscriptions.push(collection);
@@ -135,21 +135,19 @@ function activate(context) {
     };
     runtime = { state, output, collection, lsp: null, lspClients: [], get workspaceCollection() { return workspaceCollection; } };
     let lspClient = null;
-    /* LSP 模式下载入真正的重启实现；默认给出「未启用」提示 */
+    // LSP 模式下的重启实现
     let restartLsp = async () => {
         vscode.window.showWarningMessage("Mortise: LSP 客户端未启用（设置 mortise.lsp.enabled 后重载窗口）");
     };
-    /* 工作区检查结果落在独立集合里（只读性质：每次命令运行整体替换，不参与实时诊断） */
+    // 工作区检查结果集合：整体替换，不参与实时诊断
     let workspaceCollection = null;
-    /* 上次工作区检查覆盖的文件（含没有诊断的）：保存后据此决定是否增量刷新该文件，
-     * 这样「修好 → 条目消失」之后「再次弄坏 → 条目重新出现」也能覆盖 */
+    // 上次工作区检查覆盖的文件
     const workspaceCheckedUris = new Set();
-    /* 工作区集合的**单项增量更新**（保存/关闭/重命名时用）：只替换该 URI 的条目，
-     * 不动其它文件的诊断——避免每次保存都整体重算/清空问题面板 */
+    // 单项增量更新：只替换该 URI 的条目
     function updateWorkspaceDiagnosticFor(uri, flatDiagnostics) {
         if (!workspaceCollection) return;
         const textUri = typeof uri === "string" ? vscode.Uri.parse(uri) : uri;
-        /* 语义与 workspacediag.upsertEntry 一致：空诊断 → 删除该 URI 条目 */
+        // 空诊断删除该 URI 条目
         if (!Array.isArray(flatDiagnostics) || flatDiagnostics.length === 0) {
             workspaceCollection.delete(textUri);
             return;
@@ -164,7 +162,7 @@ function activate(context) {
         workspaceCollection.set(textUri, diags);
     }
 
-    /* 工作区集合的重置：清空集合与被覆盖 URI（工作区根变化 / 需要整体重算时用） */
+    // 重置工作区集合
     function resetWorkspaceDiagnostics(reason) {
         if (!workspaceCollection) return;
         workspaceCollection.clear();
@@ -172,7 +170,7 @@ function activate(context) {
         if (reason) output.appendLine(`[workspace] 已清空工作区诊断（${reason}）`);
     }
 
-    /* 删除/重命名后的剪枝：文件没了，它的工作区条目也不该留着 */
+    // 删除文件后的条目剪枝
     function dropWorkspaceEntries(uris, reason) {
         if (!workspaceCollection || !Array.isArray(uris) || !uris.length) return;
         let dropped = 0;
@@ -277,7 +275,7 @@ function activate(context) {
     }
 
     function refreshLint(doc) {
-        if (lspEnabled) return;   /* LSP 客户端自带 lint + 编译器诊断 */
+        if (lspEnabled) return;   // LSP 客户端自带诊断
         if (doc.languageId !== LANGUAGE) return;
         const key = keyOf(doc);
         const enabled = setting(DIAG_ENABLED, true);
@@ -299,8 +297,7 @@ function activate(context) {
         publish(doc);
     }
 
-    /* 标准库定位：设置 → 环境变量 → 工作区根 → 编译器上两级 → 扩展目录（详见 src/stdlib.js）
-     * 结果缓存到 (compilerPath, 根列表, 设置值) 变化为止，避免每次检查都 stat 一遍 */
+    // 标准库定位结果缓存
     let stdlibCache = { key: "", result: null };
     function resolveStdlib() {
         const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
@@ -318,7 +315,7 @@ function activate(context) {
         return result;
     }
 
-    /* 编译器参数：用户的 mortise.compiler.args + 自动追加 --stdlib（用户已显式给过则不重复加） */
+    // 编译器参数：设置项参数 + 自动追加 --stdlib
     function compilerArgsFor() {
         const args = normalizeArgs(setting(COMPILER_ARGS, []));
         if (stdlibmod.hasStdlibArg(args)) return args;
@@ -331,9 +328,8 @@ function activate(context) {
         return value.filter((arg) => typeof arg === "string" && arg.trim() !== "");
     }
 
-    /* 单次运行：定位编译器、跑 check、把结果写进诊断集合
-     * 脏缓冲区把 doc.getText() 写同目录临时快照（.mortise-check-*）再编译，结束删除；
-     * 写失败 / 删失败只写输出通道，不抛异常 */
+    // 单次检查：定位编译器、跑 check、写诊断集合
+    // 脏缓冲区写同目录临时快照再编译，写失败与删失败只写输出通道
     async function runOnce(doc, options) {
         if (!compilerEnabled() && !options.ignoreDisabled) return null;
 
@@ -379,7 +375,7 @@ function activate(context) {
             if (state.controllers.get(key) === controller) state.controllers.delete(key);
         }
 
-        /* deactivate 已发生 / 文档已关闭：不再碰已释放的集合与输出通道 */
+        // 已 deactivate：集合与输出通道已释放
         if (!runtime || runtime.state !== state) return null;
         if (!state.runs.has(key)) return null;
 
@@ -398,10 +394,9 @@ function activate(context) {
         return result;
     }
 
-    /* 运行编译器检查；同一文档已有运行则复用同一个 Promise，运行期间的新请求合并成一次重跑
-     * options.ignoreDisabled：手动命令不受 mortise.diagnostics.compiler 关闭影响 */
+    // 运行编译器检查：同一文档复用进行中的运行
     function runCompilerFor(doc, options = {}) {
-        if (lspEnabled) return Promise.resolve(null);   /* 由 LSP 客户端负责；手动检查走 pull diagnostics */
+        if (lspEnabled) return Promise.resolve(null);   // LSP 模式由客户端负责
         if (!doc || doc.languageId !== LANGUAGE) return Promise.resolve(null);
         const key = keyOf(doc);
         const existing = state.runs.get(key);
@@ -430,11 +425,10 @@ function activate(context) {
         return entry.promise;
     }
 
-    /* 保存后只刷新「工作区集合」里已有该文件的条目：单文件 check → 扁平化 → 替换条目
-     * 集合里没有该 URI（用户没跑过工作区检查）时什么都不做，避免平白多跑编译器 */
+    // 保存后刷新工作区集合里该文件的条目
     async function refreshWorkspaceEntryFor(doc) {
         if (!workspaceCollection || doc.languageId !== LANGUAGE) return;
-        if (!workspaceCheckedUris.has(doc.uri.toString())) return;   /* 上次工作区检查没覆盖它 */
+        if (!workspaceCheckedUris.has(doc.uri.toString())) return;   // 上次工作区检查未覆盖
         const found = locate();
         if (!found) return;
         try {
@@ -459,7 +453,7 @@ function activate(context) {
         }
     }
 
-    /* 输入时运行：debounce；脏缓冲区在 runOnce 里写同目录临时快照检查 */
+    // 输入时运行（debounce）
     function scheduleCompiler(doc, delay = DEBOUNCE_MS) {
         const key = keyOf(doc);
         clearTimer(key);
@@ -486,7 +480,7 @@ function activate(context) {
             const doc = event.document;
             if (doc.languageId !== LANGUAGE) return;
             refreshLint(doc);
-            clearCompiler(doc);   /* 旧诊断与当前缓冲区不再对应 */
+            clearCompiler(doc);   // 旧诊断已不对应当前缓冲区
             if (compilerEnabled() && setting(COMPILER_ON_TYPE, false)) scheduleCompiler(doc);
         }),
         vscode.workspace.onDidSaveTextDocument((doc) => {
@@ -507,16 +501,15 @@ function activate(context) {
             collection?.delete(doc.uri);
             workspaceCollection?.delete(doc.uri);
             workspaceCheckedUris.delete(doc.uri.toString());
-            /* 关掉最后一个 Mortise 文件时清空整张表：之后再有诊断应当来自新的工作区检查，
-             * 而不是上一轮的残留（问题面板会显示「幽灵」条目） */
+            // 关闭最后一个 Mortise 文件时清空工作区集合
             const stillOpen = (vscode.workspace.textDocuments ?? []).some((d) => d.languageId === LANGUAGE && d !== doc);
             if (!stillOpen) resetWorkspaceDiagnostics("所有 Mortise 文件已关闭");
         }),
-        /* 工作区根变化：旧根下的诊断不再成立，整体清空 */
+        // 工作区根变化时整体清空
         vscode.workspace.onDidChangeWorkspaceFolders
             ? vscode.workspace.onDidChangeWorkspaceFolders(() => resetWorkspaceDiagnostics("工作区文件夹已变化"))
             : { dispose() { /* 老版本 VS Code 无此事件 */ } },
-        /* 删除/重命名文件：剪掉对应条目（重命名时旧 URI 的条目失效） */
+        // 删除或重命名文件时剪掉条目
         vscode.workspace.onDidDeleteFiles
             ? vscode.workspace.onDidDeleteFiles((event) => {
                 dropWorkspaceEntries((event?.files ?? []).map((f) => f?.toString?.() ?? String(f)), "文件已删除");
@@ -531,16 +524,14 @@ function activate(context) {
             if (!event.affectsConfiguration(CONFIG)) return;
             if (event.affectsConfiguration(`${CONFIG}.compiler.path`)) state.missingNotified = false;
             updateStatusBar();
-            /* 标准库路径变化：LSP 侧的 stdlib 缓存要重建。配置会经 didChangeConfiguration 转发
-             * （lspwiring 已在监听），这里只需让本地的解析缓存失效并重启语言服务器 */
+            // 标准库路径变化：清缓存并重启语言服务器
             if (event.affectsConfiguration("mortise.stdlib.path") && lspEnabled) {
                 stdlibCache = { key: "", result: null };
                 output.appendLine(`[stdlib] 标准库路径已更改为「${setting("mortise.stdlib.path", "") || "(自动)"}」，正在重启语言服务器…`);
                 void restartLsp();
                 return;
             }
-            /* LSP 开关只能在激活时决定（客户端与 provider 都已注册好）→ 明确提示需要重载窗口，
-             * 并给一个「立即重载」按钮，避免用户以为设置没生效 */
+            // LSP 开关只在激活时决定：提示重载窗口
             if (event.affectsConfiguration(LSP_ENABLED) && setting(LSP_ENABLED, false) !== lspEnabled) {
                 const want = setting(LSP_ENABLED, false);
                 output.appendLine(`[lsp] mortise.lsp.enabled 已改为 ${want}：需要重载窗口生效（当前会话仍是 ${lspEnabled}）`);
@@ -552,7 +543,7 @@ function activate(context) {
                         void vscode.commands.executeCommand("workbench.action.reloadWindow");
                     }
                 });
-                return;   /* 其它设置等重载后再应用，避免半启用状态 */
+                return;   // 其它设置等重载后应用
             }
             if (lspEnabled) return;   /* LSP 适配层自行转发 didChangeConfiguration */
             const enabled = compilerEnabled();
@@ -628,7 +619,7 @@ function activate(context) {
         }
     }
 
-    /* 代码镜头点击：跳到引用列表（LSP Location[] → editor.action.showReferences） */
+    // 代码镜头跳转到引用列表
     async function showReferencesCommand(targetUri, position, locations) {
         try {
             const declUri = typeof targetUri === "string" ? vscode.Uri.parse(targetUri) : targetUri;
@@ -683,12 +674,12 @@ function activate(context) {
         else vscode.window.showInformationMessage(`Mortise: ${count} 条编译器诊断`);
     }
 
-    /* 工作区检查：LSP 模式走 workspace/diagnostic；默认模式用编译器逐个文件 check
-     * 结果汇总写到输出通道并弹提示（不在编辑器里刷诊断——避免覆盖已打开文档的实时诊断） */
+    // 工作区检查：LSP 模式走 workspace/diagnostic，默认模式逐文件 check
+    // 结果写输出通道并弹提示，不覆写已打开文档的实时诊断
     async function checkWorkspaceCommand() {
         const folders = vscode.workspace.workspaceFolders ?? [];
         if (!folders.length) {
-            vscode.window.showWarningMessage("Mortise: 请先打开工作区");
+            vscode.window.showWarningMessage("Mortise: 未打开工作区");
             return;
         }
         const startedAt = Date.now();
@@ -784,12 +775,11 @@ function activate(context) {
         output.show(true);
     }
 
-    /* 复制 MCP 客户端配置（mcpServers.mortise）：把扩展目录里的 MCP 服务器入口、
-     * 当前工作区根目录与找到的编译器路径写进剪贴板，便于粘贴到 MCP 客户端配置 */
+    // 复制 MCP 客户端配置（mcpServers.mortise）
     async function copyMcpConfigCommand() {
         const folders = vscode.workspace.workspaceFolders ?? [];
         if (!folders.length) {
-            vscode.window.showWarningMessage("Mortise: 请先打开工作区，再复制 MCP 配置");
+            vscode.window.showWarningMessage("Mortise: 未打开工作区，无法复制 MCP 配置");
             return;
         }
         const found = locate();
@@ -811,7 +801,7 @@ function activate(context) {
         }
     }
 
-    /* 状态栏：显示 Mortise 是否可用（能找到 mortisec）：点击打开输出通道 */
+    // 状态栏：编译器可用性
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     status.command = "mortise.statusMenu";
     function updateStatusBar() {
@@ -823,7 +813,7 @@ function activate(context) {
         status.show();
     }
 
-    /* 状态栏菜单：把高频动作收在一处（不必记命令面板里的名字） */
+    // 状态栏菜单
     const STATUS_MENU = [
         { label: "$(output) 打开输出通道", command: "mortise.showOutput" },
         { label: "$(check) 检查当前文件", command: "mortise.checkFile" },
@@ -837,13 +827,13 @@ function activate(context) {
             .map((item) => ({ label: item.label, description: item.command, command: item.command }));
         const picked = await vscode.window.showQuickPick(items, {
             title: "Mortise",
-            placeHolder: locate() ? "选择要执行的操作" : "未找到 mortisec（可先设置 mortise.compiler.path）",
+            placeHolder: locate() ? "选择要执行的操作" : "未找到 mortisec（设置 mortise.compiler.path）",
         });
         if (!picked?.command) return;
         await vscode.commands.executeCommand(picked.command);
     }
     updateStatusBar();
-    /* 启动时明确写出标准库结论：用户报过「本机识别不到标准库」，有这一行就能自查 */
+    // 启动时输出标准库结论
     {
         const stdlib = resolveStdlib();
         output.appendLine(`[stdlib] ${stdlibmod.describeStdlib(stdlib)}`);
@@ -861,9 +851,8 @@ function activate(context) {
         vscode.commands.registerCommand("mortise.statusMenu", statusMenuCommand),
     );
 
-    /* ---- LSP 客户端（mortise.lsp.enabled，实验性：切换后需重载窗口） ----
-     * 多根工作区：**每个文件夹一个 LSP 客户端**（各自 initialize 时只登记自己的 root，
-     * 于是工作区索引/诊断/符号都按根隔离，不会互相覆盖）。单个根时行为与之前一致 */
+    // ---- LSP 客户端（mortise.lsp.enabled，切换后需重载窗口） ----
+    // 多根工作区：每个文件夹一个客户端，索引与诊断按根隔离
     if (lspEnabled) {
         const lspClients = [];
         let featuresRegistered = false;
@@ -898,7 +887,7 @@ function activate(context) {
                     initializationOptions: {
                         compilerPath: found?.path ?? "",
                         args: Array.isArray(cfg.get("compiler.args", [])) ? cfg.get("compiler.args", []) : [],
-                        /* 标准库：显式传给 LSP，避免它只能从编译器路径猜 */
+                        // 标准库：显式传给 LSP
                         stdlibDir: resolveStdlib().dir ?? "",
                         formatting: {
                             lineWidth: cfg.get("formatting.lineWidth", 0),
@@ -916,8 +905,7 @@ function activate(context) {
                 output.appendLine(`[lsp] 客户端已启动（${folder ? folder.name : "无工作区"}：${serverPath}）`);
                 if (!featuresRegistered) {
                     featuresRegistered = true;
-                    /* 多根：用路由把 N 个客户端包成同一接口（单根时路由直通）；
-                     * 等首批客户端都就绪再注册，避免中途重复注册 provider */
+                    // 多根路由：N 个客户端包成同一接口
                     const router = lspwiring.createClientRouter({
                         clients: lspClients,
                         roots: lspClients.map((c) => c.cwd ?? ""),
@@ -930,7 +918,7 @@ function activate(context) {
                     };
                     context.subscriptions.push(featuresDisposable);
                 } else if (lspRouter) {
-                    /* 后续根陆续就绪：更新路由的客户端列表（同一个 router 对象，provider 不重注册） */
+                    // 后续根就绪：更新路由客户端列表
                     lspRouter.update(lspClients.slice(), lspClients.map((c) => c.cwd ?? ""));
                 }
                 if (runtime && runtime.state === state) {
@@ -972,7 +960,7 @@ function activate(context) {
             return starting;
         };
         void startOrJoin();
-        /* 重启语言服务器：不需要重载窗口（先 dispose provider，再按当前工作区根重新拉起） */
+        // 重启语言服务器：无需重载窗口
         restartLsp = async () => {
             output.appendLine("[lsp] 正在重启语言服务器…");
             await stopAllLspClients();
@@ -1021,8 +1009,7 @@ function activate(context) {
         return item;
     }
 
-    /* 工作区命名空间（`package X;` + `namespace/library namespace Y;` → `X.Y`）：import 补全用
-     * 用 5 秒缓存，避免每次按键都扫全工作区（`findFiles` 上限 200 个文件） */
+    // 工作区命名空间表：import 补全用，5 秒缓存
     let wsNsCache = { at: 0, list: [] };
     async function workspaceNamespacePaths() {
         if (Date.now() - wsNsCache.at < 5000) return wsNsCache.list;
@@ -1042,7 +1029,7 @@ function activate(context) {
                 if (pkg && ns) out.push(`${pkg[1]}.${ns[1]}`);
             }
         } catch {
-            /* 工作区不可用（单文件窗口等）：只用标准库表 */
+            // 工作区不可用：只用标准库表
         }
         const seen = new Set();
         wsNsCache = { at: Date.now(), list: out.filter((p) => !seen.has(p) && seen.add(p)) };
@@ -1051,7 +1038,7 @@ function activate(context) {
 
     context.subscriptions.push(vscode.languages.registerCompletionItemProvider(LANGUAGE, {
         async provideCompletionItems(document, position) {
-            /* `import <部分路径>` 语境：只补命名空间路径（不混入关键字/类型） */
+            // import 语境：只补命名空间路径
             const lineText = document.lineAt(position.line).text.slice(0, position.character);
             const prefix = importPathPrefix(lineText);
             if (prefix !== null) {
@@ -1072,7 +1059,7 @@ function activate(context) {
         },
     }));
 
-    /* ---- 行内提示：形参名（默认关；从编译器 --symbols-json 取函数签名，缓存 2 秒） ---- */
+    // 行内提示：形参名（默认关，2 秒缓存）
     const paramHintCache = new Map();   /* uriString -> { text, functions } */
     let paramHintLastAt = 0;
     async function symbolsForParameterHints(doc) {

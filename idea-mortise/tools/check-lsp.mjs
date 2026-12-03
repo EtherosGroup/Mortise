@@ -20,7 +20,7 @@ const root = path.resolve(here, "..");
 const repoRoot = path.resolve(root, "..");
 const serverPath = path.join(repoRoot, "vscode-mortise/src/lsp/server.js");
 const compilerPath = process.env.MORTISE_COMPILER || path.join(repoRoot, "compiler/build/mortisec");
-const stdlibDir = path.join(repoRoot, "stdlib/mortise/lang");
+const stdlibDir = path.join(repoRoot, "stdlib/mortise");
 
 const failures = [];
 function fail(message) {
@@ -140,6 +140,10 @@ const source = [
 const brokenSource = source + "\npublic class Broken {\n    public s32 f() { return missing; }\n}\n";
 const samplePath = path.join(repoRoot, "build", "lsp-gate-sample.mortise");
 const brokenPath = path.join(repoRoot, "build", "lsp-gate-broken.mortise");
+/* 标准库补全探针（工作区 = 仓库根，标准库走 initializationOptions.stdlibDir） */
+const stdlibProbePath = path.join(repoRoot, "build", "lsp-gate-stdlibcomp.mortise");
+/* 成员补全探针（接收者类型不可解析） */
+const memberProbePath = path.join(repoRoot, "build", "lsp-gate-member.mortise");
 fs.mkdirSync(path.dirname(samplePath), { recursive: true });
 fs.writeFileSync(samplePath, source, "utf8");
 fs.writeFileSync(brokenPath, brokenSource, "utf8");
@@ -243,6 +247,49 @@ try {
     else if (!flattened.includes("add")) fail("documentSymbol 没有列出方法 add");
     else pass(`documentSymbol（${flattened.length} 个符号）`);
 
+    /* 4'：补全从**标准库**提取顶层符号（用户故事：输入 `Ma` 出现 `Map`）
+     * 工作区是仓库根，标准库符号由 initializationOptions.stdlibDir 指定的 stdlib/mortise 提供；
+     * 这条覆盖「工作区索引的 200 文件预算被 compiler/tests 吃满时标准库仍要可见」的场景 */
+    const stdProbeText = ["package demo;", "", "s32 useStd() {", "    Ma", "    return 0;", "}", ""].join("\n");
+    fs.writeFileSync(stdlibProbePath, stdProbeText, "utf8");
+    notify("textDocument/didOpen", {
+        textDocument: { uri: uriOf(stdlibProbePath), languageId: "mortise", version: 1, text: stdProbeText },
+    });
+    const stdCompletion = await request("textDocument/completion", {
+        textDocument: { uri: uriOf(stdlibProbePath) },
+        position: { line: 3, character: 6 },          /* 行尾：`    Ma` 之后 */
+    });
+    const stdItems = stdCompletion?.items ?? stdCompletion ?? [];
+    const mapItems = stdItems.filter((item) => item.label === "Map");
+    if (!mapItems.length) {
+        fail("补全未包含标准库符号 Map（共 " + stdItems.length + " 项，got " + stdItems.slice(0, 12).map((item) => item.label).join(",") + "）");
+    } else {
+        if (mapItems.length > 1) fail("补全里标准库符号 Map 重复出现（" + mapItems.length + " 项）");
+        if (mapItems[0].kind !== 7) fail("补全 Map 的 kind 不是 Class（" + mapItems[0].kind + "）");
+        pass("补全标准库符号（Ma→Map，共 " + stdItems.length + " 项）");
+    }
+
+    /* 4''：成员接收者类型解析不到（`s32 w = 0; w.`）时不回落全局补全：
+     * 只允许空/极小子集，且不能出现关键字与标准库符号（用户看到的是几百项无关候选） */
+    const memberProbeText = ["package demo;", "", "s32 useMember() {", "    s32 w = 0;", "    w.", "    return 0;", "}", ""].join("\n");
+    fs.writeFileSync(memberProbePath, memberProbeText, "utf8");
+    notify("textDocument/didOpen", {
+        textDocument: { uri: uriOf(memberProbePath), languageId: "mortise", version: 1, text: memberProbeText },
+    });
+    const memberCompletion = await request("textDocument/completion", {
+        textDocument: { uri: uriOf(memberProbePath) },
+        position: { line: 4, character: 6 },          /* 行尾：`    w.` 之后 */
+    });
+    const memberItems = memberCompletion?.items ?? memberCompletion ?? [];
+    const memberLabels = memberItems.map((item) => item.label);
+    if (memberItems.length > 50) fail("成员接收者不可解析时回落了全局补全（" + memberItems.length + " 项）");
+    if (memberLabels.includes("class") || memberLabels.includes("Map")) {
+        fail("成员接收者不可解析时混入了关键字/标准库符号");
+    }
+    if (memberItems.length <= 50 && !memberLabels.includes("class") && !memberLabels.includes("Map")) {
+        pass("成员接收者不可解析时不回落全局（" + memberItems.length + " 项）");
+    }
+
     /* 5：formatting */
     const unformatted = "package demo;\npublic class T {\npublic s32 f() {\nreturn 1;\n}\n}\n";
     notify("textDocument/didOpen", {
@@ -311,6 +358,8 @@ try {
     try {
         fs.unlinkSync(samplePath);
         fs.unlinkSync(brokenPath);
+        fs.unlinkSync(stdlibProbePath);
+        fs.unlinkSync(memberProbePath);
     } catch {
         /* 清理失败不影响结论 */
     }

@@ -7,17 +7,17 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 能力 | 内容 |
 | --- | --- |
 | 文件类型 | `.mortise` / `.mor`，语言 id `mortise`，独立图标 |
-| 语法高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `finally` / `in`）、基础类型、内置常量、运算符、泛型、**数组字面量 `new T[]{...}` 与升序填充糖 `{1,,9}`**（花括号按普通 token 高亮，词法不粘连）；颜色可在 设置 → 编辑器 → 配色方案 → Mortise 调整 |
+| 语法高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `from` / `transform` / `move` / `iteration` / `finally` / `in`，按声明位置着色：作变量/字段/方法名时保持标识符样式）、基础类型、内置常量、运算符、泛型、**数组字面量 `new T[]{...}` 与升序填充糖 `{1,,9}`**（花括号按普通 token 高亮，词法不粘连）；颜色可在 设置 → 编辑器 → 配色方案 → Mortise 调整 |
 | 编译器诊断 | `mortisec --check --diagnostics-json`，错误与警告进编辑器标注；来源 `mortisec`。LSP 开启时诊断由语言服务器发布、注解器自动让位（不重复起进程、不叠加波浪线） |
 | LSP | 随插件分发的零依赖 Node 语言服务器：诊断（push + pull）、悬停、补全、定义 / 类型定义 / 实现跳转、引用、重命名、文档符号、文档高亮、签名帮助、折叠、选择范围、文档链接、代码操作、代码镜头、行内提示、格式化（全文 / 选区 / 键入时）、工作区符号、类型层级、调用层级、语义高亮 |
-| 补全与提示 | LSP 未启用时回退到本地词表补全；行内提示可显示关键字中文名与调用点形参名 |
+| 补全与提示 | **本地符号补全**（不依赖 LSP）：关键字 / 上下文关键字 / 基础类型 + 当前作用域局部变量与形参 + 外层类成员 + 工程库单元 + 标准库的类、接口、枚举、函数（枚举常量按 `Type.Const` 限定访问，不进裸名补全）；大小写不敏感 + 驼峰匹配（`Ma` → `Map`、`IM` → `IntHashMap`）；选中跨单元符号自动补 `import pkg.ns::Name;`。行内提示可显示关键字中文名与调用点形参名 |
 | 状态可见 | 状态栏 tooltip 显示 LSP 实际状态（运行中 / 启动中 / 已停止 / 意外退出）；服务器意外退出时状态栏切 `Mortise ⚠ LSP` 并弹带「重启语言服务器」的通知 |
 | 运行时解包 | 随插件分发的 Node 运行时（LSP / MCP / 格式化）解包到系统缓存；缓存目录名带**负载内容指纹**（内容变了自动重新解包，不只是看插件版本号） |
 | 输出面板 | 底部「Mortise」工具窗口：项目打开时的工具链探测结论、格式化结果、错误信息；带复制全部 / 清空 / 重新探测 |
 | 新建文件 | 右键 → 新建 → Mortise File（带 package 骨架）/ Mortise Program（带 main 骨架） |
 | 运行程序 | Run Configuration「Mortise 程序」：右键或运行按钮直接编译成 ELF 并执行；可配程序参数、工作目录、`-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小 |
 | 回车缩进 | `{` 之后回车自动多缩一层、`case` / `default` 正文再深一层；整行空白时才纠正，已有内容不动 |
-| 代码片段 | **28 组 / 46 个** Live Template：package、import、main、类、泛型类、复制类型、接口、抽象类、枚举、注解、函数、构造 / 析构、`from` / `transform`、控制流、`new` 数组、**数组字面量 `new T[]{...}`**、指针 / 引用形参；与 VS Code 扩展**同一份片段来源**（`vscode-mortise/snippets/mortise.json`，`tools/gen-snippets.mjs --check` 双向校验） |
+| 代码片段 | **30 组 / 50 个** Live Template：package、import、main、类、泛型类、复制类型、接口、抽象类、枚举、注解、函数、构造 / 析构、`from` / `transform`、迭代协议（`iteration` / `iter`）、控制流、按值遍历（`foreachmove` / `move`）、`new` 数组、**数组字面量 `new T[]{...}`**、指针 / 引用形参；与 VS Code 扩展**同一份片段来源**（`vscode-mortise/snippets/mortise.json`，`tools/gen-snippets.mjs --check` 双向校验） |
 | 动作与状态栏 | 检查当前文件 / 检查工作区 / 重启语言服务器 / 复制 MCP 配置 / 显示工具链信息；状态栏显示工具链是否就绪 |
 | MCP | 随插件分发 Node MCP 服务器（stdio JSON-RPC 2.0），并向 IDE 内置 MCP 服务器贡献 Mortise 工具 |
 
@@ -28,7 +28,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | IDE | 2026.2 及以上 | 使用 IntelliJ Platform Gradle Plugin 2.20.1 构建，`since-build=262` |
 | Node.js | 18 及以上 | LSP 与 MCP 服务器运行时。留空依次取 `$MORTISE_NODE` → `PATH` → 常见安装位置 → nvm / volta / fnm / asdf（取最新版本）；IDE 从桌面启动时不继承 shell PATH，版本管理器装法靠这一步兜住 |
 | mortisec | 本仓库编译器 | 路径依次取：设置项 → `$MORTISE_COMPILER` → `PATH` → `<工作区>/compiler/build/mortisec` |
-| 标准库 | 本仓库 `stdlib/mortise/lang` | 设置项可填仓库根（含 `stdlib/`）、`stdlib/`、`stdlib/mortise` 或 `stdlib/mortise/lang` 任一层；留空依次取 `$MORTISE_STDLIB` → 工作区根 → `mortisec` 上两级 → 从 `mortisec` 目录逐级向上 |
+| 标准库 | 本仓库 `stdlib/mortise`（分层布局：`lang/` `util/` `util/concurrent/` `io/` `text/` `time/` `security/` `data/` `net/`） | 设置项可填仓库根（含 `stdlib/`）、`stdlib/` 或 `stdlib/mortise` 任一层；迁移前的旧设置（`…/mortise/lang`）也向上归一。留空依次取 `$MORTISE_STDLIB` → 工作区根 → `mortisec` 上两级 → 从 `mortisec` 目录逐级向上 |
 
 三者任一缺失时插件仍可加载：只在编辑器顶部提示一次、状态栏显示 `Mortise ⚠`，LSP 不启动。
 
@@ -70,7 +70,7 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 用更高版本 JDK 也可以（`-PjavaToolchainVersion=27`）：`build.gradle.kts` 把编译目标固定为 `release = 25`，字节码仍是 25。
 `tools/build.sh` 与 `tools/check.sh` 已内置上述回退（优先 `MORTISE_JAVA_HOME`，其次 IDE 的 `jbr`，再次系统 JDK ≥ 25）。
 
-安装：`设置 → 插件 → ⚙ → 从磁盘安装插件…`，选择 `build/distributions/idea-mortise-0.1.0.zip`，重启 IDE。
+安装：`设置 → 插件 → ⚙ → 从磁盘安装插件…`，选择 `build/distributions/idea-mortise-0.1.2.zip`，重启 IDE。
 
 开发调试：IDEA 打开 `idea-mortise/` 直接 `runIde`（Gradle 任务），或用 `./tools/build.sh` 后从磁盘安装。
 本机没有 Toolbox 布局的 IDEA 时，用 `-PintellijPlatformPath=<IDEA 目录>` 或 `MORTISE_IDEA_HOME` 指定。
@@ -82,10 +82,10 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 | 设置 | 默认 | 说明 |
 | --- | --- | --- |
 | `mortise.compilerPath` | 空 | `mortisec` 绝对路径；空则自动查找 |
-| `mortise.stdlibPath` | 空 | 标准库目录（含 `*.mortise` 的那一层）；空则自动查找 |
+| `mortise.stdlibPath` | 空 | 标准库目录（分层标准库根 `stdlib/mortise`，其下是层目录；判定靠递归探测 `.mortise`）；空则自动查找 |
 | `mortise.nodePath` | 空 | Node 可执行文件；空则用 `PATH` 里的 `node` |
 | `mortise.extraArgs` | 空 | 追加给 `mortisec` 的参数（如 `--libdir build/libs`） |
-| `mortise.lspEnabled` | `true` | 启用 LSP 语言服务器；关闭后只剩本地词表补全与编译器诊断 |
+| `mortise.lspEnabled` | `true` | 启用 LSP 语言服务器；关闭后仍有本地符号补全与编译器诊断 |
 | `mortise.compilerDiagnostics` | `true` | 用 `mortisec --check` 产生编辑器诊断 |
 | `mortise.warnings` | `false` | 编译器警告（`--warnings`）也作为诊断展示 |
 | `mortise.keywordInlayHints` | `false` | 关键字后显示中文名（行内提示） |
@@ -107,6 +107,30 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 
 命令 7 个，均挂在 `Tools` 菜单下。插件支持 2 个扩展名：`.mortise` 与 `.mor`。
 
+## 补全
+
+输入标识符前缀时，插件在**当前文件作用域 + 工程库单元 + 标准库**里搜符号，与 LSP 是否开启无关：
+
+| 输入 | 补出 | 说明 |
+| --- | --- | --- |
+| `Ma` | `Map` / `Mat2` | 标准库 `mortise.util.map` 等的类型；尾部标注「标准库 <单元路径>」 |
+| `IM` | `IntHashMap` / `IntMap` | 驼峰匹配：大写字符跳到下一个同字母驼峰、小写字符必须连续；平台默认的字面前缀匹配不具备该行为，本实现不做跨词子序列匹配（`Ma` 不命中 `MutexGuard`） |
+| `cou` | `count` / `counter` | 按作用域链给局部变量与形参：函数体 + 光标所在的逐层嵌套块；块外不提供块内变量，其它函数的同名变量不计入 |
+| `si` | `sizeA` / `sizeB` | 光标在类体内时给本类字段与方法（容器标在类型文案后面） |
+| （Ctrl+Space） | 全部候选 | 单次最多 600 条（超大工程的候选上限） |
+
+选中跨单元的类型或函数时自动补 `import`：写在最后一条 `import` 之后；没有 `import` 时写在 package 行之后；
+已是同单元、已有精确 / 通配 `import` 时不重复插入。
+
+排序按「离光标越近越优先」：局部变量/形参 → 外层类成员 → 本文档顶层声明 → 工程 → 标准库。
+
+实现：`com.mortise.idea.symbols`（`MortiseSourceScanner` 按编译器声明规则扫源码、
+`MortiseSymbolIndex` 按工程缓存工程库单元与标准库、`MortiseImportInsertHandler` 管自动 import）。
+扫描器与编译器 `--symbols-json` 的顶层声明由 `MortiseScannerParityTest` 逐文件对照，防止随语言演进漂移。
+
+LSP 开启时，随插件分发的语言服务器也会在补全里返回标准库顶层声明（与 VS Code 扩展同一份实现），
+两条路径叠加：本地补全给出种类、来源与自动 import，服务器补全覆盖更多上下文。
+
 ## LSP
 
 插件内置的是与 VS Code 扩展**同一个**零依赖 Node 语言服务器（`vscode-mortise/src/lsp/server.js`），
@@ -117,7 +141,7 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 ```json
 {
   "compilerPath": "/path/to/mortisec",
-  "stdlibDir": "/path/to/stdlib/mortise/lang",
+  "stdlibDir": "/path/to/stdlib/mortise",
   "args": ["--libdir", "build/libs"],
   "inlayHints": { "keywordNames": false, "parameterNames": false },
   "formatting": { "lineWidth": 0, "alignCaseValues": false }
@@ -125,7 +149,7 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 ```
 
 设置页改动后自动下发 `workspace/didChangeConfiguration` 给运行中的语言服务器（配置形状与本节的 `initializationOptions` 同形），
-不必重载窗口；只有 `mortise.lspEnabled` 开关本身仍需重启语言服务器（`Mortise.RestartLsp`）。
+无需重载窗口；只有 `mortise.lspEnabled` 开关本身需要重启语言服务器（`Mortise.RestartLsp`）
 
 ## MCP
 
@@ -159,11 +183,11 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 }
 ```
 
-内置通道的端口默认 64342，被占用时 IDE 会顺延 —— 界面里显示的实际端口以运行期值为准，不要按默认值硬编码。
+内置通道的端口默认 64342，被占用时 IDE 会顺延 —— 界面显示的实际端口以运行期值为准；默认值不用于硬编码。
 `Mortise.CopyMcpConfig` 复制时会一并带上内置服务器的开关与当前端口。
 
-工具清单与服务端行为以 [`vscode-mortise/README.md`](../vscode-mortise/README.md#mcp-服务器) 为准，
-两个编辑器共用同一份实现，不各写一套。
+工具清单与服务端行为以 [`vscode-mortise/README.md`](../vscode-mortise/README.md#mcp-服务器) 为准；
+两个编辑器共用同一份实现
 
 ## 自检
 
@@ -193,8 +217,9 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 
 - LSP 能力面受限于 IDE 的 LSP 客户端实现；VS Code 侧独有的 provider（如行内提示的 codicon 图标）在 IDE 里表现不同
 - 编辑器诊断列号按 UTF-16 换算，编译器输出对非 ASCII 行可能按字节计数时列号会偏
+- LSP 开启时本地补全与语言服务器补全同时生效：同一符号可能出现两次（本地条目带自动 `import`，服务器条目不带）
 - 格式化行为以语言服务器为准，与 IDE 自带的 `Ctrl+Alt+L` 同一入口
-- 插件不解析完整 PSI：语法树按词法 token 组织，语义能力全部来自 LSP 与 `mortisec`
+- 插件不解析完整 PSI：语法树按词法 token 组织；补全用的声明扫描（`MortiseSourceScanner`）只提取声明级事实，语义能力仍来自 LSP 与 `mortisec`
 - 标准库与外部 `.lib` 的跨文件引用可见性取决于编译器参数；需要时在 `mortise.extraArgs` 里补 `--libdir`
 
 ## 文档导航

@@ -21,12 +21,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * 单次工具调用的上下文：工程、工作区根、入参
- *
- * 工程取自 MCP 调用信息；缺失时回退到唯一打开的工程
- * 路径参数以工作区根为边界，绝对路径与相对路径都接受
- */
+// 单次工具调用的上下文：工程、工作区根、入参
+//
+// 工程取自 MCP 调用信息，缺失时回退到唯一打开的工程
+// 路径参数以工作区根为边界，绝对路径与相对路径都接受
 final class McpContext {
 
     private static final String[] MORTISE_EXTENSIONS = MortisePlugin.EXTENSIONS;
@@ -58,12 +56,12 @@ final class McpContext {
         return roots;
     }
 
-    /** 主工作区根 */
+    // 主工作区根
     @NotNull Path primaryRoot() {
         return roots.get(0);
     }
 
-    /** 相对路径输出用：落在根内时给相对形式 */
+    // 相对路径输出：落在根内时给相对形式
     @NotNull String display(@NotNull Path path) {
         for (Path root : roots) {
             if (path.startsWith(root)) {
@@ -80,13 +78,13 @@ final class McpContext {
         return compilerPathOrNull(project);
     }
 
-    /** 编译器定位：IDE 内在 Toolchain 与设置页之后依次回退到环境变量、PATH、工作区内构建产物 */
+    // 编译器定位：Toolchain 与设置页之后回退到环境变量、PATH、工作区内构建产物
     static @Nullable Path compilerPathOrNull(@Nullable Project project) {
         Path detected = read(() -> Toolchain.compilerPath(project));
         return detected != null ? detected : fallbackCompiler();
     }
 
-    /** 无应用实例时的编译器定位：环境变量 → PATH → 工作区内构建产物 */
+    // 无应用实例时的编译器定位：环境变量到 PATH 到工作区内构建产物
     private static @Nullable Path fallbackCompiler() {
         String env = System.getenv("MORTISE_COMPILER");
         if (env != null && !env.isBlank()) {
@@ -125,8 +123,9 @@ final class McpContext {
             if (Files.isDirectory(path)) return path;
         }
         for (Path root : roots) {
-            Path candidate = root.resolve("stdlib").resolve("mortise").resolve("lang");
-            if (Files.isDirectory(candidate)) return candidate;
+            // 分层标准库根 `stdlib/mortise`（根下只有层目录，判定靠 Toolchain 的递归探测）
+            Path candidate = root.resolve("stdlib").resolve("mortise");
+            if (Toolchain.isStdlibPath(candidate)) return candidate;
         }
         return null;
     }
@@ -135,7 +134,7 @@ final class McpContext {
         return nodeExecutableOrNull();
     }
 
-    /** Node 定位：IDE 内在 Toolchain 与设置页之后回退到环境变量、PATH */
+    // Node 定位：Toolchain 与设置页之后回退到环境变量、PATH
     static @Nullable Path nodeExecutableOrNull() {
         Path detected = read(Toolchain::nodeExecutable);
         if (detected != null) return detected;
@@ -167,7 +166,7 @@ final class McpContext {
         return MortiseSettings.getInstance();
     }
 
-    /** 设置页额外参数；无应用实例时为空 */
+    // 设置页额外参数，无应用实例时为空
     @NotNull List<String> extraArgs() {
         try {
             return settings().extraArgs();
@@ -178,20 +177,20 @@ final class McpContext {
 
     // ---------- 路径 ----------
 
-    /** 工作区内文件：必须存在，扩展名限 .mortise/.mor */
+    // 工作区内文件：必须存在，扩展名限 .mortise/.mor
     @NotNull Path mortiseFile(@NotNull String key) {
         String raw = args.string(key);
         return resolve(raw, true, MORTISE_EXTENSIONS, "参数 '" + key + "'");
     }
 
-    /** 可选的输出路径：允许尚不存在 */
+    // 可选输出路径，允许尚不存在
     @Nullable Path optionalOutput(@NotNull String key, @NotNull String[] extensions, @NotNull String what) {
         String raw = args.optionalString(key);
         if (raw == null || raw.trim().isEmpty()) return null;
         return resolve(raw, false, extensions, what);
     }
 
-    /** 可选目录（标准库、工作区路径等）：必须存在且是目录 */
+    // 可选目录（标准库、工作区路径等），必须存在且是目录
     @Nullable Path optionalDirectory(@NotNull String key, @NotNull String what) {
         String raw = args.optionalString(key);
         if (raw == null || raw.trim().isEmpty()) return null;
@@ -200,7 +199,7 @@ final class McpContext {
         return path;
     }
 
-    /** 路径解析：绝对路径直接规范化，相对路径先按各工作区根解析 */
+    // 路径解析：绝对路径直接规范化，相对路径按各工作区根解析
     @NotNull Path resolve(@NotNull String raw,
                           boolean mustExist,
                           @Nullable String[] extensions,
@@ -251,7 +250,7 @@ final class McpContext {
         return false;
     }
 
-    /** 工作区内全部 Mortise 源文件，按路径排序 */
+    // 工作区内全部 Mortise 源文件，按路径排序
     @NotNull List<Path> workspaceMortiseFiles(int cap) throws Exception {
         List<Path> files = new ArrayList<>();
         for (Path root : roots) {
@@ -277,7 +276,7 @@ final class McpContext {
         return hasExtension(path, MORTISE_EXTENSIONS);
     }
 
-    /** 跳过构建产物与隐藏目录 */
+    // 跳过构建产物与隐藏目录
     private static boolean isSkipped(@NotNull Path path) {
         for (Path part : path) {
             String name = part.toString();
@@ -315,7 +314,7 @@ final class McpContext {
         return null;
     }
 
-    /** 工作区根；无工程时退回进程工作目录 */
+    // 工作区根，无工程时退回进程工作目录
     static @NotNull List<Path> workspaceRootsOf(@Nullable Project project) {
         return rootsOf(project);
     }

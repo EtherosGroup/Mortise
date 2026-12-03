@@ -1,14 +1,11 @@
 #!/usr/bin/env node
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * 标准库定位自检
+ * 标准库定位自检：逐条锁定 `src/stdlib.js` 的发现顺序
  *
- * 用户报过「本机识别不到标准库」：原因是扩展从不传 `--stdlib`、LSP 只从编译器路径猜、
- * 没有显式设置项。这里给 `src/stdlib.js` 的发现顺序逐条锁定：
- *
- *  1 显式设置优先（且容忍给到 `stdlib` / `mortise` 层级）
+ *  1 显式设置优先（且容忍给到仓库根 / `stdlib` / `mortise` 层级，迁移前的 `mortise/lang` 也向上归一）
  *  2 环境变量次之
- *  3 工作区根下的 `stdlib/mortise/lang`
+ *  3 工作区根下的 `stdlib/mortise`（**递归**探测：根下只有子目录，没有直接的 .mortise）
  *  4 编译器上两级（仓库布局 `compiler/build/mortisec`）
  *  5 扩展目录上两级（扩展在仓库内时即仓库根）
  *  6 都没有时返回 null 且 `tried` 记录尝试过的位置（供提示文案）
@@ -32,34 +29,57 @@ const stdlib = require(resolve(root, "src", "stdlib.js"));
 const notes = [];
 const problems = [];
 const fail = (m) => problems.push(m);
-const realStdlib = join(repoRoot, "stdlib", "mortise", "lang");
+const realStdlib = join(repoRoot, "stdlib", "mortise");
+const legacyStdlib = join(realStdlib, "lang");
 const realCompiler = join(repoRoot, "compiler", "build", "mortisec");
 
 /* ---------- 1 显式设置 / 环境变量 / 层级容错 ---------- */
 let before = problems.length;
 {
     const cases = [
-        ["直接给到 lang 层", realStdlib],
+        ["直接给到标准库根", realStdlib],
+        ["给到仓库根", repoRoot],
         ["给到 stdlib 层", join(repoRoot, "stdlib")],
-        ["给到 mortise 层", join(repoRoot, "stdlib", "mortise")],
     ];
     for (const [label, configured] of cases) {
         const r = stdlib.detectStdlib({ configured, workspaceRoots: [], compilerPath: "", extensionPath: "" });
         if (r.dir !== realStdlib) fail(`${label} 未被归一成 ${realStdlib}（实得 ${r.dir}）`);
         if (r.source !== `设置 ${stdlib.SETTING_KEY}`) fail(`${label} 的 source 应为设置项（实得 ${r.source}）`);
     }
+    /* 迁移前的旧根（`…/mortise/lang`）：新布局下那层只有核心库，必须向上归一到根 */
+    const legacy = stdlib.detectStdlib({ configured: legacyStdlib, workspaceRoots: [], compilerPath: "", extensionPath: "" });
+    if (legacy.dir !== realStdlib) fail(`旧配置 ${legacyStdlib} 应向上归一到 ${realStdlib}（实得 ${legacy.dir}）`);
     const viaEnv = stdlib.detectStdlib({ configured: "", env: realStdlib, workspaceRoots: [] });
     if (viaEnv.dir !== realStdlib) fail(`环境变量方式未命中（实得 ${viaEnv.dir}）`);
     if (!/环境变量/.test(viaEnv.source)) fail(`环境变量命中的 source 文案不对：${viaEnv.source}`);
     /* 设置优先于环境变量 */
     const fakeDir = mkdtempSync(join(tmpdir(), "mortise-fake-stdlib-"));
     try {
-        mkdirSync(join(fakeDir, "mortise", "lang"), { recursive: true });
-        writeFileSync(join(fakeDir, "mortise", "lang", "fake.mortise"), "package fake;\n", "utf8");
+        /* 新布局：根下只有层目录，**.mortise 在层目录里** —— 只看直接文件会漏 */
+        const fakeRoot = join(fakeDir, "stdlib", "mortise");
+        mkdirSync(join(fakeRoot, "util"), { recursive: true });
+        writeFileSync(join(fakeRoot, "util", "fake.mortise"), "package fake.util;\n", "utf8");
         const priority = stdlib.detectStdlib({ configured: fakeDir, env: realStdlib, workspaceRoots: [] });
-        if (priority.dir !== join(fakeDir, "mortise", "lang")) fail("设置应优先于环境变量");
+        if (priority.dir !== fakeRoot) fail(`设置应优先于环境变量（实得 ${priority.dir}）`);
     } finally {
         rmSync(fakeDir, { recursive: true, force: true });
+    }
+    /* 递归探测本身：分层根（无直接 .mortise）要判是，空目录 / 超深嵌套要判否 */
+    if (!stdlib.isStdlibDir(realStdlib)) fail(`分层根 ${realStdlib} 应被 isStdlibDir 判为标准库（递归探测失效）`);
+    const directFiles = fs.readdirSync(realStdlib).filter((n) => n.endsWith(".mortise"));
+    if (directFiles.length !== 0) fail(`标准库根下不应有直接的 .mortise（递归探测用例前提失效）：${directFiles.join(", ")}`);
+    const probe = mkdtempSync(join(tmpdir(), "mortise-depth-"));
+    try {
+        if (stdlib.isStdlibDir(probe)) fail("空目录不应判为标准库");
+        /* 比标准库最深一层（util/concurrent/）还深：递归要有上限；任何目录都能命中 */
+        const tooDeep = join(probe, "a", "b", "c", "d");
+        mkdirSync(tooDeep, { recursive: true });
+        writeFileSync(join(tooDeep, "deep.mortise"), "package a.b.c.d;\n", "utf8");
+        if (stdlib.isStdlibDir(probe)) fail("递归应有深度上限：4 层以下的 .mortise 不应让根判为标准库");
+        /* 标准库最深一层要够得着：util/concurrent/executor.mortise */
+        if (!stdlib.isStdlibDir(join(realStdlib, "util"))) fail("标准库层目录 util/ 应判为标准库");
+    } finally {
+        rmSync(probe, { recursive: true, force: true });
     }
 }
 if (problems.length === before) notes.push("显式设置 / 环境变量 OK（三层级归一、设置优先于环境变量）");
@@ -109,36 +129,36 @@ before = problems.length;
 {
     /* 造两种常见布局：A `/opt/<x>/bin/mortisec`（向上 2 级）；B `<root>/build/mortisec`（向上 1 级） */
     const base = mkdtempSync(join(tmpdir(), "mortise-layout-"));
+    /* 造新布局：<布局根>/stdlib/mortise/<层>/xxx.mortise（根下只有子目录） */
     const mk = (binDir, stdDir) => {
         mkdirSync(binDir, { recursive: true });
-        mkdirSync(stdDir, { recursive: true });
-        writeFileSync(join(stdDir, "io.mortise"), "package mortise.lang.io;\n", "utf8");
+        mkdirSync(join(stdDir, "io"), { recursive: true });
+        writeFileSync(join(stdDir, "io", "stdio.mortise"), "package mortise.io;\nlibrary namespace stdio;\n", "utf8");
         const bin = join(binDir, "mortisec");
         writeFileSync(bin, "#!/bin/sh\n", "utf8");
         return bin;
     };
     try {
         const layoutA = join(base, "optlang", "mortise");
-        const binA = mk(join(layoutA, "bin"), join(layoutA, "stdlib", "mortise", "lang"));
+        const stdA = join(layoutA, "stdlib", "mortise");
+        const binA = mk(join(layoutA, "bin"), stdA);
         const layoutB = join(base, "b");
-        const binB = mk(join(layoutB, "build"), join(layoutB, "stdlib", "mortise", "lang"));
+        const stdB = join(layoutB, "stdlib", "mortise");
+        const binB = mk(join(layoutB, "build"), stdB);
 
         const ra = stdlib.detectStdlib({ compilerPath: binA, env: "", workspaceRoots: [] });
-        if (ra.dir !== join(layoutA, "stdlib", "mortise", "lang"))
-            fail(`/opt 式布局未命中（实得 ${ra.dir}，source=${ra.source}）`);
+        if (ra.dir !== stdA) fail(`/opt 式布局未命中（实得 ${ra.dir}，source=${ra.source}）`);
         if (!/向上查找/.test(ra.source)) fail(`/opt 式布局的 source 应说明是向上查找（实得 ${ra.source}）`);
 
         const rb = stdlib.detectStdlib({ compilerPath: binB, env: "", workspaceRoots: [] });
-        if (rb.dir !== join(layoutB, "stdlib", "mortise", "lang"))
-            fail(`build 式布局未命中（实得 ${rb.dir}，source=${rb.source}）`);
+        if (rb.dir !== stdB) fail(`build 式布局未命中（实得 ${rb.dir}，source=${rb.source}）`);
 
         /* PATH 兜底：把 A 的 bin 放进 PATH、编译器参数指向别处的不存在路径 → 应能从 PATH 找到 */
         const oldPath = process.env.PATH;
         process.env.PATH = `${join(layoutA, "bin")}${require("node:path").delimiter}${oldPath ?? ""}`;
         try {
             const rp = stdlib.detectStdlib({ compilerPath: "/tmp/definitely/not/here/mortisec", env: "", workspaceRoots: [] });
-            if (rp.dir !== join(layoutA, "stdlib", "mortise", "lang"))
-                fail(`PATH 兜底未命中（实得 ${rp.dir}，source=${rp.source}）`);
+            if (rp.dir !== stdA) fail(`PATH 兜底未命中（实得 ${rp.dir}，source=${rp.source}）`);
             if (!/PATH/.test(rp.source)) fail(`PATH 兜底的 source 文案不对（实得 ${rp.source}）`);
         } finally {
             process.env.PATH = oldPath;

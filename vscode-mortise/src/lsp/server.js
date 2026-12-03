@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Mortise 语言服务器（LSP MVP）
+ * Mortise 语言服务器（LSP）
  *
- * 复用扩展里已有的纯 Node 逻辑（不依赖 vscode 模块）：
- * - compiler.js：定位 mortisec、写未保存快照、跑 `mortisec check`、解析诊断
+ * 复用扩展里的纯 Node 逻辑（不依赖 vscode 模块）：
+ * - compiler.js：定位 mortisec、写未保存快照、跑 mortisec check、解析诊断
  * - lint.js：本地轻量规则（跳转后不可达、括号不平衡）
  * - keywords.js：关键字 / 上下文关键字 / 基础类型的悬停与补全内容
  *
- * 能力（MVP）：
+ * 能力：
  * - textDocumentSync = Full：didOpen / didChange / didSave / didClose
  * - publishDiagnostics：lint + 编译器诊断合并（防抖，过期版本丢弃）
  * - hover：光标所在单词若是关键字/类型，返回 Markdown 说明（含规范出处与文档位置）
  * - completion：关键字 + 上下文关键字 + 基础类型
  *
- * 用法：node src/lsp/server.js（stdio；日志只在 MORTISE_LSP_DEBUG=1 时写到 stderr）
+ * 用法：node src/lsp/server.js（stdio；日志在 MORTISE_LSP_DEBUG=1 时写到 stderr）
  */
 
 "use strict";
@@ -29,6 +29,7 @@ const { parameterHints } = require("../inlay");
 const { formatIndentation } = require("./format");
 const { lintText, blankOutLiterals } = require("../lint");
 const compilerApi = require("../compiler");
+const { isStdlibDir } = require("../stdlib");
 
 const SERVER_NAME = "mortise-lsp";
 const SERVER_VERSION = "0.1.0";
@@ -91,23 +92,29 @@ let initOptions = {};
 let inlayKeywordNames = false;   /* initializationOptions.inlayHints.keywordNames */
 let inlayParamNames = false;     /* initializationOptions.inlayHints.parameterNames */
 let inlayReferenceCounts = true;  /* initializationOptions.inlayHints.referenceCounts：
-                                   * 声明签名**右侧**显示「N 处引用」（：原来是代码镜头、
-                                   * 单独占一行在签名上方，用户要求挪到右边） */
+                                     声明签名右侧显示「N 处引用」（原为代码镜头） */
 let baseArgs = [];               /* initializationOptions.args 的原始值（配置变更时重建） */
 let initLibdirs = [];
 let initSyslibdirs = [];
 let formatLineWidth = 0;   /* formatting.lineWidth：>0 时长实参列表折行；0 = 不折行 */
 let formatAlignCaseValues = false;   /* formatting.alignCaseValues：同一 switch 内 case 值列右对齐 */
-/* 工作区符号索引（定义跳转跨文件用）：只在需要时构建一次，改动后置为过期 */
+/* 工作区符号索引：定义跳转跨文件用，惰性构建，改动后置为过期 */
 const WS_MAX_FILES = 200;
 const WS_MAX_DEPTH = 4;
 const WS_MAX_BYTES = 200000;
 const WS_MAX_REF_FILES = 80;   /* 跨文件 references/rename 时最多扫描的文件数 */
 const WS_MAX_IMPORT_SCAN_FILES = 40;
+/* 标准库符号索引的独立文件预算：不占 WS_MAX_FILES
+ * 仓库作为工作区时工作区预算先被 compiler/tests 耗尽，标准库文件排不进去，新工程里 Ma 补不到 Map
+ * 当前 stdlib 56 个文件，上限只防目录失控 */
+const STDLIB_MAX_FILES = 400;
 /* workspace/diagnostic（工作区拉取式诊断）：一次最多计算的文件数（每个文件跑一次编译器） */
 const WS_MAX_DIAG_FILES = 50;   /* 工作区「未使用 import 批量清理」一次最多检查的文件数 */
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
+/* 标准库符号索引（补全用）：只收顶层声明；惰性构建 + 内存缓存
+ * 与 workspaceIndex 分开维护：后者有 WS_MAX_FILES 上限且只扫 workspaceFolders */
+let stdlibIndex = { built: false, building: null, byName: new Map(), files: new Set() };
 let implIndexCache = null;   /* 基类/接口名 → 实现类符号列表 */
 let shuttingDown = false;
 let initialized = false;
@@ -307,7 +314,7 @@ async function handleWorkspaceDiagnostic(id, params) {
     for (const file of files) {
         const uri = pathToFileURL(file).href;
         if (computed >= WS_MAX_DIAG_FILES) break;
-        /* 优先用已打开文档（内存文本 + 版本）；读盘构造临时“文档”算一次 */
+/* 优先用已打开文档（内存文本 + 版本），缺省读盘构造临时“文档”算一次 */
         const open = documents.get(uri);
         let text = null;
         let version = null;
@@ -387,6 +394,8 @@ function changeDocument(params) {
     if (full) doc.text = String(full.text);
     doc.version = Number(td.version) || doc.version + 1;
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
+    /* 正在编辑的是标准库源码：补全索引要按内存文本重建；普通文档的编辑不影响标准库索引 */
+    if (doc.filePath && stdlibIndex.files.has(doc.filePath)) resetStdlibIndex();
     unusedImportScanCache = null;
     scheduleDiagnostics(td.uri);
 }
@@ -455,6 +464,12 @@ const COMPLETION_SYMBOL_KIND = {
     function: 3, method: 2, constructor: 4, destructor: 2, transform: 2, from: 2, override: 2,
     field: 5, enumConstant: 20, annotationParam: 6,
 };
+
+/* 标准库符号索引只收顶层声明（sym.container 为空）：成员留给成员补全
+ * 不收 enumConstant：枚举常量必然带 container */
+const STDLIB_DECL_KINDS = new Set([
+    "class", "abstractClass", "annotation", "interface", "enum", "function",
+]);
 
 /* 用任意文本跑一次 symbols-json（不写缓存：成员补全的文本是打了补丁的） */
 async function symbolsForText(uri, text) {
@@ -643,14 +658,20 @@ async function handleCompletion(id, params) {
     /* 成员上下文（`x.` / `this.`）：只补该类型的成员，不混入关键字/全局符号 */
     const memberItems = await memberCompletionItems(uri, doc, offset, params.position);
     if (memberItems) return respond(id, { isIncomplete: false, items: memberItems });
+/* 接收者类型解析不到时 memberCompletionItems 返回 null（如 s32 w = 0; w.）
+ * 此时光标仍在成员访问位置，照常回符号会返回 562 项（实测）
+ * 行内是「接收者.」或「接收者.前缀」时返回空列表；非成员语境保持原行为 */
+    if (/\.[A-Za-z0-9_]*$/.test(before)) return respond(id, { isIncomplete: false, items: [] });
     const items = completionItems(prefix);
     const seen = new Set(items.map((it) => it.label));
     const kindAllowed = new Set(["class", "abstractClass", "annotation", "interface", "enum", "function",
                                  "method", "field", "enumConstant"]);
+/* 返回是否真的收录（调用方按已收条数限流
+ * 标准库索引近 600 个名字，按遍历数限流会在没走到 util/ 之前就 break，Map 补不出来） */
     const add = (name, kind, detail, sortGroup) => {
-        if (!name || seen.has(name)) return;
-        if (lower && !name.toLowerCase().startsWith(lower)) return;
-        if (!kindAllowed.has(kind)) return;
+        if (!name || seen.has(name)) return false;
+        if (lower && !name.toLowerCase().startsWith(lower)) return false;
+        if (!kindAllowed.has(kind)) return false;
         seen.add(name);
         items.push({
             label: name,
@@ -658,6 +679,7 @@ async function handleCompletion(id, params) {
             ...(detail ? { detail } : {}),
             sortText: `${sortGroup}_${name}`,
         });
+        return true;
     };
     /* 当前文档的声明级符号 */
     for (const sym of (await documentSymbolsFor(uri)) ?? []) add(sym.name, sym.kind, sym.detail, "2");
@@ -667,6 +689,14 @@ async function handleCompletion(id, params) {
     for (const [name, entries] of index.byName) {
         add(name, entries[0]?.kind, entries[0]?.detail, "3");
         if (++count >= 500) break;
+    }
+/* 标准库顶层符号：独立索引（不受 WS_MAX_FILES 预算影响），add() 已按 label 与前面去重，
+ * sortText 组 4 排在当前文档（2）/工作区（3）之后；空前缀最多补 500 个（手动触发一次近千项），
+ * 有前缀时只做前缀过滤，不设上限 */
+    const stdlib = await buildStdlibSymbolIndex();
+    let stdlibAdded = 0;
+    for (const [name, entries] of stdlib.byName) {
+        if (add(name, entries[0]?.kind, entries[0]?.detail, "4") && ++stdlibAdded >= 500) break;
     }
     respond(id, { isIncomplete: false, items });
 }
@@ -756,7 +786,7 @@ async function collectIdentityRefs(hitRef, currentRefs, doc, uri) {
     const declUri = refDeclUri(hitRef, doc, uri);
     if (declUri) push(declUri, refDeclRange(hitRef));
     for (const r of currentRefs ?? []) if (refIdentity(r) === identity) push(uri, refRange(r));
-    /* 直接扫工作区目录（而非缓存索引）：重命名/引用是显式操作，必须覆盖索引建立后新建的文件 */
+/* 直接扫工作区目录（而非缓存索引）：重命名/引用是显式操作，需覆盖索引建立后新建的文件 */
     const files = collectWorkspaceFiles();
     let scanned = 0;
     for (const file of files) {
@@ -888,10 +918,10 @@ function wordRangeAt(doc, offset) {
     return { start: offsetToPosition(text, start), end: offsetToPosition(text, end), name: text.slice(start, end) };
 }
 
-/* 随附 stdlib 目录：initializationOptions.stdlibDir，或按 mortisec 路径推断 `<repo>/stdlib` */
-/* 标准库目录：initialize 的 stdlibDir → $MORTISE_STDLIB → 编译器上两级 →
- * 工作区根下的 `stdlib` → 本文件所在扩展目录的上两级（：与 src/stdlib.js 同序，
- * 但这里只做「路径解析」，不重复它的 .mortise 探测） */
+/* 标准库根（--stdlib 要传的那一层）：initialize 的 stdlibDir → $MORTISE_STDLIB →
+ * 编译器上两级 → 工作区根下的 stdlib → 本文件所在扩展目录的上两级（与 src/stdlib.js 同序）
+ * 迁移后标准库根是 stdlib/mortise（分层，根下只有子目录），传 stdlib 会让 --stdlib
+ * 把仓库里其它 .mortise 也当成标准库收录 */
 function inferStdlibDir() {
     const candidates = [];
     const configured = initOptions.stdlibDir ? String(initOptions.stdlibDir) : "";
@@ -904,11 +934,32 @@ function inferStdlibDir() {
     }
     candidates.push(resolve(extensionRootGuess(), "..", "stdlib"));
     for (const c of candidates) {
-        try {
-            if (c && statSync(c).isDirectory()) return c;
-        } catch { /* ignore */ }
+        const dir = normalizeStdlibRoot(c);
+        if (dir) return dir;
     }
     return null;
+}
+
+/* 归一到标准库根 stdlib/mortise：
+ *   <仓库根>/stdlib/mortise · <仓库根>/stdlib · <仓库根> · 迁移前的 .../mortise/lang
+ * 判定用 src/stdlib.js 的 isStdlibDir（递归探测） */
+function normalizeStdlibRoot(candidate) {
+    if (!candidate) return null;
+    const base = resolve(String(candidate));
+    try {
+        if (pathBaseOf(base) === "lang" && pathBaseOf(dirname(base)) === "mortise" && isStdlibDir(dirname(base))) {
+            return dirname(base);
+        }
+        const nested = join(base, "stdlib", "mortise");
+        if (isStdlibDir(nested)) return nested;
+        if (isStdlibDir(join(base, "mortise"))) return join(base, "mortise");
+        if (isStdlibDir(base)) return base;
+    } catch { /* ignore */ }
+    return null;
+}
+
+function pathBaseOf(p) {
+    return String(p).split(/[\\/]/).pop();
 }
 
 /* 本文件所在位置：<ext>/src/lsp/server.js → <ext>（本文件是 CJS，用 __dirname） */
@@ -934,7 +985,7 @@ function listSourceFiles(dir) {
     }
     for (const ent of entries) {
         /* 跳过点文件/点目录：编辑器把未保存缓冲区写成 `.mortise-check-<stem>-<seq>.mortise`
-         * （内容 = 某个库源码的**副本**）。若把它们当库源码收录，同一批声明会以两个文件的形式
+         * （内容 = 某个库源码的**副本**）；把它们当库源码收录时，同一批声明会以两个文件的形式
          * 进入单元 ⇒ `duplicate declaration of class 'Iterable' in namespace 'iterable'`
          * 正常源文件不会以点开头，隐藏项一律跳过 */
         if (ent.name.startsWith(".")) continue;
@@ -985,22 +1036,20 @@ function collectLibraryCandidateFiles() {
 /* ---------- 诊断/检查的编译输入：**源码**，不再预编译 .lib ---------- */
 
 /*
- * 为什么不再把标准库与工作区库单元预编译成 `.lib` 再以 `--lib` 传入：
- * 起编辑器这么做，想省掉每个文件都编译整棵标准库的时间。但 `.lib` 是**编译产物的元数据**，
- * 与源码并不等价，于是产生三类「用户看到红波浪线、命令行却复现不出来」的假报错：
- *   1 元数据只带布局与签名，**不带泛型参数表**：`List<s64>` 这类实例化直接报
- *     「cannot instantiate generic class 'List' from library metadata」
- *     （`examples/stats.mortise` 实测 5 条）；
- *   2 元数据的 `dep` 行会被消费方**传递加载**：检查 `util/iterable.mortise` 时传入
- *     `collection.o`（它 dep iterable），`iterable` 的声明既来自源文件又来自库元数据 ⇒
- *     `duplicate declaration of class 'Iterable' in namespace 'iterable'`（用户报的那条）；
- *   3 预编译本身可能失败（库单元之间互相依赖、目录里有副本…），失败即被静默跳过 ⇒
- *     用户看到的是「cannot resolve import」，同样不是真错
- * 改成与命令行/构建脚本**完全一致**的语义：整棵标准库用 `--stdlib` 收录源码；工作区里
- * 跨目录的库单元按当前文档的 import 闭包**作为额外输入**传入（编译器按源码提供方解析 import）
+ * 编译输入用源码，不预编译 .lib
+ *
+ * .lib 是编译产物元数据，与源码不等价，产生三类假报错：
+ *   1 元数据不带泛型参数表：List<s64> 报 cannot instantiate generic class 'List'
+ *     （examples/stats.mortise 实测 5 条）
+ *   2 元数据的 dep 行会被传递加载：检查 util/iterable.mortise 时传入 collection.o（它 dep iterable），
+ *     iterable 的声明同时来自源文件与元数据 → duplicate declaration of class 'Iterable'
+ *   3 预编译失败被静默跳过 → cannot resolve import，同样为假报错
+ *
+ * 现状与命令行一致：标准库整棵用 --stdlib 收录源码；工作区跨目录库单元按当前文档的
+ * import 闭包作为额外输入
  */
 
-/* 源文件的库规范路径（`package X;` + `library namespace Y;` → `X.Y`）；不是库单元返回 null */
+/* 源文件的库规范路径（package X; + library namespace Y; → X.Y）；非库单元返回 null */
 function sourceLibraryPath(text) {
     const src = String(text ?? "");
     const pkg = /^[ \t]*package[ \t]+([A-Za-z0-9_.]+)[ \t]*;/m.exec(src);
@@ -1008,13 +1057,11 @@ function sourceLibraryPath(text) {
     return pkg && ns ? `${pkg[1]}.${ns[1]}` : null;
 }
 
-/* 库规范路径 → 源文件：随附 stdlib（递归）+ 工作区里的库单元。只读文本、不编译
+/* 库规范路径 → 源文件：随附 stdlib（递归）+ 工作区库单元，只读文本、不编译
  *
- * **不做缓存**：实测重建一次的代价约 3 ms（32 个库单元 + 读 30 个 stdlib 文件），
- * 而每次诊断本身要跑一次编译器（约 80 ms）⇒ 缓存省不下什么，却要维护一整套失效逻辑
- * （didChange / didSave / didOpen / didChangeWatchedFiles / didRenameFiles）。实测揪出的
- * 真实坑：拆分库单元（同 namespace 两个文件）里客户端没打开分片文件时，缓存会一直少一个
- * 分片 ⇒ 报 undefined function（假报错）。缓存收益不抵复杂度，直接每次重建 */
+ * 每次重建，不做缓存：实测约 3 ms（32 个库单元 + 31 个 stdlib 文件），
+ * 单次诊断本身约 80 ms；缓存需维护 didChange / didSave / didOpen / watched / rename 失效，
+ * 且拆分库单元在客户端未打开分片时缓存少一个分片 → undefined function 假报错 */
 function librarySourceIndex() {
     const byPath = new Map();
     const add = (file) => {
@@ -1052,7 +1099,7 @@ function sourceFilesForLibraryPath(path, byPath) {
     return [];
 }
 
-/* 额外源码输入的上限：编译器显式输入上限 64（--stdlib 已占 30 左右） */
+/* 额外源码输入的上限：编译器显式输入上限 64（--stdlib 已占 31 左右） */
 const MAX_LIBRARY_SOURCE_INPUTS = 24;
 
 /* 当前文档 import 闭包里需要作为**源码输入**的库单元：
@@ -1082,7 +1129,7 @@ function librarySourceInputs(file, text, stdlibCovered) {
 
 /* 一次检查要传给编译器的完整参数（不含输入文件本身）：
  * 用户参数 + `--stdlib <目录>`（用户没显式给 `--stdlib` / `--no-stdlib` 时）+ 文档需要的
- * **工作区库源码**。快照替代的原文件的 `--stdlib-exclude` 由 compiler.js 的
+ * **工作区库源码**；快照替代的原文件的 `--stdlib-exclude` 由 compiler.js 的
  * runBufferCompiler 自动追加（编辑标准库源码时不会重复声明） */
 function checkArgsFor(file, text) {
     const args = [...compilerArgs];
@@ -1091,7 +1138,7 @@ function checkArgsFor(file, text) {
     const stdlib = hasStdlib || noStdlib ? null : inferStdlibDir();
     if (stdlib) args.push("--stdlib", stdlib);
     if (/^[ \t]*import[ \t]+/m.test(String(text ?? ""))) {
-        /* 显式 --stdlib / --no-stdlib 时标准库源码由用户决定；随附 stdlib 已整棵收录 ⇒ 都不再补 */
+/* 显式 --stdlib / --no-stdlib 时标准库源码由用户决定；随附 stdlib 已整棵收录 ⇒ 都不再补 */
         args.push(...librarySourceInputs(file, text, hasStdlib || noStdlib || Boolean(stdlib)));
     }
     return args;
@@ -1136,6 +1183,10 @@ function buildWorkspaceIndex() {
     if (workspaceIndex.built) return Promise.resolve(workspaceIndex);
     if (workspaceIndex.building) return workspaceIndex.building;
     workspaceIndex.building = (async () => {
+/* 先挂起一次再返回：空工作区或没有编译器时本函数没有其它 await，
+ * 会同步跑完并把 workspaceIndex.building 置回 null，调用方拿到 null，随后的补全取不到索引
+ * 挂起一次保证先返回 building 这个 promise */
+        await Promise.resolve();
         const byName = new Map();
         const filesText = new Map();
         const namespacesByFile = new Map();
@@ -1170,6 +1221,65 @@ function buildWorkspaceIndex() {
         return workspaceIndex;
     })();
     return workspaceIndex.building;
+}
+
+/* 构建标准库符号索引（补全用）：从 inferStdlibDir() 递归列 .mortise/.mor，逐文件跑
+ * --symbols-json，只收顶层声明；惰性构建、内存缓存；单文件失败记日志并跳过
+ *
+ * 单独一份索引：buildWorkspaceIndex() 只扫 workspaceFolders 且有 WS_MAX_FILES 上限，
+ * 新工程里标准库不在扫描范围，仓库当工作区时预算又被 compiler/tests 耗尽
+ * 实测 56 个文件、758 个顶层声明约 120 ms，首请求付一次 */
+function buildStdlibSymbolIndex() {
+    if (stdlibIndex.built) return Promise.resolve(stdlibIndex);
+    if (stdlibIndex.building) return stdlibIndex.building;
+    stdlibIndex.building = (async () => {
+        /* 同 buildWorkspaceIndex：无编译器 / 标准库为空时没有 await，需先挂起一次再让外面取 promise */
+        await Promise.resolve();
+        const byName = new Map();
+        const files = new Set();
+        try {
+            if (compilerPath) {
+                const stdlib = inferStdlibDir();
+                if (stdlib) {
+                    for (const file of listSourceFiles(stdlib)) {
+                        if (files.size >= STDLIB_MAX_FILES) break;
+                        const uri = pathToFileURL(file).href;
+                        const doc = documents.get(uri);
+                        let text;
+                        if (doc) text = doc.text;
+                        else {
+                            try { text = readFileSync(file, "utf8"); } catch { continue; }
+                        }
+                        try {
+                            const result = await compilerApi.runSymbolsJson(compilerPath, file, text);
+                            if (!result.ok) { log("stdlib symbols skip:", file, result.error ?? ""); continue; }
+                            for (const sym of result.symbols ?? []) {
+                                if (!sym?.name || sym.container) continue;
+                                if (!STDLIB_DECL_KINDS.has(sym.kind)) continue;
+                                if (!byName.has(sym.name)) byName.set(sym.name, []);
+                                byName.get(sym.name).push({ ...sym, file });
+                            }
+                            files.add(file);
+                        } catch (err) {
+                            log("stdlib symbols failed:", file, err?.message ?? err);
+                        }
+                    }
+                }
+            }
+        } catch (err) {
+/* 索引构建异常：保留已收符号，下次失效再重建 */
+            log("stdlib index build failed:", err?.message ?? err);
+        }
+        stdlibIndex = { built: true, building: null, byName, files };
+        log("stdlib index:", byName.size, "names from", files.size, "files");
+        return stdlibIndex;
+    })();
+    return stdlibIndex.building;
+}
+
+/* 失效标准库符号索引：配置变更 / 工作区文件变化 / 重命名 / 编辑标准库源码时调用 */
+function resetStdlibIndex() {
+    stdlibIndex = { built: false, building: null, byName: new Map(), files: new Set() };
 }
 
 /* 光标下标识符的符号悬停（本地文档的声明级符号；关键字/类型仍走 keywords.js） */
@@ -1278,8 +1388,8 @@ async function handleSemanticTokensFull(id, params) {
     return respond(id, { data, resultId });
 }
 
-/* semanticTokens/full/delta：无变化返回 null；有变化返回单个 5 元组对齐的 edit；
- * 缓存缺失/previousResultId 不匹配时按规范返回完整 SemanticTokens（而不是 delta） */
+/* semanticTokens/full/delta：无变化返回 null；有变化返回单个 5 元组对齐的 edit
+ * 缓存缺失或 previousResultId 不匹配时按规范返回完整 SemanticTokens */
 async function handleSemanticTokensFullDelta(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -1398,11 +1508,10 @@ async function handleInlayHint(id, params) {
             }
         }
     }
-    /* 引用数：**放在声明签名右侧**（行内提示），不再用代码镜头单独占一行
-     *
-     * 代码镜头（codeLens）在 VS Code / IDEA 里都被画在**行上方**，用户明确要求挪到签名右边
-     * 。行内提示天然落在文本流里，且只在可视范围内计算 —— 引用统计较贵
-     * （要扫工作区 refs），这里按「可见行」过滤后再逐个查，避免整文件全量计算 */
+/* 引用数：放在声明签名右侧（行内提示），不发代码镜头
+ *
+ * 代码镜头在 VS Code / IDEA 里画在行上方；行内提示落在文本流里，且只在可视范围内计算
+ * 引用统计要扫工作区 refs，这里按可见行过滤后再逐个查 */
     if (inlayReferenceCounts) {
         const symbols = (await documentSymbolsFor(uri)) ?? [];
         const wanted = symbols.filter((sym) => sym && sym.name && sym.kind in CODE_LENS_KIND && inRange(Number(sym.line) || 0));
@@ -1421,10 +1530,10 @@ async function handleInlayHint(id, params) {
                     }
                 }
                 if (count <= 0) continue;
-                /* 位置：**符号名之后**（同一行内联）
-                 * `symbols-json` 的 `col` 是**声明行起点**（不是名字位置，实测 `class Widget` → col 0），
-                 * 所以要在该行里定位名字：优先按 `detail` 里的出现位置；回退到「行内首个完整词」，
-                 * 再不行就用行尾。放错位置会把提示插到 `class`/返回类型之前（实测） */
+/* 位置：符号名之后（同一行内联）
+ * symbols-json 的 col 是声明行起点（实测 class Widget → col 0），需在该行里定位名字：
+ * 优先按 detail 里的出现位置；回退到行内首个完整词，再不行用行尾
+ * 放错位置会把提示插到 class/返回类型之前（实测） */
                 const doc = documents.get(uri);
                 const srcLine = doc ? String(doc.text).split("\n")[line] ?? "" : "";
                 let at = srcLine.indexOf(String(sym.name));
@@ -1441,7 +1550,7 @@ async function handleInlayHint(id, params) {
     respond(id, hints);
 }
 
-/* 文档格式化：仅规范化缩进与行尾空白（字符串/注释内容原样保留） */
+/* 文档格式化（缩进、行内空白、可选折行；字符串与注释内容原样保留） */
 function handleFormatting(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -1464,7 +1573,7 @@ function handleFormatting(id, params) {
 }
 
 /* 键入时格式化（onTypeFormatting）：回车后按当前块深度自动缩进新行（`{` 后多一层、
- * `case X:` / `default:` 后多一层），键入 `}` 时回到外层缩进。其它触发字符返回空数组 */
+ * `case X:` / `default:` 后多一层），键入 `}` 时回到外层缩进；其它触发字符返回空数组 */
 async function handleOnTypeFormatting(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
@@ -1628,8 +1737,6 @@ async function handleSignatureHelp(id, params) {
         activeParameter: Math.min(active, Math.max(0, parameters.length - 1)),
     });
 }
-
-/* 文档格式化：仅规范化缩进与行尾空白（字符串/注释内容原样保留） */
 
 /* 折叠范围：花括号配对（token，字符串/注释里的括号已被词法忽略）+ `switch` 的 `case` 分支 +
  * 多行块注释（`kind: "comment"`）+ 文件头连续的 `import` 块（`kind: "imports"`）
@@ -1806,11 +1913,11 @@ async function handleFoldingRangeData(uri) {
 }
 
 /* 「import 路径写错」的本地拼写建议：
- * 消息形如 `cannot resolve import: namespace 'mlibb' of package 'ws' is not declared in this unit`，
- * 把「package + namespace」拼回完整路径，在 collectNamespacePaths()（stdlib + 工作区，只读文本）
- * 里找编辑距离 ≤2 的最近项，按编译器 `(did you mean 'X'?)` 那句的**同形**返回它的两段，
- * 于是同一条 codeAction 分支（整段替换）继续可用
- * 只在 worktree 里找不到更精确信息时给出；同一文件有多个候选时按距离再按字典序取第一个（稳定） */
+ * 消息形如 cannot resolve import: namespace 'mlibb' of package 'ws' is not declared in this unit，
+ * 把 package + namespace 拼回完整路径，在 collectNamespacePaths()（stdlib + 工作区，只读文本）
+ * 里找编辑距离 ≤2 的最近项，按编译器 (did you mean 'X'?) 的同形返回它的两段，
+ * 同一条 codeAction 分支（整段替换）继续可用
+ * worktree 里找不到更精确信息时给出；同一文件多个候选时按距离再按字典序取第一个 */
 function closestNamespaceSuggestion(message) {
     const m = /namespace '([^']+)' of package '([^']+)' is not declared/.exec(String(message ?? ""));
     if (!m) return null;
@@ -1820,7 +1927,7 @@ function closestNamespaceSuggestion(message) {
     for (const full of collectNamespacePaths()) {
         const dot = full.lastIndexOf(".");
         if (dot <= 0) continue;
-        if (full.slice(0, dot) !== pkg) continue;   /* 同类包优先，避免跨包误建议 */
+        if (full.slice(0, dot) !== pkg) continue;   /* 同类包优先 */
         const candNs = full.slice(dot + 1);
         const dist = editDistance(namespace, candNs, 2);
         if (dist > 2) continue;
@@ -1864,13 +1971,13 @@ function editDistance(a, b, max = 2) {
 
 /* 跨文件扫描「未使用 import」：对工作区里出现 import 的 .mortise/.mor 强制带 --warnings 跑一次 check
  * （打开中的文档用内存文本 + 临时快照；闭文件直接读盘），收集 `unused import` 警告所在行 → 删除整行的编辑
- * 只读：不修改任何源文件。文件数上限 WS_MAX_IMPORT_SCAN_FILES；结果按工作区状态缓存
+ * 只读：不修改任何源文件；文件数上限 WS_MAX_IMPORT_SCAN_FILES；结果按工作区状态缓存
  * （打开/编辑/关闭/配置/监视变更时由调用方置空缓存） */
 async function scanWorkspaceUnusedImports(preferFile) {
     if (!compilerPath) return null;
     if (unusedImportScanCache) return unusedImportScanCache;
     const files = collectWorkspaceFiles();
-    /* 发起请求的文档优先扫描，避免文件数上限把它挤掉 */
+/* 发起请求的文档优先扫描（文件数上限内） */
     const ordered = preferFile && files.includes(preferFile)
         ? [preferFile, ...files.filter((f) => f !== preferFile)]
         : files;
@@ -1928,8 +2035,8 @@ async function scanWorkspaceUnusedImports(preferFile) {
     return result;
 }
 
-/* 一条 code action 删除工作区里全部未使用的 import：仅当**当前文档**带未使用 import 诊断时提供
- * （避免每次 codeAction 请求都扫全工作区），返回覆盖多个文件的 WorkspaceEdit */
+/* 一条 code action 删除工作区里全部未使用的 import：仅当前文档带未使用 import 诊断时提供，
+ * 返回覆盖多个文件的 WorkspaceEdit */
 async function workspaceUnusedImportAction(uri, diagnostics) {
     if (!compilerPath) return null;
     const own = (diagnostics ?? []).filter((d) => /unused import '/.test(String(d?.message ?? "")));
@@ -2012,7 +2119,7 @@ async function handleCodeAction(id, params) {
         names.add(name);
         if (++count >= 5000) break;
     }
-    /* 批量删除全部未使用 import：一条动作删掉多行，避免逐个点 */
+    /* 批量删除全部未使用 import：一条动作删掉多行 */
     {
         const unused = [];
         for (const d of diagnostics) {
@@ -2361,11 +2468,11 @@ async function handleCodeAction(id, params) {
             }
             continue;
         }
-        /* import 路径拼写建议（多段点分名）→ 整段替换
-         *
-         * 编译器只在**它看得见**的命名空间里给 (did you mean ...)：编辑器不再预编译 .lib 之后，
-         * 未解析的 import 不会让编译器看到工作区里的库源码 ⇒ 建议消失。这里用
-         * collectNamespacePaths()（stdlib + 工作区，只读文本）兜底算同一个建议 */
+/* import 路径拼写建议（多段点分名）→ 整段替换
+ *
+ * 编译器只在它看得见的命名空间里给 (did you mean ...)；不预编译 .lib 后，
+ * 未解析的 import 不会让编译器看到工作区库源码 ⇒ 建议消失
+ * 这里用 collectNamespacePaths()（stdlib + 工作区，只读文本）算同一个建议 */
         {
             const importFix = /cannot resolve import '([^']+)'[^()]*\(did you mean '([^']+)'\?\)/.exec(message)
                 ?? /namespace '([^']+)' of package '[^']*' is not declared[^()]*\(did you mean '([^']+)'\?\)/.exec(message)
@@ -2781,8 +2888,8 @@ async function handleCodeLens(id, params) {
     const uri = params?.textDocument?.uri;
     const doc = documents.get(uri);
     if (!doc) return respond(id, []);
-    /* `referenceCounts` 开启时引用数已作为**行内提示**显示在签名右侧 ⇒ 不再发代码镜头，
-     * 同一信息在行上方与行尾各出现一次。关闭该设置则退回代码镜头 */
+/* referenceCounts 开启时引用数已作为行内提示显示在签名右侧 ⇒ 不发代码镜头
+ * （同一信息会同时出现在行上方与行尾）；关闭该设置退回代码镜头 */
     if (inlayReferenceCounts) return respond(id, []);
     const symbols = (await documentSymbolsFor(uri)) ?? [];
     const lenses = [];
@@ -3312,12 +3419,13 @@ function rebuildCompilerArgs() {
     for (const d of initSyslibdirs) compilerArgs.push("--syslibdir", d);
 }
 
-/* 配置/编译器变化后丢弃工作区索引与语义引用缓存，并对已打开文档重跑诊断 */
+/* 配置/编译器变化后丢弃工作区索引、标准库符号索引与语义引用缓存，并对已打开文档重跑诊断 */
 function invalidateWorkspaceCaches() {
     nsPathsCache = null;
     implIndexCache = null;
     unusedImportScanCache = null;
     workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
+    resetStdlibIndex();
     refsCache.clear();
     refsDiskCache.clear();
     refsInputsCache = null;
@@ -3463,10 +3571,9 @@ function dispatch(message) {
         if (method === "initialized") { initialized = true; return; }
         if (method === "workspace/didChangeConfiguration") { applyConfiguration(message.params?.settings); return; }
         if (method === "workspace/didChangeWatchedFiles") { handleWatchedFiles(message.params); return; }
-        /* 文件重命名（LSP 3.16 fileOperations）：Mortise 的 import 走 **package/namespace** 而非路径，
-         * 所以重命名源文件通常不需要改 import —— 但工作区索引、文档链接（命名空间→文件）与各种
-         * 缓存都要失效；willRenameFiles 决定是否需要客户端把编辑发给服务器（这里恒返回 null：
-         * 无需额外的文件级重命名编辑） */
+/* 文件重命名（LSP 3.16 fileOperations）：Mortise 的 import 走 package/namespace 而非路径，
+ * 重命名源文件通常不改 import；工作区索引、文档链接（命名空间→文件）与各种缓存都要失效
+ * willRenameFiles 恒返回 null：不需要额外的文件级重命名编辑 */
         if (method === "workspace/willRenameFiles") { respond(id, null); return; }
         if (method === "workspace/didRenameFiles") { handleRenamedFiles(message.params); return; }
         if (method === "shutdown") { shuttingDown = true; return respond(id, null); }

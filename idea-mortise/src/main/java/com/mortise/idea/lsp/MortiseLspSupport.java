@@ -9,7 +9,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 // LSP 客户端控制：重启 / 停止 / 启动与运行状态
-// 旧 LspServerManager 已废弃，这里只走 com.intellij.platform.lsp.api.LspClientManager
+// 旧 LspServerManager 已废弃，只走 com.intellij.platform.lsp.api.LspClientManager
 public final class MortiseLspSupport {
 
     private MortiseLspSupport() {
@@ -19,12 +19,10 @@ public final class MortiseLspSupport {
         return MortiseLspProvider.class;
     }
 
-    /**
-     * 本项目的客户端
-     *
-     * LspClientManager.getClients 会连带返回其它项目的客户端；不过滤会让
-     * A 项目 LSP 崩溃影响 B 项目的状态栏
-     */
+    // 本项目的客户端
+    //
+    // LspClientManager.getClients 会连带返回其它项目的客户端
+    // 不过滤会让 A 项目 LSP 崩溃影响 B 项目的状态栏
     private static @NotNull java.util.List<LspClient> clientsOf(@NotNull Project project) {
         try {
             java.util.List<LspClient> result = new java.util.ArrayList<>();
@@ -42,7 +40,7 @@ public final class MortiseLspSupport {
         return clientsOf(project).size();
     }
 
-    /** 运行状态摘要：给状态栏与输出面板用，未启用/无客户端各自有文案 */
+    /** 运行状态摘要，状态栏与输出面板共用 */
     public static @NotNull String stateSummary(@Nullable Project project) {
         if (project == null || project.isDisposed()) return "未启用";
         java.util.List<LspClient> clients = clientsOf(project);
@@ -62,7 +60,7 @@ public final class MortiseLspSupport {
         return "已停止（" + clients.size() + "）";
     }
 
-    /** 是否有客户端意外退出：状态栏据此切到警示态 */
+    /** 是否有客户端意外退出，状态栏据此切到警示态 */
     public static boolean hasCrashedClient(@Nullable Project project) {
         if (project == null || project.isDisposed()) return false;
         for (LspClient client : clientsOf(project)) {

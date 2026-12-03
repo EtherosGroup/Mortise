@@ -13,7 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import javax.swing.Icon;
 import java.util.Map;
 
-/** 颜色与字体设置页：属性键给中文名，示例文本覆盖全部 token 类别 */
+// 颜色与字体设置页：属性键给中文名，示例文本覆盖全部 token 种类
 public final class MortiseColorSettingsPage implements ColorSettingsPage {
 
     private static final String DEMO_TEXT = """
@@ -22,7 +22,7 @@ public final class MortiseColorSettingsPage implements ColorSettingsPage {
                可跨行 */
             /** 文档注释：生成 API 文档 */
             package demo.app;
-            import mortise.lang.strings::*;
+            import mortise.text.strings::*;
             import tenon.system.**;
 
             @Data copy class Point {
@@ -44,6 +44,10 @@ public final class MortiseColorSettingsPage implements ColorSettingsPage {
                 from s32 v {
                     this.value = null;
                 }
+
+                iteration s32 {
+                    return this.values();
+                }
             }
 
             s32 main() {
@@ -61,6 +65,9 @@ public final class MortiseColorSettingsPage implements ColorSettingsPage {
                         ready = null == items ? true : false;
                 }
                 foreach (s32 item in items) {
+                    ready = ready || (item < 10);
+                }
+                foreach (s32 item in move items) {
                     ready = ready || (item < 10);
                 }
                 try {

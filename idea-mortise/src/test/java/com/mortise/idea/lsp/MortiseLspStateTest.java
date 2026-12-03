@@ -7,19 +7,15 @@ import com.mortise.idea.ui.MortiseLog;
 
 import java.util.List;
 
-/**
- * 语言服务器状态可见性：没有客户端时也要有明确文案，崩溃要能被识别
- *
- * 真起 LSP 客户端需要 node + 解包运行时且耗时不稳；这里守的是「状态判定与提示链路」，
- * 服务器真启动由 check-lsp.mjs 端到端覆盖
- */
+// 语言服务器状态可见性：没有客户端时也有明确文案，崩溃可被判定
+//
+// 真起 LSP 客户端需要 node 与解包运行时且耗时不稳，这里守「状态判定与提示链路」
+// 服务器真启动由 check-lsp.mjs 端到端覆盖
 public final class MortiseLspStateTest extends BasePlatformTestCase {
 
     public void testStateSummaryIsAlwaysMeaningful() {
-        /*
-         * 不断言「一定没有客户端」：同一个 JVM 里别的测试可能启动过客户端并留下状态
-         * 断言的是摘要永远有明确文案、且与客户端计数自洽
-         */
+        // 不断言「一定没有客户端」：同一 JVM 里其它测试可能启动过客户端并留下状态
+        // 断言的是摘要永远有明确文案、且与客户端计数自洽
         String summary = MortiseLspSupport.stateSummary(getProject());
         assertNotNull(summary);
         assertFalse("状态摘要不能为空", summary.isBlank());
@@ -41,7 +37,7 @@ public final class MortiseLspStateTest extends BasePlatformTestCase {
     }
 
     public void testStoppedClientsAreNotReportedAsCrashed() {
-        /* 停掉本项目的客户端后，不应继续报「意外退出」 */
+        // 停掉本项目的客户端后不再报「意外退出」
         MortiseLspSupport.stop(getProject());
         assertFalse("正常停止后不应判定为崩溃",
                 MortiseLspSupport.hasCrashedClient(getProject()));
@@ -50,10 +46,8 @@ public final class MortiseLspStateTest extends BasePlatformTestCase {
     }
 
     public void testClientsAreScopedToProject() {
-        /*
-         * LspClientManager 会返回其它项目的客户端：不过滤会让 A 项目的 LSP 崩溃影响 B 项目状态栏
-         * 这里断言本项目视角下计数与其它项目的客户端无关
-         */
+        // LspClientManager 会返回其它项目的客户端，不过滤会让 A 项目的 LSP 崩溃影响 B 项目状态栏
+        // 断言本项目视角下计数与其它项目的客户端无关
         int count = MortiseLspSupport.clientCount(getProject());
         assertTrue("本项目的客户端数不应为负", count >= 0);
         assertEquals("clientCount 应与 hasCrashedClient 的口径一致（都只看本项目）",

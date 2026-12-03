@@ -5,12 +5,10 @@ import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.tree.IFileElementType;
 import com.intellij.psi.tree.TokenSet;
 
-/**
- * 词法 token 类型
- *
- * 分组对齐 vscode-mortise/syntaxes/mortise.tmLanguage.json 的 scope；
- * 注释、字符串、字符各为单 token，其中的花括号不进入括号匹配与折叠
- */
+// 词法 token 类型
+//
+// 分组对齐 vscode-mortise/syntaxes/mortise.tmLanguage.json 的 scope
+// 注释、字符串、字符各为单 token，其中的花括号不进入括号匹配与折叠
 public final class MortiseTokenTypes {
 
     /** 文件根节点 */
@@ -52,13 +50,13 @@ public final class MortiseTokenTypes {
     // ---------- 关键字 ----------
     /** 控制流关键字 */
     public static final IElementType KEYWORD_CONTROL = new IElementType("KEYWORD_CONTROL", MortiseLanguage.INSTANCE);
-    /** 上下文关键字 finally / in */
+    /** 上下文关键字 from / transform / move / iteration / finally / in */
     public static final IElementType KEYWORD_CONTEXTUAL = new IElementType("KEYWORD_CONTEXTUAL", MortiseLanguage.INSTANCE);
     /** 类型声明关键字 */
     public static final IElementType KEYWORD_DECLARATION = new IElementType("KEYWORD_DECLARATION", MortiseLanguage.INSTANCE);
     /** 修饰符关键字 */
     public static final IElementType KEYWORD_MODIFIER = new IElementType("KEYWORD_MODIFIER", MortiseLanguage.INSTANCE);
-    /** 其它关键字 package import namespace extends implements transform from construct */
+    /** 其它关键字 package / import / namespace / extends / implements / construct */
     public static final IElementType KEYWORD_OTHER = new IElementType("KEYWORD_OTHER", MortiseLanguage.INSTANCE);
     /** new */
     public static final IElementType KEYWORD_NEW = new IElementType("KEYWORD_NEW", MortiseLanguage.INSTANCE);

@@ -7,7 +7,7 @@ import org.jetbrains.annotations.NotNull;
 
 import javax.swing.Icon;
 
-/** 文件类型 Mortise（.mortise / .mor） */
+// 文件类型 Mortise（.mortise / .mor）
 public final class MortiseFileType extends LanguageFileType {
     public static final MortiseFileType INSTANCE = new MortiseFileType();
 

@@ -8,12 +8,10 @@ import com.intellij.openapi.editor.highlighter.HighlighterIterator;
 import com.intellij.psi.tree.IElementType;
 import org.jetbrains.annotations.NotNull;
 
-/**
- * 引号处理：字符串 " 与字符 '
- *
- * 以字面量 token 内未转义引号的奇偶判断开闭；
- * 转义序列按 反斜杠 + 1 字符处理，与 compiler/src/lexer.c 的 lex_escape 一致
- */
+// 引号处理：字符串 " 与字符 '
+//
+// 以字面量 token 内未转义引号的奇偶判断开闭
+// 转义序列按 反斜杠 + 1 字符处理，与 compiler/src/lexer.c 的 lex_escape 一致
 public final class MortiseQuoteHandler implements QuoteHandler {
 
     @Override
@@ -92,7 +90,7 @@ public final class MortiseQuoteHandler implements QuoteHandler {
         return sequence.subSequence(iterator.getStart(), iterator.getEnd()).toString();
     }
 
-    /** 字面量 token 以引号开头时，闭合引号个数为偶数 */
+    // 字面量 token 以引号开头时，闭合引号个数为偶数
     private static boolean isClosed(HighlighterIterator iterator) {
         String text = tokenText(iterator);
         if (text.length() < 2) {

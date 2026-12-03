@@ -1,17 +1,16 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * LSP → VS Code 适配层（由 extension.js 在 mortise.lsp.enabled 打开时调用）
+ * LSP → VS Code 适配层（extension.js 在 mortise.lsp.enabled 打开时调用）
  *
- * 职责：把 src/lspclient.js 的 LSP 会话接到 VS Code API：
- *   - publishDiagnostics → DiagnosticCollection；
+ * 职责：把 src/lspclient.js 的 LSP 会话接到 VS Code API
+ *   - publishDiagnostics → DiagnosticCollection
  *   - 注册 hover / completion / definition / typeDefinition / implementation / references /
  *     documentSymbol / documentHighlight / signatureHelp / foldingRange / selectionRange /
  *     documentLink / codeAction / codeLens(+resolve) / inlayHint / formatting / rangeFormatting /
- *     onTypeFormatting / rename(+prepare) / workspaceSymbol / typeHierarchy / callHierarchy；
- *   - didOpen/didChange/didClose/didSave 与 workspace/didChangeConfiguration 转发
+ *     onTypeFormatting / rename(+prepare) / workspaceSymbol / typeHierarchy / callHierarchy
+ *   - didOpen / didChange / didClose / didSave 与 workspace/didChangeConfiguration 转发
  *
- * 设计：不在模块顶层 require("vscode")（通过参数传入），因此可在无 VS Code 环境下用
- * tools/check-lspwiring.mjs 的 fake vscode 单测；所有转换走 src/lspconvert.js 的纯函数
+ * vscode 模块由参数传入，转换走 src/lspconvert.js 的纯函数
  */
 const conv = require("./lspconvert");
 
@@ -161,17 +160,17 @@ const toPositionParams = (doc, position) => ({ line: position.line, character: p
 const docUri = (doc) => doc.uri.toString();
 
 /* ---------- 多根路由 ----------
- * 多根工作区里每个文件夹一个 LSP 客户端。把它包成**同一接口**的路由对象，provider 与注册逻辑
- * 完全不用改：`request`/`notify` 按文档 URI 归属分派，`on` 订阅全部客户端
+ * 多根工作区里每个文件夹一个 LSP 客户端，路由对象包成同一接口：
+ * request / notify 按文档 URI 归属分派，on 订阅全部客户端
  *
- * 归属判定：URI 落在哪个根的目录前缀下（取**最长**匹配的根，支持嵌套根）
- * 无法判定时的策略：
- *   - 合并型工作区请求（workspace/diagnostic、workspace/symbol）→ 合并全部客户端结果；
- *   - 其它工作区级请求 → 取第一个有结果的客户端；
- *   - 单 URI 的 notify 无归属 → 发给全部（保守）；
- *   - `files[]` 的 notify（didRenameFiles 等）→ 按文件归属分桶，无归属的文件发给全部
+ * 归属判定：URI 落在哪个根的目录前缀下（取最长匹配的根，支持嵌套根）
+ * 无法判定时：
+ *   - 合并型工作区请求（workspace/diagnostic、workspace/symbol）→ 合并全部客户端结果
+ *   - 其它工作区级请求 → 取第一个有结果的客户端
+ *   - 单 URI 的 notify 无归属 → 发给全部
+ *   - files[] 的 notify（didRenameFiles 等）→ 按文件归属分桶，无归属的文件发给全部
  *
- * 客户端列表是**活的**：多根下 initialize 并发，先就绪的根先注册 provider，后续根用 `update()` 补进来
+ * 客户端列表随 initialize 并发就绪而增长：先就绪的根先注册 provider，后续根用 update() 补进来
  */
 function createClientRouter({ clients, roots, log = () => {} }) {
     const state = {
@@ -283,14 +282,9 @@ function createClientRouter({ clients, roots, log = () => {} }) {
     return router;
 }
 
-/**
- * @param {object} opts
- * @param {object} opts.vscode       vscode 模块
- * @param {object} opts.client       src/lspclient.js 的 LspClient（已 initialize）
- * @param {object} opts.output       OutputChannel（可空）
- * @param {object[]} [opts.extraDisposables]
- * @returns {{diagnostics: object, disposables: object[]}}
- */
+// 注册 LSP 特性
+// opts：vscode 模块、client（已 initialize 的 LspClient）、output（可空）、extraDisposables
+// 返回 { diagnostics, disposables }
 function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) {
     const disposables = [];
     const log = (msg) => { try { output?.appendLine(`[lsp] ${msg}`); } catch { /* ignore */ } };
@@ -342,8 +336,8 @@ function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) 
     disposables.push(vscode.workspace.onDidCloseTextDocument((doc) => {
         if (doc.languageId === LANGUAGE) client.notify("textDocument/didClose", { textDocument: { uri: docUri(doc) } });
     }));
-    /* 文件创建/删除/重命名：转发给服务器让工作区索引与文档链接缓存失效
-     * （Mortise 的 import 走 package/namespace，重命名源文件不需要改 import，但索引要重建） */
+    /* 文件创建/删除/重命名：转发给服务器，工作区索引与文档链接缓存失效
+     * （Mortise 的 import 走 package/namespace，重命名源文件不改 import，但索引要重建） */
     const sendFileOp = (method, uris, extra) => {
         if (!Array.isArray(uris) || !uris.length) return;
         client.notify(method, { files: uris.map((u) => ({ uri: String(u), ...(extra ?? {}) })) });
@@ -707,9 +701,8 @@ function registerLspFeatures({ vscode, client, output, extraDisposables = [] }) 
 }
 
 /* 工作区诊断（LSP 3.17 workspace/diagnostic）：
- * VS Code 目前没有对应 API（WorkspaceDiagnosticProvider 尚不可用），扩展里不注册 provider；
- * 这里提供客户端调用 + 结果转换，供诊断面板/命令/自检复用。previousResultIds 传上一次的
- * [{uri, value}] 时服务端对被判定 unchanged 的文件只回 resultId */
+ * VS Code 没有对应 API（WorkspaceDiagnosticProvider 尚不可用），扩展不注册 provider
+ * previousResultIds 传上一次的 [{uri, value}]，服务端对 unchanged 的文件只回 resultId */
 async function requestWorkspaceDiagnostics(client, { previousResultIds = [] } = {}) {
     const result = await client.request("workspace/diagnostic", { previousResultIds });
     return conv.convertWorkspaceDiagnostics(result);

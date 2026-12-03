@@ -14,10 +14,8 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 
-/*
- * 检查结果展示：编辑器标注 + 通知 + 状态栏文案
- * 三个通道共用同一份 Diagnostics 结果，避免各处口径不一致
- */
+// 检查结果展示：编辑器标注 + 通知 + 状态栏文案
+// 三个通道共用同一份 Diagnostics 结果
 public final class MortiseCheckPresenter {
 
     private static final int MAX_MESSAGE_LINES = 8;

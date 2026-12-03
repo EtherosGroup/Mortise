@@ -8,11 +8,9 @@ import com.intellij.psi.tree.IElementType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * 括号匹配：{ } () [ ] 与泛型尖括号
- *
- * 注释、字符串、字符是单 token，其中的花括号不产生括号 token，天然不参与匹配
- */
+// 括号匹配：{ } () [ ] 与泛型尖括号
+//
+// 注释、字符串、字符是单 token，其中的花括号不产生括号 token，不参与匹配
 public final class MortiseBraceMatcher implements PairedBraceMatcher {
 
     private static final BracePair[] PAIRS = {

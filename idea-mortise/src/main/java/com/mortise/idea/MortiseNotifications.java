@@ -14,7 +14,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.function.Consumer;
 
-// 通知：统一走 Mortise 通知组
+// 通知统一走 Mortise 通知组
 public final class MortiseNotifications {
 
     private MortiseNotifications() {

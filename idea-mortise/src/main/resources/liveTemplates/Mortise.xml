@@ -239,16 +239,28 @@ $END$" description="库单元显式补充一个泛型实例化（规范 §9.3）
   <template name="from" value="from $S32$ $Value$ {
 	construct $Value$;
 	$END$
-}" description="from 转换：从源类型构造本类（规范 §7.11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+}" description="from 转换：从源类型构造本类（上下文关键字，规范 §7.11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
     <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
     <variable name="Value" expression="" defaultValue="value" alwaysStopAt="true" />
   </template>
   <template name="fromconvert" value="from $S32$ $Value$ {
 	construct $Value$;
 	$END$
-}" description="from 转换：从源类型构造本类（规范 §7.11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+}" description="from 转换：从源类型构造本类（上下文关键字，规范 §7.11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
     <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
     <variable name="Value" expression="" defaultValue="value" alwaysStopAt="true" />
+  </template>
+  <template name="iteration" value="iteration $S32$ {
+	return $Thisitems$;
+}" description="迭代协议：声明本类可被 foreach 遍历（上下文关键字，规范 §7.12）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Thisitems" expression="" defaultValue="this.items" alwaysStopAt="true" />
+  </template>
+  <template name="iter" value="iteration $S32$ {
+	return $Thisitems$;
+}" description="迭代协议：声明本类可被 foreach 遍历（上下文关键字，规范 §7.12）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Thisitems" expression="" defaultValue="this.items" alwaysStopAt="true" />
   </template>
   <template name="transform" value="transform $S32$ {
 	return $Thisid$;
@@ -290,8 +302,22 @@ $END$" description="库单元显式补充一个泛型实例化（规范 §9.3）
   </template>
   <template name="foreach" value="foreach ($S32$ $Item$ in $Items$) {
 	$END$
-}" description="foreach 遍历集合（规范 §11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+}" description="foreach 遍历集合（借用视图；按值消费用 foreachmove）（规范 §11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
     <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Item" expression="" defaultValue="item" alwaysStopAt="true" />
+    <variable name="Items" expression="" defaultValue="items" alwaysStopAt="true" />
+  </template>
+  <template name="foreachmove" value="foreach ($String$ $Item$ in move $Items$) {
+	$END$
+}" description="按值遍历：move 消费数组（循环后源失效，规范 §11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="String" expression="" defaultValue="String" alwaysStopAt="true" />
+    <variable name="Item" expression="" defaultValue="item" alwaysStopAt="true" />
+    <variable name="Items" expression="" defaultValue="items" alwaysStopAt="true" />
+  </template>
+  <template name="move" value="foreach ($String$ $Item$ in move $Items$) {
+	$END$
+}" description="按值遍历：move 消费数组（循环后源失效，规范 §11）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="String" expression="" defaultValue="String" alwaysStopAt="true" />
     <variable name="Item" expression="" defaultValue="item" alwaysStopAt="true" />
     <variable name="Items" expression="" defaultValue="items" alwaysStopAt="true" />
   </template>

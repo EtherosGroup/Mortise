@@ -3,11 +3,10 @@ package com.mortise.idea.mcp;
 
 import org.jetbrains.annotations.NotNull;
 
-/**
- * 工具名
- *
- * 与 vscode-mortise/src/mcp/tools.mjs 的 TOOL_DEFS 逐字一致；tools/check-mcp.mjs 双向比对两侧名字
- */
+// 工具名
+//
+// 与 vscode-mortise/src/mcp/tools.mjs 的 TOOL_DEFS 逐字一致
+// tools/check-mcp.mjs 双向比对两侧名字
 public final class MortiseMcpToolNames {
 
     public static final String VERSION = "mortise_version";
@@ -33,7 +32,7 @@ public final class MortiseMcpToolNames {
     private MortiseMcpToolNames() {
     }
 
-    /** 工具类别（IDEA 内置 MCP 服务器按类别分组显示） */
+    /** 工具种类（IDEA 内置 MCP 服务器按种类分组显示） */
     public static @NotNull String category() {
         return "mortise";
     }

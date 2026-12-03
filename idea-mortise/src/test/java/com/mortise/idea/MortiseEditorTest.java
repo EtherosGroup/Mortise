@@ -19,11 +19,9 @@ import com.mortise.idea.lang.MortiseSyntaxHighlighter;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 编辑器内行为：高亮 token 与片段展开在真实 IDE 环境里成立
- *
- * 这类断言比「EP 已注册」更接近用户看到的东西：高亮要有属性键，片段要能落到文档里
- */
+// 编辑器内行为：高亮 token 与片段展开在真实 IDE 环境里成立
+//
+// 断言贴近用户可见结果：高亮要有属性键，片段要能落到文档里
 public final class MortiseEditorTest extends BasePlatformTestCase {
 
     private static final String SAMPLE = String.join("\n",
@@ -46,7 +44,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         assertNotNull("Mortise 没有语法高亮器", highlighter);
         assertTrue("高亮器类型不对", highlighter instanceof MortiseSyntaxHighlighter);
 
-        /* 逐 token 走一遍词法，统计真的产出了属性键的 token */
+        // 逐 token 走一遍词法，统计产出了属性键的 token
         com.intellij.lexer.Lexer lexer = highlighter.getHighlightingLexer();
         lexer.start(SAMPLE);
         int tokens = 0;
@@ -89,7 +87,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testHighligtingTextAttributesResolve() {
-        /* 属性键必须能在当前配色方案里解析到 TextAttributes；高亮是「无声的」 */
+        // 属性键必须能在当前配色方案里解析到 TextAttributes
         com.intellij.openapi.editor.colors.EditorColorsScheme scheme =
                 com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().getGlobalScheme();
         TextAttributes attributes = scheme.getAttributes(MortiseSyntaxHighlighter.KEYWORD_CONTROL);
@@ -106,7 +104,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         assertNotNull(editor);
         TemplateManagerImpl.setTemplateTesting(getTestRootDisposable());
         myFixture.type("ass");
-        /* 片段前缀 + 展开键：直接调用模板管理器按名称展开，避免依赖按键映射 */
+        // 片段前缀与展开键：直接按名称调用模板管理器展开，不依赖按键映射
         com.intellij.codeInsight.template.impl.TemplateImpl template =
                 TemplateSettings.getInstance().getTemplate("class", "Mortise");
         assertNotNull(template);
@@ -117,6 +115,31 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         assertNotNull(file);
     }
 
+    // 上下文关键字只在声明与语法位置着色，作为标识符时不当作关键字
+    public void testContextualKeywordsHighlightOnlyInDeclarationPositions() {
+        assertEquals(List.of("from", "transform", "iteration"),
+                contextualWords("class A { public from s32 n { construct n; } transform s64 { return 7; } iteration s32 { return xs; } }"));
+        assertEquals(List.of(),
+                contextualWords("class A { self s32 from; s32 f() { s32 from = 1; s32 iteration = 2; s32 move = 3; return from + iteration + move; } }"));
+        assertEquals(List.of(),
+                contextualWords("class A { self iteration f; }"));
+        assertEquals(List.of("in", "move"),
+                contextualWords("class A { void f() { foreach (s32 x in move a) { } } }"));
+        assertEquals(List.of("finally"),
+                contextualWords("class A { void f() { try { } catch (B b) { } finally { } } }"));
+        assertEquals(List.of("iteration"),
+                contextualWords("class A implements I { override iteration s32 { return xs; } }"));
+    }
+
+    private static List<String> contextualWords(String text) {
+        List<String> words = new ArrayList<>();
+        for (com.mortise.idea.lang.MortiseContextualWords.KeywordRange range
+                : com.mortise.idea.lang.MortiseContextualWords.keywordRanges(text)) {
+            words.add(range.word());
+        }
+        return words;
+    }
+
     public void testFileOpensWithMortiseLanguage() {
         PsiFile file = myFixture.configureByText("Demo.mor", SAMPLE);
         assertEquals("文件语言应是 Mortise", com.mortise.idea.lang.MortiseLanguage.INSTANCE, file.getLanguage());
@@ -124,7 +147,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testAnnotatorSkipsWhenLspEnabled() {
-        /* LSP 开启时注解器必须让位：否则每个文件多起一个 mortisec 进程，诊断还会叠加 */
+        // LSP 开启时注解器让位：每个文件多起一个 mortisec 进程，诊断还会叠加
         com.mortise.idea.settings.MortiseSettings settings =
                 com.mortise.idea.settings.MortiseSettings.getInstance();
         boolean previousLsp = settings.isLspEnabled();
@@ -138,7 +161,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
             assertNull("LSP 开启时注解器不应收集信息", annotator.collectInformation(file));
 
             settings.setLspEnabled(false);
-            /* LSP 关闭后注解器接管；没有编译器时也只能返回 null，故只断言不抛异常 */
+            // LSP 关闭后注解器接管；没有编译器时返回 null，只断言不抛异常
             try {
                 annotator.collectInformation(file);
             } catch (RuntimeException e) {
@@ -151,7 +174,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testLspSettingsShape() {
-        /* 初始化与运行期下发必须同形：服务端 handleInitialize 直接读扁平字段 */
+        // 初始化与运行期下发同形：服务端 handleInitialize 直接读扁平字段
         java.util.Map<String, Object> settings =
                 com.mortise.idea.lsp.MortiseLspSettings.fromSettings(getProject());
         assertTrue("应包含 args", settings.containsKey("args"));
@@ -171,7 +194,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testSettingsPushDoesNotThrowWithoutClient() {
-        /* 没有运行中的 LSP 客户端时下发应静默返回，不影响设置保存 */
+        // 没有运行中的 LSP 客户端时下发静默返回，不影响设置保存
         try {
             com.mortise.idea.lsp.MortiseLspSettingsSync.push(getProject());
         } catch (RuntimeException e) {
@@ -180,13 +203,11 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testAnnotatorDefersOnlyWhenLspAvailable() {
-        /*
-         * 让位条件必须是「LSP 真的能起来」，不是「LSP 开关打开」：
-         * Node/运行时缺失时 LSP 起不来，注解器若也让位，用户一条诊断都看不到
-         *
-         * 测试里可控的只有开关这一维（PATH 里的 node 无法在进程内摘掉），
-         * 所以断言：开关关闭 → isAvailable 为 false 且注解器继续工作
-         */
+        // 让位条件取「LSP 真的能起来」而非「LSP 开关打开」：
+        // Node 与运行时缺失时 LSP 起不来，注解器让位会让用户看不到诊断
+        //
+        // 测试里可控的只有开关这一维（PATH 里的 node 无法在进程内摘掉），
+        // 断言：开关关闭时 isAvailable 为 false 且注解器继续工作
         com.mortise.idea.settings.MortiseSettings settings =
                 com.mortise.idea.settings.MortiseSettings.getInstance();
         boolean previousLsp = settings.isLspEnabled();
@@ -208,7 +229,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
             assertNull("LSP 可用时注解器让位（返回 null）",
                     new com.mortise.idea.lang.MortiseCompilerAnnotator().collectInformation(file));
         } finally {
-            /* 收尾：真起过的 LSP 客户端要停掉；它会以「意外退出」状态留在共享测试项目里 */
+            // 收尾：真起过的 LSP 客户端要停掉，它会以「意外退出」状态留在共享测试项目里
             com.mortise.idea.lsp.MortiseLspSupport.stop(getProject());
             settings.setLspEnabled(previousLsp);
             settings.setCompilerDiagnostics(previousDiagnostics);
@@ -226,13 +247,13 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testEnterIndentsCaseBody() {
-        /* case 标签后正文比标签再深一层：两层花括号 + case 一层 = 12 */
+        // case 标签后正文比标签再深一层：两层花括号 + case 一层 = 12
         assertEquals("case 标签后回车多缩一层", "            ",
                 enterIndentAt("s32 f(s32 v) {\n    switch (v) {\n        case 1:<caret>\n    }\n}\n"));
     }
 
     public void testEnterKeepsExistingIndentWhenAlreadyRight() {
-        /* 已经是正确缩进时不叠加：再按一次回车仍是一层 */
+        // 已是正确缩进时不叠加，再按一次回车仍是一层
         myFixture.configureByText(MortiseFileType.INSTANCE, "class A {\n<caret>\n}\n");
         myFixture.type("\n");
         com.intellij.openapi.editor.Document document = myFixture.getEditor().getDocument();
@@ -242,7 +263,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
         assertEquals("正确缩进不应被叠加", "    ", current);
     }
 
-    /** 打字后光标所在行的缩进 */
+    // 打字后光标所在行的缩进
     private String enterIndentAt(String source) {
         myFixture.configureByText(MortiseFileType.INSTANCE, source);
         myFixture.type("\n");
@@ -256,7 +277,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testColorSettingsPageExposesAllKeys() {
-        /* 配色页要能列出全部属性键：否则用户看不到、也改不了某个 token 的颜色 */
+        // 配色页要列出全部属性键
         com.mortise.idea.lang.MortiseColorSettingsPage page =
                 new com.mortise.idea.lang.MortiseColorSettingsPage();
         com.intellij.openapi.options.colors.AttributesDescriptor[] descriptors =
@@ -278,11 +299,9 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testNestedGenericTokens() {
-        /*
-         * 嵌套泛型 Box<Box<s32>>：编译器把 >> 当单个 punct，高亮侧切成两个 GENERIC_GT
-         * 断言「尖括号配平」——不管切成几个 token，左右数量必须相等，
-         * 折叠与括号匹配会错位。用例放在 class 体内与 new 之后，这才是泛型常见的上下文
-         */
+        // 嵌套泛型 Box<Box<s32>>：编译器把 >> 当单个 punct，高亮侧切成两个 GENERIC_GT
+        // 断言尖括号配平：左右数量必须相等，折叠与括号匹配才不错位
+        // 用例放在 class 体内与 new 之后
         com.intellij.openapi.fileTypes.SyntaxHighlighter highlighter =
                 com.intellij.openapi.fileTypes.SyntaxHighlighterFactory.getSyntaxHighlighter(
                         MortiseFileType.INSTANCE, getProject(), null);
@@ -301,7 +320,7 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
     }
 
     public void testLessThanInComparisonIsNotGeneric() {
-        /* 比较运算不应被当成泛型：否则折叠与括号匹配会错位 */
+        // 比较运算不当作泛型，折叠与括号匹配才不错位
         com.intellij.openapi.fileTypes.SyntaxHighlighter highlighter =
                 com.intellij.openapi.fileTypes.SyntaxHighlighterFactory.getSyntaxHighlighter(
                         MortiseFileType.INSTANCE, getProject(), null);

@@ -15,12 +15,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 工具分发与编译器 JSON 工具
- *
- * 编译类工具一律 argv 直传（不经过 shell）
- * symbols / tokens 只做词法语法解析，不并入标准库；其余子命令按设置探测标准库
- */
+// 工具分发与编译器 JSON 工具
+//
+// 编译类工具一律 argv 直传（不经过 shell）
+// symbols / tokens 只做词法语法解析，不并入标准库；其余子命令按设置探测标准库
 final class MortiseMcpTools {
 
     private MortiseMcpTools() {
@@ -47,7 +45,7 @@ final class MortiseMcpTools {
 
     // ---------- 单文件工具 ----------
 
-    /** 版本与运行环境 */
+    // 版本与运行环境
     static @NotNull McpToolCallResult version(@NotNull McpContext context) throws Exception {
         Path compiler = context.requireCompiler();
         McpProcessRunner.Result result = McpProcessRunner.run(
@@ -72,7 +70,7 @@ final class MortiseMcpTools {
         return McpJson.result(value);
     }
 
-    /** 语义检查：path 或 text 二选一，text 优先 */
+    // 语义检查：path 或 text 二选一，text 优先
     static @NotNull McpToolCallResult check(@NotNull McpContext context) throws Exception {
         boolean warnings = context.args().bool("warnings", true);
         String text = context.args().text("text");
@@ -113,19 +111,19 @@ final class MortiseMcpTools {
         }
     }
 
-    /** 声明级符号：只解析语法，结果即编译器 JSON */
+    // 声明级符号：只解析语法，结果即编译器 JSON
     static @NotNull McpToolCallResult symbols(@NotNull McpContext context) throws Exception {
         Path file = context.mortiseFile("path");
         return McpJson.payload(compilerJson(context, file, List.of("--symbols-json"), "--symbols-json"));
     }
 
-    /** 词法 token：只做词法 */
+    // 词法 token：只做词法
     static @NotNull McpToolCallResult tokens(@NotNull McpContext context) throws Exception {
         Path file = context.mortiseFile("path");
         return McpJson.payload(compilerJson(context, file, List.of("--tokens-json"), "--tokens-json"));
     }
 
-    /** 依赖 JSON：并入标准库 */
+    // 依赖 JSON：并入标准库
     static @NotNull McpToolCallResult deps(@NotNull McpContext context) throws Exception {
         Path file = context.mortiseFile("path");
         List<String> flags = new ArrayList<>();
@@ -134,7 +132,7 @@ final class MortiseMcpTools {
         return McpJson.payload(compilerJsonWithStdlib(context, file, flags, "--deps-json"));
     }
 
-    /** 引用/调用 JSON：docOnly 默认 true */
+    // 引用/调用 JSON：docOnly 默认 true
     static @NotNull McpToolCallResult refs(@NotNull McpContext context) throws Exception {
         Path file = context.mortiseFile("path");
         boolean docOnly = context.args().bool("docOnly", true);
@@ -147,7 +145,7 @@ final class MortiseMcpTools {
 
     // ---------- 公共 ----------
 
-    /** 不经 CompilerRunner 的编译器调用：symbols/tokens 不并入标准库 */
+    // 不经 CompilerRunner 的编译器调用：symbols/tokens 不并入标准库
     static @NotNull McpProcessRunner.Result runCompiler(@NotNull McpContext context,
                                                        @NotNull Path file,
                                                        @NotNull List<String> flags) throws Exception {
@@ -168,7 +166,7 @@ final class MortiseMcpTools {
         return requireJson(result.stdout(), result.stderr(), what);
     }
 
-    /** 多输入文件调用：符号/词法类子命令允许一次编译多个文件（编译器上限 64） */
+    // 多输入文件调用：符号/词法类子命令一次编译多个文件（编译器上限 64）
     static @NotNull JsonObject compilerJsonForFiles(@NotNull McpContext context,
                                                     @NotNull List<Path> files,
                                                     @NotNull List<String> flags,

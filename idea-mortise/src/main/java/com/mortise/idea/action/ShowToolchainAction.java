@@ -28,7 +28,7 @@ public final class ShowToolchainAction extends DumbAwareAction {
         super("显示工具链信息", "显示 mortisec、标准库、Node 与运行时的定位结果", null);
     }
 
-    // 运行时解包与路径探测走后台任务，弹窗只负责呈现结果
+    // 运行时解包与路径探测走后台任务，弹窗只呈现结果
     public static void showDialog(@Nullable Project project) {
         com.mortise.idea.ui.MortiseToolchainReport.writeToLog(project);
         if (project == null || project.isDisposed()) {

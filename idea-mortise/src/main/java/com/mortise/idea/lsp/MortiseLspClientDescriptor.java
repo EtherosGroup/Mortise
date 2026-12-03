@@ -22,12 +22,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/*
- * LSP 客户端描述：把随插件分发的 Node 语言服务器接进 IDE
- *
- * 初始化参数与 vscode-mortise 的 initializationOptions 同形（compilerPath / stdlibDir /
- * args / inlayHints / formatting），服务端行为因此与 VS Code 一致
- */
+// LSP 客户端描述：把随插件分发的 Node 语言服务器接进 IDE
+//
+// 初始化参数与 vscode-mortise 的 initializationOptions 同形（compilerPath / stdlibDir /
+// args / inlayHints / formatting），服务端行为与 VS Code 一致
 final class MortiseLspClientDescriptor extends ProjectWideLspClientDescriptor {
 
     private static final String LANGUAGE_ID = "mortise";
@@ -71,7 +69,7 @@ final class MortiseLspClientDescriptor extends ProjectWideLspClientDescriptor {
         return settingsMap();
     }
 
-    // workspace/configuration 的 section 为 mortise 时返回该段设置本身
+    // workspace/configuration 的 section 为 mortise 时返回该段设置
     @Override
     public @Nullable Object getWorkspaceConfiguration(org.eclipse.lsp4j.ConfigurationItem item) {
         if (item == null || item.getSection() == null) return settingsMap();
@@ -89,7 +87,7 @@ final class MortiseLspClientDescriptor extends ProjectWideLspClientDescriptor {
         return new LspCustomization();
     }
 
-    // 与 vscode-mortise 的 mortise.* 设置同形：初始化解包，不做 mortise 包装
+    // 与 vscode-mortise 的 mortise.* 设置同形，初始化解包不做 mortise 包装
     private @NotNull Map<String, Object> settingsMap() {
         return MortiseLspSettings.fromSettings(getProject());
     }

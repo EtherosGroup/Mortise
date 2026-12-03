@@ -25,7 +25,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-// 检查工作区：枚举 .mortise/.mor（上限 50），逐个跑 checkFile 后合并通知
+// 检查工作区：枚举 .mortise/.mor（上限 50）后逐个检查并合并通知
 public final class CheckWorkspaceAction extends DumbAwareAction {
 
     public CheckWorkspaceAction() {

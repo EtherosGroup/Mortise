@@ -228,7 +228,19 @@
       "\t$0",
       "}"
     ],
-    "description": "from 转换：从源类型构造本类（规范 §7.11）"
+    "description": "from 转换：从源类型构造本类（上下文关键字，规范 §7.11）"
+  },
+  "iteration 迭代协议": {
+    "prefix": [
+      "iteration",
+      "iter"
+    ],
+    "body": [
+      "iteration ${1:s32} {",
+      "\treturn ${2:this.items};",
+      "}"
+    ],
+    "description": "迭代协议：声明本类可被 foreach 遍历（上下文关键字，规范 §7.12）"
   },
   "transform 转换": {
     "prefix": [
@@ -281,7 +293,19 @@
       "\t$0",
       "}"
     ],
-    "description": "foreach 遍历集合（规范 §11）"
+    "description": "foreach 遍历集合（借用视图；按值消费用 foreachmove）（规范 §11）"
+  },
+  "foreach move 按值遍历": {
+    "prefix": [
+      "foreachmove",
+      "move"
+    ],
+    "body": [
+      "foreach (${1:String} ${2:item} in move ${3:items}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "按值遍历：move 消费数组（循环后源失效，规范 §11）"
   },
   "switch 多分支": {
     "prefix": "switch",

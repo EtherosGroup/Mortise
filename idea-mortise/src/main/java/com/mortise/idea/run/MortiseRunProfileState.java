@@ -23,11 +23,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 运行状态：先用 mortisec 编成 ELF，再启动产物
- *
- * 编译在后台任务里跑（带进度条与可取消），失败时把编译器输出原样报到控制台
- */
+// 运行状态：先用 mortisec 编成 ELF，再启动产物
+//
+// 编译在后台任务里跑（带进度条与可取消），失败时把编译器输出原样报到控制台
 final class MortiseRunProfileState extends CommandLineState {
 
     private final MortiseRunConfiguration configuration;
@@ -84,12 +82,10 @@ final class MortiseRunProfileState extends CommandLineState {
         return handler;
     }
 
-    /**
-     * 产物目录
-     *
-     * 默认放 IDE 系统目录下的 mortise-run/<路径哈希>，不污染用户源码树；
-     * 运行配置里显式指定工作目录时才落到该目录下的 .mortise-run
-     */
+    // 产物目录
+    //
+    // 默认放 IDE 系统目录下的 mortise-run/<路径哈希>，不污染源码树
+    // 运行配置里显式指定工作目录时落到该目录下的 .mortise-run
     private Path outputDirectory(@NotNull Path mainFile) {
         String configured = configuration.getOptions().getWorkingDirectory();
         if (!configured.isBlank()) {
@@ -116,7 +112,7 @@ final class MortiseRunProfileState extends CommandLineState {
         return parent == null ? fallback : parent;
     }
 
-    /** 后台编译；进度条可取消，取消时抛 ProcessCanceledException 由平台处理 */
+    // 后台编译；进度条可取消，取消时抛 ProcessCanceledException 由平台处理
     private CompilerRunner.Result compile(@NotNull Path compiler,
                                           @NotNull Path mainFile,
                                           @NotNull Path elf) throws ExecutionException {
@@ -155,7 +151,7 @@ final class MortiseRunProfileState extends CommandLineState {
         return text.toString();
     }
 
-    /** 编译前把 stdlib 与额外参数带上（与 CompilerRunner 的默认行为一致） */
+    // 编译前带上 stdlib 与额外参数，与 CompilerRunner 的默认行为一致
     static @NotNull List<String> withStdlib(@NotNull List<String> args, @NotNull Path stdlib) {
         List<String> extended = new ArrayList<>(args);
         extended.add("--stdlib");
@@ -168,7 +164,7 @@ final class MortiseRunProfileState extends CommandLineState {
         return MortiseSettings.getInstance().extraArgs();
     }
 
-    /** 编译失败提示也走通知，控制台之外再给一条可见反馈 */
+    // 编译失败提示也走通知
     void reportFailure(@NotNull String message) {
         MortiseNotifications.error(configuration.getProject(), "Mortise 运行失败", message);
     }

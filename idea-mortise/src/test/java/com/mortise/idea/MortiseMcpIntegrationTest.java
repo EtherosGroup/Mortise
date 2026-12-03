@@ -7,14 +7,12 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * MCP 工具集在真实平台里可用
- *
- * 平台单元测试不加载 com.intellij.mcpServer 插件，扩展点本身取不到；
- * 可验证的是「工具集真的能注册进 MCP 服务器」所需的全部条件：
- * provider 实例可构造、工具 descriptor 合法、工具在 IDE 上下文里能产出结果
- * EP 注册本身由 tools/check-mcp.mjs（扫 plugin.xml + mortise-mcp.xml）把守
- */
+// MCP 工具集在真实平台里可用
+//
+// 平台单元测试不加载 com.intellij.mcpServer 插件，扩展点取不到
+// 可验证的是「工具集能注册进 MCP 服务器」所需的全部条件：
+// provider 实例可构造、工具 descriptor 合法、工具在 IDE 上下文里能产出结果
+// EP 注册本身由 tools/check-mcp.mjs（扫 plugin.xml + mortise-mcp.xml）把守
 public final class MortiseMcpIntegrationTest extends BasePlatformTestCase {
 
     public void testToolsProviderUsable() {
@@ -61,7 +59,7 @@ public final class MortiseMcpIntegrationTest extends BasePlatformTestCase {
         fail("没有找到 mortise_version 工具");
     }
 
-    /** Kotlin suspend 函数在 Java 里同步返回；给一个不用的 continuation 满足 @NotNull */
+    // Kotlin suspend 函数在 Java 里同步返回，给一个不用的 continuation 满足 @NotNull
     private static Object callSynchronously(McpTool tool) {
         return tool.call(emptyArgs(), new kotlin.coroutines.Continuation<>() {
             @Override
@@ -71,7 +69,7 @@ public final class MortiseMcpIntegrationTest extends BasePlatformTestCase {
 
             @Override
             public void resumeWith(Object result) {
-                /* 同步实现不会回填 */
+                // 同步实现不回填
             }
         });
     }

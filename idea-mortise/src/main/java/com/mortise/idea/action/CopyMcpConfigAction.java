@@ -25,7 +25,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
-// 复制 MCP 客户端配置：mcpServers.mortise，与 vscode-mortise 的 mortise.copyMcpConfig 同形
+// 复制 MCP 客户端配置：mcpServers.mortise，与 vscode-mortise 同形
 public final class CopyMcpConfigAction extends DumbAwareAction {
 
     public CopyMcpConfigAction() {
@@ -82,7 +82,7 @@ public final class CopyMcpConfigAction extends DumbAwareAction {
         });
     }
 
-    /* IDE 内置 MCP 服务器的启用状态与端口：随配置一起展示，省用户去设置里翻 */
+    // IDE 内置 MCP 服务器的启用状态与端口
     private static String builtinSummary() {
         Map<String, Object> state = McpBuiltinServer.describe();
         if (state == null || state.isEmpty()) return "";

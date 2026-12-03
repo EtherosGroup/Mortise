@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * 行内提示的纯逻辑（供 LSP 服务端与 VS Code 扩展共用；可直接单测）
+ * 行内提示的纯逻辑（LSP 服务端与 VS Code 扩展共用）
  *
- * `parameterHints(text, functions)`：在**调用点**每个实参前插入「形参名:」提示
- *  - functions: [{ name, params: ["x", "y"] }]（顶层函数 / 方法都行，按名字匹配）
- *  - 字符串与注释先由 lint.blankOutLiterals 抹掉，避免把字面量里的 `f(` 当调用
- *  - 实参文本与形参名相同（`f(x)` 的 `x`）或实参个数不匹配时不提示（减少噪声）
- *  - 只处理单行调用（跨行调用不提示），保证位置计算简单可靠
+ * parameterHints(text, functions)：调用点每个实参前插入「形参名:」
+ *  - functions: [{ name, params: ["x", "y"] }]，按名字匹配
+ *  - 字符串与注释先由 lint.blankOutLiterals 抹掉
+ *  - 实参文本与形参名相同或实参个数不匹配时不提示
+ *  - 只处理单行调用
  */
 
 "use strict";
@@ -15,7 +15,7 @@ const { blankOutLiterals } = require("./lint");
 
 const isIdentChar = (c) => /[A-Za-z0-9_]/.test(c);
 
-/* 偏移 → 0-based 行/列 */
+// 偏移 → 0-based 行/列
 function offsetToPosition(text, offset) {
     let line = 0;
     let last = 0;
@@ -25,7 +25,7 @@ function offsetToPosition(text, offset) {
     return { line, character: offset - last };
 }
 
-/* 从 open（指向 '('）找匹配的 ')' 下标；不跨行，找不到返回 -1 */
+// 匹配的 ')' 下标；不跨行，找不到返回 -1
 function matchingParen(blanked, open) {
     let depth = 0;
     for (let i = open; i < blanked.length; i++) {
@@ -40,7 +40,7 @@ function matchingParen(blanked, open) {
     return -1;
 }
 
-/* 拆分实参的起始偏移（顶层逗号分隔）；空实参列表返回 [] */
+// 实参起始偏移（顶层逗号分隔）
 function argStarts(blanked, open, close) {
     const starts = [];
     let depth = 0;
@@ -79,17 +79,14 @@ function parameterHints(text, functions) {
             const at = blanked.indexOf(name, from);
             if (at < 0) break;
             from = at + name.length;
-            /* 完整标识符 + 后面紧跟可空白的 '(' */
+            // 完整标识符 + 紧跟 '('
             if (at > 0 && isIdentChar(blanked[at - 1])) continue;
             if (at + name.length < blanked.length && isIdentChar(blanked[at + name.length])) continue;
             let k = at + name.length;
             while (k < blanked.length && (blanked[k] === " " || blanked[k] === "\t")) k++;
             if (blanked[k] !== "(") continue;
-            /* 排除方法定义（`s32 name(`）与关键字位置：名字前一个非空白字符是类型/字母时仍可能是
-             * 方法调用（`recv.name(`）—— 定义处前面是类型名，同样会被扫到；用「调用 vs 定义」
-             * 的简单判据：定义处 `(` 后到 `)` 之间是形参（含类型），无法与实参区分 ⇒ 依赖
-             * 「实参个数与形参个数相同」过滤，定义处参数个数相同也会误提示
-             * 这里再排除一种高噪声情况：`(` 前一个非空白字符是 `;`/`{`/`}`/换行（语句开头）= 定义 */
+            // 定义处形参带类型，与调用靠「实参个数 = 形参个数」区分
+            // 语句开头（(前为 ; { } 或换行）按定义排除
             let b = at - 1;
             while (b >= 0 && /\s/.test(blanked[b])) b--;
             if (b < 0 || ";{}".includes(blanked[b]) || blanked[b] === "\n") continue;
@@ -97,7 +94,7 @@ function parameterHints(text, functions) {
             if (close < 0) continue;
             const starts = argStarts(blanked, k, close);
             if (starts.length !== params.length) continue;
-            /* 定义处（`s32 twice(s32 x)`）的括号里是「类型 名字」：与调用区分开；给形参自己加提示 */
+            // 括号里是「类型 名字」时按定义处理
             let looksLikeParams = false;
             for (let i = 0; i < starts.length && !looksLikeParams; i++) {
                 let end = starts[i];
@@ -109,7 +106,7 @@ function parameterHints(text, functions) {
             if (looksLikeParams) continue;
             for (let i = 0; i < starts.length; i++) {
                 const start = starts[i];
-                /* 实参文本（去首尾空白） */
+                // 实参文本
                 let end = start;
                 while (end < close && blanked[end] !== ",") end++;
                 const argText = blanked.slice(start, end).trim();

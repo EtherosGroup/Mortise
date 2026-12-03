@@ -6,7 +6,7 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/** 「Mortise」输出面板的行缓冲：追加、上限、监听、清空 */
+// 「Mortise」输出面板的行缓冲：追加、上限、监听、清空
 public final class MortiseLogTest extends BasePlatformTestCase {
 
     public void testAppendAndSnapshot() {
@@ -20,7 +20,7 @@ public final class MortiseLogTest extends BasePlatformTestCase {
         assertTrue(lines.get(0).contains("INFO") && lines.get(0).contains("hello"));
         assertTrue(lines.get(1).contains("WARN"));
         assertTrue(lines.get(2).contains("ERROR"));
-        /* 每行带时间前缀 */
+        // 每行带时间前缀
         assertTrue("应有时间前缀：" + lines.get(0), lines.get(0).matches("^\\d{2}:\\d{2}:\\d{2}.*"));
     }
 
@@ -70,7 +70,7 @@ public final class MortiseLogTest extends BasePlatformTestCase {
         MortiseLog log = MortiseLog.getInstance(getProject());
         log.clear();
         MortiseToolchainReport.writeToLog(getProject());
-        /* 报告在后台线程生成，等它落盘 */
+        // 报告在后台线程生成，等它落盘
         long deadline = System.currentTimeMillis() + 10_000;
         while (System.currentTimeMillis() < deadline && log.snapshot().isEmpty()) {
             try {

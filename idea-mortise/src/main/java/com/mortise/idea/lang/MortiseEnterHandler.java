@@ -12,12 +12,10 @@ import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * 回车缩进
- *
- * 词法树是扁平 token、没有格式化模型，平台默认回车只按上一行原样缩进，
- * `{` 之后回车不会多缩一层；这里按括号深度算出目标缩进后补一次缩进
- */
+// 回车缩进
+//
+// 词法树是扁平 token、没有格式化模型，平台默认回车按上一行原样缩进，
+// { 之后回车不多缩一层；这里按括号深度算出目标缩进后补一次缩进
 public final class MortiseEnterHandler implements EnterHandlerDelegate {
 
     private static final String INDENT = "    ";
@@ -35,7 +33,7 @@ public final class MortiseEnterHandler implements EnterHandlerDelegate {
         int line = document.getLineNumber(offset);
         int lineStart = document.getLineStartOffset(line);
 
-        /* 只在整行只有空白时纠正：用户已输入内容说明自己控制缩进 */
+        // 整行只有空白时才纠正缩进
         for (int index = lineStart; index < offset; index++) {
             if (!Character.isWhitespace(text.charAt(index))) return Result.Continue;
         }
@@ -49,10 +47,8 @@ public final class MortiseEnterHandler implements EnterHandlerDelegate {
         String previousIndent = leadingWhitespace(previous);
         String stripped = previous.substring(previousIndent.length()).stripTrailing();
 
-        /*
-         * 行首花括号深度就是该行应有的缩进层数：`{` 已经把下一层算进去了，
-         * 只有 case / default 标签的正文要比标签多一层
-         */
+        // 行首花括号深度即该行缩进层数：{ 已把下一层算进去，
+        // case / default 标签的正文比标签多一层
         int depth = depthAt(document.getCharsSequence(), lineStart);
         boolean caseBody = stripped.startsWith("case ") || stripped.startsWith("default:");
         int target = depth + (caseBody ? 1 : 0);
@@ -76,7 +72,7 @@ public final class MortiseEnterHandler implements EnterHandlerDelegate {
         return Result.Continue;
     }
 
-    /** 该行起点的括号深度（花括号计数，跳过注释与字符串里的括号） */
+    // 该行起点的花括号深度，跳过注释与字符串里的括号
     private static int depthAt(@NotNull CharSequence text, int offset) {
         int depth = 0;
         int index = 0;

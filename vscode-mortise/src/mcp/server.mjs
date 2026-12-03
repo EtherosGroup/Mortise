@@ -38,8 +38,8 @@ const SERVER_INFO = {
     version: extVersion,
 };
 
-/* MCP 日志：客户端用 `logging/setLevel` 设最低级别，服务器用
- * `notifications/message` 推送结构化日志（不用 stderr 的纯文本，便于客户端聚合）
+/* MCP 日志：客户端用 logging/setLevel 设最低级别，服务器用
+ * notifications/message 推送结构化日志
  * 级别顺序沿用 syslog：debug < info < notice < warning < error < critical < alert < emergency */
 const LOG_LEVELS = ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"];
 let logLevel = "info";
@@ -51,8 +51,7 @@ function levelEnabled(level) {
     return a >= b;
 }
 
-/* 日志通知的发送器由 main() 注入（模块级状态，便于各处直接记日志）
- * 未注入时静默（如 `--help` 之类的早期路径） */
+/* 日志发送器由 main() 注入；未注入时静默（--help 等早期路径） */
 let logSink = null;
 function setLogSink(fn) { logSink = fn; }
 function logMessage(level, data, logger) {
@@ -61,70 +60,69 @@ function logMessage(level, data, logger) {
     try { logSink({ level, logger: logger ?? "mortise-mcp", data }); } catch { /* ignore */ }
 }
 
-/* 内置 MCP prompts：把「检查/修复/工作区体检」等常见工作流固化成可复用提示词
- * 只描述该调用哪些工具、按什么顺序、注意什么；具体工具行为仍由 tools 决定 */
+/* 内置 MCP prompts：常见工作流的工具调用顺序 */
 const PROMPTS = [
     {
         name: "check-file",
         title: "检查单个 Mortise 文件",
-        description: "对指定文件跑语义检查并给出修复建议（基于 mortise_check 的 JSON 诊断）。",
+        description: "指定文件的语义检查与修复建议（基于 mortise_check 的 JSON 诊断）",
         arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
         build: (args) => [
-            `请用 mortise_check 检查文件 \`${args.path ?? "<path>"}\`（warnings=true）。`,
-            "然后：1) 按行列汇总诊断（1-based）；2) 对每条错误给出最小修复建议；3) 若没有诊断，指出该文件通过了哪些检查。",
-            "不要修改文件，除非我明确要求。",
+            `用 mortise_check 检查文件 \`${args.path ?? "<path>"}\`（warnings=true）`,
+            "然后：1) 按行列汇总诊断（1-based）；2) 对每条错误给出最小修复建议；3) 无诊断时指出该文件通过的检查",
+            "文件不做修改，除非明确要求",
         ],
     },
     {
         name: "fix-file",
         title: "修复单个文件的诊断",
-        description: "用 mortise_check 找到诊断并逐个修复，每轮修复后重跑检查直到干净。",
+        description: "用 mortise_check 找诊断并逐个修复，每轮修复后重跑检查",
         arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
         build: (args) => [
-            `请循环修复文件 \`${args.path ?? "<path>"}\`：`,
+            `循环修复文件 \`${args.path ?? "<path>"}\`：`,
             "1) 调 mortise_check（path 模式、warnings=true）拿诊断；",
-            "2) 一次只改一处最小代码（不要重排格式、不要顺手改无关代码）；",
+            "2) 一次只改一处最小代码（不重排格式、不动无关代码）；",
             "3) 重新检查确认该条消失、且没有引入新问题；",
-            "4) 重复直到诊断数为 0，最后用 mortise_run 或 mortise_build 验证仍可构建。",
+            "4) 重复直到诊断数为 0，最后用 mortise_run 或 mortise_build 验证仍可构建",
         ],
     },
     {
         name: "workspace-health",
         title: "工作区体检",
-        description: "对整个工作区做诊断汇总，按文件排序给出优先修复清单。",
+        description: "整个工作区的诊断汇总，按文件排序给出优先修复清单",
         arguments: [{ name: "limit", description: "最多检查的文件数（默认 50）", required: false }],
         build: (args) => [
-            `请用 mortise_workspace_check 体检整个工作区（limit=${args.limit ?? "50"}，warnings=true）。`,
-            "然后：1) 给出「文件 → 诊断数」汇总表（按诊断数降序）；2) 列出前 5 条最值得先修的诊断及原因；3) 若为 0，说明检查了多少文件、耗时。",
-            "也可以用 mortise_workspace_symbols 了解项目结构后再给建议。",
+            `用 mortise_workspace_check 体检整个工作区（limit=${args.limit ?? "50"}，warnings=true）`,
+            "然后：1) 给出「文件 → 诊断数」汇总表（按诊断数降序）；2) 列出前 5 条最值得先修的诊断及原因；3) 为 0 时说明检查的文件数与耗时",
+            "可用 mortise_workspace_symbols 了解项目结构",
         ],
     },
     {
         name: "explain-code",
         title: "解释一段 Mortise 代码",
-        description: "结合符号/引用/词法信息解释文件结构与关键逻辑。",
+        description: "结合符号、引用、词法信息解释文件结构与关键逻辑",
         arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
         build: (args) => [
-            `请解释文件 \`${args.path ?? "<path>"}\`：先用 mortise_symbols 取声明结构、mortise_refs 取引用/调用关系（docOnly=false 可看全量）。`,
-            "输出：1) 顶层结构（类/接口/函数）；2) 关键数据流；3) 值得注意的所有权/借用或格式化约束（参考 mortise://docs 与 mortise://spec 资源）。",
+            `解释文件 \`${args.path ?? "<path>"}\`：先用 mortise_symbols 取声明结构、mortise_refs 取引用/调用关系（docOnly=false 可看全量）`,
+            "输出：1) 顶层结构（类/接口/函数）；2) 关键数据流；3) 所有权/借用或格式化约束（参考 mortise://docs 与 mortise://spec 资源）",
         ],
     },
     {
         name: "format-file",
         title: "格式化约束检查",
-        description: "用扩展内置格式化器检查文件是否符合格式化规则，并给出差异。",
+        description: "内置格式化器的格式化规则检查与差异",
         arguments: [{ name: "path", description: "工作区内的 .mortise/.mor 路径", required: true }],
         build: (args) => [
-            `请读取 \`${args.path ?? "<path>"}\` 的内容，用 mortise_format 格式化（lineWidth=100），比较差异并只列出需要改动的地方（不要直接写回）。`,
-            "如需应用，告诉我你会写回哪些行，等我确认。",
+            `读取 \`${args.path ?? "<path>"}\` 的内容，用 mortise_format 格式化（lineWidth=100），比较差异并只列出需要改动的地方（不直接写回）`,
+            "如需应用，列出将写回的行，等确认",
         ],
     },
 ];
 
 const INSTRUCTIONS =
     "Mortise 语言工具链：可在工作区里检查/编译/运行 Mortise 程序、格式化源码、读取符号/依赖/词法 JSON，" +
-    "并读取仓库文档与标准库源码（resources）。路径参数都相对工作区根目录；" +
-    "mortise_run 的程序 stdin 与服务器协议通道隔离。";
+    "并读取仓库文档与标准库源码（resources）；路径参数都相对工作区根目录；" +
+    "mortise_run 的程序 stdin 与服务器协议通道隔离";
 
 function log(...parts) {
     if (DEBUG) process.stderr.write(`[mortise-mcp] ${parts.join(" ")}\n`);
@@ -152,12 +150,12 @@ function usage() {
     return [
         "usage: node src/mcp/server.mjs [--root <工作区>]... [--compiler <mortisec>] [--help] [--version]",
         "",
-        "MCP（Model Context Protocol）stdio 服务器：JSON-RPC 2.0，每行一条消息。",
+        "MCP（Model Context Protocol）stdio 服务器：JSON-RPC 2.0，每行一条消息",
         "  --root      工具路径的边界，**可重复**（多根工作区；默认 $MORTISE_ROOT，其次当前目录）",
         "  --compiler  mortisec 路径（默认 $MORTISE_COMPILER，其次 PATH、<root>/compiler/build）",
         "  工具：mortise_version / check / build / run / format / symbols / deps / tokens",
         "  资源：mortise://docs/*、mortise://intro、mortise://spec、mortise://stdlib/api、mortise://stdlib/source/*",
-        "调试：MORTISE_MCP_DEBUG=1 时把日志写到 stderr（stdout 永远只走协议）。",
+        "调试：MORTISE_MCP_DEBUG=1 时把日志写到 stderr（stdout 只走协议）",
     ].join("\n");
 }
 
@@ -185,8 +183,22 @@ function discoverResources(root) {
     add(join(root, "mortise.md"), "mortise://intro", "项目简介（mortise.md）", "text/markdown");
     add(join(root, "mortise-spec.md"), "mortise://spec", "语言规范（mortise-spec.md）", "text/markdown");
     add(join(root, "stdlib", "README.md"), "mortise://stdlib/api", "标准库 API 总览", "text/markdown");
-    addDir(join(root, "stdlib", "mortise", "lang"), (f) => f.endsWith(".mortise"),
-        (f) => `mortise://stdlib/source/${f.slice(0, -8)}`, (f) => `标准库源码 ${f}`, "text/plain");
+    /* 标准库源码：分层布局（`lang/`、`util/`、`util/concurrent/`…），根下只有子目录 ⇒ 递归；
+     * URI 用相对 `stdlib/mortise` 的路径，如 `mortise://stdlib/source/util/list` */
+    const addStdlibTree = (dir, rel) => {
+        let entries = [];
+        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        for (const ent of entries) {
+            if (ent.name.startsWith(".")) continue;
+            const full = join(dir, ent.name);
+            const childRel = rel ? `${rel}/${ent.name}` : ent.name;
+            if (ent.isDirectory()) { addStdlibTree(full, childRel); continue; }
+            if (!ent.isFile() || !ent.name.endsWith(".mortise")) continue;
+            add(full, `mortise://stdlib/source/${childRel.slice(0, -8)}`, `标准库源码 ${childRel}`, "text/plain");
+        }
+    };
+    addStdlibTree(join(root, "stdlib", "mortise"), "");
     return map;
 }
 
@@ -513,7 +525,7 @@ function main() {
                 .finally(() => { inFlight.delete(msg.id); });
             return;
         }
-        /* 客户端不该给服务器回响应（本服务器不发起请求），忽略之 */
+        /* 客户端回响应：服务器不发起请求，忽略 */
         log("忽略响应消息");
     };
 
@@ -521,7 +533,7 @@ function main() {
     rl.on("line", handleLine);
     rl.on("close", () => { log("stdin 关闭，退出"); stopWatcher(); process.exit(0); });
     process.stdin.on("error", (err) => log("stdin 错误:", err?.message ?? err));
-    /* 下游（客户端/管道）关闭时 EPIPE 不应把服务器打成崩溃：静默退出 */
+    /* EPIPE：下游（客户端/管道）已关闭，静默退出 */
     process.stdout.on("error", (err) => {
         if (err?.code === "EPIPE") process.exit(0);
         process.stderr.write(`mortise-mcp: stdout 错误：${err?.message ?? err}\n`);

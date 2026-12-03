@@ -13,10 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/**
- * 插件设置：应用级持久化（mortise.xml）
- * 状态变更由设置页调用 {@link #notifyChanged()} 广播，消费方按需刷新
- */
+// 插件设置：应用级持久化（mortise.xml）
+// 状态变更由设置页调用 {@link #notifyChanged()} 广播，消费方按需刷新
 @Service(Service.Level.APP)
 @State(name = "MortiseSettings", storages = @Storage("mortise.xml"))
 public final class MortiseSettings implements PersistentStateComponent<MortiseSettings.State> {
@@ -31,7 +29,7 @@ public final class MortiseSettings implements PersistentStateComponent<MortiseSe
         public boolean compilerDiagnostics = true;
         public boolean warnings = false;
         public boolean keywordInlayHints = false;
-        /** 声明签名**右侧**显示「N 处引用」（行内提示；从代码镜头上方挪过来，默认开） */
+        /** 声明签名右侧显示「N 处引用」（行内提示，默认开） */
         public boolean referenceCountInlayHints = true;
         public boolean parameterInlayHints = false;
         public int formatLineWidth = 0;

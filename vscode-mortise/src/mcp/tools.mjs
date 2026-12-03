@@ -28,8 +28,8 @@ const { formatIndentation } = require(join(extensionRoot, "src", "lsp", "format.
 const { pathToUri } = require(join(extensionRoot, "src", "lspconvert.js"));
 const workspacediag = require(join(extensionRoot, "src", "workspacediag.js"));
 
-/* 已送进 LSP 会话的文档内容（按会话分桶："errors"/"warnings" → Map<uri, text>），
- * 用于避免 hover/definition 每次都重发 didOpen（服务器侧会重建索引/诊断，纯浪费） */
+/* 已送进 LSP 会话的文档内容（按会话分桶："errors"/"warnings" → Map<uri, text>）
+ * 内容未变不发 didOpen */
 const sentDocs = new Map();
 
 /* 工作区符号/诊断复用 LSP 服务器的索引与诊断（懒启动；进程退出时由 stdio 关闭收尾）
@@ -67,7 +67,7 @@ function lspClientFor(ctx, { warnings = false } = {}) {
     return session;
 }
 
-/* 工具调用参数错误（协议层会包成 isError:true，而不是 JSON-RPC 错误） */
+/* 工具调用参数错误（协议层包成 isError:true） */
 export class ToolError extends Error {}
 
 const str = { type: "string" };
@@ -122,14 +122,14 @@ export function createHandlers(ctx) {
     const compilerOf = () => {
         if (!ctx.compiler) {
             throw new ToolError(
-                "未找到 mortisec：请用 --compiler 指定，或设置 MORTISE_COMPILER，" +
+                "未找到 mortisec：用 --compiler 指定，或设置 MORTISE_COMPILER，" +
                 "或把 mortisec 放进 PATH / <root>/compiler/build/",
             );
         }
         return ctx.compiler;
     };
-    /* 把文件内容同步进某个 LSP 会话：首次 didOpen，内容变化时 didChange（版本递增），
-     * 内容完全相同则什么都不发——hover/definition 这类只读查询不该每次重建服务器状态 */
+    /* 文件内容同步进 LSP 会话：首次 didOpen，变化时 didChange（版本递增）
+     * 内容相同不发（只读查询不重建服务器状态） */
     function ensureDocSynced(client, sessionKey, file, text) {
         const bucketName = sessionKey ?? "errors";
         let bucket = sentDocs.get(bucketName);
@@ -353,7 +353,7 @@ export function createHandlers(ctx) {
             const line = optionalInt(args, "line", 1, { min: 1, max: 1000000 });
             const col = optionalInt(args, "col", 1, { min: 1, max: 1000000 });
             const client = await lspClientFor(ctx, { warnings: false });
-            /* LSP 的行列都是 0 起；MCP 参数用 1 起（与诊断一致，便于人读） */
+            /* LSP 的行列都是 0 起；MCP 参数用 1 起（与诊断一致） */
             const text = (() => { try { return readFileSync(file, "utf8"); } catch { return ""; } })();
             const { uri } = ensureDocSynced(client, "errors", file, text);
             const result = await client.request("textDocument/hover", {
@@ -398,7 +398,7 @@ export function createHandlers(ctx) {
         "mortise_workspace_check": async (args) => {
             const limit = optionalInt(args, "limit", 50, { min: 1, max: 200 });
             /* warnings=true 时用带 `--warnings` 初始化的 LSP 会话（语言警告也计入）；
-             * false 时只报编译器错误。两个会话各自缓存 */
+             * false 时只报编译器错误；两个会话各自缓存 */
             const warnings = optionalBoolean(args, "warnings", true);
             const client = await lspClientFor(ctx, { warnings });
             ctx.reportProgress?.(1, 1, "收集工作区诊断");
@@ -446,26 +446,26 @@ export function createHandlers(ctx) {
 export const TOOL_DEFS = [
     {
         name: "mortise_version",
-        description: "返回 Mortise 编译器版本、可执行文件路径、工作区根目录与运行环境（确认工具链可用）。",
+        description: "编译器版本、可执行文件路径、工作区根目录与运行环境",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     {
         name: "mortise_check",
-        description: "用 mortisec 做语义/类型检查，返回 JSON 诊断（1-based 行号）。可传文件 path，或直接传 text（临时文件检查，不写工作区）。",
+        description: "语义与类型检查（mortisec check），返回 JSON 诊断（1-based 行号）；path 与 text 二选一，text 走临时文件，不写工作区",
         inputSchema: {
             type: "object",
             properties: {
                 path: { type: "string", description: "工作区内的 .mortise/.mor 文件（与 text 二选一）" },
                 text: { type: "string", description: "要检查的源码文本（优先于 path；用于未保存内容/片段）" },
                 warnings: { type: "boolean", description: "是否带 --warnings 检查语言警告（默认 true）" },
-                stdlib: { type: "string", description: "自定义标准库目录（工作区内；默认自动探测 <root>/stdlib/mortise/lang）" },
+                stdlib: { type: "string", description: "自定义标准库目录（工作区内；默认自动探测 <root>/stdlib/mortise）" },
             },
             additionalProperties: false,
         },
     },
     {
         name: "mortise_build",
-        description: "把入口文件编译成 Linux x86_64 ELF 可执行文件（--elf）。默认输出到系统临时目录；需要保留产物时传工作区内的 out 路径。",
+        description: "入口文件编译为 Linux x86_64 ELF（--elf）；默认输出到系统临时目录，out 指定工作区内的产物路径",
         inputSchema: {
             type: "object",
             properties: {
@@ -485,7 +485,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_run",
-        description: "编译并运行入口文件（编译到临时 ELF 后执行，stdin/args/超时可控），返回退出码、stdout、stderr；不会把内容写进工作区。",
+        description: "编译并运行入口文件；编译到临时 ELF 后执行，stdin/args/超时可控，返回退出码、stdout、stderr",
         inputSchema: {
             type: "object",
             properties: {
@@ -507,7 +507,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_format",
-        description: "用扩展内置格式化器格式化 Mortise 源码（缩进/空白/语句重排/可选折行与 case 对齐），返回格式化后的全文。",
+        description: "内置格式化器格式化 Mortise 源码（缩进、空白、语句重排、可选折行与 case 对齐），返回格式化后全文",
         inputSchema: {
             type: "object",
             properties: {
@@ -530,7 +530,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_symbols",
-        description: "返回文件的声明级符号 JSON（--symbols-json）：函数/类/字段/方法等，含位置与 detail（LSP documentSymbol 同源）。",
+        description: "声明级符号 JSON（--symbols-json）：函数、类、字段、方法，含位置与 detail（LSP documentSymbol 同源）",
         inputSchema: {
             type: "object",
             properties: { path: { type: "string", description: "工作区内 .mortise/.mor" } },
@@ -540,7 +540,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_deps",
-        description: "返回依赖 JSON（--deps-json）：输入文件、已加载库、自动并入的标准库源码，供构建集成使用。",
+        description: "依赖 JSON（--deps-json）：输入文件、已加载库、自动并入的标准库源码",
         inputSchema: {
             type: "object",
             properties: {
@@ -553,7 +553,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_refs",
-        description: "返回语义引用/调用 JSON（--refs-json）：变量/形参/函数/字段的引用位置与声明位置、调用关系（caller→callee）。用于“这个符号在哪用/谁调用了我”。",
+        description: "语义引用与调用 JSON（--refs-json）：变量、形参、函数、字段的引用位置与声明位置、调用关系（caller→callee）",
         inputSchema: {
             type: "object",
             properties: {
@@ -567,7 +567,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_hover",
-        description: "查询某位置的悬停信息（关键字/类型/符号签名/局部变量类型），返回 markdown；复用 LSP 的 hover 能力。",
+        description: "某位置的悬停信息（关键字、类型、符号签名、局部变量类型），markdown 文本；复用 LSP hover",
         inputSchema: {
             type: "object",
             properties: {
@@ -581,7 +581,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_definition",
-        description: "跳转到某位置的声明（跨文件，返回 file/line/col 列表）；复用 LSP 的定义跳转。",
+        description: "某位置的声明（跨文件），返回 file/line/col 列表；复用 LSP 定义跳转",
         inputSchema: {
             type: "object",
             properties: {
@@ -595,7 +595,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_workspace_check",
-        description: "对整个工作区做一次诊断（复用 LSP 的 workspace/diagnostic）：返回每个文件的诊断（1-based 行列，severity error/warning）与总数；文件数上限可调，warnings=false 时只报编译器错误。",
+        description: "整个工作区的诊断（workspace/diagnostic）：每个文件的诊断（1-based 行列、severity）与总数；limit 控制文件数，warnings=false 只报编译器错误",
         inputSchema: {
             type: "object",
             properties: {
@@ -607,7 +607,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_workspace_symbols",
-        description: "在工作区里搜索声明级符号（类/接口/枚举/函数/方法/字段/枚举常量），按名字子串匹配，带定义位置；复用 LSP 的 workspace 索引。",
+        description: "工作区声明级符号搜索（类、接口、枚举、函数、方法、字段、枚举常量），按名字子串匹配，带定义位置",
         inputSchema: {
             type: "object",
             properties: {
@@ -619,7 +619,7 @@ export const TOOL_DEFS = [
     },
     {
         name: "mortise_tokens",
-        description: "返回词法 token JSON（--tokens-json）：语法高亮/编辑器集成用；只做词法，不做语义分析。",
+        description: "词法 token JSON（--tokens-json），语法高亮与编辑器集成用；只做词法",
         inputSchema: {
             type: "object",
             properties: { path: { type: "string", description: "工作区内 .mortise/.mor" } },

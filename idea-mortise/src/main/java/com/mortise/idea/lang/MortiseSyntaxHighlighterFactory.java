@@ -8,7 +8,7 @@ import com.intellij.openapi.vfs.VirtualFile;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-/** 语法高亮工厂 */
+// 语法高亮工厂
 public final class MortiseSyntaxHighlighterFactory extends SyntaxHighlighterFactory {
 
     @Override

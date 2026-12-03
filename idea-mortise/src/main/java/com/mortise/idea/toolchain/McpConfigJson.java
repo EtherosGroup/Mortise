@@ -7,8 +7,8 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 
-// MCP 客户端配置（mcpServers.mortise）：与 vscode-mortise/src/mcpconfig.js 同形
-// 纯 JDK 实现；tools/check-integration.mjs 编译本文件后与 Node 侧结果逐字节对照
+// MCP 客户端配置（mcpServers.mortise），与 vscode-mortise/src/mcpconfig.js 同形
+// 纯 JDK 实现，tools/check-integration.mjs 编译本文件后与 Node 侧结果逐字节对照
 public final class McpConfigJson {
 
     private McpConfigJson() {
@@ -50,7 +50,7 @@ public final class McpConfigJson {
         return value != null && !value.isBlank();
     }
 
-    // 与 JSON.stringify 相同的转义：引号、反斜杠、控制字符；非 ASCII 原样保留
+    // 与 JSON.stringify 相同的转义：引号、反斜杠、控制字符，非 ASCII 原样保留
     private static @NotNull String quote(@NotNull String value) {
         StringBuilder out = new StringBuilder(value.length() + 2);
         out.append('"');

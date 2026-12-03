@@ -9,12 +9,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 编译器调用入口
- *
- * IDE 内走 CompilerRunner（自动探测标准库、追加设置里的额外参数）
- * 无应用实例的脚本环境走等价命令行，便于脱离 IDE 跑工具自检
- */
+// 编译器调用入口
+//
+// IDE 内走 CompilerRunner（自动探测标准库、追加设置里的额外参数）
+// 无应用实例的脚本环境走等价命令行
 final class McpCompiler {
 
     private McpCompiler() {
@@ -34,7 +32,7 @@ final class McpCompiler {
         return runWithoutApplication(context, inputFile, flags, timeoutMs);
     }
 
-    /** 与 CompilerRunner 相同的命令行形状：flags + 输入文件 + 标准库 + 额外参数 */
+    // 命令行形状与 CompilerRunner 相同：flags + 输入文件 + 标准库 + 额外参数
     private static @NotNull CompilerRunner.Result runWithoutApplication(@NotNull McpContext context,
                                                                         @NotNull Path inputFile,
                                                                         @NotNull List<String> flags,

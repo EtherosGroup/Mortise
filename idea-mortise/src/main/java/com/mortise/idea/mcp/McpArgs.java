@@ -12,7 +12,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 工具入参读取：缺省值、类型校验、越界报错 */
+// 工具入参读取：缺省值、类型校验、越界报错
 final class McpArgs {
 
     private final JsonObject values;
@@ -83,7 +83,7 @@ final class McpArgs {
         return values;
     }
 
-    /** 子对象；缺省返回 null */
+    // 子对象，缺省为 null
     @Nullable JsonObject object(@NotNull String key) {
         JsonElement element = element(key);
         if (element == null || element instanceof JsonNull) return null;

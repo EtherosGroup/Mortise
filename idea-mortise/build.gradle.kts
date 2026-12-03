@@ -81,10 +81,12 @@ intellijPlatform {
         name = "Mortise"
         version = project.version.toString()
         description = """
-            Mortise language support for JetBrains IDEs: file type and syntax highlighting, semantic diagnostics from mortisec, LSP language server integration (diagnostics, hover, completion, navigation, references, rename, formatting, code actions), inlay hints, status bar and settings, MCP server and built-in MCP tools
+            Mortise language support for JetBrains IDEs: file type and syntax highlighting, semantic diagnostics from mortisec, LSP language server integration (diagnostics, hover, completion, navigation, references, rename, formatting, code actions), local symbol completion across the current file, project libraries and the standard library (camel-hump matching, automatic imports), inlay hints, status bar and settings, MCP server and built-in MCP tools
         """.trimIndent()
         changeNotes = """
             <ul>
+              <li>本地符号补全：输入 <code>Ma</code> 搜到标准库 <code>Map</code>、<code>IM</code> 驼峰命中 <code>IntHashMap</code>；
+                  覆盖当前文件作用域（局部变量 / 形参 / 外层类成员）、工程库单元与标准库，跨单元符号自动补 <code>import</code></li>
               <li>0.1.0：文件类型与语法高亮、LSP 语言服务器接入、编译器诊断、动作与设置页、MCP 服务器与内置 MCP 工具</li>
             </ul>
         """.trimIndent()

@@ -11,9 +11,7 @@ import com.mortise.idea.lang.MortiseFileType;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 入口标记与文件模板：用户实际能看到/用到的东西
- */
+// 入口标记与文件模板：用户实际能看到与用到的内容
 public final class MortiseRunLineMarkerTest extends BasePlatformTestCase {
 
     public void testMainFunctionHasRunMarker() {
@@ -34,7 +32,7 @@ public final class MortiseRunLineMarkerTest extends BasePlatformTestCase {
     }
 
     public void testMainUsedAsCallHasNoRunMarker() {
-        /* 调用 main() 的地方不是入口声明，不该出现运行标记 */
+        // 调用 main() 的地方不是入口声明，不出现运行标记
         PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE,
                 "package demo;\n\ns32 entry() {\n    return main();\n}\n\ns32 main() {\n    return 0;\n}\n");
         List<PsiElement> mains = findIdentifiers(file, "main");

@@ -4,7 +4,7 @@
  *
  * 职责：
  *  - 定位 mortisec：--compiler / MORTISE_COMPILER > PATH > <root>/compiler/build/mortisec；
- *  - 探测标准库目录：<root>/stdlib/mortise/lang；
+ *  - 探测标准库目录：<root>/stdlib/mortise（分层布局，根下只有子目录）；
  *  - 路径安全：工具收到的相对路径一律解析到 root 内，越界即报错；
  *  - execFile 包装：超时、输出上限、stdin 管道（供 mortise_run 用），**从不经过 shell**
  */
@@ -59,18 +59,16 @@ export function resolveCompiler(root, argCompiler) {
     return found.path;
 }
 
-/* 探测标准库目录：优先 root 下，其次与编译器同仓库布局（compiler/build/mortisec → ../../stdlib/...） */
+/* 探测标准库目录：优先 root 下，其次与编译器同仓库布局（compiler/build/mortisec → ../../stdlib/mortise） */
 export function detectStdlibDir(root, compilerPath) {
     /* 起与扩展共用同一套发现顺序（src/stdlib.js）：设置/环境变量 → 工作区根 →
-     * 编译器上两级 → 扩展目录；这里多一个「仓库根猜测」兜底（服务器常从仓库里启动） */
-    const { detectStdlib } = require(join(extensionRoot, "src", "stdlib.js"));
+     * 编译器上两级 → 扩展目录；这里多一个「仓库根猜测」兜底（服务器常从仓库里启动）
+     * 标准库根是分层的 `stdlib/mortise`，判定用 isStdlibDir 的递归探测（根下没有直接的 .mortise） */
+    const { detectStdlib, isStdlibDir } = require(join(extensionRoot, "src", "stdlib.js"));
     const result = detectStdlib({ workspaceRoots: [root], compilerPath });
     if (result.dir) return result.dir;
-    const guess = join(repoRootGuess, "stdlib", "mortise", "lang");
-    try {
-        if (statSync(guess).isDirectory()) return guess;
-    } catch { /* ignore */ }
-    return null;
+    const guess = join(repoRootGuess, "stdlib", "mortise");
+    return isStdlibDir(guess) ? guess : null;
 }
 
 

@@ -6,7 +6,7 @@ import com.intellij.util.xmlb.annotations.OptionTag;
 import com.intellij.util.xmlb.annotations.Tag;
 import org.jetbrains.annotations.NotNull;
 
-/** 运行配置的持久化字段；名称即 XML 属性名，改动会丢用户已存的配置 */
+// 运行配置的持久化字段；名称即 XML 属性名，改动会丢用户已存的配置
 public final class MortiseRunConfigurationOptions extends LocatableRunConfigurationOptions {
 
     private String mainFile = "";

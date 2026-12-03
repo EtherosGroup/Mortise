@@ -12,7 +12,7 @@ import com.mortise.idea.settings.MortiseSettings;
 import com.mortise.idea.toolchain.Toolchain;
 import org.jetbrains.annotations.NotNull;
 
-// 重启语言服务器：停掉再按当前设置重启；LSP 未启用或 Node 缺失时引导到设置
+// 重启语言服务器：按当前设置重启，工具链缺失时引导到设置
 public final class RestartLspAction extends DumbAwareAction {
 
     public RestartLspAction() {
@@ -31,8 +31,8 @@ public final class RestartLspAction extends DumbAwareAction {
             return;
         }
         if (Toolchain.nodeExecutable() == null) {
-            MortiseNotifications.error(project, "Language server 启动失败",
-                    "未找到 Node：设置 → 工具 → Mortise → Node 路径",
+            MortiseNotifications.error(project, "Mortise 语言服务器启动失败",
+                    "未找到 Node（设置 → 工具 → Mortise → Node 路径）",
                     notification -> notification.addAction(MortiseNotifications.action("打开设置",
                             () -> MortiseConfigurable.openSettings(project))));
             return;
@@ -40,8 +40,8 @@ public final class RestartLspAction extends DumbAwareAction {
         int before = MortiseLspSupport.clientCount(project);
         MortiseLspSupport.restart(project);
         MortiseNotifications.info(project, "Mortise 语言服务器", before > 0
-                ? "已重启 · 原有 " + before + " 个客户端"
-                : "已启动 · 打开 Mortise 文件后生效");
+                ? "重启完成 · 原有 " + before + " 个客户端"
+                : "启动完成 · 打开 Mortise 文件后生效");
     }
 
     @Override

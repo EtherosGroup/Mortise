@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/** 构建、运行与格式化工具 */
+// 构建、运行与格式化工具
 final class MortiseBuildTools {
 
     private static final int MAX_FORMAT_BYTES = 2 * 1024 * 1024;
@@ -23,7 +23,7 @@ final class MortiseBuildTools {
     private MortiseBuildTools() {
     }
 
-    /** 编译成 ELF；未指定 out 时写到系统临时目录 */
+    // 编译成 ELF，未指定 out 时写到系统临时目录
     static @NotNull McpToolCallResult build(@NotNull McpContext context) throws Exception {
         Path entry = context.mortiseFile("entry");
         Path out = context.optionalOutput("out", new String[]{".elf"}, "参数 'out'");
@@ -53,7 +53,7 @@ final class MortiseBuildTools {
         return McpJson.result(value);
     }
 
-    /** 编译到临时 ELF 后执行；stdin/args/超时可控 */
+    // 编译到临时 ELF 后执行；stdin/args/超时可控
     static @NotNull McpToolCallResult run(@NotNull McpContext context) throws Exception {
         Path entry = context.mortiseFile("entry");
         List<String> programArgs = context.args().stringArray("args");
@@ -104,7 +104,7 @@ final class MortiseBuildTools {
         }
     }
 
-    /** 格式化：走随插件分发的 cli/format.mjs，与 LSP 同一套格式化器 */
+    // 格式化：走随插件分发的 cli/format.mjs，与 LSP 同一套格式化器
     static @NotNull McpToolCallResult format(@NotNull McpContext context) throws Exception {
         String text = context.args().text("text");
         if (text == null) throw new McpToolError("参数 'text' 必须是字符串");
@@ -155,7 +155,7 @@ final class MortiseBuildTools {
         }
     }
 
-    /** 格式化入口：插件运行时目录；无应用实例时按 MORTISE_RUNTIME_DIR 定位 */
+    // 格式化入口：插件运行时目录，无应用实例时按 MORTISE_RUNTIME_DIR 定位
     private static @NotNull Path formatEntry() {
         try {
             Path entry = RuntimeInstaller.formatEntry();
@@ -171,7 +171,7 @@ final class MortiseBuildTools {
         throw new McpToolError("插件运行时缺少 cli/format.mjs：解包未完成或插件安装不完整");
     }
 
-    /** 格式化选项：入参优先，缺省取设置页；无应用实例时用内置缺省 */
+    // 格式化选项：入参优先，缺省取设置页，无应用实例时用内置缺省
     private static @NotNull Map<String, Object> formatOptions(@NotNull McpContext context) {
         JsonObject raw = context.args().object("options");
         int defaultLineWidth = 0;

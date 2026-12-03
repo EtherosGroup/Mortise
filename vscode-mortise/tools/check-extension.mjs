@@ -57,14 +57,14 @@ for (const kw of KEYWORDS) {
     }
     if (!/^[a-z0-9-]+$/.test(kw.icon)) fail(`关键字 ${kw.id} 的图标 id 形状不对：${kw.icon}`);
 }
-if (typeof keywordOf("transform")?.name !== "string") fail("keywordOf 查询失败");
-if (keywordOf("transform")?.name !== "转换为") fail("transform 的中文名不是「转换为」");
+if (typeof keywordOf("class")?.name !== "string") fail("keywordOf 查询失败");
+if (keywordOf("class")?.name !== "类") fail("class 的中文名不是「类」");
 sectionDone(before, `关键字表 ${KEYWORDS.length} 个，与规范 §2.3 逐字一致`);
 
 /* ---------- 1b 上下文关键字 vs §2.3 保留字表 ---------- */
 
 before = problems.length;
-const CONTEXTUAL = ["finally", "in"];
+const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in"];
 const contextualIds = CONTEXTUAL_KEYWORDS.map((k) => k.id);
 if (JSON.stringify(contextualIds) !== JSON.stringify(CONTEXTUAL)) {
     fail(`CONTEXTUAL_KEYWORDS 期望 ${CONTEXTUAL.join(" ")}，实得 ${contextualIds.join(" ")}`);
@@ -78,9 +78,10 @@ for (const kw of CONTEXTUAL_KEYWORDS) {
     if (!/^[a-z0-9-]+$/.test(kw.icon)) fail(`上下文关键字 ${kw.id} 的图标 id 形状不对：${kw.icon}`);
     if (kw.kind !== "keyword") fail(`上下文关键字 ${kw.id} 的 kind 应为 keyword`);
 }
-if (typeof contextualOf("finally")?.name !== "string") fail("contextualOf 查询失败");
-if (keywordOf("finally") || keywordOf("in")) fail("finally / in 不应出现在 41 关键字表里");
-sectionDone(before, `上下文关键字 ${CONTEXTUAL_KEYWORDS.length} 个（finally / in），与规范 §2.3 保留字表不重叠`);
+if (typeof contextualOf("transform")?.name !== "string") fail("contextualOf 查询失败");
+if (contextualOf("transform")?.name !== "转换为") fail("transform 的中文名不是「转换为」");
+if (CONTEXTUAL.some((id) => keywordOf(id))) fail("上下文关键字不应出现在 40 个保留字表里");
+sectionDone(before, `上下文关键字 ${CONTEXTUAL_KEYWORDS.length} 个（${CONTEXTUAL.join(" / ")}），与规范 §2.3 保留字表不重叠`);
 
 /* ---------- 2 TYPES vs 规范 §3.1 ---------- */
 
@@ -258,7 +259,7 @@ try {
     const controlPatterns = keywordsRepo.filter((pattern) =>
         typeof pattern?.name === "string" && pattern.name.startsWith("keyword.control"));
     grammarControl = new Set(controlPatterns.flatMap((pattern) =>
-        [...String(pattern?.match ?? "").matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)].map((m) => m[0])));
+        [...String(pattern?.match ?? "").replace(/\\b/g, " ").matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)].map((m) => m[0])));
 } catch (err) {
     fail(`syntaxes/mortise.tmLanguage.json 无法读取：${err.message}`);
 }
@@ -267,7 +268,7 @@ if (grammarControl) {
     if (missingCtx.length) {
         fail(`grammar 的 keyword.control pattern 缺上下文关键字：${missingCtx.join(" ")}`);
     } else {
-        sectionDone(before, "grammar keyword.control（含 contextual pattern）已包含 finally / in");
+        sectionDone(before, `grammar keyword.control（含 contextual pattern）已包含 ${CONTEXTUAL.join(" / ")}`);
     }
 }
 
@@ -282,8 +283,8 @@ for (const entry of allEntries) {
     if (md.isTrusted !== true) fail(`${entry.id} 的悬停没有开启 isTrusted（文档链接需要）`);
     if (!md.value.includes(docLinkUri(entry.docs))) fail(`${entry.id} 的悬停缺文档链接`);
 }
-const hit = ext.keywordAt("    transform 5", 6);
-if (!hit || hit.kw.id !== "transform") fail("keywordAt 在词首位置失败");
+const hit = ext.keywordAt("    construct 5", 6);
+if (!hit || hit.kw.id !== "construct") fail("keywordAt 在词首位置失败");
 const typeHit = ext.symbolAt("    usize n", 6);
 if (!typeHit || typeHit.kind !== "type" || typeHit.entry.id !== "usize") fail("symbolAt 取基础类型失败");
 if (ext.keywordAt("    usize n", 6) !== null) fail("keywordAt 不应把基础类型当关键字返回");
@@ -297,9 +298,43 @@ const contextualHit = ext.symbolAt("finally { }", 2);
 if (!contextualHit || contextualHit.kind !== "contextual" || contextualHit.entry.id !== "finally") {
     fail("symbolAt 取上下文关键字失败");
 }
+const transformText = "transform s32 { }";
+const transformHit = ext.symbolAt(transformText, transformText.indexOf("transform"));
+if (!transformHit || transformHit.kind !== "contextual" || transformHit.entry.id !== "transform") {
+    fail("symbolAt 未把 transform 识别为上下文关键字");
+}
+const moveText = "foreach (String s in move items) { }";
+const moveHit = ext.symbolAt(moveText, moveText.indexOf("move"));
+if (!moveHit || moveHit.kind !== "contextual" || moveHit.entry.id !== "move") {
+    fail("symbolAt 未把 move 识别为上下文关键字");
+}
+const fromText = "from char[] v { construct v; }";
+const fromHit = ext.symbolAt(fromText, fromText.indexOf("from"));
+if (!fromHit || fromHit.kind !== "contextual" || fromHit.entry.id !== "from") {
+    fail("symbolAt 未把 from 识别为上下文关键字");
+}
+const iterationText = "iteration s32 { return this.vs; }";
+const iterationHit = ext.symbolAt(iterationText, iterationText.indexOf("iteration"));
+if (!iterationHit || iterationHit.kind !== "contextual" || iterationHit.entry.id !== "iteration") {
+    fail("symbolAt 未把 iteration 识别为上下文关键字");
+}
+if (ext.keywordAt(transformText, transformText.indexOf("transform")) !== null) {
+    fail("keywordAt 不应把上下文关键字 transform 当保留字返回");
+}
+if (ext.keywordAt(iterationText, iterationText.indexOf("iteration")) !== null) {
+    fail("keywordAt 不应把上下文关键字 iteration 当保留字返回");
+}
 const inlayLine = ext.keywordsInLine("foreach (s32 x in xs) finally");
 if (!inlayLine.some((hit) => hit.kw.id === "in") || !inlayLine.some((hit) => hit.kw.id === "finally")) {
     fail("keywordsInLine 未识别上下文关键字 in / finally");
+}
+const inlayMove = ext.keywordsInLine("foreach (s32 x in move xs) transform");
+if (!inlayMove.some((hit) => hit.kw.id === "move") || !inlayMove.some((hit) => hit.kw.id === "transform")) {
+    fail("keywordsInLine 未识别上下文关键字 move / transform");
+}
+const inlayFromIteration = ext.keywordsInLine("from char[] v { } iteration s32 { }");
+if (!inlayFromIteration.some((hit) => hit.kw.id === "from") || !inlayFromIteration.some((hit) => hit.kw.id === "iteration")) {
+    fail("keywordsInLine 未识别上下文关键字 from / iteration");
 }
 sectionDone(before, "悬停 / 补全数据与光标取词检查通过（含上下文关键字）");
 
@@ -708,12 +743,13 @@ if (!existsSync(snippetsFile)) {
     } else {
         const dup = STDLIB_NAMESPACES.filter((n, i) => STDLIB_NAMESPACES.indexOf(n) !== i);
         if (dup.length) fail(`STDLIB_NAMESPACES 有重复项：${dup.join(", ")}`);
-        /* 条目允许多段：标准库可分层（`mortise.lang.util.iterable`） */
+        /* 条目允许多段：标准库按 Java 风格分层（`mortise.util.concurrent.executor`、`mortise.net.socket`）；
+         * 一个库 = 一个文件（net 不拆：拆开会让 --gc 的类裁剪失效） */
         for (const ns of STDLIB_NAMESPACES)
-            if (!/^mortise\.lang(\.[a-z][a-z0-9]*)+$/.test(ns))
+            if (!/^mortise(\.[a-z][a-z0-9]*)+$/.test(ns))
                 fail(`STDLIB_NAMESPACES 项格式不对：${ns}`);
-        /* 仓库内核对：与 stdlib/mortise/lang/*.mortise 的 `library namespace` 声明一一对应 */
-        const stdlibDir = resolve(repoRoot, "stdlib/mortise/lang");
+        /* 仓库内核对：与 `stdlib/mortise` 下（各层子目录里）全部 .mortise 的 `package` + `library namespace` 一一对应 */
+        const stdlibDir = resolve(repoRoot, "stdlib/mortise");
         if (existsSync(stdlibDir)) {
             /* 递归扫描（标准库可分层）：命名空间由文件里的 `package` + `library namespace` 决定 */
             const actual = [];
@@ -742,13 +778,25 @@ if (!existsSync(snippetsFile)) {
                 fail(`STDLIB_NAMESPACES 与 stdlib 不一致：缺 [${actual.filter((x) => !declared.includes(x)).join(", ")}]，多 [${declared.filter((x) => !actual.includes(x)).join(", ")}]`);
         }
         /* 纯函数行为 */
-        if (importPathPrefix("import mortise.lang.m") !== "mortise.lang.m") fail("importPathPrefix 未识别 import 前缀");
-        if (importPathPrefix("import mortise.lang.math::*;") !== null) fail("importPathPrefix 不应匹配已到 :: 的行");
+        if (importPathPrefix("import mortise.util.m") !== "mortise.util.m") fail("importPathPrefix 未识别 import 前缀");
+        if (importPathPrefix("import mortise.util.concurrent.executor::*;") !== null) fail("importPathPrefix 不应匹配已到 :: 的行");
         if (importPathPrefix("s32 main() {") !== null) fail("importPathPrefix 不应匹配普通代码行");
-        const f1 = filterNamespaces([...STDLIB_NAMESPACES, "ws.mlib"], "mortise.lang.m");
-        if (f1.join("|") !== "mortise.lang.map|mortise.lang.math") fail(`filterNamespaces 前缀过滤不对：${f1.join(", ")}`);
-        const f2 = filterNamespaces(["a.b", "a.b", "a.c"], "a.");
-        if (f2.join("|") !== "a.b|a.c") fail(`filterNamespaces 去重/排序不对：${f2.join(", ")}`);
+        /* 前缀过滤：`mortise.util.m` 只该命中 map（math 在核心层，迁移后不再共享前缀） */
+        const f1 = filterNamespaces([...STDLIB_NAMESPACES, "ws.mlib"], "mortise.util.m");
+        if (f1.join("|") !== "mortise.util.map") fail(`filterNamespaces 前缀过滤不对：${f1.join(", ")}`);
+        /* 分层前缀：`mortise.io.` 命中全部 3 个 I/O 库，且不混入工作区命名空间 */
+        const f2 = filterNamespaces([...STDLIB_NAMESPACES, "ws.mlib"], "mortise.io.");
+        if (f2.join("|") !== "mortise.io.fs|mortise.io.path|mortise.io.stdio") fail(`filterNamespaces 分层前缀不对：${f2.join(", ")}`);
+        /* 顶层前缀 `mortise.` 命中整张表（去重后数量一致） */
+        const f3 = filterNamespaces([...STDLIB_NAMESPACES, "ws.mlib", "mortise.util.map"], "mortise.");
+        if (f3.length !== STDLIB_NAMESPACES.length) fail(`filterNamespaces 顶层前缀应命中 ${STDLIB_NAMESPACES.length} 项，实得 ${f3.length}`);
+        if (f3.includes("ws.mlib")) fail("filterNamespaces 顶层前缀不应混入工作区命名空间");
+        /* 核心层不含迁移前的旧路径（`mortise.lang.util.*` / `mortise.lang.io`） */
+        const coreNames = STDLIB_NAMESPACES.filter((ns) => ns.startsWith("mortise.lang.")).sort();
+        const wantCore = ["mortise.lang.arrays", "mortise.lang.bits", "mortise.lang.buffer", "mortise.lang.math", "mortise.lang.std", "mortise.lang.system"];
+        if (coreNames.join("|") !== wantCore.join("|")) fail(`mortise.lang 层应为 ${wantCore.length} 个核心库，实得：${coreNames.join(", ")}`);
+        const f4 = filterNamespaces(["a.b", "a.b", "a.c"], "a.");
+        if (f4.join("|") !== "a.b|a.c") fail(`filterNamespaces 去重/排序不对：${f4.join(", ")}`);
         sectionDone(before, `import 补全数据合法（${STDLIB_NAMESPACES.length} 个标准库命名空间，前缀/去重行为已测）`);
     }
 }

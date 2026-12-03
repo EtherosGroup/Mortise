@@ -1,31 +1,56 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * 标准库定位（零依赖纯函数，不 require vscode）
+ * 标准库定位（零依赖，不 require vscode）
  *
- * 问题：`import mortise.lang.io::*;` 需要把 `stdlib/mortise/lang` 作为 `--stdlib` 传给编译器；
- * LSP 侧也要读 stdlib 源码做跨库解析。此前三处各写一套猜测逻辑（扩展完全不传 `--stdlib`、
- * LSP 只从编译器路径往上两级猜、MCP 只看工作区根），于是「编译器不在 mortise 仓库里」的机器上
- * 全部失效
+ * import mortise.io.stdio::*; 需要把 stdlib/mortise 作为 --stdlib 传给编译器
+ * LSP 侧也读 stdlib 源码做跨库解析
  *
- * 本模块统一发现顺序（先命中先用）：
- *   1 `configured`（`mortise.stdlib.path` 设置 / `--stdlib` 显式值）
- *   2 `$MORTISE_STDLIB`
- *   3 每个工作区根下的 `stdlib/mortise/lang`
- *   4 编译器上两级：`<dir of mortisec>/../../stdlib/mortise/lang`（仓库布局 `compiler/build/mortisec`）
- *   5 **从编译器目录逐级向上**（最多 6 级）找 `stdlib/mortise/lang`——覆盖
- *     `/opt/mortise/bin/mortisec`、`~/mortise/build/mortisec` 这类非标准布局
- *   6 **PATH 里其它 mortisec** 的同级/上级 `stdlib`（用户装了多份或符号链接时）
- *   7 扩展目录的上两级：`<extensionPath>/../stdlib/mortise/lang`（扩展在仓库内时即仓库根）
- *   8 扩展目录内的 `stdlib/mortise/lang`（将来若把标准库打进 VSIX）
+ * 发现顺序（先命中先用）：
+ *   1 configured（mortise.stdlib.path 设置 / --stdlib 显式值）
+ *   2 $MORTISE_STDLIB
+ *   3 每个工作区根下的 stdlib/mortise
+ *   4 编译器上两级：<dir of mortisec>/../../stdlib/mortise（仓库布局 compiler/build/mortisec）
+ *   5 从编译器目录逐级向上（最多 6 级）找 stdlib/mortise，覆盖 /opt/mortise/bin、~/mortise/build 这类布局
+ *   6 PATH 里其它 mortisec 的同级与上级 stdlib
+ *   7 扩展目录的上两级：<extensionPath>/../stdlib/mortise
+ *   8 扩展目录内的 stdlib/mortise
  *
- * 返回 `{ dir, source }`；`dir` 为 null 时 `source` 说明已经试过哪些位置，便于在输出通道提示
+ * 标准库分层（lang/ util/ util/concurrent/ io/ text/ time/ security/ data/ net/）
+ * 根目录下只有子目录，探测需递归（见 isStdlibDir）
+ *
+ * 返回 { dir, source, tried }；dir 为 null 时 tried 记录已试过的位置
  */
 
 const path = require("node:path");
 const fs = require("node:fs");
 
-const STDLIB_SUFFIX = ["stdlib", "mortise", "lang"];
+const STDLIB_SUFFIX = ["stdlib", "mortise"];
 const SETTING_KEY = "mortise.stdlib.path";
+// 递归探测深度：标准库根下最深为 util/concurrent/（两层子目录）
+// 上限 3：stdlib 下的旧 mortise/lang/ 落在第三层
+const STDLIB_MAX_DEPTH = 3;
+
+// 目录（含限深子目录）里有无 .mortise
+function hasMortiseSource(dir, depth) {
+    let entries;
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return false;
+    }
+    for (const ent of entries) {
+        // 跳过点文件：编辑器快照不算库源码
+        if (ent.name.startsWith(".")) continue;
+        if (ent.isFile()) {
+            if (ent.name.endsWith(".mortise")) return true;
+            continue;
+        }
+        if (ent.isDirectory() && depth + 1 < STDLIB_MAX_DEPTH && hasMortiseSource(path.join(dir, ent.name), depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 function isStdlibDir(dir) {
     if (!dir || typeof dir !== "string") return false;
@@ -34,41 +59,38 @@ function isStdlibDir(dir) {
     } catch {
         return false;
     }
-    /* 至少要有一个 .mortise 文件，避免把空目录当成标准库 */
-    try {
-        return fs.readdirSync(dir).some((f) => f.endsWith(".mortise"));
-    } catch {
-        return false;
-    }
+    return hasMortiseSource(dir, 0);
 }
 
 function joinSuffix(base) {
     return path.resolve(base, ...STDLIB_SUFFIX);
 }
 
-/* 也接受用户直接给到 `stdlib` 或 `mortise` 层级的路径（容错） */
+// 归一到 stdlib/mortise：仓库根、stdlib、标准库根都接受
+// 旧根 …/mortise/lang 向上归一
 function normalizeConfigured(dir) {
     if (!dir || typeof dir !== "string") return null;
-    if (isStdlibDir(dir)) return path.resolve(dir);
-    const asLang = joinSuffix(dir);
-    if (isStdlibDir(asLang)) return asLang;
-    const asMortise = path.resolve(dir, "mortise", "lang");
+    const base = path.resolve(dir);
+    // 旧布局 .../mortise/lang → 新根 .../mortise
+    if (path.basename(base) === "lang" && path.basename(path.dirname(base)) === "mortise") {
+        const parent = path.dirname(base);
+        if (isStdlibDir(parent)) return parent;
+    }
+    // 仓库根：<dir>/stdlib/mortise
+    const nested = joinSuffix(base);
+    if (isStdlibDir(nested)) return nested;
+    // stdlib 层：<dir>/mortise
+    const asMortise = path.resolve(base, "mortise");
     if (isStdlibDir(asMortise)) return asMortise;
-    /* 给到 `stdlib/mortise` 这一层 */
-    const asLangUnderMortise = path.resolve(dir, "lang");
-    if (isStdlibDir(asLangUnderMortise)) return asLangUnderMortise;
+    // 已是标准库根
+    if (isStdlibDir(base)) return base;
     return null;
 }
 
-/**
- * @param {object} opts
- * @param {string} [opts.configured]      显式配置（设置项 / --stdlib）
- * @param {string} [opts.env]             环境变量 MORTISE_STDLIB（默认读 process.env）
- * @param {string[]} [opts.workspaceRoots] 工作区根（可多个）
- * @param {string} [opts.compilerPath]    mortisec 路径
- * @param {string} [opts.extensionPath]   VS Code 扩展目录
- * @returns {{dir: string|null, source: string, tried: string[]}}
- */
+// 标准库探测
+// opts：configured（设置项 / --stdlib）、env（MORTISE_STDLIB，默认读 process.env）、
+//       workspaceRoots、compilerPath、extensionPath
+// 返回 { dir, source, tried }
 function detectStdlib(opts = {}) {
     const tried = [];
     const { configured = "", workspaceRoots = [], compilerPath = "", extensionPath = "" } = opts;
@@ -91,7 +113,7 @@ function detectStdlib(opts = {}) {
         }]);
     }
     if (compilerPath) {
-        /* 从编译器目录逐级向上（覆盖非标准布局，如 /opt/mortise/bin、~/x/build） */
+        // 覆盖非标准布局：/opt/mortise/bin、~/x/build
         attempts.push(["编译器目录向上查找", () => {
             let dir = path.resolve(path.dirname(compilerPath));
             for (let i = 0; i < 6; i++) {
@@ -103,7 +125,7 @@ function detectStdlib(opts = {}) {
             }
             return null;
         }]);
-        /* PATH 里其它 mortisec：同级与上两级的 stdlib（多份安装 / 符号链接场景） */
+        // PATH 里其它 mortisec：同级与上两级 stdlib
         attempts.push(["PATH 中 mortisec 旁", () => {
             const dirs = String(process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
             for (const d of dirs) {
@@ -140,15 +162,15 @@ function detectStdlib(opts = {}) {
     return { dir: null, source: "", tried };
 }
 
-/* 一行提示文案（输出通道 / tooltip 用） */
+// 一行提示文案（输出通道 / tooltip 用）
 function describeStdlib(result) {
     if (result?.dir) return `标准库：${result.dir}（来自 ${result.source}）`;
     const tried = (result?.tried ?? []).join("、");
-    return `未找到标准库：请设置 ${SETTING_KEY}（或设环境变量 MORTISE_STDLIB，或把 mortisec 放在 mortise 仓库的 compiler/build 下）` +
-        (tried ? `。已尝试：${tried}` : "");
+    return `未找到标准库：设置 ${SETTING_KEY}、环境变量 MORTISE_STDLIB，或把 mortisec 放在 mortise 仓库的 compiler/build 下` +
+        (tried ? `（已尝试：${tried}）` : "");
 }
 
-/* 用户是否已在参数里显式给了 --stdlib（避免重复追加） */
+// 参数里已有 --stdlib
 function hasStdlibArg(args) {
     return (Array.isArray(args) ? args : []).some((a) => a === "--stdlib" || String(a).startsWith("--stdlib="));
 }

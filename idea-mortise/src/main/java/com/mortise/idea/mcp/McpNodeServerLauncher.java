@@ -15,12 +15,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * 随插件分发的 Node MCP 服务器：启动参数、外部客户端配置、进程管理
- *
- * 传输为 stdio JSON-RPC，由 MCP 客户端拉起；本类的配置生成与启动共用同一条命令行
- * 内置 MCP 服务器的端口与开关见 McpBuiltinServer
- */
+// 随插件分发的 Node MCP 服务器：启动参数、外部客户端配置、进程管理
+//
+// 传输为 stdio JSON-RPC，由 MCP 客户端拉起；配置生成与启动共用同一条命令行
+// 内置 MCP 服务器的端口与开关见 McpBuiltinServer
 public final class McpNodeServerLauncher {
 
     /** 配置里的服务器名 */
@@ -38,7 +36,7 @@ public final class McpNodeServerLauncher {
         return McpContext.nodeExecutableOrNull() != null && entryOrNull() != null;
     }
 
-    /** MCP 服务器入口；运行时未解包时返回 null */
+    /** MCP 服务器入口，运行时未解包时为 null */
     public static @Nullable Path serverEntry() {
         return entryOrNull();
     }
@@ -80,7 +78,7 @@ public final class McpNodeServerLauncher {
                 compiler == null ? null : compiler.toString());
     }
 
-    /** 拉起服务器；stdio 由调用方接管 */
+    /** 拉起服务器，stdio 由调用方接管 */
     public static @NotNull Process start(@Nullable Project project) throws IOException {
         List<String> command = command(project);
         ProcessBuilder builder = new ProcessBuilder(command);
@@ -132,7 +130,7 @@ public final class McpNodeServerLauncher {
 
     // ---------- 内部 ----------
 
-    /** MCP 服务器入口：插件运行时目录；无应用实例时按 MORTISE_RUNTIME_DIR 定位 */
+    // MCP 服务器入口：插件运行时目录，无应用实例时按 MORTISE_RUNTIME_DIR 定位
     private static @Nullable Path entryOrNull() {
         try {
             Path entry = RuntimeInstaller.mcpServerEntry();
@@ -175,7 +173,7 @@ public final class McpNodeServerLauncher {
         try {
             Runtime.getRuntime().addShutdownHook(hook);
         } catch (IllegalStateException ignored) {
-            // 关闭中注册钩子失败：进程随 IDE 退出
+            // 关闭中注册钩子失败，进程随 IDE 退出
         }
     }
 }

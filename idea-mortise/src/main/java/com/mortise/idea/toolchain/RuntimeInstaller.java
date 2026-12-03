@@ -21,12 +21,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/**
- * 随插件分发的 Node 运行时（LSP / MCP 服务器源码）
- *
- * 运行时负载打包在插件 jar 的 /mortise-runtime 下，Node 需要真实文件路径，
- * 首次使用时解包到系统缓存目录（按插件版本分目录，升级后重新解包）
- */
+// 随插件分发的 Node 运行时（LSP / MCP 服务器源码）
+//
+// 运行时负载打包在插件 jar 的 /mortise-runtime 下，Node 需要真实文件路径
+// 首次使用时解包到系统缓存目录（按插件版本与内容指纹分目录）
 public final class RuntimeInstaller {
 
     private static final Logger LOG = Logger.getInstance(RuntimeInstaller.class);
@@ -68,12 +66,11 @@ public final class RuntimeInstaller {
         if (entries.isEmpty()) {
             throw new IllegalStateException("插件缺少 mortise-runtime/manifest.txt");
         }
-        /* 缓存目录名 = 版本 + **负载内容指纹**
-         *
-         * 只用版本号是不够的：开发期版本号常年不变（0.1.0），而运行时源码一直在改 ⇒
-         * 缓存里的 `.complete` 让新代码**永远不会被解压**，IDEA 一直跑旧 LSP/MCP
-         * （实测：部署的 `server.js` 是两天前的副本，之后所有修复对它无效）
-         * 指纹覆盖每个负载文件的**字节内容**，内容一变就换目录名，自然重新解包 */
+        // 缓存目录名 = 版本 + 负载内容指纹
+        //
+        // 只按版本号区分时，开发期版本号不变（0.1.0）而运行时源码在改，
+        // 缓存里的 `.complete` 会让新代码不再解压，IDEA 一直跑旧 LSP/MCP
+        // 指纹覆盖每个负载文件的字节内容，内容一变就换目录名
         String stamp = contentStamp(entries);
         Path base = Paths.get(PathManager.getSystemPath(), "mortise-runtime");
         Path target = base.resolve(version + "-" + stamp);
@@ -82,7 +79,7 @@ public final class RuntimeInstaller {
             try {
                 if (stamp.equals(Files.readString(marker, StandardCharsets.UTF_8).trim())) return target;
             } catch (IOException ignored) {
-                // 读不到标记 → 当作不完整，重新解包
+                // 读不到标记即视为不完整，重新解包
             }
         }
 
@@ -105,15 +102,16 @@ public final class RuntimeInstaller {
         }
     }
 
-    /* 负载内容指纹：manifest 里每个文件的**名字 + 字节**一起算 SHA-256，取前 12 个十六进制位
-     * 只要任一运行时文件变化，指纹就变 → 换缓存目录 → 重新解包 */
+    // 负载内容指纹：manifest 里每个文件的名字 + 字节一起算 SHA-256，取前 12 个十六进制位
+    // 任一运行时文件变化都会换缓存目录并重新解包
     private static @NotNull String contentStamp(@NotNull List<String> entries) {
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
             for (String entry : entries) {
                 md.update(entry.getBytes(StandardCharsets.UTF_8));
                 try (InputStream in = RuntimeInstaller.class.getResourceAsStream(MortisePlugin.RUNTIME_RESOURCE_ROOT + "/" + entry)) {
-                    if (in == null) { md.update((byte) 0x1F); continue; }   /* 缺文件也参与指纹 */
+                    // 缺文件也参与指纹
+                    if (in == null) { md.update((byte) 0x1F); continue; }
                     byte[] buf = new byte[8192];
                     int n;
                     while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
@@ -124,13 +122,13 @@ public final class RuntimeInstaller {
             for (int i = 0; i < 6 && i < digest.length; i++) sb.append(String.format("%02x", digest[i]));
             return sb.toString();
         } catch (Exception e) {
-            /* 取不到摘要（算法不可用）时退回「不指纹」：仍按版本号缓存，行为与旧版一致 */
+            // 取不到摘要（算法不可用）时退回按版本号缓存
             LOG.warn("计算运行时指纹失败，回退到按版本缓存", e);
             return "nostamp";
         }
     }
 
-    /* 清理同一版本号下的旧指纹目录（内容已变，留着只会占空间） */
+    // 清理同一版本号下的旧指纹目录
     private static void cleanupStaleVersions(@NotNull Path base, @NotNull String version, @NotNull Path keep) {
         try (var stream = Files.list(base)) {
             stream.filter(Files::isDirectory)

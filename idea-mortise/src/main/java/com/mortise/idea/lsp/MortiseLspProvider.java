@@ -22,12 +22,10 @@ public final class MortiseLspProvider implements LspIntegrationProvider {
     private record Availability(boolean available, long checkedAt) {
     }
 
-    /**
-     * LSP 是否真的能起来：开关打开、Node 存在、运行时可用
-     *
-     * 编译器注解器用同一判据决定要不让位——LSP 起不来时不能让诊断一起消失
-     * 结果缓存 2 秒：注解器每个文件都会问一次，不能每次都扫 PATH 与解包目录
-     */
+    // LSP 是否可用：开关打开、Node 存在、运行时可用
+    //
+    // 编译器注解器用同一判据让位，LSP 不可用时诊断仍由注解器给出
+    // 结果缓存 2 秒：注解器每个文件都会问一次
     public static boolean isAvailable() {
         if (!MortiseSettings.getInstance().isLspEnabled()) return false;
         Application application = ApplicationManager.getApplication();

@@ -166,17 +166,17 @@ const file = (name, text) => {
 };
 const okFile = file("ok.mortise", "package app;\ns32 main() { return 0; }\n");
 const badFile = file("bad.mortise", "package app;\ns32 main() { return nope + 1; }\n");
-const echoFile = file("echo.mortise", 'package app;\nimport mortise.lang.io::*;\ns32 main() { println("hi"); return 0; }\n');
+const echoFile = file("echo.mortise", 'package app;\nimport mortise.io.stdio::*;\ns32 main() { println("hi"); return 0; }\n');
 const argvFile = file("argv.mortise", [
     "package app;",
-    "import mortise.lang.io::*;",
-    "import mortise.lang.os::*;",
+    "import mortise.io.stdio::*;",
+    "import mortise.lang.system::*;",
     "s32 main(char** args) { println(argCopy(args, 1)); return 3; }",
     "",
 ].join("\n"));
 const stdinFile = file("stdin.mortise", [
     "package app;",
-    "import mortise.lang.io::*;",
+    "import mortise.io.stdio::*;",
     "s32 main() { char[] t = readToken(); println(t); return 0; }",
     "",
 ].join("\n"));
@@ -329,7 +329,7 @@ try {
         const h2 = await callTool(client, "mortise_hover", { path: refsFile, line: 3, col: 16 });
         if (h1.json?.found !== true || h2.json?.found !== true) fail("重复 hover 应稳定命中（文档同步缓存异常）");
         if (h1.json?.markdown !== h2.json?.markdown) fail("重复 hover 返回内容不一致");
-        /* 内容变化（改文件后 hover 仍工作：内部走 didChange 而不是重复 didOpen） */
+        /* 内容变化（改文件后 hover 仍工作：内部走 didChange） */
         const changed = readFileSync(refsFile, "utf8").replace("+ add(3, 4)", "+ add(5, 6)");
         writeFileSync(refsFile, changed, "utf8");
         const h3 = await callTool(client, "mortise_hover", { path: refsFile, line: 3, col: 16 });
@@ -458,6 +458,16 @@ try {
     if (specText.length < 1000) fail(`mortise://spec 内容过短：${specText.length}`);
     const stdlibApi = await client.request("resources/read", { uri: "mortise://stdlib/api" });
     if ((stdlibApi?.contents?.[0]?.text ?? "").length < 100) fail("mortise://stdlib/api 内容过短");
+    /* 标准库源码资源：分层布局下要能按层列出并读取（URI 是相对 `stdlib/mortise` 的路径） */
+    const stdlibUris = resList.map((r) => r.uri).filter((u) => u.startsWith("mortise://stdlib/source/")).sort();
+    if (stdlibUris.length < 31) fail(`mortise://stdlib/source/* 资源过少：${stdlibUris.length}（标准库 31 个库）`);
+    for (const uri of ["mortise://stdlib/source/lang/math", "mortise://stdlib/source/util/concurrent/executor",
+                       "mortise://stdlib/source/net/socket", "mortise://stdlib/source/io/stdio"]) {
+        if (!stdlibUris.includes(uri)) fail(`标准库源码资源缺分层条目：${uri}`);
+    }
+    const mathSrc = await client.request("resources/read", { uri: "mortise://stdlib/source/lang/math" });
+    if (!/library\s+namespace\s+math/.test(mathSrc?.contents?.[0]?.text ?? ""))
+        fail("mortise://stdlib/source/lang/math 内容不是 math 库源码");
     const tmpl = await client.request("resources/templates/list");
     const templates = Array.isArray(tmpl?.resourceTemplates) ? tmpl.resourceTemplates : [];
     if (!templates.some((t) => String(t.uriTemplate).startsWith("mortise://workspace/")))

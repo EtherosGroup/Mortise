@@ -14,12 +14,10 @@ import com.mortise.idea.lang.MortiseTokenTypes;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * 入口函数旁的行号运行标记
- *
- * 词法树是扁平 token，这里按「标识符 main 后面紧跟 () 且再往后有 {」识别入口函数，
- * 命中后交给平台的 ExecutorAction 处理（与 Run Configuration 同一套）
- */
+// 入口函数旁的行号运行标记
+//
+// 词法树是扁平 token，按「标识符 main 后面紧跟 () 且再往后有 {」判定入口函数
+// 命中后交给平台的 ExecutorAction 处理（与 Run Configuration 同一套）
 public final class MortiseRunLineMarkerContributor extends RunLineMarkerContributor {
 
     @Override
@@ -27,7 +25,7 @@ public final class MortiseRunLineMarkerContributor extends RunLineMarkerContribu
         if (element.getLanguage() != MortiseLanguage.INSTANCE) return null;
         if (!isMainToken(element)) return null;
         if (!looksLikeFunction(element)) return null;
-        /* Info 的 tooltip 入参是 com.intellij.util.Function，不是 java.util.function */
+        // Info 的 tooltip 入参类型是 com.intellij.util.Function
         return new Info(AllIcons.RunConfigurations.TestState.Run,
                 new com.intellij.util.Function<PsiElement, String>() {
                     @Override
@@ -44,7 +42,7 @@ public final class MortiseRunLineMarkerContributor extends RunLineMarkerContribu
         return "main".equals(element.getText());
     }
 
-    /** main 之后应是 ()，且函数体 { 出现在同行或后续 token 里 */
+    // main 之后应是 ()，函数体 { 出现在同行或后续 token 里
     private static boolean looksLikeFunction(@NotNull PsiElement element) {
         PsiElement next = skipWhitespace(element.getNextSibling());
         if (next == null || next.getNode() == null) return false;
@@ -57,12 +55,10 @@ public final class MortiseRunLineMarkerContributor extends RunLineMarkerContribu
         return body.getNode().getElementType() == MortiseTokenTypes.LBRACE;
     }
 
-    /**
-     * 跳过空白与注释
-     *
-     * 空白 token 在 PSI 里被平台替换成 TokenType.WHITE_SPACE，不能按本文件的常量比较，
-     * 按文本是否全空白判断更稳
-     */
+    // 跳过空白与注释
+    //
+    // 空白 token 在 PSI 里被平台替换成 TokenType.WHITE_SPACE
+    // 按文本是否全空白判断
     private static @Nullable PsiElement skipWhitespace(@Nullable PsiElement element) {
         PsiElement current = element;
         while (current != null) {
@@ -80,7 +76,7 @@ public final class MortiseRunLineMarkerContributor extends RunLineMarkerContribu
         return null;
     }
 
-    /** 平台 ExecutorAction 的构造函数是 protected，用子类拿 Run 执行器 */
+    // 平台 ExecutorAction 的构造函数是 protected，用子类取 Run 执行器
     private static final class MortiseRunAction extends ExecutorAction {
         private MortiseRunAction() {
             super(runExecutor());

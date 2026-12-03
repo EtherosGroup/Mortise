@@ -26,6 +26,8 @@ import { createRequire } from "node:module";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const repoRoot = resolve(root, "..");
+/* 随附标准库根：补全测试要验证「外部 stdlib」场景（临时工作区在仓库外），显式传给服务器 */
+const bundledStdlib = resolve(repoRoot, "stdlib", "mortise");
 const require = createRequire(import.meta.url);
 
 const { encodeMessage, createMessageReader } = require(resolve(root, "src/lsp/protocol.js"));
@@ -121,6 +123,9 @@ writeFileSync(join(work, "lib", "mathlib.mortise"), [
     "package ws;",
     "library namespace mlib;",
     "public s32 twice(s32 x) { return x + x; }",
+    /* 加 import 修复用例专用：名字与标准库里任何符号都不相近，编译器不会先给
+     * `(did you mean 'xxx'?)` 拼写建议（那条修复会抢先并吞掉「添加 import」） */
+    "public s32 mlibTwice(s32 x) { return x * 2; }",
     "",
 ].join("\n"));
 const badPath = join(work, "bad.mortise");
@@ -155,9 +160,12 @@ try {
         processId: process.pid,
         rootUri: uriFor(work),
         workspaceFolders: [{ uri: uriFor(work), name: "lsp-workspace" }],
-        initializationOptions: findCompiler
-            ? { compilerPath: findCompiler.path, syslibdirs: [syslibDir], inlayHints: { keywordNames: true, parameterNames: true } }
-            : {},
+        /* 标准库是**外部**的（临时工作区在仓库外）：显式给 stdlibDir，标准库符号只能来自它 */
+        initializationOptions: {
+            ...(findCompiler ? { compilerPath: findCompiler.path, syslibdirs: [syslibDir],
+                                  inlayHints: { keywordNames: true, parameterNames: true } } : {}),
+            ...(existsSync(bundledStdlib) ? { stdlibDir: bundledStdlib } : {}),
+        },
         capabilities: {},
     });
     if (init?.capabilities?.textDocumentSync !== 1) fail("initialize 未声明 Full 同步（textDocumentSync != 1）");
@@ -338,9 +346,9 @@ try {
     const orgUri = uriFor(orgPath);
     const orgText = [
         "package app;",
-        "import mortise.lang.util.list::*;",
-        "import mortise.lang.fs::*;",
-        "import mortise.lang.util.list::*;",
+        "import mortise.util.list::*;",
+        "import mortise.io.fs::*;",
+        "import mortise.util.list::*;",
         "",
         "class K { }",
         "",
@@ -357,7 +365,7 @@ try {
     const orgAction = (orgActions ?? []).find((a) => a.kind === "source.organizeImports");
     if (!orgAction) fail("codeAction 未提供整理 import 动作");
     const orgEdit = orgAction?.edit?.changes?.[orgUri]?.[0];
-    const orgWantText = "import mortise.lang.fs::*;\nimport mortise.lang.util.list::*;\n";
+    const orgWantText = "import mortise.io.fs::*;\nimport mortise.util.list::*;\n";
     if (!orgEdit || orgEdit.newText !== orgWantText || orgEdit.range?.start?.line !== 1 || orgEdit.range?.end?.line !== 4) {
         fail(`整理 import 编辑不符（got ${JSON.stringify(orgEdit)?.slice(0, 220)}）`);
     }
@@ -385,6 +393,57 @@ try {
         if (!labels.includes(want)) fail(`completion 缺 ${want}（共 ${labels.length} 项）`);
     }
     notes.push(`completion OK（${labels.length} 项）`);
+
+    if (findCompiler && existsSync(bundledStdlib)) {
+        /* completion 合并**标准库**顶层符号（用户故事：新工程里输入 `Ma` 出现 `Map`）：
+         * 工作区是仓库外的临时目录，标准库来自随附 `stdlib/mortise`（initialize 的 stdlibDir 显式给出）
+         * ⇒ 验证「外部 stdlib」场景（工作区索引扫不到）；标准库索引独立于 WS_MAX_FILES 预算 */
+        const stdCompPath = join(work, "stdlibcomp.mortise");
+        const stdCompUri = uriFor(stdCompPath);
+        const stdCompLines = ["package ws;", "", "s32 useStd() {", "    Ma", "    return 0;", "}", ""];
+        client.notify("textDocument/didOpen", {
+            textDocument: { uri: stdCompUri, languageId: "mortise", version: 1, text: stdCompLines.join("\n") },
+        });
+        const stdComp = await client.request("textDocument/completion", {
+            textDocument: { uri: stdCompUri },
+            position: { line: 3, character: 6 },        /* 行尾：`    Ma` 之后 */
+        });
+        const stdCompItems = stdComp?.items ?? [];
+        const mapItems = stdCompItems.filter((it) => it.label === "Map");
+        if (!mapItems.length) {
+            fail(`completion 缺标准库符号 Map（共 ${stdCompItems.length} 项，got ${stdCompItems.slice(0, 12).map((it) => it.label).join(",")}）`);
+        } else {
+            if (mapItems.length > 1) fail(`completion 里标准库符号 Map 重复（${mapItems.length} 项）`);
+            if (mapItems[0].kind !== 7) fail(`completion Map 的 kind 不是 Class（${mapItems[0].kind}）`);
+            if (!String(mapItems[0].sortText ?? "").startsWith("4_")) {
+                fail(`completion Map 的 sortText 未排在工程符号之后（${mapItems[0].sortText}）`);
+            }
+            if (!String(mapItems[0].detail ?? "").includes("class Map")) {
+                fail(`completion Map 的 detail 不符（${mapItems[0].detail}）`);
+            }
+        }
+        /* 再输入 `IntH`：大小写不敏感前缀过滤命中标准库 `IntHashMap`（stdlib 没有 HashMap） */
+        client.notify("textDocument/didChange", {
+            textDocument: { uri: stdCompUri, version: 2 },
+            contentChanges: [{ text: ["package ws;", "", "s32 useStd() {", "    IntH", "    return 0;", "}", ""].join("\n") }],
+        });
+        const stdComp2 = await client.request("textDocument/completion", {
+            textDocument: { uri: stdCompUri },
+            position: { line: 3, character: 8 },
+        });
+        const stdComp2Items = stdComp2?.items ?? [];
+        const intHashMapItem = stdComp2Items.find((it) => it.label === "IntHashMap");
+        if (!intHashMapItem) {
+            fail(`completion 缺标准库符号 IntHashMap（共 ${stdComp2Items.length} 项，got ${stdComp2Items.slice(0, 12).map((it) => it.label).join(",")}）`);
+        } else if (intHashMapItem.kind !== 7) {
+            fail(`completion IntHashMap 的 kind 不是 Class（${intHashMapItem.kind}）`);
+        }
+        notes.push("completion 标准库符号 OK（外部 stdlib：Ma→Map、IntH→IntHashMap）");
+        /* 关掉探针文档：后面 callHierarchy 等用例会遍历打开文档 */
+        client.notify("textDocument/didClose", { textDocument: { uri: stdCompUri } });
+    } else {
+        skip("找不到 mortisec 或随附标准库，跳过标准库补全断言");
+    }
 
     /* 6 符号索引：documentSymbol / definition / references / rename（依赖 mortisec --symbols-json） */
     if (!findCompiler) {
@@ -517,8 +576,8 @@ try {
     const foldUri = uriFor(foldPath);
     const foldText = [
         "package app;",
-        "import mortise.lang.io::*;",
-        "import mortise.lang.fs::*;",
+        "import mortise.io.stdio::*;",
+        "import mortise.io.fs::*;",
         "",
         "/*",
         " * 多行块注释",
@@ -608,7 +667,7 @@ try {
     }
     notes.push("formatting OK（缩进规范化，字符串/注释花括号不影响）");
 
-    /* 数组字面量 `new T[]{...}` 不得被当成代码块拆行（：此前会产出语法错误的代码） */
+    /* 数组字面量 `new T[]{...}` 按字面量处理，不拆行（：按代码块处理会产出语法错误） */
     {
         const litPath = join(work, "fmt-arraylit.mortise");
         const litUri = uriFor(litPath);
@@ -1176,14 +1235,14 @@ try {
     /* codeAction：未定义函数但在工作区库单元里有声明 → 添加 import */
     const imPath = join(work, "importfix.mortise");
     const imUri = uriFor(imPath);
-    const imText = ["package app;", "", "s32 main() { return twice(2); }", ""].join("\n");
+    const imText = ["package app;", "", "s32 main() { return mlibTwice(2); }", ""].join("\n");
     const imWait = waitForDiagnostics(client, imUri);
     client.notify("textDocument/didOpen", {
         textDocument: { uri: imUri, languageId: "mortise", version: 1, text: imText },
     });
     const imDiag = await imWait;
-    const imErr = (imDiag.params?.diagnostics ?? []).find((d) => d.severity === 1 && /undefined function 'twice'/.test(d.message ?? ""));
-    if (!imErr) fail(`import 修复用例未产生 undefined function 'twice' 诊断（got ${JSON.stringify(imDiag.params?.diagnostics)?.slice(0, 200)}）`);
+    const imErr = (imDiag.params?.diagnostics ?? []).find((d) => d.severity === 1 && /undefined function 'mlibTwice'/.test(d.message ?? ""));
+    if (!imErr) fail(`import 修复用例未产生 undefined function 'mlibTwice' 诊断（got ${JSON.stringify(imDiag.params?.diagnostics)?.slice(0, 200)}）`);
     else {
         const imActions = await client.request("textDocument/codeAction", {
             textDocument: { uri: imUri },
@@ -1916,23 +1975,87 @@ try {
     }
     notes.push("completion 成员补全 OK（o.inner. / arr[0].）");
 
-    /* import 命名空间路径补全：标准库（随附 stdlib）+ 工作区 */
-    const impPath = join(work, "importcomplete.mortise");
-    const impUri = uriFor(impPath);
-    const impLines = ["package app;", "import mortise.lang.m", "", "s32 main() { return 0; }", ""];
-    const impWait = waitForDiagnostics(client, impUri);
+    /* 接收者类型解析不到（`s32 w = 0; w.`）：memberCompletionItems 返回 null 时不得回落全局补全 ——
+     * 实测会返回 562 项（关键字 + 标准库组 500）；只允许空/极小子集，且不出现关键字与标准库符号 */
+    const muLines = [
+        "package app;",
+        "s32 main() {",
+        "    s32 w = 0;",
+        "    w.",
+        "    return 0;",
+        "}",
+        "",
+    ];
+    const muPath = join(work, "memberunresolved.mortise");
+    const muUri = uriFor(muPath);
+    const muWait = waitForDiagnostics(client, muUri);
     client.notify("textDocument/didOpen", {
-        textDocument: { uri: impUri, languageId: "mortise", version: 1, text: impLines.join("\n") },
+        textDocument: { uri: muUri, languageId: "mortise", version: 1, text: muLines.join("\n") },
     });
-    await impWait;
-    const impComp = await client.request("textDocument/completion", {
-        textDocument: { uri: impUri },
-        position: { line: 1, character: impLines[1].length },
+    await muWait.catch(() => null);
+    const muResult = await client.request("textDocument/completion", {
+        textDocument: { uri: muUri },
+        position: { line: 3, character: muLines[3].length },
     });
-    const impLabels = (impComp?.items ?? impComp ?? []).map((it) => String(it.label ?? ""));
-    if (!impLabels.includes("mortise.lang.math") || !impLabels.includes("mortise.lang.map")) {
-        fail(`import 路径补全未列标准库命名空间（got ${impLabels.slice(0, 10).join(",")}）`);
+    const muItems = (muResult?.items ?? []).map((it) => String(it.label ?? ""));
+    if (muItems.length > 50) fail(`成员接收者不可解析时回落了全局补全（${muItems.length} 项）`);
+    if (muItems.includes("class") || muItems.includes("Map")) {
+        fail("成员接收者不可解析时混入了关键字/标准库符号");
     }
+    notes.push(`completion 成员接收者不可解析 OK（不回落全局，${muItems.length} 项）`);
+    /* 关掉探针文档：后面 callHierarchy 等用例会遍历打开文档，避免拖慢它们 */
+    client.notify("textDocument/didClose", { textDocument: { uri: muUri } });
+
+    /* import 命名空间路径补全：标准库（随附 stdlib，分层布局）+ 工作区
+     * 迁移后核心层 `mortise.lang.*` 共 6 个（docs/08 §4.1.6：arrays 也属核心层），其余库在各自层
+     * （util/io/text/…）⇒ 用顶层前缀验证整表、用层前缀/库名前缀验证过滤，避免断言退化成永远通过 */
+    /* 同一个文件按 didChange 反复改 import 行：每种前缀都新开文件会把工作区索引撑大、拖慢后续用例 */
+    const impProbePath = join(work, `importcomplete.mortise`);
+    const impProbeUri = uriFor(impProbePath);
+    let impProbeVersion = 0;
+    const completeImport = async (tag, importLine) => {
+        const lines = ["package app;", importLine, "", "s32 main() { return 0; }", ""];
+        impProbeVersion += 1;
+        if (impProbeVersion === 1) {
+            const wait = waitForDiagnostics(client, impProbeUri);
+            client.notify("textDocument/didOpen", {
+                textDocument: { uri: impProbeUri, languageId: "mortise", version: impProbeVersion, text: lines.join("\n") },
+            });
+            await wait;
+        } else {
+            client.notify("textDocument/didChange", {
+                textDocument: { uri: impProbeUri, version: impProbeVersion },
+                contentChanges: [{ text: lines.join("\n") }],
+            });
+        }
+        const comp = await client.request("textDocument/completion", {
+            textDocument: { uri: impProbeUri },
+            position: { line: 1, character: importLine.length },
+        });
+        return (comp?.items ?? comp ?? []).map((it) => String(it.label ?? ""));
+    };
+
+    const allImport = await completeImport("all", "import mortise.");
+    if (allImport.length < 56) fail(`import 路径补全命中过少：${allImport.length}（当前 stdlib/mortise 下 56 个库）`);
+    const strayImport = allImport.filter((l) => !l.startsWith("mortise."));
+    if (strayImport.length) fail(`顶层前缀应只列 mortise.*（got ${strayImport.slice(0, 5).join(",")}）`);
+    for (const want of ["mortise.lang.math", "mortise.util.map", "mortise.util.concurrent.executor",
+                       "mortise.io.stdio", "mortise.net.socket", "mortise.data.json",
+                       "mortise.text.utf8", "mortise.time.calendar", "mortise.security.hash"]) {
+        if (!allImport.includes(want)) fail(`import 路径补全未列 ${want}（got ${allImport.slice(0, 10).join(",")}）`);
+    }
+    /* 核心层 6 个（docs/08 §4.1.6）：迁移前的 `mortise.lang.util.*` / `mortise.lang.io` /
+     * `mortise.lang.os` 不应再出现 */
+    const coreImport = await completeImport("core", "import mortise.lang.");
+    const wantCore = ["mortise.lang.arrays", "mortise.lang.bits", "mortise.lang.buffer",
+                      "mortise.lang.math", "mortise.lang.std", "mortise.lang.system"];
+    if (coreImport.join("|") !== wantCore.join("|")) fail(`mortise.lang 层补全应为 6 个核心库（got ${coreImport.join(",")}）`);
+    /* 前缀过滤：`mortise.util.m` 只该命中 map（math 在核心层，迁移后不再共享前缀） */
+    const utilMImport = await completeImport("utilm", "import mortise.util.m");
+    if (utilMImport.join("|") !== "mortise.util.map") fail(`前缀过滤不对：mortise.util.m 应只命中 map（got ${utilMImport.join(",")}）`);
+    /* 分层前缀：`mortise.io.` 命中全部 3 个 I/O 库 */
+    const ioImport = await completeImport("io", "import mortise.io.");
+    if (ioImport.join("|") !== "mortise.io.fs|mortise.io.path|mortise.io.stdio") fail(`分层前缀补全不对（got ${ioImport.join(",")}）`);
     const wsImpPath = join(work, "importcomplete_ws.mortise");
     const wsImpUri = uriFor(wsImpPath);
     const wsImpLines = ["package app;", "import ws.", "", "s32 main() { return 0; }", ""];
@@ -1947,7 +2070,7 @@ try {
     });
     const wsLabels = (wsImp?.items ?? wsImp ?? []).map((it) => String(it.label ?? ""));
     if (!wsLabels.includes("ws.mlib")) fail(`import 路径补全未含工作区命名空间（got ${wsLabels.slice(0, 10).join(",")}）`);
-    notes.push("completion import 路径 OK（mortise.lang.* / ws.mlib）");
+    notes.push("completion import 路径 OK（mortise.* / ws.mlib）");
 
     /* 命名空间内建：hover（memory::alloc / sys::write）+ 补全（sys::） */
     const biPath = join(work, "builtins.mortise");
@@ -2126,7 +2249,7 @@ try {
     }
 
     /* 6c 诊断的 import 解析：工作区库单元作为**源码输入**、随附 stdlib 走 --stdlib 源码收录
-     * （：此前是预编成 .lib 传 --lib，会因元数据缺泛型参数表 / dep 传递加载产生假报错） */
+     * （：.lib 元数据缺泛型参数表、dep 行传递加载会产生假报错） */
     const importPath = join(work, "importapp.mortise");
     const importUri = uriFor(importPath);
     const importText = ["package ws;", "import ws.mlib::*;", "s32 main() { return twice(2) == 4 ? 0 : 1; }", ""].join("\n");
@@ -2165,7 +2288,7 @@ try {
 
     const ioPath = join(work, "ioapp.mortise");
     const ioUri = uriFor(ioPath);
-    const ioText = ["package ws;", "import mortise.lang.io::*;", "s32 main() { print(\"x\"); return 0; }", ""].join("\n");
+    const ioText = ["package ws;", "import mortise.io.stdio::*;", "s32 main() { print(\"x\"); return 0; }", ""].join("\n");
     const ioWait = waitForDiagnostics(client, ioUri);
     client.notify("textDocument/didOpen", {
         textDocument: { uri: ioUri, languageId: "mortise", version: 1, text: ioText },
@@ -2175,12 +2298,10 @@ try {
     if (ioErrors.length) fail(`stdlib import 解析失败（${ioErrors.map((d) => d.message).join(" | ")}）`);
     notes.push("stdlib import 诊断 OK（随附 stdlib 源码收录）");
 
-    /* 6d 编辑**标准库库单元源码**：旧实现在这里必报 duplicate declaration
-     * （把 stdlib 预编译成 .lib 后，其它库的 dep 行会把它再加载一次；
-     *  用户报的 `duplicate declaration of class 'Iterable' in namespace 'iterable'` 就是这条）
-     * 现在标准库走 --stdlib 源码收录 + 快照替代原文件，源码只进单元一次 ⇒ 必须干净 */
+    /* 6d 编辑**标准库库单元源码**：标准库按 --stdlib 源码收录，快照替代原文件，
+     * 源码只进单元一次 ⇒ 不出现 duplicate declaration（.lib 的 dep 行会二次加载） */
     if (findCompiler) {
-        for (const rel of ["stdlib/mortise/lang/util/iterable.mortise", "stdlib/mortise/lang/util/collection.mortise"]) {
+        for (const rel of ["stdlib/mortise/util/iterable.mortise", "stdlib/mortise/util/collection.mortise"]) {
             const abs = join(repoRoot, rel);
             if (!existsSync(abs)) continue;
             const libText = readFileSync(abs, "utf8");
@@ -2198,12 +2319,12 @@ try {
 
         /* 6e 泛型类走**源码**而非 .lib 元数据：`ArrayList<s64>` 必须能实例化
          * （旧实现在这里报 cannot instantiate generic class ... from library metadata
-         * `List<T>` 已拆成接口，实例化的是实现类 `ArrayList`。） */
+         * `List<T>` 已拆成接口，实例化的是实现类 `ArrayList`） */
         const genPath = join(work, "genericapp.mortise");
         const genUri = uriFor(genPath);
         const genText = [
             "package ws;",
-            "import mortise.lang.util.list::*;",
+            "import mortise.util.list::*;",
             "s32 main() {",
             "    ArrayList<s64> v = new ArrayList<s64>(4);",
             "    v.push(7);",
@@ -2315,8 +2436,8 @@ try {
     }
     notes.push(`call hierarchy OK（incoming ${incoming.length}，outgoing ${outgoing.length}）`);
 
-    /* 引用计数：默认以**行内提示**显示在签名右侧（用户要求从码镜头上方挪到右边）；
-     * 关闭 `inlayHints.referenceCounts` 后才回退到旧的代码镜头行为。两态都验 */
+    /* 引用计数：默认以**行内提示**显示在签名右侧（：从码镜头上方挪到右边）；
+     * 关闭 `inlayHints.referenceCounts` 后才回退到代码镜头；两态都验 */
     const libText = readFileSync(join(work, "lib", "mathlib.mortise"), "utf8");
     client.notify("textDocument/didOpen", {
         textDocument: { uri: libUri, languageId: "mortise", version: 1, text: libText },

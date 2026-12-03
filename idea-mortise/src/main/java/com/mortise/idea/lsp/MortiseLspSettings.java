@@ -11,12 +11,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * 语言服务器初始化与运行期配置的同一份形状
- *
- * 服务端 handleInitialize 直接读 initializationOptions.compilerPath / stdlibDir / args /
- * inlayHints / formatting，applyConfiguration 也接受同样的扁平字段
- */
+// 语言服务器初始化与运行期配置的同一份形状
+//
+// 服务端 handleInitialize 直接读 initializationOptions.compilerPath / stdlibDir / args /
+// inlayHints / formatting，applyConfiguration 也接受同样的扁平字段
 public final class MortiseLspSettings {
 
     private MortiseLspSettings() {

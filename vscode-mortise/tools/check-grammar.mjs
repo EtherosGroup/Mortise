@@ -5,7 +5,8 @@
  *
  * 步骤：
  *   1  grammar 声明的保留字 / 基础类型与 mortise-spec.md 的词法表逐字一致（双向：不多不少）；
- *      上下文关键字 finally / in（§11/§12 与 docs/04 有语法，但 §2.3 保留字表漏收）单独成常量核对
+ *      上下文关键字 transform / convert / move / finally / in 单独成常量核对（只在语法形态
+ *      明确的位置高亮，见 §2.3 ）
  *   2  关键字表与 compiler/src/lexer.c 的 mc_keyword_lookup 一致（双向）
  *   3  运算符集合与 compiler/src/lexer.c 的 mc_punct_op_name 对齐：先把每个词法器符号放进上下文
  *      扫一遍（前向：每个符号都有 scope），再从 grammar 的运算符规则反推字面量（反向：多出的符号报错）
@@ -44,7 +45,7 @@ const note = (msg) => notes.push(msg);
 
 /* ---------- 读取与解析 ---------- */
 
-/* 去掉 // 行注释（字符串外），便于将来给 grammar 加注释 */
+/* 去掉 // 行注释（字符串外） */
 function stripLineComments(text) {
     let out = "";
     let inStr = false;
@@ -156,15 +157,26 @@ function lintCharClasses() {
     return bad;
 }
 
+/* 从正则里取词：只认 \bword\b 与 \b(?:word|word|...)\b 两种形状
+ * 严格解析是必须的 —— 上下文关键字规则带前瞻与字符类（transform <类型> {），宽松提取会把
+ * 字符类里的 a-z 当成词，误报「关键字多余」；上下文规则另由 CONTEXTUAL 的存在性检查覆盖 */
 function wordsOfScope(prefix) {
     const words = [];
     for (const rule of allRules()) {
         const scope = rule.name ?? "";
         if (!scope.startsWith(prefix) || !rule.match) continue;
-        const body = rule.match.replace(/\\b/g, " ");   /* 去掉 \b，避免 bnew 这类伪词 */
-        for (const m of body.matchAll(/([a-z][a-z0-9_]*)/g)) words.push(m[1]);
+        const single = /^\\b([a-z][a-z0-9_]*)\\b$/.exec(rule.match);
+        if (single) { words.push(single[1]); continue; }
+        const alternation = /^\\b\(\?:([a-z0-9_|]+)\)\\b$/.exec(rule.match);
+        if (alternation) words.push(...alternation[1].split("|"));
     }
     return words;
+}
+
+/* 正则文本 → 词 token 集合（非字母数字都当分隔符）；用于上下文关键字的存在性检查 */
+function wordsOfMatchText(match) {
+    /* 先把 \b 去掉（"\btransform\b" 会拼成 btransform），再把其余非字母数字当分隔符 */
+    return String(match ?? "").replace(/\\b/g, " ").replace(/[^A-Za-z0-9_]+/g, " ").split(/\s+/).filter(Boolean);
 }
 
 const docsDir = resolve(root, "..", "docs");
@@ -182,13 +194,14 @@ function walkFiles(dir) {
 
 const specKw = specKeywords();
 const specTy = specTypes();
-/* 上下文关键字：§2.3 的保留字表漏收，但 §11 的 `foreach (T 变量 in 集合)`、§12 的
- * 「finally 已定为语言一部分」（另见 docs/04 §4.7.4）都是语言语法。处理方式：grammar 用
- * keyword.control.contextual.mortise 单独高亮；保留字表本身仍严格等于 §2.3，不与保留字混淆 */
-const CONTEXTUAL = ["finally", "in"].sort();
+/* 上下文关键字（§2.3 ）：from / transform / move / iteration / finally / in 不在保留字表里，
+ * 只在语法形态明确的位置按关键字识别；grammar 用 keyword.control.contextual.mortise 单独高亮
+ * （from/transform/iteration 带声明形态前瞻，move 只在 foreach 的 in 之后）；保留字表与 §2.3 一致 */
+const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in"].sort();
 
 const grammarKw = [...new Set([
-    ...wordsOfScope("keyword."),
+    /* 上下文关键字规则（finally|in 等简单交替）也落在 keyword.* 前缀下，从保留字集合里剔掉 */
+    ...wordsOfScope("keyword.").filter((w) => !CONTEXTUAL.includes(w)),
     ...wordsOfScope("storage.type.class"),
     ...wordsOfScope("storage.modifier"),
     ...wordsOfScope("variable.language"),
@@ -196,9 +209,14 @@ const grammarKw = [...new Set([
 ])].sort();
 const grammarTy = [...new Set(wordsOfScope("storage.type.primitive"))].sort();
 const grammarKeywordWords = [...new Set([...grammarKw, ...grammarTy.filter((t) => specKw.includes(t))])].sort();
-const expectedKw = [...new Set([...specKw, ...CONTEXTUAL])].sort();
+/* grammarKeywordWords 只含保留字（上下文规则是带前瞻的复杂正则，严格解析只覆盖简单交替形） */
+const expectedKw = [...new Set(specKw)].sort();
 
-const grammarContextual = [...new Set(wordsOfScope("keyword.control.contextual"))].sort();
+/* 上下文关键字：在名称以 keyword.control.contextual 开头的规则的正则文本里找词 token */
+const contextualRules = allRules().filter((rule) =>
+    typeof rule.name === "string" && rule.name.startsWith("keyword.control.contextual") && rule.match);
+const contextualTokens = new Set(contextualRules.flatMap((rule) => wordsOfMatchText(rule.match)));
+const grammarContextual = [...new Set(CONTEXTUAL.filter((w) => contextualTokens.has(w)))].sort();
 const kwOverlap = CONTEXTUAL.filter((w) => specKw.includes(w));
 const contextualMissing = CONTEXTUAL.filter((w) => !grammarContextual.includes(w));
 const contextualExtra = grammarContextual.filter((w) => !CONTEXTUAL.includes(w));
@@ -377,6 +395,16 @@ function expectScope(text, find, wanted, why) {
     }
 }
 
+/* 不应被当成关键字高亮（上下文关键字作普通标识符 / 声明形态不成立时） */
+function expectNotKeyword(text, find, why) {
+    const at = text.indexOf(find);
+    if (at < 0) { fail(`回归用例构造错误：${JSON.stringify(text)} 里没有 ${JSON.stringify(find)}`); return; }
+    const span = spanAt(scan(text), at);
+    if (span && /^keyword\./.test(span.scope)) {
+        fail(`${why}：${JSON.stringify(text)} 的 ${JSON.stringify(find)} 落在 ${span.scope}，不应高亮成关键字`);
+    }
+}
+
 /* 注释：文档注释与块注释分开；三个字符的空块注释仍按普通块注释处理 */
 expectScope("/** 文档 */", "/**", /^comment\.block\.documentation/, "文档注释");
 expectScope("/****/", "/***", /^comment\.block\.documentation/, "文档注释（/****/）");
@@ -407,6 +435,28 @@ expectScope("Sized::size", "::", /^punctuation\.separator\.namespace/, "命名�
 expectScope("foreach (s32 x in xs) {", "in", /^keyword\.control\.contextual\.mortise$/, "foreach 的 in");
 expectScope("try { } finally { }", "finally", /^keyword\.control\.contextual\.mortise$/, "finally");
 expectScope("try { } finally { }", "try", /^keyword\.control\.mortise$/, "try");
+
+/* 上下文关键字：from / transform / iteration 只在声明形态、move 只在 foreach 的 in 之后 */
+expectScope("transform s32 { return 1; }", "transform", /^keyword\.control\.contextual\.mortise$/, "transform 声明");
+expectScope("public transform String { return this.s; }", "transform", /^keyword\.control\.contextual\.mortise$/, "带修饰符的 transform 声明");
+expectScope("transform char[] { return this.text; }", "transform", /^keyword\.control\.contextual\.mortise$/, "transform 的数组目标类型");
+expectScope("from char[] v { construct v; }", "from", /^keyword\.control\.contextual\.mortise$/, "from 声明");
+expectScope("public from s32 v { construct v; }", "from", /^keyword\.control\.contextual\.mortise$/, "带修饰符的 from 声明");
+expectScope("iteration s32 { return this.vs; }", "iteration", /^keyword\.control\.contextual\.mortise$/, "iteration 实现体声明");
+expectScope("iteration s32;", "iteration", /^keyword\.control\.contextual\.mortise$/, "iteration 纯声明");
+expectScope("override iteration s32 { return this.vs; }", "iteration", /^keyword\.control\.contextual\.mortise$/, "override iteration 声明");
+expectScope("foreach (String s in move items) { }", "move", /^keyword\.control\.contextual\.mortise$/, "foreach 的 move");
+expectScope("foreach (String s in move this.items) { }", "move", /^keyword\.control\.contextual\.mortise$/, "move 的 this 成员 place");
+expectScope("foreach (String s in move *p) { }", "move", /^keyword\.control\.contextual\.mortise$/, "move 的解引用 place");
+expectNotKeyword("s32 transform = 1;", "transform", "transform 作变量名");
+expectNotKeyword("s32 from = 1;", "from", "from 作变量名");
+expectNotKeyword("s32 iteration = 1;", "iteration", "iteration 作变量名");
+expectNotKeyword("s32 transform(s32 x) { return x; }", "transform", "transform 作方法名");
+expectNotKeyword("s32 from(s32 x) { return x; }", "from", "from 作方法名");
+expectNotKeyword("foreach (String s in move) { }", "move", "move 作集合变量名");
+expectNotKeyword("move(items);", "move", "move(...) 调用");
+/* convert 自起不再是关键字（旧写法解析错误，也不应高亮） */
+expectNotKeyword("convert s32 n { construct n; }", "convert", "convert 旧写法");
 
 /* 类型后缀：[ ] 数组、* * 二级指针、.** import 通配符 */
 expectScope("char[] text;", "[]", /^punctuation\.definition\.array/, "char[] 数组后缀");
@@ -517,7 +567,7 @@ function literalAlternatives(re) {
             const body = alt.slice(1, -1);
             for (let i = 0; i < body.length;) {
                 if (body[i] === "\\") { out.push(body[i + 1]); i += 2; continue; }
-                if (body[i + 1] === "-") return null;   /* 范围：不支持，别让它悄悄漏检 */
+                if (body[i + 1] === "-") return null;   /* 范围不支持：返回 null 落回逐字检查 */
                 out.push(body[i]);
                 i++;
             }

@@ -13,18 +13,16 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * 开发期工具调用自检：运行时不加载
- *
- * 每个工具用固定入参跑一次，输出 {工具名: {text, structuredContent, errorResult, error}}
- * tools/check-mcp.mjs 用本类确认 13 个工具在当前工作区都能产出结构化 JSON
- */
+// 开发期工具调用自检，运行时不加载
+//
+// 每个工具用固定入参跑一次，输出 {工具名: {text, structuredContent, errorResult, error}}
+// tools/check-mcp.mjs 用本类确认 13 个工具在当前工作区都能产出结构化 JSON
 final class McpToolCalls {
 
     private McpToolCalls() {
     }
 
-    /** 探针用例：工具名 → 入参 JSON；文件类用例在 examples 缺失时跳过 */
+    // 探针用例：工具名到入参 JSON，文件类用例在 examples 缺失时跳过
     private static @NotNull Map<String, String> cases() {
         Map<String, String> cases = new LinkedHashMap<>();
         String example = "examples/hexdump.mortise";
@@ -47,7 +45,7 @@ final class McpToolCalls {
         return cases;
     }
 
-    /** 调用结果 JSON */
+    // 调用结果 JSON
     static @NotNull String callsJson() {
         StringBuilder json = new StringBuilder("{\"calls\":[");
         boolean first = true;

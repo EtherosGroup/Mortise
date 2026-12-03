@@ -11,7 +11,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-// 项目级检查状态：最近一次编译器检查结果 + 变更通知（状态栏刷新用）
+// 项目级检查状态：最近一次编译器检查结果与变更通知（状态栏刷新用）
 @Service(Service.Level.PROJECT)
 public final class MortiseStatusService {
 

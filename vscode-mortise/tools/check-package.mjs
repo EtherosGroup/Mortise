@@ -53,7 +53,7 @@ if (pkg) {
     if (!String(pkg.engines?.vscode ?? "").trim()) fail("缺 engines.vscode");
     if (!Array.isArray(pkg.categories) || !pkg.categories.includes("Programming Languages")) fail("categories 缺 Programming Languages");
     if (!Array.isArray(pkg.activationEvents) || !pkg.activationEvents.includes("onLanguage:mortise")) fail("activationEvents 缺 onLanguage:mortise");
-    /* ：命令与工作区也要能激活扩展——否则没打开 Mortise 文件时状态栏不出现、
+ /* ：命令与工作区也要能激活扩展——未打开 Mortise 文件时状态栏不出现、
      * `mortise.copyMcpConfig` 这类命令在命令面板里跑不了（原 activationEvents 只有 onLanguage） */
     const events = new Set(pkg.activationEvents ?? []);
     for (const cmd of pkg.contributes?.commands ?? []) {
@@ -129,7 +129,7 @@ if (pkg) {
             else notes.push(`NOTICE OK（${readFileSync(noticePath, "utf8").length} 字节）`);
         }
     }
-    /* 发布前需人工决定的项：只提示。用户已明确「后续提供」，因此这里恒为提示、不阻断 */
+    /* 发布前需人工决定的项：只提示，不阻断 */
     if (!pkg.repository || !pkg.bugs || !pkg.homepage) {
         warnings.push("repository / bugs / homepage 暂留空（用户已确认后续提供，上架前补上即可）");
     }
@@ -222,7 +222,7 @@ before = problems.length;
 }
 
 /* ---------- 图标几何----------
- * 用户肉眼报过「右下角方块没盖住 M 的右下角」。用像素判定锁定：
+ * 图标右下角遮挡的像素判定：
  * ① icon.png 是 128×128 RGBA、四角透明；② 存在青色的 M 与橙色的榫头；
  * ③ **榫头矩形区域内不得有青色像素**（即竖笔末端被完全盖住，不露青边）；
  * ④ 同时存在 `icon.svg` 且 `<rect>` 的 x/y/宽高与 `make-icon.py` 的 TENON_* 一致 */

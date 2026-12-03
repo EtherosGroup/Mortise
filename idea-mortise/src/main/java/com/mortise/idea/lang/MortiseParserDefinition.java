@@ -17,11 +17,11 @@ import com.intellij.psi.tree.TokenSet;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-/** 解析器定义：词法器 + 平铺解析器 + token 集 */
+// 解析器定义：词法器 + 平铺解析器 + token 集
 public final class MortiseParserDefinition implements ParserDefinition {
 
     static {
-        // 叶子 PSI 由 MortiseTokenElement 承载；显式注册避免新增 EP
+        // 叶子 PSI 由 MortiseTokenElement 承载，显式注册
         LanguageASTFactory.INSTANCE.addExplicitExtension(MortiseLanguage.INSTANCE, new MortiseAstFactory());
     }
 

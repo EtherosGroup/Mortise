@@ -10,17 +10,15 @@ import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
 
-// 工具链信息文本：与 VS Code 输出通道里的定位结论同形
+// 工具链信息文本，与 VS Code 输出通道里的定位结论同形
 public final class MortiseToolchainReport {
 
     private MortiseToolchainReport() {
     }
 
-    /**
-     * 把当前工具链结论写进「Mortise」面板
-     *
-     * 后台线程取快照（会扫文件系统），写面板本身是线程安全的
-     */
+    // 把当前工具链结论写进「Mortise」面板
+    //
+    // 后台线程取快照（会扫文件系统），写面板是线程安全的
     public static void writeToLog(@Nullable Project project) {
         if (project == null || project.isDisposed()) return;
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
@@ -35,7 +33,7 @@ public final class MortiseToolchainReport {
         });
     }
 
-    /** 内置 MCP 服务器的开关与实际端口；未装插件时返回「不可用」 */
+    // 内置 MCP 服务器的开关与实际端口，未装插件时返回「不可用」
     private static @NotNull String builtinMcpStatus() {
         java.util.Map<String, Object> state = com.mortise.idea.mcp.McpBuiltinServer.describe();
         if (state == null || state.isEmpty()) return "不可用";

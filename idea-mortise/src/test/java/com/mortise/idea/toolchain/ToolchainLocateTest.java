@@ -9,38 +9,37 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-/**
- * 工具链定位：标准库目录容错、Node 多安装方式、版本目录排序
- *
- * 这些是用户在设置页填路径时真正的困惑点：填 stdlib 还是 stdlib/mortise/lang、
- * Node 装在 nvm 里而 IDEA 从桌面启动时 PATH 里没有
- */
+// 工具链定位：标准库目录容错、Node 多安装方式、版本目录排序
+//
+// 覆盖设置页填路径的常见情况：填仓库根、stdlib 还是 stdlib/mortise，
+// Node 装在 nvm 里而 IDEA 从桌面启动时 PATH 里没有
 public final class ToolchainLocateTest extends BasePlatformTestCase {
 
-    /* ---------- 标准库目录：三种写法都该落到 stdlib/mortise/lang ---------- */
+    // 标准库目录：三种写法都该落到 stdlib/mortise
 
     public void testStdlibAcceptsRepoRoot() throws IOException {
         Path root = fixtureRepo();
-        assertEquals(root.resolve("stdlib/mortise/lang").toString(),
+        assertEquals(root.resolve("stdlib/mortise").toString(),
                 String.valueOf(ToolchainTestSupport.normalizeStdlib(root)));
     }
 
     public void testStdlibAcceptsStdlibDir() throws IOException {
         Path root = fixtureRepo();
-        assertEquals(root.resolve("stdlib/mortise/lang").toString(),
+        assertEquals(root.resolve("stdlib/mortise").toString(),
                 String.valueOf(ToolchainTestSupport.normalizeStdlib(root.resolve("stdlib"))));
     }
 
     public void testStdlibAcceptsMortiseLevel() throws IOException {
         Path root = fixtureRepo();
-        assertEquals(root.resolve("stdlib/mortise/lang").toString(),
+        assertEquals(root.resolve("stdlib/mortise").toString(),
                 String.valueOf(ToolchainTestSupport.normalizeStdlib(root.resolve("stdlib/mortise"))));
     }
 
-    public void testStdlibAcceptsLangDir() throws IOException {
+    // 迁移前的 `.../mortise/lang` 现在只放核心库（lang/std 等 5 个），向上归一到根
+    public void testStdlibUpgradesLegacyLangDir() throws IOException {
         Path root = fixtureRepo();
-        assertEquals(root.resolve("stdlib/mortise/lang").toString(),
-                String.valueOf(ToolchainTestSupport.normalizeStdlib(root.resolve("stdlib/mortise/lang"))));
+        assertEquals(root.resolve("stdlib/mortise").toString(),
+                String.valueOf(ToolchainTestSupport.normalizeStdlib(root.resolve("stdlib").resolve("mortise").resolve("lang"))));
     }
 
     public void testStdlibRejectsEmptyDirectory() throws IOException {
@@ -49,20 +48,31 @@ public final class ToolchainLocateTest extends BasePlatformTestCase {
                 ToolchainTestSupport.normalizeStdlib(empty));
     }
 
+    // 递归要有限深度：比 util/concurrent/ 还深的嵌套不把任意目录变成标准库
+    public void testStdlibRejectsTooDeeplyNestedFiles() throws IOException {
+        Path deep = Files.createTempDirectory("mortise-deep-stdlib-");
+        Path nested = deep.resolve("a/b/c/d");
+        Files.createDirectories(nested);
+        Files.writeString(nested.resolve("deep.mortise"), "package a.b.c.d;\n");
+        assertNull("4 层以下的 .mortise 不应让根判为标准库",
+                ToolchainTestSupport.normalizeStdlib(deep));
+    }
+
     public void testConfiguredStdlibWinsOverWorkspace() throws IOException {
         Path root = fixtureRepo();
         MortiseSettings settings = MortiseSettings.getInstance();
         String previous = settings.stdlibPath();
         try {
-            settings.setStdlibPath(root.resolve("stdlib/mortise/lang").toString());
-            assertEquals(root.resolve("stdlib/mortise/lang").toString(),
+            // 设置里填迁移前的 lang 层，locateStdlib 也归一成新根
+            settings.setStdlibPath(root.resolve("stdlib").resolve("mortise").resolve("lang").toString());
+            assertEquals(root.resolve("stdlib/mortise").toString(),
                     String.valueOf(Toolchain.stdlibDir(getProject())));
         } finally {
             settings.setStdlibPath(previous);
         }
     }
 
-    /* ---------- Node：版本管理器兜底 ---------- */
+    // Node：版本管理器兜底
 
     public void testNvmNodeFoundWithoutPathEntry() throws IOException {
         Path home = Files.createTempDirectory("mortise-nvm-home-");
@@ -125,18 +135,18 @@ public final class ToolchainLocateTest extends BasePlatformTestCase {
                 ToolchainTestSupport.compareVersion("v20.0.0", "v20") > 0);
     }
 
-    /* ---------- 测试夹具 ---------- */
+    // ---------- 测试夹具 ----------
 
-    /** 造一个 mini 仓库：stdlib/mortise/lang 下放一个 .mortise 文件 */
+    // 造一个 mini 仓库：新布局 `<仓库>/stdlib/mortise/<层>/*.mortise`（标准库根下只有层目录）
     private static Path fixtureRepo() throws IOException {
         Path root = Files.createTempDirectory("mortise-repo-");
-        Path lang = root.resolve("stdlib/mortise/lang");
+        Path lang = root.resolve("stdlib").resolve("mortise").resolve("lang");
         Files.createDirectories(lang);
-        Files.writeString(lang.resolve("String.mortise"), "package mortise.lang;\n");
+        Files.writeString(lang.resolve("std.mortise"), "package mortise.lang;\nlibrary namespace std;\n");
         return root;
     }
 
-    /** 供测试直接调用的包可见入口（Toolchain 的私有方法不便暴露为 public API） */
+    // 供测试直接调用的包可见入口（Toolchain 的私有方法不便暴露为 public API）
     static final class ToolchainTestSupport {
         private ToolchainTestSupport() {
         }

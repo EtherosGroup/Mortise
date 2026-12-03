@@ -6,7 +6,7 @@ import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.psi.FileViewProvider;
 import org.jetbrains.annotations.NotNull;
 
-/** Mortise 源文件 PSI 根节点 */
+// Mortise 源文件 PSI 根节点
 public final class MortisePsiFile extends PsiFileBase {
 
     public MortisePsiFile(@NotNull FileViewProvider viewProvider) {

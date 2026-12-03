@@ -8,12 +8,10 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-/**
- * 工具清单输出：开发期校验入口，运行时不加载
- *
- * tools/check-mcp.mjs 用 javac + java 直接跑本类，拿到真实 descriptor 后与 Node 侧 tools/list 比对
- * 只读取 descriptor，不访问工程模型，因此无需 IDE 应用实例
- */
+// 工具清单输出：开发期校验入口，运行时不加载
+//
+// tools/check-mcp.mjs 用 javac + java 直接跑本类，拿到真实 descriptor 后与 Node 侧 tools/list 比对
+// 只读取 descriptor，不访问工程模型
 public final class McpToolManifest {
 
     private McpToolManifest() {
@@ -32,7 +30,7 @@ public final class McpToolManifest {
         out.println(manifestJson());
     }
 
-    /** 工具清单 JSON：名称、类别、注解、入参/出参 schema */
+    /** 工具清单 JSON：名称、种类、注解、入参/出参 schema */
     public static String manifestJson() {
         List<McpTool> tools = new MortiseMcpToolsProvider().getTools();
         StringBuilder json = new StringBuilder();
@@ -61,7 +59,7 @@ public final class McpToolManifest {
         return schema == null ? "null" : schema.prettyPrint();
     }
 
-    /** JSON 字符串转义：保留非 ASCII 字符 */
+    // JSON 字符串转义，保留非 ASCII 字符
     private static String escape(String value) {
         if (value == null) return "";
         StringBuilder out = new StringBuilder(value.length() + 8);

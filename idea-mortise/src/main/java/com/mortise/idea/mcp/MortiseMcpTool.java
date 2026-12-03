@@ -19,12 +19,10 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/**
- * IDEA 内置 MCP 服务器的工具实现
- *
- * call 是 Kotlin suspend 函数；这里同步返回结果（直接返回即表示协程立即完成）
- * 编译器调用是阻塞的，平台在后台协程里调用本方法
- */
+// IDEA 内置 MCP 服务器的工具实现
+//
+// call 是 Kotlin suspend 函数；这里同步返回结果（直接返回即表示协程立即完成）
+// 编译器调用是阻塞的，平台在后台协程里调用本方法
 final class MortiseMcpTool implements McpTool {
 
     private static final McpToolCategory CATEGORY =
@@ -63,7 +61,7 @@ final class MortiseMcpTool implements McpTool {
         }
     }
 
-    /** 入参/出参 schema：属性表与 required 拆成 McpToolSchema 的两个入参 */
+    // 入参/出参 schema：属性表与 required 拆成 McpToolSchema 的两个入参
     private static @Nullable McpToolSchema schema(@Nullable JsonObject schema) {
         if (schema == null) return null;
         JsonElement propertiesElement = schema.get("properties");

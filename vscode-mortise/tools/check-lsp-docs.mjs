@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* LSP 能力 ↔ README 一致性检查：
  *  ① `src/lsp/server.js` 的 dispatch 里处理的每个 LSP 方法（以及 initialize 的 capabilities 隐含方法）
- *     必须在 README.md 里有记录；
+ *     在 README.md 里有记录
  *  ② README.md 里提到的每个 `textDocument/...`、`workspace/...`、`typeHierarchy/...`、
- *     `callHierarchy/...`、`codeLens/...` 方法必须在 dispatch 里存在（防止文档承诺未实现的能力）
- * 生命周期方法（initialize/initialized/shutdown/exit/$/...）不求写进 README
- * 加入：此前 README 与实现只靠人工同步（历史上出现过 `peek` 式的悬空承诺）
+ *     `callHierarchy/...`、`codeLens/...` 方法在 dispatch 里存在
+ * 生命周期方法（initialize/initialized/shutdown/exit/$/...）不写进 README
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

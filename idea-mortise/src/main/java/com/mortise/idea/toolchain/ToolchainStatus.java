@@ -13,10 +13,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-/*
- * 工具链探测快照：状态栏、编辑器顶部提示、工具链弹窗共用
- * 2 秒缓存，避免每次状态栏重绘都扫文件系统；设置变更后调用 invalidate()
- */
+// 工具链探测快照：状态栏、编辑器顶部提示、工具链弹窗共用
+// 2 秒缓存，设置变更后调用 invalidate()
 public final class ToolchainStatus {
 
     private static final long CACHE_TTL_MS = 2_000L;
@@ -85,7 +83,7 @@ public final class ToolchainStatus {
                 settings.isWarnings());
     }
 
-    // 仅读缓存：EDT 侧（状态栏、编辑器提示）用它，避免在 UI 线程扫文件系统
+    // 仅读缓存，EDT 侧（状态栏、编辑器提示）使用
     public static @Nullable Snapshot peek(@Nullable Project project) {
         Cache cache = project == null ? null : project.getUserData(CACHE);
         if (cache == null || cache.generation() != generation) return null;
@@ -93,11 +91,11 @@ public final class ToolchainStatus {
         return cache.snapshot();
     }
 
-    // 后台探测后回调：回调在 EDT 执行；同一项目最多一个探测在跑
+    // 后台探测后回调：回调在 EDT 执行，同一项目最多一个探测在跑
     public static void refreshAsync(@Nullable Project project, @NotNull Runnable onDone) {
         Application application = ApplicationManager.getApplication();
         if (application.isDispatchThread() && project != null) {
-            // 已有探测在跑：它完成后会触发自己的回调，这里不重复排队
+            // 已有探测在跑，它完成后触发自己的回调
             if (Boolean.TRUE.equals(project.getUserData(REFRESHING))) return;
             project.putUserData(REFRESHING, Boolean.TRUE);
         }
@@ -129,7 +127,7 @@ public final class ToolchainStatus {
         generation++;
     }
 
-    // 解包随插件分发的 Node 运行时；失败时保留错误文案供弹窗展示
+    // 解包随插件分发的 Node 运行时，失败时保留错误文案供弹窗展示
     public static @NotNull Runtime runtime() {
         try {
             return new Runtime(RuntimeInstaller.runtimeDir(), null);

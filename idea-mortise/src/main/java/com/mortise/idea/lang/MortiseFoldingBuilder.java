@@ -15,12 +15,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/**
- * 折叠：花括号块、switch 的 case/default 分支、多行块注释、文件头连续 import 块
- *
- * 区域由 {@link #computeRegions(CharSequence)} 按词法 token 算出，
- * 注释与字符串是单 token，其中的花括号不会被当作块边界
- */
+// 折叠：花括号块、switch 的 case/default 分支、多行块注释、文件头连续 import 块
+//
+// 区域由 {@link #computeRegions(CharSequence)} 按词法 token 算出，
+// 注释与字符串是单 token，其中的花括号不作块边界
 public final class MortiseFoldingBuilder extends FoldingBuilderEx {
 
     static final String BLOCK_PLACEHOLDER = "{ … }";
@@ -33,7 +31,7 @@ public final class MortiseFoldingBuilder extends FoldingBuilderEx {
     public record Region(int start, int end, @NotNull String placeholder) {
     }
 
-    /** 词法 token 快照 */
+    // 词法 token 快照
     private record Token(IElementType type, int start, int end, String text) {
     }
 
@@ -66,11 +64,9 @@ public final class MortiseFoldingBuilder extends FoldingBuilderEx {
         return false;
     }
 
-    /**
-     * 纯函数：文本 → 折叠区域
-     *
-     * 行数判断按换行符计算，不依赖 Document，便于自检脚本直接调用
-     */
+    // 文本到折叠区域的纯函数
+    //
+    // 行数判断按换行符计算，不依赖 Document
     public static @NotNull List<Region> computeRegions(@NotNull CharSequence text) {
         List<Token> tokens = tokenize(text);
         if (tokens.isEmpty()) {
@@ -121,7 +117,7 @@ public final class MortiseFoldingBuilder extends FoldingBuilderEx {
         }
     }
 
-    /** switch 体内同一层的 case/default 各成一段，段尾到下一个分支或 switch 收括号 */
+    // switch 体内同一层的 case/default 各成一段，段尾到下一个分支或 switch 收括号
     private static void addSwitchRegions(List<Token> tokens, int[] braceMatch, int[] lineStarts,
                                          List<Region> regions) {
         for (int i = 0; i < tokens.size(); i++) {
@@ -169,7 +165,7 @@ public final class MortiseFoldingBuilder extends FoldingBuilderEx {
         }
     }
 
-    /** 文件头连续 import：首条起、末条分号止 */
+    // 文件头连续 import：首条起、末条分号止
     private static void addImportRegions(List<Token> tokens, int[] lineStarts, List<Region> regions) {
         List<Token> imports = new ArrayList<>();
         boolean atStatementStart = true;
@@ -239,7 +235,7 @@ public final class MortiseFoldingBuilder extends FoldingBuilderEx {
         return -1;
     }
 
-    /** 括号配对表：左花括号下标 → 右花括号下标，未配对的为 -1 */
+    // 括号配对表：左花括号下标到右花括号下标，未配对为 -1
     private static int[] matchBraces(List<Token> tokens) {
         int[] match = new int[tokens.size()];
         Arrays.fill(match, -1);
@@ -268,7 +264,7 @@ public final class MortiseFoldingBuilder extends FoldingBuilderEx {
         return tokens;
     }
 
-    /** 每行起始偏移 */
+    // 每行起始偏移
     private static int[] lineStarts(CharSequence text) {
         List<Integer> starts = new ArrayList<>();
         starts.add(0);

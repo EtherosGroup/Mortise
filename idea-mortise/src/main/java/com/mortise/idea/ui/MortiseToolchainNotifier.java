@@ -13,7 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-// 工具链缺失提示：按项目内存去重，同一次会话里同一种缺失只提示一次
+// 工具链缺失提示：按项目内存去重，同一会话里同一种缺失只提示一次
 public final class MortiseToolchainNotifier {
 
     private static final Set<String> NOTIFIED = new LinkedHashSet<>();
@@ -28,7 +28,7 @@ public final class MortiseToolchainNotifier {
         if (!markOnce(project, "missing:" + missing)) return;
 
         MortiseNotifications.warn(project, "Mortise 工具链未就绪",
-                "缺失：" + missing + "\n编译器诊断与语言服务器需要 mortisec 与 Node",
+                "缺失：" + missing + "\n依赖：mortisec、Node（编译器诊断与语言服务器）",
                 notification -> attachActions(project, notification));
     }
 

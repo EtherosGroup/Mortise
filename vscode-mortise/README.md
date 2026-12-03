@@ -6,12 +6,12 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 
 | 能力 | 内容 |
 | --- | --- |
-| 高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `finally` / `in`）、基础类型、内置常量、运算符、泛型 |
+| 高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `from` / `transform` / `move` / `iteration` / `finally` / `in`）、基础类型、内置常量、运算符、泛型 |
 | 编译器诊断 | 打开或保存时调用 `mortisec check`（未保存内容写同目录临时快照再检查），把词法 / 语法 / 语义错误显示为问题，来源标注 `mortisec` |
 | 本地诊断 | 不依赖编译器的轻量规则：跳转之后的不可达语句、括号不平衡，来源标注 `mortise` |
-| 悬停 | 42 个关键字 + 2 个上下文关键字（`finally`、`in`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
-| 补全 | 同上三类，带与悬停相同的说明；`import <路径>` 语境下补全**命名空间路径**（标准库 27 个 `mortise.lang.*` + 工作区 `package.namespace`，按前缀过滤、5 秒缓存） |
-| 代码片段 | 27 条当前语法片段：类、泛型、复制类型、接口、抽象类、枚举、注解、控制流、转换、构造函数 / 析构函数、导入等，输入前缀后从补全列表展开 |
+| 悬停 | 40 个关键字 + 6 个上下文关键字（`from`、`transform`、`move`、`iteration`、`finally`、`in`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
+| 补全 | 同上三类，带与悬停相同的说明；`import <路径>` 语境下补全**命名空间路径**（标准库各层 `mortise.<层>.<库名>`（`mortise.lang.*` / `mortise.util.*` / `mortise.io.*` / `mortise.text.*` / `mortise.time.*` / `mortise.security.*` / `mortise.data.*` / `mortise.net.*`）+ 工作区 `package.namespace`，按前缀过滤、5 秒缓存） |
+| 代码片段 | 30 条当前语法片段：类、泛型、复制类型、接口、抽象类、枚举、注解、控制流、转换、按值遍历（move）、迭代协议（iteration）、构造函数 / 析构函数、导入等，输入前缀后从补全列表展开 |
 | 行内提示 | 可选：关键字后就地显示中文名；调用点实参前显示**形参名**（`mortise.inlayHints.parameterNames`，默认关；签名来自 `--symbols-json`）；声明签名**右侧**显示「N 处引用」（`mortise.inlayHints.referenceCounts`，默认开 —— 取代原先占一行的代码镜头） |
 
 ## 支持的文件
@@ -51,7 +51,7 @@ node src/lsp/server.js          # 或 npm run lsp（bin：mortise-lsp）
 | 文件操作 | `workspace/willRenameFiles`（恒返回 `null`：Mortise 的 import 走 package/namespace，重命名源文件不需要改 import）+ `workspace/didRenameFiles`（旧 URI 文档迁移到新 URI、清空旧 URI 诊断、失效工作区索引/文档链接/引用缓存）；VS Code 侧的创建/删除/重命名事件也转发（`didCreateFiles`/`didDeleteFiles`） |
 | 工作区诊断 | `workspace/diagnostic`：对工作区源文件（上限 50 个）逐个计算 lint + 编译器诊断，返回 full 报告集合（带 `resultId`）；支持 `previousResultIds`——文本未变的文件回 `unchanged`，改动文件回 `full`（VS Code 暂无对应 provider API，扩展内通过 `requestWorkspaceDiagnostics` 复用） |
 | 悬停 | `textDocument/hover`：关键字/上下文关键字/基础类型返回规范信息；声明级符号返回签名/容器/声明位置；**局部变量/形参/字段用法**用 `--refs-json` 的静态类型显示「变量 + 类型」；**泛型类型参数**显示「类型参数」；编译器内建命名空间函数（`memory::alloc` / `sys::write` 等）显示签名与说明 |
-| 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）；按光标前标识符前缀过滤；**成员补全** `recv.` / `this.`，接收者支持标识符链与下标（`a.b.` / `arr[i].` / `a.b[0].`；接收者类型来自 `--refs-json`，成员来自 `--symbols-json`，含父类一层；`.` 已注册为触发字符）；**命名空间内建补全** `memory::` / `sys::`（只列该命名空间的函数）；**`import` 命名空间路径**（stdlib 动态扫描 + 工作区 `package.namespace`，kind=Module） |
+| 补全 | `textDocument/completion`：关键字 + 上下文关键字 + 基础类型 + **当前文档声明符号** + **工作区符号索引**（类/接口/枚举/函数/方法/字段/枚举常量，带 kind/detail）+ **标准库顶层声明索引**（随附 `stdlib/mortise` 的类/接口/枚举/函数/枚举常量；惰性构建 + 内存缓存，`sortText` 排在工程符号之后，新工程里输入 `Ma` 也能补出 `Map`）；按光标前标识符前缀过滤；**成员补全** `recv.` / `this.`，接收者支持标识符链与下标（`a.b.` / `arr[i].` / `a.b[0].`；接收者类型来自 `--refs-json`，成员来自 `--symbols-json`，含父类一层；`.` 已注册为触发字符）；**命名空间内建补全** `memory::` / `sys::`（只列该命名空间的函数）；**`import` 命名空间路径**（stdlib 动态扫描 + 工作区 `package.namespace`，kind=Module） |
 | 语义高亮 | `textDocument/semanticTokens/full` + `textDocument/semanticTokens/full/delta`（5 元组对齐的增量编辑，未变化返回 null）：基于 `mortisec --tokens-json` 的词法 token + 当前文档符号表 + `--refs-json` 引用种类，区分关键字/类型/类/接口/枚举/函数/方法/字段/枚举常量/变量/数字/字符串/运算符；泛型类型参数使用处标为 `type` |
 | 行内提示 | `textDocument/inlayHint`：关键字后就地显示中文名（`initializationOptions.inlayHints.keywordNames`）；调用点实参前显示**形参名**（`inlayHints.parameterNames`，签名来自 `--symbols-json`；与 VS Code 扩展同款，均默认关） |
 | 格式化 | `textDocument/formatting` + `textDocument/rangeFormatting`（选区按行格式化，同一套规则、按行起始花括号深度补缩进）+ `textDocument/onTypeFormatting`（回车自动缩进：按块深度，`case`/`default` 体多一层；键入 `}` 回外层）：缩进 + 行内空白规范化 + **语句重排**（一行多语句/块拆成多行）+ `switch/case` 标签与体缩进 + 二元运算符空格 + 可选**长实参列表/长二元表达式/控制条件（`if`/`while`/`switch`/`catch`/`foreach` 括号内条件）与 `for` 子句折行**（`formatting.lineWidth`）+ 可选**同一 `switch` 内 `case` 值列右对齐**（`formatting.alignCaseValues`，默认关）；`tabSize` / `insertSpaces`；字符串、字符与注释内容原样保留，其中的花括号不参与缩进 |
@@ -194,7 +194,7 @@ MCP 服务器**随 VSIX 一起分发**（payload 含 `src/mcp/*.mjs` 与 `src/ls
 扩展目录里的入口 `~/.vscode/extensions/mortise.mortise-language-<版本>/src/mcp/server.mjs`
 （`--compiler` 仍指向本机的 `mortisec`）。
 扩展也提供命令 `Mortise: 复制 MCP 客户端配置`（`mortise.copyMcpConfig`）：按当前工作区与找到的编译器
-路径生成同样的配置 JSON 并写入剪贴板，不必手写路径。
+路径生成同样的配置 JSON 并写入剪贴板
 
 MCP 客户端配置（路径按本机替换；`mortise.copyMcpConfig` 会直接生成这段 JSON 到剪贴板）：
 
@@ -223,10 +223,10 @@ MCP 客户端配置（路径按本机替换；`mortise.copyMcpConfig` 会直接�
 | Continue | `config.json` 的 `mcpServers` 段 | 结构一致 |
 | 自写客户端 | 直接 `spawn` 上面 `args`（stdio JSON-RPC，逐行分隔） | 见下一节「协议细节」 |
 
-多根工作区：把 `--root` 再写一次即可（`"--root", "/path/a", "--root", "/path/b"`）。
+多根工作区：重复传入 `--root`（`"--root", "/path/a", "--root", "/path/b"`）
 
-排查：服务器启动失败时先手跑一次上面的命令——`--help` 看用法、`--version` 只看版本；
-加 `MORTISE_MCP_DEBUG=1` 可让 stderr 打印调试日志（协议日志则用 `logging/setLevel`）。
+排查：服务器启动失败时手动执行上面的命令（`--help` 用法、`--version` 版本）；
+`MORTISE_MCP_DEBUG=1` 让 stderr 打印调试日志（协议日志走 `logging/setLevel`）
 
 ### 工具
 
@@ -281,7 +281,7 @@ MCP 客户端配置（路径按本机替换；`mortise.copyMcpConfig` 会直接�
 
 
 `resources/list` 暴露仓库文档与标准库：`mortise://docs/*`（`docs/` 全部 Markdown）、`mortise://intro`、
-`mortise://spec`、`mortise://stdlib/api`（标准库 API 总览）、`mortise://stdlib/source/<库名>`（27 个库源码）；
+`mortise://spec`、`mortise://stdlib/api`（标准库 API 总览）、`mortise://stdlib/source/<相对路径>`（标准库全部库源码，路径相对 `stdlib/mortise`，如 `mortise://stdlib/source/util/list`）；
 另提供**模板资源** `mortise://workspace/{+path}`：只读读取 `--root` 工作区内任意文本文件（≤2 MiB，越界拒绝）。
 
 ### 安全与限制
@@ -324,7 +324,7 @@ node tools/check-mcp-docs.mjs   # 工具清单 ↔ 本文工具表一致性（�
 | `mortise.diagnostics.compilerOnType` | `false` | 输入时也运行编译器检查（默认只在打开与保存时） |
 | `mortise.compiler.path` | `""` | `mortisec` 可执行文件路径；留空则依次查找 PATH 与 `<工作区>/compiler/build/mortisec` |
 | `mortise.compiler.args` | `[]` | 传给 `mortisec` 的额外参数（如 `--lib build/mylib.lib`） |
-| `mortise.stdlib.path` | `""` | 标准库目录（`stdlib/mortise/lang`）。留空时依次查找：`$MORTISE_STDLIB` → 每个工作区根下的 `stdlib/mortise/lang` → `mortisec` 上两级（仓库布局）→ **从 `mortisec` 目录逐级向上**（覆盖 `/opt/x/bin`、`x/build` 这类布局）→ **PATH 中其它 `mortisec` 旁** → 扩展目录上两级 → 扩展目录内；找不到会写进输出通道提示；**修改后会自动重启语言服务器**（不必重载窗口） |
+| `mortise.stdlib.path` | `""` | 标准库目录（`stdlib/mortise`，分层布局；填仓库根、`stdlib`、`mortise` 任一层都能归一到这一层，迁移前的旧设置（`…/mortise/lang`）也向上归一）。留空时依次查找：`$MORTISE_STDLIB` → 每个工作区根下的 `stdlib/mortise` → `mortisec` 上两级（仓库布局）→ **从 `mortisec` 目录逐级向上**（覆盖 `/opt/x/bin`、`x/build` 这类布局）→ **PATH 中其它 `mortisec` 旁** → 扩展目录上两级 → 扩展目录内；判定靠**递归**找 `.mortise`（根下只有层目录）；找不到会写进输出通道提示；**修改后会自动重启语言服务器**（不必重载窗口） |
 | `mortise.inlayHints.keywordNames` | `false` | 在每个关键字后就地显示中文名（行内提示） |
 | `mortise.inlayHints.parameterNames` | `false` | 在调用点每个实参前显示形参名（行内提示；需要能找到编译器） |
 | `mortise.inlayHints.referenceCounts` | `true` | 在声明（类/接口/枚举/函数/方法）签名的**右侧**显示「N 处引用」（行内提示）。开启时不再发代码镜头，避免同一信息在行上方与行尾各出现一次；关掉即回退到代码镜头 |
@@ -437,26 +437,26 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 | `npm run check:engine`（`node tools/check-with-vscode-engine.mjs`） | 用 VS Code 安装目录里的 textmate + oniguruma 真跑整份 grammar，抓只在真引擎下暴露的正则问题；`--corpus` 可加语料 |
 | `npm run build`（`python3 tools/build-vsix.py`） | 从 package.json 推导 payload 并打包 `dist/mortise-language-0.2.0.vsix`；`python3 tools/build-vsix.py --dry-run` 只打印 payload 清单 |
 
-## 已知坑
+## 已知缺陷
 
 字符类里的裸 `[` 在 JS 正则里是字面量、在 Oniguruma 里非法。一条非法正则会让**整份 grammar 编译失败**，
-症状是「全文件都不着色」（括号颜色来自编辑器内置的括号配对，会让人误以为 grammar 生效了）。
-`check-with-vscode-engine.mjs` 就是为这类只在真引擎下暴露的问题准备的。
+症状是「全文件都不着色」（括号颜色来自编辑器内置的括号配对，易被误读为 grammar 生效）。
+`check-with-vscode-engine.mjs` 覆盖只在真引擎下暴露的正则问题。
 
-改 grammar 后要重载窗口：`Ctrl+Shift+P` → `Developer: Reload Window`。语法高亮不随文件保存热更新。
+改 grammar 后重载窗口：`Ctrl+Shift+P` → `Developer: Reload Window`；语法高亮不随文件保存热更新。
 
 ## 样例
 
 | 文件 | 用途 |
 | --- | --- |
-| `samples/keywords.mortise` | 词法覆盖样例：规范 §2.3 的 42 个关键字、§3.1 的 17 个基础类型各至少出现一次，用于核对着色（通过 `mortisec parse`，不保证过语义检查） |
+| `samples/keywords.mortise` | 词法覆盖样例：规范 §2.3 的 40 个关键字、§3.1 的 17 个基础类型各至少出现一次，用于核对着色（通过 `mortisec parse`，不保证过语义检查） |
 | `samples/showcase.mortise` | 自包含语法回归样例：泛型、copy class、接口 / override、抽象类、enum、变参、foreach、try/catch/finally、`?:`、new 数组、指针 / 引用、注解；`mortisec check` 通过，`--elf` 构建后 `chmod +x` 运行退出码 0 |
 
 ## 范围与限制
 
 - 扩展只做语法高亮、本地轻量诊断、悬停、补全与代码片段，**不做语义分析**：类型、作用域、所有权等语义以编译器为准。
 - 错误提示来自 `mortisec`：扩展只负责调用与展示，诊断文本与行号以编译器输出为准。
-- `finally` / `in` 是上下文关键字：规范 §2.3 保留字表未收录，但 §11 的 `foreach ... in ...` 与 §12 的异常处理使用它们，编译器按文本识别；grammar 按关键字高亮，与它们同名的变量仍然合法。
+- `from` / `transform` / `move` / `iteration` / `finally` / `in` 是**上下文关键字**：不在保留字表里，只在语法形态明确的位置按关键字识别（from/transform/iteration 仅在类成员声明形态、move 仅在 foreach 的 `in` 之后、finally/in 由 parser 按文本匹配）；grammar 只在声明形态高亮，与它们同名的变量/字段/方法仍然合法。
 - 着色对应规范章节：§2.1 注释、§2.2 标识符、§2.3 关键字、§2.4 字面量、§3.1 基础类型、§15.3 `uptr` / `sptr`。
 
 ## 文档导航

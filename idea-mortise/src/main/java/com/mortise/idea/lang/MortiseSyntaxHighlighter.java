@@ -13,13 +13,11 @@ import java.util.Map;
 
 import static com.intellij.openapi.editor.colors.TextAttributesKey.createTextAttributesKey;
 
-/**
- * 词法高亮映射
- *
- * token 分组对齐 vscode-mortise/syntaxes/mortise.tmLanguage.json 的 scope：
- * 注释、字符串、字符、数字、注解、关键字（含上下文关键字）、基础类型、内置常量、
- * 泛型、类型后缀、运算符、标点；属性键各给平台默认回退，未配色时跟随主题
- */
+// 词法高亮映射
+//
+// token 分组对齐 vscode-mortise/syntaxes/mortise.tmLanguage.json 的 scope：
+// 注释、字符串、字符、数字、注解、关键字（含上下文关键字）、基础类型、内置常量、
+// 泛型、类型后缀、运算符、标点；属性键各给平台默认回退，未配色时跟随主题
 public final class MortiseSyntaxHighlighter extends SyntaxHighlighterBase {
 
     private static final String PREFIX = "MORTISE_";

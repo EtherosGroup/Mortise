@@ -3,7 +3,7 @@
  * 测试用 fake `vscode` 模块（check-activate / check-workspaceflow 共用）
  *
  * 只实现扩展实际用到的那部分 API：window / workspace / languages / commands +
- * 常用类与枚举。`makeFakeVscode(options)` 返回 { vscode, record }，record 里累积
+ * 常用类与枚举；`makeFakeVscode(options)` 返回 { vscode, record }，record 里累积
  * 注册的 provider、命令、诊断集合、状态栏、输出行与弹窗消息，供断言使用
  *
  * 用法（ESM）：
@@ -127,7 +127,7 @@ export function makeFakeVscode({
             createStatusBarItem: () => new FakeStatus(),
             showInformationMessage: (m, ...items) => {
                 record.messages.push({ kind: "info", message: String(m), items });
-                /* 默认选第一个按钮（模拟用户点击），便于测试「重载窗口」等动作链 */
+                /* 默认选第一个按钮（模拟用户点击） */
                 return Promise.resolve(items.length ? items[0] : undefined);
             },
             showWarningMessage: (m, ...items) => {

@@ -13,20 +13,18 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/*
- * mortisec --diagnostics-json 输出解析
- *
- * 输出形状（compiler/src/main.c 的 diag_json_finish）：
- *   {"format":"mortise-diagnostics/1","warningsAsErrors":false,
- *    "diagnostics":[{"file":"","line":4,"col":28,"severity":"error","message":"..."}]}
- * 行列 1 起；line/col 为 0 表示命令行级诊断（没有位置），file 为空串表示诊断属于第一个输入文件
- * severity 只取 error / warning；缺失或未知一律 error
- */
+// mortisec --diagnostics-json 输出解析
+//
+// 输出形状（compiler/src/main.c 的 diag_json_finish）：
+//   {"format":"mortise-diagnostics/1","warningsAsErrors":false,
+//    "diagnostics":[{"file":"","line":4,"col":28,"severity":"error","message":"..."}]}
+// 行列 1 起；line/col 为 0 表示命令行级诊断（没有位置），file 为空串表示诊断属于第一个输入文件
+// severity 只取 error / warning，缺失或未知一律 error
 public final class Diagnostics {
 
     public enum Severity { ERROR, WARNING }
 
-    // 旧形状：只含位置与消息，保持 lang/ 包既有用法
+    // 旧形状：只含位置与消息，lang/ 包沿用
     public record Diagnostic(int line, int column, @NotNull Severity severity, @NotNull String message) {
         public boolean fileLevel() {
             return line <= 0 || column <= 0;
@@ -67,7 +65,7 @@ public final class Diagnostics {
     private Diagnostics() {
     }
 
-    // 解析诊断 JSON；格式不符返回 null
+    // 解析诊断 JSON，格式不符返回 null
     public static @Nullable Report parse(@Nullable String json) {
         Parsed parsed = parseAll(json);
         if (parsed == null) return null;
@@ -109,7 +107,7 @@ public final class Diagnostics {
         return new Parsed(warningsAsErrors, Collections.unmodifiableList(items));
     }
 
-    // stdout 优先，其次 stderr：--diagnostics-json 建临时文件失败时会退回 stderr 文本
+    // stdout 优先，其次 stderr：--diagnostics-json 建临时文件失败时退回 stderr 文本
     public static @Nullable Parsed parseStreams(@Nullable String stdout, @Nullable String stderr) {
         Parsed parsed = parseAll(stdout);
         if (parsed != null) return parsed;

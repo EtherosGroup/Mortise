@@ -6,17 +6,15 @@ import com.intellij.psi.tree.IElementType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * Mortise 词法器
- *
- * 词法规则以 compiler/src/lexer.c 为准；高亮所需的分组（关键字类别、类型名位置、泛型深度、类型后缀）
- * 在词法层直接给出，与 vscode-mortise 的 tmLanguage 覆盖一致
- * 注释、字符串、字符各为单 token，其中的花括号不产生括号 token
- *
- * 状态自描述，start 收到状态即可从任意 token 边界续算：
- * 低 4 位模式（普通 / 块注释 / 文档注释 / 字符串 / 字符），
- * 次 4 位泛型尖括号深度，高 4 位上一个有效 token 的上下文（决定后续标识符与尖括号的归类）
- */
+// Mortise 词法器
+//
+// 词法规则以 compiler/src/lexer.c 为准；高亮所需的分组（关键字分组、类型名位置、泛型深度、类型后缀）
+// 在词法层直接给出，与 vscode-mortise 的 tmLanguage 覆盖一致
+// 注释、字符串、字符各为单 token，其中的花括号不产生括号 token
+//
+// 状态自描述，start 收到状态即可从任意 token 边界续算：
+// 低 4 位模式（普通 / 块注释 / 文档注释 / 字符串 / 字符），
+// 次 4 位泛型尖括号深度，高 4 位上一个有效 token 的上下文（决定后续标识符与尖括号的归类）
 public final class MortiseLexer extends LexerBase {
 
     private static final int MODE_NORMAL = 0;
@@ -32,19 +30,19 @@ public final class MortiseLexer extends LexerBase {
     private static final int CTX_SHIFT = 8;
     private static final int CTX_MASK = 0x0F;
 
-    /** 上下文：无特殊前驱 */
+    // 上下文：无特殊前驱
     private static final int CTX_NONE = 0;
-    /** 前驱是声明的类型名（class / interface / annotation / enum 之后） */
+    // 前驱是声明的类型名（class / interface / annotation / enum 之后）
     private static final int CTX_TYPE_DECLARED = 1;
-    /** 前驱是引用的类型名（new / instance 之后） */
+    // 前驱是引用的类型名（new / instance 之后）
     private static final int CTX_TYPE_REFERENCED = 2;
-    /** 前驱是成员访问点 . */
+    // 前驱是成员访问点 .
     private static final int CTX_DOT = 3;
-    /** 前驱是 new / instance */
+    // 前驱是 new / instance
     private static final int CTX_NEW = 4;
-    /** 前驱是 class / interface / annotation / enum */
+    // 前驱是 class / interface / annotation / enum
     private static final int CTX_TYPE_DECL_KEYWORD = 5;
-    /** 前驱是 extends / implements */
+    // 前驱是 extends / implements
     private static final int CTX_EXTENDS = 6;
 
     private static final char NONE = '\0';
@@ -54,9 +52,9 @@ public final class MortiseLexer extends LexerBase {
     private int tokenStart;
     private int tokenEnd;
     private IElementType tokenType;
-    /** token 结束处的状态（下一个 token 起点的状态） */
+    // token 结束处的状态，即下一个 token 起点的状态
     private int state;
-    /** 当前 token 起点处的状态，供 getState 与 LexerPosition 使用 */
+    // 当前 token 起点处的状态，供 getState 与 LexerPosition 使用
     private int stateAtTokenStart;
 
     @Override
@@ -174,7 +172,7 @@ public final class MortiseLexer extends LexerBase {
         while (p < bufferEnd && isWhitespace(charAt(p))) {
             p++;
         }
-        // 空白不改上下文，后续 token 仍按上一个有效 token 归类
+        // 空白不改上下文，后续 token 按上一个有效 token 归类
         finish(MortiseTokenTypes.WHITE_SPACE, p, MODE_NORMAL, depth(), context());
     }
 
@@ -186,7 +184,7 @@ public final class MortiseLexer extends LexerBase {
         finish(MortiseTokenTypes.LINE_COMMENT, p, MODE_NORMAL, depth(), context());
     }
 
-    /** 块注释起始：斜杠星… 为块注释，斜杠双星… 为文档注释（斜杠星斜杠 仍是块注释） */
+    // 块注释起始：斜杠星… 为块注释，斜杠双星… 为文档注释（斜杠星斜杠 仍是块注释）
     private void lexBlockComment(int start) {
         boolean documentation = charAt(start + 2) == '*' && charAt(start + 3) != '/';
         int mode = documentation ? MODE_DOC_COMMENT : MODE_BLOCK_COMMENT;
@@ -201,7 +199,7 @@ public final class MortiseLexer extends LexerBase {
         lexBlockCommentBody(start, mode, type);
     }
 
-    /** 块注释体：扫到 星斜杠 收尾；未闭合时留在块注释模式，后续 start 从此续扫 */
+    // 块注释体：扫到 星斜杠 收尾，未闭合时留在块注释模式
     private void lexBlockCommentBody(int from, int mode, IElementType type) {
         int p = from;
         boolean closed = false;
@@ -213,11 +211,11 @@ public final class MortiseLexer extends LexerBase {
             }
             p++;
         }
-        // 未闭合时保持块注释模式，状态里的上下文沿用进入前的值
+        // 未闭合时保持块注释模式，上下文沿用进入前的值
         finish(type, p, closed ? MODE_NORMAL : mode, depth(), context());
     }
 
-    /** 从引号起扫到配对引号或行尾；反斜杠后一个字符不参与配对判断 */
+    // 从引号起扫到配对引号或行尾，反斜杠后一字符不参与配对判断
     private int skipQuoted(int start, char quote) {
         int p = start + 1;
         while (p < bufferEnd) {
@@ -300,14 +298,16 @@ public final class MortiseLexer extends LexerBase {
         }
         String word = buffer.subSequence(start, p).toString();
         MortiseKeywords.Entry entry = MortiseKeywords.of(word);
-        if (entry != null) {
+        // 上下文关键字不是保留字：编译器词法记为 ident，是否关键字由位置决定
+        // 词法层一律按标识符给出，声明位置的高亮由 MortiseContextualKeywordAnnotator 叠加
+        if (entry != null && entry.group() != MortiseKeywords.Group.CONTEXTUAL) {
             finish(entry.token(), p, MODE_NORMAL, depth(), contextOfKeyword(word));
             return;
         }
         finish(classifyIdentifier(word), p, MODE_NORMAL, depth(), contextOfIdentifier(word));
     }
 
-    /** 关键字之后，下一个标识符的归类 */
+    // 关键字之后，下一个标识符的归类
     private static int contextOfKeyword(String word) {
         return switch (word) {
             case "class", "interface", "annotation", "enum" -> CTX_TYPE_DECL_KEYWORD;
@@ -317,7 +317,7 @@ public final class MortiseLexer extends LexerBase {
         };
     }
 
-    /** 标识符自身的归类 */
+    // 标识符自身的归类
     private IElementType classifyIdentifier(String word) {
         int ctx = context();
         if (ctx == CTX_TYPE_DECL_KEYWORD) {
@@ -338,7 +338,7 @@ public final class MortiseLexer extends LexerBase {
         return MortiseTokenTypes.IDENTIFIER;
     }
 
-    /** 标识符之后，另一个标识符的归类 */
+    // 标识符之后，另一个标识符的归类
     private int contextOfIdentifier(String word) {
         int ctx = context();
         if (ctx == CTX_TYPE_DECL_KEYWORD) {
@@ -350,7 +350,7 @@ public final class MortiseLexer extends LexerBase {
         return CTX_NONE;
     }
 
-    /** 首字母大写且非全大写：类名惯例，用于无前置关键字时的类型引用着色 */
+    // 首字母大写且非全大写：类名惯例，无前置关键字时着色为类型引用
     private static boolean isUpperCamelType(String word) {
         if (word.isEmpty()) {
             return false;
@@ -472,12 +472,10 @@ public final class MortiseLexer extends LexerBase {
         };
     }
 
-    /**
-     * 收尾：写 token 范围与后继状态
-     *
-     * 空白与注释不更新上下文（context 入参由调用方沿用），
-     * 其余 token 按自身归类决定下一个标识符与尖括号的解释
-     */
+    // 收尾：写 token 范围与后继状态
+    //
+    // 空白与注释不更新上下文（context 入参由调用方沿用）
+    // 其余 token 按自身归类决定下一个标识符与尖括号的解释
     private void finish(IElementType type, int end, int mode, int depth, int context) {
         tokenType = type;
         tokenEnd = Math.min(end, bufferEnd);

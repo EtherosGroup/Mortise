@@ -13,12 +13,10 @@ import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/**
- * 「Mortise」输出面板的行缓冲
- *
- * 排障时用户要能直接看到：工具链定位结果、LSP 是否起来、动作执行了什么
- * 保留最近 500 行，面板关闭后清空
- */
+// 「Mortise」输出面板的行缓冲
+//
+// 记录工具链定位结果、LSP 状态与动作执行内容
+// 保留最近 500 行，面板关闭后清空
 @Service(Service.Level.PROJECT)
 public final class MortiseLog {
 
@@ -49,7 +47,7 @@ public final class MortiseLog {
         append("ERROR", message);
     }
 
-    /** 多行内容一次写入：每行前缀相同，便于整段复制 */
+    /** 多行内容一次写入，每行前缀相同 */
     public void block(@NotNull String level, @NotNull String text) {
         for (String line : text.split("\n")) {
             append(level, line);

@@ -10,11 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-/**
- * 运行配置：类型可解析、字段可持久化、编译参数与程序参数组装正确
- *
- * 编译与执行本身由 check-mcp / check-lsp 覆盖；这里守的是 IDE 侧配置逻辑
- */
+// 运行配置：类型可解析、字段可持久化、编译参数与程序参数组装正确
+//
+// 编译与执行由 check-mcp / check-lsp 覆盖，这里守 IDE 侧配置逻辑
 public final class MortiseRunConfigurationTest extends BasePlatformTestCase {
 
     public void testConfigurationTypeRegistered() {

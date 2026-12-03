@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * LSP 响应 → 扁平 JS 描述对象（纯函数，零依赖，不 require vscode）
+ * LSP 响应 → 扁平 JS 描述对象（纯函数，零依赖）
  *
- * 供 src/lspwiring.js 把描述对象构造成 VS Code 类型；单独拆出来是为了在
- * tools/check-lspconvert.mjs 里无 VS Code 环境单测数值映射与结构化结果
+ * lspwiring.js 把描述对象构造成 VS Code 类型
  *
- * 数值映射LSP 的 SymbolKind / CompletionItemKind / DiagnosticSeverity /
- * DocumentHighlightKind 都是 **1 起**，VS Code 的同名枚举是 **0 起**，统一减 1
+ * 数值映射：LSP 的 SymbolKind / CompletionItemKind / DiagnosticSeverity /
+ * DocumentHighlightKind 都是 1 起，VS Code 的同名枚举是 0 起，统一减 1
  */
 
 const clamp0 = (n) => (Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0);
@@ -25,7 +24,7 @@ function asRange(r) {
     return { start: asPosition(r?.start), end: asPosition(r?.end) };
 }
 
-/* file:// URI ↔ 路径（只处理普通 file URI；百分号解码失败时原样返回） */
+// file:// URI → 路径（普通 file URI；百分号解码失败原样返回）
 function uriToPath(uri) {
     const s = String(uri ?? "");
     if (!s.startsWith("file://")) return s;
@@ -40,7 +39,7 @@ function pathToUri(path) {
     return `file://${p.startsWith("/") ? "" : "/"}${p}`;
 }
 
-/* LSP MarkupContent / MarkedString / MarkedString[] → markdown 字符串 */
+// MarkupContent / MarkedString → markdown
 function markdownOf(contents) {
     if (contents === null || contents === undefined) return "";
     if (typeof contents === "string") return contents;
@@ -48,7 +47,7 @@ function markdownOf(contents) {
         return contents.map((c) => markdownOf(c)).filter(Boolean).join("\n\n");
     }
     if (typeof contents === "object") {
-        /* MarkedString 的 `{ language, value }` 先于 MarkupContent 的 `{ kind, value }` 判断 */
+        // MarkedString 先于 MarkupContent 判断
         if (typeof contents.language === "string") return `\`\`\`${contents.language}\n${contents.value ?? ""}\n\`\`\``;
         if (typeof contents.value === "string") return contents.value;
     }
@@ -78,7 +77,7 @@ function convertDiagnostics(params) {
     };
 }
 
-/* workspace/diagnostic 响应 → 扁平描述：{items: [{uri, path, version, kind, resultId, diagnostics}]} */
+// workspace/diagnostic 响应 → 扁平描述 {items: [{uri, path, version, kind, resultId, diagnostics}]}
 function convertWorkspaceDiagnostics(result) {
     const items = Array.isArray(result?.items) ? result.items : [];
     return {
@@ -191,7 +190,7 @@ function convertTextEdits(edits) {
         .map((e) => ({ range: asRange(e.range), newText: String(e.newText ?? "") }));
 }
 
-/* WorkspaceEdit：changes 与 documentChanges 都转成 {uri: [edits]} 列表；资源操作（create/rename/delete）忽略 */
+// WorkspaceEdit：changes 与 documentChanges 合并成 {uri, edits}；资源操作忽略
 function convertWorkspaceEdit(edit) {
     const changes = [];
     if (!edit) return { changes };
@@ -316,17 +315,13 @@ function convertWorkspaceSymbols(result) {
         }));
 }
 
-/* SemanticTokens：data 是相对编码的 u32 序列（deltaLine/deltaStart/length/type/modifiers×5），
- * 原样保留为普通数组；legend 单独透传（由 lspwiring 构造 SemanticTokensLegend） */
+// SemanticTokens：data 是相对编码的 u32 序列（deltaLine/deltaStart/length/type/modifiers×5），原样保留
 function convertSemanticTokens(result) {
     const data = Array.isArray(result?.data) ? result.data : [];
     return { data: data.map((n) => (Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0)) };
 }
 
-/* semanticTokens/full/delta 响应 → 描述对象：
- *   null                         → null（无变化）
- *   { resultId, data }           → 完整数据（服务端在缓存失效时按规范回退）
- *   { resultId, edits: [...] }   → 增量 */
+// semanticTokens/full/delta 响应 → 描述对象：null（无变化）/ {resultId, data}（完整）/ {resultId, edits}（增量）
 function convertSemanticTokensDelta(result) {
     if (result === null || result === undefined) return null;
     if (Array.isArray(result.edits)) {

@@ -19,13 +19,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * 编译器诊断：外部注解器
- *
- * 收集期在后台把编辑器文本写到源文件同目录的快照并跑 mortisec --check，
- * 结果按 1 起行号 + 0 起列号映射回文档（compiler/src/main.c 的列号从 0 起）
- * 开关取设置页的编译器诊断与警告两项，关闭时两阶段都直接空跑
- */
+// 编译器诊断的外部注解器
+//
+// 收集期在后台把编辑器文本写到源文件同目录的快照并跑 mortisec --check
+// 结果按 1 起行号 + 0 起列号映射回文档（compiler/src/main.c 的列号从 0 起）
+// 开关取设置页的编译器诊断与警告两项，关闭时两阶段空跑
 public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCompilerAnnotator.Request, MortiseCompilerAnnotator.Result>
         implements DumbAware {
 
@@ -43,12 +41,10 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
         if (!settings.isCompilerDiagnostics()) {
             return null;
         }
-        /*
-         * LSP 真的能起来时诊断由语言服务器发布：注解器再跑一遍会为每个文件多起一个 mortisec 进程，
-         * 两份诊断还会在编辑器里叠加（同一行两条相同波浪线）
-         * 判据取「LSP 可用」而不是「LSP 开关」：Node 或运行时缺失时 LSP 起不来，
-         * 此时注解器必须继续工作；用户一条诊断都看不到
-         */
+        // LSP 可用时诊断由语言服务器发布：注解器再跑一遍会为每个文件多起一个 mortisec 进程，
+        // 两份诊断在编辑器里叠加（同一行两条相同波浪线）
+        // 判据取「LSP 可用」而非「LSP 开关」：Node 或运行时缺失时 LSP 起不来，
+        // 此时注解器继续工作
         if (com.mortise.idea.lsp.MortiseLspProvider.isAvailable()) {
             return null;
         }
@@ -73,7 +69,7 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
             }
             return new Result(request.text(), report.diagnostics());
         } catch (CompilerRunner.MissingCompilerException e) {
-            // 未配置编译器：设置页负责提示，此处静默
+            // 未配置编译器，静默返回
             return null;
         } catch (Exception e) {
             return null;
@@ -106,7 +102,7 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
         }
     }
 
-    /** 诊断位置 → 文档范围；行号 1 起、列号 0 起，越界回退到整行 */
+    // 诊断位置到文档范围：行号 1 起、列号 0 起，越界回退到整行
     private static @Nullable TextRange rangeOf(Document document, Diagnostics.Diagnostic diagnostic) {
         int lineCount = document.getLineCount();
         if (lineCount == 0) {
@@ -124,7 +120,7 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
         return new TextRange(start, Math.min(end, document.getTextLength()));
     }
 
-    /** 源文件绝对路径；无本地文件时返回 null */
+    // 源文件绝对路径，无本地文件时返回 null
     private static @Nullable String sourcePath(PsiFile file) {
         var virtualFile = file.getVirtualFile();
         if (virtualFile == null || !virtualFile.isInLocalFileSystem()) {
@@ -133,7 +129,7 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
         return virtualFile.getPath();
     }
 
-    /** 空结果：收集期未开启时跳过注解 */
+    // 空结果：收集期未开启时跳过注解
     static Result emptyResult() {
         return new Result("", Collections.emptyList());
     }

@@ -26,6 +26,12 @@
 - LSP 协议面：`workspace/diagnostic`（拉取式工作区诊断，50 文件上限 + `previousResultIds` → unchanged）、
   `workspace/willRenameFiles` / `didRenameFiles`（文件操作）与 `workspace.fileOperations` 能力声明。
 - 设置 `mortise.lsp.enabled` 切换时提示「需要重载窗口」并提供「立即重载」按钮。
+- LSP 补全接入**标准库符号**：新增独立的标准库符号索引（`src/lsp/server.js`，惰性构建 + 内存缓存，
+  逐文件 `--symbols-json` 只收顶层声明；当前 56 个文件 / 758 个顶层声明，实测约 120 ms）。此前补全只查
+  `workspaceFolders` 且有 200 文件预算（仓库布局下被 compiler/tests 先吃光）⇒ 新工程里输入 `Ma`
+  补不到标准库的 `Map`；现在 `Ma` → `Map`、`IntH` → `IntHashMap`，`sortText` 排在当前文档/工作区符号
+  之后、同名按 label 去重，配置变更 / 工作区文件变化 / 重命名时失效重建。`check-lsp`（VS Code 与
+  IDEA 两侧）各补一条外部 stdlib 场景的回归断言。
 
 ### 变更
 
@@ -49,8 +55,8 @@
   `--stdlib-exclude`），工作区库单元按当前文档的 **import 闭包**作为源码输入（`checkArgsFor` /
   `librarySourceInputs`，只读文本、最多 24 个；一个库单元可**拆在多个文件**里（同一 `library namespace`），
   索引按路径收齐所有分片；索引每次按需重建**不缓存**——实测重建约 3 ms 而一次诊断要跑编译器约 80 ms，
-  缓存省不下时间却会因客户端没打开分片文件而漏掉它，反而制造 `undefined function` 假报错）。
-  顺带修好旧实现下"标准库源码改了但编辑器看不见"的隐患（源码永远重编，不再有预编译缓存）。
+  缓存不省时间，且客户端未打开分片文件时会漏掉分片，产生 `undefined function` 假报错）。
+  顺带修好旧实现下"标准库源码改了但编辑器看不见"的问题（源码永远重编，不再有预编译缓存）。
   `check-lsp` 新增三条回归断言：编辑标准库库单元零假报错、`List<s64>` 实例化零假报错、
   拆分库单元（同 namespace 两文件）零假报错。
 - 多根工作区下 provider 重复注册（每个根各注册一套 → 同一语言被询问两次，可能拿到另一个根的
@@ -58,6 +64,14 @@
 - MCP `mortise_workspace_check` 的 `warnings` 参数此前未真正生效（现在按开关使用不同 LSP 会话）。
 - `activate` 期 TDZ 崩溃、EPIPE 崩溃、`MarkedString[]` 悬停缺代码块、空标题代码操作泄漏等
   （由自检逐轮抓出并修复）。
+- 空工作区（或找不到编译器）时，第一次补全请求会崩在 `index.byName`：`buildWorkspaceIndex()` 的
+  async 函数在没有任何 `await` 时**同步**跑完，`workspaceIndex.building` 已被置回 `null`，外面读到的
+  就是 `null`（报 `Cannot read properties of null (reading 'byName')`，整个语言服务器进程退出）。
+  现在两个索引构建都先挂起一次再返回 promise；新建工程 / 文档尚未落盘（工作区为空）时 `Ma` 也能稳定
+  补出 `Map`。
+- 成员补全在**接收者类型解析不出**时回落全局：`s32 w = 0; w.` 返回 562 项（标准库组 500 + 关键字组 62），
+  选中即写错代码。现在光标确实处在成员访问位置（行内 `接收者.`）且成员解析失败时返回空列表，
+  不再混入关键字与全局/标准库符号；可解析的成员补全（`w.` / `this.` / 链式 / `arr[0].`）行为不变。
 
 ## [0.2.0] - 2026-11-19
 
