@@ -15,6 +15,12 @@ compiler/build/
 compiler/tests/stdlib/*.out1
 compiler/tests/stdlib/*.out2
 
+# 仓库根 build/：idea-mortise/tools/check-lsp.mjs 的探针样本（运行期生成）
+/build/
+
+# --check 失败时残留的源码快照（成功时由各检查脚本清理）
+.mortise-check-*.mortise
+
 # 编辑器 / 系统
 .DS_Store
 *.swp
@@ -31,3 +37,4 @@ idea-mortise/dist/
 
 # IDE 本地配置（不纳入版本控制）
 .idea/
+/working/

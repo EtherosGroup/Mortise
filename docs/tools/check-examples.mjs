@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..", "..");
 const docsDir = resolve(root, "docs");
-/* 尊重 Makefile 传入的 `BIN=`（默认仍是普通构建）：否则 `make test BIN=build/mortisec-cov`
+/* 尊重 Makefile 传入的 `BIN=`（默认仍是普通构建）；`make test BIN=build/mortisec-cov`
  * 下本目标仍跑**未插桩**编译器，其执行**不计入覆盖率**（查明 —— 与
  * check-determinism.py / check-codegen-parity.py / check-diagnostics.py 同源） */
 const binEnv = process.env.BIN;
@@ -28,11 +28,11 @@ const mortisec = binEnv
     : resolve(root, "compiler", "build", "mortisec");
 const work = "/tmp/mortise-docs";
 /* 块里 import 了标准库命名空间时补 `--stdlib`（与 check-doc-claims.py 同规则） */
-const stdlibDir = resolve(root, "stdlib", "mortise", "lang");
+const stdlibDir = resolve(root, "stdlib", "mortise");
 const reportOnly = process.argv.includes("--report");
 /* --two-paths：`mortise run` 块除 `--elf`（内置汇编器）外，再走一遍 `--emit` + gcc -c + ld 链接
  * 套件对测试夹具是两条路径都跑，文档示例此前只有一条 —— 这里补上，
- * 避免某段示例只在一条路径上成立。两条路径的运行退出码必须一致 */
+ * 两条路径的运行退出码必须一致，示例不能只在一条路径上成立 */
 const twoPaths = process.argv.includes("--two-paths");
 
 if (!existsSync(mortisec)) {
@@ -95,7 +95,7 @@ for (const file of files) {
          * 只有带 main 的块或错误块才会用到；旗标同时传给 --check / --elf / --emit，
          * 于是「需要开关才成立的行为」也能进机器验证 */
         const flags = [...tag.matchAll(/(?:^|\s)(--[A-Za-z0-9-]+)/g)].map((m) => m[1]);
-        if (/import\s+mortise\.lang\./.test(b.code) && existsSync(stdlibDir))
+        if (/import\s+mortise\./.test(b.code) && existsSync(stdlibDir))
             flags.push("--stdlib", stdlibDir);
         const src = resolve(work, `${file.replace(/\.md$/, "")}-${i}.mortise`);
         writeFileSync(src, b.code + "\n");
@@ -152,7 +152,7 @@ for (const file of files) {
             }
             try { execFileSync("chmod", ["+x", elf]); } catch { /* 无 chmod 时忽略 */ }
             const r = run([elf], work);
-            /* 退出码断言：info 里的 `exit=N` 优先；读块后正文的「实测退出码 N」
+/* 退出码断言：info 里的 `exit=N` 优先，缺省读块后正文的「实测退出码 N」
              * 两者都让文档里的实测说法变成机器可核对，防的是「代码改了、文档没跟上」 */
             const want = /\bexit=(\d+)/.exec(tag);
             const after = mdLines.slice(b.end + 1, b.end + 4).join("\n");

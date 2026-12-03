@@ -1,7 +1,7 @@
 # Mortise 语言规范
 
 > 版本：0.2（核心设计已定稿）
-> 状态：核心语言设计已确定；待确认事项见文末，剩余为后续扩展（GUI 抽象、注解进阶生成等）
+> 状态：核心语言设计已确定；待确认事项见文末，剩余为后续扩展（注解进阶生成等）
 > Mortise 是一种编译型、静态类型、面向对象的系统编程语言。
 
 ---
@@ -15,7 +15,7 @@
 5. [命名空间](#5-命名空间)
 6. [函数](#6-函数)
 7. [类](#7-类)
-   - 7.1 类种类与声明 / 7.2 接口类 / 7.3 抽象类 / 7.4 枚举类 / 7.5 implements 与 override / 7.6 字段 / 7.7 实例成员访问 / 7.8 构造函数 / 7.9 析构函数 / 7.10 继承与 super() / 7.11 转换 from/transform
+   - 7.1 类种类与声明 / 7.2 接口类 / 7.3 抽象类 / 7.4 枚举类 / 7.5 implements 与 override / 7.6 字段 / 7.7 实例成员访问 / 7.8 构造函数 / 7.9 析构函数 / 7.10 继承与 super() / 7.11 转换 from/transform / 7.12 迭代协议 / 7.13 方法/顶层函数重载
 8. [系统调用与服务](#8-系统调用与服务)
 9. [泛型](#9-泛型)
 10. [内存管理](#10-内存管理)
@@ -59,24 +59,39 @@ Mortise 是一门**编译型**、**静态类型**、**面向对象**的系统编
 
 - 由字母、数字、下划线组成，**不能以数字开头**。
 - **区分大小写**。
-- 不能与[关键字](#23-关键字)重名。
+- 不能与[保留字](#23-关键字)重名；**上下文关键字**（`from` / `transform` / `move` / `iteration` / `finally` / `in` / `require`）可以作标识符（见[第 2.3 节](#23-关键字)）。
 
 ### 2.3 关键字
 
-以下为保留字，不可用作标识符：
+以下为**保留字（40 个）**，不可用作标识符：
 
 ```
 package  import  namespace  class  copy  extends  interface  implements
-override  enum  abstract  annotation  transform  from  iteration  construct
+override  enum  abstract  annotation  construct
 new  self  public  private  final  super  throw  try  catch  if  else  for
 while  foreach  switch  case  default  break  continue  return  void
 true  false  null  this  library  instance
 ```
 
+**上下文关键字**：以下词**不在保留字表里**，只在语法形态明确的固定位置按关键字识别；其余位置是普通标识符（可作变量 / 字段 / 方法 / 类名，`--tokens-json` 中记作 `ident`）。
+
+| 词 | 识别位置 | 其它位置 |
+| --- | --- | --- |
+| `transform` | 类成员起始处的 `transform <类型> { ... }` 声明 | 普通标识符 |
+| `from` | 类成员起始处的 `from <类型> <变量> { ... }` 声明 | 普通标识符 |
+| `require` | 泛型类型声明的类型参数表中、类型参数名之后：`<T require A & B, E require D>` | 普通标识符 |
+| `move` | `foreach (T x in move <place>)`：`move` 后紧跟 place 起点（标识符且不是 `(` 调用、`this` / `super`、`*`） | 普通标识符（变量名、`move(...)` 调用） |
+| `iteration` | 类 / 接口成员起始处的 `iteration <元素类型> { ... }` 实现体，或接口里的纯声明 `iteration <元素类型>;`（`override iteration ...` 同样识别） | 普通标识符 |
+| `finally` | `try { ... } catch ... finally { ... }` 的 `finally` 子句（parser 按文本匹配） | 普通标识符 |
+| `in` | `foreach (T x in 集合)` 的 `in`（parser 按文本匹配） | 普通标识符 |
+
+- 声明形态由 parser 回滚判定：形态不符时按普通成员 / 表达式重新解析；因此 `s32 transform(s32 x)`（方法名）、`transform` / `from` / `iteration` 作返回类型 / 字段名 / 变量名 / 类名都是合法写法。`require` 只在泛型声明的类型参数表里是关键字，其它位置可作普通标识符。
+
 > 注：`self` 是权限级别修饰符（文件内可见），与 `this`（当前实例成员访问）不同，见[第 7.2 节](#72-字段)与[第 7.3 节](#73-实例成员访问)。<br>
 > `copy` 是类修饰符，声明**复制类型**（赋值=拷贝），见[第 10.4 节](#104-复制类型copy-类)。<br>
 > `annotation` 声明**注解类型**，见[第 15.1 节](#151-注解annotation)。<br>
-> `iteration` 声明**迭代协议**（`iteration T { return T[]; }`），见[第 7.12 节](#712-迭代协议iteration)。
+> `iteration`（上下文关键字）声明**迭代协议**（`iteration T { return T[]; }`），见[第 7.12 节](#712-迭代协议iteration)。<br>
+> `from` / `transform`（上下文关键字）声明用户定义转换，见[第 7.11 节](#711-转换-from--transform)；它们与 `move` / `iteration` / `finally` / `in` / `require` 都**不是保留字**，可作普通标识符。
 
 ### 2.4 字面量
 
@@ -125,6 +140,8 @@ Mortise 采用 **Rust 风格定宽标量类型**，并与 Tenon 系统（`kernel
 
 - `T[]` 表示元素类型为 `T` 的数组。
 - `char[]` 是字符串的底层表示（见[第 3.5 节](#35-字符串)）。
+- **数组字面量** `new T[]{v1, v2, ...}`：长度由元素个数推出，得到堆数组（布局 `[base-8]` 为元素个数）；空字面量 `new T[]{}` 为 `null`（见[第 13.3 节](#133-对象创建)）。
+- 元素类型 `T` 可以是**拥有类**：元素来自 place 时按移动语义移入数组（源失效），元素为临时值（`new` / 调用 / 用户定义转换如 `char[]` → `String`）时由数组接管所有权；数组释放时逐元素析构。元素构造中途抛出时，已构造元素与数组块都被释放（异常安全），见[第 10 章](#10-内存管理)。
 
 ### 3.3 指针与引用
 
@@ -166,7 +183,7 @@ s32 y = *p;    // 解引用（C 语义）
 ### 3.5 字符串
 
 - 字符串字面量的类型为 `char[]`。
-- 标准库 `mortise.lang` 提供 `String` 类，可通过 `transform` / `from` 与 `char[]` 互转（见[第 7.6 节](#76-转换)）。
+- 标准库 `mortise.lang` 提供 `String` 类，可通过 `transform` / `from` 与 `char[]` 互转（见[第 7.11 节](#711-转换-from--transform)）。
 
 ```mortise
 String a = "hello";        // 通过 from char[] 构造
@@ -203,7 +220,7 @@ y = 2;               // 非法，final 不可变
 
 ```mortise
 package myApp;
-package tenon.display.desktop;
+package demo.gui;
 ```
 
 ### 4.2 import
@@ -212,15 +229,15 @@ package tenon.display.desktop;
 
 | 形式 | 说明 |
 | --- | --- |
-| `import tenon.system.memory;` | 导入 `memory` 这个 namespace |
-| `import tenon.system.memory::alloc;` | 导入 `memory` 下的成员 `alloc`（函数） |
-| `import tenon.system.memory::*;` | 导入 `memory` 下所有成员 |
-| `import tenon.system.**;` | 导入 `tenon.system` 下所有 namespace 及其成员；若重名则报错 |
+| `import mortise.io.fs;` | 导入 `fs` 这个 namespace |
+| `import mortise.io.fs::readFile;` | 导入 `fs` 下的成员 `readFile`（函数） |
+| `import mortise.io.fs::*;` | 导入 `fs` 下所有成员 |
+| `import mortise.io.**;` | 导入 `mortise.io` 下所有 namespace 及其成员；若重名则报错 |
 
 ```mortise
-import tenon.display.desktop.WindowHandle;          // 导入类成员
-import tenon.display.desktop.structure::*;         // 导入 namespace 下所有成员
-import tenon.display.desktop.service;               // 导入 namespace
+import demo.gui.Widget;                             // 导入类成员
+import demo.gui.structure::*;                       // 导入 namespace 下所有成员
+import demo.gui.service;                            // 导入 namespace
 import mortise.lang.arrays;                         // 导入 namespace
 ```
 
@@ -290,6 +307,8 @@ s32 main(char** args)
     return 0;
 }
 ```
+
+- 顶层函数**可以重载**：同一作用域（同一 namespace，或同一文件的文件局部作用域）内同名、**形参类型列表**不同的多个函数是不同重载；调用点按实参静态类型选定（见[第 7.13 节](#713-方法顶层函数重载)）。`main` 是唯一入口，**不可重载**（出现第二个 `main` 一律报重复入口）。
 
 ### 6.2 访问修饰符
 
@@ -418,10 +437,12 @@ class <类名> implements <接口类名> {
 
 - `override` 后是 `<接口类>::<接口方法>`；**函数名可不同于接口方法名**。
 - 新函数**继承接口方法的权限级别**（接口方法隐式 `public`，故实现函数为 `public`）。
+- 目标按**签名唯一匹配**：接口可以声明多个同名重载方法；`override` 的形参类型列表必须与其中之一完全一致，接口没有匹配签名时报错，多个同名方法无法唯一确定时报歧义（见[第 7.13 节](#713-方法顶层函数重载)）。
+- 目标按**显式写出的接口名 + 签名**定位：实现类同时通过 `implements` 带了别的同签名接口契约时，不按 `implements` 顺序猜测目标。
 
 ```mortise
-class MyWindow implements service {
-    override service::createWindow WindowHandle makeWindow(u32 id) { ... }
+class MyRenderer implements Renderer {
+    override Renderer::draw u32 paint(u32 id) { ... }
 }
 ```
 
@@ -459,6 +480,8 @@ class Foo
 ```
 
 - 若构造函数无入参，可省略括号：`String s = new String;`。
+- **构造器可以重载**：同一类里可以声明多个同名构造器，按形参类型列表区分；`new C(实参)` / `C(实参)` 按实参的静态类型选定一个构造器（见[第 7.13 节](#713-方法顶层函数重载)）。
+- **隐式 `super()`**：子类构造器不写 `super(...)` 时，编译器隐式调用父类的**无参**构造器 —— 因此父类必须声明（或隐式拥有）一个可访问的无参构造器；父类只有带参构造器时，子类每个构造器都必须显式写 `super(实参)`（见[第 7.10 节](#710-继承与-super)）。
 
 ```mortise
 String()
@@ -491,7 +514,7 @@ class <类名> extends <父类> { ... }
 
 - **只允许继承一个父类**（单继承）。
 - 子类构造器通过 `super(...)` 调用父类构造器：
-  - `super()` 必须是子类构造器的**第一条语句**（否则报错）。
+  - `super()` 必须是子类构造器的**第一条语句**（非首条报错）。
   - 子类构造器**不写** `super()` 时，编译器**隐式插入** `super()`（调用父类无参构造器）。
   - 父类**没有可访问的无参构造器**时 → 编译期错误。
   - `super(实参)` 调用父类指定构造器。
@@ -507,6 +530,8 @@ class Child extends Parent
 ```
 
 ### 7.11 转换 `from` / `transform`
+
+`transform` / `from` 是**上下文关键字**（见[第 2.3 节](#23-关键字)）：只在类成员的声明位置按下面的形态识别；其它位置是普通标识符（可作返回类型、字段 / 变量 / 方法 / 类名）。两者都要求方法体（接口里只有 `iteration` 允许无体声明，见[第 7.12 节](#712-迭代协议iteration)）。
 
 **`transform`**：从本类转换为目标类型。
 
@@ -582,6 +607,7 @@ class Bag implements Iterable<s32>
 ```
 
 - 接口里的 `iteration` 是**虚方法**（虚表槽名 `__iteration`），因此通过接口静态类型遍历会分派到实现类的版本。
+- `iteration` 是**上下文关键字**（见[第 2.3 节](#23-关键字)）：只在类 / 接口成员起始位置按声明形态识别（`iteration T { ... }` / 接口纯声明 `iteration T;` / `override iteration ...`）；其它位置是普通标识符（可作变量 / 字段 / 方法 / 类名）。
 - 同一个类里 `iteration` 与 `transform` / `from` 无冲突；`transform` / `from` 仍是**编译期静态解析**。
 
 用法：`foreach (s32 x in bag) { ... }`（`bag` 为 `Bag` 或 `Iterable<s32>`）。
@@ -595,40 +621,143 @@ cannot modify 'coll' while iterating over it (foreach takes an immutable borrow 
 
 需要边遍历边修改时，先复制到临时数组再遍历副本。
 
+`iteration` 返回的数组是**借用视图**：`foreach (T x in bag)` 按借用语义遍历（见[第 11 章](#11-控制流)）；按值消费只适用于数组 place 加 `move` 或临时数组，`iteration` 结果本身不能被 `move`。
+
+### 7.13 方法/顶层函数重载
+
+同一作用域里可以声明多个**同名**函数/方法/构造器，只要**形参类型列表**不同；调用点在编译期按实参的**静态类型**选定唯一目标。重载适用于：
+
+- **类成员**：普通方法、构造器、`override` 实现（见[第 7.5 节](#75-实现接口-implements-与-override)）；
+- **顶层函数**：命名空间函数、无 namespace 的文件局部函数、`import` 进来的函数、预编译库导出的函数（见[第 6.1 节](#61-声明)）。
+
+`main` 是程序唯一入口，**不可重载**：出现第二个 `main` 一律报重复入口。
+
+**签名**：重载签名 = 按顺序排列的形参类型列表。
+
+| 规则 | 说明 |
+| --- | --- |
+| 返回类型不参与签名 | 同名、同形参类型、仅返回类型不同 ⇒ 重复声明 |
+| `final` 不入签名 | 形参的 `final` 只表示不可变借用，`final T&` 与 `T&` 是同一签名 ⇒ 重复声明 |
+| 可变参数是不同签名 | `T... xs` 与 `T[] xs` 是不同签名，可同时声明；调用时 `T...` 版本只在固定形参版本都不匹配时参与选择 |
+| 类型实参 | 泛型类按**声明**的形参类型计算签名（含类型参数名），不按特化后的类型；`require` 约束不参与签名 |
+
+**允许的重载**
+
+| 场景 | 说明 |
+| --- | --- |
+| 类内方法 | 普通类 / 抽象类 / 枚举类里同名、形参类型列表不同的多个方法 |
+| 接口方法 | 接口可以声明多个同名重载方法，实现类逐个实现 |
+| 构造器 | 同一类里多个同名构造器；`new C(...)`、`C(...)`、`throw C(...)` 与 `super(...)` 都按实参选定 |
+| 继承来的重载 | 子类可以新增与父类同名的重载；调用点同时看到基类候选 |
+| 覆写与重载共存 | 同名**同签名** = 覆写（返回类型须一致）；同名**不同签名** = 新重载，不是覆写 |
+| `super.m(...)` | 父类候选里按重载解析选定目标 |
+| 命名空间函数 | 同一 `(package, namespace)` 下同名、形参类型列表不同的多个顶层函数（跨文件的同 namespace 函数也属于同一重载集合） |
+| 文件局部函数 | 同一文件内（无 namespace）同名、形参类型列表不同的多个顶层函数；不同文件互不影响 |
+| `import` | 导入一个函数名时**同一 `(package, namespace, name)` 的全部重载一起导入**，不视为歧义；不同命名空间的同名函数才按既有规则报歧义 |
+| 库导出函数 | 预编译库的每个重载各导出一条 `fn` 记录（符号带签名键），消费侧把同名的多条 `fn` 当作重载候选（ABI 2 不变，见[第 15.4.4 节](#1544-mortise-元数据内容)） |
+
+**跨库重载限制**：同一 `(package, namespace)` 在已加载的预编译库中已导出同名函数时，本地在**同一命名空间**再声明同名函数一律拒绝（**即使形参签名不同**）—— 跨单元无法协调重载符号后缀，链接会撞符号。需要扩展重载集合时，把相关声明放回库源码重编，或让它们在同一编译单元内定义。
+
+**禁止的重载**
+
+| 场景 | 结果 |
+| --- | --- |
+| `main` | 不可重载：任何第二个 `main` 都报重复入口 |
+| 仅返回类型不同 | 同一签名 ⇒ 重复声明 |
+| `final T&` 与 `T&` | 同一签名 ⇒ 重复声明 |
+| 枚举构造器 | 枚举至多一个构造器（关联数据常量按它校验，见[第 7.4 节](#74-枚举类-enum)） |
+| 泛型方法 | 语言不支持泛型方法（见[第 9 章](#9-泛型)） |
+
+> 顶层函数与类成员的重载判定彼此独立：同一作用域内「同名同名 + 同签名」是重复声明，「同名不同签名」是重载；顶层函数与类 / 枚举 / 接口 / 注解同名仍按既有跨种类重名规则报错。
+
+**重载解析**：按实参的静态类型分三期，前一期无解才进入下一期。
+
+顶层函数调用的候选集合：当前文件（同 `decl_file`）的局部函数、当前 namespace 内可见的函数（自身 namespace 或 `import` 覆盖）、限定调用 `ns::f` / `ns.f` 所指 namespace 内的全部重载、`import` 进来的全部重载，以及预编译库导出的同名函数。只有一个候选时走既有调用检查路径（行为不变）；多个候选时按三期解析。
+
+1. **精确期**：实参静态类型与形参类型完全相同（类型身份一致、个数相同、非可变参数）。唯一命中即选中。
+2. **兼容期**：每个实参都能隐式转换到对应形参（含位置表达式 → `T&` 的隐式借用与 `null` 规则）。多个候选时按「更具体」消去：`A` 优于 `B` 当且仅当每个位置 `B` 的类型都能转换到 `A` 的类型、且至少一个位置类型不相同。
+3. **变参期**：只有前两期都无解时才考虑可变参数候选，尾部实参逐个按元素类型兼容。
+
+解析结果：
+
+- 没有匹配候选 ⇒ 编译错误（列出实参类型与候选签名）。
+- 多个同样最优 ⇒ 歧义错误；用**显式转换**确定目标，例如 `f((s32) x)`。
+- 实参按源码顺序**只求值一次**，重载解析不引入额外副作用。
+- 顶层函数无匹配 / 歧义的诊断：`no overload of 'f' matches the argument types (...)`、`ambiguous call to overloaded function 'f' (candidates: f(s32), f(char))`。
+
+**实现与覆写的额外约束**
+
+- 一个类同时实现的两个接口声明了**同签名**方法时，返回类型必须一致；不一致是编译错误（`conflicting interface contracts for '<方法>(<形参类型>)': …`）。
+- 同一个泛型接口不得用**不同实参列表**重复实现（`class C implements I<s32>, I<s64>` 非法：一个虚表槽无法承载两份实现）。
+- `override` 的实现名与祖先类方法**同名同签名**时，该实现同时接管祖先虚表槽（经基类引用分派到最派生实现），返回类型必须与祖先声明一致；祖先方法是 `final` 时不得覆写。
+
+```mortise
+package demo.overload;
+
+class Base {
+    public s32 hits;
+    public Base() { this.hits = 0; }
+    public Base(s32 seed) { this.hits = seed; }
+    public s32 add() { this.hits = this.hits + 1; return this.hits; }
+    public s32 add(s32 v) { this.hits = this.hits + v; return this.hits; }
+}
+
+class Derived extends Base {
+    public s32 tag;
+    public Derived() { super(); this.tag = 0; }
+    public Derived(s32 v, s32 t) { super(v); this.tag = t; }   // 构造器重载 + super(实参) 选定父构造器
+    public s32 add(s32 v) { return super.add(v) + 100; }       // 同签名：覆写
+    public s32 add(s32 a, s32 b) { return this.add(a + b); }   // 不同签名：新增重载
+}
+
+s32 main() {
+    Base b = new Derived(2, 7);
+    if (b.add(3) != 105) return 1;    // 虚分派到覆写版本：super.add(3) = 5
+    if (b.add() != 6) return 2;       // 从父类继承的 add()：6
+    Derived d = new Derived();
+    if (d.tag != 0) return 3;
+    if (d.add(1, 2) != 103) return 4; // add(3) → 覆写版本 → 103
+    return 0;
+}
+```
+
+**顶层函数重载示例**（命名空间函数与文件局部函数）：
+
+```mortise
+package demo.overload;
+
+namespace out;
+
+void show(s32 v) { /* 十进制整数 */ }
+void show(char[] s) { /* 字符串 */ }
+void show(bool v) { /* 布尔 */ }
+
+s32 main() {
+    show(1);          // 精确期：show(s32)
+    show("hi");       // 精确期：show(char[])
+    show(true);       // show(bool)
+    return 0;
+}
+```
+
 ---
 
 ## 8. 系统调用与服务
 
-系统调用/服务 API 通过**接口类**表达，类用 `implements` + `override` 提供实现。系统调用号由库文件（`.lib`）内部承载，应用层不接触。
+> **原设计已撤销**：早期规范曾设计「系统调用/服务 API 用接口类表达、系统调用号由 `.lib` 承载、
+> 应用层永不接触系统号」。该设计未落地，也不再保留。
 
-> 本语言**没有**独立的顶层 `syscall` / `implement` 声明关键字——系统调用一律通过接口类 + `implements`/`override` 表达（见[第 7.5 节](#75-实现接口-implements-与-override)）。
+当前实现口径：
 
-### 8.1 服务接口
-
-服务 API 声明为接口类（见[第 7.2 节](#72-接口类-interface)），方法签名即服务协议。
-
-```mortise
-public final interface service {
-    WindowHandle createWindow(CommonWindow window);
-}
-```
-
-### 8.2 实现服务
-
-类用 `implements` 声明实现某服务接口，用 `override` 提供实现（见[第 7.5 节](#75-实现接口-implements-与-override)）。
-
-```mortise
-class MyWindow implements service {
-    override service::createWindow WindowHandle makeWindow(CommonWindow window) { ... }
-}
-```
-
-### 8.3 系统调用号
-
-- 系统调用号由 `.lib` 内部承载（见[第 15.4 节](#154-动态库lib)），编译库时由工具链从 Tenon 编号表填入。
-- 应用层通过接口方法调用，**永不接触系统号**。
-
----
+- 语言层不提供系统调用声明语法（无 `syscall` / `implement` 关键字）；系统调用由**平台库**封装。
+- Tenon 平台库（`mortise.tenon.*`，位于 Tenon 仓库）用内建 `sys::invoke(nr, a1..a6)` 发起调用；
+  系统号来自 `user/syscall.h` / `kernel/include/syscall.h`（`SYS_*` 常量）。
+- 系统调用 ABI（6 个 `u64` 参数、`rax` 传号、返回 `u64`）见[第 15.3 节](#153-系统对接tenon)；
+  `sys::invoke` 用法见 [08 §3.3](../docs/08-内置注解与标准库.md#33-syswrite--sysread--sysgetpid--systime--syssleepmslinux-宿主调试原语)。
+- 应用层通过平台库高层函数使用系统能力；`sys::invoke` 仅作平台库的底层通道。
+- 窗口程序与 display_service 之间**不是** Mortise 接口类标准，而是 **IPC + 共享内存** 的 wire protocol：
+  Tenon 的 `desk_msg_t`（`object_id`/`opcode`/`size`/`data`）+ `SYS_SEND`/`SYS_RECV` + `SYS_SHM_*`；
+  第三方 display_service 只需实现该协议，Mortise 侧客户端绑定为 `mortise.tenon.desk`（Tenon 平台库）。
 
 ## 9. 泛型
 
@@ -648,17 +777,34 @@ class List<T>
 ### 9.2 约束
 
 - 类型参数默认**无约束**（可为任意类型，含内建标量、`copy class` 复制类型、所有权类）。
-- 可用 `extends` 加上界约束，限定必须继承自某类或实现某接口：
+- 用 `require` 声明**要求**（要求 = 通常所说的上界）：类型实参必须**名义上**满足每一条要求。
 
 ```
-class <类名><T extends <父类/接口>> { ... }
+class <类名><T require <要求1> & <要求2>, U require <要求3>> { ... }
 ```
 
 ```mortise
-class SortedList<T extends Comparable> { ... }
+interface Named { s32 name(); }
+interface Tagged { s32 tag(); }
+
+class SortedList<T require Comparable> { ... }
+class Registry<K require Key & Hashable, V require Named & Tagged> { ... }
 ```
 
-> 暂只支持**单上界**；多上界（`T extends A, B`）留待以后扩展。
+- **逗号**分隔多个类型参数；**`&`** 连接同一参数的多个要求（`<T require A & B, E require C>`）。
+- 要求是**名义上界**：类要求按继承链判定；接口要求按 `implements` 判定（含接口继承闭包）；基础类型要求按类型身份**精确匹配**。不做结构匹配。
+- 每个参数**至多一条非接口要求**（类 / 枚举 / 基础类型）；**接口要求不限条数**。
+- **重复要求报错**（`duplicate requirement 'A' for type parameter 'T'`）；**不做自动归一化 / 去重** —— 接口之间的包含关系（如 `interface A extends B`）不会自动合并，写 `T require A & B` 就是两条要求。
+- 多个非接口要求报错：`type parameter 'T' has more than one non-interface requirement ('B' and 'C'); at most one class/enum/basic type is allowed, interfaces are unlimited`。
+- 要求类型**不允许 `*` / `&` / `[]` 后缀**（不能要求指针 / 引用 / 数组类型；诊断：`requirement must be a class, interface, enum or basic type (got a pointer type)` / `… (got an array type)` / `… (got a reference type)`）。
+- 经类型参数访问成员时**沿全部要求查找**；同一成员名在多个要求里出现且来自不同所有者时报歧义。
+- 旧写法 `T require X` **不再接受**，报**迁移错误**（提示改写成 `T require X`）。
+
+```mortise error
+class Box<T extends Base> { ... }
+```
+
+错误文本：`parse error: the old generic bound syntax '<T extends X>' is no longer supported; use '<T require X>' (multiple constraints: '<T require A & B>')`
 
 ### 9.3 显式实例化声明
 
@@ -694,6 +840,7 @@ Mortise 采用 **Rust 所有权机制** 作为自动内存管理，裸指针则�
 - **移动语义**：赋值或传参时**移动所有权**，旧绑定失效。
 - **借用**：通过 `&` 借用访问而不转移所有权（见[第 3.3 节](#33-指针与引用)），由编译期借用检查保证安全性。
 - **无手动 `free`**：普通类型由所有权机制自动释放，不调用 `memory::free`。
+- **数组字面量**：`new T[]{...}` 产生的堆数组由持有它的变量拥有；元素是拥有类时随数组释放逐元素析构（见[第 3.2 节](#32-数组)）。
 
 ### 10.2 所有权细则
 
@@ -775,29 +922,28 @@ final class String
 
 ### 10.4 复制类型 `copy class`（句柄 / 值类型）
 
-所有权机制下，**普通 `class` 是所有权类型**：赋值/传参即移动，值只能被消费一次。但系统中常有一类**轻量、非持有的句柄**（如 `THandle`、`WindowHandle`、`ButtonComponent`）——它们只是对**别处托管的对象**的表达（在 Tenon 中即一个 `u32` id / 指针宽整数），本身**不拥有任何内存**。
+所有权机制下，**普通 `class` 是所有权类型**：赋值/传参即移动，值只能被消费一次。但系统中常有一类**轻量、非持有的句柄/标识**（如 `Fd`、`Token`、`Slot`）——它们只是对**别处托管的对象**的表达（通常是一个 `u32`/`u64` 整数），本身**不拥有任何内存**。
 
 这类类型用 **`copy` 修饰符**声明为**复制类型**，语义等价于 Rust 的 `Copy`：本应发生的"移动"被改为**拷贝**，因此原值仍可用。
 
 ```mortise
-copy class WindowHandle
+copy class Token
 {
     self u32 id;
 
-    void show() { ... }
-    void addComponent(WindowComponent& c) { ... }
+    void refresh() { ... }
+    void attach(Widget& c) { ... }
 }
 ```
 
 `copy class` 表示：**赋值 / 传参 / 返回 = 拷贝而非移动**，原值与副本都有效。`copy` 是类修饰符，可与其它修饰符组合（如 `final copy class Widget`：不可继承 + 可复制）。
 
 ```mortise
-WindowHandle mainWindow = service::createWindow(window);
-WindowHandle copy = mainWindow;   // 拷贝，两者都可用
-mainWindow.show();                // 原值仍有效
+Token mainToken = new Token;
+Token copy = mainToken;   // 拷贝，两者都可用
+mainToken.refresh();      // 原值仍有效
 ```
 
-**与跨进程传递结合（Tenon）**：像 `addComponent(button)` 这样的调用，实际上是把 `button` 的**值**（几个字段/句柄整数）拷贝进一条 RPC 消息（`rpc_msg_t{object_id, opcode, size, data[]}`，见 `kernel/include/service.h`），经 syscall（`SYS_SEND`）+ SHM 发给 DisplayService；发送后本地 `button` 即被丢弃。因此按钮/组件也是复制类型——传的永远是值，本地不持有远程对象。
 
 **规则：**
 
@@ -808,7 +954,7 @@ mainWindow.show();                // 原值仍有效
 - **析构**：复制类型不得拥有资源，因此**不定义析构函数**（或为平凡析构）；拷贝后不会有副作用清理。
 - **本质**：复制 = 按成员逐位拷贝，代价低廉（几个机器字），因此被频繁跨进程传递也没有所有权开销。
 
-> **结论**：改动所有权机制后，`THandle`/`WindowHandle = ...` **依然可用**——只要把句柄类型声明为 **`copy class`（复制类型）**，赋值就是拷贝而非移动，不存在"被消费一次后失效"的问题。
+> **结论**：句柄/标识类型声明为 **`copy class`（复制类型）** 后，赋值是拷贝而非移动，不存在"被消费一次后失效"的问题。
 
 ---
 
@@ -821,7 +967,8 @@ mainWindow.show();                // 原值仍有效
 | `if (条件) { } else { }` | 条件分支 |
 | `for (初始化; 条件; 步进) { }` | 计数循环 |
 | `while (条件) { }` | 条件循环 |
-| `foreach (T 变量 in 集合) { }` | 遍历集合 |
+| `foreach (T 变量 in 集合) { }` | 按借用视图遍历集合（Rust 式不可变借用） |
+| `foreach (T 变量 in move 数组) { }` | 按值消费一个数组 place（循环后数组变量失效） |
 | `switch (表达式) { case ...: default: }` | 多分支 |
 | `break` | 跳出循环 / switch |
 | `continue` | 跳过本次循环 |
@@ -846,6 +993,12 @@ switch (code)
     default: break;
 }
 ```
+
+**按值遍历（第 944 轮）**：`foreach (T x in move arr)` 消费数组变量 `arr`（循环后 `arr` 失效）；循环变量拥有元素（拥有类按值移动，可在体内再 `move` 给容器）。集合是**临时数组**（`new T[]{...}` 字面量、运行时长度 `new T[n]`、返回新建堆数组的调用）时**自动按值消费**，无需写 `move`。被消费的数组在正常结束以及 `break` / `continue` / `return` / `throw` 路径上释放尚未遍历的元素并释放数组块。
+
+**借用遍历**：`foreach (T x in coll)`（变量 / 字段 / 形参 / `iteration` 结果的数组视图）不拥有元素：循环体内只能读取与借用，从元素 `move` 出所有权报 `cannot move out of borrowed content`；循环期间修改集合沿用既有借用检查。
+
+`move` 的操作数必须是数组 place（`T[]`）：对 `List` / 接口或非数组使用报 `move requires an array value; iterate a List by reference`；操作数不是 place（表达式结果）报 `move requires an array variable or field (a place), not a computed value`。
 
 ---
 
@@ -911,8 +1064,8 @@ finally
 
 ```mortise
 this.count = 0;              // 当前实例成员
-window.setTitle("myApp");    // 实例方法
-service::createWindow(window); // namespace 成员
+widget.setTitle("demo");      // 实例方法
+draw::refresh(widget);        // namespace 成员
 ```
 
 ### 13.3 对象创建
@@ -920,8 +1073,15 @@ service::createWindow(window); // namespace 成员
 `new <类名>` 创建对象实例。
 
 ```mortise
-CommonWindow window = new CommonWindow;
+Widget widget = new Widget;
 String s = new String;
+```
+
+**数组字面量**：`new T[]{v1, v2, ...}` 创建数组（长度由元素个数推出；空字面量 `new T[]{}` 为 `null`）。元素类型可以是拥有类，见[第 3.2 节](#32-数组)：
+
+```mortise
+String[] names = new String[]{"a", "b"};   // char[] → String 转换，数组拥有元素
+String[] copy = names;                      // 移动（源 names 失效）
 ```
 
 ### 13.4 链式调用
@@ -1088,29 +1248,27 @@ Mortise 为 [Tenon 系统](../tenon)（x86_64 内核）设计，与 Tenon 的类
 **系统调用 ABI**
 
 - 内核 syscall 使用 **6 个 `u64` 寄存器参数**并返回 `u64`（见 `kernel/include/syscall.h` 的 `syscall_frame_type`）。
-- Mortise 的 `syscall` 声明在编译期映射到这个 ABI：每个参数编译为机器字（不足 64 位时扩展），返回值截断为目标宽度。
+- 内建 `sys::invoke(nr, a1..a6)` 按这个 ABI 发起调用：`nr` 走 `rax`、六个参数走 `rdi/rsi/rdx/r10/r8/r9`，返回 `u64`；平台库按需截断。
 - 系统调用号与 `user/syscall.h` / `kernel/include/syscall.h` 保持一致（`SYS_*` 常量）。
 
 **常见约定**
 
 - 字符串为 `null` 结尾的 `char[]`（C 兼容）。
 - 窗口句柄、尺寸、坐标等跨层结构通常用 `u32` 表达（见 `tenon-desktop` 的 `desk.h`：`u32 win_id`、`u32 x,y,w,h`）。
+- 窗口程序 ↔ display_service：`desk_msg_t` 消息（`SYS_SEND`/`SYS_RECV`）+ 共享内存（`SYS_SHM_*`，像素/事件环），
+  见 `tenon-desktop` 的 `desk.h`；协议与语言无关，不是 Mortise 接口类。
 - 鼠标增量、有符号局部坐标为 `s16`/`s32`。
 
 **命名提醒**
 
 - 内核中的 `kernel/mortise/` 模块是**内核终端行编辑模块**（`mortise_read`/`mortise_write` 系统调用的实现），与本语言的 Mortise **无关**——两者只是同名。
 
-**GUI 抽象（待实现）**
-
-- 规范示例中的 `tenon.display.desktop.service::createWindow`、`CommonWindow`、`WindowComponent`、`ButtonComponent` 等是一个面向 Mortise 的**高层对象式 GUI 抽象**。
-- 当前桌面环境（`tenon-desktop`）是 C 实现、基于 RPC（`SYS_SEND`/端口 10）+ SHM 的协议（`desk.h` 的 `desk_msg_t` + opcode），尚无对应的 Mortise 层。该包是面向未来的设计，具体映射待补充。
 
 ---
 
 ### 15.4 动态库（`.lib`）
 
-`.lib` 是 Mortise 的动态库产物（类比 DLL/SO），预编译后安装进 Tenon 系统库目录，由程序在运行时动态绑定调用。它同时是**系统调用号的承载层**：库内部完成系统调用，应用层永不接触系统号。
+`.lib` 是 Mortise 的动态库产物（类比 DLL/SO），预编译后安装进 Tenon 系统库目录，由程序在运行时动态绑定调用。
 
 #### 15.4.1 产物与声明
 
@@ -1118,9 +1276,9 @@ Mortise 为 [Tenon 系统](../tenon)（x86_64 内核）设计，与 Tenon 的类
 - **显式声明**：`library namespace <名称>;` 明确该单元编成 `.lib`。它**同时就是本文件的 `namespace`
   声明**（见[第 5 章](#5-命名空间)），并把该 namespace 标记为**库命名空间** —— **库的身份就是它的命名空间**。
 - **隐式推断**：不带 `library` 且含 `main` 入口 → `.elf`；无 `main` → 默认按 `.lib` 处理。
-- 一个 `.lib` 编译单元**不应含 `main`**（库无入口），`library` 关键字可顺带检查此约束。
+- 一个 `.lib` 编译单元**不应含 `main`**（库无入口），`library` 关键字可一并检查此约束。
 - **一致性要求**：一个 namespace 被声明为库命名空间后，**同 namespace 的所有文件都必须用
-  `library namespace` 声明**，不得与普通 `namespace <名称>;` 混用；否则报声明冲突（编译期错误）。
+  `library namespace` 声明**，不得与普通 `namespace <名称>;` 混用；混用报声明冲突（编译期错误）。
 
 ```mortise
 // tool.mor → tool.lib（成员都在库命名空间 toolfottenon 下；库路径 = <package>.<namespace>）
@@ -1181,32 +1339,39 @@ ELF 头 (ET_DYN, x86_64)
 .mortise
 ├─ 头：magic "MORTISE", ABI 版本, 目标架构(x86_64), 端序, 各子表偏移/大小
 ├─ 符号表   导出 API：函数/类/方法（名字已是限定名 mangle：`<package>$<namespace>$<名字>`）
-│           每个符号 = 名字 + 签名(返回/参数) + 所有权/借用标注 + 可见性(public/private/self)
+│           每个符号 = 名字(方法/构造器及重载的顶层函数带重载签名键，见 §7.13) + 签名(返回/参数) + 所有权/借用标注 + 可见性(public/private/self)
 ├─ 类型表   规范类型定义：结构布局(字段偏移/大小/对齐)、copy-vs-move、vtable 有无
 ├─ 泛型实例表  库内已实例化的泛型（自身用到 / 导出声明出现 / 显式 `instance` 声明，见 9.3；外部直接复用，不重复实例化）
 ├─ 注解表   @Name(参数) → 目标成员（库内定义的注解可被导入方使用）
-├─ syscall 表  内部 API → 系统号（编译库时由工具链从 Tenon 编号表填入，仅登记/文档用途）
 ├─ 依赖清单  本库 import 了哪些 .lib（名字 + ABI 版本，供 loader 传递解析）
 └─ 常量池  字符串字面量等
 ```
+
+**方法条目的签名键**：方法、构造器的发射符号一律带**重载签名键**（按形参顺序的类型规范化文本，定义见[第 7.13 节](#713-方法顶层函数重载)）：方法为 `<类符号>_<方法名><签名键>`，构造器为 `<类符号>_ctor<签名键>`；析构器至多一个，仍为 `<类符号>_dtor`（不带签名键）。签名键无参数时为 `$0`，有参数时按形参顺序串接 `$<类型键>`（基础类型/类型参数名直接用名字，类用类身份，数组 `A`、指针 `P`、引用 `R`、可变参数 `V` 前缀；`final` 不入键，故 `final T&` 与 `T&` 同键）。虚表槽键为「调用名 + 签名键」；接口方法的槽键另加**接口身份前缀**（`$i$<接口身份>$<调用名><签名键>`），使两个接口声明的同名同签名方法不会互撞。
+
+方法条目在元数据里是 `mth` 行：
+
+```
+mth <类> <kind> <名字> <槽号> <符号> <返回类型> <形参个数> <可见性> <签名键>
+```
+
+第 9 字段 `<签名键>` 对 `method` / `abstract` / `ctor` 必填，对 `dtor` / `transform` / `from` 写 `-`（这里的 `from` 是**元数据 kind 名**，属 ABI 字段，与用户语法关键字同名）；ABI 2 下缺该字段的 `method` / `abstract` / `ctor` 条目被拒绝加载（见[第 15.4.6 节](#1546-版本与更新)）。
+
+**顶层函数条目**：`fn <符号> <可见性> <包> <命名空间> <名字> <返回类型> <形参个数> [param…]`。同一重载集合的每个函数各写一条 `fn` 行，符号带签名键（如 `demo$math$print$s32`、文件局部 `app$f$0`）；读取侧把同 `(包, 命名空间, 名字)` 的多条 `fn` 当作重载候选。**ABI 版本不变（仍为 2）**：`fn` 行本来就记录发射符号，重载只是多行。
+
+**跨库重载限制**：同一 `(包, 命名空间)` 的预编译库已导出某函数名时，消费方本地再声明同名函数（**即使签名不同**）被拒绝；重载集合必须在一个库单元内完整定义（或作为同一编译单元一起编译）；跨单元时符号后缀无法协调。
 
 #### 15.4.5 跨库类型与所有权检查
 
 `.mortise` 的符号表/类型表携带**完整签名（含所有权/借用标注）与成员布局**，因此：
 
-- 应用 `import` 后调用 `desktop::createWindow(...)`，编译器读元数据即可校验类型与借用。
+- 应用 `import` 后调用库导出的函数或类方法，编译器读元数据即可校验类型与借用。
 - **动态链接边界上仍做编译期所有权/借用检查**——这是 Mortise 动态库区别于 C `.so` 的关键。
 - 库内定义的注解、泛型实例可被导入方直接使用。
 
-#### 15.4.6 syscall 登记
+#### 15.4.6 版本与更新
 
-- 库内代码在编译时把系统号作为**立即数写进 `.text`**（最快，无间接层）。
-- `.mortise` 的 syscall 表仅做登记/文档用途，供 loader 校验与权限登记，**不参与运行时替换**。
-- 应用层通过库导出的高层函数完成系统调用，**永不接触系统号**（见[第 8.2 节](#82-syscall)）。
-
-#### 15.4.7 版本与更新
-
-- `.mortise` 头含 **ABI 版本**：编译器/loader 在 `import` 时硬性核对，不匹配即报错，避免"库升级但应用按旧签名链接"的静默错。
+- `.mortise` 头含 **ABI 版本**：编译器/loader 在 `import` 时硬性核对，不匹配即报错，避免"库升级但应用按旧签名链接"的静默错。当前 ABI 版本为 **2**（第 942 轮由 1 升为 2：方法/构造器的发射符号与虚表槽键一律带重载签名键，见[第 7.13 节](#713-方法顶层函数重载)）；ABI 1 的库被拒绝加载：`unsupported metadata ABI version ('1', this compiler speaks 2)`。
 - 可选**包版本**：由安装元数据 / 工具链携带，**不属于语言语法**（`library namespace <名称>;` 不接受版本参数）。
 - **更新方式为直接替换 `.lib` 文件**（重新编译并替换），不做运行时热更新。
 
@@ -1214,60 +1379,11 @@ ELF 头 (ET_DYN, x86_64)
 
 ## 16. 完整示例
 
-### 16.1 窗口应用
-
-```mortise
-package myApp;
-
-import tenon.display.desktop.WindowHandle;
-import tenon.display.desktop.structure::*;
-import tenon.display.desktop.service;
-import mortise.lang.arrays;
-
-namespace main;
-
-s32 main(char** args)
-{
-    CommonWindow window = new CommonWindow;
-    window
-        .setTitle("myAppWindow")
-        .setSizeX(100)
-        .setSizeY(100)
-        .setMaxSizeX(100)
-        .setMaxSizeY(1001)
-        .setMinSizeX(100)
-        .setMinSizeY(100)
-        .setLocateX(0)
-        .setLocateY(0)
-        .setOnClose(null);
-
-    // 在移动 window 之前完成对 window 的最后操作
-    window.refresh();
-
-    // createWindow 以值接收，window 的所有权被移动给系统。
-    // 返回的 WindowHandle 是 copy class 复制类型：按值拷贝回来，mainWindow 正常可用。
-    WindowHandle mainWindow = service::createWindow(window);
-    mainWindow.show();
-
-    // ButtonComponent 也是 copy class 复制类型：
-    // addComponent 把 button 的值拷贝进 RPC 消息发给 DisplayService，之后 button 被丢弃
-    WindowComponent button = new ButtonComponent("buttonA");
-    button
-        .setLocateX(10)
-        .setLocateY(-10)
-        .setSizeX(10)
-        .setSizeY(10);
-
-    mainWindow.addComponent(button);
-}
-```
-
-### 16.2 字符串类
+### 16.1 字符串类
 
 ```mortise
 package mortise.lang;
 
-import tenon.system.memory;
 import mortise.exception::OutOfMemoryException;
 
 namespace std;
@@ -1310,10 +1426,10 @@ final class String
 | 编号 | 事项 | 当前假设 |
 | --- | --- | --- |
 | 1 | 编译流程 / 构建工具 | **已定（作者决定）**：编译为 ELF，复刻 Tenon Makefile 写入 disk.img；管线=词法→语法→语义(含注解展开)→所有权检查→代码生成→链接；提供 `mortise build/run`（见[第 15.2 节](#152-编译流程)） |
-| 2 | 泛型约束语法 | **已定（作者决定）**：`T extends <父类/接口>`，默认无约束，暂仅单上界（见[第 9.2 节](#92-约束)） |
+| 2 | 泛型约束语法 | **已定（第 948 轮）**：`<T require A & B, E require C>`；逗号分参数、`&` 连要求；接口要求可多条、非接口要求至多一条；重复要求报错、不做自动归一化；旧 `T require X` 报迁移错误（见[第 9.2 节](#92-约束)） |
 | 3 | 异常捕获语法 | **已定**：C++ 风格 `try/catch/throw`，多 `catch` + `catch(...)` + `finally`（保留）（见[第 12 章](#12-异常处理)） |
 | 4 | **注解 `annotation`** | **已定**：声明式 `[权限] annotation <名> [extends ...] { 参数 }`；内置 `@Getter`/`@Setter`/`@Data` 生成规则已定义（见[第 15.1 节](#151-注解annotation)） |
 | 5 | **`main` 函数签名** | **已定**：`s32 main(char** args)`，args 为以 `null` 结尾的字符串数组，返回退出码 `[0,255]`、`0`=成功（见[第 14 章](#14-入口点)） |
 | 6 | **所有权 / 借用细则** | **已定**：与"默认可变、`final` 只读"统一，**`&` 默认可变**（独占借用）、`final Foo&` 不可变（可多并存）；与 Rust 的 `&` 默认不可变不同，为命名一致性的有意背离（见[第 10.2 节](#102-所有权细则)） |
-| 7 | **Tenon 对齐细则** | 基础类型与 ABI 已对齐（见[第 3.1 节](#31-基础类型)、[第 15.3 节](#153-系统对接tenon)）；`tenon.display.desktop` 高层 GUI 抽象为面向未来设计，待实现 |
+| 7 | **Tenon 对齐细则** | 基础类型与 ABI 已对齐（见[第 3.1 节](#31-基础类型)、[第 15.3 节](#153-系统对接tenon)）；原高层 GUI 抽象设计已撤销 |
 | 8 | **复制类型 `copy class`** | **已定**：用关键字 `copy class` 声明复制类型，取代原注解方案（见[第 10.4 节](#104-复制类型copy-类)）；字段约束已细化：仅含标量/复制类型/裸指针，禁所有权类与数组，无析构；`copy` 已加入保留字 |

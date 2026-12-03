@@ -12,9 +12,9 @@
 - `src/ast.h` / `src/ast.c`：AST 定义与打印（按 arena 设计不释放节点）。
 - `src/parser.c`：递归下降语法分析器，覆盖核心语法——
   包 / 库(`library namespace …;`) / 导入(含 `.`、`::member`、`::*`、`.**`) / 命名空间 / 注解声明与使用 /
-  class / copy class / interface(接口类) / abstract(抽象类) / enum(枚举类) / 泛型(`<T extends …>`) /
+  class / copy class / interface(接口类) / abstract(抽象类) / enum(枚举类) / 泛型(`<T require …>`) /
   继承(extends) / 实现接口(implements + override) / 构造 / 析构 / 方法(含无体抽象方法) / 字段(self/final) /
-  transform / from(含 `construct` 简写) / 控制流(if/else, for/while/foreach, switch/case, break/continue/return,
+  上下文关键字 transform / from / iteration（含 `construct` 简写）/ move / require、控制流(if/else, for/while/foreach, switch/case, break/continue/return,
   try/catch(含 `catch(...)`)/finally, throw) / 显式转换 `(类型)表达式` / 完整运算符与优先级（三目、位、逻辑、移位、赋值）。
 - `src/main.c`：驱动 CLI。`mortisec <file>` 打印 token 流；`mortisec --parse <file>` 打印 AST；
   `mortisec --check <file>` 运行语义/类型检查；`mortisec --emit <file>` 生成 x86_64 汇编。
@@ -32,7 +32,7 @@
 - **所有权/借用**：移动语义（赋值/传参/返回移动，移动后使用报错）；借用（`&` 可变独占、`final Foo&` 不可变可多并存、借用冲突、借用期间不可移动）。
 - **注解展开**：`@Getter`/`@Setter`/`@Data` 在语义阶段生成 getter/setter 并附加到类成员（`final` 字段不生成 setter）。
   注解是普通成员：使用前需 `import mortise.util.annotation.data::Getter;`（或 `::*`）—— 规范 4.2/15.1。
-- **泛型**：`class<T extends Bound>` 声明与约束校验；`Foo<s32>` 使用与类型参数数量校验；泛型方法调用/返回的类型替换。
+- **泛型**：`class<T require Bound>` 声明与约束校验；`Foo<s32>` 使用与类型参数数量校验；泛型方法调用/返回的类型替换。
 - **定长数组**：`new Type[size]`（`size` 为整数表达式，非整数报错）；`new Type[]` 空数组。
 
 **后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
@@ -44,6 +44,131 @@
 > 库模型（规范 15.4）已打通三阶段：导出元数据 → `--lib` 读回消费 → 跨 `.lib` 继承/接口/注解/依赖传递；
 > 运行期动态绑定由 Tenon loader 负责（不在本仓库）。**特性编号、逐条状态与已知限制以 
 > 特性表与 §5 待办为准** —— 本节以下保留各轮的历史记述，仅作设计背景，可能落后于现状。
+>
+> **方法/构造器重载（第 942 轮）**：同一类里可声明多个同名方法/构造器，按**形参类型列表**区分
+> （返回类型不参与签名、`final` 不入签名、`T...` 与 `T[]` 是不同签名）；调用点按实参静态类型经
+> 「精确 → 兼容 → 变参」三期解析选唯一目标（歧义要求显式转换）；支持继承来的重载、覆写与重载共存、
+> 接口方法重载、构造器重载与 `super(...)` 选定父构造器。方法/构造器的发射符号一律带签名键
+> （`<类>_<方法名><sig>` / `<类>_ctor<sig>`），元数据升 **ABI 2**（`mth` 行第 9 字段 `<sig>`），
+> ABI 1 库被拒绝加载。范围外：仅返回类型不同、`final T&` 与 `T&`、枚举构造器、泛型方法（顶层函数重载自第 946 轮起支持）。
+> 设计契约，语言语义见 `mortise-spec.md` §7.13。
+>
+> **顶层函数重载 + 标准库输出 API 合并（第 946 轮）**：同一作用域（同 namespace，或同一文件的文件局部作用域）内的
+> 顶层函数可按**形参类型列表**重载；`import` 一个函数名时该名字的全部重载一起导入，预编译库每个重载各一条 `fn` 行
+> （符号带签名键，ABI 2 不变），`main` 不可重载。`mortise.io.stdio` 的 `print` / `println` 改为**重载函数**
+> （`char[]` / `char[] , n` / `char` / `bool` / 各整型宽度 / `f32` / `f64`，`println()` 仅换行），删除
+> `printInt` / `printlnInt` / `printChar` / `printlnChar` 等旧名（`printHex` / `printlnHex` / `newline` / 输入函数保留）。
+> 设计契约，语言语义见 `mortise-spec.md` §7.13。
+>
+> **上下文关键字（第 943–948 轮）**：保留字 **43 → 41 → 40**；`from` / `transform` / `iteration` / `require` 均退出保留字表改为
+> **上下文关键字**（`from` / `transform` 只在类成员声明位置分别声明用户转换；`iteration` 只在类 / 接口成员声明位置
+> 声明迭代协议），新增 `move` 上下文关键字（`finally` / `in` 为既有），第 948 轮新增泛型约束上下文关键字 `require`；其余位置可作变量 / 字段 / 方法 / 类名。
+> `from` 的改名史：第 943 轮曾改为 `convert`，第 945 轮**回退为 `from`**（旧 `convert` 写法不再接受）；
+> 元数据/ABI 与发射符号不变（`mth` kind 仍 `from`、`<类>___from$<源类型>`）。
+>
+> **按值遍历/拥有类数组字面量（第 944 轮）**：`foreach (T x in move 数组)` 按值消费数组、临时数组自动按值消费
+> （借用视图语义不变）；`new T[]{...}` 支持**拥有类元素**（元素移动/转换构造、逐元素析构、异常安全）；新增 `test-leaks` 泄漏门禁。
+> 设计契约，语义见 `mortise-spec.md` §2.3/§11。
+>
+> **标准库 Thread（第 947 轮）**：新增 raw 动态线程原语 `sys::spawnThreadArg(entry, arg)` / `sys::joinThreadArg(handle)`
+> （每次 spawn 一块 mmap：`[state 4 KiB][guard 4 KiB][stack]`，栈取 `RLIMIT_STACK` 当前值、unlimited 时兜底 8 MiB，
+> `CLONE_THREAD|CLONE_CHILD_CLEARTID`，`join` 用 futex 等完成字后 `munmap`）；标准库 `mortise.util.concurrent.thread`
+> 提供 `Runnable` / `ThreadStatus` / `Thread<T require Runnable>`（move 任务、`start` / `join` / `take`、析构自动 `join`）。
+> 旧的 `sys::spawnThread` 4 槽静态池保持不动（原型/回归用，业务代码用 `Thread<T>`）。
+> 设计契约，运行时细节见 `docs/11` 附十。
+>
+> **泛型约束 `require`（第 948 轮）**：泛型约束改为 `<T require A & B, E require D>` —— **逗号**分类型参数、**`&`** 连同一参数的要求；
+> 每个参数至多一条**非接口**要求（类 / 枚举 / 基础类型），**接口要求不限条数**；要求是名义上界（类按继承链、接口按 `implements`、基础类型精确匹配）；
+> **重复要求**报错、**不做自动归一化 / 去重**；要求类型**不允许 `*` / `&` / `[]` 后缀**；经 `T` 访问成员沿全部要求查找（冲突报歧义）。
+> 旧 `<T extends X>` **一次性迁移**为 `<T require X>`，旧写法报迁移错误；`require` 是**上下文关键字**（保留字仍 40，上下文关键字 7 个）。
+> 标准库 `Thread<T require Runnable>` 等全量迁移。设计/实现见 `mortise-spec.md` §9.2 与 `docs/05` §5.10。
+>
+> **线程安全边界 + 同步原语（第 949 轮）**：标准库 `mortise.util.concurrent.thread` 新增 `ThreadSafe` 标记接口（`Runnable extends ThreadSafe`）、
+> 原子包装 `AtomicBool` / `AtomicI32` / `AtomicI64` / `AtomicU64` / `AtomicUsize`（`load` / `store` / `fetchAdd` / `fetchSub` / `fetchAnd` / `fetchOr` / `fetchXor` / `swap` / `compareAndSet`；
+> `load` / `store` 前后各一条 `mfence`（seq-cst），RMW 是单条 `lock` 指令）、`Mutex<T>` 自旋锁 + `MutexGuard<T>`（`valuePtr()` 返回 `T*`、析构自动解锁）。
+> raw `sys::spawnThreadArg` 现在要求 entry 形参**类型**与第二实参都带 `ThreadSafe`（B-推荐版跨线程边界检查；`Runnable` 自动满足）；不满足即编译错误。
+> 内存序参数未做；`Condvar` 已在第 950 轮补上（见下）。回归：`tests/stdlib/sync`（16 线程共享 `AtomicI32` + `Mutex`）、`tests/sema/spawn_thread_arg_not_threadsafe`。
+> 细节见 `docs/08` §4.3.2 与 `docs/11` 附十一。
+>
+> **Condvar + futex（第 950 轮）**：新增 raw `sys::futexWait(ptr, expected)` / `sys::futexWake(ptr, n)`（x86_64 futex syscall 202；`FUTEX_WAIT` 仅在 `*ptr == expected` 时睡眠、`timeout = NULL` 无超时；`FUTEX_WAKE` 最多唤醒 n 个，`n = INT32_MAX` 为全部）。标准库 `Condvar<T>` 必须与 `Mutex<T>` 配套：`wait(MutexGuard<T>&)` 先释放 guard 锁 → `futexWait` 睡 → 醒来重新加锁；`notifyOne` / `notifyAll` 递增内部 `seq` 后唤醒；**无超时、允许伪唤醒**，调用方必须在外层用 `while (!谓词) wait(g);`。`MutexGuard` 新增 `unlock()` / `relock()` / `isLocked()`，析构只解仍持有的锁。回归：`tests/stdlib/condvar`（waiter + 主线程置值/notify，`--check-leaks` 0 泄漏）；细节见 `docs/08` §4.3.2 与 `docs/11` 附十二。
+>
+> **fs.readFile 单次 open 优化（第 989 轮）**：`mortise.io.fs.readFile` 原先先 `size(path)`（开/关一次）取大小、再 `openRead` 一次；现改为**一次 `openRead` + `lseek(SEEK_END)` 取大小 + `lseek(SEEK_SET)` 复位**后读取，任一步失败均 `close` 返回 `null`；1 GiB 上限与「首读未满 64 KiB 分块补齐」逻辑不变（API/行为不变）。文档块/夹具/体积不变；说明见 `docs/08` §4.4.2。
+>
+> **新增 `mortise.data.jsonpath`（第 988 轮）**：`jsonPath(data, path, out)` 读嵌套 JSON 标量到 `out`（路径 `a.b[2].c`；字符串反转义含 `\n`/`\t`/`\r`/`\b`/`\f`/`\uXXXX` 基本 BMP；数字/true/false/null 原样文本；缺失/非法/缓冲不足 -1）；`jsonPathInt(..., fallback)` / `jsonPathBool(..., fallback)`。只读**合法** JSON、不做完整校验/写/通配/过滤。stdlib **55 → 56**（数据层 5→6）；回归 `tests/stdlib/jsonpath`（`--check-leaks` 0）；API/路径/限制见 `docs/08` §4.8.6。
+>
+> **csv 新增 `CsvWriter`（第 987 轮）**：`mortise.data.csv` 新增 `CsvWriter`（**扁平 CSV 写入**；构造 `(initialCap)` <16 按 16）；`field(char[])` 写字段（含逗号/双引号/换行时加引号、内部 `"` 翻倍）；`endRow()` 写换行；`finish(out)` 复制并返回长度（不足 **-1**）；只做 CSV 文本输出（无解析/表头/类型，`endRow` 固定 `\n`）。stdlib 文件数仍 **55**（只扩展现有库）；回归 `tests/stdlib/csvwriter`（`--check-leaks` 0）；API/限制见 `docs/08` §4.8.2。
+>
+> **新增 `mortise.data.jsontree`（第 986 轮）**：`JsonWriter`（**嵌套 JSON 写入**；构造 `(initialCap)` <8 按 8；每层栈管理逗号/数组/等 key）：`beginObject`/`endObject`、`beginArray`/`endArray`、`key`、`string`/`integer`/`boolean`/`nullValue`；`finish(out)`（**depth 必须 0**、不足 -1）；对象内先 key 后值、数组内禁 key、根单值；转义同 jsonwriter（控制字符按码）。stdlib **54 → 55**（数据层 4→5）；回归 `tests/stdlib/jsontree`（`--check-leaks` 0）；API/语义见 `docs/08` §4.8.5。
+>
+> **数学层新增 vector（第 985 轮）**：新增 `mortise.math.vector`：`Vec2`（x/y）与 `Vec3`（x/y/z，f64）；构造 `Vec2(x,y)` / `Vec3(x,y,z)`；`add`/`sub`/`scale`/`dot`/`lengthSq`/`length`/`normalize`（**零向量返回零向量**，不抛）/`equals`（f64 精确比较）；Vec3 另有 `cross`。stdlib **53 → 54**（数学层 4→5）；回归 `tests/stdlib/vector`（`--check-leaks` 0）；API/限制见 `docs/08` §4.10.5。
+>
+> **新增 `mortise.util.bitbuffer`（第 984 轮）**：`BitWriter`（固定容量 u8[]、**LSB-first**；构造 `(capacity)`；`write(u32, 0..32)` → bool、容量不足 false；`copyTo(char[])` → 字节数或 -1；`bitLength`/`byteLength`/`capacityBytes`/`clear`）与 `BitReader`（借用 u8[]+位长；`read(s32, u32*)` → bool、越界 false；`bitLength`/`position`/`remaining`）。stdlib **52 → 53**（容器层 18→19）；回归 `tests/stdlib/bitbuffer`（`--check-leaks` 0）；语义/限制见 `docs/08` §4.2.20。
+>
+> **ini 新增 `iniRemoveInto`（第 983 轮）**：`mortise.data.ini` 新增 `iniRemoveInto(data, section, key, out)` → `s32`（写调用方缓冲，返回长度；不足 -1）：删除 `(section, key)` 所在**整行（含行尾换行）**并保留其余行；**键不存在时输出原文副本**；重复键只删第一条。stdlib 文件数仍 **52**（只扩展现有库）；回归 `tests/stdlib/ini3`（`--check-leaks` 0）；API/语义见 `docs/08` §4.8.3。
+>
+> **新增 `mortise.text.template`（第 982 轮）**：新增 `mortise.text.template`：`renderOne(char[] tpl, char[] key, char[] value)` → **新建 `char[]`**，把所有 `{{key}}` 替换为 `value`；**不递归替换 value 内的占位符**；无匹配返回原文副本；空 key 匹配 `{{}}`；缺失 `}}` 不替换。一次只替换一个 key，无转义/条件/循环/嵌套。stdlib **51 → 52**（文本层 7→8）；回归 `tests/stdlib/template`（`--check-leaks` 0）；语义/限制见 `docs/08` §4.5.8。
+>
+> **JsonArrayWriter 扁平数组（第 981 轮）**：`mortise.data.jsonwriter` 新增 `JsonArrayWriter`（扁平 JSON 数组；构造 `(initialCap)` <8 按 8、构造写 `[`）；`putString(value)` / `putInt(s64)` / `putBool` / `putNull`（无 key、逗号分隔）；`finish(out)` 写 `]` 并复制，返回长度或 **-1**；转义规则同 `JsonObjectWriter`，并修正 `\b`/`\f`/`\r`/`\t` 按字符码 8/12/13/9 判定（避免把 `b`/`f` 误转义）。stdlib 文件数仍 **51**（只扩展现有库）；回归 `tests/stdlib/jsonarray`（`--check-leaks` 0）；API/限制见 `docs/08` §4.8.4。
+>
+> **hash.sha256Raw + HMAC 优化（第 980 轮）**：`mortise.security.hash` 新增 `sha256Raw(char[] data, char[] out)` → `s32`（写 **32 字节大端原始摘要**、返回 32；`out < 32` 返回 -1）；`sha256` 与 `sha256Raw` **共用 `sha256Digest` 核心**。`hmacSha256` 改为用 `sha256Raw` 做超长密钥哈希与内层摘要，**避免 hex 往返**（API/输出不变）。stdlib 文件数仍 **51**（只扩展现有库）；回归 `tests/stdlib/hashraw`（`abc` 32 字节向量 + 缓冲不足；`--check-leaks` 0）；说明见 `docs/08` §4.7.1 / §4.7.2。
+>
+> **bytering 扩展 peekAt/skip/writeAll/readFull（第 979 轮）**：`mortise.util.bytering` 新增 `peekAt(usize offset, u8* out)`（相对 head 窥视，越界 false）/ `skip(usize n)`（丢弃并返回实际数）/ `writeAll(u8[] src)`（尽量写满，返回实际写入；同 `write`）/ `readFull(u8[] dst)`（尽量填满，返回是否填满；dst 空视为 true）。stdlib 文件数仍 **51**（只扩展现有库）；回归 `tests/stdlib/ringbuffer2`（`--check-leaks` 0）；API/示例见 `docs/08` §4.2.19。
+>
+> **数学层新增 matrix（第 978 轮）**：新增 `mortise.math.matrix`：`Mat2`（`public f64 a00/a01/a10/a11`，行主序）；构造 `Mat2(a00,a01,a10,a11)` / `Mat2()` 单位阵；`add`/`sub`/`mul(Mat2&)`/`scale(f64)`/`transpose`/`det`/`trace`/`inverse`（**奇异返回全 0 矩阵**，不抛）/`equals`（f64 精确比较）；所有运算返回新对象。stdlib **50 → 51**（数学层 3→4）；回归 `tests/stdlib/matrix`（`--check-leaks` 0）；API/语义/限制见 `docs/08` §4.10.4。
+>
+> **regex 顶层备选 `|`（第 977 轮）**：`mortise.text.regex` 支持**顶层备选** `a|b|c` —— 按未转义、字符类外的 `|` 分段分别匹配；`regexFind` 取所有备选中**最早**匹配位置，`regexFullMatch` 任一备选整串匹配即 true；`^`/`$` 可在每个备选开头/结尾生效；`\|` 是字面 `|`、`[|]` 是类成员、**空备选合法**；仍不支持分组/嵌套选择。stdlib 文件数仍 **50**（只扩展现有库）；回归 `tests/stdlib/regex3`（`--check-leaks` 0）；语法/限制见 `docs/08` §4.5.5。
+>
+> **新增 `mortise.data.jsonwriter`（第 976 轮）**：新增 `mortise.data.jsonwriter`：`JsonObjectWriter`（顺序写**扁平 JSON 对象**；构造 `(initialCap)`，<8 按 8）；`putString`/`putInt`/`putBool`/`putNull`（逗号分隔、首个无逗号）；`finish(out)` 写 `}` 并复制，返回总长度或 **-1**；字符串转义 `"`/`\`/`\b`/`\f`/`\n`/`\r`/`\t` 与 `<0x20` 的 `\u00XX`（key/value 同样转义）。stdlib **49 → 50**（数据层 3→4）；回归 `tests/stdlib/jsonwriter`（`--check-leaks` 0）；API/转义/限制见 `docs/08` §4.8.4。
+>
+> **SHA-256 消息扩展工作区复用（第 975 轮）**：`mortise.security.hash` 的 `sha256Compress` 原先**每个 64 字节块**都 `new u32[64]` 作为消息扩展 `w`；现由 `sha256()` **每次调用分配一次 `w`** 并传入 `sha256Compress` 复用（K 常量表已在第 974 轮复用）。API/输出/已知向量不变（hash/hash3/hash4/hmac fixtures 全过）；文档块/夹具/体积不变；说明见 `docs/08` §4.7.1。
+>
+> **SHA-256 轮常量表复用（第 974 轮）**：`mortise.security.hash` 的 `sha256` 优化 —— 原先 `sha256Compress` **每轮**调用 `sha256K(i)`，每次 `new u32[64]` 并重填 64 个常量（每块 64 次分配）；现改为 **`sha256KTable()` 在每次 `sha256` 调用时创建一次**、传入 `sha256Compress` 复用，每个块不再分配常量表。API/输出/已知向量不变（HMAC 与 `hash_main`/`hash3_main`/`hash4_main` 全过）；文档块数/夹具数不变；说明见 `docs/08` §4.7.1。
+>
+> **时间层新增 format（第 973 轮）**：新增 `mortise.time.format`：`formatPattern(s64 unixSec, char[] pattern, char[] out)` → `s32`（按模式写日期时间到调用方缓冲，返回长度；缓冲不足 -1；年份越界 -1）；token `YYYY`/`MM`/`DD`/`hh`/`mm`/`ss`（2 位补零），其它字符原样，反斜杠转义下一字符；UTC，依赖 `calendar`。stdlib **48 → 49**（时间层 3→4）；回归 `tests/stdlib/timeformat`（epoch/闰日/字面量/转义/缓冲不足；`--check-leaks` 0）；token/限制见 `docs/08` §4.6.4。
+>
+> **安全层新增 hmac（第 972 轮）**：新增 `mortise.security.hmac`：`hmacSha256(char[] key, char[] message, char[] out)` → `s32`（输出 **64 个小写十六进制字符**，与 `hash.sha256` 文本格式一致；`out` 容量 < 64 返回 **-1**）；密钥 > 64 字节先 `sha256(key)`；内部 64 字节 `ipad(0x36)`/`opad(0x5c)`；依赖 `mortise.security.hash::sha256`。stdlib **47 → 48**（安全层 1→2）；回归 `tests/stdlib/hmac`（RFC 4231 向量 + 经典 key/message + 空 key/message + 长密钥；`--check-leaks` 0）；API/语义/限制见 `docs/08` §4.7.2。
+>
+> **数学层新增 fraction（第 971 轮）**：新增 `mortise.math.fraction`：`Fraction`（`public s64 num` / `public s64 den`，**构造时约分、分母恒为正**；`den = 0` 规范成 `0/1`）；构造 `(num, den)` / `(num)`；`isZero`/`isNegative`/`toF64`/`add`/`sub`/`mul`/`div`（除 0 → `0/1`，不抛）/`neg`/`compareTo`/`equals`/`toString`（`"a/b"`）；**溢出未定义**（s64 运算）。stdlib **46 → 47**（数学层 2→3）；回归 `tests/stdlib/fraction`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.10.3。
+>
+> **新增 `mortise.util.bytering`（第 970 轮）**：新增 `mortise.util.bytering`（`ringbuffer` 与 `examples/ringbuffer.mortise` 文件词干冲突，库名用 **bytering**）：`ByteRing`（**定长 u8 环形缓冲**，固定容量、无扩容）；构造 `ByteRing(capacity)`（<1 按 1）；`capacity`/`size`/`free`/`isEmpty`/`isFull`/`clear`；`push`（满 false）/`pop`/`peek`（空 false）；`write`/`read` **部分写读**返回实际字节数。stdlib **45 → 46**（容器层 17→18）；回归 `tests/stdlib/bytering`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.2.19。
+>
+> **新增 `mortise.util.strmap`（第 969 轮）**：新增 `mortise.util.strmap`：`StrIntMap`（String 键→s32、**线性扫描 O(n)**、适合小配置表；避免字符串哈希复杂度）；构造 `StrIntMap(capacity)`；`put`（已存在更新）/`get(key, fallback)`/`containsKey`/`remove`（保持插入顺序）/`size`/`isEmpty`/`capacity`/`reserve`/`clear`；`put` 时键**复制到内部扁平 `char[]` 区**（不依赖 `String` 类；初版用 String 键会让 `--gc` 跨文件保留 String 类、wordcount --stdlib 一度 **49 985 B**，改后回到 **36 067 B**）。stdlib **44 → 45**（容器层 16→17）；回归 `tests/stdlib/strmap`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.2.18。
+>
+> **新增 `mortise.text.casing`（第 968 轮）**：新增 `mortise.text.casing`（`case` 是关键字，库名用 casing）：`toCamel` / `toPascal` / `toSnake` / `toKebab` / `toUpperSnake`（均返回新建 `char[]`）。分词：`_` / `-` / 空格 / tab 分隔 + **驼峰边界**（小写/数字后接大写）；连续大写（`HTTP`、`XMLParser`）当一个词、**不拆缩写**；首尾/连续分隔符丢弃；空串返回空数组；仅 ASCII。stdlib **43 → 44**（文本层 6→7）；回归 `tests/stdlib/casing`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.5.7。
+>
+> **regex 支持 `{m}` / `{m,}` / `{m,n}`（第 967 轮）**：`mortise.text.regex` 量词从 `*` / `+` / `?` 扩到 **`{m}`**（恰好 m 次）/ **`{m,}`**（至少 m 次，n 省略=无上限）/ **`{m,n}`**（[m,n] 次）；贪婪；`m`/`n` 十进制、上限 `INT_MAX`；非法/不完整量词（`{x}`、`{2,1}`、无 `}`）**按字面量继续匹配**。stdlib 文件数仍 **43**（只扩展现有库）；回归 `tests/stdlib/regex2`（边界/`{0}`/非法量词/字符类组合）；语法与限制见 `docs/08` §4.5.5。
+>
+> **ini 新增写入 `iniSetInto`（第 966 轮）**：`mortise.data.ini` 新增 `iniSetInto(data, section, key, value, out)` → `s32`（写入调用方缓冲，返回长度；缓冲不足 -1）。已存在则替换该键值并保留其余行；不存在时 section 存在 → 插到该 section 末尾（下个 section 前），不存在 → 追加 `[section]`；全局键插到第一个 section 之前；保留注释 / 其它行。stdlib 文件数仍 **43**（只扩展现有库）；回归 `tests/stdlib/ini2`（`--check-leaks` 0）；API/语义/限制见 `docs/08` §4.8.3。
+>
+> **数学层新增 complex（第 965 轮）**：新增 `mortise.math.complex`：`Complex`（`public f64 re` + `public f64 im`；构造 `Complex(re, im)` / `Complex(re)`）；`add`/`sub`/`mul`/`div`（分母 0 返回 `0+0i`，不抛）/`neg`/`conjugate`/`absSq`/`abs`（sqrtF64）/`equals`（f64 精确比较）；所有运算返回新对象。stdlib **42 → 43**（数学层 1→2）；回归 `tests/stdlib/complex`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.10.2。
+>
+> **新增数学统计层 `mortise.math`（第 964 轮）**：新增层 `mortise.math`（`package mortise.math;`）与首个库 `mortise.math.statistics`（`stdlib/mortise/math/statistics.mortise`；库名 **statistics**，避免与 `examples/stats.mortise` 词干冲突）：`f64[]` 的 `mean` / `variance(f64[], bool sample)`（`sample` 为 true 用 n-1、false 用 n）/ `stddev` / `median`（复制后排序，奇偶）/ `percentile(f64[], f64 p)`（p 夹到 [0,1]、线性插值）；空数组均 0.0；依赖 sort.sortF64 / arrays.copyF64 / lang.math.sqrtF64。stdlib **41 → 42**（层 **9 → 10**）；回归 `tests/stdlib/stats`（18 条断言，`--check-leaks` 0）；API/语义/限制见 `docs/08` §4.10.1。
+>
+> **heap 扩展 Int64Heap / F64Heap（第 963 轮）**：`mortise.util.heap` 新增 `Int64Heap`（s64）与 `F64Heap`（f64，NaN 行为未定义），API 与 `IntHeap` 对称：构造 `(cap)` 小根 / `(cap, maxFirst)` 大根；`push` / `peek`（空 0 / 0.0）/ `pop`（空 0 / 0.0）/ `tryPop(T* out)` / `size` / `isEmpty` / `capacity` / `clear`；允许重复值、按需倍增。stdlib 文件数仍 **41**（只扩展现有库）；回归 `tests/stdlib/heap2`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.2.17。
+>
+> **arrays 扩展 f64/u8/bool（第 962 轮）**：`mortise.lang.arrays` 新增 `f64[]`（size/equals/index/fill/fillRange/copy/copyN/reverse/sum/min/max，空数组 sum/min/max=0.0）、`u8[]`（size/equals/index/fill/copy/reverse/sum→u64）、`bool[]`（size/equals/index/fill/copy/reverse/count/any/all，空数组 any=false / all=true）。stdlib 文件数仍 **41**（只扩展现有库）；回归 `tests/stdlib/arrays2`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.1.6。
+>
+> **标准库 HTML 实体转义（第 961 轮）**：新增 `mortise.text.html`：`escape(in, out)`（`&` `<` `>` `"` `'` → `&amp;` / `&lt;` / `&gt;` / `&quot;` / `&#39;`，写缓冲返回长度、缓冲不足 -1）、`unescape(in, out)`（命名实体 + 十进制/十六进制数字实体；未知/不完整实体原样保留；非 BMP 码点输出 `'?'`）；`escapeNew` / `unescapeNew` 返回新堆数组。stdlib 文件 **40 → 41**（文本层 5→6）；回归 `tests/stdlib/html`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.5.6。
+>
+> **标准库 Instant（第 960 轮）**：新增 `mortise.time.instant`：`Instant`（`public s64 seconds` + `public s32 nanos`，nanos 规范化到 [0,1e9)；构造 `Instant(seconds, nanos)` / `Instant(seconds)`）；`toMillis`/`before`/`after`/`compareTo`/`plusNanos(s64)`/`minusNanos(s64)`/`plusSeconds(s64)`/`plusMillis(s64)`/`millisSince(Instant&)→s64`/`formatIso(char[])`（UTC ISO 8601，20 字符带 Z；复用 calendar，**不引用 Duration**）；顶层 `instantNow()`（`sys::timeMs`，毫秒精度）/ `instantFromIso(char[])`（复用 `calendar.parseIso`）。stdlib 文件 **39 → 40**（时间层 2→3）；回归 `tests/stdlib/instant`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.6.3。
+>
+> **标准库 IntHeap（第 959 轮）**：新增 `mortise.util.heap`：`IntHeap`（s32 二叉堆，数组存储、按需倍增；构造 `IntHeap(cap)` 默认小根 / `IntHeap(cap, maxFirst)` 大根）；`push`/`peek`/`pop`（空堆 0）/`tryPop(s32* out)`/`size`/`isEmpty`/`capacity`/`clear`；允许重复值；暂无 s64/f64 版本。stdlib 文件 **38 → 39**（容器 15→16）；回归 `tests/stdlib/heap`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.2.17。**GC 修复**：原顶层私有函数 `heapCapacity` 会被 `--gc` 当根、连带保留整个 heap 文件（wordcount --stdlib 48 494 B），已内联进 `capacity()`/`ensure()` 并删除，产物恢复 36 067 B。
+>
+> **标准库小型正则（第 958 轮）**：新增 `mortise.text.regex`：`regexFind(char[] pattern, char[] text)` → `s32`（首次匹配起点，无匹配 -1）/ `regexContains` / `regexFullMatch`（锚定整串）；支持字面量、`.`、`*`/`+`/`?`、`[abc]`/`[a-z]`/`[^...]`、`^`/`$`、`\d`/`\w`/`\s`、反斜杠转义；**不支持**分组/选择/`{m,n}`/反向引用/捕获/多行；贪婪 + 递归回溯、无编译缓存/无动态堆分配（长模式受栈深限制）。stdlib 文件 **37 → 38**（文本层 4→5）；回归 `tests/stdlib/regex`（36 条断言）；API/语法/限制见 `docs/08` §4.5.5。
+>
+> **标准库 BitSet（第 957 轮）**：新增 `mortise.util.bitset`：`BitSet`（`public u64[] words` + `nwords`，按需倍增；构造 `BitSet(initialBits)` / `BitSet()`）；位下标 `usize`：`set`/`clear`/`flip`/`get`/`clearAll`、`size`/`cardinality`/`isEmpty`/`length`（最高置位+1）、`nextSetBit(usize)→ssize`（无 `-1`）、`or`/`and`/`xor`/`andNot`/`equals`。stdlib 文件 **36 → 37**（容器 14→15）；回归 `tests/stdlib/bitset`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.2.16。
+>
+> **sort 改混合快排（第 956 轮）**：`mortise.util.sort` 的 `sortInts` / `sortIntsDesc` / `sort64` / `sort64Desc` / `sortChars` / `sortCharsDesc` / `sortF64` / `sortF64Desc` / `sortF32` / `sortF32Desc` 从纯插入排序改为**小数组（<16）插入排序 + 大数组 Hoare 分区原地快排**：平均 **O(n log n)**、原地无额外堆分配，最坏仍 O(n²)；`isSorted*` / `binarySearch*` / `min*` / `max*` 与 API 不变。新增回归 `tests/stdlib/sort_big`（1000 随机 / 全相等 / 逆序 / 降序 + s64/char/f64/f32）。细节见 `docs/08` §4.2.11。
+>
+> **标准库 INI（第 955 轮）**：新增 `mortise.data.ini`（只读）：`iniGet(data, section, key)` 返回新建 `char[]`（不存在 / 空值都空数组，用 `iniHas` 区分）、`iniGetInt(..., fallback)`、`iniGetBool(..., fallback)`（true/false、1/0、yes/no、on/off 忽略大小写）。支持 `[section]`、`key = value`、前后空白、空行、`;` / `#` 行注释、全局键（空 section）、CRLF；section/key 大小写敏感、重复键取第一次、不支持行内注释。stdlib 文件 **35 → 36**（数据层 2→3）；回归 `tests/stdlib/ini`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.8.3。
+>
+> **标准库 duration（第 954 轮）**：新增 `mortise.time.duration`：`Duration`（`public s64 seconds` + `public s32 nanos`，构造时 nanos 规范化到 [0,1e9)；`isZero`/`isNegative`/`toNanos`/`toMillis`/`plus`/`minus`/`multiplied`/`negated`/`compareTo`/`toString`，格式化固定 9 位小数 + `s`）、顶层 `durationFromMillis` / `durationFromNanos`、`Stopwatch`（基于 `sys::timeMs`：`reset`/`elapsedMs`/`elapsedSeconds`/`elapsed`）。stdlib 文件 **34 → 35**（时间层 1→2）；回归 `tests/stdlib/duration`（`--check-leaks` 0）；API 表与示例见 `docs/08` §4.6.2。
+>
+> **标准库 arrays + uuid（第 953 轮）**：新增 `mortise.lang.arrays`（规范 §4.2/§16.1 提到的 namespace）：`s32[]` / `s64[]` / `char[]` 的 size/equals/index/fill/copy/reverse/sum/min/max/二分（`fillRangeInts` 左闭右开、`copyIntsN`=Java `copyOf`、空数组 sum/min/max=0；数组形参是借用视图）；新增 `mortise.util.uuid`：`uuidV4(Rng&)` / `uuidV4FromSeed(u64)` 返回 36 字符 8-4-4-4-12（version 4 / variant 10xx，非密码学安全，同种子可复现）。stdlib 文件 **32 → 34**（核心 6、容器 14）；回归 `tests/stdlib/arrays` / `tests/stdlib/uuid`；API 表与示例见 `docs/08` §4.1.6 / §4.2.15。
+>
+> **默认堆改为 OS 决定（第 952 轮）**：运行时不再有静态 1 MiB 堆；`__alloc` 首次/不足时按需扩堆（host `mmap`；`--target tenon` 用 `SYS_SBRK(36)`；一次至少 4 MiB 或 `need + 8 KiB`、页对齐），默认**无上限**（由 OS 资源决定），空闲链表首次适配 + 切分/合并不变。`--heap-size <字节>` 变为**可选硬上限**：`0` / 省略 = 不限制，显式范围 64KiB–1GiB；`--heap-size 65536` 可复现 OOM（`new`/数组 OOM 退出码 137，`memory::alloc` 返回 `null`）。回归：`tests/codegen/heap_grow`（默认 8 MB 分配成功）、`new_oom`/`memory_alloc_free` 改为默认成功语义、`test-cli` 三条断言（默认成功 / 64KiB 上限 OOM / `--heap-size 0` 不限制）。细节见 `docs/06` §6.6、`docs/07` 选项表。
+>
+> **可配置线程栈大小（第 951 轮）**：`sys::spawnThreadArg(entry, arg[, stackSize])` 增加可选第三实参（整数）：`0` / 省略 = OS `RLIMIT_STACK`（unlimited/0 兜底 8 MiB）；非 0 = 指定栈字节数，运行时**按页向上取整**并 clamp 到**最小 16 KiB**，guard page 仍在栈低地址端。标准库 `Thread<T>` 新增第二构造器 `Thread(T task, usize stackSize)`，`start` 走 3 实参 raw 形式；默认构造仍用 OS 默认栈。栈溢出仍是 guard page 兜底的 SIGSEGV（不可捕获）。回归：`tests/stdlib/thread_stack`（默认 / `262144` / `0` 三种）。细节见 `docs/07`、`docs/08` §4.3.2 与 `docs/11` 附十三。
 
 > 本轮：**枚举类 `enum`**（值常量 + 自动递增 + 比较 + 隐式/显式转整型 + switch 分派）、
 > **多文件合并编译**（`mortisec a.mortise b.mortise ...`，含顶层重复声明检查）、
@@ -79,7 +204,7 @@
 > codegen 用元数据的**分配大小 / 字段偏移 / 虚表槽**支持 `new 库里的类`、方法分派、`transform`/`from`、
 > 跨单元 `catch (库里的类/接口 e)`。为此：**虚表符号导出为全局 `<类>$VT`**（元数据 `vtb` 行记录；
 > 阶段 1 的本地 `.LVT_` 标签跨单元引用不到），并**把 implements 列表改为虚表头 `[8]` 的指针**，
-> 使异常 is-a 判定与槽位数无关（应用与库的槽数不同也能互相消费）。顺带修掉内置 ELF 写入器的真 bug：
+> 使异常 is-a 判定与槽位数无关（应用与库的槽数不同也能互相消费）。同时修掉内置 ELF 写入器的 bug：
 > RW 段 `p_filesz`/`p_memsz` 只按各段长度相加、**漏算段间对齐间隙** → 变长的 `.data` 尾部未加载
 > （`call [vt+16]` 跳到地址 0）、堆末尾 16 字节未映射。回归：`tests/lib/app_libmath.mortise`（真正的
 > Mortise 应用单元，两条路径链接运行）+ `tests/lib/consume_*.mortise`（缺成员 / 错命名空间 / override 签名与继承方法不一致）。
@@ -88,7 +213,7 @@
 > catch 侧比较，于是 `catch (s32 e)` 不再吞掉 f64 异常、`catch (f64 d)` 不再吞掉整型、f32 与 f64 互相区分
 > （`__rethrow` 不改标签，原值语义继续传播）；以及**枚举 `extends` 父枚举的常量继承**（规范 7.4
 > 「子类自动继承父类成员」）——`Derived.A` 用**声明类** `Base` 发射的同一单例 `.LEN_Base_A`，
-> 子枚举不再合成重复的 `__value` 字段（否则 transform 读到错误偏移）。
+> 子枚举不再合成重复的 `__value` 字段（`transform` 读到错误偏移）。
 > 随后一轮**独立对抗性复核**（复核方只读、在 /tmp 自建复现）确认了构建零警告、全绿、虚表布局一致、
 > 跨单元路径真实、枚举继承无重复字段、`__exc_kind` 完整；并在 `src/lib.c` 发现 4 处**健壮性缺陷**并全部修掉：
 > 节名偏移越界 `strcmp` → SIGSEGV、边界检查 `off+sz>n` 64 位回绕 → 越界读、解析期间不回查已解析的类
@@ -99,7 +224,7 @@
 > 与顶层声明共用同一张可见性表（`public`=任意 / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
 > 接口方法与 `override` 隐式 `public`（规范 7.5）；类**内部**访问自己的成员不受限制。跨 `.lib` 时按元数据
 > `fld`/`mth` 末段新增的 `<vis>` 判定（外部声明的「声明方文件」用库规范路径，诊断与命令行路径无关）。
-> 顺带修 parser bug：构造器/析构函数此前**丢掉**了解析出的访问修饰符。
+> 同时修 parser bug：构造器/析构函数此前**丢掉**了解析出的访问修饰符。
 > 本批：**限定名形式的继承/实现/覆写** —— `extends ns::Base`、`implements ns::Iface`、
 > `override ns::Iface::m` 都支持（限定段与名字分开存，语义查找走 `find_sym_qual`；codegen 按源码名查类、无需改动）。
 > 本批：**文件局部符号 mangle**（规范 5）——无 namespace 的**函数**发射时加
@@ -140,7 +265,7 @@
 > 识别里，以便给出明确的一条错误。
 > 再收尾**枚举实现接口**（规范 7.4）：修两处枚举体 parser 缺陷（常量列表 `Red, Green;` 的分号收尾、
 > 常量与成员混排），并验证枚举单例虚表的 implements 分派（引用绑定 `I& r = e;`）；
-> 按值把枚举单例交给拥有型目标会被拒，诊断提示改用引用（否则会 `__free` 静态数据）。
+> 按值把枚举单例交给拥有型目标会被拒，诊断提示改用引用（按值交付会 `__free` 静态数据）。
 > 再修掉待办 7 的一处求值顺序角落：方法调用**接收者先于实参**求值（码生里接收者先求值压栈，
 > 弹参后再 `pop rdi`）。此前 `w.m(c ? w : x)`（选中分支就是接收者）会因实参的 place move
 > 先清零变量槽位而读到 0 → SIGSEGV。
@@ -152,7 +277,7 @@
 > （每轮泄漏，约 1.5 万轮 OOM）；② **break/continue** 绕过块末尾的 `scope_pop` 而不析构；
 > ③ 释放多个拥有字段时 `__free` 破坏 rax，第二个字段按垃圾指针释放；
 > ④ `new` 分配后**字段区未清零**（复用块残留的指针槽会让复制类型路径指向已释放块）。
-> 顺带补上待办 6 的字段部分：复制类型值存入字段时按逐位拷贝到字段自己的块，容器析构时释放。
+> 同时补上待办 6 的字段部分：复制类型值存入字段时按逐位拷贝到字段自己的块，容器析构时释放。
 > 继续挖**堆数组**：数组基址 = 块首+16（块首+8 存元素个数）而 `__free` 期望块首+8，释放时少减 8 →
 > 数组块永远不会被复用，循环里每次 `new T[n]` 都扩展堆（约 2 万轮 OOM）；另修「数组字段不算可拥有字段」
 > （字段掩码位从不置位 → 每轮泄漏数组块）与复制类型数组元素的释放/元素槽清零。
@@ -163,8 +288,8 @@
 > 子表达式里的临时拥有对象（`b.get().v`，含泛型特化）读完字段后要销毁。
 > 已知未覆盖：临时拥有对象作为**方法接收者**（`f().method()`）仍每轮泄漏一处对象块。
 > 再修**字段覆盖赋值**：拥有类/数组/复制类字段被重复赋值时，旧值必须先释放（带析构的字段先 `~dtor`，
-> 数组按 -8 释放且元素逐个释放）—— 否则每次覆盖泄漏一块。
-> 顺带修掉一个**开发中触发的真实崩溃**：枚举字段被当成可拥有字段，析构/覆盖时 `__free` 枚举单例
+> 数组按 -8 释放且元素逐个释放）—— 不释放时每次覆盖泄漏一块。
+> 同时修掉一个**开发中触发的真实崩溃**：枚举字段被当成可拥有字段，析构/覆盖时 `__free` 枚举单例
 >（指向 `.data`）→ 后续分配覆盖静态数据、程序挂死。枚举值不拥有资源，现已从「可拥有字段」中排除。
 > 再修三处：**嵌套容器**（A 持 B、B 持数组）释放外层对象时递归释放内层拥有字段；
 > **嵌套泛型** `Box<Box<s32>>` 的 `>>` 收尾（此前直接 parse error）；
@@ -199,13 +324,13 @@
 > D4 的**返回值**子情形（`C x = mk(i)`）仍在：已定位到「调用方把返回对象拷进本帧对象，泄漏的是被调方
 > 返回的临时块」；D5–D7 也仍开。
 > 修完复核 D4 的**返回值**部分：`C x = mk(i)` 里局部持有的是**本帧对象**（逐位拷贝），
-> 被调方返回的临时块必须在拷贝完成后释放（赋值路径同理）。踩坑：局部不能标 `is_owned_cls` 接管返回块，
-> 那会 `__free` 一个栈地址。
+> 被调方返回的临时块必须在拷贝完成后释放（赋值路径同理）。约束：局部不标 `is_owned_cls` 接管返回块；
+> 标记后 `__free` 一个栈地址。
 > 复核 D6：嵌套 drop 的递归深度上限从 8 提到 64（深链自引用容器不再泄漏；更深仍截断）。
 > 复核 D5/D6 一并解决：对象尾部（固定 [8]）存**动态 drop** 指针 `<类>$drop`，释放时按对象自己的类分派 ——
 > 字段/数组元素的静态类型是基类或接口也能释放到具体类的拥有字段（D5），递归改到运行期（D6 无深度上限）。
 > 布局：`[0]=虚表 [8]=drop 16..=字段 …=掩码`；跨单元时 `vtb` 元数据行带上 drop 符号。
-> 踩坑：drop 与虚表符号缓存必须分开（共用会让虚表符号被换成 `$drop`，`--elf` 报 undefined symbol）。
+> 约束：drop 与虚表符号缓存分开（共用会让虚表符号被换成 `$drop`，`--elf` 报 undefined symbol）。
 > 复核 D7：getter 消费接收者的拥有字段时（`P get() { return this.p; }`），调用点把 `接收者.p` 标记为
 > 已移出 → 之后再读报「use of moved value」，而不是生成一个运行期空指针的程序；重新赋值后仍可正常使用。
 > 至此**两轮独立复核的全部 15 处缺陷（第一轮 9 处 + 本轮复核 D1–D7）全部修复**。
@@ -263,8 +388,8 @@
 > 至此复核 10 项已修 9 项；S10 按 **C 语义保留并文档化 + 用例锁定**（规范未规定混合有无符号比较，
 > 改 Rust 语义会连带拒绝「usize 长度 vs s32 索引」这类常见写法；若要改，需 的说明全量调整）。
 > **S10 口径（已决策并锁定）**：混合有无符号比较保持 **C 语义**（按无符号解释），
-> 用例 `tests/codegen/mixed_sign_cmp_csem.mortise` 锁定该行为。规范未规定此项；若你希望改按 Rust 语义
->（拒绝混合比较），需要全量调整隐式转换规则（会连带拒绝「usize 长度 vs s32 索引」这类常见写法）。
+> 用例 `tests/codegen/mixed_sign_cmp_csem.mortise` 锁定该行为。规范未规定此项；改按 Rust 语义
+>（拒绝混合比较）需要全量调整隐式转换规则，会连带拒绝「usize 长度 vs s32 索引」这类常见写法。
 > 基线 **604 PASS / 21 SKIP / 0 FAIL**。
 > 数值后端**真正做到 64 位**（`s64`/`u64`/`usize`：算术/除法/移位/比较/转换、
 > 无符号语义、窄整数符号扩展、movabs 大字面量、64 位 switch/下标）；运算符补全（`++`/`--` 前后缀、`~`、`!`、
@@ -281,8 +406,9 @@
   比较（`< <= > >= == !=`）、逻辑短路（`&& ||`）、位运算（`& | ^ << >>`）、赋值、
   函数调用（System V 传参）、类（字段、方法、构造、`this`、`new` 栈上分配）、
   定长数组（`new Type[size]` 栈上分配、下标读写 `a[i]`、`foreach` 遍历）、
-  运行时数组 & 堆分配（`new Type[e]` 当 `e` 为运行时表达式时走内置**可释放堆分配器**：`.bss` 堆区 +
-  空闲链表 `__alloc`（首次适应，可从 `__heap_cur` 扩展）+ `__free`（归还空闲链表）；
+  运行时数组 & 堆分配（`new Type[e]` 当 `e` 为运行时表达式时走内置**可释放堆分配器**：堆按需
+  `mmap`（host）/ `SYS_SBRK(36)`（`--target tenon`）（4 MiB 起步、页对齐；第 952 轮起默认无固定上限）+ 空闲链表 `__alloc`（首次适配/切分）
+  + `__free`（按地址插回并与相邻块合并）；
   数组带长度头，块首存元素个数、数组指针取块首+8；`foreach` 对运行时数组从
   `[base-8]` 读长度遍历，支持 f32/f64/类等元素类型、`new Type[n]` 直接作 foreach 集合）、
   浮点（`f32`/`f64`：SSE 指令、`xmm` 传参/返回、字面量常量池、算术/比较、`(f64)/(s32)` 等显式转换；
@@ -311,7 +437,7 @@
    元素槽（未赋值槽为 0，可安全跳过），销毁时逐非空槽调用元素 `~dtor`（若类带析构）再 `__free` 元素对象块，
    最后 `__free` 数组块——普通作用域退出与**异常回绕**两条路径都覆盖；下标记在被调用方保护的 `rbx` 并从
    数组变量槽每轮重取基址/个数（避免析构/`__free` 函数调用破坏计数器），并**跨 `~dtor` 调用显式保存/恢复 `rbx`**
-   （否则 dtor 体内部的嵌套元素释放循环会覆盖下标 → 外层漏释放）。回归用例 `own_arr_clselem` /
+   （不保存时 dtor 体内部的嵌套元素释放循环覆盖下标 → 外层漏释放）。回归用例 `own_arr_clselem` /
    `own_arr_clselem_try` / `own_arr_clselem_nested`。
    **定长栈数组元素释放**（`new T[字面量]` 走栈内联，数组本身在栈上）：元素为拥有类时，创建时先清零元素槽
    （未赋值槽为 0，释放循环可安全跳过），退出作用域 / 异常回绕时逐元素 `~dtor`（若带析构）+ `__free` 元素对象块，
@@ -400,11 +526,11 @@
 - **成员 `self` 的两种用法**：既可作访问修饰符（`self s32 x;`）也可作实例成员标记
   （`final self f64 k`，位于 `final` 之后、类型之前），parser 在类型前跳过多余 `self`。
 
-- **`in` / `finally`** 未列入关键字表，lexer 按标识符切；parser 用 `tok_is` 按文本匹配。
+- **上下文关键字（第 944–948 轮）**：`from` / `transform` / `move` / `iteration` / `require`（+ 既有 `finally` / `in`）**不进保留字表**，lexer 按标识符切；parser 在语法形态明确的固定位置按文本识别（类成员起始处的 `transform <类型> {` / `from <类型> <变量> {`；类 / 接口成员起始处的 `iteration <元素类型> { ... }` 或接口纯声明 `iteration <元素类型>;`、`override iteration ...`；`foreach (T x in move <place>)`），形态不符时回滚按普通成员/表达式解析。`require` 只在泛型声明的类型参数表（`<T require A & B, E require D>`）里按文本识别；其余位置可作变量/字段/方法/类名。第 945 轮把第 943 轮的 `from → convert` 改名回退为 `from`（旧 `convert` 写法不再接受）；第 948 轮旧 `extends` 约束改为迁移错误。保留字 43 → **41**。
 
-- **接口 / 系统调用路线（用户已确认）**：**没有**顶层 `syscall` / `implement` 声明关键字。
-  系统调用/服务一律通过**接口类**（`interface`）+ 类内 `implements` + `override` 表达；
-  `interface` / `abstract` / `enum` 均为类种类，走 `parse_class`。`final`=不可继承、`abstract`=不可直接实例化，二者互斥。
+- **接口 / 系统调用（原设计已撤销）**：**没有**顶层 `syscall` / `implement` 声明关键字，也不提供「接口类式系统调用」。
+  系统调用由平台库封装内建 `sys::invoke`（见 `docs/07` §6.2）；`interface` / `abstract` / `enum` 均为类种类，走 `parse_class`。
+  `final`=不可继承、`abstract`=不可直接实例化，二者互斥。
 
 - **`transform` / `from` 语义**：`transform` 体内 `v` 即 `this`；`from` 体内 `construct v1, v2, v3;`
   是 `return new <本类>(v1, v2, v3);` 的简写，`v1..` 为 `this` 的字段。
@@ -430,7 +556,7 @@
   元数据 `impl` 行记录 implements 关系 → 导入方按**类指针**做跨库 is-a 判定，库类实例可绑定到
   库导出的接口引用（`Value& v = c;`）。**注解表（`ann`/`aparam`/`aext`）**已实现（第 568 轮起**跨库父注解**也可解析：父注解来自依赖库元数据，消费方无需 import 它）：库导出的注解可被 import 后
   `@Name(...)` 使用，参数按库里的声明校验（含默认值存在性与 `extends` 继承来的父注解参数）。当时列出的剩余项：
-  **泛型实例表**（后续已由 `instance X<Args>;` 显式声明补上，规范 §9.3）、**syscall 表**（需规范 §8.2 的编号表机制）、
+  **泛型实例表**（后续已由 `instance X<Args>;` 显式声明补上，规范 §9.3）、
   **常量池**（规范 §15.4.4）与**包版本固定**。`dep` 依赖清单传递解析**已支持**（见下），
   **阶段 3（产物形态）已落地**：`mortisec --shared <库单元>` 产出单一 **ET_DYN 共享对象**
   （`.text/.rodata/.data/.bss/.dynsym/.dynstr/.mortise` + `.rela.dyn`），元数据与 `--obj` 版本**逐行一致**
@@ -450,9 +576,9 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1724 PASS / 45 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1936 PASS / 51 SKIP / 0 FAIL）
 ```
-`make test` 的成员（按依赖顺序无关；新增 target 时**必须**同步本节，`test-doc-sync` 会核对）：
+`make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
 | target | 内容 |
 | --- | --- |
@@ -465,10 +591,11 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
-| `test-stdlib` | 标准库消费（`stdlib/mortise/lang/*` 由 import 自动发现） |
-| `test-stdlib-leaks` | 标准库夹具的 `--check-leaks` 体检：94 个夹具逐个用 `--check-leaks` 编译/运行，退出码必须与 `.exit` 一致（泄漏 = 运行期 exit 140，门禁失败） |
+| `test-stdlib` | 标准库消费（`stdlib/mortise/**/*.mortise` 由 import 自动发现；标准库按层组织，`--stdlib` 指向 `stdlib/mortise`） |
+| `test-stdlib-leaks` | 标准库夹具的 `--check-leaks` 体检：137 个夹具（该目标覆盖子集）逐个用 `--check-leaks` 编译/运行，退出码必须与 `.exit` 一致（泄漏 = 运行期 exit 140，门禁失败） |
+| `test-leaks` | **语言级泄漏回归**（第 944 轮）：`tests/leaks/*.mortise` + `.exit`，每个夹具用 `--elf --check-leaks` 编译并运行，退出码必须等于 `.exit`（泄漏 = 运行期 exit 140）；覆盖拥有类数组字面量 / 按值遍历的异常与部分构造清理 |
 | `test-examples` | `examples/*.mortise` 集成示例（**11 个**：wordcount：fs + os + io；grep：fs + strings；jsoncfg：fs + json；stats：fs + list + sort 统计整数；checksums：fs + hash 打印 CRC32/Adler32；tail：fs + strings + fmt + log 取最后 N 行；csv2json：csv + json 转对象数组；dirstat：fs.listDirSorted + path + buffer 输出目录清单；du：递归统计目录文件数与字节数（listDirSorted + path + 指针出参）；hexdump：十六进制转储（offset/hex/ascii）；ringbuffer：自定义容器 `iteration` 迭代协议；断言输出/命中退出码/缺参数退出码；构建用 `--stdlib`） |
-| `test-stdlib-warnings` | 标准库自身零告警（`--check --warnings` 跑 `stdlib/mortise/lang/*.mortise`，任何 `warning:` 即失败） |
+| `test-stdlib-warnings` | 标准库自身零告警（`--check --warnings` 跑 `stdlib/mortise/**/*.mortise`，任何 `warning:` 即失败） |
 | `test-bounds` | 数组越界检查（`--bounds-check`，两条路径） |
 | `test-lib` | 库单元回归（`--obj` 出 ET_REL + `.mortise` 元数据段；两条路径链接后运行；含 **ET_EXEC 拒绝**：链接产物不得被当作库候选——显式 `--lib` 明确报错、目录索引跳过） |
 | `test-lib-consume` | 库**消费侧**（`--lib` 读元数据；真正 Mortise 应用单元，两条路径 + 链接） |
@@ -490,23 +617,23 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 
 不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
-参数 iters / seed / bin 可调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建跑；fuzz 报错时会打印**缩减命令**，
+参数 iters / seed / bin 调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建；fuzz 报错时打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成可直读的最小回归用例）、`make check-asan`（ASan+UBSan 跑 2004 个输入，含汇编器、库元数据与标准库夹具路径）、
+目标诊断/退出码）把失败输入削成最小回归用例）、`make check-asan`（ASan+UBSan 跑 2323 个输入，含汇编器、库元数据与标准库夹具路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集 + JSON 工具模式（`--symbols-json`/`--refs-json`/`--tokens-json`/`--deps-json`/`--diagnostics-json`）与 `--warnings` 跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 
-命令行模式：`mortisec run <入口.mor> [-- 程序参数...]`（本机编译并立即执行，退出码透传；Linux 宿主；**自动追加随附标准库目录**，`mortise run examples/wordcount.mortise -- file` 开箱可用）、`mortisec build <入口.mor>`（同样自动追加随附标准库；`--elf` 输出到文件时自动加可执行位）、`mortisec <file>`（token 流）、`--parse`（AST）、`--symbols-json`（声明级符号 JSON + `namespaces` 命名空间索引，LSP/工具用）、`--refs-json`（语义引用 JSON：位置/声明/静态类型 + calls 调用边，LSP 精确定义/类型定义/重命名/调用层级用）、`--refs-doc-only`（`--refs-json` 只导出第一个输入文件（当前文档）的引用，额外输入仅用于声明定位；LSP 用，payload 从 ~0.9 MB 降到几百字节）、`--tokens-json`（词法 token JSON，LSP semanticTokens 用）、`--deps-json`（依赖 JSON：输入/自动并入源码/库 path、unit、boundsCheck 与依赖，以及构建选项 `gc` / `stdlib`，构建工具集成用）、`--diagnostics-json`（诊断 JSON：`{"format":"mortise-diagnostics/1","warningsAsErrors":<bool>,"diagnostics":[{file,line,col,severity,message}]}` 输出到 stdout，隐含 `--check`（只与 check 组合）、与 `-o` 及其它 JSON/产物模式互斥；编辑器/CI 集成用）、`--check`（语义检查）、
+命令行模式：`mortisec run <入口.mor> [-- 程序参数...]`（本机编译并立即执行，退出码透传；Linux 宿主；**自动追加随附标准库目录**，`mortise run examples/wordcount.mortise -- file` 直接可用）、`mortisec build <入口.mor>`（同样自动追加随附标准库；`--elf` 输出到文件时自动加可执行位）、`mortisec <file>`（token 流）、`--parse`（AST）、`--symbols-json`（声明级符号 JSON + `namespaces` 命名空间索引，LSP/工具用）、`--refs-json`（语义引用 JSON：位置/声明/静态类型 + calls 调用边，LSP 精确定义/类型定义/重命名/调用层级用）、`--refs-doc-only`（`--refs-json` 只导出第一个输入文件（当前文档）的引用，额外输入仅用于声明定位；LSP 用，payload 从 ~0.9 MB 降到几百字节）、`--tokens-json`（词法 token JSON，LSP semanticTokens 用）、`--deps-json`（依赖 JSON：输入/自动并入源码/库 path、unit、boundsCheck 与依赖，以及构建选项 `gc` / `stdlib`，构建工具集成用）、`--diagnostics-json`（诊断 JSON：`{"format":"mortise-diagnostics/1","warningsAsErrors":<bool>,"diagnostics":[{file,line,col,severity,message}]}` 输出到 stdout，隐含 `--check`（只与 check 组合）、与 `-o` 及其它 JSON/产物模式互斥；编辑器/CI 集成用）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、
 `--obj`（出**可链接目标文件** ET_REL；无 `main` 的单元按库单元编译并附 `.mortise` 元数据段）、
 `--shared`（出 **ET_DYN 共享对象**，规范 15.4.3 的 `.lib` 形态）、
 `--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
 `--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）、
-`--syslibdir <目录>`（系统库目录，默认 `/sys/lib`，在 `--libdir` 之后查找）、`--stdlib <目录>`（把目录**及子目录**里全部 `*.mortise`（按完整路径排序）追加为输入——标准库源码随入口一起编译，省去手写 20+ 个文件；**递归**（第 905 轮，深度 ≤8、上限 512 文件）；**可执行单元默认开启死代码消除**，`wordcount` 实测 459 809 → 20 141 字节）、`--stdlib-exclude <文件>`（从 `--stdlib` 结果里排除该文件，可重复；编辑器用：缓冲区快照替代的原文件不能再被收录，否则同一批声明进单元两次 → `duplicate declaration of function 'println' in namespace 'io'`，第 906 轮）、
-`--target <host|tenon>`（目标平台，默认 `host` = Linux 宿主语义：`_start` 读栈上 argc/argv/envp、退出用 `exit(60)`；`tenon` = Tenon 内核用户态：Tenon 的 ELF 加载器只设置 `rip`/`rsp`、**不构造 argc/argv**，故入口不读栈参数、退出走 `SYS_EXIT(28)`（`hlt` 在 ring3 会 #GP）、控制台输出走 `SYS_MORTISE_WRITE(11)`（NUL 结尾字符串），`sys::write`/`sys::read` 自动映射到 Tenon 编号；运行时致命路径（未捕获异常/双重释放/OOM/越界/空引用）同样按目标选编号。语言语义与产物主体不变，仅入口与错误路径的少量汇编不同）、`--bounds-check`（数组下标越界检查，调试用、默认关闭；**静态定长数组用常量长度比较**，运行时长度堆数组读长度头）、`--gc`（死代码消除，**可执行单元默认开启**：删除从 `main` 不可达的**顶层函数**、**在其它输入文件里从未被提及的类/枚举/接口**，以及**可达类里从未被调用过的 private 方法/用户转换**与**从未读写的 private 字段（无初始值）**（含泛型声明类——特化实例由裁剪后的声明克隆）；库单元保留全部导出）、`--no-gc`（关闭死代码消除，保留全部函数/类/方法/字段）、`--no-icf`（关闭**汇编文本层的函数体去重（ICF，P1）**；程序单元默认开启，`-g` 时自动跳过。ICF 把「规范化后同形 + 引用目标同价」的函数体/方法体合并为一份实现、其余名字用同址多标签别名，不改变语义、不合并只有立即数不同的体）、`wordcount + 全部标准库` 实测 **424 236 → 20 141 字节（-95%）**、`--warnings`（语言警告：未使用变量/import/形参、未使用私有字段（含内部类的字段）/私有方法、未使用文件局部函数、未使用文件局部/private/self 类（含枚举、接口）、未使用枚举常量（private/self 枚举）、未使用泛型类型参数、枚举 switch 未覆盖全部常量（无 default）、不可达的 catch（前面的 catch 已覆盖该类型或 catch(...)）、重复 catch 类型、隐式窄化常量越界（初始化/赋值/返回/实参；值仍按取低位截断）、常量超出类型范围的比较恒真/恒假、自赋值、恒定条件、无副作用表达式语句、常量表达式算术溢出、非空 case 隐式贯穿（C 式贯穿语义下未写 break/return/throw）、内层声明遮蔽外层变量、重复 case 常量值/重复 default、不可达代码、非 void 函数缺 return；以下划线开头的局部变量/形参/泛型类型参数/枚举常量/私有成员/文件局部函数视为有意忽略；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--prefer-source`（源码提供方优先于已安装 `.lib`，含库元数据 `unit` 行记录的构建源文件，用于重编库源码/新泛型实例）、`--heap-size <字节>`（运行时堆大小，默认 1048576，范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout；`build`/`obj`/`shared` 子命令未给 `-o` 时默认写到输入文件旁边的 `<stem>.elf`/`.o`/`.so`，裸开关保持 stdout）、`-h/--help`。
+`--syslibdir <目录>`（系统库目录，默认 `/sys/lib`，在 `--libdir` 之后查找）、`--stdlib <目录>`（把目录**及子目录**里全部 `*.mortise`（按完整路径排序）追加为输入；**迁移归一**（第 941 轮）：传旧根 `…/mortise/lang` 时自动改用父目录 `…/mortise` 并打 `warning: … pre-layering root …`——标准库源码随入口一起编译，省去手写 20+ 个文件；**递归**（第 905 轮，深度 ≤8、上限 512 文件）；**可执行单元默认开启死代码消除**，`wordcount` 实测 459 809 → 20 141 字节）、`--stdlib-exclude <文件>`（从 `--stdlib` 结果里排除该文件，可重复；编辑器用：缓冲区快照替代的原文件不收录；收录后同一批声明进单元两次 → `duplicate declaration of function 'println' in namespace 'io'`，第 906 轮）、
+`--target <host|tenon>`（目标平台，默认 `host` = Linux 宿主语义：`_start` 读栈上 argc/argv/envp、退出用 `exit(60)`；`tenon` = Tenon 内核用户态：Tenon 的 ELF 加载器只设置 `rip`/`rsp`、**不构造 argc/argv**，故入口不读栈参数、退出走 `SYS_EXIT(28)`（`hlt` 在 ring3 会 #GP）、控制台输出走 `SYS_MORTISE_WRITE(11)`（NUL 结尾字符串），`sys::write`/`sys::read` 自动映射到 Tenon 编号；运行时致命路径（未捕获异常/双重释放/OOM/越界/空引用）同样按目标选编号。语言语义与产物主体不变，仅入口与错误路径的少量汇编不同）、`--bounds-check`（数组下标越界检查，调试用、默认关闭；**静态定长数组用常量长度比较**，运行时长度堆数组读长度头）、`--gc`（死代码消除，**可执行单元默认开启**：删除从 `main` 不可达的**顶层函数**、**在其它输入文件里从未被提及的类/枚举/接口**，以及**可达类里从未被调用过的 private 方法/用户转换**与**从未读写的 private 字段（无初始值）**（含泛型声明类——特化实例由裁剪后的声明克隆）；库单元保留全部导出）、`--no-gc`（关闭死代码消除，保留全部函数/类/方法/字段）、`--no-icf`（关闭**汇编文本层的函数体去重（ICF，P1）**；程序单元默认开启，`-g` 时自动跳过。ICF 把「规范化后同形 + 引用目标同价」的函数体/方法体合并为一份实现、其余名字用同址多标签别名，不改变语义、不合并只有立即数不同的体）、`wordcount + 全部标准库` 实测 **547 013 → 28 444 字节（-94.8%）**、`--warnings`（语言警告：未使用变量/import/形参、未使用私有字段（含内部类的字段）/私有方法、未使用文件局部函数、未使用文件局部/private/self 类（含枚举、接口）、未使用枚举常量（private/self 枚举）、未使用泛型类型参数、枚举 switch 未覆盖全部常量（无 default）、不可达的 catch（前面的 catch 已覆盖该类型或 catch(...)）、重复 catch 类型、隐式窄化常量越界（初始化/赋值/返回/实参；值仍按取低位截断）、常量超出类型范围的比较恒真/恒假、自赋值、恒定条件、无副作用表达式语句、常量表达式算术溢出、非空 case 隐式贯穿（C 式贯穿语义下未写 break/return/throw）、内层声明遮蔽外层变量、重复 case 常量值/重复 default、不可达代码、非 void 函数缺 return；以下划线开头的局部变量/形参/泛型类型参数/枚举常量/私有成员/文件局部函数视为有意忽略；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--prefer-source`（源码提供方优先于已安装 `.lib`，含库元数据 `unit` 行记录的构建源文件，用于重编库源码/新泛型实例）、`--heap-size <字节>`（运行时堆**硬上限**，可选；`0`/省略 = 不限制（由 OS 资源决定），显式范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout；`build`/`obj`/`shared` 子命令未给 `-o` 时默认写到输入文件旁边的 `<stem>.elf`/`.o`/`.so`，裸开关保持 stdout）、`-h/--help`。
 完整清单以 `mortisec --help` 为准（`test-doc-sync` 会核对本节与源码里的选项一致）。
 
-`tests/fixtures/`：`window.mortise`（规范窗口示例）、`tokens.mortise`（词法全覆盖）、
+`tests/fixtures/`：`window.mortise`（词法/解析覆盖示例）、`tokens.mortise`（词法全覆盖）、
 `spec.mortise`（语法核心覆盖：泛型/接口类/抽象类/枚举类/implements+override/控制流/异常/注解声明）、
 `lib.mortise`（`library namespace` 声明 + 接口类 + 类 + 函数）。
 `tests/sema/`：语义回归（合法程序 + 类型错误 + 所有权/借用 + 注解展开 + 泛型）。
@@ -516,7 +643,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 其余夹具目录（`test-doc-sync` 会核对本段是否覆盖 `tests/` 下的每个目录）：
 `tests/asm/`（汇编器直通 `.s` + `.exit`，`.err` 为必须拒绝的负例）、
 `tests/bounds/`（`--bounds-check`）、`tests/multi/`（`*.files` 多文件组）、
-`tests/stdlib/`（标准库消费）、`tests/lib/`（库对象/元数据/消费侧/畸形对象 `craft_meta.py`）、
+`tests/stdlib/`（标准库消费）、`tests/leaks/`（语言级泄漏回归：`--elf --check-leaks` 运行、泄漏 exit 140）、`tests/lib/`（库对象/元数据/消费侧/畸形对象 `craft_meta.py`）、
 `tests/tools/`（常驻检查脚本：文档同步、诊断质量、可复现性、汇编器与码生一致性）、
 `tests/fuzz/`（变异扫描：源码 `mutate.py`、元数据 `mutate_lib.py`）、
 `tests/known-issues/`（已知问题的最小复现，不参与 `make test`）。
@@ -524,17 +651,25 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 ## 待做与已知限制
 
 - **未实现**（需外部输入或规范决策）：**常量池**（规范 §15.4.4 列出的子表；当前字符串字面量在 `.rodata`，
-  元数据无独立常量池）、**syscall 表**（规范 §15.4.6 要求登记「内部 API → 系统号」，但本实现的系统号只出现在
-  运行时，且 Tenon 编号表不在本仓库 → 需先有规范 §8.2 的「接口类 + 编号表」机制）、**包版本钉定**
-  （规范 §15.4.7：由安装元数据 / 工具链携带，不属于语言语法）、**泛型特化内存复用**（当前每个实例各生成
+  元数据无独立常量池）、**包版本钉定**
+  （规范 §15.4.6：由安装元数据 / 工具链携带，不属于语言语法）、**泛型特化内存复用**（当前每个实例各生成
   一份方法与布局）。`.lib` 的**运行期动态绑定**（`.dynamic` / `DT_*` / PLT/GOT）由 Tenon loader 负责，
   不在本仓库。
+- **线程 / 同步的限制（第 947–951 轮）**：`ThreadSafe` 是**标记接口 + raw 入口边界检查**（第 949 轮），**不是**完整的跨线程所有权/数据竞争检查；`Mutex` 为**自旋锁**（无公平性/重入/优先级继承），`Condvar`（第 950 轮）**无超时**、允许伪唤醒且需正确谓词循环，futex raw 只有 `WAIT`/`WAKE`；原子包装只有**顺序一致**语义（无 `Acquire`/`Release`/`Relaxed` 参数）、`MutexGuard.valuePtr()` 是 `T*` 指针 API（泛型 `T&` 返回暂不稳定）；栈溢出由 guard page 兜底为 SIGSEGV（第 951 轮起栈大小可由 `Thread(task, stackSize)` / raw 第三实参指定，≥16 KiB、页对齐，但仍不可捕获）；手工 raw `sys::spawnThreadArg` 调用需自行配对 `joinThreadArg`。
+- **重载的范围外项（第 942/946 轮）**：**顶层函数重载**自第 946 轮起支持（同作用域名+同签名仍是重复声明；`main` 不可重载）；
+  **仅返回类型不同**、**`final T&` 与 `T&`** 视为同一签名（重复声明报错）；**枚举构造器**不可重载
+  （枚举至多一个构造器，关联数据常量按它校验）；**泛型方法**规范未定义 ⇒ 解析期拒绝。
+  **LSP 的签名级 UI** 未提供：`--symbols-json` / `--refs-json` 保持原名，同名重载各出现一条（按位置区分），
+  签名不作为符号名的一部分暴露。**其它已知限制**（第 942 轮）：跨库「继承库类再绑定其泛型接口」受元数据
+  `impl` 只记泛型声明的限制（既有）；多个可变参数候选的固定形参个数不同时可能报歧义（需显式转换）；
+  多构造器类的字段初始化式在 `--warnings` 下可能重复报；`override` 的实现名与祖先方法同名同签名时
+  同时接管祖先虚表槽（返回类型须与祖先一致）—— 见 `mortise-spec.md` §7.13、`docs/05` §5.4.1 与 §5.14、`docs/09` §2.2。
 - **库未预编译的泛型实例**：库对外可用的实例 = 库自身用到的 ∪ 导出字段/签名里出现的 ∪ `instance X<Args>;`
   显式声明（规范 §9.3，`tests/lib/lib_instforce.mortise`）；不在其中的实参可把库源码作为输入、用
   `--prefer-source` 经元数据 `unit` 行回退重编源码（源码不在磁盘上则仍报错），或让库补 `instance`
   —— 单点编译的既定约束。
 - **数组与所有权**：按规范第 10 章，数组是值、`T[]*` 才是手动管理的裸指针，因此
-  **数组形参、从字段/元素取出的 `T[]` 都是借用视图**（不拥有、不释放）；只有 `new T[...]`（或从拥有者 move、
+  **数组形参、从字段/元素取出的 `T[]` 都是借用视图**（不拥有、不释放）；只有 `new T[...]` / **数组字面量 `new T[]{...}`**（或从拥有者 move、
   由返回**新建堆数组**的调用接管，`own_arr_ret_own`）的数组块由变量释放。已实现：拥有数组 move 时块所有权随之转移（源失效，
   编译期报 `use of moved value`）、调用返回的**堆**运行时数组由调用方接管、禁止跨函数返回定长栈数组、
   禁止把堆数组临时量按值传给数组形参（`tests/codegen/own_arr_*`、`tests/sema/arr_*`）。
@@ -542,6 +677,8 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
   数组元素、按值形参、函数返回值与 getter 返回的字段值（`own_call_ret_own`、`getter_moved_twice`）；
   **裸指针（`T*` / `memory::alloc`）不自动释放**，需显式 `memory::free`。
   仍未覆盖：数组形参/返回值本身不参与移动（视图语义），数组字段默认借用（由写入来源决定是否置拥有位）。
+  第 944 轮起：数组字面量支持**拥有类元素**（元素移动/转换构造、数组释放时逐元素析构、异常安全）；
+  `foreach (T x in move 数组)` 按值消费数组、临时数组自动按值消费，借用遍历仍不能 `move` 出元素（见 `mortise-spec.md` §11）。
 - **异常**：`catch` 类型分派按「类（含基类链与 implements 接口）/ 基本类型（按 `__exc_kind` 标签区分
   有符号整型 / 无符号整型 / `f32` / `f64` / 指针·数组）/ `catch (...)` 通配」工作（规范第 12 章，
   `tests/codegen/exc_wildcard_float.mortise`）；**整型宽度不区分**（语言有隐式整数转换），浮点宽度区分；
@@ -565,7 +702,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
   对本文件可见（自身 namespace 或被 import 引入）。
   `import` 四级形式：`import pkg.ns;`（引入命名空间，成员需 `ns::m` 限定）、`import pkg.ns::m;`（引入单个成员）、
   `import pkg.ns::*;`（引入全部成员）、`import pkg.**;`（引入该包前缀下所有命名空间及其成员；重名报错）；
-  点分形式 `import pkg.ns.C;` 末段不是命名空间时按「导入成员」处理（规范 4.2 的 `import ...WindowHandle;`）。
+  点分形式 `import pkg.ns.C;` 末段不是命名空间时按「导入成员」处理（规范 4.2 的 `import ...Widget;`）。
   访问修饰符生效（`public` / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
   **顶层声明与类成员共用同一张表**（成员级：字段/方法/构造器，规范 6.2；接口方法与 `override` 隐式 public，
   跨 `.lib` 按元数据 `fld`/`mth` 行末段的 `<vis>` 判定）；
@@ -593,9 +730,9 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
   不得含拥有类 / 数组字段；存入字段/元素的对象块由容器释放（`copy_class_field_own` / `copy_class_elem_loop`）。
 - **其他语法**：`do { } while (c);` 未解析（规范控制流表亦未列入）；`byte` / `dword` / `qword` 不被 sema 识别
   （parser 保留这些类型名以便报一条明确的「未知类型」）；通过引用给**基础类型**赋值未支持
-  （`s32& r; r = 1;` 报可操作诊断，改用 `T*` + `*p = v`）；**多维数组**（`s32[][]` / `new s32[2][3]`）
+  （`s32& r; r = 1;` 报可操作诊断，替代写法 `T*` + `*p = v`）；**多维数组**（`s32[][]` / `new s32[2][3]`）
   明确报错（尚未实现）；数组越界默认不做检查（`--bounds-check` 开启运行期检查，越界退出码 134）。
-- **取巧角落**：`@Getter` 对非复制类字段生成**按值 getter**（= 取走字段，二次调用报
+- **已知例外**：`@Getter` 对非复制类字段生成**按值 getter**（= 取走字段，二次调用报
   `use of moved value`，`getter_moved_twice`）；只读访问需手写 `T& getX(){ return &this.x; }`。
 - **ELF 后端**：可执行 ELF、ET_REL 目标文件（`.o`）、ET_DYN 共享对象（`.lib`）三种产物均支持；
   内置汇编器（`--elf`）与 GNU as 托管（`--emit`）两条路径要求指令级等价（`test-codegen-parity`），

@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const libDir = join(root, "stdlib/mortise/lang");
+const libDir = join(root, "stdlib/mortise");
 const docsPath = join(root, "docs/08-内置注解与标准库.md");
 const readmePath = join(root, "stdlib/README.md");
 
@@ -17,7 +17,7 @@ const docs = readFileSync(docsPath, "utf8");
 const readme = readFileSync(readmePath, "utf8");
 
 const problems = [];
-/* 递归列出 `stdlib/mortise/lang` 下的全部 `.mortise`（含子目录，起标准库可分层）
+/* 递归列出 `stdlib/mortise` 下的全部 `.mortise`（含子目录，起标准库可分层）
  * 只扫一层会让子目录里的库逃过「必须写进 docs/08 与 stdlib/README」的校验 */
 function listStdlibFiles(dir) {
     const out = [];
@@ -32,7 +32,7 @@ function listStdlibFiles(dir) {
 
 const files = listStdlibFiles(libDir);
 for (const full of files) {
-    const rel = `mortise/lang/${relative(libDir, full).split(sep).join("/")}`;
+    const rel = `mortise/${relative(libDir, full).split(sep).join("/")}`;
     if (!readme.includes(rel)) problems.push(`${rel}: 缺 stdlib/README.md 索引行`);
     const text = readFileSync(full, "utf8");
     const classNames = [...text.matchAll(/^\s*public\s+class\s+(\w+)/gm)].map((m) => m[1]);
