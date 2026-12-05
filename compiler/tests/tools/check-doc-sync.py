@@ -5,7 +5,7 @@
   1 Makefile `test:` 的每个 target 出现在 `compiler/README.md` 里
   2 编译器选项（`src/main.c` 的 `strcmp(a, "--…")`）出现在 usage 文本与 README 里
   3 `docs/*.md` 与 README 提到的 `--选项` 是编译器真实认识的选项
-  4 README/文档里的 `check-asan` 输入数与 基线行一致
+  4 README 与 `docs/` 里的基线数字（PASS 数、check-asan 输入数）彼此一致
 
 退出码：0 一致；1 有漂移（逐个打印）
 """
@@ -17,7 +17,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 README = os.path.join(ROOT, "README.md")
 MAKEFILE = os.path.join(ROOT, "Makefile")
 MAIN_C = os.path.join(ROOT, "src", "main.c")
- = os.path.join
 DOCS = os.path.join(os.path.dirname(ROOT), "docs")
 
 # 其他工具的开关（非编译器）：docs/tools/check-examples.mjs --two-paths/--report；
@@ -50,13 +49,13 @@ def usage_text():
 
 
 def baseline_counts():
-    txt = read
-    m = re.search(r"当前基线：`(\d+) PASS[^`]*`（\+ `check-asan` (\d+) 输入", txt)
-    if not m:
-        m = re.search(r"当前基线：`(\d+) PASS.*?check-asan\D+(\d+)", txt, re.S)
-    if not m:
+    """README 里的权威基线：当前 <N> PASS 与 check-asan 的 <N> 个输入"""
+    txt = read(README)
+    mp = re.search(r"当前\s*(\d+)\s*PASS", txt)
+    ma = re.search(r"check-asan\D{0,40}?(\d+)\s*个输入", txt)
+    if not mp or not ma:
         return None, None
-    return int(m.group(1)), int(m.group(2))
+    return int(mp.group(1)), int(ma.group(1))
 
 
 def main():
@@ -89,18 +88,18 @@ def main():
             if f not in flags and f not in TOOL_FLAGS:
                 bad.append("%s 提到不存在的选项 %s" % (os.path.relpath(p, os.path.dirname(ROOT)), f))
 
-    # 4. check-asan 输入数与 PASS 数对齐 基线
+    # 4. 各文档写的基线数字与 README 一致
     n_pass, n_asan = baseline_counts()
     if n_asan is not None:
         for p in checkfiles:
             txt = read(p)
             for mt in re.finditer(r"check-asan[^\n]*?(\d+)\s*个输入", txt):
                 if int(mt.group(1)) != n_asan:
-                    bad.append("%s 写的 check-asan 输入数 %s ≠ 基线 %d"
+                    bad.append("%s 写的 check-asan 输入数 %s ≠ README 基线 %d"
                                % (os.path.relpath(p, os.path.dirname(ROOT)), mt.group(1), n_asan))
             for mt in re.finditer(r"当前\s*(\d+)\s*PASS", txt):
                 if n_pass is not None and int(mt.group(1)) != n_pass:
-                    bad.append("%s 写的 PASS 数 %s ≠ 基线 %d"
+                    bad.append("%s 写的 PASS 数 %s ≠ README 基线 %d"
                                % (os.path.relpath(p, os.path.dirname(ROOT)), mt.group(1), n_pass))
 
     # 5. tests/ 下每个目录出现在 README

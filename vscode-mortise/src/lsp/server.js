@@ -1529,7 +1529,7 @@ async function handleInlayHint(id, params) {
             for (const sym of wanted) {
                 const line = Number(sym.line) || 0;
                 const col = Number(sym.col) || 0;
-                if (refs === null) refs = await allWorkspaceRefs();
+                if (refs === null) refs = await allWorkspaceRefs(wanted.map((sym) => sym.name));
                 let count = 0;
                 for (const entry of refs) {
                     for (const ref of entry.refs ?? []) {
@@ -2890,17 +2890,28 @@ async function findFileForNamespace(pkg, ns) {
 
 /* 文档链接：`import a.b.ns[::member];` 若能定位到工作区里的同名 package/namespace 源文件，
  * 返回指向该文件的 DocumentLink（标准库/系统库不在工作区索引里 → 不生成链接） */
-/* 工作区所有文件的语义引用（当前打开文档用内存文本，闭文件走磁盘缓存） */
-async function allWorkspaceRefs() {
+/* 工作区所有文件的语义引用（当前打开文档用内存文本，闭文件走磁盘缓存）
+ * names 非空时只扫文本里出现这些名字的文件：引用所在文件必然含被引名，
+ * 每个文件一次 --refs-json，整库扫描会超时 */
+async function allWorkspaceRefs(names) {
+    const wanted = (Array.isArray(names) ? names : []).filter(Boolean);
+    const mentions = (text) => !wanted.length || wanted.some((n) => String(text ?? "").includes(n));
     const out = [];
     const seenFiles = new Set();
     for (const [uri, doc] of documents) {
+        if (!mentions(doc.text)) continue;
         const refs = await documentRefsFor(uri);
         out.push({ uri, file: doc.filePath ?? "", refs: refs ?? [] });
         if (doc.filePath) seenFiles.add(doc.filePath);
     }
+    let scanned = 0;
     for (const file of collectWorkspaceFiles()) {
         if (seenFiles.has(file)) continue;
+        if (scanned >= WS_MAX_REF_FILES) break;
+        let text = null;
+        try { text = readFileSync(file, "utf8"); } catch { continue; }
+        if (!mentions(text)) continue;
+        scanned++;
         const refs = await refsForDiskFile(file);
         out.push({ uri: pathToFileURL(file).href, file, refs: refs ?? [] });
     }
@@ -2938,7 +2949,7 @@ async function handleResolveCodeLens(id, params) {
     const target = { name: data.name, file: data.file, line: Number(data.line) || 0, col: Number(data.col) || 0 };
     let count = 0;
     const locations = [];
-    for (const entry of await allWorkspaceRefs()) {
+    for (const entry of await allWorkspaceRefs([target.name])) {
         for (const ref of entry.refs ?? []) {
             if (ref.name !== target.name) continue;
             if (Number(ref.declLine) !== target.line || Number(ref.declCol) !== target.col) continue;

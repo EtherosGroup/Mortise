@@ -84,7 +84,7 @@ def main():
             continue
         if ok_b == ok_g:
             if known:
-                print("已知分歧已不复存在：", ins)
+                print("已知分歧已不复存在（更新 parity_cases.txt 的 known 标记）：", ins)
                 unexplained += 1
             continue
         diverged += 1

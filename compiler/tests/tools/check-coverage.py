@@ -98,7 +98,7 @@ def suite_calls():
 
 
 # 诊断文案中已判定的未触发项：文案 → 理由（防御分支 / 被遮蔽的重复实现，非缺口）
-# 证据 与 tests/known-issues/README.md
+# 证据见 tests/known-issues/README.md
 # `--diagnostics` 里新增的未触发项即真信号
 # 键取文案而非行号：行号随源码增删整体位移（加助手，三条从 1491/3016/3279 移到 1515/3048/3311）
 DIAG_KNOWN_DEAD = (
