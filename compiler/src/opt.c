@@ -739,8 +739,15 @@ static int build_cfg(struct opt *o, struct cgraph *g)
     }
     for (int b = 0; b < g->nb; b++) {
         struct cblk *cb = &g->b[b];
-        struct insn *last = &o->v[cb->last].in;
         int fall = (b + 1 < g->nb && !has_raw_between(o, cb->last, g->b[b + 1].first)) ? b + 1 : -1;
+        /* 只有标签、没有指令的块（连续两个标签）：无副作用，直接落到下一块。
+         * 不这么处理时 last 是 LABEL 项、known=0，会被当成未知指令标 USE_ALL，
+         * 把整条活跃性链污染成「全部寄存器活跃」 */
+        if (o->v[cb->last].kind != IK_INSN) {
+            if (fall >= 0) cb->succ[cb->nsucc++] = fall;
+            continue;
+        }
+        struct insn *last = &o->v[cb->last].in;
         if (last->flow == FLOW_JMP) {
             int t = (last->nop == 1 && last->op[0].kind == OP_SYM) ? lmap_find(lm, cap, last->op[0].text) : -1;
             if (t >= 0) cb->succ[cb->nsucc++] = t;
