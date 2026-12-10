@@ -333,11 +333,50 @@ static void classify(struct insn *in)
     }
     if (strcmp(m, "ret") == 0) { in->barrier = 1; in->flow = FLOW_RET; in->rd |= 1u << 0; return; }
     if (strcmp(m, "hlt") == 0) { in->barrier = 1; in->flow = FLOW_HLT; return; }
-    if (strcmp(m, "call") == 0) {
-        in->rd = REG_ALL;          /* 实参寄存器可能被读：保守全读 */
+    if (strncmp(m, "set", 3) == 0 && m[3] && m[4] == 0) {
+        /* setcc: 读条件码，写 8 位目标（保留该寄存器其余位） */
+        const char *cc = m + 3;
+        static const char *const CCS[] = { "e", "z", "ne", "nz", "l", "le", "g", "ge", "b", "c",
+                                           "be", "a", "ae", "nc", "s", "ns", "p", "np", "o", "no" };
+        int ok = 0;
+        for (size_t ci = 0; ci < sizeof CCS / sizeof CCS[0]; ci++)
+            if (strcmp(cc, CCS[ci]) == 0) ok = 1;
+        if (ok && in->nop == 1 && in->op[0].kind == OP_REG) {
+            in->rd |= 1u << in->op[0].reg;
+            in->wr |= 1u << in->op[0].reg;
+            in->wb[in->op[0].reg] = 8;
+            in->flags_rd = 1;
+            return;
+        }
+    }
+    if (strcmp(m, "idiv") == 0 || strcmp(m, "div") == 0) {
+        int w = (in->nop >= 1 && in->op[0].bits) ? in->op[0].bits : 32;
+        in->rd |= (1u << 0) | (1u << 2);
+        if (in->nop >= 1) {
+            if (in->op[0].kind == OP_REG) in->rd |= 1u << in->op[0].reg;
+            addr_regs(&in->op[0], &in->rd);
+        }
+        in->wr |= (1u << 0) | (1u << 2);
+        in->wb[0] = in->wb[2] = (unsigned char)w;
         in->flags_wr = 1;
         return;
     }
+    if (strcmp(m, "pause") == 0 || strcmp(m, "mfence") == 0 || strcmp(m, "lfence") == 0 ||
+        strcmp(m, "sfence") == 0 || strcmp(m, "endbr64") == 0) {
+        return;
+    }
+    if (strcmp(m, "call") == 0) {
+        /* SysV：实参 rdi/rsi/rdx/rcx/r8/r9（rax 供变参 al = SSE 个数）被读；
+         * 返回后 rax/rcx/rdx/rsi/rdi/r8..r11 均可能被破坏；rbx/r12..r15/rbp/rsp 由被调方保存 */
+        in->rd = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
+        in->wr = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 6) | (1u << 7) |
+                 (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11);
+        for (int r = 0; r < 16; r++)
+            if (in->wr & (1u << r)) in->wb[r] = 64;
+        in->flags_wr = 1;
+        return;
+    }
+
     in->known = 0;
     in->barrier = 1;
 }
@@ -1486,6 +1525,58 @@ static int pass_imul_imm(struct opt *o)
     return changed;
 }
 
+/* ---------- 下标缩放折叠 ---------- */
+/* imul R, R, K; add B, R（K = 2/4/8）→ lea B, [B + R*K]。
+ * 数组/元素下标每处省一条指令。条件：R 在 add 之后不再活跃（lea 不改 R）、
+ * 条件码在 add 之后不再活跃（lea 不改标志）、B 与 R 都不是 rsp/rbp/r14。 */
+static int pass_lea_index(struct opt *o)
+{
+    struct cgraph g;
+    if (!build_cfg(o, &g)) { cg_free(&g); return 0; }
+    if (!compute_liveness(o, &g)) { cg_free(&g); return 0; }
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "imul") != 0) continue;
+        /* 两种形态：imul R, K 与 imul R, R, K（后半是码生常用的三操作数形态） */
+        int R = -1;
+        const struct opnd *kimm = NULL;
+        if (a->nop == 2 && a->op[0].kind == OP_REG && a->op[1].kind == OP_IMM) {
+            R = a->op[0].reg;
+            kimm = &a->op[1];
+        } else if (a->nop == 3 && a->op[0].kind == OP_REG && a->op[1].kind == OP_REG &&
+                   a->op[2].kind == OP_IMM && a->op[0].reg == a->op[1].reg) {
+            R = a->op[0].reg;
+            kimm = &a->op[2];
+        } else {
+            continue;
+        }
+        if (R == 4 || R == 5 || R == 14) continue;
+        if (a->op[0].bits != 64) continue;
+        long long k = 0;
+        if (!imm_value(kimm->text, &k)) continue;
+        if (k != 2 && k != 4 && k != 8) continue;
+        int j = next_live(o, i + 1);
+        if (j < 0 || o->v[j].kind != IK_INSN) continue;
+        struct insn *b = &o->v[j].in;
+        if (!b->known || strcmp(b->mnem, "add") != 0 || b->nop != 2) continue;
+        if (b->op[0].kind != OP_REG || b->op[1].kind != OP_REG) continue;
+        int B = b->op[0].reg;
+        if (b->op[1].reg != R || B == 4 || B == 5 || B == 14) continue;
+        if (b->op[0].bits != 64) continue;
+        if (g.after[j] & (1u << R)) continue;
+        if (g.after[j] & (1u << FLAG_BIT)) continue;
+        const char *bn = reg_name(B, 64), *rn = reg_name(R, 64);
+        if (!bn || !rn) continue;
+        rewrite(o, j, "    lea %s, [%s + %s*%lld]", bn, bn, rn, k);
+        o->v[i].deleted = 1;
+        changed = 1;
+    }
+    cg_free(&g);
+    return changed;
+}
+
 /* ---------- 控制流整理 ---------- */
 /* jmp 到下一条标签 → 删 jmp；无条件转移之后的指令（到下一个标签前）不可达 → 删 */
 static int is_terminator(const struct insn *in)
@@ -2103,6 +2194,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_func_frame(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
+        changed |= pass_lea_index(&o);
         changed |= pass_imul_imm(&o);
         if (!changed) break;
     }
