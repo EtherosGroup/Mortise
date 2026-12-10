@@ -1657,6 +1657,9 @@ static int pass_lhs_delay(struct opt *o)
                 if (in->op[q].kind == OP_MEM && strstr(in->op[q].mem, "rsp")) { bad = 1; break; }
             if (bad) break;
             if (S >= 0 && (in->wr & (1u << S))) { bad = 1; break; }   /* S 被改写 */
+            /* 区内任何对 D 的读（含 push D）都发生在写入之前 ⇒ 用到被延迟掉的旧值 */
+            if (!seen_write && (in->rd & (1u << D))) { bad = 1; break; }
+            if (in->wr & (1u << D)) seen_write = 1;
             if (src_addr && (in->wr & src_addr)) { bad = 1; break; }   /* 源的地址寄存器被改写 */
             /* 源是栈槽时：区内任何对同一槽的访问都可能改写它 */
             if (S < 0 && src->kind == OP_MEM) {
@@ -1670,12 +1673,7 @@ static int pass_lhs_delay(struct opt *o)
                 if (in->nop == 1 && in->op[0].kind == OP_REG && in->op[0].reg == D) { pop_at = j; }
                 break;
             }
-            if (!seen_write) {
-                /* 区内任何对 D 的「读」都发生在写入之前（同一指令里也是先读后写，
-                 * 例如 mov rax, [rax]）⇒ 会用到被延迟掉的旧值，放弃 */
-                if (in->rd & (1u << D)) { bad = 1; break; }
-                if (in->wr & (1u << D)) seen_write = 1;
-            }
+
         }
         if (bad || pop_at < 0) continue;
         char line[192];
@@ -2300,6 +2298,88 @@ static int slot_index(struct slotuse *v, int *n, const char *key)
 
 #define SLOT_WINDOW 256
 
+/* ---------- 基本块内装载转发 ---------- */
+/* 同一基本块内 [rbp-N] 的值已经在某个寄存器里时，重复装载可以改成寄存器搬运，
+ * 甚至是同一个寄存器时直接删掉。追踪：槽 -> 寄存器（宽度一致才算）。
+ * 寄存器被写、调用、标签、未知指令、非 rbp 的指针写都会让记录失效。 */
+static int pass_load_fwd(struct opt *o)
+{
+    int changed = 0;
+    int i = 0;
+    while (i < o->n) {
+        if (o->v[i].deleted) { i++; continue; }
+        /* 块边界 */
+        if (o->v[i].kind == IK_LABEL) { i++; continue; }
+        if (o->v[i].kind != IK_INSN) { i++; continue; }
+        char hold_key[128][32];
+        int hold_reg[128];
+        int hold_bits[128];
+        int nhold = 0;
+        int clear = 0;
+        for (int j = i; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind != IK_INSN) break;         /* 标签结束块 */
+            struct insn *in = &o->v[j].in;
+            int term = (in->flow != FLOW_NEXT);
+            if (!in->known) { clear = 1; }
+            if (clear || strcmp(in->mnem, "call") == 0) { nhold = 0; clear = 0; }
+            char key[32];
+            int off = 0;
+            /* 装载：mov D, [rbp-N] */
+            if (strcmp(in->mnem, "mov") == 0 && in->nop == 2 && in->op[0].kind == OP_REG &&
+                in->op[1].kind == OP_MEM && norm_rbp_slot(in->op[1].mem, key, sizeof key, &off) && off <= -40) {
+                int D = in->op[0].reg;
+                int bits = in->op[0].bits;
+                for (int k = 0; k < nhold; k++) {
+                    if (strcmp(hold_key[k], key) != 0 || hold_bits[k] != bits) continue;
+                    if (hold_reg[k] == D) { o->v[j].deleted = 1; changed = 1; }
+                    else {
+                        const char *rn = reg_name(hold_reg[k], bits);
+                        if (rn) { rewrite(o, j, "    mov %s, %s", in->op[0].text, rn); changed = 1; }
+                    }
+                    break;
+                }
+                /* D 被写：失效 */
+                if (!o->v[j].deleted) {
+                    for (int k = 0; k < nhold; k++)
+                        if (hold_reg[k] == D) { hold_key[k][0] = 0; }
+                    if (nhold < 128) { snprintf(hold_key[nhold], 32, "%s", key); hold_reg[nhold] = D; hold_bits[nhold] = bits; nhold++; }
+                }
+                if (term) break;
+                continue;
+            }
+            /* 存储：[rbp-N] <- R */
+            if (strcmp(in->mnem, "mov") == 0 && in->nop == 2 && in->op[0].kind == OP_MEM &&
+                norm_rbp_slot(in->op[0].mem, key, sizeof key, &off) && off <= -40 &&
+                in->op[1].kind == OP_REG) {
+                for (int k = 0; k < nhold; k++)
+                    if (hold_key[k][0] && strcmp(hold_key[k], key) == 0) hold_key[k][0] = 0;
+                if (nhold < 128) {
+                    snprintf(hold_key[nhold], 32, "%s", key);
+                    hold_reg[nhold] = in->op[1].reg;
+                    hold_bits[nhold] = in->op[1].bits;
+                    nhold++;
+                }
+                if (term) break;
+                continue;
+            }
+            /* 其它指令：写过的寄存器失效；非 rbp 内存写保守清空 */
+            unsigned wr = in->wr;
+            for (int k = 0; k < nhold; k++)
+                if (hold_key[k][0] && (wr & (1u << hold_reg[k]))) hold_key[k][0] = 0;
+            for (int q = 0; q < in->nop; q++) {
+                if (in->op[q].kind != OP_MEM) continue;
+                if (strncmp(in->op[q].mem, "[rbp", 4) == 0) continue;
+                if (strncmp(in->op[q].mem, "[rsp", 4) == 0) continue;
+                if (q == 0 && strcmp(in->mnem, "mov") == 0) { nhold = 0; break; }  /* 指针写 */
+            }
+            if (term) break;
+        }
+        i++;
+    }
+    return changed;
+}
+
 static int pass_dead_slots(struct opt *o)
 {
     int changed = 0;
@@ -2417,6 +2497,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_func_frame(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
+        changed |= pass_load_fwd(&o);
         changed |= pass_licm(&o);
         changed |= pass_lhs_delay(&o);
         changed |= pass_lea_index(&o);
