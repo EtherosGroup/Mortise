@@ -1826,6 +1826,38 @@ static int pass_licm(struct opt *o)
     return changed;
 }
 
+/* ---------- cdqe 折叠 ---------- */
+/* mov eax, K; cdqe  →  mov rax, K（K 非负且 < 2^31，mov r64, imm32 就是符号扩展）
+ * mov eax, [M]; cdqe → movsxd rax, [M]
+ * 两条都是 2 → 1。 */
+static int pass_cdqe(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        if (!in->known || strcmp(in->mnem, "cdqe") != 0) continue;
+        int p = prev_live(o, i);
+        if (p < 0 || o->v[p].kind != IK_INSN) continue;
+        struct insn *a = &o->v[p].in;
+        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (a->op[0].kind != OP_REG || a->op[0].reg != 0 || a->op[0].bits != 32) continue;
+        if (a->op[1].kind == OP_IMM) {
+            long long k = 0;
+            if (!imm_value(a->op[1].text, &k)) continue;
+            if (k < 0 || k > 2147483647LL) continue;
+            rewrite(o, p, "    mov rax, %s", a->op[1].text);
+            o->v[i].deleted = 1;
+            changed = 1;
+        } else if (a->op[1].kind == OP_MEM) {
+            rewrite(o, p, "    movsxd rax, %s", a->op[1].text);
+            o->v[i].deleted = 1;
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
 /* ---------- 控制流整理 ---------- */
 /* jmp 到下一条标签 → 删 jmp；无条件转移之后的指令（到下一个标签前）不可达 → 删 */
 static int is_terminator(const struct insn *in)
@@ -2499,6 +2531,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_reg_forward(&o);
         changed |= pass_load_fwd(&o);
         changed |= pass_licm(&o);
+        changed |= pass_cdqe(&o);
         changed |= pass_lhs_delay(&o);
         changed |= pass_lea_index(&o);
         changed |= pass_imul_imm(&o);
