@@ -45,17 +45,20 @@
 > 运行期动态绑定由 Tenon loader 负责（不在本仓库）。**逐条状态与已知限制以 `docs/07`、`docs/09` 为准**
 > —— 本节以下保留各轮的历史记述，仅作设计背景，可能落后于现状。
 >
-> **汇编文本层窥孔优化（第 992–993 轮）**：`src/opt.c` 在 ICF 之后对整份汇编做优化 ——
+> **汇编文本层优化器（第 992–994 轮）**：`src/opt.c` 在 ICF 之后对整份汇编做优化 ——
 > 局部改写：复制传播（`mov A, X` 后紧跟只读 A 的指令时把 X 代进去；立即数只在编码范围允许时进 `mov`/ALU/`cmp`）、
 > 存储→装载转发、`push R … pop R` 折叠、无条件转移后的不可达指令与跳到下一条标签的 `jmp` 删除；
 > 全局改写（先建 CFG + 「寄存器 + 条件码」活跃性）：**死定义删除**（跨基本块，`mov`/`lea` 结果在不被读到的情况下被覆盖）、
 > **比较→分支融合**（`cmp; setcc al; movzx; test; jcc` → `cmp; jcc'`）、**装载→比较融合**
 > （`mov R,[M]; cmp R,X; jcc` → `cmp <宽> ptr [M], X; jcc`）；
 > 以及**无异常可抛的块不压运行时清理帧**（块内无 `call`、无跳出块的跳转、handler 只做回绕时删那 8 条压帧与 3 条弹帧）。
+> 第 994 轮再加：**循环内栈槽提升**（`.Lh: … jmp .Lh` 循环里只作 32/64 位 `mov`/`cmp` 读写的 `[rbp-N]` 槽提升到调用者保存寄存器，入口前一基本块装载、出口标签写回；循环内无 call/ret/未知指令、header 单外部前驱）、
+> **寄存器复制消除**（`mov D,S; cmp/test D,X` → `cmp/test S,X`；`mov D,S; <alu> D,X; mov S,D` → `<alu> S,X`）、
+> **乘法强度削减**（`mov C,K; imul D,C` → `shl D,log2(K)` 或 `imul D,D,K`）。
 > 只在 `.text` 内工作，不搬动指令、不改导出符号与 `.mortise` 段；`-g` 时跳过，`--no-opt` 关闭。
-> 实测 `loop-sum`（2 亿次累加）**3.67×**、`fib(30)` **1.10×**、三层 `matmul` **1.27×**
-> （`tests/tools/bench-opt.py`，机器相关）；`--stdlib` 三示例 `.text` **-18.2% ~ -20.7%**、
-> 指令数 **-21.9% ~ -26.9%**。**实测否决**：`add <宽> ptr [M], reg` 形式的读改写合并（`mov R,[M]; add R,X; mov [M],R`）
+> 实测 `loop-sum`（2 亿次累加）**4.5–5.8×**、`fib(30)` 约 **1.0–1.2×**、三层 `matmul` **1.0–1.9×**
+> （`tests/tools/bench-opt.py`，机器相关；循环体 16 → 5 条指令）；`--stdlib` 三示例 `.text` **-18.2% ~ -20.7%**、
+> 指令数 **-21.5% ~ -26.8%**（循环提升的入口/出口搬运使静态条数略增，动态执行大幅减少）。**实测否决**：`add <宽> ptr [M], reg` 形式的读改写合并（`mov R,[M]; add R,X; mov [M],R`）
 > 在串行依赖链上比 load/add/store 慢约 3 倍（store→load forwarding 无法加速），该规则已删除。
 > 回归 `make test-opt`。
 >
@@ -590,7 +593,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1950 PASS / 51 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1951 PASS / 51 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 

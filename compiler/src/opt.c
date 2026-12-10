@@ -565,6 +565,7 @@ struct cgraph {
     struct cblk *b;
     int nb, cap;
     unsigned *after;      /* 每条指令之后的活跃集合（按 item 下标） */
+    int *blk_of;          /* item 下标 → 块号（-1 = 非指令/已删） */
 };
 
 struct lmap { const char *label; int block; };
@@ -573,6 +574,7 @@ static void cg_free(struct cgraph *g)
 {
     free(g->b);
     free(g->after);
+    free(g->blk_of);
     memset(g, 0, sizeof *g);
 }
 
@@ -663,7 +665,9 @@ static int build_cfg(struct opt *o, struct cgraph *g)
 {
     memset(g, 0, sizeof *g);
     g->after = (unsigned *)calloc((size_t)(o->n ? o->n : 1), sizeof(unsigned));
-    if (!g->after) return 0;
+    g->blk_of = (int *)malloc((size_t)(o->n ? o->n : 1) * sizeof(int));
+    if (!g->after || !g->blk_of) return 0;
+    for (int i = 0; i < o->n; i++) g->blk_of[i] = -1;
     int cur = -1, after_term = 1;
     for (int i = 0; i < o->n; i++) {
         struct item *it = &o->v[i];
@@ -672,6 +676,7 @@ static int build_cfg(struct opt *o, struct cgraph *g)
         if (it->kind == IK_LABEL) {
             cur = cg_add(g, i);
             if (cur < 0) { cg_free(g); return 0; }
+            g->blk_of[i] = cur;
             after_term = 0;
             continue;
         }
@@ -681,6 +686,7 @@ static int build_cfg(struct opt *o, struct cgraph *g)
             if (cur < 0) { cg_free(g); return 0; }
         }
         g->b[cur].last = i;
+        g->blk_of[i] = cur;
         after_term = (in->barrier || !in->known || in->flow != FLOW_NEXT) ? 1 : 0;
     }
     if (g->nb == 0) return 1;
@@ -1021,6 +1027,476 @@ static int pass_mem_cmp(struct opt *o)
     return changed;
 }
 
+/* ---------- 循环内栈槽提升 ---------- */
+/* 对「.Lh: ... jmp .Lh」形式的循环：把只作 32/64 位 mov/cmp 读写的 [rbp-N] 槽提升到
+ * 调用者保存寄存器。入口前一基本块装载一次，出口标签处写回一次，循环体内改用寄存器。
+ * 条件：循环内无 call/ret/未知指令；header 只有一个外部前驱；循环块与出口块无外部前驱；
+ * 寄存器在循环内未出现、在 header 入口不活跃（调用者保存，无需保存/恢复）。 */
+
+#define LOOP_MAX_SLOTS 4
+
+struct lslot {
+    char key[96];
+    int bits;
+    int bad;
+    int reg;
+};
+
+struct lrew { int idx; char line[512]; };
+struct lins { int at; char line[512]; };
+
+static int item_insert(struct opt *o, int at, const char *text)
+{
+    if (o->n == o->cap) {
+        int cap = o->cap ? o->cap * 2 : 512;
+        struct item *nv = (struct item *)realloc(o->v, (size_t)cap * sizeof *nv);
+        if (!nv) { o->fail = 1; return 0; }
+        o->v = nv;
+        o->cap = cap;
+    }
+    memmove(&o->v[at + 1], &o->v[at], (size_t)(o->n - at) * sizeof o->v[0]);
+    struct item *it = &o->v[at];
+    memset(it, 0, sizeof *it);
+    it->text = (char *)xmalloc(strlen(text) + 1);
+    if (!it->text) { o->fail = 1; return 0; }
+    strcpy(it->text, text);
+    it->kind = IK_INSN;
+    parse_insn(it->text, &it->in);
+    o->n++;
+    return 1;
+}
+
+static int ls_index(struct lslot *v, int *n, const char *key)
+{
+    for (int i = 0; i < *n; i++)
+        if (strcmp(v[i].key, key) == 0) return i;
+    if (*n >= LOOP_MAX_SLOTS) return -1;
+    struct lslot *s = &v[*n];
+    memset(s, 0, sizeof *s);
+    snprintf(s->key, sizeof s->key, "%s", key);
+    s->bits = 0;
+    s->bad = 0;
+    s->reg = -1;
+    return (*n)++;
+}
+
+/* 该指令对 [rbp-N] 槽的访问形式：0 装载、1 存储、2 比较读；-1 不支持 */
+static int ls_role(const struct insn *in, int *bits_out)
+{
+    if (!in->known) return -1;
+    if (strcmp(in->mnem, "mov") == 0 && in->nop == 2) {
+        if (in->op[0].kind == OP_MEM && in->op[1].kind == OP_REG) {
+            *bits_out = in->op[1].bits;
+            return 1;
+        }
+        if (in->op[0].kind == OP_MEM && in->op[1].kind == OP_IMM) {
+            *bits_out = in->op[0].bits;
+            return 1;
+        }
+        if (in->op[0].kind == OP_REG && in->op[1].kind == OP_MEM) {
+            *bits_out = in->op[0].bits;
+            return 0;
+        }
+        return -1;
+    }
+    if ((strcmp(in->mnem, "cmp") == 0 || strcmp(in->mnem, "test") == 0) && in->nop == 2) {
+        if (in->op[0].kind == OP_MEM && in->op[1].kind != OP_MEM) {
+            *bits_out = in->op[0].bits;
+            return 2;
+        }
+        if (in->op[1].kind == OP_MEM && in->op[0].kind == OP_REG) {
+            *bits_out = in->op[1].bits ? in->op[1].bits : in->op[0].bits;
+            return 2;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+static int try_promote_loop(struct opt *o, struct cgraph *g, int h, int end)
+{
+    if (o->v[h].kind != IK_LABEL) return 0;
+    int hdr_blk = g->blk_of[h];
+    int end_blk = g->blk_of[end];
+    if (hdr_blk < 0 || end_blk < hdr_blk) return 0;
+    for (int i = h; i <= end; i++) {
+        if (o->v[i].deleted) continue;
+        if (o->v[i].kind == IK_RAW) { if (getenv("MC_LOOP_DBG")) fprintf(stderr, "  reject RAW at %d: %s\n", i, o->v[i].text); return 0; }
+        if (o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        if (!in->known) { if (getenv("MC_LOOP_DBG")) fprintf(stderr, "  reject unknown at %d: %s\n", i, o->v[i].text); return 0; }
+        if (strcmp(in->mnem, "call") == 0 || strcmp(in->mnem, "ret") == 0) { if (getenv("MC_LOOP_DBG")) fprintf(stderr, "  reject call/ret at %d\n", i); return 0; }
+        if (in->flow == FLOW_RET || in->flow == FLOW_HLT) return 0;
+        if (g->blk_of[i] < hdr_blk || g->blk_of[i] > end_blk) { if (getenv("MC_LOOP_DBG")) fprintf(stderr, "  reject blk range at %d (blk %d not in %d..%d)\n", i, g->blk_of[i], hdr_blk, end_blk); return 0; }
+    }
+    /* 外部跳转目标只能是一个出口标签，且紧跟回边 */
+    char exit_name[96];
+    exit_name[0] = '\0';
+    for (int i = h; i <= end; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        if (in->flow != FLOW_JMP && in->flow != FLOW_JCC) continue;
+        if (in->nop != 1 || in->op[0].kind != OP_SYM) return 0;
+        int target = -1;
+        for (int j = 0; j < o->n; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_LABEL) continue;
+            size_t ln = strlen(o->v[j].text);
+            if (ln && o->v[j].text[ln - 1] == ':') ln--;
+            if (ln == strlen(in->op[0].text) && strncmp(o->v[j].text, in->op[0].text, ln) == 0) {
+                target = j;
+                break;
+            }
+        }
+        if (target < 0) return 0;
+        if (target >= h && target <= end) continue;
+        if (exit_name[0] && strcmp(exit_name, in->op[0].text) != 0) return 0;
+        snprintf(exit_name, sizeof exit_name, "%s", in->op[0].text);
+    }
+    if (getenv("MC_LOOP_DBG")) fprintf(stderr, "loop h=%d end=%d exit=%s\n", h, end, exit_name[0] ? exit_name : "(none)");
+    if (!exit_name[0]) return 0;
+    int exit_lbl = -1;
+    for (int j = end + 1; j < o->n; j++) {
+        if (o->v[j].deleted) continue;
+        if (o->v[j].kind != IK_LABEL) return 0;
+        size_t ln = strlen(o->v[j].text);
+        if (ln && o->v[j].text[ln - 1] == ':') ln--;
+        if (ln == strlen(exit_name) && strncmp(o->v[j].text, exit_name, ln) == 0) exit_lbl = j;
+        break;
+    }
+    if (exit_lbl < 0) return 0;
+    /* 前驱检查 */
+    int ext_in = 0, ext_out = 0, pre_blk = -1;
+    {
+        int exit_blk = g->blk_of[exit_lbl];
+        for (int b = 0; b < g->nb; b++) {
+            int src_in = (g->b[b].first >= h && g->b[b].first <= end);
+            for (int s = 0; s < g->b[b].nsucc; s++) {
+                int t = g->b[b].succ[s];
+                if (t < 0) continue;
+                int tgt_in = (t >= hdr_blk && t <= end_blk);
+                if (tgt_in) {
+                    if (!src_in) {
+                        if (t != hdr_blk) return 0;
+                        ext_in++;
+                        pre_blk = b;
+                    }
+                } else if (t == exit_blk) {
+                    if (!src_in) ext_out++;
+                }
+            }
+        }
+        if (getenv("MC_LOOP_DBG")) fprintf(stderr, "  preds ext_in=%d ext_out=%d pre=%d\n", ext_in, ext_out, pre_blk);
+        if (ext_in != 1 || ext_out != 0 || pre_blk < 0) return 0;
+    }
+    /* 入口插入点：前驱以 jmp 跳到 header，或直接落进 header */
+    int ins_at = -1;
+    {
+        struct cblk *pb = &g->b[pre_blk];
+        struct insn *pin = &o->v[pb->last].in;
+        size_t hl = strlen(o->v[h].text);
+        if (hl && o->v[h].text[hl - 1] == ':') hl--;
+        if (pin->flow == FLOW_JMP) {
+            if (strlen(pin->op[0].text) == hl && strncmp(pin->op[0].text, o->v[h].text, hl) == 0)
+                ins_at = pb->last;
+            else
+                return 0;
+        } else if (next_live(o, pb->last + 1) == h) {
+            ins_at = h;
+        } else {
+            return 0;
+        }
+    }
+    if (ins_at < 0) return 0;
+    /* 收集槽 */
+    struct lslot slots[LOOP_MAX_SLOTS];
+    int nslots = 0;
+    for (int i = h; i <= end; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        for (int k = 0; k < in->nop; k++) {
+            if (in->op[k].kind != OP_MEM) continue;
+            if (strncmp(in->op[k].mem, "[rbp", 4) != 0) continue;
+            int bits = 0;
+            int role = ls_role(in, &bits);
+            int si = ls_index(slots, &nslots, in->op[k].mem);
+            if (si < 0) continue;
+            if (role < 0 || (bits != 32 && bits != 64)) { slots[si].bad = 1; continue; }
+            if (slots[si].bits == 0) slots[si].bits = bits;
+            else if (slots[si].bits != bits) slots[si].bad = 1;
+        }
+    }
+    if (getenv("MC_LOOP_DBG")) {
+        fprintf(stderr, "  slots=%d:", nslots);
+        for (int s = 0; s < nslots; s++) fprintf(stderr, " %s(w%d,bad%d)", slots[s].key, slots[s].bits, slots[s].bad);
+        fprintf(stderr, "\n");
+    }
+    if (nslots == 0) return 0;
+    /* 选寄存器 */
+    unsigned touched = 0;
+    for (int i = h; i <= end; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        touched |= o->v[i].in.rd | o->v[i].in.wr;
+    }
+    unsigned live_in = g->b[hdr_blk].live_in;
+    static const int POOL[] = { 11, 9, 10, 8, 2, 1, 6, 7, 0 };
+    int nregs = 0;
+    int used_reg[LOOP_MAX_SLOTS];
+    for (int s = 0; s < nslots; s++) {
+        slots[s].reg = -1;
+        if (slots[s].bad) continue;
+        for (size_t k = 0; k < sizeof POOL / sizeof POOL[0]; k++) {
+            int r = POOL[k];
+            int taken = 0;
+            for (int u = 0; u < nregs; u++) if (used_reg[u] == r) taken = 1;
+            if (taken) continue;
+            if (touched & (1u << r)) continue;
+            if (live_in & (1u << r)) continue;
+            slots[s].reg = r;
+            used_reg[nregs++] = r;
+            break;
+        }
+    }
+    int npromoted = 0;
+    for (int s = 0; s < nslots; s++) if (slots[s].reg >= 0) npromoted++;
+    if (getenv("MC_LOOP_DBG")) {
+        fprintf(stderr, "  touched=0x%x live_in=0x%x promoted=%d\n", touched, live_in, npromoted);
+        for (int s = 0; s < nslots; s++) fprintf(stderr, "    slot %s -> reg %d\n", slots[s].key, slots[s].reg);
+    }
+    if (!npromoted) return 0;
+    /* 生成改写（先全部生成，失败则整轮放弃） */
+    struct lrew rew[512];
+    int nrew = 0;
+    for (int i = h; i <= end; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        for (int s = 0; s < nslots; s++) {
+            if (slots[s].reg < 0) continue;
+            int k = -1;
+            for (int q = 0; q < in->nop; q++)
+                if (in->op[q].kind == OP_MEM && strcmp(in->op[q].mem, slots[s].key) == 0) k = q;
+            if (k < 0) continue;
+            const char *rn = reg_name(slots[s].reg, slots[s].bits);
+            if (!rn) return 0;
+            char line[192];
+            if (strcmp(in->mnem, "mov") == 0 && in->nop == 2) {
+                if (in->op[0].kind == OP_MEM)
+                    snprintf(line, sizeof line, "    mov %s, %s", rn, in->op[1].text);
+                else
+                    snprintf(line, sizeof line, "    mov %s, %s", in->op[0].text, rn);
+            } else if ((strcmp(in->mnem, "cmp") == 0 || strcmp(in->mnem, "test") == 0) && in->nop == 2) {
+                if (in->op[0].kind == OP_MEM)
+                    snprintf(line, sizeof line, "    %s %s, %s", in->mnem, rn, in->op[1].text);
+                else
+                    snprintf(line, sizeof line, "    %s %s, %s", in->mnem, in->op[0].text, rn);
+            } else {
+                return 0;
+            }
+            if (nrew >= (int)(sizeof rew / sizeof rew[0])) return 0;
+            rew[nrew].idx = i;
+            snprintf(rew[nrew].line, sizeof rew[nrew].line, "%s", line);
+            nrew++;
+        }
+    }
+    /* 入口装载 + 出口写回 */
+    struct lins ins[2 * LOOP_MAX_SLOTS];
+    int nins = 0;
+    for (int s = 0; s < nslots; s++) {
+        if (slots[s].reg < 0) continue;
+        const char *rn = reg_name(slots[s].reg, slots[s].bits);
+        if (!rn) return 0;
+        ins[nins].at = ins_at;
+        snprintf(ins[nins].line, sizeof ins[nins].line, "    mov %s, %s", rn, slots[s].key);
+        nins++;
+    }
+    for (int s = 0; s < nslots; s++) {
+        if (slots[s].reg < 0) continue;
+        const char *rn = reg_name(slots[s].reg, slots[s].bits);
+        if (!rn) return 0;
+        ins[nins].at = exit_lbl + 1;
+        snprintf(ins[nins].line, sizeof ins[nins].line, "    mov %s, %s", slots[s].key, rn);
+        nins++;
+    }
+    /* 应用：先改写；再按位置倒序插入，同一位置保持原顺序 */
+    for (int r = 0; r < nrew; r++) rewrite(o, rew[r].idx, "%s", rew[r].line);
+    for (int a = 1; a < nins; a++) {
+        struct lins t = ins[a];
+        int b = a - 1;
+        while (b >= 0 && ins[b].at < t.at) { ins[b + 1] = ins[b]; b--; }
+        ins[b + 1] = t;
+    }
+    for (int a = 0; a < nins; ) {
+        int at = ins[a].at;
+        int cnt = 0;
+        while (a + cnt < nins && ins[a + cnt].at == at) cnt++;
+        for (int k = 0; k < cnt; k++)
+            if (!item_insert(o, at + k, ins[a + k].line)) return 0;
+        a += cnt;
+    }
+    return 1;
+}
+
+struct lcand { int h, end; };
+
+static int lcand_cmp(const void *a, const void *b)
+{
+    const struct lcand *x = (const struct lcand *)a, *y = (const struct lcand *)b;
+    if (x->h != y->h) return x->h - y->h;
+    return x->end - y->end;
+}
+
+static int pass_loop_regs(struct opt *o)
+{
+    struct cgraph g;
+    if (!build_cfg(o, &g)) { cg_free(&g); return 0; }
+    if (!compute_liveness(o, &g)) { cg_free(&g); return 0; }
+    int changed = 0;
+    struct lcand *cand = (struct lcand *)calloc((size_t)(o->n ? o->n : 1), sizeof *cand);
+    int ncand = 0;
+    if (cand) {
+        for (int i = 0; i < o->n; i++) {
+            if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+            struct insn *in = &o->v[i].in;
+            if (in->flow != FLOW_JMP || in->nop != 1 || in->op[0].kind != OP_SYM) continue;
+            int h = -1;
+            for (int j = i - 1; j >= 0; j--) {
+                if (o->v[j].deleted || o->v[j].kind != IK_LABEL) continue;
+                size_t ln = strlen(o->v[j].text);
+                if (ln && o->v[j].text[ln - 1] == ':') ln--;
+                if (ln == strlen(in->op[0].text) && strncmp(o->v[j].text, in->op[0].text, ln) == 0) { h = j; break; }
+            }
+            if (h < 0) continue;
+            cand[ncand].h = h;
+            cand[ncand].end = i;
+            ncand++;
+        }
+        qsort(cand, (size_t)ncand, sizeof *cand, lcand_cmp);
+        /* 由外到内尝试；一次只提升一个循环，外层先做（内层随后在下一遍处理） */
+        for (int c = 0; c < ncand && !changed; c++) {
+            if (c + 1 < ncand && cand[c + 1].h == cand[c].h && cand[c + 1].end > cand[c].end) {
+                /* 同一 header 的多个回边：只试最外层（end 最大） */
+                continue;
+            }
+            changed = try_promote_loop(o, &g, cand[c].h, cand[c].end);
+        }
+        free(cand);
+    }
+    cg_free(&g);
+    return changed;
+}
+
+/* ---------- 寄存器复制消除 ---------- */
+/* 两条局部规则（活跃性保证临时寄存器不再被读）：
+ *  A. mov D, S; cmp/test D, X  -> cmp/test S, X（D 之后不再活跃）
+ *  B. mov D, S; <alu> D, X; mov S, D -> <alu> S, X（X 不引用 D，D 之后不再活跃）
+ * 循环提升后 mv eax, r11d 这类把槽寄存器搬进累加器的指令由本遍清掉 */
+static int alu2_ok(const char *m)
+{
+    return strcmp(m, "add") == 0 || strcmp(m, "sub") == 0 || strcmp(m, "and") == 0 ||
+           strcmp(m, "or") == 0 || strcmp(m, "xor") == 0 || strcmp(m, "imul") == 0 ||
+           strcmp(m, "shl") == 0 || strcmp(m, "shr") == 0 || strcmp(m, "sar") == 0;
+}
+
+static int pass_reg_forward(struct opt *o)
+{
+    struct cgraph g;
+    if (!build_cfg(o, &g)) { cg_free(&g); return 0; }
+    if (!compute_liveness(o, &g)) { cg_free(&g); return 0; }
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (a->op[0].kind != OP_REG || a->op[1].kind != OP_REG) continue;
+        if (a->op[0].bits != a->op[1].bits) continue;
+        int D = a->op[0].reg, S = a->op[1].reg;
+        if (D == S || D == 4 || D == 5 || D == 14) continue;
+        int j = next_live(o, i + 1);
+        if (j < 0 || o->v[j].kind != IK_INSN) continue;
+        struct insn *b = &o->v[j].in;
+        if (!b->known) continue;
+        if ((strcmp(b->mnem, "cmp") == 0 || strcmp(b->mnem, "test") == 0) && b->nop == 2 &&
+            b->op[0].kind == OP_REG && b->op[0].reg == D && b->op[0].bits == a->op[0].bits &&
+            !(g.after[j] & (1u << D))) {
+            int use_D = (b->op[1].kind == OP_REG && b->op[1].reg == D);
+            if (!use_D) {
+                const char *rn = reg_name(S, a->op[0].bits);
+                if (rn) {
+                    rewrite(o, j, "    %s %s, %s", b->mnem, rn, b->op[1].text);
+                    o->v[i].deleted = 1;
+                    changed = 1;
+                }
+            }
+            continue;
+        }
+        if (!alu2_ok(b->mnem) || b->nop != 2) continue;
+        if (b->op[0].kind != OP_REG || b->op[0].reg != D || b->op[0].bits != a->op[0].bits) continue;
+        if (b->op[1].kind == OP_REG && b->op[1].reg == D) continue;
+        int k = next_live(o, j + 1);
+        if (k < 0 || o->v[k].kind != IK_INSN) continue;
+        struct insn *c = &o->v[k].in;
+        if (!c->known || strcmp(c->mnem, "mov") != 0 || c->nop != 2) continue;
+        if (c->op[0].kind != OP_REG || c->op[0].reg != S || c->op[0].bits != a->op[0].bits) continue;
+        if (c->op[1].kind != OP_REG || c->op[1].reg != D) continue;
+        if (g.after[k] & (1u << D)) continue;
+        const char *rn = reg_name(S, a->op[0].bits);
+        if (!rn) continue;
+        rewrite(o, j, "    %s %s, %s", b->mnem, rn, b->op[1].text);
+        o->v[i].deleted = 1;
+        o->v[k].deleted = 1;
+        changed = 1;
+    }
+    cg_free(&g);
+    return changed;
+}
+
+/* ---------- 乘法强度削减 ---------- */
+/* mov C, K; imul D, C  ->  shl D, log2(K)（K 为 2 的幂）或 imul D, D, K。
+ * 省掉一次寄存器搬运；条件码在 imul 之后不再活跃（shl 置位方式不同）。 */
+static int pass_imul_imm(struct opt *o)
+{
+    struct cgraph g;
+    if (!build_cfg(o, &g)) { cg_free(&g); return 0; }
+    if (!compute_liveness(o, &g)) { cg_free(&g); return 0; }
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (a->op[0].kind != OP_REG || a->op[1].kind != OP_IMM) continue;
+        int C = a->op[0].reg;
+        if (C == 4 || C == 5 || C == 14) continue;
+        long long k = 0;
+        if (!imm_value(a->op[1].text, &k)) continue;
+        if (k <= 0) continue;
+        int n = next_live(o, i + 1);
+        if (n < 0 || o->v[n].kind != IK_INSN) continue;
+        struct insn *b = &o->v[n].in;
+        if (!b->known || strcmp(b->mnem, "imul") != 0 || b->nop != 2) continue;
+        if (b->op[0].kind != OP_REG || b->op[1].kind != OP_REG) continue;
+        if (b->op[1].reg != C || b->op[0].reg == C) continue;
+        if (b->op[0].bits != a->op[0].bits) continue;
+        if (g.after[n] & (1u << FLAG_BIT)) continue;
+        int pw = -1;
+        if ((k & (k - 1)) == 0 && k <= (1LL << 62)) {
+            pw = 0;
+            long long t = k;
+            while (t > 1) { t >>= 1; pw++; }
+        }
+        char line[512];
+        if (pw >= 0 && pw <= 63) {
+            snprintf(line, sizeof line, "    shl %s, %d", b->op[0].text, pw);
+        } else {
+            if (k > 2147483647LL) continue;
+            snprintf(line, sizeof line, "    imul %s, %s, %lld", b->op[0].text, b->op[0].text, k);
+        }
+        rewrite(o, n, "%s", line);
+        o->v[i].deleted = 1;
+        changed = 1;
+    }
+    cg_free(&g);
+    return changed;
+}
+
 /* ---------- 控制流整理 ---------- */
 /* jmp 到下一条标签 → 删 jmp；无条件转移之后的指令（到下一个标签前）不可达 → 删 */
 static int is_terminator(const struct insn *in)
@@ -1294,6 +1770,9 @@ char *mc_opt_apply(const char *src)
         changed |= pass_exc_frame(&o);
         changed |= pass_cmp_branch(&o);
         changed |= pass_flow(&o);
+        changed |= pass_loop_regs(&o);
+        changed |= pass_reg_forward(&o);
+        changed |= pass_imul_imm(&o);
         if (!changed) break;
     }
     {

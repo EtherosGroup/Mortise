@@ -123,6 +123,10 @@ test-opt: $(BIN)
 	if grep -q "setl al" build/opt-loop.s; then \
 	  echo "FAIL(opt): 比较未融合为条件跳转"; fail=1; \
 	else echo "PASS(opt): 比较→分支融合（无布尔物化）"; fi; \
+	loop_body=$$(sed -n '/^\.L1:/,/^\.L2:/p' build/opt-loop.s); \
+	if echo "$$loop_body" | grep -q '\[rbp'; then \
+	  echo "FAIL(opt): 循环体内仍有栈槽访问（未提升到寄存器）"; fail=1; \
+	else echo "PASS(opt): 循环内栈槽已提升到寄存器"; fi; \
 	for g in iteration_count catch_dispatch exc_finally_throw; do \
 	  g="tests/codegen/$$g"; \
 	  [ -f "$$g.exit" ] || continue; \
