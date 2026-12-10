@@ -1732,9 +1732,14 @@ static int pass_exc_frame(struct opt *o)
  * 该函数存活期间发生：序言 10 条与每个返回点前的 2 条恢复都可删除。 */
 static int is_handler_label(const char *t)
 {
-    return strncmp(t, "__fc_", 5) == 0 || strncmp(t, "__bsc_", 6) == 0 ||
-           strncmp(t, "__tryland_", 10) == 0 || strncmp(t, "__finf_", 7) == 0 ||
-           strncmp(t, "__recvf_", 8) == 0 || strncmp(t, "__ctorf_", 8) == 0;
+    /* handler 标签一律 `__xxx_<数字>`（bsc/fc/tryland/finf/recvf/ctorf/pd/litf）；
+     * 运行期函数（__alloc/__free/__throw）没有数字后缀，是真正的函数入口 */
+    if (strncmp(t, "__", 2) != 0) return 0;
+    const char *us = strrchr(t, '_');
+    if (!us || !us[1]) return 0;
+    for (const char *p = us + 1; *p; p++)
+        if (*p < '0' || *p > '9') return 0;
+    return 1;
 }
 
 static const char *label_text(const struct item *it, char *buf, size_t cap)
@@ -1863,6 +1868,117 @@ static int pass_func_frame(struct opt *o)
     return changed;
 }
 
+/* ---------- 函数级死栈槽删除 ---------- */
+/* 整个函数区域内（含 handler 块）没有任何读、也没有被取址的 [rbp-N] 槽，其存储可删。
+ * 保留 [rbp-1..rbp-32]（函数清理帧保留区，运行期经指针读取，文本上看不到读）。
+ * 取址会放大：`lea reg, [rbp-M]` 之后，[M-256, M+256] 内的槽都可能被指针间接读写
+ * （数组长度头在 [base-8]、结构体字段按偏移访问），这些槽一律不删。
+ * 函数里有未知指令（xmm 等）时整体跳过：它们可能读写任意栈槽。 */
+struct slotuse { char key[32]; int read; int addr; };
+
+/* 规整 rbp 槽写法（`[rbp - 64]` -> `[rbp-64]`），返回偏移 */
+static int norm_rbp_slot(const char *mem, char *out, size_t cap, int *off_out)
+{
+    size_t o = 0;
+    if (strncmp(mem, "[rbp", 4) != 0) return 0;
+    for (const char *p = mem; *p && o + 1 < cap; p++) {
+        if (*p == ' ' || *p == '\t') continue;
+        out[o++] = *p;
+    }
+    out[o] = 0;
+    const char *q = out + 4;
+    int off = 0;
+    if (*q == '-' || *q == '+') {
+        int neg = (*q == '-');
+        q++;
+        off = atoi(q);
+        if (neg) off = -off;
+    }
+    *off_out = off;
+    return 1;
+}
+
+static int slot_index(struct slotuse *v, int *n, const char *key)
+{
+    for (int i = 0; i < *n; i++)
+        if (strcmp(v[i].key, key) == 0) return i;
+    if (*n >= 256) return -1;
+    snprintf(v[*n].key, sizeof v[*n].key, "%s", key);
+    v[*n].read = v[*n].addr = 0;
+    return (*n)++;
+}
+
+#define SLOT_WINDOW 256
+
+static int pass_dead_slots(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) continue;
+        char fname[128];
+        label_text(&o->v[i], fname, sizeof fname);
+        if (fname[0] == '.' || is_handler_label(fname)) continue;
+        int start = next_live(o, i + 1);
+        if (start < 0) continue;
+        int end = o->n;
+        for (int j = start; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind == IK_RAW) { end = j; break; }
+            if (o->v[j].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[j], nm, sizeof nm);
+            if (is_handler_label(nm)) continue;
+            if (nm[0] != '.') { end = j; break; }
+        }
+        int lea_off[64];
+        int nlea = 0;
+        int saw_unknown = 0;
+        char key[32];
+        int off = 0;
+        for (int j = start; j < end && !saw_unknown; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (!in->known) { saw_unknown = 1; break; }
+            if (strcmp(in->mnem, "lea") != 0) continue;
+            for (int k = 1; k < in->nop; k++) {
+                if (!norm_rbp_slot(in->op[k].mem, key, sizeof key, &off)) continue;
+                if (nlea < (int)(sizeof lea_off / sizeof lea_off[0])) lea_off[nlea++] = off;
+            }
+        }
+        if (saw_unknown) { i = end - 1; continue; }
+        struct slotuse use[256];
+        int nuse = 0;
+        for (int j = start; j < end; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            for (int k = 0; k < in->nop; k++) {
+                if (!norm_rbp_slot(in->op[k].mem, key, sizeof key, &off)) continue;
+                if (off > -40) continue;
+                int si = slot_index(use, &nuse, key);
+                if (si < 0) continue;
+                if (strcmp(in->mnem, "lea") == 0) { use[si].addr = 1; continue; }
+                for (int q = 0; q < nlea; q++)
+                    if (off >= lea_off[q] - SLOT_WINDOW && off <= lea_off[q] + SLOT_WINDOW) use[si].addr = 1;
+                if (!(k == 0 && strcmp(in->mnem, "mov") == 0)) use[si].read = 1;
+            }
+        }
+        for (int j = start; j < end; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (!in->known || strcmp(in->mnem, "mov") != 0 || in->nop != 2) continue;
+            if (!norm_rbp_slot(in->op[0].mem, key, sizeof key, &off)) continue;
+            if (off > -40) continue;
+            int si = -1;
+            for (int k = 0; k < nuse; k++) if (strcmp(use[k].key, key) == 0) { si = k; break; }
+            if (si < 0 || use[si].read || use[si].addr) continue;
+            o->v[j].deleted = 1;
+            changed = 1;
+        }
+        i = end - 1;
+    }
+    return changed;
+}
+
 /* ---------- 入口 ---------- */
 char *mc_opt_apply(const char *src)
 {
@@ -1907,6 +2023,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_exc_frame(&o);
         changed |= pass_cmp_branch(&o);
         changed |= pass_flow(&o);
+        changed |= pass_dead_slots(&o);
         changed |= pass_func_frame(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
