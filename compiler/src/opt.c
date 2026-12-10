@@ -1669,8 +1669,70 @@ static const char *frame_handler(struct opt *o, int i)
     return NULL;
 }
 
+/* 每个 item 所属函数是否含 try 帧（sub rsp, 48 / call __setjmp_save）：
+ * 含 try 时帧链边界参与落地判定，帧区域内的 call 一律保守保留。
+ * 先按函数区间判定，再整段标记：帧位置在 try 之前也要保守。 */
+static int is_handler_like(const char *t)
+{
+    if (strncmp(t, "__", 2) != 0) return 0;
+    const char *us = strrchr(t, '_');
+    if (!us || !us[1]) return 0;
+    for (const char *p = us + 1; *p; p++)
+        if (*p < '0' || *p > '9') return 0;
+    return 1;
+}
+
+static int label_name_of(const struct item *it, char *nm, size_t cap)
+{
+    size_t n = strlen(it->text);
+    if (n && it->text[n - 1] == ':') n--;
+    if (n >= cap) n = cap - 1;
+    memcpy(nm, it->text, n);
+    nm[n] = 0;
+    return (int)n;
+}
+
+static unsigned char *compute_try_mask(struct opt *o)
+{
+    size_t n_items = (size_t)(o->n > 0 ? o->n : 1);
+    unsigned char *m = (unsigned char *)calloc(n_items, 1);
+    if (!m) return NULL;
+    int i = 0;
+    while (i < o->n) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) { i++; continue; }
+        char nm[128];
+        label_name_of(&o->v[i], nm, sizeof nm);
+        if (is_handler_like(nm) || nm[0] == '.') { i++; continue; }
+        /* 函数区间：[i, end) */
+        int end = o->n;
+        for (int j = i + 1; j < o->n; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_LABEL) continue;
+            char nm2[128];
+            label_name_of(&o->v[j], nm2, sizeof nm2);
+            if (is_handler_like(nm2) || nm2[0] == '.') continue;
+            end = j;
+            break;
+        }
+        int has_try = 0;
+        for (int j = i; j < end; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (!in->known) continue;
+            if (strcmp(in->mnem, "call") == 0 && in->nop == 1 && in->op[0].kind == OP_SYM &&
+                strcmp(in->op[0].text, "__setjmp_save") == 0) has_try = 1;
+            if (strcmp(in->mnem, "sub") == 0 && in->nop == 2 && in->op[0].kind == OP_REG &&
+                in->op[0].reg == 4 && in->op[1].kind == OP_IMM && strcmp(in->op[1].text, "48") == 0) has_try = 1;
+        }
+        if (has_try)
+            for (int j = i; j < end; j++) m[j] = 1;
+        i = end;
+    }
+    return m;
+}
+
 static int pass_exc_frame(struct opt *o)
 {
+    unsigned char *trymask = compute_try_mask(o);
     int changed = 0;
     for (int i = 0; i < o->n; i++) {
         if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
@@ -1689,7 +1751,8 @@ static int pass_exc_frame(struct opt *o)
             if (o->v[j].kind == IK_LABEL) { if (ret_dead) label_after_ret = 1; continue; }
             if (o->v[j].kind != IK_INSN) continue;
             struct insn *b = &o->v[j].in;
-            if (insn_is(b, "call") || insn_is(b, "hlt")) { bad = 1; break; }
+            if (insn_is(b, "hlt")) { bad = 1; break; }
+            if (insn_is(b, "call") && (!trymask || trymask[i])) { bad = 1; break; }
             if (strcmp(b->mnem, "ret") == 0) {
                 /* 返回路径可能让弹帧代码变成不可达；继续找文本配对的弹帧，
                  * 并记录 ret 之后是否出现过标签（标签之后可能有其它入口） */
@@ -1723,6 +1786,7 @@ static int pass_exc_frame(struct opt *o)
         for (int n = 0; n < 3; n++) { o->v[k].deleted = 1; k = next_live(o, k + 1); }
         changed = 1;
     }
+    free(trymask);
     return changed;
 }
 
@@ -1819,12 +1883,15 @@ static int pass_func_frame(struct opt *o)
             if (is_handler_label(nm) || nm[0] != '.') { end = j; break; }
         }
         if (end < 0) continue;
-        /* 体内不允许 call / 跳出函数的跳转 / hlt */
+        /* 体内允许 call：函数帧的 handler 只做「恢复 rbp + 继续回绕」，
+         * 被调方抛出时少弹一层等价。不允许直接抛出 / hlt / 跳出函数。 */
         int bad = 0;
         for (int j = first; j < end && !bad; j++) {
             if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
             struct insn *in = &o->v[j].in;
-            if (strcmp(in->mnem, "call") == 0 || strcmp(in->mnem, "hlt") == 0) { bad = 1; break; }
+            if (strcmp(in->mnem, "hlt") == 0) { bad = 1; break; }
+            if (strcmp(in->mnem, "call") == 0 && in->nop == 1 && in->op[0].kind == OP_SYM &&
+                (strncmp(in->op[0].text, "__throw", 7) == 0 || strcmp(in->op[0].text, "__rethrow") == 0)) { bad = 1; break; }
             if (in->flow == FLOW_JMP || in->flow == FLOW_JCC) {
                 if (in->nop != 1 || in->op[0].kind != OP_SYM) { bad = 1; break; }
                 if (!label_present(o, first, end, in->op[0].text)) { bad = 1; break; }
@@ -1841,6 +1908,15 @@ static int pass_func_frame(struct opt *o)
                 bad = 1;
                 break;
             }
+        }
+        if (bad) continue;
+        /* 区域内所有 handler 必须平凡：否则被调方抛出时会漏掉这里的析构 */
+        for (int j = first; j < end && !bad; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[j], nm, sizeof nm);
+            if (!is_handler_label(nm)) continue;
+            if (!handler_is_trivial(o, o->v[j].text)) { bad = 1; break; }
         }
         if (bad) continue;
         /* 删除清理帧序言 8 条（push rbp / mov rbp, rsp 保留） */
