@@ -93,7 +93,7 @@ test-codegen: $(BIN)
 
 test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types
 
-# ---- 窥孔优化回归（第 992 轮）：优化前后行为一致 + 优化确实生效 ----
+# ---- 窥孔优化回归（第 992–993 轮）：优化前后行为一致 + 优化确实生效 ----
 test-opt: $(BIN)
 	@fail=0; \
 	for f in tests/opt/*.mortise; do \
@@ -120,6 +120,17 @@ test-opt: $(BIN)
 	if grep -q "sub rsp, 32" build/opt-throw.s; then \
 	  echo "PASS(opt): 含 try/throw 的块保留清理帧"; \
 	else echo "FAIL(opt): 含 try/throw 的块丢了清理帧"; fail=1; fi; \
+	if grep -q "setl al" build/opt-loop.s; then \
+	  echo "FAIL(opt): 比较未融合为条件跳转"; fail=1; \
+	else echo "PASS(opt): 比较→分支融合（无布尔物化）"; fi; \
+	for g in iteration_count catch_dispatch exc_finally_throw; do \
+	  g="tests/codegen/$$g"; \
+	  [ -f "$$g.exit" ] || continue; \
+	  want=$$(cat "$$g.exit"); \
+	  $(BIN) --elf "$$g.mortise" -o build/opt-g.elf >/dev/null 2>&1 && ./build/opt-g.elf >/dev/null 2>&1; got=$$?; \
+	  if [ "$$got" = "$$want" ]; then echo "PASS(opt): $$g 活跃性不误删（exit $$got）"; \
+	  else echo "FAIL(opt): $$g exit $$got，期望 $$want"; fail=1; fi; \
+	done; \
 	exit $$fail
 
 # ---- 产物体积预算（tests/tools/check-size.py）：码生 / 标准库改动后的膨胀门禁 ----

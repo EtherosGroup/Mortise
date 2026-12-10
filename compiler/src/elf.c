@@ -857,12 +857,16 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                 /* 8 位形式是 0x80 /ext ib（0x83 是 dword 形式）：
                  * 用 0x83 时 `cmp byte ptr [rcx+rdx], 61` 变成 `cmp dword ptr ..., 0x3d` */
                 apush(ab, 0x80);
+                g_rip_tail = 1;                 /* disp32 之后还有 imm8 */
                 enc_rm(c, ab, ext, &a);
+                g_rip_tail = 0;
                 int8_t q = (int8_t)v;
                 abytes(ab, &q, 1);
             } else {
                 apush(ab, (unsigned char)(eb ? 0x83 : 0x81));
+                g_rip_tail = eb ? 1 : 4;        /* disp32 之后还有 imm8/imm32 */
                 enc_rm(c, ab, ext, &a);
+                g_rip_tail = 0;
                 if (eb) { int8_t q=(int8_t)v; abytes(ab,&q,1); }
                 else { imm32_check(c, e, op, v); out_rel(ab, (int64_t)(int32_t)v); }
             }
@@ -902,7 +906,10 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         if (b_ok && b.type == OT_IMM) {   /* test r/m, imm → F7 /0 id（64 位 REX.W） */
             if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, NULL, &a);
-            apush(ab, 0xF7); enc_rm(c, ab, 0, &a);
+            apush(ab, 0xF7);
+            g_rip_tail = (sz == 1) ? 1 : 4;   /* disp32 之后还有立即数 */
+            enc_rm(c, ab, 0, &a);
+            g_rip_tail = 0;
             if (sz == 1) { int8_t q=(int8_t)b.imm; abytes(ab,&q,1); }
             else out_rel(ab, (int64_t)(int32_t)b.imm);
             return;
@@ -987,7 +994,10 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         } else if (by_imm && b.imm == 1 && sz != 1) {
             apush(ab, 0xD1); enc_rm(c, ab, ext, &a);   /* 短形式（GNU as 同款） */
         } else {
-            apush(ab, sz == 1 ? 0xC0 : 0xC1); enc_rm(c, ab, ext, &a);
+            apush(ab, sz == 1 ? 0xC0 : 0xC1);
+            g_rip_tail = 1;                  /* disp32 之后还有 imm8 */
+            enc_rm(c, ab, ext, &a);
+            g_rip_tail = 0;
             int8_t q = (int8_t)b.imm; abytes(ab, &q, 1);
         }
         return;

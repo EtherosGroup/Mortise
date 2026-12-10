@@ -130,3 +130,10 @@ mov rsi, 0b1010
 # 基址+索引寻址的字节存取（第 925 轮：线程槽位表用）
 mov byte ptr [rcx + rax], 0
 movzx edx, byte ptr [rax + rcx]
+# `cmp/test/ALU/shift [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（第 993 轮修）
+cmp qword ptr [rip + __lk], 0
+cmp dword ptr [rip + __lk], 0
+add dword ptr [rip + __lk], 5
+sub qword ptr [rip + __lk], 1
+test qword ptr [rip + __lk], 1
+shl dword ptr [rip + __lk], 2
