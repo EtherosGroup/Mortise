@@ -1615,6 +1615,80 @@ static int pass_lea_index(struct opt *o)
     return changed;
 }
 
+/* ---------- 左操作数延迟装载 ---------- */
+/* mov D, S; push D; <RHS，结果在 D 或别的寄存器>; pop D; <op> D, C
+ * → 删除 mov/push，把 pop D 改成 mov D, S（RHS 之后再装载左操作数）。
+ * 条件：RHS 内无 call / 标签 / [rsp] 引用、不改写 S、对 D 的第一次访问是写；
+ * 嵌套 push/pop 用深度计数配对。 */
+static int pass_lhs_delay(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (a->op[0].kind != OP_REG) continue;
+        int D = a->op[0].reg;
+        if (D == 4 || D == 5 || D == 14) continue;
+        const struct opnd *src = &a->op[1];
+        if (src->kind != OP_REG && src->kind != OP_MEM && src->kind != OP_IMM) continue;
+        int S = (src->kind == OP_REG) ? src->reg : -1;
+        if (S == D) continue;
+        /* 源是栈/内存操作数时，它的地址寄存器在区内不能被改写 */
+        unsigned src_addr = 0;
+        if (src->kind == OP_MEM) addr_regs(src, &src_addr);
+        if (src_addr & (1u << D)) continue;
+        int p = next_live(o, i + 1);
+        if (p < 0 || o->v[p].kind != IK_INSN) continue;
+        struct insn *push = &o->v[p].in;
+        if (!push->known || strcmp(push->mnem, "push") != 0 || push->nop != 1) continue;
+        if (push->op[0].kind != OP_REG || push->op[0].reg != D) continue;
+        int depth = 0;
+        int seen_write = 0;
+        int bad = 0;
+        int pop_at = -1;
+        for (int j = next_live(o, p + 1); j >= 0 && !bad; j = next_live(o, j + 1)) {
+            if (o->v[j].kind != IK_INSN) { bad = 1; break; }     /* 标签：放弃 */
+            struct insn *in = &o->v[j].in;
+            if (!in->known) { bad = 1; break; }
+            if (in->flow != FLOW_NEXT) { bad = 1; break; }            /* 区内不允许跳转 */
+            if (strcmp(in->mnem, "call") == 0) { bad = 1; break; }
+            for (int q = 0; q < in->nop; q++)
+                if (in->op[q].kind == OP_MEM && strstr(in->op[q].mem, "rsp")) { bad = 1; break; }
+            if (bad) break;
+            if (S >= 0 && (in->wr & (1u << S))) { bad = 1; break; }   /* S 被改写 */
+            if (src_addr && (in->wr & src_addr)) { bad = 1; break; }   /* 源的地址寄存器被改写 */
+            /* 源是栈槽时：区内任何对同一槽的访问都可能改写它 */
+            if (S < 0 && src->kind == OP_MEM) {
+                for (int q = 0; q < in->nop; q++)
+                    if (in->op[q].kind == OP_MEM && strcmp(in->op[q].mem, src->mem) == 0) { bad = 1; break; }
+                if (bad) break;
+            }
+            if (strcmp(in->mnem, "push") == 0) { depth++; continue; }
+            if (strcmp(in->mnem, "pop") == 0) {
+                if (depth > 0) { depth--; continue; }
+                if (in->nop == 1 && in->op[0].kind == OP_REG && in->op[0].reg == D) { pop_at = j; }
+                break;
+            }
+            if (!seen_write) {
+                /* 区内任何对 D 的「读」都发生在写入之前（同一指令里也是先读后写，
+                 * 例如 mov rax, [rax]）⇒ 会用到被延迟掉的旧值，放弃 */
+                if (in->rd & (1u << D)) { bad = 1; break; }
+                if (in->wr & (1u << D)) seen_write = 1;
+            }
+        }
+        if (bad || pop_at < 0) continue;
+        char line[192];
+        snprintf(line, sizeof line, "    mov %s, %s", reg_name(D, a->op[0].bits), src->text);
+        rewrite(o, pop_at, "%s", line);
+        o->v[i].deleted = 1;
+        o->v[p].deleted = 1;
+        changed = 1;
+        i = pop_at;
+    }
+    return changed;
+}
+
 /* ---------- 控制流整理 ---------- */
 /* jmp 到下一条标签 → 删 jmp；无条件转移之后的指令（到下一个标签前）不可达 → 删 */
 static int is_terminator(const struct insn *in)
@@ -2232,6 +2306,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_func_frame(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
+        changed |= pass_lhs_delay(&o);
         changed |= pass_lea_index(&o);
         changed |= pass_imul_imm(&o);
         if (!changed) break;
