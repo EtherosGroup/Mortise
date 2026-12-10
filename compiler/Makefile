@@ -116,6 +116,10 @@ test-opt: $(BIN)
 	fa=$$(grep -c "sub rsp, 32" build/opt-loop.s); fb=$$(grep -c "sub rsp, 32" build/optn-loop.s); \
 	if [ "$$fa" -lt "$$fb" ]; then echo "PASS(opt): 清理帧 $$fb → $$fa（无异常可抛的块不压帧）"; \
 	else echo "FAIL(opt): 清理帧未减少（$$fb → $$fa）"; fail=1; fi; \
+	$(BIN) --emit tests/opt/leaf_call.mortise > build/opt-leaf.s 2>/dev/null; \
+	if sed -n '/^add2:/,/^__fc_/p' build/opt-leaf.s | grep -q "sub rax, 32"; then \
+	  echo "FAIL(opt): 叶函数仍压函数清理帧"; fail=1; \
+	else echo "PASS(opt): 叶函数不压函数清理帧（无 call/throw）"; fi; \
 	$(BIN) --emit tests/opt/throw_cleanup.mortise > build/opt-throw.s 2>/dev/null; \
 	if grep -q "sub rsp, 32" build/opt-throw.s; then \
 	  echo "PASS(opt): 含 try/throw 的块保留清理帧"; \

@@ -10418,7 +10418,7 @@ char *mc_codegen(const struct mc_node *root)
     }
     /* P2：汇编文本层窥孔优化。库单元同样做（不改导出符号与元数据段内容）；
      * -g 时跳过（删指令会让 .debug_line 行号错位） */
-    if (g_opt && !g_debug) {
+    if (g_opt && !g_debug && !g_library_mode) {
         char *opt = mc_opt_apply(b.s);
         if (opt) { free(b.s); return opt; }
     }
