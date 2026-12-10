@@ -11,7 +11,7 @@ HARNESS        ?= build/asm/harness
 HARNESS_CFLAGS ?= -O1
 BIN_ASAN = build/mortisec-asan
 
-SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c symbols.c icf.c
+SRCS     := main.c lexer.c ast.c parser.c sema.c codegen.c elf.c lib.c symbols.c icf.c opt.c
 OBJS     := $(SRCS:%.c=$(OBJ_DIR)/%.o)
 DEPS     := $(OBJS:.o=.d)
 
@@ -91,7 +91,36 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types
+
+# ---- 窥孔优化回归（第 992 轮）：优化前后行为一致 + 优化确实生效 ----
+test-opt: $(BIN)
+	@fail=0; \
+	for f in tests/opt/*.mortise; do \
+	  base=$${f%.mortise}; \
+	  [ -f "$$base.exit" ] || continue; \
+	  want=$$(cat "$$base.exit"); \
+	  $(BIN) --elf "$$f" -o build/opt-run.elf >/dev/null 2>&1 && ./build/opt-run.elf >/dev/null 2>&1; got=$$?; \
+	  $(BIN) --elf --no-opt "$$f" -o build/optn-run.elf >/dev/null 2>&1 && ./build/optn-run.elf >/dev/null 2>&1; gotn=$$?; \
+	  if [ "$$got" = "$$want" ] && [ "$$gotn" = "$$want" ]; then \
+	    echo "PASS(opt): $$f (exit $$got，--no-opt 一致)"; \
+	  else echo "FAIL(opt): $$f (exit $$got / --no-opt $$gotn，期望 $$want)"; fail=1; fi; \
+	  $(BIN) --emit "$$f" > build/opt.s 2>/dev/null; \
+	  $(BIN) --emit --no-opt "$$f" > build/optn.s 2>/dev/null; \
+	  a=$$(grep -cE "^    [a-z]" build/opt.s); b=$$(grep -cE "^    [a-z]" build/optn.s); \
+	  if [ "$$a" -lt "$$b" ]; then echo "PASS(opt): $$f 指令数 $$b → $$a"; \
+	  else echo "FAIL(opt): $$f 指令数未下降（$$b → $$a）"; fail=1; fi; \
+	done; \
+	$(BIN) --emit tests/opt/loop_arith.mortise > build/opt-loop.s 2>/dev/null; \
+	$(BIN) --emit --no-opt tests/opt/loop_arith.mortise > build/optn-loop.s 2>/dev/null; \
+	fa=$$(grep -c "sub rsp, 32" build/opt-loop.s); fb=$$(grep -c "sub rsp, 32" build/optn-loop.s); \
+	if [ "$$fa" -lt "$$fb" ]; then echo "PASS(opt): 清理帧 $$fb → $$fa（无异常可抛的块不压帧）"; \
+	else echo "FAIL(opt): 清理帧未减少（$$fb → $$fa）"; fail=1; fi; \
+	$(BIN) --emit tests/opt/throw_cleanup.mortise > build/opt-throw.s 2>/dev/null; \
+	if grep -q "sub rsp, 32" build/opt-throw.s; then \
+	  echo "PASS(opt): 含 try/throw 的块保留清理帧"; \
+	else echo "FAIL(opt): 含 try/throw 的块丢了清理帧"; fail=1; fi; \
+	exit $$fail
 
 # ---- 产物体积预算（tests/tools/check-size.py）：码生 / 标准库改动后的膨胀门禁 ----
 # 阈值取实测值的约 1.4–1.8×；失败即显著变大，原因需人工确认
@@ -2345,7 +2374,7 @@ test-lib-sysdir: $(BIN)
 check-asan:
 	@mkdir -p build; \
 	$(CC) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -std=c11 -Isrc \
-	  src/main.c src/lexer.c src/ast.c src/parser.c src/sema.c src/codegen.c src/elf.c src/lib.c src/symbols.c src/icf.c \
+	  src/main.c src/lexer.c src/ast.c src/parser.c src/sema.c src/codegen.c src/elf.c src/lib.c src/symbols.c src/icf.c src/opt.c \
 	  -o build/mortisec-asan || { echo "FAIL(asan): 构建失败"; exit 1; }; \
 	log=build/asan.log; : > $$log; n=0; \
 	for f in tests/codegen/*.mortise tests/sema/*.mortise tests/bounds/*.mortise tests/lib/*.mortise; do \

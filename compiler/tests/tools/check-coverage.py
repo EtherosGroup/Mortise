@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRCS = ("main", "lexer", "ast", "parser", "sema", "codegen", "elf", "lib", "symbols", "icf")
+SRCS = ("main", "lexer", "ast", "parser", "sema", "codegen", "elf", "lib", "symbols", "icf", "opt")
 COV = os.path.join(ROOT, "build", "mortisec-cov")
 WORK = "/tmp/mortise-cov"
 

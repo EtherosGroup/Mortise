@@ -1,0 +1,904 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* opt.c — 汇编文本层的窥孔优化（实现见 opt.h 的规则清单）
+ *
+ * 结构：把文本切成行（item），只在 .text 段里把「非屏障指令」的连续段当基本块，
+ * 在块内做复制传播 / 存储转发 / 死定义删除；push/pop 与跳转是独立的两遍。
+ * 所有改写都只动操作数文本或删掉整条指令，不新增标签、不重排指令。
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "opt.h"
+
+/* ---------- 寄存器表 ---------- */
+struct regdef { const char *name; int reg; int bits; };
+static const struct regdef REGS[] = {
+    {"rax", 0, 64}, {"eax", 0, 32}, {"ax", 0, 16}, {"al", 0, 8}, {"ah", 0, 8},
+    {"rcx", 1, 64}, {"ecx", 1, 32}, {"cx", 1, 16}, {"cl", 1, 8}, {"ch", 1, 8},
+    {"rdx", 2, 64}, {"edx", 2, 32}, {"dx", 2, 16}, {"dl", 2, 8}, {"dh", 2, 8},
+    {"rbx", 3, 64}, {"ebx", 3, 32}, {"bx", 3, 16}, {"bl", 3, 8}, {"bh", 3, 8},
+    {"rsp", 4, 64}, {"esp", 4, 32}, {"sp", 4, 16}, {"spl", 4, 8},
+    {"rbp", 5, 64}, {"ebp", 5, 32}, {"bp", 5, 16}, {"bpl", 5, 8},
+    {"rsi", 6, 64}, {"esi", 6, 32}, {"si", 6, 16}, {"sil", 6, 8},
+    {"rdi", 7, 64}, {"edi", 7, 32}, {"di", 7, 16}, {"dil", 7, 8},
+    {"r8", 8, 64}, {"r8d", 8, 32}, {"r8w", 8, 16}, {"r8b", 8, 8},
+    {"r9", 9, 64}, {"r9d", 9, 32}, {"r9w", 9, 16}, {"r9b", 9, 8},
+    {"r10", 10, 64}, {"r10d", 10, 32}, {"r10w", 10, 16}, {"r10b", 10, 8},
+    {"r11", 11, 64}, {"r11d", 11, 32}, {"r11w", 11, 16}, {"r11b", 11, 8},
+    {"r12", 12, 64}, {"r12d", 12, 32}, {"r12w", 12, 16}, {"r12b", 12, 8},
+    {"r13", 13, 64}, {"r13d", 13, 32}, {"r13w", 13, 16}, {"r13b", 13, 8},
+    {"r14", 14, 64}, {"r14d", 14, 32}, {"r14w", 14, 16}, {"r14b", 14, 8},
+    {"r15", 15, 64}, {"r15d", 15, 32}, {"r15w", 15, 16}, {"r15b", 15, 8},
+};
+
+static int reg_lookup(const char *s, int *reg, int *bits)
+{
+    for (size_t i = 0; i < sizeof REGS / sizeof REGS[0]; i++)
+        if (strcmp(REGS[i].name, s) == 0) { *reg = REGS[i].reg; *bits = REGS[i].bits; return 1; }
+    return 0;
+}
+
+static const char *reg_name(int reg, int bits)
+{
+    for (size_t i = 0; i < sizeof REGS / sizeof REGS[0]; i++)
+        if (REGS[i].reg == reg && REGS[i].bits == bits) return REGS[i].name;
+    return NULL;
+}
+
+/* ---------- 行 / 指令 ---------- */
+enum { OP_NONE, OP_REG, OP_MEM, OP_IMM, OP_SYM };
+enum { IK_RAW, IK_LABEL, IK_INSN };
+
+struct opnd {
+    int kind;
+    int reg;
+    int bits;       /* 寄存器宽度；内存 = 限定词宽度（未知 0） */
+    char text[80];  /* 操作数原文（去首尾空白） */
+    char mem[80];   /* 内存操作数的 [..] 部分：同址判定的键 */
+};
+
+struct insn {
+    char mnem[16];
+    struct opnd op[3];
+    int nop;
+    int known;      /* 1 = 效果已建模 */
+    unsigned rd, wr;    /* 读 / 写寄存器集合（按族 0..15） */
+    unsigned char wb[16]; /* 写入宽度：0 未写；8/16/32/64 */
+    int barrier;    /* 1 = 基本块边界（控制流 / 未知指令） */
+};
+
+struct item {
+    int kind;
+    char *text;
+    int deleted;
+    struct insn in;
+};
+
+struct opt {
+    struct item *v;
+    int n;
+    int cap;
+    int in_text;
+    int fail;
+};
+
+static void *xmalloc(size_t n)
+{
+    void *p = malloc(n ? n : 1);
+    return p;
+}
+
+static int item_push(struct opt *o, int kind, const char *text, size_t len)
+{
+    if (o->n == o->cap) {
+        int cap = o->cap ? o->cap * 2 : 512;
+        struct item *nv = (struct item *)realloc(o->v, (size_t)cap * sizeof *nv);
+        if (!nv) { o->fail = 1; return 0; }
+        o->v = nv;
+        o->cap = cap;
+    }
+    char *copy = (char *)xmalloc(len + 1);
+    if (!copy) { o->fail = 1; return 0; }
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    struct item *it = &o->v[o->n++];
+    memset(it, 0, sizeof *it);
+    it->kind = kind;
+    it->text = copy;
+    return 1;
+}
+
+/* ---------- 操作数解析 ---------- */
+static void trim_copy(const char *s, char *out, size_t cap)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, s, n);
+    out[n] = '\0';
+}
+
+static int is_ident(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '.' || c == '$' || c == '@';
+}
+
+static void parse_opnd(const char *raw, struct opnd *o)
+{
+    memset(o, 0, sizeof *o);
+    trim_copy(raw, o->text, sizeof o->text);
+    int reg = 0, bits = 0;
+    if (reg_lookup(o->text, &reg, &bits)) {
+        o->kind = OP_REG;
+        o->reg = reg;
+        o->bits = bits;
+        return;
+    }
+    const char *br = strchr(o->text, '[');
+    if (br) {
+        /* 宽度限定词：byte / word / dword / qword / xmmword */
+        const char *q = o->text;
+        o->bits = 0;
+        if (strncmp(q, "byte", 4) == 0) o->bits = 8;
+        else if (strncmp(q, "word", 4) == 0) o->bits = 16;
+        else if (strncmp(q, "dword", 5) == 0) o->bits = 32;
+        else if (strncmp(q, "qword", 5) == 0) o->bits = 64;
+        else if (strncmp(q, "tword", 5) == 0) o->bits = 80;
+        else if (strncmp(q, "xmmword", 7) == 0) o->bits = 128;
+        o->kind = OP_MEM;
+        const char *e = strchr(br, ']');
+        size_t n = e ? (size_t)(e - br + 1) : strlen(br);
+        if (n >= sizeof o->mem) n = sizeof o->mem - 1;
+        memcpy(o->mem, br, n);
+        o->mem[n] = '\0';
+        return;
+    }
+    if ((o->text[0] >= '0' && o->text[0] <= '9') || o->text[0] == '-' || o->text[0] == '+') {
+        char *end = NULL;
+        long long v = strtoll(o->text, &end, 0);
+        if (end && *end == '\0') { o->kind = OP_IMM; o->bits = (v >= -2147483648LL && v <= 2147483647LL) ? 32 : 64; return; }
+    }
+    o->kind = OP_SYM;
+}
+
+static void regs_in_text(const char *s, unsigned *mask)
+{
+    char tok[32];
+    size_t n = 0;
+    for (size_t i = 0; ; i++) {
+        char c = s[i];
+        if (is_ident(c)) {
+            if (n + 1 < sizeof tok) tok[n++] = c;
+        } else {
+            if (n) {
+                tok[n] = '\0';
+                int reg = 0, bits = 0;
+                if (reg_lookup(tok, &reg, &bits)) *mask |= 1u << reg;
+                n = 0;
+            }
+            if (!c) break;
+        }
+    }
+}
+
+static void addr_regs(const struct opnd *o, unsigned *mask)
+{
+    if (o->kind == OP_MEM) regs_in_text(o->mem, mask);
+}
+
+/* ---------- 指令效果模型 ---------- */
+static void classify(struct insn *in)
+{
+    const char *m = in->mnem;
+    in->known = 1;
+    in->barrier = 0;
+    if (strcmp(m, "mov") == 0 || strcmp(m, "movzx") == 0 || strcmp(m, "movsx") == 0 ||
+        strcmp(m, "movsxd") == 0) {
+        if (in->nop != 2) { in->known = 0; in->barrier = 1; return; }
+        addr_regs(&in->op[0], &in->rd);
+        if (in->op[0].kind == OP_REG) {
+            in->wr |= 1u << in->op[0].reg;
+            in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+        }
+        if (in->op[1].kind == OP_REG) in->rd |= 1u << in->op[1].reg;
+        addr_regs(&in->op[1], &in->rd);
+        return;
+    }
+    if (strcmp(m, "lea") == 0) {
+        if (in->nop != 2 || in->op[0].kind != OP_REG) { in->known = 0; in->barrier = 1; return; }
+        in->wr |= 1u << in->op[0].reg;
+        in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+        addr_regs(&in->op[1], &in->rd);
+        return;
+    }
+    static const char *const alu2[] = { "add", "sub", "and", "or", "xor", "cmp", "test" };
+    for (size_t k = 0; k < sizeof alu2 / sizeof alu2[0]; k++) {
+        if (strcmp(m, alu2[k]) == 0) {
+            if (in->nop != 2) { in->known = 0; in->barrier = 1; return; }
+            addr_regs(&in->op[0], &in->rd);
+            if (in->op[0].kind == OP_REG) in->rd |= 1u << in->op[0].reg;
+            addr_regs(&in->op[1], &in->rd);
+            if (in->op[1].kind == OP_REG) in->rd |= 1u << in->op[1].reg;
+            if (strcmp(m, "cmp") != 0 && strcmp(m, "test") != 0 && in->op[0].kind == OP_REG) {
+                in->wr |= 1u << in->op[0].reg;
+                in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+            }
+            return;
+        }
+    }
+    if (strcmp(m, "inc") == 0 || strcmp(m, "dec") == 0 || strcmp(m, "neg") == 0 ||
+        strcmp(m, "not") == 0) {
+        if (in->nop != 1) { in->known = 0; in->barrier = 1; return; }
+        addr_regs(&in->op[0], &in->rd);
+        if (in->op[0].kind == OP_REG) {
+            in->rd |= 1u << in->op[0].reg;
+            in->wr |= 1u << in->op[0].reg;
+            in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+        }
+        return;
+    }
+    if (strcmp(m, "shl") == 0 || strcmp(m, "shr") == 0 || strcmp(m, "sar") == 0) {
+        if (in->nop != 2) { in->known = 0; in->barrier = 1; return; }
+        addr_regs(&in->op[0], &in->rd);
+        if (in->op[0].kind == OP_REG) {
+            in->rd |= 1u << in->op[0].reg;
+            in->wr |= 1u << in->op[0].reg;
+            in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+        }
+        if (in->op[1].kind == OP_REG) in->rd |= 1u << in->op[1].reg;
+        return;
+    }
+    if (m[0] == 's' && m[1] == 'e' && m[2] == 't') {
+        if (in->nop != 1 || in->op[0].kind != OP_REG) { in->known = 0; in->barrier = 1; return; }
+        in->wr |= 1u << in->op[0].reg;
+        in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+        return;
+    }
+    if (strcmp(m, "push") == 0) {
+        if (in->nop != 1) { in->known = 0; in->barrier = 1; return; }
+        if (in->op[0].kind == OP_REG) in->rd |= 1u << in->op[0].reg;
+        addr_regs(&in->op[0], &in->rd);
+        return;
+    }
+    if (strcmp(m, "pop") == 0) {
+        if (in->nop != 1 || in->op[0].kind != OP_REG) { in->known = 0; in->barrier = 1; return; }
+        in->wr |= 1u << in->op[0].reg;
+        in->wb[in->op[0].reg] = 64;
+        return;
+    }
+    if (strcmp(m, "cdq") == 0) { in->rd |= 1u << 0; in->wr |= 1u << 2; in->wb[2] = 32; return; }
+    if (strcmp(m, "cqo") == 0) { in->rd |= 1u << 0; in->wr |= 1u << 2; in->wb[2] = 64; return; }
+    if (strcmp(m, "cdqe") == 0) { in->rd |= 1u << 0; in->wr |= 1u << 0; in->wb[0] = 64; return; }
+    if (strcmp(m, "nop") == 0) return;
+    if (strcmp(m, "imul") == 0) {
+        if (in->nop == 2 && in->op[0].kind == OP_REG) {
+            in->rd |= 1u << in->op[0].reg;
+            if (in->op[1].kind == OP_REG) in->rd |= 1u << in->op[1].reg;
+            addr_regs(&in->op[1], &in->rd);
+            in->wr |= 1u << in->op[0].reg;
+            in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+            return;
+        }
+        if (in->nop == 3 && in->op[0].kind == OP_REG) {
+            if (in->op[1].kind == OP_REG) in->rd |= 1u << in->op[1].reg;
+            addr_regs(&in->op[1], &in->rd);
+            if (in->op[2].kind == OP_REG) in->rd |= 1u << in->op[2].reg;
+            in->wr |= 1u << in->op[0].reg;
+            in->wb[in->op[0].reg] = (unsigned char)in->op[0].bits;
+            return;
+        }
+        in->known = 0; in->barrier = 1; return;
+    }
+    /* 控制流 / 系统调用 / 未知指令：块边界 */
+    in->known = 0;
+    in->barrier = 1;
+}
+
+static void parse_insn(const char *line, struct insn *in)
+{
+    memset(in, 0, sizeof *in);
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    int n = 0;
+    while (*p && *p != ' ' && *p != '\t' && n < (int)sizeof in->mnem - 1) in->mnem[n++] = *p++;
+    in->mnem[n] = '\0';
+    if (strcmp(in->mnem, "lock") == 0 || strcmp(in->mnem, "rep") == 0) {
+        in->known = 0;
+        in->barrier = 1;
+        return;
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    /* 操作数按逗号切分（方括号内的逗号不存在） */
+    while (*p && in->nop < 3) {
+        char buf[80];
+        int depth = 0, k = 0;
+        while (*p) {
+            char c = *p;
+            if (c == '[') depth++;
+            else if (c == ']') depth--;
+            else if (c == ',' && depth == 0) break;
+            if (k < (int)sizeof buf - 1) buf[k++] = c;
+            p++;
+        }
+        buf[k] = '\0';
+        if (*p == ',') p++;
+        parse_opnd(buf, &in->op[in->nop++]);
+        while (*p == ' ' || *p == '\t') p++;
+    }
+    classify(in);
+}
+
+/* ---------- 工具 ---------- */
+static int next_live(struct opt *o, int i)
+{
+    while (i < o->n && o->v[i].deleted) i++;
+    return i < o->n ? i : -1;
+}
+
+static void rewrite(struct opt *o, int idx, const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    char *copy = (char *)xmalloc(strlen(buf) + 1);
+    if (!copy) { o->fail = 1; return; }
+    strcpy(copy, buf);
+    free(o->v[idx].text);
+    o->v[idx].text = copy;
+    parse_insn(copy, &o->v[idx].in);
+}
+
+static void format_insn(char *buf, size_t cap, const struct insn *in)
+{
+    int n = snprintf(buf, cap, "    %s", in->mnem);
+    for (int i = 0; i < in->nop && n > 0 && (size_t)n < cap; i++)
+        n += snprintf(buf + n, cap - (size_t)n, "%s%s", i ? ", " : " ", in->op[i].text);
+}
+
+/* ---------- 复制传播 ---------- */
+/* mov A, X 之后紧跟把 A 当只读源的操作数 → 源换成 X */
+static int source_ok(const char *mnem, const struct opnd *src)
+{
+    if (strcmp(mnem, "mov") == 0 || strcmp(mnem, "add") == 0 || strcmp(mnem, "sub") == 0 ||
+        strcmp(mnem, "and") == 0 || strcmp(mnem, "or") == 0 || strcmp(mnem, "xor") == 0 ||
+        strcmp(mnem, "cmp") == 0 || strcmp(mnem, "test") == 0)
+        return 1;
+    if (strcmp(mnem, "shl") == 0 || strcmp(mnem, "shr") == 0 || strcmp(mnem, "sar") == 0)
+        return src->kind == OP_IMM || (src->kind == OP_REG && strcmp(src->text, "cl") == 0);
+    if (strcmp(mnem, "imul") == 0)
+        return src->kind == OP_REG || src->kind == OP_MEM;
+    return 0;
+}
+
+static void copy_text(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1;
+    memmove(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int imm_value(const char *text, long long *out)
+{
+    char *end = NULL;
+    long long v = strtoll(text, &end, 0);
+    if (!end || *end != '\0') return 0;
+    *out = v;
+    return 1;
+}
+
+static int pass_copy_prop(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (a->op[0].kind != OP_REG) continue;
+        int A = a->op[0].reg;
+        int j = next_live(o, i + 1);
+        if (j < 0 || o->v[j].kind != IK_INSN) continue;
+        struct insn *b = &o->v[j].in;
+        if (!b->known || b->nop < 2) continue;
+        if (b->op[1].kind != OP_REG || b->op[1].reg != A) continue;
+        if (b->op[0].kind != OP_REG || b->op[0].reg == A) continue;
+        if (!source_ok(b->mnem, &a->op[1])) continue;
+        char srcbuf[80];
+        int bits = b->op[1].bits;
+        int wa = a->op[0].bits;
+        if (bits > wa) continue;                         /* 消费端比定义宽：高位的值不确定 */
+        if (a->op[1].kind == OP_REG) {
+            if (a->op[1].bits < bits) continue;          /* 窄源不能填宽位 */
+            const char *rn = reg_name(a->op[1].reg, bits);
+            if (!rn) continue;
+            copy_text(srcbuf, sizeof srcbuf, rn);
+        } else if (a->op[1].kind == OP_IMM) {
+            if (strcmp(b->mnem, "mov") != 0) {
+                /* 其余指令的立即数编码范围与寄存器不同：x86-64 只接受 imm8/imm32
+                 * （64 位形式按 imm32 符号扩展），超范围就保留寄存器形式 */
+                long long v = 0;
+                if (!imm_value(a->op[1].text, &v)) continue;
+                if (strcmp(b->mnem, "imul") == 0) continue;
+                if (bits == 64) { if (v < -2147483648LL || v > 2147483647LL) continue; }
+                else if (bits == 32) { if (v < -2147483648LL || v > 4294967295LL) continue; }
+                else if (bits == 16) { if (v < -32768 || v > 65535) continue; }
+                else { if (v < -128 || v > 255) continue; }
+            }
+            copy_text(srcbuf, sizeof srcbuf, a->op[1].text);
+        } else if (a->op[1].kind == OP_MEM) {
+            unsigned addr = 0;
+            addr_regs(&a->op[1], &addr);
+            if (addr & (1u << A)) continue;              /* 装载会改写基址寄存器，地址无法复现 */
+            if (a->op[1].bits != 0 && a->op[1].bits != bits)
+                copy_text(srcbuf, sizeof srcbuf, a->op[1].mem);
+            else
+                copy_text(srcbuf, sizeof srcbuf, a->op[1].text);
+        } else {
+            continue;
+        }
+        struct opnd nw;
+        memset(&nw, 0, sizeof nw);
+        nw.kind = a->op[1].kind == OP_REG ? OP_REG : (a->op[1].kind == OP_IMM ? OP_IMM : OP_MEM);
+        nw.reg = a->op[1].reg;
+        nw.bits = bits;
+        copy_text(nw.text, sizeof nw.text, srcbuf);
+        if (nw.kind == OP_MEM) copy_text(nw.mem, sizeof nw.mem, a->op[1].mem);
+        b->op[1] = nw;
+        char line[256];
+        format_insn(line, sizeof line, b);
+        rewrite(o, j, "%s", line);
+        changed = 1;
+        i = j;
+    }
+    return changed;
+}
+
+/* ---------- 存储→装载转发 ---------- */
+/* mov [M], S 之后紧跟 mov D, [M] → mov D, S（同宽或收窄） */
+static int mem_width(const struct opnd *m, const struct opnd *src)
+{
+    if (m->bits) return m->bits;
+    if (src->kind == OP_REG) return src->bits;
+    if (src->kind == OP_IMM) return 32;
+    return 0;
+}
+
+static int pass_store_load(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (a->op[0].kind != OP_MEM) continue;
+        int j = next_live(o, i + 1);
+        if (j < 0 || o->v[j].kind != IK_INSN) continue;
+        struct insn *b = &o->v[j].in;
+        if (!b->known || strcmp(b->mnem, "mov") != 0 || b->nop != 2) continue;
+        if (b->op[1].kind != OP_MEM || b->op[0].kind != OP_REG) continue;
+        if (strcmp(a->op[0].mem, b->op[1].mem) != 0) continue;
+        int ws = mem_width(&a->op[0], &a->op[1]);
+        int wl = b->op[0].bits;
+        if (ws < wl) continue;
+        if (a->op[1].kind == OP_REG) {
+            const char *src = reg_name(a->op[1].reg, wl);
+            if (!src) continue;
+            if (a->op[1].reg == b->op[0].reg && ws == wl) {
+                o->v[j].deleted = 1;
+                changed = 1;
+            } else if (strcmp(b->op[0].text, src) != 0) {
+                rewrite(o, j, "    mov %s, %s", b->op[0].text, src);
+                changed = 1;
+            }
+        } else if (a->op[1].kind == OP_IMM) {
+            if (wl < 32 && a->op[1].bits > wl) continue;
+            rewrite(o, j, "    mov %s, %s", b->op[0].text, a->op[1].text);
+            changed = 1;
+        }
+        i = j;
+    }
+    return changed;
+}
+
+/* ---------- 死定义删除 ---------- */
+static int safe_source(const struct opnd *src)
+{
+    if (src->kind == OP_REG || src->kind == OP_IMM) return 1;
+    if (src->kind == OP_MEM) {
+        /* 只删栈帧 / 全局段里的装载：地址恒有效 */
+        if (strstr(src->mem, "rbp") || strstr(src->mem, "rsp") || strstr(src->mem, "rip")) return 1;
+    }
+    return 0;
+}
+
+static int pass_dead_def(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known) continue;
+        if (strcmp(a->mnem, "mov") != 0 && strcmp(a->mnem, "lea") != 0) continue;
+        if (a->nop != 2 || a->op[0].kind != OP_REG) continue;
+        int A = a->op[0].reg;
+        if (strcmp(a->mnem, "mov") == 0 && a->op[1].kind == OP_REG &&
+            strcmp(a->op[0].text, a->op[1].text) == 0) {
+            o->v[i].deleted = 1;                     /* mov R, R */
+            changed = 1;
+            continue;
+        }
+        if (A == 4 || A == 5 || A == 14) continue;   /* rsp / rbp / r14 不动 */
+        if (strcmp(a->mnem, "lea") != 0 && !safe_source(&a->op[1])) continue;
+        int dead = 0;
+        for (int j = i + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind != IK_INSN) break;
+            struct insn *b = &o->v[j].in;
+            if (!b->known || b->barrier) break;
+            if (b->rd & (1u << A)) break;
+            if ((b->wr & (1u << A)) && b->wb[A] >= 32) { dead = 1; break; }
+        }
+        if (dead) {
+            o->v[i].deleted = 1;
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
+/* ---------- push/pop 折叠 ---------- */
+static int touches_rsp(const struct insn *in)
+{
+    for (int i = 0; i < in->nop; i++)
+        if (in->op[i].kind == OP_MEM &&
+            (strstr(in->op[i].mem, "rsp") || strstr(in->op[i].mem, "esp")))
+            return 1;
+    return 0;
+}
+
+static int pass_push_pop(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "push") != 0 || a->nop != 1) continue;
+        if (a->op[0].kind != OP_REG) continue;
+        int R = a->op[0].reg;
+        int depth = 1;
+        int found = -1;
+        int ok = 1;
+        for (int j = i + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind != IK_INSN) { ok = 0; break; }
+            struct insn *b = &o->v[j].in;
+            if (!b->known || b->barrier) { ok = 0; break; }
+            if (strcmp(b->mnem, "push") == 0) { depth++; continue; }
+            if (strcmp(b->mnem, "pop") == 0) {
+                depth--;
+                if (depth == 0) { found = j; break; }
+                if (depth < 0) { ok = 0; break; }
+                continue;
+            }
+            if (b->wr & (1u << 4)) { ok = 0; break; }   /* 中间改 rsp：栈顶已不是被压入的值 */
+            if (touches_rsp(b)) { ok = 0; break; }
+            if (b->rd & (1u << R)) { ok = 0; break; }
+            if (b->wr & (1u << R)) { ok = 0; break; }
+        }
+        if (!ok || found < 0) continue;
+        struct insn *p = &o->v[found].in;
+        if (p->nop != 1 || p->op[0].kind != OP_REG || p->op[0].reg != R) continue;
+        o->v[i].deleted = 1;
+        o->v[found].deleted = 1;
+        changed = 1;
+        i = found;
+    }
+    return changed;
+}
+
+/* ---------- 控制流整理 ---------- */
+/* jmp 到下一条标签 → 删 jmp；无条件转移之后的指令（到下一个标签前）不可达 → 删 */
+static int is_terminator(const struct insn *in)
+{
+    if (strcmp(in->mnem, "jmp") == 0 || strcmp(in->mnem, "ret") == 0 || strcmp(in->mnem, "hlt") == 0)
+        return 1;
+    return 0;
+}
+
+static int pass_flow(struct opt *o)
+{
+    int changed = 0;
+    /* 无条件转移后的不可达指令 */
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        if (!is_terminator(&o->v[i].in)) continue;
+        for (int j = i + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind != IK_INSN) break;
+            o->v[j].deleted = 1;
+            changed = 1;
+        }
+        i++;
+    }
+    /* jmp 到紧接着的标签 */
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (strcmp(a->mnem, "jmp") != 0 || a->nop != 1) continue;
+        int j = next_live(o, i + 1);
+        if (j < 0 || o->v[j].kind != IK_LABEL) continue;
+        size_t n = strlen(o->v[j].text);
+        if (n && o->v[j].text[n - 1] == ':') n--;
+        if (strlen(a->op[0].text) != n || strncmp(o->v[j].text, a->op[0].text, n) != 0) continue;
+        o->v[i].deleted = 1;
+        changed = 1;
+    }
+    return changed;
+}
+
+/* ---------- 清理帧消除 ---------- */
+/* 作用域入口压入 32 B 运行时清理帧（sub rsp,32 起的 8 条链更新），出口弹掉（3 条）。
+ * 帧只服务异常回绕：块内既无 call 也无跳出块的跳转时，异常不可能在帧存活期间发生,
+ * 整对可直接删除；handler 标签 __bsc_N 保留（无人引用）。 */
+static int insn_is(const struct insn *in, const char *m)
+{
+    return in->known && strcmp(in->mnem, m) == 0;
+}
+
+static int is_cleanup_slot(const char *mem)
+{
+    return strcmp(mem, "[r14]") == 0 || strcmp(mem, "[rip + __cleanup_top]") == 0;
+}
+
+/* 识别 8 条入口序列；命中时 *slot_idx = 第一条的序号 */
+static int match_frame_push(struct opt *o, int i, int *slot_idx)
+{
+    int idx[8];
+    int k = i;
+    for (int n = 0; n < 8; n++) {
+        if (k < 0) return 0;
+        idx[n] = k;
+        if (o->v[k].kind != IK_INSN || o->v[k].deleted) return 0;
+        if (n < 7) k = next_live(o, k + 1);
+    }
+    const struct insn *p0 = &o->v[idx[0]].in;
+    const struct insn *p1 = &o->v[idx[1]].in;
+    const struct insn *p2 = &o->v[idx[2]].in;
+    const struct insn *p3 = &o->v[idx[3]].in;
+    const struct insn *p4 = &o->v[idx[4]].in;
+    const struct insn *p5 = &o->v[idx[5]].in;
+    const struct insn *p6 = &o->v[idx[6]].in;
+    const struct insn *p7 = &o->v[idx[7]].in;
+    if (!insn_is(p0, "sub") || p0->nop != 2) return 0;
+    if (p0->op[0].kind != OP_REG || p0->op[0].reg != 4) return 0;
+    if (p0->op[1].kind != OP_IMM || strcmp(p0->op[1].text, "32") != 0) return 0;
+    if (!insn_is(p1, "mov") || p1->nop != 2 || p1->op[0].kind != OP_REG || p1->op[0].reg != 0) return 0;
+    if (p1->op[1].kind != OP_MEM || !is_cleanup_slot(p1->op[1].mem)) return 0;
+    const char *slot = p1->op[1].mem;
+    if (!insn_is(p2, "mov") || p2->nop != 2 || p2->op[0].kind != OP_MEM) return 0;
+    if (strcmp(p2->op[0].mem, "[rsp]") != 0 || p2->op[1].kind != OP_REG || p2->op[1].reg != 0) return 0;
+    if (!insn_is(p3, "mov") || p3->nop != 2 || p3->op[0].kind != OP_MEM) return 0;
+    if (strcmp(p3->op[0].mem, "[rsp+8]") != 0 || p3->op[1].kind != OP_REG || p3->op[1].reg != 5) return 0;
+    if (!insn_is(p4, "lea") || p4->nop != 2 || p4->op[0].kind != OP_REG || p4->op[0].reg != 0) return 0;
+    if (p4->op[1].kind != OP_MEM || !strstr(p4->op[1].mem, "__bsc_")) return 0;
+    if (!insn_is(p5, "mov") || p5->nop != 2 || p5->op[0].kind != OP_MEM) return 0;
+    if (strcmp(p5->op[0].mem, "[rsp+16]") != 0 || p5->op[1].kind != OP_REG || p5->op[1].reg != 0) return 0;
+    if (!insn_is(p6, "mov") || p6->nop != 2 || p6->op[0].kind != OP_REG || p6->op[0].reg != 0) return 0;
+    if (p6->op[1].kind != OP_REG || p6->op[1].reg != 4) return 0;
+    if (!insn_is(p7, "mov") || p7->nop != 2 || p7->op[0].kind != OP_MEM) return 0;
+    if (strcmp(p7->op[0].mem, slot) != 0 || p7->op[1].kind != OP_REG || p7->op[1].reg != 0) return 0;
+    *slot_idx = idx[1];   /* 第二条是 mov rax, SLOT */
+    return 1;
+}
+
+/* 识别 3 条出口序列 */
+static int match_frame_pop(struct opt *o, int i, const char *slot)
+{
+    int a = i;
+    int b = next_live(o, a + 1);
+    int c = next_live(o, b + 1);
+    if (a < 0 || b < 0 || c < 0) return 0;
+    if (o->v[a].kind != IK_INSN || o->v[b].kind != IK_INSN || o->v[c].kind != IK_INSN) return 0;
+    const struct insn *p0 = &o->v[a].in;
+    const struct insn *p1 = &o->v[b].in;
+    const struct insn *p2 = &o->v[c].in;
+    if (!insn_is(p0, "mov") || p0->nop != 2 || p0->op[0].kind != OP_REG || p0->op[0].reg != 0) return 0;
+    if (p0->op[1].kind != OP_MEM || strcmp(p0->op[1].mem, "[rsp]") != 0) return 0;
+    if (!insn_is(p1, "mov") || p1->nop != 2 || p1->op[0].kind != OP_MEM) return 0;
+    if (strcmp(p1->op[0].mem, slot) != 0 || p1->op[1].kind != OP_REG || p1->op[1].reg != 0) return 0;
+    if (!insn_is(p2, "add") || p2->nop != 2 || p2->op[0].kind != OP_REG || p2->op[0].reg != 4) return 0;
+    if (p2->op[1].kind != OP_IMM || strcmp(p2->op[1].text, "32") != 0) return 0;
+    return 1;
+}
+
+static int label_present(struct opt *o, int from, int to, const char *name)
+{
+    size_t tlen = strlen(name);
+    for (int m = next_live(o, from); m >= 0 && m < to; m = next_live(o, m + 1)) {
+        if (o->v[m].kind != IK_LABEL) continue;
+        size_t llen = strlen(o->v[m].text);
+        if (llen && o->v[m].text[llen - 1] == ':') llen--;
+        if (llen == tlen && strncmp(o->v[m].text, name, llen) == 0) return 1;
+    }
+    return 0;
+}
+
+/* handler 只有恢复 rbp + 继续回绕时，说明本块没有需要析构的拥有变量 */
+static int handler_is_trivial(struct opt *o, const char *mem)
+{
+    const char *p = strstr(mem, "__bsc_");
+    if (!p) return 0;
+    char name[64];
+    size_t n = 0;
+    while (p[n] && p[n] != ']' && p[n] != ' ' && n + 1 < sizeof name) {
+        name[n] = p[n];
+        n++;
+    }
+    name[n] = '\0';
+    int li = -1;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].kind != IK_LABEL) continue;
+        size_t llen = strlen(o->v[i].text);
+        if (llen && o->v[i].text[llen - 1] == ':') llen--;
+        if (llen == n && strncmp(o->v[i].text, name, n) == 0) { li = i; break; }
+    }
+    if (li < 0) return 0;
+    int i = li;
+    for (;;) {
+        i = next_live(o, i + 1);
+        if (i < 0) return 0;
+        if (o->v[i].kind != IK_LABEL) break;
+    }
+    if (o->v[i].kind != IK_INSN) return 0;
+    const struct insn *a = &o->v[i].in;
+    if (!insn_is(a, "mov") || a->nop != 2 || a->op[0].kind != OP_REG || a->op[0].reg != 5) return 0;
+    if (a->op[1].kind != OP_MEM || strcmp(a->op[1].mem, "[rdi+8]") != 0) return 0;
+    int j = next_live(o, i + 1);
+    if (j < 0 || o->v[j].kind != IK_INSN) return 0;
+    const struct insn *b = &o->v[j].in;
+    if (strcmp(b->mnem, "jmp") != 0 || b->nop != 1 || b->op[0].kind != OP_SYM ||
+        strcmp(b->op[0].text, "__throw_clean") != 0) return 0;
+    int k = next_live(o, j + 1);
+    if (k >= 0 && o->v[k].kind == IK_INSN) return 0;
+    return 1;
+}
+
+static const char *frame_handler(struct opt *o, int i)
+{
+    int k = i;
+    for (int n = 0; n < 8; n++) {
+        if (k < 0) return NULL;
+        if (o->v[k].kind == IK_INSN) {
+            const struct insn *in = &o->v[k].in;
+            if (insn_is(in, "lea") && in->nop == 2 && in->op[1].kind == OP_MEM &&
+                strstr(in->op[1].mem, "__bsc_"))
+                return in->op[1].mem;
+        }
+        k = next_live(o, k + 1);
+    }
+    return NULL;
+}
+
+static int pass_exc_frame(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        int slot_idx = 0;
+        if (!match_frame_push(o, i, &slot_idx)) continue;
+        const char *slot = o->v[slot_idx].in.op[1].mem;
+        int depth = 1;
+        int end = -1;
+        int bad = 0;
+        int j = i;
+        for (;;) {
+            j = next_live(o, j + 1);
+            if (j < 0) { bad = 1; break; }
+            if (o->v[j].kind != IK_INSN) continue;
+            struct insn *b = &o->v[j].in;
+            if (insn_is(b, "call") || insn_is(b, "ret") || insn_is(b, "hlt")) { bad = 1; break; }
+            int tmp = 0;
+            if (match_frame_push(o, j, &tmp)) { depth++; continue; }
+            if (match_frame_pop(o, j, slot)) {
+                depth--;
+                if (depth == 0) { end = j; break; }
+                continue;
+            }
+        }
+        if (bad || end < 0) continue;
+        const char *handler = frame_handler(o, i);
+        if (!handler || !handler_is_trivial(o, handler)) continue;
+        for (int k = next_live(o, i + 1); k >= 0 && k < end; k = next_live(o, k + 1)) {
+            if (o->v[k].kind != IK_INSN) continue;
+            struct insn *b = &o->v[k].in;
+            if (b->mnem[0] != 'j') continue;
+            if (b->nop != 1 || b->op[0].kind != OP_SYM) { bad = 1; break; }
+            if (!label_present(o, i + 1, end, b->op[0].text)) { bad = 1; break; }
+        }
+        if (bad) continue;
+        int k = i;
+        for (int n = 0; n < 8; n++) { o->v[k].deleted = 1; k = next_live(o, k + 1); }
+        k = end;
+        for (int n = 0; n < 3; n++) { o->v[k].deleted = 1; k = next_live(o, k + 1); }
+        changed = 1;
+    }
+    return changed;
+}
+
+/* ---------- 入口 ---------- */
+char *mc_opt_apply(const char *src)
+{
+    struct opt o;
+    memset(&o, 0, sizeof o);
+    o.in_text = 1;   /* 文件起始默认 .text（_start 在第一条 .section 之前） */
+    size_t total = strlen(src);
+    size_t pos = 0;
+    while (pos < total) {
+        size_t e = pos;
+        while (e < total && src[e] != '\n') e++;
+        if (e > pos) {
+            const char *line = src + pos;
+            size_t len = e - pos;
+            int kind = IK_RAW;
+            if (len >= 8 && strncmp(line, ".section", 8) == 0) {
+                o.in_text = (strstr(line, ".text") != NULL);
+            } else if (o.in_text) {
+                size_t k = 0;
+                while (k < len && (line[k] == ' ' || line[k] == '\t')) k++;
+                if (k < len && line[k] == '.') {
+                    kind = IK_RAW;              /* 汇编指示符：原样保留，兼作块边界 */
+                } else if (k < len) {
+                    if (line[len - 1] == ':') kind = IK_LABEL;
+                    else kind = IK_INSN;
+                }
+            }
+            if (!item_push(&o, kind, line, len)) goto fail;
+            if (kind == IK_INSN) parse_insn(o.v[o.n - 1].text, &o.v[o.n - 1].in);
+        }
+        pos = e + 1;
+    }
+    if (o.fail) goto fail;
+    for (int pass = 0; pass < 8; pass++) {
+        int changed = 0;
+        changed |= pass_copy_prop(&o);
+        changed |= pass_store_load(&o);
+        changed |= pass_dead_def(&o);
+        changed |= pass_push_pop(&o);
+        changed |= pass_exc_frame(&o);
+        changed |= pass_flow(&o);
+        if (!changed) break;
+    }
+    {
+        size_t cap = total + 1;
+        char *out = (char *)xmalloc(cap);
+        if (!out) goto fail;
+        size_t n = 0;
+        for (int i = 0; i < o.n; i++) {
+            if (o.v[i].deleted) continue;
+            size_t len = strlen(o.v[i].text);
+            if (n + len + 2 > cap) {
+                cap = (n + len + 2) * 2;
+                char *nv = (char *)realloc(out, cap);
+                if (!nv) { free(out); goto fail; }
+                out = nv;
+            }
+            memcpy(out + n, o.v[i].text, len);
+            n += len;
+            out[n++] = '\n';
+        }
+        out[n] = '\0';
+        for (int i = 0; i < o.n; i++) free(o.v[i].text);
+        free(o.v);
+        return out;
+    }
+fail:
+    for (int i = 0; i < o.n; i++) free(o.v[i].text);
+    free(o.v);
+    return NULL;
+}

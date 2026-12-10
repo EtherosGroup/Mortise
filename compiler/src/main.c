@@ -1023,6 +1023,8 @@ static void usage(const char *prog, FILE *out)
             "       --no-gc: 关闭死代码消除（保留全部函数/类/方法）\n"
             "       --no-icf: 关闭汇编文本层的函数体去重（ICF；程序单元默认开启，\n"
             "                 合并规范化后同形的函数体/方法体；-g 时自动跳过）\n"
+            "       --no-opt: 关闭汇编文本层的窥孔优化（默认开启：删冗余 mov/push/pop、\n"
+            "                 转发存储→装载、删不可达指令；-g 时自动跳过）\n"
             "       --prefer-source: 源码提供方优先于已安装的 .lib（含元数据 unit 行记录的源文件）\n"
             "       --warnings: 语言警告（未使用变量/import、未使用私有成员/文件局部函数、不可达代码、非 void 缺 return；默认关闭）\n"
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
@@ -1603,6 +1605,7 @@ int main(int argc, char **argv)
     int debug_info = 0;     /* -g / --debug：产出 .file/.loc（DWARF .debug_line） */
     int gc_functions = 1;   /* 可执行单元默认做死代码消除；--no-gc 关闭（库单元不受影响） */
     int icf = 1;            /* 汇编文本层函数体去重（ICF）：程序单元默认开启；--no-icf 关闭 */
+    int opt = 1;            /* 汇编文本层窥孔优化：默认开启；--no-opt 关闭 */
     const char *inputs[64];
     int ninputs = 0;
     const char *libs[MC_MAX_LIBS];
@@ -1645,6 +1648,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--gc") == 0) gc_functions = 1;            /* 死代码消除（默认开） */
         else if (strcmp(a, "--no-gc") == 0) gc_functions = 0;         /* 关闭死代码消除 */
         else if (strcmp(a, "--no-icf") == 0) icf = 0;          /* 关闭函数体去重（ICF；程序单元默认开） */
+        else if (strcmp(a, "--no-opt") == 0) opt = 0;          /* 关闭窥孔优化（默认开） */
         else if (strcmp(a, "--warnings") == 0) warnings = 1;           /* 语言警告（默认关闭，不影响退出码） */
         else if (strcmp(a, "--warnings-as-errors") == 0) { warnings = 1; warnings_as_errors = 1; }
         else if (strcmp(a, "--prefer-source") == 0) g_prefer_source = 1;
@@ -1980,6 +1984,7 @@ int main(int argc, char **argv)
                 mc_codegen_set_debug(debug_info);
                 mc_codegen_set_library(is_lib);
                 mc_codegen_set_icf(icf);
+                mc_codegen_set_opt(opt);
                 mc_codegen_set_target(target);
                 char *asm_text = mc_codegen(root);
                 if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }

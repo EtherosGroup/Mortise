@@ -45,6 +45,16 @@
 > 运行期动态绑定由 Tenon loader 负责（不在本仓库）。**逐条状态与已知限制以 `docs/07`、`docs/09` 为准**
 > —— 本节以下保留各轮的历史记述，仅作设计背景，可能落后于现状。
 >
+> **汇编文本层窥孔优化（第 992 轮）**：`src/opt.c` 在 ICF 之后对整份汇编做局部优化 ——
+> 复制传播（`mov A, X` 后紧跟只读 A 的指令时把 X 代进去，A 死掉则删掉 `mov`）、
+> 存储→装载转发（`mov [M], A` 后紧跟 `mov B, [M]` 时直接用 A）、死定义删除（写后未读即被覆盖）、
+> `push R … pop R` 折叠（中间不读不写 R、不改 rsp）、无条件转移后的不可达指令与跳到下一条标签的 `jmp` 删除，
+> 以及**无异常可抛的块不压运行时清理帧**（块内无 `call`、无跳出块的跳转、handler 只做回绕时才删那 8 条压帧与 3 条弹帧）。
+> 只在 `.text` 内、以标签/未知指令切出的基本块上工作，不搬动指令、不改导出符号与 `.mortise` 段；
+> `-g` 时跳过（删指令会让 `.debug_line` 行号错位），`--no-opt` 关闭。实测 `loop-sum`（2 亿次累加）**3.34×**、
+> `fib(30)` **1.22×**、三层 `matmul` **1.50×**（`tests/tools/bench-opt.py`，机器相关）；
+> `--stdlib` 三示例 `.text` **-14.6% ~ -16.0%**、指令数 **-17.5% ~ -20.7%**。回归 `make test-opt`。
+>
 > **方法/构造器重载（第 942 轮）**：同一类里可声明多个同名方法/构造器，按**形参类型列表**区分
 > （返回类型不参与签名、`final` 不入签名、`T...` 与 `T[]` 是不同签名）；调用点按实参静态类型经
 > 「精确 → 兼容 → 变参」三期解析选唯一目标（歧义要求显式转换）；支持继承来的重载、覆写与重载共存、
@@ -576,7 +586,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1936 PASS / 51 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 1946 PASS / 51 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -588,6 +598,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
 | `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（390 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
+| `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、纯算术循环不再压清理帧、含 `try`/`throw` 的块保留清理帧 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
 | `test-multi` / `test-multi-sema` | 多文件合并编译回归（`tests/multi/*.files`，两条路径）/ 其语义负例 |
@@ -619,7 +630,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
 参数 iters / seed / bin 调规模、strategy 选 mutations 类型（`bytes` / `tokens` / 两者交替，默认），bin 传 `build/mortisec-asan` 即用 ASan 构建；fuzz 报错时打印**缩减命令**，
 用 `tests/tools/fuzz-reduce.py`（delta debugging：行级 + token 级最小化，保留
-目标诊断/退出码）把失败输入削成最小回归用例）、`make check-asan`（ASan+UBSan 跑 2323 个输入，含汇编器、库元数据与标准库夹具路径）、
+目标诊断/退出码）把失败输入削成最小回归用例）、`make check-asan`（ASan+UBSan 跑 2322 个输入，含汇编器、库元数据与标准库夹具路径）、
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集 + JSON 工具模式（`--symbols-json`/`--refs-json`/`--tokens-json`/`--deps-json`/`--diagnostics-json`）与 `--warnings` 跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）。
 
@@ -630,7 +641,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
 `--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）、
 `--syslibdir <目录>`（系统库目录，默认 `/sys/lib`，在 `--libdir` 之后查找）、`--stdlib <目录>`（把目录**及子目录**里全部 `*.mortise`（按完整路径排序）追加为输入；**迁移归一**（第 941 轮）：传旧根 `…/mortise/lang` 时自动改用父目录 `…/mortise` 并打 `warning: … pre-layering root …`——标准库源码随入口一起编译，省去手写 20+ 个文件；**递归**（第 905 轮，深度 ≤8、上限 512 文件）；**可执行单元默认开启死代码消除**，`wordcount` 实测 459 809 → 20 141 字节）、`--stdlib-exclude <文件>`（从 `--stdlib` 结果里排除该文件，可重复；编辑器用：缓冲区快照替代的原文件不收录；收录后同一批声明进单元两次 → `duplicate declaration of function 'println' in namespace 'io'`，第 906 轮）、
-`--target <host|tenon>`（目标平台，默认 `host` = Linux 宿主语义：`_start` 读栈上 argc/argv/envp、退出用 `exit(60)`；`tenon` = Tenon 内核用户态：Tenon 的 ELF 加载器只设置 `rip`/`rsp`、**不构造 argc/argv**，故入口不读栈参数、退出走 `SYS_EXIT(28)`（`hlt` 在 ring3 会 #GP）、控制台输出走 `SYS_MORTISE_WRITE(11)`（NUL 结尾字符串），`sys::write`/`sys::read` 自动映射到 Tenon 编号；运行时致命路径（未捕获异常/双重释放/OOM/越界/空引用）同样按目标选编号。语言语义与产物主体不变，仅入口与错误路径的少量汇编不同）、`--bounds-check`（数组下标越界检查，调试用、默认关闭；**静态定长数组用常量长度比较**，运行时长度堆数组读长度头）、`--gc`（死代码消除，**可执行单元默认开启**：删除从 `main` 不可达的**顶层函数**、**在其它输入文件里从未被提及的类/枚举/接口**，以及**可达类里从未被调用过的 private 方法/用户转换**与**从未读写的 private 字段（无初始值）**（含泛型声明类——特化实例由裁剪后的声明克隆）；库单元保留全部导出）、`--no-gc`（关闭死代码消除，保留全部函数/类/方法/字段）、`--no-icf`（关闭**汇编文本层的函数体去重（ICF，P1）**；程序单元默认开启，`-g` 时自动跳过。ICF 把「规范化后同形 + 引用目标同价」的函数体/方法体合并为一份实现、其余名字用同址多标签别名，不改变语义、不合并只有立即数不同的体）、`wordcount + 全部标准库` 实测 **547 013 → 28 444 字节（-94.8%）**、`--warnings`（语言警告：未使用变量/import/形参、未使用私有字段（含内部类的字段）/私有方法、未使用文件局部函数、未使用文件局部/private/self 类（含枚举、接口）、未使用枚举常量（private/self 枚举）、未使用泛型类型参数、枚举 switch 未覆盖全部常量（无 default）、不可达的 catch（前面的 catch 已覆盖该类型或 catch(...)）、重复 catch 类型、隐式窄化常量越界（初始化/赋值/返回/实参；值仍按取低位截断）、常量超出类型范围的比较恒真/恒假、自赋值、恒定条件、无副作用表达式语句、常量表达式算术溢出、非空 case 隐式贯穿（C 式贯穿语义下未写 break/return/throw）、内层声明遮蔽外层变量、重复 case 常量值/重复 default、不可达代码、非 void 函数缺 return；以下划线开头的局部变量/形参/泛型类型参数/枚举常量/私有成员/文件局部函数视为有意忽略；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--prefer-source`（源码提供方优先于已安装 `.lib`，含库元数据 `unit` 行记录的构建源文件，用于重编库源码/新泛型实例）、`--heap-size <字节>`（运行时堆**硬上限**，可选；`0`/省略 = 不限制（由 OS 资源决定），显式范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout；`build`/`obj`/`shared` 子命令未给 `-o` 时默认写到输入文件旁边的 `<stem>.elf`/`.o`/`.so`，裸开关保持 stdout）、`-h/--help`。
+`--target <host|tenon>`（目标平台，默认 `host` = Linux 宿主语义：`_start` 读栈上 argc/argv/envp、退出用 `exit(60)`；`tenon` = Tenon 内核用户态：Tenon 的 ELF 加载器只设置 `rip`/`rsp`、**不构造 argc/argv**，故入口不读栈参数、退出走 `SYS_EXIT(28)`（`hlt` 在 ring3 会 #GP）、控制台输出走 `SYS_MORTISE_WRITE(11)`（NUL 结尾字符串），`sys::write`/`sys::read` 自动映射到 Tenon 编号；运行时致命路径（未捕获异常/双重释放/OOM/越界/空引用）同样按目标选编号。语言语义与产物主体不变，仅入口与错误路径的少量汇编不同）、`--bounds-check`（数组下标越界检查，调试用、默认关闭；**静态定长数组用常量长度比较**，运行时长度堆数组读长度头）、`--gc`（死代码消除，**可执行单元默认开启**：删除从 `main` 不可达的**顶层函数**、**在其它输入文件里从未被提及的类/枚举/接口**，以及**可达类里从未被调用过的 private 方法/用户转换**与**从未读写的 private 字段（无初始值）**（含泛型声明类——特化实例由裁剪后的声明克隆）；库单元保留全部导出）、`--no-gc`（关闭死代码消除，保留全部函数/类/方法/字段）、`--no-opt`（关闭**汇编文本层的窥孔优化（P2）**；默认开启。优化器在 ICF 之后运行：复制传播、存储→装载转发、死定义删除、push/pop 折叠、不可达指令与跳转到下一条标签的 `jmp` 删除，以及**无异常可抛的块不压运行时清理帧**；不跨基本块搬动指令、不改导出符号与 `.mortise` 段、`-g` 时自动跳过）、`--no-icf`（关闭**汇编文本层的函数体去重（ICF，P1）**；程序单元默认开启，`-g` 时自动跳过。ICF 把「规范化后同形 + 引用目标同价」的函数体/方法体合并为一份实现、其余名字用同址多标签别名，不改变语义、不合并只有立即数不同的体）、`wordcount + 全部标准库` 实测 **547 013 → 28 444 字节（-94.8%）**、`--warnings`（语言警告：未使用变量/import/形参、未使用私有字段（含内部类的字段）/私有方法、未使用文件局部函数、未使用文件局部/private/self 类（含枚举、接口）、未使用枚举常量（private/self 枚举）、未使用泛型类型参数、枚举 switch 未覆盖全部常量（无 default）、不可达的 catch（前面的 catch 已覆盖该类型或 catch(...)）、重复 catch 类型、隐式窄化常量越界（初始化/赋值/返回/实参；值仍按取低位截断）、常量超出类型范围的比较恒真/恒假、自赋值、恒定条件、无副作用表达式语句、常量表达式算术溢出、非空 case 隐式贯穿（C 式贯穿语义下未写 break/return/throw）、内层声明遮蔽外层变量、重复 case 常量值/重复 default、不可达代码、非 void 函数缺 return；以下划线开头的局部变量/形参/泛型类型参数/枚举常量/私有成员/文件局部函数视为有意忽略；默认关闭、不影响退出码）、`--warnings-as-errors`（警告视为错误，隐含 `--warnings`，有警告则退出码 1）、`--prefer-source`（源码提供方优先于已安装 `.lib`，含库元数据 `unit` 行记录的构建源文件，用于重编库源码/新泛型实例）、`--heap-size <字节>`（运行时堆**硬上限**，可选；`0`/省略 = 不限制（由 OS 资源决定），显式范围 64KiB–1GiB）、`-g` / `--debug`（调试行号：`--elf`/`--obj`/`--shared` 产出 DWARF `.debug_line`/`.debug_info`/`.debug_abbrev`（obj 带 `.rela.debug_*` 地址重定位），gdb 可按源码行断点；`--emit` 输出 `.file`/`.loc` 交由 GNU as）、`-o/--output <路径>`（默认 stdout；`build`/`obj`/`shared` 子命令未给 `-o` 时默认写到输入文件旁边的 `<stem>.elf`/`.o`/`.so`，裸开关保持 stdout）、`-h/--help`。
 完整清单以 `mortisec --help` 为准（`test-doc-sync` 会核对本节与源码里的选项一致）。
 
 `tests/fixtures/`：`window.mortise`（词法/解析覆盖示例）、`tokens.mortise`（词法全覆盖）、

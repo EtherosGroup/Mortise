@@ -6,6 +6,7 @@
  */
 #include "codegen.h"
 #include "icf.h"
+#include "opt.h"
 #include "lib.h"
 
 #define _POSIX_C_SOURCE 200809L
@@ -2248,11 +2249,13 @@ static int g_seq = 0;
 static int g_debug = 0;
 /* 汇编文本层函数体去重（ICF，P1）：程序单元默认开启；库单元与 `-g` 不走（见 mc_codegen 末尾） */
 static int g_icf = 1;
+static int g_opt = 1;
 static const char *g_dbg_files[64];
 static int g_dbg_nfiles = 0;
 static const char *g_cur_src_file = NULL;   /* 当前生成中的函数所属文件（嵌套节点无 src_file） */
 void mc_codegen_set_debug(int on) { g_debug = on; }
 void mc_codegen_set_icf(int on) { g_icf = on; }
+void mc_codegen_set_opt(int on) { g_opt = on; }
 static int dbg_file_idx(const char *f)
 {
     if (!f) return 1;
@@ -10411,7 +10414,13 @@ char *mc_codegen(const struct mc_node *root)
      * `-g` 时跳过（多个函数名同址会让 `.debug_line` 只覆盖代表块）；`--no-icf` 可显式关闭 */
     if (g_icf && !g_library_mode && !g_debug) {
         char *dedup = mc_icf_apply(b.s);
-        if (dedup) { free(b.s); return dedup; }
+        if (dedup) { free(b.s); b.s = dedup; }   /* 失败时退回未去重文本 */
+    }
+    /* P2：汇编文本层窥孔优化。库单元同样做（不改导出符号与元数据段内容）；
+     * -g 时跳过（删指令会让 .debug_line 行号错位） */
+    if (g_opt && !g_debug) {
+        char *opt = mc_opt_apply(b.s);
+        if (opt) { free(b.s); return opt; }
     }
     return b.s;
 }

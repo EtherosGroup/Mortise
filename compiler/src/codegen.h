@@ -24,6 +24,8 @@ void mc_codegen_set_debug(int on);
 /* 汇编文本层函数体去重（ICF，P1）：程序单元默认开启；`--no-icf` 关闭，`-g` 自动跳过
  * 见 src/icf.c 与 */
 void mc_codegen_set_icf(int on);
+/* 汇编文本层窥孔优化（P2）：程序单元默认开启；--no-opt 关闭 */
+void mc_codegen_set_opt(int on);
 
 /* 目标平台（`--target`）：
  *   MC_TARGET_HOST （默认）Linux 宿主语义：_start 读栈上 argc/argv/envp，退出用 __NR_exit(60)
