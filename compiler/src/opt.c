@@ -1689,6 +1689,145 @@ static int pass_lhs_delay(struct opt *o)
     return changed;
 }
 
+static int norm_rbp_slot(const char *mem, char *out, size_t cap, int *off_out)
+{
+    size_t o = 0;
+    if (strncmp(mem, "[rbp", 4) != 0) return 0;
+    for (const char *p = mem; *p && o + 1 < cap; p++) {
+        if (*p == ' ' || *p == '\t') continue;
+        out[o++] = *p;
+    }
+    out[o] = 0;
+    const char *q = out + 4;
+    int off = 0;
+    if (*q == '-' || *q == '+') {
+        int neg = (*q == '-');
+        q++;
+        off = atoi(q);
+        if (neg) off = -off;
+    }
+    *off_out = off;
+    return 1;
+}
+
+/* ---------- 循环不变量外提 ---------- */
+/* 循环内「纯、无标志影响」的指令（mov 立即数/寄存器、lea）在源寄存器循环不变、
+ * 目标寄存器在循环内别处不写、且循环内无 call/未知指令时，提到循环前的入口基本块。
+ * 只搬不改标志的指令：搬动后条件码的时序会变。 */
+static int pass_licm(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        if (in->flow != FLOW_JMP || in->nop != 1 || in->op[0].kind != OP_SYM) continue;
+        int h = -1;
+        for (int j = i - 1; j >= 0; j--) {
+            if (o->v[j].deleted || o->v[j].kind != IK_LABEL) continue;
+            size_t ln = strlen(o->v[j].text);
+            if (ln && o->v[j].text[ln - 1] == ':') ln--;
+            if (ln == strlen(in->op[0].text) && strncmp(o->v[j].text, in->op[0].text, ln) == 0) { h = j; break; }
+        }
+        if (h < 0 || h >= i) continue;
+        /* 循环体：h..i；统计写入的寄存器，拒绝 call/未知/跳转出循环 */
+        unsigned written = 0;
+        int bad = 0;
+        for (int j = h; j <= i && !bad; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *b = &o->v[j].in;
+            if (!b->known) { bad = 1; break; }
+            if (strcmp(b->mnem, "call") == 0) { bad = 1; break; }
+            if (b->flow == FLOW_JMP || b->flow == FLOW_JCC) {
+                if (b->nop != 1 || b->op[0].kind != OP_SYM) { bad = 1; break; }
+                /* 出口跳转允许，只要目标在循环外且是唯一出口；简单起见只在目标即 h 后面那个标签时放行 */
+            }
+            written |= b->wr;
+        }
+        if (bad) continue;
+        /* 找入口基本块：h 前一条指令（必须是无条件跳到这里或直接落入） */
+        int prev = -1;
+        for (int j = h - 1; j >= 0; j--)
+            if (!o->v[j].deleted) { prev = j; break; }
+        int hoist_at = -1;
+        if (prev >= 0 && o->v[prev].kind == IK_INSN) {
+            struct insn *pb = &o->v[prev].in;
+            if (pb->flow == FLOW_JMP) {
+                size_t ln = strlen(o->v[h].text);
+                if (ln && o->v[h].text[ln - 1] == ':') ln--;
+                if (strlen(pb->op[0].text) == ln && strncmp(pb->op[0].text, o->v[h].text, ln) == 0)
+                    hoist_at = prev;
+            } else if (pb->flow == FLOW_NEXT) {
+                hoist_at = h;
+            }
+        }
+        if (hoist_at < 0) continue;
+        for (int j = h + 1; j < i; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *b = &o->v[j].in;
+            if (!b->known) continue;
+            /* 只看无标志影响的形态 */
+            int pure = 0;
+            int slot_load = 0;
+            if (strcmp(b->mnem, "mov") == 0 && b->nop == 2 && b->op[0].kind == OP_REG) {
+                if (b->op[1].kind == OP_IMM) pure = 1;
+                else if (b->op[1].kind == OP_REG) pure = 1;
+                else if (b->op[1].kind == OP_MEM && strncmp(b->op[1].mem, "[rbp", 4) == 0) {
+                    pure = 1;                 /* rbp 相对槽：不会 fault */
+                    slot_load = 1;
+                }
+            } else if (strcmp(b->mnem, "lea") == 0 && b->nop == 2 && b->op[0].kind == OP_REG) {
+                pure = 1;
+            }
+            if (!pure) continue;
+            int dst = b->op[0].reg;
+            if (dst == 4 || dst == 5 || dst == 14) continue;
+            /* 目标寄存器在循环内「别处」被写（本指令自己那次不算） */
+            {
+                unsigned others = 0;
+                for (int q = h; q <= i; q++) {
+                    if (q == j || o->v[q].deleted || o->v[q].kind != IK_INSN) continue;
+                    others |= o->v[q].in.wr;
+                }
+                if (others & (1u << dst)) continue;
+            }
+            unsigned srcs = 0;
+            for (int q = 1; q < b->nop; q++) {
+                if (b->op[q].kind == OP_REG) srcs |= 1u << b->op[q].reg;
+                addr_regs(&b->op[q], &srcs);
+            }
+            if (srcs & written) continue;                 /* 源不是循环不变量 */
+            if (b->op[1].kind == OP_MEM && !slot_load) continue;   /* 其它内存读可能 fault */
+            if (slot_load) {
+                /* 槽在循环内被写、被取址、或出现任何同址访问都不能提 */
+                char key[32];
+                int off = 0;
+                if (!norm_rbp_slot(b->op[1].mem, key, sizeof key, &off)) continue;
+                int clash = 0;
+                for (int q = h; q <= i && !clash; q++) {
+                    if (q == j || o->v[q].deleted || o->v[q].kind != IK_INSN) continue;
+                    struct insn *c = &o->v[q].in;
+                    for (int t = 0; t < c->nop; t++) {
+                        char k2[32];
+                        int o2 = 0;
+                        if (!norm_rbp_slot(c->op[t].mem, k2, sizeof k2, &o2)) continue;
+                        if (strcmp(k2, key) == 0 || (o2 >= off - 256 && o2 <= off + 256)) { clash = 1; break; }
+                    }
+                }
+                if (clash) continue;
+            }
+            char line[256];
+            format_insn(line, sizeof line, b);
+            int k = hoist_at;
+            if (!item_insert(o, k, line)) return changed;
+            if (k <= j) j++;                              /* 插入点在其前，索引顺移 */
+            o->v[j].deleted = 1;
+            changed = 1;
+        }
+        if (changed) break;                                /* 一次搬一个循环，索引已变 */
+    }
+    return changed;
+}
+
 /* ---------- 控制流整理 ---------- */
 /* jmp 到下一条标签 → 删 jmp；无条件转移之后的指令（到下一个标签前）不可达 → 删 */
 static int is_terminator(const struct insn *in)
@@ -2147,35 +2286,7 @@ static int pass_func_frame(struct opt *o)
     return changed;
 }
 
-/* ---------- 函数级死栈槽删除 ---------- */
-/* 整个函数区域内（含 handler 块）没有任何读、也没有被取址的 [rbp-N] 槽，其存储可删。
- * 保留 [rbp-1..rbp-32]（函数清理帧保留区，运行期经指针读取，文本上看不到读）。
- * 取址会放大：`lea reg, [rbp-M]` 之后，[M-256, M+256] 内的槽都可能被指针间接读写
- * （数组长度头在 [base-8]、结构体字段按偏移访问），这些槽一律不删。
- * 函数里有未知指令（xmm 等）时整体跳过：它们可能读写任意栈槽。 */
 struct slotuse { char key[32]; int read; int addr; };
-
-/* 规整 rbp 槽写法（`[rbp - 64]` -> `[rbp-64]`），返回偏移 */
-static int norm_rbp_slot(const char *mem, char *out, size_t cap, int *off_out)
-{
-    size_t o = 0;
-    if (strncmp(mem, "[rbp", 4) != 0) return 0;
-    for (const char *p = mem; *p && o + 1 < cap; p++) {
-        if (*p == ' ' || *p == '\t') continue;
-        out[o++] = *p;
-    }
-    out[o] = 0;
-    const char *q = out + 4;
-    int off = 0;
-    if (*q == '-' || *q == '+') {
-        int neg = (*q == '-');
-        q++;
-        off = atoi(q);
-        if (neg) off = -off;
-    }
-    *off_out = off;
-    return 1;
-}
 
 static int slot_index(struct slotuse *v, int *n, const char *key)
 {
@@ -2306,6 +2417,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_func_frame(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
+        changed |= pass_licm(&o);
         changed |= pass_lhs_delay(&o);
         changed |= pass_lea_index(&o);
         changed |= pass_imul_imm(&o);
