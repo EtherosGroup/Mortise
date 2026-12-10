@@ -1079,6 +1079,8 @@ struct lslot {
     int bits;
     int bad;
     int reg;
+    int saved;          /* 寄存器在 header 入口活跃：push/pop 保存 */
+    int uses;           /* 循环内访问次数（收益判据） */
 };
 
 struct lrew { int idx; char line[512]; };
@@ -1257,24 +1259,31 @@ static int try_promote_loop(struct opt *o, struct cgraph *g, int h, int end)
             int role = ls_role(in, &bits);
             int si = ls_index(slots, &nslots, in->op[k].mem);
             if (si < 0) continue;
+            slots[si].uses++;
             if (role < 0 || (bits != 32 && bits != 64)) { slots[si].bad = 1; continue; }
             if (slots[si].bits == 0) slots[si].bits = bits;
             else if (slots[si].bits != bits) slots[si].bad = 1;
         }
     }
     if (nslots == 0) return 0;
-    /* 选寄存器 */
+    /* 选寄存器；循环体读写 rsp 时不允许用「压栈保存」方案 */
     unsigned touched = 0;
+    int rsp_used = 0;
     for (int i = h; i <= end; i++) {
         if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
-        touched |= o->v[i].in.rd | o->v[i].in.wr;
+        struct insn *in = &o->v[i].in;
+        touched |= in->rd | in->wr;
+        if ((in->rd | in->wr) & (1u << 4)) rsp_used = 1;
+        for (int k = 0; k < in->nop; k++)
+            if (in->op[k].kind == OP_MEM && strstr(in->op[k].mem, "rsp")) rsp_used = 1;
     }
     unsigned live_in = g->b[hdr_blk].live_in;
-    static const int POOL[] = { 11, 9, 10, 8, 2, 1, 6, 7, 0 };
+    static const int POOL[] = { 11, 10, 9, 8, 2, 1, 6, 7, 0 };
     int nregs = 0;
     int used_reg[LOOP_MAX_SLOTS];
     for (int s = 0; s < nslots; s++) {
         slots[s].reg = -1;
+        slots[s].saved = 0;
         if (slots[s].bad) continue;
         for (size_t k = 0; k < sizeof POOL / sizeof POOL[0]; k++) {
             int r = POOL[k];
@@ -1282,7 +1291,13 @@ static int try_promote_loop(struct opt *o, struct cgraph *g, int h, int end)
             for (int u = 0; u < nregs; u++) if (used_reg[u] == r) taken = 1;
             if (taken) continue;
             if (touched & (1u << r)) continue;
-            if (live_in & (1u << r)) continue;
+            if (live_in & (1u << r)) {
+                /* 压栈保存要 2 条、入口/出口各 1 条：访问次数少时不合算 */
+                if (rsp_used || slots[s].uses < 3) continue;
+                slots[s].saved = 1;
+            } else if (slots[s].uses < 2) {
+                continue;                    /* 只访问 1 次：提升反而多 1 条 */
+            }
             slots[s].reg = r;
             used_reg[nregs++] = r;
             break;
@@ -1325,9 +1340,17 @@ static int try_promote_loop(struct opt *o, struct cgraph *g, int h, int end)
             nrew++;
         }
     }
-    /* 入口装载 + 出口写回 */
-    struct lins ins[2 * LOOP_MAX_SLOTS];
+    /* 入口装载 + 出口写回；入口活跃的寄存器先压栈、出口写回后再弹栈 */
+    struct lins ins[4 * LOOP_MAX_SLOTS];
     int nins = 0;
+    for (int s = 0; s < nslots; s++) {
+        if (slots[s].reg < 0 || !slots[s].saved) continue;
+        const char *rn = reg_name(slots[s].reg, 64);
+        if (!rn) return 0;
+        ins[nins].at = ins_at;
+        snprintf(ins[nins].line, sizeof ins[nins].line, "    push %s", rn);
+        nins++;
+    }
     for (int s = 0; s < nslots; s++) {
         if (slots[s].reg < 0) continue;
         const char *rn = reg_name(slots[s].reg, slots[s].bits);
@@ -1342,6 +1365,14 @@ static int try_promote_loop(struct opt *o, struct cgraph *g, int h, int end)
         if (!rn) return 0;
         ins[nins].at = exit_lbl + 1;
         snprintf(ins[nins].line, sizeof ins[nins].line, "    mov %s, %s", slots[s].key, rn);
+        nins++;
+    }
+    for (int s = nslots - 1; s >= 0; s--) {
+        if (slots[s].reg < 0 || !slots[s].saved) continue;
+        const char *rn = reg_name(slots[s].reg, 64);
+        if (!rn) return 0;
+        ins[nins].at = exit_lbl + 1;
+        snprintf(ins[nins].line, sizeof ins[nins].line, "    pop %s", rn);
         nins++;
     }
     /* 应用：先改写；再按位置倒序插入，同一位置保持原顺序 */
