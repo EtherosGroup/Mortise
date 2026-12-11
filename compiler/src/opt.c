@@ -496,6 +496,7 @@ static int pass_copy_prop(struct opt *o)
         int bits = b->op[1].bits;
         int wa = a->op[0].bits;
         if (bits > wa) continue;                         /* 消费端比定义宽：高位的值不确定 */
+        int narrow_mov = 0;
         if (a->op[1].kind == OP_REG) {
             if (a->op[1].bits < bits) continue;          /* 窄源不能填宽位 */
             const char *rn = reg_name(a->op[1].reg, bits);
@@ -527,6 +528,12 @@ static int pass_copy_prop(struct opt *o)
         }
         struct opnd nw;
         memset(&nw, 0, sizeof nw);
+        if (narrow_mov) {
+            const char *dn = reg_name(b->op[0].reg, 32);
+            if (!dn) continue;
+            copy_text(b->op[0].text, sizeof b->op[0].text, dn);
+            b->op[0].bits = 32;
+        }
         nw.kind = a->op[1].kind == OP_REG ? OP_REG : (a->op[1].kind == OP_IMM ? OP_IMM : OP_MEM);
         nw.reg = a->op[1].reg;
         nw.bits = bits;
@@ -821,6 +828,8 @@ static int dce_source_safe(const struct insn *in)
     if (src->kind == OP_REG || src->kind == OP_IMM) return 1;
     if (src->kind == OP_MEM) {
         if (strstr(src->mem, "rbp") || strstr(src->mem, "rsp") || strstr(src->mem, "rip")) return 1;
+        /* r14 指向每线程状态块（__cleanup_top / __exc_top / tid），永远有效 */
+        if (strncmp(src->mem, "[r14", 4) == 0) return 1;
     }
     return 0;
 }
