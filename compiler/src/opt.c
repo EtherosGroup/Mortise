@@ -366,9 +366,13 @@ static void classify(struct insn *in)
         return;
     }
     if (strcmp(m, "call") == 0) {
-        /* SysV：实参 rdi/rsi/rdx/rcx/r8/r9（rax 供变参 al = SSE 个数）被读；
+        /* 实参 rdi/rsi/rdx/rcx/r8/r9 被读（本语言不用 SysV 的 al 变参计数：变参打包成数组传参）；
          * 返回后 rax/rcx/rdx/rsi/rdi/r8..r11 均可能被破坏；rbx/r12..r15/rbp/rsp 由被调方保存 */
-        in->rd = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
+        in->rd = (1u << 1) | (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
+        if (in->nop >= 1 && in->op[0].kind == OP_REG) in->rd |= 1u << in->op[0].reg;  /* 间接调用目标 */
+        /* 只对「用户函数」放宽：运行期入口是手写汇编，可能用 rax 传值（如 __throw） */
+        if (!(in->nop == 1 && in->op[0].kind == OP_SYM && strncmp(in->op[0].text, "__", 2) != 0))
+            in->rd |= 1u << 0;
         in->wr = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 6) | (1u << 7) |
                  (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11);
         for (int r = 0; r < 16; r++)
@@ -482,7 +486,8 @@ static int pass_copy_prop(struct opt *o)
     for (int i = 0; i < o->n; i++) {
         if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
         struct insn *a = &o->v[i].in;
-        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (!a->known || a->nop != 2) continue;
+        if (strcmp(a->mnem, "mov") != 0) continue;
         if (a->op[0].kind != OP_REG) continue;
         int A = a->op[0].reg;
         int j = next_live(o, i + 1);
@@ -541,7 +546,13 @@ static int pass_copy_prop(struct opt *o)
         if (nw.kind == OP_MEM) copy_text(nw.mem, sizeof nw.mem, a->op[1].mem);
         b->op[1] = nw;
         char line[256];
-        format_insn(line, sizeof line, b);
+        if (strcmp(a->mnem, "lea") == 0) {
+            /* mov B, A（A 来自 lea）→ lea B, [addr] */
+            if (b->op[0].kind != OP_REG) continue;
+            snprintf(line, sizeof line, "    lea %s, %s", b->op[0].text, srcbuf);
+        } else {
+            format_insn(line, sizeof line, b);
+        }
         rewrite(o, j, "%s", line);
         changed = 1;
         i = j;
