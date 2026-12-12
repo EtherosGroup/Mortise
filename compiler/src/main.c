@@ -1303,13 +1303,22 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
                     if (strcmp(live_files[i], ck->base.src_file) == 0) dup = 1;
                 if (!dup && nlive < 64) { live_files[nlive++] = ck->base.src_file; fixpoint = 1; }
             }
-            /* 类成员挂在 mc_class::members 上（不在顶层链里）；方法名进**名字集合**（调用者匹配用） */
+            /* 类成员挂在 mc_class::members 上（不在顶层链里）；成员名进**名字集合**（调用者匹配用）
+             *
+             * 构造器/析构器/transform/from 也要进：它们的方法体一样会发射，里面的调用同样
+             * 要算「保留类的调用边」。只收 MCN_METHOD 时，构造器里调用的顶层函数会被当死代码裁掉
+             * （实测 PollLoop 构造器里的 epoll_create1 包装函数 → assemble undefined symbol） */
             for (const struct mc_node *m = ck->members; m; m = m->next) {
-                if (m->kind != MCN_METHOD) continue;
+                if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE &&
+                    m->kind != MCN_CONSTRUCTOR && m->kind != MCN_DESTRUCTOR &&
+                    m->kind != MCN_TRANSFORM && m->kind != MCN_FROM) continue;
                 const struct mc_member *mm = (const struct mc_member *)m;
-                if (!mm->name || name_in_keep(keep_names, nkeep_names, mm->name)) continue;
+                const char *nm = mm->name;
+                if ((!nm || !nm[0]) && m->kind == MCN_CONSTRUCTOR) nm = "<ctor>";
+                if ((!nm || !nm[0]) && m->kind == MCN_DESTRUCTOR) nm = "<dtor>";
+                if (!nm || !nm[0] || name_in_keep(keep_names, nkeep_names, nm)) continue;
                 if (nkeep_names >= 4000) break;
-                keep_names[nkeep_names++] = mm->name;
+                keep_names[nkeep_names++] = nm;
                 fixpoint = 1;
             }
         }

@@ -1,0 +1,92 @@
+/* epoll 事件循环：同一套负载跑 epoll 与 poll 两条回退路径，各 32 条连接 */
+package demo.epoll;
+
+import mortise.net.socket::*;
+
+/* 一条连接：读 1 字节、回显、退出监听 */
+class Echo implements PollHandler {
+    public TcpConn c;
+    public s32 n;
+    public Echo(TcpConn cc, s32 k) { this.c = cc; this.n = k; }
+    public bool onReady(s32 fd, s16 revents) {
+        u8[] buf = new u8[4];
+        s64 r = this.c.recv(buf, 4);
+        if (r <= 0) { this.c.close(); return false; }
+        this.c.send(buf, r);
+        this.c.close();
+        return false;
+    }
+}
+
+/* 跑一轮完整负载：返回处理成功的连接数 / -1 = 出错 */
+s32 roundTrip(bool forcePoll) {
+    s32 n = 32;
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return -1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return -1;
+    if (la.port == 0) return -1;
+
+    /* 先建立 N 条连接（内核完成握手，accept 之前就能发数据） */
+    TcpConn[] cs = new TcpConn[n];
+    s32 i = 0;
+    while (i < n) {
+        cs[i] = new TcpConn();
+        if (isErr(cs[i].connect(addrLoopback(la.port)))) return -1;
+        i = i + 1;
+    }
+
+    PollLoop loop = new PollLoop(64, forcePoll);
+    if (loop.isEpoll() != !forcePoll) return -1;
+
+    i = 0;
+    while (i < n) {
+        TcpConn s = new TcpConn();
+        if (isErr(l.accept(s))) return -1;
+        if (!loop.watch(s.fd, POLLIN(), new Echo(s, i))) return -1;
+        i = i + 1;
+    }
+    if (loop.size() != (usize)n) return -1;
+
+    /* 每条连接各发 1 字节 */
+    u8[] one = new u8[1];
+    i = 0;
+    while (i < n) {
+        one[0] = (u8)(65 + (i % 26));
+        if (cs[i].send(one, 1) != 1) return -1;
+        i = i + 1;
+    }
+
+    /* 跑到监听集合清空（32 个头，每轮至少消化一个） */
+    s32 guard = 0;
+    while (loop.size() > 0 && guard < 200) {
+        loop.runOnce(100);
+        guard = guard + 1;
+    }
+    if (loop.size() != 0) return -1;
+
+    /* 客户端各读到自己的回显 */
+    i = 0;
+    while (i < n) {
+        u8[] got = new u8[4];
+        s64 r = cs[i].recv(got, 4);
+        if (r != 1) return -1;
+        if (got[0] != (u8)(65 + (i % 26))) return -1;
+        cs[i].close();
+        i = i + 1;
+    }
+    l.close();
+    return n;
+}
+
+s32 main() {
+    /* ① epoll 路径 */
+    s32 a = roundTrip(false);
+    if (a != 32) return 1;
+
+    /* ② poll 回退路径（同一负载） */
+    s32 b = roundTrip(true);
+    if (b != 32) return 2;
+
+    return 0;
+}

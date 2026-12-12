@@ -702,33 +702,87 @@ public class PollSet {
     }
 }
 
-/* ---------------- 反应器：poll 上的事件循环 ---------------- */
+/* ---------------- 反应器：epoll（不可用时退回 poll） ---------------- */
 
 /* 就绪回调：返回 false = 取消监听（循环在本轮派发结束后销毁它） */
 public interface PollHandler {
     bool onReady(s32 fd, s16 revents);
 }
 
-/* 把 fd 注册进单线程事件循环
+/* epoll 的事件位与 poll 一致（POLLIN/POLLOUT/POLLERR/POLLHUP） */
+private u64 NR_EPOLL_CREATE1() { return 291; }
+private u64 NR_EPOLL_CTL()     { return 233; }
+private u64 NR_EPOLL_WAIT()    { return 232; }
+
+/* 小端打包/解包（struct epoll_event 是 packed：u32 events + u64 data = 12 字节） */
+private void putU32(u8[] b, s32 off, u32 v) {
+    b[off] = (u8)(v & 0xFF);
+    b[off + 1] = (u8)((v >> 8) & 0xFF);
+    b[off + 2] = (u8)((v >> 16) & 0xFF);
+    b[off + 3] = (u8)((v >> 24) & 0xFF);
+}
+
+private u32 getU32(u8[] b, s32 off) {
+    u32 v = (u32)b[off];
+    v = v | ((u32)b[off + 1] << 8);
+    v = v | ((u32)b[off + 2] << 16);
+    v = v | ((u32)b[off + 3] << 24);
+    return v;
+}
+
+private void putU64(u8[] b, s32 off, u64 v) {
+    putU32(b, off, (u32)(v & 0xFFFFFFFF));
+    putU32(b, off + 4, (u32)(v >> 32));
+}
+
+private u64 getU64(u8[] b, s32 off) {
+    u64 lo = (u64)getU32(b, off);
+    u64 hi = (u64)getU32(b, off + 4);
+    return lo | (hi << 32);
+}
+
+/* 把 fd 注册进单线程事件循环（epoll；内核没有 epoll 时退回 poll）
  *
  * 所有权：handler 移交给循环；onReady 返回 false 或循环收到 close(fd) 之后，
  * 该对象在本轮派发结束、控制权回到循环后才析构 —— 回调栈上不会销毁自己
  *
- * 槽位固定、不压缩：close 只把槽标记为空，下一次 watch 直接复用；
- * 每次变更按槽位顺序重打包 PollSet（O(cap)，连接数不大时足够） */
+ * epoll 下内核只回就绪的 fd（O(就绪数)）；poll 下每轮要把全部 fd 交给内核（O(连接数)）。
+ * epoll 的 data 里编码了「槽位 + fd」：派发时先校验槽位仍是同一个 fd，
+ * 关闭/复用槽位后残留的事件不会打到新 handler 上 */
 public class PollLoop {
     self s32[] fds;
     self s16[] evs;
     self PollHandler[] hs;
     self bool[] live;
-    self s32[] slotOf;      /* PollSet 下标 → 槽位 */
-    self PollSet set;
     self usize cap;
     self usize used;
-    self bool inDispatch;   /* 回调里改监听集合时先记脏，本轮派发结束后再重打包 */
-    self bool dirty;
+    self bool dirty;        /* 回调里改监听集合时记脏，本轮派发结束后再重建（poll 路径用） */
+    self bool inDispatch;
+
+    /* poll 回退路径 */
+    self PollSet set;
+    self s32[] slotOf;      /* PollSet 下标 → 槽位 */
+
+    /* epoll 路径 */
+    self bool useEpoll;
+    self s32 epfd;
+    self u8[] evbuf;        /* cap * 12：内核回填就绪事件 */
+    self u8[] ctlBuf;       /* 12：epoll_ctl 的输入事件 */
+    self s32[] readyFd;
+    self s16[] readyRev;
+    self s32[] readySlot;
+    self s32 readyCount;
 
     public PollLoop(s32 capacity) {
+        this.init(capacity, false);
+    }
+
+    /* forcePoll = true 时不用 epoll（对照/回归用，也覆盖内核没有 epoll 的回退路径） */
+    public PollLoop(s32 capacity, bool forcePoll) {
+        this.init(capacity, forcePoll);
+    }
+
+    private void init(s32 capacity, bool forcePoll) {
         s32 n = capacity;
         if (n < 1) n = 1;
         this.cap = n;
@@ -739,12 +793,48 @@ public class PollLoop {
         this.slotOf = new s32[n];
         this.set = new PollSet(n);
         this.used = 0;
-        this.inDispatch = false;
         this.dirty = false;
+        this.inDispatch = false;
+        this.readyFd = new s32[n];
+        this.readyRev = new s16[n];
+        this.readySlot = new s32[n];
+        this.readyCount = 0;
+        s32 ebytes = n * 12;
+        this.evbuf = new u8[ebytes];
+        s32 twelve = 12;
+        this.ctlBuf = new u8[twelve];
+        /* 标量数组没有「新分配即清零」的保证（堆块会复用）—— 逐个显式初始化 */
+        s32 z = 0;
+        while (z < n) {
+            this.fds[z] = -1;
+            this.evs[z] = 0;
+            this.live[z] = false;
+            this.slotOf[z] = -1;
+            this.readyFd[z] = -1;
+            this.readyRev[z] = 0;
+            this.readySlot[z] = -1;
+            z = z + 1;
+        }
+        s64 ep = -1;
+        if (!forcePoll) ep = (s64)sys::invoke(NR_EPOLL_CREATE1(), 0, 0, 0, 0, 0, 0);
+        if (isErr(ep)) {
+            this.useEpoll = false;
+            this.epfd = -1;
+        } else {
+            this.useEpoll = true;
+            this.epfd = (s32)ep;
+        }
+    }
+
+    public ~PollLoop() {
+        if (this.useEpoll && this.epfd >= 0) rawClose(this.epfd);
     }
 
     /* 在监听的 fd 数 */
     public usize size() { return this.used; }
+
+    /* 是否走 epoll（内核/构造失败时退回 poll） */
+    public bool isEpoll() { return this.useEpoll; }
 
     /* 注册 fd；handler 所有权移交 → 成功返回 false 表示容量已满 */
     public bool watch(s32 fd, s16 events, PollHandler h) {
@@ -759,7 +849,8 @@ public class PollLoop {
         this.hs[i] = h;
         this.live[i] = true;
         this.used = this.used + 1;
-        this.rebuild();
+        if (this.useEpoll) this.ctl(1, fd, events, i);
+        else this.rebuild();
         return true;
     }
 
@@ -770,7 +861,8 @@ public class PollLoop {
             if (this.live[i] && this.fds[i] == fd) {
                 this.live[i] = false;
                 this.used = this.used - 1;
-                this.rebuild();
+                if (this.useEpoll) this.ctl(2, fd, 0, i);
+                else this.rebuild();
                 return;
             }
             i = i + 1;
@@ -783,30 +875,34 @@ public class PollLoop {
         while (i < this.cap) {
             if (this.live[i] && this.fds[i] == fd) {
                 this.evs[i] = events;
-                this.rebuild();
+                if (this.useEpoll) this.ctl(3, fd, events, i);
+                else this.rebuild();
                 return;
             }
             i = i + 1;
         }
     }
 
-    /* 一轮：poll 后派发就绪项 → 就绪个数；0 = 超时；负数 = -errno */
+    /* 一轮：等就绪 → 派发 → 就绪个数；0 = 超时；负数 = -errno */
     public s32 runOnce(s32 timeoutMs) {
-        if (this.dirty) this.rebuild();
         if (this.used == 0) return 0;
-        s32 n = this.set.wait(timeoutMs);
+        if (!this.useEpoll && this.dirty) this.rebuild();
+        s32 n = this.waitOnce(timeoutMs);
         if (n <= 0) { this.sweep(); return n; }
         this.inDispatch = true;
         s32 j = 0;
-        while (j < this.set.size()) {
-            s16 rev = this.set.reventsAt(j);
-            s32 slot = this.slotOf[j];
-            if (rev != 0 && this.live[slot]) {
-                bool keep = this.hs[slot].onReady(this.set.fdAt(j), rev);
+        while (j < this.readyCount) {
+            s32 slot = this.readySlot[j];
+            s32 fd = this.readyFd[j];
+            s16 rev = this.readyRev[j];
+            if (slot >= 0 && slot < this.cap && this.live[slot] && this.fds[slot] == fd && rev != 0) {
+                bool keep = this.hs[slot].onReady(fd, rev);
                 /* 回调里可能已经 close(fd) 过：重复标记会让 used 计数错 */
                 if (!keep && this.live[slot]) {
                     this.live[slot] = false;
                     this.used = this.used - 1;
+                    if (this.useEpoll) this.ctl(2, fd, 0, slot);
+                    else this.dirty = true;
                 }
             }
             j = j + 1;
@@ -830,6 +926,52 @@ public class PollLoop {
         return rounds;
     }
 
+    /* 等一次：把就绪项填进 readyFd/readyRev/readySlot */
+    private s32 waitOnce(s32 timeoutMs) {
+        this.readyCount = 0;
+        if (this.useEpoll) {
+            s64 n = (s64)sys::invoke(NR_EPOLL_WAIT(), (u64)(s64)this.epfd, (u64)&this.evbuf[0],
+                                     (u64)(s64)this.cap, (u64)(s64)timeoutMs, 0, 0);
+            if (isErr(n)) return (s32)n;
+            s32 k = 0;
+            while (k < (s32)n) {
+                s32 off = k * 12;
+                u32 ev = getU32(this.evbuf, off);
+                u64 data = getU64(this.evbuf, off + 4);
+                s32 slot = (s32)(data >> 32);
+                s32 fd = (s32)(data & 0xFFFFFFFF);
+                this.readySlot[k] = slot;
+                this.readyFd[k] = fd;
+                this.readyRev[k] = (s16)((s32)ev & 0xFFFF);
+                k = k + 1;
+            }
+            this.readyCount = (s32)n;
+            return (s32)n;
+        }
+        s32 n2 = this.set.wait(timeoutMs);
+        if (n2 <= 0) return n2;
+        s32 j = 0;
+        while (j < this.set.size()) {
+            this.readySlot[j] = this.slotOf[j];
+            this.readyFd[j] = this.set.fdAt(j);
+            this.readyRev[j] = this.set.reventsAt(j);
+            j = j + 1;
+        }
+        this.readyCount = this.set.size();
+        return n2;
+    }
+
+    /* epoll_ctl：op 1=ADD / 2=DEL / 3=MOD；data 编码 槽位<<32 | fd */
+    private void ctl(s32 op, s32 fd, s16 events, s32 slot) {
+        if (!this.useEpoll) return;
+        s32 ev = (s32)events;
+        putU32(this.ctlBuf, 0, (u32)ev);
+        u64 data = ((u64)slot << 32) | (u64)(fd & 0x7FFFFFFF);
+        putU64(this.ctlBuf, 4, data);
+        if (op == 2) sys::invoke(NR_EPOLL_CTL(), (u64)(s64)this.epfd, 2, (u64)(s64)fd, 0, 0, 0);
+        else sys::invoke(NR_EPOLL_CTL(), (u64)(s64)this.epfd, (u64)(s64)op, (u64)(s64)fd, (u64)&this.ctlBuf[0], 0, 0);
+    }
+
     /* 回调结束后才清 handler：回调栈上不析构自己 */
     private void sweep() {
         s32 i = 0;
@@ -838,17 +980,18 @@ public class PollLoop {
             if (!this.live[i] && this.hs[i] != null) { this.hs[i] = null; dead = true; }
             i = i + 1;
         }
-        if (dead || this.dirty) this.rebuild();
+        if (!this.useEpoll && dead) this.dirty = true;
+        if (!this.useEpoll && this.dirty) this.rebuild();
     }
 
-    /* 派发期间只记脏：本轮还在遍历 set，重打包会打乱下标 */
+    /* 派发期间只记脏：本轮还在遍历集合，重建会打乱下标 */
     private void rebuild() {
         if (this.inDispatch) { this.dirty = true; return; }
         this.compose();
         this.dirty = false;
     }
 
-    /* 按槽位顺序把存活项装进 PollSet，并记下 下标 → 槽位 */
+    /* 按槽位顺序把存活项装进 PollSet，并记下 下标 → 槽位（poll 回退路径） */
     private void compose() {
         this.set.clear();
         s32 i = 0;
