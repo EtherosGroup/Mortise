@@ -51,8 +51,8 @@ s32 main() {
     /* ⑤ HTTP 头解析 */
     char[] raw = "GET /path?x=1&y=2 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 42\r\n\r\n";
     s32 rawLen = arrLen(raw);
-    HttpRequest req = new HttpRequest();
-    if (!parseRequest(raw, rawLen, req)) return 31;
+    HttpRequest req = parseRequest(raw, rawLen);
+    if (req == null) return 31;
     if (!streq(req.method, "GET")) return 32;
     if (!streq(req.path, "/path")) return 33;
     if (!streq(req.query, "x=1&y=2")) return 34;
@@ -62,16 +62,15 @@ s32 main() {
 
     /* ⑥ POST 无 query */
     char[] raw2 = "POST /submit HTTP/1.0\r\nContent-Length: 0\r\n\r\n";
-    HttpRequest req2 = new HttpRequest();
-    if (!parseRequest(raw2, arrLen(raw2), req2)) return 38;
+    HttpRequest req2 = parseRequest(raw2, arrLen(raw2));
+    if (req2 == null) return 38;
     if (!req2.isPost()) return 39;
     if (!streq(req2.path, "/submit")) return 40;
     if (arrLen(req2.query) != 0) return 41;
 
     /* ⑦ 畸形请求 */
     char[] bad = "NONSENSE\r\n\r\n";
-    HttpRequest req3 = new HttpRequest();
-    if (parseRequest(bad, arrLen(bad), req3)) return 42;
+    if (parseRequest(bad, arrLen(bad)) != null) return 42;
 
     /* ⑧ 状态码短语 */
     if (!streq(statusText(200), "OK")) return 43;

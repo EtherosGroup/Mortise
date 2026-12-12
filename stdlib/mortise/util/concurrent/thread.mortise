@@ -183,18 +183,44 @@ public class AtomicUsize implements ThreadSafe {
     public bool compareAndSet(usize e, usize d) { return sys::atomicCas(&this.v, e, d); }
 }
 
-/* ---------- Mutex（自旋版；Condvar 需要 futex，后续轮次） ---------- */
+/* ---------- Mutex（阻塞版：futex 等待队列） ----------
+ *
+ * state 三态：0 = 空闲、1 = 已加锁无等待者、2 = 已加锁且有等待者
+ * 竞争时等在 futex 上，不再靠 threadYield 空转；无竞争路径仍是单条 lock cmpxchg */
 
 public class Mutex<T> implements ThreadSafe {
     self T value;
     self s32 state;
     public Mutex(T v) { this.value = v; this.state = 0; }
+
+    /* 直接加锁：不构造 guard。
+     * MutexGuard.relock 必须走这里 —— 调 lock() 会立刻析构那个临时 guard 并解锁 */
+    public void acquire() {
+        while (!sys::atomicCas(&this.state, 0, 1)) {
+            s32 cur = (s32)sys::atomicLoad(&this.state);
+            /* 已是「有等待者」或本线程把自己登记成等待者：睡到解锁
+             * 伪唤醒由外层循环重新判条件 */
+            if (cur == 2 || !sys::atomicCas(&this.state, 1, 2)) {
+                sys::futexWait(&this.state, 2);
+            }
+            if (sys::atomicCas(&this.state, 0, 2)) break;
+        }
+    }
+
+    /* 直接解锁 */
+    public void release() {
+        s32 old = (s32)sys::atomicXchg(&this.state, 0);
+        if (old == 2) sys::futexWake(&this.state, 1);
+    }
+
     public MutexGuard<T> lock() {
-        while (!sys::atomicCas(&this.state, 0, 1)) { sys::threadYield(); }
+        this.acquire();
         return new MutexGuard<T>((Mutex<T>*)this);
     }
+
     public bool tryLock() { return sys::atomicCas(&this.state, 0, 1); }
-    public void unlock() { sys::atomicStore(&this.state, 0); }
+
+    public void unlock() { this.release(); }
 }
 
 public class MutexGuard<T> {
@@ -205,7 +231,9 @@ public class MutexGuard<T> {
     public T* valuePtr() { return &(*this.owner).value; }
     /* Condvar 需要「释放锁后睡眠、醒来再取锁」：显式 unlock/relock，析构只解仍持有的锁 */
     public void unlock() { if (this.locked) { (*this.owner).unlock(); this.locked = false; } }
-    public void relock() { if (!this.locked) { (*this.owner).lock(); this.locked = true; } }
+    public void relock() {
+        if (!this.locked) { (*this.owner).acquire(); this.locked = true; }
+    }
     public bool isLocked() { return this.locked; }
     public ~MutexGuard() { if (this.locked) { (*this.owner).unlock(); this.locked = false; } }
 }
@@ -229,4 +257,136 @@ public class Condvar<T> implements ThreadSafe {
     }
     public void notifyOne() { sys::atomicAdd(&this.seq, 1); sys::futexWake(&this.seq, 1); }
     public void notifyAll() { sys::atomicAdd(&this.seq, 1); sys::futexWake(&this.seq, 2147483647); }
+}
+
+
+/* ---------- 固定大小线程池（第 1021 轮） ---------- */
+/* 退出信号的占位任务：工作线程看到 stop 节点就结束，不执行 run */
+class PoolNoop implements Runnable {
+    public PoolNoop() { }
+    public void run() { }
+}
+
+/* 队列节点（任务 + 退出标记） */
+class PoolNode {
+    public Runnable job;
+    public bool stop;
+    public PoolNode(Runnable j, bool s) { this.job = j; this.stop = s; }
+}
+
+/* 工作线程主体 */
+class PoolWorker implements Runnable {
+    self ThreadPool* pool;
+    public PoolWorker(ThreadPool* p) { this.pool = p; }
+    public void run() { (*this.pool).workLoop(); }
+}
+
+/* 固定大小线程池 */
+public class ThreadPool implements ThreadSafe {
+    self PoolNode[] ring;       /* 环形队列：槽位里的节点被取走时置空 */
+    self usize cap;
+    self s32 head;
+    self s32 tail;
+    self usize count;
+    self s32 nworkers;
+    self bool stopping;
+    self Mutex<s64> lock;       /* 保护 ring/head/tail/count/stopping */
+    self Condvar<s64> cv;
+    self Thread<PoolWorker>[] threads;
+    self AtomicI64 doneCount;
+
+    public ThreadPool(s32 workers, s32 capacity) {
+        s32 w = workers;
+        if (w < 1) w = 1;
+        s32 c = capacity;
+        if (c < 1) c = 1;
+        this.nworkers = w;
+        this.cap = c;
+        this.ring = new PoolNode[c];
+        this.head = 0;
+        this.tail = 0;
+        this.count = 0;
+        this.stopping = false;
+        this.lock = new Mutex<s64>(0);
+        this.cv = new Condvar<s64>();
+        this.doneCount = new AtomicI64(0);
+        this.threads = new Thread<PoolWorker>[w];
+        s32 i = 0;
+        while (i < w) {
+            this.threads[i] = new Thread<PoolWorker>(new PoolWorker((ThreadPool*)this));
+            this.threads[i].start();
+            i = i + 1;
+        }
+    }
+
+    /* 析构：先关池再等全部工作线程结束 */
+    public ~ThreadPool() {
+        this.shutdown();
+        this.join();
+    }
+
+    /* 任务所有权移交池子 → 成功 true；已关池或队列满 false（任务当场析构） */
+    public bool submit(Runnable job) {
+        MutexGuard<s64> _g = this.lock.lock();
+        if (this.stopping) return false;
+        if (this.count >= this.cap) return false;
+        this.ring[this.tail] = new PoolNode(job, false);
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.cv.notifyOne();
+        return true;
+    }
+
+    /* 排队中的任务数 */
+    public usize size() {
+        MutexGuard<s64> _g = this.lock.lock();
+        return (usize)this.count;
+    }
+
+    public usize capacity() { return this.cap; }
+
+    public s32 workers() { return this.nworkers; }
+
+    /* 已执行完的任务数 */
+    public s64 completed() { return this.doneCount.load(); }
+
+    /* 停止接收新任务；已排队的任务仍会执行 */
+    public void shutdown() {
+        MutexGuard<s64> _g = this.lock.lock();
+        this.stopping = true;
+        this.cv.notifyAll();
+    }
+
+    /* 等全部工作线程退出（幂等） */
+    public void join() {
+        s32 i = 0;
+        while (i < this.nworkers) {
+            this.threads[i].join();
+            i = i + 1;
+        }
+    }
+
+    /* 工作线程主循环：取任务 → 跑 → 计数；停止信号到达时退出 */
+    public void workLoop() {
+        while (true) {
+            PoolNode n = this.take();
+            if (n.stop) return;
+            n.job.run();
+            this.doneCount.fetchAdd(1);
+        }
+    }
+
+    /* 取一个任务；队列空且已停止时返回 stop 节点 */
+    private PoolNode take() {
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count == 0 && !this.stopping) { this.cv.wait(g); }
+        if (this.count == 0) return new PoolNode(new PoolNoop(), true);
+        PoolNode n = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        return n;
+    }
 }

@@ -40,6 +40,7 @@ private u64 NR_LISTEN()       { return 50; }
 private u64 NR_SETSOCKOPT()   { return 54; }
 private u64 NR_POLL()         { return 7; }
 private u64 NR_FCNTL()        { return 72; }
+private u64 NR_GETSOCKNAME() { return 51; }
 
 /* ---------------- 常量（语言没有文件级常量，用函数表达） ---------------- */
 
@@ -58,6 +59,12 @@ public s16 POLLHUP()      { return 16; }
 public s32 F_GETFL()      { return 3; }
 public s32 F_SETFL()      { return 4; }
 public s32 O_NONBLOCK()   { return 2048; }
+public s32 SO_RCVTIMEO()  { return 20; }
+public s32 SO_SNDTIMEO()  { return 21; }
+public s32 IPPROTO_TCP()  { return 6; }
+public s32 TCP_NODELAY()  { return 1; }
+/* sendto(2) 的 flag：对端已关闭时返回 EPIPE，不触发 SIGPIPE */
+public s32 MSG_NOSIGNAL() { return 16384; }
 
 /* ---------------- 错误码 ---------------- */
 
@@ -115,6 +122,12 @@ public class SockAddr {
         out[7] = (u8)(this.ip & 0xFF);
         out[8] = 0; out[9] = 0; out[10] = 0; out[11] = 0;
         out[12] = 0; out[13] = 0; out[14] = 0; out[15] = 0;
+    }
+
+    /* 从 16 字节 sockaddr_in 读回（accept / getsockname / recvfrom 的内核回填） */
+    public void decode(u8[] sa) {
+        this.port = (u16)(((u16)sa[2] << 8) | (u16)sa[3]);
+        this.ip = ((u32)sa[4] << 24) | ((u32)sa[5] << 16) | ((u32)sa[6] << 8) | (u32)sa[7];
     }
 
     /* "127.0.0.1:8080" 形式（堆数组，调用方拥有）
@@ -281,6 +294,39 @@ public s64 setNonBlocking(s32 fd, bool on) {
     return (s64)sys::invoke(NR_FCNTL(), (u64)(s64)fd, (u64)(s64)F_SETFL(), (u64)(s64)nf, 0, 0, 0);
 }
 
+/* setsockopt 的 int 参数 */
+private void setOptInt(s32 fd, s32 level, s32 name, s32 val) {
+    s32* p = (s32*)memory::alloc(8);
+    p[0] = val;
+    sys::invoke(NR_SETSOCKOPT(), (u64)(s64)fd, (u64)(s64)level, (u64)(s64)name, (u64)p, 4, 0);
+    memory::free(p);
+}
+
+/* setsockopt 的 struct timeval 参数（x86_64：两个 s64） */
+private void setOptTimeval(s32 fd, s32 level, s32 name, s32 ms) {
+    s64* p = (s64*)memory::alloc(16);
+    s32 v = ms;
+    if (v < 0) v = 0;
+    p[0] = (s64)(v / 1000);
+    p[1] = (s64)((v % 1000) * 1000);
+    sys::invoke(NR_SETSOCKOPT(), (u64)(s64)fd, (u64)(s64)level, (u64)(s64)name, (u64)p, 16, 0);
+    memory::free(p);
+}
+
+/* getsockname：本地地址写进 out（port 0 bind 后从这里取内核分配的端口）→ 0 / -errno */
+private s64 sockName(s32 fd, SockAddr& out) {
+    if (fd < 0) return -9;
+    s32 cap = 16;
+    u8[] sa = new u8[cap];
+    s32* alen = (s32*)memory::alloc(8);
+    alen[0] = 16;
+    s64 r = (s64)sys::invoke(NR_GETSOCKNAME(), (u64)(s64)fd, (u64)&sa[0], (u64)alen, 0, 0, 0);
+    memory::free(alen);
+    if (isErr(r)) return r;
+    out.decode(sa);
+    return 0;
+}
+
 /* ---------------- TCP 连接 ---------------- */
 
 /* 一条 TCP 连接（客户端或 accept 出来的服务端连接）
@@ -324,12 +370,17 @@ public class TcpConn {
 
     /* 发满 n 字节（内核可能短写）→ 已发字节数 / -errno */
     public s64 send(u8[] data, s64 n) {
+        return this.sendPtr(&data[0], n);
+    }
+
+    /* 从裸指针发 n 字节：缓冲视图（bodyPtr）直接发，不必先拷成数组 */
+    public s64 sendPtr(u8* data, s64 n) {
         if (this.fd < 0) return -9;                 /* EBADF */
         s64 sent = 0;
-        u64 base = (u64)&data[0];
+        u64 base = (u64)data;
         while (sent < n) {
             s64 w = (s64)sys::invoke(NR_SENDTO(), (u64)(s64)this.fd, base + (u64)sent,
-                                     (u64)(n - sent), 0, 0, 0);
+                                     (u64)(n - sent), (u64)(s64)MSG_NOSIGNAL(), 0, 0);
             if (isErr(w)) return w;
             if (w == 0) break;
             sent = sent + w;
@@ -339,8 +390,13 @@ public class TcpConn {
 
     /* 收最多 max 字节 → 实际字节数（0 = 对端关闭，负数 = -errno） */
     public s64 recv(u8[] buf, s64 max) {
+        return this.recvPtr(&buf[0], max);
+    }
+
+    /* 收到裸指针（缓冲尾部继续读） */
+    public s64 recvPtr(u8* buf, s64 max) {
         if (this.fd < 0) return -9;
-        s64 r = (s64)sys::invoke(NR_RECVFROM(), (u64)(s64)this.fd, (u64)&buf[0],
+        s64 r = (s64)sys::invoke(NR_RECVFROM(), (u64)(s64)this.fd, (u64)buf,
                                  (u64)max, 0, 0, 0);
         if (r == 0) this.eof = true;
         return r;
@@ -358,6 +414,26 @@ public class TcpConn {
             got = got + r;
         }
         return got;
+    }
+
+    /* 收超时（毫秒，0 = 不超时）：超时后 recv 返回 -EAGAIN */
+    public void setRecvTimeout(s32 ms) {
+        if (this.fd >= 0) setOptTimeval(this.fd, SOL_SOCKET(), SO_RCVTIMEO(), ms);
+    }
+
+    /* 发超时（毫秒，0 = 不超时） */
+    public void setSendTimeout(s32 ms) {
+        if (this.fd >= 0) setOptTimeval(this.fd, SOL_SOCKET(), SO_SNDTIMEO(), ms);
+    }
+
+    /* 关闭 Nagle（小包请求-应答；批量发送时保持默认） */
+    public void setNoDelay() {
+        if (this.fd >= 0) setOptInt(this.fd, IPPROTO_TCP(), TCP_NODELAY(), 1);
+    }
+
+    /* 本端地址 → 0 / -errno */
+    public s64 localAddr(SockAddr& out) {
+        return sockName(this.fd, out);
     }
 
     /* 半关闭写端（告诉对端「我发完了」），读仍可用 */
@@ -412,15 +488,25 @@ public class Listener {
         return 0;
     }
 
-    /* 接受一个连接，写进 out（会覆盖 out.fd）→ 0 成功 / -errno */
+    /* 接受一个连接，写进 out（覆盖 out.fd 与 out.peer）→ 0 成功 / -errno */
     public s64 accept(TcpConn& out) {
         if (this.fd < 0) return -9;
-        /* accept4 的 addr 出参可传 NULL；这里只需要新 fd */
-        s64 c = (s64)sys::invoke(NR_ACCEPT(), (u64)(s64)this.fd, 0, 0, 0, 0, 0);
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        s32* alen = (s32*)memory::alloc(8);
+        alen[0] = 16;
+        s64 c = (s64)sys::invoke(NR_ACCEPT(), (u64)(s64)this.fd, (u64)&sa[0], (u64)alen, 0, 0, 0);
+        memory::free(alen);
         if (isErr(c)) return c;
         out.fd = (s32)c;
         out.eof = false;
+        out.peer.decode(sa);
         return 0;
+    }
+
+    /* 监听端点的本地地址（bind 时 port 传 0 由内核分配）→ 0 / -errno */
+    public s64 localAddr(SockAddr& out) {
+        return sockName(this.fd, out);
     }
 
     public void close() {
@@ -463,7 +549,12 @@ public class UdpSock {
         u8[] sa = new u8[cap];
         to.encode(sa);
         return (s64)sys::invoke(NR_SENDTO(), (u64)(s64)this.fd, (u64)&data[0], (u64)n,
-                                0, (u64)&sa[0], 16);
+                                (u64)(s64)MSG_NOSIGNAL(), (u64)&sa[0], 16);
+    }
+
+    /* 本端地址（bind 时 port 传 0 由内核分配）→ 0 / -errno */
+    public s64 localAddr(SockAddr& out) {
+        return sockName(this.fd, out);
     }
 
     /* 收一个数据报 → 字节数 / -errno。来源地址写进 src（from 是语言关键字，不能用） */
@@ -479,10 +570,7 @@ public class UdpSock {
         s64 r = (s64)sys::invoke(NR_RECVFROM(), (u64)(s64)this.fd, (u64)&buf[0], (u64)max,
                                  0, (u64)&sa[0], (u64)alen);
         memory::free(alen);
-        if (!isErr(r)) {
-            src.ip = ((u32)sa[4] << 24) | ((u32)sa[5] << 16) | ((u32)sa[6] << 8) | (u32)sa[7];
-            src.port = (u16)(((u16)sa[2] << 8) | (u16)sa[3]);
-        }
+        if (!isErr(r)) src.decode(sa);
         return r;
     }
 
@@ -509,51 +597,269 @@ public class PollItem {
     }
 }
 
-/* poll(2) 的薄封装：把一个 fd 集合等事件，返回就绪个数
+/* 固定容量的 poll(2) 集合
  *
- * Linux 的 struct pollfd { int fd; short events; short revents; } = 8 字节
- * 这里在每次 wait 时把 PollItem 数组打包成 8 字节/项的连续缓冲 ——
- * 内核只认连续内存，而 Mortise 的对象数组不保证是紧凑的 pollfd 布局
+ * 内核只认连续的 struct pollfd { int fd; short events; short revents; }（8 字节/项），
+ * 而对象数组的布局由运行时决定 —— 这里维护一份 cap*8 字节的打包缓冲，add 时写进去。
+ * 缓冲与 PollItem 对象跨调用复用：事件循环每轮都要 wait，不能每轮分配 */
+public class PollSet {
+    public PollItem[] items;
+    self u8[] raw;
+    self usize cap;
+    self usize count;
+
+    public PollSet(s32 capacity) {
+        s32 n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.items = new PollItem[n];
+        s32 bytes = n * 8;
+        this.raw = new u8[bytes];
+        this.count = 0;
+        s32 i = 0;
+        while (i < n) { this.items[i] = new PollItem(); i = i + 1; }
+    }
+
+    public usize size() { return this.count; }
+
+    public usize capacity() { return this.cap; }
+
+    public s32 fdAt(s32 i) { return this.items[i].fd; }
+
+    public s16 eventsAt(s32 i) { return this.items[i].events; }
+
+    public s16 reventsAt(s32 i) { return this.items[i].revents; }
+
+    /* 追加一个 fd → 下标；集合满返回 -1 */
+    public s32 add(s32 fd, s16 events) {
+        if (this.count >= this.cap) return -1;
+        s32 i = this.count;
+        this.items[i].fd = fd;
+        this.items[i].events = events;
+        this.items[i].revents = 0;
+        this.count = this.count + 1;
+        this.pack(i);
+        return i;
+    }
+
+    /* 改第 i 项关心的事件 */
+    public void setEvents(s32 i, s16 events) {
+        if (i < 0 || i >= this.count) return;
+        this.items[i].events = events;
+        this.pack(i);
+    }
+
+    /* 删第 i 项（后面的项前移） */
+    public void removeAt(s32 i) {
+        if (i < 0 || i >= this.count) return;
+        s32 k = i;
+        while (k + 1 < this.count) {
+            this.items[k].fd = this.items[k + 1].fd;
+            this.items[k].events = this.items[k + 1].events;
+            this.items[k].revents = 0;
+            k = k + 1;
+        }
+        this.count = this.count - 1;
+        this.items[this.count].fd = -1;
+        this.items[this.count].events = 0;
+        this.items[this.count].revents = 0;
+        k = i;
+        while (k < this.count) { this.pack(k); k = k + 1; }
+    }
+
+    public void clear() { this.count = 0; }
+
+    /* 等事件：就绪个数；0 = 超时；负数 = -errno */
+    public s32 wait(s32 timeoutMs) {
+        if (this.count == 0) return 0;
+        s64 r = (s64)sys::invoke(NR_POLL(), (u64)&this.raw[0], (u64)(s64)this.count,
+                                 (u64)(s64)timeoutMs, 0, 0, 0);
+        if (isErr(r)) return (s32)r;
+        s32 i = 0;
+        while (i < this.count) {
+            s32 off = i * 8;
+            s32 lo = (s32)this.raw[off + 6];
+            s32 hi = (s32)this.raw[off + 7];
+            this.items[i].revents = (s16)(lo | (hi << 8));
+            i = i + 1;
+        }
+        return (s32)r;
+    }
+
+    /* struct pollfd 打包（fd 与 events 小端，revents 由内核回填） */
+    private void pack(s32 i) {
+        s32 off = i * 8;
+        s32 fd = this.items[i].fd;
+        s32 ev = (s32)this.items[i].events;
+        this.raw[off]     = (u8)(fd & 0xFF);
+        this.raw[off + 1] = (u8)((fd >> 8) & 0xFF);
+        this.raw[off + 2] = (u8)((fd >> 16) & 0xFF);
+        this.raw[off + 3] = (u8)((fd >> 24) & 0xFF);
+        this.raw[off + 4] = (u8)(ev & 0xFF);
+        this.raw[off + 5] = (u8)((ev >> 8) & 0xFF);
+        this.raw[off + 6] = 0;
+        this.raw[off + 7] = 0;
+    }
+}
+
+/* ---------------- 反应器：poll 上的事件循环 ---------------- */
+
+/* 就绪回调：返回 false = 取消监听（循环在本轮派发结束后销毁它） */
+public interface PollHandler {
+    bool onReady(s32 fd, s16 revents);
+}
+
+/* 把 fd 注册进单线程事件循环
  *
- * 用法：
- *   PollItem[] set = new PollItem[8];
- *   set[0] = new PollItem(); set[0].fd = l.fd; set[0].events = POLLIN();
- *   s32 n = wait(set, 8, 1000);        // 1 秒超时
- *   for (...) if (set[i].revents != 0) { ... }
- */
-public s32 wait(PollItem[] set, s32 count, s32 timeoutMs) {
-    if (count <= 0) return 0;
-    s32 bytes = count * 8;
-    u8[] fds = new u8[bytes];
-    s32 i = 0;
-    while (i < count) {
-        s32 off = i * 8;
-        s32 fd = set[i].fd;
-        s16 ev = set[i].events;
-        /* fd 小端 4 字节 */
-        fds[off]     = (u8)(fd & 0xFF);
-        fds[off + 1] = (u8)((fd >> 8) & 0xFF);
-        fds[off + 2] = (u8)((fd >> 16) & 0xFF);
-        fds[off + 3] = (u8)((fd >> 24) & 0xFF);
-        /* events 小端 2 字节 */
-        fds[off + 4] = (u8)((s32)ev & 0xFF);
-        fds[off + 5] = (u8)(((s32)ev >> 8) & 0xFF);
-        fds[off + 6] = 0;
-        fds[off + 7] = 0;
-        i = i + 1;
+ * 所有权：handler 移交给循环；onReady 返回 false 或循环收到 close(fd) 之后，
+ * 该对象在本轮派发结束、控制权回到循环后才析构 —— 回调栈上不会销毁自己
+ *
+ * 槽位固定、不压缩：close 只把槽标记为空，下一次 watch 直接复用；
+ * 每次变更按槽位顺序重打包 PollSet（O(cap)，连接数不大时足够） */
+public class PollLoop {
+    self s32[] fds;
+    self s16[] evs;
+    self PollHandler[] hs;
+    self bool[] live;
+    self s32[] slotOf;      /* PollSet 下标 → 槽位 */
+    self PollSet set;
+    self usize cap;
+    self usize used;
+    self bool inDispatch;   /* 回调里改监听集合时先记脏，本轮派发结束后再重打包 */
+    self bool dirty;
+
+    public PollLoop(s32 capacity) {
+        s32 n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.fds = new s32[n];
+        this.evs = new s16[n];
+        this.hs = new PollHandler[n];
+        this.live = new bool[n];
+        this.slotOf = new s32[n];
+        this.set = new PollSet(n);
+        this.used = 0;
+        this.inDispatch = false;
+        this.dirty = false;
     }
-    s64 r = (s64)sys::invoke(NR_POLL(), (u64)&fds[0], (u64)(s64)count, (u64)(s64)timeoutMs, 0, 0, 0);
-    if (isErr(r)) return (s32)r;
-    /* 回填 revents */
-    i = 0;
-    while (i < count) {
-        s32 off = i * 8;
-        s32 lo = (s32)fds[off + 6];
-        s32 hi = (s32)fds[off + 7];
-        set[i].revents = (s16)(lo | (hi << 8));
-        i = i + 1;
+
+    /* 在监听的 fd 数 */
+    public usize size() { return this.used; }
+
+    /* 注册 fd；handler 所有权移交 → 成功返回 false 表示容量已满 */
+    public bool watch(s32 fd, s16 events, PollHandler h) {
+        s32 i = 0;
+        while (i < this.cap) {
+            if (!this.live[i]) break;
+            i = i + 1;
+        }
+        if (i >= this.cap) return false;
+        this.fds[i] = fd;
+        this.evs[i] = events;
+        this.hs[i] = h;
+        this.live[i] = true;
+        this.used = this.used + 1;
+        this.rebuild();
+        return true;
     }
-    return (s32)r;
+
+    /* 取消监听（可在回调里对自己的 fd 调用） */
+    public void close(s32 fd) {
+        s32 i = 0;
+        while (i < this.cap) {
+            if (this.live[i] && this.fds[i] == fd) {
+                this.live[i] = false;
+                this.used = this.used - 1;
+                this.rebuild();
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 改某个 fd 关心的事件（例如从 POLLIN 切到 POLLOUT） */
+    public void setEvents(s32 fd, s16 events) {
+        s32 i = 0;
+        while (i < this.cap) {
+            if (this.live[i] && this.fds[i] == fd) {
+                this.evs[i] = events;
+                this.rebuild();
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 一轮：poll 后派发就绪项 → 就绪个数；0 = 超时；负数 = -errno */
+    public s32 runOnce(s32 timeoutMs) {
+        if (this.dirty) this.rebuild();
+        if (this.used == 0) return 0;
+        s32 n = this.set.wait(timeoutMs);
+        if (n <= 0) { this.sweep(); return n; }
+        this.inDispatch = true;
+        s32 j = 0;
+        while (j < this.set.size()) {
+            s16 rev = this.set.reventsAt(j);
+            s32 slot = this.slotOf[j];
+            if (rev != 0 && this.live[slot]) {
+                bool keep = this.hs[slot].onReady(this.set.fdAt(j), rev);
+                /* 回调里可能已经 close(fd) 过：重复标记会让 used 计数错 */
+                if (!keep && this.live[slot]) {
+                    this.live[slot] = false;
+                    this.used = this.used - 1;
+                }
+            }
+            j = j + 1;
+        }
+        this.inDispatch = false;
+        this.sweep();
+        return n;
+    }
+
+    /* 跑最多 ms 毫秒（<= 0 = 只跑一轮）；监听集合空了就提前返回。返回派发轮数 */
+    public s32 runFor(s32 ms) {
+        s64 t0 = sys::timeMs();
+        s32 rounds = 0;
+        while (true) {
+            this.runOnce(50);
+            rounds = rounds + 1;
+            if (this.used == 0) break;
+            if (ms <= 0) break;
+            if (sys::timeMs() - t0 >= (s64)ms) break;
+        }
+        return rounds;
+    }
+
+    /* 回调结束后才清 handler：回调栈上不析构自己 */
+    private void sweep() {
+        s32 i = 0;
+        bool dead = false;
+        while (i < this.cap) {
+            if (!this.live[i] && this.hs[i] != null) { this.hs[i] = null; dead = true; }
+            i = i + 1;
+        }
+        if (dead || this.dirty) this.rebuild();
+    }
+
+    /* 派发期间只记脏：本轮还在遍历 set，重打包会打乱下标 */
+    private void rebuild() {
+        if (this.inDispatch) { this.dirty = true; return; }
+        this.compose();
+        this.dirty = false;
+    }
+
+    /* 按槽位顺序把存活项装进 PollSet，并记下 下标 → 槽位 */
+    private void compose() {
+        this.set.clear();
+        s32 i = 0;
+        while (i < this.cap) {
+            if (this.live[i]) {
+                s32 j = this.set.add(this.fds[i], this.evs[i]);
+                if (j >= 0) this.slotOf[j] = i;
+            }
+            i = i + 1;
+        }
+    }
 }
 
 /* ---------------- HTTP/1.x 最小实现 ---------------- */
@@ -635,11 +941,11 @@ private s32 findSub(char[] s, s32 begin, s32 to, char[] needle) {
 
 /* 解析请求头。len 是缓冲里实际有效的字节数
  * 成功返回 true（此时 req 的各字段可用）；格式不对返回 false */
-public bool parseRequest(char[] raw, s32 len, HttpRequest& req) {
+public HttpRequest parseRequest(char[] raw, s32 len) {
     /* 请求行结束位置：第一个 CRLF */
     char[] crlf = "\r\n";
     s32 lineEnd = findSub(raw, 0, len, crlf);
-    if (lineEnd < 0) return false;
+    if (lineEnd < 0) return null;
 
     /* method SP path SP version */
     s32 sp1 = -1;
@@ -648,7 +954,7 @@ public bool parseRequest(char[] raw, s32 len, HttpRequest& req) {
         if (raw[i] == ' ') { sp1 = i; break; }
         i = i + 1;
     }
-    if (sp1 < 0) return false;
+    if (sp1 < 0) return null;
     s32 sp2 = -1;
     s32 j = sp1 + 1;
     while (j < lineEnd) {
@@ -657,6 +963,7 @@ public bool parseRequest(char[] raw, s32 len, HttpRequest& req) {
     }
     if (sp2 < 0) sp2 = lineEnd;
 
+    HttpRequest req = new HttpRequest();
     req.method = slice(raw, 0, sp1);
     char[] target = slice(raw, sp1 + 1, sp2);
 
@@ -699,7 +1006,14 @@ public bool parseRequest(char[] raw, s32 len, HttpRequest& req) {
         pos = e + 2;
     }
     req.headerCount = headers;
-    return true;
+    return req;
+}
+
+/* u8[] 长度 */
+public s32 arrLenU8(u8[] s) {
+    s32 n = 0;
+    foreach (u8 c in s) { n = n + 1; }
+    return n;
 }
 
 /* 数组有效长度（按数组头，不扫 0 —— HTTP 头里可能有 0 以外的任意字节） */
@@ -781,46 +1095,140 @@ private s32 putInt(char[] out, s32 k, s64 v) {
     return k;
 }
 
-/* ---------------- 便捷：读一次完整请求 ---------------- */
+/* ---------------- 缓冲的 HTTP 连接 ---------------- */
 
-/* 从连接读一个 HTTP 请求：
- *   先读头部直到 \r\n\r\n（最多 maxHead 字节），解析，再按 Content-Length 读 body
- * 返回 body 实际字节数；-errno 表示失败
- * headBuf / bodyBuf 由调用方提供（避免库内分配大缓冲） */
-public s64 readRequest(TcpConn& c, char[] headBuf, s32 maxHead,
-                       char[] bodyBuf, s32 maxBody, HttpRequest& req) {
-    s32 total = 0;
-    s32 headEnd = -1;
-    u8[] tmp = new u8[1];
-    while (total < maxHead) {
-        s64 r = c.recv(tmp, 1);
-        if (isErr(r)) return r;
-        if (r == 0) break;
-        headBuf[total] = (char)tmp[0];
-        total = total + 1;
-        if (total >= 4) {
-            if (headBuf[total - 4] == '\r' && headBuf[total - 3] == '\n'
-                && headBuf[total - 2] == '\r' && headBuf[total - 1] == '\n') {
-                headEnd = total - 4;
-                break;
+/* 一条 HTTP 连接上的缓冲读写
+ *
+ * 请求头与 body 从同一块读缓冲里切：一次 recv 读满、按行扫描、body 接着切出来。
+ * 按字节 recv 会把每个字节变成一次系统调用（1 KiB 的请求 = 1000+ 次）
+ *
+ * body 以「指针 + 长度」暴露（bodyPtr / bodyLen）：回显、转发、写文件都不必再拷一份
+ * 单次请求的 body 必须装进缓冲（超出返回 -EMSGSIZE）；rcap 由调用方给 */
+public class HttpConn {
+    public TcpConn* conn;
+    public HttpRequest req;      /* 最近一次 readRequest 解析出的请求 */
+    self char[] rbuf;
+    self s32 rcap;
+    self s32 rpos;       /* 已消费位置 */
+    self s32 rlen;       /* 缓冲里已有的字节 */
+    self s32 bpos;       /* 当前请求 body 的起点 */
+    self s32 blen;
+    self bool closed;
+
+    public HttpConn(TcpConn* c, s32 capacity) {
+        this.conn = c;
+        this.req = new HttpRequest();
+        s32 n = capacity;
+        if (n < 1024) n = 1024;
+        this.rcap = n;
+        this.rbuf = new char[n];
+        this.rpos = 0;
+        this.rlen = 0;
+        this.bpos = 0;
+        this.blen = 0;
+        this.closed = false;
+    }
+
+    public bool eof() { return this.closed; }
+
+    public s32 bodyLen() { return this.blen; }
+
+    public u8* bodyPtr() { return (u8*)&this.rbuf[this.bpos]; }
+
+    /* 缓冲里还有没消费的字节（HTTP pipelining） */
+    public bool hasPending() { return this.rlen > this.rpos; }
+
+    /* 读一个完整请求（解析结果在 this.req）
+     * 返回 body 字节数（GET 这类无 body 的请求是 0）/ -errno
+     * 0 同时表示「对端关闭」与「空 body」：配合 eof() 区分 —— 收到整段请求后 eof() 为 false */
+    public s64 readRequest() {
+        this.blen = 0;
+        this.compact();
+        s32 scan = 0;
+        while (true) {
+            s32 he = this.findEmptyLine(scan);
+            if (he >= 0) {
+                s32 headLen = he + 4;
+                HttpRequest r = parseRequest(this.rbuf, headLen);
+                if (r == null) return -22;
+                this.req = r;
+                this.rpos = headLen;
+                s32 need = this.req.contentLength;
+                if (need < 0) need = 0;
+                if (need > this.rcap - headLen) return -90;      /* EMSGSIZE：body 超过缓冲 */
+                while (this.rlen - this.rpos < need) {
+                    s64 n = this.fill();
+                    if (n < 0) return n;
+                    if (n == 0) break;
+                }
+                s32 avail = this.rlen - this.rpos;
+                if (avail > need) avail = need;
+                this.bpos = this.rpos;
+                this.blen = avail;
+                this.rpos = this.rpos + avail;
+                return (s64)avail;
             }
+            scan = this.rlen - 3;
+            if (scan < 0) scan = 0;
+            s64 n = this.fill();
+            if (n < 0) return n;
+            if (n == 0) return 0;
         }
     }
-    if (headEnd < 0) return -22;                 /* EINVAL：头不完整 */
-    if (!parseRequest(headBuf, total, req)) return -22;
 
-    s32 bodyLen = req.contentLength;
-    if (bodyLen > maxBody) bodyLen = maxBody;
-    s32 got = 0;
-    if (bodyLen > 0) {
-        u8[] bbuf = new u8[bodyLen];
-        s64 br = c.recvFull(bbuf, (s64)bodyLen);
-        if (isErr(br)) return br;
-        got = (s32)br;
-        s32 i = 0;
-        while (i < got) { bodyBuf[i] = (char)bbuf[i]; i = i + 1; }
+    /* 发完整响应（body 来自缓冲视图，不拷贝）→ 已发字节 / -errno */
+    public s64 writePtr(s32 status, u8* body, s32 n) {
+        u8[] head = responseHead(status, n);
+        s64 h = (*this.conn).send(head, (s64)arrLenU8(head));
+        if (isErr(h)) return h;
+        if (n <= 0) return h;
+        s64 b = (*this.conn).sendPtr(body, (s64)n);
+        if (isErr(b)) return b;
+        return h + b;
     }
-    return (s64)got;
+
+    public s64 writeResponse(s32 status, u8[] body, s32 n) {
+        return this.writePtr(status, &body[0], n);
+    }
+
+    public s64 writeText(s32 status, char[] text) {
+        return this.writePtr(status, (u8*)&text[0], arrLen(text));
+    }
+
+    /* 用掉 rpos 之前的字节 */
+    /* 把 rpos 之前的字节搬到缓冲头部 */
+    private void compact() {
+        if (this.rpos <= 0) return;
+        s32 keep = this.rlen - this.rpos;
+        s32 i = 0;
+        while (i < keep) { this.rbuf[i] = this.rbuf[this.rpos + i]; i = i + 1; }
+        this.rlen = keep;
+        this.rpos = 0;
+    }
+
+    /* 从连接读一次到缓冲尾部 → 新读字节 / 0 = 对端关闭 / -errno */
+    public s64 fill() {
+        this.compact();
+        if (this.rlen >= this.rcap) return -90;                  /* 缓冲满：请求头过大 */
+        s64 r = (*this.conn).recvPtr((u8*)&this.rbuf[this.rlen], (s64)(this.rcap - this.rlen));
+        if (r <= 0) {
+            if (r == 0) this.closed = true;
+            return r;
+        }
+        this.rlen = this.rlen + (s32)r;
+        return r;
+    }
+
+    /* 在 [from, rlen) 找 \r\n\r\n，返回 \r 的下标 / -1 */
+    private s32 findEmptyLine(s32 from) {
+        s32 i = from;
+        while (i + 3 < this.rlen) {
+            if (this.rbuf[i] == '\r' && this.rbuf[i + 1] == '\n' &&
+                this.rbuf[i + 2] == '\r' && this.rbuf[i + 3] == '\n') return i;
+            i = i + 1;
+        }
+        return -1;
+    }
 }
 
 /* 发一个完整响应（头 + body）→ 已发字节 / -errno */

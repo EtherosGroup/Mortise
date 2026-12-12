@@ -1,0 +1,138 @@
+/* mortise.net.socket：PollSet / PollLoop / HttpConn —— 单线程事件循环处理一条 HTTP 连接 */
+package demo.netreactor;
+
+import mortise.net.socket::*;
+
+/* 连接处理器：非阻塞读一个请求、回显 body、关连接 */
+class Echo implements PollHandler {
+    public TcpConn conn;
+    self HttpConn hc;
+    self s32 state;        /* 0 = 等请求；1 = 已回完 */
+    self PollLoop* loop;   /* 回调里直接取消监听：重打包要推迟到本轮派发结束 */
+
+    public Echo(TcpConn c, PollLoop* lp) {
+        this.conn = c;
+        this.hc = new HttpConn(&this.conn, 4096);
+        this.state = 0;
+        this.loop = lp;
+    }
+
+    public bool onReady(s32 fd, s16 revents) {
+        if (this.state != 0) return false;
+        if ((revents & POLLIN()) == 0) return true;
+        s64 n = this.hc.readRequest();
+        if (n == -11) return true;                    /* EAGAIN：等下一轮 */
+        if (n < 0) { this.state = 1; return false; }
+        if (n == 0 && this.hc.eof()) { this.state = 1; return false; }
+        this.hc.writePtr(200, this.hc.bodyPtr(), this.hc.bodyLen());
+        this.state = 1;
+        (*this.loop).close(fd);
+        return false;
+    }
+}
+
+/* 监听器：每来一个连接就挂一个 Echo */
+class Acceptor implements PollHandler {
+    self Listener* l;
+    self PollLoop* loop;
+
+    public Acceptor(Listener* ll, PollLoop* lp) {
+        this.l = ll;
+        this.loop = lp;
+    }
+
+    public bool onReady(s32 fd, s16 revents) {
+        if ((revents & POLLIN()) == 0) return true;
+        TcpConn c = new TcpConn();
+        if (isErr((*this.l).accept(c))) return true;
+        /* 非阻塞：让事件循环负责等待 */
+        setNonBlocking(c.fd, true);
+        Echo e = new Echo(c, this.loop);
+        (*this.loop).watch(e.conn.fd, POLLIN(), e);
+        return true;
+    }
+}
+
+s32 main() {
+    /* ① PollSet 基本操作 */
+    PollSet ps = new PollSet(2);
+    if (ps.capacity() != 2) return 1;
+    if (ps.add(-1, POLLIN()) != 0) return 2;
+    if (ps.size() != 1) return 3;
+    ps.removeAt(0);
+    if (ps.size() != 0) return 4;
+
+    /* ② 监听 + 客户端连上来并先发请求 */
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 5;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 6;
+    if (la.port == 0) return 7;
+
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 8;
+    char[] reqText = "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello";
+    s32 reqLen = arrLen(reqText);
+    if (c.sendPtr((u8*)&reqText[0], (s64)reqLen) != (s64)reqLen) return 9;
+
+    PollLoop loop = new PollLoop(4);
+    Acceptor acc = new Acceptor(&l, &loop);
+    if (!loop.watch(l.fd, POLLIN(), acc)) return 10;
+    if (loop.size() != 1) return 11;
+
+    /* ③ 第一轮：accept → 连接进循环 */
+    s32 n1 = loop.runOnce(1000);
+    if (n1 <= 0) return 12;
+    if (loop.size() != 2) return 13;
+
+    /* ④ 第二轮：连接可读 → 读请求、回显、退出循环 */
+    s32 n2 = loop.runOnce(1000);
+    if (n2 <= 0) return 14;
+    if (loop.size() != 1) return 15;              /* 只剩监听器 */
+
+    /* ⑤ 客户端读响应 */
+    u8[] buf = new u8[256];
+    s64 got = c.recv(buf, 256);
+    if (got <= 0) return 16;
+    if (buf[0] != 'H' || buf[9] != '2' || buf[10] != '0' || buf[11] != '0') return 17;
+    s32 bodyAt = 0;
+    s32 i = 0;
+    while (i + 3 < (s32)got) {
+        if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+            bodyAt = i + 4;
+            break;
+        }
+        i = i + 1;
+    }
+    if (bodyAt == 0) return 18;
+    if (buf[bodyAt] != 'h' || buf[bodyAt + 4] != 'o') return 19;
+
+    /* ⑥ 第二条连接：无 body 的 GET 也要走完整轮次（0 字节 body 不是「对端关闭」） */
+    TcpConn c2 = new TcpConn();
+    if (isErr(c2.connect(addrLoopback(la.port)))) return 20;
+    char[] getText = "GET /x HTTP/1.1\r\nHost: y\r\n\r\n";
+    s32 getLen = arrLen(getText);
+    if (c2.sendPtr((u8*)&getText[0], (s64)getLen) != (s64)getLen) return 21;
+
+    s32 n3 = loop.runOnce(1000);
+    if (n3 <= 0) return 22;
+    if (loop.size() != 2) return 23;
+    s32 n4 = loop.runOnce(1000);
+    if (n4 <= 0) return 24;
+    if (loop.size() != 1) return 25;
+
+    u8[] buf2 = new u8[128];
+    s64 got2 = c2.recv(buf2, 128);
+    if (got2 <= 0) return 26;
+    if (buf2[0] != 'H' || buf2[9] != '2') return 27;
+    /* Content-Length: 0 —— 响应只含头部 */
+    if (buf2[(s32)got2 - 1] != '\n') return 28;
+    c2.close();
+
+    /* ⑦ 关监听：循环清空 */
+    loop.close(l.fd);
+    if (loop.size() != 0) return 29;
+
+    c.close();
+    return 0;
+}

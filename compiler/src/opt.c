@@ -2355,14 +2355,22 @@ static int pass_rsp_slots(struct opt *o)
         if (end < 0) continue;
         int has_call = 0;
         int uses_r14 = 0;
-        for (int j = first; j < end && !(has_call && uses_r14); j++) {
+        int unsafe = 0;           /* 栈内容可能被隐式读到：未知指令（syscall）或取栈地址 */
+        for (int j = first; j < end && !unsafe; j++) {
             if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
             struct insn *g = &o->v[j].in;
+            if (!g->known) { unsafe = 1; break; }     /* syscall 等：可能按指针读栈 */
             if (strcmp(g->mnem, "call") == 0) has_call = 1;
-            for (int b = 0; b < g->nop; b++)
+            int frame_op = (strcmp(g->mnem, "sub") == 0 || strcmp(g->mnem, "add") == 0) &&
+                           g->nop == 2 && g->op[0].kind == OP_REG && g->op[0].reg == 4 &&
+                           g->op[1].kind == OP_IMM;
+            for (int b = 0; b < g->nop; b++) {
                 if (g->op[b].kind == OP_MEM && strstr(g->op[b].mem, "r14")) uses_r14 = 1;
+                /* mov rdi, rsp：栈地址被当值取走 */
+                if (g->op[b].kind == OP_REG && g->op[b].reg == 4 && !frame_op) { unsafe = 1; break; }
+            }
         }
-        if (uses_r14) continue;   /* 有异常帧记录：槽可能被指针间接读到 */
+        if (uses_r14 || unsafe) continue;   /* 有异常帧记录或取地址：槽可能被指针间接读到 */
         for (int j = first; j < end; j++) {
             if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
             struct insn *in = &o->v[j].in;

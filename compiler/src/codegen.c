@@ -9242,6 +9242,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "    add r10, 40\n");
     braw(b, "    xor edx, edx\n");
     braw(b, "    xor r8d, r8d\n");
+    /* 起过线程之后分配必须走加锁路径（与静态池的 __thread_spawn 一致） */
+    braw(b, "    mov qword ptr [rip + __heap_mt], 1\n");
     braw(b, "    mov eax, 56\n");
     braw(b, "    syscall\n");
     braw(b, "    test rax, rax\n");

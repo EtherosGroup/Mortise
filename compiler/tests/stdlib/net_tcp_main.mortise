@@ -1,0 +1,70 @@
+/* mortise.net.socket：TCP 生命周期、socket 选项、对端关闭后的写（MSG_NOSIGNAL） */
+package demo.nettcp;
+
+import mortise.net.socket::*;
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+
+    /* bind 端口 0 → 内核分配；getsockname 取回 */
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+    if (la.port == 0) return 3;
+    if (la.ip != 0x7F000001) return 4;
+
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 5;
+
+    SockAddr ca = new SockAddr();
+    if (isErr(c.localAddr(ca))) return 6;
+    if (ca.ip != 0x7F000001) return 7;
+
+    TcpConn s = new TcpConn();
+    if (isErr(l.accept(s))) return 8;
+    /* accept 回填对端地址 */
+    if (s.peer.ip != 0x7F000001) return 9;
+    if (s.peer.port == 0) return 10;
+
+    c.setNoDelay();
+    c.setSendTimeout(1000);
+    c.setRecvTimeout(1000);
+
+    /* 收超时：没有数据时 recv 返回 -EAGAIN（11） */
+    s.setRecvTimeout(100);
+    u8[] buf = new u8[16];
+    s64 r0 = s.recv(buf, 16);
+    if (!isErr(r0)) return 11;
+    if (errnoOf(r0) != 11) return 12;
+
+    /* 双向收发 */
+    u8[] msg = new u8[4];
+    msg[0] = 'a'; msg[1] = 'b'; msg[2] = 'c'; msg[3] = 'd';
+    if (c.send(msg, 4) != 4) return 13;
+    s.setRecvTimeout(1000);
+    s64 got = s.recv(buf, 16);
+    if (got != 4) return 14;
+    if (buf[0] != 'a' || buf[3] != 'd') return 15;
+    if (s.send(msg, 4) != 4) return 16;
+    s64 got2 = c.recv(buf, 16);
+    if (got2 != 4) return 17;
+
+    /* 半关闭：写端关掉后对端读到 EOF */
+    if (isErr(s.shutdownWrite())) return 18;
+    s64 eof = c.recv(buf, 16);
+    if (eof != 0) return 19;
+    if (!c.eof) return 20;
+
+    /* 对端关闭后继续写：MSG_NOSIGNAL 下得到 -EPIPE（32），进程不会因 SIGPIPE 退出 */
+    s.close();
+    s64 w1 = c.send(msg, 4);
+    s64 w2 = c.send(msg, 4);
+    if (!isErr(w1) && !isErr(w2)) return 21;
+    s32 e = isErr(w1) ? errnoOf(w1) : errnoOf(w2);
+    if (e != 32 && e != 104) return 22;
+
+    c.close();
+    l.close();
+    if (c.isOpen()) return 23;
+    return 0;
+}
