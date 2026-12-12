@@ -2355,6 +2355,115 @@ static int pass_rsp_slots(struct opt *o)
     return changed;
 }
 
+/* ---------- 形参驻留寄存器（叶函数） ----------
+ *
+ * 码生把每个形参先落栈（mov [rbp-48], rdi …），用到时再读回来。叶函数里
+ * 实参寄存器不会被调用破坏，所以只要「该寄存器在函数体内从不被写」「槽除了
+ * 入口那条不再被写、也不被取址」，就能把读改成直接读寄存器，并删掉入口的存储。
+ * 槽布局：第 0 个形参 [rbp-48]、第 1 个 [rbp-56] …；寄存器 rdi/rsi/rdx/rcx/r8/r9 */
+
+static const int k_param_regs[6] = { 7, 6, 2, 1, 8, 9 };
+
+static int pass_param_regs(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) continue;
+        char fname[128];
+        label_text(&o->v[i], fname, sizeof fname);
+        if (fname[0] == '.' || is_handler_label(fname)) continue;
+        int first = next_live(o, i + 1);
+        if (first < 0) continue;
+        int end = -1;
+        for (int j = first + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind == IK_RAW) { end = j; break; }
+            if (o->v[j].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[j], nm, sizeof nm);
+            if (is_handler_label(nm) || nm[0] != '.') { end = j; break; }
+        }
+        if (end < 0) continue;
+        /* 叶函数：体内没有 call */
+        int has_call = 0;
+        for (int j = first; j < end && !has_call; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            if (strcmp(o->v[j].in.mnem, "call") == 0) has_call = 1;
+        }
+        if (has_call) continue;
+        int has_label = 0;
+        for (int j = first; j < end && !has_label; j++) if (!o->v[j].deleted && o->v[j].kind == IK_LABEL) has_label = 1;
+        if (has_label) continue;   /* 只做直线函数：没有分支/循环，寄存器不会被回边破坏 */
+        for (int p = 0; p < 6; p++) {
+            char slot[32];
+            snprintf(slot, sizeof slot, "[rbp - %d]", 48 + 8 * p);
+            char slot2[32];
+            snprintf(slot2, sizeof slot2, "[rbp-%d]", 48 + 8 * p);
+            const char *cand[2] = { slot, slot2 };
+            int store = -1;
+            int bad = 0;
+            for (int j = first; j < end && !bad; j++) {
+                if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+                struct insn *in = &o->v[j].in;
+                int is_slot = 0;
+                for (int k = 0; k < in->nop; k++)
+                    for (int c = 0; c < 2; c++)
+                        if (in->op[k].kind == OP_MEM && strcmp(in->op[k].mem, cand[c]) == 0) is_slot = 1;
+                if (!is_slot) {
+                    /* 寄存器被写就作废 */
+                    if (in->wr & (1u << k_param_regs[p])) { bad = 1; break; }
+                    continue;
+                }
+                if (strcmp(in->mnem, "mov") == 0 && in->nop == 2 && in->op[0].kind == OP_MEM &&
+                    in->op[1].kind == OP_REG && in->op[1].reg == k_param_regs[p]) {
+                    if (store >= 0) { bad = 1; break; }        /* 第二次写槽 */
+                    store = j;
+                    continue;
+                }
+                if (strcmp(in->mnem, "lea") == 0) { bad = 1; break; }   /* 取址 */
+                if (in->nop >= 1 && in->op[0].kind == OP_MEM) { bad = 1; break; }   /* 写槽 */
+            }
+            if (bad || store < 0) continue;
+            /* 改写读 */
+            int rewrote = 0;
+            for (int j = first; j < end; j++) {
+                if (o->v[j].deleted || o->v[j].kind != IK_INSN || j == store) continue;
+                struct insn *in = &o->v[j].in;
+                int touched = 0;
+                for (int k = 0; k < in->nop; k++) {
+                    if (in->op[k].kind != OP_MEM) continue;
+                    int match = 0;
+                    for (int c = 0; c < 2; c++) if (strcmp(in->op[k].mem, cand[c]) == 0) match = 1;
+                    if (!match) continue;
+                    int bits = in->op[k].bits;
+                    if (bits == 0 && k == 1) bits = in->op[0].bits;
+                    /* 16 位形式 movzx r32, r16 内置汇编器还不支持，跳过（保留内存读） */
+                    if (bits != 8 && bits != 32 && bits != 64) { touched = -1; break; }
+                    const char *rn = reg_name(k_param_regs[p], bits);
+                    if (!rn) { touched = -1; break; }
+                    copy_text(in->op[k].text, sizeof in->op[k].text, rn);
+                    copy_text(in->op[k].mem, sizeof in->op[k].mem, "");
+                    in->op[k].kind = OP_REG;
+                    in->op[k].reg = k_param_regs[p];
+                    in->op[k].bits = bits;
+                    touched = 1;
+                }
+                if (touched < 0) { rewrote = -1; break; }
+                if (touched) {
+                    char line[256];
+                    format_insn(line, sizeof line, in);
+                    rewrite(o, j, "%s", line);
+                    rewrote++;
+                }
+            }
+            if (rewrote <= 0) continue;
+            o->v[store].deleted = 1;
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
 static int pass_flow(struct opt *o)
 {
     int changed = 0;
@@ -3015,6 +3124,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_flow(&o);
         changed |= pass_dead_slots(&o);
         changed |= pass_func_frame(&o);
+        changed |= pass_param_regs(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
         changed |= pass_load_fwd(&o);
