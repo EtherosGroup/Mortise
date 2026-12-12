@@ -2242,7 +2242,32 @@ static int pass_frame_ptr(struct opt *o)
                 if (disp0 > 0) { bad = 1; break; }          /* 栈上传参：不能去掉帧指针 */
             }
         }
-        if (bad || subidx < 0 || nleave == 0) continue;
+        if (bad || nleave == 0) continue;
+        if (subidx < 0) {
+            /* 没有分配帧（槽都被前面的 pass 删光了）：只要没有 rbp 引用、没有 call，
+             * 就把 push/mov/leave 一起去掉 */
+            int has_call0 = 0;
+            int rbp_use = 0;
+            for (int j = movi + 1; j < end; j++) {
+                if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+                struct insn *in = &o->v[j].in;
+                if (strcmp(in->mnem, "call") == 0) has_call0 = 1;
+                for (int k = 0; k < in->nop; k++) {
+                    if (in->op[k].kind == OP_REG && in->op[k].reg == 5) rbp_use = 1;
+                    if (in->op[k].kind == OP_MEM && strstr(in->op[k].mem, "rbp")) rbp_use = 1;
+                }
+            }
+            if (has_call0 || rbp_use) continue;
+            o->v[pushi].deleted = 1;
+            o->v[movi].deleted = 1;
+            for (int j = movi + 1; j < end; j++) {
+                if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+                if (strcmp(o->v[j].in.mnem, "leave") == 0) o->v[j].deleted = 1;
+            }
+            changed = 1;
+            i = movi;
+            continue;
+        }
         /* 变换：删 push/mov，sub 加 8，改址，leave → add */
         /* sub 提到最前面（复用 push 的位置）：之后所有引用都在 sub 之后，
          * 不会往红区写，offset 公式也统一成 K - N */
@@ -2393,7 +2418,7 @@ static int pass_param_regs(struct opt *o)
         if (has_call) continue;
         int has_label = 0;
         for (int j = first; j < end && !has_label; j++) if (!o->v[j].deleted && o->v[j].kind == IK_LABEL) has_label = 1;
-        if (has_label) continue;   /* 只做直线函数：没有分支/循环，寄存器不会被回边破坏 */
+
         for (int p = 0; p < 6; p++) {
             char slot[32];
             snprintf(slot, sizeof slot, "[rbp - %d]", 48 + 8 * p);
