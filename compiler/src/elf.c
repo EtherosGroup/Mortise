@@ -433,6 +433,12 @@ static void out_imm64(struct abuf *ab, int64_t v)
 /* 统一发射 REX 前缀（在操作码之前、0x66/F2/F3 等传统前缀之后）
  * regop → ModRM.reg 字段所在操作数；rmop → ModRM.r/m（或 SIB.base）字段所在操作数
  * r8–r15 需要 REX.R / REX.B，只发 0x48（REX.W）时 r8/r9 被编码成 rax/rcx */
+/* 8 位寄存器 4..7（spl/bpl/sil/dil）必须带 REX 前缀，否则编成 ah/ch/dh/bh */
+static int byte_reg_needs_rex(const struct oper *o)
+{
+    return o && o->type == OT_REG && o->size == 1 && o->reg >= 4;
+}
+
 static void emit_rex(struct abuf *ab, int w, const struct oper *regop, const struct oper *rmop)
 {
     int r = 0, b = 0, x = 0;
@@ -445,7 +451,7 @@ static void emit_rex(struct abuf *ab, int w, const struct oper *regop, const str
         }
     }
     unsigned char v = (unsigned char)(0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (x ? 2 : 0) | (b ? 1 : 0));
-    if (v != 0x40) apush(ab, v);
+    if (v != 0x40 || byte_reg_needs_rex(regop) || byte_reg_needs_rex(rmop)) apush(ab, v);
 }
 
 /* 是否为「同段本地符号」：`.L` 前缀（GNU as 约定的本地符号）且定义在当前段

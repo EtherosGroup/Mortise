@@ -45,7 +45,7 @@
 > 运行期动态绑定由 Tenon loader 负责（不在本仓库）。**逐条状态与已知限制以 `docs/07`、`docs/09` 为准**
 > —— 本节以下保留各轮的历史记述，仅作设计背景，可能落后于现状。
 >
-> **汇编文本层优化器（第 992–1011 轮）**：`src/opt.c` 在 ICF 之后对整份汇编做优化 ——
+> **汇编文本层优化器（第 992–1012 轮）**：`src/opt.c` 在 ICF 之后对整份汇编做优化 ——
 > 局部改写：复制传播（`mov A, X` 后紧跟只读 A 的指令时把 X 代进去；立即数只在编码范围允许时进 `mov`/ALU/`cmp`）、
 > 存储→装载转发、`push R … pop R` 折叠、无条件转移后的不可达指令与跳到下一条标签的 `jmp` 删除；
 > 全局改写（先建 CFG + 「寄存器 + 条件码」活跃性）：**死定义删除**（跨基本块，`mov`/`lea` 结果在不被读到的情况下被覆盖）、
@@ -65,6 +65,7 @@
 > 第 1003 轮加 **基本块内装载转发**：同一块内 `[rbp-N]` 的值已在某寄存器时，重复装载改成寄存器搬运；目标寄存器恰好就是持有者时整条删掉。追踪 `槽 -> 寄存器`（宽度一致才算），寄存器被写、call、标签、未知指令、非 rbp 的指针写都会让记录失效。
 > 第 1004 轮加 **`cdqe` 折叠**：`mov eax, K; cdqe` → `mov rax, K`（K 非负且 < 2^31，`mov r64, imm32` 本身就是符号扩展）、`mov eax, [M]; cdqe` → `movsxd rax, [M]` —— 两条都是 2 条并 1 条，wordcount 里 36 处 `cdqe` 折掉 86 条指令。
 > 第 1005 轮把死定义删除的「可安全移除的装载」扩到 **`[r14]`**：r14 指向每线程状态块（`__cleanup_top`/`__exc_top`/tid），永远有效、不会 fault，于是循环 `loop_save` 留下的死 `mov rax, [r14]` 能跟着死存储一起删掉（44 → 26 处）。
+> 第 1012 轮省掉叶函数的帧指针：没有 call/push/pop、没有异常帧、rbp 只作 `[rbp-N]` 基址的函数，把 `push rbp; mov rbp,rsp` 与 `leave` 换成 `sub rsp,K+8` / `add rsp,K+8`，并把所有 `[rbp-N]` 改写成 `[rsp+(K-N)]`；随后删掉只写不读的 rsp 槽与空帧。`ident(x){return x;}` 从 7 条指令变成 **`mov eax, edi; ret`**，空函数调用 1.25 ns → **0.83 ns**（200M 次：250 ms → 166 ms）。
 > 第 1011 轮给输出加了缓冲：运行期新增 `__sys_out` / `__sys_flush`（64 KiB 缓冲，`_start` 在进程退出前兜底 flush），`mortise.io.stdio` 的 `print`/`println` 改走缓冲，新增 `sys::out(data[, n])` / `sys::flush()` 两个内建与 `stdio.flush()`；读 stdin 前会先 flush。`sys::write` 仍是直写。200k 次小输出：**18 ms → 2 ms**，200k 行 CSV 转 JSON 的 `write` 系统调用从 ~200k 次降到 10 次。
 > 第 1010 轮继续治平方级：`examples/csv2json.mortise` 逐字段调 `csv.fieldAt`（内部 `rowStart` 每次从串首数行），10k 行要 41.9 s；给 `mortise.data.csv` 加了顺序读接口 `rowEndAt(data,start,n)` / `fieldIn(data,start,end,col)`，并把输出改成每行一次 `write`（原来每字段一次系统调用）—— 10k 行 **41.9 s → 0.032 s**。200k 行（6.8 MB）从跑不完到 **0.41 s**。同时发现并修了分配器的碎片病态：空闲链表一长，每次分配都从头扫到尾（O(列表长)），给扫描加了 24 个节点的上限，超了就直接从 bump 区分。
 > 第 1009 轮修**标准库/示例里的平方级实现**（实测数据说话）：`json.mortise` 的 `skipString` 每遇到一个引号就调一次 O(n) 的 `lengthOf`，`valueOf` 因此是 O(n²)——300 KB 的 JSON 要 8.76 s，2.5 MB 超过 2 分钟；改成把长度由调用方传入后，300 KB → **0.003 s**、2.5 MB → **0.017 s**。`examples/grep.mortise` 逐行调 `splitAt`（每次都从串首数到第 idx 段）同样 O(n²)：1 MB 31.9 s → **0.013 s**，17.6 MB → 0.203 s。另把 `html.unescape` 的 `cap(out)`、`regex` 的 `len(seg)` 提到循环外。

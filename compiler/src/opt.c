@@ -2120,6 +2120,241 @@ static int is_terminator(const struct insn *in)
     return 0;
 }
 
+/* ---------- 省略帧指针（叶函数收紧调用开销） ----------
+ *
+ * 码生固定发射 push rbp / mov rbp, rsp ... leave；对「没有 push/pop、没有异常帧、
+ * 所有 rbp 只作 [rbp-N] 基址」的函数，可以改成纯 rsp 相对寻址：
+ *   push rbp / mov rbp,rsp 删掉；sub rsp,K 改成 sub rsp,K+8；
+ *   [rbp-N] 在 sub 之前改写成 [rsp-(N+8)]、之后改写成 [rsp+(K-N)]；
+ *   leave 改写成 add rsp,K+8。
+ * 栈对齐不变：入口 rsp ≡ 8 (mod 16)，减 K+8 后 ≡ 0（K 是 16 的倍数）。
+ * 省掉 push/mov/leave 三条指令/次调用，并且让 rbp 保持空闲。 */
+
+static int rbp_disp(const char *mem, long long *out)
+{
+    /* 返回 1 表示是 rbp 基址；*out = 位移（正数 = 栈上传参）。不是 rbp 返回 0 */
+    const char *p = strstr(mem, "rbp");
+    if (!p) return 0;
+    p += 3;
+    while (*p == ' ') p++;
+    if (*p == '-') {
+        p++;
+        while (*p == ' ') p++;
+        *out = -strtoll(p, NULL, 10);
+        return 1;
+    }
+    if (*p == '+') {
+        p++;
+        while (*p == ' ') p++;
+        *out = strtoll(p, NULL, 10);
+        return 1;
+    }
+    *out = 0;
+    return 1;
+}
+
+/* 把 s 里的 "rbp±N" 换成 "rsp±M"；返回 1 成功 */
+static int remap_rbp_to_rsp(char *s, size_t cap, long long m)
+{
+    char *p = strstr(s, "rbp");
+    if (!p) return 0;
+    char *q = p + 3;
+    while (*q == ' ') q++;
+    if (*q == '-' || *q == '+') {
+        q++;
+        while (*q == ' ') q++;
+        while (*q >= '0' && *q <= '9') q++;
+    }
+    char rep[48];
+    if (m > 0) snprintf(rep, sizeof rep, "rsp + %lld", m);
+    else if (m < 0) snprintf(rep, sizeof rep, "rsp - %lld", -m);
+    else snprintf(rep, sizeof rep, "rsp");
+    char out[192];
+    snprintf(out, sizeof out, "%.*s%s%s", (int)(p - s), s, rep, q);
+    if (strlen(out) >= cap) return 0;
+    snprintf(s, cap, "%s", out);
+    return 1;
+}
+
+static const char *label_text(const struct item *it, char *buf, size_t cap);
+static int is_handler_label(const char *t);
+
+static int pass_frame_ptr(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) continue;
+        char fname[128];
+        label_text(&o->v[i], fname, sizeof fname);
+        if (fname[0] == '.' || is_handler_label(fname)) continue;
+        int pushi = next_live(o, i + 1);
+        if (pushi < 0 || o->v[pushi].kind != IK_INSN) continue;
+        struct insn *pi = &o->v[pushi].in;
+        if (!pi->known || strcmp(pi->mnem, "push") != 0 || pi->nop != 1 ||
+            pi->op[0].kind != OP_REG || pi->op[0].reg != 5) continue;
+        int movi = next_live(o, pushi + 1);
+        if (movi < 0 || o->v[movi].kind != IK_INSN) continue;
+        struct insn *mi = &o->v[movi].in;
+        if (!mi->known || strcmp(mi->mnem, "mov") != 0 || mi->nop != 2 ||
+            mi->op[0].kind != OP_REG || mi->op[0].reg != 5 ||
+            mi->op[1].kind != OP_REG || mi->op[1].reg != 4) continue;
+        int end = -1;
+        for (int j = movi + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind == IK_RAW) { end = j; break; }
+            if (o->v[j].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[j], nm, sizeof nm);
+            if (is_handler_label(nm) || nm[0] != '.') { end = j; break; }   /* 函数帧清理块另算 */
+        }
+        if (end < 0) continue;
+        int subidx = -1;
+        long long K = 0;
+        int bad = 0;
+        int nleave = 0;
+        for (int j = movi + 1; j < end && !bad; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (!in->known) { bad = 1; break; }
+            /* 有调用就必须保留 rbp 链：被调方抛出时运行时靠它回绕 */
+            if (strcmp(in->mnem, "call") == 0) { bad = 1; break; }
+            if (strcmp(in->mnem, "push") == 0 || strcmp(in->mnem, "pop") == 0) { bad = 1; break; }
+            if (strcmp(in->mnem, "leave") == 0) { nleave++; continue; }
+            if (strcmp(in->mnem, "sub") == 0 && in->nop == 2 && in->op[0].kind == OP_REG &&
+                in->op[0].reg == 4) {
+                long long v = 0;
+                if (subidx >= 0 || in->op[1].kind != OP_IMM || !imm_value(in->op[1].text, &v) ||
+                    v < 16 || (v % 16) != 0) { bad = 1; break; }
+                subidx = j;
+                K = v;
+                continue;
+            }
+            if (in->wr & (1u << 4)) { bad = 1; break; }    /* 其它改 rsp 的指令 */
+            if (in->wr & (1u << 5)) { bad = 1; break; }    /* 写 rbp */
+            for (int k = 0; k < in->nop && !bad; k++) {
+                if (in->op[k].kind == OP_REG && in->op[k].reg == 5) { bad = 1; break; }
+                if (in->op[k].kind != OP_MEM) continue;
+                long long disp0 = 0;
+                if (!rbp_disp(in->op[k].mem, &disp0)) {
+                    if (strstr(in->op[k].mem, "rsp")) { bad = 1; break; }   /* 已经用了 rsp 相对 */
+                    continue;
+                }
+                if (disp0 > 0) { bad = 1; break; }          /* 栈上传参：不能去掉帧指针 */
+            }
+        }
+        if (bad || subidx < 0 || nleave == 0) continue;
+        /* 变换：删 push/mov，sub 加 8，改址，leave → add */
+        /* sub 提到最前面（复用 push 的位置）：之后所有引用都在 sub 之后，
+         * 不会往红区写，offset 公式也统一成 K - N */
+        {
+            char line[192];
+            snprintf(line, sizeof line, "    sub rsp, %lld", K + 8);
+            rewrite(o, pushi, "%s", line);
+        }
+        o->v[movi].deleted = 1;
+        o->v[subidx].deleted = 1;
+        for (int j = movi + 1; j < end; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (strcmp(in->mnem, "leave") == 0) {
+                char line[192];
+                snprintf(line, sizeof line, "    add rsp, %lld", K + 8);
+                rewrite(o, j, "%s", line);
+                continue;
+            }
+            if (j == subidx || j == pushi) continue;
+            int touched = 0;
+            for (int k = 0; k < in->nop; k++) {
+                if (in->op[k].kind != OP_MEM) continue;
+                long long n = 0;
+                if (!rbp_disp(in->op[k].mem, &n)) continue;
+                long long m = K + n;
+                if (!remap_rbp_to_rsp(in->op[k].text, sizeof in->op[k].text, m)) { touched = -1; break; }
+                if (in->op[k].mem[0]) remap_rbp_to_rsp(in->op[k].mem, sizeof in->op[k].mem, m);
+                touched = 1;
+            }
+            if (touched < 0) continue;
+            if (touched) {
+                char line[256];
+                format_insn(line, sizeof line, in);
+                rewrite(o, j, "%s", line);
+            }
+        }
+
+        changed = 1;
+        i = movi;
+    }
+    return changed;
+}
+
+/* 帧指针省略之后的收尾：删掉只写不读的 [rsp+M] 槽；栈完全不用的函数整帧去掉 */
+static int pass_rsp_slots(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) continue;
+        char fname[128];
+        label_text(&o->v[i], fname, sizeof fname);
+        if (fname[0] == '.' || is_handler_label(fname)) continue;
+        int first = next_live(o, i + 1);
+        if (first < 0) continue;
+        int end = -1;
+        for (int j = first + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind == IK_RAW) { end = j; break; }
+            if (o->v[j].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[j], nm, sizeof nm);
+            if (is_handler_label(nm) || nm[0] != '.') { end = j; break; }
+        }
+        if (end < 0) continue;
+        int has_call = 0;
+        int uses_r14 = 0;
+        for (int j = first; j < end && !(has_call && uses_r14); j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *g = &o->v[j].in;
+            if (strcmp(g->mnem, "call") == 0) has_call = 1;
+            for (int b = 0; b < g->nop; b++)
+                if (g->op[b].kind == OP_MEM && strstr(g->op[b].mem, "r14")) uses_r14 = 1;
+        }
+        if (uses_r14) continue;   /* 有异常帧记录：槽可能被指针间接读到 */
+        for (int j = first; j < end; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (strcmp(in->mnem, "mov") != 0 || in->nop != 2 || in->op[0].kind != OP_MEM) continue;
+            if (!strstr(in->op[0].mem, "rsp")) continue;
+            int read_elsewhere = 0;
+            for (int k = first; k < end && !read_elsewhere; k++) {
+                if (k == j || o->v[k].deleted || o->v[k].kind != IK_INSN) continue;
+                struct insn *g = &o->v[k].in;
+                for (int b = 0; b < g->nop; b++)
+                    if (g->op[b].kind == OP_MEM && strcmp(g->op[b].mem, in->op[0].mem) == 0) { read_elsewhere = 1; break; }
+            }
+            if (!read_elsewhere) { o->v[j].deleted = 1; changed = 1; }
+        }
+        int uses_stack = 0;
+        for (int j = first; j < end && !uses_stack; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            for (int b = 0; b < in->nop; b++)
+                if (in->op[b].kind == OP_MEM && strstr(in->op[b].mem, "rsp")) { uses_stack = 1; break; }
+        }
+        if (!uses_stack && !has_call) {
+            for (int j = first; j < end; j++) {
+                if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+                struct insn *in = &o->v[j].in;
+                if ((strcmp(in->mnem, "sub") == 0 || strcmp(in->mnem, "add") == 0) &&
+                    in->nop == 2 && in->op[0].kind == OP_REG && in->op[0].reg == 4 &&
+                    in->op[1].kind == OP_IMM) {
+                    o->v[j].deleted = 1;
+                    changed = 1;
+                }
+            }
+        }
+    }
+    return changed;
+}
+
 static int pass_flow(struct opt *o)
 {
     int changed = 0;
@@ -2790,6 +3025,15 @@ char *mc_opt_apply(const char *src)
         changed |= pass_lea_index(&o);
         changed |= pass_imul_imm(&o);
         if (!changed) break;
+    }
+    /* 帧指针省略放在最后：前面的循环槽提升/死槽删除都按 rbp 相对寻址
+     * 处理，跑到一半改写成 rsp 相对会让它们失效 */
+    if (pass_frame_ptr(&o)) {
+        pass_store_load(&o);
+        pass_rsp_slots(&o);
+        pass_dce(&o);
+        pass_dead_slots(&o);
+        pass_frame_ptr(&o);
     }
     {
         size_t cap = total + 1;
