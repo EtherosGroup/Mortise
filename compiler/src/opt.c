@@ -2462,8 +2462,7 @@ static int pass_param_regs(struct opt *o)
                     if (!match) continue;
                     int bits = in->op[k].bits;
                     if (bits == 0 && k == 1) bits = in->op[0].bits;
-                    /* 16 位形式 movzx r32, r16 内置汇编器还不支持，跳过（保留内存读） */
-                    if (bits != 8 && bits != 32 && bits != 64) { touched = -1; break; }
+                    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) { touched = -1; break; }
                     const char *rn = reg_name(k_param_regs[p], bits);
                     if (!rn) { touched = -1; break; }
                     copy_text(in->op[k].text, sizeof in->op[k].text, rn);
