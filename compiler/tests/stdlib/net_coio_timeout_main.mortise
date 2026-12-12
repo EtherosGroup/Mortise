@@ -1,0 +1,88 @@
+/* 协程带超时的等待：fd 就绪先到用事件位，超时先到返回 0 */
+package demo.coiot;
+
+import mortise.net.socket::*;
+import mortise.net.coio::*;
+import mortise.util.concurrent.co::*;
+
+/* 等一个永远不会有数据的 fd：应超时 */
+class Waiter implements CoTask {
+    public CoLoop* cl;
+    public Coroutine* me;
+    public s32 fd;
+    public s32 ms;
+    public s16 rev;
+    public s64 elapsed;
+    public bool ran;
+
+    public Waiter(CoLoop* loop, s32 f, s32 timeoutMs) {
+        this.cl = loop;
+        this.me = null;
+        this.fd = f;
+        this.ms = timeoutMs;
+        this.rev = -1;
+        this.elapsed = 0;
+        this.ran = false;
+    }
+
+    public void run() {
+        s64 t0 = sys::timeMs();
+        this.rev = (*this.cl).awaitFor(this.me, this.fd, POLLIN(), this.ms);
+        this.elapsed = sys::timeMs() - t0;
+        this.ran = true;
+    }
+}
+
+s32 main() {
+    /* 一条已连上但永远不发数据的连接：等待超时 */
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+    TcpConn cli = new TcpConn();
+    if (isErr(cli.connect(addrLoopback(la.port)))) return 3;
+    TcpConn srv = new TcpConn();
+    if (isErr(l.accept(srv))) return 4;
+
+    CoLoop cl = new CoLoop(16);
+    Sched sched = new Sched(4);
+    Waiter w = new Waiter(&cl, srv.fd, 120);
+    Coroutine c = new Coroutine(w);
+    w.me = &c;
+    if (!c.ok()) return 5;
+    if (!sched.add(c)) return 6;
+
+    s64 t0 = sys::timeMs();
+    cl.runUntilDone(&sched, 200);
+    s64 total = sys::timeMs() - t0;
+    if (!w.ran) return 7;
+    if (w.rev != 0) return 8;                 /* 超时 */
+    if (w.elapsed < 100) return 20 + (s32)w.elapsed;            /* 至少等了 ~120 ms */
+    if (total < 100) return 10;
+
+    /* 数据先到：用另一条连接，服务端写一个字节后再等 */
+    TcpConn a = new TcpConn();
+    TcpConn b = new TcpConn();
+    if (isErr(a.connect(addrLoopback(la.port)))) return 11;
+    if (isErr(l.accept(b))) return 12;
+    u8[] one = new u8[1];
+    one[0] = 'x';
+    if (a.send(one, 1) != 1) return 13;
+
+    Sched sched2 = new Sched(4);
+    Waiter w2 = new Waiter(&cl, b.fd, 2000);
+    Coroutine c2 = new Coroutine(w2);
+    w2.me = &c2;
+    if (!sched2.add(c2)) return 14;
+    cl.runUntilDone(&sched2, 100);
+    if (!w2.ran) return 15;
+    if ((w2.rev & POLLIN()) == 0) return 16;  /* 就绪 */
+    if (w2.elapsed >= 500) return 17;         /* 没等到超时 */
+
+    a.close();
+    b.close();
+    cli.close();
+    srv.close();
+    l.close();
+    return 0;
+}

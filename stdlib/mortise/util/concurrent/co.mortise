@@ -29,16 +29,19 @@ public void coRunTask(CoTask& t) {
 public class Coroutine {
     self usize handle;
     self bool done;
+    self bool waiting;   /* 挂在某个等待上（fd/计时器），调度器轮转时跳过 */
 
     public Coroutine(CoTask& task, usize stackSize) {
         this.handle = sys::coCreate(coRunTask, task, stackSize);
         this.done = false;
+        this.waiting = false;
         if (this.handle == 0) this.done = true;
     }
 
     public Coroutine(CoTask& task) {
         this.handle = sys::coCreate(coRunTask, task, 65536);
         this.done = false;
+        this.waiting = false;
         if (this.handle == 0) this.done = true;
     }
 
@@ -56,6 +59,10 @@ public class Coroutine {
     }
 
     public bool finished() { return this.done; }
+
+    /* 等待期标记：调度器只在非等待时轮转它；等待的协程由事件回调 resume */
+    public void setWaiting(bool w) { this.waiting = w; }
+    public bool isWaiting() { return this.waiting; }
     public bool ok() { return this.handle != 0; }
 }
 
@@ -95,7 +102,7 @@ public class Sched {
         while (i < this.n) {
             /* 取指针，不把元素 move 到局部 */
             Coroutine* c = &this.cos[i];
-            if (!(*c).finished()) {
+            if (!(*c).finished() && !(*c).isWaiting()) {
                 (*c).resume();
                 progressed = progressed + 1;
             }

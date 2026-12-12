@@ -29,6 +29,49 @@ class CoFd implements PollHandler {
     }
 }
 
+
+/* 带超时的等待：fd 就绪或计时器到期，谁先到用谁的结果 */
+class CoWait {
+    public CoLoop* owner;
+    public Coroutine* co;
+    public s16 rev;
+    public bool done;
+    public CoWait(CoLoop* o, Coroutine* c) {
+        this.owner = o;
+        this.co = c;
+        this.rev = 0;
+        this.done = false;
+    }
+}
+
+/* fd 就绪：回填事件位、恢复协程 */
+class CoWaitFd implements PollHandler {
+    self CoWait* w;
+    public CoWaitFd(CoWait* ww) { this.w = ww; }
+    public bool onReady(s32 _fd, s16 revents) {
+        if (!(*this.w).done) {
+            (*this.w).done = true;
+            (*this.w).rev = revents;
+            (*(*this.w).owner).lastRev = revents;
+            (*(*this.w).co).resume();
+        }
+        return true;                 /* 由 awaitFor 在恢复后 close(fd) */
+    }
+}
+
+/* 到期：rev = 0 表示超时 */
+class CoWaitTimer implements TimerHandler {
+    self CoWait* w;
+    public CoWaitTimer(CoWait* ww) { this.w = ww; }
+    public void onTimer() {
+        if ((*this.w).done) return;
+        (*this.w).done = true;
+        (*this.w).rev = 0;
+        (*(*this.w).owner).lastRev = 0;
+        (*(*this.w).co).resume();
+    }
+}
+
 /* 协程调度器 + 事件循环 */
 public class CoLoop {
     self PollLoop loop;
@@ -45,10 +88,26 @@ public class CoLoop {
     public s16 await(Coroutine* me, s32 fd, s16 events) {
         CoFd h = new CoFd((CoLoop*)this, me);
         if (!this.loop.watch(fd, events, h)) return 0;
+        (*me).setWaiting(true);
         sys::coYield();
+        (*me).setWaiting(false);
         s16 rev = this.lastRev;
         this.loop.close(fd);
         return rev;
+    }
+
+    /* 带超时的等待：返回就绪事件位；0 = 超时（调用方自己判） */
+    public s16 awaitFor(Coroutine* me, s32 fd, s16 events, s32 ms) {
+        CoWait w = new CoWait((CoLoop*)this, me);
+        CoWaitFd fh = new CoWaitFd(&w);
+        if (!this.loop.watch(fd, events, fh)) return 0;
+        s32 tid = this.loop.after(ms, new CoWaitTimer(&w));
+        (*me).setWaiting(true);
+        sys::coYield();
+        (*me).setWaiting(false);
+        if (tid > 0) this.loop.cancelTimer(tid);
+        this.loop.close(fd);
+        return w.rev;
     }
 
     /* 跑一轮：先把 I/O 推进一段，再让每个协程各走一步 → 本轮推进的协程数 */
