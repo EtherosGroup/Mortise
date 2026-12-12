@@ -1,0 +1,85 @@
+/* 非阻塞 HTTP 取回：同一事件循环上并发多个请求，另有超时路径 */
+package demo.netasync;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 服务端：一条连接一个请求，按路径回定长响应；"/slow" 不回（让客户端超时） */
+class Srv implements Runnable {
+    self Listener* l;
+    public Srv(Listener* ll) { this.l = ll; }
+    public void run() {
+        s32 served = 0;
+        while (served < 4) {
+            served = served + 1;
+            TcpConn c = new TcpConn();
+            if (isErr((*this.l).accept(c))) break;
+            HttpConn hc = new HttpConn(&c, 4096);
+            s64 n = hc.readRequest();
+            if (n < 0) { c.close(); continue; }
+            if (n == 0 && hc.eof()) { c.close(); continue; }
+            if (streq(hc.req.path, "/a")) hc.writeText(200, "alpha");
+            else if (streq(hc.req.path, "/b")) hc.writeText(200, "bravo");
+            else if (streq(hc.req.path, "/c")) hc.writeText(200, "charlie");
+            else if (streq(hc.req.path, "/slow")) { /* 故意不回，等客户端超时 */ }
+            else hc.writeText(404, "nf");
+            if (!streq(hc.req.path, "/slow")) c.close();
+        }
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+
+    Thread<Srv> srv = new Thread<Srv>(new Srv(&l));
+    if (srv.start() != ThreadStatus.Ok) return 3;
+
+    /* 同一循环上并发三个取回 */
+    PollLoop loop = new PollLoop(16);
+    AsyncFetch fa = new AsyncFetch(4096, 3000);
+    AsyncFetch fb = new AsyncFetch(4096, 3000);
+    AsyncFetch fc = new AsyncFetch(4096, 3000);
+    char[] pa = "/a";
+    char[] pb = "/b";
+    char[] pc = "/c";
+    if (isErr(fa.start(&loop, addrLoopback(la.port), pa))) return 4;
+    if (isErr(fb.start(&loop, addrLoopback(la.port), pb))) return 5;
+    if (isErr(fc.start(&loop, addrLoopback(la.port), pc))) return 6;
+    if (loop.size() != 3) return 7;
+
+    s32 guard = 0;
+    while (loop.size() > 0 && guard < 200) {
+        loop.runOnce(200);
+        guard = guard + 1;
+    }
+    if (loop.size() != 0) return 8;
+
+    if (!fa.done() || !fb.done() || !fc.done()) return 9;
+    if (fa.status() != 200 || fb.status() != 200 || fc.status() != 200) return 10;
+    if (fa.bodyLen() != 5 || fb.bodyLen() != 5 || fc.bodyLen() != 7) return 11;
+    u8* pa2 = fa.bodyPtr();
+    u8* pb2 = fb.bodyPtr();
+    u8* pc2 = fc.bodyPtr();
+    if (*pa2 != 'a' || *(pa2 + 4) != 'a') return 12;
+    if (*pb2 != 'b' || *(pb2 + 4) != 'o') return 13;
+    if (*pc2 != 'c' || *(pc2 + 6) != 'e') return 14;
+
+    /* 超时路径：服务端不回，客户端 150 ms 后失败 */
+    PollLoop loop2 = new PollLoop(8);
+    AsyncFetch fd = new AsyncFetch(4096, 150);
+    char[] pslow = "/slow";
+    if (isErr(fd.start(&loop2, addrLoopback(la.port), pslow))) return 15;
+    s64 t0 = sys::timeMs();
+    guard = 0;
+    while (loop2.size() > 0 && guard < 100) { loop2.runOnce(100); guard = guard + 1; }
+    s64 dt = sys::timeMs() - t0;
+    if (!fd.failed()) return 16;
+    if (fd.errorCode() != 110) return 17;       /* ETIMEDOUT */
+    if (dt < 100) return 18;
+
+    l.close();
+    return 0;
+}

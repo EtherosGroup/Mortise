@@ -41,6 +41,7 @@ private u64 NR_SETSOCKOPT()   { return 54; }
 private u64 NR_POLL()         { return 7; }
 private u64 NR_FCNTL()        { return 72; }
 private u64 NR_GETSOCKNAME() { return 51; }
+private u64 NR_GETSOCKOPT() { return 55; }
 
 /* ---------------- 常量（语言没有文件级常量，用函数表达） ---------------- */
 
@@ -327,6 +328,20 @@ private s64 sockName(s32 fd, SockAddr& out) {
     return 0;
 }
 
+/* 读 SO_ERROR（非阻塞 connect 之后判断连接结果）→ 0 / errno */
+private s32 sockError(s32 fd) {
+    s32* p = (s32*)memory::alloc(8);
+    p[0] = 0;
+    s32* alen = (s32*)memory::alloc(8);
+    alen[0] = 4;
+    sys::invoke(NR_GETSOCKOPT(), (u64)(s64)fd, (u64)(s64)SOL_SOCKET(), (u64)(s64)SO_ERROR(),
+                (u64)p, (u64)alen, 0);
+    s32 e = p[0];
+    memory::free(alen);
+    memory::free(p);
+    return e;
+}
+
 /* ---------------- TCP 连接 ---------------- */
 
 /* 一条 TCP 连接（客户端或 accept 出来的服务端连接）
@@ -365,6 +380,35 @@ public class TcpConn {
         this.peer.ip = to.ip;
         this.peer.port = to.port;
         this.eof = false;
+        return 0;
+    }
+
+    /* 非阻塞建连：返回 0 = 已连上，+1 = 连接中（等可写后 connectCheck），负 = -errno */
+    public s64 connectNonBlocking(SockAddr to) {
+        s64 fd0 = rawSocket(AF_INET(), SOCK_STREAM(), 0);
+        if (isErr(fd0)) return fd0;
+        s32 f = (s32)fd0;
+        setNonBlocking(f, true);
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        to.encode(sa);
+        s64 r = (s64)sys::invoke(NR_CONNECT(), (u64)(s64)f, (u64)&sa[0], 16, 0, 0, 0);
+        this.fd = f;
+        this.peer.ip = to.ip;
+        this.peer.port = to.port;
+        this.eof = false;
+        if (r == 0) return 0;
+        s32 e = errnoOf(r);
+        if (e == 115) return 1;                    /* EINPROGRESS */
+        rawClose(f);
+        this.fd = -1;
+        return r;
+    }
+
+    /* 连接中之后的检查：0 = 已连上 / -errno */
+    public s64 connectCheck() {
+        s32 e = sockError(this.fd);
+        if (e != 0) return (s64)(-e);
         return 0;
     }
 
@@ -1805,6 +1849,293 @@ public class HttpResponse {
         this.body = new u8[zero];
         this.bodyLen = 0;
     }
+}
+
+/* ---------------- 响应扫描（增量，非阻塞客户端用） ---------------- */
+
+/* 在缓冲区上扫描一个响应：0 = 还不够 / 1 = 完整 / -1 = 格式错 / -2 = chunked（本扫描器不支持）
+ * 只认 Content-Length 定长 body；扫描成功后 status / bodyStart / bodyLen 可用 */
+public class HttpScan {
+    public s32 status;
+    public s32 bodyStart;
+    public s32 bodyLen;
+    public s32 contentLength;
+    public s32 state;        /* 0 未完成 / 1 完成 / -1 错 / -2 chunked */
+
+    public HttpScan() {
+        this.status = 0;
+        this.bodyStart = 0;
+        this.bodyLen = 0;
+        this.contentLength = -1;
+        this.state = 0;
+    }
+
+    public s32 scan(char[] buf, s32 len) {
+        this.state = 0;
+        /* 找头结束 */
+        s32 headEnd = -1;
+        s32 i = 0;
+        while (i + 3 < len) {
+            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+                headEnd = i;
+                break;
+            }
+            i = i + 1;
+        }
+        if (headEnd < 0) return 0;
+        s32 headLen = headEnd + 4;
+
+        /* 状态行 "HTTP/1.x NNN" */
+        s32 sp = -1;
+        i = 0;
+        while (i < headEnd) {
+            if (buf[i] == ' ') { sp = i; break; }
+            i = i + 1;
+        }
+        if (sp < 0 || sp + 4 > headEnd) { this.state = -1; return -1; }
+        s32 v = 0;
+        s32 k = sp + 1;
+        s32 n = 0;
+        while (k < headEnd && n < 3) {
+            if (buf[k] < '0' || buf[k] > '9') { this.state = -1; return -1; }
+            v = v * 10 + (s32)(buf[k] - '0');
+            k = k + 1;
+            n = n + 1;
+        }
+        this.status = v;
+
+        /* 头：Content-Length / Transfer-Encoding */
+        s32 cl = -1;
+        bool chunked = false;
+        s32 p = headLen == 0 ? 0 : 0;
+        /* 状态行之后从第一个 CRLF 后面开始 */
+        i = 0;
+        while (i < headEnd && !(buf[i] == '\r' && buf[i + 1] == '\n')) i = i + 1;
+        p = i + 2;
+        while (p < headEnd) {
+            s32 e = p;
+            while (e < headEnd && !(buf[e] == '\r' && buf[e + 1] == '\n')) e = e + 1;
+            if (e == p) break;
+            char[] clName = "content-length:";
+            char[] teName = "transfer-encoding:";
+            if (startsWithIgnoreCase(buf, p, e - p, clName)) {
+                s32 c = p;
+                while (c < e && buf[c] != ':') c = c + 1;
+                c = c + 1;
+                while (c < e && buf[c] == ' ') c = c + 1;
+                s32 val = 0;
+                while (c < e && buf[c] >= '0' && buf[c] <= '9') { val = val * 10 + (s32)(buf[c] - '0'); c = c + 1; }
+                cl = val;
+            } else if (startsWithIgnoreCase(buf, p, e - p, teName)) {
+                s32 c2 = p;
+                while (c2 < e && buf[c2] != ':') c2 = c2 + 1;
+                c2 = c2 + 1;
+                while (c2 < e && buf[c2] == ' ') c2 = c2 + 1;
+                if (startsWithIgnoreCase(buf, c2, e - c2, "chunked")) chunked = true;
+            }
+            p = e + 2;
+        }
+        if (chunked) { this.state = -2; return -2; }
+        this.contentLength = cl;
+        this.bodyStart = headLen;
+        if (cl < 0) {
+            /* 没有 Content-Length 也没有 chunked：读到对端关闭才算完整，扫描器不知道长度 */
+            this.bodyLen = len - headLen;
+            this.state = 0;
+            return 0;
+        }
+        this.bodyLen = cl;
+        if (len - headLen < cl) return 0;
+        this.state = 1;
+        return 1;
+    }
+}
+
+/* ---------------- 非阻塞 HTTP 取回（事件循环上跑） ---------------- */
+
+/* 事件转发：this 不能按值移动进循环，所以用一个持指针的 handler 代注册 */
+class FetchIo implements PollHandler {
+    self AsyncFetch* f;
+    public FetchIo(AsyncFetch* ff) { this.f = ff; }
+    public bool onReady(s32 fd, s16 revents) { return (*this.f).onReady(fd, revents); }
+}
+
+/* 取回超时回调：持获取器指针（计时器所有权在循环里） */
+class FetchTimeout implements TimerHandler {
+    self AsyncFetch* f;
+    public FetchTimeout(AsyncFetch* ff) { this.f = ff; }
+    public void onTimer() { (*this.f).onTimeout(); }
+}
+
+/* 非阻塞 GET：连接中 → 发请求 → 读响应，全部在 PollLoop 里推进
+ *
+ * 用法：
+ *   AsyncFetch f = new AsyncFetch(8192, 3000);
+ *   f.start(&loop, addrLoopback(8080), "/health");
+ *   while (loop.size() > 0) loop.runOnce(1000);
+ *   if (f.ok()) { f.status(); f.bodyPtr(); f.bodyLen(); }
+ *
+ * 只支持 Content-Length 定长响应（chunked 会让 fail()，见 HttpScan） */
+public class AsyncFetch implements PollHandler {
+    self TcpConn conn;
+    self PollLoop* loop;
+    self char[] rbuf;
+    self s32 rcap;
+    self s32 rlen;
+    self u8[] req;
+    self s32 reqLen;
+    self s32 reqPos;
+    self HttpScan scan;
+    self s32 state;          /* 0 = 连接中；1 = 发请求；2 = 读响应；3 = 完成；4 = 失败 */
+    self s32 timeoutMs;
+    self s32 timerId;
+    self s32 err;
+
+    public AsyncFetch(s32 capacity, s32 timeoutMs) {
+        this.conn = new TcpConn();
+        s32 n = capacity;
+        if (n < 1024) n = 1024;
+        this.rcap = n;
+        this.rbuf = new char[n];
+        this.rlen = 0;
+        s32 z = 0;
+        this.req = new u8[z];
+        this.reqLen = 0;
+        this.reqPos = 0;
+        this.scan = new HttpScan();
+        this.state = 0;
+        this.timeoutMs = timeoutMs;
+        this.timerId = 0;
+        this.err = 0;
+        this.loop = null;
+    }
+
+    public bool done() { return this.state == 3; }
+    public bool failed() { return this.state == 4; }
+    public s32 status() { return this.scan.status; }
+    public s32 bodyLen() { return this.scan.bodyLen; }
+    public u8* bodyPtr() { return (u8*)&this.rbuf[this.scan.bodyStart]; }
+    public s32 errorCode() { return this.err; }
+
+    /* 发起：建 socket、非阻塞连接、挂进循环 → 0 / -errno */
+    public s64 start(PollLoop* loop, SockAddr target, char[] path) {
+        this.loop = loop;
+        s64 r = this.conn.connectNonBlocking(target);
+        if (isErr(r)) { this.state = 4; this.err = (s32)(-r); return r; }
+
+        /* 请求报文先组好，连上就发 */
+        char[] tmp = new char[512];
+        s32 k = 0;
+        k = putText(tmp, k, "GET ");
+        k = putText(tmp, k, path);
+        k = putText(tmp, k, " HTTP/1.1\r\nHost: mortise\r\nConnection: close\r\n\r\n");
+        this.req = new u8[k];
+        s32 i = 0;
+        while (i < k) { this.req[i] = (u8)tmp[i]; i = i + 1; }
+        this.reqLen = k;
+        this.reqPos = 0;
+
+        if (r == 0) this.state = 1; else this.state = 0;
+        if (!(*loop).watch(this.conn.fd, this.sockEvents(), new FetchIo((AsyncFetch*)this))) {
+            this.state = 4;
+            return -1;
+        }
+        this.timerId = (*loop).after(this.timeoutMs, new FetchTimeout((AsyncFetch*)this));
+        return 0;
+    }
+
+    /* 超时到期：关连接、标记失败 */
+    public void onTimeout() {
+        this.timerId = 0;
+        if (this.state == 3 || this.state == 4) return;
+        this.state = 4;
+        this.err = 110;                       /* ETIMEDOUT */
+        if (this.conn.isOpen()) {
+            (*this.loop).close(this.conn.fd);
+            this.conn.close();
+        }
+    }
+
+    public bool onReady(s32 fd, s16 revents) {
+        if ((revents & (POLLHUP() | POLLERR())) != 0) return this.fail();
+        if (this.state == 0) {
+            s64 c = this.conn.connectCheck();
+            if (isErr(c)) { this.err = (s32)(-c); this.state = 4; return this.abandon(); }
+            this.state = 1;
+        }
+        if (this.state == 1) {
+            if (this.reqPos < this.reqLen) {
+                s64 w = this.conn.sendPtr(&this.req[this.reqPos], (s64)(this.reqLen - this.reqPos));
+                if (isErr(w)) { this.err = (s32)(-w); this.state = 4; return this.abandon(); }
+                this.reqPos = this.reqPos + (s32)w;
+            }
+            if (this.reqPos < this.reqLen) {
+                (*this.loop).setEvents(fd, POLLOUT());
+                return true;
+            }
+            this.state = 2;
+            (*this.loop).setEvents(fd, POLLIN());
+        }
+        /* 读响应 */
+        s32 guard = 0;
+        while (this.state == 2 && guard < 32) {
+            if (this.rlen >= this.rcap) { this.err = 90; this.state = 4; return this.abandon(); }
+            s64 g = this.conn.recvPtr((u8*)&this.rbuf[this.rlen], (s64)(this.rcap - this.rlen));
+            if (isErr(g)) {
+                s32 e = errnoOf(g);
+                if (e == 11) return true;              /* EAGAIN：等下一轮 */
+                this.err = e;
+                this.state = 4;
+                return this.abandon();
+            }
+            if (g == 0) {
+                /* 对端关闭：没有定长 body 的响应到这里也算完整 */
+                s32 st = this.scan.scan(this.rbuf, this.rlen);
+                if (st == 1) { this.finish(); return false; }
+                if (this.rlen > 0 && this.scan.contentLength < 0) {
+                    this.scan.bodyLen = this.scan.bodyStart > 0 ? this.rlen - this.scan.bodyStart : 0;
+                    this.finish();
+                    return false;
+                }
+                this.err = 104;                        /* ECONNRESET */
+                this.state = 4;
+                return this.abandon();
+            }
+            this.rlen = this.rlen + (s32)g;
+            s32 st = this.scan.scan(this.rbuf, this.rlen);
+            if (st == 1) { this.finish(); return false; }
+            if (st < 0) {
+                this.err = 94;                          /* EBADMSG */
+                this.state = 4;
+                return this.abandon();
+            }
+            guard = guard + 1;
+        }
+        return true;
+    }
+
+    private s16 sockEvents() {
+        if (this.state == 0 || this.state == 1) return POLLOUT();
+        return POLLIN();
+    }
+
+    private void finish() {
+        this.state = 3;
+        if (this.timerId > 0) { (*this.loop).cancelTimer(this.timerId); this.timerId = 0; }
+        (*this.loop).close(this.conn.fd);
+        this.conn.close();
+    }
+
+    private bool abandon() {
+        if (this.timerId > 0) { (*this.loop).cancelTimer(this.timerId); this.timerId = 0; }
+        if (this.conn.isOpen()) {
+            (*this.loop).close(this.conn.fd);
+            this.conn.close();
+        }
+        return false;
+    }
+
+    private bool fail() { this.err = 104; this.state = 4; return this.abandon(); }
 }
 
 /* 阻塞式 HTTP/1.x 客户端：连上 → 发一个请求 → 读完响应
