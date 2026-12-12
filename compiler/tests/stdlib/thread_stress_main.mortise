@@ -1,0 +1,131 @@
+/* 并发原语压力：Mutex 计数、原子计数、通道多生产多消费 */
+package demo.stress;
+
+import mortise.util.concurrent.thread::*;
+
+/* Mutex 保护的计数器 */
+class Counter implements Runnable {
+    self Mutex<s64>* m;
+    self s32 rounds;
+    public Counter(Mutex<s64>* mm, s32 r) { this.m = mm; this.rounds = r; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.rounds) {
+            MutexGuard<s64> g = (*this.m).lock();
+            s64* p = g.valuePtr();
+            *p = *p + 1;
+            g.unlock();
+            i = i + 1;
+        }
+    }
+}
+
+/* 原子计数器 */
+class AtomicCounter implements Runnable {
+    self AtomicI64* a;
+    self s32 rounds;
+    public AtomicCounter(AtomicI64* aa, s32 r) { this.a = aa; this.rounds = r; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.rounds) {
+            (*this.a).fetchAdd(1);
+            i = i + 1;
+        }
+    }
+}
+
+class Msg implements ThreadSafe {
+    public s32 v;
+    public Msg(s32 x) { this.v = x; }
+}
+
+/* 生产者：发 n 条，带递增序号 */
+class Producer implements Runnable {
+    self Chan<Msg>* ch;
+    self s32 n;
+    self s32 base;
+    public Producer(Chan<Msg>* c, s32 k, s32 b) { this.ch = c; this.n = k; this.base = b; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) {
+            if (!(*this.ch).send(new Msg(this.base + i))) return;
+            i = i + 1;
+        }
+    }
+}
+
+/* 消费者：收到 null 就退出 */
+class Consumer implements Runnable {
+    self Chan<Msg>* ch;
+    self AtomicI32* count;
+    self AtomicI64* sum;
+    public Consumer(Chan<Msg>* c, AtomicI32* n, AtomicI64* s) { this.ch = c; this.count = n; this.sum = s; }
+    public void run() {
+        while (true) {
+            Msg m = (*this.ch).recv();
+            if (m == null) return;
+            (*this.count).fetchAdd(1);
+            (*this.sum).fetchAdd((s64)m.v);
+        }
+    }
+}
+
+s32 main() {
+    /* ① Mutex 计数：8 线程 × 500 */
+    Mutex<s64> m = new Mutex<s64>(0);
+    s32 i = 0;
+    Thread<Counter>[] ts = new Thread<Counter>[8];
+    while (i < 8) {
+        ts[i] = new Thread<Counter>(new Counter(&m, 500));
+        if (ts[i].start() != ThreadStatus.Ok) return 1;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 8) { ts[i].join(); i = i + 1; }
+    MutexGuard<s64> g0 = m.lock();
+    s64 total = *g0.valuePtr();
+    g0.unlock();
+    if (total != 4000) return 2;
+
+    /* ② 原子计数：8 线程 × 500 */
+    AtomicI64 a = new AtomicI64(0);
+    Thread<AtomicCounter>[] as = new Thread<AtomicCounter>[8];
+    i = 0;
+    while (i < 8) {
+        as[i] = new Thread<AtomicCounter>(new AtomicCounter(&a, 500));
+        if (as[i].start() != ThreadStatus.Ok) return 3;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 8) { as[i].join(); i = i + 1; }
+    if (a.load() != 4000) return 4;
+
+    /* ③ 通道：4 生产者 × 100，2 消费者收完 */
+    Chan<Msg> ch = new Chan<Msg>(16);
+    AtomicI32 count = new AtomicI32(0);
+    AtomicI64 sum = new AtomicI64(0);
+    Thread<Producer>[] ps = new Thread<Producer>[4];
+    i = 0;
+    while (i < 4) {
+        ps[i] = new Thread<Producer>(new Producer(&ch, 100, i * 100));
+        if (ps[i].start() != ThreadStatus.Ok) return 5;
+        i = i + 1;
+    }
+    Thread<Consumer>[] cs = new Thread<Consumer>[2];
+    i = 0;
+    while (i < 2) {
+        cs[i] = new Thread<Consumer>(new Consumer(&ch, &count, &sum));
+        if (cs[i].start() != ThreadStatus.Ok) return 6;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 4) { ps[i].join(); i = i + 1; }
+    ch.close();
+    i = 0;
+    while (i < 2) { cs[i].join(); i = i + 1; }
+    if (count.load() != 400) return 7;
+    /* 0..99 + 100..199 + 200..299 + 300..399 = 79800 */
+    if (sum.load() != 79800) return 8;
+
+    return 0;
+}
