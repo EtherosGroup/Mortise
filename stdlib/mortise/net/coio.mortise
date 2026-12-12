@@ -150,7 +150,42 @@ public class CoResponse {
  *
  * 只支持 Content-Length 定长响应（chunked 返回 null，见 HttpScan）；
  * 所有等待都走 CoLoop.await，所以同一个线程上可以并发跑很多个 */
+
+/* 主机名 → 地址：点分十进制直通；域名走 DNS（dns 非 null 用指定服务器，否则读 resolv.conf）
+ * 注意：DNS 查询是**阻塞**的（UDP + 超时），协程里调用会让出不了；域名解析建议放在
+ * 连接前一次性做掉，别在长连接循环里反复解析 */
+public bool coResolve(char[] host, u16 port, SockAddr* out, SockAddr* dns) {
+    u32[] ip = new u32[1];
+    if (parseIp(host, ip)) {
+        (*out).ip = ip[0];
+        (*out).port = port;
+        return true;
+    }
+    u32[] ips = new u32[4];
+    s64 n = 0;
+    if (dns != null) {
+        SockAddr to = new SockAddr();
+        to.ip = (*dns).ip;
+        to.port = (*dns).port;
+        n = dnsLookup(to, host, ips, 4, 1000);
+    } else {
+        n = resolve(host, ips, 4);
+    }
+    if (n <= 0) return false;
+    (*out).ip = ips[0];
+    (*out).port = port;
+    return true;
+}
+
 public class CoHttp {
+    /* 主机名（点分十进制或域名）→ 解析后取回；dns 非 null 时用它查域名 */
+    public bool getHost(CoLoop* cl, Coroutine* me, char[] host, u16 port, char[] path,
+                        CoResponse* out, SockAddr* dns) {
+        SockAddr target = new SockAddr();
+        if (!coResolve(host, port, &target, dns)) return false;
+        return this.get(cl, me, target, path, out);
+    }
+
     /* path 形如 "/health"（不含主机） */
     public bool get(CoLoop* cl, Coroutine* me, SockAddr target, char[] path, CoResponse* out) {
         TcpConn c = new TcpConn();

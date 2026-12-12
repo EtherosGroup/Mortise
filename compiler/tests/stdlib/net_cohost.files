@@ -1,0 +1,5 @@
+../stdlib/mortise/net/socket.mortise
+../stdlib/mortise/util/concurrent/co.mortise
+../stdlib/mortise/net/coio.mortise
+../stdlib/mortise/util/concurrent/thread.mortise
+tests/stdlib/net_cohost_main.mortise
