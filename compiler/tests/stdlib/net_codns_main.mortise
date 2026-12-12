@@ -1,0 +1,106 @@
+/* 非阻塞 DNS：两个协程各自查一次，查询期间事件循环照常推进 */
+package demo.codns;
+
+import mortise.net.socket::*;
+import mortise.net.coio::*;
+import mortise.util.concurrent.co::*;
+import mortise.util.concurrent.thread::*;
+
+/* 假 DNS：回 127.0.0.1，两次查询 */
+class FakeDns implements Runnable {
+    self UdpSock* s;
+    public FakeDns(UdpSock* ss) { this.s = ss; }
+    public void run() {
+        s32 served = 0;
+        while (served < 2) {
+            served = served + 1;
+            u8[] q = new u8[512];
+            SockAddr src = new SockAddr();
+            s64 n = (*this.s).recvFrom(q, 512, src);
+            if (n <= 0) return;
+            s32 qend = 12;
+            while (qend < (s32)n && q[qend] != 0) qend = qend + 1 + (s32)q[qend];
+            qend = qend + 1 + 4;
+            u8[] resp = new u8[qend + 16];
+            resp[0] = q[0];
+            resp[1] = q[1];
+            resp[2] = 0x81;
+            resp[3] = 0x80;
+            resp[4] = 0; resp[5] = 1;
+            resp[6] = 0; resp[7] = 1;
+            s32 i = 12;
+            while (i < qend) { resp[i] = q[i]; i = i + 1; }
+            s32 k = qend;
+            resp[k] = 0xC0; resp[k + 1] = 0x0C; k = k + 2;
+            resp[k] = 0; resp[k + 1] = 1; k = k + 2;
+            resp[k] = 0; resp[k + 1] = 1; k = k + 2;
+            resp[k] = 0; resp[k + 1] = 0; resp[k + 2] = 0; resp[k + 3] = 60; k = k + 4;
+            resp[k] = 0; resp[k + 1] = 4; k = k + 2;
+            resp[k] = 127; resp[k + 1] = 0; resp[k + 2] = 0; resp[k + 3] = 1; k = k + 4;
+            (*this.s).sendTo(src, resp, (s64)k);
+        }
+    }
+}
+
+/* 一个查询任务 */
+class Lookup implements CoTask {
+    public CoLoop* cl;
+    public Coroutine* me;
+    public char[] host;
+    public SockAddr* dns;
+    public u32 ip;
+    public bool ok;
+    public Lookup(CoLoop* loop, char[] h, SockAddr* d) {
+        this.cl = loop;
+        this.me = null;
+        this.host = h;
+        this.dns = d;
+        this.ip = 0;
+        this.ok = false;
+    }
+    public void run() {
+        CoDns d = new CoDns();
+        this.ok = d.lookup(this.cl, this.me, this.host, &this.ip, this.dns, 1000);
+    }
+}
+
+s32 main() {
+    UdpSock dnsSock = new UdpSock();
+    if (isErr(dnsSock.open(addrLoopback(0)))) return 1;
+    SockAddr dnsAddr = new SockAddr();
+    if (isErr(dnsSock.localAddr(dnsAddr))) return 2;
+    Thread<FakeDns> t = new Thread<FakeDns>(new FakeDns(&dnsSock));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    CoLoop cl = new CoLoop(16);
+    Sched sched = new Sched(4);
+    char[] h1 = "a.test";
+    char[] h2 = "b.test";
+    Lookup l1 = new Lookup(&cl, h1, &dnsAddr);
+    Lookup l2 = new Lookup(&cl, h2, &dnsAddr);
+    Coroutine c1 = new Coroutine(l1);
+    Coroutine c2 = new Coroutine(l2);
+    l1.me = &c1;
+    l2.me = &c2;
+    if (!c1.ok() || !c2.ok()) return 4;
+    if (!sched.add(c1)) return 5;
+    if (!sched.add(c2)) return 6;
+
+    /* 各推进一步：两个查询应同时在等（两条 fd 登记） */
+    sched.runOnce();
+    if (cl.size() != 2) return 7;
+
+    cl.runUntilDone(&sched, 200);
+    if (sched.pending() != 0) return 8;
+    if (!l1.ok || !l2.ok) return 9;
+    if (l1.ip != 0x7F000001) return 10;
+    if (l2.ip != 0x7F000001) return 11;
+
+    /* 点分十进制直通（不走 DNS） */
+    SockAddr s = new SockAddr();
+    u32[] ip = new u32[1];
+    if (!parseIp("10.1.2.3", ip)) return 12;
+    if (ip[0] != 0x0A010203) return 13;
+
+    return 0;
+}

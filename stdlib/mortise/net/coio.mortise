@@ -177,13 +177,64 @@ public bool coResolve(char[] host, u16 port, SockAddr* out, SockAddr* dns) {
     return true;
 }
 
+
+/* 协程版 DNS 查询：非阻塞 UDP + awaitFor，查询期间不阻塞事件循环 */
+public class CoDns {
+    /* host → 第一条 A 记录；dns 非 null 用指定服务器，否则读 resolv.conf
+     * 返回 true = 解析成功（*outIp 有效） */
+    public bool lookup(CoLoop* cl, Coroutine* me, char[] host, u32* outIp, SockAddr* dns, s32 ms) {
+        SockAddr ns = new SockAddr();
+        if (dns != null) {
+            ns.ip = (*dns).ip;
+            ns.port = (*dns).port;
+        } else {
+            if (!dnsReadResolv("/etc/resolv.conf", ns)) return false;
+        }
+
+        UdpSock s = new UdpSock();
+        if (isErr(s.open(addrAny(0)))) return false;
+        setNonBlocking(s.fd, true);
+
+        u8[] q = new u8[512];
+        s32 qlen = dnsBuildQuery(host, 4660, q);
+        if (qlen < 0) { s.close(); return false; }
+        s64 w = s.sendTo(ns, q, (s64)qlen);
+        if (isErr(w)) { s.close(); return false; }
+
+        s16 rev = (*cl).awaitFor(me, s.fd, POLLIN(), ms);
+        if ((rev & POLLIN()) == 0) { s.close(); return false; }
+
+        u8[] resp = new u8[1500];
+        SockAddr src = new SockAddr();
+        s64 n = s.recvFrom(resp, 1500, src);
+        s.close();
+        if (n <= 0) return false;
+
+        u32[] ips = new u32[4];
+        s32 got = dnsParseA(resp, (s32)n, ips, 4);
+        if (got <= 0) return false;
+        *outIp = ips[0];
+        return true;
+    }
+}
+
 public class CoHttp {
     /* 主机名（点分十进制或域名）→ 解析后取回；dns 非 null 时用它查域名 */
     public bool getHost(CoLoop* cl, Coroutine* me, char[] host, u16 port, char[] path,
                         CoResponse* out, SockAddr* dns) {
-        SockAddr target = new SockAddr();
-        if (!coResolve(host, port, &target, dns)) return false;
-        return this.get(cl, me, target, path, out);
+        u32[] ip = new u32[1];
+        if (parseIp(host, ip)) {
+            SockAddr direct = new SockAddr();
+            direct.ip = ip[0];
+            direct.port = port;
+            return this.get(cl, me, direct, path, out);
+        }
+        CoDns resolver = new CoDns();
+        if (!resolver.lookup(cl, me, host, &ip[0], dns, 1000)) return false;
+        SockAddr resolved = new SockAddr();
+        resolved.ip = ip[0];
+        resolved.port = port;
+        return this.get(cl, me, resolved, path, out);
     }
 
     /* path 形如 "/health"（不含主机） */
