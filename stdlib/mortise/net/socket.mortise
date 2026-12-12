@@ -1361,6 +1361,7 @@ public class HttpRequest {
     public bool http11;             /* 请求行是 HTTP/1.1 */
     public bool closeRequested;     /* Connection: close */
     public bool keepAliveRequested; /* Connection: keep-alive */
+    public bool chunked;            /* Transfer-Encoding: chunked（请求体分块） */
 
     public HttpRequest() {
         /* 定长 new T[n] 是栈数组，不能存进字段（会悬垂）——
@@ -1378,6 +1379,7 @@ public class HttpRequest {
         this.http11 = false;
         this.closeRequested = false;
         this.keepAliveRequested = false;
+        this.chunked = false;
     }
 
     /* 这条连接能否复用：HTTP/1.1 默认长连接，Connection: close 明确关闭 */
@@ -1503,6 +1505,12 @@ public HttpRequest parseRequest(char[] raw, s32 len) {
                 colon = colon + 1;
             }
             req.contentLength = v;
+        } else if (startsWithIgnoreCase(raw, pos, hdrLen, "transfer-encoding:")) {
+            s32 t3 = pos;
+            while (t3 < e && raw[t3] != ':') t3 = t3 + 1;
+            t3 = t3 + 1;
+            while (t3 < e && (raw[t3] == ' ' || raw[t3] == '\t')) t3 = t3 + 1;
+            if (startsWithIgnoreCase(raw, t3, e - t3, "chunked")) req.chunked = true;
         } else {
             char[] connLower = "connection:";
             if (startsWithIgnoreCase(raw, pos, hdrLen, connLower)) {
@@ -1722,6 +1730,49 @@ public class HttpConn {
                 if (r == null) return -22;
                 this.req = r;
                 this.rpos = headLen;
+                if (this.req.chunked) {
+                    /* 分块请求体：读到结束块（0 长度）后再原地解帧 */
+                    s32 guard = 0;
+                    while (guard < 4096) {
+                        s32 b0 = this.rpos;
+                        s32 e = b0;
+                        while (e + 1 < this.rlen && !(this.rbuf[e] == '\r' && this.rbuf[e + 1] == '\n')) e = e + 1;
+                        if (e + 1 >= this.rlen) {
+                            s64 n0 = this.fill();
+                            if (n0 < 0) return n0;
+                            if (n0 == 0) break;
+                            guard = guard + 1;
+                            continue;
+                        }
+                        u64 size = 0;
+                        s32 q = b0;
+                        bool any = false;
+                        while (q < e) {
+                            s32 d = hexDigit(this.rbuf[q]);
+                            if (d < 0) break;
+                            size = size * 16 + (u64)d;
+                            any = true;
+                            q = q + 1;
+                        }
+                        if (!any) return -22;
+                        this.rpos = e + 2;
+                        if (size == 0) break;
+                        while (this.rlen - this.rpos < (s32)size + 2) {
+                            s64 n1 = this.fill();
+                            if (n1 < 0) return n1;
+                            if (n1 == 0) break;
+                        }
+                        if (this.rlen - this.rpos < (s32)size + 2) break;
+                        this.rpos = this.rpos + (s32)size + 2;
+                        guard = guard + 1;
+                    }
+                    /* 解帧：从 headLen 到 rpos 的原始 body → 就地解包 */
+                    s32 dn = httpDechunk(this.rbuf, headLen, this.rpos, this.rbuf, headLen);
+                    if (dn < 0) return -22;
+                    this.bpos = headLen;
+                    this.blen = dn;
+                    return (s64)dn;
+                }
                 s32 need = this.req.contentLength;
                 if (need < 0) need = 0;
                 if (need > this.rcap - headLen) return -90;      /* EMSGSIZE：body 超过缓冲 */

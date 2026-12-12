@@ -1,0 +1,70 @@
+/* 服务端解析 chunked 请求体：原始客户端发分块 POST，服务端读出去帧后的 body */
+package demo.reqchunked;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 服务端：一个 chunked POST，检查 body */
+class Srv implements Runnable {
+    self Listener* l;
+    self s32 status;
+    self s32 bodyLen;
+    self char[] body;
+    public Srv(Listener* ll) {
+        this.l = ll;
+        this.status = 0;
+        this.bodyLen = 0;
+        char[] z = " ";
+        this.body = z;
+    }
+    public void run() {
+        TcpConn c = new TcpConn();
+        if (isErr((*this.l).accept(c))) return;
+        HttpConn hc = new HttpConn(&c, 8192);
+        s64 n = hc.readRequest();
+        if (n < 0) { c.close(); return; }
+        this.status = 1;
+        this.bodyLen = (s32)n;
+        char[] b = new char[(s32)n + 1];
+        u8* bp = hc.bodyPtr();
+        s32 i = 0;
+        while (i < (s32)n) { b[i] = (char)bp[i]; i = i + 1; }
+        this.body = b;
+        hc.writeText(200, "ok");
+        c.close();
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+
+    Thread<Srv> t = new Thread<Srv>(new Srv(&l));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 4;
+
+    /* 分块请求：两块 "hello " + "world"，再 0 块结束 */
+    char[] head = "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n";
+    u8[] req = new u8[arrLen(head)];
+    s32 i = 0;
+    while (i < arrLen(head)) { req[i] = (u8)head[i]; i = i + 1; }
+    if (isErr(c.send(req, (s64)arrLen(head)))) return 5;
+
+    /* 读响应（服务端回 ok 后关闭） */
+    char[] resp = new char[256];
+    s64 got = c.recvPtr((u8*)&resp[0], 256);
+    c.close();
+    if (got <= 0) return 6;
+
+    t.join();
+    Srv done = t.take();
+    if (done.status != 1) return 7;
+    if (done.bodyLen != 11) return 20 + done.bodyLen;
+    if (done.body[0] != 'h' || done.body[5] != ' ' || done.body[6] != 'w' || done.body[10] != 'd') return 9;
+    l.close();
+    return 0;
+}
