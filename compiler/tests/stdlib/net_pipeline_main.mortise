@@ -1,0 +1,104 @@
+/* 流水线请求：一次发 3 个请求，服务端逐条应答（定长 + chunked 混合），客户端逐条解析 */
+package demo.pipeline;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 服务端：一条连接上按顺序应 3 个请求 */
+class Srv implements Runnable {
+    self Listener* l;
+    self AtomicI32* served;
+    public Srv(Listener* ll, AtomicI32* s) { this.l = ll; this.served = s; }
+    public void run() {
+        TcpConn c = new TcpConn();
+        if (isErr((*this.l).accept(c))) return;
+        HttpConn hc = new HttpConn(&c, 8192);
+        s32 i = 0;
+        while (i < 3) {
+            s64 n = hc.readRequest();
+            if (n < 0) break;
+            if (n == 0 && hc.eof()) break;
+            hc.keepAlive = true;
+            if (i == 1) {
+                /* 第二个响应走 chunked：两块 "ab" + "cd" */
+                hc.writeChunkedHead(200);
+                u8[] a = new u8[2];
+                a[0] = 'a'; a[1] = 'b';
+                u8[] b = new u8[2];
+                b[0] = 'c'; b[1] = 'd';
+                hc.writeChunk(&a[0], 2);
+                hc.writeChunk(&b[0], 2);
+                hc.writeChunkEnd();
+            } else if (i == 0) {
+                hc.writeText(200, "one");
+            } else {
+                hc.writeText(200, "three");
+            }
+            (*this.served).fetchAdd(1);
+            i = i + 1;
+        }
+        c.close();
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+    AtomicI32 served = new AtomicI32(0);
+    Thread<Srv> t = new Thread<Srv>(new Srv(&l, &served));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 4;
+
+    /* 三个请求一次发出（流水线） */
+    char[] reqs = "GET /1 HTTP/1.1\r\nHost: x\r\n\r\nGET /2 HTTP/1.1\r\nHost: x\r\n\r\nGET /3 HTTP/1.1\r\nHost: x\r\n\r\n";
+    u8[] all = new u8[arrLen(reqs)];
+    s32 i = 0;
+    while (i < arrLen(reqs)) { all[i] = (u8)reqs[i]; i = i + 1; }
+    if (isErr(c.send(all, (s64)arrLen(reqs)))) return 5;
+
+    /* 逐条读回：定长一条、chunked 一条、定长一条 */
+    char[] buf = new char[8192];
+    s32 have = 0;
+    s32 done = 0;
+    s32 bodies = 0;
+    s32 guard = 0;
+    while (done < 3 && guard < 64) {
+        guard = guard + 1;
+        s64 r = c.recvPtr((u8*)&buf[have], (s64)(8192 - have));
+        if (r <= 0) break;
+        have = have + (s32)r;
+        /* 反复尝试从缓冲头部解出一条响应：定长用 HttpScan，chunked 用 json 式手工判断 */
+        bool progress = true;
+        while (progress && done < 3) {
+            progress = false;
+            HttpScan scan = new HttpScan();
+            s32 st = scan.scan(buf, have);
+            if (st != 1) break;
+            s32 consumed = scan.bodyStart + scan.bodyLen;
+            if (scan.chunked) {
+                char[] tmp = new char[scan.bodyLen + 1];
+                bodies = bodies + httpDechunk(buf, scan.bodyStart, scan.bodyStart + scan.bodyLen, tmp, 0);
+            } else {
+                bodies = bodies + scan.bodyLen;
+            }
+            /* 把这条响应从缓冲里移走 */
+            s32 k = consumed;
+            while (k < have) { buf[k - consumed] = buf[k]; k = k + 1; }
+            have = have - consumed;
+            done = done + 1;
+            progress = true;
+        }
+    }
+    c.close();
+    t.join();
+    if (served.load() != 3) return 6;
+    if (done != 3) return 7;
+    /* "one"(3) + chunked "abcd"(4) + "three"(5) = 12 */
+    if (bodies != 12) return 8;
+    l.close();
+    return 0;
+}
