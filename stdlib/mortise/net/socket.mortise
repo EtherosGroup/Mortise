@@ -1467,6 +1467,7 @@ public class HttpRequest {
     public bool closeRequested;     /* Connection: close */
     public bool keepAliveRequested; /* Connection: keep-alive */
     public bool chunked;            /* Transfer-Encoding: chunked（请求体分块） */
+    public bool expectContinue;     /* Expect: 100-continue（先回 100，再等 body） */
 
     public HttpRequest() {
         /* 定长 new T[n] 是栈数组，不能存进字段（会悬垂）——
@@ -1485,6 +1486,7 @@ public class HttpRequest {
         this.closeRequested = false;
         this.keepAliveRequested = false;
         this.chunked = false;
+        this.expectContinue = false;
     }
 
     /* 这条连接能否复用：HTTP/1.1 默认长连接，Connection: close 明确关闭 */
@@ -1613,6 +1615,12 @@ public HttpRequest parseRequest(char[] raw, s32 len) {
                 colon = colon + 1;
             }
             req.contentLength = v;
+        } else if (startsWithIgnoreCase(raw, pos, hdrLen, "expect:")) {
+            s32 e3 = pos;
+            while (e3 < e && raw[e3] != ':') e3 = e3 + 1;
+            e3 = e3 + 1;
+            while (e3 < e && (raw[e3] == ' ' || raw[e3] == '\t')) e3 = e3 + 1;
+            if (startsWithIgnoreCase(raw, e3, e - e3, "100-continue")) req.expectContinue = true;
         } else if (startsWithIgnoreCase(raw, pos, hdrLen, "transfer-encoding:")) {
             s32 t3 = pos;
             while (t3 < e && raw[t3] != ':') t3 = t3 + 1;
@@ -1838,6 +1846,16 @@ public class HttpConn {
                 if (r == null) return -22;
                 this.req = r;
                 this.rpos = headLen;
+                /* Expect: 100-continue：客户端在等 100 才发 body（body 非空时才回） */
+                if (this.req.expectContinue && this.req.contentLength > 0) {
+                    char[] cont = "HTTP/1.1 100 Continue\r\n\r\n";
+                    s32 cl = arrLen(cont);
+                    u8[] cb = new u8[cl];
+                    s32 ci = 0;
+                    while (ci < cl) { cb[ci] = (u8)cont[ci]; ci = ci + 1; }
+                    s64 cw = (*this.conn).send(cb, (s64)cl);
+                    if (isErr(cw)) return cw;
+                }
                 if (this.req.chunked) {
                     /* 分块请求体：读到结束块（0 长度）后再原地解帧 */
                     s32 guard = 0;

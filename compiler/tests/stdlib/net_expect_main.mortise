@@ -1,0 +1,91 @@
+/* Expect: 100-continue：服务端先回 100，客户端再发 body */
+package demo.expect;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+class Srv implements Runnable {
+    self Listener* l;
+    self s32 bodyLen;
+    self bool sawContinue;
+    public Srv(Listener* ll) { this.l = ll; this.bodyLen = -1; this.sawContinue = false; }
+    public void run() {
+        TcpConn c = new TcpConn();
+        if (isErr((*this.l).accept(c))) return;
+        HttpConn hc = new HttpConn(&c, 8192);
+        s64 n = hc.readRequest();
+        if (n < 0) { c.close(); return; }
+        this.sawContinue = hc.req.expectContinue;
+        this.bodyLen = (s32)n;
+        hc.writeText(200, "ok");
+        c.close();
+    }
+}
+
+/* 读一个以 CRLFCRLF 结尾的块（100 Continue 的响应头） */
+s32 readHead(TcpConn& c, char[] buf) {
+    s32 have = 0;
+    s32 guard = 0;
+    while (guard < 32) {
+        guard = guard + 1;
+        s64 r = c.recvPtr((u8*)&buf[have], (s64)(64 - have));
+        if (r <= 0) return -1;
+        have = have + (s32)r;
+        if (have >= 4) {
+            if (buf[have - 1] == 10 && buf[have - 2] == 13 && buf[have - 3] == 10 && buf[have - 4] == 13) return have;
+        }
+    }
+    return -1;
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+    Thread<Srv> t = new Thread<Srv>(new Srv(&l));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 4;
+
+    /* 只发头（带 Expect），等服务端回 100 */
+    char[] head = "POST /e HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n";
+    u8[] hb = new u8[arrLen(head)];
+    s32 i = 0;
+    while (i < arrLen(head)) { hb[i] = (u8)head[i]; i = i + 1; }
+    if (isErr(c.send(hb, (s64)arrLen(head)))) return 5;
+
+    char[] cont = new char[64];
+    s32 cn = readHead(c, cont);
+    if (cn <= 0) return 6;
+    if (cn < 12) return 7;
+    /* 是 100 Continue 吗 */
+    if (cont[9] != '1' || cont[10] != '0' || cont[11] != '0') return 8;
+
+    /* 收到 100 之后才发 body */
+    char[] body = "hello";
+    u8[] bb = new u8[5];
+    s32 j = 0;
+    while (j < 5) { bb[j] = (u8)body[j]; j = j + 1; }
+    if (isErr(c.send(bb, 5))) return 9;
+
+    /* 读最终响应 */
+    char[] resp = new char[512];
+    s32 got = 0;
+    s32 guard = 0;
+    while (guard < 32) {
+        guard = guard + 1;
+        s64 r = c.recvPtr((u8*)&resp[got], (s64)(512 - got));
+        if (r <= 0) break;
+        got = got + (s32)r;
+    }
+    c.close();
+    t.join();
+    Srv done = t.take();
+    if (!done.sawContinue) return 10;
+    if (done.bodyLen != 5) return 11;
+    if (got < 12) return 12;               /* "HTTP/1.0 200" 至少 12 字节 */
+    l.close();
+    return 0;
+}
