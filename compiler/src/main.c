@@ -1335,7 +1335,15 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
                 for (int i = 0; i < nkeep_decls; i++)
                     if (gc_decl_is_at(keep_decls[i], e->caller_file, e->caller_loc)) { caller_kept = 1; break; }
             }
-            if (!caller_kept && name_in_keep(keep_names, nkeep_names, e->caller_name)) caller_kept = 1;
+            if (!caller_kept && name_in_keep(keep_names, nkeep_names, e->caller_name)) {
+                /* 名字级兜底只对**本单元确实会发射方法体**的文件生效：方法名会撞名
+                 * （HttpConn.fill 与别的类的 fill），只看名字会把不相干文件的整个库拉进来 */
+                int file_live = 0;
+                if (e->caller_file)
+                    for (int i = 0; i < nlive; i++)
+                        if (live_files[i] && strcmp(live_files[i], e->caller_file) == 0) { file_live = 1; break; }
+                if (file_live) caller_kept = 1;
+            }
             if (!caller_kept) continue;
             if (e->kind && strcmp(e->kind, "function") == 0) {
                 const struct mc_node *cal = gc_find_fn_decl(root, e->callee_file, e->callee_loc);

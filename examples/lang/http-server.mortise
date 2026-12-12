@@ -99,6 +99,8 @@ class Conn implements PollHandler {
             this.prepareText(200, "ok");
         } else if (this.hc.req.isPost() && streq(this.hc.req.path, "/echo")) {
             this.prepareBody(200, this.hc.bodyPtr(), this.hc.bodyLen());
+        } else if (this.hc.req.isGet() && streq(this.hc.req.path, "/stream")) {
+            this.prepareStream(200);
         } else {
             this.prepareText(404, "not found");
         }
@@ -127,6 +129,48 @@ class Conn implements PollHandler {
         while (i < n) { this.out[hl + i] = *(body + i); i = i + 1; }
         this.outLen = hl + n;
         this.outPos = 0;
+    }
+
+    /* /stream：分块传输（chunked）—— 每块单独 framing，客户端逐块收 */
+    private void prepareStream(s32 status) {
+        u8[] head = responseHeadChunked(status, this.hc.keepAlive);
+        s32 hl = arrLenU8(head);
+        char[] p1 = "chunk-1;";
+        char[] p2 = "chunk-2;";
+        char[] p3 = "chunk-3";
+        s32 n1 = arrLen(p1);
+        s32 n2 = arrLen(p2);
+        s32 n3 = arrLen(p3);
+        /* "8\r\nchunk-1;\r\n" 这类 framing：长度用 16 进制，这里都 < 16 */
+        s32 total = hl + (4 + n1) + (4 + n2) + (4 + n3) + 5;
+        u8[] out = new u8[total];
+        s32 k = 0;
+        s32 i = 0;
+        while (i < hl) { out[k] = head[i]; k = k + 1; i = i + 1; }
+        k = this.putChunkBytes(out, k, p1, n1);
+        k = this.putChunkBytes(out, k, p2, n2);
+        k = this.putChunkBytes(out, k, p3, n3);
+        out[k] = '0'; k = k + 1;
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        this.out = out;
+        this.outLen = k;
+        this.outPos = 0;
+    }
+
+    /* 写一块："<16 进制长度>\r\n<数据>\r\n"（这里数据都短于 16 字节） */
+    private s32 putChunkBytes(u8[] out, s32 k, char[] data, s32 n) {
+        char[] hex = "0123456789abcdef";
+        out[k] = (u8)hex[n]; k = k + 1;
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        s32 i = 0;
+        while (i < n) { out[k] = (u8)data[i]; k = k + 1; i = i + 1; }
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        return k;
     }
 
     private void flush() {

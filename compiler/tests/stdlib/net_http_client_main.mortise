@@ -1,0 +1,97 @@
+/* HTTP 客户端：定长与 chunked 响应、keep-alive 复用一条连接 */
+package demo.httpclient;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 服务端：一条连接上处理若干请求；/chunked 用分块传输 */
+class Srv implements Runnable {
+    self Listener* l;
+    public Srv(Listener* ll) { this.l = ll; }
+    public void run() {
+        TcpConn c = new TcpConn();
+        if (isErr((*this.l).accept(c))) return;
+        HttpConn hc = new HttpConn(&c, 8192);
+        while (true) {
+            s64 n = hc.readRequest();
+            if (n < 0) break;
+            if (n == 0 && hc.eof()) break;
+            hc.keepAlive = hc.req.wantsKeepAlive();
+            if (streq(hc.req.path, "/chunked")) {
+                if (isErr(hc.writeChunkedHead(200))) break;
+                char[] p1 = "hello ";
+                char[] p2 = "world";
+                hc.writeChunk((u8*)&p1[0], 6);
+                u8[] rest = new u8[5];
+                rest[0] = 'w'; rest[1] = 'o'; rest[2] = 'r'; rest[3] = 'l'; rest[4] = 'd';
+                hc.writeChunk(&rest[0], 5);
+                hc.writeChunkEnd();
+            } else if (streq(hc.req.path, "/fixed")) {
+                hc.writeText(200, "fixed-body");
+            } else if (streq(hc.req.path, "/echo")) {
+                hc.writePtr(200, hc.bodyPtr(), hc.bodyLen());
+            } else {
+                hc.writeText(404, "not found");
+            }
+            if (!hc.keepAlive) break;
+        }
+        c.close();
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+
+    Thread<Srv> t = new Thread<Srv>(new Srv(&l));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    HttpClient cl = new HttpClient(8192);
+    if (isErr(cl.connect(addrLoopback(la.port), 2000))) return 4;
+    char[] get = "GET";
+    char[] post = "POST";
+    u8[] dummy = new u8[1];
+    dummy[0] = 0;
+
+    /* ① chunked 响应：两块拼成 "hello world" */
+    if (isErr(cl.sendRequest(get, "/chunked", &dummy[0], 0))) return 5;
+    HttpResponse r1 = cl.readResponse();
+    if (r1 == null) return 6;
+    if (r1.status != 200) return 7;
+    if (!r1.chunked) return 8;
+    if (r1.bodyLen != 11) return 9;
+    if (r1.body[0] != 'h' || r1.body[5] != ' ' || r1.body[10] != 'd') return 10;
+
+    /* ② 定长响应（同一条连接，keep-alive） */
+    if (isErr(cl.sendRequest(get, "/fixed", &dummy[0], 0))) return 11;
+    HttpResponse r2 = cl.readResponse();
+    if (r2 == null) return 12;
+    if (r2.status != 200) return 13;
+    if (r2.chunked) return 14;
+    if (r2.contentLength != 10) return 15;
+    if (r2.bodyLen != 10) return 16;
+    if (r2.body[0] != 'f' || r2.body[9] != 'y') return 17;
+
+    /* ③ POST 回显（请求带定长 body，响应定长） */
+    u8[] payload = new u8[4];
+    payload[0] = 'p'; payload[1] = 'i'; payload[2] = 'n'; payload[3] = 'g';
+    if (isErr(cl.sendRequest(post, "/echo", &payload[0], 4))) return 18;
+    HttpResponse r3 = cl.readResponse();
+    if (r3 == null) return 19;
+    if (r3.status != 200) return 20;
+    if (r3.bodyLen != 4) return 21;
+    if (r3.body[0] != 'p' || r3.body[3] != 'g') return 22;
+
+    /* ④ 404 */
+    if (isErr(cl.sendRequest(get, "/nope", &dummy[0], 0))) return 23;
+    HttpResponse r4 = cl.readResponse();
+    if (r4 == null) return 24;
+    if (r4.status != 404) return 25;
+
+    cl.close();
+    t.join();
+    l.close();
+    return 0;
+}
