@@ -2299,6 +2299,9 @@ public class HttpClient {
     self usize cap;
     self s32 pos;      /* 已消费 */
     self usize len;    /* 已有 */
+    public SockAddr target;   /* 上次 connect 的目标（重连用） */
+    self s32 timeout;
+    self bool haveTarget;
 
     public HttpClient(s32 capacity) {
         this.conn = new TcpConn();
@@ -2308,10 +2311,18 @@ public class HttpClient {
         this.buf = new char[n];
         this.pos = 0;
         this.len = 0;
+        this.target = new SockAddr();
+        this.timeout = 2000;
+        this.haveTarget = false;
     }
 
     /* 建连（顺带设收发超时）→ 0 / -errno */
     public s64 connect(SockAddr to, s32 timeoutMs) {
+        /* connect 按值收地址（会 move）：先把目标记下来 */
+        this.target.ip = to.ip;
+        this.target.port = to.port;
+        this.timeout = timeoutMs;
+        this.haveTarget = true;
         s64 r = this.conn.connect(to);
         if (isErr(r)) return r;
         this.conn.setRecvTimeout(timeoutMs);
@@ -2319,6 +2330,33 @@ public class HttpClient {
         this.pos = 0;
         this.len = 0;
         return 0;
+    }
+
+    /* 重连到上次 connect 的目标（keep-alive 连接被对端关掉后重试用）→ 0 / -errno */
+    public s64 reconnect() {
+        if (!this.haveTarget) return -107;
+        this.conn.close();
+        this.pos = 0;
+        this.len = 0;
+        s64 r = this.conn.connect(this.target);
+        if (isErr(r)) return r;
+        this.conn.setRecvTimeout(this.timeout);
+        this.conn.setSendTimeout(this.timeout);
+        return 0;
+    }
+
+    /* 发一个请求并读响应；连接已被对端关闭时自动重连重试一次 → HttpResponse / null */
+    public HttpResponse exchange(char[] method, char[] path, u8* body, s32 n) {
+        if (isErr(this.sendRequest(method, path, body, n))) {
+            if (isErr(this.reconnect())) return null;
+            if (isErr(this.sendRequest(method, path, body, n))) return null;
+        }
+        HttpResponse r = this.readResponse();
+        if (r != null) return r;
+        /* 读失败（对端已关 keep-alive 连接）：重连再来一次 */
+        if (isErr(this.reconnect())) return null;
+        if (isErr(this.sendRequest(method, path, body, n))) return null;
+        return this.readResponse();
     }
 
     public void close() { this.conn.close(); }
