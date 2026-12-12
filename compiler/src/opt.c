@@ -2583,6 +2583,93 @@ static int pass_bool_chain(struct opt *o)
     return changed;
 }
 
+/* ---------- 小函数内联 ----------
+ *
+ * 只内联「单块、无栈、无调用、无标签」的叶函数：函数体里没有 rbp/rsp 内存操作数、
+ * 没有 push/pop、不写 callee-saved 寄存器、以 ret 结束、指令数不超过 12。
+ * 这种函数体只剩寄存器运算，形参按 ABI 已经在 rdi/rsi/... 里、结果在 rax 里，
+ * 把 call 换成函数体本身即可（省掉 call/ret 与被调方的帧）。 */
+#define INLINE_MAX_BODY 12
+#define INLINE_MAX_CAND 64
+
+struct inline_cand {
+    char name[128];
+    char line[INLINE_MAX_BODY][192];
+    int n;
+};
+
+static int inline_collect(struct opt *o, struct inline_cand *out, int max)
+{
+    int nc = 0;
+    for (int i = 0; i < o->n && nc < max; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) continue;
+        char nm[128];
+        label_text(&o->v[i], nm, sizeof nm);
+        if (nm[0] == '.' || is_handler_label(nm)) continue;
+        if (strncmp(nm, "__", 2) == 0) continue;
+        int first = next_live(o, i + 1);
+        if (first < 0) continue;
+        int end = -1;
+        for (int j = first; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind == IK_RAW) { end = j; break; }
+            if (o->v[j].kind != IK_LABEL) continue;
+            char t[128];
+            label_text(&o->v[j], t, sizeof t);
+            if (is_handler_label(t) || t[0] != '.') { end = j; break; }
+            break;                                  /* 体内有标签：不是单块，放弃 */
+        }
+        if (end < 0) continue;
+        int n = 0;
+        int bad = 0;
+        int saw_ret = 0;
+        for (int j = first; j < end && !bad; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind != IK_INSN) { bad = 1; break; }
+            struct insn *in = &o->v[j].in;
+            if (!in->known) { bad = 1; break; }
+            if (strcmp(in->mnem, "call") == 0) { bad = 1; break; }
+            if (strcmp(in->mnem, "push") == 0 || strcmp(in->mnem, "pop") == 0 ||
+                strcmp(in->mnem, "leave") == 0) { bad = 1; break; }
+            if (in->wr & ((1u << 4) | (1u << 5) | (1u << 3) | (1u << 12) | (1u << 13) | (1u << 14) | (1u << 15))) { bad = 1; break; }
+            for (int k = 0; k < in->nop; k++)
+                if (in->op[k].kind == OP_MEM && (strstr(in->op[k].mem, "rbp") || strstr(in->op[k].mem, "rsp") || strstr(in->op[k].mem, "rip"))) { bad = 1; break; }
+            if (bad) break;
+            if (in->flow == FLOW_RET) { saw_ret = 1; break; }
+            if (in->flow != FLOW_NEXT) { bad = 1; break; }
+            if (n >= INLINE_MAX_BODY) { bad = 1; break; }
+            copy_text(out[nc].line[n], sizeof out[nc].line[n], o->v[j].text);
+            n = n + 1;
+        }
+        if (bad || !saw_ret || n == 0) continue;
+        copy_text(out[nc].name, sizeof out[nc].name, nm);
+        out[nc].n = n;
+        nc = nc + 1;
+    }
+    return nc;
+}
+
+static int pass_inline(struct opt *o)
+{
+    struct inline_cand *cand = (struct inline_cand *)calloc(INLINE_MAX_CAND, sizeof(struct inline_cand));
+    if (!cand) return 0;
+    int nc = inline_collect(o, cand, INLINE_MAX_CAND);
+    int changed = 0;
+    for (int i = o->n - 1; i >= 0 && nc > 0; i--) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        if (!in->known || strcmp(in->mnem, "call") != 0 || in->nop != 1 || in->op[0].kind != OP_SYM) continue;
+        for (int c = 0; c < nc; c++) {
+            if (strcmp(in->op[0].text, cand[c].name) != 0) continue;
+            rewrite(o, i, "%s", cand[c].line[0]);
+            for (int k = 1; k < cand[c].n; k++) item_insert(o, i + k, cand[c].line[k]);
+            changed = 1;
+            break;
+        }
+    }
+    free(cand);
+    return changed;
+}
 static int pass_flow(struct opt *o)
 {
     int changed = 0;
@@ -3250,6 +3337,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_load_fwd(&o);
         changed |= pass_licm(&o);
         changed |= pass_cdqe(&o);
+        changed |= pass_inline(&o);
         changed |= pass_div_imm(&o);
         changed |= pass_lhs_delay(&o);
         changed |= pass_lea_index(&o);
