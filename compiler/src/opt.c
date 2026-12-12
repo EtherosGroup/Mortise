@@ -1878,6 +1878,223 @@ static int pass_cdqe(struct opt *o)
     return changed;
 }
 
+/* ---------- 除以常量的强度削减 ---------- */
+/* `mov ecx, K; cdq; idiv ecx`（32 位）与 `mov ecx, K; cqo; idiv rcx`（64 位）
+ * 在 K 为正常量时改写为魔数乘法 + 移位；K 是 2 的幂时用移位与掩码。
+ * 商在 rax、余数在 rdx（与原 idiv 一致），只生成仍然活跃的那一侧。
+ * 魔数用 Granlund-Montgomery 形式：trunc(x/d) = ((x*M) >> (N+s)) - (x >> (N-1))，
+ * 其中 M = floor(2^(N+s)/d) + 1；生成前用 __int128 抽样验证，验证不过就退回 idiv。 */
+
+static int div_magic_ok(unsigned long long M, int s, long long d, int N)
+{
+    /* 精确判据（不是抽样）：M = floor(2^(N+s)/d) + 1，误差 e = M*d - 2^(N+s)。
+     * 负数侧恒等（推导见实现说明）；正数侧的误差极值点在「小于 2^(N-1) 且
+     * x ≡ d-1 (mod d)」的最大 x 上，要求 x*e < 2^(N+s)。 */
+    unsigned __int128 two = ((unsigned __int128)1 << (N + s));
+    unsigned __int128 prod = (unsigned __int128)M * (unsigned __int128)d;
+    if (prod <= two) return 0;
+    unsigned __int128 e = prod - two;
+    if (e >= (unsigned __int128)d) return 0;
+    unsigned long long L = (((unsigned long long)1) << (N - 1)) - 1;
+    unsigned long long r = L % (unsigned long long)d;
+    unsigned long long delta = (r + 1) % (unsigned long long)d;   /* 使 xw ≡ d-1 (mod d) */
+    unsigned long long xw = L - delta;
+    return (unsigned __int128)xw * e < two;
+}
+
+/* 为有符号除法 x/d 求 (M, s)；返回 0 表示不适合改写 */
+static int div_find_magic(long long d, int N, unsigned long long *M_out, int *s_out)
+{
+    if (d <= 1) return 0;
+    for (int s = 0; s < N; s++) {
+        unsigned __int128 num = ((unsigned __int128)1 << (N + s));
+        unsigned __int128 M = num / (unsigned __int128)d + 1;
+        if (M >= ((unsigned __int128)1 << N)) continue;
+        /* 64 位的魔数用 imul（有符号）乘进去，必须落在正数范围 */
+        if (N == 64 && M >= ((unsigned __int128)1 << 63)) continue;
+        if (!div_magic_ok((unsigned long long)M, s, d, N)) continue;
+        *M_out = (unsigned long long)M;
+        *s_out = s;
+        return 1;
+    }
+    return 0;
+}
+
+/* 生成改写序列；返回条数（<= 0 表示放弃）。R 为可用的暂存寄存器编号。 */
+static int div_emit(int N, long long d, unsigned long long M, int s, int qlive, int rlive,
+                    int R, char seq[][192])
+{
+    int n = 0;
+    int pow2 = ((d & (d - 1)) == 0) && d > 1;
+    const char *r64 = reg_name(R, 64);
+    if (!r64) return -1;
+    char r32[16];
+    snprintf(r32, sizeof r32, "%s", reg_name(R, 32) ? reg_name(R, 32) : r64);
+    (void)qlive;
+    if (pow2) {
+        int k = 0;
+        while ((1LL << k) < d) k++;
+        /* 有符号除法向零截断：余数不是简单的 x & (d-1)（负数时要取反），
+         * 统一用 r = x - q*d 算。rdx 拿来当临时（它的旧值只是 cdq/cqo 的符号掩码） */
+        if (N == 32) {
+            if (rlive) snprintf(seq[n++], 192, "    mov %s, eax", r32);
+            snprintf(seq[n++], 192, "    mov edx, eax");
+            snprintf(seq[n++], 192, "    sar edx, 31");
+            snprintf(seq[n++], 192, "    and edx, %lld", d - 1);
+            snprintf(seq[n++], 192, "    add eax, edx");
+            snprintf(seq[n++], 192, "    sar eax, %d", k);
+            if (rlive) {
+                snprintf(seq[n++], 192, "    imul edx, eax, %lld", d);
+                snprintf(seq[n++], 192, "    sub %s, edx", r32);
+                snprintf(seq[n++], 192, "    mov edx, %s", r32);
+            }
+        } else {
+            if (rlive) snprintf(seq[n++], 192, "    mov %s, rax", r64);
+            snprintf(seq[n++], 192, "    mov rdx, rax");
+            snprintf(seq[n++], 192, "    sar rdx, 63");
+            snprintf(seq[n++], 192, "    and rdx, %lld", d - 1);
+            snprintf(seq[n++], 192, "    add rax, rdx");
+            snprintf(seq[n++], 192, "    sar rax, %d", k);
+            if (rlive) {
+                snprintf(seq[n++], 192, "    imul rdx, rax, %lld", d);
+                snprintf(seq[n++], 192, "    sub %s, rdx", r64);
+                snprintf(seq[n++], 192, "    mov rdx, %s", r64);
+            }
+        }
+        return n;
+    }
+    if (N == 32) {
+        /* cdq 被本序列替换掉了，符号掩码要自己算一条 */
+        if (rlive) {
+            snprintf(seq[n++], 192, "    mov %s, eax", r32);
+            snprintf(seq[n++], 192, "    cdq");
+            snprintf(seq[n++], 192, "    movsxd rax, eax");
+            snprintf(seq[n++], 192, "    mov ecx, %llu", M);
+            snprintf(seq[n++], 192, "    imul rax, rcx");
+            snprintf(seq[n++], 192, "    sar rax, %d", 32 + s);
+            snprintf(seq[n++], 192, "    sub eax, edx");
+            snprintf(seq[n++], 192, "    imul edx, eax, %lld", d);
+            snprintf(seq[n++], 192, "    sub %s, edx", r32);
+            snprintf(seq[n++], 192, "    mov edx, %s", r32);
+        } else {
+            snprintf(seq[n++], 192, "    cdq");
+            snprintf(seq[n++], 192, "    movsxd rax, eax");
+            snprintf(seq[n++], 192, "    mov ecx, %llu", M);
+            snprintf(seq[n++], 192, "    imul rax, rcx");
+            snprintf(seq[n++], 192, "    sar rax, %d", 32 + s);
+            snprintf(seq[n++], 192, "    sub eax, edx");
+        }
+        return n;
+    }
+    /* N == 64 */
+    snprintf(seq[n++], 192, "    mov %s, rax", r64);
+    snprintf(seq[n++], 192, "    mov rcx, %llu", M);
+    snprintf(seq[n++], 192, "    imul rcx");
+    if (s > 0) snprintf(seq[n++], 192, "    sar rdx, %d", s);
+    snprintf(seq[n++], 192, "    mov rax, rdx");
+    snprintf(seq[n++], 192, "    mov rdx, %s", r64);
+    snprintf(seq[n++], 192, "    sar rdx, 63");
+    snprintf(seq[n++], 192, "    sub rax, rdx");
+    if (rlive) {
+        snprintf(seq[n++], 192, "    imul rdx, rax, %lld", d);
+        snprintf(seq[n++], 192, "    sub %s, rdx", r64);
+        snprintf(seq[n++], 192, "    mov rdx, %s", r64);
+    } else {
+        /* 余数不需要：edx 的值无所谓 */
+    }
+    return n;
+}
+
+static int pass_div_imm(struct opt *o)
+{
+    struct cgraph g;
+    if (!build_cfg(o, &g)) { cg_free(&g); return 0; }
+    if (!compute_liveness(o, &g)) { cg_free(&g); return 0; }
+    int changed = 0;
+    /* 从后往前：插入的指令只会落在已处理过的位置之后，活跃性数据不会失效 */
+    for (int i = o->n - 1; i >= 0; i--) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *idiv = &o->v[i].in;
+        if (!idiv->known || (strcmp(idiv->mnem, "idiv") != 0)) continue;
+        if (idiv->nop != 1 || idiv->op[0].kind != OP_REG) continue;
+        int N = idiv->op[0].bits == 64 ? 64 : 32;
+        int dreg = idiv->op[0].reg;
+        int p = prev_live(o, i);
+        if (p < 0 || o->v[p].kind != IK_INSN) continue;
+        struct insn *sign = &o->v[p].in;
+        if (!sign->known) continue;
+        if (N == 32 && strcmp(sign->mnem, "cdq") != 0) continue;
+        if (N == 64 && strcmp(sign->mnem, "cqo") != 0) continue;
+        /* 常量可能在 cdq/cqo 之前几条（码生会先装除数、再装被除数）：
+         * 向前找 mov <dreg>, IMM，且中间没有别的写 dreg 的指令 */
+        int m0 = -1;
+        {
+            int q = p;
+            for (int step = 0; step < 6; step++) {
+                q = prev_live(o, q);
+                if (q < 0 || o->v[q].kind != IK_INSN) break;
+                struct insn *b = &o->v[q].in;
+                if (!b->known) break;
+                if (b->wr & (1u << dreg)) {
+                    if (strcmp(b->mnem, "mov") == 0 && b->nop == 2 && b->op[0].kind == OP_REG &&
+                        b->op[0].reg == dreg && b->op[1].kind == OP_IMM) { m0 = q; }
+                    break;                     /* 找到定义点，或者遇到别的写 dreg */
+                }
+            }
+        }
+        if (m0 < 0) continue;
+        struct insn *mv = &o->v[m0].in;
+        long long d = 0;
+        if (!imm_value(mv->op[1].text, &d)) continue;
+        if (d <= 1) continue;
+        unsigned live = g.after[i];
+        if (live & (1u << FLAG_BIT)) continue;            /* 条件码还有用 */
+        int qlive = (live & (1u << 0)) != 0;
+        int rlive = (live & (1u << 2)) != 0;
+        if (!qlive && !rlive) {                            /* 结果没人要：整段删掉 */
+            o->v[m0].deleted = 1; o->v[p].deleted = 1; o->v[i].deleted = 1;
+            changed = 1;
+            continue;
+        }
+        /* 除数寄存器在 idiv 之后不能还活跃（原序列把它留给后续代码） */
+        if (live & (1u << dreg)) continue;
+        if (N == 32) {
+            if (d > 2147483647LL) continue;
+        } else {
+            if (d > 2147483647LL) continue;                /* imul 立即数按 imm32 符号扩展 */
+        }
+        unsigned long long M = 0;
+        int s = 0;
+        int is_pow2 = ((d & (d - 1)) == 0);
+        if (!is_pow2 && !div_find_magic(d, N, &M, &s)) continue;
+        /* 暂存寄存器：不在活跃集合里，且不是 rax/rcx/rdx */
+        int R = -1;
+        static const int CAND[] = { 11, 10, 9, 8, 6, 7, 3, 12, 13, 15 };
+        for (size_t c = 0; c < sizeof CAND / sizeof CAND[0]; c++) {
+            int r = CAND[c];
+            if (r == dreg) continue;
+            if (live & (1u << r)) continue;
+            R = r;
+            break;
+        }
+        if (R < 0) continue;
+        char seq[16][192];
+        int n = div_emit(N, d, M, s, qlive, rlive, R, seq);
+        if (n <= 0) continue;
+        /* 常量装载点删除；序列从 cdq/cqo 处开始，其余插到 idiv 之后 */
+        o->v[m0].deleted = 1;
+        rewrite(o, p, "%s", seq[0]);
+        if (n > 1) rewrite(o, i, "%s", seq[1]);
+        else o->v[i].deleted = 1;
+        for (int k = 2; k < n; k++) {
+            if (!item_insert(o, i + 1 + (k - 2), seq[k])) return changed;
+        }
+        changed = 1;
+    }
+    cg_free(&g);
+    return changed;
+}
+
 /* ---------- 控制流整理 ---------- */
 /* jmp 到下一条标签 → 删 jmp；无条件转移之后的指令（到下一个标签前）不可达 → 删 */
 static int is_terminator(const struct insn *in)
@@ -2552,6 +2769,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_load_fwd(&o);
         changed |= pass_licm(&o);
         changed |= pass_cdqe(&o);
+        changed |= pass_div_imm(&o);
         changed |= pass_lhs_delay(&o);
         changed |= pass_lea_index(&o);
         changed |= pass_imul_imm(&o);

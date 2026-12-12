@@ -919,7 +919,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     }
     /* 单操作数乘除与一元运算：F7 /ext（64 位加 REX.W） */
     if (strcmp(op, "idiv") == 0 || strcmp(op, "div") == 0 ||
-        strcmp(op, "neg") == 0 || strcmp(op, "not") == 0 || strcmp(op, "mul") == 0) {
+        strcmp(op, "neg") == 0 || strcmp(op, "not") == 0 || strcmp(op, "mul") == 0 ||
+        (strcmp(op, "imul") == 0 && strchr(rs, ',') == NULL)) {
         int ext = (strcmp(op, "not") == 0) ? 2 :
                   (strcmp(op, "neg") == 0) ? 3 :
                   (strcmp(op, "mul") == 0) ? 4 :

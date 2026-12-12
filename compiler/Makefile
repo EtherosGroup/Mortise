@@ -132,6 +132,11 @@ test-opt: $(BIN)
 	if grep -q "setl al" build/opt-loop.s; then \
 	  echo "FAIL(opt): 比较未融合为条件跳转"; fail=1; \
 	else echo "PASS(opt): 比较→分支融合（无布尔物化）"; fi; \
+	$(BIN) --emit tests/opt/div_const.mortise > build/opt-div.s 2>/dev/null; \
+	$(BIN) --emit --no-opt tests/opt/div_const.mortise > build/optn-div.s 2>/dev/null; \
+	da=$$(grep -c 'idiv' build/opt-div.s); db=$$(grep -c 'idiv' build/optn-div.s); \
+	if [ "$$db" -gt 0 ] && [ "$$da" -eq 0 ]; then echo "PASS(opt): 除以常量的 idiv $$db → 0（魔数乘法）"; \
+	else echo "FAIL(opt): 除以常量未改写（idiv $$db → $$da）"; fail=1; fi; \
 	loop_body=$$(sed -n '/^\.L1:/,/^\.L2:/p' build/opt-loop.s); \
 	if echo "$$loop_body" | grep -q '\[rbp'; then \
 	  echo "FAIL(opt): 循环体内仍有栈槽访问（未提升到寄存器）"; fail=1; \
