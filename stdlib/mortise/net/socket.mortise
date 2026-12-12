@@ -1390,6 +1390,9 @@ public class HttpRequest {
 
     public bool isGet()  { return streq(method, "GET"); }
     public bool isPost() { return streq(method, "POST"); }
+    public bool isHead() { return streq(method, "HEAD"); }
+    public bool isPut()  { return streq(method, "PUT"); }
+    public bool isDelete() { return streq(method, "DELETE"); }
 }
 
 /* 逐字符比较两个 char[]（长度取数组头，不比 0 结尾）
@@ -1790,6 +1793,7 @@ public class HttpConn {
             }
             scan = this.rlen - 3;
             if (scan < 0) scan = 0;
+            if (this.rlen >= this.rcap) return -90;      /* EMSGSIZE：请求头装不进缓冲 */
             s64 n = this.fill();
             if (n < 0) return n;
             if (n == 0) return 0;
@@ -1813,6 +1817,12 @@ public class HttpConn {
 
     public s64 writeText(s32 status, char[] text) {
         return this.writePtr(status, (u8*)&text[0], arrLen(text));
+    }
+
+    /* HEAD 响应：写头（带 Content-Length）但不发 body */
+    public s64 writeHeadOnly(s32 status, s32 contentLength) {
+        u8[] head = responseHead(status, contentLength, this.keepAlive);
+        return (*this.conn).send(head, (s64)arrLenU8(head));
     }
 
     /* ---- 分块传输（chunked）：长度未知时逐块写 ---- */

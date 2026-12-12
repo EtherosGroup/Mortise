@@ -1,0 +1,108 @@
+/* HEAD 响应（只有头、没有 body）与超大请求头 → -EMSGSIZE */
+package demo.head;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 子串查找（hay 前 len 字节里找 needle） */
+bool hasStr(char[] hay, s32 len, char[] needle) {
+    s32 n = arrLen(needle);
+    s32 i = 0;
+    while (i + n <= len) {
+        bool ok = true;
+        s32 j = 0;
+        while (j < n) {
+            if (hay[i + j] != needle[j]) { ok = false; break; }
+            j = j + 1;
+        }
+        if (ok) return true;
+        i = i + 1;
+    }
+    return false;
+}
+
+class Srv implements Runnable {
+    self Listener* l;
+    self s32 code;       /* 2 = 超大请求头报了 -90，1 = 其它 */
+    public Srv(Listener* ll) { this.l = ll; this.code = 0; }
+    public void run() {
+        /* 第一条连接：HEAD → 只回头 */
+        TcpConn c = new TcpConn();
+        if (isErr((*this.l).accept(c))) return;
+        HttpConn hc = new HttpConn(&c, 4096);
+        s64 n = hc.readRequest();
+        if (n < 0) { c.close(); return; }
+        if (hc.req.isHead()) hc.writeHeadOnly(200, 5);
+        else hc.writeText(200, "hello");
+        c.close();
+
+        /* 第二条连接：超大请求头 → -EMSGSIZE */
+        TcpConn c2 = new TcpConn();
+        if (isErr((*this.l).accept(c2))) return;
+        HttpConn hc2 = new HttpConn(&c2, 4096);
+        s64 n2 = hc2.readRequest();
+        if (n2 == -90) this.code = 2;
+        else this.code = 1;
+        c2.close();
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+
+    Thread<Srv> t = new Thread<Srv>(new Srv(&l));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    /* ① HEAD */
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 4;
+    char[] head = "HEAD /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    u8[] req = new u8[arrLen(head)];
+    s32 i = 0;
+    while (i < arrLen(head)) { req[i] = (u8)head[i]; i = i + 1; }
+    if (isErr(c.send(req, (s64)arrLen(head)))) return 5;
+
+    char[] resp = new char[1024];
+    s32 got = 0;
+    while (true) {
+        s64 r = c.recvPtr((u8*)&resp[got], (s64)(1024 - got));
+        if (r <= 0) break;
+        got = got + (s32)r;
+        if (got >= 1024) break;
+    }
+    c.close();
+
+    /* ② 超大请求头（> 4096 缓冲） */
+    TcpConn c2 = new TcpConn();
+    if (isErr(c2.connect(addrLoopback(la.port)))) return 10;
+    char[] pre = "GET /y HTTP/1.1\r\nHost: x\r\nX-Big: ";
+    s32 preLen = arrLen(pre);
+    u8[] big = new u8[preLen + 5000];
+    s32 k = 0;
+    while (k < preLen) { big[k] = (u8)pre[k]; k = k + 1; }
+    s32 fill = 0;
+    while (fill < 5000) { big[k] = (u8)'a'; k = k + 1; fill = fill + 1; }
+    s32 sent = 0;
+    while (sent < k) {
+        s64 w = c2.sendPtr(&big[sent], (s64)(k - sent));
+        if (isErr(w)) break;
+        sent = sent + (s32)w;
+    }
+    c2.close();
+
+    t.join();
+    Srv done = t.take();
+
+    /* 断言（放在两条连接都跑完之后，避免提前 return 把服务端线程晾在 accept 上） */
+    if (got <= 0) return 6;
+    if (done.code != 2) return 11;
+    if (got < 4) return 7;
+    if (resp[got - 1] != 10 || resp[got - 2] != 13 || resp[got - 3] != 10 || resp[got - 4] != 13) return 8;
+    char[] needle = "Content-Length: 5";
+    if (!hasStr(resp, got, needle)) return 9;
+    l.close();
+    return 0;
+}
