@@ -4,7 +4,7 @@
 层内每个 `.mortise` 文件是一个 `library namespace`，库路径为 `mortise.<层>.<库名>`。
 编译器侧的统一入口是 `--stdlib <仓库>/stdlib/mortise`（`--stdlib` 递归收录子目录，第 905 轮）。
 
-共 **57 个库文件、10 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
+共 **58 个库文件、10 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
 规范库只有两个：`mortise.lang.std`（规范 §3.5 / §16.2 的 `String`）与 `mortise.io.stdio`（Linux 宿主 I/O）；
 其余全部是**实现扩展**（规范未定义，随编译器分发）。
 
@@ -146,6 +146,7 @@ Java 无对应包（本项目自定义），2 个文件共用 `package mortise.d
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
 | `mortise/net/socket.mortise` | `mortise.net.socket` | **Linux 宿主 TCP/UDP 网络**：`SockAddr`（`encode` / `text`）+ 工厂 `addr` / `addrAny` / `addrLoopback` / `parseIp`；`TcpConn`（`connect` / `send` / `recv` / `recvFull` / `shutdownWrite` / `close` / `isOpen`）；`Listener`（`listen` / `accept` / `close`）；`UdpSock`（`open` / `sendTo` / `recvFrom` / `close`）；`PollItem` / `PollSet`（poll(2) 集合，打包缓冲复用）`PollHandler` / `PollLoop`（事件循环：watch / close / setEvents / runOnce / runFor / after + cancelTimer 一次性定时器；回调返回 false 取消监听）`HttpConn`（缓冲 HTTP 连接：readRequest / bodyPtr / bodyLen / writePtr / keepAlive / writeChunkedHead + writeChunk + writeChunkEnd 分块响应；`parseRequest` 返回请求对象，`wantsKeepAlive()` 判定长连接）；`HttpResponse`（status / chunked / contentLength / body / bodyLen）与 `HttpClient`（阻塞客户端：connect / sendRequest / readResponse，读定长与 chunked）；DNS：`dnsBuildQuery` / `dnsParseA` / `dnsLookup` / `dnsReadResolv` / `resolve`（A 记录，UDP + resolv.conf）；非阻塞取回 `HttpScan` / `AsyncFetch`（跑在 PollLoop 上，`TcpConn.connectNonBlocking` + `connectCheck`），`POLLIN` / `POLLOUT` / `POLLERR` / `POLLHUP` 事件位）；`HttpRequest`（`isGet` / `isPost` / `parseRequest` / `readRequest` / `responseHead` / `writeResponse` / `writeText` / `statusText`）；常量 `AF_INET` / `SOCK_STREAM` / `SOCK_DGRAM` / `SOL_SOCKET` / `SO_REUSEADDR` / `SO_ERROR` / `SHUT_WR` / `SHUT_RDWR` / `F_GETFL` / `F_SETFL` / `O_NONBLOCK` / `setNonBlocking`；错误 `isErr` / `errnoOf` / `errName`（原 `net` 库） |
+| `mortise/net/coio.mortise` | `mortise.net.coio` | **协程 + 事件循环**（第 1030 轮）：`CoLoop(capacity)`（`await(Coroutine*, fd, events)` 让当前协程等到 fd 就绪、返回事件位；`runOnce(Sched*, ms)` / `runUntilDone(Sched*, maxRounds)` / `size()`）；让协程里能用顺序写法做非阻塞 I/O（连接/发送/收响应各自 await 一次） |
 
 ### 数学统计层 `mortise.math`
 

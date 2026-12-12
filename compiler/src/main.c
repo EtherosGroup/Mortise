@@ -1109,11 +1109,22 @@ static int gc_same_file(const char *a, const char *b)
     return 0;
 }
 
+/* live_files：本单元里**确实会发射代码**的文件（有保留的顶层函数/类）。
+ * 文本提及只在这些文件里算数 —— 否则「新加一个库文件提到 socket/co 的类」
+ * 就会把那些类在**每个**程序里都保留下来（实测 coio 让 wordcount --stdlib 从 33 KB 涨到 199 KB） */
+static const char *const *g_gc_live_files = NULL;
+static int g_gc_nlive_files = 0;
+
 static int class_name_mentioned_elsewhere(const char *name, const char *own_file)
 {
     for (int i = 0; i < g_gc_nfiles; i++) {
         if (gc_same_file(g_gc_paths[i], own_file)) continue;
-        if (g_gc_texts[i] && ident_mentioned_in_text(g_gc_texts[i], name)) return 1;
+        if (!g_gc_texts[i]) continue;
+        if (!ident_mentioned_in_text(g_gc_texts[i], name)) continue;
+        /* 只在「活文件」里提及才算：活文件为空（还没走到定点）时按旧行为放行 */
+        if (g_gc_nlive_files == 0) return 1;
+        for (int j = 0; j < g_gc_nlive_files; j++)
+            if (gc_same_file(g_gc_live_files[j], g_gc_paths[i])) return 1;
     }
     return 0;
 }
@@ -1296,6 +1307,7 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
         for (const struct mc_node *k = root; k && nkeep_names < 4000; k = k->next) {
             if (k->kind != MCN_CLASS) continue;
             const struct mc_class *ck = (const struct mc_class *)k;
+            g_gc_live_files = live_files; g_gc_nlive_files = nlive;
             if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
             if (ck->base.src_file) {
                 int dup = 0;
@@ -1393,6 +1405,7 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
                 if (k->kind != MCN_CLASS) continue;
                 const struct mc_class *ck = (const struct mc_class *)k;
+                g_gc_live_files = live_files; g_gc_nlive_files = nlive;
                 if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
                 if (!ck->base.src_file) continue;
                 int dup = 0;
@@ -1414,6 +1427,7 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             for (const struct mc_node *k = root; k && nlive < 64; k = k->next) {
                 if (k->kind != MCN_CLASS) continue;
                 const struct mc_class *ck = (const struct mc_class *)k;
+                g_gc_live_files = live_files; g_gc_nlive_files = nlive;
                 if (!class_is_kept(ck, entry_file, live_files, nlive)) continue;
                 if (!ck->base.src_file) continue;
                 int dup = 0;
