@@ -10,7 +10,7 @@ class Srv implements Runnable {
     public Srv(Listener* ll) { this.l = ll; }
     public void run() {
         s32 served = 0;
-        while (served < 4) {
+        while (served < 5) {
             served = served + 1;
             TcpConn c = new TcpConn();
             if (isErr((*this.l).accept(c))) break;
@@ -21,6 +21,18 @@ class Srv implements Runnable {
             if (streq(hc.req.path, "/a")) hc.writeText(200, "alpha");
             else if (streq(hc.req.path, "/b")) hc.writeText(200, "bravo");
             else if (streq(hc.req.path, "/c")) hc.writeText(200, "charlie");
+            else if (streq(hc.req.path, "/stream")) {
+                hc.writeChunkedHead(200);
+                char[] p1 = "hello ";
+                char[] p2 = "chunked";
+                u8[] a = new u8[6];
+                a[0] = 'h'; a[1] = 'e'; a[2] = 'l'; a[3] = 'l'; a[4] = 'o'; a[5] = ' ';
+                u8[] b = new u8[7];
+                b[0] = 'c'; b[1] = 'h'; b[2] = 'u'; b[3] = 'n'; b[4] = 'k'; b[5] = 'e'; b[6] = 'd';
+                hc.writeChunk(&a[0], 6);
+                hc.writeChunk(&b[0], 7);
+                hc.writeChunkEnd();
+            }
             else if (streq(hc.req.path, "/slow")) { /* 故意不回，等客户端超时 */ }
             else hc.writeText(404, "nf");
             if (!streq(hc.req.path, "/slow")) c.close();
@@ -56,6 +68,23 @@ s32 main() {
         guard = guard + 1;
     }
     if (loop.size() != 0) return 8;
+
+    /* chunked 响应：解包后应与定长响应一样可读 */
+    PollLoop loop3 = new PollLoop(8);
+    AsyncFetch fs = new AsyncFetch(4096, 3000);
+    char[] pstream = "/stream";
+    if (isErr(fs.start(&loop3, addrLoopback(la.port), pstream))) return 30;
+    guard = 0;
+    while (loop3.size() > 0 && guard < 100) { loop3.runOnce(100); guard = guard + 1; }
+    /* 兜底：若上面的取回没连上，这里补一条连接，避免服务端线程卡在 accept */
+    TcpConn probe = new TcpConn();
+    probe.connect(addrLoopback(la.port));
+    probe.close();
+    if (!fs.done() || fs.status() != 200) return 31;
+    if (fs.bodyLen() != 13) return 32;
+    u8* bp = fs.bodyPtr();
+    /* 注意：u8* 的下标访问用 bp[i]，别用 *(bp + i)（本夹具实测后者取到了非单字节值） */
+    if (bp[0] != 'h' || bp[5] != ' ' || bp[6] != 'c' || bp[12] != 'd') return 33;
 
     if (!fa.done() || !fb.done() || !fc.done()) return 9;
     if (fa.status() != 200 || fb.status() != 200 || fc.status() != 200) return 10;

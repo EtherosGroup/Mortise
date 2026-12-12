@@ -3003,6 +3003,20 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
             return (at && (at->tkind == MT_ARRAY || at->tkind == MT_PTR)) ? at->elem : NULL;
         }
         case MCN_CALL: return callee_ret_type(f, (const struct mc_call *)n);
+        case MCN_BINARY: {
+            /* 指针算术的类型仍是指针：*(p + 1) 的 expr_type 若是 NULL，
+             * 解引用就按默认 8 字节取值（u8* 上读出多字节垃圾） */
+            struct mc_binary *bin = (struct mc_binary *)n;
+            const struct mc_type *lt = expr_type(f, bin->l);
+            const struct mc_type *rt = expr_type(f, bin->r);
+            if (lt && (lt->tkind == MT_PTR || lt->tkind == MT_ARRAY) && rt &&
+                rt->tkind == MT_PRIMARY)
+                return lt;
+            if (rt && (rt->tkind == MT_PTR || rt->tkind == MT_ARRAY) && lt &&
+                lt->tkind == MT_PRIMARY)
+                return rt;
+            return NULL;
+        }
         case MCN_UNARY: {
             struct mc_unary *u = (struct mc_unary *)n;
             if (u->op == OP_AMP) return expr_type(f, u->operand);

@@ -1844,6 +1844,37 @@ public class HttpConn {
 
 /* ---------------- HTTP 客户端（阻塞、Content-Length / chunked） ---------------- */
 
+/* 解 chunked body（buf[start, end) 是完整的、以 0 块结尾的 body）→ 解出字节数 / -1 */
+public s32 httpDechunk(char[] buf, s32 start, s32 end, char[] out, s32 outOff) {
+    s32 p = start;
+    s32 w = 0;
+    s32 guard = 0;
+    while (p < end && guard < 65536) {
+        s32 e = p;
+        while (e + 1 < end && !(buf[e] == '\r' && buf[e + 1] == '\n')) e = e + 1;
+        if (e + 1 >= end) return -1;
+        u64 size = 0;
+        s32 q = p;
+        bool any = false;
+        while (q < e) {
+            s32 d = hexDigit(buf[q]);
+            if (d < 0) break;
+            size = size * 16 + (u64)d;
+            any = true;
+            q = q + 1;
+        }
+        if (!any) return -1;
+        p = e + 2;
+        if (size == 0) break;
+        if ((s32)size > end - p) return -1;
+        s32 i = 0;
+        while (i < (s32)size) { out[outOff + w] = buf[p + i]; w = w + 1; i = i + 1; }
+        p = p + (s32)size + 2;
+        guard = guard + 1;
+    }
+    return w;
+}
+
 /* 一个完整响应（body 整段读进内存） */
 public class HttpResponse {
     public s32 status;
@@ -1873,13 +1904,15 @@ public class HttpScan {
     public s32 bodyStart;
     public s32 bodyLen;
     public s32 contentLength;
-    public s32 state;        /* 0 未完成 / 1 完成 / -1 错 / -2 chunked */
+    public bool chunked;     /* 响应是 Transfer-Encoding: chunked */
+    public s32 state;        /* 0 未完成 / 1 完成 / -1 错 */
 
     public HttpScan() {
         this.status = 0;
         this.bodyStart = 0;
         this.bodyLen = 0;
         this.contentLength = -1;
+        this.chunked = false;
         this.state = 0;
     }
 
@@ -1948,8 +1981,46 @@ public class HttpScan {
             }
             p = e + 2;
         }
-        if (chunked) { this.state = -2; return -2; }
+        this.chunked = chunked;
         this.contentLength = cl;
+        if (chunked) {
+            /* 逐块找结束块：每块 = 16 进制长度行 + 数据 + CRLF */
+            s32 p2 = headLen;
+            s32 guard = 0;
+            while (guard < 4096) {
+                s32 e2 = p2;
+                while (e2 + 1 < len && !(buf[e2] == '\r' && buf[e2 + 1] == '\n')) e2 = e2 + 1;
+                if (e2 + 1 >= len) return 0;
+                u64 size = 0;
+                s32 q = p2;
+                bool any = false;
+                while (q < e2) {
+                    s32 d = hexDigit(buf[q]);
+                    if (d < 0) break;
+                    size = size * 16 + (u64)d;
+                    any = true;
+                    q = q + 1;
+                }
+                if (!any) { this.state = -1; return -1; }
+                p2 = e2 + 2;
+                if (size == 0) {
+                    /* 结束块之后是空行（允许 trailer，按空行为界） */
+                    s32 e3 = p2;
+                    while (e3 + 1 < len && !(buf[e3] == '\r' && buf[e3 + 1] == '\n')) e3 = e3 + 1;
+                    if (e3 + 1 >= len) return 0;
+                    this.bodyStart = headLen;
+                    this.bodyLen = p2 - headLen;
+                    this.state = 1;
+                    return 1;
+                }
+                if ((s32)size > len - p2) return 0;
+                p2 = p2 + (s32)size + 2;
+                if (p2 > len) return 0;
+                guard = guard + 1;
+            }
+            this.state = -1;
+            return -1;
+        }
         this.bodyStart = headLen;
         if (cl < 0) {
             /* 没有 Content-Length 也没有 chunked：读到对端关闭才算完整，扫描器不知道长度 */
@@ -2133,6 +2204,12 @@ public class AsyncFetch implements PollHandler {
     }
 
     private void finish() {
+        /* chunked：原地解包（去掉块框架后长度只会变小，读写不重叠） */
+        if (this.scan.chunked) {
+            s32 dn = httpDechunk(this.rbuf, this.scan.bodyStart, this.scan.bodyStart + this.scan.bodyLen, this.rbuf, this.scan.bodyStart);
+            if (dn < 0) { this.err = 94; this.state = 4; return; }
+            this.scan.bodyLen = dn;
+        }
         this.state = 3;
         if (this.timerId > 0) { (*this.loop).cancelTimer(this.timerId); this.timerId = 0; }
         (*this.loop).close(this.conn.fd);

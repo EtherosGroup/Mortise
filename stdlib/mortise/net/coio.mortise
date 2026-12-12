@@ -138,6 +138,15 @@ public class CoHttp {
 
         /* 结果写进调用方对象（字段赋值走 move，不产生悬垂引用） */
         (*out).status = scan.status;
+        if (scan.chunked) {
+            char[] decoded = new char[scan.bodyLen + 1];
+            s32 dn = httpDechunk(buf, scan.bodyStart, scan.bodyStart + scan.bodyLen, decoded, 0);
+            if (dn < 0) return false;
+            (*out).contentLength = -1;
+            (*out).len = dn;
+            (*out).body = decoded;
+            return true;
+        }
         (*out).contentLength = scan.contentLength;
         (*out).len = scan.bodyLen;
         s32 bn = scan.bodyLen;

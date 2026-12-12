@@ -12,7 +12,7 @@ class Srv implements Runnable {
     public Srv(Listener* ll) { this.l = ll; }
     public void run() {
         s32 served = 0;
-        while (served < 2) {
+        while (served < 3) {
             served = served + 1;
             TcpConn c = new TcpConn();
             if (isErr((*this.l).accept(c))) return;
@@ -21,6 +21,13 @@ class Srv implements Runnable {
             if (n < 0) { c.close(); continue; }
             if (streq(hc.req.path, "/a")) hc.writeText(200, "alpha");
             else if (streq(hc.req.path, "/b")) hc.writeText(200, "bravo");
+            else if (streq(hc.req.path, "/stream")) {
+                hc.writeChunkedHead(200);
+                u8[] x = new u8[5];
+                x[0] = 'c'; x[1] = 'h'; x[2] = 'u'; x[3] = 'n'; x[4] = 'k';
+                hc.writeChunk(&x[0], 5);
+                hc.writeChunkEnd();
+            }
             else hc.writeText(404, "nf");
             c.close();
         }
@@ -74,9 +81,17 @@ s32 main() {
     if (!sched.add(c1)) return 5;
     if (!sched.add(c2)) return 6;
 
+    /* 第三个协程取 chunked 响应（CoHttp 内部解包） */
+    char[] pstream = "/stream";
+    Fetch f3 = new Fetch(&cl, addrLoopback(la.port), pstream);
+    Coroutine c3 = new Coroutine(f3);
+    f3.me = &c3;
+    if (!c3.ok()) return 14;
+    if (!sched.add(c3)) return 15;
+
     /* 各推进一步：两个协程都应卡在等 fd 上（两条登记） */
     sched.runOnce();
-    if (cl.size() != 2) return 7;
+    if (cl.size() != 3) return 7;
 
     cl.runUntilDone(&sched, 200);
     if (sched.pending() != 0) return 8;
@@ -85,6 +100,9 @@ s32 main() {
     if (f1.resp.len != 5 || f2.resp.len != 5) return 11;
     if (f1.resp.body[0] != 'a' || f1.resp.body[4] != 'a') return 12;
     if (f2.resp.body[0] != 'b' || f2.resp.body[4] != 'o') return 13;
+    if (!f3.got || f3.resp.status != 200) return 16;
+    if (f3.resp.len != 5) return 17;
+    if (f3.resp.body[0] != 'c' || f3.resp.body[4] != 'k') return 18;
 
     l.close();
     return 0;
