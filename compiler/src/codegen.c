@@ -8858,6 +8858,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "__thread_states:\n    .zero 192\n");   /* 4 槽 × 48 字节；[32]=pid */
     braw(b, "    .globl __heap_lock\n");
     braw(b, "__heap_lock:\n    .zero 4\n");
+    braw(b, "    .globl __heap_mt\n");
+    braw(b, "__heap_mt:\n    .zero 8\n");   /* 0 = 进程还没起过线程，分配不必加锁 */
 
     /* 堆上限（0 = 不限）放 .data；堆本体按需 mmap，不再有静态 __heap_start 区 */
     braw(b, ".section .data\n");
@@ -8881,8 +8883,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, "    .global __heap_lock_release\n");
     braw(b, "__heap_lock_release:\n");
-    braw(b, "    mfence\n");
-    braw(b, "    mov dword ptr [rip + __heap_lock], 0\n");
+    braw(b, "    mov dword ptr [rip + __heap_lock], 0\n");   /* x86 TSO：store-store 有序，普通存储即为 release */
     braw(b, "    ret\n");
     /* ---- 线程运行时----
      *
@@ -8977,6 +8978,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    xor edx, edx\n");
     braw(b, "    xor r10d, r10d\n");
     braw(b, "    xor r8d, r8d\n");
+    braw(b, "    mov qword ptr [rip + __heap_mt], 1\n");   /* 之后所有分配都加锁 */
     braw(b, "    mov eax, 56\n");                  /* __NR_clone */
     braw(b, "    syscall\n");
     braw(b, "    test rax, rax\n");
@@ -9209,6 +9211,10 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, "    .global __alloc\n");
     braw(b, "__alloc:\n");
+    braw(b, "    cmp qword ptr [rip + __heap_mt], 0\n");
+    braw(b, "    jne .Lalloc_locked\n");
+    braw(b, "    jmp __alloc_nolock\n");
+    braw(b, ".Lalloc_locked:\n");
     braw(b, "    push rdi\n");
     braw(b, "    call __heap_lock_acquire\n");
     braw(b, "    pop rdi\n");
@@ -9425,6 +9431,10 @@ static void emit_runtime(struct buf *b)
     braw(b, "__free:\n");
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_null_w\n");
+    braw(b, "    cmp qword ptr [rip + __heap_mt], 0\n");
+    braw(b, "    jne .Lfree_locked\n");
+    braw(b, "    jmp __free_nolock\n");
+    braw(b, ".Lfree_locked:\n");
     braw(b, "    push rdi\n");
     braw(b, "    call __heap_lock_acquire\n");
     braw(b, "    pop rdi\n");

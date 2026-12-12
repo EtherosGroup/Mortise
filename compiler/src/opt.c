@@ -581,7 +581,23 @@ static int pass_store_load(struct opt *o)
         int j = next_live(o, i + 1);
         if (j < 0 || o->v[j].kind != IK_INSN) continue;
         struct insn *b = &o->v[j].in;
-        if (!b->known || strcmp(b->mnem, "mov") != 0 || b->nop != 2) continue;
+        if (!b->known) continue;
+        /* 扩展装载（movzx/movsx）读到刚写进去的槽：直接读源寄存器的低字节/低字 */
+        if (strcmp(b->mnem, "movzx") == 0 || strcmp(b->mnem, "movsx") == 0) {
+            if (b->nop != 2 || b->op[1].kind != OP_MEM || b->op[0].kind != OP_REG) continue;
+            if (strcmp(a->op[0].mem, b->op[1].mem) != 0) continue;
+            int wsx = mem_width(&a->op[0], &a->op[1]);
+            int wlx = b->op[1].bits;
+            if (wlx != 8 && wlx != 16) continue;
+            if (wsx < wlx || a->op[1].kind != OP_REG) continue;
+            const char *sx = reg_name(a->op[1].reg, wlx);
+            if (!sx) continue;
+            rewrite(o, j, "    %s %s, %s", b->mnem, b->op[0].text, sx);
+            changed = 1;
+            i = j;
+            continue;
+        }
+        if (strcmp(b->mnem, "mov") != 0 || b->nop != 2) continue;
         if (b->op[1].kind != OP_MEM || b->op[0].kind != OP_REG) continue;
         if (strcmp(a->op[0].mem, b->op[1].mem) != 0) continue;
         int ws = mem_width(&a->op[0], &a->op[1]);
