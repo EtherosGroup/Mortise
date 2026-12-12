@@ -2188,6 +2188,18 @@ static int pass_frame_ptr(struct opt *o)
         label_text(&o->v[i], fname, sizeof fname);
         if (fname[0] == '.' || is_handler_label(fname)) continue;
         int pushi = next_live(o, i + 1);
+        /* 槽提升把 callee-saved 寄存器的保存压在序言最前面 */
+        int pre_reg[4];
+        int npre = 0;
+        while (pushi >= 0 && npre < 4 && o->v[pushi].kind == IK_INSN) {
+            struct insn *pp = &o->v[pushi].in;
+            if (!pp->known || strcmp(pp->mnem, "push") != 0 || pp->nop != 1 ||
+                pp->op[0].kind != OP_REG) break;
+            int pre = pp->op[0].reg;
+            if (pre != 3 && pre != 12 && pre != 13 && pre != 15) break;
+            pre_reg[npre++] = pre;
+            pushi = next_live(o, pushi + 1);
+        }
         if (pushi < 0 || o->v[pushi].kind != IK_INSN) continue;
         struct insn *pi = &o->v[pushi].in;
         if (!pi->known || strcmp(pi->mnem, "push") != 0 || pi->nop != 1 ||
@@ -2212,14 +2224,22 @@ static int pass_frame_ptr(struct opt *o)
         long long K = 0;
         int bad = 0;
         int nleave = 0;
+        int pop_need = 0;
         for (int j = movi + 1; j < end && !bad; j++) {
             if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
             struct insn *in = &o->v[j].in;
             if (!in->known) { bad = 1; break; }
+            if (pop_need > 0) {
+                /* 槽提升的弹栈：紧跟 leave，按压栈的逆序 */
+                if (strcmp(in->mnem, "pop") != 0 || in->nop != 1 || in->op[0].kind != OP_REG ||
+                    in->op[0].reg != pre_reg[pop_need - 1]) { bad = 1; break; }
+                pop_need--;
+                continue;
+            }
             /* 有调用就必须保留 rbp 链：被调方抛出时运行时靠它回绕 */
             if (strcmp(in->mnem, "call") == 0) { bad = 1; break; }
             if (strcmp(in->mnem, "push") == 0 || strcmp(in->mnem, "pop") == 0) { bad = 1; break; }
-            if (strcmp(in->mnem, "leave") == 0) { nleave++; continue; }
+            if (strcmp(in->mnem, "leave") == 0) { nleave++; pop_need = npre; continue; }
             if (strcmp(in->mnem, "sub") == 0 && in->nop == 2 && in->op[0].kind == OP_REG &&
                 in->op[0].reg == 4) {
                 long long v = 0;
@@ -3284,6 +3304,347 @@ static int pass_dead_slots(struct opt *o)
     return changed;
 }
 
+/* ---------- 叶函数栈槽提升到 callee-saved 寄存器 ----------
+ *
+ * 码生把形参与局部变量都放在 [rbp-N]，每次使用都读写一遍栈；叶函数体内没有
+ * call，异常不会在它存活期间发生，被调方也不会回绕它的帧，因此这些槽可以整体
+ * 搬进 callee-saved 寄存器：序言先压栈、每个 leave 之后弹栈，其余位置把
+ * [rbp-N] 操作数换成寄存器名
+ *
+ * 前提：序言是 push rbp / mov rbp, rsp；体内无 call / push / pop / 未知指令，
+ * 不出现 r14 与 rbx/r12/r13/r15；rbp 只作 [rbp-N] 基址，槽不被取址、不做索引；
+ * 跳转目标都在函数内，每个 ret 前面紧跟 leave
+ * 槽宽取限定词，没有限定词时取另一操作数的寄存器宽度；同一槽的宽度必须一致
+ * 每个寄存器在序言占 1 条、每个返回点占 1 条，访问次数不多于返回点数 + 1 的槽不提 */
+
+#define SLOT_REG_MAX 64
+#define SLOT_REG_PROMOTE 4
+
+static const int k_slot_regs[SLOT_REG_PROMOTE] = { 12, 13, 15, 3 };
+
+struct slotreg {
+    char key[40];
+    long long off;
+    int uses;
+    int bits;
+    int reg;
+    int bad;
+};
+
+/* [rbp-N] 的位移；1 = 槽、2 = 栈上传参 [rbp+N]、0 = 其它形态（索引 / 取址） */
+static int slotreg_disp(const char *mem, long long *off)
+{
+    if (strncmp(mem, "[rbp", 4) != 0) return 0;
+    const char *p = mem + 4;
+    while (*p == ' ') p++;
+    int neg = 0;
+    if (*p == '-') neg = 1;
+    else if (*p != '+') return 0;
+    p++;
+    while (*p == ' ') p++;
+    if (*p < '0' || *p > '9') return 0;
+    char *end = NULL;
+    long long v = strtoll(p, &end, 10);
+    if (!end) return 0;
+    while (*end == ' ') end++;
+    if (*end != ']') return 0;
+    *off = neg ? -v : v;
+    return neg ? 1 : 2;
+}
+
+/* 把 s 里 "rbp + N" 的 N 加 delta；返回 1 成功 */
+static int slotreg_bump(char *s, size_t cap, long long delta)
+{
+    char *p = strstr(s, "rbp");
+    if (!p) return 0;
+    char *q = p + 3;
+    while (*q == ' ') q++;
+    if (*q != '+') return 0;
+    q++;
+    while (*q == ' ') q++;
+    char *num = q;
+    while (*q >= '0' && *q <= '9') q++;
+    if (q == num) return 0;
+    long long v = strtoll(num, NULL, 10);
+    char out[192];
+    snprintf(out, sizeof out, "%.*s%lld%s", (int)(num - s), s, v + delta, q);
+    if (strlen(out) >= cap) return 0;
+    snprintf(s, cap, "%s", out);
+    return 1;
+}
+
+static int pass_slot_regs(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) continue;
+        char fname[128];
+        label_text(&o->v[i], fname, sizeof fname);
+        if (fname[0] == '.' || is_handler_label(fname)) continue;
+        int pfirst = next_live(o, i + 1);
+        if (pfirst < 0 || o->v[pfirst].kind != IK_INSN) continue;
+        struct insn *pin = &o->v[pfirst].in;
+        if (!pin->known || strcmp(pin->mnem, "push") != 0 || pin->nop != 1 ||
+            pin->op[0].kind != OP_REG || pin->op[0].reg != 5) continue;
+        int pmovi = next_live(o, pfirst + 1);
+        if (pmovi < 0 || o->v[pmovi].kind != IK_INSN) continue;
+        struct insn *pmi = &o->v[pmovi].in;
+        if (!pmi->known || strcmp(pmi->mnem, "mov") != 0 || pmi->nop != 2 ||
+            pmi->op[0].kind != OP_REG || pmi->op[0].reg != 5 ||
+            pmi->op[1].kind != OP_REG || pmi->op[1].reg != 4) continue;
+        int pend = -1;
+        for (int j = pmovi + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind == IK_RAW) { pend = j; break; }
+            if (o->v[j].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[j], nm, sizeof nm);
+            if (is_handler_label(nm) || nm[0] != '.') { pend = j; break; }
+        }
+        if (pend < 0) continue;
+        struct slotreg pcand[SLOT_REG_MAX];
+        int npc = 0;
+        int pleave[64];
+        int npleave = 0;
+        int bad = 0;
+        for (int j = pmovi + 1; j < pend && !bad; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (!in->known) { bad = 1; break; }
+            if (strcmp(in->mnem, "call") == 0 || strcmp(in->mnem, "hlt") == 0 ||
+                strcmp(in->mnem, "push") == 0 || strcmp(in->mnem, "pop") == 0) { bad = 1; break; }
+            if (strcmp(in->mnem, "leave") == 0) {
+                if (npleave >= (int)(sizeof pleave / sizeof pleave[0])) { bad = 1; break; }
+                pleave[npleave++] = j;
+                continue;
+            }
+            if (in->flow == FLOW_RET) {
+                int pv = prev_live(o, j);
+                if (pv < 0 || o->v[pv].kind != IK_INSN ||
+                    strcmp(o->v[pv].in.mnem, "leave") != 0) { bad = 1; break; }
+                continue;
+            }
+            if (in->flow == FLOW_JMP || in->flow == FLOW_JCC) {
+                if (in->nop != 1 || in->op[0].kind != OP_SYM) { bad = 1; break; }
+                if (!label_present(o, pfirst, pend, in->op[0].text)) { bad = 1; break; }
+            }
+            if (in->wr & (1u << 5)) { bad = 1; break; }            /* 写 rbp */
+            if (strcmp(in->mnem, "lea") == 0 && in->nop == 2 && in->op[1].kind == OP_MEM &&
+                strstr(in->op[1].mem, "rbp")) { bad = 1; break; }  /* 取址 */
+            if (in->wr & (1u << 4)) {
+                /* 只容 sub/add rsp, 立即数；rsp 相对寻址随后单独排除 */
+                if (!((strcmp(in->mnem, "sub") == 0 || strcmp(in->mnem, "add") == 0) &&
+                      in->nop == 2 && in->op[0].kind == OP_REG && in->op[0].reg == 4 &&
+                      in->op[1].kind == OP_IMM)) { bad = 1; break; }
+            }
+            for (int k = 0; k < in->nop && !bad; k++) {
+                const struct opnd *op = &in->op[k];
+                if (op->kind == OP_REG) {
+                    int r = op->reg;
+                    if (r == 3 || r == 5 || r == 12 || r == 13 || r == 14 || r == 15) { bad = 1; break; }
+                    continue;
+                }
+                if (op->kind != OP_MEM) continue;
+                if (strstr(op->mem, "rsp")) { bad = 1; break; }
+                if (!strstr(op->mem, "rbp")) continue;       /* 指针 / 全局访问 */
+                long long off = 0;
+                int form = slotreg_disp(op->mem, &off);
+                if (form == 2) continue;                          /* 栈上传参 */
+                if (form == 0 || off > -40) { bad = 1; break; }    /* 取址 / 索引 / 保留区 */
+                int si = -1;
+                for (int q = 0; q < npc; q++) if (strcmp(pcand[q].key, op->mem) == 0) { si = q; break; }
+                if (si < 0) {
+                    if (npc >= SLOT_REG_MAX) { bad = 1; break; }
+                    si = npc++;
+                    memset(&pcand[si], 0, sizeof pcand[si]);
+                    snprintf(pcand[si].key, sizeof pcand[si].key, "%s", op->mem);
+                    pcand[si].off = off;
+                    pcand[si].reg = -1;
+                }
+                pcand[si].uses++;
+                int bits = op->bits;
+                if (!bits)
+                    for (int q = 0; q < in->nop; q++)
+                        if (q != k && in->op[q].kind == OP_REG) bits = in->op[q].bits;
+                if (bits != 8 && bits != 16 && bits != 32 && bits != 64) { pcand[si].bad = 1; continue; }
+                if (pcand[si].bits == 0) pcand[si].bits = bits;
+                else if (pcand[si].bits != bits) pcand[si].bad = 1;
+            }
+        }
+        if (bad || npleave == 0) continue;
+        for (int l = 0; l < npleave; l++) {
+            int nx = next_live(o, pleave[l] + 1);
+            if (nx < 0 || o->v[nx].kind != IK_INSN || strcmp(o->v[nx].in.mnem, "ret") != 0) { bad = 1; break; }
+        }
+        if (bad) continue;
+        /* 排序：访问次数多的先上，同次数按位移 */
+        int order[SLOT_REG_MAX];
+        int nord = 0;
+        for (int s = 0; s < npc; s++)
+            if (!pcand[s].bad && pcand[s].uses >= 2) order[nord++] = s;
+        for (int a = 1; a < nord; a++) {
+            int t = order[a];
+            int b = a - 1;
+            while (b >= 0 && (pcand[order[b]].uses < pcand[t].uses ||
+                              (pcand[order[b]].uses == pcand[t].uses && pcand[order[b]].off > pcand[t].off))) {
+                order[b + 1] = order[b];
+                b--;
+            }
+            order[b + 1] = t;
+        }
+        struct slotreg prom[SLOT_REG_PROMOTE];
+        int nprom = 0;
+        int pcost = 1 + npleave;       /* 每个寄存器：序言 1 条 + 每个返回点 1 条 */
+        for (int a = 0; a < nord && nprom < SLOT_REG_PROMOTE; a++) {
+            if (pcand[order[a]].uses <= pcost) continue;
+            prom[nprom] = pcand[order[a]];
+            prom[nprom].reg = k_slot_regs[nprom];
+            nprom++;
+        }
+        if (!nprom) continue;
+        /* 先确认整段都能改写（栈上传参位移、寄存器名），失败就整个函数不动 */
+        int can = 1;
+        for (int j = pfirst; j < pend && can; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            for (int k = 0; k < in->nop && can; k++) {
+                if (in->op[k].kind != OP_MEM) continue;
+                long long pos = 0;
+                if (!strstr(in->op[k].mem, "rbp") || slotreg_disp(in->op[k].mem, &pos) != 2) continue;
+                char t1[sizeof in->op[k].text];
+                char t2[sizeof in->op[k].mem];
+                copy_text(t1, sizeof t1, in->op[k].text);
+                copy_text(t2, sizeof t2, in->op[k].mem);
+                if (!slotreg_bump(t1, sizeof t1, 8LL * nprom) ||
+                    !slotreg_bump(t2, sizeof t2, 8LL * nprom)) can = 0;
+            }
+        }
+        if (!can) continue;
+        /* 改写槽访问 */
+        for (int j = pfirst; j < pend; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            int touched = 0;
+            for (int k = 0; k < in->nop; k++) {
+                if (in->op[k].kind != OP_MEM) continue;
+                long long pos = 0;
+                if (strstr(in->op[k].mem, "rbp") && slotreg_disp(in->op[k].mem, &pos) == 2) {
+                    /* 序言压栈把 rbp 往下挪，栈上传参的位移补回来 */
+                    if (!slotreg_bump(in->op[k].text, sizeof in->op[k].text, 8LL * nprom) ||
+                        !slotreg_bump(in->op[k].mem, sizeof in->op[k].mem, 8LL * nprom)) { o->fail = 1; return changed; }
+                    touched = 1;
+                    continue;
+                }
+                for (int s = 0; s < nprom; s++) {
+                    if (strcmp(in->op[k].mem, prom[s].key) != 0) continue;
+                    const char *rn = reg_name(prom[s].reg, prom[s].bits);
+                    if (!rn) { o->fail = 1; return changed; }
+                    copy_text(in->op[k].text, sizeof in->op[k].text, rn);
+                    in->op[k].mem[0] = '\0';
+                    in->op[k].kind = OP_REG;
+                    in->op[k].reg = prom[s].reg;
+                    in->op[k].bits = prom[s].bits;
+                    touched = 1;
+                }
+            }
+            if (touched > 0) {
+                char line[256];
+                format_insn(line, sizeof line, in);
+                rewrite(o, j, "%s", line);
+            }
+        }
+        /* 每个 leave 之后按逆序弹栈，再在序言压栈 */
+        for (int l = npleave - 1; l >= 0; l--) {
+            for (int s = 0; s < nprom; s++) {
+                char line[32];
+                snprintf(line, sizeof line, "    pop %s", reg_name(prom[s].reg, 64));
+                if (!item_insert(o, pleave[l] + 1, line)) { o->fail = 1; return changed; }
+            }
+        }
+        for (int s = nprom - 1; s >= 0; s--) {
+            char line[32];
+            snprintf(line, sizeof line, "    push %s", reg_name(prom[s].reg, 64));
+            if (!item_insert(o, pfirst, line)) { o->fail = 1; return changed; }
+        }
+        changed = 1;
+    }
+    return changed;
+}
+
+/* ---------- 清理没有用到的 callee-saved 压栈 ----------
+ *
+ * 槽提升先压栈，之后的死定义删除可能把该寄存器的访问全删掉，剩下的
+ * push/pop 对只占指令；只处理序言最前面那几条 push 与紧跟 leave 的逆序 pop */
+static int pass_prune_push(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_LABEL) continue;
+        char fname[128];
+        label_text(&o->v[i], fname, sizeof fname);
+        if (fname[0] == '.' || is_handler_label(fname)) continue;
+        int pi = next_live(o, i + 1);
+        int pre[4];
+        int pidx[4];
+        int npre = 0;
+        while (pi >= 0 && npre < 4 && o->v[pi].kind == IK_INSN) {
+            struct insn *pp = &o->v[pi].in;
+            if (!pp->known || strcmp(pp->mnem, "push") != 0 || pp->nop != 1 ||
+                pp->op[0].kind != OP_REG) break;
+            int r = pp->op[0].reg;
+            if (r != 3 && r != 12 && r != 13 && r != 15) break;
+            pre[npre] = r;
+            pidx[npre] = pi;
+            npre++;
+            pi = next_live(o, pi + 1);
+        }
+        if (!npre) continue;
+        int end = -1;
+        for (int j = pi + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind == IK_RAW) { end = j; break; }
+            if (o->v[j].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[j], nm, sizeof nm);
+            if (is_handler_label(nm) || nm[0] != '.') { end = j; break; }
+        }
+        if (end < 0) continue;
+        int used[4] = { 0, 0, 0, 0 };
+        int popat[4][64];
+        int npopat[4] = { 0, 0, 0, 0 };
+        int expect = 0;                    /* 非 0：正处在 leave 之后的弹栈序列里 */
+        for (int j = pi + 1; j < end; j++) {
+            if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
+            struct insn *in = &o->v[j].in;
+            if (expect > 0) {
+                int k = expect - 1;
+                if (strcmp(in->mnem, "pop") == 0 && in->nop == 1 && in->op[0].kind == OP_REG &&
+                    in->op[0].reg == pre[k] && npopat[k] < 64) {
+                    popat[k][npopat[k]++] = j;
+                    expect = k;
+                    continue;
+                }
+                expect = 0;
+            }
+            if (strcmp(in->mnem, "leave") == 0) { expect = npre; continue; }
+            unsigned mask = 0;
+            for (int q = 0; q < in->nop; q++) {
+                if (in->op[q].kind == OP_REG) mask |= 1u << in->op[q].reg;
+                else if (in->op[q].kind == OP_MEM) regs_in_text(in->op[q].mem, &mask);
+            }
+            for (int k = 0; k < npre; k++)
+                if (mask & (1u << pre[k])) used[k] = 1;
+        }
+        for (int k = 0; k < npre; k++) {
+            if (used[k]) continue;
+            o->v[pidx[k]].deleted = 1;
+            for (int q = 0; q < npopat[k]; q++) o->v[popat[k][q]].deleted = 1;
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
 /* ---------- 入口 ---------- */
 char *mc_opt_apply(const char *src)
 {
@@ -3332,6 +3693,8 @@ char *mc_opt_apply(const char *src)
         changed |= pass_dead_slots(&o);
         changed |= pass_func_frame(&o);
         changed |= pass_param_regs(&o);
+        changed |= pass_slot_regs(&o);
+        changed |= pass_prune_push(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
         changed |= pass_load_fwd(&o);

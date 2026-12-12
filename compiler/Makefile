@@ -142,6 +142,13 @@ test-opt: $(BIN)
 	da=$$(grep -c 'idiv' build/opt-div.s); db=$$(grep -c 'idiv' build/optn-div.s); \
 	if [ "$$db" -gt 0 ] && [ "$$da" -eq 0 ]; then echo "PASS(opt): 除以常量的 idiv $$db → 0（魔数乘法）"; \
 	else echo "FAIL(opt): 除以常量未改写（idiv $$db → $$da）"; fail=1; fi; \
+	$(BIN) --emit tests/opt/slot_regs.mortise > build/opt-slot.s 2>/dev/null; \
+	if sed -n '/^slot_regs$$mix:/,/^__fc_/p' build/opt-slot.s | grep -q 'push r12'; then \
+	  echo "PASS(opt): 叶函数栈槽提升（序言压栈 callee-saved）"; \
+	else echo "FAIL(opt): 叶函数栈槽未提升"; fail=1; fi; \
+	if sed -n '/^\.L1:/,/^\.L2:/p' build/opt-slot.s | grep -q '\[rbp'; then \
+	  echo "FAIL(opt): 槽提升后循环体内仍有栈槽访问"; fail=1; \
+	else echo "PASS(opt): 槽提升后循环体内无栈槽访问"; fi; \
 	loop_body=$$(sed -n '/^\.L1:/,/^\.L2:/p' build/opt-loop.s); \
 	if echo "$$loop_body" | grep -q '\[rbp'; then \
 	  echo "FAIL(opt): 循环体内仍有栈槽访问（未提升到寄存器）"; fail=1; \
