@@ -5867,6 +5867,92 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 sema_err(s, a1->loc, "sys::joinThreadArg expects an integer thread handle");
             return mk_primary("s32");
         }
+        /* 栈式协程：sys::coCreate(entry, arg[, stackSize]) / coResume(h) / coYield() / coFree(h)
+         * 约定与 spawnThreadArg 一致：entry 是唯一的顶层函数、恰好 1 个类/接口引用形参；
+         * arg 是 ThreadSafe 类/接口值。协程体跑在自己的栈上，yield 回主上下文 */
+        if (strcmp(qns, "sys") == 0 && nm->name &&
+            (strcmp(nm->name, "coCreate") == 0 || strcmp(nm->name, "coResume") == 0 ||
+             strcmp(nm->name, "coYield") == 0 || strcmp(nm->name, "coFree") == 0)) {
+            struct mc_member *bt = (struct mc_member *)calloc(1, sizeof *bt);
+            if (!bt) return mk_primary("void");
+            bt->base.kind = MCN_METHOD;
+            bt->name = (char *)nm->name;
+            c->resolved_decl = (struct mc_node *)bt;
+            struct mc_node *a1 = c->args, *a2 = (a1 ? a1->next : NULL);
+            if (strcmp(nm->name, "coCreate") == 0) {
+                bt->symname = (char *)"__co_create";
+                struct mc_node *a3 = a2 ? a2->next : NULL;
+                if (!a1 || !a2 || (a3 && a3->next)) {
+                    sema_err(s, fn->loc, "sys::coCreate expects 2 or 3 arguments: "
+                                         "(entry: a top-level function name, arg: a ThreadSafe value, [stackSize: usize])");
+                    for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
+                    return mk_primary("usize");
+                }
+                if (a1->kind != MCN_IDENT) {
+                    sema_err(s, a1->loc, "sys::coCreate: the first argument must be a top-level function name");
+                } else {
+                    const char *fname = ((struct mc_ident *)a1)->name;
+                    const struct mc_member *entry = NULL;
+                    int nmatch = 0, nok = 0;
+                    for (const struct mc_node *n = s->root; n; n = n->next) {
+                        if (n->kind != MCN_METHOD) continue;
+                        const struct mc_member *m = (const struct mc_member *)n;
+                        if (!m->name || strcmp(m->name, fname) != 0) continue;
+                        nmatch++;
+                        int np = 0;
+                        for (const struct mc_node *pp = m->params; pp; pp = pp->next) np++;
+                        if (np != 1) continue;
+                        const struct mc_type *pt = ((const struct mc_param *)m->params)->type;
+                        /* 协程与线程同栈同线程：不要求 ThreadSafe 标记，只要是一个类/接口引用 */
+                        if (!pt || pt->tkind != MT_REF || !thread_class_or_iface_elem_ok(s, pt->elem)) continue;
+                        if (!entry) entry = m;
+                        nok++;
+                    }
+                    if (!entry) {
+                        sema_err(s, a1->loc, "sys::coCreate: '%s' is not a top-level function with exactly one "
+                                             "ThreadSafe class/interface reference parameter", fname);
+                    } else if (nok > 1 || nmatch > 1) {
+                        sema_err(s, a1->loc, "sys::coCreate: entry function '%s' must be unique", fname);
+                    } else {
+                        sema_add_ref_name(s, fname, a1->loc, entry->base.loc, entry->base.src_file, "function");
+                        sema_add_call(s, fname, entry->base.loc, entry->base.src_file, "function", fn->loc);
+                    }
+                }
+                struct mc_type *at = check_expr(s, a2);
+                if (at && !thread_class_or_iface_elem_ok(s, at))
+                    sema_err(s, a2->loc, "sys::coCreate: the second argument must be a class/interface value, got '%s'", type_str(at));
+                if (a3) {
+                    struct mc_type *st2 = check_expr(s, a3);
+                    if (!st2 || !(st2->tkind == MT_PRIMARY && st2->name && is_integer_name(st2->name)))
+                        sema_err(s, a3->loc, "sys::coCreate: stackSize must be an integer");
+                }
+                return mk_primary("usize");
+            }
+            if (strcmp(nm->name, "coResume") == 0) {
+                bt->symname = (char *)"__co_resume";
+                if (!a1 || a1->next) {
+                    sema_err(s, fn->loc, "sys::coResume expects 1 argument (handle)");
+                    for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
+                    return mk_primary("s32");
+                }
+                check_expr(s, a1);
+                return mk_primary("s32");
+            }
+            if (strcmp(nm->name, "coYield") == 0) {
+                bt->symname = (char *)"__co_yield";
+                if (a1) { sema_err(s, fn->loc, "sys::coYield takes no arguments"); check_expr(s, a1); }
+                return mk_primary("s32");
+            }
+            bt->symname = (char *)"__co_free";
+            if (!a1 || a1->next) {
+                sema_err(s, fn->loc, "sys::coFree expects 1 argument (handle)");
+                for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
+                return mk_primary("void");
+            }
+            check_expr(s, a1);
+            return mk_primary("void");
+        }
+
         /* futex：标准库 Condvar 的阻塞原语
          * sys::futexWait(ptr, expected) / sys::futexWake(ptr, n)，ptr 指向整数，返回 s32 */
         if (strcmp(qns, "sys") == 0 && nm->name &&

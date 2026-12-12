@@ -6003,6 +6003,58 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    call __thread_spawn_arg\n");
                     break;
                 }
+                if (bm->symname && strcmp(bm->symname, "__co_create") == 0) {
+                    struct mc_node *fa = c->args;
+                    struct mc_node *aa = fa ? fa->next : NULL;
+                    const char *fsym = NULL;
+                    if (fa && fa->kind == MCN_IDENT) {
+                        const char *fname = ((struct mc_ident *)fa)->name;
+                        for (const struct mc_node *tn = g_root; tn; tn = tn->next) {
+                            if (tn->kind != MCN_METHOD) continue;
+                            const struct mc_member *mm = (const struct mc_member *)tn;
+                            if (mm->name && strcmp(mm->name, fname) == 0 && mm->body) {
+                                fsym = mm->symname ? mm->symname : mm->name;
+                                break;
+                            }
+                        }
+                        if (!fsym) fsym = fname;
+                    }
+                    struct mc_node *sa = aa ? aa->next : NULL;
+                    int sl_arg = alloc_anon(f, 8);
+                    int sl_size = alloc_anon(f, 8);
+                    if (aa) gen_expr(b, f, aa);
+                    else braw(b, "    xor eax, eax\n");
+                    bfmt(b, "    mov [rbp%+d], rax\n", sl_arg);
+                    if (sa) gen_expr(b, f, sa);
+                    else braw(b, "    xor eax, eax\n");
+                    bfmt(b, "    mov [rbp%+d], rax\n", sl_size);
+                    bfmt(b, "    mov rsi, [rbp%+d]\n", sl_arg);
+                    bfmt(b, "    mov rdx, [rbp%+d]\n", sl_size);
+                    if (fsym) bfmt(b, "    lea rdi, [rip + %s]\n", fsym);
+                    else braw(b, "    xor edi, edi\n");
+                    braw(b, "    call __co_create\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__co_resume") == 0) {
+                    struct mc_node *ha = c->args;
+                    if (ha) gen_expr(b, f, ha);
+                    else braw(b, "    xor eax, eax\n");
+                    braw(b, "    mov rdi, rax\n");
+                    braw(b, "    call __co_resume\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__co_yield") == 0) {
+                    braw(b, "    call __co_yield\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__co_free") == 0) {
+                    struct mc_node *ha = c->args;
+                    if (ha) gen_expr(b, f, ha);
+                    else braw(b, "    xor eax, eax\n");
+                    braw(b, "    mov rdi, rax\n");
+                    braw(b, "    call __co_free\n");
+                    break;
+                }
                 if (bm->symname && strcmp(bm->symname, "__sys_join_thread_arg") == 0) {
                     struct mc_node *ha = c->args;
                     if (ha) gen_expr(b, f, ha);
@@ -8916,6 +8968,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "__thread_pad:\n    .zero 12\n");
     braw(b, "__thread_stacks:\n    .zero 262144\n");
     braw(b, "__thread_states:\n    .zero 192\n");   /* 4 槽 × 48 字节；[32]=pid */
+    /* 协程：主上下文块 + 当前协程指针 */
+    braw(b, "__co_main:\n    .zero 128\n");
+    braw(b, "__co_cur:\n    .zero 8\n");
     braw(b, "    .globl __heap_lock\n");
     braw(b, "__heap_lock:\n    .zero 4\n");
     braw(b, "    .globl __heap_mt\n");
@@ -9310,6 +9365,164 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rax, [rbx + 24]\n");
     braw(b, "    call rax\n");
     emit_exit_code(b, "0");                /* 线程结束：sys_exit；内核清 child_tid 并唤醒 join */
+
+    /* ---------- 栈式协程（green thread）运行时 ----------
+     *
+     * 上下文块（mmap 出来的整块内存的开头，128 字节）：
+     *   0 rsp  8 rbp  16 rbx  24 r12  32 r13  40 r14  48 r15  56 清理帧链
+     *   64 entry  72 arg  80 status(1=结束)  88 mmap base  96 mmap size
+     * 上下文块之后是协程自己的栈，初始 rsp 指向「返回地址 = __co_entry_tramp」，
+     * 切进去时 __co_switch 的 ret 就落到 tramp 上
+     *
+     * 约定：只有**主上下文**能 resume；协程里的 yield 一律切回主上下文（不支持嵌套 resume） */
+    braw(b, "    .global __co_switch\n");
+    braw(b, "__co_switch:\n");                     /* rdi = from, rsi = to */
+    braw(b, "    mov [rdi + 0], rsp\n");
+    braw(b, "    mov [rdi + 8], rbp\n");
+    braw(b, "    mov [rdi + 16], rbx\n");
+    braw(b, "    mov [rdi + 24], r12\n");
+    braw(b, "    mov [rdi + 32], r13\n");
+    braw(b, "    mov [rdi + 40], r14\n");
+    braw(b, "    mov [rdi + 48], r15\n");
+    braw(b, "    mov rax, [r14]\n");                /* 当前清理帧链头 */
+    braw(b, "    mov [rdi + 56], rax\n");
+    braw(b, "    mov rsp, [rsi + 0]\n");
+    braw(b, "    mov rbp, [rsi + 8]\n");
+    braw(b, "    mov rbx, [rsi + 16]\n");
+    braw(b, "    mov r12, [rsi + 24]\n");
+    braw(b, "    mov r13, [rsi + 32]\n");
+    braw(b, "    mov r14, [rsi + 40]\n");
+    braw(b, "    mov r15, [rsi + 48]\n");
+    braw(b, "    mov rax, [rsi + 56]\n");
+    braw(b, "    mov [r14], rax\n");                /* 恢复目标上下文的帧链头 */
+    braw(b, "    ret\n");
+
+    braw(b, "    .global __co_entry_tramp\n");
+    braw(b, "__co_entry_tramp:\n");                 /* rbx = 上下文块 */
+    braw(b, "    mov rdi, [rbx + 72]\n");           /* arg */
+    braw(b, "    mov rax, [rbx + 64]\n");           /* entry */
+    braw(b, "    call rax\n");
+    braw(b, "    mov qword ptr [rbx + 80], 1\n");   /* 标记结束 */
+    braw(b, "    mov rdi, rbx\n");
+    braw(b, "    lea rsi, [rip + __co_main]\n");
+    braw(b, "    call __co_switch\n");              /* 回主上下文（不再回来） */
+    braw(b, ".Lco_halt:\n");
+    braw(b, "    jmp .Lco_halt\n");
+
+    braw(b, "    .global __co_create\n");
+    braw(b, "__co_create:\n");                      /* rdi=entry, rsi=arg, rdx=stackSize */
+    braw(b, "    push rbp\n    mov rbp, rsp\n    sub rsp, 64\n");
+    braw(b, "    mov [rbp - 8], rdi\n");
+    braw(b, "    mov [rbp - 16], rsi\n");
+    braw(b, "    mov rax, rdx\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jnz .Lcc_sz1\n");
+    braw(b, "    mov rax, 65536\n");
+    braw(b, ".Lcc_sz1:\n");
+    braw(b, "    cmp rax, 16384\n");
+    braw(b, "    jae .Lcc_sz2\n");
+    braw(b, "    mov rax, 16384\n");
+    braw(b, ".Lcc_sz2:\n");
+    braw(b, "    add rax, 4095\n");
+    braw(b, "    and rax, -4096\n");
+    braw(b, "    add rax, 128\n");
+    braw(b, "    add rax, 4095\n");
+    braw(b, "    and rax, -4096\n");                 /* 总大小（含头，页对齐） */
+    braw(b, "    mov [rbp - 24], rax\n");
+    braw(b, "    xor edi, edi\n");                   /* mmap(NULL, size, RW, PRIVATE|ANON, -1, 0) */
+    braw(b, "    mov rsi, rax\n");
+    braw(b, "    mov edx, 3\n");
+    braw(b, "    mov r10d, 34\n");
+    braw(b, "    mov r8, -1\n");
+    braw(b, "    xor r9d, r9d\n");
+    braw(b, "    mov eax, 9\n    syscall\n");
+    braw(b, "    cmp rax, 0\n");
+    braw(b, "    jl .Lcc_fail\n");
+    braw(b, "    mov [rbp - 32], rax\n");
+    /* 头清零（128 字节 = 16 个 qword） */
+    braw(b, "    xor ecx, ecx\n");
+    braw(b, ".Lcc_zero:\n");
+    braw(b, "    cmp rcx, 16\n");
+    braw(b, "    jae .Lcc_zeroed\n");
+    braw(b, "    mov qword ptr [rax + rcx*8], 0\n");
+    braw(b, "    inc rcx\n");
+    braw(b, "    jmp .Lcc_zero\n");
+    braw(b, ".Lcc_zeroed:\n");
+    braw(b, "    mov rax, [rbp - 32]\n");
+    braw(b, "    mov rcx, [rbp - 8]\n");
+    braw(b, "    mov [rax + 64], rcx\n");           /* entry */
+    braw(b, "    mov rcx, [rbp - 16]\n");
+    braw(b, "    mov [rax + 72], rcx\n");           /* arg */
+    braw(b, "    mov rcx, [rbp - 24]\n");
+    braw(b, "    mov [rax + 96], rcx\n");           /* 总大小 */
+    braw(b, "    mov [rax + 88], rax\n");           /* mmap base */
+    braw(b, "    add rcx, rax\n");                  /* 栈顶 = base + size */
+    braw(b, "    sub rcx, 16\n");
+    braw(b, "    and rcx, -16\n");
+    braw(b, "    mov [rax + 0], rcx\n");            /* 初始 rsp */
+    braw(b, "    lea rdx, [rip + __co_entry_tramp]\n");
+    braw(b, "    mov [rcx], rdx\n");                /* ret 落到 tramp */
+    braw(b, "    mov [rax + 16], rax\n");           /* 初始 rbx = 上下文块 */
+    braw(b, "    mov [rax + 40], r14\n");           /* 沿用本线程的状态块 */
+    braw(b, "    mov qword ptr [rax + 56], 0\n");   /* 协程自己的帧链从空开始 */
+    braw(b, "    mov qword ptr [rax + 80], 0\n");
+    braw(b, "    leave\n    ret\n");
+    braw(b, ".Lcc_fail:\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    leave\n    ret\n");
+
+    braw(b, "    .global __co_resume\n");
+    braw(b, "__co_resume:\n");                      /* rdi = ctx → 0 被让出 / 1 结束 */
+    braw(b, "    push rbp\n    mov rbp, rsp\n    sub rsp, 16\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jz .Lcr_done\n");
+    braw(b, "    mov [rbp - 8], rdi\n");
+    braw(b, "    cmp qword ptr [rdi + 80], 0\n");
+    braw(b, "    jne .Lcr_fin\n");
+    braw(b, "    mov rax, [rip + __co_cur]\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jnz .Lcr_fin\n");                  /* 嵌套 resume 不允许 */
+    braw(b, "    mov [rip + __co_cur], rdi\n");
+    braw(b, "    lea rdi, [rip + __co_main]\n");
+    braw(b, "    mov rsi, [rbp - 8]\n");
+    braw(b, "    call __co_switch\n");
+    braw(b, "    mov qword ptr [rip + __co_cur], 0\n");   /* 回来了：处于主上下文 */
+    braw(b, "    mov rdi, [rbp - 8]\n");
+    braw(b, "    cmp qword ptr [rdi + 80], 0\n");
+    braw(b, "    jne .Lcr_fin\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    leave\n    ret\n");
+    braw(b, ".Lcr_fin:\n");
+    braw(b, "    mov eax, 1\n");
+    braw(b, "    leave\n    ret\n");
+    braw(b, ".Lcr_done:\n");
+    braw(b, "    mov eax, 1\n");
+    braw(b, "    leave\n    ret\n");
+
+    braw(b, "    .global __co_yield\n");
+    braw(b, "__co_yield:\n");
+    braw(b, "    push rbp\n    mov rbp, rsp\n");
+    braw(b, "    mov rdi, [rip + __co_cur]\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jz .Lcy_main\n");                   /* 不在协程里：无操作 */
+    braw(b, "    mov qword ptr [rip + __co_cur], 0\n");
+    braw(b, "    lea rsi, [rip + __co_main]\n");
+    braw(b, "    call __co_switch\n");              /* 被 resume 回来：__co_cur 已由 resume 设好 */
+    braw(b, ".Lcy_main:\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    leave\n    ret\n");
+
+    braw(b, "    .global __co_free\n");
+    braw(b, "__co_free:\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jz .Lcf_ret\n");
+    braw(b, "    mov rsi, [rdi + 96]\n");
+    braw(b, "    mov rdi, [rdi + 88]\n");
+    braw(b, "    mov eax, 11\n");                   /* munmap */
+    braw(b, "    syscall\n");
+    braw(b, ".Lcf_ret:\n");
+    braw(b, "    ret\n");
+
     braw(b, "    .global __thread_join_arg\n");
     braw(b, "__thread_join_arg:\n");
     braw(b, "    push rbp\n");

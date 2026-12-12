@@ -4,7 +4,7 @@
 层内每个 `.mortise` 文件是一个 `library namespace`，库路径为 `mortise.<层>.<库名>`。
 编译器侧的统一入口是 `--stdlib <仓库>/stdlib/mortise`（`--stdlib` 递归收录子目录，第 905 轮）。
 
-共 **56 个库文件、10 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
+共 **57 个库文件、10 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
 规范库只有两个：`mortise.lang.std`（规范 §3.5 / §16.2 的 `String`）与 `mortise.io.stdio`（Linux 宿主 I/O）；
 其余全部是**实现扩展**（规范未定义，随编译器分发）。
 
@@ -79,6 +79,7 @@
 | --- | --- | --- |
 | `mortise/util/concurrent/executor.mortise` | `mortise.util.concurrent.executor` | 协作式执行器（**单线程、确定性**）：`Task` 接口（`bool step()` 推进一步，返回 true = 完成）+ `Executor`（`spawn` / `pending` / `runOnce` / `runToCompletion(maxRounds)`）。轮转调度，任务自己决定让出粒度；* 
 | `mortise/util/concurrent/thread.mortise` | `mortise.util.concurrent.thread` | **动态 OS 线程 + 同步原语**：`ThreadSafe` 标记接口（`Runnable extends ThreadSafe`）+ `ThreadStatus` + `Thread<T require Runnable>`（`start` / `join` / `take`，move 任务、析构自动 join；栈大小默认 OS `RLIMIT_STACK`、可指定）；原子包装 `AtomicBool` / `AtomicI32` / `AtomicI64` / `AtomicU64` / `AtomicUsize`（`load` / `store` / `fetch*` / `swap` / `compareAndSet`，顺序一致）；`Mutex<T>` **futex 阻塞锁**（三态；`lock` / `lockFor(ms)` / `tryLock` / `acquire` / `release`）+ `MutexGuard<T>`（`valuePtr` / `unlock` / `relock` / `isLocked`）；`Condvar<T>`（`wait` / `waitFor(ms)` / `notifyOne` / `notifyAll`，futex 阻塞、允许伪唤醒）；固定大小线程池 `ThreadPool`（`submit` / `size` / `capacity` / `workers` / `completed` / `shutdown` / `join`）；有界通道 `Chan<T require ThreadSafe>`（`send` / `sendFor` / `trySend` / `recv` / `recvFor` / `tryRecv` / `close` / `size` / `capacity` / `isClosed`，满/空阻塞，close 唤醒等待方）；raw `sys::futexWait` / `futexWaitTimeout` / `futexWake`（见 docs/08 §4.3.2、docs/11 附十一/附十二） |
+| `mortise/util/concurrent/co.mortise` | `mortise.util.concurrent.co` | **栈式协程**（协作式、单线程，第 1029 轮）：`CoTask` 接口（`run()`）+ `Coroutine(task[, stackSize])`（默认 64 KiB 栈；`resume` / `finished` / `ok`，析构 coFree）+ `Sched(capacity)`（`add` / `runOnce` / `runToCompletion` / `pending` / `yieldNow`，轮转让出）+ `coRunTask`；底层 `sys::coCreate` / `coResume` / `coYield` / `coFree` |
 
 ### 宿主 I/O 层 `mortise.io`
 
