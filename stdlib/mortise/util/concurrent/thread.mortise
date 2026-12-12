@@ -562,3 +562,132 @@ public class Chan<T require ThreadSafe> {
         return this.closed;
     }
 }
+
+/* ---------- 读写锁（多读单写，写优先防饿死） ---------- */
+
+/* readLock/readUnlock、writeLock/writeUnlock 成对使用；
+ * 写者在等时新的读者排在后面（waitingWriters > 0 就先等），避免写者被读者流饿死 */
+public class RwLock {
+    self Mutex<s64> m;
+    self Condvar<s64> canRead;
+    self Condvar<s64> canWrite;
+    self usize readers;
+    self bool writing;
+    self usize waitingWriters;
+
+    public RwLock() {
+        this.m = new Mutex<s64>(0);
+        this.canRead = new Condvar<s64>();
+        this.canWrite = new Condvar<s64>();
+        this.readers = 0;
+        this.writing = false;
+        this.waitingWriters = 0;
+    }
+
+    public void readLock() {
+        MutexGuard<s64> g = this.m.lock();
+        while (this.writing || this.waitingWriters > 0) { this.canRead.wait(g); }
+        this.readers = this.readers + 1;
+    }
+
+    public void readUnlock() {
+        MutexGuard<s64> _g = this.m.lock();
+        if (this.readers > 0) this.readers = this.readers - 1;
+        if (this.readers == 0) this.canWrite.notifyOne();
+    }
+
+    public void writeLock() {
+        MutexGuard<s64> g = this.m.lock();
+        this.waitingWriters = this.waitingWriters + 1;
+        while (this.writing || this.readers > 0) { this.canWrite.wait(g); }
+        this.waitingWriters = this.waitingWriters - 1;
+        this.writing = true;
+    }
+
+    public void writeUnlock() {
+        MutexGuard<s64> _g = this.m.lock();
+        this.writing = false;
+        /* 先唤醒读者；写者的等待由「没有读者」时的 notifyOne 接力 */
+        this.canRead.notifyAll();
+        this.canWrite.notifyOne();
+    }
+
+    /* 非阻塞：成功返回 true，需要配对 readUnlock */
+    public bool tryReadLock() {
+        MutexGuard<s64> _g = this.m.lock();
+        if (this.writing || this.waitingWriters > 0) return false;
+        this.readers = this.readers + 1;
+        return true;
+    }
+
+    public bool tryWriteLock() {
+        MutexGuard<s64> _g = this.m.lock();
+        if (this.writing || this.readers > 0) return false;
+        this.writing = true;
+        return true;
+    }
+
+    public usize readerCount() {
+        MutexGuard<s64> _g = this.m.lock();
+        return this.readers;
+    }
+
+    public bool isWriting() {
+        MutexGuard<s64> _g = this.m.lock();
+        return this.writing;
+    }
+}
+
+/* ---------- 一次性初始化 ---------- */
+
+/* begin()：第一次调用返回 true（调用方执行初始化，完成后必须 finish()）；
+ * 其余调用者阻塞到 finish() 之后返回 false。已完成后所有调用立刻返回 false */
+public class Once {
+    self Mutex<s64> m;
+    self Condvar<s64> cv;
+    self bool done;
+    self bool running;
+    self s32 owner;
+
+    public Once() {
+        this.m = new Mutex<s64>(0);
+        this.cv = new Condvar<s64>();
+        this.done = false;
+        this.running = false;
+        this.owner = 0;
+    }
+
+    public bool begin() {
+        MutexGuard<s64> g = this.m.lock();
+        while (this.running && !this.done) { this.cv.wait(g); }
+        if (this.done) return false;
+        this.running = true;
+        return true;
+    }
+
+    public void finish() {
+        MutexGuard<s64> _g = this.m.lock();
+        this.running = false;
+        this.done = true;
+        this.cv.notifyAll();
+    }
+
+    /* 带超时：false = 已完成或超时（用 isDone 区分） */
+    public bool beginFor(s32 ms) {
+        s64 t0 = sys::timeMs();
+        MutexGuard<s64> g = this.m.lock();
+        while (this.running && !this.done) {
+            s64 left = (s64)ms - (sys::timeMs() - t0);
+            if (left <= 0) return false;
+            if (!this.cv.waitFor(g, (s32)left)) return false;
+        }
+        if (this.done) return false;
+        this.running = true;
+        return true;
+    }
+
+    public bool isDone() {
+        MutexGuard<s64> _g = this.m.lock();
+        return this.done;
+    }
+}
