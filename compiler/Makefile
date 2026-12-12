@@ -132,6 +132,11 @@ test-opt: $(BIN)
 	if grep -q "setl al" build/opt-loop.s; then \
 	  echo "FAIL(opt): 比较未融合为条件跳转"; fail=1; \
 	else echo "PASS(opt): 比较→分支融合（无布尔物化）"; fi; \
+	$(BIN) --emit tests/opt/bool_chain.mortise > build/opt-bool.s 2>/dev/null; \
+	$(BIN) --emit --no-opt tests/opt/bool_chain.mortise > build/optn-bool.s 2>/dev/null; \
+	ba=$$(grep -c 'test eax, eax' build/opt-bool.s); bb=$$(grep -c 'test eax, eax' build/optn-bool.s); \
+	if [ "$$bb" -gt 0 ] && [ "$$ba" -lt "$$bb" ]; then echo "PASS(opt): 布尔物化 $$bb → $$ba（短路直接跳转）"; \
+	else echo "FAIL(opt): 布尔物化未减少（$$bb → $$ba）"; fail=1; fi; \
 	$(BIN) --emit tests/opt/div_const.mortise > build/opt-div.s 2>/dev/null; \
 	$(BIN) --emit --no-opt tests/opt/div_const.mortise > build/optn-div.s 2>/dev/null; \
 	da=$$(grep -c 'idiv' build/opt-div.s); db=$$(grep -c 'idiv' build/optn-div.s); \

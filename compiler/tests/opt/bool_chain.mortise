@@ -1,0 +1,18 @@
+/* 布尔物化链：`a || b || c` 不应再被物化成 0/1 再 test；
+ * 优化后应直接是「cmp/je 链」，且运行结果与 --no-opt 一致。 */
+package opt.boolchain;
+
+bool isSpaceChar(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+bool isDigitOrSpace(char c) { return c >= '0' && c <= '9' || isSpaceChar(c); }
+
+s32 main() {
+    s32 hits = 0;
+    char[] s = "a b\tc\nd e";
+    foreach (char c in s) {
+        if (isSpaceChar(c)) { hits = hits + 1; }
+        if (isDigitOrSpace(c)) { hits = hits + 2; }
+    }
+    if (isSpaceChar(' ')) { hits = hits + 1; }
+    if (isDigitOrSpace('7')) { hits = hits + 1; }
+    return hits & 127;
+}
