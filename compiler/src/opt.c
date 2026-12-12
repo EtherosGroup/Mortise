@@ -2488,6 +2488,101 @@ static int pass_param_regs(struct opt *o)
     return changed;
 }
 
+/* ---------- 布尔物化链折叠 ----------
+ *
+ * 短路 ||/&& 先被物化成 0/1 再 test 一遍：
+ *     cmp X, 32
+ *     je  .T
+ *     ...
+ *     mov eax, 0
+ *     jmp .U
+ * .T: mov eax, 1
+ * .U: test eax, eax
+ *     jnz .L
+ * 改写成把每个「跳到 .T」的条件跳转直接指向 .L，并删掉 0/1 物化与那对标签：
+ *     cmp X, 32
+ *     je  .L
+ *     ...
+ * 前提：.T 只被条件跳转引用、.U 只被那条 jmp 引用、test 的是同一寄存器、
+ * 末尾是 jnz/jne（「真」跳走）。 */
+
+static int pass_bool_chain(struct opt *o)
+{
+    int changed = 0;
+    for (int k = 0; k + 1 < o->n; k++) {
+        if (o->v[k].deleted || o->v[k].kind != IK_INSN) continue;
+        struct insn *t = &o->v[k].in;
+        if (!t->known || strcmp(t->mnem, "test") != 0 || t->nop != 2) continue;
+        if (t->op[0].kind != OP_REG || t->op[1].kind != OP_REG) continue;
+        if (t->op[0].reg != t->op[1].reg) continue;
+        int r = t->op[0].reg;
+        int j = next_live(o, k + 1);
+        if (j < 0 || o->v[j].kind != IK_INSN) continue;
+        struct insn *br = &o->v[j].in;
+        if (!br->known || br->flow != FLOW_JCC || br->nop != 1 || br->op[0].kind != OP_SYM) continue;
+        if (strcmp(br->mnem, "jnz") != 0 && strcmp(br->mnem, "jne") != 0) continue;
+        /* 往前：标签 U、mov R,1、标签 T、jmp U、mov R,0 */
+        int u = prev_live(o, k);
+        if (u < 0 || o->v[u].kind != IK_LABEL) continue;
+        int m1 = prev_live(o, u);
+        if (m1 < 0 || o->v[m1].kind != IK_INSN) continue;
+        struct insn *one = &o->v[m1].in;
+        if (!one->known || strcmp(one->mnem, "mov") != 0 || one->nop != 2) continue;
+        if (one->op[0].kind != OP_REG || one->op[0].reg != r || one->op[1].kind != OP_IMM) continue;
+        long long v1 = 0;
+        if (!imm_value(one->op[1].text, &v1) || v1 != 1) continue;
+        int tl = prev_live(o, m1);
+        if (tl < 0 || o->v[tl].kind != IK_LABEL) continue;
+        int jm = prev_live(o, tl);
+        if (jm < 0 || o->v[jm].kind != IK_INSN) continue;
+        struct insn *jp = &o->v[jm].in;
+        if (!jp->known || jp->flow != FLOW_JMP || jp->nop != 1 || jp->op[0].kind != OP_SYM) continue;
+        int m0 = prev_live(o, jm);
+        if (m0 < 0 || o->v[m0].kind != IK_INSN) continue;
+        struct insn *zero = &o->v[m0].in;
+        if (!zero->known || strcmp(zero->mnem, "mov") != 0 || zero->nop != 2) continue;
+        if (zero->op[0].kind != OP_REG || zero->op[0].reg != r || zero->op[1].kind != OP_IMM) continue;
+        long long v0 = 0;
+        if (!imm_value(zero->op[1].text, &v0) || v0 != 0) continue;
+        char tname[128], uname[128];
+        label_text(&o->v[tl], tname, sizeof tname);
+        label_text(&o->v[u], uname, sizeof uname);
+        if (strcmp(jp->op[0].text, uname) != 0) continue;      /* jmp 必须跳到 U */
+        /* T 只能被条件跳转引用；U 只能被这条 jmp 引用 */
+        int ok = 1;
+        for (int q = 0; q < o->n && ok; q++) {
+            if (o->v[q].deleted || o->v[q].kind != IK_INSN) continue;
+            struct insn *in = &o->v[q].in;
+            for (int b = 0; b < in->nop; b++) {
+                if (in->op[b].kind != OP_SYM) continue;
+                if (strcmp(in->op[b].text, tname) == 0 && !(in->flow == FLOW_JCC && q != j)) { ok = 0; break; }
+                if (strcmp(in->op[b].text, uname) == 0 && q != jm) { ok = 0; break; }
+            }
+        }
+        if (!ok) continue;
+        /* 改写所有跳到 T 的条件跳转 → L */
+        for (int q = 0; q < o->n; q++) {
+            if (o->v[q].deleted || o->v[q].kind != IK_INSN) continue;
+            if (q == j) continue;
+            struct insn *in = &o->v[q].in;
+            if (in->flow != FLOW_JCC || in->nop != 1 || in->op[0].kind != OP_SYM) continue;
+            if (strcmp(in->op[0].text, tname) != 0) continue;
+            char line[192];
+            snprintf(line, sizeof line, "    %s %s", in->mnem, br->op[0].text);
+            rewrite(o, q, "%s", line);
+        }
+        o->v[m0].deleted = 1;
+        o->v[jm].deleted = 1;
+        o->v[m1].deleted = 1;
+        o->v[k].deleted = 1;
+        o->v[j].deleted = 1;
+        o->v[tl].deleted = 1;
+        o->v[u].deleted = 1;
+        changed = 1;
+    }
+    return changed;
+}
+
 static int pass_flow(struct opt *o)
 {
     int changed = 0;
@@ -3145,6 +3240,7 @@ char *mc_opt_apply(const char *src)
         changed |= pass_push_pop(&o);
         changed |= pass_exc_frame(&o);
         changed |= pass_cmp_branch(&o);
+        changed |= pass_bool_chain(&o);
         changed |= pass_flow(&o);
         changed |= pass_dead_slots(&o);
         changed |= pass_func_frame(&o);
