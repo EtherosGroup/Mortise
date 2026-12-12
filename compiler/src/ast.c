@@ -426,17 +426,34 @@ static const struct mc_vardecl *find_local_decl(const struct mc_node *n, const c
 }
 
 /* 按名字查找被调函数/方法**节点**（顶层函数、类方法、接口实现） */
-static const struct mc_node *find_fn_node(const struct mc_node *root, const struct mc_node *fn)
+static int param_count(const struct mc_node *params)
+{
+    int n = 0;
+    for (const struct mc_node *p = params; p; p = p->next) n++;
+    return n;
+}
+
+static int call_arg_count(const struct mc_node *args)
+{
+    int n = 0;
+    for (const struct mc_node *a = args; a; a = a->next) n++;
+    return n;
+}
+
+/* 按名字找顶层/成员函数；同名重载按**实参个数**挑（-1 = 不限） */
+static const struct mc_node *find_fn_node_n(const struct mc_node *root, const struct mc_node *fn, int argc)
 {
     if (!fn || fn->kind != MCN_IDENT) return NULL;
     const char *name = ((const struct mc_ident *)fn)->name;
     for (const struct mc_node *n = root; n; n = n->next) {
-        if (n->kind == MCN_METHOD && strcmp(((const struct mc_member *)n)->name, name) == 0)
+        if (n->kind == MCN_METHOD && strcmp(((const struct mc_member *)n)->name, name) == 0 &&
+            (argc < 0 || param_count(((const struct mc_member *)n)->params) == argc))
             return n;
         if (n->kind == MCN_CLASS) {
             for (const struct mc_node *m = ((const struct mc_class *)n)->members; m; m = m->next)
                 if ((m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) &&
-                    strcmp(((const struct mc_member *)m)->name, name) == 0)
+                    strcmp(((const struct mc_member *)m)->name, name) == 0 &&
+                    (argc < 0 || param_count(((const struct mc_member *)m)->params) == argc))
                     return m;
         }
     }
@@ -467,7 +484,8 @@ int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node
             return mc_expr_is_fresh_heap_array(root, body, d->init, depth - 1);
         }
         case MCN_CALL: {
-            const struct mc_node *fn = find_fn_node(root, ((const struct mc_call *)expr)->fn);
+            const struct mc_call *cl = (const struct mc_call *)expr;
+            const struct mc_node *fn = find_fn_node_n(root, cl->fn, call_arg_count(cl->args));
             return fn ? mc_fn_returns_owned_array(root, fn) : 0;
         }
         /* 三元：两侧都是「本函数新产生的堆运行时数组」时结果也交出所有权
@@ -552,13 +570,21 @@ static int expr_is_stack_array(const struct mc_node *body, const struct mc_node 
     return 0;
 }
 
-/* 函数是否「所有 return 都返回堆运行时数组」（跨函数交出块所有权的前提） */
+/* 函数是否「所有 return 都返回堆运行时数组」（跨函数交出块所有权的前提）
+ *
+ * 分析沿调用链递归（return 里又调用别的函数）；自递归、互相调用、重载同名都会成环。
+ * 环上只需保守判否，所以用深度计数截断（编译器单线程，静态计数即可） */
+static int g_owned_depth = 0;
+
 int mc_fn_returns_owned_array(const struct mc_node *root, const struct mc_node *fn)
 {
     int found = 0;
     const struct mc_member *m = (const struct mc_member *)fn;
     if (!m || (fn->kind != MCN_METHOD && fn->kind != MCN_OVERRIDE)) return 0;
+    if (g_owned_depth >= 8) return 0;
+    g_owned_depth++;
     int ok = body_returns_all(root, m->body, pred_fresh_heap, &found);
+    g_owned_depth--;
     return ok && found;
 }
 

@@ -218,6 +218,22 @@ public class Mutex<T> implements ThreadSafe {
         return new MutexGuard<T>((Mutex<T>*)this);
     }
 
+    /* 带超时加锁 → 成功返回 guard，超时返回 null（调用方必须判空）
+     * 等待期间睡在 futex 上，不空转 */
+    public MutexGuard<T> lockFor(s32 ms) {
+        s64 t0 = sys::timeMs();
+        while (!sys::atomicCas(&this.state, 0, 1)) {
+            s64 left = (s64)ms - (sys::timeMs() - t0);
+            if (left <= 0) return null;
+            s32 cur = (s32)sys::atomicLoad(&this.state);
+            if (cur == 2 || !sys::atomicCas(&this.state, 1, 2)) {
+                sys::futexWaitTimeout(&this.state, 2, (s32)left);
+            }
+            if (sys::atomicCas(&this.state, 0, 2)) break;
+        }
+        return new MutexGuard<T>((Mutex<T>*)this);
+    }
+
     public bool tryLock() { return sys::atomicCas(&this.state, 0, 1); }
 
     public void unlock() { this.release(); }
@@ -255,6 +271,20 @@ public class Condvar<T> implements ThreadSafe {
         }
         g.relock();
     }
+    /* 带超时的等待：true = 被通知（seq 变化）/ false = 超时
+     * 超时后同样返回 —— 调用方仍要用谓词循环判定条件，不能把返回值当谓词 */
+    public bool waitFor(MutexGuard<T>& g, s32 ms) {
+        s32 e = (s32)sys::atomicLoad(&this.seq);
+        g.unlock();
+        s32 rc = 0;
+        while ((s32)sys::atomicLoad(&this.seq) == e) {
+            rc = sys::futexWaitTimeout(&this.seq, e, ms);
+            if (rc == -110) break;                    /* ETIMEDOUT */
+        }
+        g.relock();
+        return (s32)sys::atomicLoad(&this.seq) != e;
+    }
+
     public void notifyOne() { sys::atomicAdd(&this.seq, 1); sys::futexWake(&this.seq, 1); }
     public void notifyAll() { sys::atomicAdd(&this.seq, 1); sys::futexWake(&this.seq, 2147483647); }
 }

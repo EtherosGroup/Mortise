@@ -1,0 +1,79 @@
+/* HTTP 长连接：请求侧的 keep-alive 判定 + 一条连接上连发两个请求 */
+package demo.keepalive;
+
+import mortise.net.socket::*;
+
+s32 main() {
+    /* ① 请求侧的复用判定（纯解析） */
+    HttpRequest r1 = parseRequest("GET /a HTTP/1.1\r\nHost: x\r\n\r\n", 33);
+    if (r1 == null) return 1;
+    if (!r1.wantsKeepAlive()) return 2;                 /* HTTP/1.1 默认长连接 */
+
+    char[] closeReq = "GET /b HTTP/1.1\r\nConnection: close\r\n\r\n";
+    HttpRequest r2 = parseRequest(closeReq, arrLen(closeReq));
+    if (r2 == null) return 3;
+    if (r2.wantsKeepAlive()) return 4;                  /* 明确关闭 */
+
+    char[] oldReq = "GET /c HTTP/1.0\r\n\r\n";
+    HttpRequest r3 = parseRequest(oldReq, arrLen(oldReq));
+    if (r3 == null) return 5;
+    if (r3.wantsKeepAlive()) return 6;                  /* 1.0 默认短连接 */
+
+    char[] ka10 = "GET /d HTTP/1.0\r\nConnection: keep-alive\r\n\r\n";
+    HttpRequest r4 = parseRequest(ka10, arrLen(ka10));
+    if (r4 == null) return 7;
+    if (!r4.wantsKeepAlive()) return 8;                 /* 1.0 + keep-alive */
+
+    /* ② 一条连接上两个请求：服务端按 keep-alive 回，客户端收到两段响应 */
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 9;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 10;
+
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 11;
+
+    char[] reqs = "GET /one HTTP/1.1\r\nHost: x\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\n\r\n";
+    s32 reqsLen = arrLen(reqs);
+    if (c.sendPtr((u8*)&reqs[0], (s64)reqsLen) != (s64)reqsLen) return 12;
+
+    TcpConn s = new TcpConn();
+    if (isErr(l.accept(s))) return 13;
+
+    HttpConn hc = new HttpConn(&s, 8192);
+    s64 n1 = hc.readRequest();
+    if (n1 < 0) return 14;
+    if (!streq(hc.req.path, "/one")) return 15;
+    if (!hc.req.wantsKeepAlive()) return 16;
+    hc.keepAlive = true;
+    if (isErr(hc.writeText(200, "one"))) return 17;
+
+    s64 n2 = hc.readRequest();
+    if (n2 < 0) return 18;
+    if (!streq(hc.req.path, "/two")) return 19;
+    hc.keepAlive = false;
+    if (isErr(hc.writeText(200, "two"))) return 20;
+
+    /* 客户端把两段响应读完 */
+    u8[] buf = new u8[512];
+    s64 got = c.recv(buf, 512);
+    if (got <= 0) return 21;
+    s32 i = 0;
+    s32 heads = 0;
+    s32 ka = 0;
+    while (i + 8 < (s32)got) {
+        bool statusLine = (buf[i] == 'H' && buf[i + 1] == 'T' && buf[i + 2] == 'T' && buf[i + 3] == 'P'
+                           && buf[i + 9] == '2');
+        if (statusLine) heads = heads + 1;
+        bool keep = (buf[i] == 'k' && buf[i + 1] == 'e' && buf[i + 2] == 'e' && buf[i + 3] == 'p');
+        if (keep) ka = ka + 1;
+        i = i + 1;
+    }
+    if (heads != 2) return 22;
+    if (ka != 1) return 23;                            /* 只有第一个响应是 keep-alive */
+
+    s.close();
+    c.close();
+    l.close();
+    return 0;
+}

@@ -874,6 +874,9 @@ public class HttpRequest {
     public char[] query;        /* ? 之后的部分；无 query 时是空数组 */
     public s32 contentLength;
     public s32 headerCount;
+    public bool http11;             /* 请求行是 HTTP/1.1 */
+    public bool closeRequested;     /* Connection: close */
+    public bool keepAliveRequested; /* Connection: keep-alive */
 
     public HttpRequest() {
         /* 定长 new T[n] 是栈数组，不能存进字段（会悬垂）——
@@ -888,6 +891,15 @@ public class HttpRequest {
         this.query = qq;
         this.contentLength = 0;
         this.headerCount = 0;
+        this.http11 = false;
+        this.closeRequested = false;
+        this.keepAliveRequested = false;
+    }
+
+    /* 这条连接能否复用：HTTP/1.1 默认长连接，Connection: close 明确关闭 */
+    public bool wantsKeepAlive() {
+        if (this.closeRequested) return false;
+        return this.http11 || this.keepAliveRequested;
     }
 
     public bool isGet()  { return streq(method, "GET"); }
@@ -964,6 +976,11 @@ public HttpRequest parseRequest(char[] raw, s32 len) {
     if (sp2 < 0) sp2 = lineEnd;
 
     HttpRequest req = new HttpRequest();
+    /* 版本：只认 HTTP/1.1（决定默认长连接） */
+    s32 vp = sp2 + 1;
+    if (vp + 7 < lineEnd) {
+        if (raw[vp] == 'H' && raw[vp + 6] == '.' && raw[vp + 7] == '1') req.http11 = true;
+    }
     req.method = slice(raw, 0, sp1);
     char[] target = slice(raw, sp1 + 1, sp2);
 
@@ -1002,6 +1019,16 @@ public HttpRequest parseRequest(char[] raw, s32 len) {
                 colon = colon + 1;
             }
             req.contentLength = v;
+        } else {
+            char[] connLower = "connection:";
+            if (startsWithIgnoreCase(raw, pos, hdrLen, connLower)) {
+                s32 c2 = pos;
+                while (c2 < e && raw[c2] != ':') c2 = c2 + 1;
+                c2 = c2 + 1;
+                while (c2 < e && (raw[c2] == ' ' || raw[c2] == '\t')) c2 = c2 + 1;
+                if (startsWithIgnoreCase(raw, c2, e - c2, "close")) req.closeRequested = true;
+                else if (startsWithIgnoreCase(raw, c2, e - c2, "keep-alive")) req.keepAliveRequested = true;
+            }
         }
         pos = e + 2;
     }
@@ -1041,6 +1068,11 @@ private bool startsWithIgnoreCase(char[] s, s32 off, s32 avail, char[] prefix) {
 /* 构造 HTTP 响应的头部（不含 body）。状态码 + Content-Length + Connection: close
  * 返回可发送的 u8[]（恰长） */
 public u8[] responseHead(s32 status, s32 bodyLen) {
+    return responseHead(status, bodyLen, false);
+}
+
+/* keepAlive = true 时发 Connection: keep-alive，否则 Connection: close */
+public u8[] responseHead(s32 status, s32 bodyLen, bool keepAlive) {
     char[] tmp = new char[256];
     s32 k = 0;
     k = putText(tmp, k, "HTTP/1.0 ");
@@ -1049,7 +1081,8 @@ public u8[] responseHead(s32 status, s32 bodyLen) {
     k = putText(tmp, k, statusText(status));
     k = putText(tmp, k, "\r\nContent-Length: ");
     k = putInt(tmp, k, (s64)bodyLen);
-    k = putText(tmp, k, "\r\nConnection: close\r\n\r\n");
+    if (keepAlive) k = putText(tmp, k, "\r\nConnection: keep-alive\r\n\r\n");
+    else k = putText(tmp, k, "\r\nConnection: close\r\n\r\n");
 
     s32 n = k;
     u8[] out = new u8[n];
@@ -1114,6 +1147,7 @@ public class HttpConn {
     self s32 bpos;       /* 当前请求 body 的起点 */
     self s32 blen;
     self bool closed;
+    public bool keepAlive;   /* 写响应时发 Connection: keep-alive（由调用方按 req.wantsKeepAlive() 设） */
 
     public HttpConn(TcpConn* c, s32 capacity) {
         this.conn = c;
@@ -1127,6 +1161,7 @@ public class HttpConn {
         this.bpos = 0;
         this.blen = 0;
         this.closed = false;
+        this.keepAlive = false;
     }
 
     public bool eof() { return this.closed; }
@@ -1178,7 +1213,7 @@ public class HttpConn {
 
     /* 发完整响应（body 来自缓冲视图，不拷贝）→ 已发字节 / -errno */
     public s64 writePtr(s32 status, u8* body, s32 n) {
-        u8[] head = responseHead(status, n);
+        u8[] head = responseHead(status, n, this.keepAlive);
         s64 h = (*this.conn).send(head, (s64)arrLenU8(head));
         if (isErr(h)) return h;
         if (n <= 0) return h;

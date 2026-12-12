@@ -6016,6 +6016,44 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 }
                 /* futex：标准库 Condvar 用。rdi=地址, rsi=op(0 wait/1 wake)
                  * rdx=值, r10=timeout(NULL)；返回值放 eax */
+                /* futex 带超时：rdi=地址, rsi=0(FUTEX_WAIT), rdx=期望值,
+                 * r10=timespec 指针（ms <= 0 传 NULL = 永久等待）；返回 0 或被唤醒/-ETIMEDOUT */
+                if (bm->symname && strcmp(bm->symname, "__sys_futex_wait_timeout") == 0) {
+                    struct mc_node *fa = c->args, *va = fa ? fa->next : NULL;
+                    struct mc_node *ma = va ? va->next : NULL;
+                    int s_addr = alloc_anon(f, 8);
+                    int s_val = alloc_anon(f, 8);
+                    int s_ms = alloc_anon(f, 8);
+                    if (fa) gen_expr(b, f, fa);
+                    bfmt(b, "    mov [rbp%+d], rax\n", s_addr);
+                    if (va) gen_expr(b, f, va);
+                    bfmt(b, "    mov [rbp%+d], rax\n", s_val);
+                    if (ma) gen_expr(b, f, ma);
+                    bfmt(b, "    mov [rbp%+d], rax\n", s_ms);
+                    int lnull = new_label(), lready = new_label();
+                    braw(b, "    sub rsp, 16\n");
+                    bfmt(b, "    mov eax, dword ptr [rbp%+d]\n", s_ms);
+                    braw(b, "    test eax, eax\n");
+                    bfmt(b, "    jle .L%d\n", lnull);
+                    braw(b, "    mov ecx, 1000\n");
+                    braw(b, "    xor edx, edx\n");
+                    braw(b, "    div ecx\n");
+                    braw(b, "    mov [rsp], rax\n");
+                    braw(b, "    imul edx, edx, 1000000\n");
+                    braw(b, "    mov [rsp + 8], rdx\n");
+                    braw(b, "    mov r10, rsp\n");
+                    bfmt(b, "    jmp .L%d\n", lready);
+                    bfmt(b, ".L%d:\n", lnull);
+                    braw(b, "    xor r10d, r10d\n");
+                    bfmt(b, ".L%d:\n", lready);
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", s_addr);
+                    bfmt(b, "    mov edx, dword ptr [rbp%+d]\n", s_val);
+                    braw(b, "    xor esi, esi\n");
+                    braw(b, "    mov eax, 202\n");
+                    braw(b, "    syscall\n");
+                    braw(b, "    add rsp, 16\n");
+                    break;
+                }
                 if (bm->symname && (strcmp(bm->symname, "__sys_futex_wait") == 0 ||
                                     strcmp(bm->symname, "__sys_futex_wake") == 0)) {
                     int is_wait = strcmp(bm->symname, "__sys_futex_wait") == 0;

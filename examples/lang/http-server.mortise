@@ -46,25 +46,49 @@ class Conn implements PollHandler {
     }
 
     public bool onReady(s32 fd, s16 revents) {
-        if (this.state == 0) {
-            if ((revents & POLLIN()) == 0) {
+        if ((revents & (POLLHUP() | POLLERR())) != 0) {
+            this.c.close();
+            return false;
+        }
+        if (this.state == 1) {
+            this.flush();
+            if (this.outPos < this.outLen) {
+                (*this.loop).setEvents(this.c.fd, POLLOUT());
+                return true;
+            }
+            /* 写完了：长连接回到读状态，否则关连接 */
+            if (!this.hc.keepAlive) {
                 this.c.close();
                 return false;
             }
+            this.state = 0;
+            (*this.loop).setEvents(this.c.fd, POLLIN());
+            if (!this.hc.hasPending()) return true;      /* 缓冲里还有 pipelined 请求时不回 poll */
+        }
+        /* 一条连接上最多连续处理 16 个请求，避免饿死其它连接 */
+        s32 burst = 0;
+        while (this.state == 0 && burst < 16) {
             s64 n = this.hc.readRequest();
             if (n == -11) return true;                   /* EAGAIN：等下一轮 */
             if (n < 0) { this.c.close(); return false; }
             if (n == 0 && this.hc.eof()) { this.c.close(); return false; }
+            this.hc.keepAlive = this.hc.req.wantsKeepAlive();
             this.route();
             this.state = 1;
+            burst = burst + 1;
+            this.flush();
+            if (this.outPos < this.outLen) {
+                (*this.loop).setEvents(this.c.fd, POLLOUT());
+                return true;
+            }
+            if (!this.hc.keepAlive) {
+                this.c.close();
+                return false;
+            }
+            this.state = 0;
         }
-        this.flush();
-        if (this.outPos < this.outLen) {
-            (*this.loop).setEvents(this.c.fd, POLLOUT());
-            return true;
-        }
-        this.c.close();
-        return false;
+        (*this.loop).setEvents(this.c.fd, POLLIN());
+        return true;
     }
 
     /* 路由：把响应组进 this.out（头 + body 一段连续字节） */
@@ -82,7 +106,7 @@ class Conn implements PollHandler {
 
     private void prepareText(s32 status, char[] text) {
         s32 bodyLen = arrLen(text);
-        u8[] head = responseHead(status, bodyLen);
+        u8[] head = responseHead(status, bodyLen, this.hc.keepAlive);
         s32 hl = arrLenU8(head);
         this.out = new u8[hl + bodyLen];
         s32 i = 0;
@@ -94,7 +118,7 @@ class Conn implements PollHandler {
     }
 
     private void prepareBody(s32 status, u8* body, s32 n) {
-        u8[] head = responseHead(status, n);
+        u8[] head = responseHead(status, n, this.hc.keepAlive);
         s32 hl = arrLenU8(head);
         this.out = new u8[hl + n];
         s32 i = 0;

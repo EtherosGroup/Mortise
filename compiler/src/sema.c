@@ -5870,11 +5870,14 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* futex：标准库 Condvar 的阻塞原语
          * sys::futexWait(ptr, expected) / sys::futexWake(ptr, n)，ptr 指向整数，返回 s32 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
-            (strcmp(nm->name, "futexWait") == 0 || strcmp(nm->name, "futexWake") == 0)) {
-            int is_wait = strcmp(nm->name, "futexWait") == 0;
+            (strcmp(nm->name, "futexWait") == 0 || strcmp(nm->name, "futexWake") == 0 ||
+             strcmp(nm->name, "futexWaitTimeout") == 0)) {
+            int is_wait = strcmp(nm->name, "futexWake") != 0;
+            int timed = strcmp(nm->name, "futexWaitTimeout") == 0;
             struct mc_node *a1 = c->args, *a2 = a1 ? a1->next : NULL;
-            if (!a1 || !a2 || a2->next) {
-                sema_err(s, fn->loc, "sys::%s expects exactly 2 arguments (pointer, value)", nm->name);
+            struct mc_node *a3 = a2 ? a2->next : NULL;
+            if (!a1 || !a2 || (timed ? (!a3 || a3->next != NULL) : (a2->next != NULL))) {
+                sema_err(s, fn->loc, "sys::%s expects exactly %d arguments", nm->name, timed ? 3 : 2);
                 for (struct mc_node *a = c->args; a; a = a->next) check_expr(s, a);
                 return mk_primary("s32");
             }
@@ -5889,10 +5892,16 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             struct mc_type *vt = check_expr(s, a2);
             if (!vt || !(vt->tkind == MT_PRIMARY && vt->name && is_integer_name(vt->name)))
                 sema_err(s, a2->loc, "sys::%s second argument must be an integer", nm->name);
+            if (timed) {
+                struct mc_type *mt = check_expr(s, a3);
+                if (!mt || !(mt->tkind == MT_PRIMARY && mt->name && is_integer_name(mt->name)))
+                    sema_err(s, a3->loc, "sys::futexWaitTimeout third argument must be an integer (milliseconds)");
+            }
             struct mc_member *bf = (struct mc_member *)calloc(1, sizeof *bf);
             bf->base.kind = MCN_METHOD;
             bf->name = (char *)nm->name;
-            bf->symname = (char *)(is_wait ? "__sys_futex_wait" : "__sys_futex_wake");
+            bf->symname = (char *)(timed ? "__sys_futex_wait_timeout"
+                                          : (is_wait ? "__sys_futex_wait" : "__sys_futex_wake"));
             c->resolved_decl = (struct mc_node *)bf;
             return mk_primary("s32");
         }

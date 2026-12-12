@@ -1,0 +1,117 @@
+/*
+ * http-server-pool —— 线程池版 HTTP 服务器（每连接一个工作线程，阻塞 I/O）
+ *
+ * 与 http-server.mortise（单线程事件循环、非阻塞）互补：
+ *   - 本文件：ThreadPool 里的 N 个线程各自 accept + 阻塞读写，写起来最直白，
+ *     适合「请求处理里有阻塞/耗时逻辑」的服务；
+ *   - http-server.mortise：一个线程 + poll，连接数再大也不涨线程。
+ *
+ * 路由：
+ *   GET  /        200 + HTML
+ *   GET  /health  200 + ok
+ *   POST /echo    200 + 原样回显请求 body
+ *   其它          404
+ *
+ * 每个连接支持 HTTP keep-alive（空闲超过 5 秒自动关闭）。
+ *
+ * 用法：http-server-pool [端口] [线程数]      （默认 8080 / 4）
+ */
+package app;
+
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 处理一条连接上的一串请求（keep-alive），返回处理了几个 */
+s32 serveConn(TcpConn c) {
+    /* 空闲 5 秒没新请求就关：避免长连接一直占着工作线程 */
+    c.setRecvTimeout(5000);
+    HttpConn hc = new HttpConn(&c, 8192);
+    s32 served = 0;
+    while (true) {
+        s64 n = hc.readRequest();
+        if (n < 0) break;                                /* EAGAIN（空闲超时）/ 出错 */
+        if (n == 0 && hc.eof()) break;                   /* 对端关闭 */
+        hc.keepAlive = hc.req.wantsKeepAlive();
+
+        if (hc.req.isGet() && streq(hc.req.path, "/")) {
+            hc.writeText(200, "<h1>Hello from Mortise</h1><p>线程池版。</p>");
+        } else if (hc.req.isGet() && streq(hc.req.path, "/health")) {
+            hc.writeText(200, "ok");
+        } else if (hc.req.isPost() && streq(hc.req.path, "/echo")) {
+            hc.writePtr(200, hc.bodyPtr(), hc.bodyLen());
+        } else {
+            hc.writeText(404, "not found");
+        }
+        served = served + 1;
+        if (!hc.keepAlive) break;
+    }
+    c.close();
+    return served;
+}
+
+/* 一个工作线程：不停 accept，然后把连接处理完 */
+class Serve implements Runnable {
+    self Listener* l;
+    self AtomicI64* handled;
+    public Serve(Listener* ll, AtomicI64* h) {
+        this.l = ll;
+        this.handled = h;
+    }
+    public void run() {
+        while (true) {
+            TcpConn c = new TcpConn();
+            if (isErr((*this.l).accept(c))) continue;
+            s32 n = serveConn(c);
+            (*this.handled).fetchAdd(n);
+        }
+    }
+}
+
+s32 main(char** args) {
+    s32 port = 8080;
+    s32 workers = 4;
+    if (argsCount(args) >= 2) port = parseNum(argAt(args, 1), port);
+    if (argsCount(args) >= 3) workers = parseNum(argAt(args, 2), workers);
+    if (workers < 1) workers = 1;
+
+    Listener l = new Listener();
+    s64 r = l.listen(addrAny((u16)port));
+    if (isErr(r)) {
+        print("listen failed: ");
+        println(errName(errnoOf(r)));
+        return 1;
+    }
+
+    AtomicI64 handled = new AtomicI64(0);
+    ThreadPool pool = new ThreadPool(workers, 16);
+    s32 i = 0;
+    while (i < workers) {
+        if (!pool.submit(new Serve(&l, &handled))) return 2;
+        i = i + 1;
+    }
+
+    print("listening on http://127.0.0.1:");
+    print(port);
+    print(" with ");
+    print(workers);
+    println(" workers");
+    flush();
+    while (true) sys::sleepMs(1000);
+}
+
+/* 十进制解析；非法返回 fallback */
+s32 parseNum(char[] s, s32 fallback) {
+    s32 n = arrLen(s);
+    if (n == 0) return fallback;
+    s32 v = 0;
+    s32 i = 0;
+    while (i < n) {
+        s32 d = (s32)(s[i] - '0');
+        if (d < 0 || d > 9) return fallback;
+        v = v * 10 + d;
+        i = i + 1;
+    }
+    return v;
+}
