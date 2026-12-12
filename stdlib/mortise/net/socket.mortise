@@ -1159,6 +1159,111 @@ public class PollLoop {
 }
 
 
+
+/* ---------------- 客户端连接池（按目标地址复用 keep-alive 连接） ---------------- */
+
+/* 用法：
+ *   HttpPool pool = new HttpPool(4);
+ *   HttpClient* c = pool.acquire(addr, 2000, 8192);
+ *   if (c != null) { HttpResponse r = (*c).exchange(...); pool.release(c); }
+ *
+ * 复用的是「连接」而不是「响应缓冲」：客户端对象由池子拥有，acquire 返回指针。
+ * 对端把空闲连接关掉也没关系 —— exchange 失败会自动重连重试一次 */
+public class HttpPool {
+    self HttpClient[] slots;
+    self bool[] busy;
+    self usize cap;
+
+    public HttpPool(usize capacity) {
+        usize n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.slots = new HttpClient[n];
+        this.busy = new bool[n];
+        usize i = 0;
+        while (i < n) {
+            this.slots[i] = null;
+            this.busy[i] = false;
+            i = i + 1;
+        }
+    }
+
+    public usize capacity() { return this.cap; }
+
+    /* 借一个到 to 的客户端（优先复用同地址的空闲连接）；失败返回 null */
+    public HttpClient* acquire(SockAddr to, s32 timeoutMs, s32 bufferBytes) {
+        u32 ip = to.ip;
+        u16 port = to.port;
+        usize i = 0;
+        while (i < this.cap) {
+            if (!this.busy[i] && this.slots[i] != null) {
+                HttpClient* c = &this.slots[i];
+                if ((*c).haveTarget && (*c).target.ip == ip && (*c).target.port == port) {
+                    this.busy[i] = true;
+                    return c;
+                }
+            }
+            i = i + 1;
+        }
+        /* 没有可复用的：找空槽新建 */
+        i = 0;
+        while (i < this.cap) {
+            if (!this.busy[i] && this.slots[i] == null) {
+                SockAddr fresh_addr = new SockAddr();
+                fresh_addr.ip = ip;
+                fresh_addr.port = port;
+                HttpClient fresh = new HttpClient(bufferBytes);
+                if (isErr(fresh.connect(fresh_addr, timeoutMs))) return null;
+                this.slots[i] = fresh;
+                this.busy[i] = true;
+                return &this.slots[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    /* 归还（连接保持打开，留给下一次 acquire） */
+    public void release(HttpClient* c) {
+        if (c == null) return;
+        usize i = 0;
+        while (i < this.cap) {
+            if (this.slots[i] != null) {
+                HttpClient* slot = &this.slots[i];
+                if (slot == c) {
+                    this.busy[i] = false;
+                    return;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 当前池里已经建好的连接数 */
+    public usize live() {
+        usize n = 0;
+        usize i = 0;
+        while (i < this.cap) {
+            if (this.slots[i] != null) n = n + 1;
+            i = i + 1;
+        }
+        return n;
+    }
+
+    public void closeAll() {
+        usize i = 0;
+        while (i < this.cap) {
+            if (this.slots[i] != null) {
+                HttpClient* slot = &this.slots[i];
+                (*slot).close();
+                this.slots[i] = null;
+            }
+            this.busy[i] = false;
+            i = i + 1;
+        }
+    }
+}
+
 /* ---------------- DNS（A 记录，UDP） ---------------- */
 
 /* 域名 → DNS 查询报文（A / IN，RD=1）→ 报文长度 / -1 */
