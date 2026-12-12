@@ -5767,6 +5767,28 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    syscall\n");
                     break;
                 }
+                /* 缓冲输出：sys::out(data[, n]) 写进运行时 64 KiB 缓冲（满则先 flush） */
+                if (bm->symname && strcmp(bm->symname, "__sys_out") == 0) {
+                    struct mc_node *a1 = c->args;
+                    struct mc_node *a2 = a1 ? a1->next : NULL;
+                    int boff = alloc_anon(f, 8);
+                    gen_expr(b, f, a1);                           /* data 基址 → rax */
+                    bfmt(b, "    mov [rbp%+d], rax\n", boff);
+                    if (a2) {
+                        gen_int_expr(b, f, a2, 8);
+                        braw(b, "    mov rsi, rax\n");
+                    } else {
+                        braw(b, "    mov rsi, [rax-8]\n");        /* 数组头里的长度 */
+                    }
+                    bfmt(b, "    mov rdi, [rbp%+d]\n", boff);
+                    braw(b, "    call __sys_out\n");
+                    break;
+                }
+                if (bm->symname && strcmp(bm->symname, "__sys_flush") == 0) {
+                    braw(b, "    call __sys_flush\n");
+                    braw(b, "    xor eax, eax\n");
+                    break;
+                }
                 /* `memory::ptr(addr)`：整数地址 → 裸指针，**零成本**（值原样用）
                  * 见 sema.c 的同名分支：规范 §3.8 只允许指针→整数，而 Tenon 的 SYS_SHM_MAP
                  * 返回的是地址，没有这条原语就无法构造可写的字节/字视图 */
@@ -8871,6 +8893,79 @@ static void emit_runtime(struct buf *b)
     braw(b, "__heap_end:\n    .zero 8\n");
     braw(b, ".section .text\n");
     braw(b, "    .global __heap_lock_acquire\n");
+    /* ---- 缓冲输出（sys::out / sys::flush） ----
+     * 每次 print 一个 write 系统调用太贵（实测 ~2.5 us/次）：先攒进 64 KiB 缓冲，
+     * 满了或显式 flush 时再写。进程退出前由 _start 兜底 flush 一次 */
+    braw(b, "    .section .bss\n");
+    braw(b, "    .globl __obuf\n");
+    braw(b, "__obuf:\n    .zero 65536\n");
+    braw(b, "__olen:\n    .zero 8\n");
+    braw(b, "    .section .text\n");
+    braw(b, "__sys_flush:\n");
+    braw(b, "    mov rdx, [rip + __olen]\n");
+    braw(b, "    test rdx, rdx\n");
+    braw(b, "    jz .Lfl_done\n");
+    braw(b, "    mov qword ptr [rip + __olen], 0\n");
+    braw(b, "    mov rdi, 1\n");
+    braw(b, "    lea rsi, [rip + __obuf]\n");
+    braw(b, "    mov eax, 1\n");
+    braw(b, "    syscall\n");
+    braw(b, ".Lfl_done:\n");
+    braw(b, "    ret\n");
+    braw(b, "__sys_out:\n");                   /* rdi = data, rsi = len */
+    braw(b, "    mov r8, rdi\n");
+    braw(b, "    mov r9, rsi\n");
+    braw(b, "    cmp r9, 65536\n");
+    braw(b, "    jae .Lout_big\n");
+    braw(b, "    mov r10, [rip + __olen]\n");
+    braw(b, "    lea r11, [r10 + r9]\n");
+    braw(b, "    cmp r11, 65536\n");
+    braw(b, "    ja .Lout_make_room\n");
+    braw(b, ".Lout_copy:\n");
+    braw(b, "    lea rdi, [rip + __obuf]\n");
+    braw(b, "    add rdi, r10\n");
+    braw(b, "    mov rsi, r8\n");
+    braw(b, "    mov rcx, r9\n");
+    braw(b, ".Lout_c8:\n");                     /* 按 8 字节搬，尾部按字节 */
+    braw(b, "    cmp rcx, 8\n");
+    braw(b, "    jb .Lout_c1\n");
+    braw(b, "    mov rax, [rsi]\n");
+    braw(b, "    mov [rdi], rax\n");
+    braw(b, "    add rsi, 8\n");
+    braw(b, "    add rdi, 8\n");
+    braw(b, "    sub rcx, 8\n");
+    braw(b, "    jmp .Lout_c8\n");
+    braw(b, ".Lout_c1:\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lout_cdone\n");
+    braw(b, "    mov al, [rsi]\n");
+    braw(b, "    mov [rdi], al\n");
+    braw(b, "    inc rsi\n");
+    braw(b, "    inc rdi\n");
+    braw(b, "    dec rcx\n");
+    braw(b, "    jmp .Lout_c1\n");
+    braw(b, ".Lout_cdone:\n");
+    braw(b, "    mov [rip + __olen], r11\n");
+    braw(b, "    mov rax, r9\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lout_make_room:\n");
+    braw(b, "    push r8\n    push r9\n");
+    braw(b, "    call __sys_flush\n");
+    braw(b, "    pop r9\n    pop r8\n");
+    braw(b, "    xor r10d, r10d\n");
+    braw(b, "    lea r11, [r10 + r9]\n");
+    braw(b, "    jmp .Lout_copy\n");
+    braw(b, ".Lout_big:\n");                    /* 超大块：flush 后直接写 */
+    braw(b, "    push r8\n    push r9\n");
+    braw(b, "    call __sys_flush\n");
+    braw(b, "    pop r9\n    pop r8\n");
+    braw(b, "    mov rdx, r9\n");
+    braw(b, "    mov rsi, r8\n");
+    braw(b, "    mov rdi, 1\n");
+    braw(b, "    mov eax, 1\n");
+    braw(b, "    syscall\n");
+    braw(b, "    mov rax, r9\n");
+    braw(b, "    ret\n");
     braw(b, "__heap_lock_acquire:\n");
     braw(b, ".Llock_spin:\n");
     braw(b, "    xor eax, eax\n");
@@ -10100,6 +10195,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         if (target_tenon()) braw(b, "    xor edi, edi\n");
         else braw(b, "    lea rdi, [rsp + 8]\n");
         bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
+        braw(b, "    push rax\n");                  /* 退出码先存栈：flush 会破坏 rax */
+        braw(b, "    call __sys_flush\n");
+        braw(b, "    pop rax\n");
         /* `void main()` 也被接受（docs/03 §3.7）：`call main` 后 eax 未初始化
          * 时，`--elf` 把 `hlt` 换成 exit 系统调用 ⇒ void main 的退出码未定义
          * 这里显式清零：入口返回 void 时退出码约定为 **0** */

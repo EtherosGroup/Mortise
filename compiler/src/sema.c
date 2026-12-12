@@ -5562,6 +5562,43 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             c->resolved_decl = (struct mc_node *)bi;
             return mk_primary("ssize");
         }
+        /* 缓冲输出：sys::out(data[, n]) 追加到运行时缓冲（满 64 KiB 或 flush 时写出），
+         * sys::flush() 立即写出。stdio 的 print 走这条，避免每次一个 write 系统调用 */
+        if (strcmp(qns, "sys") == 0 && nm->name && strcmp(nm->name, "out") == 0) {
+            int an = 0;
+            struct mc_node *a1 = NULL, *a2 = NULL;
+            for (struct mc_node *a = c->args; a; a = a->next) {
+                if (++an == 1) a1 = a;
+                else if (an == 2) a2 = a;
+            }
+            if (an < 1 || an > 2) {
+                sema_err(s, fn->loc, "sys::out expects 1 or 2 arguments: (data[, n])");
+                return mk_primary("ssize");
+            }
+            struct mc_type *td = check_expr(s, a1);
+            if (!td || td->tkind != MT_ARRAY)
+                sema_err(s, a1->loc, "sys::out data must be an array (char[]/string)");
+            if (a2) {
+                struct mc_type *tn = check_expr(s, a2);
+                if (!tn || !(tn->tkind == MT_PRIMARY && is_integer_name(tn->name)))
+                    sema_err(s, a2->loc, "sys::out length must be an integer");
+            }
+            struct mc_member *bo = (struct mc_member *)calloc(1, sizeof *bo);
+            bo->base.kind = MCN_METHOD;
+            bo->name = (char *)nm->name;
+            bo->symname = (char *)"__sys_out";
+            c->resolved_decl = (struct mc_node *)bo;
+            return mk_primary("ssize");
+        }
+        if (strcmp(qns, "sys") == 0 && nm->name && strcmp(nm->name, "flush") == 0) {
+            if (c->args) sema_err(s, fn->loc, "sys::flush takes no arguments");
+            struct mc_member *bf = (struct mc_member *)calloc(1, sizeof *bf);
+            bf->base.kind = MCN_METHOD;
+            bf->name = (char *)nm->name;
+            bf->symname = (char *)"__sys_flush";
+            c->resolved_decl = (struct mc_node *)bf;
+            return mk_primary("void");
+        }
         /* Linux 宿主文件原语：`sys::open(path, flags)` / `sys::close(fd)`
          * path 是 **NUL 结尾**的 char[]（`sys::write` 那种带长度头的数组不行），
          * 标准库 `mortise.io.fs` 负责复制并补 `'\0'` */

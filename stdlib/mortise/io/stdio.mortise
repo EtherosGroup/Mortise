@@ -1,7 +1,7 @@
 /*
  * mortise.io.stdio —— Linux 宿主的最简输出库
  *
- * 依赖编译器内建原语 `sys::write(fd, data[, n])`（Linux write(2) 系统调用）；
+ * 输出走编译器内建 `sys::out(data[, n])`（运行时 64 KiB 缓冲，满或 flush 时写）；输入走 `sys::read`；
  * 目前用于 `--elf` / `--emit` 在 Linux 宿主上的调试输出。Tenon 目标将由
  * 「平台库 + 系统调用编号表」按规范 §8 / §15.4.6 提供，本文件届时替换实现即可
  *
@@ -20,33 +20,38 @@ library namespace stdio;
  * 十六进制是有别于「十进制按类型」的**格式**，保留显式名字 printHex / printlnHex
  */
 
+/* 立即写出缓冲里的输出（读 stdin 前、或在可能崩溃的位置之前调用） */
+public void flush() {
+    sys::flush();
+}
+
 public void newline() {
-    sys::write(1, "\n");
+    sys::out("\n");
 }
 
 /* 整段 char[]（长度取数组头）/ 显式长度（只写了前 n 字节的缓冲） */
 public void print(char[] s) {
-    sys::write(1, s);
+    sys::out(s);
 }
 
 public void print(char[] s, s32 n) {
-    sys::write(1, s, n);
+    sys::out(s, n);
 }
 
 private void putChar(char c) {
     char[] b = new char[1];
     b[0] = c;
-    sys::write(1, b, 1);
+    sys::out(b, 1);
 }
 
 private void putBool(bool v) {
-    if (v) sys::write(1, "true");
-    else sys::write(1, "false");
+    if (v) sys::out("true");
+    else sys::out("false");
 }
 
 /* 无符号十进制输出（u64 全范围） */
 private void putUInt(u64 m) {
-    if (m == 0) { sys::write(1, "0"); return; }
+    if (m == 0) { sys::out("0"); return; }
     char[] out = new char[20];          /* 字面量长度 → 本帧内联缓冲 */
     s32 n = 0;
     u64 t = m;
@@ -58,13 +63,13 @@ private void putUInt(u64 m) {
         m = m / 10;
         pos = pos - 1;
     }
-    sys::write(1, out, n);
+    sys::out(out, n);
 }
 
 /* 有符号十进制输出（含 INT64_MIN：按 u64 位模式取绝对值） */
 private void putInt(s64 v) {
     if (v < 0) {
-        sys::write(1, "-");
+        sys::out("-");
         putUInt((u64)0 - (u64)v);
     } else {
         putUInt((u64)v);
@@ -73,9 +78,9 @@ private void putInt(s64 v) {
 
 /* 浮点：最多 6 位小数、四舍五入、去尾零，nan/inf 显式输出（实现） */
 private void putF64(f64 v) {
-    if (v != v) { sys::write(1, "nan"); return; }
-    if (v < 0.0) { sys::write(1, "-"); v = 0.0 - v; }
-    if (v >= 9223372036854775807.0) { sys::write(1, "inf"); return; }
+    if (v != v) { sys::out("nan"); return; }
+    if (v < 0.0) { sys::out("-"); v = 0.0 - v; }
+    if (v >= 9223372036854775807.0) { sys::out("inf"); return; }
     s64 ip = (s64)v;
     f64 frac = v - (f64)ip;
     s64 scaled = (s64)(frac * 1000000.0 + 0.5);
@@ -101,10 +106,10 @@ private void putF64(f64 v) {
             k = k + 1;
             j2 = j2 - 1;
         }
-        sys::write(1, rb, n);
+        sys::out(rb, n);
     }
     if (scaled == 0) return;
-    sys::write(1, ".");
+    sys::out(".");
     char[] b = new char[6];
     s64 div = 100000;
     s32 i2 = 0;
@@ -116,7 +121,7 @@ private void putF64(f64 v) {
     }
     s32 last = 5;
     while (last >= 0 && b[last] == '0') last = last - 1;
-    sys::write(1, b, last + 1);
+    sys::out(b, last + 1);
 }
 
 private void putF32(f32 v) { putF64((f64)v); }
@@ -142,8 +147,8 @@ public void print(char c) { putChar(c); }
 public void print(bool v) { putBool(v); }
 
 public void println() { newline(); }
-public void println(char[] s) { sys::write(1, s); newline(); }
-public void println(char[] s, s32 n) { sys::write(1, s, n); newline(); }
+public void println(char[] s) { sys::out(s); newline(); }
+public void println(char[] s, s32 n) { sys::out(s, n); newline(); }
 public void println(char c) { putChar(c); newline(); }
 public void println(bool v) { putBool(v); newline(); }
 public void println(s8 v)  { putInt((s64)v); newline(); }
@@ -163,7 +168,7 @@ public void println(f64 v) { putF64(v); newline(); }
 
 /* 十六进制输出（小写、无前缀；0 → "0"） */
 public void printHex(u64 v) {
-    if (v == 0) { sys::write(1, "0"); return; }
+    if (v == 0) { sys::out("0"); return; }
     char[] out = new char[16];
     s32 n = 0;
     u64 t = v;
@@ -176,7 +181,7 @@ public void printHex(u64 v) {
         v = v / 16;
         pos = pos - 1;
     }
-    sys::write(1, out, n);
+    sys::out(out, n);
 }
 
 public void printlnHex(u64 v) { printHex(v); newline(); }
@@ -185,12 +190,14 @@ public void printlnHex(u64 v) { printHex(v); newline(); }
 
 /* 从 stdin 读入最多 buf 长度字节，返回实际读到的字节数（0 = EOF，-1 = 错误） */
 public ssize read(char[] buf) {
+    sys::flush();               /* 输出可能还压在缓冲里：先写出去，提示语才不会丢 */
     return sys::read(0, buf);
 }
 
 /* 读一个字符；EOF 返回 -1（无法表达 EOF 时请改用 read/readLine） */
 public s32 readChar() {
     char[] one = new char[1];
+    sys::flush();
     ssize n = sys::read(0, one, 1);
     if (n <= 0) return -1;
     return one[0];
