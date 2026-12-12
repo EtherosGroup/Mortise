@@ -24,17 +24,26 @@ s32 main(char** argv) {
         println(path);
         return 1;
     }
-    usize lines = splitCount(data, '\n');
+    /* 增量扫描：splitAt 每次从串首数到第 idx 段，逐行调用是 O(n²) */
     usize hits = 0;
-    usize i = 0;
-    while (i < lines) {
-        char[] line = splitAt(data, '\n', i);
-        if (contains(line, pattern)) {
-            print(line, length(line));
-            println("");
-            hits = hits + 1;
+    s32 n = length(data);
+    if (n > 0) {
+        s32 start = 0;
+        while (start <= n) {
+            s32 end = start;
+            while (end < n && data[end] != '\n') { end = end + 1; }
+            s32 len = end - start;
+            char[] line = new char[len];
+            s32 k = 0;
+            while (k < len) { line[k] = data[start + k]; k = k + 1; }
+            if (contains(line, pattern)) {
+                print(line, len);
+                println("");
+                hits = hits + 1;
+            }
+            if (end >= n) { break; }
+            start = end + 1;
         }
-        i = i + 1;
     }
     return hits > 0 ? 0 : 1;
 }

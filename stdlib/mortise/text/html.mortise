@@ -111,13 +111,14 @@ private s32 parseEntity(char[] in, s32 start, s32* consumed) {
 
 public s32 unescape(char[] in, char[] out) {
     s32 n = len(in);
+    s32 ocap = cap(out);            /* 别在循环里反复数长度（O(n²)） */
     s32 oi = 0;
     s32 i = 0;
     while (i < n) {
         if (in[i] == '&') {
             s32 used = 0;
             s32 cp = parseEntity(in, i, &used);
-            if (cp >= 0 && cp <= 0x10FFFF && oi < cap(out)) {
+            if (cp >= 0 && cp <= 0x10FFFF && oi < ocap) {
                 /* 只处理 BMP：非 BMP 原样输出 '?' 以避免引入 UTF-8 编码依赖 */
                 if (cp <= 0xFFFF) out[oi] = (char)cp;
                 else out[oi] = '?';
@@ -126,7 +127,7 @@ public s32 unescape(char[] in, char[] out) {
                 continue;
             }
         }
-        if (oi >= cap(out)) return -1;
+        if (oi >= ocap) return -1;
         out[oi] = in[i];
         oi = oi + 1;
         i = i + 1;
