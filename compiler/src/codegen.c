@@ -9301,7 +9301,10 @@ static void emit_runtime(struct buf *b)
     braw(b, "    xor rcx, rcx\n");                                    /* prev */
     braw(b, "    test rax, rax\n");
     braw(b, "    jz .Lalloc_expand\n");
+    braw(b, "    mov r8d, 24\n");                          /* 最多扫 24 个空闲块：碎片化时不至于 O(列表长) */
     braw(b, ".Lalloc_scan:\n");
+    braw(b, "    dec r8d\n");
+    braw(b, "    jz .Lalloc_expand\n");
     braw(b, "    mov rdx, [rax]\n");                        /* cur->size */
     braw(b, "    cmp rdx, rdi\n");
     braw(b, "    jge .Lalloc_fit\n");

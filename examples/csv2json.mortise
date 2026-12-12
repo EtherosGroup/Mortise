@@ -18,13 +18,18 @@ import mortise.io.stdio::*;
 
 usize lengthOf(char[] s) { usize n = 0; foreach (char c in s) { n = n + 1; } return n; }
 
-void printEscaped(char[] s) {
+/* 把转义后的 s 追加到 out 的 off 处，返回写入的字节数 */
+s32 appendEscaped(char[] s, char[] out, s32 off) {
     s32 n = lengthOf(s);
-    s32 cap = n * 6 + 1;
-    char[] buf = new char[cap];
+    char[] buf = new char[n * 6 + 1];
     s32 written = jsonEscape(s, buf);
-    if (written < 0) return;
-    print(buf, written);
+    if (written < 0) return 0;
+    s32 k = 0;
+    while (k < written) {
+        out[off + k] = buf[k];
+        k = k + 1;
+    }
+    return written;
 }
 
 s32 main(char** argv) {
@@ -38,35 +43,49 @@ s32 main(char** argv) {
         println("csv2json: cannot read file");
         return 1;
     }
-    s32 rows = countLines(data);
-    if (rows <= 0) {
-        println("[]");
-        return 0;
-    }
     s32 cols = fieldCount(data, 0);
     if (cols <= 0) {
         println("[]");
         return 0;
     }
+    /* 增量扫描 + 每行一次写出：fieldAt 每次都要从串首数行，逐字段调用是 O(n²)；
+     * print 是每次一个 write 系统调用，逐字段写同理 */
+    s32 n = length(data);
+    s32 headerEnd = rowEndAt(data, 0, n);
     print("[");
-    s32 r = 1;
-    while (r < rows) {
-        if (r > 1) print(",");
-        print("{");
-        s32 c = 0;
-        while (c < cols) {
-            if (c > 0) print(",");
-            char[] key = fieldAt(data, 0, c);
-            char[] value = fieldAt(data, r, c);
-            print("\"");
-            printEscaped(key);
-            print("\":\"");
-            printEscaped(value);
-            print("\"");
-            c = c + 1;
+    s32 pos = headerEnd + 1;
+    s32 r = 0;
+    while (pos < n) {
+        s32 end = rowEndAt(data, pos, n);
+        bool blank = end == pos || (end == pos + 1 && data[pos] == '\r');
+        if (!blank) {
+            s32 cap = ((end - pos) + (headerEnd + 1) * cols) * 6 + 64;
+            char[] out = new char[cap];
+            s32 w = 0;
+            if (r > 0) { out[w] = ','; w = w + 1; }
+            out[w] = '{';
+            w = w + 1;
+            s32 c = 0;
+            while (c < cols) {
+                if (c > 0) { out[w] = ','; w = w + 1; }
+                char[] key = fieldIn(data, 0, headerEnd, c);
+                char[] value = fieldIn(data, pos, end, c);
+                out[w] = '"';
+                w = w + 1;
+                w = w + appendEscaped(key, out, w);
+                out[w] = '"'; w = w + 1;
+                out[w] = ':'; w = w + 1;
+                out[w] = '"'; w = w + 1;
+                w = w + appendEscaped(value, out, w);
+                out[w] = '"'; w = w + 1;
+                c = c + 1;
+            }
+            out[w] = '}';
+            w = w + 1;
+            print(out, w);
+            r = r + 1;
         }
-        print("}");
-        r = r + 1;
+        pos = end + 1;
     }
     println("]");
     return 0;

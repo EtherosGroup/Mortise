@@ -260,6 +260,105 @@ public char[] fieldAt(char[] data, s32 row, s32 col) {
     return res;
 }
 
+
+/* 顺序读：从行首 start 找该逻辑行的结束下标（'\n' 或串尾）；引号内的换行不算行边界。
+ * 与 rowStart 配合可以把「逐行 fieldAt」的 O(n²) 变成一次 O(n) 扫描 */
+public s32 rowEndAt(char[] data, s32 start, s32 n) {
+    /* n = 数组长度，由调用方提供：foreach 计数是 O(n)，放进循环会退化成平方 */
+    s32 i = start;
+    bool inQuotes = false;
+    bool atFieldStart = true;
+    while (i < n) {
+        char c = data[i];
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < n && data[i + 1] == '"') { i = i + 2; continue; }
+                inQuotes = false;
+                atFieldStart = false;
+                i = i + 1;
+                continue;
+            }
+            i = i + 1;
+            continue;
+        }
+        if (c == '"' && atFieldStart) { inQuotes = true; i = i + 1; continue; }
+        if (c == '\n') return i;
+        if (c == ',') atFieldStart = true;
+        else if (c != '\r') atFieldStart = false;
+        i = i + 1;
+    }
+    return n;
+}
+
+/* 行区间 [start, end) 内的第 col 个字段（去引号、`""` 还原为一个引号），语义与 fieldAt 一致 */
+public char[] fieldIn(char[] data, s32 start, s32 end, s32 col) {
+    if (col < 0 || start < 0 || start >= end) return emptyChars();
+    s32 fs = -1;
+    if (col == 0) {
+        fs = start;
+    } else {
+        s32 seen = 0;
+        s32 i = start;
+        bool inQuotes = false;
+        bool atFieldStart = true;
+        while (i < end) {
+            char c = data[i];
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < end && data[i + 1] == '"') { i = i + 2; continue; }
+                    inQuotes = false;
+                    atFieldStart = false;
+                    i = i + 1;
+                    continue;
+                }
+                i = i + 1;
+                continue;
+            }
+            if (c == '"' && atFieldStart) { inQuotes = true; i = i + 1; continue; }
+            if (c == ',') {
+                seen = seen + 1;
+                if (seen == col) { fs = i + 1; break; }
+                atFieldStart = true;
+                i = i + 1;
+                continue;
+            }
+            if (c != '\r') atFieldStart = false;
+            i = i + 1;
+        }
+        if (fs < 0) return emptyChars();
+    }
+    char[] out = new char[end - fs];
+    s32 w = 0;
+    s32 j = fs;
+    bool inQ = false;
+    bool atStart = true;
+    bool stop = false;
+    while (j < end && !stop) {
+        char c = data[j];
+        if (inQ) {
+            if (c == '"') {
+                if (j + 1 < end && data[j + 1] == '"') { out[w] = '"'; w = w + 1; j = j + 2; continue; }
+                inQ = false;
+                atStart = false;
+                j = j + 1;
+                continue;
+            }
+            out[w] = c;
+            w = w + 1;
+            j = j + 1;
+            continue;
+        }
+        if (c == '"' && atStart) { inQ = true; atStart = false; j = j + 1; continue; }
+        if (c == ',') { stop = true; continue; }
+        if (c != '\r') { out[w] = c; w = w + 1; atStart = false; }
+        j = j + 1;
+    }
+    char[] res = new char[w];
+    s32 k = 0;
+    while (k < w) { res[k] = out[k]; k = k + 1; }
+    return res;
+}
+
 /* 字段转整数（跳过前导空格；非数字返回 0，语义同 fmt.parseInt 的宽松策略） */
 public s32 parseIntField(char[] data, s32 row, s32 col) {
     char[] f = fieldAt(data, row, col);

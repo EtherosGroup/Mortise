@@ -45,7 +45,7 @@
 > 运行期动态绑定由 Tenon loader 负责（不在本仓库）。**逐条状态与已知限制以 `docs/07`、`docs/09` 为准**
 > —— 本节以下保留各轮的历史记述，仅作设计背景，可能落后于现状。
 >
-> **汇编文本层优化器（第 992–1009 轮）**：`src/opt.c` 在 ICF 之后对整份汇编做优化 ——
+> **汇编文本层优化器（第 992–1010 轮）**：`src/opt.c` 在 ICF 之后对整份汇编做优化 ——
 > 局部改写：复制传播（`mov A, X` 后紧跟只读 A 的指令时把 X 代进去；立即数只在编码范围允许时进 `mov`/ALU/`cmp`）、
 > 存储→装载转发、`push R … pop R` 折叠、无条件转移后的不可达指令与跳到下一条标签的 `jmp` 删除；
 > 全局改写（先建 CFG + 「寄存器 + 条件码」活跃性）：**死定义删除**（跨基本块，`mov`/`lea` 结果在不被读到的情况下被覆盖）、
@@ -65,6 +65,7 @@
 > 第 1003 轮加 **基本块内装载转发**：同一块内 `[rbp-N]` 的值已在某寄存器时，重复装载改成寄存器搬运；目标寄存器恰好就是持有者时整条删掉。追踪 `槽 -> 寄存器`（宽度一致才算），寄存器被写、call、标签、未知指令、非 rbp 的指针写都会让记录失效。
 > 第 1004 轮加 **`cdqe` 折叠**：`mov eax, K; cdqe` → `mov rax, K`（K 非负且 < 2^31，`mov r64, imm32` 本身就是符号扩展）、`mov eax, [M]; cdqe` → `movsxd rax, [M]` —— 两条都是 2 条并 1 条，wordcount 里 36 处 `cdqe` 折掉 86 条指令。
 > 第 1005 轮把死定义删除的「可安全移除的装载」扩到 **`[r14]`**：r14 指向每线程状态块（`__cleanup_top`/`__exc_top`/tid），永远有效、不会 fault，于是循环 `loop_save` 留下的死 `mov rax, [r14]` 能跟着死存储一起删掉（44 → 26 处）。
+> 第 1010 轮继续治平方级：`examples/csv2json.mortise` 逐字段调 `csv.fieldAt`（内部 `rowStart` 每次从串首数行），10k 行要 41.9 s；给 `mortise.data.csv` 加了顺序读接口 `rowEndAt(data,start,n)` / `fieldIn(data,start,end,col)`，并把输出改成每行一次 `write`（原来每字段一次系统调用）—— 10k 行 **41.9 s → 0.032 s**。200k 行（6.8 MB）从跑不完到 **0.41 s**。同时发现并修了分配器的碎片病态：空闲链表一长，每次分配都从头扫到尾（O(列表长)），给扫描加了 24 个节点的上限，超了就直接从 bump 区分。
 > 第 1009 轮修**标准库/示例里的平方级实现**（实测数据说话）：`json.mortise` 的 `skipString` 每遇到一个引号就调一次 O(n) 的 `lengthOf`，`valueOf` 因此是 O(n²)——300 KB 的 JSON 要 8.76 s，2.5 MB 超过 2 分钟；改成把长度由调用方传入后，300 KB → **0.003 s**、2.5 MB → **0.017 s**。`examples/grep.mortise` 逐行调 `splitAt`（每次都从串首数到第 idx 段）同样 O(n²)：1 MB 31.9 s → **0.013 s**，17.6 MB → 0.203 s。另把 `html.unescape` 的 `cap(out)`、`regex` 的 `len(seg)` 提到循环外。
 > 第 1008 轮改 **运行时分分配路径**：`__alloc`/`__free` 原先每次都走全局自旋锁（`lock cmpxchg` + `mfence`），实测每对象 40.2 ns。现在运行期维护 `__heap_mt` 标志（起线程前置 1），单线程程序直接走无锁分配；锁的 release 也去掉 `mfence`（x86 TSO 的 store-store 顺序已足够）。对象分配+释放 **40.2 ns → 7.6 ns**（C++ `new/delete` 4.4 ns、Java 5.9 ns）；起过线程后自动回到加锁路径。另外把「存储→装载」转发扩展到 `movzx`/`movsx`（`mov [槽], al; movzx eax, byte ptr [槽]` → `movzx eax, al`）。
 > 第 1007 轮加 **除以常量的强度削减**：`mov ecx,K; cdq; idiv ecx`（32 位）与 `mov ecx,K; cqo; idiv rcx`（64 位）在 K 为正常量时改写成魔数乘法 + 移位（Granlund-Montgomery 形式，商在 rax、余数在 rdx，只生成仍活跃的那一侧）；K 是 2 的幂时用移位与符号修正。魔数用**精确判据**（x*e < 2^(N+s)，e = M*d - 2^(N+s)）筛选而不是抽样，判据不满足就保留 idiv。实测除法密集的三重循环从 143 ms 降到 65 ms（C++ -O2 38.8 ms、Java 21 41.4 ms）。
