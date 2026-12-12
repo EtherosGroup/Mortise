@@ -9390,8 +9390,30 @@ static void emit_runtime(struct buf *b)
     braw(b, "    xor eax, eax\n");
     braw(b, "    leave\n");
     braw(b, "    ret\n");
+    /* ---- 小对象尺寸分级（≤256 字节）----
+     * 空闲链表按地址排序并合并，小对象频繁分配/释放时每次都要走一遍链表（O(列表长)）。
+     * 这里给 16..256 每 16 字节一档，各挂一条 LIFO 链：分配 O(1)，释放 O(1)，
+     * 不再合并（块大小固定对齐，跨档也不会浪费）。大于 256 字节的仍走原路径。 */
+    braw(b, "    .section .bss\n");
+    braw(b, "    .globl __size_head\n");
+    braw(b, "__size_head:\n    .zero 136\n");           /* 17 档 × 8 字节 */
+    braw(b, "    .section .text\n");
     braw(b, "__alloc_nolock:\n");
     braw(b, "    add rdi, 15\n    add rdi, 8\n    and rdi, -16\n");   /* need = align16(n+8) */
+    braw(b, "    cmp rdi, 256\n");
+    braw(b, "    ja .Lalloc_big\n");
+    braw(b, "    mov rcx, rdi\n");
+    braw(b, "    shr rcx, 4\n");
+    braw(b, "    lea rdx, [rip + __size_head]\n");
+    braw(b, "    mov rax, [rdx + rcx*8]\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jz .Lalloc_big\n");
+    braw(b, "    mov rsi, [rax + 8]\n");
+    braw(b, "    mov [rdx + rcx*8], rsi\n");
+    if (g_check_leaks) braw(b, "    inc qword ptr [rip + __live_blocks]\n");
+    braw(b, "    add rax, 8\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lalloc_big:\n");
     braw(b, "    mov rax, [rip + __free_head]\n");                    /* cur */
     braw(b, "    xor rcx, rcx\n");                                    /* prev */
     braw(b, "    test rax, rax\n");
@@ -9547,6 +9569,20 @@ static void emit_runtime(struct buf *b)
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_null\n");
     braw(b, "    lea rax, [rdi - 8]\n");
+    /* 小对象：按尺寸档挂 LIFO 链，不做排序与合并（O(1)） */
+    braw(b, "    mov rdx, [rax]\n");
+    braw(b, "    cmp rdx, 256\n");
+    braw(b, "    ja .Lfree_big\n");
+    braw(b, "    shr rdx, 4\n");
+    braw(b, "    lea rcx, [rip + __size_head]\n");
+    braw(b, "    mov rsi, [rcx + rdx*8]\n");
+    braw(b, "    cmp rsi, rax\n");                      /* 立刻重复释放：链头就是它 */
+    braw(b, "    je .Lfree_dup\n");
+    braw(b, "    mov [rax + 8], rsi\n");
+    braw(b, "    mov [rcx + rdx*8], rax\n");
+    if (g_check_leaks) braw(b, "    mov r9, [rip + __live_blocks]\n    sub r9, 1\n    mov [rip + __live_blocks], r9\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lfree_big:\n");
     braw(b, "    mov rcx, [rip + __free_head]\n");
     braw(b, "    xor rdi, rdi\n");
     braw(b, ".Lfree_scan:\n");

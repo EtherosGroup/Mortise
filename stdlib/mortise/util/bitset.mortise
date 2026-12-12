@@ -20,12 +20,16 @@ public class BitSet {
         if (need == 0) need = 1;
         this.nwords = need;
         this.words = new u64[need];
+        /* 堆数组复用块不保证零初始化（docs/08）：字边须得自己清零 */
+        usize z = 0;
+        while (z < need) { this.words[z] = 0; z = z + 1; }
     }
 
     public BitSet() {
         usize one = 1;
         this.nwords = one;
         this.words = new u64[one];
+        this.words[0] = 0;
     }
 
     public usize size() {
