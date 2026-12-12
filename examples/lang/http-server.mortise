@@ -24,6 +24,13 @@ import mortise.io.stdio::*;
 import mortise.lang.system::*;
 import mortise.net.socket::*;
 
+/* 空闲计时回调：持连接指针，到期转给连接处理（计时器所有权在循环里） */
+class IdleKiller implements TimerHandler {
+    self Conn* conn;
+    public IdleKiller(Conn* c) { this.conn = c; }
+    public void onTimer() { (*this.conn).onIdle(); }
+}
+
 /* 一条连接：读一个请求 → 组响应 → 非阻塞写满 → 关 */
 class Conn implements PollHandler {
     public TcpConn c;
@@ -33,6 +40,7 @@ class Conn implements PollHandler {
     self s32 outLen;
     self s32 outPos;
     self s32 state;          /* 0 = 读请求；1 = 写响应 */
+    self s32 idleTimer;      /* 空闲超时定时器（<=0 = 没有） */
 
     public Conn(TcpConn cc, PollLoop* lp) {
         this.c = cc;
@@ -43,13 +51,28 @@ class Conn implements PollHandler {
         this.outLen = 0;
         this.outPos = 0;
         this.state = 0;
+        this.idleTimer = 0;
+    }
+
+    /* 空闲超时到期：关连接（对象等下一轮 sweep 才销毁，回调栈上不析构自己） */
+    public void onIdle() {
+        this.idleTimer = 0;
+        (*this.loop).close(this.c.fd);
+        this.c.close();
+    }
+
+    /* 每次有进展就重置 5 秒空闲计时（计时器对象引用本连接） */
+    private void touch() {
+        if (this.idleTimer > 0) (*this.loop).cancelTimer(this.idleTimer);
+        this.idleTimer = (*this.loop).after(5000, new IdleKiller((Conn*)this));
     }
 
     public bool onReady(s32 fd, s16 revents) {
         if ((revents & (POLLHUP() | POLLERR())) != 0) {
-            this.c.close();
+            this.closeConn();
             return false;
         }
+        this.touch();
         if (this.state == 1) {
             this.flush();
             if (this.outPos < this.outLen) {
@@ -58,7 +81,7 @@ class Conn implements PollHandler {
             }
             /* 写完了：长连接回到读状态，否则关连接 */
             if (!this.hc.keepAlive) {
-                this.c.close();
+                this.closeConn();
                 return false;
             }
             this.state = 0;
@@ -70,8 +93,8 @@ class Conn implements PollHandler {
         while (this.state == 0 && burst < 16) {
             s64 n = this.hc.readRequest();
             if (n == -11) return true;                   /* EAGAIN：等下一轮 */
-            if (n < 0) { this.c.close(); return false; }
-            if (n == 0 && this.hc.eof()) { this.c.close(); return false; }
+            if (n < 0) { this.closeConn(); return false; }
+            if (n == 0 && this.hc.eof()) { this.closeConn(); return false; }
             this.hc.keepAlive = this.hc.req.wantsKeepAlive();
             this.route();
             this.state = 1;
@@ -82,7 +105,7 @@ class Conn implements PollHandler {
                 return true;
             }
             if (!this.hc.keepAlive) {
-                this.c.close();
+                this.closeConn();
                 return false;
             }
             this.state = 0;
@@ -171,6 +194,15 @@ class Conn implements PollHandler {
         out[k] = 13; k = k + 1;
         out[k] = 10; k = k + 1;
         return k;
+    }
+
+    /* 关连接：先摘掉计时器，避免它对着已关闭的 fd 触发 */
+    private void closeConn() {
+        if (this.idleTimer > 0) {
+            (*this.loop).cancelTimer(this.idleTimer);
+            this.idleTimer = 0;
+        }
+        this.c.close();
     }
 
     private void flush() {

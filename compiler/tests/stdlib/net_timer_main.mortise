@@ -1,0 +1,75 @@
+/* 事件循环定时器：到期触发、顺序、取消、与 fd 事件共存 */
+package demo.nettimer;
+
+import mortise.net.socket::*;
+
+class Rec {
+    public s32 n;
+    public s32 first;
+    public s32 second;
+    public Rec() { this.n = 0; this.first = 0; this.second = 0; }
+}
+
+class T implements TimerHandler {
+    self Rec* r;
+    self s32 tag;
+    public T(Rec* rr, s32 t) { this.r = rr; this.tag = t; }
+    public void onTimer() {
+        if ((*this.r).n == 0) (*this.r).first = this.tag;
+        else (*this.r).second = this.tag;
+        (*this.r).n = (*this.r).n + 1;
+    }
+}
+
+class Countdown implements TimerHandler {
+    self s32* left;
+    public Countdown(s32* l) { this.left = l; }
+    public void onTimer() { *this.left = *this.left - 1; }
+}
+
+s32 main() {
+    /* ① 两个定时器：10ms 的先于 40ms 的触发 */
+    Rec rec = new Rec();
+    PollLoop loop = new PollLoop(8);
+    s32 id1 = loop.after(40, new T(&rec, 1));
+    s32 id2 = loop.after(10, new T(&rec, 2));
+    if (id1 <= 0 || id2 <= 0) return 1;
+    if (loop.timerCount() != 2) return 2;
+
+    s32 r1 = loop.runOnce(1000);
+    if (rec.n != 1) return 3;                 /* 只有 10ms 的到期 */
+    if (rec.first != 2) return 4;
+    if (loop.timerCount() != 1) return 5;
+
+    s32 r2 = loop.runOnce(1000);
+    if (rec.n != 2) return 6;
+    if (rec.second != 1) return 7;
+    if (loop.timerCount() != 0) return 8;
+
+    /* ② 取消：到期前取消则永不触发 */
+    Rec rec2 = new Rec();
+    s32 id3 = loop.after(20, new T(&rec2, 3));
+    loop.cancelTimer(id3);
+    if (loop.timerCount() != 0) return 9;
+    loop.runOnce(100);
+    if (rec2.n != 0) return 10;
+
+    /* ③ 定时器 + fd 事件共存：监听器上先建连接，定时器同时在跑 */
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 11;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 12;
+    TcpConn c = new TcpConn();
+    if (isErr(c.connect(addrLoopback(la.port)))) return 13;
+
+    PollLoop loop2 = new PollLoop(8);
+    s32 left = 1;
+    loop2.after(5, new Countdown(&left));
+    /* 监听器只关心「可读」：为了不引入 handler，这里不 watch，改用纯定时器轮 */
+    s32 r3 = loop2.runOnce(1000);
+    if (left != 0) return 14;
+
+    c.close();
+    l.close();
+    return 0;
+}

@@ -714,6 +714,11 @@ public interface PollHandler {
     bool onReady(s32 fd, s16 revents);
 }
 
+/* 定时回调：到期由循环调用一次，回调后即销毁（需要重复就再 after 一次） */
+public interface TimerHandler {
+    void onTimer();
+}
+
 /* epoll 的事件位与 poll 一致（POLLIN/POLLOUT/POLLERR/POLLHUP） */
 private u64 NR_EPOLL_CREATE1() { return 291; }
 private u64 NR_EPOLL_CTL()     { return 233; }
@@ -778,6 +783,14 @@ public class PollLoop {
     self s32[] readySlot;
     self s32 readyCount;
 
+    /* 定时器：due 是单调毫秒；live 为 false 的槽位待回收 */
+    self s64[] timerDue;
+    self TimerHandler[] timerH;
+    self bool[] timerLive;
+    self s32[] timerId;
+    self s32 nextTimerId;
+    self s32 ntimers;
+
     public PollLoop(s32 capacity) {
         this.init(capacity, false);
     }
@@ -804,6 +817,19 @@ public class PollLoop {
         this.readyRev = new s16[n];
         this.readySlot = new s32[n];
         this.readyCount = 0;
+        this.timerDue = new s64[n];
+        this.timerH = new TimerHandler[n];
+        this.timerLive = new bool[n];
+        this.timerId = new s32[n];
+        this.nextTimerId = 1;
+        this.ntimers = 0;
+        s32 ti = 0;
+        while (ti < n) {
+            this.timerDue[ti] = 0;
+            this.timerLive[ti] = false;
+            this.timerId[ti] = 0;
+            ti = ti + 1;
+        }
         s32 ebytes = n * 12;
         this.evbuf = new u8[ebytes];
         s32 twelve = 12;
@@ -888,12 +914,89 @@ public class PollLoop {
         }
     }
 
-    /* 一轮：等就绪 → 派发 → 就绪个数；0 = 超时；负数 = -errno */
+    /* 注册一次性定时器（毫秒）→ 句柄；到点由 runOnce 触发，回调后即回收 */
+    public s32 after(s32 ms, TimerHandler h) {
+        s32 i = 0;
+        while (i < (s32)this.cap) {
+            if (!this.timerLive[i]) break;
+            i = i + 1;
+        }
+        if (i >= (s32)this.cap) return -1;
+        this.timerDue[i] = sys::timeMs() + (s64)ms;
+        this.timerH[i] = h;
+        this.timerLive[i] = true;
+        this.timerId[i] = this.nextTimerId;
+        this.nextTimerId = this.nextTimerId + 1;
+        if (this.ntimers < (s32)this.cap) this.ntimers = this.ntimers + 1;
+        return this.timerId[i];
+    }
+
+    /* 取消定时器（回调里也可以取消自己） */
+    public void cancelTimer(s32 id) {
+        s32 i = 0;
+        while (i < (s32)this.cap) {
+            if (this.timerLive[i] && this.timerId[i] == id) {
+                this.timerLive[i] = false;
+                this.timerH[i] = null;
+                this.ntimers = this.ntimers - 1;
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    public s32 timerCount() { return this.ntimers; }
+
+    /* 最近到期还有多少毫秒；没有定时器返回 -1 */
+    private s64 nextDueIn() {
+        s64 now = sys::timeMs();
+        s64 best = -1;
+        s32 i = 0;
+        while (i < (s32)this.cap) {
+            if (this.timerLive[i]) {
+                s64 d = this.timerDue[i] - now;
+                if (d < 0) d = 0;
+                if (best < 0 || d < best) best = d;
+            }
+            i = i + 1;
+        }
+        return best;
+    }
+
+    /* 触发到期的定时器（回调期间只标记，结束再回收） */
+    private void fireTimers() {
+        s64 now = sys::timeMs();
+        s32 i = 0;
+        bool any = false;
+        while (i < (s32)this.cap) {
+            if (this.timerLive[i] && this.timerDue[i] <= now) {
+                this.timerLive[i] = false;
+                TimerHandler h = this.timerH[i];
+                this.timerH[i] = null;
+                this.ntimers = this.ntimers - 1;
+                if (h != null) h.onTimer();
+                any = true;
+            }
+            i = i + 1;
+        }
+        if (any) { /* 槽位已标记为空，下一次 after 复用 */ }
+    }
+
+    /* 一轮：等就绪 → 派发 → 触发到期定时器 → 就绪个数；0 = 超时；负数 = -errno */
     public s32 runOnce(s32 timeoutMs) {
-        if (this.used == 0) return 0;
+        if (this.used == 0 && this.ntimers == 0) return 0;
         if (!this.useEpoll && this.dirty) this.rebuild();
-        s32 n = this.waitOnce(timeoutMs);
-        if (n <= 0) { this.sweep(); return n; }
+        s32 waitMs = timeoutMs;
+        s64 due = this.nextDueIn();
+        if (due >= 0 && (waitMs < 0 || due < (s64)waitMs)) waitMs = (s32)due;
+        if (this.used == 0) {
+            /* 只有定时器：睡到最近一个到期 */
+            if (waitMs > 0) sys::sleepMs(waitMs);
+            this.fireTimers();
+            return 0;
+        }
+        s32 n = this.waitOnce(waitMs);
+        if (n <= 0) { this.sweep(); this.fireTimers(); return n; }
         this.inDispatch = true;
         s32 j = 0;
         while (j < this.readyCount) {
@@ -914,6 +1017,7 @@ public class PollLoop {
         }
         this.inDispatch = false;
         this.sweep();
+        this.fireTimers();
         return n;
     }
 
