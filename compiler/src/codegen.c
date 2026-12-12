@@ -9441,8 +9441,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "    and rax, -4096\n");
     braw(b, "    add rax, 128\n");
     braw(b, "    add rax, 4095\n");
-    braw(b, "    and rax, -4096\n");                 /* 总大小（含头，页对齐） */
-    braw(b, "    mov [rbp - 24], rax\n");
+    braw(b, "    and rax, -4096\n");
+    braw(b, "    add rax, 4096\n");                   /* + guard page（栈溢出立刻段错误） */
+    braw(b, "    mov [rbp - 24], rax\n");             /* 总大小（含 guard 与头，页对齐） */
     braw(b, "    xor edi, edi\n");                   /* mmap(NULL, size, RW, PRIVATE|ANON, -1, 0) */
     braw(b, "    mov rsi, rax\n");
     braw(b, "    mov edx, 3\n");
@@ -9452,7 +9453,16 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov eax, 9\n    syscall\n");
     braw(b, "    cmp rax, 0\n");
     braw(b, "    jl .Lcc_fail\n");
-    braw(b, "    mov [rbp - 32], rax\n");
+    braw(b, "    mov [rbp - 32], rax\n");             /* mmap base = guard page 起点 */
+    /* 头在 guard 之后：ctx = base + 4096 */
+    braw(b, "    add rax, 4096\n");
+    braw(b, "    mov [rbp - 40], rax\n");             /* ctx */
+    /* mprotect(base, 4096, PROT_NONE) */
+    braw(b, "    mov rdi, [rbp - 32]\n");
+    braw(b, "    mov esi, 4096\n");
+    braw(b, "    xor edx, edx\n");
+    braw(b, "    mov eax, 10\n    syscall\n");
+    braw(b, "    mov rax, [rbp - 40]\n");
     /* 头清零（128 字节 = 16 个 qword） */
     braw(b, "    xor ecx, ecx\n");
     braw(b, ".Lcc_zero:\n");
@@ -9462,15 +9472,18 @@ static void emit_runtime(struct buf *b)
     braw(b, "    inc rcx\n");
     braw(b, "    jmp .Lcc_zero\n");
     braw(b, ".Lcc_zeroed:\n");
-    braw(b, "    mov rax, [rbp - 32]\n");
+    braw(b, "    mov rax, [rbp - 40]\n");           /* 上下文块（guard 之后） */
     braw(b, "    mov rcx, [rbp - 8]\n");
     braw(b, "    mov [rax + 64], rcx\n");           /* entry */
     braw(b, "    mov rcx, [rbp - 16]\n");
     braw(b, "    mov [rax + 72], rcx\n");           /* arg */
     braw(b, "    mov rcx, [rbp - 24]\n");
     braw(b, "    mov [rax + 96], rcx\n");           /* 总大小 */
-    braw(b, "    mov [rax + 88], rax\n");           /* mmap base */
-    braw(b, "    add rcx, rax\n");                  /* 栈顶 = base + size */
+    braw(b, "    mov rcx, [rbp - 32]\n");
+    braw(b, "    mov [rax + 88], rcx\n");           /* mmap base */
+    braw(b, "    mov rcx, [rbp - 24]\n");           /* 栈顶 = mmap base + 总大小 */
+    braw(b, "    mov rdx, [rbp - 32]\n");
+    braw(b, "    add rcx, rdx\n");
     braw(b, "    sub rcx, 16\n");
     braw(b, "    and rcx, -16\n");
     braw(b, "    mov [rax + 0], rcx\n");            /* 初始 rsp */
