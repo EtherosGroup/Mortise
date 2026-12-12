@@ -420,3 +420,145 @@ public class ThreadPool implements ThreadSafe {
         return n;
     }
 }
+
+/* ---------- 通道（有界环形队列，阻塞收发） ----------
+ *
+ * 跨线程传值的队列：send 阻塞到有空位、recv 阻塞到有值；元素按 FIFO 取出
+ * T 必须是 ThreadSafe：消息对象会在线程间移交所有权
+ * close 之后：已排队元素仍可取完，recv 取空后返回 null；send 返回 false */
+
+public class Chan<T require ThreadSafe> {
+    self T[] ring;
+    self usize cap;
+    self usize head;
+    self usize tail;
+    self usize count;
+    self Mutex<s64> lock;
+    self Condvar<s64> notEmpty;
+    self Condvar<s64> notFull;
+    self bool closed;
+
+    public Chan(usize capacity) {
+        usize n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.ring = new T[n];
+        this.head = 0;
+        this.tail = 0;
+        this.count = 0;
+        this.lock = new Mutex<s64>(0);
+        this.notEmpty = new Condvar<s64>();
+        this.notFull = new Condvar<s64>();
+        this.closed = false;
+    }
+
+    /* 阻塞发送：成功 true；通道已关闭 false（值不发送） */
+    public bool send(T v) {
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count >= this.cap && !this.closed) { this.notFull.wait(g); }
+        if (this.closed) return false;
+        this.ring[this.tail] = v;
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.notEmpty.notifyOne();
+        return true;
+    }
+
+    /* 带超时发送：true = 已发送 / false = 超时或通道已关闭 */
+    public bool sendFor(T v, s32 ms) {
+        s64 t0 = sys::timeMs();
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count >= this.cap && !this.closed) {
+            s64 left = (s64)ms - (sys::timeMs() - t0);
+            if (left <= 0) return false;
+            if (!this.notFull.waitFor(g, (s32)left)) return false;
+        }
+        if (this.closed) return false;
+        this.ring[this.tail] = v;
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.notEmpty.notifyOne();
+        return true;
+    }
+
+    /* 非阻塞发送 */
+    public bool trySend(T v) {
+        MutexGuard<s64> _g = this.lock.lock();
+        if (this.closed) return false;
+        if (this.count >= this.cap) return false;
+        this.ring[this.tail] = v;
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.notEmpty.notifyOne();
+        return true;
+    }
+
+    /* 阻塞接收：有值返回值；通道已关闭且空返回 null */
+    public T recv() {
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count == 0 && !this.closed) { this.notEmpty.wait(g); }
+        if (this.count == 0) return null;
+        T v = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        this.notFull.notifyOne();
+        return v;
+    }
+
+    /* 带超时接收：超时返回 null（用 isClosed() 区分「已关闭」） */
+    public T recvFor(s32 ms) {
+        s64 t0 = sys::timeMs();
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count == 0 && !this.closed) {
+            s64 left = (s64)ms - (sys::timeMs() - t0);
+            if (left <= 0) return null;
+            if (!this.notEmpty.waitFor(g, (s32)left)) return null;
+        }
+        if (this.count == 0) return null;
+        T v = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        this.notFull.notifyOne();
+        return v;
+    }
+
+    /* 非阻塞接收：空返回 null */
+    public T tryRecv() {
+        MutexGuard<s64> _g = this.lock.lock();
+        if (this.count == 0) return null;
+        T v = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        this.notFull.notifyOne();
+        return v;
+    }
+
+    /* 关闭：已排队的元素仍可取完；阻塞中的收发方被唤醒 */
+    public void close() {
+        MutexGuard<s64> _g = this.lock.lock();
+        this.closed = true;
+        this.notEmpty.notifyAll();
+        this.notFull.notifyAll();
+    }
+
+    public usize size() {
+        MutexGuard<s64> _g = this.lock.lock();
+        return this.count;
+    }
+
+    public usize capacity() { return this.cap; }
+
+    public bool isClosed() {
+        MutexGuard<s64> _g = this.lock.lock();
+        return this.closed;
+    }
+}
