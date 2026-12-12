@@ -1,4 +1,4 @@
-/* 协程 + 事件循环：两个协程各自做非阻塞 HTTP 取回，用顺序写法交错执行 */
+/* 协程 + 事件循环：两个协程用 CoHttp 顺序写法做并发取回 */
 package demo.netcoio;
 
 import mortise.net.socket::*;
@@ -27,94 +27,27 @@ class Srv implements Runnable {
     }
 }
 
-/* 一个取回任务：顺序写法 —— 连接、发请求、等可读、读响应 */
+/* 一个取回任务：一行 CoHttp.get 就完成了整个取回 */
 class Fetch implements CoTask {
     public CoLoop* cl;
     public Coroutine* me;
     public SockAddr target;
     public char[] path;
+    public CoResponse resp;
     public bool got;
-    public bool failed;
-    public s32 err;
 
     public Fetch(CoLoop* loop, SockAddr to, char[] p) {
         this.cl = loop;
         this.me = null;
         this.target = to;
         this.path = p;
+        this.resp = new CoResponse();
         this.got = false;
-        this.failed = false;
-        this.err = 0;
     }
 
     public void run() {
-        TcpConn c = new TcpConn();
-        s64 r = c.connectNonBlocking(this.target);
-        if (isErr(r)) { this.failed = true; this.err = 1; return; }
-        if (r != 0) {
-            s16 rev = (*this.cl).await(this.me, c.fd, POLLOUT());
-            if ((rev & POLLOUT()) == 0) { this.failed = true; this.err = 2; c.close(); return; }
-        }
-        if (isErr(c.connectCheck())) { this.failed = true; this.err = 3; c.close(); return; }
-
-        /* 请求（小报文，一次写完） */
-        char[] req = "GET /a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-        u8[] buf = new u8[128];
-        s32 k = 0;
-        char[] line = "GET ";
-        s32 i = 0;
-        while (i < 4) { buf[k] = (u8)line[i]; k = k + 1; i = i + 1; }
-        i = 0;
-        while (i < arrLen(this.path)) { buf[k] = (u8)this.path[i]; k = k + 1; i = i + 1; }
-        char[] rest = " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-        i = 0;
-        while (i < arrLen(rest)) { buf[k] = (u8)rest[i]; k = k + 1; i = i + 1; }
-        s64 w = c.send(buf, (s64)k);
-        if (isErr(w)) { this.failed = true; this.err = 4; c.close(); return; }
-
-        /* 等响应：HttpScan 判完整，EAGAIN 时继续等 */
-        char[] resp = new char[1024];
-        s32 got = 0;
-        s32 guard = 0;
-        HttpScan scan = new HttpScan();
-        bool complete = false;
-        while (guard < 16) {
-            s64 rr = c.recvPtr((u8*)&resp[got], (s64)(1024 - got));
-            if (isErr(rr)) {
-                if (errnoOf(rr) == 11) {
-                    (*this.cl).await(this.me, c.fd, POLLIN());
-                    guard = guard + 1;
-                    continue;
-                }
-                this.failed = true;
-                this.err = 5;
-                c.close();
-                return;
-            }
-            if (rr == 0) break;
-            got = got + (s32)rr;
-            s32 st = scan.scan(resp, got);
-            if (st == 1) { complete = true; break; }
-            if (st < 0) break;
-            (*this.cl).await(this.me, c.fd, POLLIN());
-            guard = guard + 1;
-        }
-        c.close();
-        if (got > 0) this.got = true;
-        if (!complete) { this.failed = true; this.err = 6; return; }
-        /* body 关键字 */
-        bool hit = false;
-        s32 j = scan.bodyStart;
-        while (j < scan.bodyStart + scan.bodyLen) {
-            if (streq(this.path, "/a") && j + 5 <= got &&
-                resp[j] == 'a' && resp[j + 1] == 'l' && resp[j + 2] == 'p' &&
-                resp[j + 3] == 'h' && resp[j + 4] == 'a') hit = true;
-            if (streq(this.path, "/b") && j + 5 <= got &&
-                resp[j] == 'b' && resp[j + 1] == 'r' && resp[j + 2] == 'a' &&
-                resp[j + 3] == 'v' && resp[j + 4] == 'o') hit = true;
-            j = j + 1;
-        }
-        if (!hit) { this.failed = true; this.err = 7; }
+        CoHttp h = new CoHttp();
+        this.got = h.get(this.cl, this.me, this.target, this.path, &this.resp);
     }
 }
 
@@ -141,14 +74,17 @@ s32 main() {
     if (!sched.add(c1)) return 5;
     if (!sched.add(c2)) return 6;
 
-    /* 各推进一步：两个协程都应卡在等 fd 上（两个监听登记） */
+    /* 各推进一步：两个协程都应卡在等 fd 上（两条登记） */
     sched.runOnce();
     if (cl.size() != 2) return 7;
 
     cl.runUntilDone(&sched, 200);
     if (sched.pending() != 0) return 8;
-    if (f1.failed || f2.failed) return 30 + f1.err + f2.err;
-    if (!f1.got || !f2.got) return 10;
+    if (!f1.got || !f2.got) return 9;
+    if (f1.resp.status != 200 || f2.resp.status != 200) return 10;
+    if (f1.resp.len != 5 || f2.resp.len != 5) return 11;
+    if (f1.resp.body[0] != 'a' || f1.resp.body[4] != 'a') return 12;
+    if (f2.resp.body[0] != 'b' || f2.resp.body[4] != 'o') return 13;
 
     l.close();
     return 0;

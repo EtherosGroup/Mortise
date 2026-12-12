@@ -1575,6 +1575,19 @@ public u8[] responseHead(s32 status, s32 bodyLen, bool keepAlive) {
     return out;
 }
 
+/* GET 请求报文（uri + 固定 Host 头，Connection: close）→ u8[] 恰长 */
+public u8[] buildGetRequest(char[] path) {
+    char[] tmp = new char[512];
+    s32 k = 0;
+    k = putText(tmp, k, "GET ");
+    k = putText(tmp, k, path);
+    k = putText(tmp, k, " HTTP/1.1\r\nHost: mortise\r\nConnection: close\r\n\r\n");
+    u8[] out = new u8[k];
+    s32 i = 0;
+    while (i < k) { out[i] = (u8)tmp[i]; i = i + 1; }
+    return out;
+}
+
 /* 分块传输（Transfer-Encoding: chunked）响应头：不写 Content-Length，
  * body 由 writeChunk / writeChunkEnd 逐块发；HTTP/1.1 客户端必须支持 */
 public u8[] responseHeadChunked(s32 status, bool keepAlive) {

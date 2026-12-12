@@ -70,3 +70,81 @@ public class CoLoop {
     /* 内部：onReady 回填 */
     public void notify(s16 revents) { this.lastRev = revents; }
 }
+
+/* 一个响应（协程版）：status + 定长 body 的拷贝 */
+public class CoResponse {
+    public s32 status;
+    public char[] body;
+    public usize len;
+    public s32 contentLength;
+
+    public CoResponse() {
+        char[] z = " ";
+        this.status = 0;
+        this.body = z;
+        this.len = 0;
+        this.contentLength = 0;
+    }
+}
+
+/* 协程版 HTTP 客户端：一次调完「连接 → 发请求 → 读完响应」
+ *
+ * 只支持 Content-Length 定长响应（chunked 返回 null，见 HttpScan）；
+ * 所有等待都走 CoLoop.await，所以同一个线程上可以并发跑很多个 */
+public class CoHttp {
+    /* path 形如 "/health"（不含主机） */
+    public bool get(CoLoop* cl, Coroutine* me, SockAddr target, char[] path, CoResponse* out) {
+        TcpConn c = new TcpConn();
+        s64 r = c.connectNonBlocking(target);
+        if (isErr(r)) { c.close(); return false; }
+        if (r != 0) {
+            s16 rev = (*cl).await(me, c.fd, POLLOUT());
+            if ((rev & POLLOUT()) == 0) { c.close(); return false; }
+        }
+        if (isErr(c.connectCheck())) { c.close(); return false; }
+
+        /* 请求报文 */
+        u8[] req = buildGetRequest(path);
+        s64 w = c.send(req, (s64)arrLenU8(req));
+        if (isErr(w)) { c.close(); return false; }
+
+        /* 读响应：HttpScan 判完整 */
+        char[] buf = new char[8192];
+        s32 got = 0;
+        HttpScan scan = new HttpScan();
+        bool complete = false;
+        s32 guard = 0;
+        while (guard < 32) {
+            s64 rr = c.recvPtr((u8*)&buf[got], (s64)(8192 - got));
+            if (isErr(rr)) {
+                if (errnoOf(rr) == 11) {
+                    (*cl).await(me, c.fd, POLLIN());
+                    guard = guard + 1;
+                    continue;
+                }
+                c.close();
+                return false;
+            }
+            if (rr == 0) break;
+            got = got + (s32)rr;
+            s32 st = scan.scan(buf, got);
+            if (st == 1) { complete = true; break; }
+            if (st < 0) { c.close(); return false; }
+            (*cl).await(me, c.fd, POLLIN());
+            guard = guard + 1;
+        }
+        c.close();
+        if (!complete) return false;
+
+        /* 结果写进调用方对象（字段赋值走 move，不产生悬垂引用） */
+        (*out).status = scan.status;
+        (*out).contentLength = scan.contentLength;
+        (*out).len = scan.bodyLen;
+        s32 bn = scan.bodyLen;
+        char[] body = new char[bn + 1];
+        s32 j = 0;
+        while (j < bn) { body[j] = buf[scan.bodyStart + j]; j = j + 1; }
+        (*out).body = body;
+        return true;
+    }
+}
