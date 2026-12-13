@@ -23,17 +23,21 @@ import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBList;
 import com.intellij.util.ui.FormBuilder;
 import com.mortise.idea.MortiseNotifications;
+import com.mortise.idea.action.ShowToolchainAction;
 import com.mortise.idea.lsp.MortiseLspSettingsSync;
 import com.mortise.idea.MortisePlugin;
 import com.mortise.idea.lsp.MortiseLspSupport;
+import com.mortise.idea.toolchain.MortiseToolchainValidator;
 import com.mortise.idea.toolchain.Toolchain;
 import com.mortise.idea.toolchain.ToolchainStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
+import java.awt.FlowLayout;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -106,6 +110,9 @@ public final class MortiseConfigurable implements SearchableConfigurable {
 
     @Override
     public void apply() throws ConfigurationException {
+        String pathError = MortiseToolchainValidator.error(
+                compilerField.getText(), stdlibField.getText(), nodeField.getText());
+        if (pathError != null) throw new ConfigurationException(pathError);
         MortiseSettings settings = MortiseSettings.getInstance();
         Set<String> before = lspFingerprint(settings);
 
@@ -188,10 +195,17 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         alignCaseBox = new JBCheckBox("case 值列对齐");
         lineWidthSpinner = new JBIntSpinner(0, 0, LINE_WIDTH_MAX);
 
+        JButton checkToolchain = new JButton("检测工具链");
+        checkToolchain.addActionListener(event -> ShowToolchainAction.showDialog(currentProject()));
+        JPanel toolchainPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        toolchainPanel.add(checkToolchain);
+        toolchainPanel.add(new JBLabel("  查看 mortisec / 标准库 / Node / 运行时定位结果"));
+
         JPanel built = FormBuilder.createFormBuilder()
                 .addLabeledComponent("编译器路径", compilerField)
                 .addLabeledComponent("标准库路径", stdlibField)
                 .addLabeledComponent("Node 路径", nodeField)
+                .addComponent(toolchainPanel)
                 .addLabeledComponent("额外编译参数", extraArgsPanel)
                 .addSeparator()
                 .addComponent(lspEnabledBox)
@@ -271,6 +285,13 @@ public final class MortiseConfigurable implements SearchableConfigurable {
 
     private static @NotNull String nullToEmpty(@Nullable String value) {
         return value == null ? "" : value;
+    }
+
+    private static @Nullable Project currentProject() {
+        for (Project project : ProjectManager.getInstance().getOpenProjects()) {
+            if (!project.isDisposed()) return project;
+        }
+        return null;
     }
 
     // LSP 相关设置的指纹：变更后需要重启语言服务器，其余设置即时生效
