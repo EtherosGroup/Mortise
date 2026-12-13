@@ -15,6 +15,13 @@ final class MortiseRename {
     private MortiseRename() {
     }
 
+    static boolean safe(@NotNull String text,
+                        @NotNull String path,
+                        @NotNull String name,
+                        int targetOffset) {
+        return !MortiseUsageSearch.librarySymbolAt(text, path, name, targetOffset);
+    }
+
     static @NotNull String rename(@NotNull String text,
                                   @NotNull String path,
                                   @NotNull String name,

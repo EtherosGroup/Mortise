@@ -18,7 +18,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 新建文件 | 右键 → 新建 → Mortise File（带 package 骨架）/ Mortise Program（带 main 骨架） |
 | 新建项目 | 平台 **New Project** 向导选择 Mortise；或 `Tools → 新建 Mortise 项目…`：生成 `src/main.mortise`（package / import / main 骨架） |
 | 运行程序 | Run Configuration「Mortise 程序」：右键或运行按钮直接编译成 ELF 并执行；可配程序参数、工作目录、`-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小 |
-| 重命名 | `Shift+F6`：LSP 不在时改名当前文件里的同名标识符；局部变量 / 形参按函数体范围，字段 / 方法 / 类型按整个文件；LSP 运行中由语言服务器处理 |
+| 重命名 | `Shift+F6`：LSP 不在时改名当前文件里的同名标识符；局部变量 / 形参按函数体范围，字段 / 方法 / 类型按整个文件；库单元顶层符号拒绝本地重命名（避免改坏跨文件 import）；LSP 运行中由语言服务器处理 |
 | 查找引用 | `Ctrl+Alt+F7`：LSP 不在时在当前文件里找同名标识符；局部变量 / 形参按所在函数体过滤，字段 / 方法 / 类型按整个文件；库单元顶层符号再搜工程内所有 Mortise 文件 |
 | 转到类 | `Ctrl+N`：LSP 不在时只搜索打开文档的顶层类型、工程库单元与标准库类型；LSP 运行中交给语言服务器 |
 | 转到符号 | `Ctrl+Alt+Shift+N`：LSP 不在时搜索打开文档的顶层类型 / 函数、工程库单元与标准库；LSP 运行中交给语言服务器 |

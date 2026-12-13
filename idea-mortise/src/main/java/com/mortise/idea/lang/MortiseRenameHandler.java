@@ -33,9 +33,11 @@ public final class MortiseRenameHandler implements RenameHandler {
         if (project == null || editor == null || file == null) return false;
         if (file.getFileType() != MortiseFileType.INSTANCE) return false;
         if (MortiseLspSupport.hasRunningClient(project)) return false;
-        String name = nameAt(file, editor.getCaretModel().getOffset());
-        return name != null && MortiseUsageSearch.declaredInFile(file.getText(),
-                file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath(), name);
+        int offset = editor.getCaretModel().getOffset();
+        String name = nameAt(file, offset);
+        String path = file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath();
+        return name != null && MortiseUsageSearch.declaredInFile(file.getText(), path, name)
+                && MortiseRename.safe(file.getText(), path, name, offset);
     }
 
     @Override
@@ -45,8 +47,9 @@ public final class MortiseRenameHandler implements RenameHandler {
         int offset = editor.getCaretModel().getOffset();
         String name = nameAt(file, offset);
         if (name == null) return;
-        if (!MortiseUsageSearch.declaredInFile(file.getText(),
-                file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath(), name)) return;
+        String path = file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath();
+        if (!MortiseUsageSearch.declaredInFile(file.getText(), path, name)
+                || !MortiseRename.safe(file.getText(), path, name, offset)) return;
         String newName = askName(project, name);
         if (newName == null) return;
         apply(project, file, name, offset, newName);
@@ -61,8 +64,9 @@ public final class MortiseRenameHandler implements RenameHandler {
         if (file == null || !available(project, file)) return;
         String name = element.getText();
         if (name.isEmpty() || MortiseKeywords.isWord(name)) return;
-        if (!MortiseUsageSearch.declaredInFile(file.getText(),
-                file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath(), name)) return;
+        String path = file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath();
+        if (!MortiseUsageSearch.declaredInFile(file.getText(), path, name)
+                || !MortiseRename.safe(file.getText(), path, name, element.getTextOffset())) return;
         String newName = askName(project, name);
         if (newName == null) return;
         apply(project, file, name, element.getTextOffset(), newName);

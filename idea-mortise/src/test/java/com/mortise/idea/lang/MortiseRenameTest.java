@@ -23,6 +23,25 @@ public final class MortiseRenameTest extends BasePlatformTestCase {
         assertFalse("不应残留 Widget：\n" + renamed, renamed.contains("Widget"));
     }
 
+    public void testLibrarySymbolIsNotRenamedLocally() {
+        String library = String.join("\n",
+                "package lib;",
+                "library namespace types;",
+                "",
+                "class Widget {",
+                "}",
+                "");
+        int offset = library.indexOf("Widget");
+        assertFalse("库单元类型跨文件引用，本地重命名应拒绝",
+                MortiseRename.safe(library, "Types.mortise", "Widget", offset));
+    }
+
+    public void testLocalSymbolIsSafe() {
+        String source = "class Widget {\n}\n";
+        assertTrue("非库单元类型可在本文件安全重命名",
+                MortiseRename.safe(source, "App.mortise", "Widget", source.indexOf("Widget")));
+    }
+
     public void testLocalVariableScopeIsRespected() {
         String text = String.join("\n",
                 "s32 one() {",

@@ -112,6 +112,16 @@ final class MortiseUsageSearch {
         return all;
     }
 
+    /* 库单元顶层符号不能在本文件安全重命名：其它文件可能通过 import 引用它 */
+    static boolean librarySymbolAt(@NotNull String text,
+                                   @NotNull String path,
+                                   @NotNull String name,
+                                   int offset) {
+        MortiseFileScan scan = MortiseSourceScanner.scan(text, path, MortiseSymbol.Origin.CURRENT_FILE);
+        MortiseSymbol target = symbolAt(scan, name, lineOf(text, offset));
+        return target != null && !target.unitPath().isEmpty();
+    }
+
     static boolean declaredInFile(@NotNull String text, @NotNull String path, @NotNull String name) {
         MortiseFileScan scan = MortiseSourceScanner.scan(text, path, MortiseSymbol.Origin.CURRENT_FILE);
         for (MortiseSymbol symbol : scan.declarations()) if (symbol.name().equals(name)) return true;
