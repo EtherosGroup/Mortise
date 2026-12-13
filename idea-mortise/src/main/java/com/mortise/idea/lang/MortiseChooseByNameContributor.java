@@ -31,7 +31,17 @@ import java.util.Set;
 //
 // LSP 运行中不提供（交给语言服务器的工作区符号）；LSP 不在时给工程库单元、标准库与打开文档里的顶层类型/函数
 // 只做导航，不参与补全或引用搜索
-public final class MortiseChooseByNameContributor implements ChooseByNameContributor {
+public class MortiseChooseByNameContributor implements ChooseByNameContributor {
+
+    private final boolean typesOnly;
+
+    public MortiseChooseByNameContributor() {
+        this(false);
+    }
+
+    protected MortiseChooseByNameContributor(boolean typesOnly) {
+        this.typesOnly = typesOnly;
+    }
 
     @Override
     public String @NotNull [] getNames(@NotNull Project project, boolean includeNonProjectItems) {
@@ -65,15 +75,15 @@ public final class MortiseChooseByNameContributor implements ChooseByNameContrib
         return items.toArray(new NavigationItem[0]);
     }
 
-    private static void addNames(@NotNull Set<String> names, @NotNull List<MortiseSymbol> symbols) {
+    private void addNames(@NotNull Set<String> names, @NotNull List<MortiseSymbol> symbols) {
         for (MortiseSymbol symbol : symbols) addName(names, symbol);
     }
 
-    private static void addName(@NotNull Set<String> names, @NotNull MortiseSymbol symbol) {
+    private void addName(@NotNull Set<String> names, @NotNull MortiseSymbol symbol) {
         if (navigable(symbol)) names.add(symbol.name());
     }
 
-    private static void addItems(@NotNull List<NavigationItem> items,
+    private void addItems(@NotNull List<NavigationItem> items,
                                  @NotNull Set<String> seen,
                                  @NotNull List<MortiseSymbol> symbols,
                                  @NotNull String name,
@@ -86,7 +96,8 @@ public final class MortiseChooseByNameContributor implements ChooseByNameContrib
         }
     }
 
-    private static boolean navigable(@NotNull MortiseSymbol symbol) {
+    private boolean navigable(@NotNull MortiseSymbol symbol) {
+        if (typesOnly) return symbol.isType();
         return symbol.kind() == MortiseSymbol.Kind.FUNCTION || symbol.isType();
     }
 

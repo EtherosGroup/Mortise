@@ -77,6 +77,21 @@ public final class MortiseChooseByNameContributorTest extends BasePlatformTestCa
         assertNotNull(widgets[0].getPresentation());
     }
 
+    public void testClassContributorOnlyListsTypes() {
+        myFixture.configureByText(MortiseFileType.INSTANCE, String.join("\n",
+                "class Widget {",
+                "}",
+                "",
+                "s32 helper(s32 x) { return x; }",
+                ""));
+        MortiseClassContributor contributor = new MortiseClassContributor();
+        List<String> names = Arrays.asList(contributor.getNames(getProject(), false));
+        assertTrue("转到类应含 Widget：" + names, names.contains("Widget"));
+        assertFalse("转到类不应含函数 helper：" + names, names.contains("helper"));
+        NavigationItem[] items = contributor.getItemsByName("Widget", "Widget", getProject(), false);
+        assertTrue("Widget 应有导航项", items.length > 0);
+    }
+
     public void testStdlibSymbolsAreSearchable() {
         myFixture.configureByText(MortiseFileType.INSTANCE, "s32 main() { return 0; }\n");
         MortiseChooseByNameContributor contributor = new MortiseChooseByNameContributor();
