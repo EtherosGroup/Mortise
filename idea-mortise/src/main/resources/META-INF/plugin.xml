@@ -72,6 +72,7 @@
                               implementationClass="com.mortise.idea.run.MortiseRunLineMarkerContributor"/>
     <internalFileTemplate name="Mortise File"/>
     <internalFileTemplate name="Mortise Program"/>
+    <directoryProjectGenerator implementation="com.mortise.idea.project.MortiseDirectoryProjectGenerator"/>
 
     <!-- 服务与基础设施 -->
     <notificationGroup id="Mortise" displayType="BALLOON" key="notification.group.mortise"/>

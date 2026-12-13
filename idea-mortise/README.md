@@ -16,7 +16,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 运行时解包 | 随插件分发的 Node 运行时（LSP / MCP / 格式化）解包到系统缓存；缓存目录名带**负载内容指纹**（内容变了自动重新解包，不只是看插件版本号） |
 | 输出面板 | 底部「Mortise」工具窗口：项目打开时的工具链探测结论、格式化结果、错误信息；带复制全部 / 清空 / 重新探测 |
 | 新建文件 | 右键 → 新建 → Mortise File（带 package 骨架）/ Mortise Program（带 main 骨架） |
-| 新建项目 | `Tools → 新建 Mortise 项目…`：选目录生成 `src/main.mortise`（package / import / main 骨架），再用 `File → Open` 打开目录 |
+| 新建项目 | 平台 **New Project** 向导选择 Mortise；或 `Tools → 新建 Mortise 项目…`：生成 `src/main.mortise`（package / import / main 骨架） |
 | 运行程序 | Run Configuration「Mortise 程序」：右键或运行按钮直接编译成 ELF 并执行；可配程序参数、工作目录、`-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小 |
 | 重命名 | `Shift+F6`：LSP 不在时改名当前文件里的同名标识符；局部变量 / 形参按函数体范围，字段 / 方法 / 类型按整个文件；LSP 运行中由语言服务器处理 |
 | 查找引用 | `Ctrl+Alt+F7`：LSP 不在时在当前文件里找同名标识符；局部变量 / 形参按所在函数体过滤，字段 / 方法 / 类型按整个文件 |
