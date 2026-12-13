@@ -84,6 +84,10 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 
 安装：`设置 → 插件 → ⚙ → 从磁盘安装插件…`，选择 `build/distributions/idea-mortise-0.1.2.zip`，重启 IDE。
 
+本机目录安装 / 升级：`./tools/install.sh [zip]`。脚本先写临时文件再原子替换 jar，并把旧 jar 备份到 `/tmp`；
+IDE 运行中替换后仍需重启。不要用 `cp` 直接覆盖运行中 IDE 的插件 jar —— 类加载器可能读到半个文件，
+表现为 `ZipException: invalid code lengths set` 或随机 `ClassNotFoundException`。
+
 开发调试：IDEA 打开 `idea-mortise/` 直接 `runIde`（Gradle 任务），或用 `./tools/build.sh` 后从磁盘安装。
 本机没有 Toolbox 布局的 IDEA 时，用 `-PintellijPlatformPath=<IDEA 目录>` 或 `MORTISE_IDEA_HOME` 指定。
 
