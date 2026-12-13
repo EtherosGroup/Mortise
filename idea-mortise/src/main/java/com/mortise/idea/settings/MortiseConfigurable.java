@@ -38,6 +38,7 @@ import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
 import java.awt.FlowLayout;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -167,6 +168,30 @@ public final class MortiseConfigurable implements SearchableConfigurable {
         field.setToolTipText(text);
     }
 
+    private void autoFillToolchain() {
+        Project project = currentProject();
+        Path compiler = Toolchain.compilerPath(project);
+        Path stdlib = Toolchain.stdlibDir(project);
+        Path node = Toolchain.nodeExecutable();
+        boolean filled = false;
+        if (compiler != null) {
+            compilerField.setText(compiler.toString());
+            filled = true;
+        }
+        if (stdlib != null) {
+            stdlibField.setText(stdlib.toString());
+            filled = true;
+        }
+        if (node != null) {
+            nodeField.setText(node.toString());
+            filled = true;
+        }
+        if (!filled) {
+            Messages.showInfoMessage(project, "没有找到 mortisec / 标准库 / Node，请手动填写或用「检测工具链」查看原因。",
+                    "Mortise 工具链");
+        }
+    }
+
     private @NotNull JPanel buildPanel() {
         compilerField = fileField("选择 mortisec 可执行文件", false);
         stdlibField = fileField("选择标准库目录", true);
@@ -197,9 +222,12 @@ public final class MortiseConfigurable implements SearchableConfigurable {
 
         JButton checkToolchain = new JButton("检测工具链");
         checkToolchain.addActionListener(event -> ShowToolchainAction.showDialog(currentProject()));
+        JButton autoFillToolchain = new JButton("自动填入");
+        autoFillToolchain.addActionListener(event -> autoFillToolchain());
         JPanel toolchainPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         toolchainPanel.add(checkToolchain);
-        toolchainPanel.add(new JBLabel("  查看 mortisec / 标准库 / Node / 运行时定位结果"));
+        toolchainPanel.add(autoFillToolchain);
+        toolchainPanel.add(new JBLabel("  查看定位结果，或把找到的路径填进上面的输入框"));
 
         JPanel built = FormBuilder.createFormBuilder()
                 .addLabeledComponent("编译器路径", compilerField)

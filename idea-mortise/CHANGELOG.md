@@ -40,6 +40,7 @@
   `src/main.mortise` 骨架并加入模块内容根；Tools 菜单的独立创建动作保留
 - **新建 Mortise 项目骨架**：`Tools → 新建 Mortise 项目…` 选择目录生成 `src/main.mortise`
   （package / stdio import / main），已存在时不覆盖
+- **设置页「自动填入」**：一次把检测到的 mortisec / 标准库 / Node 路径写进输入框，找不到时给提示
 - **设置页工具链校验**：路径字段填了非空值时在 Apply 前校验文件 / 目录是否存在，错误直接提示；
   新增「检测工具链」按钮显示实际定位结果
 - **本地重命名（Shift+F6）**：LSP 不在时注册 `renameHandler`，按当前文件同名标识符改名；
