@@ -72,7 +72,7 @@ public final class MortiseImportInsertHandler implements InsertHandler<LookupEle
     // 注释、字符串、字符替换成空格（保留换行与长度）
     //
     // 块注释按非嵌套处理（编译器同样不支持嵌套块注释）
-    static @NotNull String maskCommentsAndStrings(@NotNull String text) {
+    public static @NotNull String maskCommentsAndStrings(@NotNull String text) {
         char[] out = text.toCharArray();
         boolean lineComment = false;
         boolean blockComment = false;
