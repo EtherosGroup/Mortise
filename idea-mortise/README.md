@@ -82,7 +82,7 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 用更高版本 JDK 也可以（`-PjavaToolchainVersion=27`）：`build.gradle.kts` 把编译目标固定为 `release = 25`，字节码仍是 25。
 `tools/build.sh` 与 `tools/check.sh` 已内置上述回退（优先 `MORTISE_JAVA_HOME`，其次 IDE 的 `jbr`，再次系统 JDK ≥ 25）。
 
-安装：`设置 → 插件 → ⚙ → 从磁盘安装插件…`，选择 `build/distributions/idea-mortise-0.1.2.zip`，重启 IDE。
+安装：`设置 → 插件 → ⚙ → 从磁盘安装插件…`，选择 `build/distributions/idea-mortise-0.2.0.zip`，重启 IDE。
 
 本机目录安装 / 升级：`./tools/install.sh [zip]`。脚本先写临时文件再原子替换 jar，并把旧 jar 备份到 `/tmp`；
 IDE 运行中替换后仍需重启。不要用 `cp` 直接覆盖运行中 IDE 的插件 jar —— 类加载器可能读到半个文件，

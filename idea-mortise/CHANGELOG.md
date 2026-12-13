@@ -2,7 +2,7 @@
 
 本文件记录 `idea-mortise`（JetBrains IDEA 插件）的可见变更。格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [0.2.0] - 2026-12-13
 
 ### 修复
 

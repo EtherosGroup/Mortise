@@ -7,7 +7,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
-zip="${1:-$here/build/distributions/idea-mortise-0.1.2.zip}"
+zip="${1:-$(ls -t "$here"/build/distributions/idea-mortise-*.zip 2>/dev/null | head -1)}"
 plugin_dir="${MORTISE_IDEA_PLUGIN_DIR:-$HOME/.local/share/JetBrains/IntelliJIdea2026.2/idea-mortise/lib}"
 
 if [ ! -f "$zip" ]; then

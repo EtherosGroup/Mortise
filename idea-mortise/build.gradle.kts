@@ -87,6 +87,7 @@ intellijPlatform {
             <ul>
               <li>本地符号补全：输入 <code>Ma</code> 搜到标准库 <code>Map</code>、<code>IM</code> 驼峰命中 <code>IntHashMap</code>；
                   覆盖当前文件作用域（局部变量 / 形参 / 外层类成员）、工程库单元与标准库，跨单元符号自动补 <code>import</code></li>
+              <li>0.2.0：快速文档 / 参数提示 / 本地跳转 / 结构视图 / 查找引用 / 重命名 / 优化导入 / 原生格式化 / 工具链校验 / 新建项目</li>
               <li>0.1.0：文件类型与语法高亮、LSP 语言服务器接入、编译器诊断、动作与设置页、MCP 服务器与内置 MCP 工具</li>
             </ul>
         """.trimIndent()
