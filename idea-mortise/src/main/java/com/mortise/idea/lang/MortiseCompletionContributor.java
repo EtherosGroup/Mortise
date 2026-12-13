@@ -56,11 +56,14 @@ public final class MortiseCompletionContributor extends CompletionContributor im
             }
             return;
         }
-        /* import 路径由 LSP 补命名空间；本地没有对应能力，不让关键字/类型混进去 */
+        boolean lspRunning = MortiseLspSupport.hasRunningClient(project);
+        /* import 路径与成员：LSP 运行时由服务器补，LSP 不在时本地按 unitPath 补 */
         if (isImportLine(text, offset)) {
+            if (!lspRunning) {
+                com.mortise.idea.symbols.MortiseImportCompletion.contribute(parameters, result);
+            }
             return;
         }
-        boolean lspRunning = MortiseLspSupport.hasRunningClient(project);
         /* 注解名由 LSP 按注解类型补；LSP 没跑时本地类型仍可用 */
         if (lspRunning && isAfterAnnotationMarker(text, offset)) {
             return;
