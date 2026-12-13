@@ -7,24 +7,39 @@ import com.mortise.idea.lang.MortiseFileType;
 import com.mortise.idea.lsp.MortiseLspProvider;
 import com.mortise.idea.settings.MortiseSettings;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
 
-// LSP 关闭时的成员补全：变量接收者、this、未知接收者
+// LSP 关闭时的成员补全：变量接收者、this、未知接收者、标准库类型
 public final class MortiseMemberCompletionTest extends BasePlatformTestCase {
 
     private boolean lspEnabled;
+    private String previousStdlib;
 
     @Override
     protected void setUp() throws Exception {
         super.setUp();
         lspEnabled = MortiseSettings.getInstance().isLspEnabled();
+        previousStdlib = MortiseSettings.getInstance().stdlibPath();
         MortiseSettings.getInstance().setLspEnabled(false);
+        Path repo = locateRepo();
+        if (repo != null) {
+            Path stdlib = repo.resolve("stdlib/mortise");
+            if (Files.isDirectory(stdlib)) {
+                MortiseSettings.getInstance().setStdlibPath(stdlib.toString());
+                MortiseSettings.getInstance().notifyChanged();
+            }
+        }
         MortiseLspProvider.invalidateAvailability();
     }
 
     @Override
     protected void tearDown() throws Exception {
+        MortiseSettings.getInstance().setStdlibPath(previousStdlib);
         MortiseSettings.getInstance().setLspEnabled(lspEnabled);
+        MortiseSettings.getInstance().notifyChanged();
         MortiseLspProvider.invalidateAvailability();
         super.tearDown();
     }
@@ -71,6 +86,26 @@ public final class MortiseMemberCompletionTest extends BasePlatformTestCase {
         assertTrue("应含 getId：" + names(members), contains(members, "getId"));
     }
 
+    public void testStdlibTypeMembers() {
+        String text = String.join("\n",
+                "import mortise.util.map::Map;",
+                "",
+                "s32 main() {",
+                "    Map<s32, s32> m = null;",
+                "    m.",
+                "    return 0;",
+                "}",
+                "");
+        int caret = text.indexOf("m.") + 2;
+        PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, text);
+        List<MortiseSymbol> members = MortiseMemberCompletion.membersFor(
+                getProject(), file, "m", text, caret);
+        assertNotNull("Map 应有成员", members);
+        assertTrue("应含 size()：" + names(members), contains(members, "size"));
+        assertTrue("应含 put()：" + names(members), contains(members, "put"));
+        assertTrue("应含 containsKey()：" + names(members), contains(members, "containsKey"));
+    }
+
     public void testUnknownReceiver() {
         String text = String.join("\n",
                 "s32 main() {",
@@ -82,6 +117,15 @@ public final class MortiseMemberCompletionTest extends BasePlatformTestCase {
         PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, text);
         assertNull("未知接收者不应有成员", MortiseMemberCompletion.membersFor(
                 getProject(), file, "missing", text, caret));
+    }
+
+    private static Path locateRepo() {
+        Path path = Paths.get("").toAbsolutePath();
+        while (path != null) {
+            if (Files.isRegularFile(path.resolve("mortise-spec.md"))) return path;
+            path = path.getParent();
+        }
+        return null;
     }
 
     private static boolean contains(List<MortiseSymbol> symbols, String name) {
