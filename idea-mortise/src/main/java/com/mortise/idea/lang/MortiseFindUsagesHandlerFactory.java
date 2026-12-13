@@ -52,12 +52,12 @@ public final class MortiseFindUsagesHandlerFactory extends FindUsagesHandlerFact
             String name = element.getText();
             if (name.isEmpty() || MortiseKeywords.isWord(name)) return true;
             String text = file.getText();
-            for (int[] range : MortiseUsageSearch.occurrenceRanges(text,
-                    file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath(),
-                    name, element.getTextOffset())) {
-                PsiElement occurrence = file.findElementAt(range[0]);
-                if (occurrence == null) continue;
-                if (!processor.process(new UsageInfo(occurrence))) return false;
+            String path = file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath();
+            for (MortiseUsageSearch.Occurrence occurrence : MortiseUsageSearch.occurrences(
+                    file.getProject(), file, text, path, name, element.getTextOffset())) {
+                PsiElement psi = occurrence.file().findElementAt(occurrence.offset());
+                if (psi == null) continue;
+                if (!processor.process(new UsageInfo(psi))) return false;
             }
             return true;
         }

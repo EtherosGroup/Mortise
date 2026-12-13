@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package com.mortise.idea.lang;
 
+import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.psi.PsiFile;
+import com.intellij.psi.PsiManager;
+import com.intellij.psi.search.FileTypeIndex;
+import com.intellij.psi.search.GlobalSearchScope;
 import com.mortise.idea.symbols.MortiseFileScan;
 import com.mortise.idea.symbols.MortiseSourceScanner;
 import com.mortise.idea.symbols.MortiseSymbol;
@@ -8,6 +16,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 
 // 当前文件里的同名标识符区间
@@ -43,6 +52,64 @@ final class MortiseUsageSearch {
             lexer.advance();
         }
         return ranges;
+    }
+
+    record Occurrence(@NotNull PsiFile file, int offset) {
+    }
+
+    /* 当前文件；顶层库单元符号再搜工程里所有 Mortise 文件的同名 token */
+    static @NotNull List<Occurrence> occurrences(@NotNull Project project,
+                                                 @NotNull PsiFile current,
+                                                 @NotNull String text,
+                                                 @NotNull String path,
+                                                 @NotNull String name,
+                                                 int targetOffset) {
+        MortiseFileScan scan = MortiseSourceScanner.scan(text, path, MortiseSymbol.Origin.CURRENT_FILE);
+        MortiseSymbol target = symbolAt(scan, name, lineOf(text, targetOffset));
+        boolean projectWide = target != null && !target.unitPath().isEmpty()
+                && (target.isType() || target.kind() == MortiseSymbol.Kind.FUNCTION
+                || target.kind() == MortiseSymbol.Kind.ENUM_CONSTANT);
+        List<Occurrence> out = new ArrayList<>();
+        for (int[] range : occurrenceRanges(text, path, name, targetOffset)) {
+            out.add(new Occurrence(current, range[0]));
+        }
+        if (!projectWide) return out;
+        Collection<VirtualFile> files = FileTypeIndex.getFiles(
+                com.mortise.idea.lang.MortiseFileType.INSTANCE, GlobalSearchScope.projectScope(project));
+        for (VirtualFile file : files) {
+            if (!file.isValid() || file.equals(current.getVirtualFile())) continue;
+            Document document = FileDocumentManager.getInstance().getDocument(file);
+            if (document == null) continue;
+            PsiFile psi = PsiManager.getInstance(project).findFile(file);
+            if (psi == null) continue;
+            MortiseLexer lexer = new MortiseLexer();
+            lexer.start(document.getText());
+            while (lexer.getTokenType() != null) {
+                if (isNameToken(lexer.getTokenType()) && name.contentEquals(lexer.getTokenText())) {
+                    out.add(new Occurrence(psi, lexer.getTokenStart()));
+                    if (out.size() >= 500) return out;
+                }
+                lexer.advance();
+            }
+        }
+        return out;
+    }
+
+    private static @Nullable MortiseSymbol symbolAt(@NotNull MortiseFileScan scan, @NotNull String name, int line) {
+        MortiseSymbol best = null;
+        for (MortiseSymbol symbol : allSymbols(scan)) {
+            if (!symbol.name().equals(name)) continue;
+            if (symbol.line() == line) return symbol;
+            if (symbol.line() <= line && (best == null || symbol.line() > best.line())) best = symbol;
+        }
+        return best;
+    }
+
+    private static @NotNull List<MortiseSymbol> allSymbols(@NotNull MortiseFileScan scan) {
+        List<MortiseSymbol> all = new ArrayList<>(scan.declarations());
+        all.addAll(scan.members());
+        for (MortiseFileScan.Scope scope : scan.localScopes()) all.addAll(scope.symbols());
+        return all;
     }
 
     static boolean declaredInFile(@NotNull String text, @NotNull String path, @NotNull String name) {

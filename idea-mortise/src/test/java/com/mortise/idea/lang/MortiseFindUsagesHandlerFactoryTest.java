@@ -45,6 +45,31 @@ public final class MortiseFindUsagesHandlerFactoryTest extends BasePlatformTestC
         assertEquals("声明 + 用法应各计一次", 2, usages.size());
     }
 
+    public void testLibrarySymbolUsagesAcrossProject() {
+        String libText = String.join("\n",
+                "package lib;",
+                "library namespace types;",
+                "",
+                "public class Widget {",
+                "}",
+                "");
+        PsiFile lib = myFixture.addFileToProject("lib/Types.mortise", libText);
+        String source = String.join("\n",
+                "import lib.types::Widget;",
+                "",
+                "s32 main() {",
+                "    Widget w = null;",
+                "    return 0;",
+                "}",
+                "");
+        myFixture.configureByText(MortiseFileType.INSTANCE, source);
+        PsiElement target = lib.findElementAt(libText.indexOf("Widget"));
+        Collection<com.intellij.usageView.UsageInfo> usages = myFixture.findUsages(target);
+        assertTrue("库单元符号应找到工程内用法：" + usages, usages.size() >= 2);
+        assertTrue("用法应来自主文件", usages.stream().anyMatch(usage ->
+                usage.getFile() != null && !usage.getFile().getName().equals("Types.mortise")));
+    }
+
     public void testLocalVariableScopeFilter() {
         String source = String.join("\n",
                 "s32 one() {",
