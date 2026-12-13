@@ -34,6 +34,8 @@
                     implementationClass="com.mortise.idea.lang.MortiseCommenter"/>
     <lang.braceMatcher language="mortise"
                        implementationClass="com.mortise.idea.lang.MortiseBraceMatcher"/>
+    <lang.documentationProvider language="mortise"
+                                implementationClass="com.mortise.idea.lang.MortiseDocumentationProvider"/>
     <lang.foldingBuilder language="mortise"
                          implementationClass="com.mortise.idea.lang.MortiseFoldingBuilder"/>
     <lang.quoteHandler language="mortise"

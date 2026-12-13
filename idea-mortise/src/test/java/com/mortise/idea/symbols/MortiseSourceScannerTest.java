@@ -126,6 +126,27 @@ public final class MortiseSourceScannerTest extends BasePlatformTestCase {
         assertEquals("Widget", widget.name());
     }
 
+    // 行号从 1 起，且非行首偏移不能多加一行（方法名/字段名都不在行首）
+    public void testSymbolLines() {
+        MortiseFileScan scan = MortiseSourceScanner.scan(SAMPLE, "sample.mortise", MortiseSymbol.Origin.PROJECT);
+        assertEquals("类声明行", lineOf(SAMPLE, "public abstract class Widget"), find(scan.declarations(), "Widget").line());
+        assertEquals("方法声明行", lineOf(SAMPLE, "public s32 getId"), find(scan.members(), "getId").line());
+        assertEquals("字段声明行", lineOf(SAMPLE, "public s32 id;"), find(scan.members(), "id").line());
+        int caret = SAMPLE.indexOf("count = count + 1");
+        MortiseFileScan.Scope scope = null;
+        for (MortiseFileScan.Scope candidate : scan.localScopes()) {
+            if (candidate.contains(caret)) scope = candidate;
+        }
+        assertNotNull(scope);
+        assertEquals("局部变量声明行", lineOf(SAMPLE, "s32 count = width;"), find(scope.symbols(), "count").line());
+    }
+
+    private static int lineOf(@org.jetbrains.annotations.NotNull String text, @org.jetbrains.annotations.NotNull String needle) {
+        int offset = text.indexOf(needle);
+        assertTrue("测试样本缺少片段：" + needle, offset >= 0);
+        return (int) text.substring(0, offset).chars().filter(ch -> ch == '\n').count() + 1;
+    }
+
     // 回归：数组字面量初始化式里的花括号不让语句扫描提前结束
     public void testArrayLiteralInsideMethodKeepsFollowingMembersInType() {
         String text = String.join("\n",

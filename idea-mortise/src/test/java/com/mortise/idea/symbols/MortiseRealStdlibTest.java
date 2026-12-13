@@ -90,6 +90,26 @@ public final class MortiseRealStdlibTest extends BasePlatformTestCase {
         assertTrue("同一次补全里真实标准库的 Map 也应可见", contains(ma, "Map"));
     }
 
+    // 标准库符号的快速文档：当前文件里没有声明，走工程/标准库索引
+    public void testStdlibSymbolHasDocumentation() throws Exception {
+        Path stdlib = configureRealStdlib();
+        if (stdlib == null) return;
+        String text = String.join("\n",
+                "package demo.app;",
+                "",
+                "s32 main() {",
+                "    Map m = null;",
+                "    return 0;",
+                "}",
+                "");
+        com.intellij.psi.PsiFile file = myFixture.configureByText(com.mortise.idea.lang.MortiseFileType.INSTANCE, text);
+        com.intellij.psi.PsiElement element = file.findElementAt(text.indexOf("Map"));
+        String doc = new com.mortise.idea.lang.MortiseDocumentationProvider().generateDoc(element, null);
+        assertNotNull("标准库 Map 应有快速文档", doc);
+        assertTrue("文档应含 Map：" + doc, doc.contains("Map"));
+        assertTrue("文档应含单元路径：" + doc, doc.contains("mortise.util.map"));
+    }
+
     // ---------- 辅助 ----------
 
     private Path configureRealStdlib() {

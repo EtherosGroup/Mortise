@@ -60,6 +60,15 @@ public final class MortiseLspSupport {
         return "已停止（" + clients.size() + "）";
     }
 
+    /** 是否有正在运行的客户端：文档、补全等原生兜底据此判断是否让位 */
+    public static boolean hasRunningClient(@Nullable Project project) {
+        if (project == null || project.isDisposed()) return false;
+        for (LspClient client : clientsOf(project)) {
+            if (client.getState() == LspServerState.Running) return true;
+        }
+        return false;
+    }
+
     /** 是否有客户端意外退出，状态栏据此切到警示态 */
     public static boolean hasCrashedClient(@Nullable Project project) {
         if (project == null || project.isDisposed()) return false;

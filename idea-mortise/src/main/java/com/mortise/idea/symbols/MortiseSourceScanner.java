@@ -169,9 +169,10 @@ public final class MortiseSourceScanner {
             }
         }
 
+        /* 1 起行号；非行首偏移取插入点（-found-1），不能直接用 -found */
         private int lineOf(int offset) {
             int found = Arrays.binarySearch(lineStarts, offset);
-            return found >= 0 ? found + 1 : -found;
+            return found >= 0 ? found + 1 : -found - 1;
         }
 
         // ---------- 作用域栈 ----------
