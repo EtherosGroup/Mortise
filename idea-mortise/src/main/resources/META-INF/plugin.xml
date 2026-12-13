@@ -43,6 +43,8 @@
     <formattingService implementation="com.mortise.idea.format.MortiseFormattingService"/>
     <lang.foldingBuilder language="mortise"
                          implementationClass="com.mortise.idea.lang.MortiseFoldingBuilder"/>
+    <lang.psiStructureViewFactory language="mortise"
+                                  implementationClass="com.mortise.idea.lang.MortiseStructureViewFactory"/>
     <lang.quoteHandler language="mortise"
                        implementationClass="com.mortise.idea.lang.MortiseQuoteHandler"/>
     <colorSettingsPage implementation="com.mortise.idea.lang.MortiseColorSettingsPage"/>

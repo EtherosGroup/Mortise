@@ -17,6 +17,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 输出面板 | 底部「Mortise」工具窗口：项目打开时的工具链探测结论、格式化结果、错误信息；带复制全部 / 清空 / 重新探测 |
 | 新建文件 | 右键 → 新建 → Mortise File（带 package 骨架）/ Mortise Program（带 main 骨架） |
 | 运行程序 | Run Configuration「Mortise 程序」：右键或运行按钮直接编译成 ELF 并执行；可配程序参数、工作目录、`-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小 |
+| 结构视图 | 大纲 / 面包屑：LSP 运行时用语言服务器的 documentSymbol；LSP 不在时用本地词法扫描生成类型、成员、顶层函数与枚举常量，点击跳到声明行 |
 | 原生格式化 | IDE「重新格式化代码」（`Ctrl+Alt+L`）与保存时格式化：LSP 运行时走语言服务器；LSP 关闭或不可用时由插件格式化服务接管（全文 / 选区按行，CRLF 保持） |
 | 参数提示 | `Ctrl+P`：LSP 关闭或未运行时显示当前调用的签名与参数名，按当前实参序号高亮；LSP 运行中由语言服务器的签名帮助接管 |
 | 优化导入 | `Ctrl+Alt+O`：LSP 关闭或不可用时按文本排序并去重文件头 `import`，注释 / 字符串里的 import 不参与，CRLF 保持；LSP 运行中由语言服务器的 organizeImports 处理 |
