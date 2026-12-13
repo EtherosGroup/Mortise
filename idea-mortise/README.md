@@ -17,6 +17,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 输出面板 | 底部「Mortise」工具窗口：项目打开时的工具链探测结论、格式化结果、错误信息；带复制全部 / 清空 / 重新探测 |
 | 新建文件 | 右键 → 新建 → Mortise File（带 package 骨架）/ Mortise Program（带 main 骨架） |
 | 运行程序 | Run Configuration「Mortise 程序」：右键或运行按钮直接编译成 ELF 并执行；可配程序参数、工作目录、`-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小 |
+| 原生格式化 | IDE「重新格式化代码」（`Ctrl+Alt+L`）与保存时格式化：LSP 运行时走语言服务器；LSP 关闭或不可用时由插件格式化服务接管（全文 / 选区按行，CRLF 保持） |
 | 参数提示 | `Ctrl+P`：LSP 关闭或未运行时显示当前调用的签名与参数名，按当前实参序号高亮；LSP 运行中由语言服务器的签名帮助接管 |
 | 优化导入 | `Ctrl+Alt+O`：LSP 关闭或不可用时按文本排序并去重文件头 `import`，注释 / 字符串里的 import 不参与，CRLF 保持；LSP 运行中由语言服务器的 organizeImports 处理 |
 | 回车缩进 | `{` 之后回车自动多缩一层、`case` / `default` 正文再深一层；整行空白时才纠正，已有内容不动 |
@@ -104,7 +105,7 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 | `Mortise.CheckWorkspace` | 检查工作区 Mortise 文件 | 遍历工作区源文件批量检查，汇总错误与警告 |
 | `Mortise.RestartLsp` | 重启语言服务器 | 停止并重新拉起 LSP 客户端 |
 | `Mortise.CopyMcpConfig` | 复制 MCP 客户端配置 | 生成外部客户端可用的 MCP 配置 JSON 并复制 |
-| `Mortise.FormatFile` | 用 Mortise 格式化器格式化当前文件 | 与语言服务器同一份格式化器；LSP 关闭时也能用（`Ctrl+Alt+L`） |
+| `Mortise.FormatFile` | 用 Mortise 格式化器格式化当前文件 | 与语言服务器同一份格式化器；LSP 关闭时也能用。`Ctrl+Alt+L` 走 IDE 原生「重新格式化代码」，LSP 关闭时由插件格式化服务接管 |
 | `Mortise.OpenSettings` | 打开 Mortise 设置 | 打开 设置 → 工具 → Mortise |
 | `Mortise.ShowToolchain` | 显示工具链信息 | 弹窗显示 mortisec / 标准库 / Node / 运行时定位结果 |
 
@@ -227,7 +228,7 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 - LSP 能力面受限于 IDE 的 LSP 客户端实现；VS Code 侧独有的 provider（如行内提示的 codicon 图标）在 IDE 里表现不同
 - 编辑器诊断列号按 UTF-16 换算，编译器输出对非 ASCII 行可能按字节计数时列号会偏
 - LSP 启动中的短暂窗口（客户端状态尚未到 `Running`）本地完整补全会继续运行，此时可能与服务器补全短暂重叠
-- 格式化行为以语言服务器为准，与 IDE 自带的 `Ctrl+Alt+L` 同一入口
+- 格式化以语言服务器为准；LSP 关闭或不可用时由插件格式化服务接管 IDE 的「重新格式化代码」
 - 插件不解析完整 PSI：语法树按词法 token 组织；补全用的声明扫描（`MortiseSourceScanner`）只提取声明级事实，语义能力仍来自 LSP 与 `mortisec`
 - 标准库与外部 `.lib` 的跨文件引用可见性取决于编译器参数；需要时在 `mortise.extraArgs` 里补 `--libdir`
 

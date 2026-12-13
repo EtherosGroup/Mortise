@@ -40,6 +40,7 @@
                           implementationClass="com.mortise.idea.lang.MortiseImportOptimizer"/>
     <codeInsight.parameterInfo language="mortise"
                                implementationClass="com.mortise.idea.lang.MortiseParameterInfoHandler"/>
+    <formattingService implementation="com.mortise.idea.format.MortiseFormattingService"/>
     <lang.foldingBuilder language="mortise"
                          implementationClass="com.mortise.idea.lang.MortiseFoldingBuilder"/>
     <lang.quoteHandler language="mortise"
@@ -120,7 +121,6 @@
             text="用 Mortise 格式化器格式化当前文件"
             description="格式化结果与语言服务器一致（LSP 关闭时可用）">
       <add-to-group group-id="ToolsMenu" anchor="last"/>
-      <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt L"/>
     </action>
     <action id="Mortise.OpenSettings"
             class="com.mortise.idea.action.OpenSettingsAction"
