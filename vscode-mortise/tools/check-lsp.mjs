@@ -438,7 +438,20 @@ try {
         } else if (intHashMapItem.kind !== 7) {
             fail(`completion IntHashMap 的 kind 不是 Class（${intHashMapItem.kind}）`);
         }
-        notes.push("completion 标准库符号 OK（外部 stdlib：Ma→Map、IntH→IntHashMap）");
+        /* IM 是驼峰缩写，不是字面前缀：服务端应与 IDEA 本地补全同样命中 IntHashMap */
+        client.notify("textDocument/didChange", {
+            textDocument: { uri: stdCompUri, version: 3 },
+            contentChanges: [{ text: ["package ws;", "", "s32 useStd() {", "    IM", "    return 0;", "}", ""].join("\n") }],
+        });
+        const stdComp3 = await client.request("textDocument/completion", {
+            textDocument: { uri: stdCompUri },
+            position: { line: 3, character: 6 },
+        });
+        const stdComp3Items = stdComp3?.items ?? [];
+        if (!stdComp3Items.some((it) => it.label === "IntHashMap")) {
+            fail("completion 驼峰缩写 IM 未命中 IntHashMap（共 " + stdComp3Items.length + " 项，got " + stdComp3Items.slice(0, 12).map((it) => it.label).join(",") + "）");
+        }
+        notes.push("completion 标准库符号 OK（外部 stdlib：Ma→Map、IntH→IntHashMap、IM→IntHashMap）");
         /* 关掉探针文档：后面 callHierarchy 等用例会遍历打开文档 */
         client.notify("textDocument/didClose", { textDocument: { uri: stdCompUri } });
     } else {

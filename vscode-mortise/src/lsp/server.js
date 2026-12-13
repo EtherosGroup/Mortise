@@ -212,13 +212,57 @@ function completionKind(entry) {
     return COMPLETION_KIND[entry.kind] ?? COMPLETION_KIND.keyword;
 }
 
+/* 前缀匹配：大小写不敏感字面前缀，或从驼峰起点开始的缩写匹配
+ * 与 IDEA 侧 MortiseSymbolCompletion.matches 同一套规则：Ma → Map、IM → IntHashMap */
+function isUpper(ch) {
+    return ch === ch.toUpperCase() && ch !== ch.toLowerCase();
+}
+
+function nextHump(name, from, wanted) {
+    const lowered = wanted.toLowerCase();
+    for (let i = from; i < name.length; i++) {
+        if (i > 0 && !isUpper(name[i])) continue;
+        if (name[i].toLowerCase() === lowered) return i;
+    }
+    return -1;
+}
+
+function humpMatch(pattern, name, start) {
+    let cursor = start + 1;
+    for (let i = 1; i < pattern.length; i++) {
+        const wanted = pattern[i];
+        if (isUpper(wanted)) {
+            const next = nextHump(name, cursor, wanted);
+            if (next < 0) return false;
+            cursor = next + 1;
+        } else {
+            if (cursor >= name.length || name[cursor].toLowerCase() !== wanted.toLowerCase()) return false;
+            cursor++;
+        }
+    }
+    return true;
+}
+
+function matchesPrefix(pattern, name) {
+    if (!pattern) return true;
+    const p = String(pattern), n = String(name);
+    if (n.toLowerCase().startsWith(p.toLowerCase())) return true;
+    const first = p[0].toLowerCase();
+    for (let start = 0; start < n.length; start++) {
+        if (start > 0 && !isUpper(n[start])) continue;
+        if (n[start].toLowerCase() !== first) continue;
+        if (humpMatch(p, n, start)) return true;
+    }
+    return false;
+}
+
 function completionItems(prefix) {
     const lower = String(prefix ?? "").toLowerCase();
     const all = [...KEYWORDS, ...CONTEXTUAL_KEYWORDS, ...TYPES];
     const items = [];
     for (const entry of all) {
         const label = entry.id;
-        if (lower && !label.toLowerCase().startsWith(lower)) continue;
+        if (!matchesPrefix(prefix, label)) continue;
         items.push({
             label,
             kind: completionKind(entry),
@@ -599,7 +643,6 @@ async function memberCompletionItems(uri, doc, offset, position) {
         ["class", "abstractClass", "interface", "enum"].includes(sym.kind));
     if (!classSym) return null;
     const memberKinds = new Set(["field", "method", "constructor", "enumConstant", "transform", "from"]);
-    const lower = prefix.toLowerCase();
     const items = [];
     const seen = new Set();
     const pushMembers = (containerName) => {
@@ -607,7 +650,7 @@ async function memberCompletionItems(uri, doc, offset, position) {
             if (sym.container !== containerName) continue;
             if (!memberKinds.has(sym.kind)) continue;
             if (!sym.name || seen.has(sym.name)) continue;
-            if (lower && !sym.name.toLowerCase().startsWith(lower)) continue;
+            if (!matchesPrefix(prefix, sym.name)) continue;
             seen.add(sym.name);
             items.push({
                 label: sym.name,
@@ -631,7 +674,6 @@ async function handleCompletion(id, params) {
     const before = doc.text.slice(0, offset);
     const m = /[A-Za-z0-9_]*$/.exec(before);
     const prefix = m ? m[0] : "";
-    const lower = prefix.toLowerCase();
     /* `import <部分路径>` 语境：只补命名空间路径（与 VS Code 扩展同款） */
     {
         const lineText = documentLines(doc.text)[params.position?.line ?? 0] ?? "";
@@ -681,13 +723,14 @@ async function handleCompletion(id, params) {
     if (/\.[A-Za-z0-9_]*$/.test(before)) return respond(id, { isIncomplete: false, items: [] });
     const items = completionItems(prefix);
     const seen = new Set(items.map((it) => it.label));
+    /* 枚举常量只能 Type.Const 限定访问（规范 §7.4），不进裸名补全 */
     const kindAllowed = new Set(["class", "abstractClass", "annotation", "interface", "enum", "function",
-                                 "method", "field", "enumConstant"]);
+                                 "method", "field"]);
 /* 返回是否真的收录（调用方按已收条数限流
  * 标准库索引近 600 个名字，按遍历数限流会在没走到 util/ 之前就 break，Map 补不出来） */
     const add = (name, kind, detail, sortGroup) => {
         if (!name || seen.has(name)) return false;
-        if (lower && !name.toLowerCase().startsWith(lower)) return false;
+        if (!matchesPrefix(prefix, name)) return false;
         if (!kindAllowed.has(kind)) return false;
         seen.add(name);
         items.push({

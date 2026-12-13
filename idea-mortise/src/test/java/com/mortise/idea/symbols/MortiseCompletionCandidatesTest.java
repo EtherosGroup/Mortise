@@ -278,6 +278,42 @@ public final class MortiseCompletionCandidatesTest extends BasePlatformTestCase 
         assertTrue("MortiseCompletionContributor 未注册到 mortise 语言，实际：" + languages, found);
     }
 
+    // LSP 运行时的本地补全只保留局部变量与形参；字段/方法/顶层/库符号都由 LSP 给
+    public void testLocalCandidatesOnlyVariablesAndParameters() {
+        String text = String.join("\n",
+                "package demo.app;",
+                "",
+                "class Widget {",
+                "    s32 field;",
+                "    s32 method() {",
+                "        s32 inner = 1;",
+                "        return inner;",
+                "    }",
+                "}",
+                "",
+                "s32 main(s32 param) {",
+                "    s32 local = 1;",
+                "    ",
+                "    return local + param;",
+                "}",
+                "");
+        int caret = text.indexOf("    \n") + 4;
+        List<MortiseSymbolCompletion.Candidate> local = MortiseSymbolCompletion.localCandidates(
+                getProject(), text, "App.mortise", caret, "");
+        assertTrue("局部变量 local 应在候选里：" + names(local), contains(local, "local"));
+        assertTrue("形参 param 应在候选里：" + names(local), contains(local, "param"));
+        assertFalse("类字段不应由本地补全给：" + names(local), contains(local, "field"));
+        assertFalse("类方法不应由本地补全给：" + names(local), contains(local, "method"));
+        assertFalse("顶层类不应由本地补全给：" + names(local), contains(local, "Widget"));
+        assertFalse("标准库符号不应由本地补全给：" + names(local), contains(local, "Map"));
+        for (MortiseSymbolCompletion.Candidate candidate : local) {
+            assertTrue("本地候选只能是局部变量/形参：" + candidate.symbol(),
+                    candidate.symbol().origin() == MortiseSymbol.Origin.CURRENT_FILE
+                            && (candidate.symbol().kind() == MortiseSymbol.Kind.VARIABLE
+                            || candidate.symbol().kind() == MortiseSymbol.Kind.PARAMETER));
+        }
+    }
+
     // ---------- 辅助 ----------
 
     // 带 Ma / IM 尾巴的主函数模板

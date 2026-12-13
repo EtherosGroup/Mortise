@@ -270,6 +270,22 @@ try {
         if (mapItems[0].kind !== 7) fail("补全 Map 的 kind 不是 Class（" + mapItems[0].kind + "）");
         pass("补全标准库符号（Ma→Map，共 " + stdItems.length + " 项）");
     }
+    /* 驼峰缩写 IM：不是字面前缀，服务端按驼峰匹配命中 IntHashMap */
+    const stdHumpText = ["package demo;", "", "s32 useStd() {", "    IM", "    return 0;", "}", ""].join("\n");
+    notify("textDocument/didChange", {
+        textDocument: { uri: uriOf(stdlibProbePath), version: 2 },
+        contentChanges: [{ text: stdHumpText }],
+    });
+    const stdHumpCompletion = await request("textDocument/completion", {
+        textDocument: { uri: uriOf(stdlibProbePath) },
+        position: { line: 3, character: 6 },
+    });
+    const stdHumpItems = stdHumpCompletion?.items ?? stdHumpCompletion ?? [];
+    if (!stdHumpItems.some((item) => item.label === "IntHashMap")) {
+        fail("驼峰缩写 IM 未命中标准库 IntHashMap（共 " + stdHumpItems.length + " 项）");
+    } else {
+        pass("补全标准库驼峰缩写（IM→IntHashMap）");
+    }
 
     /* 4''：成员接收者类型解析不到（`s32 w = 0; w.`）时不回落全局补全：
      * 只允许空/极小子集，且不能出现关键字与标准库符号（用户看到的是几百项无关候选） */

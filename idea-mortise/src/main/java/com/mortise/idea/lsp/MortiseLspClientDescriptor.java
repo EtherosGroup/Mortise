@@ -6,6 +6,7 @@ import com.intellij.execution.configurations.GeneralCommandLine;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor;
+import com.intellij.platform.lsp.api.customization.LspCompletionCustomizer;
 import com.intellij.platform.lsp.api.customization.LspCustomization;
 import com.mortise.idea.settings.MortiseSettings;
 import com.mortise.idea.toolchain.Location;
@@ -84,7 +85,12 @@ final class MortiseLspClientDescriptor extends ProjectWideLspClientDescriptor {
 
     @Override
     public @NotNull LspCustomization getLspCustomization() {
-        return new LspCustomization();
+        return new LspCustomization() {
+            @Override
+            public LspCompletionCustomizer getCompletionCustomizer() {
+                return new MortiseLspCompletionSupport();
+            }
+        };
     }
 
     // 与 vscode-mortise 的 mortise.* 设置同形，初始化解包不做 mortise 包装

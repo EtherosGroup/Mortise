@@ -8,8 +8,10 @@ import com.intellij.codeInsight.completion.CompletionResultSet;
 import com.intellij.codeInsight.completion.CompletionType;
 import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.openapi.project.DumbAware;
+import com.intellij.openapi.project.Project;
 import com.intellij.patterns.PlatformPatterns;
 import com.intellij.psi.PsiFile;
+import com.mortise.idea.lsp.MortiseLspSupport;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.util.ProcessingContext;
 import com.mortise.idea.symbols.MortiseSymbolCompletion;
@@ -44,8 +46,26 @@ public final class MortiseCompletionContributor extends CompletionContributor im
         if (isLiteralPosition(parameters)) {
             return;
         }
+        String text = file.getText();
+        int offset = parameters.getOffset();
         // 成员访问与限定访问位置只给成员或该命名空间的符号
-        if (MortiseSymbolCompletion.isQualifiedPosition(file.getText(), parameters.getOffset())) {
+        if (MortiseSymbolCompletion.isQualifiedPosition(text, offset)) {
+            return;
+        }
+        /* import 路径由 LSP 补命名空间；本地没有对应能力，不让关键字/类型混进去 */
+        if (isImportLine(text, offset)) {
+            return;
+        }
+        Project project = file.getProject();
+        boolean lspRunning = MortiseLspSupport.hasRunningClient(project);
+        /* 注解名由 LSP 按注解类型补；LSP 没跑时本地类型仍可用 */
+        if (lspRunning && isAfterAnnotationMarker(text, offset)) {
+            return;
+        }
+        /* LSP 运行时声明级符号、关键字与类型都由服务器给；本地只补它缺的局部变量/形参，
+         * 避免同一符号出现两项（本地项带自动 import，服务器项不带） */
+        if (lspRunning) {
+            MortiseSymbolCompletion.contributeScopeOnly(parameters, result);
             return;
         }
         String prefix = result.getPrefixMatcher().getPrefix();
@@ -70,6 +90,21 @@ public final class MortiseCompletionContributor extends CompletionContributor im
                     .withTypeText("本文档")
                     .withTailText(" 标识符", true));
         }
+    }
+
+    /* 光标在当前行的 import 路径里 */
+    private static boolean isImportLine(@NotNull CharSequence text, int offset) {
+        int start = offset;
+        while (start > 0 && text.charAt(start - 1) != '\n') start--;
+        String prefix = text.subSequence(start, Math.max(start, offset)).toString();
+        return prefix.matches("(?s)\\s*import\\b.*");
+    }
+
+    /* 光标前最近的非空白字符是 @ */
+    private static boolean isAfterAnnotationMarker(@NotNull CharSequence text, int offset) {
+        int index = Math.min(offset, text.length()) - 1;
+        while (index >= 0 && Character.isWhitespace(text.charAt(index))) index--;
+        return index >= 0 && text.charAt(index) == '@';
     }
 
     // 注释、字符串、字符、数字内不触发补全

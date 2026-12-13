@@ -80,6 +80,45 @@ public final class MortiseSymbolCompletion {
         return candidates;
     }
 
+    /* 仅局部变量与形参：LSP 的 symbols-json 不含这两类，LSP 运行中由本地兜底 */
+    public static @NotNull List<Candidate> localCandidates(@NotNull Project project,
+                                                           @NotNull CharSequence text,
+                                                           @NotNull String filePath,
+                                                           int caret,
+                                                           @NotNull String prefix) {
+        List<Candidate> local = new ArrayList<>();
+        for (Candidate candidate : candidates(project, text, filePath, caret, prefix)) {
+            MortiseSymbol.Kind kind = candidate.symbol().kind();
+            if (candidate.symbol().origin() != MortiseSymbol.Origin.CURRENT_FILE) continue;
+            if (kind != MortiseSymbol.Kind.VARIABLE && kind != MortiseSymbol.Kind.PARAMETER) continue;
+            local.add(candidate);
+        }
+        return local;
+    }
+
+    /** LSP 运行时的本地补全：只加局部变量与形参 */
+    public static @NotNull Set<String> contributeScopeOnly(@NotNull CompletionParameters parameters,
+                                                           @NotNull CompletionResultSet result) {
+        PsiFile file = parameters.getOriginalFile();
+        if (file.getFileType() != MortiseFileType.INSTANCE) return Set.of();
+        String text = file.getText();
+        int caret = Math.max(0, Math.min(parameters.getOffset(), text.length()));
+        if (isQualifiedPosition(text, caret)) return Set.of();
+        String filePath = file.getVirtualFile() == null ? "" : file.getVirtualFile().getPath();
+        String prefix = result.getPrefixMatcher().getPrefix();
+        List<Candidate> candidates = localCandidates(file.getProject(), text, filePath, caret, prefix);
+        if (candidates.isEmpty()) return Set.of();
+        CompletionResultSet target = prefix.isEmpty()
+                ? result
+                : result.withPrefixMatcher(new MortiseHumpMatcher(prefix));
+        Set<String> added = new LinkedHashSet<>();
+        for (Candidate candidate : candidates) {
+            added.add(candidate.symbol().name());
+            target.addElement(toLookupElement(candidate));
+        }
+        return added;
+    }
+
     // 把候选映射成 LookupElement 并加入平台补全结果
     //
     // @return 本次实际加入的符号名（调用方据此给「文档内标识符」兜底去重）
