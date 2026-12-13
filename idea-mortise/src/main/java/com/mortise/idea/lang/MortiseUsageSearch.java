@@ -45,6 +45,16 @@ final class MortiseUsageSearch {
         return ranges;
     }
 
+    static boolean declaredInFile(@NotNull String text, @NotNull String path, @NotNull String name) {
+        MortiseFileScan scan = MortiseSourceScanner.scan(text, path, MortiseSymbol.Origin.CURRENT_FILE);
+        for (MortiseSymbol symbol : scan.declarations()) if (symbol.name().equals(name)) return true;
+        for (MortiseSymbol symbol : scan.members()) if (symbol.name().equals(name)) return true;
+        for (MortiseFileScan.Scope scope : scan.localScopes()) {
+            for (MortiseSymbol symbol : scope.symbols()) if (symbol.name().equals(name)) return true;
+        }
+        return false;
+    }
+
     private static @Nullable MortiseFileScan.Scope scopeOf(@NotNull MortiseFileScan scan,
                                                            int offset,
                                                            int line,
