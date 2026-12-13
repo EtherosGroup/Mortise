@@ -18,6 +18,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 新建文件 | 右键 → 新建 → Mortise File（带 package 骨架）/ Mortise Program（带 main 骨架） |
 | 新建项目 | `Tools → 新建 Mortise 项目…`：选目录生成 `src/main.mortise`（package / import / main 骨架），再用 `File → Open` 打开目录 |
 | 运行程序 | Run Configuration「Mortise 程序」：右键或运行按钮直接编译成 ELF 并执行；可配程序参数、工作目录、`-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小 |
+| 查找引用 | `Ctrl+Alt+F7`：LSP 不在时在当前文件里找同名标识符；局部变量 / 形参按所在函数体过滤，字段 / 方法 / 类型按整个文件 |
 | 转到符号 | `Ctrl+Alt+Shift+N`：LSP 不在时搜索打开文档的顶层类型 / 函数、工程库单元与标准库；LSP 运行中交给语言服务器 |
 | 缺失符号修复 | LSP 不在时，编译器 `unknown type` / `undefined function` 诊断带「导入 unit::Name」Alt+Enter 修复，从工程 / 标准库索引找可 import 符号 |
 | 跳转声明 | `Ctrl+B` / `Ctrl+Click`：LSP 运行时由语言服务器处理；LSP 不在时在当前文件、工程库单元与标准库里找同名声明，支持类型、字段、方法与局部变量 |

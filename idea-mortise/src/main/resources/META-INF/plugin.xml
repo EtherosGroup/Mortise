@@ -47,6 +47,7 @@
                                   implementationClass="com.mortise.idea.lang.MortiseStructureViewFactory"/>
     <gotoDeclarationHandler implementation="com.mortise.idea.lang.MortiseGotoDeclarationHandler"/>
     <gotoSymbolContributor implementation="com.mortise.idea.lang.MortiseChooseByNameContributor"/>
+    <findUsagesHandlerFactory implementation="com.mortise.idea.lang.MortiseFindUsagesHandlerFactory"/>
     <lang.quoteHandler language="mortise"
                        implementationClass="com.mortise.idea.lang.MortiseQuoteHandler"/>
     <colorSettingsPage implementation="com.mortise.idea.lang.MortiseColorSettingsPage"/>
