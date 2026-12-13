@@ -25,6 +25,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 原生格式化 | IDE「重新格式化代码」（`Ctrl+Alt+L`）与保存时格式化：LSP 运行时走语言服务器；LSP 关闭或不可用时由插件格式化服务接管（全文 / 选区按行，CRLF 保持） |
 | 参数提示 | `Ctrl+P`：LSP 关闭或未运行时显示当前调用的签名与参数名，按当前实参序号高亮；LSP 运行中由语言服务器的签名帮助接管 |
 | 优化导入 | `Ctrl+Alt+O`：LSP 关闭或不可用时按文本排序并去重文件头 `import`，注释 / 字符串里的 import 不参与，CRLF 保持；LSP 运行中由语言服务器的 organizeImports 处理 |
+| 括号闭合 | 代码区键入 `{` / `(` / `[` 由平台自动补闭合符；字符串、字符、注释里不补（平台在字面量里也会补，插件延后删除） |
 | 回车缩进 | `{` 之后回车自动多缩一层、`case` / `default` 正文再深一层；整行空白时才纠正，已有内容不动 |
 | 代码片段 | **30 组 / 50 个** Live Template：package、import、main、类、泛型类、复制类型、接口、抽象类、枚举、注解、函数、构造 / 析构、`from` / `transform`、迭代协议（`iteration` / `iter`）、控制流、按值遍历（`foreachmove` / `move`）、`new` 数组、**数组字面量 `new T[]{...}`**、指针 / 引用形参；与 VS Code 扩展**同一份片段来源**（`vscode-mortise/snippets/mortise.json`，`tools/gen-snippets.mjs --check` 双向校验） |
 | 动作与状态栏 | 检查当前文件 / 检查工作区 / 重启语言服务器 / 复制 MCP 配置 / 显示工具链信息；状态栏显示工具链是否就绪 |

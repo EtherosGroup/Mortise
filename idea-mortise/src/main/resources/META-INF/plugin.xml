@@ -63,6 +63,7 @@
     <defaultLiveTemplates file="liveTemplates/Mortise.xml"/>
     <fileTypeIndentOptionsProvider implementation="com.mortise.idea.lang.MortiseIndentOptionsProvider"/>
     <enterHandlerDelegate implementation="com.mortise.idea.lang.MortiseEnterHandler"/>
+    <typedHandler implementation="com.mortise.idea.lang.MortiseTypedHandler"/>
     <configurationType implementation="com.mortise.idea.run.MortiseRunConfigurationType"/>
     <runConfigurationProducer implementation="com.mortise.idea.run.MortiseRunConfigurationProducer"/>
     <runLineMarkerContributor language="mortise"
