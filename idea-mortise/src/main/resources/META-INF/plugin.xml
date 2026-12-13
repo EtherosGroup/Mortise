@@ -138,5 +138,11 @@
             description="显示 mortisec、标准库、Node 与运行时的定位结果">
       <add-to-group group-id="ToolsMenu" anchor="last"/>
     </action>
+    <action id="Mortise.CreateProject"
+            class="com.mortise.idea.action.CreateProjectAction"
+            text="新建 Mortise 项目…"
+            description="选择目录并生成 src/main.mortise 骨架">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </action>
   </actions>
 </idea-plugin>

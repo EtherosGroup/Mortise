@@ -16,6 +16,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 运行时解包 | 随插件分发的 Node 运行时（LSP / MCP / 格式化）解包到系统缓存；缓存目录名带**负载内容指纹**（内容变了自动重新解包，不只是看插件版本号） |
 | 输出面板 | 底部「Mortise」工具窗口：项目打开时的工具链探测结论、格式化结果、错误信息；带复制全部 / 清空 / 重新探测 |
 | 新建文件 | 右键 → 新建 → Mortise File（带 package 骨架）/ Mortise Program（带 main 骨架） |
+| 新建项目 | `Tools → 新建 Mortise 项目…`：选目录生成 `src/main.mortise`（package / import / main 骨架），再用 `File → Open` 打开目录 |
 | 运行程序 | Run Configuration「Mortise 程序」：右键或运行按钮直接编译成 ELF 并执行；可配程序参数、工作目录、`-g` / `--bounds-check` / `--check-leaks` / `--nil-check` / `--warnings` / `--no-gc` / `--no-icf` / 堆大小 |
 | 转到符号 | `Ctrl+Alt+Shift+N`：LSP 不在时搜索打开文档的顶层类型 / 函数、工程库单元与标准库；LSP 运行中交给语言服务器 |
 | 缺失符号修复 | LSP 不在时，编译器 `unknown type` / `undefined function` 诊断带「导入 unit::Name」Alt+Enter 修复，从工程 / 标准库索引找可 import 符号 |
@@ -113,8 +114,9 @@ JAVA_HOME=/path/to/jdk-25 ./gradlew buildPlugin                               # 
 | `Mortise.FormatFile` | 用 Mortise 格式化器格式化当前文件 | 与语言服务器同一份格式化器；LSP 关闭时也能用。`Ctrl+Alt+L` 走 IDE 原生「重新格式化代码」，LSP 关闭时由插件格式化服务接管 |
 | `Mortise.OpenSettings` | 打开 Mortise 设置 | 打开 设置 → 工具 → Mortise |
 | `Mortise.ShowToolchain` | 显示工具链信息 | 弹窗显示 mortisec / 标准库 / Node / 运行时定位结果 |
+| `Mortise.CreateProject` | 新建 Mortise 项目… | 选择目录生成 `src/main.mortise` 骨架 |
 
-命令 7 个，均挂在 `Tools` 菜单下。插件支持 2 个扩展名：`.mortise` 与 `.mor`。
+命令 8 个，均挂在 `Tools` 菜单下。插件支持 2 个扩展名：`.mortise` 与 `.mor`。
 
 ## 补全
 
