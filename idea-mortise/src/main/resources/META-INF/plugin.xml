@@ -45,6 +45,7 @@
                          implementationClass="com.mortise.idea.lang.MortiseFoldingBuilder"/>
     <lang.psiStructureViewFactory language="mortise"
                                   implementationClass="com.mortise.idea.lang.MortiseStructureViewFactory"/>
+    <gotoDeclarationHandler implementation="com.mortise.idea.lang.MortiseGotoDeclarationHandler"/>
     <lang.quoteHandler language="mortise"
                        implementationClass="com.mortise.idea.lang.MortiseQuoteHandler"/>
     <colorSettingsPage implementation="com.mortise.idea.lang.MortiseColorSettingsPage"/>
