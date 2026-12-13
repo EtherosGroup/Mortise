@@ -18,12 +18,17 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 // 快速文档（Ctrl+Q / Ctrl+鼠标悬停）
 //
 // LSP 开启时文档由语言服务器提供，这里返回 null，避免两份内容叠加
 // LSP 关闭时给关键字、基础类型、上下文关键字与当前文件的声明级符号
 public final class MortiseDocumentationProvider implements DocumentationProvider {
+
+    private static final Pattern IMPORT_LINE = Pattern.compile(
+            "^\\s*import\\s+([A-Za-z0-9_.]+)(?:\\s*::\\s*([A-Za-z0-9_*]+))?.*$");
 
     @Override
     public @Nullable String getQuickNavigateInfo(@Nullable PsiElement element, @Nullable PsiElement originalElement) {
@@ -46,6 +51,8 @@ public final class MortiseDocumentationProvider implements DocumentationProvider
         IElementType type = element.getNode() == null ? null : element.getNode().getElementType();
         String word = element.getText();
         if (word.isEmpty()) return null;
+        String importDoc = importDoc(element);
+        if (importDoc != null) return importDoc;
         MortiseKeywords.Entry keyword = MortiseKeywords.of(word);
         /* from / transform 这类上下文词作标识符时不给关键字文档 */
         if (keyword != null && !(keyword.group() == MortiseKeywords.Group.CONTEXTUAL
@@ -73,6 +80,49 @@ public final class MortiseDocumentationProvider implements DocumentationProvider
                                                                @NotNull String link,
                                                                @Nullable PsiElement context) {
         return null;
+    }
+
+    /* import 行：路径给单元概览，:: 后的成员沿用符号文档 */
+    private static @Nullable String importDoc(@NotNull PsiElement element) {
+        PsiFile file = element.getContainingFile();
+        if (file == null) return null;
+        String text = file.getText();
+        int offset = element.getTextOffset();
+        int lineStart = text.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+        int lineEnd = text.indexOf('\n', offset);
+        if (lineEnd < 0) lineEnd = text.length();
+        Matcher matcher = IMPORT_LINE.matcher(text.substring(lineStart, lineEnd));
+        if (!matcher.find()) return null;
+        String unitPath = matcher.group(1);
+        String member = matcher.group(2);
+        MortiseSymbolIndex.Snapshot snapshot = MortiseSymbolIndex.getInstance(file.getProject()).snapshot();
+        MortiseSymbol found = null;
+        List<String> names = new ArrayList<>();
+        for (MortiseSymbol symbol : snapshot.projectSymbols()) {
+            if (!unitPath.equals(symbol.unitPath())) continue;
+            if (member != null && !"*".equals(member) && symbol.name().equals(member)) found = symbol;
+            names.add(symbol.name());
+        }
+        for (MortiseSymbol symbol : snapshot.stdlibSymbols()) {
+            if (!unitPath.equals(symbol.unitPath())) continue;
+            if (member != null && !"*".equals(member) && symbol.name().equals(member)) found = symbol;
+            names.add(symbol.name());
+        }
+        if (found != null && member != null && !"*".equals(member)) {
+            StringBuilder doc = new StringBuilder();
+            doc.append("<b>").append(StringUtil.escapeXml(found.name())).append("</b>");
+            doc.append(" — ").append(StringUtil.escapeXml(kindName(found.kind())));
+            doc.append("<p><code>").append(StringUtil.escapeXml(found.detail())).append("</code></p>");
+            doc.append("<p>单元 ").append(StringUtil.escapeXml(unitPath)).append(" · 第 ")
+                    .append(found.line()).append(" 行</p>");
+            return doc.toString();
+        }
+        if (names.isEmpty()) return null;
+        names = names.stream().distinct().sorted().limit(16).toList();
+        StringBuilder doc = new StringBuilder();
+        doc.append("<b>").append(StringUtil.escapeXml(unitPath)).append("</b> — 命名空间");
+        doc.append("<p>").append(StringUtil.escapeXml(String.join(", ", names))).append("</p>");
+        return doc.toString();
     }
 
     private static @NotNull String keywordDoc(@NotNull MortiseKeywords.Entry entry) {

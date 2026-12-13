@@ -7,6 +7,10 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase;
 import com.mortise.idea.lsp.MortiseLspProvider;
 import com.mortise.idea.settings.MortiseSettings;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
 // 快速文档：LSP 关闭时关键字与当前文件声明有内容；上下文关键字作标识符时不显示关键字文档
 public final class MortiseDocumentationProviderTest extends BasePlatformTestCase {
 
@@ -55,6 +59,37 @@ public final class MortiseDocumentationProviderTest extends BasePlatformTestCase
         assertNotNull("方法 add 应有文档", doc);
         assertTrue("文档应含方法名：" + doc, doc.contains("add"));
         assertTrue("文档应标明方法：" + doc, doc.contains("方法"));
+    }
+
+    public void testImportPathDocListsUnitSymbols() throws Exception {
+        Path repo = locateRepo();
+        if (repo == null) return;
+        Path stdlib = repo.resolve("stdlib/mortise");
+        if (!Files.isDirectory(stdlib)) return;
+        String previous = MortiseSettings.getInstance().stdlibPath();
+        try {
+            MortiseSettings.getInstance().setStdlibPath(stdlib.toString());
+            MortiseSettings.getInstance().notifyChanged();
+            String source = "import mortise.util.map;\n\ns32 main() { return 0; }\n";
+            PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, source);
+            PsiElement element = file.findElementAt(source.indexOf("map"));
+            String doc = provider.generateDoc(element, null);
+            assertNotNull("import 路径应有文档", doc);
+            assertTrue("文档应含单元路径：" + doc, doc.contains("mortise.util.map"));
+            assertTrue("文档应列 Map：" + doc, doc.contains("Map"));
+        } finally {
+            MortiseSettings.getInstance().setStdlibPath(previous);
+            MortiseSettings.getInstance().notifyChanged();
+        }
+    }
+
+    private static Path locateRepo() {
+        Path path = Paths.get("").toAbsolutePath();
+        while (path != null) {
+            if (Files.isRegularFile(path.resolve("mortise-spec.md"))) return path;
+            path = path.getParent();
+        }
+        return null;
     }
 
     public void testContextualWordAsIdentifierSkipsKeywordDoc() {
