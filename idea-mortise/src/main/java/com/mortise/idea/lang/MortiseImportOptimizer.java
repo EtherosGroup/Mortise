@@ -16,12 +16,17 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 // 原生「优化导入」（Ctrl+Alt+O）
 //
 // LSP 开启时由语言服务器的 organizeImports 处理，本地不重复提供
-// LSP 关闭或不可用时，文件头 import 段按文本排序并去重；非 import 行原样保留
+// LSP 关闭或不可用时：文件头 import 段删除未使用的成员导入、去重、排序；通配导入与路径导入保守保留
 public final class MortiseImportOptimizer implements ImportOptimizer {
+
+    private static final Pattern IMPORT = Pattern.compile(
+            "^import\\s+([A-Za-z0-9_.]+)(?:\\s*::\\s*([A-Za-z0-9_*]+))?\\s*;$");
 
     @Override
     public boolean supports(@NotNull PsiFile file) {
@@ -62,11 +67,32 @@ public final class MortiseImportOptimizer implements ImportOptimizer {
             }
             break;
         }
-        if (importIndexes.size() < 2) return null;
+        if (importIndexes.isEmpty()) return null;
+
+        int bodyStart = importIndexes.get(importIndexes.size() - 1) + 1;
+        StringBuilder body = new StringBuilder();
+        for (int i = bodyStart; i < maskedLines.length; i++) body.append(maskedLines[i]).append('\n');
+
         List<String> imports = new ArrayList<>();
         for (int index : importIndexes) imports.add(lines[index].trim());
-        Set<String> unique = new LinkedHashSet<>(imports);
-        if (unique.size() == imports.size() && sorted(imports).equals(imports)) return null;
+        List<String> kept = new ArrayList<>();
+        for (String line : imports) {
+            Matcher matcher = IMPORT.matcher(line);
+            if (!matcher.find()) {
+                kept.add(line);
+                continue;
+            }
+            String member = matcher.group(2);
+            if (member == null || "*".equals(member)) {
+                /* 路径导入与通配导入：没有可靠的使用分析，保守保留 */
+                kept.add(line);
+                continue;
+            }
+            if (containsWord(body, member)) kept.add(line);
+        }
+
+        if (kept.equals(imports) && sorted(new ArrayList<>(new LinkedHashSet<>(kept))).equals(imports)) return null;
+        Set<String> unique = new LinkedHashSet<>(kept);
         List<String> sorted = sorted(new ArrayList<>(unique));
         List<String> out = new ArrayList<>(List.of(lines));
         int first = importIndexes.get(0);
@@ -74,6 +100,36 @@ public final class MortiseImportOptimizer implements ImportOptimizer {
         for (int i = 1; i < importIndexes.size(); i++) out.set(importIndexes.get(i), "");
         String joined = String.join("\n", out).replace("\n", newline);
         return joined.equals(text) ? null : joined;
+    }
+
+    private static boolean containsWord(@NotNull CharSequence text, @NotNull String word) {
+        if (word.isEmpty()) return false;
+        int from = 0;
+        while (true) {
+            int index = indexOf(text, word, from);
+            if (index < 0) return false;
+            boolean before = index == 0 || !isWordChar(text.charAt(index - 1));
+            int afterIndex = index + word.length();
+            boolean after = afterIndex >= text.length() || !isWordChar(text.charAt(afterIndex));
+            if (before && after) return true;
+            from = index + 1;
+        }
+    }
+
+    private static int indexOf(@NotNull CharSequence text, @NotNull String needle, int from) {
+        int limit = text.length() - needle.length();
+        outer:
+        for (int i = Math.max(0, from); i <= limit; i++) {
+            for (int j = 0; j < needle.length(); j++) {
+                if (text.charAt(i + j) != needle.charAt(j)) continue outer;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    private static boolean isWordChar(char ch) {
+        return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$';
     }
 
     private static @NotNull List<String> sorted(@NotNull List<String> imports) {

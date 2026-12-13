@@ -38,7 +38,7 @@ public final class MortiseImportOptimizerTest extends BasePlatformTestCase {
                 "import alpha::A;",
                 "import alpha::A;",
                 "",
-                "s32 main() { return 0; }",
+                "s32 main() { A a = null; B b = null; Z z = null; return 0; }",
                 "");
         String out = MortiseImportOptimizer.compute(text);
         assertNotNull("乱序且重复的 import 应产生修改", out);
@@ -55,7 +55,7 @@ public final class MortiseImportOptimizerTest extends BasePlatformTestCase {
                 "import alpha::A;",
                 "import zeta::Z;",
                 "",
-                "s32 main() { return 0; }",
+                "s32 main() { A a = null; B b = null; Z z = null; return 0; }",
                 "");
         assertNull("已排序且无重复时不应产生修改", MortiseImportOptimizer.compute(text));
     }
@@ -70,7 +70,7 @@ public final class MortiseImportOptimizerTest extends BasePlatformTestCase {
                 "import beta::B;",
                 "import alpha::A;",
                 "",
-                "s32 main() { return 0; }",
+                "s32 main() { A a = null; B b = null; Z z = null; return 0; }",
                 "");
         String out = MortiseImportOptimizer.compute(text);
         assertNotNull(out);
@@ -80,11 +80,43 @@ public final class MortiseImportOptimizerTest extends BasePlatformTestCase {
     }
 
     public void testCrlfIsPreserved() {
-        String text = "package demo;\r\n\r\nimport zeta::Z;\r\nimport alpha::A;\r\n\r\ns32 main() { return 0; }\r\n";
+        String text = "package demo;\r\n\r\nimport zeta::Z;\r\nimport alpha::A;\r\n\r\ns32 main() { A a = null; B b = null; Z z = null; return 0; }\r\n";
         String out = MortiseImportOptimizer.compute(text);
         assertNotNull(out);
         assertTrue("应保留 CRLF：\n" + out, out.contains("\r\n"));
         assertFalse("不应混入单独的 LF：\n" + out, out.replace("\r\n", "").contains("\n"));
+    }
+
+    public void testRemovesUnusedMemberImport() {
+        String text = String.join("\n",
+                "package demo;",
+                "",
+                "import alpha::A;",
+                "import beta::B;",
+                "",
+                "s32 main() { A a = null; return 0; }",
+                "");
+        String out = MortiseImportOptimizer.compute(text);
+        assertNotNull("应删除未使用的 B 导入", out);
+        assertTrue("A 仍被使用，应保留：\n" + out, out.contains("import alpha::A;"));
+        assertFalse("B 未使用，应删除：\n" + out, out.contains("import beta::B;"));
+    }
+
+    public void testKeepsWildcardAndPathImports() {
+        String text = String.join("\n",
+                "package demo;",
+                "",
+                "import alpha::*;",
+                "import beta;",
+                "import gamma::C;",
+                "",
+                "s32 main() { return 0; }",
+                "");
+        String out = MortiseImportOptimizer.compute(text);
+        assertNotNull("应删除未使用的成员 C", out);
+        assertTrue("通配导入应保留：\n" + out, out.contains("import alpha::*;"));
+        assertTrue("路径导入应保留：\n" + out, out.contains("import beta;"));
+        assertFalse("C 未使用，应删除：\n" + out, out.contains("import gamma::C;"));
     }
 
     public void testSupportsWhenLspDisabled() {
@@ -99,7 +131,7 @@ public final class MortiseImportOptimizerTest extends BasePlatformTestCase {
                 "import zeta::Z;",
                 "import alpha::A;",
                 "",
-                "s32 main() { return 0; }",
+                "s32 main() { A a = null; B b = null; Z z = null; return 0; }",
                 "");
         PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, text);
         Document document = myFixture.getDocument(file);
