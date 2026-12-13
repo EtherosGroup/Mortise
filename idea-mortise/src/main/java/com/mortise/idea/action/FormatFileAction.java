@@ -151,8 +151,8 @@ public final class FormatFileAction extends DumbAwareAction {
         Document document = FileDocumentManager.getInstance().getDocument(file);
         if (document == null) return;
         if (document.getText().equals(formatted)) {
-            MortiseLog.getInstance(project).info("格式化 · " + file.getName() + " · 已规范");
-            MortiseNotifications.info(project, "Mortise 格式化", "已是规范格式");
+            MortiseLog.getInstance(project).info("格式化 · " + file.getName() + " · 无变化");
+            MortiseNotifications.info(project, "Mortise 格式化", "格式无变化");
             return;
         }
         WriteCommandAction.runWriteCommandAction(project, "Mortise 格式化", null, () -> {

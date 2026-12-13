@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-// 本地格式化入口：内置格式化器在测试环境里能跑出规范格式
+// 本地格式化入口
 //
 // 这条路径与 LSP 关闭时的「用 Mortise 格式化器」动作一致，只差 IDE 里的文档回写
 public final class FormatFileActionTest extends BasePlatformTestCase {

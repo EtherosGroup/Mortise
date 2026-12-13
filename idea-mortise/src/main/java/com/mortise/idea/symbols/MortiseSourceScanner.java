@@ -474,7 +474,7 @@ public final class MortiseSourceScanner {
         private void parseEnumConstant(Frame frame) {
             Tok nameToken = tokens.get(index);
             index++;
-            // 枚举常量可带显式值：Ok = 0,（规范 §7.4），跳到下一个逗号或右花括号
+            // 枚举常量可带显式值：Ok = 0，跳到下一个逗号或右花括号
             if (index < tokens.size() && tokens.get(index).is("=")) {
                 index++;
                 int depth = 0;

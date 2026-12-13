@@ -1,8 +1,8 @@
-/* 标准库 API 与文档一致性检查：
- *  ① docs/08 是库 API 的**规范表**：每个 `public class` 与顶层 `public` 函数名都必须出现；
- *  ② stdlib/README.md 是库索引：每个库文件都要有一行，且每个 `public class` 名字要出现
- * 只做「名字是否被提到」的弱校验（不解析签名/参数），用于防止新增 API 忘记写文档，
- * 以及历史轮次里「声称更新了文档但文本没匹配上」的静默遗漏（加入）
+/* 标准库 API 与文档一致性检查
+ *
+ * docs/08 列出每个 public class 与顶层 public 函数名
+ * stdlib/README.md 每个库一行，并列出 public class 名
+ * 只校验名字出现，不解析签名与参数
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -17,8 +17,7 @@ const docs = readFileSync(docsPath, "utf8");
 const readme = readFileSync(readmePath, "utf8");
 
 const problems = [];
-/* 递归列出 `stdlib/mortise` 下的全部 `.mortise`（含子目录，起标准库可分层）
- * 只扫一层会让子目录里的库逃过「必须写进 docs/08 与 stdlib/README」的校验 */
+/* 递归列出 stdlib/mortise 下的 .mortise；标准库分层 */
 function listStdlibFiles(dir) {
     const out = [];
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -47,7 +46,7 @@ for (const full of files) {
 
 if (problems.length) {
     for (const p of problems) console.error(`- ${p}`);
-    console.error(`FAIL(stdlib-api): ${problems.length} 处标准库 API 与文档不一致`);
+    console.error(`错误：标准库 API 与文档不一致：${problems.length} 处`);
     process.exit(1);
 }
-console.log(`PASS(stdlib-api): ${files.length} 个标准库文件的公开 API 均在 docs/08 与 stdlib/README 有记录`);
+console.log(`标准库 API 检查通过：${files.length} 个文件`);

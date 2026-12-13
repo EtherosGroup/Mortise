@@ -10,7 +10,7 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 语法高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `from` / `transform` / `move` / `iteration` / `finally` / `in`，按声明位置着色：作变量/字段/方法名时保持标识符样式）、基础类型、内置常量、运算符、泛型、**数组字面量 `new T[]{...}` 与升序填充糖 `{1,,9}`**（花括号按普通 token 高亮，词法不粘连）；颜色可在 设置 → 编辑器 → 配色方案 → Mortise 调整 |
 | 编译器诊断 | `mortisec --check --diagnostics-json`，错误与警告进编辑器标注；来源 `mortisec`。LSP 开启时诊断由语言服务器发布、注解器自动让位（不重复起进程、不叠加波浪线） |
 | LSP | 随插件分发的零依赖 Node 语言服务器：诊断（push + pull）、悬停、补全、定义 / 类型定义 / 实现跳转、引用、重命名、文档符号、文档高亮、签名帮助、折叠、选择范围、文档链接、代码操作、代码镜头、行内提示、格式化（全文 / 选区 / 键入时）、工作区符号、类型层级、调用层级、语义高亮 |
-| 快速文档 | `Ctrl+Q` / `Ctrl+鼠标悬停`：关键字、基础类型、上下文关键字显示中文名、语义与规范出处；声明级符号显示种类、签名、容器、单元与行号；`import` 路径显示单元概览与成员列表。LSP 运行中由语言服务器提供，本地实现只在 LSP 关闭或未运行时兜底 |
+| 快速文档 | `Ctrl+Q` / `Ctrl+鼠标悬停`：关键字、基础类型、上下文关键字显示中文名、语义；声明级符号显示种类、签名、容器、单元与行号；`import` 路径显示单元概览与成员列表。LSP 运行中由语言服务器提供，本地实现只在 LSP 关闭或未运行时兜底 |
 | 补全与提示 | **本地符号补全**（不依赖 LSP）：关键字 / 上下文关键字 / 基础类型 + 当前作用域局部变量与形参 + 外层类成员 + 工程库单元 + 标准库的类、接口、枚举、函数（枚举常量按 `Type.Const` 限定访问，不进裸名补全）；大小写不敏感 + 驼峰匹配（`Ma` → `Map`、`IM` → `IntHashMap`）；选中跨单元符号自动补 `import pkg.ns::Name;`。LSP 运行中声明级符号、关键字、类型与成员由服务器提供（含同样的驼峰匹配），本地只补服务器缺的局部变量与形参；服务器条目被选中时同样自动补 import。行内提示可显示关键字中文名与调用点形参名 |
 | 状态可见 | 状态栏 tooltip 显示 LSP 实际状态（运行中 / 启动中 / 已停止 / 意外退出）；服务器意外退出时状态栏切 `Mortise ⚠ LSP` 并弹带「重启语言服务器」的通知 |
 | 运行时解包 | 随插件分发的 Node 运行时（LSP / MCP / 格式化）解包到系统缓存；缓存目录名带**负载内容指纹**（内容变了自动重新解包，不只是看插件版本号） |
@@ -225,7 +225,7 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 | `./tools/check-compile.sh` | 只编 Java 源码（秒级，用于并行开发） |
 | `node tools/check-plugin.mjs` | plugin.xml 引用的类都存在、action id 不重复、depends 模块名合法、MCP 配置只注册已用扩展点 |
 | `node tools/check-runtime.mjs` | 运行时清单条目都存在、覆盖 LSP/MCP 的 require 闭包、每个 JS 过 `node --check` |
-| `node tools/check-lang.mjs` | 关键字 / 上下文关键字 / 基础类型与规范双向一致、词法覆盖、折叠与括号匹配 |
+| `node tools/check-lang.mjs` | 关键字 / 上下文关键字 / 基础类型与 vscode 词表双向一致、词法覆盖、折叠与括号匹配 |
 | `node tools/check-integration.mjs` | 诊断 JSON 解析边界、工具链定位顺序、MCP 配置 JSON、运行时清单 |
 | `node tools/check-mcp.mjs` | 真实拉起 Node MCP 服务器跑 initialize → tools/list → tools/call，并与 Java 侧工具名比对 |
 | `node tools/check-docs.mjs` | 本文的命令 / 设置 / 数字与实现一致 |
@@ -255,7 +255,6 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 
 | 位置 | 内容 |
 | --- | --- |
-| [`mortise-spec.md`](../mortise-spec.md) | 语言规范 |
 | [`docs/`](../docs/README.md) | 用户文档 |
 | [`compiler/`](../compiler/) | 编译器与测试 |
 | [`vscode-mortise/`](../vscode-mortise/README.md) | VS Code 扩展（LSP 与 MCP 服务器的来源） |

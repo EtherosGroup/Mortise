@@ -130,7 +130,6 @@ public final class MortiseDocumentationProvider implements DocumentationProvider
         doc.append("<b>").append(StringUtil.escapeXml(entry.word())).append("</b>");
         doc.append(" — ").append(StringUtil.escapeXml(entry.name()));
         doc.append("<p>").append(StringUtil.escapeXml(entry.doc())).append("</p>");
-        doc.append("<p><i>规范 ").append(StringUtil.escapeXml(entry.spec())).append("</i></p>");
         return doc.toString();
     }
 

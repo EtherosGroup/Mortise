@@ -39,7 +39,7 @@ public final class MortiseDocumentationProviderTest extends BasePlatformTestCase
         String doc = provider.generateDoc(element, null);
         assertNotNull("关键字 class 应有文档", doc);
         assertTrue("文档应含中文名「类」：" + doc, doc.contains("类"));
-        assertTrue("文档应含规范出处：" + doc, doc.contains("§7"));
+        assertFalse("文档不应出现章节标注：" + doc, doc.contains("§"));
     }
 
     public void testClassSymbolDoc() {

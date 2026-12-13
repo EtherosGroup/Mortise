@@ -80,8 +80,7 @@ public final class MortiseCompletionContributor extends CompletionContributor im
                 continue;
             }
             result.addElement(LookupElementBuilder.create(entry.word())
-                    .withTypeText(entry.name())
-                    .withTailText(" 规范 " + entry.spec(), true));
+                    .withTypeText(entry.name()));
         }
         // 符号带种类、所在容器与来源，跨单元符号附自动 import
         Set<String> symbolNames = MortiseSymbolCompletion.contribute(parameters, result);

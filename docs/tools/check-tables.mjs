@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /*
- * 文档的**表格结构校验**
+ * 文档表格结构校验
  *
  * 检查项：
- *   - 每张 markdown 表的表头 / 分隔行 / 数据行列数一致（`\|` 转义与反引号内的 `|` 不计）；
- *   - 分隔行形状合法（`| --- | --- |`）；
- *   - 轮次表的编号行必须单行、以 `|` 结尾、恰好 5 根竖线（4 列：轮次｜内容｜备注｜验证）
+ *   表头 / 分隔行 / 数据行列数一致（`\|` 转义与反引号内的 `|` 不计）
+ *   分隔行形状 `| --- | --- |
+ *   轮次表编号行单行、以 `|` 结尾、5 根竖线（4 列）
  *
  * 用法：node docs/tools/check-tables.mjs
  */
@@ -17,7 +17,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const docsDir = resolve(here, "..");
 const root = resolve(docsDir, "..");
 
-/* 把一行拆成单元格（忽略 `\|` 与反引号内的 `|`） */
+/* 拆单元格（忽略 \| 与反引号内的 |） */
 function cells(line) {
     const out = [];
     let cur = "";
@@ -28,7 +28,7 @@ function cells(line) {
         if (c === "`") {
             let run = 1;
             while (line[i + run] === "`") run++;
-            if (run < 3) inCode = !inCode;   /* 3 个以上反引号是普通文本（如 ` ```mortise ` 标签名） */
+            if (run < 3) inCode = !inCode;   /* 3 个以上反引号按普通文本 */
             cur += "`".repeat(run);
             i += run - 1;
             continue;
@@ -40,7 +40,7 @@ function cells(line) {
     return out;
 }
 
-/* 未转义竖线计数（`\|` 不算；反引号内的 `|` 仍计入 —— 表格里也必须转义） */
+/* 未转义竖线计数（\| 不算；反引号内的 | 仍计入） */
 function unescapedPipes(line) {
     let n = 0;
     for (let i = 0; i < line.length; i++) {
@@ -83,7 +83,7 @@ for (const f of readdirSync(docsDir).filter((x) => x.endsWith(".md")).sort()) {
     if (buf.length) checkTable(f, start, buf);
 }
 
-/* 轮次表的编号行（`| <数字> | …` 且行内提到「轮」）：单行、以 `|` 结尾、恰好 5 根竖线 */
+/* 轮次表编号行 */
 const numbered = [];
 for (const f of readdirSync(docsDir).filter((x) => x.endsWith('.md'))) {
     readFileSync(resolve(docsDir, f), 'utf8').split('\n').forEach((l, i) => {
@@ -101,4 +101,4 @@ for (const [f, lineNo, l] of numbered) {
 console.log(`表格检查：${tables} 张表，问题 ${problems.length} 条`);
 for (const p of problems) console.log(`- ${p}`);
 if (problems.length) process.exit(1);
-console.log("文档表格结构检查通过");
+console.log("表格结构检查通过");

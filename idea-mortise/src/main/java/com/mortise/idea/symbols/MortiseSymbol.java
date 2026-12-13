@@ -10,7 +10,7 @@ import org.jetbrains.annotations.NotNull;
 // 不持有 PSI 或 VirtualFile：索引跨文件、跨标准库缓存，符号扫出后与 PSI 生命周期脱钩，
 // 文件删改靠整份索引重建
 //
-// 权限语义见规范 §6.2：public 公共 / 空 同 package / private 同 namespace / self 同文件
+// 权限语义：public 公共 / 空 同 package / private 同 namespace / self 同文件
 public record MortiseSymbol(
         @NotNull String name,
         @NotNull Kind kind,
@@ -30,7 +30,7 @@ public record MortiseSymbol(
         FIELD, ENUM_CONSTANT, VARIABLE, PARAMETER
     }
 
-    /** 访问权限（规范 §6.2） */
+    /** 访问权限 */
     public enum Visibility { PUBLIC, PACKAGE, NAMESPACE, FILE }
 
     /** 符号来源：决定排序优先级与提示文案 */

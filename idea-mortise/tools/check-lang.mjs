@@ -5,7 +5,7 @@
  *
  * 查五类事实：
  *   1  关键字 / 上下文关键字 / 基础类型表与 vscode-mortise/src/keywords.js 双向一致
- *      （词、分组、中文名、语义说明、规范出处）
+ *      （词、分组、中文名、语义说明）
  *   2  Java 侧 token 常量、高亮映射、两套颜色方案 XML 的键一致（无漏映射 / 漏配色）
  *   3  内嵌 JS 版词法复核：40 关键字命 KEYWORD、16 类型命 TYPE_PRIMITIVE、
  *      上下文关键字 from/transform/move/iteration/finally/in 按 ident 处理（声明位置由 annotator 着色）、注释/字符串/字符/数字/泛型/类型后缀各命中
@@ -72,10 +72,10 @@ function loadOracle() {
 /** 解析 MortiseKeywords.TABLE 的 new Entry(...) 行 */
 function parseJavaEntries(source) {
     const entries = [];
-    const re = /new Entry\(\s*"([^"]+)"\s*,\s*MortiseTokenTypes\.([A-Z_]+)\s*,\s*Group\.([A-Z]+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)/g;
+    const re = /new Entry\(\s*"([^"]+)"\s*,\s*MortiseTokenTypes\.([A-Z_]+)\s*,\s*Group\.([A-Z]+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)/g;
     let m;
     while ((m = re.exec(source)) !== null) {
-        entries.push({ word: m[1], token: m[2], group: m[3], name: m[4], doc: m[5], spec: m[6] });
+        entries.push({ word: m[1], token: m[2], group: m[3], name: m[4], doc: m[5] });
     }
     return entries;
 }
@@ -427,9 +427,6 @@ function checkKeywordTables(oracle, javaEntries) {
         }
         if (got.doc !== want.doc) {
             fail(`词条说明不一致：${want.id} keywords.js=${want.doc} Java=${got.doc}`);
-        }
-        if (got.spec !== want.spec) {
-            fail(`词条规范出处不一致：${want.id} keywords.js=${want.spec} Java=${got.spec}`);
         }
         const expectToken = { KEYWORD: null, CONTEXTUAL: "KEYWORD_CONTEXTUAL", TYPE: "TYPE_PRIMITIVE" }[want.group];
         if (expectToken && got.token !== expectToken) {
@@ -823,7 +820,7 @@ function checkLexerCKeywordTable(oracle) {
             fail(`上下文关键字被 lexer.c 当保留字：${word}`);
         }
     }
-    note(`lexer.c 关键字表 ${words.size} 个与规范词表一致（上下文关键字不占保留字）`);
+    note(`lexer.c 关键字表 ${words.size} 个与词表一致（上下文关键字不占保留字）`);
 }
 
 /* ---------- 7. Java 文件头与注释标点 ---------- */

@@ -189,7 +189,7 @@ public final class MortiseSymbolCompletion {
         String name = symbol.name();
         if (name.isEmpty() || candidates.size() >= MAX_ITEMS) return;
         if (MortiseKeywords.isWord(name)) return;
-        // 枚举常量只能按 Type.Const 限定访问（规范 §7.4）
+        // 枚举常量只能按 Type.Const 限定访问
         // 构造器与类型同名，插入的类型名由类型候选提供
         if (symbol.kind() == MortiseSymbol.Kind.ENUM_CONSTANT
                 || symbol.kind() == MortiseSymbol.Kind.CONSTRUCTOR

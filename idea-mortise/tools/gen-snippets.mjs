@@ -73,10 +73,19 @@ function convertBody(body) {
     return { text, variables: [...byIndex.values()] };
 }
 
+/* IDEA 模板描述不展示规范章节，只留片段用途 */
+function displayDescription(text) {
+    return String(text ?? "")
+        .replace(/规范\s*§[\d.、§\s]*/g, "")
+        .replace(/[，、]\s*）/g, "）")
+        .replace(/（\s*）/g, "")
+        .trim();
+}
+
 function renderTemplateXml(name, snippet) {
     const prefixes = Array.isArray(snippet.prefix) ? snippet.prefix : [snippet.prefix];
     const { text, variables } = convertBody(snippet.body);
-    const description = snippet.description ?? name;
+    const description = displayDescription(snippet.description ?? name);
     const lines = [];
     for (const prefix of prefixes) {
         lines.push(

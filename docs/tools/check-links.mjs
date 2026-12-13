@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const docsDir = resolve(here, "..");
 const root = resolve(docsDir, "..");
 
-/* 规范的锚点：小节号 → GitHub 风格 slug，只做粗匹配 */
+/* 锚点 slug */
 function anchorsOf(file) {
     if (!existsSync(file)) return null;
     const text = readFileSync(file, "utf8");
@@ -46,8 +46,7 @@ for (const file of readdirSync(docsDir).filter((f) => f.endsWith(".md")).sort())
         const [label, target] = [m[1], m[2]];
         if (/^[a-z]+:/i.test(target)) continue;   /* 外部链接不查 */
         checked++;
-        /* **纯页内锚点**（`#53-实例成员访问`）必须查：这是表格里最常见的引用形式
-         * 早先 `target.startsWith("#")` 直接 continue ⇒ 页内锚点从未被校验过 */
+        /* 页内锚点同样校验 */
         let rel = "", anchor = "";
         if (target.startsWith("#")) anchor = target.slice(1);
         else {
@@ -66,7 +65,7 @@ for (const file of readdirSync(docsDir).filter((f) => f.endsWith(".md")).sort())
             if (!hit) problems.push(`${file}: 锚点未命中 ${label} → ${target}`);
         }
     }
-    /* 根目录相对引用（../mortise-spec.md 之类） */
+    /* 上级相对引用 */
     for (const m of text.matchAll(/\]\((\.\.\/[^)\s#]+)/g)) {
         const abs = resolve(docsDir, m[1]);
         if (!existsSync(abs)) problems.push(`${file}: 上级链接目标不存在 ${m[1]}（解析为 ${abs}）`);
@@ -76,4 +75,4 @@ for (const file of readdirSync(docsDir).filter((f) => f.endsWith(".md")).sort())
 console.log(`链接检查：${checked} 条，问题 ${problems.length} 条`);
 for (const p of problems) console.log(`- ${p}`);
 if (problems.length) process.exit(1);
-console.log("文档链接检查通过");
+console.log("链接检查通过");
