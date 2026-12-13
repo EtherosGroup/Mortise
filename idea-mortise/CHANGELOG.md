@@ -44,8 +44,8 @@
   新增「检测工具链」按钮显示实际定位结果
 - **本地重命名（Shift+F6）**：LSP 不在时注册 `renameHandler`，按当前文件同名标识符改名；
   局部变量 / 形参按函数体范围，字段 / 方法 / 类型按整个文件；LSP 运行中让位给语言服务器
-- **LSP 关闭时的 import 补全**：`import mortise.util.` 补命名空间路径，`import mortise.util.map::Ma` 补单元成员；
-  路径来自工程库单元与标准库的 unitPath
+- **LSP 关闭时的 import 补全**：`import mortise.util.` 补命名空间路径（选中后自动补 `::`），
+  `import mortise.util.map::Ma` 补单元成员；路径来自工程库单元与标准库的 unitPath
 - **LSP 关闭时的成员补全**：`w.` / `this.` / `a.b.` 从变量/字段类型解析成员，
   当前文件与工程/标准库类型都支持；LSP 运行中仍由服务器提供
 - **转到类（Ctrl+N）**：LSP 不在时只列打开文档的顶层类型、工程库单元与标准库类型；LSP 运行中让位
@@ -120,4 +120,4 @@
 - 代码片段：27 组 / 44 个 Live Template，与 VS Code 扩展同一份片段来源（`tools/gen-snippets.mjs` 生成，`--check` 守一致性）
 - 缩进默认值：4 空格、不用制表符（可在 设置 → 编辑器 → 代码样式 → Mortise 调整）
 - 图标：文件类型 16×16、插件 40×40，各带深色变体；`tools/check-icon.mjs` 用 IDEA 自带 jsvg 真渲染做像素级断言
-- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、图标、片段一致性、`verifyPluginStructure`、IDE 内装载冒烟（192 项测试：装载 8 / 编辑器 70 / MCP 3 / 运行配置 9 / 入口标记与模板 4 / 格式化 7 / 输出面板 6 / LSP 状态 14 / 工具链 21 / 符号补全 45 / 文档 5 —— 扫描 9 / 索引 4 / 候选 14 / 自动 import 9 / 真实标准库 5 / 编译器对照 1）
+- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、图标、片段一致性、`verifyPluginStructure`、IDE 内装载冒烟（193 项测试：装载 8 / 编辑器 71 / MCP 3 / 运行配置 9 / 入口标记与模板 4 / 格式化 7 / 输出面板 6 / LSP 状态 14 / 工具链 21 / 符号补全 45 / 文档 5 —— 扫描 9 / 索引 4 / 候选 14 / 自动 import 9 / 真实标准库 5 / 编译器对照 1）

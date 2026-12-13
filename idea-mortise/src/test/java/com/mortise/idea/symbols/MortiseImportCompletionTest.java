@@ -59,6 +59,10 @@ public final class MortiseImportCompletionTest extends BasePlatformTestCase {
         assertEquals("Ma", member.prefix());
     }
 
+    public void testNamespaceInsertAppendsScopeOperator() {
+        assertEquals("mortise.util.map::", MortiseImportCompletion.namespaceInsertion("mortise.util.map"));
+    }
+
     public void testNamespacePaths() {
         myFixture.configureByText("App.mortise", "s32 main() { return 0; }\n");
         List<String> namespaces = MortiseImportCompletion.namespaces(getProject());

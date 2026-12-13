@@ -5,7 +5,9 @@ import com.intellij.codeInsight.completion.CompletionParameters;
 import com.intellij.codeInsight.completion.CompletionResultSet;
 import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.icons.AllIcons;
+import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.project.Project;
+import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
 import com.mortise.idea.lang.MortiseFileType;
 import org.jetbrains.annotations.NotNull;
@@ -57,7 +59,18 @@ public final class MortiseImportCompletion {
                 result.addElement(LookupElementBuilder.create(unit)
                         .withIcon(AllIcons.Nodes.Module)
                         .withTypeText("命名空间")
-                        .withTailText("  import", true));
+                        .withTailText("  import", true)
+                        .withInsertHandler((ctx, item) -> {
+                            int tail = ctx.getTailOffset();
+                            Document document = ctx.getDocument();
+                            if (tail >= 0 && tail <= document.getTextLength()
+                                    && !document.getText().startsWith("::", tail)) {
+                                document.insertString(tail, "::");
+                                ctx.getEditor().getCaretModel().moveToOffset(tail + 2);
+                                PsiDocumentManager.getInstance(ctx.getProject())
+                                        .commitDocument(document);
+                            }
+                        }));
             }
             return;
         }
@@ -71,6 +84,10 @@ public final class MortiseImportCompletion {
                     .withTypeText(symbol.detail())
                     .withTailText("  " + symbol.unitPath(), true));
         }
+    }
+
+    static @NotNull String namespaceInsertion(@NotNull String unit) {
+        return unit + "::";
     }
 
     static @NotNull List<String> namespaces(@NotNull Project project) {
