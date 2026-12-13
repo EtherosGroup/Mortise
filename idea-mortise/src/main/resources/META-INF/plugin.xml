@@ -38,6 +38,8 @@
                                 implementationClass="com.mortise.idea.lang.MortiseDocumentationProvider"/>
     <lang.importOptimizer language="mortise"
                           implementationClass="com.mortise.idea.lang.MortiseImportOptimizer"/>
+    <codeInsight.parameterInfo language="mortise"
+                               implementationClass="com.mortise.idea.lang.MortiseParameterInfoHandler"/>
     <lang.foldingBuilder language="mortise"
                          implementationClass="com.mortise.idea.lang.MortiseFoldingBuilder"/>
     <lang.quoteHandler language="mortise"
