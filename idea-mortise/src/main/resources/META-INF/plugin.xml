@@ -62,6 +62,13 @@
     <annotator language="mortise"
                implementationClass="com.mortise.idea.lang.MortiseContextualKeywordAnnotator"/>
     <localInspection language="mortise"
+                     shortName="MortiseUnusedLocal"
+                     displayName="未使用的局部变量"
+                     groupName="Mortise"
+                     enabledByDefault="true"
+                     level="WARNING"
+                     implementationClass="com.mortise.idea.lang.MortiseUnusedLocalInspection"/>
+    <localInspection language="mortise"
                      shortName="MortiseUnusedImport"
                      displayName="未使用的 import"
                      groupName="Mortise"
