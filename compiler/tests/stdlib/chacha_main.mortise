@@ -1,0 +1,114 @@
+/* ChaCha20 / Poly1305 / AEAD：RFC 8439 测试向量 + 往返 */
+package demo.chacha;
+
+import mortise.security.chacha20::*;
+
+s32 lenOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(u8[] a, u8[] b, s32 n) {
+    s32 i = 0;
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    /* ① RFC 8439 §2.3.2：块函数（counter = 1） */
+    u8[32] key = new u8[32];
+    s32 i = 0;
+    while (i < 32) { key[i] = (u8)i; i = i + 1; }
+    u8[12] nonce = new u8[12];
+    nonce[0] = 0; nonce[1] = 0; nonce[2] = 0; nonce[3] = 0x09;
+    nonce[4] = 0; nonce[5] = 0; nonce[6] = 0; nonce[7] = 0x4a;
+    nonce[8] = 0; nonce[9] = 0; nonce[10] = 0; nonce[11] = 0;
+    u8[64] block = new u8[64];
+    chacha20Block(key, 1, nonce, block);
+    u8[16] want = new u8[16];
+    want[0] = 0x10; want[1] = 0xf1; want[2] = 0xe7; want[3] = 0xe4;
+    want[4] = 0xd1; want[5] = 0x3b; want[6] = 0x59; want[7] = 0x15;
+    want[8] = 0x50; want[9] = 0x0f; want[10] = 0xdd; want[11] = 0x1f;
+    want[12] = 0xa3; want[13] = 0x20; want[14] = 0x71; want[15] = 0xc4;
+    if (!eq(block, want, 16)) return 1;
+
+    /* ② RFC 8439 §2.5.2：Poly1305 */
+    u8[32] pk = new u8[32];
+    pk[0] = 0x85; pk[1] = 0xd6; pk[2] = 0xbe; pk[3] = 0x78;
+    pk[4] = 0x57; pk[5] = 0x55; pk[6] = 0x6d; pk[7] = 0x33;
+    pk[8] = 0x7f; pk[9] = 0x44; pk[10] = 0x52; pk[11] = 0xfe;
+    pk[12] = 0x42; pk[13] = 0xd5; pk[14] = 0x06; pk[15] = 0xa8;
+    pk[16] = 0x01; pk[17] = 0x03; pk[18] = 0x80; pk[19] = 0x8a;
+    pk[20] = 0xfb; pk[21] = 0x0d; pk[22] = 0xb2; pk[23] = 0xfd;
+    pk[24] = 0x4a; pk[25] = 0xbf; pk[26] = 0xf6; pk[27] = 0xaf;
+    pk[28] = 0x41; pk[29] = 0x49; pk[30] = 0xf5; pk[31] = 0x1b;
+    char[] msgS = "Cryptographic Forum Research Group";
+    u8[34] msg = new u8[34];
+    i = 0;
+    while (i < 34) { msg[i] = (u8)msgS[i]; i = i + 1; }
+    u8[16] tag = new u8[16];
+    poly1305(pk, msg, 34, tag);
+    u8[16] wantTag = new u8[16];
+    wantTag[0] = 0xa8; wantTag[1] = 0x06; wantTag[2] = 0x1d; wantTag[3] = 0xc1;
+    wantTag[4] = 0x30; wantTag[5] = 0x51; wantTag[6] = 0x36; wantTag[7] = 0xc6;
+    wantTag[8] = 0xc2; wantTag[9] = 0x2b; wantTag[10] = 0x8b; wantTag[11] = 0xaf;
+    wantTag[12] = 0x0c; wantTag[13] = 0x01; wantTag[14] = 0x27; wantTag[15] = 0xa9;
+    if (!eq(tag, wantTag, 16)) return 2;
+
+    /* ③ AEAD 往返 + 篡改检测 */
+    u8[32] akey = new u8[32];
+    i = 0;
+    while (i < 32) { akey[i] = (u8)(0x80 + i); i = i + 1; }
+    u8[12] anonce = new u8[12];
+    anonce[0] = 0x07; anonce[1] = 0; anonce[2] = 0; anonce[3] = 0;
+    anonce[4] = 0x40; anonce[5] = 0x41; anonce[6] = 0x42; anonce[7] = 0x43;
+    anonce[8] = 0x44; anonce[9] = 0x45; anonce[10] = 0x46; anonce[11] = 0x47;
+    u8[12] aad = new u8[12];
+    aad[0] = 0x50; aad[1] = 0x51; aad[2] = 0x52; aad[3] = 0x53;
+    aad[4] = 0xc0; aad[5] = 0xc1; aad[6] = 0xc2; aad[7] = 0xc3;
+    aad[8] = 0xc4; aad[9] = 0xc5; aad[10] = 0xc6; aad[11] = 0xc7;
+    char[] ptS = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    s32 ptLen = lenOf(ptS);
+    u8[128] pt = new u8[128];
+    i = 0;
+    while (i < ptLen) { pt[i] = (u8)ptS[i]; i = i + 1; }
+    u8[128] ct = new u8[128];
+    u8[16] atag = new u8[16];
+    aeadSeal(akey, anonce, aad, 12, pt, ptLen, ct, atag);
+    /* RFC 8439 §2.8.2 已知向量：密文前 16 字节与 tag */
+    u8[16] wantCt = new u8[16];
+    wantCt[0] = 0xd3; wantCt[1] = 0x1a; wantCt[2] = 0x8d; wantCt[3] = 0x34;
+    wantCt[4] = 0x64; wantCt[5] = 0x8e; wantCt[6] = 0x60; wantCt[7] = 0xdb;
+    wantCt[8] = 0x7b; wantCt[9] = 0x86; wantCt[10] = 0xaf; wantCt[11] = 0xbc;
+    wantCt[12] = 0x53; wantCt[13] = 0xef; wantCt[14] = 0x7e; wantCt[15] = 0xc2;
+    if (!eq(ct, wantCt, 16)) return 8;
+    u8[16] wantAeadTag = new u8[16];
+    wantAeadTag[0] = 0x1a; wantAeadTag[1] = 0xe1; wantAeadTag[2] = 0x0b; wantAeadTag[3] = 0x59;
+    wantAeadTag[4] = 0x4f; wantAeadTag[5] = 0x09; wantAeadTag[6] = 0xe2; wantAeadTag[7] = 0x6a;
+    wantAeadTag[8] = 0x7e; wantAeadTag[9] = 0x90; wantAeadTag[10] = 0x2e; wantAeadTag[11] = 0xcb;
+    wantAeadTag[12] = 0xd0; wantAeadTag[13] = 0x60; wantAeadTag[14] = 0x06; wantAeadTag[15] = 0x91;
+    if (!eq(atag, wantAeadTag, 16)) return 9;
+
+    /* 同一组参数再跑一次，结果必须一致（确定性） */
+    u8[128] ct2 = new u8[128];
+    u8[16] atag2 = new u8[16];
+    aeadSeal(akey, anonce, aad, 12, pt, ptLen, ct2, atag2);
+    if (!eq(ct, ct2, ptLen) || !eq(atag, atag2, 16)) return 3;
+    /* 解回明文 */
+    u8[128] back = new u8[128];
+    if (!aeadOpen(akey, anonce, aad, 12, ct, ptLen, back, atag)) return 4;
+    if (!eq(back, pt, ptLen)) return 5;
+    /* 篡改 tag → 拒绝 */
+    atag[0] = (u8)(atag[0] ^ 1);
+    if (aeadOpen(akey, anonce, aad, 12, ct, ptLen, back, atag)) return 6;
+    /* 不同的 nonce → 拒绝 */
+    atag[0] = (u8)(atag[0] ^ 1);
+    u8[12] n2 = new u8[12];
+    n2[0] = 1;
+    if (aeadOpen(akey, n2, aad, 12, ct, ptLen, back, atag)) return 7;
+    return 0;
+}

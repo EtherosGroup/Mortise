@@ -18,7 +18,7 @@
 | 宿主 I/O | `mortise.io` | `java.io` / `java.nio` | 3 |
 | 文本 | `mortise.text` | `java.text` | 8 |
 | 时间 | `mortise.time` | `java.time` | 4 |
-| 安全 | `mortise.security` | `java.security` | 2 |
+| 安全 | `mortise.security` | `java.security` | 3 |
 | 数据格式 | `mortise.data` | —（Java 无对应，本项目自定义） | 6 |
 | 网络 | `mortise.net` | `java.net` | 1 |
 | 数学统计 | `mortise.math` | —（Python `statistics` / numpy 风格，本项目自定义） | 5 |
@@ -124,6 +124,7 @@
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
 | `mortise/security/hmac.mortise` | `mortise.security.hmac` | HMAC-SHA256：`hmacSha256(char[] key, char[] message, char[] out)` → s32（写 **64 个小写十六进制字符**，与 hash.sha256 文本格式一致；out<64 返回 -1；key>64 字节先 SHA-256；64 字节 ipad/opad；第 980 轮起密钥/内层摘要用 hash.sha256Raw、避免 hex 往返；依赖 hash.{sha256,sha256Raw}） |
+| `mortise/security/chacha20.mortise` | `mortise.security.chacha20` | ChaCha20 流密码 + Poly1305 MAC + AEAD（RFC 8439）：`chacha20Block` / `chacha20Xor` / `poly1305` / `aeadSeal` / `aeadOpen`（key 32 / nonce 12 / tag 16 字节）；RFC 8439 测试向量见 `tests/stdlib/chacha` |
 | `mortise/security/hash.mortise` | `mortise.security.hash` | 哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`（非加密）；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加）；第 845 轮补 `sha256`（FIPS 180-4，输出 64 个小写十六进制字符）；第 980 轮补 `sha256Raw`（32 字节大端原始摘要；out<32 返回 -1；与 sha256 共用 `sha256Digest` 核心） |
 
 ### 数据格式层 `mortise.data`

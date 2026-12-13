@@ -1,0 +1,2 @@
+../stdlib/mortise/security/chacha20.mortise
+tests/stdlib/chacha_main.mortise
