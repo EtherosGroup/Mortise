@@ -22,12 +22,17 @@ import org.jetbrains.annotations.Nullable;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 // 跳转声明（Ctrl+B / Ctrl+Click）的本地兜底
 //
 // LSP 运行时由定义跳转接管；LSP 关闭或不可用时在当前文件、工程库单元与标准库里找同名声明
 // 只返回源码里能定位到的 PSI 元素，找不到时返回 null，让平台继续尝试其它 handler
 public final class MortiseGotoDeclarationHandler implements GotoDeclarationHandler {
+
+    private static final Pattern IMPORT_LINE = Pattern.compile(
+            "^\\s*import\\s+([A-Za-z0-9_.]+)(?:\\s*::\\s*([A-Za-z0-9_*]+))?.*$");
 
     @Override
     public PsiElement @Nullable [] getGotoDeclarationTargets(@Nullable PsiElement sourceElement,
@@ -37,6 +42,8 @@ public final class MortiseGotoDeclarationHandler implements GotoDeclarationHandl
         PsiFile file = sourceElement.getContainingFile();
         if (file == null || file.getFileType() != MortiseFileType.INSTANCE) return null;
         if (MortiseLspSupport.hasRunningClient(file.getProject())) return null;
+        PsiElement imported = importTarget(file, offset);
+        if (imported != null) return new PsiElement[]{imported};
         String word = wordAt(file.getText(), offset);
         if (word.isEmpty() || MortiseKeywords.isWord(word)) return null;
 
@@ -55,6 +62,54 @@ public final class MortiseGotoDeclarationHandler implements GotoDeclarationHandl
             addIndexed(targets, file.getProject(), snapshot.stdlibSymbols(), word);
         }
         return targets.isEmpty() ? null : targets.toArray(PsiElement.EMPTY_ARRAY);
+    }
+
+    /* import 行：路径跳单元文件，:: 后的成员跳到声明行 */
+    private static @Nullable PsiElement importTarget(@NotNull PsiFile file, int offset) {
+        String text = file.getText();
+        int lineStart = text.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+        int lineEnd = text.indexOf('\n', Math.max(0, offset));
+        if (lineEnd < 0) lineEnd = text.length();
+        Matcher matcher = IMPORT_LINE.matcher(text.substring(lineStart, lineEnd));
+        if (!matcher.find()) return null;
+        String unitPath = matcher.group(1);
+        String member = matcher.group(2);
+        Project project = file.getProject();
+        MortiseSymbolIndex.Snapshot snapshot = MortiseSymbolIndex.getInstance(project).snapshot();
+        MortiseSymbol selected = null;
+        for (MortiseSymbol symbol : snapshot.projectSymbols()) {
+            selected = selectImport(symbol, unitPath, member, selected);
+        }
+        for (MortiseSymbol symbol : snapshot.stdlibSymbols()) {
+            selected = selectImport(symbol, unitPath, member, selected);
+        }
+        if (selected == null || selected.filePath().isEmpty()) return null;
+        Path path;
+        try {
+            path = Path.of(selected.filePath());
+        } catch (RuntimeException invalid) {
+            return null;
+        }
+        VirtualFile virtualFile = LocalFileSystem.getInstance().findFileByIoFile(path.toFile());
+        if (virtualFile == null || !virtualFile.isValid()) return null;
+        PsiFile targetFile = PsiManager.getInstance(project).findFile(virtualFile);
+        if (targetFile == null) return null;
+        if (member != null && !"*".equals(member)) {
+            PsiElement target = elementAt(targetFile, selected.line(), member);
+            if (target != null) return target;
+        }
+        return targetFile.findElementAt(0);
+    }
+
+    private static @Nullable MortiseSymbol selectImport(@NotNull MortiseSymbol symbol,
+                                                        @NotNull String unitPath,
+                                                        @Nullable String member,
+                                                        @Nullable MortiseSymbol current) {
+        if (!unitPath.equals(symbol.unitPath())) return current;
+        if (member != null && !"*".equals(member)) {
+            return symbol.name().equals(member) ? symbol : current;
+        }
+        return current == null ? symbol : current;
     }
 
     private static void addIndexed(@NotNull List<PsiElement> targets,

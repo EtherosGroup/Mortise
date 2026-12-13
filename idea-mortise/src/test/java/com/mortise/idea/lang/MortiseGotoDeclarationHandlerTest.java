@@ -8,6 +8,10 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase;
 import com.mortise.idea.lsp.MortiseLspProvider;
 import com.mortise.idea.settings.MortiseSettings;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
 // 本地跳转声明：类型、字段、方法调用都定位到当前文件声明；LSP 运行中让位
 public final class MortiseGotoDeclarationHandlerTest extends BasePlatformTestCase {
 
@@ -68,6 +72,37 @@ public final class MortiseGotoDeclarationHandlerTest extends BasePlatformTestCas
         PsiElement target = targetAt("return id;", SOURCE.indexOf("return id;") + "return ".length());
         assertNotNull("id 使用应跳到字段声明", target);
         assertEquals("id", target.getText());
+    }
+
+    public void testImportPathGoesToUnitDeclaration() throws Exception {
+        Path repo = locateRepo();
+        if (repo == null) return;
+        Path stdlib = repo.resolve("stdlib/mortise");
+        if (!Files.isDirectory(stdlib)) return;
+        String previous = MortiseSettings.getInstance().stdlibPath();
+        try {
+            MortiseSettings.getInstance().setStdlibPath(stdlib.toString());
+            MortiseSettings.getInstance().notifyChanged();
+            String source = "import mortise.util.map::Map;\n\ns32 main() { return 0; }\n";
+            PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, source);
+            int offset = source.indexOf("Map;");
+            PsiElement target = new MortiseGotoDeclarationHandler().getGotoDeclarationTargets(
+                    file.findElementAt(offset), offset, myFixture.getEditor())[0];
+            assertNotNull("import 成员应跳到声明", target);
+            assertEquals("Map", target.getText());
+        } finally {
+            MortiseSettings.getInstance().setStdlibPath(previous);
+            MortiseSettings.getInstance().notifyChanged();
+        }
+    }
+
+    private static Path locateRepo() {
+        Path path = Paths.get("").toAbsolutePath();
+        while (path != null) {
+            if (Files.isRegularFile(path.resolve("mortise-spec.md"))) return path;
+            path = path.getParent();
+        }
+        return null;
     }
 
     public void testUnknownWordHasNoTarget() {

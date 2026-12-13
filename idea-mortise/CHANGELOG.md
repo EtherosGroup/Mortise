@@ -56,6 +56,7 @@
   选中后打开文件并跳到声明行；LSP 运行中让位给语言服务器
 - **缺失符号一键 import**：LSP 不在时，编译器 `unknown type` / `undefined function` 诊断附带「导入 unit::Name」
   Alt+Enter 修复；从工程 / 标准库索引找可 import 的类型或函数，同单元不重复插入
+- **import 路径跳转**：`import mortise.util.map::Map` 上 Ctrl+B 直接打开单元文件；带成员时跳到该成员声明
 - **跳转声明（Ctrl+B / Ctrl+Click）**：LSP 不在时按当前文件、工程库单元与标准库索引解析同名声明，
   支持类型、字段、方法与局部变量；只返回源码里能定位到的 PSI 元素，找不到时让平台继续尝试其它 handler
 - **结构视图（大纲 / 面包屑）**：LSP 运行时委托平台注册的 LSP structure view factory；LSP 不在时用本地扫描生成
@@ -121,4 +122,4 @@
 - 代码片段：27 组 / 44 个 Live Template，与 VS Code 扩展同一份片段来源（`tools/gen-snippets.mjs` 生成，`--check` 守一致性）
 - 缩进默认值：4 空格、不用制表符（可在 设置 → 编辑器 → 代码样式 → Mortise 调整）
 - 图标：文件类型 16×16、插件 40×40，各带深色变体；`tools/check-icon.mjs` 用 IDEA 自带 jsvg 真渲染做像素级断言
-- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、图标、片段一致性、`verifyPluginStructure`、IDE 内装载冒烟（195 项测试：装载 9 / 编辑器 72 / MCP 3 / 运行配置 9 / 入口标记与模板 4 / 格式化 7 / 输出面板 6 / LSP 状态 14 / 工具链 21 / 符号补全 45 / 文档 5 —— 扫描 9 / 索引 4 / 候选 14 / 自动 import 9 / 真实标准库 5 / 编译器对照 1）
+- 自检：Java 编译、plugin.xml 一致性、运行时负载闭包、词表一致性、诊断解析、MCP 端到端、LSP 端到端、文档数字、图标、片段一致性、`verifyPluginStructure`、IDE 内装载冒烟（196 项测试：装载 9 / 编辑器 73 / MCP 3 / 运行配置 9 / 入口标记与模板 4 / 格式化 7 / 输出面板 6 / LSP 状态 14 / 工具链 21 / 符号补全 45 / 文档 5 —— 扫描 9 / 索引 4 / 候选 14 / 自动 import 9 / 真实标准库 5 / 编译器对照 1）
