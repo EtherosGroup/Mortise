@@ -2479,6 +2479,46 @@ try {
     const lensLocations = resolvedLens.command?.arguments?.[2];
     if (!Array.isArray(lensLocations) || !lensLocations.length) fail("codeLens 命令未附引用位置列表");
     notes.push(`codeLens OK（关闭 referenceCounts 后回退：twice ${lensMatch[1]} 处引用，命令带 ${lensLocations.length} 个位置）`);
+
+    /* 并发 codeLens resolve：同一文档/同一磁盘文件的 refs 只构建一次
+     * 每个 resolve 各自扫工作区会把编译器进程与 refs 缓存按并发数放大，真实工程里曾 OOM */
+    const fanText = ["package fan;", "", ...Array.from({ length: 8 }, (_, i) => `public s32 fan${i}(s32 x) { return x + ${i}; }`), ""].join("\n");
+    const fanPath = join(work, "fan.mortise");
+    writeFileSync(fanPath, fanText);
+    const fanUsePath = join(work, "fanuse.mortise");
+    writeFileSync(fanUsePath, ["package fan;", "", "s32 useAll() {", ...Array.from({ length: 8 }, (_, i) => `    fan${i}(1);`), "    return 0;", "}", ""].join("\n"));
+    const fanUri = uriFor(fanPath);
+    client.notify("textDocument/didOpen", {
+        textDocument: { uri: fanUri, languageId: "mortise", version: 1, text: fanText },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await client.request("mortise/resetStats", {});
+    const fanLenses = await client.request("textDocument/codeLens", { textDocument: { uri: fanUri } });
+    if (!Array.isArray(fanLenses) || fanLenses.length < 8) {
+        fail(`并发 codeLens 用例未拿到 8 个镜头（got ${fanLenses?.length ?? 0}）`);
+    } else {
+        const t0 = Date.now();
+        const fanResolved = await Promise.all(fanLenses.map((lens) => client.request("codeLens/resolve", lens)));
+        const firstMs = Date.now() - t0;
+        const stats1 = await client.request("mortise/stats", {});
+        if (!fanResolved.every((lens) => /\d+ 处引用/.test(String(lens?.title ?? "")))) {
+            fail("并发 codeLens resolve 结果缺少引用计数");
+        }
+        if (Number(stats1?.refs?.docBuilds) > 2) {
+            fail(`并发 codeLens 重复构建当前文档 refs：docBuilds=${stats1?.refs?.docBuilds}`);
+        }
+        if (Number(stats1?.refs?.diskBuilds) > 3) {
+            fail(`并发 codeLens 重复构建磁盘 refs：diskBuilds=${stats1?.refs?.diskBuilds}`);
+        }
+        const t1 = Date.now();
+        await Promise.all(fanLenses.map((lens) => client.request("codeLens/resolve", lens)));
+        const secondMs = Date.now() - t1;
+        const stats2 = await client.request("mortise/stats", {});
+        if (Number(stats2?.refs?.builds) !== Number(stats1?.refs?.builds)) {
+            fail(`第二次并发 resolve 未命中 refs 缓存：${stats1?.refs?.builds} → ${stats2?.refs?.builds}`);
+        }
+        notes.push(`并发 codeLens resolve OK（${fanLenses.length} 个，首次 ${firstMs} ms / 二次 ${secondMs} ms，refs 构建 ${stats1?.refs?.builds} 次）`);
+    }
     client.notify("workspace/didChangeConfiguration", { settings: { mortise: { inlayHints: { referenceCounts: true } } } });
     await new Promise((resolve) => setTimeout(resolve, 150));
     /* workspace/symbol：工作区符号搜索 */

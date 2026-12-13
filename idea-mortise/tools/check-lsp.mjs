@@ -144,6 +144,8 @@ const brokenPath = path.join(repoRoot, "build", "lsp-gate-broken.mortise");
 const stdlibProbePath = path.join(repoRoot, "build", "lsp-gate-stdlibcomp.mortise");
 /* 成员补全探针（接收者类型不可解析） */
 const memberProbePath = path.join(repoRoot, "build", "lsp-gate-member.mortise");
+/* 并发 codeLens 探针 */
+const fanPath = path.join(repoRoot, "build", "lsp-gate-fan.mortise");
 fs.mkdirSync(path.dirname(samplePath), { recursive: true });
 fs.writeFileSync(samplePath, source, "utf8");
 fs.writeFileSync(brokenPath, brokenSource, "utf8");
@@ -290,6 +292,35 @@ try {
         pass("成员接收者不可解析时不回落全局（" + memberItems.length + " 项）");
     }
 
+    /* 4'''：并发 codeLens resolve 只构建一次 refs
+     * 代码镜头/行内引用计数会同时 resolve 多个声明；逐条扫工作区会把编译器进程与缓存按并发数放大 */
+    notify("workspace/didChangeConfiguration", {
+        settings: { mortise: { inlayHints: { referenceCounts: false } } },
+    });
+    const fanText = ["package demo;", "", ...Array.from({ length: 8 }, (_, i) => `public s32 fan${i}(s32 x) { return x + ${i}; }`), ""].join("\n");
+    fs.writeFileSync(fanPath, fanText, "utf8");
+    notify("textDocument/didOpen", {
+        textDocument: { uri: uriOf(fanPath), languageId: "mortise", version: 1, text: fanText },
+    });
+    await request("mortise/resetStats", {});
+    const fanLenses = await request("textDocument/codeLens", { textDocument: { uri: uriOf(fanPath) } });
+    if (!Array.isArray(fanLenses) || fanLenses.length < 8) {
+        fail("并发 codeLens 用例未拿到 8 个镜头（got " + (fanLenses?.length ?? 0) + "）");
+    } else {
+        const fanResolved = await Promise.all(fanLenses.map((lens) => request("codeLens/resolve", lens)));
+        const stats = await request("mortise/stats", {});
+        if (!fanResolved.every((lens) => /\d+ 处引用/.test(String(lens?.title ?? "")))) {
+            fail("并发 codeLens resolve 结果缺少引用计数");
+        } else if (Number(stats?.refs?.docBuilds) > 2) {
+            fail("并发 codeLens 重复构建当前文档 refs：docBuilds=" + stats?.refs?.docBuilds);
+        } else {
+            pass("并发 codeLens resolve（" + fanLenses.length + " 个，refs 构建 " + stats?.refs?.builds + " 次）");
+        }
+    }
+    notify("workspace/didChangeConfiguration", {
+        settings: { mortise: { inlayHints: { referenceCounts: true } } },
+    });
+
     /* 5：formatting */
     const unformatted = "package demo;\npublic class T {\npublic s32 f() {\nreturn 1;\n}\n}\n";
     notify("textDocument/didOpen", {
@@ -360,6 +391,7 @@ try {
         fs.unlinkSync(brokenPath);
         fs.unlinkSync(stdlibProbePath);
         fs.unlinkSync(memberProbePath);
+        fs.unlinkSync(fanPath);
     } catch {
         /* 清理失败不影响结论 */
     }

@@ -69,7 +69,14 @@ public final class MortiseLspSupport {
         return false;
     }
 
+    /** 用户主动重启：清空崩溃自动重启计数 */
     public static void restart(@NotNull Project project) {
+        MortiseLspRestartPolicy.reset(project);
+        restartForRecovery(project);
+    }
+
+    /** 崩溃恢复重启：保留计数，避免崩溃循环无限重启 */
+    static void restartForRecovery(@NotNull Project project) {
         LspClientManager.getInstance(project).stopAndRestartClientsIfNeeded(providerClass());
     }
 

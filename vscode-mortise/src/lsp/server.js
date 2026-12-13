@@ -76,7 +76,12 @@ const symbolCache = new Map();
 const refsCache = new Map();
 /* 最近一次发布的诊断（codeAction 的 context.diagnostics 为空时回退用） */
 const diagnosticsCache = new Map();
+/* 磁盘文件的语义引用：按 mtime 缓存，LRU 上限见 REFS_DISK_CACHE_MAX */
 const refsDiskCache = new Map();
+/* 在途的磁盘 refs 构建：同一文件并发请求共用一个编译器进程 */
+const refsDiskBuilding = new Map();
+/* 在途的当前文档 refs 构建：代码镜头会并发调 documentRefsFor */
+const refsDocBuilding = new Map();
 /* 词法 token 缓存（semanticTokens）：text 相同则复用 */
 const tokensCache = new Map();
 let refsInputsCache = null;
@@ -111,6 +116,17 @@ const STDLIB_MAX_FILES = 400;
 /* workspace/diagnostic（工作区拉取式诊断）：一次最多计算的文件数（每个文件跑一次编译器） */
 const WS_MAX_DIAG_FILES = 50;   /* 工作区「未使用 import 批量清理」一次最多检查的文件数 */
 const WORKSPACE_SKIP_DIRS = new Set(["build", "node_modules", "dist", "out", "target"]);
+/* 磁盘 refs 缓存条数与编译器并发数
+ * 一次 --refs-json 带整棵标准库时输出约 4 MB，缓存无上限会在跨文件引用扫描里堆到 GB 级
+ * 代码镜头的 resolve 并发触发同一批文件的 refs，需限并发并合并在途请求 */
+const REFS_DISK_CACHE_MAX = 256;
+const REFS_BUILD_CONCURRENCY = 2;
+let refsBuildActive = 0;
+const refsBuildQueue = [];
+/* 引用构建计数：mortise/stats 与端到端门禁用 */
+let refsBuildCount = 0;
+let refsDocBuildCount = 0;
+let refsDiskBuildCount = 0;
 let workspaceIndex = { built: false, building: null, byName: new Map(), files: new Map(), namespacesByFile: new Map() };
 /* 标准库符号索引（补全用）：只收顶层声明；惰性构建 + 内存缓存
  * 与 workspaceIndex 分开维护：后者有 WS_MAX_FILES 上限且只扫 workspaceFolders */
@@ -410,6 +426,7 @@ function closeDocument(params) {
     documents.delete(uri);
     symbolCache.delete(uri);
     refsCache.delete(uri);
+    refsDocBuilding.delete(uri);
     tokensCache.delete(uri);
     unusedImportScanCache = null;
     publishDiagnostics(uri, []);
@@ -751,7 +768,22 @@ function refsExtraInputsFor(file, text) {
     return refsExtraInputs().filter((p) => p !== file);
 }
 
-/* 磁盘文件的语义引用（闭文件；缓存按 mtime） */
+/* refs 编译进程并发槽 */
+function acquireRefsBuildSlot() {
+    if (refsBuildActive < REFS_BUILD_CONCURRENCY) {
+        refsBuildActive++;
+        return Promise.resolve();
+    }
+    return new Promise((resolve) => refsBuildQueue.push(resolve));
+}
+
+function releaseRefsBuildSlot() {
+    const next = refsBuildQueue.shift();
+    if (next) next();
+    else refsBuildActive--;
+}
+
+/* 磁盘文件的语义引用（闭文件；缓存按 mtime，LRU 上限 REFS_DISK_CACHE_MAX） */
 async function refsForDiskFile(file) {
     if (!compilerPath) return [];
     /* 同一路径若在编辑器中打开，用内存文本（未保存内容） */
@@ -764,21 +796,51 @@ async function refsForDiskFile(file) {
     let mtime = 0;
     try { mtime = statSync(file).mtimeMs; } catch { return []; }
     const cached = refsDiskCache.get(file);
-    if (cached && cached.mtime === mtime) return cached.refs;
-    try {
-        const text = readFileSync(file, "utf8");
-        const result = await compilerApi.runRefsJson(compilerPath, file, null, {
-            fromDisk: true,
-            extraInputs: refsExtraInputsFor(file, text),
-        });
-        const refs = result.ok ? result.refs : [];
-        const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
-        refsDiskCache.set(file, { mtime, refs, calls });
-        return refs;
-    } catch (err) {
-        log("disk refs failed:", file, err?.message ?? err);
-        return [];
+    if (cached && cached.mtime === mtime) {
+        /* 命中也刷新 LRU 顺序 */
+        refsDiskCache.delete(file);
+        refsDiskCache.set(file, cached);
+        return cached.refs;
     }
+    /* 同一文件的并发请求共用一个编译器进程 */
+    const building = refsDiskBuilding.get(file);
+    if (building) return building.promise;
+    const promise = (async () => {
+        await acquireRefsBuildSlot();
+        try {
+            /* 等槽期间别的请求可能已写入缓存 */
+            const again = refsDiskCache.get(file);
+            if (again && again.mtime === mtime) return again.refs;
+            const text = readFileSync(file, "utf8");
+            refsBuildCount++;
+            refsDiskBuildCount++;
+            const result = await compilerApi.runRefsJson(compilerPath, file, null, {
+                fromDisk: true,
+                /* 只导出本文件引用；stdin 额外输入只用于声明定位
+                 * 不带该开关时一次调用会把整棵标准库的引用都带回来（约 4 MB） */
+                extraArgs: [...compilerArgs, "--refs-doc-only"],
+                extraInputs: refsExtraInputsFor(file, text),
+            });
+            const refs = result.ok ? result.refs : [];
+            const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
+            refsDiskCache.set(file, { mtime, refs, calls });
+            while (refsDiskCache.size > REFS_DISK_CACHE_MAX) {
+                refsDiskCache.delete(refsDiskCache.keys().next().value);
+            }
+            return refs;
+        } catch (err) {
+            log("disk refs failed:", file, err?.message ?? err);
+            return [];
+        } finally {
+            releaseRefsBuildSlot();
+        }
+    })();
+    refsDiskBuilding.set(file, { mtime, promise });
+    promise.finally(() => {
+        const current = refsDiskBuilding.get(file);
+        if (current && current.promise === promise) refsDiskBuilding.delete(file);
+    });
+    return promise;
 }
 
 /* 收集同一「声明身份」的全部位置：当前文档 + 工作区文件（含声明位置） */
@@ -815,30 +877,46 @@ async function collectIdentityRefs(hitRef, currentRefs, doc, uri) {
     return out;
 }
 
-/* 当前文档的语义引用（`--refs-json`；带工作区/标准库 --lib 以解析 import） */
+/* 当前文档的语义引用（`--refs-json`；带工作区/标准库 --lib 以解析 import）
+ * 同一文本的并发请求合并：代码镜头 resolve 会同时问同一文档 */
 async function documentRefsFor(uri) {
     const doc = documents.get(uri);
     if (!doc || !compilerPath || !doc.filePath) return null;
     const cached = refsCache.get(uri);
     if (cached && cached.text === doc.text) return cached.refs;
-    try {
-        const extraInputs = refsExtraInputsFor(doc.filePath, doc.text);
-        const result = await compilerApi.runRefsJson(compilerPath, doc.filePath, doc.text, {
-            /* `--refs-doc-only`：额外输入（工作区/随附 stdlib）只用于把声明位置解析到源码，
-             * 不把它们的引用也导出 —— payload 从 ~0.9 MB 降到几百字节 */
-            extraArgs: [...compilerArgs, "--refs-doc-only"],
-            extraInputs,
-        });
-        if (!result.ok)
-            log("refs-json 未成功：", (result.stderr || result.error || "unknown").toString().trim().split("\n")[0]);
-        const refs = result.ok ? result.refs : [];
-        const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
-        refsCache.set(uri, { text: doc.text, refs, calls });
-        return refs;
-    } catch (err) {
-        log("refs-json failed:", err?.message ?? err);
-        return null;
-    }
+    const building = refsDocBuilding.get(uri);
+    if (building && building.text === doc.text) return building.promise;
+    const promise = (async () => {
+        await acquireRefsBuildSlot();
+        try {
+            const extraInputs = refsExtraInputsFor(doc.filePath, doc.text);
+            refsBuildCount++;
+            refsDocBuildCount++;
+            const result = await compilerApi.runRefsJson(compilerPath, doc.filePath, doc.text, {
+                /* `--refs-doc-only`：额外输入（工作区/随附 stdlib）只用于把声明位置解析到源码，
+                 * 不把它们的引用也导出 —— payload 从 ~0.9 MB 降到几百字节 */
+                extraArgs: [...compilerArgs, "--refs-doc-only"],
+                extraInputs,
+            });
+            if (!result.ok)
+                log("refs-json 未成功：", (result.stderr || result.error || "unknown").toString().trim().split("\n")[0]);
+            const refs = result.ok ? result.refs : [];
+            const calls = result.ok && Array.isArray(result.calls) ? result.calls : [];
+            refsCache.set(uri, { text: doc.text, refs, calls });
+            return refs;
+        } catch (err) {
+            log("refs-json failed:", err?.message ?? err);
+            return null;
+        } finally {
+            releaseRefsBuildSlot();
+        }
+    })();
+    refsDocBuilding.set(uri, { text: doc.text, promise });
+    promise.finally(() => {
+        const current = refsDocBuilding.get(uri);
+        if (current && current.promise === promise) refsDocBuilding.delete(uri);
+    });
+    return promise;
 }
 
 /* 光标落在哪条引用的标识符范围内 */
@@ -3465,6 +3543,8 @@ function invalidateWorkspaceCaches() {
     resetStdlibIndex();
     refsCache.clear();
     refsDiskCache.clear();
+    refsDocBuilding.clear();
+    refsDiskBuilding.clear();
     refsInputsCache = null;
     tokensCache.clear();
     for (const uri of documents.keys()) scheduleDiagnostics(uri);
@@ -3599,6 +3679,22 @@ function handleInitialize(id, params) {
     });
 }
 
+function refsStats() {
+    return {
+        refs: {
+            builds: refsBuildCount,
+            docBuilds: refsDocBuildCount,
+            diskBuilds: refsDiskBuildCount,
+            diskCacheSize: refsDiskCache.size,
+            active: refsBuildActive,
+            queued: refsBuildQueue.length,
+            docBuilding: refsDocBuilding.size,
+            diskBuilding: refsDiskBuilding.size,
+        },
+        memory: process.memoryUsage(),
+    };
+}
+
 function dispatch(message) {
     const method = message?.method;
     const id = message?.id;
@@ -3653,6 +3749,14 @@ function dispatch(message) {
         if (method === "textDocument/codeLens") return handleCodeLens(id, message.params);
         if (method === "codeLens/resolve") return handleResolveCodeLens(id, message.params);
         if (method === "textDocument/codeAction") return handleCodeAction(id, message.params);
+        /* 内部诊断：引用构建计数与缓存规模（端到端门禁用） */
+        if (method === "mortise/stats") return respond(id, refsStats());
+        if (method === "mortise/resetStats") {
+            refsBuildCount = 0;
+            refsDocBuildCount = 0;
+            refsDiskBuildCount = 0;
+            return respond(id, true);
+        }
 
         if (isRequest) return respondError(id, -32601, `method not found: ${method}`);
         /* 未知通知：忽略（LSP 允许客户端发扩展通知） */

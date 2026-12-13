@@ -149,7 +149,11 @@ LSP 开启时，随插件分发的语言服务器也会在补全里返回标准�
 ```
 
 设置页改动后自动下发 `workspace/didChangeConfiguration` 给运行中的语言服务器（配置形状与本节的 `initializationOptions` 同形），
-无需重载窗口；只有 `mortise.lspEnabled` 开关本身需要重启语言服务器（`Mortise.RestartLsp`）
+无需重载窗口；只有 `mortise.lspEnabled` 开关本身需要重启语言服务器（`Mortise.RestartLsp`）。
+
+服务器意外退出时按 0.5 / 1 / 2 秒退避自动重启，5 分钟窗口内最多 3 次；稳定运行 60 秒后清空计数。
+达到上限后状态栏与「Mortise」面板保留失败原因，通知里可手动重启。
+跨文件引用与代码镜头按需解析：磁盘文件只导出自身的 `--refs-json`，同一文件的并发请求合并，编译器进程并发上限 2。
 
 ## MCP
 
