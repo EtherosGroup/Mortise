@@ -9,6 +9,7 @@ import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.PsiFile;
 import com.mortise.idea.settings.MortiseSettings;
+import com.mortise.idea.symbols.MortiseSymbol;
 import com.mortise.idea.toolchain.CompilerRunner;
 import com.mortise.idea.toolchain.Diagnostics;
 import org.jetbrains.annotations.NotNull;
@@ -96,9 +97,10 @@ public final class MortiseCompilerAnnotator extends ExternalAnnotator<MortiseCom
             HighlightSeverity severity = diagnostic.severity() == Diagnostics.Severity.WARNING
                     ? HighlightSeverity.WARNING
                     : HighlightSeverity.ERROR;
-            holder.newAnnotation(severity, diagnostic.message())
-                    .range(range)
-                    .create();
+            var builder = holder.newAnnotation(severity, diagnostic.message()).range(range);
+            MortiseSymbol symbol = MortiseImportIntention.resolve(file, diagnostic.message());
+            if (symbol != null) builder = builder.withFix(new MortiseImportIntention(symbol));
+            builder.create();
         }
     }
 
