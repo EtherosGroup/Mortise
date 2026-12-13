@@ -32,6 +32,8 @@
 
 ### 新增
 
+- **插件动态卸载时 NPE**：`MortiseSymbolIndex.dispose` 在类加载器卸载阶段再取 `MortiseSettings` 会得到 null，
+  日志里出现 `NullPointerException`；现在卸载阶段只做尽力清理，不重新拉起设置服务
 - **字符串 / 注释里不再自动补括号**：平台的通用括号补全在字面量里也会插入闭合符；新增 typed handler
   在字符/注释位置延后删除平台补的 `)` / `]` / `}`，代码区保持平台默认行为
 - **平台 New Project 向导接入**：注册 `directoryProjectGenerator`，向导里选择 Mortise 即可生成
