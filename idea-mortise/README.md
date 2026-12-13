@@ -147,6 +147,7 @@ IDE 运行中替换后仍需重启。不要用 `cp` 直接覆盖运行中 IDE �
 `MortiseSymbolIndex` 按工程缓存工程库单元与标准库、`MortiseImportInsertHandler` 管自动 import）。
 扫描器与编译器 `--symbols-json` 的顶层声明由 `MortiseScannerParityTest` 逐文件对照，防止随语言演进漂移。
 
+LSP 关闭时，`w.` / `this.` / `a.b.` 也会按接收者类型列成员（接收者类型来自变量/字段的扫描 detail）；
 LSP 运行中，声明级符号、关键字、类型与成员由语言服务器提供（与 VS Code 扩展同一份实现；
 大小写不敏感 + 驼峰匹配，`IM` 命中 `IntHashMap`，枚举常量不进裸名），本地补全只补服务器缺的局部变量与形参。
 两条路径不再给出同名重复项；选中服务器返回的跨单元类型/函数时同样自动补 `import`。

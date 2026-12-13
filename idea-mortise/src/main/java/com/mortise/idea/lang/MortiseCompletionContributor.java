@@ -48,15 +48,18 @@ public final class MortiseCompletionContributor extends CompletionContributor im
         }
         String text = file.getText();
         int offset = parameters.getOffset();
-        // 成员访问与限定访问位置只给成员或该命名空间的符号
+        Project project = file.getProject();
+        // 成员访问位置：LSP 运行时由服务器给，LSP 不在时本地按接收者类型列成员
         if (MortiseSymbolCompletion.isQualifiedPosition(text, offset)) {
+            if (!MortiseLspSupport.hasRunningClient(project)) {
+                com.mortise.idea.symbols.MortiseMemberCompletion.contribute(parameters, result);
+            }
             return;
         }
         /* import 路径由 LSP 补命名空间；本地没有对应能力，不让关键字/类型混进去 */
         if (isImportLine(text, offset)) {
             return;
         }
-        Project project = file.getProject();
         boolean lspRunning = MortiseLspSupport.hasRunningClient(project);
         /* 注解名由 LSP 按注解类型补；LSP 没跑时本地类型仍可用 */
         if (lspRunning && isAfterAnnotationMarker(text, offset)) {
