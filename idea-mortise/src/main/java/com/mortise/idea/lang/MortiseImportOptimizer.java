@@ -49,6 +49,47 @@ public final class MortiseImportOptimizer implements ImportOptimizer {
         };
     }
 
+    record UnusedImport(int lineIndex, int startOffset, int endOffset, @NotNull String member) {
+    }
+
+    /** 供 inspection 使用：文件头里未使用的成员导入，偏移基于传入文本 */
+    public static @NotNull List<UnusedImport> unused(@NotNull String text) {
+        String normalized = text.replace("\r\n", "\n");
+        String masked = MortiseImportInsertHandler.maskCommentsAndStrings(normalized);
+        String[] lines = normalized.split("\n", -1);
+        String[] maskedLines = masked.split("\n", -1);
+        List<Integer> importIndexes = new ArrayList<>();
+        for (int i = 0; i < maskedLines.length; i++) {
+            String trimmed = maskedLines[i].trim();
+            if (trimmed.isEmpty()) continue;
+            if (trimmed.startsWith("package ")) continue;
+            if (trimmed.startsWith("import ") && trimmed.endsWith(";")) {
+                importIndexes.add(i);
+                continue;
+            }
+            break;
+        }
+        if (importIndexes.isEmpty()) return List.of();
+        int bodyStart = importIndexes.get(importIndexes.size() - 1) + 1;
+        StringBuilder body = new StringBuilder();
+        for (int i = bodyStart; i < maskedLines.length; i++) body.append(maskedLines[i]).append('\n');
+        List<UnusedImport> result = new ArrayList<>();
+        int offset = 0;
+        for (int i = 0; i < lines.length; i++) {
+            if (importIndexes.contains(i)) {
+                Matcher matcher = IMPORT.matcher(lines[i].trim());
+                if (matcher.find()) {
+                    String member = matcher.group(2);
+                    if (member != null && !"*".equals(member) && !containsWord(body, member)) {
+                        result.add(new UnusedImport(i, offset, offset + lines[i].length(), member));
+                    }
+                }
+            }
+            offset += lines[i].length() + 1;
+        }
+        return result;
+    }
+
     /** 文本变换：返回 null 表示不需要修改 */
     public static @Nullable String compute(@NotNull String text) {
         String newline = text.contains("\r\n") ? "\r\n" : "\n";

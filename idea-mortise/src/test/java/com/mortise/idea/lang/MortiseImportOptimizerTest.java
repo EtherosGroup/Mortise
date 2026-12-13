@@ -119,6 +119,18 @@ public final class MortiseImportOptimizerTest extends BasePlatformTestCase {
         assertFalse("C 未使用，应删除：\n" + out, out.contains("import gamma::C;"));
     }
 
+    public void testUnusedRanges() {
+        String text = String.join("\n",
+                "import alpha::A;",
+                "import beta::B;",
+                "",
+                "s32 main() { A a = null; return 0; }",
+                "");
+        var unused = MortiseImportOptimizer.unused(text);
+        assertEquals("只应标出 B：" + unused, 1, unused.size());
+        assertEquals("B", unused.get(0).member());
+    }
+
     public void testSupportsWhenLspDisabled() {
         PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, "package demo;\n");
         assertTrue("LSP 关闭时本地优化导入应生效", new MortiseImportOptimizer().supports(file));
