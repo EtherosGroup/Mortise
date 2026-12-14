@@ -726,3 +726,34 @@ s32 main() { H h = new H(); h.a = make(); return 0; }
 
 **待查方向**：字段赋值的右值是否按 move 处理（当前既不 move 也不析构，
 与 S6/S7 对局部变量与自赋值的修复路径不同）。
+
+## 新发现（2026-12-15 记录，**同日已修**）
+
+**拥有数组的局部变量仍持有字符串字面量 → 释放静态数据，第二次触发 double free**
+
+最小复现（旧编译器 exit 138）：
+
+```mortise
+char[] mk() { s32 n = 2; char[] o = new char[n]; o[0] = 'x'; o[1] = '\0'; return o; }
+
+s32 main() {
+    char[] a = "";
+    char[] b = "";
+    bool flag = false;
+    if (flag) { a = mk(); b = mk(); }   /* 声明期不拥有，赋值后被静态提升为拥有 */
+    return 0;
+}
+```
+
+**根因**：声明 `char[] x = "abc"` 不置 `is_arr_owned`；函数体内若有赋值路径把堆数组写入 `x`，
+该变量整体变成拥有资源并在作用域退出无条件 `__free`。分支未走时槽里仍是静态字面量，
+`__free` 把字面量前的长度字当块头挂进空闲链（写坏 .data），第二处释放命中 `.Lfree_dup`。
+
+**修复**：运行时新增 `__heap_lo`（.data，初值 -1，首次扩堆后取最小块基址）；
+`__free_nolock` 在判空之后加 `cmp rdi, __heap_lo; jb 返回`，非堆指针（字面量等静态地址）不释放。
+`__heap_grow` 成功后按最小值更新。
+
+**回归**：`tests/codegen/own_local_literal_guard.mortise`（exit 0），双路径 `make test` 覆盖。
+
+**附**：同一改动顺带覆盖「循环体内 `new` 类实例」「嵌套块给外层局部赋值」两类此前随机段错误的报告；
+两者在修复后实测通过（后者在 `--check-leaks` 下仍有 4 块泄漏，属另一条 ownership 缺口）。

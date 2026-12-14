@@ -8697,6 +8697,11 @@ static void emit_runtime(struct buf *b)
      * __alloc(rdi=字节数) 首次适应：命中空闲块则摘除；从 __heap_cur 扩展；返回数据区指针（块首+8）
      * __free(rdi=数据区指针) 把块插回空闲链表头。此块数据区[0]由调用方放数组元素个数，故 foreach 取
      * 数组指针-8 仍是元素个数，与调用方约定一致 */
+    /* 堆区下界：__free 用它区分堆指针与静态数据（字符串字面量在 .data，
+     * 地址低于任何一次扩堆得到的块）；初值 -1 表示尚未扩堆 */
+    braw(b, ".section .data\n");
+    braw(b, "    .globl __heap_lo\n");
+    braw(b, "__heap_lo:\n    .quad -1\n");
     braw(b, ".section .bss\n");
     braw(b, "    .globl __heap_cur\n");
     braw(b, "__heap_cur:\n    .zero 8\n");
@@ -9398,6 +9403,15 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov [rip + __heap_cur], rax\n");
     braw(b, "    lea rcx, [rax + rdx]\n");
     braw(b, "    mov [rip + __heap_end], rcx\n");
+    /* 记录最小块基址：mmap 不保证地址递增 */
+    braw(b, "    mov rcx, [rip + __heap_lo]\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lhg_setlo\n");
+    braw(b, "    cmp rax, rcx\n");
+    braw(b, "    jae .Lhg_lo_done\n");
+    braw(b, ".Lhg_setlo:\n");
+    braw(b, "    mov [rip + __heap_lo], rax\n");
+    braw(b, ".Lhg_lo_done:\n");
     braw(b, "    mov eax, 1\n");
     braw(b, "    leave\n");
     braw(b, "    ret\n");
@@ -9583,6 +9597,11 @@ static void emit_runtime(struct buf *b)
      * 判空在**加锁之前**：null 不必碰堆，也不需要同步 */
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_null\n");
+    /* 非堆指针（字符串字面量等静态地址）不释放：块头是字面量的长度字，
+     * 按空闲链处理会写坏 .data，第二次释放触发 double free */
+    braw(b, "    mov rax, [rip + __heap_lo]\n");
+    braw(b, "    cmp rdi, rax\n");
+    braw(b, "    jb .Lfree_null\n");
     braw(b, "    lea rax, [rdi - 8]\n");
     /* 小对象：按尺寸档挂 LIFO 链，不做排序与合并（O(1)） */
     braw(b, "    mov rdx, [rax]\n");
