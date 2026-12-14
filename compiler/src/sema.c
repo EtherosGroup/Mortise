@@ -4510,8 +4510,8 @@ static int generic_params_count(const struct mc_node *gparams)
     return n;
 }
 
-/* turbofish 显式类型实参：解析成具体类型并取个数。
- * 返回 -1 = 已报错（未知类型 / 当前上下文的类型参数），0 = 未写显式实参，n = 个数。
+/* turbofish 显式类型实参：解析成具体类型并取个数
+ * 返回 -1 = 已报错（未知类型 / 当前上下文的类型参数），0 = 未写显式实参，n = 个数
  * 未知类型由 resolve_type 报；上下文类型参数不能做实参与推断路径同一口径 */
 static int resolve_explicit_type_args(struct mc_sema *s, const struct mc_generics *targs,
                                       mc_src_loc loc, const struct mc_type *out[SEMA_MAX_CALL_ARGS])
@@ -4690,7 +4690,7 @@ static struct mc_member *instantiate_selected_generic(struct mc_sema *s, const s
     }
     struct sig_env binds;
     if (xn > 0) {
-        /* turbofish：显式实参优先，不再推断。个数必须在进入实例化前对上，
+        /* turbofish：显式实参优先，不再推断；个数必须在进入实例化前对上，
          * 否则各类型参数会错位绑定 */
         int want = generic_params_count(gparams);
         if (want != xn) {
@@ -5360,7 +5360,7 @@ static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const c
         }
         return 0;
     }
-    /* turbofish：显式类型实参只对泛型方法成立。个数在进入候选选择前核对，
+    /* turbofish：显式类型实参只对泛型方法成立；个数在进入候选选择前核对，
      * 避免「按实参推断失败」把个数的真实原因盖成「没有匹配的重载」 */
     if (xt && xn > 0) {
         int any_generic = 0, any_count = 0, want = 0;
@@ -6944,6 +6944,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!sym->ns) { sema_err(s, fn->loc, "'%s' has no namespace", qns); return NULL; }
         if (sym->kind == SYM_CLASS) {
             /* ns::C(args) 构造调用：与 MCN_IDENT 的 C(args) 同一解析 */
+            if (c->type_args) {
+                sema_err(s, fn->loc, "class '%s::%s' does not take explicit type arguments in a call "
+                                     "(write '%s::%s<...>(...)' or 'new %s::%s<...>(...)')",
+                         qns, nm->name, qns, nm->name, qns, nm->name);
+                return NULL;
+            }
             struct mc_class *cc = (struct mc_class *)sym->node;
             struct call_choice ch;
             int ok = resolve_ctor_call(s, cc, c->args, fn->loc, NULL, NULL, 0, &ch);
@@ -6968,6 +6974,11 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。**只允许出现在构造器里** ——
          * 只查「在类里 / 有父类」时，方法体里的 `super()` 静默通过
          * （`Sub.m()` 里调用会重跑一遍父类构造器，语义上无意义且易掩盖错误） */
+        if (c->type_args) {
+            sema_err(s, fn->loc, "constructor call does not take explicit type arguments "
+                                 "(remove the type arguments)");
+            return NULL;
+        }
         if (!s->cur_class) { sema_err(s, fn->loc, "'super(...)' used outside a class"); return NULL; }
         if (!s->in_ctor)
             sema_err(s, fn->loc, "'super(...)' is only allowed in a constructor (规范 7.10)");

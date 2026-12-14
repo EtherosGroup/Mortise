@@ -1,0 +1,11 @@
+package e;
+
+interface Named { s32 name(); }
+class Plain { public s32 v; public Plain(s32 x) { this.v = x; } }
+
+s32 twice<T require Named>(T x) { return x.name() * 2; }
+
+s32 main() {
+    Plain p = new Plain(3);
+    return twice::<Plain>(p);
+}

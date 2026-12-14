@@ -1,0 +1,13 @@
+package cg;
+
+T identity<T>(T x) { return x; }
+
+s32 main() {
+    s64 big = identity::<s64>(2);
+    big = big << 40;
+    if ((big >> 40) != 2) return 1;
+    s64 seven = identity::<s64>(7);
+    if (seven != 7) return 2;
+    s32 narrowed = identity::<s32>(9);
+    return narrowed;
+}

@@ -1,0 +1,7 @@
+package e;
+
+T identity<T>(T x) { return x; }
+
+s32 main() {
+    return (s32)identity::<s32, s64>(1);
+}

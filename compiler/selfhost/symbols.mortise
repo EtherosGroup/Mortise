@@ -208,6 +208,7 @@ s32 kErrArrayLiteralMisplaced() { return 23; }
 s32 kErrInterfaceImplements() { return 21; }
 s32 kErrUnexpectedExprToken() { return 31; }
 s32 kErrExpectedExpression() { return 32; }
+s32 kErrExpectedLparenAfterTypeArgs() { return 33; }
 s32 kErrGenericExtendsUse() { return 9; }
 s32 kErrGenericRequireUse() { return 10; }
 s32 kErrExpectedTypeName() { return 5; }
@@ -2943,6 +2944,19 @@ class Parser {
                 m.a = e;
                 if (nm >= 0) { m.s1 = this.tokenText(nm); }
                 e = m;
+            } else if (this.punctIs(0, kOpDColon()) && this.punctIs(1, kOpLt())) {
+                this.adv();
+                this.parseGenericsIf();
+                if (!this.punctIs(0, kOpLParen())) {
+                    this.setErr(kErrExpectedLparenAfterTypeArgs());
+                    stop = true;
+                } else {
+                    this.adv();
+                    Node tc = this.mk(kNCall());
+                    tc.a = e;
+                    tc.list = this.parseExprList();
+                    e = tc;
+                }
             } else if (this.punctIs(0, kOpDColon())) {
                 this.adv();
                 s32 nm = this.expectIdent();
@@ -3184,6 +3198,8 @@ void renderErrMsg(Parser& p, Out& o) {
         o.putLit("unexpected token in expression");
     } else if (p.errCode == kErrExpectedExpression()) {
         o.putLit("expected expression");
+    } else if (p.errCode == kErrExpectedLparenAfterTypeArgs()) {
+        o.putLit("expected '(' after explicit type arguments");
     }
 }
 
@@ -3257,23 +3273,26 @@ void jsonStrCap(Out& b, Out& s, s32 cap) {
 }
 
 /* 类型还原：与 compiler/src/symbols.c 的 type_text 同形 */
-void typeText(Out& b, Type t) {
+void typeText(Out& b, Type& t) {
     if (t == null) {
         b.putLit("void");
         return;
     }
     if (t.tkind == kTyPtr()) {
-        typeText(b, t.elem);
+        Type& e1 = t.elem;
+        typeText(b, e1);
         b.put('*');
         return;
     }
     if (t.tkind == kTyRef()) {
-        typeText(b, t.elem);
+        Type& e2 = t.elem;
+        typeText(b, e2);
         b.put('&');
         return;
     }
     if (t.tkind == kTyArray()) {
-        typeText(b, t.elem);
+        Type& e3 = t.elem;
+        typeText(b, e3);
         b.put('[');
         b.put(']');
         return;
@@ -3291,7 +3310,7 @@ void typeText(Out& b, Type t) {
     }
 }
 
-void paramsText(Out& b, Seq params) {
+void paramsText(Out& b, Seq& params) {
     b.put('(');
     if (params != null) {
         s32 i = 0;
@@ -3302,7 +3321,8 @@ void paramsText(Out& b, Seq params) {
                 if (!first) { b.putLit(", "); }
                 first = false;
                 if ((p.flags & kFlVarargs()) != 0) { b.putLit("..."); }
-                typeText(b, p.ty);
+                Type& pt = p.ty;
+                typeText(b, pt);
                 if (p.s1 != null) { b.put(' '); b.putStr(p.s1); }
             }
             i = i + 1;
@@ -3311,7 +3331,7 @@ void paramsText(Out& b, Seq params) {
     b.put(')');
 }
 
-void implementsText(Out& b, Node idn) {
+void implementsText(Out& b, Node& idn) {
     if (idn == null || idn.kind != kNIdent()) {
         b.put('?');
         return;
@@ -3326,8 +3346,14 @@ void implementsText(Out& b, Node idn) {
             if (g.kind == kNParam()) {
                 if (!first) { b.putLit(", "); }
                 first = false;
-                if (g.ty != null) { typeText(b, g.ty); }
-                else if (g.s1 != null) { b.putStr(g.s1); } else { b.put('?'); }
+                if (g.ty != null) {
+                    Type& gt = g.ty;
+                    typeText(b, gt);
+                } else if (g.s1 != null) {
+                    b.putStr(g.s1);
+                } else {
+                    b.put('?');
+                }
             }
             i = i + 1;
         }
@@ -3338,53 +3364,56 @@ void implementsText(Out& b, Node idn) {
 void rememberFile(SymCtx& c) {
     if (c.haveFile) { return; }
     c.haveFile = true;
-    jsonStr(c.files, c.path);
+    Out& files = c.files;
+    jsonStr(files, c.path);
 }
 
 void addSymbol(SymCtx& c, char[] name, char[] kind, s32 ln, s32 cl,
                char[] container, char[] detail) {
     if (name == null) { return; }
     rememberFile(c);
-    if (c.nsym > 0) { c.syms.put(','); }
+    Out& syms = c.syms;
+    if (c.nsym > 0) { syms.put(','); }
     c.nsym = c.nsym + 1;
-    c.syms.putLit("{\"name\":");
-    jsonStr(c.syms, name);
-    c.syms.putLit(",\"kind\":");
-    jsonStr(c.syms, kind);
-    c.syms.putLit(",\"file\":");
-    jsonStr(c.syms, c.path);
-    c.syms.putLit(",\"line\":");
-    c.syms.num(lineZero(ln));
-    c.syms.putLit(",\"col\":");
-    c.syms.num(cl);
-    c.syms.putLit(",\"container\":");
-    jsonStr(c.syms, container);
-    c.syms.putLit(",\"detail\":");
-    jsonStr(c.syms, detail);
-    c.syms.put('}');
+    syms.putLit("{\"name\":");
+    jsonStr(syms, name);
+    syms.putLit(",\"kind\":");
+    jsonStr(syms, kind);
+    syms.putLit(",\"file\":");
+    jsonStr(syms, c.path);
+    syms.putLit(",\"line\":");
+    syms.num(lineZero(ln));
+    syms.putLit(",\"col\":");
+    syms.num(cl);
+    syms.putLit(",\"container\":");
+    jsonStr(syms, container);
+    syms.putLit(",\"detail\":");
+    jsonStr(syms, detail);
+    syms.put('}');
 }
 
 void addSymbolCap(SymCtx& c, char[] name, char[] kind, s32 ln, s32 cl,
                   char[] container, Out& detail, s32 cap) {
     if (name == null) { return; }
     rememberFile(c);
-    if (c.nsym > 0) { c.syms.put(','); }
+    Out& syms = c.syms;
+    if (c.nsym > 0) { syms.put(','); }
     c.nsym = c.nsym + 1;
-    c.syms.putLit("{\"name\":");
-    jsonStr(c.syms, name);
-    c.syms.putLit(",\"kind\":");
-    jsonStr(c.syms, kind);
-    c.syms.putLit(",\"file\":");
-    jsonStr(c.syms, c.path);
-    c.syms.putLit(",\"line\":");
-    c.syms.num(lineZero(ln));
-    c.syms.putLit(",\"col\":");
-    c.syms.num(cl);
-    c.syms.putLit(",\"container\":");
-    jsonStr(c.syms, container);
-    c.syms.putLit(",\"detail\":");
-    jsonStrCap(c.syms, detail, cap);
-    c.syms.put('}');
+    syms.putLit("{\"name\":");
+    jsonStr(syms, name);
+    syms.putLit(",\"kind\":");
+    jsonStr(syms, kind);
+    syms.putLit(",\"file\":");
+    jsonStr(syms, c.path);
+    syms.putLit(",\"line\":");
+    syms.num(lineZero(ln));
+    syms.putLit(",\"col\":");
+    syms.num(cl);
+    syms.putLit(",\"container\":");
+    jsonStr(syms, container);
+    syms.putLit(",\"detail\":");
+    jsonStrCap(syms, detail, cap);
+    syms.put('}');
 }
 
 char[] classKindText(s32 k) {
@@ -3395,84 +3424,88 @@ char[] classKindText(s32 k) {
 }
 
 char[] overrideName() {
-    char[] n = new char[2];
-    n[0] = (char)21;
-    n[1] = 0;
+    char[] n = new char[]{ (char)21, (char)0 };
     return n;
 }
 
 void addClassSymbol(SymCtx& c, Node& cl, char[] kind, Out& detail, s32 cap) {
     if (cl == null || cl.s1 == null) { return; }
     rememberFile(c);
-    if (c.nsym > 0) { c.syms.put(','); }
+    Out& syms = c.syms;
+    if (c.nsym > 0) { syms.put(','); }
     c.nsym = c.nsym + 1;
-    c.syms.putLit("{\"name\":");
-    jsonStr(c.syms, cl.s1);
-    c.syms.putLit(",\"kind\":");
-    jsonStr(c.syms, kind);
-    c.syms.putLit(",\"file\":");
-    jsonStr(c.syms, c.path);
-    c.syms.putLit(",\"line\":");
-    c.syms.num(lineZero(cl.ln));
-    c.syms.putLit(",\"col\":");
-    c.syms.num(cl.cl);
-    c.syms.putLit(",\"container\":\"\"");
-    c.syms.putLit(",\"detail\":");
-    jsonStrCap(c.syms, detail, cap);
+    syms.putLit("{\"name\":");
+    jsonStr(syms, cl.s1);
+    syms.putLit(",\"kind\":");
+    jsonStr(syms, kind);
+    syms.putLit(",\"file\":");
+    jsonStr(syms, c.path);
+    syms.putLit(",\"line\":");
+    syms.num(lineZero(cl.ln));
+    syms.putLit(",\"col\":");
+    syms.num(cl.cl);
+    syms.putLit(",\"container\":\"\"");
+    syms.putLit(",\"detail\":");
+    jsonStrCap(syms, detail, cap);
     if (cl.s2 != null) {
-        c.syms.putLit(",\"parent\":");
-        jsonStr(c.syms, cl.s2);
+        syms.putLit(",\"parent\":");
+        jsonStr(syms, cl.s2);
     }
     if (cl.list2 != null && cl.list2.n > 0) {
-        c.syms.putLit(",\"implements\":[");
+        syms.putLit(",\"implements\":[");
         s32 i = 0;
         while (i < cl.list2.n) {
-            if (i > 0) { c.syms.put(','); }
+            if (i > 0) { syms.put(','); }
+            Node& idn = cl.list2.items[i];
             Out tmp = new Out(64);
-            implementsText(tmp, cl.list2.items[i]);
-            jsonStr(c.syms, tmp.toStr());
+            implementsText(tmp, idn);
+            jsonStr(syms, tmp.toStr());
             i = i + 1;
         }
-        c.syms.put(']');
+        syms.put(']');
     }
     if (cl.gen != null) {
-        c.syms.putLit(",\"typeParams\":[");
+        syms.putLit(",\"typeParams\":[");
         bool first = true;
         s32 k = 0;
         while (k < cl.gen.n) {
             Node& gp = cl.gen.items[k];
             if (gp.s1 != null) {
-                if (!first) { c.syms.put(','); }
+                if (!first) { syms.put(','); }
                 first = false;
-                jsonStr(c.syms, gp.s1);
+                jsonStr(syms, gp.s1);
             }
             k = k + 1;
         }
-        c.syms.put(']');
+        syms.put(']');
     }
-    c.syms.put('}');
+    syms.put('}');
 }
 
 void exportMember(SymCtx& c, Node& m, char[] cls) {
     if (m.kind == kNField()) {
         Out d = new Out(64);
-        typeText(d, m.ty);
+        Type& ty = m.ty;
+        typeText(d, ty);
         addSymbolCap(c, m.s1, "field", m.ln, m.cl, cls, d, 511);
         return;
     }
     if (m.kind == kNMethod()) {
         Out d = new Out(96);
-        typeText(d, m.ty);
+        Type& ty = m.ty;
+        typeText(d, ty);
         d.put(' ');
         if (m.s1 != null) { d.putStr(m.s1); }
-        paramsText(d, m.list);
+        Seq& ps = m.list;
+        paramsText(d, ps);
         addSymbolCap(c, m.s1, "method", m.ln, m.cl, cls, d, 511);
         return;
     }
     if (m.kind == kNConstructor()) {
         Out d = new Out(96);
         if (m.s1 != null) { d.putStr(m.s1); } else if (cls != null) { d.putStr(cls); }
-        paramsText(d, m.list);
+        Seq& ps2 = m.list;
+        paramsText(d, ps2);
         addSymbolCap(c, m.s1, "constructor", m.ln, m.cl, cls, d, 511);
         return;
     }
@@ -3487,14 +3520,16 @@ void exportMember(SymCtx& c, Node& m, char[] cls) {
     if (m.kind == kNTransform()) {
         Out d = new Out(96);
         d.putLit("transform ");
-        typeText(d, m.ty);
+        Type& ty2 = m.ty;
+        typeText(d, ty2);
         addSymbolCap(c, "transform", "transform", m.ln, m.cl, cls, d, 511);
         return;
     }
     if (m.kind == kNFrom()) {
         Out d = new Out(96);
         d.putLit("from ");
-        typeText(d, m.ty);
+        Type& ty3 = m.ty;
+        typeText(d, ty3);
         addSymbolCap(c, "from", "from", m.ln, m.cl, cls, d, 511);
         return;
     }
@@ -3544,10 +3579,12 @@ void exportTop(SymCtx& c, Node& root) {
         Node& n = root.list.items[i];
         if (n.kind == kNMethod()) {
             Out d = new Out(128);
-            typeText(d, n.ty);
+            Type& ty = n.ty;
+            typeText(d, ty);
             d.put(' ');
             if (n.s1 != null) { d.putStr(n.s1); }
-            paramsText(d, n.list);
+            Seq& ps = n.list;
+            paramsText(d, ps);
             addSymbol(c, n.s1, "function", n.ln, n.cl, "", d.toStr());
         } else if (n.kind == kNClass()) {
             exportClass(c, n);
@@ -3559,7 +3596,8 @@ void exportTop(SymCtx& c, Node& root) {
                     Node& p = n.list.items[k];
                     if (p.kind == kNParam()) {
                         Out d = new Out(64);
-                        typeText(d, p.ty);
+                        Type& pt = p.ty;
+                        typeText(d, pt);
                         d.put(' ');
                         if (p.s1 != null) { d.putStr(p.s1); } else { d.put('?'); }
                         addSymbolCap(c, p.s1, "annotationParam", p.ln, p.cl, n.s1, d, 255);

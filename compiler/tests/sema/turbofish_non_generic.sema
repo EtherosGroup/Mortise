@@ -1,0 +1,2 @@
+sema error: line 6 col 11: function 'plain' is not generic (remove the type arguments)
+semantic check failed: 1 error(s)
