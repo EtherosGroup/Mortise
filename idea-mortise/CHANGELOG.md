@@ -2,6 +2,32 @@
 
 本文件记录 `idea-mortise`（JetBrains IDEA 插件）的可见变更。格式按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [未发布] - 2026-12-15
+
+### 新增
+
+- **编译器内建命名空间接入**：`sys::` / `memory::` 的函数不在符号索引与标准库里，
+  以前在编辑器里既补不出来也看不到文档（LSP 关闭时完全没有）。新增
+  `com.mortise.idea.lang.MortiseBuiltins`（memory 3 项 + sys 39 项：宿主 I/O、原子操作、线程 / 协程、
+  futex），接到补全（`sys::` / `memory::` 成员与命名空间本体）、快速文档（限定成员给签名，命名空间给成员概览）、
+  参数提示（`sys::write(` 给签名并高亮当前实参）。语言服务器的 `BUILTIN_NS_FUNCS` 同步补齐到同一份词表；
+  `MortiseBuiltinsTableTest` 逐项核对 Java 词表与 LSP 词表、并用 `mortisec --check` 确认编译器仍然认识每一项（带一条负例）
+- **`require` 上下文关键字**：泛型声明的 `<T require A & B>` 里，`require` 以前按普通标识符着色，
+  词表、补全与文档里也没有它。现在进 `MortiseKeywords` 的上下文关键字组（词表 6 → 7），
+  `MortiseContextualWords` 在类型声明的泛型参数表里着色，作变量 / 字段 / 方法名时保持标识符样式；
+  `vscode-mortise` 的 `keywords.js`、tmLanguage grammar 与两份自检脚本同步（grammar 侧只用前瞻，
+  不改保留字表）
+- **工具链信息带编译器版本**：`mortisec --version` 的 `mortisec <版本> / abi / commit / target` 合成一行
+  显示在工具链弹窗与「Mortise」面板（`CompilerRunner.version`，后台线程执行，EDT 上直接跳过）；
+  取不到时显示「未知」
+
+### 修复
+
+- **`MortiseKeywords` 的保留字计数**：注释写 42 个，实际与规范 §2.3 一致为 40 个
+- **`check-lang.mjs` 的泛型样例**：`GENERIC_LT` / `GENERIC_GT` / `TYPE_ARGUMENT` 样例还在用旧的
+  `<T extends X>` 写法，改成 `<T require X>`；另加一条静态检查：词表里的每个上下文关键字都必须出现在
+  `MortiseContextualWords` 里
+
 ## [0.2.0] - 2026-12-13
 
 ### 修复

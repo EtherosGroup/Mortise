@@ -59,6 +59,9 @@ public final class MortiseDocumentationProvider implements DocumentationProvider
                 && type == MortiseTokenTypes.IDENTIFIER)) {
             return keywordDoc(keyword);
         }
+        /* 编译器内建命名空间（sys / memory）的成员与概览：符号索引里没有这些声明 */
+        String builtin = builtinDoc(element, word);
+        if (builtin != null) return builtin;
         if (type != MortiseTokenTypes.IDENTIFIER
                 && type != MortiseTokenTypes.TYPE_DECLARATION
                 && type != MortiseTokenTypes.TYPE_REFERENCE
@@ -122,6 +125,41 @@ public final class MortiseDocumentationProvider implements DocumentationProvider
         StringBuilder doc = new StringBuilder();
         doc.append("<b>").append(StringUtil.escapeXml(unitPath)).append("</b> — 命名空间");
         doc.append("<p>").append(StringUtil.escapeXml(String.join(", ", names))).append("</p>");
+        return doc.toString();
+    }
+
+    /* 内建：限定成员给签名，命名空间本体（后跟 ::）给概览 */
+    private static @Nullable String builtinDoc(@NotNull PsiElement element, @NotNull String word) {
+        PsiFile file = element.getContainingFile();
+        if (file == null) return null;
+        String text = file.getText();
+        int start = element.getTextOffset();
+        int end = start + element.getTextLength();
+        MortiseBuiltins.Builtin member = MortiseBuiltins.memberAt(text, start, end);
+        if (member != null) return builtinMemberDoc(member);
+        if (!MortiseBuiltins.isNamespace(word) || !MortiseBuiltins.followedByMemberAccess(text, end)) {
+            return null;
+        }
+        return builtinNamespaceDoc(word);
+    }
+
+    private static @NotNull String builtinMemberDoc(@NotNull MortiseBuiltins.Builtin builtin) {
+        StringBuilder doc = new StringBuilder();
+        doc.append("<b>").append(StringUtil.escapeXml(builtin.qualifiedName())).append("</b>");
+        doc.append(" — 内建函数");
+        doc.append("<p><code>").append(StringUtil.escapeXml(builtin.signature())).append("</code></p>");
+        doc.append("<p>").append(StringUtil.escapeXml(builtin.summary())).append("</p>");
+        doc.append("<p>编译器内建，无需 import</p>");
+        return doc.toString();
+    }
+
+    private static @NotNull String builtinNamespaceDoc(@NotNull String namespace) {
+        List<String> names = new ArrayList<>();
+        for (MortiseBuiltins.Builtin builtin : MortiseBuiltins.members(namespace)) names.add(builtin.name());
+        StringBuilder doc = new StringBuilder();
+        doc.append("<b>").append(StringUtil.escapeXml(namespace)).append("</b> — 编译器内建命名空间");
+        doc.append("<p>").append(StringUtil.escapeXml(String.join(", ", names))).append("</p>");
+        doc.append("<p>无需 import，以 ").append(StringUtil.escapeXml(namespace)).append("::名字 调用</p>");
         return doc.toString();
     }
 

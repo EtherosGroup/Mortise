@@ -1,0 +1,64 @@
+/* mortise.io.fs：walk 的失败分支（空间不足 / 非目录 / 深度上限） */
+package demo.fswalklimit;
+
+import mortise.io.fs::*;
+
+/* 追加 levels 级 /d */
+char[] extend(char[] base, s32 levels) {
+    s32 n = 0;
+    foreach (char c in base) { n = n + 1; }
+    char[] p = new char[n + levels * 2];
+    s32 i = 0;
+    while (i < n) { p[i] = base[i]; i = i + 1; }
+    s32 l = 0;
+    while (l < levels) {
+        p[i] = '/'; p[i + 1] = 'd';
+        i = i + 2;
+        l = l + 1;
+    }
+    return p;
+}
+
+s32 main() {
+    char[] root = "build/stdlib/fswalk_limit";
+    removeAll(root);
+    if (mkdirAll("build/stdlib/fswalk_limit/a/b") != 0) return 1;
+    if (writeFile("build/stdlib/fswalk_limit/a/b/f.txt", "f") != 1) return 2;
+
+    /* out 只有 1 字节 */
+    char[] tiny = new char[1];
+    if (walk(root, tiny, 1) != -1) return 3;
+
+    /* 不存在的目录 */
+    char[] buf = new char[4096];
+    if (walk("build/stdlib/fswalk_limit/none", buf, 4096) != -1) return 4;
+
+    /* 普通文件不是目录 */
+    if (walk("build/stdlib/fswalk_limit/a/b/f.txt", buf, 4096) != -1) return 5;
+
+    /* 空目录：0 条 */
+    if (mkdirAll("build/stdlib/fswalk_limit/empty") != 0) return 6;
+    if (walk("build/stdlib/fswalk_limit/empty", buf, 4096) != 0) return 7;
+
+    /* 刚好容纳一条路径 */
+    char[] one = "build/stdlib/fswalk_limit/a/b/f.txt";
+    s32 len = 0;
+    foreach (char c in one) { len = len + 1; }
+    char[] exact = new char[len + 1];
+    if (walk(root, exact, (usize)(len + 1)) != 1) return 8;
+    if (walk(root, exact, (usize)len) != -1) return 9;
+
+    /* 66 层：超过上限 */
+    char[] deepBase = "build/stdlib/fswalk_limit/deep";
+    char[] deep = extend(deepBase, 66);
+    if (mkdirAll(deep) != 0) return 10;
+    if (walk(root, buf, 4096) != -1) return 11;
+
+    /* 从第 5 层起删 */
+    /* 剩余层数回到上限内 */
+    char[] mid = extend(deepBase, 5);
+    if (removeAll(mid) != 0) return 12;
+    if (removeAll(root) != 0) return 13;
+    if (stat(root) != null) return 14;
+    return 0;
+}

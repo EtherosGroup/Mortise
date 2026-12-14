@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "Mortise",
-  "description": "Mortise 语言高亮：注释（含文档注释）、字符串、字符、数字、注解、关键字（含上下文关键字 from/transform/move/iteration/finally/in）、基础类型、常量、泛型、类型后缀、运算符、标点。词表与运算符对齐 mortise-spec.md §2.3/§3.1 与 compiler/src/lexer.c",
+  "description": "Mortise 语言高亮：注释（含文档注释）、字符串、字符、数字、注解、关键字（含上下文关键字 from/transform/move/iteration/finally/in/require）、基础类型、常量、泛型、类型后缀、运算符、标点。词表与运算符对齐 mortise-spec.md §2.3/§3.1 与 compiler/src/lexer.c",
   "scopeName": "source.mortise",
   "patterns": [
     {
@@ -246,7 +246,7 @@
       ]
     },
     "keywords": {
-      "description": "保留字：规范 §2.3 的 40 个（true/false/null 放在 constants 里）；上下文关键字 from / transform / move / iteration / finally / in 单独一组：只在语法形态明确的位置是关键字（from/transform/iteration 仅在类成员声明形态、move 仅在 foreach 的 in 之后、finally/in 由 parser 按文本匹配），lexer 按标识符切",
+      "description": "保留字：规范 §2.3 的 40 个（true/false/null 放在 constants 里）；上下文关键字 from / transform / move / iteration / finally / in / require 单独一组：只在语法形态明确的位置是关键字（from/transform/iteration 仅在类成员声明形态、require 仅在泛型参数表里、move 仅在 foreach 的 in 之后、finally/in 由 parser 按文本匹配），lexer 按标识符切",
       "patterns": [
         {
           "name": "keyword.control.mortise",
@@ -267,6 +267,10 @@
         {
           "name": "keyword.control.contextual.mortise",
           "match": "\\b(in)\\s+(move)\\b(?=\\s+(?:[A-Za-z_]|\\*))"
+        },
+        {
+          "name": "keyword.control.contextual.mortise",
+          "match": "\\brequire\\b(?=\\s+[A-Za-z_][\\w$.:]*(?:\\s*<[^{}]*>)?\\s*(?:&|>|,))"
         },
         {
           "name": "keyword.control.contextual.mortise",

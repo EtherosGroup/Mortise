@@ -129,6 +129,13 @@ public final class MortiseEditorTest extends BasePlatformTestCase {
                 contextualWords("class A { void f() { try { } catch (B b) { } finally { } } }"));
         assertEquals(List.of("iteration"),
                 contextualWords("class A implements I { override iteration s32 { return xs; } }"));
+        // require 只在类型声明的泛型参数表里是关键字
+        assertEquals(List.of("require"),
+                contextualWords("class Box<T require Drawable> { }"));
+        assertEquals(List.of("require", "require"),
+                contextualWords("class Box<T require A & B, E require D> { s32 value; }"));
+        assertEquals(List.of(),
+                contextualWords("class A { s32 f() { s32 require = 1; return require; } }"));
     }
 
     private static List<String> contextualWords(String text) {

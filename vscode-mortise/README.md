@@ -6,10 +6,10 @@ Mortise 语言支持扩展：语法高亮、编译器诊断、悬停与补全、
 
 | 能力 | 内容 |
 | --- | --- |
-| 高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `from` / `transform` / `move` / `iteration` / `finally` / `in`）、基础类型、内置常量、运算符、泛型 |
+| 高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `from` / `transform` / `move` / `iteration` / `finally` / `in` / `require`）、基础类型、内置常量、运算符、泛型 |
 | 编译器诊断 | 打开或保存时调用 `mortisec check`（未保存内容写同目录临时快照再检查），把词法 / 语法 / 语义错误显示为问题，来源标注 `mortisec` |
 | 本地诊断 | 不依赖编译器的轻量规则：跳转之后的不可达语句、括号不平衡，来源标注 `mortise` |
-| 悬停 | 40 个关键字 + 6 个上下文关键字（`from`、`transform`、`move`、`iteration`、`finally`、`in`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
+| 悬停 | 40 个关键字 + 7 个上下文关键字（`from`、`transform`、`move`、`iteration`、`finally`、`in`、`require`）+ 16 个基础类型：codicon 图标、中文名、一句话语义、规范出处、可点击的文档链接 |
 | 补全 | 同上三类，带与悬停相同的说明；`import <路径>` 语境下补全**命名空间路径**（标准库各层 `mortise.<层>.<库名>`（`mortise.lang.*` / `mortise.util.*` / `mortise.io.*` / `mortise.text.*` / `mortise.time.*` / `mortise.security.*` / `mortise.data.*` / `mortise.net.*`）+ 工作区 `package.namespace`，按前缀过滤、5 秒缓存） |
 | 代码片段 | 30 条当前语法片段：类、泛型、复制类型、接口、抽象类、枚举、注解、控制流、转换、按值遍历（move）、迭代协议（iteration）、构造函数 / 析构函数、导入等，输入前缀后从补全列表展开 |
 | 行内提示 | 可选：关键字后就地显示中文名；调用点实参前显示**形参名**（`mortise.inlayHints.parameterNames`，默认关；签名来自 `--symbols-json`）；声明签名**右侧**显示「N 处引用」（`mortise.inlayHints.referenceCounts`，默认开 —— 取代原先占一行的代码镜头） |
@@ -456,7 +456,7 @@ npm run build           # 打包 VSIX（只要 payload 清单用 python3 tools/b
 
 - 扩展只做语法高亮、本地轻量诊断、悬停、补全与代码片段，**不做语义分析**：类型、作用域、所有权等语义以编译器为准。
 - 错误提示来自 `mortisec`：扩展只负责调用与展示，诊断文本与行号以编译器输出为准。
-- `from` / `transform` / `move` / `iteration` / `finally` / `in` 是**上下文关键字**：不在保留字表里，只在语法形态明确的位置按关键字识别（from/transform/iteration 仅在类成员声明形态、move 仅在 foreach 的 `in` 之后、finally/in 由 parser 按文本匹配）；grammar 只在声明形态高亮，与它们同名的变量/字段/方法仍然合法。
+- `from` / `transform` / `move` / `iteration` / `finally` / `in` / `require` 是**上下文关键字**：不在保留字表里，只在语法形态明确的位置按关键字识别（from/transform/iteration 仅在类成员声明形态、require 仅在泛型参数表里、move 仅在 foreach 的 `in` 之后、finally/in 由 parser 按文本匹配）；grammar 只在声明形态高亮，与它们同名的变量/字段/方法仍然合法。
 - 着色对应规范章节：§2.1 注释、§2.2 标识符、§2.3 关键字、§2.4 字面量、§3.1 基础类型、§15.3 `uptr` / `sptr`。
 
 ## 文档导航

@@ -42,7 +42,7 @@ public final class MortiseParameterInfoHandler implements ParameterInfoHandler<P
         }
     }
 
-    record Call(@NotNull String name, int openParen, int currentIndex) {
+    record Call(@NotNull String name, @NotNull String namespace, int openParen, int currentIndex) {
     }
 
     @Override
@@ -51,7 +51,11 @@ public final class MortiseParameterInfoHandler implements ParameterInfoHandler<P
         if (!enabled(file)) return null;
         Call call = callAt(file.getText(), context.getOffset());
         if (call == null) return null;
-        candidates = signatures(file, call.name());
+        /* 内建命名空间（sys / memory）的签名不在符号索引里，单独取 */
+        MortiseBuiltins.Builtin builtin = MortiseBuiltins.find(call.namespace(), call.name());
+        candidates = builtin == null
+                ? signatures(file, call.name())
+                : List.of(new Signature(builtin.signature(), parameters(builtin.signature())));
         if (candidates.isEmpty()) return null;
         context.setItemsToShow(candidates.toArray());
         return file;
@@ -145,14 +149,19 @@ public final class MortiseParameterInfoHandler implements ParameterInfoHandler<P
             else break;
         }
         if (nameStart >= nameEnd) return null;
-        String name = masked.substring(nameStart, nameEnd);
-        int colon = name.lastIndexOf("::");
-        if (colon >= 0) name = name.substring(colon + 2);
+        String qualified = masked.substring(nameStart, nameEnd);
+        String namespace = "";
+        String name = qualified;
+        int colon = qualified.lastIndexOf("::");
+        if (colon >= 0) {
+            namespace = qualified.substring(0, colon);
+            name = qualified.substring(colon + 2);
+        }
         if (name.isEmpty()) return null;
         if (Set.of("if", "while", "for", "foreach", "switch", "catch", "return", "new", "sizeof").contains(name)) {
             return null;
         }
-        return new Call(name, open, currentParameterIndex(text, open, offset));
+        return new Call(name, namespace, open, currentParameterIndex(text, open, offset));
     }
 
     /* 当前实参序号：从 ( 之后到光标，顶层逗号计数 */

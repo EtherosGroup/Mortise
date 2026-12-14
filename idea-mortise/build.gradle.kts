@@ -169,7 +169,7 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.test {
     useJUnit()
     /* 冒烟测试需要真实字体环境：headless 下 FontInfo 拿不到 FontRenderContext */
-    systemProperty("java.awt.headless", "false")
+    systemProperty("java.awt.headless", providers.gradleProperty("testHeadless").orNull ?: "false")
     environment("DISPLAY", System.getenv("DISPLAY") ?: ":0")
 }
 

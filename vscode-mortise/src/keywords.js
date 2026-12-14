@@ -54,12 +54,13 @@ const KEYWORDS = [
 /* 上下文关键字（规范 §2.3）：只在语法形态明确的位置是关键字
  * from / transform 在类成员声明位置（from <类型> <变量> { / transform <类型> {）
  * iteration 在类成员声明位置（iteration <类型> ; 或 {）；move 在 foreach 的 in 之后的 place 前
- * finally / in 由 parser 按文本匹配 */
+ * require 在类型声明的泛型参数表里、类型参数名之后；finally / in 由 parser 按文本匹配 */
 const CONTEXTUAL_KEYWORDS = [
     { id: "from",      name: "来源转换",   icon: "arrow-right",     kind: "keyword", doc: "其它类型 → 本类的转换（仅声明位置）",   spec: "§7.11", docs: { file: "02-词法与类型.md", heading: "7.2 用户定义转换 `transform` / `from`" } },
     { id: "transform", name: "转换为",     icon: "arrow-swap",      kind: "keyword", doc: "本类 → 其它类型的转换（仅声明位置）",   spec: "§7.11", docs: { file: "02-词法与类型.md", heading: "7.2 用户定义转换 `transform` / `from`" } },
     { id: "move",      name: "按值遍历",   icon: "arrow-right",     kind: "keyword", doc: "foreach 里按值消费数组（循环后源失效）", spec: "§11",   docs: { file: "04-语句与控制流.md", heading: "4.3.3 `foreach`" } },
     { id: "iteration", name: "迭代协议",   icon: "debug-stackframe-dot", kind: "keyword", doc: "声明本类可被 foreach 遍历（返回 T[]，仅声明位置）", spec: "§7.12", docs: { file: "02-词法与类型.md", heading: "4.2.2 迭代协议 `iteration`（第 904 轮）" } },
+    { id: "require",   name: "泛型约束",   icon: "symbol-parameter", kind: "keyword", doc: "泛型类型参数的上界要求（仅类型参数表）",   spec: "§9.2",  docs: { file: "05-类、接口与泛型.md", heading: "5.10 泛型" } },
     { id: "finally",   name: "异常收尾",   icon: "debug-step-over", kind: "keyword", doc: "无论是否抛出都执行",                     spec: "§12",   docs: { file: "04-语句与控制流.md", heading: "4.7.4 `finally`" } },
     { id: "in",        name: "遍历中",     icon: "arrow-right",     kind: "keyword", doc: "foreach 的集合分隔",                     spec: "§11",   docs: { file: "04-语句与控制流.md", heading: "4.3.3 `foreach`" } },
 ];

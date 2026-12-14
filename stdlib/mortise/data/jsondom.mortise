@@ -1,0 +1,933 @@
+/*
+ * mortise.data.jsondom —— 扁平 JSON 节点文档（实现扩展；规范未定义该库）
+ *
+ * 解析一次生成并列数组，节点下标即句柄；不建对象图
+ * 键与字符串在取值时反转义；解析阶段只记原文区间
+ * 上限：深度 64、节点 100000、输入 8 MiB
+ * 重复键按源码顺序保留，child 取第一个
+ * 失败保留首处位置：failed / errLine / errCol / errMsg
+ * 合法文档的根节点恒为 0；depthOf 以根为 1
+ * kind：0 null / 1 bool / 2 number / 3 string / 4 array / 5 object
+ * 分配失败返回 null；JSON 错误返回 failed 文档
+ */
+
+package mortise.data;
+
+library namespace jsondom;
+
+/* 码点 UTF-8 长度 */
+private usize utf8Size(s32 cp) {
+    if (cp < 0x80) return 1;
+    if (cp < 0x800) return 2;
+    if (cp < 0x10000) return 3;
+    return 4;
+}
+
+/* 按 UTF-8 写入码点 */
+private usize putUtf8(char[] out, usize w, s32 cp) {
+    if (cp < 0x80) {
+        out[w] = (char)cp;
+        return w + 1;
+    }
+    if (cp < 0x800) {
+        out[w] = (char)(0xC0 | (cp >> 6));
+        out[w + 1] = (char)(0x80 | (cp & 0x3F));
+        return w + 2;
+    }
+    if (cp < 0x10000) {
+        out[w] = (char)(0xE0 | (cp >> 12));
+        out[w + 1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[w + 2] = (char)(0x80 | (cp & 0x3F));
+        return w + 3;
+    }
+    out[w] = (char)(0xF0 | (cp >> 18));
+    out[w + 1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[w + 2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[w + 3] = (char)(0x80 | (cp & 0x3F));
+    return w + 4;
+}
+
+/* 字符数组字节数 */
+private usize countChars(char[] s) {
+    usize n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+public class JsonDoc {
+    public char[] text;
+    public u8[] kind;
+    public s32[] keyOff;
+    public s32[] keyLen;
+    public s32[] valOff;
+    public s32[] valLen;
+    public bool[] bval;
+    public s32[] parent;
+    public s32[] firstChild;
+    public s32[] nextSibling;
+    public s32[] childCount;
+    public usize count;
+    public bool failed;
+    public s32 errLine;
+    public s32 errCol;
+    public char[] errMsg;
+    self usize textLen;
+    self usize pos;
+    self usize cap;
+    self s32[] lastChild;
+    self bool oom;
+
+    public JsonDoc() {
+        this.text = null;
+        this.textLen = 0;
+        this.pos = 0;
+        this.count = 0;
+        this.cap = 0;
+        this.failed = false;
+        this.errLine = 0;
+        this.errCol = 0;
+        this.errMsg = null;
+        this.oom = false;
+        if (!this.allocArrays(16)) this.oom = true;
+    }
+
+    /* 分配节点数组 */
+    private bool allocArrays(usize c) {
+        u8* probe = memory::alloc(c * 38 + 1024);
+        if (probe == null) return false;
+        memory::free(probe);
+        this.kind = new u8[c];
+        this.keyOff = new s32[c];
+        this.keyLen = new s32[c];
+        this.valOff = new s32[c];
+        this.valLen = new s32[c];
+        this.bval = new bool[c];
+        this.parent = new s32[c];
+        this.firstChild = new s32[c];
+        this.nextSibling = new s32[c];
+        this.childCount = new s32[c];
+        this.lastChild = new s32[c];
+        this.cap = c;
+        return true;
+    }
+
+    /* 容量倍增并搬移 */
+    private bool growNodes() {
+        usize ncap = this.cap * 2;
+        if (ncap > 100000) ncap = 100000;
+        u8* probe = memory::alloc((this.cap + ncap) * 38 + 4096);
+        if (probe == null) {
+            this.oom = true;
+            return false;
+        }
+        memory::free(probe);
+        u8[] nk = new u8[ncap];
+        s32[] nko = new s32[ncap];
+        s32[] nkl = new s32[ncap];
+        s32[] nvo = new s32[ncap];
+        s32[] nvl = new s32[ncap];
+        bool[] nbv = new bool[ncap];
+        s32[] npa = new s32[ncap];
+        s32[] nfc = new s32[ncap];
+        s32[] nns = new s32[ncap];
+        s32[] ncc = new s32[ncap];
+        s32[] nlc = new s32[ncap];
+        usize i = 0;
+        while (i < this.count) {
+            nk[i] = this.kind[i];
+            nko[i] = this.keyOff[i];
+            nkl[i] = this.keyLen[i];
+            nvo[i] = this.valOff[i];
+            nvl[i] = this.valLen[i];
+            nbv[i] = this.bval[i];
+            npa[i] = this.parent[i];
+            nfc[i] = this.firstChild[i];
+            nns[i] = this.nextSibling[i];
+            ncc[i] = this.childCount[i];
+            nlc[i] = this.lastChild[i];
+            i = i + 1;
+        }
+        this.kind = nk;
+        this.keyOff = nko;
+        this.keyLen = nkl;
+        this.valOff = nvo;
+        this.valLen = nvl;
+        this.bval = nbv;
+        this.parent = npa;
+        this.firstChild = nfc;
+        this.nextSibling = nns;
+        this.childCount = ncc;
+        this.lastChild = nlc;
+        this.cap = ncap;
+        return true;
+    }
+
+    /* 追加节点并挂链 */
+    private s32 newNode(u8 k, s32 p) {
+        if (this.count >= 100000) {
+            this.fail("节点数超过上限");
+            return -1;
+        }
+        if (this.count >= this.cap) {
+            if (!this.growNodes()) return -1;
+        }
+        s32 idx = (s32)this.count;
+        this.kind[idx] = k;
+        this.keyOff[idx] = -1;
+        this.keyLen[idx] = 0;
+        this.valOff[idx] = -1;
+        this.valLen[idx] = 0;
+        this.bval[idx] = false;
+        this.parent[idx] = p;
+        this.firstChild[idx] = -1;
+        this.nextSibling[idx] = -1;
+        this.childCount[idx] = 0;
+        this.lastChild[idx] = -1;
+        if (p >= 0) {
+            if (this.firstChild[p] < 0) this.firstChild[p] = idx;
+            else this.nextSibling[this.lastChild[p]] = idx;
+            this.lastChild[p] = idx;
+            this.childCount[p] = this.childCount[p] + 1;
+        }
+        this.count = this.count + 1;
+        return idx;
+    }
+
+    /* 记录首处错误位置 */
+    private void fail(char[] msg) {
+        if (this.failed) return;
+        usize at = this.pos;
+        if (at > this.textLen) at = this.textLen;
+        s32 line = 1;
+        s32 col = 1;
+        usize i = 0;
+        while (i < at) {
+            if (this.text[i] == '\n') {
+                line = line + 1;
+                col = 1;
+            } else {
+                col = col + 1;
+            }
+            i = i + 1;
+        }
+        this.failed = true;
+        this.errLine = line;
+        this.errCol = col;
+        this.errMsg = msg;
+    }
+
+    private void skipWs() {
+        while (this.pos < this.textLen) {
+            char c = this.text[this.pos];
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') return;
+            this.pos = this.pos + 1;
+        }
+    }
+
+    /* 四位十六进制值 */
+    private s32 hex4(s32 off) {
+        s32 v = 0;
+        s32 i = 0;
+        while (i < 4) {
+            char c = this.text[off + i];
+            s32 d = -1;
+            if (c >= '0' && c <= '9') d = (s32)c - 48;
+            else if (c >= 'a' && c <= 'f') d = (s32)c - 87;
+            else if (c >= 'A' && c <= 'F') d = (s32)c - 55;
+            if (d < 0) return -1;
+            v = v * 16 + d;
+            i = i + 1;
+        }
+        return v;
+    }
+
+    /* 校验并越过转义 */
+    private bool skipEscape() {
+        usize at = this.pos;
+        this.pos = this.pos + 1;
+        if (this.pos >= this.textLen) {
+            this.pos = at;
+            this.fail("非法转义");
+            return false;
+        }
+        char e = this.text[this.pos];
+        if (e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' ||
+            e == 'n' || e == 'r' || e == 't') {
+            this.pos = this.pos + 1;
+            return true;
+        }
+        if (e == 'u') {
+            if (this.pos + 4 >= this.textLen || this.hex4((s32)this.pos + 1) < 0) {
+                this.pos = at;
+                this.fail("非法转义");
+                return false;
+            }
+            this.pos = this.pos + 5;
+            return true;
+        }
+        this.pos = at;
+        this.fail("非法转义");
+        return false;
+    }
+
+    /* 扫描字符串区间 */
+    private bool scanString(s32* off, s32* len) {
+        this.pos = this.pos + 1;
+        s32 start = (s32)this.pos;
+        while (this.pos < this.textLen) {
+            char c = this.text[this.pos];
+            if (c == '"') {
+                *off = start;
+                *len = (s32)this.pos - start;
+                this.pos = this.pos + 1;
+                return true;
+            }
+            if (c == '\\') {
+                if (!this.skipEscape()) return false;
+                continue;
+            }
+            if (((s32)c & 255) < 32) {
+                this.fail("字符串含控制字符");
+                return false;
+            }
+            this.pos = this.pos + 1;
+        }
+        this.fail("字符串未闭合");
+        return false;
+    }
+
+    private s32 parseDocument() {
+        this.skipWs();
+        if (this.pos >= this.textLen) {
+            this.fail("缺少值");
+            return -1;
+        }
+        s32 r = this.parseValue(-1, 1);
+        if (r < 0) return -1;
+        this.skipWs();
+        if (this.pos != this.textLen) {
+            this.fail("尾随内容");
+            return -1;
+        }
+        return r;
+    }
+
+    private s32 parseValue(s32 p, s32 depth) {
+        this.skipWs();
+        if (this.pos >= this.textLen) {
+            this.fail("缺少值");
+            return -1;
+        }
+        char c = this.text[this.pos];
+        if (c == '{') return this.parseObject(p, depth);
+        if (c == '[') return this.parseArray(p, depth);
+        if (c == '"') return this.parseStringValue(p);
+        if (c == '-' || (c >= '0' && c <= '9')) return this.parseNumber(p);
+        if (c == 't') return this.parseLiteral(p, 1);
+        if (c == 'f') return this.parseLiteral(p, 0);
+        if (c == 'n') return this.parseLiteral(p, 2);
+        this.fail("非法字符");
+        return -1;
+    }
+
+    private s32 parseStringValue(s32 p) {
+        s32 idx = this.newNode(3, p);
+        if (idx < 0) return -1;
+        s32 off = 0;
+        s32 len = 0;
+        if (!this.scanString(&off, &len)) return -1;
+        this.valOff[idx] = off;
+        this.valLen[idx] = len;
+        return idx;
+    }
+
+    private s32 parseObject(s32 p, s32 depth) {
+        if (depth > 64) {
+            this.fail("嵌套过深");
+            return -1;
+        }
+        s32 idx = this.newNode(5, p);
+        if (idx < 0) return -1;
+        this.pos = this.pos + 1;
+        this.skipWs();
+        if (this.pos >= this.textLen) {
+            this.fail("缺少 '}'");
+            return -1;
+        }
+        if (this.text[this.pos] == '}') {
+            this.pos = this.pos + 1;
+            return idx;
+        }
+        while (true) {
+            this.skipWs();
+            if (this.pos >= this.textLen) {
+                this.fail("缺少 '}'");
+                return -1;
+            }
+            if (this.text[this.pos] != '"') {
+                this.fail("缺少键");
+                return -1;
+            }
+            s32 ko = 0;
+            s32 kl = 0;
+            if (!this.scanString(&ko, &kl)) return -1;
+            this.skipWs();
+            if (this.pos >= this.textLen || this.text[this.pos] != ':') {
+                this.fail("缺少 ':'");
+                return -1;
+            }
+            this.pos = this.pos + 1;
+            s32 child = this.parseValue(idx, depth + 1);
+            if (child < 0) return -1;
+            this.keyOff[child] = ko;
+            this.keyLen[child] = kl;
+            this.skipWs();
+            if (this.pos >= this.textLen) {
+                this.fail("缺少 '}'");
+                return -1;
+            }
+            char c = this.text[this.pos];
+            if (c == ',') {
+                this.pos = this.pos + 1;
+                continue;
+            }
+            if (c == '}') {
+                this.pos = this.pos + 1;
+                return idx;
+            }
+            this.fail("缺少 ',' 或 '}'");
+            return -1;
+        }
+    }
+
+    private s32 parseArray(s32 p, s32 depth) {
+        if (depth > 64) {
+            this.fail("嵌套过深");
+            return -1;
+        }
+        s32 idx = this.newNode(4, p);
+        if (idx < 0) return -1;
+        this.pos = this.pos + 1;
+        this.skipWs();
+        if (this.pos >= this.textLen) {
+            this.fail("缺少 ']'");
+            return -1;
+        }
+        if (this.text[this.pos] == ']') {
+            this.pos = this.pos + 1;
+            return idx;
+        }
+        while (true) {
+            this.skipWs();
+            if (this.pos < this.textLen && this.text[this.pos] == ']') {
+                this.fail("缺少值");
+                return -1;
+            }
+            s32 child = this.parseValue(idx, depth + 1);
+            if (child < 0) return -1;
+            this.skipWs();
+            if (this.pos >= this.textLen) {
+                this.fail("缺少 ']'");
+                return -1;
+            }
+            char c = this.text[this.pos];
+            if (c == ',') {
+                this.pos = this.pos + 1;
+                continue;
+            }
+            if (c == ']') {
+                this.pos = this.pos + 1;
+                return idx;
+            }
+            this.fail("缺少 ',' 或 ']'");
+            return -1;
+        }
+    }
+
+    private bool digitAt(usize at) {
+        if (at >= this.textLen) return false;
+        char c = this.text[at];
+        return c >= '0' && c <= '9';
+    }
+
+    private s32 parseNumber(s32 p) {
+        s32 start = (s32)this.pos;
+        s32 idx = this.newNode(2, p);
+        if (idx < 0) return -1;
+        if (this.text[this.pos] == '-') this.pos = this.pos + 1;
+        if (this.pos >= this.textLen) {
+            this.fail("数字格式非法");
+            return -1;
+        }
+        char c = this.text[this.pos];
+        if (c == '0') {
+            this.pos = this.pos + 1;
+            if (this.pos < this.textLen && this.text[this.pos] >= '0' && this.text[this.pos] <= '9') {
+                this.fail("数字格式非法");
+                return -1;
+            }
+        } else if (c >= '1' && c <= '9') {
+            while (this.digitAt(this.pos)) this.pos = this.pos + 1;
+        } else {
+            this.fail("数字格式非法");
+            return -1;
+        }
+        if (this.pos < this.textLen && this.text[this.pos] == '.') {
+            this.pos = this.pos + 1;
+            if (!this.digitAt(this.pos)) {
+                this.fail("数字格式非法");
+                return -1;
+            }
+            while (this.digitAt(this.pos)) this.pos = this.pos + 1;
+        }
+        if (this.pos < this.textLen && (this.text[this.pos] == 'e' || this.text[this.pos] == 'E')) {
+            this.pos = this.pos + 1;
+            if (this.pos < this.textLen && (this.text[this.pos] == '+' || this.text[this.pos] == '-'))
+                this.pos = this.pos + 1;
+            if (!this.digitAt(this.pos)) {
+                this.fail("数字格式非法");
+                return -1;
+            }
+            while (this.digitAt(this.pos)) this.pos = this.pos + 1;
+        }
+        this.valOff[idx] = start;
+        this.valLen[idx] = (s32)this.pos - start;
+        return idx;
+    }
+
+    private s32 parseLiteral(s32 p, s32 which) {
+        s32 start = (s32)this.pos;
+        s32 need = 4;
+        if (which == 0) need = 5;
+        if (this.textLen - this.pos < (usize)need) {
+            this.fail("非法字符");
+            return -1;
+        }
+        if (which == 1) {
+            if (this.text[this.pos] != 't' || this.text[this.pos + 1] != 'r' ||
+                this.text[this.pos + 2] != 'u' || this.text[this.pos + 3] != 'e') {
+                this.fail("非法字符");
+                return -1;
+            }
+        } else if (which == 0) {
+            if (this.text[this.pos] != 'f' || this.text[this.pos + 1] != 'a' ||
+                this.text[this.pos + 2] != 'l' || this.text[this.pos + 3] != 's' ||
+                this.text[this.pos + 4] != 'e') {
+                this.fail("非法字符");
+                return -1;
+            }
+        } else {
+            if (this.text[this.pos] != 'n' || this.text[this.pos + 1] != 'u' ||
+                this.text[this.pos + 2] != 'l' || this.text[this.pos + 3] != 'l') {
+                this.fail("非法字符");
+                return -1;
+            }
+        }
+        u8 k = 0;
+        if (which != 2) k = 1;
+        s32 idx = this.newNode(k, p);
+        if (idx < 0) return -1;
+        this.valOff[idx] = start;
+        if (which == 2) {
+            this.valLen[idx] = 0;
+        } else {
+            this.bval[idx] = which == 1;
+            this.valLen[idx] = need;
+        }
+        this.pos = this.pos + (usize)need;
+        return idx;
+    }
+
+    /* 转义序列的码点 */
+    private s32 escapeCp(s32 off, s32 len, s32 i, s32* step) {
+        if (i + 1 >= len) {
+            *step = 1;
+            return '\\';
+        }
+        char e = this.text[off + i + 1];
+        if (e == 'u') {
+            if (i + 5 < len) {
+                s32 cp = this.hex4(off + i + 2);
+                if (cp < 0) {
+                    *step = 6;
+                    return 0xFFFD;
+                }
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    if (i + 11 < len && this.text[off + i + 6] == '\\' && this.text[off + i + 7] == 'u') {
+                        s32 lo = this.hex4(off + i + 8);
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                            *step = 12;
+                            return 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        }
+                    }
+                    *step = 6;
+                    return 0xFFFD;
+                }
+                if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    *step = 6;
+                    return 0xFFFD;
+                }
+                *step = 6;
+                return cp;
+            }
+            *step = 2;
+            return 117;
+        }
+        *step = 2;
+        if (e == '"') return 34;
+        if (e == '\\') return 92;
+        if (e == '/') return 47;
+        if (e == 'b') return 8;
+        if (e == 'f') return 12;
+        if (e == 'n') return 10;
+        if (e == 'r') return 13;
+        if (e == 't') return 9;
+        return (s32)e & 255;
+    }
+
+    private usize decodedLen(s32 off, s32 len) {
+        usize total = 0;
+        s32 i = 0;
+        while (i < len) {
+            char c = this.text[off + i];
+            if (c != '\\') {
+                total = total + 1;
+                i = i + 1;
+                continue;
+            }
+            s32 step = 2;
+            s32 cp = this.escapeCp(off, len, i, &step);
+            total = total + utf8Size(cp);
+            i = i + step;
+        }
+        return total;
+    }
+
+    /* 反转义写入缓冲 */
+    private void decodeInto(char[] out, s32 off, s32 len) {
+        usize w = 0;
+        s32 i = 0;
+        while (i < len) {
+            char c = this.text[off + i];
+            if (c != '\\') {
+                out[w] = c;
+                w = w + 1;
+                i = i + 1;
+                continue;
+            }
+            s32 step = 2;
+            s32 cp = this.escapeCp(off, len, i, &step);
+            w = putUtf8(out, w, cp);
+            i = i + step;
+        }
+    }
+
+    /* 比较键与查询键 */
+    private bool keyMatches(s32 node, char[] key, usize kn) {
+        s32 off = this.keyOff[node];
+        s32 len = this.keyLen[node];
+        if (off < 0) return false;
+        bool esc = false;
+        s32 i = 0;
+        while (i < len) {
+            if (this.text[off + i] == '\\') {
+                esc = true;
+                break;
+            }
+            i = i + 1;
+        }
+        if (!esc) {
+            if ((usize)len != kn) return false;
+            i = 0;
+            while (i < len) {
+                if (this.text[off + i] != key[i]) return false;
+                i = i + 1;
+            }
+            return true;
+        }
+        if (this.decodedLen(off, len) != kn) return false;
+        usize dn = kn;
+        char[] dec = new char[dn];
+        this.decodeInto(dec, off, len);
+        usize j = 0;
+        while (j < kn) {
+            if (dec[j] != key[j]) return false;
+            j = j + 1;
+        }
+        return true;
+    }
+
+    /* 整数原文转 s64 */
+    private bool intSpan(s32 off, s32 len, s64* out) {
+        if (off < 0 || len <= 0) return false;
+        s32 i = 0;
+        bool neg = false;
+        if (this.text[off] == '-') {
+            neg = true;
+            i = 1;
+        }
+        if (i >= len) return false;
+        u64 mag = 0;
+        s32 digits = 0;
+        while (i < len) {
+            char c = this.text[off + i];
+            if (c < '0' || c > '9') return false;
+            u64 d = (u64)((s32)c - 48);
+            if (mag > (9223372036854775808 - d) / 10) return false;
+            mag = mag * 10 + d;
+            digits = digits + 1;
+            i = i + 1;
+        }
+        if (digits == 0) return false;
+        if (neg) {
+            if (mag > 9223372036854775808) return false;
+            if (mag == 9223372036854775808) {
+                *out = -9223372036854775807 - 1;
+                return true;
+            }
+            *out = 0 - (s64)mag;
+            return true;
+        }
+        if (mag > 9223372036854775807) return false;
+        *out = (s64)mag;
+        return true;
+    }
+
+    /* 数字原文转 f64 */
+    private bool floatSpan(s32 off, s32 len, f64* out) {
+        if (off < 0 || len <= 0) return false;
+        s32 i = 0;
+        bool neg = false;
+        if (this.text[off] == '-') {
+            neg = true;
+            i = 1;
+        }
+        f64 v = 0.0;
+        s32 digits = 0;
+        while (i < len) {
+            char c = this.text[off + i];
+            if (c < '0' || c > '9') break;
+            v = v * 10.0 + (f64)((s32)c - 48);
+            digits = digits + 1;
+            i = i + 1;
+        }
+        if (digits == 0) return false;
+        if (i < len && this.text[off + i] == '.') {
+            i = i + 1;
+            f64 scale = 0.1;
+            while (i < len) {
+                char c = this.text[off + i];
+                if (c < '0' || c > '9') break;
+                v = v + (f64)((s32)c - 48) * scale;
+                scale = scale / 10.0;
+                i = i + 1;
+            }
+        }
+        if (i < len && (this.text[off + i] == 'e' || this.text[off + i] == 'E')) {
+            i = i + 1;
+            s32 es = 1;
+            if (i < len && (this.text[off + i] == '+' || this.text[off + i] == '-')) {
+                if (this.text[off + i] == '-') es = -1;
+                i = i + 1;
+            }
+            s32 e = 0;
+            while (i < len) {
+                char c = this.text[off + i];
+                if (c < '0' || c > '9') break;
+                if (e < 400) {
+                    e = e * 10 + ((s32)c - 48);
+                    if (e > 400) e = 400;
+                }
+                i = i + 1;
+            }
+            while (e > 0) {
+                if (es > 0) v = v * 10.0;
+                else v = v / 10.0;
+                e = e - 1;
+            }
+        }
+        *out = neg ? 0.0 - v : v;
+        return true;
+    }
+
+    /* 原文拷入新数组 */
+    private bool attachText(char[] src, usize n) {
+        if (n > 0) {
+            u8* probe = memory::alloc(n + 64);
+            if (probe == null) {
+                this.oom = true;
+                return false;
+            }
+            memory::free(probe);
+        }
+        char[] t = new char[n];
+        usize i = 0;
+        foreach (char c in src) {
+            t[i] = c;
+            i = i + 1;
+        }
+        this.text = t;
+        this.textLen = n;
+        return true;
+    }
+
+    /* 节点数组就绪 */
+    private bool ready() {
+        return this.cap > 0;
+    }
+
+    /* 分配失败标记 */
+    private bool outOfMemory() {
+        return this.oom;
+    }
+
+    /* 解析成功判定 */
+    public bool ok() {
+        return !this.failed && this.count > 0;
+    }
+
+    /* 根节点下标 */
+    public s32 root() {
+        if (!this.ok()) return -1;
+        return 0;
+    }
+
+    /* 节点类型 */
+    public u8 kindOf(s32 node) {
+        if (node < 0 || (usize)node >= this.count) return 255;
+        return this.kind[node];
+    }
+
+    /* 对象成员的键 */
+    public char[] keyOf(s32 node) {
+        if (node < 0 || (usize)node >= this.count) return null;
+        if (this.keyOff[node] < 0) return null;
+        s32 off = this.keyOff[node];
+        s32 len = this.keyLen[node];
+        usize need = this.decodedLen(off, len);
+        char[] out = new char[need];
+        this.decodeInto(out, off, len);
+        return out;
+    }
+
+    /* 字符串值 */
+    public char[] stringOf(s32 node) {
+        if (node < 0 || (usize)node >= this.count) return null;
+        if (this.kind[node] != 3) return null;
+        s32 off = this.valOff[node];
+        s32 len = this.valLen[node];
+        usize need = this.decodedLen(off, len);
+        char[] out = new char[need];
+        this.decodeInto(out, off, len);
+        return out;
+    }
+
+    /* 整数取值 */
+    public s64 intOf(s32 node, s64 def) {
+        if (node < 0 || (usize)node >= this.count) return def;
+        if (this.kind[node] != 2) return def;
+        s64 v = 0;
+        if (!this.intSpan(this.valOff[node], this.valLen[node], &v)) return def;
+        return v;
+    }
+
+    /* 浮点取值 */
+    public f64 numOf(s32 node, f64 def) {
+        if (node < 0 || (usize)node >= this.count) return def;
+        if (this.kind[node] != 2) return def;
+        f64 v = 0.0;
+        if (!this.floatSpan(this.valOff[node], this.valLen[node], &v)) return def;
+        return v;
+    }
+
+    /* 布尔取值 */
+    public bool boolOf(s32 node, bool def) {
+        if (node < 0 || (usize)node >= this.count) return def;
+        if (this.kind[node] != 1) return def;
+        return this.bval[node];
+    }
+
+    /* 对象按键取子 */
+    public s32 child(s32 node, char[] key) {
+        if (key == null) return -1;
+        if (node < 0 || (usize)node >= this.count) return -1;
+        if (this.kind[node] != 5) return -1;
+        usize kn = countChars(key);
+        s32 c = this.firstChild[node];
+        while (c >= 0) {
+            if (this.keyMatches(c, key, kn)) return c;
+            c = this.nextSibling[c];
+        }
+        return -1;
+    }
+
+    /* 数组下标取子 */
+    public s32 childAt(s32 node, usize index) {
+        if (node < 0 || (usize)node >= this.count) return -1;
+        if (this.kind[node] != 4) return -1;
+        if (index >= (usize)this.childCount[node]) return -1;
+        s32 c = this.firstChild[node];
+        usize k = 0;
+        while (k < index) {
+            if (c < 0) return -1;
+            c = this.nextSibling[c];
+            k = k + 1;
+        }
+        return c;
+    }
+
+    /* 数组对象成员数 */
+    public usize countOf(s32 node) {
+        if (node < 0 || (usize)node >= this.count) return 0;
+        u8 k = this.kind[node];
+        if (k != 4 && k != 5) return 0;
+        return (usize)this.childCount[node];
+    }
+
+    /* 原文区间副本 */
+    public char[] rawOf(s32 node) {
+        if (node < 0 || (usize)node >= this.count) return null;
+        s32 off = this.valOff[node];
+        s32 len = this.valLen[node];
+        if (off < 0) return null;
+        usize n = (usize)len;
+        char[] out = new char[n];
+        s32 i = 0;
+        while (i < len) {
+            out[i] = this.text[off + i];
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /* 节点深度 */
+    public s32 depthOf(s32 node) {
+        if (node < 0 || (usize)node >= this.count) return -1;
+        s32 d = 1;
+        s32 p = this.parent[node];
+        while (p >= 0) {
+            d = d + 1;
+            p = this.parent[p];
+        }
+        return d;
+    }
+}
+
+/* 顶层解析入口 */
+public JsonDoc jsonParse(char[] text) {
+    JsonDoc doc = new JsonDoc();
+    bool alive = doc.ready();
+    if (alive) {
+        usize n = countChars(text);
+        if (n > 8388608) {
+            doc.fail("输入过大");
+        } else if (!doc.attachText(text, n)) {
+            alive = false;
+        } else {
+            doc.parseDocument();
+        }
+        if (alive && doc.outOfMemory()) alive = false;
+    }
+    if (!alive) return null;
+    return doc;
+}

@@ -7,11 +7,11 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 能力 | 内容 |
 | --- | --- |
 | 文件类型 | `.mortise` / `.mor`，语言 id `mortise`，独立图标 |
-| 语法高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `from` / `transform` / `move` / `iteration` / `finally` / `in`，按声明位置着色：作变量/字段/方法名时保持标识符样式）、基础类型、内置常量、运算符、泛型、**数组字面量 `new T[]{...}` 与升序填充糖 `{1,,9}`**（花括号按普通 token 高亮，词法不粘连）；颜色可在 设置 → 编辑器 → 配色方案 → Mortise 调整 |
+| 语法高亮 | 注释（`//`、`/* */`、`/** */`）、字符串、字符、数字、注解、关键字（含上下文关键字 `from` / `transform` / `move` / `iteration` / `finally` / `in` / `require`，按声明位置着色：作变量/字段/方法名时保持标识符样式）、基础类型、内置常量、运算符、泛型、**数组字面量 `new T[]{...}` 与升序填充糖 `{1,,9}`**（花括号按普通 token 高亮，词法不粘连）；颜色可在 设置 → 编辑器 → 配色方案 → Mortise 调整 |
 | 编译器诊断 | `mortisec --check --diagnostics-json`，错误与警告进编辑器标注；来源 `mortisec`。LSP 开启时诊断由语言服务器发布、注解器自动让位（不重复起进程、不叠加波浪线） |
 | LSP | 随插件分发的零依赖 Node 语言服务器：诊断（push + pull）、悬停、补全、定义 / 类型定义 / 实现跳转、引用、重命名、文档符号、文档高亮、签名帮助、折叠、选择范围、文档链接、代码操作、代码镜头、行内提示、格式化（全文 / 选区 / 键入时）、工作区符号、类型层级、调用层级、语义高亮 |
-| 快速文档 | `Ctrl+Q` / `Ctrl+鼠标悬停`：关键字、基础类型、上下文关键字显示中文名、语义；声明级符号显示种类、签名、容器、单元与行号；`import` 路径显示单元概览与成员列表。LSP 运行中由语言服务器提供，本地实现只在 LSP 关闭或未运行时兜底 |
-| 补全与提示 | **本地符号补全**（不依赖 LSP）：关键字 / 上下文关键字 / 基础类型 + 当前作用域局部变量与形参 + 外层类成员 + 工程库单元 + 标准库的类、接口、枚举、函数（枚举常量按 `Type.Const` 限定访问，不进裸名补全）；大小写不敏感 + 驼峰匹配（`Ma` → `Map`、`IM` → `IntHashMap`）；选中跨单元符号自动补 `import pkg.ns::Name;`。LSP 运行中声明级符号、关键字、类型与成员由服务器提供（含同样的驼峰匹配），本地只补服务器缺的局部变量与形参；服务器条目被选中时同样自动补 import。行内提示可显示关键字中文名与调用点形参名 |
+| 快速文档 | `Ctrl+Q` / `Ctrl+鼠标悬停`：关键字、基础类型、上下文关键字显示中文名、语义；声明级符号显示种类、签名、容器、单元与行号；`import` 路径显示单元概览与成员列表；编译器内建命名空间的成员（`sys::write`、`memory::alloc`）显示签名与语义。LSP 运行中由语言服务器提供，本地实现只在 LSP 关闭或未运行时兜底 |
+| 补全与提示 | **本地符号补全**（不依赖 LSP）：关键字 / 上下文关键字 / 基础类型 + 当前作用域局部变量与形参 + 外层类成员 + 工程库单元 + 标准库的类、接口、枚举、函数（枚举常量按 `Type.Const` 限定访问，不进裸名补全）；大小写不敏感 + 驼峰匹配（`Ma` → `Map`、`IM` → `IntHashMap`）；选中跨单元符号自动补 `import pkg.ns::Name;`。LSP 运行中声明级符号、关键字、类型与成员由服务器提供（含同样的驼峰匹配），本地只补服务器缺的局部变量与形参；服务器条目被选中时同样自动补 import。行内提示可显示关键字中文名与调用点形参名。内建命名空间（`sys::` / `memory::`）补全与符号索引无关，由同一份内建词表提供（与语言服务器、编译器三方同名同签名） |
 | 状态可见 | 状态栏 tooltip 显示 LSP 实际状态（运行中 / 启动中 / 已停止 / 意外退出）；服务器意外退出时状态栏切 `Mortise ⚠ LSP` 并弹带「重启语言服务器」的通知 |
 | 运行时解包 | 随插件分发的 Node 运行时（LSP / MCP / 格式化）解包到系统缓存；缓存目录名带**负载内容指纹**（内容变了自动重新解包，不只是看插件版本号） |
 | 输出面板 | 底部「Mortise」工具窗口：项目打开时的工具链探测结论、格式化结果、错误信息；带复制全部 / 清空 / 重新探测 |
@@ -26,14 +26,14 @@ Mortise 语言支持：文件类型与语法高亮、编译器语义诊断、LSP
 | 跳转声明 | `Ctrl+B` / `Ctrl+Click`：LSP 运行时由语言服务器处理；LSP 不在时在当前文件、工程库单元与标准库里找同名声明，支持类型、字段、方法、局部变量；`import` 路径跳到单元文件 / 成员声明 |
 | 结构视图 | 大纲 / 面包屑：LSP 运行时用语言服务器的 documentSymbol；LSP 不在时用本地词法扫描生成类型、成员、顶层函数与枚举常量，点击跳到声明行 |
 | 原生格式化 | IDE「重新格式化代码」（`Ctrl+Alt+L`）与保存时格式化：LSP 运行时走语言服务器；LSP 关闭或不可用时由插件格式化服务接管（全文 / 选区按行，CRLF 保持） |
-| 参数提示 | `Ctrl+P`：LSP 关闭或未运行时显示当前调用的签名与参数名，按当前实参序号高亮；LSP 运行中由语言服务器的签名帮助接管 |
+| 参数提示 | `Ctrl+P`：LSP 关闭或未运行时显示当前调用的签名与参数名，按当前实参序号高亮；内建调用（`sys::write(`、`memory::alloc(`）同样给签名；LSP 运行中由语言服务器的签名帮助接管 |
 | 未使用局部变量 | LSP 关闭时标灰只出现一次的局部变量，Alt+Enter 可删除整行；形参不标 |
 | 未使用 import | LSP 关闭时在编辑器里标灰未使用的成员导入，Alt+Enter 可删除；通配/路径导入不标 |
 | 优化导入 | `Ctrl+Alt+O`：LSP 关闭或不可用时删除未使用的成员导入，再排序去重文件头 `import`；通配/路径导入保守保留，注释 / 字符串里的 import 不参与，CRLF 保持；LSP 运行中由语言服务器的 organizeImports 处理 |
 | 括号闭合 | 代码区键入 `{` / `(` / `[` 由平台自动补闭合符；字符串、字符、注释里不补（平台在字面量里也会补，插件延后删除） |
 | 回车缩进 | `{` 之后回车自动多缩一层、`case` / `default` 正文再深一层；整行空白时才纠正，已有内容不动 |
 | 代码片段 | **30 组 / 50 个** Live Template：package、import、main、类、泛型类、复制类型、接口、抽象类、枚举、注解、函数、构造 / 析构、`from` / `transform`、迭代协议（`iteration` / `iter`）、控制流、按值遍历（`foreachmove` / `move`）、`new` 数组、**数组字面量 `new T[]{...}`**、指针 / 引用形参；与 VS Code 扩展**同一份片段来源**（`vscode-mortise/snippets/mortise.json`，`tools/gen-snippets.mjs --check` 双向校验） |
-| 动作与状态栏 | 检查当前文件 / 检查工作区 / 重启语言服务器 / 复制 MCP 配置 / 显示工具链信息；状态栏显示工具链是否就绪 |
+| 动作与状态栏 | 检查当前文件 / 检查工作区 / 重启语言服务器 / 复制 MCP 配置 / 显示工具链信息；状态栏显示工具链是否就绪；工具链信息带 `mortisec --version` 的版本 / ABI / commit / target |
 | MCP | 随插件分发 Node MCP 服务器（stdio JSON-RPC 2.0），并向 IDE 内置 MCP 服务器贡献 Mortise 工具 |
 
 ## 环境要求
@@ -123,7 +123,7 @@ IDE 运行中替换后仍需重启。不要用 `cp` 直接覆盖运行中 IDE �
 | `Mortise.CopyMcpConfig` | 复制 MCP 客户端配置 | 生成外部客户端可用的 MCP 配置 JSON 并复制 |
 | `Mortise.FormatFile` | 用 Mortise 格式化器格式化当前文件 | 与语言服务器同一份格式化器；LSP 关闭时也能用。`Ctrl+Alt+L` 走 IDE 原生「重新格式化代码」，LSP 关闭时由插件格式化服务接管 |
 | `Mortise.OpenSettings` | 打开 Mortise 设置 | 打开 设置 → 工具 → Mortise |
-| `Mortise.ShowToolchain` | 显示工具链信息 | 弹窗显示 mortisec / 标准库 / Node / 运行时定位结果 |
+| `Mortise.ShowToolchain` | 显示工具链信息 | 弹窗显示 mortisec / 标准库 / Node / 运行时定位结果与编译器版本 |
 | `Mortise.CreateProject` | 新建 Mortise 项目… | 选择目录生成 `src/main.mortise` 骨架 |
 
 命令 8 个，均挂在 `Tools` 菜单下。插件支持 2 个扩展名：`.mortise` 与 `.mor`。
@@ -148,6 +148,11 @@ IDE 运行中替换后仍需重启。不要用 `cp` 直接覆盖运行中 IDE �
 实现：`com.mortise.idea.symbols`（`MortiseSourceScanner` 按编译器声明规则扫源码、
 `MortiseSymbolIndex` 按工程缓存工程库单元与标准库、`MortiseImportInsertHandler` 管自动 import）。
 扫描器与编译器 `--symbols-json` 的顶层声明由 `MortiseScannerParityTest` 逐文件对照，防止随语言演进漂移。
+
+编译器内建命名空间（`sys::` / `memory::`）既不在符号索引里，也不在任何库单元里：词表见
+`com.mortise.idea.lang.MortiseBuiltins`，与 `vscode-mortise/src/lsp/server.js` 的 `BUILTIN_NS_FUNCS`
+同名同签名，并由 `MortiseBuiltinsTableTest` 拿 `mortisec --check` 逐项核对（含一条负例），
+三方任一侧漂移都会失败。
 
 LSP 关闭时，`import mortise.util.` 补命名空间路径（选中后自动补 `::`）、`import mortise.util.map::Ma` 补该单元顶层声明；
 LSP 关闭时，`w.` / `this.` / `a.b.` 也会按接收者类型列成员（接收者类型来自变量/字段的扫描 detail）；
@@ -226,6 +231,7 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 | `node tools/check-plugin.mjs` | plugin.xml 引用的类都存在、action id 不重复、depends 模块名合法、MCP 配置只注册已用扩展点 |
 | `node tools/check-runtime.mjs` | 运行时清单条目都存在、覆盖 LSP/MCP 的 require 闭包、每个 JS 过 `node --check` |
 | `node tools/check-lang.mjs` | 关键字 / 上下文关键字 / 基础类型与 vscode 词表双向一致、词法覆盖、折叠与括号匹配 |
+| `node tools/check-lsp.mjs` | 真实拉起语言服务器走 stdio：握手 / 诊断 / 悬停 / 文档符号 / 标准库补全 / 内建命名空间（`sys::` / `memory::`）补全与悬停 / 格式化 / 配置下发 |
 | `node tools/check-integration.mjs` | 诊断 JSON 解析边界、工具链定位顺序、MCP 配置 JSON、运行时清单 |
 | `node tools/check-mcp.mjs` | 真实拉起 Node MCP 服务器跑 initialize → tools/list → tools/call，并与 Java 侧工具名比对 |
 | `node tools/check-docs.mjs` | 本文的命令 / 设置 / 数字与实现一致 |

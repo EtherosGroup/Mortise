@@ -12,9 +12,10 @@ import java.util.Set;
 
 // 上下文关键字的位置判定
 //
-// from / transform / move / iteration / finally / in 不是保留字：词法层一律给 IDENTIFIER，
+// from / transform / move / iteration / finally / in / require 不是保留字：词法层一律给 IDENTIFIER，
 // 本类在完整 token 流上判定哪些位置显示为关键字，规则与 compiler/src/parser.c 一致：
 //   from / transform / iteration 类与接口成员声明起始处
+//   require 类型声明的泛型参数表里、类型参数名之后
 //   move foreach 的 in 之后且后跟 place 起点
 //   finally catch/try 块之后且后跟 {
 //   in foreach 头部
@@ -30,7 +31,7 @@ public final class MortiseContextualWords {
 
     // 声明位置可判定的上下文关键字
     private static final Set<String> DECLARABLE = Set.of("from", "transform", "iteration");
-    private static final Set<String> CONTEXTUAL = Set.of("from", "transform", "move", "iteration", "finally", "in");
+    private static final Set<String> CONTEXTUAL = Set.of("from", "transform", "move", "iteration", "finally", "in", "require");
 
     private MortiseContextualWords() {
     }
@@ -51,6 +52,9 @@ public final class MortiseContextualWords {
         boolean pendingForeach = false;
         boolean overrideSeen = false;
         boolean lastWasAnnotation = false;
+        // 声明头：class / interface / annotation / enum 之后到 { 或 ; 之间，require 只在其中识别
+        boolean declarationHeader = false;
+        int angleDepth = 0;
         int parenDepth = 0;
         int foreachDepth = -1;
         int annotationArgsDepth = 0;
@@ -61,6 +65,13 @@ public final class MortiseContextualWords {
             String w = t.text();
             boolean classBody = !frames.isEmpty() && frames.peek().classBody;
             boolean memberStart = classBody && frames.peek().memberStart;
+
+            // 泛型参数表的尖括号深度：词法器只在类型上下文给出 GENERIC_LT / GENERIC_GT
+            if (t.type() == MortiseTokenTypes.GENERIC_LT) {
+                angleDepth++;
+            } else if (t.type() == MortiseTokenTypes.GENERIC_GT) {
+                angleDepth = Math.max(0, angleDepth - 1);
+            }
 
             if (annotationArgsDepth > 0) {
                 if (t.type() == MortiseTokenTypes.LPAREN) {
@@ -73,6 +84,8 @@ public final class MortiseContextualWords {
             }
 
             if (t.type() == MortiseTokenTypes.LBRACE) {
+                declarationHeader = false;
+                angleDepth = 0;
                 if (pendingClassBody) {
                     frames.push(new Frame(true, true));
                     pendingClassBody = false;
@@ -96,6 +109,14 @@ public final class MortiseContextualWords {
             if (t.type() == MortiseTokenTypes.SEMICOLON && classBody) {
                 frames.peek().memberStart = true;
                 overrideSeen = false;
+                declarationHeader = false;
+                angleDepth = 0;
+                prev = t;
+                continue;
+            }
+            if (t.type() == MortiseTokenTypes.SEMICOLON) {
+                declarationHeader = false;
+                angleDepth = 0;
                 prev = t;
                 continue;
             }
@@ -104,6 +125,8 @@ public final class MortiseContextualWords {
             if (t.type() == MortiseTokenTypes.KEYWORD_DECLARATION
                     && ("class".equals(w) || "interface".equals(w) || "annotation".equals(w) || "enum".equals(w))) {
                 pendingClassBody = true;
+                declarationHeader = true;
+                angleDepth = 0;
                 if (classBody) {
                     frames.peek().memberStart = false;
                 }
@@ -173,7 +196,10 @@ public final class MortiseContextualWords {
             }
 
             if (CONTEXTUAL.contains(w)) {
-                if ("in".equals(w) && foreachDepth >= 0 && parenDepth == foreachDepth) {
+                if ("require".equals(w) && declarationHeader && angleDepth >= 1 && prev != null
+                        && isWordToken(prev)) {
+                    out.add(new KeywordRange(t.start(), t.end(), w));
+                } else if ("in".equals(w) && foreachDepth >= 0 && parenDepth == foreachDepth) {
                     out.add(new KeywordRange(t.start(), t.end(), w));
                 } else if ("move".equals(w) && prev != null && "in".equals(prev.text())
                         && i + 1 < n && placeStart(toks, i + 1)) {
@@ -187,6 +213,14 @@ public final class MortiseContextualWords {
             prev = t;
         }
         return out;
+    }
+
+    // 泛型参数表里的标识符：词法器按深度给出 TYPE_ARGUMENT / TYPE_REFERENCE / TYPE_DECLARATION
+    private static boolean isWordToken(@NotNull Tok token) {
+        return token.type() == MortiseTokenTypes.IDENTIFIER
+                || token.type() == MortiseTokenTypes.TYPE_ARGUMENT
+                || token.type() == MortiseTokenTypes.TYPE_REFERENCE
+                || token.type() == MortiseTokenTypes.TYPE_DECLARATION;
     }
 
     private static final class Frame {

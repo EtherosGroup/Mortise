@@ -1,0 +1,74 @@
+/* mortise.data.jsondom：重复键取第一个；空对象 {} 与空数组 [] 的 count 0 */
+package demo.jsondup;
+
+import mortise.data.jsondom::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (lengthOf(a) != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < lengthOf(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    char[] src = "{\"k\":1,\"k\":2,\"k\":3,\"o\":{},\"a\":[],\"nested\":{\"x\":1,\"x\":2}}";
+    JsonDoc d = jsonParse(src);
+    if (!d.ok()) return 1;
+    if (d.countOf(0) != 6) return 2;
+
+    s32 k = d.child(0, "k");
+    if (k < 0) return 3;
+    if (d.intOf(k, -1) != 1) return 4;
+    if (!eq(d.keyOf(k), "k")) return 5;
+
+    s32 o = d.child(0, "o");
+    if (o < 0) return 6;
+    if (d.kindOf(o) != 5) return 7;
+    if (d.countOf(o) != 0) return 8;
+    s32 a = d.child(0, "a");
+    if (a < 0) return 9;
+    if (d.kindOf(a) != 4) return 10;
+    if (d.countOf(a) != 0) return 11;
+
+    s32 nested = d.child(0, "nested");
+    if (nested < 0) return 12;
+    if (d.countOf(nested) != 2) return 13;
+    s32 x = d.child(nested, "x");
+    if (x < 0) return 14;
+    if (d.intOf(x, -1) != 1) return 15;
+
+    char[] spaced = " \n {\"a\" : 1 , \t \"b\" : 2 } \r\n ";
+    JsonDoc w = jsonParse(spaced);
+    if (!w.ok()) return 16;
+    if (w.countOf(0) != 2) return 17;
+    if (w.intOf(w.child(0, "a"), -1) != 1) return 18;
+    if (w.intOf(w.child(0, "b"), -1) != 2) return 19;
+    if (!eq(w.keyOf(w.child(0, "b")), "b")) return 20;
+
+    char[] nullFirst = "{\"k\":null,\"k\":2}";
+    JsonDoc n = jsonParse(nullFirst);
+    if (!n.ok()) return 21;
+    s32 nk = n.child(0, "k");
+    if (nk < 0) return 22;
+    if (n.kindOf(nk) != 0) return 23;
+    if (n.countOf(0) != 2) return 24;
+
+    char[] escaped = "{\"a\":1,\"\\u0061\":2}";
+    JsonDoc e = jsonParse(escaped);
+    if (!e.ok()) return 25;
+    if (e.countOf(0) != 2) return 26;
+    s32 ea = e.child(0, "a");
+    if (ea < 0) return 27;
+    if (e.intOf(ea, -1) != 1) return 28;
+    if (!eq(e.keyOf(ea), "a")) return 29;
+    return 0;
+}

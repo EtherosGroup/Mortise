@@ -6,7 +6,7 @@
  *   1 initialize 握手返回 serverInfo 与能力集（诊断 / 悬停 / 补全 / 定义 / 引用 / 重命名 / 格式化）
  *   2 didOpen 后收到 publishDiagnostics，且诊断行号与编译器一致
  *   3 hover 在关键字上有内容
- *   4 documentSymbol 能列出类与函数
+ *   4 documentSymbol 能列出类与函数；补全覆盖标准库与本文件成员；内建命名空间（sys:: / memory::）带签名
  *   5 formatting 返回编辑（缩进被规整）
  */
 
@@ -144,6 +144,8 @@ const brokenPath = path.join(repoRoot, "build", "lsp-gate-broken.mortise");
 const stdlibProbePath = path.join(repoRoot, "build", "lsp-gate-stdlibcomp.mortise");
 /* 成员补全探针（接收者类型不可解析） */
 const memberProbePath = path.join(repoRoot, "build", "lsp-gate-member.mortise");
+/* 内建命名空间探针（sys:: / memory:: 的补全与悬停） */
+const builtinsProbePath = path.join(repoRoot, "build", "lsp-gate-builtins.mortise");
 /* 并发 codeLens 探针 */
 const fanPath = path.join(repoRoot, "build", "lsp-gate-fan.mortise");
 fs.mkdirSync(path.dirname(samplePath), { recursive: true });
@@ -308,6 +310,54 @@ try {
         pass("成员接收者不可解析时不回落全局（" + memberItems.length + " 项）");
     }
 
+    /* 4'''：内建命名空间（sys / memory）的补全与悬停
+     * 这两组函数不在标准库里，符号索引与 --symbols-json 都看不到：服务端词表要与编译器一致 */
+    const builtinsProbeText = [
+        "package demo;",
+        "",
+        "s32 useBuiltins() {",
+        "    sys::",
+        "    memory::al",
+        "    sys::write(1, \"x\");",
+        "    return 0;",
+        "}",
+        "",
+    ].join("\n");
+    fs.writeFileSync(builtinsProbePath, builtinsProbeText, "utf8");
+    notify("textDocument/didOpen", {
+        textDocument: { uri: uriOf(builtinsProbePath), languageId: "mortise", version: 1, text: builtinsProbeText },
+    });
+    const sysCompletion = await request("textDocument/completion", {
+        textDocument: { uri: uriOf(builtinsProbePath) },
+        position: { line: 3, character: 9 },          /* 行尾：    sys:: 之后 */
+    });
+    const sysItems = sysCompletion?.items ?? sysCompletion ?? [];
+    const sysLabels = sysItems.map((item) => item.label);
+    for (const name of ["write", "read", "out", "flush", "atomicAdd", "futexWait", "coCreate"]) {
+        if (!sysLabels.includes(name)) fail("sys:: 补全缺内建 " + name + "（got " + sysLabels.slice(0, 12).join(",") + "）");
+    }
+    if (sysLabels.includes("alloc")) fail("sys:: 补全混入了 memory 的成员 alloc");
+    const memoryCompletion = await request("textDocument/completion", {
+        textDocument: { uri: uriOf(builtinsProbePath) },
+        position: { line: 4, character: 13 },         /* 行尾：    memory::al 之后 */
+    });
+    const memoryItems = memoryCompletion?.items ?? memoryCompletion ?? [];
+    const memoryLabels = memoryItems.map((item) => item.label);
+    if (!memoryLabels.includes("alloc")) {
+        fail("memory::al 补全缺 alloc（got " + memoryLabels.slice(0, 12).join(",") + "）");
+    }
+    if (!failures.length) pass("内建命名空间补全（sys:: / memory::al）");
+    const builtinHover = await request("textDocument/hover", {
+        textDocument: { uri: uriOf(builtinsProbePath) },
+        position: { line: 5, character: 12 },         /* sys::write 的 write */
+    });
+    const builtinHoverText = String(builtinHover?.contents?.value ?? builtinHover?.contents ?? "");
+    if (!builtinHoverText.includes("sys::write") || !builtinHoverText.includes("ssize")) {
+        fail("sys::write 悬停未返回内建签名（got " + JSON.stringify(builtinHoverText).slice(0, 160) + "）");
+    } else {
+        pass("内建命名空间悬停（sys::write）");
+    }
+
     /* 4'''：并发 codeLens resolve 只构建一次 refs
      * 代码镜头/行内引用计数会同时 resolve 多个声明；逐条扫工作区会把编译器进程与缓存按并发数放大 */
     notify("workspace/didChangeConfiguration", {
@@ -407,6 +457,7 @@ try {
         fs.unlinkSync(brokenPath);
         fs.unlinkSync(stdlibProbePath);
         fs.unlinkSync(memberProbePath);
+        fs.unlinkSync(builtinsProbePath);
         fs.unlinkSync(fanPath);
     } catch {
         /* 清理失败不影响结论 */

@@ -14,6 +14,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* 单次编译的输入文件上限（--stdlib 的目录递归结果也算在内）
+ * 标准库现有 65 个文件，应用源文件与依赖源文件必须能在此基础上追加 */
+#define MC_MAX_INPUTS 256
+
 #include "token.h"
 #include "lexer.h"
 #include "parser.h"
@@ -686,7 +690,7 @@ static int append_stdlib_inputs(const char *dir_in, const char **inputs, int *pn
         for (int k = 0; k < *pninputs && !dup; k++)
             if (strcmp(inputs[k], scan.files[i]) == 0) dup = 1;
         if (dup) { free(scan.files[i]); continue; }
-        if (*pninputs >= 64) {
+        if (*pninputs >= MC_MAX_INPUTS) {
             fprintf(stderr, "error: too many input files (--stdlib adds %d)\n", scan.n);
             for (int k = i; k < scan.n; k++) free(scan.files[k]);
             return -1;
@@ -936,6 +940,25 @@ static void diag_json_begin(void)
     atexit(diag_json_finish);
 }
 static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二进制模式的默认输出名） */
+
+/* 工具链标识：界面版本 / 元数据 ABI / 构建 commit（Makefile 注入）
+ * 输出一行一个键值，构建工具按行解析（Kerf 锁工具链） */
+#ifndef MC_VERSION_STRING
+#define MC_VERSION_STRING "0.1.0"
+#endif
+#ifndef MC_GIT_COMMIT
+#define MC_GIT_COMMIT "unknown"
+#endif
+#define MC_METADATA_ABI 2
+
+static void print_version(void)
+{
+    printf("mortisec %s\n", MC_VERSION_STRING);
+    printf("abi %d\n", MC_METADATA_ABI);
+    printf("commit %s\n", MC_GIT_COMMIT);
+    printf("target host x86_64 little-endian\n");
+}
+
 static const struct { const char *name; const char *flag; } g_subcmds[] = {
     {"build",  "--elf"},     /* 产出可执行 ELF（规范 15.2：mortise build） */
     {"symbols", "--symbols-json"},   /* 声明级符号 JSON（LSP 用，只解析语法） */
@@ -1030,6 +1053,7 @@ static void usage(const char *prog, FILE *out)
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
             "       --heap-size: 堆硬上限字节数（省略/0 = 不限制，由 OS 资源决定；显式范围 [65536, 1GiB]）\n"
             "       -g / --debug: 产出调试行号（.file/.loc；内置汇编器写 DWARF .debug_line）\n"
+            "       --version: 打印工具链标识（mortisec <版本> / abi / commit / target；构建工具解析用）\n"
             "       -o/--output <out>: 输出路径（默认 stdout；子命令 build/obj/shared 未给 -o 时\n"
             "                         默认写到输入文件旁边的 <stem>.elf/.o/.so）\n", prog);
 }
@@ -1044,8 +1068,8 @@ static int self_path(char *out, size_t n, const char *argv0)
 }
 
 /* 该标识符是否在「其它输入文件」里以完整单词出现过（`--gc` 类裁剪的保守判据） */
-static char *g_gc_texts[64];
-static const char *g_gc_paths[64];
+static char *g_gc_texts[MC_MAX_INPUTS];
+static const char *g_gc_paths[MC_MAX_INPUTS];
 static int g_gc_nfiles = 0;
 
 /* 位置 `at` 是否落在**注释或字符串字面量**里（从文件头单遍扫描到 `at`，只在 GC 期跑一次）
@@ -1637,7 +1661,7 @@ int main(int argc, char **argv)
     int gc_functions = 1;   /* 可执行单元默认做死代码消除；--no-gc 关闭（库单元不受影响） */
     int icf = 1;            /* 汇编文本层函数体去重（ICF）：程序单元默认开启；--no-icf 关闭 */
     int opt = 1;            /* 汇编文本层窥孔优化：默认开启；--no-opt 关闭 */
-    const char *inputs[64];
+    const char *inputs[MC_MAX_INPUTS];
     int ninputs = 0;
     const char *libs[MC_MAX_LIBS];
     int nlibs = 0;
@@ -1653,6 +1677,7 @@ int main(int argc, char **argv)
     int any_mode = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
+        if (strcmp(a, "--version") == 0) { print_version(); return 0; }
         if (strcmp(a, "--parse") == 0) { parse_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--symbols-json") == 0) { symbols_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--refs-json") == 0) { refs_json_mode = 1; any_mode = 1; }
@@ -1734,7 +1759,7 @@ int main(int argc, char **argv)
         }
         else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) { usage(argv[0], stdout); return 0; }
         else if (a[0] == '-' && a[1]) { fprintf(stderr, "unknown option: %s\n", a); return 2; }
-        else if (ninputs < 64) inputs[ninputs++] = a;
+        else if (ninputs < MC_MAX_INPUTS) inputs[ninputs++] = a;
         else { fprintf(stderr, "too many input files\n"); return 2; }
     }
     /* `mortise build`：仓库布局下自动追加随附标准库（用户给了 --stdlib 或 --lib 则不介入） */

@@ -111,6 +111,42 @@ public final class MortiseParameterInfoHandlerTest extends BasePlatformTestCase 
         assertEquals("twice 当前应在第一个参数", 0, MortiseParameterInfoHandler.callAt(text, offset).currentIndex());
     }
 
+    public void testBuiltinSignatureProvided() {
+        String text = String.join("\n",
+                "s32 main() {",
+                "    sys::write(1, \"x\");",
+                "    return 0;",
+                "}",
+                "");
+        PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, text);
+        int offset = text.indexOf("1, ") + 1;
+        FakeCreateContext context = new FakeCreateContext(getProject(), file, offset);
+        MortiseParameterInfoHandler handler = new MortiseParameterInfoHandler();
+        PsiElement owner = handler.findElementForParameterInfo(context);
+        assertNotNull("sys::write( 处应识别调用", owner);
+        assertNotNull("应向平台提供内建签名", context.items);
+        assertEquals(1, context.items.length);
+        MortiseParameterInfoHandler.Signature signature = (MortiseParameterInfoHandler.Signature) context.items[0];
+        assertEquals("write(s32 fd, char[] data[, s32 n]) → ssize", signature.text());
+        assertTrue("首个参数应是 s32 fd：" + signature.parameters(),
+                signature.parameters().get(0).startsWith("s32 fd"));
+        MortiseParameterInfoHandler.Call call = MortiseParameterInfoHandler.callAt(text, offset);
+        assertEquals("sys", call.namespace());
+        assertEquals("write", call.name());
+        assertEquals(0, call.currentIndex());
+    }
+
+    public void testBuiltinCallAtKeepsNamespace() {
+        String text = "s32 main() { memory::alloc(8); }";
+        MortiseParameterInfoHandler.Call call = MortiseParameterInfoHandler.callAt(text, text.indexOf("8") + 1);
+        assertNotNull(call);
+        assertEquals("memory", call.namespace());
+        assertEquals("alloc", call.name());
+        MortiseParameterInfoHandler.Call plain = MortiseParameterInfoHandler.callAt(
+                "s32 main() { twice(1); }", "s32 main() { twice(1); }".indexOf("1") + 1);
+        assertEquals("", plain.namespace());
+    }
+
     private static final class FakeCreateContext implements CreateParameterInfoContext {
         private final Project project;
         private final PsiFile file;

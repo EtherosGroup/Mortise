@@ -24,9 +24,11 @@ public final class MortiseToolchainReport {
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
             ToolchainStatus.Snapshot snapshot = ToolchainStatus.detect(project);
             ToolchainStatus.Runtime runtime = ToolchainStatus.runtime();
+            String compilerVersion = com.mortise.idea.toolchain.CompilerRunner.version(project);
             boolean builtinMcpInstalled = com.intellij.ide.plugins.PluginManager.isPluginInstalled(
                     com.intellij.openapi.extensions.PluginId.getId("com.intellij.mcpServer"));
-            String report = format(project, snapshot, runtime, pluginVersionText(), builtinMcpInstalled);
+            String report = format(project, snapshot, runtime, pluginVersionText(), compilerVersion,
+                    builtinMcpInstalled);
             MortiseLog log = MortiseLog.getInstance(project);
             log.info("工具链探测");
             log.block("INFO", report);
@@ -58,10 +60,12 @@ public final class MortiseToolchainReport {
                                          @NotNull ToolchainStatus.Snapshot snapshot,
                                          @NotNull ToolchainStatus.Runtime runtime,
                                          @Nullable String pluginVersion,
+                                         @Nullable String compilerVersion,
                                          boolean builtinMcpInstalled) {
         StringBuilder text = new StringBuilder();
         text.append("插件版本 · ").append(pluginVersion == null ? "未知" : pluginVersion).append('\n');
         text.append("编译器 · ").append(location(snapshot.compiler())).append('\n');
+        text.append("编译器版本 · ").append(compilerVersion == null ? "未知" : compilerVersion).append('\n');
         text.append("标准库 · ").append(location(snapshot.stdlib())).append('\n');
         text.append("Node · ").append(location(snapshot.node())).append('\n');
         text.append("运行时 · ").append(entryText(runtime.dir(), runtime.problem())).append('\n');

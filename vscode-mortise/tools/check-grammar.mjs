@@ -194,10 +194,11 @@ function walkFiles(dir) {
 
 const specKw = specKeywords();
 const specTy = specTypes();
-/* 上下文关键字（§2.3 ）：from / transform / move / iteration / finally / in 不在保留字表里，
+/* 上下文关键字（§2.3 ）：from / transform / move / iteration / finally / in / require 不在保留字表里，
  * 只在语法形态明确的位置按关键字识别；grammar 用 keyword.control.contextual.mortise 单独高亮
- * （from/transform/iteration 带声明形态前瞻，move 只在 foreach 的 in 之后）；保留字表与 §2.3 一致 */
-const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in"].sort();
+ * （from/transform/iteration 带声明形态前瞻，require 只在泛型参数表里，move 只在 foreach 的 in 之后）；
+ * 保留字表与 §2.3 一致 */
+const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in", "require"].sort();
 
 const grammarKw = [...new Set([
     /* 上下文关键字规则（finally|in 等简单交替）也落在 keyword.* 前缀下，从保留字集合里剔掉 */

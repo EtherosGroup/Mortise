@@ -24,6 +24,9 @@ public final class CompilerRunner {
 
     public static final int DEFAULT_TIMEOUT_MS = 30_000;
 
+    /** --version 的等待上限：编译器自报标识是毫秒级操作 */
+    public static final int VERSION_TIMEOUT_MS = 3_000;
+
     /** 调用结果 */
     public record Result(int exitCode, @NotNull String stdout, @NotNull String stderr, long durationMs) {
         public boolean succeeded() {
@@ -64,6 +67,42 @@ public final class CompilerRunner {
                 }
             }
         }
+    }
+
+    // 编译器自报标识：mortisec <版本> · abi <数> · commit <哈希> · target <平台>
+    //
+    // 未配置编译器、执行失败或输出为空时返回 null；工具链信息面板据此给一行版本
+    // 调用方须在后台线程：EDT 上同步等进程会被平台记为阻塞调用，这里直接跳过
+    public static @Nullable String version(@Nullable Project project) {
+        if (com.intellij.openapi.application.ApplicationManager.getApplication().isDispatchThread()) {
+            return null;
+        }
+        Path compiler = Toolchain.compilerPath(project);
+        if (compiler == null) return null;
+        try {
+            GeneralCommandLine command = new GeneralCommandLine(compiler.toString(), "--version");
+            command.setCharset(StandardCharsets.UTF_8);
+            ProcessOutput output = new CapturingProcessHandler(command).runProcess(VERSION_TIMEOUT_MS);
+            return formatVersion(output.getStdout());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // 把 --version 的多行输出合成一行（键值行之间用分隔点连接）
+    public static @Nullable String formatVersion(@Nullable String stdout) {
+        if (stdout == null) return null;
+        String text = stdout.strip();
+        if (text.isEmpty()) return null;
+        String[] lines = text.split("\\R");
+        StringBuilder out = new StringBuilder();
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            if (out.length() > 0) out.append(" · ");
+            out.append(trimmed);
+        }
+        return out.length() == 0 ? null : out.toString();
     }
 
     /** 检查磁盘上的文件 */

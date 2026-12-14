@@ -64,7 +64,7 @@ sectionDone(before, `关键字表 ${KEYWORDS.length} 个，与规范 §2.3 逐�
 /* ---------- 1b 上下文关键字 vs §2.3 保留字表 ---------- */
 
 before = problems.length;
-const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in"];
+const CONTEXTUAL = ["from", "transform", "move", "iteration", "require", "finally", "in"];
 const contextualIds = CONTEXTUAL_KEYWORDS.map((k) => k.id);
 if (JSON.stringify(contextualIds) !== JSON.stringify(CONTEXTUAL)) {
     fail(`CONTEXTUAL_KEYWORDS 期望 ${CONTEXTUAL.join(" ")}，实得 ${contextualIds.join(" ")}`);

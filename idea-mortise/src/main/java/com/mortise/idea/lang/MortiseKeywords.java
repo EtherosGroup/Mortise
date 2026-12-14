@@ -12,7 +12,7 @@ import java.util.Map;
 
 // 关键字、上下文关键字与基础类型词表
 //
-// 与 vscode-mortise/src/keywords.js 逐条对应（词、分组、中文名、语义说明）
+// 与 vscode-mortise/src/keywords.js 逐条对应（词、分组、中文名、语义说明；上下文关键字 7 个）
 // 分组决定高亮 token：控制流、上下文、声明、修饰符、其它、new、引用、基础类型、内置常量
 // tools/check-lang.mjs 双向核对两边的词与分组
 public final class MortiseKeywords {
@@ -29,7 +29,7 @@ public final class MortiseKeywords {
     }
 
     private static final List<Entry> TABLE = List.of(
-            // 42 个保留字
+            // 40 个保留字
             new Entry("package", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "包声明", "声明本编译单元的包路径"),
             new Entry("import", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "导入", "从库或本工程导入符号"),
             new Entry("namespace", MortiseTokenTypes.KEYWORD_OTHER, Group.KEYWORD, "命名空间", "声明命名空间前缀"),
@@ -78,6 +78,7 @@ public final class MortiseKeywords {
             new Entry("iteration", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "迭代协议", "声明本类可被 foreach 遍历（返回 T[]，仅声明位置）"),
             new Entry("finally", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "异常收尾", "无论是否抛出都执行"),
             new Entry("in", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "遍历中", "foreach 的集合分隔"),
+            new Entry("require", MortiseTokenTypes.KEYWORD_CONTEXTUAL, Group.CONTEXTUAL, "泛型约束", "泛型类型参数的上界要求（仅类型参数表）"),
 
             // 16 个非 void 基础类型
             new Entry("bool", MortiseTokenTypes.TYPE_PRIMITIVE, Group.TYPE, "布尔", "布尔值（true / false）"),

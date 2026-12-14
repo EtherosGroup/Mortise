@@ -4,7 +4,7 @@
 层内每个 `.mortise` 文件是一个 `library namespace`，库路径为 `mortise.<层>.<库名>`。
 编译器侧的统一入口是 `--stdlib <仓库>/stdlib/mortise`（`--stdlib` 递归收录子目录，第 905 轮）。
 
-共 **62 个库文件、10 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
+共 **64 个库文件、10 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
 规范库只有两个：`mortise.lang.std`（规范 §3.5 / §16.2 的 `String`）与 `mortise.io.stdio`（Linux 宿主 I/O）；
 其余全部是**实现扩展**（规范未定义，随编译器分发）。
 
@@ -12,14 +12,14 @@
 
 | 层 | 包 | 对应 Java 包 | 库数 |
 | --- | --- | --- | ---: |
-| 核心 | `mortise.lang` | `java.lang` | 7 |
+| 核心 | `mortise.lang` | `java.lang` | 8 |
 | 容器与算法 | `mortise.util` | `java.util` | 19 |
 | 并发 | `mortise.util.concurrent` | `java.util.concurrent` | 3 |
 | 宿主 I/O | `mortise.io` | `java.io` / `java.nio` | 3 |
 | 文本 | `mortise.text` | `java.text` | 8 |
 | 时间 | `mortise.time` | `java.time` | 4 |
 | 安全 | `mortise.security` | `java.security` | 5 |
-| 数据格式 | `mortise.data` | —（Java 无对应，本项目自定义） | 6 |
+| 数据格式 | `mortise.data` | —（Java 无对应，本项目自定义） | 7 |
 | 网络 | `mortise.net` | `java.net` | 2 |
 | 数学统计 | `mortise.math` | —（Python `statistics` / numpy 风格，本项目自定义） | 5 |
 
@@ -34,7 +34,7 @@
 ### 核心层 `mortise.lang`
 
 对应 `java.lang`。规范 §16.2 固定 `String` 的包名必须是 `mortise.lang`，核心层其余库也留在该包内
-（7 个文件共用 `package mortise.lang;`，命名空间各不相同）。
+（8 个文件共用 `package mortise.lang;`，命名空间各不相同）。
 
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
@@ -43,6 +43,7 @@
 | `mortise/lang/bits.mortise` | `mortise.lang.bits` | `u64` 位运算：`popCount` / `leadingZeros` / `trailingZeros` / `rotl` / `rotr` / `bswap32` / `isPow2` / `nextPow2` / `parity` / `gcd64` 等 |
 | `mortise/lang/buffer.mortise` | `mortise.lang.buffer` | `CharBuffer`：动态增长 `char[]`，`append` / `appendChar` / `appendInt` / `appendInt64` / `appendUInt` / `appendBool` / `insertAt` / `insertStringAt` / `removeAt` / `toArray` |
 | `mortise/lang/system.mortise` | `mortise.lang.system` | 宿主进程/时间：`getpid` / `now` / `nowMs`（CLOCK_REALTIME）/ `nowMonoMs` / `nowMonoNanos`（CLOCK_MONOTONIC）/ `sleep`；argv：`argsCount` / `argAt` / `argEquals` / `hasArg`；环境变量 `getenv` / `hasEnv` / `getenvInt` / `getenvBool`（原 `os` 库） |
+| `mortise/lang/process.mortise` | `mortise.lang.process` | 宿主进程管理：`spawn` / `wait` / `waitFor` / `poll` / `kill` / `killGroup` / `chdir` / `getcwd` / `run` / `runCaptured` + 状态字解码 `exited` / `exitCode` / `termSig`；fork/execve/wait4/kill/setpgid/dup2 直发系统调用；0 成功、负 -errno；子进程非零退出不算 API 失败；argv 为 `'\0'` 分隔参数块、不含程序名；子进程单独成组，`waitFor` 超时按组杀 |
 | `mortise/lang/signals.mortise` | `mortise.lang.signals` | 信号接收：`SigSet`（`add` / `remove` / `has` / `clear` / `block` / `unblock` / `setMask`）+ `SignalFd`（signalfd4：`take` / `wait` / `close`）+ `waitSignal`（sigtimedwait）+ `ignore`；常量 `SIGINT` / `SIGTERM` / `SIGPIPE` 等 |
 | `mortise/lang/arrays.mortise` | `mortise.lang.arrays` | 数组工具：`s32[]`（`sizeInts` / `equalsInts` / `indexOfInt` / `lastIndexOfInt` / `fillInts` / `fillRangeInts` / `copyInts` / `copyIntsN` / `reverseInts` / `sumInts` / `minInts` / `maxInts` / `binarySearchInts`）、`s64[]`（`size64` / `equals64` / `indexOf64` / `fill64` / `copy64` / `reverse64` / `sum64` / `min64` / `max64`）、`char[]`（`sizeChars` / `equalsChars` / `indexOfChar` / `lastIndexOfChar` / `fillChars` / `copyChars` / `reverseChars`）、`f64[]`（`sizeF64` / `equalsF64` / `indexOfF64` / `fillF64` / `fillRangeF64` / `copyF64` / `copyF64N` / `reverseF64` / `sumF64` / `minF64` / `maxF64`）、`u8[]`（`sizeU8` / `equalsU8` / `indexOfU8` / `fillU8` / `copyU8` / `reverseU8` / `sumU8`→u64）、`bool[]`（`sizeBools` / `equalsBools` / `indexOfBool` / `fillBools` / `copyBools` / `reverseBools` / `countBools` / `anyBools` / `allBools`）；`size*` 返回 `usize`（长度/个数），下标/查找返回 `s32`；空数组 sum/min/max = 0（f64 为 0.0），bool 空数组 any=false / all=true；回归 `tests/stdlib/arrays` / `arrays2` |
 
@@ -89,7 +90,7 @@
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
 | `mortise/io/stdio.mortise` | `mortise.io.stdio` | Linux 宿主 I/O：输出为**重载** `print` / `println`（`char[]`、`char[] , s32`、`char`、`bool`、各整型宽度、`f32`、`f64`；`println()` 仅换行），另有 `newline()`、`printHex` / `printlnHex`；输入（stdin）`read` / `readChar` / `readLine` / `readInt` / `readInt64` / `readUInt64` / `readToken`（依赖编译器内建 `sys::write` / `sys::read`）（原 `io` 库；第 946 轮删除旧名 `printInt` / `printlnInt` 等，见 docs/08 §4.4.1） |
-| `mortise/io/fs.mortise` | `mortise.io.fs` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `listDirSorted` / `copyFile`（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
+| `mortise/io/fs.mortise` | `mortise.io.fs` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `listDirSorted` / `copyFile`；元数据 `Stat`（`size` / `mtimeMs` / `mode` / `isDir` / `isFile` / `isLink`）与 `stat`（跟随符号链接）/ `lstat`（不跟随）、递归遍历 `walk`（普通文件、字节序、不下钻符号链接、空间不足 -1）、递归删除 `removeAll`（不存在算成功）（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
 | `mortise/io/path.mortise` | `mortise.io.path` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `stripExtension` / `withExtension` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 
 ### 文本层 `mortise.text`
@@ -132,11 +133,12 @@
 
 ### 数据格式层 `mortise.data`
 
-Java 无对应包（本项目自定义），6 个文件共用 `package mortise.data;`。
+Java 无对应包（本项目自定义），7 个文件共用 `package mortise.data;`。
 
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
 | `mortise/data/json.mortise` | `mortise.data.json` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `int64Value` / `f64Value` / `boolValue` / `unescape`（不建 DOM；第 813 轮 `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |
+| `mortise/data/jsondom.mortise` | `mortise.data.jsondom` | 扁平 JSON 节点文档：`JsonDoc` + 顶层 `jsonParse`；节点下标即句柄，`ok` / `root` / `kindOf` / `keyOf` / `stringOf` / `intOf` / `numOf` / `boolOf` / `child` / `childAt` / `countOf` / `rawOf` / `depthOf`；类型编码 0 null / 1 bool / 2 number / 3 string / 4 array / 5 object；上限深度 64、节点 100000、输入 8 MiB；重复键取第一个；错误带行列 |
 | `mortise/data/jsonpath.mortise` | `mortise.data.jsonpath` | 嵌套 JSON 路径读取：`jsonPath(data, path, out)` → 长度/-1（路径 `a.b[2].c`；字符串反转义含 `\u` BMP；数字/true/false/null 原样）；`jsonPathInt(..., fallback)` / `jsonPathBool(..., fallback)`；只读、不校验整体 JSON、无通配/写 |
 | `mortise/data/jsontree.mortise` | `mortise.data.jsontree` | 嵌套 JSON 写入 `JsonWriter`：构造 `(initialCap)`（<8 按 8）；`beginObject`/`endObject`、`beginArray`/`endArray`、`key`、`string`/`integer`/`boolean`/`nullValue`；每层栈管理逗号/数组/等 key；`finish(out)`（depth 必须 0、不足 -1）；转义同 jsonwriter；无解析/浮点/缩进 |
 | `mortise/data/jsonwriter.mortise` | `mortise.data.jsonwriter` | 简易 JSON 写入：`JsonObjectWriter`（构造写 `{`；`putString(key,value)`/`putInt(key,s64)`/`putBool`/`putNull`）与 `JsonArrayWriter`（构造写 `[`；`putString(value)`/`putInt`/`putBool`/`putNull`）；构造 `(initialCap)`（<8 按 8）；`finish(out)` 写 `}`/`]` 并复制，返回长度或 -1；转义 `\"`/`\\`/`\b`/`\f`/`\n`/`\r`/`\t` 与 `<0x20` 的 `\u00XX`（控制字符按字符码判定）；无嵌套/浮点/解析；回归 `jsonwriter` / `jsonarray` |

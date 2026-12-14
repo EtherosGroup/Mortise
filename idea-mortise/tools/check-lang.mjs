@@ -8,7 +8,7 @@
  *      （词、分组、中文名、语义说明）
  *   2  Java 侧 token 常量、高亮映射、两套颜色方案 XML 的键一致（无漏映射 / 漏配色）
  *   3  内嵌 JS 版词法复核：40 关键字命 KEYWORD、16 类型命 TYPE_PRIMITIVE、
- *      上下文关键字 from/transform/move/iteration/finally/in 按 ident 处理（声明位置由 annotator 着色）、注释/字符串/字符/数字/泛型/类型后缀各命中
+ *      上下文关键字 from/transform/move/iteration/finally/in/require 按 ident 处理（声明位置由 annotator 着色）、注释/字符串/字符/数字/泛型/类型后缀各命中
  *   4  compiler/tests 下全部 .mortise 语料：词法不抛异常、token 连续覆盖全文、括号与折叠冒烟
  *   5  词法结果与编译器 --tokens-json 对齐（标识符 / 关键字 / 字面量边界一致）
  *
@@ -141,7 +141,7 @@ const REFERENCE = ["this", "super"];
 const TYPES = ["void", "bool", "char", "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64",
     "f32", "f64", "usize", "ssize", "uptr", "sptr"];
 const CONSTANTS = ["true", "false", "null"];
-const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in"];
+const CONTEXTUAL = ["from", "transform", "move", "iteration", "finally", "in", "require"];
 
 /** 与 MortiseKeywords 一致的关键字归类 */
 function keywordToken(word) {
@@ -516,9 +516,9 @@ function checkLexicalCoverage(oracle) {
         "NUMBER_BIN": "s32 b = 0b1010;\n",
         "NUMBER_FLOAT": "f64 f = 1.5e-3;\n",
         "ANNOTATION": "@Getter class X { }\n",
-        "GENERIC_LT": "class Box<T extends Drawable> { }\n",
-        "GENERIC_GT": "class Box<T extends Drawable> { }\n",
-        "TYPE_ARGUMENT": "class Box<T extends Drawable> { }\n",
+        "GENERIC_LT": "class Box<T require Drawable> { }\n",
+        "GENERIC_GT": "class Box<T require Drawable> { }\n",
+        "TYPE_ARGUMENT": "class Box<T require Drawable> { }\n",
         "TYPE_DECLARATION": "class Point { }\n",
         "TYPE_REFERENCE": "Point p = new Point;\n",
         "TYPE_ARRAY": "s32[] arr;\n",
@@ -842,7 +842,7 @@ function checkJavaFileStyle(javaSource) {
 
 /* ---------- 7. 上下文关键字着色链 ---------- */
 
-function checkContextualHighlighting() {
+function checkContextualHighlighting(oracle) {
     const words = path.join(langDir, "MortiseContextualWords.java");
     const annotator = path.join(langDir, "MortiseContextualKeywordAnnotator.java");
     if (!fs.existsSync(words)) {
@@ -854,6 +854,13 @@ function checkContextualHighlighting() {
     const pluginXml = read(path.join(pluginRoot, "src/main/resources/META-INF/plugin.xml"));
     if (!pluginXml.includes("MortiseContextualKeywordAnnotator")) {
         fail("plugin.xml 未注册 MortiseContextualKeywordAnnotator");
+    }
+    /* 词表里的每个上下文关键字都要在位置判定里出现：新增词条却忘了判定会静默不着色 */
+    const wordsSource = fs.existsSync(words) ? fs.readFileSync(words, "utf8") : "";
+    for (const entry of oracle?.CONTEXTUAL_KEYWORDS ?? []) {
+        if (!wordsSource.includes('"' + entry.id + '"')) {
+            fail(`上下文关键字 ${entry.id} 未在 MortiseContextualWords 里判定`);
+        }
     }
     note("上下文关键字：词法按 ident 输出 + annotator 按声明位置着色");
 }
@@ -892,7 +899,7 @@ function main() {
     if (oracle) checkLexicalCoverage(oracle);
 
     checkJavaFileStyle(javaSource);
-    checkContextualHighlighting();
+    checkContextualHighlighting(oracle);
     checkLexerCKeywordTable(oracle);
 
     const corpus = checkCorpus();

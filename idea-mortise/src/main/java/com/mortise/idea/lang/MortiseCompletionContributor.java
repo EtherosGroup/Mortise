@@ -51,6 +51,14 @@ public final class MortiseCompletionContributor extends CompletionContributor im
         Project project = file.getProject();
         // 成员访问位置：LSP 运行时由服务器给，LSP 不在时本地按接收者类型列成员
         if (MortiseSymbolCompletion.isQualifiedPosition(text, offset)) {
+            /* 内建命名空间（sys:: / memory::）：符号索引里没有这些函数，本地单独给 */
+            MortiseBuiltins.Qualified builtin = MortiseBuiltins.qualifiedPrefix(text, offset);
+            if (builtin != null) {
+                if (!MortiseLspSupport.hasRunningClient(project)) {
+                    addBuiltins(result, builtin);
+                }
+                return;
+            }
             if (!MortiseLspSupport.hasRunningClient(project)) {
                 com.mortise.idea.symbols.MortiseMemberCompletion.contribute(parameters, result);
             }
@@ -75,6 +83,12 @@ public final class MortiseCompletionContributor extends CompletionContributor im
             return;
         }
         String prefix = result.getPrefixMatcher().getPrefix();
+        /* 内建命名空间：补出 sys:: / memory::，进去后由成员补全列函数 */
+        for (String namespace : MortiseBuiltins.namespaces()) {
+            if (!prefix.isEmpty() && !MortiseSymbolCompletion.matches(prefix, namespace)) continue;
+            result.addElement(LookupElementBuilder.create(namespace + "::")
+                    .withTypeText("内建命名空间"));
+        }
         for (MortiseKeywords.Entry entry : MortiseKeywords.all()) {
             if (!prefix.isEmpty() && !entry.word().startsWith(prefix)) {
                 continue;
@@ -94,6 +108,19 @@ public final class MortiseCompletionContributor extends CompletionContributor im
             result.addElement(LookupElementBuilder.create(word)
                     .withTypeText("本文档")
                     .withTailText(" 标识符", true));
+        }
+    }
+
+    // 内建命名空间的函数候选：类型文案标命名空间，尾部给签名
+    static void addBuiltins(@NotNull CompletionResultSet result, @NotNull MortiseBuiltins.Qualified qualified) {
+        for (MortiseBuiltins.Builtin builtin : MortiseBuiltins.members(qualified.namespace())) {
+            if (!MortiseSymbolCompletion.matches(qualified.prefix(), builtin.name())) {
+                continue;
+            }
+            result.addElement(LookupElementBuilder.create(builtin.name())
+                    .withIcon(com.intellij.icons.AllIcons.Nodes.Function)
+                    .withTypeText("内建 " + builtin.namespace())
+                    .withTailText(" " + builtin.signature(), true));
         }
     }
 

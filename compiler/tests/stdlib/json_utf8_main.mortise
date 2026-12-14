@@ -1,0 +1,76 @@
+/* mortise.data.jsondom：UTF-8 内容（中文键与值）按字节正确取出 */
+package demo.jsonutf8;
+
+import mortise.data.jsondom::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (lengthOf(a) != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < lengthOf(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    char[] src = "{\"中文\":\"值\",\"emoji\":\"😀\",\"mixed\":\"a中b\",\"nested\":{\"键\":\"值\"}}";
+    JsonDoc d = jsonParse(src);
+    if (!d.ok()) return 1;
+    if (d.countOf(0) != 4) return 2;
+    if (lengthOf(d.text) != lengthOf(src)) return 3;
+
+    s32 zh = d.child(0, "中文");
+    if (zh < 0) return 4;
+    if (!eq(d.keyOf(zh), "中文")) return 5;
+    if (lengthOf(d.keyOf(zh)) != 6) return 6;
+    if (!eq(d.stringOf(zh), "值")) return 7;
+    if (lengthOf(d.stringOf(zh)) != 3) return 8;
+
+    char[] zhi = new char[3];
+    zhi[0] = (char)0xE5;
+    zhi[1] = (char)0x80;
+    zhi[2] = (char)0xBC;
+    if (!eq(d.stringOf(zh), zhi)) return 9;
+    if (!eq(d.rawOf(zh), zhi)) return 10;
+
+    s32 emoji = d.child(0, "emoji");
+    if (emoji < 0) return 11;
+    char[] mo = d.stringOf(emoji);
+    if (lengthOf(mo) != 4) return 12;
+    if (((s32)mo[0] & 255) != 0xF0) return 13;
+    if (((s32)mo[1] & 255) != 0x9F) return 14;
+    if (((s32)mo[2] & 255) != 0x98) return 15;
+    if (((s32)mo[3] & 255) != 0x80) return 16;
+
+    s32 mixed = d.child(0, "mixed");
+    if (mixed < 0) return 17;
+    if (!eq(d.stringOf(mixed), "a中b")) return 18;
+    if (lengthOf(d.stringOf(mixed)) != 5) return 19;
+
+    s32 nested = d.child(0, "nested");
+    if (nested < 0) return 20;
+    s32 jian = d.child(nested, "键");
+    if (jian < 0) return 21;
+    if (!eq(d.stringOf(jian), "值")) return 22;
+    if (!eq(d.keyOf(jian), "键")) return 23;
+
+    if (d.child(0, "文") != -1) return 24;
+    if (d.child(0, "中") != -1) return 25;
+
+    char[] esc = "{\"\\u4e2d\\u6587\":\"\\u503c\"}";
+    JsonDoc e = jsonParse(esc);
+    if (!e.ok()) return 26;
+    s32 ez = e.child(0, "中文");
+    if (ez < 0) return 27;
+    if (!eq(e.stringOf(ez), "值")) return 28;
+    if (!eq(e.keyOf(ez), "中文")) return 29;
+    if (!eq(e.rawOf(ez), "\\u503c")) return 30;
+    return 0;
+}

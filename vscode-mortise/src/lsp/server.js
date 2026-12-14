@@ -1554,28 +1554,54 @@ async function handleSemanticTokensFullDelta(id, params) {
 }
 
 /* 编译器内建函数（无需 import）：hover / 补全数据
- * 与 compiler/src/sema.c 的 `sys::` / `memory::` 内建表对应；签名与说明保持简短 */
+ * 与 compiler/src/sema.c 的 `sys::` / `memory::` 内建表对应；签名与说明保持简短
+ * 与 idea-mortise 的 MortiseBuiltins 同名同签名（MortiseBuiltinsTest 双向核对） */
 const BUILTIN_NS_FUNCS = {
     memory: {
         alloc: { sig: "alloc(s64 size) → void*", desc: "分配 size 字节，失败返回 null（规范 §10.3）" },
-        free: { sig: "free(void* p)", desc: "释放 alloc/realloc 得到的块；free(null) 为空操作" },
-        realloc: { sig: "realloc(void* p, s64 size) → void*", desc: "扩缩块；p 为 null 等同 alloc；size 0 等同 free" },
+        free: { sig: "free(void* p)", desc: "释放 alloc / realloc 得到的块；free(null) 为空操作" },
+        realloc: { sig: "realloc(void* p, s64 size) → void*", desc: "扩缩块；p 为 null 等同 alloc，size 为 0 等同 free" },
     },
     sys: {
-        write: { sig: "write(s32 fd, char[] data[, s32 n]) → ssize", desc: "Linux write(2)；缺省长度取数组头（调试用）" },
-        read: { sig: "read(s32 fd, char[] buf[, s32 n]) → ssize", desc: "Linux read(2)；返回字节数，0 = EOF" },
+        write: { sig: "write(s32 fd, char[] data[, s32 n]) → ssize", desc: "Linux write(2)；省略长度时取数组头" },
+        read: { sig: "read(s32 fd, char[] buf[, s32 n]) → ssize", desc: "Linux read(2)；返回字节数，0 为 EOF" },
+        out: { sig: "out(char[] data[, s32 n]) → ssize", desc: "追加到运行时输出缓冲，满 64 KiB 或 flush 时写出" },
+        flush: { sig: "flush()", desc: "立即写出运行时输出缓冲" },
         open: { sig: "open(char[] path, s32 flags) → s32", desc: "Linux open(2)；path 须 NUL 结尾，失败返回负 errno" },
         close: { sig: "close(s32 fd) → s32", desc: "Linux close(2)" },
-        unlink: { sig: "unlink(char[] path) → s32", desc: "Linux unlink(2)（删除文件）" },
+        unlink: { sig: "unlink(char[] path) → s32", desc: "Linux unlink(2)，删除文件" },
         rename: { sig: "rename(char[] old, char[] new) → s32", desc: "Linux rename(2)" },
-        lseek: { sig: "lseek(s32 fd, s64 off, s32 whence) → s64", desc: "Linux lseek(2)；whence 0/1/2 = SET/CUR/END" },
+        lseek: { sig: "lseek(s32 fd, s64 off, s32 whence) → s64", desc: "Linux lseek(2)；whence 0 / 1 / 2 为 SET / CUR / END" },
         mkdir: { sig: "mkdir(char[] path, s32 mode) → s32", desc: "Linux mkdir(2)；mode 如 0755" },
         rmdir: { sig: "rmdir(char[] path) → s32", desc: "Linux rmdir(2)" },
         getdents: { sig: "getdents(s32 fd, char[] buf) → ssize", desc: "Linux getdents64(2)；缓冲长度取数组头" },
         getpid: { sig: "getpid() → s32", desc: "当前进程 pid" },
+        getenv: { sig: "getenv(char[] name) → char*", desc: "环境变量的值（等号之后），未设置返回 null" },
         time: { sig: "time() → s64", desc: "Unix 时间戳（秒）" },
         timeMs: { sig: "timeMs() → s64", desc: "Unix 时间戳（毫秒）" },
-        sleepMs: { sig: "sleepMs(s32 ms)", desc: "睡眠毫秒（调试用）" },
+        sleepMs: { sig: "sleepMs(s32 ms) → s32", desc: "睡眠毫秒" },
+        atomicAdd: { sig: "atomicAdd(s64* p, s64 v) → s64", desc: "原子加，返回旧值" },
+        atomicSub: { sig: "atomicSub(s64* p, s64 v) → s64", desc: "原子减，返回旧值" },
+        atomicAnd: { sig: "atomicAnd(s64* p, s64 v) → s64", desc: "原子按位与，返回旧值" },
+        atomicOr: { sig: "atomicOr(s64* p, s64 v) → s64", desc: "原子按位或，返回旧值" },
+        atomicXor: { sig: "atomicXor(s64* p, s64 v) → s64", desc: "原子按位异或，返回旧值" },
+        atomicXchg: { sig: "atomicXchg(s64* p, s64 v) → s64", desc: "原子交换，返回旧值" },
+        atomicCas: { sig: "atomicCas(s64* p, s64 expect, s64 v) → bool", desc: "原子比较交换，返回是否成功" },
+        atomicLoad: { sig: "atomicLoad(s64* p) → s64", desc: "原子读" },
+        atomicStore: { sig: "atomicStore(s64* p, s64 v)", desc: "原子写" },
+        atomicFence: { sig: "atomicFence()", desc: "全屏障（mfence）" },
+        spawnThread: { sig: "spawnThread(入口函数) → s32", desc: "在 4 槽静态池里启动线程（原型 / 回归用）" },
+        joinThread: { sig: "joinThread(s32 id) → s32", desc: "等待静态池线程结束" },
+        threadYield: { sig: "threadYield() → s32", desc: "让出时间片" },
+        spawnThreadArg: { sig: "spawnThreadArg(入口函数, ThreadSafe arg[, usize stackSize]) → usize", desc: "动态线程；返回句柄，0 为失败" },
+        joinThreadArg: { sig: "joinThreadArg(usize handle) → s32", desc: "等待动态线程结束并释放栈" },
+        coCreate: { sig: "coCreate(入口函数, ThreadSafe arg[, usize stackSize]) → usize", desc: "栈式协程；返回句柄" },
+        coResume: { sig: "coResume(usize handle) → s32", desc: "切到协程，直到它 yield 或结束" },
+        coYield: { sig: "coYield() → s32", desc: "让回主上下文" },
+        coFree: { sig: "coFree(usize handle)", desc: "释放协程栈" },
+        futexWait: { sig: "futexWait(s32* p, s32 expected) → s32", desc: "futex 等待；指针处的值等于 expected 时睡眠" },
+        futexWaitTimeout: { sig: "futexWaitTimeout(s32* p, s32 expected, s32 ms) → s32", desc: "带超时的 futex 等待（毫秒）" },
+        futexWake: { sig: "futexWake(s32* p, s32 n) → s32", desc: "唤醒至多 n 个等待者" },
     },
 };
 

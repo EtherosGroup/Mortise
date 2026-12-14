@@ -1,0 +1,58 @@
+/* mortise.data.jsondom：数组下标、嵌套数组、越界 -1、空数组 count 0 */
+package demo.jsonarr;
+
+import mortise.data.jsondom::*;
+
+s32 main() {
+    char[] src = "[[1,2],[],{\"k\":[3,4]},[true]]";
+    JsonDoc d = jsonParse(src);
+    if (!d.ok()) return 1;
+    if (d.kindOf(0) != 4) return 2;
+    if (d.countOf(0) != 4) return 3;
+
+    s32 a0 = d.childAt(0, 0);
+    if (a0 < 0) return 4;
+    if (d.kindOf(a0) != 4) return 5;
+    if (d.countOf(a0) != 2) return 6;
+    s32 a00 = d.childAt(a0, 0);
+    s32 a01 = d.childAt(a0, 1);
+    if (d.intOf(a00, -1) != 1) return 7;
+    if (d.intOf(a01, -1) != 2) return 8;
+    if (d.depthOf(a00) != 3) return 9;
+
+    s32 a1 = d.childAt(0, 1);
+    if (a1 < 0) return 10;
+    if (d.kindOf(a1) != 4) return 11;
+    if (d.countOf(a1) != 0) return 12;
+    if (d.childAt(a1, 0) != -1) return 13;
+
+    s32 a2 = d.childAt(0, 2);
+    if (a2 < 0) return 14;
+    if (d.kindOf(a2) != 5) return 15;
+    s32 k = d.child(a2, "k");
+    if (k < 0) return 16;
+    if (d.countOf(k) != 2) return 17;
+    if (d.intOf(d.childAt(k, 0), -1) != 3) return 18;
+    if (d.intOf(d.childAt(k, 1), -1) != 4) return 19;
+    if (d.childAt(k, 2) != -1) return 20;
+
+    s32 a3 = d.childAt(0, 3);
+    if (a3 < 0) return 21;
+    if (d.kindOf(a3) != 4) return 22;
+    s32 t = d.childAt(a3, 0);
+    if (t < 0) return 23;
+    if (d.kindOf(t) != 1) return 24;
+    if (!d.boolOf(t, false)) return 25;
+    if (d.boolOf(t, true) != true) return 26;
+
+    if (d.childAt(0, 4) != -1) return 27;
+    if (d.childAt(a0, 2) != -1) return 28;
+    if (d.childAt(a00, 0) != -1) return 29;
+    if (d.child(0, "k") != -1) return 30;
+    if (d.countOf(a00) != 0) return 31;
+    if (d.countOf(100) != 0) return 32;
+    if (d.depthOf(0) != 1) return 33;
+    if (d.depthOf(t) != 3) return 34;
+    if (d.keyOf(a00) != null) return 35;
+    return 0;
+}

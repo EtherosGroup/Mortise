@@ -92,6 +92,63 @@ public final class MortiseDocumentationProviderTest extends BasePlatformTestCase
         return null;
     }
 
+    public void testBuiltinMemberDoc() {
+        String source = String.join("\n",
+                "s32 main() {",
+                "    sys::write(1, \"x\");",
+                "    return 0;",
+                "}",
+                "");
+        PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, source);
+        PsiElement element = file.findElementAt(source.indexOf("write"));
+        String doc = provider.generateDoc(element, null);
+        assertNotNull("sys::write 应有内建文档", doc);
+        assertTrue("文档应含限定名：" + doc, doc.contains("sys::write"));
+        assertTrue("文档应含返回类型：" + doc, doc.contains("ssize"));
+        assertTrue("文档应说明无需 import：" + doc, doc.contains("无需 import"));
+    }
+
+    public void testBuiltinNamespaceDoc() {
+        String source = String.join("\n",
+                "s32 main() {",
+                "    sys::write(1, \"x\");",
+                "    return 0;",
+                "}",
+                "");
+        PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, source);
+        PsiElement element = file.findElementAt(source.indexOf("sys"));
+        String doc = provider.generateDoc(element, null);
+        assertNotNull("sys 作为命名空间应有文档", doc);
+        assertTrue("文档应标明内建命名空间：" + doc, doc.contains("内建命名空间"));
+        assertTrue("文档应列出成员：" + doc, doc.contains("write"));
+    }
+
+    public void testMemoryBuiltinDoc() {
+        String source = String.join("\n",
+                "s32 main() {",
+                "    memory::alloc(8);",
+                "    return 0;",
+                "}",
+                "");
+        PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, source);
+        PsiElement element = file.findElementAt(source.indexOf("alloc"));
+        String doc = provider.generateDoc(element, null);
+        assertNotNull("memory::alloc 应有内建文档", doc);
+        assertTrue("文档应含签名：" + doc, doc.contains("alloc(s64 size)"));
+    }
+
+    public void testNamespaceNameUsedAsVariableHasNoDoc() {
+        PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, String.join("\n",
+                "s32 main() {",
+                "    s32 sys = 1;",
+                "    return sys;",
+                "}",
+                ""));
+        PsiElement element = file.findElementAt(file.getText().lastIndexOf("sys"));
+        assertNull("不跟 :: 的 sys 是普通标识符，不应给命名空间文档",
+                provider.generateDoc(element, null));
+    }
+
     public void testContextualWordAsIdentifierSkipsKeywordDoc() {
         PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE, "s32 from = 1;\n");
         PsiElement element = file.findElementAt(file.getText().indexOf("from"));

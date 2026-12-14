@@ -16,7 +16,7 @@ import mortise.io.path::*;
 import mortise.text.strings::*;
 
 /* 递归累计：total = 总字节数，files = 普通文件个数；超过 32 层或目录打不开返回 false */
-bool walk(char[] dir, s32 depth, s64* total, s32* files) {
+bool walkDir(char[] dir, s32 depth, s64* total, s32* files) {
     if (depth > 32) return false;
     char[] names = new char[8192];
     s32 n = listDirSorted(dir, names, 512);
@@ -30,7 +30,7 @@ bool walk(char[] dir, s32 depth, s64* total, s32* files) {
         char[] nm = substring(names, start, e - start);
         char[] p = join(dir, nm);
         if (isDir(p)) {
-            if (!walk(p, depth + 1, total, files)) ok = false;
+            if (!walkDir(p, depth + 1, total, files)) ok = false;
         } else {
             ssize sz = size(p);
             if (sz >= 0) {
@@ -50,7 +50,7 @@ s32 main(char** args) {
     char[] dir = argCopy(args, 1);
     s64 total = 0;
     s32 files = 0;
-    if (!walk(dir, 0, &total, &files)) return 1;
+    if (!walkDir(dir, 0, &total, &files)) return 1;
     CharBuffer b = new CharBuffer(48);
     b.append("total ");
     b.appendInt(files);

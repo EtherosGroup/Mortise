@@ -32,35 +32,39 @@ public final class ShowToolchainAction extends DumbAwareAction {
     public static void showDialog(@Nullable Project project) {
         com.mortise.idea.ui.MortiseToolchainReport.writeToLog(project);
         if (project == null || project.isDisposed()) {
-            present(project, ToolchainStatus.detect(null), ToolchainStatus.runtime());
+            present(project, ToolchainStatus.detect(null), ToolchainStatus.runtime(),
+                    com.mortise.idea.toolchain.CompilerRunner.version(null));
             return;
         }
         ProgressManager.getInstance().run(new Task.Backgroundable(project, "探测 Mortise 工具链", false) {
             private ToolchainStatus.Snapshot snapshot;
             private ToolchainStatus.Runtime runtime;
+            private String compilerVersion;
 
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
                 ToolchainStatus.invalidate();
                 snapshot = ToolchainStatus.detect(project);
                 runtime = ToolchainStatus.runtime();
+                compilerVersion = com.mortise.idea.toolchain.CompilerRunner.version(project);
             }
 
             @Override
             public void onFinished() {
                 Application application = ApplicationManager.getApplication();
-                application.invokeLater(() -> present(project, snapshot, runtime));
+                application.invokeLater(() -> present(project, snapshot, runtime, compilerVersion));
             }
         });
     }
 
     private static void present(@Nullable Project project,
                                 @Nullable ToolchainStatus.Snapshot snapshot,
-                                @Nullable ToolchainStatus.Runtime runtime) {
+                                @Nullable ToolchainStatus.Runtime runtime,
+                                @Nullable String compilerVersion) {
         if (snapshot == null || runtime == null) return;
         boolean builtinMcp = PluginManager.isPluginInstalled(PluginId.getId(BUILTIN_MCP_PLUGIN_ID));
         String text = MortiseToolchainReport.format(project, snapshot, runtime,
-                MortiseConfigurable.pluginVersion(), builtinMcp);
+                MortiseConfigurable.pluginVersion(), compilerVersion, builtinMcp);
         MortiseInfoDialog.show(project, "Mortise 工具链", text);
     }
 

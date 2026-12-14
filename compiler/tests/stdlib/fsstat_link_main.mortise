@@ -1,0 +1,67 @@
+/* mortise.io.fs：stat 跟随符号链接 / lstat 不跟随 */
+package demo.fsstatlink;
+
+import mortise.io.fs::*;
+
+/* 复制并补 '\0' */
+char[] zcopy(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    char[] out = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { out[i] = s[i]; i = i + 1; }
+    out[n] = '\0';
+    return out;
+}
+
+/* symlink(2)；成功 0 */
+s32 makeLink(char[] target, char[] link) {
+    char[] t = zcopy(target);
+    char[] l = zcopy(link);
+    s64 r = (s64)sys::invoke(88, (u64)&t[0], (u64)&l[0], 0, 0, 0, 0);
+    return (s32)r;
+}
+
+s32 main() {
+    char[] root = "build/stdlib/fsstat_link";
+    removeAll(root);
+    if (mkdirAll(root) != 0) return 1;
+
+    char[] target = "build/stdlib/fsstat_link/target.txt";
+    char[] link = "build/stdlib/fsstat_link/link.txt";
+    char[] rel = "target.txt";                  /* 目标按链接目录解析 */
+    if (writeFile(target, "abcdef") != 6) return 2;
+    if (makeLink(rel, link) != 0) return 3;
+
+    /* stat 跟随链接 */
+    /* 看到目标文件 */
+    Stat follow = stat(link);
+    if (follow == null) return 4;
+    if (follow.isLink) return 5;
+    if (!follow.isFile) return 6;
+    if (follow.size != 6) return 7;
+
+    /* lstat 不跟随 */
+    /* 看到链接本身 */
+    Stat raw = lstat(link);
+    if (raw == null) return 8;
+    if (!raw.isLink) return 9;
+    if (raw.isFile) return 10;
+    if (raw.isDir) return 11;
+    s32 tn = 0;
+    foreach (char c in rel) { tn = tn + 1; }
+    if (raw.size != (usize)tn) return 12;
+
+    /* 悬空链接：stat 失败 */
+    /* lstat 成功 */
+    char[] broken = "build/stdlib/fsstat_link/broken";
+    if (makeLink("none.txt", broken) != 0) return 13;
+    if (stat(broken) != null) return 14;
+    Stat b = lstat(broken);
+    if (b == null) return 15;
+    if (!b.isLink) return 16;
+
+    if (removeAll(root) != 0) return 17;
+    if (lstat(link) != null) return 18;
+    return 0;
+}

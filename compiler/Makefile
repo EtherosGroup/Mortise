@@ -1,8 +1,10 @@
 # Mortise 编译器构建
 CC      ?= gcc
 CFLAGS  ?= -O2 -std=c11 -Wall -Wextra -Wshadow -Wpointer-arith -Wmisleading-indentation
+CFLAGS  += -DMC_GIT_COMMIT='"$(GIT_COMMIT)"'
 LDFLAGS ?=
 
+GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 SRC_DIR  := src
 OBJ_DIR  := build/obj
 BIN      := build/mortisec
@@ -1516,9 +1518,13 @@ test-cli: $(BIN)
 	  d17=""; i=0; while [ $$i -lt 17 ]; do d17="$$d17 --libdir d$$i"; i=$$((i+1)); done; \
 	  $(BIN) $$d17 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --libdir' \
 	    && echo "PASS(cli): --libdir 超过 16 → 明确报错" || { echo "FAIL(cli): --libdir 上限未报错"; fail=1; }; \
-	  m65=""; i=0; while [ $$i -lt 65 ]; do m65="$$m65 x$$i.mortise"; i=$$((i+1)); done; \
-	  $(BIN) --check $$m65 2>&1 | grep -q 'too many input files' \
-	    && echo "PASS(cli): 输入文件超过 64 → 明确报错" || { echo "FAIL(cli): 输入上限未报错"; fail=1; }; \
+	  m257=""; i=0; while [ $$i -lt 257 ]; do m257="$$m257 x$$i.mortise"; i=$$((i+1)); done; \
+	  $(BIN) --check $$m257 2>&1 | grep -q 'too many input files' \
+	    && echo "PASS(cli): 输入文件超过 256 → 明确报错" || { echo "FAIL(cli): 输入上限未报错"; fail=1; }; \
+	  m64=""; i=0; while [ $$i -lt 64 ]; do m64="$$m64 x$$i.mortise"; i=$$((i+1)); done; \
+	  $(BIN) --check $$m64 2>&1 | grep -q 'too many input files' \
+	    && { echo "FAIL(cli): 64 个输入仍触发旧上限"; fail=1; } \
+	    || echo "PASS(cli): 64 个输入可用（上限 256）"; \
 	  $(BIN) --check tests/codegen/varargs.mortise tests/codegen/varargs.mortise 2>&1 | grep -q 'is given more than once' \
 	    && echo "PASS(cli): 同一输入给两次 → 明确报错" || { echo "FAIL(cli): 重复输入未报错"; fail=1; }; \
 	  $(BIN) build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
@@ -2371,6 +2377,21 @@ test-cli: $(BIN)
 	  $(BIN) --elf --target solaris tests/codegen/varargs.mortise 2>&1 | grep -q "unknown --target 'solaris'" \
 	    && echo "PASS(cli): 未知 --target 明确报错" \
 	    || { echo "FAIL(cli): 未知 --target 未报错"; fail=1; }; \
+	  $(BIN) --version | head -1 | grep -qE '^mortisec [0-9]+\.[0-9]+' \
+	    && echo "PASS(cli): --version 首行 mortisec <版本>" \
+	    || { echo "FAIL(cli): --version 首行格式不对"; fail=1; }; \
+	  $(BIN) --version | sed -n '2p' | grep -qx 'abi 2' \
+	    && echo "PASS(cli): --version 输出 abi 行（2）" \
+	    || { echo "FAIL(cli): --version 缺 abi 行"; fail=1; }; \
+	  $(BIN) --version | grep -qE '^commit [0-9a-f]+$$' \
+	    && echo "PASS(cli): --version 输出 commit 行" \
+	    || { echo "FAIL(cli): --version 缺 commit 行"; fail=1; }; \
+	  $(BIN) --version | grep -qx 'target host x86_64 little-endian' \
+	    && echo "PASS(cli): --version 输出 target 行" \
+	    || { echo "FAIL(cli): --version 缺 target 行"; fail=1; }; \
+	  $(BIN) --version >/dev/null 2>&1 \
+	    && echo "PASS(cli): --version 退出码 0" \
+	    || { echo "FAIL(cli): --version 退出码非 0"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----
