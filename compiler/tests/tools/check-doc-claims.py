@@ -117,10 +117,10 @@ def check_block(blk, verbose):
             return ['`mortise run` 块编译失败：%s' % (r.stderr.strip().split('\n')[0][:110])]
         os.chmod(elf, 0o755)
         rr = run([elf], d)
-        # 正文窗口在下个围栏处截止；跨块的注释/表格会误判为本块声明
+        # 正文窗口在下个围栏或下个标题处截止；跨块的注释/表格会误判为本块声明
         window = []
         for l in blk['lines'][blk['end'] + 1:]:
-            if l.startswith('```'):
+            if l.startswith('```') or re.match(r'^#{1,6}\s', l):
                 break
             window.append(l)
             if len(window) >= 14:

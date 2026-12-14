@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,7 +32,7 @@ REPO = os.path.abspath(os.path.join(ROOT, ".."))
 _BIN_ENV = os.environ.get("BIN")
 BIN = (os.path.join(ROOT, _BIN_ENV) if _BIN_ENV and not os.path.isabs(_BIN_ENV)
        else (_BIN_ENV or os.path.join(ROOT, "build", "mortisec")))
-WORK = "/tmp/mortise-determinism"
+WORK = os.path.join(tempfile.gettempdir(), "mortise-determinism")
 
 # 环境痕迹判据（路径取自本机工作区）
 TRACE = [REPO, os.path.expanduser("~"), "/tmp/mortise"]

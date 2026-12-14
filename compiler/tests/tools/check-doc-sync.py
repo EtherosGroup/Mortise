@@ -5,10 +5,13 @@
   1 Makefile `test:` 的每个 target 出现在 `compiler/README.md` 里
   2 编译器选项（`src/main.c` 的 `strcmp(a, "--…")`）出现在 usage 文本与 README 里
   3 `docs/*.md` 与 README 提到的 `--选项` 是编译器真实认识的选项
-  4 README 与 `docs/` 里的基线数字（PASS 数、check-asan 输入数）彼此一致
+  4 PASS 基线彼此一致；check-asan 输入数不写死 —— 按 Makefile `check-asan` 的
+    循环口径现场推导（Makefile 的语料循环变了也报漂移），文档里写死数字且与
+    当前语料不符即报漂移
 
 退出码：0 一致；1 有漂移（逐个打印）
 """
+import glob
 import os
 import re
 import sys
@@ -48,14 +51,49 @@ def usage_text():
     return m.group(0) if m else ""
 
 
-def baseline_counts():
-    """README 里的权威基线：当前 <N> PASS 与 check-asan 的 <N> 个输入"""
+def baseline_pass_count():
+    """README 里的权威 PASS 基线（当前 <N> PASS）"""
     txt = read(README)
-    mp = re.search(r"当前\s*(\d+)\s*PASS", txt)
-    ma = re.search(r"check-asan\D{0,40}?(\d+)\s*个输入", txt)
-    if not mp or not ma:
-        return None, None
-    return int(mp.group(1)), int(ma.group(1))
+    m = re.search(r"当前\s*(\d+)\s*PASS", txt)
+    return int(m.group(1)) if m else None
+
+
+def asan_input_count():
+    """按 Makefile `check-asan` 的循环口径现场推导 ASan 语料输入数。
+
+    与 check-asan 的 6 个 for 循环一一对应：
+      tests/codegen|sema|bounds|lib 的 *.mortise 各 2 次（--emit、--elf；deep_nesting_3000 跳过）
+      tests/multi/*.files 各 1 次
+      tests/stdlib/*.files（有同名 .exit）各 2 次
+      tests/lib/*.mortise 各 1 次（--obj）
+      build/asan-lib 的 *.o + *.so 各 1 次（数量由 tests/lib/*.mortise 推出）
+      tests/asm/*.s 各 1 次
+    Makefile 的语料循环形态变了（找不到这些 glob）时返回 None，由调用方报漂移。
+    """
+    mk = read(MAKEFILE)
+    m = re.search(r"^check-asan:[ \t]*(.*?)(?=^[^ \t])", mk, re.M | re.S)
+    if not m:
+        return None
+    recipe = m.group(1)
+    required = ("tests/codegen/*.mortise", "tests/sema/*.mortise",
+                "tests/bounds/*.mortise", "tests/lib/*.mortise",
+                "tests/multi/*.files", "tests/stdlib/*.files", "tests/asm/*.s")
+    for pat in required:
+        if pat not in recipe:
+            return None
+
+    def glob_files(pat):
+        return sorted(glob.glob(os.path.join(ROOT, pat)))
+
+    front = (glob_files("tests/codegen/*.mortise") + glob_files("tests/sema/*.mortise")
+             + glob_files("tests/bounds/*.mortise") + glob_files("tests/lib/*.mortise"))
+    front = [f for f in front if not f.endswith("/deep_nesting_3000.mortise")]
+    n_multi = len(glob_files("tests/multi/*.files"))
+    n_stdlib = len([f for f in glob_files("tests/stdlib/*.files")
+                    if os.path.exists(f[:-len(".files")] + ".exit")])
+    n_lib = len(glob_files("tests/lib/*.mortise"))
+    n_asm = len(glob_files("tests/asm/*.s"))
+    return 2 * len(front) + n_multi + 2 * n_stdlib + n_lib + 2 * n_lib + n_asm
 
 
 def main():
@@ -88,19 +126,25 @@ def main():
             if f not in flags and f not in TOOL_FLAGS:
                 bad.append("%s 提到不存在的选项 %s" % (os.path.relpath(p, os.path.dirname(ROOT)), f))
 
-    # 4. 各文档写的基线数字与 README 一致
-    n_pass, n_asan = baseline_counts()
-    if n_asan is not None:
-        for p in checkfiles:
-            txt = read(p)
+    # 4. 基线数字：PASS 数对齐 README；check-asan 输入数由语料现场推导，文档不写死
+    n_pass = baseline_pass_count()
+    n_asan = asan_input_count()
+    if n_asan is None:
+        bad.append("Makefile check-asan 的语料循环形态变了，无法按 glob 推导输入数"
+                   "（请同步 tests/tools/check-doc-sync.py 的 asan_input_count）")
+    for p in checkfiles:
+        txt = read(p)
+        rel = os.path.relpath(p, os.path.dirname(ROOT))
+        if n_pass is not None:
+            for mt in re.finditer(r"当前\s*(\d+)\s*PASS", txt):
+                if int(mt.group(1)) != n_pass:
+                    bad.append("%s 写的 PASS 数 %s ≠ README 基线 %d" % (rel, mt.group(1), n_pass))
+        if n_asan is not None:
             for mt in re.finditer(r"check-asan[^\n]*?(\d+)\s*个输入", txt):
                 if int(mt.group(1)) != n_asan:
-                    bad.append("%s 写的 check-asan 输入数 %s ≠ README 基线 %d"
-                               % (os.path.relpath(p, os.path.dirname(ROOT)), mt.group(1), n_asan))
-            for mt in re.finditer(r"当前\s*(\d+)\s*PASS", txt):
-                if n_pass is not None and int(mt.group(1)) != n_pass:
-                    bad.append("%s 写的 PASS 数 %s ≠ README 基线 %d"
-                               % (os.path.relpath(p, os.path.dirname(ROOT)), mt.group(1), n_pass))
+                    bad.append("%s 写死 check-asan 输入数 %s，当前语料 %d 个输入"
+                               "（请改写为「输入数由语料决定」，不要写死数字）"
+                               % (rel, mt.group(1), n_asan))
 
     # 5. tests/ 下每个目录出现在 README
     tdir = os.path.join(ROOT, "tests")
@@ -113,8 +157,10 @@ def main():
 
     for b in bad:
         print("★", b)
-    print("文档同步：%d 个 test 目标、%d 个选项、%d 个文件、%d 个夹具目录已核对，漂移 %d 处"
-          % (len(targets), len(flags), len(checkfiles), len(dirs), len(bad)))
+    print("文档同步：%d 个 test 目标、%d 个选项、%d 个文件、%d 个夹具目录已核对，"
+          "check-asan 语料 %s 个输入（按 glob 推导），漂移 %d 处"
+          % (len(targets), len(flags), len(checkfiles), len(dirs),
+             n_asan if n_asan is not None else "?", len(bad)))
     return 1 if bad else 0
 
 
