@@ -1,10 +1,14 @@
 /*
- * mortise.util.logging —— 简单分级日志（Linux 宿主，写 stderr）
+ * mortise.util.logging —— 简单分级日志（Linux 宿主）
  *
- * 与 `mortise.io.stdio` 分开：日志固定写 **fd 2（stderr）**，格式为 `[INFO app] message`，
- * 便于把诊断输出与程序正常输出（stdout）分流。依赖编译器内建 `sys::write`（无需 import）
+ * 默认写 fd 2（stderr），也可指定 fd（fs.openAppend 打开的日志文件等）
+ * 格式：[LEVEL tag] message；timestamps = true 时加毫秒墙钟前缀
+ *   例：[1712345678901 INFO app] message
+ * 不做加锁：单线程事件循环里用；多线程各自 Logger 或另行串行化
  */
+
 package mortise.util;
+
 library namespace logging;
 
 public enum Level {
@@ -27,10 +31,29 @@ public char[] levelName(Level l) {
 public class Logger {
     public Level min;
     public char[] tag;
+    public s32 fd;
+    public bool timestamps;
 
     public Logger(Level min, char[] tag) {
         this.min = min;
         this.tag = tag;
+        this.fd = 2;
+        this.timestamps = false;
+    }
+
+    /* fd：1 = stdout，2 = stderr，其余为调用方打开的 fd */
+    public Logger(Level min, char[] tag, s32 fd) {
+        this.min = min;
+        this.tag = tag;
+        this.fd = fd;
+        this.timestamps = false;
+    }
+
+    public Logger(Level min, char[] tag, s32 fd, bool timestamps) {
+        this.min = min;
+        this.tag = tag;
+        this.fd = fd;
+        this.timestamps = timestamps;
     }
 
     private s32 lenOf(char[] s) {
@@ -39,16 +62,76 @@ public class Logger {
         return n;
     }
 
+    private s32 digitCount(s64 v) {
+        s64 t = v;
+        if (t < 0) t = -t;
+        s32 n = 1;
+        while (t >= 10) { t = t / 10; n = n + 1; }
+        return n;
+    }
+
+    private s32 putNumber(char[] out, s32 pos, s64 v) {
+        s64 t = v;
+        if (t < 0) {
+            out[pos] = '-';
+            pos = pos + 1;
+            t = -t;
+        }
+        s32 n = this.digitCount(t);
+        s32 i = n - 1;
+        while (i >= 0) {
+            out[pos + i] = (char)(48 + (s32)(t % 10));
+            t = t / 10;
+            i = i - 1;
+        }
+        return pos + n;
+    }
+
+    /* 循环处理部分写；EINTR 重试 */
+    private void writeAll(char[] data, s32 n) {
+        char[] cur = data;
+        s32 left = n;
+        while (left > 0) {
+            ssize w = sys::write(this.fd, cur, left);
+            if (w < 0) {
+                if ((s32)w == -4) continue;
+                return;
+            }
+            if (w == 0) return;
+            if ((s32)w >= left) return;
+            s32 rest = left - (s32)w;
+            char[] next = new char[rest];
+            s32 k = 0;
+            while (k < rest) {
+                next[k] = cur[(s32)w + k];
+                k = k + 1;
+            }
+            cur = next;
+            left = rest;
+        }
+    }
+
     private void emit(Level l, char[] msg) {
         if ((s32)l < (s32)this.min) return;
         char[] name = levelName(l);
         s32 nn = this.lenOf(name);
         s32 tn = this.lenOf(this.tag);
         s32 mn = this.lenOf(msg);
-        s32 cap = nn + tn + mn + 8;
+        s64 stamp = 0;
+        s32 dn = 0;
+        if (this.timestamps) {
+            stamp = sys::timeMs();
+            dn = this.digitCount(stamp);
+            if (stamp < 0) dn = dn + 1;
+        }
+        s32 cap = nn + tn + mn + dn + 12;
         char[] out = new char[cap];
         s32 k = 0;
         out[k] = '['; k = k + 1;
+        if (this.timestamps) {
+            k = this.putNumber(out, k, stamp);
+            out[k] = ' '; k = k + 1;
+        }
         s32 i = 0;
         while (i < nn) { out[k] = name[i]; k = k + 1; i = i + 1; }
         if (tn > 0) {
@@ -61,9 +144,10 @@ public class Logger {
         i = 0;
         while (i < mn) { out[k] = msg[i]; k = k + 1; i = i + 1; }
         out[k] = '\n'; k = k + 1;
-        sys::write(2, out, k);
+        this.writeAll(out, k);
     }
 
+    public void log(Level l, char[] msg) { this.emit(l, msg); }
     public void debug(char[] msg) { this.emit(Level.Debug, msg); }
     public void info(char[] msg) { this.emit(Level.Info, msg); }
     public void warn(char[] msg) { this.emit(Level.Warn, msg); }

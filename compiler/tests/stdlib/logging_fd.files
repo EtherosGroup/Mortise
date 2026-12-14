@@ -1,0 +1,4 @@
+../stdlib/mortise/util/logging.mortise
+../stdlib/mortise/io/fs.mortise
+../stdlib/mortise/lang/system.mortise
+tests/stdlib/logging_fd_main.mortise
