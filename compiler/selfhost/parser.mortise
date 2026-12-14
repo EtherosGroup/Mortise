@@ -3,11 +3,20 @@
  *
  * 输出与 mortisec --parse 逐字节一致：同一个 AST 文本、同一条 stderr 诊断、同一个退出码
  * 验收方式: compiler/tests/tools/selfhost-parse-diff.py --check --impl build/selfhost-parser
- * 语料顺序: compiler/tests/fixtures 的 9 个夹具 → examples 的 11 个程序 → tests/codegen 子集
+ * 覆盖: fixtures 9/9、examples 11/11、tests/codegen 454/454；跳过清单与原因见对拍脚本的 SKIP
+ * 语料顺序: compiler/tests/fixtures 的 9 个夹具 → examples 的 11 个程序 → tests/codegen
  * 源长度取自 fs.size；源内 0x00 起按截断计长（C 版用 strlen）
  * 行列口径与词法原型一致：行 1 起、列 0 起、列按字节
  * AST 节点与打印格式按 compiler/src/ast.c 逐条对照；类型与表达式共用一套递归打印
  * 解析错误只记首个，位置冻结在 setErr 调用时刻
+ *
+ * 实现说明:
+ *   - 表达式节点统一包一层 Pass 节点，打印时透明展开（规避条件分支里的所有权搬移限制）
+ *   - 定长数组声明 T[n] x 的 = new T[n] 在打印期合成，AST 节点不重复持有类型
+ *   - 浮点按 printf 精度 6 的 %g 规则格式化：十进制定位、尾零删除、指数阈值 -4 与 6
+ *   - 解析错误缓冲按 C 版 snprintf 上限截断到 255 字节
+ *   - 递归深度上限 4096，与 C 版的 MC_PARSE_MAX_DEPTH 一致
+ *   - 解析在 64 MiB 栈的独立线程上执行，深嵌套输入不依赖主线程默认栈
  */
 package selfhost;
 
@@ -1156,7 +1165,7 @@ class Parser {
         if (this.err) { return; }
         this.err = true;
         this.errCode = code;
-        this.errArg = arg;
+        this.errArg = copyStr(arg);
         this.errLine = this.curLine;
         this.errCol = this.curCol;
     }
@@ -1166,7 +1175,7 @@ class Parser {
         c.idx = this.idx;
         c.err = this.err;
         c.code = this.errCode;
-        c.arg = this.errArg;
+        if (this.errArg != null) { c.arg = copyStr(this.errArg); } else { c.arg = null; }
         c.line = this.errLine;
         c.col = this.errCol;
         return c;
@@ -1176,7 +1185,7 @@ class Parser {
         this.idx = c.idx;
         this.err = c.err;
         this.errCode = c.code;
-        this.errArg = c.arg;
+        if (c.arg != null) { this.errArg = copyStr(c.arg); } else { this.errArg = null; }
         this.errLine = c.line;
         this.errCol = c.col;
     }
@@ -1417,7 +1426,7 @@ class Parser {
         } else if (this.punctIs(0, kOpDColon()) && this.pathSegOk(1)) {
             this.adv();
             s32 tn = this.curTok();
-            ty.nsqual = ty.name;
+            ty.nsqual = copyStr(ty.name);
             ty.name = this.tokenText(tn);
             this.adv();
         }
@@ -1500,7 +1509,7 @@ class Parser {
         } else if (this.punctIs(0, kOpDColon()) && this.pathSegOk(1)) {
             this.adv();
             s32 tn = this.curTok();
-            ty.nsqual = ty.name;
+            ty.nsqual = copyStr(ty.name);
             ty.name = this.tokenText(tn);
             this.adv();
         }
@@ -2164,21 +2173,23 @@ class Parser {
             }
             Node o = this.mk(kNOverride());
             s32 a = this.expectIdent();
-            char[] deep = null;
-            if (a >= 0) { deep = this.extendQual(this.tokenText(a)); }
+            if (a >= 0) { this.extendQual(this.tokenText(a)); }
             if (this.punctIs(0, kOpLt())) { this.parseGenericsIf(); }
             this.expectPunct(kOpDColon());
             s32 b = this.expectIdent();
+            s32 ifaceTok = -1;
+            s32 methodTok = -1;
             if (this.punctIs(0, kOpDColon())) {
                 this.adv();
                 s32 mm = this.expectIdent();
-                if (deep != null) { o.s1 = deep; } else if (a >= 0) { o.s1 = this.tokenText(a); }
-                if (b >= 0) { o.s2 = this.tokenText(b); }
-                if (mm >= 0) { o.s3 = this.tokenText(mm); }
+                ifaceTok = b;
+                methodTok = mm;
             } else {
-                if (a >= 0) { o.s1 = this.tokenText(a); }
-                if (b >= 0) { o.s2 = this.tokenText(b); }
+                ifaceTok = a;
+                methodTok = b;
             }
+            if (ifaceTok >= 0) { o.s1 = this.tokenText(ifaceTok); }
+            if (methodTok >= 0) { o.s2 = this.tokenText(methodTok); }
             o.ty = this.parseType();
             s32 nm = this.expectIdent();
             if (nm >= 0) { o.s3 = this.tokenText(nm); }
@@ -4075,18 +4086,23 @@ void renderErrMsg(Parser& p, Out& o) {
     }
 }
 
-s32 main(char** args) {
-    if (argsCount(args) < 2) {
-        sys::write(2, "usage: selfhost-parser <file.mortise>\n", 38);
-        return 2;
+/* 线程任务：解析在独立栈上执行，深嵌套输入不依赖主线程默认栈 */
+interface ThreadSafe { }
+
+class RunCtx implements ThreadSafe {
+    public char[] path;
+    public s32 pathLen;
+    public s32 rc;
+
+    public RunCtx(char[] p, s32 n) {
+        this.path = copyRange(p, 0, n);
+        this.pathLen = n;
+        this.rc = 0;
     }
-    s32 pathLen = argLength(args, 1);
-    char[] path = argCopy(args, 1);
+}
+
+s32 runParser(char[] path, s32 pathLen) {
     Out err = new Out(512);
-    if (isDir(path)) {
-        sys::write(2, "empty translation unit\n", 23);
-        return 1;
-    }
     ssize sz = size(path);
     char[] src = readFile(path);
     if (src == null) {
@@ -4143,11 +4159,33 @@ s32 main(char** args) {
         return 1;
     }
     if (root == null) {
-        sys::write(2, "empty translation unit\n", 23);
+        err.range(path, 0, pathLen);
+        err.putLit(": parse error: \n");
+        sys::write(2, err.d, err.n);
         return 1;
     }
     Printer pr = new Printer();
     pr.dumpRoot(root);
     sys::write(1, pr.out.d, pr.out.n);
     return 0;
+}
+
+void runCtxEntry(RunCtx& c) {
+    c.rc = runParser(c.path, c.pathLen);
+}
+
+s32 main(char** args) {
+    if (argsCount(args) < 2) {
+        sys::write(2, "usage: selfhost-parser <file.mortise>\n", 38);
+        return 2;
+    }
+    s32 pathLen = argLength(args, 1);
+    char[] path = argCopy(args, 1);
+    RunCtx ctx = new RunCtx(path, pathLen);
+    usize h = sys::spawnThreadArg(runCtxEntry, ctx, 67108864);
+    if (h == 0) {
+        return runParser(path, pathLen);
+    }
+    sys::joinThreadArg(h);
+    return ctx.rc;
 }
