@@ -24,6 +24,8 @@
 package mortise.util.concurrent;
 library namespace thread;
 
+import mortise.lang.system::nowMonoMs;
+
 /* 跨线程共享标记。B-推荐版：只有实现 ThreadSafe 的对象才允许跨线程共享/传递；
  * 编译器在 sys::spawnThreadArg 的 entry 形参上做边界检查。线程任务类实现 Runnable 即
  * 自动带上该标记（任务对象本身是 move/独占的） */
@@ -221,9 +223,9 @@ public class Mutex<T> implements ThreadSafe {
     /* 带超时加锁 → 成功返回 guard，超时返回 null（调用方必须判空）
      * 等待期间睡在 futex 上，不空转 */
     public MutexGuard<T> lockFor(s32 ms) {
-        s64 t0 = sys::timeMs();
+        s64 t0 = nowMonoMs();
         while (!sys::atomicCas(&this.state, 0, 1)) {
-            s64 left = (s64)ms - (sys::timeMs() - t0);
+            s64 left = (s64)ms - (nowMonoMs() - t0);
             if (left <= 0) return null;
             s32 cur = (s32)sys::atomicLoad(&this.state);
             if (cur == 2 || !sys::atomicCas(&this.state, 1, 2)) {
@@ -467,10 +469,10 @@ public class Chan<T require ThreadSafe> {
 
     /* 带超时发送：true = 已发送 / false = 超时或通道已关闭 */
     public bool sendFor(T v, s32 ms) {
-        s64 t0 = sys::timeMs();
+        s64 t0 = nowMonoMs();
         MutexGuard<s64> g = this.lock.lock();
         while (this.count >= this.cap && !this.closed) {
-            s64 left = (s64)ms - (sys::timeMs() - t0);
+            s64 left = (s64)ms - (nowMonoMs() - t0);
             if (left <= 0) return false;
             if (!this.notFull.waitFor(g, (s32)left)) return false;
         }
@@ -512,10 +514,10 @@ public class Chan<T require ThreadSafe> {
 
     /* 带超时接收：超时返回 null（用 isClosed() 区分「已关闭」） */
     public T recvFor(s32 ms) {
-        s64 t0 = sys::timeMs();
+        s64 t0 = nowMonoMs();
         MutexGuard<s64> g = this.lock.lock();
         while (this.count == 0 && !this.closed) {
-            s64 left = (s64)ms - (sys::timeMs() - t0);
+            s64 left = (s64)ms - (nowMonoMs() - t0);
             if (left <= 0) return null;
             if (!this.notEmpty.waitFor(g, (s32)left)) return null;
         }
@@ -674,10 +676,10 @@ public class Once {
 
     /* 带超时：false = 已完成或超时（用 isDone 区分） */
     public bool beginFor(s32 ms) {
-        s64 t0 = sys::timeMs();
+        s64 t0 = nowMonoMs();
         MutexGuard<s64> g = this.m.lock();
         while (this.running && !this.done) {
-            s64 left = (s64)ms - (sys::timeMs() - t0);
+            s64 left = (s64)ms - (nowMonoMs() - t0);
             if (left <= 0) return false;
             if (!this.cv.waitFor(g, (s32)left)) return false;
         }

@@ -26,6 +26,8 @@ package mortise.net;
 
 library namespace socket;
 
+import mortise.lang.system::nowMonoMs;
+
 /* ---------------- Linux x86_64 系统调用号（libc 不参与） ---------------- */
 
 private u64 NR_CLOSE()        { return 3; }
@@ -76,18 +78,64 @@ public s32 errnoOf(s64 v) {
     return (s32)(-v);
 }
 
+/* Linux x86_64 errno（与内核实测值一致） */
+public s32 EPERM()         { return 1; }
+public s32 ENOENT()        { return 2; }
+public s32 EINTR()         { return 4; }
+public s32 EIO()           { return 5; }
+public s32 EBADF()         { return 9; }
+public s32 EAGAIN()        { return 11; }
+public s32 EWOULDBLOCK()   { return 11; }
+public s32 EACCES()        { return 13; }
+public s32 EFAULT()        { return 14; }
+public s32 EEXIST()        { return 17; }
+public s32 EINVAL()        { return 22; }
+public s32 EMFILE()        { return 24; }
+public s32 ENOSPC()        { return 28; }
+public s32 EPIPE()         { return 32; }
+public s32 ENOSYS()        { return 38; }
+public s32 EADDRINUSE()    { return 98; }
+public s32 EADDRNOTAVAIL() { return 99; }
+public s32 ENETDOWN()      { return 100; }
+public s32 ENETUNREACH()   { return 101; }
+public s32 ECONNABORTED()  { return 103; }
+public s32 ECONNRESET()    { return 104; }
+public s32 ENOBUFS()       { return 105; }
+public s32 ENOTCONN()      { return 107; }
+public s32 ESHUTDOWN()     { return 108; }
+public s32 ETIMEDOUT()     { return 110; }
+public s32 ECONNREFUSED()  { return 111; }
+public s32 EALREADY()      { return 114; }
+public s32 EINPROGRESS()   { return 115; }
+
 public char[] errName(s32 e) {
-    if (e == 4)   return "EINTR";
-    if (e == 9)   return "EBADF";
-    if (e == 11)  return "EAGAIN";
-    if (e == 13)  return "EACCES";
-    if (e == 22)  return "EINVAL";
-    if (e == 32)  return "EPIPE";
-    if (e == 98)  return "EADDRINUSE";
-    if (e == 99)  return "EADDRNOTAVAIL";
-    if (e == 104) return "ECONNRESET";
-    if (e == 110) return "ETIMEDOUT";
-    if (e == 111) return "ECONNREFUSED";
+    if (e == EPERM())         return "EPERM";
+    if (e == ENOENT())        return "ENOENT";
+    if (e == EINTR())         return "EINTR";
+    if (e == EIO())           return "EIO";
+    if (e == EBADF())         return "EBADF";
+    if (e == EAGAIN())        return "EAGAIN";
+    if (e == EACCES())        return "EACCES";
+    if (e == EFAULT())        return "EFAULT";
+    if (e == EEXIST())        return "EEXIST";
+    if (e == EINVAL())        return "EINVAL";
+    if (e == EMFILE())        return "EMFILE";
+    if (e == ENOSPC())        return "ENOSPC";
+    if (e == EPIPE())         return "EPIPE";
+    if (e == ENOSYS())        return "ENOSYS";
+    if (e == EADDRINUSE())    return "EADDRINUSE";
+    if (e == EADDRNOTAVAIL()) return "EADDRNOTAVAIL";
+    if (e == ENETDOWN())      return "ENETDOWN";
+    if (e == ENETUNREACH())   return "ENETUNREACH";
+    if (e == ECONNABORTED())  return "ECONNABORTED";
+    if (e == ECONNRESET())    return "ECONNRESET";
+    if (e == ENOBUFS())       return "ENOBUFS";
+    if (e == ENOTCONN())      return "ENOTCONN";
+    if (e == ESHUTDOWN())     return "ESHUTDOWN";
+    if (e == ETIMEDOUT())     return "ETIMEDOUT";
+    if (e == ECONNREFUSED())  return "ECONNREFUSED";
+    if (e == EALREADY())      return "EALREADY";
+    if (e == EINPROGRESS())   return "EINPROGRESS";
     return "ERR";
 }
 
@@ -399,7 +447,7 @@ public class TcpConn {
         this.eof = false;
         if (r == 0) return 0;
         s32 e = errnoOf(r);
-        if (e == 115) return 1;                    /* EINPROGRESS */
+        if (e == EINPROGRESS()) return 1;
         rawClose(f);
         this.fd = -1;
         return r;
@@ -966,7 +1014,7 @@ public class PollLoop {
             i = i + 1;
         }
         if (i >= (s32)this.cap) return -1;
-        this.timerDue[i] = sys::timeMs() + (s64)ms;
+        this.timerDue[i] = nowMonoMs() + (s64)ms;
         this.timerH[i] = h;
         this.timerLive[i] = true;
         this.timerId[i] = this.nextTimerId;
@@ -993,7 +1041,7 @@ public class PollLoop {
 
     /* 最近到期还有多少毫秒；没有定时器返回 -1 */
     private s64 nextDueIn() {
-        s64 now = sys::timeMs();
+        s64 now = nowMonoMs();
         s64 best = -1;
         s32 i = 0;
         while (i < (s32)this.cap) {
@@ -1009,7 +1057,7 @@ public class PollLoop {
 
     /* 触发到期的定时器（回调期间只标记，结束再回收） */
     private void fireTimers() {
-        s64 now = sys::timeMs();
+        s64 now = nowMonoMs();
         s32 i = 0;
         bool any = false;
         while (i < (s32)this.cap) {
@@ -1067,14 +1115,14 @@ public class PollLoop {
 
     /* 跑最多 ms 毫秒（<= 0 = 只跑一轮）；监听集合空了就提前返回。返回派发轮数 */
     public s32 runFor(s32 ms) {
-        s64 t0 = sys::timeMs();
+        s64 t0 = nowMonoMs();
         s32 rounds = 0;
         while (true) {
             this.runOnce(50);
             rounds = rounds + 1;
             if (this.used == 0) break;
             if (ms <= 0) break;
-            if (sys::timeMs() - t0 >= (s64)ms) break;
+            if (nowMonoMs() - t0 >= (s64)ms) break;
         }
         return rounds;
     }
@@ -1372,7 +1420,7 @@ public s64 dnsLookup(SockAddr server, char[] name, u32[] out, s32 max, s32 timeo
     u8[] resp = new u8[1500];
     SockAddr src = new SockAddr();
     s32 attempt = 0;
-    s64 got = -11;
+    s64 got = -(s64)EAGAIN();
     while (attempt < 2) {
         if (isErr(got)) {
             /* sendTo 按值收地址（会 move）：每轮从 ip/port 重建一个 */
@@ -2351,7 +2399,7 @@ public class AsyncFetch implements PollHandler {
             s64 g = this.conn.recvPtr((u8*)&this.rbuf[this.rlen], (s64)(this.rcap - this.rlen));
             if (isErr(g)) {
                 s32 e = errnoOf(g);
-                if (e == 11) return true;              /* EAGAIN：等下一轮 */
+                if (e == EAGAIN()) return true;        /* 等下一轮 */
                 this.err = e;
                 this.state = 4;
                 return this.abandon();

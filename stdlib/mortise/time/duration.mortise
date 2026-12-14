@@ -2,12 +2,14 @@
  * mortise.time.duration —— 时长与秒表（实现扩展；规范未定义该库）
  *
  * Duration：秒 + 纳秒（nanos 规范在 [0, 1e9)），支持加减、乘、取负、比较与格式化
- * Stopwatch：基于宿主 sys::timeMs 的毫秒秒表（单调性由宿主保证；不含日期）
+ * Stopwatch：基于 nowMonoMs 的毫秒秒表（CLOCK_MONOTONIC；不含日期）
  */
 
 package mortise.time;
 
 library namespace duration;
+
+import mortise.lang.system::nowMonoMs;
 
 public class Duration {
     public s64 seconds;
@@ -120,15 +122,15 @@ public class Stopwatch {
     self s64 startMs;
 
     public Stopwatch() {
-        this.startMs = sys::timeMs();
+        this.startMs = nowMonoMs();
     }
 
     public void reset() {
-        this.startMs = sys::timeMs();
+        this.startMs = nowMonoMs();
     }
 
     public s64 elapsedMs() {
-        return sys::timeMs() - this.startMs;
+        return nowMonoMs() - this.startMs;
     }
 
     public s64 elapsedSeconds() {

@@ -3,6 +3,9 @@
  *
  * 包装编译器的 Linux 宿主调试内建（sys::getpid / sys::time / sys::timeMs / sys::sleepMs），
  * 便于应用层不直接依赖内建名字；Tenon 平台库落地时替换本文件实现即可
+ *
+ * 时钟：now / nowMs 走 CLOCK_REALTIME（墙钟）；nowMonoMs / nowMonoNanos 走
+ * CLOCK_MONOTONIC（经 sys::invoke(228)），超时与租约判定用后者
  */
 
 package mortise.lang;
@@ -11,11 +14,31 @@ library namespace system;
 
 public s32 getpid() { return sys::getpid(); }
 
-/* Unix 时间戳（秒） */
+/* 墙钟 Unix 时间戳（秒） */
 public s64 now() { return sys::time(); }
 
-/* Unix 时间戳（毫秒），适合测耗时 */
+/* 墙钟 Unix 时间戳（毫秒）；受系统时钟调整影响 */
 public s64 nowMs() { return sys::timeMs(); }
+
+/* 单调时钟（CLOCK_MONOTONIC，毫秒）；不受墙钟回拨影响，失败 -1 */
+public s64 nowMonoMs() {
+    s64[2] ts = new s64[2];
+    ts[0] = 0;
+    ts[1] = 0;
+    s64 rc = (s64)sys::invoke(228, 1, &ts[0], 0, 0, 0, 0);
+    if (rc != 0) return -1;
+    return ts[0] * 1000 + ts[1] / 1000000;
+}
+
+/* 单调时钟纳秒；失败 -1 */
+public s64 nowMonoNanos() {
+    s64[2] ts = new s64[2];
+    ts[0] = 0;
+    ts[1] = 0;
+    s64 rc = (s64)sys::invoke(228, 1, &ts[0], 0, 0, 0, 0);
+    if (rc != 0) return -1;
+    return ts[0] * 1000000000 + ts[1];
+}
 
 /* 睡眠毫秒；<=0 直接返回 */
 public void sleep(s32 ms) {
