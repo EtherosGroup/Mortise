@@ -1,0 +1,49 @@
+name: Sanitizers & Fuzz
+
+on:
+  push:
+    branches: [master]
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  asan-fuzz:
+    name: ASan/UBSan 全语料 + 变异扫描
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 工具链版本
+        run: |
+          gcc --version | head -1
+          python3 --version
+
+      - name: 构建 mortisec（变异扫描用普通构建）
+        working-directory: compiler
+        run: make -j"$(nproc)"
+
+      - name: check-fuzz（前置 check-asan）
+        working-directory: compiler
+        run: make check-fuzz
+
+      - name: 失败时保留 sanitizer / fuzz 日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-fuzz-logs
+          path: |
+            compiler/build/asan.log
+            compiler/build/fuzz-*.log
+            compiler/build/fuzz-fail-*
+          if-no-files-found: ignore
+          retention-days: 14
