@@ -132,7 +132,8 @@ def main():
             check(".mortise 存在", ".mortise" in secs, f"secs={secs[:6]}")
 
         res = run(ns.bin, ["--elf", "--target", "windows", "--stdlib", STDLIB, SRC, "-o", os.path.join(tmp, "w.elf")])
-        check("--target windows 被拒绝", res.returncode == 2 and "unknown --target 'windows'" in res.stderr,
+        check("--target windows 识别但未实现",
+              res.returncode == 2 and "PE32+ backend not implemented" in res.stderr,
               res.stderr.strip())
     finally:
         import shutil

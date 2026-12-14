@@ -2377,6 +2377,9 @@ test-cli: $(BIN)
 	  $(BIN) --elf --target solaris tests/codegen/varargs.mortise 2>&1 | grep -q "unknown --target 'solaris'" \
 	    && echo "PASS(cli): 未知 --target 明确报错" \
 	    || { echo "FAIL(cli): 未知 --target 未报错"; fail=1; }; \
+	  $(BIN) --elf --target windows tests/codegen/varargs.mortise -o build/win.elf 2>&1 | grep -q 'PE32+ backend not implemented' \
+	    && echo "PASS(cli): --target windows 识别但未实现（退出码 2）" \
+	    || { echo "FAIL(cli): --target windows 未给出未实现诊断"; fail=1; }; \
 	  $(BIN) --version | head -1 | grep -qE '^mortisec [0-9]+\.[0-9]+' \
 	    && echo "PASS(cli): --version 首行 mortisec <版本>" \
 	    || { echo "FAIL(cli): --version 首行格式不对"; fail=1; }; \

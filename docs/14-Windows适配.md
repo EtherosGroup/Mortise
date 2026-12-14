@@ -10,7 +10,7 @@
 
 ## 1 现状盘点：Linux 依赖点
 
-判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 2` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值仅 `host` / `tenon`，`--target windows` 报 `unknown --target 'windows' (expected 'host' or 'tenon')` 并以退出码 2 结束（实测）
+判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 2` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P1 已落地（识别取值，编译期报 `error: --target windows: PE32+ backend not implemented yet` 并以退出码 2 结束）；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
 
 ### 1.1 编译器运行时装配（compiler/src/codegen.c）
 
@@ -182,7 +182,7 @@
 | 阶段 | 主题 | 最小可验证目标 | 主要改动 | 风险 |
 | --- | --- | --- | --- | --- |
 | P0 | 基线与门禁 | §1 的 57 条与 §4 实测值可复跑；`mortisec --version` 的 `abi 2` / `target host x86_64 little-endian` 不变 | 无 | `sys::` 新增原语未登记导致清单漂移 |
-| P1 | 目标开关 | `--target windows` 从 `unknown --target` 变为受控取值；`--check` 通过、`--elf` 明确拒绝 | `main.c` 目标枚举与 usage、`codegen.c` 的 `g_target` 分支、`elf.c` 产物选择 | host / tenon 两个分支已散布 40 余处，新增一维放大组合 |
+| P1 | 目标开关 | `--target windows` 从 `unknown --target` 变为受控取值；`--elf` 明确拒绝（已落地） | `main.c` 目标枚举与 usage、`codegen.h` 的 `MC_TARGET_WINDOWS`、后续 `codegen.c` / `elf.c` 分支 | host / tenon 两个分支已散布 40 余处，新增一维放大组合 |
 | P2 | PE32+ 最小可执行 | `s32 main() { return 7; }` → `.exe`；`cmd /c` 退出码 7；`dumpbin /headers` 显示 `8664 machine (x64)` / `3 subsystem` | PE 写入器、Windows 版 `_start`、`__sys_flush` 走 `WriteFile` | 加载失败只报 193 /「不是有效的 Win32 应用程序」，无字段级诊断 |
 | P3 | 运行时原语（文件 / 时间 / 环境 / 堆） | `examples/hexdump.mortise` 或 `examples/wordcount.mortise` 在 Windows 读文件并输出，退出码与 Linux 一致 | `sys::` 在 Windows 目标改发 Win32；`io/fs` / `io/stdio` / `lang/system` 号表替换；`--heap-size` 映射到 `VirtualAlloc` 上限 | fd 与 HANDLE 语义、路径分隔符、UTF-16 与控制台代码页、错误码从 `-errno` 改为 `GetLastError` |
 | P4 | 并发与网络 | `sys::spawnThreadArg` 双线程计数与 join；`net/socket` 的 127.0.0.1 TCP echo | `clone`→`CreateThread`、`futex`→`WaitOnAddress`、`socket`→`ws2_32`（`WSAStartup` / `SOCKET`）、`poll/epoll`→`WSAPoll` / IOCP | 无 `fork` 对应物（`lang/process` 的 `spawn` 语义需重定义）；`signalfd` 无对应物 |
@@ -252,7 +252,7 @@
 | 事项 | 落点 | 内容 | 验收 |
 | --- | --- | --- | --- |
 | 产物契约用例 | `compiler/tests/tools/elf-contract.py` + `compiler/Makefile` 的 `test-elf-contract` | 解析 `--elf` 产物：ET_EXEC、`e_entry` = `_start`、2 个 `PT_LOAD`、首个 `PT_LOAD` 虚拟地址 `0x401000`；解析 `--obj` 产物：ET_REL、`.rela.text` 与 `.mortise` 存在；`--target windows` 拒绝 | `make test-elf-contract`；已接入 `make test` |
-| `--target windows` 拒绝用例 | `compiler/tests/`（CLI 用例）+ 现有 `test-cli` | 断言当前输出 `unknown --target 'windows' (expected 'host' or 'tenon')`、退出码 2；P1 落地后改为正向用例 | 先红后绿；拒绝路径不留静默行为 |
+| `--target windows` 取值用例 | `compiler/Makefile` 的 `test-cli` + `tests/tools/elf-contract.py` | 断言 `error: --target windows: PE32+ backend not implemented yet`、退出码 2（P1 已落地）；P2 起改为正向用例 | `make test-cli` / `make test-elf-contract` |
 | PE 样板脚本 | `docs/tools/pe-sample.ps1` | 固化 `ml64 /c` → `link /SUBSYSTEM:CONSOLE /ENTRY:start /NODEFAULTLIB` 两步；断言 `dumpbin /headers` 的 `8664 machine (x64)` / `3 subsystem`、`dumpbin /imports` 的 KERNEL32 三个导入、运行输出与退出码 | `powershell -ExecutionPolicy Bypass -File docs/tools/pe-sample.ps1 -OutDir <目录>`；2026-12-15 在 VM 实测通过（输出 `PE sample: ok`） |
 
 三件事均不改编译器源码、不改标准库、不改现有测试

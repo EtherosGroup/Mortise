@@ -1034,9 +1034,10 @@ static void usage(const char *prog, FILE *out)
             "                        随入口一起编译；可执行单元默认开启死代码消除）\n"
             "       --stdlib-exclude <文件>: 从 --stdlib 结果里排除该文件（编辑器用：被缓冲区快照替代\n"
             "                        的原文件不再收录，同一批声明只进单元一次；可重复）\n"
-            "       --target <host|tenon>: 目标平台（默认 host = Linux 宿主语义，回归用；\n"
+            "       --target <host|tenon|windows>: 目标平台（默认 host = Linux 宿主语义，回归用；\n"
             "                        tenon = Tenon 内核用户态：入口不读栈上 argc/argv、\n"
-            "                        退出走 SYS_EXIT(28)、控制台输出走 SYS_MORTISE_WRITE(11)）\n"
+            "                        退出走 SYS_EXIT(28)、控制台输出走 SYS_MORTISE_WRITE(11)；\n"
+            "                        windows = 取值已识别，PE32+ 后端未实现，编译期显式拒绝）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --nil-check  : 解引用空指针时打印行号并 exit 139（调试用，默认关闭；仅可执行单元）\n"
@@ -1713,7 +1714,8 @@ int main(int argc, char **argv)
             const char *tv = argv[++i];
             if (strcmp(tv, "tenon") == 0) target = MC_TARGET_TENON;
             else if (strcmp(tv, "host") == 0) target = MC_TARGET_HOST;
-            else { fprintf(stderr, "unknown --target '%s' (expected 'host' or 'tenon')\n", tv); return 2; }
+            else if (strcmp(tv, "windows") == 0) target = MC_TARGET_WINDOWS;
+            else { fprintf(stderr, "unknown --target '%s' (expected 'host', 'tenon' or 'windows')\n", tv); return 2; }
         }
         else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
         else if (strcmp(a, "--nil-check") == 0) nil_check = 1;         /* 解引用空指针检查（调试） */
@@ -1789,6 +1791,13 @@ int main(int argc, char **argv)
     }
     for (int si = 0; si < nstdlib_dirs; si++)
         if (append_stdlib_inputs(stdlib_dirs[si], inputs, &ninputs) != 0) return 2;
+    /* --target windows：取值已识别，PE32+ 后端尚未实现（docs/14 P1）。
+     * 在追加标准库之后、任何产物模式之前拒绝，不留半产物 */
+    if (target == MC_TARGET_WINDOWS) {
+        fprintf(stderr, "error: --target windows: PE32+ backend not implemented yet "
+                        "(see docs/14-Windows适配.md, stage P1/P2)\n");
+        return 2;
+    }
     /* `--stdlib` 把整个标准库目录编进同一单元；可执行单元默认开启死代码消除（--gc），
      * 不开时产物膨胀 5–6 倍。库单元（没有 main）不受影响 */
     if (ninputs == 0) {

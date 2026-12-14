@@ -35,6 +35,7 @@ void mc_codegen_set_opt(int on);
  * 差异只影响入口与运行时致命路径的少量汇编；语言语义与生成代码主体完全一致 */
 #define MC_TARGET_HOST  0
 #define MC_TARGET_TENON 1
+#define MC_TARGET_WINDOWS 2   /* 仅识别取值；PE 后端未实现 */
 void mc_codegen_set_target(int t);
 
 #endif /* MORTISE_CODEGEN_H */
