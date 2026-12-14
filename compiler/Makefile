@@ -93,7 +93,7 @@ test-codegen: $(BIN)
 	done; \
 	exit $$fail
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types test-elf-contract
 
 # ---- 窥孔优化回归（第 992–993 轮）：优化前后行为一致 + 优化确实生效 ----
 test-opt: $(BIN)
@@ -2923,6 +2923,11 @@ test-codegen-elf: $(BIN)
 	if [ -n "$$fg" ] && [ "$$fg" = "$$si" ]; then echo "PASS(cgelf): .symtab sh_info = 首个全局符号下标（$$si）"; \
 	else echo "FAIL(cgelf): sh_info=$$si, 首个全局符号=$$fg"; fail=1; fi; \
 	exit $$fail
+
+# ---- 产物契约（docs/14 §1）：ELF 形态与目标取值 ----
+# ET_EXEC 的入口与两个 PT_LOAD、ET_REL 的重定位与 .mortise、--target windows 的拒绝
+test-elf-contract:
+	@python3 tests/tools/elf-contract.py || exit 1
 
 clean:
 	rm -rf build

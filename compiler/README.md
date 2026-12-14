@@ -623,7 +623,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2056 PASS / 51 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2068 PASS / 51 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -662,6 +662,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-docs` | `docs/*.md` 的示例块实测（两条路径，退出码必须一致） |
 | `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字）+ 标准库 API 文档核对（`docs/tools/check-stdlib-api.mjs`：每个 `public class`/顶层函数必须出现在 docs/08，库文件与类名必须出现在 `stdlib/README.md`） | 另外校验 `src` 下的 `.c` / `.h` 文件头都有 `SPDX-License-Identifier: Apache-2.0`（`tests/tools/check-spdx.py`）。
 | `test-size-types` | 尺寸类类型约定（规范 §3.2）：标准库**公开 API 的返回类型与 public/self 字段**中，名字属长度/容量/个数语义的必须是 `usize`（下标哨兵用 `ssize`）。`s32` 与 `usize` 可隐式互转 ⇒ 编译器不报错，故用这条门禁兜住「语义对但类型不精确」。**不查函数体内的局部变量**（不构成契约、噪音大）；位计数类（`popcount*`/`parity`）与三值比较（`compare`）列为例外 | `tests/tools/check-size-types.py` |
+| `test-elf-contract` | 产物契约（docs/14 §1）：`--elf` 的 ET_EXEC、入口指向 `_start`、两个 PT_LOAD、首个 PT_LOAD 虚拟地址 0x401000；`--obj` 的 ET_REL 与 `.rela.text` / `.mortise`；`--target windows` 明确拒绝（退出码 2） | `tests/tools/elf-contract.py` |
 
 不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
