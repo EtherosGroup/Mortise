@@ -1,0 +1,40 @@
+/* mortise.lang.signals：block + signalfd / sigtimedwait / ignore */
+package demo.signals;
+
+import mortise.lang.signals::*;
+
+s32 main() {
+    s32 pid = (s32)sys::invoke(39, 0, 0, 0, 0, 0, 0);
+
+    /* SIGPIPE 默认终止进程；ignore 后 kill 自己不影响退出码 */
+    if (ignore(SIGPIPE()) != 0) return 1;
+    sys::invoke(62, (u64)pid, 13, 0, 0, 0, 0);
+
+    SigSet set = new SigSet();
+    set.add(SIGUSR1());
+    set.add(SIGTERM());
+    if (!set.has(SIGUSR1())) return 2;
+    if (!set.has(SIGTERM())) return 3;
+    set.remove(SIGUSR1());
+    if (set.has(SIGUSR1())) return 4;
+    set.add(SIGUSR1());
+
+    if (set.block() != 0) return 5;
+    SignalFd sf = new SignalFd(set);
+    if (!sf.isOpen()) return 6;
+    if (sf.wait(10) != 0) return 7;
+    sys::invoke(62, (u64)pid, 15, 0, 0, 0, 0);
+    if (sf.wait(1000) != SIGTERM()) return 8;
+    if (sf.wait(30) != 0) return 9;
+    if (sf.take() != 0) return 10;
+    sf.close();
+    if (sf.isOpen()) return 11;
+
+    /* 同步等待：同一屏蔽集 */
+    sys::invoke(62, (u64)pid, 10, 0, 0, 0, 0);
+    if (waitSignal(set, 1000) != SIGUSR1()) return 12;
+    if (waitSignal(set, 30) != 0) return 13;
+
+    if (set.unblock() != 0) return 14;
+    return 0;
+}

@@ -1,0 +1,204 @@
+/*
+ * mortise.lang.signals —— 信号接收（实现扩展；规范未定义该库）
+ *
+ * 语言没有函数指针，内核信号处理里不执行 Mortise 代码。接收路径有两条：
+ *   SignalFd  ：屏蔽信号 + signalfd4，fd 交事件循环，就绪后 take
+ *   waitSignal：rt_sigtimedwait 同步等待，适合专用线程
+ * 回调在正常上下文里由调用方执行，日志、关 fd、析构都可以做
+ *
+ * 屏蔽是每线程的：在主线程屏蔽后再创建的工作线程会继承；各线程自行处理的情况
+ * 需要各自 block。SIGKILL / SIGSTOP 不能屏蔽
+ */
+
+package mortise.lang;
+
+library namespace signals;
+
+public s32 SIGHUP()  { return 1; }
+public s32 SIGINT()  { return 2; }
+public s32 SIGQUIT() { return 3; }
+public s32 SIGABRT() { return 6; }
+public s32 SIGKILL() { return 9; }
+public s32 SIGUSR1() { return 10; }
+public s32 SIGSEGV() { return 11; }
+public s32 SIGUSR2() { return 12; }
+public s32 SIGPIPE() { return 13; }
+public s32 SIGALRM() { return 14; }
+public s32 SIGTERM() { return 15; }
+public s32 SIGCHLD() { return 17; }
+public s32 SIGCONT() { return 18; }
+public s32 SIGSTOP() { return 19; }
+
+private s32 EAGAIN() { return 11; }
+private s32 SFD_NONBLOCK() { return 2048; }
+private s32 SFD_CLOEXEC() { return 524288; }
+private s32 EINTR() { return 4; }
+private s32 EIO() { return 5; }
+
+/* signalfd_siginfo 前 4 字节 = ssi_signo */
+private s32 infoSigno(u8[] info) {
+    s32 v = ((s32)info[0] & 255) |
+            (((s32)info[1] & 255) << 8) |
+            (((s32)info[2] & 255) << 16) |
+            (((s32)info[3] & 255) << 24);
+    return v;
+}
+
+private void putS32(u8[] b, s32 off, s32 v) {
+    b[off] = (u8)(v & 255);
+    b[off + 1] = (u8)((v >> 8) & 255);
+    b[off + 2] = (u8)((v >> 16) & 255);
+    b[off + 3] = (u8)((v >> 24) & 255);
+}
+
+private void putS16(u8[] b, s32 off, s32 v) {
+    b[off] = (u8)(v & 255);
+    b[off + 1] = (u8)((v >> 8) & 255);
+}
+
+private void putU64(u8[] b, s32 off, u64 v) {
+    s32 i = 0;
+    while (i < 8) {
+        b[off + i] = (u8)((s32)((v >> (i * 8)) & 255));
+        i = i + 1;
+    }
+}
+
+/* 信号集合：内核 sigset_t 在 x86_64 上为 64 位掩码，位序 sig-1 */
+public class SigSet {
+    public u8[] bits;
+
+    public SigSet() {
+        s32 cap = 8;
+        this.bits = new u8[cap];
+        this.clear();
+    }
+
+    public void clear() {
+        s32 i = 0;
+        while (i < 8) { this.bits[i] = 0; i = i + 1; }
+    }
+
+    /* sig 取值 1..64；越界忽略 */
+    public void add(s32 sig) {
+        if (sig < 1 || sig > 64) return;
+        s32 bit = sig - 1;
+        s32 idx = bit / 8;
+        s32 mask = 1 << (bit % 8);
+        this.bits[idx] = (u8)(((s32)this.bits[idx] & 255) | mask);
+    }
+
+    public void remove(s32 sig) {
+        if (sig < 1 || sig > 64) return;
+        s32 bit = sig - 1;
+        s32 idx = bit / 8;
+        s32 mask = 1 << (bit % 8);
+        this.bits[idx] = (u8)(((s32)this.bits[idx] & 255) & ~mask);
+    }
+
+    public bool has(s32 sig) {
+        if (sig < 1 || sig > 64) return false;
+        s32 bit = sig - 1;
+        s32 idx = bit / 8;
+        s32 mask = 1 << (bit % 8);
+        return (((s32)this.bits[idx] & 255) & mask) != 0;
+    }
+
+    /* 掩码指针（8 字节）；rt_sigprocmask / signalfd4 / rt_sigtimedwait 共用 */
+    private u8* maskPtr() { return &this.bits[0]; }
+
+    /* 把集合中的信号加入当前线程的屏蔽集；成功 0，失败负的 -errno */
+    public s32 block() {
+        return (s32)sys::invoke(14, 0, this.maskPtr(), 0, 8, 0, 0);
+    }
+
+    /* 从当前线程的屏蔽集移除；成功 0，失败负的 -errno */
+    public s32 unblock() {
+        return (s32)sys::invoke(14, 1, this.maskPtr(), 0, 8, 0, 0);
+    }
+
+    /* 用集合替换当前线程的屏蔽集（SIG_SETMASK） */
+    public s32 setMask() {
+        return (s32)sys::invoke(14, 2, this.maskPtr(), 0, 8, 0, 0);
+    }
+}
+
+/* 把集合里的信号接到 fd 上；需先 block，否则信号走默认动作 */
+public class SignalFd {
+    public s32 fd;
+
+    public SignalFd(SigSet& set) {
+        this.fd = (s32)sys::invoke(289, (u64)0 - 1, set.maskPtr(), 8,
+                                   (u64)(SFD_NONBLOCK() | SFD_CLOEXEC()), 0, 0);
+    }
+
+    public ~SignalFd() { this.close(); }
+
+    public bool isOpen() { return this.fd >= 0; }
+
+    /* 非阻塞取一个信号：编号 / 0 暂无 / 负的 -errno */
+    public s32 take() {
+        if (this.fd < 0) return -9;
+        s32 cap = 128;
+        u8[] info = new u8[cap];
+        s64 n = (s64)sys::invoke(0, (u64)this.fd, &info[0], 128, 0, 0, 0);
+        if (n == 128) return infoSigno(info);
+        if (n < 0) {
+            s32 e = (s32)(-n);
+            if (e == EAGAIN() || e == EINTR()) return 0;
+            return -e;
+        }
+        return -EIO();
+    }
+
+    /* 等一个信号：编号 / 0 超时或被打断 / 负的 -errno；ms < 0 一直等 */
+    public s32 wait(s32 ms) {
+        if (this.fd < 0) return -9;
+        s32 cap = 8;
+        u8[] pfd = new u8[cap];
+        putS32(pfd, 0, this.fd);
+        putS16(pfd, 4, 1);              /* POLLIN */
+        putS16(pfd, 6, 0);
+        s64 r = (s64)sys::invoke(7, &pfd[0], 1, (s64)ms, 0, 0, 0);
+        if (r < 0) {
+            s32 e = (s32)(-r);
+            if (e == EINTR()) return 0;
+            return -e;
+        }
+        if (r == 0) return 0;
+        return this.take();
+    }
+
+    public void close() {
+        if (this.fd >= 0) {
+            sys::invoke(3, (u64)(s64)this.fd, 0, 0, 0, 0, 0);
+            this.fd = -1;
+        }
+    }
+}
+
+/* 同步等待：编号 / 0 超时 / 负的 -errno；ms < 0 一直等；集合须先 block */
+public s32 waitSignal(SigSet& set, s32 ms) {
+    s64 r = 0;
+    if (ms < 0) {
+        r = (s64)sys::invoke(128, set.maskPtr(), 0, 0, 8, 0, 0);
+    } else {
+        s64[2] ts = new s64[2];
+        ts[0] = (s64)(ms / 1000);
+        ts[1] = (s64)(ms % 1000) * 1000000;
+        r = (s64)sys::invoke(128, set.maskPtr(), 0, &ts[0], 8, 0, 0);
+    }
+    if (r > 0) return (s32)r;
+    if (r == (s64)(-EAGAIN())) return 0;
+    return (s32)r;
+}
+
+/* 忽略信号（SIG_IGN）；成功 0，失败负的 -errno */
+public s32 ignore(s32 sig) {
+    s32 cap = 32;
+    u8[] act = new u8[cap];
+    s32 i = 0;
+    while (i < cap) { act[i] = 0; i = i + 1; }
+    putU64(act, 0, 1);                 /* SIG_IGN */
+    return (s32)sys::invoke(13, (u64)(s64)sig, &act[0], 0, 8, 0, 0);
+}
