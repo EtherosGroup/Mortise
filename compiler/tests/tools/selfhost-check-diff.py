@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""selfhost-check-diff.py —— --check 与 --diagnostics-json 逐字节对拍
+
+用法:
+  cd compiler
+  python3 tests/tools/selfhost-check-diff.py --record
+  python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema
+  python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --diagnostics-json
+
+选项:
+  --record             录制 oracle 输出到 --outdir
+  --check              运行自举语义检查原型并与 oracle 比对
+  --impl PATH          自举语义检查原型可执行文件（--check 必填）
+  --compiler PATH      oracle 编译器（默认 compiler/build/mortisec）
+  --outdir DIR         oracle 输出目录（默认 /tmp/selfhost-sema-oracle）
+  --oracle DIR         --check 时改读已录制的输出（与 --outdir 同根）
+  --diagnostics-json   oracle 与 impl 都使用 --diagnostics-json
+  --only GROUPS        逗号分隔的组名 sema / codegen
+  --limit N            每组最多 N 个文件
+  --list-skip          列出子集外文件与原因
+  --verbose            逐文件打印结果
+
+对照口径:
+  oracle = <compiler> --check <file>（或 --diagnostics-json <file>）
+  impl   = <impl> <file>（或 <impl> --diagnostics-json <file>）
+  对照项 = stdout 字节 + stderr 字节 + 退出码，三项全同才算通过
+  工作目录 = compiler 目录；文件参数为 tests/... 相对路径，与 .sema 期望里的路径一致
+  语料:
+    sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
+    codegen  tests/codegen/*.mortise（正例，--check 无诊断）
+  覆盖子集：
+    sema     SEMA_COVERED 列出的 64 个夹具（四类诊断 28、无诊断 15、阶段 A 解析/词法错误 21）
+    codegen  全部 463 个正例，减去 SKIP 的 7 个注解夹具
+  SKIP：显式清单（注解展开、泛型约束未建模）与自动归类（四类诊断之外）
+  其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
+  覆盖子集内 100% 一致才算通过；子集外不运行 impl，只计入跳过数
+  录制模式对每个输入跑两遍 oracle，两遍不一致按环境错误处理
+  sema 组在 --record 与实时 oracle 的 --check 模式下校验 .sema 期望与 oracle 输出一致
+  首个差异按行号、行内列与字节偏移报告，附差异两侧的字节窗口
+
+验收:
+  cd compiler && ../compiler/build/mortisec --elf --stdlib ../stdlib/mortise selfhost/sema.mortise -o build/selfhost-sema
+  python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema
+
+退出码:
+  0 覆盖子集内全部通过
+  1 存在差异
+  2 用法或环境错误
+"""
+
+import argparse
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+COMPILER = Path(__file__).resolve().parents[2]
+
+GROUPS = [
+    ("sema", "tests/sema"),
+    ("codegen", "tests/codegen"),
+]
+
+# sema 组覆盖子集内的夹具（四类诊断 28、无诊断 15、阶段 A 解析/词法错误 21）
+SEMA_COVERED = {
+    # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
+    "dup_annot_after_class",
+    "dup_class_after_func",
+    "dup_class_decl",
+    "dup_ctor",
+    "dup_field",
+    "dup_func",
+    "dup_func_after_class",
+    "dup_func_in_ns",
+    "duplicate_annotation",
+    "duplicate_from",
+    "duplicate_transform",
+    "duplicate_type_param",
+    "enum_dup_const",
+    "for_scope",
+    "foreach_scope",
+    "function_dup_sig",
+    "generic_fn_duplicate_type_param",
+    "generic_fn_unknown_type",
+    "lvalue_undefined_identifier",
+    "overload_ctor_dup",
+    "overload_field_method",
+    "overload_method_dup",
+    "turbofish_unknown_type",
+    "typo_hint",
+    "undefined",
+    "undefined_identifier",
+    "unknown_type_member_single_error",
+    "unknown_type_once",
+    # 无诊断
+    "arr_empty",
+    "arr_fixed",
+    "arr_size_var",
+    "class",
+    "deep_nesting_3000",
+    "gen_basic",
+    "gen_constraint",
+    "libns",
+    "manyparams",
+    "ok",
+    "overload_toplevel_func",
+    "own_borrow_immut",
+    "own_copy",
+    "switch_move_break_ok",
+    "uninit_ok",
+    # 阶段 A 解析/词法错误
+    "bad_generic_list",
+    "class_static_member_rejected",
+    "cstyle_type_param",
+    "cstyle_type_rejected",
+    "float_leading_dot_rejected",
+    "float_suffix_rejected",
+    "float_trailing_dot_rejected",
+    "iface_implements_rejected",
+    "instance_annot",
+    "int_literal_range",
+    "int_literal_range_hex",
+    "keyword_as_identifier",
+    "lex_unexpected_char",
+    "lex_unterminated_char",
+    "nested_block_comment_trailing",
+    "override_final",
+    "override_private",
+    "require_old_extends",
+    "switch_expected_case",
+    "toplevel_copy_fn",
+    "toplevel_final_fn",
+}
+
+# 相对 compiler 目录的路径 -> 跳过原因
+SKIP = {
+    # 注解展开未实现（@Getter / @Setter / @Data 生成成员未合成）
+    "tests/codegen/annot_compose.mortise": "注解展开未实现（@Getter / @Setter / @Data）",
+    "tests/codegen/annot_field_matrix.mortise": "注解展开未实现（@Getter / @Setter / @Data 与导入声明）",
+    "tests/codegen/annotation_class_getter.mortise": "注解展开未实现（@Getter 生成 getter）",
+    "tests/codegen/annotation_class_setter.mortise": "注解展开未实现（@Getter / @Setter 生成成员）",
+    "tests/codegen/generic_nested.mortise": "注解展开未实现（泛型类上的 @Getter / @Setter）",
+    "tests/codegen/ns_features.mortise": "注解展开未实现（@Getter / @Setter / @Data）",
+    "tests/codegen/user_annotation.mortise": "注解展开未实现（用户注解与参数默认值）",
+    # sema 组四类诊断内但原型未覆盖
+    "tests/sema/annot_getter_collision.mortise": "注解展开未实现（@Getter 生成的 getV 与显式 getV 冲突）",
+    "tests/sema/require_duplicate.mortise": "泛型约束未建模（require 列表未保存，重复要求不检测）",
+}
+
+# 四类诊断的消息前缀
+FOUR_CLASS_PREFIXES = (
+    "undefined identifier '",
+    "undefined function '",
+    "unknown type '",
+    "duplicate ",
+)
+
+
+def die(message, code=2):
+    sys.stderr.write(message + "\n")
+    raise SystemExit(code)
+
+
+def resolve_exe(value, default=None):
+    raw = value if value else default
+    if not raw:
+        return None
+    q = Path(raw)
+    candidates = [q] if q.is_absolute() else [Path.cwd() / q, COMPILER / q]
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    return None
+
+
+def sema_file(rel):
+    return COMPILER / rel
+
+
+def expected_sema(rel):
+    p = sema_file(rel).with_suffix(".sema")
+    return p.read_bytes() if p.is_file() else None
+
+
+def first_sema_message(rel):
+    exp = expected_sema(rel)
+    if exp is None:
+        return "缺少 .sema 期望"
+    for raw in exp.decode("utf-8", "replace").splitlines():
+        if raw.startswith("semantic check passed"):
+            return "无诊断"
+        if raw.startswith("sema error: "):
+            body = raw[len("sema error: "):]
+            k = body.find(": ")
+            return body[k + 2:] if k >= 0 else body
+    return "无诊断"
+
+
+def skip_reason(group, rel):
+    if rel in SKIP:
+        return SKIP[rel]
+    if group == "sema":
+        if Path(rel).stem in SEMA_COVERED:
+            return None
+        msg = first_sema_message(rel)
+        if msg == "无诊断":
+            return "无诊断夹具；注解/导入类未实现构造"
+        if any(msg.startswith(p) for p in FOUR_CLASS_PREFIXES):
+            return "四类诊断内但原型未覆盖：" + msg
+        return "首条诊断超出四类：" + msg
+    return None
+
+
+def all_files(only):
+    names = set(only) if only else {g for g, _ in GROUPS}
+    unknown = names - {g for g, _ in GROUPS}
+    if unknown:
+        die("未知组: " + ", ".join(sorted(unknown)))
+    result = []
+    for group, rel_dir in GROUPS:
+        if group not in names:
+            continue
+        d = COMPILER / rel_dir
+        if not d.is_dir():
+            die("语料目录不存在: " + str(d))
+        for p in sorted(d.glob("*.mortise")):
+            result.append((group, p.relative_to(COMPILER).as_posix()))
+    return result
+
+
+def collect(only, limit):
+    names = set(only) if only else {g for g, _ in GROUPS}
+    files = []
+    for group, rel in all_files(names):
+        if skip_reason(group, rel) is not None:
+            continue
+        if group == "sema":
+            exp = expected_sema(rel)
+            if exp is None:
+                die("缺少 .sema 期望: " + rel)
+        files.append((group, rel))
+    if limit and limit > 0:
+        out = []
+        for group, _ in GROUPS:
+            picked = [x for x in files if x[0] == group]
+            out.extend(picked[:limit])
+        files = out
+    return files
+
+
+def run_cmd(cmd, cwd, timeout=120):
+    try:
+        p = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+        return p.returncode, p.stdout, p.stderr
+    except FileNotFoundError:
+        die("找不到可执行文件: " + cmd[0])
+    except subprocess.TimeoutExpired:
+        return "timeout", b"", "超时".encode("utf-8")
+
+
+def run_oracle(exe, rel, mode):
+    if mode == "json":
+        return run_cmd([str(exe), "--diagnostics-json", rel], COMPILER)
+    return run_cmd([str(exe), "--check", rel], COMPILER)
+
+
+def run_impl(exe, rel, mode):
+    if mode == "json":
+        return run_cmd([str(exe), "--diagnostics-json", rel], COMPILER)
+    return run_cmd([str(exe), rel], COMPILER)
+
+
+def record_paths(outdir, mode, group, rel):
+    stem = Path(rel).stem
+    base = Path(outdir) / mode / group / stem
+    return base.with_suffix(".out"), base.with_suffix(".err"), base.with_suffix(".rc")
+
+
+def read_recorded(outdir, mode, group, rel):
+    out_p, err_p, rc_p = record_paths(outdir, mode, group, rel)
+    if not (out_p.is_file() and err_p.is_file() and rc_p.is_file()):
+        die("录制文件缺失: " + str(out_p))
+    return (
+        int(rc_p.read_text().strip()),
+        out_p.read_bytes(),
+        err_p.read_bytes(),
+    )
+
+
+def write_recorded(outdir, mode, group, rel, rc, out, err):
+    out_p, err_p, rc_p = record_paths(outdir, mode, group, rel)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_bytes(out)
+    err_p.write_bytes(err)
+    rc_p.write_text(str(rc) + "\n")
+
+
+def first_diff(a, b):
+    n = min(len(a), len(b))
+    i = 0
+    while i < n and a[i] == b[i]:
+        i += 1
+    line = a.count(b"\n", 0, i) + 1
+    line_start = a.rfind(b"\n", 0, i) + 1
+    return i, line, i - line_start
+
+
+def decode(data):
+    return data.decode("utf-8", "replace")
+
+
+def line_bounds(data, line):
+    lines = data.split(b"\n")
+    if line < 1:
+        line = 1
+    if line > len(lines):
+        line = len(lines)
+    start = 0
+    for k in range(line - 1):
+        start += len(lines[k]) + 1
+    end = start + len(lines[line - 1])
+    return start, end
+
+
+def clip_window(data, start, end, at, radius=60, limit=400):
+    lo = max(start, at - radius)
+    hi = min(end, at + radius)
+    text = decode(data[lo:hi])
+    head = "..." if lo > start else ""
+    tail = "..." if hi < end else ""
+    if len(text) > limit:
+        text = text[:limit]
+        tail = tail or "..."
+    return head + text + tail
+
+
+def report_stream(label, oracle, impl):
+    if oracle == impl:
+        return
+    off, line, col = first_diff(oracle, impl)
+    print("  " + label + " 首个差异: 第 " + str(line) + " 行 行内列 " + str(col) + " 字节 " + str(off))
+    o_start, o_end = line_bounds(oracle, line)
+    i_start, i_end = line_bounds(impl, line)
+    print("  oracle: " + clip_window(oracle, o_start, o_end, off))
+    if i_start <= off <= i_end:
+        print("  impl:   " + clip_window(impl, i_start, i_end, off))
+    else:
+        print("  impl:   " + clip_window(impl, i_start, i_end, i_start))
+    if len(oracle) > len(impl) and oracle[: len(impl)] == impl:
+        print("  oracle 更长: 多出 " + str(len(oracle) - len(impl)) + " 字节")
+    elif len(impl) > len(oracle) and impl[: len(oracle)] == oracle:
+        print("  impl 更长: 多出 " + str(len(impl) - len(oracle)) + " 字节")
+
+
+def report_file(rel, oracle, impl):
+    o_rc, o_out, o_err = oracle
+    i_rc, i_out, i_err = impl
+    print("差异  " + rel)
+    if o_rc != i_rc:
+        print("  退出码 oracle=" + str(o_rc) + " impl=" + str(i_rc))
+    report_stream("stdout", o_out, i_out)
+    report_stream("stderr", o_err, i_err)
+
+
+def check_expected(rel, oracle, mode):
+    if mode != "check":
+        return True
+    exp = expected_sema(rel)
+    if exp is None:
+        return True
+    got = oracle[1] + oracle[2]
+    if got == exp:
+        return True
+    print("oracle 输出与 .sema 期望不一致: " + rel)
+    report_stream("期望", exp, got)
+    return False
+
+
+def group_totals(names):
+    totals = {}
+    for group, rel_dir in GROUPS:
+        if group not in names:
+            continue
+        d = COMPILER / rel_dir
+        totals[group] = len(list(d.glob("*.mortise")))
+    return totals
+
+
+def print_skip_list(names):
+    count = 0
+    for group, rel in all_files(names):
+        reason = skip_reason(group, rel)
+        if reason is None:
+            continue
+        count += 1
+        print("跳过  " + rel + " 原因: " + reason)
+    print("子集外合计: " + str(count))
+
+
+def cmd_record(args):
+    exe = resolve_exe(args.compiler, "build/mortisec")
+    if exe is None:
+        die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
+    files = collect(args.only, args.limit)
+    if not files:
+        die("覆盖子集为空")
+    outdir = Path(args.outdir)
+    started = time.time()
+    for group, rel in files:
+        one = run_oracle(exe, rel, args.mode)
+        if group == "sema" and not check_expected(rel, one, args.mode):
+            return 2
+        two = run_oracle(exe, rel, args.mode)
+        if one != two:
+            print("oracle 输出不确定: " + rel)
+            return 2
+        write_recorded(outdir, args.mode, group, rel, one[0], one[1], one[2])
+        if args.verbose:
+            print("记录  " + rel)
+    elapsed = time.time() - started
+    names = set(args.only) if args.only else {g for g, _ in GROUPS}
+    totals = group_totals(names)
+    skipped = sum(totals.values()) - len(files)
+    print(
+        "录制完成: "
+        + str(len(files))
+        + " 个文件 -> "
+        + str(outdir / args.mode)
+        + " 子集外跳过 "
+        + str(skipped)
+        + " 耗时 "
+        + f"{elapsed:.2f}"
+        + " s"
+    )
+    for group, _ in GROUPS:
+        if group not in names:
+            continue
+        covered = len([x for x in files if x[0] == group])
+        print("  " + group + ": 覆盖 " + str(covered) + " / 总 " + str(totals[group]) +
+              " 跳过 " + str(totals[group] - covered))
+    return 0
+
+
+def cmd_check(args):
+    if not args.impl:
+        die("--check 需要 --impl")
+    impl = resolve_exe(args.impl)
+    if impl is None:
+        die("找不到自举语义检查原型: " + args.impl)
+    oracle_exe = None
+    oracle_dir = None
+    if args.oracle:
+        oracle_dir = Path(args.oracle)
+        if not oracle_dir.is_dir():
+            die("录制的 oracle 目录不存在: " + str(oracle_dir))
+    else:
+        oracle_exe = resolve_exe(args.compiler, "build/mortisec")
+        if oracle_exe is None:
+            die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
+    files = collect(args.only, args.limit)
+    if not files:
+        die("覆盖子集为空")
+    started = time.time()
+    passed = 0
+    diffs = 0
+    passed_by_group = {}
+    diffs_by_group = {}
+    for group, _ in GROUPS:
+        passed_by_group[group] = 0
+        diffs_by_group[group] = 0
+    for group, rel in files:
+        if oracle_dir is not None:
+            oracle = read_recorded(oracle_dir, args.mode, group, rel)
+        else:
+            oracle = run_oracle(oracle_exe, rel, args.mode)
+            if group == "sema" and not check_expected(rel, oracle, args.mode):
+                return 2
+        got = run_impl(impl, rel, args.mode)
+        if oracle == got:
+            passed += 1
+            passed_by_group[group] += 1
+            if args.verbose:
+                print("通过  " + rel)
+        else:
+            diffs += 1
+            diffs_by_group[group] += 1
+            report_file(rel, oracle, got)
+    elapsed = time.time() - started
+    names = set(args.only) if args.only else {g for g, _ in GROUPS}
+    totals = group_totals(names)
+    total_covered = len(files)
+    total_skip = sum(totals.values()) - total_covered
+    rate = (passed * 100.0 / total_covered) if total_covered else 0.0
+    print(
+        "比对结果("
+        + args.mode
+        + "): 覆盖子集内通过 "
+        + str(passed)
+        + " / "
+        + str(total_covered)
+        + " 差异 "
+        + str(diffs)
+        + " 子集外跳过 "
+        + str(total_skip)
+        + " 匹配率 "
+        + f"{rate:.1f}"
+        + "% 耗时 "
+        + f"{elapsed:.2f}"
+        + " s"
+    )
+    for group, _ in GROUPS:
+        if group not in names:
+            continue
+        covered = len([x for x in files if x[0] == group])
+        print(
+            "  " + group + ": 覆盖 " + str(covered) + " / 总 " + str(totals[group]) +
+            " 通过 " + str(passed_by_group[group]) +
+            " 差异 " + str(diffs_by_group[group]) +
+            " 子集外跳过 " + str(totals[group] - covered)
+        )
+    if total_skip:
+        print("  子集外清单: --list-skip")
+    return 0 if diffs == 0 else 1
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(add_help=True)
+    mode = parser.add_mutually_exclusive_group(required=False)
+    mode.add_argument("--record", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    parser.add_argument("--impl", default=None)
+    parser.add_argument("--compiler", default=None)
+    parser.add_argument("--outdir", default="/tmp/selfhost-sema-oracle")
+    parser.add_argument("--oracle", default=None)
+    parser.add_argument("--only", default=None)
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--diagnostics-json", action="store_true")
+    parser.add_argument("--list-skip", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    args.mode = "json" if args.diagnostics_json else "check"
+    names = None
+    if args.only:
+        names = [s.strip() for s in args.only.split(",") if s.strip()]
+        unknown = set(names) - {g for g, _ in GROUPS}
+        if unknown:
+            die("未知组: " + ", ".join(sorted(unknown)))
+        args.only = names
+    if args.list_skip:
+        print_skip_list(set(names) if names else {g for g, _ in GROUPS})
+        return 0
+    if not args.record and not args.check:
+        die("--record / --check / --list-skip 需要其一")
+    if args.record:
+        return cmd_record(args)
+    return cmd_check(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
