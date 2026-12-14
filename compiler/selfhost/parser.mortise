@@ -205,6 +205,7 @@ s32 kFlCopy() { return 4; }
 s32 kFlLit() { return 16; }
 s32 kErrExpectedNamespaceAfterLibrary() { return 24; }
 s32 kErrExpectedLparenAfterGenerics() { return 18; }
+s32 kErrExpectedLparenAfterTypeArgs() { return 33; }
 s32 kErrExpectedRequirementType() { return 11; }
 s32 kErrAnnotationDidNotAdvance() { return 20; }
 s32 kErrEnumMemberDidNotAdvance() { return 22; }
@@ -615,6 +616,7 @@ class Node {
     public Node d;
     public Seq list;
     public Seq list2;
+    public Seq targs;
     public s32 flags;
     public s32 access;
     public s32 ckind;
@@ -1211,6 +1213,7 @@ class Parser {
         n.d = null;
         n.list = null;
         n.list2 = null;
+        n.targs = null;
         return n;
     }
 
@@ -2913,6 +2916,20 @@ class Parser {
                 m.a = e;
                 if (nm >= 0) { m.s1 = this.tokenText(nm); }
                 e = m;
+            } else if (this.punctIs(0, kOpDColon()) && this.punctIs(1, kOpLt())) {
+                this.adv();
+                Seq tg = this.parseGenericsIf();
+                if (!this.punctIs(0, kOpLParen())) {
+                    this.setErr(kErrExpectedLparenAfterTypeArgs());
+                    stop = true;
+                } else {
+                    this.adv();
+                    Node tc = this.mk(kNCall());
+                    tc.a = e;
+                    tc.targs = tg;
+                    tc.list = this.parseExprList();
+                    e = tc;
+                }
             } else if (this.punctIs(0, kOpDColon())) {
                 this.adv();
                 s32 nm = this.expectIdent();
@@ -3323,6 +3340,17 @@ class Printer {
         if (n.kind == kNCall()) {
             Node& f = n.a;
             this.dumpExpr(f);
+            if (n.targs != null && n.targs.n > 0) {
+                this.out.putLit("::<");
+                s32 ti = 0;
+                while (ti < n.targs.n) {
+                    if (ti > 0) { this.out.putLit(", "); }
+                    Node& tp = n.targs.items[ti];
+                    this.dumpType(&tp.ty);
+                    ti = ti + 1;
+                }
+                this.out.put('>');
+            }
             this.out.put('(');
             if (n.list != null) {
                 Seq& sq = n.list;
@@ -4055,6 +4083,8 @@ void renderErrMsg(Parser& p, Out& o) {
         o.putLit("override cannot be 'abstract'");
     } else if (p.errCode == kErrExpectedLparenAfterGenerics()) {
         o.putLit("expected '(' after generic method type parameters");
+    } else if (p.errCode == kErrExpectedLparenAfterTypeArgs()) {
+        o.putLit("expected '(' after explicit type arguments");
     } else if (p.errCode == kErrExpectedAnnotParamName()) {
         o.putLit("expected annotation parameter name");
     } else if (p.errCode == kErrAnnotationDidNotAdvance()) {
