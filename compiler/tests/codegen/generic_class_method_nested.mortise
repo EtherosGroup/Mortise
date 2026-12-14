@@ -1,0 +1,42 @@
+/* 泛型类的泛型方法：U 作嵌套泛型的实参 + 方法体内调用泛型函数 / 同类泛型方法
+ *  - Pair<T, U>：一个实参来自类、一个来自方法
+ *  - 泛型自由函数：推断与 turbofish 两条路径
+ *  - 同类另一个泛型方法：实例挂在同一特化类上 */
+package cg;
+
+T identity<T>(T x) { return x; }
+
+class Pair<A, B> {
+    public A a;
+    public B b;
+
+    public Pair(A a, B b) { this.a = a; this.b = b; }
+    public A fst() { return this.a; }
+    public B snd() { return this.b; }
+}
+
+class Box<T> {
+    self T v;
+
+    public Box(T v) { this.v = v; }
+
+    /* U 作嵌套泛型的实参 */
+    public Pair<T, U> pairWith<U>(U x) { return new Pair<T, U>(this.v, x); }
+
+    public U viaInfer<U>(U x) { return identity(x); }
+    public U viaExplicit<U>(U x) { return identity::<U>(x); }
+    public U viaSibling<U>(U x) { return this.viaInfer(x); }
+}
+
+s32 main() {
+    Box<s32> b = new Box<s32>(3);
+
+    Pair<s32, s64> p = b.pairWith::<s64>(9);
+    s64 a = p.fst() + p.snd();
+
+    s32 c = b.viaInfer::<s32>(4);
+    s32 d = b.viaExplicit::<s32>(5);
+    s32 e = b.viaSibling::<s32>(6);
+
+    return (s32)a + c + d + e;
+}

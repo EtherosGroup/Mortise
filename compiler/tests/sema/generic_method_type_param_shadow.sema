@@ -1,0 +1,2 @@
+sema error: line 7 col 18: type parameter 'T' of generic method 'conv' shadows the type parameter of class 'Box' (rename one of them)
+semantic check failed: 1 error(s)

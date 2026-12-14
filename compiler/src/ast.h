@@ -149,6 +149,7 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     struct mc_node *annot_uses;
     struct mc_generics *generics;         /* 函数/方法的类型参数表（无则 NULL） */
     int is_generic_inst;                  /* 1 = 泛型函数的单态化实例（sema 生成，不参与骨架检查） */
+    int generic_bad;                      /* 1 = 泛型声明本身已有诊断（调用点不再补级联错误） */
     struct mc_type *type;                 /* 字段/返回/transform 目标/from 来源 */
     char *name;
     struct mc_node *params;               /* mc_param 列表 */
@@ -220,6 +221,10 @@ struct mc_class {
      * 特化克隆的 symname 带 `$实参` 后缀，接口槽键必须回到声明身份；经接口静态类型
      * 调用（resolved_owner = 声明接口）与特化接口自身的虚表键对不上 */
     const char *origin_symname;
+    /* 泛型类实例上下文（sema 合成，仅检查期使用）：被具体化的声明类与类型实参
+     * 类型比较按声明类归并（`Box$s32` 与 `Box<s32>` 是同一个类的不同具体化） */
+    struct mc_class *inst_of;
+    struct mc_node *inst_args;
     /* 外部类（`.lib` 元数据，is_external=1）：布局/虚表信息由库编译时决定，不能本地重算 */
     int ext_alloc_size;    /* `new` 的分配大小 */
     int ext_fields_size;   /* 字段区总大小（含基类字段） */

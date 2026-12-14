@@ -35,6 +35,11 @@ const struct mc_ref *mc_sema_refs(void);
 void mc_sema_free_refs(void);
 int mc_sema_check(const struct mc_node *root);
 
+/* 泛型类实例上下文（sema 建、codegen 取用）：把已单态化的泛型方法实例挂到特化类的成员链
+ * decl = 被特化的声明类（配对按「声明类 + 类型实参」）；没有对应实例上下文
+ * （该类没有调用过泛型方法）时是空操作；同一特化类只调用一次 */
+void mc_sema_attach_class_insts(struct mc_class *spec, const struct mc_class *decl);
+
 /* 文件词干（与文件局部符号的前缀同规则，见 sema.c 的 mc_file_stem）
  * 驱动层用它检测「同一次调用里两个输入的词干相同」——那会让文件局部符号相撞 */
 void mc_file_stem(const char *file, char *buf, size_t bufn);

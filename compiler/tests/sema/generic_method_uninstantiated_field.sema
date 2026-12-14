@@ -1,0 +1,2 @@
+sema error: line 13 col 30: generic method 'conv' of generic class 'Box' needs an instantiated receiver (instantiate the class first, e.g. 'Box<s32>')
+semantic check failed: 1 error(s)

@@ -168,6 +168,7 @@ struct mc_sema {
     struct fn_inst *fn_insts;     /* 泛型函数/方法的单态化实例 */
     int fn_inst_count;
     int fn_inst_depth;            /* 实例化嵌套深度（模板递归上限） */
+    const char *inst_caller_name; /* 正在检查的实例的**声明名**（调用边的 caller 名；NULL = 用成员名） */
 };
 
 /* ---------- 语义引用收集（`--refs-json`） ---------- */
@@ -730,11 +731,20 @@ static int iface_chain_has(const struct mc_class *ic, const struct mc_class *tar
     return 0;
 }
 
+/* 类身份：泛型类的实例上下文归并到被具体化的声明类
+ * （`Box$s32` 的实例上下文与源码里的 `Box<s32>` 是同一个类的不同具体化） */
+static const struct mc_class *class_identity(const struct mc_class *c)
+{
+    while (c && c->inst_of) c = c->inst_of;
+    return c;
+}
+
 static int type_is_subclass(struct mc_sema *s, const struct mc_type *sub, const struct mc_type *base)
 {
     if (sub && base && sub->resolved && base->resolved) {
+        const struct mc_class *bid = class_identity(base->resolved);
         for (const struct mc_class *c = sub->resolved; c; c = class_parent(s, c)) {
-            if (c == base->resolved) return 1;
+            if (class_identity(c) == bid) return 1;
             for (const struct mc_node *im = c->implements; im; im = im->next) {
                 const struct mc_class *ic = ((const struct mc_ident *)im)->iface_resolved;
                 if (ic == base->resolved && iface_entry_args_match(s, (const struct mc_ident *)im, ic, base, sub))
@@ -1308,7 +1318,7 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
         /* **类身份优先**：两侧都解析到类时按「同一类 / 子类或实现关系」判，
          * 源码名相同不代表兼容（不同 namespace 的同名类是两个不同的类，H5） */
         if (dst->resolved && src->resolved) {
-            if (dst->resolved == src->resolved) {
+            if (class_identity(dst->resolved) == class_identity(src->resolved)) {
                 /* 同一泛型类的不同实例（`Box<s32>` vs `Box<s64>`）不是同一类型
                  * 但两侧都解析到**同一个已具体化实例**时（跨库预编译实例：
                  * 消费侧写 `Holder<s32[]>`、库导出侧的类名已是 `Holder$As32`），
@@ -2517,6 +2527,8 @@ static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_cl
  * 无上界的类型参数返回 NULL，调用方照旧报「不是类」 */
 static struct mc_class *recv_class_of_type(struct mc_sema *s, const struct mc_type *t)
 {
+    /* 类身份优先：泛型类的实例上下文由 sema 合成、不在符号表里，只能经 resolved 找到 */
+    if (t && t->tkind == MT_PRIMARY && t->resolved) return (struct mc_class *)t->resolved;
     struct mc_sym *cs = class_sym_of_type(s, t);
     if (cs) return (struct mc_class *)cs->node;
     if (!t || t->tkind != MT_PRIMARY || !t->name) return NULL;
@@ -4449,8 +4461,14 @@ static int type_identical(const struct mc_type *a, const struct mc_type *b)
     if (!a || !b) return 0;
     if (a->tkind != b->tkind) return 0;
     if (a->tkind == MT_PRIMARY) {
-        if (a->resolved && b->resolved && a->resolved != b->resolved) return 0;
-        if (!a->name || !b->name || strcmp(a->name, b->name) != 0) return 0;
+        int same_class = 0;
+        if (a->resolved && b->resolved) {
+            const struct mc_class *ra = class_identity(a->resolved);
+            const struct mc_class *rb = class_identity(b->resolved);
+            if (ra != rb) return 0;
+            same_class = 1;   /* 同一类：实例上下文的发射名与源码名不参与比较 */
+        }
+        if (!same_class && (!a->name || !b->name || strcmp(a->name, b->name) != 0)) return 0;
         int na = 0, nb = 0;
         if (a->generics) for (const struct mc_node *p = a->generics->params; p; p = p->next) na++;
         if (b->generics) for (const struct mc_node *p = b->generics->params; p; p = p->next) nb++;
@@ -4890,7 +4908,10 @@ static struct mc_member *instantiate_generic_fn(struct mc_sema *s, const struct 
     s->fn_inst_depth++;
     int saved_quiet_warn = g_in_fn_inst;
     g_in_fn_inst = 1;
+    const char *saved_edge_name = s->inst_caller_name;
+    s->inst_caller_name = decl->name;   /* 调用边按声明名（见 check_func） */
     check_func(s, inst);
+    s->inst_caller_name = saved_edge_name;
     g_in_fn_inst = saved_quiet_warn;
     s->fn_inst_depth--;
     s->uctx = saved_u;
@@ -4899,6 +4920,120 @@ static struct mc_member *instantiate_generic_fn(struct mc_sema *s, const struct 
     return inst;
 }
 
+
+/* ---------- 泛型类实例上下文（泛型方法实例的声明类） ----------
+ * 泛型类的泛型方法在**已具体化**的接收者上调用时，方法体按
+ * 「类参数 → 接收者实参」「方法参数 → 调用点实参」双重替换后单态化。
+ * 类参数的替换需要一个成员类型已经具体的类上下文：每个 (类, 实参) 建一份实例克隆
+ * （与 codegen 的特化类共用 ast.c 的克隆/命名规则），方法的替换与检查都在它上面做。
+ * 克隆保留泛型方法模板的 body：方法实例从模板克隆而来，体内对 this 的成员访问
+ * 因此看到的是替换后的类型。实例挂在克隆的成员链上（is_generic_inst），
+ * codegen 特化该类时按发射名取走（mc_sema_attach_class_insts） */
+struct class_view_ent {
+    char *name;                 /* 特化类的发射名（symname） */
+    struct mc_class *view;
+    struct class_view_ent *next;
+};
+static struct class_view_ent *g_class_views = NULL;
+
+/* 克隆成员补回声明成员的文件信息：实例的诊断与调用边要指向源码位置
+ * （克隆本身不复制 base.src_file：codegen 的发射端点沿用宿主类） */
+static void view_restore_src_files(struct mc_class *view, const struct mc_class *decl)
+{
+    const struct mc_node *a = decl->members;
+    struct mc_node *b = view->members;
+    for (; a && b; a = a->next, b = b->next)
+        if (a->kind == b->kind) b->src_file = a->src_file;
+}
+
+static struct mc_class *class_view_of(struct mc_sema *s, struct mc_class *decl,
+                                      const struct mc_node *gargs)
+{
+    char *name = mc_ast_class_inst_name(s->root, decl->symname ? decl->symname : decl->name, gargs);
+    if (!name) return NULL;
+    for (struct class_view_ent *e = g_class_views; e; e = e->next)
+        if (e->name && strcmp(e->name, name) == 0) { free(name); return e->view; }
+    struct mc_class *view = mc_clone_class_inst(s->root, decl, gargs);
+    if (!view) { free(name); return NULL; }
+    view_restore_src_files(view, decl);
+    struct class_view_ent *e = (struct class_view_ent *)calloc(1, sizeof *e);
+    if (!e) { free(name); return view; }
+    e->name = name;
+    e->view = view;
+    e->next = g_class_views;
+    g_class_views = e;
+    return view;
+}
+
+/* 实例上下文里与被选中的声明成员同名同签名的模板（类参数已替换） */
+static struct mc_member *class_view_method(struct mc_class *view, const struct mc_member *decl)
+{
+    if (!view || !decl || !decl->name) return NULL;
+    const char *sig = member_sig_text((const struct mc_node *)decl);
+    for (const struct mc_node *m = view->members; m; m = m->next) {
+        if (m->kind != MCN_METHOD) continue;
+        const struct mc_member *mm = (const struct mc_member *)m;
+        if (!mm->name || strcmp(mm->name, decl->name) != 0) continue;
+        if (!sig_key_eq(member_sig_text(m), sig)) continue;
+        return (struct mc_member *)m;
+    }
+    return NULL;
+}
+
+/* 接收者是否已具体化：类实参存在且不含当前上下文仍在生效的类型参数
+ * （泛型基类不支持继承，声明类与接收者类不同只剩异常形态 → 同样按未具体化处理） */
+static int receiver_is_instantiated(struct mc_sema *s, const struct mc_class *decl,
+                                    const struct mc_class *recv_cls, const struct mc_node *gargs)
+{
+    if (recv_cls != decl) return 0;
+    if (!gargs) return 0;
+    for (const struct mc_node *a = gargs; a; a = a->next) {
+        const struct mc_param *pa = (const struct mc_param *)a;
+        if (!pa->type) return 0;
+        if (type_has_active_type_param(s, pa->type)) return 0;
+    }
+    return 1;
+}
+
+/* 两个类型实参表是否同一组（实例上下文与特化类的配对判据） */
+static int inst_args_same(const struct mc_node *a, const struct mc_node *b)
+{
+    for (; a && b; a = a->next, b = b->next) {
+        const struct mc_param *pa = (const struct mc_param *)a;
+        const struct mc_param *pb = (const struct mc_param *)b;
+        if (!type_identical(pa->type, pb->type)) return 0;
+    }
+    return a == NULL && b == NULL;
+}
+
+/* codegen：特化类建好后取走实例上下文里的泛型方法实例（符号 = 特化类名 + 方法名 + 方法实参）
+ * 配对按「声明类 + 类型实参」而不是名字：名字 mangle 依赖同名泛型类的判定，
+ * 裁剪后的 AST 与 sema 看到的一样也不必重新对齐。
+ * 浅拷贝成员节点：视图的成员链保持完整（同一实例只在它的特化类里发射一次） */
+void mc_sema_attach_class_insts(struct mc_class *spec, const struct mc_class *decl)
+{
+    if (!spec || !decl) return;
+    for (struct class_view_ent *e = g_class_views; e; e = e->next) {
+        struct mc_class *v = e->view;
+        if (!v || v->inst_of != decl) continue;
+        if (!inst_args_same(v->inst_args, spec->inst_args)) continue;
+        struct mc_node **tail = &spec->members;
+        while (*tail) tail = &(*tail)->next;
+        for (const struct mc_node *m = v->members; m; m = m->next) {
+            if (m->kind != MCN_METHOD) continue;
+            const struct mc_member *mm = (const struct mc_member *)m;
+            if (!mm->is_generic_inst) continue;
+            struct mc_member *d = (struct mc_member *)calloc(1, sizeof *d);
+            if (!d) return;
+            *d = *mm;
+            d->base.kind = MCN_METHOD;
+            d->base.next = NULL;
+            *tail = (struct mc_node *)d;
+            tail = &d->base.next;
+        }
+        return;
+    }
+}
 /* 一个候选的匹配信息：形参/返回类型已按接收者（或接口链）的实参替换（实参校验用），
  * 但 sig_text/槽键始终用**声明**类型（设计 §2/§10.5） */
 struct overload_cand {
@@ -6137,22 +6272,49 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* 泛型方法：推断类型实参 → 按需单态化（函数体按具体类型完整检查） */
         if (is_generic_fn((const struct mc_member *)ch.member)) {
             struct mc_member *decl = (struct mc_member *)ch.member;
+            struct mc_member *decl_src = decl;   /* 声明成员：引用位置与 used 标记按它 */
+            struct mc_class *gm_owner = (struct mc_class *)ch.owner;
+            /* 泛型类的泛型方法：类参数取接收者的实参，方法参数取调用点
+             * 接收者未具体化（泛型骨架里的 this / Box<T>）→ 单条诊断，不进入实例化 */
+            if (decl->generic_bad) return NULL;   /* 声明处已报（例如类型参数同名），不补级联 */
+            if (gm_owner && gm_owner->generics) {
+                if (!receiver_is_instantiated(s, gm_owner, cls, ga)) {
+                    sema_err(s, fn->loc,
+                             "generic method '%s' of generic class '%s' needs an instantiated receiver "
+                             "(instantiate the class first, e.g. '%s<s32>')",
+                             m->name, gm_owner->name ? gm_owner->name : "?",
+                             gm_owner->name ? gm_owner->name : "?");
+                    return NULL;
+                }
+                struct mc_class *view = class_view_of(s, gm_owner, ga);
+                struct mc_member *tmpl = class_view_method(view, decl);
+                if (!view || !tmpl) {
+                    sema_err(s, fn->loc,
+                             "generic method '%s' of class '%s' has no template in this class instance",
+                             m->name, gm_owner->name ? gm_owner->name : "?");
+                    return NULL;
+                }
+                gm_owner = view;
+                decl = tmpl;
+            }
             const struct mc_type *at[SEMA_MAX_CALL_ARGS];
             int na = eval_call_types(s, c->args, ch.pre, ch.npre, at, fn->loc);
             if (na >= 0) {
-                struct mc_member *inst = instantiate_selected_generic(s, decl, (struct mc_class *)ch.owner,
+                struct mc_member *inst = instantiate_selected_generic(s, decl, gm_owner,
                                                                       ch.params, c->args, fn->loc, at, na,
                                                                       xt, xn, 1);
                 if (inst) {
                     check_call_args_impl(s, inst->params, c->args, fn->loc, NULL, NULL, at, na);
                     c->resolved_member = (struct mc_node *)inst;
-                    c->resolved_owner = ch.owner;
+                    /* 泛型类的泛型方法：owner 是实例上下文（symname = 特化类的发射名） */
+                    c->resolved_owner = gm_owner;
                     /* 实例形参/返回类型已是具体类型：codegen 的 callee_ret_type /
                      * callee_params 都优先取 resolved_decl */
                     c->resolved_decl = (struct mc_node *)inst;
                     decl->used = 1;
-                    sema_add_ref_name(s, m->name, m->name_loc, decl->base.loc, cls->base.src_file, "method");
-                    sema_add_call(s, m->name, decl->base.loc, cls->base.src_file, "method", m->name_loc);
+                    decl_src->used = 1;   /* 骨架声明也算被引用（--warnings / --gc 的私有方法裁剪） */
+                    sema_add_ref_name(s, m->name, m->name_loc, decl_src->base.loc, cls->base.src_file, "method");
+                    sema_add_call(s, m->name, decl_src->base.loc, cls->base.src_file, "method", m->name_loc);
                     /* 与普通方法调用同一套接收者检查（实例体已是具体类型，可直接分析） */
                     if (m->obj && m->obj->kind == MCN_IDENT) {
                         struct mc_sym *rs = find_sym(s->cur, ((struct mc_ident *)m->obj)->name);
@@ -7040,6 +7202,21 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_NULL_LIT:  return mk_primary("null");
         case MCN_THIS: {
             if (!s->cur_class) { sema_err(s, n->loc, "'this' used outside a class"); return NULL; }
+            /* 泛型类的实例上下文：this 的类型按**源码类型名 + 具体实参**给
+             * （成员查找用 resolved 的实例上下文，类型比较/诊断读作 Box<s32>） */
+            if (s->cur_class->inst_of) {
+                struct mc_type *vt = mk_primary(s->cur_class->inst_of->name);
+                if (s->cur_class->inst_args) {
+                    struct mc_generics *vg = (struct mc_generics *)calloc(1, sizeof *vg);
+                    if (vg) {
+                        vg->base.kind = MCN_TYPE;
+                        vg->params = s->cur_class->inst_args;
+                        vt->generics = vg;
+                    }
+                }
+                vt->resolved = s->cur_class;
+                return vt;
+            }
             struct mc_type *tt = mk_primary(s->cur_class->name);
             /* 带上类身份：显式转换 `(s32)this` 要按「类值 → 标量」走用户 transform 校验
              * （没有 resolved 时下游把 this 当普通标量名，转换检查与 used 标记都被跳过）；
@@ -9177,7 +9354,10 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     resolve_type(s, ret);
     const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
     mc_src_loc pl = g_cur_fn_loc;
-    g_cur_fn_name = (m->name && m->name[0]) ? m->name
+    /* 单态化实例的调用边用**声明名**（pick 而不是 pick$s32）：--gc 的名字级保留集合
+     * 收的是类的成员名，实例名带 $实参 后缀匹配不上，实例体里的调用会被当死代码裁掉 */
+    g_cur_fn_name = (s->inst_caller_name && s->inst_caller_name[0]) ? s->inst_caller_name
+                  : (m->name && m->name[0]) ? m->name
                   : (m->base.kind == MCN_CONSTRUCTOR ? "<ctor>"
                   : (m->base.kind == MCN_DESTRUCTOR ? "<dtor>"
                   : (m->base.kind == MCN_TRANSFORM ? "transform"
@@ -9225,24 +9405,32 @@ static void check_generic_decl(struct mc_sema *s, struct mc_member *m)
     /* 入口不能带类型参数（不会有调用点能推断它） */
     if (!s->cur_class && m->name && strcmp(m->name, "main") == 0)
         sema_err(s, m->base.loc, "entry point 'main' cannot declare type parameters");
-    /* 泛型方法必须在非泛型类里：泛型类的类型参数尚未绑定，方法实例化会产生半特化符号 */
-    if (s->cur_class && s->cur_class->generics)
-        sema_err(s, m->base.loc,
-                 "generic method '%s' inside generic class '%s' is not supported "
-                 "(instantiate the class first: use a non-generic class or a generic free function)",
-                 fname, s->cur_class->name ? s->cur_class->name : "?");
     /* 抽象/接口方法没有函数体 ⇒ 永远无法实例化 */
     if (!m->body)
         sema_err(s, m->base.loc,
                  "generic method '%s' must have a body (interface/abstract generic methods are not supported)",
                  fname);
-    /* 重复类型参数名 */
-    for (const struct mc_node *p1 = s->type_params; p1; p1 = p1->next)
-        for (const struct mc_node *p2 = p1->next; p2; p2 = p2->next)
-            if (((const struct mc_param *)p1)->name && ((const struct mc_param *)p2)->name &&
-                strcmp(((const struct mc_param *)p1)->name, ((const struct mc_param *)p2)->name) == 0)
-                sema_err(s, p2->loc, "duplicate type parameter '%s' in function '%s'",
-                         ((const struct mc_param *)p2)->name, fname);
+    /* 方法类型参数与类类型参数同名：两者在同一方法体里同时可见，替换/约束无从区分
+     * （泛型类的泛型方法：类参数在调用点由接收者绑定，方法参数由调用点绑定） */
+    if (s->cur_class && s->cur_class->generics && m->generics)
+        for (const struct mc_node *p = m->generics->params; p; p = p->next) {
+            const struct mc_param *pa = (const struct mc_param *)p;
+            if (pa->name && is_type_param_of_any(s->cur_class, pa->name)) {
+                sema_err(s, pa->base.loc,
+                         "type parameter '%s' of generic method '%s' shadows the type parameter of class "
+                         "'%s' (rename one of them)", pa->name, fname,
+                         s->cur_class->name ? s->cur_class->name : "?");
+                m->generic_bad = 1;   /* 调用点只保留这条诊断，不再补推断失败 */
+            }
+        }
+    /* 重复类型参数名（只看方法自己的参数表：类参数表在 check_class 里查） */
+    if (m->generics)
+        for (const struct mc_node *p1 = m->generics->params; p1; p1 = p1->next)
+            for (const struct mc_node *p2 = p1->next; p2; p2 = p2->next)
+                if (((const struct mc_param *)p1)->name && ((const struct mc_param *)p2)->name &&
+                    strcmp(((const struct mc_param *)p1)->name, ((const struct mc_param *)p2)->name) == 0)
+                    sema_err(s, p2->loc, "duplicate type parameter '%s' in function '%s'",
+                             ((const struct mc_param *)p2)->name, fname);
     /* require 约束：名义类型、不重复、最多一个非接口要求（与泛型类同一口径） */
     for (const struct mc_node *p = s->type_params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;

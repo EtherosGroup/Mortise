@@ -840,6 +840,10 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
         nc->name = strdup(nc->symname);
     }
     nc->origin_symname = c->symname ? c->symname : c->name;
+    /* 实例化来源（声明类 + 实参）：sema 的类实例上下文与 codegen 的特化类按它配对，
+     * 不依赖名字 mangle 的细节 */
+    nc->inst_of = (struct mc_class *)c;
+    nc->inst_args = (struct mc_node *)gargs;
     nc->decl_pkg = c->decl_pkg;
     nc->decl_ns = c->decl_ns;
     nc->decl_file = c->decl_file;

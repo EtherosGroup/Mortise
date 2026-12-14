@@ -1,0 +1,2 @@
+sema error: line 5 col 4: generic method 'conv' must have a body (interface/abstract generic methods are not supported)
+semantic check failed: 1 error(s)
