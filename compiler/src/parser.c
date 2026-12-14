@@ -1699,7 +1699,10 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
 struct mc_node *mc_parse(const mc_token *toks, int ntok)
 {
     g_err = 0; g_errbuf[0] = 0;
-    struct mc_parser p; p.toks = toks; p.ntok = ntok; p.idx = 0;
+    /* 必须整体清零：pending_gt/depth/in_iteration 是解析状态，
+     * 未初始化时读到的是栈上的野值（depth 撞 4096 会让任何输入直接报
+     * "nesting too deep"；pending_gt 野值会让嵌套泛型的 `>>` 收尾错位） */
+    struct mc_parser p = {0}; p.toks = toks; p.ntok = ntok; p.idx = 0;
     struct mc_node *head = NULL, *tail = NULL;
     while (cur(&p) && cur(&p)->kind != MTC_EOF && !g_err) {
         struct mc_node *n = parse_top_item(&p);
