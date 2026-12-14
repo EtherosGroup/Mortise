@@ -5575,7 +5575,8 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
                 : NULL;
             /* 调用边指向实例节点：--gc 按 (file, loc) 精确保留实例（声明骨架会被裁掉） */
             if (inst)
-                sema_add_call(s, first->name, inst->base.loc, inst->base.src_file, "function", refloc);
+                sema_add_call(s, inst->symname ? inst->symname : first->name,
+                              inst->base.loc, inst->base.src_file, "function", refloc);
             else
                 sema_add_call(s, first->name, first->node->loc, first->node->src_file, "function", refloc);
             c->resolved_decl = inst ? (struct mc_node *)inst : first->node;
@@ -5669,7 +5670,8 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
                                                               xt, xn, 1);
         /* 调用边指向实例节点（--gc 精确保留；声明骨架不发射） */
         if (inst)
-            sema_add_call(s, sym->name, inst->base.loc, inst->base.src_file, "function", refloc);
+            sema_add_call(s, inst->symname ? inst->symname : sym->name,
+                          inst->base.loc, inst->base.src_file, "function", refloc);
         else
             sema_add_call(s, sym->name, sym->node->loc, sym->node->src_file, "function", refloc);
         if (inst) {

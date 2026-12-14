@@ -1231,6 +1231,19 @@ static int gc_decl_is_at(const struct mc_node *n, const char *file, mc_src_loc l
 }
 
 /* 按调用边给的 (file, loc) 找顶层函数声明节点；找不到（外部/内建函数）返回 NULL */
+/* 泛型实例：按符号名定位（同一调用点的多个实例共用 loc，只能靠名字区分） */
+static const struct mc_node *gc_find_fn_by_sym(const struct mc_node *root, const char *sym)
+{
+    if (!sym || !*sym) return NULL;
+    for (const struct mc_node *k = root; k; k = k->next) {
+        if (k->kind != MCN_METHOD) continue;
+        const struct mc_member *m = (const struct mc_member *)k;
+        const char *s = (m->symname && m->symname[0]) ? m->symname : m->name;
+        if (s && strcmp(s, sym) == 0) return k;
+    }
+    return NULL;
+}
+
 static const struct mc_node *gc_find_fn_decl(const struct mc_node *root, const char *file, mc_src_loc loc)
 {
     for (const struct mc_node *n = root; n; n = n->next)
@@ -1382,7 +1395,10 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             }
             if (!caller_kept) continue;
             if (e->kind && strcmp(e->kind, "function") == 0) {
-                const struct mc_node *cal = gc_find_fn_decl(root, e->callee_file, e->callee_loc);
+                const struct mc_node *cal = NULL;
+                if (e->callee_name && strchr(e->callee_name, '$'))
+                    cal = gc_find_fn_by_sym(root, e->callee_name);
+                if (!cal) cal = gc_find_fn_decl(root, e->callee_file, e->callee_loc);
                 if (cal && !gc_decl_kept(cal, keep_decls, nkeep_decls) && nkeep_decls < 4000) {
                     keep_decls[nkeep_decls++] = cal;
                     fixpoint = 1;
