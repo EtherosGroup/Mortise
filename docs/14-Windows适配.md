@@ -251,8 +251,8 @@
 
 | 事项 | 落点 | 内容 | 验收 |
 | --- | --- | --- | --- |
-| 产物契约用例 | `compiler/tests/`（新目录 `elf-contract`）+ `compiler/Makefile` 的 `test:` 成员 | 解析 `--elf` 产物：ET_EXEC、`e_entry` = `_start`、2 个 `PT_LOAD`、基址 `0x400000`；解析 `--obj` 产物：ET_REL、`.rela.text` 与 `.mortise` 存在 | 失败时给出具体字段名；任何 Windows 后端落地前后都可复跑 |
+| 产物契约用例 | `compiler/tests/tools/elf-contract.py` + `compiler/Makefile` 的 `test-elf-contract` | 解析 `--elf` 产物：ET_EXEC、`e_entry` = `_start`、2 个 `PT_LOAD`、首个 `PT_LOAD` 虚拟地址 `0x401000`；解析 `--obj` 产物：ET_REL、`.rela.text` 与 `.mortise` 存在；`--target windows` 拒绝 | `make test-elf-contract`；已接入 `make test` |
 | `--target windows` 拒绝用例 | `compiler/tests/`（CLI 用例）+ 现有 `test-cli` | 断言当前输出 `unknown --target 'windows' (expected 'host' or 'tenon')`、退出码 2；P1 落地后改为正向用例 | 先红后绿；拒绝路径不留静默行为 |
-| PE 样板脚本 | `docs/tools/`（新脚本） | 固化 `vcvars64.bat` → `ml64 /c` → `link /SUBSYSTEM:CONSOLE /ENTRY:start /NODEFAULTLIB` 三步；断言 `dumpbin /headers` 的 `8664 machine (x64)` / `3 subsystem` 与退出码 | VM 侧一条命令复跑 E07–E09 |
+| PE 样板脚本 | `docs/tools/pe-sample.ps1` | 固化 `ml64 /c` → `link /SUBSYSTEM:CONSOLE /ENTRY:start /NODEFAULTLIB` 两步；断言 `dumpbin /headers` 的 `8664 machine (x64)` / `3 subsystem`、`dumpbin /imports` 的 KERNEL32 三个导入、运行输出与退出码 | `powershell -ExecutionPolicy Bypass -File docs/tools/pe-sample.ps1 -OutDir <目录>`；2026-12-15 在 VM 实测通过（输出 `PE sample: ok`） |
 
 三件事均不改编译器源码、不改标准库、不改现有测试
