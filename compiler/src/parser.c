@@ -1414,6 +1414,21 @@ static struct mc_node *parse_postfix(struct mc_parser *p)
             adv(p); const mc_token *nm = expect_ident(p);
             struct mc_memberx *m = (struct mc_memberx *)mk(MCN_MEMBER, e ? e->loc : (mc_src_loc){0,0});
             m->obj = e; if (nm) { m->name = strdupz(nm); m->name_loc = nm->loc; } e = (struct mc_node *)m;
+        } else if (pcur(p, 0, OP_DCOLON) && ptok(p, 1) &&
+                   ptok(p, 1)->kind == MTC_PUNCT && ptok(p, 1)->op == OP_LT) {
+            /* turbofish 显式类型实参：`f::<s32>(x)` / `obj.m::<s64>(x)` / `g::<Box<s32>>(b)`
+             * `::<` 在表达式位置原不合法（`::` 后必须跟标识符），不与比较运算冲突；
+             * 实参按类型解析，嵌套泛型的收尾 `>>` 由 close_generic 拆开 */
+            adv(p);   /* :: */
+            struct mc_generics *tg = parse_generics_if(p);
+            if (!pcur(p, 0, OP_LPAREN)) {
+                set_err("expected '(' after explicit type arguments");
+                return e;
+            }
+            adv(p);
+            struct mc_call *tc = (struct mc_call *)mk(MCN_CALL, e ? e->loc : (mc_src_loc){0,0});
+            tc->fn = e; tc->type_args = tg; tc->args = parse_expr_list(p);
+            e = (struct mc_node *)tc;
         } else if (pcur(p, 0, OP_DCOLON)) {
             adv(p); const mc_token *nm = expect_ident(p);
             struct mc_memberx *m = (struct mc_memberx *)mk(MCN_NS_MEMBER, e ? e->loc : (mc_src_loc){0,0});

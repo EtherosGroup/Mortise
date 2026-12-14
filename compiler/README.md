@@ -623,7 +623,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2070 PASS / 51 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2072 PASS / 51 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 

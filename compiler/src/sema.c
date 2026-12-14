@@ -4502,6 +4502,39 @@ static int type_has_active_type_param(struct mc_sema *s, const struct mc_type *t
     return type_has_active_type_param(s, t->elem);
 }
 
+/* 类型参数表长度 */
+static int generic_params_count(const struct mc_node *gparams)
+{
+    int n = 0;
+    for (const struct mc_node *p = gparams; p; p = p->next) n++;
+    return n;
+}
+
+/* turbofish 显式类型实参：解析成具体类型并取个数。
+ * 返回 -1 = 已报错（未知类型 / 当前上下文的类型参数），0 = 未写显式实参，n = 个数。
+ * 未知类型由 resolve_type 报；上下文类型参数不能做实参与推断路径同一口径 */
+static int resolve_explicit_type_args(struct mc_sema *s, const struct mc_generics *targs,
+                                      mc_src_loc loc, const struct mc_type *out[SEMA_MAX_CALL_ARGS])
+{
+    if (!targs) return 0;
+    int n = 0;
+    for (const struct mc_node *p = targs->params; p; p = p->next) {
+        if (p->kind != MCN_PARAM) continue;
+        struct mc_type *at = ((const struct mc_param *)p)->type;
+        if (at) resolve_type(s, at);
+        if (is_error_type(s, at)) return -1;
+        if (type_has_active_type_param(s, at)) {
+            sema_err(s, at ? at->base.loc : loc,
+                     "type argument '%s' refers to a type parameter of the enclosing context "
+                     "(the enclosing type parameter is not concrete yet)", type_str(at));
+            return -1;
+        }
+        if (n < SEMA_MAX_CALL_ARGS) out[n] = at;
+        n++;
+    }
+    return n;
+}
+
 /* 要求类型是否被实参满足（与泛型类实例化处同一口径）：
  * 基础类型 = 同名精确；类 = 同类/子类；接口 = 实现 */
 static int type_arg_satisfies(struct mc_sema *s, const struct mc_type *at, const struct mc_type *bt)
@@ -4644,13 +4677,41 @@ static struct mc_member *instantiate_selected_generic(struct mc_sema *s, const s
                                                       struct mc_class *owner,
                                                       const struct mc_node *params,
                                                       struct mc_node *args, mc_src_loc loc,
-                                                      const struct mc_type **at, int na, int report)
+                                                      const struct mc_type **at, int na,
+                                                      const struct mc_type *const *xt, int xn,
+                                                      int report)
 {
     const struct mc_node *gparams = decl->generics ? decl->generics->params : NULL;
-    if (!gparams) return NULL;
-    struct sig_env binds;
-    if (!infer_generic_args(s, decl, params, args, at, na, &binds, loc, report))
+    if (!gparams) {
+        if (report && xn > 0)
+            sema_err(s, loc, "'%s' is not a generic function (remove the type arguments)",
+                     decl->name ? decl->name : "?");
         return NULL;
+    }
+    struct sig_env binds;
+    if (xn > 0) {
+        /* turbofish：显式实参优先，不再推断。个数必须在进入实例化前对上，
+         * 否则各类型参数会错位绑定 */
+        int want = generic_params_count(gparams);
+        if (want != xn) {
+            if (report)
+                sema_err(s, loc, "generic function '%s' expects %d type argument(s), got %d",
+                         decl->name ? decl->name : "?", want, xn);
+            return NULL;
+        }
+        memset(&binds, 0, sizeof binds);
+        int i = 0;
+        for (const struct mc_node *p = gparams; p && i < xn && binds.n < SEMA_MAX_ENV;
+             p = p->next, i++) {
+            const struct mc_param *pp = (const struct mc_param *)p;
+            if (!pp->name || !xt[i]) continue;
+            binds.name[binds.n] = pp->name;
+            binds.val[binds.n] = xt[i];
+            binds.n++;
+        }
+    } else if (!infer_generic_args(s, decl, params, args, at, na, &binds, loc, report)) {
+        return NULL;
+    }
     /* 外层类型参数不能作为实参（泛型类方法体里的 T）：模板的延迟实例化未支持 */
     for (const struct mc_node *p = gparams; p; p = p->next) {
         const struct mc_param *pp = (const struct mc_param *)p;
@@ -5059,6 +5120,7 @@ static int cand_type_is_generic_param(const struct overload_cand *cd, const stru
  * outb 非 NULL 时带回推断结果（实例化用）。返回 1 = 该候选可接受 */
 static int cand_matches_generic(struct mc_sema *s, const struct overload_cand *cd,
                                 struct mc_node **an, const struct mc_type **at, int na,
+                                const struct mc_type *const *xt, int xn,
                                 struct sig_env *outb)
 {
     if (!cd->is_generic) return 0;
@@ -5069,14 +5131,32 @@ static int cand_matches_generic(struct mc_sema *s, const struct overload_cand *c
     }
     struct mc_node *params = cand_params_alloc(cd);
     struct sig_env b;
-    if (!infer_generic_args(s, (const struct mc_member *)cd->m, params, NULL, at, na,
-                            &b, (mc_src_loc){0, 0}, 0))
+    if (xt && xn > 0) {
+        /* turbofish：显式实参按位置绑定到候选自己的类型参数名，不做推断 */
+        if (generic_params_count(cd->gparams) != xn) return 0;
+        memset(&b, 0, sizeof b);
+        int i = 0;
+        for (const struct mc_node *p = cd->gparams; p && i < xn && b.n < SEMA_MAX_ENV;
+             p = p->next, i++) {
+            const struct mc_param *pp = (const struct mc_param *)p;
+            if (!pp->name || !xt[i]) continue;
+            b.name[b.n] = pp->name;
+            b.val[b.n] = xt[i];
+            b.n++;
+        }
+    } else if (!infer_generic_args(s, (const struct mc_member *)cd->m, params, NULL, at, na,
+                                   &b, (mc_src_loc){0, 0}, 0)) {
         return 0;
-    for (const struct mc_node *p = cd->gparams; p; p = p->next) {
-        const struct mc_param *pp = (const struct mc_param *)p;
-        const struct mc_type *atp = env_lookup(&b, pp->name);
-        for (const struct mc_node *bb = pp->bounds; bb; bb = bb->next)
-            if (!type_arg_satisfies(s, atp, (const struct mc_type *)bb)) return 0;
+    }
+    /* 显式类型实参下不在候选选择阶段静默丢弃：约束违反由实例化处给出单条可定位诊断
+     * （候选的可行性只由「替换后的形参 × 实参」决定） */
+    if (!(xt && xn > 0)) {
+        for (const struct mc_node *p = cd->gparams; p; p = p->next) {
+            const struct mc_param *pp = (const struct mc_param *)p;
+            const struct mc_type *atp = env_lookup(&b, pp->name);
+            for (const struct mc_node *bb = pp->bounds; bb; bb = bb->next)
+                if (!type_arg_satisfies(s, atp, (const struct mc_type *)bb)) return 0;
+        }
     }
     int np = cd->np;
     for (int i = 0; i < np; i++) {
@@ -5209,27 +5289,36 @@ static void cands_display_into(const struct overload_cand *cs, int *sel, int nse
  * 返回 1 = 唯一选中（*pick）；0 = 无匹配；2 = 歧义（sel[]/nsel 给出剩余候选） */
 static int select_overload(struct mc_sema *s, const struct overload_cand *cands, int n,
                            struct mc_node **an, const struct mc_type **at, int na,
+                           const struct mc_type *const *xt, int xn,
                            int *pick, int *sel, int *nsel)
 {
     *nsel = 0;
-    for (int k = 0; k < n; k++)
-        if (cand_matches_exact(&cands[k], at, na)) sel[(*nsel)++] = k;
-    if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
-    if (*nsel == 0) {
+    if (xt && xn > 0) {
+        /* turbofish：只有泛型候选可接受显式实参，非泛型候选不参与（不与阶段的
+         * 「非模板优先」冲突：显式类型实参已经把目标限定为模板） */
         for (int k = 0; k < n; k++)
-            if (cand_matches_compat(s, &cands[k], an, at, na)) sel[(*nsel)++] = k;
+            if (cand_matches_generic(s, &cands[k], an, at, na, xt, xn, NULL)) sel[(*nsel)++] = k;
         if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
-    }
-    if (*nsel == 0) {
+    } else {
         for (int k = 0; k < n; k++)
-            if (cand_matches_varargs(s, &cands[k], an, at, na)) sel[(*nsel)++] = k;
+            if (cand_matches_exact(&cands[k], at, na)) sel[(*nsel)++] = k;
         if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
-    }
-    /* 泛型阶段：非泛型候选无匹配时才轮到模板（与 C++ 的非模板优先一致） */
-    if (*nsel == 0) {
-        for (int k = 0; k < n; k++)
-            if (cand_matches_generic(s, &cands[k], an, at, na, NULL)) sel[(*nsel)++] = k;
-        if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
+        if (*nsel == 0) {
+            for (int k = 0; k < n; k++)
+                if (cand_matches_compat(s, &cands[k], an, at, na)) sel[(*nsel)++] = k;
+            if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
+        }
+        if (*nsel == 0) {
+            for (int k = 0; k < n; k++)
+                if (cand_matches_varargs(s, &cands[k], an, at, na)) sel[(*nsel)++] = k;
+            if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
+        }
+        /* 泛型阶段：非泛型候选无匹配时才轮到模板（与 C++ 的非模板优先一致） */
+        if (*nsel == 0) {
+            for (int k = 0; k < n; k++)
+                if (cand_matches_generic(s, &cands[k], an, at, na, NULL, 0, NULL)) sel[(*nsel)++] = k;
+            if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
+        }
     }
     if (*nsel == 1) { *pick = sel[0]; return 1; }
     if (*nsel == 0) return 0;
@@ -5241,6 +5330,7 @@ static int select_overload(struct mc_sema *s, const struct overload_cand *cands,
 static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const char *name,
                                struct mc_node *args, mc_src_loc loc,
                                const struct mc_node *gparams, const struct mc_node *gargs,
+                               const struct mc_type *const *xt, int xn,
                                struct call_choice *out)
 {
     struct overload_cand cands[SEMA_MAX_CANDS];
@@ -5270,6 +5360,28 @@ static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const c
         }
         return 0;
     }
+    /* turbofish：显式类型实参只对泛型方法成立。个数在进入候选选择前核对，
+     * 避免「按实参推断失败」把个数的真实原因盖成「没有匹配的重载」 */
+    if (xt && xn > 0) {
+        int any_generic = 0, any_count = 0, want = 0;
+        for (int k = 0; k < n; k++) {
+            if (!cands[k].is_generic) continue;
+            any_generic = 1;
+            int kk = generic_params_count(cands[k].gparams);
+            if (!want) want = kk;
+            if (kk == xn) any_count = 1;
+        }
+        if (!any_generic) {
+            sema_err(s, loc, "method '%s' of class '%s' is not generic (remove the type arguments)",
+                     name, recv->name);
+            return 0;
+        }
+        if (!any_count) {
+            sema_err(s, loc, "generic method '%s' of class '%s' expects %d type argument(s), got %d",
+                     name, recv->name, want, xn);
+            return 0;
+        }
+    }
     /* 单候选快路径只在「该类族里这个调用名只声明了一次且可见」时生效：
      * 另有**不可见**的同名重载 ⇒ 仍然是重载调用，按可见候选解析（设计 §3.4） */
     if (n == 1 && nhidden == 0) {
@@ -5297,7 +5409,7 @@ static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const c
     out->npre = na;
     out->args_evaluated = 1;
     int pick = -1, sel[SEMA_MAX_CANDS], nsel = 0;
-    int r = select_overload(s, cands, n, an, at, na, &pick, sel, &nsel);
+    int r = select_overload(s, cands, n, an, at, na, xt, xn, &pick, sel, &nsel);
     if (r == 0) {
         char ad[512], cd[1024];
         args_display_into(at, na, ad, sizeof ad);
@@ -5399,7 +5511,7 @@ static int resolve_ctor_call(struct mc_sema *s, struct mc_class *cc, struct mc_n
     out->npre = na;
     out->args_evaluated = 1;
     int pick = -1, sel[SEMA_MAX_CANDS], nsel = 0;
-    int r = select_overload(s, cands, n, an, at, na, &pick, sel, &nsel);
+    int r = select_overload(s, cands, n, an, at, na, NULL, 0, &pick, sel, &nsel);
     char ad[512];
     args_display_into(at, na, ad, sizeof ad);
     if (r == 0) {
@@ -5441,8 +5553,16 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
         return NULL;
     }
     if (fc->n == 0) return NULL;
+    /* turbofish：显式类型实参只解析一次（resolve_type 会盖章类身份并可能报未知类型），
+     * 后续候选选择与实例化都复用这份结果 */
+    const struct mc_type *xt[SEMA_MAX_CALL_ARGS];
+    int xn = 0;
+    if (c && c->type_args) {
+        xn = resolve_explicit_type_args(s, c->type_args, call_loc, xt);
+        if (xn < 0) return NULL;
+    }
     struct mc_sym *first = fc->syms[0];
-    if (fc->n == 1 && first->kind == SYM_FUNC) {
+    if (fc->n == 1 && first->kind == SYM_FUNC && xn == 0) {
         first->used = 1;
         sema_add_ref_name(s, refname, refloc, first->node->loc, first->node->src_file, "function");
         struct mc_member *f1 = (struct mc_member *)first->node;
@@ -5450,7 +5570,8 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
             const struct mc_type *at[SEMA_MAX_CALL_ARGS];
             int na = eval_call_types(s, args, NULL, 0, at, call_loc);
             struct mc_member *inst = na >= 0
-                ? instantiate_selected_generic(s, f1, NULL, f1->params, args, call_loc, at, na, 1)
+                ? instantiate_selected_generic(s, f1, NULL, f1->params, args, call_loc, at, na,
+                                               NULL, 0, 1)
                 : NULL;
             /* 调用边指向实例节点：--gc 按 (file, loc) 精确保留实例（声明骨架会被裁掉） */
             if (inst)
@@ -5481,6 +5602,28 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
         }
         fc->syms[b + 1] = key;
     }
+    /* 编译器诊断先于重载匹配：非泛型目标 / 显式实参个数不符各有单条可定位错误 */
+    if (xn > 0) {
+        int any_generic = 0, any_count = 0, want = 0;
+        for (int k = 0; k < fc->n; k++) {
+            const struct mc_member *gm = (const struct mc_member *)fc->syms[k]->node;
+            if (!is_generic_fn(gm)) continue;
+            any_generic = 1;
+            int kk = generic_params_count(gm->generics->params);
+            if (!want) want = kk;
+            if (kk == xn) any_count = 1;
+        }
+        if (!any_generic) {
+            sema_err(s, call_loc, "function '%s' is not generic (remove the type arguments)",
+                     display_name);
+            return NULL;
+        }
+        if (!any_count) {
+            sema_err(s, call_loc, "generic function '%s' expects %d type argument(s), got %d",
+                     display_name, want, xn);
+            return NULL;
+        }
+    }
     struct overload_cand cands[SEMA_MAX_CANDS];
     int nc = 0;
     struct sig_env env = {0};
@@ -5501,7 +5644,7 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
         at[i] = check_expr(s, a);
     }
     int pick = -1, sel[SEMA_MAX_CANDS], nsel = 0;
-    int r = select_overload(s, cands, nc, an, at, na, &pick, sel, &nsel);
+    int r = select_overload(s, cands, nc, an, at, na, xt, xn, &pick, sel, &nsel);
     if (r == 0) {
         char ad[512];
         args_display_into(at, na, ad, sizeof ad);
@@ -5522,7 +5665,8 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
     if (cands[pick].is_generic) {
         struct mc_member *decl = (struct mc_member *)sym->node;
         struct mc_member *inst = instantiate_selected_generic(s, decl, NULL, decl->params,
-                                                              args, call_loc, at, na, 1);
+                                                              args, call_loc, at, na,
+                                                              xt, xn, 1);
         /* 调用边指向实例节点（--gc 精确保留；声明骨架不发射） */
         if (inst)
             sema_add_call(s, sym->name, inst->base.loc, inst->base.src_file, "function", refloc);
@@ -5906,6 +6050,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (sym->kind == SYM_CLASS) {
             /* 构造器调用语法 `Type(args)`（规范：`throw <异常类型>(参数)`；与 `construct` 同一语义）
              * 按构造器重载解析（单候选走既有 check_call_args 原样） */
+            if (c->type_args) {
+                sema_err(s, fn->loc, "class '%s' does not take explicit type arguments in a call "
+                                     "(write '%s<...>(...)' or 'new %s<...>(...)')",
+                         id->name, id->name, id->name);
+                return NULL;
+            }
             struct mc_class *cc = (struct mc_class *)sym->node;
             struct call_choice ch;
             int ok = resolve_ctor_call(s, cc, c->args, c->fn->loc, NULL, NULL, 0, &ch);
@@ -5972,8 +6122,15 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          * 多候选时上述解析里已把实参逐个求值一次，选目标后按选中形参校验 */
         const struct mc_node *gp = NULL, *ga = NULL;
         if (ott->generics && cls->generics) { gp = cls->generics->params; ga = ott->generics->params; }
+        /* turbofish：方法调用的显式类型实参（`obj.m::<s32>(x)`） */
+        const struct mc_type *xt[SEMA_MAX_CALL_ARGS];
+        int xn = 0;
+        if (c->type_args) {
+            xn = resolve_explicit_type_args(s, c->type_args, fn->loc, xt);
+            if (xn < 0) return NULL;
+        }
         struct call_choice ch;
-        if (!resolve_method_call(s, cls, m->name, c->args, fn->loc, gp, ga, &ch))
+        if (!resolve_method_call(s, cls, m->name, c->args, fn->loc, gp, ga, xt, xn, &ch))
             return NULL;
         /* 泛型方法：推断类型实参 → 按需单态化（函数体按具体类型完整检查） */
         if (is_generic_fn((const struct mc_member *)ch.member)) {
@@ -5982,7 +6139,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             int na = eval_call_types(s, c->args, ch.pre, ch.npre, at, fn->loc);
             if (na >= 0) {
                 struct mc_member *inst = instantiate_selected_generic(s, decl, (struct mc_class *)ch.owner,
-                                                                      ch.params, c->args, fn->loc, at, na, 1);
+                                                                      ch.params, c->args, fn->loc, at, na,
+                                                                      xt, xn, 1);
                 if (inst) {
                     check_call_args_impl(s, inst->params, c->args, fn->loc, NULL, NULL, at, na);
                     c->resolved_member = (struct mc_node *)inst;
@@ -6089,6 +6247,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         struct mc_memberx *nm = (struct mc_memberx *)fn;
         const char *qns = ns_qual_of(nm->obj);
         if (!qns) { sema_err(s, fn->loc, "invalid namespace qualifier"); return NULL; }
+        /* 内建命名空间的原语不是泛型：turbofish 不被静默忽略 */
+        if (c->type_args && (strcmp(qns, "sys") == 0 || strcmp(qns, "memory") == 0)) {
+            sema_err(s, fn->loc, "function '%s::%s' is not generic (remove the type arguments)",
+                     qns, nm->name ? nm->name : "?");
+            return NULL;
+        }
         /* 规范 10.3 裸指针的手动管理：`memory::alloc(size)` / `memory::free(ptr)` 是**内建**，
          * 无需 import；codegen 用 `resolved_decl->symname` 直接发射 `call __alloc` / `call __free` */
         /* Linux 宿主调试 I/O 原语：`sys::write(fd, data[, n])`与

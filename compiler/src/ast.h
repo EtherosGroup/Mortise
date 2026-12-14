@@ -313,6 +313,9 @@ struct mc_binary   { struct mc_node base; enum mc_punct_op op; struct mc_node *l
 struct mc_unary    { struct mc_node base; enum mc_punct_op op; struct mc_node *operand; };
 struct mc_assign   { struct mc_node base; enum mc_punct_op op; struct mc_node *l, *r; };
 struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
+                     /* 调用点的显式类型实参（turbofish `f::<s32>(x)`；无则 NULL）。
+                      * sema 用它们取代推断：个数须与目标泛型函数的类型参数一致 */
+                     struct mc_generics *type_args;
                      /* sema 解析结果（命名空间感知）：顶层函数/类被解析到的声明节点与发射符号名
                       * codegen 用它取代"按名字在 g_root 里线性查找"（同名函数存在于不同命名空间时会找错） */
                      const struct mc_node *resolved_decl;

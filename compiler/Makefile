@@ -2392,6 +2392,19 @@ test-cli: $(BIN)
 	  $(BIN) --version >/dev/null 2>&1 \
 	    && echo "PASS(cli): --version 退出码 0" \
 	    || { echo "FAIL(cli): --version 退出码非 0"; fail=1; }; \
+	  mkdir -p build/skel; \
+	  printf 'package sk.lib;\nlibrary namespace l;\npublic class Box<T> {\n    public T v;\n    public Box(T x) { this.v = x; }\n}\ninstance Box<s32>;\n' > build/skel/lib.mortise; \
+	  printf 'package sk.app;\nimport sk.lib.l::*;\ns32 main() { Box<s32> b = new Box<s32>(7); return b.v; }\n' > build/skel/app.mortise; \
+	  $(BIN) --obj build/skel/lib.mortise -o build/skel/lib.o || { echo "FAIL(cli): 泛型骨架库编译"; fail=1; }; \
+	  $(BIN) --check --stdlib ../stdlib/mortise --lib build/skel/lib.o build/skel/app.mortise \
+	    && echo "PASS(cli): 泛型骨架库（Box\$$T）元数据可被消费方加载" \
+	    || { echo "FAIL(cli): 泛型骨架库元数据不可加载"; fail=1; }; \
+	  printf 'package sk.lib2;\nlibrary namespace l2;\npublic class Box2<T> {\n    public T v;\n    public Box2(T x) { this.v = x; }\n}\n' > build/skel/lib2.mortise; \
+	  printf 'package sk.app2;\nimport sk.lib2.l2::*;\ns32 main() { Box2<s32> b = new Box2<s32>(7); return b.v; }\n' > build/skel/app2.mortise; \
+	  $(BIN) --obj build/skel/lib2.mortise -o build/skel/lib2.o || { echo "FAIL(cli): 泛型骨架库（无实例）编译"; fail=1; }; \
+	  $(BIN) --check --stdlib ../stdlib/mortise --lib build/skel/lib2.o build/skel/app2.mortise 2>&1 | grep -q 'no precompiled instance' \
+	    && echo "PASS(cli): 泛型骨架库未预编译实例 → 可操作诊断" \
+	    || { echo "FAIL(cli): 泛型骨架库缺少实例诊断不对"; fail=1; }; \
 	exit $$fail
 
 # ---- 规范 15.4.2 ②：系统库目录（默认 /sys/lib），在私有库目录**之后**查找 ----

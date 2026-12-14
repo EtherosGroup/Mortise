@@ -86,7 +86,16 @@ static void dump_expr(const struct mc_node *n)
         }
         case MCN_CALL: {
             struct mc_call *c = (struct mc_call *)n;
-            dump_expr(c->fn); fputs("(", stdout);
+            dump_expr(c->fn);
+            if (c->type_args && c->type_args->params) {
+                fputs("::<", stdout);
+                for (struct mc_node *p = c->type_args->params; p; p = p->next) {
+                    if (p != c->type_args->params) fputs(", ", stdout);
+                    dump_type(((struct mc_param *)p)->type);
+                }
+                fputs(">", stdout);
+            }
+            fputs("(", stdout);
             for (struct mc_node *a = c->args; a; a = a->next) { if (a != c->args) fputs(", ", stdout); dump_expr(a); }
             fputs(")", stdout); break;
         }
@@ -622,6 +631,26 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
         d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->fn = mc_clone_node(s->fn, gparams, gargs);
         d->args = mc_clone_list(s->args, gparams, gargs);
+        /* 显式类型实参按同一替换环境克隆：模板体里的 `g::<T>(x)` 实例化后必须是具体类型
+         * （类型实参不参与替换时，实例体里残留 `T` 会被当成未知类型） */
+        if (s->type_args) {
+            struct mc_generics *tg = (struct mc_generics *)calloc(1, sizeof *tg);
+            tg->base.kind = MCN_TYPE;
+            tg->base.loc = s->type_args->base.loc;
+            struct mc_node **tail = &tg->params;
+            for (const struct mc_node *q = s->type_args->params; q; q = q->next) {
+                if (q->kind != MCN_PARAM) continue;
+                struct mc_param *np = (struct mc_param *)calloc(1, sizeof *np);
+                np->base.kind = MCN_PARAM;
+                np->base.loc = q->loc;
+                np->name = ((const struct mc_param *)q)->name
+                         ? strdup(((const struct mc_param *)q)->name) : NULL;
+                np->type = mc_clone_type(((const struct mc_param *)q)->type, gparams, gargs);
+                *tail = (struct mc_node *)np;
+                tail = &np->base.next;
+            }
+            d->type_args = tg;
+        }
         /* sema 盖章的两个字段一起克隆：
          *
          *  - `resolved_decl`：顶层函数/类被解析到的声明。丢掉它以后 codegen 只能回退到

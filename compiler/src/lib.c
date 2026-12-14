@@ -934,6 +934,16 @@ static int ext_basic_name(const char *n)
 /* 校验一条外部声明类型：未解析的非标量名 = 坏元数据（唯一例外是**泛型模板类**的成员：
  * 那里的 `T` / `Holder$T` 是类型参数，元数据不记录模板参数表，无法区分，故跳过）
  * 返回 1 = 有问题（*bad 写入第一个未解析名） */
+/* 泛型骨架（类名形如 Box$T）：名字尾段全大写 → 允许未具体化的类型参数 */
+static int lib_skeleton_name(const char *name)
+{
+    const char *d = name ? strrchr(name, '$') : NULL;
+    if (!d || !d[1]) return 0;
+    for (const char *p = d + 1; *p; p++)
+        if (!(*p >= 'A' && *p <= 'Z')) return 0;
+    return 1;
+}
+
 static int ext_type_unresolved(const struct mc_type *t, int allow_params, const char **bad)
 {
     if (!t) return 0;
@@ -973,7 +983,8 @@ static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
         } else if (n->kind == MCN_CLASS) {
             const struct mc_class *c = (const struct mc_class *)n;
             int allow_params = 1;
-            if (c->name && strchr(c->name, '$')) allow_params = 0;   /* 实例类：类型必须已具体化 */
+            if (c->name && strchr(c->name, '$') && !lib_skeleton_name(c->name))
+                allow_params = 0;   /* 实例类：类型必须已具体化 */
             /* 布局自洽：alloc = 16（虚表 + drop）+ fsize（字段区）+ 8（字段掩码，copy 类没有）
              * 字段落在字段区内。不自洽的布局会让码生写出分配之外（实测 alloc 0/8 破坏堆） */
             int want_alloc = 16 + c->ext_fields_size + (c->is_copy ? 0 : 8);
