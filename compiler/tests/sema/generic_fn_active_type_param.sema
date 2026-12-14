@@ -1,0 +1,2 @@
+sema error: line 8 col 29: generic function 'id' cannot be instantiated with a type parameter here (the enclosing type parameter is not concrete yet)
+semantic check failed: 1 error(s)

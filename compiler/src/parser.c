@@ -366,8 +366,8 @@ static struct mc_generics *parse_generics_if(struct mc_parser *p)
             return g;
         }
         if (tok_is(p, 0, "require")) {
-            set_err("generic constraints are only allowed in a class's type parameter list "
-                    "('class C<T require X>'), not at a use site");
+            set_err("generic constraints are only allowed in a declaration's type parameter list "
+                    "('class C<T require X>' / 'T f<T require X>(T x)'), not at a use site");
             return g;
         }
         append(&head, &tail, (struct mc_node *)pa);
@@ -778,6 +778,14 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
     m->abstract_explicit = is_abstract;
     m->type = ty; m->name = strdupz(nm); m->annot_uses = annots;
+    /* 泛型方法：类型参数表只出现在方法上（字段没有） */
+    if (pcur(p, 0, OP_LT)) {
+        m->generics = parse_generics_decl(p);
+        if (!pcur(p, 0, OP_LPAREN)) {
+            set_err("expected '(' after generic method type parameters");
+            return (struct mc_node *)m;
+        }
+    }
     if (pcur(p, 0, OP_LPAREN)) {  /* 方法 */
         m->params = parse_params(p);
         if (pcur(p, 0, OP_LBRACE)) {
@@ -808,6 +816,8 @@ static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access
     m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
     m->abstract_explicit = is_abstract;
     m->type = ret; m->name = strdupz(nm); m->annot_uses = annots;
+    /* 类型参数表：函数声明与泛型类同一套语法/约束 */
+    if (pcur(p, 0, OP_LT)) m->generics = parse_generics_decl(p);
     m->params = parse_params(p);
     m->body = parse_body_list(p);
     return (struct mc_node *)m;

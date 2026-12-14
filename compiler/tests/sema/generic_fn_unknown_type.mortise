@@ -1,0 +1,5 @@
+package e;
+
+s32 f<T>(Nope x) { return 0; }
+
+s32 main() { return 0; }

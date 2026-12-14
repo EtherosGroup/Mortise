@@ -299,293 +299,21 @@ static const struct mc_type *arg_type(const struct mc_param *pa)
     return t;
 }
 
-/* 深拷贝一个类型，并把类型参数替换为实参（gparams/gargs 可为 NULL） */
-static struct mc_node *clone_node(const struct mc_node *n,
-                                   const struct mc_node *gparams, const struct mc_node *gargs);
-
+/* 泛型替换的深拷贝实现见 ast.c（sema 生成函数特化实例时共用） */
 static struct mc_type *clone_type(const struct mc_type *t,
                                   const struct mc_node *gparams, const struct mc_node *gargs)
 {
-    if (!t) return NULL;
-    if (t->tkind == MT_PRIMARY && gparams) {
-        const struct mc_node *p = gparams, *a = gargs;
-        for (; p && a; p = p->next, a = a->next) {
-            struct mc_param *pp = (struct mc_param *)p;
-            if (pp->name && t->name && strcmp(pp->name, t->name) == 0)
-                return clone_type(arg_type((struct mc_param *)a), NULL, NULL);
-        }
-    }
-    struct mc_type *nt = (struct mc_type *)calloc(1, sizeof *nt);
-    nt->base.kind = MCN_TYPE;
-    nt->tkind = t->tkind;
-    nt->name = t->name ? strdup(t->name) : NULL;
-    /* 克隆类型保留类身份：泛型方法的返回类型靠它定类，源码名查找会取到同名类的另一个 */
-    nt->resolved = t->resolved;
-    nt->qual = t->qual ? strdup(t->qual) : NULL;
-    nt->elem = clone_type(t->elem, gparams, gargs);
-    if (t->generics) {
-        struct mc_generics *ng = (struct mc_generics *)calloc(1, sizeof *ng);
-        ng->base.kind = MCN_TYPE;
-        struct mc_node **tail = &ng->params;
-        for (const struct mc_node *ga = t->generics->params; ga; ga = ga->next) {
-            struct mc_param *gpa = (struct mc_param *)ga;
-            struct mc_param *npa = (struct mc_param *)calloc(1, sizeof *npa);
-            npa->base.kind = MCN_PARAM;
-            npa->name = gpa->name ? strdup(gpa->name) : NULL;
-            npa->type = clone_type(gpa->type, gparams, gargs);
-            *tail = (struct mc_node *)npa; tail = &npa->base.next;
-        }
-        nt->generics = ng;
-    }
-    nt->size = t->size ? clone_node(t->size, gparams, gargs) : NULL;
-    return nt;
+    return mc_clone_type(t, gparams, gargs);
 }
-
 static struct mc_node *clone_list(const struct mc_node *n,
                                   const struct mc_node *gparams, const struct mc_node *gargs)
 {
-    struct mc_node *head = NULL, **tail = &head;
-    for (; n; n = n->next) {
-        *tail = clone_node(n, gparams, gargs);
-        tail = &(*tail)->next;
-    }
-    return head;
+    return mc_clone_list(n, gparams, gargs);
 }
-
 static struct mc_node *clone_node(const struct mc_node *n,
                                   const struct mc_node *gparams, const struct mc_node *gargs)
 {
-    if (!n) return NULL;
-    switch (n->kind) {
-    case MCN_INT_LIT: {
-        struct mc_int_lit *s = (struct mc_int_lit *)n, *d = (struct mc_int_lit *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = s->value; return (struct mc_node *)d;
-    }
-    case MCN_FLOAT_LIT: {
-        struct mc_float_lit *s = (struct mc_float_lit *)n, *d = (struct mc_float_lit *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = s->value; return (struct mc_node *)d;
-    }
-    case MCN_STRING_LIT: case MCN_CHAR_LIT: {
-        struct mc_str_lit *s = (struct mc_str_lit *)n, *d = (struct mc_str_lit *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->text = strdup(s->text); return (struct mc_node *)d;
-    }
-    case MCN_BOOL_LIT: case MCN_IDENT: {
-        struct mc_ident *s = (struct mc_ident *)n, *d = (struct mc_ident *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->name = strdup(s->name);
-        d->ns_qual = s->ns_qual ? strdup(s->ns_qual) : NULL;
-        d->iface_resolved = s->iface_resolved;   /* implements 项：保持盖章的基接口身份 */
-        /* implements 列表里的泛型实参：泛型类特化时按 gparams/gargs 替换（`class G<T> implements I<T>`） */
-        if (s->generics) {
-            d->generics = (struct mc_generics *)calloc(1, sizeof *d->generics);
-            struct mc_node **tp = &d->generics->params;
-            for (const struct mc_node *q = s->generics->params; q; q = q->next) {
-                if (q->kind != MCN_PARAM) continue;
-                struct mc_param *np = (struct mc_param *)calloc(1, sizeof *np);
-                np->base.kind = MCN_PARAM;
-                np->name = ((struct mc_param *)q)->name ? strdup(((struct mc_param *)q)->name) : NULL;
-                np->type = clone_type(((struct mc_param *)q)->type, gparams, gargs);
-                *tp = (struct mc_node *)np;
-                tp = &np->base.next;
-            }
-        }
-        return (struct mc_node *)d;
-    }
-    case MCN_NULL_LIT: case MCN_THIS: case MCN_SUPER:
-    case MCN_BREAK: case MCN_CONTINUE: {
-        struct mc_node *d = (struct mc_node *)calloc(1, sizeof *d);
-        d->kind = n->kind; return d;
-    }
-    case MCN_PARAM: {
-        struct mc_param *s = (struct mc_param *)n, *d = (struct mc_param *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->name = s->name ? strdup(s->name) : NULL;
-        d->type = clone_type(s->type, gparams, gargs);
-        d->varargs = s->varargs;
-        return (struct mc_node *)d;
-    }
-    case MCN_VAR_DECL: {
-        struct mc_vardecl *s = (struct mc_vardecl *)n, *d = (struct mc_vardecl *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->name = strdup(s->name); d->is_final = s->is_final;
-        d->type = clone_type(s->type, gparams, gargs);
-        d->init = clone_node(s->init, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_IF: {
-        struct mc_if *s = (struct mc_if *)n, *d = (struct mc_if *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->cond = clone_node(s->cond, gparams, gargs);
-        d->then_body = clone_list(s->then_body, gparams, gargs);
-        d->else_body = clone_list(s->else_body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_FOR: {
-        struct mc_for *s = (struct mc_for *)n, *d = (struct mc_for *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->init = clone_node(s->init, gparams, gargs);
-        d->cond = clone_node(s->cond, gparams, gargs);
-        d->step = clone_node(s->step, gparams, gargs);
-        d->body = clone_list(s->body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_WHILE: {
-        struct mc_while *s = (struct mc_while *)n, *d = (struct mc_while *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->cond = clone_node(s->cond, gparams, gargs);
-        d->body = clone_list(s->body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_FOREACH: {
-        struct mc_foreach *s = (struct mc_foreach *)n, *d = (struct mc_foreach *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->var = clone_node(s->var, gparams, gargs);
-        d->col = clone_node(s->col, gparams, gargs);
-        d->body = clone_list(s->body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_SWITCH: {
-        struct mc_switch *s = (struct mc_switch *)n, *d = (struct mc_switch *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->expr = clone_node(s->expr, gparams, gargs);
-        d->cases = clone_list(s->cases, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_CASE: {
-        struct mc_case *s = (struct mc_case *)n, *d = (struct mc_case *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->value = clone_node(s->value, gparams, gargs);
-        d->body = clone_list(s->body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_RETURN: {
-        struct mc_return *s = (struct mc_return *)n, *d = (struct mc_return *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = clone_node(s->value, gparams, gargs);
-        /* `value2` 也克隆：iteration 的双返回值若不特化，
-         * 特化类的 `__iteration` 会退化成单返回值 ⇒ foreach 按容量遍历（8 而非 3） */
-        if (s->value2) d->value2 = clone_node(s->value2, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_THROW: {
-        struct mc_throw *s = (struct mc_throw *)n, *d = (struct mc_throw *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = clone_node(s->value, gparams, gargs);
-        d->resolved_ctor = s->resolved_ctor;   /* throw C; 的构造器符号按它选 */
-        return (struct mc_node *)d;
-    }
-    case MCN_CONSTRUCT: {
-        struct mc_construct *s = (struct mc_construct *)n, *d = (struct mc_construct *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->args = clone_list(s->args, gparams, gargs);
-        d->resolved_ctor = s->resolved_ctor;   /* from 体内 construct 的构造器符号 */
-        return (struct mc_node *)d;
-    }
-    case MCN_TRY: {
-        struct mc_try *s = (struct mc_try *)n, *d = (struct mc_try *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->body = clone_list(s->body, gparams, gargs);
-        d->catches = clone_list(s->catches, gparams, gargs);
-        d->finally_body = clone_list(s->finally_body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_CATCH: {
-        struct mc_catch *s = (struct mc_catch *)n, *d = (struct mc_catch *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->var = s->var ? strdup(s->var) : NULL;
-        d->type = clone_type(s->type, gparams, gargs);
-        d->body = clone_list(s->body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_EXPR_STMT: {
-        struct mc_stmtexpr *s = (struct mc_stmtexpr *)n, *d = (struct mc_stmtexpr *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->expr = clone_node(s->expr, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_BLOCK: {
-        struct mc_block *s = (struct mc_block *)n, *d = (struct mc_block *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->body = clone_list(s->body, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_ASSIGN: {
-        struct mc_assign *s = (struct mc_assign *)n, *d = (struct mc_assign *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->op = s->op;
-        d->l = clone_node(s->l, gparams, gargs);
-        d->r = clone_node(s->r, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_BINARY: {
-        struct mc_binary *s = (struct mc_binary *)n, *d = (struct mc_binary *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->op = s->op;
-        d->l = clone_node(s->l, gparams, gargs);
-        d->r = clone_node(s->r, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_UNARY: case MCN_POSTFIX: {
-        struct mc_unary *s = (struct mc_unary *)n, *d = (struct mc_unary *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->op = s->op;
-        d->operand = clone_node(s->operand, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_CALL: {
-        struct mc_call *s = (struct mc_call *)n, *d = (struct mc_call *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->fn = clone_node(s->fn, gparams, gargs);
-        d->args = clone_list(s->args, gparams, gargs);
-        /* sema 盖章的两个字段一起克隆：
-         *
-         *  - `resolved_decl`：顶层函数/类被解析到的声明。丢掉它以后 codegen 只能回退到
-         *    **源码名**（`sym2 = rc && rc->symname ? rc->symname : direct2`），而发射符号名是
-         *    限定名（`demo$t$helper`），于是**泛型类方法里调用任何顶层函数都会
-         *    `elf assemble failed: undefined symbol 'helper'`** —— 含 stdlib 的
-         *    `printlnInt` / `strings::length` 等，泛型类因此无法调用标准库
-         *  - `iter_elem`：`foreach (T x in coll)` 归一出的一次 `__iteration()` 的元素类型
-         *    丢掉后特化类里的 foreach 取不到元素类型（按名字反查类对泛型不可靠） */
-        d->resolved_decl = s->resolved_decl;
-        d->iter_elem = s->iter_elem;
-        /* 重载解析结果指向**声明**成员，正是槽键/发射符号需要的；
-         * 丢掉后特化类方法体里的重载调用会回退按名选（可能选错重载） */
-        d->resolved_member = s->resolved_member;
-        d->resolved_owner = s->resolved_owner;
-        return (struct mc_node *)d;
-    }
-    case MCN_MEMBER: case MCN_NS_MEMBER: {
-        struct mc_memberx *s = (struct mc_memberx *)n, *d = (struct mc_memberx *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->name = strdup(s->name);
-        d->name_loc = s->name_loc;
-        d->obj = clone_node(s->obj, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_INDEX: {
-        struct mc_index *s = (struct mc_index *)n, *d = (struct mc_index *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->obj = clone_node(s->obj, gparams, gargs);
-        d->idx = clone_node(s->idx, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_NEW: {
-        struct mc_new *s = (struct mc_new *)n, *d = (struct mc_new *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        /* `new T` 的 type 是 **mc_type**（不是表达式节点）：用 clone_type 做类型参数替换
-         * clone_node 会走 default 分支（且不做替换）→ 特化类里 `new Pair<T, s32>` 的
-         * 类型变成空/NULL，`new` 找不到类而静默返回 0（运行期崩溃） */
-        d->type = (struct mc_node *)clone_type((const struct mc_type *)s->type, gparams, gargs);
-        d->args = clone_list(s->args, gparams, gargs);
-        d->resolved_ctor = s->resolved_ctor;   /* 构造器符号按它选 */
-        return (struct mc_node *)d;
-    }
-    case MCN_TERNARY: {
-        struct mc_ternary *s = (struct mc_ternary *)n, *d = (struct mc_ternary *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->cond = clone_node(s->cond, gparams, gargs);
-        d->a = clone_node(s->a, gparams, gargs);
-        d->b = clone_node(s->b, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    case MCN_CAST: {
-        struct mc_cast *s = (struct mc_cast *)n, *d = (struct mc_cast *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
-        d->type = clone_type(s->type, gparams, gargs);
-        d->operand = clone_node(s->operand, gparams, gargs);
-        return (struct mc_node *)d;
-    }
-    default:
-        return NULL;
-    }
+    return mc_clone_node(n, gparams, gargs);
 }
 
 /* 特化一个泛型类：把类型参数替换为实参，生成一个独立类 */
@@ -1600,6 +1328,10 @@ static void register_all_methods(void)
         if (n->kind != MCN_CLASS) continue;
         struct mc_class *cl = (struct mc_class *)n;
         for (const struct mc_node *m = cl->members; m; m = m->next) {
+            /* 泛型方法（骨架/实例）不走虚表：按具体类型解析后用直接调用 */
+            if (m->kind == MCN_METHOD &&
+                (((struct mc_member *)m)->generics || ((struct mc_member *)m)->is_generic_inst))
+                continue;
             /* 接口自身成员 → 接口前缀键（$i$身份$…）；类方法 → 普通键；override → 目标接口前缀键
              * iteration 是固定协议键：接口声明 + 实现类天然同一槽号（跨库 vtb 复用） */
             char key[1024];
@@ -1858,6 +1590,9 @@ static void build_vtable_for(struct cg_class *c)
     }
     for (const struct mc_node *m = cl->members; m; m = m->next) {
         char key[1024];
+        if (m->kind == MCN_METHOD &&
+            (((struct mc_member *)m)->generics || ((struct mc_member *)m)->is_generic_inst))
+            continue;   /* 泛型方法不占虚表槽 */
         if (m->kind == MCN_METHOD) {
             struct mc_member *mm = (struct mc_member *)m;
             /* 抽象方法没有函数体 → 槽位无实现（emit 0），由具体子类的覆盖填充
@@ -10233,6 +9968,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
     for (const struct mc_node *n = root; n; n = n->next) {
         if (n->kind != MCN_METHOD) continue;
         const struct mc_member *m = (const struct mc_member *)n;
+        if (m->generics) continue;   /* 未特化骨架不导出（与泛型类同一口径） */
         if (!m->decl_ns) continue;
         meta_type_into(m->type, t1, sizeof t1);
         int npar = 0;
@@ -10314,6 +10050,8 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                          cf ? cf->offset : 0, cf ? cf->size : 0, t1, vis_name(f->access));
                 meta_emit_line(b, line);
             } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
+                if (m->kind == MCN_METHOD && ((const struct mc_member *)m)->generics)
+                    continue;   /* 泛型方法骨架不导出 */
                 const char *mn = member_name_of(m);
                 const struct mc_type *rt = member_type_of(m);
                 const struct mc_node *params = (m->kind == MCN_OVERRIDE)
@@ -10646,6 +10384,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
 
     for (const struct mc_node *n = root; n; n = n->next) {
         if (n->kind == MCN_METHOD) {
+            /* 泛型函数骨架：死代码，不发射（调用点各自发实例） */
+            if (((struct mc_member *)n)->generics) continue;
             g_cur_src_file = n->src_file;
             gen_func(b, (struct mc_member *)n, 0, NULL);
         } else if (n->kind == MCN_CLASS) {
@@ -10653,6 +10393,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             if (c->base.src_file) g_cur_src_file = c->base.src_file;
             if (cg_skip_generic_skeleton(c)) continue;   /* 泛型非特化骨架：死代码，不发射 */
             for (const struct mc_node *m = c->members; m; m = m->next) {
+                if (m->kind == MCN_METHOD && ((struct mc_member *)m)->generics)
+                    continue;   /* 泛型方法骨架：不发射，实例在成员链里 */
                 if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
                     gen_func(b, (struct mc_member *)m, 1, mc_key(c));
                 else if (m->kind == MCN_CONSTRUCTOR)
@@ -10679,6 +10421,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     /* 特化类的方法 */
     for (struct mc_class *c = g_specialized; c; c = (struct mc_class *)c->base.next) {
         for (const struct mc_node *m = c->members; m; m = m->next) {
+            if (m->kind == MCN_METHOD && ((struct mc_member *)m)->generics)
+                continue;   /* 泛型方法骨架：不发射 */
             if (m->kind == MCN_METHOD && !((struct mc_member *)m)->is_abstract)
                 gen_func(b, (struct mc_member *)m, 1, mc_key(c));
             else if (m->kind == MCN_CONSTRUCTOR)

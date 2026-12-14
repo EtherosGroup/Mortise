@@ -1,0 +1,2 @@
+sema error: line 3 col 14: generic method 'convert' must have a body (interface/abstract generic methods are not supported)
+semantic check failed: 1 error(s)

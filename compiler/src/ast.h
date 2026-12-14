@@ -147,6 +147,8 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     int used;                             /* 字段/方法：是否被访问/调用（未使用私有成员警告用） */
     int abstract_explicit;                /* 源码里**显式写了** `abstract`（无体方法也会置 is_abstract，两者不同） */
     struct mc_node *annot_uses;
+    struct mc_generics *generics;         /* 函数/方法的类型参数表（无则 NULL） */
+    int is_generic_inst;                  /* 1 = 泛型函数的单态化实例（sema 生成，不参与骨架检查） */
     struct mc_type *type;                 /* 字段/返回/transform 目标/from 来源 */
     char *name;
     struct mc_node *params;               /* mc_param 列表 */
@@ -336,6 +338,13 @@ struct mc_new      { struct mc_node base; struct mc_node *type, *args;
                     };
 struct mc_ternary  { struct mc_node base; struct mc_node *cond, *a, *b; };
 struct mc_cast     { struct mc_node base; struct mc_type *type; struct mc_node *operand; };
+
+/* 泛型单态化：深拷贝 AST/类型，并把类型参数（params 的 name）替换为实参
+ * （args 是 mc_param 链，type 承载实参类型；params/args 可为 NULL = 纯拷贝）
+ * sema 生成函数特化实例与 codegen 特化泛型类共用这一份实现 */
+struct mc_type *mc_clone_type(const struct mc_type *t, const struct mc_node *params, const struct mc_node *args);
+struct mc_node *mc_clone_node(const struct mc_node *n, const struct mc_node *params, const struct mc_node *args);
+struct mc_node *mc_clone_list(const struct mc_node *n, const struct mc_node *params, const struct mc_node *args);
 
 /* 工具 */
 static inline struct mc_type *mc_to_type(const struct mc_node *n) { return (struct mc_type *)n; }

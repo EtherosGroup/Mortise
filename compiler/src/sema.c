@@ -128,6 +128,14 @@ struct unit_ctx {
     struct unit_ctx *next;
 };
 
+/* 泛型函数/方法的单态化实例（sema 生成、挂进 AST 供 codegen 发射） */
+struct fn_inst {
+    char *key;                 /* 实例键：声明身份 + 实参类型键 */
+    struct mc_member *inst;    /* 特化克隆 */
+    struct mc_class *owner;    /* 方法实例的声明类（顶层函数为 NULL） */
+    struct fn_inst *next;
+};
+
 /* 命名空间"是否库"记录：检查所有同名 namespace 统一为 library */
 struct nsrec { char *name; int is_library; struct nsrec *next; };
 
@@ -154,6 +162,9 @@ struct mc_sema {
     int inh_cycle_broken;         /* 接口继承环已报告并断开（只报一次） */
     int generic_nest_reported;    /* 泛型嵌套过深只报一次（每层各报一条噪声大） */
     int ambiguous;                /* 上一次顶层查找是否因多重 import 而歧义 */
+    struct fn_inst *fn_insts;     /* 泛型函数/方法的单态化实例 */
+    int fn_inst_count;
+    int fn_inst_depth;            /* 实例化嵌套深度（模板递归上限） */
 };
 
 /* ---------- 语义引用收集（`--refs-json`） ---------- */
@@ -535,6 +546,14 @@ static int is_type_param(struct mc_sema *s, const char *name);
 static int is_subclass(struct mc_sema *s, const char *sub, const char *base);
 static int implements_interface(struct mc_sema *s, const char *cls, const char *iface);
 static void resolve_type(struct mc_sema *s, struct mc_type *t);
+static const struct mc_type *env_lookup(const struct sig_env *e, const char *name);
+static void check_func(struct mc_sema *s, struct mc_member *m);
+static void check_generic_decl(struct mc_sema *s, struct mc_member *m);
+static struct mc_node *param_chain_join(const struct mc_node *a, const struct mc_node *b);
+static int args_count(const struct mc_node *args);
+static struct mc_member *instantiate_generic_fn(struct mc_sema *s, const struct mc_member *decl,
+                                                struct mc_class *owner, const struct sig_env *binds,
+                                                mc_src_loc loc);
 
 /* 泛型接口：implements / 接口 extends 列表项的实参替换与匹配 */
 static struct mc_type *subst_type(const struct mc_type *t, const struct mc_node *params,
@@ -4443,6 +4462,376 @@ static int type_identical(const struct mc_type *a, const struct mc_type *b)
     return type_identical(a->elem, b->elem);
 }
 
+/* ---------- 泛型函数/方法：按需单态化 ----------
+ * 声明本身只校验类型参数表（约束/重名/形态），函数体在**实例化**时按替换后的类型
+ * 完整检查一遍：T 因此有具体宽度/所有权/成员，调用点也按具体类型解析。
+ * 实例键 = 声明身份 + 实参类型键；同一实例只生成一份（递归泛型调用复用同一节点） */
+
+/* 类型参数表里是否声明了 name */
+static const struct mc_param *generic_param_named(const struct mc_node *gparams, const char *name)
+{
+    if (!name) return NULL;
+    for (const struct mc_node *p = gparams; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (pa->name && strcmp(pa->name, name) == 0) return pa;
+    }
+    return NULL;
+}
+
+/* 函数/方法声明是否带类型参数表 */
+static int is_generic_fn(const struct mc_member *m)
+{
+    return m && m->base.kind == MCN_METHOD && m->generics && m->generics->params;
+}
+
+/* 类型里是否出现**当前上下文**的类型参数（泛型类方法体里的 T）：这类实参不能
+ * 交给泛型函数单态化（外层类型尚未确定），明确报错而不是生成半特化实例 */
+static int type_has_active_type_param(struct mc_sema *s, const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->tkind == MT_PRIMARY) {
+        if (is_type_param(s, t->name)) return 1;
+        if (t->generics)
+            for (const struct mc_node *a = t->generics->params; a; a = a->next)
+                if (type_has_active_type_param(s, ((const struct mc_param *)a)->type)) return 1;
+        return 0;
+    }
+    return type_has_active_type_param(s, t->elem);
+}
+
+/* 要求类型是否被实参满足（与泛型类实例化处同一口径）：
+ * 基础类型 = 同名精确；类 = 同类/子类；接口 = 实现 */
+static int type_arg_satisfies(struct mc_sema *s, const struct mc_type *at, const struct mc_type *bt)
+{
+    if (!at || !at->name || !bt || !bt->name) return 1;
+    if (is_basic_name(bt->name))
+        return at->tkind == MT_PRIMARY && at->name && strcmp(at->name, bt->name) == 0;
+    struct mc_sym *bcs = class_sym_of_type(s, bt);
+    struct mc_class *bc = (bcs && bcs->kind == SYM_CLASS) ? (struct mc_class *)bcs->node : NULL;
+    return strcmp(at->name, bt->name) == 0 ||
+           is_subclass(s, at->name, bt->name) ||
+           (bc && bc->ckind == MCK_INTERFACE && implements_interface(s, at->name, bt->name));
+}
+
+/* 推断出的实参逐个校验 require 约束（诊断落在调用点） */
+static int check_type_arg_bounds(struct mc_sema *s, const struct mc_node *gparams,
+                                 const struct sig_env *binds, mc_src_loc loc,
+                                 const char *fn_name)
+{
+    int bad = 0;
+    for (const struct mc_node *p = gparams; p; p = p->next) {
+        const struct mc_param *pp = (const struct mc_param *)p;
+        const struct mc_type *at = env_lookup(binds, pp->name);
+        if (!at || !at->name) continue;
+        for (const struct mc_node *bb = pp->bounds; bb; bb = bb->next) {
+            const struct mc_type *bt = (const struct mc_type *)bb;
+            if (!bt->name) continue;
+            if (!type_arg_satisfies(s, at, bt)) {
+                bad++;
+                sema_err(s, loc,
+                         "type argument '%s' for type parameter '%s' of function '%s' does not satisfy "
+                         "its requirement '%s'",
+                         type_str(at), pp->name ? pp->name : "?", fn_name ? fn_name : "?",
+                         type_str(bt));
+            }
+        }
+    }
+    return bad;
+}
+
+/* 把推断结果登记进绑定环境；同一参数两次推出不同类型 → 冲突 */
+static int generic_bind(struct sig_env *b, const char *name, const struct mc_type *at)
+{
+    if (!name || !at || b->n >= SEMA_MAX_ENV) return 1;
+    const struct mc_type *old = env_lookup(b, name);
+    if (old) return type_eq(old, at) ? 1 : 0;
+    b->name[b->n] = name;
+    b->val[b->n] = at;
+    b->n++;
+    return 1;
+}
+
+/* 形参与实参的类型统一：只看类型参数的位置（T / T[] / Pair<T>），
+ * 返回 1 = 无冲突；0 = 同一 T 推出两个不同实参 */
+static int infer_unify(struct mc_sema *s, const struct mc_node *gparams,
+                       const struct mc_type *pt, const struct mc_type *at,
+                       struct sig_env *binds)
+{
+    if (!pt || !at) return 1;
+    if (pt->tkind == MT_PRIMARY && generic_param_named(gparams, pt->name)) {
+        if (at->tkind == MT_PRIMARY && at->name && strcmp(at->name, "null") == 0)
+            return 1;   /* null 推不出类型：留给「无法推断」诊断 */
+        return generic_bind(binds, pt->name, at);
+    }
+    if (pt->tkind == MT_PRIMARY && at->tkind == MT_PRIMARY) {
+        if (!pt->generics || !at->generics) return 1;
+        const struct mc_node *pa = pt->generics->params;
+        const struct mc_node *aa = at->generics->params;
+        for (; pa && aa; pa = pa->next, aa = aa->next)
+            if (!infer_unify(s, gparams, ((const struct mc_param *)pa)->type,
+                             ((const struct mc_param *)aa)->type, binds))
+                return 0;
+        return 1;
+    }
+    if (pt->tkind == at->tkind)
+        return infer_unify(s, gparams, pt->elem, at->elem, binds);
+    /* 数组形参接受指针实参（ABI 同为首地址） */
+    if ((pt->tkind == MT_ARRAY && at->tkind == MT_PTR) ||
+        (pt->tkind == MT_PTR && at->tkind == MT_ARRAY))
+        return infer_unify(s, gparams, pt->elem, at->elem, binds);
+    return 1;
+}
+
+/* 由形参表 + 实参静态类型推断类型实参。返回 1 = 每个类型参数都有唯一实参；
+ * 0 = 缺推断或冲突（report 时已报诊断）。at[] 可为 NULL（已报错的实参）。 */
+static int infer_generic_args(struct mc_sema *s, const struct mc_member *decl,
+                              const struct mc_node *params, const struct mc_node *args,
+                              const struct mc_type *const *at, int na,
+                              struct sig_env *binds, mc_src_loc loc, int report)
+{
+    const struct mc_node *gparams = decl->generics ? decl->generics->params : NULL;
+    memset(binds, 0, sizeof *binds);
+    int i = 0, conflict = 0, nullarg = 0;
+    const struct mc_node *p = params;
+    const struct mc_node *a = args;
+    for (; p && i < na; p = p->next, a = a ? a->next : NULL, i++) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (pa->varargs) {
+            /* 变参：尾部每个实参都参与元素类型的推断；唯一尾实参是数组时按整体转发 */
+            int tail = na - i;
+            if (tail == 1 && at[i] && at[i]->tkind == MT_ARRAY)
+                infer_unify(s, gparams, pa->type, at[i]->elem, binds);
+            else
+                for (int k = i; k < na; k++)
+                    if (!infer_unify(s, gparams, pa->type, at[k], binds)) conflict = 1;
+            i = na;
+            break;
+        }
+        if (at[i] && at[i]->tkind == MT_PRIMARY && at[i]->name &&
+            strcmp(at[i]->name, "null") == 0)
+            nullarg = 1;
+        if (!infer_unify(s, gparams, pa->type, at[i], binds)) conflict = 1;
+    }
+    (void)a;
+    int missing = 0;
+    for (const struct mc_node *g = gparams; g; g = g->next) {
+        const struct mc_param *gp = (const struct mc_param *)g;
+        if (!env_lookup(binds, gp->name)) missing = 1;
+    }
+    if (report) {
+        if (conflict)
+            sema_err(s, loc, "conflicting type arguments inferred for generic function '%s'",
+                     decl->name ? decl->name : "?");
+        else if (missing)
+            for (const struct mc_node *g = gparams; g; g = g->next) {
+                const struct mc_param *gp = (const struct mc_param *)g;
+                if (env_lookup(binds, gp->name)) continue;
+                sema_err(s, loc,
+                         "cannot infer type argument for '%s' in call to generic function '%s'%s",
+                         gp->name ? gp->name : "?", decl->name ? decl->name : "?",
+                         nullarg ? " (the argument is 'null')" : "");
+            }
+    }
+    return !conflict && !missing;
+}
+
+/* 选中的泛型函数/方法：推断 → 约束校验 → 单态化实例 → 实例形参表
+ * at[] 是**已求值一次**的实参静态类型（multi 路径复用 call_choice.pre） */
+static struct mc_member *instantiate_selected_generic(struct mc_sema *s, const struct mc_member *decl,
+                                                      struct mc_class *owner,
+                                                      const struct mc_node *params,
+                                                      struct mc_node *args, mc_src_loc loc,
+                                                      const struct mc_type **at, int na, int report)
+{
+    const struct mc_node *gparams = decl->generics ? decl->generics->params : NULL;
+    if (!gparams) return NULL;
+    struct sig_env binds;
+    if (!infer_generic_args(s, decl, params, args, at, na, &binds, loc, report))
+        return NULL;
+    /* 外层类型参数不能作为实参（泛型类方法体里的 T）：模板的延迟实例化未支持 */
+    for (const struct mc_node *p = gparams; p; p = p->next) {
+        const struct mc_param *pp = (const struct mc_param *)p;
+        if (type_has_active_type_param(s, env_lookup(&binds, pp->name))) {
+            sema_err(s, loc, "generic function '%s' cannot be instantiated with a type parameter here "
+                             "(the enclosing type parameter is not concrete yet)",
+                     decl->name ? decl->name : "?");
+            return NULL;
+        }
+    }
+    if (check_type_arg_bounds(s, gparams, &binds, loc, decl->name) > 0) return NULL;
+    return instantiate_generic_fn(s, decl, owner, &binds, loc);
+}
+
+/* 求值实参类型（多候选路径已求值过，复用 pre 避免二次求值） */
+static int eval_call_types(struct mc_sema *s, struct mc_node *args,
+                           const struct mc_type **pre, int npre,
+                           const struct mc_type **at, mc_src_loc loc)
+{
+    int na = args_count(args);
+    if (na > SEMA_MAX_CALL_ARGS) {
+        sema_err(s, loc, "too many arguments (%d > %d)", na, SEMA_MAX_CALL_ARGS);
+        return -1;
+    }
+    int i = 0;
+    for (struct mc_node *a = args; a && i < na; a = a->next, i++) {
+        if (pre && i < npre) at[i] = pre[i];
+        else at[i] = check_expr(s, a);
+    }
+    return na;
+}
+
+/* 深拷贝一个函数/方法声明，并替换类型参数 */
+static struct mc_member *clone_fn_decl(const struct mc_member *src,
+                                       const struct mc_node *gparams,
+                                       const struct mc_node *gargs)
+{
+    struct mc_member *d = (struct mc_member *)calloc(1, sizeof *d);
+    if (!d) return NULL;
+    d->base.kind = MCN_METHOD;
+    d->base.loc = src->base.loc;
+    d->base.src_file = src->base.src_file;
+    d->base.unit_id = src->base.unit_id;
+    d->access = src->access;
+    d->is_final = src->is_final;
+    d->is_abstract = src->is_abstract;
+    d->abstract_explicit = src->abstract_explicit;
+    d->name = src->name ? strdup(src->name) : NULL;
+    d->sig_text = src->sig_text ? strdup(src->sig_text) : NULL;
+    d->decl_pkg = src->decl_pkg;
+    d->decl_ns = src->decl_ns;
+    d->type = mc_clone_type(src->type, gparams, gargs);
+    d->params = mc_clone_list(src->params, gparams, gargs);
+    d->body = mc_clone_list(src->body, gparams, gargs);
+    d->generics = NULL;
+    d->is_generic_inst = 1;
+    d->used = 1;
+    return d;
+}
+
+/* 实例键：声明身份 + 实参类型键（与签名键同一套 mangle，保证符号安全） */
+static void fn_inst_key_into(char *buf, size_t n, const struct mc_member *decl,
+                             const struct mc_class *owner, const struct mc_node *gparams,
+                             const struct sig_env *binds)
+{
+    size_t used = 0;
+    buf[0] = '\0';
+    const char *base = owner ? (owner->symname ? owner->symname : owner->name)
+                             : (decl->symname ? decl->symname : decl->name);
+    used = (size_t)snprintf(buf, n, "%s.%s%s", base ? base : "?",
+                            decl->name ? decl->name : "?",
+                            decl->sig_text ? decl->sig_text : "");
+    for (const struct mc_node *p = gparams; p && used + 2 < n; p = p->next) {
+        const struct mc_param *pp = (const struct mc_param *)p;
+        char t[512];
+        type_key_into(env_lookup(binds, pp->name), t, sizeof t);
+        buf[used++] = '|';
+        buf[used] = '\0';
+        used = sig_append(buf, n, used, t);
+    }
+}
+
+/* 在实例表里查（NULL = 新建） */
+static struct fn_inst *find_fn_inst(struct mc_sema *s, const char *key)
+{
+    for (struct fn_inst *f = s->fn_insts; f; f = f->next)
+        if (f->key && strcmp(f->key, key) == 0) return f;
+    return NULL;
+}
+
+/* 按需生成一个泛型函数/方法的单态化实例并检查其函数体。
+ * 先登记再检查：递归泛型调用（f<T> 体内再调 f<T>）因此复用同一节点 */
+static struct mc_member *instantiate_generic_fn(struct mc_sema *s, const struct mc_member *decl,
+                                                struct mc_class *owner,
+                                                const struct sig_env *binds, mc_src_loc loc)
+{
+    const struct mc_node *gparams = decl->generics ? decl->generics->params : NULL;
+    char key[2048];
+    fn_inst_key_into(key, sizeof key, decl, owner, gparams, binds);
+    struct fn_inst *hit = find_fn_inst(s, key);
+    if (hit) return hit->inst;
+    if (s->fn_inst_count >= 512) {
+        sema_err(s, loc, "too many generic function instantiations (limit 512)");
+        return NULL;
+    }
+    if (s->fn_inst_depth >= 64) {
+        sema_err(s, loc, "generic function instantiation nesting is too deep (limit 64)");
+        return NULL;
+    }
+    /* 实参表：gparams 顺序 + 推断结果 */
+    struct mc_node *gargs = NULL, **tail = &gargs;
+    for (const struct mc_node *p = gparams; p; p = p->next) {
+        const struct mc_param *pp = (const struct mc_param *)p;
+        struct mc_param *ap = (struct mc_param *)calloc(1, sizeof *ap);
+        if (!ap) break;
+        ap->base.kind = MCN_PARAM;
+        ap->name = pp->name ? strdup(pp->name) : NULL;
+        ap->type = (struct mc_type *)env_lookup(binds, pp->name);
+        *tail = (struct mc_node *)ap;
+        tail = &ap->base.next;
+    }
+    struct mc_member *inst = clone_fn_decl(decl, gparams, gargs);
+    if (!inst) return NULL;
+    inst->base.loc = loc;   /* 诊断指向调用点（声明处已由模板检查覆盖） */
+    /* 发射符号：顶层 = 声明符号 + $实参；方法 = 方法名 + $实参（gen_func 拼类前缀/签名） */
+    char suffix[1024];
+    suffix[0] = '\0';
+    size_t su = 0;
+    for (const struct mc_node *p = gparams; p && su + 2 < sizeof suffix; p = p->next) {
+        const struct mc_param *pp = (const struct mc_param *)p;
+        char t[512];
+        type_key_into(env_lookup(binds, pp->name), t, sizeof t);
+        suffix[su++] = '$';
+        suffix[su] = '\0';
+        su = sig_append(suffix, sizeof suffix, su, t);
+    }
+    if (owner) {
+        char nm[1024];
+        snprintf(nm, sizeof nm, "%s%s", decl->name ? decl->name : "?", suffix);
+        free(inst->name);
+        inst->name = strdup(nm);
+        inst->symname = NULL;
+    } else {
+        char nm[2048];
+        snprintf(nm, sizeof nm, "%s%s", decl->symname ? decl->symname : decl->name, suffix);
+        inst->symname = strdup(nm);
+    }
+    /* 登记（先于函数体检查） */
+    struct fn_inst *rec = (struct fn_inst *)calloc(1, sizeof *rec);
+    if (!rec) return NULL;
+    rec->key = strdup(key);
+    rec->inst = inst;
+    rec->owner = owner;
+    rec->next = s->fn_insts;
+    s->fn_insts = rec;
+    s->fn_inst_count++;
+    if (owner) {
+        /* 方法实例挂到声明类的成员链尾部：codegen 的类方法循环按普通方法发射 */
+        struct mc_node **mt = &owner->members;
+        while (*mt) mt = &(*mt)->next;
+        *mt = (struct mc_node *)inst;
+    } else {
+        /* 顶层实例挂到 AST 根尾部：codegen 的顶层函数循环发射 */
+        struct mc_node *r = (struct mc_node *)s->root;
+        if (!r) return inst;
+        while (r->next) r = r->next;
+        r->next = (struct mc_node *)inst;
+    }
+    /* 函数体按替换后的具体类型完整检查 */
+    struct mc_class *saved_cls = s->cur_class;
+    struct unit_ctx *saved_u = s->uctx;
+    struct mc_node *saved_tp = s->type_params;
+    s->cur_class = owner;
+    s->type_params = NULL;
+    s->uctx = unit_get(s, (const struct mc_node *)decl, 0);
+    s->fn_inst_depth++;
+    check_func(s, inst);
+    s->fn_inst_depth--;
+    s->uctx = saved_u;
+    s->cur_class = saved_cls;
+    s->type_params = saved_tp;
+    return inst;
+}
+
 /* 一个候选的匹配信息：形参/返回类型已按接收者（或接口链）的实参替换（实参校验用），
  * 但 sig_text/槽键始终用**声明**类型（设计 §2/§10.5） */
 struct overload_cand {
@@ -4453,6 +4842,8 @@ struct overload_cand {
     struct mc_type *pt[SEMA_MAX_SIG_PARAMS];   /* 定参类型；变参位置放**元素类型** */
     unsigned char is_final[SEMA_MAX_SIG_PARAMS];   /* `final T&`：借用标记要用 */
     struct mc_type *ret;                       /* 替换后的返回类型（ITERATION = 元素数组） */
+    int is_generic;                            /* 泛型函数/方法模板：实参按推断绑定，参与泛型阶段 */
+    const struct mc_node *gparams;             /* is_generic 时的类型参数表 */
 };
 
 /* 解析结果：单候选路径 multi=0（实参还没求值）；多候选路径 multi=1，pre[] 是**已求值一次**的
@@ -4516,6 +4907,10 @@ static void cand_build_env(struct mc_sema *s, const struct mc_class *owner, cons
     memset(out, 0, sizeof *out);
     out->m = m;
     out->owner = owner;
+    if (is_generic_fn((const struct mc_member *)m)) {
+        out->is_generic = 1;
+        out->gparams = ((const struct mc_member *)m)->generics->params;
+    }
     const struct mc_node *params = cls_member_params(m);
     int np = 0, i = 0;
     for (const struct mc_node *p = params; p; p = p->next) np++;
@@ -4607,6 +5002,7 @@ static int arg_fits(struct mc_sema *s, const struct mc_type *pt, const struct mc
 /* 精确期：逐个位置类型**身份同一**，且非变参、实参个数相等 */
 static int cand_matches_exact(const struct overload_cand *cd, const struct mc_type **at, int na)
 {
+    if (cd->is_generic) return 0;   /* 泛型候选只在泛型阶段参与 */
     if (cd->varargs || cd->np != na) return 0;
     for (int i = 0; i < na; i++)
         if (!type_identical(cd->pt[i], at[i])) return 0;
@@ -4617,6 +5013,7 @@ static int cand_matches_exact(const struct overload_cand *cd, const struct mc_ty
 static int cand_matches_compat(struct mc_sema *s, const struct overload_cand *cd,
                                struct mc_node **an, const struct mc_type **at, int na)
 {
+    if (cd->is_generic) return 0;
     if (cd->varargs || cd->np != na) return 0;
     for (int i = 0; i < na; i++)
         if (!arg_fits(s, cd->pt[i], an[i], at[i])) return 0;
@@ -4628,6 +5025,7 @@ static int cand_matches_compat(struct mc_sema *s, const struct overload_cand *cd
 static int cand_matches_varargs(struct mc_sema *s, const struct overload_cand *cd,
                                 struct mc_node **an, const struct mc_type **at, int na)
 {
+    if (cd->is_generic) return 0;
     if (!cd->varargs || cd->np < 1 || na < cd->np - 1) return 0;
     for (int i = 0; i < cd->np - 1; i++)
         if (!arg_fits(s, cd->pt[i], an[i], at[i])) return 0;
@@ -4642,6 +5040,71 @@ static int cand_matches_varargs(struct mc_sema *s, const struct overload_cand *c
         if (!arg_fits(s, et, an[i], at[i])) return 0;
     }
     return 1;
+}
+
+/* 位置类型是不是泛型模板的类型参数（T）：泛型匹配阶段把它当通配符 */
+static int cand_type_is_generic_param(const struct overload_cand *cd, const struct mc_type *t)
+{
+    return t && t->tkind == MT_PRIMARY && cd->gparams &&
+           generic_param_named(cd->gparams, t->name) != NULL;
+}
+
+/* 泛型候选匹配：推断类型实参 → 约束静默校验 → 替换后的形参逐个 arg_fits。
+ * outb 非 NULL 时带回推断结果（实例化用）。返回 1 = 该候选可接受 */
+static int cand_matches_generic(struct mc_sema *s, const struct overload_cand *cd,
+                                struct mc_node **an, const struct mc_type **at, int na,
+                                struct sig_env *outb)
+{
+    if (!cd->is_generic) return 0;
+    if (cd->varargs) {
+        if (cd->np < 1 || na < cd->np - 1) return 0;
+    } else if (cd->np != na) {
+        return 0;
+    }
+    struct mc_node *params = cand_params_alloc(cd);
+    struct sig_env b;
+    if (!infer_generic_args(s, (const struct mc_member *)cd->m, params, NULL, at, na,
+                            &b, (mc_src_loc){0, 0}, 0))
+        return 0;
+    for (const struct mc_node *p = cd->gparams; p; p = p->next) {
+        const struct mc_param *pp = (const struct mc_param *)p;
+        const struct mc_type *atp = env_lookup(&b, pp->name);
+        for (const struct mc_node *bb = pp->bounds; bb; bb = bb->next)
+            if (!type_arg_satisfies(s, atp, (const struct mc_type *)bb)) return 0;
+    }
+    int np = cd->np;
+    for (int i = 0; i < np; i++) {
+        const struct mc_type *pt = env_subst_type(cd->pt[i], &b, 0);
+        if (cd->varargs && i == np - 1) {
+            int tail = na - (np - 1);
+            if (tail == 1 && at[np - 1] && at[np - 1]->tkind == MT_ARRAY &&
+                pt && type_eq(at[np - 1]->elem, pt))
+                continue;
+            for (int k = 0; k < tail; k++) {
+                int ai = np - 1 + k;
+                if (!arg_fits(s, pt, an[ai], at[ai])) return 0;
+            }
+        } else if (!arg_fits(s, pt, an[i], at[i])) {
+            return 0;
+        }
+    }
+    if (outb) *outb = b;
+    return 1;
+}
+
+/* 泛型候选的「更具体」：具体类型位置多于对方（T 是通配符，不比具体类型更具体） */
+static int cand_more_specific_generic(const struct overload_cand *a,
+                                      const struct overload_cand *b, int npos)
+{
+    if (a->varargs != b->varargs || a->np != b->np) return 0;
+    int strict = 0;
+    for (int i = 0; i < npos; i++) {
+        int wa = cand_type_is_generic_param(a, a->pt[i]);
+        int wb = cand_type_is_generic_param(b, b->pt[i]);
+        if (wa && !wb) return 0;
+        if (!wa && wb) strict = 1;
+    }
+    return strict;
 }
 
 /* A 比 B 更具体（设计 §3.4）：每个位置 type_compatible(B_i, A_i)，且至少一位严格
@@ -4671,8 +5134,13 @@ static int cand_eliminate(struct mc_sema *s, const struct overload_cand *cs, int
             if (cs[sel[j]].np != np) continue;
             /* 互相都「更具体」（整数族之间类型身份不同但互转都合法）→ 谁都不消去，
              * 留到歧义诊断（设计 §3.4 的 f(u8) / f(char) 示例） */
-            if (cand_more_specific(s, &cs[sel[j]], &cs[sel[i]], np) &&
-                !cand_more_specific(s, &cs[sel[i]], &cs[sel[j]], np))
+            int ab = (cs[sel[j]].is_generic || cs[sel[i]].is_generic)
+                   ? cand_more_specific_generic(&cs[sel[j]], &cs[sel[i]], np)
+                   : cand_more_specific(s, &cs[sel[j]], &cs[sel[i]], np);
+            int ba = (cs[sel[j]].is_generic || cs[sel[i]].is_generic)
+                   ? cand_more_specific_generic(&cs[sel[i]], &cs[sel[j]], np)
+                   : cand_more_specific(s, &cs[sel[i]], &cs[sel[j]], np);
+            if (ab && !ba)
                 dominated = 1;
         }
         if (!dominated) sel[keep++] = sel[i];
@@ -4744,6 +5212,12 @@ static int select_overload(struct mc_sema *s, const struct overload_cand *cands,
     if (*nsel == 0) {
         for (int k = 0; k < n; k++)
             if (cand_matches_varargs(s, &cands[k], an, at, na)) sel[(*nsel)++] = k;
+        if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
+    }
+    /* 泛型阶段：非泛型候选无匹配时才轮到模板（与 C++ 的非模板优先一致） */
+    if (*nsel == 0) {
+        for (int k = 0; k < n; k++)
+            if (cand_matches_generic(s, &cands[k], an, at, na, NULL)) sel[(*nsel)++] = k;
         if (*nsel > 1) *nsel = cand_eliminate(s, cands, sel, *nsel);
     }
     if (*nsel == 1) { *pick = sel[0]; return 1; }
@@ -4959,8 +5433,24 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
     struct mc_sym *first = fc->syms[0];
     if (fc->n == 1 && first->kind == SYM_FUNC) {
         first->used = 1;
-        c->resolved_decl = first->node;
         sema_add_ref_name(s, refname, refloc, first->node->loc, first->node->src_file, "function");
+        struct mc_member *f1 = (struct mc_member *)first->node;
+        if (is_generic_fn(f1)) {
+            const struct mc_type *at[SEMA_MAX_CALL_ARGS];
+            int na = eval_call_types(s, args, NULL, 0, at, call_loc);
+            struct mc_member *inst = na >= 0
+                ? instantiate_selected_generic(s, f1, NULL, f1->params, args, call_loc, at, na, 1)
+                : NULL;
+            /* 调用边指向实例节点：--gc 按 (file, loc) 精确保留实例（声明骨架会被裁掉） */
+            if (inst)
+                sema_add_call(s, first->name, inst->base.loc, inst->base.src_file, "function", refloc);
+            else
+                sema_add_call(s, first->name, first->node->loc, first->node->src_file, "function", refloc);
+            c->resolved_decl = inst ? (struct mc_node *)inst : first->node;
+            if (inst) check_call_args_impl(s, inst->params, args, call_loc, NULL, NULL, at, na);
+            return inst ? inst->type : NULL;
+        }
+        c->resolved_decl = first->node;
         sema_add_call(s, first->name, first->node->loc, first->node->src_file, "function", refloc);
         check_call_args(s, first->params, args, call_loc, NULL, NULL);
         return first->type;
@@ -5018,6 +5508,22 @@ static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *
     sym->used = 1;
     c->resolved_decl = sym->node;
     sema_add_ref_name(s, refname, refloc, sym->node->loc, sym->node->src_file, "function");
+    if (cands[pick].is_generic) {
+        struct mc_member *decl = (struct mc_member *)sym->node;
+        struct mc_member *inst = instantiate_selected_generic(s, decl, NULL, decl->params,
+                                                              args, call_loc, at, na, 1);
+        /* 调用边指向实例节点（--gc 精确保留；声明骨架不发射） */
+        if (inst)
+            sema_add_call(s, sym->name, inst->base.loc, inst->base.src_file, "function", refloc);
+        else
+            sema_add_call(s, sym->name, sym->node->loc, sym->node->src_file, "function", refloc);
+        if (inst) {
+            c->resolved_decl = (struct mc_node *)inst;
+            check_call_args_impl(s, inst->params, args, call_loc, NULL, NULL, at, na);
+            return inst->type;
+        }
+        return NULL;
+    }
     sema_add_call(s, sym->name, sym->node->loc, sym->node->src_file, "function", refloc);
     struct mc_node *selparams = cand_params_alloc(&cands[pick]);
     check_call_args_impl(s, selparams, args, call_loc, NULL, NULL, at, na);
@@ -5458,6 +5964,29 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         struct call_choice ch;
         if (!resolve_method_call(s, cls, m->name, c->args, fn->loc, gp, ga, &ch))
             return NULL;
+        /* 泛型方法：推断类型实参 → 按需单态化（函数体按具体类型完整检查） */
+        if (is_generic_fn((const struct mc_member *)ch.member)) {
+            struct mc_member *decl = (struct mc_member *)ch.member;
+            const struct mc_type *at[SEMA_MAX_CALL_ARGS];
+            int na = eval_call_types(s, c->args, ch.pre, ch.npre, at, fn->loc);
+            if (na >= 0) {
+                struct mc_member *inst = instantiate_selected_generic(s, decl, (struct mc_class *)ch.owner,
+                                                                      ch.params, c->args, fn->loc, at, na, 1);
+                if (inst) {
+                    check_call_args_impl(s, inst->params, c->args, fn->loc, NULL, NULL, at, na);
+                    c->resolved_member = (struct mc_node *)inst;
+                    c->resolved_owner = ch.owner;
+                    /* 实例形参/返回类型已是具体类型：codegen 的 callee_ret_type /
+                     * callee_params 都优先取 resolved_decl */
+                    c->resolved_decl = (struct mc_node *)inst;
+                    decl->used = 1;
+                    sema_add_ref_name(s, m->name, m->name_loc, decl->base.loc, cls->base.src_file, "method");
+                    sema_add_call(s, m->name, decl->base.loc, cls->base.src_file, "method", m->name_loc);
+                    return inst->type;
+                }
+            }
+            return NULL;   /* 推断/约束失败：已报诊断，不补级联 */
+        }
         struct mc_node *mb = (struct mc_node *)ch.member;
         /* 返回类型与形参都用解析器给出的**替换后**版本（设计 §10.5：接口父链的类型实参
          * 已逐层替换，用接收者的 gparams/gargs 再套一遍会错） */
@@ -5735,7 +6264,15 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 for (const struct mc_node *n = s->root; fname && n && !found; n = n->next)
                     if (n->kind == MCN_METHOD && ((const struct mc_member *)n)->name &&
                         strcmp(((const struct mc_member *)n)->name, fname) == 0 &&
-                        ((const struct mc_member *)n)->body) found = 1;
+                        ((const struct mc_member *)n)->body) {
+                        if (is_generic_fn((const struct mc_member *)n) ||
+                            ((const struct mc_member *)n)->is_generic_inst) {
+                            sema_err(s, a1->loc, "sys::spawnThread: entry function '%s' cannot be generic "
+                                                 "(the thread entry has no type arguments at run time)", fname);
+                            return mk_primary("s32");
+                        }
+                        found = 1;
+                    }
                 if (!found) {
                     sema_err(s, a1->loc, "sys::spawnThread: '%s' is not a top-level function with a body", fname);
                     return mk_primary("s32");
@@ -5827,6 +6364,10 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                                      "sys::spawnThreadArg: '%s' is not a top-level function with exactly one "
                                      "class/interface reference parameter", fname);
                     }
+                    else if (is_generic_fn(entry) || entry->is_generic_inst)
+                        sema_err(s, a1->loc,
+                                 "sys::spawnThreadArg: entry function '%s' cannot be generic "
+                                 "(the thread entry has no type arguments at run time)", fname);
                     else if (nclass1 > 1 || nmatch > 1)
                         sema_err(s, a1->loc,
                                  "sys::spawnThreadArg: entry function '%s' must be unique "
@@ -5911,6 +6452,9 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                     if (!entry) {
                         sema_err(s, a1->loc, "sys::coCreate: '%s' is not a top-level function with exactly one "
                                              "ThreadSafe class/interface reference parameter", fname);
+                    } else if (is_generic_fn(entry) || entry->is_generic_inst) {
+                        sema_err(s, a1->loc, "sys::coCreate: entry function '%s' cannot be generic "
+                                             "(the thread entry has no type arguments at run time)", fname);
                     } else if (nok > 1 || nmatch > 1) {
                         sema_err(s, a1->loc, "sys::coCreate: entry function '%s' must be unique", fname);
                     } else {
@@ -8400,6 +8944,9 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
 
 static void check_func(struct mc_sema *s, struct mc_member *m)
 {
+    /* 泛型方法的类型参数与类的类型参数同时可见（方法体按声明形态检查） */
+    struct mc_node *saved_tp = s->type_params;
+    if (m->generics) s->type_params = param_chain_join(saved_tp, m->generics->params);
     /* iteration 的 `type` 是**元素类型**，实际返回的是它的数组：
      * 这里包一层，让 return 校验 / 所有权 / 逃逸分析都按 `T[]` 走 */
     struct mc_type *ret;
@@ -8427,6 +8974,118 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     g_cur_fn_loc = m->base.loc;
     check_func_body(s, m->params, m->body, ret, m->base.loc);
     g_cur_fn_name = pn; g_cur_fn_file = pf; g_cur_fn_loc = pl;
+    s->type_params = saved_tp;
+}
+
+/* 两个类型参数表拼接为只读链（浅拷贝节点）：泛型方法的约束/名字解析要同时看到
+ * 类参数与自身参数。used 标记写在拷贝上（不对 --warnings 的类参数计数造成影响） */
+static struct mc_node *param_chain_join(const struct mc_node *a, const struct mc_node *b)
+{
+    struct mc_node *head = NULL, **tail = &head;
+    for (const struct mc_node *p = a; p; p = p->next) {
+        if (p->kind != MCN_PARAM) continue;
+        struct mc_param *n = (struct mc_param *)calloc(1, sizeof *n);
+        if (!n) break;
+        memcpy(n, p, sizeof *n);
+        n->base.next = NULL;
+        *tail = (struct mc_node *)n;
+        tail = &n->base.next;
+    }
+    for (const struct mc_node *p = b; p; p = p->next) {
+        if (p->kind != MCN_PARAM) continue;
+        struct mc_param *n = (struct mc_param *)calloc(1, sizeof *n);
+        if (!n) break;
+        memcpy(n, p, sizeof *n);
+        n->base.next = NULL;
+        *tail = (struct mc_node *)n;
+        tail = &n->base.next;
+    }
+    return head;
+}
+
+/* ---------- 泛型函数/方法的声明检查 ----------
+ * 只查类型参数表与签名里的类型名；函数体留到实例化时按具体类型检查 */
+static void check_generic_decl(struct mc_sema *s, struct mc_member *m)
+{
+    struct mc_node *saved_tp = s->type_params;
+    if (m->generics) s->type_params = param_chain_join(saved_tp, m->generics->params);
+    const char *fname = m->name ? m->name : "?";
+    /* 入口不能带类型参数（不会有调用点能推断它） */
+    if (!s->cur_class && m->name && strcmp(m->name, "main") == 0)
+        sema_err(s, m->base.loc, "entry point 'main' cannot declare type parameters");
+    /* 泛型方法必须在非泛型类里：泛型类的类型参数尚未绑定，方法实例化会产生半特化符号 */
+    if (s->cur_class && s->cur_class->generics)
+        sema_err(s, m->base.loc,
+                 "generic method '%s' inside generic class '%s' is not supported "
+                 "(instantiate the class first: use a non-generic class or a generic free function)",
+                 fname, s->cur_class->name ? s->cur_class->name : "?");
+    /* 抽象/接口方法没有函数体 ⇒ 永远无法实例化 */
+    if (!m->body)
+        sema_err(s, m->base.loc,
+                 "generic method '%s' must have a body (interface/abstract generic methods are not supported)",
+                 fname);
+    /* 重复类型参数名 */
+    for (const struct mc_node *p1 = s->type_params; p1; p1 = p1->next)
+        for (const struct mc_node *p2 = p1->next; p2; p2 = p2->next)
+            if (((const struct mc_param *)p1)->name && ((const struct mc_param *)p2)->name &&
+                strcmp(((const struct mc_param *)p1)->name, ((const struct mc_param *)p2)->name) == 0)
+                sema_err(s, p2->loc, "duplicate type parameter '%s' in function '%s'",
+                         ((const struct mc_param *)p2)->name, fname);
+    /* require 约束：名义类型、不重复、最多一个非接口要求（与泛型类同一口径） */
+    for (const struct mc_node *p = s->type_params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        int non_iface = 0;
+        struct mc_type *first_non_iface = NULL;
+        for (const struct mc_node *b = pa->bounds; b; b = b->next) {
+            struct mc_type *bt = (struct mc_type *)b;
+            if (bt->tkind == MT_PTR || bt->tkind == MT_REF || bt->tkind == MT_ARRAY) {
+                sema_err(s, bt->base.loc,
+                         "requirement must be a class, interface, enum or basic type (got %s type)",
+                         bt->tkind == MT_PTR ? "a pointer" : (bt->tkind == MT_REF ? "a reference" : "an array"));
+                continue;
+            }
+            for (const struct mc_node *b2 = pa->bounds; b2 && b2 != b; b2 = b2->next) {
+                const struct mc_type *bt2 = (const struct mc_type *)b2;
+                if (bt2->tkind != MT_PRIMARY) continue;
+                if (bound_nominal_same(s, bt, bt2)) {
+                    sema_err(s, pa->base.loc, "duplicate requirement '%s' for type parameter '%s'",
+                             bt->name, pa->name);
+                    break;
+                }
+            }
+            if (is_type_param(s, bt->name)) {
+                sema_err(s, bt->base.loc,
+                         "requirement '%s' is a type parameter; a requirement must be a named type "
+                         "(class/interface/enum/basic type)", bt->name);
+                continue;
+            }
+            struct mc_sym *cs = is_basic_name(bt->name) ? NULL : class_sym_of_type(s, bt);
+            if (cs && cs->kind == SYM_CLASS) bt->resolved = (const struct mc_class *)cs->node;
+            if (!is_basic_name(bt->name) && !cs) {
+                sema_err(s, bt->base.loc, "unknown requirement '%s' for type parameter '%s'",
+                         bt->name, pa->name);
+                continue;
+            }
+            if (bound_is_iface(s, bt)) continue;
+            if (non_iface) {
+                char all[200];
+                type_param_bounds_into(s, pa, all, sizeof all);
+                sema_err(s, bt->base.loc,
+                         "type parameter '%s' has more than one non-interface requirement ('%s' and '%s'); "
+                         "at most one class/enum/basic type is allowed, interfaces are unlimited "
+                         "(requirements: %s)",
+                         pa->name, first_non_iface ? first_non_iface->name : "?", bt->name, all);
+            } else {
+                non_iface = 1;
+                first_non_iface = bt;
+            }
+        }
+    }
+    /* 签名里的类型名：T 由 type_params 放行，其它未知类型在声明处报 */
+    if (m->type) resolve_type(s, m->type);
+    for (struct mc_node *p = m->params; p; p = p->next)
+        resolve_type(s, ((struct mc_param *)p)->type);
+    s->type_params = saved_tp;
 }
 
 static int annot_descends_from(struct mc_sema *s, const char *name, const char *builtin, int depth);
@@ -8550,9 +9209,12 @@ static void compute_class_sigs(struct mc_sema *s, struct mc_class *c)
         if (m->kind == MCN_METHOD || m->kind == MCN_CONSTRUCTOR) {
             struct mc_member *mm = (struct mc_member *)m;
             if (mm->sig_text) continue;
+            struct mc_node *saved_mtp = s->type_params;
+            if (mm->generics) s->type_params = param_chain_join(saved_mtp, mm->generics->params);
             for (struct mc_node *p = mm->params; p; p = p->next)
                 resolve_type(s, ((struct mc_param *)p)->type);
             mm->sig_text = sig_key_of_params(mm->params);
+            s->type_params = saved_mtp;
         } else if (m->kind == MCN_OVERRIDE) {
             struct mc_override *ov = (struct mc_override *)m;
             if (ov->sig_text) continue;
@@ -9383,9 +10045,13 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 }
                 break;
             }
-            case MCN_METHOD:
-                check_func(s, (struct mc_member *)m);
+            case MCN_METHOD: {
+                struct mc_member *mm = (struct mc_member *)m;
+                if (mm->is_generic_inst) break;   /* 实例已在生成时检查过 */
+                if (is_generic_fn(mm)) check_generic_decl(s, mm);
+                else check_func(s, mm);
                 break;
+            }
             case MCN_CONSTRUCTOR: {
                 /* 规范 7.10 的 super 规则已由 `check_ctor_super` 在**字段初始化式合成之前**
                  * 统一检查（调用点见 check_class 里合成块之前的循环）—— 此处只做函数体检查 */
@@ -9941,6 +10607,7 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
                                   c->name ? c->name : "?", f->name);
                 } else if (m->kind == MCN_METHOD) {
                     const struct mc_member *f = (const struct mc_member *)m;
+                    if (f->generics || f->is_generic_inst) continue;   /* 模板不报未使用 */
                     if (f->access == MA_PRIVATE && f->body && !f->used && f->name && f->name[0] != '_')
                         sema_warn(s, f->base.loc, "private method '%s.%s' is never used",
                                   c->name ? c->name : "?", f->name);
@@ -9956,6 +10623,7 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
             }
         } else if (n->kind == MCN_METHOD) {
             const struct mc_member *f = (const struct mc_member *)n;
+            if (f->generics || f->is_generic_inst) continue;   /* 模板不报未使用 */
             if (f->decl_ns || !f->body || !f->name || strcmp(f->name, "main") == 0) continue;
             if (f->name[0] == '_') continue;   /* 下划线前缀 = 有意忽略 */
             for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next) {
@@ -10177,9 +10845,12 @@ static void compute_function_sigs(struct mc_sema *s, const struct mc_node *root)
         struct mc_member *m = (struct mc_member *)it;
         if (m->sig_text) continue;
         s->uctx = unit_get(s, it, 0);
+        struct mc_node *saved_tp = s->type_params;
+        if (m->generics) s->type_params = param_chain_join(NULL, m->generics->params);
         for (struct mc_node *p = m->params; p; p = p->next)
             resolve_type(s, ((struct mc_param *)p)->type);
         m->sig_text = sig_key_of_params(m->params);
+        s->type_params = saved_tp;
     }
     /* 预编译库导出的函数：元数据 fn 行加载的节点也补签名（其发射符号仍用元数据符号，不重算） */
     for (int li = 0; li < mc_lib_count(); li++) {
@@ -10334,7 +11005,13 @@ static void check_top(struct mc_sema *s, const struct mc_node *root)
         s->uctx = unit_get(s, it, 0);   /* 按文件切换解析上下文（规范 4/5） */
         switch (it->kind) {
             case MCN_CLASS: check_class(s, (struct mc_class *)it); break;
-            case MCN_METHOD: check_func(s, (struct mc_member *)it); break;
+            case MCN_METHOD: {
+                struct mc_member *tm = (struct mc_member *)it;
+                if (tm->is_generic_inst) break;   /* 实例已在生成时检查过 */
+                if (is_generic_fn(tm)) check_generic_decl(s, tm);
+                else check_func(s, tm);
+                break;
+            }
             /* `instance Holder<u64>;`（规范 9.3）：只在库单元合法，类型校验复用 resolve_type */
             case MCN_INSTANCE_DECL: {
                 struct mc_instance *ins = (struct mc_instance *)it;

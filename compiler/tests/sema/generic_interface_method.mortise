@@ -1,0 +1,5 @@
+package e;
+
+interface I { T convert<T>(T x); }
+
+s32 main() { return 0; }

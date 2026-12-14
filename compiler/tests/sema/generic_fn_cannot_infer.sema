@@ -1,0 +1,2 @@
+sema error: line 5 col 20: cannot infer type argument for 'T' in call to generic function 'make'
+semantic check failed: 1 error(s)

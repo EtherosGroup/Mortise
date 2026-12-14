@@ -1,0 +1,3 @@
+package e;
+
+s32 main<T>() { return 0; }
