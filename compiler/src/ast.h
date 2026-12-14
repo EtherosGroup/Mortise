@@ -349,6 +349,18 @@ struct mc_type *mc_clone_type(const struct mc_type *t, const struct mc_node *par
 struct mc_node *mc_clone_node(const struct mc_node *n, const struct mc_node *params, const struct mc_node *args);
 struct mc_node *mc_clone_list(const struct mc_node *n, const struct mc_node *params, const struct mc_node *args);
 
+/* 泛型实例名 mangle：**类特化名**与**实例键**共用同一套规则
+ *  - 叶子类用类身份（`resolved->symname`），泛型类用源码名；同一单元里存在同名泛型类时
+ *    泛型类也改用类身份（见 `mc_ast_generic_name_shared`）
+ *  - 基名 + `$` + 每个实参的类型键；数组/指针/引用加 `A`/`P`/`R` 前缀
+ * root 供「同名泛型类」判定（sema 传自己的 root，codegen 传 g_root） */
+void mc_ast_mangle_ident_into(const struct mc_node *root, const struct mc_type *t, char *buf, int n);
+char *mc_ast_class_inst_name(const struct mc_node *root, const char *base, const struct mc_node *gargs);
+/* 泛型类实例的深拷贝（成员按实参替换）：codegen 的特化类与 sema 的类实例上下文共用
+ * 成员集合/签名/名字规则一致，两侧不会各克隆一套；`base.src_file` 不复制（发射端点沿用宿主类） */
+struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc_class *c,
+                                     const struct mc_node *gargs);
+
 /* 工具 */
 static inline struct mc_type *mc_to_type(const struct mc_node *n) { return (struct mc_type *)n; }
 

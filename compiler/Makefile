@@ -1771,6 +1771,12 @@ test-cli: $(BIN)
 	     && echo "$$djson2" | grep -q '"stdlib":"../stdlib/mortise"'; then \
 	    echo "PASS(cli): --deps-json 记录 gc 与 stdlib 构建选项"; \
 	  else echo "FAIL(cli): --deps-json 构建选项字段不符"; fail=1; fi; \
+	  if echo "$$djson2" | grep -q '"abi":2' \
+	     && echo "$$djson2" | grep -q '"imports":\[' \
+	     && echo "$$djson2" | grep -q '"kind":"ns"' \
+	     && echo "$$djson2" | grep -q '"unit":[0-9]'; then \
+	    echo "PASS(cli): --deps-json 记录 abi 与逐文件 imports（path/kind/line/unit）"; \
+	  else echo "FAIL(cli): --deps-json imports 字段不符"; fail=1; fi; \
 	  sjson=$$($(BIN) --symbols-json ../stdlib/mortise/lang/math.mortise 2>/dev/null); \
 	  printf 'package demo.ns;\nnamespace util;\npublic s32 f() { return 1; }\n' > build/meta/ns.mortise; \
 	  sjson2=$$($(BIN) --symbols-json build/meta/ns.mortise 2>/dev/null); \

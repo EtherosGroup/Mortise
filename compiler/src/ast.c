@@ -715,6 +715,229 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
 }
 
+/* ---------- 泛型实例名 mangle（sema 的类实例上下文 / codegen 的特化类共用） ----------
+ * 规则与发射符号一致：叶子类用类身份（symname），泛型类用源码名，
+ * 同一单元里存在同名泛型类时泛型类也改用类身份；数组/指针/引用加 A/P/R 前缀 */
+
+/* 同一编译单元里是否有**同名**泛型类（不同 namespace / package） */
+static int ast_generic_name_shared(const struct mc_node *root, const char *name)
+{
+    int n = 0;
+    if (!root || !name) return 0;
+    for (const struct mc_node *x = root; x && n < 2; x = x->next) {
+        const struct mc_class *c;
+        if (x->kind != MCN_CLASS) continue;
+        c = (const struct mc_class *)x;
+        if (c->generics && c->name && strcmp(c->name, name) == 0) n++;
+    }
+    return n > 1;
+}
+
+/* 泛型实参的类型：type 承载（require 约束）或 name 承载（普通实参）
+ * 后者放在调用方的栈槽里，嵌套 mangle 不会互相覆盖 */
+static const struct mc_type *ast_mangle_arg_type(const struct mc_param *pa, struct mc_type *tmp)
+{
+    if (pa->type) return pa->type;
+    memset(tmp, 0, sizeof *tmp);
+    tmp->base.kind = MCN_TYPE;
+    tmp->tkind = MT_PRIMARY;
+    tmp->name = pa->name;
+    return tmp;
+}
+
+void mc_ast_mangle_ident_into(const struct mc_node *root, const struct mc_type *t, char *buf, int n)
+{
+    if (!t) { snprintf(buf, (size_t)n, "void"); return; }
+    if (t->tkind == MT_PRIMARY) {
+        const char *base;
+        /* 库里**已预编译**的实例：sema 把 resolved 指到该实例类，其符号名已含实参
+         * 直接用符号名 —— 应用侧同名本地泛型类会把「源码名 + 实参」键占掉 */
+        if (t->generics && t->resolved && t->resolved->base.is_external &&
+            !t->resolved->generics && t->resolved->symname) {
+            snprintf(buf, (size_t)n, "%s", t->resolved->symname);
+            return;
+        }
+        /* 外部**泛型基声明**（库导出了类型参数表，如跨库泛型接口）：实例键用「限定符号名 + 实参」 */
+        if (t->generics && t->resolved && t->resolved->base.is_external &&
+            t->resolved->generics && t->resolved->symname) {
+            snprintf(buf, (size_t)n, "%s", t->resolved->symname);
+            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+                struct mc_type tmp;
+                char arg[256];
+                mc_ast_mangle_ident_into(root, ast_mangle_arg_type((const struct mc_param *)a, &tmp),
+                                         arg, (int)sizeof arg);
+                strncat(buf, "$", (size_t)n - strlen(buf) - 1);
+                strncat(buf, arg, (size_t)n - strlen(buf) - 1);
+            }
+            return;
+        }
+        if (!t->generics && t->resolved && t->resolved->symname)
+            base = t->resolved->symname;              /* 叶子类：类身份 */
+        else if (t->generics && t->resolved && t->resolved->generics && t->resolved->symname &&
+                 ast_generic_name_shared(root, t->resolved->name))
+            base = t->resolved->symname;              /* 同名泛型类：实例名带类身份 */
+        else
+            base = t->name ? t->name : "?";
+        snprintf(buf, (size_t)n, "%s", base);
+        if (t->generics) {
+            for (const struct mc_node *a = t->generics->params; a; a = a->next) {
+                struct mc_type tmp;
+                char arg[256];
+                mc_ast_mangle_ident_into(root, ast_mangle_arg_type((const struct mc_param *)a, &tmp),
+                                         arg, (int)sizeof arg);
+                strncat(buf, "$", (size_t)n - strlen(buf) - 1);
+                strncat(buf, arg, (size_t)n - strlen(buf) - 1);
+            }
+        }
+    } else {
+        char inner[256];
+        mc_ast_mangle_ident_into(root, t->elem, inner, (int)sizeof inner);
+        const char *pfx = t->tkind == MT_ARRAY ? "A" : (t->tkind == MT_PTR ? "P" : "R");
+        snprintf(buf, (size_t)n, "%s", pfx);
+        strncat(buf, inner, (size_t)n - strlen(buf) - 1);
+    }
+}
+
+/* 泛型类实例名：基名 + $实参（基名由调用方给：源码名或限定符号名） */
+char *mc_ast_class_inst_name(const struct mc_node *root, const char *base, const struct mc_node *gargs)
+{
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", base ? base : "?");
+    for (const struct mc_node *a = gargs; a; a = a->next) {
+        struct mc_type tmp;
+        char arg[256];
+        mc_ast_mangle_ident_into(root, ast_mangle_arg_type((const struct mc_param *)a, &tmp),
+                                 arg, (int)sizeof arg);
+        strncat(buf, "$", sizeof buf - strlen(buf) - 1);
+        strncat(buf, arg, sizeof buf - strlen(buf) - 1);
+    }
+    return strdup(buf);
+}
+
+/* 泛型类的实例深拷贝：类型参数替换为实参
+ *  - 方法上的 generics **保留**（泛型方法模板不参与发射；实例由 sema 挂在成员链上）
+ *  - base.src_file 不复制：发射端点沿用宿主类的文件（与既有特化行为一致）
+ *  - base.unit_id / decl_file / decl_pkg / decl_ns 复制：成员可见性按声明单元判定 */
+struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc_class *c,
+                                     const struct mc_node *gargs)
+{
+    if (!c) return NULL;
+    struct mc_class *nc = (struct mc_class *)calloc(1, sizeof *nc);
+    if (!nc) return NULL;
+    nc->base.kind = MCN_CLASS;
+    nc->base.loc = c->base.loc;
+    nc->base.unit_id = c->base.unit_id;
+    nc->access = c->access;
+    nc->ckind = c->ckind;
+    nc->is_copy = c->is_copy;
+    nc->is_final = c->is_final;
+    nc->base.is_external = c->base.is_external;
+    nc->name = mc_ast_class_inst_name(root, c->name, gargs);
+    nc->symname = mc_ast_class_inst_name(root, c->symname ? c->symname : c->name, gargs);
+    /* 同名泛型类：实例名改用类身份（与 mangle 的实例键一致） */
+    if (c->name && ast_generic_name_shared(root, c->name) && nc->symname) {
+        free(nc->name);
+        nc->name = strdup(nc->symname);
+    }
+    nc->origin_symname = c->symname ? c->symname : c->name;
+    nc->decl_pkg = c->decl_pkg;
+    nc->decl_ns = c->decl_ns;
+    nc->decl_file = c->decl_file;
+    nc->parent = c->parent ? strdup(c->parent) : NULL;
+    nc->parent_ns = c->parent_ns ? strdup(c->parent_ns) : NULL;
+    nc->parent_resolved = c->parent_resolved;
+    nc->parent_ambiguous = c->parent_ambiguous;
+    const struct mc_node *gparams = c->generics ? c->generics->params : NULL;
+    nc->implements = mc_clone_list(c->implements, gparams, gargs);
+    struct mc_node **tail = &nc->members;
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind == MCN_FIELD) {
+            struct mc_member *s = (struct mc_member *)m, *d = (struct mc_member *)calloc(1, sizeof *d);
+            if (!d) break;
+            d->base.kind = MCN_FIELD;
+            d->base.loc = s->base.loc;
+            d->base.unit_id = s->base.unit_id;
+            d->access = s->access;
+            d->is_final = s->is_final;
+            d->name = s->name ? strdup(s->name) : NULL;
+            d->type = mc_clone_type(s->type, gparams, gargs);
+            d->init = s->init ? mc_clone_node(s->init, gparams, gargs) : NULL;
+            *tail = (struct mc_node *)d; tail = &d->base.next;
+        } else if (m->kind == MCN_METHOD) {
+            struct mc_member *s = (struct mc_member *)m, *d = (struct mc_member *)calloc(1, sizeof *d);
+            if (!d) break;
+            d->base.kind = MCN_METHOD;
+            d->base.loc = s->base.loc;
+            d->base.unit_id = s->base.unit_id;
+            d->access = s->access;
+            d->is_final = s->is_final;
+            d->is_abstract = s->is_abstract;
+            d->abstract_explicit = s->abstract_explicit;
+            d->name = s->name ? strdup(s->name) : NULL;
+            /* 签名是**声明签名**（含类型参数名）：符号/槽键与调用点按声明成员算出的值一致 */
+            d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
+            /* 泛型方法模板原样保留：发射循环按 generics 跳过，实例另在成员链里 */
+            d->generics = s->generics;
+            d->type = mc_clone_type(s->type, gparams, gargs);
+            d->params = mc_clone_list(s->params, gparams, gargs);
+            d->body = mc_clone_list(s->body, gparams, gargs);
+            *tail = (struct mc_node *)d; tail = &d->base.next;
+        } else if (m->kind == MCN_CONSTRUCTOR || m->kind == MCN_DESTRUCTOR) {
+            struct mc_member *s = (struct mc_member *)m, *d = (struct mc_member *)calloc(1, sizeof *d);
+            if (!d) break;
+            d->base.kind = m->kind;
+            d->base.loc = s->base.loc;
+            d->base.unit_id = s->base.unit_id;
+            d->access = s->access;
+            d->name = s->name ? strdup(s->name) : NULL;
+            d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
+            d->params = mc_clone_list(s->params, gparams, gargs);
+            d->body = mc_clone_list(s->body, gparams, gargs);
+            *tail = (struct mc_node *)d; tail = &d->base.next;
+        } else if (m->kind == MCN_ITERATION) {
+            struct mc_member *s = (struct mc_member *)m, *d = (struct mc_member *)calloc(1, sizeof *d);
+            if (!d) break;
+            d->base.kind = MCN_ITERATION;
+            d->base.loc = s->base.loc;
+            d->base.unit_id = s->base.unit_id;
+            d->access = s->access;
+            d->iter_override = s->iter_override;
+            d->type = mc_clone_type(s->type, gparams, gargs);
+            d->body = mc_clone_list(s->body, gparams, gargs);
+            *tail = (struct mc_node *)d; tail = &d->base.next;
+        } else if (m->kind == MCN_FROM || m->kind == MCN_TRANSFORM) {
+            struct mc_member *s = (struct mc_member *)m, *d = (struct mc_member *)calloc(1, sizeof *d);
+            if (!d) break;
+            d->base.kind = m->kind;
+            d->base.loc = s->base.loc;
+            d->base.unit_id = s->base.unit_id;
+            d->access = s->access;
+            d->name = s->name ? strdup(s->name) : NULL;
+            d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
+            d->type = mc_clone_type(s->type, gparams, gargs);
+            d->params = mc_clone_list(s->params, gparams, gargs);
+            d->body = mc_clone_list(s->body, gparams, gargs);
+            d->from_var = s->from_var ? strdup(s->from_var) : NULL;
+            *tail = (struct mc_node *)d; tail = &d->base.next;
+        } else if (m->kind == MCN_OVERRIDE) {
+            struct mc_override *s = (struct mc_override *)m, *d = (struct mc_override *)calloc(1, sizeof *d);
+            if (!d) break;
+            d->base.kind = MCN_OVERRIDE;
+            d->base.loc = s->base.loc;
+            d->base.unit_id = s->base.unit_id;
+            d->iface = s->iface ? strdup(s->iface) : NULL;
+            d->iface_ns = s->iface_ns ? strdup(s->iface_ns) : NULL;
+            d->iface_method = s->iface_method ? strdup(s->iface_method) : NULL;
+            d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
+            d->type = mc_clone_type(s->type, gparams, gargs);
+            d->name = s->name ? strdup(s->name) : NULL;
+            d->params = mc_clone_list(s->params, gparams, gargs);
+            d->body = mc_clone_list(s->body, gparams, gargs);
+            *tail = (struct mc_node *)d; tail = &d->base.next;
+        }
+    }
+    return nc;
+}
 
 /* ---------- 数组块所有权分析（sema / codegen 共用的纯语法分析） ---------- */
 

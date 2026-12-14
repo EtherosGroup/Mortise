@@ -1631,6 +1631,16 @@ static int cli_run(int argc, char **argv)
     return prc;
 }
 
+/* --deps-json：imports（每条的 file / path / kind / line / unit / member）
+ * 供构建工具按文件做依赖解析；unit 下标即 files 数组下标 */
+static const char *import_kind_name(int kind)
+{
+    if (kind == MCN_IMPORT_SIMPLE) return "simple";
+    if (kind == MCN_IMPORT_NS) return "ns";
+    if (kind == MCN_IMPORT_STAR2) return "star2";
+    return "?";
+}
+
 /* --deps-json 用：JSON 字符串（转义 " \\ 与控制字符） */
 static void print_json_string(FILE *out, const char *s)
 {
@@ -1994,7 +2004,31 @@ int main(int argc, char **argv)
         /* 构建选项：工具链据此复现构建（gc 默认开；stdlib 目录若由 --stdlib/自动追加给出） */
         printf("],\"gc\":%s,\"stdlib\":", gc_functions ? "true" : "false");
         print_json_string(stdout, stdlib_dir ? stdlib_dir : "");
-        printf("}\n");
+        printf(",\"abi\":%d,\"imports\":[", MC_METADATA_ABI);
+        {
+            int first_imp = 1;
+            for (const struct mc_node *n = root; n; n = n->next) {
+                if (n->kind != MCN_IMPORT_SIMPLE && n->kind != MCN_IMPORT_NS &&
+                    n->kind != MCN_IMPORT_STAR2) continue;
+                const struct mc_lexpath *lp = (const struct mc_lexpath *)n;
+                char ipath[512] = {0};
+                join_dots(lp->segs, lp->nsegs, ipath, sizeof ipath);
+                if (!first_imp) printf(",");
+                first_imp = 0;
+                printf("{\"file\":");
+                print_json_string(stdout, n->src_file ? n->src_file : "");
+                printf(",\"path\":");
+                print_json_string(stdout, ipath);
+                printf(",\"kind\":\"%s\",\"line\":%d,\"unit\":%d",
+                       import_kind_name(n->kind), n->loc.line, n->unit_id);
+                if (lp->member && lp->member[0]) {
+                    printf(",\"member\":");
+                    print_json_string(stdout, lp->member);
+                }
+                printf("}");
+            }
+        }
+        printf("]}\n");
     } else if (parse_mode) {
         mc_ast_print(root, 0);
     } else if (symbols_json_mode) {
