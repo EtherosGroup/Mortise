@@ -1,12 +1,31 @@
 Mortise
+https://github.com/EtherosGroup/Mortise
 
 Copyright 2026 Mortise contributors
 
-本产品包含由 Mortise 项目开发的软件。
+本仓库包含 Mortise 语言实现、标准库、文档与编辑器支持：
+- compiler/：编译器、内置汇编器与测试
+- stdlib/：标准库
+- docs/：语言文档
+- vscode-mortise/：VS Code 扩展、语言服务器与 MCP 服务器
+- idea-mortise/：JetBrains IDEA 插件
 
-本项目以 Apache License 2.0 授权（全文见 LICENSE）。分发本项目的改动版本时，
-请遵守 Apache License 2.0 第 4 条：随分发附带本 NOTICE 文件的内容，并保留
-LICENSE 与源码中的版权、专利、商标与归属声明。
+许可：Apache License 2.0，全文见 LICENSE。分发本项目的修改版本时，请遵守
+Apache License 2.0 第 4 条：随分发附带本 NOTICE 的内容，并保留 LICENSE 与源码中的
+版权、专利、商标与归属声明。
 
-第三方组件：本仓库的运行时不包含第三方依赖；vscode-mortise/（VS Code 扩展）
-零运行时依赖，其语法高亮、语言服务器、MCP 服务器均在本仓库内实现。
+第三方组件与依赖：
+- 运行时不包含第三方源代码或 npm 依赖。vscode-mortise 零运行时依赖；
+  idea-mortise 随插件分发语言服务器 / MCP / 格式化器的 JS 脚本，调用用户本机安装的
+  Node.js 运行；不随插件分发 Node.js 可执行文件。
+- 构建与测试依赖不随产物分发：IntelliJ Platform Gradle Plugin / IntelliJ Platform SDK
+  （JetBrains，Apache-2.0，仅用于 idea-mortise 构建与测试）；JUnit 4.13.2
+  （Eclipse Public License 1.0，仅用于测试）。
+- 编辑器 API 由用户安装的编辑器提供：VS Code API 来自 Visual Studio Code；
+  IntelliJ Platform API 来自 JetBrains IDE。本仓库不分发这些编辑器的运行时代码。
+- 编译器生成的汇编由用户环境中的 GNU as / gcc / ld 或内置汇编器处理；
+  GNU 工具链不随本仓库分发。
+- 项目图标由仓库内脚本生成。
+
+商标：JetBrains、IntelliJ IDEA 是 JetBrains s.r.o. 的商标；Visual Studio Code、
+VS Code 是 Microsoft Corporation 的商标。本项目与上述公司无隶属或背书关系。
