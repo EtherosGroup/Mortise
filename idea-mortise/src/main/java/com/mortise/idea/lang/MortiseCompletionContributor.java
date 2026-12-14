@@ -49,6 +49,14 @@ public final class MortiseCompletionContributor extends CompletionContributor im
         String text = file.getText();
         int offset = parameters.getOffset();
         Project project = file.getProject();
+        /* import 路径与成员：LSP 运行时由服务器补，LSP 不在时本地按 unitPath 补
+         * 放在成员补全之前：import 行里的 pkg.ns::Member 同样以限定符结尾，不能走成员补全 */
+        if (isImportLine(text, offset)) {
+            if (!MortiseLspSupport.hasRunningClient(project)) {
+                com.mortise.idea.symbols.MortiseImportCompletion.contribute(parameters, result);
+            }
+            return;
+        }
         // 成员访问位置：LSP 运行时由服务器给，LSP 不在时本地按接收者类型列成员
         if (MortiseSymbolCompletion.isQualifiedPosition(text, offset)) {
             /* 内建命名空间（sys:: / memory::）：符号索引里没有这些函数，本地单独给 */
@@ -65,13 +73,6 @@ public final class MortiseCompletionContributor extends CompletionContributor im
             return;
         }
         boolean lspRunning = MortiseLspSupport.hasRunningClient(project);
-        /* import 路径与成员：LSP 运行时由服务器补，LSP 不在时本地按 unitPath 补 */
-        if (isImportLine(text, offset)) {
-            if (!lspRunning) {
-                com.mortise.idea.symbols.MortiseImportCompletion.contribute(parameters, result);
-            }
-            return;
-        }
         /* 注解名由 LSP 按注解类型补；LSP 没跑时本地类型仍可用 */
         if (lspRunning && isAfterAnnotationMarker(text, offset)) {
             return;

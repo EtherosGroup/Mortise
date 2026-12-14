@@ -260,8 +260,12 @@ public final class MortiseCompletionCandidatesTest extends BasePlatformTestCase 
         assertTrue(MortiseSymbolCompletion.isQualifiedPosition("x.", 2));
         assertTrue(MortiseSymbolCompletion.isQualifiedPosition("mortise.util.map::", 18));
         assertTrue(MortiseSymbolCompletion.isQualifiedPosition("x .  ", 5));
+        assertTrue("已输入成员名的一段也算成员位置", MortiseSymbolCompletion.isQualifiedPosition("x.fi", 4));
+        assertTrue("限定名后已输入成员名的一段也算限定位置",
+                MortiseSymbolCompletion.isQualifiedPosition("a::b", 4));
+        assertTrue(MortiseSymbolCompletion.isQualifiedPosition("sys::wr", 7));
         assertFalse(MortiseSymbolCompletion.isQualifiedPosition("Ma", 2));
-        assertFalse(MortiseSymbolCompletion.isQualifiedPosition("a::b", 4));
+        assertFalse(MortiseSymbolCompletion.isQualifiedPosition("return x;", 8));
     }
 
     // 补全 contributor 注册在 mortise 语言上（plugin.xml 到 EP 链路冒烟）

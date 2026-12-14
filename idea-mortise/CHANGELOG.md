@@ -27,6 +27,12 @@
 - **`check-lang.mjs` 的泛型样例**：`GENERIC_LT` / `GENERIC_GT` / `TYPE_ARGUMENT` 样例还在用旧的
   `<T extends X>` 写法，改成 `<T require X>`；另加一条静态检查：词表里的每个上下文关键字都必须出现在
   `MortiseContextualWords` 里
+- **成员补全只在刚敲完分隔符时触发**：`obj.fie` / `sys::wr` 这类已输入一段成员名的位置被
+  `isQualifiedPosition` 判成普通位置，落到全局符号补全（看不到成员）。现在先跳过已输入的标识符再看分隔符；
+  `import pkg.ns::Ma` 仍优先走 import 补全（import 分支移到成员分支之前）
+- **单测在没有显示环境时无法运行**：GTK L&F 初始化失败会让所有打开编辑器的用例报错；
+  `tasks.test` 新增 `-PtestHeadless=true` 开关（默认 `false`，行为不变），图标尺寸用例在 headless 下跳过
+  （固有尺寸由 `tools/check-icon.mjs` 覆盖），容器 / CI 可跑全部用例
 
 ## [0.2.0] - 2026-12-13
 

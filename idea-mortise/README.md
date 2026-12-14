@@ -242,6 +242,9 @@ IDEA 2026.2 自带 MCP 服务器（Settings → Tools → MCP Server）。本插
 冒烟测试（`./tools/check.sh` 最后一段）在真实 IntelliJ 平台里加载插件，验证插件注册、语言与文件类型、
 设置服务可用。抓的是 plugin.xml 写错、扩展点实现类缺失、服务注册失败这类只在运行期暴露的问题。
 
+无显示环境（容器 / CI）跑单测：`./gradlew -PtestHeadless=true test`；图标尺寸用例在 headless 下跳过，
+其固有尺寸由 `node tools/check-icon.mjs` 覆盖。
+
 ## 与 VS Code 扩展的关系
 
 `vscode-mortise/` 与 `idea-mortise/` 共用：语言服务器、MCP 服务器、格式化器、关键字词表、标准库定位逻辑。

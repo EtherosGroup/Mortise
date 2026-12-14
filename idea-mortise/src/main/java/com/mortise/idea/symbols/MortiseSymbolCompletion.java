@@ -289,13 +289,28 @@ public final class MortiseSymbolCompletion {
         };
     }
 
-    /** 光标前是否为成员访问或限定访问（. 或 ::） */
+    // 光标前是否为成员访问或限定访问（. 或 ::）
+    //
+    // 光标可能停在分隔符之后，也可能已经输入了成员名的一段（obj.fie / sys::wr）：
+    // 后者先跳过已输入的标识符再看分隔符，否则成员补全只在「刚敲完点号」时触发
     public static boolean isQualifiedPosition(@NotNull CharSequence text, int caret) {
         int index = Math.min(caret, text.length()) - 1;
         while (index >= 0 && Character.isWhitespace(text.charAt(index))) index--;
         if (index < 0) return false;
+        if (isMemberSeparator(text, index)) return true;
+        if (!isWordChar(text.charAt(index))) return false;
+        while (index >= 0 && isWordChar(text.charAt(index))) index--;
+        return index >= 0 && isMemberSeparator(text, index);
+    }
+
+    // index 处的字符是否是成员分隔符的末字符（. 或 :: 的第二个冒号）
+    private static boolean isMemberSeparator(@NotNull CharSequence text, int index) {
         if (text.charAt(index) == '.') return true;
         return index >= 1 && text.charAt(index) == ':' && text.charAt(index - 1) == ':';
+    }
+
+    private static boolean isWordChar(char c) {
+        return c == '_' || Character.isLetterOrDigit(c);
     }
 
     // 大小写不敏感 + 驼峰前缀匹配

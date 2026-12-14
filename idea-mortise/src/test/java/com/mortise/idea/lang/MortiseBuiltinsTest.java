@@ -50,12 +50,25 @@ public final class MortiseBuiltinsTest extends BasePlatformTestCase {
         assertFalse("memory 的成员不应出现在 sys:: 下：" + lookups, lookups.contains("alloc"));
     }
 
-    public void testMemoryMemberCompletionWithPrefix() {
-        myFixture.configureByText(MortiseFileType.INSTANCE, "s32 main() {\n    memory::al<caret>\n}\n");
+    // 已输入成员名的一段后仍要按前缀给候选（只补候选数 > 1 的组：单候选时平台直接插入）
+    public void testSysMemberCompletionWithPrefix() {
+        myFixture.configureByText(MortiseFileType.INSTANCE, "s32 main() {\n    sys::atomic<caret>\n}\n");
         myFixture.completeBasic();
         List<String> lookups = myFixture.getLookupElementStrings();
-        assertNotNull("memory::al 后应有补全结果", lookups);
-        assertTrue("应补出 alloc：" + lookups, lookups.contains("alloc"));
-        assertFalse("前缀 al 不应补出 free：" + lookups, lookups.contains("free"));
+        assertNotNull("sys::atomic 后应有补全结果", lookups);
+        assertTrue("应补出 atomicAdd：" + lookups, lookups.contains("atomicAdd"));
+        assertTrue("应补出 atomicFence：" + lookups, lookups.contains("atomicFence"));
+        assertFalse("前缀 atomic 不应补出 write：" + lookups, lookups.contains("write"));
+    }
+
+    public void testMemoryMemberCompletion() {
+        myFixture.configureByText(MortiseFileType.INSTANCE, "s32 main() {\n    memory::<caret>\n}\n");
+        myFixture.completeBasic();
+        List<String> lookups = myFixture.getLookupElementStrings();
+        assertNotNull("memory:: 后应有补全结果", lookups);
+        for (String name : List.of("alloc", "free", "realloc")) {
+            assertTrue("memory:: 应补出 " + name + "：" + lookups, lookups.contains(name));
+        }
+        assertFalse("sys 的成员不应出现在 memory:: 下：" + lookups, lookups.contains("write"));
     }
 }

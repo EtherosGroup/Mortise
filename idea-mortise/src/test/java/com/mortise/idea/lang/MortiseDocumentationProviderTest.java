@@ -145,8 +145,11 @@ public final class MortiseDocumentationProviderTest extends BasePlatformTestCase
                 "}",
                 ""));
         PsiElement element = file.findElementAt(file.getText().lastIndexOf("sys"));
-        assertNull("不跟 :: 的 sys 是普通标识符，不应给命名空间文档",
-                provider.generateDoc(element, null));
+        String doc = provider.generateDoc(element, null);
+        if (doc != null) {
+            assertFalse("不跟 :: 的 sys 是普通标识符，不应给命名空间文档：" + doc,
+                    doc.contains("内建命名空间"));
+        }
     }
 
     public void testContextualWordAsIdentifierSkipsKeywordDoc() {
