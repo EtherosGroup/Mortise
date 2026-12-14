@@ -1,16 +1,18 @@
 /*
  * mortise.security.hmac —— HMAC-SHA256（实现扩展；规范未定义该库）
  *
- * 输出 64 个小写十六进制字符（与 hash.sha256 的文本格式一致）
- * 内部使用 hash.sha256Raw 做密钥/内层摘要，避免 hex 往返；密钥 >64 字节先哈希
+ * 两种输出：hmacSha256 写 64 个小写十六进制字符（与 hash.sha256 的文本格式一致），
+ * hmacSha256Raw 写 32 字节原始摘要（给握手认证、AEAD 密钥派生用）
+ * 内部用 hash.sha256Raw 做密钥/内层摘要，避免 hex 往返；密钥 >64 字节先哈希
  */
 
 package mortise.security;
 
 library namespace hmac;
 
-import mortise.security.hash::sha256;
 import mortise.security.hash::sha256Raw;
+import mortise.security.consttime::secureEqN;
+import mortise.security.consttime::secureEqCharsN;
 
 private s32 len(char[] s) {
     s32 n = 0;
@@ -21,6 +23,12 @@ private s32 len(char[] s) {
 private s32 cap(char[] s) {
     s32 n = 0;
     foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private s32 sizeU8(u8[] a) {
+    s32 n = 0;
+    foreach (u8 v in a) { n = n + 1; }
     return n;
 }
 
@@ -35,9 +43,22 @@ private char[] concat(char[] a, char[] b) {
     return out;
 }
 
-/* key/message 按字节串处理（char 取低 8 位）；out 至少 64 字符。返回 64 或 -1 */
-public s32 hmacSha256(char[] key, char[] message, char[] out) {
-    if (cap(out) < 64) return -1;
+private char[] charsFromU8(u8[] src) {
+    s32 n = sizeU8(src);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = (char)((s32)src[i] & 255); i = i + 1; }
+    return out;
+}
+
+private s32 hexLower(s32 v) {
+    if (v < 10) return 48 + v;
+    return 87 + v;
+}
+
+/* 轮函数：把 32 字节 MAC 写入 out；错误 -1 */
+private s32 computeRaw(char[] key, char[] message, char[] out) {
+    if (cap(out) < 32) return -1;
     char[] k = new char[64];
     s32 i = 0;
     while (i < 64) { k[i] = (char)0; i = i + 1; }
@@ -63,5 +84,55 @@ public s32 hmacSha256(char[] key, char[] message, char[] out) {
     if (sha256Raw(innerData, innerRaw) != 32) return -1;
 
     char[] outerData = concat(opad, innerRaw);
-    return sha256(outerData, out);
+    return sha256Raw(outerData, out);
+}
+
+/* key/message 按字节串处理（char 取低 8 位）；out 至少 64 字符。返回 64 或 -1 */
+public s32 hmacSha256(char[] key, char[] message, char[] out) {
+    if (cap(out) < 64) return -1;
+    char[] raw = new char[32];
+    if (computeRaw(key, message, raw) != 32) return -1;
+    s32 p = 0;
+    s32 q = 0;
+    while (q < 32) {
+        s32 b = (s32)raw[q] & 255;
+        out[p] = (char)hexLower(b >> 4);
+        out[p + 1] = (char)hexLower(b & 15);
+        p = p + 2;
+        q = q + 1;
+    }
+    return 64;
+}
+
+/* 原始 32 字节 MAC；out 不足 32 返回 -1 */
+public s32 hmacSha256Raw(char[] key, char[] message, char[] out) {
+    return computeRaw(key, message, out);
+}
+
+/* 原始 32 字节 MAC（u8 版本）；out 不足 32 返回 -1 */
+public s32 hmacSha256Raw(u8[] key, u8[] message, u8[] out) {
+    if (sizeU8(out) < 32) return -1;
+    char[] k = charsFromU8(key);
+    char[] m = charsFromU8(message);
+    char[] raw = new char[32];
+    if (computeRaw(k, m, raw) != 32) return -1;
+    s32 i = 0;
+    while (i < 32) { out[i] = (u8)((s32)raw[i] & 255); i = i + 1; }
+    return 32;
+}
+
+/* 常量时间校验原始 MAC；mac 至少 32 字节 */
+public bool hmacVerifyRaw(char[] key, char[] message, char[] mac) {
+    if (cap(mac) < 32) return false;
+    char[] raw = new char[32];
+    if (computeRaw(key, message, raw) != 32) return false;
+    return secureEqCharsN(raw, mac, 32);
+}
+
+/* 常量时间校验原始 MAC（u8 版本） */
+public bool hmacVerifyRaw(u8[] key, u8[] message, u8[] mac) {
+    if (sizeU8(mac) < 32) return false;
+    u8[] raw = new u8[32];
+    if (hmacSha256Raw(key, message, raw) != 32) return false;
+    return secureEqN(raw, mac, 32);
 }
