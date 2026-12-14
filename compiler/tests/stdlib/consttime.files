@@ -1,0 +1,2 @@
+../stdlib/mortise/security/consttime.mortise
+tests/stdlib/consttime_main.mortise
