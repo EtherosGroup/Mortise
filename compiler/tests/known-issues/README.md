@@ -699,3 +699,30 @@ class G<T> {
 
 **待查方向**：`specialize_class` 之后补一次 `move_place` 级别的复检；
 或给 `mc_type` 的泛型参数加「可能是拥有类型」的三态标记，让泛型体走保守分支。
+
+## 新发现（2026-12-15 记录，未修）
+
+**类实例经函数返回值赋给字段后泄漏**
+
+最小复现：
+
+```mortise
+class A { public char[] s; public A() { this.s = ""; } }
+class H { public A a; public H() { this.a = new A(); } }
+
+A make() { A x = new A(); x.s = "hello"; return x; }
+
+s32 main() { H h = new H(); h.a = make(); return 0; }
+```
+
+实测（`--check-leaks`）：exit 140，报 1 块泄漏。经局部中转同样：
+`A t = make(); h.a = t;`。构造实参路径正常 ——
+`new H(new A(cnt))` 在 `H` 析构时 `~A` 执行 1 次（计数器实测）。
+
+**影响**：字段承接函数返回的拥有类实例时，该实例不进入析构链。
+
+**规避写法**：原地构造或原地解析（`loadInto(path, &target)` 这类「直接写目标对象」的形态），
+或先 `h.a = new A()` 再逐字段赋值。
+
+**待查方向**：字段赋值的右值是否按 move 处理（当前既不 move 也不析构，
+与 S6/S7 对局部变量与自赋值的修复路径不同）。
