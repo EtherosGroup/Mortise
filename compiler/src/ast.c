@@ -406,8 +406,12 @@ struct mc_type *mc_clone_type(const struct mc_type *t,
     }
     struct mc_type *nt = (struct mc_type *)calloc(1, sizeof *nt);
     nt->base.kind = MCN_TYPE;
+    nt->base.loc = t->base.loc;
+    nt->base.src_file = t->base.src_file;
     nt->tkind = t->tkind;
     nt->name = t->name ? strdup(t->name) : NULL;
+    nt->ns_qual = t->ns_qual ? strdup(t->ns_qual) : NULL;
+    nt->from_external = t->from_external;
     /* 克隆类型保留类身份：泛型方法的返回类型靠它定类，源码名查找会取到同名类的另一个 */
     nt->resolved = t->resolved;
     nt->qual = t->qual ? strdup(t->qual) : NULL;
@@ -448,20 +452,21 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     switch (n->kind) {
     case MCN_INT_LIT: {
         struct mc_int_lit *s = (struct mc_int_lit *)n, *d = (struct mc_int_lit *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = s->value; return (struct mc_node *)d;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->value = s->value; return (struct mc_node *)d;
     }
     case MCN_FLOAT_LIT: {
         struct mc_float_lit *s = (struct mc_float_lit *)n, *d = (struct mc_float_lit *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = s->value; return (struct mc_node *)d;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->value = s->value; return (struct mc_node *)d;
     }
     case MCN_STRING_LIT: case MCN_CHAR_LIT: {
         struct mc_str_lit *s = (struct mc_str_lit *)n, *d = (struct mc_str_lit *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->text = strdup(s->text); return (struct mc_node *)d;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->text = strdup(s->text); return (struct mc_node *)d;
     }
     case MCN_BOOL_LIT: case MCN_IDENT: {
         struct mc_ident *s = (struct mc_ident *)n, *d = (struct mc_ident *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->name = strdup(s->name);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->name = strdup(s->name);
         d->ns_qual = s->ns_qual ? strdup(s->ns_qual) : NULL;
+        d->bare_field = s->bare_field;
         d->iface_resolved = s->iface_resolved;   /* implements 项：保持盖章的基接口身份 */
         /* implements 列表里的泛型实参：泛型类特化时按 gparams/gargs 替换（`class G<T> implements I<T>`） */
         if (s->generics) {
@@ -482,26 +487,27 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     case MCN_NULL_LIT: case MCN_THIS: case MCN_SUPER:
     case MCN_BREAK: case MCN_CONTINUE: {
         struct mc_node *d = (struct mc_node *)calloc(1, sizeof *d);
-        d->kind = n->kind; return d;
+        d->kind = n->kind; d->loc = n->loc; d->src_file = n->src_file; d->unit_id = n->unit_id; return d;
     }
     case MCN_PARAM: {
         struct mc_param *s = (struct mc_param *)n, *d = (struct mc_param *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->name = s->name ? strdup(s->name) : NULL;
         d->type = mc_clone_type(s->type, gparams, gargs);
         d->varargs = s->varargs;
+        d->is_final = s->is_final;
         return (struct mc_node *)d;
     }
     case MCN_VAR_DECL: {
         struct mc_vardecl *s = (struct mc_vardecl *)n, *d = (struct mc_vardecl *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->name = strdup(s->name); d->is_final = s->is_final;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->name = strdup(s->name); d->is_final = s->is_final; d->name_loc = s->name_loc;
         d->type = mc_clone_type(s->type, gparams, gargs);
         d->init = mc_clone_node(s->init, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_IF: {
         struct mc_if *s = (struct mc_if *)n, *d = (struct mc_if *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->cond = mc_clone_node(s->cond, gparams, gargs);
         d->then_body = mc_clone_list(s->then_body, gparams, gargs);
         d->else_body = mc_clone_list(s->else_body, gparams, gargs);
@@ -509,7 +515,7 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
     case MCN_FOR: {
         struct mc_for *s = (struct mc_for *)n, *d = (struct mc_for *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->init = mc_clone_node(s->init, gparams, gargs);
         d->cond = mc_clone_node(s->cond, gparams, gargs);
         d->step = mc_clone_node(s->step, gparams, gargs);
@@ -518,14 +524,15 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
     case MCN_WHILE: {
         struct mc_while *s = (struct mc_while *)n, *d = (struct mc_while *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->cond = mc_clone_node(s->cond, gparams, gargs);
         d->body = mc_clone_list(s->body, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_FOREACH: {
         struct mc_foreach *s = (struct mc_foreach *)n, *d = (struct mc_foreach *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
+        d->iter_move = s->iter_move;
         d->var = mc_clone_node(s->var, gparams, gargs);
         d->col = mc_clone_node(s->col, gparams, gargs);
         d->body = mc_clone_list(s->body, gparams, gargs);
@@ -533,21 +540,21 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
     case MCN_SWITCH: {
         struct mc_switch *s = (struct mc_switch *)n, *d = (struct mc_switch *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->expr = mc_clone_node(s->expr, gparams, gargs);
         d->cases = mc_clone_list(s->cases, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_CASE: {
         struct mc_case *s = (struct mc_case *)n, *d = (struct mc_case *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->value = mc_clone_node(s->value, gparams, gargs);
         d->body = mc_clone_list(s->body, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_RETURN: {
         struct mc_return *s = (struct mc_return *)n, *d = (struct mc_return *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = mc_clone_node(s->value, gparams, gargs);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->value = mc_clone_node(s->value, gparams, gargs);
         /* `value2` 也克隆：iteration 的双返回值若不特化，
          * 特化类的 `__iteration` 会退化成单返回值 ⇒ foreach 按容量遍历（8 而非 3） */
         if (s->value2) d->value2 = mc_clone_node(s->value2, gparams, gargs);
@@ -555,19 +562,19 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
     case MCN_THROW: {
         struct mc_throw *s = (struct mc_throw *)n, *d = (struct mc_throw *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->value = mc_clone_node(s->value, gparams, gargs);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->value = mc_clone_node(s->value, gparams, gargs);
         d->resolved_ctor = s->resolved_ctor;   /* throw C; 的构造器符号按它选 */
         return (struct mc_node *)d;
     }
     case MCN_CONSTRUCT: {
         struct mc_construct *s = (struct mc_construct *)n, *d = (struct mc_construct *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->args = mc_clone_list(s->args, gparams, gargs);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->args = mc_clone_list(s->args, gparams, gargs);
         d->resolved_ctor = s->resolved_ctor;   /* from 体内 construct 的构造器符号 */
         return (struct mc_node *)d;
     }
     case MCN_TRY: {
         struct mc_try *s = (struct mc_try *)n, *d = (struct mc_try *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->body = mc_clone_list(s->body, gparams, gargs);
         d->catches = mc_clone_list(s->catches, gparams, gargs);
         d->finally_body = mc_clone_list(s->finally_body, gparams, gargs);
@@ -575,44 +582,44 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
     case MCN_CATCH: {
         struct mc_catch *s = (struct mc_catch *)n, *d = (struct mc_catch *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->var = s->var ? strdup(s->var) : NULL;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->var = s->var ? strdup(s->var) : NULL;
         d->type = mc_clone_type(s->type, gparams, gargs);
         d->body = mc_clone_list(s->body, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_EXPR_STMT: {
         struct mc_stmtexpr *s = (struct mc_stmtexpr *)n, *d = (struct mc_stmtexpr *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->expr = mc_clone_node(s->expr, gparams, gargs);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->expr = mc_clone_node(s->expr, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_BLOCK: {
         struct mc_block *s = (struct mc_block *)n, *d = (struct mc_block *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->body = mc_clone_list(s->body, gparams, gargs);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->body = mc_clone_list(s->body, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_ASSIGN: {
         struct mc_assign *s = (struct mc_assign *)n, *d = (struct mc_assign *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->op = s->op;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->op = s->op;
         d->l = mc_clone_node(s->l, gparams, gargs);
         d->r = mc_clone_node(s->r, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_BINARY: {
         struct mc_binary *s = (struct mc_binary *)n, *d = (struct mc_binary *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->op = s->op;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->op = s->op;
         d->l = mc_clone_node(s->l, gparams, gargs);
         d->r = mc_clone_node(s->r, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_UNARY: case MCN_POSTFIX: {
         struct mc_unary *s = (struct mc_unary *)n, *d = (struct mc_unary *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->op = s->op;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->op = s->op;
         d->operand = mc_clone_node(s->operand, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_CALL: {
         struct mc_call *s = (struct mc_call *)n, *d = (struct mc_call *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->fn = mc_clone_node(s->fn, gparams, gargs);
         d->args = mc_clone_list(s->args, gparams, gargs);
         /* sema 盖章的两个字段一起克隆：
@@ -634,32 +641,34 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
     case MCN_MEMBER: case MCN_NS_MEMBER: {
         struct mc_memberx *s = (struct mc_memberx *)n, *d = (struct mc_memberx *)calloc(1, sizeof *d);
-        d->base.kind = n->kind; d->name = strdup(s->name);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->name = strdup(s->name);
         d->name_loc = s->name_loc;
         d->obj = mc_clone_node(s->obj, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_INDEX: {
         struct mc_index *s = (struct mc_index *)n, *d = (struct mc_index *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->obj = mc_clone_node(s->obj, gparams, gargs);
         d->idx = mc_clone_node(s->idx, gparams, gargs);
         return (struct mc_node *)d;
     }
     case MCN_NEW: {
         struct mc_new *s = (struct mc_new *)n, *d = (struct mc_new *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         /* `new T` 的 type 是 **mc_type**（不是表达式节点）：用 mc_clone_type 做类型参数替换
          * mc_clone_node 会走 default 分支（且不做替换）→ 特化类里 `new Pair<T, s32>` 的
          * 类型变成空/NULL，`new` 找不到类而静默返回 0（运行期崩溃） */
         d->type = (struct mc_node *)mc_clone_type((const struct mc_type *)s->type, gparams, gargs);
         d->args = mc_clone_list(s->args, gparams, gargs);
+        d->elems = s->elems ? mc_clone_list(s->elems, gparams, gargs) : NULL;
+        d->lit = s->lit;
         d->resolved_ctor = s->resolved_ctor;   /* 构造器符号按它选 */
         return (struct mc_node *)d;
     }
     case MCN_TERNARY: {
         struct mc_ternary *s = (struct mc_ternary *)n, *d = (struct mc_ternary *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->cond = mc_clone_node(s->cond, gparams, gargs);
         d->a = mc_clone_node(s->a, gparams, gargs);
         d->b = mc_clone_node(s->b, gparams, gargs);
@@ -667,7 +676,7 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     }
     case MCN_CAST: {
         struct mc_cast *s = (struct mc_cast *)n, *d = (struct mc_cast *)calloc(1, sizeof *d);
-        d->base.kind = n->kind;
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
         d->type = mc_clone_type(s->type, gparams, gargs);
         d->operand = mc_clone_node(s->operand, gparams, gargs);
         return (struct mc_node *)d;

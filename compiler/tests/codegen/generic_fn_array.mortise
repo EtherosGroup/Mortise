@@ -1,0 +1,9 @@
+package c;
+
+T first<T>(T[] xs) { return xs[0]; }
+T last<T>(T[] xs, s32 n) { return xs[n - 1]; }
+
+s32 main() {
+    s32[] xs = new s32[]{3, 4, 5, 6};
+    return first(xs) + last(xs, 4) * 10;
+}

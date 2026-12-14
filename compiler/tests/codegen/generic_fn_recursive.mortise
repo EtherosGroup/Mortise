@@ -1,0 +1,11 @@
+package c;
+
+s32 sum<T>(T[] xs, s32 i, s32 n) {
+    if (i >= n) return 0;
+    return (s32)xs[i] + sum(xs, i + 1, n);
+}
+
+s32 main() {
+    s32[] xs = new s32[]{1, 2, 3, 4};
+    return sum(xs, 0, 4);
+}

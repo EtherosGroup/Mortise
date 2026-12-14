@@ -1,0 +1,9 @@
+package c;
+
+T identity<T>(T x) { return x; }
+
+s32 main() {
+    s64 big = identity((s64)300);
+    s32 small = identity(7);
+    return (s32)(big - 300) + small + 30;
+}

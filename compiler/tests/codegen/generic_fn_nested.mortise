@@ -1,0 +1,16 @@
+package c;
+
+class Pair<A, B> {
+    public A a;
+    public B b;
+    public Pair(A x, B y) { this.a = x; this.b = y; }
+}
+
+T second<T>(Pair<T, s32> p) { return p.b; }
+Pair<T, s32> make<T>(T x, s32 y) { return new Pair<T, s32>(x, y); }
+
+s32 main() {
+    Pair<s32, s32> p = make(11, 7);
+    s32 a = p.a;
+    return second(p) + a;
+}

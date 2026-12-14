@@ -53,6 +53,7 @@ void mc_sema_set_warnings(int on) { g_warnings = on; }
 
 /* 警告：stderr、不影响 errors/退出码；默认关闭（`--warnings`） */
 static int g_warn_count = 0;
+static int g_in_fn_inst = 0;   /* 正在检查泛型函数实例体：警告会按实例重复，略过 */
 
 int mc_sema_warning_count(void) { return g_warn_count; }
 
@@ -60,6 +61,8 @@ static void sema_warn(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
 {
     (void)s;
     if (!g_warnings) return;
+    /* 泛型实例的函数体按每个实参组合检查一遍：警告会重复，只在声明检查时报 */
+    if (g_in_fn_inst) return;
     g_warn_count++;
     fprintf(stderr, "warning: line %d col %d: ", loc.line, loc.col);
     va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
@@ -4544,7 +4547,7 @@ static int generic_bind(struct sig_env *b, const char *name, const struct mc_typ
 {
     if (!name || !at || b->n >= SEMA_MAX_ENV) return 1;
     const struct mc_type *old = env_lookup(b, name);
-    if (old) return type_eq(old, at) ? 1 : 0;
+    if (old) return type_identical(old, at) ? 1 : 0;
     b->name[b->n] = name;
     b->val[b->n] = at;
     b->n++;
@@ -4824,7 +4827,10 @@ static struct mc_member *instantiate_generic_fn(struct mc_sema *s, const struct 
     s->type_params = NULL;
     s->uctx = unit_get(s, (const struct mc_node *)decl, 0);
     s->fn_inst_depth++;
+    int saved_quiet_warn = g_in_fn_inst;
+    g_in_fn_inst = 1;
     check_func(s, inst);
+    g_in_fn_inst = saved_quiet_warn;
     s->fn_inst_depth--;
     s->uctx = saved_u;
     s->cur_class = saved_cls;
@@ -5093,7 +5099,7 @@ static int cand_matches_generic(struct mc_sema *s, const struct overload_cand *c
 }
 
 /* 泛型候选的「更具体」：具体类型位置多于对方（T 是通配符，不比具体类型更具体） */
-static int cand_more_specific_generic(const struct overload_cand *a,
+static int cand_more_specific_generic(struct mc_sema *s, const struct overload_cand *a,
                                       const struct overload_cand *b, int npos)
 {
     if (a->varargs != b->varargs || a->np != b->np) return 0;
@@ -5102,7 +5108,12 @@ static int cand_more_specific_generic(const struct overload_cand *a,
         int wa = cand_type_is_generic_param(a, a->pt[i]);
         int wb = cand_type_is_generic_param(b, b->pt[i]);
         if (wa && !wb) return 0;
-        if (!wa && wb) strict = 1;
+        if (!wa && wb) { strict = 1; continue; }
+        if (wa && wb) continue;
+        /* 具体位置沿用非泛型的「更具体」判定（u8/s32 这类整数族仍可能互相兼容） */
+        if (!type_compatible(s, b->pt[i], a->pt[i])) return 0;
+        if (!type_compatible(s, a->pt[i], b->pt[i]) || !type_identical(a->pt[i], b->pt[i]))
+            strict = 1;
     }
     return strict;
 }
@@ -5135,10 +5146,10 @@ static int cand_eliminate(struct mc_sema *s, const struct overload_cand *cs, int
             /* 互相都「更具体」（整数族之间类型身份不同但互转都合法）→ 谁都不消去，
              * 留到歧义诊断（设计 §3.4 的 f(u8) / f(char) 示例） */
             int ab = (cs[sel[j]].is_generic || cs[sel[i]].is_generic)
-                   ? cand_more_specific_generic(&cs[sel[j]], &cs[sel[i]], np)
+                   ? cand_more_specific_generic(s, &cs[sel[j]], &cs[sel[i]], np)
                    : cand_more_specific(s, &cs[sel[j]], &cs[sel[i]], np);
             int ba = (cs[sel[j]].is_generic || cs[sel[i]].is_generic)
-                   ? cand_more_specific_generic(&cs[sel[i]], &cs[sel[j]], np)
+                   ? cand_more_specific_generic(s, &cs[sel[i]], &cs[sel[j]], np)
                    : cand_more_specific(s, &cs[sel[i]], &cs[sel[j]], np);
             if (ab && !ba)
                 dominated = 1;
@@ -5982,6 +5993,30 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                     decl->used = 1;
                     sema_add_ref_name(s, m->name, m->name_loc, decl->base.loc, cls->base.src_file, "method");
                     sema_add_call(s, m->name, decl->base.loc, cls->base.src_file, "method", m->name_loc);
+                    /* 与普通方法调用同一套接收者检查（实例体已是具体类型，可直接分析） */
+                    if (m->obj && m->obj->kind == MCN_IDENT) {
+                        struct mc_sym *rs = find_sym(s->cur, ((struct mc_ident *)m->obj)->name);
+                        if (rs && rs->kind == SYM_VAR && rs->is_final && rs->type &&
+                            rs->type->tkind == MT_REF && inst->body &&
+                            fn_mutates_this(s, cls, (const struct mc_node *)inst, 0))
+                            sema_err(s, fn->loc,
+                                     "cannot call method '%s' through 'final' reference '%s': the method may "
+                                     "modify the receiver; use a mutable 'T&' borrow (规范 10.2 只读借用)",
+                                     m->name, ((struct mc_ident *)m->obj)->name);
+                    }
+                    {
+                        char fld[80];
+                        if (fn_consumes_this_field(s, cls, (const struct mc_node *)inst, fld, sizeof fld)) {
+                            char base[200], full[280];
+                            if (place_path(m->obj, base, sizeof base)) {
+                                snprintf(full, sizeof full, "%s.%s", base, fld);
+                                if (path_moved(s, full))
+                                    sema_err(s, fn->loc, "use of moved value '%s'", full);
+                                else
+                                    add_moved_path(s, full);
+                            }
+                        }
+                    }
                     return inst->type;
                 }
             }
@@ -10897,6 +10932,53 @@ static void finalize_function_symbols(struct mc_sema *s)
     }
 }
 
+/* 泛型声明的形参类型同一性：类型参数按**声明位置**编号比较（T 与 U 等价），
+ * 用于「同名、同形但类型参数换名」的重复声明判定 */
+static int type_param_index_of(const struct mc_node *gparams, const char *name)
+{
+    if (!name) return -1;
+    int i = 0;
+    for (const struct mc_node *p = gparams; p; p = p->next, i++)
+        if (((const struct mc_param *)p)->name && strcmp(((const struct mc_param *)p)->name, name) == 0)
+            return i;
+    return -1;
+}
+
+static int generic_param_type_same(const struct mc_node *ga, const struct mc_type *a,
+                                   const struct mc_node *gb, const struct mc_type *b)
+{
+    if (!a || !b) return a == b;
+    if (a->tkind != b->tkind) return 0;
+    if (a->tkind == MT_PRIMARY) {
+        int ia = type_param_index_of(ga, a->name);
+        int ib = type_param_index_of(gb, b->name);
+        if (ia >= 0 || ib >= 0) return ia >= 0 && ib >= 0 && ia == ib;
+        if (!a->name || !b->name || strcmp(a->name, b->name) != 0) return 0;
+        const struct mc_node *pa = a->generics ? a->generics->params : NULL;
+        const struct mc_node *pb = b->generics ? b->generics->params : NULL;
+        for (; pa && pb; pa = pa->next, pb = pb->next)
+            if (!generic_param_type_same(ga, ((const struct mc_param *)pa)->type,
+                                         gb, ((const struct mc_param *)pb)->type))
+                return 0;
+        return !pa && !pb;
+    }
+    return generic_param_type_same(ga, a->elem, gb, b->elem);
+}
+
+static int generic_decl_same(const struct mc_member *a, const struct mc_member *b)
+{
+    if (!a->generics || !b->generics) return 0;
+    const struct mc_node *ga = a->generics->params;
+    const struct mc_node *gb = b->generics->params;
+    for (const struct mc_node *pa = a->params, *pb = b->params; ; pa = pa->next, pb = pb->next) {
+        if (!pa || !pb) return !pa && !pb;
+        const struct mc_param *x = (const struct mc_param *)pa;
+        const struct mc_param *y = (const struct mc_param *)pb;
+        if (x->varargs != y->varargs) return 0;
+        if (!generic_param_type_same(ga, x->type, gb, y->type)) return 0;
+    }
+}
+
 /* 声明重复检查（设计 §2）：同作用域 + 同参数签名 = 重复；不同签名是重载；
  * main 不可重载（任何第二个 main 都报重复入口）。诊断落在**后一个**声明处 */
 static void check_function_declarations(struct mc_sema *s, const struct mc_node *root)
@@ -10927,7 +11009,7 @@ static void check_function_declarations(struct mc_sema *s, const struct mc_node 
         } else {
             for (int i = 0; i < k; i++) {
                 if (!func_same_scope(sy[i], sym)) continue;
-                if (!sig_key_eq(fn[i]->sig_text, m->sig_text)) continue;
+                if (!sig_key_eq(fn[i]->sig_text, m->sig_text) && !generic_decl_same(fn[i], m)) continue;
                 if (sym->ns)
                     sema_err(s, m->base.loc,
                              "duplicate function '%s' with the same parameter types in namespace '%s' "

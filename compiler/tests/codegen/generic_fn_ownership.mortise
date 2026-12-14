@@ -1,0 +1,14 @@
+package c;
+
+class Res {
+    public s32 v;
+    public Res(s32 x) { this.v = x; }
+    ~Res() { }
+}
+
+T pass<T>(T x) { return x; }
+
+s32 main() {
+    Res r = pass(new Res(17));
+    return r.v;
+}
