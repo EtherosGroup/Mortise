@@ -30,10 +30,11 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 287 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+    sema     SEMA_COVERED 列出的 316 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
              注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
              接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47、
-             泛型实参与声明要求 31）
+             泛型实参与声明要求 31、命名空间/库/导入 9、copy 析构 construct 5、
+             构造器与 super 5、final 字段与只读引用 9、枚举构造器 1）
     codegen  全部 466 个正例
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
@@ -68,7 +69,8 @@ GROUPS = [
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
 # 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
 # 接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47、
-# 泛型实参与声明要求 31）
+# 泛型实参与声明要求 31、命名空间/库/导入 9、copy 析构 construct 5、
+# 构造器与 super 5、final 字段与只读引用 9、枚举构造器 1）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -371,6 +373,40 @@ SEMA_COVERED = {
     "turbofish_bound",
     "turbofish_non_generic",
     "instance_non_library",
+    # 命名空间 / 库 / 导入：重复命名空间与包、库单元入口、导入路径与成员解析
+    "lib_main",
+    "libns_conflict",
+    "libns_conflict2",
+    "ns_import_bad",
+    "ns_import_bad2",
+    "ns_import_bad3",
+    "ns_qual_hidden",
+    "ns_two",
+    "two_packages",
+    # copy / 析构 / construct：copy 类字段、析构签名与唯一性、construct 上下文与实参
+    "construct_arg_unknown",
+    "construct_outside_from",
+    "copy_class_field",
+    "destructor_params",
+    "dup_dtor",
+    # 构造器与 super：父构造器缺省链、super 位置、父类缺失、显式 super 实参
+    "no_default_super",
+    "super_in_method",
+    "super_no_default",
+    "super_not_first",
+    "super_order",
+    # final 字段与只读引用：final 变量/字段写入、final 字段初始化、final 引用方法调用
+    "final_assign",
+    "final_field_assign",
+    "final_field_controlflow",
+    "final_field_uninit",
+    "final_ref_body_kinds",
+    "final_ref_expr_kinds",
+    "final_ref_expr_stmts",
+    "final_ref_method_call",
+    "final_ref_method_mutate",
+    # 枚举构造器
+    "overload_enum_ctor",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因

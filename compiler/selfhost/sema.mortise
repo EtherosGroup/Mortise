@@ -4,7 +4,9 @@
  * 输出口径与 mortisec --check 一致：sema error 行、semantic check failed 汇总、semantic check passed、退出码
  * 对拍: compiler/tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema
  * 覆盖: 未定义标识符 / 未定义函数 / 未知类型 / 重复声明四类；注解声明父链与泛型要求诊断；
- *       成员解析（字段/方法/枚举常量存在性、类名作值、类型参数成员）与注解使用点诊断；其余不产出诊断
+ *       成员解析（字段/方法/枚举常量存在性、类名作值、类型参数成员）与注解使用点诊断；
+ *       声明层（命名空间/包/库/导入、copy 类字段、析构签名、construct 上下文、
+ *       构造器 super 链、final 字段初始化与只读引用）诊断；其余不产出诊断
  * 词法与语法部分复制自 selfhost/symbols.mortise（其复制自 selfhost/parser.mortise）；声明、类型与标识符补记 token 行列
  * 顶层声明收集：函数、类、枚举、接口、注解、命名空间、导入路径与成员记名
  * 类型名解析：基础类型、类型参数、本文件类/枚举/接口、本文件命名空间限定名
@@ -1315,6 +1317,10 @@ class Parser {
         Node lp = this.mk(kNPackage());
         Seq segs = new Seq(2);
         s32 t = this.curTok();
+        if (t >= 0) {
+            lp.ln = this.tl[t];
+            lp.cl = this.tc[t];
+        }
         bool ok = this.pathSegOk(0);
         if (!ok) {
             this.setErr(kErrExpectedPathComponent());
@@ -1880,6 +1886,8 @@ class Parser {
             this.adv();
             s32 lnm = this.expectIdent();
             Node lp = this.mk(kNLibrary());
+            lp.ln = this.tl[t];
+            lp.cl = this.tc[t];
             if (lnm >= 0) {
                 Seq one = new Seq(1);
                 one.add(this.identNode(this.tokenText(lnm)));
@@ -1896,6 +1904,8 @@ class Parser {
             this.adv();
             s32 nm = this.expectIdent();
             Node id = this.mk(kNNamespace());
+            id.ln = this.tl[t];
+            id.cl = this.tc[t];
             if (nm >= 0) { id.s1 = this.tokenText(nm); }
             this.expectPunct(kOpSemi());
             return id;
@@ -2522,6 +2532,8 @@ class Parser {
         if (k == kTkKwConstruct()) {
             this.adv();
             Node c = this.mk(kNConstruct());
+            c.ln = this.tl[t];
+            c.cl = this.tc[t];
             Seq args = new Seq(2);
             bool stop = false;
             while (!stop) {
@@ -3660,11 +3672,15 @@ class ImportEnt {
     public s32 kind;
     public char[] path;
     public char[] member;
+    public s32 ln;
+    public s32 cl;
 
     public ImportEnt(s32 k) {
         this.kind = k;
         this.path = null;
         this.member = null;
+        this.ln = 0;
+        this.cl = 0;
     }
 }
 
@@ -4252,6 +4268,9 @@ class Sema {
     public s32 genMethN;
     public s32 nonGenMethN;
     public s32 isLibrary;
+    public char[] pkg;
+    public s32 inCtor;
+    public s32 inFrom;
     public s32[] tbSc;
     public s32[] tbIx;
     public s32[] tbP;
@@ -4299,6 +4318,9 @@ class Sema {
         this.genMethN = 0;
         this.nonGenMethN = 0;
         this.isLibrary = 0;
+        this.pkg = null;
+        this.inCtor = 0;
+        this.inFrom = 0;
         this.tbSc = null;
         this.tbIx = null;
         this.tbP = null;
@@ -7164,6 +7186,246 @@ class Sema {
         return false;
     }
 
+    /* 点分 import 路径去掉末段后的包前缀 */
+    public char[] importPkg(char[] p) {
+        if (p == null) { return null; }
+        s32 n = slen(p);
+        s32 at = -1;
+        s32 i = 0;
+        while (i < n) {
+            if (p[i] == '.') { at = i; }
+            i = i + 1;
+        }
+        if (at <= 0) { return null; }
+        return copyRange(p, 0, at);
+    }
+
+    public bool pkgSame(char[] a, char[] b) {
+        bool ae = (a == null || slen(a) == 0);
+        bool be = (b == null || slen(b) == 0);
+        if (ae || be) { return ae && be; }
+        return strEq(a, b);
+    }
+
+    public bool builtinDataNs(char[] pkg, char[] ns) {
+        return ns != null && pkg != null && strEq(ns, "data") &&
+               strEq(pkg, "mortise.util.annotation");
+    }
+
+    public bool builtinDataMember(char[] member) {
+        return member != null && (strEq(member, "Getter") || strEq(member, "Setter") ||
+                                  strEq(member, "Data"));
+    }
+
+    public bool nsExists(char[] pkg, char[] ns) {
+        if (ns == null) { return false; }
+        if (this.builtinDataNs(pkg, ns)) { return true; }
+        if (this.ns != null && strEq(this.ns, ns) && this.pkgSame(pkg, this.pkg) &&
+            this.decls.n > 0) { return true; }
+        return false;
+    }
+
+    public bool nsMemberExists(char[] ns, char[] member) {
+        if (ns == null || member == null) { return false; }
+        s32 i = 0;
+        while (i < this.decls.n) {
+            Decl& d = this.decls.items[i];
+            if (d.ns != null && strEq(d.ns, ns) && d.name != null && strEq(d.name, member)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public bool importMemberExists(char[] pkg, char[] ns, char[] member) {
+        if (member == null) { return false; }
+        if (this.builtinDataNs(pkg, ns) && this.builtinDataMember(member)) { return true; }
+        if (this.ns != null && strEq(this.ns, ns) && this.pkgSame(pkg, this.pkg)) {
+            s32 i = 0;
+            while (i < this.decls.n) {
+                Decl& d = this.decls.items[i];
+                if (d.name != null && strEq(d.name, member)) { return true; }
+                i = i + 1;
+            }
+        }
+        return false;
+    }
+
+    public void reportImportNs(ImportEnt& ie, char[] ipkg, char[] ins, bool wantMember) {
+        bool exists = this.nsExists(ipkg, ins);
+        if (!exists) {
+            bool otherFound = false;
+            char[] other = null;
+            if (this.builtinDataNs("mortise.util.annotation", ins)) {
+                otherFound = true;
+                other = copyLit("mortise.util.annotation");
+            } else if (this.ns != null && strEq(this.ns, ins) && this.decls.n > 0) {
+                otherFound = true;
+                other = this.pkg;
+            }
+            Out o = new Out(320);
+            if (otherFound) {
+                o.putLit("cannot resolve import: namespace '");
+                o.putStr(ins);
+                o.putLit("' is declared in package '");
+                if (other == null || slen(other) == 0) { o.putLit("<none>"); } else { o.putStr(other); }
+                o.putLit("', not '");
+                if (ipkg == null || slen(ipkg) == 0) { o.putLit("<none>"); } else { o.putStr(ipkg); }
+                o.putLit("' (import path = <package>.<namespace>)");
+            } else {
+                o.putLit("cannot resolve import: namespace '");
+                if (ins == null) { o.putLit("?"); } else { o.putStr(ins); }
+                o.putLit("' of package '");
+                if (ipkg == null || slen(ipkg) == 0) { o.putLit("<none>"); } else { o.putStr(ipkg); }
+                o.putLit("' is not declared in this unit");
+            }
+            this.report(ie.ln, ie.cl, o.toStr());
+            return;
+        }
+        if (wantMember && !this.importMemberExists(ipkg, ins, ie.member)) {
+            Out o = new Out(192);
+            o.putLit("cannot resolve import: namespace '");
+            o.putStr(ins);
+            o.putLit("' has no member '");
+            if (ie.member == null) { o.putLit("?"); } else { o.putStr(ie.member); }
+            o.put(39);
+            this.report(ie.ln, ie.cl, o.toStr());
+        }
+    }
+
+    public void resolveImports() {
+        s32 i = 0;
+        while (i < this.nimports) {
+            ImportEnt& ie = this.imports[i];
+            s32 k = ie.kind;
+            if (k == 3) {
+                char[] ipkg = this.importPkg(ie.path);
+                char[] ins = this.lastSeg(ie.path);
+                this.reportImportNs(ie, ipkg, ins, true);
+            } else if (k == 2) {
+                char[] ipkg2 = this.importPkg(ie.path);
+                char[] ins2 = this.lastSeg(ie.path);
+                this.reportImportNs(ie, ipkg2, ins2, false);
+            } else if (k == 1) {
+                char[] pns = this.importPkg(ie.path);
+                char[] last = this.lastSeg(ie.path);
+                if (!this.nsExists(pns, last)) {
+                    char[] p2 = pns;
+                    bool resolved = false;
+                    if (p2 != null) {
+                        char[] pns2 = this.importPkg(p2);
+                        char[] ns2 = this.lastSeg(p2);
+                        if (this.nsExists(pns2, ns2) &&
+                            this.importMemberExists(pns2, ns2, last)) {
+                            resolved = true;
+                        }
+                    }
+                    if (!resolved) {
+                        Out o = new Out(256);
+                        o.putLit("cannot resolve import '");
+                        if (ie.path == null) { o.putLit("?"); } else { o.putStr(ie.path); }
+                        o.putLit("' (no such namespace or member in this unit)");
+                        this.report(ie.ln, ie.cl, o.toStr());
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    public void noteUnitNs(char[] nm, s32 ln, s32 cl) {
+        if (nm == null) { return; }
+        if (this.ns == null) {
+            this.ns = copyStr(nm);
+            return;
+        }
+        if (!strEq(this.ns, nm)) {
+            Out o = new Out(256);
+            o.putLit("file '");
+            o.putStr(this.path);
+            o.putLit("' declares two different namespaces ('");
+            o.putStr(this.ns);
+            o.putLit("' and '");
+            o.putStr(nm);
+            o.putLit("'); a file belongs to exactly one namespace (规范 5)");
+            this.report(ln, cl, o.toStr());
+        }
+    }
+
+    public void notePackage(char[] p, s32 ln, s32 cl) {
+        if (p == null) { return; }
+        if (this.pkg == null) {
+            this.pkg = copyStr(p);
+            return;
+        }
+        if (!strEq(this.pkg, p)) {
+            Out o = new Out(256);
+            o.putLit("file '");
+            o.putStr(this.path);
+            o.putLit("' declares two different packages ('");
+            o.putStr(this.pkg);
+            o.putLit("' and '");
+            o.putStr(p);
+            o.putLit("')");
+            this.report(ln, cl, o.toStr());
+        }
+    }
+
+    public char[] libraryName(Node& it) {
+        if (it == null || it.list == null || it.list.n < 1) { return null; }
+        Node& seg = it.list.items[0];
+        if (seg != null && seg.s1 != null) { return seg.s1; }
+        return null;
+    }
+
+    public bool priorOrdinaryNs(s32 before, char[] nm) {
+        if (nm == null || this.root == null || this.root.list == null) { return false; }
+        Seq& items = this.root.list;
+        s32 i = 0;
+        while (i < before && i < items.n) {
+            Node& it = items.items[i];
+            if (it != null && it.kind == kNNamespace() && it.s1 != null && strEq(it.s1, nm)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public bool priorLibraryNs(s32 before, char[] nm) {
+        if (nm == null || this.root == null || this.root.list == null) { return false; }
+        Seq& items = this.root.list;
+        s32 i = 0;
+        while (i < before && i < items.n) {
+            Node& it = items.items[i];
+            if (it != null && it.kind == kNLibrary()) {
+                char[] lnm = this.libraryName(it);
+                if (lnm != null && strEq(lnm, nm)) { return true; }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public void checkLibraryMain() {
+        if (this.isLibrary == 0 || this.root == null || this.root.list == null) { return; }
+        Seq& items = this.root.list;
+        s32 i = 0;
+        while (i < items.n) {
+            Node& it = items.items[i];
+            if (it != null && it.kind == kNMethod() && it.s1 != null && litEq(it.s1, "main")) {
+                Out o = new Out(320);
+                o.putLit("library unit '");
+                o.putStr(this.path);
+                o.putLit("' must not define 'main' (a library has no entry point, 规范 15.4.1; remove the `library` declaration to build an executable)");
+                this.report(it.ln, it.cl, o.toStr());
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
     public char[] qualUnknownText(char[] nsq, char[] nm) {
         Out o = new Out(96);
         o.putLit("unknown type '");
@@ -8769,6 +9031,7 @@ class Sema {
             return this.copyType(rt);
         }
         Node& owner = *this.lastOwner;
+        Node* ownerNode = this.lastOwner;
         this.genMethNode = null;
         this.genMethOwner = null;
         this.genMethN = 0;
@@ -8912,6 +9175,7 @@ class Sema {
         if (n == 1) {
             Cand& c0 = cs[0];
             this.checkSingleCand(c0, args, m.ln, m.cl);
+            this.checkFinalRefMethodCall(m, c0.node, ownerNode);
             this.consumeReceiverField(c0, m);
             Type& r0 = c0.ret;
             return this.copyType(r0);
@@ -8933,6 +9197,7 @@ class Sema {
             s32 ob2 = this.tbN;
             this.callOwnership(picked, args, at, na);
             this.borrowTempRestore(ob2);
+            this.checkFinalRefMethodCall(m, picked.node, ownerNode);
             this.consumeReceiverField(picked, m);
             Type& pr = picked.ret;
             return this.copyType(pr);
@@ -8969,9 +9234,24 @@ class Sema {
     }
 
     public void checkSuperCall(Node& fn, Seq& args, s32 ln, s32 cl) {
-        if (this.curClass == null) { this.checkExprList(args); return; }
+        if (this.curClass == null) {
+            this.report(ln, cl, "'super(...)' used outside a class");
+            this.checkExprList(args);
+            return;
+        }
         Node& cc = *this.curClass;
-        if (cc.s2 == null) { this.checkExprList(args); return; }
+        if (this.inCtor == 0) {
+            this.report(ln, cl, "'super(...)' is only allowed in a constructor (规范 7.10)");
+        }
+        if (cc.s2 == null) {
+            Out ob = new Out(160);
+            ob.putLit("class '");
+            if (cc.s1 != null) { ob.putStr(cc.s1); }
+            ob.putLit("' has no base class for 'super(...)'");
+            this.report(ln, cl, ob.toStr());
+            this.checkExprList(args);
+            return;
+        }
         s32 pi = this.decls.find(cc.s2);
         if (pi < 0) { this.checkExprList(args); return; }
         Decl& pd = this.decls.items[pi];
@@ -9370,6 +9650,385 @@ class Sema {
         return null;
     }
 
+    public Node* fieldOwnerOfMember(Node& lm) {
+        if (lm.a == null || lm.s1 == null) { return null; }
+        Node& lmo = lm.a;
+        Node* op = this.realExpr(lmo);
+        if (op == null) { return null; }
+        if ((*op).kind == kNThis()) { return this.curClass; }
+        if ((*op).kind == kNIdent() && (*op).s1 != null) {
+            Binding* ob = this.localBinding((*op).s1);
+            if (ob != null && (*ob).tp != null) {
+                Type& obt = *((*ob).tp);
+                Type dt = this.derefType(obt);
+                if (dt != null) {
+                    s32 ci = this.classDeclOfType(dt);
+                    if (ci >= 0 && this.decls.items[ci].node != null) {
+                        return this.decls.items[ci].node;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    public void checkFinalFieldAssign(Node& lm) {
+        Node* ownerp = this.fieldOwnerOfMember(lm);
+        if (ownerp == null) { return; }
+        Node& ownern = *ownerp;
+        MemberHit hit = this.findMember(ownern, lm.s1, 0);
+        if (!hit.found || hit.oi < 0) { return; }
+        Decl& od = this.decls.items[hit.oi];
+        if (od.node == null) { return; }
+        Node& on = *od.node;
+        if (on.list == null || hit.mi < 0 || hit.mi >= on.list.n) { return; }
+        Node& fm = on.list.items[hit.mi];
+        if (fm == null || fm.kind != kNField() || (fm.flags & kFlFinal()) == 0) { return; }
+        bool initInCtor = false;
+        if (this.curClass != null && ownerp == this.curClass && this.inCtor != 0) {
+            Node& lmo2 = lm.a;
+            Node* op = this.realExpr(lmo2);
+            if (op != null && (*op).kind == kNThis()) { initInCtor = true; }
+        }
+        if (!initInCtor) {
+            Out o = new Out(224);
+            o.putLit("cannot assign to 'final' field '");
+            if (lm.s1 != null) { o.putStr(lm.s1); }
+            o.putLit("' (read-only; only its declaring class constructor may initialize it)");
+            this.report(lm.ln, lm.cl, o.toStr());
+        }
+    }
+
+    /* ---------- 只读借用方法调用的接收者变异分析 ---------- */
+
+    public bool bodyMutatesThisSeq(Node* ownerp, Seq& list, s32 depth) {
+        if (depth > 4) { return false; }
+        if (list == null) { return false; }
+        s32 i = 0;
+        while (i < list.n) {
+            Node& n = list.items[i];
+            if (n != null && this.stmtMutatesThis(ownerp, n, depth)) { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public bool bodyMutatesThisNode(Node* ownerp, Node& n, s32 depth) {
+        if (depth > 4) { return false; }
+        if (n.kind == kNBlock()) {
+            if (n.list == null) { return false; }
+            Seq& bl0 = n.list;
+            return this.bodyMutatesThisSeq(ownerp, bl0, depth + 1);
+        }
+        return this.stmtMutatesThis(ownerp, n, depth);
+    }
+
+    public bool stmtMutatesThis(Node* ownerp, Node& n, s32 depth) {
+        if (depth > 4) { return false; }
+        s32 k = n.kind;
+        if (k == kNExprStmt()) {
+            if (n.a != null) {
+                Node& e0 = n.a;
+                return this.exprMutatesThis(ownerp, e0, depth);
+            }
+            return false;
+        }
+        if (k == kNAssign()) {
+            return this.exprMutatesThis(ownerp, n, depth);
+        }
+        if (k == kNReturn() || k == kNThrow()) {
+            if (n.a != null) {
+                Node& e1 = n.a;
+                return this.exprMutatesThis(ownerp, e1, depth);
+            }
+            return false;
+        }
+        if (k == kNBlock()) {
+            if (n.list != null) {
+                Seq& bl = n.list;
+                return this.bodyMutatesThisSeq(ownerp, bl, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNIf()) {
+            if (n.a != null) {
+                Node& ce = n.a;
+                if (this.exprMutatesThis(ownerp, ce, depth)) { return true; }
+            }
+            if (n.b != null) {
+                Node& tb = n.b;
+                if (this.bodyMutatesThisNode(ownerp, tb, depth + 1)) { return true; }
+            }
+            if (n.c != null) {
+                Node& eb = n.c;
+                if (this.bodyMutatesThisNode(ownerp, eb, depth + 1)) { return true; }
+            }
+            return false;
+        }
+        if (k == kNWhile()) {
+            if (n.a != null) {
+                Node& wc = n.a;
+                if (this.exprMutatesThis(ownerp, wc, depth)) { return true; }
+            }
+            if (n.b != null) {
+                Node& wb = n.b;
+                return this.bodyMutatesThisNode(ownerp, wb, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNFor()) {
+            if (n.a != null) {
+                Node& fi = n.a;
+                if (this.stmtMutatesThis(ownerp, fi, depth + 1)) { return true; }
+            }
+            if (n.b != null) {
+                Node& fc = n.b;
+                if (this.exprMutatesThis(ownerp, fc, depth)) { return true; }
+            }
+            if (n.c != null) {
+                Node& fs = n.c;
+                if (this.exprMutatesThis(ownerp, fs, depth)) { return true; }
+            }
+            if (n.d != null) {
+                Node& fb = n.d;
+                return this.bodyMutatesThisNode(ownerp, fb, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNForeach()) {
+            if (n.b != null) {
+                Node& fe = n.b;
+                if (this.exprMutatesThis(ownerp, fe, depth)) { return true; }
+            }
+            if (n.c != null) {
+                Node& fbody = n.c;
+                return this.bodyMutatesThisNode(ownerp, fbody, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNSwitch()) {
+            if (n.list != null) {
+                Seq& cases = n.list;
+                s32 ci = 0;
+                while (ci < cases.n) {
+                    Node& ca = cases.items[ci];
+                    if (ca != null && ca.kind == kNCase() && ca.list != null) {
+                        Seq& cal = ca.list;
+                        if (this.bodyMutatesThisSeq(ownerp, cal, depth + 1)) { return true; }
+                    }
+                    ci = ci + 1;
+                }
+            }
+            return false;
+        }
+        if (k == kNCase()) {
+            if (n.list != null) {
+                Seq& ncl = n.list;
+                return this.bodyMutatesThisSeq(ownerp, ncl, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNTry()) {
+            if (n.a != null) {
+                Node& tb = n.a;
+                if (this.stmtMutatesThis(ownerp, tb, depth + 1)) { return true; }
+            }
+            if (n.list != null) {
+                Seq& cs = n.list;
+                s32 ci2 = 0;
+                while (ci2 < cs.n) {
+                    Node& cc = cs.items[ci2];
+                    if (cc != null && cc.a != null) {
+                        Node& cb = cc.a;
+                        if (this.stmtMutatesThis(ownerp, cb, depth + 1)) { return true; }
+                    }
+                    ci2 = ci2 + 1;
+                }
+            }
+            if (n.b != null) {
+                Node& fb2 = n.b;
+                return this.stmtMutatesThis(ownerp, fb2, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNCatch()) {
+            if (n.a != null) {
+                Node& cb2 = n.a;
+                return this.stmtMutatesThis(ownerp, cb2, depth + 1);
+            }
+            return false;
+        }
+        return false;
+    }
+
+    public bool exprMutatesThis(Node* ownerp, Node& n, s32 depth) {
+        if (depth > 4) { return false; }
+        Node* rp = this.realExpr(n);
+        if (rp == null) { return false; }
+        Node& x = *rp;
+        s32 k = x.kind;
+        if (k == kNAssign()) {
+            if (x.a != null) {
+                Node& xal = x.a;
+                Node* lp = this.realExpr(xal);
+                if (lp != null && (*lp).kind == kNMember() && (*lp).a != null) {
+                    Node& lpa = (*lp).a;
+                    Node* op = this.realExpr(lpa);
+                    if (op != null && (*op).kind == kNThis()) { return true; }
+                }
+            }
+            if (x.b != null) {
+                Node& rh = x.b;
+                return this.exprMutatesThis(ownerp, rh, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNUnary() || k == kNPostfix()) {
+            if ((x.op == kOpInc() || x.op == kOpDec()) && x.a != null) {
+                Node& xao = x.a;
+                Node* up = this.realExpr(xao);
+                if (up != null && (*up).kind == kNMember() && (*up).a != null) {
+                    Node& upa = (*up).a;
+                    Node* op2 = this.realExpr(upa);
+                    if (op2 != null && (*op2).kind == kNThis()) { return true; }
+                }
+            }
+            if (x.a != null) {
+                Node& opd = x.a;
+                return this.exprMutatesThis(ownerp, opd, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNCall()) {
+            if (x.a != null) {
+                Node& fna = x.a;
+                Node* fp = this.realExpr(fna);
+                if (fp != null && (*fp).kind == kNMember() && (*fp).a != null) {
+                    Node& fpa = (*fp).a;
+                    Node* objp = this.realExpr(fpa);
+                    if (objp != null && (*objp).kind == kNThis()) {
+                        if (ownerp == null) { return true; }
+                        char[] mnm = (*fp).s1;
+                        if (mnm == null) { return true; }
+                        Node& own = *ownerp;
+                        MemberHit h = this.findMember(own, mnm, 0);
+                        if (!h.found || h.oi < 0) { return true; }
+                        Decl& od = this.decls.items[h.oi];
+                        if (od.node == null) { return true; }
+                        Node& on = *od.node;
+                        if (on.list == null || h.mi < 0 || h.mi >= on.list.n) { return true; }
+                        Node& dm = on.list.items[h.mi];
+                        if (dm == null || (dm.kind != kNMethod() && dm.kind != kNOverride())) {
+                            return true;
+                        }
+                        if (dm.a != null) {
+                            Node& mb = dm.a;
+                            if (this.bodyMutatesThisNode(ownerp, mb, depth + 1)) { return true; }
+                        }
+                    }
+                }
+            }
+            if (x.list != null) {
+                s32 ai = 0;
+                while (ai < x.list.n) {
+                    Node& arg = x.list.items[ai];
+                    Node* ap = this.realExpr(arg);
+                    if (ap != null && (*ap).kind == kNThis()) { return true; }
+                    if (this.exprMutatesThis(ownerp, arg, depth + 1)) { return true; }
+                    ai = ai + 1;
+                }
+            }
+            return false;
+        }
+        if (k == kNMember()) {
+            if (x.a != null) {
+                Node& mo = x.a;
+                return this.exprMutatesThis(ownerp, mo, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNIndex()) {
+            if (x.a != null) {
+                Node& io = x.a;
+                if (this.exprMutatesThis(ownerp, io, depth + 1)) { return true; }
+            }
+            if (x.b != null) {
+                Node& ii = x.b;
+                return this.exprMutatesThis(ownerp, ii, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNBinary() || k == kNTernary()) {
+            if (x.a != null) {
+                Node& ba = x.a;
+                if (this.exprMutatesThis(ownerp, ba, depth + 1)) { return true; }
+            }
+            if (x.b != null) {
+                Node& bb = x.b;
+                if (this.exprMutatesThis(ownerp, bb, depth + 1)) { return true; }
+            }
+            if (k == kNTernary() && x.c != null) {
+                Node& bc = x.c;
+                return this.exprMutatesThis(ownerp, bc, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNCast()) {
+            if (x.a != null) {
+                Node& co = x.a;
+                return this.exprMutatesThis(ownerp, co, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNNew()) {
+            if (x.list != null) {
+                s32 ni = 0;
+                while (ni < x.list.n) {
+                    Node& na = x.list.items[ni];
+                    if (this.exprMutatesThis(ownerp, na, depth + 1)) { return true; }
+                    ni = ni + 1;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    public bool methodMutatesThis(Node* ownerp, Node& meth, s32 depth) {
+        if (depth > 4) { return false; }
+        if (ownerp == null) { return false; }
+        if (meth.kind != kNMethod() && meth.kind != kNOverride()) { return false; }
+        if (meth.a == null) { return false; }
+        Node& mb = meth.a;
+        return this.bodyMutatesThisNode(ownerp, mb, depth);
+    }
+
+    public void checkFinalRefMethodCall(Node& m, Node* methp, Node* ownerp) {
+        if (m == null || methp == null || m.a == null) { return; }
+        Node& ma = m.a;
+        Node* rp = this.realExpr(ma);
+        if (rp == null || (*rp).kind != kNIdent() || (*rp).s1 == null) { return; }
+        Binding* rb = this.localBinding((*rp).s1);
+        if (rb == null) { return; }
+        if (!(*rb).isFinal) { return; }
+        Type* rtp = (*rb).tp;
+        if (rtp == null || (*rtp).tkind != kTyRef()) { return; }
+        Node& meth = *methp;
+        if (meth.a == null) { return; }
+        if (meth.kind != kNMethod() && meth.kind != kNOverride()) { return; }
+        if (this.methodMutatesThis(ownerp, meth, 0)) {
+            char[] mn = m.s1;
+            if (mn == null) { mn = this.lastMName; }
+            Out o = new Out(256);
+            o.putLit("cannot call method '");
+            if (mn != null) { o.putStr(mn); }
+            o.putLit("' through 'final' reference '");
+            o.putStr((*rp).s1);
+            o.putLit("': the method may modify the receiver; use a mutable 'T&' borrow (规范 10.2 只读借用)");
+            this.report(m.ln, m.cl, o.toStr());
+        }
+    }
+
     public Type checkLvalueExpr(Node& n) {
         if (n == null) { return null; }
         s32 k = n.kind;
@@ -9382,6 +10041,14 @@ class Sema {
             Binding* lb = this.localBinding(n.s1);
             if (lb == null) { return this.checkExpr(n); }
             Binding& b = *lb;
+            if (b.isFinal) {
+                Out fo = new Out(192);
+                fo.putLit("cannot assign to 'final' variable '");
+                fo.putStr(n.s1);
+                fo.putLit("' (drop 'final' or assign at its declaration — 规范 3.7)");
+                this.report(n.ln, n.cl, fo.toStr());
+                return null;
+            }
             /* 借用期间整体赋值非法 */
             if (b.state == 2 || b.state == 3) {
                 Out o = new Out(128);
@@ -9644,6 +10311,20 @@ class Sema {
                         this.report(n.ln, n.cl, o.toStr());
                         return null;
                     }
+                    if (!this.nsMemberExists(obj.s1, n.s1)) {
+                        bool builtinNs = strEq(obj.s1, "sys") || strEq(obj.s1, "memory");
+                        if (builtinNs) { return null; }
+                        Out ou = new Out(192);
+                        ou.putLit("undefined namespace member '");
+                        ou.putStr(obj.s1);
+                        ou.putLit("::");
+                        if (n.s1 != null) { ou.putStr(n.s1); }
+                        ou.putLit("' (namespace '");
+                        ou.putStr(obj.s1);
+                        ou.putLit("' must be this file's namespace or imported)");
+                        this.report(n.ln, n.cl, ou.toStr());
+                        return null;
+                    }
                 }
             }
             return null;
@@ -9845,6 +10526,7 @@ class Sema {
                             }
                         }
                     }
+                    this.checkFinalFieldAssign(lm);
                 }
             }
             Type rt = null;
@@ -10404,7 +11086,34 @@ class Sema {
             return;
         }
         if (k == kNConstruct()) {
-            if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
+            if (this.inFrom == 0) {
+                this.report(n.ln, n.cl, "construct is only allowed inside a 'from' body (规范 7.4: `construct v1, v2, v3;` is shorthand for `return new <this class>(v1, v2, v3);`)");
+            }
+            if (n.list != null) {
+                Seq& cl = n.list;
+                s32 ci = 0;
+                while (ci < cl.n) {
+                    Node& ca = cl.items[ci];
+                    Node* cap = this.realExpr(ca);
+                    if (cap != null && (*cap).kind == kNIdent() && (*cap).s1 != null) {
+                        bool ok = this.localHas((*cap).s1);
+                        if (!ok && this.curClass != null) {
+                            Node& cc = *this.curClass;
+                            if (this.classMemberExists(cc, (*cap).s1)) { ok = true; }
+                        }
+                        if (!ok) {
+                            Out co = new Out(160);
+                            co.putLit("construct arg '");
+                            co.putStr((*cap).s1);
+                            co.putLit("' is not a field or in scope");
+                            this.report((*cap).ln, (*cap).cl, co.toStr());
+                        }
+                    } else {
+                        this.checkExpr(ca);
+                    }
+                    ci = ci + 1;
+                }
+            }
             return;
         }
         if (k == kNBreak() || k == kNContinue()) { return; }
@@ -11754,10 +12463,41 @@ class Sema {
         if (c == null || c.list == null) { return; }
         Seq& list = c.list;
         char[] cn = c.s1;
+        s32 ndtor = 0;
+        if (c.ckind == kCkEnum()) {
+            s32 nctor = 0;
+            s32 ei = 0;
+            while (ei < list.n) {
+                Node& em = list.items[ei];
+                if (em != null && em.kind == kNConstructor()) {
+                    nctor = nctor + 1;
+                    if (nctor > 1) {
+                        Out oe = new Out(192);
+                        oe.putLit("enum '");
+                        if (cn != null) { oe.putStr(cn); }
+                        oe.putLit("' declares more than one constructor: enum constructors cannot be overloaded");
+                        this.report(em.ln, em.cl, oe.toStr());
+                    }
+                }
+                ei = ei + 1;
+            }
+        }
         s32 i = 0;
         while (i < list.n) {
             Node& a = list.items[i];
             if (a == null) {
+                i = i + 1;
+                continue;
+            }
+            if (a.kind == kNDestructor()) {
+                ndtor = ndtor + 1;
+                if (ndtor > 1) {
+                    Out od = new Out(192);
+                    od.putLit("class '");
+                    if (cn != null) { od.putStr(cn); }
+                    od.putLit("' declares more than one destructor (规范 7.6：一个类至多一个析构器)");
+                    this.report(a.ln, a.cl, od.toStr());
+                }
                 i = i + 1;
                 continue;
             }
@@ -11966,6 +12706,45 @@ class Sema {
                 if (this.isMultiArray(t)) {
                     this.report(m.ln, m.cl, "multidimensional arrays are not supported yet");
                 }
+                if ((c.flags & kFlCopy()) != 0) {
+                    if (t.tkind == kTyArray()) {
+                        Out oa = new Out(192);
+                        oa.putLit("copy class '");
+                        if (c.s1 != null) { oa.putStr(c.s1); }
+                        oa.putLit("' cannot have array field '");
+                        if (m.s1 != null) { oa.putStr(m.s1); }
+                        oa.putLit("' (array copy semantics undefined)");
+                        this.report(m.ln, m.cl, oa.toStr());
+                    } else if (t.tkind == kTyRef()) {
+                        Out orf = new Out(160);
+                        orf.putLit("copy class '");
+                        if (c.s1 != null) { orf.putStr(c.s1); }
+                        orf.putLit("' cannot have reference field '");
+                        if (m.s1 != null) { orf.putStr(m.s1); }
+                        orf.put(39);
+                        this.report(m.ln, m.cl, orf.toStr());
+                    } else if (t.tkind == kTyPrimary() && t.name != null &&
+                               !isBasicTypeName(t.name) && !this.isTypeParam(t.name)) {
+                        s32 fi = -1;
+                        if (t.nsqual != null) { fi = this.decls.findQual(t.nsqual, t.name); }
+                        else { fi = this.decls.find(t.name); }
+                        if (fi >= 0 && this.decls.items[fi].kind == kDkClass() &&
+                            this.decls.items[fi].node != null) {
+                            Node& fc = *this.decls.items[fi].node;
+                            if ((fc.flags & kFlCopy()) == 0) {
+                                Out of = new Out(192);
+                                of.putLit("copy class '");
+                                if (c.s1 != null) { of.putStr(c.s1); }
+                                of.putLit("' cannot have owning class field '");
+                                if (m.s1 != null) { of.putStr(m.s1); }
+                                of.putLit("' of type '");
+                                of.putStr(t.name);
+                                of.put(39);
+                                this.report(m.ln, m.cl, of.toStr());
+                            }
+                        }
+                    }
+                }
             }
             if (m.a != null) { Node& x = m.a; this.checkExpr(x); }
             if (m.b != null) {
@@ -11991,6 +12770,9 @@ class Sema {
             return;
         }
         if (m.kind == kNMethod() || m.kind == kNConstructor() || m.kind == kNDestructor()) {
+            if (m.kind == kNDestructor() && m.list != null && m.list.n > 0) {
+                this.report(m.ln, m.cl, "destructor must not have parameters");
+            }
             this.checkCallable(m);
             return;
         }
@@ -12031,7 +12813,10 @@ class Sema {
                 Type& ft = m.ty;
                 this.bindTyped(m.s1, ft);
             }
+            s32 savedFrom = this.inFrom;
+            this.inFrom = 1;
             if (m.a != null) { Node& body = m.a; this.checkStmt(body); }
+            this.inFrom = savedFrom;
             this.popScope();
             return;
         }
@@ -12124,6 +12909,279 @@ class Sema {
             return;
         }
         this.markUnimpl(m.ln, m.cl, "成员形态");
+    }
+
+    public Node* superCallOfStmt(Node& st) {
+        if (st == null || st.kind != kNExprStmt() || st.a == null) { return null; }
+        Node& sta = st.a;
+        Node* ep = this.realExpr(sta);
+        if (ep == null || (*ep).kind != kNCall() || (*ep).a == null) { return null; }
+        Node& epa = (*ep).a;
+        Node* fnp = this.realExpr(epa);
+        if (fnp != null && (*fnp).kind == kNSuper()) { return ep; }
+        return null;
+    }
+
+    public Node* firstSuperCall(Node& body) {
+        if (body.kind == kNExprStmt()) { return this.superCallOfStmt(body); }
+        if (body.kind == kNBlock() && body.list != null && body.list.n > 0) {
+            Node& first = body.list.items[0];
+            if (first != null && first.kind == kNExprStmt()) { return this.superCallOfStmt(first); }
+        }
+        return null;
+    }
+
+    public Node* scanSuperSeq(Seq& list, s32 start) {
+        s32 i = start;
+        while (i < list.n) {
+            Node& st = list.items[i];
+            if (st != null) {
+                if (st.kind == kNExprStmt()) {
+                    Node* ep = this.superCallOfStmt(st);
+                    if (ep != null) { return ep; }
+                } else if (st.kind == kNBlock() && st.list != null) {
+                    Seq& inner = st.list;
+                    Node* r = this.scanSuperSeq(inner, 0);
+                    if (r != null) { return r; }
+                }
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    public Node* lateSuperCall(Node& body) {
+        if (body.kind == kNBlock() && body.list != null) {
+            Seq& bl = body.list;
+            return this.scanSuperSeq(bl, 1);
+        }
+        return null;
+    }
+
+    public void checkCtorSuper(Node& c) {
+        if (c == null || c.s2 == null || c.list == null) { return; }
+        s32 pi = this.decls.find(c.s2);
+        if (pi < 0) { return; }
+        Decl& pd = this.decls.items[pi];
+        if (pd.kind != kDkClass() || pd.node == null) { return; }
+        Node& pc = *pd.node;
+        s32 i = 0;
+        while (i < c.list.n) {
+            Node& m = c.list.items[i];
+            if (m != null && m.kind == kNConstructor() && m.a != null) {
+                Node& mab = m.a;
+                Node* sc = this.firstSuperCall(mab);
+                Node* late = this.lateSuperCall(mab);
+                if (late != null && late != sc) {
+                    Node& ln = *late;
+                    this.report((*late).ln, (*late).cl, "'super(...)' must be the first statement of the constructor");
+                } else if (sc == null) {
+                    s32 ndecl = 0;
+                    bool found = false;
+                    if (pc.list != null) {
+                        s32 j = 0;
+                        while (j < pc.list.n) {
+                            Node& pm = pc.list.items[j];
+                            if (pm != null && pm.kind == kNConstructor()) {
+                                ndecl = ndecl + 1;
+                                Seq& pml = pm.list;
+                                if (this.paramCount(pml) == 0) { found = true; }
+                            }
+                            j = j + 1;
+                        }
+                    }
+                    if (ndecl > 0 && !found) {
+                        Out ob = new Out(200);
+                        ob.putLit("base class '");
+                        if (pc.s1 != null) { ob.putStr(pc.s1); }
+                        ob.putLit("' has no default (no-argument) constructor; call 'super(...)' explicitly");
+                        this.report(m.ln, m.cl, ob.toStr());
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    public bool exprAssignsThisField(Node& e, char[] field) {
+        Node* rp = this.realExpr(e);
+        if (rp == null) { return false; }
+        Node& x = *rp;
+        if (x.kind != kNAssign() || x.a == null) { return false; }
+        Node& xal0 = x.a;
+        Node* lp = this.realExpr(xal0);
+        if (lp == null || (*lp).kind != kNMember() || (*lp).s1 == null || (*lp).a == null) {
+            return false;
+        }
+        if (!strEq((*lp).s1, field)) { return false; }
+        Node& lpa0 = (*lp).a;
+        Node* op = this.realExpr(lpa0);
+        if (op == null || (*op).kind != kNThis()) { return false; }
+        return true;
+    }
+
+    public bool stmtListAssignsThisField(Seq& list, char[] field, s32 depth) {
+        if (depth > 64) { return false; }
+        s32 i = 0;
+        while (i < list.n) {
+            Node& st = list.items[i];
+            if (st != null && this.stmtNodeAssignsThisField(st, field, depth)) { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public bool stmtNodeAssignsThisField(Node& n, char[] field, s32 depth) {
+        if (depth > 64) { return false; }
+        s32 k = n.kind;
+        if (k == kNAssign()) { return this.exprAssignsThisField(n, field); }
+        if (k == kNExprStmt()) {
+            if (n.a != null) {
+                Node& e0 = n.a;
+                return this.exprAssignsThisField(e0, field);
+            }
+            return false;
+        }
+        if (k == kNBlock()) {
+            if (n.list != null) {
+                Seq& bl = n.list;
+                return this.stmtListAssignsThisField(bl, field, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNIf()) {
+            if (n.b != null) {
+                Node& tb = n.b;
+                if (this.stmtNodeAssignsThisField(tb, field, depth + 1)) { return true; }
+            }
+            if (n.c != null) {
+                Node& eb = n.c;
+                return this.stmtNodeAssignsThisField(eb, field, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNWhile()) {
+            if (n.b != null) {
+                Node& wb = n.b;
+                return this.stmtNodeAssignsThisField(wb, field, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNFor()) {
+            if (n.a != null) {
+                Node& fi = n.a;
+                if (this.stmtNodeAssignsThisField(fi, field, depth + 1)) { return true; }
+            }
+            if (n.c != null) {
+                Node& fs = n.c;
+                if (this.exprAssignsThisField(fs, field)) { return true; }
+            }
+            if (n.d != null) {
+                Node& fb = n.d;
+                return this.stmtNodeAssignsThisField(fb, field, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNForeach()) {
+            if (n.c != null) {
+                Node& fb = n.c;
+                return this.stmtNodeAssignsThisField(fb, field, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNSwitch()) {
+            if (n.list != null) {
+                Seq& cs = n.list;
+                s32 ci = 0;
+                while (ci < cs.n) {
+                    Node& ca = cs.items[ci];
+                    if (ca != null && ca.kind == kNCase() && ca.list != null) {
+                        Seq& cal2 = ca.list;
+                        if (this.stmtListAssignsThisField(cal2, field, depth + 1)) { return true; }
+                    }
+                    ci = ci + 1;
+                }
+            }
+            return false;
+        }
+        if (k == kNCase()) {
+            if (n.list != null) {
+                Seq& ncl2 = n.list;
+                return this.stmtListAssignsThisField(ncl2, field, depth + 1);
+            }
+            return false;
+        }
+        if (k == kNTry()) {
+            if (n.a != null) {
+                Node& tb = n.a;
+                if (this.stmtNodeAssignsThisField(tb, field, depth + 1)) { return true; }
+            }
+            if (n.list != null) {
+                Seq& cs2 = n.list;
+                s32 ci2 = 0;
+                while (ci2 < cs2.n) {
+                    Node& cc = cs2.items[ci2];
+                    if (cc != null && cc.a != null) {
+                        Node& cb = cc.a;
+                        if (this.stmtNodeAssignsThisField(cb, field, depth + 1)) { return true; }
+                    }
+                    ci2 = ci2 + 1;
+                }
+            }
+            if (n.b != null) {
+                Node& fb2 = n.b;
+                return this.stmtNodeAssignsThisField(fb2, field, depth + 1);
+            }
+            return false;
+        }
+        return false;
+    }
+
+    public void checkFinalFieldInit(Node& c) {
+        if (c == null || c.list == null || c.ckind == kCkEnum()) { return; }
+        if (c.annots != null) { return; }
+        s32 i = 0;
+        while (i < c.list.n) {
+            Node& m = c.list.items[i];
+            if (m != null && m.kind == kNField() && m.s1 != null &&
+                (m.flags & kFlFinal()) != 0 && m.b == null && m.annots == null) {
+                bool hasCtor = false;
+                s32 j = 0;
+                while (j < c.list.n) {
+                    Node& cm = c.list.items[j];
+                    if (cm != null && cm.kind == kNConstructor()) {
+                        hasCtor = true;
+                        bool ok = false;
+                        if (cm.a != null) {
+                            Node& cb = cm.a;
+                            ok = this.stmtNodeAssignsThisField(cb, m.s1, 0);
+                        }
+                        if (!ok) {
+                            Out oc = new Out(224);
+                            oc.putLit("final field '");
+                            if (c.s1 != null) { oc.putStr(c.s1); }
+                            oc.put('.');
+                            oc.putStr(m.s1);
+                            oc.putLit("' is not initialized in this constructor");
+                            this.report(cm.ln, cm.cl, oc.toStr());
+                        }
+                    }
+                    j = j + 1;
+                }
+                if (!hasCtor) {
+                    Out of = new Out(224);
+                    of.putLit("final field '");
+                    if (c.s1 != null) { of.putStr(c.s1); }
+                    of.put('.');
+                    of.putStr(m.s1);
+                    of.putLit("' has no initializer and class '");
+                    if (c.s1 != null) { of.putStr(c.s1); }
+                    of.putLit("' has no constructor");
+                    this.report(m.ln, m.cl, of.toStr());
+                }
+            }
+            i = i + 1;
+        }
     }
 
     public void checkClass(Node& c) {
@@ -12367,17 +13425,22 @@ class Sema {
             this.checkRequirements(gen);
         }
         this.checkTransformDups(c);
+        this.checkFinalFieldInit(c);
+        this.checkCtorSuper(c);
         Node* savedC = this.curClass;
+        s32 savedInCtor = this.inCtor;
         this.curClass = &c;
         if (c.list != null) {
             Seq& list = c.list;
             s32 i = 0;
             while (i < list.n) {
                 Node& m = list.items[i];
+                this.inCtor = (m != null && m.kind == kNConstructor()) ? 1 : 0;
                 this.checkMember(c, m);
                 i = i + 1;
             }
         }
+        this.inCtor = savedInCtor;
         if ((c.flags & kFlFinal()) != 0 && c.ckind == kCkAbstract()) {
             Out o = new Out(160);
             o.putLit("class '");
@@ -13019,18 +14082,19 @@ class Sema {
         while (i < items.n) {
             Node& it = items.items[i];
             if (it != null) {
-                if (it.kind == kNNamespace()) {
-                    if (this.ns == null) {
-                        if (it.s1 != null) { this.ns = copyStr(it.s1); }
-                    } else if (it.s1 != null && !strEq(this.ns, it.s1)) {
-                        this.markUnimpl(it.ln, it.cl, "多命名空间声明");
-                    }
+                if (it.kind == kNPackage()) {
+                    char[] pp = this.importPath(it);
+                    this.notePackage(pp, it.ln, it.cl);
+                } else if (it.kind == kNNamespace()) {
+                    this.noteUnitNs(it.s1, it.ln, it.cl);
                 } else if (it.kind == kNImportSimple() || it.kind == kNImportNs() ||
                            it.kind == kNImportStar2()) {
                     this.hasImports = 1;
                     char[] ip = this.importPath(it);
                     ImportEnt ie = new ImportEnt(0);
                     ie.path = ip;
+                    ie.ln = it.ln;
+                    ie.cl = it.cl;
                     if (it.kind == kNImportStar2()) {
                         ie.kind = 4;
                     } else if (it.kind == kNImportNs()) {
@@ -13045,13 +14109,8 @@ class Sema {
                     this.addImport(ie);
                 } else if (it.kind == kNLibrary()) {
                     this.isLibrary = 1;
-                    if (this.ns == null && it.list != null) {
-                        Seq& segs = it.list;
-                        if (segs.n > 0) {
-                            Node& seg = segs.items[0];
-                            if (seg != null && seg.s1 != null) { this.ns = copyStr(seg.s1); }
-                        }
-                    }
+                    char[] lnm = this.libraryName(it);
+                    this.noteUnitNs(lnm, it.ln, it.cl);
                 }
             }
             i = i + 1;
@@ -13086,7 +14145,24 @@ class Sema {
         while (i < items.n) {
             Node& it = items.items[i];
             if (it != null) {
-                if (it.kind == kNClass()) {
+                if (it.kind == kNNamespace()) {
+                    if (it.s1 != null && this.priorLibraryNs(i, it.s1)) {
+                        Out o = new Out(192);
+                        o.putLit("namespace '");
+                        o.putStr(it.s1);
+                        o.putLit("' 声明冲突：library namespace 不能再作普通 namespace 声明");
+                        this.report(it.ln, it.cl, o.toStr());
+                    }
+                } else if (it.kind == kNLibrary()) {
+                    char[] lnm = this.libraryName(it);
+                    if (lnm != null && this.priorOrdinaryNs(i, lnm)) {
+                        Out o = new Out(192);
+                        o.putLit("namespace '");
+                        o.putStr(lnm);
+                        o.putLit("' 声明冲突：既作普通 namespace 又作 library");
+                        this.report(it.ln, it.cl, o.toStr());
+                    }
+                } else if (it.kind == kNClass()) {
                     this.checkClass(it);
                 } else if (it.kind == kNMethod()) {
                     this.checkFunction(it);
@@ -13116,6 +14192,8 @@ class Sema {
 
     public void run() {
         this.collectTop();
+        this.resolveImports();
+        this.checkLibraryMain();
         this.expandAll();
         this.checkTop();
     }
