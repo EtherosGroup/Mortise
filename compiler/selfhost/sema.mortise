@@ -3,15 +3,17 @@
  *
  * 输出口径与 mortisec --check 一致：sema error 行、semantic check failed 汇总、semantic check passed、退出码
  * 对拍: compiler/tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema
- * 覆盖: 未定义标识符 / 未定义函数 / 未知类型 / 重复声明四类；注解声明父链与泛型要求诊断；其余不产出诊断
+ * 覆盖: 未定义标识符 / 未定义函数 / 未知类型 / 重复声明四类；注解声明父链与泛型要求诊断；
+ *       成员解析（字段/方法/枚举常量存在性、类名作值、类型参数成员）与注解使用点诊断；其余不产出诊断
  * 词法与语法部分复制自 selfhost/symbols.mortise（其复制自 selfhost/parser.mortise）；声明、类型与标识符补记 token 行列
  * 顶层声明收集：函数、类、枚举、接口、注解、命名空间、导入路径与成员记名
  * 类型名解析：基础类型、类型参数、本文件类/枚举/接口、本文件命名空间限定名
  * 标识符解析：块作用域局部量、形参、类字段/方法沿 extends 链、枚举常量、顶层函数/类
  * 诊断口径：行 1 起、列 0 起；同位置同文案按最近 4 条去重；拼写建议按编辑距离 ≤2
- * 未实现构造：外部导入声明、未知父类/接口、泛型实参省略或个数不符、类名作值、
- * 局部变量调用、枚举常量缺失、未识别的表达式/语句/成员形态；遇到时输出 sema unimplemented 行并以退出码 3 结束
- * 未实现检查：类型相容与隐式转换、重载解析、所有权/借用/移动、注解实参校验、泛型单态化、接口契约、枚举数据、常量折叠
+ * 未实现构造：外部导入声明、未知父类/接口、泛型实参省略或个数不符、
+ * 局部变量调用、未识别的表达式/语句/成员形态；遇到时输出 sema unimplemented 行并以退出码 3 结束
+ * 未实现检查：类型相容与隐式转换、重载解析、所有权/借用/移动、泛型单态化、接口契约、枚举数据、常量折叠、
+ * 泛型实参替换后的成员访问、跨文件成员可见性
  * --diagnostics-json 输出四类诊断与词法/解析错误的 JSON；JSON 诊断位置按 mortisec 的文本解析口径
  * 解析与检查在 64 MiB 栈的独立线程上执行，深嵌套输入不依赖主线程默认栈
  */
@@ -1966,11 +1968,14 @@ class Parser {
     }
 
     public Node parseAnnotUse() {
+        s32 at = this.idx;
         this.curTok();
         this.adv();
         s32 tn = this.expectIdent();
         if (tn < 0) { return null; }
         Node a = this.mk(kNAnnotUse());
+        a.ln = this.tl[at];
+        a.cl = this.tc[at];
         a.s1 = this.tokenText(tn);
         if (this.punctIs(0, kOpLParen())) {
             this.adv();
@@ -2912,6 +2917,8 @@ class Parser {
         if (t >= 0 && this.tk[t] == kTkPunct() && this.isAssignOp(this.tp[t])) {
             out.kind = kNAssign();
             out.op = this.tp[t];
+            out.ln = this.tl[t];
+            out.cl = this.tc[t];
             this.adv();
             out.b = this.parseAssign();
         }
@@ -2961,6 +2968,8 @@ class Parser {
             this.adv();
             Node u = this.mk(kNUnary());
             u.op = op;
+            u.ln = this.tl[t];
+            u.cl = this.tc[t];
             u.a = this.parseUnary();
             return u;
         }
@@ -3016,6 +3025,7 @@ class Parser {
                 this.adv();
                 s32 nm = this.expectIdent();
                 Node m = this.mk(kNMember());
+                if (e != null) { m.ln = e.ln; m.cl = e.cl; }
                 m.a = e;
                 if (nm >= 0) { m.s1 = this.tokenText(nm); }
                 e = m;
@@ -3028,6 +3038,7 @@ class Parser {
                 } else {
                     this.adv();
                     Node tc = this.mk(kNCall());
+                    if (e != null) { tc.ln = e.ln; tc.cl = e.cl; }
                     tc.a = e;
                     tc.targs = tg;
                     tc.list = this.parseExprList();
@@ -3037,12 +3048,14 @@ class Parser {
                 this.adv();
                 s32 nm = this.expectIdent();
                 Node m = this.mk(kNNsMember());
+                if (e != null) { m.ln = e.ln; m.cl = e.cl; }
                 m.a = e;
                 if (nm >= 0) { m.s1 = this.tokenText(nm); }
                 e = m;
             } else if (this.punctIs(0, kOpLBrack())) {
                 this.adv();
                 Node x = this.mk(kNIndex());
+                if (e != null) { x.ln = e.ln; x.cl = e.cl; }
                 x.a = e;
                 x.b = this.parseExpr();
                 this.expectPunct(kOpRBrack());
@@ -3060,12 +3073,14 @@ class Parser {
                 ty.gargs = this.parseGenericsIf();
                 this.expectPunct(kOpLParen());
                 Node nn = this.mk(kNNew());
+                if (e != null) { nn.ln = e.ln; nn.cl = e.cl; }
                 nn.ty = ty;
                 nn.list = this.parseExprList();
                 e = nn;
             } else if (this.punctIs(0, kOpLParen())) {
                 this.adv();
                 Node c = this.mk(kNCall());
+                if (e != null) { c.ln = e.ln; c.cl = e.cl; }
                 c.a = e;
                 c.list = this.parseExprList();
                 e = c;
@@ -3074,6 +3089,7 @@ class Parser {
                 this.adv();
                 Node u = this.mk(kNPostfix());
                 u.op = op;
+                if (e != null) { u.ln = e.ln; u.cl = e.cl; }
                 u.a = e;
                 e = u;
             } else {
@@ -3093,54 +3109,77 @@ class Parser {
         if (k == kTkInt()) {
             Node n = this.mk(kNIntLit());
             n.ival = this.parseIntVal(t);
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
             return n;
         }
         if (k == kTkFloat()) {
             Node n = this.mk(kNFloatLit());
             n.fval = this.parseFloatVal(t);
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
             return n;
         }
         if (k == kTkStr()) {
             Node n = this.mk(kNStringLit());
             n.s1 = this.tokenText(t);
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
             return n;
         }
         if (k == kTkChar()) {
             Node n = this.mk(kNCharLit());
             n.s1 = this.tokenText(t);
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
             return n;
         }
         if (k == kTkKwTrue()) {
             Node n = this.mk(kNBoolLit());
             n.s1 = "true";
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
             return n;
         }
         if (k == kTkKwFalse()) {
             Node n = this.mk(kNBoolLit());
             n.s1 = "false";
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
             return n;
         }
         if (k == kTkKwNull()) {
+            Node n = this.mk(kNNullLit());
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
-            return this.mk(kNNullLit());
+            return n;
         }
         if (k == kTkKwThis()) {
+            Node n = this.mk(kNThis());
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
-            return this.mk(kNThis());
+            return n;
         }
         if (k == kTkKwSuper()) {
+            Node n = this.mk(kNSuper());
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             this.adv();
-            return this.mk(kNSuper());
+            return n;
         }
         if (k == kTkKwNew()) {
             this.adv();
             Node n = this.mk(kNNew());
+            n.ln = this.tl[t];
+            n.cl = this.tc[t];
             Type ty = this.parseType();
             bool isArr = ty != null && ty.tkind == kTyArray();
             n.ty = ty;
@@ -3377,6 +3416,47 @@ s32 editDist(char[] a, char[] b, s32 limit) {
     return prev[lb];
 }
 
+/* 编辑距离（第二个参数为字面量，长度按 litLen） */
+s32 editDistL(char[] a, char[] b, s32 limit) {
+    s32 la = slen(a);
+    s32 lb = litLen(b);
+    if (la > 96 || lb > 96) { return limit + 1; }
+    s32 df = la - lb;
+    if (df < 0) { df = 0 - df; }
+    if (df > limit) { return limit + 1; }
+    s32[] prev = new s32[100];
+    s32[] cur = new s32[100];
+    s32 j = 0;
+    while (j <= lb) {
+        prev[j] = j;
+        j = j + 1;
+    }
+    s32 i = 1;
+    while (i <= la) {
+        cur[0] = i;
+        s32 rowmin = cur[0];
+        j = 1;
+        while (j <= lb) {
+            s32 cost = 1;
+            if (a[i - 1] == b[j - 1]) { cost = 0; }
+            s32 v = prev[j - 1] + cost;
+            if (prev[j] + 1 < v) { v = prev[j] + 1; }
+            if (cur[j - 1] + 1 < v) { v = cur[j - 1] + 1; }
+            cur[j] = v;
+            if (v < rowmin) { rowmin = v; }
+            j = j + 1;
+        }
+        if (rowmin > limit) { return limit + 1; }
+        j = 0;
+        while (j <= lb) {
+            prev[j] = cur[j];
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return prev[lb];
+}
+
 /* 泛型签名键与诊断用的类型文本 */
 void typeKeyInto(Out& o, Type& t) {
     if (t == null) { return; }
@@ -3533,9 +3613,13 @@ class ImportEnt {
 
 class Binding {
     public char[] name;
+    public Type* tp;
+    public Node* pnode;
 
     public Binding(char[] n) {
         this.name = n;
+        this.tp = null;
+        this.pnode = null;
     }
 }
 
@@ -3566,6 +3650,14 @@ class Scope {
     public void add(char[] name) {
         if (this.n >= this.cap) { this.grow(); }
         this.items[this.n] = new Binding(name);
+        this.n = this.n + 1;
+    }
+
+    public void addTyped(char[] name, Type* tp) {
+        if (this.n >= this.cap) { this.grow(); }
+        Binding b = new Binding(name);
+        b.tp = tp;
+        this.items[this.n] = b;
         this.n = this.n + 1;
     }
 }
@@ -3693,6 +3785,23 @@ class ErrRing {
     }
 }
 
+/* 类成员查找结果 */
+class MemberHit {
+    public s32 mi;
+    public s32 oi;
+    public bool found;
+    public bool isMethod;
+    public bool multi;
+
+    public MemberHit() {
+        this.mi = 0;
+        this.oi = -1;
+        this.found = false;
+        this.isMethod = false;
+        this.multi = false;
+    }
+}
+
 class Sema {
     public Node root;
     public char[] path;
@@ -3767,6 +3876,780 @@ class Sema {
         Diag d = new Diag(this.ef, line, col);
         d.msg = what;
         this.unimpl.add(d);
+    }
+
+    /* kNPass 包装穿透后的表达式本体 */
+    public Node* realExpr(Node* p) {
+        s32 guard = 0;
+        while (p != null && (*p).kind == kNPass() && (*p).a != null && guard < 64) {
+            p = &(*p).a;
+            guard = guard + 1;
+        }
+        return p;
+    }
+
+    /* ---------- 类型与成员解析 ---------- */
+
+    public void bindTyped(char[] name, Type& t) {
+        if (name == null || this.nscopes < 1) { return; }
+        Scope& sc = this.scopes[this.nscopes - 1];
+        sc.addTyped(name, &t);
+    }
+
+    /* 局部量/形参的声明类型：非拥有视图，未知返回 null */
+    public Type* localType(char[] name) {
+        if (name == null) { return null; }
+        s32 si = this.nscopes - 1;
+        while (si >= 0) {
+            Scope& sc = this.scopes[si];
+            s32 i = sc.n - 1;
+            while (i >= 0) {
+                Binding& b = sc.items[i];
+                if (b != null && b.name != null && strEq(b.name, name)) { return b.tp; }
+                i = i - 1;
+            }
+            si = si - 1;
+        }
+        return null;
+    }
+
+    public Type mkPrimary(char[] name) {
+        Type t = new Type();
+        t.tkind = kTyPrimary();
+        t.name = name;
+        return t;
+    }
+
+    public Type mkCharArray() {
+        Type e = new Type();
+        e.tkind = kTyPrimary();
+        e.name = "char";
+        Type t = new Type();
+        t.tkind = kTyArray();
+        t.elem = e;
+        return t;
+    }
+
+    public bool isIntegerName(char[] n) {
+        if (n == null) { return false; }
+        if (litEq(n, "u8")) { return true; }
+        if (litEq(n, "u16")) { return true; }
+        if (litEq(n, "u32")) { return true; }
+        if (litEq(n, "u64")) { return true; }
+        if (litEq(n, "s8")) { return true; }
+        if (litEq(n, "s16")) { return true; }
+        if (litEq(n, "s32")) { return true; }
+        if (litEq(n, "s64")) { return true; }
+        if (litEq(n, "usize")) { return true; }
+        if (litEq(n, "ssize")) { return true; }
+        if (litEq(n, "uptr")) { return true; }
+        if (litEq(n, "sptr")) { return true; }
+        if (litEq(n, "char")) { return true; }
+        return false;
+    }
+
+    public bool isFloatName(char[] n) {
+        if (n == null) { return false; }
+        if (litEq(n, "f32")) { return true; }
+        if (litEq(n, "f64")) { return true; }
+        return false;
+    }
+
+    public void typeTextInto(Out& o, Type& t) {
+        if (t == null) { o.putLit("<none>"); return; }
+        if (t.tkind == kTyPrimary()) {
+            if (t.name != null) { o.putStr(t.name); }
+            if (t.gargs != null && t.gargs.n > 0) {
+                o.put('<');
+                s32 i = 0;
+                while (i < t.gargs.n) {
+                    if (i > 0) { o.putLit(", "); }
+                    Node& pa = t.gargs.items[i];
+                    if (pa != null && pa.ty != null) {
+                        Type& pt = pa.ty;
+                        this.typeTextInto(o, pt);
+                    }
+                    i = i + 1;
+                }
+                o.put('>');
+            }
+            return;
+        }
+        if (t.tkind == kTyPtr()) {
+            if (t.elem == null) { o.putLit("void*"); return; }
+            Type& e = t.elem;
+            this.typeTextInto(o, e);
+            o.put('*');
+            return;
+        }
+        if (t.tkind == kTyRef()) {
+            if (t.elem == null) { o.putLit("&"); return; }
+            Type& e = t.elem;
+            this.typeTextInto(o, e);
+            o.put('&');
+            return;
+        }
+        if (t.elem == null) { o.putLit("[]"); return; }
+        Type& e = t.elem;
+        this.typeTextInto(o, e);
+        o.putLit("[]");
+    }
+
+    public char[] typeText(Type& t) {
+        Out o = new Out(48);
+        this.typeTextInto(o, t);
+        return o.toStr();
+    }
+
+    public bool typeSame(Type& a, Type& b) {
+        if (a == null || b == null) { return false; }
+        if (a.tkind != b.tkind) { return false; }
+        if (a.tkind == kTyPrimary()) {
+            if (a.name == null || b.name == null) { return false; }
+            if (!strEq(a.name, b.name)) { return false; }
+            s32 na = 0;
+            s32 nb = 0;
+            if (a.gargs != null) { na = a.gargs.n; }
+            if (b.gargs != null) { nb = b.gargs.n; }
+            if (na != nb) { return false; }
+            s32 i = 0;
+            while (i < na) {
+                Node& pa = a.gargs.items[i];
+                Node& pb = b.gargs.items[i];
+                if (pa != null && pb != null && pa.ty != null && pb.ty != null) {
+                    Type& ta = pa.ty;
+                    Type& tb = pb.ty;
+                    if (!this.typeSame(ta, tb)) { return false; }
+                }
+                i = i + 1;
+            }
+            return true;
+        }
+        if (a.elem == null || b.elem == null) { return false; }
+        Type& ae = a.elem;
+        Type& be = b.elem;
+        return this.typeSame(ae, be);
+    }
+
+    public bool typeIsSubclass(char[] sub, char[] base) {
+        if (sub == null || base == null) { return false; }
+        s32 di = this.decls.find(sub);
+        s32 guard = 0;
+        while (di >= 0 && guard < 64) {
+            guard = guard + 1;
+            Decl& d = this.decls.items[di];
+            if (d.kind != kDkClass() || d.node == null) { return false; }
+            Node& c = *d.node;
+            if (c.s2 != null && strEq(c.s2, base)) { return true; }
+            if (c.list2 != null) {
+                s32 i = 0;
+                while (i < c.list2.n) {
+                    Node& id = c.list2.items[i];
+                    if (id != null && id.s1 != null && strEq(id.s1, base)) { return true; }
+                    i = i + 1;
+                }
+            }
+            if (c.s2 == null) { return false; }
+            di = this.decls.find(c.s2);
+        }
+        return false;
+    }
+
+    public bool elemCompat(Type& dst, Type& src) {
+        if (dst == null || src == null) { return false; }
+        if (this.typeSame(dst, src)) { return true; }
+        if (dst.tkind == kTyPrimary() && src.tkind == kTyPrimary()) {
+            if (dst.name != null && src.name != null && this.typeIsSubclass(src.name, dst.name)) { return true; }
+        }
+        return false;
+    }
+
+    public bool typeCompat(Type& dst, Type& src) {
+        if (dst == null || src == null) { return false; }
+        if (src.tkind == kTyPrimary() && src.name != null && litEq(src.name, "null")) {
+            return dst.tkind == kTyPtr() || dst.tkind == kTyRef() || dst.tkind == kTyArray() ||
+                   dst.tkind == kTyPrimary();
+        }
+        if (dst.tkind == kTyPrimary() && src.tkind == kTyPrimary()) {
+            if (dst.name == null || src.name == null) { return true; }
+            if (strEq(dst.name, src.name)) { return true; }
+            if (this.isIntegerName(dst.name) && this.isIntegerName(src.name)) { return true; }
+            if (this.isFloatName(dst.name) && this.isFloatName(src.name)) { return true; }
+            if (this.isFloatName(dst.name) && this.isIntegerName(src.name)) { return true; }
+            if (this.typeIsSubclass(src.name, dst.name)) { return true; }
+            return false;
+        }
+        if ((dst.tkind == kTyPtr() && dst.elem == null) || (src.tkind == kTyPtr() && src.elem == null)) {
+            bool dok = dst.tkind == kTyPtr() || dst.tkind == kTyRef() || dst.tkind == kTyArray();
+            bool sok = src.tkind == kTyPtr() || src.tkind == kTyRef() || src.tkind == kTyArray();
+            return dok && sok;
+        }
+        if (dst.elem == null || src.elem == null) { return false; }
+        if (dst.tkind == kTyRef() && src.tkind == kTyRef()) {
+            Type& de = dst.elem;
+            Type& se = src.elem;
+            return this.elemCompat(de, se);
+        }
+        if (dst.tkind == kTyPtr() && src.tkind == kTyPtr()) {
+            Type& de = dst.elem;
+            Type& se = src.elem;
+            return this.elemCompat(de, se);
+        }
+        if ((dst.tkind == kTyPtr() && src.tkind == kTyRef()) ||
+            (dst.tkind == kTyRef() && src.tkind == kTyPtr())) {
+            Type& de = dst.elem;
+            Type& se = src.elem;
+            return this.elemCompat(de, se);
+        }
+        if ((dst.tkind == kTyPtr() && src.tkind == kTyArray()) ||
+            (dst.tkind == kTyArray() && src.tkind == kTyPtr())) {
+            Type& de = dst.elem;
+            Type& se = src.elem;
+            return this.typeSame(de, se);
+        }
+        if (dst.tkind == kTyPtr() || dst.tkind == kTyRef() || dst.tkind == kTyArray()) {
+            return this.typeSame(dst, src);
+        }
+        return false;
+    }
+
+    /* 类型参数声明节点（要求列表取自节点 list） */
+    public void addTypeParamNode(char[] name, Node* pn) {
+        if (name == null) { return; }
+        if (this.ntps >= this.tcap) {
+            s32 nc = this.tcap + this.tcap;
+            Binding[] ni = new Binding[nc];
+            s32 i = 0;
+            while (i < this.ntps) {
+                ni[i] = this.tps[i];
+                i = i + 1;
+            }
+            this.tps = ni;
+            this.tcap = nc;
+        }
+        Binding b = new Binding(name);
+        b.pnode = pn;
+        this.tps[this.ntps] = b;
+        this.ntps = this.ntps + 1;
+    }
+
+    public Node* typeParamNode(char[] name) {
+        if (name == null) { return null; }
+        s32 i = 0;
+        while (i < this.ntps) {
+            Binding& b = this.tps[i];
+            if (b != null && b.name != null && strEq(b.name, name)) { return b.pnode; }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    public char[] typeParamHintText(Type& t) {
+        if (t == null || t.tkind != kTyPrimary() || t.name == null) { return null; }
+        if (!this.isTypeParam(t.name)) { return null; }
+        return copyLit(" (type parameter has no constraint; add 'require X' to access members, 规范 9.2)");
+    }
+
+    /* 类型参数要求的第一个类/接口声明下标 */
+    public s32 firstBoundClassDecl(Node* pn) {
+        if (pn == null) { return -1; }
+        Node& pa = *pn;
+        if (pa.list == null) { return -1; }
+        s32 i = 0;
+        while (i < pa.list.n) {
+            Node& bn = pa.list.items[i];
+            if (bn != null && bn.ty != null) {
+                Type& bt = bn.ty;
+                if (bt.tkind == kTyPrimary() && bt.name != null && !isBasicTypeName(bt.name)) {
+                    s32 di = -1;
+                    if (bt.nsqual != null) { di = this.decls.findQual(bt.nsqual, bt.name); }
+                    else { di = this.decls.find(bt.name); }
+                    if (di >= 0 && this.decls.items[di].kind == kDkClass()) { return di; }
+                }
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /* 接收者类型的类声明下标（主类型名解析到本文件类） */
+    public s32 classDeclOfType(Type& t) {
+        if (t == null || t.tkind != kTyPrimary() || t.name == null) { return -1; }
+        if (isBasicTypeName(t.name)) { return -1; }
+        s32 di = -1;
+        if (t.nsqual != null) { di = this.decls.findQual(t.nsqual, t.name); }
+        else { di = this.decls.find(t.name); }
+        if (di < 0) { return -1; }
+        if (this.decls.items[di].kind != kDkClass()) { return -1; }
+        return di;
+    }
+
+    /* 去掉引用外壳；返回拥有副本 */
+    public Type derefType(Type& t) {
+        if (t == null) { return null; }
+        Type* p = &t;
+        s32 guard = 0;
+        while (p != null && (*p).tkind == kTyRef() && guard < 8) {
+            p = &(*p).elem;
+            guard = guard + 1;
+        }
+        if (p == null) { return null; }
+        Type& dref = *p;
+        return this.copyType(dref);
+    }
+
+    /* 类型参数替换：成员声明类型按接收者实参替换；返回拥有副本 */
+    public Type substType(Type& t, Node& clsNode, Type& recv) {
+        if (t == null) { return null; }
+        if (recv == null || recv.gargs == null || recv.gargs.n == 0) { return this.copyType(t); }
+        if (clsNode.gen == null || clsNode.gen.n == 0) { return this.copyType(t); }
+        if (t.tkind == kTyPrimary() && t.name != null && t.gargs == null) {
+            s32 i = 0;
+            while (i < clsNode.gen.n) {
+                Node& gp = clsNode.gen.items[i];
+                if (gp != null && gp.s1 != null && strEq(gp.s1, t.name)) {
+                    if (i < recv.gargs.n) {
+                        Node& ga = recv.gargs.items[i];
+                        if (ga != null && ga.ty != null) {
+                            Type& gat = ga.ty;
+                            return this.copyType(gat);
+                        }
+                    }
+                    return this.copyType(t);
+                }
+                i = i + 1;
+            }
+            return this.copyType(t);
+        }
+        if (t.tkind == kTyPtr() || t.tkind == kTyRef() || t.tkind == kTyArray()) {
+            if (t.elem == null) { return this.copyType(t); }
+            Type& te = t.elem;
+            Type we = this.substType(te, clsNode, recv);
+            Type w = new Type();
+            w.tkind = t.tkind;
+            w.elem = we;
+            return w;
+        }
+        return this.copyType(t);
+    }
+
+    /* 成员类型：字段类型 / 方法返回类型 / 枚举常量即枚举类型；返回拥有副本 */
+    public Type memberTypeOf(Node& m, Node& owner, Type& recv) {
+        Type ft = null;
+        if (m.kind == kNField() || m.kind == kNMethod() || m.kind == kNOverride()) {
+            if (m.ty != null) {
+                Type& mt = m.ty;
+                ft = this.copyType(mt);
+            }
+        } else if (m.kind == kNEnumConst()) {
+            ft = this.mkPrimary(owner.s1);
+        }
+        if (ft == null) { return null; }
+        return this.substType(ft, owner, recv);
+    }
+
+    /* 同名方法计数（重载调用不做返回类型判定） */
+    public s32 countMemberMethods(Node& c, char[] name, s32 depth) {
+        s32 n = 0;
+        if (name == null || depth > 32) { return 0; }
+        s32 ci = this.declIndexOf(c);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n) {
+                    Node& m = cn.list.items[i];
+                    if (m != null) {
+                        bool isM = (m.kind == kNMethod() || m.kind == kNOverride() || m.kind == kNIteration());
+                        if (isM) {
+                            char[] mn = this.memberName(m);
+                            bool match = false;
+                            if (mn != null && strEq(mn, name)) { match = true; }
+                            if (!match && m.kind == kNIteration() && litEq(name, "__iteration")) { match = true; }
+                            if (!match && m.kind == kNOverride() && m.s2 != null && strEq(m.s2, name)) { match = true; }
+                            if (match) { n = n + 1; }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            if (cn.ckind == kCkInterface() && cn.list2 != null && depth < 16) {
+                s32 e = 0;
+                while (e < cn.list2.n) {
+                    Node& id = cn.list2.items[e];
+                    if (id != null && id.s1 != null) {
+                        s32 ii = this.decls.find(id.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass() && this.decls.items[ii].node != null) {
+                            Node& pc = *this.decls.items[ii].node;
+                            n = n + this.countMemberMethods(pc, name, depth + 1);
+                        }
+                    }
+                    e = e + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        return n;
+    }
+
+    /* 沿父类链查找成员（字段/方法/override/iteration）；返回声明下标与成员序号 */
+    public MemberHit findMember(Node& c, char[] name, s32 depth) {
+        MemberHit hit = new MemberHit();
+        bool done = false;
+        if (name == null || depth > 32) { done = true; }
+        s32 ci = -1;
+        if (!done) { ci = this.declIndexOf(c); }
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32 && !done) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { ci = -1; continue; }
+            Node& cn = *cd.node;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n && !done) {
+                    Node& m = cn.list.items[i];
+                    if (m != null) {
+                        char[] mn = this.memberName(m);
+                        bool ok = false;
+                        if (mn != null && strEq(mn, name)) { ok = true; }
+                        if (!ok && m.kind == kNIteration() && litEq(name, "__iteration")) { ok = true; }
+                        if (!ok && m.kind == kNOverride() && m.s2 != null && strEq(m.s2, name)) { ok = true; }
+                        if (ok) {
+                            hit.mi = i;
+                            hit.oi = ci;
+                            hit.found = true;
+                            hit.isMethod = (m.kind == kNMethod() || m.kind == kNOverride() ||
+                                            m.kind == kNIteration());
+                            if (hit.isMethod && this.countMemberMethods(c, name, 0) > 1) { hit.multi = true; }
+                            done = true;
+                        }
+                    }
+                    if (!done) { i = i + 1; }
+                }
+            }
+            if (!done && cn.ckind == kCkInterface() && cn.list2 != null && depth < 16) {
+                s32 e = 0;
+                while (e < cn.list2.n && !done) {
+                    Node& id = cn.list2.items[e];
+                    if (id != null && id.s1 != null) {
+                        s32 ii = this.decls.find(id.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass()) {
+                            Node* pn = this.decls.items[ii].node;
+                            if (pn != null) {
+                                Node& pc = *pn;
+                                MemberHit h2 = this.findMember(pc, name, depth + 1);
+                                if (h2.found) {
+                                    hit.mi = h2.mi;
+                                    hit.oi = h2.oi;
+                                    hit.found = true;
+                                    hit.isMethod = h2.isMethod;
+                                    done = true;
+                                }
+                            }
+                        }
+                    }
+                    if (!done) { e = e + 1; }
+                }
+            }
+            if (!done) { ci = this.parentIndexOf(ci); }
+        }
+        return hit;
+    }
+
+    /* 成员名拼写建议（沿父类链，编辑距离 ≤2；set 前缀不给建议） */
+    public char[] memberTypoHint(Node& cls, char[] name) {
+        if (name == null || slen(name) < 3) { return null; }
+        if (name[0] == 115 && name[1] == 101 && name[2] == 116) { return null; }
+        char[] best = null;
+        s32 bestd = 3;
+        Node* cp = &cls;
+        s32 guard = 0;
+        while (cp != null && guard < 64) {
+            guard = guard + 1;
+            Node& cn = *cp;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n) {
+                    Node& m = cn.list.items[i];
+                    if (m != null) {
+                        char[] mn = this.memberName(m);
+                        if (mn == null && m.kind == kNConstructor()) { mn = m.s1; }
+                        if (mn != null && !strEq(mn, name)) {
+                            s32 d = editDist(name, mn, 2);
+                            if (d < bestd) { bestd = d; best = mn; }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            if (cn.s2 == null) {
+                cp = null;
+            } else {
+                s32 pi = this.decls.find(cn.s2);
+                if (pi >= 0 && this.decls.items[pi].kind == kDkClass()) { cp = this.decls.items[pi].node; }
+                else { cp = null; }
+            }
+        }
+        if (best == null || bestd > 2) { return null; }
+        Out o = new Out(64);
+        o.putLit(" (did you mean '");
+        o.putStr(best);
+        o.putLit("'?)");
+        return o.toStr();
+    }
+
+    /* 枚举常量拼写建议（沿父链，编辑距离 ≤2） */
+    public char[] enumConstTypoHint(Node& ec, char[] name) {
+        if (name == null || slen(name) < 2) { return null; }
+        char[] best = null;
+        s32 bestd = 3;
+        Node* cp = &ec;
+        s32 guard = 0;
+        while (cp != null && guard < 64) {
+            guard = guard + 1;
+            Node& cn = *cp;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n) {
+                    Node& m = cn.list.items[i];
+                    if (m != null && m.kind == kNEnumConst() && m.s1 != null && !strEq(m.s1, name)) {
+                        s32 d = editDist(name, m.s1, 2);
+                        if (d < bestd) { bestd = d; best = m.s1; }
+                    }
+                    i = i + 1;
+                }
+            }
+            if (cn.s2 == null) {
+                cp = null;
+            } else {
+                s32 pi = this.decls.find(cn.s2);
+                if (pi >= 0 && this.decls.items[pi].kind == kDkClass()) { cp = this.decls.items[pi].node; }
+                else { cp = null; }
+            }
+        }
+        if (best == null || bestd > 2) { return null; }
+        Out o = new Out(64);
+        o.putLit(" (did you mean '");
+        o.putStr(best);
+        o.putLit("'?)");
+        return o.toStr();
+    }
+
+    /* 枚举类名前缀（Color / ns::Color）的声明下标 */
+    public s32 enumPrefixDecl(Node& obj) {
+        s32 di = -1;
+        if (obj.kind == kNIdent()) {
+            if (obj.s1 == null || this.localHas(obj.s1)) { return -1; }
+            di = this.decls.find(obj.s1);
+        } else if (obj.kind == kNNsMember()) {
+            if (obj.s1 == null) { return -1; }
+            if (obj.a != null && obj.a.kind == kNIdent() && obj.a.s1 != null) {
+                di = this.decls.findQual(obj.a.s1, obj.s1);
+            }
+            if (di < 0) { di = this.decls.find(obj.s1); }
+        }
+        if (di < 0) { return -1; }
+        Decl& d = this.decls.items[di];
+        if (d.kind != kDkClass() || d.node == null) { return -1; }
+        Node& cn = *d.node;
+        if (cn.ckind != kCkEnum()) { return -1; }
+        return di;
+    }
+
+    /* 类名作值的成员访问：类静态成员不支持 */
+    public void reportClassStatic(char[] cname, char[] mname, s32 ln, s32 cl) {
+        Out o = new Out(192);
+        o.putLit("'");
+        if (cname != null) { o.putStr(cname); }
+        o.putLit("' is a class, not a value; class static members are not supported (call '");
+        if (mname != null) { o.putStr(mname); }
+        o.putLit("' on an instance, or define a top-level function)");
+        this.report(ln, cl, o.toStr());
+    }
+
+    /* 成员访问的类型判定与诊断；callee 非 0 表示调用位置 */
+    public Type memberOnClass(Node& cls, Node& m, s32 callee, Type& recv) {
+        char[] name = m.s1;
+        if (name == null) { return null; }
+        char[] cname = cls.s1;
+        MemberHit hit = this.findMember(cls, name, 0);
+        if (callee != 0 && hit.found && hit.isMethod && hit.multi) { return null; }
+        char[] hint = this.memberTypoHint(cls, name);
+        if (!hit.found) {
+            Out o = new Out(160);
+            o.putLit("class '");
+            if (cname != null) { o.putStr(cname); }
+            if (callee != 0) { o.putLit("' has no method '"); }
+            else { o.putLit("' has no member '"); }
+            o.putStr(name);
+            o.put(39);
+            if (hint != null) { o.putStr(hint); }
+            this.report(m.ln, m.cl, o.toStr());
+            return null;
+        }
+        if (callee != 0 && !hit.isMethod) {
+            Out o = new Out(160);
+            o.putLit("class '");
+            if (cname != null) { o.putStr(cname); }
+            o.putLit("' has no method '");
+            o.putStr(name);
+            o.put(39);
+            if (hint != null) { o.putStr(hint); }
+            this.report(m.ln, m.cl, o.toStr());
+            return null;
+        }
+        if (callee == 0 && hit.isMethod) {
+            Out o = new Out(160);
+            o.putLit("class '");
+            if (cname != null) { o.putStr(cname); }
+            o.putLit("' has no field '");
+            o.putStr(name);
+            o.put(39);
+            this.report(m.ln, m.cl, o.toStr());
+            return null;
+        }
+        if (hit.oi < 0) { return null; }
+        Decl& od = this.decls.items[hit.oi];
+        if (od.node == null) { return null; }
+        Node& ow = *od.node;
+        if (ow.list == null || hit.mi < 0 || hit.mi >= ow.list.n) { return null; }
+        Node& mb = ow.list.items[hit.mi];
+        return this.memberTypeOf(mb, ow, recv);
+    }
+
+    public Type memberOnType(Type& ot, Node& m, s32 callee) {
+        if (ot == null) { return null; }
+        Type tt = this.derefType(ot);
+        if (tt == null || tt.tkind != kTyPrimary() || tt.name == null) { return null; }
+        char[] nm = tt.name;
+        if (isBasicTypeName(nm)) {
+            Out o = new Out(64);
+            o.putLit("'");
+            o.putStr(nm);
+            o.putLit("' is not a class");
+            this.report(m.ln, m.cl, o.toStr());
+            return null;
+        }
+        if (this.isTypeParam(nm)) {
+            Node* pn = this.typeParamNode(nm);
+            s32 bd = this.firstBoundClassDecl(pn);
+            if (bd < 0) {
+                Out o = new Out(96);
+                o.putLit("'");
+                o.putStr(nm);
+                o.putLit("' is not a class");
+                char[] th = this.typeParamHintText(tt);
+                if (th != null) { o.putStr(th); }
+                this.report(m.ln, m.cl, o.toStr());
+                return null;
+            }
+            s32 foundIdx = -1;
+            s32 nfound = 0;
+            if (pn != null) {
+                Node& pa = *pn;
+                if (pa.list != null) {
+                    s32 bi = 0;
+                    while (bi < pa.list.n) {
+                        Node& bn = pa.list.items[bi];
+                        if (bn != null && bn.ty != null) {
+                            Type& bt = bn.ty;
+                            if (bt.tkind == kTyPrimary() && bt.name != null && !isBasicTypeName(bt.name)) {
+                                s32 di = -1;
+                                if (bt.nsqual != null) { di = this.decls.findQual(bt.nsqual, bt.name); }
+                                else { di = this.decls.find(bt.name); }
+                                if (di >= 0 && this.decls.items[di].kind == kDkClass() &&
+                                    this.decls.items[di].node != null) {
+                                    Node& bc = *this.decls.items[di].node;
+                                    MemberHit bh = this.findMember(bc, m.s1, 0);
+                                    if (bh.found) {
+                                        nfound = nfound + 1;
+                                        foundIdx = di;
+                                    }
+                                }
+                            }
+                        }
+                        bi = bi + 1;
+                    }
+                }
+            }
+            if (nfound == 1) {
+                Node& bcls = *this.decls.items[foundIdx].node;
+                return this.memberOnClass(bcls, m, callee, tt);
+            }
+            if (nfound > 1) { return null; }
+            Node& fcls = *this.decls.items[bd].node;
+            return this.memberOnClass(fcls, m, callee, tt);
+        }
+        s32 ci = this.classDeclOfType(tt);
+        if (ci < 0) { return null; }
+        Node& cls = *this.decls.items[ci].node;
+        return this.memberOnClass(cls, m, callee, tt);
+    }
+
+    /* 成员访问表达式：返回成员类型的拥有副本；callee 非 0 表示调用目标 */
+    public Type checkMemberExpr(Node& m, s32 callee) {
+        if (m.a == null) { return null; }
+        Node& obj = m.a;
+        char[] name = m.s1;
+        if (name == null) {
+            this.checkExpr(obj);
+            return null;
+        }
+        if (obj.kind == kNIdent() || obj.kind == kNNsMember()) {
+            s32 ei = this.enumPrefixDecl(obj);
+            if (ei >= 0) {
+                Node& ec = *this.decls.items[ei].node;
+                if (!this.enumHasConst(ec, name)) {
+                    Out o = new Out(160);
+                    o.putLit("enum '");
+                    if (ec.s1 != null) { o.putStr(ec.s1); }
+                    o.putLit("' has no constant '");
+                    o.putStr(name);
+                    o.put(39);
+                    char[] eh = this.enumConstTypoHint(ec, name);
+                    if (eh != null) { o.putStr(eh); }
+                    this.report(m.ln, m.cl, o.toStr());
+                    return null;
+                }
+                if (ec.s1 == null) { return null; }
+                return this.mkPrimary(ec.s1);
+            }
+        }
+        if (obj.kind == kNIdent() && obj.s1 != null && !this.localHas(obj.s1)) {
+            if (this.ns != null && strEq(obj.s1, this.ns)) { return null; }
+            s32 di = this.decls.find(obj.s1);
+            if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
+                Decl& d = this.decls.items[di];
+                if (d.node != null) {
+                    Node& cn = *d.node;
+                    if (cn.ckind == kCkEnum()) {
+                        if (!this.enumHasConst(cn, name)) {
+                            Out o = new Out(160);
+                            o.putLit("enum '");
+                            if (cn.s1 != null) { o.putStr(cn.s1); }
+                            o.putLit("' has no constant '");
+                            o.putStr(name);
+                            o.put(39);
+                            char[] eh2 = this.enumConstTypoHint(cn, name);
+                            if (eh2 != null) { o.putStr(eh2); }
+                            this.report(m.ln, m.cl, o.toStr());
+                            return null;
+                        }
+                        if (cn.s1 == null) { return null; }
+                        return this.mkPrimary(cn.s1);
+                    }
+                    this.reportClassStatic(obj.s1, name, m.ln, m.cl);
+                    return null;
+                }
+            }
+        }
+        Type ot = this.checkExpr(obj);
+        return this.memberOnType(ot, m, callee);
     }
 
     /* ---------- 注解展开 ---------- */
@@ -4194,7 +5077,7 @@ class Sema {
         s32 i = 0;
         while (i < gen.n) {
             Node& pa = gen.items[i];
-            if (pa != null && pa.s1 != null) { this.addTypeParam(pa.s1); }
+            if (pa != null && pa.s1 != null) { this.addTypeParamNode(pa.s1, &pa); }
             i = i + 1;
         }
     }
@@ -4603,35 +5486,100 @@ class Sema {
         this.report(n.ln, n.cl, m);
     }
 
-    public void checkExpr(Node& n) {
-        if (n == null) { return; }
+    /* 顶层函数/类构造调用的结果类型 */
+    public Type callReturnOf(Node& fn) {
+        if (fn == null || fn.s1 == null) { return null; }
+        s32 di = this.decls.find(fn.s1);
+        if (di < 0) { return null; }
+        Decl& d = this.decls.items[di];
+        if (d.node == null) { return null; }
+        if (d.kind == kDkFunc()) {
+            s32 same = 0;
+            s32 k = 0;
+            while (k < this.decls.n) {
+                Decl& d2 = this.decls.items[k];
+                if (d2.kind == kDkFunc() && d2.name != null && strEq(d2.name, fn.s1)) { same = same + 1; }
+                k = k + 1;
+            }
+            if (same > 1) { return null; }
+            Node& f = *d.node;
+            if (f.ty == null) { return null; }
+            Type& ft = f.ty;
+            return this.copyType(ft);
+        }
+        if (d.kind == kDkClass()) {
+            Node& c = *d.node;
+            if (c.s1 == null) { return null; }
+            return this.mkPrimary(c.s1);
+        }
+        return null;
+    }
+
+    public Type checkExpr(Node& n) {
+        if (n == null) { return null; }
         s32 k = n.kind;
         if (k == kNPass()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
-            return;
+            if (n.a != null) { Node& x = n.a; return this.checkExpr(x); }
+            return null;
         }
-        if (k == kNIntLit() || k == kNFloatLit() || k == kNStringLit() || k == kNCharLit() ||
-            k == kNBoolLit() || k == kNNullLit() || k == kNThis() || k == kNSuper() ||
-            k == kNFill()) {
-            return;
+        if (k == kNIntLit()) { return this.mkPrimary("s32"); }
+        if (k == kNFloatLit()) { return this.mkPrimary("f64"); }
+        if (k == kNStringLit()) { return this.mkCharArray(); }
+        if (k == kNCharLit()) { return this.mkPrimary("char"); }
+        if (k == kNBoolLit()) { return this.mkPrimary("bool"); }
+        if (k == kNNullLit()) { return this.mkPrimary("null"); }
+        if (k == kNFill()) { return null; }
+        if (k == kNThis()) {
+            if (this.curClass == null) { return null; }
+            Node& cc = *this.curClass;
+            if (cc.s1 == null) { return null; }
+            return this.mkPrimary(cc.s1);
         }
+        if (k == kNSuper()) { return null; }
         if (k == kNIdent()) {
             Node& nd = n;
             this.checkIdentRef(nd);
-            return;
+            if (nd.s1 == null) { return null; }
+            if (this.localHas(nd.s1)) {
+                Type* lp = this.localType(nd.s1);
+                if (lp == null) { return null; }
+                Type& lb = *lp;
+                return this.copyType(lb);
+            }
+            if (this.curClass != null) {
+                Node& cc = *this.curClass;
+                MemberHit hit = this.findMember(cc, nd.s1, 0);
+                if (hit.found && !hit.isMethod && hit.oi >= 0) {
+                    Decl& hd = this.decls.items[hit.oi];
+                    if (hd.node != null) {
+                        Node& ho = *hd.node;
+                        if (ho.list != null && hit.mi >= 0 && hit.mi < ho.list.n) {
+                            Node& hm = ho.list.items[hit.mi];
+                            return this.memberTypeOf(hm, ho, null);
+                        }
+                    }
+                }
+            }
+            return null;
         }
         if (k == kNNew()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
             if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
-            return;
+            if (n.ty == null) { return null; }
+            Type& nt = n.ty;
+            return this.copyType(nt);
         }
         if (k == kNCall()) {
+            Type rt = null;
             if (n.a != null) {
                 Node& fn = n.a;
                 if (fn.kind == kNIdent()) {
                     this.checkCallName(fn);
+                    rt = this.callReturnOf(fn);
+                } else if (fn.kind == kNMember()) {
+                    rt = this.checkMemberExpr(fn, 1);
                 } else {
-                    this.checkExpr(fn);
+                    rt = this.checkExpr(fn);
                 }
             }
             if (n.targs != null) {
@@ -4647,81 +5595,99 @@ class Sema {
                 }
             }
             if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
-            return;
+            return rt;
         }
         if (k == kNMember()) {
-            if (n.a != null) {
-                Node& obj = n.a;
-                if (obj.kind == kNIdent() && obj.s1 != null) {
-                    if (this.localHas(obj.s1)) {
-                        this.checkExpr(obj);
-                        return;
-                    }
-                    if (!this.localHas(obj.s1) && this.ns != null && strEq(obj.s1, this.ns)) {
-                        return;
-                    }
-                    s32 di = this.decls.find(obj.s1);
-                    if (di >= 0) {
-                        Decl& d = this.decls.items[di];
-                        if (d.kind == kDkClass()) {
-                            if (d.node == null) { return; }
-                            Node& cn = *d.node;
-                            if (cn.ckind == kCkEnum()) {
-                                char[] mn = n.s1;
-                                if (mn == null || !this.enumHasConst(cn, mn)) {
-                                    this.markUnimpl(n.ln, n.cl, "枚举常量解析");
-                                }
-                                return;
-                            }
-                            this.markUnimpl(n.ln, n.cl, "类静态成员");
-                            return;
-                        }
-                    } else if (this.hasImports != 0) {
-                        this.markUnimpl(obj.ln, obj.cl, "外部导入声明未加载");
-                        return;
-                    }
-                }
-                this.checkExpr(obj);
-            }
-            return;
+            return this.checkMemberExpr(n, 0);
         }
         if (k == kNNsMember()) {
             if (n.a != null) {
                 Node& obj = n.a;
-                if (obj.kind != kNIdent()) { this.checkExpr(obj); }
+                if (obj.kind != kNIdent()) {
+                    this.checkExpr(obj);
+                } else if (obj.s1 != null && !this.localHas(obj.s1)) {
+                    s32 di = this.decls.find(obj.s1);
+                    if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
+                        Out o = new Out(192);
+                        o.putLit("'");
+                        o.putStr(obj.s1);
+                        o.putLit("::");
+                        if (n.s1 != null) { o.putStr(n.s1); }
+                        o.putLit("' — '");
+                        o.putStr(obj.s1);
+                        o.putLit("' is a class, not a namespace; class static members are not supported (call '");
+                        if (n.s1 != null) { o.putStr(n.s1); }
+                        o.putLit("' on an instance, or define a top-level function)");
+                        this.report(n.ln, n.cl, o.toStr());
+                        return null;
+                    }
+                }
             }
-            return;
+            return null;
         }
         if (k == kNIndex()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
+            Type at = null;
+            if (n.a != null) { Node& x = n.a; at = this.checkExpr(x); }
             if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
-            return;
+            if (at == null) { return null; }
+            if (at.tkind == kTyArray() || at.tkind == kTyPtr()) {
+                if (at.elem == null) { return null; }
+                Type& ee = at.elem;
+                return this.copyType(ee);
+            }
+            if (at.tkind == kTyRef()) {
+                if (at.elem == null) { return null; }
+                Type& ie = at.elem;
+                if (ie.tkind == kTyArray() || ie.tkind == kTyPtr()) {
+                    if (ie.elem == null) { return null; }
+                    Type& e2 = ie.elem;
+                    return this.copyType(e2);
+                }
+            }
+            return null;
         }
         if (k == kNUnary() || k == kNPostfix()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
-            return;
+            Type at = null;
+            if (n.a != null) { Node& x = n.a; at = this.checkExpr(x); }
+            if (k == kNUnary()) {
+                if (n.op == kOpStar()) {
+                    if (at == null) { return null; }
+                    if (at.tkind == kTyPtr() || at.tkind == kTyRef()) {
+                        if (at.elem == null) { return null; }
+                        Type& ue = at.elem;
+                        return this.copyType(ue);
+                    }
+                    return null;
+                }
+                if (n.op == kOpNot()) { return this.mkPrimary("bool"); }
+            }
+            if (at == null) { return null; }
+            return at;
         }
         if (k == kNBinary() || k == kNAssign()) {
             if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
             if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
-            return;
+            return null;
         }
         if (k == kNTernary()) {
             if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
             if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
             if (n.c != null) { Node& z = n.c; this.checkExpr(z); }
-            return;
+            return null;
         }
         if (k == kNCast()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
             if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
-            return;
+            if (n.ty == null) { return null; }
+            Type& ct = n.ty;
+            return this.copyType(ct);
         }
         if (k == kNTypeNode()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
-            return;
+            return null;
         }
         this.markUnimpl(n.ln, n.cl, "表达式形态");
+        return null;
     }
 
     /* ---------- 语句 ---------- */
@@ -4747,7 +5713,10 @@ class Sema {
         }
         if (k == kNVarDecl()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
-            if (n.s1 != null) { this.bind(n.s1); }
+            if (n.s1 != null && n.ty != null) {
+                Type& bt = n.ty;
+                this.bindTyped(n.s1, bt);
+            }
             if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
             return;
         }
@@ -4780,7 +5749,10 @@ class Sema {
             if (n.a != null) {
                 Node& v = n.a;
                 if (v.ty != null) { Type& t = v.ty; this.checkType(t); }
-                if (v.s1 != null) { this.bind(v.s1); }
+                if (v.s1 != null && v.ty != null) {
+                    Type& vt = v.ty;
+                    this.bindTyped(v.s1, vt);
+                }
             }
             if (n.b != null) { Node& col = n.b; this.checkExpr(col); }
             if (n.c != null) { Node& body = n.c; this.checkStmt(body); }
@@ -4835,7 +5807,10 @@ class Sema {
         if (k == kNCatch()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
             this.pushScope();
-            if (n.s1 != null) { this.bind(n.s1); }
+            if (n.s1 != null && n.ty != null) {
+                Type& ct2 = n.ty;
+                this.bindTyped(n.s1, ct2);
+            }
             if (n.a != null) { Node& body = n.a; this.checkStmt(body); }
             this.popScope();
             return;
@@ -4889,7 +5864,10 @@ class Sema {
                 Node& pa = ps.items[i];
                 if (pa != null) {
                     if (pa.ty != null) { Type& pt = pa.ty; this.checkType(pt); }
-                    if (pa.s1 != null) { this.bind(pa.s1); }
+                    if (pa.s1 != null && pa.ty != null) {
+                        Type& bt = pa.ty;
+                        this.bindTyped(pa.s1, bt);
+                    }
                 }
                 i = i + 1;
             }
@@ -5125,6 +6103,7 @@ class Sema {
         if (m.kind == kNField()) {
             if (m.ty != null) { Type& t = m.ty; this.checkType(t); }
             if (m.a != null) { Node& x = m.a; this.checkExpr(x); }
+            if (m.b != null) { Node& x = m.b; this.checkExpr(x); }
             return;
         }
         if (m.kind == kNMethod() || m.kind == kNConstructor() || m.kind == kNDestructor()) {
@@ -5143,7 +6122,10 @@ class Sema {
                     Node& pa = ps.items[i];
                     if (pa != null) {
                         if (pa.ty != null) { Type& pt = pa.ty; this.checkType(pt); }
-                        if (pa.s1 != null) { this.bind(pa.s1); }
+                        if (pa.s1 != null && pa.ty != null) {
+                            Type& bt = pa.ty;
+                            this.bindTyped(pa.s1, bt);
+                        }
                     }
                     i = i + 1;
                 }
@@ -5161,7 +6143,10 @@ class Sema {
         if (m.kind == kNFrom()) {
             if (m.ty != null) { Type& t = m.ty; this.checkType(t); }
             this.pushScope();
-            if (m.s1 != null) { this.bind(m.s1); }
+            if (m.s1 != null && m.ty != null) {
+                Type& ft = m.ty;
+                this.bindTyped(m.s1, ft);
+            }
             if (m.a != null) { Node& body = m.a; this.checkStmt(body); }
             this.popScope();
             return;
@@ -5179,7 +6164,6 @@ class Sema {
     }
 
     public void checkClass(Node& c) {
-        this.expandAnnotations(c);
         s32 savedT = this.ntps;
         if (c.gen != null) { Seq& gen = c.gen; this.addTypeParams(gen); }
         if (c.s2 != null) {
@@ -5287,11 +6271,426 @@ class Sema {
             while (i < ps.n) {
                 Node& pa = ps.items[i];
                 if (pa != null) {
-                    if (pa.ty != null) { Type& t = pa.ty; this.checkType(t); }
-                    if (pa.b != null) { Node& x = pa.b; this.checkExpr(x); }
+                    bool ok = false;
+                    if (pa.ty != null) {
+                        Type& t = pa.ty;
+                        this.checkType(t);
+                        if (pa.s1 != null) {
+                            ok = this.annotParamTypeOk(t);
+                            if (!ok) {
+                                Out o = new Out(192);
+                                o.putLit("annotation parameter '");
+                                o.putStr(pa.s1);
+                                o.putLit("' must have a compile-time constant type (char[] string or scalar), got '");
+                                this.typeTextInto(o, t);
+                                o.put(39);
+                                this.report(pa.ln, pa.cl, o.toStr());
+                            }
+                        }
+                    }
+                    if (ok && pa.b != null) {
+                        Node& x = pa.b;
+                        s32 dln = x.ln;
+                        s32 dcl = x.cl;
+                        Node& xr0 = x;
+                        Node* xr = this.realExpr(&xr0);
+                        if (xr != null) {
+                            dln = (*xr).ln;
+                            dcl = (*xr).cl;
+                        }
+                        Type vt = this.checkExpr(x);
+                        bool bad = false;
+                        if (vt != null && pa.ty != null) {
+                            Type& ptv = pa.ty;
+                            bad = !this.typeCompat(ptv, vt);
+                        }
+                        if (bad) {
+                            Out o = new Out(192);
+                            o.putLit("annotation parameter '");
+                            if (pa.s1 != null) { o.putStr(pa.s1); }
+                            o.putLit("' default value type mismatch: expected '");
+                            Type& pt = pa.ty;
+                            this.typeTextInto(o, pt);
+                            o.putLit("', got '");
+                            this.typeTextInto(o, vt);
+                            o.put(39);
+                            this.report(dln, dcl, o.toStr());
+                        }
+                    }
                 }
                 i = i + 1;
             }
+        }
+    }
+
+    public bool annotParamTypeOk(Type& t) {
+        if (t == null) { return false; }
+        if (t.tkind == kTyPrimary() && t.name != null) {
+            if (this.isIntegerName(t.name)) { return true; }
+            if (this.isFloatName(t.name)) { return true; }
+            if (litEq(t.name, "bool")) { return true; }
+            return false;
+        }
+        if (t.tkind == kTyArray() && t.elem != null) {
+            Type& e = t.elem;
+            if (e.tkind == kTyPrimary() && e.name != null && litEq(e.name, "char")) { return true; }
+        }
+        return false;
+    }
+
+    /* ---------- 注解使用点 ---------- */
+
+    public Node* annotParamLookup(Node& ad, char[] pname, s32 depth) {
+        if (pname == null || depth > 8) { return null; }
+        if (ad.list != null) {
+            s32 i = 0;
+            while (i < ad.list.n) {
+                Node& p = ad.list.items[i];
+                if (p != null && p.s1 != null && strEq(p.s1, pname)) { return &p; }
+                i = i + 1;
+            }
+        }
+        if (ad.list2 != null) {
+            s32 e = 0;
+            while (e < ad.list2.n) {
+                Node& id = ad.list2.items[e];
+                if (id != null && id.s1 != null) {
+                    s32 di = this.annotationDeclIndex(id.s1);
+                    if (di >= 0 && this.decls.items[di].node != null) {
+                        Node& pd = *this.decls.items[di].node;
+                        Node* hit = this.annotParamLookup(pd, pname, depth + 1);
+                        if (hit != null) { return hit; }
+                    }
+                }
+                e = e + 1;
+            }
+        }
+        return null;
+    }
+
+    public char[] annotParamTypoHint(Node& ad, char[] name) {
+        if (name == null || slen(name) < 3) { return null; }
+        char[] best = null;
+        s32 bestd = 3;
+        if (ad.list != null) {
+            s32 i = 0;
+            while (i < ad.list.n) {
+                Node& p = ad.list.items[i];
+                if (p != null && p.s1 != null && !strEq(p.s1, name)) {
+                    s32 d = editDist(name, p.s1, 2);
+                    if (d < bestd) { bestd = d; best = p.s1; }
+                }
+                i = i + 1;
+            }
+        }
+        if (ad.list2 != null) {
+            s32 e = 0;
+            while (e < ad.list2.n) {
+                Node& id = ad.list2.items[e];
+                if (id != null && id.s1 != null) {
+                    s32 di = this.decls.find(id.s1);
+                    if (di >= 0 && this.decls.items[di].kind == kDkAnnot() && this.decls.items[di].node != null) {
+                        Node& pd = *this.decls.items[di].node;
+                        if (pd.list != null) {
+                            s32 k = 0;
+                            while (k < pd.list.n) {
+                                Node& p2 = pd.list.items[k];
+                                if (p2 != null && p2.s1 != null && !strEq(p2.s1, name)) {
+                                    s32 d2 = editDist(name, p2.s1, 2);
+                                    if (d2 < bestd) { bestd = d2; best = p2.s1; }
+                                }
+                                k = k + 1;
+                            }
+                        }
+                    }
+                }
+                e = e + 1;
+            }
+        }
+        if (best == null || bestd > 2) { return null; }
+        Out o = new Out(64);
+        o.putLit(" (did you mean '");
+        o.putStr(best);
+        o.putLit("'?)");
+        return o.toStr();
+    }
+
+    public char[] annotNameTypoHint(char[] name) {
+        if (name == null || slen(name) < 3) { return null; }
+        char[] best = null;
+        s32 bestd = 3;
+        s32 bestKind = -1;
+        if (!litEq(name, "Getter")) {
+            s32 d1 = editDistL(name, "Getter", 2);
+            if (d1 < bestd) { bestd = d1; bestKind = 0; }
+        }
+        if (!litEq(name, "Setter")) {
+            s32 d2 = editDistL(name, "Setter", 2);
+            if (d2 < bestd) { bestd = d2; bestKind = 1; }
+        }
+        if (!litEq(name, "Data")) {
+            s32 d3 = editDistL(name, "Data", 2);
+            if (d3 < bestd) { bestd = d3; bestKind = 2; }
+        }
+        s32 di = 0;
+        while (di < this.decls.n) {
+            Decl& d = this.decls.items[di];
+            if (d.kind == kDkAnnot() && d.name != null && !strEq(d.name, name)) {
+                s32 dist = editDist(name, d.name, 2);
+                if (dist < bestd) { bestd = dist; best = d.name; bestKind = -1; }
+            }
+            di = di + 1;
+        }
+        if (best == null && bestKind < 0) { return null; }
+        if (bestd > 2) { return null; }
+        Out o = new Out(64);
+        o.putLit(" (did you mean '@");
+        if (best != null) { o.putStr(best); }
+        else if (bestKind == 0) { o.putLit("Getter"); }
+        else if (bestKind == 1) { o.putLit("Setter"); }
+        else { o.putLit("Data"); }
+        o.putLit("'?)");
+        return o.toStr();
+    }
+
+    public void checkAnnotArgs(Node& ad, Node& au, char[] aname) {
+        s32 np = 0;
+        s32 ne = 0;
+        if (ad.list != null) { np = ad.list.n; }
+        if (ad.list2 != null) { ne = ad.list2.n; }
+        if (np == 0 && ne == 0 && au.list != null) {
+            Out o = new Out(128);
+            o.putLit("annotation '@");
+            if (aname != null) { o.putStr(aname); }
+            o.putLit("' takes no parameters");
+            this.report(au.ln, au.cl, o.toStr());
+            return;
+        }
+        if (au.list != null) {
+            Seq& args = au.list;
+            s32 i = 0;
+            while (i < args.n) {
+                Node& arg = args.items[i];
+                if (arg != null) {
+                    bool named = (arg.kind == kNAssign());
+                    char[] pname = null;
+                    Node* valp = null;
+                    s32 eln = arg.ln;
+                    s32 ecl = arg.cl;
+                    if (named) {
+                        if (arg.a != null) {
+                            Node& la0 = arg.a;
+                            Node* la = this.realExpr(&la0);
+                            if (la != null && (*la).kind == kNIdent()) { pname = (*la).s1; }
+                        }
+                        if (arg.b != null) { valp = &arg.b; }
+                    } else {
+                        valp = &arg;
+                        Node& ar0 = arg;
+                        Node* re = this.realExpr(&ar0);
+                        if (re != null) {
+                            eln = (*re).ln;
+                            ecl = (*re).cl;
+                        }
+                    }
+                    Node* pa = null;
+                    if (pname != null) { pa = this.annotParamLookup(ad, pname, 0); }
+                    if (pname != null && pa == null) {
+                        Out o = new Out(160);
+                        o.putLit("annotation '@");
+                        if (aname != null) { o.putStr(aname); }
+                        o.putLit("' has no parameter '");
+                        o.putStr(pname);
+                        o.put(39);
+                        char[] ph = this.annotParamTypoHint(ad, pname);
+                        if (ph != null) { o.putStr(ph); }
+                        this.report(arg.ln, arg.cl, o.toStr());
+                    } else if (pname == null && (np > 0 || ne > 0)) {
+                        Out o = new Out(160);
+                        o.putLit("annotation '@");
+                        if (aname != null) { o.putStr(aname); }
+                        o.putLit("' parameters must be given by name (name = value)");
+                        this.report(eln, ecl, o.toStr());
+                    } else if (pa != null && valp != null) {
+                        Node* pp = pa;
+                        Node& pnode = *pp;
+                        Node* vp = valp;
+                        Node& vnode = *vp;
+                        Type vt = this.checkExpr(vnode);
+                        bool bad = false;
+                        if (vt != null && pnode.ty != null) {
+                            Type& ptv = pnode.ty;
+                            bad = !this.typeCompat(ptv, vt);
+                        }
+                        if (bad) {
+                            Out o = new Out(192);
+                            o.putLit("annotation parameter '");
+                            if (pname != null) { o.putStr(pname); }
+                            o.putLit("' expects '");
+                            Type& pt = pnode.ty;
+                            this.typeTextInto(o, pt);
+                            o.putLit("', got '");
+                            this.typeTextInto(o, vt);
+                            o.put(39);
+                            this.report(arg.ln, arg.cl, o.toStr());
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        this.annotCheckRequired(ad, ad, au, 0);
+    }
+
+    public void annotCheckRequired(Node& orig, Node& cur, Node& au, s32 depth) {
+        if (depth > 8) { return; }
+        if (cur.list != null) {
+            s32 i = 0;
+            while (i < cur.list.n) {
+                Node& p = cur.list.items[i];
+                if (p != null && p.s1 != null && p.b == null) {
+                    Node* o = this.annotParamLookup(orig, p.s1, 0);
+                    if (o != null && o == &p) {
+                        bool given = false;
+                        if (au.list != null) {
+                            s32 k = 0;
+                            while (k < au.list.n && !given) {
+                                Node& arg = au.list.items[k];
+                                if (arg != null && arg.kind == kNAssign() && arg.a != null) {
+                                    Node& la0 = arg.a;
+                                    Node* la = this.realExpr(&la0);
+                                    if (la != null && (*la).kind == kNIdent() && (*la).s1 != null &&
+                                        strEq((*la).s1, p.s1)) {
+                                        given = true;
+                                    }
+                                }
+                                k = k + 1;
+                            }
+                        }
+                        if (!given) {
+                            Out oo = new Out(192);
+                            oo.putLit("annotation '@");
+                            if (au.s1 != null) { oo.putStr(au.s1); }
+                            oo.putLit("' parameter '");
+                            oo.putStr(p.s1);
+                            oo.putLit("' has no default and is missing");
+                            this.report(au.ln, au.cl, oo.toStr());
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        if (cur.list2 != null) {
+            s32 e = 0;
+            while (e < cur.list2.n) {
+                Node& id = cur.list2.items[e];
+                if (id != null && id.s1 != null) {
+                    s32 di = this.annotationDeclIndex(id.s1);
+                    if (di >= 0 && this.decls.items[di].node != null) {
+                        Node& pd = *this.decls.items[di].node;
+                        this.annotCheckRequired(orig, pd, au, depth + 1);
+                    }
+                }
+                e = e + 1;
+            }
+        }
+    }
+
+    public void checkAnnotUse(Node& au) {
+        char[] name = au.s1;
+        if (name == null) { return; }
+        if (this.annotationInScope(name)) {
+            s32 di = this.annotationDeclIndex(name);
+            if (di < 0) {
+                if (au.list != null && au.list.n > 0) {
+                    Out o = new Out(128);
+                    o.putLit("annotation '@");
+                    o.putStr(name);
+                    o.putLit("' takes no parameters");
+                    this.report(au.ln, au.cl, o.toStr());
+                }
+                return;
+            }
+            Decl& dd = this.decls.items[di];
+            if (dd.node == null) {
+                if (au.list != null && au.list.n > 0) {
+                    Out o0 = new Out(128);
+                    o0.putLit("annotation '@");
+                    o0.putStr(name);
+                    o0.putLit("' takes no parameters");
+                    this.report(au.ln, au.cl, o0.toStr());
+                }
+                return;
+            }
+            Node& ad = *dd.node;
+            this.checkAnnotArgs(ad, au, name);
+            return;
+        }
+        if (this.builtinAnnotation(name)) {
+            Out o = new Out(256);
+            o.putLit("annotation '@");
+            o.putStr(name);
+            o.putLit("' is not imported: add `import mortise.util.annotation.data::");
+            o.putStr(name);
+            o.putLit(";` (内置注解位于包 mortise.util.annotation 的 namespace data —— 规范 4.2/15.1)");
+            this.report(au.ln, au.cl, o.toStr());
+            return;
+        }
+        s32 di2 = this.decls.find(name);
+        if (di2 >= 0) {
+            Out o = new Out(96);
+            o.putLit("'");
+            o.putStr(name);
+            o.putLit("' is not an annotation");
+            this.report(au.ln, au.cl, o.toStr());
+            return;
+        }
+        Out o = new Out(160);
+        o.putLit("unknown annotation '@");
+        o.putStr(name);
+        o.put(39);
+        char[] h = this.annotNameTypoHint(name);
+        if (h != null) { o.putStr(h); }
+        this.report(au.ln, au.cl, o.toStr());
+    }
+
+    public void checkAnnotUses(Seq& uses) {
+        if (uses == null) { return; }
+        s32 i = 0;
+        while (i < uses.n) {
+            Node& a = uses.items[i];
+            if (a != null && a.kind == kNAnnotUse() && a.s1 != null && slen(a.s1) > 0) {
+                this.checkAnnotUse(a);
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 注解预扫描：使用点检查、声明参数校验与成员合成 */
+    public void expandAll() {
+        if (this.root == null || this.root.list == null) { return; }
+        Seq& items = this.root.list;
+        s32 i = 0;
+        while (i < items.n) {
+            Node& it = items.items[i];
+            if (it != null) {
+                if (it.kind == kNClass()) {
+                    if (it.annots != null) {
+                        Seq& us = it.annots;
+                        this.checkAnnotUses(us);
+                    }
+                    this.expandAnnotations(it);
+                } else if (it.kind == kNMethod()) {
+                    if (it.annots != null) {
+                        Seq& us2 = it.annots;
+                        this.checkAnnotUses(us2);
+                    }
+                } else if (it.kind == kNAnnotDecl()) {
+                    this.checkAnnotDecl(it);
+                }
+            }
+            i = i + 1;
         }
     }
 
@@ -5510,8 +6909,6 @@ class Sema {
                     this.checkClass(it);
                 } else if (it.kind == kNMethod()) {
                     this.checkFunction(it);
-                } else if (it.kind == kNAnnotDecl()) {
-                    this.checkAnnotDecl(it);
                 } else if (it.kind == kNInstanceDecl()) {
                     if (it.ty != null) { Type& t = it.ty; this.checkType(t); }
                 }
@@ -5522,6 +6919,7 @@ class Sema {
 
     public void run() {
         this.collectTop();
+        this.expandAll();
         this.checkTop();
     }
 }

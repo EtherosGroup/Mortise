@@ -30,8 +30,8 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 73 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
-             注解声明与泛型要求 5）
+    sema     SEMA_COVERED 列出的 106 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+             注解声明与泛型要求 5、成员解析 15、注解使用点 18）
     codegen  全部 463 个正例
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
@@ -64,7 +64,7 @@ GROUPS = [
 ]
 
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
-# 注解声明与泛型要求 5）
+# 注解声明与泛型要求 5、成员解析 15、注解使用点 18）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -144,10 +144,45 @@ SEMA_COVERED = {
     "require_duplicate",
     "require_pointer",
     "require_type_param",
+    # 成员解析：字段/方法/枚举常量存在性、类名作值、类型参数成员
+    "assign_to_method_name",
+    "class_static_dot",
+    "class_static_ns",
+    "enum_const_typo_hint",
+    "enum_no_such_constant",
+    "generic_unbounded_member",
+    "lvalue_enum_no_constant",
+    "lvalue_missing_member",
+    "member_not_function",
+    "member_on_non_class",
+    "member_read_on_non_class",
+    "member_typo_hint",
+    "member_write_on_non_class",
+    "method_as_field_read",
+    "no_such_field",
+    # 注解使用点与声明参数：未知注解、未导入内置注解、参数名/类型/默认值、无参注解带实参
+    "annot_default_type",
+    "annot_missing",
+    "annot_missing_param",
+    "annot_name_typo_hint",
+    "annot_no_setter_final",
+    "annot_not_imported",
+    "annot_param_type",
+    "annot_setter_final",
+    "annot_unknown",
+    "annot_unknown_param",
+    "annotation_builtin_no_params",
+    "annotation_local_no_params",
+    "annotation_param_positional",
+    "annotation_param_type",
+    "final_field_setter",
+    "not_an_annotation",
+    "old_copy_annotation",
+    "unknown_annotation",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因
-# 当前为空：注解展开与泛型要求夹具已进入覆盖子集，其余跳过项由首条诊断自动归类
+# 当前为空：注解展开、泛型要求、成员解析与注解使用点夹具已进入覆盖子集，其余跳过项由首条诊断自动归类
 SKIP = {}
 
 # 四类诊断的消息前缀
