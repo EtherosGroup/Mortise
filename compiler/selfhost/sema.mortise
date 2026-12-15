@@ -13390,28 +13390,30 @@ class Sema {
         if (k == kNNsMember()) {
             if (n.a != null) {
                 Node& obj = n.a;
-                if (obj.kind != kNIdent()) {
+                char[] qns = null;
+                if (obj.kind == kNIdent() || obj.kind == kNMember() || obj.kind == kNNsMember()) { qns = this.nsQualOf(obj); }
+                if (qns == null) {
                     this.checkExpr(obj);
-                } else if (obj.s1 != null && !this.localHas(obj.s1)) {
-                    s32 di = this.findTop(obj.s1);
+                } else if (!this.localHas(qns)) {
+                    s32 di = this.findTop(qns);
                     if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
                         Out o = new Out(192);
                         o.putLit("'");
-                        o.putStr(obj.s1);
+                        o.putStr(qns);
                         o.putLit("::");
                         if (n.s1 != null) { o.putStr(n.s1); }
                         o.putLit("' — '");
-                        o.putStr(obj.s1);
+                        o.putStr(qns);
                         o.putLit("' is a class, not a namespace; class static members are not supported (call '");
                         if (n.s1 != null) { o.putStr(n.s1); }
                         o.putLit("' on an instance, or define a top-level function)");
                         this.report(n.ln, n.cl, o.toStr());
                         return null;
                     }
-                    s32 qany = this.findTopQualAny(obj.s1, n.s1);
+                    s32 qany = this.findTopQualAny(qns, n.s1);
                     if (qany >= 0 && this.decls.items[qany].kind == kDkClass()) {
                         Out vo = new Out(192);
-                        vo.putLit("'"); vo.putStr(obj.s1); vo.putLit("::");
+                        vo.putLit("'"); vo.putStr(qns); vo.putLit("::");
                         if (n.s1 != null) { vo.putStr(n.s1); }
                         vo.putLit("' is not a value");
                         this.report(n.ln, n.cl, vo.toStr());
@@ -13421,12 +13423,12 @@ class Sema {
                     s32 dpi = 0;
                     while (dpi < this.decls.n) {
                         Decl& dpx = this.decls.items[dpi];
-                        if (dpx.ns != null && strEq(dpx.ns, obj.s1) && dpx.name != null && strEq(dpx.name, n.s1)) {
+                        if (dpx.ns != null && strEq(dpx.ns, qns) && dpx.name != null && strEq(dpx.name, n.s1)) {
                             s32 pkgSeen = 0;
                             s32 dpj = 0;
                             while (dpj < dpi) {
                                 Decl& dpy = this.decls.items[dpj];
-                                if (dpy.ns != null && strEq(dpy.ns, obj.s1) && dpy.name != null && strEq(dpy.name, n.s1) &&
+                                if (dpy.ns != null && strEq(dpy.ns, qns) && dpy.name != null && strEq(dpy.name, n.s1) &&
                                     this.sameNsIdentity(dpx, dpy)) { pkgSeen = 1; }
                                 dpj = dpj + 1;
                             }
@@ -13436,22 +13438,22 @@ class Sema {
                     }
                     if (npkgCount > 1) {
                         Out ao = new Out(192);
-                        ao.putLit("ambiguous namespace member '"); ao.putStr(obj.s1); ao.putLit("::");
+                        ao.putLit("ambiguous namespace member '"); ao.putStr(qns); ao.putLit("::");
                         if (n.s1 != null) { ao.putStr(n.s1); }
                         ao.putLit("' (matches several imported packages)");
                         this.report(n.ln, n.cl, ao.toStr());
                         return null;
                     }
-                    if (!this.nsMemberExists(obj.s1, n.s1)) {
-                        bool builtinNs = strEq(obj.s1, "sys") || strEq(obj.s1, "memory");
+                    if (!this.nsMemberExistsQual(qns, n.s1)) {
+                        bool builtinNs = strEq(qns, "sys") || strEq(qns, "memory");
                         if (builtinNs) { return null; }
                         Out ou = new Out(192);
                         ou.putLit("undefined namespace member '");
-                        ou.putStr(obj.s1);
+                        ou.putStr(qns);
                         ou.putLit("::");
                         if (n.s1 != null) { ou.putStr(n.s1); }
                         ou.putLit("' (namespace '");
-                        ou.putStr(obj.s1);
+                        ou.putStr(qns);
                         ou.putLit("' must be this file's namespace or imported)");
                         this.report(n.ln, n.cl, ou.toStr());
                         return null;
