@@ -16,7 +16,7 @@
   --outdir DIR         oracle 输出目录（默认 /tmp/selfhost-sema-oracle）
   --oracle DIR         --check 时改读已录制的输出（与 --outdir 同根）
   --diagnostics-json   oracle 与 impl 都使用 --diagnostics-json
-  --only GROUPS        逗号分隔的组名 sema / codegen
+  --only GROUPS        逗号分隔的组名 sema / codegen / multi / lib / stdlib
   --limit N            每组最多 N 个文件
   --list-skip          列出子集外文件与原因
   --verbose            逐文件打印结果
@@ -56,6 +56,7 @@
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -66,6 +67,9 @@ COMPILER = Path(__file__).resolve().parents[2]
 GROUPS = [
     ("sema", "tests/sema"),
     ("codegen", "tests/codegen"),
+    ("multi", "tests/multi"),
+    ("lib", "tests/lib"),
+    ("stdlib", "tests/stdlib"),
 ]
 
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
@@ -527,41 +531,132 @@ def skip_reason(group, rel):
     return None
 
 
-def all_files(only):
+def read_tokens(path):
+    out = []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        out.extend(line.split())
+    return out
+
+
+def make_case(group, rel, inputs, expect_sema=None, libs=None):
+    return {
+        "group": group,
+        "rel": rel,
+        "inputs": inputs,
+        "expect_sema": expect_sema,
+        "libs": libs or [],
+    }
+
+
+def lib_cases():
+    # 库单元源码检查、消费侧 --lib 元数据检查与 .sema 期望
+    cases = []
+    d = COMPILER / "tests/lib"
+    for p in sorted(d.glob("*.mortise")):
+        rel = p.relative_to(COMPILER).as_posix()
+        if p.stem.startswith("consume_"):
+            continue
+        cases.append(make_case("lib", rel, [rel]))
+    for p in sorted(d.glob("consume_*.mortise")):
+        rel = p.relative_to(COMPILER).as_posix()
+        lib = p.stem[len("consume_"):]
+        if lib == "bad_ns":
+            lib = "lib_math"
+        if lib == "extend_external":
+            lib = "lib_math"
+        if lib == "iface_impl":
+            lib = "lib_math"
+        if lib == "member_self":
+            lib = "lib_math"
+        if lib == "missing_member":
+            lib = "lib_math"
+        if lib == "unknown_annot":
+            lib = "lib_math"
+        obj = "build/selfhost-libconsume/" + lib + ".o"
+        exp = p.with_suffix(".sema")
+        exp_rel = exp.relative_to(COMPILER).as_posix() if exp.is_file() else None
+        cases.append(make_case("lib", rel, [rel], exp_rel, [obj]))
+    return cases
+
+
+def init_lib_skips():
+    d = COMPILER / "tests/lib"
+    for p in sorted(d.glob("consume_*.mortise")):
+        SKIP[p.relative_to(COMPILER).as_posix()] = "--lib 元数据加载未实现（原型忽略 --lib 参数）"
+    for p in sorted(d.glob("app_*.mortise")):
+        SKIP[p.relative_to(COMPILER).as_posix()] = "消费侧依赖 --lib 元数据；原型未实现"
+    cross = [
+        "lib_amb_kid", "lib_amb_mid", "lib_dep_user", "lib_derived_kid",
+        "lib_genchain_b", "lib_gennest_a", "lib_iface_child", "lib_iface_impl",
+        "lib_ximpl", "lib_xparent_kid",
+    ]
+    for name in cross:
+        SKIP["tests/lib/" + name + ".mortise"] = "跨库导入父库命名空间；需 --lib 元数据"
+
+
+def collect_cases(only, limit, apply_skip=True):
     names = set(only) if only else {g for g, _ in GROUPS}
     unknown = names - {g for g, _ in GROUPS}
     if unknown:
         die("未知组: " + ", ".join(sorted(unknown)))
-    result = []
+    cases = []
     for group, rel_dir in GROUPS:
         if group not in names:
             continue
         d = COMPILER / rel_dir
         if not d.is_dir():
             die("语料目录不存在: " + str(d))
-        for p in sorted(d.glob("*.mortise")):
-            result.append((group, p.relative_to(COMPILER).as_posix()))
-    return result
-
-
-def collect(only, limit):
-    names = set(only) if only else {g for g, _ in GROUPS}
-    files = []
-    for group, rel in all_files(names):
-        if skip_reason(group, rel) is not None:
-            continue
-        if group == "sema":
-            exp = expected_sema(rel)
-            if exp is None:
-                die("缺少 .sema 期望: " + rel)
-        files.append((group, rel))
+        if group in ("sema", "codegen"):
+            for p in sorted(d.glob("*.mortise")):
+                rel = p.relative_to(COMPILER).as_posix()
+                if skip_reason(group, rel) is not None:
+                    continue
+                exp = None
+                if group == "sema":
+                    exp = p.with_suffix(".sema").relative_to(COMPILER).as_posix()
+                    if not (COMPILER / exp).is_file():
+                        die("缺少 .sema 期望: " + rel)
+                cases.append(make_case(group, rel, [rel], exp))
+        elif group == "multi":
+            items = []
+            for lf in sorted(d.glob("*.sema.files")):
+                base = lf.name[:-len(".sema.files")]
+                toks = read_tokens(lf)
+                inputs = ["tests/multi/" + t for t in toks]
+                rel = "tests/multi/" + base + ".sema"
+                exp = "tests/multi/" + base + ".sema"
+                if not (COMPILER / exp).is_file():
+                    exp = None
+                items.append(make_case(group, rel, inputs, exp))
+            for lf in sorted(d.glob("*.files")):
+                if lf.name.endswith(".sema.files"):
+                    continue
+                base = lf.name[:-len(".files")]
+                toks = read_tokens(lf)
+                inputs = ["tests/multi/" + t for t in toks]
+                items.append(make_case(group, "tests/multi/" + base, inputs))
+            items.sort(key=lambda c: c["rel"])
+            cases.extend(items)
+        elif group == "stdlib":
+            for lf in sorted(d.glob("*.files")):
+                base = lf.name[:-len(".files")]
+                toks = read_tokens(lf)
+                inputs = [os.path.normpath(t) for t in toks]
+                cases.append(make_case(group, "tests/stdlib/" + base, inputs))
+        elif group == "lib":
+            cases.extend(lib_cases())
+    if apply_skip:
+        cases = [c for c in cases if skip_reason(c["group"], c["rel"]) is None]
     if limit and limit > 0:
         out = []
         for group, _ in GROUPS:
-            picked = [x for x in files if x[0] == group]
+            picked = [c for c in cases if c["group"] == group]
             out.extend(picked[:limit])
-        files = out
-    return files
+        cases = out
+    return cases
 
 
 def run_cmd(cmd, cwd, timeout=120):
@@ -580,20 +675,34 @@ def run_cmd(cmd, cwd, timeout=120):
         return "timeout", b"", "超时".encode("utf-8")
 
 
-def run_oracle(exe, rel, mode):
+def case_argv(case, mode, is_oracle):
+    argv = []
     if mode == "json":
-        return run_cmd([str(exe), "--diagnostics-json", rel], COMPILER)
-    return run_cmd([str(exe), "--check", rel], COMPILER)
+        argv.append("--diagnostics-json")
+    elif is_oracle:
+        argv.append("--check")
+    i = 0
+    while i < len(case["libs"]):
+        argv.append("--lib")
+        argv.append(case["libs"][i])
+        i = i + 1
+    argv.extend(case["inputs"])
+    return argv
 
 
-def run_impl(exe, rel, mode):
-    if mode == "json":
-        return run_cmd([str(exe), "--diagnostics-json", rel], COMPILER)
-    return run_cmd([str(exe), rel], COMPILER)
+def run_oracle(exe, case, mode):
+    return run_cmd([str(exe)] + case_argv(case, mode, True), COMPILER)
+
+
+def run_impl(exe, case, mode):
+    return run_cmd([str(exe)] + case_argv(case, mode, False), COMPILER)
 
 
 def record_paths(outdir, mode, group, rel):
-    stem = Path(rel).stem
+    if group in ("sema", "codegen"):
+        stem = Path(rel).stem
+    else:
+        stem = rel.replace("/", "_").replace("..", "up")
     base = Path(outdir) / mode / group / stem
     return base.with_suffix(".out"), base.with_suffix(".err"), base.with_suffix(".rc")
 
@@ -684,38 +793,53 @@ def report_file(rel, oracle, impl):
     report_stream("stderr", o_err, i_err)
 
 
-def check_expected(rel, oracle, mode):
+def check_expected(case, oracle, mode):
     if mode != "check":
         return True
-    exp = expected_sema(rel)
-    if exp is None:
+    exp_rel = case.get("expect_sema")
+    if not exp_rel:
         return True
+    p = COMPILER / exp_rel
+    if not p.is_file():
+        return True
+    exp = p.read_bytes()
     got = oracle[1] + oracle[2]
     if got == exp:
         return True
-    print("oracle 输出与 .sema 期望不一致: " + rel)
+    print("oracle 输出与 .sema 期望不一致: " + exp_rel)
     report_stream("期望", exp, got)
     return False
 
 
 def group_totals(names):
     totals = {}
-    for group, rel_dir in GROUPS:
+    for group, _ in GROUPS:
         if group not in names:
             continue
-        d = COMPILER / rel_dir
-        totals[group] = len(list(d.glob("*.mortise")))
+        totals[group] = len(collect_cases([group], 0, False))
     return totals
 
 
 def print_skip_list(names):
     count = 0
-    for group, rel in all_files(names):
-        reason = skip_reason(group, rel)
-        if reason is None:
+    for group, rel_dir in GROUPS:
+        if group not in names:
             continue
-        count += 1
-        print("跳过  " + rel + " 原因: " + reason)
+        if group in ("sema", "codegen"):
+            for p in sorted((COMPILER / rel_dir).glob("*.mortise")):
+                rel = p.relative_to(COMPILER).as_posix()
+                reason = skip_reason(group, rel)
+                if reason is None:
+                    continue
+                count += 1
+                print("跳过  " + rel + " 原因: " + reason)
+        else:
+            for c in collect_cases([group], 0):
+                reason = SKIP.get(c["rel"])
+                if reason is None:
+                    continue
+                count += 1
+                print("跳过  " + c["rel"] + " 原因: " + reason)
     print("子集外合计: " + str(count))
 
 
@@ -723,16 +847,18 @@ def cmd_record(args):
     exe = resolve_exe(args.compiler, "build/mortisec")
     if exe is None:
         die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
-    files = collect(args.only, args.limit)
+    files = collect_cases(args.only, args.limit)
     if not files:
         die("覆盖子集为空")
     outdir = Path(args.outdir)
     started = time.time()
-    for group, rel in files:
-        one = run_oracle(exe, rel, args.mode)
-        if group == "sema" and not check_expected(rel, one, args.mode):
+    for case in files:
+        group = case["group"]
+        rel = case["rel"]
+        one = run_oracle(exe, case, args.mode)
+        if not check_expected(case, one, args.mode):
             return 2
-        two = run_oracle(exe, rel, args.mode)
+        two = run_oracle(exe, case, args.mode)
         if one != two:
             print("oracle 输出不确定: " + rel)
             return 2
@@ -757,7 +883,7 @@ def cmd_record(args):
     for group, _ in GROUPS:
         if group not in names:
             continue
-        covered = len([x for x in files if x[0] == group])
+        covered = len([x for x in files if x["group"] == group])
         print("  " + group + ": 覆盖 " + str(covered) + " / 总 " + str(totals[group]) +
               " 跳过 " + str(totals[group] - covered))
     return 0
@@ -779,7 +905,7 @@ def cmd_check(args):
         oracle_exe = resolve_exe(args.compiler, "build/mortisec")
         if oracle_exe is None:
             die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
-    files = collect(args.only, args.limit)
+    files = collect_cases(args.only, args.limit)
     if not files:
         die("覆盖子集为空")
     started = time.time()
@@ -790,14 +916,16 @@ def cmd_check(args):
     for group, _ in GROUPS:
         passed_by_group[group] = 0
         diffs_by_group[group] = 0
-    for group, rel in files:
+    for case in files:
+        group = case["group"]
+        rel = case["rel"]
         if oracle_dir is not None:
             oracle = read_recorded(oracle_dir, args.mode, group, rel)
         else:
-            oracle = run_oracle(oracle_exe, rel, args.mode)
-            if group == "sema" and not check_expected(rel, oracle, args.mode):
+            oracle = run_oracle(oracle_exe, case, args.mode)
+            if not check_expected(case, oracle, args.mode):
                 return 2
-        got = run_impl(impl, rel, args.mode)
+        got = run_impl(impl, case, args.mode)
         if oracle == got:
             passed += 1
             passed_by_group[group] += 1
@@ -833,7 +961,7 @@ def cmd_check(args):
     for group, _ in GROUPS:
         if group not in names:
             continue
-        covered = len([x for x in files if x[0] == group])
+        covered = len([x for x in files if x["group"] == group])
         print(
             "  " + group + ": 覆盖 " + str(covered) + " / 总 " + str(totals[group]) +
             " 通过 " + str(passed_by_group[group]) +
@@ -868,6 +996,7 @@ def main(argv):
         if unknown:
             die("未知组: " + ", ".join(sorted(unknown)))
         args.only = names
+    init_lib_skips()
     if args.list_skip:
         print_skip_list(set(names) if names else {g for g, _ in GROUPS})
         return 0
