@@ -1,0 +1,2 @@
+sema error: line 3 col 0: generic base class 'G' expects 1 type argument(s), got 2
+semantic check failed: 1 error(s)

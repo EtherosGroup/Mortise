@@ -1,0 +1,2 @@
+sema error: line 5 col 20: type argument 'Plain' for type parameter 'T' does not satisfy its requirement 'Named'
+semantic check failed: 1 error(s)

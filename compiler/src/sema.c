@@ -598,6 +598,10 @@ static const char *ns_qual_of(const struct mc_node *obj);
 /* 取类的父类（`extends` 目标）。**支持 `ns::Parent` 限定名**（规范 4.2）：
  * 限定名走 find_sym_qual（要求该 namespace 对本文件可见）；按常规名字解析
  * 沿 extends 链的每一级都走这里，故限定父类的祖先链也能解析 */
+/* 父类的**检查视图**（见 ast.h parent_view）：泛型父类按本类实参替换后的克隆
+ * 定义在 class_view_of 之后；此处的声明供早于它的调用点使用 */
+static struct mc_class *class_parent_view(struct mc_sema *s, const struct mc_class *c);
+
 static struct mc_class *class_parent(struct mc_sema *s, const struct mc_class *c)
 {
     if (!c || !c->parent) return NULL;
@@ -711,7 +715,7 @@ static int is_subclass(struct mc_sema *s, const char *sub, const char *base)
     struct mc_class *c = find_class_by_name(s, sub);
     while (c) {
         if (c->parent && strcmp(c->parent, base) == 0) return 1;
-        c = class_parent(s, c);
+        c = class_parent_view(s, c);
     }
     return 0;
 }
@@ -743,7 +747,7 @@ static int type_is_subclass(struct mc_sema *s, const struct mc_type *sub, const 
 {
     if (sub && base && sub->resolved && base->resolved) {
         const struct mc_class *bid = class_identity(base->resolved);
-        for (const struct mc_class *c = sub->resolved; c; c = class_parent(s, c)) {
+        for (const struct mc_class *c = sub->resolved; c; c = class_parent_view(s, c)) {
             if (class_identity(c) == bid) return 1;
             for (const struct mc_node *im = c->implements; im; im = im->next) {
                 const struct mc_class *ic = ((const struct mc_ident *)im)->iface_resolved;
@@ -890,7 +894,7 @@ static void check_abstract_impls(struct mc_sema *s, struct mc_class *c)
     if (!c->parent || c->ckind != MCK_CLASS) return;
     struct { const char *name; const char *sig; int line, col; } abs[64];
     int n = 0;
-    for (struct mc_class *k = class_parent(s, c); k && n < 64; k = class_parent(s, k)) {
+    for (struct mc_class *k = class_parent_view(s, c); k && n < 64; k = class_parent_view(s, k)) {
         for (const struct mc_node *m = k->members; m; m = m->next) {
             if (m->kind != MCN_METHOD) continue;
             const struct mc_member *mm = (const struct mc_member *)m;
@@ -929,7 +933,7 @@ static void check_final_override(struct mc_sema *s, struct mc_class *c)
                                                     : ((const struct mc_member *)m)->name;
         const char *msig = member_sig_text(m);
         if (!mn || !msig) continue;
-        for (const struct mc_class *k = class_parent(s, c); k; k = class_parent(s, k)) {
+        for (const struct mc_class *k = class_parent_view(s, c); k; k = class_parent_view(s, k)) {
             for (const struct mc_node *q = k->members; q; q = q->next) {
                 if (q->kind != MCN_METHOD) continue;
                 const struct mc_member *om = (const struct mc_member *)q;
@@ -953,7 +957,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
         if (m->kind != MCN_METHOD) continue;
         const struct mc_member *mm = (const struct mc_member *)m;
         if (!mm->name || mm->is_abstract) continue;
-        for (const struct mc_class *k = class_parent(s, c); k; k = class_parent(s, k)) {
+        for (const struct mc_class *k = class_parent_view(s, c); k; k = class_parent_view(s, k)) {
             for (const struct mc_node *q = k->members; q; q = q->next) {
                 if (q->kind != MCN_METHOD) continue;
                 const struct mc_member *om = (const struct mc_member *)q;
@@ -1006,7 +1010,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
                         for (const struct mc_node *p = ov->iface_generics->params; p; p = p->next)
                             if (((struct mc_param *)p)->type) resolve_type(s, ((struct mc_param *)p)->type);
                     int matched = 0;
-                    for (const struct mc_class *k = c; k && !matched; k = class_parent(s, k)) {
+                    for (const struct mc_class *k = c; k && !matched; k = class_parent_view(s, k)) {
                         for (const struct mc_node *im = k->implements; im; im = im->next) {
                             const struct mc_ident *imi = (const struct mc_ident *)im;
                             /* 目标接口可以是**父接口**（class C implements B、B extends A，
@@ -1069,7 +1073,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
              * 继承的普通虚表槽也指向这个实现 ⇒ 返回类型与祖先一致。与接口目标返回类型
              * 不符合并成一条祖先文案（同一位置不双报） */
             const struct mc_member *anc = NULL;
-            for (const struct mc_class *k = class_parent(s, c); k && !anc; k = class_parent(s, k)) {
+            for (const struct mc_class *k = class_parent_view(s, c); k && !anc; k = class_parent_view(s, k)) {
                 for (const struct mc_node *q = k->members; q; q = q->next) {
                     if (q->kind != MCN_METHOD) continue;
                     const struct mc_member *om = (const struct mc_member *)q;
@@ -1097,7 +1101,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
         /* 祖先类方法目标（`override A::m`，A 是类而不是接口） */
         const struct mc_member *at = NULL;
         const struct mc_class *ak = NULL;
-        for (const struct mc_class *k = class_parent(s, c); k && !at; k = class_parent(s, k)) {
+        for (const struct mc_class *k = class_parent_view(s, c); k && !at; k = class_parent_view(s, k)) {
             for (const struct mc_node *q = k->members; q; q = q->next) {
                 if (q->kind != MCN_METHOD) continue;
                 const struct mc_member *om = (const struct mc_member *)q;
@@ -1146,7 +1150,7 @@ static int class_iface_dup_args(struct mc_sema *s, struct mc_class *c)
 {
     const struct mc_ident *seen[128];
     int n = 0;
-    for (const struct mc_class *k = c; k; k = class_parent(s, k)) {
+    for (const struct mc_class *k = c; k; k = class_parent_view(s, k)) {
         for (const struct mc_node *im = k->implements; im; im = im->next) {
             const struct mc_ident *imi = (const struct mc_ident *)im;
             for (int i = 0; i < n; i++) {
@@ -1176,7 +1180,7 @@ static void check_interface_impls(struct mc_sema *s, struct mc_class *c)
     for (int i = 0; i < n; i++) {
         if (ms[i].is_iter) {
             int has = 0;
-            for (const struct mc_class *k = c; k && !has; k = class_parent(s, k))
+            for (const struct mc_class *k = c; k && !has; k = class_parent_view(s, k))
                 for (const struct mc_node *q = k->members; q; q = q->next)
                     if (q->kind == MCN_ITERATION) { has = 1; break; }
             if (!has)
@@ -1217,7 +1221,7 @@ static int implements_interface(struct mc_sema *s, const char *cls, const char *
             struct mc_class *ic = class_of_iface_ref(s, im);
             if (ic && ic->ckind == MCK_INTERFACE && iface_extends(s, ic, iface, 0)) return 1;
         }
-        c = class_parent(s, c);
+        c = class_parent_view(s, c);
     }
     return 0;
 }
@@ -1244,7 +1248,7 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
         /* 用类型节点解析类：`ns::Type` 限定类型在引用文件里未必能**非限定**查到 */
         struct mc_sym *ss = class_sym_of_type(s, src);
         struct mc_class *sc = ss ? (struct mc_class *)ss->node : NULL;
-        for (struct mc_class *c = sc; c; c = class_parent(s, c))
+        for (struct mc_class *c = sc; c; c = class_parent_view(s, c))
             for (const struct mc_node *m = c->members; m; m = m->next)
                 if (m->kind == MCN_TRANSFORM && type_eq(((struct mc_member *)m)->type, dst)) {
                     ((struct mc_member *)m)->used = 1;   /* 未使用的私有转换告警用 */
@@ -1254,7 +1258,7 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
     if (dst->tkind == MT_PRIMARY && dst->name) {
         struct mc_sym *ds = class_sym_of_type(s, dst);
         struct mc_class *dc = ds ? (struct mc_class *)ds->node : NULL;
-        for (struct mc_class *c = dc; c; c = class_parent(s, c))
+        for (struct mc_class *c = dc; c; c = class_parent_view(s, c))
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind != MCN_FROM) continue;
                 /* 本单元 `from <源> v`：`type` 就是源类型。**库元数据**里 `mth from` 的
@@ -1987,7 +1991,7 @@ static const char *member_typo_hint(struct mc_sema *s, struct mc_class *cls, con
     if (strncmp(name, "set", 3) == 0) return "";
     const char *best = NULL;
     int bestd = 3;
-    for (struct mc_class *c = cls; c; c = class_parent(s, c)) {
+    for (struct mc_class *c = cls; c; c = class_parent_view(s, c)) {
         for (const struct mc_node *m = c->members; m; m = m->next) {
             const char *mn = NULL;
             if (m->kind == MCN_FIELD || m->kind == MCN_METHOD || m->kind == MCN_CONSTRUCTOR)
@@ -2011,7 +2015,7 @@ static const char *enum_const_typo_hint(struct mc_sema *s, struct mc_class *ec, 
     if (!ec || !name || strlen(name) < 2) return "";
     const char *best = NULL;
     int bestd = 3;
-    for (struct mc_class *c = ec; c; c = class_parent(s, c))
+    for (struct mc_class *c = ec; c; c = class_parent_view(s, c))
         for (const struct mc_node *m = c->members; m; m = m->next) {
             if (m->kind != MCN_ENUM_CONST) continue;
             const char *cn = ((const struct mc_enum_const *)m)->name;
@@ -2447,7 +2451,7 @@ static const char *member_vis_hint(struct mc_sema *s, const struct mc_class *c, 
 {
     static char buf[400];
     for (const struct mc_class *k = c;
-         k; k = class_parent(s, k)) {
+         k; k = class_parent_view(s, k)) {
         for (const struct mc_node *m = k->members; m; m = m->next) {
             if (m->kind != MCN_FIELD && m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE &&
                 m->kind != MCN_CONSTRUCTOR) continue;
@@ -2508,7 +2512,7 @@ static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_cl
         }
     }
     if (c->parent) {
-        struct mc_class *base = class_parent(s, c);
+        struct mc_class *base = class_parent_view(s, c);
         if (base) return find_class_member_d(s, base, name, hidden, iface_depth);
     }
     /* 接口多继承（规范 7.2）：父接口存在 implements 列表里。深度上限同时兜住环状继承 */
@@ -2727,7 +2731,7 @@ static struct mc_enum_const *find_enum_const_owner(struct mc_sema *s, struct mc_
     if (owner) *owner = NULL;
     /* 规范 7.4：`extends` 只能是枚举类且子类自动继承父类成员 → 沿 extends 链查找
      * owner 返回声明该常量的枚举类：码生要用它发射 .LEN_<声明类>_<常量> 单例 */
-    for (struct mc_class *k = c; k; k = class_parent(s, k)) {
+    for (struct mc_class *k = c; k; k = class_parent_view(s, k)) {
         for (const struct mc_node *m = k->members; m; m = m->next)
             if (m->kind == MCN_ENUM_CONST && strcmp(((const struct mc_enum_const *)m)->name, name) == 0) {
                 if (owner) *owner = k;
@@ -2883,7 +2887,7 @@ static void prepare_enum(struct mc_sema *s, struct mc_class *c)
      * **继承父枚举时不再合成 __value**：父枚举已有同名字段（`build_class_layout` 会把基类字段并进
      * 子类布局），重复合成会让子类多出一个同名字段、`this.__value` 解析到错误的偏移
      * 子类仍需自己的 `transform`（码生按**引用类**发射 `<类>___transform`，见 find_transform_to） */
-    struct mc_class *pcv = class_parent(s, c);
+    struct mc_class *pcv = class_parent_view(s, c);
     int inherits_value = pcv && pcv->ckind == MCK_ENUM;
     if (!inherits_value) {
         struct mc_member *vf = (struct mc_member *)mk_node(MCN_FIELD);
@@ -4965,6 +4969,57 @@ static struct mc_class *class_view_of(struct mc_sema *s, struct mc_class *decl,
     return view;
 }
 
+/* 父类检查视图：`Child<T> extends Base<U>` 里子类的成员检查要看替换后的父成员类型
+ * （`T`/s32/Box<T> 都按子类上下文），故按 parent_generics 取 Base 的实例克隆；
+ * 非泛型父类直接返回声明；视图自身的泛型父类递归按同样规则建（parent_generics 已在克隆时替换） */
+static struct mc_class *class_parent_view(struct mc_sema *s, const struct mc_class *c)
+{
+    if (!c || !c->parent) return NULL;
+    struct mc_class *p = class_parent(s, c);
+    if (!p) return NULL;
+    if (!c->parent_generics) return p;
+    if (c->parent_view) return c->parent_view;
+    struct mc_class *v = class_view_of(s, p, c->parent_generics->params);
+    if (!v) return p;
+    ((struct mc_class *)c)->parent_view = v;
+    return v;
+}
+
+/* 接收者类型在父链上的**具体化视图**：want 是父链上某个泛型类（或其检查视图），
+ * 按接收者实参替换后的实例视图（inherit 的泛型方法用 `Child<s32>` 调的 `Base<T>.pick`）
+ * 父链各级视图的实参都以最外层声明类的类型参数表达，用一次替换即可具体化 */
+static struct mc_class *receiver_ancestor_view(struct mc_sema *s, const struct mc_type *recv,
+                                               const struct mc_class *want)
+{
+    if (!recv || recv->tkind != MT_PRIMARY || !recv->resolved) return NULL;
+    struct mc_class *rd = (struct mc_class *)recv->resolved;
+    const struct mc_node *rparams = NULL, *rargs = NULL;
+    if (rd->inst_of) {
+        rparams = rd->inst_of->generics ? rd->inst_of->generics->params : NULL;
+        rargs = rd->inst_args;
+    } else {
+        rparams = rd->generics ? rd->generics->params : NULL;
+        rargs = recv->generics ? recv->generics->params : NULL;
+    }
+    const struct mc_class *want_id = want;
+    while (want_id && want_id->inst_of) want_id = want_id->inst_of;
+    struct mc_class *cur = rd;
+    for (int depth = 0; cur && depth < 64; depth++) {
+        struct mc_class *pv = class_parent_view(s, cur);
+        if (!pv) return NULL;
+        const struct mc_class *pid = pv;
+        while (pid && pid->inst_of) pid = pid->inst_of;
+        if (pid == want_id) {
+            const struct mc_class *wdecl = pv->inst_of ? pv->inst_of : pv;
+            if (!wdecl->generics) return (struct mc_class *)wdecl;
+            struct mc_node *sub = pv->inst_args ? mc_clone_list(pv->inst_args, rparams, rargs) : NULL;
+            return class_view_of(s, (struct mc_class *)wdecl, sub);
+        }
+        cur = pv;
+    }
+    return NULL;
+}
+
 /* 实例上下文里与被选中的声明成员同名同签名的模板（类参数已替换） */
 static struct mc_member *class_view_method(struct mc_class *view, const struct mc_member *decl)
 {
@@ -5473,7 +5528,7 @@ static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const c
     memset(out, 0, sizeof *out);
     /* 实参校验用的替换环境：接收者的泛型实参（接口父链在收集时逐层复合，设计 §10.5） */
     struct sig_env env = env_for_receiver(gparams, gargs);
-    for (struct mc_class *k = recv; k; k = class_parent(s, k))
+    for (struct mc_class *k = recv; k; k = class_parent_view(s, k))
         n = cands_append_class(s, k, name, &env, cands, n, SEMA_MAX_CANDS, &nhidden, &noverflow);
     if (recv->ckind == MCK_INTERFACE)
         n = cands_append_iface_parents(s, recv, name, &env, cands, n, SEMA_MAX_CANDS,
@@ -6012,7 +6067,7 @@ static int collect_iface_methods(struct mc_sema *s, const struct mc_class *c,
                                  struct iface_method *out, int max)
 {
     int n = 0;
-    for (const struct mc_class *k = c; k; k = class_parent(s, k)) {
+    for (const struct mc_class *k = c; k; k = class_parent_view(s, k)) {
         for (const struct mc_node *im = k->implements; im; im = im->next) {
             struct mc_class *ic = class_of_iface_ref(s, im);
             if (!ic) continue;
@@ -6032,7 +6087,7 @@ static int collect_iface_methods_named(struct mc_sema *s, struct mc_class *c,
 {
     struct sig_env env = {0};
     int have = 0;
-    for (const struct mc_class *k = c; k && !have; k = class_parent(s, k)) {
+    for (const struct mc_class *k = c; k && !have; k = class_parent_view(s, k)) {
         for (const struct mc_node *im = k->implements; im; im = im->next) {
             if (im->kind != MCN_IDENT) continue;
             if (((const struct mc_ident *)im)->iface_resolved != oic) continue;
@@ -6065,7 +6120,7 @@ static const struct mc_node *class_has_slot_impl(struct mc_sema *s, const struct
                                                  const char *name, const char *sig)
 {
     if (!name) return NULL;
-    for (const struct mc_class *k = c; k; k = class_parent(s, k)) {
+    for (const struct mc_class *k = c; k; k = class_parent_view(s, k)) {
         for (const struct mc_node *m = k->members; m; m = m->next) {
             if (m->kind == MCN_METHOD) {
                 const struct mc_member *mm = (const struct mc_member *)m;
@@ -6258,7 +6313,9 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* 方法重载解析（设计 §3.4）。单候选时走 check_call_args 原样（零漂移）；
          * 多候选时上述解析里已把实参逐个求值一次，选目标后按选中形参校验 */
         const struct mc_node *gp = NULL, *ga = NULL;
-        if (ott->generics && cls->generics) { gp = cls->generics->params; ga = ott->generics->params; }
+        /* 泛型类的**父类检查视图**没有 generics 表（成员已替换）：参数表取被具体化的声明类 */
+        const struct mc_class *gpdecl = cls->inst_of ? cls->inst_of : cls;
+        if (ott->generics && gpdecl->generics) { gp = gpdecl->generics->params; ga = ott->generics->params; }
         /* turbofish：方法调用的显式类型实参（`obj.m::<s32>(x)`） */
         const struct mc_type *xt[SEMA_MAX_CALL_ARGS];
         int xn = 0;
@@ -6277,7 +6334,29 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             /* 泛型类的泛型方法：类参数取接收者的实参，方法参数取调用点
              * 接收者未具体化（泛型骨架里的 this / Box<T>）→ 单条诊断，不进入实例化 */
             if (decl->generic_bad) return NULL;   /* 声明处已报（例如类型参数同名），不补级联 */
-            if (gm_owner && gm_owner->generics) {
+            if (gm_owner && gm_owner->inst_of) {
+                /* 成员声明在泛型父类的检查视图上：按接收者实参取该父类的具体化视图
+                 * （视图的成员类型已替换，实例化出的方法实例挂到与发射类同名的实例上） */
+                struct mc_class *view = receiver_ancestor_view(s, ott, gm_owner);
+                if (!view && ga) view = class_view_of(s, gm_owner->inst_of, ga);
+                if (!view) {
+                    sema_err(s, fn->loc,
+                             "generic method '%s' of generic class '%s' needs an instantiated receiver "
+                             "(instantiate the class first, e.g. '%s<s32>')",
+                             m->name, gm_owner->inst_of->name ? gm_owner->inst_of->name : "?",
+                             gm_owner->inst_of->name ? gm_owner->inst_of->name : "?");
+                    return NULL;
+                }
+                struct mc_member *tmpl = class_view_method(view, decl);
+                if (!view || !tmpl) {
+                    sema_err(s, fn->loc,
+                             "generic method '%s' of class '%s' has no template in this class instance",
+                             m->name, gm_owner->inst_of->name ? gm_owner->inst_of->name : "?");
+                    return NULL;
+                }
+                gm_owner = view;
+                decl = tmpl;
+            } else if (gm_owner && gm_owner->generics) {
                 if (!receiver_is_instantiated(s, gm_owner, cls, ga)) {
                     sema_err(s, fn->loc,
                              "generic method '%s' of generic class '%s' needs an instantiated receiver "
@@ -7147,8 +7226,12 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (!s->in_ctor)
             sema_err(s, fn->loc, "'super(...)' is only allowed in a constructor (规范 7.10)");
 
-        if (!s->cur_class->parent) { sema_err(s, fn->loc, "class '%s' has no base class for 'super(...)'", s->cur_class->name); return NULL; }
-        struct mc_class *pc = class_parent(s, s->cur_class);
+        if (!s->cur_class->parent) {
+            if (!s->cur_class->parent_resolved)
+                sema_err(s, fn->loc, "class '%s' has no base class for 'super(...)'", s->cur_class->name);
+            return NULL;
+        }
+        struct mc_class *pc = class_parent_view(s, s->cur_class);
         /* 父类未知时 `check_class` 已报「unknown base class」⇒ 这里不再重复一条 */
         if (!pc) return NULL;
         /* 构造器同样受成员级访问修饰符约束（规范 6.2）：走构造器解析器（外部基类同一判定）
@@ -7228,7 +7311,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!s->cur_class) { sema_err(s, n->loc, "'super' used outside a class"); return NULL; }
             /* `super.member`：类型带**父类身份**（`parent_resolved`）；下游按源码名查找，
              * 同名类存在时会取到无关的另一个类（H6） */
-            struct mc_class *pc = class_parent(s, s->cur_class);
+            struct mc_class *pc = class_parent_view(s, s->cur_class);
             struct mc_type *st = mk_primary(pc ? pc->name
                                                : (s->cur_class->parent ? s->cur_class->parent
                                                                        : s->cur_class->name));
@@ -8657,7 +8740,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                 struct mc_member *iter = NULL;
                 struct mc_class *iter_owner = NULL;             /* 声明 iteration 的类/接口 */
                 const struct mc_ident *iter_iface = NULL;       /* 若来自接口：那条 implements 项 */
-                for (struct mc_class *k = cc; k; k = class_parent(s, k)) {
+                for (struct mc_class *k = cc; k; k = class_parent_view(s, k)) {
                     for (const struct mc_node *m = k->members; m; m = m->next)
                         if (m->kind == MCN_ITERATION) {
                             iter = (struct mc_member *)m; iter_owner = k;
@@ -9639,6 +9722,25 @@ static void compute_class_sigs(struct mc_sema *s, struct mc_class *c)
  *  - 每个类按**自己的** base.src_file 切 unit ctx（可见性按声明文件解析）；
  *  - 祖先先于子类（父类还没算完就等下一趟）；父链成环/父类未解析时直接算，不动点终止；
  *  - 在注解展开之后调用（@Getter/@Setter 生成的方法也要有签名） */
+static void inherit_parent_sigs(struct mc_sema *s, struct mc_class *c);
+
+/* 预扫描里把泛型父类实参的类型解析盖章（静默）：父类视图的名字按类身份 mangle，
+ * 解析前后取到的名字要一致，且后续算签名/对齐时父类实参已是解析结果 */
+static void prescan_parent_args(struct mc_sema *s, struct mc_class *c)
+{
+    if (!c || !c->parent_generics) return;
+    struct mc_node *saved_tp = s->type_params;
+    int saved_quiet = g_sema_quiet;
+    s->type_params = c->generics ? c->generics->params : NULL;
+    g_sema_quiet = 1;
+    for (struct mc_node *p = c->parent_generics->params; p; p = p->next) {
+        struct mc_param *pa = (struct mc_param *)p;
+        if (pa->type) resolve_type(s, pa->type);
+    }
+    g_sema_quiet = saved_quiet;
+    s->type_params = saved_tp;
+}
+
 static void prescan_signatures(struct mc_sema *s, const struct mc_node *root)
 {
     int n = 0;
@@ -9666,6 +9768,8 @@ static void prescan_signatures(struct mc_sema *s, const struct mc_node *root)
             }
             if (wait) continue;
             compute_class_sigs(s, arr[i]);
+            prescan_parent_args(s, arr[i]);
+            inherit_parent_sigs(s, arr[i]);
             done[i] = 1;
             remaining--;
             progress = 1;
@@ -9676,6 +9780,8 @@ static void prescan_signatures(struct mc_sema *s, const struct mc_node *root)
         if (done[i]) continue;
         s->uctx = unit_get(s, &arr[i]->base, 0);
         compute_class_sigs(s, arr[i]);
+        prescan_parent_args(s, arr[i]);
+        inherit_parent_sigs(s, arr[i]);
     }
     s->uctx = saved;
     free(arr);
@@ -9840,7 +9946,7 @@ static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
  * `this.<字段> = <初值>;` 会被当作首句而误报 */
 static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_member *ctor)
 {
-    struct mc_class *pc = class_parent(s, c);
+    struct mc_class *pc = class_parent_view(s, c);
     struct mc_call *sc = ctor_first_super(ctor->body);
     struct mc_call *late = ctor_late_super(ctor->body);
     if (late && (!sc || (struct mc_node *)late != (struct mc_node *)sc)) {
@@ -9963,6 +10069,80 @@ static struct mc_node *build_field_init_stores(struct mc_class *c)
         stail = (struct mc_node *)ex;
     }
     return stores;
+}
+
+/* 父类实参是否满足父类类型参数的要求：具体类型走 type_arg_satisfies；
+ * 当前上下文的类型参数 T 按其 require 列表判定（T require Derived 满足父类的 require Base） */
+static int parent_type_arg_ok(struct mc_sema *s, const struct mc_class *child,
+                              const struct mc_type *at, const struct mc_type *bt)
+{
+    if (type_arg_satisfies(s, at, bt)) return 1;
+    if (!at || !at->name || !type_has_active_type_param(s, at) || !is_type_param(s, at->name)) return 0;
+    const struct mc_param *cp = NULL;
+    for (const struct mc_node *p = child && child->generics ? child->generics->params : NULL; p; p = p->next) {
+        const struct mc_param *pa = (const struct mc_param *)p;
+        if (pa->name && strcmp(pa->name, at->name) == 0) { cp = pa; break; }
+    }
+    if (!cp) return 0;
+    for (const struct mc_node *b = cp->bounds; b; b = b->next) {
+        const struct mc_type *cb = (const struct mc_type *)b;
+        if (!cb || !cb->name || !bt || !bt->name) continue;
+        if (strcmp(cb->name, bt->name) == 0) return 1;
+        if (cb->resolved && bt->resolved && cb->resolved == bt->resolved) return 1;
+        if (is_subclass(s, cb->name, bt->name)) return 1;
+        if (implements_interface(s, cb->name, bt->name)) return 1;
+        struct mc_sym *bc = class_sym_of_type(s, bt);
+        struct mc_sym *ccs = class_sym_of_type(s, cb);
+        if (bc && bc->kind == SYM_CLASS && ccs && ccs->kind == SYM_CLASS &&
+            ((const struct mc_class *)bc->node)->ckind == MCK_INTERFACE &&
+            ((const struct mc_class *)ccs->node)->ckind == MCK_INTERFACE &&
+            iface_extends(s, (struct mc_class *)ccs->node, bt->name, 0)) return 1;
+    }
+    return 0;
+}
+
+/* 两个形参表的类型是否一致（覆盖匹配用；varargs 标记须相同） */
+static int params_types_equal(const struct mc_node *a, const struct mc_node *b)
+{
+    for (; a && b; a = a->next, b = b->next) {
+        const struct mc_param *pa = (const struct mc_param *)a;
+        const struct mc_param *pb = (const struct mc_param *)b;
+        if (pa->varargs != pb->varargs) return 0;
+        if (!type_eq(pa->type, pb->type)) return 0;
+    }
+    return !a && !b;
+}
+
+/* 覆写父类方法时沿用父类的声明签名键：泛型父类 `Base<U>` 的 `set(U)` 与子类
+ * `Child<T> extends Base<T>` 的 `set(T)` 在替换后类型相同，但声明里的类型参数名不同；
+ * 槽键/符号要跨父子对齐（与父类实例一致），子类方法采用父类声明的 sig_text */
+static void inherit_parent_sigs(struct mc_sema *s, struct mc_class *c)
+{
+    if (!c || !c->parent) return;
+    for (struct mc_node *mn = c->members; mn; mn = mn->next) {
+        if (mn->kind != MCN_METHOD) continue;
+        struct mc_member *m = (struct mc_member *)mn;
+        if (!m->name || m->generics || m->is_generic_inst) continue;
+        const struct mc_node *picked = NULL;
+        for (const struct mc_class *k = class_parent_view(s, c); k && !picked; k = class_parent_view(s, k)) {
+            for (const struct mc_node *pm = k->members; pm; pm = pm->next) {
+                if (pm->kind != MCN_METHOD) continue;
+                const struct mc_member *pmm = (const struct mc_member *)pm;
+                if (!pmm->name || strcmp(pmm->name, m->name) != 0) continue;
+                if (pmm->generics) continue;
+                if (!params_types_equal(pmm->params, m->params)) continue;
+                picked = pm;
+                break;
+            }
+        }
+        if (!picked) continue;
+        const char *psig = member_sig_text(picked);
+        if (!psig) continue;
+        if (!m->sig_text || strcmp(m->sig_text, psig) != 0) {
+            free(m->sig_text);
+            m->sig_text = strdup(psig);
+        }
+    }
 }
 
 static void check_class(struct mc_sema *s, struct mc_class *c)
@@ -10146,7 +10326,113 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                  c->parent_ns ? "::" : "", c->parent,
                  c->parent_ns ? " (qualified name did not resolve: is that namespace imported?)" : "");
     else if (c->parent) {
-        struct mc_class *pc = class_parent(s, c);
+        struct mc_class *pdecl = (struct mc_class *)c->parent_resolved;
+        struct mc_class *pc = pdecl;
+        int parent_ok = 1;
+        /* 泛型父类：实参个数/类型/约束校验；通过后按实参取父类检查视图 */
+        if (pdecl && pdecl->generics) {
+            int want = 0, got = 0;
+            for (const struct mc_node *p = pdecl->generics->params; p; p = p->next) want++;
+            for (const struct mc_node *p = c->parent_generics ? c->parent_generics->params : NULL;
+                 p; p = p->next) got++;
+            if (!c->parent_generics) {
+                sema_err(s, c->base.loc,
+                         "generic base class '%s' requires type arguments (write 'extends %s<...>')",
+                         c->parent, c->parent);
+                parent_ok = 0;
+            } else if (got != want) {
+                sema_err(s, c->base.loc,
+                         "generic base class '%s' expects %d type argument(s), got %d",
+                         c->parent, want, got);
+                parent_ok = 0;
+            } else if (pdecl->base.is_external) {
+                /* 库里的泛型类：只能用已预编译的实例（元数据没有泛型方法体） */
+                int active = 0;
+                for (const struct mc_node *p = c->parent_generics->params; p; p = p->next) {
+                    struct mc_type *at = ((const struct mc_param *)p)->type;
+                    if (at) resolve_type(s, at);
+                    if (at && type_has_active_type_param(s, at)) active = 1;
+                }
+                if (active) {
+                    sema_err(s, c->base.loc,
+                             "generic base class '%s' from library metadata cannot be materialized here "
+                             "(the enclosing type parameter is not concrete yet)", c->parent);
+                    parent_ok = 0;
+                } else {
+                    char ikey[512];
+                    struct mc_type tmp = {0};
+                    tmp.base.kind = MCN_TYPE;
+                    tmp.tkind = MT_PRIMARY;
+                    tmp.name = c->parent;
+                    tmp.ns_qual = c->parent_ns;
+                    tmp.generics = c->parent_generics;
+                    mangle_inst_key(&tmp, ikey, sizeof ikey, 0, pdecl->base.src_file);
+                    struct mc_class *inst = find_class_by_name(s, ikey);
+                    if (!inst && pdecl->symname) {
+                        char qkey[1024];
+                        snprintf(qkey, sizeof qkey, "%s", pdecl->symname);
+                        for (const struct mc_node *a = c->parent_generics->params; a; a = a->next) {
+                            char t[256];
+                            mangle_inst_key(((const struct mc_param *)a)->type, t, sizeof t, 1,
+                                            pdecl->base.src_file);
+                            strncat(qkey, "$", sizeof qkey - strlen(qkey) - 1);
+                            strncat(qkey, t, sizeof qkey - strlen(qkey) - 1);
+                        }
+                        inst = find_class_by_symname(s, qkey);
+                    }
+                    if (inst) {
+                        c->parent_resolved = inst;
+                        c->parent_generics = NULL;
+                        pc = inst;
+                    } else {
+                        sema_err(s, c->base.loc,
+                                 "library metadata has generic class '%s' but no precompiled instance for these "
+                                 "type arguments; instantiate it inside the library (e.g. 'instance %s<...>;') "
+                                 "or compile the library source together with this unit",
+                                 c->parent, c->parent);
+                        parent_ok = 0;
+                    }
+                }
+            } else {
+                /* 本单元源码父类：逐个解析实参并按声明的 require 校验 */
+                const struct mc_node *pp = pdecl->generics->params;
+                const struct mc_node *ap = c->parent_generics->params;
+                for (; pp && ap; pp = pp->next, ap = ap->next) {
+                    const struct mc_param *gpp = (const struct mc_param *)pp;
+                    struct mc_type *at = ((const struct mc_param *)ap)->type;
+                    if (!at) continue;
+                    resolve_type(s, at);
+                    for (const struct mc_node *b = gpp->bounds; b; b = b->next) {
+                        struct mc_type *bt = (struct mc_type *)b;
+                        if (!bt->name) continue;
+                        if (!bt->resolved && !bt->from_external && !is_basic_name(bt->name)) {
+                            int savedq = g_sema_quiet;
+                            g_sema_quiet = 1;
+                            resolve_type(s, bt);
+                            g_sema_quiet = savedq;
+                        }
+                        if (!parent_type_arg_ok(s, c, at, bt))
+                            sema_err(s, at->base.loc,
+                                     "type argument '%s' for type parameter '%s' does not satisfy "
+                                     "its requirement '%s'",
+                                     type_str(at), gpp->name ? gpp->name : "?", type_str(bt));
+                    }
+                }
+            }
+        } else if (c->parent_generics) {
+            sema_err(s, c->base.loc, "base class '%s' is not generic (remove the type arguments)",
+                     c->parent);
+            c->parent_generics = NULL;
+            parent_ok = 0;
+        }
+        if (!parent_ok) {
+            /* 实参不合法：断开父链，后续成员/超类匹配不再沿未定义的基类产生级联诊断
+             * （parent_resolved 保留：超类语句已报过不重复） */
+            c->parent = NULL;
+            c->parent_ns = NULL;
+        } else if (pdecl && pdecl->generics && !pdecl->base.is_external) {
+            pc = class_parent_view(s, c);
+        }
         if (pc) {
             /* 规范 7.1：`final` 类不可继承 */
             if (pc->is_final)
@@ -10161,17 +10447,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             /* 跨 .lib 继承：**允许**（codegen 的 register_external_method_slots 已把库的方法槽号
              * 预登记进全局槽表，子类虚表因此与库兼容 —— 覆写占据同一槽、继承方法直接引用库的符号）
              * 子类的字段布局也取自元数据的绝对偏移（build_class_layout 复制外部基类字段） */
-            if (pc->base.is_external)
+            if (pc->base.is_external && !(pdecl && pdecl->generics))
                 c->parent_resolved = pc;   /* 外部基类：确保 codegen 用解析结果而不是源码名 */
-            /* 泛型基类：规范 §9 没有定义「继承一个泛型类」的语义 —— 基类的类型参数
-             * 在子类上下文里未绑定，字段布局/方法签名都无从确定。`class Sub
-             * extends G` 静默通过时 `this.v`（T 未绑定）也能过语义检查
-             * 与「泛型枚举」同样的处置：明确拒绝
-             * （`extends G<s32>` 形态在 parser 就报 `expected punctuation`） */
-            if (pc->generics)
-                sema_err(s, c->base.loc,
-                         "cannot inherit from generic class '%s' (generic base classes are not supported)",
-                         pc->name);
         }
         /* **继承链深度上限**：码生的布局/虚表/函数生成对父链是超线性的
          * （`--obj`：250 层 0.2s、500 层 1.2s、1000 层 8s、2000 层 60s ⇒
@@ -10212,6 +10489,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             }
         }
     }
+    inherit_parent_sigs(s, c);
     for (const struct mc_node *im = c->implements; im; im = im->next) {
         const char *in = ((struct mc_ident *)im)->name;
         struct mc_class *icls = class_of_iface_ref(s, im);
@@ -10262,7 +10540,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 if (((const struct mc_ident *)prev)->iface_resolved == icls &&
                     !iface_args_same((const struct mc_ident *)prev, cur))
                     conflict = 1;
-            for (const struct mc_class *k = class_parent(s, c); k && !conflict; k = class_parent(s, k))
+            for (const struct mc_class *k = class_parent_view(s, c); k && !conflict; k = class_parent_view(s, k))
                 for (const struct mc_node *prev = k->implements; prev && !conflict; prev = prev->next)
                     if (((const struct mc_ident *)prev)->iface_resolved == icls &&
                         !iface_args_same((const struct mc_ident *)prev, cur))
@@ -10531,7 +10809,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                                     "(copy types must not own resources)", c->name);
     /* 规范 7.4：枚举的 `extends` 只能是枚举类 */
     if (c->ckind == MCK_ENUM && c->parent) {
-        struct mc_class *pc2 = class_parent(s, c);
+        struct mc_class *pc2 = class_parent_view(s, c);
         if (pc2 && pc2->ckind != MCK_ENUM)
             sema_err(s, c->base.loc, "enum '%s' can only extend another enum (got '%s')", c->name, pc2->name);
     }
@@ -11604,6 +11882,38 @@ static void warn_unused_type_params(struct mc_sema *s, const struct mc_node *roo
     }
 }
 
+/* 父类检查视图里被用到的成员回标到声明成员：--gc 的私有成员裁剪与 --warnings
+ * 读的是**声明类**的 used 标记，视图成员是新克隆，不回标会把仍被使用的父私有成员裁掉 */
+static int view_member_matches(const struct mc_node *a, const struct mc_node *b)
+{
+    if (!a || !b || a->kind != b->kind) return 0;
+    const char *an = cls_member_name(a), *bn = cls_member_name(b);
+    if ((an && bn) ? strcmp(an, bn) != 0 : (an != bn)) return 0;
+    const char *as = member_sig_text(a), *bs = member_sig_text(b);
+    if ((as && bs) ? strcmp(as, bs) != 0 : (as != bs)) return 0;
+    return 1;
+}
+
+static void propagate_view_used(void)
+{
+    for (struct class_view_ent *e = g_class_views; e; e = e->next) {
+        struct mc_class *v = e->view;
+        const struct mc_class *decl = v ? v->inst_of : NULL;
+        if (!decl) continue;
+        for (const struct mc_node *vm = v->members; vm; vm = vm->next) {
+            const struct mc_member *vmm = (const struct mc_member *)vm;
+            if (!vmm->used) continue;
+            for (const struct mc_node *dm = decl->members; dm; dm = dm->next) {
+                struct mc_member *dmm = (struct mc_member *)dm;
+                if (dmm->used) continue;
+                if (!view_member_matches(vm, dm)) continue;
+                dmm->used = 1;
+                break;
+            }
+        }
+    }
+}
+
 /* ---------- 入口 ---------- */
 int mc_sema_check(const struct mc_node *root)
 {
@@ -11628,6 +11938,7 @@ int mc_sema_check(const struct mc_node *root)
     expand_annotations_all(&s, root);   /* 注解在检查函数体之前全部展开（含生成的方法） */
     prescan_signatures(&s, root);       /* 设计 §10.1：跨类签名判定前把所有本地类的 sig_text 算好 */
     check_top(&s, root);
+    propagate_view_used();
     warn_unused_members(&s, root);
     warn_unused_enum_consts(&s, root);
     warn_unused_type_params(&s, root);

@@ -281,7 +281,18 @@ void mc_ast_print(const struct mc_node *root, int level)
                     default: break;
                 }
                 printf("%s%s%s %s", c->is_copy ? "copy " : "", access_name(c->access), kind, c->name);
-                if (c->parent) printf(" extends %s", c->parent);
+                if (c->parent) {
+                    printf(" extends %s", c->parent);
+                    if (c->parent_generics) {
+                        fputc('<', stdout);
+                        for (const struct mc_node *g = c->parent_generics->params; g; g = g->next) {
+                            if (g != c->parent_generics->params) fputs(", ", stdout);
+                            if (g->kind == MCN_PARAM && ((const struct mc_param *)g)->type)
+                                dump_type(((const struct mc_param *)g)->type);
+                        }
+                        fputc('>', stdout);
+                    }
+                }
                 if (c->implements) {
                     fputs(" implements ", stdout);
                     for (const struct mc_node *im = c->implements; im; im = im->next) {
@@ -849,7 +860,27 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
     nc->decl_file = c->decl_file;
     nc->parent = c->parent ? strdup(c->parent) : NULL;
     nc->parent_ns = c->parent_ns ? strdup(c->parent_ns) : NULL;
+    /* 父类实参随本类实参替换（`Child<T> extends Base<T>` 的特化为 `Base<s32>`） */
+    if (c->parent_generics) {
+        struct mc_generics *ng = (struct mc_generics *)calloc(1, sizeof *ng);
+        if (ng) {
+            ng->base.kind = MCN_TYPE;
+            struct mc_node **tail = &ng->params;
+            for (const struct mc_node *q = c->parent_generics->params; q; q = q->next) {
+                const struct mc_param *qp = (const struct mc_param *)q;
+                struct mc_param *np = (struct mc_param *)calloc(1, sizeof *np);
+                if (!np) break;
+                np->base.kind = MCN_PARAM;
+                np->name = qp->name ? strdup(qp->name) : NULL;
+                np->type = mc_clone_type(qp->type, c->generics ? c->generics->params : NULL, gargs);
+                *tail = (struct mc_node *)np;
+                tail = &np->base.next;
+            }
+            nc->parent_generics = ng;
+        }
+    }
     nc->parent_resolved = c->parent_resolved;
+    nc->parent_view = NULL;
     nc->parent_ambiguous = c->parent_ambiguous;
     const struct mc_node *gparams = c->generics ? c->generics->params : NULL;
     nc->implements = mc_clone_list(c->implements, gparams, gargs);

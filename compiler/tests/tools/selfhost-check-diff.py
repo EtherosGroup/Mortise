@@ -30,8 +30,8 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 106 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
-             注解声明与泛型要求 5、成员解析 15、注解使用点 18）
+    sema     SEMA_COVERED 列出的 171 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+             注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65）
     codegen  全部 463 个正例
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
@@ -64,7 +64,7 @@ GROUPS = [
 ]
 
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
-# 注解声明与泛型要求 5、成员解析 15、注解使用点 18）
+# 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -179,6 +179,73 @@ SEMA_COVERED = {
     "not_an_annotation",
     "old_copy_annotation",
     "unknown_annotation",
+    # 类型相容与实参：赋值/初始化/返回/实参类型、重载筛选、内建实参、数值操作数
+    "alloc_size_not_int",
+    "alloc_voidptr_to_int_type",
+    "arg_type_mismatch",
+    "argcount",
+    "arr_size_nonint",
+    "array_size_ref",
+    "assign_through_non_pointer",
+    "binary_non_numeric",
+    "bitwise_float_operand_rejected",
+    "builtin_memory_args",
+    "builtin_sys_args",
+    "builtin_sys_getenv_args",
+    "ctor_argcount",
+    "deref_non_pointer",
+    "division_by_zero",
+    "division_overflow",
+    "expression_not_assignable",
+    "field_init_mismatch",
+    "foreach_elem_mismatch",
+    "free_not_pointer",
+    "function_ambiguous",
+    "function_no_match",
+    "if_cond",
+    "iface_parent_subst_badarg",
+    "increment_non_numeric",
+    "logical_not_operand_bool",
+    "logical_operand_bool",
+    "memory_alloc_arity",
+    "nonnumeric_plus_pointer",
+    "overload_ambiguous",
+    "overload_ctor_no_match",
+    "overload_no_match",
+    "pointer_plus_nonnumeric",
+    "pointer_plus_pointer",
+    "pointer_type_message",
+    "ptr_compound_assign",
+    "return_type",
+    "return_value_required",
+    "shift_constant_range",
+    "shift_float_rejected",
+    "ternary_incompatible",
+    "tilde_float_rejected",
+    "tilde_non_numeric",
+    "too_many_args",
+    "type_mismatch",
+    "unary_assign_target",
+    "unary_minus_non_numeric",
+    "varargs_count",
+    "varargs_type",
+    "void_return_value",
+    # 类型相容与实参（补充）：数组维数/下标、枚举关联数据、final 引用写、super 构造、非法调用名、裸字段取址
+    "array_index_oob",
+    "assign_borrowed_to_owning",
+    "assign_through_reference",
+    "bare_field_addr_taken",
+    "enum_arg_type",
+    "enum_data_arity",
+    "enum_data_not_literal",
+    "final_ref_field_write",
+    "init_from_borrowed",
+    "invalid_callee",
+    "invalid_callee_expr",
+    "multidim_arr",
+    "multidim_field",
+    "ref_final_write",
+    "super_no_matching_ctor",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因

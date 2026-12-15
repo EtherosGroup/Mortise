@@ -2117,6 +2117,9 @@ class Parser {
                     c.s2 = this.tokenText(b);
                     this.tmpNs = null;
                 }
+                if (this.punctIs(0, kOpLt())) {
+                    c.targs = this.parseGenericsIf();
+                }
             }
         }
         if (this.kindIs(0, kTkKwImplements())) {
@@ -2465,6 +2468,8 @@ class Parser {
         if (k == kTkKwReturn()) {
             this.adv();
             Node r = this.mk(kNReturn());
+            r.ln = this.tl[t];
+            r.cl = this.tc[t];
             if (!this.punctIs(0, kOpSemi())) { r.a = this.parseExpr(); }
             if (this.inIteration && this.punctIs(0, kOpComma())) {
                 this.adv();
@@ -2565,10 +2570,12 @@ class Parser {
     }
 
     public Node parseForeach() {
-        this.curTok();
+        s32 ft = this.curTok();
         this.adv();
         this.expectPunct(kOpLParen());
         Node n = this.mk(kNForeach());
+        n.ln = this.tl[ft];
+        n.cl = this.tc[ft];
         Node v = this.mk(kNVarDecl());
         v.ty = this.parseType();
         s32 nm = this.expectIdent();
@@ -2733,8 +2740,10 @@ class Parser {
     }
 
     public Node parseVarDeclStmt() {
-        this.curTok();
+        s32 vt = this.curTok();
         Node v = this.mk(kNVarDecl());
+        v.ln = this.tl[vt];
+        v.cl = this.tc[vt];
         if (this.kindIs(0, kTkKwFinal())) {
             v.flags = v.flags | kFlFinal();
             this.adv();
@@ -2931,7 +2940,9 @@ class Parser {
         Node out = this.mk(kNPass());
         if (this.punctIs(0, kOpQuestion())) {
             out.kind = kNTernary();
-            this.curTok();
+            s32 qt = this.curTok();
+            out.ln = this.tl[qt];
+            out.cl = this.tc[qt];
             this.adv();
             out.b = this.parseExpr();
             this.expectPunct(kOpColon());
@@ -2950,9 +2961,13 @@ class Parser {
             s32 pr = this.precOf(this.tp[t]);
             if (pr < minprec) { break; }
             s32 op = this.tp[t];
+            s32 ol = this.tl[t];
+            s32 oc = this.tc[t];
             this.adv();
             Node rhs = this.parseBinary(pr + 1);
             Node b = this.mk(kNBinary());
+            b.ln = ol;
+            b.cl = oc;
             b.op = op;
             b.a = lhs;
             b.b = rhs;
@@ -3615,11 +3630,15 @@ class Binding {
     public char[] name;
     public Type* tp;
     public Node* pnode;
+    public bool isFinal;
+    public bool bound;
 
     public Binding(char[] n) {
         this.name = n;
         this.tp = null;
         this.pnode = null;
+        this.isFinal = false;
+        this.bound = false;
     }
 }
 
@@ -3802,6 +3821,50 @@ class MemberHit {
     }
 }
 
+class IntVal {
+    public s64 v;
+    public bool ok;
+
+    public IntVal() {
+        this.v = 0;
+        this.ok = false;
+    }
+}
+
+class Cand {
+    public Node* node;
+    public Node* owner;
+    public Type ret;
+    public Type[] pts;
+    public s32 np;
+    public bool varargs;
+    public char[] name;
+
+    public Cand() {
+        this.node = null;
+        this.owner = null;
+        this.ret = null;
+        this.pts = null;
+        this.np = 0;
+        this.varargs = false;
+        this.name = null;
+    }
+}
+
+class SelRes {
+    public s32 r;
+    public s32 pick;
+    public s32[] sel;
+    public s32 nsel;
+
+    public SelRes(s32 c) {
+        this.r = 0;
+        this.pick = -1;
+        this.sel = new s32[c];
+        this.nsel = 0;
+    }
+}
+
 class Sema {
     public Node root;
     public char[] path;
@@ -3825,6 +3888,10 @@ class Sema {
     public s32 icap;
     public Node* curClass;
     public char[] ef;
+    public Type curRet;
+    public Node* lastOwner;
+    public char[] lastMName;
+    public Type lastRecv;
 
     public Sema(Node root, char[] path, s32 json) {
         this.root = root;
@@ -3851,6 +3918,10 @@ class Sema {
         this.imports = new ImportEnt[ic];
         this.nimports = 0;
         this.curClass = null;
+        this.curRet = null;
+        this.lastOwner = null;
+        this.lastMName = null;
+        this.lastRecv = null;
         s32 ec = 2;
         this.ef = new char[ec];
         this.ef[0] = 0;
@@ -3894,6 +3965,22 @@ class Sema {
         if (name == null || this.nscopes < 1) { return; }
         Scope& sc = this.scopes[this.nscopes - 1];
         sc.addTyped(name, &t);
+    }
+
+    public Binding* localBinding(char[] name) {
+        if (name == null) { return null; }
+        s32 si = this.nscopes - 1;
+        while (si >= 0) {
+            Scope& sc = this.scopes[si];
+            s32 i = sc.n - 1;
+            while (i >= 0) {
+                Binding& b = sc.items[i];
+                if (b != null && b.name != null && strEq(b.name, name)) { return &b; }
+                i = i - 1;
+            }
+            si = si - 1;
+        }
+        return null;
     }
 
     /* 局部量/形参的声明类型：非拥有视图，未知返回 null */
@@ -3953,6 +4040,93 @@ class Sema {
         if (litEq(n, "f32")) { return true; }
         if (litEq(n, "f64")) { return true; }
         return false;
+    }
+
+    public bool isVoidType(Type& t) {
+        if (t == null) { return false; }
+        if (t.tkind != kTyPrimary()) { return false; }
+        return t.name != null && litEq(t.name, "void");
+    }
+
+    public bool isBoolType(Type& t) {
+        if (t == null) { return false; }
+        if (t.tkind != kTyPrimary()) { return false; }
+        return t.name != null && litEq(t.name, "bool");
+    }
+
+    public bool isIntType(Type& t) {
+        if (t == null) { return false; }
+        if (t.tkind != kTyPrimary()) { return false; }
+        return this.isIntegerName(t.name);
+    }
+
+    public bool isFloatType(Type& t) {
+        if (t == null) { return false; }
+        if (t.tkind != kTyPrimary()) { return false; }
+        return this.isFloatName(t.name);
+    }
+
+    public bool isNumericType(Type& t) {
+        if (t == null || t.tkind != kTyPrimary()) { return false; }
+        return this.isIntegerName(t.name) || this.isFloatName(t.name);
+    }
+
+    public bool isPtrLike(Type& t) {
+        if (t == null) { return false; }
+        return t.tkind == kTyPtr() || t.tkind == kTyRef() || t.tkind == kTyArray();
+    }
+
+    /* 解引用裸指针/引用得到的拥有类 place：借用内容，不能当所有权来源 */
+    public bool isBorrowedPlace(Node& e) {
+        Node* p = this.realExpr(e);
+        if (p == null) { return false; }
+        Node& x = *p;
+        if (x.kind != kNUnary() || x.op != kOpStar() || x.a == null) { return false; }
+        Node& xa = x.a;
+        Node* op = this.realExpr(xa);
+        if (op == null) { return false; }
+        Node& ox = *op;
+        if (ox.kind != kNIdent() || ox.s1 == null) { return false; }
+        Type* ot = this.localType(ox.s1);
+        if (ot == null) { return false; }
+        Type& otv = *ot;
+        if (otv.tkind != kTyPtr() && otv.tkind != kTyRef()) { return false; }
+        if (otv.elem == null) { return false; }
+        Type& ee = otv.elem;
+        return this.isManagedClass(ee);
+    }
+
+    public bool isMultiArray(Type& t) {
+        if (t == null || t.tkind != kTyArray() || t.elem == null) { return false; }
+        Type& e = t.elem;
+        return e.tkind == kTyArray();
+    }
+
+    /* 未解析的名义类型：按错误类型短路，避免级联诊断 */
+    public bool isErrorType(Type& t) {
+        if (t == null || t.tkind != kTyPrimary()) { return false; }
+        if (t.name == null) { return false; }
+        if (isBasicTypeName(t.name) || litEq(t.name, "null")) { return false; }
+        if (this.isTypeParam(t.name)) { return false; }
+        if (t.nsqual != null) {
+            s32 qi = this.decls.findQual(t.nsqual, t.name);
+            return qi < 0;
+        }
+        return this.decls.find(t.name) < 0;
+    }
+
+    /* 参与内存管理的普通类实例（引用借用语义）；copy class 与枚举不算 */
+    public bool isManagedClass(Type& t) {
+        if (t == null || t.tkind != kTyPrimary()) { return false; }
+        if (t.name == null || isBasicTypeName(t.name)) { return false; }
+        s32 di = this.classDeclOfType(t);
+        if (di < 0) { return false; }
+        Decl& d = this.decls.items[di];
+        if (d.node == null) { return false; }
+        Node& c = *d.node;
+        if (c.ckind == kCkEnum()) { return false; }
+        if ((c.flags & kFlCopy()) != 0) { return false; }
+        return true;
     }
 
     public void typeTextInto(Out& o, Type& t) {
@@ -4031,6 +4205,24 @@ class Sema {
         return this.typeSame(ae, be);
     }
 
+    public bool ifaceChainHas(Node& ic, char[] base, s32 depth) {
+        if (depth > 16 || ic.list2 == null) { return false; }
+        s32 i = 0;
+        while (i < ic.list2.n) {
+            Node& id = ic.list2.items[i];
+            if (id != null && id.s1 != null) {
+                if (strEq(id.s1, base)) { return true; }
+                s32 ii = this.decls.find(id.s1);
+                if (ii >= 0 && this.decls.items[ii].kind == kDkClass() && this.decls.items[ii].node != null) {
+                    Node& pc = *this.decls.items[ii].node;
+                    if (this.ifaceChainHas(pc, base, depth + 1)) { return true; }
+                }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
     public bool typeIsSubclass(char[] sub, char[] base) {
         if (sub == null || base == null) { return false; }
         s32 di = this.decls.find(sub);
@@ -4040,12 +4232,20 @@ class Sema {
             Decl& d = this.decls.items[di];
             if (d.kind != kDkClass() || d.node == null) { return false; }
             Node& c = *d.node;
+            if (c.s1 != null && strEq(c.s1, base)) { return true; }
             if (c.s2 != null && strEq(c.s2, base)) { return true; }
             if (c.list2 != null) {
                 s32 i = 0;
                 while (i < c.list2.n) {
                     Node& id = c.list2.items[i];
-                    if (id != null && id.s1 != null && strEq(id.s1, base)) { return true; }
+                    if (id != null && id.s1 != null) {
+                        if (strEq(id.s1, base)) { return true; }
+                        s32 ii = this.decls.find(id.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass() && this.decls.items[ii].node != null) {
+                            Node& pc = *this.decls.items[ii].node;
+                            if (this.ifaceChainHas(pc, base, 0)) { return true; }
+                        }
+                    }
                     i = i + 1;
                 }
             }
@@ -4064,15 +4264,86 @@ class Sema {
         return false;
     }
 
+    public bool typeParamCompat(Type& t) {
+        if (t == null || t.tkind != kTyPrimary() || t.name == null) { return false; }
+        return this.isTypeParam(t.name);
+    }
+
+    /* 用户定义转换：src 的 transform <dst>，或 dst 的 from <src>；枚举 → s32 内建 */
+    public bool userConvExists(Type& dst, Type& src) {
+        if (dst == null || src == null) { return false; }
+        if (dst.tkind == kTyPrimary() && dst.name != null && litEq(dst.name, "s32") &&
+            src.tkind == kTyPrimary() && src.name != null) {
+            s32 si0 = this.classDeclOfType(src);
+            if (si0 >= 0) {
+                Decl& sd0 = this.decls.items[si0];
+                if (sd0.node != null && (*sd0.node).ckind == kCkEnum()) { return true; }
+            }
+        }
+        if (src.tkind == kTyPrimary() && src.name != null) {
+            s32 si = this.classDeclOfType(src);
+            s32 guard = 0;
+            while (si >= 0 && guard < 32) {
+                guard = guard + 1;
+                Decl& sd = this.decls.items[si];
+                if (sd.node == null) { break; }
+                Node& sc = *sd.node;
+                if (sc.list != null) {
+                    s32 i = 0;
+                    while (i < sc.list.n) {
+                        Node& m = sc.list.items[i];
+                        if (m != null && m.kind == kNTransform() && m.ty != null) {
+                            Type& mt = m.ty;
+                            if (this.typeSame(mt, dst)) { return true; }
+                        }
+                        i = i + 1;
+                    }
+                }
+                si = this.parentIndexOf(si);
+            }
+        }
+        if (dst.tkind == kTyPrimary() && dst.name != null) {
+            s32 di = this.classDeclOfType(dst);
+            s32 guard2 = 0;
+            while (di >= 0 && guard2 < 32) {
+                guard2 = guard2 + 1;
+                Decl& dd = this.decls.items[di];
+                if (dd.node == null) { break; }
+                Node& dc = *dd.node;
+                if (dc.list != null) {
+                    s32 i = 0;
+                    while (i < dc.list.n) {
+                        Node& m = dc.list.items[i];
+                        if (m != null && m.kind == kNFrom() && m.ty != null) {
+                            Type& mt = m.ty;
+                            if (this.typeSame(mt, src)) { return true; }
+                        }
+                        i = i + 1;
+                    }
+                }
+                di = this.parentIndexOf(di);
+            }
+        }
+        return false;
+    }
+
     public bool typeCompat(Type& dst, Type& src) {
         if (dst == null || src == null) { return false; }
+        if (this.isErrorType(dst) || this.isErrorType(src)) { return true; }
+        if (this.typeParamCompat(dst) || this.typeParamCompat(src)) { return true; }
+        if (this.userConvExists(dst, src)) { return true; }
         if (src.tkind == kTyPrimary() && src.name != null && litEq(src.name, "null")) {
             return dst.tkind == kTyPtr() || dst.tkind == kTyRef() || dst.tkind == kTyArray() ||
                    dst.tkind == kTyPrimary();
         }
         if (dst.tkind == kTyPrimary() && src.tkind == kTyPrimary()) {
             if (dst.name == null || src.name == null) { return true; }
-            if (strEq(dst.name, src.name)) { return true; }
+            if (strEq(dst.name, src.name)) {
+                if (dst.gargs != null && src.gargs != null && dst.gargs.n > 0 && src.gargs.n > 0) {
+                    return this.typeSame(dst, src);
+                }
+                return true;
+            }
             if (this.isIntegerName(dst.name) && this.isIntegerName(src.name)) { return true; }
             if (this.isFloatName(dst.name) && this.isFloatName(src.name)) { return true; }
             if (this.isFloatName(dst.name) && this.isIntegerName(src.name)) { return true; }
@@ -4221,6 +4492,31 @@ class Sema {
             }
             return this.copyType(t);
         }
+        if (t.tkind == kTyPrimary() && t.name != null && t.gargs != null && t.gargs.n > 0) {
+            Type w = new Type();
+            w.tkind = kTyPrimary();
+            w.name = t.name;
+            w.nsqual = t.nsqual;
+            w.ln = t.ln;
+            w.cl = t.cl;
+            Seq ng = new Seq(t.gargs.n);
+            s32 j = 0;
+            while (j < t.gargs.n) {
+                Node& ga2 = t.gargs.items[j];
+                Node nc = this.mkNode(kNParam());
+                if (ga2 != null) {
+                    nc.s1 = ga2.s1;
+                    if (ga2.ty != null) {
+                        Type& gt = ga2.ty;
+                        nc.ty = this.substType(gt, clsNode, recv);
+                    }
+                }
+                ng.add(nc);
+                j = j + 1;
+            }
+            w.gargs = ng;
+            return w;
+        }
         if (t.tkind == kTyPtr() || t.tkind == kTyRef() || t.tkind == kTyArray()) {
             if (t.elem == null) { return this.copyType(t); }
             Type& te = t.elem;
@@ -4231,6 +4527,65 @@ class Sema {
             return w;
         }
         return this.copyType(t);
+    }
+
+    /* 沿继承链把类级类型实参换成 owner 视角的实参（泛型基类继承） */
+    public Type effectiveRecvForOwner(Node& receiver, Type& recv, Node& owner) {
+        if (recv == null) { return null; }
+        if (recv.tkind == kTyPrimary() && recv.name != null && this.isTypeParam(recv.name)) {
+            return this.copyType(recv);
+        }
+        s32 oi = this.declIndexOf(owner);
+        Type curT = this.copyType(recv);
+        Node* cur = &receiver;
+        s32 guard = 0;
+        while (cur != null && guard < 32) {
+            guard = guard + 1;
+            Node& curNode = *cur;
+            s32 curi = this.declIndexOf(curNode);
+            if (curi == oi) { return this.copyType(curT); }
+            s32 pi = this.parentIndexOf(curi);
+            if (pi < 0) { return this.copyType(recv); }
+            Decl& pd = this.decls.items[pi];
+            if (pd.node == null) { return this.copyType(recv); }
+            Node& pc = *pd.node;
+            Type nt = new Type();
+            nt.tkind = kTyPrimary();
+            nt.name = pc.s1;
+            Seq& baseArgs = curNode.targs;
+            if (baseArgs != null && baseArgs.n > 0) {
+                Seq ng = new Seq(baseArgs.n);
+                s32 i = 0;
+                while (i < baseArgs.n) {
+                    Node& ga = baseArgs.items[i];
+                    Node nc = this.mkNode(kNParam());
+                    if (ga != null && ga.ty != null) {
+                        Type& gt = ga.ty;
+                        nc.ty = this.substType(gt, curNode, curT);
+                    }
+                    ng.add(nc);
+                    i = i + 1;
+                }
+                nt.gargs = ng;
+            } else if (pc.gen != null && pc.gen.n > 0 && curT.gargs != null && curT.gargs.n > 0) {
+                Seq ng2 = new Seq(curT.gargs.n);
+                s32 j = 0;
+                while (j < curT.gargs.n) {
+                    Node& ga2 = curT.gargs.items[j];
+                    Node nc2 = this.mkNode(kNParam());
+                    if (ga2 != null && ga2.ty != null) {
+                        Type& gt2 = ga2.ty;
+                        nc2.ty = this.copyType(gt2);
+                    }
+                    ng2.add(nc2);
+                    j = j + 1;
+                }
+                nt.gargs = ng2;
+            }
+            curT = nt;
+            cur = &pc;
+        }
+        return this.copyType(recv);
     }
 
     /* 成员类型：字段类型 / 方法返回类型 / 枚举常量即枚举类型；返回拥有副本 */
@@ -4477,7 +4832,15 @@ class Sema {
         char[] name = m.s1;
         if (name == null) { return null; }
         char[] cname = cls.s1;
+        this.lastOwner = null;
+        this.lastMName = null;
+        this.lastRecv = null;
         MemberHit hit = this.findMember(cls, name, 0);
+        if (hit.found && hit.isMethod) {
+            this.lastOwner = &cls;
+            this.lastMName = name;
+            this.lastRecv = this.copyType(recv);
+        }
         if (callee != 0 && hit.found && hit.isMethod && hit.multi) { return null; }
         char[] hint = this.memberTypoHint(cls, name);
         if (!hit.found) {
@@ -4519,7 +4882,8 @@ class Sema {
         Node& ow = *od.node;
         if (ow.list == null || hit.mi < 0 || hit.mi >= ow.list.n) { return null; }
         Node& mb = ow.list.items[hit.mi];
-        return this.memberTypeOf(mb, ow, recv);
+        Type er = this.effectiveRecvForOwner(cls, recv, ow);
+        return this.memberTypeOf(mb, ow, er);
     }
 
     public Type memberOnType(Type& ot, Node& m, s32 callee) {
@@ -4767,6 +5131,35 @@ class Sema {
         if (t.elem != null) {
             Type& e = t.elem;
             r.elem = this.copyType(e);
+        }
+        if (t.size != null) {
+            Node& sz0 = t.size;
+            IntVal szv = new IntVal();
+            if (this.constInt(sz0, szv)) {
+                Node nsz = this.mkNode(kNIntLit());
+                nsz.ival = szv.v;
+                nsz.ln = sz0.ln;
+                nsz.cl = sz0.cl;
+                r.size = nsz;
+            }
+        }
+        if (t.gargs != null && t.gargs.n > 0) {
+            Seq ng = new Seq(t.gargs.n);
+            s32 gi = 0;
+            while (gi < t.gargs.n) {
+                Node& ga = t.gargs.items[gi];
+                if (ga != null) {
+                    Node nc = this.mkNode(kNParam());
+                    nc.s1 = ga.s1;
+                    if (ga.ty != null) {
+                        Type& gty = ga.ty;
+                        nc.ty = this.copyType(gty);
+                    }
+                    ng.add(nc);
+                }
+                gi = gi + 1;
+            }
+            r.gargs = ng;
         }
         return r;
     }
@@ -5439,7 +5832,11 @@ class Sema {
         if (fn == null || fn.s1 == null) { return; }
         char[] name = fn.s1;
         if (this.localHas(name)) {
-            this.markUnimpl(fn.ln, fn.cl, "局部变量调用");
+            Out lo = new Out(96);
+            lo.putLit("'");
+            lo.putStr(name);
+            lo.putLit("' is not a function");
+            this.report(fn.ln, fn.cl, lo.toStr());
             return;
         }
         s32 di = this.decls.find(name);
@@ -5515,6 +5912,1115 @@ class Sema {
         return null;
     }
 
+    /* ---------- 常量整数求值（移位计数 / 除零 / 溢出判定） ---------- */
+
+    public bool constInt(Node& n, IntVal& out) {
+        out.ok = false;
+        out.v = 0;
+        if (n == null) { return false; }
+        Node* p = &n;
+        s32 guard = 0;
+        while (p != null && (*p).kind == kNPass() && (*p).a != null && guard < 64) {
+            p = &(*p).a;
+            guard = guard + 1;
+        }
+        if (p == null) { return false; }
+        Node& x = *p;
+        if (x.kind == kNIntLit()) {
+            out.v = x.ival;
+            out.ok = true;
+            return true;
+        }
+        if (x.kind == kNUnary()) {
+            if (x.a == null) { return false; }
+            Node& xa = x.a;
+            IntVal a = new IntVal();
+            if (!this.constInt(xa, a)) { return false; }
+            if (x.op == kOpMinus()) {
+                out.v = 0 - a.v;
+                out.ok = true;
+                return true;
+            }
+            if (x.op == kOpPlus()) {
+                out.v = a.v;
+                out.ok = true;
+                return true;
+            }
+            return false;
+        }
+        if (x.kind == kNBinary()) {
+            if (x.a == null || x.b == null) { return false; }
+            Node& xa = x.a;
+            Node& xb = x.b;
+            IntVal a = new IntVal();
+            IntVal b = new IntVal();
+            if (!this.constInt(xa, a) || !this.constInt(xb, b)) { return false; }
+            if (x.op == kOpPlus()) { out.v = a.v + b.v; out.ok = true; return true; }
+            if (x.op == kOpMinus()) { out.v = a.v - b.v; out.ok = true; return true; }
+            if (x.op == kOpStar()) { out.v = a.v * b.v; out.ok = true; return true; }
+            if (x.op == kOpSlash()) {
+                if (b.v == 0) { return false; }
+                out.v = a.v / b.v;
+                out.ok = true;
+                return true;
+            }
+            if (x.op == kOpPercent()) {
+                if (b.v == 0) { return false; }
+                out.v = a.v % b.v;
+                out.ok = true;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    public bool isEnumLiteral(Node& n, s32 depth) {
+        if (depth > 8) { return false; }
+        Node* p = this.realExpr(n);
+        if (p == null) { return false; }
+        Node& x = *p;
+        if (x.kind == kNIntLit() || x.kind == kNFloatLit() || x.kind == kNCharLit() ||
+            x.kind == kNStringLit() || x.kind == kNBoolLit() || x.kind == kNNullLit()) {
+            return true;
+        }
+        if (x.kind == kNUnary() && (x.op == kOpMinus() || x.op == kOpPlus()) && x.a != null) {
+            Node& xa = x.a;
+            return this.isEnumLiteral(xa, depth + 1);
+        }
+        return false;
+    }
+
+    public Type enumLiteralType(Node& n, s32 depth) {
+        if (depth > 8) { return null; }
+        Node* p = this.realExpr(n);
+        if (p == null) { return null; }
+        Node& x = *p;
+        if (x.kind == kNIntLit()) { return this.mkPrimary("s32"); }
+        if (x.kind == kNFloatLit()) { return this.mkPrimary("f64"); }
+        if (x.kind == kNCharLit()) { return this.mkPrimary("char"); }
+        if (x.kind == kNBoolLit()) { return this.mkPrimary("bool"); }
+        if (x.kind == kNNullLit()) { return this.mkPrimary("null"); }
+        if (x.kind == kNStringLit()) { return this.mkCharArray(); }
+        if (x.kind == kNUnary() && (x.op == kOpMinus() || x.op == kOpPlus()) && x.a != null) {
+            Node& xa = x.a;
+            return this.enumLiteralType(xa, depth + 1);
+        }
+        return null;
+    }
+
+    /* ---------- 重载候选 ---------- */
+
+    public s32 paramCount(Seq& list) {
+        if (list == null) { return 0; }
+        return list.n;
+    }
+
+    public s32 addCand(Cand[] cs, s32 n, Node& node, Node* owner, Type& recv, s32 max) {
+        if (n >= max) { return n; }
+        Cand c = new Cand();
+        c.node = &node;
+        c.owner = owner;
+        if (node.s1 != null) { c.name = copyStr(node.s1); }
+        s32 np = 0;
+        if (node.list != null) {
+            Seq& pl0 = node.list;
+            np = this.paramCount(pl0);
+        }
+        c.np = np;
+        c.pts = new Type[np];
+        s32 i = 0;
+        while (i < np) {
+            Node& pa = node.list.items[i];
+            if (pa != null && pa.ty != null) {
+                Type& pt0 = pa.ty;
+                if (owner != null) {
+                    Node& ow = *owner;
+                    c.pts[i] = this.substType(pt0, ow, recv);
+                } else {
+                    c.pts[i] = this.copyType(pt0);
+                }
+                if ((pa.flags & kFlVarargs()) != 0) { c.varargs = true; }
+            }
+            i = i + 1;
+        }
+        if (node.ty != null) {
+            Type& rt0 = node.ty;
+            if (owner != null) {
+                Node& ow2 = *owner;
+                c.ret = this.substType(rt0, ow2, recv);
+            } else {
+                c.ret = this.copyType(rt0);
+            }
+        }
+        s32 k = 0;
+        while (k < n) {
+            Cand& e = cs[k];
+            if (e != null && e.np == c.np && e.varargs == c.varargs) {
+                bool same = true;
+                s32 q = 0;
+                while (q < c.np) {
+                    Type& ea = e.pts[q];
+                    Type& ca = c.pts[q];
+                    if (!this.typeSame(ea, ca)) { same = false; }
+                    q = q + 1;
+                }
+                if (same) { return n; }
+            }
+            k = k + 1;
+        }
+        cs[n] = c;
+        return n + 1;
+    }
+
+    public s32 collectFuncs(char[] name, Cand[] cs, s32 max) {
+        s32 n = 0;
+        s32 i = 0;
+        while (i < this.decls.n && n < max) {
+            Decl& d = this.decls.items[i];
+            if (d.kind == kDkFunc() && d.name != null && d.node != null && strEq(d.name, name)) {
+                Node& f = *d.node;
+                if (f.gen != null && f.gen.n > 0) { return 0 - 1; }
+                n = this.addCand(cs, n, f, null, null, max);
+            }
+            i = i + 1;
+        }
+        return n;
+    }
+
+    public s32 collectMethods(Node& cls, char[] name, Type& recv, Cand[] cs, s32 max, s32 depth) {
+        if (depth > 16) { return 0; }
+        s32 n = 0;
+        s32 ci = this.declIndexOf(cls);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n && n < max) {
+                    Node& m = cn.list.items[i];
+                    if (m != null && (m.kind == kNMethod() || m.kind == kNOverride())) {
+                        char[] mn = this.memberName(m);
+                        if (mn != null && strEq(mn, name)) {
+                            if (m.gen != null && m.gen.n > 0) { return 0 - 1; }
+                            Type er = this.effectiveRecvForOwner(cls, recv, cn);
+                            n = this.addCand(cs, n, m, &cn, er, max);
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            if (cn.ckind == kCkInterface() && cn.list2 != null) {
+                s32 e = 0;
+                while (e < cn.list2.n && n < max) {
+                    Node& id = cn.list2.items[e];
+                    if (id != null && id.s1 != null) {
+                        s32 ii = this.decls.find(id.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass() && this.decls.items[ii].node != null) {
+                            Node& pc = *this.decls.items[ii].node;
+                            s32 got = this.collectMethods(pc, name, recv, cs, max, depth + 1);
+                            if (got < 0) { return got; }
+                            n = got;
+                        }
+                    }
+                    e = e + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        return n;
+    }
+
+    public bool candMore(Cand& a, Cand& b) {
+        if (a.np != b.np || a.varargs || b.varargs) { return false; }
+        bool strict = false;
+        s32 i = 0;
+        while (i < a.np) {
+            Type& ai = a.pts[i];
+            Type& bi = b.pts[i];
+            if (ai == null || bi == null) { return false; }
+            if (!this.typeCompat(bi, ai)) { return false; }
+            if (!this.typeCompat(ai, bi) || !this.typeSame(ai, bi)) { strict = true; }
+            i = i + 1;
+        }
+        return strict;
+    }
+
+    public s32 candEliminate(Cand[] cs, s32[] sel, s32 nsel) {
+        if (nsel < 2) { return nsel; }
+        s32[] out = new s32[nsel];
+        s32 no = 0;
+        s32 i = 0;
+        while (i < nsel) {
+            bool dominated = false;
+            s32 j = 0;
+            while (j < nsel && !dominated) {
+                if (i != j) {
+                    s32 a = sel[i];
+                    s32 b = sel[j];
+                    Cand& ca = cs[a];
+                    Cand& cb = cs[b];
+                    if (cb.np == ca.np) {
+                        bool ab = this.candMore(cb, ca);
+                        bool ba = this.candMore(ca, cb);
+                        if (ab && !ba) { dominated = true; }
+                    }
+                }
+                j = j + 1;
+            }
+            if (!dominated) {
+                out[no] = sel[i];
+                no = no + 1;
+            }
+            i = i + 1;
+        }
+        s32 k = 0;
+        while (k < no) {
+            sel[k] = out[k];
+            k = k + 1;
+        }
+        return no;
+    }
+
+    public void selectCands(Cand[] cs, s32 n, Type[] at, s32 na, SelRes& res) {
+        res.r = 0;
+        res.pick = 0 - 1;
+        res.nsel = 0;
+        s32[] sel = res.sel;
+        s32 k = 0;
+        while (k < n) {
+            Cand& c = cs[k];
+            bool ok = false;
+            if (!c.varargs && c.np == na) {
+                ok = true;
+                s32 i = 0;
+                while (i < na) {
+                    Type& cp = c.pts[i];
+                    Type& ap = at[i];
+                    if (!this.typeSame(cp, ap)) { ok = false; }
+                    i = i + 1;
+                }
+            }
+            if (ok) {
+                sel[res.nsel] = k;
+                res.nsel = res.nsel + 1;
+            }
+            k = k + 1;
+        }
+        if (res.nsel > 1) { res.nsel = this.candEliminate(cs, sel, res.nsel); }
+        if (res.nsel == 0) {
+            k = 0;
+            while (k < n) {
+                Cand& c = cs[k];
+                bool ok = false;
+                if (!c.varargs && c.np == na) {
+                    ok = true;
+                    s32 i = 0;
+                    while (i < na) {
+                        Type& cp = c.pts[i];
+                        Type& ap = at[i];
+                        if (!this.typeCompat(cp, ap)) { ok = false; }
+                        i = i + 1;
+                    }
+                }
+                if (ok) {
+                    sel[res.nsel] = k;
+                    res.nsel = res.nsel + 1;
+                }
+                k = k + 1;
+            }
+            if (res.nsel > 1) { res.nsel = this.candEliminate(cs, sel, res.nsel); }
+        }
+        if (res.nsel == 0) {
+            k = 0;
+            while (k < n) {
+                Cand& c = cs[k];
+                bool ok = false;
+                if (c.varargs && c.np > 0 && na >= c.np - 1) {
+                    ok = true;
+                    s32 i = 0;
+                    while (i < c.np - 1) {
+                        Type& cp2 = c.pts[i];
+                        Type& ap2 = at[i];
+                        if (!this.typeCompat(cp2, ap2)) { ok = false; }
+                        i = i + 1;
+                    }
+                    if (ok) {
+                        s32 tail = na - (c.np - 1);
+                        s32 last = c.np - 1;
+                        Type& et = c.pts[last];
+                        Type& atLast = at[last];
+                        if (tail == 1 && atLast != null && atLast.tkind == kTyArray() &&
+                            atLast.elem != null && et != null) {
+                            Type& ae = atLast.elem;
+                            if (!this.typeSame(ae, et)) { ok = false; }
+                        } else {
+                            s32 q = 0;
+                            while (q < tail) {
+                                Type& ep = et;
+                                Type& aq = at[last + q];
+                                if (!this.typeCompat(ep, aq)) { ok = false; }
+                                q = q + 1;
+                            }
+                        }
+                    }
+                }
+                if (ok) {
+                    sel[res.nsel] = k;
+                    res.nsel = res.nsel + 1;
+                }
+                k = k + 1;
+            }
+        }
+        if (res.nsel == 1) {
+            res.pick = sel[0];
+            res.r = 1;
+        } else if (res.nsel == 0) {
+            res.r = 0;
+        } else {
+            res.r = 2;
+        }
+    }
+
+    public void candSigInto(Out& o, Cand& c, char[] name) {
+        if (name != null) { o.putStr(name); }
+        o.put('(');
+        s32 i = 0;
+        while (i < c.np) {
+            if (i > 0) { o.putLit(", "); }
+            Type& pt = c.pts[i];
+            this.typeTextInto(o, pt);
+            if (c.varargs && i == c.np - 1) { o.putLit("..."); }
+            i = i + 1;
+        }
+        o.put(')');
+    }
+
+    public char[] argsDisplay(Type[] at, s32 na) {
+        Out o = new Out(128);
+        s32 i = 0;
+        while (i < na) {
+            if (i > 0) { o.putLit(", "); }
+            Type& t = at[i];
+            this.typeTextInto(o, t);
+            i = i + 1;
+        }
+        return o.toStr();
+    }
+
+    public char[] candsDisplay(Cand[] cs, s32[] sel, s32 nsel, char[] name) {
+        Out o = new Out(512);
+        s32 shown = 0;
+        s32 i = 0;
+        while (i < nsel) {
+            if (shown >= 4) {
+                o.putLit(", ...");
+                break;
+            }
+            if (shown > 0) { o.putLit(", "); }
+            Cand& c = cs[sel[i]];
+            this.candSigInto(o, c, name);
+            shown = shown + 1;
+            i = i + 1;
+        }
+        return o.toStr();
+    }
+
+    /* 单候选实参检查：先个数后类型（与 mortisec 单候选路径一致） */
+    public void checkSingleCand(Cand& c, Seq& args, s32 ln, s32 cl) {
+        s32 na = this.paramCount(args);
+        s32 np = c.np;
+        if (na > 32) {
+            Out o = new Out(64);
+            o.putLit("too many arguments (");
+            o.num(na);
+            o.putLit(" > 32)");
+            this.report(ln, cl, o.toStr());
+            return;
+        }
+        if (c.varargs) {
+            if (na < np - 1) {
+                Out o = new Out(96);
+                o.putLit("function expects at least ");
+                o.num(np - 1);
+                o.putLit(" argument(s), got ");
+                o.num(na);
+                this.report(ln, cl, o.toStr());
+                return;
+            }
+        } else if (np != na) {
+            Out o = new Out(96);
+            o.putLit("function expects ");
+            o.num(np);
+            o.putLit(" argument(s), got ");
+            o.num(na);
+            this.report(ln, cl, o.toStr());
+            return;
+        }
+        s32 fixed = np;
+        if (c.varargs) { fixed = np - 1; }
+        s32 i = 0;
+        while (i < fixed && i < na) {
+            Node& arg = args.items[i];
+            Type at = this.checkExpr(arg);
+            Type& pt = c.pts[i];
+            if (at != null && pt != null && !this.typeCompat(pt, at)) {
+                bool implicit = false;
+                if (pt.tkind == kTyRef() && at.tkind != kTyRef() && pt.elem != null) {
+                    Node* rp = this.realExpr(arg);
+                    if (rp != null && ((*rp).kind == kNIdent() || (*rp).kind == kNThis())) {
+                        Type& pe = pt.elem;
+                        if (this.typeCompat(pe, at)) { implicit = true; }
+                    }
+                }
+                if (!implicit) {
+                    Out o = new Out(192);
+                    o.putLit("argument type mismatch: expected '");
+                    this.typeTextInto(o, pt);
+                    o.putLit("', got '");
+                    this.typeTextInto(o, at);
+                    o.put(39);
+                    this.report(this.exprLn(arg), this.exprCl(arg), o.toStr());
+                }
+            }
+            i = i + 1;
+        }
+        if (c.varargs) {
+            Type& et = c.pts[np - 1];
+            s32 tail = na - fixed;
+            s32 k = 0;
+            while (k < tail) {
+                s32 ai = fixed + k;
+                Node& arg = args.items[ai];
+                Type at = this.checkExpr(arg);
+                bool forward = false;
+                if (tail == 1 && at != null && at.tkind == kTyArray() && at.elem != null && et != null) {
+                    Type& ae = at.elem;
+                    if (this.typeSame(ae, et)) { forward = true; }
+                }
+                if (!forward && at != null && et != null && !this.typeCompat(et, at)) {
+                    Out o = new Out(192);
+                    o.putLit("varargs element type mismatch: expected '");
+                    this.typeTextInto(o, et);
+                    o.putLit("', got '");
+                    this.typeTextInto(o, at);
+                    o.put(39);
+                    this.report(this.exprLn(arg), this.exprCl(arg), o.toStr());
+                }
+                k = k + 1;
+            }
+        }
+    }
+
+    public Type checkTopCall(Node& fn, Seq& args, s32 ln, s32 cl) {
+        if (fn.s1 == null) { return null; }
+        char[] name = fn.s1;
+        this.checkCallName(fn);
+        if (this.localHas(name)) { return null; }
+        Cand[] cs = new Cand[32];
+        cs[0] = new Cand();
+        s32 n = this.collectFuncs(name, cs, 32);
+        if (n < 0) {
+            this.checkExprList(args);
+            return null;
+        }
+        if (n == 0) {
+            s32 di = this.decls.find(name);
+            if (di >= 0) {
+                Decl& d = this.decls.items[di];
+                if (d.kind == kDkClass() && d.node != null) {
+                    this.checkExprList(args);
+                    Node& c = *d.node;
+                    if (c.s1 != null) { return this.mkPrimary(c.s1); }
+                }
+            }
+            return null;
+        }
+        if (n == 1) {
+            Cand& c0 = cs[0];
+            this.checkSingleCand(c0, args, ln, cl);
+            Type& r0 = c0.ret;
+            return this.copyType(r0);
+        }
+        if (this.paramCount(args) > 32) {
+            Out o = new Out(64);
+            o.putLit("too many arguments (");
+            o.num(this.paramCount(args));
+            o.putLit(" > 32)");
+            this.report(ln, cl, o.toStr());
+            return null;
+        }
+        s32 na = this.paramCount(args);
+        Type[] at = new Type[na];
+        if (na > 0) { at[0] = null; }
+        s32 i = 0;
+        while (i < na) {
+            Node& arg = args.items[i];
+            at[i] = this.checkExpr(arg);
+            i = i + 1;
+        }
+        SelRes res = new SelRes(32);
+        this.selectCands(cs, n, at, na, res);
+        char[] ad = this.argsDisplay(at, na);
+        if (res.r == 1) {
+            Cand& picked = cs[res.pick];
+            Type& pr = picked.ret;
+            return this.copyType(pr);
+        }
+        if (res.r == 0) {
+            Out o = new Out(256);
+            o.putLit("no overload of '");
+            o.putStr(name);
+            o.putLit("' matches the argument types (");
+            o.putStr(ad);
+            o.putLit(")");
+            this.report(ln, cl, o.toStr());
+            return null;
+        }
+        char[] cd = this.candsDisplay(cs, res.sel, res.nsel, name);
+        Out o2 = new Out(512);
+        o2.putLit("ambiguous call to overloaded function '");
+        o2.putStr(name);
+        o2.putLit("' (candidates: ");
+        o2.putStr(cd);
+        o2.putLit(")");
+        this.report(ln, cl, o2.toStr());
+        return null;
+    }
+
+    public Type checkMethodCall(Node& m, Seq& args) {
+        Type rt = this.checkMemberExpr(m, 1);
+        if (this.lastOwner == null || this.lastMName == null) { return this.copyType(rt); }
+        if (this.lastRecv != null && this.lastRecv.tkind == kTyPrimary() &&
+            this.lastRecv.name != null && this.isTypeParam(this.lastRecv.name)) {
+            this.checkExprList(args);
+            return this.copyType(rt);
+        }
+        Node& owner = *this.lastOwner;
+        if (owner.gen != null && owner.gen.n > 0) {
+            if (this.lastRecv == null || this.lastRecv.gargs == null || this.lastRecv.gargs.n == 0) {
+                this.checkExprList(args);
+                return this.copyType(rt);
+            }
+        }
+        Cand[] cs = new Cand[32];
+        cs[0] = new Cand();
+        Type& lr = this.lastRecv;
+        s32 n = this.collectMethods(owner, this.lastMName, lr, cs, 32, 0);
+        if (n < 0) {
+            this.checkExprList(args);
+            return null;
+        }
+        if (n == 0) {
+            this.checkExprList(args);
+            return this.copyType(rt);
+        }
+        s32 na = this.paramCount(args);
+        if (na > 32) {
+            Out o = new Out(64);
+            o.putLit("too many arguments (");
+            o.num(na);
+            o.putLit(" > 32)");
+            this.report(m.ln, m.cl, o.toStr());
+            return null;
+        }
+        if (n == 1) {
+            Cand& c0 = cs[0];
+            this.checkSingleCand(c0, args, m.ln, m.cl);
+            Type& r0 = c0.ret;
+            return this.copyType(r0);
+        }
+        Type[] at = new Type[na];
+        if (na > 0) { at[0] = null; }
+        s32 i = 0;
+        while (i < na) {
+            Node& arg = args.items[i];
+            at[i] = this.checkExpr(arg);
+            i = i + 1;
+        }
+        SelRes res = new SelRes(32);
+        this.selectCands(cs, n, at, na, res);
+        char[] ad = this.argsDisplay(at, na);
+        char[] name = this.lastMName;
+        if (res.r == 1) {
+            Cand& picked = cs[res.pick];
+            Type& pr = picked.ret;
+            return this.copyType(pr);
+        }
+        if (res.r == 0) {
+            s32[] all = new s32[n];
+            s32 ai = 0;
+            while (ai < n) {
+                all[ai] = ai;
+                ai = ai + 1;
+            }
+            char[] cd = this.candsDisplay(cs, all, n, name);
+            Out o = new Out(512);
+            o.putLit("no overload of '");
+            o.putStr(name);
+            o.putLit("' matches arguments (");
+            o.putStr(ad);
+            o.putLit("); candidates: ");
+            o.putStr(cd);
+            this.report(m.ln, m.cl, o.toStr());
+            return null;
+        }
+        char[] cd2 = this.candsDisplay(cs, res.sel, res.nsel, name);
+        Out o2 = new Out(512);
+        o2.putLit("ambiguous overload of '");
+        o2.putStr(name);
+        o2.putLit("' for arguments (");
+        o2.putStr(ad);
+        o2.putLit("); candidates: ");
+        o2.putStr(cd2);
+        o2.putLit("; add an explicit cast");
+        this.report(m.ln, m.cl, o2.toStr());
+        return null;
+    }
+
+    public void checkSuperCall(Node& fn, Seq& args, s32 ln, s32 cl) {
+        if (this.curClass == null) { this.checkExprList(args); return; }
+        Node& cc = *this.curClass;
+        if (cc.s2 == null) { this.checkExprList(args); return; }
+        s32 pi = this.decls.find(cc.s2);
+        if (pi < 0) { this.checkExprList(args); return; }
+        Decl& pd = this.decls.items[pi];
+        if (pd.kind != kDkClass() || pd.node == null) { this.checkExprList(args); return; }
+        Node& pc = *pd.node;
+        s32 cnt = 0;
+        if (pc.list != null) {
+            s32 i = 0;
+            while (i < pc.list.n) {
+                Node& mm = pc.list.items[i];
+                if (mm != null && mm.kind == kNConstructor()) { cnt = cnt + 1; }
+                i = i + 1;
+            }
+        }
+        if (cnt > 0 || (pc.gen != null && pc.gen.n > 0)) {
+            this.checkExprList(args);
+            return;
+        }
+        s32 na = this.paramCount(args);
+        if (na == 0) { return; }
+        Type[] at = new Type[na];
+        if (na > 0) { at[0] = null; }
+        s32 j = 0;
+        while (j < na) {
+            Node& arg = args.items[j];
+            at[j] = this.checkExpr(arg);
+            j = j + 1;
+        }
+        char[] ad = this.argsDisplay(at, na);
+        Out o = new Out(256);
+        o.putLit("no constructor of class '");
+        if (pc.s1 != null) { o.putStr(pc.s1); }
+        o.putLit("' matches arguments (");
+        o.putStr(ad);
+        o.putLit(")");
+        this.report(ln, cl, o.toStr());
+    }
+
+    public Type checkCtorCall(Node& n) {
+        if (n.ty == null) { return null; }
+        Type& nt = n.ty;
+        Type ntC = this.copyType(nt);
+        s32 ci = this.classDeclOfType(nt);
+        if (ci < 0) { return this.copyType(nt); }
+        Decl& cd = this.decls.items[ci];
+        if (cd.node == null) { return this.copyType(nt); }
+        Node& cls = *cd.node;
+        if (cls.ckind == kCkEnum()) { return this.copyType(nt); }
+        Cand[] cs = new Cand[32];
+        cs[0] = new Cand();
+        s32 cnt = 0;
+        if (cls.list != null) {
+            s32 i = 0;
+            while (i < cls.list.n && cnt < 32) {
+                Node& m = cls.list.items[i];
+                if (m != null && m.kind == kNConstructor()) {
+                    cnt = this.addCand(cs, cnt, m, &cls, ntC, 32);
+                }
+                i = i + 1;
+            }
+        }
+        Seq& args = n.list;
+        s32 na = this.paramCount(args);
+        char[] cname = cls.s1;
+        if (cnt == 0) {
+            if (na > 0) {
+                Type[] at = new Type[na];
+                if (na > 0) { at[0] = null; }
+                s32 i = 0;
+                while (i < na) {
+                    Node& arg = args.items[i];
+                    at[i] = this.checkExpr(arg);
+                    i = i + 1;
+                }
+                char[] ad = this.argsDisplay(at, na);
+                Out o = new Out(256);
+                o.putLit("no constructor of class '");
+                if (cname != null) { o.putStr(cname); }
+                o.putLit("' matches arguments (");
+                o.putStr(ad);
+                o.putLit(")");
+                this.report(n.ln, n.cl, o.toStr());
+            }
+            return this.copyType(nt);
+        }
+        if (cnt == 1) {
+            Cand& cn0 = cs[0];
+            this.checkSingleCand(cn0, args, n.ln, n.cl);
+            return this.copyType(nt);
+        }
+        if (na > 32) {
+            Out o = new Out(64);
+            o.putLit("too many arguments (");
+            o.num(na);
+            o.putLit(" > 32)");
+            this.report(n.ln, n.cl, o.toStr());
+            return this.copyType(nt);
+        }
+        Type[] at = new Type[na];
+        if (na > 0) { at[0] = null; }
+        s32 i = 0;
+        while (i < na) {
+            Node& arg = args.items[i];
+            at[i] = this.checkExpr(arg);
+            i = i + 1;
+        }
+        SelRes res = new SelRes(32);
+        this.selectCands(cs, cnt, at, na, res);
+        char[] ad = this.argsDisplay(at, na);
+        if (res.r == 0) {
+            Out o = new Out(256);
+            o.putLit("no constructor of class '");
+            if (cname != null) { o.putStr(cname); }
+            o.putLit("' matches arguments (");
+            o.putStr(ad);
+            o.putLit(")");
+            this.report(n.ln, n.cl, o.toStr());
+            return this.copyType(nt);
+        }
+        if (res.r == 2) {
+            char[] cd = this.candsDisplay(cs, res.sel, res.nsel, cname);
+            Out o = new Out(512);
+            o.putLit("ambiguous constructor of class '");
+            if (cname != null) { o.putStr(cname); }
+            o.putLit("' for arguments (");
+            o.putStr(ad);
+            o.putLit("); candidates: ");
+            o.putStr(cd);
+            o.putLit("; add an explicit cast");
+            this.report(n.ln, n.cl, o.toStr());
+        }
+        return this.copyType(nt);
+    }
+
+    public s32 exprLn(Node& n) {
+        Node* p = this.realExpr(n);
+        if (p != null) { return (*p).ln; }
+        return n.ln;
+    }
+
+    public s32 exprCl(Node& n) {
+        Node* p = this.realExpr(n);
+        if (p != null) { return (*p).cl; }
+        return n.cl;
+    }
+
+    public bool isPointerArg(Type& t) {
+        if (t == null) { return false; }
+        if (t.tkind == kTyPtr() || t.tkind == kTyRef() || t.tkind == kTyArray()) { return true; }
+        return t.tkind == kTyPrimary() && t.name != null && litEq(t.name, "null");
+    }
+
+    public Type checkBuiltinCall(Node& fn, Seq& args) {
+        if (fn.a == null || fn.a.kind != kNIdent() || fn.a.s1 == null || fn.s1 == null) { return null; }
+        if (this.localHas(fn.a.s1)) { return null; }
+        char[] ns = fn.a.s1;
+        char[] nm = fn.s1;
+        s32 na = this.paramCount(args);
+        s32 fln = fn.ln;
+        s32 fcl = fn.cl;
+        if (litEq(ns, "sys")) {
+            if (litEq(nm, "write") || litEq(nm, "read")) {
+                if (na < 2 || na > 3) {
+                    Out o = new Out(128);
+                    o.putLit("sys::");
+                    o.putStr(nm);
+                    o.putLit(" expects 2 or 3 arguments: (fd, data[, n])");
+                    this.report(fln, fcl, o.toStr());
+                    return this.mkPrimary("ssize");
+                }
+                Node& a1 = args.items[0];
+                Type t1 = this.checkExpr(a1);
+                if (t1 == null || !this.isIntType(t1)) {
+                    Out o = new Out(96);
+                    o.putLit("sys::");
+                    o.putStr(nm);
+                    o.putLit(" fd must be an integer");
+                    this.report(this.exprLn(a1), this.exprCl(a1), o.toStr());
+                }
+                Node& a2 = args.items[1];
+                Type t2 = this.checkExpr(a2);
+                if (t2 == null || t2.tkind != kTyArray()) {
+                    Out o = new Out(128);
+                    o.putLit("sys::");
+                    o.putStr(nm);
+                    o.putLit(" data must be an array (char[]/string)");
+                    this.report(this.exprLn(a2), this.exprCl(a2), o.toStr());
+                }
+                if (na == 3) {
+                    Node& a3 = args.items[2];
+                    Type t3 = this.checkExpr(a3);
+                    if (t3 == null || !this.isIntType(t3)) {
+                        Out o = new Out(96);
+                        o.putLit("sys::");
+                        o.putStr(nm);
+                        o.putLit(" length must be an integer");
+                        this.report(this.exprLn(a3), this.exprCl(a3), o.toStr());
+                    }
+                }
+                return this.mkPrimary("ssize");
+            }
+            if (litEq(nm, "out")) {
+                if (na < 1 || na > 2) {
+                    this.report(fln, fcl, "sys::out expects 1 or 2 arguments: (data[, n])");
+                    return this.mkPrimary("ssize");
+                }
+                Node& a1 = args.items[0];
+                Type t1 = this.checkExpr(a1);
+                if (t1 == null || t1.tkind != kTyArray()) {
+                    this.report(this.exprLn(a1), this.exprCl(a1), "sys::out data must be an array (char[]/string)");
+                }
+                if (na == 2) {
+                    Node& a2 = args.items[1];
+                    Type t2 = this.checkExpr(a2);
+                    if (t2 == null || !this.isIntType(t2)) {
+                        this.report(this.exprLn(a2), this.exprCl(a2), "sys::out length must be an integer");
+                    }
+                }
+                return this.mkPrimary("ssize");
+            }
+            if (litEq(nm, "flush")) {
+                if (na > 0) { this.report(fln, fcl, "sys::flush takes no arguments"); }
+                return this.mkPrimary("void");
+            }
+            if (litEq(nm, "open") || litEq(nm, "close") || litEq(nm, "unlink") || litEq(nm, "rename") ||
+                litEq(nm, "lseek") || litEq(nm, "mkdir") || litEq(nm, "rmdir") || litEq(nm, "getdents")) {
+                s32 nwant = 1;
+                s32 argmask = 0;
+                char[] rname = "s32";
+                if (litEq(nm, "open")) { nwant = 2; argmask = 1; }
+                else if (litEq(nm, "rename")) { nwant = 2; argmask = 3; }
+                else if (litEq(nm, "lseek")) { nwant = 3; rname = "s64"; }
+                else if (litEq(nm, "mkdir")) { nwant = 2; argmask = 1; }
+                else if (litEq(nm, "unlink") || litEq(nm, "rmdir")) { argmask = 1; }
+                else if (litEq(nm, "getdents")) { nwant = 2; argmask = 2; }
+                if (na != nwant) {
+                    Out o = new Out(128);
+                    o.putLit("sys::");
+                    o.putStr(nm);
+                    o.putLit(" expects exactly ");
+                    o.num(nwant);
+                    o.putLit(" argument(s)");
+                    this.report(fln, fcl, o.toStr());
+                } else {
+                    s32 k = 0;
+                    while (k < nwant) {
+                        Node& ak = args.items[k];
+                        Type tk = this.checkExpr(ak);
+                        bool isarr = (argmask & (1 << k)) != 0;
+                        if (isarr) {
+                            if (tk == null || tk.tkind != kTyArray()) {
+                                Out o = new Out(128);
+                                o.putLit("sys::");
+                                o.putStr(nm);
+                                o.putLit(" argument #");
+                                o.num(k + 1);
+                                o.putLit(" must be a char[] array");
+                                this.report(this.exprLn(ak), this.exprCl(ak), o.toStr());
+                            }
+                        } else {
+                            if (tk == null || !this.isIntType(tk)) {
+                                Out o = new Out(128);
+                                o.putLit("sys::");
+                                o.putStr(nm);
+                                o.putLit(" argument #");
+                                o.num(k + 1);
+                                o.putLit(" must be an integer");
+                                this.report(this.exprLn(ak), this.exprCl(ak), o.toStr());
+                            }
+                        }
+                        k = k + 1;
+                    }
+                }
+                return this.mkPrimary(rname);
+            }
+            if (litEq(nm, "getenv")) {
+                if (na != 1) {
+                    this.report(fln, fcl, "sys::getenv expects exactly 1 argument (name)");
+                } else {
+                    Node& a1 = args.items[0];
+                    Type t1 = this.checkExpr(a1);
+                    if (t1 == null || t1.tkind != kTyArray()) {
+                        this.report(this.exprLn(a1), this.exprCl(a1), "sys::getenv name must be char[]/string");
+                    }
+                }
+                Type pt = new Type();
+                pt.tkind = kTyPtr();
+                pt.elem = this.mkPrimary("char");
+                return pt;
+            }
+            if (litEq(nm, "sleepMs")) {
+                if (na != 1) {
+                    this.report(fln, fcl, "sys::sleepMs expects exactly 1 argument (milliseconds)");
+                    return this.mkPrimary("s32");
+                }
+                Node& a1 = args.items[0];
+                Type t1 = this.checkExpr(a1);
+                if (t1 == null || !this.isIntType(t1)) {
+                    this.report(this.exprLn(a1), this.exprCl(a1), "sys::sleepMs milliseconds must be an integer");
+                }
+                return this.mkPrimary("s32");
+            }
+            if (litEq(nm, "getpid") || litEq(nm, "time") || litEq(nm, "timeMs")) {
+                if (na != 0) {
+                    Out o = new Out(96);
+                    o.putLit("sys::");
+                    o.putStr(nm);
+                    o.putLit(" expects no arguments");
+                    this.report(fln, fcl, o.toStr());
+                }
+                if (litEq(nm, "time") || litEq(nm, "timeMs")) { return this.mkPrimary("s64"); }
+                return this.mkPrimary("s32");
+            }
+            return null;
+        }
+        if (litEq(ns, "memory")) {
+            if (litEq(nm, "alloc")) {
+                if (na != 1) {
+                    this.report(fln, fcl, "memory::alloc expects exactly 1 argument");
+                } else {
+                    Node& a1 = args.items[0];
+                    Type t1 = this.checkExpr(a1);
+                    if (t1 == null || !this.isIntType(t1)) {
+                        this.report(this.exprLn(a1), this.exprCl(a1), "memory::alloc size must be an integer");
+                    }
+                }
+                Type pt = new Type();
+                pt.tkind = kTyPtr();
+                pt.elem = null;
+                return pt;
+            }
+            if (litEq(nm, "free")) {
+                if (na != 1) {
+                    this.report(fln, fcl, "memory::free expects exactly 1 argument");
+                } else {
+                    Node& a1 = args.items[0];
+                    Type t1 = this.checkExpr(a1);
+                    if (!this.isPointerArg(t1)) {
+                        this.report(this.exprLn(a1), this.exprCl(a1), "memory::free expects a pointer (raw pointer / reference / array)");
+                    }
+                }
+                return this.mkPrimary("void");
+            }
+            if (litEq(nm, "realloc")) {
+                if (na != 2) {
+                    this.report(fln, fcl, "memory::realloc expects exactly 2 arguments: (ptr, size)");
+                    return this.mkPrimary("void");
+                }
+                Node& a1 = args.items[0];
+                Type t1 = this.checkExpr(a1);
+                if (!this.isPointerArg(t1)) {
+                    this.report(this.exprLn(a1), this.exprCl(a1), "memory::realloc expects a pointer as first argument");
+                }
+                Node& a2 = args.items[1];
+                Type t2 = this.checkExpr(a2);
+                if (t2 == null || !this.isIntType(t2)) {
+                    this.report(this.exprLn(a2), this.exprCl(a2), "memory::realloc size must be an integer");
+                }
+                if (t1 != null && (t1.tkind == kTyPtr() || t1.tkind == kTyRef())) { return this.copyType(t1); }
+                if (t1 != null && t1.tkind == kTyArray() && t1.elem != null) {
+                    Type pt = new Type();
+                    pt.tkind = kTyPtr();
+                    Type& e = t1.elem;
+                    pt.elem = this.copyType(e);
+                    return pt;
+                }
+                Type pt2 = new Type();
+                pt2.tkind = kTyPtr();
+                pt2.elem = null;
+                return pt2;
+            }
+            if (litEq(nm, "ptr")) {
+                if (na != 1) {
+                    this.report(fln, fcl, "memory::ptr expects exactly 1 argument (an address)");
+                } else {
+                    Node& a1 = args.items[0];
+                    Type t1 = this.checkExpr(a1);
+                    if (t1 == null || !this.isIntType(t1)) {
+                        this.report(this.exprLn(a1), this.exprCl(a1), "memory::ptr address must be an integer");
+                    }
+                }
+                Type pt = new Type();
+                pt.tkind = kTyPtr();
+                pt.elem = null;
+                return pt;
+            }
+            return null;
+        }
+        return null;
+    }
+
+    public Type checkLvalueExpr(Node& n) {
+        if (n == null) { return null; }
+        s32 k = n.kind;
+        if (k == kNPass()) {
+            if (n.a != null) { Node& x = n.a; return this.checkLvalueExpr(x); }
+            return null;
+        }
+        if (k == kNIdent()) { return this.checkExpr(n); }
+        if (k == kNMember()) { return this.checkMemberExpr(n, 0); }
+        if (k == kNIndex()) {
+            Type at = null;
+            if (n.a != null) { Node& x = n.a; at = this.checkExpr(x); }
+            if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
+            if (at == null) { return null; }
+            if (at.tkind == kTyArray() || at.tkind == kTyPtr()) {
+                if (at.elem == null) { return null; }
+                Type& e = at.elem;
+                return this.copyType(e);
+            }
+            if (at.tkind == kTyRef() && at.elem != null) {
+                Type& ie = at.elem;
+                if (ie.tkind == kTyArray() || ie.tkind == kTyPtr()) {
+                    if (ie.elem == null) { return null; }
+                    Type& e2 = ie.elem;
+                    return this.copyType(e2);
+                }
+            }
+            return null;
+        }
+        if (k == kNUnary() && n.op == kOpStar()) {
+            Type ot = null;
+            if (n.a != null) { Node& x = n.a; ot = this.checkExpr(x); }
+            if (ot == null) { return null; }
+            if (ot.tkind == kTyPtr()) {
+                if (ot.elem == null) { return null; }
+                Type& e = ot.elem;
+                return this.copyType(e);
+            }
+            this.report(n.ln, n.cl, "cannot assign through non-pointer");
+            return null;
+        }
+        this.report(n.ln, n.cl, "expression is not assignable");
+        return null;
+    }
+
     public Type checkExpr(Node& n) {
         if (n == null) { return null; }
         s32 k = n.kind;
@@ -5564,24 +7070,33 @@ class Sema {
         }
         if (k == kNNew()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
-            if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
-            if (n.ty == null) { return null; }
+            if (n.ty == null) {
+                if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
+                return null;
+            }
             Type& nt = n.ty;
-            return this.copyType(nt);
+            if (this.isMultiArray(nt)) {
+                this.report(n.ln, n.cl, "multidimensional arrays are not supported yet");
+            }
+            if (nt.tkind == kTyArray()) {
+                if (nt.size != null) {
+                    Node& sz = nt.size;
+                    Type st = this.checkExpr(sz);
+                    if (st != null && !this.isIntType(st)) {
+                        Out o = new Out(128);
+                        o.putLit("array size must be an integer, got '");
+                        this.typeTextInto(o, st);
+                        o.put(39);
+                        this.report(this.exprLn(sz), this.exprCl(sz), o.toStr());
+                    }
+                }
+                if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
+                return this.copyType(nt);
+            }
+            return this.checkCtorCall(n);
         }
         if (k == kNCall()) {
             Type rt = null;
-            if (n.a != null) {
-                Node& fn = n.a;
-                if (fn.kind == kNIdent()) {
-                    this.checkCallName(fn);
-                    rt = this.callReturnOf(fn);
-                } else if (fn.kind == kNMember()) {
-                    rt = this.checkMemberExpr(fn, 1);
-                } else {
-                    rt = this.checkExpr(fn);
-                }
-            }
             if (n.targs != null) {
                 Seq& tg = n.targs;
                 s32 i = 0;
@@ -5594,7 +7109,39 @@ class Sema {
                     i = i + 1;
                 }
             }
-            if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
+            if (n.a == null) {
+                if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
+                return null;
+            }
+            Node& fn0 = n.a;
+            Node* fnp = this.realExpr(fn0);
+            if (fnp == null) { fnp = &fn0; }
+            Node& fn = *fnp;
+            if (fn.kind == kNSuper()) {
+                Seq& sal = n.list;
+                this.checkSuperCall(fn, sal, fn.ln, fn.cl);
+                return null;
+            }
+            if (fn.kind == kNIdent()) {
+                Seq& al = n.list;
+                rt = this.checkTopCall(fn, al, fn.ln, fn.cl);
+            } else if (fn.kind == kNMember()) {
+                Seq& al2 = n.list;
+                rt = this.checkMethodCall(fn, al2);
+            } else if (fn.kind == kNNsMember()) {
+                Seq& bl = n.list;
+                Type bt = this.checkBuiltinCall(fn, bl);
+                if (bt != null) {
+                    rt = bt;
+                } else {
+                    rt = this.checkExpr(fn);
+                    if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
+                }
+            } else {
+                this.report(fn.ln, fn.cl, "invalid callee");
+                rt = this.checkExpr(fn);
+                if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
+            }
             return rt;
         }
         if (k == kNMember()) {
@@ -5630,6 +7177,21 @@ class Sema {
             if (n.a != null) { Node& x = n.a; at = this.checkExpr(x); }
             if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
             if (at == null) { return null; }
+            if (at.tkind == kTyArray() && at.size != null && n.b != null) {
+                Node& szn = at.size;
+                Node& idxn = n.b;
+                IntVal lenv = new IntVal();
+                IntVal idxv = new IntVal();
+                if (this.constInt(szn, lenv) && this.constInt(idxn, idxv) && lenv.v >= 0 &&
+                    (idxv.v < 0 || idxv.v >= lenv.v)) {
+                    Out o = new Out(128);
+                    o.putLit("array index ");
+                    o.num64(idxv.v);
+                    o.putLit(" is out of bounds for array of length ");
+                    o.num64(lenv.v);
+                    this.report(this.exprLn(idxn), this.exprCl(idxn), o.toStr());
+                }
+            }
             if (at.tkind == kTyArray() || at.tkind == kTyPtr()) {
                 if (at.elem == null) { return null; }
                 Type& ee = at.elem;
@@ -5647,33 +7209,321 @@ class Sema {
             return null;
         }
         if (k == kNUnary() || k == kNPostfix()) {
+            if (n.a == null) { return null; }
+            Node& x = n.a;
+            bool inc = (n.op == kOpInc() || n.op == kOpDec());
             Type at = null;
-            if (n.a != null) { Node& x = n.a; at = this.checkExpr(x); }
-            if (k == kNUnary()) {
-                if (n.op == kOpStar()) {
-                    if (at == null) { return null; }
-                    if (at.tkind == kTyPtr() || at.tkind == kTyRef()) {
-                        if (at.elem == null) { return null; }
-                        Type& ue = at.elem;
-                        return this.copyType(ue);
+            if (inc) {
+                at = this.checkLvalueExpr(x);
+            } else {
+                at = this.checkExpr(x);
+            }
+            if (k == kNPostfix()) {
+                if (at != null && !this.isNumericType(at) && !this.isBoolType(at)) {
+                    Out o = new Out(128);
+                    o.putLit("cannot apply '");
+                    if (n.op == kOpInc()) { o.putLit("++"); } else { o.putLit("--"); }
+                    o.putLit("' to non-numeric type '");
+                    this.typeTextInto(o, at);
+                    o.put(39);
+                    this.report(n.ln, n.cl, o.toStr());
+                }
+                return this.copyType(at);
+            }
+            if (n.op == kOpStar()) {
+                if (at == null) { return null; }
+                if (at.tkind == kTyPtr() || at.tkind == kTyRef()) {
+                    if (at.elem == null) { return null; }
+                    Type& ue = at.elem;
+                    return this.copyType(ue);
+                }
+                Out o = new Out(128);
+                o.putLit("cannot dereference non-pointer type '");
+                this.typeTextInto(o, at);
+                o.put(39);
+                this.report(n.ln, n.cl, o.toStr());
+                return null;
+            }
+            if (n.op == kOpNot()) {
+                if (at != null && !this.isBoolType(at)) {
+                    this.report(this.exprLn(x), this.exprCl(x), "logical operand must be bool");
+                }
+                return this.mkPrimary("bool");
+            }
+            if (n.op == kOpAmp()) {
+                if (at == null) { return null; }
+                Node* opn = this.realExpr(x);
+                if (opn != null && (*opn).kind == kNIdent() && (*opn).s1 != null &&
+                    !this.localHas((*opn).s1) && this.curClass != null) {
+                    Node& ccf = *this.curClass;
+                    MemberHit hf = this.findMember(ccf, (*opn).s1, 0);
+                    if (hf.found && !hf.isMethod) {
+                        Out ao = new Out(128);
+                        ao.putLit("taking the address of a field requires 'this.");
+                        ao.putStr((*opn).s1);
+                        ao.putLit("'");
+                        this.report(n.ln, n.cl, ao.toStr());
+                        return null;
                     }
+                }
+                Type bt = this.derefType(at);
+                Type w = new Type();
+                if (bt != null && bt.tkind == kTyPrimary() && this.isManagedClass(bt)) {
+                    w.tkind = kTyRef();
+                } else {
+                    w.tkind = kTyPtr();
+                }
+                w.elem = bt;
+                return w;
+            }
+            if (inc) {
+                if (at != null && !this.isNumericType(at) && !this.isBoolType(at)) {
+                    Out o = new Out(128);
+                    o.putLit("cannot apply '");
+                    if (n.op == kOpInc()) { o.putLit("++"); } else { o.putLit("--"); }
+                    o.putLit("' to non-numeric type '");
+                    this.typeTextInto(o, at);
+                    o.put(39);
+                    this.report(n.ln, n.cl, o.toStr());
+                }
+                return this.copyType(at);
+            }
+            if (n.op == kOpTilde()) {
+                if (at != null) {
+                    if (!this.isNumericType(at)) {
+                        Out o = new Out(128);
+                        o.putLit("cannot apply '~' to non-numeric type '");
+                        this.typeTextInto(o, at);
+                        o.put(39);
+                        this.report(n.ln, n.cl, o.toStr());
+                    } else if (this.isFloatType(at)) {
+                        Out o = new Out(160);
+                        o.putLit("cannot apply '~' to floating-point type '");
+                        this.typeTextInto(o, at);
+                        o.putLit("' (requires an integer)");
+                        this.report(n.ln, n.cl, o.toStr());
+                    }
+                }
+                return this.copyType(at);
+            }
+            if (n.op == kOpMinus() || n.op == kOpPlus()) {
+                if (at != null && !this.isNumericType(at)) {
+                    Out o = new Out(128);
+                    o.putLit("cannot apply '");
+                    if (n.op == kOpMinus()) { o.putLit("-"); } else { o.putLit("+"); }
+                    o.putLit("' to non-numeric type '");
+                    this.typeTextInto(o, at);
+                    o.put(39);
+                    this.report(n.ln, n.cl, o.toStr());
+                }
+                return this.copyType(at);
+            }
+            return this.copyType(at);
+        }
+        if (k == kNAssign()) {
+            Type lt = null;
+            if (n.a != null) {
+                Node& lhs = n.a;
+                lt = this.checkLvalueExpr(lhs);
+                Node* lraw = this.realExpr(lhs);
+                if (lraw != null && (*lraw).kind == kNIdent()) {
+                    Node& li2 = *lraw;
+                    if (li2.s1 != null) {
+                        Binding* rb2 = this.localBinding(li2.s1);
+                        if (rb2 != null && (*rb2).bound) {
+                            Type* rtp2 = (*rb2).tp;
+                            if (rtp2 != null) {
+                                Type& rtref2 = *rtp2;
+                                if (rtref2.tkind == kTyRef()) {
+                                    Out ro = new Out(256);
+                                    ro.putLit("cannot assign through reference '");
+                                    ro.putStr(li2.s1);
+                                    ro.putLit("' (");
+                                    this.typeTextInto(ro, rtref2);
+                                    ro.putLit("): use a pointer 'T*' and '*p = v' for plain data, or assign a field of the referenced object");
+                                    this.report(li2.ln, li2.cl, ro.toStr());
+                                }
+                            }
+                        }
+                    }
+                }
+                if (lraw != null && (*lraw).kind == kNMember()) {
+                    Node& lm = *lraw;
+                    if (lm.a != null && lm.a.kind == kNIdent() && lm.a.s1 != null) {
+                        Binding* rb = this.localBinding(lm.a.s1);
+                        if (rb != null && (*rb).isFinal) {
+                            Type* rtp = (*rb).tp;
+                            if (rtp != null) {
+                                Type& rtref = *rtp;
+                                if (rtref.tkind == kTyRef()) {
+                                    Out fo = new Out(160);
+                                    fo.putLit("cannot assign through 'final' reference '");
+                                    fo.putStr(lm.a.s1);
+                                    fo.putLit("' (read-only borrow)");
+                                    this.report(lm.ln, lm.cl, fo.toStr());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Type rt = null;
+            if (n.b != null) { Node& rhs = n.b; rt = this.checkExpr(rhs); }
+            if (lt != null && rt != null && !this.typeCompat(lt, rt)) {
+                if ((n.op == kOpAddAssign() || n.op == kOpSubAssign()) &&
+                    lt.tkind == kTyPtr() && this.isIntType(rt)) {
+                    Out o = new Out(160);
+                    o.putLit("pointer compound assignment is not supported; write 'p = p ");
+                    if (n.op == kOpAddAssign()) { o.putLit("+"); } else { o.putLit("-"); }
+                    o.putLit(" n' (or use 'p[i]')");
+                    this.report(n.ln, n.cl, o.toStr());
+                } else {
+                    Out o = new Out(192);
+                    o.putLit("assignment type mismatch: cannot assign '");
+                    this.typeTextInto(o, rt);
+                    o.putLit("' to '");
+                    this.typeTextInto(o, lt);
+                    o.put(39);
+                    this.report(n.ln, n.cl, o.toStr());
+                }
+            }
+            if (lt != null && this.isManagedClass(lt) && n.b != null) {
+                Node& rchk = n.b;
+                if (this.isBorrowedPlace(rchk)) {
+                    Out bo = new Out(160);
+                    bo.putLit("cannot assign borrowed content to an owning value: use a reference 'T&' instead");
+                    this.report(this.exprLn(rchk), this.exprCl(rchk), bo.toStr());
+                }
+            }
+            return lt;
+        }
+        if (k == kNBinary()) {
+            Type lt = null;
+            Type rt = null;
+            if (n.a != null) { Node& x = n.a; lt = this.checkExpr(x); }
+            if (n.b != null) { Node& y = n.b; rt = this.checkExpr(y); }
+            if (lt == null || rt == null) { return null; }
+            s32 op = n.op;
+            if (op == kOpAnd() || op == kOpOr()) {
+                if (!this.isBoolType(lt)) {
+                    Node& x = n.a;
+                    this.report(this.exprLn(x), this.exprCl(x), "logical operand must be bool");
+                }
+                if (!this.isBoolType(rt)) {
+                    Node& y = n.b;
+                    this.report(this.exprLn(y), this.exprCl(y), "logical operand must be bool");
+                }
+                return this.mkPrimary("bool");
+            }
+            if (op == kOpEq() || op == kOpNeq() || op == kOpLt() || op == kOpGt() ||
+                op == kOpLe() || op == kOpGe()) {
+                return this.mkPrimary("bool");
+            }
+            bool lp = (lt.tkind == kTyPtr() || lt.tkind == kTyArray());
+            bool rp = (rt.tkind == kTyPtr() || rt.tkind == kTyArray());
+            if (lp && rp) {
+                if (op == kOpMinus()) { return this.mkPrimary("ssize"); }
+                this.report(n.ln, n.cl, "invalid pointer operands");
+                return null;
+            }
+            if (lp && (op == kOpPlus() || op == kOpMinus())) {
+                if (!this.isNumericType(rt)) {
+                    this.report(n.ln, n.cl, "pointer arithmetic requires an integer operand");
                     return null;
                 }
-                if (n.op == kOpNot()) { return this.mkPrimary("bool"); }
+                Type w = new Type();
+                w.tkind = kTyPtr();
+                if (lt.elem != null) {
+                    Type& le = lt.elem;
+                    w.elem = this.copyType(le);
+                }
+                return w;
             }
-            if (at == null) { return null; }
-            return at;
-        }
-        if (k == kNBinary() || k == kNAssign()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
-            if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
+            if (rp && op == kOpPlus()) {
+                if (!this.isNumericType(lt)) {
+                    this.report(n.ln, n.cl, "pointer arithmetic requires an integer operand");
+                    return null;
+                }
+                Type w2 = new Type();
+                w2.tkind = kTyPtr();
+                if (rt.elem != null) {
+                    Type& re = rt.elem;
+                    w2.elem = this.copyType(re);
+                }
+                return w2;
+            }
+            if (op == kOpAmp() || op == kOpPipe() || op == kOpCaret() || op == kOpShl() || op == kOpShr()) {
+                if (this.isNumericType(lt) && this.isNumericType(rt) &&
+                    (this.isFloatType(lt) || this.isFloatType(rt))) {
+                    Out o = new Out(192);
+                    o.putLit("bitwise/shift operator requires integer operands, got '");
+                    this.typeTextInto(o, lt);
+                    o.putLit("' and '");
+                    this.typeTextInto(o, rt);
+                    o.put(39);
+                    this.report(n.ln, n.cl, o.toStr());
+                    return null;
+                }
+                if (op == kOpShl() || op == kOpShr()) {
+                    IntVal rv = new IntVal();
+                    Node& nb = n.b;
+                    if (this.constInt(nb, rv)) {
+                        if (rv.v < 0) {
+                            Out o = new Out(96);
+                            o.putLit("shift count is negative (");
+                            o.num64(rv.v);
+                            o.putLit(")");
+                            Node& y = n.b;
+                            this.report(this.exprLn(y), this.exprCl(y), o.toStr());
+                        } else if (rv.v >= 64) {
+                            Out o = new Out(96);
+                            o.putLit("shift count ");
+                            o.num64(rv.v);
+                            o.putLit(" out of range (0..63)");
+                            Node& y2 = n.b;
+                            this.report(this.exprLn(y2), this.exprCl(y2), o.toStr());
+                        }
+                    }
+                }
+            }
+            if ((op == kOpSlash() || op == kOpPercent()) && this.isNumericType(lt) && this.isNumericType(rt) &&
+                !this.isFloatType(lt) && !this.isFloatType(rt)) {
+                IntVal rv = new IntVal();
+                IntVal lv = new IntVal();
+                Node& db = n.b;
+                Node& da = n.a;
+                if (this.constInt(db, rv) && rv.v == 0) {
+                    Node& y = n.b;
+                    this.report(this.exprLn(y), this.exprCl(y), "division by zero");
+                }
+                if (this.constInt(db, rv) && this.constInt(da, lv) && rv.v == (0 - 1) &&
+                    lv.v == (0 - 2147483647 - 1)) {
+                    this.report(n.ln, n.cl, "integer division overflow (32-bit MIN / -1)");
+                }
+            }
+            if (this.isNumericType(lt) && this.isNumericType(rt)) {
+                if (this.isFloatType(lt) || this.isFloatType(rt)) { return this.mkPrimary("f64"); }
+                return this.mkPrimary("s32");
+            }
+            this.report(n.ln, n.cl, "binary operator requires numeric operands");
             return null;
         }
         if (k == kNTernary()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
-            if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
-            if (n.c != null) { Node& z = n.c; this.checkExpr(z); }
-            return null;
+            Type ct = null;
+            if (n.a != null) { Node& x = n.a; ct = this.checkExpr(x); }
+            if (ct != null && !this.isBoolType(ct)) {
+                Node& x2 = n.a;
+                this.report(this.exprLn(x2), this.exprCl(x2), "ternary condition must be bool");
+            }
+            Type bt = null;
+            Type et = null;
+            if (n.b != null) { Node& y = n.b; bt = this.checkExpr(y); }
+            if (n.c != null) { Node& z = n.c; et = this.checkExpr(z); }
+            if (bt != null && et != null && !this.typeCompat(bt, et)) {
+                this.report(n.ln, n.cl, "ternary branches have incompatible types");
+            }
+            if (bt != null) { return bt; }
+            return et;
         }
         if (k == kNCast()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
@@ -5712,12 +7562,55 @@ class Sema {
             return;
         }
         if (k == kNVarDecl()) {
-            if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
+            if (n.ty != null) {
+                Type& t = n.ty;
+                this.checkType(t);
+                if (this.isMultiArray(t)) {
+                    this.report(n.ln, n.cl, "multidimensional arrays are not supported yet");
+                }
+            }
             if (n.s1 != null && n.ty != null) {
                 Type& bt = n.ty;
                 this.bindTyped(n.s1, bt);
+                Binding* fb0 = this.localBinding(n.s1);
+                if (fb0 != null) {
+                    if ((n.flags & kFlFinal()) != 0) { (*fb0).isFinal = true; }
+                    if (n.a != null) { (*fb0).bound = true; }
+                }
             }
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
+            if (n.a != null) {
+                Node& x = n.a;
+                Type it = this.checkExpr(x);
+                if (n.ty != null && it != null) {
+                    Type& nty = n.ty;
+                    Type dst = this.copyType(nty);
+                    if (dst.tkind == kTyRef() && it.tkind != kTyRef()) {
+                        Type& de = dst.elem;
+                        dst = this.copyType(de);
+                    }
+                    if (dst != null && !this.typeCompat(dst, it)) {
+                        Out o = new Out(224);
+                        o.putLit("variable '");
+                        if (n.s1 != null) { o.putStr(n.s1); }
+                        o.putLit("' initializer type mismatch: expected '");
+                        this.typeTextInto(o, dst);
+                        o.putLit("', got '");
+                        this.typeTextInto(o, it);
+                        o.put(39);
+                        this.report(n.ln, n.cl, o.toStr());
+                    }
+                }
+                if (n.ty != null) {
+                    Type& dty2 = n.ty;
+                    if (this.isManagedClass(dty2) && this.isBorrowedPlace(x)) {
+                        Out o3 = new Out(192);
+                        o3.putLit("cannot initialize '");
+                        if (n.s1 != null) { o3.putStr(n.s1); }
+                        o3.putLit("' from borrowed content: use a reference 'T&' instead");
+                        this.report(this.exprLn(x), this.exprCl(x), o3.toStr());
+                    }
+                }
+            }
             return;
         }
         if (k == kNExprStmt()) {
@@ -5725,7 +7618,13 @@ class Sema {
             return;
         }
         if (k == kNIf()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
+            if (n.a != null) {
+                Node& x = n.a;
+                Type ct = this.checkExpr(x);
+                if (ct != null && !this.isBoolType(ct)) {
+                    this.report(this.exprLn(x), this.exprCl(x), "if condition must be bool");
+                }
+            }
             if (n.b != null) { Node& y = n.b; this.checkStmt(y); }
             if (n.c != null) { Node& z = n.c; this.checkStmt(z); }
             return;
@@ -5754,13 +7653,65 @@ class Sema {
                     this.bindTyped(v.s1, vt);
                 }
             }
-            if (n.b != null) { Node& col = n.b; this.checkExpr(col); }
+            if (n.b != null) {
+                Node& col = n.b;
+                Type ct = this.checkExpr(col);
+                if (n.a != null && ct != null) {
+                    Node& v2 = n.a;
+                    Type et = null;
+                    if (ct.tkind == kTyArray() || ct.tkind == kTyPtr()) {
+                        if (ct.elem != null) {
+                            Type& ce = ct.elem;
+                            et = this.copyType(ce);
+                        }
+                    } else if (ct.tkind == kTyRef() && ct.elem != null) {
+                        Type& ie = ct.elem;
+                        if (ie.tkind == kTyArray() || ie.tkind == kTyPtr()) {
+                            if (ie.elem != null) {
+                                Type& iee = ie.elem;
+                                et = this.copyType(iee);
+                            }
+                        }
+                    }
+                    if (v2.ty != null && et != null) {
+                        Type& vt2 = v2.ty;
+                        if (!this.typeCompat(vt2, et)) {
+                            Out o = new Out(224);
+                            o.putLit("foreach element type '");
+                            this.typeTextInto(o, vt2);
+                            o.putLit("' cannot read array element type '");
+                            this.typeTextInto(o, et);
+                            o.putLit("' (needs an explicit conversion inside the loop)");
+                            this.report(n.ln, n.cl, o.toStr());
+                        }
+                    }
+                }
+            }
             if (n.c != null) { Node& body = n.c; this.checkStmt(body); }
             this.popScope();
             return;
         }
         if (k == kNReturn()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
+            Type vt = null;
+            if (n.a != null) { Node& x = n.a; vt = this.checkExpr(x); }
+            if (this.curRet != null) {
+                Type& cr = this.curRet;
+                if (this.isVoidType(cr)) {
+                    if (n.a != null) {
+                        this.report(n.ln, n.cl, "void function cannot return a value");
+                    }
+                } else if (n.a == null) {
+                    this.report(n.ln, n.cl, "return value required");
+                } else if (vt != null && !this.typeCompat(cr, vt)) {
+                    Out o = new Out(192);
+                    o.putLit("return type mismatch: expected '");
+                    this.typeTextInto(o, cr);
+                    o.putLit("', got '");
+                    this.typeTextInto(o, vt);
+                    o.put(39);
+                    this.report(n.ln, n.cl, o.toStr());
+                }
+            }
             return;
         }
         if (k == kNThrow()) {
@@ -5848,6 +7799,12 @@ class Sema {
 
     public void checkCallable(Node& f) {
         s32 savedT = this.ntps;
+        Type savedRet = this.curRet;
+        this.curRet = null;
+        if (f.ty != null) {
+            Type& frt = f.ty;
+            this.curRet = this.copyType(frt);
+        }
         if (f.gen != null) {
             Seq& gen = f.gen;
             this.addTypeParams(gen);
@@ -5865,8 +7822,21 @@ class Sema {
                 if (pa != null) {
                     if (pa.ty != null) { Type& pt = pa.ty; this.checkType(pt); }
                     if (pa.s1 != null && pa.ty != null) {
-                        Type& bt = pa.ty;
-                        this.bindTyped(pa.s1, bt);
+                        if ((pa.flags & kFlVarargs()) != 0) {
+                            Type arr = new Type();
+                            arr.tkind = kTyArray();
+                            Type& et0 = pa.ty;
+                            arr.elem = this.copyType(et0);
+                            this.bindTyped(pa.s1, arr);
+                        } else {
+                            Type& bt = pa.ty;
+                            this.bindTyped(pa.s1, bt);
+                        }
+                        Binding* fb1 = this.localBinding(pa.s1);
+                        if (fb1 != null) {
+                            if ((pa.flags & kFlFinal()) != 0) { (*fb1).isFinal = true; }
+                            (*fb1).bound = true;
+                        }
                     }
                 }
                 i = i + 1;
@@ -5874,6 +7844,7 @@ class Sema {
         }
         if (f.a != null) { Node& body = f.a; this.checkStmt(body); }
         this.popScope();
+        this.curRet = savedRet;
         this.ntps = savedT;
     }
 
@@ -6101,9 +8072,34 @@ class Sema {
     public void checkMember(Node& c, Node& m) {
         if (m == null) { return; }
         if (m.kind == kNField()) {
-            if (m.ty != null) { Type& t = m.ty; this.checkType(t); }
+            if (m.ty != null) {
+                Type& t = m.ty;
+                this.checkType(t);
+                if (this.isMultiArray(t)) {
+                    this.report(m.ln, m.cl, "multidimensional arrays are not supported yet");
+                }
+            }
             if (m.a != null) { Node& x = m.a; this.checkExpr(x); }
-            if (m.b != null) { Node& x = m.b; this.checkExpr(x); }
+            if (m.b != null) {
+                Node& x = m.b;
+                Type it = this.checkExpr(x);
+                Type& mfty = m.ty;
+                if (m.ty != null && it != null && !this.typeCompat(mfty, it)) {
+                    Out o = new Out(160);
+                    o.putLit("field '");
+                    if (m.s1 != null) { o.putStr(m.s1); }
+                    o.putLit("' initializer type mismatch");
+                    this.report(this.exprLn(x), this.exprCl(x), o.toStr());
+                    Out o2 = new Out(192);
+                    o2.putLit("assignment type mismatch: cannot assign '");
+                    this.typeTextInto(o2, it);
+                    o2.putLit("' to '");
+                    Type& ft2 = m.ty;
+                    this.typeTextInto(o2, ft2);
+                    o2.put(39);
+                    this.report(m.ln, m.cl, o2.toStr());
+                }
+            }
             return;
         }
         if (m.kind == kNMethod() || m.kind == kNConstructor() || m.kind == kNDestructor()) {
@@ -6157,6 +8153,85 @@ class Sema {
             return;
         }
         if (m.kind == kNEnumConst()) {
+            if (m.list != null && (m.flags & kFlEnumData()) != 0) {
+                Node* ctor = null;
+                s32 nctor = 0;
+                if (c.list != null) {
+                    s32 k = 0;
+                    while (k < c.list.n) {
+                        Node& mm = c.list.items[k];
+                        if (mm != null && mm.kind == kNConstructor()) {
+                            ctor = &mm;
+                            nctor = nctor + 1;
+                        }
+                        k = k + 1;
+                    }
+                }
+                if (nctor == 1 && ctor != null) {
+                    Node& cn = *ctor;
+                    s32 np = 0;
+                    if (cn.list != null) {
+                        Seq& cps = cn.list;
+                        np = this.paramCount(cps);
+                    }
+                    s32 na = m.list.n;
+                    bool litBad = false;
+                    s32 li = 0;
+                    while (li < na) {
+                        Node& larg = m.list.items[li];
+                        if (!this.isEnumLiteral(larg, 0)) {
+                            Out lo = new Out(160);
+                            lo.putLit("enum constant '");
+                            if (m.s1 != null) { lo.putStr(m.s1); }
+                            lo.putLit("' associated data must be compile-time literals");
+                            this.report(this.exprLn(larg), this.exprCl(larg), lo.toStr());
+                            litBad = true;
+                        }
+                        li = li + 1;
+                    }
+                    if (na != np) {
+                        Out o = new Out(160);
+                        o.putLit("enum constant '");
+                        if (m.s1 != null) { o.putStr(m.s1); }
+                        o.putLit("' takes ");
+                        o.num(np);
+                        o.putLit(" associated value(s), ");
+                        o.num(na);
+                        o.putLit(" given");
+                        this.report(m.ln, m.cl, o.toStr());
+                    } else if (!litBad) {
+                        s32 i = 0;
+                        bool bad = false;
+                        while (i < na && !bad) {
+                            Node& arg = m.list.items[i];
+                            Type at = this.enumLiteralType(arg, 0);
+                            if (cn.list != null && i < np) {
+                                Node& pa = cn.list.items[i];
+                                if (pa != null && pa.ty != null && at != null) {
+                                    Type& pt = pa.ty;
+                                    if (!this.typeCompat(pt, at)) {
+                                        Out o2 = new Out(256);
+                                        o2.putLit("enum constant '");
+                                        if (m.s1 != null) { o2.putStr(m.s1); }
+                                        o2.putLit("' associated data types do not match the enum constructor (argument type '");
+                                        this.typeTextInto(o2, at);
+                                        o2.putLit("' vs parameter type '");
+                                        this.typeTextInto(o2, pt);
+                                        o2.putLit("')");
+                                        this.report(this.exprLn(arg), this.exprCl(arg), o2.toStr());
+                                        bad = true;
+                                    }
+                                }
+                            }
+                            i = i + 1;
+                        }
+                    }
+                } else {
+                    Seq& el2 = m.list;
+                    this.checkExprList(el2);
+                }
+                return;
+            }
             if (m.list != null) { Seq& l = m.list; this.checkExprList(l); }
             return;
         }

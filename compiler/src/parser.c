@@ -949,6 +949,8 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
             char *pns = NULL;
             const mc_token *b = parse_class_ref(p, &pns);   /* `ns::Base` 也可 */
             if (b) { c->parent = strdupz(b); c->parent_ns = pns; }
+            /* 泛型父类实参：`extends Base<T>` / `extends Base<Box<T>>`（接口的 extends 已支持同一形式） */
+            if (pcur(p, 0, OP_LT)) c->parent_generics = parse_generics_if(p);
         }
     }
     if (kcur(p, 0, MTC_KW_IMPLEMENTS)) {

@@ -204,7 +204,11 @@ struct mc_class {
     struct mc_generics *generics;
     char *parent;                 /* extends 基类名（限定写法时只存末段名） */
     char *parent_ns;              /* `extends ns::Base` 的命名空间限定段（无则 NULL） */
+    struct mc_generics *parent_generics;   /* `extends Base<T>` 的类型实参（无则 NULL） */
     const struct mc_class *parent_resolved;  /* sema 解析出的基类声明（codegen 用它，不按名猜） */
+    /* sema 的**父类检查视图**：泛型父类按本类的类型实参替换后的克隆，成员类型已具体化
+     * （仅检查期使用；codegen 不读，父类身份仍由 parent_resolved 给出） */
+    struct mc_class *parent_view;
     /* 跨库父类在**依赖闭包内同名多义**时的标记：置位后 sema 不按名回退（会绑到错误父类），
      * 使用该类的继承成员时报错（见 lib.c 的依赖距离查找） */
     int parent_ambiguous;

@@ -1,0 +1,55 @@
+/* 泛型基类继承：虚表覆盖、抽象方法实现、super 方法调用、具体实参子类、类型参数改名后的签名对齐 */
+package doc.genoverride;
+abstract class Shape<T> {
+    public T tag;
+    public Shape(T t) { this.tag = t; }
+    public abstract s32 area();
+    public T getTag() { return this.tag; }
+}
+class Rect<T> extends Shape<T> {
+    public s32 w;
+    public s32 h;
+    public Rect(T t, s32 w, s32 h) { super(t); this.w = w; this.h = h; }
+    public s32 area() { return this.w * this.h; }
+}
+class Square<T> extends Rect<T> {
+    public Square(T t, s32 s) { super(t, s, s); }
+    public s32 area() { return super.area(); }
+}
+class Fixed extends Rect<s32> {
+    public Fixed(s32 w, s32 h) { super(1, w, h); }
+}
+abstract class GenericBase<U> {
+    public U v;
+    public GenericBase(U x) { this.v = x; }
+    public abstract void set(U x);
+    public abstract U get();
+    public U echo(U x) { return x; }
+}
+class GenericChild<T> extends GenericBase<T> {
+    public GenericChild(T x) { super(x); }
+    public void set(T x) { this.v = x; }
+    public T get() { return this.v; }
+    public T echo(T x) { return x; }
+}
+s32 main() {
+    Shape<s32> s = new Rect<s32>(5, 3, 4);
+    if (s.area() != 12) return 1;
+    if (s.getTag() != 5) return 2;
+    s = new Square<s32>(6, 5);
+    if (s.area() != 25) return 3;
+    if (s.getTag() != 6) return 4;
+    Rect<s32> r = new Square<s32>(7, 2);
+    if (r.area() != 4) return 5;
+    if (r.w != 2) return 6;
+    if (r.getTag() != 7) return 7;
+    Fixed f = new Fixed(2, 6);
+    if (f.area() != 12) return 8;
+    if (f.getTag() != 1) return 9;
+    GenericBase<s32> gb = new GenericChild<s32>(3);
+    gb.set(8);
+    if (gb.get() != 8) return 10;
+    if (gb.echo(5) != 5) return 11;
+    if (gb.v != 8) return 12;
+    return 0;
+}

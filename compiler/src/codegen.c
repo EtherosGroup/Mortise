@@ -266,6 +266,40 @@ static struct mc_class *specialize_class(const struct mc_class *c, const struct 
 static struct mc_class *g_specialized = NULL;
 
 static void scan_type(const struct mc_type *t);
+
+/* 取得（必要时特化）一个泛型类实例：去重与命名按**类身份 + 实参**
+ * 泛型父类一并特化，子类克隆的 parent_resolved 指向父类实例 —— 布局/虚表/构造器链
+ * 因此按普通类继承处理（父类实例化后的字段偏移与签名都在它自己的成员上）
+ * 父类先于子类登记：布局构建按父类优先（见 collect_classes） */
+static struct mc_class *specialize_decl(struct mc_class *c, const struct mc_node *gargs)
+{
+    if (!c || !c->generics) return NULL;
+    char *ident = mangle_class_name(c->symname ? c->symname : c->name, gargs);
+    for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
+        if (s->symname && ident && strcmp(s->symname, ident) == 0) { free(ident); return s; }
+    struct mc_class *spec = specialize_class(c, gargs);
+    if (!spec) { free(ident); return NULL; }
+    /* sema 的类实例上下文：已单态化的泛型方法实例挂进特化类成员链
+     * （符号 = 特化类名 + 方法名 + 方法实参；--gc 随类保留） */
+    mc_sema_attach_class_insts(spec, c);
+    /* 父类也是泛型类（`Child<T> extends Base<T>` 的克隆里是 Base<s32>）：
+     * 父类按替换后的实参实例化，子类引用该实例 */
+    if (spec->parent_generics && spec->parent_resolved) {
+        struct mc_class *pdecl = (struct mc_class *)spec->parent_resolved;
+        if (pdecl->generics) {
+            struct mc_class *pspec = specialize_decl(pdecl, spec->parent_generics->params);
+            if (pspec) {
+                spec->parent_resolved = pspec;
+                spec->parent = pspec->name;
+                spec->parent_ns = NULL;
+            }
+        }
+    }
+    spec->base.next = (struct mc_node *)g_specialized;
+    g_specialized = spec;
+    free(ident);
+    return spec;
+}
 static void scan_node(const struct mc_node *n);
 static void note_thread_entry_call(const struct mc_call *c);   /* 动态线程入口收集 */
 static int g_scan_thread_calls = 0;   /* 1 = 正在收集 spawnThreadArg 入口（scan_node 用） */
@@ -294,22 +328,8 @@ static void scan_type(const struct mc_type *t)
                 c = NULL;                                  /* 库里已预编译的实例：直接复用 */
             else if (c && c->generics && c->base.is_external && c->ckind != MCK_INTERFACE)
                 c = NULL;                                  /* 外部泛型类（未预编译）：sema 已报错，不生成 */
-            if (c && c->generics) {
-                /* 去重与命名都按**类身份**（symname + 实参）：同名泛型类各特化一份 */
-                char *ident = mangle_class_name(c->symname ? c->symname : c->name, t->generics->params);
-                int found = 0;
-                for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
-                    if (s->symname && strcmp(s->symname, ident) == 0) { found = 1; break; }
-                if (!found) {
-                    struct mc_class *spec = specialize_class(c, t->generics->params);
-                    /* sema 的类实例上下文：已单态化的泛型方法实例挂进特化类成员链
-                     * （符号 = 特化类名 + 方法名 + 方法实参；--gc 随类保留） */
-                    mc_sema_attach_class_insts(spec, c);
-                    spec->base.next = (struct mc_node *)g_specialized;
-                    g_specialized = spec;
-                }
-                free(ident);
-            }
+            if (c && c->generics)
+                (void)specialize_decl(c, t->generics->params);
             for (const struct mc_node *a = t->generics->params; a; a = a->next)
                 scan_type(arg_type((struct mc_param *)a));
         }
@@ -430,8 +450,44 @@ static void collect_thread_entries(const struct mc_node *root)
 }
 
 /* 扫描整个程序，为每个泛型实例化生成特化类 */
+/* 泛型实参是否已具体化（基础类型或已解析的类；类型参数与含类型参数的实例都不算）
+ * 未具体化的父类实参只在泛型骨架里出现（库单元保留声明形态），不做本地特化 */
+static int cg_arg_concrete(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->tkind != MT_PRIMARY) return cg_arg_concrete(t->elem);
+    if (!t->name) return 0;
+    static const char *basic[] = {"void", "bool", "char", "u8", "u16", "u32", "u64",
+                                  "s8", "s16", "s32", "s64", "usize", "ssize", "uptr",
+                                  "sptr", "f32", "f64", NULL};
+    for (int i = 0; basic[i]; i++) if (strcmp(t->name, basic[i]) == 0) return 1;
+    if (t->generics) {
+        for (const struct mc_node *a = t->generics->params; a; a = a->next)
+            if (!cg_arg_concrete(arg_type((const struct mc_param *)a))) return 0;
+        return 1;
+    }
+    return t->resolved != NULL;
+}
+
+/* 泛型父类：按本类的父类实参特化父类，并把本类的 parent_resolved 指向该实例
+ * （`class IntChild extends Base<s32>` 这类非泛型子类也要走同一条路径） */
+static void specialize_class_parent(struct mc_class *c)
+{
+    if (!c || !c->parent_generics || !c->parent_resolved) return;
+    struct mc_class *pdecl = (struct mc_class *)c->parent_resolved;
+    if (!pdecl->generics || pdecl->base.is_external) return;
+    for (const struct mc_node *a = c->parent_generics->params; a; a = a->next)
+        if (!cg_arg_concrete(((const struct mc_param *)a)->type)) return;
+    struct mc_class *pspec = specialize_decl(pdecl, c->parent_generics->params);
+    if (!pspec) return;
+    c->parent_resolved = pspec;
+    c->parent = pspec->name;
+    c->parent_ns = NULL;
+}
+
 static void scan_class_members(const struct mc_class *c)
 {
+    specialize_class_parent((struct mc_class *)c);
     /* `implements I<s32>`：把泛型接口按实参特化（catch / IMPL 列表 / 元数据 impl 行要用特化虚表） */
     for (const struct mc_node *im = c->implements; im; im = im->next) {
         if (im->kind != MCN_IDENT) continue;
@@ -673,14 +729,28 @@ static int class_in_root(const struct mc_class *c)
         if (n == (const struct mc_node *)c) return 1;
     return 0;
 }
+static void collect_one_special(struct mc_class *s);
 static void collect_one_class(struct mc_class *c)
 {
     if (!c || c->cg_built || !class_in_root(c)) return;
     c->cg_built = 1;   /* 先标记：环已由 sema 拒绝，这里只防重复递归 */
     struct mc_class *p = (struct mc_class *)c->parent_resolved;
     if (!p && c->parent) p = find_mc_class(mc_parent_key(c));
-    if (p && p != c && class_in_root(p)) collect_one_class(p);
+    if (p && p != c) {
+        if (p->inst_of) collect_one_special(p);   /* 泛型父类的具体实例：先建其布局 */
+        else if (class_in_root(p)) collect_one_class(p);
+    }
     build_class_layout(c);
+}
+/* 特化类的布局：父类实例先建（字段偏移继承自父类实例的最终布局）
+ * g_specialized 是头插表，子类可能排在父类前面；这里按 parent_resolved 递归 */
+static void collect_one_special(struct mc_class *s)
+{
+    if (!s || s->cg_built) return;
+    s->cg_built = 1;
+    struct mc_class *p = (struct mc_class *)s->parent_resolved;
+    if (p && p != s && p->inst_of) collect_one_special(p);
+    build_class_layout(s);
 }
 static void collect_classes(const struct mc_node *root)
 {
@@ -694,7 +764,7 @@ static void collect_classes(const struct mc_node *root)
             collect_one_class((struct mc_class *)n);
         }
     for (struct mc_class *s = g_specialized; s; s = (struct mc_class *)s->base.next)
-        build_class_layout(s);
+        collect_one_special(s);
 }
 
 /* ---------- 虚表 ---------- */
@@ -2124,6 +2194,28 @@ static struct cg_var *add_var(struct cg_func *f, const char *name, int size, con
     v->all_next = f->all_vars;
     f->all_vars = v;
     return v;
+}
+
+/* sema 的成员声明类 → 当前发射上下文里的对应类
+ * `Child<T> extends Base<T>` 的成员在 sema 里解析到 **Base<T> 的父类检查视图**（名字带 T），
+ * 而发射侧只有 Base 的具体化实例（Base$s32）；按类身份沿 this 的父链取具体化那个
+ * 非泛型声明类原样返回（既有跨类/接口符号规则不变） */
+static const struct mc_class *map_member_owner(struct cg_func *f, const struct mc_class *owner)
+{
+    if (!owner || (!owner->generics && !owner->inst_of)) return owner;
+    /* 实例视图的发射名与某个已特化类同名 ⇒ 那个类已经是对应符号的承载者（
+     * `Foo<s32>` 视图与 `Foo$s32` 实例），原样返回；模板视图（`Base<T>`）才需要按身份映射 */
+    if (owner->inst_of && find_mc_class(mc_key(owner))) return owner;
+    const struct mc_class *want = owner;
+    while (want && want->inst_of) want = want->inst_of;
+    struct cg_var *tv = find_var(f, "this");
+    struct mc_class *cur = (tv && tv->type_name) ? find_mc_class(tv->type_name) : NULL;
+    for (const struct mc_class *k = cur; k; k = mc_parent(k)) {
+        const struct mc_class *id = k;
+        while (id && id->inst_of) id = id->inst_of;
+        if (id == want) return k;
+    }
+    return owner;
 }
 
 /* 被调函数/类名的**源码名**（末段）：`f(...)` / `ns::f(...)` / `Type(args)` / `ns::Type(args)`
@@ -6104,7 +6196,8 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 /* 虚表分派：this 在 rdi，经虚表取方法指针（对象可为任意表达式） */
                 /* 接收者静态类型是泛型参数 T 时，成员可能来自任意一条 require；
                  * 优先用 sema 盖章的 resolved_owner（选中的声明类）；按 bounds 找声明该成员的要求 */
-                const char *mcls = c->resolved_owner ? mc_key(c->resolved_owner) : NULL;
+                const struct mc_class *mol = map_member_owner(f, c->resolved_owner);
+                const char *mcls = mol ? mc_key(mol) : NULL;
                 struct cg_class *mcl = mcls ? find_class(mcls) : NULL;
                 if (!mcl) {
                     mcls = resolve_type_param_bound_for(f, expr_class(f, m->obj), m->name);
@@ -6114,7 +6207,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 /* 方法调用上的 resolved_member 已由 sema 盖章；缺失时按接收者类沿父链取同名成员，
                  * 让符号/槽键带上它的签名（与 gen_func / build_vtable_for 的定义侧一致） */
                 const struct mc_node *rm = c->resolved_member;
-                const struct mc_class *rm_owner = c->resolved_owner;
+                const struct mc_class *rm_owner = map_member_owner(f, c->resolved_owner);
                 if (!rm && m->obj->kind != MCN_SUPER && slot < 0) {
                     rm = call_fallback_member(mcl, m->name, &rm_owner);
                     slot = find_slot_for_member(mcl, rm, rm_owner, m->name);

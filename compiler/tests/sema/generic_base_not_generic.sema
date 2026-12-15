@@ -1,0 +1,2 @@
+sema error: line 3 col 0: base class 'N' is not generic (remove the type arguments)
+semantic check failed: 1 error(s)

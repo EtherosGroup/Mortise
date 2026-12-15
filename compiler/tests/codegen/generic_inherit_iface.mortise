@@ -1,0 +1,54 @@
+/* 泛型基类继承：接口实现继承、泛型接口随父类具体化、覆写接口方法、父类泛型方法经子类调用 */
+package doc.geniface;
+interface Named { char[] name(); }
+interface Sized { s32 size(); }
+class Base<T> implements Named, Sized {
+    public T v;
+    public Base(T x) { this.v = x; }
+    public s32 size() { return 1; }
+    override Named::name char[] name() { return "base"; }
+    public U pick<U>(U x) { return x; }
+}
+class Child<T> extends Base<T> implements Sized {
+    public Child(T x) { super(x); }
+    public s32 size() { return 2; }
+    override Named::name char[] name() { return "child"; }
+}
+interface Sink<T> { void put(T x); T last(); }
+class SinkBase<T> implements Sink<T> {
+    public T sv;
+    public SinkBase(T x) { this.sv = x; }
+    override Sink<T>::put void put(T x) { this.sv = x; }
+    override Sink<T>::last T last() { return this.sv; }
+}
+class SinkChild<T> extends SinkBase<T> {
+    public SinkChild(T x) { super(x); }
+}
+class PlainChild extends Base<s32> {
+    public PlainChild(s32 x) { super(x); }
+    override Named::name char[] name() { return "plain"; }
+}
+s32 main() {
+    Child<s32> c = new Child<s32>(5);
+    if (c.size() != 2) return 1;
+    if (c.v != 5) return 2;
+    if (c.pick::<s32>(7) != 7) return 3;
+    Named n = c;
+    char[] cn = n.name();
+    if (cn[0] != 'c') return 4;
+    Child<s32> c2 = new Child<s32>(8);
+    Sized s = c2;
+    if (s.size() != 2) return 5;
+    PlainChild p = new PlainChild(6);
+    if (p.size() != 1) return 6;
+    if (p.pick::<f64>(1.5) != 1.5) return 7;
+    Named pn = p;
+    char[] pname = pn.name();
+    if (pname[0] != 'p') return 8;
+    SinkChild<s32> sc = new SinkChild<s32>(1);
+    if (sc.last() != 1) return 9;
+    Sink<s32> sk = sc;
+    sk.put(9);
+    if (sk.last() != 9) return 10;
+    return 0;
+}
