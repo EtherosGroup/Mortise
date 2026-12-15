@@ -2140,6 +2140,17 @@ class Parser {
                 this.setErr(kErrInterfaceImplements());
             }
         }
+        if (c.list2 != null) {
+            s32 iz = 0;
+            while (iz < c.list2.n) {
+                Node& pid = c.list2.items[iz];
+                if (pid != null) {
+                    pid.ln = c.ln;
+                    pid.cl = c.cl;
+                }
+                iz = iz + 1;
+            }
+        }
         this.expectPunct(kOpLBrace());
         Seq members = new Seq(4);
         if (ckind == kCkEnum()) {
@@ -2288,7 +2299,7 @@ class Parser {
             Node o = this.mkLoc(kNOverride());
             s32 a = this.expectIdent();
             if (a >= 0) { this.extendQual(this.tokenText(a)); }
-            if (this.punctIs(0, kOpLt())) { this.parseGenericsIf(); }
+            if (this.punctIs(0, kOpLt())) { o.gen = this.parseGenericsIf(); }
             this.expectPunct(kOpDColon());
             s32 b = this.expectIdent();
             s32 ifaceTok = -1;
@@ -2388,7 +2399,7 @@ class Parser {
         Node m = this.mkLoc(kNMethod());
         m.access = access;
         if (isFinal) { m.flags = m.flags | kFlFinal(); }
-        if (isAbstract) { m.flags = m.flags | kFlAbstract(); }
+        if (isAbstract) { m.flags = m.flags | kFlAbstract() | kFlAbstractExplicit(); }
         m.ty = ty;
         m.s1 = this.tokenText(nm);
         if (this.punctIs(0, kOpLt())) {
@@ -3862,6 +3873,148 @@ class SelRes {
         this.pick = -1;
         this.sel = new s32[c];
         this.nsel = 0;
+    }
+}
+
+class IEnvEnt {
+    public char[] name;
+    public Type ty;
+
+    public IEnvEnt(char[] n, Type t) {
+        this.name = n;
+        this.ty = t;
+    }
+}
+
+class IEnv {
+    public IEnvEnt[] items;
+    public s32 n;
+    public s32 cap;
+
+    public IEnv(s32 c) {
+        if (c < 1) { c = 1; }
+        this.cap = c;
+        this.items = new IEnvEnt[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        IEnvEnt[] ni = new IEnvEnt[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            ni[i] = this.items[i];
+            i = i + 1;
+        }
+        this.items = ni;
+        this.cap = nc;
+    }
+
+    public void add(char[] name, Type t) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.items[this.n] = new IEnvEnt(name, t);
+        this.n = this.n + 1;
+    }
+
+    public s32 findIndex(char[] name) {
+        if (name == null) { return -1; }
+        s32 i = 0;
+        while (i < this.n) {
+            IEnvEnt& e = this.items[i];
+            if (e != null && e.name != null && strEq(e.name, name)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+}
+
+class IMeth {
+    public char[] ownerName;
+    public Node* meth;
+    public char[] sig;
+    public Type ret;
+    public char[] disp;
+    public bool isIter;
+
+    public IMeth() {
+        this.ownerName = null;
+        this.meth = null;
+        this.sig = null;
+        this.ret = null;
+        this.disp = null;
+        this.isIter = false;
+    }
+}
+
+class IMethList {
+    public IMeth[] items;
+    public s32 n;
+    public s32 cap;
+
+    public IMethList(s32 c) {
+        if (c < 1) { c = 1; }
+        this.cap = c;
+        this.items = new IMeth[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        IMeth[] ni = new IMeth[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            ni[i] = this.items[i];
+            i = i + 1;
+        }
+        this.items = ni;
+        this.cap = nc;
+    }
+
+    public void add(IMeth m) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.items[this.n] = m;
+        this.n = this.n + 1;
+    }
+}
+
+class IRef {
+    public Node* id;
+    public s32 declIdx;
+
+    public IRef(Node* p, s32 d) {
+        this.id = p;
+        this.declIdx = d;
+    }
+}
+
+class IRefList {
+    public IRef[] items;
+    public s32 n;
+    public s32 cap;
+
+    public IRefList(s32 c) {
+        if (c < 1) { c = 1; }
+        this.cap = c;
+        this.items = new IRef[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        IRef[] ni = new IRef[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            ni[i] = this.items[i];
+            i = i + 1;
+        }
+        this.items = ni;
+        this.cap = nc;
+    }
+
+    public void add(IRef r) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.items[this.n] = r;
+        this.n = this.n + 1;
     }
 }
 
@@ -7075,6 +7228,33 @@ class Sema {
                 return null;
             }
             Type& nt = n.ty;
+            if (nt.tkind == kTyPrimary()) {
+                s32 ci0 = this.classDeclOfType(nt);
+                if (ci0 >= 0 && this.decls.items[ci0].node != null) {
+                    Node& cn0 = *this.decls.items[ci0].node;
+                    if (cn0.ckind == kCkInterface()) {
+                        Out o = new Out(160);
+                        o.putLit("interface '");
+                        if (cn0.s1 != null) { o.putStr(cn0.s1); }
+                        o.putLit("' cannot be instantiated");
+                        this.report(n.ln, n.cl, o.toStr());
+                    } else if (cn0.ckind == kCkAbstract()) {
+                        Out o2 = new Out(220);
+                        o2.putLit("abstract class '");
+                        if (cn0.s1 != null) { o2.putStr(cn0.s1); }
+                        o2.putLit("' cannot be instantiated (it has unimplemented abstract methods)");
+                        this.report(n.ln, n.cl, o2.toStr());
+                    } else if (cn0.ckind == kCkEnum()) {
+                        Out o3 = new Out(200);
+                        o3.putLit("enum '");
+                        if (cn0.s1 != null) { o3.putStr(cn0.s1); }
+                        o3.putLit("' cannot be instantiated; use its constants ('");
+                        if (cn0.s1 != null) { o3.putStr(cn0.s1); }
+                        o3.putLit(".Name')");
+                        this.report(n.ln, n.cl, o3.toStr());
+                    }
+                }
+            }
             if (this.isMultiArray(nt)) {
                 this.report(n.ln, n.cl, "multidimensional arrays are not supported yet");
             }
@@ -7805,6 +7985,13 @@ class Sema {
             Type& frt = f.ty;
             this.curRet = this.copyType(frt);
         }
+        if (f.gen != null && f.a == null && this.curClass != null) {
+            Out o = new Out(200);
+            o.putLit("generic method '");
+            if (f.s1 != null) { o.putStr(f.s1); }
+            o.putLit("' must have a body (interface/abstract generic methods are not supported)");
+            this.report(f.ln, f.cl, o.toStr());
+        }
         if (f.gen != null) {
             Seq& gen = f.gen;
             this.addTypeParams(gen);
@@ -7890,6 +8077,1011 @@ class Sema {
             i = i + 1;
         }
         return true;
+    }
+
+    /* 接口泛型实参替换：类型参数名按 env 映射为实参类型 */
+    public Type substEnvType(Type& t, IEnv& env) {
+        if (t == null) { return null; }
+        if (env != null && t.tkind == kTyPrimary() && t.name != null) {
+            if (t.gargs == null || t.gargs.n == 0) {
+                s32 fi = env.findIndex(t.name);
+                if (fi >= 0) {
+                    IEnvEnt& fe = env.items[fi];
+                    if (fe != null && fe.ty != null) {
+                        Type& fty = fe.ty;
+                        return this.copyType(fty);
+                    }
+                }
+                return this.copyType(t);
+            }
+            Type w = new Type();
+            w.tkind = kTyPrimary();
+            w.name = t.name;
+            w.nsqual = t.nsqual;
+            w.ln = t.ln;
+            w.cl = t.cl;
+            Seq ng = new Seq(t.gargs.n);
+            s32 i = 0;
+            while (i < t.gargs.n) {
+                Node& ga = t.gargs.items[i];
+                Node nc = this.mkNode(kNParam());
+                if (ga != null) {
+                    nc.s1 = ga.s1;
+                    if (ga.ty != null) {
+                        Type& gat = ga.ty;
+                        nc.ty = this.substEnvType(gat, env);
+                    }
+                }
+                ng.add(nc);
+                i = i + 1;
+            }
+            w.gargs = ng;
+            return w;
+        }
+        if (t.tkind == kTyPtr() || t.tkind == kTyRef() || t.tkind == kTyArray()) {
+            if (t.elem == null) { return this.copyType(t); }
+            Type w2 = this.copyType(t);
+            Type& te = t.elem;
+            Type we = this.substEnvType(te, env);
+            w2.elem = we;
+            return w2;
+        }
+        return this.copyType(t);
+    }
+
+    /* 类自身泛型实参类型：类类型参数名作为实参 */
+    public Type genericSelfType(Node& c) {
+        Type t = new Type();
+        t.tkind = kTyPrimary();
+        t.name = c.s1;
+        if (c.gen != null && c.gen.n > 0) {
+            Seq ng = new Seq(c.gen.n);
+            s32 i = 0;
+            while (i < c.gen.n) {
+                Node& gp = c.gen.items[i];
+                Node nc = this.mkNode(kNParam());
+                if (gp != null && gp.s1 != null) {
+                    nc.s1 = gp.s1;
+                    Type pt = this.mkPrimary(gp.s1);
+                    nc.ty = pt;
+                }
+                ng.add(nc);
+                i = i + 1;
+            }
+            t.gargs = ng;
+        }
+        return t;
+    }
+
+    /* 从类的泛型实参类型构造接口/基类的类型参数环境 */
+    public IEnv envFromTypeArgs(Node& owner, Type& recv) {
+        IEnv e = new IEnv(8);
+        if (owner != null && recv != null && owner.gen != null && recv.gargs != null) {
+            s32 i = 0;
+            while (i < owner.gen.n && i < recv.gargs.n) {
+                Node& gp = owner.gen.items[i];
+                Node& ga = recv.gargs.items[i];
+                if (gp != null && gp.s1 != null && ga != null && ga.ty != null) {
+                    Type& gt = ga.ty;
+                    e.add(gp.s1, this.copyType(gt));
+                }
+                i = i + 1;
+            }
+        }
+        return e;
+    }
+
+    /* implements 项到接口类型参数环境 */
+    public IEnv envForImplements(Node& ic, Node& im) {
+        IEnv e = new IEnv(8);
+        if (ic != null && im != null && ic.gen != null && im.list != null) {
+            s32 i = 0;
+            while (i < ic.gen.n && i < im.list.n) {
+                Node& gp = ic.gen.items[i];
+                Node& arg = im.list.items[i];
+                if (gp != null && gp.s1 != null && arg != null && arg.ty != null) {
+                    Type& at = arg.ty;
+                    e.add(gp.s1, this.copyType(at));
+                }
+                i = i + 1;
+            }
+        }
+        return e;
+    }
+
+    /* 父接口继承项到父接口类型参数环境（实参按当前环境替换） */
+    public IEnv envForParent(IEnv& cur, Node& pic, Node& pim) {
+        IEnv e = new IEnv(16);
+        if (cur != null) {
+            s32 i = 0;
+            while (i < cur.n) {
+                IEnvEnt& ce = cur.items[i];
+                if (ce != null && ce.ty != null) {
+                    Type& cty = ce.ty;
+                    Type cop = this.copyType(cty);
+                    e.add(ce.name, cop);
+                }
+                i = i + 1;
+            }
+        }
+        if (pic != null && pim != null && pic.gen != null && pim.list != null) {
+            s32 j = 0;
+            while (j < pic.gen.n && j < pim.list.n) {
+                Node& gp = pic.gen.items[j];
+                Node& arg = pim.list.items[j];
+                if (gp != null && gp.s1 != null && arg != null && arg.ty != null) {
+                    Type& at = arg.ty;
+                    Type st = this.substEnvType(at, cur);
+                    e.add(gp.s1, st);
+                }
+                j = j + 1;
+            }
+        }
+        return e;
+    }
+
+    /* 方法参数签名键：$类型键，变长参数前缀 V，零参数为 $0 */
+    public char[] sigOfMember(Node& m, IEnv& env) {
+        if (m == null || m.list == null) { return "$0"; }
+        Seq& ps = m.list;
+        if (ps.n == 0) { return "$0"; }
+        Out o = new Out(64);
+        s32 i = 0;
+        while (i < ps.n) {
+            Node& pa = ps.items[i];
+            o.put('$');
+            if (pa != null) {
+                if ((pa.flags & kFlVarargs()) != 0) { o.put('V'); }
+                if (pa.ty != null) {
+                    Type& pt = pa.ty;
+                    Type st = this.substEnvType(pt, env);
+                    typeKeyInto(o, st);
+                }
+            }
+            i = i + 1;
+        }
+        return o.toStr();
+    }
+
+    /* 参数列表显示文本：类型以逗号空格分隔，变长参数加省略号 */
+    public char[] paramDisplay(Node& m, IEnv& env) {
+        Out o = new Out(64);
+        if (m == null || m.list == null) { return ""; }
+        Seq& ps = m.list;
+        s32 i = 0;
+        while (i < ps.n) {
+            if (i > 0) { o.putLit(", "); }
+            Node& pa = ps.items[i];
+            if (pa != null) {
+                if (pa.ty != null) {
+                    Type& pt = pa.ty;
+                    Type st = this.substEnvType(pt, env);
+                    this.typeTextInto(o, st);
+                }
+                if ((pa.flags & kFlVarargs()) != 0) { o.putLit("..."); }
+            }
+            i = i + 1;
+        }
+        return o.toStr();
+    }
+
+    /* 接口自身方法与父接口链的契约收集；同一方法节点同签名只收一次 */
+    public void collectIfaceRec(Node& ic, IEnv& env, IMethList& out, s32 depth) {
+        if (depth > 16 || out == null) { return; }
+        if (ic.list != null) {
+            s32 i = 0;
+            while (i < ic.list.n) {
+                Node& m = ic.list.items[i];
+                if (m != null && (m.kind == kNMethod() || m.kind == kNIteration())) {
+                    bool isIter = m.kind == kNIteration();
+                    if (!isIter && m.s1 == null) {
+                        i = i + 1;
+                        continue;
+                    }
+                    char[] sig = null;
+                    if (!isIter) { sig = this.sigOfMember(m, env); }
+                    bool dup = false;
+                    s32 k = 0;
+                    while (k < out.n && !dup) {
+                        IMeth& e = out.items[k];
+                        if (e != null && e.meth == &m) {
+                            if (isIter && e.isIter) { dup = true; }
+                            else if (!isIter && !e.isIter && e.sig != null && sig != null && strEq(e.sig, sig)) {
+                                dup = true;
+                            }
+                        }
+                        k = k + 1;
+                    }
+                    if (!dup) {
+                        IMeth item = new IMeth();
+                        item.ownerName = ic.s1;
+                        item.meth = &m;
+                        item.sig = sig;
+                        item.isIter = isIter;
+                        if (m.ty != null) {
+                            Type& rt = m.ty;
+                            item.ret = this.substEnvType(rt, env);
+                        }
+                        if (!isIter) { item.disp = this.paramDisplay(m, env); }
+                        out.add(item);
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        if (ic.list2 != null) {
+            s32 e2 = 0;
+            while (e2 < ic.list2.n) {
+                Node& im = ic.list2.items[e2];
+                if (im != null && im.s1 != null) {
+                    s32 pi = this.decls.find(im.s1);
+                    if (pi >= 0 && this.decls.items[pi].kind == kDkClass() && this.decls.items[pi].node != null) {
+                        Decl& pd = this.decls.items[pi];
+                        Node& pic = *pd.node;
+                        if (pic.ckind == kCkInterface()) {
+                            IEnv pe = this.envForParent(env, pic, im);
+                            this.collectIfaceRec(pic, pe, out, depth + 1);
+                        }
+                    }
+                }
+                e2 = e2 + 1;
+            }
+        }
+    }
+
+    /* 类及其祖先 implements 列表的接口方法闭包 */
+    public IMethList collectIfaceMethods(Node& c) {
+        IMethList out = new IMethList(8);
+        s32 ci = this.declIndexOf(c);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list2 != null) {
+                s32 imi = 0;
+                while (imi < cn.list2.n) {
+                    Node& im = cn.list2.items[imi];
+                    if (im != null && im.s1 != null) {
+                        s32 ii = this.decls.find(im.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass() && this.decls.items[ii].node != null) {
+                            Node& ic = *this.decls.items[ii].node;
+                            if (ic.ckind == kCkInterface()) {
+                                IEnv env = this.envForImplements(ic, im);
+                                this.collectIfaceRec(ic, env, out, 0);
+                            }
+                        }
+                    }
+                    imi = imi + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        return out;
+    }
+
+    /* 指定接口（含父接口）的方法闭包；环境取类上对应 implements 项或 override 实参 */
+    public IMethList collectIfaceNamed(Node& c, Node& oic, Seq& gargs) {
+        IMethList out = new IMethList(8);
+        s32 oi = this.declIndexOf(oic);
+        IEnv env = new IEnv(8);
+        bool have = false;
+        s32 ci = this.declIndexOf(c);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32 && !have) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list2 != null) {
+                s32 imi = 0;
+                while (imi < cn.list2.n && !have) {
+                    Node& im = cn.list2.items[imi];
+                    if (im != null && im.s1 != null) {
+                        s32 ii = this.decls.find(im.s1);
+                        if (ii == oi) {
+                            env = this.envForImplements(oic, im);
+                            have = true;
+                        }
+                    }
+                    imi = imi + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        if (!have && oic.gen != null && gargs != null) {
+            s32 j = 0;
+            while (j < oic.gen.n && j < gargs.n) {
+                Node& gp = oic.gen.items[j];
+                Node& ga = gargs.items[j];
+                if (gp != null && gp.s1 != null && ga != null && ga.ty != null) {
+                    Type& gt = ga.ty;
+                    env.add(gp.s1, this.copyType(gt));
+                }
+                j = j + 1;
+            }
+        }
+        this.collectIfaceRec(oic, env, out, 0);
+        return out;
+    }
+
+    /* 两个类型实参列表是否相同 */
+    public bool ifaceArgsMatch(Seq& a, Seq& b) {
+        s32 na = 0;
+        s32 nb = 0;
+        if (a != null) { na = a.n; }
+        if (b != null) { nb = b.n; }
+        if (na != nb) { return false; }
+        s32 i = 0;
+        while (i < na) {
+            Node& pa = a.items[i];
+            Node& pb = b.items[i];
+            if (pa == null || pb == null || pa.ty == null || pb.ty == null) {
+                if (!(pa != null && pb != null && pa.ty == null && pb.ty == null)) { return false; }
+            } else {
+                Type& ta = pa.ty;
+                Type& tb = pb.ty;
+                if (!this.typeSame(ta, tb)) { return false; }
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    /* 类及祖先是否以给定实参实现指定接口（含父接口） */
+    public bool classImplementsIfaceArgs(Node& c, Node& oic, Seq& ovArgs) {
+        s32 oi = this.declIndexOf(oic);
+        char[] oname = oic.s1;
+        s32 ci = this.declIndexOf(c);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list2 != null) {
+                s32 i = 0;
+                while (i < cn.list2.n) {
+                    Node& im = cn.list2.items[i];
+                    if (im != null && im.s1 != null) {
+                        s32 ii = this.decls.find(im.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass() && this.decls.items[ii].node != null) {
+                            Node& ic = *this.decls.items[ii].node;
+                            if (ic.ckind == kCkInterface()) {
+                                bool sameIface = (ii == oi);
+                                if (!sameIface && oname != null && this.ifaceChainHas(ic, oname, 0)) {
+                                    sameIface = true;
+                                }
+                                if (sameIface) {
+                                    Seq& il = im.list;
+                                    Seq& ol = ovArgs;
+                                    if (this.ifaceArgsMatch(il, ol)) { return true; }
+                                }
+                            }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        return false;
+    }
+
+    /* 类及祖先是否已有指定接口方法槽的实现 */
+    public bool classHasSlotImpl(Node& c, char[] name, char[] sig) {
+        if (name == null || sig == null) { return false; }
+        s32 ci = this.declIndexOf(c);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n) {
+                    Node& m = cn.list.items[i];
+                    if (m != null) {
+                        if (m.kind == kNMethod()) {
+                            if ((m.flags & kFlAbstract()) == 0 && m.s1 != null && strEq(m.s1, name)) {
+                                if (strEq(this.sigOfMember(m, null), sig)) { return true; }
+                            }
+                        } else if (m.kind == kNOverride()) {
+                            if (m.s2 != null && strEq(m.s2, name)) {
+                                if (strEq(this.sigOfMember(m, null), sig)) { return true; }
+                            }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        return false;
+    }
+
+    /* 同槽多接口契约返回类型冲突 */
+    public bool ifaceContractConflicts(Node& c, s32 ln, s32 cl, char[] name, char[] sig) {
+        if (name == null || sig == null) { return false; }
+        IMethList ms = this.collectIfaceMethods(c);
+        s32 aIdx = -1;
+        s32 bIdx = -1;
+        s32 i = 0;
+        while (i < ms.n) {
+            IMeth& e = ms.items[i];
+            if (e != null && !e.isIter && e.meth != null) {
+                Node& em = *e.meth;
+                if (em.s1 != null && strEq(em.s1, name) && e.sig != null && strEq(e.sig, sig)) {
+                    if (aIdx < 0) {
+                        aIdx = i;
+                    } else {
+                        IMeth& ae = ms.items[aIdx];
+                        Type& art0 = ae.ret;
+                        Type& ert0 = e.ret;
+                        if (!this.typeSame(art0, ert0)) {
+                            bIdx = i;
+                            i = ms.n;
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        if (aIdx >= 0 && bIdx >= 0) {
+            IMeth& a = ms.items[aIdx];
+            IMeth& b = ms.items[bIdx];
+            Out o = new Out(256);
+            o.putLit("conflicting interface contracts for '");
+            o.putStr(name);
+            o.put('(');
+            if (a.disp != null) { o.putStr(a.disp); }
+            o.putLit(")': '");
+            if (a.ownerName != null) { o.putStr(a.ownerName); }
+            o.putLit("::");
+            o.putStr(name);
+            o.putLit("' returns ");
+            Type& art = a.ret;
+            this.typeTextInto(o, art);
+            o.putLit(", '");
+            if (b.ownerName != null) { o.putStr(b.ownerName); }
+            o.putLit("::");
+            o.putStr(name);
+            o.putLit("' returns ");
+            Type& brt = b.ret;
+            this.typeTextInto(o, brt);
+            this.report(ln, cl, o.toStr());
+            return true;
+        }
+        return false;
+    }
+
+    /* 普通方法形式实现接口方法时的返回类型检查 */
+    public void methodIfaceContractCheck(Node& c, Node& mm) {
+        if (mm.s1 == null) { return; }
+        char[] sig = this.sigOfMember(mm, null);
+        if (this.ifaceContractConflicts(c, mm.ln, mm.cl, mm.s1, sig)) { return; }
+        IMethList ms = this.collectIfaceMethods(c);
+        s32 i = 0;
+        while (i < ms.n) {
+            IMeth& e = ms.items[i];
+            if (e != null && !e.isIter && e.meth != null) {
+                Node& em = *e.meth;
+                if (em.s1 != null && strEq(em.s1, mm.s1) && e.sig != null && strEq(e.sig, sig)) {
+                    Type mr = null;
+                    if (mm.ty != null) {
+                        Type& mt = mm.ty;
+                        mr = this.substEnvType(mt, null);
+                    }
+                    Type& ert = e.ret;
+                    if (!this.typeSame(mr, ert)) {
+                        Out o = new Out(160);
+                        o.putLit("method '");
+                        o.putStr(mm.s1);
+                        o.putLit("' does not match interface method '");
+                        if (e.ownerName != null) { o.putStr(e.ownerName); }
+                        o.putLit("::");
+                        o.putStr(mm.s1);
+                        o.putLit("' (return type differs)");
+                        this.report(mm.ln, mm.cl, o.toStr());
+                    }
+                    i = ms.n;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 具体类/枚举实现接口方法的齐全性检查 */
+    public void checkInterfaceImpls(Node& c) {
+        if (c == null) { return; }
+        if (c.ckind != kCkClass() && c.ckind != kCkEnum()) { return; }
+        if (this.classIfaceDupArgs(c)) { return; }
+        IMethList ms = this.collectIfaceMethods(c);
+        s32 i = 0;
+        while (i < ms.n) {
+            IMeth& e = ms.items[i];
+            if (e != null && !e.isIter && e.meth != null) {
+                Node& m = *e.meth;
+                if (m.s1 != null) {
+                    if (!this.classHasSlotImpl(c, m.s1, e.sig)) {
+                        Out o = new Out(320);
+                        o.putLit("class '");
+                        if (c.s1 != null) { o.putStr(c.s1); }
+                        o.putLit("' does not implement interface method '");
+                        if (e.ownerName != null) { o.putStr(e.ownerName); }
+                        o.putLit("::");
+                        o.putStr(m.s1);
+                        o.put('(');
+                        if (e.disp != null) { o.putStr(e.disp); }
+                        o.putLit(")' (add 'override ");
+                        if (e.ownerName != null) { o.putStr(e.ownerName); }
+                        o.putLit("::");
+                        o.putStr(m.s1);
+                        o.putLit(" ...' or a same-signature method, or declare the class 'abstract')");
+                        this.report(c.ln, c.cl, o.toStr());
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 同一泛型接口的重复实现（实参列表不同） */
+    public bool classIfaceDupArgs(Node& c) {
+        IRefList seen = new IRefList(8);
+        s32 ci = this.declIndexOf(c);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list2 != null) {
+                s32 i = 0;
+                while (i < cn.list2.n) {
+                    Node& im = cn.list2.items[i];
+                    if (im != null && im.s1 != null) {
+                        s32 ii = this.decls.find(im.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass() && this.decls.items[ii].node != null) {
+                            Node& ic = *this.decls.items[ii].node;
+                            if (ic.ckind == kCkInterface()) {
+                                s32 k = 0;
+                                while (k < seen.n) {
+                                    IRef& pr = seen.items[k];
+                                    if (pr != null && pr.id != null) {
+                                        if (pr.declIdx == ii) {
+                                            Node& pv = *pr.id;
+                                            Seq& pl = pv.list;
+                                            Seq& il = im.list;
+                                            if (!this.ifaceArgsMatch(pl, il)) {
+                                                Out o = new Out(160);
+                                                o.putLit("class '");
+                                                if (c.s1 != null) { o.putStr(c.s1); }
+                                                o.putLit("' implements interface '");
+                                                if (ic.s1 != null) { o.putStr(ic.s1); }
+                                                o.putLit("' with more than one type argument list");
+                                                this.report(c.ln, c.cl, o.toStr());
+                                                return true;
+                                            }
+                                        }
+                                    }
+                                    k = k + 1;
+                                }
+                                seen.add(new IRef(&im, ii));
+                            }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+        return false;
+    }
+
+    /* 具体类未实现的祖先抽象方法 */
+    public void checkAbstractImpls(Node& c) {
+        if (c == null || c.s2 == null || c.ckind != kCkClass()) { return; }
+        Type recvOwn = this.genericSelfType(c);
+        s32 pi = this.parentIndexOf(this.declIndexOf(c));
+        s32 guard = 0;
+        while (pi >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& pd = this.decls.items[pi];
+            if (pd.node == null) { break; }
+            Node& pn = *pd.node;
+            Type recvOwner = this.effectiveRecvForOwner(c, recvOwn, pn);
+            IEnv aenv = this.envFromTypeArgs(pn, recvOwner);
+            if (pn.list != null) {
+                s32 i = 0;
+                while (i < pn.list.n) {
+                    Node& m = pn.list.items[i];
+                    if (m != null && m.kind == kNMethod() && (m.flags & kFlAbstract()) != 0 && m.s1 != null) {
+                        char[] sig = this.sigOfMember(m, aenv);
+                        if (!this.classHasSlotImpl(c, m.s1, sig)) {
+                            Out o = new Out(200);
+                            o.putLit("class '");
+                            if (c.s1 != null) { o.putStr(c.s1); }
+                            o.putLit("' must implement inherited abstract method '");
+                            o.putStr(m.s1);
+                            o.putLit("' (or be declared 'abstract')");
+                            this.report(c.ln, c.cl, o.toStr());
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            pi = this.parentIndexOf(pi);
+        }
+    }
+
+    /* 虚表槽键：接口方法名（或普通方法名）+ 参数签名 */
+    public char[] slotKeyOf(Node& m) {
+        char[] nm = null;
+        if (m == null) { return null; }
+        if (m.kind == kNIteration()) { return "__iteration$0"; }
+        if (m.kind == kNOverride()) { nm = m.s2; }
+        else if (m.kind == kNMethod()) { nm = m.s1; }
+        else { return null; }
+        if (nm == null) { return null; }
+        char[] sig = this.sigOfMember(m, null);
+        Out o = new Out(64);
+        o.putStr(nm);
+        o.putStr(sig);
+        return o.toStr();
+    }
+
+    /* final 方法覆写检查：同槽同名才报，异签名视为新重载 */
+    public void checkFinalOverride(Node& c) {
+        if (c == null || c.s2 == null || c.list == null) { return; }
+        s32 ci0 = this.declIndexOf(c);
+        s32 i = 0;
+        while (i < c.list.n) {
+            Node& m = c.list.items[i];
+            if (m != null && (m.kind == kNMethod() || m.kind == kNOverride())) {
+                char[] mn = null;
+                if (m.kind == kNOverride()) { mn = m.s3; } else { mn = m.s1; }
+                if (mn != null) {
+                    char[] msig = this.sigOfMember(m, null);
+                    s32 pi = this.parentIndexOf(ci0);
+                    s32 guard = 0;
+                    while (pi >= 0 && guard < 32) {
+                        guard = guard + 1;
+                        Decl& pd = this.decls.items[pi];
+                        if (pd.node == null) { break; }
+                        Node& k = *pd.node;
+                        if (k.list != null) {
+                            s32 j = 0;
+                            while (j < k.list.n) {
+                                Node& q = k.list.items[j];
+                                if (q != null && q.kind == kNMethod() && q.s1 != null &&
+                                    (q.flags & kFlFinal()) != 0 && strEq(q.s1, mn)) {
+                                    if (strEq(this.sigOfMember(q, null), msig)) {
+                                        Out o = new Out(160);
+                                        o.putLit("cannot override 'final' method '");
+                                        o.putStr(mn);
+                                        o.putLit("' of class '");
+                                        if (k.s1 != null) { o.putStr(k.s1); }
+                                        o.put(39);
+                                        this.report(m.ln, m.cl, o.toStr());
+                                    }
+                                }
+                                j = j + 1;
+                            }
+                        }
+                        pi = this.parentIndexOf(pi);
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 普通方法覆写返回类型、接口实现签名与 override 目标解析 */
+    public void checkOverrideSignatures(Node& c) {
+        if (c == null || c.list == null) { return; }
+        Type recvOwn = this.genericSelfType(c);
+        s32 i = 0;
+        while (i < c.list.n) {
+            Node& m = c.list.items[i];
+            if (m != null && m.kind == kNMethod() && (m.flags & kFlAbstract()) == 0) {
+                if (m.s1 != null) {
+                    char[] msig = this.sigOfMember(m, null);
+                    s32 pi = this.parentIndexOf(this.declIndexOf(c));
+                    s32 guard = 0;
+                    bool reported = false;
+                    while (pi >= 0 && guard < 32) {
+                        guard = guard + 1;
+                        Decl& pd = this.decls.items[pi];
+                        if (pd.node == null) { break; }
+                        Node& k = *pd.node;
+                        Type recvOwner = this.effectiveRecvForOwner(c, recvOwn, k);
+                        IEnv kenv = this.envFromTypeArgs(k, recvOwner);
+                        if (k.list != null) {
+                            s32 j = 0;
+                            while (j < k.list.n && !reported) {
+                                Node& q = k.list.items[j];
+                                if (q != null && q.kind == kNMethod() && q.s1 != null && strEq(q.s1, m.s1) &&
+                                    strEq(this.sigOfMember(q, kenv), msig)) {
+                                    if (m.ty != null && q.ty != null) {
+                                        Type& mt0 = m.ty;
+                                        Type& qt0 = q.ty;
+                                        Type qret = this.substEnvType(qt0, kenv);
+                                        if (!this.typeSame(mt0, qret)) {
+                                            Out o = new Out(200);
+                                            o.putLit("method '");
+                                            o.putStr(m.s1);
+                                            o.putLit("' overrides an inherited method with a different return type");
+                                            this.report(m.ln, m.cl, o.toStr());
+                                            reported = true;
+                                        }
+                                    }
+                                }
+                                j = j + 1;
+                            }
+                        }
+                        pi = this.parentIndexOf(pi);
+                    }
+                    this.methodIfaceContractCheck(c, m);
+                }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < c.list.n) {
+            Node& ov = c.list.items[i];
+            if (ov != null && ov.kind == kNOverride() && ov.s2 != null) {
+                s32 oi = -1;
+                if (ov.s1 != null) {
+                    s32 ti = this.decls.find(ov.s1);
+                    if (ti >= 0 && this.decls.items[ti].kind == kDkClass() && this.decls.items[ti].node != null) {
+                        Node& oc = *this.decls.items[ti].node;
+                        if (oc.ckind == kCkInterface()) { oi = ti; }
+                    }
+                }
+                bool bad = false;
+                s32 tgtIdx = -1;
+                IMethList named = null;
+                char[] ovSig = this.sigOfMember(ov, null);
+                if (oi >= 0) {
+                    Decl& od = this.decls.items[oi];
+                    Node& oic = *od.node;
+                    if (oic.gen != null && oic.gen.n > 0) {
+                        if (ov.gen == null) {
+                            Out o = new Out(220);
+                            o.putLit("interface '");
+                            if (oic.s1 != null) { o.putStr(oic.s1); }
+                            o.putLit("' is generic: override it with type arguments (override ");
+                            if (oic.s1 != null) { o.putStr(oic.s1); }
+                            o.putLit("<...>::");
+                            o.putStr(ov.s2);
+                            o.put(41);
+                            this.report(ov.ln, ov.cl, o.toStr());
+                            bad = true;
+                        } else {
+                            s32 want = oic.gen.n;
+                            s32 got = ov.gen.n;
+                            if (want != got) {
+                                Out o = new Out(200);
+                                o.putLit("override interface '");
+                                if (oic.s1 != null) { o.putStr(oic.s1); }
+                                o.putLit("' expects ");
+                                o.num(want);
+                                o.putLit(" type argument(s), got ");
+                                o.num(got);
+                                this.report(ov.ln, ov.cl, o.toStr());
+                                bad = true;
+                            }
+                        }
+                    } else if (ov.gen != null) {
+                        Out o = new Out(200);
+                        o.putLit("interface '");
+                        if (oic.s1 != null) { o.putStr(oic.s1); }
+                        o.putLit("' is not generic (remove the type arguments)");
+                        this.report(ov.ln, ov.cl, o.toStr());
+                        bad = true;
+                    }
+                    if (!bad) {
+                        Seq& ovg = ov.gen;
+                        if (!this.classImplementsIfaceArgs(c, oic, ovg)) {
+                            Out o = new Out(220);
+                            o.putLit("class does not implement interface '");
+                            if (oic.s1 != null) { o.putStr(oic.s1); }
+                            o.putLit("' with the given type arguments");
+                            this.report(ov.ln, ov.cl, o.toStr());
+                            bad = true;
+                        } else {
+                            named = this.collectIfaceNamed(c, oic, ovg);
+                            s32 k = 0;
+                            while (k < named.n && tgtIdx < 0) {
+                                IMeth& e = named.items[k];
+                                if (e != null && !e.isIter && e.meth != null) {
+                                    Node& em = *e.meth;
+                                    if (em.s1 != null && strEq(em.s1, ov.s2) &&
+                                        e.sig != null && strEq(e.sig, ovSig)) {
+                                        tgtIdx = k;
+                                    }
+                                }
+                                k = k + 1;
+                            }
+                            if (tgtIdx < 0) {
+                                Out o = new Out(280);
+                                o.putLit("interface '");
+                                if (oic.s1 != null) { o.putStr(oic.s1); }
+                                o.putLit("' has no method matching '");
+                                o.putStr(ov.s2);
+                                o.put('(');
+                                char[] pdisp = this.paramDisplay(ov, null);
+                                o.putStr(pdisp);
+                                o.putLit(")'");
+                                this.report(ov.ln, ov.cl, o.toStr());
+                                bad = true;
+                            }
+                        }
+                    }
+                    if (tgtIdx >= 0) {
+                        IMeth& te = named.items[tgtIdx];
+                        Node* anc = null;
+                        s32 ap = this.parentIndexOf(this.declIndexOf(c));
+                        s32 aguard = 0;
+                        while (ap >= 0 && aguard < 32 && anc == null) {
+                            aguard = aguard + 1;
+                            Decl& pd = this.decls.items[ap];
+                            if (pd.node == null) { break; }
+                            Node& k = *pd.node;
+                            if (k.list != null) {
+                                s32 j = 0;
+                                while (j < k.list.n && anc == null) {
+                                    Node& q = k.list.items[j];
+                                    if (q != null && q.kind == kNMethod() && q.s1 != null &&
+                                        ov.s3 != null && strEq(q.s1, ov.s3) &&
+                                        strEq(this.sigOfMember(q, null), ovSig)) {
+                                        anc = &q;
+                                    }
+                                    j = j + 1;
+                                }
+                            }
+                            ap = this.parentIndexOf(ap);
+                        }
+                        if (anc != null) {
+                            Node& am = *anc;
+                            if (ov.ty != null && am.ty != null) {
+                                Type& ovt = ov.ty;
+                                Type& amt = am.ty;
+                                if (!this.typeSame(ovt, amt)) {
+                                    Out o = new Out(260);
+                                    o.putLit("override of ancestor class method '");
+                                    if (am.s1 != null) { o.putStr(am.s1); }
+                                    o.putLit("' has a different return type (expected '");
+                                    this.typeTextInto(o, amt);
+                                    o.putLit("', got '");
+                                    this.typeTextInto(o, ovt);
+                                    o.putLit("')");
+                                    this.report(ov.ln, ov.cl, o.toStr());
+                                }
+                            }
+                        } else if (!this.ifaceContractConflicts(c, ov.ln, ov.cl, ov.s2, ovSig)) {
+                            if (ov.ty != null && te.ret != null) {
+                                Type& ovt2 = ov.ty;
+                                Type& tert = te.ret;
+                                if (!this.typeSame(ovt2, tert)) {
+                                    Out o = new Out(220);
+                                    o.putLit("override of '");
+                                    if (te.ownerName != null) { o.putStr(te.ownerName); }
+                                    o.putLit("::");
+                                    o.putStr(ov.s2);
+                                    o.putLit("' has a different return type");
+                                    this.report(ov.ln, ov.cl, o.toStr());
+                                }
+                            }
+                        }
+                        i = i + 1;
+                        continue;
+                    }
+                    if (bad) {
+                        i = i + 1;
+                        continue;
+                    }
+                }
+                Node* at = null;
+                s32 akIdx = -1;
+                s32 ap = this.parentIndexOf(this.declIndexOf(c));
+                s32 aguard = 0;
+                while (ap >= 0 && aguard < 32 && at == null) {
+                    aguard = aguard + 1;
+                    Decl& pd = this.decls.items[ap];
+                    if (pd.node == null) { break; }
+                    Node& k = *pd.node;
+                    if (k.list != null) {
+                        s32 j = 0;
+                        while (j < k.list.n && at == null) {
+                            Node& q = k.list.items[j];
+                            if (q != null && q.kind == kNMethod() && q.s1 != null && strEq(q.s1, ov.s2)) {
+                                at = &q;
+                                akIdx = ap;
+                            }
+                            j = j + 1;
+                        }
+                    }
+                    ap = this.parentIndexOf(ap);
+                }
+                if (at == null) {
+                    Out o = new Out(220);
+                    o.putLit("override target '");
+                    o.putStr(ov.s2);
+                    o.putLit("' not found in implemented interfaces or ancestor classes");
+                    this.report(ov.ln, ov.cl, o.toStr());
+                    i = i + 1;
+                    continue;
+                }
+                Node& am = *at;
+                char[] akname = null;
+                if (akIdx >= 0 && this.decls.items[akIdx].node != null) {
+                    Node& akn = *this.decls.items[akIdx].node;
+                    akname = akn.s1;
+                }
+                Seq& ovl = ov.list;
+                Seq& aml = am.list;
+                s32 n1 = this.paramCount(ovl);
+                s32 n2 = this.paramCount(aml);
+                if (n1 != n2) {
+                    Out o = new Out(240);
+                    o.putLit("override of '");
+                    if (akname != null) { o.putStr(akname); }
+                    o.putLit("::");
+                    if (am.s1 != null) { o.putStr(am.s1); }
+                    o.putLit("' has different parameter count (");
+                    o.num(n1);
+                    o.putLit(" vs ");
+                    o.num(n2);
+                    o.put(')');
+                    this.report(ov.ln, ov.cl, o.toStr());
+                } else {
+                    bool pbad = false;
+                    s32 k1 = 0;
+                    while (k1 < n1 && !pbad) {
+                        Node& p1 = ov.list.items[k1];
+                        Node& p2 = am.list.items[k1];
+                        bool sameP = false;
+                        if (p1 != null && p2 != null && p1.ty != null && p2.ty != null) {
+                            Type& x1 = p1.ty;
+                            Type& x2 = p2.ty;
+                            sameP = this.typeSame(x1, x2);
+                        }
+                        if (!sameP) {
+                            Out o = new Out(240);
+                            o.putLit("override of '");
+                            if (akname != null) { o.putStr(akname); }
+                            o.putLit("::");
+                            if (am.s1 != null) { o.putStr(am.s1); }
+                            o.putLit("' has different parameter types");
+                            this.report(ov.ln, ov.cl, o.toStr());
+                            pbad = true;
+                        }
+                        k1 = k1 + 1;
+                    }
+                    if (!pbad && ov.ty != null && am.ty != null) {
+                        Type& ovt3 = ov.ty;
+                        Type& amt3 = am.ty;
+                        if (!this.typeSame(ovt3, amt3)) {
+                            Out o = new Out(260);
+                            o.putLit("override of ancestor class method '");
+                            if (am.s1 != null) { o.putStr(am.s1); }
+                            o.putLit("' has a different return type (expected '");
+                            this.typeTextInto(o, amt3);
+                            o.putLit("', got '");
+                            this.typeTextInto(o, ovt3);
+                            o.putLit("')");
+                            this.report(ov.ln, ov.cl, o.toStr());
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        this.checkFinalOverride(c);
     }
 
     public void checkMemberUniqueness(Node& c) {
@@ -8010,6 +9202,22 @@ class Sema {
                     j = j + 1;
                     continue;
                 }
+                if (a.kind == kNOverride() && b.kind == kNOverride() &&
+                    a.s2 != null && b.s2 != null && strEq(a.s2, b.s2) &&
+                    this.sameParams(a, b)) {
+                    Out o = new Out(160);
+                    o.putLit("class '");
+                    if (cn != null) { o.putStr(cn); }
+                    o.putLit("' implements interface method '");
+                    if (b.s1 != null) {
+                        o.putStr(b.s1);
+                        o.putLit("::");
+                    }
+                    o.putStr(b.s2);
+                    o.putLit("' twice (at most one 'override' per interface method)");
+                    this.report(b.ln, b.cl, o.toStr());
+                    break;
+                }
                 if (strEq(an, bn) && this.sameParams(a, b)) {
                     Out o = new Out(96);
                     o.putLit("duplicate method '");
@@ -8020,6 +9228,20 @@ class Sema {
                     char[] m = o.toStr();
                     this.report(b.ln, b.cl, m);
                     break;
+                }
+                if (aMeth && bMeth) {
+                    char[] ka = this.slotKeyOf(a);
+                    char[] kb = this.slotKeyOf(b);
+                    if (ka != null && kb != null && strEq(ka, kb)) {
+                        Out o = new Out(160);
+                        o.putLit("virtual slot conflict in class '");
+                        if (cn != null) { o.putStr(cn); }
+                        o.putLit("': '");
+                        o.putStr(ka);
+                        o.putLit("' is declared twice");
+                        this.report(a.ln, a.cl, o.toStr());
+                        break;
+                    }
                 }
                 j = j + 1;
             }
@@ -8239,6 +9461,63 @@ class Sema {
     }
 
     public void checkClass(Node& c) {
+        if (c.list != null) {
+            Seq& sl = c.list;
+            s32 mi = 0;
+            while (mi < sl.n) {
+                Node& m = sl.items[mi];
+                if (m != null && m.kind == kNMethod() && (m.flags & kFlAbstract()) != 0) {
+                    if (m.a != null) {
+                        Out o = new Out(128);
+                        o.putLit("abstract method '");
+                        if (m.s1 != null) { o.putStr(m.s1); }
+                        o.putLit("' must not have a body");
+                        this.report(m.ln, m.cl, o.toStr());
+                    }
+                    if (c.ckind == kCkClass()) {
+                        Out o2 = new Out(160);
+                        o2.putLit("class '");
+                        if (c.s1 != null) { o2.putStr(c.s1); }
+                        o2.putLit("' has abstract method '");
+                        if (m.s1 != null) { o2.putStr(m.s1); }
+                        o2.putLit("' and must be declared 'abstract'");
+                        this.report(m.ln, m.cl, o2.toStr());
+                    }
+                }
+                mi = mi + 1;
+            }
+        }
+        if (c.ckind == kCkInterface() && c.list != null) {
+            Seq& il = c.list;
+            s32 im = 0;
+            while (im < il.n) {
+                Node& m = il.items[im];
+                if (m != null && m.kind == kNMethod() && m.s1 != null) {
+                    if (m.access != kAccNone()) {
+                        Out o = new Out(200);
+                        o.putLit("interface method '");
+                        o.putStr(m.s1);
+                        o.putLit("' must not have an access modifier (interface methods are implicitly public)");
+                        this.report(m.ln, m.cl, o.toStr());
+                    }
+                    if ((m.flags & kFlFinal()) != 0) {
+                        Out o2 = new Out(200);
+                        o2.putLit("interface method '");
+                        o2.putStr(m.s1);
+                        o2.putLit("' cannot be 'final' (interface methods are implicitly abstract)");
+                        this.report(m.ln, m.cl, o2.toStr());
+                    }
+                    if ((m.flags & kFlAbstractExplicit()) != 0) {
+                        Out o3 = new Out(200);
+                        o3.putLit("interface method '");
+                        o3.putStr(m.s1);
+                        o3.putLit("' must not be declared 'abstract' (it is implicitly abstract)");
+                        this.report(m.ln, m.cl, o3.toStr());
+                    }
+                }
+                im = im + 1;
+            }
+        }
         s32 savedT = this.ntps;
         if (c.gen != null) { Seq& gen = c.gen; this.addTypeParams(gen); }
         if (c.s2 != null) {
@@ -8251,7 +9530,34 @@ class Sema {
                 }
             } else {
                 Decl& pd = this.decls.items[pi];
-                if (pd.kind != kDkClass()) { this.markUnimpl(c.ln, c.cl, "父类解析"); }
+                if (pd.kind != kDkClass()) {
+                    this.markUnimpl(c.ln, c.cl, "父类解析");
+                } else if (pd.node != null) {
+                    Node& pc = *pd.node;
+                    if ((pc.flags & kFlFinal()) != 0) {
+                        Out o = new Out(160);
+                        o.putLit("cannot inherit from 'final' class '");
+                        if (pc.s1 != null) { o.putStr(pc.s1); }
+                        o.put(39);
+                        this.report(c.ln, c.cl, o.toStr());
+                    }
+                    if (pc.ckind == kCkEnum() && c.ckind != kCkEnum()) {
+                        Out o2 = new Out(160);
+                        o2.putLit("enum '");
+                        if (pc.s1 != null) { o2.putStr(pc.s1); }
+                        o2.putLit("' cannot be extended (only enums may extend an enum)");
+                        this.report(c.ln, c.cl, o2.toStr());
+                    }
+                    if (pc.ckind == kCkInterface() && c.ckind != kCkInterface()) {
+                        Out o3 = new Out(200);
+                        o3.putLit("class '");
+                        if (c.s1 != null) { o3.putStr(c.s1); }
+                        o3.putLit("' cannot extend interface '");
+                        if (pc.s1 != null) { o3.putStr(pc.s1); }
+                        o3.putLit("' (use 'implements' instead)");
+                        this.report(c.ln, c.cl, o3.toStr());
+                    }
+                }
             }
         }
         if (c.list2 != null) {
@@ -8269,7 +9575,40 @@ class Sema {
                         }
                     } else {
                         Decl& idc = this.decls.items[ii];
-                        if (idc.kind != kDkClass()) { this.markUnimpl(id.ln, id.cl, "接口解析"); }
+                        if (idc.kind != kDkClass()) {
+                            this.markUnimpl(id.ln, id.cl, "接口解析");
+                        } else if (idc.node != null) {
+                            Node& ic = *idc.node;
+                            if (ic.ckind == kCkInterface()) {
+                                bool hasGen = ic.gen != null && ic.gen.n > 0;
+                                s32 got = 0;
+                                if (id.list != null) { Seq& gl = id.list; got = gl.n; }
+                                if (hasGen && id.list == null) {
+                                    Out o = new Out(220);
+                                    o.putLit("interface '");
+                                    if (ic.s1 != null) { o.putStr(ic.s1); }
+                                    o.putLit("' is generic: implement it with type arguments (implements ");
+                                    if (ic.s1 != null) { o.putStr(ic.s1); }
+                                    o.putLit("<...>)");
+                                    this.report(id.ln, id.cl, o.toStr());
+                                } else if (hasGen && got != ic.gen.n) {
+                                    Out o2 = new Out(200);
+                                    o2.putLit("interface '");
+                                    if (ic.s1 != null) { o2.putStr(ic.s1); }
+                                    o2.putLit("' expects ");
+                                    o2.num(ic.gen.n);
+                                    o2.putLit(" type argument(s), got ");
+                                    o2.num(got);
+                                    this.report(id.ln, id.cl, o2.toStr());
+                                } else if (!hasGen && id.list != null) {
+                                    Out o3 = new Out(200);
+                                    o3.putLit("interface '");
+                                    if (ic.s1 != null) { o3.putStr(ic.s1); }
+                                    o3.putLit("' is not generic (remove the type arguments)");
+                                    this.report(id.ln, id.cl, o3.toStr());
+                                }
+                            }
+                        }
                     }
                     if (id.list != null) {
                         Seq& ga = id.list;
@@ -8296,6 +9635,31 @@ class Sema {
                 Node& m = list.items[i];
                 this.checkMember(c, m);
                 i = i + 1;
+            }
+        }
+        if ((c.flags & kFlFinal()) != 0 && c.ckind == kCkAbstract()) {
+            Out o = new Out(160);
+            o.putLit("class '");
+            if (c.s1 != null) { o.putStr(c.s1); }
+            o.putLit("' cannot be both 'final' and 'abstract' (规范 7.1)");
+            this.report(c.ln, c.cl, o.toStr());
+        }
+        this.checkAbstractImpls(c);
+        this.checkInterfaceImpls(c);
+        this.checkOverrideSignatures(c);
+        if ((c.flags & kFlCopy()) != 0 && c.list != null) {
+            Seq& cl = c.list;
+            s32 ci2 = 0;
+            while (ci2 < cl.n) {
+                Node& m2 = cl.items[ci2];
+                if (m2 != null && m2.kind == kNDestructor()) {
+                    Out o2 = new Out(200);
+                    o2.putLit("copy class '");
+                    if (c.s1 != null) { o2.putStr(c.s1); }
+                    o2.putLit("' cannot define a destructor (copy types must not own resources)");
+                    this.report(m2.ln, m2.cl, o2.toStr());
+                }
+                ci2 = ci2 + 1;
             }
         }
         this.curClass = savedC;

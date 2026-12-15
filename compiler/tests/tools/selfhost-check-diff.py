@@ -30,9 +30,10 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 171 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
-             注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65）
-    codegen  全部 463 个正例
+    sema     SEMA_COVERED 列出的 209 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+             注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
+             接口实现与覆写 36、实例化约束 1、copy 析构 1）
+    codegen  全部 466 个正例
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
   覆盖子集内 100% 一致才算通过；子集外不运行 impl，只计入跳过数
@@ -64,7 +65,8 @@ GROUPS = [
 ]
 
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
-# 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65）
+# 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
+# 接口实现与覆写 36、实例化约束 1、copy 析构 1）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -246,6 +248,45 @@ SEMA_COVERED = {
     "multidim_field",
     "ref_final_write",
     "super_no_matching_ctor",
+    # 接口实现约定、覆写与抽象方法：实现齐全性、签名覆写、抽象未实现与实例化约束
+    "abstract_in_concrete_class",
+    "abstract_method_body",
+    "abstract_missing",
+    "class_extends_interface",
+    "enum_iface_missing",
+    "final_abstract",
+    "final_method_override_form",
+    "final_copy_enum",
+    "generic_iface_implements",
+    "generic_interface_method",
+    "generic_method_interface_rejected",
+    "iface_generic_override_argc",
+    "iface_generic_override_args",
+    "iface_impl",
+    "iface_method_modifiers",
+    "iface_mismatch_param",
+    "iface_mismatch_return",
+    "iface_multi_missing",
+    "iface_multi_typeargs",
+    "iface_not_generic",
+    "iface_ret_conflict",
+    "iface_ret_conflict_order",
+    "iface_ret_conflict_plain",
+    "interface_body_impl_required",
+    "interface_chain_missing_impl",
+    "order_abstract",
+    "order_abstract2",
+    "overload_slot_conflict",
+    "override_concrete_ancestor_ret",
+    "override_dup",
+    "override_final_method",
+    "override_generic_param",
+    "override_iface_twice",
+    "override_missing_target",
+    "override_return_type",
+    "override_sig",
+    "override_sig_mismatch",
+    "instantiate_rules",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因
