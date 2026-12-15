@@ -592,6 +592,41 @@ class Seq {
         this.n = 0;
     }
 
+
+    /* 尾部追加段整体前移（按 import 自动并入的提供方放在显式输入之前） */
+    public void rotateToFront(s32 origN) {
+        if (origN <= 0 || origN >= this.n) { return; }
+        s32 total = this.n;
+        s32 tailn = total - origN;
+        s32 lo = 0;
+        s32 hi = total - 1;
+        while (lo < hi) {
+            Node tmp = this.items[lo];
+            this.items[lo] = this.items[hi];
+            this.items[hi] = tmp;
+            lo = lo + 1;
+            hi = hi - 1;
+        }
+        lo = 0;
+        hi = tailn - 1;
+        while (lo < hi) {
+            Node tmp2 = this.items[lo];
+            this.items[lo] = this.items[hi];
+            this.items[hi] = tmp2;
+            lo = lo + 1;
+            hi = hi - 1;
+        }
+        lo = tailn;
+        hi = total - 1;
+        while (lo < hi) {
+            Node tmp3 = this.items[lo];
+            this.items[lo] = this.items[hi];
+            this.items[hi] = tmp3;
+            lo = lo + 1;
+            hi = hi - 1;
+        }
+    }
+
     public void add(Node x) {
         if (x == null) { return; }
         if (this.n >= this.cap) {
@@ -5976,6 +6011,18 @@ class Sema {
         return null;
     }
 
+    /* 切单元但不回写 UnitCtx（预扫描只读上下文，避免污染主检查的 unit 状态） */
+    public void setUnitNoSync(s32 id) {
+        UnitCtx* up = this.getUnit(id);
+        if (up == null && this.nunits > 0) { up = &this.units[0]; }
+        if (up == null) { return; }
+        this.curU = up;
+        UnitCtx& u = *up;
+        this.pkg = u.pkg;
+        this.ns = u.ns;
+        this.isLibrary = u.isLibrary;
+    }
+
     public void syncCurrent() {
         if (this.curU == null) { return; }
         UnitCtx& cu = *this.curU;
@@ -6045,7 +6092,8 @@ class Sema {
         s32 li = this.libOfNode(&n);
         if (li >= 0) {
             LibTable& lt = *this.libTab;
-            char[] lf = lt.libs[li].file;
+            char[] lf = lt.libs[li].path;
+            if (lf == null) { lf = lt.libs[li].file; }
             if (lf != null) { return lf; }
         }
         char[] uf = this.unitFile(n.unit);
@@ -6116,6 +6164,38 @@ class Sema {
             if (this.sameParams(dn, cn)) { best = d.node; }
         }
         return best;
+    }
+
+    public Seq snapUnits() {
+        Seq s = new Seq(this.nunits);
+        s32 i = 0;
+        while (i < this.nunits) {
+            UnitCtx& u = this.units[i];
+            i = i + 1;
+            Node n = new Node();
+            if (u != null) {
+                n.s1 = u.pkg;
+                n.s2 = u.ns;
+                n.ival = (s64)u.isLibrary;
+            }
+            s.add(n);
+        }
+        return s;
+    }
+
+    public void restoreUnits(Seq& s) {
+        if (s == null) { return; }
+        s32 i = 0;
+        while (i < this.nunits && i < s.n) {
+            Node& n = s.items[i];
+            UnitCtx& u = this.units[i];
+            i = i + 1;
+            if (u != null && n != null) {
+                u.pkg = n.s1;
+                u.ns = n.s2;
+                u.isLibrary = (s32)n.ival;
+            }
+        }
     }
 
     public void addRef(char[] name, s32 line, s32 col, char[] declFile, s32 declLine, s32 declCol, char[] kind) {
@@ -10129,15 +10209,17 @@ class Sema {
         UnitCtx& u = *up;
         this.ambiguous = 0;
         s32 i = 0;
+        s32 nsLast = -1;
         if (u.ns != null) {
             while (i < this.decls.n) {
                 Decl& d = this.decls.items[i];
                 if (d.ns != null && strEq(d.ns, u.ns) && this.declPkgIs(d, u.pkg) &&
                     d.name != null && strEq(d.name, name) && this.declVisibleFromUnit(d, up)) {
-                    return i;
+                    nsLast = i;
                 }
                 i = i + 1;
             }
+            if (nsLast >= 0) { return nsLast; }
         }
         s32 hit = -1;
         bool multi = false;
@@ -10156,6 +10238,7 @@ class Sema {
                         Decl& hd = this.decls.items[hit];
                         if (!this.sameNsIdentity(hd, d)) { multi = true; }
                     }
+                    hit = k;
                 }
                 k = k + 1;
             }
@@ -10164,14 +10247,15 @@ class Sema {
         if (multi) { this.ambiguous = 1; return -1; }
         if (hit >= 0) { return hit; }
         i = 0;
+        s32 flLast = -1;
         while (i < this.decls.n) {
             Decl& d = this.decls.items[i];
             UnitCtx* dp = this.getUnit(d.unit);
             if (d.ns == null && d.name != null && strEq(d.name, name) && dp != null &&
-                (*dp).file != null && u.file != null && strEq((*dp).file, u.file)) { return i; }
+                (*dp).file != null && u.file != null && strEq((*dp).file, u.file)) { flLast = i; }
             i = i + 1;
         }
-        return -1;
+        return flLast;
     }
 
     public s32 hiddenTop(char[] name) {
@@ -10263,13 +10347,14 @@ class Sema {
             qns = copyStr(nsq);
         }
         i = 0;
+        s32 last = -1;
         while (i < this.decls.n) {
             Decl& d = this.decls.items[i];
             if (d.ns != null && d.name != null && strEq(d.ns, qns) && strEq(d.name, name) &&
-                (qpkg == null || this.declPkgIs(d, qpkg))) { return i; }
+                (qpkg == null || this.declPkgIs(d, qpkg))) { last = i; }
             i = i + 1;
         }
-        return -1;
+        return last;
     }
 
     public bool nsQualVisible(Decl& d, char[] nsq) {
@@ -11806,16 +11891,26 @@ class Sema {
     }
 
     public s32 collectFuncs(char[] name, Cand[] cs, s32 max) {
+        s32 chosen = this.findTop(name);
+        if (chosen < 0) { return 0; }
+        Decl& cd = this.decls.items[chosen];
+        if (cd.kind != kDkFunc()) { return 0; }
         s32 n = 0;
         s32 i = 0;
         while (i < this.decls.n && n < max) {
             Decl& d = this.decls.items[i];
-            if (d.kind == kDkFunc() && d.name != null && d.node != null && strEq(d.name, name)) {
-                Node& f = *d.node;
-                if (f.gen != null && f.gen.n > 0) { return 0 - 1; }
-                n = this.addCand(cs, n, f, null, null, max);
-            }
             i = i + 1;
+            if (d.kind != kDkFunc() || d.name == null || d.node == null || !strEq(d.name, name)) { continue; }
+            bool sameId = false;
+            if (d.ns == null && cd.ns == null) {
+                sameId = (d.unit == cd.unit);
+            } else {
+                sameId = this.sameNsIdentity(d, cd);
+            }
+            if (!sameId) { continue; }
+            Node& f = *d.node;
+            if (f.gen != null && f.gen.n > 0) { return 0 - 1; }
+            n = this.addCand(cs, n, f, null, null, max);
         }
         return n;
     }
@@ -12930,19 +13025,38 @@ class Sema {
             if (this.refsOn != 0) {
                 Type& lrv = this.lastRecv;
                 Node* lpn = this.typeParamNode(lrv.name);
-                s32 lbd = this.firstBoundClassDecl(lpn);
-                if (lbd >= 0 && this.decls.items[lbd].node != null) {
-                    Node& lbc = *this.decls.items[lbd].node;
-                    MemberHit lmh = this.findMember(lbc, m.s1, 0);
-                    if (lmh.found && lmh.isMethod && lmh.oi >= 0 && this.decls.items[lmh.oi].node != null) {
-                        Node& low = *this.decls.items[lmh.oi].node;
-                        if (low.list != null && lmh.mi >= 0 && lmh.mi < low.list.n) {
-                            Node& lmm = low.list.items[lmh.mi];
-                            char[] lmf = this.classFile(low);
-                            this.addRef(m.s1, m.nln, m.ncl, lmf, lmm.ln, lmm.cl, "method");
-                            if (lmm.kind == kNMethod()) {
-                                this.addCall(m.s1, lmm.ln, lmm.cl, lmf, "method", m.nln, m.ncl);
+                if (lpn != null && (*lpn).list != null) {
+                    Seq& lbl = (*lpn).list;
+                    s32 lbi = 0;
+                    while (lbi < lbl.n) {
+                        Node& lbn = lbl.items[lbi];
+                        lbi = lbi + 1;
+                        if (lbn == null || lbn.ty == null) { continue; }
+                        Type& lbt = lbn.ty;
+                        if (lbt.tkind != kTyPrimary() || lbt.name == null || isBasicTypeName(lbt.name)) { continue; }
+                        s32 lbd = -1;
+                        if (lbt.res != null) {
+                            Node& lbr = *lbt.res;
+                            lbd = this.declIndexOf(lbr);
+                        }
+                        if (lbd < 0) {
+                            if (lbt.nsqual != null) { lbd = this.findTopQual(lbt.nsqual, lbt.name); }
+                            else { lbd = this.findTop(lbt.name); }
+                        }
+                        if (lbd < 0 || this.decls.items[lbd].kind != kDkClass() || this.decls.items[lbd].node == null) { continue; }
+                        Node& lbc = *this.decls.items[lbd].node;
+                        MemberHit lmh = this.findMember(lbc, m.s1, 0);
+                        if (lmh.found && lmh.isMethod && lmh.oi >= 0 && this.decls.items[lmh.oi].node != null) {
+                            Node& low = *this.decls.items[lmh.oi].node;
+                            if (low.list != null && lmh.mi >= 0 && lmh.mi < low.list.n) {
+                                Node& lmm = low.list.items[lmh.mi];
+                                char[] lmf = this.classFile(low);
+                                this.addRef(m.s1, m.nln, m.ncl, lmf, lmm.ln, lmm.cl, "method");
+                                if (lmm.kind == kNMethod()) {
+                                    this.addCall(m.s1, lmm.ln, lmm.cl, lmf, "method", m.nln, m.ncl);
+                                }
                             }
+                            break;
                         }
                     }
                 }
@@ -13079,8 +13193,22 @@ class Sema {
         }
         if (owner.gen != null && owner.gen.n > 0) {
             if (this.lastRecv == null || this.lastRecv.gargs == null || this.lastRecv.gargs.n == 0) {
-                this.markMethodNameUsed(owner, this.lastMName);
+                this.markMethodNameUsed(owner, mname);
                 this.checkExprList(args);
+                if (this.refsOn != 0 && mname != null) {
+                    MemberHit gmh = this.findMember(owner, mname, 0);
+                    if (gmh.found && gmh.isMethod && gmh.oi >= 0 && this.decls.items[gmh.oi].node != null) {
+                        Node& gow = *this.decls.items[gmh.oi].node;
+                        if (gow.list != null && gmh.mi >= 0 && gmh.mi < gow.list.n) {
+                            Node& gmm = gow.list.items[gmh.mi];
+                            char[] gmf3 = this.classFile(gow);
+                            this.addRef(mname, m.nln, m.ncl, gmf3, gmm.ln, gmm.cl, "method");
+                            if (gmm.kind == kNMethod()) {
+                                this.addCall(mname, gmm.ln, gmm.cl, gmf3, "method", m.nln, m.ncl);
+                            }
+                        }
+                    }
+                }
                 return this.copyType(rt);
             }
         }
@@ -13148,7 +13276,7 @@ class Sema {
         SelRes res = new SelRes(32);
         this.selectCands(cs, n, at, na, res, args);
         char[] ad = this.argsDisplay(at, na);
-        char[] name = this.lastMName;
+        char[] name = mname;
         if (res.r == 1) {
             Cand& picked = cs[res.pick];
             this.markCandUsed(picked);
@@ -13799,6 +13927,65 @@ class Sema {
                         this.report(this.exprLn(a3), this.exprCl(a3), "sys::spawnThreadArg: stackSize must be an integer");
                     }
                 }
+                return this.mkPrimary("usize");
+            }
+            if (litEq(nm, "coCreate")) {
+                if (na < 2 || na > 3) {
+                    this.report(fln, fcl, "sys::coCreate expects 2 or 3 arguments: (entry: a top-level function name, arg: a ThreadSafe class/interface reference value, [stackSize: usize])");
+                }
+                if (na >= 1) {
+                    Node& cfarg = args.items[0];
+                    Node* cfraw = this.realExpr(cfarg);
+                    if (cfraw != null && (*cfraw).kind == kNIdent() && (*cfraw).s1 != null) {
+                        char[] cfname = (*cfraw).s1;
+                        Node* centry = null;
+                        s32 cnmatch = 0;
+                        s32 cnok = 0;
+                        if (this.roots != null) {
+                            s32 cri = 0;
+                            while (cri < this.roots.n) {
+                                Node& crt = this.roots.items[cri];
+                                cri = cri + 1;
+                                if (crt == null || crt.list == null) { continue; }
+                                s32 ck = 0;
+                                while (ck < crt.list.n) {
+                                    Node& cfn = crt.list.items[ck];
+                                    ck = ck + 1;
+                                    if (cfn == null || cfn.kind != kNMethod() || cfn.s1 == null || !strEq(cfn.s1, cfname)) { continue; }
+                                    cnmatch = cnmatch + 1;
+                                    Seq& cplist = cfn.list;
+                                    s32 cnp = this.paramCount(cplist);
+                                    if (cnp == 1) {
+                                        Node& cp0 = cplist.items[0];
+                                        if (cp0 != null && cp0.ty != null) {
+                                            Type& cpt = cp0.ty;
+                                            if (cpt.tkind == kTyRef() && cpt.elem != null) {
+                                                Type& cpe = cpt.elem;
+                                                if (this.threadClassOrIfaceElemOk(cpe)) {
+                                                    if (centry == null) { centry = &cfn; }
+                                                    cnok = cnok + 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (centry != null && cnok == 1 && cnmatch == 1) {
+                            Node& cen = *centry;
+                            if (cen.gen == null || cen.gen.n == 0) {
+                                if (this.refsOn != 0) {
+                                    char[] cenf = this.nodeFile(cen);
+                                    this.addRef(cfname, this.exprLn(cfarg), this.exprCl(cfarg), cenf,
+                                                cen.ln, cen.cl, "function");
+                                    this.addCall(cfname, cen.ln, cen.cl, cenf, "function", fln, fcl);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (na >= 2) { Node& cg2 = args.items[1]; this.checkExpr(cg2); }
+                if (na >= 3) { Node& cg3 = args.items[2]; this.checkExpr(cg3); }
                 return this.mkPrimary("usize");
             }
             if (litEq(nm, "joinThreadArg")) {
@@ -14699,6 +14886,11 @@ class Sema {
                             co.putLit("' is not accessible from this file");
                             co.putStr(this.memberVisHint(qcd, qcc, qhm, qcc.s1));
                             this.report(fn.ln, fn.cl, co.toStr());
+                            if (this.refsOn != 0) {
+                                Node* lqc2 = this.lastClassDecl(qcc);
+                                Node& lqv2 = *lqc2;
+                                this.addRef(fn.s1, fn.ln, fn.cl, this.classFile(lqv2), lqv2.ln, lqv2.cl, "class");
+                            }
                             return null;
                         }
                         if (n.list != null) { Seq& qal = n.list; this.checkExprList(qal); }
@@ -14715,42 +14907,70 @@ class Sema {
                 if (bt != null) {
                     rt = bt;
                 } else {
-                    s32 qcnt = 0;
-                    s32 qidx = -1;
+                    s32 qSample = -1;
+                    bool qamb = false;
                     if (qns != null && fn.s1 != null) {
-                        s32 dsi = 0;
-                        while (dsi < this.decls.n) {
-                            Decl& ds = this.decls.items[dsi];
-                            if (ds.kind == kDkFunc() && ds.name != null && ds.node != null &&
-                                strEq(ds.name, fn.s1) && this.nsQualVisible(ds, qns)) {
-                                qcnt = qcnt + 1;
-                                qidx = dsi;
-                            }
-                            dsi = dsi + 1;
+                        qamb = this.nsQualAmbiguous(qns, fn.s1);
+                        if (!qamb) { qSample = this.findTopQual(qns, fn.s1); }
+                    }
+                    Cand[] qcs = new Cand[32];
+                    qcs[0] = new Cand();
+                    s32 qn = 0;
+                    bool qgen = false;
+                    if (qSample >= 0 && this.decls.items[qSample].kind == kDkFunc() &&
+                        this.decls.items[qSample].node != null) {
+                        Decl& qsd = this.decls.items[qSample];
+                        s32 dsi2 = 0;
+                        while (dsi2 < this.decls.n && qn < 32) {
+                            Decl& ds = this.decls.items[dsi2];
+                            dsi2 = dsi2 + 1;
+                            if (ds.kind != kDkFunc() || ds.name == null || ds.node == null ||
+                                !strEq(ds.name, fn.s1) || !this.sameNsIdentity(ds, qsd)) { continue; }
+                            Node& qfx = *ds.node;
+                            if (qfx.gen != null && qfx.gen.n > 0) { qgen = true; }
+                            qn = this.addCand(qcs, qn, qfx, null, null, 32);
                         }
                     }
-                    bool qok = false;
-                    Node* qfnp = null;
-                    if (qcnt == 1 && qidx >= 0 && this.decls.items[qidx].node != null) {
-                        qfnp = this.decls.items[qidx].node;
-                        Node& qfx = *qfnp;
-                        if (qfx.gen == null || qfx.gen.n == 0) { qok = true; }
-                    }
-                    if (qok && qfnp != null) {
-                        Node& qfn = *qfnp;
+                    if (qn == 1 && !qgen) {
+                        Cand& qc0 = qcs[0];
                         if (this.refsOn != 0) {
-                            Node* lqp = this.lastFuncDecl(qfnp);
+                            Node* lqp = this.lastFuncDecl(qc0.node);
                             Node& lqfn = *lqp;
                             char[] qfl = this.nodeFile(lqfn);
                             this.addRef(fn.s1, fn.ln, fn.cl, qfl, lqfn.ln, lqfn.cl, "function");
                             this.addCall(fn.s1, lqfn.ln, lqfn.cl, qfl, "function", fn.ln, fn.cl);
                         }
-                        Cand[] qcs = new Cand[1];
-                        qcs[0] = new Cand();
-                        s32 qn = this.addCand(qcs, 0, qfn, null, null, 1);
-                        if (qn == 1) {
-                            Cand& qc0 = qcs[0];
-                            this.checkSingleCand(qc0, bl, fn.ln, fn.cl);
+                        this.checkSingleCand(qc0, bl, fn.ln, fn.cl);
+                        Type& qr0 = qc0.ret;
+                        rt = this.copyType(qr0);
+                    } else if (qn > 1 && !qgen) {
+                        s32 qna = this.paramCount(bl);
+                        if (qna <= 32) {
+                            Type[] qat = new Type[qna];
+                            if (qna > 0) { qat[0] = null; }
+                            s32 qj = 0;
+                            while (qj < qna) {
+                                Node& qarg = bl.items[qj];
+                                qat[qj] = this.checkExpr(qarg);
+                                qj = qj + 1;
+                            }
+                            SelRes qres = new SelRes(32);
+                            this.selectCands(qcs, qn, qat, qna, qres, bl);
+                            if (qres.r == 1) {
+                                Cand& qpick = qcs[qres.pick];
+                                if (this.refsOn != 0) {
+                                    Node* lqp2 = this.lastFuncDecl(qpick.node);
+                                    Node& lqfn2 = *lqp2;
+                                    char[] qfl2 = this.nodeFile(lqfn2);
+                                    this.addRef(fn.s1, fn.ln, fn.cl, qfl2, lqfn2.ln, lqfn2.cl, "function");
+                                    this.addCall(fn.s1, lqfn2.ln, lqfn2.cl, qfl2, "function", fn.ln, fn.cl);
+                                }
+                                s32 qob = this.tbN;
+                                this.callOwnership(qpick, bl, qat, qna);
+                                this.borrowTempRestore(qob);
+                                Type& qr1 = qpick.ret;
+                                rt = this.copyType(qr1);
+                            }
                         }
                     } else {
                         rt = this.checkExpr(fn);
@@ -18337,20 +18557,9 @@ class Sema {
             s32 savedFrom = this.inFrom;
             this.inFrom = 1;
             if (m.a != null) {
-                char[] fpn = this.fnName;
-                char[] fpf = this.fnFile;
-                s32 fpl = this.fnLn;
-                s32 fpc = this.fnCl;
-                this.fnName = "from";
-                this.fnFile = this.curFile();
-                this.fnLn = m.ln;
-                this.fnCl = m.cl;
+                /* from 体不设 caller（mortisec 的 from 体不走 check_func，不记调用边） */
                 Node& body = m.a;
                 this.checkStmt(body);
-                this.fnName = fpn;
-                this.fnFile = fpf;
-                this.fnLn = fpl;
-                this.fnCl = fpc;
             }
             this.inFrom = savedFrom;
             this.popScope();
@@ -20321,7 +20530,13 @@ class Sema {
         if (this.refsOn == 0 || this.roots == null) { return; }
         s32 savedQ = this.quiet;
         UnitCtx* savedU = this.curU;
+        char[] savedPkg = this.pkg;
+        char[] savedNs = this.ns;
+        s32 savedLib = this.isLibrary;
         s32 savedT = this.ntps;
+        s32 savedAmb = this.ambiguous;
+        s32 savedSupp = this.suppressClassUsed;
+        s32 savedNest = this.genericNestReported;
         this.quiet = 1;
         s32 ri = 0;
         while (ri < this.roots.n) {
@@ -20333,7 +20548,7 @@ class Sema {
                 Node& it = rt.list.items[k];
                 k = k + 1;
                 if (it == null || it.kind != kNMethod()) { continue; }
-                this.switchUnit(it.unit);
+                this.setUnitNoSync(it.unit);
                 this.ntps = savedT;
                 if (it.gen != null) {
                     Seq& fgen = it.gen;
@@ -20379,6 +20594,12 @@ class Sema {
         }
         this.ntps = savedT;
         this.curU = savedU;
+        this.pkg = savedPkg;
+        this.ns = savedNs;
+        this.isLibrary = savedLib;
+        this.ambiguous = savedAmb;
+        this.suppressClassUsed = savedSupp;
+        this.genericNestReported = savedNest;
         this.quiet = savedQ;
     }
 
@@ -20412,7 +20633,13 @@ class Sema {
         while (z < n) { done[z] = false; z = z + 1; }
         s32 savedQ = this.quiet;
         UnitCtx* savedU = this.curU;
+        char[] savedPkg2 = this.pkg;
+        char[] savedNs2 = this.ns;
+        s32 savedLib2 = this.isLibrary;
         s32 savedT = this.ntps;
+        s32 savedAmb2 = this.ambiguous;
+        s32 savedSupp2 = this.suppressClassUsed;
+        s32 savedNest2 = this.genericNestReported;
         this.quiet = 1;
         s32 remaining = n;
         s32 pass = 0;
@@ -20434,7 +20661,7 @@ class Sema {
                         }
                     }
                     if (!wait) {
-                        this.switchUnit(c.unit);
+                        this.setUnitNoSync(c.unit);
                         this.ntps = savedT;
                         if (c.gen != null) {
                             Seq& cgen = c.gen;
@@ -20492,7 +20719,58 @@ class Sema {
         }
         this.ntps = savedT;
         this.curU = savedU;
+        this.pkg = savedPkg2;
+        this.ns = savedNs2;
+        this.isLibrary = savedLib2;
+        this.ambiguous = savedAmb2;
+        this.suppressClassUsed = savedSupp2;
+        this.genericNestReported = savedNest2;
         this.quiet = savedQ;
+    }
+
+    /* 预扫描引用前移：主检查后补的 [before, nrefs) 段按原顺序放最前，
+     * 其余引用保持原顺序；同位置引用去重（预扫描版本优先） */
+    public RefEnt cloneRef(RefEnt& r) {
+        RefEnt n = new RefEnt();
+        n.name = copyOpt(r.name);
+        n.file = copyOpt(r.file);
+        n.line = r.line;
+        n.col = r.col;
+        n.declFile = copyOpt(r.declFile);
+        n.declLine = r.declLine;
+        n.declCol = r.declCol;
+        n.kind = copyOpt(r.kind);
+        n.type = copyOpt(r.type);
+        return n;
+    }
+
+    public void mergePrescanRefs(s32 before) {
+        if (before >= this.nrefs || before < 0) { return; }
+        KeyTab seen = new KeyTab();
+        RefEnt[] merged = new RefEnt[this.nrefs + 1];
+        s32 m = 0;
+        s32 i = before;
+        while (i < this.nrefs) {
+            RefEnt& r = this.refItems[i];
+            i = i + 1;
+            if (seen.add(r.line, r.col, r.name)) {
+                merged[m] = this.cloneRef(r);
+                m = m + 1;
+            }
+        }
+        i = 0;
+        while (i < before) {
+            RefEnt& r = this.refItems[i];
+            i = i + 1;
+            if (seen.add(r.line, r.col, r.name)) {
+                merged[m] = this.cloneRef(r);
+                m = m + 1;
+            }
+        }
+        this.refItems = merged;
+        this.nrefs = m;
+        this.refCap = m + 1;
+        this.refKeys = seen;
     }
 
     public void checkTop() {
@@ -20561,10 +20839,17 @@ class Sema {
         this.resolveImports();
         this.checkLibraryMain();
         this.expandAll();
-        this.prescanFuncRefs();
-        this.prescanRefs();
         this.checkTop();
         this.warnUnusedAll();
+        if (this.refsOn != 0) {
+            /* 预扫描在主检查之后补引用：诊断不受预扫描副作用影响；
+             * 新增引用整体前移，等价于「预扫描先插入」的收集顺序 */
+            s32 rb = this.nrefs;
+            this.refKeys = new KeyTab();
+            this.prescanFuncRefs();
+            this.prescanRefs();
+            this.mergePrescanRefs(rb);
+        }
     }
 }
 
@@ -21122,8 +21407,9 @@ bool depHasStdlibPath(char[] p) {
 }
 
 /* 预扫描输入源码：解析缺失 import 的依赖文件并追加到输入列表（与 mortisec 的自动源码查找同口径） */
-void expandDepInputs(Seq& inputs) {
+void expandDepInputs(Seq& inputs, s32 refsMode) {
     if (inputs == null) { return; }
+    s32 origN = inputs.n;
     Seq known = new Seq(16);
     s32 ki = 0;
     while (ki < inputs.n) {
@@ -21244,11 +21530,16 @@ void expandDepInputs(Seq& inputs) {
             }
         }
     }
+    /* mortisec 把按 import 自动并入的提供方放在显式输入之前（根链前插） */
+    if (refsMode != 0 && origN > 0 && inputs.n > origN) {
+        inputs.rotateToFront(origN);
+    }
 }
 
 s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles, s32 warnOn, s32 warnErr, s32 refsOn, s32 refDoc) {
     if (inputs == null || inputs.n < 1) { return 1; }
-    expandDepInputs(inputs);
+    char[] firstUser = inputs.items[0].s1;
+    expandDepInputs(inputs, refsOn);
     Seq roots = new Seq(4);
     Seq paths = new Seq(4);
     s32 fi = 0;
@@ -21341,7 +21632,7 @@ s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles, s32 warnOn, s32 warnErr, 
     if (refsOn != 0) {
         emitRefDiag(s);
         char[] docf2 = null;
-        if (refDoc != 0) { docf2 = first; }
+        if (refDoc != 0) { docf2 = firstUser; }
         emitRefs(s, docf2);
         return 0;
     }
@@ -21355,7 +21646,7 @@ s32 runSema(char[] path, s32 pathLen, s32 json, Seq& libFiles, s32 warnOn, s32 w
     in0.s1 = copyRange(path, 0, pathLen);
     in0.ival = pathLen;
     insp.add(in0);
-    expandDepInputs(insp);
+    expandDepInputs(insp, refsOn);
     if (insp.n > 1) {
         return runSemaMulti(insp, json, libFiles, warnOn, warnErr, refsOn, refDoc);
     }

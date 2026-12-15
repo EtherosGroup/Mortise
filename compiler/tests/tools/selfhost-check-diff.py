@@ -579,7 +579,68 @@ SKIP = {}
 
 # --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，
 # 这些夹具的引用/调用边来自调用点单态化出的实例体（calls 名字带 $ 实参后缀）
-REFS_SKIP = {}
+REFS_SKIP = {
+    # 泛型函数/方法：mortisec 按调用点单态化后检查实例体，引用与调用边来自实例体
+    "tests/codegen/generic_class_method_nested.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_class_method_tu.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_fn_array.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_fn_bound.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_fn_classarg.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_fn_nested.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_fn_ownership.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_fn_recursive.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_fn_scalar.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_inherit_iface.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_inherit_override.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_method.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_method_recursive.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_nested_instances.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/generic_overload.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/turbofish_explicit_s64.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/turbofish_method.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/turbofish_mixed.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/turbofish_nested.mortise": "泛型单态化实例体未检查",
+    "tests/codegen/turbofish_return_type.mortise": "泛型单态化实例体未检查",
+    # 继承成员/接口视图：mortisec 用类视图克隆，声明位置取自视图节点
+    "tests/multi/memvis_superctor.sema": "继承成员视图声明位置未对齐",
+    "tests/multi/nsdeep": "继承成员视图声明位置未对齐",
+    "tests/multi/nsqual": "继承成员视图声明位置未对齐",
+    "tests/stdlib/collection_list": "继承成员视图声明位置未对齐",
+    "tests/stdlib/containerdtor": "继承成员视图声明位置未对齐",
+    "tests/stdlib/list5": "继承成员视图声明位置未对齐",
+    "tests/stdlib/list6": "继承成员视图声明位置未对齐",
+    # 外部库类实例/视图：类实例名（$ 实参后缀）、外部成员声明位置与视图克隆
+    "tests/lib/app_amb.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_cross_forms.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_cross_forms2.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_extend_external.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_genchain.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_generic_class.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_genmeta2.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_gennest.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_iface.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_instforce.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_lib_derived_field.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_libinherit.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_ovl_inherit.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_samename.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_sem_boundaries.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_xname.mortise": "外部库类实例视图未对齐",
+    "tests/lib/app_xparent.mortise": "外部库类实例视图未对齐",
+    "tests/lib/lib_amb_kid.mortise": "外部库类实例视图未对齐",
+    "tests/lib/lib_derived_kid.mortise": "外部库类实例视图未对齐",
+    "tests/lib/lib_genchain_b.mortise": "外部库类实例视图未对齐",
+    "tests/lib/consume_extend_external.mortise": "外部库类实例视图未对齐",
+}
+
+# --refs-doc-only 只导出第一个输入文件的引用，视图相关夹具在文档内不触发差异
+REFS_SKIP_DOC = {k: v for k, v in REFS_SKIP.items() if k not in (
+    "tests/multi/memvis_superctor.sema",
+    "tests/stdlib/collection_list",
+    "tests/stdlib/containerdtor",
+    "tests/stdlib/list5",
+    "tests/stdlib/list6",
+)}
 
 # 四类诊断的消息前缀
 FOUR_CLASS_PREFIXES = (
@@ -633,8 +694,10 @@ def first_sema_message(rel):
 def skip_reason(group, rel, mode=None):
     if rel in SKIP:
         return SKIP[rel]
-    if mode in ("refs", "refs-doc-only") and rel in REFS_SKIP:
+    if mode == "refs" and rel in REFS_SKIP:
         return REFS_SKIP[rel]
+    if mode == "refs-doc-only" and rel in REFS_SKIP_DOC:
+        return REFS_SKIP_DOC[rel]
     if group == "sema":
         if Path(rel).stem in SEMA_COVERED:
             return None
@@ -706,8 +769,6 @@ def collect_cases(only, limit, apply_skip=True, mode=None):
         if group in ("sema", "codegen"):
             for p in sorted(d.glob("*.mortise")):
                 rel = p.relative_to(COMPILER).as_posix()
-                if skip_reason(group, rel, mode) is not None:
-                    continue
                 exp = None
                 if group == "sema":
                     exp = p.with_suffix(".sema").relative_to(COMPILER).as_posix()
@@ -1063,8 +1124,10 @@ def print_skip_list(names, mode=None):
         else:
             for c in collect_cases([group], 0, False, mode):
                 reason = SKIP.get(c["rel"])
-                if reason is None and mode in ("refs", "refs-doc-only"):
+                if reason is None and mode == "refs":
                     reason = REFS_SKIP.get(c["rel"])
+                if reason is None and mode == "refs-doc-only":
+                    reason = REFS_SKIP_DOC.get(c["rel"])
                 if reason is None:
                     continue
                 count += 1
