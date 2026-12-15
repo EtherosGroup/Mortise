@@ -29,6 +29,10 @@
   语料:
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
+    lib      tests/lib/*.mortise（78 个：31 个 app_* 消费侧、6 个 consume_*、41 个库单元，
+             其中 10 个库单元与 31 个消费侧用例带 --lib）
+    multi    tests/multi/*.files（多输入单元）
+    stdlib   tests/stdlib/*.files（标准库多输入单元）
   覆盖子集：
     sema     SEMA_COVERED 列出的 354 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
              注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
@@ -41,6 +45,8 @@
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
   覆盖子集内 100% 一致才算通过；子集外不运行 impl，只计入跳过数
+  lib 组的库对象由本脚本用 oracle 编译器构建到 build/selfhost-libobjs，
+  文件名取 .mortise 的 path 行（依赖查找按规范路径命中同目录文件）
   录制模式对每个输入跑两遍 oracle，两遍不一致按环境错误处理
   sema 组在 --record 与实时 oracle 的 --check 模式下校验 .sema 期望与 oracle 输出一致
   首个差异按行号、行内列与字节偏移报告，附差异两侧的字节窗口
@@ -56,7 +62,9 @@
 """
 
 import argparse
+import json
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -71,6 +79,98 @@ GROUPS = [
     ("lib", "tests/lib"),
     ("stdlib", "tests/stdlib"),
 ]
+
+# 库对象构建：每个库源码 -> 它构建时直接给的库（依赖闭包按顺序构建）
+LIB_DEPS = {
+    "lib_math": [],
+    "lib_enum": [],
+    "lib_dep_base": [],
+    "lib_dep_user": ["lib_dep_base"],
+    "lib_derived_base": [],
+    "lib_derived_kid": ["lib_derived_base"],
+    "lib_genarr": [],
+    "lib_generic_class": [],
+    "lib_generic_ident": [],
+    "lib_genmeta": [],
+    "lib_genmeta2": [],
+    "lib_instforce": [],
+    "lib_xname": [],
+    "lib_xparent_base": [],
+    "lib_xparent_kid": ["lib_xparent_base"],
+    "lib_xiface": [],
+    "lib_ximpl": ["lib_xiface"],
+    "lib_gennest_b": [],
+    "lib_gennest_a": ["lib_gennest_b"],
+    "lib_iface_parent": [],
+    "lib_iface_child": ["lib_iface_parent"],
+    "lib_iface_impl": ["lib_iface_child"],
+    "lib_samename_a": [],
+    "lib_samename_b": [],
+    "lib_amb_base": [],
+    "lib_amb_mid": ["lib_amb_base"],
+    "lib_amb_kid": ["lib_amb_mid"],
+    "lib_multi_conv": [],
+    "lib_genchain_a": [],
+    "lib_genchain_b": ["lib_genchain_a"],
+    "lib_varargs": [],
+    "lib_return_array": [],
+    "lib_sem_boundaries": [],
+    "lib_cross_forms": [],
+    "lib_cross_forms2": [],
+    "lib_iface_enum": [],
+    "lib_synthctor": [],
+    "lib_ovl_base": [],
+    "lib_ovl_iface": [],
+    "lib_ovl_meth": [],
+}
+
+# 用例 -> 命令行直接给的库（其余由 .mortise 的 dep 行传递加载）
+LIB_CASE_LIBS = {
+    "app_amb": ["lib_amb_kid"],
+    "app_cross_forms": ["lib_cross_forms"],
+    "app_cross_forms2": ["lib_cross_forms2"],
+    "app_extend_external": ["lib_math"],
+    "app_genarr": ["lib_genarr"],
+    "app_genchain": ["lib_genchain_b"],
+    "app_generic_class": ["lib_generic_class"],
+    "app_generic_ident": ["lib_generic_ident"],
+    "app_genmeta": ["lib_genmeta"],
+    "app_genmeta2": ["lib_genmeta2"],
+    "app_gennest": ["lib_gennest_a"],
+    "app_iface": ["lib_iface_impl"],
+    "app_instforce": ["lib_instforce"],
+    "app_libdep": ["lib_dep_user"],
+    "app_lib_derived": ["lib_derived_kid"],
+    "app_lib_derived_field": ["lib_derived_base"],
+    "app_lib_iface_enum": ["lib_iface_enum"],
+    "app_libinherit": ["lib_math"],
+    "app_libmath": ["lib_math"],
+    "app_lib_return_array": ["lib_return_array"],
+    "app_multi_conv": ["lib_multi_conv"],
+    "app_ovl_iface": ["lib_ovl_iface"],
+    "app_ovl_inherit": ["lib_ovl_base"],
+    "app_ovl_meth": ["lib_ovl_meth"],
+    "app_samename": ["lib_samename_a", "lib_samename_b"],
+    "app_sem_boundaries": ["lib_sem_boundaries"],
+    "app_synthctor": ["lib_synthctor"],
+    "app_varargs": ["lib_varargs"],
+    "app_xiface": ["lib_ximpl"],
+    "app_xname": ["lib_xname"],
+    "app_xparent": ["lib_xparent_kid"],
+    "lib_amb_kid": ["lib_amb_mid"],
+    "lib_amb_mid": ["lib_amb_base"],
+    "lib_dep_user": ["lib_dep_base"],
+    "lib_derived_kid": ["lib_derived_base"],
+    "lib_genchain_b": ["lib_genchain_a"],
+    "lib_gennest_a": ["lib_gennest_b"],
+    "lib_iface_child": ["lib_iface_parent"],
+    "lib_iface_impl": ["lib_iface_child"],
+    "lib_ximpl": ["lib_xiface"],
+    "lib_xparent_kid": ["lib_xparent_base"],
+}
+
+# 库对象路径（ensure_lib_objects 填充）：库名 -> Path
+_LIB_OBJS = {}
 
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
 # 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
@@ -559,42 +659,20 @@ def lib_cases():
         rel = p.relative_to(COMPILER).as_posix()
         if p.stem.startswith("consume_"):
             continue
-        cases.append(make_case("lib", rel, [rel]))
+        libs = [str(_LIB_OBJS[x]) for x in LIB_CASE_LIBS.get(p.stem, []) if x in _LIB_OBJS]
+        cases.append(make_case("lib", rel, [rel], None, libs))
     for p in sorted(d.glob("consume_*.mortise")):
         rel = p.relative_to(COMPILER).as_posix()
-        lib = p.stem[len("consume_"):]
-        if lib == "bad_ns":
-            lib = "lib_math"
-        if lib == "extend_external":
-            lib = "lib_math"
-        if lib == "iface_impl":
-            lib = "lib_math"
-        if lib == "member_self":
-            lib = "lib_math"
-        if lib == "missing_member":
-            lib = "lib_math"
-        if lib == "unknown_annot":
-            lib = "lib_math"
-        obj = "build/selfhost-libconsume/" + lib + ".o"
+        libs = [str(_LIB_OBJS["lib_math"])] if "lib_math" in _LIB_OBJS else []
         exp = p.with_suffix(".sema")
         exp_rel = exp.relative_to(COMPILER).as_posix() if exp.is_file() else None
-        cases.append(make_case("lib", rel, [rel], exp_rel, [obj]))
+        cases.append(make_case("lib", rel, [rel], exp_rel, libs))
     return cases
 
 
 def init_lib_skips():
-    d = COMPILER / "tests/lib"
-    for p in sorted(d.glob("consume_*.mortise")):
-        SKIP[p.relative_to(COMPILER).as_posix()] = "--lib 元数据加载未实现（原型忽略 --lib 参数）"
-    for p in sorted(d.glob("app_*.mortise")):
-        SKIP[p.relative_to(COMPILER).as_posix()] = "消费侧依赖 --lib 元数据；原型未实现"
-    cross = [
-        "lib_amb_kid", "lib_amb_mid", "lib_dep_user", "lib_derived_kid",
-        "lib_genchain_b", "lib_gennest_a", "lib_iface_child", "lib_iface_impl",
-        "lib_ximpl", "lib_xparent_kid",
-    ]
-    for name in cross:
-        SKIP["tests/lib/" + name + ".mortise"] = "跨库导入父库命名空间；需 --lib 元数据"
+    # 库组全部进入覆盖：app_* / consume_* / 跨库库单元都由 --lib 元数据驱动
+    return
 
 
 def collect_cases(only, limit, apply_skip=True):
@@ -673,6 +751,126 @@ def run_cmd(cmd, cwd, timeout=120):
         die("找不到可执行文件: " + cmd[0])
     except subprocess.TimeoutExpired:
         return "timeout", b"", "超时".encode("utf-8")
+
+
+def lib_build_order():
+    order = []
+    seen = set()
+
+    def visit(name):
+        if name in seen:
+            return
+        seen.add(name)
+        for dep in LIB_DEPS.get(name, []):
+            visit(dep)
+        order.append(name)
+
+    for name in LIB_DEPS:
+        visit(name)
+    return order
+
+
+def meta_path_of(obj):
+    # ELF64 小端：取 .mortise 段的 path 行
+    raw = Path(obj).read_bytes()
+    if len(raw) < 64 or raw[:4] != b"\x7fELF" or raw[4] != 2 or raw[5] != 1:
+        return None
+    shoff = struct.unpack_from("<Q", raw, 40)[0]
+    shent = struct.unpack_from("<H", raw, 58)[0]
+    shnum = struct.unpack_from("<H", raw, 60)[0]
+    shstrndx = struct.unpack_from("<H", raw, 62)[0]
+    if shoff == 0 or shnum == 0 or shent < 64 or shoff > len(raw):
+        return None
+    if shent * shnum > len(raw) - shoff or shstrndx >= shnum:
+        return None
+
+    def sh(i):
+        o = shoff + shent * i
+        name, _typ = struct.unpack_from("<II", raw, o)
+        off, size = struct.unpack_from("<QQ", raw, o + 24)
+        return name, off, size
+
+    _, soff, ssz = sh(shstrndx)
+    if soff > len(raw) or ssz > len(raw) - soff:
+        return None
+    for i in range(shnum):
+        nm, off, size = sh(i)
+        start = soff + nm
+        if start >= soff + ssz:
+            continue
+        end = raw.find(b"\0", start, soff + ssz)
+        if end < 0:
+            continue
+        if raw[start:end] != b".mortise":
+            continue
+        if off > len(raw) or size > len(raw) - off:
+            return None
+        for line in raw[off:off + size].split(b"\0"):
+            if line.startswith(b"path "):
+                return line[5:].decode("utf-8", "replace")
+        return None
+    return None
+
+
+def ensure_lib_objects(exe):
+    # 库对象按元数据 path 命名：依赖查找按规范路径命中同目录文件
+    global _LIB_OBJS
+    d = COMPILER / "build" / "selfhost-libobjs"
+    d.mkdir(parents=True, exist_ok=True)
+    idx_path = d / "index.json"
+    index = {}
+    if idx_path.is_file():
+        try:
+            index = json.loads(idx_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            index = {}
+    built = {}
+    changed = False
+    for name in lib_build_order():
+        src = COMPILER / "tests/lib" / (name + ".mortise")
+        if not src.is_file():
+            continue
+        depobjs = [built[x] for x in LIB_DEPS.get(name, []) if x in built]
+        path = index.get(name)
+        final = d / (path + ".o") if path else None
+        need = final is None or not final.is_file() or final.stat().st_mtime < src.stat().st_mtime
+        if not need:
+            for dep in depobjs:
+                if dep.stat().st_mtime > final.stat().st_mtime:
+                    need = True
+                    break
+        if need:
+            tmp = d / ("tmp-" + name + ".o")
+            argv = [str(exe), "--obj", src.relative_to(COMPILER).as_posix(), "-o", str(tmp)]
+            for dep in depobjs:
+                argv += ["--lib", str(dep)]
+            rc, out, err = run_cmd(argv, COMPILER)
+            if rc != 0:
+                die("构建库对象失败: " + name + "\n" + decode(err) + decode(out))
+            path = meta_path_of(tmp)
+            if not path:
+                die("库对象缺少元数据 path 行: " + name)
+            final = d / (path + ".o")
+            os.replace(tmp, final)
+            index[name] = path
+            changed = True
+        built[name] = final
+    if changed:
+        idx_path.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+    _LIB_OBJS = built
+
+
+def selected_groups(only):
+    return set(only) if only else {g for g, _ in GROUPS}
+
+
+def maybe_build_libs(only, compiler):
+    if "lib" not in selected_groups(only):
+        return
+    exe = resolve_exe(compiler, "build/mortisec")
+    if exe is None:
+        die("找不到 oracle 编译器: " + (compiler or "build/mortisec"))
+    ensure_lib_objects(exe)
 
 
 def case_argv(case, mode, is_oracle):
@@ -847,6 +1045,7 @@ def cmd_record(args):
     exe = resolve_exe(args.compiler, "build/mortisec")
     if exe is None:
         die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
+    maybe_build_libs(args.only, args.compiler)
     files = collect_cases(args.only, args.limit)
     if not files:
         die("覆盖子集为空")
@@ -905,6 +1104,7 @@ def cmd_check(args):
         oracle_exe = resolve_exe(args.compiler, "build/mortisec")
         if oracle_exe is None:
             die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
+    maybe_build_libs(args.only, args.compiler)
     files = collect_cases(args.only, args.limit)
     if not files:
         die("覆盖子集为空")
