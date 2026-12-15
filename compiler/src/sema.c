@@ -10108,7 +10108,8 @@ static int params_types_equal(const struct mc_node *a, const struct mc_node *b)
         const struct mc_param *pa = (const struct mc_param *)a;
         const struct mc_param *pb = (const struct mc_param *)b;
         if (pa->varargs != pb->varargs) return 0;
-        if (!type_eq(pa->type, pb->type)) return 0;
+        /* 类身份也参与比较：`a::Box<s32>` 与 `b::Box<s32>` 同名不同类，不能当同一签名 */
+        if (!type_identical(pa->type, pb->type)) return 0;
     }
     return !a && !b;
 }
