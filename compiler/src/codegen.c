@@ -9434,8 +9434,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "    sub rax, 1\n");                   /* slot */
     braw(b, "    lea rcx, [rip + __thread_busy]\n");
     braw(b, "    mov byte ptr [rcx + rax], 0\n");
-    braw(b, "    xor eax, eax\n");
     braw(b, ".Ltj_ret:\n");
+    braw(b, "    xor eax, eax\n");
     braw(b, "    leave\n    ret\n");
     braw(b, "    .global __thread_yield\n");
     braw(b, "__thread_yield:\n");
