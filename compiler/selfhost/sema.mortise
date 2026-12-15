@@ -630,6 +630,8 @@ class Node {
     public Seq targs;
     /* 本节点上的注解使用个数 */
     public s32 nann;
+    /* 本节点上的注解使用（kNAnnotUse 序列，类与成员声明用） */
+    public Seq annots;
 }
 
 /* ---------- 解析检查点 ---------- */
@@ -1232,6 +1234,7 @@ class Parser {
         n.gen = null;
         n.targs = null;
         n.nann = 0;
+        n.annots = null;
         return n;
     }
 
@@ -1417,18 +1420,30 @@ class Parser {
             }
             bool failed = false;
             if (this.tokIs(0, "require")) {
+                s32 rt = this.curTok();
+                s32 rl = this.tl[rt];
+                s32 rc = this.tc[rt];
                 this.curTok();
                 this.adv();
+                Seq bounds = new Seq(2);
                 bool bstop = false;
                 while (!bstop) {
                     Type bt = this.parseBoundType();
                     if (bt == null) { failed = true; break; }
+                    bt.ln = rl;
+                    bt.cl = rc;
+                    Node bn = this.mk(kNTypeNode());
+                    bn.ty = bt;
+                    bn.ln = rl;
+                    bn.cl = rc;
+                    bounds.add(bn);
                     if (this.punctIs(0, kOpAmp())) {
                         this.adv();
                         continue;
                     }
                     bstop = true;
                 }
+                pa.list = bounds;
             }
             if (failed) { break; }
             head.add(pa);
@@ -1809,7 +1824,10 @@ class Parser {
         if (annots != null) { this.pendingAnnots = annots.n; }
         Node top = this.parseTopItemBody();
         this.pendingAnnots = 0;
-        if (top != null && annots != null && annots.n > 0) { top.nann = annots.n; }
+        if (top != null && annots != null && annots.n > 0) {
+            top.nann = annots.n;
+            top.annots = annots;
+        }
         return top;
     }
 
@@ -2217,7 +2235,10 @@ class Parser {
             annots.add(au);
         }
         Node mem = this.parseMemberBody();
-        if (mem != null && annots != null && annots.n > 0) { mem.nann = annots.n; }
+        if (mem != null && annots != null && annots.n > 0) {
+            mem.nann = annots.n;
+            mem.annots = annots;
+        }
         return mem;
     }
 
@@ -3748,8 +3769,361 @@ class Sema {
         this.unimpl.add(d);
     }
 
-    public void noteAnnots(Node& n) {
-        if (n != null && n.nann > 0) { this.markUnimpl(n.ln, n.cl, "注解展开"); }
+    /* ---------- 注解展开 ---------- */
+
+    public bool builtinAnnotation(char[] name) {
+        if (name == null) { return false; }
+        if (strEq(name, "Getter")) { return true; }
+        if (strEq(name, "Setter")) { return true; }
+        if (strEq(name, "Data")) { return true; }
+        return false;
+    }
+
+    public s32 annotationDeclIndex(char[] name) {
+        if (name == null) { return -1; }
+        s32 di = this.decls.find(name);
+        if (di < 0) { return -1; }
+        Decl& d = this.decls.items[di];
+        if (d.kind == kDkAnnot()) { return di; }
+        return -1;
+    }
+
+    /* 内置注解按 import 路径判断可见性；本文件注解声明直接可见 */
+    public bool annotationInScope(char[] name) {
+        if (name == null) { return false; }
+        if (this.annotationDeclIndex(name) >= 0) { return true; }
+        if (!this.builtinAnnotation(name)) { return false; }
+        s32 i = 0;
+        while (i < this.nimports) {
+            ImportEnt& ie = this.imports[i];
+            char[] last = this.lastSeg(ie.path);
+            if (last != null && strEq(last, "data")) {
+                if (ie.kind == 3) {
+                    if (ie.member != null && strEq(ie.member, name)) { return true; }
+                } else if (ie.kind == 1 || ie.kind == 2) {
+                    return true;
+                }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public bool annotationDescends(char[] name, char[] builtin, s32 depth) {
+        if (name == null || depth > 8) { return false; }
+        if (strEq(name, builtin)) { return true; }
+        s32 di = this.annotationDeclIndex(name);
+        if (di < 0) { return false; }
+        Decl& d = this.decls.items[di];
+        if (d.node == null) { return false; }
+        Node& ad = *d.node;
+        if (ad.list2 == null) { return false; }
+        Seq& ex = ad.list2;
+        s32 i = 0;
+        while (i < ex.n) {
+            Node& id = ex.items[i];
+            if (id != null && id.s1 != null) {
+                if (this.annotationDescends(id.s1, builtin, depth + 1)) { return true; }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public char[] capFirst(char[] s) {
+        if (s == null) { return null; }
+        s32 n = slen(s);
+        char[] r = new char[n + 1];
+        s32 i = 0;
+        while (i < n) {
+            r[i] = s[i];
+            i = i + 1;
+        }
+        if (n > 0 && r[0] >= 97 && r[0] <= 122) { r[0] = r[0] - 32; }
+        r[n] = 0;
+        return r;
+    }
+
+    public Node mkNode(s32 kind) {
+        Node n = new Node();
+        n.kind = kind;
+        n.op = kOpNone();
+        n.ival = 0;
+        n.fval = 0.0;
+        n.flags = 0;
+        n.access = kAccNone();
+        n.ckind = kCkClass();
+        n.s1 = null;
+        n.s2 = null;
+        n.s3 = null;
+        n.ty = null;
+        n.a = null;
+        n.b = null;
+        n.c = null;
+        n.d = null;
+        n.list = null;
+        n.list2 = null;
+        n.ln = 0;
+        n.cl = 0;
+        n.gen = null;
+        n.targs = null;
+        n.nann = 0;
+        n.annots = null;
+        return n;
+    }
+
+    public Type copyType(Type& t) {
+        if (t == null) { return null; }
+        Type r = new Type();
+        r.qual = t.qual;
+        r.nsqual = t.nsqual;
+        r.name = t.name;
+        r.tkind = t.tkind;
+        r.ln = t.ln;
+        r.cl = t.cl;
+        if (t.elem != null) {
+            Type& e = t.elem;
+            r.elem = this.copyType(e);
+        }
+        return r;
+    }
+
+    public Node makeGetter(Node& f) {
+        Node m = this.mkNode(kNMethod());
+        m.ln = f.ln;
+        m.cl = f.cl;
+        m.access = kAccPublic();
+        Type& ft = f.ty;
+        m.ty = this.copyType(ft);
+        Out o = new Out(32);
+        o.putLit("get");
+        o.putStr(this.capFirst(f.s1));
+        m.s1 = o.toStr();
+        return m;
+    }
+
+    public Node makeSetter(Node& f) {
+        Node m = this.mkNode(kNMethod());
+        m.ln = f.ln;
+        m.cl = f.cl;
+        m.access = kAccPublic();
+        Type vt = new Type();
+        vt.tkind = kTyPrimary();
+        vt.name = copyLit("void");
+        vt.ln = f.ln;
+        vt.cl = f.cl;
+        m.ty = vt;
+        Out o = new Out(32);
+        o.putLit("set");
+        o.putStr(this.capFirst(f.s1));
+        m.s1 = o.toStr();
+        Node p = this.mkNode(kNParam());
+        p.ln = f.ln;
+        p.cl = f.cl;
+        Type& ft = f.ty;
+        p.ty = this.copyType(ft);
+        p.s1 = copyLit("value");
+        Seq ps = new Seq(1);
+        ps.add(p);
+        m.list = ps;
+        return m;
+    }
+
+    /* 类级 @Getter / @Setter / @Data 的成员合成；生成成员追加在成员链末尾 */
+    public void expandAnnotations(Node& c) {
+        if (c == null || c.list == null) { return; }
+        if (c.annots == null) { return; }
+        bool wantGetter = false;
+        bool wantSetter = false;
+        Seq& uses = c.annots;
+        s32 i = 0;
+        while (i < uses.n) {
+            Node& au = uses.items[i];
+            if (au != null && au.s1 != null && this.annotationInScope(au.s1)) {
+                if (this.annotationDescends(au.s1, "Getter", 0)) { wantGetter = true; }
+                if (this.annotationDescends(au.s1, "Setter", 0)) { wantSetter = true; }
+                if (this.annotationDescends(au.s1, "Data", 0)) {
+                    wantGetter = true;
+                    wantSetter = true;
+                }
+            }
+            i = i + 1;
+        }
+        if (!wantGetter && !wantSetter) { return; }
+        s32 orig = c.list.n;
+        i = 0;
+        while (i < orig) {
+            Node& f = c.list.items[i];
+            if (f != null && f.kind == kNField() && f.s1 != null) {
+                if (wantGetter) { c.list.add(this.makeGetter(f)); }
+                if (wantSetter && (f.flags & kFlFinal()) == 0) { c.list.add(this.makeSetter(f)); }
+            }
+            i = i + 1;
+        }
+    }
+
+    /* ---------- 泛型要求 ---------- */
+
+    public s32 boundDeclIndex(Type& bt) {
+        if (bt == null || bt.tkind != kTyPrimary() || bt.name == null) { return -1; }
+        if (bt.nsqual != null) { return this.decls.findQual(bt.nsqual, bt.name); }
+        return this.decls.find(bt.name);
+    }
+
+    public bool boundIsInterface(Type& bt) {
+        s32 di = this.boundDeclIndex(bt);
+        if (di < 0) { return false; }
+        Decl& d = this.decls.items[di];
+        if (d.kind != kDkClass() || d.node == null) { return false; }
+        Node& c = *d.node;
+        return c.ckind == kCkInterface();
+    }
+
+    public bool boundNominalSame(Type& a, Type& b) {
+        if (a == null || b == null || a.name == null || b.name == null) { return false; }
+        if (isBasicTypeName(a.name) || isBasicTypeName(b.name)) { return strEq(a.name, b.name); }
+        s32 ai = this.boundDeclIndex(a);
+        s32 bi = this.boundDeclIndex(b);
+        if (ai >= 0 && bi >= 0) { return this.decls.items[ai].node == this.decls.items[bi].node; }
+        return strEq(a.name, b.name);
+    }
+
+    public char[] boundsText(Seq& bounds) {
+        Out o = new Out(96);
+        bool first = true;
+        s32 i = 0;
+        while (i < bounds.n) {
+            Node& bn = bounds.items[i];
+            if (bn != null && bn.ty != null && bn.ty.name != null) {
+                if (!first) { o.putLit(" & "); }
+                o.putStr(bn.ty.name);
+                first = false;
+            }
+            i = i + 1;
+        }
+        return o.toStr();
+    }
+
+    /* 要求检查：名义类型、重复、未知、类型参数、非接口要求至多一个 */
+    public void checkRequirements(Seq& gen) {
+        if (gen == null) { return; }
+        s32 i = 0;
+        while (i < gen.n) {
+            Node& pa = gen.items[i];
+            if (pa == null || pa.s1 == null || pa.list == null) {
+                i = i + 1;
+                continue;
+            }
+            Seq& bounds = pa.list;
+            s32 nonIface = 0;
+            s32 firstNon = -1;
+            s32 j = 0;
+            while (j < bounds.n) {
+                Node& bn = bounds.items[j];
+                if (bn == null || bn.ty == null) {
+                    j = j + 1;
+                    continue;
+                }
+                Type& bt = bn.ty;
+                if (bt.tkind == kTyPtr() || bt.tkind == kTyRef() || bt.tkind == kTyArray()) {
+                    Out o = new Out(96);
+                    o.putLit("requirement must be a class, interface, enum or basic type (got ");
+                    if (bt.tkind == kTyPtr()) { o.putLit("a pointer"); }
+                    else if (bt.tkind == kTyRef()) { o.putLit("a reference"); }
+                    else { o.putLit("an array"); }
+                    o.putLit(" type)");
+                    this.report(bt.ln, bt.cl, o.toStr());
+                    j = j + 1;
+                    continue;
+                }
+                bool dup = false;
+                s32 k = 0;
+                while (k < j && !dup) {
+                    Node& b2n = bounds.items[k];
+                    if (b2n != null && b2n.ty != null) {
+                        Type& b2 = b2n.ty;
+                        if (b2.tkind == kTyPrimary() && this.boundNominalSame(bt, b2)) { dup = true; }
+                    }
+                    k = k + 1;
+                }
+                if (dup) {
+                    Out o = new Out(96);
+                    o.putLit("duplicate requirement '");
+                    o.putStr(bt.name);
+                    o.putLit("' for type parameter '");
+                    o.putStr(pa.s1);
+                    o.put(39);
+                    this.report(pa.ln, pa.cl, o.toStr());
+                }
+                if (bt.name != null && this.isTypeParam(bt.name)) {
+                    Out o = new Out(128);
+                    o.putLit("requirement '");
+                    o.putStr(bt.name);
+                    o.putLit("' is a type parameter; a requirement must be a named type (class/interface/enum/basic type)");
+                    this.report(bt.ln, bt.cl, o.toStr());
+                    j = j + 1;
+                    continue;
+                }
+                bool basic = isBasicTypeName(bt.name);
+                s32 di = -1;
+                if (!basic) { di = this.boundDeclIndex(bt); }
+                if (!basic && di < 0) {
+                    if (this.hasImports != 0) {
+                        this.markUnimpl(bt.ln, bt.cl, "外部导入声明未加载");
+                    } else {
+                        Out o = new Out(96);
+                        o.putLit("unknown requirement '");
+                        o.putStr(bt.name);
+                        o.putLit("' for type parameter '");
+                        o.putStr(pa.s1);
+                        o.put(39);
+                        this.report(bt.ln, bt.cl, o.toStr());
+                    }
+                    j = j + 1;
+                    continue;
+                }
+                if (!basic) {
+                    Decl& d = this.decls.items[di];
+                    if (d.kind != kDkClass()) {
+                        Out o = new Out(96);
+                        o.putLit("unknown requirement '");
+                        o.putStr(bt.name);
+                        o.putLit("' for type parameter '");
+                        o.putStr(pa.s1);
+                        o.put(39);
+                        this.report(bt.ln, bt.cl, o.toStr());
+                        j = j + 1;
+                        continue;
+                    }
+                }
+                if (this.boundIsInterface(bt)) {
+                    j = j + 1;
+                    continue;
+                }
+                if (nonIface != 0) {
+                    char[] all = this.boundsText(bounds);
+                    Out o = new Out(256);
+                    o.putLit("type parameter '");
+                    o.putStr(pa.s1);
+                    o.putLit("' has more than one non-interface requirement ('");
+                    if (firstNon >= 0) {
+                        Node& fn = bounds.items[firstNon];
+                        if (fn != null && fn.ty != null && fn.ty.name != null) { o.putStr(fn.ty.name); } else { o.putLit("?"); }
+                    } else { o.putLit("?"); }
+                    o.putLit("' and '");
+                    o.putStr(bt.name);
+                    o.putLit("'); at most one class/enum/basic type is allowed, interfaces are unlimited (requirements: ");
+                    o.putStr(all);
+                    o.putLit(")");
+                    this.report(bt.ln, bt.cl, o.toStr());
+                } else {
+                    nonIface = 1;
+                    firstNon = j;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
     }
 
     /* ---------- 作用域 ---------- */
@@ -4279,6 +4653,10 @@ class Sema {
             if (n.a != null) {
                 Node& obj = n.a;
                 if (obj.kind == kNIdent() && obj.s1 != null) {
+                    if (this.localHas(obj.s1)) {
+                        this.checkExpr(obj);
+                        return;
+                    }
                     if (!this.localHas(obj.s1) && this.ns != null && strEq(obj.s1, this.ns)) {
                         return;
                     }
@@ -4500,6 +4878,7 @@ class Sema {
             this.addTypeParams(gen);
             char[] owner = f.s1;
             this.checkDupTypeParams(gen, "function", owner);
+            this.checkRequirements(gen);
         }
         if (f.ty != null) { Type& rt = f.ty; this.checkType(rt); }
         this.pushScope();
@@ -4521,7 +4900,6 @@ class Sema {
     }
 
     public void checkFunction(Node& f) {
-        this.noteAnnots(f);
         this.checkCallable(f);
     }
 
@@ -4744,7 +5122,6 @@ class Sema {
 
     public void checkMember(Node& c, Node& m) {
         if (m == null) { return; }
-        this.noteAnnots(m);
         if (m.kind == kNField()) {
             if (m.ty != null) { Type& t = m.ty; this.checkType(t); }
             if (m.a != null) { Node& x = m.a; this.checkExpr(x); }
@@ -4802,7 +5179,7 @@ class Sema {
     }
 
     public void checkClass(Node& c) {
-        this.noteAnnots(c);
+        this.expandAnnotations(c);
         s32 savedT = this.ntps;
         if (c.gen != null) { Seq& gen = c.gen; this.addTypeParams(gen); }
         if (c.s2 != null) {
@@ -4848,6 +5225,7 @@ class Sema {
             Seq& gen = c.gen;
             char[] owner = c.s1;
             this.checkDupTypeParams(gen, "class", owner);
+            this.checkRequirements(gen);
         }
         this.checkTransformDups(c);
         Node* savedC = this.curClass;
@@ -4866,7 +5244,6 @@ class Sema {
     }
 
     public void checkAnnotDecl(Node& a) {
-        this.noteAnnots(a);
         if (a.list2 != null) {
             Seq& ex = a.list2;
             s32 i = 0;
@@ -4874,10 +5251,31 @@ class Sema {
                 Node& id = ex.items[i];
                 if (id != null && id.s1 != null) {
                     s32 di = this.decls.find(id.s1);
-                    if (di < 0) { this.markUnimpl(id.ln, id.cl, "注解基类型解析"); }
-                    else {
+                    if (di < 0) {
+                        if (this.builtinAnnotation(id.s1)) {
+                            /* 内置注解父类型 */
+                        } else if (this.hasImports != 0) {
+                            this.markUnimpl(id.ln, id.cl, "外部导入声明未加载");
+                        } else {
+                            Out o = new Out(128);
+                            o.putLit("annotation '");
+                            if (a.s1 != null) { o.putStr(a.s1); }
+                            o.putLit("' extends unknown annotation '");
+                            o.putStr(id.s1);
+                            o.put(39);
+                            this.report(a.ln, a.cl, o.toStr());
+                        }
+                    } else {
                         Decl& d = this.decls.items[di];
-                        if (d.kind != kDkClass()) { this.markUnimpl(id.ln, id.cl, "注解基类型解析"); }
+                        if (d.kind != kDkAnnot()) {
+                            Out o = new Out(160);
+                            o.putLit("annotation '");
+                            if (a.s1 != null) { o.putStr(a.s1); }
+                            o.putLit("' extends unknown annotation '");
+                            o.putStr(id.s1);
+                            o.putLit("' (that name is not an annotation)");
+                            this.report(a.ln, a.cl, o.toStr());
+                        }
                     }
                 }
                 i = i + 1;

@@ -1802,8 +1802,9 @@ int main(int argc, char **argv)
     for (int si = 0; si < nstdlib_dirs; si++)
         if (append_stdlib_inputs(stdlib_dirs[si], inputs, &ninputs) != 0) return 2;
     /* --target windows：取值已识别，PE32+ 后端尚未实现（docs/14 P1）。
-     * 在追加标准库之后、任何产物模式之前拒绝，不留半产物 */
-    if (target == MC_TARGET_WINDOWS) {
+     * 分析与 JSON 模式照常（--check/--parse/--tokens-json/--symbols-json/--refs-json/--deps-json）；
+     * 产物模式（--elf/--obj/--shared/--emit）在产生任何输出前拒绝 */
+    if (target == MC_TARGET_WINDOWS && (elf_mode || obj_mode || shared_mode || emit_mode)) {
         fprintf(stderr, "error: --target windows: PE32+ backend not implemented yet "
                         "(see docs/14-Windows适配.md, stage P1/P2)\n");
         return 2;
