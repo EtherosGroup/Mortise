@@ -834,7 +834,7 @@ def print_skip_list(names):
                 count += 1
                 print("跳过  " + rel + " 原因: " + reason)
         else:
-            for c in collect_cases([group], 0):
+            for c in collect_cases([group], 0, False):
                 reason = SKIP.get(c["rel"])
                 if reason is None:
                     continue
