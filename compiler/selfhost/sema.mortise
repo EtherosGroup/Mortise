@@ -21764,6 +21764,25 @@ s32 main(char** args) {
             refs = 1;
         } else if (argIs(args, ai, "--refs-doc-only")) {
             refsDocOnly = 1;
+        } else if (argIs(args, ai, "--edition")) {
+            ai = ai + 1;
+            if (ai >= n) {
+                Out eo = new Out(64);
+                eo.putLit("error: --edition requires a value (supported: 2026)\n");
+                sys::write(2, eo.d, eo.n);
+                return 2;
+            }
+            s32 el = argLength(args, ai);
+            char[] ev = argCopy(args, ai);
+            bool okEd = (el == 4) && ev[0] == '2' && ev[1] == '0' && ev[2] == '2' && ev[3] == '6';
+            if (!okEd) {
+                Out eo = new Out(128);
+                eo.putLit("error: unknown edition '");
+                eo.putStr(ev);
+                eo.putLit("' (supported: 2026)\n");
+                sys::write(2, eo.d, eo.n);
+                return 2;
+            }
         } else if (argIs(args, ai, "--check")) {
         } else if (argIs(args, ai, "--lib")) {
             ai = ai + 1;
