@@ -30,9 +30,10 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 64 个夹具（四类诊断 28、无诊断 15、阶段 A 解析/词法错误 21）
-    codegen  全部 463 个正例，减去 SKIP 的 7 个注解夹具
-  SKIP：显式清单（注解展开、泛型约束未建模）与自动归类（四类诊断之外）
+    sema     SEMA_COVERED 列出的 73 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+             注解声明与泛型要求 5）
+    codegen  全部 463 个正例
+  SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
   覆盖子集内 100% 一致才算通过；子集外不运行 impl，只计入跳过数
   录制模式对每个输入跑两遍 oracle，两遍不一致按环境错误处理
@@ -62,7 +63,8 @@ GROUPS = [
     ("codegen", "tests/codegen"),
 ]
 
-# sema 组覆盖子集内的夹具（四类诊断 28、无诊断 15、阶段 A 解析/词法错误 21）
+# sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+# 注解声明与泛型要求 5）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -131,22 +133,22 @@ SEMA_COVERED = {
     "switch_expected_case",
     "toplevel_copy_fn",
     "toplevel_final_fn",
+    # 注解展开：@Getter / @Setter / @Data 合成成员、注解声明父链
+    "annot_data",
+    "annot_extends_unknown",
+    "annot_getter_collision",
+    "annot_getter_setter",
+    # 泛型要求：要求列表保存、重复 / 未知 / 非名义 / 类型参数 / 多非接口要求
+    "gen_unknown_bound",
+    "generic_multibound",
+    "require_duplicate",
+    "require_pointer",
+    "require_type_param",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因
-SKIP = {
-    # 注解展开未实现（@Getter / @Setter / @Data 生成成员未合成）
-    "tests/codegen/annot_compose.mortise": "注解展开未实现（@Getter / @Setter / @Data）",
-    "tests/codegen/annot_field_matrix.mortise": "注解展开未实现（@Getter / @Setter / @Data 与导入声明）",
-    "tests/codegen/annotation_class_getter.mortise": "注解展开未实现（@Getter 生成 getter）",
-    "tests/codegen/annotation_class_setter.mortise": "注解展开未实现（@Getter / @Setter 生成成员）",
-    "tests/codegen/generic_nested.mortise": "注解展开未实现（泛型类上的 @Getter / @Setter）",
-    "tests/codegen/ns_features.mortise": "注解展开未实现（@Getter / @Setter / @Data）",
-    "tests/codegen/user_annotation.mortise": "注解展开未实现（用户注解与参数默认值）",
-    # sema 组四类诊断内但原型未覆盖
-    "tests/sema/annot_getter_collision.mortise": "注解展开未实现（@Getter 生成的 getV 与显式 getV 冲突）",
-    "tests/sema/require_duplicate.mortise": "泛型约束未建模（require 列表未保存，重复要求不检测）",
-}
+# 当前为空：注解展开与泛型要求夹具已进入覆盖子集，其余跳过项由首条诊断自动归类
+SKIP = {}
 
 # 四类诊断的消息前缀
 FOUR_CLASS_PREFIXES = (
