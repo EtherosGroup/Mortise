@@ -674,6 +674,8 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `make check-fuzz`（变异扫描：源码深变异 + 库元数据 obj/shared，依赖 `check-asan`）、
 `make check-coverage`（gcov 真实覆盖率，按 `make test` 的模式集 + JSON 工具模式（`--symbols-json`/`--refs-json`/`--tokens-json`/`--deps-json`/`--diagnostics-json`）与 `--warnings` 跑；不设阈值，`--dead <文件>` 列未覆盖行与函数分布）；Windows 侧复跑 `tests/tools/windows-p3-smoke.sh`（堆/时间/argv/环境与 `--heap-size` / `--check-leaks` 的宿主-对拍）与 `tests/tools/windows-p3-fixtures.sh`（463 个 PE 产物的退出码与 `.exit` 比对），两者需可达 VM。
 
+一次调用最多 4096 个输入文件（`--stdlib` 追加的标准库文件也计入）。
+
 命令行模式：`mortisec run <入口.mor> [-- 程序参数...]`（本机编译并立即执行，退出码透传；Linux 宿主；**自动追加随附标准库目录**，`mortise run examples/wordcount.mortise -- file` 直接可用）、`mortisec build <入口.mor>`（同样自动追加随附标准库；`--elf` 输出到文件时自动加可执行位）、`mortisec <file>`（token 流）、`--parse`（AST）、`--symbols-json`（声明级符号 JSON + `namespaces` 命名空间索引，LSP/工具用）、`--refs-json`（语义引用 JSON：位置/声明/静态类型 + calls 调用边，LSP 精确定义/类型定义/重命名/调用层级用）、`--refs-doc-only`（`--refs-json` 只导出第一个输入文件（当前文档）的引用，额外输入仅用于声明定位；LSP 用，payload 从 ~0.9 MB 降到几百字节）、`--tokens-json`（词法 token JSON，LSP semanticTokens 用）、`--deps-json`（依赖 JSON：输入/自动并入源码/库 path、unit、boundsCheck 与依赖，构建选项 `gc` / `stdlib`，元数据 `abi`，以及逐文件 `imports`（`file`/`path`/`kind`/`line`/`unit`/`member`，`unit` 为 `files` 下标），构建工具集成用）、`--diagnostics-json`（诊断 JSON：`{"format":"mortise-diagnostics/1","warningsAsErrors":<bool>,"diagnostics":[{file,line,col,severity,message}]}` 输出到 stdout，隐含 `--check`（只与 check 组合）、与 `-o` 及其它 JSON/产物模式互斥；编辑器/CI 集成用）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、
 `--obj`（出**可链接目标文件** ET_REL；无 `main` 的单元按库单元编译并附 `.mortise` 元数据段）、

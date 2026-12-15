@@ -16,7 +16,7 @@
 
 /* 单次编译的输入文件上限（--stdlib 的目录递归结果也算在内）
  * 标准库现有 65 个文件，应用源文件与依赖源文件必须能在此基础上追加 */
-#define MC_MAX_INPUTS 256
+#define MC_MAX_INPUTS 4096      /* 一次调用的输入文件上限（--stdlib 追加的也算） */
 
 #include "token.h"
 #include "lexer.h"

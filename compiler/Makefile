@@ -1518,13 +1518,13 @@ test-cli: $(BIN)
 	  d17=""; i=0; while [ $$i -lt 17 ]; do d17="$$d17 --libdir d$$i"; i=$$((i+1)); done; \
 	  $(BIN) $$d17 tests/codegen/varargs.mortise 2>&1 | grep -q 'too many --libdir' \
 	    && echo "PASS(cli): --libdir 超过 16 → 明确报错" || { echo "FAIL(cli): --libdir 上限未报错"; fail=1; }; \
-	  m257=""; i=0; while [ $$i -lt 257 ]; do m257="$$m257 x$$i.mortise"; i=$$((i+1)); done; \
-	  $(BIN) --check $$m257 2>&1 | grep -q 'too many input files' \
-	    && echo "PASS(cli): 输入文件超过 256 → 明确报错" || { echo "FAIL(cli): 输入上限未报错"; fail=1; }; \
-	  m64=""; i=0; while [ $$i -lt 64 ]; do m64="$$m64 x$$i.mortise"; i=$$((i+1)); done; \
-	  $(BIN) --check $$m64 2>&1 | grep -q 'too many input files' \
-	    && { echo "FAIL(cli): 64 个输入仍触发旧上限"; fail=1; } \
-	    || echo "PASS(cli): 64 个输入可用（上限 256）"; \
+	  m4097=""; i=0; while [ $$i -lt 4097 ]; do m4097="$$m4097 x$$i.mortise"; i=$$((i+1)); done; \
+	  $(BIN) --check $$m4097 2>&1 | grep -q 'too many input files' \
+	    && echo "PASS(cli): 输入文件超过 4096 → 明确报错" || { echo "FAIL(cli): 输入上限未报错"; fail=1; }; \
+	  m4096=""; i=0; while [ $$i -lt 4096 ]; do m4096="$$m4096 x$$i.mortise"; i=$$((i+1)); done; \
+	  $(BIN) --check $$m4096 2>&1 | grep -q 'too many input files' \
+	    && { echo "FAIL(cli): 4096 个输入仍触发上限"; fail=1; } \
+	    || echo "PASS(cli): 4096 个输入可用（上限 4096）"; \
 	  $(BIN) --check tests/codegen/varargs.mortise tests/codegen/varargs.mortise 2>&1 | grep -q 'is given more than once' \
 	    && echo "PASS(cli): 同一输入给两次 → 明确报错" || { echo "FAIL(cli): 重复输入未报错"; fail=1; }; \
 	  $(BIN) build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
