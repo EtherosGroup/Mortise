@@ -941,7 +941,7 @@ static void diag_json_begin(void)
 }
 static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二进制模式的默认输出名） */
 
-/* 工具链标识：界面版本 / 元数据 ABI / 构建 commit（Makefile 注入）
+/* 工具链标识：界面版本 / 元数据 ABI / 语言 edition / 构建 commit（Makefile 注入）
  * 输出一行一个键值，构建工具按行解析（Kerf 锁工具链） */
 #ifndef MC_VERSION_STRING
 #define MC_VERSION_STRING "0.1.0"
@@ -950,11 +950,20 @@ static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二
 #define MC_GIT_COMMIT "unknown"
 #endif
 #define MC_METADATA_ABI 2
+/* 语言 edition（规范 §18）：源按 edition 选择语义，当前只有 2026 */
+#define MC_DEFAULT_EDITION 2026
 
-static void print_version(void)
+/* edition 是否受支持（规范 §18） */
+static int edition_supported(long ed)
+{
+    return ed == MC_DEFAULT_EDITION;
+}
+
+static void print_version(int edition)
 {
     printf("mortisec %s\n", MC_VERSION_STRING);
     printf("abi %d\n", MC_METADATA_ABI);
+    printf("edition %d\n", edition);
     printf("commit %s\n", MC_GIT_COMMIT);
     printf("target host x86_64 little-endian\n");
 }
@@ -1055,7 +1064,8 @@ static void usage(const char *prog, FILE *out)
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
             "       --heap-size: 堆硬上限字节数（省略/0 = 不限制，由 OS 资源决定；显式范围 [65536, 1GiB]）\n"
             "       -g / --debug: 产出调试行号（.file/.loc；内置汇编器写 DWARF .debug_line）\n"
-            "       --version: 打印工具链标识（mortisec <版本> / abi / commit / target；构建工具解析用）\n"
+            "       --edition <年份>: 语言 edition（默认 2026；源按 edition 选择语义，规范 §18）\n"
+            "       --version: 打印工具链标识（mortisec <版本> / abi / edition / commit / target；构建工具解析用）\n"
             "       -o/--output <out>: 输出路径（默认 stdout；子命令 build/obj/shared 未给 -o 时\n"
             "                         默认写到输入文件旁边的 <stem>.elf/.o/.so）\n", prog);
 }
@@ -1679,6 +1689,7 @@ int main(int argc, char **argv)
     /* 目标平台（`--target`）：host = Linux 宿主（默认，回归用）；tenon = Tenon 内核用户态
      * 只影响入口/退出/运行时错误输出的少量汇编，语言语义与产物主体不变 */
     int target = MC_TARGET_HOST;
+    int edition = MC_DEFAULT_EDITION;   /* --edition：语言 edition（规范 §18） */
     int check_leaks = 0;   /* --check-leaks：退出时报告未释放堆块（调试） */
     int nil_check = 0;     /* --nil-check：解引用空指针时打印行号并 exit 139（调试） */
     int warnings = 0;       /* --warnings：语言警告（未使用变量/import/私有成员/文件局部函数、不可达代码、非 void 缺 return） */
@@ -1705,7 +1716,7 @@ int main(int argc, char **argv)
     int any_mode = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (strcmp(a, "--version") == 0) { print_version(); return 0; }
+        if (strcmp(a, "--version") == 0) { print_version(edition); return 0; }
         if (strcmp(a, "--parse") == 0) { parse_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--symbols-json") == 0) { symbols_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--refs-json") == 0) { refs_json_mode = 1; any_mode = 1; }
@@ -1727,6 +1738,21 @@ int main(int argc, char **argv)
             else if (strcmp(tv, "host") == 0) target = MC_TARGET_HOST;
             else if (strcmp(tv, "windows") == 0) target = MC_TARGET_WINDOWS;
             else { fprintf(stderr, "unknown --target '%s' (expected 'host', 'tenon' or 'windows')\n", tv); return 2; }
+        }
+        else if (strcmp(a, "--edition") == 0) {
+            /* --edition：语言 edition（规范 §18） */
+            if (i + 1 >= argc) {
+                fprintf(stderr, "error: --edition requires a value (supported: %d)\n", MC_DEFAULT_EDITION);
+                return 2;
+            }
+            const char *ev = argv[++i];
+            char *end = NULL;
+            long v = strtol(ev, &end, 10);
+            if (!end || *end || !edition_supported(v)) {
+                fprintf(stderr, "error: unknown edition '%s' (supported: %d)\n", ev, MC_DEFAULT_EDITION);
+                return 2;
+            }
+            edition = (int)v;
         }
         else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
         else if (strcmp(a, "--nil-check") == 0) nil_check = 1;         /* 解引用空指针检查（调试） */

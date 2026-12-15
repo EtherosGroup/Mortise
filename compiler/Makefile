@@ -2410,6 +2410,16 @@ test-cli: $(BIN)
 	  $(BIN) --version >/dev/null 2>&1 \
 	    && echo "PASS(cli): --version 退出码 0" \
 	    || { echo "FAIL(cli): --version 退出码非 0"; fail=1; }; \
+	  $(BIN) --check --edition 2026 tests/codegen/varargs.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): --edition 2026 检查通过" \
+	    || { echo "FAIL(cli): --edition 2026 被拒"; fail=1; }; \
+	  $(BIN) --version | grep -qx 'edition 2026' \
+	    && echo "PASS(cli): --version 输出 edition 行（2026）" \
+	    || { echo "FAIL(cli): --version 缺 edition 行"; fail=1; }; \
+	  ed_out=$$($(BIN) --check --edition 2099 tests/codegen/varargs.mortise 2>&1); ed_code=$$?; \
+	  [ "$$ed_code" = "2" ] && echo "$$ed_out" | grep -q "unknown edition '2099' (supported: 2026)" \
+	    && echo "PASS(cli): 未知 --edition 报错并退出 2" \
+	    || { echo "FAIL(cli): 未知 --edition 行为不符（exit $$ed_code）"; fail=1; }; \
 	  mkdir -p build/skel; \
 	  printf 'package sk.lib;\nlibrary namespace l;\npublic class Box<T> {\n    public T v;\n    public Box(T x) { this.v = x; }\n}\ninstance Box<s32>;\n' > build/skel/lib.mortise; \
 	  printf 'package sk.app;\nimport sk.lib.l::*;\ns32 main() { Box<s32> b = new Box<s32>(7); return b.v; }\n' > build/skel/app.mortise; \
