@@ -1957,20 +1957,33 @@ static int g_check_leaks = 0;
 void mc_codegen_set_check_leaks(int on) { g_check_leaks = on; }
 
 /* 目标平台（`--target`）：
- *   MC_TARGET_HOST  （默认）Linux 宿主：_start 从栈上读 argc/argv/envp，退出走 exit(60)；
- *   MC_TARGET_TENON  Tenon 内核用户态：loader 只设置 rsp（栈顶-8）与 rip（_start），
- *                    **不压 argc**，故 _start 不得读栈参数；退出走 SYS_EXIT(28)、
- *                    控制台输出走 SYS_MORTISE_WRITE(11)（参数是 **NUL 结尾**字符串）
- * 运行时致命路径（未捕获异常/双重释放/OOM/越界/空引用）也按目标选编号 */
+ *   MC_TARGET_HOST    （默认）Linux 宿主：_start 从栈上读 argc/argv/envp，退出走 exit(60)；
+ *   MC_TARGET_TENON    Tenon 内核用户态：loader 只设置 rsp（栈顶-8）与 rip（_start），
+ *                      **不压 argc**，故 _start 不得读栈参数；退出走 SYS_EXIT(28)、
+ *                      控制台输出走 SYS_MORTISE_WRITE(11)（参数是 **NUL 结尾**字符串）
+ *   MC_TARGET_WINDOWS  PE32+：加载器不压 argc/argv/envp；退出走 KERNEL32 的 ExitProcess，
+ *                      控制台输出走 WriteFile（经 __win_write thunk）
+ * 运行时致命路径（未捕获异常/双重释放/OOM/越界/空引用）也按目标选退出序列 */
 static int g_target = MC_TARGET_HOST;
 void mc_codegen_set_target(int t) { g_target = t; }
 static int target_tenon(void) { return g_target == MC_TARGET_TENON; }
+static int target_windows(void) { return g_target == MC_TARGET_WINDOWS; }
 
 /* 以寄存器值作为退出码终止进程
- *   host ：mov eax,60（__NR_exit）—— 宿主内核回收；
- *   Tenon：mov eax,28（SYS_EXIT）—— 内核 task_exit()，hlt 在 ring3 下 #GP */
+ *   host    ：mov eax,60（__NR_exit）—— 宿主内核回收；
+ *   Tenon   ：mov eax,28（SYS_EXIT）—— 内核 task_exit()，hlt 在 ring3 下 #GP；
+ *   Windows ：ecx = 退出码 + `call [__imp_ExitProcess]`（Win64 首个整型实参在 ecx） */
 static void emit_exit_code(struct buf *b, const char *code_operand)
 {
+    if (target_windows()) {
+        bfmt(b, "    mov ecx, %s\n", code_operand);
+        braw(b, "    call qword ptr [rip + __imp_ExitProcess]\n");
+        /* ExitProcess 不返回；万一返回就原地停住 */
+        int hl = new_label();
+        bfmt(b, ".Lexit_halt_%d:\n", hl);
+        bfmt(b, "    jmp .Lexit_halt_%d\n", hl);
+        return;
+    }
     bfmt(b, "    mov edi, %s\n", code_operand);
     bfmt(b, "    mov eax, %d\n", target_tenon() ? 28 : 60);
     braw(b, "    syscall\n");
@@ -8416,6 +8429,14 @@ static void rt_rodata_msg(struct buf *b, const char *label, const char *msg)
 }
 static void rt_write_err(struct buf *b, const char *label, const char *msg)
 {
+    if (target_windows()) {
+        /* Windows：stderr 经 __win_write（GetStdHandle + WriteFile），参数按内部 SysV 约定 */
+        bfmt(b, "    lea rdi, [rip + %s]\n", label);
+        bfmt(b, "    mov esi, %d\n", (int)strlen(msg) + 1);
+        braw(b, "    mov edx, 2\n");
+        braw(b, "    call __win_write\n");
+        return;
+    }
     if (target_tenon()) {
         /* Tenon 没有 fd 概念：SYS_MORTISE_WRITE(11) 只收**一个** NUL 结尾字符串指针
          * （内核把它同时写到 framebuffer 终端与串口）。消息直接进 rdi，不带长度 */
@@ -8671,16 +8692,34 @@ static void emit_runtime(struct buf *b)
     braw(b, "__olen:\n    .zero 8\n");
     braw(b, "    .section .text\n");
     braw(b, "__sys_flush:\n");
-    braw(b, "    mov rdx, [rip + __olen]\n");
-    braw(b, "    test rdx, rdx\n");
-    braw(b, "    jz .Lfl_done\n");
-    braw(b, "    mov qword ptr [rip + __olen], 0\n");
-    braw(b, "    mov rdi, 1\n");
-    braw(b, "    lea rsi, [rip + __obuf]\n");
-    braw(b, "    mov eax, 1\n");
-    braw(b, "    syscall\n");
-    braw(b, ".Lfl_done:\n");
-    braw(b, "    ret\n");
+    if (target_windows()) {
+        /* Windows：缓冲经 __win_write（GetStdHandle + WriteFile）写到 stdout */
+        braw(b, "    push rbp\n");
+        braw(b, "    mov rbp, rsp\n");
+        braw(b, "    and rsp, -16\n");
+        braw(b, "    mov rsi, [rip + __olen]\n");
+        braw(b, "    test rsi, rsi\n");
+        braw(b, "    jz .Lfl_done\n");
+        braw(b, "    mov qword ptr [rip + __olen], 0\n");
+        braw(b, "    lea rdi, [rip + __obuf]\n");
+        braw(b, "    mov edx, 1\n");
+        braw(b, "    call __win_write\n");
+        braw(b, ".Lfl_done:\n");
+        braw(b, "    mov rsp, rbp\n");
+        braw(b, "    pop rbp\n");
+        braw(b, "    ret\n");
+    } else {
+        braw(b, "    mov rdx, [rip + __olen]\n");
+        braw(b, "    test rdx, rdx\n");
+        braw(b, "    jz .Lfl_done\n");
+        braw(b, "    mov qword ptr [rip + __olen], 0\n");
+        braw(b, "    mov rdi, 1\n");
+        braw(b, "    lea rsi, [rip + __obuf]\n");
+        braw(b, "    mov eax, 1\n");
+        braw(b, "    syscall\n");
+        braw(b, ".Lfl_done:\n");
+        braw(b, "    ret\n");
+    }
     braw(b, "__sys_out:\n");                   /* rdi = data, rsi = len */
     braw(b, "    mov r8, rdi\n");
     braw(b, "    mov r9, rsi\n");
@@ -8728,13 +8767,48 @@ static void emit_runtime(struct buf *b)
     braw(b, "    push r8\n    push r9\n");
     braw(b, "    call __sys_flush\n");
     braw(b, "    pop r9\n    pop r8\n");
-    braw(b, "    mov rdx, r9\n");
-    braw(b, "    mov rsi, r8\n");
-    braw(b, "    mov rdi, 1\n");
-    braw(b, "    mov eax, 1\n");
-    braw(b, "    syscall\n");
+    if (target_windows()) {
+        braw(b, "    mov rdi, r8\n");
+        braw(b, "    mov rsi, r9\n");
+        braw(b, "    mov edx, 1\n");
+        braw(b, "    call __win_write\n");
+    } else {
+        braw(b, "    mov rdx, r9\n");
+        braw(b, "    mov rsi, r8\n");
+        braw(b, "    mov rdi, 1\n");
+        braw(b, "    mov eax, 1\n");
+        braw(b, "    syscall\n");
+    }
     braw(b, "    mov rax, r9\n");
     braw(b, "    ret\n");
+    if (target_windows()) {
+        /* Win32 控制台写：内部 SysV 约定（rdi = 数据、rsi = 长度、edx = 1 stdout / 2 stderr），
+         * 边界处转 Win64 约定（rcx/rdx/r8/r9 + 32 字节 shadow space） */
+        braw(b, "    .global __win_write\n");
+        braw(b, "__win_write:\n");
+        braw(b, "    push rbp\n");
+        braw(b, "    mov rbp, rsp\n");
+        braw(b, "    and rsp, -16\n");
+        braw(b, "    sub rsp, 64\n");
+        braw(b, "    mov [rsp + 48], rdi\n");        /* 数据基址（shadow space 之上） */
+        braw(b, "    mov [rsp + 56], rsi\n");        /* 长度 */
+        braw(b, "    mov qword ptr [rsp + 32], 0\n");  /* 第 5 实参 lpOverlapped = NULL */
+        braw(b, "    mov ecx, -11\n");               /* STD_OUTPUT_HANDLE */
+        braw(b, "    cmp edx, 2\n");
+        braw(b, "    jne .Lww_stdout\n");
+        braw(b, "    mov ecx, -12\n");               /* STD_ERROR_HANDLE */
+        braw(b, ".Lww_stdout:\n");
+        braw(b, "    call qword ptr [rip + __imp_GetStdHandle]\n");
+        braw(b, "    mov rcx, rax\n");
+        braw(b, "    mov rdx, [rsp + 48]\n");
+        braw(b, "    mov r8, [rsp + 56]\n");
+        braw(b, "    lea r9, [rsp + 40]\n");        /* lpNumberOfBytesWritten */
+        braw(b, "    mov qword ptr [r9], 0\n");
+        braw(b, "    call qword ptr [rip + __imp_WriteFile]\n");
+        braw(b, "    mov rsp, rbp\n");
+        braw(b, "    pop rbp\n");
+        braw(b, "    ret\n");
+    }
     braw(b, "__heap_lock_acquire:\n");
     braw(b, ".Llock_spin:\n");
     braw(b, "    xor eax, eax\n");
@@ -10166,7 +10240,14 @@ static void gen_program(struct buf *b, const struct mc_node *root)
          * 线程之间天然隔离。r14 是 callee-saved 且码生代码从不改它（全文 grep 为 0 处），
          * 所以跨调用一直有效；新线程由创建方在入口把自己的块首装进 r14 即可 */
         braw(b, "    lea r14, [rip + __tstate_main]\n");
-        if (target_tenon()) {
+        if (target_windows()) {
+            /* PE 入口：加载器不压 argc/argv/envp（参数经 GetCommandLineW 提供，P3 再接）
+             * 入口栈按 Win64 约定进入；先对齐到 16 字节，`call main` 后即满足内部 SysV 约定
+             * （被调函数入口 rsp % 16 == 8） */
+            braw(b, "    and rsp, -16\n");
+            braw(b, "    xor eax, eax\n");
+            braw(b, "    mov [rip + __envp], rax\n");   /* 没有环境变量 */
+        } else if (target_tenon()) {
             /* Tenon 的 ELF 加载器（kernel/elf/elf.c）只设置 rip=e_entry 与
              * rsp=USER_STACK 顶-8，**不压 argc/argv/envp**（用户程序没有命令行参数）
              * 读 [rsp] 会拿到未映射/零页的垃圾 → 宿主的栈布局假设不成立 */
@@ -10186,8 +10267,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             if (es && es[0]) bfmt(b, "    call %s\n", es);
         }
         /* Linux 进程入口的栈顶是 argc，紧跟 argv[0..] 与 NULL 终止项；`main(char** args)` 收 argv
-         * 放在 __enum_init 之后（调用会破坏 rdi）。Tenon 侧 loader 不提供参数 ⇒ 传 null */
-        if (target_tenon()) braw(b, "    xor edi, edi\n");
+         * 放在 __enum_init 之后（调用会破坏 rdi）。Tenon / Windows 侧没有 argv ⇒ 传 null */
+        if (target_tenon() || target_windows()) braw(b, "    xor edi, edi\n");
         else braw(b, "    lea rdi, [rsp + 8]\n");
         bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
         braw(b, "    push rax\n");                  /* 退出码先存栈：flush 会破坏 rax */
@@ -10207,8 +10288,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                 break;
             }
         if (entry_void) braw(b, "    xor eax, eax\n");  /* void main：退出码约定为 0 */
-        if (g_check_leaks && target_tenon()) {
-            /* Tenon：没有 fd，泄漏报告只打一条静态消息后以 140 结束 */
+        if (g_check_leaks && (target_tenon() || target_windows())) {
+            /* Tenon / Windows：泄漏报告只打一条静态消息后以 140 结束 */
             braw(b, "    mov rcx, [rip + __live_blocks]\n");
             braw(b, "    test rcx, rcx\n");
             braw(b, "    jz .Lno_leak\n");
@@ -10250,7 +10331,8 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             emit_exit_code(b, "140");
             braw(b, ".Lno_leak:\n");
         }
-        if (target_tenon()) emit_exit_code(b, "eax");   /* Tenon：main 的返回值就是退出码 */
+        if (target_tenon() || target_windows())
+            emit_exit_code(b, "eax");                       /* Tenon / Windows：main 的返回值就是退出码 */
         else braw(b, "    hlt\n");                          /* 宿主：halt（外层会把 hlt 换成 exit） */
     }
     /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段

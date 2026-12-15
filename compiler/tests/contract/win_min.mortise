@@ -1,0 +1,7 @@
+package contract;
+
+namespace winmain;
+
+s32 main() {
+    return 7;
+}

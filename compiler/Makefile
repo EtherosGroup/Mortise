@@ -2383,9 +2383,15 @@ test-cli: $(BIN)
 	  $(BIN) --elf --target solaris tests/codegen/varargs.mortise 2>&1 | grep -q "unknown --target 'solaris'" \
 	    && echo "PASS(cli): 未知 --target 明确报错" \
 	    || { echo "FAIL(cli): 未知 --target 未报错"; fail=1; }; \
-	  $(BIN) --elf --target windows tests/codegen/varargs.mortise -o build/win.elf 2>&1 | grep -q 'PE32+ backend not implemented' \
-	    && echo "PASS(cli): --target windows 产物模式明确拒绝" \
-	    || { echo "FAIL(cli): --target windows 未给出未实现诊断"; fail=1; }; \
+	  $(BIN) --elf --target windows tests/codegen/varargs.mortise -o build/win.exe \
+	    && objdump -f build/win.exe 2>/dev/null | grep -q 'pei-x86-64' \
+	    && echo "PASS(cli): --target windows --elf 产出 PE32+（pei-x86-64）" \
+	    || { echo "FAIL(cli): --target windows --elf 未产出合法 PE"; fail=1; }; \
+	  for m in --obj --shared --emit; do \
+	    $(BIN) $$m --target windows tests/codegen/varargs.mortise -o build/win.rej 2>&1 | grep -q 'only --elf is supported' \
+	      && echo "PASS(cli): --target windows $$m 明确拒绝" \
+	      || { echo "FAIL(cli): --target windows $$m 未拒绝"; fail=1; }; \
+	  done; \
 	  $(BIN) --check --target windows tests/codegen/varargs.mortise >/dev/null 2>&1 \
 	    && echo "PASS(cli): --target windows 分析模式（--check）照常" \
 	    || { echo "FAIL(cli): --target windows 下 --check 被误拒"; fail=1; }; \
@@ -2949,8 +2955,9 @@ test-codegen-elf: $(BIN)
 	else echo "FAIL(cgelf): sh_info=$$si, 首个全局符号=$$fg"; fail=1; fi; \
 	exit $$fail
 
-# ---- 产物契约（docs/14 §1）：ELF 形态与目标取值 ----
-# ET_EXEC 的入口与两个 PT_LOAD、ET_REL 的重定位与 .mortise、--target windows 的拒绝
+# ---- 产物契约（docs/14 §1/P2）：ELF 形态、PE32+ 形态与目标取值 ----
+# ET_EXEC 的入口与两个 PT_LOAD、ET_REL 的重定位与 .mortise、PE32+ 的 machine/subsystem/
+# 入口/导入表、--target windows 只放行 --elf
 test-elf-contract:
 	@python3 tests/tools/elf-contract.py || exit 1
 

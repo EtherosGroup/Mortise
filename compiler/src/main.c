@@ -1037,7 +1037,8 @@ static void usage(const char *prog, FILE *out)
             "       --target <host|tenon|windows>: 目标平台（默认 host = Linux 宿主语义，回归用；\n"
             "                        tenon = Tenon 内核用户态：入口不读栈上 argc/argv、\n"
             "                        退出走 SYS_EXIT(28)、控制台输出走 SYS_MORTISE_WRITE(11)；\n"
-            "                        windows = 取值已识别，PE32+ 后端未实现，编译期显式拒绝）\n"
+            "                        windows = PE32+ 可执行（仅 --elf；入口与退出经 KERNEL32\n"
+            "                        的 ExitProcess / GetStdHandle / WriteFile，其余产物模式拒绝）\n"
             "       --bounds-check: 数组下标越界检查（调试用，默认关闭）\n"
             "       --check-leaks : 退出时报告未释放堆块（调试用，默认关闭）\n"
             "       --nil-check  : 解引用空指针时打印行号并 exit 139（调试用，默认关闭；仅可执行单元）\n"
@@ -1801,12 +1802,12 @@ int main(int argc, char **argv)
     }
     for (int si = 0; si < nstdlib_dirs; si++)
         if (append_stdlib_inputs(stdlib_dirs[si], inputs, &ninputs) != 0) return 2;
-    /* --target windows：取值已识别，PE32+ 后端尚未实现（docs/14 P1）。
-     * 分析与 JSON 模式照常（--check/--parse/--tokens-json/--symbols-json/--refs-json/--deps-json）；
-     * 产物模式（--elf/--obj/--shared/--emit）在产生任何输出前拒绝 */
-    if (target == MC_TARGET_WINDOWS && (elf_mode || obj_mode || shared_mode || emit_mode)) {
-        fprintf(stderr, "error: --target windows: PE32+ backend not implemented yet "
-                        "(see docs/14-Windows适配.md, stage P1/P2)\n");
+    /* --target windows：PE32+ 最小可执行（docs/14 P2）只开放 --elf
+     * --obj/--shared 需要 COFF 写入器，--emit 文本是 GAS 语法且 Windows 侧无 as/ld，
+     * 三者仍在产生任何输出前拒绝；分析与 JSON 模式照常 */
+    if (target == MC_TARGET_WINDOWS && (obj_mode || shared_mode || emit_mode)) {
+        fprintf(stderr, "error: --target windows: only --elf is supported "
+                        "(PE32+ executable; --obj/--shared/--emit are host/tenon only)\n");
         return 2;
     }
     /* `--stdlib` 把整个标准库目录编进同一单元；可执行单元默认开启死代码消除（--gc），
@@ -2110,15 +2111,21 @@ int main(int argc, char **argv)
                         fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
                         out = NULL;   /* 打开失败：收尾处不能 fclose(NULL)（此前会段错误、rc=139） */
                     } else if (elf_mode || obj_mode || shared_mode) {
-                        mc_elf_set_target(target);
                         char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
-                        int aerr = shared_mode
-                            ? mc_elf_assemble_shared(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
-                            : (obj_mode
-                                ? mc_elf_assemble_obj(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
-                                : mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf));
+                        int aerr;
+                        if (target == MC_TARGET_WINDOWS)
+                            aerr = mc_pe_assemble(asm_text, strlen(asm_text), &elf, &elflen,
+                                                  errbuf, sizeof errbuf);
+                        else {
+                            mc_elf_set_target(target);
+                            aerr = shared_mode
+                                ? mc_elf_assemble_shared(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
+                                : (obj_mode
+                                    ? mc_elf_assemble_obj(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
+                                    : mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf));
+                        }
                         if (aerr != 0) {
-                            fprintf(stderr, "elf assemble failed: %s\n", errbuf);
+                            fprintf(stderr, "assemble failed: %s\n", errbuf);
                             rc = 1;
                         } else {
                             if (fwrite(elf, 1, elflen, out) != elflen) { fprintf(stderr, "write failed\n"); rc = 1; }

@@ -1135,26 +1135,27 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
     }
 }
 
-static int run_passes(struct asctx *c, const char *src, struct asm_err *e)
+/* 一遍扫描：real=0 计量 / real=1 编码；分出来供 PE 写入器在自定义布局后复用 */
+static int run_pass(struct asctx *c, const char *src, int real, struct asm_err *e)
 {
-    /* 第一遍计量 */
-    c->cur = S_TEXT;
+    c->cur = S_TEXT;   /* 每遍都从 .text 开始（上一遍结束时停留在最后一个 .section） */
     const char *p = src; char line[2048];
     while (*p) {
         size_t i = 0; while (*p && *p != '\n' && i < sizeof line - 1) line[i++] = *p++; line[i] = 0;
         if (*p == '\n') p++;
-        process_line(c, line, 0, e); if (e->buf[0]) return -1;
+        process_line(c, line, real, e); if (e->buf[0]) return -1;
     }
+    return 0;
+}
+
+static int run_passes(struct asctx *c, const char *src, struct asm_err *e)
+{
+    /* 第一遍计量 */
+    if (run_pass(c, src, 0, e) != 0) return -1;
     /* 对象模式（ET_REL）：不做段基址布局，所有段基址保持 0 ——
      * 于是 `here()` 返回**段内偏移**，符号 addr 也是段内偏移，重定位记录可直接用 */
     if (c->obj) {
-        c->cur = S_TEXT;   /* 第二遍从 .text 开始（第一遍结束时停留在最后一个 .section） */
-        p = src;
-        while (*p) {
-            size_t i = 0; while (*p && *p != '\n' && i < sizeof line - 1) line[i++] = *p++; line[i] = 0;
-            if (*p == '\n') p++;
-            process_line(c, line, 1, e); if (e->buf[0]) return -1;
-        }
+        if (run_pass(c, src, 1, e) != 0) return -1;
         return 0;
     }
     /* 布局段基址：.rodata+.data+.bss（RW）从 .text（RX）之后的
@@ -1172,13 +1173,7 @@ static int run_passes(struct asctx *c, const char *src, struct asm_err *e)
         if (s->defined) s->addr = c->base[s->sec] + s->addr;
     }
     /* 第二遍编码 */
-    c->cur = S_TEXT;
-    p = src;
-    while (*p) {
-        size_t i = 0; while (*p && *p != '\n' && i < sizeof line - 1) line[i++] = *p++; line[i] = 0;
-        if (*p == '\n') p++;
-        process_line(c, line, 1, e); if (e->buf[0]) return -1;
-    }
+    if (run_pass(c, src, 1, e) != 0) return -1;
     return 0;
 }
 
@@ -1547,6 +1542,239 @@ static char *replace_hlt(char *src, size_t srclen)
     free(src);
     tmp[o] = 0;
     return tmp;
+}
+
+
+/* ---------- PE32+ 输出（--target windows，docs/14 P2）----------
+ * 输入与 ELF 路径相同：codegen 发射的 Intel 语法汇编文本。固定 5 个节：
+ *   .text(RX) .rdata(R) .data(RW) .bss(RW，仅 VirtualSize) .idata(RW，导入表)
+ * 镜像基址 0x140000000；DllCharacteristics 只置 NX_COMPAT，不置 DYNAMIC_BASE ——
+ * 固定基址即无重定位，故不产 .reloc；导入表只有 KERNEL32 的 ExitProcess /
+ * GetStdHandle / WriteFile（运行时入口、退出、控制台出口各一个） */
+#define PE_IMAGE_BASE     0x140000000ull
+#define PE_SECTION_ALIGN  0x1000u
+#define PE_FILE_ALIGN     0x200u
+#define PE_HEADERS_SIZE   0x400u
+
+#define PE_IMPORT_COUNT 3
+static const char *const pe_import_names[PE_IMPORT_COUNT] = {
+    "ExitProcess", "GetStdHandle", "WriteFile"
+};
+static const char *const pe_import_syms[PE_IMPORT_COUNT] = {
+    "__imp_ExitProcess", "__imp_GetStdHandle", "__imp_WriteFile"
+};
+
+static uint32_t pe_align(uint32_t v, uint32_t a) { return (v + a - 1) & ~(a - 1); }
+
+int mc_pe_assemble(const char *asm_src, size_t srclen,
+                   char **out, size_t *outlen,
+                   char *errbuf, size_t errlen)
+{
+    if (!errbuf || !errlen) return -1;
+    errbuf[0] = 0;
+    char *src = (char *)malloc(srclen + 1);
+    if (!src) { snprintf(errbuf, errlen, "out of memory"); return -1; }
+    memcpy(src, asm_src, srclen); src[srclen] = 0;
+
+    struct asctx *c = (struct asctx *)calloc(1, sizeof *c);
+    struct asm_err e = {{0}};
+    /* Windows 目标不替换 hlt：入口与运行时退出序列直接发 ExitProcess */
+    if (run_pass(c, src, 0, &e) != 0) {
+        snprintf(errbuf, errlen, "%s", e.buf);
+        free(src); free(c); return -1;
+    }
+
+    /* ---- .idata 布局 ---- */
+    uint32_t ilt_off = 40;                                   /* 两个 20 字节导入描述符 */
+    uint32_t iat_off = ilt_off + (PE_IMPORT_COUNT + 1) * 8;
+    uint32_t hn_off = iat_off + (PE_IMPORT_COUNT + 1) * 8;
+    uint32_t hn[PE_IMPORT_COUNT];
+    uint32_t cur = hn_off;
+    for (int i = 0; i < PE_IMPORT_COUNT; i++) {
+        hn[i] = cur;
+        cur += 2 + (uint32_t)strlen(pe_import_names[i]) + 1;  /* Hint(2) + 名字 + NUL */
+        if (cur & 1) cur++;                                  /* 名字按偶地址对齐 */
+    }
+    uint32_t dll_off = cur;
+    cur += (uint32_t)strlen("KERNEL32.dll") + 1;
+    if (cur & 1) cur++;
+    uint32_t idata_size = cur;
+
+    uint32_t text_size = (uint32_t)c->count[S_TEXT].len;
+    uint32_t rdata_size = (uint32_t)c->count[S_RODATA].len;
+    uint32_t data_size = (uint32_t)c->count[S_DATA].len;
+    uint32_t bss_size = (uint32_t)c->count[S_BSS].len;
+
+    /* ---- 节清单：VirtualSize 为 0 的节不产（Windows 加载器拒绝空节，
+     * 实测「不是有效的 Win32 应用程序」）；.idata 恒有内容，总在末尾 ---- */
+    struct pe_sec {
+        const char *name;
+        int kind;            /* S_TEXT..S_BSS；-1 = .idata */
+        uint32_t vsize, chars;
+        uint32_t rva, raw_size, raw_off;
+    } secs[5];
+    int nsec = 0;
+    if (text_size)  secs[nsec++] = (struct pe_sec){".text",  S_TEXT,   text_size,  0x60000020u, 0, 0, 0};
+    if (rdata_size) secs[nsec++] = (struct pe_sec){".rdata", S_RODATA, rdata_size, 0x40000040u, 0, 0, 0};
+    if (data_size)  secs[nsec++] = (struct pe_sec){".data",  S_DATA,   data_size,  0xC0000040u, 0, 0, 0};
+    if (bss_size)   secs[nsec++] = (struct pe_sec){".bss",   S_BSS,    bss_size,   0xC0000080u, 0, 0, 0};
+    secs[nsec++] = (struct pe_sec){".idata", -1, idata_size, 0xC0000040u, 0, 0, 0};
+
+    /* ---- 节 RVA 与文件偏移（bss 只有 VirtualSize）---- */
+    uint32_t rva = PE_SECTION_ALIGN, off = PE_HEADERS_SIZE;
+    for (int i = 0; i < nsec; i++) {
+        secs[i].rva = rva;
+        if (secs[i].kind == S_BSS) {
+            secs[i].raw_size = 0;
+            secs[i].raw_off = 0;
+        } else {
+            secs[i].raw_size = pe_align(secs[i].vsize, PE_FILE_ALIGN);
+            secs[i].raw_off = off;
+            off += secs[i].raw_size;
+        }
+        rva = pe_align(rva + secs[i].vsize, PE_SECTION_ALIGN);
+    }
+    uint32_t image_size = rva;
+    uint32_t file_len = off;
+    uint32_t idata_rva = secs[nsec - 1].rva;
+    uint32_t idata_off = secs[nsec - 1].raw_off;
+    uint32_t code_raw = 0, init_raw = 0, base_code = PE_SECTION_ALIGN;
+    for (int i = 0; i < nsec; i++) {
+        if (secs[i].kind == S_TEXT) { code_raw = secs[i].raw_size; base_code = secs[i].rva; }
+        else if (secs[i].kind != S_BSS) init_raw += secs[i].raw_size;
+    }
+
+    /* ---- 段基址与符号地址 ---- */
+    c->base[S_TEXT] = c->base[S_RODATA] = c->base[S_DATA] = c->base[S_BSS] = c->base[S_META] = 0;
+    for (int i = 0; i < nsec; i++)
+        if (secs[i].kind >= 0) c->base[secs[i].kind] = PE_IMAGE_BASE + secs[i].rva;
+    for (struct asym *s = c->syms; s; s = s->next)
+        if (s->defined) s->addr = c->base[s->sec] + s->addr;
+    /* IAT 槽位：码生里的 call qword ptr [rip + __imp_*] 解析到 IAT 表项地址 */
+    for (int i = 0; i < PE_IMPORT_COUNT; i++)
+        def_sym(c, pe_import_syms[i], PE_IMAGE_BASE + idata_rva + iat_off + (uint64_t)i * 8, -1);
+
+    if (run_pass(c, src, 1, &e) != 0) {
+        snprintf(errbuf, errlen, "%s", e.buf);
+        free(src);
+        free(c->sec[S_TEXT].d); free(c->sec[S_RODATA].d); free(c->sec[S_DATA].d);
+        free(c->sec[S_BSS].d); free(c->sec[S_META].d);
+        { struct asym *s = c->syms; while (s) { struct asym *nx = s->next; free(s->name); free(s); s = nx; } }
+        free(c); return -1;
+    }
+    free(src);
+
+    struct asym *start = find_sym(c, "_start");
+    if (!start || !start->defined) {
+        snprintf(errbuf, errlen, "undefined symbol '_start'");
+        free(c->sec[S_TEXT].d); free(c->sec[S_RODATA].d); free(c->sec[S_DATA].d);
+        free(c->sec[S_BSS].d); free(c->sec[S_META].d);
+        { struct asym *s = c->syms; while (s) { struct asym *nx = s->next; free(s->name); free(s); s = nx; } }
+        free(c); return -1;
+    }
+    uint32_t entry_rva = (uint32_t)(start->addr - PE_IMAGE_BASE);
+
+    unsigned char *pe = (unsigned char *)calloc(1, file_len);
+    if (!pe) {
+        free(c->sec[S_TEXT].d); free(c->sec[S_RODATA].d); free(c->sec[S_DATA].d);
+        free(c->sec[S_BSS].d); free(c->sec[S_META].d);
+        { struct asym *s = c->syms; while (s) { struct asym *nx = s->next; free(s->name); free(s); s = nx; } }
+        free(c); snprintf(errbuf, errlen, "out of memory"); return -1;
+    }
+
+    /* ---- DOS 头（无 stub）与 NT 头 ---- */
+    pe[0] = 'M'; pe[1] = 'Z';
+    wr32_le(pe + 0x3C, 0x40);                       /* e_lfanew */
+    pe[0x40] = 'P'; pe[0x41] = 'E'; pe[0x42] = 0; pe[0x43] = 0;   /* PE signature */
+    unsigned char *coff = pe + 0x40 + 4;
+    wr16_le(coff + 0, 0x8664);                      /* IMAGE_FILE_MACHINE_AMD64 */
+    wr16_le(coff + 2, (uint16_t)nsec);              /* 非空节数（.idata 恒在） */
+    wr32_le(coff + 4, 0);                           /* TimeDateStamp */
+    wr32_le(coff + 8, 0);                           /* PointerToSymbolTable */
+    wr32_le(coff + 12, 0);                          /* NumberOfSymbols */
+    wr16_le(coff + 16, 0xF0);                       /* PE32+ 可选头 240 字节 */
+    wr16_le(coff + 18, 0x0022);                     /* EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE */
+
+    unsigned char *opt = coff + 20;
+    wr16_le(opt + 0, 0x20B);                        /* PE32+ */
+    opt[2] = 1;                                     /* MajorLinkerVersion */
+    opt[3] = 0;                                     /* MinorLinkerVersion */
+    wr32_le(opt + 4, code_raw);                     /* SizeOfCode */
+    wr32_le(opt + 8, init_raw);                     /* SizeOfInitializedData */
+    wr32_le(opt + 12, bss_size);                    /* SizeOfUninitializedData */
+    wr32_le(opt + 16, entry_rva);                   /* AddressOfEntryPoint（RVA） */
+    wr32_le(opt + 20, base_code);                   /* BaseOfCode */
+    wr64_le(opt + 24, PE_IMAGE_BASE);               /* ImageBase */
+    wr32_le(opt + 32, PE_SECTION_ALIGN);
+    wr32_le(opt + 36, PE_FILE_ALIGN);
+    wr16_le(opt + 40, 6); wr16_le(opt + 42, 0);     /* Major/MinorOperatingSystemVersion */
+    wr16_le(opt + 44, 0); wr16_le(opt + 46, 0);     /* Major/MinorImageVersion */
+    wr16_le(opt + 48, 6); wr16_le(opt + 50, 0);     /* Major/MinorSubsystemVersion */
+    wr32_le(opt + 52, 0);                           /* Win32VersionValue */
+    wr32_le(opt + 56, image_size);                  /* SizeOfImage */
+    wr32_le(opt + 60, PE_HEADERS_SIZE);             /* SizeOfHeaders */
+    wr32_le(opt + 64, 0);                           /* CheckSum */
+    wr16_le(opt + 68, 3);                           /* IMAGE_SUBSYSTEM_WINDOWS_CUI */
+    wr16_le(opt + 70, 0x0100);                      /* NX_COMPAT；无 DYNAMIC_BASE */
+    wr64_le(opt + 72, 0x100000);                    /* SizeOfStackReserve */
+    wr64_le(opt + 80, 0x1000);                      /* SizeOfStackCommit */
+    wr64_le(opt + 88, 0x100000);                    /* SizeOfHeapReserve */
+    wr64_le(opt + 96, 0x1000);                      /* SizeOfHeapCommit */
+    wr32_le(opt + 104, 0);                          /* LoaderFlags */
+    wr32_le(opt + 108, 16);                         /* NumberOfRvaAndSizes */
+    wr32_le(opt + 112 + 1 * 8, idata_rva);          /* 导入表 */
+    wr32_le(opt + 112 + 1 * 8 + 4, 40);
+    wr32_le(opt + 112 + 12 * 8, idata_rva + iat_off);      /* IAT */
+    wr32_le(opt + 112 + 12 * 8 + 4, (PE_IMPORT_COUNT + 1) * 8);
+
+    /* ---- 节表 ---- */
+    unsigned char *sh = opt + 0xF0;
+    for (int i = 0; i < nsec; i++) {
+        unsigned char *p = sh + i * 40;
+        size_t nl = strlen(secs[i].name);
+        if (nl > 8) nl = 8;
+        memcpy(p, secs[i].name, nl);
+        wr32_le(p + 8, secs[i].vsize);
+        wr32_le(p + 12, secs[i].rva);
+        wr32_le(p + 16, secs[i].raw_size);
+        wr32_le(p + 20, secs[i].raw_off);
+        wr32_le(p + 36, secs[i].chars);
+    }
+
+    /* ---- 节内容 ---- */
+    for (int i = 0; i < nsec; i++)
+        if (secs[i].kind >= 0 && secs[i].raw_size)
+            memcpy(pe + secs[i].raw_off, c->sec[secs[i].kind].d, secs[i].vsize);
+
+    /* ---- 导入表 ---- */
+    {
+        unsigned char *id = pe + idata_off;
+        /* 导入描述符 0：OriginalFirstThunk / TimeDateStamp / ForwarderChain / Name / FirstThunk */
+        wr32_le(id + 0, idata_rva + ilt_off);
+        wr32_le(id + 4, 0);
+        wr32_le(id + 8, 0);
+        wr32_le(id + 12, idata_rva + dll_off);
+        wr32_le(id + 16, idata_rva + iat_off);
+        /* 描述符 1 全 0（calloc 已保证） */
+        for (int i = 0; i < PE_IMPORT_COUNT; i++) {
+            uint64_t hint_rva = idata_rva + hn[i];
+            wr64_le(id + ilt_off + i * 8, hint_rva);
+            wr64_le(id + iat_off + i * 8, hint_rva);
+            unsigned char *h = id + hn[i];
+            wr16_le(h + 0, 0);                       /* Hint */
+            memcpy(h + 2, pe_import_names[i], strlen(pe_import_names[i]) + 1);
+        }
+        memcpy(id + dll_off, "KERNEL32.dll", strlen("KERNEL32.dll") + 1);
+    }
+
+    free(c->sec[S_TEXT].d); free(c->sec[S_RODATA].d); free(c->sec[S_DATA].d);
+    free(c->sec[S_BSS].d); free(c->sec[S_META].d);
+    { struct asym *s = c->syms; while (s) { struct asym *nx = s->next; free(s->name); free(s); s = nx; } }
+    free(c);
+
+    if (out) *out = (char *)pe; else free(pe);
+    if (outlen) *outlen = file_len;
+    return 0;
 }
 
 /* ---------- ET_REL 目标文件（规范 15.4）----------

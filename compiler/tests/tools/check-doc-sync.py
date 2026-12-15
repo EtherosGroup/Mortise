@@ -24,9 +24,9 @@ DOCS = os.path.join(os.path.dirname(ROOT), "docs")
 
 # 其他工具的开关（非编译器）：docs/tools/check-examples.mjs --two-paths/--report；
 # tests/fuzz/* --deep/--count/--seed/--keep；tests/tools/check-asm-parity.py --harness/--asan；
-# mutate_lib.py --base/--check-only
+# mutate_lib.py --base/--check-only；docs/13 的 --library 为自持对拍的库单元模式
 TOOL_FLAGS = {"--two-paths", "--report", "--deep", "--count", "--seed", "--keep", "--jobs", "--timeout",
-              "--harness", "--asan", "--base", "--check-only", "--dead", "--help"}
+              "--harness", "--asan", "--base", "--check-only", "--dead", "--help", "--library"}
 
 
 def read(p):

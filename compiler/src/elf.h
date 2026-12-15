@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* elf.h — 直接把后端生成的 Intel 语法汇编文本组装并链接为裸机 Tenon (x86_64) 静态 ELF
+/* elf.h — 直接把后端生成的 Intel 语法汇编文本组装为可执行产物
  *
- * 取代外部 "gcc -c + ld" 两步：本模块内置一个受限的 x86_64 汇编器 + ELF64 写入器，
+ * 取代外部 "gcc -c + ld" 两步：本模块内置一个受限的 x86_64 汇编器 +
+ * ELF64 写入器（ET_EXEC / ET_REL / ET_DYN）与 PE32+ 写入器，
  * 只覆盖 mortisec 后端实际发射的指令形式与段指令
  *
  * 输入：mc_codegen() 输出的汇编文本（与传给 gcc 的完全一致）
- * 输出：可执行的 ET_EXEC ELF bytes（malloc 缓冲，含符号表/节表）
+ * 输出：可执行 ELF / COFF 目标 / 共享对象 / PE32+ bytes（malloc 缓冲）
  */
 #ifndef MORTISE_ELF_H
 #define MORTISE_ELF_H
@@ -36,5 +37,14 @@ int mc_elf_assemble_obj(const char *asm_src, size_t srclen,
 int mc_elf_assemble_shared(const char *asm_src, size_t srclen,
                            char **out, size_t *outlen,
                            char *errbuf, size_t errlen);
+
+/* 把 asm 文本组装为 **PE32+ 可执行文件**（--target windows --elf，docs/14 P2）：
+ * 镜像基址 0x140000000、subsystem 3（console）、入口 _start、5 个节
+ * （.text/.rdata/.data/.bss/.idata）、导入表只有 KERNEL32 的
+ * ExitProcess / GetStdHandle / WriteFile；固定基址、无 .reloc
+ * 成功：*out 为新分配缓冲、*outlen 为字节数，返回 0；失败：返回 -1（错误写入 errbuf） */
+int mc_pe_assemble(const char *asm_src, size_t srclen,
+                   char **out, size_t *outlen,
+                   char *errbuf, size_t errlen);
 
 #endif /* MORTISE_ELF_H */

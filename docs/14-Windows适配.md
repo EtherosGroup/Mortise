@@ -10,7 +10,7 @@
 
 ## 1 现状盘点：Linux 依赖点
 
-判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 2` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P1 已落地（识别取值；分析与 JSON 模式照常，产物模式 `--elf`/`--obj`/`--shared`/`--emit` 报 `error: --target windows: PE32+ backend not implemented yet` 并以退出码 2 结束）；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
+判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 2` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P2 已落地：`--elf` 产出 PE32+ 最小可执行（入口 `_start`、退出 `ExitProcess`、控制台输出 `WriteFile`，均经 KERNEL32 导入表）；分析与 JSON 模式照常；`--obj`/`--shared`/`--emit` 仍报 `error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared/--emit are host/tenon only)` 并以退出码 2 结束；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
 
 ### 1.1 编译器运行时装配（compiler/src/codegen.c）
 
@@ -64,6 +64,15 @@
 | L39 | 全文 | 无 DOS stub、`IMAGE_NT_HEADERS64`、导入表、`.reloc`、`.pdata/.xdata` | Windows 加载器拒绝（实测 193） |
 
 小节合计：8 条
+
+P2 落地后（本轮）：
+
+| 编号 | 变化 |
+| --- | --- |
+| L32 | `elf.c` 增加 `mc_pe_assemble`，与 ELF 写入器共用同一受限汇编器与两遍扫描；只产 `.text`/`.rdata`/`.data`/`.bss`/`.idata` |
+| L34 | 入口改为 `AddressOfEntryPoint`（RVA），由 `_start` 符号地址减 `ImageBase` 得出 |
+| L38 | `replace_hlt` 只服务 host/tenon；Windows 目标的 `_start` 与运行时致命路径直接发 `ExitProcess` |
+| L39 | DOS 头 + `e_lfanew` + `IMAGE_NT_HEADERS64` + 5 个节 + 导入表已由写入器覆盖；`.reloc`/`.pdata`/`.xdata` 仍缺（固定基址、无异常展开） |
 
 ### 1.3 标准库宿主原语（stdlib/mortise）
 
@@ -146,6 +155,7 @@
 | 调用约定 | 内部 ABI 为 SysV（`rdi/rsi/rdx/rcx/r8/r9`、无 shadow space）；Win64 为 `rcx/rdx/r8/r9` + 32 字节 shadow；仅边界需 thunk |
 | 无对应物 | `fork`、`signalfd`、`rt_sigtimedwait`、`epoll`、`/dev/urandom`、fd 编号 |
 | 实测 | `ml64 /c` + `link /SUBSYSTEM:CONSOLE /ENTRY:start /NODEFAULTLIB` 可产出 0-CRT PE32+；`dumpbin /headers` 显示 `8664 machine (x64)` / `3 subsystem (Windows CUI)` / `4000 size of image`；`dumpbin /imports` 仅 `KERNEL32.dll` 的 `WriteFile` / `GetStdHandle`；控制台输出与退出码 7 均正常 |
+| 自产 PE（P2） | `s32 main() { return 7; }` + `--target windows --elf -o prog.exe` → 6 656 字节；`cmd /c prog.exe` 退出码 7；`dumpbin /headers` 显示 `8664 machine (x64)` / `1000 entry point (0000000140001000)` / `3 subsystem (Windows CUI)`；`dumpbin /imports` 为 KERNEL32 的 `ExitProcess` / `GetStdHandle` / `WriteFile`；`println("hi from PE")` 版本输出该行并以 3 退出 |
 
 ### 2.3 c）中间路线：COFF .obj + 外部 link.exe
 
@@ -183,7 +193,7 @@
 | --- | --- | --- | --- | --- |
 | P0 | 基线与门禁 | §1 的 57 条与 §4 实测值可复跑；`mortisec --version` 的 `abi 2` / `target host x86_64 little-endian` 不变 | 无 | `sys::` 新增原语未登记导致清单漂移 |
 | P1 | 目标开关 | `--target windows` 从 `unknown --target` 变为受控取值；分析与 JSON 模式照常，产物模式明确拒绝（已落地） | `main.c` 目标枚举与 usage、`codegen.h` 的 `MC_TARGET_WINDOWS`、后续 `codegen.c` / `elf.c` 分支 | host / tenon 两个分支已散布 40 余处，新增一维放大组合 |
-| P2 | PE32+ 最小可执行 | `s32 main() { return 7; }` → `.exe`；`cmd /c` 退出码 7；`dumpbin /headers` 显示 `8664 machine (x64)` / `3 subsystem` | PE 写入器、Windows 版 `_start`、`__sys_flush` 走 `WriteFile` | 加载失败只报 193 /「不是有效的 Win32 应用程序」，无字段级诊断 |
+| P2 | PE32+ 最小可执行（已落地） | `s32 main() { return 7; }` → `.exe`；`cmd /c` 退出码 7；`dumpbin /headers` 显示 `8664 machine (x64)` / `3 subsystem` | PE 写入器、Windows 版 `_start`、`__sys_flush` 走 `WriteFile` | 加载失败只报 193 /「不是有效的 Win32 应用程序」，无字段级诊断；空节会被加载器整体拒绝（已规避） |
 | P3 | 运行时原语（文件 / 时间 / 环境 / 堆） | `examples/hexdump.mortise` 或 `examples/wordcount.mortise` 在 Windows 读文件并输出，退出码与 Linux 一致 | `sys::` 在 Windows 目标改发 Win32；`io/fs` / `io/stdio` / `lang/system` 号表替换；`--heap-size` 映射到 `VirtualAlloc` 上限 | fd 与 HANDLE 语义、路径分隔符、UTF-16 与控制台代码页、错误码从 `-errno` 改为 `GetLastError` |
 | P4 | 并发与网络 | `sys::spawnThreadArg` 双线程计数与 join；`net/socket` 的 127.0.0.1 TCP echo | `clone`→`CreateThread`、`futex`→`WaitOnAddress`、`socket`→`ws2_32`（`WSAStartup` / `SOCKET`）、`poll/epoll`→`WSAPoll` / IOCP | 无 `fork` 对应物（`lang/process` 的 `spawn` 语义需重定义）；`signalfd` 无对应物 |
 | P5 | 宿主工具链（`mortisec` 本体与 Kerf） | `mortisec.exe` 对 `examples/` 完成 `--check`；Kerf 完成一次 build | `main.c` / `lib.c` 的 POSIX 调用替换（`opendir` / `readdir` / `stat` / `fork` / `execv` / `waitpid`）、构建脚本、Kerf 实现 | 编译器宿主层覆盖 `--lib` / `--libdir` / `--stdlib` / `--deps-json` 的文件枚举路径 |
@@ -235,6 +245,10 @@
 | E10 | GNU 工具缺失 | `Get-Command` 扫 `C:\Program Files\Git\usr\bin` | 有 `bash` / `sh` / `grep` / `sed`；无 `ld` / `objdump` / `as` / `make` | `--emit` + `gcc/ld` 路径在 VM 内不可用 |
 | E11 | 网络与安装能力 | `curl` + `winget` 版本命令 | HTTP 200、302；winget 1.29.380 | 可装工具（未装） |
 | E12 | 共享盘 | 列 `Z:\` | 可列目录（`relay` / `win-test` / `BloomeryGUI`）；只读 | 只作文件投递 |
+| E13 | 自产 PE 退出码 | `--target windows --elf` 产 `prog.exe`（6 656 B），scp 到 `C:\Windows\Temp` 后 `cmd /c prog.exe` | `CMD_EXIT=7` | 入口与 `ExitProcess` 链正确 |
+| E14 | 自产 PE 头 | `dumpbin /headers prog.exe` / `dumpbin /imports prog.exe` | `8664 machine (x64)` / `1000 entry point (0000000140001000)` / `3 subsystem (Windows CUI)` / `IMP KERNEL32.dll` + `ExitProcess` / `GetStdHandle` / `WriteFile` | PE32+ / console / 导入表正确 |
+| E15 | 自产 PE 控制台输出 | `println("hi from PE")` 的 PE 版本 | 输出 `hi from PE`，退出码 3 | `__sys_flush` → `__win_write`（`GetStdHandle` + `WriteFile`）可用 |
+| E16 | 空节拒载 | 手写汇编只含 `.text`/`.data`/`.idata` 时，写入器仍补空 `.rdata`/`.bss`（修复前） | `CreateProcess` 193 /「不是有效的 Win32 应用程序」 | 空节必须不产；已改为按 `VirtualSize` 过滤 |
 
 ### 4.3 待验证
 
@@ -242,17 +256,80 @@
 | --- | --- |
 | WSL1 下的 ELF 执行与 syscall 覆盖 | 需启用可选特性并重启 VM |
 | WSL2 | 需 `nested-hw-virt=on`（VM 关机）+ 双特性 + 发行版 |
-| 自写 COFF 与 `link.exe` 兼容性 | 需 COFF 写入器 |
+| 自写 COFF 与 `link.exe` 兼容性 | 需 COFF 写入器（`--target windows --obj` 仍拒绝） |
 | MinGW-w64 / MSYS2 下的 `--emit` 第二路径 | 需 winget 安装（未装） |
-| PE 的控制台编码（UTF-8 vs 代码页 936） | 需 PE 版 `print` |
+| PE 的控制台编码（UTF-8 vs 代码页 936） | 需 PE 版 `print` 的代码页处理 |
+| PE 的 argv / 环境变量 | `_start` 暂不读 `GetCommandLineW`；`__envp` 置 0（P3） |
+| PE 的 `.reloc` / ASLR | 固定基址 `0x140000000`、`DllCharacteristics` 不置 `DYNAMIC_BASE` |
+| PE 的 `.pdata` / `.xdata`（x64 unwind） | P2 不含异常展开；运行时异常路径按 `ExitProcess` 退出 |
 | `mortisec.exe` | 需编译器宿主层移植 |
 
 ## 5 立即可做的三件事（本仓库内）
 
 | 事项 | 落点 | 内容 | 验收 |
 | --- | --- | --- | --- |
-| 产物契约用例 | `compiler/tests/tools/elf-contract.py` + `compiler/Makefile` 的 `test-elf-contract` | 解析 `--elf` 产物：ET_EXEC、`e_entry` = `_start`、2 个 `PT_LOAD`、首个 `PT_LOAD` 虚拟地址 `0x401000`；解析 `--obj` 产物：ET_REL、`.rela.text` 与 `.mortise` 存在；`--target windows` 拒绝 | `make test-elf-contract`；已接入 `make test` |
-| `--target windows` 取值用例 | `compiler/Makefile` 的 `test-cli` + `tests/tools/elf-contract.py` | 断言 `error: --target windows: PE32+ backend not implemented yet`、退出码 2（P1 已落地）；P2 起改为正向用例 | `make test-cli` / `make test-elf-contract` |
+| 产物契约用例 | `compiler/tests/tools/elf-contract.py` + `compiler/Makefile` 的 `test-elf-contract` | 解析 `--elf` 产物：ET_EXEC、`e_entry` = `_start`、2 个 `PT_LOAD`、首个 `PT_LOAD` 虚拟地址 `0x401000`；解析 `--obj` 产物：ET_REL、`.rela.text` 与 `.mortise` 存在；P2 起解析 `--target windows --elf` 产物：PE 签名、machine 0x8664、PE32+ magic、subsystem 3、节表与入口、导入表（KERNEL32 三函数）、IAT，及三种产物模式拒绝 | `make test-elf-contract`；已接入 `make test` |
+| `--target windows` 取值用例 | `compiler/Makefile` 的 `test-cli` + `tests/tools/elf-contract.py` | P1：`error: --target windows: PE32+ backend not implemented yet`、退出码 2；P2：`--elf` 产出 `pei-x86-64`，`--obj`/`--shared`/`--emit` 报 `only --elf is supported` 并退出 2 | `make test-cli` / `make test-elf-contract` |
 | PE 样板脚本 | `docs/tools/pe-sample.ps1` | 固化 `ml64 /c` → `link /SUBSYSTEM:CONSOLE /ENTRY:start /NODEFAULTLIB` 两步；断言 `dumpbin /headers` 的 `8664 machine (x64)` / `3 subsystem`、`dumpbin /imports` 的 KERNEL32 三个导入、运行输出与退出码 | `powershell -ExecutionPolicy Bypass -File docs/tools/pe-sample.ps1 -OutDir <目录>`；2026-12-15 在 VM 实测通过（输出 `PE sample: ok`） |
 
 三件事均不改编译器源码、不改标准库、不改现有测试
+
+## 6 P2 落地记录（PE32+ 最小可执行）
+
+### 6.1 产物布局
+
+| 项 | 值 |
+| --- | --- |
+| 镜像基址 / 节对齐 / 文件对齐 | `0x140000000` / `0x1000` / `0x200` |
+| 头 | DOS 头 64 字节（无 stub，`e_lfanew = 0x40`）+ `PE\0\0` + COFF（machine `0x8664`、PE32+ 可选头 `0xF0`）+ 节表 |
+| 节 | `.text`(RX) / `.rdata`(R) / `.data`(RW) / `.bss`(RW，仅 `VirtualSize`) / `.idata`(RW) |
+| 导入 | `KERNEL32.dll` 的 `ExitProcess` / `GetStdHandle` / `WriteFile`；ILT + IAT + hint/name；`DataDirectory[1]` 与 `[12]` |
+| 入口 | `_start` 的 RVA（最小例 `0x1000`） |
+| 重定位 | 无（固定基址；`DllCharacteristics` 只置 `NX_COMPAT`，不置 `DYNAMIC_BASE`） |
+| 最小例体积 | 6 656 字节；`SizeOfImage = 0x56000`（运行时 `.bss` 约 320 KiB） |
+| 空节 | `VirtualSize` 为 0 的节不产（加载器拒绝空节，见 §4.2 E16） |
+
+写入器为 `compiler/src/elf.c` 的 `mc_pe_assemble`：与 ELF 路径共用同一受限汇编器（`run_pass` 两遍扫描），
+第一遍后按节计量排 RVA/文件偏移、定义 `__imp_*` 符号，第二遍编码；随后写头、节表、节内容与导入表
+
+### 6.2 入口与退出
+
+- `_start`（Windows）：`and rsp, -16` → `__envp = 0` → `edi = 0`（无 argv）→ `call main` →
+  `push rax; call __sys_flush; pop rax` → `mov ecx, eax` → `call qword ptr [rip + __imp_ExitProcess]`；
+  不读栈上 argc/argv/envp（PE 入口不按 SysV 栈布局进入）
+- `emit_exit_code`：host `exit(60)`、tenon `SYS_EXIT(28)`、windows `mov ecx,<code>` + `ExitProcess`；
+  未捕获异常 / 双重释放 / OOM / 越界 / 空引用 / 泄漏检查的退出路径同此
+- 控制台：`__sys_flush` 与 `__sys_out` 的超大块路径走 `__win_write`（内部 SysV → Win64 thunk：
+  `GetStdHandle` + `WriteFile`，`lpOverlapped` 置 0）；`rt_write_err` 经同一 thunk 写 stderr
+- 进程参数、环境、堆、文件、时间、线程、网络仍走 Linux 系统调用（P3 / P4）
+
+### 6.3 测试
+
+- `tests/tools/elf-contract.py`：新增 PE 断言（签名 / machine / PE32+ magic / subsystem / 节表 / 入口 /
+  `SizeOfImage` / `SizeOfHeaders` / 节 RVA 顺序 / 文件边界 / 导入 DLL 与三个函数 / IAT / 三种产物模式拒绝 / `--check`）；
+  Linux 侧运行，不依赖 VM
+- `compiler/Makefile` 的 `test-cli`：`--elf --target windows` 产出 `pei-x86-64`；
+  `--obj` / `--shared` / `--emit` 报 `only --elf is supported` 并退出 2
+- VM 侧证据：§4.2 E13–E15
+
+### 6.4 复现
+
+```bash
+cd compiler
+printf 's32 main() { return 7; }\n' > /tmp/min.mortise
+./build/mortisec --elf --target windows /tmp/min.mortise -o /tmp/prog.exe
+scp -F ~/.ssh/config /tmp/prog.exe 'winvm:C:/Windows/Temp/prog.exe'
+# VM：cmd /c prog.exe → 7；dumpbin /headers prog.exe / dumpbin /imports prog.exe
+```
+
+### 6.5 剩余限制
+
+| 项 | 状态 |
+| --- | --- |
+| 产物模式 | `--target windows` 只放行 `--elf`；`--obj`/`--shared` 需 COFF 写入器 |
+| 重定位 / ASLR | 固定基址，无 `.reloc`；加载地址冲突时加载器拒绝 |
+| 异常展开 | 无 `.pdata`/`.xdata`；异常路径只保证退出码 |
+| argv / 环境变量 | `_start` 不读 `GetCommandLineW`，`__envp = 0` |
+| 运行时原语 | 堆 / 文件 / 时间 / 环境 / 线程 / 网络仍为 Linux 号（P3 / P4） |
+| 控制台代码页 | 未处理（UTF-8 与代码页 936 的差异留给 P3） |
+

@@ -32,10 +32,12 @@ void mc_codegen_set_opt(int on);
  *   MC_TARGET_TENON   Tenon 内核用户态：Tenon 的 ELF 加载器（kernel/elf/elf.c）只设置
  *                     rip=e_entry 与 rsp=栈顶-8，**不构造 argc/argv**；退出用 SYS_EXIT(28)，
  *                     控制台输出用 SYS_MORTISE_WRITE(11)（NUL 结尾字符串）
+ *   MC_TARGET_WINDOWS PE32+：加载器不构造 argc/argv；退出用 KERNEL32!ExitProcess，
+ *                     控制台输出用 KERNEL32!GetStdHandle + WriteFile（IAT 槽 __imp_*）
  * 差异只影响入口与运行时致命路径的少量汇编；语言语义与生成代码主体完全一致 */
 #define MC_TARGET_HOST  0
 #define MC_TARGET_TENON 1
-#define MC_TARGET_WINDOWS 2   /* 仅识别取值；PE 后端未实现 */
+#define MC_TARGET_WINDOWS 2   /* PE32+ 可执行（--elf，docs/14 P2） */
 void mc_codegen_set_target(int t);
 
 #endif /* MORTISE_CODEGEN_H */
