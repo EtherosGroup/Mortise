@@ -30,9 +30,9 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 209 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+    sema     SEMA_COVERED 列出的 256 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
              注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
-             接口实现与覆写 36、实例化约束 1、copy 析构 1）
+             接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47）
     codegen  全部 466 个正例
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
@@ -66,7 +66,7 @@ GROUPS = [
 
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
 # 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
-# 接口实现与覆写 36、实例化约束 1、copy 析构 1）
+# 接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -287,6 +287,55 @@ SEMA_COVERED = {
     "override_sig",
     "override_sig_mismatch",
     "instantiate_rules",
+    # 移动 / 借用 / 未初始化：移出与重初始化、借用冲突与生命周期、未初始化标量与拥有数组、
+    # 条件分支/循环/switch/try 汇合、getter 字段消费、数组字面量拥有元素
+    "arr_move_use_after",
+    "array_literal_own_use_moved",
+    "borrow_after_move",
+    "borrow_conflict_double_mut",
+    "borrow_conflict_mutable",
+    "borrow_expr_conflict",
+    "borrow_move_while_borrowed",
+    "borrow_moved_arg",
+    "cannot_move_while_borrowed",
+    "foreach_borrow_move_out",
+    "foreach_move_nonarray",
+    "foreach_move_use_after",
+    "getter_moved_twice",
+    "getter_moved_twice_annot",
+    "loop_move_field_reuse",
+    "loop_move_reuse",
+    "move_array_while_borrowed",
+    "move_bare_field",
+    "move_field_while_borrowed",
+    "move_while_borrowed",
+    "move_while_borrowed_assign",
+    "mut_borrow_after_immut_expr",
+    "own_borrow_mut",
+    "own_move",
+    "own_move_borrowed",
+    "own_param",
+    "owning_arr_read_other_elem",
+    "owning_arr_read_uninit_decl",
+    "owning_arr_read_uninit_new",
+    "owning_arr_read_uninit_rt",
+    "place_move_alias",
+    "place_move_ref_root",
+    "place_move_this",
+    "place_move_uninit",
+    "place_move_use_after",
+    "ref_borrow",
+    "uninit_class",
+    "uninit_if_join",
+    "uninit_loop",
+    "uninit_scalar",
+    "uninit_switch",
+    "uninit_try",
+    "use_after_move_getter",
+    "use_moved_field",
+    "use_moved_field_root",
+    "use_moved_value_read",
+    "use_moved_value_twice",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因
