@@ -30,11 +30,13 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 316 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+    sema     SEMA_COVERED 列出的 354 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
              注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
              接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47、
              泛型实参与声明要求 31、命名空间/库/导入 9、copy 析构 construct 5、
-             构造器与 super 5、final 字段与只读引用 9、枚举构造器 1）
+             构造器与 super 5、final 字段与只读引用 9、枚举构造器 1、
+             栈数组与临时数组 7、动态线程参数 5、iteration 契约 5、继承与接口环 4、
+             枚举 3、控制流 4、临时对象字段悬空 3、其余零散 7）
     codegen  全部 466 个正例
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
@@ -70,7 +72,9 @@ GROUPS = [
 # 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
 # 接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47、
 # 泛型实参与声明要求 31、命名空间/库/导入 9、copy 析构 construct 5、
-# 构造器与 super 5、final 字段与只读引用 9、枚举构造器 1）
+# 构造器与 super 5、final 字段与只读引用 9、枚举构造器 1、
+# 栈数组与临时数组 7、动态线程参数 5、iteration 契约 5、继承与接口环 4、
+# 枚举 3、控制流 4、临时对象字段悬空 3、其余零散 7）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -407,6 +411,52 @@ SEMA_COVERED = {
     "final_ref_method_mutate",
     # 枚举构造器
     "overload_enum_ctor",
+    # 栈数组与临时数组：定长栈数组返回/传参/存字段、升序填充
+    "arr_ret_stack",
+    "arr_ret_stack_local",
+    "arr_ret_stack_local2",
+    "arr_temp_arg",
+    "stack_arr_field",
+    "array_literal_fill_bad",
+    "array_literal_fill_order",
+    # 动态线程参数：spawnThreadArg/joinThreadArg 入口、引用与 ThreadSafe 约束
+    "join_thread_arg_bad",
+    "spawn_thread_arg_bad_arg",
+    "spawn_thread_arg_bad_entry",
+    "spawn_thread_arg_by_value",
+    "spawn_thread_arg_not_threadsafe",
+    # iteration 契约：foreach 迭代借用、类实现体、接口纯声明、多声明与接口实现检查
+    "iteration_borrow",
+    "iteration_class_no_body",
+    "iteration_iface_body",
+    "iteration_multi",
+    "iteration_unimpl",
+    # 继承与接口环：自环与互环
+    "inheritance_cycle",
+    "inheritance_self_cycle",
+    "interface_cycle",
+    "interface_self_cycle",
+    # 枚举：常量表达式、extends 目标、枚举值移入拥有型目标
+    "enum_const_expr",
+    "enum_extend_nonenum",
+    "enum_move_to_iface",
+    # 控制流：break/continue 位置范围与 catch 子句上限
+    "break_outside_loop",
+    "continue_in_switch",
+    "continue_outside_loop",
+    "too_many_catches",
+    # 临时对象字段悬空：读/写链式字段
+    "lvalue_temp_field_dangle",
+    "temp_class_field_dangle",
+    "temp_field_nav",
+    # 其余零散：类指针写、裸字段赋值、显式转换、类名作值、未知父类、变参位置
+    "assign_class_ptr",
+    "bare_field_assign",
+    "cast_no_transform",
+    "cast_ptr_narrow",
+    "type_as_value",
+    "unknown_base_single_error",
+    "varargs_not_last",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因
