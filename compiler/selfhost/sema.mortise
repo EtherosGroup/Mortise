@@ -663,6 +663,8 @@ class Node {
     public s32 ncl;
     /* 泛型方法声明处已报错（调用点不补级联） */
     public s32 genericBad;
+    /* 声明或引用是否被用到（--warnings 的未使用判定） */
+    public s32 used;
     /* 合并单元内的源文件序号 */
     public s32 unit;
     /* --lib 外部声明附加字段：元数据符号 / 声明包与命名空间 / 解析后的父类与接口 /
@@ -1283,6 +1285,7 @@ class Parser {
         n.nln = 0;
         n.ncl = 0;
         n.genericBad = 0;
+        n.used = 0;
         return n;
     }
 
@@ -2665,7 +2668,7 @@ class Parser {
         Node v = this.mk(kNVarDecl());
         v.ty = this.parseType();
         s32 nm = this.expectIdent();
-        if (nm >= 0) { v.s1 = this.tokenText(nm); }
+        if (nm >= 0) { v.s1 = this.tokenText(nm); v.nln = this.tl[nm]; v.ncl = this.tc[nm]; }
         n.a = v;
         if (this.tokIs(0, "in")) { this.adv(); }
         if (this.tokIs(0, "move")) {
@@ -2685,10 +2688,12 @@ class Parser {
     }
 
     public Node parseSwitch() {
+        s32 stk = this.curTok();
         this.curTok();
         this.adv();
         this.expectPunct(kOpLParen());
         Node n = this.mk(kNSwitch());
+        if (stk >= 0) { n.ln = this.tl[stk]; n.cl = this.tc[stk]; }
         n.a = this.parseExpr();
         this.expectPunct(kOpRParen());
         this.expectPunct(kOpLBrace());
@@ -2700,7 +2705,9 @@ class Parser {
                 stop = true;
                 break;
             }
+            s32 ctk = this.curTok();
             Node ca = this.mk(kNCase());
+            if (ctk >= 0) { ca.ln = this.tl[ctk]; ca.cl = this.tc[ctk]; }
             if (this.kindIs(0, kTkKwCase())) {
                 this.adv();
                 ca.a = this.parseExpr();
@@ -2743,11 +2750,13 @@ class Parser {
             this.adv();
             this.expectPunct(kOpLParen());
             Node c = this.mk(kNCatch());
-            this.curTok();
+            s32 ctk2 = this.curTok();
+            if (ctk2 >= 0) { c.ln = this.tl[ctk2]; c.cl = this.tc[ctk2]; }
             if (this.punctIs(0, kOpEllipsis())) {
                 this.adv();
             } else {
                 c.ty = this.parseType();
+                if (c.ty != null) { c.ln = c.ty.ln; c.cl = c.ty.cl; }
                 s32 vn = this.expectIdent();
                 if (vn >= 0) { c.s1 = this.tokenText(vn); }
             }
@@ -2837,7 +2846,7 @@ class Parser {
         }
         v.ty = this.parseType();
         s32 nm = this.expectIdent();
-        if (nm >= 0) { v.s1 = this.tokenText(nm); }
+        if (nm >= 0) { v.s1 = this.tokenText(nm); v.nln = this.tl[nm]; v.ncl = this.tc[nm]; }
         if (this.punctIs(0, kOpAssign())) {
             this.adv();
             v.a = this.parseExpr();
@@ -4901,6 +4910,8 @@ class Decl {
     public s32 cl;
     public s32 unit;
     public s32 access;
+    /* 是否被引用（--warnings 的未使用类/函数判定） */
+    public s32 used;
 
     public Decl(s32 k, char[] n, char[] nsq, Node* nd, s32 l, s32 c) {
         this.kind = k;
@@ -4911,6 +4922,7 @@ class Decl {
         this.cl = c;
         this.unit = 0;
         this.access = 0;
+        this.used = 0;
     }
 }
 
@@ -4976,6 +4988,7 @@ class ImportEnt {
     public s32 ln;
     public s32 cl;
     public s32 unit;
+    public s32 used;
 
     public ImportEnt(s32 k) {
         this.kind = k;
@@ -4984,6 +4997,7 @@ class ImportEnt {
         this.ln = 0;
         this.cl = 0;
         this.unit = 0;
+        this.used = 0;
     }
 }
 
@@ -5027,6 +5041,10 @@ class Binding {
     public u64 elemsWritten;
     public bool isParam;
     public bool isIter;
+    /* --warnings：被读取过 / 声明位置（名字 token 行列） */
+    public bool used;
+    public s32 declLn;
+    public s32 declCl;
 
     public Binding(char[] n) {
         this.name = n;
@@ -5042,6 +5060,9 @@ class Binding {
         this.elemsWritten = 0;
         this.isParam = false;
         this.isIter = false;
+        this.used = false;
+        this.declLn = 0;
+        this.declCl = 0;
     }
 }
 
@@ -5236,12 +5257,15 @@ class Diag {
     public s32 line;
     public s32 col;
     public char[] msg;
+    /* 0 = 错误 / 1 = 警告（--warnings） */
+    public s32 warn;
 
     public Diag(char[] f, s32 l, s32 c) {
         this.file = f;
         this.line = l;
         this.col = c;
         this.msg = null;
+        this.warn = 0;
     }
 }
 
@@ -5409,6 +5433,19 @@ class IntVal {
 
     public IntVal() {
         this.v = 0;
+        this.ok = false;
+    }
+}
+
+/* 整数类型的取值范围（常量窄化/比较警告用） */
+class IntRange {
+    public s64 lo;
+    public s64 hi;
+    public bool ok;
+
+    public IntRange() {
+        this.lo = 0;
+        this.hi = 0;
         this.ok = false;
     }
 }
@@ -5599,6 +5636,12 @@ class Sema {
     public DeclTable decls;
     public s32 hasImports;
     public s32 json;
+    public s32 warnings;
+    public s32 warningsAsErrors;
+    public s32 warnCount;
+    public s32 suppressClassUsed;
+    public s32 enumPrechecked;
+    public s32 ifaceDupBad;
     public s32 errors;
     public DiagList diags;
     public DiagList unimpl;
@@ -5649,7 +5692,7 @@ class Sema {
     public s32 libLoaded;
 
 
-    public Sema(Seq roots, char[] path, s32 json, LibTable* tab) {
+    public Sema(Seq roots, char[] path, s32 json, LibTable* tab, s32 warnOn, s32 warnErr) {
         this.roots = roots;
         this.libTab = tab;
         this.libLoaded = 0;
@@ -5659,6 +5702,12 @@ class Sema {
         this.decls = new DeclTable(16);
         this.hasImports = 0;
         this.json = json;
+        this.warnings = warnOn;
+        this.warningsAsErrors = warnErr;
+        this.warnCount = 0;
+        this.suppressClassUsed = 0;
+        this.enumPrechecked = 0;
+        this.ifaceDupBad = 0;
         this.errors = 0;
         this.diags = new DiagList(16);
         this.unimpl = new DiagList(8);
@@ -5781,11 +5830,344 @@ class Sema {
         this.diags.add(d);
     }
 
+    /* 警告行：stderr、不影响退出码；默认关闭（--warnings） */
+    public void warning(s32 line, s32 col, char[] msg) {
+        if (this.warnings == 0) { return; }
+        if (line <= 0) { line = 1; }
+        this.warnCount = this.warnCount + 1;
+        Diag d = new Diag(this.ef, line, col);
+        d.msg = copyStr(msg);
+        d.warn = 1;
+        this.diags.add(d);
+    }
+
     public void markUnimpl(s32 line, s32 col, char[] what) {
         if (line <= 0) { line = 1; }
         Diag d = new Diag(this.ef, line, col);
         d.msg = what;
         this.unimpl.add(d);
+    }
+
+    /* ---------- 警告辅助 ---------- */
+
+    public bool intBounds(char[] name, IntRange& r) {
+        r.ok = false;
+        if (name == null) { return false; }
+        if (litEq(name, "u8")) { r.lo = 0; r.hi = 255; r.ok = true; return true; }
+        if (litEq(name, "s8")) { r.lo = 0 - 128; r.hi = 127; r.ok = true; return true; }
+        if (litEq(name, "u16")) { r.lo = 0; r.hi = 65535; r.ok = true; return true; }
+        if (litEq(name, "s16")) { r.lo = 0 - 32768; r.hi = 32767; r.ok = true; return true; }
+        if (litEq(name, "u32")) { r.lo = 0; r.hi = 4294967295; r.ok = true; return true; }
+        if (litEq(name, "s32")) { r.lo = 0 - 2147483648; r.hi = 2147483647; r.ok = true; return true; }
+        if (litEq(name, "char")) { r.lo = 0; r.hi = 255; r.ok = true; return true; }
+        return false;
+    }
+
+    /* 只认字面量与一元正负号：复杂常量折叠可能含未定义运算，不参与窄化警告 */
+    public bool constLiteralInt(Node& n, IntVal& out) {
+        out.ok = false;
+        out.v = 0;
+        if (n == null) { return false; }
+        Node* rp = this.realExpr(n);
+        if (rp == null) { return false; }
+        Node& x = *rp;
+        if (x.kind == kNIntLit()) { out.v = x.ival; out.ok = true; return true; }
+        if (x.kind == kNCharLit()) {
+            if (x.s1 == null) { return false; }
+            char[] t = x.s1;
+            if (t[0] == 0) { return false; }
+            if (t[1] == 92 && t[2] != 0) {
+                s32 e = t[2];
+                s32 v = e;
+                if (e == 110) { v = 10; }
+                else if (e == 116) { v = 9; }
+                else if (e == 114) { v = 13; }
+                else if (e == 48) { v = 0; }
+                out.v = v;
+                out.ok = true;
+                return true;
+            }
+            out.v = (s32)t[1] & 255;
+            out.ok = true;
+            return true;
+        }
+        if (x.kind == kNUnary()) {
+            if (x.a == null) { return false; }
+            Node& xa = x.a;
+            IntVal a = new IntVal();
+            if (!this.constLiteralInt(xa, a)) { return false; }
+            if (x.op == kOpMinus()) { out.v = 0 - a.v; out.ok = true; return true; }
+            if (x.op == kOpPlus()) { out.v = a.v; out.ok = true; return true; }
+        }
+        return false;
+    }
+
+    public bool addOvf(s64 a, s64 b, IntVal& out) {
+        if (b > 0 && a > 9223372036854775807 - b) { return true; }
+        if (b < 0 && a < (0 - 9223372036854775807 - 1) - b) { return true; }
+        out.v = a + b;
+        out.ok = true;
+        return false;
+    }
+
+    public bool subOvf(s64 a, s64 b, IntVal& out) {
+        if (b > 0 && a < (0 - 9223372036854775807 - 1) + b) { return true; }
+        if (b < 0 && a > 9223372036854775807 + b) { return true; }
+        out.v = a - b;
+        out.ok = true;
+        return false;
+    }
+
+    public bool mulOvf(s64 a, s64 b, IntVal& out) {
+        if (a == 0 || b == 0) { out.v = 0; out.ok = true; return false; }
+        if (a == (0 - 1) && b == (0 - 9223372036854775807 - 1)) { return true; }
+        if (b == (0 - 1) && a == (0 - 9223372036854775807 - 1)) { return true; }
+        s64 r = a * b;
+        if (r / b != a) { return true; }
+        out.v = r;
+        out.ok = true;
+        return false;
+    }
+
+    /* 常量 + - * 折叠（溢出即失败）：只用于算术溢出警告 */
+    public bool constFoldInt(Node& n, IntVal& out) {
+        out.ok = false;
+        out.v = 0;
+        if (n == null) { return false; }
+        Node* rp = this.realExpr(n);
+        if (rp == null) { return false; }
+        Node& x = *rp;
+        if (x.kind == kNIntLit()) { out.v = x.ival; out.ok = true; return true; }
+        if (x.kind == kNUnary()) {
+            if (x.a == null) { return false; }
+            Node& xa = x.a;
+            IntVal a = new IntVal();
+            if (!this.constFoldInt(xa, a)) { return false; }
+            if (x.op == kOpMinus()) { out.v = 0 - a.v; out.ok = true; return true; }
+            if (x.op == kOpPlus()) { out.v = a.v; out.ok = true; return true; }
+            return false;
+        }
+        if (x.kind != kNBinary()) { return false; }
+        if (x.op != kOpPlus() && x.op != kOpMinus() && x.op != kOpStar()) { return false; }
+        if (x.a == null || x.b == null) { return false; }
+        Node& xa2 = x.a;
+        Node& xb2 = x.b;
+        IntVal a2 = new IntVal();
+        IntVal b2 = new IntVal();
+        if (!this.constFoldInt(xa2, a2) || !this.constFoldInt(xb2, b2)) { return false; }
+        if (x.op == kOpPlus()) { return this.addOvf(a2.v, b2.v, out) == false; }
+        if (x.op == kOpMinus()) { return this.subOvf(a2.v, b2.v, out) == false; }
+        return this.mulOvf(a2.v, b2.v, out) == false;
+    }
+
+    /* 隐式转换的常量越界：类型相容时才调用 */
+    public void warnConstFits(Type& dst, Node& rhs, char[] what) {
+        if (this.warnings == 0) { return; }
+        if (dst == null || dst.tkind != kTyPrimary() || dst.name == null) { return; }
+        IntRange r = new IntRange();
+        if (!this.intBounds(dst.name, r)) { return; }
+        IntVal v = new IntVal();
+        if (!this.constLiteralInt(rhs, v)) { return; }
+        if (v.v >= r.lo && v.v <= r.hi) { return; }
+        Out o = new Out(320);
+        if (what != null) { o.putStr(what); o.putLit(": "); }
+        o.putLit("constant ");
+        o.num64(v.v);
+        o.putLit(" does not fit in '");
+        o.putStr(dst.name);
+        o.putLit("' (range ");
+        o.num64(r.lo);
+        o.putLit("..");
+        o.num64(r.hi);
+        o.putLit("); the value is truncated to the low bits (规范未定义，实现行为)");
+        Node* rp2 = this.realExpr(rhs);
+        if (rp2 != null) { this.warning((*rp2).ln, (*rp2).cl, o.toStr()); }
+        else { this.warning(rhs.ln, rhs.cl, o.toStr()); }
+    }
+
+    /* bool 字面量值：-1 = 不是字面量 / 0 = false / 1 = true */
+    public s32 boolLitVal(Node& n) {
+        Node* rp = this.realExpr(n);
+        if (rp == null) { return -1; }
+        Node& x = *rp;
+        if (x.kind != kNBoolLit() || x.s1 == null) { return -1; }
+        if (litEq(x.s1, "true")) { return 1; }
+        if (litEq(x.s1, "false")) { return 0; }
+        return -1;
+    }
+
+    public void markTypeParam(char[] name) {
+        if (name == null) { return; }
+        s32 i = 0;
+        while (i < this.ntps) {
+            Binding& b = this.tps[i];
+            if (b != null && b.name != null && strEq(b.name, name)) {
+                b.used = true;
+                if (b.pnode != null) { (*b.pnode).used = 1; }
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    public void markDeclByNode(Node& n) {
+        s32 i = 0;
+        while (i < this.decls.n) {
+            Decl& d = this.decls.items[i];
+            if (d.node == &n) { d.used = 1; return; }
+            i = i + 1;
+        }
+    }
+
+    public void markClassByType(Type& t) {
+        if (t == null || t.tkind != kTyPrimary() || t.name == null || isBasicTypeName(t.name)) { return; }
+        if (t.res != null) {
+            Node& rn = *t.res;
+            this.markClassNodeUsed(rn);
+            return;
+        }
+        s32 di = this.findTop(t.name);
+        if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
+            Node* dnp = this.decls.items[di].node;
+            if (dnp != null) { Node& dnn = *dnp; this.markClassNodeUsed(dnn); }
+        }
+    }
+
+    public Node* enumConstNode(Node& ec, char[] name) {
+        if (name == null) { return null; }
+        if (ec.list != null) {
+            s32 i = 0;
+            while (i < ec.list.n) {
+                Node& m = ec.list.items[i];
+                if (m != null && m.kind == kNEnumConst() && m.s1 != null && strEq(m.s1, name)) { return &m; }
+                i = i + 1;
+            }
+        }
+        if (ec.s2 != null) {
+            s32 pi = this.baseDeclIndex(ec);
+            if (pi >= 0 && this.decls.items[pi].kind == kDkClass() && this.decls.items[pi].node != null) {
+                Node& pc = *this.decls.items[pi].node;
+                return this.enumConstNode(pc, name);
+            }
+        }
+        return null;
+    }
+
+    public void markCandUsed(Cand& c) {
+        if (c == null || c.node == null) { return; }
+        Node& n = *c.node;
+        if (c.owner == null) {
+            this.markTopFuncUsedNode(n);
+            return;
+        }
+        n.used = 1;
+        this.markDeclByNode(n);
+    }
+
+    /* 同名同签名重复声明：解析命中最后声明（符号表头插口径） */
+    public void markMethodNameUsed(Node& owner, char[] name) {
+        if (name == null) { return; }
+        s32 ci = this.declIndexOf(owner);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n) {
+                    Node& m = cn.list.items[i];
+                    i = i + 1;
+                    if (m == null) { continue; }
+                    if (m.kind != kNMethod() && m.kind != kNOverride()) { continue; }
+                    char[] mn = this.memberName(m);
+                    if (mn != null && strEq(mn, name)) { m.used = 1; }
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+    }
+
+    public void markTopFuncUsedNode(Node& n) {
+        s32 best = -1;
+        s32 sel = this.declIndexOf(n);
+        bool selVisible = true;
+        if (sel >= 0) {
+            Decl& sd = this.decls.items[sel];
+            selVisible = this.declVisibleFromUnit(sd, this.curU);
+        }
+        s32 i = 0;
+        while (i < this.decls.n) {
+            Decl& d = this.decls.items[i];
+            if (d.kind == kDkFunc() && d.node != null && d.name != null && n.s1 != null &&
+                strEq(d.name, n.s1)) {
+                Node& dn = *d.node;
+                if (this.sameParams(n, dn) && this.declVisibleFromUnit(d, this.curU)) {
+                    if (this.nodeSameScope(n, dn)) {
+                        best = i;
+                    } else if (!selVisible) {
+                        d.used = 1;
+                        dn.used = 1;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        if (best < 0) { return; }
+        Decl& bd = this.decls.items[best];
+        bd.used = 1;
+        if (bd.node != null) { (*bd.node).used = 1; }
+    }
+
+    public void markClassNodeUsed(Node& n) {
+        if (this.suppressClassUsed != 0) { return; }
+        s32 ni = this.declIndexOf(n);
+        if (ni < 0) { return; }
+        Decl& nd = this.decls.items[ni];
+        s32 best = ni;
+        s32 i = 0;
+        while (i < this.decls.n) {
+            Decl& d = this.decls.items[i];
+            if (d.kind == kDkClass() && d.node != null && d.name != null && nd.name != null &&
+                strEq(d.name, nd.name)) {
+                Node& dn = *d.node;
+                if (this.nodeSameScope(n, dn) && i >= best) { best = i; }
+            }
+            i = i + 1;
+        }
+        Decl& bd = this.decls.items[best];
+        bd.used = 1;
+        if (bd.node != null) { (*bd.node).used = 1; }
+    }
+
+    public void warnShadowVar(char[] name, s32 ln, s32 cl) {
+        if (this.warnings == 0 || name == null || this.nscopes < 1) { return; }
+        Scope& cur = this.scopes[this.nscopes - 1];
+        s32 i = 0;
+        while (i < cur.n) {
+            Binding& b = cur.items[i];
+            if (b != null && b.name != null && strEq(b.name, name)) { return; }
+            i = i + 1;
+        }
+        s32 si = this.nscopes - 2;
+        while (si >= 0) {
+            Scope& sc = this.scopes[si];
+            s32 k = 0;
+            while (k < sc.n) {
+                Binding& b2 = sc.items[k];
+                if (b2 != null && b2.name != null && strEq(b2.name, name)) {
+                    Out o = new Out(96);
+                    o.putLit("declaration of '");
+                    o.putStr(name);
+                    o.putLit("' shadows an outer variable");
+                    this.warning(ln, cl, o.toStr());
+                    return;
+                }
+                k = k + 1;
+            }
+            si = si - 1;
+        }
     }
 
     /* kNPass 包装穿透后的表达式本体 */
@@ -6001,6 +6383,7 @@ class Sema {
         Binding* bp = this.localBinding(n.s1);
         if (bp == null) { return; }
         Binding& b = *bp;
+        b.used = true;
         if (b.state == 1) {
             Out o = new Out(96);
             o.putLit("use of moved value '");
@@ -7104,6 +7487,45 @@ class Sema {
         }
     }
 
+    /* 循环体内是否可能有属于本循环的 break（嵌套循环/switch 的 break 不算） */
+    public bool loopHasBreakOut(Node& n) {
+        if (n == null) { return false; }
+        s32 k = n.kind;
+        if (k == kNBreak()) { return true; }
+        if (k == kNBlock()) {
+            if (n.list == null) { return false; }
+            s32 i = 0;
+            while (i < n.list.n) {
+                Node& st = n.list.items[i];
+                if (this.loopHasBreakOut(st)) { return true; }
+                i = i + 1;
+            }
+            return false;
+        }
+        if (k == kNIf()) {
+            if (n.b != null) { Node& tb = n.b; if (this.loopHasBreakOut(tb)) { return true; } }
+            if (n.c != null) { Node& eb = n.c; if (this.loopHasBreakOut(eb)) { return true; } }
+            return false;
+        }
+        if (k == kNTry()) {
+            if (n.a != null) { Node& tb2 = n.a; if (this.loopHasBreakOut(tb2)) { return true; } }
+            if (n.list != null) {
+                s32 i = 0;
+                while (i < n.list.n) {
+                    Node& cc = n.list.items[i];
+                    if (cc != null && cc.kind == kNCatch() && cc.a != null) {
+                        Node& cb = cc.a;
+                        if (this.loopHasBreakOut(cb)) { return true; }
+                    }
+                    i = i + 1;
+                }
+            }
+            if (n.b != null) { Node& fb = n.b; if (this.loopHasBreakOut(fb)) { return true; } }
+            return false;
+        }
+        return false;
+    }
+
     /* 单条语句是否不落到后续（return/throw/break/continue 及其组合） */
     public bool stmtTerminates(Node& n) {
         if (n == null) { return false; }
@@ -7124,6 +7546,31 @@ class Sema {
             Node& tb = n.b;
             Node& eb = n.c;
             return this.stmtTerminates(tb) && this.stmtTerminates(eb);
+        }
+        if (k == kNWhile()) {
+            bool always = false;
+            if (n.a != null) {
+                Node& wc = n.a;
+                if (this.boolLitVal(wc) == 1) { always = true; }
+            }
+            if (always && n.b != null) {
+                Node& wb = n.b;
+                return !this.loopHasBreakOut(wb);
+            }
+            return false;
+        }
+        if (k == kNFor()) {
+            bool always = false;
+            if (n.b == null) { always = true; }
+            else {
+                Node& fc = n.b;
+                if (this.boolLitVal(fc) == 1) { always = true; }
+            }
+            if (always && n.d != null) {
+                Node& fb2 = n.d;
+                return !this.loopHasBreakOut(fb2);
+            }
+            return false;
         }
         return false;
     }
@@ -7589,7 +8036,7 @@ class Sema {
                         Node& m = sc.list.items[i];
                         if (m != null && m.kind == kNTransform() && m.ty != null) {
                             Type& mt = m.ty;
-                            if (this.typeSame(mt, dst)) { return true; }
+                            if (this.typeSame(mt, dst)) { m.used = 1; return true; }
                         }
                         i = i + 1;
                     }
@@ -7611,7 +8058,7 @@ class Sema {
                         Node& m = dc.list.items[i];
                         if (m != null && m.kind == kNFrom() && m.ty != null) {
                             Type& mt = m.ty;
-                            if (this.typeSame(mt, src)) { return true; }
+                            if (this.typeSame(mt, src)) { m.used = 1; return true; }
                         }
                         i = i + 1;
                     }
@@ -8390,6 +8837,7 @@ class Sema {
         Node& ow = *od.node;
         if (ow.list == null || hit.mi < 0 || hit.mi >= ow.list.n) { return null; }
         Node& mb = ow.list.items[hit.mi];
+        if (mb.kind == kNField()) { mb.used = 1; }
         Type er = this.effectiveRecvForOwner(cls, recv, ow);
         Type ft = this.memberTypeOf(mb, ow, er);
         if (callee == 0 && this.tempOwnFieldDangles(recv, m, ft)) {
@@ -8543,11 +8991,15 @@ class Sema {
                     this.report(m.ln, m.cl, o.toStr());
                     return null;
                 }
+                Node* ekn = this.enumConstNode(ec, name);
+                if (ekn != null) { (*ekn).used = 1; }
+                this.markClassNodeUsed(ec);
                 if (ec.s1 == null) { return null; }
                 return this.mkClassType(ec);
             }
         }
         if (obj.kind == kNIdent() && obj.s1 != null && !this.localHas(obj.s1)) {
+            this.markNsImportsUsed(obj.s1);
             if (this.ns != null && strEq(obj.s1, this.ns)) { return null; }
             s32 di = this.findTop(obj.s1);
             if (di >= 0 && this.decls.items[di].kind == kDkClass()) {
@@ -8567,6 +9019,9 @@ class Sema {
                             this.report(m.ln, m.cl, o.toStr());
                             return null;
                         }
+                        Node* ekn2 = this.enumConstNode(cn, name);
+                        if (ekn2 != null) { (*ekn2).used = 1; }
+                        this.markClassNodeUsed(cn);
                         if (cn.s1 == null) { return null; }
                         return this.mkPrimary(cn.s1);
                     }
@@ -8611,8 +9066,9 @@ class Sema {
             char[] last = this.lastSeg(ie.path);
             if (last != null && strEq(last, "data")) {
                 if (ie.kind == 3) {
-                    if (ie.member != null && strEq(ie.member, name)) { return true; }
+                    if (ie.member != null && strEq(ie.member, name)) { ie.used = 1; return true; }
                 } else if (ie.kind == 1 || ie.kind == 2) {
+                    ie.used = 1;
                     return true;
                 }
             }
@@ -8635,6 +9091,7 @@ class Sema {
         while (i < ex.n) {
             Node& id = ex.items[i];
             if (id != null && id.s1 != null) {
+                this.annotationInScope(id.s1);
                 if (this.annotationDescends(id.s1, builtin, depth + 1)) { return true; }
             }
             i = i + 1;
@@ -8684,6 +9141,7 @@ class Sema {
         n.nln = 0;
         n.ncl = 0;
         n.genericBad = 0;
+        n.used = 0;
         return n;
     }
 
@@ -8791,6 +9249,36 @@ class Sema {
         Seq ps = new Seq(1);
         ps.add(p);
         m.list = ps;
+        /* 合成体：this.<字段> = value;（与 mortisec 同口径，字段由此记为已使用） */
+        Node st = this.mkNode(kNThis());
+        st.ln = f.ln;
+        st.cl = f.cl;
+        Node smem = this.mkNode(kNMember());
+        smem.ln = f.ln;
+        smem.cl = f.cl;
+        smem.a = st;
+        smem.s1 = f.s1;
+        Node sval = this.mkNode(kNIdent());
+        sval.ln = f.ln;
+        sval.cl = f.cl;
+        sval.s1 = copyLit("value");
+        Node sas = this.mkNode(kNAssign());
+        sas.ln = f.ln;
+        sas.cl = f.cl;
+        sas.op = kOpAssign();
+        sas.a = smem;
+        sas.b = sval;
+        Node sexpr = this.mkNode(kNExprStmt());
+        sexpr.ln = f.ln;
+        sexpr.cl = f.cl;
+        sexpr.a = sas;
+        Node sblk = this.mkNode(kNBlock());
+        sblk.ln = f.ln;
+        sblk.cl = f.cl;
+        Seq sbl = new Seq(1);
+        sbl.add(sexpr);
+        sblk.list = sbl;
+        m.a = sblk;
         return m;
     }
 
@@ -8921,6 +9409,7 @@ class Sema {
                     this.report(pa.ln, pa.cl, o.toStr());
                 }
                 if (bt.name != null && this.isTypeParam(bt.name)) {
+                    this.markTypeParam(bt.name);
                     Out o = new Out(128);
                     o.putLit("requirement '");
                     o.putStr(bt.name);
@@ -9012,6 +9501,21 @@ class Sema {
     public void popScope() {
         if (this.nscopes < 1) { return; }
         Scope& sc = this.scopes[this.nscopes - 1];
+        /* --warnings：未使用变量按声明逆序（作用域符号链表头插口径） */
+        if (this.warnings != 0) {
+            s32 wi = sc.n - 1;
+            while (wi >= 0) {
+                Binding& wb = sc.items[wi];
+                wi = wi - 1;
+                if (wb == null || wb.name == null || wb.used || wb.isParam || wb.isIter) { continue; }
+                if (wb.name[0] == 95) { continue; }
+                Out wo = new Out(96);
+                wo.putLit("unused variable '");
+                wo.putStr(wb.name);
+                wo.put(39);
+                this.warning(wb.declLn, wb.declCl, wo.toStr());
+            }
+        }
         /* 退出作用域：恢复本作用域建立的借用 */
         s32 bi = 0;
         while (bi < sc.nborrows) {
@@ -9271,6 +9775,7 @@ class Sema {
                 Decl& d = this.decls.items[k];
                 if (d.ns != null && d.name != null && strEq(d.name, name) &&
                     this.importMatchesDecl(ie, d) && this.declVisibleFromUnit(d, up)) {
+                    ie.used = 1;
                     if (hit < 0) { hit = k; }
                     else {
                         Decl& hd = this.decls.items[hit];
@@ -9432,7 +9937,112 @@ class Sema {
         Decl& dq = this.decls.items[di];
         if (!this.nsQualVisible(dq, nsq)) { return -1; }
         if (!this.declVisibleFromUnit(dq, this.curU)) { return -1; }
+        this.markNsImportsUsed(nsq);
+        this.markMemberImportsUsed(name);
         return di;
+    }
+
+    /* 同名成员 import：限定名解析时 mortisec 也会把同名的 member import 记为已用 */
+    public void markMemberImportsUsed(char[] name) {
+        if (name == null || this.curU == null) { return; }
+        UnitCtx& u = *this.curU;
+        s32 i = 0;
+        while (i < this.nimports) {
+            ImportEnt& ie = this.imports[i];
+            i = i + 1;
+            if (ie.unit != u.id || ie.kind != 3 || ie.member == null) { continue; }
+            if (strEq(ie.member, name)) { ie.used = 1; }
+        }
+    }
+
+    public void markNsImportsUsed(char[] nsq) {
+        if (nsq == null || this.curU == null) { return; }
+        if (this.nameHasChar(nsq, 46)) { return; }
+        UnitCtx& u = *this.curU;
+        char[] qns = null;
+        char[] qpkg = null;
+        s32 at = -1;
+        s32 n = slen(nsq);
+        s32 i = 0;
+        while (i < n) { if (nsq[i] == 46) { at = i; } i = i + 1; }
+        if (at > 0) {
+            qpkg = copyRange(nsq, 0, at);
+            qns = copyRange(nsq, at + 1, n - at - 1);
+        } else {
+            qns = copyStr(nsq);
+        }
+        i = 0;
+        while (i < this.nimports) {
+            ImportEnt& ie = this.imports[i];
+            if (ie.unit != u.id) { i = i + 1; continue; }
+            if (ie.kind == 4) {
+                if (qpkg != null && this.pkgPrefix(qpkg, ie.path)) { ie.used = 1; }
+            } else {
+                char[] last = this.lastSeg(ie.path);
+                if (last != null && strEq(last, qns) &&
+                    (qpkg == null || this.pkgSame(this.importPkg(ie.path), qpkg))) { ie.used = 1; }
+            }
+            i = i + 1;
+        }
+    }
+
+    public bool nsQualAmbiguous(char[] qns, char[] name) {
+        if (qns == null || name == null || this.nameHasChar(qns, 46)) { return false; }
+        s32 first = -1;
+        s32 i = 0;
+        while (i < this.decls.n) {
+            Decl& d = this.decls.items[i];
+            if (d.ns != null && d.name != null && strEq(d.ns, qns) && strEq(d.name, name)) {
+                if (first < 0) { first = i; }
+                else {
+                    Decl& fd = this.decls.items[first];
+                    if (!this.sameNsIdentity(fd, d)) { return true; }
+                }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    /* 限定名函数调用：命中的顶层函数与对应 import 算作已使用 */
+    public void markQualifiedFuncUsed(char[] nsq, char[] name) {
+        if (nsq == null || name == null) { return; }
+        char[] qns = null;
+        char[] qpkg = null;
+        s32 at = -1;
+        s32 n = slen(nsq);
+        s32 i = 0;
+        while (i < n) { if (nsq[i] == 46) { at = i; } i = i + 1; }
+        if (at > 0) {
+            qpkg = copyRange(nsq, 0, at);
+            qns = copyRange(nsq, at + 1, n - at - 1);
+        } else {
+            qns = copyStr(nsq);
+        }
+        s32 first = -1;
+        bool amb = false;
+        i = 0;
+        while (i < this.decls.n) {
+            Decl& d = this.decls.items[i];
+            if (d.kind == kDkFunc() && d.ns != null && d.name != null && strEq(d.ns, qns) &&
+                strEq(d.name, name) && (qpkg == null || this.declPkgIs(d, qpkg))) {
+                if (first < 0) { first = i; }
+                else {
+                    Decl& fd = this.decls.items[first];
+                    if (!this.sameNsIdentity(fd, d)) { amb = true; }
+                }
+            }
+            i = i + 1;
+        }
+        if (amb) { return; }
+        i = 0;
+        while (i < this.decls.n) {
+            Decl& d2 = this.decls.items[i];
+            if (d2.kind == kDkFunc() && d2.ns != null && d2.name != null && strEq(d2.ns, qns) &&
+                strEq(d2.name, name) && (qpkg == null || this.declPkgIs(d2, qpkg))) { d2.used = 1; }
+            i = i + 1;
+        }
+        this.markNsImportsUsed(nsq);
     }
 
     /* 限定段的点分文本：`a.b.c::f` 的 `a.b.c`（标识符/成员链递归拼接） */
@@ -10303,11 +10913,14 @@ class Sema {
                         s32 ri = this.declIndexOf(tr);
                         if (ri >= 0 && this.decls.items[ri].kind == kDkClass()) {
                             Decl& rd = this.decls.items[ri];
+                            if (rd.node != null) { Node& rdn = *rd.node; this.markClassNodeUsed(rdn); }
                             this.checkGenericUse(t, rd);
                             return;
                         }
                     }
                     if (t.nsqual != null) {
+                        this.markNsImportsUsed(t.nsqual);
+                        this.markMemberImportsUsed(nm);
                         s32 qi = this.findTopQual(t.nsqual, nm);
                         if (qi < 0) {
                             s32 qany = this.findTopQualAny(t.nsqual, nm);
@@ -10331,7 +10944,7 @@ class Sema {
                         } else {
                             Decl& q = this.decls.items[qi];
                             if (q.kind == kDkClass()) {
-                                if (q.node != null) { t.res = q.node; }
+                                if (q.node != null) { t.res = q.node; Node& qn = *q.node; this.markClassNodeUsed(qn); }
                                 this.checkGenericUse(t, q);
                             } else {
                                 this.markUnimpl(t.ln, t.cl, "限定名指向非类声明");
@@ -10367,7 +10980,7 @@ class Sema {
                         } else {
                             Decl& d = this.decls.items[di];
                             if (d.kind == kDkClass()) {
-                                if (d.node != null) { t.res = d.node; }
+                                if (d.node != null) { t.res = d.node; Node& dn0 = *d.node; this.markClassNodeUsed(dn0); }
                                 this.checkGenericUse(t, d);
                             } else {
                                 this.markUnimpl(t.ln, t.cl, "类型名指向非类声明");
@@ -10375,6 +10988,7 @@ class Sema {
                         }
                     }
                 } else {
+                    this.markTypeParam(nm);
                     if (t.gargs != null) {
                         Seq& gab = t.gargs;
                         this.checkGargs(gab);
@@ -10463,7 +11077,10 @@ class Sema {
         if (this.localHas(name)) { return; }
         if (this.curClass != null) {
             Node& cc = *this.curClass;
-            if (this.classMemberExists(cc, name)) { return; }
+            if (this.classMemberExists(cc, name)) {
+                this.findTop(name);
+                return;
+            }
         }
         s32 di = this.findTop(name);
         if (di >= 0) {
@@ -11423,6 +12040,7 @@ class Sema {
 
     /* 单候选实参检查：先个数后类型（与 mortisec 单候选路径一致） */
     public void checkSingleCand(Cand& c, Seq& args, s32 ln, s32 cl) {
+        this.markCandUsed(c);
         s32 borrowBase = this.tbN;
         s32 na = this.paramCount(args);
         s32 np = c.np;
@@ -11477,7 +12095,11 @@ class Sema {
                     this.typeTextInto(o, at);
                     o.put(39);
                     this.report(this.exprLn(arg), this.exprCl(arg), o.toStr());
+                } else {
+                    this.warnConstFits(pt, arg, "argument");
                 }
+            } else if (at != null && pt != null) {
+                this.warnConstFits(pt, arg, "argument");
             }
             bool pf = false;
             if (i < c.np && c.pfinals != null) { pf = c.pfinals[i]; }
@@ -11538,6 +12160,7 @@ class Sema {
         if (totalF > 0 && targBad != 0) { return null; }
         if (genF > 0 && genF == totalF && firstGen != null) {
             Node& gd = *firstGen;
+            this.markTopFuncUsedNode(gd);
             if (xn > 0) {
                 s32 want = 0;
                 if (gd.gen != null) { want = gd.gen.n; }
@@ -11599,6 +12222,17 @@ class Sema {
             ong.putLit("' is not generic (remove the type arguments)");
             this.report(ln, cl, ong.toStr());
             return null;
+        }
+        if (genF > 0 && genF < totalF) {
+            s32 mi0 = 0;
+            while (mi0 < this.decls.n) {
+                Decl& md = this.decls.items[mi0];
+                if (md.kind == kDkFunc() && md.name != null && md.node != null && strEq(md.name, name)) {
+                    Node& mf = *md.node;
+                    if (mf.gen == null || mf.gen.n == 0) { md.used = 1; mf.used = 1; }
+                }
+                mi0 = mi0 + 1;
+            }
         }
         Cand[] cs = new Cand[32];
         cs[0] = new Cand();
@@ -11679,6 +12313,7 @@ class Sema {
         char[] ad = this.argsDisplay(at, na);
         if (res.r == 1) {
             Cand& picked = cs[res.pick];
+            this.markCandUsed(picked);
             s32 ob = this.tbN;
             this.callOwnership(picked, args, at, na);
             this.borrowTempRestore(ob);
@@ -11708,6 +12343,7 @@ class Sema {
 
     public Type checkMethodCall(Node& m, Seq& args, Seq& targs, s32 targBad) {
         if (m.a != null && m.a.kind == kNIdent() && m.a.s1 != null && m.s1 != null) {
+            this.markNsImportsUsed(m.a.s1);
             s32 qc = this.findTopQualAny(m.a.s1, m.s1);
             if (qc >= 0 && this.decls.items[qc].kind == kDkClass()) {
                 Decl& qcd = this.decls.items[qc];
@@ -11771,6 +12407,8 @@ class Sema {
                 return this.copyType(rt);
             }
             Node& gm = *this.genMethNode;
+            gm.used = 1;
+            this.markDeclByNode(gm);
             Node& gown = *this.genMethOwner;
             if (gm.genericBad != 0) { return this.copyType(rt); }
             if (targBad != 0) { return this.copyType(rt); }
@@ -11872,6 +12510,7 @@ class Sema {
         }
         if (owner.gen != null && owner.gen.n > 0) {
             if (this.lastRecv == null || this.lastRecv.gargs == null || this.lastRecv.gargs.n == 0) {
+                this.markMethodNameUsed(owner, this.lastMName);
                 this.checkExprList(args);
                 return this.copyType(rt);
             }
@@ -11920,6 +12559,7 @@ class Sema {
         char[] name = this.lastMName;
         if (res.r == 1) {
             Cand& picked = cs[res.pick];
+            this.markCandUsed(picked);
             s32 ob2 = this.tbN;
             this.callOwnership(picked, args, at, na);
             this.borrowTempRestore(ob2);
@@ -11983,6 +12623,9 @@ class Sema {
         Decl& pd = this.decls.items[pi];
         if (pd.kind != kDkClass() || pd.node == null) { this.checkExprList(args); return; }
         Node& pc = *pd.node;
+        if (pc.gen != null && pc.gen.n > 0) {
+            if (cc.targs == null || cc.targs.n != pc.gen.n) { return; }
+        }
         s32 cnt = 0;
         if (pc.list != null) {
             s32 i = 0;
@@ -12017,7 +12660,6 @@ class Sema {
             return;
         }
         if (pc.gen != null && pc.gen.n > 0) {
-            this.checkExprList(args);
             return;
         }
         s32 na = this.paramCount(args);
@@ -13020,6 +13662,7 @@ class Sema {
                     Node& cc0 = *this.curClass;
                     MemberHit fh0 = this.findMember(cc0, n.s1, 0);
                     if (fh0.found && !fh0.isMethod) {
+                        this.findTop(n.s1);
                         Out ob = new Out(160);
                         ob.putLit("assigning a field requires 'this.");
                         ob.putStr(n.s1);
@@ -13177,6 +13820,7 @@ class Sema {
                         Node& ho = *hd.node;
                         if (ho.list != null && hit.mi >= 0 && hit.mi < ho.list.n) {
                             Node& hm = ho.list.items[hit.mi];
+                            hm.used = 1;
                             return this.memberTypeOf(hm, ho, null);
                         }
                     }
@@ -13272,6 +13916,9 @@ class Sema {
                         Type et = this.checkExpr(el);
                         if (nt.elem != null && et != null) {
                             Type& ne = nt.elem;
+                            if (this.typeCompat(ne, et)) {
+                                this.warnConstFits(ne, el, "array literal element");
+                            }
                             if (this.isOwningType(ne) && this.isOwningType(et)) {
                                 this.movePlace(el);
                             }
@@ -13391,6 +14038,7 @@ class Sema {
                     qns = this.nsQualOf(fno);
                 }
                 if (qns != null && fn.s1 != null) {
+                    this.markQualifiedFuncUsed(qns, fn.s1);
                     s32 qc = this.findTopQualAny(qns, fn.s1);
                     if (qc >= 0 && this.decls.items[qc].kind == kDkClass()) {
                         Decl& qcd = this.decls.items[qc];
@@ -13453,6 +14101,7 @@ class Sema {
                 Node& obj = n.a;
                 char[] qns = null;
                 if (obj.kind == kNIdent() || obj.kind == kNMember() || obj.kind == kNNsMember()) { qns = this.nsQualOf(obj); }
+                if (qns != null && !this.nsQualAmbiguous(qns, n.s1)) { this.markNsImportsUsed(qns); }
                 if (qns == null) {
                     this.checkExpr(obj);
                 } else if (!this.localHas(qns)) {
@@ -13569,6 +14218,8 @@ class Sema {
             bool inc = (n.op == kOpInc() || n.op == kOpDec());
             Type at = null;
             if (inc) {
+                Node* ip = this.realExpr(x);
+                if (ip != null && (*ip).kind == kNIdent()) { Node& iid = *ip; this.checkRead(iid); }
                 at = this.checkLvalueExpr(x);
             } else {
                 at = this.checkExpr(x);
@@ -13676,6 +14327,36 @@ class Sema {
             return this.copyType(at);
         }
         if (k == kNAssign()) {
+            if (this.warnings != 0 && n.op == kOpAssign() && n.a != null && n.b != null) {
+                Node& las = n.a;
+                Node& ras = n.b;
+                Node* la = this.realExpr(las);
+                Node* ra = this.realExpr(ras);
+                if (la != null && ra != null && (*la).kind == (*ra).kind) {
+                    if ((*la).kind == kNIdent()) {
+                        Node& li = *la;
+                        Node& ri = *ra;
+                        if (li.s1 != null && ri.s1 != null && strEq(li.s1, ri.s1)) {
+                            Out so = new Out(96);
+                            so.putLit("self-assignment of '");
+                            so.putStr(li.s1);
+                            so.putLit("' has no effect");
+                            this.warning(li.ln, li.cl, so.toStr());
+                        }
+                    } else if ((*la).kind == kNMember()) {
+                        Node& lm = *la;
+                        Node& rm = *ra;
+                        if (lm.s1 != null && rm.s1 != null && strEq(lm.s1, rm.s1) &&
+                            lm.a != null && rm.a != null && lm.a.kind == kNThis() && rm.a.kind == kNThis()) {
+                            Out so2 = new Out(96);
+                            so2.putLit("self-assignment of 'this.");
+                            so2.putStr(lm.s1);
+                            so2.putLit("' has no effect");
+                            this.warning(lm.ln, lm.cl, so2.toStr());
+                        }
+                    }
+                }
+            }
             Type lt = null;
             if (n.a != null) {
                 Node& lhs = n.a;
@@ -13752,6 +14433,9 @@ class Sema {
                     o.put(39);
                     this.report(n.ln, n.cl, o.toStr());
                 }
+            } else if (lt != null && rt != null && n.op == kOpAssign() && n.b != null) {
+                Node& anb = n.b;
+                this.warnConstFits(lt, anb, "assignment");
             }
             if (rt != null && this.isOwningType(rt) && n.b != null) {
                 Node& rchk = n.b;
@@ -13803,6 +14487,49 @@ class Sema {
             }
             if (op == kOpEq() || op == kOpNeq() || op == kOpLt() || op == kOpGt() ||
                 op == kOpLe() || op == kOpGe()) {
+                if (this.warnings != 0 && n.a != null && n.b != null) {
+                    IntVal lit = new IntVal();
+                    IntRange rg = new IntRange();
+                    bool litLeft = false;
+                    bool have = false;
+                    char[] tname = null;
+                    Node& ln0 = n.a;
+                    Node& rn0 = n.b;
+                    if (lt.tkind == kTyPrimary() && lt.name != null && this.constIntFull(rn0, lit) &&
+                        this.intBounds(lt.name, rg)) {
+                        have = true;
+                        tname = lt.name;
+                    } else if (rt.tkind == kTyPrimary() && rt.name != null && this.constIntFull(ln0, lit) &&
+                               this.intBounds(rt.name, rg)) {
+                        have = true;
+                        litLeft = true;
+                        tname = rt.name;
+                    }
+                    if (have && (lit.v < rg.lo || lit.v > rg.hi)) {
+                        s32 alwaysTrue = 0 - 1;
+                        bool litHigh = lit.v > rg.hi;
+                        if (op == kOpEq()) { alwaysTrue = 0; }
+                        else if (op == kOpNeq()) { alwaysTrue = 1; }
+                        else if (op == kOpLt() || op == kOpLe()) {
+                            if (litLeft) { alwaysTrue = 0; if (!litHigh) { alwaysTrue = 1; } }
+                            else { if (litHigh) { alwaysTrue = 1; } else { alwaysTrue = 0; } }
+                        } else if (op == kOpGt() || op == kOpGe()) {
+                            if (litLeft) { if (litHigh) { alwaysTrue = 1; } else { alwaysTrue = 0; } }
+                            else { alwaysTrue = 0; if (!litHigh) { alwaysTrue = 1; } }
+                        }
+                        if (alwaysTrue >= 0) {
+                            Out co = new Out(192);
+                            co.putLit("comparison is always ");
+                            if (alwaysTrue != 0) { co.putLit("true"); } else { co.putLit("false"); }
+                            co.putLit(": constant ");
+                            co.num64(lit.v);
+                            co.putLit(" is outside the range of '");
+                            if (tname != null) { co.putStr(tname); }
+                            co.put(39);
+                            this.warning(n.ln, n.cl, co.toStr());
+                        }
+                    }
+                }
                 return this.mkPrimary("bool");
             }
             bool lp = (lt.tkind == kTyPtr() || lt.tkind == kTyArray());
@@ -13885,6 +14612,37 @@ class Sema {
                 if (this.constInt(db, rv) && this.constInt(da, lv) && rv.v == (0 - 1) &&
                     lv.v == (0 - 2147483647 - 1)) {
                     this.report(n.ln, n.cl, "integer division overflow (32-bit MIN / -1)");
+                }
+            }
+            if (this.warnings != 0 && this.isNumericType(lt) && this.isNumericType(rt) &&
+                !this.isFloatType(lt) && !this.isFloatType(rt) &&
+                (op == kOpPlus() || op == kOpMinus() || op == kOpStar()) &&
+                n.a != null && n.b != null) {
+                IntVal lv2 = new IntVal();
+                IntVal rv2 = new IntVal();
+                Node& lnode = n.a;
+                Node& rnode = n.b;
+                if (this.constFoldInt(lnode, lv2) && this.constFoldInt(rnode, rv2)) {
+                    bool wide = lv2.v < (0 - 2147483648) || lv2.v > 2147483647 ||
+                                rv2.v < (0 - 2147483648) || rv2.v > 2147483647;
+                    if (wide) {
+                        IntVal res = new IntVal();
+                        bool ovf = false;
+                        if (op == kOpPlus()) { ovf = this.addOvf(lv2.v, rv2.v, res); }
+                        else if (op == kOpMinus()) { ovf = this.subOvf(lv2.v, rv2.v, res); }
+                        else { ovf = this.mulOvf(lv2.v, rv2.v, res); }
+                        if (ovf) {
+                            this.warning(n.ln, n.cl, "integer overflow in constant expression of type 's64'");
+                        }
+                    } else {
+                        IntVal res2 = new IntVal();
+                        if (op == kOpPlus()) { res2.v = lv2.v + rv2.v; }
+                        else if (op == kOpMinus()) { res2.v = lv2.v - rv2.v; }
+                        else { res2.v = lv2.v * rv2.v; }
+                        if (res2.v < (0 - 2147483648) || res2.v > 2147483647) {
+                            this.warning(n.ln, n.cl, "integer overflow in constant expression of type 's32'");
+                        }
+                    }
                 }
             }
             if (this.isNumericType(lt) && this.isNumericType(rt)) {
@@ -14243,12 +15001,25 @@ class Sema {
 
     /* ---------- 语句 ---------- */
 
+    /* 函数体：块体不另建作用域（与 mortisec 同口径） */
+    public void checkBodyNode(Node& body) {
+        if (body == null) { return; }
+        if (body.kind == kNBlock()) {
+            if (body.list != null) { Seq& bl = body.list; this.checkStmtList(bl); }
+            return;
+        }
+        this.checkStmt(body);
+    }
+
     public void checkStmtList(Seq& list) {
         if (list == null) { return; }
+        s32 dead = 0;
         s32 i = 0;
         while (i < list.n) {
             Node& it = list.items[i];
+            if (dead == 1 && it != null) { this.warning(it.ln, it.cl, "unreachable code"); }
             this.checkStmt(it);
+            if (it != null && this.stmtTerminates(it)) { if (dead != 0) { dead = 2; } else { dead = 1; } }
             i = i + 1;
         }
     }
@@ -14273,9 +15044,12 @@ class Sema {
             Binding* nb = null;
             if (n.s1 != null && n.ty != null) {
                 Type& bt = n.ty;
+                this.warnShadowVar(n.s1, n.nln, n.ncl);
                 this.bindTyped(n.s1, bt);
                 nb = this.localBinding(n.s1);
                 if (nb != null) {
+                    (*nb).declLn = n.nln;
+                    (*nb).declCl = n.ncl;
                     if ((n.flags & kFlFinal()) != 0) { (*nb).isFinal = true; }
                     if (n.a != null) { (*nb).bound = true; }
                     if (n.a != null) { (*nb).initNode = &n.a; }
@@ -14329,6 +15103,8 @@ class Sema {
                     o.put(39);
                     o.putStr(this.typeIdentityHint(dst, it));
                     this.report(n.ln, n.cl, o.toStr());
+                } else if (dst != null) {
+                    this.warnConstFits(dst, x, "variable initializer");
                 }
             }
             if (n.ty != null) {
@@ -14399,10 +15175,41 @@ class Sema {
             return;
         }
         if (k == kNExprStmt()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
+            if (n.a != null) {
+                Node& x0 = n.a;
+                Node* ep = this.realExpr(x0);
+                if (ep != null && this.warnings != 0) {
+                    bool noEffect = false;
+                    s32 ek = (*ep).kind;
+                    if (ek == kNIntLit() || ek == kNFloatLit() || ek == kNCharLit() ||
+                        ek == kNStringLit() || ek == kNBoolLit() || ek == kNIdent() ||
+                        ek == kNBinary() || ek == kNTernary() || ek == kNCast() ||
+                        ek == kNMember() || ek == kNIndex() || ek == kNThis()) {
+                        noEffect = true;
+                    } else if (ek == kNUnary() || ek == kNPostfix()) {
+                        Node& eu = *ep;
+                        if (eu.op != kOpInc() && eu.op != kOpDec()) { noEffect = true; }
+                    }
+                    if (noEffect) { this.warning((*ep).ln, (*ep).cl, "expression statement has no effect"); }
+                }
+                Node& x = n.a;
+                this.checkExpr(x);
+            }
             return;
         }
         if (k == kNIf()) {
+            if (n.a != null && this.warnings != 0) {
+                Node& cw = n.a;
+                s32 bv = this.boolLitVal(cw);
+                if (bv >= 0) {
+                    Out co = new Out(64);
+                    co.putLit("condition is always ");
+                    if (bv != 0) { co.putLit("true"); } else { co.putLit("false"); }
+                    Node* cwp = this.realExpr(cw);
+                    if (cwp != null) { this.warning((*cwp).ln, (*cwp).cl, co.toStr()); }
+                    else { this.warning(cw.ln, cw.cl, co.toStr()); }
+                }
+            }
             if (n.a != null) {
                 Node& x = n.a;
                 Type ct = this.checkExpr(x);
@@ -14455,6 +15262,15 @@ class Sema {
         if (k == kNFor()) {
             this.pushScope();
             if (n.a != null) { Node& x = n.a; this.checkStmt(x); }
+            if (n.b != null && this.warnings != 0) {
+                Node& fc = n.b;
+                s32 fbv = this.boolLitVal(fc);
+                if (fbv == 0) {
+                    Node* fcp = this.realExpr(fc);
+                    if (fcp != null) { this.warning((*fcp).ln, (*fcp).cl, "condition is always false (loop body never runs)"); }
+                    else { this.warning(fc.ln, fc.cl, "condition is always false (loop body never runs)"); }
+                }
+            }
             if (n.b != null) { Node& y = n.b; this.checkExpr(y); }
             if (n.c != null) { Node& z = n.c; this.checkExpr(z); }
             LoopGuard flg = this.loopGuardBegin();
@@ -14468,6 +15284,15 @@ class Sema {
             return;
         }
         if (k == kNWhile()) {
+            if (n.a != null && this.warnings != 0) {
+                Node& wc = n.a;
+                s32 wbv = this.boolLitVal(wc);
+                if (wbv == 0) {
+                    Node* wcp = this.realExpr(wc);
+                    if (wcp != null) { this.warning((*wcp).ln, (*wcp).cl, "condition is always false (loop body never runs)"); }
+                    else { this.warning(wc.ln, wc.cl, "condition is always false (loop body never runs)"); }
+                }
+            }
             if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
             LoopGuard wlg = this.loopGuardBegin();
             UninitGuard wug = this.uninitGuardBegin();
@@ -14486,9 +15311,14 @@ class Sema {
                 if (v.ty != null) { Type& t = v.ty; this.checkType(t); }
                 if (v.s1 != null && v.ty != null) {
                     Type& vt = v.ty;
+                    this.warnShadowVar(v.s1, v.nln, v.ncl);
                     this.bindTyped(v.s1, vt);
                     eb = this.localBinding(v.s1);
-                    if (eb != null) { (*eb).isIter = true; }
+                    if (eb != null) {
+                        (*eb).isIter = true;
+                        (*eb).declLn = v.nln;
+                        (*eb).declCl = v.ncl;
+                    }
                 }
             }
             if (n.b != null) {
@@ -14599,6 +15429,9 @@ class Sema {
                     this.typeTextInto(o, vt);
                     o.put(39);
                     this.report(n.ln, n.cl, o.toStr());
+                } else if (vt != null && n.a != null && !this.isVoidType(cr)) {
+                    Node& rn = n.a;
+                    this.warnConstFits(cr, rn, "return value");
                 }
             }
             if (n.a != null && this.curRet != null) {
@@ -14682,8 +15515,117 @@ class Sema {
             return;
         }
         if (k == kNSwitch()) {
-            if (n.a != null) { Node& x = n.a; this.checkExpr(x); }
-            this.pushScope();
+            Type swt = null;
+            if (n.a != null) { Node& x = n.a; swt = this.checkExpr(x); }
+            if (this.warnings != 0 && n.list != null) {
+                /* 重复 case 常量 / 重复 default */
+                s64[] seen = new s64[64];
+                s32[] seenLine = new s32[64];
+                s32 nseen = 0;
+                s32 hasDef = 0;
+                Seq& wl = n.list;
+                s32 wi = 0;
+                while (wi < wl.n) {
+                    Node& wc = wl.items[wi];
+                    wi = wi + 1;
+                    if (wc == null || wc.kind != kNCase()) { continue; }
+                    if (wc.a == null) {
+                        if (hasDef != 0) { this.warning(wc.ln, wc.cl, "duplicate 'default' in switch"); }
+                        hasDef = 1;
+                        continue;
+                    }
+                    Node& cav = wc.a;
+                    IntVal cv = new IntVal();
+                    if (!this.constIntFull(cav, cv)) { continue; }
+                    Node* vp = this.realExpr(cav);
+                    s32 vline = wc.ln;
+                    s32 vcol = wc.cl;
+                    if (vp != null) { vline = (*vp).ln; vcol = (*vp).cl; }
+                    s32 k = 0;
+                    while (k < nseen) {
+                        if (seen[k] == cv.v) {
+                            Out do = new Out(128);
+                            do.putLit("duplicate case value ");
+                            do.num64(cv.v);
+                            do.putLit(" (previous at line ");
+                            do.num(seenLine[k]);
+                            do.put(41);
+                            this.warning(vline, vcol, do.toStr());
+                            break;
+                        }
+                        k = k + 1;
+                    }
+                    if (nseen < 64) { seen[nseen] = cv.v; seenLine[nseen] = vline; nseen = nseen + 1; }
+                }
+                /* 非空 case 体未终止且后面还有 case ⇒ 隐式贯穿 */
+                s32 fi = 0;
+                while (fi < wl.n) {
+                    Node& fc = wl.items[fi];
+                    fi = fi + 1;
+                    if (fc == null || fc.kind != kNCase() || fc.list == null || fc.list.n == 0) { continue; }
+                    if (fi >= wl.n) { continue; }
+                    Seq& fcl = fc.list;
+                    s32 endk = this.stmtListEndKind(fcl);
+                    if (endk == 0) {
+                        this.warning(fc.ln, fc.cl, "case falls through to the next case (add 'break', 'return' or 'throw' if unintended)");
+                    }
+                }
+                /* 枚举 switch 未覆盖全部常量且无 default */
+                if (swt != null && swt.tkind == kTyPrimary() && swt.name != null && !isBasicTypeName(swt.name)) {
+                    Node* ecp = null;
+                    if (swt.res != null) { ecp = swt.res; }
+                    else {
+                        s32 di = this.findTop(swt.name);
+                        if (di >= 0) {
+                            Decl& ed = this.decls.items[di];
+                            if (ed.kind == kDkClass() && ed.node != null) { ecp = ed.node; }
+                        }
+                    }
+                    if (ecp != null) {
+                        Node& ecn = *ecp;
+                        if (ecn.ckind == kCkEnum()) {
+                            s32 hd = 0;
+                            s32 hi2 = 0;
+                            while (hi2 < wl.n) {
+                                Node& hc = wl.items[hi2];
+                                hi2 = hi2 + 1;
+                                if (hc != null && hc.kind == kNCase() && hc.a == null) { hd = 1; }
+                            }
+                            if (hd == 0 && ecn.list != null) {
+                                Seq& el = ecn.list;
+                                s32 ei = 0;
+                                while (ei < el.n) {
+                                    Node& em = el.items[ei];
+                                    ei = ei + 1;
+                                    if (em == null || em.kind != kNEnumConst() || em.s1 == null) { continue; }
+                                    bool covered = false;
+                                    s32 ci2 = 0;
+                                    while (ci2 < wl.n && !covered) {
+                                        Node& cc = wl.items[ci2];
+                                        ci2 = ci2 + 1;
+                                        if (cc == null || cc.kind != kNCase() || cc.a == null) { continue; }
+                                        Node& cva = cc.a;
+                                        Node* cvp = this.realExpr(cva);
+                                        if (cvp != null && (*cvp).kind == kNMember()) {
+                                            Node& cm = *cvp;
+                                            if (cm.s1 != null && strEq(cm.s1, em.s1)) { covered = true; }
+                                        }
+                                    }
+                                    if (!covered) {
+                                        Out eo = new Out(192);
+                                        eo.putLit("switch on enum '");
+                                        if (ecn.s1 != null) { eo.putStr(ecn.s1); } else { eo.putLit("?"); }
+                                        eo.putLit("' does not handle constant '");
+                                        eo.putStr(em.s1);
+                                        eo.putLit("' (no default)");
+                                        this.warning(n.ln, n.cl, eo.toStr());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             this.inSwitch = this.inSwitch + 1;
             UninitGuard sug = this.uninitGuardBegin();
             bool[] caseOk = new bool[sug.n + 1];
@@ -14749,7 +15691,6 @@ class Sema {
                 ck2 = ck2 + 1;
             }
             this.inSwitch = this.inSwitch - 1;
-            this.popScope();
             return;
         }
         if (k == kNCase()) {
@@ -14831,17 +15772,74 @@ class Sema {
                 }
                 mk = mk + 1;
             }
+            if (this.warnings != 0 && n.list != null) {
+                s32[] ctIdx = new s32[64];
+                bool[] catchall = new bool[64];
+                s32 nc = 0;
+                Seq& wcl = n.list;
+                s32 wi = 0;
+                while (wi < wcl.n && nc < 64) {
+                    Node& cc = wcl.items[wi];
+                    s32 cidx = wi;
+                    wi = wi + 1;
+                    if (cc == null || cc.kind != kNCatch()) { continue; }
+                    bool wild = cc.ty == null;
+                    s32 k = 0;
+                    while (k < nc) {
+                        Node& pv = wcl.items[ctIdx[k]];
+                        bool same = false;
+                        if (cc.ty != null && pv.ty != null && cc.ty.name != null && pv.ty.name != null &&
+                            strEq(cc.ty.name, pv.ty.name)) { same = true; }
+                        bool unreach = catchall[k] || same;
+                        if (!unreach && cc.ty != null && pv.ty != null && cc.ty.name != null &&
+                            pv.ty.name != null && this.typeIsSubclass(cc.ty.name, pv.ty.name)) {
+                            unreach = true;
+                        }
+                        if (unreach) {
+                            char[] jn = "...";
+                            if (cc.ty != null && cc.ty.name != null) { jn = cc.ty.name; }
+                            char[] inn = "?";
+                            if (catchall[k]) { inn = "catch (...)"; }
+                            else if (pv.ty != null && pv.ty.name != null) { inn = pv.ty.name; }
+                            if (same) {
+                                Out co = new Out(128);
+                                co.putLit("duplicate catch of '");
+                                co.putStr(jn);
+                                co.put(39);
+                                this.warning(cc.ln, cc.cl, co.toStr());
+                            } else {
+                                Out co2 = new Out(192);
+                                co2.putLit("catch of '");
+                                co2.putStr(jn);
+                                co2.putLit("' is unreachable because '");
+                                co2.putStr(inn);
+                                co2.putLit("' is caught earlier");
+                                this.warning(cc.ln, cc.cl, co2.toStr());
+                            }
+                            break;
+                        }
+                        k = k + 1;
+                    }
+                    ctIdx[nc] = cidx;
+                    catchall[nc] = wild;
+                    nc = nc + 1;
+                }
+            }
             return;
         }
         if (k == kNCatch()) {
             if (n.ty != null) { Type& t = n.ty; this.checkType(t); }
-            this.pushScope();
             if (n.s1 != null && n.ty != null) {
+                this.warnShadowVar(n.s1, n.ln, n.cl);
                 Type& ct2 = n.ty;
                 this.bindTyped(n.s1, ct2);
+                Binding* cb = this.localBinding(n.s1);
+                if (cb != null) {
+                    (*cb).declLn = n.ln;
+                    (*cb).declCl = n.cl;
+                }
             }
             if (n.a != null) { Node& body = n.a; this.checkStmt(body); }
-            this.popScope();
             return;
         }
         this.markUnimpl(n.ln, n.cl, "语句形态");
@@ -14959,6 +15957,8 @@ class Sema {
                         }
                         Binding* fb1 = this.localBinding(pa.s1);
                         if (fb1 != null) {
+                            (*fb1).declLn = pa.ln;
+                            (*fb1).declCl = pa.cl;
                             if ((pa.flags & kFlFinal()) != 0) { (*fb1).isFinal = true; }
                             (*fb1).bound = true;
                             (*fb1).isParam = true;
@@ -14979,10 +15979,56 @@ class Sema {
         this.moved = new MovedList();
         this.curBody = null;
         this.inLoop = 0;
+        bool skipBody = false;
+        if (f.kind == kNConstructor() && this.curClass != null) {
+            Node& skc = *this.curClass;
+            if (this.classHasFieldInit(skc)) { skipBody = true; }
+        }
         if (f.a != null && f.gen == null) {
             Node& body = f.a;
             this.curBody = &body;
-            this.checkStmt(body);
+            if (!skipBody) { this.checkBodyNode(body); }
+        }
+        if (f.a != null && f.gen == null && this.warnings != 0) {
+            /* 未使用形参：逆声明序（作用域符号链表头插口径） */
+            if (f.list != null) {
+                Seq& pl = f.list;
+                s32 pi = pl.n - 1;
+                while (pi >= 0) {
+                    Node& pa2 = pl.items[pi];
+                    pi = pi - 1;
+                    if (pa2 == null || pa2.s1 == null || pa2.s1[0] == 95) { continue; }
+                    Binding* pb = this.localBinding(pa2.s1);
+                    if (pb == null || (*pb).used) { continue; }
+                    Out po = new Out(96);
+                    po.putLit("unused parameter '");
+                    po.putStr(pa2.s1);
+                    po.put(39);
+                    this.warning(pa2.ln, pa2.cl, po.toStr());
+                }
+            }
+            /* 非 void 函数：顶层语句都不终止 ⇒ 可能落到末尾 */
+            Type& frt2 = f.ty;
+            if (f.ty != null && !this.isVoidType(frt2)) {
+                bool falls = true;
+                Node& fb = f.a;
+                if (fb.kind == kNBlock()) {
+                    if (fb.list != null) {
+                        Seq& bl = fb.list;
+                        s32 bi = 0;
+                        while (bi < bl.n) {
+                            Node& st = bl.items[bi];
+                            if (this.stmtTerminates(st)) { falls = false; break; }
+                            bi = bi + 1;
+                        }
+                    }
+                } else if (this.stmtTerminates(fb)) {
+                    falls = false;
+                }
+                if (falls) {
+                    this.warning(f.ln, f.cl, "non-void function may fall off the end without returning a value");
+                }
+            }
         }
         this.moved = savedMoved;
         this.curBody = savedBody;
@@ -15443,11 +16489,11 @@ class Sema {
                     if (m != null) {
                         if (m.kind == kNMethod()) {
                             if ((m.flags & kFlAbstract()) == 0 && m.s1 != null && strEq(m.s1, name)) {
-                                if (strEq(this.sigOfMember(m, null), sig)) { return true; }
+                                if (strEq(this.sigOfMember(m, null), sig)) { m.used = 1; return true; }
                             }
                         } else if (m.kind == kNOverride()) {
                             if (m.s2 != null && strEq(m.s2, name)) {
-                                if (strEq(this.sigOfMember(m, null), sig)) { return true; }
+                                if (strEq(this.sigOfMember(m, null), sig)) { m.used = 1; return true; }
                             }
                         }
                     }
@@ -15554,6 +16600,7 @@ class Sema {
     public void checkInterfaceImpls(Node& c) {
         if (c == null) { return; }
         if (c.ckind != kCkClass() && c.ckind != kCkEnum()) { return; }
+        if (this.ifaceDupBad != 0) { return; }
         if (this.classIfaceDupArgs(c)) { return; }
         IMethList ms = this.collectIfaceMethods(c);
         s32 i = 0;
@@ -16427,12 +17474,58 @@ class Sema {
                         if (pa.s1 != null && pa.ty != null) {
                             Type& bt = pa.ty;
                             this.bindTyped(pa.s1, bt);
+                            Binding* ob = this.localBinding(pa.s1);
+                            if (ob != null) {
+                                (*ob).declLn = pa.ln;
+                                (*ob).declCl = pa.cl;
+                                (*ob).isParam = true;
+                                (*ob).bound = true;
+                            }
                         }
                     }
                     i = i + 1;
                 }
             }
-            if (m.a != null) { Node& body = m.a; this.checkStmt(body); }
+            if (m.a != null) { Node& body = m.a; this.checkBodyNode(body); }
+            if (m.a != null && this.warnings != 0) {
+                if (m.list != null) {
+                    Seq& opl = m.list;
+                    s32 opi = opl.n - 1;
+                    while (opi >= 0) {
+                        Node& opa = opl.items[opi];
+                        opi = opi - 1;
+                        if (opa == null || opa.s1 == null || opa.s1[0] == 95) { continue; }
+                        Binding* opb = this.localBinding(opa.s1);
+                        if (opb == null || (*opb).used) { continue; }
+                        Out oo = new Out(96);
+                        oo.putLit("unused parameter '");
+                        oo.putStr(opa.s1);
+                        oo.put(39);
+                        this.warning(opa.ln, opa.cl, oo.toStr());
+                    }
+                }
+                Type& ort2 = m.ty;
+                if (m.ty != null && !this.isVoidType(ort2)) {
+                    bool ofalls = true;
+                    Node& ob2 = m.a;
+                    if (ob2.kind == kNBlock()) {
+                        if (ob2.list != null) {
+                            Seq& obl = ob2.list;
+                            s32 obi = 0;
+                            while (obi < obl.n) {
+                                Node& ost = obl.items[obi];
+                                if (this.stmtTerminates(ost)) { ofalls = false; break; }
+                                obi = obi + 1;
+                            }
+                        }
+                    } else if (this.stmtTerminates(ob2)) {
+                        ofalls = false;
+                    }
+                    if (ofalls) {
+                        this.warning(m.ln, m.cl, "non-void function may fall off the end without returning a value");
+                    }
+                }
+            }
             this.popScope();
             this.ntps = savedT;
             return;
@@ -16448,6 +17541,8 @@ class Sema {
             if (m.s1 != null && m.ty != null) {
                 Type& ft = m.ty;
                 this.bindTyped(m.s1, ft);
+                Binding* fb = this.localBinding(m.s1);
+                if (fb != null) { (*fb).used = true; }
             }
             s32 savedFrom = this.inFrom;
             this.inFrom = 1;
@@ -16580,7 +17675,6 @@ class Sema {
                         this.report(this.exprLn(ev), this.exprCl(ev), o.toStr());
                     }
                 }
-                this.checkExprList(l);
             }
             return;
         }
@@ -16982,7 +18076,17 @@ class Sema {
 
     public void checkClass(Node& c) {
         this.checkClassCycle(c);
+        this.ifaceDupBad = 0;
         if (c.ckind == kCkInterface()) { this.checkInterfaceCycle(c); }
+        /* 字段初始化式合成进构造器：只检查第一个 store（与 mortisec 同口径），首字段算已使用 */
+        if (this.warnings != 0 && c.list != null) {
+            s32 fi = 0;
+            while (fi < c.list.n) {
+                Node& fm0 = c.list.items[fi];
+                fi = fi + 1;
+                if (fm0 != null && fm0.kind == kNField() && fm0.b != null) { fm0.used = 1; break; }
+            }
+        }
         if (c.list != null) {
             Seq& sl = c.list;
             s32 mi = 0;
@@ -17240,11 +18344,26 @@ class Sema {
         Node* savedC = this.curClass;
         s32 savedInCtor = this.inCtor;
         this.curClass = &c;
+        this.enumPrechecked = 0;
+        if (this.warnings != 0 && (c.ckind == kCkClass() || c.ckind == kCkEnum()) && c.list2 != null) {
+            if (this.classIfaceDupArgs(c)) { this.ifaceDupBad = 1; }
+        }
+        if (this.warnings != 0 && c.ckind == kCkEnum() && c.list != null) {
+            this.enumPrechecked = 1;
+            Seq& el0 = c.list;
+            s32 ei0 = 0;
+            while (ei0 < el0.n) {
+                Node& em0 = el0.items[ei0];
+                ei0 = ei0 + 1;
+                if (em0 != null && em0.kind == kNEnumConst()) { this.checkMember(c, em0); }
+            }
+        }
         if (c.list != null) {
             Seq& list = c.list;
             s32 i = 0;
             while (i < list.n) {
                 Node& m = list.items[i];
+                if (this.enumPrechecked != 0 && m != null && m.kind == kNEnumConst()) { i = i + 1; continue; }
                 this.inCtor = (m != null && m.kind == kNConstructor()) ? 1 : 0;
                 this.checkMember(c, m);
                 i = i + 1;
@@ -17342,7 +18461,10 @@ class Sema {
                     bool ok = false;
                     if (pa.ty != null) {
                         Type& t = pa.ty;
+                        s32 savedSup = this.suppressClassUsed;
+                        this.suppressClassUsed = 1;
                         this.checkType(t);
+                        this.suppressClassUsed = savedSup;
                         if (pa.s1 != null) {
                             ok = this.annotParamTypeOk(t);
                             if (!ok) {
@@ -18132,6 +19254,241 @@ class Sema {
         this.syncCurrent();
     }
 
+    /* ---------- 未使用警告（全部检查之后） ---------- */
+
+    public bool declUsedOfNode(Node& n) {
+        s32 i = 0;
+        while (i < this.decls.n) {
+            Decl& d = this.decls.items[i];
+            if (d.node == &n) { return d.used != 0; }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    public bool nameHasChar(char[] s, s32 c) {
+        if (s == null) { return false; }
+        s32 i = 0;
+        s32 n = slen(s);
+        while (i < n) {
+            if (s[i] == (char)c) { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public bool classHasFieldInit(Node& c) {
+        if (c == null || c.list == null) { return false; }
+        s32 i = 0;
+        while (i < c.list.n) {
+            Node& m = c.list.items[i];
+            i = i + 1;
+            if (m != null && m.kind == kNField() && m.b != null) { return true; }
+        }
+        return false;
+    }
+
+    public bool classInternal(Decl& d, Node& c) {
+        if (d.ns == null) { return true; }
+        if (c.access == kAccPrivate() || c.access == kAccSelf()) { return true; }
+        return false;
+    }
+
+    public void warnUnusedMembers() {
+        if (this.warnings == 0 || this.roots == null) { return; }
+        s32 ri = 0;
+        while (ri < this.roots.n) {
+            Node& rt = this.roots.items[ri];
+            ri = ri + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& items = rt.list;
+            s32 i = 0;
+            while (i < items.n) {
+                Node& n = items.items[i];
+                i = i + 1;
+                if (n == null) { continue; }
+                if (n.kind == kNClass()) {
+                    s32 ci = this.declIndexOf(n);
+                    if (ci < 0) { continue; }
+                    Decl& cd = this.decls.items[ci];
+                    bool internal = this.classInternal(cd, n);
+                    if (internal && n.xext == 0 && n.s1 != null && n.s1[0] != 95 &&
+                        !this.nameHasChar(n.s1, 36) && cd.used == 0) {
+                        char[] kind = "class";
+                        if (n.ckind == kCkInterface()) { kind = "interface"; }
+                        else if (n.ckind == kCkEnum()) { kind = "enum"; }
+                        Out o = new Out(128);
+                        o.putStr(kind);
+                        o.putLit(" '");
+                        o.putStr(n.s1);
+                        o.putLit("' is never used");
+                        this.warning(n.ln, n.cl, o.toStr());
+                    }
+                    if (n.list != null) {
+                        Seq& ml = n.list;
+                        s32 k = 0;
+                        while (k < ml.n) {
+                            Node& m = ml.items[k];
+                            k = k + 1;
+                            if (m == null) { continue; }
+                            if (m.kind == kNField()) {
+                                if (m.s1 == null || m.s1[0] == 95) { continue; }
+                                if ((m.access == kAccPrivate() || internal) && m.used == 0) {
+                                    Out fo = new Out(160);
+                                    if (m.access == kAccPrivate()) { fo.putLit("private field '"); }
+                                    else { fo.putLit("field '"); }
+                                    if (n.s1 != null) { fo.putStr(n.s1); } else { fo.putLit("?"); }
+                                    fo.put('.');
+                                    fo.putStr(m.s1);
+                                    fo.putLit("' is never used");
+                                    this.warning(m.ln, m.cl, fo.toStr());
+                                }
+                            } else if (m.kind == kNMethod()) {
+                                if (m.s1 == null || m.s1[0] == 95) { continue; }
+                                if (m.gen != null && m.gen.n > 0) { continue; }
+                                if (m.access == kAccPrivate() && m.a != null && m.used == 0) {
+                                    Out mo = new Out(160);
+                                    mo.putLit("private method '");
+                                    if (n.s1 != null) { mo.putStr(n.s1); } else { mo.putLit("?"); }
+                                    mo.put('.');
+                                    mo.putStr(m.s1);
+                                    mo.putLit("' is never used");
+                                    this.warning(m.ln, m.cl, mo.toStr());
+                                }
+                            } else if (m.kind == kNTransform() || m.kind == kNFrom()) {
+                                if (n.ckind == kCkEnum()) { continue; }
+                                if (m.access != kAccPrivate() || m.a == null || m.used != 0) { continue; }
+                                Out to = new Out(192);
+                                to.putLit("private ");
+                                if (m.kind == kNTransform()) { to.putLit("transform '"); }
+                                else { to.putLit("from '"); }
+                                if (m.kind == kNTransform()) {
+                                    if (n.s1 != null) { to.putStr(n.s1); } else { to.putLit("?"); }
+                                    to.putLit(" -> ");
+                                    if (m.ty != null) { Type& tt = m.ty; this.typeTextInto(to, tt); } else { to.putLit("?"); }
+                                } else {
+                                    if (m.ty != null) { Type& tt2 = m.ty; this.typeTextInto(to, tt2); } else { to.putLit("?"); }
+                                    to.putLit(" -> ");
+                                    if (n.s1 != null) { to.putStr(n.s1); } else { to.putLit("?"); }
+                                }
+                                to.putLit("' is never used");
+                                this.warning(m.ln, m.cl, to.toStr());
+                            }
+                        }
+                    }
+                } else if (n.kind == kNMethod()) {
+                    if (n.s1 == null || n.s1[0] == 95 || n.a == null) { continue; }
+                    if (litEq(n.s1, "main")) { continue; }
+                    if (n.gen != null && n.gen.n > 0) { continue; }
+                    s32 fi = this.declIndexOf(n);
+                    if (fi < 0) { continue; }
+                    Decl& fd = this.decls.items[fi];
+                    if (fd.ns != null || fd.used != 0) { continue; }
+                    Out fo2 = new Out(128);
+                    fo2.putLit("function '");
+                    fo2.putStr(n.s1);
+                    fo2.putLit("' is never used");
+                    this.warning(n.ln, n.cl, fo2.toStr());
+                }
+            }
+        }
+    }
+
+    public void warnUnusedEnumConsts() {
+        if (this.warnings == 0 || this.roots == null) { return; }
+        s32 ri = 0;
+        while (ri < this.roots.n) {
+            Node& rt = this.roots.items[ri];
+            ri = ri + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& items = rt.list;
+            s32 i = 0;
+            while (i < items.n) {
+                Node& n = items.items[i];
+                i = i + 1;
+                if (n == null || n.kind != kNClass() || n.ckind != kCkEnum()) { continue; }
+                s32 ci = this.declIndexOf(n);
+                if (ci < 0) { continue; }
+                Decl& cd = this.decls.items[ci];
+                if (!this.classInternal(cd, n)) { continue; }
+                if (n.list == null) { continue; }
+                Seq& ml = n.list;
+                s32 k = 0;
+                while (k < ml.n) {
+                    Node& m = ml.items[k];
+                    k = k + 1;
+                    if (m == null || m.kind != kNEnumConst() || m.used != 0) { continue; }
+                    if (m.s1 == null || m.s1[0] == 95) { continue; }
+                    Out o = new Out(160);
+                    o.putLit("enum constant '");
+                    if (n.s1 != null) { o.putStr(n.s1); } else { o.putLit("?"); }
+                    o.put('.');
+                    if (m.s1 != null) { o.putStr(m.s1); } else { o.putLit("?"); }
+                    o.putLit("' is never used");
+                    this.warning(m.ln, m.cl, o.toStr());
+                }
+            }
+        }
+    }
+
+    public void warnUnusedTypeParams() {
+        if (this.warnings == 0 || this.roots == null) { return; }
+        s32 ri = 0;
+        while (ri < this.roots.n) {
+            Node& rt = this.roots.items[ri];
+            ri = ri + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& items = rt.list;
+            s32 i = 0;
+            while (i < items.n) {
+                Node& n = items.items[i];
+                i = i + 1;
+                if (n == null || n.kind != kNClass() || n.gen == null || n.gen.n == 0) { continue; }
+                Seq& gl = n.gen;
+                s32 k = 0;
+                while (k < gl.n) {
+                    Node& p = gl.items[k];
+                    k = k + 1;
+                    if (p == null || p.used != 0) { continue; }
+                    if (p.s1 == null || p.s1[0] == 95) { continue; }
+                    Out o = new Out(160);
+                    o.putLit("type parameter '");
+                    if (p.s1 != null) { o.putStr(p.s1); } else { o.putLit("?"); }
+                    o.putLit("' of class '");
+                    if (n.s1 != null) { o.putStr(n.s1); } else { o.putLit("?"); }
+                    o.putLit("' is never used");
+                    this.warning(p.ln, p.cl, o.toStr());
+                }
+            }
+        }
+    }
+
+    public void warnUnusedImports() {
+        if (this.warnings == 0) { return; }
+        s32 i = this.nimports - 1;
+        while (i >= 0) {
+            ImportEnt& ie = this.imports[i];
+            i = i - 1;
+            if (ie == null || ie.used != 0 || ie.path == null) { continue; }
+            Out n = new Out(96);
+            n.putStr(ie.path);
+            if (ie.kind == 3 && ie.member != null) { n.put('.'); n.putStr(ie.member); }
+            else if (ie.kind == 4) { n.putLit(".**"); }
+            Out o = new Out(160);
+            o.putLit("unused import '");
+            o.putStr(n.toStr());
+            o.put(39);
+            this.warning(ie.ln, ie.cl, o.toStr());
+        }
+    }
+
+    public void warnUnusedAll() {
+        this.warnUnusedMembers();
+        this.warnUnusedEnumConsts();
+        this.warnUnusedTypeParams();
+        this.warnUnusedImports();
+    }
+
     public void checkTop() {
         if (this.roots == null) { return; }
         s32 ri = 0;
@@ -18199,6 +19556,7 @@ class Sema {
         this.checkLibraryMain();
         this.expandAll();
         this.checkTop();
+        this.warnUnusedAll();
     }
 }
 
@@ -18233,25 +19591,34 @@ s32 emitText(Sema& s) {
         sys::write(2, o.d, o.n);
         return 3;
     }
-    if (s.errors > 0) {
-        s32 i = 0;
-        while (i < s.diags.n) {
-            Diag& d = s.diags.items[i];
-            o.putLit("sema error: line ");
-            o.num(d.line);
-            o.putLit(" col ");
-            o.num(d.col);
-            o.putLit(": ");
-            o.putStr(d.msg);
-            o.put('\n');
-            i = i + 1;
-        }
+    s32 failed = s.errors;
+    s32 i = 0;
+    while (i < s.diags.n) {
+        Diag& d = s.diags.items[i];
+        if (d.warn != 0) { o.putLit("warning: "); } else { o.putLit("sema error: "); }
+        o.putLit("line ");
+        o.num(d.line);
+        o.putLit(" col ");
+        o.num(d.col);
+        o.putLit(": ");
+        o.putStr(d.msg);
+        o.put('\n');
+        i = i + 1;
+    }
+    if (s.warningsAsErrors != 0 && s.warnCount > 0) {
+        o.num(s.warnCount);
+        o.putLit(" warning(s) treated as errors\n");
+        if (failed == 0) { failed = 1; }
+    }
+    if (failed > 0) {
         o.putLit("semantic check failed: ");
-        o.num(s.errors);
+        o.num(failed);
         o.putLit(" error(s)\n");
         sys::write(2, o.d, o.n);
         return 1;
     }
+    if (o.n > 0) { sys::write(2, o.d, o.n); }
+    o.n = 0;
     o.putLit("semantic check passed\n");
     sys::write(1, o.d, o.n);
     return 0;
@@ -18421,14 +19788,18 @@ class SemaCtx implements ThreadSafe {
     public char[] path;
     public s32 pathLen;
     public s32 json;
+    public s32 warnings;
+    public s32 warningsAsErrors;
     public s32 rc;
     public Seq inputs;
     public Seq libFiles;
 
-    public SemaCtx(char[] p, s32 n, s32 json) {
+    public SemaCtx(char[] p, s32 n, s32 json, s32 warnOn, s32 warnErr) {
         this.path = copyRange(p, 0, n);
         this.pathLen = n;
         this.json = json;
+        this.warnings = warnOn;
+        this.warningsAsErrors = warnErr;
         this.rc = 0;
         this.inputs = new Seq(4);
         this.libFiles = new Seq(4);
@@ -18726,7 +20097,7 @@ void expandDepInputs(Seq& inputs) {
     }
 }
 
-s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles) {
+s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles, s32 warnOn, s32 warnErr) {
     if (inputs == null || inputs.n < 1) { return 1; }
     expandDepInputs(inputs);
     Seq roots = new Seq(4);
@@ -18808,7 +20179,7 @@ s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles) {
         sys::write(2, le.d, le.n);
         return 1;
     }
-    Sema s = new Sema(roots, first, json, &tab);
+    Sema s = new Sema(roots, first, json, &tab, warnOn, warnErr);
     s32 ui = 1;
     while (ui < paths.n) {
         char[] up = paths.items[ui].s1;
@@ -18821,7 +20192,7 @@ s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles) {
     return emitText(s);
 }
 
-s32 runSema(char[] path, s32 pathLen, s32 json, Seq& libFiles) {
+s32 runSema(char[] path, s32 pathLen, s32 json, Seq& libFiles, s32 warnOn, s32 warnErr) {
     Seq insp = new Seq(1);
     Node in0 = new Node();
     in0.s1 = copyRange(path, 0, pathLen);
@@ -18829,7 +20200,7 @@ s32 runSema(char[] path, s32 pathLen, s32 json, Seq& libFiles) {
     insp.add(in0);
     expandDepInputs(insp);
     if (insp.n > 1) {
-        return runSemaMulti(insp, json, libFiles);
+        return runSemaMulti(insp, json, libFiles, warnOn, warnErr);
     }
     ssize sz = size(path);
     char[] src = readFile(path);
@@ -18893,7 +20264,7 @@ s32 runSema(char[] path, s32 pathLen, s32 json, Seq& libFiles) {
         sys::write(2, le.d, le.n);
         return 1;
     }
-    Sema s = new Sema(roots, pth, json, &tab);
+    Sema s = new Sema(roots, pth, json, &tab, warnOn, warnErr);
     s.attachLibs();
     s.run();
     if (json != 0) { return emitJson(s); }
@@ -18904,19 +20275,21 @@ void semaEntry(SemaCtx& c) {
     if (c.inputs != null && c.inputs.n > 1) {
         Seq& ins = c.inputs;
         Seq& lfs = c.libFiles;
-        c.rc = runSemaMulti(ins, c.json, lfs);
+        c.rc = runSemaMulti(ins, c.json, lfs, c.warnings, c.warningsAsErrors);
     } else {
         Seq& lfs2 = c.libFiles;
-        c.rc = runSema(c.path, c.pathLen, c.json, lfs2);
+        c.rc = runSema(c.path, c.pathLen, c.json, lfs2, c.warnings, c.warningsAsErrors);
     }
 }
 
 s32 main(char** args) {
     if (argsCount(args) < 2) {
-        sys::write(2, "usage: selfhost-sema [--diagnostics-json] <file.mortise>...\n", 60);
+        sys::write(2, "usage: selfhost-sema [--diagnostics-json] [--warnings [--warnings-as-errors]] <file.mortise>...\n", 96);
         return 2;
     }
     s32 json = 0;
+    s32 warnings = 0;
+    s32 warningsAsErrors = 0;
     s32 ai = 1;
     s32 n = argsCount(args);
     Seq paths = new Seq(4);
@@ -18924,6 +20297,11 @@ s32 main(char** args) {
     while (ai < n) {
         if (argIs(args, ai, "--diagnostics-json")) {
             json = 1;
+        } else if (argIs(args, ai, "--warnings")) {
+            warnings = 1;
+        } else if (argIs(args, ai, "--warnings-as-errors")) {
+            warnings = 1;
+            warningsAsErrors = 1;
         } else if (argIs(args, ai, "--check")) {
         } else if (argIs(args, ai, "--lib")) {
             ai = ai + 1;
@@ -18944,12 +20322,12 @@ s32 main(char** args) {
         ai = ai + 1;
     }
     if (paths.n < 1) {
-        sys::write(2, "usage: selfhost-sema [--diagnostics-json] <file.mortise>...\n", 60);
+        sys::write(2, "usage: selfhost-sema [--diagnostics-json] [--warnings [--warnings-as-errors]] <file.mortise>...\n", 96);
         return 2;
     }
     char[] path = paths.items[0].s1;
     s32 pathLen = (s32)paths.items[0].ival;
-    SemaCtx ctx = new SemaCtx(path, pathLen, json);
+    SemaCtx ctx = new SemaCtx(path, pathLen, json, warnings, warningsAsErrors);
     s32 lbi = 0;
     while (lbi < libs.n) {
         Node& ln = libs.items[lbi];
@@ -18967,10 +20345,10 @@ s32 main(char** args) {
         if (paths.n > 1) {
             Seq& ins = ctx.inputs;
             Seq& lfs3 = ctx.libFiles;
-            return runSemaMulti(ins, json, lfs3);
+            return runSemaMulti(ins, json, lfs3, warnings, warningsAsErrors);
         }
         Seq& lfs4 = ctx.libFiles;
-        return runSema(path, pathLen, json, lfs4);
+        return runSema(path, pathLen, json, lfs4, warnings, warningsAsErrors);
     }
     sys::joinThreadArg(h);
     return ctx.rc;

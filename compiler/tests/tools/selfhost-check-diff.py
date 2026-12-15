@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""selfhost-check-diff.py —— --check 与 --diagnostics-json 逐字节对拍
+"""selfhost-check-diff.py —— --check / --diagnostics-json / --warnings / --warnings-as-errors 逐字节对拍
 
 用法:
   cd compiler
   python3 tests/tools/selfhost-check-diff.py --record
   python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema
   python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --diagnostics-json
+  python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --warnings
+  python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --warnings-as-errors
 
 选项:
   --record             录制 oracle 输出到 --outdir
@@ -16,14 +18,16 @@
   --outdir DIR         oracle 输出目录（默认 /tmp/selfhost-sema-oracle）
   --oracle DIR         --check 时改读已录制的输出（与 --outdir 同根）
   --diagnostics-json   oracle 与 impl 都使用 --diagnostics-json
+  --warnings           oracle 与 impl 都使用 --warnings（oracle 加 --check）
+  --warnings-as-errors oracle 与 impl 都使用 --warnings-as-errors（oracle 加 --check；隐含 --warnings）
   --only GROUPS        逗号分隔的组名 sema / codegen / multi / lib / stdlib
   --limit N            每组最多 N 个文件
   --list-skip          列出子集外文件与原因
   --verbose            逐文件打印结果
 
 对照口径:
-  oracle = <compiler> --check <file>（或 --diagnostics-json <file>）
-  impl   = <impl> <file>（或 <impl> --diagnostics-json <file>）
+  oracle = <compiler> --check <file>（或 --diagnostics-json / --warnings / --warnings-as-errors）
+  impl   = <impl> <file>（或 <impl> --diagnostics-json / --warnings / --warnings-as-errors）
   对照项 = stdout 字节 + stderr 字节 + 退出码，三项全同才算通过
   工作目录 = compiler 目录；文件参数为 tests/... 相对路径，与 .sema 期望里的路径一致
   语料:
@@ -877,6 +881,14 @@ def case_argv(case, mode, is_oracle):
     argv = []
     if mode == "json":
         argv.append("--diagnostics-json")
+    elif mode == "warnings":
+        if is_oracle:
+            argv.append("--check")
+        argv.append("--warnings")
+    elif mode == "warnings-as-errors":
+        if is_oracle:
+            argv.append("--check")
+        argv.append("--warnings-as-errors")
     elif is_oracle:
         argv.append("--check")
     i = 0
@@ -1185,10 +1197,21 @@ def main(argv):
     parser.add_argument("--only", default=None)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--diagnostics-json", action="store_true")
+    parser.add_argument("--warnings", action="store_true")
+    parser.add_argument("--warnings-as-errors", action="store_true")
     parser.add_argument("--list-skip", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
-    args.mode = "json" if args.diagnostics_json else "check"
+    if args.diagnostics_json and (args.warnings or args.warnings_as_errors):
+        die("--diagnostics-json 不能与 --warnings / --warnings-as-errors 同用")
+    if args.warnings_as_errors:
+        args.mode = "warnings-as-errors"
+    elif args.warnings:
+        args.mode = "warnings"
+    elif args.diagnostics_json:
+        args.mode = "json"
+    else:
+        args.mode = "check"
     names = None
     if args.only:
         names = [s.strip() for s in args.only.split(",") if s.strip()]
