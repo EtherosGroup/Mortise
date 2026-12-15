@@ -1545,23 +1545,38 @@ static char *replace_hlt(char *src, size_t srclen)
 }
 
 
-/* ---------- PE32+ 输出（--target windows，docs/14 P2）----------
+/* ---------- PE32+ 输出（--target windows，docs/14 P2/P3）----------
  * 输入与 ELF 路径相同：codegen 发射的 Intel 语法汇编文本。固定 5 个节：
  *   .text(RX) .rdata(R) .data(RW) .bss(RW，仅 VirtualSize) .idata(RW，导入表)
  * 镜像基址 0x140000000；DllCharacteristics 只置 NX_COMPAT，不置 DYNAMIC_BASE ——
- * 固定基址即无重定位，故不产 .reloc；导入表只有 KERNEL32 的 ExitProcess /
- * GetStdHandle / WriteFile（运行时入口、退出、控制台出口各一个） */
+ * 固定基址即无重定位，故不产 .reloc
+ * 导入表只含 KERNEL32（单个 DLL）：入口/退出、控制台输出、堆、时钟、进程标识、
+ * 命令行与环境块；每项与 codegen 里的 `__imp_<名>` 引用一一对应 */
 #define PE_IMAGE_BASE     0x140000000ull
 #define PE_SECTION_ALIGN  0x1000u
 #define PE_FILE_ALIGN     0x200u
 #define PE_HEADERS_SIZE   0x400u
 
-#define PE_IMPORT_COUNT 3
+#define PE_IMPORT_COUNT 12
 static const char *const pe_import_names[PE_IMPORT_COUNT] = {
-    "ExitProcess", "GetStdHandle", "WriteFile"
+    "ExitProcess",                    /* 进程退出 */
+    "GetStdHandle",                   /* 控制台句柄 */
+    "WriteFile",                      /* stdout/stderr 输出 */
+    "VirtualAlloc",                   /* 堆块（MEM_COMMIT|MEM_RESERVE） */
+    "GetSystemTimePreciseAsFileTime", /* 墙钟（100ns，1601 起） */
+    "QueryPerformanceCounter",        /* 单调钟计数 */
+    "QueryPerformanceFrequency",      /* 单调钟频率 */
+    "Sleep",                          /* 毫秒睡眠 */
+    "GetCurrentProcessId",            /* sys::getpid */
+    "GetCommandLineW",                /* 命令行（UTF-16） */
+    "GetEnvironmentStringsW",         /* 环境块（UTF-16，双 NUL 结尾） */
+    "FreeEnvironmentStringsW"         /* 释放环境块 */
 };
 static const char *const pe_import_syms[PE_IMPORT_COUNT] = {
-    "__imp_ExitProcess", "__imp_GetStdHandle", "__imp_WriteFile"
+    "__imp_ExitProcess", "__imp_GetStdHandle", "__imp_WriteFile", "__imp_VirtualAlloc",
+    "__imp_GetSystemTimePreciseAsFileTime", "__imp_QueryPerformanceCounter",
+    "__imp_QueryPerformanceFrequency", "__imp_Sleep", "__imp_GetCurrentProcessId",
+    "__imp_GetCommandLineW", "__imp_GetEnvironmentStringsW", "__imp_FreeEnvironmentStringsW"
 };
 
 static uint32_t pe_align(uint32_t v, uint32_t a) { return (v + a - 1) & ~(a - 1); }

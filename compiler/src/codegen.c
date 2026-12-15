@@ -1977,6 +1977,9 @@ static void emit_exit_code(struct buf *b, const char *code_operand)
 {
     if (target_windows()) {
         bfmt(b, "    mov ecx, %s\n", code_operand);
+        /* Linux exit(2) 只保留低 8 位；ExitProcess 收完整 32 位 —— 取低 8 位以与宿主目标的
+         * 退出码口径一致（致命码 70/71/134/137/138/139/140 均 < 256，不受影响） */
+        braw(b, "    and ecx, 255\n");
         braw(b, "    call qword ptr [rip + __imp_ExitProcess]\n");
         /* ExitProcess 不返回；万一返回就原地停住 */
         int hl = new_label();
@@ -5496,6 +5499,16 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         else braw(b, "    xor eax, eax\n");
                         bfmt(b, "    mov [rbp%+d], rax\n", off[k]);
                     }
+                    if (target_windows() && a[0] && a[0]->kind == MCN_INT_LIT &&
+                        ((const struct mc_int_lit *)a[0])->value == 228) {
+                        /* Windows：clock_gettime(228) 直发的号没有等价物；按 clockid 走 Win32 时刻源
+                         * （rdi = clockid、rsi = [秒, 纳秒]），返回值语义同 Linux：成功 0 */
+                        bfmt(b, "    mov rdi, [rbp%+d]\n", off[1]);
+                        bfmt(b, "    mov rsi, [rbp%+d]\n", off[2]);
+                        braw(b, "    call __win_clock_gettime\n");
+                        braw(b, "    xor eax, eax\n");
+                        break;
+                    }
                     bfmt(b, "    mov rax, [rbp%+d]\n", off[0]);   /* nr */
                     bfmt(b, "    mov rdi, [rbp%+d]\n", off[1]);
                     bfmt(b, "    mov rsi, [rbp%+d]\n", off[2]);
@@ -5888,26 +5901,45 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     break;
                 }
                 if (bm->symname && strcmp(bm->symname, "__sys_getpid") == 0) {
+                    if (target_windows()) {
+                        /* Windows：GetCurrentProcessId（PID 语义与 Linux 的 getpid 一致） */
+                        braw(b, "    call __win_getpid\n");
+                        break;
+                    }
                     braw(b, "    mov eax, 39\n");
                     braw(b, "    syscall\n");
                     break;
                 }
                 if (bm->symname && strcmp(bm->symname, "__sys_time") == 0) {
                     braw(b, "    sub rsp, 16\n");
-                    braw(b, "    xor edi, edi\n");                    /* CLOCK_REALTIME */
-                    braw(b, "    mov rsi, rsp\n");
-                    braw(b, "    mov eax, 228\n");
-                    braw(b, "    syscall\n");
+                    if (target_windows()) {
+                        /* Windows：GetSystemTimePreciseAsFileTime → Unix 秒（口径与 CLOCK_REALTIME 一致） */
+                        braw(b, "    xor edi, edi\n");
+                        braw(b, "    mov rsi, rsp\n");
+                        braw(b, "    call __win_clock_gettime\n");
+                    } else {
+                        braw(b, "    xor edi, edi\n");                /* CLOCK_REALTIME */
+                        braw(b, "    mov rsi, rsp\n");
+                        braw(b, "    mov eax, 228\n");
+                        braw(b, "    syscall\n");
+                    }
                     braw(b, "    mov rax, [rsp]\n");                  /* tv_sec */
                     braw(b, "    add rsp, 16\n");
                     break;
                 }
                 if (bm->symname && strcmp(bm->symname, "__sys_time_ms") == 0) {
                     braw(b, "    sub rsp, 16\n");
-                    braw(b, "    xor edi, edi\n");                    /* CLOCK_REALTIME */
-                    braw(b, "    mov rsi, rsp\n");
-                    braw(b, "    mov eax, 228\n");
-                    braw(b, "    syscall\n");
+                    if (target_windows()) {
+                        /* Windows：同一时刻源，秒 + 纳秒/1e6（口径与 Linux 目标一致） */
+                        braw(b, "    xor edi, edi\n");
+                        braw(b, "    mov rsi, rsp\n");
+                        braw(b, "    call __win_clock_gettime\n");
+                    } else {
+                        braw(b, "    xor edi, edi\n");                /* CLOCK_REALTIME */
+                        braw(b, "    mov rsi, rsp\n");
+                        braw(b, "    mov eax, 228\n");
+                        braw(b, "    syscall\n");
+                    }
                     braw(b, "    mov rax, [rsp]\n");                  /* tv_sec */
                     braw(b, "    imul rax, rax, 1000\n");
                     braw(b, "    mov r9, rax\n");
@@ -5922,6 +5954,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 if (bm->symname && strcmp(bm->symname, "__sys_sleep_ms") == 0) {
                     struct mc_node *a1 = c->args;
                     gen_int_expr(b, f, a1, 4);                     /* 毫秒 → eax */
+                    if (target_windows()) {
+                        /* Windows：Sleep(ms)；<= 0 的取值在 stdlib 侧已过滤，Sleep(0) 只是让出时间片 */
+                        braw(b, "    mov edi, eax\n");
+                        braw(b, "    call __win_sleep\n");
+                        braw(b, "    xor eax, eax\n");
+                        break;
+                    }
                     braw(b, "    mov ecx, 1000\n");
                     braw(b, "    xor edx, edx\n");
                     braw(b, "    div ecx\n");                        /* eax=秒, edx=毫秒余数 */
@@ -8419,6 +8458,7 @@ static const char *entry_sym(const struct mc_node *root)
 #define RT_MSG_BOUNDS "runtime error: array index out of bounds"
 #define RT_MSG_BOUNDS_AT "runtime error: array index out of bounds at line "
 #define RT_MSG_NIL_AT "runtime error: null dereference at line "
+#define RT_MSG_NIL "runtime error: null dereference"
 #define RT_MSG_LEAK "runtime error: memory leak detected at exit"
 
 /* 运行时错误信息：先在 rodata 存字符串，失败路径把消息写到 stderr(fd=2) 再以约定退出码结束
@@ -8452,6 +8492,390 @@ static void rt_write_err(struct buf *b, const char *label, const char *msg)
     braw(b, "    syscall\n");
 }
 
+/* ---- Windows（PE32+）运行时：参数/环境、堆、时钟（docs/14 P3）----
+ * 只在 --target windows 下发射；内部实参沿用 SysV 约定（rdi/rsi/rdx，与码生其余部分一致）；
+ * 与 Win32 交界处按 Win64 约定转换：rsp 16 字节对齐 + 32 字节 shadow space，
+ * 局部槽一律放在 shadow space 之上（`and rsp, -16; sub rsp, 64` 之后的 [rsp+32, rsp+64)）
+ * Win32 与 SysV 的非易失寄存器集合相同（rbx/rbp/rdi/rsi/r12–r15），边界处无需额外保存 */
+static void emit_win_runtime(struct buf *b)
+{
+    /* 静态缓冲：命令行与环境块各 ≤ 32767 个 UTF-16 单元（Windows 上限），
+     * UTF-8 最坏 3 字节/单元 ⇒ 128 KiB 足够；参数表 1024 项、环境表 4096 项，
+     * 超出部分截断（Windows 侧的极端上限，正常进程远低于此） */
+    braw(b, "    .section .bss\n");
+    braw(b, "    .global __argv_ptrs\n");
+    braw(b, "__argv_ptrs:\n    .zero 8192\n");
+    braw(b, "    .global __win_cmdline\n");
+    braw(b, "__win_cmdline:\n    .zero 131072\n");
+    braw(b, "    .global __win_envbuf\n");
+    braw(b, "__win_envbuf:\n    .zero 131072\n");
+    braw(b, "    .global __env_ptrs\n");
+    braw(b, "__env_ptrs:\n    .zero 32768\n");
+    braw(b, "    .global __win_qpfreq\n");
+    braw(b, "__win_qpfreq:\n    .zero 8\n");
+    braw(b, "    .section .text\n");
+    /* UTF-16LE → UTF-8：rdi = 源串（NUL 结尾）、rsi = 目标缓冲
+     * 返回 rax = 字节数（不含 NUL），出口 rdi 停在源串的 NUL 单元上（调用方 add rdi, 2 前进）
+     * 代理对按 4 字节编码；孤立代理项写 U+FFFD（EF BF BD） */
+    braw(b, "__win_utf16_to_utf8:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 16\n");
+    braw(b, "    mov [rbp - 8], rsi\n");
+    braw(b, "    mov r8, rsi\n");
+    braw(b, ".Lu16_loop:\n");
+    braw(b, "    movzx eax, word ptr [rdi]\n");
+    braw(b, "    test eax, eax\n");
+    braw(b, "    jz .Lu16_done\n");
+    braw(b, "    add rdi, 2\n");
+    braw(b, "    cmp eax, 55296\n");
+    braw(b, "    jb .Lu16_emit\n");
+    braw(b, "    cmp eax, 56320\n");
+    braw(b, "    jb .Lu16_high\n");
+    braw(b, "    mov eax, 65533\n");
+    braw(b, "    jmp .Lu16_emit\n");
+    braw(b, ".Lu16_high:\n");
+    braw(b, "    movzx ecx, word ptr [rdi]\n");
+    braw(b, "    mov edx, ecx\n");
+    braw(b, "    and edx, 64512\n");
+    braw(b, "    cmp edx, 56320\n");
+    braw(b, "    jne .Lu16_repl\n");
+    braw(b, "    add rdi, 2\n");
+    braw(b, "    sub eax, 55296\n");
+    braw(b, "    shl eax, 10\n");
+    braw(b, "    sub ecx, 56320\n");
+    braw(b, "    add eax, ecx\n");
+    braw(b, "    add eax, 65536\n");
+    braw(b, "    jmp .Lu16_emit4\n");
+    braw(b, ".Lu16_repl:\n");
+    braw(b, "    mov eax, 65533\n");
+    braw(b, ".Lu16_emit:\n");
+    braw(b, "    cmp eax, 128\n");
+    braw(b, "    jae .Lu16_two\n");
+    braw(b, "    mov [r8], al\n");
+    braw(b, "    add r8, 1\n");
+    braw(b, "    jmp .Lu16_loop\n");
+    braw(b, ".Lu16_two:\n");
+    braw(b, "    cmp eax, 2048\n");
+    braw(b, "    jae .Lu16_three\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    shr ecx, 6\n");
+    braw(b, "    or ecx, 192\n");
+    braw(b, "    mov [r8], cl\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    and ecx, 63\n");
+    braw(b, "    or ecx, 128\n");
+    braw(b, "    mov [r8 + 1], cl\n");
+    braw(b, "    add r8, 2\n");
+    braw(b, "    jmp .Lu16_loop\n");
+    braw(b, ".Lu16_three:\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    shr ecx, 12\n");
+    braw(b, "    or ecx, 224\n");
+    braw(b, "    mov [r8], cl\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    shr ecx, 6\n");
+    braw(b, "    and ecx, 63\n");
+    braw(b, "    or ecx, 128\n");
+    braw(b, "    mov [r8 + 1], cl\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    and ecx, 63\n");
+    braw(b, "    or ecx, 128\n");
+    braw(b, "    mov [r8 + 2], cl\n");
+    braw(b, "    add r8, 3\n");
+    braw(b, "    jmp .Lu16_loop\n");
+    braw(b, ".Lu16_emit4:\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    shr ecx, 18\n");
+    braw(b, "    or ecx, 240\n");
+    braw(b, "    mov [r8], cl\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    shr ecx, 12\n");
+    braw(b, "    and ecx, 63\n");
+    braw(b, "    or ecx, 128\n");
+    braw(b, "    mov [r8 + 1], cl\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    shr ecx, 6\n");
+    braw(b, "    and ecx, 63\n");
+    braw(b, "    or ecx, 128\n");
+    braw(b, "    mov [r8 + 2], cl\n");
+    braw(b, "    mov ecx, eax\n");
+    braw(b, "    and ecx, 63\n");
+    braw(b, "    or ecx, 128\n");
+    braw(b, "    mov [r8 + 3], cl\n");
+    braw(b, "    add r8, 4\n");
+    braw(b, "    jmp .Lu16_loop\n");
+    braw(b, ".Lu16_done:\n");
+    braw(b, "    mov byte ptr [r8], 0\n");
+    braw(b, "    mov rax, r8\n");
+    braw(b, "    sub rax, [rbp - 8]\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    ret\n");
+    /* 命令行切分（CommandLineToArgvW 的规则，就地压缩到同一缓冲）：rdi = UTF-8 命令行、
+     * rsi = 指针表、rdx = 表容量（含结尾空项）；返回 rax = 参数个数
+     * 反斜杠只在引号前成对折半、引号前的奇数个反斜杠转义一个引号、引号成对切换引号态
+     * UTF-8 多字节序列的字节都 ≥ 0x80，与空格/引号/反斜杠不重叠，故按字节处理即正确 */
+    braw(b, "__win_split_args:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 16\n");
+    braw(b, "    mov [rbp - 8], rsi\n");
+    braw(b, "    mov [rbp - 16], rdx\n");
+    braw(b, "    mov r11, rdi\n");            /* 输出游标 = 输入同一缓冲（就地压缩） */
+    braw(b, "    xor r9d, r9d\n");
+    braw(b, "    xor r10d, r10d\n");
+    braw(b, ".Lwa_skip:\n");
+    braw(b, "    mov al, [rdi]\n");
+    braw(b, "    cmp al, 32\n");
+    braw(b, "    je .Lwa_skip1\n");
+    braw(b, "    cmp al, 9\n");
+    braw(b, "    jne .Lwa_arg\n");
+    braw(b, ".Lwa_skip1:\n");
+    braw(b, "    add rdi, 1\n");
+    braw(b, "    jmp .Lwa_skip\n");
+    braw(b, ".Lwa_arg:\n");
+    braw(b, "    test al, al\n");
+    braw(b, "    jz .Lwa_end\n");
+    braw(b, "    mov rcx, [rbp - 16]\n");
+    braw(b, "    sub rcx, 1\n");
+    braw(b, "    cmp r9, rcx\n");
+    braw(b, "    jae .Lwa_end\n");
+    braw(b, "    mov rcx, [rbp - 8]\n");
+    braw(b, "    mov [rcx + r9*8], r11\n");     /* 参数起点 = 当前输出游标 */
+    braw(b, "    add r9, 1\n");
+    braw(b, ".Lwa_loop:\n");
+    braw(b, "    mov al, [rdi]\n");
+    braw(b, "    test al, al\n");
+    braw(b, "    jz .Lwa_arg_end\n");
+    braw(b, "    cmp al, 92\n");
+    braw(b, "    jne .Lwa_not_bs\n");
+    braw(b, "    xor r8d, r8d\n");
+    braw(b, ".Lwa_bs_count:\n");
+    braw(b, "    mov al, [rdi]\n");
+    braw(b, "    cmp al, 92\n");
+    braw(b, "    jne .Lwa_bs_done\n");
+    braw(b, "    add rdi, 1\n");
+    braw(b, "    add r8, 1\n");
+    braw(b, "    jmp .Lwa_bs_count\n");
+    braw(b, ".Lwa_bs_done:\n");
+    braw(b, "    cmp al, 34\n");
+    braw(b, "    jne .Lwa_bs_plain\n");
+    braw(b, "    mov rcx, r8\n");
+    braw(b, "    shr rcx, 1\n");
+    braw(b, ".Lwa_bs_half:\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lwa_bs_parity\n");
+    braw(b, "    mov byte ptr [r11], 92\n");
+    braw(b, "    add r11, 1\n");
+    braw(b, "    sub rcx, 1\n");
+    braw(b, "    jmp .Lwa_bs_half\n");
+    braw(b, ".Lwa_bs_parity:\n");
+    braw(b, "    test r8, 1\n");
+    braw(b, "    jz .Lwa_quote_toggle\n");
+    braw(b, "    mov byte ptr [r11], 34\n");
+    braw(b, "    add r11, 1\n");
+    braw(b, "    add rdi, 1\n");
+    braw(b, "    jmp .Lwa_loop\n");
+    braw(b, ".Lwa_quote_toggle:\n");
+    braw(b, "    add rdi, 1\n");
+    braw(b, "    xor r10d, 1\n");
+    braw(b, "    jmp .Lwa_loop\n");
+    braw(b, ".Lwa_bs_plain:\n");
+    braw(b, "    mov rcx, r8\n");
+    braw(b, ".Lwa_bs_emit:\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jz .Lwa_loop\n");
+    braw(b, "    mov byte ptr [r11], 92\n");
+    braw(b, "    add r11, 1\n");
+    braw(b, "    sub rcx, 1\n");
+    braw(b, "    jmp .Lwa_bs_emit\n");
+    braw(b, ".Lwa_not_bs:\n");
+    braw(b, "    cmp al, 34\n");
+    braw(b, "    je .Lwa_quote\n");
+    braw(b, "    test r10d, r10d\n");
+    braw(b, "    jnz .Lwa_put\n");
+    braw(b, "    cmp al, 32\n");
+    braw(b, "    je .Lwa_arg_end\n");
+    braw(b, "    cmp al, 9\n");
+    braw(b, "    je .Lwa_arg_end\n");
+    braw(b, ".Lwa_put:\n");
+    braw(b, "    mov [r11], al\n");
+    braw(b, "    add r11, 1\n");
+    braw(b, "    add rdi, 1\n");
+    braw(b, "    jmp .Lwa_loop\n");
+    braw(b, ".Lwa_quote:\n");
+    braw(b, "    add rdi, 1\n");
+    braw(b, "    xor r10d, 1\n");
+    braw(b, "    jmp .Lwa_loop\n");
+    braw(b, ".Lwa_arg_end:\n");
+    braw(b, "    mov byte ptr [r11], 0\n");
+    braw(b, "    add r11, 1\n");
+    braw(b, "    jmp .Lwa_skip\n");
+    braw(b, ".Lwa_end:\n");
+    braw(b, "    mov rcx, [rbp - 8]\n");
+    braw(b, "    mov qword ptr [rcx + r9*8], 0\n");
+    braw(b, "    mov rax, r9\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    ret\n");
+    /* 入口初始化：命令行 → __argv_ptrs（NULL 结尾），环境块 → __env_ptrs（NULL 结尾）
+     * 环境块用 FreeEnvironmentStringsW 归还；__envp 指向 __env_ptrs 供 __getenv 使用
+     * 环境变量名按字节精确匹配（与 Linux 目标一致，不做 Windows 的大小写折叠） */
+    braw(b, "__win_init:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 96\n");
+    braw(b, "    call qword ptr [rip + __imp_GetCommandLineW]\n");
+    braw(b, "    mov rdi, rax\n");
+    braw(b, "    lea rsi, [rip + __win_cmdline]\n");
+    braw(b, "    call __win_utf16_to_utf8\n");
+    braw(b, "    lea rdi, [rip + __win_cmdline]\n");
+    braw(b, "    lea rsi, [rip + __argv_ptrs]\n");
+    braw(b, "    mov edx, 1024\n");
+    braw(b, "    call __win_split_args\n");
+    braw(b, "    call qword ptr [rip + __imp_GetEnvironmentStringsW]\n");
+    braw(b, "    mov [rbp - 8], rax\n");
+    braw(b, "    lea rax, [rip + __win_envbuf]\n");
+    braw(b, "    mov [rbp - 16], rax\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    mov [rbp - 24], rax\n");
+    braw(b, "    mov rax, [rbp - 8]\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jz .Lwi_none\n");
+    braw(b, "    mov [rbp - 32], rax\n");
+    braw(b, ".Lwi_loop:\n");
+    braw(b, "    mov rax, [rbp - 32]\n");
+    braw(b, "    movzx eax, word ptr [rax]\n");
+    braw(b, "    test eax, eax\n");
+    braw(b, "    jz .Lwi_end\n");
+    braw(b, "    mov rcx, [rbp - 24]\n");
+    braw(b, "    cmp rcx, 4095\n");
+    braw(b, "    jae .Lwi_end\n");
+    braw(b, "    lea rdx, [rip + __env_ptrs]\n");
+    braw(b, "    mov rax, [rbp - 16]\n");
+    braw(b, "    mov [rdx + rcx*8], rax\n");
+    braw(b, "    add rcx, 1\n");
+    braw(b, "    mov [rbp - 24], rcx\n");
+    braw(b, "    mov rdi, [rbp - 32]\n");
+    braw(b, "    mov rsi, [rbp - 16]\n");
+    braw(b, "    call __win_utf16_to_utf8\n");
+    braw(b, "    mov rcx, [rbp - 16]\n");
+    braw(b, "    add rcx, rax\n");
+    braw(b, "    add rcx, 1\n");
+    braw(b, "    mov [rbp - 16], rcx\n");
+    braw(b, "    add rdi, 2\n");
+    braw(b, "    mov [rbp - 32], rdi\n");
+    braw(b, "    jmp .Lwi_loop\n");
+    braw(b, ".Lwi_end:\n");
+    braw(b, "    lea rdx, [rip + __env_ptrs]\n");
+    braw(b, "    mov rcx, [rbp - 24]\n");
+    braw(b, "    mov qword ptr [rdx + rcx*8], 0\n");
+    braw(b, "    mov [rip + __envp], rdx\n");
+    braw(b, "    mov rcx, [rbp - 8]\n");
+    braw(b, "    call qword ptr [rip + __imp_FreeEnvironmentStringsW]\n");
+    braw(b, "    jmp .Lwi_done\n");
+    braw(b, ".Lwi_none:\n");
+    braw(b, "    lea rdx, [rip + __env_ptrs]\n");
+    braw(b, "    mov qword ptr [rdx], 0\n");
+    braw(b, "    mov [rip + __envp], rdx\n");
+    braw(b, ".Lwi_done:\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    ret\n");
+    /* VirtualAlloc(NULL, size, MEM_COMMIT|MEM_RESERVE=12288, PAGE_READWRITE=4)
+     * 返回块基址（64 KiB 对齐、已清零），失败返回 0 —— 与 mmap 的「页对齐、清零」语义一致 */
+    braw(b, "__win_virtual_alloc:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    and rsp, -16\n");
+    braw(b, "    sub rsp, 64\n");
+    braw(b, "    xor ecx, ecx\n");
+    braw(b, "    mov rdx, rdi\n");
+    braw(b, "    mov r8d, 12288\n");
+    braw(b, "    mov r9d, 4\n");
+    braw(b, "    call qword ptr [rip + __imp_VirtualAlloc]\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    ret\n");
+    /* clock_gettime 的 Win32 实现：rdi = clockid（0 = CLOCK_REALTIME，其余 = 单调）、
+     * rsi = 输出 [秒, 纳秒]；返回 0
+     * 墙钟 = GetSystemTimePreciseAsFileTime（100ns，1601 起）− 116444736000000000
+     * 单调 = QueryPerformanceCounter / QueryPerformanceFrequency（频率首次取后缓存） */
+    braw(b, "__win_clock_gettime:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 96\n");
+    braw(b, "    mov [rbp - 8], rsi\n");
+    braw(b, "    test rdi, rdi\n");
+    braw(b, "    jnz .Lcgt_mono\n");
+    braw(b, "    lea rcx, [rbp - 32]\n");
+    braw(b, "    call qword ptr [rip + __imp_GetSystemTimePreciseAsFileTime]\n");
+    braw(b, "    mov rax, [rbp - 32]\n");
+    braw(b, "    mov rdx, 116444736000000000\n");
+    braw(b, "    sub rax, rdx\n");
+    braw(b, "    xor edx, edx\n");
+    braw(b, "    mov rcx, 10000000\n");
+    braw(b, "    div rcx\n");
+    braw(b, "    mov rsi, [rbp - 8]\n");
+    braw(b, "    mov [rsi], rax\n");
+    braw(b, "    imul rdx, rdx, 100\n");
+    braw(b, "    mov [rsi + 8], rdx\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lcgt_mono:\n");
+    braw(b, "    lea rcx, [rbp - 40]\n");
+    braw(b, "    call qword ptr [rip + __imp_QueryPerformanceCounter]\n");
+    braw(b, "    mov rax, [rbp - 40]\n");
+    braw(b, "    mov rcx, [rip + __win_qpfreq]\n");
+    braw(b, "    test rcx, rcx\n");
+    braw(b, "    jnz .Lcgt_have\n");
+    braw(b, "    lea rcx, [rbp - 48]\n");
+    braw(b, "    call qword ptr [rip + __imp_QueryPerformanceFrequency]\n");
+    braw(b, "    mov rcx, [rbp - 48]\n");
+    braw(b, "    mov [rip + __win_qpfreq], rcx\n");
+    braw(b, "    mov rax, [rbp - 40]\n");
+    braw(b, ".Lcgt_have:\n");
+    braw(b, "    xor edx, edx\n");
+    braw(b, "    div rcx\n");
+    braw(b, "    mov rsi, [rbp - 8]\n");
+    braw(b, "    mov [rsi], rax\n");
+    braw(b, "    mov rax, rdx\n");
+    braw(b, "    imul rax, rax, 1000000000\n");
+    braw(b, "    xor edx, edx\n");
+    braw(b, "    div rcx\n");
+    braw(b, "    mov [rsi + 8], rax\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    ret\n");
+    /* Sleep(ms)：rdi = 毫秒；返回 0 */
+    braw(b, "__win_sleep:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    and rsp, -16\n");
+    braw(b, "    sub rsp, 64\n");
+    braw(b, "    mov ecx, edi\n");
+    braw(b, "    call qword ptr [rip + __imp_Sleep]\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    ret\n");
+    /* GetCurrentProcessId()：返回 eax（写 eax 已把 rax 高 32 位清零） */
+    braw(b, "__win_getpid:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    and rsp, -16\n");
+    braw(b, "    sub rsp, 64\n");
+    braw(b, "    call qword ptr [rip + __imp_GetCurrentProcessId]\n");
+    braw(b, "    mov rsp, rbp\n");
+    braw(b, "    pop rbp\n");
+    braw(b, "    mov eax, eax\n");
+    braw(b, "    ret\n");
+}
+
 static void emit_runtime(struct buf *b)
 {
     /* 异常运行时 —— 作用域感知回绕
@@ -8476,6 +8900,15 @@ static void emit_runtime(struct buf *b)
     bfmt(b, ".LRTERR_NIL_END:\n    .asciz \"\\n\"\n");
     bfmt(b, ".LRTERR_LEAK_PROMPT:\n    .asciz \"%s: \"\n", "runtime error: memory leak detected at exit");
     bfmt(b, ".LRTERR_LEAK_TAIL:\n    .asciz \" block(s)\\n\"\n");
+    if (target_windows()) {
+        /* Windows 的运行时错误消息不带行号（行号拼装是宿主/ Tenon 的路径）：
+         * 文案与 *_AT 版本相同前缀，写出走 __win_write */
+        rt_rodata_msg(b, ".LRTERR_UNCAUGHT", RT_MSG_UNCAUGHT);
+        rt_rodata_msg(b, ".LRTERR_OOM", RT_MSG_OOM);
+        rt_rodata_msg(b, ".LRTERR_CAST", RT_MSG_CAST);
+        rt_rodata_msg(b, ".LRTERR_BOUNDS", RT_MSG_BOUNDS);
+        rt_rodata_msg(b, ".LRTERR_NIL", RT_MSG_NIL);
+    }
     braw(b, ".section .bss\n");
     /* ---- 每线程状态块----
      *
@@ -8558,7 +8991,10 @@ static void emit_runtime(struct buf *b)
     bfmt(b, "    mov rsi, %s\n", frame_slot_ref(1));      /* 重新取 try 帧 */
     braw(b, "    jmp [rsi + 40]\n");                  /* try 落地 handler */
     braw(b, ".Lthrow_uncaught:\n");
-    if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+    if (target_windows()) {
+        /* Windows：stderr 经 __win_write；行号不带（消息文案与 Tenon 侧一致） */
+        rt_write_err(b, ".LRTERR_UNCAUGHT", RT_MSG_UNCAUGHT);
+    } else if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
         /* 打印 "runtime error: uncaught exception at line N" */
         braw(b, "    sub rsp, 32\n");
         braw(b, "    mov rax, [rip + __exc_line]\n");
@@ -8808,6 +9244,8 @@ static void emit_runtime(struct buf *b)
         braw(b, "    mov rsp, rbp\n");
         braw(b, "    pop rbp\n");
         braw(b, "    ret\n");
+        /* 参数/环境、堆块、时钟、睡眠、进程标识（P3） */
+        emit_win_runtime(b);
     }
     braw(b, "__heap_lock_acquire:\n");
     braw(b, ".Llock_spin:\n");
@@ -9336,7 +9774,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     /* __heap_grow(rdi = need)：按需扩堆（至少 4 MiB 或 need+8 KiB，页对齐）
      * host：mmap；--target tenon：SYS_SBRK(36)（返回旧 break，新页已清零可写）
-     * __heap_limit == 0 不限；非 0 是硬上限（--heap-size）。返回 1/0 */
+     * --target windows：VirtualAlloc（MEM_COMMIT|MEM_RESERVE、PAGE_READWRITE）
+     * 三条路径都返回页对齐、已清零的块，失败返回 0（或 -1 经 js 判定）
+     * __heap_limit == 0 不限；非 0 是硬上限（--heap-size，Windows 下由分配器记账）；返回 1/0 */
     braw(b, "    .global __heap_grow\n");
     braw(b, "__heap_grow:\n");
     braw(b, "    push rbp\n");
@@ -9369,29 +9809,37 @@ static void emit_runtime(struct buf *b)
     braw(b, "    jb .Lhg_fail\n");
     braw(b, ".Lhg_map:\n");
     braw(b, "    mov [rbp - 16], rax\n");
-    if (target_tenon()) {
-        /* Tenon：SYS_SBRK(36)，rdi=页对齐增量，其余寄存器 0
-         * 返回旧 break（新区起点，页对齐、已清零、可写）；OOM 返回 (u64)-1
-         * （有符号判定即 js，与 mmap 的错误返回共用同一条失败路径） */
+    if (target_windows()) {
+        /* Windows：__win_virtual_alloc(chunk) → 块基址或 0（Win32 的失败值是 0 而非 -errno） */
         braw(b, "    mov rdi, rax\n");
-        braw(b, "    xor esi, esi\n");
-        braw(b, "    xor edx, edx\n");
-        braw(b, "    xor r10d, r10d\n");
-        braw(b, "    xor r8d, r8d\n");
-        braw(b, "    xor r9d, r9d\n");
-        braw(b, "    mov eax, 36\n");                  /* __NR_sbrk（Tenon） */
+        braw(b, "    call __win_virtual_alloc\n");
+        braw(b, "    test rax, rax\n");
+        braw(b, "    jz .Lhg_fail\n");
     } else {
-        braw(b, "    xor edi, edi\n");
-        braw(b, "    mov rsi, rax\n");
-        braw(b, "    mov edx, 3\n");                   /* PROT_READ|PROT_WRITE */
-        braw(b, "    mov r10d, 34\n");                 /* MAP_PRIVATE|MAP_ANONYMOUS */
-        braw(b, "    xor r8d, r8d\n");
-        braw(b, "    xor r9d, r9d\n");
-        braw(b, "    mov eax, 9\n");                   /* __NR_mmap */
+        if (target_tenon()) {
+            /* Tenon：SYS_SBRK(36)，rdi=页对齐增量，其余寄存器 0
+             * 返回旧 break（新区起点，页对齐、已清零、可写）；OOM 返回 (u64)-1
+             * （有符号判定即 js，与 mmap 的错误返回共用同一条失败路径） */
+            braw(b, "    mov rdi, rax\n");
+            braw(b, "    xor esi, esi\n");
+            braw(b, "    xor edx, edx\n");
+            braw(b, "    xor r10d, r10d\n");
+            braw(b, "    xor r8d, r8d\n");
+            braw(b, "    xor r9d, r9d\n");
+            braw(b, "    mov eax, 36\n");              /* __NR_sbrk（Tenon） */
+        } else {
+            braw(b, "    xor edi, edi\n");
+            braw(b, "    mov rsi, rax\n");
+            braw(b, "    mov edx, 3\n");               /* PROT_READ|PROT_WRITE */
+            braw(b, "    mov r10d, 34\n");             /* MAP_PRIVATE|MAP_ANONYMOUS */
+            braw(b, "    xor r8d, r8d\n");
+            braw(b, "    xor r9d, r9d\n");
+            braw(b, "    mov eax, 9\n");               /* __NR_mmap */
+        }
+        braw(b, "    syscall\n");
+        braw(b, "    test rax, rax\n");
+        braw(b, "    js .Lhg_fail\n");
     }
-    braw(b, "    syscall\n");
-    braw(b, "    test rax, rax\n");
-    braw(b, "    js .Lhg_fail\n");
     braw(b, "    mov rdx, [rbp - 16]\n");
     braw(b, "    mov rcx, [rip + __heap_used]\n");
     braw(b, "    add rcx, rdx\n");
@@ -9672,7 +10120,10 @@ static void emit_runtime(struct buf *b)
      * `new` 的调用点 `test rax,rax; jz` 直接跳来（拿到 0 继续写 → SIGSEGV） */
     braw(b, "    .global __oom\n");
     braw(b, "__oom:\n");
-    if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+    if (target_windows()) {
+        /* Windows：stderr 经 __win_write（OOM 消息不带行号） */
+        rt_write_err(b, ".LRTERR_OOM", RT_MSG_OOM);
+    } else if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
         braw(b, "    sub rsp, 32\n");
         braw(b, "    mov rax, r8\n");
         braw(b, "    lea rdi, [rsp + 16]\n");
@@ -9706,7 +10157,10 @@ static void emit_runtime(struct buf *b)
     /* 非法类型转换（`(B&)a` 的对象实际不是 B/其子类）：退出码 71（EX_OSERR） */
     braw(b, "    .global __cast_fail\n");
     braw(b, "__cast_fail:\n");
-    if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+    if (target_windows()) {
+        /* Windows：stderr 经 __win_write（转换失败消息不带行号） */
+        rt_write_err(b, ".LRTERR_CAST", RT_MSG_CAST);
+    } else if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
         braw(b, "    sub rsp, 32\n");
         braw(b, "    mov rax, r8\n");
         braw(b, "    lea rdi, [rsp + 16]\n");
@@ -9741,7 +10195,10 @@ static void emit_runtime(struct buf *b)
         /* 数组越界：直接以退出码 134（128+SIGABRT 惯例）结束，便于测试断言 */
         braw(b, ".global __bounds_fail\n");
         braw(b, "__bounds_fail:\n");
-        if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+        if (target_windows()) {
+            /* Windows：stderr 经 __win_write（越界消息不带行号） */
+            rt_write_err(b, ".LRTERR_BOUNDS", RT_MSG_BOUNDS);
+        } else if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
             /* r8 = 越界发生的源码行号：转十进制并写 "… at line N\n"（不返回） */
             braw(b, "    sub rsp, 32\n");
             braw(b, "    mov rax, r8\n");
@@ -9809,7 +10266,10 @@ static void emit_runtime(struct buf *b)
         /* 空指针解引用：行号在 r8，打印 "runtime error: null dereference at line N\n" 后 exit 139 */
         braw(b, ".global __nil_fail\n");
         braw(b, "__nil_fail:\n");
-        if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
+        if (target_windows()) {
+            /* Windows：stderr 经 __win_write（空引用消息不带行号） */
+            rt_write_err(b, ".LRTERR_NIL", RT_MSG_NIL);
+        } else if (!target_tenon()) {   /* Tenon：直接打一条静态消息（无 fd/stderr） */
             braw(b, "    sub rsp, 32\n");
             braw(b, "    mov rax, r8\n");
             braw(b, "    lea rdi, [rsp + 16]\n");
@@ -10241,12 +10701,12 @@ static void gen_program(struct buf *b, const struct mc_node *root)
          * 所以跨调用一直有效；新线程由创建方在入口把自己的块首装进 r14 即可 */
         braw(b, "    lea r14, [rip + __tstate_main]\n");
         if (target_windows()) {
-            /* PE 入口：加载器不压 argc/argv/envp（参数经 GetCommandLineW 提供，P3 再接）
-             * 入口栈按 Win64 约定进入；先对齐到 16 字节，`call main` 后即满足内部 SysV 约定
-             * （被调函数入口 rsp % 16 == 8） */
+            /* PE 入口：加载器不压 argc/argv/envp；命令行与环境块由 __win_init 经
+             * GetCommandLineW / GetEnvironmentStringsW 取来、转 UTF-8 后填 __argv_ptrs / __envp
+             * 入口栈按 Win64 约定进入；先对齐到 16 字节（`call __win_init` 与 `call main`
+             * 之后即满足内部 SysV 约定：被调函数入口 rsp % 16 == 8） */
             braw(b, "    and rsp, -16\n");
-            braw(b, "    xor eax, eax\n");
-            braw(b, "    mov [rip + __envp], rax\n");   /* 没有环境变量 */
+            braw(b, "    call __win_init\n");
         } else if (target_tenon()) {
             /* Tenon 的 ELF 加载器（kernel/elf/elf.c）只设置 rip=e_entry 与
              * rsp=USER_STACK 顶-8，**不压 argc/argv/envp**（用户程序没有命令行参数）
@@ -10267,8 +10727,11 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             if (es && es[0]) bfmt(b, "    call %s\n", es);
         }
         /* Linux 进程入口的栈顶是 argc，紧跟 argv[0..] 与 NULL 终止项；`main(char** args)` 收 argv
-         * 放在 __enum_init 之后（调用会破坏 rdi）。Tenon / Windows 侧没有 argv ⇒ 传 null */
-        if (target_tenon() || target_windows()) braw(b, "    xor edi, edi\n");
+         * 放在 __enum_init 之后（调用会破坏 rdi）
+         * Windows：argv 由 __win_init 填进 __argv_ptrs（UTF-8、NULL 结尾）
+         * Tenon：没有 argv ⇒ 传 null */
+        if (target_windows()) braw(b, "    lea rdi, [rip + __argv_ptrs]\n");
+        else if (target_tenon()) braw(b, "    xor edi, edi\n");
         else braw(b, "    lea rdi, [rsp + 8]\n");
         bfmt(b, "    call %s\n", entry_sym(root));   /* 入口：`main` 的限定符号名（main 若在命名空间里也要调对） */
         braw(b, "    push rax\n");                  /* 退出码先存栈：flush 会破坏 rax */

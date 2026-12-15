@@ -5,7 +5,7 @@
   1 --elf：ET_EXEC、e_entry 指向 _start、两个 PT_LOAD、首个 PT_LOAD 虚拟地址 0x400000
   2 --obj：ET_REL、含 .rela.text 与 .mortise
   3 --target windows --elf：PE32+、machine 0x8664、subsystem 3、入口在 .text、
-    .idata 导入 KERNEL32 的 ExitProcess / GetStdHandle / WriteFile
+    .idata 导入 KERNEL32 的 12 个函数（退出/控制台/堆/时钟/进程标识/命令行与环境块）
   4 --target windows 的 --obj/--shared/--emit：明确拒绝并退出码 2
   5 --target windows 的分析模式（--check）：照常
 
@@ -248,8 +248,14 @@ def main():
                 if imp:
                     dll, funcs = imp
                     check("导入 DLL 为 KERNEL32.dll", dll.upper() == "KERNEL32.DLL", f"dll={dll}")
-                    check("导入 ExitProcess / GetStdHandle / WriteFile",
-                          {"ExitProcess", "GetStdHandle", "WriteFile"} <= set(funcs), f"funcs={funcs}")
+                    want_imports = {
+                        "ExitProcess", "GetStdHandle", "WriteFile", "VirtualAlloc",
+                        "GetSystemTimePreciseAsFileTime", "QueryPerformanceCounter",
+                        "QueryPerformanceFrequency", "Sleep", "GetCurrentProcessId",
+                        "GetCommandLineW", "GetEnvironmentStringsW", "FreeEnvironmentStringsW",
+                    }
+                    check("导入 P2/P3 的 12 个 KERNEL32 函数",
+                          want_imports <= set(funcs), f"funcs={funcs}")
                 check("IAT 目录非空", len(pe["dirs"]) > 12 and pe["dirs"][12][0] != 0,
                       f"iat={pe['dirs'][12] if len(pe['dirs']) > 12 else None}")
 

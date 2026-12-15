@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""selfhost-check-diff.py —— --check / --diagnostics-json / --warnings / --warnings-as-errors 逐字节对拍
+"""selfhost-check-diff.py —— --check / --diagnostics-json / --warnings / --warnings-as-errors / --refs-json 逐字节对拍
 
 用法:
   cd compiler
@@ -9,6 +9,8 @@
   python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --diagnostics-json
   python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --warnings
   python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --warnings-as-errors
+  python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --refs-json
+  python3 tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema --refs-json --refs-doc-only
 
 选项:
   --record             录制 oracle 输出到 --outdir
@@ -20,14 +22,18 @@
   --diagnostics-json   oracle 与 impl 都使用 --diagnostics-json
   --warnings           oracle 与 impl 都使用 --warnings（oracle 加 --check）
   --warnings-as-errors oracle 与 impl 都使用 --warnings-as-errors（oracle 加 --check；隐含 --warnings）
+  --refs-json          oracle 与 impl 都使用 --refs-json（不跑 --check；允许带错误输出已解析部分）
+  --refs-doc-only      --refs-json 只导出第一个输入文件的引用（隐含 --refs-json）
   --only GROUPS        逗号分隔的组名 sema / codegen / multi / lib / stdlib
   --limit N            每组最多 N 个文件
   --list-skip          列出子集外文件与原因
   --verbose            逐文件打印结果
 
 对照口径:
-  oracle = <compiler> --check <file>（或 --diagnostics-json / --warnings / --warnings-as-errors）
-  impl   = <impl> <file>（或 <impl> --diagnostics-json / --warnings / --warnings-as-errors）
+  oracle = <compiler> --check <file>（或 --diagnostics-json / --warnings / --warnings-as-errors /
+           --refs-json [--refs-doc-only]）
+  impl   = <impl> <file>（或 <impl> --diagnostics-json / --warnings / --warnings-as-errors /
+           --refs-json [--refs-doc-only]）
   对照项 = stdout 字节 + stderr 字节 + 退出码，三项全同才算通过
   工作目录 = compiler 目录；文件参数为 tests/... 相对路径，与 .sema 期望里的路径一致
   语料:
@@ -571,6 +577,10 @@ SEMA_COVERED = {
 # 当前为空：注解展开、泛型要求、成员解析与注解使用点夹具已进入覆盖子集，其余跳过项由首条诊断自动归类
 SKIP = {}
 
+# --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，
+# 这些夹具的引用/调用边来自调用点单态化出的实例体（calls 名字带 $ 实参后缀）
+REFS_SKIP = {}
+
 # 四类诊断的消息前缀
 FOUR_CLASS_PREFIXES = (
     "undefined identifier '",
@@ -620,9 +630,11 @@ def first_sema_message(rel):
     return "无诊断"
 
 
-def skip_reason(group, rel):
+def skip_reason(group, rel, mode=None):
     if rel in SKIP:
         return SKIP[rel]
+    if mode in ("refs", "refs-doc-only") and rel in REFS_SKIP:
+        return REFS_SKIP[rel]
     if group == "sema":
         if Path(rel).stem in SEMA_COVERED:
             return None
@@ -679,7 +691,7 @@ def init_lib_skips():
     return
 
 
-def collect_cases(only, limit, apply_skip=True):
+def collect_cases(only, limit, apply_skip=True, mode=None):
     names = set(only) if only else {g for g, _ in GROUPS}
     unknown = names - {g for g, _ in GROUPS}
     if unknown:
@@ -694,7 +706,7 @@ def collect_cases(only, limit, apply_skip=True):
         if group in ("sema", "codegen"):
             for p in sorted(d.glob("*.mortise")):
                 rel = p.relative_to(COMPILER).as_posix()
-                if skip_reason(group, rel) is not None:
+                if skip_reason(group, rel, mode) is not None:
                     continue
                 exp = None
                 if group == "sema":
@@ -731,7 +743,7 @@ def collect_cases(only, limit, apply_skip=True):
         elif group == "lib":
             cases.extend(lib_cases())
     if apply_skip:
-        cases = [c for c in cases if skip_reason(c["group"], c["rel"]) is None]
+        cases = [c for c in cases if skip_reason(c["group"], c["rel"], mode) is None]
     if limit and limit > 0:
         out = []
         for group, _ in GROUPS:
@@ -889,6 +901,11 @@ def case_argv(case, mode, is_oracle):
         if is_oracle:
             argv.append("--check")
         argv.append("--warnings-as-errors")
+    elif mode == "refs":
+        argv.append("--refs-json")
+    elif mode == "refs-doc-only":
+        argv.append("--refs-json")
+        argv.append("--refs-doc-only")
     elif is_oracle:
         argv.append("--check")
     i = 0
@@ -1021,16 +1038,16 @@ def check_expected(case, oracle, mode):
     return False
 
 
-def group_totals(names):
+def group_totals(names, mode=None):
     totals = {}
     for group, _ in GROUPS:
         if group not in names:
             continue
-        totals[group] = len(collect_cases([group], 0, False))
+        totals[group] = len(collect_cases([group], 0, False, mode))
     return totals
 
 
-def print_skip_list(names):
+def print_skip_list(names, mode=None):
     count = 0
     for group, rel_dir in GROUPS:
         if group not in names:
@@ -1038,14 +1055,16 @@ def print_skip_list(names):
         if group in ("sema", "codegen"):
             for p in sorted((COMPILER / rel_dir).glob("*.mortise")):
                 rel = p.relative_to(COMPILER).as_posix()
-                reason = skip_reason(group, rel)
+                reason = skip_reason(group, rel, mode)
                 if reason is None:
                     continue
                 count += 1
                 print("跳过  " + rel + " 原因: " + reason)
         else:
-            for c in collect_cases([group], 0, False):
+            for c in collect_cases([group], 0, False, mode):
                 reason = SKIP.get(c["rel"])
+                if reason is None and mode in ("refs", "refs-doc-only"):
+                    reason = REFS_SKIP.get(c["rel"])
                 if reason is None:
                     continue
                 count += 1
@@ -1058,7 +1077,7 @@ def cmd_record(args):
     if exe is None:
         die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
     maybe_build_libs(args.only, args.compiler)
-    files = collect_cases(args.only, args.limit)
+    files = collect_cases(args.only, args.limit, mode=args.mode)
     if not files:
         die("覆盖子集为空")
     outdir = Path(args.outdir)
@@ -1078,7 +1097,7 @@ def cmd_record(args):
             print("记录  " + rel)
     elapsed = time.time() - started
     names = set(args.only) if args.only else {g for g, _ in GROUPS}
-    totals = group_totals(names)
+    totals = group_totals(names, args.mode)
     skipped = sum(totals.values()) - len(files)
     print(
         "录制完成: "
@@ -1117,7 +1136,7 @@ def cmd_check(args):
         if oracle_exe is None:
             die("找不到 oracle 编译器: " + (args.compiler or "build/mortisec"))
     maybe_build_libs(args.only, args.compiler)
-    files = collect_cases(args.only, args.limit)
+    files = collect_cases(args.only, args.limit, mode=args.mode)
     if not files:
         die("覆盖子集为空")
     started = time.time()
@@ -1149,7 +1168,7 @@ def cmd_check(args):
             report_file(rel, oracle, got)
     elapsed = time.time() - started
     names = set(args.only) if args.only else {g for g, _ in GROUPS}
-    totals = group_totals(names)
+    totals = group_totals(names, args.mode)
     total_covered = len(files)
     total_skip = sum(totals.values()) - total_covered
     rate = (passed * 100.0 / total_covered) if total_covered else 0.0
@@ -1199,17 +1218,28 @@ def main(argv):
     parser.add_argument("--diagnostics-json", action="store_true")
     parser.add_argument("--warnings", action="store_true")
     parser.add_argument("--warnings-as-errors", action="store_true")
+    parser.add_argument("--refs-json", action="store_true")
+    parser.add_argument("--refs-doc-only", action="store_true")
     parser.add_argument("--list-skip", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     if args.diagnostics_json and (args.warnings or args.warnings_as_errors):
         die("--diagnostics-json 不能与 --warnings / --warnings-as-errors 同用")
+    if args.refs_json and (args.warnings or args.warnings_as_errors or args.diagnostics_json):
+        die("--refs-json 不能与 --warnings / --warnings-as-errors / --diagnostics-json 同用")
+    if args.refs_doc_only and (args.warnings or args.warnings_as_errors or args.diagnostics_json):
+        die("--refs-doc-only 不能与 --warnings / --warnings-as-errors / --diagnostics-json 同用")
     if args.warnings_as_errors:
         args.mode = "warnings-as-errors"
     elif args.warnings:
         args.mode = "warnings"
     elif args.diagnostics_json:
         args.mode = "json"
+    elif args.refs_json or args.refs_doc_only:
+        if args.refs_doc_only:
+            args.mode = "refs-doc-only"
+        else:
+            args.mode = "refs"
     else:
         args.mode = "check"
     names = None
@@ -1221,7 +1251,7 @@ def main(argv):
         args.only = names
     init_lib_skips()
     if args.list_skip:
-        print_skip_list(set(names) if names else {g for g, _ in GROUPS})
+        print_skip_list(set(names) if names else {g for g, _ in GROUPS}, args.mode)
         return 0
     if not args.record and not args.check:
         die("--record / --check / --list-skip 需要其一")

@@ -10,7 +10,7 @@
 
 ## 1 现状盘点：Linux 依赖点
 
-判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 2` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P2 已落地：`--elf` 产出 PE32+ 最小可执行（入口 `_start`、退出 `ExitProcess`、控制台输出 `WriteFile`，均经 KERNEL32 导入表）；分析与 JSON 模式照常；`--obj`/`--shared`/`--emit` 仍报 `error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared/--emit are host/tenon only)` 并以退出码 2 结束；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
+判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 2` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P2 已落地：`--elf` 产出 PE32+ 最小可执行（入口 `_start`、退出 `ExitProcess`、控制台输出 `WriteFile`，均经 KERNEL32 导入表）；P3 第一片在其上接通堆、时间、环境与参数（`VirtualAlloc` / `GetSystemTimePreciseAsFileTime` / `QueryPerformanceCounter` / `GetCommandLineW` / `GetEnvironmentStringsW`，见 §7）；分析与 JSON 模式照常；`--obj`/`--shared`/`--emit` 仍报 `error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared/--emit are host/tenon only)` 并以退出码 2 结束；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
 
 ### 1.1 编译器运行时装配（compiler/src/codegen.c）
 
@@ -73,6 +73,19 @@ P2 落地后（本轮）：
 | L34 | 入口改为 `AddressOfEntryPoint`（RVA），由 `_start` 符号地址减 `ImageBase` 得出 |
 | L38 | `replace_hlt` 只服务 host/tenon；Windows 目标的 `_start` 与运行时致命路径直接发 `ExitProcess` |
 | L39 | DOS 头 + `e_lfanew` + `IMAGE_NT_HEADERS64` + 5 个节 + 导入表已由写入器覆盖；`.reloc`/`.pdata`/`.xdata` 仍缺（固定基址、无异常展开） |
+
+P3 第一片落地后（本轮）：
+
+| 编号 | 变化 |
+| --- | --- |
+| L01 | PE 入口 `_start` 调 `__win_init`：`GetCommandLineW` 与 `GetEnvironmentStringsW` 取 UTF-16，转 UTF-8 后填 `__argv_ptrs` / `__envp`；`main(char** args)` 收 `__argv_ptrs`（NULL 结尾） |
+| L04 | `__alloc` / `__realloc` / `__free` 的块头、尺寸分级、空闲链、双释放检测、泄漏计数不变；块来源换 `VirtualAlloc` |
+| L05 | `__heap_grow` 的 `mmap(9)` 分支改为 `__win_virtual_alloc`（`VirtualAlloc(NULL, size, 12288, 4)`）；失败判据从 `-errno` 的有符号判定改为 0 判定 |
+| L24 | `sys::time` / `timeMs` 改走 `__win_clock_gettime`（`GetSystemTimePreciseAsFileTime` 减 1601 起偏移） |
+| L25 | `sys::sleepMs` 改走 `Sleep` |
+| L26 | `sys::getenv` 的 `__envp` 由 `GetEnvironmentStringsW` 的 UTF-8 副本填充 |
+| L30 | 运行时致命消息在 Windows 下经 `__win_write` 写 stderr（不带行号）；退出码取低 8 位，与 Linux `exit(2)` 口径一致 |
+| L23 | `sys::getpid` 改走 `GetCurrentProcessId` |
 
 ### 1.3 标准库宿主原语（stdlib/mortise）
 
@@ -194,7 +207,8 @@ P2 落地后（本轮）：
 | P0 | 基线与门禁 | §1 的 57 条与 §4 实测值可复跑；`mortisec --version` 的 `abi 2` / `target host x86_64 little-endian` 不变 | 无 | `sys::` 新增原语未登记导致清单漂移 |
 | P1 | 目标开关 | `--target windows` 从 `unknown --target` 变为受控取值；分析与 JSON 模式照常，产物模式明确拒绝（已落地） | `main.c` 目标枚举与 usage、`codegen.h` 的 `MC_TARGET_WINDOWS`、后续 `codegen.c` / `elf.c` 分支 | host / tenon 两个分支已散布 40 余处，新增一维放大组合 |
 | P2 | PE32+ 最小可执行（已落地） | `s32 main() { return 7; }` → `.exe`；`cmd /c` 退出码 7；`dumpbin /headers` 显示 `8664 machine (x64)` / `3 subsystem` | PE 写入器、Windows 版 `_start`、`__sys_flush` 走 `WriteFile` | 加载失败只报 193 /「不是有效的 Win32 应用程序」，无字段级诊断；空节会被加载器整体拒绝（已规避） |
-| P3 | 运行时原语（文件 / 时间 / 环境 / 堆） | `examples/hexdump.mortise` 或 `examples/wordcount.mortise` 在 Windows 读文件并输出，退出码与 Linux 一致 | `sys::` 在 Windows 目标改发 Win32；`io/fs` / `io/stdio` / `lang/system` 号表替换；`--heap-size` 映射到 `VirtualAlloc` 上限 | fd 与 HANDLE 语义、路径分隔符、UTF-16 与控制台代码页、错误码从 `-errno` 改为 `GetLastError` |
+| P3a | 运行时原语第一片：堆 / 时间 / 环境 / 参数（已落地） | 堆 + `println` 程序在 VM 与 Linux 输出一致、退出码一致；`--heap-size` 上限与 `--check-leaks` 同码 | `sys::` 在 Windows 目标改发 Win32；`--heap-size` 由分配器记账；命令行与环境块转 UTF-8 | 无 fd、无路径、无线程 |
+| P3b | 运行时原语第二片：文件 IO | `examples/wordcount.mortise` 在 Windows 读文件并输出，退出码与 Linux 一致 | `io/fs` 的 `sys::` 号表替换（`CreateFileW` / `ReadFile` / `WriteFile` / `FindFirstFileW`）；`io/stdio` 的 stdin | fd 与 HANDLE 语义、路径分隔符、控制台代码页、错误码从 `-errno` 改为 `GetLastError` |
 | P4 | 并发与网络 | `sys::spawnThreadArg` 双线程计数与 join；`net/socket` 的 127.0.0.1 TCP echo | `clone`→`CreateThread`、`futex`→`WaitOnAddress`、`socket`→`ws2_32`（`WSAStartup` / `SOCKET`）、`poll/epoll`→`WSAPoll` / IOCP | 无 `fork` 对应物（`lang/process` 的 `spawn` 语义需重定义）；`signalfd` 无对应物 |
 | P5 | 宿主工具链（`mortisec` 本体与 Kerf） | `mortisec.exe` 对 `examples/` 完成 `--check`；Kerf 完成一次 build | `main.c` / `lib.c` 的 POSIX 调用替换（`opendir` / `readdir` / `stat` / `fork` / `execv` / `waitpid`）、构建脚本、Kerf 实现 | 编译器宿主层覆盖 `--lib` / `--libdir` / `--stdlib` / `--deps-json` 的文件枚举路径 |
 
@@ -205,7 +219,8 @@ P2 落地后（本轮）：
 - P0 不改代码；§1 的条目与 §4 的实测输出即对照；`--target` 的拒绝行为、`--elf` 的 ET_EXEC 布局、`--obj` 的 ET_REL 重定位类型三处可作回归基线
 - P1 只开放目标取值，不产出新格式；`--elf` 在 `windows` 目标下以明确诊断拒绝，避免「目标名接受但产物不变」的静默错编
 - P2 刻意不含标准库：只验证 PE 结构、入口、退出码、`WriteFile` 四件事
-- P3 的验收用例取 `examples/` 现有程序，退出码与 Linux 侧对齐，不新增语言特性
+- P3a 的验收用例取只含堆与 `println` 的程序（文件 IO 未接通前 `examples/wordcount.mortise` 跑不了），输出与退出码和 Linux 侧逐行对齐，不新增语言特性
+- P3b 的验收用例取 `examples/` 现有程序，退出码与 Linux 侧对齐
 - P4 的 `fork` 缺口需要语义决策：`lang/process` 的 `spawn` 要么改为 `CreateProcessW` + 管道重定向，要么在 Windows 目标下移除
 - P5 与 P1–P4 可并行；`mortisec` 的宿主层不依赖产物格式
 
@@ -249,6 +264,9 @@ P2 落地后（本轮）：
 | E14 | 自产 PE 头 | `dumpbin /headers prog.exe` / `dumpbin /imports prog.exe` | `8664 machine (x64)` / `1000 entry point (0000000140001000)` / `3 subsystem (Windows CUI)` / `IMP KERNEL32.dll` + `ExitProcess` / `GetStdHandle` / `WriteFile` | PE32+ / console / 导入表正确 |
 | E15 | 自产 PE 控制台输出 | `println("hi from PE")` 的 PE 版本 | 输出 `hi from PE`，退出码 3 | `__sys_flush` → `__win_write`（`GetStdHandle` + `WriteFile`）可用 |
 | E16 | 空节拒载 | 手写汇编只含 `.text`/`.data`/`.idata` 时，写入器仍补空 `.rdata`/`.bss`（修复前） | `CreateProcess` 193 /「不是有效的 Win32 应用程序」 | 空节必须不产；已改为按 `VirtualSize` 过滤 |
+| E17 | P3 冒烟：堆 / 时间 / argv / 环境 | `compiler/tests/tools/windows-p3-smoke.sh`（宿主 ELF 与 PE32+ 各跑一次） | 15 行 stdout 与 Linux 逐行一致、退出码 0；`--heap-size 65536` 两侧 137；`--check-leaks` 两侧 140 | 堆、时间、参数、环境、诊断输出可用 |
+| E18 | 非 ASCII 参数与环境 | PowerShell 传 `中文` 与 `😀`（代理对）作 argv、`P3ENV=中文` | argv 字节序列 `E4 B8 AD E6 96 87` / `F0 9F 98 80`；env 字节序列 `228,184,173,230,150,135` | UTF-16 → UTF-8 含代理对 |
+| E19 | 466 个码生夹具批量对拍 | 463 个（3 个线程夹具除外）`--target windows --elf` 产物在 VM 逐个执行，退出码与 `.exit` 比对 | 461 一致；2 处不一致：`arr_elem_width_store` / `foreach_shapes`，根因是 `new T[字面量]` 栈数组未清零（宿主恰好读到零页） | 堆/输出路径覆盖到位；剩余 2 例为宿主既有语义问题 |
 
 ### 4.3 待验证
 
@@ -259,7 +277,7 @@ P2 落地后（本轮）：
 | 自写 COFF 与 `link.exe` 兼容性 | 需 COFF 写入器（`--target windows --obj` 仍拒绝） |
 | MinGW-w64 / MSYS2 下的 `--emit` 第二路径 | 需 winget 安装（未装） |
 | PE 的控制台编码（UTF-8 vs 代码页 936） | 需 PE 版 `print` 的代码页处理 |
-| PE 的 argv / 环境变量 | `_start` 暂不读 `GetCommandLineW`；`__envp` 置 0（P3） |
+| PE 的文件 IO / 线程 / 网络 | P3b / P4（`sys::open` 等仍发 Linux 号） |
 | PE 的 `.reloc` / ASLR | 固定基址 `0x140000000`、`DllCharacteristics` 不置 `DYNAMIC_BASE` |
 | PE 的 `.pdata` / `.xdata`（x64 unwind） | P2 不含异常展开；运行时异常路径按 `ExitProcess` 退出 |
 | `mortisec.exe` | 需编译器宿主层移植 |
@@ -268,7 +286,7 @@ P2 落地后（本轮）：
 
 | 事项 | 落点 | 内容 | 验收 |
 | --- | --- | --- | --- |
-| 产物契约用例 | `compiler/tests/tools/elf-contract.py` + `compiler/Makefile` 的 `test-elf-contract` | 解析 `--elf` 产物：ET_EXEC、`e_entry` = `_start`、2 个 `PT_LOAD`、首个 `PT_LOAD` 虚拟地址 `0x401000`；解析 `--obj` 产物：ET_REL、`.rela.text` 与 `.mortise` 存在；P2 起解析 `--target windows --elf` 产物：PE 签名、machine 0x8664、PE32+ magic、subsystem 3、节表与入口、导入表（KERNEL32 三函数）、IAT，及三种产物模式拒绝 | `make test-elf-contract`；已接入 `make test` |
+| 产物契约用例 | `compiler/tests/tools/elf-contract.py` + `compiler/Makefile` 的 `test-elf-contract` | 解析 `--elf` 产物：ET_EXEC、`e_entry` = `_start`、2 个 `PT_LOAD`、首个 `PT_LOAD` 虚拟地址 `0x401000`；解析 `--obj` 产物：ET_REL、`.rela.text` 与 `.mortise` 存在；P2 起解析 `--target windows --elf` 产物：PE 签名、machine 0x8664、PE32+ magic、subsystem 3、节表与入口、导入表（KERNEL32 的 12 个函数）、IAT，及三种产物模式拒绝 | `make test-elf-contract`；已接入 `make test` |
 | `--target windows` 取值用例 | `compiler/Makefile` 的 `test-cli` + `tests/tools/elf-contract.py` | P1：`error: --target windows: PE32+ backend not implemented yet`、退出码 2；P2：`--elf` 产出 `pei-x86-64`，`--obj`/`--shared`/`--emit` 报 `only --elf is supported` 并退出 2 | `make test-cli` / `make test-elf-contract` |
 | PE 样板脚本 | `docs/tools/pe-sample.ps1` | 固化 `ml64 /c` → `link /SUBSYSTEM:CONSOLE /ENTRY:start /NODEFAULTLIB` 两步；断言 `dumpbin /headers` 的 `8664 machine (x64)` / `3 subsystem`、`dumpbin /imports` 的 KERNEL32 三个导入、运行输出与退出码 | `powershell -ExecutionPolicy Bypass -File docs/tools/pe-sample.ps1 -OutDir <目录>`；2026-12-15 在 VM 实测通过（输出 `PE sample: ok`） |
 
@@ -286,7 +304,7 @@ P2 落地后（本轮）：
 | 导入 | `KERNEL32.dll` 的 `ExitProcess` / `GetStdHandle` / `WriteFile`；ILT + IAT + hint/name；`DataDirectory[1]` 与 `[12]` |
 | 入口 | `_start` 的 RVA（最小例 `0x1000`） |
 | 重定位 | 无（固定基址；`DllCharacteristics` 只置 `NX_COMPAT`，不置 `DYNAMIC_BASE`） |
-| 最小例体积 | 6 656 字节；`SizeOfImage = 0x56000`（运行时 `.bss` 约 320 KiB） |
+| 最小例体积 | 8 192 字节；`SizeOfImage = 0xA1000`（运行时 `.bss` 约 616 KiB；P2 时 6 656 字节 / `0x56000` / 约 320 KiB，P3 的命令行与环境缓冲再增约 300 KiB） |
 | 空节 | `VirtualSize` 为 0 的节不产（加载器拒绝空节，见 §4.2 E16） |
 
 写入器为 `compiler/src/elf.c` 的 `mc_pe_assemble`：与 ELF 路径共用同一受限汇编器（`run_pass` 两遍扫描），
@@ -294,19 +312,20 @@ P2 落地后（本轮）：
 
 ### 6.2 入口与退出
 
-- `_start`（Windows）：`and rsp, -16` → `__envp = 0` → `edi = 0`（无 argv）→ `call main` →
-  `push rax; call __sys_flush; pop rax` → `mov ecx, eax` → `call qword ptr [rip + __imp_ExitProcess]`；
+- `_start`（Windows）：`and rsp, -16` → `call __win_init`（命令行与环境块转 UTF-8，P3）→
+  `lea rdi, [rip + __argv_ptrs]` → `call main` → `push rax; call __sys_flush; pop rax` →
+  `mov ecx, eax; and ecx, 255` → `call qword ptr [rip + __imp_ExitProcess]`；
   不读栈上 argc/argv/envp（PE 入口不按 SysV 栈布局进入）
-- `emit_exit_code`：host `exit(60)`、tenon `SYS_EXIT(28)`、windows `mov ecx,<code>` + `ExitProcess`；
+- `emit_exit_code`：host `exit(60)`、tenon `SYS_EXIT(28)`、windows `mov ecx,<code>` + `and ecx, 255` + `ExitProcess`；
   未捕获异常 / 双重释放 / OOM / 越界 / 空引用 / 泄漏检查的退出路径同此
 - 控制台：`__sys_flush` 与 `__sys_out` 的超大块路径走 `__win_write`（内部 SysV → Win64 thunk：
   `GetStdHandle` + `WriteFile`，`lpOverlapped` 置 0）；`rt_write_err` 经同一 thunk 写 stderr
-- 进程参数、环境、堆、文件、时间、线程、网络仍走 Linux 系统调用（P3 / P4）
+- 进程参数、环境、堆、时间已改走 Win32（§7）；文件、线程、网络仍走 Linux 系统调用（P3b / P4）
 
 ### 6.3 测试
 
 - `tests/tools/elf-contract.py`：新增 PE 断言（签名 / machine / PE32+ magic / subsystem / 节表 / 入口 /
-  `SizeOfImage` / `SizeOfHeaders` / 节 RVA 顺序 / 文件边界 / 导入 DLL 与三个函数 / IAT / 三种产物模式拒绝 / `--check`）；
+  `SizeOfImage` / `SizeOfHeaders` / 节 RVA 顺序 / 文件边界 / 导入 DLL 与 12 个函数 / IAT / 三种产物模式拒绝 / `--check`）；
   Linux 侧运行，不依赖 VM
 - `compiler/Makefile` 的 `test-cli`：`--elf --target windows` 产出 `pei-x86-64`；
   `--obj` / `--shared` / `--emit` 报 `only --elf is supported` 并退出 2
@@ -329,7 +348,93 @@ scp -F ~/.ssh/config /tmp/prog.exe 'winvm:C:/Windows/Temp/prog.exe'
 | 产物模式 | `--target windows` 只放行 `--elf`；`--obj`/`--shared` 需 COFF 写入器 |
 | 重定位 / ASLR | 固定基址，无 `.reloc`；加载地址冲突时加载器拒绝 |
 | 异常展开 | 无 `.pdata`/`.xdata`；异常路径只保证退出码 |
-| argv / 环境变量 | `_start` 不读 `GetCommandLineW`，`__envp = 0` |
-| 运行时原语 | 堆 / 文件 / 时间 / 环境 / 线程 / 网络仍为 Linux 号（P3 / P4） |
-| 控制台代码页 | 未处理（UTF-8 与代码页 936 的差异留给 P3） |
+| argv / 环境变量 | 已接通（`GetCommandLineW` / `GetEnvironmentStringsW` → UTF-8）；参数表上限 1024 项、环境表 4096 项 |
+| 运行时原语 | 堆 / 时间 / 环境已改 Win32；文件 / 线程 / 网络仍为 Linux 号（P3b / P4） |
+| 控制台代码页 | 未处理（UTF-8 与代码页 936 的差异留给 P3b） |
 
+
+## 7 P3a 落地记录（堆 / 时间 / 环境 / 参数）
+
+### 7.1 Win32 映射清单
+
+导入表只含 `KERNEL32.dll`，12 个函数（P2 的 3 个 + P3 的 9 个）：
+
+| 用途 | Win32 API | 发射位置（`compiler/src`） | 返回语义 |
+| --- | --- | --- | --- |
+| 进程退出 | `ExitProcess` | `emit_exit_code` | 退出码取低 8 位，与 Linux `exit(2)` 截断一致 |
+| 控制台句柄 | `GetStdHandle` | `__win_write`（P2） | `STD_OUTPUT_HANDLE` / `STD_ERROR_HANDLE` |
+| 控制台写 | `WriteFile` | `__win_write`、`__sys_flush`、超大块路径（P2） | 同步写，`lpOverlapped = NULL` |
+| 堆块 | `VirtualAlloc` | `__win_virtual_alloc` ← `__heap_grow` | 64 KiB 对齐、已清零；失败 0 |
+| 墙钟 | `GetSystemTimePreciseAsFileTime` | `__win_clock_gettime`（clockid 0） | 100 ns 自 1601-01-01；减 `116444736000000000` 得 Unix 时间 |
+| 单调计数 | `QueryPerformanceCounter` | `__win_clock_gettime`（clockid ≠ 0） | 计数；频率经下一项取一次后缓存 |
+| 单调频率 | `QueryPerformanceFrequency` | `__win_clock_gettime` | 固定频率 |
+| 睡眠 | `Sleep` | `__win_sleep` ← `sys::sleepMs` | 毫秒 |
+| 进程标识 | `GetCurrentProcessId` | `__win_getpid` ← `sys::getpid` | PID |
+| 命令行 | `GetCommandLineW` | `__win_init` | UTF-16 整行 |
+| 环境块 | `GetEnvironmentStringsW` | `__win_init` | UTF-16 双 NUL 结尾块 |
+| 释放环境块 | `FreeEnvironmentStringsW` | `__win_init` | 归还系统块 |
+
+`sys::invoke(228, clockid, &ts, ...)` 在 Windows 目标下按 clockid 转 `__win_clock_gettime`（值语义同 Linux：成功返回 0，`ts[0]` 秒、`ts[1]` 纳秒）；其余内核号仍原样发 `syscall`（P3b / P4）
+
+### 7.2 堆：选 `VirtualAlloc`
+
+- 块来源：`__heap_grow` 的 `mmap(9)` 分支在 Windows 目标换成 `VirtualAlloc(NULL, chunk, 12288, 4)`（`MEM_COMMIT | MEM_RESERVE`、`PAGE_READWRITE`）
+- 选它的理由：与 `mmap` 一样**页对齐且清零**，`new T[n]` 与对象字段依赖的「新块为零」语义不变；`HeapAlloc` 不保证清零、`HeapReAlloc` 会搬块，分配器的块头（`[blk-8]` 长度）、尺寸分级（16..256 每 16 字节一档）、地址排序空闲链、双释放检测与泄漏计数都依赖这些前提
+- `memory::alloc` / `realloc` / `free` 的对外语义与宿主一致：`free` 只把块放回空闲链，**不调 `VirtualFree`**，与 Linux 目标 `mmap` 不 `munmap` 的行为相同
+- 4 MiB 起步、`need + 8 KiB` 取大的分块策略不变；一次 6 MiB 分配与随后 1 MiB 分配在 VM 实测通过（E17 之外的补充用例）
+- `--heap-size`：沿用 `[65536, 1073741824]` 范围，由分配器记账（`__heap_limit` / `__heap_used`），不预留地址空间；超上限时 `new` 以 137 结束（E17），`memory::alloc` 返回 null；Windows 侧没有额外需要映射的 `RLIMIT` 类限制，故不拒绝
+- `.bss` 增加约 300 KiB 静态缓冲（命令行 128 KiB、环境块 128 KiB、参数表 8 KiB、环境表 32 KiB、频率 8 B），只占虚拟内存，不进文件
+
+### 7.3 时间
+
+| 入口 | 路径 | 口径 |
+| --- | --- | --- |
+| `sys::time` | `__win_clock_gettime(0, ts)` | Unix 秒 |
+| `sys::timeMs` | 同上 + `sec*1000 + nsec/1e6` | Unix 毫秒 |
+| `lang.system.nowMonoMs` / `nowMonoNanos` | `sys::invoke(228, 1, ts)` → QPC | 单调秒/纳秒（`sec = ticks / freq`、`nsec = (ticks % freq) * 1e9 / freq`） |
+| `sys::sleepMs` | `Sleep(ms)` | 毫秒 |
+| `sys::getpid` | `GetCurrentProcessId` | 进程标识 |
+
+单调钟原点是开机（QPC），与 Linux `CLOCK_MONOTONIC` 的「未指定原点、只保证不回退」语义一致；频率首次调用取一次并缓存（当前 Windows 目标无线程，无并发首次调用竞争）
+
+### 7.4 环境与参数
+
+- `__win_init`：`GetCommandLineW` → `__win_utf16_to_utf8` → `__win_split_args` 就地切分；`GetEnvironmentStringsW` → 逐条转 UTF-8 存进 `__win_envbuf`，指针表 `__env_ptrs` 以 NULL 结尾，`__envp` 指向它；环境块用 `FreeEnvironmentStringsW` 归还
+- UTF-16 → UTF-8：BMP 1–3 字节、代理对 4 字节、孤立代理项写 `U+FFFD`（`EF BF BD`）；实测 `中文` → `E4 B8 AD E6 96 87`、`😀` → `F0 9F 98 80`（E18）
+- 命令行切分：`CommandLineToArgvW` 的规则（空白分隔、双引号成组、`n` 个反斜杠后接引号时折半并决定转义/切换引号态）；UTF-8 多字节序列的字节均 ≥ `0x80`，与空格 / `"` / `\` 不重叠，故按字节处理
+- `main(char** args)`：`rdi = __argv_ptrs`，元素是 NUL 结尾的 UTF-8 `char*`，无 argc；`args[0]` 是程序路径；`argsCount` / `argCopy` / `argAt` 等 `lang.system` 辅助照常工作
+- 上限与截断：参数表 1024 项、环境表 4096 项，超出部分丢弃；命令行与环境块按 Windows 的 32767 个 UTF-16 单元上限预留 128 KiB
+- 环境变量名按字节精确匹配（与 Linux 目标一致，不做 Windows 的大小写折叠）；`=C:=...` 这类隐藏项以 `=` 开头，名字查找不会命中
+
+### 7.5 运行时错误输出与退出码
+
+- Windows 目标的致命消息（未捕获异常 / OOM / 非法转换 / 越界 / 空引用 / 泄漏）统一经 `rt_write_err` → `__win_write(…, 2)` 写 stderr；文案与宿主 `*_AT` 版本同前缀但**不带行号**
+- 退出码：`ExitProcess` 收 `ecx` 前先 `and ecx, 255`，与 Linux `exit(2)` 的低 8 位截断一致；致命码 70 / 71 / 134 / 137 / 138 / 139 / 140 均小于 256，不受影响
+
+### 7.6 复跑
+
+```bash
+cd compiler
+make
+# 主用例：堆 / 时间 / argv / 环境 / 上限 / 泄漏（宿主 ELF 与 PE32+ 对拍）
+tests/tools/windows-p3-smoke.sh
+# 全量码生夹具：463 个 PE 产物在 VM 上执行，退出码与 .exit 比对
+tests/tools/windows-p3-fixtures.sh
+```
+
+### 7.7 剩余限制
+
+| 项 | 状态 |
+| --- | --- |
+| 文件 IO | `sys::open` / `read` / `write` / `getdents` / `lseek` / `stat` 仍发 Linux 号，Windows 下不可用（P3b） |
+| 线程 / 协程 / 信号 | `clone` / `futex` / `signalfd` 未映射（P4）；3 个线程夹具不在批量对拍内 |
+| 网络 | `net/socket` 的 `sys::invoke` 号未映射（P4） |
+| `sys::invoke` | 只映射 228（`clock_gettime`）；其余号原样发 `syscall` |
+| 控制台代码页 | 输出按 UTF-8 字节直写；控制台代码页 936 下的显示由宿主终端决定 |
+| 未初始化栈数组 | `new T[字面量]` 不显式清零（宿主既有行为）；2 个码生夹具因此只在宿主侧偶然得 0（E19） |
+| 静态缓冲上限 | 参数 1024 项、环境 4096 项、命令行与环境块各 128 KiB；超出截断 |
+| `--heap-size` | 只是分配器记账上限，不向系统预留；进程地址空间不受它约束 |
+| 时间源可用性 | `GetSystemTimePreciseAsFileTime` 需 Windows 8 及以上；无 `GetSystemTimeAsFileTime` 回退 |
+| 控制台部分写 | `__win_write` 只调一次 `WriteFile`，不按 `lpNumberOfBytesWritten` 续写（P2 既有；控制台大块输出可能截断） |
+| 非堆指针守卫 | `__free` 以 `p < __heap_lo` 判定非堆指针；Windows 的 `VirtualAlloc` 地址（实测 `0x670008`）低于镜像基址 `0x140000000`，静态地址不再被该守卫拦住；码生不对字面量发 `__free`，463 个夹具未触发 |
+| 产物模式 | 仍只放行 `--elf`；无 `.reloc` / `.pdata` / `.xdata` |

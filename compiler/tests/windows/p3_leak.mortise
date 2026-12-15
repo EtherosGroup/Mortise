@@ -1,0 +1,13 @@
+/*
+ * Windows P3 泄漏检测：--check-leaks 下未释放块以 140 结束（宿主与 Windows 同码）
+ */
+package t.p3leak;
+
+import mortise.io.stdio::*;
+
+s32 main() {
+    s32* p = (s32*)memory::alloc(64);
+    p[0] = 1;
+    println("leaking");
+    return 0;
+}
