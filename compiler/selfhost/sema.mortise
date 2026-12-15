@@ -647,6 +647,11 @@ class Node {
     public s32 nann;
     /* 本节点上的注解使用（kNAnnotUse 序列，类与成员声明用） */
     public Seq annots;
+    /* 成员名 token 行列（成员访问诊断落点） */
+    public s32 nln;
+    public s32 ncl;
+    /* 泛型方法声明处已报错（调用点不补级联） */
+    public s32 genericBad;
 }
 
 /* ---------- 解析检查点 ---------- */
@@ -1250,6 +1255,9 @@ class Parser {
         n.targs = null;
         n.nann = 0;
         n.annots = null;
+        n.nln = 0;
+        n.ncl = 0;
+        n.genericBad = 0;
         return n;
     }
 
@@ -1905,6 +1913,8 @@ class Parser {
             if (ty == null) { return null; }
             Node ins = this.mk(kNInstanceDecl());
             ins.ty = ty;
+            ins.ln = this.tl[t];
+            ins.cl = this.tc[t];
             this.expectPunct(kOpSemi());
             return ins;
         }
@@ -3070,7 +3080,11 @@ class Parser {
                 Node m = this.mk(kNMember());
                 if (e != null) { m.ln = e.ln; m.cl = e.cl; }
                 m.a = e;
-                if (nm >= 0) { m.s1 = this.tokenText(nm); }
+                if (nm >= 0) {
+                    m.s1 = this.tokenText(nm);
+                    m.nln = this.tl[nm];
+                    m.ncl = this.tc[nm];
+                }
                 e = m;
             } else if (this.punctIs(0, kOpDColon()) && this.punctIs(1, kOpLt())) {
                 this.adv();
@@ -4232,6 +4246,12 @@ class Sema {
     public s32 typeKeepCap;
     public Node* curBody;
     public s32 inLoop;
+    public s32 genericNestReported;
+    public Node* genMethNode;
+    public Node* genMethOwner;
+    public s32 genMethN;
+    public s32 nonGenMethN;
+    public s32 isLibrary;
     public s32[] tbSc;
     public s32[] tbIx;
     public s32[] tbP;
@@ -4273,6 +4293,12 @@ class Sema {
         this.ntypeKeep = 0;
         this.curBody = null;
         this.inLoop = 0;
+        this.genericNestReported = 0;
+        this.genMethNode = null;
+        this.genMethOwner = null;
+        this.genMethN = 0;
+        this.nonGenMethN = 0;
+        this.isLibrary = 0;
         this.tbSc = null;
         this.tbIx = null;
         this.tbP = null;
@@ -6457,7 +6483,53 @@ class Sema {
                 Node& bcls = *this.decls.items[foundIdx].node;
                 return this.memberOnClass(bcls, m, callee, tt);
             }
-            if (nfound > 1) { return null; }
+            if (nfound > 1) {
+                Out oc = new Out(96);
+                s32 shown = 0;
+                if (pn != null) {
+                    Node& pa2 = *pn;
+                    if (pa2.list != null) {
+                        s32 bj = 0;
+                        while (bj < pa2.list.n) {
+                            Node& bn2 = pa2.list.items[bj];
+                            if (bn2 != null && bn2.ty != null) {
+                                Type& bt2 = bn2.ty;
+                                if (bt2.tkind == kTyPrimary() && bt2.name != null && !isBasicTypeName(bt2.name)) {
+                                    s32 dj = -1;
+                                    if (bt2.nsqual != null) { dj = this.decls.findQual(bt2.nsqual, bt2.name); }
+                                    else { dj = this.decls.find(bt2.name); }
+                                    if (dj >= 0 && this.decls.items[dj].kind == kDkClass() &&
+                                        this.decls.items[dj].node != null) {
+                                        Node& bc2 = *this.decls.items[dj].node;
+                                        MemberHit bh2 = this.findMember(bc2, m.s1, 0);
+                                        if (bh2.found) {
+                                            if (shown > 0) { oc.putLit(", "); }
+                                            oc.put(39);
+                                            oc.putStr(bt2.name);
+                                            oc.put(39);
+                                            shown = shown + 1;
+                                        }
+                                    }
+                                }
+                            }
+                            bj = bj + 1;
+                        }
+                    }
+                }
+                Out oa = new Out(300);
+                oa.putLit("member '");
+                if (m.s1 != null) { oa.putStr(m.s1); }
+                oa.putLit("' is declared by more than one requirement of '");
+                oa.putStr(nm);
+                oa.putLit("' (");
+                oa.putStr(oc.toStr());
+                oa.putLit("); add an explicit cast or narrow the requirement");
+                s32 alm = m.ln;
+                s32 alc = m.cl;
+                if (m.nln > 0) { alm = m.nln; alc = m.ncl; }
+                this.report(alm, alc, oa.toStr());
+                return null;
+            }
             Node& fcls = *this.decls.items[bd].node;
             return this.memberOnClass(fcls, m, callee, tt);
         }
@@ -6629,6 +6701,9 @@ class Sema {
         n.targs = null;
         n.nann = 0;
         n.annots = null;
+        n.nln = 0;
+        n.ncl = 0;
+        n.genericBad = 0;
         return n;
     }
 
@@ -7274,23 +7349,205 @@ class Sema {
         }
     }
 
+    public bool typeArgSatisfies(Type& at, Type& bt) {
+        if (at == null || bt == null) { return true; }
+        if (at.name == null || bt.name == null) { return true; }
+        if (isBasicTypeName(bt.name)) {
+            if (at.tkind != kTyPrimary()) { return false; }
+            return strEq(at.name, bt.name);
+        }
+        if (strEq(at.name, bt.name)) { return true; }
+        if (this.typeIsSubclass(at.name, bt.name)) { return true; }
+        return false;
+    }
+
+    public bool parentTypeArgOk(Node& child, Type& at, Type& bt) {
+        if (this.typeArgSatisfies(at, bt)) { return true; }
+        if (at == null || at.name == null || bt == null || bt.name == null) { return false; }
+        if (!this.isTypeParam(at.name)) { return false; }
+        if (child.gen == null) { return false; }
+        s32 i = 0;
+        while (i < child.gen.n) {
+            Node& pa = child.gen.items[i];
+            if (pa != null && pa.s1 != null && strEq(pa.s1, at.name) && pa.list != null) {
+                s32 bi = 0;
+                while (bi < pa.list.n) {
+                    Node& bn = pa.list.items[bi];
+                    if (bn != null && bn.ty != null) {
+                        Type& cb = bn.ty;
+                        if (cb.name != null) {
+                            if (strEq(cb.name, bt.name)) { return true; }
+                            if (this.typeIsSubclass(cb.name, bt.name)) { return true; }
+                        }
+                    }
+                    bi = bi + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public s32 genericNestDepth(Type& t) {
+        if (t == null || t.tkind != kTyPrimary() || t.gargs == null) { return 1; }
+        s32 best = 0;
+        s32 i = 0;
+        while (i < t.gargs.n) {
+            Node& pa = t.gargs.items[i];
+            if (pa != null && pa.ty != null) {
+                Type& pt = pa.ty;
+                s32 d = this.genericNestDepth(pt);
+                if (d > best) { best = d; }
+            }
+            i = i + 1;
+        }
+        return best + 1;
+    }
+
+    public void genericArityNotes(Type& t, char[] name, Seq& gen) {
+        if (gen == null) { return; }
+        Out o = new Out(160);
+        o.putLit("note: '");
+        if (name != null) { o.putStr(name); }
+        o.putLit("' declares type parameter(s) ");
+        s32 i = 0;
+        while (i < gen.n) {
+            if (i > 0) { o.putLit(", "); }
+            Node& pa = gen.items[i];
+            o.put(39);
+            if (pa != null && pa.s1 != null) { o.putStr(pa.s1); }
+            o.put(39);
+            if (pa != null && pa.list != null && pa.list.n > 0) { o.putLit(" (has a bound)"); }
+            i = i + 1;
+        }
+        this.report(t.ln, t.cl, o.toStr());
+        bool prior = false;
+        bool trailing = false;
+        i = 0;
+        while (i < gen.n) {
+            Node& pa = gen.items[i];
+            bool hb = pa != null && pa.list != null && pa.list.n > 0;
+            if (hb) {
+                prior = true;
+            } else if (i == gen.n - 1) {
+                trailing = prior;
+            }
+            i = i + 1;
+        }
+        if (trailing) {
+            this.report(t.ln, t.cl, "note: multi-bound 'T extends A, B' is not supported (规范 9.2 supports a single upper bound); the trailing name was parsed as a separate type parameter — declare a single bound");
+        }
+    }
+
     public void checkGenericUse(Type& t, Decl& d) {
         if (d.node == null) { return; }
         Node& dn = *d.node;
-        s32 ng = 0;
-        if (dn.gen != null) {
-            Seq& gen = dn.gen;
-            ng = gen.n;
-        }
-        s32 na = 0;
         if (t.gargs != null) {
-            Seq& ga = t.gargs;
-            na = ga.n;
+            Seq& tga = t.gargs;
+            this.checkGargs(tga);
         }
+        s32 ng = 0;
+        if (dn.gen != null) { ng = dn.gen.n; }
+        s32 na = 0;
+        if (t.gargs != null) { na = t.gargs.n; }
         if (ng > 0 && na == 0) {
-            this.markUnimpl(t.ln, t.cl, "泛型类型实参省略");
-        } else if (ng != na) {
-            this.markUnimpl(t.ln, t.cl, "泛型类型实参个数");
+            Out o = new Out(128);
+            o.putLit("generic class '");
+            if (dn.s1 != null) { o.putStr(dn.s1); }
+            o.putLit("' requires type arguments (write '");
+            if (dn.s1 != null) { o.putStr(dn.s1); }
+            o.putLit("<...>')");
+            this.report(t.ln, t.cl, o.toStr());
+            return;
+        }
+        if (na == 0) { return; }
+        if (dn.gen == null) {
+            Out o0 = new Out(128);
+            o0.putLit("generic type '");
+            if (dn.s1 != null) { o0.putStr(dn.s1); }
+            o0.putLit("' expects 0 type argument(s), got ");
+            o0.num(na);
+            this.report(t.ln, t.cl, o0.toStr());
+            return;
+        }
+        if (ng != na) {
+            Out o1 = new Out(128);
+            o1.putLit("generic type '");
+            if (dn.s1 != null) { o1.putStr(dn.s1); }
+            o1.putLit("' expects ");
+            o1.num(ng);
+            o1.putLit(" type argument(s), got ");
+            o1.num(na);
+            this.report(t.ln, t.cl, o1.toStr());
+            Seq& genN = dn.gen;
+            char[] nmN = dn.s1;
+            this.genericArityNotes(t, nmN, genN);
+            return;
+        }
+        if (ng > 0) {
+            s32 nest = this.genericNestDepth(t);
+            if (nest > 48 && this.genericNestReported == 0) {
+                this.genericNestReported = 1;
+                Out o2 = new Out(256);
+                o2.putLit("generic type nesting is too deep (");
+                o2.num(nest);
+                o2.putLit(" levels; limit 48 — codegen 的实例名 mangling 缓冲为固定大小，过深会被截断成重复符号)");
+                this.report(t.ln, t.cl, o2.toStr());
+            }
+            if ((dn.flags & kFlCopy()) != 0 && dn.list != null) {
+                s32 mi = 0;
+                while (mi < dn.list.n) {
+                    Node& m = dn.list.items[mi];
+                    if (m != null && m.kind == kNField() && m.s1 != null && m.ty != null) {
+                        Type& mfty0 = m.ty;
+                        Type ft = this.substType(mfty0, dn, t);
+                        if (this.isOwningType(ft)) {
+                            Out o3 = new Out(300);
+                            o3.putLit("copy class instance '");
+                            if (dn.s1 != null) { o3.putStr(dn.s1); }
+                            o3.putLit("'<...> cannot have owning class field '");
+                            o3.putStr(m.s1);
+                            o3.putLit("' of type '");
+                            this.typeTextInto(o3, ft);
+                            o3.putLit("' (the type parameter was substituted at this instantiation; 规范 10.4)");
+                            this.report(t.ln, t.cl, o3.toStr());
+                        }
+                    }
+                    mi = mi + 1;
+                }
+            }
+            s32 i = 0;
+            while (i < ng && i < na) {
+                Node& pp = dn.gen.items[i];
+                Node& ap = t.gargs.items[i];
+                if (pp != null && ap != null && ap.ty != null) {
+                    Type& at = ap.ty;
+                    if (at.name != null && pp.list != null) {
+                        s32 bi = 0;
+                        while (bi < pp.list.n) {
+                            Node& bn = pp.list.items[bi];
+                            if (bn != null && bn.ty != null) {
+                                Type& bt = bn.ty;
+                                if (bt.name != null) {
+                                    if (!this.typeArgSatisfies(at, bt)) {
+                                        Out o4 = new Out(192);
+                                        o4.putLit("type argument '");
+                                        o4.putStr(at.name);
+                                        o4.putLit("' for type parameter '");
+                                        if (pp.s1 != null) { o4.putStr(pp.s1); }
+                                        o4.putLit("' does not satisfy its requirement '");
+                                        o4.putStr(bt.name);
+                                        o4.put(39);
+                                        this.report(t.ln, t.cl, o4.toStr());
+                                    }
+                                }
+                            }
+                            bi = bi + 1;
+                        }
+                    }
+                }
+                i = i + 1;
+            }
         }
     }
 
@@ -7338,11 +7595,12 @@ class Sema {
                             }
                         }
                     }
+                } else {
+                    if (t.gargs != null) {
+                        Seq& gab = t.gargs;
+                        this.checkGargs(gab);
+                    }
                 }
-            }
-            if (t.gargs != null) {
-                Seq& ga = t.gargs;
-                this.checkGargs(ga);
             }
             return;
         }
@@ -7680,6 +7938,380 @@ class Sema {
         return n;
     }
 
+    public bool typeHasActiveTypeParam(Type& t) {
+        if (t == null) { return false; }
+        if (t.tkind == kTyPrimary()) {
+            if (t.name != null && this.isTypeParam(t.name)) { return true; }
+            if (t.gargs != null) {
+                s32 i = 0;
+                while (i < t.gargs.n) {
+                    Node& pa = t.gargs.items[i];
+                    if (pa != null && pa.ty != null) {
+                        Type& pt = pa.ty;
+                        if (this.typeHasActiveTypeParam(pt)) { return true; }
+                    }
+                    i = i + 1;
+                }
+            }
+            return false;
+        }
+        if (t.elem != null) {
+            Type& te = t.elem;
+            return this.typeHasActiveTypeParam(te);
+        }
+        return false;
+    }
+
+    public s32 genericParamIndex(Seq& gparams, char[] name) {
+        if (gparams == null || name == null) { return -1; }
+        s32 i = 0;
+        while (i < gparams.n) {
+            Node& gp = gparams.items[i];
+            if (gp != null && gp.s1 != null && strEq(gp.s1, name)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public Type bindOf(IEnv& binds, char[] name) {
+        if (binds == null || name == null) { return null; }
+        s32 fi = binds.findIndex(name);
+        if (fi < 0) { return null; }
+        IEnvEnt& e = binds.items[fi];
+        if (e == null || e.ty == null) { return null; }
+        Type& ety = e.ty;
+        return this.copyType(ety);
+    }
+
+    public bool bindGenericParam(IEnv& binds, char[] name, Type& at) {
+        if (binds == null || name == null || at == null) { return true; }
+        s32 fi = binds.findIndex(name);
+        if (fi >= 0) {
+            IEnvEnt& e = binds.items[fi];
+            if (e == null || e.ty == null) { return true; }
+            Type& old = e.ty;
+            return this.typeSame(old, at);
+        }
+        Type tcopy = this.copyType(at);
+        binds.add(name, tcopy);
+        return true;
+    }
+
+    public bool inferGenericType(Seq& gparams, Type& pt, Type& at, IEnv& binds) {
+        if (pt == null || at == null) { return true; }
+        if (pt.tkind == kTyPrimary()) {
+            if (pt.name != null && this.genericParamIndex(gparams, pt.name) >= 0) {
+                if (at.tkind == kTyPrimary() && at.name != null && litEq(at.name, "null")) { return true; }
+                return this.bindGenericParam(binds, pt.name, at);
+            }
+            if (at.tkind == kTyPrimary()) {
+                if (pt.gargs == null || at.gargs == null) { return true; }
+                s32 n = pt.gargs.n;
+                if (at.gargs.n < n) { n = at.gargs.n; }
+                s32 i = 0;
+                while (i < n) {
+                    Node& pn = pt.gargs.items[i];
+                    Node& an = at.gargs.items[i];
+                    if (pn != null && an != null && pn.ty != null && an.ty != null) {
+                        Type& pti = pn.ty;
+                        Type& ati = an.ty;
+                        if (!this.inferGenericType(gparams, pti, ati, binds)) { return false; }
+                    }
+                    i = i + 1;
+                }
+                return true;
+            }
+            return true;
+        }
+        if (pt.tkind == at.tkind) {
+            if (pt.elem == null || at.elem == null) { return true; }
+            Type& pe = pt.elem;
+            Type& ae = at.elem;
+            return this.inferGenericType(gparams, pe, ae, binds);
+        }
+        if ((pt.tkind == kTyArray() && at.tkind == kTyPtr()) ||
+            (pt.tkind == kTyPtr() && at.tkind == kTyArray())) {
+            if (pt.elem == null || at.elem == null) { return true; }
+            Type& pe2 = pt.elem;
+            Type& ae2 = at.elem;
+            return this.inferGenericType(gparams, pe2, ae2, binds);
+        }
+        return true;
+    }
+
+    public bool inferGenericArgs(Node& decl, Node* owner, Type& recv, Type[] at, s32 na,
+                                 s32 ln, s32 cl, IEnv& binds) {
+        if (decl.gen == null) { return true; }
+        Seq& gparams = decl.gen;
+        Seq& params = decl.list;
+        bool conflict = false;
+        bool nullarg = false;
+        if (params != null) {
+            s32 i = 0;
+            while (i < params.n && i < na) {
+                Node& pa = params.items[i];
+                if (pa != null) {
+                    Type pt = null;
+                    if (pa.ty != null) {
+                        if (owner != null) {
+                            Type& raw = pa.ty;
+                            Node& own = *owner;
+                            pt = this.substType(raw, own, recv);
+                        } else {
+                            Type& raw2 = pa.ty;
+                            pt = this.copyType(raw2);
+                        }
+                    }
+                    if ((pa.flags & kFlVarargs()) != 0) {
+                        s32 tail = na - i;
+                        if (tail == 1 && at[i] != null && at[i].tkind == kTyArray() &&
+                            at[i].elem != null && pt != null) {
+                            Type& ae = at[i].elem;
+                            if (!this.inferGenericType(gparams, pt, ae, binds)) { conflict = true; }
+                        } else {
+                            s32 k = i;
+                            while (k < na) {
+                                if (at[k] != null && pt != null) {
+                                    Type& ak = at[k];
+                                    if (!this.inferGenericType(gparams, pt, ak, binds)) { conflict = true; }
+                                }
+                                k = k + 1;
+                            }
+                        }
+                        i = na;
+                        break;
+                    }
+                    if (at[i] != null && at[i].tkind == kTyPrimary() && at[i].name != null &&
+                        litEq(at[i].name, "null")) {
+                        nullarg = true;
+                    }
+                    if (at[i] != null) {
+                        Type& aiv = at[i];
+                        if (!this.inferGenericType(gparams, pt, aiv, binds)) { conflict = true; }
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        bool missing = false;
+        s32 gi = 0;
+        while (gi < gparams.n) {
+            Node& gp = gparams.items[gi];
+            if (gp != null && gp.s1 != null && this.bindOf(binds, gp.s1) == null) { missing = true; }
+            gi = gi + 1;
+        }
+        if (conflict) {
+            Out oc = new Out(160);
+            oc.putLit("conflicting type arguments inferred for generic function '");
+            if (decl.s1 != null) { oc.putStr(decl.s1); }
+            oc.put(39);
+            this.report(ln, cl, oc.toStr());
+            return false;
+        }
+        if (missing) {
+            gi = 0;
+            while (gi < gparams.n) {
+                Node& gp = gparams.items[gi];
+                if (gp != null && gp.s1 != null && this.bindOf(binds, gp.s1) == null) {
+                    Out om = new Out(192);
+                    om.putLit("cannot infer type argument for '");
+                    om.putStr(gp.s1);
+                    om.putLit("' in call to generic function '");
+                    if (decl.s1 != null) { om.putStr(decl.s1); }
+                    om.put(39);
+                    if (nullarg) { om.putLit(" (the argument is 'null')"); }
+                    this.report(ln, cl, om.toStr());
+                }
+                gi = gi + 1;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    public void bindExplicitParams(Seq& gparams, Seq& targs, IEnv& binds) {
+        if (gparams == null || targs == null) { return; }
+        s32 i = 0;
+        while (i < gparams.n && i < targs.n) {
+            Node& gp = gparams.items[i];
+            Node& ta = targs.items[i];
+            if (gp != null && gp.s1 != null && ta != null && ta.ty != null) {
+                Type& tt = ta.ty;
+                Type c = this.copyType(tt);
+                binds.add(gp.s1, c);
+            }
+            i = i + 1;
+        }
+    }
+
+    public Type substBindsType(Type& t, IEnv& binds) {
+        if (t == null) { return null; }
+        if (t.tkind == kTyPrimary()) {
+            if (t.gargs == null || t.gargs.n == 0) {
+                if (t.name != null) {
+                    Type b = this.bindOf(binds, t.name);
+                    if (b != null) { return this.copyType(b); }
+                }
+                return this.copyType(t);
+            }
+            Type w = new Type();
+            w.tkind = kTyPrimary();
+            w.name = t.name;
+            w.nsqual = t.nsqual;
+            w.ln = t.ln;
+            w.cl = t.cl;
+            Seq ng = new Seq(t.gargs.n);
+            s32 i = 0;
+            while (i < t.gargs.n) {
+                Node& ga = t.gargs.items[i];
+                Node nc = this.mkNode(kNParam());
+                if (ga != null) {
+                    nc.s1 = ga.s1;
+                    if (ga.ty != null) {
+                        Type& gt = ga.ty;
+                        nc.ty = this.substBindsType(gt, binds);
+                    }
+                }
+                ng.add(nc);
+                i = i + 1;
+            }
+            w.gargs = ng;
+            return w;
+        }
+        if (t.tkind == kTyPtr() || t.tkind == kTyRef() || t.tkind == kTyArray()) {
+            if (t.elem == null) { return this.copyType(t); }
+            Type w2 = this.copyType(t);
+            Type& te = t.elem;
+            w2.elem = this.substBindsType(te, binds);
+            return w2;
+        }
+        return this.copyType(t);
+    }
+
+    public bool checkGenericActive(Seq& gparams, IEnv& binds, s32 ln, s32 cl, char[] fnName) {
+        if (gparams == null) { return true; }
+        s32 i = 0;
+        while (i < gparams.n) {
+            Node& gp = gparams.items[i];
+            if (gp != null && gp.s1 != null) {
+                Type at = this.bindOf(binds, gp.s1);
+                if (at != null && this.typeHasActiveTypeParam(at)) {
+                    Out o = new Out(220);
+                    o.putLit("generic function '");
+                    if (fnName != null) { o.putStr(fnName); }
+                    o.putLit("' cannot be instantiated with a type parameter here (the enclosing type parameter is not concrete yet)");
+                    this.report(ln, cl, o.toStr());
+                    return false;
+                }
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    public bool checkGenericBounds(Seq& gparams, IEnv& binds, s32 ln, s32 cl, char[] fnName) {
+        if (gparams == null) { return true; }
+        bool ok = true;
+        s32 i = 0;
+        while (i < gparams.n) {
+            Node& gp = gparams.items[i];
+            if (gp != null && gp.s1 != null && gp.list != null) {
+                Type at = this.bindOf(binds, gp.s1);
+                if (at != null && at.name != null) {
+                    s32 bi = 0;
+                    while (bi < gp.list.n) {
+                        Node& bn = gp.list.items[bi];
+                        if (bn != null && bn.ty != null) {
+                            Type& bt = bn.ty;
+                            if (bt.name != null && !this.typeArgSatisfies(at, bt)) {
+                                Out o = new Out(220);
+                                o.putLit("type argument '");
+                                this.typeTextInto(o, at);
+                                o.putLit("' for type parameter '");
+                                o.putStr(gp.s1);
+                                o.putLit("' of function '");
+                                if (fnName != null) { o.putStr(fnName); }
+                                o.putLit("' does not satisfy its requirement '");
+                                this.typeTextInto(o, bt);
+                                o.put(39);
+                                this.report(ln, cl, o.toStr());
+                                ok = false;
+                            }
+                        }
+                        bi = bi + 1;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        return ok;
+    }
+
+    public void scanMethodGenerics(Node& cls, char[] name, s32 depth) {
+        if (depth > 16) { return; }
+        s32 ci = this.declIndexOf(cls);
+        s32 guard = 0;
+        while (ci >= 0 && guard < 32) {
+            guard = guard + 1;
+            Decl& cd = this.decls.items[ci];
+            if (cd.node == null) { break; }
+            Node& cn = *cd.node;
+            if (cn.list != null) {
+                s32 i = 0;
+                while (i < cn.list.n) {
+                    Node& mm = cn.list.items[i];
+                    if (mm != null && (mm.kind == kNMethod() || mm.kind == kNOverride())) {
+                        char[] mn = this.memberName(mm);
+                        if (mn != null && strEq(mn, name)) {
+                            bool methGen = mm.kind == kNMethod() && mm.gen != null && mm.gen.n > 0;
+                            if (methGen) {
+                                this.genMethN = this.genMethN + 1;
+                                if (this.genMethNode == null) {
+                                    this.genMethNode = &mm;
+                                    this.genMethOwner = &cn;
+                                }
+                            } else {
+                                this.nonGenMethN = this.nonGenMethN + 1;
+                            }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+            if (cn.ckind == kCkInterface() && cn.list2 != null) {
+                s32 e = 0;
+                while (e < cn.list2.n) {
+                    Node& id = cn.list2.items[e];
+                    if (id != null && id.s1 != null) {
+                        s32 ii = this.decls.find(id.s1);
+                        if (ii >= 0 && this.decls.items[ii].kind == kDkClass() &&
+                            this.decls.items[ii].node != null) {
+                            Node& pc = *this.decls.items[ii].node;
+                            this.scanMethodGenerics(pc, name, depth + 1);
+                        }
+                    }
+                    e = e + 1;
+                }
+            }
+            ci = this.parentIndexOf(ci);
+        }
+    }
+
+    public bool receiverInstantiatedFor(Node& ownerCls, Type& recv, Node& declCls) {
+        if (declCls.gen == null || declCls.gen.n == 0) { return true; }
+        Type er = this.effectiveRecvForOwner(ownerCls, recv, declCls);
+        if (er == null || er.gargs == null || er.gargs.n == 0) { return false; }
+        s32 i = 0;
+        while (i < er.gargs.n) {
+            Node& ga = er.gargs.items[i];
+            if (ga == null || ga.ty == null) { return false; }
+            Type& gt = ga.ty;
+            if (this.typeHasActiveTypeParam(gt)) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+
     public bool candMore(Cand& a, Cand& b) {
         if (a.np != b.np || a.varargs || b.varargs) { return false; }
         bool strict = false;
@@ -7966,11 +8598,94 @@ class Sema {
         this.borrowTempRestore(borrowBase);
     }
 
-    public Type checkTopCall(Node& fn, Seq& args, s32 ln, s32 cl) {
+    public Type checkTopCall(Node& fn, Seq& args, s32 ln, s32 cl, Seq& targs, s32 targBad) {
         if (fn.s1 == null) { return null; }
         char[] name = fn.s1;
         this.checkCallName(fn);
         if (this.localHas(name)) { return null; }
+        s32 totalF = 0;
+        s32 genF = 0;
+        Node* firstGen = null;
+        s32 di = 0;
+        while (di < this.decls.n) {
+            Decl& dd = this.decls.items[di];
+            if (dd.kind == kDkFunc() && dd.name != null && dd.node != null && strEq(dd.name, name)) {
+                totalF = totalF + 1;
+                Node& fd = *dd.node;
+                if (fd.gen != null && fd.gen.n > 0) {
+                    genF = genF + 1;
+                    if (firstGen == null) { firstGen = dd.node; }
+                }
+            }
+            di = di + 1;
+        }
+        s32 xn = 0;
+        if (targs != null) { xn = targs.n; }
+        if (totalF > 0 && targBad != 0) { return null; }
+        if (genF > 0 && genF == totalF && firstGen != null) {
+            Node& gd = *firstGen;
+            if (xn > 0) {
+                s32 want = 0;
+                if (gd.gen != null) { want = gd.gen.n; }
+                if (want != xn) {
+                    Out oa = new Out(160);
+                    oa.putLit("generic function '");
+                    oa.putStr(name);
+                    oa.putLit("' expects ");
+                    oa.num(want);
+                    oa.putLit(" type argument(s), got ");
+                    oa.num(xn);
+                    this.report(ln, cl, oa.toStr());
+                    return null;
+                }
+                IEnv binds = new IEnv(8);
+                Seq& gparams0 = gd.gen;
+                this.bindExplicitParams(gparams0, targs, binds);
+                if (!this.checkGenericActive(gparams0, binds, ln, cl, name)) { return null; }
+                if (args != null) { this.checkExprList(args); }
+                if (!this.checkGenericBounds(gparams0, binds, ln, cl, name)) { return null; }
+                if (gd.ty != null) {
+                    Type& gty0 = gd.ty;
+                    return this.substBindsType(gty0, binds);
+                }
+                return null;
+            }
+            s32 na = this.paramCount(args);
+            if (na > 32) {
+                Out otm = new Out(64);
+                otm.putLit("too many arguments (");
+                otm.num(na);
+                otm.putLit(" > 32)");
+                this.report(ln, cl, otm.toStr());
+                return null;
+            }
+            Type[] at = new Type[na];
+            if (na > 0) { at[0] = null; }
+            s32 ai = 0;
+            while (ai < na) {
+                Node& arg = args.items[ai];
+                at[ai] = this.checkExpr(arg);
+                ai = ai + 1;
+            }
+            IEnv binds2 = new IEnv(8);
+            if (!this.inferGenericArgs(gd, null, null, at, na, ln, cl, binds2)) { return null; }
+            Seq& gdg = gd.gen;
+            if (!this.checkGenericActive(gdg, binds2, ln, cl, name)) { return null; }
+            if (!this.checkGenericBounds(gdg, binds2, ln, cl, name)) { return null; }
+            if (gd.ty != null) {
+                Type& gty1 = gd.ty;
+                return this.substBindsType(gty1, binds2);
+            }
+            return null;
+        }
+        if (genF == 0 && totalF > 0 && xn > 0) {
+            Out ong = new Out(160);
+            ong.putLit("function '");
+            ong.putStr(name);
+            ong.putLit("' is not generic (remove the type arguments)");
+            this.report(ln, cl, ong.toStr());
+            return null;
+        }
         Cand[] cs = new Cand[32];
         cs[0] = new Cand();
         s32 n = this.collectFuncs(name, cs, 32);
@@ -7979,9 +8694,9 @@ class Sema {
             return null;
         }
         if (n == 0) {
-            s32 di = this.decls.find(name);
-            if (di >= 0) {
-                Decl& d = this.decls.items[di];
+            s32 di2 = this.decls.find(name);
+            if (di2 >= 0) {
+                Decl& d = this.decls.items[di2];
                 if (d.kind == kDkClass() && d.node != null) {
                     this.checkExprList(args);
                     Node& c = *d.node;
@@ -8045,7 +8760,7 @@ class Sema {
         return null;
     }
 
-    public Type checkMethodCall(Node& m, Seq& args) {
+    public Type checkMethodCall(Node& m, Seq& args, Seq& targs, s32 targBad) {
         Type rt = this.checkMemberExpr(m, 1, 1);
         if (this.lastOwner == null || this.lastMName == null) { return this.copyType(rt); }
         if (this.lastRecv != null && this.lastRecv.tkind == kTyPrimary() &&
@@ -8054,6 +8769,119 @@ class Sema {
             return this.copyType(rt);
         }
         Node& owner = *this.lastOwner;
+        this.genMethNode = null;
+        this.genMethOwner = null;
+        this.genMethN = 0;
+        this.nonGenMethN = 0;
+        char[] mname = this.lastMName;
+        this.scanMethodGenerics(owner, mname, 0);
+        s32 xn = 0;
+        if (targs != null) { xn = targs.n; }
+        if (this.genMethN > 0 && this.nonGenMethN == 0) {
+            if (this.genMethNode == null) {
+                this.checkExprList(args);
+                return this.copyType(rt);
+            }
+            Node& gm = *this.genMethNode;
+            Node& gown = *this.genMethOwner;
+            if (gm.genericBad != 0) { return this.copyType(rt); }
+            if (targBad != 0) { return this.copyType(rt); }
+            bool recvOk = true;
+            if (gown.gen != null && gown.gen.n > 0) {
+                if (this.lastRecv == null) {
+                    recvOk = false;
+                } else {
+                    Type& lr0 = this.lastRecv;
+                    recvOk = this.receiverInstantiatedFor(owner, lr0, gown);
+                }
+            }
+            if (!recvOk) {
+                Out orr = new Out(260);
+                orr.putLit("generic method '");
+                if (gm.s1 != null) { orr.putStr(gm.s1); } else { orr.putStr(mname); }
+                orr.putLit("' of generic class '");
+                if (gown.s1 != null) { orr.putStr(gown.s1); }
+                orr.putLit("' needs an instantiated receiver (instantiate the class first, e.g. '");
+                if (gown.s1 != null) { orr.putStr(gown.s1); }
+                orr.putLit("<s32>')");
+                this.report(m.ln, m.cl, orr.toStr());
+                return this.copyType(rt);
+            }
+            Seq& mgp = gm.gen;
+            if (xn > 0) {
+                s32 want = 0;
+                if (mgp != null) { want = mgp.n; }
+                if (want != xn) {
+                    Out omc = new Out(200);
+                    omc.putLit("generic method '");
+                    if (gm.s1 != null) { omc.putStr(gm.s1); }
+                    omc.putLit("' of class '");
+                    if (gown.s1 != null) { omc.putStr(gown.s1); }
+                    omc.putLit("' expects ");
+                    omc.num(want);
+                    omc.putLit(" type argument(s), got ");
+                    omc.num(xn);
+                    this.report(m.ln, m.cl, omc.toStr());
+                    return null;
+                }
+                IEnv mb = new IEnv(8);
+                this.bindExplicitParams(mgp, targs, mb);
+                if (args != null) { this.checkExprList(args); }
+                if (!this.checkGenericActive(mgp, mb, m.ln, m.cl, gm.s1)) { return null; }
+                if (!this.checkGenericBounds(mgp, mb, m.ln, m.cl, gm.s1)) { return null; }
+                if (gm.ty != null) {
+                    Type& mrt = gm.ty;
+                    Type& mrecv = this.lastRecv;
+                    Type mrt2 = this.substType(mrt, gown, mrecv);
+                    return this.substBindsType(mrt2, mb);
+                }
+                return null;
+            }
+            s32 na = this.paramCount(args);
+            if (na > 32) {
+                Out otm = new Out(64);
+                otm.putLit("too many arguments (");
+                otm.num(na);
+                otm.putLit(" > 32)");
+                this.report(m.ln, m.cl, otm.toStr());
+                return null;
+            }
+            Type[] at = new Type[na];
+            if (na > 0) { at[0] = null; }
+            s32 ai = 0;
+            while (ai < na) {
+                Node& arg = args.items[ai];
+                at[ai] = this.checkExpr(arg);
+                ai = ai + 1;
+            }
+            IEnv mb2 = new IEnv(8);
+            Type& mrecv2 = this.lastRecv;
+            if (!this.inferGenericArgs(gm, &gown, mrecv2, at, na, m.ln, m.cl, mb2)) { return null; }
+            if (!this.checkGenericActive(mgp, mb2, m.ln, m.cl, gm.s1)) { return null; }
+            if (!this.checkGenericBounds(mgp, mb2, m.ln, m.cl, gm.s1)) { return null; }
+            if (gm.ty != null) {
+                Type& mrt3 = gm.ty;
+                Type& mrecv3 = this.lastRecv;
+                Type mrt4 = this.substType(mrt3, gown, mrecv3);
+                return this.substBindsType(mrt4, mb2);
+            }
+            return null;
+        }
+        if (this.genMethN > 0 && this.nonGenMethN > 0) {
+            this.checkExprList(args);
+            return this.copyType(rt);
+        }
+        if (targBad != 0) { return this.copyType(rt); }
+        if (xn > 0) {
+            Out ong = new Out(200);
+            ong.putLit("method '");
+            if (this.lastMName != null) { ong.putStr(this.lastMName); }
+            ong.putLit("' of class '");
+            if (owner.s1 != null) { ong.putStr(owner.s1); }
+            ong.putLit("' is not generic (remove the type arguments)");
+            this.report(m.ln, m.cl, ong.toStr());
+            return null;
+        }
         if (owner.gen != null && owner.gen.n > 0) {
             if (this.lastRecv == null || this.lastRecv.gargs == null || this.lastRecv.gargs.n == 0) {
                 this.checkExprList(args);
@@ -8733,17 +9561,29 @@ class Sema {
         }
         if (k == kNCall()) {
             Type rt = null;
-            if (n.targs != null) {
-                Seq& tg = n.targs;
+            s32 targBad = 0;
+            Seq& targSeq = n.targs;
+            if (targSeq != null) {
+                s32 targBefore = this.errors;
                 s32 i = 0;
-                while (i < tg.n) {
-                    Node& pa = tg.items[i];
+                bool activeHit = false;
+                while (i < targSeq.n && !activeHit) {
+                    Node& pa = targSeq.items[i];
                     if (pa != null && pa.ty != null) {
                         Type& pt = pa.ty;
                         this.checkType(pt);
+                        if (this.typeHasActiveTypeParam(pt)) {
+                            Out oat = new Out(220);
+                            oat.putLit("type argument '");
+                            this.typeTextInto(oat, pt);
+                            oat.putLit("' refers to a type parameter of the enclosing context (the enclosing type parameter is not concrete yet)");
+                            this.report(pt.ln, pt.cl, oat.toStr());
+                            activeHit = true;
+                        }
                     }
                     i = i + 1;
                 }
+                if (this.errors > targBefore) { targBad = 1; }
             }
             if (n.a == null) {
                 if (n.list != null) { Seq& l = n.list; this.checkExprList(l); }
@@ -8760,10 +9600,10 @@ class Sema {
             }
             if (fn.kind == kNIdent()) {
                 Seq& al = n.list;
-                rt = this.checkTopCall(fn, al, fn.ln, fn.cl);
+                rt = this.checkTopCall(fn, al, fn.ln, fn.cl, targSeq, targBad);
             } else if (fn.kind == kNMember()) {
                 Seq& al2 = n.list;
-                rt = this.checkMethodCall(fn, al2);
+                rt = this.checkMethodCall(fn, al2, targSeq, targBad);
             } else if (fn.kind == kNNsMember()) {
                 Seq& bl = n.list;
                 Type bt = this.checkBuiltinCall(fn, bl);
@@ -9759,6 +10599,9 @@ class Sema {
             Type& frt = f.ty;
             this.curRet = this.copyType(frt);
         }
+        if (f.gen != null && this.curClass == null && f.s1 != null && litEq(f.s1, "main")) {
+            this.report(f.ln, f.cl, "entry point 'main' cannot declare type parameters");
+        }
         if (f.gen != null && f.a == null && this.curClass != null) {
             Out o = new Out(200);
             o.putLit("generic method '");
@@ -9772,6 +10615,35 @@ class Sema {
             char[] owner = f.s1;
             this.checkDupTypeParams(gen, "function", owner);
             this.checkRequirements(gen);
+        }
+        if (f.gen != null && this.curClass != null && f.gen != null) {
+            Node& cc = *this.curClass;
+            if (cc.gen != null) {
+                s32 gi = 0;
+                while (gi < f.gen.n) {
+                    Node& gp = f.gen.items[gi];
+                    if (gp != null && gp.s1 != null) {
+                        s32 ci = 0;
+                        while (ci < cc.gen.n) {
+                            Node& cp = cc.gen.items[ci];
+                            if (cp != null && cp.s1 != null && strEq(gp.s1, cp.s1)) {
+                                Out os = new Out(200);
+                                os.putLit("type parameter '");
+                                os.putStr(gp.s1);
+                                os.putLit("' of generic method '");
+                                if (f.s1 != null) { os.putStr(f.s1); }
+                                os.putLit("' shadows the type parameter of class '");
+                                if (cc.s1 != null) { os.putStr(cc.s1); }
+                                os.putLit("' (rename one of them)");
+                                this.report(gp.ln, gp.cl, os.toStr());
+                                f.genericBad = 1;
+                            }
+                            ci = ci + 1;
+                        }
+                    }
+                    gi = gi + 1;
+                }
+            }
         }
         if (f.ty != null) { Type& rt = f.ty; this.checkType(rt); }
         this.pushScope();
@@ -9816,7 +10688,7 @@ class Sema {
         this.moved = new MovedList();
         this.curBody = null;
         this.inLoop = 0;
-        if (f.a != null) {
+        if (f.a != null && f.gen == null) {
             Node& body = f.a;
             this.curBody = &body;
             this.checkStmt(body);
@@ -11312,6 +12184,13 @@ class Sema {
                 im = im + 1;
             }
         }
+        if (c.ckind == kCkEnum() && c.gen != null) {
+            Out oe = new Out(160);
+            oe.putLit("enum '");
+            if (c.s1 != null) { oe.putStr(c.s1); }
+            oe.putLit("' cannot declare type parameters (spec §7.4)");
+            this.report(c.ln, c.cl, oe.toStr());
+        }
         s32 savedT = this.ntps;
         if (c.gen != null) { Seq& gen = c.gen; this.addTypeParams(gen); }
         if (c.s2 != null) {
@@ -11328,6 +12207,74 @@ class Sema {
                     this.markUnimpl(c.ln, c.cl, "父类解析");
                 } else if (pd.node != null) {
                     Node& pc = *pd.node;
+                    bool pcGen = pc.gen != null && pc.gen.n > 0;
+                    if (pcGen) {
+                        if (c.targs == null) {
+                            Out og = new Out(200);
+                            og.putLit("generic base class '");
+                            if (pc.s1 != null) { og.putStr(pc.s1); }
+                            og.putLit("' requires type arguments (write 'extends ");
+                            if (pc.s1 != null) { og.putStr(pc.s1); }
+                            og.putLit("<...>')");
+                            this.report(c.ln, c.cl, og.toStr());
+                        } else if (c.targs.n != pc.gen.n) {
+                            Out oa = new Out(200);
+                            oa.putLit("generic base class '");
+                            if (pc.s1 != null) { oa.putStr(pc.s1); }
+                            oa.putLit("' expects ");
+                            oa.num(pc.gen.n);
+                            oa.putLit(" type argument(s), got ");
+                            oa.num(c.targs.n);
+                            this.report(c.ln, c.cl, oa.toStr());
+                        } else {
+                            Seq& pa = c.targs;
+                            s32 gi = 0;
+                            while (gi < pa.n) {
+                                Node& an = pa.items[gi];
+                                if (an != null && an.ty != null) {
+                                    Type& at = an.ty;
+                                    this.checkType(at);
+                                }
+                                gi = gi + 1;
+                            }
+                            gi = 0;
+                            while (gi < pa.n && gi < pc.gen.n) {
+                                Node& gpn = pc.gen.items[gi];
+                                Node& an = pa.items[gi];
+                                if (gpn != null && an != null && an.ty != null && gpn.list != null) {
+                                    Type& at = an.ty;
+                                    s32 bi = 0;
+                                    while (bi < gpn.list.n) {
+                                        Node& bn = gpn.list.items[bi];
+                                        if (bn != null && bn.ty != null && at != null) {
+                                            Type& bt = bn.ty;
+                                            if (bt.name != null && at.name != null) {
+                                                if (!this.parentTypeArgOk(c, at, bt)) {
+                                                    Out ob = new Out(200);
+                                                    ob.putLit("type argument '");
+                                                    this.typeTextInto(ob, at);
+                                                    ob.putLit("' for type parameter '");
+                                                    if (gpn.s1 != null) { ob.putStr(gpn.s1); }
+                                                    ob.putLit("' does not satisfy its requirement '");
+                                                    ob.putStr(bt.name);
+                                                    ob.put(39);
+                                                    this.report(at.ln, at.cl, ob.toStr());
+                                                }
+                                            }
+                                        }
+                                        bi = bi + 1;
+                                    }
+                                }
+                                gi = gi + 1;
+                            }
+                        }
+                    } else if (c.targs != null) {
+                        Out on = new Out(200);
+                        on.putLit("base class '");
+                        if (pc.s1 != null) { on.putStr(pc.s1); }
+                        on.putLit("' is not generic (remove the type arguments)");
+                        this.report(c.ln, c.cl, on.toStr());
+                    }
                     if ((pc.flags & kFlFinal()) != 0) {
                         Out o = new Out(160);
                         o.putLit("cannot inherit from 'final' class '");
@@ -12097,6 +13044,7 @@ class Sema {
                     }
                     this.addImport(ie);
                 } else if (it.kind == kNLibrary()) {
+                    this.isLibrary = 1;
                     if (this.ns == null && it.list != null) {
                         Seq& segs = it.list;
                         if (segs.n > 0) {
@@ -12143,7 +13091,23 @@ class Sema {
                 } else if (it.kind == kNMethod()) {
                     this.checkFunction(it);
                 } else if (it.kind == kNInstanceDecl()) {
-                    if (it.ty != null) { Type& t = it.ty; this.checkType(t); }
+                    if (this.isLibrary == 0) {
+                        this.report(it.ln, it.cl, "'instance' declarations are only valid in library units ('library namespace')");
+                    } else {
+                        s32 beforeIns = this.errors;
+                        if (it.ty != null) { Type& t = it.ty; this.checkType(t); }
+                        if (this.errors == beforeIns && it.ty != null) {
+                            Type& ti = it.ty;
+                            bool instGen = ti.tkind == kTyPrimary() && ti.gargs != null && ti.gargs.n > 0;
+                            if (!instGen) {
+                                Out oi = new Out(128);
+                                oi.put(39);
+                                this.typeTextInto(oi, ti);
+                                oi.putLit("' is not a generic class");
+                                this.report(it.ln, it.cl, oi.toStr());
+                            }
+                        }
+                    }
                 }
             }
             i = i + 1;

@@ -30,9 +30,10 @@
     sema     tests/sema/*.mortise（每个夹具配套 .sema 期望）
     codegen  tests/codegen/*.mortise（正例，--check 无诊断）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 256 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
+    sema     SEMA_COVERED 列出的 287 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
              注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
-             接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47）
+             接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47、
+             泛型实参与声明要求 31）
     codegen  全部 466 个正例
   SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
@@ -66,7 +67,8 @@ GROUPS = [
 
 # sema 组覆盖子集内的夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
 # 注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
-# 接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47）
+# 接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47、
+# 泛型实参与声明要求 31）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -336,6 +338,39 @@ SEMA_COVERED = {
     "use_moved_field_root",
     "use_moved_value_read",
     "use_moved_value_twice",
+    # 泛型实参与声明要求：require 实参约束、实参个数与嵌套、泛型调用推断/显式实参、
+    # 泛型方法接收者与类型参数遮蔽、泛型基类、instance 声明、泛型枚举与 copy 实例化
+    "bound_unsatisfied",
+    "copy_generic_owning",
+    "enum_generic",
+    "gen_argcount",
+    "generic_base_argcount",
+    "generic_base_bound",
+    "generic_base_bound_param",
+    "generic_base_class",
+    "generic_base_not_generic",
+    "generic_base_unknown_arg",
+    "generic_fn_active_type_param",
+    "generic_fn_bound_unsatisfied",
+    "generic_fn_cannot_infer",
+    "generic_instance_types",
+    "generic_main",
+    "generic_method_in_generic_class",
+    "generic_method_turbofish_count",
+    "generic_method_type_param_shadow",
+    "generic_method_uninstantiated_field",
+    "generic_nest_deep",
+    "instance_missing_args",
+    "instance_non_generic",
+    "raw_generic_type",
+    "require_multi_owner_ambiguity",
+    "require_unsatisfied_basic",
+    "require_unsatisfied_class",
+    "turbofish_active_type_param",
+    "turbofish_argcount",
+    "turbofish_bound",
+    "turbofish_non_generic",
+    "instance_non_library",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因
