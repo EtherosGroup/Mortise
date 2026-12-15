@@ -675,6 +675,8 @@ class Node {
     public s32 xext;
     public s32 xdtor;
     public s32 xstate;
+    /* 库元数据里的具体化实例类指向骨架类（class_identity 口径） */
+    public Node* xinstof;
 }
 
 /* ---------- 解析检查点 ---------- */
@@ -1912,8 +1914,9 @@ class Parser {
             lp.ln = this.tl[t];
             lp.cl = this.tc[t];
             if (lnm >= 0) {
+                lp.s1 = this.tokenText(lnm);
                 Seq one = new Seq(1);
-                one.add(this.identNode(this.tokenText(lnm)));
+                one.add(this.identNode(copyStr(lp.s1)));
                 lp.list = one;
             }
             this.expectPunct(kOpSemi());
@@ -2364,6 +2367,7 @@ class Parser {
             s32 methodTok = -1;
             if (this.punctIs(0, kOpDColon())) {
                 if (ovq != null) { o.xns = copyStr(ovq); }
+                else if (a >= 0) { o.xns = this.tokenText(a); }
                 this.adv();
                 s32 mm = this.expectIdent();
                 ifaceTok = b;
@@ -4307,6 +4311,7 @@ class LibTable {
             return this.copyTypeShallow(ct3);
         }
         Node& sk = *skp;
+        c.xinstof = skp;
         s32 want = 0;
         if (sk.gen != null) { want = sk.gen.n; }
         Node* ctor = null;
@@ -5838,6 +5843,14 @@ class Sema {
         Type t = new Type();
         t.tkind = kTyPrimary();
         t.name = name;
+        return t;
+    }
+
+    public Type mkClassType(Node& c) {
+        Type t = new Type();
+        t.tkind = kTyPrimary();
+        t.name = c.s1;
+        t.res = &c;
         return t;
     }
 
@@ -7427,8 +7440,8 @@ class Sema {
         if (a.tkind == kTyPrimary()) {
             if (a.name == null || b.name == null) { return false; }
             if (a.res != null || b.res != null) {
-                s32 da = this.classDeclOfType(a);
-                s32 db = this.classDeclOfType(b);
+                s32 da = this.classIdentityDeclOfType(a);
+                s32 db = this.classIdentityDeclOfType(b);
                 if (da >= 0 && db >= 0) {
                     if (da != db) { return false; }
                 } else if (!strEq(a.name, b.name)) { return false; }
@@ -7620,8 +7633,8 @@ class Sema {
         }
         if (dst.tkind == kTyPrimary() && src.tkind == kTyPrimary()) {
             if (dst.name == null || src.name == null) { return true; }
-            s32 ddi = this.classDeclOfType(dst);
-            s32 sdi = this.classDeclOfType(src);
+            s32 ddi = this.classIdentityDeclOfType(dst);
+            s32 sdi = this.classIdentityDeclOfType(src);
             if (ddi >= 0 && sdi >= 0) {
                 if (ddi == sdi) {
                     if (dst.gargs != null && src.gargs != null && dst.gargs.n > 0 && src.gargs.n > 0) {
@@ -7772,8 +7785,8 @@ class Sema {
     /* 两侧源码名相同、类身份不同时的后缀（与 mortisec 的 type_identity_hint 同文案） */
     public char[] typeIdentityHint(Type& a, Type& b) {
         if (a == null || b == null) { return copyLit(""); }
-        s32 da = this.classDeclOfType(a);
-        s32 db = this.classDeclOfType(b);
+        s32 da = this.classIdentityDeclOfType(a);
+        s32 db = this.classIdentityDeclOfType(b);
         if (da < 0 || db < 0 || da == db) { return copyLit(""); }
         if (a.name == null || b.name == null || !strEq(a.name, b.name)) { return copyLit(""); }
         Decl& ad = this.decls.items[da];
@@ -7790,6 +7803,44 @@ class Sema {
         o.putStr(a.name);
         o.putLit("')");
         return o.toStr();
+    }
+
+    /* 类身份：具体化实例归并到骨架声明（与 mortisec 的 class_identity 同口径） */
+    public Node* classIdentityNode(Node& c) {
+        Node* p = &c;
+        s32 guard = 0;
+        while (p != null && (*p).xinstof != null && guard < 16) {
+            p = (*p).xinstof;
+            guard = guard + 1;
+        }
+        return p;
+    }
+
+    /* 类型对应的类身份声明下标（实例类归并到骨架） */
+    public s32 classIdentityDeclOfType(Type& t) {
+        if (t == null || t.tkind != kTyPrimary() || t.name == null) { return -1; }
+        if (isBasicTypeName(t.name)) { return -1; }
+        if (t.res != null) {
+            Node& rr = *t.res;
+            Node* idp = this.classIdentityNode(rr);
+            if (idp != null) {
+                Node& idr = *idp;
+                s32 ri = this.declIndexOf(idr);
+                if (ri >= 0 && this.decls.items[ri].kind == kDkClass()) { return ri; }
+            }
+        }
+        s32 di = this.classDeclOfType(t);
+        if (di < 0) { return -1; }
+        Decl& d = this.decls.items[di];
+        if (d.node == null) { return di; }
+        Node& dn = *d.node;
+        Node* idp2 = this.classIdentityNode(dn);
+        if (idp2 != null && idp2 != &dn) {
+            Node& idr2 = *idp2;
+            s32 di2 = this.declIndexOf(idr2);
+            if (di2 >= 0 && this.decls.items[di2].kind == kDkClass()) { return di2; }
+        }
+        return di;
     }
 
     /* 接收者类型的类声明下标（主类型名解析到本文件类） */
@@ -8220,8 +8271,15 @@ class Sema {
             di = this.findTop(obj.s1);
         } else if (obj.kind == kNNsMember()) {
             if (obj.s1 == null) { return -1; }
-            if (obj.a != null && obj.a.kind == kNIdent() && obj.a.s1 != null) {
-                di = this.findTopQual(obj.a.s1, obj.s1);
+            if (obj.a != null) {
+                Node& oa = obj.a;
+                if (oa.kind == kNIdent() || oa.kind == kNMember() || oa.kind == kNNsMember()) {
+                    char[] q = this.nsQualOf(oa);
+                    if (q != null) { di = this.findTopQual(q, obj.s1); }
+                }
+                if (di < 0 && oa.kind == kNIdent() && oa.s1 != null) {
+                    di = this.findTop(oa.s1);
+                }
             }
             if (di < 0) { di = this.findTop(obj.s1); }
         }
@@ -8486,7 +8544,7 @@ class Sema {
                     return null;
                 }
                 if (ec.s1 == null) { return null; }
-                return this.mkPrimary(ec.s1);
+                return this.mkClassType(ec);
             }
         }
         if (obj.kind == kNIdent() && obj.s1 != null && !this.localHas(obj.s1)) {
@@ -9698,7 +9756,9 @@ class Sema {
     }
 
     public char[] libraryName(Node& it) {
-        if (it == null || it.list == null || it.list.n < 1) { return null; }
+        if (it == null) { return null; }
+        if (it.s1 != null) { return it.s1; }
+        if (it.list == null || it.list.n < 1) { return null; }
         Node& seg = it.list.items[0];
         if (seg != null && seg.s1 != null) { return seg.s1; }
         return null;
@@ -10469,7 +10529,7 @@ class Sema {
         if (d.kind == kDkClass()) {
             Node& c = *d.node;
             if (c.s1 == null) { return null; }
-            return this.mkPrimary(c.s1);
+            return this.mkClassType(c);
         }
         return null;
     }
@@ -11586,7 +11646,7 @@ class Sema {
                             this.report(ln, cl, co.toStr());
                         }
                     }
-                    if (c.s1 != null) { return this.mkPrimary(c.s1); }
+                    if (c.s1 != null) { return this.mkClassType(c); }
                 }
             }
             return null;
@@ -11684,7 +11744,7 @@ class Sema {
                     return null;
                 }
                 if (args != null) { this.checkExprList(args); }
-                if (qcc.s1 != null) { return this.mkPrimary(qcc.s1); }
+                if (qcc.s1 != null) { return this.mkClassType(qcc); }
                 return null;
             }
         }
@@ -11837,7 +11897,8 @@ class Sema {
             this.report(m.ln, m.cl, o.toStr());
             return null;
         }
-        if (n == 1) {
+        s32 totalM = this.countMemberMethods(owner, this.lastMName, 0);
+        if (n == 1 && totalM == n) {
             Cand& c0 = cs[0];
             this.checkSingleCand(c0, args, m.ln, m.cl);
             this.checkFinalRefMethodCall(m, c0.node, ownerNode);
@@ -13366,7 +13427,7 @@ class Sema {
                             return null;
                         }
                         if (n.list != null) { Seq& qal = n.list; this.checkExprList(qal); }
-                        if (qcc.s1 != null) { return this.mkPrimary(qcc.s1); }
+                        if (qcc.s1 != null) { return this.mkClassType(qcc); }
                         return null;
                     }
                 }
@@ -18410,8 +18471,264 @@ LibTable buildLibs(Seq& files, s32* failed) {
     return tab;
 }
 
+char[] depPathText(Node& it) {
+    Out o = new Out(32);
+    if (it != null && it.list != null) {
+        s32 i = 0;
+        while (i < it.list.n) {
+            if (i > 0) { o.put('.'); }
+            Node& seg = it.list.items[i];
+            if (seg != null && seg.s1 != null) { o.putStr(seg.s1); }
+            i = i + 1;
+        }
+    }
+    return o.toStr();
+}
+
+bool depSeqHas(Seq& s, char[] v) {
+    if (s == null || v == null) { return false; }
+    s32 i = 0;
+    while (i < s.n) {
+        Node& x = s.items[i];
+        if (x != null && x.s1 != null && strEq(x.s1, v)) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+void depSeqAdd(Seq& s, char[] v) {
+    if (v == null || depSeqHas(s, v)) { return; }
+    Node n = new Node();
+    n.s1 = copyStr(v);
+    s.add(n);
+}
+
+char[] depDotsToSlash(char[] p) {
+    Out o = new Out(64);
+    if (p != null) {
+        s32 i = 0;
+        s32 n = slen(p);
+        while (i < n) {
+            if (p[i] == 46) { o.put('/'); } else { o.put(p[i]); }
+            i = i + 1;
+        }
+    }
+    return o.toStr();
+}
+
+bool depPkgPrefix(char[] ns, char[] pref) {
+    if (ns == null || pref == null) { return false; }
+    s32 pn = slen(pref);
+    s32 n = slen(ns);
+    if (n < pn) { return false; }
+    s32 i = 0;
+    while (i < pn) {
+        if (ns[i] != pref[i]) { return false; }
+        i = i + 1;
+    }
+    return n == pn || ns[pn] == 46;
+}
+
+/* 路径前缀：file 形如 <root>/<pkg 路径>/<文件名> 时返回 <root>；否则 null */
+char[] depRootOf(char[] file, char[] pkg) {
+    if (file == null || pkg == null) { return null; }
+    s32 fl = slen(file);
+    s32 at = -1;
+    s32 i = 0;
+    while (i < fl) {
+        if (file[i] == 47) { at = i; }
+        i = i + 1;
+    }
+    if (at < 0) { return null; }
+    char[] base = copyRange(file, at + 1, fl - at - 1);
+    char[] pp = depDotsToSlash(pkg);
+    s32 pl = slen(pp);
+    s32 bl = slen(base);
+    s32 sl = 1 + pl + 1 + bl;
+    if (fl < sl) { return null; }
+    s32 start = fl - sl;
+    if (file[start] != 47) { return null; }
+    s32 k = 0;
+    while (k < pl) {
+        if (file[start + 1 + k] != pp[k]) { return null; }
+        k = k + 1;
+    }
+    if (file[start + 1 + pl] != 47) { return null; }
+    k = 0;
+    while (k < bl) {
+        if (file[start + 2 + pl + k] != base[k]) { return null; }
+        k = k + 1;
+    }
+    return copyRange(file, 0, start);
+}
+
+char[] depPkgOfRoot(Node& rt) {
+    if (rt == null || rt.list == null) { return null; }
+    char[] pkg = null;
+    s32 i = 0;
+    while (i < rt.list.n) {
+        Node& it = rt.list.items[i];
+        if (it != null && it.kind == kNPackage()) { pkg = depPathText(it); }
+        i = i + 1;
+    }
+    return pkg;
+}
+
+char[] depNsOfRoot(Node& rt) {
+    if (rt == null || rt.list == null) { return null; }
+    s32 i = 0;
+    while (i < rt.list.n) {
+        Node& it = rt.list.items[i];
+        if (it != null && it.kind == kNNamespace()) { return it.s1; }
+        if (it != null && it.kind == kNLibrary()) {
+            if (it.s1 != null) { return it.s1; }
+            if (it.list != null && it.list.n > 0) { Node& sg = it.list.items[0]; if (sg != null) { return sg.s1; } }
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+bool depHasStdlibPath(char[] p) {
+    if (p == null) { return false; }
+    s32 n = slen(p);
+    s32 i = 0;
+    while (i + 8 <= n) {
+        if (p[i] == 47 && p[i + 1] == 109 && p[i + 2] == 111 && p[i + 3] == 114 &&
+            p[i + 4] == 116 && p[i + 5] == 105 && p[i + 6] == 115 && p[i + 7] == 101 && p[i + 8] == 47) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+/* 预扫描输入源码：解析缺失 import 的依赖文件并追加到输入列表（与 mortisec 的自动源码查找同口径） */
+void expandDepInputs(Seq& inputs) {
+    if (inputs == null) { return; }
+    Seq known = new Seq(16);
+    s32 ki = 0;
+    while (ki < inputs.n) {
+        Node& kn = inputs.items[ki];
+        if (kn != null && kn.s1 != null) { depSeqAdd(known, kn.s1); }
+        ki = ki + 1;
+    }
+    Seq nss = new Seq(16);
+    Seq dcls = new Seq(16);
+    s32 idx = 0;
+    while (idx < inputs.n) {
+        char[] path = copyStr(inputs.items[idx].s1);
+        idx = idx + 1;
+        if (!depHasStdlibPath(path)) { continue; }
+        char[] src = readFile(path);
+        if (src == null) { continue; }
+        ssize sz = size(path);
+        s32 n = 0;
+        if (sz > 0) { n = (s32)sz; }
+        s32 sn = 0;
+        while (sn < n) {
+            if (src[sn] == 0) { n = sn; break; }
+            sn = sn + 1;
+        }
+        Parser p = new Parser(src, n);
+        p.lexAll();
+        if (p.lexErr) { continue; }
+        Node root = p.parseRoot();
+        if (p.err || root == null) { continue; }
+        char[] pkg = depPkgOfRoot(root);
+        char[] ns = depNsOfRoot(root);
+        if (ns != null) {
+            Out q = new Out(64);
+            if (pkg != null && slen(pkg) > 0) { q.putStr(pkg); q.put('.'); }
+            q.putStr(ns);
+            depSeqAdd(nss, q.toStr());
+            if (root.list != null) {
+                s32 i = 0;
+                while (i < root.list.n) {
+                    Node& it = root.list.items[i];
+                    if (it != null && (it.kind == kNClass() || it.kind == kNMethod() || it.kind == kNAnnotDecl()) && it.s1 != null) {
+                        Out dq = new Out(96);
+                        if (pkg != null && slen(pkg) > 0) { dq.putStr(pkg); dq.put('.'); }
+                        dq.putStr(ns);
+                        dq.put('.');
+                        dq.putStr(it.s1);
+                        depSeqAdd(dcls, dq.toStr());
+                    }
+                    i = i + 1;
+                }
+            }
+        }
+        char[] rp = depRootOf(path, pkg);
+        if (rp == null || root.list == null) { continue; }
+        s32 ii = 0;
+        while (ii < root.list.n) {
+            Node& it = root.list.items[ii];
+            ii = ii + 1;
+            if (it == null) { continue; }
+            s32 kk = it.kind;
+            if (kk != kNImportSimple() && kk != kNImportNs() && kk != kNImportStar2()) { continue; }
+            char[] ip = depPathText(it);
+            if (ip == null || slen(ip) == 0) { continue; }
+            bool resolved = false;
+            if (kk == kNImportStar2()) {
+                s32 z = 0;
+                while (z < nss.n && !resolved) {
+                    Node& zn = nss.items[z];
+                    if (zn != null && zn.s1 != null && depPkgPrefix(zn.s1, ip)) { resolved = true; }
+                    z = z + 1;
+                }
+            } else if (kk == kNImportSimple() && it.s1 == null) {
+                if (depSeqHas(nss, ip) || depSeqHas(dcls, ip)) { resolved = true; }
+            } else {
+                if (depSeqHas(nss, ip)) { resolved = true; }
+            }
+            if (resolved) { continue; }
+            Out c1 = new Out(256);
+            c1.putStr(rp);
+            c1.put('/');
+            c1.putStr(depDotsToSlash(ip));
+            c1.putLit(".mortise");
+            char[] cand = c1.toStr();
+            if (!depSeqHas(known, cand)) {
+                char[] probe = readFile(cand);
+                if (probe != null) {
+                    depSeqAdd(known, cand);
+                    Node ni = new Node();
+                    ni.s1 = copyStr(cand);
+                    ni.ival = slen(cand);
+                    inputs.add(ni);
+                }
+            }
+            if (kk == kNImportSimple() && it.s1 == null) {
+                s32 at = -1;
+                s32 ipn = slen(ip);
+                s32 w = 0;
+                while (w < ipn) { if (ip[w] == 46) { at = w; } w = w + 1; }
+                if (at > 0) {
+                    char[] pp2 = copyRange(ip, 0, at);
+                    Out c2 = new Out(256);
+                    c2.putStr(rp);
+                    c2.put('/');
+                    c2.putStr(depDotsToSlash(pp2));
+                    c2.putLit(".mortise");
+                    char[] cand2 = c2.toStr();
+                    if (!depSeqHas(known, cand2)) {
+                        char[] probe2 = readFile(cand2);
+                        if (probe2 != null) {
+                            depSeqAdd(known, cand2);
+                            Node ni2 = new Node();
+                            ni2.s1 = copyStr(cand2);
+                            ni2.ival = slen(cand2);
+                            inputs.add(ni2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles) {
     if (inputs == null || inputs.n < 1) { return 1; }
+    expandDepInputs(inputs);
     Seq roots = new Seq(4);
     Seq paths = new Seq(4);
     s32 fi = 0;
@@ -18505,6 +18822,15 @@ s32 runSemaMulti(Seq& inputs, s32 json, Seq& libFiles) {
 }
 
 s32 runSema(char[] path, s32 pathLen, s32 json, Seq& libFiles) {
+    Seq insp = new Seq(1);
+    Node in0 = new Node();
+    in0.s1 = copyRange(path, 0, pathLen);
+    in0.ival = pathLen;
+    insp.add(in0);
+    expandDepInputs(insp);
+    if (insp.n > 1) {
+        return runSemaMulti(insp, json, libFiles);
+    }
     ssize sz = size(path);
     char[] src = readFile(path);
     if (src == null) {
