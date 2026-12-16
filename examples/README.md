@@ -16,6 +16,8 @@
 | `du.mortise` | `fs` + `path` + `strings` + `buffer` + `os` + `io` | 递归统计目录下普通文件个数与总字节数（类似 `du -s`）：`fs.listDirSorted` 递归、`path.join` 拼路径、`fs.isDir` / `fs.size`、基础类型指针出参累计；缺参数 2、目录打不开 1 |
 | `ringbuffer.mortise` | `io` | 自定义容器的**迭代协议**（`iteration`）：接口纯声明 `iteration T;`、实现类 `override iteration T { return this.buf; }`、经接口静态类型遍历走虚分派；同时演示 Rust 式迭代借用（`foreach` 期间不得改容器） |
 
+`kernel-min/` 为裸机样例，不含 `main`，不参与 `make test-examples`；构建与运行见 [`kernel-min/README.md`](kernel-min/README.md)。
+
 编译（在 `compiler/` 下）：
 
 ```bash

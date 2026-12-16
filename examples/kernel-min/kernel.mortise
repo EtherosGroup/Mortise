@@ -1,0 +1,26 @@
+/*
+ * 最小内核样例入口：multiboot magic + VGA 文本缓冲
+ *
+ * 成功返回 0x2A；1 = magic 不符，2 = VGA 指针为空，3 = VGA 回读不符
+ * VGA 指针由 boot.S 传入：编译器拒绝整数到指针的转换
+ */
+
+package kernel.min;
+namespace boot;
+
+public export u64 kmain(u64 magic, u32* vga) {
+    u64[4] scratch;
+    scratch[0] = magic;
+    sys::atomicStore(&scratch[1], 0x0A);
+    sys::atomicStore(&scratch[2], 0x2BADB002);
+    sys::atomicStore(&scratch[3], 0x1F4B1F4F);
+
+    if (magic != (u64)sys::atomicLoad(&scratch[2])) return 1;
+    if (vga == null) return 2;
+
+    /* u32* 上的原子访存是 32 位；两格 VGA 字符一次写入 */
+    sys::atomicStore(vga, scratch[3]);
+    if (sys::atomicLoad(vga) != 0x1F4B1F4F) return 3;
+
+    return sys::atomicLoad(&scratch[0]) - magic + sys::atomicLoad(&scratch[1]) + 0x20;
+}
