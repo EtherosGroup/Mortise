@@ -123,9 +123,9 @@ test-opt: $(BIN)
 	done; \
 	$(BIN) --emit tests/opt/loop_arith.mortise > build/opt-loop.s 2>/dev/null; \
 	$(BIN) --emit --no-opt tests/opt/loop_arith.mortise > build/optn-loop.s 2>/dev/null; \
-	fa=$$(grep -c "sub rsp, 32" build/opt-loop.s); fb=$$(grep -c "sub rsp, 32" build/optn-loop.s); \
-	if [ "$$fa" -lt "$$fb" ]; then echo "PASS(opt): 清理帧 $$fb → $$fa（无异常可抛的块不压帧）"; \
-	else echo "FAIL(opt): 清理帧未减少（$$fb → $$fa）"; fail=1; fi; \
+	if ! grep -q "__bsc_" build/opt-loop.s && ! grep -q "__bsc_" build/optn-loop.s; then \
+	  echo "PASS(opt): 无拥有型变量的块不发射清理帧与 handler"; \
+	else echo "FAIL(opt): 无拥有型变量的块仍发射清理帧或 handler"; fail=1; fi; \
 	$(BIN) --emit tests/opt/leaf_call.mortise > build/opt-dead.s 2>/dev/null; \
 	leaffn=$$(sed -n '/^add2:/,/^__fc_/p' build/opt-dead.s); \
 	if echo "$$leaffn" | grep -q 'mov \[rbp-112\], rax'; then \

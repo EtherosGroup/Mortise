@@ -9,6 +9,7 @@
   - 库单元元数据记录导出函数的简单符号名，--lib 消费方按元数据调用
   - --gc 保留 export 函数、extern 声明不产生定义
   - 无清理需求的导出函数省略函数清理帧；有清理需求对照保留；dep runtime 按运行时引用条件化
+  - 嵌套块清理帧按直接拥有变量判定；拥有型局部异常回绕析构对照
 """
 import os
 import re
@@ -181,6 +182,78 @@ def main():
         clean_meta = run(["readelf", "-p", ".mortise", clean_o]).stdout
         report("dep runtime" in clean_meta,
                "引用运行时的库元数据保留 dep runtime", clean_meta[:300])
+
+    # 嵌套块：无拥有型变量省略清理帧与 handler；直接拥有对象保留；异常回绕析构对照
+    block_pure_src = os.path.join(tmp, "libblkpure.mortise")
+    write(block_pure_src, "package demo.extblkpure;\n"
+                          "library namespace api;\n"
+                          "public s32 nested(s32 x) {\n"
+                          "    s32 y = x + 1;\n"
+                          "    {\n"
+                          "        s32 z = y * 2;\n"
+                          "        { y = y + z; }\n"
+                          "    }\n"
+                          "    if (y > 100) { y = y - 100; }\n"
+                          "    return y;\n"
+                          "}\n")
+    block_pure_o = os.path.join(tmp, "libblkpure.o")
+    p = run([BIN, "--obj", block_pure_src, "-o", block_pure_o])
+    report(p.returncode == 0, "嵌套块纯函数库 --obj 编译通过", (p.stdout + p.stderr).strip())
+    if p.returncode == 0:
+        undef = run(["nm", "-u", block_pure_o]).stdout
+        report("__cleanup_top" not in undef and "__throw_clean" not in undef,
+               "嵌套块无拥有型变量：--obj 不引用清理链", undef.strip())
+        bmeta = run(["readelf", "-p", ".mortise", block_pure_o]).stdout
+        report("dep runtime" not in bmeta,
+               "嵌套块无拥有型变量：库元数据不含 dep runtime", bmeta[:300])
+
+    block_own_src = os.path.join(tmp, "libblkown.mortise")
+    write(block_own_src, "package demo.extblkown;\n"
+                         "library namespace api;\n"
+                         "class Box { public s32 v; public Box(s32 x) { this.v = x; } ~Box() { } }\n"
+                         "public s32 owned_block(s32 x) {\n"
+                         "    s32 r = 0;\n"
+                         "    { Box b = new Box(x); r = b.v; }\n"
+                         "    return r;\n"
+                         "}\n")
+    block_own_o = os.path.join(tmp, "libblkown.o")
+    p = run([BIN, "--obj", block_own_src, "-o", block_own_o])
+    report(p.returncode == 0, "嵌套块拥有型局部库 --obj 编译通过", (p.stdout + p.stderr).strip())
+    if p.returncode == 0:
+        undef = run(["nm", "-u", block_own_o]).stdout
+        report("__cleanup_top" in undef and "__throw_clean" in undef,
+               "嵌套块直接拥有对象：--obj 保留清理链引用", undef.strip())
+
+    unwind_src = os.path.join(tmp, "blkrun.mortise")
+    write(unwind_src, "package demo.extunwind;\n"
+                      "class Box {\n"
+                      "    public s32* c;\n"
+                      "    public Box(s32* p) { this.c = p; }\n"
+                      "    ~Box() { *this.c = *this.c + 1; }\n"
+                      "}\n"
+                      "s32 main() {\n"
+                      "    s32* c = memory::alloc(4);\n"
+                      "    *c = 0;\n"
+                      "    try {\n"
+                      "        {\n"
+                      "            Box b = new Box(c);\n"
+                      "            { s32 inner = 7; if (inner > 0) { throw 5; } }\n"
+                      "        }\n"
+                      "    } catch (s32 e) {\n"
+                      "        if (e != 5) return 9;\n"
+                      "    }\n"
+                      "    s32 v = *c;\n"
+                      "    memory::free(c);\n"
+                      "    return v;\n"
+                      "}\n")
+    unwind_elf = os.path.join(tmp, "blkrun.elf")
+    p = run([BIN, "--elf", unwind_src, "-o", unwind_elf])
+    report(p.returncode == 0, "嵌套块异常回绕对照程序编译通过", (p.stdout + p.stderr).strip())
+    if p.returncode == 0:
+        os.chmod(unwind_elf, 0o755)
+        rr = subprocess.run([unwind_elf], capture_output=True)
+        report(rr.returncode == 1,
+               "嵌套块拥有型局部异常回绕析构一次", "got %d" % rr.returncode)
 
     app_src = os.path.join(tmp, "appuse.mortise")
     write(app_src, "package demo.extapp;\n"

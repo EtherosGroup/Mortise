@@ -47,6 +47,28 @@ static void bfmt(struct buf *b, const char *fmt, ...)
     if (n > 0) braw(b, tmp);
 }
 
+/* 在指定位置插入文本 */
+static void buf_insert(struct buf *b, size_t pos, const char *s)
+{
+    size_t n = strlen(s);
+    if (n == 0) return;
+    if (pos > b->len) pos = b->len;
+    if (b->len + n + 1 > b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 256;
+        while (b->cap < b->len + n + 1) b->cap *= 2;
+        char *ns = (char *)realloc(b->s, b->cap);
+        if (!ns) {
+            fprintf(stderr, "codegen error: out of memory (output buffer)\n");
+            exit(1);
+        }
+        b->s = ns;
+    }
+    memmove(b->s + pos + n, b->s + pos, b->len - pos);
+    memcpy(b->s + pos, s, n);
+    b->len += n;
+    b->s[b->len] = '\0';
+}
+
 /* 删除缓冲中全部指定片段，返回删除次数 */
 static int buf_remove_all(struct buf *b, const char *needle)
 {
@@ -2180,8 +2202,8 @@ static const char *g_conv_from_cls = NULL;
  * 不同函数会生成同名 `.L0`） */
 static int new_label(void) { return g_seq++; }
 
-/* 块作用域：记录进入时的变量链表头，用于离开时反向销毁本块的类局部变量 */
-struct cg_scope { struct cg_var *vars_head; struct cg_scope *next; int lab; };
+/* 块作用域：记录进入时的变量链表头与入口缓冲位置，用于离开时反向销毁本块的类局部变量 */
+struct cg_scope { struct cg_var *vars_head; struct cg_scope *next; int lab; size_t entry_pos; };
 
 struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; int fin_depth; struct cg_var *vars_at_entry; struct cg_loop *next;
                 int is_switch; struct cg_scope *scope_mark; };
@@ -3621,41 +3643,56 @@ static void emit_pending_fins(struct buf *b, struct cg_func *f, int filter_loop)
     }
 }
 
-/* 进入块作用域：push 运行时清理帧（异常回绕时析构本块拥有变量），并做作用域记账 */
+/* 作用域直接声明的拥有型变量 */
+static int scope_direct_owned(struct cg_func *f, struct cg_scope *s)
+{
+    for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
+        if (var_owns(v)) return 1;
+    return 0;
+}
+
+/* 进入块作用域：记账；清理帧在变量表确定后由 scope_pop 按需回填 */
 static void scope_push(struct buf *b, struct cg_func *f)
 {
     struct cg_scope *s = (struct cg_scope *)calloc(1, sizeof *s);
     s->vars_head = f->vars;
     s->next = f->scopes;
     s->lab = g_seq++;
-    /* 运行时清理帧（32 B）：[+0]=next [+8]=rbp [+16]=handler(__bsc_<lab>) */
-    braw(b, "    sub rsp, 32\n");
-    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
-    braw(b, "    mov [rsp], rax\n");
-    braw(b, "    mov [rsp+8], rbp\n");
-    bfmt(b, "    lea rax, [rip + __bsc_%d]\n", s->lab);
-    braw(b, "    mov [rsp+16], rax\n");
-    braw(b, "    mov rax, rsp\n");
-    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
+    s->entry_pos = b->len;
     f->scopes = s;
 }
 
-/* 离开块作用域：弹出运行时清理帧（正常路径），并反向销毁本块新声明的拥有资源/需析构的局部变量
- * 异常回绕 handler 在此缓冲（f->land），仅由 __throw 跳到：析构本块直接拥有的变量 */
+/* 离开块作用域：无直接拥有型变量时省略清理帧与 handler；
+ * 有则回填入口压帧与槽位清零，并在正常路径弹帧、在 f->land 写块清理 handler */
 static void scope_pop(struct buf *b, struct cg_func *f)
 {
     struct cg_scope *s = f->scopes;
     if (!s) return;
-    /* 弹出运行时清理帧（rsp 此刻指向该帧 [+0]=next） */
-    braw(b, "    mov rax, [rsp]\n");
-    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
-    braw(b, "    add rsp, 32\n");
-    /* 块清理 handler：异常回绕经过本块时析构「本块直接拥有」的变量（alive 过滤掉已由嵌套块帧处理的） */
-    bfmt(&f->land, "__bsc_%d:\n", s->lab);
-    braw(&f->land, "    mov rbp, [rdi+8]\n");
-    for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
-        if (var_owns(v) && v->alive) emit_destroy_var(&f->land, f, v);
-    braw(&f->land, "    jmp __throw_clean\n");
+    if (scope_direct_owned(f, s)) {
+        struct buf head = {0};
+        /* 运行时清理帧（32 B）：[+0]=next [+8]=rbp [+16]=handler(__bsc_<lab>) */
+        braw(&head, "    sub rsp, 32\n");
+        bfmt(&head, "    mov rax, %s\n", frame_slot_ref(0));
+        braw(&head, "    mov [rsp], rax\n");
+        braw(&head, "    mov [rsp+8], rbp\n");
+        bfmt(&head, "    lea rax, [rip + __bsc_%d]\n", s->lab);
+        braw(&head, "    mov [rsp+16], rax\n");
+        braw(&head, "    mov rax, rsp\n");
+        bfmt(&head, "    mov %s, rax\n", frame_slot_ref(0));
+        emit_zero_owned_scope(&head, f, s);
+        buf_insert(b, s->entry_pos, head.s ? head.s : "");
+        free(head.s);
+        /* 弹出运行时清理帧（rsp 此刻指向该帧 [+0]=next） */
+        braw(b, "    mov rax, [rsp]\n");
+        bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
+        braw(b, "    add rsp, 32\n");
+        /* 块清理 handler：异常回绕经过本块时析构「本块直接拥有」的变量（alive 过滤掉已由嵌套块帧处理的） */
+        bfmt(&f->land, "__bsc_%d:\n", s->lab);
+        braw(&f->land, "    mov rbp, [rdi+8]\n");
+        for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
+            if (var_owns(v) && v->alive) emit_destroy_var(&f->land, f, v);
+        braw(&f->land, "    jmp __throw_clean\n");
+    }
     /* 正常销毁本块拥有变量/需析构 */
     for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
         if (var_owns(v)) destroy_var(b, f, v);
@@ -7105,17 +7142,10 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
     switch (n->kind) {
         case MCN_BLOCK: {
             struct mc_block *x = (struct mc_block *)n;
-            /* 先生成函数体到临时缓冲，再按「帧压栈 → 拥有变量清零 → 体语句 → 弹栈」拼接：
-             * 清零在体之前，且需要知道体里声明了哪些变量 */
-            struct buf head = {0}, body = {0};
-            scope_push(&head, f);
-            struct cg_scope *sc = f->scopes;
-            for (struct mc_node *s = x->body; s; s = s->next) gen_stmt(&body, f, s);
-            if (head.s) braw(b, head.s);
-            emit_zero_owned_scope(b, f, sc);
-            if (body.s) braw(b, body.s);
+            /* 块清理帧按本作用域直接拥有的变量决定是否回填 */
+            scope_push(b, f);
+            for (struct mc_node *s = x->body; s; s = s->next) gen_stmt(b, f, s);
             scope_pop(b, f);
-            free(head.s); free(body.s);
             break;
         }
         case MCN_IF: {
@@ -7443,7 +7473,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    test rax, rax\n");
                     bfmt(b, "    jz .L%d\n", linc);
                     braw(b, "    mov qword ptr [rcx], 0\n");
-                    /* 元素指针先落到匿名槽：scope_push 的帧搭建会用到 rax */
+                    /* 元素指针先落到匿名槽 */
                     int ev = alloc_anon(f, 8);
                     bfmt(b, "    mov [rbp%+d], rax\n", ev);
                     scope_push(b, f);
@@ -7555,11 +7585,10 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             int lend = new_label();
             struct cg_loop loop = { lend, lend, 0, 0, 0, NULL, f->loops, 0, NULL };
             f->loops = &loop;
-            /* switch 作为**作用域**：case 体里无花括号声明的变量归它所有。文本顺序要求
-             * 「压帧 → 清零拥有变量 → 分派 → 语句」；清零需要知道语句里声明了哪些变量，
-             * 因此分派与语句先各自生成到临时缓冲 */
-            struct buf head = {0}, mid = {0}, body = {0};
-            scope_push(&head, f);
+            /* switch 作为**作用域**：case 体里无花括号声明的变量归它所有。
+             * 分派与语句先各自生成到临时缓冲，清理帧由 scope_pop 按直接拥有变量回填 */
+            struct buf mid = {0}, body = {0};
+            scope_push(b, f);
             struct cg_scope *sc = f->scopes;
             loop_save(&mid, f, &loop);
             loop.is_switch = 1;
@@ -7601,14 +7630,12 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     gen_stmt_list(&body, f, ((struct mc_case *)c)->body);
                 }
             }
-            if (head.s) braw(b, head.s);
-            emit_zero_owned_scope(b, f, sc);
             if (mid.s) braw(b, mid.s);
             if (body.s) braw(b, body.s);
             bfmt(b, ".L%d:\n", lend);
             scope_pop(b, f);          /* 正常落地 / break 都经此析构 switch 作用域的变量 */
             f->loops = loop.next;
-            free(head.s); free(mid.s); free(body.s);
+            free(mid.s); free(body.s);
             break;
         }
         case MCN_RETURN: {

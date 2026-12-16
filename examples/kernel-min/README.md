@@ -92,7 +92,7 @@ echo $?   # 85
 | 限制 | 实测 | 本样例的绕法 |
 | --- | --- | --- |
 | QEMU multiboot 只收 ELF32 | ELF64 直接 `-kernel` 报 `Cannot load x86-64 image, give a 32bit one.` | `ld` 先产 ELF64，`objcopy -O elf32-i386` 重封；`boot.S` 自己切长模式 |
-| 含清理需求的函数引用运行时符号 | `try/catch`、拥有型局部、复制类型形参、块清理帧等仍引用 `__cleanup_top` / `__throw_clean`；样例的 `kmain` 无清理需求，`nm -u` 无未定义符号 | `boot.S` 不提供占位符号；样例不使用 `try` / `throw` / 拥有型局部 / 嵌套块 |
+| 含清理需求的函数引用运行时符号 | `try/catch`、拥有型局部、复制类型形参等仍引用 `__cleanup_top` / `__throw_clean`（嵌套块仅在直接拥有需析构变量时发射块清理帧）；样例的 `kmain` 无清理需求，`nm -u` 无未定义符号 | `boot.S` 不提供占位符号；样例不使用 `try` / `throw` / 拥有型局部 |
 | 无全局变量 | `public u64 counter = 0;` 是 `parse error: expected punctuation` | 状态放形参与定长栈数组 |
 | 无 `volatile` | `volatile u64 x` 是 `parse error: expected punctuation` | MMIO 用 `sys::atomicStore/Load`；默认码生下直接 `*vga` 的写与回读也保留，但没有 `volatile` 保证 |
 | 整数不能转指针 | `(u8*)0xB8000` 报 `cannot cast 's32' to 'u8*'` | 指针由 `boot.S` 通过 `rsi` 传入 |
