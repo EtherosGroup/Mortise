@@ -8170,7 +8170,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
             struct cg_class *cc = find_class(this_type);
             fl = cc ? cc->filelocal : 0;
         } else {
-            fl = (m->decl_ns == NULL) && !(m->name && strcmp(m->name, "main") == 0);
+            fl = (m->decl_ns == NULL) && !(m->name && strcmp(m->name, "main") == 0) && !m->is_export;
         }
         if (!fl) emit_global(b, weak_sym_emit, sym);
     }
@@ -10619,6 +10619,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         if (n->kind != MCN_METHOD) continue;
         const struct mc_member *m = (const struct mc_member *)n;
         if (m->generics) continue;   /* 未特化骨架不导出（与泛型类同一口径） */
+        if (m->is_extern) continue;  /* 外部声明不是本库的定义 */
         if (!m->decl_ns) continue;
         meta_type_into(m->type, t1, sizeof t1);
         int npar = 0;
@@ -11047,6 +11048,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         if (n->kind == MCN_METHOD) {
             /* 泛型函数骨架：死代码，不发射（调用点各自发实例） */
             if (((struct mc_member *)n)->generics) continue;
+            if (((struct mc_member *)n)->is_extern) continue;   /* extern 无定义 */
             g_cur_src_file = n->src_file;
             gen_func(b, (struct mc_member *)n, 0, NULL);
         } else if (n->kind == MCN_CLASS) {

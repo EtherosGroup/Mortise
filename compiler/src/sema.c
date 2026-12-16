@@ -2200,6 +2200,15 @@ static void set_decl_namespace(struct mc_sema *s, struct mc_sym *sym, enum mc_ac
     sym->decl_file = u ? u->file : NULL;
     sym->access = access;
     sym->symname = mangle_top(sym->pkg, sym->ns, sym->name);
+    /* export / extern 的发射符号固定为简单名（规范 19） */
+    if (sym->kind == SYM_FUNC && sym->node && sym->node->kind == MCN_METHOD) {
+        const struct mc_member *fm = (const struct mc_member *)sym->node;
+        if ((fm->is_export || fm->is_extern) && sym->name) {
+            free((void *)sym->symname);
+            sym->symname = strdup(sym->name);
+            return;
+        }
+    }
     /* 文件局部声明加文件名前缀（不同文件可同名共存，规范 5）；`main` 保持裸名（入口）
      * **类与函数同规**：无 namespace 的类也是文件局部的，同样会撞符号
      * （早先只给函数加前缀，故两个文件的同名文件局部类只能报重复声明） */
@@ -11341,6 +11350,7 @@ static void warn_unused_members(struct mc_sema *s, const struct mc_node *root)
             const struct mc_member *f = (const struct mc_member *)n;
             if (f->generics || f->is_generic_inst) continue;   /* 模板不报未使用 */
             if (f->decl_ns || !f->body || !f->name || strcmp(f->name, "main") == 0) continue;
+            if (f->is_export) continue;   /* 外部调用入口，不按 Mortise 调用点判未使用 */
             if (f->name[0] == '_') continue;   /* 下划线前缀 = 有意忽略 */
             for (struct mc_sym *y = s->global ? s->global->syms : NULL; y; y = y->next) {
                 if (y->kind == SYM_FUNC && y->node == n) {
@@ -11515,7 +11525,7 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
             }
             case MCN_METHOD: {
                 struct mc_member *m = (struct mc_member *)it;
-                if (m->name && strcmp(m->name, "main") == 0 && u) u->has_main = 1;
+                if (m->name && strcmp(m->name, "main") == 0 && u && !m->is_extern) u->has_main = 1;
                 struct mc_sym *sym = new_sym(SYM_FUNC, m->name);
                 sym->type = m->type;
                 sym->params = m->params;
@@ -11592,6 +11602,7 @@ static void finalize_function_symbols(struct mc_sema *s)
         if (a->kind != SYM_FUNC || !a->node || a->node->is_external) continue;
         if (!a->name || strcmp(a->name, "main") == 0) continue;
         const struct mc_member *ma = (const struct mc_member *)a->node;
+        if (ma->is_export || ma->is_extern) continue;   /* 简单名固定 */
         if (!ma->sig_text) continue;
         int total = 0, distinct = 0;
         const char *first_sig = NULL;
@@ -11690,6 +11701,7 @@ static void check_function_declarations(struct mc_sema *s, const struct mc_node 
         } else {
             for (int i = 0; i < k; i++) {
                 if (!func_same_scope(sy[i], sym)) continue;
+                if (m->is_extern || fn[i]->is_extern) continue;   /* extern 与定义/声明的冲突由下方规则报 */
                 if (!sig_key_eq(fn[i]->sig_text, m->sig_text) && !generic_decl_same(fn[i], m)) continue;
                 if (sym->ns)
                     sema_err(s, m->base.loc,
@@ -11735,6 +11747,69 @@ static void check_function_declarations(struct mc_sema *s, const struct mc_node 
             break;
         }
     }
+    /* export / extern（规范 19）：简单符号名、重载、泛型、main 与同单元重名约束 */
+    for (int i = 0; i < k; i++) {
+        const struct mc_member *m = fn[i];
+        if (!m || (!m->is_export && !m->is_extern)) continue;
+        if (m->name && strcmp(m->name, "main") == 0) {
+            sema_err(s, m->base.loc, m->is_export
+                     ? "entry point 'main' cannot be exported (main already has the bare symbol 'main'; remove 'export')"
+                     : "entry point 'main' cannot be declared 'extern' (main is the entry definition)");
+            continue;
+        }
+        if (m->generics) {
+            sema_err(s, m->base.loc, m->is_export
+                     ? "exported function '%s' cannot be generic (remove 'export' or specialize the function)"
+                     : "extern function '%s' cannot be generic (remove 'extern' or specialize the function)",
+                     m->name);
+            continue;
+        }
+        if (m->is_export && sy[i]) {
+            for (int j = 0; j < k; j++) {
+                if (j == i || !fn[j] || !sy[j] || !func_same_scope(sy[i], sy[j])) continue;
+                if (fn[j]->is_extern) continue;   /* 与 extern 的冲突由 extern 规则报 */
+                if (sig_key_eq(fn[i]->sig_text, fn[j]->sig_text) || generic_decl_same(fn[i], fn[j]))
+                    continue;   /* 同签名重复由上面的重名检查负责 */
+                sema_err(s, m->base.loc,
+                         "exported function '%s' cannot be overloaded (export requires a unique simple symbol name)",
+                         m->name);
+                break;
+            }
+        }
+        if (m->is_extern) {
+            int conflict = 0;
+            for (int j = 0; j < k && !conflict; j++) {
+                if (j == i || !fn[j] || !fn[j]->name || !m->name) continue;
+                if (strcmp(fn[j]->name, m->name) != 0) continue;
+                if (!fn[j]->is_extern) {
+                    sema_err(s, m->base.loc,
+                             "extern declaration of function '%s' conflicts with its definition in this unit (remove one of them)",
+                             m->name);
+                    conflict = 1;
+                }
+            }
+            if (!conflict)
+                for (int j = 0; j < i; j++) {
+                    if (!fn[j] || !fn[j]->is_extern || !fn[j]->name || !m->name) continue;
+                    if (strcmp(fn[j]->name, m->name) != 0) continue;
+                    sema_err(s, m->base.loc,
+                             "duplicate extern declaration of function '%s' in this unit (remove one of them)", m->name);
+                    break;
+                }
+        }
+        /* 同单元内两个 export 的裸名重复（跨 namespace / 文件同样） */
+        if (m->is_export && m->name) {
+            for (int j = 0; j < i; j++) {
+                if (!fn[j] || !fn[j]->is_export || !fn[j]->name) continue;
+                if (strcmp(fn[j]->name, m->name) != 0) continue;
+                if (sy[i] && sy[j] && func_same_scope(sy[i], sy[j])) continue;   /* 同作用域已按重载/重名处理 */
+                sema_err(s, m->base.loc,
+                         "duplicate exported symbol '%s' (export uses the simple function name; declare unique function names in this unit)",
+                         m->name);
+                break;
+            }
+        }
+    }
     free(fn);
     free(sy);
 }
@@ -11771,6 +11846,7 @@ static void check_top(struct mc_sema *s, const struct mc_node *root)
             case MCN_METHOD: {
                 struct mc_member *tm = (struct mc_member *)it;
                 if (tm->is_generic_inst) break;   /* 实例已在生成时检查过 */
+                if (tm->is_extern && is_generic_fn(tm)) break;   /* 已在声明检查报错 */
                 if (is_generic_fn(tm)) check_generic_decl(s, tm);
                 else check_func(s, tm);
                 break;

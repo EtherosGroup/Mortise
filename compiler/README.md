@@ -38,6 +38,13 @@
 - **泛型基类继承**：`class Child<T> extends Base<T>` / `extends Base<s32>` / `extends Base<Box<T>>`；父类按实参特化（`Child<s32>` 的父类是 `Base$s32`），子类合并字段/方法/构造器/虚表；父类成员在子类上下文按实参替换后检查（`super(...)`、覆盖、抽象实现、接口实现、析构链）；跨库泛型父类复用库内预编译实例（`instance Base<s32>;`），缺实参/个数/约束不符与未预编译各有定点诊断；夹具 `tests/codegen/generic_inherit_*`、`tests/sema/generic_base_*`。
 - **定长数组**：`new Type[size]`（`size` 为整数表达式，非整数报错）；`new Type[]` 空数组。
 
+**外部函数接口 `export` / `extern`（规范 §19；已完成，已测试）**
+
+- 顶层函数 `export`：发射符号固定为简单名，ELF 全局可见；源码可见性不变；重载 / 泛型 / `main` 不可 `export`；作为 GC 根保留
+- 顶层函数 `extern`：无函数体声明，按简单名调用外部汇编/C 符号；不产生定义、不进入 GC 根；与同单元同名定义冲突报错
+- 同单元导出裸名重复报错；库元数据 `fn` 行记录导出函数的实际符号名，`--lib` 消费方按元数据调用
+- 方法与类等非顶层位置报错；已知限制与待确认见 `docs/15` §3
+
 **后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
 
 > **现状（稳定摘要）**：码生直接发 x86_64 汇编，两条路径都可出可执行文件 ——
@@ -625,7 +632,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2138 PASS / 51 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2172 PASS / 52 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -636,6 +643,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-sema` | 语义/类型检查回归（`tests/sema/*.mortise` + `.sema` 逐字比对） |
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
+| `test-export-extern` | `export` / `extern`（规范 §19）：诊断、`--obj` 简单符号、C/汇编链接、`--lib` 元数据消费与 GC 根（`tests/tools/check-export-extern.py`） |
 | `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（463 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、纯算术循环不再压清理帧、含 `try`/`throw` 的块保留清理帧 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |

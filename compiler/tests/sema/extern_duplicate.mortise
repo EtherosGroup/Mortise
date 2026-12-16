@@ -1,0 +1,3 @@
+extern s32 bar(s32 x);
+extern s32 bar(s32 x);
+s32 main() { return 0; }

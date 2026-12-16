@@ -30,6 +30,7 @@
 16. [完整示例](#16-完整示例)
 17. [待确认事项](#17-待确认事项)
 18. [版本与兼容性](#18-版本与兼容性)
+19. [外部接口](#19-外部接口)
 
 ---
 
@@ -65,12 +66,12 @@ Mortise 是一门**编译型**、**静态类型**、**面向对象**的系统编
 
 ### 2.3 关键字
 
-以下为**保留字（40 个）**，不可用作标识符：
+以下为**保留字（42 个）**，不可用作标识符：
 
 ```
 package  import  namespace  class  copy  extends  interface  implements
 override  enum  abstract  annotation  construct
-new  self  public  private  final  super  throw  try  catch  if  else  for
+new  self  public  private  export  extern  final  super  throw  try  catch  if  else  for
 while  foreach  switch  case  default  break  continue  return  void
 true  false  null  this  library  instance
 ```
@@ -311,6 +312,7 @@ s32 main(char** args)
 ```
 
 - 顶层函数**可以重载**：同一作用域（同一 namespace，或同一文件的文件局部作用域）内同名、**形参类型列表**不同的多个函数是不同重载；调用点按实参静态类型选定（见[第 7.13 节](#713-方法顶层函数重载)）。`main` 是唯一入口，**不可重载**（出现第二个 `main` 一律报重复入口）。
+- 顶层函数可另带 `export` 或 `extern` 修饰符（见[第 19 章](#19-外部接口)）。
 
 ### 6.2 访问修饰符
 
@@ -1500,3 +1502,45 @@ final class String
 - 编译器读取 ABI 不符的 `.lib` 时明确拒绝加载，不做版本猜测或降级解析；当前文案：`unsupported metadata ABI version ('<库 ABI>', this compiler speaks 2)`
 - 库头 `MORTISE <abi> <arch> <endian>` 与 `--version` 的 `abi` 行同源；ABI 不同的库与消费者不得混用
 - 库元数据的加载与核对见[第 15.4.6 节](#1546-版本与更新)
+
+---
+
+## 19. 外部接口
+
+### 19.1 顶层函数修饰符
+
+语法：
+
+```mortise
+[权限修饰符] (export | extern)? <返回值> <函数名>([入参]) ( { 函数体 } | ; )
+```
+
+修饰符顺序固定：访问修饰符（`public` / `private` / `self`，可省略）在前，`export` 或 `extern` 紧随其后；两者互斥，且只允许用于顶层函数。
+
+```mortise
+/* 导出：符号名 = 简单名 kmain，ELF 全局可见；public 决定其它源码单元能否 import */
+public export void kmain(u64 magic) { return; }
+
+export s32 isr_dispatch(s32 irq) { return irq; }
+
+/* 外部声明：无函数体，以 ; 结束；符号由汇编 / C / 外部对象提供 */
+extern void serial_init(u16 port);
+extern u64 rdtsc();
+```
+
+### 19.2 符号与可见性
+
+- `export` 的发射符号固定为函数简单名，不做 package / namespace / 文件词干 mangle；ELF 全局可见
+- `export` 不改变源码可见性：无 namespace 仍为文件局部（其它文件不可 import）；namespace 内跨文件调用需写 `public export`
+- `extern` 声明按简单名调用；访问修饰符按普通规则（`public extern` / `private extern` / `self extern`）
+- `main` 保持裸名 `main`；其余非 `export` 顶层函数继续按限定名 / 文件词干 mangle
+- 库单元（`--obj` 无 `main`）的 `.mortise` 元数据 `fn` 行记录导出函数的实际符号名；消费方按元数据发调用
+
+### 19.3 限制
+
+- 只允许顶层函数：方法、构造器、类、枚举、接口、注解、`instance` 上的 `export` / `extern` 报错
+- 重载函数不能 `export`；泛型函数不能 `export` / `extern`；`main` 不能 `export`，也不能声明为 `extern`
+- 同一单元内两个 `export` 的简单名重复报错（跨 namespace / 文件同样）
+- 同一单元内 `extern` 与同名定义冲突报错；同一简单名的两个 `extern` 声明报错
+- `extern` 不产生定义、不进入 GC 根；`export` 函数作为 GC 根保留（死代码消除不删除）
+- 全局数据符号、`volatile`、`naked` 等外部接口扩展未在本章定义

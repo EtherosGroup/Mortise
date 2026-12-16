@@ -1,0 +1,16 @@
+/* export / extern：顶层函数、简单符号名、访问修饰符与调用 */
+package demo.api;
+namespace kernel;
+
+public export void start(u64 magic) { return; }
+export s32 local_only(s32 x) { return x + 1; }
+private export s32 shared_only(s32 x) { return x + 2; }
+self export s32 file_only(s32 x) { return x + 3; }
+
+extern s32 ext_c(s32 a, s32 b);
+public extern u64 ext_asm(u64 v);
+
+s32 use() {
+    s32 a = ext_c(local_only(1), shared_only(2));
+    return a + (s32)ext_asm((u64)file_only(3));
+}

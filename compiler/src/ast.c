@@ -373,11 +373,13 @@ void mc_ast_print(const struct mc_node *root, int level)
             case MCN_FIELD:
             case MCN_FROM: {
                 struct mc_member *mb = (struct mc_member *)it;
+                if (mb->is_extern) fputs("extern ", stdout);
+                else if (mb->is_export) fputs("export ", stdout);
                 fputs(it->kind == MCN_METHOD ? "func " : "top-level ", stdout);
                 if (mb->type) dump_type(mb->type);
                 if (mb->name) printf(" %s", mb->name);
                 dump_params(mb->params);
-                if (it->kind == MCN_METHOD) {
+                if (it->kind == MCN_METHOD && !mb->is_extern) {
                     printf(" {\n");
                     if (mb->body) dump_stmt_list(mb->body, 1);
                     pad(0); fputs("}\n", stdout);

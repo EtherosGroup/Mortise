@@ -1,0 +1,2 @@
+sema error: line 1 col 7: exported function 'f' cannot be overloaded (export requires a unique simple symbol name)
+semantic check failed: 1 error(s)

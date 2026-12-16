@@ -1,0 +1,3 @@
+export s32 f(s32 x) { return x; }
+s32 f(s64 x) { return (s32)x; }
+s32 main() { return 0; }

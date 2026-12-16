@@ -1291,6 +1291,12 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
     keep_names[nkeep_names++] = ((const struct mc_member *)main_decl)->name;
     keep_decls[nkeep_decls++] = main_decl;   /* 根：main 自身（精确） */
 
+    /* export 顶层函数是额外根：外部汇编/C 可按简单名调用 */
+    for (const struct mc_node *n = root; n && nkeep_decls < 4000; n = n->next)
+        if (n->kind == MCN_METHOD && ((const struct mc_member *)n)->is_export &&
+            !gc_decl_kept(n, keep_decls, nkeep_decls))
+            keep_decls[nkeep_decls++] = n;
+
     /* 线程入口是额外的根：sys::spawnThread(worker) 里的 worker 不是普通调用，
      * 调用边收集覆盖不到它，不显式保留会当死代码裁掉（产物里 lea 指向不存在的符号）
      * 用文本扫描（与类裁剪同一风格）：spawnThread(之后的标识符一律保留 */

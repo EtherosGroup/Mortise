@@ -584,7 +584,8 @@ static enum mc_access parse_access(struct mc_parser *p)
 
 /* 前向 */
 static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access,
-                                      int is_final, int is_abstract, struct mc_node *annots);
+                                      int is_final, int is_abstract, struct mc_node *annots,
+                                      int is_export, int is_extern);
 static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                                    int is_final, int is_copy, enum mc_class_kind ckind,
                                    struct mc_node *annots);
@@ -624,6 +625,13 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     if (kcur(p, 0, MTC_KW_ABSTRACT)) { is_abstract = 1; adv(p); }
     /* 'self' 可作实例成员标记出现在类型前（如 `final self f64 k`） */
     if (kcur(p, 0, MTC_KW_SELF)) adv(p);
+    /* export/extern 只用于顶层函数 */
+    if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
+        set_err(kcur(p, 0, MTC_KW_EXPORT)
+                ? "'export' is only allowed on top-level functions (declare it at file scope, not on a class member)"
+                : "'extern' is only allowed on top-level functions (declare it at file scope, not on a class member)");
+        return NULL;
+    }
 
     /* override <iface>::<method> <ret> <name>(params) {} */
     if (kcur(p, 0, MTC_KW_OVERRIDE)) {
@@ -806,7 +814,8 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 
 /* ---------- 函数 ---------- */
 static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access,
-                                      int is_final, int is_abstract, struct mc_node *annots)
+                                      int is_final, int is_abstract, struct mc_node *annots,
+                                      int is_export, int is_extern)
 {
     const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
     struct mc_type *ret = parse_type(p);
@@ -819,6 +828,21 @@ static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access
     /* 类型参数表：函数声明与泛型类同一套语法/约束 */
     if (pcur(p, 0, OP_LT)) m->generics = parse_generics_decl(p);
     m->params = parse_params(p);
+    m->is_export = is_export;
+    m->is_extern = is_extern;
+    if (is_extern) {
+        /* 外部声明以 `;` 结束，body 留空（sema 不检查函数体、码生不发射） */
+        if (pcur(p, 0, OP_LBRACE)) {
+            set_err("'extern' function declaration cannot have a body");
+            return (struct mc_node *)m;
+        }
+        expect_punct(p, OP_SEMI);
+        return (struct mc_node *)m;
+    }
+    if (is_export && !pcur(p, 0, OP_LBRACE)) {
+        set_err("exported function requires a body (only 'extern' declarations omit it)");
+        return (struct mc_node *)m;
+    }
     m->body = parse_body_list(p);
     return (struct mc_node *)m;
 }
@@ -1698,6 +1722,27 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         default: break;
     }
     enum mc_access access = parse_access(p);
+    int is_export = 0, is_extern = 0;
+    if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
+        is_export = kcur(p, 0, MTC_KW_EXPORT);
+        is_extern = !is_export;
+        adv(p);
+        if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
+            set_err("only one of 'export' or 'extern' is allowed on a top-level function (remove one)");
+            return NULL;
+        }
+        if (kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF)) {
+            set_err("the access modifier must come before 'export'/'extern'");
+            return NULL;
+        }
+        if (kcur(p, 0, MTC_KW_FINAL) || kcur(p, 0, MTC_KW_COPY) || kcur(p, 0, MTC_KW_ABSTRACT) ||
+            kcur(p, 0, MTC_KW_CLASS) || kcur(p, 0, MTC_KW_INTERFACE) || kcur(p, 0, MTC_KW_ENUM) ||
+            kcur(p, 0, MTC_KW_ANNOTATION) || kcur(p, 0, MTC_KW_INSTANCE)) {
+            set_err(is_export ? "'export' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)"
+                              : "'extern' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)");
+            return NULL;
+        }
+    }
     int is_final = 0, is_copy = 0;
     if (kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); }
     if (kcur(p, 0, MTC_KW_COPY)) { is_copy = 1; adv(p); }
@@ -1719,7 +1764,7 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         set_err("'final' only applies to a class or a class method (a top-level function cannot be overridden)");
     if (is_copy)
         set_err("'copy' only applies to a class declaration");
-    return parse_function(p, access, is_final, 0, annots);
+    return parse_function(p, access, is_final, 0, annots, is_export, is_extern);
 }
 
 /* ---------- 入口 ---------- */

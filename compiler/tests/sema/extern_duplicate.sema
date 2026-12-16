@@ -1,0 +1,2 @@
+sema error: line 2 col 7: duplicate extern declaration of function 'bar' in this unit (remove one of them)
+semantic check failed: 1 error(s)

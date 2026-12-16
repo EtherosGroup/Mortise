@@ -1,0 +1,3 @@
+extern s32 foo(s32 x);
+s32 foo(s32 x) { return x; }
+s32 main() { return 0; }

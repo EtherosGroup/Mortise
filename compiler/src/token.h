@@ -47,6 +47,8 @@ enum mc_token_kind {
     MTC_KW_SELF,
     MTC_KW_PUBLIC,
     MTC_KW_PRIVATE,
+    MTC_KW_EXPORT,
+    MTC_KW_EXTERN,
     MTC_KW_FINAL,
     MTC_KW_ABSTRACT,
     MTC_KW_SUPER,
