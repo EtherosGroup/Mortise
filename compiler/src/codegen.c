@@ -19,9 +19,8 @@
 /* ---------- 输出缓冲 ---------- */
 struct buf { char *s; size_t len, cap; };
 
-static void braw(struct buf *b, const char *s)
+static void braw_n(struct buf *b, const char *s, size_t n)
 {
-    size_t n = strlen(s);
     if (b->len + n + 1 > b->cap) {
         b->cap = b->cap ? b->cap * 2 : 256;
         while (b->cap < b->len + n + 1) b->cap *= 2;
@@ -35,6 +34,11 @@ static void braw(struct buf *b, const char *s)
     memcpy(b->s + b->len, s, n);
     b->len += n;
     b->s[b->len] = '\0';
+}
+
+static void braw(struct buf *b, const char *s)
+{
+    braw_n(b, s, strlen(s));
 }
 
 static void bfmt(struct buf *b, const char *fmt, ...)
@@ -67,6 +71,29 @@ static void buf_insert(struct buf *b, size_t pos, const char *s)
     memcpy(b->s + pos, s, n);
     b->len += n;
     b->s[b->len] = '\0';
+}
+
+/* 缓冲中全部指定片段替换为另一片段 */
+static void buf_replace_all(struct buf *b, const char *needle, const char *repl)
+{
+    if (!b->s) return;
+    size_t n = strlen(needle);
+    if (n == 0) return;
+    struct buf out = {0};
+    const char *p = b->s;
+    while (*p) {
+        const char *q = strstr(p, needle);
+        if (!q) {
+            braw(&out, p);
+            break;
+        }
+        braw_n(&out, p, (size_t)(q - p));
+        braw(&out, repl);
+        p = q + n;
+    }
+    if (!out.s) braw_n(&out, "", 0);
+    free(b->s);
+    *b = out;
 }
 
 /* 删除缓冲中全部指定片段，返回删除次数 */
@@ -2205,8 +2232,11 @@ static int new_label(void) { return g_seq++; }
 /* 块作用域：记录进入时的变量链表头与入口缓冲位置，用于离开时反向销毁本块的类局部变量 */
 struct cg_scope { struct cg_var *vars_head; struct cg_scope *next; int lab; size_t entry_pos; };
 
-struct cg_loop { int break_label, continue_label; int rsp_off, cln_off; int fin_depth; struct cg_var *vars_at_entry; struct cg_loop *next;
-                int is_switch; struct cg_scope *scope_mark; };
+/* 循环快照占位记录：入口与 break/continue 先写标记，函数体生成完按循环内帧计数回填 */
+struct cg_loop_meta { int id; int rsp_off, cln_off; int restores; int needs_restore; struct cg_loop_meta *next; };
+
+struct cg_loop { int break_label, continue_label; int fin_depth; struct cg_var *vars_at_entry; struct cg_loop *next;
+                int is_switch; struct cg_scope *scope_mark; int id; int frame_base; struct cg_loop_meta *meta; };
 
 /* try/finally 的「待执行 finally」上下文：进入 try 体/各 catch 体时压栈，构造结束弹栈
  *  - return 按内→外顺序执行所有待执行 finally；
@@ -2223,6 +2253,8 @@ struct cg_func {
     struct cg_scope *scopes; /* 块作用域栈 */
     struct cg_fin *fins;   /* 待执行 finally 栈（见 cg_fin） */
     int fin_depth;         /* 当前 finally 栈深度（循环入口快照用） */
+    struct cg_loop_meta *loop_metas; /* 循环快照标记记录 */
+    int frame_pushes;      /* 已发射运行时清理/异常帧计数（循环快照判定用） */
     const struct mc_type *ret; /* 本函数返回类型（浮点返回宽度转换用） */
     int depth;             /* 递归深度（gen_expr/gen_stmt）：超限报错而非爆栈 */
     int in_finally;        /* 正在生成 finally 体：其 return/break/continue/throw 会覆写待处理异常 */
@@ -3042,6 +3074,7 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
     /* 打包块的专用清理帧：打包中后续实参抛出时，由 handler 释放已打包元素与块；
      * 正常路径在调用返回后（emit_varargs_free 之后）弹出 */
     int vapf = g_seq++;
+    f->frame_pushes++;
     braw(b, "    sub rsp, 32\n");
     bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
     braw(b, "    mov [rsp], rax\n");
@@ -3669,6 +3702,7 @@ static void scope_pop(struct buf *b, struct cg_func *f)
     struct cg_scope *s = f->scopes;
     if (!s) return;
     if (scope_direct_owned(f, s)) {
+        f->frame_pushes++;
         struct buf head = {0};
         /* 运行时清理帧（32 B）：[+0]=next [+8]=rbp [+16]=handler(__bsc_<lab>) */
         braw(&head, "    sub rsp, 32\n");
@@ -6178,6 +6212,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     recv_tmp = alloc_anon(f, 8);
                     bfmt(b, "    mov qword ptr [rbp%+d], 0\n", recv_tmp);
                     recv_frame = g_seq++;
+                    f->frame_pushes++;
                     braw(b, "    sub rsp, 32\n");
                     bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                     braw(b, "    mov [rsp], rax\n");
@@ -6522,6 +6557,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     int made = alloc_anon(f, 8);
                     bfmt(b, "    mov qword ptr [rbp%+d], 0\n", made);
                     int litf = g_seq++;
+                    f->frame_pushes++;
                     braw(b, "    sub rsp, 32\n");
                     bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                     braw(b, "    mov [rsp], rax\n");
@@ -6695,6 +6731,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         /* 构造器抛出的部分清理帧：异常回绕到本帧时释放「已构造」的拥有字段并 __free 对象块
                          * （用户析构不执行 —— 对象未构造完成） */
                         ctorf = g_seq++;
+                        f->frame_pushes++;
                         braw(b, "    sub rsp, 32\n");
                         bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                         braw(b, "    mov [rsp], rax\n");
@@ -7101,24 +7138,62 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
     }
 }
 
-/* 保存循环/switch 入口的 rsp 与 __cleanup_top 快照，
- * break/continue 跳越带运行时框的块作用域时用它恢复栈与清理链（避免失衡/残留） */
+/* 循环/switch 入口记账：break/continue 先写恢复标记，loop_finish 按循环内已发射帧与恢复点决定是否回填
+ * 快照保存 rsp 与 __cleanup_top，跳越带运行时框的块/异常作用域时用它恢复栈与清理链 */
 static void loop_save(struct buf *b, struct cg_func *f, struct cg_loop *l)
 {
-    struct cg_var *rs = add_var(f, "__lrsp", 8, NULL, NULL);
-    struct cg_var *cs = add_var(f, "__lcln", 8, NULL, NULL);
-    l->rsp_off = rs->offset; l->cln_off = cs->offset;
     l->fin_depth = f->fin_depth;   /* 进入循环时的 finally 栈深度（break/continue 过滤用） */
     l->vars_at_entry = f->vars;    /* 进入循环时的变量表头：break/continue 只析构**更内层**作用域的变量 */
-    bfmt(b, "    mov [rbp%+d], rsp\n", rs->offset);
-    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
-    bfmt(b, "    mov [rbp%+d], rax\n", cs->offset);
+    l->id = g_seq++;
+    l->frame_base = f->frame_pushes;
+    struct cg_loop_meta *m = (struct cg_loop_meta *)calloc(1, sizeof *m);
+    m->id = l->id;
+    m->next = f->loop_metas;
+    f->loop_metas = m;
+    l->meta = m;
+    bfmt(b, "    __LOOP_SNAPSHOT_%d__\n", l->id);
 }
 static void loop_restore(struct buf *b, struct cg_loop *l)
 {
-    bfmt(b, "    mov rsp, [rbp%+d]\n", l->rsp_off);
-    bfmt(b, "    mov rax, [rbp%+d]\n", l->cln_off);
-    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
+    l->meta->restores++;
+    bfmt(b, "    __LOOP_RESTORE_%d__\n", l->id);
+}
+/* 循环结束：有恢复点且循环内发射过清理/异常帧时分配两个隐藏槽并标记回填 */
+static void loop_finish(struct cg_loop *l, struct cg_func *f)
+{
+    struct cg_loop_meta *m = l->meta;
+    if (!m || m->restores == 0 || f->frame_pushes == l->frame_base) return;
+    struct cg_var *rs = add_var(f, "__lrsp", 8, NULL, NULL);
+    struct cg_var *cs = add_var(f, "__lcln", 8, NULL, NULL);
+    m->rsp_off = rs->offset;
+    m->cln_off = cs->offset;
+    m->needs_restore = 1;
+}
+/* 循环快照标记回填：占位标记替换为快照/恢复指令或删除 */
+static void patch_loop_markers(struct buf *b, struct cg_func *f)
+{
+    if (!b || !b->s) return;
+    for (struct cg_loop_meta *m = f->loop_metas; m; m = m->next) {
+        char mark[64], repl[256];
+        snprintf(mark, sizeof mark, "    __LOOP_SNAPSHOT_%d__\n", m->id);
+        if (m->needs_restore)
+            snprintf(repl, sizeof repl,
+                     "    mov [rbp%+d], rsp\n"
+                     "    mov rax, %s\n"
+                     "    mov [rbp%+d], rax\n",
+                     m->rsp_off, frame_slot_ref(0), m->cln_off);
+        else repl[0] = 0;
+        buf_replace_all(b, mark, repl);
+        snprintf(mark, sizeof mark, "    __LOOP_RESTORE_%d__\n", m->id);
+        if (m->needs_restore)
+            snprintf(repl, sizeof repl,
+                     "    mov rsp, [rbp%+d]\n"
+                     "    mov rax, [rbp%+d]\n"
+                     "    mov %s, rax\n",
+                     m->rsp_off, m->cln_off, frame_slot_ref(0));
+        else repl[0] = 0;
+        buf_replace_all(b, mark, repl);
+    }
 }
 
 /* 生成语句 */
@@ -7170,7 +7245,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             struct mc_while *x = (struct mc_while *)n;
             int lstart = new_label();
             int lend = new_label();
-            struct cg_loop loop = { lend, lstart, 0, 0, 0, NULL, f->loops, 0, NULL };
+            struct cg_loop loop = { lend, lstart, 0, NULL, f->loops, 0, NULL, 0, 0, NULL };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -7178,6 +7253,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             gen_test_zero(b, f, x->cond);
             bfmt(b, "    jz .L%d\n", lend);
             gen_stmt(b, f, x->body);
+            loop_finish(&loop, f);
             bfmt(b, "    jmp .L%d\n", lstart);
             bfmt(b, ".L%d:\n", lend);
             f->loops = loop.next;
@@ -7192,7 +7268,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             int lstart = new_label();
             int lstep = new_label();
             int lend = new_label();
-            struct cg_loop loop = { lend, lstep, 0, 0, 0, NULL, f->loops, 0, NULL };
+            struct cg_loop loop = { lend, lstep, 0, NULL, f->loops, 0, NULL, 0, 0, NULL };
             f->loops = &loop;
             loop_save(b, f, &loop);
             bfmt(b, ".L%d:\n", lstart);
@@ -7202,6 +7278,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 bfmt(b, "    jz .L%d\n", lend);
             }
             gen_stmt(b, f, x->body);
+            loop_finish(&loop, f);
             bfmt(b, ".L%d:\n", lstep);
             if (x->step) gen_expr(b, f, x->step);
             bfmt(b, "    jmp .L%d\n", lstart);
@@ -7388,6 +7465,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                      * 求值/循环体抛出时由专用清理帧释放元素+块 */
                     bfmt(b, "    mov qword ptr [rbp%+d], 0\n", bv->offset);
                     colframe = g_seq++;
+                    f->frame_pushes++;
                     braw(b, "    sub rsp, 32\n");
                     bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                     braw(b, "    mov [rsp], rax\n");
@@ -7427,7 +7505,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                  * 跳回 body 开头会原地重复执行 body）
                  * 结构：.Lstart <边界检查+取元素> <body> .Linc <inc> jmp .Lstart .Lend */
                 int lstart = new_label(), linc = new_label(), lend = new_label();
-                struct cg_loop loop = { lend, linc, 0, 0, 0, NULL, f->loops, 0, NULL };
+                struct cg_loop loop = { lend, linc, 0, NULL, f->loops, 0, NULL, 0, 0, NULL };
                 f->loops = &loop;
                 loop_save(b, f, &loop);
                 /* 空数组（`new T[]` 得到空指针）→ 直接跳过循环（读 [0-8] 会崩） */
@@ -7516,6 +7594,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     else store_var(b, lv);
                     gen_stmt(b, f, x->body);
                 }
+                loop_finish(&loop, f);
                 bfmt(b, ".L%d:\n", linc);            /* `continue` 的落地：直接自增并进入下一轮 */
                 bfmt(b, "    inc qword ptr [rbp%+d]\n", iv->offset);
                 bfmt(b, "    jmp .L%d\n", lstart);
@@ -7583,7 +7662,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             struct cg_var *sv = add_var(f, "__sw", 8, NULL, NULL);   /* 被切换值（贯穿语义下反复比较） */
             store_var(b, sv);
             int lend = new_label();
-            struct cg_loop loop = { lend, lend, 0, 0, 0, NULL, f->loops, 0, NULL };
+            struct cg_loop loop = { lend, lend, 0, NULL, f->loops, 0, NULL, 0, 0, NULL };
             f->loops = &loop;
             /* switch 作为**作用域**：case 体里无花括号声明的变量归它所有。
              * 分派与语句先各自生成到临时缓冲，清理帧由 scope_pop 按直接拥有变量回填 */
@@ -7633,6 +7712,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             if (mid.s) braw(b, mid.s);
             if (body.s) braw(b, body.s);
             bfmt(b, ".L%d:\n", lend);
+            loop_finish(&loop, f);
             scope_pop(b, f);          /* 正常落地 / break 都经此析构 switch 作用域的变量 */
             f->loops = loop.next;
             free(mid.s); free(body.s);
@@ -7988,6 +8068,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 fin_mode_off = alloc_anon(f, 8);          /* 0=正常完成/命中 catch；1=未命中需重抛 */
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", fin_mode_off);
                 int finlab = g_seq++;
+                f->frame_pushes++;
                 braw(b, "    sub rsp, 32\n");
                 bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
                 braw(b, "    mov [rsp], rax\n");
@@ -8008,6 +8089,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 braw(&f->land, "    jmp __throw_clean\n");
                 fin_ctx = fin_push(f, x->finally_body);   /* 后续生成的 try 体/catch 体都带上该上下文 */
             }
+            f->frame_pushes++;
             braw(b, "    sub rsp, 48\n");
             bfmt(b, "    mov rax, %s\n", frame_slot_ref(1));
             braw(b, "    mov [rsp+24], rax\n");          /* prev __exc_top */
@@ -8276,6 +8358,15 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     /* 第一遍：生成函数体到临时缓冲，同时收集局部变量计算帧大小 */
     struct buf body = {0};
     for (struct mc_node *s = stmts; s; s = s->next) gen_stmt(&body, &f, s);
+    /* 循环快照标记回填（循环体与 finally handler 两份缓冲） */
+    patch_loop_markers(&body, &f);
+    patch_loop_markers(&f.land, &f);
+    for (struct cg_loop_meta *lm = f.loop_metas; lm;) {
+        struct cg_loop_meta *nx = lm->next;
+        free(lm);
+        lm = nx;
+    }
+    f.loop_metas = NULL;
 
     /* 帧对齐到 16 字节（保证嵌套调用前 rsp 16 对齐） */
     f.frame = (f.frame + 15) & ~15;

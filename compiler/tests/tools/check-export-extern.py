@@ -255,6 +255,81 @@ def main():
         report(rr.returncode == 1,
                "嵌套块拥有型局部异常回绕析构一次", "got %d" % rr.returncode)
 
+    # 纯 while/for 与纯 switch：循环快照省略，--obj 不引用清理链
+    loop_pure_src = os.path.join(tmp, "liblooppure.mortise")
+    write(loop_pure_src, "package demo.extlooppure;\n"
+                         "library namespace api;\n"
+                         "public export s32 sum_while(s32 n) {\n"
+                         "    s32 s = 0;\n"
+                         "    while (n > 0) { s = s + n; n = n - 1; }\n"
+                         "    return s;\n"
+                         "}\n"
+                         "public export s32 sum_for(s32 n) {\n"
+                         "    s32 s = 0;\n"
+                         "    for (s32 i = 0; i < n; i = i + 1) { s = s + i; }\n"
+                         "    return s;\n"
+                         "}\n")
+    loop_pure_o = os.path.join(tmp, "liblooppure.o")
+    p = run([BIN, "--obj", loop_pure_src, "-o", loop_pure_o])
+    report(p.returncode == 0, "纯 while/for 循环库 --obj 编译通过", (p.stdout + p.stderr).strip())
+    if p.returncode == 0:
+        undef = run(["nm", "-u", loop_pure_o]).stdout
+        report("__cleanup_top" not in undef and "__throw_clean" not in undef,
+               "纯 while/for 循环 --obj 不引用清理链", undef.strip())
+        lmeta = run(["readelf", "-p", ".mortise", loop_pure_o]).stdout
+        report("dep runtime" not in lmeta,
+               "纯 while/for 循环库元数据不含 dep runtime", lmeta[:300])
+
+    switch_pure_src = os.path.join(tmp, "libswitchpure.mortise")
+    write(switch_pure_src, "package demo.extswitchpure;\n"
+                           "library namespace api;\n"
+                           "public export s32 pick(s32 x) {\n"
+                           "    switch (x) {\n"
+                           "        case 1: return 10;\n"
+                           "        case 2: return 20;\n"
+                           "        default: return 30;\n"
+                           "    }\n"
+                           "}\n")
+    switch_pure_o = os.path.join(tmp, "libswitchpure.o")
+    p = run([BIN, "--obj", switch_pure_src, "-o", switch_pure_o])
+    report(p.returncode == 0, "纯 switch 库 --obj 编译通过", (p.stdout + p.stderr).strip())
+    if p.returncode == 0:
+        undef = run(["nm", "-u", switch_pure_o]).stdout
+        report("__cleanup_top" not in undef and "__throw_clean" not in undef,
+               "纯 switch --obj 不引用清理链", undef.strip())
+
+    # 循环快照保留对照：块直接拥有变量 + 循环 + break 跨块，析构一次且恢复栈/链
+    loop_own_src = os.path.join(tmp, "loopown.mortise")
+    write(loop_own_src, "package demo.extloopown;\n"
+                        "class Box {\n"
+                        "    public s32* c;\n"
+                        "    public Box(s32* p) { this.c = p; }\n"
+                        "    ~Box() { *this.c = *this.c + 1; }\n"
+                        "}\n"
+                        "s32 main() {\n"
+                        "    s32* c = memory::alloc(4);\n"
+                        "    *c = 0;\n"
+                        "    s32 i = 0;\n"
+                        "    while (i < 5) {\n"
+                        "        i = i + 1;\n"
+                        "        {\n"
+                        "            Box b = new Box(c);\n"
+                        "            if (i == 2) { break; }\n"
+                        "        }\n"
+                        "    }\n"
+                        "    s32 v = *c;\n"
+                        "    memory::free(c);\n"
+                        "    return v;\n"
+                        "}\n")
+    loop_own_elf = os.path.join(tmp, "loopown.elf")
+    p = run([BIN, "--elf", loop_own_src, "-o", loop_own_elf])
+    report(p.returncode == 0, "循环块拥有型局部 break 对照程序编译通过", (p.stdout + p.stderr).strip())
+    if p.returncode == 0:
+        os.chmod(loop_own_elf, 0o755)
+        rr = subprocess.run([loop_own_elf], capture_output=True)
+        report(rr.returncode == 2,
+               "循环块拥有型局部 break 跨块析构一次", "got %d" % rr.returncode)
+
     app_src = os.path.join(tmp, "appuse.mortise")
     write(app_src, "package demo.extapp;\n"
                    "import demo.extlib.api::*;\n"
