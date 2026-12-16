@@ -123,8 +123,9 @@ public class Thread<T require Runnable> {
 public class AtomicBool implements ThreadSafe {
     self s32 v;
     public AtomicBool(bool x) { this.v = x ? 1 : 0; }
-    public bool load() { sys::atomicFence(); s32 r = (s32)sys::atomicLoad(&this.v); sys::atomicFence(); return r != 0; }
-    public void store(bool x) { sys::atomicFence(); sys::atomicStore(&this.v, x ? 1 : 0); sys::atomicFence(); }
+    /* 读：x86 普通 mov 即 acquire；写：xchg 作顺序一致屏障 */
+    public bool load() { return sys::atomicLoad(&this.v) != 0; }
+    public void store(bool x) { sys::atomicXchg(&this.v, x ? 1 : 0); }
     public bool swap(bool x) { return (s32)sys::atomicXchg(&this.v, x ? 1 : 0) != 0; }
     public bool compareAndSet(bool e, bool d) { return sys::atomicCas(&this.v, e ? 1 : 0, d ? 1 : 0); }
 }
@@ -132,13 +133,28 @@ public class AtomicBool implements ThreadSafe {
 public class AtomicI32 implements ThreadSafe {
     self s32 v;
     public AtomicI32(s32 x) { this.v = x; }
-    public s32 load() { sys::atomicFence(); s32 r = (s32)sys::atomicLoad(&this.v); sys::atomicFence(); return r; }
-    public void store(s32 x) { sys::atomicFence(); sys::atomicStore(&this.v, x); sys::atomicFence(); }
+    public s32 load() { return (s32)sys::atomicLoad(&this.v); }
+    public void store(s32 x) { sys::atomicXchg(&this.v, x); }
     public s32 fetchAdd(s32 x) { return (s32)sys::atomicAdd(&this.v, x); }
     public s32 fetchSub(s32 x) { return (s32)sys::atomicSub(&this.v, x); }
-    public s32 fetchAnd(s32 x) { return (s32)sys::atomicAnd(&this.v, x); }
-    public s32 fetchOr(s32 x) { return (s32)sys::atomicOr(&this.v, x); }
-    public s32 fetchXor(s32 x) { return (s32)sys::atomicXor(&this.v, x); }
+    public s32 fetchAnd(s32 x) {
+        while (true) {
+            s32 e = (s32)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public s32 fetchOr(s32 x) {
+        while (true) {
+            s32 e = (s32)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public s32 fetchXor(s32 x) {
+        while (true) {
+            s32 e = (s32)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
     public s32 swap(s32 x) { return (s32)sys::atomicXchg(&this.v, x); }
     public bool compareAndSet(s32 e, s32 d) { return sys::atomicCas(&this.v, e, d); }
 }
@@ -146,13 +162,28 @@ public class AtomicI32 implements ThreadSafe {
 public class AtomicI64 implements ThreadSafe {
     self s64 v;
     public AtomicI64(s64 x) { this.v = x; }
-    public s64 load() { sys::atomicFence(); s64 r = sys::atomicLoad(&this.v); sys::atomicFence(); return r; }
-    public void store(s64 x) { sys::atomicFence(); sys::atomicStore(&this.v, x); sys::atomicFence(); }
+    public s64 load() { return sys::atomicLoad(&this.v); }
+    public void store(s64 x) { sys::atomicXchg(&this.v, x); }
     public s64 fetchAdd(s64 x) { return sys::atomicAdd(&this.v, x); }
     public s64 fetchSub(s64 x) { return sys::atomicSub(&this.v, x); }
-    public s64 fetchAnd(s64 x) { return sys::atomicAnd(&this.v, x); }
-    public s64 fetchOr(s64 x) { return sys::atomicOr(&this.v, x); }
-    public s64 fetchXor(s64 x) { return sys::atomicXor(&this.v, x); }
+    public s64 fetchAnd(s64 x) {
+        while (true) {
+            s64 e = (s64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public s64 fetchOr(s64 x) {
+        while (true) {
+            s64 e = (s64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public s64 fetchXor(s64 x) {
+        while (true) {
+            s64 e = (s64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
     public s64 swap(s64 x) { return sys::atomicXchg(&this.v, x); }
     public bool compareAndSet(s64 e, s64 d) { return sys::atomicCas(&this.v, e, d); }
 }
@@ -160,13 +191,28 @@ public class AtomicI64 implements ThreadSafe {
 public class AtomicU64 implements ThreadSafe {
     self u64 v;
     public AtomicU64(u64 x) { this.v = x; }
-    public u64 load() { sys::atomicFence(); u64 r = (u64)sys::atomicLoad(&this.v); sys::atomicFence(); return r; }
-    public void store(u64 x) { sys::atomicFence(); sys::atomicStore(&this.v, x); sys::atomicFence(); }
+    public u64 load() { return (u64)sys::atomicLoad(&this.v); }
+    public void store(u64 x) { sys::atomicXchg(&this.v, x); }
     public u64 fetchAdd(u64 x) { return (u64)sys::atomicAdd(&this.v, x); }
     public u64 fetchSub(u64 x) { return (u64)sys::atomicSub(&this.v, x); }
-    public u64 fetchAnd(u64 x) { return (u64)sys::atomicAnd(&this.v, x); }
-    public u64 fetchOr(u64 x) { return (u64)sys::atomicOr(&this.v, x); }
-    public u64 fetchXor(u64 x) { return (u64)sys::atomicXor(&this.v, x); }
+    public u64 fetchAnd(u64 x) {
+        while (true) {
+            u64 e = (u64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public u64 fetchOr(u64 x) {
+        while (true) {
+            u64 e = (u64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public u64 fetchXor(u64 x) {
+        while (true) {
+            u64 e = (u64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
     public u64 swap(u64 x) { return (u64)sys::atomicXchg(&this.v, x); }
     public bool compareAndSet(u64 e, u64 d) { return sys::atomicCas(&this.v, e, d); }
 }
@@ -174,13 +220,28 @@ public class AtomicU64 implements ThreadSafe {
 public class AtomicUsize implements ThreadSafe {
     self usize v;
     public AtomicUsize(usize x) { this.v = x; }
-    public usize load() { sys::atomicFence(); usize r = (usize)sys::atomicLoad(&this.v); sys::atomicFence(); return r; }
-    public void store(usize x) { sys::atomicFence(); sys::atomicStore(&this.v, x); sys::atomicFence(); }
+    public usize load() { return (usize)sys::atomicLoad(&this.v); }
+    public void store(usize x) { sys::atomicXchg(&this.v, x); }
     public usize fetchAdd(usize x) { return (usize)sys::atomicAdd(&this.v, x); }
     public usize fetchSub(usize x) { return (usize)sys::atomicSub(&this.v, x); }
-    public usize fetchAnd(usize x) { return (usize)sys::atomicAnd(&this.v, x); }
-    public usize fetchOr(usize x) { return (usize)sys::atomicOr(&this.v, x); }
-    public usize fetchXor(usize x) { return (usize)sys::atomicXor(&this.v, x); }
+    public usize fetchAnd(usize x) {
+        while (true) {
+            usize e = (usize)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public usize fetchOr(usize x) {
+        while (true) {
+            usize e = (usize)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public usize fetchXor(usize x) {
+        while (true) {
+            usize e = (usize)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
     public usize swap(usize x) { return (usize)sys::atomicXchg(&this.v, x); }
     public bool compareAndSet(usize e, usize d) { return sys::atomicCas(&this.v, e, d); }
 }
@@ -199,20 +260,20 @@ public class Mutex<T> implements ThreadSafe {
      * MutexGuard.relock 必须走这里 —— 调 lock() 会立刻析构那个临时 guard 并解锁 */
     public void acquire() {
         while (!sys::atomicCas(&this.state, 0, 1)) {
-            s32 cur = (s32)sys::atomicLoad(&this.state);
-            /* 已是「有等待者」或本线程把自己登记成等待者：睡到解锁
-             * 伪唤醒由外层循环重新判条件 */
-            if (cur == 2 || !sys::atomicCas(&this.state, 1, 2)) {
-                sys::futexWait(&this.state, 2);
+            /* state != 2 时先登记等待者；登记失败说明状态刚变，重新抢锁 */
+            if ((s32)sys::atomicLoad(&this.state) != 2) {
+                if (!sys::atomicCas(&this.state, 1, 2)) continue;
             }
-            if (sys::atomicCas(&this.state, 0, 2)) break;
+            sys::futexWait(&this.state, 2);
         }
     }
 
-    /* 直接解锁 */
+    /* 直接解锁
+     * old != 0 都唤醒：旧 waiter 被唤醒后接管锁时可能走 0->1 快路径，
+     * state=1 与仍在睡的 waiter 可以并存；只按 old == 2 唤醒会丢掉那次交接 */
     public void release() {
         s32 old = (s32)sys::atomicXchg(&this.state, 0);
-        if (old == 2) sys::futexWake(&this.state, 1);
+        if (old != 0) sys::futexWake(&this.state, 1);
     }
 
     public MutexGuard<T> lock() {
@@ -227,11 +288,10 @@ public class Mutex<T> implements ThreadSafe {
         while (!sys::atomicCas(&this.state, 0, 1)) {
             s64 left = (s64)ms - (nowMonoMs() - t0);
             if (left <= 0) return null;
-            s32 cur = (s32)sys::atomicLoad(&this.state);
-            if (cur == 2 || !sys::atomicCas(&this.state, 1, 2)) {
-                sys::futexWaitTimeout(&this.state, 2, (s32)left);
+            if ((s32)sys::atomicLoad(&this.state) != 2) {
+                if (!sys::atomicCas(&this.state, 1, 2)) continue;
             }
-            if (sys::atomicCas(&this.state, 0, 2)) break;
+            sys::futexWaitTimeout(&this.state, 2, (s32)left);
         }
         return new MutexGuard<T>((Mutex<T>*)this);
     }
@@ -278,9 +338,11 @@ public class Condvar<T> implements ThreadSafe {
     public bool waitFor(MutexGuard<T>& g, s32 ms) {
         s32 e = (s32)sys::atomicLoad(&this.seq);
         g.unlock();
-        s32 rc = 0;
+        s64 t0 = nowMonoMs();
         while ((s32)sys::atomicLoad(&this.seq) == e) {
-            rc = sys::futexWaitTimeout(&this.seq, e, ms);
+            s64 left = (s64)ms - (nowMonoMs() - t0);
+            if (left <= 0) break;
+            s32 rc = sys::futexWaitTimeout(&this.seq, e, (s32)left);
             if (rc == -110) break;                    /* ETIMEDOUT */
         }
         g.relock();

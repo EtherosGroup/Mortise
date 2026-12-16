@@ -5583,15 +5583,24 @@ class KeyEnt {
     public char[] name;
     public s32 ln;
     public s32 col;
+    public char[] file;
 
     public KeyEnt(char[] n, s32 l, s32 c) {
         this.name = n;
         this.ln = l;
         this.col = c;
+        this.file = null;
+    }
+
+    public KeyEnt(char[] n, s32 l, s32 c, char[] f) {
+        this.name = n;
+        this.ln = l;
+        this.col = c;
+        this.file = f;
     }
 }
 
-/* 位置去重表：键 = (行, 列, 名字)，与 mortisec 的引用/调用边去重口径一致（不含文件） */
+/* 位置去重表：键 = (行, 列, 名字)；调用边另带调用方文件 */
 class KeyTab {
     public KeyEnt[] items;
     public s32 n;
@@ -5609,17 +5618,18 @@ class KeyTab {
         while (i < this.nslots) { this.slots[i] = 0; i = i + 1; }
     }
 
-    public u64 hashOf(s32 line, s32 col, char[] name) {
+    public u64 hashOf(s32 line, s32 col, char[] name, char[] file) {
         u64 h = 1469598103934665603;
         h = h ^ (u64)(line * 131 + col);
         h = h * 1099511628211;
         if (name != null) { h = h ^ hashName(name); }
+        if (file != null) { h = h ^ hashName(file); h = h * 1099511628211; }
         return h;
     }
 
-    public s32 findIdx(s32 line, s32 col, char[] name) {
+    public s32 findIdx(s32 line, s32 col, char[] name, char[] file) {
         if (name == null) { return -1; }
-        u64 h = this.hashOf(line, col, name);
+        u64 h = this.hashOf(line, col, name, file);
         s32 mask = this.nslots - 1;
         s32 at = (s32)(h & (u64)mask);
         s32 guard = 0;
@@ -5627,7 +5637,8 @@ class KeyTab {
             s32 v = this.slots[at];
             if (v == 0) { return -1; }
             KeyEnt& e = this.items[v - 1];
-            if (e.ln == line && e.col == col && strEq(e.name, name)) { return v - 1; }
+            bool sameFile = (e.file == null && file == null) || (e.file != null && file != null && strEq(e.file, file));
+            if (e.ln == line && e.col == col && strEq(e.name, name) && sameFile) { return v - 1; }
             at = (at + 1) & mask;
             guard = guard + 1;
         }
@@ -5636,7 +5647,7 @@ class KeyTab {
 
     public void place(s32 idx) {
         KeyEnt& e = this.items[idx];
-        u64 h = this.hashOf(e.ln, e.col, e.name);
+        u64 h = this.hashOf(e.ln, e.col, e.name, e.file);
         s32 mask = this.nslots - 1;
         s32 at = (s32)(h & (u64)mask);
         while (this.slots[at] != 0) { at = (at + 1) & mask; }
@@ -5653,9 +5664,9 @@ class KeyTab {
         while (i < this.n) { this.place(i); i = i + 1; }
     }
 
-    public bool add(s32 line, s32 col, char[] name) {
+    public bool add(s32 line, s32 col, char[] name, char[] file) {
         if (name == null) { return false; }
-        if (this.findIdx(line, col, name) >= 0) { return false; }
+        if (this.findIdx(line, col, name, file) >= 0) { return false; }
         if (this.n >= this.cap) {
             s32 nc = this.cap + this.cap;
             KeyEnt[] ni = new KeyEnt[nc];
@@ -5664,7 +5675,9 @@ class KeyTab {
             this.items = ni;
             this.cap = nc;
         }
-        this.items[this.n] = new KeyEnt(copyStr(name), line, col);
+        KeyEnt ke = new KeyEnt(copyStr(name), line, col);
+        if (file != null) { ke.file = copyStr(file); }
+        this.items[this.n] = ke;
         this.n = this.n + 1;
         if (this.n + this.n >= this.nslots) { this.rehash(); }
         else { this.place(this.n - 1); }
@@ -6200,7 +6213,8 @@ class Sema {
 
     public void addRef(char[] name, s32 line, s32 col, char[] declFile, s32 declLine, s32 declCol, char[] kind) {
         if (this.refsOn == 0 || name == null || name[0] == 0 || line == 0) { return; }
-        if (!this.refKeys.add(line, col, name)) { return; }
+        char[] nf = null;
+        if (!this.refKeys.add(line, col, name, nf)) { return; }
         if (this.nrefs >= this.refCap) {
             s32 nc = this.refCap + this.refCap;
             RefEnt[] ni = new RefEnt[nc];
@@ -6226,7 +6240,8 @@ class Sema {
                             char[] kind, Type* tp) {
         this.addRef(name, line, col, declFile, declLine, declCol, kind);
         if (tp == null || this.refsOn == 0) { return; }
-        s32 i = this.refKeys.findIdx(line, col, name);
+        char[] nf2 = null;
+        s32 i = this.refKeys.findIdx(line, col, name, nf2);
         if (i < 0) { return; }
         RefEnt& r = this.refItems[i];
         if (r.type == null) {
@@ -6237,7 +6252,8 @@ class Sema {
 
     public void addCall(char[] callee, s32 line, s32 col, char[] calleeFile, char[] kind, s32 callLine, s32 callCol) {
         if (this.refsOn == 0 || this.fnName == null || callee == null || callee[0] == 0 || callLine == 0) { return; }
-        if (!this.callKeys.add(callLine, callCol, callee)) { return; }
+        char[] ff = copyStr(this.fnFile);
+        if (!this.callKeys.add(callLine, callCol, callee, ff)) { return; }
         if (this.ncalls >= this.callCap) {
             s32 nc = this.callCap + this.callCap;
             CallEnt[] ni = new CallEnt[nc];
@@ -20747,13 +20763,14 @@ class Sema {
     public void mergePrescanRefs(s32 before) {
         if (before >= this.nrefs || before < 0) { return; }
         KeyTab seen = new KeyTab();
+        char[] nf3 = null;
         RefEnt[] merged = new RefEnt[this.nrefs + 1];
         s32 m = 0;
         s32 i = before;
         while (i < this.nrefs) {
             RefEnt& r = this.refItems[i];
             i = i + 1;
-            if (seen.add(r.line, r.col, r.name)) {
+            if (seen.add(r.line, r.col, r.name, nf3)) {
                 merged[m] = this.cloneRef(r);
                 m = m + 1;
             }
@@ -20762,7 +20779,7 @@ class Sema {
         while (i < before) {
             RefEnt& r = this.refItems[i];
             i = i + 1;
-            if (seen.add(r.line, r.col, r.name)) {
+            if (seen.add(r.line, r.col, r.name, nf3)) {
                 merged[m] = this.cloneRef(r);
                 m = m + 1;
             }

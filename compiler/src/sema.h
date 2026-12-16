@@ -40,8 +40,11 @@ int mc_sema_check(const struct mc_node *root);
  * （该类没有调用过泛型方法）时是空操作；同一特化类只调用一次 */
 void mc_sema_attach_class_insts(struct mc_class *spec, const struct mc_class *decl);
 
-/* 文件词干（与文件局部符号的前缀同规则，见 sema.c 的 mc_file_stem）
- * 驱动层用它检测「同一次调用里两个输入的词干相同」——那会让文件局部符号相撞 */
+/* 文件词干（与文件局部符号的前缀同规则，见 sema.c 的 mc_file_stem） */
 void mc_file_stem(const char *file, char *buf, size_t bufn);
+
+/* 文件词干覆盖：同一次调用里同名输入文件由驱动层分配不同的词干（加路径哈希后缀）
+ * 注册后该文件的文件局部符号前缀改用覆盖值；未注册的文件走 mc_file_stem 默认规则 */
+void mc_sema_set_file_stem(const char *file, const char *stem);
 
 #endif /* MORTISE_SEMA_H */

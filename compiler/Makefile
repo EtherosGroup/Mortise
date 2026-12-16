@@ -1445,11 +1445,20 @@ test-cli: $(BIN)
 	  printf 'package demo.s1;\ns32 h1() { return 1; }\n' > build/stem1/util.mortise; \
 	  printf 'package demo.s2;\ns32 h2() { return 2; }\n' > build/stem2/util.mortise; \
 	  $(BIN) --check build/stem1/util.mortise build/stem2/util.mortise >/dev/null 2>&1; gots=$$?; \
-	  [ "$$gots" = "2" ] && echo "PASS(cli): 同一次调用里词干冲突 → 显式拒绝（exit 2）" \
-	    || { echo "FAIL(cli): 词干冲突未拒绝（exit $$gots）"; fail=1; }; \
-	  $(BIN) --check build/stem1/util.mortise build/stem2/util.mortise 2>&1 | grep -q 'share the file-local symbol prefix' \
-	    && echo "PASS(cli): 词干冲突消息指出前缀并点名两个文件" \
-	    || { echo "FAIL(cli): 词干冲突消息缺失"; fail=1; }; \
+	  [ "$$gots" = "0" ] && echo "PASS(cli): 同名文件自动加路径哈希词干（不再拒绝）" \
+	    || { echo "FAIL(cli): 同名文件未通过（exit $$gots）"; fail=1; }; \
+	  $(BIN) --emit build/stem1/util.mortise build/stem2/util.mortise > build/stem.s 2>/dev/null; \
+	  nstem=$$(grep -cE '^util_[0-9a-f]{8}\$$' build/stem.s); \
+	  [ "$$nstem" = "2" ] && echo "PASS(cli): 冲突文件词干各带 8 位路径哈希后缀" \
+	    || { echo "FAIL(cli): 冲突文件词干后缀缺失（$$nstem）"; fail=1; }; \
+	  mkdir -p build/gcdedup; \
+	  printf 'package demo.gd;\nnamespace a;\nvoid helper() { }\npublic s32 fa() { helper(); return 1; }\n' > build/gcdedup/a.mortise; \
+	  printf 'package demo.gd;\nnamespace b;\nvoid helper() { }\npublic s32 fb() { helper(); return 2; }\n' > build/gcdedup/b.mortise; \
+	  printf 'package demo.gd;\nnamespace main;\nimport demo.gd.a::*;\nimport demo.gd.b::*;\ns32 main() { return fa() + fb(); }\n' > build/gcdedup/main.mortise; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise build/gcdedup/a.mortise build/gcdedup/b.mortise build/gcdedup/main.mortise -o build/gc2.elf >/dev/null 2>&1 \
+	    && ./build/gc2.elf; grc=$$?; \
+	  [ "$$grc" = "3" ] && echo "PASS(cli): 同位置调用边按调用方文件区分（GC 保留两处 helper）" \
+	    || { echo "FAIL(cli): 同位置调用边去重丢失被调函数（exit $$grc）"; fail=1; }; \
 	  mkdir -p build/libopt; \
 	  printf 'package demo.opt;\nlibrary namespace lopt;\npublic s32 f(s32[] a, s32 i) { return a[i]; }\n' > build/libopt/lib.mortise; \
 	  printf 'package demo.oa;\nimport demo.opt.lopt::*;\ns32 main(char** args) { s32[] a = new s32[2]; a[0] = 1; return f(a, 0); }\n' > build/libopt/app.mortise; \
@@ -1527,6 +1536,7 @@ test-cli: $(BIN)
 	    || echo "PASS(cli): 4096 个输入可用（上限 4096）"; \
 	  $(BIN) --check tests/codegen/varargs.mortise tests/codegen/varargs.mortise 2>&1 | grep -q 'is given more than once' \
 	    && echo "PASS(cli): 同一输入给两次 → 明确报错" || { echo "FAIL(cli): 重复输入未报错"; fail=1; }; \
+	  $(BIN) --elf --stdlib ../stdlib/mortise tests/tools/mt_print_main.mortise -o build/mtprint.elf >/dev/null 2>&1 	    && ./build/mtprint.elf > build/mtprint.out 	    && [ "$$(wc -l < build/mtprint.out)" = "1200" ] 	    && [ "$$(grep -c -v '^line-[0-3]$$' build/mtprint.out)" = "0" ] 	    && echo "PASS(cli): 多线程 print 行不撕裂（1200 行）" 	    || { echo "FAIL(cli): 多线程 print 输出损坏"; fail=1; }; \
 	  $(BIN) build/cli_lexbad.mortise 2>&1 | grep -q 'lex error' \
 	    && echo "PASS(cli): 裸 token 流模式遇词法错误 → lex error" || { echo "FAIL(cli): token 流 lex error 缺失"; fail=1; }; \
 	  d16=""; i=0; while [ $$i -lt 16 ]; do d16="$$d16 --libdir d$$i"; i=$$((i+1)); done; \

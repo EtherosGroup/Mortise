@@ -250,7 +250,8 @@ static void sema_add_call(struct mc_sema *s, const char *callee_name, mc_src_loc
     if (!(g_collect_refs || g_collect_calls) || !g_cur_fn_name || !callee_name || !*callee_name || call_loc.line == 0) return;
     for (struct mc_call_edge *e = g_call_edges; e; e = e->next)
         if (e->call_loc.line == call_loc.line && e->call_loc.col == call_loc.col &&
-            e->callee_name && strcmp(e->callee_name, callee_name) == 0) return;
+            e->callee_name && strcmp(e->callee_name, callee_name) == 0 &&
+            e->caller_file && g_cur_fn_file && strcmp(e->caller_file, g_cur_fn_file) == 0) return;
     struct mc_call_edge *e = (struct mc_call_edge *)calloc(1, sizeof *e);
     if (!e) return;
     e->callee_name = strdup(callee_name);
@@ -2116,11 +2117,47 @@ static const char *name_hint(struct mc_sema *s, const char *name)
  * `helper` —— 但两条声明最终发射到**同一个目标文件**，故加文件名词干前缀
  * `<stem>$<name>` 区分；不加前缀会撞成同一个符号
  * `main` 例外：保持裸名（入口约定，也便于调试） */
+/* 文件词干的覆盖表：驱动层为同名输入文件分配带路径哈希后缀的词干 */
+static char **g_stem_files = NULL;
+static char **g_stem_names = NULL;
+static int g_stem_n = 0;
+static int g_stem_cap = 0;
+
+void mc_sema_set_file_stem(const char *file, const char *stem)
+{
+    if (!file || !stem) return;
+    for (int i = 0; i < g_stem_n; i++)
+        if (strcmp(g_stem_files[i], file) == 0) {
+            free(g_stem_names[i]);
+            g_stem_names[i] = strdup(stem);
+            return;
+        }
+    if (g_stem_n == g_stem_cap) {
+        int nc = g_stem_cap ? g_stem_cap * 2 : 16;
+        char **nf = (char **)realloc(g_stem_files, (size_t)nc * sizeof *nf);
+        if (!nf) return;
+        g_stem_files = nf;
+        char **nn = (char **)realloc(g_stem_names, (size_t)nc * sizeof *nn);
+        if (!nn) return;
+        g_stem_names = nn;
+        g_stem_cap = nc;
+    }
+    g_stem_files[g_stem_n] = strdup(file);
+    g_stem_names[g_stem_n] = strdup(stem);
+    g_stem_n++;
+}
+
 /* 文件词干（mangle 规则）：去目录 → 只剥结尾 `.mortise` → 非字母数字换 `_` →
- * 空则为 `unit` → 首字符是数字时前置 `_`。**驱动层也用它检测同调用内的词干冲突**
- * （两个输入的词干相同 ⇒ 文件局部符号 `<stem>$name` 会撞），故对外导出 */
+ * 空则为 `unit` → 首字符是数字时前置 `_`；有覆盖值时直接用覆盖值 */
 void mc_file_stem(const char *file, char *buf, size_t bufn)
 {
+    if (file) {
+        for (int i = 0; i < g_stem_n; i++)
+            if (strcmp(g_stem_files[i], file) == 0) {
+                snprintf(buf, bufn, "%s", g_stem_names[i]);
+                return;
+            }
+    }
     const char *base = file ? file : "unit";
     for (const char *q = base; *q; q++) if (*q == '/') base = q + 1;   /* 去目录 */
     size_t blen = strlen(base);

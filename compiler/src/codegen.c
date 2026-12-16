@@ -8940,6 +8940,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "__exc_top:\n    .zero 8\n");       /* [r14 + 8] */
     braw(b, "    .global __tstate_tid\n");
     braw(b, "__tstate_tid:\n    .zero 8\n");    /* [r14 + 16] */
+    /* [r14 + 64] = 每线程小对象缓存：17 个尺寸档链头 + 计数（偏移 200） */
+    braw(b, "__tstate_cache_pad:\n    .zero 40\n");
+    braw(b, "__tstate_cache:\n    .zero 144\n");
     braw(b, ".global __exc_value\n");
     braw(b, "__exc_value:\n    .zero 8\n");
     braw(b, ".global __envp\n");
@@ -9095,12 +9098,13 @@ static void emit_runtime(struct buf *b)
      * `__thread_next` 仍记录「用过的最大槽 + 1」，用于句柄上界检查；
      * 真正的分配改为**扫描本表找空闲槽** ⇒ join 过的槽可复用（线程池回收） */
     braw(b, "__thread_busy:\n    .zero 4\n");
+    braw(b, "__thread_spawn_lock:\n    .zero 4\n");
     /* 对齐到 16 字节：`__thread_stacks` 是 16 的倍数，
      * `and rsp,-16` 之后的栈顶与「栈块边界」错位，子线程写栈会踩到相邻数据
      * —— 表现为**与该夹具无关**的死循环（14 个 codegen 夹具在 --emit 路径卡死） */
-    braw(b, "__thread_pad:\n    .zero 12\n");
+    braw(b, "__thread_pad:\n    .zero 8\n");
     braw(b, "__thread_stacks:\n    .zero 262144\n");
-    braw(b, "__thread_states:\n    .zero 192\n");   /* 4 槽 × 48 字节；[32]=pid */
+    braw(b, "__thread_states:\n    .zero 1024\n");  /* 4 槽 × 256 字节；[32]=pid，[64]=对象缓存 */
     /* 协程：主上下文块 + 当前协程指针 */
     braw(b, "__co_main:\n    .zero 128\n");
     braw(b, "__co_cur:\n    .zero 8\n");
@@ -9126,8 +9130,10 @@ static void emit_runtime(struct buf *b)
     braw(b, "    .globl __obuf\n");
     braw(b, "__obuf:\n    .zero 65536\n");
     braw(b, "__olen:\n    .zero 8\n");
+    braw(b, "    .globl __out_lock\n");
+    braw(b, "__out_lock:\n    .zero 4\n");
     braw(b, "    .section .text\n");
-    braw(b, "__sys_flush:\n");
+    braw(b, "__sys_flush_nolock:\n");
     if (target_windows()) {
         /* Windows：缓冲经 __win_write（GetStdHandle + WriteFile）写到 stdout */
         braw(b, "    push rbp\n");
@@ -9156,7 +9162,7 @@ static void emit_runtime(struct buf *b)
         braw(b, ".Lfl_done:\n");
         braw(b, "    ret\n");
     }
-    braw(b, "__sys_out:\n");                   /* rdi = data, rsi = len */
+    braw(b, "__sys_out_nolock:\n");          /* rdi = data, rsi = len（调用方持输出锁） */
     braw(b, "    mov r8, rdi\n");
     braw(b, "    mov r9, rsi\n");
     braw(b, "    cmp r9, 65536\n");
@@ -9194,14 +9200,14 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ret\n");
     braw(b, ".Lout_make_room:\n");
     braw(b, "    push r8\n    push r9\n");
-    braw(b, "    call __sys_flush\n");
+    braw(b, "    call __sys_flush_nolock\n");
     braw(b, "    pop r9\n    pop r8\n");
     braw(b, "    xor r10d, r10d\n");
     braw(b, "    lea r11, [r10 + r9]\n");
     braw(b, "    jmp .Lout_copy\n");
     braw(b, ".Lout_big:\n");                    /* 超大块：flush 后直接写 */
     braw(b, "    push r8\n    push r9\n");
-    braw(b, "    call __sys_flush\n");
+    braw(b, "    call __sys_flush_nolock\n");
     braw(b, "    pop r9\n    pop r8\n");
     if (target_windows()) {
         braw(b, "    mov rdi, r8\n");
@@ -9216,6 +9222,47 @@ static void emit_runtime(struct buf *b)
         braw(b, "    syscall\n");
     }
     braw(b, "    mov rax, r9\n");
+    braw(b, "    ret\n");
+    /* 输出锁：保护 __obuf / __olen，多线程并发 print 不撕裂
+     * TTAS 自旋；__sys_out / __sys_flush 是先加锁再调 nolock 版本，避免重入 */
+    braw(b, "__out_lock_acquire:\n");
+    braw(b, ".Lol_spin:\n");
+    braw(b, "    cmp dword ptr [rip + __out_lock], 0\n");
+    braw(b, "    jne .Lol_pause\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    mov edx, 1\n");
+    braw(b, "    lock cmpxchg dword ptr [rip + __out_lock], edx\n");
+    braw(b, "    je .Lol_got\n");
+    braw(b, ".Lol_pause:\n");
+    braw(b, "    pause\n");
+    braw(b, "    jmp .Lol_spin\n");
+    braw(b, ".Lol_got:\n");
+    braw(b, "    ret\n");
+    braw(b, "__out_lock_release:\n");
+    braw(b, "    mov dword ptr [rip + __out_lock], 0\n");
+    braw(b, "    ret\n");
+    braw(b, "__sys_flush:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    call __out_lock_acquire\n");
+    braw(b, "    call __sys_flush_nolock\n");
+    braw(b, "    call __out_lock_release\n");
+    braw(b, "    leave\n");
+    braw(b, "    ret\n");
+    braw(b, "__sys_out:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 32\n");
+    braw(b, "    mov [rbp - 8], rdi\n");
+    braw(b, "    mov [rbp - 16], rsi\n");
+    braw(b, "    call __out_lock_acquire\n");
+    braw(b, "    mov rdi, [rbp - 8]\n");
+    braw(b, "    mov rsi, [rbp - 16]\n");
+    braw(b, "    call __sys_out_nolock\n");
+    braw(b, "    mov [rbp - 24], rax\n");
+    braw(b, "    call __out_lock_release\n");
+    braw(b, "    mov rax, [rbp - 24]\n");
+    braw(b, "    leave\n");
     braw(b, "    ret\n");
     if (target_windows()) {
         /* Win32 控制台写：内部 SysV 约定（rdi = 数据、rsi = 长度、edx = 1 stdout / 2 stderr），
@@ -9248,11 +9295,15 @@ static void emit_runtime(struct buf *b)
         emit_win_runtime(b);
     }
     braw(b, "__heap_lock_acquire:\n");
+    /* test-and-test-and-set：未抢到锁时只读共享行，命中空闲后再 cmpxchg */
     braw(b, ".Llock_spin:\n");
+    braw(b, "    cmp dword ptr [rip + __heap_lock], 0\n");
+    braw(b, "    jne .Llock_pause\n");
     braw(b, "    xor eax, eax\n");
     braw(b, "    mov edx, 1\n");
     braw(b, "    lock cmpxchg dword ptr [rip + __heap_lock], edx\n");
     braw(b, "    je .Llock_got\n");
+    braw(b, ".Llock_pause:\n");
     braw(b, "    pause\n");
     braw(b, "    jmp .Llock_spin\n");
     braw(b, ".Llock_got:\n");
@@ -9297,6 +9348,18 @@ static void emit_runtime(struct buf *b)
     braw(b, "    push rbp\n    mov rbp, rsp\n");
     braw(b, "    sub rsp, 32\n");
     braw(b, "    mov [rbp-8], rdi\n");             /* 入口地址 */
+    /* 槽位分配加锁：两个线程并发 spawnThread 不能同时选中同一槽 */
+    braw(b, ".Lts_lock:\n");
+    braw(b, "    cmp dword ptr [rip + __thread_spawn_lock], 0\n");
+    braw(b, "    jne .Lts_lock_pause\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    mov edx, 1\n");
+    braw(b, "    lock cmpxchg dword ptr [rip + __thread_spawn_lock], edx\n");
+    braw(b, "    je .Lts_locked\n");
+    braw(b, ".Lts_lock_pause:\n");
+    braw(b, "    pause\n");
+    braw(b, "    jmp .Lts_lock\n");
+    braw(b, ".Lts_locked:\n");
     /* 扫描 `__thread_busy` 找**空闲槽**（join 过的槽可复用）
      * 之前用 `__thread_next` 单调自增，线程池只能创建 4 个就永久耗尽 */
     braw(b, "    xor ecx, ecx\n");                 /* slot = 0 */
@@ -9322,12 +9385,9 @@ static void emit_runtime(struct buf *b)
     braw(b, ".Lts_next_ok:\n");
     braw(b, "    mov rax, rcx\n");                 /* rax = slot（后续代码按此用） */
     braw(b, "    mov [rbp-16], rax\n");            /* slot */
-    /* 状态块 = __thread_states + slot*32 */
+    /* 状态块 = __thread_states + slot*256 */
     braw(b, "    mov rcx, rax\n");
-    braw(b, "    shl rcx, 5\n");                  /* slot*32 */
-    braw(b, "    mov r8, rax\n");
-    braw(b, "    shl r8, 4\n");                   /* slot*16 */
-    braw(b, "    add rcx, r8\n");                 /* slot*48 */
+    braw(b, "    shl rcx, 8\n");                  /* slot*256 */
     braw(b, "    lea rdx, [rip + __thread_states]\n");
     braw(b, "    add rdx, rcx\n");
     braw(b, "    mov [rbp-24], rdx\n");            /* state */
@@ -9338,6 +9398,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov [rdx + 16], rcx\n");          /* tid = slot + 1 */
     braw(b, "    mov rcx, [rbp-8]\n");
     braw(b, "    mov [rdx + 24], rcx\n");          /* 入口地址 */
+    braw(b, "    mov qword ptr [rdx + 32], 0\n");  /* pid */
+    braw(b, "    mov dword ptr [rdx + 40], 0\n");  /* 完成标志 */
     /* 栈顶 = __thread_stacks + (slot+1)*65536 */
     braw(b, "    mov rcx, [rbp-16]\n");
     braw(b, "    add rcx, 1\n");
@@ -9345,6 +9407,8 @@ static void emit_runtime(struct buf *b)
     braw(b, "    lea rdx, [rip + __thread_stacks]\n");
     braw(b, "    add rdx, rcx\n");
     braw(b, "    mov [rbp-32], rdx\n");            /* stack top */
+    /* clone 前释放槽位锁：子线程从同一段代码分出，不执行父路径的释放 */
+    braw(b, "    mov dword ptr [rip + __thread_spawn_lock], 0\n");
     /* clone(flags=69376, stack_top, 0, 0, 0)
      * 69376 = 0x10F00 = CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD
      * **十进制**：内置汇编器的立即数只按 base 10 解析（0x 前缀已支持） */
@@ -9371,7 +9435,14 @@ static void emit_runtime(struct buf *b)
     braw(b, "    add rax, 1\n");                   /* tid */
     braw(b, "    leave\n    ret\n");
     braw(b, ".Lts_full:\n");
+    braw(b, "    mov dword ptr [rip + __thread_spawn_lock], 0\n");
+    braw(b, "    xor eax, eax\n");
+    braw(b, "    leave\n    ret\n");
     braw(b, ".Lts_fail:\n");
+    /* clone 失败：归还已占用的槽位 */
+    braw(b, "    mov rcx, [rbp-16]\n");
+    braw(b, "    lea rax, [rip + __thread_busy]\n");
+    braw(b, "    mov byte ptr [rax + rcx], 0\n");
     braw(b, "    xor eax, eax\n");
     braw(b, "    leave\n    ret\n");
     /* `__thread_join(rdi = tid)`：等该线程结束
@@ -9392,10 +9463,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    ja .Ltj_ret\n");                  /* tid > 已分配数 → 无效 */
     braw(b, "    sub rdi, 1\n");                   /* slot */
     braw(b, "    mov rcx, rdi\n");
-    braw(b, "    shl rcx, 5\n");
-    braw(b, "    mov r8, rdi\n");
-    braw(b, "    shl r8, 4\n");
-    braw(b, "    add rcx, r8\n");                  /* slot*48 */
+    braw(b, "    shl rcx, 8\n");                  /* slot*256 */
     braw(b, "    lea rdx, [rip + __thread_states]\n");
     braw(b, "    add rdx, rcx\n");
     braw(b, "    mov [rbp-16], rdx\n");            /* state */
@@ -9425,6 +9493,12 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rdx, [rbp-24]\n");            /* 恢复 state，重查标志 */
     braw(b, "    jmp .Ltj_wait\n");
     braw(b, ".Ltj_reap:\n");
+    /* 归还该线程的小对象缓存（缓存为空时跳过加锁） */
+    braw(b, "    mov rdi, [rbp-16]\n");
+    braw(b, "    cmp qword ptr [rdi + 200], 0\n");
+    braw(b, "    je .Ltj_noflush\n");
+    braw(b, "    call __thread_cache_flush\n");
+    braw(b, ".Ltj_noflush:\n");
     /* 回收槽位：清 pid、清完成标志、清占用表 ⇒ 该槽可被下次 spawn 复用
      * **先清 busy 再返回**；线程池仍会单调耗尽 */
     braw(b, "    mov rdx, [rbp-16]\n");
@@ -9748,6 +9822,11 @@ static void emit_runtime(struct buf *b)
     braw(b, "    jmp .Ltja_wait\n");
     braw(b, ".Ltja_done:\n");
     braw(b, "    mov rdi, [rbp - 8]\n");
+    braw(b, "    cmp qword ptr [rdi + 200], 0\n");
+    braw(b, "    je .Ltja_noflush\n");
+    braw(b, "    call __thread_cache_flush\n");
+    braw(b, ".Ltja_noflush:\n");
+    braw(b, "    mov rdi, [rbp - 8]\n");
     braw(b, "    mov rsi, [rdi + 48]\n");
     braw(b, "    mov eax, 11\n");
     braw(b, "    syscall\n");
@@ -9758,8 +9837,76 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov eax, 1\n");
     braw(b, "    leave\n");
     braw(b, "    ret\n");
+    /* __thread_cache_flush(rdi = 线程状态块)：把该线程缓存的小块挂回全局尺寸链
+     * 只在线程退出/槽位回收时调用；调用方保证该线程不再访问自己的缓存 */
+    braw(b, "    .global __thread_cache_flush\n");
+    braw(b, "__thread_cache_flush:\n");
+    braw(b, "    push rbp\n");
+    braw(b, "    mov rbp, rsp\n");
+    braw(b, "    sub rsp, 16\n");
+    braw(b, "    mov [rbp - 8], rdi\n");
+    braw(b, "    call __heap_lock_acquire\n");
+    braw(b, "    mov rdi, [rbp - 8]\n");
+    braw(b, "    lea rsi, [rdi + 64]\n");
+    braw(b, "    xor ecx, ecx\n");
+    braw(b, ".Ltcf_loop:\n");
+    braw(b, "    add rcx, 1\n");
+    braw(b, "    cmp rcx, 17\n");
+    braw(b, "    jae .Ltcf_done\n");
+    braw(b, "    mov rax, [rsi + rcx*8]\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jz .Ltcf_loop\n");
+    braw(b, "    mov qword ptr [rsi + rcx*8], 0\n");
+    braw(b, "    mov rdx, rax\n");
+    braw(b, "    xor r10d, r10d\n");
+    braw(b, ".Ltcf_tail:\n");
+    braw(b, "    mov r8, [rdx + 8]\n");
+    braw(b, "    test r8, r8\n");
+    braw(b, "    jz .Ltcf_link\n");
+    braw(b, "    mov rdx, r8\n");
+    braw(b, "    add r10d, 1\n");
+    braw(b, "    cmp r10d, 64\n");
+    braw(b, "    jae .Ltcf_loop\n");            /* 链超过缓存上限（环）：放弃该档 */
+    braw(b, "    jmp .Ltcf_tail\n");
+    braw(b, ".Ltcf_link:\n");
+    braw(b, "    lea r9, [rip + __size_head]\n");
+    braw(b, "    mov r8, [r9 + rcx*8]\n");
+    braw(b, "    mov [rdx + 8], r8\n");
+    braw(b, "    mov [r9 + rcx*8], rax\n");
+    braw(b, "    jmp .Ltcf_loop\n");
+    braw(b, ".Ltcf_done:\n");
+    braw(b, "    mov qword ptr [rdi + 200], 0\n");
+    braw(b, "    call __heap_lock_release\n");
+    braw(b, "    leave\n");
+    braw(b, "    ret\n");
     braw(b, "    .global __alloc\n");
     braw(b, "__alloc:\n");
+    /* 小对象（≤256）先走每线程 LIFO 缓存；未命中再走全局分配路径 */
+    braw(b, "    mov rax, rdi\n");
+    braw(b, "    add rax, 15\n");
+    braw(b, "    add rax, 8\n");
+    braw(b, "    and rax, -16\n");
+    braw(b, "    cmp rax, 256\n");
+    braw(b, "    ja .Lalloc_global\n");
+    braw(b, "    mov rcx, rax\n");
+    braw(b, "    shr rcx, 4\n");
+    /* 外部入口不经过 _start 时 r14 为 0：回退到主线程状态块 */
+    braw(b, "    mov r8, r14\n");
+    braw(b, "    test r8, r8\n");
+    braw(b, "    jnz .Lalloc_state\n");
+    braw(b, "    lea r8, [rip + __tstate_main]\n");
+    braw(b, ".Lalloc_state:\n");
+    braw(b, "    lea rdx, [r8 + 64]\n");
+    braw(b, "    mov rax, [rdx + rcx*8]\n");
+    braw(b, "    test rax, rax\n");
+    braw(b, "    jz .Lalloc_global\n");
+    braw(b, "    mov rsi, [rax + 8]\n");
+    braw(b, "    mov [rdx + rcx*8], rsi\n");
+    braw(b, "    dec qword ptr [r8 + 200]\n");
+    if (g_check_leaks) braw(b, "    lock inc qword ptr [rip + __live_blocks]\n");
+    braw(b, "    add rax, 8\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lalloc_global:\n");
     braw(b, "    cmp qword ptr [rip + __heap_mt], 0\n");
     braw(b, "    jne .Lalloc_locked\n");
     braw(b, "    jmp __alloc_nolock\n");
@@ -9883,7 +10030,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    jz .Lalloc_big\n");
     braw(b, "    mov rsi, [rax + 8]\n");
     braw(b, "    mov [rdx + rcx*8], rsi\n");
-    if (g_check_leaks) braw(b, "    inc qword ptr [rip + __live_blocks]\n");
+    if (g_check_leaks) braw(b, "    lock inc qword ptr [rip + __live_blocks]\n");
     braw(b, "    add rax, 8\n");
     braw(b, "    ret\n");
     braw(b, ".Lalloc_big:\n");
@@ -9923,7 +10070,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov [rcx + 8], rdx\n");
     braw(b, "    mov [rip + __free_head], rcx\n");
     braw(b, ".Lalloc_ret:\n");
-    if (g_check_leaks) braw(b, "    inc qword ptr [rip + __live_blocks]\n");
+    if (g_check_leaks) braw(b, "    lock inc qword ptr [rip + __live_blocks]\n");
     braw(b, "    add rax, 8\n");
     braw(b, "    ret\n");
     braw(b, ".Lalloc_expand:\n");
@@ -9947,7 +10094,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov [rcx], rdi\n");
     braw(b, "    lea rsi, [rcx + rdi]\n");
     braw(b, "    mov [rip + __heap_cur], rsi\n");
-    if (g_check_leaks) braw(b, "    inc qword ptr [rip + __live_blocks]\n");
+    if (g_check_leaks) braw(b, "    lock inc qword ptr [rip + __live_blocks]\n");
     braw(b, "    lea rax, [rcx + 8]\n");
     braw(b, "    ret\n");
     braw(b, ".Lalloc_oom:\n");
@@ -10024,6 +10171,34 @@ static void emit_runtime(struct buf *b)
     braw(b, "__free:\n");
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_null_w\n");
+    braw(b, "    mov rax, [rip + __heap_lo]\n");
+    braw(b, "    cmp rdi, rax\n");
+    braw(b, "    jb .Lfree_null_w\n");
+    braw(b, "    lea rax, [rdi - 8]\n");
+    braw(b, "    mov rdx, [rax]\n");
+    braw(b, "    cmp rdx, 256\n");
+    braw(b, "    ja .Lfree_global\n");
+    braw(b, "    mov rcx, rdx\n");
+    braw(b, "    shr rcx, 4\n");
+    /* 外部入口不经过 _start 时 r14 为 0：回退到主线程状态块 */
+    braw(b, "    mov r8, r14\n");
+    braw(b, "    test r8, r8\n");
+    braw(b, "    jnz .Lfree_state\n");
+    braw(b, "    lea r8, [rip + __tstate_main]\n");
+    braw(b, ".Lfree_state:\n");
+    braw(b, "    lea rsi, [r8 + 64]\n");
+    braw(b, "    cmp qword ptr [rsi + rcx*8], rax\n");
+    braw(b, "    je .Lfree_dup\n");
+    braw(b, "    mov rdx, [r8 + 200]\n");
+    braw(b, "    cmp rdx, 64\n");
+    braw(b, "    jae .Lfree_global\n");
+    braw(b, "    mov rdx, [rsi + rcx*8]\n");
+    braw(b, "    mov [rax + 8], rdx\n");
+    braw(b, "    mov [rsi + rcx*8], rax\n");
+    braw(b, "    inc qword ptr [r8 + 200]\n");
+    if (g_check_leaks) braw(b, "    lock dec qword ptr [rip + __live_blocks]\n");
+    braw(b, "    ret\n");
+    braw(b, ".Lfree_global:\n");
     braw(b, "    cmp qword ptr [rip + __heap_mt], 0\n");
     braw(b, "    jne .Lfree_locked\n");
     braw(b, "    jmp __free_nolock\n");
@@ -10058,7 +10233,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    je .Lfree_dup\n");
     braw(b, "    mov [rax + 8], rsi\n");
     braw(b, "    mov [rcx + rdx*8], rax\n");
-    if (g_check_leaks) braw(b, "    mov r9, [rip + __live_blocks]\n    sub r9, 1\n    mov [rip + __live_blocks], r9\n");
+    if (g_check_leaks) braw(b, "    lock dec qword ptr [rip + __live_blocks]\n");
     braw(b, "    ret\n");
     braw(b, ".Lfree_big:\n");
     braw(b, "    mov rcx, [rip + __free_head]\n");
@@ -10075,7 +10250,7 @@ static void emit_runtime(struct buf *b)
     braw(b, ".Lfree_insert:\n");
     /* 用 r9：此处 rcx 持有空闲链的 next，clobber 会让链写坏（--check-leaks 下
      * 析构器抛出后再次分配 ⇒ 空闲链头变成 1 ⇒ SIGSEGV） */
-    if (g_check_leaks) braw(b, "    mov r9, [rip + __live_blocks]\n    sub r9, 1\n    mov [rip + __live_blocks], r9\n");
+    if (g_check_leaks) braw(b, "    lock dec qword ptr [rip + __live_blocks]\n");
     braw(b, "    mov [rax + 8], rcx\n");
     braw(b, "    test rdi, rdi\n");
     braw(b, "    jz .Lfree_sethead\n");

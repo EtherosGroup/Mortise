@@ -1858,23 +1858,39 @@ int main(int argc, char **argv)
         }
     }
 
-    /* 同一次调用里两个输入的文件词干相同 ⇒ 文件局部符号（`<stem>$name`）会撞
-     * 此前只能表现为难以理解的重复声明（类）或静默合并（函数），这里显式拒绝 */
-    for (int i = 0; i < ninputs; i++)
-        for (int j = i + 1; j < ninputs; j++) {
-            char si[256], sj[256];
-            mc_file_stem(inputs[i], si, sizeof si);
-            mc_file_stem(inputs[j], sj, sizeof sj);
-            if (strcmp(si, sj) != 0) continue;
-            if (strcmp(inputs[i], inputs[j]) == 0)
-                fprintf(stderr, "error: input file '%s' is given more than once\n", inputs[i]);
-            else
-                fprintf(stderr,
-                        "error: input files '%s' and '%s' share the file-local symbol prefix '%s' "
-                        "(file-local declarations are prefixed with the file stem; docs/03 §3.5、docs/07 §2.1)\n",
-                        inputs[i], inputs[j], si);
-            return 2;
+    /* 同一次调用里两个输入的文件词干相同：为冲突文件分配 8 位路径哈希后缀
+     * 文件局部符号前缀变为 `<词干>_<哈希>`；不冲突时符号名不变；同一路径重复给出仍报错 */
+    {
+        char (*stems)[256] = (char (*)[256])malloc((size_t)ninputs * 256);
+        unsigned char *dup = (unsigned char *)calloc((size_t)ninputs, 1);
+        if (stems && dup) {
+            for (int i = 0; i < ninputs; i++) mc_file_stem(inputs[i], stems[i], 256);
+            for (int i = 0; i < ninputs; i++)
+                for (int j = i + 1; j < ninputs; j++) {
+                    if (strcmp(inputs[i], inputs[j]) == 0) {
+                        fprintf(stderr, "error: input file '%s' is given more than once\n", inputs[i]);
+                        return 2;
+                    }
+                    if (strcmp(stems[i], stems[j]) == 0) { dup[i] = 1; dup[j] = 1; }
+                }
+            for (int i = 0; i < ninputs; i++)
+                if (dup[i]) {
+                    unsigned h = 2166136261u;
+                    for (const char *p = inputs[i]; *p; p++) {
+                        h ^= (unsigned char)*p;
+                        h *= 16777619u;
+                    }
+                    char ns[300];
+                    snprintf(ns, sizeof ns, "%.239s_%08x", stems[i], h);
+                    mc_sema_set_file_stem(inputs[i], ns);
+                }
+            free(stems);
+            free(dup);
+        } else {
+            free(stems);
+            free(dup);
         }
+    }
 
     /* 定点检查（S9）：`-o` 给了却没选模式、或子命令不在首位 —— 此前会静默退化成 token 流并忽略 -o */
     for (int i = 2; i < argc; i++) {

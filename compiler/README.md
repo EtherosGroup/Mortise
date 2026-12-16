@@ -625,7 +625,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2135 PASS / 51 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2138 PASS / 51 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -699,7 +699,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `tests/asm/`（汇编器直通 `.s` + `.exit`，`.err` 为必须拒绝的负例）、
 `tests/bounds/`（`--bounds-check`）、`tests/multi/`（`*.files` 多文件组）、
 `tests/stdlib/`（标准库消费）、`tests/leaks/`（语言级泄漏回归：`--elf --check-leaks` 运行、泄漏 exit 140）、`tests/lib/`（库对象/元数据/消费侧/畸形对象 `craft_meta.py`）、
-`tests/tools/`（常驻检查脚本：文档同步、诊断质量、可复现性、汇编器与码生一致性）、
+`tests/tools/`（常驻检查脚本：文档同步、诊断质量、可复现性、汇编器与码生一致性；并发长压力 `mt_stress.sh`）、
 `tests/fuzz/`（变异扫描：源码 `mutate.py`、元数据 `mutate_lib.py`）、
 `tests/known-issues/`（已知问题的最小复现，不参与 `make test`）、
 `tests/contract/`（编译契约最小样例）。
@@ -711,7 +711,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
   （规范 §15.4.6：由安装元数据 / 工具链携带，不属于语言语法）、**泛型特化内存复用**（当前每个实例各生成
   一份方法与布局）。`.lib` 的**运行期动态绑定**（`.dynamic` / `DT_*` / PLT/GOT）由 Tenon loader 负责，
   不在本仓库。
-- **线程 / 同步的限制（第 947–951 轮）**：`ThreadSafe` 是**标记接口 + raw 入口边界检查**（第 949 轮），**不是**完整的跨线程所有权/数据竞争检查；`Mutex` 为**自旋锁**（无公平性/重入/优先级继承），`Condvar`（第 950 轮）**无超时**、允许伪唤醒且需正确谓词循环，futex raw 只有 `WAIT`/`WAKE`；原子包装只有**顺序一致**语义（无 `Acquire`/`Release`/`Relaxed` 参数）、`MutexGuard.valuePtr()` 是 `T*` 指针 API（泛型 `T&` 返回暂不稳定）；栈溢出由 guard page 兜底为 SIGSEGV（第 951 轮起栈大小可由 `Thread(task, stackSize)` / raw 第三实参指定，≥16 KiB、页对齐，但仍不可捕获）；手工 raw `sys::spawnThreadArg` 调用需自行配对 `joinThreadArg`。
+- **线程 / 同步的限制（第 947–1027 轮）**：`ThreadSafe` 是**标记接口 + raw 入口边界检查**（第 949 轮），**不是**完整的跨线程所有权/数据竞争检查；`Mutex`（第 1021 轮起）是三态 futex 阻塞锁（无公平性/重入/优先级继承），`Condvar`（第 950/1022 轮）支持 `waitFor(g, ms)` 超时且允许伪唤醒、需正确谓词循环，futex raw 只有 `WAIT`/`WAKE`；原子包装只有**顺序一致**语义（无 `Acquire`/`Release`/`Relaxed` 参数）、`MutexGuard.valuePtr()` 是 `T*` 指针 API（泛型 `T&` 返回暂不稳定）；栈溢出由 guard page 兜底为 SIGSEGV（第 951 轮起栈大小可由 `Thread(task, stackSize)` / raw 第三实参指定，≥16 KiB、页对齐，但仍不可捕获）；手工 raw `sys::spawnThreadArg` 调用需自行配对 `joinThreadArg`；库单元异常/清理帧链仍走全局别名（仅主线程安全）；并发 `print` 的输出缓冲无锁；每线程小对象缓存上限 64 块、线程 join 时归还全局尺寸链；默认线程栈不缓存；并发压力回归为 `tests/stdlib/thread_race`，手动长压力为 `tests/tools/mt_stress.sh`。
 - **重载的范围外项（第 942/946 轮）**：**顶层函数重载**自第 946 轮起支持（同作用域名+同签名仍是重复声明；`main` 不可重载）；
   **仅返回类型不同**、**`final T&` 与 `T&`** 视为同一签名（重复声明报错）；**枚举构造器**不可重载
   （枚举至多一个构造器，关联数据常量按它校验）；**泛型函数/方法**按实现扩展支持（调用点推断 + 按需单态化；接口/抽象方法与类型参数做实参拒绝）；**泛型类的泛型方法**同样支持（接收者须已具体化，类参数取接收者、方法参数取调用点；未具体化接收者与参数同名各报单条诊断）。
