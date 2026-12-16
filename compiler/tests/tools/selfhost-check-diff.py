@@ -575,7 +575,19 @@ SEMA_COVERED = {
 
 # 相对 compiler 目录的路径 -> 跳过原因
 # 当前为空：注解展开、泛型要求、成员解析与注解使用点夹具已进入覆盖子集，其余跳过项由首条诊断自动归类
-SKIP = {}
+SKIP = {
+    # export / extern 修饰符：原型词法与语法都不认识
+    "tests/sema/export_extern_ok.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/export_generic.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/export_main.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/export_on_class.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/export_on_method.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/export_overload.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/extern_conflict.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/extern_duplicate.mortise": "export/extern 修饰符原型未实现",
+    "tests/sema/extern_on_method.mortise": "export/extern 修饰符原型未实现",
+    "tests/multi/export_dup.sema": "export/extern 修饰符原型未实现",
+}
 
 # --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，
 # 这些夹具的引用/调用边来自调用点单态化出的实例体（calls 名字带 $ 实参后缀）
