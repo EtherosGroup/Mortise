@@ -1,8 +1,9 @@
 /*
- * 最小内核样例入口：multiboot magic + VGA 文本缓冲
+ * 最小内核样例入口与软件中断处理：multiboot magic、VGA、向量 0x80
  *
- * 成功返回 0x2A；1 = magic 不符，2 = VGA 指针为空，3 = VGA 回读不符
- * VGA 指针由 boot.S 传入：编译器拒绝整数到指针的转换
+ * kmain 成功返回 0x2A；1 = magic 不符，2 = VGA 指针为空，3 = VGA 回读不符
+ * on_int 失败返回 0xE1..0xE3；成功写 frame[1] 并返回 0x2A
+ * VGA 与帧指针由 boot.S 传入：编译器拒绝整数到指针的转换
  */
 
 package kernel.min;
@@ -23,4 +24,16 @@ public export u64 kmain(u64 magic, u32* vga) {
     if (sys::atomicLoad(vga) != 0x1F4B1F4F) return 3;
 
     return sys::atomicLoad(&scratch[0]) - magic + sys::atomicLoad(&scratch[1]) + 0x20;
+}
+
+/*
+ * 向量 0x80 处理：frame[0] = 入口 r15 标记，frame[1] = r14 写回槽
+ * 三个失败返回值用于区分向量、帧指针、帧标记
+ */
+public export u64 on_int(u64 vec, u64* frame) {
+    if (vec != 0x80) return 0xE1;
+    if (frame == null) return 0xE2;
+    if (frame[0] != (u64)0xC0DE) return 0xE3;
+    frame[1] = 0x2A;
+    return 0x2A;
 }

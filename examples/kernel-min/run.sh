@@ -9,7 +9,7 @@ ELF=build/kernel.elf
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "错误：缺少 qemu-system-x86_64" >&2; exit 1; }
 command -v timeout >/dev/null 2>&1 || { echo "错误：缺少 timeout" >&2; exit 1; }
 
-# kmain 成功返回 0x2A；QEMU 退出码 (0x2A << 1) | 1 = 85
+# 成功路径最终写 0x2A；QEMU 退出码 (0x2A << 1) | 1 = 85
 set +e
 timeout 10s qemu-system-x86_64 \
     -kernel "$ELF" \
@@ -32,6 +32,9 @@ case "$rc" in
     3)   echo "KERNEL_FAIL multiboot magic 不符（kmain 返回 1）" ;;
     5)   echo "KERNEL_FAIL VGA 指针为空（kmain 返回 2）" ;;
     7)   echo "KERNEL_FAIL VGA 回读不符（kmain 返回 3）" ;;
+    97)  echo "KERNEL_FAIL 中断未触发：处理函数未执行（退出码 97）" ;;
+    99)  echo "KERNEL_FAIL 中断处理函数返回值不符（退出码 99）" ;;
+    101) echo "KERNEL_FAIL 中断处理函数未写帧标记（退出码 101）" ;;
     *)   echo "KERNEL_FAIL QEMU 退出码 $rc" ;;
 esac
 exit 1
