@@ -47,6 +47,27 @@ static void bfmt(struct buf *b, const char *fmt, ...)
     if (n > 0) braw(b, tmp);
 }
 
+/* 删除缓冲中全部指定片段，返回删除次数 */
+static int buf_remove_all(struct buf *b, const char *needle)
+{
+    if (!b->s) return 0;
+    size_t n = strlen(needle);
+    if (n == 0) return 0;
+    char *r = b->s, *w = b->s;
+    int count = 0;
+    while (*r) {
+        if (strncmp(r, needle, n) == 0) {
+            r += n;
+            count++;
+            continue;
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+    b->len = (size_t)(w - b->s);
+    return count;
+}
+
 /* ---------- 类布局 ---------- */
 struct cg_field { char *name; const char *type_name; int offset; int size; int idx; int is_array; const struct mc_type *arr_type; struct cg_field *next; };
 /* 虚表槽记录：name = **槽键**（<调用名><签名> / `__iteration$0`，DESIGN §1.3）；
@@ -8221,38 +8242,66 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
             cv->is_owned_cls = 1;
     }
 
+    /* 函数体外层块按函数作用域生成：变量由函数级清理帧处理，不单独压块清理帧 */
+    struct mc_node *stmts = m->body;
+    if (stmts && stmts->kind == MCN_BLOCK && !stmts->next)
+        stmts = ((struct mc_block *)stmts)->body;
     /* 第一遍：生成函数体到临时缓冲，同时收集局部变量计算帧大小 */
     struct buf body = {0};
-    for (struct mc_node *s = m->body; s; s = s->next) gen_stmt(&body, &f, s);
+    for (struct mc_node *s = stmts; s; s = s->next) gen_stmt(&body, &f, s);
 
     /* 帧对齐到 16 字节（保证嵌套调用前 rsp 16 对齐） */
     f.frame = (f.frame + 15) & ~15;
 
-    /* 收集本函数「函数级作用域」仍存活的拥有变量（参数；函数体是块作用域，其变量由块帧处理）
-     * 这些在异常经过本函数回绕时需在 func_cleanup handler 中析构 */
+    /* 函数清理帧判定：拥有型变量/复制类型形参/清理帧/异常帧/非空 handler 需要帧
+     * 返回点先按有帧生成，判定无需求时剔除其链恢复 */
+    int has_copy_param = 0;
+    for (int pi = 0; pi < nparm_obj; pi++)
+        if (parm_objoff[pi]) { has_copy_param = 1; break; }
+    int any_owned = has_copy_param;
+    for (struct cg_var *v = f.all_vars; v && !any_owned; v = v->all_next)
+        if (var_owns(v)) any_owned = 1;
+    char restore_pat[160];
+    snprintf(restore_pat, sizeof restore_pat, "    mov rcx, [rbp-32]\n    mov %s, rcx\n", frame_slot_ref(0));
+    struct buf no_frame_body = {0};
+    if (body.s) braw(&no_frame_body, body.s);
+    buf_remove_all(&no_frame_body, restore_pat);
+    int need_frame = any_owned;
+    if (!need_frame && f.land.len > 0) need_frame = 1;
+    if (!need_frame && no_frame_body.s &&
+        (strstr(no_frame_body.s, frame_slot_ref(0)) ||
+         strstr(no_frame_body.s, frame_slot_ref(1)) ||
+         strstr(no_frame_body.s, "__throw_clean"))) need_frame = 1;
+    if (need_frame) free(no_frame_body.s);
+    else { free(body.s); body = no_frame_body; }
+
+    /* 收集函数级仍存活的拥有变量（参数与函数体外层变量）
+     * 异常经过本函数回绕时在 func_cleanup handler 中析构 */
     struct cg_var *fnv[128]; int nfn = 0;
     for (struct cg_var *v = f.vars; v && nfn < 128; v = v->next)
         if (var_owns(v) && v->alive) fnv[nfn++] = v;
-    const char *fclab; char fclab_buf[48];
-    fclab = fclab_buf; snprintf(fclab_buf, sizeof fclab_buf, "__fc_%d", g_seq++);
+    const char *fclab = NULL; char fclab_buf[48];
+    if (need_frame) { fclab = fclab_buf; snprintf(fclab_buf, sizeof fclab_buf, "__fc_%d", g_seq++); }
 
     /* 序言 */
     braw(b, "    push rbp\n    mov rbp, rsp\n");
     /* 函数清理帧（固定 32 B，位于 rbp-32..rbp-1；f.frame 已预留）：
      * [+0]=入口 __cleanup_top（返回时恢复） [+8]=rbp [+16]=func_cleanup handler */
-    bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
-    braw(b, "    mov [rbp-32], rax\n");
-    braw(b, "    mov [rbp-24], rbp\n");
-    bfmt(b, "    lea rax, [rip + %s]\n", fclab);
-    braw(b, "    mov [rbp-16], rax\n");
-    braw(b, "    mov rax, rbp\n    sub rax, 32\n");
-    bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
-    /* 帧内**拥有型局部变量**槽位先清零：块清理 handler 可能在本函数内任何抛出点回绕，
-     * 而声明语句可能尚未执行（`throw` 之后的 `A r = ...` 等未初始化槽会被当对象指针释放）
-     * 参数槽随后由传参代码覆盖，故清零放在传参之前（handler 对未声明局部
-     * 调用动态 drop → 段错误；先前靠栈上恰好为 0 才没暴露） */
-    for (struct cg_var *v = f.all_vars; v; v = v->all_next)
-        if (var_owns(v)) bfmt(b, "    mov qword ptr [rbp%+d], 0\n", v->offset);
+    if (need_frame) {
+        bfmt(b, "    mov rax, %s\n", frame_slot_ref(0));
+        braw(b, "    mov [rbp-32], rax\n");
+        braw(b, "    mov [rbp-24], rbp\n");
+        bfmt(b, "    lea rax, [rip + %s]\n", fclab);
+        braw(b, "    mov [rbp-16], rax\n");
+        braw(b, "    mov rax, rbp\n    sub rax, 32\n");
+        bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
+        /* 帧内**拥有型局部变量**槽位先清零：块清理 handler 可能在本函数内任何抛出点回绕，
+         * 而声明语句可能尚未执行（`throw` 之后的 `A r = ...` 等未初始化槽会被当对象指针释放）
+         * 参数槽随后由传参代码覆盖，故清零放在传参之前（handler 对未声明局部
+         * 调用动态 drop → 段错误；先前靠栈上恰好为 0 才没暴露） */
+        for (struct cg_var *v = f.all_vars; v; v = v->all_next)
+            if (var_owns(v)) bfmt(b, "    mov qword ptr [rbp%+d], 0\n", v->offset);
+    }
     /* System V 传参：整数 → rdi/rsi/rdx/rcx/r8/r9（方法调用的 this 占 rdi），
      * 浮点 → xmm0..xmm7，寄存器用尽后的实参按**参数顺序**压栈，进入函数后在 rbp+16 起
      * 超出 6 个整数寄存器的形参**不落栈**时（第 7 个起永远读到 0） */
@@ -8336,18 +8385,22 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     destroy_live(b, &f);
 
     /* 弹出函数清理帧（用 rbp-32 存的人口链值恢复链指针）；用 rcx 以免破坏返回值 */
-    bfmt(b, "    mov rcx, [rbp%+d]\n", -32);
-    bfmt(b, "    mov %s, rcx\n", frame_slot_ref(0));
+    if (need_frame) {
+        bfmt(b, "    mov rcx, [rbp%+d]\n", -32);
+        bfmt(b, "    mov %s, rcx\n", frame_slot_ref(0));
+    }
 
     /* 兜底返回（无 return 时） */
     braw(b, "    leave\n    ret\n");
 
     /* 异常回绕 handler：到达本函数帧时析构函数级拥有变量（参数），继续向外回绕 */
-    bfmt(b, "%s:\n", fclab);
-    braw(b, "    mov rbp, [rdi+8]\n");   /* 恢复本函数 rbp（handler 用 [rbp+off] 析构槽位） */
-    for (int i = 0; i < nfn; i++)
-        emit_destroy_var(b, &f, fnv[i]);
-    braw(b, "    jmp __throw_clean\n");
+    if (need_frame) {
+        bfmt(b, "%s:\n", fclab);
+        braw(b, "    mov rbp, [rdi+8]\n");   /* 恢复本函数 rbp（handler 用 [rbp+off] 析构槽位） */
+        for (int i = 0; i < nfn; i++)
+            emit_destroy_var(b, &f, fnv[i]);
+        braw(b, "    jmp __throw_clean\n");
+    }
 
     /* 各 try 落地 handler 与块清理 handler（仅供 __throw 跳转） */
     if (f.land.s) { braw(b, f.land.s); free(f.land.s); }
@@ -10482,7 +10535,7 @@ static void emit_runtime(struct buf *b)
  * 阶段 1 用**文本格式**：每行一条记录、NUL 结尾（容器将来换成 ET_DYN 共享对象时内容不变）
  * 只导出**非文件局部**（有 namespace）的顶层声明 —— 规范 5：没有 namespace 的成员无法被其他文件访问
  * 导入方（阶段 2）靠它做跨单元的类型/可见性/所有权检查与链接；运行时符号（__alloc/__free/...）
- * 不在库内实现，故记录 `dep runtime`（由应用单元或 loader 提供，见 g_library_mode）
+ * 库代码引用运行时符号时记录 `dep runtime`（由应用单元或 loader 提供，见 g_library_mode）
  *
  * 记录格式（字段以空白分隔，`-` 表示空）：
  *   MORTISE <abi> <arch> <endian>
@@ -10514,6 +10567,70 @@ static void meta_emit_line(struct buf *b, const char *text)
         else bfmt(b, "%c", *p);
     }
     braw(b, "\"\n");
+}
+
+/* 符号字符判定：标识符与符号名里的边界字符 */
+static int asm_sym_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '$' || c == '.';
+}
+
+/* 生成文本中是否引用指定符号（跳过字符串字面量与注释） */
+static int text_refs_symbol(const char *src, const char *sym)
+{
+    size_t n = strlen(sym);
+    int in_str = 0;
+    for (const char *p = src; *p; p++) {
+        if (in_str) {
+            if (*p == '\\' && p[1]) { p++; continue; }
+            if (*p == '"') in_str = 0;
+            continue;
+        }
+        if (*p == '"') { in_str = 1; continue; }
+        if (*p == '#') {
+            while (*p && *p != '\n') p++;
+            if (!*p) break;
+            continue;
+        }
+        if (strncmp(p, sym, n) != 0) continue;
+        char prev = (p == src) ? ' ' : p[-1];
+        char next = p[n];
+        if (!asm_sym_char(prev) && !asm_sym_char(next)) return 1;
+    }
+    return 0;
+}
+
+/* 库单元元数据：是否引用应用侧运行时符号 */
+static int emitted_runtime_refs(const char *src)
+{
+    if (!src) return 0;
+    struct buf rt = {0};
+    emit_runtime(&rt);
+    int used = 0;
+    if (rt.s) {
+        const char *p = rt.s;
+        while (*p && !used) {
+            const char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            if (len > 3 && p[0] == '_' && p[1] == '_') {
+                const char *colon = (const char *)memchr(p, ':', len);
+                if (colon && (size_t)(colon - p) + 1 == len) {
+                    char sym[256];
+                    size_t sl = (size_t)(colon - p);
+                    if (sl < sizeof sym) {
+                        memcpy(sym, p, sl);
+                        sym[sl] = '\0';
+                        if (text_refs_symbol(src, sym)) used = 1;
+                    }
+                }
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+        free(rt.s);
+    }
+    return used;
 }
 
 static const char *vis_name(enum mc_access a)
@@ -10600,7 +10717,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         snprintf(line, sizeof line, "unit %s", file ? file : "-");
         meta_emit_line(b, line);
     }
-    meta_emit_line(b, "dep runtime");
+    if (emitted_runtime_refs(b->s)) meta_emit_line(b, "dep runtime");
     /* 依赖清单（规范 15.4.4）：本库编译时用 `--lib` 引入的**其他库**的规范路径（按加载顺序），
      * 供导入方**传递解析** —— 应用只给 `--lib A`，编译器能顺着 A 的 dep 行把 B 也读进来
      * 只写**直接依赖**：传递依赖由各库自己的 dep 行递归解析（全量写会让消费方

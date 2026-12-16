@@ -2,7 +2,7 @@
  * 最小内核样例启动路径：Multiboot v1 → 32 位保护模式 → 64 位长模式 → kmain
  *
  * 链接脚本把加载基址固定在 1 MiB，只恒等映射前 2 MiB
- * 页表、栈与运行时占位符号都在 .bss
+ * 页表与栈都在 .bss
  */
 
 .set MB_MAGIC,    0x1BADB002
@@ -91,14 +91,6 @@ long_mode:
     hlt
     jmp 1b
 
-/* 库单元引用的清理链占位；无 try/throw 路径时不会进入 */
-.global __throw_clean
-__throw_clean:
-    cli
-2:
-    hlt
-    jmp 2b
-
 .section .rodata
 .align 8
 boot_gdt:
@@ -116,11 +108,6 @@ boot_gdt_desc:
 boot_stack:
     .zero 16384
 boot_stack_top:
-
-.align 8
-.global __cleanup_top
-__cleanup_top:
-    .zero 8
 
 boot_magic:
     .zero 4

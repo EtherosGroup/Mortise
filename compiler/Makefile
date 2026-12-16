@@ -96,6 +96,10 @@ test-codegen: $(BIN)
 # ---- export / extern（规范 19）：诊断 + 真实链接 + 库元数据消费 + GC 根 ----
 test-export-extern: $(BIN)
 	@python3 tests/tools/check-export-extern.py
+	@mkdir -p build; \
+	MORTISEC="$(CURDIR)/$(BIN)" ../examples/kernel-min/build.sh > build/kernel-min-build.log 2>&1 \
+	  && echo "PASS(export-extern): examples/kernel-min --obj 经 gcc/ld 重新链接通过" \
+	  || { echo "FAIL(export-extern): examples/kernel-min 构建/链接失败"; tail -20 build/kernel-min-build.log; exit 1; }
 
 test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-export-extern test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types test-elf-contract
 
@@ -2619,7 +2623,7 @@ test-lib-shared: $(BIN)
 	$(BIN) --check --lib build/libshared/bc.lib tests/lib/app_libmath.mortise 2>&1 | grep -q 'was compiled with --bounds-check' \
 	  && echo "PASS(libshared): .lib 码生选项不一致 → 显式拒绝" || { echo "FAIL(libshared): .lib 选项不一致未拒绝"; fail=1; }; \
 	# ---- ET_DYN 节符号 st_value / 未定义符号去重 ---- \
-	printf 'package demo.elfchk;\nlibrary namespace elfchk;\npublic f64 half(f64 x) { return x * 0.5; }\n' > build/libshared/elfchk.mortise; \
+	printf 'package demo.elfchk;\nlibrary namespace elfchk;\npublic f64 half(f64 x) { return x * 0.5; }\npublic s32 guard(s32 x) { try { if (x < 0) throw x; } catch (s32 e) { return e; } return 0; }\n' > build/libshared/elfchk.mortise; \
 	$(BIN) --shared build/libshared/elfchk.mortise -o build/libshared/elfchk.lib || { echo "FAIL(libshared): elfchk emit"; fail=1; }; \
 	ra=$$(readelf -SW build/libshared/elfchk.lib 2>/dev/null | awk '$$3==".rodata"{print $$5}'); \
 	sv=$$(readelf -sW build/libshared/elfchk.lib 2>/dev/null | awk '$$4=="SECTION" && $$8==".rodata"{print $$2}'); \

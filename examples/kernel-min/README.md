@@ -1,6 +1,6 @@
 # kernel-min —— 最小内核样例
 
-以 Mortise 顶层 `export` 函数作为内核入口，验证 `--obj` → `boot.S` → `ld -T` → QEMU 的真实路径。产物不链接 Mortise 运行时实现与 libc；`boot.S` 只提供 `__cleanup_top` / `__throw_clean` 两个占位符号
+以 Mortise 顶层 `export` 函数作为内核入口，验证 `--obj` → `boot.S` → `ld -T` → QEMU 的真实路径。产物不链接 Mortise 运行时实现与 libc；`kmain` 无清理帧需求，`kernel.o` 无未定义符号，`boot.S` 不提供运行时占位符号
 
 ## 目录
 
@@ -35,11 +35,9 @@ examples/kernel-min/build.sh
 
 ```text
 kernel.o 未定义符号
-                 U __cleanup_top
-                 U __throw_clean
 kernel.elf 节信息
 ...
-  [ 1] .text             PROGBITS        00100000 001000 0003c6 00  AX  0   0 16
+  [ 1] .text             PROGBITS        00100000 001000 00031c 00  AX  0   0 16
   [ 2] .rodata           PROGBITS        00101000 002000 000020 00   A  0   0 4096
   [ 3] .bss              NOBITS          00102000 003000 008000 00  WA  0   0 4096
 ...
@@ -94,12 +92,12 @@ echo $?   # 85
 | 限制 | 实测 | 本样例的绕法 |
 | --- | --- | --- |
 | QEMU multiboot 只收 ELF32 | ELF64 直接 `-kernel` 报 `Cannot load x86-64 image, give a 32bit one.` | `ld` 先产 ELF64，`objcopy -O elf32-i386` 重封；`boot.S` 自己切长模式 |
-| 导出函数引用运行时符号 | 纯算术函数也引用 `__cleanup_top` / `__throw_clean` | `boot.S` 提供 8 字节 `.bss` 槽与 `hlt` stub；不写 `try` / `throw` / 字符串拼接 |
+| 含清理需求的函数引用运行时符号 | `try/catch`、拥有型局部、复制类型形参、块清理帧等仍引用 `__cleanup_top` / `__throw_clean`；样例的 `kmain` 无清理需求，`nm -u` 无未定义符号 | `boot.S` 不提供占位符号；样例不使用 `try` / `throw` / 拥有型局部 / 嵌套块 |
 | 无全局变量 | `public u64 counter = 0;` 是 `parse error: expected punctuation` | 状态放形参与定长栈数组 |
 | 无 `volatile` | `volatile u64 x` 是 `parse error: expected punctuation` | MMIO 用 `sys::atomicStore/Load`；默认码生下直接 `*vga` 的写与回读也保留，但没有 `volatile` 保证 |
 | 整数不能转指针 | `(u8*)0xB8000` 报 `cannot cast 's32' to 'u8*'` | 指针由 `boot.S` 通过 `rsi` 传入 |
 | 无 `outb` / `in` 内建 | `sys::*` 是宿主系统调用封装，不含端口指令 | 退出与端口访问放 `boot.S` |
-| `.mortise` 无运行期消费者 | 对象里有 `SHF_ALLOC` 的 `.mortise`（含 `dep runtime`） | `linker.ld` 用 `/DISCARD/` 丢弃；最终节表只有 `.text` / `.rodata` / `.bss` |
+| `.mortise` 无运行期消费者 | 对象里有 `SHF_ALLOC` 的 `.mortise`（`path` / `unit` / `fn`；无运行时引用时省略 `dep runtime`） | `linker.ld` 用 `/DISCARD/` 丢弃；最终节表只有 `.text` / `.rodata` / `.bss` |
 | 只有前 2 MiB 恒等映射 | 当前镜像 `0x100000`–`0x10a000` | 增加 PDE 或在 `boot.S` 扩大映射；本样例不越界 |
 | 无中断 / IDT / TSS | `boot.S` 只做启动 | 后续需要 `naked` 入口或汇编 stub |
 | 无串口输出 | QEMU 的 `-serial none`，VGA 写入在无头模式下不可见 | 成功与否由 VGA 回读与 isa-debug-exit 判定 |

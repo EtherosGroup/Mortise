@@ -8,6 +8,7 @@
   - C / 汇编调用方链接 export 函数、Mortise 调 extern 返回值
   - 库单元元数据记录导出函数的简单符号名，--lib 消费方按元数据调用
   - --gc 保留 export 函数、extern 声明不产生定义
+  - 无清理需求的导出函数省略函数清理帧；有清理需求对照保留；dep runtime 按运行时引用条件化
 """
 import os
 import re
@@ -154,6 +155,32 @@ def main():
     meta = run(["readelf", "-p", ".mortise", lib_o]).stdout
     report("fn api_add7 public demo.extlib api api_add7 s32 1" in meta,
            "库元数据记录导出函数的实际符号名", meta[:300])
+    undef = run(["nm", "-u", lib_o]).stdout
+    report("__cleanup_top" not in undef and "__throw_clean" not in undef,
+           "纯算术 export 函数 --obj 不引用清理链", undef.strip())
+    report("dep runtime" not in meta,
+           "无运行时引用的库元数据不含 dep runtime", meta[:300])
+
+    # 清理需求对照：try/catch 与拥有型局部变量保留函数清理帧与 dep runtime
+    clean_src = os.path.join(tmp, "libclean.mortise")
+    write(clean_src, "package demo.extclean;\n"
+                     "library namespace api;\n"
+                     "class Box { public s32 v; public Box(s32 x) { this.v = x; } }\n"
+                     "public s32 guard(s32 x) {\n"
+                     "    try { if (x < 0) { throw x; } } catch (s32 e) { return e; }\n"
+                     "    return x + 1;\n"
+                     "}\n"
+                     "public s32 owned(s32 x) { Box b = new Box(x); return b.v + 1; }\n")
+    clean_o = os.path.join(tmp, "libclean.o")
+    p = run([BIN, "--obj", clean_src, "-o", clean_o])
+    report(p.returncode == 0, "清理需求对照库 --obj 编译通过", (p.stdout + p.stderr).strip())
+    if p.returncode == 0:
+        undef = run(["nm", "-u", clean_o]).stdout
+        report("__cleanup_top" in undef and "__throw_clean" in undef,
+               "try/catch 与拥有型局部保留清理链引用", undef.strip())
+        clean_meta = run(["readelf", "-p", ".mortise", clean_o]).stdout
+        report("dep runtime" in clean_meta,
+               "引用运行时的库元数据保留 dep runtime", clean_meta[:300])
 
     app_src = os.path.join(tmp, "appuse.mortise")
     write(app_src, "package demo.extapp;\n"

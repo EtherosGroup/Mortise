@@ -23,13 +23,11 @@ ld -T linker.ld -e _start -z max-page-size=0x1000 --build-id=none \
     -o "$OUT/kernel64.elf" "$OUT/boot.o" "$OUT/kernel.o"
 objcopy -O elf32-i386 "$OUT/kernel64.elf" "$OUT/kernel.elf"
 
+undefined=$(nm -u "$OUT/kernel.o")
 echo "kernel.o 未定义符号"
-nm -u "$OUT/kernel.o"
-
-extra=$(nm -u "$OUT/kernel.o" | awk '{print $2}' | grep -vxE '__cleanup_top|__throw_clean' || true)
-if [ -n "$extra" ]; then
-    echo "错误：kernel.o 存在 boot.S 未提供的运行时引用" >&2
-    echo "$extra" | sed 's/^/  /' >&2
+if [ -n "$undefined" ]; then
+    echo "错误：kernel.o 存在未定义符号" >&2
+    echo "$undefined" | sed 's/^/  /' >&2
     exit 1
 fi
 
