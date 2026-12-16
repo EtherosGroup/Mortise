@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建最小内核样例：kernel.mortise --obj → boot.S → ld -T linker.ld → ELF32 容器
+# 构建最小内核样例：kernel.mortise --obj --freestanding → boot.S → ld -T linker.ld → ELF32 容器
 set -eu
 
 cd "$(dirname "$0")"
@@ -14,7 +14,7 @@ done
 
 mkdir -p "$OUT"
 
-"$MORTISEC" --obj kernel.mortise -o "$OUT/kernel.o"
+"$MORTISEC" --obj --freestanding kernel.mortise -o "$OUT/kernel.o"
 gcc -c -m64 -nostdlib boot.S -o "$OUT/boot.o"
 
 # 先按 ELF64 链接；QEMU 的 multiboot 加载器只收 32 位 ELF，再把最终镜像

@@ -10719,36 +10719,78 @@ static int text_refs_symbol(const char *src, const char *sym)
     return 0;
 }
 
-/* 库单元元数据：是否引用应用侧运行时符号 */
-static int emitted_runtime_refs(const char *src)
+/* 运行时符号表：`emit_runtime` 文本里行首的 `__` 标签（去重） */
+static char **runtime_symbol_list(int *count)
 {
-    if (!src) return 0;
     struct buf rt = {0};
     emit_runtime(&rt);
-    int used = 0;
-    if (rt.s) {
-        const char *p = rt.s;
-        while (*p && !used) {
-            const char *nl = strchr(p, '\n');
-            size_t len = nl ? (size_t)(nl - p) : strlen(p);
-            if (len > 3 && p[0] == '_' && p[1] == '_') {
-                const char *colon = (const char *)memchr(p, ':', len);
-                if (colon && (size_t)(colon - p) + 1 == len) {
+    char **out = NULL;
+    int n = 0, cap = 0;
+    const char *p = rt.s;
+    while (p && *p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 3 && p[0] == '_' && p[1] == '_') {
+            const char *colon = (const char *)memchr(p, ':', len);
+            if (colon && (size_t)(colon - p) + 1 == len) {
+                size_t sl = (size_t)(colon - p);
+                if (sl < 256) {
                     char sym[256];
-                    size_t sl = (size_t)(colon - p);
-                    if (sl < sizeof sym) {
-                        memcpy(sym, p, sl);
-                        sym[sl] = '\0';
-                        if (text_refs_symbol(src, sym)) used = 1;
+                    memcpy(sym, p, sl);
+                    sym[sl] = '\0';
+                    int dup = 0;
+                    for (int i = 0; i < n; i++)
+                        if (strcmp(out[i], sym) == 0) { dup = 1; break; }
+                    if (!dup) {
+                        if (n == cap) {
+                            cap = cap ? cap * 2 : 32;
+                            out = (char **)realloc(out, sizeof *out * (size_t)cap);
+                        }
+                        if (out) out[n++] = strdup(sym);
                     }
                 }
             }
-            if (!nl) break;
-            p = nl + 1;
         }
-        free(rt.s);
+        if (!nl) break;
+        p = nl + 1;
     }
-    return used;
+    free(rt.s);
+    *count = n;
+    return out;
+}
+
+static int runtime_ref_cmp(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+char **mc_codegen_runtime_refs(const char *src, int *count)
+{
+    char **syms = NULL;
+    int n = 0;
+    if (count) *count = 0;
+    if (!src) return NULL;
+    syms = runtime_symbol_list(&n);
+    char **hits = n > 0 ? (char **)calloc((size_t)n, sizeof *hits) : NULL;
+    int nh = 0;
+    for (int i = 0; i < n; i++) {
+        if (hits && text_refs_symbol(src, syms[i])) hits[nh++] = syms[i];
+        else free(syms[i]);
+    }
+    free(syms);
+    if (nh > 1) qsort(hits, (size_t)nh, sizeof *hits, runtime_ref_cmp);
+    if (count) *count = nh;
+    return hits;
+}
+
+/* 库单元元数据：是否引用应用侧运行时符号 */
+static int emitted_runtime_refs(const char *src)
+{
+    int n = 0;
+    char **refs = mc_codegen_runtime_refs(src, &n);
+    for (int i = 0; i < n; i++) free(refs[i]);
+    free(refs);
+    return n > 0;
 }
 
 static const char *vis_name(enum mc_access a)

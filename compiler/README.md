@@ -623,6 +623,8 @@
   ET_DYN 共享对象 + 运行期动态绑定 = **阶段 3**（见 `docs/07` 工具链一节）
   与 `mortise-spec.md` 第 15.4 节。
 
+- **freestanding 模式（`--freestanding`）**：仅允许与 `--obj` / `--emit` 组合，`--elf` / `--shared` / `--check` 等模式与裸开关为用法错误、退出码 2；强制库单元码生（不发射运行时与 `_start`，不走应用单元 GC 与文本层优化），定义 `main` 报错并提示入口由 `export` + 链接器 `-e` 指定；生成后复用 `dep runtime` 的引用扫描（`emit_runtime` 定义的符号集合，`__alloc` / `__free` / `__cleanup_top` / `__throw_clean` 等），引用任一运行时符号时报错、退出码 2、列出被引用符号且不写输出文件；无引用时正常产出，`.mortise` 元数据保持库单元行为（不额外删节）。已知未覆盖：`--elf` 组合、`.mortise` 是否省略、`main` 处理见 `docs/15`「待确认」
+
 - **符号身份与泛型实例（设计稿，待评审）** —— 记录四类**实测**问题
   （同身份重复定义 / 不同身份同名 / 同身份不同实现 / 两侧 mangle 不一致）、统一身份规则表、
   「单点生成优先 + 码生选项校验」的分阶段决策，以及可直接复现的实验命令。
@@ -631,7 +633,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2192 PASS / 52 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2216 PASS / 52 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -643,6 +645,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
 | `test-export-extern` | `export` / `extern`（规范 §19）：诊断、`--obj` 简单符号、C/汇编链接、`--lib` 元数据消费与 GC 根（`tests/tools/check-export-extern.py`）；纯算术导出函数省略清理帧、有清理需求对照保留、`dep runtime` 条件化、嵌套块按直接拥有变量决定清理帧/拥有型局部异常回绕析构、纯 while/for/switch 省略循环快照、循环块拥有型局部 break 跨块析构、`examples/kernel-min` 经 gcc/ld 重新链接 |
+| `test-freestanding` | freestanding 模式（`--freestanding`）：仅 `--obj` / `--emit` 的模式约束、纯导出单元 `nm -u` 为空且 `.mortise` 与库单元一致、`--emit` 库单元汇编形态、`new` / 拥有型局部与 `try/catch` 报错列出运行时符号且不写输出、`main` 报错（`tests/tools/check-freestanding.py`） |
 | `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（463 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、无拥有型变量的块不发射清理帧与 handler、含 `try`/`throw` 的块保留清理帧 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
@@ -686,6 +689,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 命令行模式：`mortisec run <入口.mor> [-- 程序参数...]`（本机编译并立即执行，退出码透传；Linux 宿主；**自动追加随附标准库目录**，`mortise run examples/wordcount.mortise -- file` 直接可用）、`mortisec build <入口.mor>`（同样自动追加随附标准库；`--elf` 输出到文件时自动加可执行位）、`mortisec <file>`（token 流）、`--parse`（AST）、`--symbols-json`（声明级符号 JSON + `namespaces` 命名空间索引，LSP/工具用）、`--refs-json`（语义引用 JSON：位置/声明/静态类型 + calls 调用边，LSP 精确定义/类型定义/重命名/调用层级用）、`--refs-doc-only`（`--refs-json` 只导出第一个输入文件（当前文档）的引用，额外输入仅用于声明定位；LSP 用，payload 从 ~0.9 MB 降到几百字节）、`--tokens-json`（词法 token JSON，LSP semanticTokens 用）、`--deps-json`（依赖 JSON：输入/自动并入源码/库 path、unit、boundsCheck 与依赖，构建选项 `gc` / `stdlib`，元数据 `abi`，以及逐文件 `imports`（`file`/`path`/`kind`/`line`/`unit`/`member`，`unit` 为 `files` 下标），构建工具集成用）、`--diagnostics-json`（诊断 JSON：`{"format":"mortise-diagnostics/1","warningsAsErrors":<bool>,"diagnostics":[{file,line,col,severity,message}]}` 输出到 stdout，隐含 `--check`（只与 check 组合）、与 `-o` 及其它 JSON/产物模式互斥；编辑器/CI 集成用）、`--check`（语义检查）、
 `--emit`（x86_64 汇编文本）、`--elf`（内置汇编器直接出可执行 ELF）、
 `--obj`（出**可链接目标文件** ET_REL；无 `main` 的单元按库单元编译并附 `.mortise` 元数据段）、
+`--freestanding`（仅配合 `--obj` / `--emit`：强制库单元码生，不发射运行时与 `_start`；`main` 与任何 `emit_runtime` 符号引用报错、退出码 2、列出符号且不写输出；`.mortise` 按库单元保留）、
 `--shared`（出 **ET_DYN 共享对象**，规范 15.4.3 的 `.lib` 形态）、
 `--lib <库对象|库名>`（读 `.mortise` 元数据作为外部声明表，规范 15.4 阶段 2；ET_REL 与 ET_DYN 都可读）、
 `--libdir <目录>`（`--lib` 给出的是库名时按此查找：`<dir>/<名>[.o|.lib]`）、

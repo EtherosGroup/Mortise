@@ -19,6 +19,9 @@ void mc_codegen_set_heap_size(long bytes);
 /* 库单元模式（规范 15.4.1）：不发射 `_start` 与运行时实现，运行时符号留作未定义外部引用
  * （由应用单元或 loader 提供），并额外发射 `.mortise` 元数据段 */
 void mc_codegen_set_library(int on);
+/* 生成文本引用的运行时符号：`emit_runtime` 定义的符号集合，与 `dep runtime` 同口径
+ * 返回 malloc 的符号名数组（按名字排序），*count 为个数；无引用返回 NULL */
+char **mc_codegen_runtime_refs(const char *src, int *count);
 /* 调试信息（`-g`/`--debug`）：产出 `.file`/`.loc` 汇编行号指令（DWARF `.debug_line` 的输入） */
 void mc_codegen_set_debug(int on);
 /* 汇编文本层函数体去重（ICF，P1）：程序单元默认开启；`--no-icf` 关闭，`-g` 自动跳过

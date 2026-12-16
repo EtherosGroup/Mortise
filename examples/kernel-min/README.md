@@ -1,6 +1,6 @@
 # kernel-min —— 最小内核样例与软件中断入口
 
-以 Mortise 顶层 `export` 函数作为内核入口，验证 `--obj` → `boot.S` → `ld -T` → QEMU 的真实路径；并演示汇编 stub 接管软件中断、按 SysV 调用 Mortise 导出的处理函数、`iretq` 返回。产物不链接 Mortise 运行时实现与 libc；`kmain` 与 `on_int` 都无清理帧需求，`kernel.o` 无未定义符号，`boot.S` 不提供运行时占位符号
+以 Mortise 顶层 `export` 函数作为内核入口，验证 `--obj --freestanding` → `boot.S` → `ld -T` → QEMU 的真实路径；并演示汇编 stub 接管软件中断、按 SysV 调用 Mortise 导出的处理函数、`iretq` 返回。`--freestanding` 在编译期拒绝运行时符号引用；产物不链接 Mortise 运行时实现与 libc；`kmain` 与 `on_int` 都无清理帧需求，`kernel.o` 无未定义符号，`boot.S` 不提供运行时占位符号
 
 ## 目录
 
@@ -9,7 +9,7 @@
 | `boot.S` | Multiboot v1 头、32 位入口、页表、PAE/LME/PG、64 位入口、IDT 与向量 0x80 门、`int $0x80` stub、调用 `kmain` / `on_int`、结果检查、isa-debug-exit |
 | `kernel.mortise` | 无 `main`；`kmain` 校验 magic 与 VGA；`on_int(u64 vec, u64* frame)` 校验向量与帧标记、写 `frame[1]`、返回 `0x2A` |
 | `linker.ld` | 加载基址 1 MiB；排列 `.text` / `.rodata` / `.data` / `.bss`；丢弃 `.mortise` |
-| `build.sh` | `mortisec --obj`、`gcc -c boot.S`、`ld -T`、`objcopy` 重封 ELF32、检查未定义符号与节表 |
+| `build.sh` | `mortisec --obj --freestanding`、`gcc -c boot.S`、`ld -T`、`objcopy` 重封 ELF32、检查未定义符号与节表 |
 | `run.sh` | QEMU 无头运行，检查退出码，输出 `KERNEL_OK` 或失败原因 |
 
 不在 `make test-examples` 的 `examples/*.mortise` 扫描范围；构建产物在本目录 `build/`
@@ -71,7 +71,7 @@ echo $?   # 85
 - 普通 `export` 函数作为内核入口，接收汇编传入的 `u64` 与指针
 - 汇编 stub 保存 15 个通用寄存器，按 SysV 调 `export` 的处理函数，恢复后 `iretq`
 - 软件 `int $0x80` 经 `.bss` 中的 IDT 进入 stub；处理函数可读写传入的帧
-- 处理函数与内核入口都可保持无运行时引用：`nm -u build/kernel.o` 为空
+- 处理函数与内核入口都可保持无运行时引用：`nm -u build/kernel.o` 为空，`--freestanding` 检查通过
 - `kmain`、中断处理函数、帧写回三类结果分开检查；失败原因有不同的 QEMU 退出码
 - 与现有 `ld` 链接脚本、`objcopy` ELF32 重封、`run.sh` 检查兼容
 
@@ -121,7 +121,7 @@ echo $?   # 85
 | 限制 | 实测 | 本样例的绕法 |
 | --- | --- | --- |
 | QEMU multiboot 只收 ELF32 | ELF64 直接 `-kernel` 报 `Cannot load x86-64 image, give a 32bit one.` | `ld` 先产 ELF64，`objcopy -O elf32-i386` 重封；`boot.S` 自己切长模式 |
-| 含清理需求的函数引用运行时符号 | `try/catch`、拥有型局部、复制类型形参等仍引用 `__cleanup_top` / `__throw_clean`（嵌套块仅在直接拥有需析构变量时发射块清理帧）；样例的 `kmain` / `on_int` 无清理需求，`nm -u` 无未定义符号 | `boot.S` 不提供占位符号；样例不使用 `try` / `throw` / 拥有型局部 |
+| 含清理需求的函数引用运行时符号 | `try/catch`、拥有型局部、复制类型形参等仍引用 `__cleanup_top` / `__throw_clean`（嵌套块仅在直接拥有需析构变量时发射块清理帧）；`--freestanding` 下这类单元编译期报错、退出码 2 并列出符号；样例的 `kmain` / `on_int` 无清理需求，`nm -u` 无未定义符号 | `boot.S` 不提供占位符号；样例不使用 `try` / `throw` / 拥有型局部 |
 | 无全局变量 | `public u64 counter = 0;` 是 `parse error: expected punctuation` | 状态放形参、定长栈数组与 `.bss` 汇编符号 |
 | 无 `volatile` | `volatile u64 x` 是 `parse error: expected punctuation` | MMIO 用 `sys::atomicStore/Load`；默认码生下直接 `*vga` 的写与回读也保留，但没有 `volatile` 保证 |
 | 整数不能转指针 | `(u8*)0xB8000` 报 `cannot cast 's32' to 'u8*'` | 指针由 `boot.S` 通过 `rsi` / `frame` 传入 |
@@ -129,7 +129,7 @@ echo $?   # 85
 | 无 `arch::` 特权指令与内联汇编 | `lidt` / `lgdt` / `int` / `iretq` / `outb` 只能在 `boot.S` 执行；Mortise 侧只有普通处理函数 | IDT、门描述符、stub 都写在汇编；处理函数用 `export` |
 | 无硬件中断 / TSS / IST / ring3 | `IF` 保持 0，未接 PIC / APIC；同特权级软件 `int $0x80` 可返回，不依赖 TSS；异常带错误码时栈布局不同 | 只演示 ring0 软件中断向量 `0x80`；硬件 IRQ、异常与用户态切换留给后续 |
 | 中断帧与 ABI 限制 | stub 保存 15 个通用寄存器，不保存 XMM / FPU；处理函数必须是 SysV 普通函数；IDT 只装一扇门 | 当前处理函数只做整数运算与内存写 |
-| `.mortise` 无运行期消费者 | 对象里有 `SHF_ALLOC` 的 `.mortise`（`path` / `unit` / `fn`；无运行时引用时省略 `dep runtime`） | `linker.ld` 用 `/DISCARD/` 丢弃；最终节表只有 `.text` / `.rodata` / `.bss` |
+| `.mortise` 无运行期消费者 | `--obj --freestanding` 仍按库单元发射带 `SHF_ALLOC` 的 `.mortise`（`path` / `unit` / `fn`；无运行时引用时省略 `dep runtime`） | `linker.ld` 用 `/DISCARD/` 丢弃；最终节表只有 `.text` / `.rodata` / `.bss` |
 | 只有前 2 MiB 恒等映射 | 当前镜像 `0x100000`–`0x10b010` | 增加 PDE 或在 `boot.S` 扩大映射；本样例不越界 |
 | 无串口输出 | QEMU 的 `-serial none`，VGA 写入在无头模式下不可见 | 成功与否由 VGA 回读、中断结果与 isa-debug-exit 判定 |
 

@@ -1035,6 +1035,8 @@ static void usage(const char *prog, FILE *out)
             "       --elf   : 可执行 ELF（ET_EXEC，需要 main）\n"
             "       --obj   : 可链接目标文件（ET_REL）；无 main 的单元按库单元编译\n"
             "                （规范 15.4.1）并附加 .mortise 元数据段\n"
+            "       --freestanding: 强制库单元码生（不发射运行时与 _start）；仅与 --obj / --emit 组合；\n"
+            "                定义 main 或引用运行时符号时报错（退出码 2，不写输出）\n"
             "       --shared: 共享对象（ET_DYN，规范 15.4.3 的 .lib 形态：.dynsym/.dynstr/.mortise）\n"
             "       --lib   : 读入库对象文件的 .mortise 元数据（规范 15.4 阶段 2）；\n"
             "                import 库符号不再需要库源码；--libdir 追加查找目录\n"
@@ -1690,6 +1692,7 @@ int main(int argc, char **argv)
      * `--lib <文件|名字>` 读入库对象文件的 `.mortise` 元数据作为外部声明表（规范 15.4 阶段 2） */
     int parse_mode = 0, symbols_json_mode = 0, refs_json_mode = 0, refs_doc_only = 0, tokens_json_mode = 0, deps_json_mode = 0, check_mode = 0, emit_mode = 0, elf_mode = 0, obj_mode = 0;
     int shared_mode = 0;   /* ET_DYN 共享对象（规范 15.4.3 的 `.lib` 产物形态） */
+    int freestanding = 0;   /* --freestanding：强制库单元码生 + 运行时引用检查 */
     int diagnostics_json_mode = 0;   /* --diagnostics-json：诊断以 JSON 输出到 stdout（隐含 --check） */
     int bounds_check = 0;
     /* 目标平台（`--target`）：host = Linux 宿主（默认，回归用）；tenon = Tenon 内核用户态
@@ -1735,6 +1738,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--elf") == 0) { elf_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--obj") == 0) { obj_mode = 1; any_mode = 1; }   /* ET_REL 目标文件（库单元 / 可链接单元） */
         else if (strcmp(a, "--shared") == 0) { shared_mode = 1; any_mode = 1; }   /* ET_DYN 共享对象（`.lib` 形态，规范 15.4.3） */
+        else if (strcmp(a, "--freestanding") == 0) freestanding = 1;   /* 强制库单元码生（仅 --obj / --emit） */
         else if (strcmp(a, "--bounds-check") == 0) bounds_check = 1;   /* 数组下标越界检查（调试） */
         else if (strcmp(a, "--target") == 0) {
             /* 目标平台：host（默认，Linux 宿主语义，测试用）/ tenon（Tenon 内核用户态） */
@@ -1822,6 +1826,14 @@ int main(int argc, char **argv)
         else if (a[0] == '-' && a[1]) { fprintf(stderr, "unknown option: %s\n", a); return 2; }
         else if (ninputs < MC_MAX_INPUTS) inputs[ninputs++] = a;
         else { fprintf(stderr, "too many input files\n"); return 2; }
+    }
+    /* --freestanding：只接受 --obj / --emit（不发射运行时与 _start） */
+    if (freestanding &&
+        (!(obj_mode || emit_mode) || elf_mode || shared_mode || check_mode || parse_mode ||
+         symbols_json_mode || refs_json_mode || refs_doc_only || tokens_json_mode ||
+         deps_json_mode || diagnostics_json_mode)) {
+        fprintf(stderr, "error: --freestanding is only valid with --obj or --emit\n");
+        return 2;
     }
     /* `mortise build`：仓库布局下自动追加随附标准库（用户给了 --stdlib 或 --lib 则不介入） */
     if (g_auto_stdlib_build && nstdlib_dirs == 0 && elf_mode && nlibs == 0) {
@@ -2016,6 +2028,13 @@ int main(int argc, char **argv)
         }
     }
 
+    /* freestanding：入口由 export + 链接器 -e 指定，main 不参与码生 */
+    if (freestanding && has_main(root)) {
+        fprintf(stderr, "error: --freestanding: unit has 'main' (no startup code or runtime is emitted)\n"
+                        "       hint: export the entry function and select it with the linker's -e\n");
+        return 2;
+    }
+
     int rc = 0;
     if (deps_json_mode) {
         printf("{\"format\":\"mortise-deps/1\",\"files\":[");
@@ -2120,7 +2139,7 @@ int main(int argc, char **argv)
             /* 规范 15.4.1：含 `main` → 可执行单元；无 `main` → 库单元（`.lib`）
              * 库单元不发射 `_start`/运行时实现（运行时符号留作未定义引用，由应用单元提供），
              * 并额外发射 `.mortise` 元数据段 */
-            int is_lib = !has_main(root);
+            int is_lib = freestanding ? 1 : !has_main(root);
             /* `--gc`：程序单元（--elf 且有 main）删除不可达顶层函数；库单元保留全部导出 */
             if (gc_functions && (elf_mode || emit_mode) && !is_lib) {
                 gc_load_texts(inputs, ninputs);
@@ -2154,39 +2173,58 @@ int main(int argc, char **argv)
                 char *asm_text = mc_codegen(root);
                 if (!asm_text) { fprintf(stderr, "codegen failed\n"); rc = 1; }
                 else {
-                    FILE *out = stdout;
-                    if (outpath && !(out = fopen(outpath, "wb"))) {
-                        fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
-                        out = NULL;   /* 打开失败：收尾处不能 fclose(NULL)（此前会段错误、rc=139） */
-                    } else if (elf_mode || obj_mode || shared_mode) {
-                        char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
-                        int aerr;
-                        if (target == MC_TARGET_WINDOWS)
-                            aerr = mc_pe_assemble(asm_text, strlen(asm_text), &elf, &elflen,
-                                                  errbuf, sizeof errbuf);
-                        else {
-                            mc_elf_set_target(target);
-                            aerr = shared_mode
-                                ? mc_elf_assemble_shared(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
-                                : (obj_mode
-                                    ? mc_elf_assemble_obj(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
-                                    : mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf));
+                    int rt_bad = 0;
+                    if (freestanding) {
+                        int nrt = 0;
+                        char **rtrefs = mc_codegen_runtime_refs(asm_text, &nrt);
+                        if (nrt > 0) {
+                            fprintf(stderr, "error: --freestanding: unit references runtime symbols:");
+                            for (int ri = 0; ri < nrt; ri++)
+                                fprintf(stderr, "%s%s", ri ? ", " : " ", rtrefs[ri]);
+                            fprintf(stderr, "\n");
+                            rt_bad = 1;
                         }
-                        if (aerr != 0) {
-                            fprintf(stderr, "assemble failed: %s\n", errbuf);
-                            rc = 1;
-                        } else {
-                            if (fwrite(elf, 1, elflen, out) != elflen) { fprintf(stderr, "write failed\n"); rc = 1; }
-                            free(elf);
-                        }
+                        for (int ri = 0; ri < nrt; ri++) free(rtrefs[ri]);
+                        free(rtrefs);
+                    }
+                    if (rt_bad) {
+                        free(asm_text);
+                        rc = 2;
                     } else {
-                        fputs(asm_text, out);
+                        FILE *out = stdout;
+                        if (outpath && !(out = fopen(outpath, "wb"))) {
+                            fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
+                            out = NULL;   /* 打开失败：收尾处不能 fclose(NULL)（此前会段错误、rc=139） */
+                        } else if (elf_mode || obj_mode || shared_mode) {
+                            char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
+                            int aerr;
+                            if (target == MC_TARGET_WINDOWS)
+                                aerr = mc_pe_assemble(asm_text, strlen(asm_text), &elf, &elflen,
+                                                      errbuf, sizeof errbuf);
+                            else {
+                                mc_elf_set_target(target);
+                                aerr = shared_mode
+                                    ? mc_elf_assemble_shared(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
+                                    : (obj_mode
+                                        ? mc_elf_assemble_obj(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf)
+                                        : mc_elf_assemble(asm_text, strlen(asm_text), &elf, &elflen, errbuf, sizeof errbuf));
+                            }
+                            if (aerr != 0) {
+                                fprintf(stderr, "assemble failed: %s\n", errbuf);
+                                rc = 1;
+                            } else {
+                                if (fwrite(elf, 1, elflen, out) != elflen) { fprintf(stderr, "write failed\n"); rc = 1; }
+                                free(elf);
+                            }
+                        } else {
+                            fputs(asm_text, out);
+                        }
+                        if (out && out != stdout) {
+                            fclose(out);
+                            if (elf_mode && outpath) chmod(outpath, 0755);
+                        }
+                        free(asm_text);
                     }
-                    if (out && out != stdout) {
-                        fclose(out);
-                        if (elf_mode && outpath) chmod(outpath, 0755);
-                    }
-                    free(asm_text);
                 }
             }
         }
