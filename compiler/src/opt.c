@@ -213,6 +213,13 @@ static void classify(struct insn *in)
     if (strcmp(m, "mov") == 0 || strcmp(m, "movzx") == 0 || strcmp(m, "movsx") == 0 ||
         strcmp(m, "movsxd") == 0) {
         if (in->nop != 2) { in->known = 0; in->barrier = 1; return; }
+        /* mov r64, crN / mov crN, r64：控制寄存器不在寄存器模型里，保守整函数跳过 */
+        {
+            const char *t0 = in->op[0].text, *t1 = in->op[1].text;
+            int cr0 = t0 && t0[0] == 'c' && t0[1] == 'r' && t0[2] >= '0' && t0[2] <= '4' && !t0[3];
+            int cr1 = t1 && t1[0] == 'c' && t1[1] == 'r' && t1[2] >= '0' && t1[2] <= '4' && !t1[3];
+            if (cr0 || cr1) { in->known = 0; in->barrier = 1; return; }
+        }
         addr_regs(&in->op[0], &in->rd);
         if (in->op[0].kind == OP_REG) {
             in->wr |= 1u << in->op[0].reg;
@@ -363,6 +370,19 @@ static void classify(struct insn *in)
     }
     if (strcmp(m, "pause") == 0 || strcmp(m, "mfence") == 0 || strcmp(m, "lfence") == 0 ||
         strcmp(m, "sfence") == 0 || strcmp(m, "endbr64") == 0) {
+        return;
+    }
+    /* 系统/串口/特权指令：读写不可建模的状态、或依赖处理器副作用，一律保守
+     * （未知指令：不改写、不重排、不删，所在函数由码生标记整段跳过） */
+    if (strcmp(m, "in") == 0 || strcmp(m, "out") == 0 || strcmp(m, "rdmsr") == 0 ||
+        strcmp(m, "wrmsr") == 0 || strcmp(m, "cpuid") == 0 || strcmp(m, "rdtsc") == 0 ||
+        strcmp(m, "cli") == 0 || strcmp(m, "sti") == 0 || strcmp(m, "lgdt") == 0 ||
+        strcmp(m, "lidt") == 0 || strcmp(m, "ltr") == 0 || strcmp(m, "iretq") == 0 ||
+        strcmp(m, "int") == 0 || strcmp(m, "invlpg") == 0 || strcmp(m, "swapgs") == 0 ||
+        strcmp(m, "sysret") == 0 || strcmp(m, "sysretq") == 0 ||
+        strcmp(m, "pushfq") == 0 || strcmp(m, "popfq") == 0) {
+        in->known = 0;
+        in->barrier = 1;
         return;
     }
     if (strcmp(m, "call") == 0) {
@@ -3801,7 +3821,7 @@ static int opt_line_marker(const char *p, size_t n, const char *tag)
     return n - i >= tl && memcmp(p + i, tag, tl) == 0;
 }
 
-/* 易失访问函数由码生以 BEGIN/END 注释标出，交优化器整段原样跳过；
+/* 易失访问函数与 #asm 裸汇编函数由码生以 BEGIN/END 注释标出，交优化器整段原样跳过；
  * 其余函数按原流程优化（拆分点只落在函数体注释行，不改变段/标签语义） */
 char *mc_opt_apply(const char *src)
 {
@@ -3815,8 +3835,10 @@ char *mc_opt_apply(const char *src)
         int has_nl = (e < total);
         const char *line = src + pos;
         size_t len = e - pos;
-        int begin = opt_line_marker(line, len, "# MORTISE_VOLATILE_BEGIN");
-        int end = opt_line_marker(line, len, "# MORTISE_VOLATILE_END");
+        int begin = opt_line_marker(line, len, "# MORTISE_VOLATILE_BEGIN") ||
+                    opt_line_marker(line, len, "# MORTISE_ASM_BEGIN");
+        int end = opt_line_marker(line, len, "# MORTISE_VOLATILE_END") ||
+                  opt_line_marker(line, len, "# MORTISE_ASM_END");
         if (!frozen && begin) {
             if (cur_len) {
                 char *r = opt_apply_core(cur);

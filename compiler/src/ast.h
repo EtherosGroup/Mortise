@@ -160,6 +160,8 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     int is_generic_inst;                  /* 1 = 泛型函数的单态化实例（sema 生成，不参与骨架检查） */
     int generic_bad;                      /* 1 = 泛型声明本身已有诊断（调用点不再补级联错误） */
     int uses_volatile;                    /* 1 = 函数体含 volatile 访问（码生标记，优化器/ICF 跳过） */
+    int is_asm;                           /* 1 = #asm 裸汇编函数（body 为空，asm_body 为原始汇编文本） */
+    char *asm_body;                       /* #asm 函数体原文（花括号之间逐字保留） */
     struct mc_type *type;                 /* 字段/返回/transform 目标/from 来源 */
     char *name;
     struct mc_node *params;               /* mc_param 列表 */

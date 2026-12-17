@@ -8464,6 +8464,18 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         if (!fl) emit_global(b, weak_sym_emit, sym);
     }
     bfmt(b, "%s:\n", sym);
+    /* #asm 裸汇编函数：标签后逐字输出原文，不发射序言/尾声/清理帧/异常 handler；
+     * 标记区间交优化器与 ICF 整段跳过（注释行，汇编器/PE 均忽略） */
+    if (m->is_asm) {
+        braw(b, "# MORTISE_ASM_BEGIN\n");
+        if (m->asm_body && m->asm_body[0]) {
+            size_t bl = strlen(m->asm_body);
+            braw(b, m->asm_body);
+            if (bl && m->asm_body[bl - 1] != '\n') braw(b, "\n");
+        }
+        braw(b, "# MORTISE_ASM_END\n");
+        return;
+    }
     /* 易失访问所在函数整段交优化器/ICF 跳过（注释行，汇编器/PE 均忽略） */
     if (m->uses_volatile) braw(b, "# MORTISE_VOLATILE_BEGIN\n");
 

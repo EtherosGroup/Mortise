@@ -1,0 +1,14 @@
+package t;
+#asm public u64 asm_add(u64 a, u64 b) { mov rax, rdi; add rax, rsi; ret }
+#asm public u64 asm_twice(u64 x) { lea rax, [rdi + rdi]; ret }
+class Calc {
+    public Calc() { }
+    #asm public u64 times3(u64 x) { mov rax, rsi; imul rax, rax, 3; ret }
+}
+s32 main() {
+    Calc c = new Calc();
+    if (asm_add(20, 22) != 42) { return 1; }
+    if (asm_twice(21) != 42) { return 2; }
+    if (c.times3(14) != 42) { return 3; }
+    return 42;
+}

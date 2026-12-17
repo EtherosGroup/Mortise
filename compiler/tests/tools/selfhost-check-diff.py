@@ -599,6 +599,10 @@ SKIP = {
     # 编译器属性 #align / #section：原型词法与语法都不认识
     "tests/sema/attrs_errors.mortise": "编译器属性 #align/#section 原型未实现",
     "tests/codegen/attrs_layout_section.mortise": "编译器属性 #align/#section 原型未实现",
+    # #asm 裸汇编函数：原型词法与语法都不认识
+    "tests/sema/asm_ok.mortise": "编译器属性 #asm 原型未实现",
+    "tests/sema/asm_errors.mortise": "编译器属性 #asm 原型未实现",
+    "tests/codegen/asm_func_runtime.mortise": "编译器属性 #asm 原型未实现",
 }
 
 # --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，

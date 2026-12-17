@@ -137,3 +137,39 @@ add dword ptr [rip + __lk], 5
 sub qword ptr [rip + __lk], 1
 test qword ptr [rip + __lk], 1
 shl dword ptr [rip + __lk], 2
+# 内核/特权指令（#asm 需要）：端口 IO、MSR、CPUID/RDTSC、中断与段表、控制寄存器
+in al, 0x80
+in ax, 0x80
+in eax, 0x80
+in al, dx
+in ax, dx
+in eax, dx
+out 0x80, al
+out 0x80, ax
+out 0x80, eax
+out dx, al
+out dx, ax
+out dx, eax
+rdmsr
+wrmsr
+cpuid
+rdtsc
+cli
+sti
+hlt
+lgdt [rax]
+lgdt [rip + __lk]
+lidt [rbx + 8]
+ltr ax
+ltr [rax]
+iretq
+int 0x80
+invlpg [rax]
+mov rax, cr0
+mov r8, cr3
+mov cr4, rbx
+swapgs
+sysretq
+pushfq
+popfq
+pause

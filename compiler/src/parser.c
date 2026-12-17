@@ -587,6 +587,8 @@ struct mc_attr_set {
     int has_section;
     char *section;
     mc_src_loc section_loc;
+    int has_asm;
+    mc_src_loc asm_loc;
 };
 
 static int attr_section_char_ok(int c)
@@ -663,6 +665,14 @@ static void parse_compiler_attr(struct mc_parser *p, struct mc_attr_set *a)
         a->section = dups(st->text + 1, nlen);
         adv(p);
         expect_punct(p, OP_RPAREN);
+    } else if (strcmp(nm->text, "asm") == 0) {
+        if (a->has_asm) { set_err("duplicate '#asm' attribute on a declaration"); return; }
+        a->has_asm = 1;
+        a->asm_loc = hash ? hash->loc : nm->loc;
+        if (pcur(p, 0, OP_LPAREN)) {
+            set_err("compiler attribute '#asm' takes no arguments");
+            return;
+        }
     } else {
         char msg[160];
         snprintf(msg, sizeof msg, "unknown compiler attribute '#%s'", nm->text ? nm->text : "");
@@ -670,7 +680,7 @@ static void parse_compiler_attr(struct mc_parser *p, struct mc_attr_set *a)
     }
 }
 
-static void reject_attrs(struct mc_attr_set *a, const char *what)
+static void reject_attrs_ex(struct mc_attr_set *a, const char *what, int allow_asm)
 {
     if (!a) return;
     if (a->has_align) {
@@ -681,7 +691,25 @@ static void reject_attrs(struct mc_attr_set *a, const char *what)
         char msg[200];
         snprintf(msg, sizeof msg, "compiler attribute '#section' cannot be applied to %s", what);
         set_err(msg);
+    } else if (!allow_asm && a->has_asm) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "compiler attribute '#asm' cannot be applied to %s", what);
+        set_err(msg);
     }
+}
+static void reject_attrs(struct mc_attr_set *a, const char *what)
+{
+    reject_attrs_ex(a, what, 0);
+}
+
+/* '#asm' 与 '#align' 互斥（函数不得使用 '#align'） */
+static int reject_asm_align_combo(struct mc_attr_set *a)
+{
+    if (a && a->has_asm && a->has_align) {
+        set_err("compiler attributes '#asm' and '#align' cannot be combined (functions cannot use '#align')");
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------- 注解 ---------- */
@@ -762,6 +790,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         }
         break;
     }
+    if (reject_asm_align_combo(&attrs)) return NULL;
     /* export/extern 只用于顶层函数 */
     if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
         set_err(kcur(p, 0, MTC_KW_EXPORT)
@@ -772,7 +801,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 
     /* override <iface>::<method> <ret> <name>(params) {} */
     if (kcur(p, 0, MTC_KW_OVERRIDE)) {
-        reject_attrs(&attrs, "a class method");
+        reject_attrs(&attrs, "an 'override' method");
         /* `mc_override` 结构体没有访问/性质字段，这些修饰符只在此处校验
          * 规范 §7.5：override **继承接口方法的 public 权限** ⇒ 显式非 public 是错误
          * `final`/`abstract` 在 override 上无意义（可覆写性由接口声明决定） */
@@ -830,7 +859,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 
     /* 析构 ~Name() */
     if (pcur(p, 0, OP_TILDE)) {
-        reject_attrs(&attrs, "a class method");
+        reject_attrs(&attrs, "a destructor");
         adv(p);
         const mc_token *dn = expect_ident(p);
         struct mc_member *m = (struct mc_member *)mk(MCN_DESTRUCTOR, loc);
@@ -849,8 +878,8 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         ckpt_save(p, &ck);
         adv(p);
         struct mc_type *ty = parse_type(p);
-        if (!g_err && ty && pcur(p, 0, OP_LBRACE)) {
-            reject_attrs(&attrs, "a class method");
+        if (!g_err && ty && (pcur(p, 0, OP_LBRACE) || kcur(p, 0, MTC_ASM_BODY))) {
+            reject_attrs(&attrs, "a 'transform' method");
             struct mc_member *m = (struct mc_member *)mk(MCN_TRANSFORM, loc);
             m->access = access;
             m->type = ty;
@@ -865,8 +894,8 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         adv(p);
         struct mc_type *ty = parse_type(p);
         const mc_token *vn = (!g_err && ty) ? expect_ident(p) : NULL;
-        if (!g_err && ty && vn && pcur(p, 0, OP_LBRACE)) {
-            reject_attrs(&attrs, "a class method");
+        if (!g_err && ty && vn && (pcur(p, 0, OP_LBRACE) || kcur(p, 0, MTC_ASM_BODY))) {
+            reject_attrs(&attrs, "a 'from' method");
             struct mc_member *m = (struct mc_member *)mk(MCN_FROM, loc);
             m->access = access;
             m->type = ty;
@@ -886,8 +915,8 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         ckpt_save(p, &ck);
         adv(p);
         struct mc_type *ty = parse_type(p);
-        if (!g_err && ty && pcur(p, 0, OP_LBRACE)) {
-            reject_attrs(&attrs, "a class method");
+        if (!g_err && ty && (pcur(p, 0, OP_LBRACE) || kcur(p, 0, MTC_ASM_BODY))) {
+            reject_attrs(&attrs, "an 'iteration' declaration");
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = access;
             m->type = ty;
@@ -900,7 +929,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             return (struct mc_node *)m;
         }
         if (!g_err && ty && pcur(p, 0, OP_SEMI) && !had_acc) {
-            reject_attrs(&attrs, "a class method");
+            reject_attrs(&attrs, "an 'iteration' declaration");
             adv(p);
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = access;
@@ -912,7 +941,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     /* 构造函数：ident 紧跟 '(' 且名字==类名（或任意，宽松） */
     const mc_token *c0 = cur(p);
     if (c0 && c0->kind == MTC_IDENT && pcur(p, 1, OP_LPAREN)) {
-        reject_attrs(&attrs, "a class method");
+        reject_attrs(&attrs, "a constructor");
         struct mc_member *m = (struct mc_member *)mk(MCN_CONSTRUCTOR, loc);
         m->name = strdupz(c0);
         m->access = access;              /* 修饰符必须落到成员上（成员级可见性判定用，规范 6.2） */
@@ -939,8 +968,28 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         }
     }
     if (pcur(p, 0, OP_LPAREN)) {  /* 方法 */
-        reject_attrs(&attrs, "a class method");
+        reject_attrs_ex(&attrs, "a class method", 1);
         m->params = parse_params(p);
+        if (attrs.has_asm) {
+            if (m->generics) {
+                set_err("compiler attribute '#asm' cannot be applied to a generic method");
+                return (struct mc_node *)m;
+            }
+            if (is_abstract) {
+                set_err("compiler attribute '#asm' cannot be applied to an abstract method");
+                return (struct mc_node *)m;
+            }
+            if (!kcur(p, 0, MTC_ASM_BODY)) {
+                set_err("compiler attribute '#asm' requires a method body");
+                return (struct mc_node *)m;
+            }
+            m->is_asm = 1;
+            m->asm_body = dups(cur(p)->text ? cur(p)->text : "", cur(p)->len);
+            adv(p);
+            m->base.kind = MCN_METHOD;
+            (void)className;
+            return (struct mc_node *)m;
+        }
         if (pcur(p, 0, OP_LBRACE)) {
             m->body = parse_body_list(p);
         } else {
@@ -950,6 +999,10 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         m->base.kind = MCN_METHOD;
     } else {                      /* 字段 */
         m->base.kind = MCN_FIELD;
+        if (attrs.has_asm) {
+            set_err("compiler attribute '#asm' can only be applied to top-level functions and class methods (not class fields)");
+            return (struct mc_node *)m;
+        }
         if (attrs.has_section) {
             set_err("compiler attribute '#section' is only allowed on top-level functions and global data");
             return (struct mc_node *)m;
@@ -988,6 +1041,24 @@ static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access
     m->params = parse_params(p);
     m->is_export = is_export;
     m->is_extern = is_extern;
+    if (attrs && attrs->has_asm) {
+        if (is_extern) {
+            set_err("compiler attribute '#asm' cannot be applied to an 'extern' declaration (it has no body)");
+            return (struct mc_node *)m;
+        }
+        if (m->generics) {
+            set_err("compiler attribute '#asm' cannot be applied to a generic function");
+            return (struct mc_node *)m;
+        }
+        if (!kcur(p, 0, MTC_ASM_BODY)) {
+            set_err("compiler attribute '#asm' requires a function body");
+            return (struct mc_node *)m;
+        }
+        m->is_asm = 1;
+        m->asm_body = dups(cur(p)->text ? cur(p)->text : "", cur(p)->len);
+        adv(p);
+        return (struct mc_node *)m;
+    }
     if (is_extern) {
         /* 外部声明以 `;` 结束，body 留空（sema 不检查函数体、码生不发射） */
         if (pcur(p, 0, OP_LBRACE)) {
@@ -1841,6 +1912,12 @@ static struct mc_node *parse_global_decl(struct mc_parser *p, enum mc_access acc
 {
     const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
     if (annots) { set_err("annotations cannot be applied to a global declaration"); return NULL; }
+    if (attrs && attrs->has_asm) {
+        set_err(is_extern
+                ? "compiler attribute '#asm' cannot be applied to an 'extern' declaration"
+                : "compiler attribute '#asm' can only be applied to top-level functions and class methods (not global data)");
+        return NULL;
+    }
     if (attrs && (attrs->has_align || attrs->has_section)) {
         if (is_extern) {
             set_err("compiler attributes cannot be applied to an 'extern' declaration");
@@ -1978,6 +2055,7 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
             parse_compiler_attr(p, &attrs);
         } else break;
     }
+    if (reject_asm_align_combo(&attrs)) return NULL;
     int is_export = n_export, is_extern = n_extern;
     if (n_export && n_extern) {
         set_err(n_global
@@ -2021,6 +2099,10 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
     int is_final = n_final, is_copy = n_copy;
     if (n_abstract || kcur(p, 0, MTC_KW_CLASS) || kcur(p, 0, MTC_KW_INTERFACE) ||
         kcur(p, 0, MTC_KW_ENUM)) {
+        if (attrs.has_asm) {
+            set_err("compiler attribute '#asm' can only be applied to top-level functions and class methods (not class declarations)");
+            return NULL;
+        }
         if (attrs.has_section) {
             set_err("compiler attribute '#section' is only allowed on top-level functions and global data");
             return NULL;

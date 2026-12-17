@@ -20,6 +20,7 @@ enum mc_token_kind {
     MTC_AT,          /* @ */
     MTC_HASH,        /* #（编译器属性前缀） */
     MTC_PUNCT,       /* 一般标点/运算符（具体见 op 字段） */
+    MTC_ASM_BODY,    /* #asm 函数的原始汇编体（text = 花括号之间的原文） */
 
     /* 字面量 */
     MTC_IDENT,       /* 标识符（不含关键字的保留字） */

@@ -23,6 +23,8 @@ struct mc_lexer {
     unsigned    line;
     unsigned    col;
     int         err;      /* 出错标志 */
+    int         last_hash;  /* 上一个 token 是 '#'（识别 '#asm'） */
+    int         asm_pending; /* 已见 '#asm'，可列修改符/签名，等待函数体的 '{' */
     /* 错误信息缓冲（单次错误） */
     char        errbuf[256];
 };
@@ -81,6 +83,7 @@ const char *mc_token_kind_name(enum mc_token_kind k)
         case MTC_EOF: return "EOF";
         case MTC_AT: return "@";
         case MTC_HASH: return "#";
+        case MTC_ASM_BODY: return "asm_body";
         case MTC_PUNCT: return "punct";
         case MTC_IDENT: return "ident";
         case MTC_INT: return "int";
@@ -408,6 +411,68 @@ static mc_token lex_punct(mc_lexer *lx, mc_src_loc loc)
 
 /* ---------- 对外接口 ---------- */
 
+/* '#asm' 函数体：'{' 之后到配对的 '}' 之前逐字作为原文 token
+ * 扫描时跳过 # 行注释、C 风格块注释与双引号字符串（其中的花括号不算配对） */
+static mc_token lex_asm_body(mc_lexer *lx, mc_src_loc loc)
+{
+    lex_advance(lx);   /* '{' */
+    size_t start = lx->pos;
+    int depth = 1, block = 0, line_start = 1;
+    while (lx->pos < lx->len) {
+        int c = (unsigned char)lx->src[lx->pos];
+        if (block) {
+            if (c == '*' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == '/') {
+                lex_advance(lx); lex_advance(lx); block = 0; line_start = 0;
+            } else {
+                if (c == '\n') line_start = 1;
+                lex_advance(lx);
+            }
+            continue;
+        }
+        if (c == '/' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == '*') {
+            lex_advance(lx); lex_advance(lx); block = 1; line_start = 0; continue;
+        }
+        /* 行首 `//` 整行注释：与 GNU as Intel 语法的行首 `//` 一致 */
+        if (line_start && c == '/' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == '/') {
+            while (lx->pos < lx->len && lx->src[lx->pos] != '\n') lex_advance(lx);
+            continue;
+        }
+        if (c == '#') {
+            while (lx->pos < lx->len && lx->src[lx->pos] != '\n') lex_advance(lx);
+            continue;
+        }
+        if (c == '\n') { lex_advance(lx); line_start = 1; continue; }
+        if (c == ' ' || c == '\t' || c == '\r') { lex_advance(lx); continue; }
+        if (c == '"') {
+            line_start = 0;
+            lex_advance(lx);
+            while (lx->pos < lx->len) {
+                int d = (unsigned char)lx->src[lx->pos];
+                if (d == '\\' && lx->pos + 1 < lx->len) { lex_advance(lx); lex_advance(lx); continue; }
+                lex_advance(lx);
+                if (d == '"') break;
+            }
+            continue;
+        }
+        line_start = 0;
+        if (c == '{') depth++;
+        else if (c == '}') {
+            depth--;
+            if (depth == 0) break;
+        }
+        lex_advance(lx);
+    }
+    if (depth != 0) {
+        lx->asm_pending = 0;
+        lex_error(lx, "unterminated '#asm' function body");
+        return mk_token(lx, MTC_ASM_BODY, OP_NONE, "", 0, loc);
+    }
+    size_t end = lx->pos;
+    lex_advance(lx);   /* '}' */
+    lx->asm_pending = 0;
+    return mk_token(lx, MTC_ASM_BODY, OP_NONE, lx->src + start, end - start, loc);
+}
+
 /* 读取下一个 token（跳过空白/注释）。返回 token，调用者须 free 其 text */
 mc_token mc_lex_next_token(mc_lexer *lx)
 {
@@ -419,11 +484,26 @@ mc_token mc_lex_next_token(mc_lexer *lx)
         t.kind = MTC_EOF; t.loc = loc;
         return t;
     }
-    if (isalpha(c) || c == '_') return lex_ident_or_keyword(lx, loc);
-    if (isdigit(c)) return lex_number(lx, loc);
-    if (c == '\'') return lex_char_literal(lx, loc);
-    if (c == '"') return lex_string_literal(lx, loc);
-    return lex_punct(lx, loc);
+    if (lx->asm_pending && c == '{') return lex_asm_body(lx, loc);
+    mc_token t;
+    if (isalpha(c) || c == '_') t = lex_ident_or_keyword(lx, loc);
+    else if (isdigit(c)) t = lex_number(lx, loc);
+    else if (c == '\'') t = lex_char_literal(lx, loc);
+    else if (c == '"') t = lex_string_literal(lx, loc);
+    else t = lex_punct(lx, loc);
+    /* 识别 '#asm'：'#' 后紧跟标识符 asm（空白/注释不计）；
+     * 分号或无体成员结束修饰符待定状态，避免吞掉下一个声明的函数体 */
+    if (t.kind == MTC_HASH) {
+        lx->last_hash = 1;
+    } else {
+        if (lx->last_hash && t.kind == MTC_IDENT && t.text && strcmp(t.text, "asm") == 0)
+            lx->asm_pending = 1;
+        lx->last_hash = 0;
+        if (lx->asm_pending && t.kind == MTC_PUNCT &&
+            (t.op == OP_SEMI || t.op == OP_RBRACE))
+            lx->asm_pending = 0;
+    }
+    return t;
 }
 
 /* 词法错误查询：返回 1 表示出现错误 */

@@ -97,6 +97,8 @@ struct asctx {
     int real;                  /* 是否处于第二遍（编码） */
     struct asm_err *err;       /* 当前错误缓冲（未定义符号报错用） */
     int obj;                   /* 目标文件模式（ET_REL）：登记重定位、段基址全 0 */
+    int asm_line;              /* 当前处理的行号（1 起；错误信息追加位置） */
+    int block_comment;         /* 跨行的 C 风格块注释状态 */
     struct areloc *relocs;
 };
 
@@ -165,7 +167,7 @@ static void weak_sym(struct asctx *c, const char *name)
 static uint64_t here(struct asctx *c, struct abuf *cur) { return c->base[(int)c->cur] + cur->len; }
 
 /* ---------- 操作数 ---------- */
-enum otype { OT_REG, OT_XMM, OT_IMM, OT_MEM, OT_SYM };
+enum otype { OT_REG, OT_XMM, OT_IMM, OT_MEM, OT_SYM, OT_CR };
 struct oper {
     enum otype type;
     int reg;        /* 通用 0..7 或 xmm 0..7 */
@@ -293,6 +295,11 @@ static int parse_oper(const char *s, struct oper *o)
     o->base = -1; o->index = -1; o->size = 0;
     while (*s && isspace((unsigned char)*s)) s++;
     if (!*s) return -1;
+    /* 可选 '$' 立即数前缀（`int $0x80`）；GNU as 的 Intel 语法不带 '$' */
+    if (*s == '$' && (isdigit((unsigned char)s[1]) || s[1] == '-')) {
+        s++;
+        while (*s && isspace((unsigned char)*s)) s++;
+    }
     /* 立即数：用**无符号 64 位**解析 + 自己处理符号
      * strtoll 把 `mov rax, 18446744073709551615`（u64 上限）饱和成 INT64_MAX →
      * 位模式成 0x7FFF…（`shr rax, 63` 得 0，GNU as 得 1）—— 静默错值
@@ -336,6 +343,9 @@ static int parse_oper(const char *s, struct oper *o)
         tok[i] = 0;
         if (strncmp(tok, "xmm", 3) == 0 && isdigit((unsigned char)tok[3])) {
             o->type = OT_XMM; o->reg = atoi(tok + 3); return 0;
+        }
+        if (tok[0] == 'c' && tok[1] == 'r' && tok[2] >= '0' && tok[2] <= '4' && tok[3] == 0) {
+            o->type = OT_CR; o->reg = tok[2] - '0'; o->size = 8; return 0;
         }
         int sz; int rc = reg_code_and_size(tok, &sz);
         if (rc >= 0) { o->type = OT_REG; o->reg = rc; o->size = sz; return 0; }
@@ -447,7 +457,8 @@ static int byte_reg_needs_rex(const struct oper *o)
 static void emit_rex(struct abuf *ab, int w, const struct oper *regop, const struct oper *rmop)
 {
     int r = 0, b = 0, x = 0;
-    if (regop && regop->type == OT_REG && regop->reg >= 8) r = 1;
+    if (regop && ((regop->type == OT_REG && regop->reg >= 8) ||
+                  (regop->type == OT_CR && regop->reg >= 8))) r = 1;
     if (rmop) {
         if (rmop->type == OT_REG && rmop->reg >= 8) b = 1;
         else if (rmop->type != OT_XMM) {
@@ -801,6 +812,19 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     if (strcmp(op, "leave") == 0) { apush(ab, 0xC9); return; }
     if (strcmp(op, "hlt") == 0) { apush(ab, 0xF4); return; }
     if (strcmp(op, "syscall") == 0) { apush(ab, 0x0F); apush(ab, 0x05); return; }
+    if (strcmp(op, "rdmsr") == 0) { apush(ab, 0x0F); apush(ab, 0x32); return; }
+    if (strcmp(op, "wrmsr") == 0) { apush(ab, 0x0F); apush(ab, 0x30); return; }
+    if (strcmp(op, "cpuid") == 0) { apush(ab, 0x0F); apush(ab, 0xA2); return; }
+    if (strcmp(op, "rdtsc") == 0) { apush(ab, 0x0F); apush(ab, 0x31); return; }
+    if (strcmp(op, "cli") == 0) { apush(ab, 0xFA); return; }
+    if (strcmp(op, "sti") == 0) { apush(ab, 0xFB); return; }
+    if (strcmp(op, "swapgs") == 0) { apush(ab, 0x0F); apush(ab, 0x01); apush(ab, 0xF8); return; }
+    if (strcmp(op, "sysret") == 0 || strcmp(op, "sysretq") == 0) {
+        apush(ab, 0x48); apush(ab, 0x0F); apush(ab, 0x07); return;
+    }
+    if (strcmp(op, "iretq") == 0) { apush(ab, 0x48); apush(ab, 0xCF); return; }
+    if (strcmp(op, "pushfq") == 0) { apush(ab, 0x9C); return; }
+    if (strcmp(op, "popfq") == 0) { apush(ab, 0x9D); return; }
 
     const char *rs = s;
     while (*rs && !isspace((unsigned char)*rs)) rs++;
@@ -831,9 +855,90 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     if (a.type == OT_MEM && !b_ok && !a.size) a.size = 8;   /* inc [mem] 默认 qword */
     if ((strcmp(op, "inc") == 0 || strcmp(op, "dec") == 0) && a.type == OT_MEM && !a.size) a.size = 8;
 
+    /* `int imm8`（CD ib） */
+    if (strcmp(op, "int") == 0) {
+        if (has2 || a.type != OT_IMM) { aerr(e, "int requires an 8-bit immediate operand"); return; }
+        if (a.imm < 0 || a.imm > 255) {
+            aerr(e, "int: immediate 0x%llx does not fit in 8 bits", (unsigned long long)a.imm);
+            return;
+        }
+        apush(ab, 0xCD);
+        int8_t q = (int8_t)a.imm; abytes(ab, &q, 1);
+        return;
+    }
+    /* `in` / `out`：8/16/32 位，端口为 imm8 或 dx */
+    if (strcmp(op, "in") == 0 || strcmp(op, "out") == 0) {
+        if (!has2) { aerr(e, "%s requires two operands", op); return; }
+        int is_in = strcmp(op, "in") == 0;
+        struct oper *dst = is_in ? &a : &b;   /* 数据寄存器 al/ax/eax */
+        struct oper *port = is_in ? &b : &a;  /* 端口 imm8 或 dx */
+        if (dst->type != OT_REG || dst->reg != 0 ||
+            (dst->size != 1 && dst->size != 2 && dst->size != 4)) {
+            aerr(e, "%s data operand must be al, ax or eax", op); return;
+        }
+        if (port->type == OT_IMM) {
+            /* 端口立即数按 8 位截断（与 GNU as 的 shortened to 8 bits 一致） */
+            if (dst->size == 2) apush(ab, 0x66);
+            if (is_in) apush(ab, dst->size == 1 ? 0xE4 : 0xE5);
+            else apush(ab, dst->size == 1 ? 0xE6 : 0xE7);
+            int8_t q = (int8_t)port->imm; abytes(ab, &q, 1);
+            return;
+        }
+        if (port->type == OT_REG && port->reg == 2 && port->size == 2) {
+            if (dst->size == 2) apush(ab, 0x66);
+            if (is_in) apush(ab, dst->size == 1 ? 0xEC : 0xED);
+            else apush(ab, dst->size == 1 ? 0xEE : 0xEF);
+            return;
+        }
+        aerr(e, "%s port operand must be dx or an 8-bit immediate", op);
+        return;
+    }
+    /* `lgdt` / `lidt` / `invlpg`：内存操作数 */
+    if (strcmp(op, "lgdt") == 0 || strcmp(op, "lidt") == 0) {
+        if (has2 || a.type != OT_MEM) { aerr(e, "%s requires a memory operand", op); return; }
+        emit_rex(ab, 0, NULL, &a);
+        apush(ab, 0x0F); apush(ab, 0x01);
+        enc_rm(c, ab, strcmp(op, "lgdt") == 0 ? 2 : 3, &a);
+        return;
+    }
+    if (strcmp(op, "invlpg") == 0) {
+        if (has2 || a.type != OT_MEM) { aerr(e, "invlpg requires a memory operand"); return; }
+        emit_rex(ab, 0, NULL, &a);
+        apush(ab, 0x0F); apush(ab, 0x01);
+        enc_rm(c, ab, 7, &a);
+        return;
+    }
+    /* `ltr r/m16`（0F 00 /3） */
+    if (strcmp(op, "ltr") == 0) {
+        if (has2 || (a.type != OT_REG && a.type != OT_MEM)) {
+            aerr(e, "ltr requires a register or memory operand"); return;
+        }
+        emit_rex(ab, 0, NULL, &a);
+        apush(ab, 0x0F); apush(ab, 0x00);
+        enc_rm(c, ab, 3, &a);
+        return;
+    }
+
 #define EMIT_OP(x) do { x } while (0)
 
     if (strcmp(op, "mov") == 0) {
+        /* 控制寄存器传送：0F 20 /r（读 CR）/ 0F 22 /r（写 CR），r64 与 CR 同宽 */
+        if (a.type == OT_CR || (b_ok && b.type == OT_CR)) {
+            if (a.type == OT_CR && b_ok && b.type == OT_REG && b.size == 8) {
+                emit_rex(ab, 0, &a, &b);
+                apush(ab, 0x0F); apush(ab, 0x22);
+                enc_rm(c, ab, a.reg, &b);
+                return;
+            }
+            if (a.type == OT_REG && a.size == 8 && b_ok && b.type == OT_CR) {
+                emit_rex(ab, 0, &b, &a);
+                apush(ab, 0x0F); apush(ab, 0x20);
+                enc_rm(c, ab, b.reg, &a);
+                return;
+            }
+            aerr(e, "mov control-register operands require r64 and cr0..cr4");
+            return;
+        }
         if (a.type == OT_REG && !a.size) a.size = 8;
         if (b_ok && b.type == OT_REG && !b.size) b.size = a.size ? a.size : 8;
         /* mov reg/mem, imm */
@@ -1226,13 +1331,79 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
 }
 
 /* ---------- 两遍主流程 ---------- */
+static void asm_err_line(struct asctx *c, struct asm_err *e)
+{
+    if (!e->buf[0] || strstr(e->buf, "(line ")) return;
+    size_t l = strlen(e->buf);
+    if (l < sizeof e->buf - 1)
+        snprintf(e->buf + l, sizeof e->buf - l, " (line %d)", c->asm_line);
+}
+
+/* 一行可含多条以 ';' 分隔的语句（#asm 原文常见写法）；'#' 起为行注释，
+ * C 风格块注释可跨行。字符串字面量与方括号内的 ';'、'#'、注释符按原文保留 */
 static void process_line(struct asctx *c, const char *line, int real, struct asm_err *e)
 {
-    g_imm_overflow = 0;
-    process_line_inner(c, line, real, e);
-    if (g_imm_overflow && !e->buf[0]) {
-        aerr(e, "immediate exceeds 64 bits");
-        c->err = e;
+    if (!c->block_comment) {
+        const char *lp = line;
+        while (*lp == ' ' || *lp == '\t' || *lp == '\r') lp++;
+        if (lp[0] == '/' && lp[1] == '/') return;   /* 行首 // 整行注释 */
+    }
+    char buf[2048];
+    size_t bn = 0; int q = 0;
+    for (const char *p = line; *p && bn < sizeof buf - 1; p++) {
+        if (c->block_comment) {
+            if (*p == '*' && p[1] == '/') { c->block_comment = 0; p++; }
+            continue;
+        }
+        if (q) {
+            buf[bn++] = *p;
+            if (*p == '\\' && p[1] && bn < sizeof buf - 1) { buf[bn++] = p[1]; p++; }
+            else if (*p == '"') q = 0;
+            continue;
+        }
+        if (*p == '"') { q = 1; buf[bn++] = *p; continue; }
+        if (*p == '/' && p[1] == '*') { c->block_comment = 1; p++; continue; }
+        if (*p == '#') break;
+        buf[bn++] = *p;
+    }
+    buf[bn] = 0;
+    const char *lead = buf;
+    while (*lead && isspace((unsigned char)*lead)) lead++;
+    if (*lead == '#') {
+        g_imm_overflow = 0;
+        process_line_inner(c, buf, real, e);
+        if (g_imm_overflow && !e->buf[0]) { aerr(e, "immediate exceeds 64 bits"); c->err = e; }
+        asm_err_line(c, e);
+        return;
+    }
+    char seg[2048]; size_t sn = 0; int q2 = 0, depth = 0;
+    for (size_t i = 0;; i++) {
+        char ch = buf[i];
+        int split = (ch == 0) || (ch == ';' && !q2 && depth == 0);
+        if (split) {
+            seg[sn] = 0;
+            const char *t = seg;
+            while (*t && isspace((unsigned char)*t)) t++;
+            if (*t) {
+                g_imm_overflow = 0;
+                process_line_inner(c, t, real, e);
+                if (e->buf[0]) { asm_err_line(c, e); return; }
+                if (g_imm_overflow) { aerr(e, "immediate exceeds 64 bits"); c->err = e; asm_err_line(c, e); return; }
+            }
+            sn = 0;
+            if (!ch) break;
+            continue;
+        }
+        if (q2) {
+            if (sn < sizeof seg - 1) seg[sn++] = ch;
+            if (ch == '\\' && buf[i + 1]) { if (sn < sizeof seg - 1) seg[sn++] = buf[i + 1]; i++; continue; }
+            if (ch == '"') q2 = 0;
+            continue;
+        }
+        if (ch == '"') { q2 = 1; if (sn < sizeof seg - 1) seg[sn++] = ch; continue; }
+        if (ch == '[') depth++;
+        else if (ch == ']' && depth > 0) depth--;
+        if (sn < sizeof seg - 1) seg[sn++] = ch;
     }
 }
 
@@ -1240,10 +1411,13 @@ static void process_line(struct asctx *c, const char *line, int real, struct asm
 static int run_pass(struct asctx *c, const char *src, int real, struct asm_err *e)
 {
     c->cur = S_TEXT;   /* 每遍都从 .text 开始（上一遍结束时停留在最后一个 .section） */
+    c->block_comment = 0;
     const char *p = src; char line[2048];
+    int lineno = 1;
     while (*p) {
         size_t i = 0; while (*p && *p != '\n' && i < sizeof line - 1) line[i++] = *p++; line[i] = 0;
         if (*p == '\n') p++;
+        c->asm_line = lineno++;
         process_line(c, line, real, e); if (e->buf[0]) return -1;
     }
     return 0;
@@ -1707,15 +1881,32 @@ static char *replace_hlt(char *src, size_t srclen)
         ? "    mov edi, eax\n    mov eax, 28\n    syscall\n"
         : "    mov edi, eax\n    mov eax, 60\n    syscall\n";
     size_t pl = strlen(pat), rl = strlen(rep);
-    size_t n = 0;
-    for (size_t i = 0; i + pl <= srclen; i++) if (strncmp(src + i, pat, pl) == 0) n++;
-    if (!n) return src;
-    size_t cap = srclen + 1 + n * (rl - pl) + 1;
+    /* 统计需替换处（# 标记区间内的 #asm 原文不替换：作者的 hlt 保持原编码） */
+    int in_asm = 0; size_t cnt = 0;
+    for (size_t p = 0; p < srclen;) {
+        size_t e = p; while (e < srclen && src[e] != '\n') e++;
+        size_t ll = e - p;
+        if (ll >= 19 && strncmp(src + p, "# MORTISE_ASM_BEGIN", 19) == 0) in_asm = 1;
+        else if (ll >= 17 && strncmp(src + p, "# MORTISE_ASM_END", 17) == 0) in_asm = 0;
+        else if (!in_asm && ll == 7 && e < srclen && strncmp(src + p, pat, 8) == 0) cnt++;
+        p = e + (e < srclen ? 1 : 0);
+    }
+    if (!cnt) return src;
+    size_t cap = srclen + 1 + cnt * (rl > pl ? rl - pl : 0) + 1;
     char *tmp = (char *)malloc(cap);
     size_t o = 0;
-    for (size_t i = 0; i < srclen;) {
-        if (strncmp(src + i, pat, pl) == 0) { memcpy(tmp + o, rep, rl); o += rl; i += pl; }
-        else tmp[o++] = src[i++];
+    in_asm = 0;
+    for (size_t p = 0; p < srclen;) {
+        size_t e = p; while (e < srclen && src[e] != '\n') e++;
+        size_t ll = e - p;
+        if (ll >= 19 && strncmp(src + p, "# MORTISE_ASM_BEGIN", 19) == 0) in_asm = 1;
+        else if (ll >= 17 && strncmp(src + p, "# MORTISE_ASM_END", 17) == 0) in_asm = 0;
+        else if (!in_asm && ll == 7 && e < srclen && strncmp(src + p, pat, 8) == 0) {
+            memcpy(tmp + o, rep, rl); o += rl; p = e + 1; continue;
+        }
+        size_t n = e - p + (e < srclen ? 1 : 0);
+        memcpy(tmp + o, src + p, n); o += n;
+        p = e + (e < srclen ? 1 : 0);
     }
     free(src);
     tmp[o] = 0;

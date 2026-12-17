@@ -317,6 +317,12 @@ void mc_ast_print(const struct mc_node *root, int level)
                             if (mb->type) dump_type(mb->type);
                             if (mb->name) printf(" %s", mb->name);
                             dump_params(mb->params);
+                            if (mb->is_asm) {
+                                printf(" asm {");
+                                if (mb->asm_body) fputs(mb->asm_body, stdout);
+                                fputs("}\n", stdout);
+                                break;
+                            }
                             if (mb->body) {
                                 printf(" {\n");
                                 if (mb->body) dump_stmt_list(mb->body, 2);
@@ -393,7 +399,11 @@ void mc_ast_print(const struct mc_node *root, int level)
                 if (mb->type) dump_type(mb->type);
                 if (mb->name) printf(" %s", mb->name);
                 dump_params(mb->params);
-                if (it->kind == MCN_METHOD && !mb->is_extern) {
+                if (it->kind == MCN_METHOD && mb->is_asm) {
+                    fputs(" asm {", stdout);
+                    if (mb->asm_body) fputs(mb->asm_body, stdout);
+                    fputs("}\n", stdout);
+                } else if (it->kind == MCN_METHOD && !mb->is_extern) {
                     printf(" {\n");
                     if (mb->body) dump_stmt_list(mb->body, 1);
                     pad(0); fputs("}\n", stdout);
@@ -933,6 +943,8 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->is_abstract = s->is_abstract;
             d->abstract_explicit = s->abstract_explicit;
             d->uses_volatile = s->uses_volatile;
+            d->is_asm = s->is_asm;
+            d->asm_body = s->asm_body ? strdup(s->asm_body) : NULL;
             d->name = s->name ? strdup(s->name) : NULL;
             d->attr_section_name = s->attr_section_name ? strdup(s->attr_section_name) : NULL;
             /* 签名是**声明签名**（含类型参数名）：符号/槽键与调用点按声明成员算出的值一致 */

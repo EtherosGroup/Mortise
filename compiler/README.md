@@ -61,6 +61,15 @@
 - 元数据 **ABI 4 起**：新增 `calign` / `fsec`，`var` 节名可为自定义节（ABI 5 沿用并新增 `volatile:` 前缀）；读取侧拒绝 ABI 2/3/4 旧库
 - 回归 `make test-attrs`（`tests/tools/check-attrs.py`）与 `tests/sema/attrs_errors` / `tests/codegen/attrs_layout_section`；限制与待确认见 `docs/15` §7.5
 
+**`#asm` 裸汇编函数与内核指令（规范 §25；第一批，已测试）**
+
+- `#asm` 声明修饰符：顶层函数（含 `export`）与普通类方法（`this` 在 `rdi`）的函数体是原始汇编文本，标签后逐字输出，不发射序言 / 尾声 / 函数清理帧 / 异常 handler（naked，`ret` 由作者写）；指令以换行或 `;` 分隔，`#` 到行尾为行注释、`/* */` 为块注释、行首 `//` 为整行注释（与 GNU as Intel 语法一致）
+- 拒绝构造器、析构器、`transform` / `from` / `override` / `iteration`、抽象方法、泛型函数 / 方法、`extern`、与 `#align` 组合以及类 / 字段 / 全局数据位置；`#section` 可用于顶层 `#asm` 函数；`#asm` 其余修饰符任意顺序
+- 符号 / 命名空间 / `export` / `--gc` 根 / `--lib` 元数据（`fn` / `exp` / `fsec`，ABI 仍为 5）与普通函数一致；`--freestanding` 运行时引用扫描覆盖原文；`--emit` / `--elf` / `--obj` / `--shared` 四条路径均可产出
+- 码生在原文两侧发 `# MORTISE_ASM_BEGIN` / `# MORTISE_ASM_END`：`opt.c` 整段跳过标记区间、`icf.c` 钉住含标记区间的块（两个同形 `#asm` 函数不合并）；优化器把新增系统 / 特权指令与 `mov crN` 归为未知保守处理
+- 内置汇编器在 `elf.c` 新增（编码与 GNU as 一致）：`in` / `out`（8/16/32 位、imm8 或 `dx`）、`rdmsr` / `wrmsr`、`cpuid`、`rdtsc`、`cli` / `sti`、`hlt`、`lgdt` / `lidt`、`ltr`、`iretq`、`int imm8`（另接受 `int $0x80`）、`invlpg`、`mov r64, cr0..cr4` / `mov cr0..cr4, r64`、`swapgs`、`sysret`（别名 `sysretq`）、`pushfq` / `popfq`、`pause` 与 `[reg]` / `[reg ± imm]` / `[rip + sym]` 内存操作数；`--emit` 交 GNU as 路径逐字输出原文
+- 回归 `make test-asm-func`（`tests/tools/check-asm-func.py`）、`make test-asm-encoding`（`tests/asm/encoding_cases.txt` 新增用例）与 `tests/sema/asm_*` / `tests/codegen/asm_func_runtime`；实现口径见 `docs/07` §2.10，限制与待确认见 `docs/15` §7.3
+
 **后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
 
 > **现状（稳定摘要）**：码生直接发 x86_64 汇编，两条路径都可出可执行文件 ——
@@ -649,7 +658,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2410 PASS / 52 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2479 PASS / 52 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -664,8 +673,9 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-globals` | 全局数据 / `readonly` / 指针整数互转 / ABI 5 元数据（规范 §20–§23，`tests/tools/check-globals.py`）：标量读写与常量初值、`.data` / `.bss` / `.rodata` 段、字符串全局长度、数组长度头与 `arrLen`、`copy class` 零初始化、`final` / `readonly` 写入诊断、可变→只读传参、整数↔指针转换、`export` 数据经 C / 汇编链接运行、`extern` 数据与数组约定、`var` / `exp` / `ext` 行、ABI 5 拒绝 ABI 2 旧库、`--lib` 导入全局、`--gc` 保留 `export` 全局 |
 | `test-attrs` | 编译器属性 `#align` / `#section`（规范 §24，`tests/tools/check-attrs.py`）：字段填充与 `fld` 偏移、类对齐 `calign` / 类大小、全局对齐与 `var` align、`--emit` 自定义节文本、`--obj` 节头 / 符号节 / 元数据、`--elf` / `--shared` 自定义节、readonly 节 flags、GNU as 路径、`--gc`、属性与修饰符顺序组合、非法参数与不允许对象诊断 |
 | `test-volatile` | `volatile` 类型限定（规范 §22，`tests/tools/check-volatile.py`）：易失全局 / 数组 / 指针 / 字段 / 局部读写计数与优化跳过、普通函数优化对照、ICF 跳过、`--lib` ABI 5 `volatile:` 限定导入、`--gc`、`--target windows` |
+| `test-asm-func` | `#asm` 裸汇编函数（规范 §25，`tests/tools/check-asm-func.py`）：语法与修饰符顺序、运行期顶层函数 / 类方法（`--elf` 与 `--emit` 两路径）、`export` 经 C 链接运行、`--lib` 导出与消费、新指令编码与 GNU as 对拍、naked 无序言 / 尾声 / 清理帧、opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--obj` / `--shared`、负例诊断与体内 Mortise 语句由汇编器报错 |
 | `test-freestanding` | freestanding 模式（`--freestanding`）：仅 `--obj` / `--emit` 的模式约束、纯导出单元 `nm -u` 为空且 `.mortise` 与库单元一致、`--emit` 库单元汇编形态、`new` / 拥有型局部与 `try/catch` 报错列出运行时符号且不写输出、`main` 报错（`tests/tools/check-freestanding.py`） |
-| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（470 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
+| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（471 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、无拥有型变量的块不发射清理帧与 handler、含 `try`/`throw` 的块保留清理帧 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
