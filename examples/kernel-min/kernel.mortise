@@ -2,12 +2,16 @@
  * 最小内核样例入口与软件中断处理：multiboot magic、VGA、向量 0x80
  *
  * kmain 成功返回 0x2A；1 = magic 不符，2 = VGA 指针为空，3 = VGA 回读不符
+ * init_idt 成功返回 0；1 = setIdtGate 失败，2 = setIdtr 失败
  * on_int 失败返回 0xE1..0xE3；成功写 frame[1] 并返回 0x2A
  * VGA 与帧指针由 boot.S 传入：编译器拒绝整数到指针的转换
+ * IDT / IDTR 缓冲由 boot.S 在 .bss 分配并传入指针；load_idt 用 #asm 执行 lidt
  */
 
 package kernel.min;
 namespace boot;
+
+import mortise.arch.x86_64::*;
 
 public export u64 kmain(u64 magic, u32* vga) {
     u64[4] scratch;
@@ -24,6 +28,24 @@ public export u64 kmain(u64 magic, u32* vga) {
     if (sys::atomicLoad(vga) != 0x1F4B1F4F) return 3;
 
     return sys::atomicLoad(&scratch[0]) - magic + sys::atomicLoad(&scratch[1]) + 0x20;
+}
+
+/*
+ * 初始化 IDT：清空 256 项，装向量 0x80 的 64 位中断门（selector 0x08、IST 0、DPL 0），写 IDTR
+ * handler 为 boot.S 传入的 int80_stub 地址
+ */
+public export u64 init_idt(u8* idt, u8* idtr, u64 handler) {
+    s32 i = 0;
+    while (i < IDT_SIZE()) { idt[i] = 0; i = i + 1; }
+    if (!setIdtGate(idt + 0x80 * IDT_GATE_SIZE(), handler, 0x08, 0, IDT_TYPE_INTERRUPT())) return 1;
+    if (!setIdtr(idtr, (u64)idt, (u16)(IDT_SIZE() - 1))) return 2;
+    return 0;
+}
+
+/* 装载 IDTR；裸汇编 ret 由作者写 */
+#asm public export void load_idt(u8* idtr) {
+    lidt [rdi]
+    ret
 }
 
 /*

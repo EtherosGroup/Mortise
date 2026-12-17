@@ -30,6 +30,7 @@ fi
 case "$rc" in
     124) echo "KERNEL_FAIL 超时：QEMU 10s 内未退出" ;;
     3)   echo "KERNEL_FAIL multiboot magic 不符（kmain 返回 1）" ;;
+    103) echo "KERNEL_FAIL IDT / IDTR 初始化失败（init_idt 返回非 0）" ;;
     5)   echo "KERNEL_FAIL VGA 指针为空（kmain 返回 2）" ;;
     7)   echo "KERNEL_FAIL VGA 回读不符（kmain 返回 3）" ;;
     97)  echo "KERNEL_FAIL 中断未触发：处理函数未执行（退出码 97）" ;;

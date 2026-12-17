@@ -252,8 +252,8 @@ cd compiler && make test-stdlib     # tests/stdlib/*.files，两条代码路径
 
 ### 架构层 `mortise.arch`
 
-本项目自定义（Java 无对应包）：x86_64 编译器内建汇编入口。
+本项目自定义（Java 无对应包）：x86_64 编译器内建汇编入口与 IDT / GDT / TSS 布局助手。
 
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
-| `mortise/arch/x86_64.mortise` | `mortise.arch.x86_64` | 编译器内建 `asm(char[] code[, u64 a0..a5])` → `u64`（取 `rax`）与 `asmVoid(...)`（丢弃返回值）；`code` 必须是字符串字面量（Intel 语法，最后写 `ret`），调用点合成局部裸汇编函数并按 SysV 传参；内建声明不发射符号、不要求运行时；IDT / GDT / TSS 助手属后续批次 |
+| `mortise/arch/x86_64.mortise` | `mortise.arch.x86_64` | 编译器内建 `asm(char[] code[, u64 a0..a5])` → `u64`（取 `rax`）与 `asmVoid(...)`（丢弃返回值）；`code` 必须是字符串字面量（Intel 语法，最后写 `ret`），调用点合成局部裸汇编函数并按 SysV 传参；内建声明不发射符号、不要求运行时；IDT 门（16 字节）/ IDTR / GDTR（10 字节）/ GDT 条目（8 字节）/ TSS 描述符（16 字节）/ TSS64（104 字节）的尺寸、偏移、access / flags / 门类型常量与纯函数助手（`setIdtGate` / `setIdtr` / `setGdtr` / `setGdtEntry` / `setTssDescriptor` / `zeroTss` / `setTssRsp*` / `setTssIst` / `setTssIoMapBase` / `archLayoutCheck`）；只写调用方缓冲区，无全局自动构造，空指针与越界索引返回 false |

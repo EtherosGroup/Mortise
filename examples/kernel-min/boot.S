@@ -76,26 +76,15 @@ long_mode:
     andq $-16, %rsp
     cld
 
-    /* IDT：清 256 项，装向量 0x80 的 64 位中断门（DPL 0） */
+    /* IDT / IDTR：Mortise 侧 init_idt 清表、装向量 0x80 门并写 IDTR；load_idt 执行 lidt */
     leaq int_idt(%rip), %rdi
-    xorl %eax, %eax
-    movl $(256 * 16 / 8), %ecx
-    rep stosq
-
-    leaq int80_stub(%rip), %rax
-    leaq int_idt(%rip), %rdi
-    addq $(0x80 * 16), %rdi
-    movw %ax, 0(%rdi)                  /* offset 0-15 */
-    movw $0x08, 2(%rdi)                /* selector */
-    movb $0, 4(%rdi)                   /* IST = 0 */
-    movb $0x8E, 5(%rdi)                /* P=1，type=0xE */
-    shrq $16, %rax
-    movw %ax, 6(%rdi)                  /* offset 16-31 */
-    shrq $16, %rax
-    movl %eax, 8(%rdi)                 /* offset 32-63 */
-    movl $0, 12(%rdi)                  /* 保留 */
-    leaq int_idt_desc(%rip), %rax
-    lidt (%rax)
+    leaq int_idt_desc(%rip), %rsi
+    leaq int80_stub(%rip), %rdx
+    call init_idt
+    testq %rax, %rax
+    jne .Linit_fail
+    leaq int_idt_desc(%rip), %rdi
+    call load_idt
 
     /* kmain(u64 magic, u32* vga) */
     movl boot_magic(%rip), %edi
@@ -124,6 +113,10 @@ long_mode:
 
 .Lkmain_fail:
     /* rax = kmain 的失败返回值 */
+    jmp .Lexit
+.Linit_fail:
+    /* init_idt 失败：0x33，QEMU 退出码 103 */
+    movl $0x33, %eax
     jmp .Lexit
 .Lint_not_seen:
     movl $0x30, %eax

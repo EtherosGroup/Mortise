@@ -1806,7 +1806,7 @@ public u64 rdmsr_low(u32 msr) { mov ecx, edi; rdmsr; ret }
 
 ### 26.1 模块与签名
 
-模块文件：`stdlib/mortise/arch/x86_64.mortise`，`package mortise.arch; library namespace x86_64;`，导入路径 `mortise.arch.x86_64`。
+模块文件：`stdlib/mortise/arch/x86_64.mortise`，`package mortise.arch; library namespace x86_64;`，导入路径 `mortise.arch.x86_64`。模块同时导出 x86_64 IDT / GDT / TSS 布局常量与纯函数助手（§26.4）。
 
 | 签名 | 说明 |
 | --- | --- |
@@ -1835,8 +1835,70 @@ public u64 rdmsr_low(u32 msr) { mov ecx, edi; rdmsr; ret }
 - 文本层优化与 ICF：含标记区间的合成段整段跳过 / 钉住，两个同形调用点各自保留独立符号与原文
 - `--gc`：按调用点裁剪；被裁剪调用点不生成合成段
 - `--freestanding`：生成文本照常做运行时符号引用扫描；`asm` 原文中按名引用运行时符号同样计入并拒绝（注释内的不计）
-- 限制：仅 `u64` 参数、最多 6 个、`code` 必须字面量；无自动栈对齐 / 寄存器保存 / 清理帧；浮点自行处理；规范本批次不做 IDT / GDT / TSS 布局与构造助手
+- 限制：仅 `u64` 参数、最多 6 个、`code` 必须字面量；无自动栈对齐 / 寄存器保存 / 清理帧；浮点自行处理；规范本批次不做全局 IDT / GDT / TSS 自动构造（布局常量与纯函数助手见 §26.4）
 - 关键字表不变：`asm` / `asmVoid` / `x86_64` 不是关键字，仍可作为标识符
+
+### 26.4 IDT / GDT / TSS 布局与纯函数助手（第三批）
+
+同一模块导出布局常量访问函数（无全局数据）与纯函数助手。字节布局按 Intel SDM 64 位模式、小端；场景为 ring0 系统表构造，助手只写调用方提供的 `u8*` 缓冲区，无全局状态、无隐式初始化、无运行时依赖。
+
+**尺寸与偏移常量**
+
+| 常量组 | 函数 | 值 |
+| --- | --- | --- |
+| IDT 尺寸 | `IDT_ENTRIES()` / `IDT_GATE_SIZE()` / `IDT_SIZE()` | 256 / 16 / 4096 |
+| 表描述符尺寸 | `IDTR_SIZE()` / `GDTR_SIZE()` | 10 / 10 |
+| GDT / TSS 尺寸 | `GDT_ENTRY_SIZE()` / `TSS_DESC_SIZE()` / `TSS64_SIZE()` | 8 / 16 / 104 |
+| IDT 门字段 | `IDT_OFFSET_LOW()` / `IDT_SELECTOR()` / `IDT_IST()` / `IDT_TYPE_ATTR()` / `IDT_OFFSET_MID()` / `IDT_OFFSET_HIGH()` / `IDT_RESERVED()` | 0 / 2 / 4 / 5 / 6 / 8 / 12 |
+| IDTR / GDTR 字段 | `IDTR_LIMIT()` / `IDTR_BASE()` / `GDTR_LIMIT()` / `GDTR_BASE()` | 0 / 2 / 0 / 2 |
+| GDT 条目字段 | `GDT_LIMIT_LOW()` / `GDT_BASE_LOW()` / `GDT_BASE_MID()` / `GDT_ACCESS()` / `GDT_FLAGS()` / `GDT_BASE_HIGH()` | 0 / 2 / 4 / 5 / 6 / 7 |
+| TSS64 字段 | `TSS64_RESERVED0()` / `TSS64_RSP0()` / `TSS64_RSP1()` / `TSS64_RSP2()` / `TSS64_RESERVED1()` | 0 / 4 / 12 / 20 / 28 |
+| TSS64 IST | `TSS64_IST1()` … `TSS64_IST7()` | 36 / 44 / 52 / 60 / 68 / 76 / 84 |
+| TSS64 尾部 | `TSS64_RESERVED2()` / `TSS64_RESERVED3()` / `TSS64_IOMAP_BASE()` | 92 / 100 / 102 |
+| 查表 | `TSS64_RSP_OFFSET(idx)` / `TSS64_IST_OFFSET(idx)` | idx 0..2 / 1..7 的字段偏移；越界返回 -1 |
+
+**类型属性与 GDT 常量**
+
+| 常量组 | 函数 | 值 / 语义 |
+| --- | --- | --- |
+| IDT 门类型属性 | `IDT_TYPE_INTERRUPT()` / `IDT_TYPE_TRAP()` | 0x8E / 0x8F（P=1、DPL=0、64 位中断门 / 陷阱门） |
+| IDT 门 DPL | `IDT_TYPE_INTERRUPT_DPL(dpl)` / `IDT_TYPE_TRAP_DPL(dpl)` | DPL 取低 2 位；DPL 3 时为 0xEE / 0xEF |
+| GDT access | `GDT_ACCESS_PRESENT()` / `GDT_ACCESS_DPL(dpl)` | 0x80 / `(dpl & 3) << 5` |
+| GDT access | `GDT_ACCESS_DATA()` / `GDT_ACCESS_CODE()` / `GDT_ACCESS_USER_DATA()` / `GDT_ACCESS_USER_CODE()` | 0x92 / 0x9A / 0xF2 / 0xFA |
+| GDT access | `GDT_ACCESS_TSS()` / `GDT_ACCESS_TSS_BUSY()` | 0x89 / 0x8B（P=1、DPL=0、S=1、64 位 TSS） |
+| GDT flags 高 4 位 | `GDT_FLAG_GRANULARITY()` / `GDT_FLAG_DB()` / `GDT_FLAG_LONG()` / `GDT_FLAG_AVL()` | 0x80 / 0x40 / 0x20 / 0x10 |
+
+**字节布局**
+
+- IDT 门描述符 16 字节：`offset_low` u16 @0（handler 位 0..15）、`selector` u16 @2、`ist` u8 @4（位 2..0 为 IST，位 7..3 保留且清零）、`type_attr` u8 @5（P=bit7、DPL=bits6..5）、`offset_mid` u16 @6（handler 位 16..31）、`offset_high` u32 @8（handler 位 32..63）、`reserved` u32 @12（清零）
+- IDTR / GDTR 10 字节：`limit` u16 @0、`base` u64 @2；64 位模式下 `lgdt` / `lidt` 读取 10 字节，`sgdt` / `sidt` 写 10 字节；GDT / IDT 基址建议 8 字节对齐
+- GDT 条目 8 字节：`limit_low` u16 @0、`base_low` u16 @2、`base_mid` u8 @4、`access` u8 @5、`flags`（高 4 位）与 `limit_high`（低 4 位）@6、`base_high` u8 @7；base 为 32 位，limit 为 20 位
+- TSS 描述符 16 字节：低 8 字节同 GDT 条目（base 低 32 位）、@8..11 为 base 位 32..63（u32）、@12..15 保留且清零；access 用 `GDT_ACCESS_TSS()` / `GDT_ACCESS_TSS_BUSY()`
+- TSS64 104 字节：`reserved` 4 @0、`rsp0` u64 @4、`rsp1` u64 @12、`rsp2` u64 @20、`reserved` 8 @28、`ist1..ist7` u64 @36..84（步长 8）、`reserved` 8 @92、`reserved` 2 @100、`io_map_base` u16 @102
+
+**助手 API**
+
+| 签名 | 行为 |
+| --- | --- |
+| `bool setIdtGate(u8* entry, u64 handler, u16 selector, u8 ist, u8 typeAttr)` | 写 16 字节门；handler 拆到 offset_low / mid / high；reserved 清零；`ist > 7` 返回 false |
+| `bool setIdtr(u8* out, u64 base, u16 limit)` | 写 10 字节 IDTR（limit u16 @0、base u64 @2） |
+| `bool setGdtr(u8* out, u64 base, u16 limit)` | 写 10 字节 GDTR |
+| `bool setGdtEntry(u8* out, u32 base, u32 limit, u8 access, u8 flags)` | 写 8 字节 GDT 条目；limit 取低 20 位，flags 取高 4 位 |
+| `bool setTssDescriptor(u8* out, u64 base, u32 limit, u8 access, u8 flags)` | 写 16 字节 64 位 TSS 描述符；base 64 位，@12..15 清零 |
+| `bool zeroTss(u8* tss)` | 清零 TSS64 的 104 字节 |
+| `bool setTssRsp0(u8* tss, u64 rsp)` / `setTssRsp1` / `setTssRsp2` | 写 RSP0 / RSP1 / RSP2 |
+| `bool setTssRsp(u8* tss, s32 idx, u64 rsp)` | 写 RSP`idx`（0..2，越界返回 false） |
+| `bool setTssIst(u8* tss, s32 idx, u64 rsp)` | 写 IST`idx`（1..7，越界返回 false） |
+| `bool setTssIoMapBase(u8* tss, u16 off)` | 写 I/O map base 偏移（@102） |
+| `s32 archLayoutCheck()` | 布局常量自检；0 = 通过，非 0 = 首个不一致项编号 |
+
+**校验、纯函数与限制**
+
+- 空指针、`ist > 7`、RSP 索引越界（不在 0..2）、IST 索引越界（不在 1..7）时助手返回 `false` 且不写缓冲区；偏移查询函数越界返回 `-1`
+- 继承 `bool` 返回值仅表示参数校验与写入是否发生；不校验 selector / type_attr / base 的架构合法性
+- 助手无全局状态、无隐式初始化、无运行时依赖；不自动构造全局 IDT / GDT / TSS，不写 `u8` 缓冲区之外的内存；全局表、对齐与加载顺序由使用方管理
+- 装载描述符寄存器（`lgdt` / `lidt` / `ltr`）与建立 TSS / IST / ring3 仍由使用方用 `#asm` 或汇编执行；本批次不做 TSS 自动配置与 ring3 切换
+- 回归：`make test-arch-defs`（`tests/tools/check-arch-defs.py`）：常量值、各助手字节布局、非法参数、`--elf` 与 `--emit + gcc` 两条路径、`--obj --freestanding` 的 `nm -u` 为空、`--gc` 保留 / 裁剪
 
 ---
 

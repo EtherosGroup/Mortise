@@ -1,11 +1,16 @@
 /*
- * mortise.arch.x86_64 —— x86_64 编译器内建汇编入口
+ * mortise.arch.x86_64 —— x86_64 编译器内建汇编入口与系统表布局助手
  *
  * asm(code[, a0..a5]) / asmVoid(code[, a0..a5]) 是编译器内建声明：调用点合成一段
  * 局部裸汇编函数，code 为字符串字面量（Intel 语法，最后写 ret），code 之后的实参按
  * SysV 进 rdi/rsi/rdx/rcx/r8/r9；asm 取 rax，asmVoid 丢弃
  * 内建声明不发射符号、不进入 fn/ext 元数据（库元数据用 asmfn 行）
- * IDT / GDT / TSS 布局与构造助手属后续批次
+ *
+ * IDT / GDT / TSS 布局常量按 Intel SDM 64 位模式（小端）：
+ * IDT 门描述符 16 字节；IDTR / GDTR 10 字节；GDT 条目 8 字节；TSS 描述符 16 字节；TSS64 104 字节
+ * 64 位模式下 lgdt / lidt 读取 10 字节，GDT / IDT 基址建议 8 字节对齐
+ * 纯函数助手只写调用方提供的 u8* 缓冲区，无全局状态、无隐式初始化，不构造全局 IDT / GDT / TSS
+ * 助手对空指针与越界的 IST / RSP 索引返回 false 且不写缓冲区；字段偏移函数返回 -1 表示越界
  */
 
 package mortise.arch;
@@ -39,3 +44,332 @@ public extern void asmVoid(char[] code, u64 a0, u64 a1, u64 a2, u64 a3);
 public extern void asmVoid(char[] code, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4);
 
 public extern void asmVoid(char[] code, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
+
+/* ---- 尺寸 ---- */
+
+/* IDT 向量数（256） */
+public s32 IDT_ENTRIES() { return 256; }
+
+/* 单个 IDT 门描述符字节数 */
+public s32 IDT_GATE_SIZE() { return 16; }
+
+/* 完整 IDT 字节数（256 * 16） */
+public s32 IDT_SIZE() { return 4096; }
+
+/* IDTR 字节数（limit u16 + base u64） */
+public s32 IDTR_SIZE() { return 10; }
+
+/* GDTR 字节数（limit u16 + base u64） */
+public s32 GDTR_SIZE() { return 10; }
+
+/* GDT 条目字节数 */
+public s32 GDT_ENTRY_SIZE() { return 8; }
+
+/* 64 位 TSS 描述符字节数 */
+public s32 TSS_DESC_SIZE() { return 16; }
+
+/* TSS64 字节数 */
+public s32 TSS64_SIZE() { return 104; }
+
+/* ---- IDT 门描述符字段偏移（16 字节） ---- */
+
+public s32 IDT_OFFSET_LOW() { return 0; }
+
+public s32 IDT_SELECTOR() { return 2; }
+
+public s32 IDT_IST() { return 4; }
+
+public s32 IDT_TYPE_ATTR() { return 5; }
+
+public s32 IDT_OFFSET_MID() { return 6; }
+
+public s32 IDT_OFFSET_HIGH() { return 8; }
+
+public s32 IDT_RESERVED() { return 12; }
+
+/* ---- IDTR / GDTR 字段偏移（10 字节） ---- */
+
+public s32 IDTR_LIMIT() { return 0; }
+
+public s32 IDTR_BASE() { return 2; }
+
+public s32 GDTR_LIMIT() { return 0; }
+
+public s32 GDTR_BASE() { return 2; }
+
+/* ---- GDT 条目字段偏移（8 字节） ---- */
+
+public s32 GDT_LIMIT_LOW() { return 0; }
+
+public s32 GDT_BASE_LOW() { return 2; }
+
+public s32 GDT_BASE_MID() { return 4; }
+
+public s32 GDT_ACCESS() { return 5; }
+
+public s32 GDT_FLAGS() { return 6; }
+
+public s32 GDT_BASE_HIGH() { return 7; }
+
+/* ---- TSS64 字段偏移（104 字节） ---- */
+
+public s32 TSS64_RESERVED0() { return 0; }
+
+public s32 TSS64_RSP0() { return 4; }
+
+public s32 TSS64_RSP1() { return 12; }
+
+public s32 TSS64_RSP2() { return 20; }
+
+public s32 TSS64_RESERVED1() { return 28; }
+
+public s32 TSS64_IST1() { return 36; }
+
+public s32 TSS64_IST2() { return 44; }
+
+public s32 TSS64_IST3() { return 52; }
+
+public s32 TSS64_IST4() { return 60; }
+
+public s32 TSS64_IST5() { return 68; }
+
+public s32 TSS64_IST6() { return 76; }
+
+public s32 TSS64_IST7() { return 84; }
+
+public s32 TSS64_RESERVED2() { return 92; }
+
+public s32 TSS64_RESERVED3() { return 100; }
+
+public s32 TSS64_IOMAP_BASE() { return 102; }
+
+/* RSP 字段偏移；idx 0..2 对应 RSP0..RSP2，越界返回 -1 */
+public s32 TSS64_RSP_OFFSET(s32 idx) {
+    if (idx < 0 || idx > 2) return -1;
+    return TSS64_RSP0() + idx * 8;
+}
+
+/* IST 字段偏移；idx 1..7 对应 IST1..IST7，越界返回 -1 */
+public s32 TSS64_IST_OFFSET(s32 idx) {
+    if (idx < 1 || idx > 7) return -1;
+    return TSS64_IST1() + (idx - 1) * 8;
+}
+
+/* ---- IDT 门类型属性（P=1，type_attr 高字节） ---- */
+
+/* DPL 0 的 64 位中断门（0x8E） */
+public u8 IDT_TYPE_INTERRUPT() { return 0x8E; }
+
+/* DPL 0 的 64 位陷阱门（0x8F） */
+public u8 IDT_TYPE_TRAP() { return 0x8F; }
+
+/* 指定 DPL（取低 2 位）的 64 位中断门 */
+public u8 IDT_TYPE_INTERRUPT_DPL(u8 dpl) { return (u8)(((dpl & 3) << 5) | 0x8E); }
+
+/* 指定 DPL（取低 2 位）的 64 位陷阱门 */
+public u8 IDT_TYPE_TRAP_DPL(u8 dpl) { return (u8)(((dpl & 3) << 5) | 0x8F); }
+
+/* ---- GDT access 字节 ---- */
+
+/* P=1 */
+public u8 GDT_ACCESS_PRESENT() { return 0x80; }
+
+/* DPL 位（取低 2 位，左移 5） */
+public u8 GDT_ACCESS_DPL(u8 dpl) { return (u8)((dpl & 3) << 5); }
+
+/* P=1、DPL=0、S=1、数据段可读写（0x92） */
+public u8 GDT_ACCESS_DATA() { return 0x92; }
+
+/* P=1、DPL=0、S=1、代码段可读可执行（0x9A） */
+public u8 GDT_ACCESS_CODE() { return 0x9A; }
+
+/* P=1、DPL=3、S=1、数据段可读写（0xF2） */
+public u8 GDT_ACCESS_USER_DATA() { return 0xF2; }
+
+/* P=1、DPL=3、S=1、代码段可读可执行（0xFA） */
+public u8 GDT_ACCESS_USER_CODE() { return 0xFA; }
+
+/* P=1、DPL=0、S=1、64 位可用 TSS（0x89） */
+public u8 GDT_ACCESS_TSS() { return 0x89; }
+
+/* P=1、DPL=0、S=1、64 位忙 TSS（0x8B） */
+public u8 GDT_ACCESS_TSS_BUSY() { return 0x8B; }
+
+/* ---- GDT flags 字节高 4 位 ---- */
+
+/* G=1：limit 以 4 KiB 页为单位 */
+public u8 GDT_FLAG_GRANULARITY() { return 0x80; }
+
+/* D/B=1：32 位代码段或数据段 */
+public u8 GDT_FLAG_DB() { return 0x40; }
+
+/* L=1：64 位代码段 */
+public u8 GDT_FLAG_LONG() { return 0x20; }
+
+/* AVL 位（供软件使用） */
+public u8 GDT_FLAG_AVL() { return 0x10; }
+
+/* ---- 小端写入助手（调用方保证指针有效） ---- */
+
+private void putU16(u8* p, u16 v) {
+    p[0] = (u8)(v & 0xFF);
+    p[1] = (u8)((v >> 8) & 0xFF);
+}
+
+private void putU32(u8* p, u32 v) {
+    p[0] = (u8)(v & 0xFF);
+    p[1] = (u8)((v >> 8) & 0xFF);
+    p[2] = (u8)((v >> 16) & 0xFF);
+    p[3] = (u8)((v >> 24) & 0xFF);
+}
+
+private void putU64(u8* p, u64 v) {
+    p[0] = (u8)(v & 0xFF);
+    p[1] = (u8)((v >> 8) & 0xFF);
+    p[2] = (u8)((v >> 16) & 0xFF);
+    p[3] = (u8)((v >> 24) & 0xFF);
+    p[4] = (u8)((v >> 32) & 0xFF);
+    p[5] = (u8)((v >> 40) & 0xFF);
+    p[6] = (u8)((v >> 48) & 0xFF);
+    p[7] = (u8)((v >> 56) & 0xFF);
+}
+
+/* ---- IDT / GDT 表描述符助手 ---- */
+
+/* 填充 IDT 门：handler 拆到 offset_low / mid / high；reserved 清零；ist 仅 0..7 */
+public bool setIdtGate(u8* entry, u64 handler, u16 selector, u8 ist, u8 typeAttr) {
+    if (entry == null || ist > 7) return false;
+    putU16(entry + IDT_OFFSET_LOW(), (u16)(handler & 0xFFFF));
+    putU16(entry + IDT_SELECTOR(), selector);
+    entry[IDT_IST()] = (u8)(ist & 0x07);
+    entry[IDT_TYPE_ATTR()] = typeAttr;
+    putU16(entry + IDT_OFFSET_MID(), (u16)((handler >> 16) & 0xFFFF));
+    putU32(entry + IDT_OFFSET_HIGH(), (u32)((handler >> 32) & 0xFFFFFFFF));
+    putU32(entry + IDT_RESERVED(), (u32)0);
+    return true;
+}
+
+/* 填充 IDTR：limit u16 @0，base u64 @2（共 10 字节） */
+public bool setIdtr(u8* out, u64 base, u16 limit) {
+    if (out == null) return false;
+    putU16(out + IDTR_LIMIT(), limit);
+    putU64(out + IDTR_BASE(), base);
+    return true;
+}
+
+/* 填充 GDTR：limit u16 @0，base u64 @2（共 10 字节） */
+public bool setGdtr(u8* out, u64 base, u16 limit) {
+    if (out == null) return false;
+    putU16(out + GDTR_LIMIT(), limit);
+    putU64(out + GDTR_BASE(), base);
+    return true;
+}
+
+/* 填充 8 字节 GDT 条目：base 取低 32 位，limit 取低 20 位，flags 仅高 4 位 */
+public bool setGdtEntry(u8* out, u32 base, u32 limit, u8 access, u8 flags) {
+    if (out == null) return false;
+    putU16(out + GDT_LIMIT_LOW(), (u16)(limit & 0xFFFF));
+    putU16(out + GDT_BASE_LOW(), (u16)(base & 0xFFFF));
+    out[GDT_BASE_MID()] = (u8)((base >> 16) & 0xFF);
+    out[GDT_ACCESS()] = access;
+    out[GDT_FLAGS()] = (u8)((flags & 0xF0) | ((limit >> 16) & 0x0F));
+    out[GDT_BASE_HIGH()] = (u8)((base >> 24) & 0xFF);
+    return true;
+}
+
+/* 填充 16 字节 64 位 TSS 描述符：低 8 字节同 GDT 条目（base 低 32 位），高 8 字节存 base 高 32 位与保留 0 */
+public bool setTssDescriptor(u8* out, u64 base, u32 limit, u8 access, u8 flags) {
+    if (out == null) return false;
+    setGdtEntry(out, (u32)(base & 0xFFFFFFFF), limit, access, flags);
+    putU32(out + 8, (u32)((base >> 32) & 0xFFFFFFFF));
+    putU32(out + 12, (u32)0);
+    return true;
+}
+
+/* ---- TSS64 助手（104 字节） ---- */
+
+/* 清零 TSS64 全部 104 字节 */
+public bool zeroTss(u8* tss) {
+    if (tss == null) return false;
+    s32 i = 0;
+    while (i < TSS64_SIZE()) {
+        tss[i] = (u8)0;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 设置 RSP0（ring0 中断栈） */
+public bool setTssRsp0(u8* tss, u64 rsp) { return setTssRsp(tss, 0, rsp); }
+
+/* 设置 RSP1（ring1 中断栈） */
+public bool setTssRsp1(u8* tss, u64 rsp) { return setTssRsp(tss, 1, rsp); }
+
+/* 设置 RSP2（ring2 中断栈） */
+public bool setTssRsp2(u8* tss, u64 rsp) { return setTssRsp(tss, 2, rsp); }
+
+/* 设置 RSPn；idx 0..2，越界返回 false */
+public bool setTssRsp(u8* tss, s32 idx, u64 rsp) {
+    if (tss == null) return false;
+    s32 off = TSS64_RSP_OFFSET(idx);
+    if (off < 0) return false;
+    putU64(tss + off, rsp);
+    return true;
+}
+
+/* 设置 ISTn；idx 1..7，越界返回 false */
+public bool setTssIst(u8* tss, s32 idx, u64 rsp) {
+    if (tss == null) return false;
+    s32 off = TSS64_IST_OFFSET(idx);
+    if (off < 0) return false;
+    putU64(tss + off, rsp);
+    return true;
+}
+
+/* 设置 I/O map base 偏移（相对 TSS 基址）；off 不小于 TSS limit 时表示无 I/O bitmap */
+public bool setTssIoMapBase(u8* tss, u16 off) {
+    if (tss == null) return false;
+    putU16(tss + TSS64_IOMAP_BASE(), off);
+    return true;
+}
+
+/* 布局常量自检；0 = 通过，非 0 = 首个不一致项编号 */
+public s32 archLayoutCheck() {
+    if (IDT_ENTRIES() != 256) return 1;
+    if (IDT_GATE_SIZE() != 16) return 2;
+    if (IDT_SIZE() != 4096) return 3;
+    if (IDTR_SIZE() != 10) return 4;
+    if (GDTR_SIZE() != 10) return 5;
+    if (GDT_ENTRY_SIZE() != 8) return 6;
+    if (TSS_DESC_SIZE() != 16) return 7;
+    if (TSS64_SIZE() != 104) return 8;
+    if (IDT_OFFSET_LOW() != 0 || IDT_SELECTOR() != 2 || IDT_IST() != 4 ||
+        IDT_TYPE_ATTR() != 5 || IDT_OFFSET_MID() != 6 || IDT_OFFSET_HIGH() != 8 ||
+        IDT_RESERVED() != 12) return 9;
+    if (IDTR_LIMIT() != 0 || IDTR_BASE() != 2) return 10;
+    if (GDTR_LIMIT() != 0 || GDTR_BASE() != 2) return 11;
+    if (GDT_LIMIT_LOW() != 0 || GDT_BASE_LOW() != 2 || GDT_BASE_MID() != 4 ||
+        GDT_ACCESS() != 5 || GDT_FLAGS() != 6 || GDT_BASE_HIGH() != 7) return 12;
+    if (TSS64_RESERVED0() != 0 || TSS64_RSP0() != 4 || TSS64_RSP1() != 12 ||
+        TSS64_RSP2() != 20 || TSS64_RESERVED1() != 28) return 13;
+    if (TSS64_IST1() != 36 || TSS64_IST2() != 44 || TSS64_IST3() != 52 ||
+        TSS64_IST4() != 60 || TSS64_IST5() != 68 || TSS64_IST6() != 76 ||
+        TSS64_IST7() != 84) return 14;
+    if (TSS64_RESERVED2() != 92 || TSS64_RESERVED3() != 100 ||
+        TSS64_IOMAP_BASE() != 102) return 15;
+    if (TSS64_RSP_OFFSET(0) != 4 || TSS64_RSP_OFFSET(1) != 12 ||
+        TSS64_RSP_OFFSET(2) != 20 || TSS64_RSP_OFFSET(3) != -1 ||
+        TSS64_RSP_OFFSET(-1) != -1) return 16;
+    if (TSS64_IST_OFFSET(1) != 36 || TSS64_IST_OFFSET(7) != 84 ||
+        TSS64_IST_OFFSET(0) != -1 || TSS64_IST_OFFSET(8) != -1) return 17;
+    if (IDT_TYPE_INTERRUPT() != 0x8E || IDT_TYPE_TRAP() != 0x8F ||
+        IDT_TYPE_INTERRUPT_DPL(3) != 0xEE || IDT_TYPE_TRAP_DPL(3) != 0xEF ||
+        IDT_TYPE_INTERRUPT_DPL(0) != 0x8E) return 18;
+    if (GDT_ACCESS_PRESENT() != 0x80 || GDT_ACCESS_DPL(3) != 0x60 ||
+        GDT_ACCESS_DATA() != 0x92 || GDT_ACCESS_CODE() != 0x9A ||
+        GDT_ACCESS_USER_DATA() != 0xF2 || GDT_ACCESS_USER_CODE() != 0xFA ||
+        GDT_ACCESS_TSS() != 0x89 || GDT_ACCESS_TSS_BUSY() != 0x8B) return 19;
+    if (GDT_FLAG_GRANULARITY() != 0x80 || GDT_FLAG_DB() != 0x40 ||
+        GDT_FLAG_LONG() != 0x20 || GDT_FLAG_AVL() != 0x10) return 20;
+    return 0;
+}

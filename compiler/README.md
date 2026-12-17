@@ -78,6 +78,12 @@
 - 合成段两侧带 `# MORTISE_ASM_BEGIN` / `# MORTISE_ASM_END`：文本优化与 ICF 整段跳过，两个同形调用点各自保留独立符号与原文；`--freestanding` 照常扫描 `asm` 原文中的运行时符号（注释内的不计）；`ret` 缺失时落入后续生成文本（未定义行为）
 - 回归 `make test-asm-builtin`（`tests/tools/check-asm-builtin.py`）与 `tests/stdlib/asm_builtin`；实现口径见 `docs/07` §2.11，限制与待确认见 `docs/15` §7.3
 
+**`mortise.arch.x86_64` IDT / GDT / TSS 布局与纯函数助手（规范 §26.4；第三批，已测试）**
+
+- 标准库 `stdlib/mortise/arch/x86_64.mortise` 新增布局常量访问函数：IDT 门 16 字节（`IDT_OFFSET_LOW` 0 / `IDT_SELECTOR` 2 / `IDT_IST` 4 / `IDT_TYPE_ATTR` 5 / `IDT_OFFSET_MID` 6 / `IDT_OFFSET_HIGH` 8 / `IDT_RESERVED` 12）、IDTR / GDTR 10 字节（limit u16 @0、base u64 @2）、GDT 条目 8 字节（limit_low / base_low / base_mid / access / flags / base_high）、TSS 描述符 16 字节、TSS64 104 字节（RSP0 @4 / RSP1 @12 / RSP2 @20 / IST1..7 @36..84 / I/O map base @102）；门类型 `IDT_TYPE_INTERRUPT` 0x8E、`IDT_TYPE_TRAP` 0x8F 与 DPL 构造；GDT access / flags 常量（`GDT_ACCESS_TSS` 0x89 等）；`archLayoutCheck()` 自检
+- 纯函数助手只写调用方提供的 `u8*` 缓冲区（小端）：`setIdtGate`（handler 拆 offset_low / mid / high、reserved 清零）、`setIdtr` / `setGdtr`、`setGdtEntry`、`setTssDescriptor`（base 64 位、@12..15 清零）、`zeroTss`、`setTssRsp0..2` / `setTssRsp`（idx 0..2）、`setTssIst`（idx 1..7）、`setTssIoMapBase`；空指针、`ist > 7`、RSP / IST 索引越界返回 `false` 且不写缓冲区；无全局状态、无隐式初始化、不自动构造全局 IDT / GDT / TSS；`--obj --freestanding` 下 `nm -u` 为空；`--gc` 按调用保留 / 裁剪
+- 回归 `make test-arch-defs`（`tests/tools/check-arch-defs.py`）：常量值、各助手字节布局、非法参数、`--elf` 与 `--emit+gcc` 两条路径、freestanding 与 GC；`examples/kernel-min` 改为 Mortise 侧 `init_idt` 用助手构造 IDT / IDTR 并由 `#asm` `load_idt` 执行 `lidt`（QEMU `KERNEL_OK`）；实现口径见 `docs/07` §2.11，规范见 `mortise-spec.md` §26.4，限制与待确认见 `docs/15` §6.4 / §6.5 / §7.3
+
 **后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
 
 > **现状（稳定摘要）**：码生直接发 x86_64 汇编，两条路径都可出可执行文件 ——
@@ -666,7 +672,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2520 PASS / 52 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2532 PASS / 52 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -683,6 +689,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-volatile` | `volatile` 类型限定（规范 §22，`tests/tools/check-volatile.py`）：易失全局 / 数组 / 指针 / 字段 / 局部读写计数与优化跳过、普通函数优化对照、ICF 跳过、`--lib` ABI 5 `volatile:` 限定导入、`--gc`、`--target windows` |
 | `test-asm-func` | `#asm` 裸汇编函数（规范 §25，`tests/tools/check-asm-func.py`）：语法与修饰符顺序、运行期顶层函数 / 类方法（`--elf` 与 `--emit` 两路径）、`export` 经 C 链接运行、`--lib` 导出与消费、新指令编码与 GNU as 对拍、naked 无序言 / 尾声 / 清理帧、opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--obj` / `--shared`、负例诊断与体内 Mortise 语句由汇编器报错 |
 | `test-asm-builtin` | `asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64`（规范 §26，`tests/tools/check-asm-builtin.py`）：import 形式与 0..6 参重载、`--elf` / `--emit+gcc` / `--obj` 运行期、多参数寄存器顺序与 `asmVoid` 指针写回、caller-saved 破坏后局部变量、每调用点独立合成符号与 opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--lib` 消费 `asmfn` 元数据（.o / .so）、对象文件无 prologue、未写 `ret` 不追加、非字面量 / 超 6 参 / 类型不符诊断 |
+| `test-arch-defs` | x86_64 IDT / GDT / TSS 布局常量与纯函数助手（规范 §26.4，`tests/tools/check-arch-defs.py`）：尺寸 / 偏移 / 类型属性 / GDT access / flags、各助手字节布局（16 / 10 / 8 / 16 / 104 字节）、空指针与越界 IST / RSP 索引、`--elf` 与 `--emit+gcc` 两条路径、`--obj --freestanding` 的 `nm -u` 为空、`--gc` 保留 / 裁剪 |
 | `test-freestanding` | freestanding 模式（`--freestanding`）：仅 `--obj` / `--emit` 的模式约束、纯导出单元 `nm -u` 为空且 `.mortise` 与库单元一致、`--emit` 库单元汇编形态、`new` / 拥有型局部与 `try/catch` 报错列出运行时符号且不写输出、`main` 报错（`tests/tools/check-freestanding.py`） |
 | `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（471 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、无拥有型变量的块不发射清理帧与 handler、含 `try`/`throw` 的块保留清理帧 |
