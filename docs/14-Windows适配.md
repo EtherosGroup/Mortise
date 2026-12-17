@@ -10,7 +10,7 @@
 
 ## 1 现状盘点：Linux 依赖点
 
-判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 3` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P2 已落地：`--elf` 产出 PE32+ 最小可执行（入口 `_start`、退出 `ExitProcess`、控制台输出 `WriteFile`，均经 KERNEL32 导入表）；P3 第一片在其上接通堆、时间、环境与参数（`VirtualAlloc` / `GetSystemTimePreciseAsFileTime` / `QueryPerformanceCounter` / `GetCommandLineW` / `GetEnvironmentStringsW`，见 §7）；分析与 JSON 模式照常；`--obj`/`--shared`/`--emit` 仍报 `error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared/--emit are host/tenon only)` 并以退出码 2 结束；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
+判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 4` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P2 已落地：`--elf` 产出 PE32+ 最小可执行（入口 `_start`、退出 `ExitProcess`、控制台输出 `WriteFile`，均经 KERNEL32 导入表）；P3 第一片在其上接通堆、时间、环境与参数（`VirtualAlloc` / `GetSystemTimePreciseAsFileTime` / `QueryPerformanceCounter` / `GetCommandLineW` / `GetEnvironmentStringsW`，见 §7）；分析与 JSON 模式照常；`--obj`/`--shared`/`--emit` 仍报 `error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared/--emit are host/tenon only)` 并以退出码 2 结束；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
 
 ### 1.1 编译器运行时装配（compiler/src/codegen.c）
 
@@ -59,7 +59,7 @@
 | L34 | 入口 :1425 | `e_entry` = `_start` 符号地址 | PE 的 `AddressOfEntryPoint` 是 RVA |
 | L35 | `mc_elf_assemble_obj` / `assemble_obj` :1553–1940 | ET_REL、`R_X86_64_64` / `PC32` / `PLT32`、`.rela.<段>` | COFF 重定位为 `IMAGE_REL_AMD64_*` |
 | L36 | `mc_elf_assemble_shared` :1946+ | ET_DYN、无 `.dynamic`、重定位在 `.rela.dyn` | 无 `DT_*` / 导入表 / 导出表 |
-| L37 | `.mortise` 元数据段 :608 | 自定义节，内容为行式文本（首行 `MORTISE 3 x86_64 little`） | Windows 无同名节处理方 |
+| L37 | `.mortise` 元数据段 :608 | 自定义节，内容为行式文本（首行 `MORTISE 4 x86_64 little`） | Windows 无同名节处理方 |
 | L38 | `replace_hlt` :1529–1551 | `hlt` → `mov edi,eax; mov eax,60; syscall` | 换成 `ExitProcess` 才可移植 |
 | L39 | 全文 | 无 DOS stub、`IMAGE_NT_HEADERS64`、导入表、`.reloc`、`.pdata/.xdata` | Windows 加载器拒绝（实测 193） |
 
@@ -204,7 +204,7 @@ P3 第一片落地后（本轮）：
 
 | 阶段 | 主题 | 最小可验证目标 | 主要改动 | 风险 |
 | --- | --- | --- | --- | --- |
-| P0 | 基线与门禁 | §1 的 57 条与 §4 实测值可复跑；`mortisec --version` 的 `abi 3` / `target host x86_64 little-endian` 不变 | 无 | `sys::` 新增原语未登记导致清单漂移 |
+| P0 | 基线与门禁 | §1 的 57 条与 §4 实测值可复跑；`mortisec --version` 的 `abi 4` / `target host x86_64 little-endian` 不变 | 无 | `sys::` 新增原语未登记导致清单漂移 |
 | P1 | 目标开关 | `--target windows` 从 `unknown --target` 变为受控取值；分析与 JSON 模式照常，产物模式明确拒绝（已落地） | `main.c` 目标枚举与 usage、`codegen.h` 的 `MC_TARGET_WINDOWS`、后续 `codegen.c` / `elf.c` 分支 | host / tenon 两个分支已散布 40 余处，新增一维放大组合 |
 | P2 | PE32+ 最小可执行（已落地） | `s32 main() { return 7; }` → `.exe`；`cmd /c` 退出码 7；`dumpbin /headers` 显示 `8664 machine (x64)` / `3 subsystem` | PE 写入器、Windows 版 `_start`、`__sys_flush` 走 `WriteFile` | 加载失败只报 193 /「不是有效的 Win32 应用程序」，无字段级诊断；空节会被加载器整体拒绝（已规避） |
 | P3a | 运行时原语第一片：堆 / 时间 / 环境 / 参数（已落地） | 堆 + `println` 程序在 VM 与 Linux 输出一致、退出码一致；`--heap-size` 上限与 `--check-leaks` 同码 | `sys::` 在 Windows 目标改发 Win32；`--heap-size` 由分配器记账；命令行与环境块转 UTF-8 | 无 fd、无路径、无线程 |

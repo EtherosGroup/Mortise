@@ -949,7 +949,7 @@ static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二
 #ifndef MC_GIT_COMMIT
 #define MC_GIT_COMMIT "unknown"
 #endif
-#define MC_METADATA_ABI 3
+#define MC_METADATA_ABI 4
 /* 语言 edition（规范 §18）：源按 edition 选择语义，当前只有 2026 */
 #define MC_DEFAULT_EDITION 2026
 
@@ -1381,8 +1381,9 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
                 if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE &&
                     m->kind != MCN_CONSTRUCTOR && m->kind != MCN_DESTRUCTOR &&
                     m->kind != MCN_TRANSFORM && m->kind != MCN_FROM) continue;
-                const struct mc_member *mm = (const struct mc_member *)m;
-                const char *nm = mm->name;
+                const char *nm = (m->kind == MCN_OVERRIDE)
+                                   ? ((const struct mc_override *)m)->name
+                                   : ((const struct mc_member *)m)->name;
                 if ((!nm || !nm[0]) && m->kind == MCN_CONSTRUCTOR) nm = "<ctor>";
                 if ((!nm || !nm[0]) && m->kind == MCN_DESTRUCTOR) nm = "<dtor>";
                 if (!nm || !nm[0] || name_in_keep(keep_names, nkeep_names, nm)) continue;

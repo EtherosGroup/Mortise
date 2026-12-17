@@ -18,6 +18,7 @@ enum mc_token_kind {
     /* 结束 / 其它 */
     MTC_EOF,
     MTC_AT,          /* @ */
+    MTC_HASH,        /* #（编译器属性前缀） */
     MTC_PUNCT,       /* 一般标点/运算符（具体见 op 字段） */
 
     /* 字面量 */

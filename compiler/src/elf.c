@@ -57,6 +57,9 @@ static void wr16_le(void *p, uint16_t v) { for (int i = 0; i < 2; i++) ((unsigne
 
 /* ---------- 段 ---------- */
 enum skind { S_TEXT, S_RODATA, S_DATA, S_BSS, S_META, S_COUNT };
+#define AS_MAX_SECTIONS 64
+/* 节描述：名字、SHF_* 标志（W=1 A=2 X=4）、是否 NOBITS、节对齐 */
+struct secinfo { const char *name; int flags; int nobits; uint64_t align; };
 
 /* ---------- 符号 ---------- */
 struct asym { char *name; uint64_t addr; int sec; int defined, global, weak;
@@ -80,14 +83,16 @@ struct dbgline {
     struct dbgline *next;
 };
 struct asctx {
-    struct abuf sec[S_COUNT], count[S_COUNT];
+    struct abuf sec[AS_MAX_SECTIONS], count[AS_MAX_SECTIONS];
+    struct secinfo sinfo[AS_MAX_SECTIONS];
+    int nsec;
     /* 调试行号：`.file` 表 + `.loc` 事件（第一遍记录，供 .debug_line 生成） */
     char *dbg_files[64];
     int dbg_nfiles;
     struct dbgline *dlines;
     struct asym *syms;
     enum skind cur;
-    uint64_t base[S_COUNT];
+    uint64_t base[AS_MAX_SECTIONS];
     int error;
     int real;                  /* 是否处于第二遍（编码） */
     struct asm_err *err;       /* 当前错误缓冲（未定义符号报错用） */
@@ -521,6 +526,43 @@ static void imm32_check(struct asctx *c, struct asm_err *e, const char *op, int6
     c->err = e;
 }
 
+/* ---------- 节表 ---------- */
+static void sec_init(struct asctx *c)
+{
+    static const struct secinfo base[S_COUNT] = {
+        {".text",    0x6, 0, 16},
+        {".rodata",  0x2, 0, 8},
+        {".data",    0x3, 0, 8},
+        {".bss",     0x3, 1, 8},
+        {".mortise", 0x2, 0, 1},
+    };
+    c->nsec = S_COUNT;
+    for (int i = 0; i < S_COUNT; i++) c->sinfo[i] = base[i];
+}
+
+static int sec_find(struct asctx *c, const char *name)
+{
+    for (int i = 0; i < c->nsec; i++)
+        if (strcmp(c->sinfo[i].name, name) == 0) return i;
+    return -1;
+}
+
+static int sec_add_custom(struct asctx *c, const char *name, int flags, int nobits,
+                          uint64_t align, struct asm_err *e)
+{
+    if (c->nsec >= AS_MAX_SECTIONS) {
+        if (!e->buf[0]) aerr(e, "too many sections (limit %d)", AS_MAX_SECTIONS);
+        return -1;
+    }
+    int idx = c->nsec++;
+    char *nm = strdup(name);
+    c->sinfo[idx].name = nm ? nm : name;
+    c->sinfo[idx].flags = flags;
+    c->sinfo[idx].nobits = nobits;
+    c->sinfo[idx].align = align < 1 ? 1 : align;
+    return idx;
+}
+
 /* ---------- 一行处理 ---------- */
 static void process_line_inner(struct asctx *c, const char *line, int real, struct asm_err *e)
 {
@@ -601,11 +643,61 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             return;
         }
         if (nt >= 2 && strcmp(toks[0], ".section") == 0) {
-            if (strcmp(toks[1], ".text") == 0) c->cur = S_TEXT;
-            else if (strcmp(toks[1], ".rodata") == 0) c->cur = S_RODATA;
-            else if (strcmp(toks[1], ".data") == 0) c->cur = S_DATA;
-            else if (strcmp(toks[1], ".bss") == 0) c->cur = S_BSS;
-            else if (strcmp(toks[1], ".mortise") == 0) c->cur = S_META;
+            const char *nm = toks[1];
+            int have_flags = 0, flags = 0, have_type = 0, nobits = 0;
+            int ti = 2;
+            if (nt >= 3 && toks[2][0] != '@') {
+                have_flags = 1;
+                const char *fs = toks[2];
+                if (*fs == '"') fs++;
+                for (; *fs && *fs != '"'; fs++) {
+                    switch (*fs) {
+                        case 'a': flags |= 0x2; break;
+                        case 'w': flags |= 0x1; break;
+                        case 'x': flags |= 0x4; break;
+                        default:
+                            if (!e->buf[0]) aerr(e, "unsupported section flag '%c' in '%s'", *fs, toks[1]);
+                            return;
+                    }
+                }
+                ti = 3;
+            }
+            if (nt > ti) {
+                const char *ts = toks[ti];
+                if (*ts == '@') ts++;
+                if (strcmp(ts, "nobits") == 0) { have_type = 1; nobits = 1; }
+                else if (strcmp(ts, "progbits") == 0) { have_type = 1; nobits = 0; }
+                else { if (!e->buf[0]) aerr(e, "unsupported section type '%s' in '%s'", toks[ti], toks[1]); return; }
+            }
+            int idx = sec_find(c, nm);
+            if (idx >= 0) {
+                if (have_flags && c->sinfo[idx].flags != flags) {
+                    if (!e->buf[0]) aerr(e, "section '%s' flags conflict (existing 0x%x, requested 0x%x)",
+                                         nm, c->sinfo[idx].flags, flags);
+                    return;
+                }
+                if (have_type && c->sinfo[idx].nobits != nobits) {
+                    if (!e->buf[0]) aerr(e, "section '%s' type conflict (existing %s, requested %s)",
+                                         nm, c->sinfo[idx].nobits ? "nobits" : "progbits",
+                                         nobits ? "nobits" : "progbits");
+                    return;
+                }
+                c->cur = (enum skind)idx;
+                return;
+            }
+            /* 自定义节：缺省的 flags/type 按节名推断（码生路径总是显式给 flags） */
+            int dflags = 0, dnobits = 0;
+            uint64_t dalign = 8;
+            if (strcmp(nm, ".text") == 0 || strncmp(nm, ".text.", 6) == 0) { dflags = 0x6; dalign = 16; }
+            else if (strcmp(nm, ".rodata") == 0 || strncmp(nm, ".rodata.", 8) == 0) { dflags = 0x2; }
+            else if (strcmp(nm, ".bss") == 0 || strncmp(nm, ".bss.", 5) == 0) { dflags = 0x3; dnobits = 1; }
+            else if (strcmp(nm, ".data") == 0 || strncmp(nm, ".data.", 6) == 0) { dflags = 0x3; }
+            else { dflags = 0x3; }
+            if (!have_flags) flags = dflags;
+            if (!have_type) nobits = dnobits;
+            if (flags & 0x4) dalign = dalign < 16 ? 16 : dalign;
+            int ni = sec_add_custom(c, nm, flags, nobits, dalign, e);
+            if (ni >= 0) c->cur = (enum skind)ni;
             return;
         }
         if (strcmp(toks[0], ".intel_syntax") == 0) return;
@@ -615,6 +707,7 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             int pow = atoi(toks[1]);
             if (pow < 0 || pow > 16) { aerr(e, "unsupported alignment %s", toks[1]); return; }
             size_t al = (size_t)1 << pow;
+            if ((uint64_t)al > c->sinfo[(int)c->cur].align) c->sinfo[(int)c->cur].align = (uint64_t)al;
             size_t rem = ab->len % al;
             if (rem) for (size_t i = 0; i < al - rem; i++) apush(ab, 0);
             return;
@@ -1166,16 +1259,50 @@ static int run_passes(struct asctx *c, const char *src, struct asm_err *e)
         if (run_pass(c, src, 1, e) != 0) return -1;
         return 0;
     }
-    /* 布局段基址：.rodata+.data+.bss（RW）从 .text（RX）之后的
-     * 新页面开始；与文本页重叠会令内核把该页降为 NX（SEGV_ACCERR） */
+    /* 布局段基址：RX 组（.text + 自定义可执行节）在 0x401000 起，
+     * RW 组（.rodata/.data/自定义数据节/.bss/自定义 NOBITS）从新页面开始；
+     * 与文本页重叠会令内核把该页降为 NX（SEGV_ACCERR） */
     uint64_t base = 0x00401000;
     c->base[S_TEXT] = base;
-    base = (base + c->count[S_TEXT].len + 0xFFF) & ~0xFFFull;    /* 翻到下一页 */
+    base += c->count[S_TEXT].len;
+    for (int i = S_COUNT; i < c->nsec; i++) {
+        if (!(c->sinfo[i].flags & 0x4)) continue;
+        uint64_t al = c->sinfo[i].align > 16 ? c->sinfo[i].align : 16;
+        base = (base + al - 1) & ~(al - 1);
+        c->base[i] = base;
+        base += c->count[i].len;
+    }
+    base = (base + 0xFFF) & ~0xFFFull;    /* 翻到下一页 */
     c->base[S_RODATA] = base;
-    base = (base + c->count[S_RODATA].len + 15) & ~15ull;
+    {
+        uint64_t al = c->sinfo[S_RODATA].align > 16 ? c->sinfo[S_RODATA].align : 16;
+        base = (base + c->count[S_RODATA].len + al - 1) & ~(al - 1);
+    }
     c->base[S_DATA] = base;
-    base = (base + c->count[S_DATA].len + 15) & ~15ull;
+    {
+        uint64_t al = c->sinfo[S_DATA].align > 16 ? c->sinfo[S_DATA].align : 16;
+        base = (base + c->count[S_DATA].len + al - 1) & ~(al - 1);
+    }
+    for (int i = S_COUNT; i < c->nsec; i++) {
+        if ((c->sinfo[i].flags & 0x4) || c->sinfo[i].nobits) continue;
+        uint64_t al = c->sinfo[i].align < 1 ? 1 : c->sinfo[i].align;
+        base = (base + al - 1) & ~(al - 1);
+        c->base[i] = base;
+        base += c->count[i].len;
+    }
     c->base[S_BSS] = base;
+    {
+        uint64_t al = c->sinfo[S_BSS].align > 16 ? c->sinfo[S_BSS].align : 16;
+        base = (base + c->count[S_BSS].len + al - 1) & ~(al - 1);
+    }
+    for (int i = S_COUNT; i < c->nsec; i++) {
+        if ((c->sinfo[i].flags & 0x4) || !c->sinfo[i].nobits) continue;
+        uint64_t al = c->sinfo[i].align < 1 ? 1 : c->sinfo[i].align;
+        base = (base + al - 1) & ~(al - 1);
+        c->base[i] = base;
+        base += c->count[i].len;
+    }
+    c->base[S_META] = 0;
     /* 符号：地址为段基址 + 段内偏移 */
     for (struct asym *s = c->syms; s; s = s->next) {
         if (s->defined) s->addr = c->base[s->sec] + s->addr;
@@ -1335,6 +1462,7 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     srclen = strlen(src);
 
     struct asctx *c = (struct asctx *)calloc(1, sizeof *c);
+    sec_init(c);
     struct asm_err e = {{0}};
     if (run_passes(c, src, &e) != 0) {
         if (errbuf) snprintf(errbuf, errlen, "%s", e.buf);
@@ -1351,35 +1479,38 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     /* ---- 文件布局 ----
        文件偏移 = 虚拟地址 - 0x400000（保持 p_vaddr 与 p_offset 页面对齐一致） */
     uint64_t delta = 0x400000;
-    uint64_t text_off = c->base[S_TEXT] - delta;             /* = 0x1000 */
-    uint64_t rodata_off = c->base[S_RODATA] - delta;
-    uint64_t data_off = c->base[S_DATA] - delta;
-    (void)text_off;
-    /* 计算符号/节表偏移 */
-    size_t text_size = c->sec[S_TEXT].len;
-    size_t rodata_size = c->sec[S_RODATA].len;
-    size_t data_size = c->sec[S_DATA].len;
-    size_t bss_size = c->sec[S_BSS].len;
+    int content_sec[AS_MAX_SECTIONS];
+    int sec_shndx[AS_MAX_SECTIONS];
+    int ncontent = 0;
+    memset(sec_shndx, 0, sizeof sec_shndx);
+    for (int i = 0; i < c->nsec; i++) {
+        if (i == S_META) continue;   /* 元数据段只在 --obj/--shared 发射 */
+        content_sec[ncontent] = i;
+        sec_shndx[i] = 1 + ncontent;
+        ncontent++;
+    }
 
-    /* 符号表：收集 defined 或 global 符号 */
-    int nsyms = 0;
-    for (struct asym *s = c->syms; s; s = s->next)
-        if (s->defined || s->global) nsyms++;
-    (void)nsyms;
-
-    /* strtab 与 symtab */
+    /* shstrtab 内容：内容节 + symtab/strtab/shstrtab + 调试节 */
     struct abuf strtab = {0}, shstr = {0}, symtab = {0};
-    /* shstrtab 内容 */
-    const char *sh_names[] = {"", ".text", ".rodata", ".data", ".bss", ".symtab", ".strtab", ".shstrtab",
-                              ".debug_line", ".debug_info", ".debug_abbrev"};
-    size_t sh_name_off[11] = {0};
+    size_t sh_name_content[AS_MAX_SECTIONS];
     abytes(&shstr, "", 1);
-    for (int i = 0; i < 8 + nd; i++) { sh_name_off[i] = shstr.len; abytes(&shstr, sh_names[i], strlen(sh_names[i]) + 1); }
+    for (int k = 0; k < ncontent; k++) {
+        int i = content_sec[k];
+        sh_name_content[k] = shstr.len;
+        abytes(&shstr, c->sinfo[i].name, strlen(c->sinfo[i].name) + 1);
+    }
+    size_t sh_name_symtab = shstr.len; abytes(&shstr, ".symtab", 8);
+    size_t sh_name_strtab = shstr.len; abytes(&shstr, ".strtab", 8);
+    size_t sh_name_shstr = shstr.len; abytes(&shstr, ".shstrtab", 10);
+    static const char *dbg_names[3] = {".debug_line", ".debug_info", ".debug_abbrev"};
+    size_t sh_name_dbg[3] = {0};
+    for (int i = 0; i < nd; i++) {
+        sh_name_dbg[i] = shstr.len;
+        abytes(&shstr, dbg_names[i], strlen(dbg_names[i]) + 1);
+    }
 
-    size_t symtab_off = data_off + data_size;
-    /* 先构建 strtab 与 symtab。ELF 约定 `.symtab` 里**局部符号在前、全局在后**，
-     * `sh_info` = 第一个全局符号下标（readelf 等工具会告警并误判绑定）
-     * 符号类型按所在段区分：.text 的定义是 FUNC，数据段是 OBJECT，未定义是 NOTYPE */
+    /* 符号表：收集 defined 或 global 符号。ELF 约定局部符号在前、全局在后；
+     * 符号类型按所在节的可执行标志区分（.text 与自定义可执行节 = FUNC，数据节 = OBJECT） */
     abytes(&strtab, "", 1);
     unsigned char nul[24] = {0}; abytes(&symtab, nul, 24);   /* null 符号 */
     int nlocal_syms = 0;
@@ -1392,10 +1523,14 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
             unsigned char ent[24] = {0};
             wr32_le(ent, (uint32_t)strtab.len);
             abytes(&strtab, s->name, strlen(s->name) + 1);
-            unsigned char type = s->defined ? (s->sec == S_TEXT ? 0x02 : 0x01) : 0x00;
+            int ssec = s->sec;
+            unsigned char type = s->defined ? 0x01 : 0x00;
+            if (s->defined && ssec >= 0 && ssec < c->nsec &&
+                (c->sinfo[ssec].flags & 0x4)) type = 0x02;
             ent[4] = (unsigned char)((s->weak ? 0x20 : (s->global ? 0x10 : 0x00)) | type);   /* bind | type */
             ent[5] = 0;                        /* other */
-            if (s->defined) wr16_le(ent + 6, (uint16_t)(1 + s->sec));  /* shndx: 1-based 节索引 */
+            if (s->defined && ssec >= 0 && ssec < c->nsec)
+                wr16_le(ent + 6, (uint16_t)sec_shndx[ssec]);
             wr64_le(ent + 8, s->defined ? s->addr : 0);
             wr64_le(ent + 16, 0);
             abytes(&symtab, ent, 24);
@@ -1403,16 +1538,28 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     }
     int first_global_sym = 1 + nlocal_syms;   /* null 符号占 0 号 */
 
+    size_t symtab_off = 0;
+    for (int k = 0; k < ncontent; k++) {
+        int i = content_sec[k];
+        if (c->sinfo[i].nobits) continue;
+        uint64_t endv = c->base[i] - delta + c->sec[i].len;
+        if (endv > symtab_off) symtab_off = endv;
+    }
+    if (symtab_off < 0x1000) symtab_off = 0x1000;
+
     size_t strtab_off_r = symtab_off + symtab.len;
     size_t shstr_off = strtab_off_r + strtab.len;
     size_t dbg_off = shstr_off + shstr.len;
     size_t dbg_line_off = dbg_off;
     size_t dbg_info_off = dbg_line_off + dbg_line.len;
     size_t dbg_abbrev_off = dbg_info_off + dbg_info.len;
-
-    /* 节头表 */
     size_t shoff = dbg_abbrev_off + dbg_abbrev.len;
-    size_t file_len = shoff + (size_t)(8 + nd) * 64;
+    int symtab_idx = 1 + ncontent;
+    int strtab_idx = symtab_idx + 1;
+    int shstr_idx = symtab_idx + 2;
+    int dbg_idx = shstr_idx + 1;
+    int nsec_total = dbg_idx + nd;
+    size_t file_len = shoff + (size_t)nsec_total * 64;
     unsigned char *elf = (unsigned char *)calloc(1, file_len);
     if (!elf) return -1;
 
@@ -1433,43 +1580,52 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     wr16_le(h+54, 56);            /* e_phentsize */
     wr16_le(h+56, 2);             /* e_phnum */
     wr16_le(h+58, 64);            /* e_shentsize */
-    wr16_le(h+60, (uint16_t)(8 + nd));   /* e_shnum */
-    wr16_le(h+62, 7);             /* e_shstrndx = .shstrtab（第 7 节） */
+    wr16_le(h+60, (uint16_t)nsec_total);   /* e_shnum */
+    wr16_le(h+62, (uint16_t)shstr_idx);    /* e_shstrndx */
 
-    /* Program headers */
+    /* Program headers：RX 组（.text + 自定义可执行节）与 RW 组（其余 alloc 节 + .bss） */
     unsigned char *ph = elf + 64;
+    uint64_t rx_end = c->base[S_TEXT] + c->sec[S_TEXT].len;
+    for (int i = S_COUNT; i < c->nsec; i++) {
+        if (!(c->sinfo[i].flags & 0x4)) continue;
+        uint64_t endv = c->base[i] + c->sec[i].len;
+        if (endv > rx_end) rx_end = endv;
+    }
+    uint64_t rw_start = c->base[S_RODATA];
+    uint64_t rw_file_end = rw_start, rw_mem_end = rw_start;
+    for (int k = 0; k < ncontent; k++) {
+        int i = content_sec[k];
+        if (i == S_TEXT) continue;
+        if (i >= S_COUNT && (c->sinfo[i].flags & 0x4)) continue;
+        uint64_t endv = c->base[i] + c->sec[i].len;
+        if (endv > rw_mem_end) rw_mem_end = endv;
+        if (!c->sinfo[i].nobits && endv > rw_file_end) rw_file_end = endv;
+    }
     /* PH[0]: text RX */
     wr32_le(ph+0, 1);                               /* PT_LOAD */
     wr32_le(ph+4, 5);                               /* flags R+X */
     wr64_le(ph+8, 0x1000); wr64_le(ph+16, 0x401000);/* p_offset, p_vaddr */
     wr64_le(ph+24, 0x401000);                        /* p_paddr */
-    wr64_le(ph+32, text_size); wr64_le(ph+40, text_size);   /* filesz, memsz */
+    wr64_le(ph+32, rx_end - 0x401000); wr64_le(ph+40, rx_end - 0x401000);
     wr64_le(ph+48, 0x1000);                          /* align */
-    /* PH[1]: rodata+data+bss RW
-     * 段大小不是 rodata_size+data_size —— 各段基址是按对齐算的，
-     * `.rodata` 与 `.data` 之间、`.data` 与 `.bss` 之间可能有对齐间隙（alignment gap）
-     * 按「各段长度相加」算会少算间隙：`.data` 的尾部文件字节落在 p_filesz 之外，
-     * 内核不加载它（运行期读到的是 0）—— 虚表变长后 `call [vt+16]` 会跳到地址 0
-     * 计算用**结束地址**减段起始地址 */
+    /* PH[1]: rodata+data+自定义数据节+bss RW
+     * 段大小用结束地址减段起始地址（各段基址按对齐计算，存在对齐间隙） */
     unsigned char *ph1 = ph + 56;
     wr32_le(ph1+0, 1); wr32_le(ph1+4, 6);
-    wr64_le(ph1+8, rodata_off); wr64_le(ph1+16, c->base[S_RODATA]);
-    wr64_le(ph1+24, c->base[S_RODATA]);
-    uint64_t seg_file_end = data_off + data_size;        /* 文件字节的结束偏移（含间隙） */
-    uint64_t seg_mem_end = c->base[S_BSS] + bss_size;    /* 内存镜像的结束地址（含 .bss/堆） */
-    if (seg_file_end < rodata_off) seg_file_end = rodata_off;
-    if (seg_mem_end < c->base[S_RODATA]) seg_mem_end = c->base[S_RODATA];
-    wr64_le(ph1+32, seg_file_end - rodata_off);
-    wr64_le(ph1+40, seg_mem_end - c->base[S_RODATA]);
+    wr64_le(ph1+8, rw_start - delta); wr64_le(ph1+16, rw_start);
+    wr64_le(ph1+24, rw_start);
+    wr64_le(ph1+32, rw_file_end - rw_start);
+    wr64_le(ph1+40, rw_mem_end - rw_start);
     wr64_le(ph1+48, 0x1000);
 
-    /* 写入各段文件字节 */
-    /* .text → offset 0x1000 */
-    memcpy(elf + 0x1000, c->sec[S_TEXT].d, text_size);
-    if (rodata_size) memcpy(elf + rodata_off, c->sec[S_RODATA].d, rodata_size);
-    if (data_size) memcpy(elf + data_off, c->sec[S_DATA].d, data_size);
+    /* 写入各节文件字节（NOBITS 不占文件字节） */
+    for (int k = 0; k < ncontent; k++) {
+        int i = content_sec[k];
+        if (c->sinfo[i].nobits || c->sec[i].len == 0) continue;
+        memcpy(elf + (c->base[i] - delta), c->sec[i].d, c->sec[i].len);
+    }
 
-    /* symtab / strtab / shstrtab */
+    /* symtab / strtab / shstrtab / debug */
     memcpy(elf + symtab_off, symtab.d, symtab.len);
     memcpy(elf + strtab_off_r, strtab.d, strtab.len);
     memcpy(elf + shstr_off, shstr.d, shstr.len);
@@ -1477,43 +1633,57 @@ int mc_elf_assemble(const char *asm_src, size_t srclen,
     if (dbg_info.len) memcpy(elf + dbg_info_off, dbg_info.d, dbg_info.len);
     if (dbg_abbrev.len) memcpy(elf + dbg_abbrev_off, dbg_abbrev.d, dbg_abbrev.len);
 
-    /* Section headers */
+    /* 节头表 */
+    struct exec_shd { const char *name; int type; int flags; uint64_t addr; size_t off, sz, al; };
+    struct exec_shd shd[AS_MAX_SECTIONS + 8];
+    size_t shn[AS_MAX_SECTIONS + 8];
+    int nsh = 0;
+    for (int k = 0; k < ncontent; k++) {
+        int i = content_sec[k];
+        shd[nsh].name = c->sinfo[i].name;
+        shd[nsh].type = c->sinfo[i].nobits ? 8 : 1;
+        shd[nsh].flags = c->sinfo[i].flags;
+        shd[nsh].addr = c->base[i];
+        shd[nsh].off = c->base[i] - delta;
+        shd[nsh].sz = c->sec[i].len;
+        shd[nsh].al = c->sinfo[i].align;
+        shn[nsh] = sh_name_content[k];
+        nsh++;
+    }
+    shd[nsh].name = ".symtab"; shd[nsh].type = 2; shd[nsh].flags = 0; shd[nsh].addr = 0;
+    shd[nsh].off = symtab_off; shd[nsh].sz = symtab.len; shd[nsh].al = 8; shn[nsh] = sh_name_symtab; nsh++;
+    shd[nsh].name = ".strtab"; shd[nsh].type = 3; shd[nsh].flags = 0; shd[nsh].addr = 0;
+    shd[nsh].off = strtab_off_r; shd[nsh].sz = strtab.len; shd[nsh].al = 1; shn[nsh] = sh_name_strtab; nsh++;
+    shd[nsh].name = ".shstrtab"; shd[nsh].type = 3; shd[nsh].flags = 0; shd[nsh].addr = 0;
+    shd[nsh].off = shstr_off; shd[nsh].sz = shstr.len; shd[nsh].al = 1; shn[nsh] = sh_name_shstr; nsh++;
+    {
+        size_t dbg_off_t[3] = {dbg_line_off, dbg_info_off, dbg_abbrev_off};
+        size_t dbg_len_t[3] = {dbg_line.len, dbg_info.len, dbg_abbrev.len};
+        for (int i = 0; i < nd; i++) {
+            shd[nsh].name = dbg_names[i]; shd[nsh].type = 1; shd[nsh].flags = 0; shd[nsh].addr = 0;
+            shd[nsh].off = dbg_off_t[i]; shd[nsh].sz = dbg_len_t[i]; shd[nsh].al = 1;
+            shn[nsh] = sh_name_dbg[i];
+            nsh++;
+        }
+    }
     unsigned char *sh = elf + shoff;
-    /* sh[0]: null */
-    for (int i = 0; i < 64; i++) sh[i] = 0;
-    /* 节布局表 */
-    struct { const char *name; int type; int flags; uint64_t addr; size_t off; size_t sz; size_t al; }
-    shd[10] = {
-        {".text",1,0x6,c->base[S_TEXT],0x1000,text_size,16},
-        {".rodata",1,0x2,c->base[S_RODATA],rodata_off,rodata_size,8},
-        {".data",1,0x3,c->base[S_DATA],data_off,data_size,8},
-        {".bss",8,0x3,c->base[S_BSS],data_off,bss_size,8},
-        {".symtab",2,0,0,symtab_off,symtab.len,8},
-        {".strtab",3,0,0,strtab_off_r,strtab.len,1},
-        {".shstrtab",3,0,0,shstr_off,shstr.len,1},
-        {".debug_line",1,0,0,dbg_line_off,dbg_line.len,1},
-        {".debug_info",1,0,0,dbg_info_off,dbg_info.len,1},
-        {".debug_abbrev",1,0,0,dbg_abbrev_off,dbg_abbrev.len,1},
-    };
-    for (int i = 0; i < 7 + nd; i++) {
+    memset(sh, 0, 64);   /* sh[0]: null */
+    for (int i = 0; i < nsh; i++) {
         unsigned char *shx = sh + (i + 1) * 64;
-        wr32_le(shx+0, (uint32_t)sh_name_off[i + 1]);
+        wr32_le(shx+0, (uint32_t)shn[i]);
         wr32_le(shx+4, (uint32_t)shd[i].type);
         wr64_le(shx+8, shd[i].flags);
         wr64_le(shx+16, shd[i].addr);
         wr64_le(shx+24, shd[i].off);
         wr64_le(shx+32, shd[i].sz);
-        wr32_le(shx+40, 0);          /* link */
-        wr32_le(shx+44, 0);          /* info */
         wr64_le(shx+48, shd[i].al);
         wr64_le(shx+56, (uint64_t)(shd[i].type == 2 ? 24 : 0));   /* symtab entsize=24 */
     }
-    /* symtab 的 sh_link / sh_info */
-    { unsigned char *shx = sh + 5 * 64;
-      wr32_le(shx+40, 6);           /* link = .strtab index */
-      wr32_le(shx+44, (uint32_t)first_global_sym);   /* info = 第一个全局符号下标 */
+    {   /* symtab 的 sh_link / sh_info */
+        unsigned char *shx = sh + (size_t)(1 + ncontent) * 64;
+        wr32_le(shx+40, (uint32_t)strtab_idx);       /* link = .strtab */
+        wr32_le(shx+44, (uint32_t)first_global_sym); /* info = 第一个全局符号下标 */
     }
-    { unsigned char *shx = sh + 6 * 64; wr32_le(shx+40, 6); }   /* strtab link 无关 */
 
     if (out) *out = (char *)elf; else free(elf);
     if (outlen) *outlen = file_len;
@@ -1600,10 +1770,17 @@ int mc_pe_assemble(const char *asm_src, size_t srclen,
     memcpy(src, asm_src, srclen); src[srclen] = 0;
 
     struct asctx *c = (struct asctx *)calloc(1, sizeof *c);
+    sec_init(c);
     struct asm_err e = {{0}};
     /* Windows 目标不替换 hlt：入口与运行时退出序列直接发 ExitProcess */
     if (run_pass(c, src, 0, &e) != 0) {
         snprintf(errbuf, errlen, "%s", e.buf);
+        free(src); free(c); return -1;
+    }
+    if (c->nsec > S_COUNT) {
+        snprintf(errbuf, errlen, "PE output does not support custom section '%s' "
+                                 "(use --obj or --emit on a non-Windows target)",
+                 c->sinfo[S_COUNT].name);
         free(src); free(c); return -1;
     }
 
@@ -1821,6 +1998,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
 
     struct asctx *c = (struct asctx *)calloc(1, sizeof *c);
     c->obj = 1;
+    sec_init(c);
     struct asm_err e = {{0}};
     if (run_passes(c, src, &e) != 0) { snprintf(errbuf, errlen, "%s", e.buf); free(src); return -1; }
     free(src);
@@ -1828,14 +2006,14 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     /* dyn：给**被加载的节**分配虚拟地址（ET_DYN 以 0 为基址、各 alloc 节按对齐连续排布）
      * 非 alloc 节（.dynsym/.dynstr/.rela.dyn/.shstrtab）不参与加载 → sh_addr = 0
      * 符号的 `st_value` 也要用这个基址（H7），故在构造符号表**之前**算出 */
-    uint64_t sec_vaddr[S_COUNT] = {0};
+    uint64_t sec_vaddr[AS_MAX_SECTIONS] = {0};
     if (dyn) {
         uint64_t va = 0;
-        for (int i = 0; i < S_COUNT; i++) {
-            uint64_t al = (i == S_TEXT) ? 16 : (i == S_META ? 1 : 8);   /* 与文件内节对齐一致 */
+        for (int i = 0; i < c->nsec; i++) {
+            uint64_t al = c->sinfo[i].align < 1 ? 1 : c->sinfo[i].align;
             va = (va + al - 1) & ~(al - 1);
             sec_vaddr[i] = va;
-            va += c->sec[i].len;      /* .bss（NOBITS）也占内存 */
+            va += c->sec[i].len;      /* NOBITS 节也占内存 */
         }
     }
 
@@ -1900,7 +2078,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     abytes(&strtab, "", 1);
     unsigned char nul24[24] = {0};
     abytes(&symtab, nul24, 24);                       /* 0: null */
-    for (int i = 0; i < S_COUNT; i++) {               /* 1..S_COUNT: 节符号（本地，STT_SECTION） */
+    for (int i = 0; i < c->nsec; i++) {               /* 1..nsec: 节符号（本地，STT_SECTION） */
         unsigned char ent[24] = {0};
         ent[4] = 0x03;                                /* STB_LOCAL | STT_SECTION */
         wr16_le(ent + 6, (uint16_t)(1 + i));
@@ -1926,10 +2104,10 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         abytes(&symtab, ent, 24);
     }
 
-    /* ---- 重定位节：按引用所在段分组（.rela.text / .rela.data / .rela.rodata / .rela.mortise） */
-    struct abuf rela[S_COUNT];
+    /* ---- 重定位节：按引用所在段分组（.rela.<节名>） ---- */
+    struct abuf rela[AS_MAX_SECTIONS];
     memset(rela, 0, sizeof rela);
-    int nrela[S_COUNT] = {0};
+    int nrela[AS_MAX_SECTIONS] = {0};
     for (struct areloc *r = c->relocs; r; r = r->next) {
         int si = -1;
         if (r->sym) {
@@ -1949,14 +2127,13 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
 
     /* ---- 文件布局 ---- */
     size_t off = 64;
-    size_t sec_off[S_COUNT] = {0};
-    size_t align_to[5] = {16, 8, 8, 8, 1};
+    size_t sec_off[AS_MAX_SECTIONS] = {0};
 
-    for (int i = 0; i < S_COUNT; i++) {
-        size_t a = align_to[i];
+    for (int i = 0; i < c->nsec; i++) {
+        size_t a = c->sinfo[i].align < 1 ? 1 : (size_t)c->sinfo[i].align;
         off = (off + a - 1) & ~(a - 1);
         sec_off[i] = off;
-        if (i != S_BSS) off += c->sec[i].len;         /* .bss 是 NOBITS：不占文件字节 */
+        if (!c->sinfo[i].nobits) off += c->sec[i].len;   /* NOBITS：不占文件字节 */
     }
     /* dyn：给**被加载的节**分配虚拟地址（ET_DYN 以 0 为基址、各 alloc 节按对齐连续排布）
      * 非 alloc 节（.dynsym/.dynstr/.rela.dyn/.shstrtab）不参与加载 → sh_addr = 0 */
@@ -1964,7 +2141,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     if (dyn) {
         /* 把所有重定位合成 `.rela.dyn`，r_offset 换成**虚拟偏移**（节基址 + 段内偏移）：
          * 这是 ELF 对 .rela.dyn 的约定（相对节内的偏移只适用于 .rela.<节>） */
-        for (int i = 0; i < S_COUNT; i++) {
+        for (int i = 0; i < c->nsec; i++) {
             for (size_t k = 0; k + 24 <= rela[i].len; k += 24) {
                 unsigned char ent[24];
                 memcpy(ent, rela[i].d + k, 24);
@@ -1974,13 +2151,13 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         }
     }
 
-    size_t rela_off[S_COUNT] = {0};
+    size_t rela_off[AS_MAX_SECTIONS] = {0};
     if (dyn) {
         off = (off + 7) & ~7ull;
         rela_off[0] = off;                      /* [0] 借用来记 .rela.dyn 的文件偏移 */
         off += reladyn.len;
     } else {
-        for (int i = 0; i < S_COUNT; i++) {
+        for (int i = 0; i < c->nsec; i++) {
             off = (off + 7) & ~7ull;
             rela_off[i] = off;
             off += rela[i].len;
@@ -2002,50 +2179,44 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     size_t symtab_off = off; off += symtab.len;
     size_t strtab_off = off; off += strtab.len;
 
-    /* 节名表 + 节头表（节数动态：5 + 非空 rela 数 + 3） */
-    int rela_list[S_COUNT], nrela_sec = 0;
-    for (int i = 0; i < S_COUNT; i++) if (rela[i].len) rela_list[nrela_sec++] = i;
+    /* 节名表 + 节头表（节数动态：nsec + 非空 rela 数 + debug + symtab/strtab/shstrtab） */
+    int rela_list[AS_MAX_SECTIONS], nrela_sec = 0;
+    for (int i = 0; i < c->nsec; i++) if (rela[i].len) rela_list[nrela_sec++] = i;
     /* dyn：所有重定位合成**一个** `.rela.dyn`（SHT_RELA、sh_info=0、r_offset 用虚拟偏移） */
     int nrela_out = dyn ? (reladyn.len ? 1 : 0) : nrela_sec;
-    int nsec = 1 + 5 + nrela_out + ndbg_extra + 3;    /* null + 5 内容节 + rela + debug + symtab/strtab/shstrtab */
-    int dbg_sec_idx = 6 + nrela_out;                   /* .debug_line 的节索引（nd_dbg 时有效） */
+    int nsec = 1 + c->nsec + nrela_out + ndbg_extra + 3;
+    int dbg_sec_idx = 1 + c->nsec + nrela_out;
     int symtab_idx = dbg_sec_idx + ndbg_extra, strtab_idx = symtab_idx + 1, shstr_idx = symtab_idx + 2;
 
-    char shname[32][40];
-    int shname_idx[3] = {0, 0, 0};
+    char shname[AS_MAX_SECTIONS][256];
     abytes(&shstr, "", 1);
-    /* 名称顺序与节索引一致：1=.text 2=.rodata 3=.data 4=.bss 5=.mortise 之后 rela... */
-    const char *base_names[5] = {".text", ".rodata", ".data", ".bss", ".mortise"};
-    size_t sh_name_val[32] = {0};
-    for (int i = 0; i < 5; i++) {
-        sh_name_val[i] = shstr.len;
-        abytes(&shstr, base_names[i], strlen(base_names[i]) + 1);
+    size_t sh_name_content[AS_MAX_SECTIONS] = {0};
+    for (int i = 0; i < c->nsec; i++) {
+        sh_name_content[i] = shstr.len;
+        abytes(&shstr, c->sinfo[i].name, strlen(c->sinfo[i].name) + 1);
     }
+    size_t sh_name_rela[AS_MAX_SECTIONS] = {0};
     if (dyn) {
-        sh_name_val[5] = shstr.len; abytes(&shstr, ".rela.dyn", 10);
+        sh_name_rela[0] = shstr.len; abytes(&shstr, ".rela.dyn", 10);
     } else {
         for (int k = 0; k < nrela_sec; k++) {
-            snprintf(shname[k], sizeof shname[k], ".rela%s", base_names[rela_list[k]]);
-            sh_name_val[5 + k] = shstr.len;
+            snprintf(shname[k], sizeof shname[k], ".rela%s", c->sinfo[rela_list[k]].name);
+            sh_name_rela[k] = shstr.len;
             abytes(&shstr, shname[k], strlen(shname[k]) + 1);
         }
     }
+    size_t sh_name_dbg[5] = {0};
     if (nd_dbg) {
         static const char *dbgn[5] = {".debug_line", ".debug_info", ".debug_abbrev",
                                       ".rela.debug_line", ".rela.debug_info"};
         for (int i = 0; i < ndbg_extra; i++) {
-            sh_name_val[5 + nrela_out + i] = shstr.len;
+            sh_name_dbg[i] = shstr.len;
             abytes(&shstr, dbgn[i], strlen(dbgn[i]) + 1);
         }
     }
-    sh_name_val[5 + nrela_out + ndbg_extra] = shstr.len;
-    abytes(&shstr, dyn ? ".dynsym" : ".symtab", 8);
-    sh_name_val[6 + nrela_out + ndbg_extra] = shstr.len;
-    abytes(&shstr, dyn ? ".dynstr" : ".strtab", 8);
-    sh_name_val[7 + nrela_out + ndbg_extra] = shstr.len; abytes(&shstr, ".shstrtab", 10);
-    shname_idx[0] = 5 + nrela_out + ndbg_extra;
-    shname_idx[1] = 6 + nrela_out + ndbg_extra;
-    shname_idx[2] = 7 + nrela_out + ndbg_extra;
+    size_t sh_name_symtab = shstr.len; abytes(&shstr, dyn ? ".dynsym" : ".symtab", 8);
+    size_t sh_name_strtab = shstr.len; abytes(&shstr, dyn ? ".dynstr" : ".strtab", 8);
+    size_t sh_name_shstr = shstr.len; abytes(&shstr, ".shstrtab", 10);
 
     /* 节头表本身占 shstrtab 的偏移记录，先算 shstrtab 偏移 */
     off = (off + 7) & ~7ull;
@@ -2075,8 +2246,8 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     wr16_le(h+62, (uint16_t)shstr_idx);          /* e_shstrndx = .shstrtab 的节索引 */
 
     /* 段内容 */
-    for (int i = 0; i < S_COUNT; i++)
-        if (i != S_BSS && c->sec[i].len) memcpy(elf + sec_off[i], c->sec[i].d, c->sec[i].len);
+    for (int i = 0; i < c->nsec; i++)
+        if (!c->sinfo[i].nobits && c->sec[i].len) memcpy(elf + sec_off[i], c->sec[i].d, c->sec[i].len);
     if (dyn) {
         if (reladyn.len) memcpy(elf + rela_off[0], reladyn.d, reladyn.len);
     } else {
@@ -2101,31 +2272,25 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     /* 节头表 */
     unsigned char *sh = elf + shoff;
     memset(sh, 0, 64);                                  /* 0: null */
-    int idx[32];
-    for (int i = 0; i < 5; i++) idx[i] = 1 + i;
-    for (int k = 0; k < nrela_sec; k++) idx[5 + k] = 5 + k + 1;
-    for (int i = 0; i < 5; i++) {
-        unsigned char *x = sh + (size_t)idx[i] * 64;
-        wr32_le(x+0, (uint32_t)sh_name_val[i]);
+    for (int i = 0; i < c->nsec; i++) {
+        unsigned char *x = sh + (size_t)(1 + i) * 64;
+        wr32_le(x+0, (uint32_t)sh_name_content[i]);
+        wr32_le(x+4, (uint32_t)(c->sinfo[i].nobits ? 8 : 1));   /* SHT_NOBITS / SHT_PROGBITS */
+        wr64_le(x+8, (uint64_t)c->sinfo[i].flags);
         if (dyn) wr64_le(x+16, sec_vaddr[i]);   /* 被加载的节带虚拟地址 */
-        if (i == S_BSS) { wr32_le(x+4, 8); wr64_le(x+8, 0x3); wr64_le(x+24, sec_off[i]); wr64_le(x+32, c->sec[i].len); wr64_le(x+48, 8); }
-        else if (i == S_META) { wr32_le(x+4, 1); wr64_le(x+8, 0x2); wr64_le(x+24, sec_off[i]); wr64_le(x+32, c->sec[i].len); wr64_le(x+48, 1); }
-        else {
-            wr32_le(x+4, 1);
-            wr64_le(x+8, (i == S_TEXT) ? 0x6 : (i == S_DATA ? 0x3 : 0x2));
-            wr64_le(x+24, sec_off[i]); wr64_le(x+32, c->sec[i].len);
-            wr64_le(x+48, align_to[i]);
-        }
+        wr64_le(x+24, sec_off[i]);
+        wr64_le(x+32, c->sec[i].len);
+        wr64_le(x+48, c->sinfo[i].align < 1 ? 1 : c->sinfo[i].align);
     }
     for (int k = 0; k < nrela_out; k++) {
         int i = dyn ? 0 : rela_list[k];
-        unsigned char *x = sh + (size_t)idx[5 + k] * 64;
-        wr32_le(x+0, (uint32_t)sh_name_val[5 + k]);
+        unsigned char *x = sh + (size_t)(1 + c->nsec + k) * 64;
+        wr32_le(x+0, (uint32_t)sh_name_rela[k]);
         wr32_le(x+4, 4);                                /* SHT_RELA */
         wr64_le(x+24, rela_off[i]);
         wr64_le(x+32, dyn ? reladyn.len : rela[i].len);
         wr32_le(x+40, (uint32_t)symtab_idx);            /* sh_link → dynsym / symtab */
-        wr32_le(x+44, dyn ? 0 : (uint32_t)idx[i]);      /* sh_info：.rela.dyn 用 0，其余为目标节 */
+        wr32_le(x+44, dyn ? 0 : (uint32_t)(1 + rela_list[k]));   /* sh_info：.rela.dyn 用 0，其余为目标节 */
         wr64_le(x+48, 8);
         wr64_le(x+56, 24);                              /* entsize */
     }
@@ -2136,7 +2301,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         size_t dbg_rel_off_t[2] = {dbg_rl_off, dbg_ri_off};
         for (int i = 0; i < ndbg_extra; i++) {
             unsigned char *x = sh + (size_t)(dbg_sec_idx + i) * 64;
-            wr32_le(x + 0, (uint32_t)sh_name_val[5 + nrela_out + i]);
+            wr32_le(x + 0, (uint32_t)sh_name_dbg[i]);
             if (i < 3) {
                 wr32_le(x + 4, 1);                       /* SHT_PROGBITS */
                 wr64_le(x + 24, dbg_off_t[i]);
@@ -2156,7 +2321,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     }
     {   /* .symtab */
         unsigned char *x = sh + (size_t)symtab_idx * 64;
-        wr32_le(x+0, (uint32_t)sh_name_val[shname_idx[0]]);
+        wr32_le(x+0, (uint32_t)sh_name_symtab);
         wr32_le(x+4, dyn ? 11 : 2);   /* SHT_DYNSYM / SHT_SYMTAB */
         wr64_le(x+24, symtab_off); wr64_le(x+32, symtab.len);
         wr32_le(x+40, (uint32_t)strtab_idx);
@@ -2165,19 +2330,19 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
     }
     {   /* .strtab */
         unsigned char *x = sh + (size_t)strtab_idx * 64;
-        wr32_le(x+0, (uint32_t)sh_name_val[shname_idx[1]]);
+        wr32_le(x+0, (uint32_t)sh_name_strtab);
         wr32_le(x+4, 3); wr64_le(x+24, strtab_off); wr64_le(x+32, strtab.len);
         wr64_le(x+48, 1);
     }
     {   /* .shstrtab */
         unsigned char *x = sh + (size_t)shstr_idx * 64;
-        wr32_le(x+0, (uint32_t)sh_name_val[shname_idx[2]]);
+        wr32_le(x+0, (uint32_t)sh_name_shstr);
         wr32_le(x+4, 3); wr64_le(x+24, shstr_off); wr64_le(x+32, shstr.len);
         wr64_le(x+48, 1);
     }
 
     free(symtab.d); free(strtab.d); free(shstr.d);
-    for (int i = 0; i < S_COUNT; i++) free(rela[i].d);
+    for (int i = 0; i < c->nsec; i++) free(rela[i].d);
     free(reladyn.d);
     free(dbg_line.d); free(dbg_info.d); free(dbg_abbrev.d); free(dbg_rel_line.d); free(dbg_rel_info.d);
     for (struct dbgrel *r = drels; r; ) { struct dbgrel *nx = r->next; free(r); r = nx; }

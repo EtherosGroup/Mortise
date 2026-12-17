@@ -124,6 +124,7 @@ struct cg_field { char *name; const char *type_name; int offset; int size; int i
 struct cg_vmethod { char *name; char *impl_sig; char *def_class; char *impl_name; int slot; struct cg_vmethod *next; };
 struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
                   struct cg_field *fields; int size; int fields_size; int mask_offset; int alloc_size; int has_mask; int nfields;
+                  int align;       /* 类对齐（max(自然对齐 8, #align, 字段 #align, 父类对齐)） */
                   int drop_offset; const char *ext_drop;
                   int filelocal;   /* 1 = 无 namespace（文件局部）⇒ 发射符号不导全局 */
                   int weak;        /* 外部泛型基声明在消费侧的特化：多单元各发一份，用 STB_WEAK */
@@ -738,6 +739,7 @@ static void build_class_layout(struct mc_class *c)
     cg->is_interface = (c->ckind == MCK_INTERFACE);
     int off = 16;                                /* [0] = 虚表指针、[8] = 动态 drop 指针 */
     int fidx = 0;
+    int cls_align = 8;                           /* 自然对齐：对象头两个指针 */
     /* 基类字段在前 */
     if (c->parent) {
         struct cg_class *base = find_class(mc_parent_key(c));
@@ -750,6 +752,7 @@ static void build_class_layout(struct mc_class *c)
             }
             off = base->fields_size;
             fidx = base->nfields;
+            if (base->align > cls_align) cls_align = base->align;
         }
     }
     for (const struct mc_node *m = c->members; m; m = m->next) {
@@ -757,6 +760,8 @@ static void build_class_layout(struct mc_class *c)
         struct mc_member *f = (struct mc_member *)m;
         int sz = type_size(f->type);
         int align = sz < 8 ? sz : 8;   /* 字段自然对齐 */
+        if (f->attr_align > align) align = f->attr_align;   /* #align 作为最小对齐（取大） */
+        if (align > cls_align) cls_align = align;
         off = (off + align - 1) & ~(align - 1);
         struct cg_field *nf = (struct cg_field *)calloc(1, sizeof *nf);
         nf->name = strdup(f->name); nf->offset = off; nf->size = sz; nf->idx = fidx++;
@@ -770,6 +775,8 @@ static void build_class_layout(struct mc_class *c)
     }
     cg->nfields = fidx;
     cg->fields_size = (off + 7) & ~7;
+    if (c->attr_align > cls_align) cls_align = c->attr_align;
+    cg->align = cls_align;
     if (!class_is_copy(mc_key(c))) {
         /* 非复制类（堆对象）在字段末尾预留一个「拥有字段掩码」字（位 i 表示字段 i 拥有） */
         cg->mask_offset = 16 + cg->fields_size; cg->has_mask = 1;
@@ -777,6 +784,7 @@ static void build_class_layout(struct mc_class *c)
     } else {
         cg->alloc_size = 16 + cg->fields_size;
     }
+    cg->alloc_size = (cg->alloc_size + cls_align - 1) & ~(cls_align - 1);   /* 尾部填充到类对齐 */
     /* **动态 drop 指针固定在 [8]**（所有类一致）：字段静态类型是基类/接口时，只有运行期才知道
      * 具体类 → 释放走对象自带的 `<类>$drop`；派生对象的拥有字段泄漏
      * 偏移固定才能让「按静态类型释放」的代码对任何具体类都取到正确的函数指针 */
@@ -1712,6 +1720,7 @@ static void collect_external_classes(void)
             cg->is_interface = (mc->ckind == MCK_INTERFACE);
             cg->fields_size = mc->ext_fields_size;
             cg->alloc_size = mc->ext_alloc_size;
+            cg->align = mc->ext_align > 0 ? mc->ext_align : 8;
             cg->size = cg->alloc_size;
             /* 布局与本地类一致：字段区从 16 起（[0]=虚表、[8]=动态 drop），掩码在字段区之后 */
             cg->mask_offset = mc->is_copy ? 0 : 16 + mc->ext_fields_size;
@@ -10999,6 +11008,8 @@ static int cg_global_align(const struct mc_type *t)
     if (!t) return 8;
     if (t->tkind == MT_ARRAY || t->tkind == MT_PTR || t->tkind == MT_REF) return 8;
     if (t->tkind == MT_PRIMARY) {
+        struct cg_class *cls = find_class(class_type_name(t));
+        if (cls) return cls->align > 8 ? cls->align : 8;
         int sz = type_size(t);
         if (sz <= 1) return 1;
         if (sz <= 2) return 2;
@@ -11031,15 +11042,27 @@ static void emit_global_defs(struct buf *b, const struct mc_node *root)
         const struct mc_type *t = g->type;
         g->size = cg_global_size(g);
         g->align = cg_global_align(t);
+        if (g->attr_align > g->align) g->align = g->attr_align;
         if (g->is_readonly) g->section = 2;             /* .rodata */
         else if (t->tkind == MT_ARRAY && g->array_len > 0) g->section = 0;  /* 长度头是静态初值 */
         else if (cg_global_is_zero(g)) g->section = 1;  /* .bss */
         else g->section = 0;                            /* .data */
+        const char *sec = g->attr_section ? g->attr_section : NULL;
+        if (sec) {
+            if (strcmp(sec, ".text") == 0 || strcmp(sec, ".rodata") == 0 ||
+                strcmp(sec, ".data") == 0 || strcmp(sec, ".bss") == 0 ||
+                strcmp(sec, ".mortise") == 0)
+                bfmt(b, ".section %s\n", sec);
+            else
+                bfmt(b, ".section %s,%s,@progbits\n", sec, g->is_readonly ? "\"a\"" : "\"aw\"");
+        } else {
+            braw(b, g->section == 2 ? ".section .rodata\n" :
+                     g->section == 1 ? ".section .bss\n" : ".section .data\n");
+        }
         const char *sym = g->symname ? g->symname : g->name;
         int want_global = (g->decl_ns != NULL) || g->is_export;
-        int pow = (g->align <= 1) ? 0 : (g->align <= 2) ? 1 : (g->align <= 4) ? 2 : 3;
-        braw(b, g->section == 2 ? ".section .rodata\n" :
-                 g->section == 1 ? ".section .bss\n" : ".section .data\n");
+        int pow = 0;
+        while (pow < 16 && (1 << pow) < g->align) pow++;
         if (pow) bfmt(b, "    .p2align %d\n", pow);
         if (want_global) bfmt(b, ".global %s\n", sym);
         if (t->tkind == MT_ARRAY) {
@@ -11136,7 +11159,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
      * 1024 在多重载/长类型名下会截断 */
     char line[4096], t1[256], t2[256];
     /* ABI 2（DESIGN §5）：方法/构造器符号带签名、mth 行追加 <sig> 字段 */
-    meta_emit_line(b, "MORTISE 3 x86_64 little");
+    meta_emit_line(b, "MORTISE 4 x86_64 little");
     /* 记录构建该库时的**码生选项**（P2）：消费侧据此做一致性校验，
      * 避免「同名不同实现」（例如 --bounds-check 生成的实例与未生成的混链） */
     if (g_bounds_check) meta_emit_line(b, "cgopt bounds-check");
@@ -11224,6 +11247,11 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                  m->symname ? m->symname : m->name, vis_name(m->access),
                  m->decl_pkg ? m->decl_pkg : "-", m->decl_ns, m->name, t1, npar);
         meta_emit_line(b, line);
+        if (m->attr_section_name) {
+            snprintf(line, sizeof line, "fsec %s %s",
+                     m->symname ? m->symname : m->name, m->attr_section_name);
+            meta_emit_line(b, line);
+        }
         for (const struct mc_node *q = m->params; q; q = q->next) {
             meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);
             /* 末尾 `v` 标记**可变参数**（`T... x`）：消费方据此按变参放宽实参计数，
@@ -11243,7 +11271,9 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         snprintf(line, sizeof line, "var %s %s %s %s %s %s %d %d %s %d",
                  g->symname ? g->symname : g->name, vis_name(g->access),
                  g->decl_pkg ? g->decl_pkg : "-", g->decl_ns, g->name, t1,
-                 g->size, g->align, meta_section_name(g->section), g->is_readonly ? 1 : 0);
+                 g->size, g->align,
+                 g->attr_section ? g->attr_section : meta_section_name(g->section),
+                 g->is_readonly ? 1 : 0);
         meta_emit_line(b, line);
     }
 
@@ -11278,6 +11308,10 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                  c->name, cg->alloc_size, cg->fields_size, c->is_copy ? 1 : 0, has_dtor,
                  c->parent ? c->parent : "-", nfield, nmeth);
         meta_emit_line(b, line);
+        if (cg->align != 8) {
+            snprintf(line, sizeof line, "calign %s %d", sym, cg->align);
+            meta_emit_line(b, line);
+        }
         /* 泛型参数表：消费侧按 `implements I<s32>` 在本地特化，
          * 或判断 `Holder<s32>` 的实参个数与绑定，元数据只带布局/签名会让实例化退化成
          * 「找不到泛型参数表」
@@ -11728,7 +11762,10 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             if (((struct mc_member *)n)->generics) continue;
             if (((struct mc_member *)n)->is_extern) continue;   /* extern 无定义 */
             g_cur_src_file = n->src_file;
+            const char *fsec = ((struct mc_member *)n)->attr_section_name;
+            if (fsec) bfmt(b, ".section %s,\"ax\",@progbits\n", fsec);
             gen_func(b, (struct mc_member *)n, 0, NULL);
+            if (fsec) braw(b, ".section .text\n");
         } else if (n->kind == MCN_CLASS) {
             struct mc_class *c = (struct mc_class *)n;
             if (c->base.src_file) g_cur_src_file = c->base.src_file;

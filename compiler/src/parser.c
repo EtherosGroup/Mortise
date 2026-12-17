@@ -576,6 +576,111 @@ static struct mc_node *parse_array_lit_elems(struct mc_parser *p)
     return head;
 }
 
+/* ---------- 编译器属性 (#align / #section) ---------- */
+struct mc_attr_set {
+    int has_align;
+    int align;
+    mc_src_loc align_loc;
+    int has_section;
+    char *section;
+    mc_src_loc section_loc;
+};
+
+static int attr_section_char_ok(int c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$' || c == '-';
+}
+
+static int attr_parse_align_value(const char *text, int *out)
+{
+    unsigned long long v = 0;
+    int base = 10;
+    if (!text || !*text) return 0;
+    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) { base = 16; text += 2; }
+    else if (text[0] == '0' && (text[1] == 'b' || text[1] == 'B')) { base = 2; text += 2; }
+    if (!*text) return 0;
+    for (; *text; text++) {
+        int d;
+        if (*text == '_') continue;
+        if (*text >= '0' && *text <= '9') d = *text - '0';
+        else if (*text >= 'a' && *text <= 'f') d = *text - 'a' + 10;
+        else if (*text >= 'A' && *text <= 'F') d = *text - 'A' + 10;
+        else return 0;
+        if (d >= base) return 0;
+        if (v > 65536) return 0;
+        v = v * (unsigned)base + (unsigned)d;
+        if (v > 65536) return 0;
+    }
+    if (v < 1 || (v & (v - 1)) != 0) return 0;
+    *out = (int)v;
+    return 1;
+}
+
+static void parse_compiler_attr(struct mc_parser *p, struct mc_attr_set *a)
+{
+    const mc_token *hash = cur(p);
+    adv(p);   /* # */
+    const mc_token *nm = expect_ident(p);
+    if (!nm) return;
+    if (strcmp(nm->text, "align") == 0) {
+        if (a->has_align) { set_err("duplicate '#align' attribute on a declaration"); return; }
+        a->has_align = 1;
+        a->align_loc = hash ? hash->loc : nm->loc;
+        if (!expect_punct(p, OP_LPAREN)) return;
+        const mc_token *nt = cur(p);
+        if (!nt || nt->kind != MTC_INT || !attr_parse_align_value(nt->text, &a->align)) {
+            set_err("compiler attribute '#align' argument must be a power of two between 1 and 65536");
+            return;
+        }
+        adv(p);
+        expect_punct(p, OP_RPAREN);
+    } else if (strcmp(nm->text, "section") == 0) {
+        if (a->has_section) { set_err("duplicate '#section' attribute on a declaration"); return; }
+        a->has_section = 1;
+        a->section_loc = hash ? hash->loc : nm->loc;
+        if (!expect_punct(p, OP_LPAREN)) return;
+        const mc_token *st = cur(p);
+        size_t L = (st && st->kind == MTC_STRING && st->text) ? strlen(st->text) : 0;
+        if (!st || st->kind != MTC_STRING || L < 2 || st->text[0] != '"' || st->text[L - 1] != '"') {
+            set_err("compiler attribute '#section' requires a string literal argument");
+            return;
+        }
+        size_t nlen = L - 2;
+        if (nlen == 0 || nlen > 127 || st->text[1] != '.') {
+            set_err("compiler attribute '#section' argument must be a non-empty section name starting with '.' (max 127 bytes)");
+            return;
+        }
+        for (size_t i = 1; i < nlen + 1; i++) {
+            if (!attr_section_char_ok((unsigned char)st->text[i])) {
+                set_err("compiler attribute '#section' name allows only letters, digits, '_', '.', '$' and '-'");
+                return;
+            }
+        }
+        a->section = dups(st->text + 1, nlen);
+        adv(p);
+        expect_punct(p, OP_RPAREN);
+    } else {
+        char msg[160];
+        snprintf(msg, sizeof msg, "unknown compiler attribute '#%s'", nm->text ? nm->text : "");
+        set_err(msg);
+    }
+}
+
+static void reject_attrs(struct mc_attr_set *a, const char *what)
+{
+    if (!a) return;
+    if (a->has_align) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "compiler attribute '#align' cannot be applied to %s", what);
+        set_err(msg);
+    } else if (a->has_section) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "compiler attribute '#section' cannot be applied to %s", what);
+        set_err(msg);
+    }
+}
+
 /* ---------- 注解 ---------- */
 static struct mc_node *parse_annot_use(struct mc_parser *p)
 {
@@ -602,10 +707,10 @@ static enum mc_access parse_access(struct mc_parser *p)
 /* 前向 */
 static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access,
                                       int is_final, int is_abstract, struct mc_node *annots,
-                                      int is_export, int is_extern);
+                                      int is_export, int is_extern, struct mc_attr_set *attrs);
 static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                                    int is_final, int is_copy, enum mc_class_kind ckind,
-                                   struct mc_node *annots);
+                                   struct mc_node *annots, struct mc_attr_set *attrs);
 
 /* ---------- 复合语句（{ ... }） ---------- */
 static int is_eof(const mc_token *t) { return !t || t->kind == MTC_EOF; }
@@ -632,16 +737,28 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     while (kcur(p, 0, MTC_AT)) append(&annots, &atail, parse_annot_use(p));
 
     const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    struct mc_attr_set attrs = {0};
     /* 记录**是否显式写了访问修饰符**：parse_access 无修饰符时返回默认值，
      * 与显式 `private` 无法区分（下面 override 要按「显式非 public」报错） */
-    int had_acc = kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) ||
-                  kcur(p, 0, MTC_KW_SELF);
-    enum mc_access access = parse_access(p);
+    int had_acc = 0, saw_member_self = 0;
+    enum mc_access access = MA_NONE;
     int is_final = 0, is_abstract = 0;
-    if (kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); }
-    if (kcur(p, 0, MTC_KW_ABSTRACT)) { is_abstract = 1; adv(p); }
-    /* 'self' 可作实例成员标记出现在类型前（如 `final self f64 k`） */
-    if (kcur(p, 0, MTC_KW_SELF)) adv(p);
+    while (!g_err) {
+        if (kcur(p, 0, MTC_HASH)) { parse_compiler_attr(p, &attrs); continue; }
+        if (!had_acc && !is_final && !is_abstract &&
+            (kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF))) {
+            had_acc = kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF);
+            access = parse_access(p);
+            continue;
+        }
+        if (!is_final && kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); continue; }
+        if (!is_abstract && kcur(p, 0, MTC_KW_ABSTRACT)) { is_abstract = 1; adv(p); continue; }
+        /* 'self' 可作实例成员标记出现在类型前（如 `final self f64 k`） */
+        if (!saw_member_self && (had_acc || is_final || is_abstract) && kcur(p, 0, MTC_KW_SELF)) {
+            saw_member_self = 1; adv(p); continue;
+        }
+        break;
+    }
     /* export/extern 只用于顶层函数 */
     if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
         set_err(kcur(p, 0, MTC_KW_EXPORT)
@@ -652,6 +769,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 
     /* override <iface>::<method> <ret> <name>(params) {} */
     if (kcur(p, 0, MTC_KW_OVERRIDE)) {
+        reject_attrs(&attrs, "a class method");
         /* `mc_override` 结构体没有访问/性质字段，这些修饰符只在此处校验
          * 规范 §7.5：override **继承接口方法的 public 权限** ⇒ 显式非 public 是错误
          * `final`/`abstract` 在 override 上无意义（可覆写性由接口声明决定） */
@@ -709,6 +827,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 
     /* 析构 ~Name() */
     if (pcur(p, 0, OP_TILDE)) {
+        reject_attrs(&attrs, "a class method");
         adv(p);
         const mc_token *dn = expect_ident(p);
         struct mc_member *m = (struct mc_member *)mk(MCN_DESTRUCTOR, loc);
@@ -728,6 +847,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         adv(p);
         struct mc_type *ty = parse_type(p);
         if (!g_err && ty && pcur(p, 0, OP_LBRACE)) {
+            reject_attrs(&attrs, "a class method");
             struct mc_member *m = (struct mc_member *)mk(MCN_TRANSFORM, loc);
             m->access = access;
             m->type = ty;
@@ -743,6 +863,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         struct mc_type *ty = parse_type(p);
         const mc_token *vn = (!g_err && ty) ? expect_ident(p) : NULL;
         if (!g_err && ty && vn && pcur(p, 0, OP_LBRACE)) {
+            reject_attrs(&attrs, "a class method");
             struct mc_member *m = (struct mc_member *)mk(MCN_FROM, loc);
             m->access = access;
             m->type = ty;
@@ -763,6 +884,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         adv(p);
         struct mc_type *ty = parse_type(p);
         if (!g_err && ty && pcur(p, 0, OP_LBRACE)) {
+            reject_attrs(&attrs, "a class method");
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = access;
             m->type = ty;
@@ -775,6 +897,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
             return (struct mc_node *)m;
         }
         if (!g_err && ty && pcur(p, 0, OP_SEMI) && !had_acc) {
+            reject_attrs(&attrs, "a class method");
             adv(p);
             struct mc_member *m = (struct mc_member *)mk(MCN_ITERATION, loc);
             m->access = access;
@@ -786,6 +909,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     /* 构造函数：ident 紧跟 '(' 且名字==类名（或任意，宽松） */
     const mc_token *c0 = cur(p);
     if (c0 && c0->kind == MTC_IDENT && pcur(p, 1, OP_LPAREN)) {
+        reject_attrs(&attrs, "a class method");
         struct mc_member *m = (struct mc_member *)mk(MCN_CONSTRUCTOR, loc);
         m->name = strdupz(c0);
         m->access = access;              /* 修饰符必须落到成员上（成员级可见性判定用，规范 6.2） */
@@ -812,6 +936,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         }
     }
     if (pcur(p, 0, OP_LPAREN)) {  /* 方法 */
+        reject_attrs(&attrs, "a class method");
         m->params = parse_params(p);
         if (pcur(p, 0, OP_LBRACE)) {
             m->body = parse_body_list(p);
@@ -822,6 +947,11 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
         m->base.kind = MCN_METHOD;
     } else {                      /* 字段 */
         m->base.kind = MCN_FIELD;
+        if (attrs.has_section) {
+            set_err("compiler attribute '#section' is only allowed on top-level functions and global data");
+            return (struct mc_node *)m;
+        }
+        if (attrs.has_align) { m->attr_align = attrs.align; m->attr_align_loc = attrs.align_loc; }
         if (pcur(p, 0, OP_ASSIGN)) { adv(p); m->init = parse_expr(p); }
         expect_punct(p, OP_SEMI);
     }
@@ -832,7 +962,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
 /* ---------- 函数 ---------- */
 static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access,
                                       int is_final, int is_abstract, struct mc_node *annots,
-                                      int is_export, int is_extern)
+                                      int is_export, int is_extern, struct mc_attr_set *attrs)
 {
     const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
     struct mc_type *ret = parse_type(p);
@@ -841,6 +971,14 @@ static struct mc_node *parse_function(struct mc_parser *p, enum mc_access access
     struct mc_member *m = (struct mc_member *)mk(MCN_METHOD, loc);
     m->access = access; m->is_final = is_final; m->is_abstract = is_abstract;
     m->abstract_explicit = is_abstract;
+    if (attrs && attrs->has_section) {
+        if (is_extern) {
+            set_err("compiler attributes cannot be applied to an 'extern' declaration");
+            return (struct mc_node *)m;
+        }
+        m->attr_section_name = attrs->section;
+        m->attr_section_loc = attrs->section_loc;
+    }
     m->type = ret; m->name = strdupz(nm); m->annot_uses = annots;
     /* 类型参数表：函数声明与泛型类同一套语法/约束 */
     if (pcur(p, 0, OP_LT)) m->generics = parse_generics_decl(p);
@@ -956,7 +1094,7 @@ static const mc_token *parse_class_ref(struct mc_parser *p, char **ns_qual)
 /* ---------- class ---------- */
 static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
                                    int is_final, int is_copy, enum mc_class_kind ckind,
-                                   struct mc_node *annots)
+                                   struct mc_node *annots, struct mc_attr_set *attrs)
 {
     const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
     adv(p); /* class / interface / abstract / enum */
@@ -964,6 +1102,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
     c->access = access; c->is_final = is_final; c->is_copy = is_copy;
     c->ckind = ckind;
     c->annot_uses = annots;
+    if (attrs && attrs->has_align) { c->attr_align = attrs->align; c->attr_align_loc = attrs->align_loc; }
     const mc_token *nm = expect_ident(p);
     if (nm) c->name = strdupz(nm);
     c->generics = parse_generics_decl(p);
@@ -1695,12 +1834,20 @@ static int top_decl_is_function(struct mc_parser *p)
 
 static struct mc_node *parse_global_decl(struct mc_parser *p, enum mc_access access,
                                          int is_export, int is_extern, int is_final,
-                                         struct mc_node *annots)
+                                         struct mc_node *annots, struct mc_attr_set *attrs)
 {
     const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
     if (annots) { set_err("annotations cannot be applied to a global declaration"); return NULL; }
+    if (attrs && (attrs->has_align || attrs->has_section)) {
+        if (is_extern) {
+            set_err("compiler attributes cannot be applied to an 'extern' declaration");
+            return NULL;
+        }
+    }
     struct mc_global *g = (struct mc_global *)mk(MCN_GLOBAL, loc);
     g->access = access; g->is_export = is_export; g->is_extern = is_extern; g->is_final = is_final;
+    if (attrs && attrs->has_align) { g->attr_align = attrs->align; g->attr_align_loc = attrs->align_loc; }
+    if (attrs && attrs->has_section) { g->attr_section = attrs->section; g->attr_section_loc = attrs->section_loc; }
     g->type = parse_type(p);
     const mc_token *nm = expect_ident(p);
     if (!nm) return (struct mc_node *)g;
@@ -1736,11 +1883,14 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
 {
     struct mc_node *annots = NULL, *atail = NULL;
     while (kcur(p, 0, MTC_AT)) append(&annots, &atail, parse_annot_use(p));
+    struct mc_attr_set attrs = {0};
+    while (kcur(p, 0, MTC_HASH) && !g_err) parse_compiler_attr(p, &attrs);
 
     const mc_token *t = cur(p);
     if (!t || t->kind == MTC_EOF) return NULL;
     switch (t->kind) {
         case MTC_KW_PACKAGE: {
+            if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "a 'package' declaration"); return NULL; }
             adv(p);
             struct mc_lexpath *lp = parse_path_segs(p);
             lp->base.kind = MCN_PACKAGE;
@@ -1752,6 +1902,7 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
              * （本单元按库编译，规范 15.4.1）。库的**身份就是它的命名空间**：声明为 library 的 namespace，
              * 其所有文件都必须用这一形式声明，不可与普通 `namespace <名>;` 混用（见 sema 的 nsrec 检查）
              * 规范 15.4.1 的 `library package <路径>;` 形式不支持，只有 namespace 形式 */
+            if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "a 'library' declaration"); return NULL; }
             adv(p);
             if (!kcur(p, 0, MTC_KW_NAMESPACE)) { set_err("expected 'namespace' after 'library'"); return NULL; }
             adv(p);
@@ -1765,8 +1916,9 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
             expect_punct(p, OP_SEMI);
             return (struct mc_node *)lp;
         }
-        case MTC_KW_IMPORT: { adv(p); return parse_import(p); }
+        case MTC_KW_IMPORT: { if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "an 'import' declaration"); return NULL; } adv(p); return parse_import(p); }
         case MTC_KW_NAMESPACE: {
+            if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "a 'namespace' declaration"); return NULL; }
             adv(p);
             const mc_token *nm = expect_ident(p);
             struct mc_ident *id = (struct mc_ident *)mk(MCN_NAMESPACE, t->loc);
@@ -1774,11 +1926,12 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
             expect_punct(p, OP_SEMI);
             return (struct mc_node *)id;
         }
-        case MTC_KW_ANNOTATION: return parse_annot_decl(p, MA_NONE);
+        case MTC_KW_ANNOTATION: if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "an 'annotation' declaration"); return NULL; } return parse_annot_decl(p, MA_NONE);
         case MTC_KW_INSTANCE: {
             /* `instance Holder<u64>;`（规范 9.3）：顶层声明，与 import/namespace 同层；
              * 注解无处展开，解析阶段拒绝 */
             if (annots) { set_err("annotations cannot be applied to an 'instance' declaration"); return NULL; }
+            if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "an 'instance' declaration"); return NULL; }
             adv(p);
             struct mc_type *ty = parse_type(p);
             if (!ty) return NULL;
@@ -1817,6 +1970,8 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         } else if (kcur(p, 0, MTC_KW_ABSTRACT)) {
             if (n_abstract) { set_err("duplicate 'abstract' modifier on a top-level declaration"); return NULL; }
             n_abstract = 1; adv(p);
+        } else if (kcur(p, 0, MTC_HASH)) {
+            parse_compiler_attr(p, &attrs);
         } else break;
     }
     int is_export = n_export, is_extern = n_extern;
@@ -1833,14 +1988,14 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
             set_err("'global' is only allowed on data declarations (declare it on a global variable, not on a class/enum/interface/annotation/instance)");
             return NULL;
         }
-        return parse_global_decl(p, access, is_export, is_extern, n_final, annots);
+        return parse_global_decl(p, access, is_export, is_extern, n_final, annots, &attrs);
     }
     /* extern 数据声明可带访问修饰符（顺序任意）：先于函数路径的访问顺序检查 */
     if (n_extern && !n_export && !n_final && !n_copy && !n_abstract &&
         !kcur(p, 0, MTC_KW_CLASS) && !kcur(p, 0, MTC_KW_INTERFACE) &&
         !kcur(p, 0, MTC_KW_ENUM) && !kcur(p, 0, MTC_KW_ANNOTATION) &&
         !kcur(p, 0, MTC_KW_INSTANCE) && !top_decl_is_function(p))
-        return parse_global_decl(p, access, 0, 1, 0, annots);
+        return parse_global_decl(p, access, 0, 1, 0, annots, &attrs);
     if (access_after_export) {
         set_err("the access modifier must come before 'export'/'extern'");
         return NULL;
@@ -1854,21 +2009,33 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         return NULL;
     }
     if (n_extern && !n_export && !top_decl_is_function(p))
-        return parse_global_decl(p, access, 0, 1, 0, annots);
+        return parse_global_decl(p, access, 0, 1, 0, annots, &attrs);
     if (n_export && !n_extern && !top_decl_is_function(p)) {
         set_err("'export' data declaration requires 'global' (write 'export global <type> <name>;')");
         return NULL;
     }
     int is_final = n_final, is_copy = n_copy;
+    if (n_abstract || kcur(p, 0, MTC_KW_CLASS) || kcur(p, 0, MTC_KW_INTERFACE) ||
+        kcur(p, 0, MTC_KW_ENUM)) {
+        if (attrs.has_section) {
+            set_err("compiler attribute '#section' is only allowed on top-level functions and global data");
+            return NULL;
+        }
+    } else if (kcur(p, 0, MTC_KW_ANNOTATION)) {
+        if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "an 'annotation' declaration"); return NULL; }
+    } else if (attrs.has_align) {
+        set_err("compiler attribute '#align' is only allowed on class declarations, class fields and global data");
+        return NULL;
+    }
     if (n_abstract) {
-        return parse_class(p, access, is_final, is_copy, MCK_ABSTRACT, annots);
+        return parse_class(p, access, is_final, is_copy, MCK_ABSTRACT, annots, &attrs);
     }
     if (kcur(p, 0, MTC_KW_CLASS))
-        return parse_class(p, access, is_final, is_copy, MCK_CLASS, annots);
+        return parse_class(p, access, is_final, is_copy, MCK_CLASS, annots, &attrs);
     if (kcur(p, 0, MTC_KW_INTERFACE))
-        return parse_class(p, access, is_final, is_copy, MCK_INTERFACE, annots);
+        return parse_class(p, access, is_final, is_copy, MCK_INTERFACE, annots, &attrs);
     if (kcur(p, 0, MTC_KW_ENUM))
-        return parse_class(p, access, is_final, is_copy, MCK_ENUM, annots);
+        return parse_class(p, access, is_final, is_copy, MCK_ENUM, annots, &attrs);
     if (kcur(p, 0, MTC_KW_ANNOTATION))
         return parse_annot_decl(p, access);
     /* `final` / `copy` 只对类或类方法有意义（规范 §6.3 / §10.4）
@@ -1877,7 +2044,7 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         set_err("'final' only applies to a class or a class method (a top-level function cannot be overridden)");
     if (is_copy)
         set_err("'copy' only applies to a class declaration");
-    return parse_function(p, access, is_final, 0, annots, is_export, is_extern);
+    return parse_function(p, access, is_final, 0, annots, is_export, is_extern, &attrs);
 }
 
 /* ---------- 入口 ---------- */

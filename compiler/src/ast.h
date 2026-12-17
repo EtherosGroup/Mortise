@@ -149,6 +149,9 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     int is_final, is_abstract;
     int is_export;                        /* 顶层 export：符号名 = 简单名，ELF 全局可见 */
     int is_extern;                        /* 顶层 extern：无函数体的外部声明 */
+    int attr_align;                       /* #align(n)：字段对齐（0 = 无） */
+    mc_src_loc attr_align_loc, attr_section_loc;
+    char *attr_section_name;              /* #section("...")：顶层函数所在自定义节 */
     int used;                             /* 字段/方法：是否被访问/调用（未使用私有成员警告用） */
     int abstract_explicit;                /* 源码里**显式写了** `abstract`（无体方法也会置 is_abstract，两者不同） */
     struct mc_node *annot_uses;
@@ -223,8 +226,12 @@ struct mc_global {
     int const_len;                       /* 字符串字符数（不含 NUL） */
     int array_len;                       /* 数组元素个数（静态对象长度头值） */
     int size;                            /* 对象存储字节数（数组含 8 字节长度头） */
-    int align;                           /* 自然对齐字节数（1/2/4/8） */
+    int align;                           /* 实际生效对齐字节数（自然对齐与 #align 取大） */
     int section;                         /* 0=.data；1=.bss；2=.rodata */
+    int attr_align;                      /* #align(n)：0 = 无 */
+    mc_src_loc attr_align_loc;
+    char *attr_section;                  /* #section("...")：覆盖默认段；NULL = 默认 */
+    mc_src_loc attr_section_loc;
     int is_readonly;                     /* 类型只读（元数据 var 行第 10 字段） */
 };
 
@@ -270,6 +277,9 @@ struct mc_class {
     const char *ext_drop;   /* 导出动态 drop 符号（`<sym>$drop`，元数据 vtb 行第 4 项） */
     int ext_has_dtor;      /* 库内声明了析构（用于 class_has_dtor） */
     int cg_built;              /* codegen：布局是否已构建（父类优先的拓扑构建去重用） */
+    int attr_align;            /* #align(n)：类对齐，0 = 无 */
+    mc_src_loc attr_align_loc;
+    int ext_align;             /* 库元数据 calign 对齐值（0 = 未提供，按 8） */
 };
 
 struct mc_enum_const {            /* 枚举常量 */

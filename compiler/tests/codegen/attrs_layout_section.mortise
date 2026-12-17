@@ -1,0 +1,13 @@
+package t;
+#align(16) copy class Pair {
+    public s32 a;
+    public s32 b;
+    Pair(s32 x, s32 y) { this.a = x; this.b = y; }
+}
+#align(64) global u32 g = 5;
+#section(".data.boot") #align(32) global u32 h = 7;
+#section(".text.boot") s32 add(s32 x) { return x + (s32)g + (s32)h; }
+s32 main() {
+    Pair p = new Pair(add(1), 2);
+    return (p.a == 13 && p.b == 2) ? 0 : 1;
+}

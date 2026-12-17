@@ -34,6 +34,8 @@
 20. [全局数据](#20-全局数据)
 21. [`readonly` 类型限定](#21-readonly-类型限定)
 22. [指针与整数转换](#22-指针与整数转换)
+23. [编译器属性 `#align` / `#section`](#23-编译器属性-align--section)
+24. [附录：外部接口（全局数据）](#24-附录外部接口全局数据)
 
 ---
 
@@ -98,7 +100,8 @@ true  false  null  this  library  instance
 > `copy` 是类修饰符，声明**复制类型**（赋值=拷贝），见[第 10.4 节](#104-复制类型copy-类)。<br>
 > `annotation` 声明**注解类型**，见[第 15.1 节](#151-注解annotation)。<br>
 > `iteration`（上下文关键字）声明**迭代协议**（`iteration T { return T[]; }`），见[第 7.12 节](#712-迭代协议iteration)。<br>
-> `from` / `transform`（上下文关键字）声明用户定义转换，见[第 7.11 节](#711-转换-from--transform)；它们与 `move` / `iteration` / `finally` / `in` / `require` 都**不是保留字**，可作普通标识符。
+> `from` / `transform`（上下文关键字）声明用户定义转换，见[第 7.11 节](#711-转换-from--transform)；它们与 `move` / `iteration` / `finally` / `in` / `require` 都**不是保留字**，可作普通标识符。<br>
+> `#` 不是关键字，也不是保留字；编译器属性 `#align` / `#section` 的 `align` / `section` 是普通标识符，仅紧跟在 `#` 后时按属性名解析（见[第 23 章](#23-编译器属性-align--section)）。`@` 注解（第 15.1 节）保持用户层语义。
 
 ### 2.4 字面量
 
@@ -666,7 +669,7 @@ cannot modify 'coll' while iterating over it (foreach takes an immutable borrow 
 | 命名空间函数 | 同一 `(package, namespace)` 下同名、形参类型列表不同的多个顶层函数（跨文件的同 namespace 函数也属于同一重载集合） |
 | 文件局部函数 | 同一文件内（无 namespace）同名、形参类型列表不同的多个顶层函数；不同文件互不影响 |
 | `import` | 导入一个函数名时**同一 `(package, namespace, name)` 的全部重载一起导入**，不视为歧义；不同命名空间的同名函数才按既有规则报歧义 |
-| 库导出函数 | 预编译库的每个重载各导出一条 `fn` 记录（符号带签名键），消费侧把同名的多条 `fn` 当作重载候选（ABI 3 不变，见[第 15.4.4 节](#1544-mortise-元数据内容)） |
+| 库导出函数 | 预编译库的每个重载各导出一条 `fn` 记录（符号带签名键），消费侧把同名的多条 `fn` 当作重载候选（ABI 4 沿用，见[第 15.4.4 节](#1544-mortise-元数据内容)） |
 
 **跨库重载限制**：同一 `(package, namespace)` 在已加载的预编译库中已导出同名函数时，本地在**同一命名空间**再声明同名函数一律拒绝（**即使形参签名不同**）—— 跨单元无法协调重载符号后缀，链接会撞符号。需要扩展重载集合时，把相关声明放回库源码重编，或让它们在同一编译单元内定义。
 
@@ -1338,7 +1341,7 @@ s32 main(char** args) { ... }
 ELF 头 (ET_DYN, x86_64)
   .text     代码
   .rodata   常量 / 字符串池
-  .data/.bss 全局数据
+  .data/.bss 全局数据（`#section` 可覆盖默认节并产生自定义节）
   .dynsym/.dynstr  动态符号（loader 用）
   .mortise  Mortise 语言级元数据（自定义段，SHF_ALLOC，随 ELF 加载）
 ```
@@ -1367,11 +1370,11 @@ ELF 头 (ET_DYN, x86_64)
 mth <类> <kind> <名字> <槽号> <符号> <返回类型> <形参个数> <可见性> <签名键>
 ```
 
-第 9 字段 `<签名键>` 对 `method` / `abstract` / `ctor` 必填，对 `dtor` / `transform` / `from` 写 `-`（这里的 `from` 是**元数据 kind 名**，属 ABI 字段，与用户语法关键字同名）；ABI 2 起缺该字段的 `method` / `abstract` / `ctor` 条目被拒绝加载（ABI 3 仍强制，见[第 15.4.6 节](#1546-版本与更新)）。
+第 9 字段 `<签名键>` 对 `method` / `abstract` / `ctor` 必填，对 `dtor` / `transform` / `from` 写 `-`（这里的 `from` 是**元数据 kind 名**，属 ABI 字段，与用户语法关键字同名）；ABI 2 起缺该字段的 `method` / `abstract` / `ctor` 条目被拒绝加载（ABI 4 仍强制，见[第 15.4.6 节](#1546-版本与更新)）。
 
-**顶层函数条目**：`fn <符号> <可见性> <包> <命名空间> <名字> <返回类型> <形参个数> [param…]`。同一重载集合的每个函数各写一条 `fn` 行，符号带签名键（如 `demo$math$print$s32`、文件局部 `app$f$0`）；读取侧把同 `(包, 命名空间, 名字)` 的多条 `fn` 当作重载候选。`fn` 行只列有 namespace 的可 import 函数；`export` 函数的简单符号另由 `exp` 行列出（ABI 3）。
+**顶层函数条目**：`fn <符号> <可见性> <包> <命名空间> <名字> <返回类型> <形参个数> [param…]`。同一重载集合的每个函数各写一条 `fn` 行，符号带签名键（如 `demo$math$print$s32`、文件局部 `app$f$0`）；读取侧把同 `(包, 命名空间, 名字)` 的多条 `fn` 当作重载候选。`fn` 行只列有 namespace 的可 import 函数；`export` 函数的简单符号另由 `exp` 行列出（ABI 4）。
 
-**全局数据条目（ABI 3）**：
+**全局数据条目（ABI 4）**：
 
 ```
 var <sym> <vis> <pkg> <ns> <name> <type> <size> <align> <section> <readonly>
@@ -1380,11 +1383,18 @@ var <sym> <vis> <pkg> <ns> <name> <type> <size> <align> <section> <readonly>
 - 只写有 namespace 的全局数据定义（文件局部不可 import；无 namespace 的 `export` 数据由 `exp` 行列出）
 - `<sym>`：`export` 数据为简单名；其余为限定名 mangle（`<package>$<namespace>$<name>`）；`<vis>` 为访问修饰符
 - `<type>`：类型串（数组 `T[]`；类型整体只读的字段/形参类型在其它类型串中用 `readonly:` 前缀；`var` 行类型列不带该前缀，只读由 `<readonly>` 字段表达）
-- `<size>` 为对象静态存储字节数（数组含 8 字节长度头，字符串初始化数组另含结尾 NUL）；`<align>` 为自然对齐（1/2/4/8）
-- `<section>` ∈ `.data` / `.bss` / `.rodata`（有初值可写 `.data`；无初值/零初值可写 `.bss`；只读或有只读初值 `.rodata`；数组长度头非零时其静态初值在 `.data`，见 §20.3）
+- `<size>` 为对象静态存储字节数（数组含 8 字节长度头，字符串初始化数组另含结尾 NUL）；`<align>` 为**实际生效对齐**：自然对齐与 `#align(n)` 取大（自然对齐 1/2/4/8，`#align` 上限 65536；类全局取类对齐）
+- `<section>` 默认按 `.data` / `.bss` / `.rodata` 选择（有初值可写 `.data`；无初值/零初值可写 `.bss`；只读或有只读初值 `.rodata`；数组长度头非零时其静态初值在 `.data`，见 §20.3）；`#section`（§23）覆盖时写实际节名
 - `<readonly>`：类型只读为 `1`，否则 `0`
 
-**外部符号条目（ABI 3）**：
+**类对齐与函数节增量行（ABI 4）**：
+
+```
+calign <cls> <align>    /* 类对齐；仅对齐 != 8 时发射，缺省按 8 */
+fsec <sym> <section>    /* 顶层函数所在自定义节（`#section`）；默认节不发射 */
+```
+
+**外部符号条目（ABI 4）**：
 
 ```
 ext <kind> <sym>          /* kind ∈ fn | var；单元级实际引用的外部门符号 */
@@ -1407,7 +1417,7 @@ exp <kind> <sym> <name>   /* kind ∈ fn | var；对外符号清单（export 函
 
 #### 15.4.6 版本与更新
 
-- `.mortise` 头含 **ABI 版本**：编译器/loader 在 `import` 时硬性核对，不匹配即报错，避免"库升级但应用按旧签名链接"的静默错。当前 ABI 版本为 **3**（第 942 轮由 1 升为 2：方法/构造器的发射符号与虚表槽键一律带重载签名键；第 1000+ 轮由 2 升为 3：新增全局数据 `var`、`ext`、`exp` 行与 `readonly` 类型限定编码；ABI 1/2 的库被拒绝加载）：`unsupported metadata ABI version ('2', this compiler speaks 3)`（旧 ABI 1 同理）。
+- `.mortise` 头含 **ABI 版本**：编译器/loader 在 `import` 时硬性核对，不匹配即报错，避免"库升级但应用按旧签名链接"的静默错。当前 ABI 版本为 **4**（第 942 轮由 1 升为 2：方法/构造器的发射符号与虚表槽键一律带重载签名键；第 1000+ 轮由 2 升为 3：新增全局数据 `var`、`ext`、`exp` 行与 `readonly` 类型限定编码；本轮由 3 升为 4：类对齐 `calign`、自定义节名与 `#align` 对齐编码属布局语义，见第 23 章；ABI 1/2/3 的库被拒绝加载）：`unsupported metadata ABI version ('2', this compiler speaks 4)`（旧 ABI 1/2/3 同理）。
 - 可选**包版本**：由安装元数据 / 工具链携带，**不属于语言语法**（`library namespace <名称>;` 不接受版本参数）。
 - **更新方式为直接替换 `.lib` 文件**（重新编译并替换），不做运行时热更新。
 
@@ -1480,7 +1490,7 @@ final class String
 | --- | --- | --- | --- |
 | 语言 edition | 年份整数，如 `2026` | 语言规范 | `--edition <年份>`；`--version` 的 `edition` 行 |
 | 编译器版本 | 语义化版本 `MAJOR.MINOR.PATCH` | `mortisec` | `--version` 首行 `mortisec <版本>` |
-| 元数据 ABI | 整数，当前 `3` | `.mortise` 段与 `.lib` | `--version` 的 `abi` 行；库头 `MORTISE <abi> <arch> <endian>` |
+| 元数据 ABI | 整数，当前 `4` | `.mortise` 段与 `.lib` | `--version` 的 `abi` 行；库头 `MORTISE <abi> <arch> <endian>` |
 | 标准库版本 | 与所随编译器的版本相同 | `stdlib/` | 随编译器打包，不单独发版 |
 
 - 本文档开头的**修订**号（`0.2`）是规范文本的修订编号，与 edition 无关
@@ -1524,14 +1534,14 @@ final class String
 
 ### 18.5 元数据 ABI
 
-元数据 ABI 是整数（当前 `3`），只在下列不兼容变化时 `+1`：
+元数据 ABI 是整数（当前 `4`），只在下列不兼容变化时 `+1`：
 
 - **元数据格式**：既有读取方无法正确解析 `.mortise` 段（头字段、行格式、字段含义）
 - **类布局**：字段顺序、大小、对齐或对象头改变
 - **虚表契约**：槽号分配、槽内容或接口分派规则改变
 
 - 只新增可选字段、只新增行类型等向后兼容扩展不提升 ABI
-- 编译器读取 ABI 不符的 `.lib` 时明确拒绝加载，不做版本猜测或降级解析；当前文案：`unsupported metadata ABI version ('<库 ABI>', this compiler speaks 3)`
+- 编译器读取 ABI 不符的 `.lib` 时明确拒绝加载，不做版本猜测或降级解析；当前文案：`unsupported metadata ABI version ('<库 ABI>', this compiler speaks 4)`
 - 库头 `MORTISE <abi> <arch> <endian>` 与 `--version` 的 `abi` 行同源；ABI 不同的库与消费者不得混用
 - 库元数据的加载与核对见[第 15.4.6 节](#1546-版本与更新)
 
@@ -1575,7 +1585,7 @@ extern u64 rdtsc();
 - 同一单元内两个 `export` 的简单名重复报错（跨 namespace / 文件同样）
 - 同一单元内 `extern` 与同名定义冲突报错；同一简单名的两个 `extern` 声明报错
 - `extern` 不产生定义、不进入 GC 根；`export` 函数与 `export` 全局数据作为 GC 根保留（死代码消除不删除）
-- 全局数据的完整规则见[第 20 章](#20-全局数据)；`volatile`、`section`、`align`、`naked` 等外部接口扩展未在本章定义
+- 全局数据的完整规则见[第 20 章](#20-全局数据)；`#align` / `#section` 见[第 23 章](#23-编译器属性-align--section)；`volatile`、`naked`、内联汇编等外部接口扩展未在本章定义
 
 ---
 
@@ -1596,6 +1606,7 @@ extern <类型> <名字>;
 ```
 
 - 修饰符（`public` / `private` / `self`、`export` / `extern`、`global`、`final`，各一次）允许任意顺序；规范顺序为文档示例中的顺序；重复或冲突（`export`+`extern`、重复访问修饰符 / 重复 `global` / `final`）为解析错误
+- 编译器属性 `#align(n)` / `#section("...")` 可写在声明前并与其他修饰符任意顺序混写，见[第 23 章](#23-编译器属性-align--section)
 - `global` 只用于数据声明；`export` 数据声明必须带 `global`；`export` 与 `extern` 互斥
 - 数组静态对象用名字后的 `[N]` 声明（`global s32 arr[4];`）；`char[]` 可以用字符串初值推断长度
 - `final` 表示绑定不可重新赋值（与变量/字段一致）；元素与指向目标默认可写。全局数组对象和全局 `copy class` 对象是静态内联对象，不支持整体重新赋值（写元素 / 字段）
@@ -1614,7 +1625,7 @@ extern <类型> <名字>;
 
 ### 20.3 存储表示与段选择
 
-- 段选择规则：有初值且可写 → `.data`；无初值 / 零初始化可写 → `.bss`；`readonly` 类型（无论有无初值）→ `.rodata`
+- 段选择规则：有初值且可写 → `.data`；无初值 / 零初始化可写 → `.bss`；`readonly` 类型（无论有无初值）→ `.rodata`；`#section("...")` 覆盖默认段名，`#align(n)` 把实际对齐提升到 `max(自然对齐, n)`（见[第 23 章](#23-编译器属性-align--section)）
 - 数组对象与语言数组表示一致：对象在符号前放 8 字节长度头（元素个数），符号指向首元素；即长度在 `[sym-8]`、元素从 `sym` 开始、元素 `i` 地址为 `sym + i*sizeof(T)`。`arrLen` / `foreach` / 数组形参都能读长度头；字符串初始化的 `char[]` 数组在元素后另留结尾 NUL，对象大小含长度头与 NUL
 - 实现说明：数组长度头是非零静态初值，因此 N>0 的可写静态数组（即使无显式初值、元素零初始化）放在 `.data`；`.bss` 承载零初始化的标量 / 指针 / `copy class` 与长度 0 的数组
 - `extern` 数组声明沿用同一约定：外部符号指向首元素、`[sym-8]` 为长度头；`extern T[] name;` 为未知长度的借用视图，`extern T name[N];` 可带声明长度
@@ -1653,6 +1664,48 @@ extern <类型> <名字>;
 
 ---
 
-## 23. 附录：外部接口（全局数据）
+## 23. 编译器属性 `#align` / `#section`
+
+编译器属性以 `#` 开头，紧跟属性名与参数。`#` 不是关键字，`align` / `section` 也不是保留字（第 2.3 节保留字表不变）。`@` 注解（第 15.1 节）保持用户层语义。编译器属性写在声明前，可有多条，与 `public` / `private` / `self` / `export` / `extern` / `global` / `final` / `copy` / `abstract` 等修饰符任意顺序混写；文档示例用规范顺序（`@注解` → 访问与性质修饰符 → 编译器属性 → 声明关键字）。未知属性、重复属性、参数非法、作用在不允许的对象上均为解析错误。
+
+### 23.1 `#align(n)`
+
+`#align(n)` 的 `n` 是 1..65536 的 2 的幂，表示**最小**对齐；实际对齐 = `max(自然对齐, n)`。
+
+允许对象：
+
+| 对象 | 语义 |
+| --- | --- |
+| 类字段 | 字段偏移按实际对齐插入填充；`fld` 元数据 `<off>` 随之变化 |
+| 类声明 | 类对齐 = `max(自然对齐, 类 #align, 字段 #align, 父类对齐)`；类分配大小与 `calign` 元数据使用类对齐，大小含尾部填充；全局嵌入与类对象分配按该对齐 |
+| 顶层 `global` 数据定义 | 段内对齐（`.p2align`）与 `var` 行 `<align>` 使用实际对齐；所在节的对齐同步提升 |
+
+不允许顶层函数、方法、构造器、析构器、`transform` / `from` / `iteration`、注解声明与 `extern` 声明。`n` 不是 2 的幂、为 0、超过 65536、非整数或重复出现为解析错误。
+
+堆分配器只保证 16 字节对齐：对实际类对齐超过 16 的类执行 `new` 为语义错误。`global` 静态嵌入与 `copy class` 对象分配不受此限；`copy class` 变量与数组元素仍是 8 字节句柄。
+
+### 23.2 `#section("name")`
+
+`#section("name")` 的参数是字符串字面量；节名非空、以 `.` 开头、最长 127 字节，字符限字母、数字、`_`、`.`、`$`、`-`。
+
+| 对象 | 语义 |
+| --- | --- |
+| 顶层函数声明（含 `export`，不含 `extern`） | 代码发射到该节，flags `AX`、类型 PROGBITS；元数据在 `fn` 行后写 `fsec <sym> <section>` |
+| 顶层 `global` 数据定义（不含 `extern`） | 覆盖默认段名；只读类型节 flags `A`，否则 `AW`；类型 PROGBITS（零初始化以 `.zero` 表示）。`var` 行 `<section>` 写覆盖后的节名 |
+
+不允许类、接口、枚举、注解、`instance`、类成员与 `extern` 声明。节名与内置节同名时复用内置节的 type/flags；同一节被以冲突 flags/type 使用（例如同一自定义节既有只读又有可写全局）为汇编错误。
+
+### 23.3 产物与测试
+
+- `--emit` 输出 `.section <name>,<flags>,@progbits`；无属性路径与旧版一致，GNU as 可汇编
+- `--obj`：内置汇编器接受任意命名 `.section`，为每个使用到的自定义节生成节头，支持 `.rela.<name>` 与符号所在节
+- `--shared` / `--elf`：支持自定义节；ET_EXEC 把自定义可执行节放入 RX 段、自定义数据节放入 RW 段（PROGBITS 在 `.bss` 前，NOBITS 在 `.bss` 后）
+- `--target windows`（PE32+）不支持自定义节：使用时报清晰错误
+- `--gc` 照常删除自定义节里的不可达顶层函数，保留 `export` 全局与可达函数
+- 元数据 ABI 4：新增 `calign` / `fsec` 增量行；`var` 行 `<section>` 可为自定义节名
+
+---
+
+## 24. 附录：外部接口（全局数据）
 
 全局数据的 `export` / `extern` 规则见[第 20 章](#20-全局数据)：`export` 数据符号为简单名，`extern` 数据声明无定义、由汇编 / C 提供；`extern` 数组符号约定为符号指向首元素、长度头在 `sym-8`。

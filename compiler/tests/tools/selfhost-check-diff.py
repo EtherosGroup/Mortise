@@ -592,6 +592,9 @@ SKIP = {
     "tests/sema/globals_readonly_errors.mortise": "全局数据/readonly 原型未实现",
     "tests/codegen/globals_runtime.mortise": "全局数据/readonly 原型未实现",
     "tests/codegen/globals_casts.mortise": "全局数据/readonly 原型未实现",
+    # 编译器属性 #align / #section：原型词法与语法都不认识
+    "tests/sema/attrs_errors.mortise": "编译器属性 #align/#section 原型未实现",
+    "tests/codegen/attrs_layout_section.mortise": "编译器属性 #align/#section 原型未实现",
 }
 
 # --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，

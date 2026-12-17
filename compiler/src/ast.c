@@ -875,6 +875,9 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
     nc->decl_pkg = c->decl_pkg;
     nc->decl_ns = c->decl_ns;
     nc->decl_file = c->decl_file;
+    nc->attr_align = c->attr_align;
+    nc->attr_align_loc = c->attr_align_loc;
+    nc->ext_align = c->ext_align;
     nc->parent = c->parent ? strdup(c->parent) : NULL;
     nc->parent_ns = c->parent_ns ? strdup(c->parent_ns) : NULL;
     /* 父类实参随本类实参替换（`Child<T> extends Base<T>` 的特化为 `Base<s32>`） */
@@ -911,6 +914,8 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->base.unit_id = s->base.unit_id;
             d->access = s->access;
             d->is_final = s->is_final;
+            d->attr_align = s->attr_align;
+            d->attr_align_loc = s->attr_align_loc;
             d->name = s->name ? strdup(s->name) : NULL;
             d->type = mc_clone_type(s->type, gparams, gargs);
             d->init = s->init ? mc_clone_node(s->init, gparams, gargs) : NULL;
@@ -926,6 +931,7 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->is_abstract = s->is_abstract;
             d->abstract_explicit = s->abstract_explicit;
             d->name = s->name ? strdup(s->name) : NULL;
+            d->attr_section_name = s->attr_section_name ? strdup(s->attr_section_name) : NULL;
             /* 签名是**声明签名**（含类型参数名）：符号/槽键与调用点按声明成员算出的值一致 */
             d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
             /* 泛型方法模板原样保留：发射循环按 generics 跳过，实例另在成员链里 */
@@ -1068,11 +1074,19 @@ static const struct mc_node *find_fn_node_n(const struct mc_node *root, const st
             (argc < 0 || param_count(((const struct mc_member *)n)->params) == argc))
             return n;
         if (n->kind == MCN_CLASS) {
-            for (const struct mc_node *m = ((const struct mc_class *)n)->members; m; m = m->next)
-                if ((m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) &&
-                    strcmp(((const struct mc_member *)m)->name, name) == 0 &&
-                    (argc < 0 || param_count(((const struct mc_member *)m)->params) == argc))
+            for (const struct mc_node *m = ((const struct mc_class *)n)->members; m; m = m->next) {
+                if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE) continue;
+                /* MCN_OVERRIDE 是独立结构体（mc_override），不能按 mc_member 读取 */
+                const char *mn = (m->kind == MCN_OVERRIDE)
+                                 ? ((const struct mc_override *)m)->name
+                                 : ((const struct mc_member *)m)->name;
+                const struct mc_node *mp = (m->kind == MCN_OVERRIDE)
+                                           ? ((const struct mc_override *)m)->params
+                                           : ((const struct mc_member *)m)->params;
+                if (mn && strcmp(mn, name) == 0 &&
+                    (argc < 0 || param_count(mp) == argc))
                     return m;
+            }
         }
     }
     return NULL;

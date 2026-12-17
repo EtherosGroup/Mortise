@@ -80,6 +80,7 @@ const char *mc_token_kind_name(enum mc_token_kind k)
     switch (k) {
         case MTC_EOF: return "EOF";
         case MTC_AT: return "@";
+        case MTC_HASH: return "#";
         case MTC_PUNCT: return "punct";
         case MTC_IDENT: return "ident";
         case MTC_INT: return "int";
@@ -321,6 +322,7 @@ static mc_token lex_punct(mc_lexer *lx, mc_src_loc loc)
         case '?': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_QUESTION, "?", 1, loc);
         case '~': lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_TILDE, "~", 1, loc);
         case '@': lex_advance(lx); return mk_token(lx, MTC_AT, OP_NONE, "@", 1, loc);
+        case '#': lex_advance(lx); return mk_token(lx, MTC_HASH, OP_NONE, "#", 1, loc);
 
         case ':':
             if (c2 == ':') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_DCOLON, "::", 2, loc); }

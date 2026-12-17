@@ -2542,6 +2542,14 @@ static int cls_member_is_method(const struct mc_node *m)
     return m && (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE || m->kind == MCN_ITERATION);
 }
 
+/* 成员函数体：MCN_OVERRIDE 是独立结构体（mc_override），不能按 mc_member 读取 */
+static const struct mc_node *cls_member_body(const struct mc_node *m)
+{
+    if (!m) return NULL;
+    if (m->kind == MCN_OVERRIDE) return ((const struct mc_override *)m)->body;
+    return ((const struct mc_member *)m)->body;
+}
+
 /* 类成员对**当前文件**的可见性（规范 6.2，与顶层声明同表）：
  * 声明方取**声明该成员的类**的 pkg / ns / 文件（`self`=同文件、无修饰符=同 package、
  * `private`=同 namespace、`public`=任意）
@@ -3504,8 +3512,8 @@ static int expr_mutates_this(struct mc_sema *s, const struct mc_class *cls, cons
                     int hid = 0;
                     struct mc_node *dm = find_class_member(s, (struct mc_class *)cls, mm->name, &hid);
                     if (!dm || (dm->kind != MCN_METHOD && dm->kind != MCN_OVERRIDE)) return 1;   /* 解析不到 → 保守 */
-                    const struct mc_member *dmm = (const struct mc_member *)dm;
-                    if (body_mutates_this(s, cls, dmm->body, depth + 1)) return 1;
+                    const struct mc_node *dbody = cls_member_body(dm);
+                    if (body_mutates_this(s, cls, dbody, depth + 1)) return 1;
                 }
             }
             for (const struct mc_node *a = c->args; a; a = a->next) {
@@ -3595,9 +3603,9 @@ static int body_mutates_this(struct mc_sema *s, const struct mc_class *cls, cons
 static int fn_mutates_this(struct mc_sema *s, const struct mc_class *cls, const struct mc_node *fn, int depth)
 {
     if (!fn || (fn->kind != MCN_METHOD && fn->kind != MCN_OVERRIDE)) return 1;
-    const struct mc_member *m = (const struct mc_member *)fn;
-    if (!m->body) return 1;
-    return body_mutates_this(s, cls, m->body, depth);
+    const struct mc_node *body = cls_member_body(fn);
+    if (!body) return 1;
+    return body_mutates_this(s, cls, body, depth);
 }
 
 /* 被调方法是否**消费了接收者的某个拥有字段**（所有 return 都是 `this.<字段>`，且字段是拥有类型）：
@@ -3610,10 +3618,10 @@ static int fn_consumes_this_field(struct mc_sema *s, struct mc_class *cls, const
     /* iteration 是**借用视图**协议（返回内部数组视图，不拷贝、不移出）：调用后字段仍可用
      * foreach (... in box) 归一出的 box.__iteration() 会把 box.items 误标 moved */
     if (mb->kind == MCN_ITERATION) return 0;
-    const struct mc_member *mm = (const struct mc_member *)mb;
-    if (!mm->body) return 0;
+    const struct mc_node *body = cls_member_body(mb);
+    if (!body) return 0;
     const char *fname = NULL;
-    if (!returns_all_this_field(mm->body, &fname) || !fname || !*fname) return 0;
+    if (!returns_all_this_field(body, &fname) || !fname || !*fname) return 0;
     int hidden = 0;
     struct mc_node *fm = find_class_member(s, cls, fname, &hidden);
     if (!fm || fm->kind != MCN_FIELD) return 0;
@@ -3808,6 +3816,27 @@ static int temp_own_field_dangles(struct mc_sema *s, const struct mc_node *obj,
 static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n);
 static void check_stmt(struct mc_sema *s, struct mc_node *n);
 static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n);
+
+/* 类的实际对齐值（自然对齐 8 与 #align / 字段 #align / 父类对齐取大）
+ * 堆分配器只保证 16 字节对齐：new 的对象对齐超过 16 时报错 */
+static int sema_class_align_rec(const struct mc_class *c, int depth)
+{
+    if (!c || depth > 32) return 8;
+    int a = 8;
+    if (c->attr_align > a) a = c->attr_align;
+    if (c->ext_align > a) a = c->ext_align;
+    for (const struct mc_node *m = c->members; m; m = m->next) {
+        if (m->kind != MCN_FIELD) continue;
+        const struct mc_member *f = (const struct mc_member *)m;
+        if (f->attr_align > a) a = f->attr_align;
+    }
+    const struct mc_class *p = (const struct mc_class *)c->parent_resolved;
+    if (p && p != c) {
+        int pa = sema_class_align_rec(p, depth + 1);
+        if (pa > a) a = pa;
+    }
+    return a;
+}
 static void check_stmt_inner(struct mc_sema *s, struct mc_node *n);
 /* 递归深度上限（同 parser）：超限报错而非爆栈 */
 #define MC_SEMA_MAX_DEPTH 4096
@@ -5024,6 +5053,8 @@ static struct mc_member *clone_fn_decl(const struct mc_member *src,
     d->sig_text = src->sig_text ? strdup(src->sig_text) : NULL;
     d->decl_pkg = src->decl_pkg;
     d->decl_ns = src->decl_ns;
+    d->attr_section_name = src->attr_section_name ? strdup(src->attr_section_name) : NULL;
+    d->attr_align = src->attr_align;
     d->type = mc_clone_type(src->type, gparams, gargs);
     d->params = mc_clone_list(src->params, gparams, gargs);
     d->body = mc_clone_list(src->body, gparams, gargs);
@@ -6700,8 +6731,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 /* 只有**有函数体**的方法才能判定是否修改接收者。接口方法 / `abstract` 方法没有实现可看，
                  * 一律拦会让 `final Interface&` 完全不可调用（`final Shape& s; s.area()` 会被误拒）——
                  * 这类调用放行，限制记在文档里 */
-                const struct mc_member *cmm = (const struct mc_member *)mb;
-                if (cmm->body && fn_mutates_this(s, cls, mb, 0))
+                const struct mc_node *cbody = cls_member_body(mb);
+                if (cbody && fn_mutates_this(s, cls, mb, 0))
                     sema_err(s, fn->loc, "cannot call method '%s' through 'final' reference '%s': the method may "
                                          "modify the receiver; use a mutable 'T&' borrow (规范 10.2 只读借用)",
                              m->name, ((struct mc_ident *)m->obj)->name);
@@ -8103,6 +8134,14 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                         sema_err(s, x->base.loc,
                                  "enum '%s' cannot be instantiated; use its constants ('%s.Name')",
                                  cc->name, cc->name);
+                    if (cc->ckind == MCK_CLASS || cc->ckind == MCK_ABSTRACT) {
+                        int ca = sema_class_align_rec(cc, 0);
+                        if (ca > 16)
+                            sema_err(s, x->base.loc,
+                                     "cannot allocate '%s' with alignment %d via 'new' "
+                                     "(heap allocator guarantees 16-byte alignment)",
+                                     cc->name, ca);
+                    }
                     if (t->generics && cc->generics) { gparams = cc->generics->params; gargs = t->generics->params; }
                     {
                         struct call_choice ch;

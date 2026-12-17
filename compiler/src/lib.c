@@ -421,8 +421,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         if (strcmp(cmd, "MORTISE") == 0) {
             char *abi = next_tok(&q), *arch = next_tok(&q), *endian = next_tok(&q);
             seen_header = 1;
-            if (!abi || strcmp(abi, "3") != 0) {
-                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 3)",
+            if (!abi || strcmp(abi, "4") != 0) {
+                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 4)",
                          abi ? abi : "?");
                 return -1;
             }
@@ -498,13 +498,21 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 snprintf(errbuf, errlen, "malformed 'var' line");
                 return -1;
             }
-            if (strcmp(sec, ".data") != 0 && strcmp(sec, ".bss") != 0 && strcmp(sec, ".rodata") != 0) {
-                snprintf(errbuf, errlen, "malformed 'var' line (section must be .data, .bss or .rodata)");
+            if (sec[0] != '.' || sec[1] == '\0' || strlen(sec) > 127) {
+                snprintf(errbuf, errlen, "malformed 'var' line (section must be a '.'-prefixed name)");
                 return -1;
+            }
+            for (const char *sc = sec + 1; *sc; sc++) {
+                unsigned char ch = (unsigned char)*sc;
+                if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                      (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '$' || ch == '-')) {
+                    snprintf(errbuf, errlen, "malformed 'var' line (invalid section name '%s')", sec);
+                    return -1;
+                }
             }
             int size_v = 0, align_v = 0, ro_v = 0;
             if (parse_num(sz, 0, 1 << 24, &size_v) != 0 ||
-                parse_num(al, 0, 4096, &align_v) != 0 ||
+                parse_num(al, 0, 65536, &align_v) != 0 ||
                 parse_num(ro, 0, 1, &ro_v) != 0) {
                 snprintf(errbuf, errlen, "implausible 'var' line layout '%s'/'%s'/'%s'", sz, al, ro);
                 return -1;
@@ -527,6 +535,13 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             g->size = size_v;
             g->align = align_v;
             g->section = strcmp(sec, ".rodata") == 0 ? 2 : (strcmp(sec, ".bss") == 0 ? 1 : 0);
+            if (g->section == 2) {
+                if (strcmp(sec, ".rodata") != 0) g->attr_section = strdup(sec);
+            } else if (g->section == 1) {
+                if (strcmp(sec, ".bss") != 0) g->attr_section = strdup(sec);
+            } else if (strcmp(sec, ".data") != 0) {
+                g->attr_section = strdup(sec);
+            }
             append_node(&l->decls, &l->decls_tail, (struct mc_node *)g);
             last_sub = NULL;
             cur_cls = NULL;
@@ -657,6 +672,20 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                 d->ext_is_dtor = 1;
                 c->members = (struct mc_node *)d;
             }
+        } else if (strcmp(cmd, "calign") == 0) {
+            /* calign <cls> <align>：类对齐（#align 与自然对齐取大；缺省 = 8）
+             * 只发射 != 8 的类，旧元数据没有该行时按 8 处理 */
+            char *csym = next_tok(&q), *al = next_tok(&q);
+            struct mc_class *c = (cur_cls && csym && cur_cls->symname &&
+                                  strcmp(cur_cls->symname, csym) == 0) ? cur_cls : find_ext_class(l, csym);
+            if (!c || !al) { snprintf(errbuf, errlen, "orphan 'calign' line"); return -1; }
+            int av = 0;
+            if (parse_num(al, 1, 65536, &av) != 0 || (av & (av - 1)) != 0) {
+                snprintf(errbuf, errlen, "implausible class alignment '%s' in 'calign' line", al);
+                return -1;
+            }
+            c->ext_align = av;
+            last_sub = NULL;
         } else if (strcmp(cmd, "gparams") == 0) {
             /* 泛型接口参数表：`gparams <sym> <T1> <T2> ...`
              * 只记录名字（类型参数无边界时消费侧只需按名替换）—— 让 `I<s32>` 能在消费侧特化 */
@@ -1073,13 +1102,15 @@ static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
                 allow_params = 0;   /* 实例类：类型必须已具体化 */
             /* 布局自洽：alloc = 16（虚表 + drop）+ fsize（字段区）+ 8（字段掩码，copy 类没有）
              * 字段落在字段区内。不自洽的布局会让码生写出分配之外（实测 alloc 0/8 破坏堆） */
+            int calign = c->ext_align > 0 ? c->ext_align : 8;
             int want_alloc = 16 + c->ext_fields_size + (c->is_copy ? 0 : 8);
+            int want_aligned = (want_alloc + calign - 1) & ~(calign - 1);
             if (c->ext_fields_size < 16 || c->ext_fields_size % 8 != 0 ||
-                c->ext_alloc_size != want_alloc) {
+                c->ext_alloc_size != want_aligned) {
                 snprintf(errbuf, errlen,
                          "implausible class layout in 'cls' line: alloc=%d fsize=%d copy=%d "
                          "(expected alloc=%d)",
-                         c->ext_alloc_size, c->ext_fields_size, c->is_copy, want_alloc);
+                         c->ext_alloc_size, c->ext_fields_size, c->is_copy, want_aligned);
                 return -1;
             }
             for (const struct mc_node *m = c->members; m; m = m->next) {

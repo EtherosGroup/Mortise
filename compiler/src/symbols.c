@@ -264,6 +264,13 @@ static void add_member(struct symctx *c, const struct mc_member *m, const char *
                        const char *cls_name, const char *file)
 {
     char detail[512] = {0};
+    if (m->base.kind == MCN_OVERRIDE) {
+        const struct mc_override *o = (const struct mc_override *)m;
+        snprintf(detail, sizeof detail, "override %s::%s",
+                 o->iface ? o->iface : "?", o->iface_method ? o->iface_method : "?");
+        add_symbol(c, o->name, kind, file, &o->base.loc, cls_name, detail);
+        return;
+    }
     if (m->base.kind == MCN_FIELD) {
         struct sbuf tmp = {0};
         type_text(&tmp, m->type);

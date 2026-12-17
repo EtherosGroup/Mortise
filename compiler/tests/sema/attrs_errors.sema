@@ -1,0 +1,1 @@
+tests/sema/attrs_errors.mortise: parse error: unknown compiler attribute '#naked' (line 1 col 1)
