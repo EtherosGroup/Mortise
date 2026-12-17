@@ -26,6 +26,14 @@
  * 接口类可能写在类之后，也可能在**另一个库**里（后者等全部库加载完，见 mc_lib_link_parents） */
 struct impl_pending { char *cls; char *iface; struct impl_pending *next; };
 
+/* ABI 3 元数据行 `ext` / `exp` 的保留项（消费侧解析并保留；当前不参与类型检查） */
+struct mc_lib_sym {
+    char *kind;              /* fn / var */
+    char *sym;
+    char *name;              /* exp 行的对外名（ext 行 NULL） */
+    struct mc_lib_sym *next;
+};
+
 /* ---------- 已加载的库 ---------- */
 struct mc_lib {
     char *file;              /* 命令行给出的文件名 */
@@ -38,6 +46,8 @@ struct mc_lib {
     int direct;         /* 本次编译**直接**使用（--lib / 自动发现）；依赖递归加载的为 0 */
     int bounds_check;   /* `.mortise` 的 `cgopt bounds-check`（构建该库时的码生选项） */
     char *enum_init;    /* `eninit` 行：库内枚举关联数据单例的初始化函数符号（可空） */
+    struct mc_lib_sym *exts;   /* `ext` 行：单元引用的外部符号 */
+    struct mc_lib_sym *exps;   /* `exp` 行：对外符号 */
     struct mc_lib *next;
 };
 
@@ -211,6 +221,8 @@ static struct mc_type *mk_type(enum mc_type_kind k, const char *name, struct mc_
 static struct mc_type *parse_type(const char *s)
 {
     if (!s || strcmp(s, "-") == 0) return NULL;
+    int ro = 0;
+    if (strncmp(s, "readonly:", 9) == 0) { ro = 1; s += 9; }
     char base[256];
     size_t bi = 0;
     const char *p = s;
@@ -223,6 +235,7 @@ static struct mc_type *parse_type(const char *s)
         else if (*p == '&') { t = mk_type(MT_REF, NULL, t); p++; }
         else p++;   /* 未知后缀：跳过（保守，不静默改变类型） */
     }
+    if (ro) t->is_readonly = 1;
     return t;
 }
 
@@ -408,8 +421,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         if (strcmp(cmd, "MORTISE") == 0) {
             char *abi = next_tok(&q), *arch = next_tok(&q), *endian = next_tok(&q);
             seen_header = 1;
-            if (!abi || strcmp(abi, "2") != 0) {
-                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 2)",
+            if (!abi || strcmp(abi, "3") != 0) {
+                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 3)",
                          abi ? abi : "?");
                 return -1;
             }
@@ -476,6 +489,71 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             append_node(&l->decls, &l->decls_tail, (struct mc_node *)m);
             last_sub = (struct mc_node *)m;
             cur_cls = NULL;
+        } else if (strcmp(cmd, "var") == 0) {
+            /* var <sym> <vis> <pkg> <ns> <name> <type> <size> <align> <section> <readonly> */
+            char *sym = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
+            char *ns = next_tok(&q), *name = next_tok(&q), *ty = next_tok(&q);
+            char *sz = next_tok(&q), *al = next_tok(&q), *sec = next_tok(&q), *ro = next_tok(&q);
+            if (!sym || !vis || !pkg || !ns || !name || !ty || !sz || !al || !sec || !ro) {
+                snprintf(errbuf, errlen, "malformed 'var' line");
+                return -1;
+            }
+            if (strcmp(sec, ".data") != 0 && strcmp(sec, ".bss") != 0 && strcmp(sec, ".rodata") != 0) {
+                snprintf(errbuf, errlen, "malformed 'var' line (section must be .data, .bss or .rodata)");
+                return -1;
+            }
+            int size_v = 0, align_v = 0, ro_v = 0;
+            if (parse_num(sz, 0, 1 << 24, &size_v) != 0 ||
+                parse_num(al, 0, 4096, &align_v) != 0 ||
+                parse_num(ro, 0, 1, &ro_v) != 0) {
+                snprintf(errbuf, errlen, "implausible 'var' line layout '%s'/'%s'/'%s'", sz, al, ro);
+                return -1;
+            }
+            struct mc_type *vt = parse_type(ty);
+            if (!vt) { snprintf(errbuf, errlen, "malformed 'var' line type '%s'", ty); return -1; }
+            struct mc_global *g = (struct mc_global *)calloc(1, sizeof *g);
+            if (!g) { snprintf(errbuf, errlen, "out of memory"); return -1; }
+            g->base.kind = MCN_GLOBAL;
+            g->base.is_external = 1;
+            g->base.src_file = l->path ? l->path : l->file;
+            g->name = strdup(name);
+            g->symname = strdup(sym);
+            g->decl_pkg = (strcmp(pkg, "-") != 0) ? strdup(pkg) : NULL;
+            g->decl_ns = strdup(ns);
+            g->access = parse_access(vis);
+            g->type = vt;
+            g->is_readonly = ro_v ? 1 : (vt->is_readonly ? 1 : 0);
+            if (g->is_readonly) vt->is_readonly = 1;
+            g->size = size_v;
+            g->align = align_v;
+            g->section = strcmp(sec, ".rodata") == 0 ? 2 : (strcmp(sec, ".bss") == 0 ? 1 : 0);
+            append_node(&l->decls, &l->decls_tail, (struct mc_node *)g);
+            last_sub = NULL;
+            cur_cls = NULL;
+        } else if (strcmp(cmd, "ext") == 0) {
+            char *kind = next_tok(&q), *sym = next_tok(&q);
+            if (!kind || !sym || (strcmp(kind, "fn") != 0 && strcmp(kind, "var") != 0)) {
+                snprintf(errbuf, errlen, "malformed 'ext' line");
+                return -1;
+            }
+            struct mc_lib_sym *e = (struct mc_lib_sym *)calloc(1, sizeof *e);
+            if (!e) { snprintf(errbuf, errlen, "out of memory"); return -1; }
+            e->kind = strdup(kind); e->sym = strdup(sym); e->name = NULL;
+            struct mc_lib_sym **pp = &l->exts;
+            while (*pp) pp = &(*pp)->next;
+            *pp = e;
+        } else if (strcmp(cmd, "exp") == 0) {
+            char *kind = next_tok(&q), *sym = next_tok(&q), *name = next_tok(&q);
+            if (!kind || !sym || !name || (strcmp(kind, "fn") != 0 && strcmp(kind, "var") != 0)) {
+                snprintf(errbuf, errlen, "malformed 'exp' line");
+                return -1;
+            }
+            struct mc_lib_sym *e = (struct mc_lib_sym *)calloc(1, sizeof *e);
+            if (!e) { snprintf(errbuf, errlen, "out of memory"); return -1; }
+            e->kind = strdup(kind); e->sym = strdup(sym); e->name = strdup(name);
+            struct mc_lib_sym **pp = &l->exps;
+            while (*pp) pp = &(*pp)->next;
+            *pp = e;
         } else if (strcmp(cmd, "ann") == 0) {
             /* 注解声明（规范 15.1/15.4.4）：注册成外部 SYM_ANNOT，使 `import <pkg>.<ns>::Name` 可用 */
             char *vis = next_tok(&q), *pkg = next_tok(&q), *ns = next_tok(&q), *name = next_tok(&q);
@@ -825,6 +903,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             for (const struct mc_node *m = c->members; m; m = m->next) stamp_ext_member(l, m);
         } else if (n->kind == MCN_METHOD) {
             stamp_ext_member(l, n);
+        } else if (n->kind == MCN_GLOBAL) {
+            stamp_ext_type(l, ((struct mc_global *)n)->type);
         }
     }
     return 0;
@@ -910,6 +990,10 @@ static void link_ext_type(struct mc_lib *owner, struct mc_type *t)
 
 static void link_ext_member_types(struct mc_lib *owner, const struct mc_node *m)
 {
+    if (m->kind == MCN_GLOBAL) {
+        link_ext_type(owner, ((const struct mc_global *)m)->type);
+        return;
+    }
     if (m->kind != MCN_FIELD && m->kind != MCN_METHOD && m->kind != MCN_CONSTRUCTOR &&
         m->kind != MCN_DESTRUCTOR && m->kind != MCN_TRANSFORM && m->kind != MCN_FROM)
         return;
@@ -976,6 +1060,8 @@ static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
         const char *bad = NULL;
         if (n->kind == MCN_METHOD) {
             if (ext_member_unresolved(n, 0, &bad)) goto bad;
+        } else if (n->kind == MCN_GLOBAL) {
+            if (ext_type_unresolved(((const struct mc_global *)n)->type, 0, &bad)) goto bad;
         } else if (n->kind == MCN_ANNOT_DECL) {
             const struct mc_annot_decl *ad = (const struct mc_annot_decl *)n;
             for (const struct mc_node *p = ad->params; p; p = p->next)

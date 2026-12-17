@@ -949,7 +949,7 @@ static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二
 #ifndef MC_GIT_COMMIT
 #define MC_GIT_COMMIT "unknown"
 #endif
-#define MC_METADATA_ABI 2
+#define MC_METADATA_ABI 3
 /* 语言 edition（规范 §18）：源按 edition 选择语义，当前只有 2026 */
 #define MC_DEFAULT_EDITION 2026
 

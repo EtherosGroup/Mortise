@@ -10,6 +10,7 @@
 #include <stdarg.h>
 #include <stdarg.h>
 #include <ctype.h>
+#include <limits.h>
 
 /* ---------- 符号表 ---------- */
 enum mc_sym_kind { SYM_VAR, SYM_FUNC, SYM_CLASS, SYM_NS, SYM_ANNOT };
@@ -434,9 +435,9 @@ static int is_float_type(const struct mc_type *t)
 static int is_bool_type(const struct mc_type *t)
 { return t && t->tkind == MT_PRIMARY && t->name && strcmp(t->name, "bool") == 0; }
 
-static void type_str_into(const struct mc_type *t, char *buf, size_t n)
+static void type_str_into(const struct mc_type *t, char *buf, size_t n);
+static void type_str_core(const struct mc_type *t, char *buf, size_t n)
 {
-    if (!t) { snprintf(buf, n, "<none>"); return; }
     if (t->tkind == MT_PRIMARY) {
         if (!t->generics) { snprintf(buf, n, "%s", t->name); return; }
         /* 泛型实例带上实参：诊断里写 `Box<s32>` / `Box<s64>`，避免 "'Box' to 'Box'" */
@@ -451,11 +452,21 @@ static void type_str_into(const struct mc_type *t, char *buf, size_t n)
         if (used < n) snprintf(buf + used, n - used, ">");
         return;
     }
-    char inner[64];
+    char inner[96];
     type_str_into(t->elem, inner, sizeof inner);
     if (t->tkind == MT_PTR) snprintf(buf, n, t->elem ? "%s*" : "void*", inner);
     else if (t->tkind == MT_REF) snprintf(buf, n, "%s&", inner);
     else snprintf(buf, n, "%s[]", inner);
+}
+static void type_str_into(const struct mc_type *t, char *buf, size_t n)
+{
+    if (!t) { snprintf(buf, n, "<none>"); return; }
+    if (t->is_readonly) {
+        size_t u = (size_t)snprintf(buf, n, "readonly ");
+        if (u < n) type_str_core(t, buf + u, n - u);
+        return;
+    }
+    type_str_core(t, buf, n);
 }
 static const char *type_str(const struct mc_type *t)
 {
@@ -467,6 +478,43 @@ static const char *type_str(const struct mc_type *t)
     type_str_into(t, buf, 128);
     return buf;
 }
+
+/* 类型树里是否带 readonly（数组元素 / 指针目标 / 嵌套） */
+static int type_any_readonly(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->is_readonly) return 1;
+    if (t->tkind == MT_ARRAY || t->tkind == MT_PTR || t->tkind == MT_REF)
+        return type_any_readonly(t->elem);
+    return 0;
+}
+
+/* 只读限定视图：给表达式结果类型补 readonly（不修改原类型对象） */
+static struct mc_type *type_ro_view_force(const struct mc_type *t)
+{
+    if (!t) return NULL;
+    if (t->is_readonly) return (struct mc_type *)t;
+    struct mc_type *r = (struct mc_type *)calloc(1, sizeof *r);
+    if (!r) return (struct mc_type *)t;
+    *r = *t;
+    r->is_readonly = 1;
+    return r;
+}
+
+/* 读取标量基础类型得到的是值副本：去掉 readonly 限定（写入限制已在左值检查里判定） */
+static struct mc_type *type_read_value(const struct mc_type *t)
+{
+    if (!t) return NULL;
+    if (t->is_readonly && t->tkind == MT_PRIMARY && t->name && is_basic_name(t->name)) {
+        struct mc_type *r = (struct mc_type *)calloc(1, sizeof *r);
+        if (!r) return (struct mc_type *)t;
+        *r = *t;
+        r->is_readonly = 0;
+        return r;
+    }
+    return (struct mc_type *)t;
+}
+
 
 /* 结构相等 */
 static int generic_args_eq(const struct mc_type *a, const struct mc_type *b);
@@ -1295,9 +1343,21 @@ static int is_error_type(struct mc_sema *s, const struct mc_type *t)
 /* 引用/指针的**元素类型兼容**：同一类，或「子类/实现类 → 父类/接口」的向上转换
  * 引用的 ABI 表示都是对象地址，向上转换不需要额外代码；早先这里只认 `type_eq`
  * ⇒ `AB&` 实参传 `A&` 形参、`Impl&` 传 `I&` 都被拒绝（与 5.2 的 is-a 语义矛盾） */
+/* readonly 方向：只读源不能流入可变目标（可变 → 只读允许），按类型树逐层判 */
+static int ro_compatible(const struct mc_type *dst, const struct mc_type *src)
+{
+    if (!dst || !src) return 1;
+    if (src->is_readonly && !dst->is_readonly) return 0;
+    if (dst->tkind == src->tkind &&
+        (dst->tkind == MT_ARRAY || dst->tkind == MT_PTR || dst->tkind == MT_REF))
+        return ro_compatible(dst->elem, src->elem);
+    return 1;
+}
+
 static int elem_compatible(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
 {
     if (!dst || !src) return 0;
+    if (!ro_compatible(dst, src)) return 0;
     if (type_eq(dst, src)) return 1;
     if (is_error_type(s, dst) || is_error_type(s, src)) return 1;
     if (dst->tkind == MT_PRIMARY && src->tkind == MT_PRIMARY) {
@@ -1317,6 +1377,8 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
     if (src->tkind == MT_PRIMARY && strcmp(src->name, "null") == 0)
         return dst->tkind == MT_PTR || dst->tkind == MT_REF ||
                dst->tkind == MT_ARRAY || dst->tkind == MT_PRIMARY;
+    /* readonly：只读源不能流入可变目标 */
+    if (!ro_compatible(dst, src)) return 0;
     /* 隐式用户定义转换（transform / from）：适用于任意形状（含 char[] ↔ String） */
     if (user_conv_exists(s, dst, src)) return 1;
     if (dst->tkind == MT_PRIMARY && src->tkind == MT_PRIMARY) {
@@ -1402,6 +1464,7 @@ static struct mc_type *subst_type(const struct mc_type *t,
             r->base.kind = MCN_TYPE;
             r->tkind = t->tkind;
             r->name = t->name;
+            r->is_readonly = t->is_readonly;
             r->generics = subst_generics(t->generics, params, args);
             return r;
         }
@@ -1412,6 +1475,7 @@ static struct mc_type *subst_type(const struct mc_type *t,
     r->base.kind = MCN_TYPE;
     r->tkind = t->tkind;
     r->elem = ne;
+    r->is_readonly = t->is_readonly;
     r->generics = t->generics ? subst_generics(t->generics, params, args) : NULL;
     return r;
 }
@@ -2209,11 +2273,20 @@ static void set_decl_namespace(struct mc_sema *s, struct mc_sym *sym, enum mc_ac
             return;
         }
     }
+    if (sym->kind == SYM_VAR && sym->node && sym->node->kind == MCN_GLOBAL) {
+        const struct mc_global *gm = (const struct mc_global *)sym->node;
+        if ((gm->is_export || gm->is_extern) && sym->name) {
+            free((void *)sym->symname);
+            sym->symname = strdup(sym->name);
+            return;
+        }
+    }
     /* 文件局部声明加文件名前缀（不同文件可同名共存，规范 5）；`main` 保持裸名（入口）
      * **类与函数同规**：无 namespace 的类也是文件局部的，同样会撞符号
      * （早先只给函数加前缀，故两个文件的同名文件局部类只能报重复声明） */
-    if ((sym->kind == SYM_FUNC || sym->kind == SYM_CLASS) && !sym->ns &&
-        sym->name && strcmp(sym->name, "main") != 0) {
+    if ((sym->kind == SYM_FUNC || sym->kind == SYM_CLASS ||
+         (sym->kind == SYM_VAR && sym->node && sym->node->kind == MCN_GLOBAL)) &&
+        !sym->ns && sym->name && strcmp(sym->name, "main") != 0) {
         free((void *)sym->symname);
         sym->symname = filelocal_symname(sym->decl_file, sym->name);
     }
@@ -3786,6 +3859,38 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                 }
             }
             if (sym->kind != SYM_VAR) { sema_err(s, n->loc, "'%s' is not assignable", id->name); return NULL; }
+            if (sym->node && sym->node->kind == MCN_GLOBAL) id->resolved_global = sym->node;
+            /* readonly：对象只读；全局只读对象的存储在只读段，本地引用型变量只限制对象不改绑定 */
+            if (sym->type && type_any_readonly(sym->type)) {
+                int is_global = sym->node && sym->node->kind == MCN_GLOBAL;
+                int ref_like = (sym->type->tkind == MT_ARRAY || sym->type->tkind == MT_PTR ||
+                                sym->type->tkind == MT_REF);
+                if (!ref_like && sym->type->tkind == MT_PRIMARY && sym->type->name &&
+                    !is_basic_name(sym->type->name)) {
+                    struct mc_sym *cs = class_sym_of_type(s, sym->type);
+                    if (cs && cs->kind == SYM_CLASS) {
+                        const struct mc_class *cc = (const struct mc_class *)cs->node;
+                        ref_like = cc->ckind != MCK_ENUM && !cc->is_copy;
+                    }
+                }
+                if (is_global || !ref_like) {
+                    sema_err(s, n->loc, "cannot assign to 'readonly' value '%s' (its object is read-only)", id->name);
+                    return NULL;
+                }
+            }
+            if (sym->node && sym->node->kind == MCN_GLOBAL && sym->type) {
+                if (sym->type->tkind == MT_ARRAY) {
+                    sema_err(s, n->loc, "cannot assign to a global array object '%s' (assign its elements instead)", id->name);
+                    return NULL;
+                }
+                if (sym->type->tkind == MT_PRIMARY && sym->type->name && !is_basic_name(sym->type->name)) {
+                    struct mc_sym *cs = class_sym_of_type(s, sym->type);
+                    if (cs && cs->kind == SYM_CLASS && ((const struct mc_class *)cs->node)->is_copy) {
+                        sema_err(s, n->loc, "cannot assign to a global copy class object '%s' (assign its fields instead)", id->name);
+                        return NULL;
+                    }
+                }
+            }
             /* 规范 3.7：`final` 变量一旦赋值不可再修改（含复合赋值与自增自减，它们都走 check_lvalue） */
             if (sym->is_final) {
                 sema_err(s, n->loc, "cannot assign to 'final' variable '%s' "
@@ -3799,6 +3904,60 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             sema_add_ref_name_typed(s, id->name, n->loc, sym->decl_loc,
                                     (s->uctx && s->uctx->file) ? s->uctx->file : NULL,
                                     sym->is_param ? "param" : "var", sym->type);
+            return sym->type;
+        }
+        case MCN_NS_MEMBER: {
+            struct mc_memberx *m = (struct mc_memberx *)n;
+            const char *qns = ns_qual_of(m->obj);
+            int nv = 0;
+            s->ambiguous = 0;
+            struct mc_sym *sym = qns ? find_sym_qual(s, qns, m->name, &nv) : NULL;
+            if (!sym) {
+                sema_err(s, n->loc, "undefined namespace member '%s::%s'%s",
+                         qns ? qns : "?", m->name, nv ? vis_hint(s, m->name) : "");
+                return NULL;
+            }
+            if (sym->kind != SYM_VAR) {
+                sema_err(s, n->loc, "'%s::%s' is not assignable", qns, m->name);
+                return NULL;
+            }
+            if (sym->node && sym->node->kind == MCN_GLOBAL) m->resolved_global = sym->node;
+            if (sym->type && type_any_readonly(sym->type)) {
+                int is_global = sym->node && sym->node->kind == MCN_GLOBAL;
+                int ref_like = (sym->type->tkind == MT_ARRAY || sym->type->tkind == MT_PTR ||
+                                sym->type->tkind == MT_REF);
+                if (!ref_like && sym->type->tkind == MT_PRIMARY && sym->type->name &&
+                    !is_basic_name(sym->type->name)) {
+                    struct mc_sym *cs = class_sym_of_type(s, sym->type);
+                    if (cs && cs->kind == SYM_CLASS) {
+                        const struct mc_class *cc = (const struct mc_class *)cs->node;
+                        ref_like = cc->ckind != MCK_ENUM && !cc->is_copy;
+                    }
+                }
+                if (is_global || !ref_like) {
+                    sema_err(s, n->loc, "cannot assign to 'readonly' value '%s::%s' (its object is read-only)", qns, m->name);
+                    return NULL;
+                }
+            }
+            if (sym->is_final) {
+                sema_err(s, n->loc, "cannot assign to 'final' variable '%s::%s' "
+                                    "(drop 'final' or assign at its declaration — 规范 3.7)", qns, m->name);
+                return NULL;
+            }
+            if (sym->node && sym->node->kind == MCN_GLOBAL && sym->type) {
+                if (sym->type->tkind == MT_ARRAY) {
+                    sema_err(s, n->loc, "cannot assign to a global array object '%s::%s' (assign its elements instead)", qns, m->name);
+                    return NULL;
+                }
+                if (sym->type->tkind == MT_PRIMARY && sym->type->name && !is_basic_name(sym->type->name)) {
+                    struct mc_sym *cs = class_sym_of_type(s, sym->type);
+                    if (cs && cs->kind == SYM_CLASS && ((const struct mc_class *)cs->node)->is_copy) {
+                        sema_err(s, n->loc, "cannot assign to a global copy class object '%s::%s' (assign its fields instead)", qns, m->name);
+                        return NULL;
+                    }
+                }
+            }
+            if (sym->state == VS_MOVED || sym->state == VS_UNINIT) sym->state = VS_ALIVE;
             return sym->type;
         }
         case MCN_MEMBER: {
@@ -3865,6 +4024,26 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
                 sema_add_ref_name_typed(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field", ft);
                 if (mb->kind == MCN_FIELD) ((struct mc_member *)mb)->used = 1;
+                {
+                    int obj_ro = type_any_readonly(ot);
+                    int field_ro = type_any_readonly(ft);
+                    if (obj_ro) {
+                        sema_err(s, n->loc, "cannot assign to a field of a 'readonly' value");
+                        return NULL;
+                    }
+                    if (field_ro) {
+                        struct mc_class *fowner = NULL;
+                        struct mc_node *fnode = assign_target_field(s, m, &fowner);
+                        (void)fnode;
+                        int init_in_ctor = fowner && fowner == s->cur_class && s->in_ctor &&
+                                           m->obj && m->obj->kind == MCN_THIS;
+                        if (!init_in_ctor) {
+                            sema_err(s, n->loc, "cannot assign to 'readonly' field '%s' (only its declaring class constructor may initialize it)", m->name);
+                            return NULL;
+                        }
+                    }
+                    if (obj_ro || field_ro) return type_ro_view_force(ft);
+                }
                 return ft;
             }
         }
@@ -3873,8 +4052,18 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
             struct mc_type *ot = check_expr(s, x->obj);
             check_expr(s, x->idx);
             if (!ot) return NULL;
-            if (ot->tkind == MT_PTR) return ot->elem;   /* `p[i] = v`（规范 3.3 C 语义） */
+            if (ot->tkind == MT_PTR) {
+                if (type_any_readonly(ot) || type_any_readonly(ot->elem)) {
+                    sema_err(s, n->loc, "cannot assign to an element of a 'readonly' value");
+                    return NULL;
+                }
+                return ot->elem;   /* `p[i] = v`（规范 3.3 C 语义） */
+            }
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
+            if (type_any_readonly(ot) || type_any_readonly(ot->elem)) {
+                sema_err(s, n->loc, "cannot assign to an element of a 'readonly' value");
+                return NULL;
+            }
             { char path[256];                                       /* 重新赋值该元素 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
             /* 写元素 ⇒ 记下该下标已被写（字面量下标记入位图，读取处据此精确报警）；
@@ -3912,6 +4101,10 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                                      "'%s& r = *p' and assign its fields", type_str(e), type_str(e));
                             return NULL;
                         }
+                    }
+                    if (type_any_readonly(pt) || type_any_readonly(e)) {
+                        sema_err(s, n->loc, "cannot assign through a 'readonly' pointer");
+                        return NULL;
                     }
                     return pt->elem;
                 }
@@ -7405,7 +7598,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             }
             if (sym->kind == SYM_VAR || sym->kind == SYM_FUNC) {
                 check_read(s, n);
-                return sym->type;
+                if (sym->node && sym->node->kind == MCN_GLOBAL) id->resolved_global = sym->node;
+                return type_read_value(sym->type);
             }
             sema_err(s, n->loc, "'%s' is not a value", id->name);
             return NULL;
@@ -7566,13 +7760,21 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                  * 对**基础类型/指针/数组**是 C 取地址 → `T*`（一律产生 `T&` 时，
                  * `s32* p = &x;` 报类型不匹配，裸指针语法不可用） */
                 struct mc_type *bt = ref_target(t);
-                if (bt && bt->tkind == MT_PRIMARY && is_managed_class_type(s, bt)) return mk_ref(bt);
+                if (bt && bt->tkind == MT_PRIMARY && is_managed_class_type(s, bt)) {
+                    struct mc_type *rt = mk_ref(bt);
+                    if (type_any_readonly(t)) rt->is_readonly = 1;
+                    return rt;
+                }
                 return mk_ptr(bt);
             }
             if (u->op == OP_STAR) {
                 /* 裸指针/引用解引用：`*p` 的类型是被指向类型 */
                 struct mc_type *bt = ref_target(t);
-                if (bt && (bt->tkind == MT_PTR || bt->tkind == MT_REF)) return bt->elem;
+                if (bt && (bt->tkind == MT_PTR || bt->tkind == MT_REF)) {
+                    struct mc_type *et = bt->elem;
+                    if (type_any_readonly(t) || type_any_readonly(et)) return type_read_value(type_ro_view_force(et));
+                    return type_read_value(et);
+                }
                 sema_err(s, n->loc, "cannot dereference non-pointer type '%s'", type_str(bt));
                 return NULL;
             }
@@ -7798,7 +8000,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
                 sema_add_ref_name_typed(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field", ft);
                 if (mb->kind == MCN_FIELD) ((struct mc_member *)mb)->used = 1;
-                return ft;
+                if (type_any_readonly(ot) || type_any_readonly(ft)) return type_read_value(type_ro_view_force(ft));
+                return type_read_value(ft);
             }
         }
         case MCN_NS_MEMBER: {
@@ -7832,14 +8035,19 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 const char *df = sym->node ? sym->node->src_file : NULL;
                 sema_add_ref_name(s, m->name, m->name_loc, dl, df, kind);
             }
-            return sym->type;
+            if (sym->node && sym->node->kind == MCN_GLOBAL) m->resolved_global = sym->node;
+            return type_read_value(sym->type);
         }
         case MCN_INDEX: {
             struct mc_index *x = (struct mc_index *)n;
             struct mc_type *ot = check_expr(s, x->obj);
             check_expr(s, x->idx);
             if (!ot) return NULL;
-            if (ot->tkind == MT_PTR) return ot->elem;   /* `p[i]` ≡ `*(p + i)`（规范 3.3 C 语义） */
+            if (ot->tkind == MT_PTR) {
+                struct mc_type *et = ot->elem;
+                if (type_any_readonly(ot) || type_any_readonly(et)) return type_read_value(type_ro_view_force(et));
+                return type_read_value(et);   /* `p[i]` ≡ `*(p + i)`（规范 3.3 C 语义） */
+            }
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
             /* 定长数组 + 常量下标：编译期越界直接拒绝（运行期 --bounds-check 可另开） */
             if (ot->size && x->idx) {
@@ -7867,7 +8075,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                                             "(assign the element before reading)", bs->name);
                 }
             }
-            return ot->elem;
+            if (type_any_readonly(ot) || type_any_readonly(ot->elem)) return type_read_value(type_ro_view_force(ot->elem));
+            return type_read_value(ot->elem);
         }
         case MCN_NEW: {
             struct mc_new *x = (struct mc_new *)n;
@@ -8051,14 +8260,17 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                                 is_basic_name(src_eff->name);
             int src_cls_eff = src_eff && src_eff->tkind == MT_PRIMARY && src_eff->resolved &&
                               src_eff->name && !is_basic_name(src_eff->name);
+            int src_int = src && src->tkind == MT_PRIMARY && src->name &&
+                          (is_integer_name(src->name) || strcmp(src->name, "bool") == 0);
             if (dst_ptrlike || dst_cls) {
-                int ok = src_ptrlike || src_cls || src_null;
+                int ok = src_ptrlike || src_cls || src_null ||
+                         (c->type && c->type->tkind == MT_PTR && src_int);
                 /* 显式 `(T)x` 也走用户定义的 `from`（docs/02 §7.2 的六种转换上下文之一）：
                  * `class A { from s32 n { … } }` 的 `(A)5` 在只有「标量→类指针」路径时被拒绝 */
                 if (!ok && user_conv_exists(s, c->type, src)) ok = 1;
                 if (!ok)
                     sema_err(s, n->loc,
-                             "cannot cast '%s' to '%s' (only pointer-like, class or interface values "
+                             "cannot cast '%s' to '%s' (only pointer-like, class, interface or integer values "
                              "can be cast to that type; 规范 §3.8)", type_str(src), type_str(c->type));
             } else if ((src && (src->tkind == MT_PTR || src->tkind == MT_ARRAY)) ||
                        (src_ref && !src_ref_basic && !src_cls_eff)) {
@@ -11180,6 +11392,25 @@ static void collect_external(struct mc_sema *s)
                         break;
                     }
                 add_sym(s->global, sym);
+            } else if (n->kind == MCN_GLOBAL) {
+                const struct mc_global *g = (const struct mc_global *)n;
+                if (!g->name || !g->decl_ns) continue;   /* 无 namespace 不在 var 行里 */
+                struct mc_sym *sym = new_sym(SYM_VAR, g->name);
+                sym->type = g->type;
+                sym->node = (struct mc_node *)n;
+                sym->ns = g->decl_ns;
+                sym->pkg = g->decl_pkg;
+                sym->decl_file = n->src_file;
+                sym->access = g->access;
+                sym->symname = g->symname ? g->symname : g->name;
+                for (struct mc_sym *old = s->global->syms; old; old = old->next)
+                    if (old->symname && strcmp(old->symname, sym->symname) == 0) {
+                        sema_err(s, n->loc, "duplicate external symbol '%s' from library '%s' "
+                                            "(loaded twice under different paths, or exported by two libraries)",
+                                 sym->symname, sym->decl_file ? sym->decl_file : "?");
+                        break;
+                    }
+                add_sym(s->global, sym);
             } else if (n->kind == MCN_ANNOT_DECL) {
                 /* 库导出的注解（规范 15.1.2「使用前需先 import」同样适用于库里的注解）：
                  * 注册成 SYM_ANNOT，于是 `import <pkg>.<ns>::Name` / `::*` / `.**` 都能解析 */
@@ -11479,6 +11710,12 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                                  "duplicate declaration of '%s' (already declared as a function)", c->name);
                         break;
                     }
+                    if (old->kind == SYM_VAR && old->node && old->node->kind == MCN_GLOBAL &&
+                        func_same_scope(old, sym)) {
+                        sema_err(s, c->base.loc,
+                                 "duplicate declaration of '%s' (already declared as global data)", c->name);
+                        break;
+                    }
                     if (old->kind != SYM_CLASS) continue;
                     if (old->symname && sym->symname && strcmp(old->symname, sym->symname) == 0) {
                         if (!sym->ns)
@@ -11538,10 +11775,55 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                  * 与类/枚举/接口同名的跨种类冲突不需要签名，保持注册时判定（顺序语义不变） */
                 for (struct mc_sym *old = s->global->syms; old; old = old->next) {
                     if (strcmp(old->name, m->name) != 0) continue;
-                    if (old->kind != SYM_CLASS) continue;
-                    sema_err(s, m->base.loc, "duplicate declaration of '%s' "
-                             "(already declared as a class/enum/interface)", m->name);
-                    break;
+                    if (old->kind == SYM_CLASS) {
+                        sema_err(s, m->base.loc, "duplicate declaration of '%s' "
+                                 "(already declared as a class/enum/interface)", m->name);
+                        break;
+                    }
+                    if (old->kind == SYM_VAR && old->node && old->node->kind == MCN_GLOBAL &&
+                        func_same_scope(old, sym)) {
+                        sema_err(s, m->base.loc, "duplicate declaration of '%s' "
+                                 "(already declared as global data)", m->name);
+                        break;
+                    }
+                }
+                add_sym(s->global, sym);
+                break;
+            }
+            case MCN_GLOBAL: {
+                struct mc_global *g = (struct mc_global *)it;
+                if (!g->name) break;
+                struct mc_sym *sym = new_sym(SYM_VAR, g->name);
+                sym->type = g->type;
+                sym->node = (struct mc_node *)g;
+                sym->is_final = g->is_final;
+                set_decl_namespace(s, sym, g->access);
+                g->decl_pkg = sym->pkg; g->decl_ns = sym->ns; g->decl_file = sym->decl_file;
+                g->symname = sym->symname;
+                for (struct mc_sym *old = s->global->syms; old; old = old->next) {
+                    if (!old->name || strcmp(old->name, g->name) != 0) continue;
+                    if (!func_same_scope(old, sym)) continue;
+                    if (old->kind == SYM_VAR && old->node && old->node->kind == MCN_GLOBAL) {
+                        if (g->is_extern && ((const struct mc_global *)old->node)->is_extern) {
+                            sema_err(s, g->base.loc, "duplicate extern declaration of data '%s' in this unit (remove one of them)", g->name);
+                        } else if (!g->is_extern && ((const struct mc_global *)old->node)->is_extern) {
+                            sema_err(s, g->base.loc, "extern declaration of data '%s' conflicts with its definition in this unit (remove one of them)", g->name);
+                        } else if (g->is_extern && !((const struct mc_global *)old->node)->is_extern) {
+                            sema_err(s, g->base.loc, "extern declaration of data '%s' conflicts with its definition in this unit (remove one of them)", g->name);
+                        } else if (g->decl_ns)
+                            sema_err(s, g->base.loc, "duplicate declaration of global data '%s' in namespace '%s'", g->name, g->decl_ns);
+                        else
+                            sema_err(s, g->base.loc, "duplicate declaration of global data '%s' in this file (no namespace)", g->name);
+                        break;
+                    }
+                    if (old->kind == SYM_FUNC) {
+                        sema_err(s, g->base.loc, "duplicate declaration of '%s' (already declared as a function)", g->name);
+                        break;
+                    }
+                    if (old->kind == SYM_CLASS || old->kind == SYM_ANNOT) {
+                        sema_err(s, g->base.loc, "duplicate declaration of '%s' (already declared as a class/enum/interface/annotation)", g->name);
+                        break;
+                    }
                 }
                 add_sym(s->global, sym);
                 break;
@@ -11837,6 +12119,354 @@ static void stamp_super_refs(struct mc_sema *s, const struct mc_node *root)
     s->uctx = NULL;
 }
 
+/* ---------- 顶层全局数据（规范：全局数据） ---------- */
+static char *sema_decode_string(const char *raw, int *out_len)
+{
+    int len = raw ? (int)strlen(raw) : 0;
+    char *out = (char *)malloc((size_t)len + 1);
+    if (!out) { if (out_len) *out_len = 0; return NULL; }
+    int o = 0, i = 1;
+    while (i < len - 1) {
+        char c = raw[i];
+        if (c == '\\' && i + 1 < len - 1) {
+            char e = raw[i + 1];
+            switch (e) {
+                case 'n': out[o++] = '\n'; break;
+                case 't': out[o++] = '\t'; break;
+                case 'r': out[o++] = '\r'; break;
+                case '0': out[o++] = '\0'; break;
+                case '\\': out[o++] = '\\'; break;
+                case '"': out[o++] = '"'; break;
+                case '\'': out[o++] = '\''; break;
+                default: out[o++] = e; break;
+            }
+            i += 2;
+        } else {
+            out[o++] = c;
+            i++;
+        }
+    }
+    out[o] = '\0';
+    if (out_len) *out_len = o;
+    return out;
+}
+
+static int const_global_eval(struct mc_sema *s, struct mc_node *n, long long *out, int depth);
+
+static int const_global_eval_cast_ok(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->tkind == MT_PTR) return 1;
+    if (t->tkind == MT_PRIMARY && t->name)
+        return is_integer_name(t->name) || strcmp(t->name, "bool") == 0;
+    return 0;
+}
+
+/* 全局初值常量求值：整数/布尔/字符字面量、算术位运算、显式整数↔指针转换、
+ * 对 final 标量全局常量的引用。失败返回 0（调用方报非恒定初值） */
+static int const_global_eval(struct mc_sema *s, struct mc_node *n, long long *out, int depth)
+{
+    if (!n || depth > 64) return 0;
+    switch (n->kind) {
+        case MCN_INT_LIT: *out = ((struct mc_int_lit *)n)->value; return 1;
+        case MCN_CHAR_LIT: {
+            const char *t = ((struct mc_str_lit *)n)->text;
+            if (!t || !t[0]) return 0;
+            if (t[1] == '\\' && t[2]) {
+                char e = t[2];
+                if (e == 'x') {
+                    int v = 0, k = 0;
+                    for (const char *q = t + 3; *q && *q != '\'' && k < 2; q++, k++) {
+                        int hv;
+                        if (*q >= '0' && *q <= '9') hv = *q - '0';
+                        else if (*q >= 'a' && *q <= 'f') hv = *q - 'a' + 10;
+                        else if (*q >= 'A' && *q <= 'F') hv = *q - 'A' + 10;
+                        else break;
+                        v = v * 16 + hv;
+                    }
+                    *out = v;
+                } else *out = (e == 'n') ? '\n' : (e == 't') ? '\t' : (e == 'r') ? '\r' : (e == '0') ? 0 : (unsigned char)e;
+            } else *out = (unsigned char)t[1];
+            return 1;
+        }
+        case MCN_BOOL_LIT: *out = strcmp(((struct mc_ident *)n)->name, "true") == 0; return 1;
+        case MCN_NULL_LIT: *out = 0; return 1;
+        case MCN_UNARY: {
+            struct mc_unary *u = (struct mc_unary *)n;
+            long long v = 0;
+            if (!const_global_eval(s, u->operand, &v, depth + 1)) return 0;
+            switch (u->op) {
+                case OP_PLUS: *out = v; return 1;
+                case OP_MINUS: *out = (long long)(0ULL - (unsigned long long)v); return 1;
+                case OP_TILDE: *out = (long long)(~(unsigned long long)v); return 1;
+                case OP_NOT: *out = !v; return 1;
+                default: return 0;
+            }
+        }
+        case MCN_BINARY: {
+            struct mc_binary *b = (struct mc_binary *)n;
+            long long x = 0, y = 0;
+            if (b->op == OP_AND) {
+                if (!const_global_eval(s, b->l, &x, depth + 1)) return 0;
+                if (!x) { *out = 0; return 1; }
+                if (!const_global_eval(s, b->r, &y, depth + 1)) return 0;
+                *out = y != 0; return 1;
+            }
+            if (b->op == OP_OR) {
+                if (!const_global_eval(s, b->l, &x, depth + 1)) return 0;
+                if (x) { *out = 1; return 1; }
+                if (!const_global_eval(s, b->r, &y, depth + 1)) return 0;
+                *out = y != 0; return 1;
+            }
+            if (!const_global_eval(s, b->l, &x, depth + 1) ||
+                !const_global_eval(s, b->r, &y, depth + 1)) return 0;
+            unsigned long long ux = (unsigned long long)x, uy = (unsigned long long)y;
+            switch (b->op) {
+                case OP_PLUS: *out = (long long)(ux + uy); return 1;
+                case OP_MINUS: *out = (long long)(ux - uy); return 1;
+                case OP_STAR: *out = (long long)(ux * uy); return 1;
+                case OP_SLASH: if (!y || (x == LLONG_MIN && y == -1)) return 0; *out = x / y; return 1;
+                case OP_PERCENT: if (!y || (x == LLONG_MIN && y == -1)) return 0; *out = x % y; return 1;
+                case OP_AMP: *out = (long long)(ux & uy); return 1;
+                case OP_PIPE: *out = (long long)(ux | uy); return 1;
+                case OP_CARET: *out = (long long)(ux ^ uy); return 1;
+                case OP_SHL: if (y < 0 || y >= 64) return 0; *out = (long long)(ux << (unsigned)y); return 1;
+                case OP_SHR:
+                    if (y < 0 || y >= 64) return 0;
+                    *out = x < 0 ? (x >> y) : (long long)(ux >> (unsigned)y); return 1;
+                case OP_EQ: *out = x == y; return 1;
+                case OP_NEQ: *out = x != y; return 1;
+                case OP_LT: *out = x < y; return 1;
+                case OP_LE: *out = x <= y; return 1;
+                case OP_GT: *out = x > y; return 1;
+                case OP_GE: *out = x >= y; return 1;
+                default: return 0;
+            }
+        }
+        case MCN_CAST: {
+            struct mc_cast *c = (struct mc_cast *)n;
+            if (!const_global_eval_cast_ok(c->type)) return 0;
+            return const_global_eval(s, c->operand, out, depth + 1);
+        }
+        case MCN_TERNARY: {
+            struct mc_ternary *t = (struct mc_ternary *)n;
+            long long cv = 0;
+            if (!const_global_eval(s, t->cond, &cv, depth + 1)) return 0;
+            return const_global_eval(s, cv ? t->a : t->b, out, depth + 1);
+        }
+        case MCN_IDENT: {
+            struct mc_ident *id = (struct mc_ident *)n;
+            if (id->ns_qual) return 0;
+            s->ambiguous = 0;
+            struct mc_sym *sym = find_sym(s->global, id->name);
+            if (!sym || sym->kind != SYM_VAR || !sym->node || sym->node->kind != MCN_GLOBAL) return 0;
+            struct mc_global *g = (struct mc_global *)sym->node;
+            if (!g->is_final || g->is_extern) return 0;
+            if (g->const_state == 1) return 0;
+            if (g->const_state == 2) {
+                if (g->const_kind != 1) return 0;
+                *out = g->const_int; return 1;
+            }
+            if (!g->init) { g->const_kind = 0; g->const_state = 2; *out = 0; return 1; }
+            if (!g->type || !(g->type->tkind == MT_PTR ||
+                (g->type->tkind == MT_PRIMARY && g->type->name &&
+                 (is_integer_name(g->type->name) || strcmp(g->type->name, "bool") == 0)))) return 0;
+            g->const_state = 1;
+            long long v = 0;
+            int ok = const_global_eval(s, g->init, &v, depth + 1);
+            g->const_state = 0;
+            if (!ok) return 0;
+            g->const_int = v; g->const_kind = 1; g->const_state = 2;
+            *out = v; return 1;
+        }
+        default: return 0;
+    }
+}
+
+/* 全局数据类型限定：标量 / 裸指针 / 数组（元素同限）/ copy class；带析构拥有类型拒绝 */
+static int global_type_allowed(struct mc_sema *s, const struct mc_type *t, int is_elem)
+{
+    if (!t) return 0;
+    if (t->tkind == MT_PTR) return 1;
+    if (t->tkind == MT_REF) {
+        sema_err(s, t->base.loc, "global data cannot have a reference type '%s' (use a pointer 'T*')", type_str(t));
+        return 0;
+    }
+    if (t->tkind == MT_ARRAY) {
+        if (is_elem) {
+            sema_err(s, t->base.loc, "multidimensional global arrays are not supported yet");
+            return 0;
+        }
+        if (!t->elem) return 0;
+        return global_type_allowed(s, t->elem, 1);
+    }
+    if (t->tkind == MT_PRIMARY && t->name) {
+        if (strcmp(t->name, "void") == 0) {
+            sema_err(s, t->base.loc, "global data cannot have type 'void'");
+            return 0;
+        }
+        if (is_basic_name(t->name)) return 1;
+        struct mc_sym *cs = class_sym_of_type(s, t);
+        if (cs && cs->kind == SYM_CLASS) {
+            const struct mc_class *c = (const struct mc_class *)cs->node;
+            if (c->ckind == MCK_ENUM || c->is_copy) return 1;
+            sema_err(s, t->base.loc,
+                     "global data of owning class type '%s' is not allowed "
+                     "(use 'copy class', a pointer, or omit a destructor; no startup destruction exists)",
+                     t->name);
+            return 0;
+        }
+        return 1;   /* 未解析类型：resolve_type 已报错 */
+    }
+    return 1;
+}
+
+static void resolve_global_declarations(struct mc_sema *s, const struct mc_node *root)
+{
+    for (const struct mc_node *it = root; it; it = it->next) {
+        if (it->kind != MCN_GLOBAL) continue;
+        struct mc_global *g = (struct mc_global *)it;
+        s->uctx = unit_get(s, it, 0);
+        int before = s->errors;
+        resolve_type(s, g->type);
+        if (!g->type) continue;
+        if (!global_type_allowed(s, g->type, 0)) { g->is_readonly = type_any_readonly(g->type); continue; }
+        g->is_readonly = type_any_readonly(g->type);
+        struct mc_type *t = g->type;
+        if (t->tkind == MT_ARRAY) {
+            long long explicit_len = -1;
+            if (t->size) {
+                struct mc_type *st = check_expr(s, t->size);
+                if (st && !is_integer_name(st->name)) {
+                    sema_err(s, t->size->loc, "global array size must be an integer, got '%s'", type_str(st));
+                }
+                long long n = 0;
+                if (!const_global_eval(s, t->size, &n, 0) || n < 0) {
+                    sema_err(s, t->size->loc, "global array size must be a non-negative constant integer");
+                } else if (n > (1LL << 24)) {
+                    sema_err(s, t->size->loc, "global array is too large (%lld elements)", n);
+                } else {
+                    explicit_len = n;
+                }
+            }
+            int char_elem = t->elem && t->elem->tkind == MT_PRIMARY && t->elem->name &&
+                            strcmp(t->elem->name, "char") == 0;
+            if (g->init && g->init->kind == MCN_STRING_LIT && char_elem) {
+                int slen = 0;
+                char *str = sema_decode_string(((struct mc_str_lit *)g->init)->text, &slen);
+                if (explicit_len >= 0 && slen > explicit_len) {
+                    sema_err(s, g->init->loc,
+                             "string initializer (%d characters) does not fit in global array of length %lld",
+                             slen, explicit_len);
+                }
+                if (explicit_len >= 0 && explicit_len > (1LL << 24)) explicit_len = -1;
+                g->const_kind = 2;
+                g->const_str = str;
+                g->const_len = slen;
+                g->array_len = explicit_len >= 0 ? (int)explicit_len : slen;
+                if (!t->size) {
+                    struct mc_int_lit *lit = (struct mc_int_lit *)calloc(1, sizeof *lit);
+                    lit->base.kind = MCN_INT_LIT;
+                    lit->base.loc = g->base.loc;
+                    lit->value = g->array_len;
+                    t->size = (struct mc_node *)lit;
+                }
+            } else if (g->init) {
+                sema_err(s, g->init->loc,
+                         "global array initializer must be a string literal for a 'char[]' array "
+                         "(or omit the initializer for zero-initialization)");
+            } else if (explicit_len < 0) {
+                if (!g->is_extern)
+                    sema_err(s, g->base.loc, "global array declaration requires an explicit size or a string initializer");
+            } else {
+                g->array_len = (int)explicit_len;
+                if (t->size && (t->size->kind != MCN_INT_LIT || ((struct mc_int_lit *)t->size)->value != explicit_len)) {
+                    struct mc_int_lit *lit = (struct mc_int_lit *)calloc(1, sizeof *lit);
+                    lit->base.kind = MCN_INT_LIT;
+                    lit->base.loc = g->base.loc;
+                    lit->value = explicit_len;
+                    t->size = (struct mc_node *)lit;
+                }
+            }
+            continue;
+        }
+        /* 标量 / 裸指针 / copy class */
+        if (g->init) {
+            if (g->is_extern) continue;   /* parser 已报 */
+            if (t->tkind == MT_PRIMARY && !is_basic_name(t->name)) {
+                struct mc_sym *cs = class_sym_of_type(s, t);
+                if (cs && cs->kind == SYM_CLASS && ((const struct mc_class *)cs->node)->is_copy) {
+                    sema_err(s, g->init->loc,
+                             "global 'copy class' initializer is not supported yet (omit the initializer for zero-initialization)");
+                    continue;
+                }
+            }
+            struct mc_type *vt = check_expr(s, g->init);
+            if (vt && !type_compatible(s, t, vt)) {
+                sema_err(s, g->init->loc, "global initializer type mismatch: cannot initialize '%s' with '%s'",
+                         type_str(t), type_str(vt));
+            }
+            if (vt && is_float_type(vt)) {
+                sema_err(s, g->init->loc,
+                         "floating-point global initializers are not supported yet (use zero-initialization)");
+                continue;
+            }
+            if (vt) check_const_fits(s, t, g->init, "initializer");
+            if (g->const_state == 2) {
+                if (g->const_kind != 1)
+                    sema_err(s, g->init->loc, "global initializer is not a constant expression");
+            } else {
+                g->const_state = 1;
+                long long v = 0;
+                int ok = const_global_eval(s, g->init, &v, 0);
+                g->const_state = 0;
+                if (!ok) {
+                    sema_err(s, g->init->loc, "global initializer is not a constant expression");
+                } else {
+                    g->const_int = v;
+                    g->const_kind = 1;
+                    g->const_state = 2;
+                }
+            }
+        } else {
+            g->const_kind = 0;
+            g->const_state = 2;
+        }
+        (void)before;
+    }
+    /* 导出 / extern 数据符号与同单元函数/数据简单名冲突（跨 namespace / 文件同样） */
+    for (struct mc_sym *a = s->global->syms; a; a = a->next) {
+        if (a->kind != SYM_VAR || !a->node || a->node->kind != MCN_GLOBAL) continue;
+        const struct mc_global *ga = (const struct mc_global *)a->node;
+        if (!ga->is_export && !ga->is_extern) continue;
+        if (!a->symname) continue;
+        for (struct mc_sym *b = s->global->syms; b; b = b->next) {
+            if (b == a) continue;
+            if (!b->symname || strcmp(a->symname, b->symname) != 0) continue;
+            if (b->kind == SYM_FUNC && b->node && b->node->kind == MCN_METHOD) {
+                const struct mc_member *fm = (const struct mc_member *)b->node;
+                if (!fm->is_export && !fm->is_extern) continue;
+                if (func_same_scope(a, b)) continue;
+                sema_err(s, ga->base.loc,
+                         "duplicate external symbol '%s' (export/extern uses the simple name; "
+                         "a function in this unit already uses it)", a->symname);
+                break;
+            }
+            if (b->kind == SYM_VAR && b->node && b->node->kind == MCN_GLOBAL) {
+                const struct mc_global *gb = (const struct mc_global *)b->node;
+                if (!gb->is_export && !gb->is_extern) continue;
+                if (func_same_scope(a, b)) continue;
+                if (ga->base.loc.line > gb->base.loc.line) continue;
+                sema_err(s, ga->base.loc,
+                         "duplicate external symbol '%s' (export/extern uses the simple name; "
+                         "declare unique names in this unit)", a->symname);
+                break;
+            }
+        }
+    }
+    s->uctx = NULL;
+}
+
 static void check_top(struct mc_sema *s, const struct mc_node *root)
 {
     for (const struct mc_node *it = root; it; it = it->next) {
@@ -12051,6 +12681,7 @@ int mc_sema_check(const struct mc_node *root)
     stamp_super_refs(&s, root);   /* 先盖章 extends/implements，供后续类型判定使用 */
     expand_annotations_all(&s, root);   /* 注解在检查函数体之前全部展开（含生成的方法） */
     prescan_signatures(&s, root);       /* 设计 §10.1：跨类签名判定前把所有本地类的 sig_text 算好 */
+    resolve_global_declarations(&s, root);   /* 全局数据：类型 / 常量初值 / 段信息前置 */
     check_top(&s, root);
     propagate_view_used();
     warn_unused_members(&s, root);

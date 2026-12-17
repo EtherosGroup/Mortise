@@ -1,0 +1,27 @@
+package t;
+copy class Vec { public s32 x; public s32 y; }
+public global s32 counter = 5;
+public global s32 zero;
+public global readonly s32 ro = 7;
+public global final readonly char[] msg = "hi";
+public global s32 arr[4];
+public global final s32 farr[2];
+public global Vec gv;
+public global uptr addr = (uptr)0x1000;
+public export global s32 exported = 1;
+extern s32 extv;
+extern s32[] extarr;
+s32 sum(s32[] a) { s32 n = 0; foreach (s32 v in a) { n = n + v; } return n; }
+void show(readonly char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } }
+s32 main() {
+    counter = counter + 1;
+    zero = 0;
+    gv.x = 1; gv.y = 2;
+    arr[0] = 3; arr[1] = 4;
+    farr[0] = 5;
+    show(msg);
+    s32* p = (s32*)0x1000;
+    uptr q = (uptr)p;
+    if (q != 0x1000) return 1;
+    return counter + gv.x + gv.y + arr[0] + arr[1] + farr[0] - 21;
+}

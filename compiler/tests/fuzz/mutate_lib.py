@@ -155,7 +155,7 @@ def mutate_meta(b, rnd):
         i = rnd.randrange(len(lines))
         lines[i] = rnd.choice([b"fld", b"mth", b"cls", b"impl", b"vtb"]) + b" " + lines[i]
     elif kind == "header":
-        lines[0] = rnd.choice([b"MORTISE 1 x86_64 little", b"MORTISE 2 x86_64 big",
+        lines[0] = rnd.choice([b"MORTISE 1 x86_64 little", b"MORTISE 2 x86_64 big", b"MORTISE 3 x86_64 little",
                                b"MORTISE", b"", b"MORTISE 1 arm64 little"])
     elif kind == "garbage_lines":
         for _ in range(rnd.randrange(1, 20)):

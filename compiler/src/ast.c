@@ -26,6 +26,7 @@ static void dump_type(const struct mc_type *t)
 {
     if (!t) return;
     fputs(t->qual ? t->qual : "", stdout);
+    if (t->is_readonly) fputs("readonly ", stdout);
     dump_type(t->elem);
     if (t->ns_qual) printf("%s::", t->ns_qual);
     fputs(t->name ? t->name : "", stdout);
@@ -369,6 +370,18 @@ void mc_ast_print(const struct mc_node *root, int level)
                 fputs("}\n", stdout);
                 break;
             }
+            case MCN_GLOBAL: {
+                struct mc_global *g = (struct mc_global *)it;
+                if (g->is_extern) fputs("extern ", stdout);
+                else if (g->is_export) fputs("export ", stdout);
+                fputs("global ", stdout);
+                if (g->is_final) fputs("final ", stdout);
+                if (g->type) dump_type(g->type);
+                if (g->name) printf(" %s", g->name);
+                if (g->init) { fputs(" = ", stdout); dump_expr(g->init); }
+                fputs(";\n", stdout);
+                break;
+            }
             case MCN_METHOD:
             case MCN_FIELD:
             case MCN_FROM: {
@@ -437,6 +450,7 @@ struct mc_type *mc_clone_type(const struct mc_type *t,
     /* 克隆类型保留类身份：泛型方法的返回类型靠它定类，源码名查找会取到同名类的另一个 */
     nt->resolved = t->resolved;
     nt->qual = t->qual ? strdup(t->qual) : NULL;
+    nt->is_readonly = t->is_readonly;
     nt->elem = mc_clone_type(t->elem, gparams, gargs);
     if (t->generics) {
         struct mc_generics *ng = (struct mc_generics *)calloc(1, sizeof *ng);
@@ -489,6 +503,7 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
         d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->name = strdup(s->name);
         d->ns_qual = s->ns_qual ? strdup(s->ns_qual) : NULL;
         d->bare_field = s->bare_field;
+        d->resolved_global = s->resolved_global;
         d->iface_resolved = s->iface_resolved;   /* implements 项：保持盖章的基接口身份 */
         /* implements 列表里的泛型实参：泛型类特化时按 gparams/gargs 替换（`class G<T> implements I<T>`） */
         if (s->generics) {

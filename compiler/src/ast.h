@@ -27,6 +27,7 @@ enum mc_node_kind {
     /* 类成员 */
     MCN_FIELD,
     MCN_METHOD,
+    MCN_GLOBAL,           /* 顶层全局数据声明 */
     MCN_OVERRIDE,         /* override <iface>::<method> <ret> <name>(params) {} */
     MCN_CONSTRUCTOR,
     MCN_DESTRUCTOR,
@@ -86,6 +87,7 @@ struct mc_ident     { struct mc_node base; char *name;
                       char *ns_qual;   /* `ns::name` 的命名空间限定段（无则 NULL） */
                       /* `implements` 列表项的解析结果（sema 盖章；codegen 发接口虚表指针时用它） */
                       const struct mc_class *iface_resolved;     int bare_field;   /* 规范 7.11：裸字段名（`text` 即 `this.text`），由 sema 标记 */
+                      const struct mc_node *resolved_global;   /* 顶层全局数据引用（sema 盖章；码生取符号名） */
                       struct mc_generics *generics;  /* `implements I<s32>` / 接口 `extends I<s32>` 的类型实参（无则 NULL） */
 };
 
@@ -116,6 +118,7 @@ struct mc_type {
     int from_external;
     char   *ns_qual;          /* `ns::Type` 的命名空间限定段（解析用；符号名仍由 name 决定） */
     char   *qual;             /* 可选的 'final ' 等前导限定 */
+    int     is_readonly;      /* `readonly T`：对象（含元素/字段）只读限定 */
     struct mc_type *elem;     /* 指针/引用/数组 → 基础类型 */
     struct mc_generics *generics;
     struct mc_node *size;     /* 数组定长（new Type[size]），空数组为 NULL */
@@ -195,6 +198,34 @@ struct mc_override {          /* override <iface>::<method> <ret> <name>(params)
      * codegen 的接口槽键 = "$i$" + 接口身份 + "$" + iface_method + sig_text
      * 未定位到时为 NULL（codegen 回退到 iface 源码名） */
     const struct mc_class *iface_resolved;
+};
+
+/* 顶层全局数据（MCN_GLOBAL）：
+ *   [public|private|self] [export|extern] global [final] T name[N] [= const];
+ *   extern T name;（无 global）
+ * 布局/段信息由 sema 校验常量初值后、码生发射前填写（size/align/section） */
+struct mc_global {
+    struct mc_node base;
+    enum mc_access access;
+    int is_final;                        /* final：绑定不可重新赋值 */
+    int is_export;                       /* export：符号名 = 简单名、ELF 全局可见 */
+    int is_extern;                       /* extern：无定义，按简单名引用外部符号 */
+    struct mc_type *type;                /* 类型（含 readonly 标记） */
+    char *name;
+    struct mc_node *init;
+    const char *decl_pkg, *decl_ns, *decl_file;
+    const char *symname;                 /* 发射符号名（sema 填写） */
+    /* 常量初值求值结果（sema 填写，码生/元数据共用） */
+    int const_kind;                      /* 0=无初值/全零；1=整数/指针；2=字符串 */
+    int const_state;                     /* 常量求值状态（0 未求值 / 1 求值中 / 2 已求值） */
+    long long const_int;
+    char *const_str;                     /* 解码后的字符串字节 */
+    int const_len;                       /* 字符串字符数（不含 NUL） */
+    int array_len;                       /* 数组元素个数（静态对象长度头值） */
+    int size;                            /* 对象存储字节数（数组含 8 字节长度头） */
+    int align;                           /* 自然对齐字节数（1/2/4/8） */
+    int section;                         /* 0=.data；1=.bss；2=.rodata */
+    int is_readonly;                     /* 类型只读（元数据 var 行第 10 字段） */
 };
 
 struct mc_class {
@@ -338,7 +369,8 @@ struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
                       * 构造调用 → 选中的 CONSTRUCTOR。codegen 用它们取槽键与发射符号 */
                      const struct mc_node *resolved_member;
                      const struct mc_class *resolved_owner;   /* resolved_member 的声明类 */ };
-struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; mc_src_loc name_loc; };
+struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; mc_src_loc name_loc;
+                     const struct mc_node *resolved_global;   /* `ns::var` 引用的顶层全局数据（sema 盖章） */ };
 struct mc_index    { struct mc_node base; struct mc_node *obj, *idx; };
 struct mc_new      { struct mc_node base; struct mc_node *type, *args;
                       /* `new T[]{...}` 数组字面量：elems 非 NULL 表示字面量形式，

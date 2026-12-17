@@ -73,6 +73,7 @@ static struct mc_node *mk(enum mc_node_kind k, mc_src_loc loc)
         case MCN_TERNARY: sz = sizeof(struct mc_ternary); break;
         case MCN_CAST: sz = sizeof(struct mc_cast); break;
         case MCN_TYPE: sz = sizeof(struct mc_type); break;
+        case MCN_GLOBAL: sz = sizeof(struct mc_global); break;
         default: sz = sizeof(struct mc_node); break;
     }
     struct mc_node *n = (struct mc_node *)calloc(1, sz);
@@ -216,6 +217,11 @@ static int cast_type_scan(const struct mc_parser *p, int *end_off, int *strong_o
     int i = 1;   /* 相对 `(` 的下一个 token */
     const mc_token *t = ptok(p, i);
     if (!t) return 0;
+    if (t->kind == MTC_KW_READONLY) {
+        i++;
+        t = ptok(p, i);
+        if (!t || !(t->kind == MTC_IDENT || t->kind == MTC_KW_VOID)) return 0;
+    }
     if (!(t->kind == MTC_IDENT || t->kind == MTC_KW_VOID)) return 0;
     int strong = type_name_token(t);
     int angle = 0, bracket = 0, seen = 0, last_ok = 0;
@@ -276,8 +282,18 @@ static struct mc_type *parse_type(struct mc_parser *p)
 static struct mc_type *parse_type_inner(struct mc_parser *p)
 {
     struct mc_type *ty = NULL;
+    int ro = 0;
     const mc_token *t = cur(p);
     if (!t) { set_err("expected type"); return NULL; }
+    if (t->kind == MTC_KW_READONLY) {
+        ro = 1; adv(p);
+        t = cur(p);
+        if (!t) { set_err("expected type"); return NULL; }
+        if (t->kind == MTC_KW_READONLY) {
+            set_err("'readonly' cannot be repeated on a type");
+            return NULL;
+        }
+    }
     mc_src_loc loc = t->loc;
     if (t->kind == MTC_KW_VOID) { ty = new_type(MT_PRIMARY, loc); ty->name = strdup("void"); adv(p); }
     else if (t->kind == MTC_IDENT) {
@@ -329,6 +345,7 @@ static struct mc_type *parse_type_inner(struct mc_parser *p)
         }
         else break;
     }
+    if (ro && ty) ty->is_readonly = 1;
     return ty;
 }
 /* 泛型列表的收尾 `>`：嵌套泛型写成 `Box<Box<s32>>` 时词法器给出一个 OP_SHR（`>>`）——
@@ -1055,7 +1072,7 @@ static int looks_like_decl(struct mc_parser *p)
 {
     const mc_token *t = cur(p);
     if (!t) return 0;
-    if (t->kind == MTC_KW_FINAL) return 1;
+    if (t->kind == MTC_KW_FINAL || t->kind == MTC_KW_READONLY) return 1;
     if (t->kind == MTC_KW_VOID || t->kind == MTC_IDENT) {
         /* 扫描类型（含 * & [] 后缀），看是否后跟标识符 */
         int i = 0;
@@ -1664,6 +1681,57 @@ static struct mc_node *parse_import(struct mc_parser *p)
 }
 
 /* ---------- 顶层项 ---------- */
+/* 顶层 extern 声明是函数还是数据：扫描到分号或左括号，先遇到 '(' 即函数 */
+static int top_decl_is_function(struct mc_parser *p)
+{
+    for (int i = 0; ptok(p, i); i++) {
+        const mc_token *t = ptok(p, i);
+        if (t->kind == MTC_PUNCT && t->op == OP_LPAREN) return 1;
+        if (t->kind == MTC_PUNCT && (t->op == OP_SEMI || t->op == OP_LBRACE)) return 0;
+        if (t->kind == MTC_EOF) return 0;
+    }
+    return 0;
+}
+
+static struct mc_node *parse_global_decl(struct mc_parser *p, enum mc_access access,
+                                         int is_export, int is_extern, int is_final,
+                                         struct mc_node *annots)
+{
+    const mc_token *t0 = cur(p); mc_src_loc loc = t0 ? t0->loc : (mc_src_loc){0,0};
+    if (annots) { set_err("annotations cannot be applied to a global declaration"); return NULL; }
+    struct mc_global *g = (struct mc_global *)mk(MCN_GLOBAL, loc);
+    g->access = access; g->is_export = is_export; g->is_extern = is_extern; g->is_final = is_final;
+    g->type = parse_type(p);
+    const mc_token *nm = expect_ident(p);
+    if (!nm) return (struct mc_node *)g;
+    g->name = strdupz(nm);
+    if (pcur(p, 0, OP_LBRACK)) {
+        if (g->type && g->type->tkind == MT_ARRAY) {
+            set_err("multidimensional arrays are not supported yet");
+            return (struct mc_node *)g;
+        }
+        adv(p);
+        struct mc_type *arr = (struct mc_type *)mk(MCN_TYPE, loc);
+        arr->tkind = MT_ARRAY;
+        arr->elem = g->type;
+        if (pcur(p, 0, OP_RBRACK)) { set_err("global array declaration requires an explicit size"); }
+        else arr->size = parse_expr(p);
+        if (!expect_punct(p, OP_RBRACK)) return (struct mc_node *)g;
+        if (g->type && g->type->is_readonly) arr->is_readonly = 1;
+        g->type = arr;
+    }
+    if (pcur(p, 0, OP_ASSIGN)) {
+        if (is_extern) {
+            set_err("'extern' data declaration cannot have an initializer");
+            return (struct mc_node *)g;
+        }
+        adv(p);
+        g->init = parse_expr(p);
+    }
+    expect_punct(p, OP_SEMI);
+    return (struct mc_node *)g;
+}
+
 static struct mc_node *parse_top_item(struct mc_parser *p)
 {
     struct mc_node *annots = NULL, *atail = NULL;
@@ -1721,33 +1789,78 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         }
         default: break;
     }
-    enum mc_access access = parse_access(p);
-    int is_export = 0, is_extern = 0;
-    if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
-        is_export = kcur(p, 0, MTC_KW_EXPORT);
-        is_extern = !is_export;
-        adv(p);
-        if (kcur(p, 0, MTC_KW_EXPORT) || kcur(p, 0, MTC_KW_EXTERN)) {
-            set_err("only one of 'export' or 'extern' is allowed on a top-level function (remove one)");
-            return NULL;
-        }
+    enum mc_access access = MA_NONE;
+    int n_access = 0, n_export = 0, n_extern = 0, n_global = 0, n_final = 0, n_copy = 0, n_abstract = 0;
+    int access_after_export = 0;
+    for (;;) {
         if (kcur(p, 0, MTC_KW_PUBLIC) || kcur(p, 0, MTC_KW_PRIVATE) || kcur(p, 0, MTC_KW_SELF)) {
-            set_err("the access modifier must come before 'export'/'extern'");
-            return NULL;
-        }
-        if (kcur(p, 0, MTC_KW_FINAL) || kcur(p, 0, MTC_KW_COPY) || kcur(p, 0, MTC_KW_ABSTRACT) ||
-            kcur(p, 0, MTC_KW_CLASS) || kcur(p, 0, MTC_KW_INTERFACE) || kcur(p, 0, MTC_KW_ENUM) ||
-            kcur(p, 0, MTC_KW_ANNOTATION) || kcur(p, 0, MTC_KW_INSTANCE)) {
-            set_err(is_export ? "'export' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)"
-                              : "'extern' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)");
-            return NULL;
-        }
+            if (n_access) { set_err("duplicate access modifier on a top-level declaration (use only one of 'public', 'private' or 'self')"); return NULL; }
+            access = kcur(p, 0, MTC_KW_PUBLIC) ? MA_PUBLIC : (kcur(p, 0, MTC_KW_PRIVATE) ? MA_PRIVATE : MA_SELF);
+            n_access = 1;
+            if (n_export || n_extern) access_after_export = 1;
+            adv(p);
+        } else if (kcur(p, 0, MTC_KW_EXPORT)) {
+            if (n_export) { set_err("duplicate 'export' modifier on a top-level declaration"); return NULL; }
+            n_export = 1; adv(p);
+        } else if (kcur(p, 0, MTC_KW_EXTERN)) {
+            if (n_extern) { set_err("duplicate 'extern' modifier on a top-level declaration"); return NULL; }
+            n_extern = 1; adv(p);
+        } else if (kcur(p, 0, MTC_KW_GLOBAL)) {
+            if (n_global) { set_err("duplicate 'global' modifier on a top-level declaration"); return NULL; }
+            n_global = 1; adv(p);
+        } else if (kcur(p, 0, MTC_KW_FINAL)) {
+            if (n_final) { set_err("duplicate 'final' modifier on a top-level declaration"); return NULL; }
+            n_final = 1; adv(p);
+        } else if (kcur(p, 0, MTC_KW_COPY)) {
+            if (n_copy) { set_err("duplicate 'copy' modifier on a top-level declaration"); return NULL; }
+            n_copy = 1; adv(p);
+        } else if (kcur(p, 0, MTC_KW_ABSTRACT)) {
+            if (n_abstract) { set_err("duplicate 'abstract' modifier on a top-level declaration"); return NULL; }
+            n_abstract = 1; adv(p);
+        } else break;
     }
-    int is_final = 0, is_copy = 0;
-    if (kcur(p, 0, MTC_KW_FINAL)) { is_final = 1; adv(p); }
-    if (kcur(p, 0, MTC_KW_COPY)) { is_copy = 1; adv(p); }
-    if (kcur(p, 0, MTC_KW_ABSTRACT)) {
-        adv(p); /* abstract 类：可后跟 class 或直接类名；class 由 parse_class 消费 */
+    int is_export = n_export, is_extern = n_extern;
+    if (n_export && n_extern) {
+        set_err(n_global
+                ? "only one of 'export' or 'extern' is allowed on a global declaration (remove one)"
+                : "only one of 'export' or 'extern' is allowed on a top-level function (remove one)");
+        return NULL;
+    }
+    if (n_global) {
+        if (n_copy || n_abstract || kcur(p, 0, MTC_KW_CLASS) || kcur(p, 0, MTC_KW_INTERFACE) ||
+            kcur(p, 0, MTC_KW_ENUM) || kcur(p, 0, MTC_KW_ANNOTATION) ||
+            kcur(p, 0, MTC_KW_INSTANCE)) {
+            set_err("'global' is only allowed on data declarations (declare it on a global variable, not on a class/enum/interface/annotation/instance)");
+            return NULL;
+        }
+        return parse_global_decl(p, access, is_export, is_extern, n_final, annots);
+    }
+    /* extern 数据声明可带访问修饰符（顺序任意）：先于函数路径的访问顺序检查 */
+    if (n_extern && !n_export && !n_final && !n_copy && !n_abstract &&
+        !kcur(p, 0, MTC_KW_CLASS) && !kcur(p, 0, MTC_KW_INTERFACE) &&
+        !kcur(p, 0, MTC_KW_ENUM) && !kcur(p, 0, MTC_KW_ANNOTATION) &&
+        !kcur(p, 0, MTC_KW_INSTANCE) && !top_decl_is_function(p))
+        return parse_global_decl(p, access, 0, 1, 0, annots);
+    if (access_after_export) {
+        set_err("the access modifier must come before 'export'/'extern'");
+        return NULL;
+    }
+    if ((n_export || n_extern) &&
+        (n_final || n_copy || n_abstract ||
+         kcur(p, 0, MTC_KW_CLASS) || kcur(p, 0, MTC_KW_INTERFACE) || kcur(p, 0, MTC_KW_ENUM) ||
+         kcur(p, 0, MTC_KW_ANNOTATION) || kcur(p, 0, MTC_KW_INSTANCE))) {
+        set_err(is_export ? "'export' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)"
+                          : "'extern' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)");
+        return NULL;
+    }
+    if (n_extern && !n_export && !top_decl_is_function(p))
+        return parse_global_decl(p, access, 0, 1, 0, annots);
+    if (n_export && !n_extern && !top_decl_is_function(p)) {
+        set_err("'export' data declaration requires 'global' (write 'export global <type> <name>;')");
+        return NULL;
+    }
+    int is_final = n_final, is_copy = n_copy;
+    if (n_abstract) {
         return parse_class(p, access, is_final, is_copy, MCK_ABSTRACT, annots);
     }
     if (kcur(p, 0, MTC_KW_CLASS))

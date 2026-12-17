@@ -5,7 +5,7 @@ class Box {
     Box(char[] t, s16[] sh, f64[] r) { this.text = t; this.shorts = sh; this.reals = r; }
 }
 s32 main() {
-    char[] t = "abc";
+    char[] t = new char[]{'a', 'b', 'c'};
     s16[] sh = new s16[3];
     f64[] re = new f64[3];
     Box b = new Box(t, sh, re);

@@ -611,6 +611,14 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         if (strcmp(toks[0], ".intel_syntax") == 0) return;
         if ((strcmp(toks[0], ".globl") == 0 || strcmp(toks[0], ".global") == 0) && nt >= 2) { glob_sym(c, toks[1]); return; }
         if (strcmp(toks[0], ".weak") == 0 && nt >= 2) { weak_sym(c, toks[1]); return; }
+        if ((strcmp(toks[0], ".p2align") == 0 || strcmp(toks[0], ".align") == 0) && nt >= 2) {
+            int pow = atoi(toks[1]);
+            if (pow < 0 || pow > 16) { aerr(e, "unsupported alignment %s", toks[1]); return; }
+            size_t al = (size_t)1 << pow;
+            size_t rem = ab->len % al;
+            if (rem) for (size_t i = 0; i < al - rem; i++) apush(ab, 0);
+            return;
+        }
         if (strcmp(toks[0], ".zero") == 0 && nt >= 2) { int n = atoi(toks[1]); for (int i = 0; i < n; i++) apush(ab, 0); return; }
         if (strcmp(toks[0], ".byte") == 0 && nt >= 2) { apush(ab, (unsigned char)atoi(toks[1])); return; }
         if ((strcmp(toks[0], ".asciz") == 0 || strcmp(toks[0], ".string") == 0 || strcmp(toks[0], ".ascii") == 0)) {

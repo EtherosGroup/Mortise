@@ -2184,6 +2184,7 @@ static int lib_identity_path(const struct mc_node *root, char *out, size_t n)
         const char *p = NULL, *q = NULL;
         if (x->kind == MCN_CLASS) { p = ((struct mc_class *)x)->decl_pkg; q = ((struct mc_class *)x)->decl_ns; }
         else if (x->kind == MCN_METHOD) { p = ((struct mc_member *)x)->decl_pkg; q = ((struct mc_member *)x)->decl_ns; }
+        else if (x->kind == MCN_GLOBAL) { p = ((struct mc_global *)x)->decl_pkg; q = ((struct mc_global *)x)->decl_ns; }
         else if (x->kind == MCN_ANNOT_DECL) { p = ((struct mc_annot_decl *)x)->decl_pkg; q = ((struct mc_annot_decl *)x)->decl_ns; }
         else if (x->kind == MCN_PACKAGE) {
             if (!pkg_fb[0]) {
@@ -2720,10 +2721,19 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
     if (!n) return NULL;
     switch (n->kind) {
         case MCN_IDENT: {
-            struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name);
+            struct mc_ident *id = (struct mc_ident *)n;
+            struct cg_var *v = find_var(f, id->name);
             if (v) return v->type;
-            const struct cg_field *bf = bare_field_of(f, (const struct mc_ident *)n);
+            if (id->resolved_global && id->resolved_global->kind == MCN_GLOBAL)
+                return ((const struct mc_global *)id->resolved_global)->type;
+            const struct cg_field *bf = bare_field_of(f, id);
             return bf ? field_type_of(bf) : NULL;
+        }
+        case MCN_NS_MEMBER: {
+            const struct mc_memberx *m = (const struct mc_memberx *)n;
+            if (m->resolved_global && m->resolved_global->kind == MCN_GLOBAL)
+                return ((const struct mc_global *)m->resolved_global)->type;
+            return NULL;
         }
         case MCN_THIS: return NULL;   /* 类名由 expr_class 直接给出 */
         case MCN_SUPER: {             /* 父类（字段布局为同一对象的前缀） */
@@ -2782,6 +2792,75 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
         }
         case MCN_CAST: return ((struct mc_cast *)n)->type;   /* 显式转换：目标类型 */
         default: return NULL;
+    }
+}
+
+/* 全局数据表达式取静态节点（ident/ns::name 由 sema 盖章） */
+static const struct mc_global *global_of_ident(const struct mc_ident *id)
+{
+    if (!id || !id->resolved_global || id->resolved_global->kind != MCN_GLOBAL) return NULL;
+    return (const struct mc_global *)id->resolved_global;
+}
+
+static const char *global_emit_sym(const struct mc_global *g)
+{
+    return (g->symname && g->symname[0]) ? g->symname : g->name;
+}
+
+static int global_is_copy_object(const struct mc_global *g)
+{
+    if (!g || !g->type) return 0;
+    if (g->type->tkind == MT_PRIMARY && g->type->name) {
+        const struct mc_class *c = find_mc_class(g->type->name);
+        return c && c->is_copy;
+    }
+    return 0;
+}
+
+static void emit_global_addr(struct buf *b, const struct mc_global *g)
+{
+    bfmt(b, "    lea rax, [rip + %s]\n", global_emit_sym(g));
+}
+
+/* 全局对象作为值载入：数组/复制类给出对象地址；标量/指针按宽度读入 */
+static void load_global_value(struct buf *b, const struct mc_global *g)
+{
+    const struct mc_type *t = g->type;
+    if (!t) { braw(b, "    xor eax, eax\n"); return; }
+    if (t->tkind == MT_ARRAY || global_is_copy_object(g)) { emit_global_addr(b, g); return; }
+    if (t->tkind == MT_PRIMARY && t->name &&
+        (strcmp(t->name, "f32") == 0 || strcmp(t->name, "f64") == 0)) {
+        if (strcmp(t->name, "f32") == 0) bfmt(b, "    movss xmm0, dword ptr [rip + %s]\n", global_emit_sym(g));
+        else bfmt(b, "    movsd xmm0, qword ptr [rip + %s]\n", global_emit_sym(g));
+        return;
+    }
+    int sz = type_size(t);
+    int sgn = t->tkind == MT_PRIMARY && t->name && int_name_is_signed(t->name);
+    switch (sz) {
+        case 1: bfmt(b, "    %s eax, byte ptr [rip + %s]\n", sgn ? "movsx" : "movzx", global_emit_sym(g)); break;
+        case 2: bfmt(b, "    %s eax, word ptr [rip + %s]\n", sgn ? "movsx" : "movzx", global_emit_sym(g)); break;
+        case 4: bfmt(b, "    mov eax, dword ptr [rip + %s]\n", global_emit_sym(g)); break;
+        default: bfmt(b, "    mov rax, qword ptr [rip + %s]\n", global_emit_sym(g)); break;
+    }
+}
+
+/* 全局标量/指针赋值：值在 rax（或浮点在 xmm0） */
+static void store_global_value(struct buf *b, const struct mc_global *g)
+{
+    const struct mc_type *t = g->type;
+    if (!t) return;
+    if (t->tkind == MT_PRIMARY && t->name &&
+        (strcmp(t->name, "f32") == 0 || strcmp(t->name, "f64") == 0)) {
+        if (strcmp(t->name, "f32") == 0) bfmt(b, "    movss dword ptr [rip + %s], xmm0\n", global_emit_sym(g));
+        else bfmt(b, "    movsd qword ptr [rip + %s], xmm0\n", global_emit_sym(g));
+        return;
+    }
+    int sz = type_size(t);
+    switch (sz) {
+        case 1: bfmt(b, "    mov byte ptr [rip + %s], al\n", global_emit_sym(g)); break;
+        case 2: bfmt(b, "    mov word ptr [rip + %s], ax\n", global_emit_sym(g)); break;
+        case 4: bfmt(b, "    mov dword ptr [rip + %s], eax\n", global_emit_sym(g)); break;
+        default: bfmt(b, "    mov qword ptr [rip + %s], rax\n", global_emit_sym(g)); break;
     }
 }
 
@@ -4158,11 +4237,16 @@ static int expr_float_width(struct cg_func *f, const struct mc_node *n)
     switch (n->kind) {
         case MCN_FLOAT_LIT: return 8;
         case MCN_IDENT: {
-            struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name);
+            struct mc_ident *id = (struct mc_ident *)n;
+            struct cg_var *v = find_var(f, id->name);
             const char *tn = v ? v->type_name : NULL;
             if (!tn) {
-                const struct cg_field *bf = bare_field_of(f, (const struct mc_ident *)n);
+                const struct cg_field *bf = bare_field_of(f, id);
                 tn = bf ? bf->type_name : NULL;
+            }
+            if (!tn) {
+                const struct mc_global *gg = global_of_ident(id);
+                if (gg && gg->type && gg->type->tkind == MT_PRIMARY) tn = gg->type->name;
             }
             if (tn) {
                 if (strcmp(tn, "f32") == 0) return 4;
@@ -4470,10 +4554,33 @@ static int emit_lvalue_addr(struct buf *b, struct cg_func *f, const struct mc_no
 {
     if (!n) return 0;
     if (n->kind == MCN_IDENT) {
-        struct cg_var *v = find_var(f, ((struct mc_ident *)n)->name);
-        if (!v) { braw(b, "    xor eax, eax\n"); return 0; }
-        bfmt(b, "    lea rax, [rbp%+d]\n", v->offset);
-        return v->size;
+        struct mc_ident *id = (struct mc_ident *)n;
+        struct cg_var *v = find_var(f, id->name);
+        if (v) {
+            bfmt(b, "    lea rax, [rbp%+d]\n", v->offset);
+            return v->size;
+        }
+        const struct mc_global *gg = global_of_ident(id);
+        if (gg) {
+            emit_global_addr(b, gg);
+            const struct mc_type *gt = gg->type;
+            if (gt && gt->tkind == MT_ARRAY) return 8;
+            if (global_is_copy_object(gg)) return 8;
+            return gt ? type_size(gt) : 8;
+        }
+        braw(b, "    xor eax, eax\n");
+        return 0;
+    }
+    if (n->kind == MCN_NS_MEMBER) {
+        const struct mc_memberx *nm = (const struct mc_memberx *)n;
+        if (nm->resolved_global && nm->resolved_global->kind == MCN_GLOBAL) {
+            const struct mc_global *gg = (const struct mc_global *)nm->resolved_global;
+            emit_global_addr(b, gg);
+            if (gg->type && gg->type->tkind == MT_ARRAY) return 8;
+            if (global_is_copy_object(gg)) return 8;
+            return gg->type ? type_size(gg->type) : 8;
+        }
+        return 0;
     }
     if (n->kind == MCN_MEMBER) {
         struct mc_memberx *m = (struct mc_memberx *)n;
@@ -4784,6 +4891,10 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     load_var(b, v);
                 break;
             }
+            {
+                const struct mc_global *gg = global_of_ident(x);
+                if (gg) { load_global_value(b, gg); break; }
+            }
             /* 裸字段名（规范 7.11）：`text` 即 `this.text` */
             const struct cg_field *bf = bare_field_of(f, x);
             if (bf) {
@@ -4943,6 +5054,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             /* 目标是否为「拥有类」变量/字段/元素：决定右侧 place 是否当场移出所有权、以及是否标为拥有 */
             struct cg_var *lv = (a->l->kind == MCN_IDENT) ? find_var(f, ((struct mc_ident *)a->l)->name) : NULL;
+            const struct mc_global *lglobal = NULL;
+            if (a->l->kind == MCN_IDENT && !lv)
+                lglobal = global_of_ident((const struct mc_ident *)a->l);
+            else if (a->l->kind == MCN_NS_MEMBER) {
+                const struct mc_memberx *lm = (const struct mc_memberx *)a->l;
+                if (lm->resolved_global && lm->resolved_global->kind == MCN_GLOBAL)
+                    lglobal = (const struct mc_global *)lm->resolved_global;
+            }
             struct cg_class *lmemc = NULL; struct cg_field *lmemf = NULL;
             if (a->l->kind == MCN_MEMBER) {
                 struct mc_memberx *lm = (struct mc_memberx *)a->l;
@@ -4963,6 +5082,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             /* 目标浮点宽度（f32/f64 隐式转换：整数→浮点、f32↔f64） */
             int lhs_fw = 0;
             if (lv) lhs_fw = float_type_width(lv->type);
+            else if (lglobal) lhs_fw = float_type_width(lglobal->type);
             else if (lmemf && lmemf->type_name)
                 lhs_fw = (strcmp(lmemf->type_name, "f32") == 0) ? 4 :
                          (strcmp(lmemf->type_name, "f64") == 0) ? 8 : 0;
@@ -4975,6 +5095,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             /* 目标整数宽度（8 字节目标需把窄的右侧按符号性扩展到 64 位） */
             int lhs_iw = 4;
             if (lv) lhs_iw = (lv->size >= 8) ? 8 : 4;
+            else if (lglobal) lhs_iw = (lglobal->type && type_size(lglobal->type) >= 8) ? 8 : 4;
             else if (lmemf) lhs_iw = (lmemf->size >= 8) ? 8 : 4;
             else if (a->l->kind == MCN_INDEX) {
                 struct mc_index *lx3 = (struct mc_index *)a->l;
@@ -4989,7 +5110,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             if (same_member_place(a->l, a->r)) self_assign = 1;
             /* 右侧 place（成员/下标）赋给拥有类目标 → 当场把该位置移出（清掩码位/清槽），避免双重释放或悬空 */
             int rhs_move = !lhs_fw && !self_assign && expr_needs_move_out(f, a->r);
-            const struct mc_type *lt_conv = lv ? lv->type : (lmemf ? class_field_type(expr_class(f, ((struct mc_memberx *)a->l)->obj), a->l->kind == MCN_MEMBER ? ((struct mc_memberx *)a->l)->name : NULL) : NULL);
+            const struct mc_type *lt_conv = lv ? lv->type : (lglobal ? lglobal->type : (lmemf ? class_field_type(expr_class(f, ((struct mc_memberx *)a->l)->obj), a->l->kind == MCN_MEMBER ? ((struct mc_memberx *)a->l)->name : NULL) : NULL));
             if (a->l->kind == MCN_INDEX) lt_conv = expr_type(f, a->l);
             /* 隐式用户转换（transform/from）的产物是**新对象**，这个标记要参与
              * 字段拥有掩码判定（字段路径漏标 → this.s = "abc" 的 String 泄漏） */
@@ -5077,7 +5198,11 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         else if (nt && type_is_owned_cls(v->type) && nt->tkind == MT_PRIMARY)
                             v->is_owned_cls = 1;                   /* new Foo(...) 无析构类对象块 */
                     }
+                } else if (lglobal) {
+                    store_global_value(b, lglobal);
                 }
+            } else if (a->l->kind == MCN_NS_MEMBER) {
+                if (lglobal) store_global_value(b, lglobal);
             } else if (a->l->kind == MCN_MEMBER) {
                 struct mc_memberx *m = (struct mc_memberx *)a->l;
                 const char *cls = expr_class(f, m->obj);
@@ -5406,7 +5531,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 int dw = int_type_width(c->type);
                 gen_int_expr(b, f, c->operand, dw >= 8 ? 8 : 4);
             } else {
-                gen_expr(b, f, c->operand);
+                const struct mc_type *st = expr_type(f, c->operand);
+                int src_int = st && st->tkind == MT_PRIMARY && st->name &&
+                              strcmp(st->name, "null") != 0 && int_type_width(st) > 0 &&
+                              !expr_float(f, c->operand);
+                if (c->type && c->type->tkind == MT_PTR && src_int)
+                    gen_int_expr(b, f, c->operand, 8);   /* 整数 → 指针：按源符号性扩展到 64 位 */
+                else
+                    gen_expr(b, f, c->operand);
             }
             /* 运行期向下转换检查：目标为类引用 `(B&)` / 接口引用 `(I&)` 时，
              * 对象虚表是 is-a 目标（`__exc_matches`，与 catch 同一判定）。失败 exit 71
@@ -6904,6 +7036,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             if (v) bfmt(b, "    mov rax, [rbp%+d]\n", v->offset);
             break;
         }
+        case MCN_NS_MEMBER: {
+            const struct mc_memberx *m = (const struct mc_memberx *)n;
+            if (m->resolved_global && m->resolved_global->kind == MCN_GLOBAL) {
+                load_global_value(b, (const struct mc_global *)m->resolved_global);
+                break;
+            }
+            break;
+        }
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
             /* `Color.Red`（枚举常量）：对象是**类型名**而非值 → 取编译期发射的静态单例地址 */
@@ -7074,8 +7214,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         int is_obj = tn && find_class(tn) && !class_is_copy(tn) && !class_is_enum(tn);
                         if (is_obj) load_var(b, ov);
                         else bfmt(b, "    lea rax, [rbp%+d]\n", ov->offset);
-                    } else braw(b, "    xor eax, eax\n");
-                } else if (u->operand->kind == MCN_MEMBER || u->operand->kind == MCN_INDEX ||
+                    } else {
+                        const struct mc_global *gg = global_of_ident((const struct mc_ident *)u->operand);
+                        if (gg) emit_global_addr(b, gg);
+                        else braw(b, "    xor eax, eax\n");
+                    }
+                } else if (u->operand->kind == MCN_MEMBER || u->operand->kind == MCN_NS_MEMBER ||
+                           u->operand->kind == MCN_INDEX ||
                            (u->operand->kind == MCN_UNARY && ((struct mc_unary *)u->operand)->op == OP_STAR)) {
                     /* 规范 3.3 的两套语义：**普通类型**（类实例）的 `&place` 是借用（=对象指针，
                      * 与变量情形一致）；**基础类型/指针/数组**的 `&place` 是 C 取地址
@@ -7300,6 +7445,11 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 struct mc_ident *cid = (struct mc_ident *)x->col;
                 struct cg_var *cv = find_var(f, cid->name);
                 if (cv) { at = cv->type; varcount = cv->count; }
+                else if (cid->resolved_global && cid->resolved_global->kind == MCN_GLOBAL) {
+                    const struct mc_global *gg = (const struct mc_global *)cid->resolved_global;
+                    at = gg->type;
+                    varcount = (at && at->tkind == MT_ARRAY) ? (gg->array_len > 0 ? gg->array_len : -1) : 0;
+                }
                 else if (cid->bare_field) {
                     /* 规范 7.11：裸字段名 → `this.<字段>`（数组字段的 foreach 会整段跳过循环体） */
                     const struct cg_field *bf = bare_field_of(f, cid);
@@ -9250,7 +9400,7 @@ static void emit_runtime(struct buf *b)
      * __alloc(rdi=字节数) 首次适应：命中空闲块则摘除；从 __heap_cur 扩展；返回数据区指针（块首+8）
      * __free(rdi=数据区指针) 把块插回空闲链表头。此块数据区[0]由调用方放数组元素个数，故 foreach 取
      * 数组指针-8 仍是元素个数，与调用方约定一致 */
-    /* 堆区下界：__free 用它区分堆指针与静态数据（字符串字面量在 .data，
+    /* 堆区下界：__free 用它区分堆指针与静态数据（字符串字面量在 .rodata，
      * 地址低于任何一次扩堆得到的块）；初值 -1 表示尚未扩堆 */
     braw(b, ".section .data\n");
     braw(b, "    .globl __heap_lo\n");
@@ -10666,13 +10816,41 @@ static void emit_runtime(struct buf *b)
  *   vtb <cls> <nslot>
  *   enumc <cls> <name> <value>
  */
-static void meta_type_into(const struct mc_type *t, char *buf, int n)
+/* 类型树是否带 readonly（元数据类型串用 `readonly:` 前缀表示整体深只读） */
+static int meta_type_any_ro(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->is_readonly) return 1;
+    if (t->tkind == MT_ARRAY || t->tkind == MT_PTR || t->tkind == MT_REF)
+        return meta_type_any_ro(t->elem);
+    return 0;
+}
+
+static void meta_type_core_into(const struct mc_type *t, char *buf, int n)
 {
     if (!t) { snprintf(buf, n, "-"); return; }
     if (t->tkind == MT_PRIMARY) { mangle_type_into(t, buf, n); return; }   /* 含泛型实参（Foo$s32） */
     char e[200];
-    meta_type_into(t->elem, e, sizeof e);
+    meta_type_core_into(t->elem, e, sizeof e);
     snprintf(buf, n, "%s%s", e, t->tkind == MT_PTR ? "*" : (t->tkind == MT_REF ? "&" : "[]"));
+}
+
+/* include_ro=1：只读类型加 `readonly:` 前缀（元数据消费侧还原限定）；var 行的类型列用 0，
+ * 只读由单独字段表达 */
+static void meta_type_into_ro(const struct mc_type *t, char *buf, int n, int include_ro)
+{
+    if (!t) { snprintf(buf, n, "-"); return; }
+    if (include_ro && meta_type_any_ro(t)) {
+        snprintf(buf, n, "readonly:");
+        size_t u = strlen(buf);
+        if ((int)u < n) meta_type_core_into(t, buf + u, n - (int)u);
+        return;
+    }
+    meta_type_core_into(t, buf, n);
+}
+static void meta_type_into(const struct mc_type *t, char *buf, int n)
+{
+    meta_type_into_ro(t, buf, n, 1);
 }
 
 /* 一行文本 → `.asciz`（转义 \ 与 "；换行写进字符串本身） */
@@ -10793,6 +10971,114 @@ static int emitted_runtime_refs(const char *src)
     return n > 0;
 }
 
+/* ---------- 全局数据定义（MCN_GLOBAL） ---------- */
+/* 全局对象的静态存储大小（数组含 8 字节长度头；字符串初始化数组另留结尾 NUL） */
+static int cg_global_copy_class(const struct mc_global *g)
+{
+    if (!g || !g->type || g->type->tkind != MT_PRIMARY || !g->type->name) return 0;
+    const char *cn = class_type_name(g->type);
+    struct mc_class *c = cn ? find_mc_class(cn) : NULL;
+    return c && c->is_copy;
+}
+
+static int cg_global_size(const struct mc_global *g)
+{
+    const struct mc_type *t = g->type;
+    if (!t) return 8;
+    if (t->tkind == MT_ARRAY) {
+        int esz = t->elem ? type_size(t->elem) : 1;
+        return 8 + esz * g->array_len + (g->const_kind == 2 ? 1 : 0);
+    }
+    if (cg_global_copy_class(g))
+        return copy_obj_size(class_type_name(t));
+    return type_size(t);
+}
+
+static int cg_global_align(const struct mc_type *t)
+{
+    if (!t) return 8;
+    if (t->tkind == MT_ARRAY || t->tkind == MT_PTR || t->tkind == MT_REF) return 8;
+    if (t->tkind == MT_PRIMARY) {
+        int sz = type_size(t);
+        if (sz <= 1) return 1;
+        if (sz <= 2) return 2;
+        if (sz <= 4) return 4;
+        return 8;
+    }
+    return 8;
+}
+
+static int cg_global_is_zero(const struct mc_global *g)
+{
+    if (g->type && g->type->tkind == MT_ARRAY) {
+        if (g->array_len != 0) return 0;               /* 长度头非零 */
+        return g->const_kind != 2 || g->const_len == 0;
+    }
+    if (g->const_kind != 1) return 1;
+    unsigned long long uv = (unsigned long long)g->const_int;
+    int sz = type_size(g->type);
+    unsigned long long mask = (sz >= 8) ? ~0ULL : ((1ULL << (sz * 8)) - 1);
+    return (uv & mask) == 0;
+}
+
+static void emit_global_defs(struct buf *b, const struct mc_node *root)
+{
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_GLOBAL) continue;
+        struct mc_global *g = (struct mc_global *)n;
+        if (g->is_extern || n->is_external) continue;
+        if (!g->type || !g->name) continue;
+        const struct mc_type *t = g->type;
+        g->size = cg_global_size(g);
+        g->align = cg_global_align(t);
+        if (g->is_readonly) g->section = 2;             /* .rodata */
+        else if (t->tkind == MT_ARRAY && g->array_len > 0) g->section = 0;  /* 长度头是静态初值 */
+        else if (cg_global_is_zero(g)) g->section = 1;  /* .bss */
+        else g->section = 0;                            /* .data */
+        const char *sym = g->symname ? g->symname : g->name;
+        int want_global = (g->decl_ns != NULL) || g->is_export;
+        int pow = (g->align <= 1) ? 0 : (g->align <= 2) ? 1 : (g->align <= 4) ? 2 : 3;
+        braw(b, g->section == 2 ? ".section .rodata\n" :
+                 g->section == 1 ? ".section .bss\n" : ".section .data\n");
+        if (pow) bfmt(b, "    .p2align %d\n", pow);
+        if (want_global) bfmt(b, ".global %s\n", sym);
+        if (t->tkind == MT_ARRAY) {
+            if (g->section == 1) {
+                braw(b, "    .zero 8\n");
+                bfmt(b, "%s:\n", sym);
+                if (g->size > 8) bfmt(b, "    .zero %d\n", g->size - 8);
+                continue;
+            }
+            bfmt(b, "    .quad %d\n", g->array_len);
+            bfmt(b, "%s:\n", sym);
+            if (g->const_kind == 2) {
+                for (int i = 0; i < g->const_len; i++)
+                    bfmt(b, "    .byte %d\n", (unsigned char)g->const_str[i]);
+                for (int i = g->const_len; i < g->array_len; i++)
+                    braw(b, "    .byte 0\n");
+                braw(b, "    .byte 0\n");
+            } else {
+                int esz = t->elem ? type_size(t->elem) : 1;
+                if (esz * g->array_len > 0) bfmt(b, "    .zero %d\n", esz * g->array_len);
+            }
+            continue;
+        }
+        if (g->section == 1) {
+            bfmt(b, "%s:\n", sym);
+            if (g->size > 0) bfmt(b, "    .zero %d\n", g->size);
+            continue;
+        }
+        bfmt(b, "%s:\n", sym);
+        if (cg_global_copy_class(g) || g->const_kind != 1) {
+            if (g->size > 0) bfmt(b, "    .zero %d\n", g->size);
+            continue;
+        }
+        unsigned long long uv = (unsigned long long)g->const_int;
+        for (int i = 0; i < g->size; i++)
+            bfmt(b, "    .byte %d\n", (int)((uv >> (8 * i)) & 0xFFu));
+    }
+}
+
 static const char *vis_name(enum mc_access a)
 {
     switch (a) {
@@ -10811,6 +11097,38 @@ static void meta_class_kind(const struct mc_class *c, char *buf, int n)
     snprintf(buf, n, "%s", k);
 }
 
+static const char *meta_section_name(int s)
+{
+    return s == 2 ? ".rodata" : (s == 1 ? ".bss" : ".data");
+}
+
+/* exp / ext 行收集（去重、排序） */
+struct meta_sym { const char *kind; const char *sym; const char *name; };
+static void meta_sym_add(struct meta_sym **arr, int *n, int *cap,
+                         const char *kind, const char *sym, const char *name)
+{
+    if (!sym) return;
+    for (int i = 0; i < *n; i++)
+        if (strcmp((*arr)[i].kind, kind) == 0 && strcmp((*arr)[i].sym, sym) == 0 &&
+            ((!name && !(*arr)[i].name) || (name && (*arr)[i].name && strcmp(name, (*arr)[i].name) == 0)))
+            return;
+    if (*n == *cap) {
+        *cap = *cap ? *cap * 2 : 16;
+        *arr = (struct meta_sym *)realloc(*arr, sizeof **arr * (size_t)*cap);
+    }
+    (*arr)[*n].kind = kind; (*arr)[*n].sym = sym; (*arr)[*n].name = name;
+    (*n)++;
+}
+static int meta_sym_cmp(const void *a, const void *b)
+{
+    const struct meta_sym *x = (const struct meta_sym *)a, *y = (const struct meta_sym *)b;
+    int c = strcmp(x->kind, y->kind);
+    if (c) return c;
+    c = strcmp(x->sym, y->sym);
+    if (c) return c;
+    return (x->name && y->name) ? strcmp(x->name, y->name) : (x->name ? 1 : (y->name ? -1 : 0));
+}
+
 static void emit_metadata(struct buf *b, const struct mc_node *root)
 {
     braw(b, ".section .mortise,\"a\",@progbits\n");   /* SHF_ALLOC（规范 15.4.3）：随 ELF 加载，只读 */
@@ -10818,7 +11136,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
      * 1024 在多重载/长类型名下会截断 */
     char line[4096], t1[256], t2[256];
     /* ABI 2（DESIGN §5）：方法/构造器符号带签名、mth 行追加 <sig> 字段 */
-    meta_emit_line(b, "MORTISE 2 x86_64 little");
+    meta_emit_line(b, "MORTISE 3 x86_64 little");
     /* 记录构建该库时的**码生选项**（P2）：消费侧据此做一致性校验，
      * 避免「同名不同实现」（例如 --bounds-check 生成的实例与未生成的混链） */
     if (g_bounds_check) meta_emit_line(b, "cgopt bounds-check");
@@ -10840,6 +11158,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
             if (!file && n->src_file) file = n->src_file;
             if (n->kind == MCN_CLASS) { p = ((struct mc_class *)n)->decl_pkg; q = ((struct mc_class *)n)->decl_ns; }
             else if (n->kind == MCN_METHOD) { p = ((struct mc_member *)n)->decl_pkg; q = ((struct mc_member *)n)->decl_ns; }
+            else if (n->kind == MCN_GLOBAL) { p = ((struct mc_global *)n)->decl_pkg; q = ((struct mc_global *)n)->decl_ns; }
             /* 注解声明也是库导出项（`ann` 行）：只含注解的库同样带 path/unit
              * （缺了会让 `--lib <pkg>.<ns>` 找不到、源码自动并入去重失效） */
             else if (n->kind == MCN_ANNOT_DECL) { p = ((struct mc_annot_decl *)n)->decl_pkg; q = ((struct mc_annot_decl *)n)->decl_ns; }
@@ -10913,6 +11232,19 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                      ((const struct mc_param *)q)->varargs ? " v" : "");
             meta_emit_line(b, line);
         }
+    }
+
+    /* 全局数据（ABI 3）：只导出有 namespace 的定义（文件局部导不出去，export 无 namespace 只进 exp） */
+    for (const struct mc_node *n = root; n; n = n->next) {
+        if (n->kind != MCN_GLOBAL) continue;
+        const struct mc_global *g = (const struct mc_global *)n;
+        if (g->is_extern || !g->name || !g->decl_ns) continue;
+        meta_type_into_ro(g->type, t1, sizeof t1, 0);
+        snprintf(line, sizeof line, "var %s %s %s %s %s %s %d %d %s %d",
+                 g->symname ? g->symname : g->name, vis_name(g->access),
+                 g->decl_pkg ? g->decl_pkg : "-", g->decl_ns, g->name, t1,
+                 g->size, g->align, meta_section_name(g->section), g->is_readonly ? 1 : 0);
+        meta_emit_line(b, line);
     }
 
     /* 类 / 接口 / 抽象类 / 枚举（含泛型特化）：布局 + 字段 + 方法 + 虚表槽 */
@@ -11128,6 +11460,75 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
             snprintf(line, sizeof line, "  aext %s", ad->extends[ei]);
             meta_emit_line(b, line);
         }
+    }
+
+    /* exp（ABI 3）：对外符号清单（export 函数与数据，含无 namespace 的 export） */
+    {
+        struct meta_sym *exp = NULL; int nexp = 0, capexp = 0;
+        for (const struct mc_node *n = root; n; n = n->next) {
+            if (n->kind == MCN_METHOD) {
+                const struct mc_member *m = (const struct mc_member *)n;
+                if (m->is_export && !m->is_extern && m->name)
+                    meta_sym_add(&exp, &nexp, &capexp, "fn", m->symname ? m->symname : m->name, m->name);
+            } else if (n->kind == MCN_GLOBAL) {
+                const struct mc_global *g = (const struct mc_global *)n;
+                if (g->is_export && !g->is_extern && g->name)
+                    meta_sym_add(&exp, &nexp, &capexp, "var", g->symname ? g->symname : g->name, g->name);
+            }
+        }
+        if (nexp > 1) qsort(exp, (size_t)nexp, sizeof *exp, meta_sym_cmp);
+        for (int i = 0; i < nexp; i++) {
+            snprintf(line, sizeof line, "exp %s %s %s", exp[i].kind, exp[i].sym, exp[i].name ? exp[i].name : "-");
+            meta_emit_line(b, line);
+        }
+        free(exp);
+    }
+
+    /* ext（ABI 3）：单元级引用的外部门符号清单（extern 声明与已加载库符号，按生成文本引用判定） */
+    {
+        struct meta_sym *ext = NULL; int next = 0, capext = 0;
+        for (const struct mc_node *n = root; n; n = n->next) {
+            if (n->kind == MCN_METHOD) {
+                const struct mc_member *m = (const struct mc_member *)n;
+                if (!m->is_extern) continue;
+                const char *sym = m->symname ? m->symname : m->name;
+                if (sym && text_refs_symbol(b->s, sym)) meta_sym_add(&ext, &next, &capext, "fn", sym, NULL);
+            } else if (n->kind == MCN_GLOBAL) {
+                const struct mc_global *g = (const struct mc_global *)n;
+                if (!g->is_extern) continue;
+                const char *sym = g->symname ? g->symname : g->name;
+                if (sym && text_refs_symbol(b->s, sym)) meta_sym_add(&ext, &next, &capext, "var", sym, NULL);
+            }
+        }
+        for (int li = 0; li < mc_lib_count(); li++) {
+            for (const struct mc_node *n = mc_lib_decls_of(li); n; n = n->next) {
+                if (n->kind == MCN_METHOD) {
+                    const struct mc_member *m = (const struct mc_member *)n;
+                    const char *sym = m->symname ? m->symname : NULL;
+                    if (sym && text_refs_symbol(b->s, sym)) meta_sym_add(&ext, &next, &capext, "fn", sym, NULL);
+                } else if (n->kind == MCN_GLOBAL) {
+                    const struct mc_global *g = (const struct mc_global *)n;
+                    const char *sym = g->symname ? g->symname : NULL;
+                    if (sym && text_refs_symbol(b->s, sym)) meta_sym_add(&ext, &next, &capext, "var", sym, NULL);
+                } else if (n->kind == MCN_CLASS) {
+                    const struct mc_class *c = (const struct mc_class *)n;
+                    for (const struct mc_node *mnode = c->members; mnode; mnode = mnode->next) {
+                        if (mnode->kind != MCN_METHOD && mnode->kind != MCN_CONSTRUCTOR &&
+                            mnode->kind != MCN_DESTRUCTOR && mnode->kind != MCN_TRANSFORM &&
+                            mnode->kind != MCN_FROM && mnode->kind != MCN_OVERRIDE) continue;
+                        const struct mc_member *mm = (const struct mc_member *)mnode;
+                        const char *sym = mm->symname ? mm->symname : NULL;
+                        if (sym && text_refs_symbol(b->s, sym)) meta_sym_add(&ext, &next, &capext, "fn", sym, NULL);
+                    }
+                }
+            }
+        }
+        if (next > 1) qsort(ext, (size_t)next, sizeof *ext, meta_sym_cmp);
+        for (int i = 0; i < next; i++) {
+            snprintf(line, sizeof line, "ext %s %s", ext[i].kind, ext[i].sym);
+            meta_emit_line(b, line);
+        }
+        free(ext);
     }
 }
 
@@ -11434,7 +11835,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
      * `foreach (char c in text)` / 数组字段 / 数组形参都能读到长度
      * 标签在头之后（`.LS%d` 指向字节数据），故 `[.LS-8]` 即长度 */
     if (g_sconsts) {
-        braw(b, ".section .data\n");
+        braw(b, ".section .rodata\n");
         for (struct cg_sconst *c = g_sconsts; c; c = c->next) {
             bfmt(b, "    .quad %d\n", c->len);
             bfmt(b, ".LS%d:\n", c->label);
@@ -11502,6 +11903,9 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     for (struct cg_class *c = g_classes; c; c = c->next)
         if (!cg_skip_generic_skeleton(find_mc_class(cg_key(c)))) emit_class_partial(b, c);
     for (struct cg_class *c = g_ext_classes; c; c = c->next) emit_class_partial(b, c);
+
+    /* 全局数据定义：段/大小/对齐在发射前确定（元数据 var 行读取这些字段） */
+    emit_global_defs(b, root);
 
     /* `.mortise` 元数据段（规范 15.4.4）：只在库单元发射（可执行文件不需要导出元数据）
      * 放在最后：它切换段到 .mortise，后面没有其它发射 */

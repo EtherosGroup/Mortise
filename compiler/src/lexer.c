@@ -132,12 +132,13 @@ enum mc_token_kind mc_keyword_lookup(const char *name, size_t len)
         {"override", MTC_KW_OVERRIDE}, {"enum", MTC_KW_ENUM},
         {"annotation", MTC_KW_ANNOTATION},
         /* transform / from / move / iteration 是**上下文关键字**：只在语法形态明确的位置
-         * 由 parser 按文本识别，不进保留字表，可作普通标识符（变量/字段/方法/类名）。保留字共 42 个 */
+         * 由 parser 按文本识别，不进保留字表，可作普通标识符（变量/字段/方法/类名）。保留字共 44 个 */
         {"construct", MTC_KW_CONSTRUCT},
         {"new", MTC_KW_NEW}, {"self", MTC_KW_SELF},
         {"public", MTC_KW_PUBLIC}, {"private", MTC_KW_PRIVATE},
         {"export", MTC_KW_EXPORT}, {"extern", MTC_KW_EXTERN},
-        {"final", MTC_KW_FINAL}, {"abstract", MTC_KW_ABSTRACT},
+        {"final", MTC_KW_FINAL}, {"global", MTC_KW_GLOBAL},
+        {"readonly", MTC_KW_READONLY}, {"abstract", MTC_KW_ABSTRACT},
         {"super", MTC_KW_SUPER}, {"throw", MTC_KW_THROW},
         {"try", MTC_KW_TRY}, {"catch", MTC_KW_CATCH},
         {"if", MTC_KW_IF}, {"else", MTC_KW_ELSE},

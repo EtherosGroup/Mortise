@@ -50,6 +50,8 @@ enum mc_token_kind {
     MTC_KW_EXPORT,
     MTC_KW_EXTERN,
     MTC_KW_FINAL,
+    MTC_KW_GLOBAL,      /* 全局数据声明 */
+    MTC_KW_READONLY,    /* 类型前缀只读限定 */
     MTC_KW_ABSTRACT,
     MTC_KW_SUPER,
     MTC_KW_THROW,

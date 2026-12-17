@@ -587,6 +587,11 @@ SKIP = {
     "tests/sema/extern_duplicate.mortise": "export/extern 修饰符原型未实现",
     "tests/sema/extern_on_method.mortise": "export/extern 修饰符原型未实现",
     "tests/multi/export_dup.sema": "export/extern 修饰符原型未实现",
+    # 全局数据 / readonly / 指针整数互转：原型词法与语法都不认识
+    "tests/sema/globals_ok.mortise": "全局数据/readonly 原型未实现",
+    "tests/sema/globals_readonly_errors.mortise": "全局数据/readonly 原型未实现",
+    "tests/codegen/globals_runtime.mortise": "全局数据/readonly 原型未实现",
+    "tests/codegen/globals_casts.mortise": "全局数据/readonly 原型未实现",
 }
 
 # --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，
