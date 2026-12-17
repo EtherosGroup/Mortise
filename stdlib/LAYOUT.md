@@ -23,6 +23,7 @@
 | 安全 | `mortise.security` | `java.security` | 非加密哈希与校验和 |
 | 数据格式 | `mortise.data` | —（Java 无对应；本项目自定义） | JSON、CSV |
 | 网络 | `mortise.net` | `java.net` | TCP/UDP 传输层 + HTTP/1.x 最小实现（同库同文件） |
+| 架构 | `mortise.arch` | —（本项目自定义） | x86_64 编译器内建汇编入口（`mortise.arch.x86_64`，见 README） |
 
 ## 逐文件对照（30 个库文件，数量不变）
 
@@ -82,6 +83,8 @@
 
 旧 30 个库文件 → 新 30 个库文件（**数量不变**，只是重新分目录、改名）。
 `mortise.lang` 下只剩 5 个：`std` / `math` / `bits` / `buffer` / `system`。
+
+上述 30 个为最初迁移的库；当前标准库为 **65 个可见库文件、11 个层**（另有 `mortise.arch.x86_64` 内建汇编入口，不属最初迁移表），清单见 [README](README.md)。
 
 ## 需要替换的机器路径
 

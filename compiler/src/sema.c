@@ -6534,6 +6534,62 @@ static int thread_arg_value_ok(struct mc_sema *s, const struct mc_type *t)
 }
 
 /* ---------- 调用 ---------- */
+/* 内建 asm()/asmVoid() 调用：候选全是 mortise.arch.x86_64 的内建声明
+ *  - 实参个数 1..7（code + a0..a5），code 必须是字符串字面量
+ *  - 形参类型按选中的声明用正常实参校验；不记调用边、不依赖运行时符号 */
+static int func_cands_all_builtin_asm(const struct func_cands *fc)
+{
+    if (!fc || fc->n <= 0 || fc->ambiguous || fc->overflow) return 0;
+    for (int i = 0; i < fc->n; i++) {
+        const struct mc_sym *sy = fc->syms[i];
+        if (!sy || sy->kind != SYM_FUNC || !sy->node || sy->node->kind != MCN_METHOD) return 0;
+        if (!((const struct mc_member *)sy->node)->is_builtin_asm) return 0;
+    }
+    return 1;
+}
+
+static struct mc_type *check_asm_builtin_call(struct mc_sema *s, struct mc_call *c,
+                                              struct func_cands *fc, const char *display_name,
+                                              mc_src_loc call_loc)
+{
+    int na = 0;
+    for (struct mc_node *a = c->args; a; a = a->next) na++;
+    if (na == 0) {
+        sema_err(s, call_loc, "%s expects at least 1 argument: (code[, a0..a5])", display_name);
+        return NULL;
+    }
+    if (na > 7) {
+        sema_err(s, call_loc, "%s: at most 6 u64 arguments after the code literal (got %d)",
+                 display_name, na - 1);
+        return NULL;
+    }
+    if (c->type_args) {
+        sema_err(s, call_loc, "function '%s' is not generic (remove the type arguments)", display_name);
+        return NULL;
+    }
+    struct mc_node *first = c->args;
+    if (first->kind != MCN_STRING_LIT) {
+        sema_err(s, first->loc, "%s: code must be a string literal", display_name);
+        return NULL;
+    }
+    struct mc_sym *sel_sym = NULL;
+    for (int i = 0; i < fc->n; i++) {
+        const struct mc_member *m = (const struct mc_member *)fc->syms[i]->node;
+        int np = 0;
+        for (const struct mc_node *p = m->params; p; p = p->next) np++;
+        if (np == na) { sel_sym = fc->syms[i]; break; }
+    }
+    if (!sel_sym) {
+        sema_err(s, call_loc, "%s: no overload matches %d argument(s)", display_name, na);
+        return NULL;
+    }
+    const struct mc_member *sel = (const struct mc_member *)sel_sym->node;
+    sel_sym->used = 1;
+    c->resolved_decl = sel_sym->node;
+    check_call_args(s, sel->params, c->args, call_loc, NULL, NULL);
+    return sel->type;
+}
+
 static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
 {
     struct mc_node *fn = c->fn;
@@ -6564,6 +6620,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 sema_err(s, fn->loc, "undefined function '%s'%s", id->name, name_hint(s, id->name));
             return NULL;
         }
+        if (func_cands_all_builtin_asm(&fc))
+            return check_asm_builtin_call(s, c, &fc, id->name, fn->loc);
         struct mc_sym *sym = fc.syms[0];
         if (sym->kind == SYM_CLASS) {
             /* 构造器调用语法 `Type(args)`（规范：`throw <异常类型>(参数)`；与 `construct` 同一语义）
@@ -6617,6 +6675,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                         sema_err(s, fn->loc, "'%s.%s' is not a function", oid->name, m->name);
                         return NULL;
                     }
+                    if (func_cands_all_builtin_asm(&fc))
+                        return check_asm_builtin_call(s, c, &fc, m->name, fn->loc);
                     return resolve_func_cands(s, &fc, c->args, fn->loc, m->name, m->name,
                                               m->name_loc, c);
                 }
@@ -7511,6 +7571,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return NULL;
         }
         if (!sym->ns) { sema_err(s, fn->loc, "'%s' has no namespace", qns); return NULL; }
+        if (func_cands_all_builtin_asm(&fc))
+            return check_asm_builtin_call(s, c, &fc, nm->name, fn->loc);
         if (sym->kind == SYM_CLASS) {
             /* ns::C(args) 构造调用：与 MCN_IDENT 的 C(args) 同一解析 */
             if (c->type_args) {
@@ -11888,6 +11950,11 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                 sym->node = (struct mc_node *)m;
                 set_decl_namespace(s, sym, m->access);
                 m->decl_pkg = sym->pkg; m->decl_ns = sym->ns; m->symname = sym->symname;
+                /* 编译器内建声明：mortise.arch.x86_64 的 extern asm()/asmVoid() */
+                if (m->is_extern && sym->pkg && strcmp(sym->pkg, "mortise.arch") == 0 &&
+                    sym->ns && strcmp(sym->ns, "x86_64") == 0 && m->name &&
+                    (strcmp(m->name, "asm") == 0 || strcmp(m->name, "asmVoid") == 0))
+                    m->is_builtin_asm = 1;
                 /* 函数之间的重名/重载/同签名重复需要
                  * **参数签名**，而签名要在类符号齐备之后才能算 ⇒ 这里只注册符号，
                  * 重复/重载判定推迟到 resolve_function_declarations()（collect_top 之后）
@@ -12003,6 +12070,19 @@ static void finalize_function_symbols(struct mc_sema *s)
         if (a->kind != SYM_FUNC || !a->node || a->node->is_external) continue;
         if (!a->name || strcmp(a->name, "main") == 0) continue;
         const struct mc_member *ma = (const struct mc_member *)a->node;
+        if (ma->is_builtin_asm) {
+            /* 内建重载不进运行时符号表，但元数据 asmfn 需要唯一符号名 */
+            if (a->symname && ma->sig_text && !strstr(a->symname, ma->sig_text)) {
+                size_t n = strlen(a->symname) + strlen(ma->sig_text) + 1;
+                char *nn = (char *)malloc(n);
+                if (nn) {
+                    snprintf(nn, n, "%s%s", a->symname, ma->sig_text);
+                    a->symname = nn;
+                    ((struct mc_member *)a->node)->symname = nn;
+                }
+            }
+            continue;
+        }
         if (ma->is_export || ma->is_extern) continue;   /* 简单名固定 */
         if (!ma->sig_text) continue;
         int total = 0, distinct = 0;
@@ -12189,7 +12269,7 @@ static void check_function_declarations(struct mc_sema *s, const struct mc_node 
                     conflict = 1;
                 }
             }
-            if (!conflict)
+            if (!conflict && !m->is_builtin_asm)
                 for (int j = 0; j < i; j++) {
                     if (!fn[j] || !fn[j]->is_extern || !fn[j]->name || !m->name) continue;
                     if (strcmp(fn[j]->name, m->name) != 0) continue;

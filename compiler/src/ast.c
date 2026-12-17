@@ -945,6 +945,7 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->uses_volatile = s->uses_volatile;
             d->is_asm = s->is_asm;
             d->asm_body = s->asm_body ? strdup(s->asm_body) : NULL;
+            d->is_builtin_asm = s->is_builtin_asm;
             d->name = s->name ? strdup(s->name) : NULL;
             d->attr_section_name = s->attr_section_name ? strdup(s->attr_section_name) : NULL;
             /* 签名是**声明签名**（含类型参数名）：符号/槽键与调用点按声明成员算出的值一致 */

@@ -101,7 +101,7 @@ test-export-extern: $(BIN)
 	  && echo "PASS(export-extern): examples/kernel-min --obj 经 gcc/ld 重新链接通过" \
 	  || { echo "FAIL(export-extern): examples/kernel-min 构建/链接失败"; tail -20 build/kernel-min-build.log; exit 1; }
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-export-extern test-globals test-attrs test-volatile test-asm-func test-freestanding test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types test-elf-contract
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-export-extern test-globals test-attrs test-volatile test-asm-func test-asm-builtin test-freestanding test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types test-elf-contract
 
 # ---- 窥孔优化回归（第 992–993 轮）：优化前后行为一致 + 优化确实生效 ----
 test-opt: $(BIN)
@@ -706,6 +706,9 @@ test-volatile: $(BIN)
 
 test-asm-func: $(BIN)
 	@python3 tests/tools/check-asm-func.py
+
+test-asm-builtin: $(BIN)
+	@python3 tests/tools/check-asm-builtin.py
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器 + ELF 写入器（--obj）与 GNU as（--emit + gcc -c）
@@ -3011,4 +3014,4 @@ clean:
 
 -include $(DEPS)
 
-.PHONY: all test check-asan test-cli test-asm test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync test-size-types check-coverage test-fuzz test-freestanding
+.PHONY: all test check-asan test-cli test-asm test-asm-builtin test-stdlib test-lib-sysdir test-lex test-parse test-sema test-codegen test-codegen-elf test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-shared clean test-lib-source test-determinism test-diagnostics test-docs test-asm-parity check-fuzz test-codegen-parity test-doc-sync test-size-types check-coverage test-fuzz test-freestanding

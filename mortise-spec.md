@@ -37,7 +37,8 @@
 23. [指针与整数转换](#23-指针与整数转换)
 24. [编译器属性 `#align` / `#section`](#24-编译器属性-align--section)
 25. [`#asm` 裸汇编函数](#25-asm-裸汇编函数)
-26. [附录：外部接口（全局数据）](#26-附录外部接口全局数据)
+26. [`asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64` 模块](#26-asm--asmvoid-编译器内建与-mortisearchx86_64-模块)
+27. [附录：外部接口（全局数据）](#27-附录外部接口全局数据)
 
 ---
 
@@ -1799,6 +1800,46 @@ public u64 rdmsr_low(u32 msr) { mov ecx, edi; rdmsr; ret }
 
 ---
 
-## 26. 附录：外部接口（全局数据）
+## 26. `asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64` 模块
+
+`asm()` / `asmVoid()` 是编译器内建函数：把一段 Intel 风格汇编文本作为局部裸汇编函数调用，用于单条或少量内联汇编（`#asm` 声明函数见第 25 章）。它们不是关键字；源码里由标准库模块 `mortise.arch.x86_64` 的声明提供签名，编译器按 `package` + `namespace` + 名称识别为内建。
+
+### 26.1 模块与签名
+
+模块文件：`stdlib/mortise/arch/x86_64.mortise`，`package mortise.arch; library namespace x86_64;`，导入路径 `mortise.arch.x86_64`。
+
+| 签名 | 说明 |
+| --- | --- |
+| `public u64 asm(char[] code)` | 返回 `rax` |
+| `public u64 asm(char[] code, u64 a0)` … `asm(char[] code, u64 a0, ..., u64 a5)` | 至多 6 个 `u64` 参数；按 SysV 进 `rdi` / `rsi` / `rdx` / `rcx` / `r8` / `r9` |
+| `public void asmVoid(char[] code)` … `asmVoid(char[] code, u64 a0, ..., u64 a5)` | 丢弃 `rax` |
+
+- 导入形式：`import mortise.arch.x86_64::*;`、`import mortise.arch.x86_64::asm;`、`import mortise.arch.x86_64;` 配合 `x86_64::asm(...)` / `x86_64.asm(...)`
+- `code` 必须是字符串字面量（编译期文本）；非字面量报 `asm: code must be a string literal`
+- 除 `code` 外的实参必须兼容 `u64`（隐式整数转换照常；指针需显式 `(u64)` 转换）；超过 6 个实参报错
+- 声明在标准库源码里写成 `public extern`；编译器内建拦截不发射定义、不要求运行期符号；库元数据以 `asmfn` 行记录这些声明（ABI 5 增量行），`--lib` 消费方同样可 import
+
+### 26.2 语义
+
+- 文本是 Intel 风格汇编（`.intel_syntax noprefix`）；指令以换行或 `;` 分隔；`#` 到行尾为行注释，`/* */` 为块注释，行首 `//` 为整行注释（规则同 `#asm`）
+- 每个调用点在生成文本里合成一个符号唯一的局部裸汇编函数（当前 `__asm_builtin$N`）；文本原样进入该函数并在两侧输出 `# MORTISE_ASM_BEGIN` / `# MORTISE_ASM_END`
+- 调用点按普通 SysV 调用发射：`code` 之后的实参依次放入 `rdi` / `rsi` / `rdx` / `rcx` / `r8` / `r9`；`asm` 取 `rax`，`asmVoid` 丢弃
+- 合成函数是 naked 的：无 prologue / 尾声 / 清理帧 / 异常 handler；不自动保存 / 恢复寄存器，不自动保证栈对齐
+- `ret` 由作者写在 `code` 末尾；编译器不追加 `ret`。缺少 `ret` 时执行落入后续生成文本（未定义行为）
+- caller-saved 寄存器 / 标志 / 内存视为被破坏（调用即屏障）；callee-saved 寄存器由片段作者保持；不涉及 Mortise 局部变量
+- 不支持自动处理浮点参数或返回（无 `xmm` 约束）；需要浮点时用 `#asm` 函数或由片段自行读写 `xmm` 并配合通用寄存器传地址
+
+### 26.3 产物、优化与限制
+
+- `--elf` / `--obj` / `--shared` 由内置汇编器汇编同一生成文本；`--emit` 输出原文交 GNU as；`--check` 只做签名与字面量检查
+- 文本层优化与 ICF：含标记区间的合成段整段跳过 / 钉住，两个同形调用点各自保留独立符号与原文
+- `--gc`：按调用点裁剪；被裁剪调用点不生成合成段
+- `--freestanding`：生成文本照常做运行时符号引用扫描；`asm` 原文中按名引用运行时符号同样计入并拒绝（注释内的不计）
+- 限制：仅 `u64` 参数、最多 6 个、`code` 必须字面量；无自动栈对齐 / 寄存器保存 / 清理帧；浮点自行处理；规范本批次不做 IDT / GDT / TSS 布局与构造助手
+- 关键字表不变：`asm` / `asmVoid` / `x86_64` 不是关键字，仍可作为标识符
+
+---
+
+## 27. 附录：外部接口（全局数据）
 
 全局数据的 `export` / `extern` 规则见[第 20 章](#20-全局数据)：`export` 数据符号为简单名，`extern` 数据声明无定义、由汇编 / C 提供；`extern` 数组符号约定为符号指向首元素、长度头在 `sym-8`。

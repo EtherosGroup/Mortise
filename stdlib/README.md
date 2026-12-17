@@ -4,7 +4,7 @@
 层内每个 `.mortise` 文件是一个 `library namespace`，库路径为 `mortise.<层>.<库名>`。
 编译器侧的统一入口是 `--stdlib <仓库>/stdlib/mortise`（`--stdlib` 递归收录子目录，第 905 轮）。
 
-共 **64 个库文件、10 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
+共 **65 个库文件、11 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
 规范库只有两个：`mortise.lang.std`（规范 §3.5 / §16.2 的 `String`）与 `mortise.io.stdio`（Linux 宿主 I/O）；
 其余全部是**实现扩展**（规范未定义，随编译器分发）。
 
@@ -22,6 +22,7 @@
 | 数据格式 | `mortise.data` | —（Java 无对应，本项目自定义） | 7 |
 | 网络 | `mortise.net` | `java.net` | 2 |
 | 数学统计 | `mortise.math` | —（Python `statistics` / numpy 风格，本项目自定义） | 5 |
+| 架构 | `mortise.arch` | —（本项目自定义） | 1 |
 
 **一个库 = 一个文件 = 一个 namespace**：同一个库的成员不拆到多个文件。
 `--gc` 裁剪类的判据是「类名是否被**其它**输入文件文本提及」，拆开会让完全不使用该库的程序也保留整组类
@@ -248,3 +249,11 @@ cd compiler && make test-stdlib     # tests/stdlib/*.files，两条代码路径
 - 隐式 `from char[]` 只作用于初始化与赋值，不作用于借用形参（用 `equalsChars` 或先绑定变量）
 - 字符串缓冲用拥有类型 `char[]`，对象析构时自动释放；规范 §16.2 示意版用的是 `char[]*` + `memory::alloc/free`
 - 一个库放一个文件：把同一 namespace 的成员拆到多个文件会让 `--gc` 无法裁剪整组类（见上文「一个库 = 一个文件」）
+
+### 架构层 `mortise.arch`
+
+本项目自定义（Java 无对应包）：x86_64 编译器内建汇编入口。
+
+| 文件 | 库路径 | 内容 |
+| --- | --- | --- |
+| `mortise/arch/x86_64.mortise` | `mortise.arch.x86_64` | 编译器内建 `asm(char[] code[, u64 a0..a5])` → `u64`（取 `rax`）与 `asmVoid(...)`（丢弃返回值）；`code` 必须是字符串字面量（Intel 语法，最后写 `ret`），调用点合成局部裸汇编函数并按 SysV 传参；内建声明不发射符号、不要求运行时；IDT / GDT / TSS 助手属后续批次 |

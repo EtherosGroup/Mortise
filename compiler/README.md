@@ -70,6 +70,14 @@
 - 内置汇编器在 `elf.c` 新增（编码与 GNU as 一致）：`in` / `out`（8/16/32 位、imm8 或 `dx`）、`rdmsr` / `wrmsr`、`cpuid`、`rdtsc`、`cli` / `sti`、`hlt`、`lgdt` / `lidt`、`ltr`、`iretq`、`int imm8`（另接受 `int $0x80`）、`invlpg`、`mov r64, cr0..cr4` / `mov cr0..cr4, r64`、`swapgs`、`sysret`（别名 `sysretq`）、`pushfq` / `popfq`、`pause` 与 `[reg]` / `[reg ± imm]` / `[rip + sym]` 内存操作数；`--emit` 交 GNU as 路径逐字输出原文
 - 回归 `make test-asm-func`（`tests/tools/check-asm-func.py`）、`make test-asm-encoding`（`tests/asm/encoding_cases.txt` 新增用例）与 `tests/sema/asm_*` / `tests/codegen/asm_func_runtime`；实现口径见 `docs/07` §2.10，限制与待确认见 `docs/15` §7.3
 
+**`asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64` 模块（规范 §26；第二批，已测试）**
+
+- 标准库 `stdlib/mortise/arch/x86_64.mortise`（`package mortise.arch; library namespace x86_64;`）声明 `public extern u64 asm(char[] code[, u64 a0..a5])` 与 `public extern void asmVoid(char[] code[, u64 a0..a5])`；`code` 必须是字符串字面量（Intel 语法、换行或 `;` 分隔、注释规则同 `#asm`、末尾写 `ret` 且编译器不追加），非字面量报 `asm: code must be a string literal`；参数仅 `u64`、最多 6 个（指针需显式 `(u64)` 转换）
+- 编译器按 package + namespace + 名称识别内建：sema 拦截调用并校验签名 / 字面量 / 实参数，codegen 为每个调用点合成一个符号唯一的局部裸汇编函数（`__asm_builtin$N`）并按普通 SysV 调用发射（`rdi` / `rsi` / `rdx` / `rcx` / `r8` / `r9`；`asm` 取 `rax`，`asmVoid` 丢弃）；caller-saved 寄存器 / 标志 / 内存视为被破坏；无自动栈对齐 / 寄存器保存 / 清理帧
+- 内建声明不发射定义与运行时符号，不进入 `fn` / `ext` 元数据；库元数据用 `asmfn` 行（ABI 5 增量行），`--lib` 消费方（.o / .so）可直接 import；`--elf` / `--obj` / `--shared` / `--emit` 全路径与 `--gc`、`--freestanding`、`--check` 均已覆盖
+- 合成段两侧带 `# MORTISE_ASM_BEGIN` / `# MORTISE_ASM_END`：文本优化与 ICF 整段跳过，两个同形调用点各自保留独立符号与原文；`--freestanding` 照常扫描 `asm` 原文中的运行时符号（注释内的不计）；`ret` 缺失时落入后续生成文本（未定义行为）
+- 回归 `make test-asm-builtin`（`tests/tools/check-asm-builtin.py`）与 `tests/stdlib/asm_builtin`；实现口径见 `docs/07` §2.11，限制与待确认见 `docs/15` §7.3
+
 **后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
 
 > **现状（稳定摘要）**：码生直接发 x86_64 汇编，两条路径都可出可执行文件 ——
@@ -658,7 +666,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2479 PASS / 52 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2520 PASS / 52 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -674,6 +682,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-attrs` | 编译器属性 `#align` / `#section`（规范 §24，`tests/tools/check-attrs.py`）：字段填充与 `fld` 偏移、类对齐 `calign` / 类大小、全局对齐与 `var` align、`--emit` 自定义节文本、`--obj` 节头 / 符号节 / 元数据、`--elf` / `--shared` 自定义节、readonly 节 flags、GNU as 路径、`--gc`、属性与修饰符顺序组合、非法参数与不允许对象诊断 |
 | `test-volatile` | `volatile` 类型限定（规范 §22，`tests/tools/check-volatile.py`）：易失全局 / 数组 / 指针 / 字段 / 局部读写计数与优化跳过、普通函数优化对照、ICF 跳过、`--lib` ABI 5 `volatile:` 限定导入、`--gc`、`--target windows` |
 | `test-asm-func` | `#asm` 裸汇编函数（规范 §25，`tests/tools/check-asm-func.py`）：语法与修饰符顺序、运行期顶层函数 / 类方法（`--elf` 与 `--emit` 两路径）、`export` 经 C 链接运行、`--lib` 导出与消费、新指令编码与 GNU as 对拍、naked 无序言 / 尾声 / 清理帧、opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--obj` / `--shared`、负例诊断与体内 Mortise 语句由汇编器报错 |
+| `test-asm-builtin` | `asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64`（规范 §26，`tests/tools/check-asm-builtin.py`）：import 形式与 0..6 参重载、`--elf` / `--emit+gcc` / `--obj` 运行期、多参数寄存器顺序与 `asmVoid` 指针写回、caller-saved 破坏后局部变量、每调用点独立合成符号与 opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--lib` 消费 `asmfn` 元数据（.o / .so）、对象文件无 prologue、未写 `ret` 不追加、非字面量 / 超 6 参 / 类型不符诊断 |
 | `test-freestanding` | freestanding 模式（`--freestanding`）：仅 `--obj` / `--emit` 的模式约束、纯导出单元 `nm -u` 为空且 `.mortise` 与库单元一致、`--emit` 库单元汇编形态、`new` / 拥有型局部与 `try/catch` 报错列出运行时符号且不写输出、`main` 报错（`tests/tools/check-freestanding.py`） |
 | `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（471 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、无拥有型变量的块不发射清理帧与 handler、含 `try`/`throw` 的块保留清理帧 |

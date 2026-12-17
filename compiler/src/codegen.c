@@ -158,6 +158,12 @@ static struct cg_class *g_classes = NULL;
 static struct cg_class *g_ext_classes = NULL;
 static const struct mc_node *g_root = NULL;
 
+/* 内建 asm()/asmVoid() 的合成裸汇编函数（每个调用点一个，符号唯一） */
+struct cg_asm_builtin { char *sym; char *code; struct cg_asm_builtin *next; };
+static struct cg_asm_builtin *g_asm_builtins = NULL;
+static struct cg_asm_builtin *g_asm_builtins_tail = NULL;
+static int g_asm_builtin_seq = 0;
+
 /* ---------- 浮点常量池 ---------- */
 struct cg_fconst { double val; int label; struct cg_fconst *next; };
 static struct cg_fconst *g_fconsts = NULL;
@@ -4832,6 +4838,48 @@ static int emit_user_conv(struct buf *b, struct cg_func *f, const struct mc_node
     return 0;
 }
 
+/* 内建 asm()/asmVoid() 调用点：每个调用点登记一个合成裸汇编函数，
+ * 实参 a0..a5 按 SysV 进 rdi/rsi/rdx/rcx/r8/r9，然后按普通调用发射 */
+static struct cg_asm_builtin *cg_asm_builtin_add(const char *code)
+{
+    struct cg_asm_builtin *e = (struct cg_asm_builtin *)calloc(1, sizeof *e);
+    char sym[64];
+    snprintf(sym, sizeof sym, "__asm_builtin$%d", g_asm_builtin_seq++);
+    if (!e) { g_cg_error = 1; return NULL; }
+    e->sym = strdup(sym);
+    e->code = strdup(code ? code : "");
+    if (!e->sym || !e->code) { g_cg_error = 1; return NULL; }
+    if (g_asm_builtins_tail) g_asm_builtins_tail->next = e;
+    else g_asm_builtins = e;
+    g_asm_builtins_tail = e;
+    return e;
+}
+
+static void emit_asm_builtin_call(struct buf *b, struct cg_func *f, struct mc_call *c)
+{
+    struct mc_node *args[6];
+    int nargs = 0;
+    for (struct mc_node *a = c->args ? c->args->next : NULL; a && nargs < 6; a = a->next)
+        args[nargs++] = a;
+    const char *raw = (c->args && c->args->kind == MCN_STRING_LIT)
+                    ? ((const struct mc_str_lit *)c->args)->text : "\"\"";
+    int clen = 0;
+    char *code = decode_string(raw, &clen);
+    struct cg_asm_builtin *e = cg_asm_builtin_add(code ? code : "");
+    free(code);
+    int slot[6];
+    for (int k = 0; k < nargs; k++) {
+        slot[k] = alloc_anon(f, 8);
+        const struct mc_type *pt = callee_param_type(f, c, k + 1);
+        if (!emit_user_conv(b, f, args[k], pt)) gen_int_expr(b, f, args[k], 8);
+        bfmt(b, "    mov [rbp%+d], rax\n", slot[k]);
+    }
+    static const char *const regs[6] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+    for (int k = 0; k < nargs; k++)
+        bfmt(b, "    mov %s, [rbp%+d]\n", regs[k], slot[k]);
+    if (e) bfmt(b, "    call %s\n", e->sym);
+}
+
 /* 生成表达式，结果在 eax */
 static void gen_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
 {
@@ -5584,6 +5632,12 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         }
         case MCN_CALL: {
             struct mc_call *c = (struct mc_call *)n;
+            /* 编译器内建 asm()/asmVoid()：合成局部裸汇编函数并按普通调用发射 */
+            if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD &&
+                ((const struct mc_member *)c->resolved_decl)->is_builtin_asm) {
+                emit_asm_builtin_call(b, f, c);
+                break;
+            }
             /* `sys::write` / `sys::read` 内建：Linux host 调试 I/O（write(2)/read(2) 系统调用）
              * 「Linux 简单标准库」底层原语；Tenon 目标将由平台库替代 */
             if (c->resolved_decl && c->resolved_decl->kind == MCN_METHOD) {
@@ -11266,12 +11320,13 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         if (n->kind != MCN_METHOD) continue;
         const struct mc_member *m = (const struct mc_member *)n;
         if (m->generics) continue;   /* 未特化骨架不导出（与泛型类同一口径） */
-        if (m->is_extern) continue;  /* 外部声明不是本库的定义 */
+        if (m->is_extern && !m->is_builtin_asm) continue;  /* 外部声明不是本库的定义 */
         if (!m->decl_ns) continue;
         meta_type_into(m->type, t1, sizeof t1);
         int npar = 0;
         for (const struct mc_node *q = m->params; q; q = q->next) npar++;
-        snprintf(line, sizeof line, "fn %s %s %s %s %s %s %d",
+        snprintf(line, sizeof line, "%s %s %s %s %s %s %s %d",
+                 m->is_builtin_asm ? "asmfn" : "fn",
                  m->symname ? m->symname : m->name, vis_name(m->access),
                  m->decl_pkg ? m->decl_pkg : "-", m->decl_ns, m->name, t1, npar);
         meta_emit_line(b, line);
@@ -11530,7 +11585,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         for (const struct mc_node *n = root; n; n = n->next) {
             if (n->kind == MCN_METHOD) {
                 const struct mc_member *m = (const struct mc_member *)n;
-                if (m->is_export && !m->is_extern && m->name)
+                if (m->is_export && !m->is_extern && !m->is_builtin_asm && m->name)
                     meta_sym_add(&exp, &nexp, &capexp, "fn", m->symname ? m->symname : m->name, m->name);
             } else if (n->kind == MCN_GLOBAL) {
                 const struct mc_global *g = (const struct mc_global *)n;
@@ -11552,7 +11607,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         for (const struct mc_node *n = root; n; n = n->next) {
             if (n->kind == MCN_METHOD) {
                 const struct mc_member *m = (const struct mc_member *)n;
-                if (!m->is_extern) continue;
+                if (!m->is_extern || m->is_builtin_asm) continue;
                 const char *sym = m->symname ? m->symname : m->name;
                 if (sym && text_refs_symbol(b->s, sym)) meta_sym_add(&ext, &next, &capext, "fn", sym, NULL);
             } else if (n->kind == MCN_GLOBAL) {
@@ -11566,6 +11621,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
             for (const struct mc_node *n = mc_lib_decls_of(li); n; n = n->next) {
                 if (n->kind == MCN_METHOD) {
                     const struct mc_member *m = (const struct mc_member *)n;
+                    if (m->is_builtin_asm) continue;
                     const char *sym = m->symname ? m->symname : NULL;
                     if (sym && text_refs_symbol(b->s, sym)) meta_sym_add(&ext, &next, &capext, "fn", sym, NULL);
                 } else if (n->kind == MCN_GLOBAL) {
@@ -11788,6 +11844,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         if (n->kind == MCN_METHOD) {
             /* 泛型函数骨架：死代码，不发射（调用点各自发实例） */
             if (((struct mc_member *)n)->generics) continue;
+            if (((struct mc_member *)n)->is_builtin_asm) continue;   /* 编译器内建：不发射定义 */
             if (((struct mc_member *)n)->is_extern) continue;   /* extern 无定义 */
             g_cur_src_file = n->src_file;
             const char *fsec = ((struct mc_member *)n)->attr_section_name;
@@ -11851,6 +11908,19 @@ static void gen_program(struct buf *b, const struct mc_node *root)
             else if (m->kind == MCN_ITERATION)
                 gen_iteration_member(b, (struct mc_member *)m, mc_key(c));
         }
+    }
+
+    /* asm()/asmVoid() 的合成裸汇编函数：每个调用点一段，标记交优化/ICF 整段跳过 */
+    for (struct cg_asm_builtin *ab = g_asm_builtins; ab; ab = ab->next) {
+        braw(b, ".section .text\n");
+        bfmt(b, "%s:\n", ab->sym);
+        braw(b, "# MORTISE_ASM_BEGIN\n");
+        if (ab->code && ab->code[0]) {
+            size_t bl = strlen(ab->code);
+            braw(b, ab->code);
+            if (bl && ab->code[bl - 1] != '\n') braw(b, "\n");
+        }
+        braw(b, "# MORTISE_ASM_END\n");
     }
 
     /* 浮点常量池 */

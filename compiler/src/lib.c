@@ -476,12 +476,16 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                     l->deps[l->ndeps++] = strdup(d);
                 }
             }
-        } else if (strcmp(cmd, "fn") == 0) {
+        } else if (strcmp(cmd, "fn") == 0 || strcmp(cmd, "asmfn") == 0) {
+            int is_asm_builtin = cmd[0] == 'a';
             char *sym = next_tok(&q), *vis = next_tok(&q), *pkg = next_tok(&q);
             char *ns = next_tok(&q), *name = next_tok(&q), *ret = next_tok(&q);
             char *npar = next_tok(&q);
             (void)npar;
-            if (!sym || !name || !ns) { snprintf(errbuf, errlen, "malformed 'fn' line"); return -1; }
+            if (!sym || !name || !ns) {
+                snprintf(errbuf, errlen, "malformed '%s' line", is_asm_builtin ? "asmfn" : "fn");
+                return -1;
+            }
             struct mc_member *m = mk_member(MCN_METHOD);
             m->name = strdup(name);
             m->symname = strdup(sym);
@@ -490,6 +494,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             m->access = parse_access(vis);
             m->type = parse_type(ret);
             m->is_abstract = 0;
+            m->is_builtin_asm = is_asm_builtin;
             m->base.src_file = l->path ? l->path : l->file;
             append_node(&l->decls, &l->decls_tail, (struct mc_node *)m);
             last_sub = (struct mc_node *)m;

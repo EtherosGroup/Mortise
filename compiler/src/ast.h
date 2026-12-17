@@ -162,6 +162,7 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     int uses_volatile;                    /* 1 = 函数体含 volatile 访问（码生标记，优化器/ICF 跳过） */
     int is_asm;                           /* 1 = #asm 裸汇编函数（body 为空，asm_body 为原始汇编文本） */
     char *asm_body;                       /* #asm 函数体原文（花括号之间逐字保留） */
+    int is_builtin_asm;                   /* 1 = 编译器内建 asm()/asmVoid() 声明（mortise.arch.x86_64） */
     struct mc_type *type;                 /* 字段/返回/transform 目标/from 来源 */
     char *name;
     struct mc_node *params;               /* mc_param 列表 */

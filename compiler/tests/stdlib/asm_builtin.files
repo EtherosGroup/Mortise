@@ -1,0 +1,2 @@
+../stdlib/mortise/arch/x86_64.mortise
+tests/stdlib/asm_builtin_main.mortise

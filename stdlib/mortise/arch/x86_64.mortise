@@ -1,0 +1,41 @@
+/*
+ * mortise.arch.x86_64 —— x86_64 编译器内建汇编入口
+ *
+ * asm(code[, a0..a5]) / asmVoid(code[, a0..a5]) 是编译器内建声明：调用点合成一段
+ * 局部裸汇编函数，code 为字符串字面量（Intel 语法，最后写 ret），code 之后的实参按
+ * SysV 进 rdi/rsi/rdx/rcx/r8/r9；asm 取 rax，asmVoid 丢弃
+ * 内建声明不发射符号、不进入 fn/ext 元数据（库元数据用 asmfn 行）
+ * IDT / GDT / TSS 布局与构造助手属后续批次
+ */
+
+package mortise.arch;
+
+library namespace x86_64;
+
+public extern u64 asm(char[] code);
+
+public extern u64 asm(char[] code, u64 a0);
+
+public extern u64 asm(char[] code, u64 a0, u64 a1);
+
+public extern u64 asm(char[] code, u64 a0, u64 a1, u64 a2);
+
+public extern u64 asm(char[] code, u64 a0, u64 a1, u64 a2, u64 a3);
+
+public extern u64 asm(char[] code, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4);
+
+public extern u64 asm(char[] code, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
+
+public extern void asmVoid(char[] code);
+
+public extern void asmVoid(char[] code, u64 a0);
+
+public extern void asmVoid(char[] code, u64 a0, u64 a1);
+
+public extern void asmVoid(char[] code, u64 a0, u64 a1, u64 a2);
+
+public extern void asmVoid(char[] code, u64 a0, u64 a1, u64 a2, u64 a3);
+
+public extern void asmVoid(char[] code, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4);
+
+public extern void asmVoid(char[] code, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
