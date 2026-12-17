@@ -174,6 +174,7 @@ struct icf {
     int nlines;
     const char **lp;
     int *ln;
+    unsigned char *frozen;   /* 1 = 行位于易失函数标记区间（块 pin，不参与合并） */
     struct blk *blk;
     int nblk, capblk;
     int fail;
@@ -574,9 +575,29 @@ char *mc_icf_apply(const char *src)
         }
         (void)i;
     }
+    c.frozen = (unsigned char *)calloc((size_t)(c.nlines > 0 ? c.nlines : 1), 1);
+    if (!c.frozen) goto fail;
+    {
+        int in = 0;
+        for (int i = 0; i < c.nlines; i++) {
+            const char *p = c.lp[i]; int n = c.ln[i];
+            int start = 0;
+            while (start < n && (p[start] == ' ' || p[start] == '\t')) start++;
+            int bl = n - start >= 24 && strncmp(p + start, "# MORTISE_VOLATILE_BEGIN", 24) == 0;
+            int el = n - start >= 22 && strncmp(p + start, "# MORTISE_VOLATILE_END", 22) == 0;
+            if (bl) { in = 1; c.frozen[i] = 1; }
+            else if (el) { c.frozen[i] = 1; in = 0; }
+            else if (in) c.frozen[i] = 1;
+        }
+    }
     discover_blocks(&c);
     if (c.fail) goto fail;
-    /* 保守 pin：落空块 + 其下一块；空块 */
+    /* 保守 pin：落空块 + 其下一块；空块；含易失标记区间的块 */
+    for (int i = 0; i < c.nblk; i++) {
+        for (int l = c.blk[i].label; l <= c.blk[i].end; l++) {
+            if (l >= 0 && l < c.nlines && c.frozen[l]) { c.blk[i].pinned = 1; break; }
+        }
+    }
     for (int i = 0; i < c.nblk; i++) {
         if (!blk_terminates(&c, i)) {
             c.blk[i].pinned = 1;
@@ -602,6 +623,7 @@ char *mc_icf_apply(const char *src)
     free(c.blk);
     free(c.lp);
     free(c.ln);
+    free(c.frozen);
     if (!out) return NULL;
     return out;
 fail:
@@ -618,5 +640,6 @@ fail:
     free(c.blk);
     free(c.lp);
     free(c.ln);
+    free(c.frozen);
     return NULL;
 }

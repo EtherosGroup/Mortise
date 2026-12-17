@@ -217,11 +217,11 @@ static int cast_type_scan(const struct mc_parser *p, int *end_off, int *strong_o
     int i = 1;   /* 相对 `(` 的下一个 token */
     const mc_token *t = ptok(p, i);
     if (!t) return 0;
-    if (t->kind == MTC_KW_READONLY) {
+    while (t && (t->kind == MTC_KW_READONLY || t->kind == MTC_KW_VOLATILE)) {
         i++;
         t = ptok(p, i);
-        if (!t || !(t->kind == MTC_IDENT || t->kind == MTC_KW_VOID)) return 0;
     }
+    if (!t || !(t->kind == MTC_IDENT || t->kind == MTC_KW_VOID)) return 0;
     if (!(t->kind == MTC_IDENT || t->kind == MTC_KW_VOID)) return 0;
     int strong = type_name_token(t);
     int angle = 0, bracket = 0, seen = 0, last_ok = 0;
@@ -282,17 +282,19 @@ static struct mc_type *parse_type(struct mc_parser *p)
 static struct mc_type *parse_type_inner(struct mc_parser *p)
 {
     struct mc_type *ty = NULL;
-    int ro = 0;
+    int ro = 0, vol = 0;
     const mc_token *t = cur(p);
     if (!t) { set_err("expected type"); return NULL; }
-    if (t->kind == MTC_KW_READONLY) {
-        ro = 1; adv(p);
-        t = cur(p);
-        if (!t) { set_err("expected type"); return NULL; }
+    /* 类型前缀限定：readonly / volatile 可各出现一次、任意顺序 */
+    for (;;) {
         if (t->kind == MTC_KW_READONLY) {
-            set_err("'readonly' cannot be repeated on a type");
-            return NULL;
-        }
+            if (ro) { set_err("'readonly' cannot be repeated on a type"); return NULL; }
+            ro = 1; adv(p); t = cur(p);
+        } else if (t->kind == MTC_KW_VOLATILE) {
+            if (vol) { set_err("'volatile' cannot be repeated on a type"); return NULL; }
+            vol = 1; adv(p); t = cur(p);
+        } else break;
+        if (!t) { set_err("expected type"); return NULL; }
     }
     mc_src_loc loc = t->loc;
     if (t->kind == MTC_KW_VOID) { ty = new_type(MT_PRIMARY, loc); ty->name = strdup("void"); adv(p); }
@@ -346,6 +348,7 @@ static struct mc_type *parse_type_inner(struct mc_parser *p)
         else break;
     }
     if (ro && ty) ty->is_readonly = 1;
+    if (vol && ty) ty->is_volatile = 1;
     return ty;
 }
 /* 泛型列表的收尾 `>`：嵌套泛型写成 `Box<Box<s32>>` 时词法器给出一个 OP_SHR（`>>`）——
@@ -1211,7 +1214,7 @@ static int looks_like_decl(struct mc_parser *p)
 {
     const mc_token *t = cur(p);
     if (!t) return 0;
-    if (t->kind == MTC_KW_FINAL || t->kind == MTC_KW_READONLY) return 1;
+    if (t->kind == MTC_KW_FINAL || t->kind == MTC_KW_READONLY || t->kind == MTC_KW_VOLATILE) return 1;
     if (t->kind == MTC_KW_VOID || t->kind == MTC_IDENT) {
         /* 扫描类型（含 * & [] 后缀），看是否后跟标识符 */
         int i = 0;
@@ -1865,6 +1868,7 @@ static struct mc_node *parse_global_decl(struct mc_parser *p, enum mc_access acc
         else arr->size = parse_expr(p);
         if (!expect_punct(p, OP_RBRACK)) return (struct mc_node *)g;
         if (g->type && g->type->is_readonly) arr->is_readonly = 1;
+        if (g->type && g->type->is_volatile) arr->is_volatile = 1;
         g->type = arr;
     }
     if (pcur(p, 0, OP_ASSIGN)) {

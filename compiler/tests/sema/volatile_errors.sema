@@ -1,0 +1,8 @@
+sema error: line 10 col 4: variable 'q' initializer type mismatch: expected 's32*', got 'volatile s32*'
+sema error: line 11 col 9: argument type mismatch: expected 's32*', got 'volatile s32*'
+sema error: line 13 col 7: assignment type mismatch: cannot assign 'volatile s32*' to 's32*'
+sema error: line 15 col 7: assignment type mismatch: cannot assign 'volatile s32*' to 's32*'
+sema error: line 16 col 4: cannot assign to 'readonly' value 'ro' (its object is read-only)
+sema error: line 21 col 4: cannot assign to a field of a 'readonly' value
+sema error: line 24 col 12: argument type mismatch: expected 'Box&', got 'volatile Box&'
+semantic check failed: 7 error(s)

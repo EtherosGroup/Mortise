@@ -45,19 +45,20 @@
 - 同单元导出裸名重复报错；库元数据 `fn` 行记录导出函数的实际符号名，`--lib` 消费方按元数据调用
 - 方法与类等非顶层位置报错；已知限制与待确认见 `docs/15` §3
 
-**全局数据 / `readonly` / 指针整数互转（规范 §20–§22；第一批，已测试）**
+**全局数据 / `readonly` / `volatile` / 指针整数互转（规范 §20–§23；已测试）**
 
 - `global` 顶层数据：修饰符任意顺序，常量表达式初值（算术位运算折叠、`final` 全局引用、字符串字面量）、`.data` / `.bss` / `.rodata` 段、`char[]` 长度（不含 NUL）、静态数组长度头（`arrLen` 可用）、`copy class` 零初始化、`final` 绑定只读、带析构拥有类报错；`export` / `extern` 数据简单符号名，`--gc` 保留 `export` 全局
 - `readonly T` 类型前缀（深只读，与 `final` 正交，可用于全局 / 局部 / 形参 / 字段）；字符串字面量在 `.rodata`（写入为 UB）；`readonly` 全局放 `.rodata`
 - 指针 / 整数互转：显式 `(T*)整数` 与 `(uptr)` 等指针宽整数转换；窄化指针→整数仍拒绝
-- 元数据升 **ABI 4**：`var` / `ext` / `exp` 行与 `readonly` 类型编码；读取侧拒绝 ABI 2 旧库；`--lib` 导入命名空间 `public` 全局
-- 回归 `make test-globals`（`tests/tools/check-globals.py`）与 `tests/sema/globals_*` / `tests/codegen/globals_*`；数组 `.bss` 例外等限制见 `docs/15` §7.1
+- 元数据升 **ABI 5**：`var` / `ext` / `exp` 行、`readonly` 类型编码与 `volatile:` 类型前缀；读取侧拒绝 ABI 2/3/4 旧库；`--lib` 导入命名空间 `public` 全局并保持易失限定
+- `volatile T` 类型前缀（深易失，可与 `readonly` 任意顺序组合；全局 / 局部 / 形参 / 字段 / 返回类型）：每次读写直出独立内存访问；码生对含易失访问函数输出标记，窥孔优化与 ICF 整段跳过（非易失函数优化不变）；`volatile T` → `T` 拒绝（顶层标量值副本除外）
+- 回归 `make test-globals`、`make test-volatile`（`tests/tools/check-volatile.py`）与 `tests/sema/volatile_*` / `tests/codegen/volatile_runtime`；数组 `.bss` 例外等限制见 `docs/15` §7.1
 
-**编译器属性 `#align` / `#section` 与自定义节（规范 §23；第一批，已测试）**
+**编译器属性 `#align` / `#section` 与自定义节（规范 §24；第一批，已测试）**
 
 - `#align(n)`（1..65536 的 2 的幂）：类字段偏移插入填充、类对齐与大小含尾部填充、`calign` 元数据、全局 `.p2align` 与 `var` 实际对齐；`new` 的堆分配器只保证 16 字节对齐，类对齐 > 16 的 `new` 报语义错误
 - `#section("name")`：顶层函数（flags `AX`）与顶层 `global`（只读 `A` / 可写 `AW`）进入自定义节；`--emit` 透传 `.section`、`--obj` / `--shared` / `--elf` 内置汇编器与 ELF 写入器支持任意命名节；`--target windows` 拒绝自定义节
-- 元数据 **ABI 4**：新增 `calign` / `fsec`，`var` 节名可为自定义节；读取侧拒绝 ABI 2/3 旧库
+- 元数据 **ABI 4 起**：新增 `calign` / `fsec`，`var` 节名可为自定义节（ABI 5 沿用并新增 `volatile:` 前缀）；读取侧拒绝 ABI 2/3/4 旧库
 - 回归 `make test-attrs`（`tests/tools/check-attrs.py`）与 `tests/sema/attrs_errors` / `tests/codegen/attrs_layout_section`；限制与待确认见 `docs/15` §7.5
 
 **后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
@@ -120,13 +121,13 @@
 > （返回类型不参与签名、`final` 不入签名、`T...` 与 `T[]` 是不同签名）；调用点按实参静态类型经
 > 「精确 → 兼容 → 变参」三期解析选唯一目标（歧义要求显式转换）；支持继承来的重载、覆写与重载共存、
 > 接口方法重载、构造器重载与 `super(...)` 选定父构造器。方法/构造器的发射符号一律带签名键
-> （`<类>_<方法名><sig>` / `<类>_ctor<sig>`），元数据升 **ABI 2**（`mth` 行第 9 字段 `<sig>`；当前 ABI 4 见全局数据章节），
+> （`<类>_<方法名><sig>` / `<类>_ctor<sig>`），元数据升 **ABI 2**（`mth` 行第 9 字段 `<sig>`；当前 ABI 5 见全局数据章节），
 > ABI 1 库被拒绝加载。范围外：仅返回类型不同、`final T&` 与 `T&`、枚举构造器（泛型函数/方法参与重载：非泛型候选优先；顶层函数重载自第 946 轮起支持）。
 > 语言语义见 `mortise-spec.md` §7.13。
 >
 > **顶层函数重载 + 标准库输出 API 合并（第 946 轮）**：同一作用域（同 namespace，或同一文件的文件局部作用域）内的
 > 顶层函数可按**形参类型列表**重载；`import` 一个函数名时该名字的全部重载一起导入，预编译库每个重载各一条 `fn` 行
-> （符号带签名键，ABI 4 不变），`main` 不可重载。`mortise.io.stdio` 的 `print` / `println` 改为**重载函数**
+> （符号带签名键，ABI 5 沿用），`main` 不可重载。`mortise.io.stdio` 的 `print` / `println` 改为**重载函数**
 > （`char[]` / `char[] , n` / `char` / `bool` / 各整型宽度 / `f32` / `f64`，`println()` 仅换行），删除
 > `printInt` / `printlnInt` / `printChar` / `printlnChar` 等旧名（`printHex` / `printlnHex` / `newline` / 输入函数保留）。
 > 语言语义见 `mortise-spec.md` §7.13。
@@ -648,7 +649,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2355 PASS / 52 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2410 PASS / 52 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -660,10 +661,11 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-codegen` | 码生回归（`--emit` → gcc/ld 托管 ELF → 运行比对退出码） |
 | `test-codegen-elf` | `--elf` 内置汇编器直接出 ELF 回归（不依赖 gcc/ld） |
 | `test-export-extern` | `export` / `extern`（规范 §19）：诊断、`--obj` 简单符号、C/汇编链接、`--lib` 元数据消费与 GC 根（`tests/tools/check-export-extern.py`）；纯算术导出函数省略清理帧、有清理需求对照保留、`dep runtime` 条件化、嵌套块按直接拥有变量决定清理帧/拥有型局部异常回绕析构、纯 while/for/switch 省略循环快照、循环块拥有型局部 break 跨块析构、`examples/kernel-min` 经 gcc/ld 重新链接 |
-| `test-globals` | 全局数据 / `readonly` / 指针整数互转 / ABI 4 元数据（规范 §20–§22，`tests/tools/check-globals.py`）：标量读写与常量初值、`.data` / `.bss` / `.rodata` 段、字符串全局长度、数组长度头与 `arrLen`、`copy class` 零初始化、`final` / `readonly` 写入诊断、可变→只读传参、整数↔指针转换、`export` 数据经 C / 汇编链接运行、`extern` 数据与数组约定、`var` / `exp` / `ext` 行、ABI 4 拒绝 ABI 2 旧库、`--lib` 导入全局、`--gc` 保留 `export` 全局 |
-| `test-attrs` | 编译器属性 `#align` / `#section`（规范 §23，`tests/tools/check-attrs.py`）：字段填充与 `fld` 偏移、类对齐 `calign` / 类大小、全局对齐与 `var` align、`--emit` 自定义节文本、`--obj` 节头 / 符号节 / 元数据、`--elf` / `--shared` 自定义节、readonly 节 flags、GNU as 路径、`--gc`、属性与修饰符顺序组合、非法参数与不允许对象诊断 |
+| `test-globals` | 全局数据 / `readonly` / 指针整数互转 / ABI 5 元数据（规范 §20–§23，`tests/tools/check-globals.py`）：标量读写与常量初值、`.data` / `.bss` / `.rodata` 段、字符串全局长度、数组长度头与 `arrLen`、`copy class` 零初始化、`final` / `readonly` 写入诊断、可变→只读传参、整数↔指针转换、`export` 数据经 C / 汇编链接运行、`extern` 数据与数组约定、`var` / `exp` / `ext` 行、ABI 5 拒绝 ABI 2 旧库、`--lib` 导入全局、`--gc` 保留 `export` 全局 |
+| `test-attrs` | 编译器属性 `#align` / `#section`（规范 §24，`tests/tools/check-attrs.py`）：字段填充与 `fld` 偏移、类对齐 `calign` / 类大小、全局对齐与 `var` align、`--emit` 自定义节文本、`--obj` 节头 / 符号节 / 元数据、`--elf` / `--shared` 自定义节、readonly 节 flags、GNU as 路径、`--gc`、属性与修饰符顺序组合、非法参数与不允许对象诊断 |
+| `test-volatile` | `volatile` 类型限定（规范 §22，`tests/tools/check-volatile.py`）：易失全局 / 数组 / 指针 / 字段 / 局部读写计数与优化跳过、普通函数优化对照、ICF 跳过、`--lib` ABI 5 `volatile:` 限定导入、`--gc`、`--target windows` |
 | `test-freestanding` | freestanding 模式（`--freestanding`）：仅 `--obj` / `--emit` 的模式约束、纯导出单元 `nm -u` 为空且 `.mortise` 与库单元一致、`--emit` 库单元汇编形态、`new` / 拥有型局部与 `try/catch` 报错列出运行时符号且不写输出、`main` 报错（`tests/tools/check-freestanding.py`） |
-| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（469 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
+| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（470 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、无拥有型变量的块不发射清理帧与 handler、含 `try`/`throw` 的块保留清理帧 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |

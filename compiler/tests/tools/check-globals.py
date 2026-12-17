@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""全局数据 / readonly / 指针整数互转 / ABI 4 元数据回归
+"""全局数据 / readonly / 指针整数互转 / ABI 5 元数据回归
 
 覆盖：
   - 全局标量读写与常量初值（算术位运算折叠、final 常量全局引用）
@@ -12,7 +12,7 @@
   - 整数 ↔ 指针显式转换；窄化指针→整数仍拒绝
   - 导出数据简单名（nm），与 C / 汇编链接运行；extern 数据（C / 汇编提供）
   - extern 数组符号约定（符号指向元素，[sym-8] 为长度头）
-  - 库元数据 var / exp / ext 行、无 namespace 的 export 进 exp、ABI 4 拒绝 ABI 2
+  - 库元数据 var / exp / ext 行、无 namespace 的 export 进 exp、ABI 5 拒绝 ABI 2
   - --lib 消费导入全局（读写、只读拒绝、字符串长度）
   - --gc 保留 export 全局
 """
@@ -398,7 +398,7 @@ public export s32 use() { return extv + extf(COUNT); }
     meta = ""
     if p.returncode == 0:
         meta = run(["readelf", "-p", ".mortise", meta_obj]).stdout
-    report("MORTISE 4 x86_64 little" in meta, "库头 MORTISE 4", meta[:120])
+    report("MORTISE 5 x86_64 little" in meta, "库头 MORTISE 5", meta[:120])
     report("var COUNT public demo.meta api COUNT s32 4 4 .data 0" in meta,
            "var 行：导出可写标量 .data readonly 0", meta[:600])
     report("var RO public demo.meta api RO s32 4 4 .rodata 1" in meta,
@@ -431,18 +431,18 @@ public export s32 use() { return extv + extf(COUNT); }
         report(nm_type(local_obj, "gx") in ("D", "d"), "无 namespace export 数据简单名定义",
                str(nm_type(local_obj, "gx")))
 
-    # ---------------- ABI 4 拒绝 ABI 2 旧库 ----------------
+    # ---------------- ABI 5 拒绝 ABI 2 旧库 ----------------
     if os.path.exists(meta_obj):
         abi2 = os.path.join(tmp, "abi2.o")
         raw = open(meta_obj, "rb").read()
-        open(abi2, "wb").write(raw.replace(b"MORTISE 4 x86_64 little", b"MORTISE 2 x86_64 little"))
+        open(abi2, "wb").write(raw.replace(b"MORTISE 5 x86_64 little", b"MORTISE 2 x86_64 little"))
         app = os.path.join(tmp, "abi_app.mortise")
         write(app, "s32 main() { return 0; }\n")
         p = run([BIN, "--check", "--lib", abi2, app])
         text = p.stdout + p.stderr
         report(p.returncode != 0 and
-               "unsupported metadata ABI version ('2', this compiler speaks 4)" in text,
-               "读取侧拒绝 ABI 2 旧库（speaks 4）", text.strip())
+               "unsupported metadata ABI version ('2', this compiler speaks 5)" in text,
+               "读取侧拒绝 ABI 2 旧库（speaks 5）", text.strip())
 
     # ---------------- --lib 消费导入全局 ----------------
     lib_src = """package demo.sup;

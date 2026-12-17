@@ -27,6 +27,7 @@ static void dump_type(const struct mc_type *t)
     if (!t) return;
     fputs(t->qual ? t->qual : "", stdout);
     if (t->is_readonly) fputs("readonly ", stdout);
+    if (t->is_volatile) fputs("volatile ", stdout);
     dump_type(t->elem);
     if (t->ns_qual) printf("%s::", t->ns_qual);
     fputs(t->name ? t->name : "", stdout);
@@ -451,6 +452,7 @@ struct mc_type *mc_clone_type(const struct mc_type *t,
     nt->resolved = t->resolved;
     nt->qual = t->qual ? strdup(t->qual) : NULL;
     nt->is_readonly = t->is_readonly;
+    nt->is_volatile = t->is_volatile;
     nt->elem = mc_clone_type(t->elem, gparams, gargs);
     if (t->generics) {
         struct mc_generics *ng = (struct mc_generics *)calloc(1, sizeof *ng);
@@ -930,6 +932,7 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->is_final = s->is_final;
             d->is_abstract = s->is_abstract;
             d->abstract_explicit = s->abstract_explicit;
+            d->uses_volatile = s->uses_volatile;
             d->name = s->name ? strdup(s->name) : NULL;
             d->attr_section_name = s->attr_section_name ? strdup(s->attr_section_name) : NULL;
             /* 签名是**声明签名**（含类型参数名）：符号/槽键与调用点按声明成员算出的值一致 */
@@ -949,6 +952,7 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->access = s->access;
             d->name = s->name ? strdup(s->name) : NULL;
             d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
+            d->uses_volatile = s->uses_volatile;
             d->params = mc_clone_list(s->params, gparams, gargs);
             d->body = mc_clone_list(s->body, gparams, gargs);
             *tail = (struct mc_node *)d; tail = &d->base.next;
@@ -960,6 +964,7 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->base.unit_id = s->base.unit_id;
             d->access = s->access;
             d->iter_override = s->iter_override;
+            d->uses_volatile = s->uses_volatile;
             d->type = mc_clone_type(s->type, gparams, gargs);
             d->body = mc_clone_list(s->body, gparams, gargs);
             *tail = (struct mc_node *)d; tail = &d->base.next;
@@ -972,6 +977,7 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->access = s->access;
             d->name = s->name ? strdup(s->name) : NULL;
             d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
+            d->uses_volatile = s->uses_volatile;
             d->type = mc_clone_type(s->type, gparams, gargs);
             d->params = mc_clone_list(s->params, gparams, gargs);
             d->body = mc_clone_list(s->body, gparams, gargs);
@@ -987,6 +993,7 @@ struct mc_class *mc_clone_class_inst(const struct mc_node *root, const struct mc
             d->iface_ns = s->iface_ns ? strdup(s->iface_ns) : NULL;
             d->iface_method = s->iface_method ? strdup(s->iface_method) : NULL;
             d->sig_text = s->sig_text ? strdup(s->sig_text) : NULL;
+            d->uses_volatile = s->uses_volatile;
             d->type = mc_clone_type(s->type, gparams, gargs);
             d->name = s->name ? strdup(s->name) : NULL;
             d->params = mc_clone_list(s->params, gparams, gargs);

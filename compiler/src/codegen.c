@@ -8464,6 +8464,8 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         if (!fl) emit_global(b, weak_sym_emit, sym);
     }
     bfmt(b, "%s:\n", sym);
+    /* 易失访问所在函数整段交优化器/ICF 跳过（注释行，汇编器/PE 均忽略） */
+    if (m->uses_volatile) braw(b, "# MORTISE_VOLATILE_BEGIN\n");
 
     struct cg_func f = {0};
     f.ret = m->type;
@@ -8681,6 +8683,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
 
     /* 各 try 落地 handler 与块清理 handler（仅供 __throw 跳转） */
     if (f.land.s) { braw(b, f.land.s); free(f.land.s); }
+    if (m->uses_volatile) braw(b, "# MORTISE_VOLATILE_END\n");
 }
 
 /* `iteration T { ... }`：发射成虚表方法 `<类>___iteration`，返回 `T[]`
@@ -8697,6 +8700,7 @@ static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls
     tmp.base.kind = MCN_METHOD;
     tmp.access = mb->access;
     tmp.body = mb->body;
+    tmp.uses_volatile = mb->uses_volatile;
     if (mb->base.kind == MCN_TRANSFORM) {
         /* 方法名里带目标类型：`<类>___transform$<类型>`（同类多目标不冲突） */
         char name[400], suf[256];
@@ -8746,6 +8750,7 @@ static void gen_iteration_member(struct buf *b, struct mc_member *mb, const char
     tmp.access = mb->access;
     tmp.name = (char *)"__iteration";
     tmp.body = mb->body;
+    tmp.uses_volatile = mb->uses_volatile;
     {
         struct mc_type *arr = (struct mc_type *)calloc(1, sizeof *arr);
         arr->base.kind = MCN_TYPE;
@@ -10825,13 +10830,21 @@ static void emit_runtime(struct buf *b)
  *   vtb <cls> <nslot>
  *   enumc <cls> <name> <value>
  */
-/* 类型树是否带 readonly（元数据类型串用 `readonly:` 前缀表示整体深只读） */
+/* 类型树是否带 readonly / volatile（元数据类型串用 `readonly:` / `volatile:` 前缀表示整体深限定） */
 static int meta_type_any_ro(const struct mc_type *t)
 {
     if (!t) return 0;
     if (t->is_readonly) return 1;
     if (t->tkind == MT_ARRAY || t->tkind == MT_PTR || t->tkind == MT_REF)
         return meta_type_any_ro(t->elem);
+    return 0;
+}
+static int meta_type_any_vol(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->is_volatile) return 1;
+    if (t->tkind == MT_ARRAY || t->tkind == MT_PTR || t->tkind == MT_REF)
+        return meta_type_any_vol(t->elem);
     return 0;
 }
 
@@ -10845,13 +10858,16 @@ static void meta_type_core_into(const struct mc_type *t, char *buf, int n)
 }
 
 /* include_ro=1：只读类型加 `readonly:` 前缀（元数据消费侧还原限定）；var 行的类型列用 0，
- * 只读由单独字段表达 */
+ * 只读由单独字段表达；volatile 前缀始终发射（var 行同样记录） */
 static void meta_type_into_ro(const struct mc_type *t, char *buf, int n, int include_ro)
 {
     if (!t) { snprintf(buf, n, "-"); return; }
-    if (include_ro && meta_type_any_ro(t)) {
-        snprintf(buf, n, "readonly:");
-        size_t u = strlen(buf);
+    int ro = include_ro && meta_type_any_ro(t);
+    int vol = meta_type_any_vol(t);
+    if (ro || vol) {
+        size_t u = 0;
+        if (ro && (int)u < n) u += (size_t)snprintf(buf + u, n - (int)u, "readonly:");
+        if (vol && (int)u < n) u += (size_t)snprintf(buf + u, n - (int)u, "volatile:");
         if ((int)u < n) meta_type_core_into(t, buf + u, n - (int)u);
         return;
     }
@@ -11159,7 +11175,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
      * 1024 在多重载/长类型名下会截断 */
     char line[4096], t1[256], t2[256];
     /* ABI 2（DESIGN §5）：方法/构造器符号带签名、mth 行追加 <sig> 字段 */
-    meta_emit_line(b, "MORTISE 4 x86_64 little");
+    meta_emit_line(b, "MORTISE 5 x86_64 little");
     /* 记录构建该库时的**码生选项**（P2）：消费侧据此做一致性校验，
      * 避免「同名不同实现」（例如 --bounds-check 生成的实例与未生成的混链） */
     if (g_bounds_check) meta_emit_line(b, "cgopt bounds-check");
@@ -11787,6 +11803,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
                     tmp.params = ov->params;
                     tmp.body = ov->body;
                     tmp.sig_text = ov->sig_text;   /* 符号/槽键带签名 */
+                    tmp.uses_volatile = ov->uses_volatile;
                     gen_func(b, &tmp, 1, mc_key(c));
                 }
                 else if (m->kind == MCN_TRANSFORM || m->kind == MCN_FROM)

@@ -162,6 +162,7 @@ struct mc_sema {
     int depth;                    /* 递归深度（check_expr/check_stmt）：超限报错而非爆栈 */
     int in_loop;                  /* 当前嵌套的循环层数（while/for/foreach） */
     int in_switch;                /* 当前嵌套的 switch 层数（break 合法，continue 不合法） */
+    int uses_volatile;            /* 当前检查的函数体是否引用 volatile 类型/访问 */
     int inh_depth_reported;       /* 继承链过深只报一次（每层各报一条会刷屏） */
     int inh_cycle_broken;         /* 接口继承环已报告并断开（只报一次） */
     int generic_nest_reported;    /* 泛型嵌套过深只报一次（每层各报一条噪声大） */
@@ -461,8 +462,10 @@ static void type_str_core(const struct mc_type *t, char *buf, size_t n)
 static void type_str_into(const struct mc_type *t, char *buf, size_t n)
 {
     if (!t) { snprintf(buf, n, "<none>"); return; }
-    if (t->is_readonly) {
-        size_t u = (size_t)snprintf(buf, n, "readonly ");
+    if (t->is_readonly || t->is_volatile) {
+        size_t u = 0;
+        if (t->is_readonly && u < n) u += (size_t)snprintf(buf + u, n - u, "readonly ");
+        if (t->is_volatile && u < n) u += (size_t)snprintf(buf + u, n - u, "volatile ");
         if (u < n) type_str_core(t, buf + u, n - u);
         return;
     }
@@ -489,19 +492,35 @@ static int type_any_readonly(const struct mc_type *t)
     return 0;
 }
 
-/* 只读限定视图：给表达式结果类型补 readonly（不修改原类型对象） */
-static struct mc_type *type_ro_view_force(const struct mc_type *t)
+/* 类型树里是否带 volatile（数组元素 / 指针目标 / 嵌套） */
+static int type_any_volatile(const struct mc_type *t)
+{
+    if (!t) return 0;
+    if (t->is_volatile) return 1;
+    if (t->tkind == MT_ARRAY || t->tkind == MT_PTR || t->tkind == MT_REF)
+        return type_any_volatile(t->elem);
+    return 0;
+}
+
+/* 只读/易失限定视图：给表达式结果类型补限定（不修改原类型对象） */
+static struct mc_type *type_qual_view_force(const struct mc_type *t, int ro, int vol)
 {
     if (!t) return NULL;
-    if (t->is_readonly) return (struct mc_type *)t;
+    if ((!ro || t->is_readonly) && (!vol || t->is_volatile)) return (struct mc_type *)t;
     struct mc_type *r = (struct mc_type *)calloc(1, sizeof *r);
     if (!r) return (struct mc_type *)t;
     *r = *t;
-    r->is_readonly = 1;
+    if (ro) r->is_readonly = 1;
+    if (vol) r->is_volatile = 1;
     return r;
 }
+static struct mc_type *type_vol_view_force(const struct mc_type *t)
+{
+    return type_qual_view_force(t, 0, 1);
+}
 
-/* 读取标量基础类型得到的是值副本：去掉 readonly 限定（写入限制已在左值检查里判定） */
+/* 读取标量基础类型得到的是值副本：去掉 readonly 限定（写入限制已在左值检查里判定）；
+ * volatile 保留在值类型上，由兼容判定的顶层标量例外处理 */
 static struct mc_type *type_read_value(const struct mc_type *t)
 {
     if (!t) return NULL;
@@ -1354,6 +1373,19 @@ static int ro_compatible(const struct mc_type *dst, const struct mc_type *src)
     return 1;
 }
 
+/* volatile 方向：易失源不能流入非易失目标（非易失 → 易失允许）；
+ * 顶层标量读取得到值副本，可赋给非易失标量 */
+static int vo_compatible(const struct mc_type *dst, const struct mc_type *src)
+{
+    if (!dst || !src) return 1;
+    int sv = type_any_volatile(src), dv = type_any_volatile(dst);
+    if (!sv || dv) return 1;
+    if (src->tkind == MT_PRIMARY && src->name && is_basic_name(src->name) &&
+        dst->tkind == MT_PRIMARY && dst->name && is_basic_name(dst->name))
+        return 1;
+    return 0;
+}
+
 static int elem_compatible(struct mc_sema *s, const struct mc_type *dst, const struct mc_type *src)
 {
     if (!dst || !src) return 0;
@@ -1379,6 +1411,8 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
                dst->tkind == MT_ARRAY || dst->tkind == MT_PRIMARY;
     /* readonly：只读源不能流入可变目标 */
     if (!ro_compatible(dst, src)) return 0;
+    /* volatile：易失源不能流入非易失目标 */
+    if (!vo_compatible(dst, src)) return 0;
     /* 隐式用户定义转换（transform / from）：适用于任意形状（含 char[] ↔ String） */
     if (user_conv_exists(s, dst, src)) return 1;
     if (dst->tkind == MT_PRIMARY && src->tkind == MT_PRIMARY) {
@@ -1465,6 +1499,7 @@ static struct mc_type *subst_type(const struct mc_type *t,
             r->tkind = t->tkind;
             r->name = t->name;
             r->is_readonly = t->is_readonly;
+            r->is_volatile = t->is_volatile;
             r->generics = subst_generics(t->generics, params, args);
             return r;
         }
@@ -1476,6 +1511,7 @@ static struct mc_type *subst_type(const struct mc_type *t,
     r->tkind = t->tkind;
     r->elem = ne;
     r->is_readonly = t->is_readonly;
+    r->is_volatile = t->is_volatile;
     r->generics = t->generics ? subst_generics(t->generics, params, args) : NULL;
     return r;
 }
@@ -3851,7 +3887,14 @@ static void check_func_body(struct mc_sema *s, struct mc_node *params,
                             struct mc_node *body, struct mc_type *ret, mc_src_loc loc);
 
 /* 检查赋值左侧（lvalue）：不检查 moved（允许移动后重新赋值）；重新赋值即重新初始化，取消 move 标记 */
+static struct mc_type *check_lvalue_inner(struct mc_sema *s, struct mc_node *n);
 static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
+{
+    struct mc_type *t = check_lvalue_inner(s, n);
+    if (type_any_volatile(t)) s->uses_volatile = 1;
+    return t;
+}
+static struct mc_type *check_lvalue_inner(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return NULL;
     switch (n->kind) {
@@ -4071,7 +4114,9 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                             return NULL;
                         }
                     }
-                    if (obj_ro || field_ro) return type_ro_view_force(ft);
+                    if (obj_ro || field_ro || type_any_volatile(ot) || type_any_volatile(ft))
+                        return type_qual_view_force(ft, obj_ro || field_ro,
+                                                   type_any_volatile(ot) || type_any_volatile(ft));
                 }
                 return ft;
             }
@@ -4086,6 +4131,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                     sema_err(s, n->loc, "cannot assign to an element of a 'readonly' value");
                     return NULL;
                 }
+                if (type_any_volatile(ot) || type_any_volatile(ot->elem))
+                    return type_vol_view_force(ot->elem);
                 return ot->elem;   /* `p[i] = v`（规范 3.3 C 语义） */
             }
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
@@ -4110,6 +4157,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                     }
                 }
             }
+            if (type_any_volatile(ot) || type_any_volatile(ot->elem))
+                return type_vol_view_force(ot->elem);
             return ot->elem;
         }
         case MCN_UNARY: {
@@ -4135,6 +4184,8 @@ static struct mc_type *check_lvalue(struct mc_sema *s, struct mc_node *n)
                         sema_err(s, n->loc, "cannot assign through a 'readonly' pointer");
                         return NULL;
                     }
+                    if (type_any_volatile(pt) || type_any_volatile(e))
+                        return type_vol_view_force(pt->elem);
                     return pt->elem;
                 }
                 sema_err(s, n->loc, "cannot assign through non-pointer");
@@ -4273,6 +4324,7 @@ static void check_const_fits(struct mc_sema *s, const struct mc_type *dst,
 static void resolve_type(struct mc_sema *s, struct mc_type *t)
 {
     if (!t) return;
+    if (type_any_volatile(t)) s->uses_volatile = 1;
     if (t->tkind == MT_PRIMARY) {
         if (type_param_ref(s, t)) return;        /* 泛型参数：有效（并记录引用） */
         if (!is_basic_name(t->name)) {
@@ -6176,6 +6228,8 @@ static struct mc_type *env_subst_type(const struct mc_type *t, const struct sig_
             r->tkind = t->tkind;
             r->name = t->name;
             r->resolved = t->resolved;
+            r->is_readonly = t->is_readonly;
+            r->is_volatile = t->is_volatile;
             r->generics = ng;
             for (const struct mc_node *a = t->generics->params; a; a = a->next) {
                 const struct mc_param *ap = (const struct mc_param *)a;
@@ -6195,6 +6249,8 @@ static struct mc_type *env_subst_type(const struct mc_type *t, const struct sig_
     r->base.kind = MCN_TYPE;
     r->tkind = t->tkind;
     r->elem = ne;
+    r->is_readonly = t->is_readonly;
+    r->is_volatile = t->is_volatile;
     r->generics = t->generics;
     return r;
 }
@@ -7540,6 +7596,7 @@ static struct mc_type *check_expr(struct mc_sema *s, struct mc_node *n)
     s->depth++;
     struct mc_type *r = check_expr_inner(s, n);
     s->depth--;
+    if (type_any_volatile(r)) s->uses_volatile = 1;
     return r;
 }
 
@@ -7794,6 +7851,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 if (bt && bt->tkind == MT_PRIMARY && is_managed_class_type(s, bt)) {
                     struct mc_type *rt = mk_ref(bt);
                     if (type_any_readonly(t)) rt->is_readonly = 1;
+                    if (type_any_volatile(t)) rt->is_volatile = 1;
                     return rt;
                 }
                 return mk_ptr(bt);
@@ -7803,7 +7861,9 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 struct mc_type *bt = ref_target(t);
                 if (bt && (bt->tkind == MT_PTR || bt->tkind == MT_REF)) {
                     struct mc_type *et = bt->elem;
-                    if (type_any_readonly(t) || type_any_readonly(et)) return type_read_value(type_ro_view_force(et));
+                    int ro = type_any_readonly(t) || type_any_readonly(et);
+                    int vol = type_any_volatile(t) || type_any_volatile(et);
+                    if (ro || vol) return type_read_value(type_qual_view_force(et, ro, vol));
                     return type_read_value(et);
                 }
                 sema_err(s, n->loc, "cannot dereference non-pointer type '%s'", type_str(bt));
@@ -8031,7 +8091,9 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                              ft->tkind == MT_ARRAY ? "array" : "class", m->name);
                 sema_add_ref_name_typed(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "field", ft);
                 if (mb->kind == MCN_FIELD) ((struct mc_member *)mb)->used = 1;
-                if (type_any_readonly(ot) || type_any_readonly(ft)) return type_read_value(type_ro_view_force(ft));
+                if (type_any_readonly(ot) || type_any_readonly(ft) || type_any_volatile(ot) || type_any_volatile(ft))
+                    return type_read_value(type_qual_view_force(ft, type_any_readonly(ot) || type_any_readonly(ft),
+                                                               type_any_volatile(ot) || type_any_volatile(ft)));
                 return type_read_value(ft);
             }
         }
@@ -8076,7 +8138,9 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!ot) return NULL;
             if (ot->tkind == MT_PTR) {
                 struct mc_type *et = ot->elem;
-                if (type_any_readonly(ot) || type_any_readonly(et)) return type_read_value(type_ro_view_force(et));
+                int ro = type_any_readonly(ot) || type_any_readonly(et);
+                int vol = type_any_volatile(ot) || type_any_volatile(et);
+                if (ro || vol) return type_read_value(type_qual_view_force(et, ro, vol));
                 return type_read_value(et);   /* `p[i]` ≡ `*(p + i)`（规范 3.3 C 语义） */
             }
             if (ot->tkind != MT_ARRAY) { sema_err(s, n->loc, "indexing a non-array"); return NULL; }
@@ -8106,7 +8170,10 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                                             "(assign the element before reading)", bs->name);
                 }
             }
-            if (type_any_readonly(ot) || type_any_readonly(ot->elem)) return type_read_value(type_ro_view_force(ot->elem));
+            if (type_any_readonly(ot) || type_any_readonly(ot->elem) ||
+                type_any_volatile(ot) || type_any_volatile(ot->elem))
+                return type_read_value(type_qual_view_force(ot->elem, type_any_readonly(ot) || type_any_readonly(ot->elem),
+                                                           type_any_volatile(ot) || type_any_volatile(ot->elem)));
             return type_read_value(ot->elem);
         }
         case MCN_NEW: {
@@ -9731,6 +9798,8 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     } else {
         ret = m->type ? m->type : mk_primary("void");
     }
+    int saved_vol = s->uses_volatile;
+    s->uses_volatile = 0;
     resolve_type(s, ret);
     const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
     mc_src_loc pl = g_cur_fn_loc;
@@ -9745,6 +9814,8 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     g_cur_fn_file = (s->uctx && s->uctx->file) ? s->uctx->file : m->base.src_file;
     g_cur_fn_loc = m->base.loc;
     check_func_body(s, m->params, m->body, ret, m->base.loc);
+    m->uses_volatile = s->uses_volatile;
+    s->uses_volatile = saved_vol;
     g_cur_fn_name = pn; g_cur_fn_file = pf; g_cur_fn_loc = pl;
     s->type_params = saved_tp;
 }
@@ -11054,6 +11125,9 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 struct mc_member *mb = (struct mc_member *)m;
                 struct mc_type *cls_ret = mk_primary(c->name);
                 struct mc_scope scope = {0};
+                int saved_vol = s->uses_volatile;
+                s->uses_volatile = 0;
+                if (type_any_volatile(mb->type)) s->uses_volatile = 1;
                 scope.parent = s->cur;
                 s->cur = &scope;
                 if (mb->from_var) {
@@ -11065,6 +11139,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 s->cur_ret = cls_ret;
                 s->in_from = 1;
                 check_body(s, mb->body, cls_ret);
+                mb->uses_volatile = s->uses_volatile;
+                s->uses_volatile = saved_vol;
                 s->in_from = 0;
                 scope_leave(s, &scope);
                 s->cur_ret = NULL;
@@ -11072,6 +11148,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             }
             case MCN_OVERRIDE: {
                 struct mc_override *o = (struct mc_override *)m;
+                int saved_vol = s->uses_volatile;
+                s->uses_volatile = 0;
                 resolve_type(s, o->type);
                 {
                     const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
@@ -11080,6 +11158,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                     g_cur_fn_file = (s->uctx && s->uctx->file) ? s->uctx->file : o->base.src_file;
                     g_cur_fn_loc = o->base.loc;
                     check_func_body(s, o->params, o->body, o->type, o->base.loc);
+                    o->uses_volatile = s->uses_volatile;
+                    s->uses_volatile = saved_vol;
                     g_cur_fn_name = pn; g_cur_fn_file = pf; g_cur_fn_loc = pl;
                 }
                 break;

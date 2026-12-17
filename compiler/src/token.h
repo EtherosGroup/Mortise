@@ -53,6 +53,7 @@ enum mc_token_kind {
     MTC_KW_FINAL,
     MTC_KW_GLOBAL,      /* 全局数据声明 */
     MTC_KW_READONLY,    /* 类型前缀只读限定 */
+    MTC_KW_VOLATILE,    /* 类型前缀易失限定 */
     MTC_KW_ABSTRACT,
     MTC_KW_SUPER,
     MTC_KW_THROW,

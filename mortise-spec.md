@@ -33,9 +33,10 @@
 19. [外部接口](#19-外部接口)
 20. [全局数据](#20-全局数据)
 21. [`readonly` 类型限定](#21-readonly-类型限定)
-22. [指针与整数转换](#22-指针与整数转换)
-23. [编译器属性 `#align` / `#section`](#23-编译器属性-align--section)
-24. [附录：外部接口（全局数据）](#24-附录外部接口全局数据)
+22. [`volatile` 类型限定](#22-volatile-类型限定)
+23. [指针与整数转换](#23-指针与整数转换)
+24. [编译器属性 `#align` / `#section`](#24-编译器属性-align--section)
+25. [附录：外部接口（全局数据）](#25-附录外部接口全局数据)
 
 ---
 
@@ -71,12 +72,12 @@ Mortise 是一门**编译型**、**静态类型**、**面向对象**的系统编
 
 ### 2.3 关键字
 
-以下为**保留字（44 个）**，不可用作标识符：
+以下为**保留字（45 个）**，不可用作标识符：
 
 ```
 package  import  namespace  class  copy  extends  interface  implements
 override  enum  abstract  annotation  construct
-global  readonly  final  super  throw  try  catch  if  else  for
+global  readonly  volatile  final  super  throw  try  catch  if  else  for
 new  self  public  private  export  extern  while
 foreach  switch  case  default  break  continue  return  void
 true  false  null  this  library  instance
@@ -101,7 +102,7 @@ true  false  null  this  library  instance
 > `annotation` 声明**注解类型**，见[第 15.1 节](#151-注解annotation)。<br>
 > `iteration`（上下文关键字）声明**迭代协议**（`iteration T { return T[]; }`），见[第 7.12 节](#712-迭代协议iteration)。<br>
 > `from` / `transform`（上下文关键字）声明用户定义转换，见[第 7.11 节](#711-转换-from--transform)；它们与 `move` / `iteration` / `finally` / `in` / `require` 都**不是保留字**，可作普通标识符。<br>
-> `#` 不是关键字，也不是保留字；编译器属性 `#align` / `#section` 的 `align` / `section` 是普通标识符，仅紧跟在 `#` 后时按属性名解析（见[第 23 章](#23-编译器属性-align--section)）。`@` 注解（第 15.1 节）保持用户层语义。
+> `#` 不是关键字，也不是保留字；编译器属性 `#align` / `#section` 的 `align` / `section` 是普通标识符，仅紧跟在 `#` 后时按属性名解析（见[第 24 章](#24-编译器属性-align--section)）。`@` 注解（第 15.1 节）保持用户层语义。
 
 ### 2.4 字面量
 
@@ -206,7 +207,7 @@ char[] text = a;            // 通过 transform char[] 转换
 
 - 变量**默认可变**，无 `mut` 关键字。
 - 需要不可变绑定时用 `final` 修饰，`final` 变量一旦赋值不可再修改。
-- 需要对象只读时在类型前加 `readonly`（`readonly T`，对象深只读，见[第 21 章](#21-readonly-类型限定)）；`final` 管绑定、`readonly` 管对象，二者正交。
+- 需要对象只读时在类型前加 `readonly`（`readonly T`，对象深只读，见[第 21 章](#21-readonly-类型限定)）；`final` 管绑定、`readonly` 管对象，二者正交。需要易失访问时在类型前加 `volatile`（`volatile T`，见[第 22 章](#22-volatile-类型限定)）。
 
 ```mortise
 s32 x = 1;
@@ -222,7 +223,7 @@ y = 2;               // 非法，final 不可变
 
 - **隐式转换**：通过类中定义的 `transform` / `from` 实现。
 - **显式转换**：使用 `(目标类型) 表达式` 语法。
-- **指针 / 整数互转**：显式 `(T*)整数表达式` 允许整数 → 指针，`(uptr)` 等指针宽整数类型允许指针 → 整数；窄整数指针转换与其他非法转换保持报错（见[第 22 章](#22-指针与整数转换)）。
+- **指针 / 整数互转**：显式 `(T*)整数表达式` 允许整数 → 指针，`(uptr)` 等指针宽整数类型允许指针 → 整数；窄整数指针转换与其他非法转换保持报错（见[第 24 章](#23-指针与整数转换)）。
 
 ---
 
@@ -669,7 +670,7 @@ cannot modify 'coll' while iterating over it (foreach takes an immutable borrow 
 | 命名空间函数 | 同一 `(package, namespace)` 下同名、形参类型列表不同的多个顶层函数（跨文件的同 namespace 函数也属于同一重载集合） |
 | 文件局部函数 | 同一文件内（无 namespace）同名、形参类型列表不同的多个顶层函数；不同文件互不影响 |
 | `import` | 导入一个函数名时**同一 `(package, namespace, name)` 的全部重载一起导入**，不视为歧义；不同命名空间的同名函数才按既有规则报歧义 |
-| 库导出函数 | 预编译库的每个重载各导出一条 `fn` 记录（符号带签名键），消费侧把同名的多条 `fn` 当作重载候选（ABI 4 沿用，见[第 15.4.4 节](#1544-mortise-元数据内容)） |
+| 库导出函数 | 预编译库的每个重载各导出一条 `fn` 记录（符号带签名键），消费侧把同名的多条 `fn` 当作重载候选（ABI 5 沿用，见[第 15.4.4 节](#1544-mortise-元数据内容)） |
 
 **跨库重载限制**：同一 `(package, namespace)` 在已加载的预编译库中已导出同名函数时，本地在**同一命名空间**再声明同名函数一律拒绝（**即使形参签名不同**）—— 跨单元无法协调重载符号后缀，链接会撞符号。需要扩展重载集合时，把相关声明放回库源码重编，或让它们在同一编译单元内定义。
 
@@ -1370,11 +1371,11 @@ ELF 头 (ET_DYN, x86_64)
 mth <类> <kind> <名字> <槽号> <符号> <返回类型> <形参个数> <可见性> <签名键>
 ```
 
-第 9 字段 `<签名键>` 对 `method` / `abstract` / `ctor` 必填，对 `dtor` / `transform` / `from` 写 `-`（这里的 `from` 是**元数据 kind 名**，属 ABI 字段，与用户语法关键字同名）；ABI 2 起缺该字段的 `method` / `abstract` / `ctor` 条目被拒绝加载（ABI 4 仍强制，见[第 15.4.6 节](#1546-版本与更新)）。
+第 9 字段 `<签名键>` 对 `method` / `abstract` / `ctor` 必填，对 `dtor` / `transform` / `from` 写 `-`（这里的 `from` 是**元数据 kind 名**，属 ABI 字段，与用户语法关键字同名）；ABI 2 起缺该字段的 `method` / `abstract` / `ctor` 条目被拒绝加载（ABI 5 仍强制，见[第 15.4.6 节](#1546-版本与更新)）。
 
-**顶层函数条目**：`fn <符号> <可见性> <包> <命名空间> <名字> <返回类型> <形参个数> [param…]`。同一重载集合的每个函数各写一条 `fn` 行，符号带签名键（如 `demo$math$print$s32`、文件局部 `app$f$0`）；读取侧把同 `(包, 命名空间, 名字)` 的多条 `fn` 当作重载候选。`fn` 行只列有 namespace 的可 import 函数；`export` 函数的简单符号另由 `exp` 行列出（ABI 4）。
+**顶层函数条目**：`fn <符号> <可见性> <包> <命名空间> <名字> <返回类型> <形参个数> [param…]`。同一重载集合的每个函数各写一条 `fn` 行，符号带签名键（如 `demo$math$print$s32`、文件局部 `app$f$0`）；读取侧把同 `(包, 命名空间, 名字)` 的多条 `fn` 当作重载候选。`fn` 行只列有 namespace 的可 import 函数；`export` 函数的简单符号另由 `exp` 行列出（ABI 4 起）。
 
-**全局数据条目（ABI 4）**：
+**全局数据条目（ABI 5：类型串带 `volatile:` 前缀）**：
 
 ```
 var <sym> <vis> <pkg> <ns> <name> <type> <size> <align> <section> <readonly>
@@ -1382,19 +1383,19 @@ var <sym> <vis> <pkg> <ns> <name> <type> <size> <align> <section> <readonly>
 
 - 只写有 namespace 的全局数据定义（文件局部不可 import；无 namespace 的 `export` 数据由 `exp` 行列出）
 - `<sym>`：`export` 数据为简单名；其余为限定名 mangle（`<package>$<namespace>$<name>`）；`<vis>` 为访问修饰符
-- `<type>`：类型串（数组 `T[]`；类型整体只读的字段/形参类型在其它类型串中用 `readonly:` 前缀；`var` 行类型列不带该前缀，只读由 `<readonly>` 字段表达）
+- `<type>`：类型串（数组 `T[]`；整体只读类型在字段/形参/返回类型串中用 `readonly:` 前缀，整体易失类型用 `volatile:` 前缀；`var` 行类型列不带 `readonly:` 前缀，只读由 `<readonly>` 字段表达，但带 `volatile:` 前缀）
 - `<size>` 为对象静态存储字节数（数组含 8 字节长度头，字符串初始化数组另含结尾 NUL）；`<align>` 为**实际生效对齐**：自然对齐与 `#align(n)` 取大（自然对齐 1/2/4/8，`#align` 上限 65536；类全局取类对齐）
-- `<section>` 默认按 `.data` / `.bss` / `.rodata` 选择（有初值可写 `.data`；无初值/零初值可写 `.bss`；只读或有只读初值 `.rodata`；数组长度头非零时其静态初值在 `.data`，见 §20.3）；`#section`（§23）覆盖时写实际节名
+- `<section>` 默认按 `.data` / `.bss` / `.rodata` 选择（有初值可写 `.data`；无初值/零初值可写 `.bss`；只读或有只读初值 `.rodata`；数组长度头非零时其静态初值在 `.data`，见 §20.3）；`#section`（§24）覆盖时写实际节名
 - `<readonly>`：类型只读为 `1`，否则 `0`
 
-**类对齐与函数节增量行（ABI 4）**：
+**类对齐与函数节增量行（ABI 4 起）**：
 
 ```
 calign <cls> <align>    /* 类对齐；仅对齐 != 8 时发射，缺省按 8 */
 fsec <sym> <section>    /* 顶层函数所在自定义节（`#section`）；默认节不发射 */
 ```
 
-**外部符号条目（ABI 4）**：
+**外部符号条目（ABI 4 起）**：
 
 ```
 ext <kind> <sym>          /* kind ∈ fn | var；单元级实际引用的外部门符号 */
@@ -1417,7 +1418,7 @@ exp <kind> <sym> <name>   /* kind ∈ fn | var；对外符号清单（export 函
 
 #### 15.4.6 版本与更新
 
-- `.mortise` 头含 **ABI 版本**：编译器/loader 在 `import` 时硬性核对，不匹配即报错，避免"库升级但应用按旧签名链接"的静默错。当前 ABI 版本为 **4**（第 942 轮由 1 升为 2：方法/构造器的发射符号与虚表槽键一律带重载签名键；第 1000+ 轮由 2 升为 3：新增全局数据 `var`、`ext`、`exp` 行与 `readonly` 类型限定编码；本轮由 3 升为 4：类对齐 `calign`、自定义节名与 `#align` 对齐编码属布局语义，见第 23 章；ABI 1/2/3 的库被拒绝加载）：`unsupported metadata ABI version ('2', this compiler speaks 4)`（旧 ABI 1/2/3 同理）。
+- `.mortise` 头含 **ABI 版本**：编译器/loader 在 `import` 时硬性核对，不匹配即报错，避免"库升级但应用按旧签名链接"的静默错。当前 ABI 版本为 **5**（第 942 轮由 1 升为 2：方法/构造器的发射符号与虚表槽键一律带重载签名键；第 1000+ 轮由 2 升为 3：新增全局数据 `var`、`ext`、`exp` 行与 `readonly` 类型限定编码；第 3→4 轮：类对齐 `calign`、自定义节名与 `#align` 对齐编码属布局语义，见第 24 章；本轮由 4 升为 5：类型串新增 `volatile:` 前缀以保留易失限定；ABI 1/2/3/4 的库被拒绝加载）：`unsupported metadata ABI version ('4', this compiler speaks 5)`（旧 ABI 1/2/3/4 同理）。
 - 可选**包版本**：由安装元数据 / 工具链携带，**不属于语言语法**（`library namespace <名称>;` 不接受版本参数）。
 - **更新方式为直接替换 `.lib` 文件**（重新编译并替换），不做运行时热更新。
 
@@ -1490,7 +1491,7 @@ final class String
 | --- | --- | --- | --- |
 | 语言 edition | 年份整数，如 `2026` | 语言规范 | `--edition <年份>`；`--version` 的 `edition` 行 |
 | 编译器版本 | 语义化版本 `MAJOR.MINOR.PATCH` | `mortisec` | `--version` 首行 `mortisec <版本>` |
-| 元数据 ABI | 整数，当前 `4` | `.mortise` 段与 `.lib` | `--version` 的 `abi` 行；库头 `MORTISE <abi> <arch> <endian>` |
+| 元数据 ABI | 整数，当前 `5` | `.mortise` 段与 `.lib` | `--version` 的 `abi` 行；库头 `MORTISE <abi> <arch> <endian>` |
 | 标准库版本 | 与所随编译器的版本相同 | `stdlib/` | 随编译器打包，不单独发版 |
 
 - 本文档开头的**修订**号（`0.2`）是规范文本的修订编号，与 edition 无关
@@ -1534,14 +1535,14 @@ final class String
 
 ### 18.5 元数据 ABI
 
-元数据 ABI 是整数（当前 `4`），只在下列不兼容变化时 `+1`：
+元数据 ABI 是整数（当前 `5`），只在下列不兼容变化时 `+1`：
 
 - **元数据格式**：既有读取方无法正确解析 `.mortise` 段（头字段、行格式、字段含义）
 - **类布局**：字段顺序、大小、对齐或对象头改变
 - **虚表契约**：槽号分配、槽内容或接口分派规则改变
 
 - 只新增可选字段、只新增行类型等向后兼容扩展不提升 ABI
-- 编译器读取 ABI 不符的 `.lib` 时明确拒绝加载，不做版本猜测或降级解析；当前文案：`unsupported metadata ABI version ('<库 ABI>', this compiler speaks 4)`
+- 编译器读取 ABI 不符的 `.lib` 时明确拒绝加载，不做版本猜测或降级解析；当前文案：`unsupported metadata ABI version ('<库 ABI>', this compiler speaks 5)`
 - 库头 `MORTISE <abi> <arch> <endian>` 与 `--version` 的 `abi` 行同源；ABI 不同的库与消费者不得混用
 - 库元数据的加载与核对见[第 15.4.6 节](#1546-版本与更新)
 
@@ -1585,7 +1586,7 @@ extern u64 rdtsc();
 - 同一单元内两个 `export` 的简单名重复报错（跨 namespace / 文件同样）
 - 同一单元内 `extern` 与同名定义冲突报错；同一简单名的两个 `extern` 声明报错
 - `extern` 不产生定义、不进入 GC 根；`export` 函数与 `export` 全局数据作为 GC 根保留（死代码消除不删除）
-- 全局数据的完整规则见[第 20 章](#20-全局数据)；`#align` / `#section` 见[第 23 章](#23-编译器属性-align--section)；`volatile`、`naked`、内联汇编等外部接口扩展未在本章定义
+- 全局数据的完整规则见[第 20 章](#20-全局数据)；`#align` / `#section` 见[第 24 章](#24-编译器属性-align--section)；`naked`、内联汇编等外部接口扩展未在本章定义；`volatile` 见[第 22 章](#22-volatile-类型限定)
 
 ---
 
@@ -1606,7 +1607,7 @@ extern <类型> <名字>;
 ```
 
 - 修饰符（`public` / `private` / `self`、`export` / `extern`、`global`、`final`，各一次）允许任意顺序；规范顺序为文档示例中的顺序；重复或冲突（`export`+`extern`、重复访问修饰符 / 重复 `global` / `final`）为解析错误
-- 编译器属性 `#align(n)` / `#section("...")` 可写在声明前并与其他修饰符任意顺序混写，见[第 23 章](#23-编译器属性-align--section)
+- 编译器属性 `#align(n)` / `#section("...")` 可写在声明前并与其他修饰符任意顺序混写，见[第 24 章](#24-编译器属性-align--section)
 - `global` 只用于数据声明；`export` 数据声明必须带 `global`；`export` 与 `extern` 互斥
 - 数组静态对象用名字后的 `[N]` 声明（`global s32 arr[4];`）；`char[]` 可以用字符串初值推断长度
 - `final` 表示绑定不可重新赋值（与变量/字段一致）；元素与指向目标默认可写。全局数组对象和全局 `copy class` 对象是静态内联对象，不支持整体重新赋值（写元素 / 字段）
@@ -1618,14 +1619,14 @@ extern <类型> <名字>;
 初值只允许常量表达式：
 
 - 整数 / 布尔 / 字符字面量，`null`；整数域上的算术、位运算、移位、比较与逻辑常量折叠
-- 显式 `(T*)整数` / `(整数类型)指针` 转换（见[第 22 章](#22-指针与整数转换)）
+- 显式 `(T*)整数` / `(整数类型)指针` 转换（见[第 24 章](#23-指针与整数转换)）
 - `char[]` 的字符串字面量初值：对象长度为字符数（不含结尾 NUL）；写入字符串字面量为未定义行为
 - 对 `final` 标量 / 指针全局常量的引用（前向引用按依赖求值，循环引用不视为常量）
 - 非常量表达式（函数调用、非 `final` 全局引用等）为语义错误；全局 `copy class` 不支持非常量初值，可省略初值做零初始化；浮点非零初值暂不支持（零初始化可用）
 
 ### 20.3 存储表示与段选择
 
-- 段选择规则：有初值且可写 → `.data`；无初值 / 零初始化可写 → `.bss`；`readonly` 类型（无论有无初值）→ `.rodata`；`#section("...")` 覆盖默认段名，`#align(n)` 把实际对齐提升到 `max(自然对齐, n)`（见[第 23 章](#23-编译器属性-align--section)）
+- 段选择规则：有初值且可写 → `.data`；无初值 / 零初始化可写 → `.bss`；`readonly` 类型（无论有无初值）→ `.rodata`；`#section("...")` 覆盖默认段名，`#align(n)` 把实际对齐提升到 `max(自然对齐, n)`（见[第 24 章](#24-编译器属性-align--section)）
 - 数组对象与语言数组表示一致：对象在符号前放 8 字节长度头（元素个数），符号指向首元素；即长度在 `[sym-8]`、元素从 `sym` 开始、元素 `i` 地址为 `sym + i*sizeof(T)`。`arrLen` / `foreach` / 数组形参都能读长度头；字符串初始化的 `char[]` 数组在元素后另留结尾 NUL，对象大小含长度头与 NUL
 - 实现说明：数组长度头是非零静态初值，因此 N>0 的可写静态数组（即使无显式初值、元素零初始化）放在 `.data`；`.bss` 承载零初始化的标量 / 指针 / `copy class` 与长度 0 的数组
 - `extern` 数组声明沿用同一约定：外部符号指向首元素、`[sym-8]` 为长度头；`extern T[] name;` 为未知长度的借用视图，`extern T name[N];` 可带声明长度
@@ -1638,6 +1639,7 @@ extern <类型> <名字>;
 - 同单元内 `export` 简单名与 `export`/`extern` 函数或数据冲突报错；同一作用域的重复全局声明报错；`extern` 与同单元同名定义冲突报错
 - 库单元元数据写 `var` 行（有 namespace 的定义）、`exp` 行（含无 namespace 的 export 数据与函数）与 `ext` 行（引用的外部符号）；`--lib` 消费方读 `var` 行注册命名空间 `public` 全局，可 import / 读写 / 类型检查
 - `--gc` 将 `export` 全局作为根保留
+- `volatile` 全局的类型记录在 `var` 行类型列的 `volatile:` 前缀中；段选择与普通可写全局一致（仍为 `.data` / `.bss`，不与 `readonly` 混淆）；`--lib` 导入时保留易失限定（见[第 22 章](#22-volatile-类型限定)）
 
 ---
 
@@ -1648,14 +1650,28 @@ extern <类型> <名字>;
 - 可用于全局、局部、形参、字段的类型（实现也接受返回类型）；`readonly` 不能重复
 - 通过 `readonly` 值写入（字段赋值、元素赋值、解引用写入、复合赋值、`++`/`--`）为语义错误；只读对象上的只读字段 / 元素读取返回只读视图，标量基础类型读取得到值副本（可不带限定地赋给可变标量）
 - 兼容方向：可变 `T` → `readonly T` 隐式允许；`readonly T` → 可变 `T` 拒绝（按类型树逐层判定）
-- 与 `final` 正交：`final` 管绑定（不可重新赋值），`readonly` 管对象（不可写对象）。本地引用型变量（类引用 / 数组 / 指针 / 引用）的绑定仍可重绑（除非 `final`）；标量只读变量与全局只读对象的存储不可赋值；`readonly` 字段只能在声明类构造器里通过 `this.<字段>` 初始化（同 `final` 字段）
+- 与 `final` 正交：`final` 管绑定（不可重新赋值），`readonly` 管对象（不可写对象）；与 `volatile` 可组合（见[第 22 章](#22-volatile-类型限定)）。本地引用型变量（类引用 / 数组 / 指针 / 引用）的绑定仍可重绑（除非 `final`）；标量只读变量与全局只读对象的存储不可赋值；`readonly` 字段只能在声明类构造器里通过 `this.<字段>` 初始化（同 `final` 字段）
 - `readonly` 全局有常量初值或无初值（零值）放 `.rodata`；`global final readonly char[] msg = "hi";` 放 `.rodata`
 - 字符串字面量字节在 `.rodata`；表达式类型仍是 `char[]`；写字符串字面量为未定义行为（不增加复杂编译期拒绝）
 - 元数据：`var` 行第 10 字段 `<readonly>` 为 1/0；字段 / 形参 / 返回类型串中整体只读类型带 `readonly:` 前缀供读取侧还原；`readonly` 不参与重载签名键与运行时类型身份
 
 ---
 
-## 22. 指针与整数转换
+## 22. `volatile` 类型限定
+
+类型前缀 `volatile T` 表示通过该视图的每次访问都是**易失访问**：每次读真的读内存、每次写真的写内存；运行时表示与 `T` 相同（无额外存储、转换与布局不变）。
+
+- 可用于全局（含 `export`）、局部、形参、字段的类型（实现也接受返回类型）；`volatile` 不能重复；与 `readonly` 可各出现一次、任意顺序（`volatile readonly T` / `readonly volatile T`）；`final` 仍只管绑定
+- 易失限定是深限定：数组元素、对象字段、嵌套对象与指针指向目标都按易失访问；`volatile T*` 指向易失对象，`volatile` 变量自身的局部 / 全局存储读写也不得缓存
+- 优化约束：每次读 / 写直出为独立内存访问，不得折叠、合并、删除、转发、缓存到寄存器跨语句，不得与其他易失访问重排；码生对含易失访问的函数整段标记，文本层窥孔优化与函数体去重（ICF）跳过该函数；非易失函数的优化行为不变
+- 转换方向：`T` → `volatile T` 隐式允许；`volatile T` → `T` 拒绝（按类型树逐层判定）；标量基础类型读取得到值副本（可不带限定地赋给非易失标量）；显式 cast 沿用既有规则
+- 与 `readonly` 正交：只读硬件状态寄存器可用 `readonly volatile T`；通过 `readonly` 视图写入仍被拒绝，通过 `volatile` 视图读取仍为易失访问
+- 元数据（ABI 5）：字段 / 形参 / 返回类型串中整体易失类型带 `volatile:` 前缀；`var` 行类型列同样带 `volatile:` 前缀（`readonly` 仍由第 10 字段表达）；`--lib` 读取后保持限定；`volatile` 不参与重载签名键与运行时类型身份
+- 限制：不提供 `#asm` / `asm()` 与内存屏障原语；易失访问的重排约束由「含易失访问函数整段跳过优化」保证，不引入新的指令
+
+---
+
+## 23. 指针与整数转换
 
 - 整数 → 指针：显式 `(T*)整数表达式` 允许（整数按 64 位地址位模式解释，不校验有效性）；`null` 可赋给指针
 - 指针 → 整数：显式转换到指针宽整数类型（`uptr` / `sptr` / `usize` / `ssize` / `u64` / `s64`）允许；到窄整数（如 `u8` / `s32`）仍报错，避免静默截断
@@ -1664,11 +1680,11 @@ extern <类型> <名字>;
 
 ---
 
-## 23. 编译器属性 `#align` / `#section`
+## 24. 编译器属性 `#align` / `#section`
 
 编译器属性以 `#` 开头，紧跟属性名与参数。`#` 不是关键字，`align` / `section` 也不是保留字（第 2.3 节保留字表不变）。`@` 注解（第 15.1 节）保持用户层语义。编译器属性写在声明前，可有多条，与 `public` / `private` / `self` / `export` / `extern` / `global` / `final` / `copy` / `abstract` 等修饰符任意顺序混写；文档示例用规范顺序（`@注解` → 访问与性质修饰符 → 编译器属性 → 声明关键字）。未知属性、重复属性、参数非法、作用在不允许的对象上均为解析错误。
 
-### 23.1 `#align(n)`
+### 24.1 `#align(n)`
 
 `#align(n)` 的 `n` 是 1..65536 的 2 的幂，表示**最小**对齐；实际对齐 = `max(自然对齐, n)`。
 
@@ -1684,7 +1700,7 @@ extern <类型> <名字>;
 
 堆分配器只保证 16 字节对齐：对实际类对齐超过 16 的类执行 `new` 为语义错误。`global` 静态嵌入与 `copy class` 对象分配不受此限；`copy class` 变量与数组元素仍是 8 字节句柄。
 
-### 23.2 `#section("name")`
+### 24.2 `#section("name")`
 
 `#section("name")` 的参数是字符串字面量；节名非空、以 `.` 开头、最长 127 字节，字符限字母、数字、`_`、`.`、`$`、`-`。
 
@@ -1695,7 +1711,7 @@ extern <类型> <名字>;
 
 不允许类、接口、枚举、注解、`instance`、类成员与 `extern` 声明。节名与内置节同名时复用内置节的 type/flags；同一节被以冲突 flags/type 使用（例如同一自定义节既有只读又有可写全局）为汇编错误。
 
-### 23.3 产物与测试
+### 24.3 产物与测试
 
 - `--emit` 输出 `.section <name>,<flags>,@progbits`；无属性路径与旧版一致，GNU as 可汇编
 - `--obj`：内置汇编器接受任意命名 `.section`，为每个使用到的自定义节生成节头，支持 `.rela.<name>` 与符号所在节
@@ -1703,9 +1719,10 @@ extern <类型> <名字>;
 - `--target windows`（PE32+）不支持自定义节：使用时报清晰错误
 - `--gc` 照常删除自定义节里的不可达顶层函数，保留 `export` 全局与可达函数
 - 元数据 ABI 4：新增 `calign` / `fsec` 增量行；`var` 行 `<section>` 可为自定义节名
+- 元数据 ABI 5：类型串新增 `volatile:` 前缀（字段 / 形参 / 返回类型与 `var` 行类型列）；`volatile` 不参与签名键与运行时类型身份
 
 ---
 
-## 24. 附录：外部接口（全局数据）
+## 25. 附录：外部接口（全局数据）
 
 全局数据的 `export` / `extern` 规则见[第 20 章](#20-全局数据)：`export` 数据符号为简单名，`extern` 数据声明无定义、由汇编 / C 提供；`extern` 数组符号约定为符号指向首元素、长度头在 `sym-8`。

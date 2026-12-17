@@ -139,7 +139,7 @@ enum mc_token_kind mc_keyword_lookup(const char *name, size_t len)
         {"public", MTC_KW_PUBLIC}, {"private", MTC_KW_PRIVATE},
         {"export", MTC_KW_EXPORT}, {"extern", MTC_KW_EXTERN},
         {"final", MTC_KW_FINAL}, {"global", MTC_KW_GLOBAL},
-        {"readonly", MTC_KW_READONLY}, {"abstract", MTC_KW_ABSTRACT},
+        {"readonly", MTC_KW_READONLY}, {"volatile", MTC_KW_VOLATILE}, {"abstract", MTC_KW_ABSTRACT},
         {"super", MTC_KW_SUPER}, {"throw", MTC_KW_THROW},
         {"try", MTC_KW_TRY}, {"catch", MTC_KW_CATCH},
         {"if", MTC_KW_IF}, {"else", MTC_KW_ELSE},

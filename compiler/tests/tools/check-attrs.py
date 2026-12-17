@@ -197,7 +197,7 @@ public global C gc;
     p = run([BIN, "--obj", lib_path, "-o", lib_obj])
     report(p.returncode == 0, "属性库单元 --obj 编译", (p.stdout + p.stderr).strip()[:200])
     meta = run(["readelf", "-p", ".mortise", lib_obj]).stdout if p.returncode == 0 else ""
-    report("MORTISE 4 x86_64 little" in meta, "属性库元数据头 MORTISE 4")
+    report("MORTISE 5 x86_64 little" in meta, "属性库元数据头 MORTISE 5")
     report("cls demo$a$a$C copy public demo.a a C 64 48 1 0 - 3 0" in meta and
            "calign demo$a$a$C 32" in meta,
            "类 C 对齐 class 16 / 字段 32 → 大小 64、calign 32", meta[:1200])

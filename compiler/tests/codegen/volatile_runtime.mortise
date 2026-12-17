@@ -1,0 +1,48 @@
+package t;
+class Reg {
+    public volatile s32 status;
+    public readonly volatile s32 flags;
+    public Reg() { this.status = 0; this.flags = 7; }
+}
+global volatile s32 v = 10;
+global volatile s32 arr[3];
+global readonly volatile s32 ro = 5;
+global s32 plain = 0;
+global volatile s32* gp = null;
+s32 bump(volatile s32* p, s32 n) { *p = *p + n; return *p; }
+s32 peek(readonly volatile s32* p) { return *p; }
+s32 main() {
+    v = v + 1;
+    v = 20;
+    s32 x = v;
+    s32 y = v;
+    arr[0] = 1; arr[1] = 2; arr[2] = 3;
+    s32 s = 0;
+    foreach (s32 e in arr) { s = s + e; }
+    volatile s32 local = 4;
+    local = local + 3;
+    s32 lx = local;
+    s32 ly = local;
+    volatile s32[2] la;
+    la[0] = 8;
+    la[1] = 9;
+    volatile s32* p = &plain;
+    *p = 11;
+    s32 pv1 = *p;
+    s32 pv2 = *p;
+    volatile s32* q = &v;
+    *q = 12;
+    s32 qv = *q;
+    Reg r = new Reg();
+    r.status = 13;
+    s32 rs1 = r.status;
+    s32 rs2 = r.status;
+    volatile Reg& vr = r;
+    vr.status = 14;
+    s32 rf = r.flags;
+    s32 ro1 = ro;
+    s32 ro2 = ro;
+    s32 bp = bump(p, 2);
+    s32 pk = peek(&ro);
+    return x + y + s + lx + ly + la[0] + la[1] + pv1 + pv2 + qv + rs1 + rs2 + r.status + rf + ro1 + ro2 + bp + pk;
+}

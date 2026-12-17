@@ -119,6 +119,7 @@ struct mc_type {
     char   *ns_qual;          /* `ns::Type` 的命名空间限定段（解析用；符号名仍由 name 决定） */
     char   *qual;             /* 可选的 'final ' 等前导限定 */
     int     is_readonly;      /* `readonly T`：对象（含元素/字段）只读限定 */
+    int     is_volatile;      /* `volatile T`：访问（含元素/字段/指针目标）易失限定 */
     struct mc_type *elem;     /* 指针/引用/数组 → 基础类型 */
     struct mc_generics *generics;
     struct mc_node *size;     /* 数组定长（new Type[size]），空数组为 NULL */
@@ -158,6 +159,7 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     struct mc_generics *generics;         /* 函数/方法的类型参数表（无则 NULL） */
     int is_generic_inst;                  /* 1 = 泛型函数的单态化实例（sema 生成，不参与骨架检查） */
     int generic_bad;                      /* 1 = 泛型声明本身已有诊断（调用点不再补级联错误） */
+    int uses_volatile;                    /* 1 = 函数体含 volatile 访问（码生标记，优化器/ICF 跳过） */
     struct mc_type *type;                 /* 字段/返回/transform 目标/from 来源 */
     char *name;
     struct mc_node *params;               /* mc_param 列表 */
@@ -201,6 +203,7 @@ struct mc_override {          /* override <iface>::<method> <ret> <name>(params)
      * codegen 的接口槽键 = "$i$" + 接口身份 + "$" + iface_method + sig_text
      * 未定位到时为 NULL（codegen 回退到 iface 源码名） */
     const struct mc_class *iface_resolved;
+    int uses_volatile;                    /* 1 = 函数体含 volatile 访问 */
 };
 
 /* 顶层全局数据（MCN_GLOBAL）：

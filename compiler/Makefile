@@ -101,7 +101,7 @@ test-export-extern: $(BIN)
 	  && echo "PASS(export-extern): examples/kernel-min --obj 经 gcc/ld 重新链接通过" \
 	  || { echo "FAIL(export-extern): examples/kernel-min 构建/链接失败"; tail -20 build/kernel-min-build.log; exit 1; }
 
-test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-export-extern test-globals test-attrs test-freestanding test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types test-elf-contract
+test: test-cli test-asm test-asm-encoding test-stdlib test-stdlib-leaks test-leaks test-examples test-stdlib-warnings test-gc test-opt test-size test-lex test-parse test-sema test-codegen test-codegen-elf test-export-extern test-globals test-attrs test-volatile test-freestanding test-multi test-multi-sema test-bounds test-lib test-lib-consume test-lib-sema test-lib-robust test-lib-dep test-lib-giface test-lib-shared test-lib-sysdir test-lib-source test-determinism test-diagnostics test-docs test-asm-parity test-codegen-parity test-doc-sync test-size-types test-elf-contract
 
 # ---- 窥孔优化回归（第 992–993 轮）：优化前后行为一致 + 优化确实生效 ----
 test-opt: $(BIN)
@@ -700,6 +700,9 @@ test-globals: $(BIN)
 
 test-attrs: $(BIN)
 	@python3 tests/tools/check-attrs.py
+
+test-volatile: $(BIN)
+	@python3 tests/tools/check-volatile.py
 
 # ---- 库单元回归（规范 15.4）：无 main 的单元 → ET_REL 目标文件 + .mortise 元数据段 ----
 # 两条路径都跑：内置汇编器 + ELF 写入器（--obj）与 GNU as（--emit + gcc -c）
@@ -1800,7 +1803,7 @@ test-cli: $(BIN)
 	     && echo "$$djson2" | grep -q '"stdlib":"../stdlib/mortise"'; then \
 	    echo "PASS(cli): --deps-json 记录 gc 与 stdlib 构建选项"; \
 	  else echo "FAIL(cli): --deps-json 构建选项字段不符"; fail=1; fi; \
-	  if echo "$$djson2" | grep -q '"abi":4' \
+	  if echo "$$djson2" | grep -q '"abi":5' \
 	     && echo "$$djson2" | grep -q '"imports":\[' \
 	     && echo "$$djson2" | grep -q '"kind":"ns"' \
 	     && echo "$$djson2" | grep -q '"unit":[0-9]'; then \
@@ -2427,8 +2430,8 @@ test-cli: $(BIN)
 	  $(BIN) --version | head -1 | grep -qE '^mortisec [0-9]+\.[0-9]+' \
 	    && echo "PASS(cli): --version 首行 mortisec <版本>" \
 	    || { echo "FAIL(cli): --version 首行格式不对"; fail=1; }; \
-	  $(BIN) --version | sed -n '2p' | grep -qx 'abi 4' \
-	    && echo "PASS(cli): --version 输出 abi 行（4）" \
+	  $(BIN) --version | sed -n '2p' | grep -qx 'abi 5' \
+	    && echo "PASS(cli): --version 输出 abi 行（5）" \
 	    || { echo "FAIL(cli): --version 缺 abi 行"; fail=1; }; \
 	  $(BIN) --version | grep -qE '^commit [0-9a-f]+$$' \
 	    && echo "PASS(cli): --version 输出 commit 行" \
@@ -2902,7 +2905,7 @@ test-lib-robust: $(BIN)
 	echo "$$out" | grep -q "malformed MORTISE header" && echo "PASS(librob): 缺字段的头被拒绝" \
 	  || { echo "FAIL(librob): 缺字段的头未被拒绝：$$out"; fail=1; }; \
 	out=$$($(BIN) --check --lib build/librobust/abi1.o build/librobust/app.mortise 2>&1); \
-	echo "$$out" | grep -q "unsupported metadata ABI version ('1', this compiler speaks 4)" \
+	echo "$$out" | grep -q "unsupported metadata ABI version ('1', this compiler speaks 5)" \
 	  && echo "PASS(librob): 不支持的 ABI 版本（1）被拒绝" \
 	  || { echo "FAIL(librob): ABI 版本未被拒绝：$$out"; fail=1; }; \
 	out=$$($(BIN) --check --lib build/librobust/extrafield.o build/librobust/app.mortise 2>&1); \

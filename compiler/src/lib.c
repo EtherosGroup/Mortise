@@ -221,8 +221,12 @@ static struct mc_type *mk_type(enum mc_type_kind k, const char *name, struct mc_
 static struct mc_type *parse_type(const char *s)
 {
     if (!s || strcmp(s, "-") == 0) return NULL;
-    int ro = 0;
-    if (strncmp(s, "readonly:", 9) == 0) { ro = 1; s += 9; }
+    int ro = 0, vol = 0;
+    for (;;) {
+        if (strncmp(s, "readonly:", 9) == 0) { ro = 1; s += 9; }
+        else if (strncmp(s, "volatile:", 9) == 0) { vol = 1; s += 9; }
+        else break;
+    }
     char base[256];
     size_t bi = 0;
     const char *p = s;
@@ -236,6 +240,7 @@ static struct mc_type *parse_type(const char *s)
         else p++;   /* 未知后缀：跳过（保守，不静默改变类型） */
     }
     if (ro) t->is_readonly = 1;
+    if (vol) t->is_volatile = 1;
     return t;
 }
 
@@ -421,8 +426,8 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
         if (strcmp(cmd, "MORTISE") == 0) {
             char *abi = next_tok(&q), *arch = next_tok(&q), *endian = next_tok(&q);
             seen_header = 1;
-            if (!abi || strcmp(abi, "4") != 0) {
-                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 4)",
+            if (!abi || strcmp(abi, "5") != 0) {
+                snprintf(errbuf, errlen, "unsupported metadata ABI version ('%s', this compiler speaks 5)",
                          abi ? abi : "?");
                 return -1;
             }

@@ -592,6 +592,10 @@ SKIP = {
     "tests/sema/globals_readonly_errors.mortise": "全局数据/readonly 原型未实现",
     "tests/codegen/globals_runtime.mortise": "全局数据/readonly 原型未实现",
     "tests/codegen/globals_casts.mortise": "全局数据/readonly 原型未实现",
+    # volatile 类型前缀：原型词法与语法都不认识
+    "tests/sema/volatile_ok.mortise": "volatile 类型限定原型未实现",
+    "tests/sema/volatile_errors.mortise": "volatile 类型限定原型未实现",
+    "tests/codegen/volatile_runtime.mortise": "volatile 类型限定原型未实现",
     # 编译器属性 #align / #section：原型词法与语法都不认识
     "tests/sema/attrs_errors.mortise": "编译器属性 #align/#section 原型未实现",
     "tests/codegen/attrs_layout_section.mortise": "编译器属性 #align/#section 原型未实现",
