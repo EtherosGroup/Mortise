@@ -12,6 +12,7 @@
   - --emit：MORTISE_INLINE_ASM_BEGIN/END 与 FUNC 标记、原文逐字保留、块内标签唯一化、
     含内联汇编函数不被 ICF 合并、非 asm 函数仍优化 / ICF 合并（对照）
   - 其它路径：--obj / --shared / --lib 消费、--gc、--freestanding 扫描原文、--target windows
+  - AVX/AVX2 内联 asm 运行期夹具：/proc/cpuinfo 无 avx2/avx 时跳过运行期断言
 """
 import os
 import re
@@ -33,6 +34,18 @@ def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
+
+
+def cpu_has(flag):
+    """宿主机 CPU 特性：/proc/cpuinfo 的 flags 行；不可读时按不支持处理"""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("flags"):
+                    return flag in line.split(":", 1)[1].split()
+    except OSError:
+        return False
+    return False
 
 
 def main():
@@ -199,6 +212,40 @@ s32 main() {
 }
 """
     both_paths("SSE packed 内联 asm（xmm8/xmm9、movdqu、paddd）", "ssepack", [sse_src], 42)
+
+
+    avx_src = """package t;
+s32 main() {
+    s32[8] a;
+    s32[8] b;
+    s32[8] c;
+    a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;
+    a[4] = 5; a[5] = 6; a[6] = 7; a[7] = 8;
+    b[0] = 10; b[1] = 20; b[2] = 30; b[3] = 40;
+    b[4] = 50; b[5] = 60; b[6] = 70; b[7] = 80;
+    s32* pa = &a[0];
+    s32* pb = &b[0];
+    s32* pc = &c[0];
+    asm {
+        mov rax, [pa]
+        vmovdqu ymm8, [rax]
+        mov rax, [pb]
+        vmovdqu ymm9, [rax]
+        vpaddd ymm10, ymm8, ymm9
+        mov rax, [pc]
+        vmovdqu [rax], ymm10
+        vzeroupper
+    }
+    if (c[0] != 11 || c[1] != 22 || c[2] != 33 || c[3] != 44) return 1;
+    if (c[4] != 55 || c[5] != 66 || c[6] != 77 || c[7] != 88) return 2;
+    return 42;
+}
+"""
+    if cpu_has("avx2") and cpu_has("avx"):
+        both_paths("AVX/AVX2 内联 asm（ymm8..ymm10、vmovdqu、vpaddd、vzeroupper）",
+                   "avx2pack", [avx_src], 42)
+    else:
+        print("SKIP(inline-asm): AVX/AVX2 内联 asm 运行期夹具（CPU 无 avx2）")
 
 
     # ---------------- 负例：语法位置 ----------------

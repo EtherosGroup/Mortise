@@ -167,7 +167,7 @@ static void weak_sym(struct asctx *c, const char *name)
 static uint64_t here(struct asctx *c, struct abuf *cur) { return c->base[(int)c->cur] + cur->len; }
 
 /* ---------- 操作数 ---------- */
-enum otype { OT_REG, OT_XMM, OT_IMM, OT_MEM, OT_SYM, OT_CR, OT_SEG };
+enum otype { OT_REG, OT_XMM, OT_YMM, OT_IMM, OT_MEM, OT_SYM, OT_CR, OT_SEG };
 struct oper {
     enum otype type;
     int reg;        /* 通用 0..7 或 xmm 0..7 */
@@ -347,6 +347,12 @@ static int parse_oper(const char *s, struct oper *o)
             if (end && *end == 0 && n >= 0 && n <= 15) { o->type = OT_XMM; o->reg = (int)n; return 0; }
             return -1;
         }
+        if (strncmp(tok, "ymm", 3) == 0 && isdigit((unsigned char)tok[3])) {
+            char *end = NULL;
+            long n = strtol(tok + 3, &end, 10);
+            if (end && *end == 0 && n >= 0 && n <= 15) { o->type = OT_YMM; o->reg = (int)n; return 0; }
+            return -1;
+        }
         if (tok[0] == 'c' && tok[1] == 'r' && isdigit((unsigned char)tok[2])) {
             char *end = NULL;
             long n = strtol(tok + 2, &end, 10);
@@ -370,7 +376,7 @@ static int strip_ptr(const char **s)
     const char *p = *s;
     while (*p && isspace((unsigned char)*p)) p++;
     struct { const char *n; int sz; } t[] = {
-        {"xmmword ptr ",16},{"oword ptr ",16},
+        {"ymmword ptr ",32},{"xmmword ptr ",16},{"oword ptr ",16},{"ymmword ",32},
         {"qword ptr ",8},{"dword ptr ",4},{"word ptr ",2},{"byte ptr ",1},{"qword ",8},{"byte ",1},
     };
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
@@ -441,7 +447,7 @@ static void enc_mem(struct asctx *c, struct abuf *ab, int regf, const struct ope
 /* r/m 操作数：寄存器直接或内存 */
 static void enc_rm(struct asctx *c, struct abuf *ab, int regf, const struct oper *o)
 {
-    if (o->type == OT_REG || o->type == OT_XMM)
+    if (o->type == OT_REG || o->type == OT_XMM || o->type == OT_YMM)
         apush(ab, (unsigned char)((3 << 6) | (regf << 3) | (o->reg & 7)));
     else
         enc_mem(c, ab, regf, o);
@@ -728,7 +734,832 @@ static const struct zero_ins zero_ops[] = {
     {"rdtscp",{0x0F,0x01,0xF9},3},{"rdpmc",{0x0F,0x33,0},2},
     {"invd",{0x0F,0x08,0},2},{"wbinvd",{0x0F,0x09,0},2},{"clts",{0x0F,0x06,0},2},
     {"xgetbv",{0x0F,0x01,0xD0},3},{"xsetbv",{0x0F,0x01,0xD1},3},
+    {"vzeroupper",{0xC5,0xF8,0x77},3},{"vzeroall",{0xC5,0xFC,0x77},3},
 };
+
+/* ---------- AVX / VEX 编码 ---------- */
+/* VEX 前缀与 vvvv / R / X / B 反码；仅 VEX（AVX/AVX2/FMA3），EVEX 未编码 */
+static int vex_is_vec(const struct oper *o)
+{
+    return o->type == OT_XMM || o->type == OT_YMM;
+}
+/* map：0x0F / 0x38 / 0x3A；pp：0/1/2/3；w/l 位；vvvv 传逻辑寄存器号（0 编码为 1111）
+ * regop 为 ModRM.reg 所在操作数；无 regop 时 ext 填固定扩展号 */
+static void enc_vex(struct asctx *c, struct abuf *ab, int map, int pp, int w, int l,
+                    int opcode, int vvvv, const struct oper *regop, int ext,
+                    const struct oper *rmop)
+{
+    int r = 0, x = 0, b = 0;
+    if (regop && (regop->type == OT_REG || regop->type == OT_XMM || regop->type == OT_YMM ||
+                  regop->type == OT_CR) && regop->reg >= 8)
+        r = 1;
+    if (rmop) {
+        if (rmop->type == OT_REG || rmop->type == OT_XMM || rmop->type == OT_YMM) {
+            if (rmop->reg >= 8) b = 1;
+        } else {
+            if (rmop->base >= 8) b = 1;
+            if (rmop->index >= 8) x = 1;
+        }
+    }
+    if (map == 1) map = 0x0F;
+    else if (map == 2) map = 0x38;
+    else if (map == 3) map = 0x3A;
+    unsigned char v = (unsigned char)((~vvvv) & 0xF);
+    if (map == 0x0F && w == 0 && !x && !b) {
+        apush(ab, 0xC5);
+        apush(ab, (unsigned char)((r ? 0 : 0x80) | (v << 3) | (l ? 0x04 : 0) | (pp & 3)));
+    } else {
+        unsigned char m = (unsigned char)(map == 0x38 ? 2 : map == 0x3A ? 3 : 1);
+        apush(ab, 0xC4);
+        apush(ab, (unsigned char)((r ? 0 : 0x80) | (x ? 0 : 0x40) | (b ? 0 : 0x20) | m));
+        apush(ab, (unsigned char)((w ? 0x80 : 0) | (v << 3) | (l ? 0x04 : 0) | (pp & 3)));
+    }
+    apush(ab, (unsigned char)opcode);
+    if (regop) enc_rm(c, ab, regop->reg, rmop);
+    else enc_rm(c, ab, ext, rmop);
+}
+
+#define VX_SCALAR    0x01  /* ss/sd：仅 xmm，L=0 */
+#define VX_XMMONLY   0x02  /* 仅 xmm（L=0） */
+#define VX_YMMONLY   0x04  /* 仅 ymm（L=1） */
+#define VX_IMM       0x08  /* 第四操作数 imm8 */
+#define VX_SRC2_XMM  0x10  /* 第二源寄存器限 xmm（vinsertf128/vinserti128） */
+
+struct vex_nds_ins { const char *name; unsigned char map, pp, op, w, flags; };
+struct vex_nd_ins { const char *name; unsigned char map, pp, op, w, flags; };
+struct vex_mov_ins { const char *name; unsigned char map, pp, load, store, flags; };
+#define VMV_LOAD_ONLY  1
+#define VMV_STORE_ONLY 2
+
+/* 3 操作数（dst, src1, src2），无 imm */
+static const struct vex_nds_ins vex_nds3[] = {
+    /* 浮点算术 / 逻辑 / 交织 */
+    {"vaddps",1,0,0x58,0,0},{"vaddpd",1,1,0x58,0,0},{"vaddss",1,2,0x58,0,VX_SCALAR},{"vaddsd",1,3,0x58,0,VX_SCALAR},
+    {"vsubps",1,0,0x5C,0,0},{"vsubpd",1,1,0x5C,0,0},{"vsubss",1,2,0x5C,0,VX_SCALAR},{"vsubsd",1,3,0x5C,0,VX_SCALAR},
+    {"vmulps",1,0,0x59,0,0},{"vmulpd",1,1,0x59,0,0},{"vmulss",1,2,0x59,0,VX_SCALAR},{"vmulsd",1,3,0x59,0,VX_SCALAR},
+    {"vdivps",1,0,0x5E,0,0},{"vdivpd",1,1,0x5E,0,0},{"vdivss",1,2,0x5E,0,VX_SCALAR},{"vdivsd",1,3,0x5E,0,VX_SCALAR},
+    {"vminps",1,0,0x5D,0,0},{"vminpd",1,1,0x5D,0,0},{"vminss",1,2,0x5D,0,VX_SCALAR},{"vminsd",1,3,0x5D,0,VX_SCALAR},
+    {"vmaxps",1,0,0x5F,0,0},{"vmaxpd",1,1,0x5F,0,0},{"vmaxss",1,2,0x5F,0,VX_SCALAR},{"vmaxsd",1,3,0x5F,0,VX_SCALAR},
+    {"vandps",1,0,0x54,0,0},{"vandpd",1,1,0x54,0,0},{"vandnps",1,0,0x55,0,0},{"vandnpd",1,1,0x55,0,0},
+    {"vorps",1,0,0x56,0,0},{"vorpd",1,1,0x56,0,0},{"vxorps",1,0,0x57,0,0},{"vxorpd",1,1,0x57,0,0},
+    {"vunpcklps",1,0,0x14,0,0},{"vunpckhps",1,0,0x15,0,0},{"vunpcklpd",1,1,0x14,0,0},{"vunpckhpd",1,1,0x15,0,0},
+    /* 标量一元 / 转换（3 操作数 NDS） */
+    {"vsqrtss",1,2,0x51,0,VX_SCALAR},{"vsqrtsd",1,3,0x51,0,VX_SCALAR},
+    {"vrcpss",1,2,0x53,0,VX_SCALAR},{"vrsqrtss",1,2,0x52,0,VX_SCALAR},
+    {"vcvtsd2ss",1,3,0x5A,0,VX_SCALAR},{"vcvtss2sd",1,2,0x5A,0,VX_SCALAR},
+    /* 混排 / 变量移位 / 变量 permute */
+    {"vpshufb",2,1,0x00,0,0},
+    {"vpsllvd",2,1,0x47,0,0},{"vpsrlvd",2,1,0x45,0,0},{"vpsravd",2,1,0x46,0,0},
+    {"vpermd",2,1,0x36,0,VX_YMMONLY},{"vpermps",2,1,0x16,0,VX_YMMONLY},
+    {"vpermilps",2,1,0x0C,0,0},{"vpermilpd",2,1,0x0D,0,0},
+    /* packed 整数 */
+    {"vpaddb",1,1,0xFC,0,0},{"vpaddw",1,1,0xFD,0,0},{"vpaddd",1,1,0xFE,0,0},{"vpaddq",1,1,0xD4,0,0},
+    {"vpsubb",1,1,0xF8,0,0},{"vpsubw",1,1,0xF9,0,0},{"vpsubd",1,1,0xFA,0,0},{"vpsubq",1,1,0xFB,0,0},
+    {"vpmullw",1,1,0xD5,0,0},{"vpmulhw",1,1,0xE5,0,0},{"vpmulhuw",1,1,0xE4,0,0},
+    {"vpmuludq",1,1,0xF4,0,0},{"vpmulld",2,1,0x40,0,0},{"vpmuldq",2,1,0x28,0,0},
+    {"vpmaddwd",1,1,0xF5,0,0},{"vpavgb",1,1,0xE0,0,0},{"vpavgw",1,1,0xE3,0,0},{"vpsadbw",1,1,0xF6,0,0},
+    {"vpcmpeqb",1,1,0x74,0,0},{"vpcmpeqw",1,1,0x75,0,0},{"vpcmpeqd",1,1,0x76,0,0},{"vpcmpeqq",2,1,0x29,0,0},
+    {"vpcmpgtb",1,1,0x64,0,0},{"vpcmpgtw",1,1,0x65,0,0},{"vpcmpgtd",1,1,0x66,0,0},{"vpcmpgtq",2,1,0x37,0,0},
+    {"vpminub",1,1,0xDA,0,0},{"vpminuw",2,1,0x3A,0,0},{"vpminud",2,1,0x3B,0,0},
+    {"vpminsw",1,1,0xEA,0,0},{"vpminsb",2,1,0x38,0,0},{"vpminsd",2,1,0x39,0,0},
+    {"vpmaxub",1,1,0xDE,0,0},{"vpmaxuw",2,1,0x3E,0,0},{"vpmaxud",2,1,0x3F,0,0},
+    {"vpmaxsw",1,1,0xEE,0,0},{"vpmaxsb",2,1,0x3C,0,0},{"vpmaxsd",2,1,0x3D,0,0},
+    {"vpacksswb",1,1,0x63,0,0},{"vpackssdw",1,1,0x6B,0,0},{"vpackuswb",1,1,0x67,0,0},{"vpackusdw",2,1,0x2B,0,0},
+    {"vpunpcklbw",1,1,0x60,0,0},{"vpunpcklwd",1,1,0x61,0,0},{"vpunpckldq",1,1,0x62,0,0},{"vpunpcklqdq",1,1,0x6C,0,0},
+    {"vpunpckhbw",1,1,0x68,0,0},{"vpunpckhwd",1,1,0x69,0,0},{"vpunpckhdq",1,1,0x6A,0,0},{"vpunpckhqdq",1,1,0x6D,0,0},
+    {"vpand",1,1,0xDB,0,0},{"vpandn",1,1,0xDF,0,0},{"vpor",1,1,0xEB,0,0},{"vpxor",1,1,0xEF,0,0},
+};
+
+/* 4 操作数（dst, src1, src2, imm8） */
+static const struct vex_nds_ins vex_nds4[] = {
+    {"vcmpps",1,0,0xC2,0,VX_IMM},{"vcmppd",1,1,0xC2,0,VX_IMM},{"vcmpss",1,2,0xC2,0,VX_IMM|VX_SCALAR},
+    {"vcmpsd",1,3,0xC2,0,VX_IMM|VX_SCALAR},
+    {"vshufps",1,0,0xC6,0,VX_IMM},{"vshufpd",1,1,0xC6,0,VX_IMM},
+    {"vpalignr",3,1,0x0F,0,VX_IMM},{"vblendps",3,1,0x0C,0,VX_IMM},{"vblendpd",3,1,0x0D,0,VX_IMM},
+    {"vpblendw",3,1,0x0E,0,VX_IMM},{"vpblendd",3,1,0x02,0,VX_IMM},
+    {"vroundss",3,1,0x0A,0,VX_IMM|VX_SCALAR},{"vroundsd",3,1,0x0B,0,VX_IMM|VX_SCALAR},
+    {"vinsertps",3,1,0x21,0,VX_IMM|VX_SCALAR},{"vdpps",3,1,0x40,0,VX_IMM},{"vdppd",3,1,0x41,0,VX_IMM|VX_SCALAR},
+    {"vperm2f128",3,1,0x06,0,VX_IMM|VX_YMMONLY},{"vperm2i128",3,1,0x46,0,VX_IMM|VX_YMMONLY},
+    {"vinsertf128",3,1,0x18,0,VX_IMM|VX_YMMONLY|VX_SRC2_XMM},{"vinserti128",3,1,0x38,0,VX_IMM|VX_YMMONLY|VX_SRC2_XMM},
+};
+
+/* 2 操作数 + imm8（dst, src, imm8） */
+static const struct vex_nd_ins vex_nd3[] = {
+    {"vroundps",3,1,0x08,0,0},{"vroundpd",3,1,0x09,0,0},
+    {"vpshufd",1,1,0x70,0,0},{"vpshufhw",1,2,0x70,0,0},{"vpshuflw",1,3,0x70,0,0},
+    {"vpermq",3,1,0x00,1,VX_YMMONLY},{"vpermpd",3,1,0x01,1,VX_YMMONLY},
+    {"vpermilps",3,1,0x04,0,0},{"vpermilpd",3,1,0x05,0,0},
+};
+
+/* 2 操作数（dst, src） */
+static const struct vex_nd_ins vex_nd2[] = {
+    {"vsqrtps",1,0,0x51,0,0},{"vsqrtpd",1,1,0x51,0,0},{"vrcpps",1,0,0x53,0,0},{"vrsqrtps",1,0,0x52,0,0},
+    {"vucomiss",1,0,0x2E,0,VX_SCALAR},{"vucomisd",1,1,0x2E,0,VX_SCALAR},
+    {"vcomiss",1,0,0x2F,0,VX_SCALAR},{"vcomisd",1,1,0x2F,0,VX_SCALAR},
+    {"vpabsb",2,1,0x1C,0,0},{"vpabsw",2,1,0x1D,0,0},{"vpabsd",2,1,0x1E,0,0},
+    {"vptest",2,1,0x17,0,0},{"vtestps",2,1,0x0E,0,0},{"vtestpd",2,1,0x0F,0,0},
+};
+
+/* 传送（load / store 操作码不同） */
+static const struct vex_mov_ins vex_mov[] = {
+    {"vmovups",1,0,0x10,0x11,0},{"vmovupd",1,1,0x10,0x11,0},
+    {"vmovaps",1,0,0x28,0x29,0},{"vmovapd",1,1,0x28,0x29,0},
+    {"vmovdqa",1,1,0x6F,0x7F,0},{"vmovdqu",1,2,0x6F,0x7F,0},
+    {"vlddqu",1,3,0xF0,0,VMV_LOAD_ONLY},{"vmovntdqa",2,1,0x2A,0,VMV_LOAD_ONLY},
+    {"vmovntps",1,0,0,0x2B,VMV_STORE_ONLY},{"vmovntpd",1,1,0,0x2B,VMV_STORE_ONLY},
+    {"vmovntdq",1,1,0,0xE7,VMV_STORE_ONLY},
+};
+
+
+
+static int vex_pair_ok(const struct oper *d, const struct oper *s, unsigned flags)
+{
+    if (!vex_is_vec(d) || !(vex_is_vec(s) || s->type == OT_MEM)) return 0;
+    if (flags & (VX_SCALAR | VX_XMMONLY))
+        return d->type == OT_XMM && (s->type == OT_XMM || s->type == OT_MEM);
+    if (flags & VX_YMMONLY)
+        return d->type == OT_YMM && (s->type == OT_YMM || s->type == OT_MEM);
+    return s->type == OT_MEM || d->type == s->type;
+}
+static int vex_triple_ok(const struct oper *d, const struct oper *s1, const struct oper *s2,
+                         unsigned flags)
+{
+    if (!vex_is_vec(d) || !vex_is_vec(s1) || !(vex_is_vec(s2) || s2->type == OT_MEM))
+        return 0;
+    if (flags & (VX_SCALAR | VX_XMMONLY))
+        return d->type == OT_XMM && s1->type == OT_XMM &&
+               (s2->type == OT_XMM || s2->type == OT_MEM);
+    if (flags & VX_YMMONLY) {
+        if (d->type != OT_YMM || s1->type != OT_YMM) return 0;
+        if (flags & VX_SRC2_XMM) return s2->type == OT_XMM || s2->type == OT_MEM;
+        return s2->type == OT_YMM || s2->type == OT_MEM;
+    }
+    if (d->type != s1->type) return 0;
+    return s2->type == OT_MEM || s2->type == d->type;
+}
+static int vex_imm8(struct asctx *c, struct asm_err *e, const char *op, int64_t v,
+                    int allow_signed)
+{
+    if ((allow_signed && v >= -128 && v <= 255) || (!allow_signed && v >= 0 && v <= 255))
+        return 1;
+    if (!e->buf[0])
+        aerr(e, "%s: immediate 0x%llx does not fit in 8 bits", op, (unsigned long long)v);
+    c->err = e;
+    return 0;
+}
+static int vex_shuffle_imm(const char *op)
+{
+    return strcmp(op, "vshufps") == 0 || strcmp(op, "vshufpd") == 0 ||
+           strcmp(op, "vpshufd") == 0 || strcmp(op, "vpshufhw") == 0 ||
+           strcmp(op, "vpshuflw") == 0 || strcmp(op, "vpermilps") == 0 ||
+           strcmp(op, "vpermilpd") == 0;
+}
+static void vex_put_imm8(struct abuf *ab, int64_t v)
+{
+    int8_t q = (int8_t)v;
+    abytes(ab, &q, 1);
+}
+
+static int vex_emit_nds(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                        const struct vex_nds_ins *t, const char *op,
+                        const struct oper *ops, int nops)
+{
+    int has_imm = (t->flags & VX_IMM) != 0;
+    if (nops != (has_imm ? 4 : 3)) {
+        if (has_imm) aerr(e, "%s requires dst, src1, src2, imm8", op);
+        else aerr(e, "%s requires dst, src1, src2", op);
+        return 1;
+    }
+    const struct oper *d = &ops[0], *s1 = &ops[1], *s2 = &ops[2];
+    if (!vex_triple_ok(d, s1, s2, t->flags)) {
+        aerr(e, "%s requires matching vector operands", op);
+        return 1;
+    }
+    if (has_imm && (ops[3].type != OT_IMM || !vex_imm8(c, e, op, ops[3].imm,
+                                                        vex_shuffle_imm(op))))
+        return 1;
+    int l = (t->flags & (VX_SCALAR | VX_XMMONLY)) ? 0 :
+            (t->flags & VX_YMMONLY) ? 1 : (d->type == OT_YMM);
+    if (has_imm) g_rip_tail = 1;
+    enc_vex(c, ab, t->map, t->pp, t->w, l, t->op, s1->reg, d, 0, s2);
+    if (has_imm) {
+        g_rip_tail = 0;
+        vex_put_imm8(ab, ops[3].imm);
+    }
+    return 1;
+}
+
+static int vex_emit_nd3(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                        const struct vex_nd_ins *t, const char *op,
+                        const struct oper *ops, int nops)
+{
+    if (nops != 3) { aerr(e, "%s requires dst, src, imm8", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    if (!vex_pair_ok(d, s, t->flags)) {
+        aerr(e, "%s requires matching vector operands", op); return 1;
+    }
+    if (ops[2].type != OT_IMM || !vex_imm8(c, e, op, ops[2].imm, vex_shuffle_imm(op)))
+        return 1;
+    int l = (t->flags & (VX_SCALAR | VX_XMMONLY)) ? 0 :
+            (t->flags & VX_YMMONLY) ? 1 : (d->type == OT_YMM);
+    g_rip_tail = 1;
+    enc_vex(c, ab, t->map, t->pp, t->w, l, t->op, 0, d, 0, s);
+    g_rip_tail = 0;
+    vex_put_imm8(ab, ops[2].imm);
+    return 1;
+}
+
+static int vex_emit_nd2(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                        const struct vex_nd_ins *t, const char *op,
+                        const struct oper *ops, int nops)
+{
+    if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    if (!vex_pair_ok(d, s, t->flags)) {
+        aerr(e, "%s requires matching vector operands", op); return 1;
+    }
+    int l = (t->flags & (VX_SCALAR | VX_XMMONLY)) ? 0 :
+            (t->flags & VX_YMMONLY) ? 1 : (d->type == OT_YMM);
+    enc_vex(c, ab, t->map, t->pp, t->w, l, t->op, 0, d, 0, s);
+    return 1;
+}
+
+static int vex_emit_mov(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                        const struct vex_mov_ins *t, const char *op,
+                        const struct oper *ops, int nops)
+{
+    if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    if (t->flags & VMV_STORE_ONLY) {
+        if (d->type != OT_MEM || !vex_is_vec(s)) {
+            aerr(e, "%s requires memory destination and vector source", op); return 1;
+        }
+        int l = s->type == OT_YMM;
+        if (d->size && d->size != (l ? 32 : 16)) {
+            aerr(e, "%s memory operand width mismatch", op); return 1;
+        }
+        enc_vex(c, ab, t->map, t->pp, 0, l, t->store, 0, s, 0, d);
+        return 1;
+    }
+    if (vex_is_vec(d)) {
+        if (!(vex_is_vec(s) || s->type == OT_MEM) ||
+            (vex_is_vec(s) && s->type != d->type)) {
+            aerr(e, "%s requires matching vector operands", op); return 1;
+        }
+        if ((t->flags & VMV_LOAD_ONLY) && s->type != OT_MEM) {
+            aerr(e, "%s requires a memory source", op); return 1;
+        }
+        int l = d->type == OT_YMM;
+        if (s->type == OT_MEM && s->size && s->size != (l ? 32 : 16)) {
+            aerr(e, "%s memory operand width mismatch", op); return 1;
+        }
+        enc_vex(c, ab, t->map, t->pp, 0, l, t->load, 0, d, 0, s);
+        return 1;
+    }
+    if (d->type == OT_MEM && vex_is_vec(s) && !(t->flags & VMV_LOAD_ONLY)) {
+        int l = s->type == OT_YMM;
+        if (d->size && d->size != (l ? 32 : 16)) {
+            aerr(e, "%s memory operand width mismatch", op); return 1;
+        }
+        enc_vex(c, ab, t->map, t->pp, 0, l, t->store, 0, s, 0, d);
+        return 1;
+    }
+    aerr(e, "%s requires vector and memory operands", op);
+    return 1;
+}
+
+static int vex_emit_mov_scalar(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                               const char *op, const struct oper *ops, int nops,
+                               int pp, int bytes)
+{
+    if (nops == 2) {
+        const struct oper *d = &ops[0], *s = &ops[1];
+        if (d->type == OT_XMM && s->type == OT_MEM) {
+            if (s->size && s->size != bytes) { aerr(e, "%s memory operand width mismatch", op); return 1; }
+            enc_vex(c, ab, 0x0F, pp, 0, 0, 0x10, 0, d, 0, s);
+            return 1;
+        }
+        if (d->type == OT_MEM && s->type == OT_XMM) {
+            if (d->size && d->size != bytes) { aerr(e, "%s memory operand width mismatch", op); return 1; }
+            enc_vex(c, ab, 0x0F, pp, 0, 0, 0x11, 0, s, 0, d);
+            return 1;
+        }
+        aerr(e, "%s requires xmm, m%u or m%u, xmm", op, (unsigned)bytes, (unsigned)bytes);
+        return 1;
+    }
+    if (nops == 3) {
+        const struct oper *d = &ops[0], *s1 = &ops[1], *s2 = &ops[2];
+        if (d->type != OT_XMM || s1->type != OT_XMM ||
+            (s2->type != OT_XMM && s2->type != OT_MEM)) {
+            aerr(e, "%s requires xmm, xmm, xmm/m", op); return 1;
+        }
+        if (s2->type == OT_MEM && s2->size && s2->size != bytes) {
+            aerr(e, "%s memory operand width mismatch", op); return 1;
+        }
+        enc_vex(c, ab, 0x0F, pp, 0, 0, 0x10, s1->reg, d, 0, s2);
+        return 1;
+    }
+    aerr(e, "%s requires 2 or 3 operands", op);
+    return 1;
+}
+
+static int vex_emit_movdq(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                          const char *op, const struct oper *ops, int nops)
+{
+    if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    int is64 = strcmp(op, "vmovq") == 0;
+    if (is64) {
+        if (d->type == OT_XMM && s->type == OT_XMM) {
+            enc_vex(c, ab, 0x0F, 2, 0, 0, 0x7E, 0, d, 0, s);
+            return 1;
+        }
+        if (d->type == OT_XMM && s->type == OT_REG) {
+            if (s->size != 8) { aerr(e, "vmovq requires r64 source"); return 1; }
+            enc_vex(c, ab, 0x0F, 1, 1, 0, 0x6E, 0, d, 0, s);
+            return 1;
+        }
+        if (d->type == OT_XMM && s->type == OT_MEM) {
+            if (s->size && s->size != 8) { aerr(e, "vmovq memory operand must be qword"); return 1; }
+            enc_vex(c, ab, 0x0F, 2, 0, 0, 0x7E, 0, d, 0, s);
+            return 1;
+        }
+        if (d->type == OT_REG && s->type == OT_XMM) {
+            if (d->size != 8) { aerr(e, "vmovq requires r64 destination"); return 1; }
+            enc_vex(c, ab, 0x0F, 1, 1, 0, 0x7E, 0, d, 0, s);
+            return 1;
+        }
+        if (d->type == OT_MEM && s->type == OT_XMM) {
+            if (d->size && d->size != 8) { aerr(e, "vmovq memory operand must be qword"); return 1; }
+            enc_vex(c, ab, 0x0F, 1, 0, 0, 0xD6, 0, s, 0, d);
+            return 1;
+        }
+        aerr(e, "unknown vmovq operands"); return 1;
+    }
+    if (d->type == OT_XMM && s->type == OT_REG) {
+        if (s->size != 4) { aerr(e, "vmovd requires r32 source"); return 1; }
+        enc_vex(c, ab, 0x0F, 1, 0, 0, 0x6E, 0, d, 0, s);
+        return 1;
+    }
+    if (d->type == OT_XMM && s->type == OT_MEM) {
+        if (s->size && s->size != 4) { aerr(e, "vmovd memory operand must be dword"); return 1; }
+        enc_vex(c, ab, 0x0F, 1, 0, 0, 0x6E, 0, d, 0, s);
+        return 1;
+    }
+    if (d->type == OT_REG && s->type == OT_XMM) {
+        if (d->size != 4) { aerr(e, "vmovd requires r32 destination"); return 1; }
+        enc_vex(c, ab, 0x0F, 1, 0, 0, 0x7E, 0, d, 0, s);
+        return 1;
+    }
+    if (d->type == OT_MEM && s->type == OT_XMM) {
+        if (d->size && d->size != 4) { aerr(e, "vmovd memory operand must be dword"); return 1; }
+        enc_vex(c, ab, 0x0F, 1, 0, 0, 0x7E, 0, s, 0, d);
+        return 1;
+    }
+    aerr(e, "unknown vmovd operands"); return 1;
+}
+
+enum vex_cvt_kind { CVT_PAIR, CVT_SRC_XMM, CVT_DEST_XMM, CVT_SCALAR_NDS, CVT_SI2FP, CVT_FP2SI };
+struct vex_cvt_ins { const char *name; unsigned char map, pp, op, kind; };
+static const struct vex_cvt_ins vex_cvt[] = {
+    {"vcvtdq2ps",1,0,0x5B,CVT_PAIR},{"vcvtps2dq",1,1,0x5B,CVT_PAIR},{"vcvttps2dq",1,2,0x5B,CVT_PAIR},
+    {"vcvtdq2pd",1,2,0xE6,CVT_SRC_XMM},{"vcvtps2pd",1,0,0x5A,CVT_SRC_XMM},
+    {"vcvtpd2dq",1,3,0xE6,CVT_DEST_XMM},{"vcvttpd2dq",1,1,0xE6,CVT_DEST_XMM},
+    {"vcvtpd2ps",1,1,0x5A,CVT_DEST_XMM},
+    {"vcvtsd2ss",1,3,0x5A,CVT_SCALAR_NDS},{"vcvtss2sd",1,2,0x5A,CVT_SCALAR_NDS},
+    {"vcvtsi2ss",1,2,0x2A,CVT_SI2FP},{"vcvtsi2sd",1,3,0x2A,CVT_SI2FP},
+    {"vcvtsd2si",1,3,0x2D,CVT_FP2SI},{"vcvttsd2si",1,3,0x2C,CVT_FP2SI},
+    {"vcvtss2si",1,2,0x2D,CVT_FP2SI},{"vcvttss2si",1,2,0x2C,CVT_FP2SI},
+};
+
+static int vex_emit_cvt(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                        const struct vex_cvt_ins *t, const char *op,
+                        const struct oper *ops, int nops)
+{
+    if (t->kind == CVT_PAIR) {
+        if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+        const struct oper *d = &ops[0], *s = &ops[1];
+        if (!vex_is_vec(d) || !(vex_is_vec(s) || s->type == OT_MEM) ||
+            (vex_is_vec(s) && s->type != d->type)) {
+            aerr(e, "%s requires matching vector operands", op); return 1;
+        }
+        enc_vex(c, ab, t->map, t->pp, 0, d->type == OT_YMM, t->op, 0, d, 0, s);
+        return 1;
+    }
+    if (t->kind == CVT_SRC_XMM) {
+        if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+        const struct oper *d = &ops[0], *s = &ops[1];
+        if (!vex_is_vec(d) || !(s->type == OT_XMM || s->type == OT_MEM)) {
+            aerr(e, "%s requires vector destination and xmm/memory source", op); return 1;
+        }
+        enc_vex(c, ab, t->map, t->pp, 0, d->type == OT_YMM, t->op, 0, d, 0, s);
+        return 1;
+    }
+    if (t->kind == CVT_DEST_XMM) {
+        if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+        const struct oper *d = &ops[0], *s = &ops[1];
+        if (d->type != OT_XMM || !(s->type == OT_XMM || s->type == OT_YMM || s->type == OT_MEM)) {
+            aerr(e, "%s requires xmm destination and vector/memory source", op); return 1;
+        }
+        int l = 0;
+        if (s->type == OT_YMM) l = 1;
+        else if (s->type == OT_MEM) {
+            if (s->size != 16 && s->size != 32) {
+                aerr(e, "%s memory operand requires xmmword/ymmword width", op); return 1;
+            }
+            l = s->size == 32;
+        }
+        enc_vex(c, ab, t->map, t->pp, 0, l, t->op, 0, d, 0, s);
+        return 1;
+    }
+    if (t->kind == CVT_SCALAR_NDS) {
+        if (nops != 3) { aerr(e, "%s requires xmm, xmm, xmm/m", op); return 1; }
+        const struct oper *d = &ops[0], *s1 = &ops[1], *s2 = &ops[2];
+        if (d->type != OT_XMM || s1->type != OT_XMM ||
+            !(s2->type == OT_XMM || s2->type == OT_MEM)) {
+            aerr(e, "%s requires xmm, xmm, xmm/m", op); return 1;
+        }
+        enc_vex(c, ab, t->map, t->pp, 0, 0, t->op, s1->reg, d, 0, s2);
+        return 1;
+    }
+    if (t->kind == CVT_SI2FP) {
+        if (nops != 3) { aerr(e, "%s requires xmm, xmm, r/m", op); return 1; }
+        const struct oper *d = &ops[0], *s1 = &ops[1], *s2 = &ops[2];
+        if (d->type != OT_XMM || s1->type != OT_XMM ||
+            !(s2->type == OT_REG || s2->type == OT_MEM)) {
+            aerr(e, "%s requires xmm, xmm, r/m", op); return 1;
+        }
+        int w = 0;
+        if (s2->type == OT_REG) {
+            if (s2->size != 4 && s2->size != 8) { aerr(e, "%s integer operand must be r32 or r64", op); return 1; }
+            w = s2->size == 8;
+        } else {
+            if (s2->size != 4 && s2->size != 8) {
+                aerr(e, "%s memory operand requires dword/qword width", op); return 1;
+            }
+            w = s2->size == 8;
+        }
+        enc_vex(c, ab, t->map, t->pp, w, 0, t->op, s1->reg, d, 0, s2);
+        return 1;
+    }
+    if (t->kind == CVT_FP2SI) {
+        if (nops != 2) { aerr(e, "%s requires r32/r64, xmm/m", op); return 1; }
+        const struct oper *d = &ops[0], *s = &ops[1];
+        if (d->type != OT_REG || (d->size != 4 && d->size != 8) ||
+            !(s->type == OT_XMM || s->type == OT_MEM)) {
+            aerr(e, "%s requires r32/r64, xmm/m", op); return 1;
+        }
+        enc_vex(c, ab, t->map, t->pp, d->size == 8, 0, t->op, 0, d, 0, s);
+        return 1;
+    }
+    return 0;
+}
+
+static int vex_emit_broadcast(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                              const char *op, const struct oper *ops, int nops)
+{
+    if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    if (!vex_is_vec(d) || !(s->type == OT_XMM || s->type == OT_MEM)) {
+        aerr(e, "%s requires vector destination and xmm/memory source", op); return 1;
+    }
+    int is_sd = strcmp(op, "vbroadcastsd") == 0;
+    int is_ss = strcmp(op, "vbroadcastss") == 0;
+    if (strcmp(op, "vpbroadcastb") == 0 || strcmp(op, "vpbroadcastw") == 0 ||
+        strcmp(op, "vpbroadcastd") == 0 || strcmp(op, "vpbroadcastq") == 0) {
+        int bytes = op[strlen(op) - 1] == 'b' ? 1 : op[strlen(op) - 1] == 'w' ? 2 :
+                    op[strlen(op) - 1] == 'd' ? 4 : 8;
+        if (s->type == OT_MEM && s->size && s->size != bytes) {
+            aerr(e, "%s memory operand width mismatch", op); return 1;
+        }
+        static const char *const nms[] = { "vpbroadcastb", "vpbroadcastw", "vpbroadcastd", "vpbroadcastq" };
+        static const unsigned char ops_[] = { 0x78, 0x79, 0x58, 0x59 };
+        int idx = 0;
+        for (int i = 0; i < 4; i++) if (strcmp(op, nms[i]) == 0) idx = i;
+        int l = d->type == OT_YMM;
+        enc_vex(c, ab, 2, 1, 0, l, ops_[idx], 0, d, 0, s);
+        return 1;
+    }
+    if (is_sd) {
+        if (d->type != OT_YMM) { aerr(e, "vbroadcastsd requires a ymm destination"); return 1; }
+        if (s->type == OT_MEM && s->size && s->size != 8) {
+            aerr(e, "vbroadcastsd memory operand must be qword"); return 1;
+        }
+        enc_vex(c, ab, 2, 1, 0, 1, 0x19, 0, d, 0, s);
+        return 1;
+    }
+    if (is_ss) {
+        if (s->type == OT_MEM && s->size && s->size != 4) {
+            aerr(e, "vbroadcastss memory operand must be dword"); return 1;
+        }
+        enc_vex(c, ab, 2, 1, 0, d->type == OT_YMM, 0x18, 0, d, 0, s);
+        return 1;
+    }
+    return 0;
+}
+
+static int vex_emit_mov_scalar_or_mask(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                                       const char *op, const struct oper *ops, int nops)
+{
+    if (nops != 2) { aerr(e, "%s requires two operands", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    if (strcmp(op, "vmovmskps") == 0 || strcmp(op, "vmovmskpd") == 0 ||
+        strcmp(op, "vpmovmskb") == 0) {
+        if (d->type != OT_REG || (d->size != 4 && d->size != 8) || !vex_is_vec(s)) {
+            aerr(e, "%s requires r32/r64, xmm/ymm", op); return 1;
+        }
+        int pp = strcmp(op, "vmovmskps") == 0 ? 0 : 1;
+        int oc = strcmp(op, "vpmovmskb") == 0 ? 0xD7 : 0x50;
+        enc_vex(c, ab, 0x0F, pp, 0, s->type == OT_YMM, oc, 0, d, 0, s);
+        return 1;
+    }
+    return 0;
+}
+
+static int vex_emit_extract(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                            const char *op, const struct oper *ops, int nops)
+{
+    if (nops != 3) { aerr(e, "%s requires xmm/m128, ymm, imm8", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    if (!(d->type == OT_XMM || d->type == OT_MEM) || s->type != OT_YMM ||
+        ops[2].type != OT_IMM) {
+        aerr(e, "%s requires xmm/m128, ymm, imm8", op); return 1;
+    }
+    if (d->type == OT_MEM && d->size && d->size != 16) {
+        aerr(e, "%s memory destination width mismatch", op); return 1;
+    }
+    if (!vex_imm8(c, e, op, ops[2].imm, 0)) return 1;
+    int oc = strcmp(op, "vextractf128") == 0 ? 0x19 : 0x39;
+    g_rip_tail = 1;
+    enc_vex(c, ab, 3, 1, 0, 1, oc, 0, s, 0, d);
+    g_rip_tail = 0;
+    vex_put_imm8(ab, ops[2].imm);
+    return 1;
+}
+
+static int vex_emit_permil(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                           const char *op, const struct oper *ops, int nops)
+{
+    int is_ps = strcmp(op, "vpermilps") == 0;
+    if (nops != 3) { aerr(e, "%s requires three operands", op); return 1; }
+    const struct oper *d = &ops[0];
+    if (!vex_is_vec(d)) { aerr(e, "%s requires a vector destination", op); return 1; }
+    if (ops[2].type == OT_IMM) {
+        const struct oper *s = &ops[1];
+        if (!(vex_is_vec(s) || s->type == OT_MEM) ||
+            (vex_is_vec(s) && s->type != d->type)) {
+            aerr(e, "%s requires matching vector operands", op); return 1;
+        }
+        if (!vex_imm8(c, e, op, ops[2].imm, 1)) return 1;
+        g_rip_tail = 1;
+        enc_vex(c, ab, 3, 1, 0, d->type == OT_YMM, is_ps ? 0x04 : 0x05, 0, d, 0, s);
+        g_rip_tail = 0;
+        vex_put_imm8(ab, ops[2].imm);
+        return 1;
+    }
+    if (!vex_triple_ok(d, &ops[1], &ops[2], 0)) {
+        aerr(e, "%s requires matching vector operands", op); return 1;
+    }
+    enc_vex(c, ab, 2, 1, 0, d->type == OT_YMM, is_ps ? 0x0C : 0x0D, ops[1].reg, d, 0, &ops[2]);
+    return 1;
+}
+
+static int vex_emit_blendv(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                           const char *op, const struct oper *ops, int nops)
+{
+    if (nops != 4) { aerr(e, "%s requires dst, src1, src2, mask", op); return 1; }
+    const struct oper *d = &ops[0], *s1 = &ops[1], *s2 = &ops[2], *m = &ops[3];
+    if (!vex_is_vec(d) || !vex_is_vec(s1) || s1->type != d->type ||
+        !(s2->type == OT_XMM || s2->type == OT_YMM || s2->type == OT_MEM) ||
+        (vex_is_vec(s2) && s2->type != d->type) ||
+        !vex_is_vec(m) || m->type != d->type) {
+        aerr(e, "%s requires matching vector operands and mask", op); return 1;
+    }
+    int oc = strcmp(op, "vblendvps") == 0 ? 0x4A : 0x4B;
+    g_rip_tail = 1;
+    enc_vex(c, ab, 3, 1, 0, d->type == OT_YMM, oc, s1->reg, d, 0, s2);
+    g_rip_tail = 0;
+    apush(ab, (unsigned char)((m->reg & 0xF) << 4));
+    return 1;
+}
+
+static int vex_emit_pextr(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                          const char *op, const struct oper *ops, int nops)
+{
+    if (nops != 3) { aerr(e, "%s requires r/m, xmm, imm8", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1];
+    if (!(d->type == OT_REG || d->type == OT_MEM) || s->type != OT_XMM ||
+        ops[2].type != OT_IMM) {
+        aerr(e, "%s requires r/m, xmm, imm8", op); return 1;
+    }
+    if (!vex_imm8(c, e, op, ops[2].imm, 0)) return 1;
+    if (strcmp(op, "vpextrw") == 0 && d->type == OT_REG) {
+        if (d->size != 4 && d->size != 8) { aerr(e, "vpextrw destination must be r32/r64"); return 1; }
+        enc_vex(c, ab, 0x0F, 1, 0, 0, 0xC5, 0, d, 0, s);
+        vex_put_imm8(ab, ops[2].imm);
+        return 1;
+    }
+    const char *p = op + 1;   /* 去掉 v，与 SSE 名称同形 */
+    int oc, w = 0;
+    if (strcmp(p, "pextrb") == 0) oc = 0x14;
+    else if (strcmp(p, "pextrw") == 0) oc = 0x15;
+    else if (strcmp(p, "pextrd") == 0) oc = 0x16;
+    else if (strcmp(p, "pextrq") == 0) { oc = 0x16; w = 1; }
+    else { aerr(e, "unknown %s", op); return 1; }
+    if (d->type == OT_REG) {
+        if (strcmp(p, "pextrb") == 0) {
+            if (d->size != 4 && d->size != 8) { aerr(e, "vpextrb destination must be r32/r64"); return 1; }
+        } else if (strcmp(p, "pextrd") == 0) {
+            if (d->size != 4) { aerr(e, "vpextrd destination must be r32"); return 1; }
+        } else if (strcmp(p, "pextrq") == 0) {
+            if (d->size != 8) { aerr(e, "vpextrq destination must be r64"); return 1; }
+        }
+    }
+    g_rip_tail = 1;
+    enc_vex(c, ab, 3, 1, w, 0, oc, 0, s, 0, d);
+    g_rip_tail = 0;
+    vex_put_imm8(ab, ops[2].imm);
+    return 1;
+}
+
+static int vex_emit_pinsr(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                          const char *op, const struct oper *ops, int nops)
+{
+    if (nops != 4) { aerr(e, "%s requires xmm, xmm, r/m, imm8", op); return 1; }
+    const struct oper *d = &ops[0], *s1 = &ops[1], *s2 = &ops[2];
+    if (d->type != OT_XMM || s1->type != OT_XMM ||
+        !(s2->type == OT_REG || s2->type == OT_MEM) || ops[3].type != OT_IMM) {
+        aerr(e, "%s requires xmm, xmm, r/m, imm8", op); return 1;
+    }
+    if (!vex_imm8(c, e, op, ops[3].imm, 0)) return 1;
+    const char *p = op + 1;
+    int map, oc, w = 0;
+    if (strcmp(p, "pinsrb") == 0) { map = 3; oc = 0x20; }
+    else if (strcmp(p, "pinsrw") == 0) { map = 1; oc = 0xC4; }
+    else if (strcmp(p, "pinsrd") == 0) { map = 3; oc = 0x22; }
+    else if (strcmp(p, "pinsrq") == 0) { map = 3; oc = 0x22; w = 1; }
+    else { aerr(e, "unknown %s", op); return 1; }
+    if (s2->type == OT_REG) {
+        if (strcmp(p, "pinsrb") == 0) {
+            if (s2->size != 4 && s2->size != 8) { aerr(e, "vpinsrb source must be r32/r64"); return 1; }
+        } else if (strcmp(p, "pinsrw") == 0) {
+            if (s2->size != 4 && s2->size != 8) { aerr(e, "vpinsrw source must be r32/r64"); return 1; }
+        } else if (strcmp(p, "pinsrd") == 0) {
+            if (s2->size != 4) { aerr(e, "vpinsrd source must be r32"); return 1; }
+        } else if (s2->size != 8) { aerr(e, "vpinsrq source must be r64"); return 1; }
+    }
+    g_rip_tail = 1;
+    enc_vex(c, ab, map, 1, w, 0, oc, s1->reg, d, 0, s2);
+    g_rip_tail = 0;
+    vex_put_imm8(ab, ops[3].imm);
+    return 1;
+}
+
+static int vex_emit_shift(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                          const char *op, const struct oper *ops, int nops,
+                          const struct sse_shift_ins *sh)
+{
+    if (nops != 3) { aerr(e, "%s requires dst, src, imm8 or count", op); return 1; }
+    const struct oper *d = &ops[0], *s = &ops[1], *cnt = &ops[2];
+    if (!vex_is_vec(d)) { aerr(e, "%s requires a vector destination", op); return 1; }
+    int l = d->type == OT_YMM;
+    if (cnt->type == OT_IMM) {
+        if (!(vex_is_vec(s) || s->type == OT_MEM) || (vex_is_vec(s) && s->type != d->type)) {
+            aerr(e, "%s requires matching vector operands", op); return 1;
+        }
+        if (s->type == OT_MEM && s->size && s->size != (l ? 32 : 16)) {
+            aerr(e, "%s memory operand width mismatch", op); return 1;
+        }
+        if (!vex_imm8(c, e, op, cnt->imm, 0)) return 1;
+        g_rip_tail = 1;
+        enc_vex(c, ab, 0x0F, 1, 0, l, sh->op_imm, d->reg, NULL, sh->ext_imm, s);
+        g_rip_tail = 0;
+        vex_put_imm8(ab, cnt->imm);
+        return 1;
+    }
+    if (!sh->op_reg) { aerr(e, "%s requires an imm8 count", op); return 1; }
+    if (!vex_is_vec(s) || s->type != d->type ||
+        !(cnt->type == OT_XMM || cnt->type == OT_MEM)) {
+        aerr(e, "%s requires a vector source and xmm/memory count", op); return 1;
+    }
+    if (cnt->type == OT_MEM && cnt->size && cnt->size != 16) {
+        aerr(e, "%s shift count memory operand must be xmmword", op); return 1;
+    }
+    enc_vex(c, ab, 0x0F, 1, 0, l, sh->op_reg, s->reg, d, 0, cnt);
+    return 1;
+}
+
+static int vex_emit_fma(struct asctx *c, struct abuf *ab, struct asm_err *e,
+                        const char *op, const struct oper *ops, int nops)
+{
+    static const struct { const char *n; int base; int subadd; } fam[] = {
+        {"fmaddsub", 0x96, 1}, {"fmsubadd", 0x97, 1},
+        {"fnmadd", 0x9C, 0}, {"fnmsub", 0x9E, 0},
+        {"fmadd", 0x98, 0}, {"fmsub", 0x9A, 0},
+    };
+    const char *p = op + 1;
+    int base = -1, subadd = 0;
+    const char *rest = NULL;
+    for (size_t i = 0; i < sizeof fam / sizeof fam[0]; i++) {
+        size_t L = strlen(fam[i].n);
+        if (strncmp(p, fam[i].n, L) == 0 && p[L] >= '0' && p[L] <= '9') {
+            base = fam[i].base;
+            subadd = fam[i].subadd;
+            rest = p + L;
+            break;
+        }
+    }
+    if (!rest || strlen(rest) != 5) return 0;
+    int off;
+    if (strncmp(rest, "132", 3) == 0) off = 0;
+    else if (strncmp(rest, "213", 3) == 0) off = 0x10;
+    else if (strncmp(rest, "231", 3) == 0) off = 0x20;
+    else return 0;
+    const char *suf = rest + 3;
+    int scalar, w;
+    if (strcmp(suf, "ps") == 0) { scalar = 0; w = 0; }
+    else if (strcmp(suf, "pd") == 0) { scalar = 0; w = 1; }
+    else if (strcmp(suf, "ss") == 0) { scalar = 1; w = 0; }
+    else if (strcmp(suf, "sd") == 0) { scalar = 1; w = 1; }
+    else return 0;
+    if (subadd && scalar) return 0;
+    if (nops != 3) { aerr(e, "%s requires dst, src1, src2", op); return 1; }
+    const struct oper *d = &ops[0], *s1 = &ops[1], *s2 = &ops[2];
+    unsigned flags = scalar ? VX_SCALAR : 0;
+    if (!vex_triple_ok(d, s1, s2, flags)) {
+        aerr(e, "%s requires matching vector operands", op); return 1;
+    }
+    int l = scalar ? 0 : (d->type == OT_YMM);
+    enc_vex(c, ab, 2, 1, w, l, base + off + (scalar ? 1 : 0), s1->reg, d, 0, s2);
+    return 1;
+}
+
+/* VEX 指令分派：返回 1 表示已识别（含报错），0 表示不是 VEX 助记符 */
+static int asm_vex(struct asctx *c, struct abuf *ab, struct asm_err *e, const char *op,
+                   const struct oper *ops, int nops)
+{
+    if (strncmp(op, "vfmadd", 6) == 0 || strncmp(op, "vfmsub", 6) == 0 ||
+        strncmp(op, "vfnmadd", 7) == 0 || strncmp(op, "vfnmsub", 7) == 0)
+        return vex_emit_fma(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vmovss") == 0)
+        return vex_emit_mov_scalar(c, ab, e, op, ops, nops, 2, 4);
+    if (strcmp(op, "vmovsd") == 0)
+        return vex_emit_mov_scalar(c, ab, e, op, ops, nops, 3, 8);
+    if (strcmp(op, "vmovd") == 0 || strcmp(op, "vmovq") == 0)
+        return vex_emit_movdq(c, ab, e, op, ops, nops);
+    for (size_t i = 0; i < sizeof vex_cvt / sizeof vex_cvt[0]; i++)
+        if (strcmp(op, vex_cvt[i].name) == 0)
+            return vex_emit_cvt(c, ab, e, &vex_cvt[i], op, ops, nops);
+    if (strcmp(op, "vbroadcastss") == 0 || strcmp(op, "vbroadcastsd") == 0 ||
+        strcmp(op, "vpbroadcastb") == 0 || strcmp(op, "vpbroadcastw") == 0 ||
+        strcmp(op, "vpbroadcastd") == 0 || strcmp(op, "vpbroadcastq") == 0)
+        return vex_emit_broadcast(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vmovmskps") == 0 || strcmp(op, "vmovmskpd") == 0 ||
+        strcmp(op, "vpmovmskb") == 0)
+        return vex_emit_mov_scalar_or_mask(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vextractf128") == 0 || strcmp(op, "vextracti128") == 0)
+        return vex_emit_extract(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vpermilps") == 0 || strcmp(op, "vpermilpd") == 0)
+        return vex_emit_permil(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vblendvps") == 0 || strcmp(op, "vblendvpd") == 0)
+        return vex_emit_blendv(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vpextrb") == 0 || strcmp(op, "vpextrw") == 0 ||
+        strcmp(op, "vpextrd") == 0 || strcmp(op, "vpextrq") == 0)
+        return vex_emit_pextr(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vpinsrb") == 0 || strcmp(op, "vpinsrw") == 0 ||
+        strcmp(op, "vpinsrd") == 0 || strcmp(op, "vpinsrq") == 0)
+        return vex_emit_pinsr(c, ab, e, op, ops, nops);
+    if (strcmp(op, "vldmxcsr") == 0 || strcmp(op, "vstmxcsr") == 0) {
+        if (nops != 1 || ops[0].type != OT_MEM) {
+            aerr(e, "%s requires a memory operand", op); return 1;
+        }
+        enc_vex(c, ab, 0x0F, 0, 0, 0, 0xAE, 0, NULL,
+                strcmp(op, "vldmxcsr") == 0 ? 2 : 3, &ops[0]);
+        return 1;
+    }
+    if (op[0] == 'v') {
+        for (size_t i = 0; i < sizeof sse_shift / sizeof sse_shift[0]; i++) {
+            if (strcmp(op + 1, sse_shift[i].name) == 0)
+                return vex_emit_shift(c, ab, e, op, ops, nops, &sse_shift[i]);
+        }
+    }
+    for (size_t i = 0; i < sizeof vex_nds4 / sizeof vex_nds4[0]; i++)
+        if (strcmp(op, vex_nds4[i].name) == 0)
+            return vex_emit_nds(c, ab, e, &vex_nds4[i], op, ops, nops);
+    for (size_t i = 0; i < sizeof vex_nds3 / sizeof vex_nds3[0]; i++)
+        if (strcmp(op, vex_nds3[i].name) == 0)
+            return vex_emit_nds(c, ab, e, &vex_nds3[i], op, ops, nops);
+    for (size_t i = 0; i < sizeof vex_nd3 / sizeof vex_nd3[0]; i++)
+        if (strcmp(op, vex_nd3[i].name) == 0)
+            return vex_emit_nd3(c, ab, e, &vex_nd3[i], op, ops, nops);
+    for (size_t i = 0; i < sizeof vex_nd2 / sizeof vex_nd2[0]; i++)
+        if (strcmp(op, vex_nd2[i].name) == 0)
+            return vex_emit_nd2(c, ab, e, &vex_nd2[i], op, ops, nops);
+    for (size_t i = 0; i < sizeof vex_mov / sizeof vex_mov[0]; i++)
+        if (strcmp(op, vex_mov[i].name) == 0)
+            return vex_emit_mov(c, ab, e, &vex_mov[i], op, ops, nops);
+    return 0;
+}
 
 /* ---------- 节表 ---------- */
 static void sec_init(struct asctx *c)
@@ -1056,17 +1887,37 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     if (a.type == OT_MEM && !b_ok && !a.size) a.size = 8;   /* inc [mem] 默认 qword */
     if ((strcmp(op, "inc") == 0 || strcmp(op, "dec") == 0) && a.type == OT_MEM && !a.size) a.size = 8;
 
-    /* 第三操作数（三操作数指令与带 imm8 的 SSE 编码） */
-    struct oper op3;
-    int has3 = 0;
+    /* 第三 / 第四操作数（三操作数指令、SSE imm8 与 VEX FMA / imm8 / blendv） */
+    struct oper op3, op4;
+    int has3 = 0, has4 = 0;
     char *cm3 = cm ? strchr(cm + 1, ',') : NULL;
     if (cm3) {
         *cm3 = 0;
-        const char *pc = cm3 + 1;
+        char *pc3 = cm3 + 1;
+        char *cm4 = strchr(pc3, ',');
+        if (cm4) { *cm4 = 0; has4 = 1; }
+        const char *pc = pc3;
         int psz_op3 = strip_ptr(&pc);
         if (parse_oper(pc, &op3) != 0) { aerr(e, "bad operand3 in '%s'", op); return; }
         if (op3.type == OT_MEM && psz_op3) op3.size = psz_op3;
         has3 = 1;
+        if (cm4) {
+            const char *pc4 = cm4 + 1;
+            int psz_op4 = strip_ptr(&pc4);
+            if (parse_oper(pc4, &op4) != 0) { aerr(e, "bad operand4 in '%s'", op); return; }
+            if (op4.type == OT_MEM && psz_op4) op4.size = psz_op4;
+        }
+    }
+
+    /* AVX / VEX 指令（其余 VEX 助记符落回 unknown instruction） */
+    if (op[0] == 'v') {
+        struct oper vops[4];
+        int vn = 1;
+        vops[0] = a;
+        if (has2) { vops[1] = b; vn = 2; }
+        if (has3) { vops[2] = op3; vn = 3; }
+        if (has4) { vops[3] = op4; vn = 4; }
+        if (asm_vex(c, ab, e, op, vops, vn)) return;
     }
 
     /* `int imm8`（CD ib） */

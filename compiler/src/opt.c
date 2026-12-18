@@ -151,7 +151,7 @@ static void parse_opnd(const char *raw, struct opnd *o)
     }
     const char *br = strchr(o->text, '[');
     if (br) {
-        /* 宽度限定词：byte / word / dword / qword / xmmword */
+        /* 宽度限定词：byte / word / dword / qword / xmmword / ymmword */
         const char *q = o->text;
         o->bits = 0;
         if (strncmp(q, "byte", 4) == 0) o->bits = 8;
@@ -160,6 +160,7 @@ static void parse_opnd(const char *raw, struct opnd *o)
         else if (strncmp(q, "qword", 5) == 0) o->bits = 64;
         else if (strncmp(q, "tword", 5) == 0) o->bits = 80;
         else if (strncmp(q, "xmmword", 7) == 0 || strncmp(q, "oword", 5) == 0) o->bits = 128;
+        else if (strncmp(q, "ymmword", 7) == 0) o->bits = 256;
         o->kind = OP_MEM;
         const char *e = strchr(br, ']');
         size_t n = e ? (size_t)(e - br + 1) : strlen(br);

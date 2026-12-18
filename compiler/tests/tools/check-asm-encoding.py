@@ -9,6 +9,8 @@
     GNU 目标文件的反汇编逐条比较 —— 覆盖 --elf 路径的指令形态
 用例表 tests/asm/encoding_cases.txt：位宽与立即数形式的组合；'!' 前缀 = 已知分歧
 已知分歧：mov [mem], imm64 —— GNU as 合成 movabs+store，内置只接受 imm32（编译器从不生成该形式）
+VEX 范围：AVX / AVX2 / FMA3（EVEX / AVX-512 未编码）；立即数 packed 移位的内存源形式 GNU as 选 EVEX，未纳入本对拍
+运行期 AVX2 / FMA 断言按 CPU 特性跳过（见 check-asm-func.py / check-inline-asm.py）；本对拍不跳过
 退出码：0 一致；1 有未解释差异
 """
 import os

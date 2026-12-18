@@ -12,6 +12,8 @@
   - --parse / --check / --obj / --shared 正常
   - 诊断：构造器/析构器/transform/from/override/iteration/abstract/泛型/extern/
     #align 组合/重复属性/非函数位置；体内 Mortise 语句由汇编器报错（带行号）
+  - AVX/AVX2/FMA3 运行期：SSE 之后的 ymm 夹具（vmovdqu/vpaddd/vaddps/vfmadd231ps/vzeroupper）；
+    /proc/cpuinfo 无 avx2/avx/fma 时跳过对应运行期断言，编译与编码对拍不跳过
 """
 import os
 import re
@@ -30,6 +32,18 @@ def run(args, cwd=ROOT):
 def write(path, text):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
+
+
+def cpu_has(flag):
+    """宿主机 CPU 特性：/proc/cpuinfo 的 flags 行；不可读时按不支持处理"""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("flags"):
+                    return flag in line.split(":", 1)[1].split()
+    except OSError:
+        return False
+    return False
 
 
 def disasm_lines(obj):
@@ -95,7 +109,7 @@ def main():
         else:
             report(p.returncode != 0 and (needle is None or needle in text), label, text.strip())
 
-    def compile_emit_run(label, src, want, extra_args=None, tag="run"):
+    def compile_emit_run(label, src, want, extra_args=None, tag="run", run_it=True):
         path = os.path.join(tmp, tag + ".mortise")
         write(path, src)
         args = [BIN, "--emit"] + (extra_args or []) + [path]
@@ -114,6 +128,9 @@ def main():
                  os.path.join(tmp, tag + ".o")])
         if l.returncode != 0:
             report(False, label + " --emit link", l.stderr.strip()[:300])
+            return
+        if not run_it:
+            report(True, label + " --emit 编译链接（运行期按 CPU 特性跳过）")
             return
         rr = subprocess.run([os.path.join(tmp, tag + ".elf")], capture_output=True)
         report(rr.returncode == want, label + " --emit 路径 exit %d" % want,
@@ -307,6 +324,151 @@ library namespace api;
     else:
         report(False, "#asm SSE packed 库单元 --emit", (pe.stdout + pe.stderr).strip()[:200])
 
+
+    # ---------------- AVX / AVX2 运行期（#asm，ymm 与 vzeroupper；CPU 特性守卫） ----------------
+    avx2_cpu = cpu_has("avx2") and cpu_has("avx")
+    avx_src = """#asm public void avx2_paddd(uptr out, uptr a, uptr b) {
+    vmovdqu ymm8, [rsi]
+    vmovdqu ymm9, [rdx]
+    vpaddd ymm10, ymm8, ymm9
+    vmovdqu [rdi], ymm10
+    vzeroupper
+    ret
+}
+#asm public void avx_addps(uptr out, uptr a, uptr b) {
+    vmovups ymm8, [rsi]
+    vmovups ymm9, [rdx]
+    vaddps ymm10, ymm8, ymm9
+    vmovups [rdi], ymm10
+    vzeroupper
+    ret
+}
+s32 main() {
+    s32[8] a; s32[8] b; s32[8] c;
+    a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;
+    a[4] = 5; a[5] = 6; a[6] = 7; a[7] = 8;
+    b[0] = 10; b[1] = 20; b[2] = 30; b[3] = 40;
+    b[4] = 50; b[5] = 60; b[6] = 70; b[7] = 80;
+    avx2_paddd((uptr)&c[0], (uptr)&a[0], (uptr)&b[0]);
+    if (c[0] != 11 || c[1] != 22 || c[2] != 33 || c[3] != 44) return 1;
+    if (c[4] != 55 || c[5] != 66 || c[6] != 77 || c[7] != 88) return 2;
+    f32[8] x; f32[8] y; f32[8] z;
+    x[0] = 1.0; x[1] = 2.0; x[2] = 3.0; x[3] = 4.0;
+    x[4] = 5.0; x[5] = 6.0; x[6] = 7.0; x[7] = 8.0;
+    y[0] = 0.5; y[1] = 0.5; y[2] = 0.5; y[3] = 0.5;
+    y[4] = 0.5; y[5] = 0.5; y[6] = 0.5; y[7] = 0.5;
+    avx_addps((uptr)&z[0], (uptr)&x[0], (uptr)&y[0]);
+    if (z[0] != 1.5 || z[1] != 2.5 || z[2] != 3.5 || z[3] != 4.5) return 3;
+    if (z[4] != 5.5 || z[5] != 6.5 || z[6] != 7.5 || z[7] != 8.5) return 4;
+    return 42;
+}
+"""
+    check_case("#asm AVX/AVX2 夹具 --check", avx_src, True)
+    path = os.path.join(tmp, "avx2.mortise")
+    write(path, avx_src)
+    p = run([BIN, "--elf", path, "-o", os.path.join(tmp, "avx2.elf")])
+    report(p.returncode == 0, "#asm AVX/AVX2 夹具 --elf 编译", (p.stdout + p.stderr).strip()[:200])
+    if p.returncode == 0:
+        if avx2_cpu:
+            rr = subprocess.run([os.path.join(tmp, "avx2.elf")], capture_output=True)
+            report(rr.returncode == 42, "#asm AVX/AVX2 夹具 --elf 运行 exit 42",
+                   "got %d" % rr.returncode)
+        else:
+            print("SKIP(asm-func): #asm AVX/AVX2 夹具 --elf 运行（CPU 无 avx2）")
+    compile_emit_run("#asm AVX/AVX2 夹具", avx_src, 42, tag="avx2", run_it=avx2_cpu)
+
+    # ---------------- FMA3 运行期（#asm，vfmadd231ps ymm；CPU 特性守卫） ----------------
+    fma_cpu = cpu_has("fma") and cpu_has("avx")
+    fma_src = """#asm public void fma_ps(uptr out, uptr a, uptr b, uptr c) {
+    vmovups ymm8, [rsi]
+    vmovups ymm9, [rdx]
+    vmovups ymm10, [rcx]
+    vfmadd231ps ymm10, ymm8, ymm9
+    vmovups [rdi], ymm10
+    vzeroupper
+    ret
+}
+s32 main() {
+    f32[8] a; f32[8] b; f32[8] c; f32[8] out;
+    a[0] = 1.0; a[1] = 2.0; a[2] = 3.0; a[3] = 4.0;
+    a[4] = 5.0; a[5] = 6.0; a[6] = 7.0; a[7] = 8.0;
+    b[0] = 0.5; b[1] = 0.5; b[2] = 0.5; b[3] = 0.5;
+    b[4] = 0.5; b[5] = 0.5; b[6] = 0.5; b[7] = 0.5;
+    c[0] = 1.0; c[1] = 1.0; c[2] = 1.0; c[3] = 1.0;
+    c[4] = 1.0; c[5] = 1.0; c[6] = 1.0; c[7] = 1.0;
+    fma_ps((uptr)&out[0], (uptr)&a[0], (uptr)&b[0], (uptr)&c[0]);
+    if (out[0] != 1.5 || out[1] != 2.0 || out[2] != 2.5 || out[3] != 3.0) return 1;
+    if (out[4] != 3.5 || out[5] != 4.0 || out[6] != 4.5 || out[7] != 5.0) return 2;
+    return 42;
+}
+"""
+    check_case("#asm FMA3 夹具 --check", fma_src, True)
+    path = os.path.join(tmp, "fma.mortise")
+    write(path, fma_src)
+    p = run([BIN, "--elf", path, "-o", os.path.join(tmp, "fma.elf")])
+    report(p.returncode == 0, "#asm FMA3 夹具 --elf 编译", (p.stdout + p.stderr).strip()[:200])
+    if p.returncode == 0:
+        if fma_cpu:
+            rr = subprocess.run([os.path.join(tmp, "fma.elf")], capture_output=True)
+            report(rr.returncode == 42, "#asm FMA3 夹具 --elf 运行 exit 42",
+                   "got %d" % rr.returncode)
+        else:
+            print("SKIP(asm-func): #asm FMA3 夹具 --elf 运行（CPU 无 fma/avx）")
+    compile_emit_run("#asm FMA3 夹具", fma_src, 42, tag="fma", run_it=fma_cpu)
+
+    # ---------------- AVX / AVX2 库单元：--obj / --shared / --emit ----------------
+    avx_lib_src = """package demo.avxlib;
+library namespace api;
+#asm public export void api_avx_add(uptr out, uptr a, uptr b) {
+    vmovdqu ymm8, [rsi]
+    vmovdqu ymm9, [rdx]
+    vpaddd ymm8, ymm8, ymm9
+    vmovdqu [rdi], ymm8
+    vzeroupper
+    ret
+}
+"""
+    avx_lib_path = os.path.join(tmp, "avxlib.mortise")
+    write(avx_lib_path, avx_lib_src)
+    avx_obj = os.path.join(tmp, "avxlib.o")
+    p = run([BIN, "--obj", avx_lib_path, "-o", avx_obj])
+    report(p.returncode == 0, "#asm AVX/AVX2 库单元 --obj 编译", (p.stdout + p.stderr).strip()[:200])
+    if p.returncode == 0:
+        dis = run(["objdump", "-d", "-M", "intel", avx_obj]).stdout
+        report(all(s in dis for s in ("vmovdqu ymm8,YMMWORD PTR [rsi]",
+                                       "vpaddd ymm8,ymm8,ymm9",
+                                       "vmovdqu YMMWORD PTR [rdi],ymm8")),
+               "--obj 目标含 ymm8/ymm9 的 AVX2 编码", dis[:300])
+    avx_so = os.path.join(tmp, "avxlib.lib")
+    p = run([BIN, "--shared", avx_lib_path, "-o", avx_so])
+    report(p.returncode == 0, "#asm AVX/AVX2 库单元 --shared 编译", (p.stdout + p.stderr).strip()[:200])
+    pe = run([BIN, "--emit", avx_lib_path])
+    if pe.returncode == 0:
+        s_path = os.path.join(tmp, "avxlib.s")
+        write(s_path, pe.stdout)
+        pg = run(["gcc", "-c", s_path, "-o", os.path.join(tmp, "avxlib_gcc.o")])
+        report(pg.returncode == 0, "#asm AVX/AVX2 --emit 文本交 GNU as 汇编", pg.stderr.strip()[:300])
+    else:
+        report(False, "#asm AVX/AVX2 库单元 --emit", (pe.stdout + pe.stderr).strip()[:200])
+
+
+    # ---------------- AVX / AVX2 在 PE 路径（--target windows 共用同一汇编器） ----------------
+    win_avx_src = """package demo.avxwin;
+#asm public void win_avx() {
+    vmovdqu ymm8, [rsp]
+    vmovdqu ymm9, [rsp]
+    vpaddd ymm8, ymm8, ymm9
+    vzeroupper
+    ret
+}
+s32 main() { win_avx(); return 42; }
+"""
+    win_avx_path = os.path.join(tmp, "avxwin.mortise")
+    write(win_avx_path, win_avx_src)
+    pe_win = os.path.join(tmp, "avxwin.exe")
+    p = run([BIN, "--elf", "--target", "windows", win_avx_path, "-o", pe_win])
+    report(p.returncode == 0, "#asm AVX/AVX2 --target windows --elf 编译",
+           (p.stdout + p.stderr).strip()[:200])
 
     # ---------------- export：C 调用方链接运行 ----------------
     exp_src = """#asm export u64 asm_add(u64 a, u64 b) { mov rax, rdi; add rax, rsi; ret }

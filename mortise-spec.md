@@ -1797,17 +1797,22 @@ public u64 rdmsr_low(u32 msr) { mov ecx, edi; rdmsr; ret }
 | SSE 浮点转换 | `cvtdq2ps`/`cvtps2dq`/`cvttps2dq`/`cvtdq2pd`/`cvtpd2dq`/`cvttpd2dq`/`cvtps2pd`/`cvtpd2ps`/`cvtsd2ss`/`cvtss2sd`；`cvtsi2ss`/`cvtsi2sd`（xmm, r/m32 / r/m64）；`cvtsd2si`/`cvttsd2si`/`cvtss2si`/`cvttss2si`（r32/r64, xmm/m） |
 | packed 整数（SSE2 / SSSE3 / SSE4.1） | `paddb/w/d/q`、`psubb/w/d/q`；`pmullw`/`pmulhw`/`pmulhuw`/`pmulld`/`pmaddwd`/`pmuludq`；`pavgb`/`pavgw`；`pabsb`/`pabsw`/`pabsd`；`psadbw`；`pcmpeqb/w/d/q`、`pcmpgtb/w/d/q`；`pminub`/`pminsw`/`pminuw`/`pminsb`/`pminsd`/`pminud`；`pmaxub`/`pmaxsw`/`pmaxuw`/`pmaxsb`/`pmaxsd`/`pmaxud`；`packsswb`/`packssdw`/`packuswb`/`packusdw`；`punpcklbw/lwd/ldq/lqdq` 与 `punpckhbw/hwd/hdq/hqdq`；`pand`/`pandn`/`por`/`pxor`；`ptest`、`pmovmskb` |
 | packed 移位 / 提取 / 插入 | `psllw/d/q`、`psrlw/d/q`、`psraw`/`psrad`（`xmm, xmm/m128` 与 `xmm, imm8` 两种形式）；`pslldq`/`psrldq`（xmm, imm8）；`pextrw`/`pextrb`/`pextrd`/`pextrq`（r/m, xmm, imm8）；`pinsrw`/`pinsrb`/`pinsrd`/`pinsrq`（xmm, r/m, imm8） |
-| 内存操作数 | 既有 `[reg]` / `[reg ± imm]` / `[reg + index*scale + disp]` / `[rip + sym]`；固定宽度前缀 `byte ptr` / `word ptr` / `dword ptr` / `qword ptr` / `xmmword ptr`（别名 `oword ptr`，128 位） |
+| AVX / VEX 浮点（第二批） | `vmovaps`/`vmovapd`/`vmovups`/`vmovupd`、`vmovss`/`vmovsd`（load / store 与 3 操作数 merge）；`vadd`/`vsub`/`vmul`/`vdiv`/`vmin`/`vmax` 的 `ps`/`pd`/`ss`/`sd`；`vsqrtps`/`vsqrtpd`/`vsqrtss`/`vsqrtsd`、`vrcpps`/`vrcpss`、`vrsqrtps`/`vrsqrtss`；`vandps`/`vandpd`/`vandnps`/`vandnpd`/`vorps`/`vorpd`/`vxorps`/`vxorpd`；`vcmpps`/`vcmppd`/`vcmpss`/`vcmpsd`（imm8）；`vucomiss`/`vucomisd`/`vcomiss`/`vcomisd`；`vroundps`/`vroundpd`/`vroundss`/`vroundsd`（imm8）；`vshufps`/`vshufpd`、`vunpcklps`/`vunpckhps`/`vunpcklpd`/`vunpckhpd`、`vmovmskps`/`vmovmskpd`、`vinsertps`、`vdpps`/`vdppd` |
+| AVX / VEX 转换（第二批） | `vcvtdq2ps`/`vcvtps2dq`/`vcvttps2dq`/`vcvtdq2pd`/`vcvtpd2dq`/`vcvttpd2dq`/`vcvtps2pd`/`vcvtpd2ps`；`vcvtsd2ss`/`vcvtss2sd`；`vcvtsi2ss`/`vcvtsi2sd`（r32/r64 源）；`vcvtsd2si`/`vcvttsd2si`/`vcvtss2si`/`vcvttss2si`（r32/r64 目的） |
+| AVX2 packed 整数（第二批） | `vpaddb/w/d/q`、`vpsubb/w/d/q`、`vpmullw`/`vpmulhw`/`vpmulhuw`/`vpmuludq`/`vpmulld`/`vpmuldq`、`vpmaddwd`、`vpavgb/w`、`vpabsb/w/d`、`vpsadbw`、`vpcmpeqb/w/d/q`、`vpcmpgtb/w/d/q`、`vpmin*`/`vpmax*`、`vpack*`/`vpunpck*`、`vpand`/`vpandn`/`vpor`/`vpxor`、`vptest`、`vtestps`/`vtestpd`、`vpmovmskb`、`vpsllw/d/q`/`vpsrlw/d/q`/`vpsraw`/`vpsrad`（imm8 与 xmm 计数形式）、`vpslldq`/`vpsrldq`、`vpextr*`/`vpinsr*`、`vpshufd`/`vpshufhw`/`vpshuflw`、`vpshufb`、`vpalignr`、`vpermq`/`vpermd`/`vpermpd`/`vpermps`、`vpsllvd`/`vpsrlvd`/`vpsravd`、`vpbroadcastb/w/d/q` |
+| AVX / AVX2 传送 / 混排（第二批） | `vmovdqa`/`vmovdqu`（xmm/ymm）、`vmovd`/`vmovq`（VEX 形式）、`vbroadcastss`/`vbroadcastsd`、`vperm2f128`/`vperm2i128`、`vinsertf128`/`vinserti128`、`vextractf128`/`vextracti128`、`vpermilps`/`vpermilpd`（imm8 与变量形式）、`vblendps`/`vblendpd`、`vblendvps`/`vblendvpd`（第 4 操作数显式 mask 寄存器）、`vpblendd`/`vpblendw`、`vzeroupper`/`vzeroall`、`vldmxcsr`/`vstmxcsr`、`vlddqu`、`vmovntdq`/`vmovntps`/`vmovntpd`/`vmovntdqa` |
+| FMA3（第二批） | `vfmadd132/213/231`、`vfmsub132/213/231`、`vfnmadd132/213/231`、`vfnmsub132/213/231` 的 `ps`/`pd`/`ss`/`sd`（3 操作数 NDS）；`vfmaddsub132/213/231ps/pd`、`vfmsubadd132/213/231ps/pd` |
+| 内存操作数 | 既有 `[reg]` / `[reg ± imm]` / `[reg + index*scale + disp]` / `[rip + sym]`；固定宽度前缀 `byte ptr` / `word ptr` / `dword ptr` / `qword ptr` / `xmmword ptr`（别名 `oword ptr`，128 位）/ `ymmword ptr`（256 位） |
 
-编码与 GNU as 逐字节一致：`tests/asm/encoding_cases.txt` 同时比较 ET_REL 的 `.text` 字节（重定位字段按重定位窗口掩码）、`.text` 重定位（偏移 / 类型 / 加数）与 ET_EXEC 反汇编形态；`xmm0..xmm15` 全部支持（REX.R / REX.B / REX.X），`66` / `F2` / `F3` 强制前缀、`0F` / `0F38` / `0F3A` 转义、ModRM / SIB / disp 与 imm8 / imm16 / imm32 尾部的两遍计量与编码路径一致；`[rip + sym]` 后随立即数字节时位移按指令末尾计算。唯一已知编码分歧是 `mov [mem], imm64` 形式（GNU as 合成 movabs+store，内置只接受 imm32；编译器不生成该形式）。`--emit` 文本路径由 GNU as 自然汇编。GNU as 的 Intel 语法没有 `int $0x80` 与裸 `sysret` 拼写：需要同时走 `--emit` 时写 `int 0x80` 与 `sysretq`。内置汇编器对 `#asm` 原文中的 `#` 行注释与 `;` 语句分隔同样识别；汇编错误信息附带生成文本的行号。
+编码与 GNU as 逐字节一致：`tests/asm/encoding_cases.txt` 同时比较 ET_REL 的 `.text` 字节（重定位字段按重定位窗口掩码）、`.text` 重定位（偏移 / 类型 / 加数）与 ET_EXEC 反汇编形态；`xmm0..xmm15` 全部支持（REX.R / REX.B / REX.X），`66` / `F2` / `F3` 强制前缀、`0F` / `0F38` / `0F3A` 转义、ModRM / SIB / disp 与 imm8 / imm16 / imm32 尾部的两遍计量与编码路径一致；`[rip + sym]` 后随立即数字节时位移按指令末尾计算。第二批新增 `ymm0..ymm15` 与 VEX 2 字节 / 3 字节前缀（map 0F / 0F38 / 0F3A、pp none / 66 / F3 / F2、W 与 L 位、R / X / B / vvvv 反码；2 字节仅在 map 0F、W=0、X=B=0 时选用，其余 3 字节，与 GNU as 一致），支持三操作数 NDS、四操作数 imm8 / mask 与内存操作数形式；`tests/asm/encoding_cases.txt` 当前 1040 条一致、1 条已知编码分歧是 `mov [mem], imm64` 形式（GNU as 合成 movabs+store，内置只接受 imm32；编译器不生成该形式）。`--emit` 文本路径由 GNU as 自然汇编。GNU as 的 Intel 语法没有 `int $0x80` 与裸 `sysret` 拼写：需要同时走 `--emit` 时写 `int 0x80` 与 `sysretq`。内置汇编器对 `#asm` 原文中的 `#` 行注释与 `;` 语句分隔同样识别；汇编错误信息附带生成文本的行号。
 
 ### 25.5 限制与待确认
 
 - 本批次不做 `asm()` / `asmVoid()` 内建函数、`mortise.arch.x86_64` 模块、IDT / GDT / TSS 构造帮助与内联汇编寄存器约束
 - 不做自动 clobber / callee-saved 保存、自动栈对齐与异常清理；原始体中的异常 / 返回路径由作者负责
-- 内置汇编器已支持 §25.4 表内指令；未编码 AVX / VEX（`ymm`、三操作数 `v*` 形式与 VEX / EVEX 前缀）、AVX2 / FMA / AVX-512、APX 与表外指令只可经 `--emit` 交 GNU as。packed 算术 / 混排的 128 位内存操作数按硬件要求对齐（与 GNU as 生成的编码一致；汇编器不插入对齐填充）。`--target windows` 上的 `#asm` 仍按 SysV 寄存器约定书写，Windows ABI 适配不在本批次（见 docs/15）
+- 内置汇编器已支持 §25.4 表内指令（含 AVX / AVX2 / FMA3 的 VEX 形式）；未编码 EVEX / AVX-512（含 `zmm0..zmm31`、掩码寄存器 `k0..k7` 与 `vexpand` 等 AVX-512 指令）、APX、AES / SHA / BMI 与表外指令，这些只可经 `--emit` 交 GNU as。packed 算术 / 混排的内存操作数按硬件要求对齐（汇编器不插入对齐填充）；`vmovd xmm, xmm` 形式 GNU as 选择 EVEX，内置汇编器未接受；立即数 packed 移位的内存源形式 GNU as 选择 EVEX，内置汇编器按 VEX 编码（语义等价、字节不同，编码对拍不含该形式）。`--target windows` 上的 `#asm` 仍按 SysV 寄存器约定书写，Windows ABI 适配不在本批次（见 docs/15）
 - 注释语法为 `#` 行注释、`/* */` 块注释与行首 `//` 整行注释；行内 `//` 与其它汇编方言不在规范内，原文其它部分逐字保留
-- 待确认：`#asm` 函数是否允许 `#align` 的专门对齐指令序列（当前拒绝）；内置汇编器下一批（AVX / VEX / AVX2 / FMA / AVX-512 等表外指令）的范围与优先级；跨目标（Tenon / Windows）的 `#asm` 约定属性
+- 待确认：`#asm` 函数是否允许 `#align` 的专门对齐指令序列（当前拒绝）；内置汇编器下一批（EVEX / AVX-512、APX、AES / SHA / BMI、FMA4 / XOP 与表外 AVX / AVX2 指令）的范围与优先级；跨目标（Tenon / Windows）的 `#asm` 约定属性
 
 ---
 
@@ -1936,13 +1941,13 @@ asm { 原始汇编文本 }
 - 其他候选格式 **不采纳**：`!asm { ... }`、`[asm] { ... }`、`::asm { ... }`、`asm:: { ... }`、`<asm> { ... }` 均保持解析错误，不产生内联汇编语句
 - `{ ... }` 内是原始汇编文本，规则同 `#asm`：以换行或 `;` 分隔指令/标签；`#` 到行尾为行注释，`/* */` 为可跨行块注释，行首（允许前导空白）的 `//` 为整行注释；字符串与注释内的花括号不参与配对
 - 原文中写 Mortise 语句（如 `x = x + 1;`）不按 Mortise 语法解析，由汇编器报 `unknown instruction` 并带生成文本行号
-- 文本中可写内置汇编器支持的指令与操作数（第 25.4 节：通用整数 / 分支 / 标量 SSE、`in`/`out`、`rdmsr`/`wrmsr`、`cpuid`/`rdtsc`、`cli`/`sti`/`hlt`、`lgdt`/`lidt`/`ltr`/`iretq`/`int`、`invlpg`、`mov crN`、`mov sreg`、`swapgs`/`sysret`、`pushfq`/`popfq`/`pause` 等特权指令，以及屏障 / 缓存 / 预取、`bswap` / `popcnt` / `lzcnt` / `tzcnt` / `bsf` / `bsr`、`bt*`、`rol` / `ror`、`shld` / `shrd`、完整 `cmovcc` / `setcc` / `jcc` 条件别名、`movbe` / `movnti` / `rdrand` / `rdseed`、SSE / SSE2 / SSSE3 / SSE4 的 xmm packed 指令与转换；内存操作数 `[reg]`、`[reg ± imm]`、`[reg + index*scale + disp]`、`[rip + sym]`，宽度前缀含 `xmmword ptr` / `oword ptr`）。**AVX / VEX（`ymm` 与三操作数 `v*`）、AVX2 / FMA / AVX-512、APX 等尚未编码**；这些指令目前只能经 `--emit` 交 GNU as（见第 25.5 节与 docs/15 待确认）
+- 文本中可写内置汇编器支持的指令与操作数（第 25.4 节：通用整数 / 分支 / 标量 SSE、`in`/`out`、`rdmsr`/`wrmsr`、`cpuid`/`rdtsc`、`cli`/`sti`/`hlt`、`lgdt`/`lidt`/`ltr`/`iretq`/`int`、`invlpg`、`mov crN`、`mov sreg`、`swapgs`/`sysret`、`pushfq`/`popfq`/`pause` 等特权指令，以及屏障 / 缓存 / 预取、`bswap` / `popcnt` / `lzcnt` / `tzcnt` / `bsf` / `bsr`、`bt*`、`rol` / `ror`、`shld` / `shrd`、完整 `cmovcc` / `setcc` / `jcc` 条件别名、`movbe` / `movnti` / `rdrand` / `rdseed`、SSE / SSE2 / SSSE3 / SSE4 的 xmm packed 指令与转换、AVX / AVX2 / FMA3 的 VEX 指令（`ymm0..ymm15`，见 §25.4 第二批）；内存操作数 `[reg]`、`[reg ± imm]`、`[reg + index*scale + disp]`、`[rip + sym]`，宽度前缀含 `xmmword ptr` / `oword ptr` / `ymmword ptr`）。**EVEX / AVX-512（`zmm` / `k` 掩码）、APX、AES / SHA / BMI 等尚未编码**；这些指令目前只能经 `--emit` 交 GNU as（见第 25.5 节与 docs/15 待确认）
 
 ### 28.2 访问 Mortise 变量、全局数据与块内标签
 
 - **局部变量 / 形参（含 `this`）**：文本中 `[name]`，`name` 是当前语句位置可见的局部变量或形参时，改写为其栈槽地址 `[rbp±off]`（槽位按编译器布置；局部变量可写 `[name ± 立即数]`）。局部变量始终在栈槽，块前后都由编译器从槽读写
 - **全局数据**：`name` 不是局部/形参，但匹配当前可见的全局数据时，改写为数据符号的 RIP 相对形式 `[rip + sym]`。可见范围：`export` 数据（简单名）、`extern` 数据（简单名）、同一 `(package, namespace)` 的命名空间全局数据、同一源文件的文件局部全局数据；`sym` 是实际发射符号（`export`/`extern` 为简单名，命名空间 / 文件局部按 mangle 结果）
-- **寄存器优先**：`[name]` 的 `name` 是寄存器名（`rax`/`eax`/`r8`…、`xmm0`…、`rip` 等）时按寄存器原样交给汇编器，不按变量解析；其它寄存器与内存操作数写法照第 25.4 节的现有语法
+- **寄存器优先**：`[name]` 的 `name` 是寄存器名（`rax`/`eax`/`r8`…、`xmm0`…、`ymm0`…、`rip` 等）时按寄存器原样交给汇编器，不按变量解析；其它寄存器与内存操作数写法照第 25.4 节的现有语法
 - **解析失败**：`[name]` 既不是可见局部/形参，也不是可见全局数据时，编译期报错并带函数名与源行号（如 `inline asm in function 'f' line N: unknown operand '[x]' (...)`）；`[rip + sym]` 等已完整书写的符号形式原样保留；含 `$` / `.` 的非普通标识符也不按变量解析，交汇编器按符号处理
 - **块内标签**：语句块内可在独占一行（忽略前导空白，可跟 `#` 注释或 `;`）写 `name:` 定义块局部标签；同块重名报错。块内 `jmp name` / 条件跳转 / `call name` / `loop* name` 中引用本块定义的标签时，改写为唯一符号 `__iasm$<块号>$<name>`；标签只在本块可见，不泄漏到其它函数或其它内联汇编块，不同块可同名
 - **其他符号**：`call 导出函数名` / `extern` 声明的简单名、`[rip + sym]` 里的全局符号照常写；非 `export` / `extern` 的 Mortise 函数符号带 mangle/签名，不能直接写 Mangling 后的 Mortise 函数名（需要从内联汇编调用时，用 `export` / `extern` 简单名或块内标签）；未知符号由汇编器报 `undefined symbol`
@@ -1950,7 +1955,7 @@ asm { 原始汇编文本 }
 
 ### 28.3 破坏 / 屏障契约
 
-- 内联汇编语句视为对 **caller-saved 寄存器（`rax`、`rcx`、`rdx`、`rsi`、`rdi`、`r8`–`r11` 与 `xmm0`–`xmm15`）、标志位和内存** 的破坏；编译器不把活跃值放在这些寄存器里跨块保留（局部值在栈槽，块后重新从槽读，块前写入 `[name]` 的值块内可见，块内写入的值块后可见）
+- 内联汇编语句视为对 **caller-saved 寄存器（`rax`、`rcx`、`rdx`、`rsi`、`rdi`、`r8`–`r11` 与 `xmm0`–`xmm15` / `ymm0`–`ymm15`）、标志位和内存** 的破坏；编译器不把活跃值放在这些寄存器里跨块保留（局部值在栈槽，块后重新从槽读，块前写入 `[name]` 的值块内可见，块内写入的值块后可见）
 - **callee-saved 寄存器（`rbx`、`rbp`、`r12`–`r15`）** 由作者按 SysV 自行保持（可在块内 `push` / `pop`）；编译器不自动保存 / 恢复
 - **`rbp` / `rsp` 归编译器所有**：修改它们（包括破坏栈对齐或帧链）为未定义行为；块内使用 `push` / `pop` 时作者需自行配对并保持调用点栈对齐
 - 宿主函数继续正常生成序言 / 尾声 / 清理帧 / 异常 handler；内联汇编块本身不生成 prologue / epilogue，也不自动处理拥有型局部对象的析构
@@ -1965,4 +1970,4 @@ asm { 原始汇编文本 }
 - **`--freestanding`**：生成文本（含内联汇编原文）照常做运行时符号扫描；原文中按名字引用的运行时符号（如 `call __alloc`）计入并报错，注释内的不计
 - **`--target windows`**：解析 / 语义 / `--check` / PE 构建路径不回归；内联汇编原文仍按 SysV 约定书写（与 `#asm` 同，不做 win64 ABI 自动适配）
 - **`--check`**：只做语法与语义检查，不解析原始汇编文本；`[name]` 解析、块内标签重名、未知指令 / 汇编错误在 `--emit` / `--elf` / `--obj` / `--shared` 的码生或汇编阶段报告（`[name]` / 重复标签为码生诊断，带函数名与源行号；汇编器错误带生成文本行号）
-- **限制**：内置汇编器已支持 packed SSE（SSE / SSE2 / SSSE3 / SSE4，`xmm0..xmm15`，见 §25.4）；AVX / VEX（`ymm`、三操作数 `v*`）、AVX2 / FMA / AVX-512 与 APX 等表外指令未编码（待确认清单见 docs/15 §7.3）；无寄存器约束 / 自动 clobber 声明、无自动栈对齐与 callee-saved 保存；`[name]` 只覆盖局部/形参/`this` 与全局数据，不支持字段 / 数组下标 / 复合表达式；块内标签不同于全局符号，不能跨块或跨函数引用；GC 文本引用限制见上；数据流检查不感知 asm 内存副作用（见 §28.3）
+- **限制**：内置汇编器已支持 packed SSE（SSE / SSE2 / SSSE3 / SSE4，`xmm0..xmm15`）与 AVX / AVX2 / FMA3 的 VEX 形式（`ymm0..ymm15`，见 §25.4）；EVEX / AVX-512（`zmm` / `k` 掩码）、APX、AES / SHA / BMI 与表外指令未编码（待确认清单见 docs/15 §7.3）；无寄存器约束 / 自动 clobber 声明、无自动栈对齐与 callee-saved 保存；`[name]` 只覆盖局部/形参/`this` 与全局数据，不支持字段 / 数组下标 / 复合表达式；块内标签不同于全局符号，不能跨块或跨函数引用；GC 文本引用限制见上；数据流检查不感知 asm 内存副作用（见 §28.3）
