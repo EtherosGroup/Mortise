@@ -2,11 +2,13 @@
 """内置汇编器与 GNU as 的编码一致性回归（每轮 make test）
 
 同一段汇编两路产出：内置汇编器（tests/elf_asm_harness.c + src/elf.c）与 GNU as（gcc -c）
-两侧都用 objdump -d 反汇编，归一化地址、字节码与重定位注释后逐条比较助记符与操作数
-判定口径：check-asm-parity.py 比「是否接受」，本脚本比「编出的字节」
-用例表 tests/asm/encoding_cases.txt：位宽与立即数形式的组合；`!` 前缀 = 已知分歧
-已知分歧：cmp byte ptr [mem], imm8 曾编成 0x83（dword ptr）而非 0x80，
-由 sys::getenv 的 '=' 判断暴露
+比较分两层：
+  - ET_REL 目标文件：.text 字节（重定位字段按重定位记录窗口掩码后逐字节比较）与
+    .text 重定位（偏移、类型、加数）逐条比较 —— 覆盖 --obj 路径与两遍计量的长度
+  - ET_EXEC 可执行 ELF：objdump 反汇编的助记符与操作数（归一化地址、字节、rip 位移）与
+    GNU 目标文件的反汇编逐条比较 —— 覆盖 --elf 路径的指令形态
+用例表 tests/asm/encoding_cases.txt：位宽与立即数形式的组合；'!' 前缀 = 已知分歧
+已知分歧：mov [mem], imm64 —— GNU as 合成 movabs+store，内置只接受 imm32（编译器从不生成该形式）
 退出码：0 一致；1 有未解释差异
 """
 import os
@@ -25,6 +27,16 @@ PROLOGUE = ("    .intel_syntax noprefix\n    .global _start\n_start:\n"
 EPILOGUE = "    mov edi, 0\n    mov eax, 60\n    syscall\n"
 
 ADDR_BYTES = re.compile(r"^\s*[0-9a-f]+:\s+(?:[0-9a-f]{2}\s+)+\s*")
+RELOC_LINE = re.compile(r"^([0-9a-fA-F]+)\s+(R_X86_64_\w+)\s+(.*)$")
+RELOC_ADDEND = re.compile(r"([+-])0x([0-9a-fA-F]+)$")
+RELOC_WIDTH = {
+    "R_X86_64_64": 8,
+    "R_X86_64_PC32": 4,
+    "R_X86_64_PLT32": 4,
+    "R_X86_64_32": 4,
+    "R_X86_64_32S": 4,
+    "R_X86_64_GOTPCREL": 4,
+}
 
 
 def build_harness():
@@ -36,9 +48,48 @@ def build_harness():
         sys.exit(1)
 
 
+def section_bytes(obj, sec):
+    out = obj + "." + sec.lstrip(".") + ".bin"
+    p = subprocess.run(["objcopy", "-O", "binary", "--only-section=" + sec, obj, out],
+                       capture_output=True)
+    if p.returncode != 0 or not os.path.exists(out):
+        return None
+    with open(out, "rb") as fh:
+        data = fh.read()
+    os.unlink(out)
+    return data
+
+
+def relocations(obj):
+    """[.text] 段的 (偏移, 类型, 加数)；无该段重定位时为空表"""
+    p = subprocess.run(["objdump", "-r", obj], capture_output=True, text=True)
+    if p.returncode != 0:
+        return None
+    out = []
+    in_text = False
+    for line in p.stdout.splitlines():
+        if line.startswith("RELOCATION RECORDS FOR"):
+            in_text = "[.text]" in line
+            continue
+        if not in_text:
+            continue
+        m = RELOC_LINE.match(line.strip())
+        if not m:
+            continue
+        off = int(m.group(1), 16)
+        typ = m.group(2)
+        val = m.group(3)
+        a = RELOC_ADDEND.search(val)
+        addend = 0
+        if a:
+            addend = int(a.group(2), 16) * (-1 if a.group(1) == "-" else 1)
+        out.append((off, typ, addend))
+    return sorted(out)
+
+
 def disasm(obj):
-    p = subprocess.run(["objdump", "-d", "--no-show-raw-insn", "-M", "intel", obj],
-                       capture_output=True, text=True)
+    """归一化反汇编：去掉地址与字节码，rip 位移归一为 rip+?"""
+    p = subprocess.run(["objdump", "-d", "-M", "intel", obj], capture_output=True, text=True)
     if p.returncode != 0:
         return None
     out = []
@@ -46,37 +97,76 @@ def disasm(obj):
         m = ADDR_BYTES.match(line)
         if not m:
             continue
-        ins = line[m.end():]
-        ins = ins.split("#")[0].strip()
+        ins = line[m.end():].split("#")[0].strip()
+        ins = re.sub(r"rip[+-]0x[0-9a-f]+", "rip+?", ins)
         if ins:
             out.append(ins)
     return out
+
+
+def compare_bytes(builtin, gnu, rels):
+    """比较 .text 字节；重定位字段窗口内的字节依赖 ET_REL 写加数约定，跳过"""
+    if len(builtin) != len(gnu):
+        return ("编码长度不一致", "内置 %d 字节 / GNU %d 字节" % (len(builtin), len(gnu)))
+    masked = bytearray(len(gnu))
+    for off, typ, _ in rels:
+        w = RELOC_WIDTH.get(typ, 4)
+        for k in range(w):
+            if off + k < len(masked):
+                masked[off + k] = 1
+    for i in range(len(gnu)):
+        if masked[i]:
+            continue
+        if builtin[i] != gnu[i]:
+            return ("编码不一致", "偏移 0x%x：内置 0x%02x / GNU 0x%02x" %
+                    (i, builtin[i], gnu[i]))
+    return None
 
 
 def one(ins):
     os.makedirs(WORK, exist_ok=True)
     s_path = os.path.join(WORK, "case.s")
     with open(s_path, "w", encoding="utf-8") as fh:
-        fh.write(PROLOGUE + "    " + ins + "\n" + EPILOGUE)
+        # 用例行放进 #asm 标记区间：replace_hlt 不替换区间内的 hlt，编码与 GNU as 可比
+        fh.write(PROLOGUE + "# MORTISE_ASM_BEGIN\n    " + ins + "\n# MORTISE_ASM_END\n" + EPILOGUE)
     elf = os.path.join(WORK, "case.elf")
+    obj_b = os.path.join(WORK, "case_b.o")
+    obj_g = os.path.join(WORK, "case_g.o")
     h = subprocess.run([HARNESS, s_path, elf], capture_output=True)
     if h.returncode != 0:
         return ("内置拒绝", h.stderr.decode("utf-8", "replace").strip()[:80])
-    g = subprocess.run(["gcc", "-c", s_path, "-o", os.path.join(WORK, "case.o")], capture_output=True)
+    hb = subprocess.run([HARNESS, "--obj", s_path, obj_b], capture_output=True)
+    if hb.returncode != 0:
+        return ("内置 --obj 拒绝", hb.stderr.decode("utf-8", "replace").strip()[:80])
+    g = subprocess.run(["gcc", "-c", s_path, "-o", obj_g], capture_output=True)
     if g.returncode != 0:
         return ("GNU as 拒绝", g.stderr.decode("utf-8", "replace").strip()[:80])
+    # ET_REL：字节与重定位逐条比较
+    bt = section_bytes(obj_b, ".text")
+    gt = section_bytes(obj_g, ".text")
+    if bt is None or gt is None:
+        return ("读取 .text 失败", "")
+    br = relocations(obj_b)
+    gr = relocations(obj_g)
+    if br is None or gr is None:
+        return ("读取重定位失败", "")
+    if br != gr:
+        return ("重定位不一致", "内置 %s / GNU %s" % (br, gr))
+    r = compare_bytes(bt, gt, gr)
+    if r:
+        return r
+    # ET_EXEC：助记符与操作数（rip 位移已归一）
     builtin = disasm(elf)
-    gnu = disasm(os.path.join(WORK, "case.o"))
+    gnu = disasm(obj_g)
     if builtin is None or gnu is None:
         return ("反汇编失败", "")
     if builtin != gnu:
-        # 只报第一条差异
         n = max(len(builtin), len(gnu))
         for i in range(n):
             a = builtin[i] if i < len(builtin) else "<缺>"
             b = gnu[i] if i < len(gnu) else "<缺>"
             if a != b:
-                return ("编码不一致", f"内置: {a}  /  GNU: {b}")
+                return ("反汇编形态不一致", "内置: %s  /  GNU: %s" % (a, b))
     return None
 
 

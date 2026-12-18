@@ -175,6 +175,32 @@ s32 main() {
 """
     both_paths("asm { } 与 asm(\"...\") 内建消歧", "builtin", [builtin_src], 39, ["--stdlib", STDLIB])
 
+    sse_src = """package t;
+s32 main() {
+    s32[4] a;
+    s32[4] b;
+    s32[4] c;
+    a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;
+    b[0] = 10; b[1] = 20; b[2] = 30; b[3] = 40;
+    s32* pa = &a[0];
+    s32* pb = &b[0];
+    s32* pc = &c[0];
+    asm {
+        mov rax, [pa]
+        movdqu xmm8, [rax]
+        mov rax, [pb]
+        movdqu xmm9, [rax]
+        paddd xmm8, xmm9
+        mov rax, [pc]
+        movdqu [rax], xmm8
+    }
+    if (c[0] != 11 || c[1] != 22 || c[2] != 33 || c[3] != 44) return 1;
+    return 42;
+}
+"""
+    both_paths("SSE packed 内联 asm（xmm8/xmm9、movdqu、paddd）", "ssepack", [sse_src], 42)
+
+
     # ---------------- 负例：语法位置 ----------------
     check_parse_err("表达式位置 asm { ... } 解析错误",
                     "package t;\ns32 main() { s32 x = 1; x = asm { mov eax, 1 }; return x; }\n", "expr_pos")

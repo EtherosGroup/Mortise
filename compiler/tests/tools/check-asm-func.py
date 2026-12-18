@@ -192,6 +192,122 @@ s32 main() {
                "got %d" % rr.returncode)
     compile_emit_run("#asm 顶层函数/类方法", runtime_src, 42, tag="runtime")
 
+    # ---------------- SSE packed 运行期（#asm，xmm8..15 与内存形式） ----------------
+    sse_src = """#asm public void sse_paddd(uptr out, uptr a, uptr b) {
+    movdqu xmm8, [rsi]
+    movdqu xmm9, [rdx]
+    movdqa xmm10, xmm8
+    paddd xmm8, xmm9
+    movdqu [rdi], xmm8
+    pshufd xmm15, xmm8, 0x4E
+    movdqu [rdi + 16], xmm15
+    ret
+}
+#asm public void sse_addps(uptr out, uptr a, uptr b) {
+    movups xmm12, [rsi]
+    movups xmm13, [rdx]
+    addps xmm12, xmm13
+    movups [rdi], xmm12
+    ret
+}
+s32 main() {
+    s32[8] c;
+    s32[4] a;
+    s32[4] b;
+    a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;
+    b[0] = 10; b[1] = 20; b[2] = 30; b[3] = 40;
+    sse_paddd((uptr)&c[0], (uptr)&a[0], (uptr)&b[0]);
+    if (c[0] != 11 || c[1] != 22 || c[2] != 33 || c[3] != 44) return 1;
+    if (c[4] != 33 || c[5] != 44 || c[6] != 11 || c[7] != 22) return 2;
+    f32[4] x; f32[4] y; f32[4] z;
+    x[0] = 1.0; x[1] = 2.0; x[2] = 3.0; x[3] = 4.0;
+    y[0] = 0.5; y[1] = 0.5; y[2] = 0.5; y[3] = 0.5;
+    sse_addps((uptr)&z[0], (uptr)&x[0], (uptr)&y[0]);
+    if (z[0] != 1.5 || z[1] != 2.5 || z[2] != 3.5 || z[3] != 4.5) return 3;
+    return 42;
+}
+"""
+    check_case("#asm SSE packed 夹具 --check", sse_src, True)
+    path = os.path.join(tmp, "sse.mortise")
+    write(path, sse_src)
+    p = run([BIN, "--elf", path, "-o", os.path.join(tmp, "sse.elf")])
+    report(p.returncode == 0, "#asm SSE packed 夹具 --elf 编译", (p.stdout + p.stderr).strip()[:200])
+    if p.returncode == 0:
+        rr = subprocess.run([os.path.join(tmp, "sse.elf")], capture_output=True)
+        report(rr.returncode == 42, "#asm SSE packed 夹具 --elf 运行 exit 42",
+               "got %d" % rr.returncode)
+    compile_emit_run("#asm SSE packed 夹具", sse_src, 42, tag="sse")
+
+    # ---------------- SSE packed 运行期（RIP 相对 + imm8 尾部，对齐数据） ----------------
+    sse_rip_src = """#asm public void sse_rip_tail(uptr out) {
+    pxor xmm10, xmm10
+    movdqu xmm8, [rip + .Lvec]
+    pshufd xmm9, [rip + .Lvec], 0x4E
+    pinsrw xmm10, [rip + .Lvec], 0
+    movdqu [rdi], xmm8
+    movdqu [rdi + 16], xmm9
+    movdqu [rdi + 32], xmm10
+    ret
+    .p2align 4
+.Lvec:
+    .quad 17179869187
+    .quad 8589934593
+}
+s32 main() {
+    s32[12] out;
+    sse_rip_tail((uptr)&out[0]);
+    if (out[0] != 3 || out[1] != 4 || out[2] != 1 || out[3] != 2) return 1;
+    if (out[4] != 1 || out[5] != 2 || out[6] != 3 || out[7] != 4) return 2;
+    if (out[8] != 3 || out[9] != 0 || out[10] != 0 || out[11] != 0) return 3;
+    return 42;
+}
+"""
+    check_case("#asm SSE RIP 尾部立即数夹具 --check", sse_rip_src, True)
+    path = os.path.join(tmp, "sserip.mortise")
+    write(path, sse_rip_src)
+    p = run([BIN, "--elf", path, "-o", os.path.join(tmp, "sserip.elf")])
+    report(p.returncode == 0, "#asm SSE RIP 尾部立即数夹具 --elf 编译", (p.stdout + p.stderr).strip()[:200])
+    if p.returncode == 0:
+        rr = subprocess.run([os.path.join(tmp, "sserip.elf")], capture_output=True)
+        report(rr.returncode == 42, "#asm SSE RIP 尾部立即数夹具 --elf 运行 exit 42",
+               "got %d" % rr.returncode)
+    compile_emit_run("#asm SSE RIP 尾部立即数夹具", sse_rip_src, 42, tag="sserip")
+
+    # ---------------- SSE packed 库单元：--obj / --shared / --emit ----------------
+    sse_lib_src = """package demo.sselib;
+library namespace api;
+#asm public export void api_sse_add(uptr out, uptr a, uptr b) {
+    movdqu xmm8, [rsi]
+    movdqu xmm9, [rdx]
+    paddd xmm8, xmm9
+    movdqu [rdi], xmm8
+    ret
+}
+"""
+    sse_lib_path = os.path.join(tmp, "sselib.mortise")
+    write(sse_lib_path, sse_lib_src)
+    sse_obj = os.path.join(tmp, "sselib.o")
+    p = run([BIN, "--obj", sse_lib_path, "-o", sse_obj])
+    report(p.returncode == 0, "#asm SSE packed 库单元 --obj 编译", (p.stdout + p.stderr).strip()[:200])
+    if p.returncode == 0:
+        dis = run(["objdump", "-d", "-M", "intel", sse_obj]).stdout
+        report(all(s in dis for s in ("movdqu xmm8,XMMWORD PTR [rsi]",
+                                       "paddd  xmm8,xmm9",
+                                       "movdqu XMMWORD PTR [rdi],xmm8")),
+               "--obj 目标含 xmm8/xmm9 的 SSE 编码", dis[:300])
+    sse_so = os.path.join(tmp, "sselib.lib")
+    p = run([BIN, "--shared", sse_lib_path, "-o", sse_so])
+    report(p.returncode == 0, "#asm SSE packed 库单元 --shared 编译", (p.stdout + p.stderr).strip()[:200])
+    pe = run([BIN, "--emit", sse_lib_path])
+    if pe.returncode == 0:
+        s_path = os.path.join(tmp, "sselib.s")
+        write(s_path, pe.stdout)
+        pg = run(["gcc", "-c", s_path, "-o", os.path.join(tmp, "sselib_gcc.o")])
+        report(pg.returncode == 0, "#asm SSE packed --emit 文本交 GNU as 汇编", pg.stderr.strip()[:300])
+    else:
+        report(False, "#asm SSE packed 库单元 --emit", (pe.stdout + pe.stderr).strip()[:200])
+
+
     # ---------------- export：C 调用方链接运行 ----------------
     exp_src = """#asm export u64 asm_add(u64 a, u64 b) { mov rax, rdi; add rax, rsi; ret }
 #asm export s32 asm_ret() { mov eax, 77; ret }

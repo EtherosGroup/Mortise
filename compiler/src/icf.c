@@ -75,7 +75,8 @@ static int is_ident_start(char c)
 static int is_reg_or_keyword(const char *t, int n)
 {
     static const char *const kw[] = {
-        "byte", "word", "dword", "qword", "ptr", "rip", "offset", "rel", "abs",
+        "byte", "word", "dword", "qword", "xmmword", "oword", "ymmword", "zmmword",
+        "ptr", "rip", "offset", "rel", "abs",
         "al", "ah", "bl", "bh", "cl", "ch", "dl", "dh", "sil", "dil", "bpl", "spl",
         "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "ip",
         "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip",

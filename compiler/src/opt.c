@@ -159,7 +159,7 @@ static void parse_opnd(const char *raw, struct opnd *o)
         else if (strncmp(q, "dword", 5) == 0) o->bits = 32;
         else if (strncmp(q, "qword", 5) == 0) o->bits = 64;
         else if (strncmp(q, "tword", 5) == 0) o->bits = 80;
-        else if (strncmp(q, "xmmword", 7) == 0) o->bits = 128;
+        else if (strncmp(q, "xmmword", 7) == 0 || strncmp(q, "oword", 5) == 0) o->bits = 128;
         o->kind = OP_MEM;
         const char *e = strchr(br, ']');
         size_t n = e ? (size_t)(e - br + 1) : strlen(br);
@@ -201,6 +201,15 @@ static void addr_regs(const struct opnd *o, unsigned *mask)
     if (o->kind == OP_MEM) regs_in_text(o->mem, mask);
 }
 
+/* 控制/段寄存器：不在寄存器模型里，含它们的 mov 保守整函数跳过 */
+static int sys_reg_name(const char *t)
+{
+    if (!t) return 0;
+    if (t[0] == 'c' && t[1] == 'r' && t[2] >= '0' && t[2] <= '9') return 1;
+    return strcmp(t, "es") == 0 || strcmp(t, "cs") == 0 || strcmp(t, "ss") == 0 ||
+           strcmp(t, "ds") == 0 || strcmp(t, "fs") == 0 || strcmp(t, "gs") == 0;
+}
+
 /* ---------- 指令效果模型 ---------- */
 static void classify(struct insn *in)
 {
@@ -213,12 +222,9 @@ static void classify(struct insn *in)
     if (strcmp(m, "mov") == 0 || strcmp(m, "movzx") == 0 || strcmp(m, "movsx") == 0 ||
         strcmp(m, "movsxd") == 0) {
         if (in->nop != 2) { in->known = 0; in->barrier = 1; return; }
-        /* mov r64, crN / mov crN, r64：控制寄存器不在寄存器模型里，保守整函数跳过 */
-        {
-            const char *t0 = in->op[0].text, *t1 = in->op[1].text;
-            int cr0 = t0 && t0[0] == 'c' && t0[1] == 'r' && t0[2] >= '0' && t0[2] <= '4' && !t0[3];
-            int cr1 = t1 && t1[0] == 'c' && t1[1] == 'r' && t1[2] >= '0' && t1[2] <= '4' && !t1[3];
-            if (cr0 || cr1) { in->known = 0; in->barrier = 1; return; }
+        /* mov r64, crN / mov crN, r64 / 段寄存器：不在寄存器模型里，保守整函数跳过 */
+        if (sys_reg_name(in->op[0].text) || sys_reg_name(in->op[1].text)) {
+            in->known = 0; in->barrier = 1; return;
         }
         addr_regs(&in->op[0], &in->rd);
         if (in->op[0].kind == OP_REG) {

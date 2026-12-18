@@ -504,8 +504,8 @@ check-fuzz: check-asan
 # ---- 内置汇编器与 GNU as 的**编码**一致性（tests/tools/check-asm-encoding.py）----
 # check-asm-parity 比「是否接受」；这里逐条反汇编比较助记符与操作数（位宽 / 立即数形式）
 test-asm-encoding:
-	@if ! command -v python3 >/dev/null 2>&1 || ! command -v objdump >/dev/null 2>&1; then \
-	  echo "SKIP(asm-encoding): 没有 python3 / objdump"; exit 0; fi; \
+	@if ! command -v python3 >/dev/null 2>&1 || ! command -v objdump >/dev/null 2>&1 || ! command -v objcopy >/dev/null 2>&1; then \
+	  echo "SKIP(asm-encoding): 没有 python3 / objdump / objcopy"; exit 0; fi; \
 	  out=$$(python3 tests/tools/check-asm-encoding.py 2>&1); rc=$$?; \
 	  echo "$$out" | tail -8; \
 	  [ $$rc = 0 ] || exit 1

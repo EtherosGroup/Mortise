@@ -167,7 +167,7 @@ static void weak_sym(struct asctx *c, const char *name)
 static uint64_t here(struct asctx *c, struct abuf *cur) { return c->base[(int)c->cur] + cur->len; }
 
 /* ---------- 操作数 ---------- */
-enum otype { OT_REG, OT_XMM, OT_IMM, OT_MEM, OT_SYM, OT_CR };
+enum otype { OT_REG, OT_XMM, OT_IMM, OT_MEM, OT_SYM, OT_CR, OT_SEG };
 struct oper {
     enum otype type;
     int reg;        /* 通用 0..7 或 xmm 0..7 */
@@ -342,11 +342,22 @@ static int parse_oper(const char *s, struct oper *o)
         while (s[i] && !isspace((unsigned char)s[i]) && s[i] != ',' && i < sizeof tok - 1) { tok[i] = s[i]; i++; }
         tok[i] = 0;
         if (strncmp(tok, "xmm", 3) == 0 && isdigit((unsigned char)tok[3])) {
-            o->type = OT_XMM; o->reg = atoi(tok + 3); return 0;
+            char *end = NULL;
+            long n = strtol(tok + 3, &end, 10);
+            if (end && *end == 0 && n >= 0 && n <= 15) { o->type = OT_XMM; o->reg = (int)n; return 0; }
+            return -1;
         }
-        if (tok[0] == 'c' && tok[1] == 'r' && tok[2] >= '0' && tok[2] <= '4' && tok[3] == 0) {
-            o->type = OT_CR; o->reg = tok[2] - '0'; o->size = 8; return 0;
+        if (tok[0] == 'c' && tok[1] == 'r' && isdigit((unsigned char)tok[2])) {
+            char *end = NULL;
+            long n = strtol(tok + 2, &end, 10);
+            if (end && *end == 0 && n >= 0 && n <= 15) { o->type = OT_CR; o->reg = (int)n; o->size = 8; return 0; }
         }
+        if (strcmp(tok, "es") == 0) { o->type = OT_SEG; o->reg = 0; o->size = 2; return 0; }
+        if (strcmp(tok, "cs") == 0) { o->type = OT_SEG; o->reg = 1; o->size = 2; return 0; }
+        if (strcmp(tok, "ss") == 0) { o->type = OT_SEG; o->reg = 2; o->size = 2; return 0; }
+        if (strcmp(tok, "ds") == 0) { o->type = OT_SEG; o->reg = 3; o->size = 2; return 0; }
+        if (strcmp(tok, "fs") == 0) { o->type = OT_SEG; o->reg = 4; o->size = 2; return 0; }
+        if (strcmp(tok, "gs") == 0) { o->type = OT_SEG; o->reg = 5; o->size = 2; return 0; }
         int sz; int rc = reg_code_and_size(tok, &sz);
         if (rc >= 0) { o->type = OT_REG; o->reg = rc; o->size = sz; return 0; }
         o->type = OT_SYM; snprintf(o->sym, sizeof o->sym, "%s", tok); return 0;
@@ -359,6 +370,7 @@ static int strip_ptr(const char **s)
     const char *p = *s;
     while (*p && isspace((unsigned char)*p)) p++;
     struct { const char *n; int sz; } t[] = {
+        {"xmmword ptr ",16},{"oword ptr ",16},
         {"qword ptr ",8},{"dword ptr ",4},{"word ptr ",2},{"byte ptr ",1},{"qword ",8},{"byte ",1},
     };
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
@@ -437,6 +449,14 @@ static void enc_rm(struct asctx *c, struct abuf *ab, int regf, const struct oper
 
 /* 输出 disp（用于 call/jmp/jcc 的相对位移） */
 static void out_rel(struct abuf *ab, int64_t rel) { abytes(ab, (unsigned char[4]){(unsigned char)rel, (unsigned char)(rel >> 8), (unsigned char)(rel >> 16), (unsigned char)(rel >> 24)}, 4); }
+/* 输出 n 字节立即数（n = 1/2/4；高位按位模式截断，与 GNU as 一致） */
+static void out_imm_le(struct abuf *ab, int64_t v, int n)
+{
+    unsigned char t[4];
+    if (n > 4) n = 4;
+    for (int i = 0; i < n; i++) t[i] = (unsigned char)((uint64_t)v >> (8 * i));
+    abytes(ab, t, (size_t)n);
+}
 /* 输出 8 字节立即数（movabs mov r64, imm64） */
 static void out_imm64(struct abuf *ab, int64_t v)
 {
@@ -457,11 +477,11 @@ static int byte_reg_needs_rex(const struct oper *o)
 static void emit_rex(struct abuf *ab, int w, const struct oper *regop, const struct oper *rmop)
 {
     int r = 0, b = 0, x = 0;
-    if (regop && ((regop->type == OT_REG && regop->reg >= 8) ||
-                  (regop->type == OT_CR && regop->reg >= 8))) r = 1;
+    if (regop && (((regop->type == OT_REG || regop->type == OT_XMM || regop->type == OT_CR) &&
+                   regop->reg >= 8))) r = 1;
     if (rmop) {
-        if (rmop->type == OT_REG && rmop->reg >= 8) b = 1;
-        else if (rmop->type != OT_XMM) {
+        if ((rmop->type == OT_REG || rmop->type == OT_XMM) && rmop->reg >= 8) b = 1;
+        else if (rmop->type != OT_XMM && rmop->type != OT_REG) {
             if (rmop->base >= 8) b = 1;
             if (rmop->index >= 8) x = 1;
         }
@@ -536,6 +556,179 @@ static void imm32_check(struct asctx *c, struct asm_err *e, const char *op, int6
     if (!e->buf[0]) aerr(e, "%s: immediate 0x%llx does not fit in 32 bits", op, (unsigned long long)v);
     c->err = e;
 }
+
+
+/* 条件码后缀 → 编码（O NO B AE E NE BE A S NS P NP L GE LE G；含别名） */
+static int cc_code(const char *s)
+{
+    static const struct { const char *n; int c; } t[] = {
+        {"o",0},{"no",1},{"b",2},{"c",2},{"nae",2},{"ae",3},{"nb",3},{"nc",3},
+        {"e",4},{"z",4},{"ne",5},{"nz",5},{"be",6},{"na",6},{"a",7},{"nbe",7},
+        {"s",8},{"ns",9},{"p",10},{"pe",10},{"np",11},{"po",11},
+        {"l",12},{"nge",12},{"ge",13},{"nl",13},{"le",14},{"ng",14},{"g",15},{"nle",15},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (strcmp(s, t[i].n) == 0) return t[i].c;
+    return -1;
+}
+
+static void imm8_check(struct asctx *c, struct asm_err *e, const char *op, int64_t v)
+{
+    if (v >= 0 && v <= 255) return;
+    if (!e->buf[0]) aerr(e, "%s: immediate 0x%llx does not fit in 8 bits", op, (unsigned long long)v);
+    c->err = e;
+}
+
+/* mnemonic 之后是否还有文本（无操作数指令的校验） */
+static int has_rest(const char *s)
+{
+    while (*s && !isspace((unsigned char)*s)) s++;
+    while (isspace((unsigned char)*s)) s++;
+    return *s != 0;
+}
+
+/* ---------- SSE / 扩展指令编码 ---------- */
+/* 前缀（0/66/F2/F3）→ REX → 0F/0F38/0F3A → 操作码 → ModRM/SIB/disp
+ * regop 为 ModRM.reg 所在操作数；无 regop 时 ext 填 ModRM.reg 的固定扩展号 */
+static void enc_sse(struct asctx *c, struct abuf *ab, int prefix, int map, int opcode,
+                    const struct oper *regop, int ext, const struct oper *rmop, int w)
+{
+    if (prefix) apush(ab, (unsigned char)prefix);
+    emit_rex(ab, w, regop, rmop);
+    apush(ab, 0x0F);
+    if (map == 0x38 || map == 0x3A) apush(ab, (unsigned char)map);
+    apush(ab, (unsigned char)opcode);
+    if (regop) enc_rm(c, ab, regop->reg, rmop);
+    else enc_rm(c, ab, ext, rmop);
+}
+
+#define SSE_REG_ONLY 1   /* 源仅 xmm 寄存器 */
+#define SSE_MEM_ONLY 2   /* 源仅内存 */
+
+struct sse_bin_ins { const char *name; unsigned char prefix, map, op, flags; };
+static const struct sse_bin_ins sse_bin[] = {
+    /* 标量/ packed 浮点算术 */
+    {"addps",0,0x0F,0x58,0},{"addpd",0x66,0x0F,0x58,0},{"addss",0xF3,0x0F,0x58,0},{"addsd",0xF2,0x0F,0x58,0},
+    {"subps",0,0x0F,0x5C,0},{"subpd",0x66,0x0F,0x5C,0},{"subss",0xF3,0x0F,0x5C,0},{"subsd",0xF2,0x0F,0x5C,0},
+    {"mulps",0,0x0F,0x59,0},{"mulpd",0x66,0x0F,0x59,0},{"mulss",0xF3,0x0F,0x59,0},{"mulsd",0xF2,0x0F,0x59,0},
+    {"divps",0,0x0F,0x5E,0},{"divpd",0x66,0x0F,0x5E,0},{"divss",0xF3,0x0F,0x5E,0},{"divsd",0xF2,0x0F,0x5E,0},
+    {"sqrtps",0,0x0F,0x51,0},{"sqrtpd",0x66,0x0F,0x51,0},{"sqrtss",0xF3,0x0F,0x51,0},{"sqrtsd",0xF2,0x0F,0x51,0},
+    {"minps",0,0x0F,0x5D,0},{"minpd",0x66,0x0F,0x5D,0},{"minss",0xF3,0x0F,0x5D,0},{"minsd",0xF2,0x0F,0x5D,0},
+    {"maxps",0,0x0F,0x5F,0},{"maxpd",0x66,0x0F,0x5F,0},{"maxss",0xF3,0x0F,0x5F,0},{"maxsd",0xF2,0x0F,0x5F,0},
+    {"rcpps",0,0x0F,0x53,0},{"rcpss",0xF3,0x0F,0x53,0},
+    {"rsqrtps",0,0x0F,0x52,0},{"rsqrtss",0xF3,0x0F,0x52,0},
+    {"comiss",0,0x0F,0x2F,0},{"comisd",0x66,0x0F,0x2F,0},
+    {"ucomiss",0,0x0F,0x2E,0},{"ucomisd",0x66,0x0F,0x2E,0},
+    /* 位逻辑 */
+    {"andps",0,0x0F,0x54,0},{"andpd",0x66,0x0F,0x54,0},
+    {"andnps",0,0x0F,0x55,0},{"andnpd",0x66,0x0F,0x55,0},
+    {"orps",0,0x0F,0x56,0},{"orpd",0x66,0x0F,0x56,0},
+    {"xorps",0,0x0F,0x57,0},{"xorpd",0x66,0x0F,0x57,0},
+    /* 交织 / 高低通道传送 */
+    {"unpcklps",0,0x0F,0x14,0},{"unpckhps",0,0x0F,0x15,0},
+    {"unpcklpd",0x66,0x0F,0x14,0},{"unpckhpd",0x66,0x0F,0x15,0},
+    {"movhlps",0,0x0F,0x12,SSE_REG_ONLY},{"movlhps",0,0x0F,0x16,SSE_REG_ONLY},
+    {"maskmovdqu",0x66,0x0F,0xF7,SSE_REG_ONLY},
+    {"lddqu",0xF2,0x0F,0xF0,SSE_MEM_ONLY},
+    {"movntdqa",0x66,0x38,0x2A,SSE_MEM_ONLY},
+    /* 浮点转换（xmm/xmm 或 xmm/m） */
+    {"cvtdq2ps",0,0x0F,0x5B,0},{"cvtps2dq",0x66,0x0F,0x5B,0},{"cvttps2dq",0xF3,0x0F,0x5B,0},
+    {"cvtdq2pd",0xF3,0x0F,0xE6,0},{"cvtpd2dq",0xF2,0x0F,0xE6,0},{"cvttpd2dq",0x66,0x0F,0xE6,0},
+    {"cvtps2pd",0,0x0F,0x5A,0},{"cvtpd2ps",0x66,0x0F,0x5A,0},
+    {"cvtsd2ss",0xF2,0x0F,0x5A,0},{"cvtss2sd",0xF3,0x0F,0x5A,0},
+    /* packed 整数算术 / 比较 / 打包 / 交织 */
+    {"paddb",0x66,0x0F,0xFC,0},{"paddw",0x66,0x0F,0xFD,0},{"paddd",0x66,0x0F,0xFE,0},{"paddq",0x66,0x0F,0xD4,0},
+    {"psubb",0x66,0x0F,0xF8,0},{"psubw",0x66,0x0F,0xF9,0},{"psubd",0x66,0x0F,0xFA,0},{"psubq",0x66,0x0F,0xFB,0},
+    {"pmullw",0x66,0x0F,0xD5,0},{"pmulhw",0x66,0x0F,0xE5,0},{"pmulhuw",0x66,0x0F,0xE4,0},
+    {"pmulld",0x66,0x38,0x40,0},{"pmaddwd",0x66,0x0F,0xF5,0},{"pmuludq",0x66,0x0F,0xF4,0},
+    {"pavgb",0x66,0x0F,0xE0,0},{"pavgw",0x66,0x0F,0xE3,0},
+    {"pabsb",0x66,0x38,0x1C,0},{"pabsw",0x66,0x38,0x1D,0},{"pabsd",0x66,0x38,0x1E,0},
+    {"psadbw",0x66,0x0F,0xF6,0},
+    {"pcmpeqb",0x66,0x0F,0x74,0},{"pcmpeqw",0x66,0x0F,0x75,0},{"pcmpeqd",0x66,0x0F,0x76,0},
+    {"pcmpeqq",0x66,0x38,0x29,0},
+    {"pcmpgtb",0x66,0x0F,0x64,0},{"pcmpgtw",0x66,0x0F,0x65,0},{"pcmpgtd",0x66,0x0F,0x66,0},
+    {"pcmpgtq",0x66,0x38,0x37,0},
+    {"pminub",0x66,0x0F,0xDA,0},{"pminuw",0x66,0x38,0x3A,0},{"pminud",0x66,0x38,0x3B,0},
+    {"pminsw",0x66,0x0F,0xEA,0},{"pminsb",0x66,0x38,0x38,0},{"pminsd",0x66,0x38,0x39,0},
+    {"pmaxub",0x66,0x0F,0xDE,0},{"pmaxuw",0x66,0x38,0x3E,0},{"pmaxud",0x66,0x38,0x3F,0},
+    {"pmaxsw",0x66,0x0F,0xEE,0},{"pmaxsb",0x66,0x38,0x3C,0},{"pmaxsd",0x66,0x38,0x3D,0},
+    {"packsswb",0x66,0x0F,0x63,0},{"packssdw",0x66,0x0F,0x6B,0},
+    {"packuswb",0x66,0x0F,0x67,0},{"packusdw",0x66,0x38,0x2B,0},
+    {"punpcklbw",0x66,0x0F,0x60,0},{"punpcklwd",0x66,0x0F,0x61,0},
+    {"punpckldq",0x66,0x0F,0x62,0},{"punpcklqdq",0x66,0x0F,0x6C,0},
+    {"punpckhbw",0x66,0x0F,0x68,0},{"punpckhwd",0x66,0x0F,0x69,0},
+    {"punpckhdq",0x66,0x0F,0x6A,0},{"punpckhqdq",0x66,0x0F,0x6D,0},
+    {"pshufb",0x66,0x38,0x00,0},{"ptest",0x66,0x38,0x17,0},
+    {"pand",0x66,0x0F,0xDB,0},{"pandn",0x66,0x0F,0xDF,0},{"por",0x66,0x0F,0xEB,0},{"pxor",0x66,0x0F,0xEF,0},
+    {"blendvps",0x66,0x38,0x14,0},{"blendvpd",0x66,0x38,0x15,0},
+};
+
+struct sse_imm_ins { const char *name; unsigned char prefix, map, op; };
+static const struct sse_imm_ins sse_imm[] = {
+    {"cmpps",0,0x0F,0xC2},{"cmppd",0x66,0x0F,0xC2},{"cmpss",0xF3,0x0F,0xC2},{"cmpsd",0xF2,0x0F,0xC2},
+    {"shufps",0,0x0F,0xC6},{"shufpd",0x66,0x0F,0xC6},
+    {"pshufd",0x66,0x0F,0x70},{"pshufhw",0xF3,0x0F,0x70},{"pshuflw",0xF2,0x0F,0x70},
+    {"roundps",0x66,0x3A,0x08},{"roundpd",0x66,0x3A,0x09},
+    {"roundss",0x66,0x3A,0x0A},{"roundsd",0x66,0x3A,0x0B},
+    {"palignr",0x66,0x3A,0x0F},{"pblendw",0x66,0x3A,0x0E},
+    {"blendps",0x66,0x3A,0x0C},{"blendpd",0x66,0x3A,0x0D},
+};
+
+struct sse_mov_ins { const char *name; unsigned char prefix, load, store; };
+static const struct sse_mov_ins sse_mov[] = {
+    {"movups",0,0x10,0x11},{"movupd",0x66,0x10,0x11},
+    {"movss",0xF3,0x10,0x11},{"movsd",0xF2,0x10,0x11},
+    {"movaps",0,0x28,0x29},{"movapd",0x66,0x28,0x29},
+    {"movdqa",0x66,0x6F,0x7F},{"movdqu",0xF3,0x6F,0x7F},
+};
+
+struct sse_store_ins { const char *name; unsigned char prefix, map, op; };
+static const struct sse_store_ins sse_store[] = {
+    {"movntps",0,0x0F,0x2B},{"movntpd",0x66,0x0F,0x2B},{"movntdq",0x66,0x0F,0xE7},
+};
+
+struct sse_ext_ins { const char *name; unsigned char prefix, map, op, ext; };
+static const struct sse_ext_ins sse_ext[] = {
+    {"ldmxcsr",0,0x0F,0xAE,2},{"stmxcsr",0,0x0F,0xAE,3},
+    {"fxsave",0,0x0F,0xAE,0},{"fxrstor",0,0x0F,0xAE,1},
+    {"clflush",0,0x0F,0xAE,7},{"clflushopt",0x66,0x0F,0xAE,7},
+    {"prefetchnta",0,0x0F,0x18,0},{"prefetcht0",0,0x0F,0x18,1},
+    {"prefetcht1",0,0x0F,0x18,2},{"prefetcht2",0,0x0F,0x18,3},
+    {"prefetchw",0,0x0F,0x0D,1},
+};
+
+struct sse_gpr_ins { const char *name; unsigned char prefix, map, op; };
+static const struct sse_gpr_ins sse_gpr[] = {
+    {"bsf",0,0x0F,0xBC},{"bsr",0,0x0F,0xBD},
+    {"popcnt",0xF3,0x0F,0xB8},{"lzcnt",0xF3,0x0F,0xBD},{"tzcnt",0xF3,0x0F,0xBC},
+};
+static const struct sse_gpr_ins sse_cvtreg[] = {
+    {"cvtsd2si",0xF2,0x0F,0x2D},{"cvttsd2si",0xF2,0x0F,0x2C},
+    {"cvtss2si",0xF3,0x0F,0x2D},{"cvttss2si",0xF3,0x0F,0x2C},
+};
+static const struct sse_gpr_ins sse_cvt2xmm[] = {
+    {"cvtsi2ss",0xF3,0x0F,0x2A},{"cvtsi2sd",0xF2,0x0F,0x2A},
+};
+static const struct sse_gpr_ins sse_msk[] = {
+    {"movmskps",0,0x0F,0x50},{"movmskpd",0x66,0x0F,0x50},{"pmovmskb",0x66,0x0F,0xD7},
+};
+
+struct sse_shift_ins { const char *name; unsigned char prefix, op_reg, op_imm, ext_imm; };
+static const struct sse_shift_ins sse_shift[] = {
+    {"psllw",0x66,0xF1,0x71,6},{"pslld",0x66,0xF2,0x72,6},{"psllq",0x66,0xF3,0x73,6},
+    {"psrlw",0x66,0xD1,0x71,2},{"psrld",0x66,0xD2,0x72,2},{"psrlq",0x66,0xD3,0x73,2},
+    {"psraw",0x66,0xE1,0x71,4},{"psrad",0x66,0xE2,0x72,4},
+    {"pslldq",0x66,0,0x73,7},{"psrldq",0x66,0,0x73,3},
+};
+
+struct zero_ins { const char *name; unsigned char b[3]; unsigned char n; };
+static const struct zero_ins zero_ops[] = {
+    {"lfence",{0x0F,0xAE,0xE8},3},{"sfence",{0x0F,0xAE,0xF8},3},
+    {"ud2",{0x0F,0x0B,0},2},{"int3",{0xCC,0,0},1},
+    {"rdtscp",{0x0F,0x01,0xF9},3},{"rdpmc",{0x0F,0x33,0},2},
+    {"invd",{0x0F,0x08,0},2},{"wbinvd",{0x0F,0x09,0},2},{"clts",{0x0F,0x06,0},2},
+    {"xgetbv",{0x0F,0x01,0xD0},3},{"xsetbv",{0x0F,0x01,0xD1},3},
+};
 
 /* ---------- 节表 ---------- */
 static void sec_init(struct asctx *c)
@@ -798,6 +991,14 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     /* 自旋等待提示（自旋锁用）：`pause` = F3 90。无操作数，
      * 位置在「缺操作数就报错」之前；落到那里会被当成 malformed */
     if (strcmp(op, "pause") == 0) { apush(ab, 0xF3); apush(ab, 0x90); return; }
+    /* 扩展无操作数指令 */
+    for (size_t zi = 0; zi < sizeof zero_ops / sizeof zero_ops[0]; zi++) {
+        if (strcmp(op, zero_ops[zi].name) == 0) {
+            if (has_rest(s)) { aerr(e, "%s takes no operands", op); return; }
+            for (int k = 0; k < zero_ops[zi].n; k++) apush(ab, zero_ops[zi].b[k]);
+            return;
+        }
+    }
 
 
 
@@ -854,6 +1055,19 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     if (a.type == OT_MEM && b_ok && b.type == OT_REG && !a.size) a.size = b.size;
     if (a.type == OT_MEM && !b_ok && !a.size) a.size = 8;   /* inc [mem] 默认 qword */
     if ((strcmp(op, "inc") == 0 || strcmp(op, "dec") == 0) && a.type == OT_MEM && !a.size) a.size = 8;
+
+    /* 第三操作数（三操作数指令与带 imm8 的 SSE 编码） */
+    struct oper op3;
+    int has3 = 0;
+    char *cm3 = cm ? strchr(cm + 1, ',') : NULL;
+    if (cm3) {
+        *cm3 = 0;
+        const char *pc = cm3 + 1;
+        int psz_op3 = strip_ptr(&pc);
+        if (parse_oper(pc, &op3) != 0) { aerr(e, "bad operand3 in '%s'", op); return; }
+        if (op3.type == OT_MEM && psz_op3) op3.size = psz_op3;
+        has3 = 1;
+    }
 
     /* `int imm8`（CD ib） */
     if (strcmp(op, "int") == 0) {
@@ -922,6 +1136,26 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
 #define EMIT_OP(x) do { x } while (0)
 
     if (strcmp(op, "mov") == 0) {
+        /* 段寄存器传送：8E /r（写 Sreg）/ 8C /r（读 Sreg）；REX.R 不用于 Sreg */
+        if (a.type == OT_SEG || (b_ok && b.type == OT_SEG)) {
+            if (a.type == OT_SEG && b_ok && b.type != OT_SEG && b.type != OT_IMM &&
+                (b.type == OT_MEM || (b.type == OT_REG && b.size >= 2))) {
+                emit_rex(ab, 0, NULL, &b);
+                apush(ab, 0x8E);
+                enc_rm(c, ab, a.reg, &b);
+                return;
+            }
+            if (a.type != OT_SEG && a.type != OT_IMM && b_ok && b.type == OT_SEG &&
+                (a.type == OT_MEM || (a.type == OT_REG && a.size >= 2))) {
+                if (a.type == OT_REG && a.size == 2) apush(ab, 0x66);
+                emit_rex(ab, 0, NULL, &a);
+                apush(ab, 0x8C);
+                enc_rm(c, ab, b.reg, &a);
+                return;
+            }
+            aerr(e, "mov segment-register operands require r/m16 or r/m32/r/m64");
+            return;
+        }
         /* 控制寄存器传送：0F 20 /r（读 CR）/ 0F 22 /r（写 CR），r64 与 CR 同宽 */
         if (a.type == OT_CR || (b_ok && b.type == OT_CR)) {
             if (a.type == OT_CR && b_ok && b.type == OT_REG && b.size == 8) {
@@ -936,7 +1170,7 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                 enc_rm(c, ab, b.reg, &a);
                 return;
             }
-            aerr(e, "mov control-register operands require r64 and cr0..cr4");
+            aerr(e, "mov control-register operands require r64 and cr0..cr15");
             return;
         }
         if (a.type == OT_REG && !a.size) a.size = 8;
@@ -946,8 +1180,8 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             if (a.type == OT_REG) {
                 int64_t v = b.imm;
                 if (a.size == 1) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xB0 | (a.reg & 7)); int8_t q=(int8_t)v; abytes(ab,&q,1); }
-                else if (a.size == 2) { apush(ab, 0x66); emit_rex(ab, 0, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_rel(ab, v); }
-                else if (a.size == 4) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_rel(ab, v); }
+                else if (a.size == 2) { apush(ab, 0x66); emit_rex(ab, 0, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_imm_le(ab, v, 2); }
+                else if (a.size == 4) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xB8 | (a.reg & 7)); out_imm_le(ab, v, 4); }
                 else if (v >= -2147483648LL && v <= 2147483647LL) {
                     /* 能放进有符号 32 位的 r64 立即数：用 `C7 /0` + imm32（GNU as 的选择），
                      * 比 movabs（B8+rd + imm64）少 2 字节。一律走 movabs 时两条路径的
@@ -970,10 +1204,12 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                  * g_rip_tail 恒为 0 时，`mov dword ptr [rip + sym], imm32` 的偏移
                  * 少算 4 ⇒ 实际写到 `sym + 4`（释放锁时写到锁的 +4，
                  * 真正那把锁永不解 → 第二次分配即死锁）。GNU as 的编码是正确的 */
-                g_rip_tail = (sz == 1) ? 1 : 4;
+                g_rip_tail = (sz == 1) ? 1 : (sz == 2) ? 2 : 4;
                 enc_rm(c, ab, 0, &a);
                 g_rip_tail = 0;
                 if (sz == 1) { int8_t q=(int8_t)b.imm; abytes(ab,&q,1); }
+                else if (sz == 2) out_imm_le(ab, b.imm, 2);
+                else if (sz == 4) out_imm_le(ab, b.imm, 4);
                 else { imm32_check(c, e, "mov [mem], imm", b.imm); out_rel(ab, (int64_t)(int32_t)b.imm); }
             }
             return;
@@ -1060,12 +1296,17 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         else if (strcmp(op,"xor")==0) { base_oc=0x30; ext=6; }
         else { base_oc=0x38; ext=7; }
         if (b_ok && b.type == OT_IMM) {
-            int sz = (a.type == OT_REG && a.size) ? a.size : (a.type == OT_MEM ? a.size : 8);
+            int sz = (a.type == OT_REG && a.size) ? a.size : (a.type == OT_MEM ? a.size : 4);
+            int is_acc = (a.type == OT_REG && a.reg == 0);
             int64_t v = b.imm;
-            int eb = (v >= -128 && v <= 127);
-            if (sz == 2) apush(ab, 0x66);
-            emit_rex(ab, sz == 8, NULL, &a);
             if (sz == 1) {
+                if (is_acc) {                     /* AL, imm8（04/0C/24/2C/34/3C ib） */
+                    apush(ab, (unsigned char)(base_oc + 4));
+                    int8_t q = (int8_t)v;
+                    abytes(ab, &q, 1);
+                    return;
+                }
+                emit_rex(ab, 0, NULL, &a);
                 /* 8 位形式是 0x80 /ext ib（0x83 是 dword 形式）：
                  * 用 0x83 时 `cmp byte ptr [rcx+rdx], 61` 变成 `cmp dword ptr ..., 0x3d` */
                 apush(ab, 0x80);
@@ -1074,14 +1315,41 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
                 g_rip_tail = 0;
                 int8_t q = (int8_t)v;
                 abytes(ab, &q, 1);
-            } else {
-                apush(ab, (unsigned char)(eb ? 0x83 : 0x81));
-                g_rip_tail = eb ? 1 : 4;        /* disp32 之后还有 imm8/imm32 */
+                return;
+            }
+            /* 16/32 位立即数的符号扩展 8 位判定（GNU as 同款）：
+             * 值在目标宽度内时按目标宽度取有符号值；16 位超出 16 位但仍在 32 位内时按 32 位取有符号值；
+             * 超出 32 位的值不做 8 位优化（编码按低 32 位截断） */
+            int64_t vv = v;
+            if (sz == 2) {
+                if (v >= -32768 && v <= 65535) vv = (int64_t)(int16_t)(uint16_t)v;
+                else if (v >= -2147483648LL && v <= 4294967295LL) vv = (int64_t)(int32_t)(uint32_t)v;
+            } else if (sz == 4) {
+                if (v >= -2147483648LL && v <= 4294967295LL) vv = (int64_t)(int32_t)(uint32_t)v;
+            }
+            int eb = (vv >= -128 && vv <= 127);
+            if (sz == 2) apush(ab, 0x66);
+            emit_rex(ab, sz == 8, NULL, &a);
+            if (eb) {
+                apush(ab, 0x83);
+                g_rip_tail = 1;
                 enc_rm(c, ab, ext, &a);
                 g_rip_tail = 0;
-                if (eb) { int8_t q=(int8_t)v; abytes(ab,&q,1); }
-                else { imm32_check(c, e, op, v); out_rel(ab, (int64_t)(int32_t)v); }
+                int8_t q = (int8_t)vv; abytes(ab, &q, 1);
+                return;
             }
+            if (is_acc) {                         /* AX/EAX/RAX, imm（05/0D/25/2D/35/3D） */
+                apush(ab, (unsigned char)(base_oc + 5));
+                if (sz == 8) { imm32_check(c, e, op, v); out_rel(ab, (int64_t)(int32_t)v); }
+                else out_imm_le(ab, v, sz == 2 ? 2 : 4);
+                return;
+            }
+            apush(ab, 0x81);
+            g_rip_tail = sz == 2 ? 2 : 4;
+            enc_rm(c, ab, ext, &a);
+            g_rip_tail = 0;
+            if (sz == 8) { imm32_check(c, e, op, v); out_rel(ab, (int64_t)(int32_t)v); }
+            else out_imm_le(ab, v, sz == 2 ? 2 : 4);
             return;
         }
         if (a.type == OT_REG && b_ok && b.type == OT_REG) {
@@ -1115,19 +1383,46 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
     }
     if (strcmp(op, "test") == 0) {
         int sz = (b_ok && b.type == OT_REG && b.size) ? b.size : (a.size ? a.size : 8);
-        if (b_ok && b.type == OT_IMM) {   /* test r/m, imm → F7 /0 id（64 位 REX.W） */
+        if (b_ok && b.type == OT_IMM) {
+            int is_acc = (a.type == OT_REG && a.reg == 0);
+            if (sz == 1) {
+                if (is_acc) {                  /* AL, imm8（A8 ib） */
+                    apush(ab, 0xA8);
+                    int8_t q = (int8_t)b.imm;
+                    abytes(ab, &q, 1);
+                    return;
+                }
+                emit_rex(ab, 0, NULL, &a);
+                apush(ab, 0xF6);
+                g_rip_tail = 1;
+                enc_rm(c, ab, 0, &a);
+                g_rip_tail = 0;
+                int8_t q = (int8_t)b.imm; abytes(ab, &q, 1);
+                return;
+            }
+            if (is_acc) {                      /* AX/EAX/RAX, imm（A9 iw/id） */
+                if (sz == 2) apush(ab, 0x66);
+                emit_rex(ab, sz == 8, NULL, &a);
+                apush(ab, 0xA9);
+                if (sz == 8) { imm32_check(c, e, "test", b.imm); out_rel(ab, (int64_t)(int32_t)b.imm); }
+                else out_imm_le(ab, b.imm, sz == 2 ? 2 : 4);
+                return;
+            }
             if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, NULL, &a);
             apush(ab, 0xF7);
-            g_rip_tail = (sz == 1) ? 1 : 4;   /* disp32 之后还有立即数 */
+            g_rip_tail = (sz == 2) ? 2 : 4;
             enc_rm(c, ab, 0, &a);
             g_rip_tail = 0;
-            if (sz == 1) { int8_t q=(int8_t)b.imm; abytes(ab,&q,1); }
-            else out_rel(ab, (int64_t)(int32_t)b.imm);
+            if (sz == 8) { imm32_check(c, e, "test", b.imm); out_rel(ab, (int64_t)(int32_t)b.imm); }
+            else out_imm_le(ab, b.imm, sz == 2 ? 2 : 4);
             return;
         }
+        if (sz == 2) apush(ab, 0x66);
         emit_rex(ab, sz == 8, &b, &a);
-        apush(ab, 0x85); enc_rm(c, ab, b.reg, &a); return;
+        apush(ab, (unsigned char)(sz == 1 ? 0x84 : 0x85));
+        enc_rm(c, ab, b.reg, &a);
+        return;
     }
     /* 单操作数乘除与一元运算：F7 /ext（64 位加 REX.W） */
     if (strcmp(op, "idiv") == 0 || strcmp(op, "div") == 0 ||
@@ -1141,7 +1436,7 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         int sz = (a.type == OT_REG && a.size) ? a.size : (a.size ? a.size : 8);
         if (sz == 2) apush(ab, 0x66);
         emit_rex(ab, sz == 8, NULL, &a);
-        apush(ab, 0xF7); enc_rm(c, ab, ext, &a); return;
+        apush(ab, (unsigned char)(sz == 1 ? 0xF6 : 0xF7)); enc_rm(c, ab, ext, &a); return;
     }
     if (strcmp(op, "imul") == 0) {
         /* 三操作数 imul dest, src, imm（本后端使用） */
@@ -1166,10 +1461,16 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             if (d.type == OT_MEM && psz1) d.size = psz1;
             if (s2.type == OT_MEM && psz2) s2.size = psz2;
             int sz = (d.type == OT_REG && d.size) ? d.size : (s2.size ? s2.size : 8);
+            if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, &d, &s2);
             int64_t v = imm.imm;
             if (v >= -128 && v <= 127) { g_rip_tail = 1; apush(ab, 0x6B); enc_rm(c, ab, d.reg, &s2); g_rip_tail = 0; int8_t q=(int8_t)v; abytes(ab,&q,1); }
-            else { g_rip_tail = 4; apush(ab, 0x69); enc_rm(c, ab, d.reg, &s2); g_rip_tail = 0; imm32_check(c, e, "imul", v); out_rel(ab, (int64_t)(int32_t)v); }
+            else {
+                int iw = (sz == 2) ? 2 : 4;
+                g_rip_tail = iw; apush(ab, 0x69); enc_rm(c, ab, d.reg, &s2); g_rip_tail = 0;
+                if (sz == 8) { imm32_check(c, e, "imul", v); out_imm_le(ab, v, 4); }
+                else out_imm_le(ab, v, iw);
+            }
             return;
         }
         /* 两操作数 imul r, r/m；第二操作数是**立即数**时为 `imul r, imm`
@@ -1178,25 +1479,37 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         int sz = (a.type == OT_REG && a.size) ? a.size : 8;
         if (b.type == OT_IMM) {
             int64_t v = b.imm;
+            if (sz == 2) apush(ab, 0x66);
             emit_rex(ab, sz == 8, &a, &a);
             if (v >= -128 && v <= 127) { apush(ab, 0x6B); enc_rm(c, ab, a.reg, &a); int8_t q=(int8_t)v; abytes(ab,&q,1); }
-            else { apush(ab, 0x69); enc_rm(c, ab, a.reg, &a); imm32_check(c, e, "imul", v); out_rel(ab, (int64_t)(int32_t)v); }
+            else {
+                int iw = (sz == 2) ? 2 : 4;
+                apush(ab, 0x69); enc_rm(c, ab, a.reg, &a);
+                if (sz == 8) { imm32_check(c, e, "imul", v); out_imm_le(ab, v, 4); }
+                else out_imm_le(ab, v, iw);
+            }
             return;
         }
+        if (sz == 2) apush(ab, 0x66);
         emit_rex(ab, sz == 8, &a, &b);
         apush(ab, 0x0F); apush(ab, 0xAF); enc_rm(c, ab, a.reg, &b); return;
     }
     if (strcmp(op, "inc") == 0 || strcmp(op, "dec") == 0) {
+        if (a.size == 2) apush(ab, 0x66);
         emit_rex(ab, a.size == 8, NULL, &a);
-        apush(ab, 0xFF); enc_rm(c, ab, strcmp(op, "inc") == 0 ? 0 : 1, &a); return;
+        apush(ab, (unsigned char)(a.size == 1 ? 0xFE : 0xFF));
+        enc_rm(c, ab, strcmp(op, "inc") == 0 ? 0 : 1, &a); return;
     }
     /* 移位：`shl reg, cl`（D3 /4）与 `shl reg, 1`（D1 /4）两种形式都要区分宽度
      * 只发 D1（隐含移位 1）时，码生的 `shl eax, cl` 变成「左移 1 位」 */
     if (strcmp(op, "shl") == 0 || strcmp(op, "shr") == 0 || strcmp(op, "sar") == 0 ||
-        strcmp(op, "sal") == 0) {
-        int ext = (strcmp(op, "shl") == 0 || strcmp(op, "sal") == 0) ? 4 : (strcmp(op, "shr") == 0) ? 5 : 7;
-        int sz = (a.type == OT_REG && a.size) ? a.size : (a.type == OT_MEM && a.size ? a.size : 8);
-        int by_cl = (b_ok && b.type == OT_REG && b.reg == 1);
+        strcmp(op, "sal") == 0 || strcmp(op, "rol") == 0 || strcmp(op, "ror") == 0) {
+        int ext = (strcmp(op, "rol") == 0) ? 0 : (strcmp(op, "ror") == 0) ? 1 :
+                  (strcmp(op, "shl") == 0 || strcmp(op, "sal") == 0) ? 4 :
+                  (strcmp(op, "shr") == 0) ? 5 : 7;
+        if (a.type != OT_REG && a.type != OT_MEM) { aerr(e, "unsupported shift operand for %s", op); return; }
+        int sz = (a.type == OT_REG && a.size) ? a.size : (a.size ? a.size : 8);
+        int by_cl = (b_ok && b.type == OT_REG && b.reg == 1 && b.size == 1);
         int by_imm = (b_ok && b.type == OT_IMM);
         if (!by_cl && !by_imm) { aerr(e, "unsupported shift form for %s", op); return; }
         if (sz == 2) apush(ab, 0x66);
@@ -1204,9 +1517,10 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         if (by_cl) {
             apush(ab, (unsigned char)(sz == 1 ? 0xD2 : 0xD3));   /* 8 位是 D2 */
             enc_rm(c, ab, ext, &a);
-        } else if (by_imm && b.imm == 1 && sz != 1) {
-            apush(ab, 0xD1); enc_rm(c, ab, ext, &a);   /* 短形式（GNU as 同款） */
+        } else if (b.imm == 1) {
+            apush(ab, (unsigned char)(sz == 1 ? 0xD0 : 0xD1)); enc_rm(c, ab, ext, &a);   /* 短形式（GNU as 同款） */
         } else {
+            imm8_check(c, e, op, b.imm);
             apush(ab, sz == 1 ? 0xC0 : 0xC1);
             g_rip_tail = 1;                  /* disp32 之后还有 imm8 */
             enc_rm(c, ab, ext, &a);
@@ -1223,13 +1537,25 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
             else { apush(ab, 0x68); imm32_check(c, e, "push", a.imm); out_rel(ab, (int64_t)(int32_t)a.imm); }
             return;
         }
-        if (a.type == OT_MEM) { emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 6, &a); return; }
+        if (a.type == OT_MEM) {
+            if (a.size == 2) apush(ab, 0x66);
+            emit_rex(ab, 0, NULL, &a); apush(ab, 0xFF); enc_rm(c, ab, 6, &a); return;
+        }
         if (a.type != OT_REG) { aerr(e, "unsupported push operand"); return; }
-        if (a.reg >= 8) apush(ab, 0x41);
+        if (a.size == 2) apush(ab, 0x66);
+        emit_rex(ab, 0, NULL, &a);
         apush(ab, (unsigned char)(0x50 | (a.reg & 7))); return;
     }
     if (strcmp(op, "pop") == 0) {
-        if (a.type == OT_REG && a.reg >= 8) apush(ab, 0x41);
+        if (has2) { aerr(e, "pop takes one operand"); return; }
+        if (a.type == OT_MEM) {
+            if (a.size == 2) apush(ab, 0x66);
+            emit_rex(ab, 0, NULL, &a); apush(ab, 0x8F); enc_rm(c, ab, 0, &a); return;
+        }
+        if (a.type != OT_REG) { aerr(e, "unsupported pop operand"); return; }
+        if (a.size != 2 && a.size != 4 && a.size != 8) { aerr(e, "unsupported pop operand"); return; }
+        if (a.size == 2) apush(ab, 0x66);
+        emit_rex(ab, 0, NULL, &a);
         apush(ab, (unsigned char)(0x58 | (a.reg & 7))); return;
     }
     if (strcmp(op, "call") == 0) {
@@ -1249,84 +1575,349 @@ static void process_line_inner(struct asctx *c, const char *line, int real, stru
         else { apush(ab, 0xE9); emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_, 0); }
         return;
     }
-    if (strcmp(op,"jz")==0||strcmp(op,"je")==0||strcmp(op,"jne")==0||strcmp(op,"jnz")==0||
-        strcmp(op,"jg")==0||strcmp(op,"jge")==0||strcmp(op,"jl")==0||strcmp(op,"jle")==0||
-        strcmp(op,"ja")==0||strcmp(op,"jb")==0||
-        strcmp(op,"js")==0||strcmp(op,"jns")==0||strcmp(op,"jae")==0||strcmp(op,"jbe")==0||
-        strcmp(op,"jp")==0||strcmp(op,"jnp")==0) {
-        int cc;
-        if (strcmp(op,"jz")==0||strcmp(op,"je")==0) cc=0x84;
-        else if (strcmp(op,"jne")==0||strcmp(op,"jnz")==0) cc=0x85;
-        else if (strcmp(op,"jg")==0) cc=0x8F;
-        else if (strcmp(op,"jge")==0) cc=0x8D;
-        else if (strcmp(op,"jl")==0) cc=0x8C;
-        else if (strcmp(op,"jle")==0) cc=0x8E;
-        else if (strcmp(op,"ja")==0) cc=0x87;
-        else if (strcmp(op,"js")==0) cc=0x88;
-        else if (strcmp(op,"jns")==0) cc=0x89;
-        else if (strcmp(op,"jae")==0) cc=0x83;
-        else if (strcmp(op,"jbe")==0) cc=0x86;
-        else if (strcmp(op,"jp")==0) cc=0x8A;
-        else if (strcmp(op,"jnp")==0) cc=0x8B;
-        else { cc=0x82; }
-        apush(ab, 0x0F); apush(ab, (unsigned char)cc);
-        emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_, 0);
-        return;
+    if (op[0] == 'j' && op[1]) {
+        int ccj = cc_code(op + 1);
+        if (ccj >= 0) {
+            apush(ab, 0x0F); apush(ab, (unsigned char)(0x80 | ccj));
+            emit_rel32_sym(c, ab, a.sym, R_X86_64_PC32_, 0);
+            return;
+        }
     }
-    if (strcmp(op,"setl")==0||strcmp(op,"setg")==0||strcmp(op,"setle")==0||strcmp(op,"sete")==0||
-        strcmp(op,"setne")==0||strcmp(op,"seta")==0||strcmp(op,"setb")==0||
-        strcmp(op,"setge")==0||strcmp(op,"setbe")==0||strcmp(op,"setae")==0||
-        strcmp(op,"setp")==0||strcmp(op,"setnp")==0) {
-        int cc;
-        if (strcmp(op,"setl")==0) cc=0x9C;
-        else if (strcmp(op,"setg")==0) cc=0x9F;
-        else if (strcmp(op,"setle")==0) cc=0x9E;
-        else if (strcmp(op,"sete")==0) cc=0x94;
-        else if (strcmp(op,"setne")==0) cc=0x95;
-        else if (strcmp(op,"seta")==0) cc=0x97;
-        else if (strcmp(op,"setb")==0) cc=0x92;
-        else if (strcmp(op,"setge")==0) cc=0x9D;
-        else if (strcmp(op,"setbe")==0) cc=0x96;
-        else if (strcmp(op,"setp")==0) cc=0x9A;
-        else if (strcmp(op,"setnp")==0) cc=0x9B;
-        else cc=0x93;   /* setae */
-        apush(ab,0x0F); apush(ab,(unsigned char)cc); apush(ab,(unsigned char)(0xC0|a.reg));
-        return;
+    if (op[0] == 's' && op[1] == 'e' && op[2] == 't' && op[3]) {
+        int ccs = cc_code(op + 3);
+        if (ccs >= 0) {
+            if (a.type != OT_REG && a.type != OT_MEM) { aerr(e, "setcc requires a register or memory operand"); return; }
+            emit_rex(ab, 0, NULL, &a);
+            apush(ab, 0x0F); apush(ab, (unsigned char)(0x90 | ccs));
+            enc_rm(c, ab, 0, &a);
+            return;
+        }
     }
     if (strcmp(op,"ret")==0){ apush(ab,0xC3); return; }
     if (strcmp(op,"leave")==0){ apush(ab,0xC9); return; }
     if (strcmp(op,"hlt")==0){ apush(ab,0xF4); return; }
-    /* SSE */
-    if (strcmp(op,"movsd")==0||strcmp(op,"movss")==0) {
-        apush(ab, (unsigned char)(strcmp(op,"movss")==0?0xF3:0xF2)); apush(ab, 0x0F);
-        if (a.type == OT_XMM) { apush(ab, 0x10); enc_rm(c, ab, a.reg, &b); return; }
-        apush(ab, 0x11); enc_rm(c, ab, b.reg, &a); return;
+
+    /* ---- 通用扩展：字节交换、双精度移位、条件传送、位测试、位计数 ---- */
+    if (strcmp(op, "bswap") == 0) {
+        if (has2 || a.type != OT_REG || (a.size != 4 && a.size != 8)) { aerr(e, "bswap requires r32 or r64"); return; }
+        emit_rex(ab, a.size == 8, NULL, &a);
+        apush(ab, 0x0F); apush(ab, (unsigned char)(0xC8 | (a.reg & 7)));
+        return;
     }
-    /* 算术/比较：sd（f64，前缀 F2）与 ss（f32，前缀 F3）两种宽度，前缀由指令名的末两字符决定 */
-    if (strcmp(op,"addsd")==0||strcmp(op,"addss")==0||
-        strcmp(op,"mulsd")==0||strcmp(op,"mulss")==0||
-        strcmp(op,"divsd")==0||strcmp(op,"divss")==0||
-        strcmp(op,"subsd")==0||strcmp(op,"subss")==0) {
-        int oc = 0x58;
-        if (op[0]=='m') oc=0x59; else if (op[0]=='d') oc=0x5E; else if (op[0]=='s') oc=0x5C;
-        apush(ab, (unsigned char)(op[4]=='s' ? 0xF3 : 0xF2)); apush(ab,0x0F); apush(ab,(unsigned char)oc);
-        enc_rm(c, ab, a.reg, &b); return;
+    if (strcmp(op, "shld") == 0 || strcmp(op, "shrd") == 0) {
+        if (!has3 || !b_ok || (a.type != OT_REG && a.type != OT_MEM) || b.type != OT_REG) {
+            aerr(e, "%s requires r/m, r, imm8 or cl", op); return;
+        }
+        int is_imm = (op3.type == OT_IMM);
+        int is_cl = (op3.type == OT_REG && op3.reg == 1 && op3.size == 1);
+        if (!is_imm && !is_cl) { aerr(e, "%s count must be imm8 or cl", op); return; }
+        if (is_imm) imm8_check(c, e, op, op3.imm);
+        int sz = (a.type == OT_REG) ? a.size : (a.size ? a.size : b.size);
+        if (sz != 2 && sz != 4 && sz != 8) { aerr(e, "unsupported width for %s", op); return; }
+        if (sz == 2) apush(ab, 0x66);
+        emit_rex(ab, sz == 8, &b, &a);
+        int base = (strcmp(op, "shld") == 0) ? (is_imm ? 0xA4 : 0xA5) : (is_imm ? 0xAC : 0xAD);
+        apush(ab, 0x0F); apush(ab, (unsigned char)base);
+        if (is_imm) g_rip_tail = 1;
+        enc_rm(c, ab, b.reg, &a);
+        g_rip_tail = 0;
+        if (is_imm) { int8_t q = (int8_t)op3.imm; abytes(ab, &q, 1); }
+        return;
     }
-    if (strcmp(op,"ucomisd")==0||strcmp(op,"ucomiss")==0) {
-        /* UCOMISS 无前缀（F3 是非法前缀，会把 f32 比较编成 SIGILL）；UCOMISD 才加 66 */
-        if (op[6]=='d') apush(ab,0x66);
-        apush(ab,0x0F); apush(ab,0x2E); enc_rm(c,ab,a.reg,&b); return;
+    if (strncmp(op, "cmov", 4) == 0) {
+        int ccm = cc_code(op + 4);
+        if (ccm >= 0) {
+            if (!has2 || has3 || a.type != OT_REG || !b_ok || (b.type != OT_REG && b.type != OT_MEM) ||
+                (a.size != 2 && a.size != 4 && a.size != 8)) {
+                aerr(e, "cmovcc requires r16/r32/r64, r/m"); return;
+            }
+            if (a.size == 2) apush(ab, 0x66);
+            emit_rex(ab, a.size == 8, &a, &b);
+            apush(ab, 0x0F); apush(ab, (unsigned char)(0x40 | ccm));
+            enc_rm(c, ab, a.reg, &b);
+            return;
+        }
     }
-    /* 整数 ↔ 浮点转换：REX.W 由**整数操作数**的宽度决定
-        （cvtts*2si 的整数在 ModRM.reg，cvtsi2s* 的整数在 r/m） */
-    if (strcmp(op,"cvttsd2si")==0){ apush(ab,0xF2); emit_rex(ab, a.size==8, &a, NULL); apush(ab,0x0F); apush(ab,0x2C); enc_rm(c,ab,a.reg,&b); return; }
-    if (strcmp(op,"cvttss2si")==0){ apush(ab,0xF3); emit_rex(ab, a.size==8, &a, NULL); apush(ab,0x0F); apush(ab,0x2C); enc_rm(c,ab,a.reg,&b); return; }
-    if (strcmp(op,"cvtsi2sd")==0){ apush(ab,0xF2); emit_rex(ab, b.size==8, &a, &b); apush(ab,0x0F); apush(ab,0x2A); enc_rm(c,ab,a.reg,&b); return; }
-    if (strcmp(op,"cvtsi2ss")==0){ apush(ab,0xF3); emit_rex(ab, b.size==8, &a, &b); apush(ab,0x0F); apush(ab,0x2A); enc_rm(c,ab,a.reg,&b); return; }
-    if (strcmp(op,"cvtsd2ss")==0){ apush(ab,0xF2); apush(ab,0x0F); apush(ab,0x5A); enc_rm(c,ab,a.reg,&b); return; }
-    if (strcmp(op,"cvtss2sd")==0){ apush(ab,0xF3); apush(ab,0x0F); apush(ab,0x5A); enc_rm(c,ab,a.reg,&b); return; }
-    if (strcmp(op,"xorps")==0){ apush(ab,0x0F); apush(ab,0x57); enc_rm(c,ab,a.reg,&b); return; }
-    if (strcmp(op,"xorpd")==0){ apush(ab,0x66); apush(ab,0x0F); apush(ab,0x57); enc_rm(c,ab,a.reg,&b); return; }
+    if (strcmp(op, "bt") == 0 || strcmp(op, "bts") == 0 || strcmp(op, "btr") == 0 || strcmp(op, "btc") == 0) {
+        if (has3 || (a.type != OT_REG && a.type != OT_MEM) || !b_ok) {
+            aerr(e, "%s requires r/m, r or r/m, imm8", op); return;
+        }
+        int ext = (strcmp(op, "bt") == 0) ? 4 : (strcmp(op, "bts") == 0) ? 5 :
+                  (strcmp(op, "btr") == 0) ? 6 : 7;
+        int oc = (strcmp(op, "bt") == 0) ? 0xA3 : (strcmp(op, "bts") == 0) ? 0xAB :
+                 (strcmp(op, "btr") == 0) ? 0xB3 : 0xBB;
+        if (a.type == OT_MEM && !a.size) { aerr(e, "%s memory operand requires a width qualifier", op); return; }
+        int sz = a.size;
+        if (sz != 2 && sz != 4 && sz != 8) { aerr(e, "unsupported width for %s", op); return; }
+        int is_imm = (b.type == OT_IMM);
+        if (is_imm) imm8_check(c, e, op, b.imm);
+        else if (b.type != OT_REG) { aerr(e, "%s bit index must be a register or imm8", op); return; }
+        if (sz == 2) apush(ab, 0x66);
+        if (is_imm) {
+            emit_rex(ab, sz == 8, NULL, &a);
+            apush(ab, 0x0F); apush(ab, 0xBA);
+            g_rip_tail = 1;
+            enc_rm(c, ab, ext, &a);
+            g_rip_tail = 0;
+            int8_t q = (int8_t)b.imm; abytes(ab, &q, 1);
+        } else {
+            emit_rex(ab, sz == 8, &b, &a);
+            apush(ab, 0x0F); apush(ab, (unsigned char)oc);
+            enc_rm(c, ab, b.reg, &a);
+        }
+        return;
+    }
+    for (size_t i = 0; i < sizeof sse_gpr / sizeof sse_gpr[0]; i++) {
+        if (strcmp(op, sse_gpr[i].name) == 0) {
+            if (!has2 || has3 || a.type != OT_REG || !b_ok ||
+                (b.type != OT_REG && b.type != OT_MEM) || (a.size != 2 && a.size != 4 && a.size != 8)) {
+                aerr(e, "%s requires r16/r32/r64, r/m", op); return;
+            }
+            if (a.size == 2) apush(ab, 0x66);
+            enc_sse(c, ab, sse_gpr[i].prefix, sse_gpr[i].map, sse_gpr[i].op, &a, 0, &b, a.size == 8);
+            return;
+        }
+    }
+    if (strcmp(op, "rdrand") == 0 || strcmp(op, "rdseed") == 0) {
+        if (has2 || a.type != OT_REG || (a.size != 4 && a.size != 8)) {
+            aerr(e, "%s requires r32 or r64", op); return;
+        }
+        emit_rex(ab, a.size == 8, NULL, &a);
+        apush(ab, 0x0F); apush(ab, 0xC7);
+        enc_rm(c, ab, (strcmp(op, "rdrand") == 0) ? 6 : 7, &a);
+        return;
+    }
+    if (strcmp(op, "movnti") == 0) {
+        if (has3 || a.type != OT_MEM || !b_ok || b.type != OT_REG || (b.size != 4 && b.size != 8)) {
+            aerr(e, "movnti requires m32/m64, r32/r64"); return;
+        }
+        enc_sse(c, ab, 0, 0x0F, 0xC3, &b, 0, &a, b.size == 8);
+        return;
+    }
+    if (strcmp(op, "movbe") == 0) {
+        if (!has2 || has3) { aerr(e, "movbe requires r, m or m, r operands"); return; }
+        if (a.type == OT_REG && b.type == OT_MEM) {
+            int sz = a.size;
+            if (sz != 2 && sz != 4 && sz != 8) { aerr(e, "unsupported width for movbe"); return; }
+            enc_sse(c, ab, sz == 2 ? 0x66 : 0, 0x38, 0xF0, &a, 0, &b, sz == 8);
+            return;
+        }
+        if (a.type == OT_MEM && b.type == OT_REG) {
+            int sz = b.size;
+            if (sz != 2 && sz != 4 && sz != 8) { aerr(e, "unsupported width for movbe"); return; }
+            enc_sse(c, ab, sz == 2 ? 0x66 : 0, 0x38, 0xF1, &b, 0, &a, sz == 8);
+            return;
+        }
+        aerr(e, "movbe requires r, m or m, r operands"); return;
+    }
+
+    /* ---- 整数 ↔ 浮点转换、掩码提取 ---- */
+    for (size_t i = 0; i < sizeof sse_cvtreg / sizeof sse_cvtreg[0]; i++) {
+        if (strcmp(op, sse_cvtreg[i].name) == 0) {
+            if (!has2 || has3 || a.type != OT_REG || !b_ok || (b.type != OT_XMM && b.type != OT_MEM) ||
+                (a.size != 4 && a.size != 8)) {
+                aerr(e, "%s requires r32/r64, xmm/m", op); return;
+            }
+            enc_sse(c, ab, sse_cvtreg[i].prefix, sse_cvtreg[i].map, sse_cvtreg[i].op, &a, 0, &b, a.size == 8);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof sse_cvt2xmm / sizeof sse_cvt2xmm[0]; i++) {
+        if (strcmp(op, sse_cvt2xmm[i].name) == 0) {
+            if (!has2 || has3 || a.type != OT_XMM || !b_ok || (b.type != OT_REG && b.type != OT_MEM)) {
+                aerr(e, "%s requires xmm, r/m", op); return;
+            }
+            if (b.type == OT_REG && b.size != 4 && b.size != 8) { aerr(e, "%s integer operand must be r32 or r64", op); return; }
+            if (b.size != 0 && b.size != 4 && b.size != 8) { aerr(e, "unsupported memory width for %s", op); return; }
+            enc_sse(c, ab, sse_cvt2xmm[i].prefix, sse_cvt2xmm[i].map, sse_cvt2xmm[i].op, &a, 0, &b, b.size == 8);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof sse_msk / sizeof sse_msk[0]; i++) {
+        if (strcmp(op, sse_msk[i].name) == 0) {
+            if (!has2 || has3 || a.type != OT_REG || !b_ok || b.type != OT_XMM) {
+                aerr(e, "%s requires r32/r64, xmm", op); return;
+            }
+            enc_sse(c, ab, sse_msk[i].prefix, sse_msk[i].map, sse_msk[i].op, &a, 0, &b, 0);
+            return;
+        }
+    }
+
+    /* ---- xmm ↔ 通用寄存器传送（movd / movq） ---- */
+    if (strcmp(op, "movd") == 0 || strcmp(op, "movq") == 0) {
+        int is64 = (strcmp(op, "movq") == 0);
+        if (!has2 || has3) { aerr(e, "%s requires two operands", op); return; }
+        if (a.type == OT_XMM && b.type == OT_XMM) {
+            if (!is64) { aerr(e, "movd requires r/m32, xmm or xmm, r/m32"); return; }
+            enc_sse(c, ab, 0xF3, 0x0F, 0x7E, &a, 0, &b, 0);
+            return;
+        }
+        if (a.type == OT_XMM && b.type == OT_MEM) {
+            if (is64) {
+                if (b.size && b.size != 8) { aerr(e, "movq memory operand must be qword"); return; }
+                enc_sse(c, ab, 0xF3, 0x0F, 0x7E, &a, 0, &b, 0);
+                return;
+            }
+            enc_sse(c, ab, 0x66, 0x0F, 0x6E, &a, 0, &b, b.size == 8);
+            return;
+        }
+        if (a.type == OT_MEM && b.type == OT_XMM) {
+            if (is64) {
+                if (a.size && a.size != 8) { aerr(e, "movq memory operand must be qword"); return; }
+                enc_sse(c, ab, 0x66, 0x0F, 0xD6, &b, 0, &a, 0);
+                return;
+            }
+            enc_sse(c, ab, 0x66, 0x0F, 0x7E, &b, 0, &a, a.size == 8);
+            return;
+        }
+        if (a.type == OT_XMM && b.type == OT_REG) {
+            if (is64 && b.size != 8) { aerr(e, "movq requires r64, xmm or xmm, r64"); return; }
+            if (b.size != 4 && b.size != 8) { aerr(e, "%s integer operand must be r32 or r64", op); return; }
+            enc_sse(c, ab, 0x66, 0x0F, 0x6E, &a, 0, &b, b.size == 8);
+            return;
+        }
+        if (a.type == OT_REG && b.type == OT_XMM) {
+            if (is64 && a.size != 8) { aerr(e, "movq requires r64, xmm or xmm, r64"); return; }
+            if (a.size != 4 && a.size != 8) { aerr(e, "%s integer operand must be r32 or r64", op); return; }
+            enc_sse(c, ab, 0x66, 0x0F, 0x7E, &b, 0, &a, a.size == 8);
+            return;
+        }
+        aerr(e, "unknown %s operands", op); return;
+    }
+
+    /* ---- SSE 传送（load/store 操作码不同） ---- */
+    for (size_t i = 0; i < sizeof sse_mov / sizeof sse_mov[0]; i++) {
+        if (strcmp(op, sse_mov[i].name) == 0) {
+            if (has3) { aerr(e, "too many operands for %s", op); return; }
+            if (a.type == OT_XMM && b_ok && (b.type == OT_XMM || b.type == OT_MEM)) {
+                enc_sse(c, ab, sse_mov[i].prefix, 0x0F, sse_mov[i].load, &a, 0, &b, 0);
+                return;
+            }
+            if (a.type == OT_MEM && b_ok && b.type == OT_XMM) {
+                enc_sse(c, ab, sse_mov[i].prefix, 0x0F, sse_mov[i].store, &b, 0, &a, 0);
+                return;
+            }
+            aerr(e, "%s requires xmm, xmm/m128 or m128, xmm", op); return;
+        }
+    }
+    /* ---- 仅写内存的 SSE 传送 ---- */
+    for (size_t i = 0; i < sizeof sse_store / sizeof sse_store[0]; i++) {
+        if (strcmp(op, sse_store[i].name) == 0) {
+            if (has3 || a.type != OT_MEM || !b_ok || b.type != OT_XMM) {
+                aerr(e, "%s requires m128, xmm", op); return;
+            }
+            enc_sse(c, ab, sse_store[i].prefix, sse_store[i].map, sse_store[i].op, &b, 0, &a, 0);
+            return;
+        }
+    }
+    /* ---- 内存单操作数：MXCSR / FXSAVE / 预取 / 行刷新 ---- */
+    for (size_t i = 0; i < sizeof sse_ext / sizeof sse_ext[0]; i++) {
+        if (strcmp(op, sse_ext[i].name) == 0) {
+            if (has2 || has3 || a.type != OT_MEM) { aerr(e, "%s requires a memory operand", op); return; }
+            enc_sse(c, ab, sse_ext[i].prefix, sse_ext[i].map, sse_ext[i].op, NULL, sse_ext[i].ext, &a, 0);
+            return;
+        }
+    }
+    /* ---- xmm, xmm/m128 双操作数 ---- */
+    for (size_t i = 0; i < sizeof sse_bin / sizeof sse_bin[0]; i++) {
+        if (strcmp(op, sse_bin[i].name) == 0) {
+            int blendv = (strcmp(op, "blendvps") == 0 || strcmp(op, "blendvpd") == 0);
+            if (a.type != OT_XMM || !b_ok || (b.type != OT_XMM && b.type != OT_MEM)) {
+                aerr(e, "%s requires xmm, xmm/m128", op); return;
+            }
+            if (has3) {
+                if (!blendv || op3.type != OT_XMM || op3.reg != 0) { aerr(e, "too many operands for %s", op); return; }
+            }
+            if ((sse_bin[i].flags & SSE_REG_ONLY) && b.type != OT_XMM) { aerr(e, "%s requires an xmm source", op); return; }
+            if ((sse_bin[i].flags & SSE_MEM_ONLY) && b.type != OT_MEM) { aerr(e, "%s requires a memory source", op); return; }
+            enc_sse(c, ab, sse_bin[i].prefix, sse_bin[i].map, sse_bin[i].op, &a, 0, &b, 0);
+            return;
+        }
+    }
+    /* ---- xmm, xmm/m128, imm8 ---- */
+    for (size_t i = 0; i < sizeof sse_imm / sizeof sse_imm[0]; i++) {
+        if (strcmp(op, sse_imm[i].name) == 0) {
+            if (!has3 || a.type != OT_XMM || !b_ok || (b.type != OT_XMM && b.type != OT_MEM) || op3.type != OT_IMM) {
+                aerr(e, "%s requires xmm, xmm/m128, imm8", op); return;
+            }
+            /* 混排立即数接受有符号 8 位（-128..255），其余 imm8 操作数只接受 0..255（GNU as 同款） */
+            if (strcmp(op, "shufps") == 0 || strcmp(op, "shufpd") == 0 ||
+                strcmp(op, "pshufd") == 0 || strcmp(op, "pshufhw") == 0 || strcmp(op, "pshuflw") == 0) {
+                if (op3.imm < -128 || op3.imm > 255) {
+                    if (!e->buf[0]) aerr(e, "%s: immediate 0x%llx does not fit in 8 bits", op, (unsigned long long)op3.imm);
+                    c->err = e;
+                }
+            } else imm8_check(c, e, op, op3.imm);
+            g_rip_tail = 1;
+            enc_sse(c, ab, sse_imm[i].prefix, sse_imm[i].map, sse_imm[i].op, &a, 0, &b, 0);
+            g_rip_tail = 0;
+            int8_t q = (int8_t)op3.imm; abytes(ab, &q, 1);
+            return;
+        }
+    }
+    /* ---- packed 移位：xmm 计数与 imm8 两种形式 ---- */
+    for (size_t i = 0; i < sizeof sse_shift / sizeof sse_shift[0]; i++) {
+        if (strcmp(op, sse_shift[i].name) == 0) {
+            if (has3 || a.type != OT_XMM || !b_ok) { aerr(e, "%s requires xmm, xmm/m128 or xmm, imm8", op); return; }
+            if (b.type == OT_IMM) {
+                imm8_check(c, e, op, b.imm);
+                enc_sse(c, ab, sse_shift[i].prefix, 0x0F, sse_shift[i].op_imm, NULL, sse_shift[i].ext_imm, &a, 0);
+                int8_t q = (int8_t)b.imm; abytes(ab, &q, 1);
+                return;
+            }
+            if (b.type != OT_XMM && b.type != OT_MEM) { aerr(e, "%s requires a shift count operand", op); return; }
+            if (!sse_shift[i].op_reg) { aerr(e, "%s requires an imm8 count", op); return; }
+            enc_sse(c, ab, sse_shift[i].prefix, 0x0F, sse_shift[i].op_reg, &a, 0, &b, 0);
+            return;
+        }
+    }
+    /* ---- 提取 / 插入 lane（第三操作数 imm8） ---- */
+    if (strcmp(op, "pextrb") == 0 || strcmp(op, "pextrw") == 0 || strcmp(op, "pextrd") == 0 || strcmp(op, "pextrq") == 0) {
+        if (!has3 || !b_ok || b.type != OT_XMM || (a.type != OT_REG && a.type != OT_MEM) || op3.type != OT_IMM) {
+            aerr(e, "%s requires r/m, xmm, imm8", op); return;
+        }
+        imm8_check(c, e, op, op3.imm);
+        g_rip_tail = 1;
+        if (strcmp(op, "pextrw") == 0 && a.type == OT_REG) {
+            if (a.size != 4 && a.size != 8) { aerr(e, "pextrw destination must be r32/r64"); g_rip_tail = 0; return; }
+            enc_sse(c, ab, 0x66, 0x0F, 0xC5, &a, 0, &b, 0);
+        } else if (strcmp(op, "pextrb") == 0) {
+            enc_sse(c, ab, 0x66, 0x3A, 0x14, &b, 0, &a, 0);
+        } else if (strcmp(op, "pextrw") == 0) {
+            enc_sse(c, ab, 0x66, 0x3A, 0x15, &b, 0, &a, 0);
+        } else if (strcmp(op, "pextrd") == 0) {
+            if (a.type == OT_REG && a.size != 4) { aerr(e, "pextrd destination must be r32/m32"); g_rip_tail = 0; return; }
+            enc_sse(c, ab, 0x66, 0x3A, 0x16, &b, 0, &a, 0);
+        } else {
+            if (a.type == OT_REG && a.size != 8) { aerr(e, "pextrq destination must be r64/m64"); g_rip_tail = 0; return; }
+            enc_sse(c, ab, 0x66, 0x3A, 0x16, &b, 0, &a, 1);
+        }
+        g_rip_tail = 0;
+        int8_t q = (int8_t)op3.imm; abytes(ab, &q, 1);
+        return;
+    }
+    if (strcmp(op, "pinsrb") == 0 || strcmp(op, "pinsrw") == 0 || strcmp(op, "pinsrd") == 0 || strcmp(op, "pinsrq") == 0) {
+        if (!has3 || a.type != OT_XMM || !b_ok || (b.type != OT_REG && b.type != OT_MEM) || op3.type != OT_IMM) {
+            aerr(e, "%s requires xmm, r/m, imm8", op); return;
+        }
+        imm8_check(c, e, op, op3.imm);
+        g_rip_tail = 1;
+        if (strcmp(op, "pinsrw") == 0) {
+            enc_sse(c, ab, 0x66, 0x0F, 0xC4, &a, 0, &b, 0);
+        } else if (strcmp(op, "pinsrb") == 0) {
+            if (b.type == OT_REG && b.size != 4 && b.size != 8) { aerr(e, "pinsrb source must be r32/r64/m8"); g_rip_tail = 0; return; }
+            enc_sse(c, ab, 0x66, 0x3A, 0x20, &a, 0, &b, 0);
+        } else if (strcmp(op, "pinsrd") == 0) {
+            if (b.type == OT_REG && b.size != 4) { aerr(e, "pinsrd source must be r32/m32"); g_rip_tail = 0; return; }
+            enc_sse(c, ab, 0x66, 0x3A, 0x22, &a, 0, &b, 0);
+        } else {
+            if (b.type == OT_REG && b.size != 8) { aerr(e, "pinsrq source must be r64/m64"); g_rip_tail = 0; return; }
+            enc_sse(c, ab, 0x66, 0x3A, 0x22, &a, 0, &b, 1);
+        }
+        g_rip_tail = 0;
+        int8_t q = (int8_t)op3.imm; abytes(ab, &q, 1);
+        return;
+    }
     aerr(e, "unknown instruction %s", op);
 }
 
