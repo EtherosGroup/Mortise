@@ -157,6 +157,13 @@ static void dump_stmt(const struct mc_node *n, int l)
         }
         case MCN_EXPR_STMT:
             dump_expr(((struct mc_stmtexpr *)n)->expr); fputs(";\n", stdout); break;
+        case MCN_INLINE_ASM: {
+            const struct mc_inline_asm *ia = (const struct mc_inline_asm *)n;
+            fputs("asm {", stdout);
+            if (ia->text) fputs(ia->text, stdout);
+            fputs("}\n", stdout);
+            break;
+        }
         case MCN_IF: {
             struct mc_if *i = (struct mc_if *)n;
             fputs("if (", stdout); dump_expr(i->cond); fputs(")\n", stdout);
@@ -644,6 +651,13 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     case MCN_BLOCK: {
         struct mc_block *s = (struct mc_block *)n, *d = (struct mc_block *)calloc(1, sizeof *d);
         d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id; d->body = mc_clone_list(s->body, gparams, gargs);
+        return (struct mc_node *)d;
+    }
+    case MCN_INLINE_ASM: {
+        struct mc_inline_asm *s = (struct mc_inline_asm *)n, *d = (struct mc_inline_asm *)calloc(1, sizeof *d);
+        d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
+        d->text = s->text ? strdup(s->text) : NULL;
+        d->body_line = s->body_line;
         return (struct mc_node *)d;
     }
     case MCN_ASSIGN: {

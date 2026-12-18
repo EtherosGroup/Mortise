@@ -605,6 +605,10 @@ SKIP = {
     "tests/codegen/asm_func_runtime.mortise": "编译器属性 #asm 原型未实现",
     # asm()/asmVoid() 编译器内建与 mortise.arch.x86_64：原型未实现
     "tests/stdlib/asm_builtin": "编译器内建 asm()/asmVoid() 原型未实现",
+    # 内联汇编语句 asm { ... }：原型词法与语法都不认识
+    "tests/sema/inline_asm_ok.mortise": "内联汇编语句 asm { } 原型未实现",
+    "tests/sema/inline_asm_errors.mortise": "内联汇编语句 asm { } 原型未实现",
+    "tests/codegen/inline_asm_runtime.mortise": "内联汇编语句 asm { } 原型未实现",
 }
 
 # --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，

@@ -9712,6 +9712,9 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             if (s->in_loop == 0)
                 sema_err(s, n->loc, "'continue' used outside a loop");
             break;
+        case MCN_INLINE_ASM:
+            /* 原始汇编文本由码生解析重写、由汇编器校验；语义检查无表达式/声明 */
+            break;
         default:
             sema_err(s, n->loc, "unexpected statement node");
             break;

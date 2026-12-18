@@ -21,6 +21,7 @@ enum mc_token_kind {
     MTC_HASH,        /* #（编译器属性前缀） */
     MTC_PUNCT,       /* 一般标点/运算符（具体见 op 字段） */
     MTC_ASM_BODY,    /* #asm 函数的原始汇编体（text = 花括号之间的原文） */
+    MTC_INLINE_ASM,  /* 内联 asm { ... } 语句的原始汇编体（text = 花括号之间的原文） */
 
     /* 字面量 */
     MTC_IDENT,       /* 标识符（不含关键字的保留字） */
@@ -120,6 +121,7 @@ typedef struct mc_token {
     mc_src_loc        loc;
     size_t            len;      /* text 的有效长度 */
     char             *text;     /* 动态字符串（标识符/字面量原文；运算符为符号串） */
+    unsigned          body_line; /* MTC_INLINE_ASM：原文首行在源文件中的行号（1 基） */
     /* 数值辅助（由 lexer 填充） */
     int               is_negative; /* 仅作提示，未用于字面量 */
 } mc_token;

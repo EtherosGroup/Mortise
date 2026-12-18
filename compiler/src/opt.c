@@ -3821,24 +3821,28 @@ static int opt_line_marker(const char *p, size_t n, const char *tag)
     return n - i >= tl && memcmp(p + i, tag, tl) == 0;
 }
 
-/* 易失访问函数与 #asm 裸汇编函数由码生以 BEGIN/END 注释标出，交优化器整段原样跳过；
+/* 易失访问函数、#asm 裸汇编函数与含内联汇编的函数由码生以 BEGIN/END 注释标出，
+ * 交优化器整段原样跳过（含内联汇编函数另由 INLINE_ASM 块标记标出块区间）；
  * 其余函数按原流程优化（拆分点只落在函数体注释行，不改变段/标签语义） */
 char *mc_opt_apply(const char *src)
 {
     size_t total = strlen(src), pos = 0;
     char *out = NULL; size_t out_len = 0, out_cap = 0;
     char *cur = NULL; size_t cur_len = 0, cur_cap = 0;
-    int frozen = 0;
+    int frozen = 0;   /* 1 = 易失 / #asm 函数区间；2 = 含内联汇编的函数区间（FUNC_BEGIN/END） */
     while (pos < total) {
         size_t e = pos;
         while (e < total && src[e] != '\n') e++;
         int has_nl = (e < total);
         const char *line = src + pos;
         size_t len = e - pos;
-        int begin = opt_line_marker(line, len, "# MORTISE_VOLATILE_BEGIN") ||
-                    opt_line_marker(line, len, "# MORTISE_ASM_BEGIN");
-        int end = opt_line_marker(line, len, "# MORTISE_VOLATILE_END") ||
-                  opt_line_marker(line, len, "# MORTISE_ASM_END");
+        int begin_v = opt_line_marker(line, len, "# MORTISE_VOLATILE_BEGIN") ||
+                      opt_line_marker(line, len, "# MORTISE_ASM_BEGIN");
+        int begin_i = opt_line_marker(line, len, "# MORTISE_INLINE_ASM_FUNC_BEGIN");
+        int end_v = opt_line_marker(line, len, "# MORTISE_VOLATILE_END") ||
+                    opt_line_marker(line, len, "# MORTISE_ASM_END");
+        int end_i = opt_line_marker(line, len, "# MORTISE_INLINE_ASM_FUNC_END");
+        int begin = begin_v || begin_i;
         if (!frozen && begin) {
             if (cur_len) {
                 char *r = opt_apply_core(cur);
@@ -3853,8 +3857,8 @@ char *mc_opt_apply(const char *src)
                 (has_nl && opt_sb_put(&out, &out_len, &out_cap, "\n", 1))) {
                 free(cur); free(out); return NULL;
             }
-            frozen = 1;
-        } else if (frozen && end) {
+            frozen = begin_i ? 2 : 1;
+        } else if (frozen && ((frozen == 1 && end_v) || (frozen == 2 && end_i))) {
             if (opt_sb_put(&out, &out_len, &out_cap, line, len) ||
                 (has_nl && opt_sb_put(&out, &out_len, &out_cap, "\n", 1))) {
                 free(cur); free(out); return NULL;

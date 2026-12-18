@@ -1,0 +1,29 @@
+package t;
+s32 add41(s32 x) {
+    asm {
+        add dword ptr [x], 41
+    }
+    return x;
+}
+s32 labels(s32 n) {
+    s32 i = 0;
+    s32 sum = 0;
+    asm {
+        mov dword ptr [i], 0
+        mov dword ptr [sum], 0
+    lp:
+        mov eax, [i]
+        cmp eax, [n]
+        jge done
+        add [sum], eax
+        add dword ptr [i], 1
+        jmp lp
+    done:
+    }
+    return sum;
+}
+s32 main() {
+    if (add41(1) != 42) return 1;
+    if (labels(5) != 10) return 2;
+    return 42;
+}

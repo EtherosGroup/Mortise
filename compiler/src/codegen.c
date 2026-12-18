@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <ctype.h>
+#include <errno.h>
 
 /* ---------- 输出缓冲 ---------- */
 struct buf { char *s; size_t len, cap; };
@@ -1963,6 +1965,8 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
 
 /* 全局唯一标签序号（移动置 0 / 析构跳转用；符号表按名全局解析，需避免跨函数碰撞） */
 static int g_seq = 0;
+/* 内联汇编块序号：块内标签改写成 __iasm$<块号>$<名字>（全局唯一、按块不泄漏） */
+static int g_iasm_seq = 0;
 /* 调试行号：`-g` 时在汇编里发 `.file`/`.loc`（内置汇编器据此产 .debug_line；
  * `--emit` 交给 GNU as 也接受同一形式） */
 static int g_debug = 0;
@@ -2276,6 +2280,9 @@ struct cg_func {
     int in_finally;        /* 正在生成 finally 体：其 return/break/continue/throw 会覆写待处理异常 */
     int is_iteration;      /* 正在生成 `__iteration` 体：`return a, b;` 的第二值写 rdx */
     struct buf land;       /* try 落地 handler 缓冲区（函数尾发射） */
+    /* 内联汇编解析上下文：当前函数声明/源文件/命名空间与全局数据可见性判定 */
+    const struct mc_member *fn_member;
+    const char *fn_file, *fn_pkg, *fn_ns;
 };
 
 static struct cg_var *find_var(struct cg_func *f, const char *name)
@@ -2877,6 +2884,449 @@ static void store_global_value(struct buf *b, const struct mc_global *g)
         case 4: bfmt(b, "    mov dword ptr [rip + %s], eax\n", global_emit_sym(g)); break;
         default: bfmt(b, "    mov qword ptr [rip + %s], rax\n", global_emit_sym(g)); break;
     }
+}
+
+/* ---------- 内联汇编语句：原文扫描与重写 ----------
+ * `[name]`：局部变量/形参（含 this）→ `[rbp±off]`；可见全局数据 → `[rip + sym]`；
+ *           寄存器名优先按寄存器原样保留；解析不了的 `[name]` 报编译期错误
+ * 块内标签 `name:` 与跳转/调用引用改写成 `__iasm$<块号>$<name>`（不泄漏到其它块）
+ * 只改写标记区间，原文其余字节逐字保留 */
+struct iasm_label { char *name; char *uniq; };
+struct iasm_edit { size_t start, end; char *rep; };
+struct iasm_ctx {
+    const char *text; size_t len;
+    struct cg_func *f;
+    const struct mc_member *fn;
+    const char *file, *pkg, *ns, *fn_name;
+    unsigned body_line;
+    int id;
+    struct iasm_label *labels; int nlabels, caplabels;
+    struct iasm_edit *edits; int nedits, capedits;
+    int err; char errbuf[320];
+};
+
+static unsigned iasm_src_line(struct iasm_ctx *c, size_t pos)
+{
+    unsigned line = c->body_line ? c->body_line : 1;
+    size_t lim = pos < c->len ? pos : c->len;
+    for (size_t k = 0; k < lim; k++)
+        if (c->text[k] == '\n') line++;
+    return line;
+}
+
+static void iasm_err(struct iasm_ctx *c, size_t pos, const char *fmt, ...)
+{
+    if (c->err) return;
+    char msg[220];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    snprintf(c->errbuf, sizeof c->errbuf, "inline asm in function '%s' line %u: %s",
+             c->fn_name ? c->fn_name : "?", iasm_src_line(c, pos), msg);
+    c->err = 1;
+}
+
+static int iasm_lower(int ch) { return (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch; }
+static int iasm_eq_ci(const char *s, size_t n, const char *lit)
+{
+    size_t l = strlen(lit);
+    if (n != l) return 0;
+    for (size_t k = 0; k < n; k++)
+        if (iasm_lower((unsigned char)s[k]) != lit[k]) return 0;
+    return 1;
+}
+
+/* 寄存器名（含 8/16/32/64 位、r8-r15 变体、xmm/ymm/zmm、rip）：`[name]` 中优先按寄存器 */
+static int iasm_is_register(const char *s, size_t n)
+{
+    static const char *const regs[] = {
+        "rax", "eax", "ax", "al", "ah", "rcx", "ecx", "cx", "cl", "ch",
+        "rdx", "edx", "dx", "dl", "dh", "rbx", "ebx", "bx", "bl", "bh",
+        "rsp", "esp", "sp", "spl", "rbp", "ebp", "bp", "bpl",
+        "rsi", "esi", "si", "sil", "rdi", "edi", "di", "dil",
+        "rip", "eip", "ip", NULL
+    };
+    for (int k = 0; regs[k]; k++)
+        if (iasm_eq_ci(s, n, regs[k])) return 1;
+    if (n >= 2 && (s[0] == 'r' || s[0] == 'R')) {
+        size_t k = 1; int num = 0, digits = 0;
+        while (k < n && isdigit((unsigned char)s[k])) { num = num * 10 + (s[k] - '0'); k++; digits++; }
+        if (digits >= 1 && digits <= 2 && num >= 8 && num <= 15) {
+            if (k == n) return 1;
+            if (k + 1 == n && (s[k] == 'd' || s[k] == 'w' || s[k] == 'b')) return 1;
+        }
+    }
+    if (n >= 4 && (iasm_eq_ci(s, 3, "xmm") || iasm_eq_ci(s, 3, "ymm") || iasm_eq_ci(s, 3, "zmm"))) {
+        size_t k = 3; int digits = 0;
+        while (k < n && isdigit((unsigned char)s[k])) { k++; digits++; }
+        if (k == n && digits >= 1 && digits <= 2) return 1;
+    }
+    return 0;
+}
+
+static int iasm_name_start(int ch) { return isalpha((unsigned char)ch) || ch == '_' || ch == '.' || ch == '$'; }
+static int iasm_name_char(int ch) { return isalnum((unsigned char)ch) || ch == '_' || ch == '.' || ch == '$'; }
+
+static struct iasm_label *iasm_find_label(struct iasm_ctx *c, const char *name)
+{
+    for (int k = 0; k < c->nlabels; k++)
+        if (strcmp(c->labels[k].name, name) == 0) return &c->labels[k];
+    return NULL;
+}
+
+static void iasm_add_label(struct iasm_ctx *c, size_t pos, const char *name)
+{
+    if (c->err) return;
+    if (iasm_find_label(c, name)) {
+        iasm_err(c, pos, "duplicate inline asm label '%s' in the same block", name);
+        return;
+    }
+    if (c->nlabels == c->caplabels) {
+        c->caplabels = c->caplabels ? c->caplabels * 2 : 8;
+        c->labels = (struct iasm_label *)realloc(c->labels, sizeof *c->labels * (size_t)c->caplabels);
+    }
+    size_t ul = strlen(name) + 48;
+    char *u = (char *)malloc(ul);
+    snprintf(u, ul, "__iasm$%d$%s", c->id, name);
+    c->labels[c->nlabels].name = strdup(name);
+    c->labels[c->nlabels].uniq = u;
+    c->nlabels++;
+}
+
+static void iasm_add_edit(struct iasm_ctx *c, size_t start, size_t end, const char *rep)
+{
+    if (c->err) return;
+    if (c->nedits == c->capedits) {
+        c->capedits = c->capedits ? c->capedits * 2 : 16;
+        c->edits = (struct iasm_edit *)realloc(c->edits, sizeof *c->edits * (size_t)c->capedits);
+    }
+    c->edits[c->nedits].start = start;
+    c->edits[c->nedits].end = end;
+    c->edits[c->nedits].rep = strdup(rep);
+    c->nedits++;
+}
+
+static const struct mc_global *iasm_find_global(struct iasm_ctx *c, const char *name, size_t pos)
+{
+    const struct mc_global *hit = NULL;
+    const char *hit_sym = NULL;
+    for (const struct mc_node *n = g_root; n; n = n->next) {
+        if (n->kind != MCN_GLOBAL) continue;
+        const struct mc_global *g = (const struct mc_global *)n;
+        if (!g->name || strcmp(g->name, name) != 0) continue;
+        int vis = 0;
+        if (g->is_export || g->is_extern) vis = 1;
+        else if (g->decl_ns) {
+            if (c->ns && g->decl_ns && strcmp(c->ns, g->decl_ns) == 0 &&
+                ((g->decl_pkg && c->pkg && strcmp(g->decl_pkg, c->pkg) == 0) ||
+                 (!g->decl_pkg && !c->pkg)))
+                vis = 1;
+        } else {
+            const char *gf = g->decl_file ? g->decl_file : g->base.src_file;
+            if (gf && c->file && strcmp(gf, c->file) == 0) vis = 1;
+        }
+        if (!vis) continue;
+        const char *sym = (g->symname && g->symname[0]) ? g->symname : g->name;
+        if (hit) {
+            if (hit_sym && strcmp(hit_sym, sym) == 0) continue;
+            iasm_err(c, pos, "ambiguous global data name '%s' in inline asm", name);
+            return NULL;
+        }
+        hit = g; hit_sym = sym;
+    }
+    if (!hit) {
+        iasm_err(c, pos, "unknown operand '[%s]' (not a local variable, parameter, or visible global data)", name);
+        return NULL;
+    }
+    return hit;
+}
+
+/* 返回 1 = 重写，0 = 原样（寄存器/裸符号），-1 = 错误 */
+static int iasm_rewrite_bracket(struct iasm_ctx *c, size_t pos, const char *inner, size_t ilen,
+                                char *out, size_t cap)
+{
+    while (ilen && (inner[0] == ' ' || inner[0] == '\t' || inner[0] == '\r')) { inner++; ilen--; }
+    while (ilen && (inner[ilen - 1] == ' ' || inner[ilen - 1] == '\t' || inner[ilen - 1] == '\r')) ilen--;
+    if (!ilen) return 0;
+    char tmp[512];
+    if (ilen >= sizeof tmp) { iasm_err(c, pos, "memory operand too long"); return -1; }
+    memcpy(tmp, inner, ilen); tmp[ilen] = 0;
+    size_t tl = 0;
+    while (tmp[tl] && tmp[tl] != ' ' && tmp[tl] != '\t' && tmp[tl] != '\r' &&
+           tmp[tl] != '+' && tmp[tl] != '-' && tmp[tl] != '*') tl++;
+    if (!tl) return 0;
+    if (iasm_is_register(tmp, tl)) return 0;
+    /* 非普通标识符（含 $ / . / 前导点）：按原样交汇编器解析为符号 */
+    if (!(isalpha((unsigned char)tmp[0]) || tmp[0] == '_')) return 0;
+    for (size_t k = 1; k < tl; k++)
+        if (!(isalnum((unsigned char)tmp[k]) || tmp[k] == '_')) return 0;
+    long long disp = 0;
+    int have_disp = 0;
+    const char *rest = tmp + tl;
+    while (*rest == ' ' || *rest == '\t' || *rest == '\r') rest++;
+    if (*rest) {
+        int neg = 0;
+        if (*rest == '+') rest++;
+        else if (*rest == '-') { neg = 1; rest++; }
+        else { iasm_err(c, pos, "unsupported memory operand '[%s]'", tmp); return -1; }
+        while (*rest == ' ' || *rest == '\t' || *rest == '\r') rest++;
+        errno = 0;
+        char *endp = NULL;
+        long long v = strtoll(rest, &endp, 0);
+        if (endp == rest || errno == ERANGE) {
+            iasm_err(c, pos, "invalid displacement in memory operand '[%s]'", tmp);
+            return -1;
+        }
+        rest = endp;
+        while (*rest == ' ' || *rest == '\t' || *rest == '\r') rest++;
+        if (*rest) { iasm_err(c, pos, "unsupported memory operand '[%s]'", tmp); return -1; }
+        disp = neg ? -v : v;
+        have_disp = 1;
+    }
+    char name[256];
+    if (tl >= sizeof name) { iasm_err(c, pos, "operand name too long"); return -1; }
+    memcpy(name, tmp, tl); name[tl] = 0;
+    struct cg_var *v = find_var(c->f, name);
+    if (v) {
+        long long total = (long long)v->offset + disp;
+        if (total == 0) snprintf(out, cap, "[rbp]");
+        else snprintf(out, cap, "[rbp%+lld]", total);
+        return 1;
+    }
+    if (have_disp && disp != 0) {
+        iasm_err(c, pos, "global data reference '[%s]' does not support a displacement", name);
+        return -1;
+    }
+    const struct mc_global *g = iasm_find_global(c, name, pos);
+    if (!g) return -1;
+    const char *sym = (g->symname && g->symname[0]) ? g->symname : g->name;
+    snprintf(out, cap, "[rip + %s]", sym);
+    return 1;
+}
+
+static int iasm_is_branch(const char *s, size_t n)
+{
+    char low[16];
+    if (!n || n >= sizeof low) return 0;
+    for (size_t k = 0; k < n; k++) low[k] = (char)iasm_lower((unsigned char)s[k]);
+    low[n] = 0;
+    if (strcmp(low, "call") == 0) return 1;
+    if (low[0] == 'j') return 1;
+    if (strcmp(low, "loop") == 0 || strcmp(low, "loope") == 0 || strcmp(low, "loopne") == 0)
+        return 1;
+    return 0;
+}
+
+static void iasm_scan(struct iasm_ctx *c, int pass)
+{
+    const char *t = c->text;
+    size_t n = c->len, i = 0;
+    int stmt_start = 1, line_start = 1;
+    while (i < n && !c->err) {
+        char ch = t[i];
+        if (ch == '/' && i + 1 < n && t[i + 1] == '*') {
+            int nl = 0;
+            i += 2;
+            while (i + 1 < n && !(t[i] == '*' && t[i + 1] == '/')) {
+                if (t[i] == '\n') nl = 1;
+                i++;
+            }
+            if (i + 1 < n) i += 2; else i = n;
+            if (nl) { line_start = 1; stmt_start = 1; }
+            continue;
+        }
+        if (ch == '#') {
+            while (i < n && t[i] != '\n') i++;
+            continue;
+        }
+        if (ch == '/' && i + 1 < n && t[i + 1] == '/' && line_start) {
+            while (i < n && t[i] != '\n') i++;
+            continue;
+        }
+        if (ch == '"') {
+            i++;
+            while (i < n) {
+                if (t[i] == '\\' && i + 1 < n) { i += 2; continue; }
+                if (t[i] == '"') { i++; break; }
+                i++;
+            }
+            stmt_start = 0; line_start = 0;
+            continue;
+        }
+        if (ch == '\n') { i++; stmt_start = 1; line_start = 1; continue; }
+        if (ch == ';') { i++; stmt_start = 1; line_start = 0; continue; }
+        if (ch == '[') {
+            size_t close = i + 1;
+            while (close < n && t[close] != ']') close++;
+            if (close < n) {
+                if (pass == 2) {
+                    char rep[600];
+                    int r = iasm_rewrite_bracket(c, i, t + i + 1, close - (i + 1), rep, sizeof rep);
+                    if (r < 0) return;
+                    if (r == 1) iasm_add_edit(c, i, close + 1, rep);
+                }
+                i = close + 1;
+                stmt_start = 0; line_start = 0;
+                continue;
+            }
+            stmt_start = 0; line_start = 0; i++;
+            continue;
+        }
+        if (stmt_start) {
+            if (ch == ' ' || ch == '\t' || ch == '\r') { i++; continue; }
+            if (iasm_name_start((unsigned char)ch)) {
+                size_t j = i + 1;
+                while (j < n && iasm_name_char((unsigned char)t[j])) j++;
+                if (j < n && t[j] == ':') {
+                    size_t k = j + 1;
+                    while (k < n && (t[k] == ' ' || t[k] == '\t' || t[k] == '\r')) k++;
+                    if (k == n || t[k] == '\n' || t[k] == ';' || t[k] == '#') {
+                        char nm[256]; size_t nl = j - i;
+                        if (nl >= sizeof nm) nl = sizeof nm - 1;
+                        memcpy(nm, t + i, nl); nm[nl] = 0;
+                        if (pass == 1) iasm_add_label(c, i, nm);
+                        else {
+                            struct iasm_label *lb = iasm_find_label(c, nm);
+                            if (lb) iasm_add_edit(c, i, j, lb->uniq);
+                        }
+                        i = j + 1;
+                        stmt_start = 0; line_start = 0;
+                        continue;
+                    }
+                }
+                if (pass == 2 && iasm_is_branch(t + i, j - i)) {
+                    size_t q = j;
+                    while (q < n && (t[q] == ' ' || t[q] == '\t' || t[q] == '\r')) q++;
+                    if (q < n && iasm_name_start((unsigned char)t[q])) {
+                        size_t e = q + 1;
+                        while (e < n && iasm_name_char((unsigned char)t[e])) e++;
+                        char op[256]; size_t ol = e - q;
+                        if (ol >= sizeof op) ol = sizeof op - 1;
+                        memcpy(op, t + q, ol); op[ol] = 0;
+                        struct iasm_label *lb = iasm_find_label(c, op);
+                        if (lb && !iasm_is_register(op, ol))
+                            iasm_add_edit(c, q, e, lb->uniq);
+                    }
+                }
+                stmt_start = 0; line_start = 0;
+                i = j;
+                continue;
+            }
+            stmt_start = 0; line_start = 0;
+            continue;
+        }
+        i++;
+    }
+}
+
+static void iasm_apply_edits(struct iasm_ctx *c, struct buf *out)
+{
+    /* 按起点排序（扫描本身按顺序产出，这里保证） */
+    for (int k = 1; k < c->nedits; k++) {
+        struct iasm_edit e = c->edits[k];
+        int j = k;
+        while (j > 0 && c->edits[j - 1].start > e.start) {
+            c->edits[j] = c->edits[j - 1];
+            j--;
+        }
+        c->edits[j] = e;
+    }
+    size_t pos = 0;
+    for (int k = 0; k < c->nedits; k++) {
+        struct iasm_edit *e = &c->edits[k];
+        if (e->start < pos || e->end > c->len) continue;
+        braw_n(out, c->text + pos, e->start - pos);
+        braw(out, e->rep ? e->rep : "");
+        pos = e->end;
+    }
+    braw_n(out, c->text + pos, c->len - pos);
+}
+
+static void iasm_free(struct iasm_ctx *c)
+{
+    for (int k = 0; k < c->nlabels; k++) { free(c->labels[k].name); free(c->labels[k].uniq); }
+    free(c->labels);
+    for (int k = 0; k < c->nedits; k++) free(c->edits[k].rep);
+    free(c->edits);
+}
+
+static void emit_inline_asm(struct buf *b, struct cg_func *f, const struct mc_inline_asm *ia)
+{
+    struct iasm_ctx c;
+    memset(&c, 0, sizeof c);
+    c.text = ia->text ? ia->text : "";
+    c.len = strlen(c.text);
+    c.f = f;
+    c.fn = f->fn_member;
+    c.file = f->fn_file;
+    c.pkg = f->fn_pkg;
+    c.ns = f->fn_ns;
+    c.fn_name = (f->fn_member && f->fn_member->name) ? f->fn_member->name : "?";
+    c.body_line = ia->body_line;
+    c.id = ++g_iasm_seq;
+    iasm_scan(&c, 1);
+    if (!c.err) iasm_scan(&c, 2);
+    if (c.err) {
+        fprintf(stderr, "codegen error: %s\n", c.errbuf);
+        g_cg_error = 1;
+        iasm_free(&c);
+        return;
+    }
+    braw(b, "# MORTISE_INLINE_ASM_BEGIN\n");
+    if (c.len) {
+        struct buf out = {0};
+        iasm_apply_edits(&c, &out);
+        if (out.s && out.len) {
+            braw_n(b, out.s, out.len);
+            if (out.len && out.s[out.len - 1] != '\n') braw(b, "\n");
+        }
+        free(out.s);
+    }
+    braw(b, "# MORTISE_INLINE_ASM_END\n");
+    iasm_free(&c);
+}
+
+/* 函数体内（含嵌套块/循环/try/switch）是否存在内联汇编语句 */
+static int iasm_list_has(const struct mc_node *n);
+static int iasm_node_has(const struct mc_node *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+        case MCN_INLINE_ASM: return 1;
+        case MCN_BLOCK: return iasm_list_has(((const struct mc_block *)n)->body);
+        case MCN_IF: {
+            const struct mc_if *x = (const struct mc_if *)n;
+            return iasm_list_has(x->then_body) || iasm_list_has(x->else_body);
+        }
+        case MCN_FOR: {
+            const struct mc_for *x = (const struct mc_for *)n;
+            return iasm_node_has(x->init) || iasm_list_has(x->body);
+        }
+        case MCN_WHILE: return iasm_list_has(((const struct mc_while *)n)->body);
+        case MCN_FOREACH: return iasm_list_has(((const struct mc_foreach *)n)->body);
+        case MCN_SWITCH: {
+            const struct mc_switch *x = (const struct mc_switch *)n;
+            for (const struct mc_node *k = x->cases; k; k = k->next)
+                if (iasm_node_has(k)) return 1;
+            return 0;
+        }
+        case MCN_CASE: return iasm_list_has(((const struct mc_case *)n)->body);
+        case MCN_TRY: {
+            const struct mc_try *x = (const struct mc_try *)n;
+            if (iasm_list_has(x->body)) return 1;
+            for (const struct mc_node *k = x->catches; k; k = k->next)
+                if (iasm_node_has(k)) return 1;
+            return iasm_list_has(x->finally_body);
+        }
+        case MCN_CATCH: return iasm_list_has(((const struct mc_catch *)n)->body);
+        default: return 0;
+    }
+}
+static int iasm_list_has(const struct mc_node *n)
+{
+    for (; n; n = n->next)
+        if (iasm_node_has(n)) return 1;
+    return 0;
 }
 
 /* 复制类型（`copy class`，规范 10.4）的「按成员逐位拷贝」
@@ -8475,6 +8925,9 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             if (fin_ctx) fin_pop_ctx(f, fin_ctx->next);   /* 构造结束：弹回进入前的 finally 栈 */
             break;
         }
+        case MCN_INLINE_ASM:
+            emit_inline_asm(b, f, (const struct mc_inline_asm *)n);
+            break;
         default:
             break;
     }
@@ -8507,6 +8960,9 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         struct mc_class *wmc = find_mc_class(this_type);
         if (wmc && wmc->base.is_external) weak_sym_emit = 1;
     }
+    /* 含内联汇编的函数整段标记交优化器/ICF 跳过（块文本另由 INLINE_ASM 块标记标出） */
+    int has_inline_asm = !m->is_asm && iasm_list_has(m->body);
+    if (has_inline_asm) braw(b, "# MORTISE_INLINE_ASM_FUNC_BEGIN\n");
     {
         int fl = 0;
         if (is_method) {
@@ -8536,6 +8992,10 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     struct cg_func f = {0};
     f.ret = m->type;
     f.frame = 40;   /* 预留 rbp-40..rbp-1：其中 rbp-32..rbp-1 为函数清理帧，局部变量在更低位 */
+    f.fn_member = m;
+    f.fn_file = g_cur_src_file;
+    f.fn_pkg = m->decl_pkg;
+    f.fn_ns = m->decl_ns;
     int parm_objoff[MC_MAX_ARGS];   /* 复制类型形参的本地对象槽（0 = 非复制类型；栈槽偏移恒为负） */
     int nparm_obj = 0;
     /* 是否为合成的 transform 方法（规范 7.11：体内 `v` 即 this） */
@@ -8750,6 +9210,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     /* 各 try 落地 handler 与块清理 handler（仅供 __throw 跳转） */
     if (f.land.s) { braw(b, f.land.s); free(f.land.s); }
     if (m->uses_volatile) braw(b, "# MORTISE_VOLATILE_END\n");
+    if (has_inline_asm) braw(b, "# MORTISE_INLINE_ASM_FUNC_END\n");
 }
 
 /* `iteration T { ... }`：发射成虚表方法 `<类>___iteration`，返回 `T[]`

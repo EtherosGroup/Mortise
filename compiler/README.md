@@ -77,6 +77,7 @@
 - 内建声明不发射定义与运行时符号，不进入 `fn` / `ext` 元数据；库元数据用 `asmfn` 行（ABI 5 增量行），`--lib` 消费方（.o / .so）可直接 import；`--elf` / `--obj` / `--shared` / `--emit` 全路径与 `--gc`、`--freestanding`、`--check` 均已覆盖
 - 合成段两侧带 `# MORTISE_ASM_BEGIN` / `# MORTISE_ASM_END`：文本优化与 ICF 整段跳过，两个同形调用点各自保留独立符号与原文；`--freestanding` 照常扫描 `asm` 原文中的运行时符号（注释内的不计）；`ret` 缺失时落入后续生成文本（未定义行为）
 - 回归 `make test-asm-builtin`（`tests/tools/check-asm-builtin.py`）与 `tests/stdlib/asm_builtin`；实现口径见 `docs/07` §2.11，限制与待确认见 `docs/15` §7.3
+- **内联汇编语句 `asm { ... }`（规范 §28）**：`asm` 是上下文关键字（语句位置且后跟 `{`；`asm(...)` 内建调用与 `asm` 标识符不变），块内原始文本规则同 `#asm`，宿主函数照常发射序言 / 尾声 / 清理帧 / handler；`[name]` 解析局部 / 形参 / `this` 栈槽与可见全局数据（`export` / `extern` / 同命名空间 / 同文件文件局部），块内 `name:` 标签与跳转 / 调用引用改写为 `__iasm$<块号>$<name>`（同块重名报错、不泄漏）；caller-saved / 标志 / 内存视为破坏；码生在函数两侧发 `# MORTISE_INLINE_ASM_FUNC_BEGIN/END`、块两侧发 `# MORTISE_INLINE_ASM_BEGIN/END`，优化 / ICF 整函数跳过；元数据 ABI 5 不变；`--gc` 不改（asm 文本引用不计根）、`--freestanding` 扫描含原文文本、`--target windows` 不回归；回归 `make test-inline-asm`（`tests/tools/check-inline-asm.py`）与 `tests/sema/inline_asm_*` / `tests/codegen/inline_asm_runtime`；实现口径见 `docs/07` §2.12，限制与待确认（packed SIMD / AVX 指令扩展）见 `docs/15` §7.3
 
 **`mortise.arch.x86_64` IDT / GDT / TSS 布局与纯函数助手（规范 §26.4；第三批，已测试）**
 
@@ -672,7 +673,7 @@
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2532 PASS / 52 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2582 PASS / 52 SKIP / 0 FAIL）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -689,9 +690,10 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-volatile` | `volatile` 类型限定（规范 §22，`tests/tools/check-volatile.py`）：易失全局 / 数组 / 指针 / 字段 / 局部读写计数与优化跳过、普通函数优化对照、ICF 跳过、`--lib` ABI 5 `volatile:` 限定导入、`--gc`、`--target windows` |
 | `test-asm-func` | `#asm` 裸汇编函数（规范 §25，`tests/tools/check-asm-func.py`）：语法与修饰符顺序、运行期顶层函数 / 类方法（`--elf` 与 `--emit` 两路径）、`export` 经 C 链接运行、`--lib` 导出与消费、新指令编码与 GNU as 对拍、naked 无序言 / 尾声 / 清理帧、opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--obj` / `--shared`、负例诊断与体内 Mortise 语句由汇编器报错 |
 | `test-asm-builtin` | `asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64`（规范 §26，`tests/tools/check-asm-builtin.py`）：import 形式与 0..6 参重载、`--elf` / `--emit+gcc` / `--obj` 运行期、多参数寄存器顺序与 `asmVoid` 指针写回、caller-saved 破坏后局部变量、每调用点独立合成符号与 opt / ICF 保护、`--gc`、`--freestanding` 扫描、`--lib` 消费 `asmfn` 元数据（.o / .so）、对象文件无 prologue、未写 `ret` 不追加、非字面量 / 超 6 参 / 类型不符诊断 |
+| `test-inline-asm` | 内联汇编语句 `asm { ... }`（规范 §28，`tests/tools/check-inline-asm.py`）：上下文关键字与语句位置 / 空块、表达式位置与候选格式解析错误、`[name]` 局部与全局（`export` / 文件局部 / 命名空间 / `extern` 数据）、`this`、块内标签循环与块间隔离、破坏契约下局部值、`asm("...")` 消歧、`--elf` 与 `--emit+gcc` 两路径、opt / ICF 保护与普通函数对照、`--gc` / `--freestanding` / `--obj` / `--shared` / `--lib` / `--target windows`、未知 `[name]` / 未知指令 / 块内 Mortise 语句 / 重名标签诊断 |
 | `test-arch-defs` | x86_64 IDT / GDT / TSS 布局常量与纯函数助手（规范 §26.4，`tests/tools/check-arch-defs.py`）：尺寸 / 偏移 / 类型属性 / GDT access / flags、各助手字节布局（16 / 10 / 8 / 16 / 104 字节）、空指针与越界 IST / RSP 索引、`--elf` 与 `--emit+gcc` 两条路径、`--obj --freestanding` 的 `nm -u` 为空、`--gc` 保留 / 裁剪 |
 | `test-freestanding` | freestanding 模式（`--freestanding`）：仅 `--obj` / `--emit` 的模式约束、纯导出单元 `nm -u` 为空且 `.mortise` 与库单元一致、`--emit` 库单元汇编形态、`new` / 拥有型局部与 `try/catch` 报错列出运行时符号且不写输出、`main` 报错（`tests/tools/check-freestanding.py`） |
-| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（471 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
+| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（472 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归（第 992 轮）：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、无拥有型变量的块不发射清理帧与 handler、含 `try`/`throw` 的块保留清理帧 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |

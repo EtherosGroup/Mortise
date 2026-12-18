@@ -363,6 +363,10 @@ static int blk_terminates(const struct icf *c, int bi)
         const char *p = c->lp[i];
         int n = c->ln[i];
         if (line_blank(p, n)) continue;
+        /* 注释行（含码生的保护标记）不是指令：结束标记跟在 ret 后不能把块判成落空 */
+        int k = 0;
+        while (k < n && (p[k] == ' ' || p[k] == '	')) k++;
+        if (k < n && p[k] == '#') continue;
         if (line_label(p, n)) return 0;
         char mn[32];
         first_token(p, n, mn, sizeof mn);
@@ -584,9 +588,11 @@ char *mc_icf_apply(const char *src)
             int start = 0;
             while (start < n && (p[start] == ' ' || p[start] == '\t')) start++;
             int bl = (n - start >= 24 && strncmp(p + start, "# MORTISE_VOLATILE_BEGIN", 24) == 0) ||
-                     (n - start >= 19 && strncmp(p + start, "# MORTISE_ASM_BEGIN", 19) == 0);
+                     (n - start >= 19 && strncmp(p + start, "# MORTISE_ASM_BEGIN", 19) == 0) ||
+                     (n - start >= 31 && strncmp(p + start, "# MORTISE_INLINE_ASM_FUNC_BEGIN", 31) == 0);
             int el = (n - start >= 22 && strncmp(p + start, "# MORTISE_VOLATILE_END", 22) == 0) ||
-                     (n - start >= 17 && strncmp(p + start, "# MORTISE_ASM_END", 17) == 0);
+                     (n - start >= 17 && strncmp(p + start, "# MORTISE_ASM_END", 17) == 0) ||
+                     (n - start >= 29 && strncmp(p + start, "# MORTISE_INLINE_ASM_FUNC_END", 29) == 0);
             if (bl) { in = 1; c.frozen[i] = 1; }
             else if (el) { c.frozen[i] = 1; in = 0; }
             else if (in) c.frozen[i] = 1;

@@ -50,6 +50,7 @@ static struct mc_node *mk(enum mc_node_kind k, mc_src_loc loc)
         case MCN_PARAM: sz = sizeof(struct mc_param); break;
         case MCN_BLOCK: sz = sizeof(struct mc_block); break;
         case MCN_VAR_DECL: sz = sizeof(struct mc_vardecl); break;
+        case MCN_INLINE_ASM: sz = sizeof(struct mc_inline_asm); break;
         case MCN_IF: sz = sizeof(struct mc_if); break;
         case MCN_FOR: sz = sizeof(struct mc_for); break;
         case MCN_WHILE: sz = sizeof(struct mc_while); break;
@@ -1542,6 +1543,15 @@ static struct mc_node *parse_stmt_inner(struct mc_parser *p)
         }
         case MTC_KW_BREAK: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_BREAK, loc); }
         case MTC_KW_CONTINUE: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_CONTINUE, loc); }
+        case MTC_INLINE_ASM: {
+            /* 内联汇编语句：词法层仅在标识符 asm 后紧跟 '{' 时产出该 token；
+             * 表达式位置出现同一 token 由 parse_primary 报解析错误 */
+            struct mc_inline_asm *ia = (struct mc_inline_asm *)mk(MCN_INLINE_ASM, t->loc);
+            ia->text = dups(t->text ? t->text : "", t->len);
+            ia->body_line = t->body_line;
+            adv(p);
+            return (struct mc_node *)ia;
+        }
         case MTC_PUNCT:
             if (t->op == OP_LBRACE) return parse_compound(p);
             break;

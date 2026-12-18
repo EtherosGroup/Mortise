@@ -84,6 +84,7 @@ const char *mc_token_kind_name(enum mc_token_kind k)
         case MTC_AT: return "@";
         case MTC_HASH: return "#";
         case MTC_ASM_BODY: return "asm_body";
+        case MTC_INLINE_ASM: return "inline_asm";
         case MTC_PUNCT: return "punct";
         case MTC_IDENT: return "ident";
         case MTC_INT: return "int";
@@ -411,11 +412,12 @@ static mc_token lex_punct(mc_lexer *lx, mc_src_loc loc)
 
 /* ---------- 对外接口 ---------- */
 
-/* '#asm' 函数体：'{' 之后到配对的 '}' 之前逐字作为原文 token
+/* '#asm' 函数体 / 内联 asm 语句体：'{' 之后到配对的 '}' 之前逐字作为原文 token
  * 扫描时跳过 # 行注释、C 风格块注释与双引号字符串（其中的花括号不算配对） */
-static mc_token lex_asm_body(mc_lexer *lx, mc_src_loc loc)
+static mc_token lex_brace_body(mc_lexer *lx, mc_src_loc loc, enum mc_token_kind kind, const char *errmsg)
 {
     lex_advance(lx);   /* '{' */
+    unsigned start_line = lx->line;
     size_t start = lx->pos;
     int depth = 1, block = 0, line_start = 1;
     while (lx->pos < lx->len) {
@@ -463,14 +465,37 @@ static mc_token lex_asm_body(mc_lexer *lx, mc_src_loc loc)
         lex_advance(lx);
     }
     if (depth != 0) {
-        lx->asm_pending = 0;
-        lex_error(lx, "unterminated '#asm' function body");
-        return mk_token(lx, MTC_ASM_BODY, OP_NONE, "", 0, loc);
+        lex_error(lx, errmsg);
+        return mk_token(lx, kind, OP_NONE, "", 0, loc);
     }
     size_t end = lx->pos;
     lex_advance(lx);   /* '}' */
+    mc_token t = mk_token(lx, kind, OP_NONE, lx->src + start, end - start, loc);
+    t.body_line = start_line;
+    return t;
+}
+
+static mc_token lex_asm_body(mc_lexer *lx, mc_src_loc loc)
+{
+    mc_token t = lex_brace_body(lx, loc, MTC_ASM_BODY, "unterminated '#asm' function body");
     lx->asm_pending = 0;
-    return mk_token(lx, MTC_ASM_BODY, OP_NONE, lx->src + start, end - start, loc);
+    return t;
+}
+
+static mc_token lex_inline_asm_body(mc_lexer *lx, mc_src_loc loc)
+{
+    return lex_brace_body(lx, loc, MTC_INLINE_ASM, "unterminated inline asm statement body");
+}
+
+/* 当前 position 跳过空白/注释后的下一个字符是否为 '{'（试探后恢复词法状态） */
+static int lex_brace_ahead(mc_lexer *lx)
+{
+    size_t pos = lx->pos;
+    unsigned line = lx->line, col = lx->col;
+    skip_ws_and_comments(lx);
+    int is = lex_peek_c(lx) == '{';
+    lx->pos = pos; lx->line = line; lx->col = col;
+    return is;
 }
 
 /* 读取下一个 token（跳过空白/注释）。返回 token，调用者须 free 其 text */
@@ -499,6 +524,13 @@ mc_token mc_lex_next_token(mc_lexer *lx)
         if (lx->last_hash && t.kind == MTC_IDENT && t.text && strcmp(t.text, "asm") == 0)
             lx->asm_pending = 1;
         lx->last_hash = 0;
+        /* 内联 asm 上下文关键字：标识符 asm 后（空白/注释后）紧跟 '{' 才进入原始汇编体；
+         * asm(...) 调用、asm 变量/字段名后面不是 '{'，保持普通标识符 */
+        if (t.kind == MTC_IDENT && t.text && strcmp(t.text, "asm") == 0 && lex_brace_ahead(lx)) {
+            free(t.text);
+            skip_ws_and_comments(lx);
+            return lex_inline_asm_body(lx, loc);
+        }
         if (lx->asm_pending && t.kind == MTC_PUNCT &&
             (t.op == OP_SEMI || t.op == OP_RBRACE))
             lx->asm_pending = 0;

@@ -1,0 +1,30 @@
+package t;
+class C {
+    public s32 f;
+    public C() {
+        s32 x = 1;
+        asm {
+            add dword ptr [x], 1
+        }
+        this.f = x;
+    }
+    public s32 get() {
+        s32 r = 0;
+        asm {
+            mov rax, [this]
+            mov eax, [rax+16]
+            mov [r], eax
+        }
+        return r;
+    }
+}
+s32 add41(s32 x) {
+    asm {
+        add dword ptr [x], 41
+    }
+    return x;
+}
+s32 main() {
+    C c = new C();
+    return add41(1) + c.get();
+}

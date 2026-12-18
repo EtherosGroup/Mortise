@@ -52,6 +52,7 @@ enum mc_node_kind {
     MCN_CATCH,
     MCN_EXPR_STMT,
     MCN_VAR_DECL,
+    MCN_INLINE_ASM,       /* 内联汇编语句 asm { ... }：text 为花括号之间原文 */
     /* 表达式 */
     MCN_INT_LIT, MCN_FLOAT_LIT, MCN_CHAR_LIT, MCN_STRING_LIT,
     MCN_BOOL_LIT, MCN_NULL_LIT,
@@ -347,6 +348,8 @@ struct mc_block   { struct mc_node base; struct mc_node *body; };     /* body �
 struct mc_stmtexpr { struct mc_node base; struct mc_node *expr; };
 struct mc_vardecl  { struct mc_node base; struct mc_type *type; char *name; struct mc_node *init; int is_final;
                      mc_src_loc name_loc;   /* 变量名位置（诊断与引用跳转指向名字） */ };
+/* 内联汇编语句：只作语句；body_line 是原文首行在源文件中的行号（1 基，诊断用） */
+struct mc_inline_asm { struct mc_node base; char *text; unsigned body_line; };
 struct mc_if       { struct mc_node base; struct mc_node *cond, *then_body, *else_body; };
 struct mc_for      { struct mc_node base; struct mc_node *init, *cond, *step, *body; };
 struct mc_while    { struct mc_node base; struct mc_node *cond, *body; };
