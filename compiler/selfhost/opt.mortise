@@ -1,0 +1,4278 @@
+/*
+ * selfhost/opt.mortise —— 汇编文本层窥孔优化原型（子集）
+ *
+ * 输入：C 版 --emit --no-gc 的 ICF 文本（--no-opt 产物）
+ * 用法：selfhost-opt [<file>]；无参数时读 stdin；输出写到 stdout
+ * 对应：compiler/src/opt.c；已移植规则见文件末尾 pass 清单
+ */
+
+package selfhost;
+
+import mortise.io.fs::*;
+import mortise.lang.system::*;
+
+/* ---------- 字符串缓冲 ---------- */
+
+class Buf {
+    public char[] d;
+    public s32 n;
+    public s32 cap;
+
+    public Buf(s32 c) {
+        if (c < 16) { c = 16; }
+        this.cap = c;
+        this.d = new char[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        char[] nd = new char[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            nd[i] = this.d[i];
+            i = i + 1;
+        }
+        this.d = nd;
+        this.cap = nc;
+    }
+
+    public void put(char c) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.d[this.n] = c;
+        this.n = this.n + 1;
+    }
+
+    public void add(char[] s) {
+        s32 i = 0;
+        s32 m = 0;
+        foreach (char c in s) { m = m + 1; }
+        while (i < m) {
+            this.put(s[i]);
+            i = i + 1;
+        }
+    }
+
+    public void range(char[] s, s32 at, s32 n) {
+        s32 i = 0;
+        while (i < n) {
+            this.put(s[at + i]);
+            i = i + 1;
+        }
+    }
+
+    public void num(s32 v) {
+        if (v < 0) {
+            this.put('-');
+            v = 0 - v;
+        }
+        char[] t = new char[12];
+        s32 k = 0;
+        if (v == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (v > 0) {
+            t[k] = (char)((v % 10) + 48);
+            k = k + 1;
+            v = v / 10;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+
+    public void num64(s64 v) {
+        if (v < 0) {
+            this.put('-');
+            u64 m = (u64)0 - (u64)v;
+            this.numUnsigned(m);
+        } else {
+            this.numUnsigned((u64)v);
+        }
+    }
+
+    public void numUnsigned(u64 m) {
+        char[] t = new char[24];
+        s32 k = 0;
+        if (m == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (m > 0) {
+            t[k] = (char)((s32)(m % 10) + 48);
+            k = k + 1;
+            m = m / 10;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+}
+
+char[] emptyStr() {
+    s32 z = 0;
+    return new char[z];
+}
+
+s32 strLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+char[] dupStr(char[] s) {
+    s32 n = strLen(s);
+    char[] d = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    return d;
+}
+
+char[] bufStr(Buf& b) {
+    char[] r = new char[b.n];
+    s32 i = 0;
+    while (i < b.n) {
+        r[i] = b.d[i];
+        i = i + 1;
+    }
+    return r;
+}
+
+bool strEq(char[] a, char[] b) {
+    s32 na = strLen(a);
+    s32 nb = strLen(b);
+    if (na != nb) { return false; }
+    s32 i = 0;
+    while (i < na) {
+        if (a[i] != b[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool strPrefix(char[] s, char[] tag) {
+    s32 ns = strLen(s);
+    s32 nt = strLen(tag);
+    if (ns < nt) { return false; }
+    s32 i = 0;
+    while (i < nt) {
+        if (s[i] != tag[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool strHas(char[] s, char[] needle) {
+    s32 ns = strLen(s);
+    s32 nn = strLen(needle);
+    if (nn == 0) { return true; }
+    if (nn > ns) { return false; }
+    s32 i = 0;
+    while (i + nn <= ns) {
+        s32 k = 0;
+        bool ok = true;
+        while (k < nn) {
+            if (s[i + k] != needle[k]) { ok = false; break; }
+            k = k + 1;
+        }
+        if (ok) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+char[] strSub(char[] s, s32 at, s32 n) {
+    char[] r = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        r[i] = s[at + i];
+        i = i + 1;
+    }
+    return r;
+}
+
+char[] concatStr(char[] a, char[] b) {
+    Buf x = new Buf(strLen(a) + strLen(b) + 1);
+    x.add(a);
+    x.add(b);
+    return bufStr(x);
+}
+
+bool isDigitChar(char c) { return c >= '0' && c <= '9'; }
+bool isAlphaChar(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+bool isIdentChar(char c) {
+    return isAlphaChar(c) || isDigitChar(c) || c == '_' || c == '.' || c == '$' || c == '@';
+}
+
+char[] trimCopy(char[] s) {
+    s32 n = strLen(s);
+    s32 a = 0;
+    while (a < n && (s[a] == ' ' || s[a] == '\t')) { a = a + 1; }
+    s32 e = n;
+    while (e > a && (s[e - 1] == ' ' || s[e - 1] == '\t')) { e = e - 1; }
+    s32 m = e - a;
+    if (m > 79) { m = 79; }
+    return strSub(s, a, m);
+}
+
+/* ---------- 寄存器表 ---------- */
+
+/* 返回 reg*4 + 宽度码；宽度码 0/1/2/3 = 8/16/32/64 位；-1 = 非寄存器 */
+s32 regLookup(char[] s) {
+    s32 n = strLen(s);
+    if (n < 2 || n > 4) { return -1; }
+    if (n == 2) {
+        if (strEq(s, "ax")) { return 0 * 4 + 1; }
+        if (strEq(s, "cx")) { return 1 * 4 + 1; }
+        if (strEq(s, "dx")) { return 2 * 4 + 1; }
+        if (strEq(s, "bx")) { return 3 * 4 + 1; }
+        if (strEq(s, "sp")) { return 4 * 4 + 1; }
+        if (strEq(s, "bp")) { return 5 * 4 + 1; }
+        if (strEq(s, "si")) { return 6 * 4 + 1; }
+        if (strEq(s, "di")) { return 7 * 4 + 1; }
+        if (strEq(s, "al") || strEq(s, "ah")) { return 0 * 4 + 0; }
+        if (strEq(s, "cl") || strEq(s, "ch")) { return 1 * 4 + 0; }
+        if (strEq(s, "dl") || strEq(s, "dh")) { return 2 * 4 + 0; }
+        if (strEq(s, "bl") || strEq(s, "bh")) { return 3 * 4 + 0; }
+        if (s[0] == 'r' && isDigitChar(s[1])) {
+            return (s[1] - 48) * 4 + 3;
+        }
+        return -1;
+    }
+    if (n == 3) {
+        if (strEq(s, "rax")) { return 0 * 4 + 3; }
+        if (strEq(s, "rcx")) { return 1 * 4 + 3; }
+        if (strEq(s, "rdx")) { return 2 * 4 + 3; }
+        if (strEq(s, "rbx")) { return 3 * 4 + 3; }
+        if (strEq(s, "rsp")) { return 4 * 4 + 3; }
+        if (strEq(s, "rbp")) { return 5 * 4 + 3; }
+        if (strEq(s, "rsi")) { return 6 * 4 + 3; }
+        if (strEq(s, "rdi")) { return 7 * 4 + 3; }
+        if (strEq(s, "eax")) { return 0 * 4 + 2; }
+        if (strEq(s, "ecx")) { return 1 * 4 + 2; }
+        if (strEq(s, "edx")) { return 2 * 4 + 2; }
+        if (strEq(s, "ebx")) { return 3 * 4 + 2; }
+        if (strEq(s, "esp")) { return 4 * 4 + 2; }
+        if (strEq(s, "ebp")) { return 5 * 4 + 2; }
+        if (strEq(s, "esi")) { return 6 * 4 + 2; }
+        if (strEq(s, "edi")) { return 7 * 4 + 2; }
+        if (strEq(s, "sil")) { return 6 * 4 + 0; }
+        if (strEq(s, "dil")) { return 7 * 4 + 0; }
+        if (strEq(s, "bpl")) { return 5 * 4 + 0; }
+        if (strEq(s, "spl")) { return 4 * 4 + 0; }
+        if (s[0] == 'r' && s[2] == 'b' && isDigitChar(s[1])) {
+            return (s[1] - 48) * 4 + 0;
+        }
+        if (s[0] == 'r' && s[2] == 'w' && isDigitChar(s[1])) {
+            return (s[1] - 48) * 4 + 1;
+        }
+        if (s[0] == 'r' && s[2] == 'd' && isDigitChar(s[1])) {
+            return (s[1] - 48) * 4 + 2;
+        }
+        if (s[0] == 'r' && s[1] == '1' && s[2] >= '0' && s[2] <= '5') {
+            return ((s[2] - 48) + 10) * 4 + 3;
+        }
+        return -1;
+    }
+    if (n == 4) {
+        if (s[0] == 'r' && s[1] == '1' && s[2] >= '0' && s[2] <= '5' && s[3] == 'd') {
+            s32 r = (s[2] - 48) + 10;
+            return r * 4 + 2;
+        }
+        if (s[0] == 'r' && s[1] == '1' && s[2] >= '0' && s[2] <= '5' && s[3] == 'b') {
+            s32 r = (s[2] - 48) + 10;
+            return r * 4 + 0;
+        }
+        if (s[0] == 'r' && s[1] == '1' && s[2] >= '0' && s[2] <= '5' && s[3] == 'w') {
+            s32 r = (s[2] - 48) + 10;
+            return r * 4 + 1;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+char[] regName(s32 reg, s32 bits) {
+    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) { return null; }
+    s32 w = 0;
+    if (bits == 16) { w = 1; }
+    else if (bits == 32) { w = 2; }
+    else if (bits == 64) { w = 3; }
+    if (reg < 0 || reg >= 16) { return null; }
+    if (reg == 0) {
+        if (w == 3) { return dupStr("rax"); }
+        if (w == 2) { return dupStr("eax"); }
+        if (w == 1) { return dupStr("ax"); }
+        return dupStr("al");
+    }
+    if (reg == 1) {
+        if (w == 3) { return dupStr("rcx"); }
+        if (w == 2) { return dupStr("ecx"); }
+        if (w == 1) { return dupStr("cx"); }
+        return dupStr("cl");
+    }
+    if (reg == 2) {
+        if (w == 3) { return dupStr("rdx"); }
+        if (w == 2) { return dupStr("edx"); }
+        if (w == 1) { return dupStr("dx"); }
+        return dupStr("dl");
+    }
+    if (reg == 3) {
+        if (w == 3) { return dupStr("rbx"); }
+        if (w == 2) { return dupStr("ebx"); }
+        if (w == 1) { return dupStr("bx"); }
+        return dupStr("bl");
+    }
+    if (reg == 4) {
+        if (w == 3) { return dupStr("rsp"); }
+        if (w == 2) { return dupStr("esp"); }
+        if (w == 1) { return dupStr("sp"); }
+        return dupStr("spl");
+    }
+    if (reg == 5) {
+        if (w == 3) { return dupStr("rbp"); }
+        if (w == 2) { return dupStr("ebp"); }
+        if (w == 1) { return dupStr("bp"); }
+        return dupStr("bpl");
+    }
+    if (reg == 6) {
+        if (w == 3) { return dupStr("rsi"); }
+        if (w == 2) { return dupStr("esi"); }
+        if (w == 1) { return dupStr("si"); }
+        return dupStr("sil");
+    }
+    if (reg == 7) {
+        if (w == 3) { return dupStr("rdi"); }
+        if (w == 2) { return dupStr("edi"); }
+        if (w == 1) { return dupStr("di"); }
+        return dupStr("dil");
+    }
+    char[] rn = new char[4];
+    rn[0] = 'r';
+    if (reg >= 10) { rn[1] = '1'; rn[2] = (char)((reg - 10) + 48); } else { rn[1] = (char)((reg - 8) + 56); }
+    if (w == 3) {
+        if (reg >= 10) { return strSub(rn, 0, 3); }
+        return strSub(rn, 0, 2);
+    }
+    rn[3] = 'b';
+    if (w == 2) { rn[3] = 'd'; }
+    else if (w == 1) { rn[3] = 'w'; }
+    if (reg >= 10) { return strSub(rn, 0, 4); }
+    s32 c3 = 3;
+    char[] r3 = new char[c3];
+    r3[0] = 'r';
+    r3[1] = rn[1];
+    r3[2] = rn[3];
+    return r3;
+}
+
+u32 regsInText(char[] s) {
+    u32 mask = 0;
+    char[] tok = new char[32];
+    s32 n = 0;
+    s32 i = 0;
+    s32 len = strLen(s);
+    while (true) {
+        char c = 0;
+        if (i < len) { c = s[i]; }
+        if (i < len && isIdentChar(c)) {
+            if (n + 1 < 32) {
+                tok[n] = c;
+                n = n + 1;
+            }
+        } else {
+            if (n > 0) {
+                tok[n] = 0;
+                s32 code = regLookup(strSub(tok, 0, n));
+                if (code >= 0) {
+                    s32 r = code / 4;
+                    mask = mask | ((u32)1 << r);
+                }
+                n = 0;
+            }
+            if (i >= len) { break; }
+        }
+        i = i + 1;
+    }
+    return mask;
+}
+
+/* ---------- 操作数与指令 ---------- */
+
+s32 sysRegName(char[] t) {
+    s32 n = strLen(t);
+    if (n >= 3 && t[0] == 'c' && t[1] == 'r' && isDigitChar(t[2])) { return 1; }
+    if (strEq(t, "es") || strEq(t, "cs") || strEq(t, "ss") || strEq(t, "ds")
+        || strEq(t, "fs") || strEq(t, "gs")) { return 1; }
+    return 0;
+}
+
+bool parseImm(char[] t, Num& out) {
+    s32 n = strLen(t);
+    s32 i = 0;
+    s32 neg = 0;
+    if (i < n && (t[i] == '+' || t[i] == '-')) {
+        if (t[i] == '-') { neg = 1; }
+        i = i + 1;
+    }
+    s32 base = 10;
+    if (i + 1 < n && t[i] == '0' && (t[i + 1] == 'x' || t[i + 1] == 'X')) {
+        base = 16;
+        i = i + 2;
+    } else if (i < n && t[i] == '0') {
+        base = 8;
+    }
+    u64 v = 0;
+    s32 any = 0;
+    while (i < n) {
+        s32 c = (s32)t[i];
+        s32 d = -1;
+        if (c >= '0' && c <= '9') { d = c - 48; }
+        else if (c >= 'a' && c <= 'f') { d = c - 87; }
+        else if (c >= 'A' && c <= 'F') { d = c - 55; }
+        if (d < 0 || d >= base) { break; }
+        any = 1;
+        v = v * (u64)base + (u64)d;
+        i = i + 1;
+    }
+    if (any == 0 || i != n) { return false; }
+    s64 sv = (s64)v;
+    if (neg != 0) { sv = 0 - sv; }
+    out.v = sv;
+    out.ok = true;
+    return true;
+}
+
+class Num {
+    public s64 v;
+    public bool ok;
+
+    public Num() {
+        this.v = 0;
+        this.ok = false;
+    }
+}
+
+s32 immValue(char[] t, Num& out) {
+    if (parseImm(t, out)) { return 1; }
+    return 0;
+}
+
+/* kind: 0 none 1 reg 2 mem 3 imm 4 sym */
+class Op {
+    public s32 kind;
+    public s32 reg;
+    public s32 bits;
+    public char[] text;
+    public char[] mem;
+
+    public Op() {
+        this.kind = 0;
+        this.reg = 0;
+        this.bits = 0;
+        this.text = emptyStr();
+        this.mem = emptyStr();
+    }
+}
+
+/* flow: 0 next 1 jmp 2 jcc 3 ret 4 hlt */
+class Insn {
+    public char[] mnem;
+    public Op[] ops;
+    public s32 nop;
+    public bool known;
+    public u32 rd;
+    public u32 wr;
+    public s32[] wb;
+    public bool barrier;
+    public bool flagsRd;
+    public bool flagsWr;
+    public s32 flow;
+    public s32 mnLen;
+
+    public Insn() {
+        this.mnem = emptyStr();
+        s32 c = 3;
+        this.ops = new Op[c];
+        this.ops[0] = new Op();
+        this.ops[1] = new Op();
+        this.ops[2] = new Op();
+        this.nop = 0;
+        this.known = false;
+        this.rd = 0;
+        this.wr = 0;
+        s32 d = 16;
+        this.wb = new s32[d];
+        s32 i = 0;
+        while (i < 16) {
+            this.wb[i] = 0;
+            i = i + 1;
+        }
+        this.barrier = false;
+        this.flagsRd = false;
+        this.flagsWr = false;
+        this.flow = 0;
+        this.mnLen = 0;
+    }
+}
+
+void addrRegs(Insn& in, s32 k, u32[] mask) {
+    if (in.ops[k].kind == 2) {
+        mask[0] = mask[0] | regsInText(in.ops[k].mem);
+    }
+}
+
+class Opt {
+    public Item[] v;
+    public s32 n;
+    public s32 cap;
+    public bool inText;
+
+    public Opt() {
+        this.inText = true;
+        this.cap = 512;
+        this.v = new Item[this.cap];
+        this.n = 0;
+    }
+
+    public bool insert(s32 at, char[] text) {
+        s32 nc2 = this.n + 1;
+        Item[] nv2 = new Item[nc2];
+        s32 k = 0;
+        while (k < at) {
+            nv2[k] = this.v[k];
+            k = k + 1;
+        }
+        nv2[at] = new Item(2, text);
+        nv2[at].ins = parseInsn(nv2[at].text);
+        k = at;
+        while (k < this.n) {
+            nv2[k + 1] = this.v[k];
+            k = k + 1;
+        }
+        this.v = nv2;
+        this.cap = nc2;
+        this.n = nc2;
+        return true;
+    }
+
+    public void push(s32 kind, char[] text) {
+        if (this.n >= this.cap) {
+            s32 nc = this.cap + this.cap;
+            Item[] nv = new Item[nc];
+            s32 i = 0;
+            while (i < this.n) {
+                nv[i] = this.v[i];
+                i = i + 1;
+            }
+            this.v = nv;
+            this.cap = nc;
+        }
+        this.v[this.n] = new Item(kind, text);
+        this.n = this.n + 1;
+    }
+}
+
+class Item {
+    public s32 kind;
+    public char[] text;
+    public bool deleted;
+    public Insn ins;
+
+    public Item(s32 kind, char[] text) {
+        this.kind = kind;
+        this.text = dupStr(text);
+        this.deleted = false;
+        this.ins = null;
+    }
+}
+
+/* ---------- 操作数解析 ---------- */
+
+Op parseOpnd(char[] raw) {
+    Op o = new Op();
+    o.text = trimCopy(raw);
+    s32 code = regLookup(o.text);
+    s32 n = strLen(o.text);
+    s32 br = -1;
+    if (code >= 0) {
+        o.kind = 1;
+        o.reg = code / 4;
+        s32 w = code % 4;
+        o.bits = 8;
+        if (w == 1) { o.bits = 16; }
+        else if (w == 2) { o.bits = 32; }
+        else if (w == 3) { o.bits = 64; }
+    } else {
+        s32 i = 0;
+        while (i < n) {
+            if (o.text[i] == '[') { br = i; break; }
+            i = i + 1;
+        }
+        if (br >= 0) {
+            s32 bits = 0;
+            if (n >= 4 && o.text[0] == 'b' && o.text[1] == 'y' && o.text[2] == 't' && o.text[3] == 'e') { bits = 8; }
+            else if (n >= 4 && o.text[0] == 'w' && o.text[1] == 'o' && o.text[2] == 'r' && o.text[3] == 'd') { bits = 16; }
+            else if (n >= 5 && o.text[0] == 'd' && o.text[1] == 'w' && o.text[2] == 'o' && o.text[3] == 'r' && o.text[4] == 'd') { bits = 32; }
+            else if (n >= 5 && o.text[0] == 'q' && o.text[1] == 'w' && o.text[2] == 'o' && o.text[3] == 'r' && o.text[4] == 'd') { bits = 64; }
+            else if (n >= 5 && o.text[0] == 't' && o.text[1] == 'w' && o.text[2] == 'o' && o.text[3] == 'r' && o.text[4] == 'd') { bits = 80; }
+            else if (n >= 7 && o.text[0] == 'x' && o.text[1] == 'm' && o.text[2] == 'm' && o.text[3] == 'w'
+                     && o.text[4] == 'o' && o.text[5] == 'r' && o.text[6] == 'd') { bits = 128; }
+            else if (n >= 5 && o.text[0] == 'o' && o.text[1] == 'w' && o.text[2] == 'o' && o.text[3] == 'r' && o.text[4] == 'd') { bits = 128; }
+            else if (n >= 7 && o.text[0] == 'y' && o.text[1] == 'm' && o.text[2] == 'm' && o.text[3] == 'w'
+                     && o.text[4] == 'o' && o.text[5] == 'r' && o.text[6] == 'd') { bits = 256; }
+            o.bits = bits;
+            o.kind = 2;
+            s32 e = -1;
+            s32 k = br;
+            while (k < n) {
+                if (o.text[k] == ']') { e = k; break; }
+                k = k + 1;
+            }
+            s32 m = n - br;
+            if (e >= 0) { m = e - br + 1; }
+            if (m > 79) { m = 79; }
+            o.mem = strSub(o.text, br, m);
+        } else if (n > 0 && (isDigitChar(o.text[0]) || o.text[0] == '-' || o.text[0] == '+')) {
+            Num nv = new Num();
+            if (parseImm(o.text, nv)) {
+                o.kind = 3;
+                if (nv.v >= (0 - ((s64)1 << 31)) && nv.v <= (((s64)1 << 31) - 1)) { o.bits = 32; }
+                else { o.bits = 64; }
+            } else {
+                o.kind = 4;
+            }
+        } else {
+            o.kind = 4;
+        }
+    }
+    return o;
+}
+
+Insn parseInsn(char[] line) {
+    Insn in = new Insn();
+    s32 len = strLen(line);
+    s32 p = 0;
+    while (p < len && (line[p] == ' ' || line[p] == '\t')) { p = p + 1; }
+    Buf mb = new Buf(16);
+    s32 n = 0;
+    while (p < len && line[p] != ' ' && line[p] != '\t' && n < 15) {
+        mb.put(line[p]);
+        n = n + 1;
+        p = p + 1;
+    }
+    in.mnem = bufStr(mb);
+    in.mnLen = n;
+    if (strEq(in.mnem, "lock") || strEq(in.mnem, "rep")) {
+        in.known = false;
+        in.barrier = true;
+    } else {
+        while (p < len && (line[p] == ' ' || line[p] == '\t')) { p = p + 1; }
+        while (p < len && in.nop < 3) {
+            Buf ob = new Buf(80);
+            s32 depth = 0;
+            while (p < len) {
+                char c = line[p];
+                if (c == '[') { depth = depth + 1; }
+                else if (c == ']') { depth = depth - 1; }
+                else if (c == ',' && depth == 0) { break; }
+                if (ob.n < 79) { ob.put(c); }
+                p = p + 1;
+            }
+            if (p < len && line[p] == ',') { p = p + 1; }
+            in.ops[in.nop] = parseOpnd(bufStr(ob));
+            in.nop = in.nop + 1;
+            while (p < len && (line[p] == ' ' || line[p] == '\t')) { p = p + 1; }
+        }
+        classify(in);
+    }
+    return in;
+}
+
+/* ---------- 指令效果模型 ---------- */
+
+bool alu2Mnem(char[] m) {
+    return strEq(m, "add") || strEq(m, "sub") || strEq(m, "and") || strEq(m, "or")
+        || strEq(m, "xor") || strEq(m, "cmp") || strEq(m, "test");
+}
+
+bool mnemIs(char[] m, char[] w) {
+    return strEq(m, w);
+}
+
+void classify(Insn& in) {
+    char[] m = in.mnem;
+    in.known = true;
+    in.barrier = false;
+    in.flagsRd = false;
+    in.flagsWr = false;
+    in.flow = 0;
+    if (strEq(m, "mov") || strEq(m, "movzx") || strEq(m, "movsx") || strEq(m, "movsxd")) {
+        if (in.nop != 2) { in.known = false; in.barrier = true; return; }
+        if (sysRegName(in.ops[0].text) != 0 || sysRegName(in.ops[1].text) != 0) {
+            in.known = false;
+            in.barrier = true;
+            return;
+        }
+        u32[] mask = new u32[1];
+        mask[0] = 0;
+        addrRegs(in, 0, mask);
+        in.rd = in.rd | mask[0];
+        if (in.ops[0].kind == 1) {
+            in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+            in.wb[in.ops[0].reg] = in.ops[0].bits;
+        }
+        if (in.ops[1].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[1].reg); }
+        mask[0] = 0;
+        addrRegs(in, 1, mask);
+        in.rd = in.rd | mask[0];
+        return;
+    }
+    if (strEq(m, "lea")) {
+        if (in.nop != 2 || in.ops[0].kind != 1) { in.known = false; in.barrier = true; return; }
+        in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+        in.wb[in.ops[0].reg] = in.ops[0].bits;
+        u32[] mask = new u32[1];
+        mask[0] = 0;
+        addrRegs(in, 1, mask);
+        in.rd = in.rd | mask[0];
+        return;
+    }
+    if (alu2Mnem(m)) {
+        if (in.nop != 2) { in.known = false; in.barrier = true; return; }
+        u32[] mask = new u32[1];
+        mask[0] = 0;
+        addrRegs(in, 0, mask);
+        in.rd = in.rd | mask[0];
+        if (in.ops[0].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[0].reg); }
+        mask[0] = 0;
+        addrRegs(in, 1, mask);
+        in.rd = in.rd | mask[0];
+        if (in.ops[1].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[1].reg); }
+        if (!strEq(m, "cmp") && !strEq(m, "test") && in.ops[0].kind == 1) {
+            in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+            in.wb[in.ops[0].reg] = in.ops[0].bits;
+        }
+        in.flagsWr = true;
+        return;
+    }
+    if (strEq(m, "inc") || strEq(m, "dec") || strEq(m, "neg") || strEq(m, "not")) {
+        if (in.nop != 1) { in.known = false; in.barrier = true; return; }
+        u32[] mask = new u32[1];
+        mask[0] = 0;
+        addrRegs(in, 0, mask);
+        in.rd = in.rd | mask[0];
+        if (in.ops[0].kind == 1) {
+            in.rd = in.rd | ((u32)1 << in.ops[0].reg);
+            in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+            in.wb[in.ops[0].reg] = in.ops[0].bits;
+        }
+        in.flagsWr = true;
+        return;
+    }
+    if (strEq(m, "shl") || strEq(m, "shr") || strEq(m, "sar")) {
+        if (in.nop != 2) { in.known = false; in.barrier = true; return; }
+        u32[] mask = new u32[1];
+        mask[0] = 0;
+        addrRegs(in, 0, mask);
+        in.rd = in.rd | mask[0];
+        if (in.ops[0].kind == 1) {
+            in.rd = in.rd | ((u32)1 << in.ops[0].reg);
+            in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+            in.wb[in.ops[0].reg] = in.ops[0].bits;
+        }
+        if (in.ops[1].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[1].reg); }
+        in.flagsWr = true;
+        return;
+    }
+    if (in.mnLen >= 3 && m[0] == 's' && m[1] == 'e' && m[2] == 't') {
+        if (in.nop != 1 || in.ops[0].kind != 1) { in.known = false; in.barrier = true; return; }
+        in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+        in.wb[in.ops[0].reg] = in.ops[0].bits;
+        in.flagsRd = true;
+        return;
+    }
+    if (strEq(m, "push")) {
+        if (in.nop != 1) { in.known = false; in.barrier = true; return; }
+        if (in.ops[0].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[0].reg); }
+        u32[] mask = new u32[1];
+        mask[0] = 0;
+        addrRegs(in, 0, mask);
+        in.rd = in.rd | mask[0];
+        return;
+    }
+    if (strEq(m, "pop")) {
+        if (in.nop != 1 || in.ops[0].kind != 1) { in.known = false; in.barrier = true; return; }
+        in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+        in.wb[in.ops[0].reg] = 64;
+        return;
+    }
+    if (strEq(m, "cdq")) {
+        in.rd = in.rd | ((u32)1 << 0);
+        in.wr = in.wr | ((u32)1 << 2);
+        in.wb[2] = 32;
+        return;
+    }
+    if (strEq(m, "cqo")) {
+        in.rd = in.rd | ((u32)1 << 0);
+        in.wr = in.wr | ((u32)1 << 2);
+        in.wb[2] = 64;
+        return;
+    }
+    if (strEq(m, "cdqe")) {
+        in.rd = in.rd | ((u32)1 << 0);
+        in.wr = in.wr | ((u32)1 << 0);
+        in.wb[0] = 64;
+        return;
+    }
+    if (strEq(m, "nop")) { return; }
+    if (strEq(m, "imul")) {
+        if (in.nop == 2 && in.ops[0].kind == 1) {
+            in.rd = in.rd | ((u32)1 << in.ops[0].reg);
+            if (in.ops[1].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[1].reg); }
+            u32[] mask = new u32[1];
+            mask[0] = 0;
+            addrRegs(in, 1, mask);
+            in.rd = in.rd | mask[0];
+            in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+            in.wb[in.ops[0].reg] = in.ops[0].bits;
+            in.flagsWr = true;
+            return;
+        }
+        if (in.nop == 3 && in.ops[0].kind == 1) {
+            if (in.ops[1].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[1].reg); }
+            u32[] mask = new u32[1];
+            mask[0] = 0;
+            addrRegs(in, 1, mask);
+            in.rd = in.rd | mask[0];
+            if (in.ops[2].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[2].reg); }
+            in.wr = in.wr | ((u32)1 << in.ops[0].reg);
+            in.wb[in.ops[0].reg] = in.ops[0].bits;
+            in.flagsWr = true;
+            return;
+        }
+        in.known = false;
+        in.barrier = true;
+        return;
+    }
+    if (strEq(m, "jmp")) {
+        in.barrier = true;
+        in.flow = 1;
+        return;
+    }
+    if (in.mnLen >= 2 && m[0] == 'j') {
+        in.barrier = true;
+        in.flow = 2;
+        in.flagsRd = true;
+        return;
+    }
+    if (strEq(m, "leave")) {
+        in.rd = in.rd | ((u32)1 << 5);
+        in.wr = in.wr | ((u32)1 << 4) | ((u32)1 << 5);
+        in.wb[4] = 64;
+        in.wb[5] = 64;
+        return;
+    }
+    if (strEq(m, "ret")) {
+        in.barrier = true;
+        in.flow = 3;
+        in.rd = in.rd | ((u32)1 << 0);
+        return;
+    }
+    if (strEq(m, "hlt")) {
+        in.barrier = true;
+        in.flow = 4;
+        return;
+    }
+    if (strEq(m, "idiv") || strEq(m, "div")) {
+        s32 w = 32;
+        if (in.nop >= 1 && in.ops[0].bits != 0) { w = in.ops[0].bits; }
+        in.rd = in.rd | ((u32)1 << 0) | ((u32)1 << 2);
+        if (in.nop >= 1) {
+            if (in.ops[0].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[0].reg); }
+            u32[] mask = new u32[1];
+            mask[0] = 0;
+            addrRegs(in, 0, mask);
+            in.rd = in.rd | mask[0];
+        }
+        in.wr = in.wr | ((u32)1 << 0) | ((u32)1 << 2);
+        in.wb[0] = w;
+        in.wb[2] = w;
+        in.flagsWr = true;
+        return;
+    }
+    if (strEq(m, "pause") || strEq(m, "mfence") || strEq(m, "lfence")
+        || strEq(m, "sfence") || strEq(m, "endbr64")) {
+        return;
+    }
+    if (strEq(m, "in") || strEq(m, "out") || strEq(m, "rdmsr") || strEq(m, "wrmsr")
+        || strEq(m, "cpuid") || strEq(m, "rdtsc") || strEq(m, "cli") || strEq(m, "sti")
+        || strEq(m, "lgdt") || strEq(m, "lidt") || strEq(m, "ltr") || strEq(m, "iretq")
+        || strEq(m, "int") || strEq(m, "invlpg") || strEq(m, "swapgs")
+        || strEq(m, "sysret") || strEq(m, "sysretq") || strEq(m, "pushfq") || strEq(m, "popfq")) {
+        in.known = false;
+        in.barrier = true;
+        return;
+    }
+    if (strEq(m, "call")) {
+        in.rd = ((u32)1 << 1) | ((u32)1 << 2) | ((u32)1 << 6) | ((u32)1 << 7)
+            | ((u32)1 << 8) | ((u32)1 << 9);
+        if (in.nop >= 1 && in.ops[0].kind == 1) { in.rd = in.rd | ((u32)1 << in.ops[0].reg); }
+        if (!(in.nop == 1 && in.ops[0].kind == 4 && !strPrefix(in.ops[0].text, "__"))) {
+            in.rd = in.rd | ((u32)1 << 0);
+        }
+        in.wr = ((u32)1 << 0) | ((u32)1 << 1) | ((u32)1 << 2) | ((u32)1 << 6)
+            | ((u32)1 << 7) | ((u32)1 << 8) | ((u32)1 << 9) | ((u32)1 << 10) | ((u32)1 << 11);
+        s32 r = 0;
+        while (r < 16) {
+            if ((in.wr & ((u32)1 << r)) != 0) { in.wb[r] = 64; }
+            r = r + 1;
+        }
+        in.flagsWr = true;
+        return;
+    }
+    in.known = false;
+    in.barrier = true;
+}
+
+/* ---------- 入口骨架（pass 清单见下方） ---------- */
+
+char[] optApplyCore(char[] src) {
+    Opt o = new Opt();
+    s32 total = strLen(src);
+    s32 pos = 0;
+    while (pos < total) {
+        s32 e = pos;
+        while (e < total && src[e] != '\n') { e = e + 1; }
+        if (e > pos) {
+            char[] line = strSub(src, pos, e - pos);
+            s32 len = strLen(line);
+            s32 kind = 0;
+            if (len >= 8 && strPrefix(line, ".section")) {
+                if (strHas(line, ".text")) {
+                    o.inText = true;
+                } else {
+                    o.inText = false;
+                }
+            } else if (o.inText) {
+                s32 k = 0;
+                while (k < len && (line[k] == ' ' || line[k] == '\t')) { k = k + 1; }
+                if (k < len && line[len - 1] == ':') {
+                    kind = 1;
+                } else if (k < len && line[k] == '.') {
+                    kind = 0;
+                } else if (k < len) {
+                    kind = 2;
+                }
+            }
+            o.push(kind, line);
+            if (kind == 2) {
+                Item& it = o.v[o.n - 1];
+                it.ins = parseInsn(it.text);
+            }
+        }
+        pos = e + 1;
+    }
+    resolveCallArgs(o);
+    s32 pass = 0;
+    while (pass < 8) {
+        s32 changed = 0;
+        changed = changed | passCopyProp(o);
+        changed = changed | passStoreLoad(o);
+        changed = changed | passDce(o);
+        changed = changed | passMemCmp(o);
+        changed = changed | passPushPop(o);
+        changed = changed | passExcFrame(o);
+        changed = changed | passCmpBranch(o);
+        changed = changed | passBoolChain(o);
+        changed = changed | passFlow(o);
+        changed = changed | passDeadSlots(o);
+        changed = changed | passFuncFrame(o);
+        changed = changed | passParamRegs(o);
+        changed = changed | passSlotRegs(o);
+        changed = changed | passPrunePush(o);
+        changed = changed | passRegForward(o);
+        changed = changed | passCopyBack(o);
+        changed = changed | passLoadFwd(o);
+        changed = changed | passCdqe(o);
+        changed = changed | passLhsDelay(o);
+        changed = changed | passLeaIndex(o);
+        changed = changed | passImulImm(o);
+        changed = changed | passImulOne(o);
+        pass = pass + 1;
+        if (changed == 0) { break; }
+    }
+    if (passFramePtr(o) != 0) {
+        passStoreLoad(o);
+        passRspSlots(o);
+        passDce(o);
+        passDeadSlots(o);
+        passFramePtr(o);
+    }
+    Buf out = new Buf(total + 16);
+    s32 i = 0;
+    while (i < o.n) {
+        if (!o.v[i].deleted) {
+            out.add(o.v[i].text);
+            out.put('\n');
+        }
+        i = i + 1;
+    }
+    return bufStr(out);
+}
+
+/* ---------- 标记区间包装 ---------- */
+
+bool lineMarker(char[] line, char[] tag) {
+    s32 n = strLen(line);
+    s32 i = 0;
+    while (i < n && (line[i] == ' ' || line[i] == '\t')) { i = i + 1; }
+    s32 tl = strLen(tag);
+    if (n - i < tl) { return false; }
+    s32 k = 0;
+    while (k < tl) {
+        if (line[i + k] != tag[k]) { return false; }
+        k = k + 1;
+    }
+    return true;
+}
+
+char[] mcOptApply(char[] src) {
+    s32 total = strLen(src);
+    s32 pos = 0;
+    Buf out = new Buf(total + 16);
+    Buf cur = new Buf(1024);
+    s32 frozen = 0;
+    while (pos < total) {
+        s32 e = pos;
+        while (e < total && src[e] != '\n') { e = e + 1; }
+        s32 hasNl = 0;
+        if (e < total) { hasNl = 1; }
+        char[] line = strSub(src, pos, e - pos);
+        s32 beginV = 0;
+        if (lineMarker(line, "# MORTISE_VOLATILE_BEGIN") || lineMarker(line, "# MORTISE_ASM_BEGIN")) { beginV = 1; }
+        s32 beginI = 0;
+        if (lineMarker(line, "# MORTISE_INLINE_ASM_FUNC_BEGIN")) { beginI = 1; }
+        s32 endV = 0;
+        if (lineMarker(line, "# MORTISE_VOLATILE_END") || lineMarker(line, "# MORTISE_ASM_END")) { endV = 1; }
+        s32 endI = 0;
+        if (lineMarker(line, "# MORTISE_INLINE_ASM_FUNC_END")) { endI = 1; }
+        s32 begin = 0;
+        if (beginV != 0 || beginI != 0) { begin = 1; }
+        if (frozen == 0 && begin != 0) {
+            if (cur.n > 0) {
+                char[] seg = optApplyCore(bufStr(cur));
+                out.add(seg);
+                cur = new Buf(1024);
+            }
+            out.add(line);
+            if (hasNl != 0) { out.put('\n'); }
+            if (beginI != 0) { frozen = 2; } else { frozen = 1; }
+        } else if (frozen != 0 && ((frozen == 1 && endV != 0) || (frozen == 2 && endI != 0))) {
+            out.add(line);
+            if (hasNl != 0) { out.put('\n'); }
+            frozen = 0;
+        } else if (frozen != 0) {
+            out.add(line);
+            if (hasNl != 0) { out.put('\n'); }
+        } else {
+            cur.add(line);
+            if (hasNl != 0) { cur.put('\n'); }
+        }
+        pos = e;
+        if (hasNl != 0) { pos = pos + 1; }
+    }
+    if (cur.n > 0) {
+        char[] seg = optApplyCore(bufStr(cur));
+        out.add(seg);
+    }
+    return bufStr(out);
+}
+
+/* ---------- 通用工具 ---------- */
+
+s32 nextLive(Opt& o, s32 i) {
+    while (i < o.n) {
+        if (!o.v[i].deleted) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+s32 prevLive(Opt& o, s32 i) {
+    i = i - 1;
+    while (i >= 0) {
+        if (!o.v[i].deleted) { return i; }
+        i = i - 1;
+    }
+    return -1;
+}
+
+char[] formatInsn(Insn& in) {
+    Buf b = new Buf(64);
+    b.add("    ");
+    b.add(in.mnem);
+    s32 q = 0;
+    while (q < in.nop) {
+        if (q > 0) { b.add(", "); } else { b.add(" "); }
+        b.add(in.ops[q].text);
+        q = q + 1;
+    }
+    return bufStr(b);
+}
+
+char[] fmt1(char[] m, char[] a) {
+    Buf b = new Buf(64);
+    b.add("    ");
+    b.add(m);
+    b.add(" ");
+    b.add(a);
+    return bufStr(b);
+}
+
+char[] fmt2(char[] m, char[] a, char[] b2) {
+    Buf b = new Buf(64);
+    b.add("    ");
+    b.add(m);
+    b.add(" ");
+    b.add(a);
+    b.add(", ");
+    b.add(b2);
+    return bufStr(b);
+}
+
+char[] fmt3(char[] m, char[] a, char[] b2, char[] c2) {
+    Buf b = new Buf(64);
+    b.add("    ");
+    b.add(m);
+    b.add(" ");
+    b.add(a);
+    b.add(", ");
+    b.add(b2);
+    b.add(", ");
+    b.add(c2);
+    return bufStr(b);
+}
+
+char[] fmt4(char[] m, char[] a, char[] b2, char[] c2) {
+    Buf b = new Buf(64);
+    b.add("    ");
+    b.add(m);
+    b.add(" ");
+    b.add(a);
+    b.add(", ");
+    b.add(b2);
+    b.add(", ");
+    b.add(c2);
+    return bufStr(b);
+}
+
+char[] fmt2i(char[] m, char[] a, s32 v) {
+    Buf b = new Buf(64);
+    b.add("    ");
+    b.add(m);
+    b.add(" ");
+    b.add(a);
+    b.add(", ");
+    b.num(v);
+    return bufStr(b);
+}
+
+char[] fmt2l(char[] m, char[] a, s64 v) {
+    Buf b = new Buf(64);
+    b.add("    ");
+    b.add(m);
+    b.add(" ");
+    b.add(a);
+    b.add(", ");
+    b.num64(v);
+    return bufStr(b);
+}
+
+char[] cstrAt(char[] a, s32 off, s32 max) {
+    s32 n = 0;
+    while (n < max && a[off + n] != 0) { n = n + 1; }
+    return strSub(a, off, n);
+}
+
+char[] truncStr(char[] s, s32 cap) {
+    s32 n = strLen(s);
+    if (n > cap - 1) { n = cap - 1; }
+    return strSub(s, 0, n);
+}
+
+void rewrite(Opt& o, s32 idx, char[] text) {
+    char[] t = truncStr(text, 256);
+    o.v[idx].text = dupStr(t);
+    o.v[idx].ins = parseInsn(o.v[idx].text);
+}
+
+char[] labelTextOf(Item& it) {
+    char[] t = it.text;
+    s32 n = strLen(t);
+    if (n > 0 && t[n - 1] == ':') { n = n - 1; }
+    if (n > 127) { n = 127; }
+    return strSub(t, 0, n);
+}
+
+bool labelTextEq(Item& it, char[] name) {
+    char[] t = it.text;
+    s32 n = strLen(t);
+    if (n > 0 && t[n - 1] == ':') { n = n - 1; }
+    s32 m = strLen(name);
+    if (n != m) { return false; }
+    s32 i = 0;
+    while (i < n) {
+        if (t[i] != name[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool isHandlerLabel(char[] t) {
+    s32 n = strLen(t);
+    if (n < 2 || t[0] != '_' || t[1] != '_') { return false; }
+    s32 us = -1;
+    s32 i = 0;
+    while (i < n) {
+        if (t[i] == '_') { us = i; }
+        i = i + 1;
+    }
+    if (us < 0 || us == n - 1) { return false; }
+    i = us + 1;
+    while (i < n) {
+        if (t[i] < '0' || t[i] > '9') { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool isCleanupSlot(char[] mem) {
+    return strEq(mem, "[r14]") || strEq(mem, "[rip + __cleanup_top]");
+}
+
+bool touchesRsp(Insn& in) {
+    s32 i = 0;
+    while (i < in.nop) {
+        if (in.ops[i].kind == 2 && (strHas(in.ops[i].mem, "rsp") || strHas(in.ops[i].mem, "esp"))) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+bool dceSourceSafe(Insn& in) {
+    if (strEq(in.mnem, "lea")) { return true; }
+    Op& src = in.ops[1];
+    if (src.kind == 1 || src.kind == 3) { return true; }
+    if (src.kind == 2) {
+        if (strHas(src.mem, "rbp") || strHas(src.mem, "rsp") || strHas(src.mem, "rip")) { return true; }
+        if (strPrefix(src.mem, "[r14")) { return true; }
+    }
+    return false;
+}
+
+char[] replaceReg64(char[] buf, s32 fromReg, char[] toName) {
+    s32 n = strLen(buf);
+    Buf out = new Buf(n + 16);
+    s32 i = 0;
+    bool did = false;
+    while (i < n) {
+        char c = buf[i];
+        char pc = 0;
+        if (i > 0) { pc = buf[i - 1]; }
+        if (c >= 'a' && c <= 'z' && !(pc >= 'a' && pc <= 'z') && !(pc >= '0' && pc <= '9')
+            && pc != '_' && pc != '.') {
+            s32 q = i;
+            while (q < n) {
+                char d = buf[q];
+                if ((d >= 'a' && d <= 'z') || (d >= '0' && d <= '9') || d == '_') { q = q + 1; }
+                else { break; }
+            }
+            s32 tn = q - i;
+            if (tn > 0 && tn < 16) {
+                s32 code = regLookup(strSub(buf, i, tn));
+                if (code >= 0) {
+                    s32 r = code / 4;
+                    s32 w = code % 4;
+                    if (r == fromReg && w == 3) {
+                        out.add(toName);
+                        did = true;
+                        i = q;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.put(c);
+        i = i + 1;
+    }
+    if (!did) { return null; }
+    return bufStr(out);
+}
+
+bool sourceOk(char[] mnem, Insn& in, s32 k) {
+    if (strEq(mnem, "mov") || strEq(mnem, "add") || strEq(mnem, "sub") || strEq(mnem, "and")
+        || strEq(mnem, "or") || strEq(mnem, "xor") || strEq(mnem, "cmp") || strEq(mnem, "test")) {
+        return true;
+    }
+    if (strEq(mnem, "shl") || strEq(mnem, "shr") || strEq(mnem, "sar")) {
+        return in.ops[k].kind == 3 || (in.ops[k].kind == 1 && strEq(in.ops[k].text, "cl"));
+    }
+    if (strEq(mnem, "imul")) {
+        return in.ops[k].kind == 1 || in.ops[k].kind == 2;
+    }
+    return false;
+}
+
+/* ---------- 复制传播 ---------- */
+
+s32 passCopyProp(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || a.nop != 2) { i = i + 1; continue; }
+        if (strEq(a.mnem, "lea")) {
+            if (a.ops[0].kind != 1 || a.ops[0].bits != 64 || a.ops[1].kind != 2) { i = i + 1; continue; }
+            s32 A = a.ops[0].reg;
+            if (A == 4 || A == 5 || A == 14) { i = i + 1; continue; }
+            u32 amask = regsInText(a.ops[1].mem);
+            if ((amask & ((u32)1 << A)) != 0) { i = i + 1; continue; }
+            if ((amask & ((u32)1 << 4)) != 0) { i = i + 1; continue; }
+            s32 j = nextLive(o, i + 1);
+            if (j < 0 || o.v[j].kind != 2) { i = i + 1; continue; }
+            Insn& b = o.v[j].ins;
+            if (!b.known || !strEq(b.mnem, "mov") || b.nop != 2) { i = i + 1; continue; }
+            if (b.ops[0].kind != 1 || b.ops[0].bits != 64) { i = i + 1; continue; }
+            if (b.ops[1].kind != 1 || b.ops[1].reg != A || b.ops[1].bits != 64) { i = i + 1; continue; }
+            s32 B = b.ops[0].reg;
+            if (B == A || B == 4 || B == 5 || B == 14) { i = i + 1; continue; }
+            rewrite(o, j, fmt2("lea", b.ops[0].text, a.ops[1].text));
+            changed = 1;
+            i = j + 1;
+            continue;
+        }
+        if (!strEq(a.mnem, "mov")) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1) { i = i + 1; continue; }
+        s32 A = a.ops[0].reg;
+        if (A == 4 || A == 5 || A == 14) { i = i + 1; continue; }
+        s32 j = nextLive(o, i + 1);
+        if (j < 0 || o.v[j].kind != 2) { i = i + 1; continue; }
+        Insn& b = o.v[j].ins;
+        if (!b.known) { i = i + 1; continue; }
+        if (a.ops[0].bits == 64 && a.ops[1].kind == 1 && a.ops[1].bits == 64
+            && (b.wr & ((u32)1 << A)) == 0) {
+            char[] xn = regName(a.ops[1].reg, 64);
+            if (xn != null) {
+                s32 did = 0;
+                s32 q = 0;
+                while (q < b.nop) {
+                    if (b.ops[q].kind != 2) { q = q + 1; continue; }
+                    char[] tx = dupStr(b.ops[q].text);
+                    char[] tm = dupStr(b.ops[q].mem);
+                    char[] nx = replaceReg64(tx, A, xn);
+                    if (nx != null) {
+                        char[] nm = replaceReg64(tm, A, xn);
+                        if (nm != null) { tm = nm; }
+                        b.ops[q].text = nx;
+                        b.ops[q].mem = tm;
+                        did = 1;
+                    }
+                    q = q + 1;
+                }
+                if (did != 0) {
+                    char[] mline = formatInsn(b);
+                    rewrite(o, j, mline);
+                    changed = 1;
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        if (b.nop < 2) { i = i + 1; continue; }
+        if (b.ops[1].kind != 1 || b.ops[1].reg != A) { i = i + 1; continue; }
+        if (b.ops[0].kind != 1 || b.ops[0].reg == A) { i = i + 1; continue; }
+        if (!sourceOk(b.mnem, a, 1)) { i = i + 1; continue; }
+        s32 bits = b.ops[1].bits;
+        s32 wa = a.ops[0].bits;
+        if (bits > wa) { i = i + 1; continue; }
+        char[] srcbuf = null;
+        bool have = false;
+        if (a.ops[1].kind == 1) {
+            if (a.ops[1].bits < bits) { i = i + 1; continue; }
+            char[] rn = regName(a.ops[1].reg, bits);
+            if (rn == null) { i = i + 1; continue; }
+            srcbuf = rn;
+            have = true;
+        } else if (a.ops[1].kind == 3) {
+            if (!strEq(b.mnem, "mov")) {
+                Num nv = new Num();
+                if (immValue(a.ops[1].text, nv) == 0) { i = i + 1; continue; }
+                if (strEq(b.mnem, "imul")) { i = i + 1; continue; }
+                if (bits == 64) {
+                    if (nv.v < (0 - ((s64)1 << 31)) || nv.v > (((s64)1 << 31) - 1)) { i = i + 1; continue; }
+                } else if (bits == 32) {
+                    if (nv.v < (0 - ((s64)1 << 31)) || nv.v > (((s64)1 << 32) - 1)) { i = i + 1; continue; }
+                } else if (bits == 16) {
+                    if (nv.v < -32768 || nv.v > 65535) { i = i + 1; continue; }
+                } else {
+                    if (nv.v < -128 || nv.v > 255) { i = i + 1; continue; }
+                }
+            }
+            srcbuf = dupStr(a.ops[1].text);
+            have = true;
+        } else if (a.ops[1].kind == 2) {
+            u32 addr = regsInText(a.ops[1].mem);
+            if ((addr & ((u32)1 << A)) != 0) { i = i + 1; continue; }
+            if (a.ops[1].bits != 0 && a.ops[1].bits != bits) { srcbuf = dupStr(a.ops[1].mem); }
+            else { srcbuf = dupStr(a.ops[1].text); }
+            have = true;
+        } else {
+            i = i + 1;
+            continue;
+        }
+        if (!have) { i = i + 1; continue; }
+        Op nw = new Op();
+        if (a.ops[1].kind == 1) { nw.kind = 1; }
+        else if (a.ops[1].kind == 3) { nw.kind = 3; }
+        else { nw.kind = 2; }
+        nw.reg = a.ops[1].reg;
+        nw.bits = bits;
+        nw.text = truncStr(srcbuf, 80);
+        if (nw.kind == 2) { nw.mem = truncStr(a.ops[1].mem, 80); }
+        b.ops[1] = nw;
+        rewrite(o, j, formatInsn(b));
+        changed = 1;
+        i = j + 1;
+    }
+    return changed;
+}
+
+/* ---------- 存储 → 装载转发 ---------- */
+
+s32 memWidth(Insn& a, s32 k, s32 sidx) {
+    if (a.ops[k].bits != 0) { return a.ops[k].bits; }
+    if (a.ops[sidx].kind == 1) { return a.ops[sidx].bits; }
+    if (a.ops[sidx].kind == 3) { return 32; }
+    return 0;
+}
+
+s32 passStoreLoad(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "mov") || a.nop != 2) { i = i + 1; continue; }
+        if (a.ops[0].kind != 2) { i = i + 1; continue; }
+        s32 j = nextLive(o, i + 1);
+        if (j < 0 || o.v[j].kind != 2) { i = i + 1; continue; }
+        Insn& b = o.v[j].ins;
+        if (!b.known) { i = i + 1; continue; }
+        if (strEq(b.mnem, "movzx") || strEq(b.mnem, "movsx")) {
+            if (b.nop != 2 || b.ops[1].kind != 2 || b.ops[0].kind != 1) { i = i + 1; continue; }
+            if (!strEq(a.ops[0].mem, b.ops[1].mem)) { i = i + 1; continue; }
+            s32 wsx = memWidth(a, 0, 1);
+            s32 wlx = b.ops[1].bits;
+            if (wlx != 8 && wlx != 16) { i = i + 1; continue; }
+            if (wsx < wlx || a.ops[1].kind != 1) { i = i + 1; continue; }
+            char[] sx = regName(a.ops[1].reg, wlx);
+            if (sx == null) { i = i + 1; continue; }
+            rewrite(o, j, fmt2(b.mnem, b.ops[0].text, sx));
+            changed = 1;
+            i = j + 1;
+            continue;
+        }
+        if (!strEq(b.mnem, "mov") || b.nop != 2) { i = i + 1; continue; }
+        if (b.ops[1].kind != 2 || b.ops[0].kind != 1) { i = i + 1; continue; }
+        if (!strEq(a.ops[0].mem, b.ops[1].mem)) { i = i + 1; continue; }
+        s32 ws = memWidth(a, 0, 1);
+        s32 wl = b.ops[0].bits;
+        if (ws < wl) { i = i + 1; continue; }
+        if (a.ops[1].kind == 1) {
+            char[] src = regName(a.ops[1].reg, wl);
+            if (src == null) { i = i + 1; continue; }
+            if (a.ops[1].reg == b.ops[0].reg && ws == wl) {
+                o.v[j].deleted = true;
+                changed = 1;
+            } else if (!strEq(b.ops[0].text, src)) {
+                rewrite(o, j, fmt2("mov", b.ops[0].text, src));
+                changed = 1;
+            }
+        } else if (a.ops[1].kind == 3) {
+            if (wl < 32 && a.ops[1].bits > wl) { i = i + 1; continue; }
+            rewrite(o, j, fmt2("mov", b.ops[0].text, a.ops[1].text));
+            changed = 1;
+        }
+        i = j + 1;
+    }
+    return changed;
+}
+
+/* ---------- push/pop 折叠 ---------- */
+
+s32 passPushPop(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "push") || a.nop != 1) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1) { i = i + 1; continue; }
+        s32 R = a.ops[0].reg;
+        s32 depth = 1;
+        s32 found = -1;
+        bool ok = true;
+        s32 j = i + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind != 2) { ok = false; break; }
+            Insn& b = o.v[j].ins;
+            if (!b.known || b.barrier) { ok = false; break; }
+            if (strEq(b.mnem, "push")) { depth = depth + 1; j = j + 1; continue; }
+            if (strEq(b.mnem, "pop")) {
+                depth = depth - 1;
+                if (depth == 0) { found = j; break; }
+                if (depth < 0) { ok = false; break; }
+                j = j + 1;
+                continue;
+            }
+            if ((b.wr & ((u32)1 << 4)) != 0) { ok = false; break; }
+            if (touchesRsp(b)) { ok = false; break; }
+            if ((b.rd & ((u32)1 << R)) != 0) { ok = false; break; }
+            if ((b.wr & ((u32)1 << R)) != 0) { ok = false; break; }
+            j = j + 1;
+        }
+        if (!ok || found < 0) { i = i + 1; continue; }
+        Insn& p = o.v[found].ins;
+        if (p.nop != 1 || p.ops[0].kind != 1 || p.ops[0].reg != R) { i = i + 1; continue; }
+        o.v[i].deleted = true;
+        o.v[found].deleted = true;
+        changed = 1;
+        i = found + 1;
+    }
+    return changed;
+}
+
+/* ---------- 控制流整理 ---------- */
+
+bool isTerminator(Insn& in) {
+    return strEq(in.mnem, "jmp") || strEq(in.mnem, "ret") || strEq(in.mnem, "hlt");
+}
+
+s32 passFlow(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (!o.v[i].deleted && o.v[i].kind == 2) {
+            Insn& ti = o.v[i].ins;
+            if (!isTerminator(ti)) { i = i + 1; continue; }
+        } else {
+            i = i + 1;
+            continue;
+        }
+        {
+            s32 j = i + 1;
+            while (j < o.n) {
+                if (o.v[j].deleted) { j = j + 1; continue; }
+                if (o.v[j].kind != 2) { break; }
+                o.v[j].deleted = true;
+                changed = 1;
+                j = j + 1;
+            }
+            i = i + 2;
+            continue;
+        }
+    }
+    i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!strEq(a.mnem, "jmp") || a.nop != 1) { i = i + 1; continue; }
+        s32 j = nextLive(o, i + 1);
+        if (j < 0 || o.v[j].kind != 1) { i = i + 1; continue; }
+        char[] t = o.v[j].text;
+        s32 n = strLen(t);
+        if (n > 0 && t[n - 1] == ':') { n = n - 1; }
+        char[] aop = a.ops[0].text;
+        if (strLen(aop) != n) { i = i + 1; continue; }
+        if (strLen(t) < n) { i = i + 1; continue; }
+        s32 k = 0;
+        bool same = true;
+        while (k < n) {
+            if (t[k] != aop[k]) { same = false; break; }
+            k = k + 1;
+        }
+        if (!same) { i = i + 1; continue; }
+        o.v[i].deleted = true;
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 叶函数栈槽提升到 callee-saved 寄存器 ---------- */
+
+class SlotReg {
+    public char[] key;
+    public s64 off;
+    public s32 uses;
+    public s32 bits;
+    public s32 reg;
+    public bool bad;
+
+    public SlotReg(char[] key) {
+        this.key = dupStr(key);
+        this.off = 0;
+        this.uses = 0;
+        this.bits = 0;
+        this.reg = -1;
+        this.bad = false;
+    }
+}
+
+/* 0 = 其它形态；1 = [rbp-N] 槽；2 = [rbp+N] 栈上传参 */
+s32 slotregDisp(char[] mem, Num& off) {
+    if (!strPrefix(mem, "[rbp")) { return 0; }
+    s32 n = strLen(mem);
+    s32 p = 4;
+    while (p < n && mem[p] == ' ') { p = p + 1; }
+    bool neg = false;
+    if (p < n && mem[p] == '-') { neg = true; }
+    else if (p < n && mem[p] == '+') { }
+    else { return 0; }
+    p = p + 1;
+    while (p < n && mem[p] == ' ') { p = p + 1; }
+    if (p >= n || !isDigitChar(mem[p])) { return 0; }
+    s64 v = 0;
+    while (p < n && isDigitChar(mem[p])) {
+        v = v * 10 + (s64)(mem[p] - 48);
+        p = p + 1;
+    }
+    while (p < n && mem[p] == ' ') { p = p + 1; }
+    if (p >= n || mem[p] != ']') { return 0; }
+    if (neg) { off.v = 0 - v; } else { off.v = v; }
+    off.ok = true;
+    if (neg) { return 1; }
+    return 2;
+}
+
+char[] slotregBump(char[] s, s64 delta) {
+    s32 n = strLen(s);
+    s32 p = -1;
+    s32 i = 0;
+    while (i + 3 <= n) {
+        if (s[i] == 'r' && s[i + 1] == 'b' && s[i + 2] == 'p') { p = i; break; }
+        i = i + 1;
+    }
+    if (p < 0) { return null; }
+    s32 q = p + 3;
+    while (q < n && s[q] == ' ') { q = q + 1; }
+    if (q >= n || s[q] != '+') { return null; }
+    q = q + 1;
+    while (q < n && s[q] == ' ') { q = q + 1; }
+    s32 num = q;
+    while (q < n && isDigitChar(s[q])) { q = q + 1; }
+    if (q == num) { return null; }
+    s64 v = 0;
+    s32 k = num;
+    while (k < q) {
+        v = v * 10 + (s64)(s[k] - 48);
+        k = k + 1;
+    }
+    Buf out = new Buf(n + 16);
+    out.range(s, 0, num);
+    out.num64(v + delta);
+    out.range(s, q, n - q);
+    return bufStr(out);
+}
+
+s32 slotRegAt(s32 k) {
+    if (k == 0) { return 12; }
+    if (k == 1) { return 13; }
+    if (k == 2) { return 15; }
+    if (k == 3) { return 3; }
+    return -1;
+}
+
+s32 passSlotRegs(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] fname = labelTextOf(li);
+        if ((strLen(fname) > 0 && fname[0] == '.') || isHandlerLabel(fname)) { i = i + 1; continue; }
+        s32 pfirst = nextLive(o, i + 1);
+        if (pfirst < 0 || o.v[pfirst].kind != 2) { i = i + 1; continue; }
+        Insn& pin = o.v[pfirst].ins;
+        if (!pin.known || !strEq(pin.mnem, "push") || pin.nop != 1 || pin.ops[0].kind != 1
+            || pin.ops[0].reg != 5) { i = i + 1; continue; }
+        s32 pmovi = nextLive(o, pfirst + 1);
+        if (pmovi < 0 || o.v[pmovi].kind != 2) { i = i + 1; continue; }
+        Insn& pmi = o.v[pmovi].ins;
+        if (!pmi.known || !strEq(pmi.mnem, "mov") || pmi.nop != 2 || pmi.ops[0].kind != 1
+            || pmi.ops[0].reg != 5 || pmi.ops[1].kind != 1 || pmi.ops[1].reg != 4) {
+            i = i + 1;
+            continue;
+        }
+        s32 pend = -1;
+        s32 j = pmovi + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind == 0) { pend = j; break; }
+            if (o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (isHandlerLabel(nm) || strLen(nm) == 0 || nm[0] != '.') { pend = j; break; }
+            j = j + 1;
+        }
+        if (pend < 0) { i = i + 1; continue; }
+        s32 maxs = 64;
+        SlotReg[] pcand = new SlotReg[maxs];
+        s32 ci = 0;
+        while (ci < maxs) {
+            pcand[ci] = new SlotReg(emptyStr());
+            ci = ci + 1;
+        }
+        s32 npc = 0;
+        s32 maxl = 64;
+        s32[] pleave = new s32[maxl];
+        s32 npleave = 0;
+        bool bad = false;
+        j = pmovi + 1;
+        while (j < pend && !bad) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (!in.known) { bad = true; break; }
+            if (strEq(in.mnem, "call") || strEq(in.mnem, "hlt") || strEq(in.mnem, "push")
+                || strEq(in.mnem, "pop")) { bad = true; break; }
+            if (strEq(in.mnem, "leave")) {
+                if (npleave >= maxl) { bad = true; break; }
+                pleave[npleave] = j;
+                npleave = npleave + 1;
+                j = j + 1;
+                continue;
+            }
+            if (in.flow == 3) {
+                s32 pv = prevLive(o, j);
+                if (pv < 0 || o.v[pv].kind != 2 || !strEq(o.v[pv].ins.mnem, "leave")) { bad = true; break; }
+                j = j + 1;
+                continue;
+            }
+            if (in.flow == 1 || in.flow == 2) {
+                if (in.nop != 1 || in.ops[0].kind != 4) { bad = true; break; }
+                if (!labelPresent(o, pfirst, pend, in.ops[0].text)) { bad = true; break; }
+            }
+            if ((in.wr & ((u32)1 << 5)) != 0) { bad = true; break; }
+            if (strEq(in.mnem, "lea") && in.nop == 2 && in.ops[1].kind == 2
+                && strHas(in.ops[1].mem, "rbp")) { bad = true; break; }
+            if ((in.wr & ((u32)1 << 4)) != 0) {
+                if (!((strEq(in.mnem, "sub") || strEq(in.mnem, "add")) && in.nop == 2
+                      && in.ops[0].kind == 1 && in.ops[0].reg == 4 && in.ops[1].kind == 3)) { bad = true; break; }
+            }
+            s32 k = 0;
+            while (k < in.nop && !bad) {
+                Op& op = in.ops[k];
+                if (op.kind == 1) {
+                    s32 r = op.reg;
+                    if (r == 3 || r == 5 || r == 12 || r == 13 || r == 14 || r == 15) { bad = true; break; }
+                    k = k + 1;
+                    continue;
+                }
+                if (op.kind != 2) { k = k + 1; continue; }
+                if (strHas(op.mem, "rsp")) { bad = true; break; }
+                if (!strHas(op.mem, "rbp")) { k = k + 1; continue; }
+                Num off = new Num();
+                s32 form = slotregDisp(op.mem, off);
+                if (form == 2) { k = k + 1; continue; }
+                if (form == 0 || off.v > -40) { bad = true; break; }
+                s32 si = -1;
+                s32 q = 0;
+                while (q < npc) {
+                    if (strEq(pcand[q].key, op.mem)) { si = q; break; }
+                    q = q + 1;
+                }
+                if (si < 0) {
+                    if (npc >= maxs) { bad = true; break; }
+                    si = npc;
+                    npc = npc + 1;
+                    pcand[si] = new SlotReg(op.mem);
+                    pcand[si].off = off.v;
+                    pcand[si].reg = -1;
+                }
+                pcand[si].uses = pcand[si].uses + 1;
+                s32 bits = op.bits;
+                if (bits == 0) {
+                    q = 0;
+                    while (q < in.nop) {
+                        if (q != k && in.ops[q].kind == 1) { bits = in.ops[q].bits; }
+                        q = q + 1;
+                    }
+                }
+                if (bits != 8 && bits != 16 && bits != 32 && bits != 64) {
+                    pcand[si].bad = true;
+                    k = k + 1;
+                    continue;
+                }
+                if (pcand[si].bits == 0) { pcand[si].bits = bits; }
+                else if (pcand[si].bits != bits) { pcand[si].bad = true; }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        if (bad || npleave == 0) { i = i + 1; continue; }
+        s32 l = 0;
+        while (l < npleave && !bad) {
+            s32 nx = nextLive(o, pleave[l] + 1);
+            if (nx < 0 || o.v[nx].kind != 2 || !strEq(o.v[nx].ins.mnem, "ret")) { bad = true; break; }
+            l = l + 1;
+        }
+        if (bad) { i = i + 1; continue; }
+        s32[] order = new s32[maxs];
+        s32 nord = 0;
+        s32 s = 0;
+        while (s < npc) {
+            if (!pcand[s].bad && pcand[s].uses >= 2) {
+                order[nord] = s;
+                nord = nord + 1;
+            }
+            s = s + 1;
+        }
+        s32 a = 1;
+        while (a < nord) {
+            s32 t = order[a];
+            s32 b = a - 1;
+            while (b >= 0 && (pcand[order[b]].uses < pcand[t].uses
+                              || (pcand[order[b]].uses == pcand[t].uses && pcand[order[b]].off > pcand[t].off))) {
+                order[b + 1] = order[b];
+                b = b - 1;
+            }
+            order[b + 1] = t;
+            a = a + 1;
+        }
+        s32 maxp = 4;
+        SlotReg[] prom = new SlotReg[maxp];
+        s32 pi = 0;
+        while (pi < maxp) {
+            prom[pi] = new SlotReg(emptyStr());
+            pi = pi + 1;
+        }
+        s32 nprom = 0;
+        s32 pcost = 1 + npleave;
+        a = 0;
+        while (a < nord && nprom < maxp) {
+            if (pcand[order[a]].uses <= pcost) { a = a + 1; continue; }
+            prom[nprom].key = dupStr(pcand[order[a]].key);
+            prom[nprom].off = pcand[order[a]].off;
+            prom[nprom].uses = pcand[order[a]].uses;
+            prom[nprom].bits = pcand[order[a]].bits;
+            prom[nprom].bad = pcand[order[a]].bad;
+            prom[nprom].reg = slotRegAt(nprom);
+            nprom = nprom + 1;
+            a = a + 1;
+        }
+        if (nprom == 0) { i = i + 1; continue; }
+        bool can = true;
+        j = pfirst;
+        while (j < pend && can) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            s32 k = 0;
+            while (k < in.nop && can) {
+                if (in.ops[k].kind != 2) { k = k + 1; continue; }
+                Num pos = new Num();
+                if (!strHas(in.ops[k].mem, "rbp") || slotregDisp(in.ops[k].mem, pos) != 2) { k = k + 1; continue; }
+                char[] t1 = dupStr(in.ops[k].text);
+                char[] t2 = dupStr(in.ops[k].mem);
+                char[] b1 = slotregBump(t1, 8 * nprom);
+                char[] b2 = slotregBump(t2, 8 * nprom);
+                if (b1 == null || b2 == null) { can = false; }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        if (!can) { i = i + 1; continue; }
+        j = pfirst;
+        while (j < pend) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            s32 touched = 0;
+            s32 k = 0;
+            while (k < in.nop) {
+                if (in.ops[k].kind != 2) { k = k + 1; continue; }
+                Num pos = new Num();
+                if (strHas(in.ops[k].mem, "rbp") && slotregDisp(in.ops[k].mem, pos) == 2) {
+                    char[] b1 = slotregBump(in.ops[k].text, 8 * nprom);
+                    char[] b2 = slotregBump(in.ops[k].mem, 8 * nprom);
+                    in.ops[k].text = truncStr(b1, 80);
+                    in.ops[k].mem = truncStr(b2, 80);
+                    touched = 1;
+                    k = k + 1;
+                    continue;
+                }
+                s32 q = 0;
+                while (q < nprom) {
+                    if (strEq(in.ops[k].mem, prom[q].key)) {
+                        char[] rn = regName(prom[q].reg, prom[q].bits);
+                        in.ops[k].text = truncStr(rn, 80);
+                        in.ops[k].mem = emptyStr();
+                        in.ops[k].kind = 1;
+                        in.ops[k].reg = prom[q].reg;
+                        in.ops[k].bits = prom[q].bits;
+                        touched = 1;
+                    }
+                    q = q + 1;
+                }
+                k = k + 1;
+            }
+            if (touched > 0) {
+                char[] line = formatInsn(in);
+                rewrite(o, j, line);
+            }
+            j = j + 1;
+        }
+        s32 ll = npleave - 1;
+        while (ll >= 0) {
+            s = 0;
+            while (s < nprom) {
+                o.insert(pleave[ll] + 1, fmt1("pop", regName(prom[s].reg, 64)));
+                s = s + 1;
+            }
+            ll = ll - 1;
+        }
+        s = nprom - 1;
+        while (s >= 0) {
+            o.insert(pfirst, fmt1("push", regName(prom[s].reg, 64)));
+            s = s - 1;
+        }
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 未使用的 callee-saved 压栈清理 ---------- */
+
+s32 passPrunePush(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] fname = labelTextOf(li);
+        if ((strLen(fname) > 0 && fname[0] == '.') || isHandlerLabel(fname)) { i = i + 1; continue; }
+        s32 pi = nextLive(o, i + 1);
+        s32[] pre = new s32[4];
+        s32[] pidx = new s32[4];
+        s32 npre = 0;
+        while (pi >= 0 && npre < 4 && o.v[pi].kind == 2) {
+            Insn& pp = o.v[pi].ins;
+            if (!pp.known || !strEq(pp.mnem, "push") || pp.nop != 1 || pp.ops[0].kind != 1) { break; }
+            s32 r = pp.ops[0].reg;
+            if (r != 3 && r != 12 && r != 13 && r != 15) { break; }
+            pre[npre] = r;
+            pidx[npre] = pi;
+            npre = npre + 1;
+            pi = nextLive(o, pi + 1);
+        }
+        if (npre == 0) { i = i + 1; continue; }
+        s32 end = -1;
+        s32 j = pi + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind == 0) { end = j; break; }
+            if (o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (isHandlerLabel(nm) || strLen(nm) == 0 || nm[0] != '.') { end = j; break; }
+            j = j + 1;
+        }
+        if (end < 0) { i = i + 1; continue; }
+        s32[] used = new s32[4];
+        s32[] npopat = new s32[4];
+        s32[] popcap = new s32[4];
+        s32 k = 0;
+        while (k < 4) {
+            used[k] = 0;
+            npopat[k] = 0;
+            popcap[k] = 64;
+            k = k + 1;
+        }
+        s32[] popat = new s32[256];
+        s32 expect = 0;
+        j = pi + 1;
+        while (j < end) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (expect > 0) {
+                s32 kk = expect - 1;
+                if (strEq(in.mnem, "pop") && in.nop == 1 && in.ops[0].kind == 1
+                    && in.ops[0].reg == pre[kk] && npopat[kk] < 64) {
+                    popat[kk * 64 + npopat[kk]] = j;
+                    npopat[kk] = npopat[kk] + 1;
+                    expect = kk;
+                    j = j + 1;
+                    continue;
+                }
+                expect = 0;
+            }
+            if (strEq(in.mnem, "leave")) {
+                expect = npre;
+                j = j + 1;
+                continue;
+            }
+            u32 mask = 0;
+            s32 q = 0;
+            while (q < in.nop) {
+                if (in.ops[q].kind == 1) { mask = mask | ((u32)1 << in.ops[q].reg); }
+                else if (in.ops[q].kind == 2) { mask = mask | regsInText(in.ops[q].mem); }
+                q = q + 1;
+            }
+            k = 0;
+            while (k < npre) {
+                if ((mask & ((u32)1 << pre[k])) != 0) { used[k] = 1; }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        k = 0;
+        while (k < npre) {
+            if (used[k] == 0) {
+                o.v[pidx[k]].deleted = true;
+                s32 q = 0;
+                while (q < npopat[k]) {
+                    o.v[popat[k * 64 + q]].deleted = true;
+                    q = q + 1;
+                }
+                changed = 1;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 寄存器前向传播 ---------- */
+
+bool alu2Ok(char[] m) {
+    return strEq(m, "add") || strEq(m, "sub") || strEq(m, "and") || strEq(m, "or")
+        || strEq(m, "xor") || strEq(m, "imul") || strEq(m, "shl") || strEq(m, "shr")
+        || strEq(m, "sar");
+}
+
+s32 passRegForward(Opt& o) {
+    Graph g = buildCfg(o);
+    if (!computeLiveness(o, g)) { return 0; }
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "mov") || a.nop != 2) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1 || a.ops[1].kind != 1) { i = i + 1; continue; }
+        if (a.ops[0].bits != a.ops[1].bits) { i = i + 1; continue; }
+        s32 D = a.ops[0].reg;
+        s32 S = a.ops[1].reg;
+        if (D == S || D == 4 || D == 5 || D == 14) { i = i + 1; continue; }
+        s32 j = nextLive(o, i + 1);
+        if (j < 0 || o.v[j].kind != 2) { i = i + 1; continue; }
+        Insn& b = o.v[j].ins;
+        if (!b.known) { i = i + 1; continue; }
+        if ((strEq(b.mnem, "cmp") || strEq(b.mnem, "test")) && b.nop == 2 && b.ops[0].kind == 1
+            && b.ops[0].reg == D && b.ops[0].bits == a.ops[0].bits
+            && (g.after[j] & ((u32)1 << D)) == 0) {
+            bool useD = b.ops[1].kind == 1 && b.ops[1].reg == D;
+            if (!useD) {
+                char[] rn = regName(S, a.ops[0].bits);
+                if (rn != null) {
+                    rewrite(o, j, fmt2(b.mnem, rn, b.ops[1].text));
+                    o.v[i].deleted = true;
+                    changed = 1;
+                }
+            }
+            i = i + 1;
+            continue;
+        }
+        if (!alu2Ok(b.mnem) || b.nop != 2) { i = i + 1; continue; }
+        if (b.ops[0].kind != 1 || b.ops[0].reg != D || b.ops[0].bits != a.ops[0].bits) { i = i + 1; continue; }
+        if (b.ops[1].kind == 1 && b.ops[1].reg == D) { i = i + 1; continue; }
+        s32 k = nextLive(o, j + 1);
+        if (k < 0 || o.v[k].kind != 2) { i = i + 1; continue; }
+        Insn& c = o.v[k].ins;
+        if (!c.known || !strEq(c.mnem, "mov") || c.nop != 2) { i = i + 1; continue; }
+        if (c.ops[0].kind != 1 || c.ops[0].reg != S || c.ops[0].bits != a.ops[0].bits) { i = i + 1; continue; }
+        if (c.ops[1].kind != 1 || c.ops[1].reg != D) { i = i + 1; continue; }
+        if ((g.after[k] & ((u32)1 << D)) != 0) { i = i + 1; continue; }
+        char[] rn = regName(S, a.ops[0].bits);
+        if (rn == null) { i = i + 1; continue; }
+        rewrite(o, j, fmt2(b.mnem, rn, b.ops[1].text));
+        o.v[i].deleted = true;
+        o.v[k].deleted = true;
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 寄存器复制回写消除 ---------- */
+
+s32 passCopyBack(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "mov") || a.nop != 2) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1 || a.ops[1].kind != 1) { i = i + 1; continue; }
+        if (a.ops[0].bits != 64 || a.ops[1].bits != 64) { i = i + 1; continue; }
+        s32 A = a.ops[0].reg;
+        s32 X = a.ops[1].reg;
+        if (A == X || A == 4 || A == 5 || A == 14 || X == 4 || X == 5 || X == 14) { i = i + 1; continue; }
+        u32 both = ((u32)1 << A) | ((u32)1 << X);
+        s32 j = i + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind != 2) { break; }
+            Insn& b = o.v[j].ins;
+            if (!b.known || b.flow != 0) { break; }
+            if ((b.wr & both) == 0) { j = j + 1; continue; }
+            if (strEq(b.mnem, "mov") && b.nop == 2 && b.ops[0].kind == 1 && b.ops[0].reg == X
+                && b.ops[0].bits == 64 && b.ops[1].kind == 1 && b.ops[1].reg == A && b.ops[1].bits == 64) {
+                o.v[j].deleted = true;
+                changed = 1;
+            }
+            break;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 乘法与下标强度削减（CFG 版本稍后） ---------- */
+
+/* ---------- 局部标签槽名 ---------- */
+
+class SlotKey {
+    public bool ok;
+    public char[] key;
+    public s32 off;
+
+    public SlotKey() {
+        this.ok = false;
+        this.key = emptyStr();
+        this.off = 0;
+    }
+}
+
+SlotKey normRbpSlot(char[] mem) {
+    SlotKey r = new SlotKey();
+    if (!strPrefix(mem, "[rbp")) { return new SlotKey(); }
+    Buf o = new Buf(32);
+    s32 n = strLen(mem);
+    s32 i = 0;
+    while (i < n && o.n + 1 < 32) {
+        char c = mem[i];
+        if (c != ' ' && c != '\t') { o.put(c); }
+        i = i + 1;
+    }
+    r.key = bufStr(o);
+    r.ok = true;
+    s32 q = 4;
+    char[] k = r.key;
+    s32 kn = strLen(k);
+    s32 off = 0;
+    if (q < kn && (k[q] == '-' || k[q] == '+')) {
+        bool neg = k[q] == '-';
+        q = q + 1;
+        s32 v = 0;
+        while (q < kn && isDigitChar(k[q])) {
+            v = v * 10 + (s32)(k[q] - 48);
+            q = q + 1;
+        }
+        if (neg) { v = 0 - v; }
+        off = v;
+    }
+    r.off = off;
+    return r;
+}
+
+/* ---------- 基本块内装载转发 ---------- */
+
+s32 passLoadFwd(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted) { i = i + 1; continue; }
+        if (o.v[i].kind != 2) { i = i + 1; continue; }
+        s32 hcap = 128;
+        char[] holdKey = new char[hcap * 32];
+        s32[] holdReg = new s32[hcap];
+        s32[] holdBits = new s32[hcap];
+        s32 nhold = 0;
+        s32 clear = 0;
+        s32 j = i;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind != 2) { break; }
+            Insn& in = o.v[j].ins;
+            s32 term = 0;
+            if (in.flow != 0) { term = 1; }
+            if (!in.known) { clear = 1; }
+            if (clear != 0 || strEq(in.mnem, "call")) {
+                nhold = 0;
+                clear = 0;
+            }
+            if (strEq(in.mnem, "mov") && in.nop == 2 && in.ops[0].kind == 1 && in.ops[1].kind == 2) {
+                SlotKey sk = normRbpSlot(in.ops[1].mem);
+                if (sk.ok && sk.off <= -40) {
+                    s32 D = in.ops[0].reg;
+                    s32 bits = in.ops[0].bits;
+                    s32 k = 0;
+                    bool hit = false;
+                    while (k < nhold) {
+                        char[] hk = cstrAt(holdKey, k * 32, 32);
+                        if (strEq(hk, sk.key) && holdBits[k] == bits) {
+                            hit = true;
+                            if (holdReg[k] == D) {
+                                o.v[j].deleted = true;
+                                changed = 1;
+                            } else {
+                                char[] rn = regName(holdReg[k], bits);
+                                if (rn != null) {
+                                    rewrite(o, j, fmt2("mov", in.ops[0].text, rn));
+                                    changed = 1;
+                                }
+                            }
+                            break;
+                        }
+                        k = k + 1;
+                    }
+                    if (!o.v[j].deleted) {
+                        s32 k2 = 0;
+                        while (k2 < nhold) {
+                            if (holdReg[k2] == D) { holdKey[k2 * 32] = 0; }
+                            k2 = k2 + 1;
+                        }
+                        if (nhold < hcap) {
+                            s32 q = 0;
+                            s32 kn = strLen(sk.key);
+                            while (q < kn && q < 31) {
+                                holdKey[nhold * 32 + q] = sk.key[q];
+                                q = q + 1;
+                            }
+                            holdKey[nhold * 32 + q] = 0;
+                            holdReg[nhold] = D;
+                            holdBits[nhold] = bits;
+                            nhold = nhold + 1;
+                        }
+                    }
+                    if (term != 0) { break; }
+                    j = j + 1;
+                    continue;
+                }
+            }
+            if (strEq(in.mnem, "mov") && in.nop == 2 && in.ops[0].kind == 2 && in.ops[1].kind == 1) {
+                SlotKey sk = normRbpSlot(in.ops[0].mem);
+                if (sk.ok && sk.off <= -40) {
+                    s32 k = 0;
+                    while (k < nhold) {
+                        if (holdKey[k * 32] != 0) {
+                            char[] hk = cstrAt(holdKey, k * 32, 32);
+                            if (strEq(hk, sk.key)) { holdKey[k * 32] = 0; }
+                        }
+                        k = k + 1;
+                    }
+                    if (nhold < hcap) {
+                        s32 q = 0;
+                        s32 kn = strLen(sk.key);
+                        while (q < kn && q < 31) {
+                            holdKey[nhold * 32 + q] = sk.key[q];
+                            q = q + 1;
+                        }
+                        holdKey[nhold * 32 + q] = 0;
+                        holdReg[nhold] = in.ops[1].reg;
+                        holdBits[nhold] = in.ops[1].bits;
+                        nhold = nhold + 1;
+                    }
+                    if (term != 0) { break; }
+                    j = j + 1;
+                    continue;
+                }
+            }
+            u32 wr = in.wr;
+            s32 k3 = 0;
+            while (k3 < nhold) {
+                if (holdKey[k3 * 32] != 0 && (wr & ((u32)1 << holdReg[k3])) != 0) { holdKey[k3 * 32] = 0; }
+                k3 = k3 + 1;
+            }
+            s32 q2 = 0;
+            while (q2 < in.nop) {
+                if (in.ops[q2].kind == 2
+                    && !strPrefix(in.ops[q2].mem, "[rbp") && !strPrefix(in.ops[q2].mem, "[rsp")) {
+                    if (q2 == 0 && strEq(in.mnem, "mov")) { nhold = 0; break; }
+                }
+                q2 = q2 + 1;
+            }
+            if (term != 0) { break; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 基本块与活跃性 ---------- */
+
+class CBlk {
+    public s32 first;
+    public s32 last;
+    public s32 succ0;
+    public s32 succ1;
+    public s32 nsucc;
+    public u32 fixedOut;
+    public u32 liveIn;
+
+    public CBlk(s32 first) {
+        this.first = first;
+        this.last = first;
+        this.succ0 = -1;
+        this.succ1 = -1;
+        this.nsucc = 0;
+        this.fixedOut = 0;
+        this.liveIn = 0;
+    }
+}
+
+class Graph {
+    public CBlk[] b;
+    public s32 nb;
+    public s32 cap;
+    public u32[] after;
+    public s32[] blkOf;
+
+    public Graph() {
+        this.cap = 128;
+        this.b = new CBlk[this.cap];
+        this.nb = 0;
+        s32 one = 1;
+        this.after = new u32[one];
+        this.blkOf = new s32[one];
+        this.after[0] = 0;
+        this.blkOf[0] = -1;
+    }
+
+    public s32 add(s32 first) {
+        if (this.nb >= this.cap) {
+            s32 nc = this.cap + this.cap;
+            CBlk[] nv = new CBlk[nc];
+            s32 i = 0;
+            while (i < this.nb) {
+                nv[i] = this.b[i];
+                i = i + 1;
+            }
+            this.b = nv;
+            this.cap = nc;
+        }
+        this.b[this.nb] = new CBlk(first);
+        s32 r = this.nb;
+        this.nb = this.nb + 1;
+        return r;
+    }
+}
+
+void addSucc(CBlk& cb, s32 t) {
+    if (cb.nsucc == 0) { cb.succ0 = t; }
+    else if (cb.nsucc == 1) { cb.succ1 = t; }
+    cb.nsucc = cb.nsucc + 1;
+}
+
+bool hasRawBetween(Opt& o, s32 a, s32 b) {
+    s32 i = a + 1;
+    while (i < b) {
+        if (!o.v[i].deleted && o.v[i].kind == 0) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+s32 findLabelBlock(Opt& o, Graph& g, char[] name) {
+    s32 b = 0;
+    while (b < g.nb) {
+        s32 f = g.b[b].first;
+        if (o.v[f].kind == 1) {
+            Item& fit = o.v[f];
+            if (labelTextEq(fit, name)) { return b; }
+        }
+        b = b + 1;
+    }
+    return -1;
+}
+
+Graph buildCfg(Opt& o) {
+    Graph g = new Graph();
+    s32 arrN = o.n;
+    if (arrN < 1) { arrN = 1; }
+    g.after = new u32[arrN];
+    g.blkOf = new s32[arrN];
+    s32 z = 0;
+    while (z < arrN) {
+        g.after[z] = 0;
+        g.blkOf[z] = -1;
+        z = z + 1;
+    }
+    s32 cur = -1;
+    s32 afterTerm = 1;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted) { i = i + 1; continue; }
+        if (o.v[i].kind == 0) {
+            cur = -1;
+            afterTerm = 1;
+            i = i + 1;
+            continue;
+        }
+        if (o.v[i].kind == 1) {
+            cur = g.add(i);
+            g.blkOf[i] = cur;
+            afterTerm = 0;
+            i = i + 1;
+            continue;
+        }
+        Insn& in = o.v[i].ins;
+        if (cur < 0 || afterTerm != 0) { cur = g.add(i); }
+        g.b[cur].last = i;
+        g.blkOf[i] = cur;
+        if (in.barrier || !in.known || in.flow != 0) { afterTerm = 1; } else { afterTerm = 0; }
+        i = i + 1;
+    }
+    if (g.nb > 0) {
+    s32 b = 0;
+    while (b < g.nb) {
+        CBlk& cb = g.b[b];
+        s32 fall = -1;
+        if (b + 1 < g.nb) {
+            if (!hasRawBetween(o, cb.last, g.b[b + 1].first)) { fall = b + 1; }
+        }
+        if (o.v[cb.last].kind != 2) {
+            if (fall >= 0) { addSucc(cb, fall); }
+            b = b + 1;
+            continue;
+        }
+        Insn& last = o.v[cb.last].ins;
+        if (last.flow == 1) {
+            s32 t = -1;
+            if (last.nop == 1 && last.ops[0].kind == 4) { t = findLabelBlock(o, g, last.ops[0].text); }
+            if (t >= 0) { addSucc(cb, t); } else { cb.fixedOut = cb.fixedOut | 131071; }
+        } else if (last.flow == 2) {
+            s32 t = -1;
+            if (last.nop == 1 && last.ops[0].kind == 4) { t = findLabelBlock(o, g, last.ops[0].text); }
+            if (t >= 0) { addSucc(cb, t); } else { cb.fixedOut = cb.fixedOut | 131071; }
+            if (fall >= 0) { addSucc(cb, fall); } else { cb.fixedOut = cb.fixedOut | 131071; }
+        } else if (last.flow == 3) {
+            cb.fixedOut = cb.fixedOut | ((u32)1 << 0) | ((u32)1 << 2);
+        } else if (last.flow == 4) {
+            // 无活跃
+        } else if (!last.known || last.barrier) {
+            cb.fixedOut = cb.fixedOut | 131071;
+            if (last.known && last.flow == 0 && fall >= 0) { addSucc(cb, fall); }
+        } else if (fall >= 0) {
+            addSucc(cb, fall);
+        } else {
+            cb.fixedOut = cb.fixedOut | 131071;
+        }
+        b = b + 1;
+    }
+    }
+    return g;
+}
+
+void insnUseDef(Insn& in, u32[] use, u32[] def) {
+    if (!in.known) {
+        use[0] = 131071;
+        def[0] = 0;
+        return;
+    }
+    u32 u = in.rd;
+    u32 d = 0;
+    s32 r = 0;
+    while (r < 16) {
+        if ((in.wr & ((u32)1 << r)) != 0) {
+            if (in.wb[r] >= 32) { d = d | ((u32)1 << r); }
+            else { u = u | ((u32)1 << r); }
+        }
+        r = r + 1;
+    }
+    if (in.flagsRd) { u = u | ((u32)1 << 16); }
+    if (in.flagsWr) { d = d | ((u32)1 << 16); }
+    use[0] = u;
+    def[0] = d;
+}
+
+bool computeLiveness(Opt& o, Graph& g) {
+    s32 round = 0;
+    while (round < 200) {
+        bool changed = false;
+        s32 b = g.nb - 1;
+        while (b >= 0) {
+            CBlk& cb = g.b[b];
+            u32 out = cb.fixedOut;
+            if (cb.nsucc >= 1) { out = out | g.b[cb.succ0].liveIn; }
+            if (cb.nsucc >= 2) { out = out | g.b[cb.succ1].liveIn; }
+            u32 live = out;
+            s32 i = cb.last;
+            while (i >= cb.first) {
+                if (!o.v[i].deleted && o.v[i].kind == 2) {
+                    Insn& in = o.v[i].ins;
+                    u32[] defa = new u32[1];
+                    u32[] usea = new u32[1];
+                    usea[0] = 0;
+                    defa[0] = 0;
+                    insnUseDef(in, usea, defa);
+                    live = (live & (131071 ^ defa[0])) | usea[0];
+                }
+                i = i - 1;
+            }
+            if (live != cb.liveIn) { cb.liveIn = live; changed = true; }
+            b = b - 1;
+        }
+        if (!changed) {
+            b = g.nb - 1;
+            while (b >= 0) {
+                CBlk& cb = g.b[b];
+                u32 out = cb.fixedOut;
+                if (cb.nsucc >= 1) { out = out | g.b[cb.succ0].liveIn; }
+                if (cb.nsucc >= 2) { out = out | g.b[cb.succ1].liveIn; }
+                u32 live = out;
+                s32 i = cb.last;
+                while (i >= cb.first) {
+                    if (!o.v[i].deleted && o.v[i].kind == 2) {
+                        g.after[i] = live;
+                        Insn& in = o.v[i].ins;
+                        u32[] usea = new u32[1];
+                        u32[] defa = new u32[1];
+                        usea[0] = 0;
+                        defa[0] = 0;
+                        insnUseDef(in, usea, defa);
+                        live = (live & (131071 ^ defa[0])) | usea[0];
+                    }
+                    i = i - 1;
+                }
+                b = b - 1;
+            }
+            return true;
+        }
+        round = round + 1;
+    }
+    return false;
+}
+
+/* ---------- 死定义删除 ---------- */
+
+s32 passDce(Opt& o) {
+    Graph g = buildCfg(o);
+    if (!computeLiveness(o, g)) { return 0; }
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& in = o.v[i].ins;
+        if (strEq(in.mnem, "mov") && in.nop == 2 && in.ops[0].kind == 1 && in.ops[1].kind == 1
+            && strEq(in.ops[0].text, in.ops[1].text)) {
+            if (in.ops[0].bits == 32) { i = i + 1; continue; }
+            o.v[i].deleted = true;
+            changed = 1;
+            i = i + 1;
+            continue;
+        }
+        if (!in.known) { i = i + 1; continue; }
+        u32 live = g.after[i];
+        if ((strEq(in.mnem, "mov") || strEq(in.mnem, "lea")) && in.nop == 2 && in.ops[0].kind == 1) {
+            s32 R = in.ops[0].reg;
+            if (R != 4 && R != 5 && R != 14 && (live & ((u32)1 << R)) == 0) {
+                if (!(strEq(in.mnem, "mov") && !dceSourceSafe(in))) {
+                    o.v[i].deleted = true;
+                    changed = 1;
+                    i = i + 1;
+                    continue;
+                }
+            }
+        }
+        if ((strEq(in.mnem, "cmp") || strEq(in.mnem, "test")) && in.nop == 2
+            && (live & ((u32)1 << 16)) == 0 && in.ops[0].kind != 2 && in.ops[1].kind != 2) {
+            o.v[i].deleted = true;
+            changed = 1;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 内存操作数融合 ---------- */
+
+char[] sizePrefix(s32 bits) {
+    if (bits == 8) { return dupStr("byte ptr "); }
+    if (bits == 16) { return dupStr("word ptr "); }
+    if (bits == 32) { return dupStr("dword ptr "); }
+    if (bits == 64) { return dupStr("qword ptr "); }
+    return null;
+}
+
+s32 passMemCmp(Opt& o) {
+    Graph g = buildCfg(o);
+    if (!computeLiveness(o, g)) { return 0; }
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        s32 R = 0;
+        if (!a.known || !strEq(a.mnem, "mov") || a.nop != 2) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1 || a.ops[1].kind != 2) { i = i + 1; continue; }
+        if (a.ops[0].bits != 32 && a.ops[0].bits != 64) { i = i + 1; continue; }
+        R = a.ops[0].reg;
+        if (R == 4 || R == 5 || R == 14) { i = i + 1; continue; }
+        if ((regsInText(a.ops[1].mem) & ((u32)1 << R)) != 0) { i = i + 1; continue; }
+        s32 wl = a.ops[0].bits;
+        s32 j = nextLive(o, i + 1);
+        if (j < 0 || o.v[j].kind != 2) { i = i + 1; continue; }
+        Insn& nx = o.v[j].ins;
+        if (!nx.known) { i = i + 1; continue; }
+        s32 k = -1;
+        s32 testForm = 0;
+        s32 bits = 0;
+        if (strEq(nx.mnem, "cmp") && nx.nop == 2 && nx.ops[0].kind == 1 && nx.ops[0].reg == R
+            && nx.ops[1].kind != 2) {
+            bits = nx.ops[0].bits;
+            k = nextLive(o, j + 1);
+        } else if (strEq(nx.mnem, "test") && nx.nop == 2 && nx.ops[0].kind == 1 && nx.ops[0].reg == R
+                   && nx.ops[1].kind == 1 && nx.ops[1].reg == R) {
+            bits = nx.ops[0].bits;
+            k = nextLive(o, j + 1);
+            testForm = 1;
+        } else {
+            i = i + 1;
+            continue;
+        }
+        if (bits > wl) { i = i + 1; continue; }
+        char[] sz = sizePrefix(bits);
+        if (sz == null) { i = i + 1; continue; }
+        if (k < 0 || o.v[k].kind != 2) { i = i + 1; continue; }
+        Insn& ki = o.v[k].ins;
+        if (ki.flow != 2) { i = i + 1; continue; }
+        if ((g.after[k] & ((u32)1 << R)) != 0) { i = i + 1; continue; }
+        Buf line = new Buf(128);
+        line.add("    cmp ");
+        line.add(sz);
+        line.add(a.ops[1].mem);
+        line.add(", ");
+        if (testForm != 0) {
+            line.add("0");
+        } else {
+            if (nx.ops[1].kind == 3) {
+                Num nv = new Num();
+                if (immValue(nx.ops[1].text, nv) == 0) { i = i + 1; continue; }
+                if (bits == 32) {
+                    if (nv.v < (0 - ((s64)1 << 31)) || nv.v > (((s64)1 << 32) - 1)) { i = i + 1; continue; }
+                } else {
+                    if (nv.v < (0 - ((s64)1 << 31)) || nv.v > (((s64)1 << 31) - 1)) { i = i + 1; continue; }
+                }
+            }
+            line.add(nx.ops[1].text);
+        }
+        rewrite(o, j, bufStr(line));
+        o.v[i].deleted = true;
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 比较 → 分支融合 ---------- */
+
+char[] ccMnem(char[] set, bool ifTrue) {
+    if (strEq(set, "sete")) { if (ifTrue) { return dupStr("je"); } return dupStr("jne"); }
+    if (strEq(set, "setz")) { if (ifTrue) { return dupStr("jz"); } return dupStr("jnz"); }
+    if (strEq(set, "setne")) { if (ifTrue) { return dupStr("jne"); } return dupStr("je"); }
+    if (strEq(set, "setnz")) { if (ifTrue) { return dupStr("jnz"); } return dupStr("jz"); }
+    if (strEq(set, "setl")) { if (ifTrue) { return dupStr("jl"); } return dupStr("jge"); }
+    if (strEq(set, "setle")) { if (ifTrue) { return dupStr("jle"); } return dupStr("jg"); }
+    if (strEq(set, "setg")) { if (ifTrue) { return dupStr("jg"); } return dupStr("jle"); }
+    if (strEq(set, "setge")) { if (ifTrue) { return dupStr("jge"); } return dupStr("jl"); }
+    if (strEq(set, "setb")) { if (ifTrue) { return dupStr("jb"); } return dupStr("jae"); }
+    if (strEq(set, "setc")) { if (ifTrue) { return dupStr("jc"); } return dupStr("jnc"); }
+    if (strEq(set, "setbe")) { if (ifTrue) { return dupStr("jbe"); } return dupStr("ja"); }
+    if (strEq(set, "seta")) { if (ifTrue) { return dupStr("ja"); } return dupStr("jbe"); }
+    if (strEq(set, "setae")) { if (ifTrue) { return dupStr("jae"); } return dupStr("jb"); }
+    if (strEq(set, "setnc")) { if (ifTrue) { return dupStr("jnc"); } return dupStr("jc"); }
+    if (strEq(set, "sets")) { if (ifTrue) { return dupStr("js"); } return dupStr("jns"); }
+    if (strEq(set, "setns")) { if (ifTrue) { return dupStr("jns"); } return dupStr("js"); }
+    if (strEq(set, "setp")) { if (ifTrue) { return dupStr("jp"); } return dupStr("jnp"); }
+    if (strEq(set, "setnp")) { if (ifTrue) { return dupStr("jnp"); } return dupStr("jp"); }
+    return null;
+}
+
+s32 passCmpBranch(Opt& o) {
+    Graph g = buildCfg(o);
+    if (!computeLiveness(o, g)) { return 0; }
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& jcc = o.v[i].ins;
+        if (jcc.flow != 2 || jcc.nop != 1 || jcc.ops[0].kind != 4) { i = i + 1; continue; }
+        s32 ifTrue = -1;
+        if (strEq(jcc.mnem, "jz") || strEq(jcc.mnem, "je")) { ifTrue = 0; }
+        else if (strEq(jcc.mnem, "jnz") || strEq(jcc.mnem, "jne")) { ifTrue = 1; }
+        else { i = i + 1; continue; }
+        s32 ti = prevLive(o, i);
+        if (ti < 0 || o.v[ti].kind != 2) { i = i + 1; continue; }
+        Insn& test = o.v[ti].ins;
+        if (!strEq(test.mnem, "test") || test.nop != 2) { i = i + 1; continue; }
+        if (test.ops[0].kind != 1 || test.ops[0].reg != 0) { i = i + 1; continue; }
+        if (test.ops[1].kind != 1 || test.ops[1].reg != 0) { i = i + 1; continue; }
+        if (test.ops[0].bits != test.ops[1].bits) { i = i + 1; continue; }
+        s32 mi = prevLive(o, ti);
+        if (mi < 0 || o.v[mi].kind != 2) { i = i + 1; continue; }
+        Insn& movzx = o.v[mi].ins;
+        if (!strEq(movzx.mnem, "movzx") || movzx.nop != 2) { i = i + 1; continue; }
+        if (movzx.ops[0].kind != 1 || movzx.ops[0].reg != 0 || movzx.ops[0].bits != 32) { i = i + 1; continue; }
+        if (movzx.ops[1].kind != 1 || movzx.ops[1].reg != 0 || movzx.ops[1].bits != 8) { i = i + 1; continue; }
+        s32 si = prevLive(o, mi);
+        if (si < 0 || o.v[si].kind != 2) { i = i + 1; continue; }
+        Insn& setcc = o.v[si].ins;
+        if (setcc.nop != 1 || setcc.ops[0].kind != 1) { i = i + 1; continue; }
+        if (setcc.ops[0].reg != 0 || setcc.ops[0].bits != 8) { i = i + 1; continue; }
+        char[] jm = ccMnem(setcc.mnem, ifTrue != 0);
+        if (jm == null) { i = i + 1; continue; }
+        if ((g.after[i] & ((u32)1 << 0)) != 0) { i = i + 1; continue; }
+        rewrite(o, i, fmt1(jm, jcc.ops[0].text));
+        o.v[si].deleted = true;
+        o.v[mi].deleted = true;
+        o.v[ti].deleted = true;
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 布尔物化链折叠 ---------- */
+
+s32 passBoolChain(Opt& o) {
+    s32 changed = 0;
+    s32 k = 0;
+    while (k + 1 < o.n) {
+        if (o.v[k].deleted || o.v[k].kind != 2) { k = k + 1; continue; }
+        Insn& t = o.v[k].ins;
+        if (!t.known || !strEq(t.mnem, "test") || t.nop != 2) { k = k + 1; continue; }
+        if (t.ops[0].kind != 1 || t.ops[1].kind != 1) { k = k + 1; continue; }
+        if (t.ops[0].reg != t.ops[1].reg) { k = k + 1; continue; }
+        s32 r = t.ops[0].reg;
+        s32 j = nextLive(o, k + 1);
+        if (j < 0 || o.v[j].kind != 2) { k = k + 1; continue; }
+        Insn& br = o.v[j].ins;
+        if (!br.known || br.flow != 2 || br.nop != 1 || br.ops[0].kind != 4) { k = k + 1; continue; }
+        if (!strEq(br.mnem, "jnz") && !strEq(br.mnem, "jne")) { k = k + 1; continue; }
+        s32 u = prevLive(o, k);
+        if (u < 0 || o.v[u].kind != 1) { k = k + 1; continue; }
+        s32 m1 = prevLive(o, u);
+        if (m1 < 0 || o.v[m1].kind != 2) { k = k + 1; continue; }
+        Insn& one = o.v[m1].ins;
+        if (!one.known || !strEq(one.mnem, "mov") || one.nop != 2) { k = k + 1; continue; }
+        if (one.ops[0].kind != 1 || one.ops[0].reg != r || one.ops[1].kind != 3) { k = k + 1; continue; }
+        Num nv1 = new Num();
+        if (immValue(one.ops[1].text, nv1) == 0 || nv1.v != 1) { k = k + 1; continue; }
+        s32 tl = prevLive(o, m1);
+        if (tl < 0 || o.v[tl].kind != 1) { k = k + 1; continue; }
+        s32 jm = prevLive(o, tl);
+        if (jm < 0 || o.v[jm].kind != 2) { k = k + 1; continue; }
+        Insn& jp = o.v[jm].ins;
+        if (!jp.known || jp.flow != 1 || jp.nop != 1 || jp.ops[0].kind != 4) { k = k + 1; continue; }
+        s32 m0 = prevLive(o, jm);
+        if (m0 < 0 || o.v[m0].kind != 2) { k = k + 1; continue; }
+        Insn& zero = o.v[m0].ins;
+        if (!zero.known || !strEq(zero.mnem, "mov") || zero.nop != 2) { k = k + 1; continue; }
+        if (zero.ops[0].kind != 1 || zero.ops[0].reg != r || zero.ops[1].kind != 3) { k = k + 1; continue; }
+        Num nv0 = new Num();
+        if (immValue(zero.ops[1].text, nv0) == 0 || nv0.v != 0) { k = k + 1; continue; }
+        Item& itT = o.v[tl];
+        Item& itU = o.v[u];
+        char[] tname = labelTextOf(itT);
+        char[] uname = labelTextOf(itU);
+        if (!strEq(jp.ops[0].text, uname)) { k = k + 1; continue; }
+        bool ok = true;
+        s32 q = 0;
+        while (q < o.n && ok) {
+            if (o.v[q].deleted || o.v[q].kind != 2) { q = q + 1; continue; }
+            Insn& in = o.v[q].ins;
+            s32 b = 0;
+            while (b < in.nop && ok) {
+                if (in.ops[b].kind == 4) {
+                    if (strEq(in.ops[b].text, tname) && !(in.flow == 2 && q != j)) { ok = false; break; }
+                    if (strEq(in.ops[b].text, uname) && q != jm) { ok = false; break; }
+                }
+                b = b + 1;
+            }
+            q = q + 1;
+        }
+        if (!ok) { k = k + 1; continue; }
+        char[] target = dupStr(br.ops[0].text);
+        q = 0;
+        while (q < o.n) {
+            if (o.v[q].deleted || o.v[q].kind != 2 || q == j) { q = q + 1; continue; }
+            Insn& in = o.v[q].ins;
+            if (in.flow != 2 || in.nop != 1 || in.ops[0].kind != 4) { q = q + 1; continue; }
+            if (!strEq(in.ops[0].text, tname)) { q = q + 1; continue; }
+            char[] mq = dupStr(in.mnem);
+            rewrite(o, q, fmt1(mq, target));
+            q = q + 1;
+        }
+        o.v[m0].deleted = true;
+        o.v[jm].deleted = true;
+        o.v[m1].deleted = true;
+        o.v[k].deleted = true;
+        o.v[j].deleted = true;
+        o.v[tl].deleted = true;
+        o.v[u].deleted = true;
+        changed = 1;
+        k = k + 1;
+    }
+    return changed;
+}
+
+/* ---------- 左操作数延迟装载 ---------- */
+
+s32 passLhsDelay(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "mov") || a.nop != 2) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1) { i = i + 1; continue; }
+        s32 D = a.ops[0].reg;
+        if (D == 4 || D == 5 || D == 14) { i = i + 1; continue; }
+        Op& src = a.ops[1];
+        if (src.kind != 1 && src.kind != 2 && src.kind != 3) { i = i + 1; continue; }
+        s32 S = -1;
+        if (src.kind == 1) { S = src.reg; }
+        if (S == D) { i = i + 1; continue; }
+        u32 srcAddr = 0;
+        if (src.kind == 2) { srcAddr = regsInText(src.mem); }
+        if ((srcAddr & ((u32)1 << D)) != 0) { i = i + 1; continue; }
+        s32 p = nextLive(o, i + 1);
+        if (p < 0 || o.v[p].kind != 2) { i = i + 1; continue; }
+        Insn& push = o.v[p].ins;
+        if (!push.known || !strEq(push.mnem, "push") || push.nop != 1) { i = i + 1; continue; }
+        if (push.ops[0].kind != 1 || push.ops[0].reg != D) { i = i + 1; continue; }
+        s32 depth = 0;
+        s32 seenWrite = 0;
+        bool bad = false;
+        s32 popAt = -1;
+        s32 j = nextLive(o, p + 1);
+        while (j >= 0 && !bad) {
+            if (o.v[j].kind != 2) { bad = true; break; }
+            Insn& in = o.v[j].ins;
+            if (!in.known) { bad = true; break; }
+            if (in.flow != 0) { bad = true; break; }
+            if (strEq(in.mnem, "call")) { bad = true; break; }
+            s32 q = 0;
+            while (q < in.nop) {
+                if (in.ops[q].kind == 2 && strHas(in.ops[q].mem, "rsp")) { bad = true; break; }
+                q = q + 1;
+            }
+            if (bad) { break; }
+            if (S >= 0 && (in.wr & ((u32)1 << S)) != 0) { bad = true; break; }
+            if (seenWrite == 0 && (in.rd & ((u32)1 << D)) != 0) { bad = true; break; }
+            if ((in.wr & ((u32)1 << D)) != 0) { seenWrite = 1; }
+            if (srcAddr != 0 && (in.wr & srcAddr) != 0) { bad = true; break; }
+            if (S < 0 && src.kind == 2) {
+                q = 0;
+                while (q < in.nop) {
+                    if (in.ops[q].kind == 2 && strEq(in.ops[q].mem, src.mem)) { bad = true; break; }
+                    q = q + 1;
+                }
+                if (bad) { break; }
+            }
+            if (strEq(in.mnem, "push")) {
+                depth = depth + 1;
+                j = nextLive(o, j + 1);
+                continue;
+            }
+            if (strEq(in.mnem, "pop")) {
+                if (depth > 0) {
+                    depth = depth - 1;
+                    j = nextLive(o, j + 1);
+                    continue;
+                }
+                if (in.nop == 1 && in.ops[0].kind == 1 && in.ops[0].reg == D) { popAt = j; }
+                break;
+            }
+            j = nextLive(o, j + 1);
+        }
+        if (bad || popAt < 0) { i = i + 1; continue; }
+        char[] dn = regName(D, a.ops[0].bits);
+        char[] st = dupStr(src.text);
+        rewrite(o, popAt, fmt2("mov", dn, st));
+        o.v[i].deleted = true;
+        o.v[p].deleted = true;
+        changed = 1;
+        i = popAt + 1;
+    }
+    return changed;
+}
+
+/* ---------- 清理帧消除（作用域块） ---------- */
+
+bool insnIs(Insn& in, char[] m) {
+    return in.known && strEq(in.mnem, m);
+}
+
+bool labelPresent(Opt& o, s32 from, s32 to, char[] name) {
+    s32 m = nextLive(o, from);
+    while (m >= 0 && m < to) {
+        if (o.v[m].kind == 1) {
+            Item& lm = o.v[m];
+            if (labelTextEq(lm, name)) { return true; }
+        }
+        m = nextLive(o, m + 1);
+    }
+    return false;
+}
+
+bool matchFramePush(Opt& o, s32 i, s32[] slotIdx) {
+    s32[] idx = new s32[8];
+    s32 k = i;
+    s32 n = 0;
+    while (n < 8) {
+        if (k < 0) { return false; }
+        idx[n] = k;
+        if (o.v[k].kind != 2 || o.v[k].deleted) { return false; }
+        if (n < 7) { k = nextLive(o, k + 1); }
+        n = n + 1;
+    }
+    Insn& p0 = o.v[idx[0]].ins;
+    Insn& p1 = o.v[idx[1]].ins;
+    Insn& p2 = o.v[idx[2]].ins;
+    Insn& p3 = o.v[idx[3]].ins;
+    Insn& p4 = o.v[idx[4]].ins;
+    Insn& p5 = o.v[idx[5]].ins;
+    Insn& p6 = o.v[idx[6]].ins;
+    Insn& p7 = o.v[idx[7]].ins;
+    if (!insnIs(p0, "sub") || p0.nop != 2) { return false; }
+    if (p0.ops[0].kind != 1 || p0.ops[0].reg != 4) { return false; }
+    if (p0.ops[1].kind != 3 || !strEq(p0.ops[1].text, "32")) { return false; }
+    if (!insnIs(p1, "mov") || p1.nop != 2 || p1.ops[0].kind != 1 || p1.ops[0].reg != 0) { return false; }
+    if (p1.ops[1].kind != 2 || !isCleanupSlot(p1.ops[1].mem)) { return false; }
+    char[] slot = dupStr(p1.ops[1].mem);
+    if (!insnIs(p2, "mov") || p2.nop != 2 || p2.ops[0].kind != 2) { return false; }
+    if (!strEq(p2.ops[0].mem, "[rsp]") || p2.ops[1].kind != 1 || p2.ops[1].reg != 0) { return false; }
+    if (!insnIs(p3, "mov") || p3.nop != 2 || p3.ops[0].kind != 2) { return false; }
+    if (!strEq(p3.ops[0].mem, "[rsp+8]") || p3.ops[1].kind != 1 || p3.ops[1].reg != 5) { return false; }
+    if (!insnIs(p4, "lea") || p4.nop != 2 || p4.ops[0].kind != 1 || p4.ops[0].reg != 0) { return false; }
+    if (p4.ops[1].kind != 2 || !strHas(p4.ops[1].mem, "__bsc_")) { return false; }
+    if (!insnIs(p5, "mov") || p5.nop != 2 || p5.ops[0].kind != 2) { return false; }
+    if (!strEq(p5.ops[0].mem, "[rsp+16]") || p5.ops[1].kind != 1 || p5.ops[1].reg != 0) { return false; }
+    if (!insnIs(p6, "mov") || p6.nop != 2 || p6.ops[0].kind != 1 || p6.ops[0].reg != 0) { return false; }
+    if (p6.ops[1].kind != 1 || p6.ops[1].reg != 4) { return false; }
+    if (!insnIs(p7, "mov") || p7.nop != 2 || p7.ops[0].kind != 2) { return false; }
+    if (!strEq(p7.ops[0].mem, slot) || p7.ops[1].kind != 1 || p7.ops[1].reg != 0) { return false; }
+    slotIdx[0] = idx[1];
+    return true;
+}
+
+bool matchFramePop(Opt& o, s32 i, char[] slot) {
+    s32 a = i;
+    s32 b = nextLive(o, a + 1);
+    s32 c = nextLive(o, b + 1);
+    if (a < 0 || b < 0 || c < 0) { return false; }
+    if (o.v[a].kind != 2 || o.v[b].kind != 2 || o.v[c].kind != 2) { return false; }
+    Insn& p0 = o.v[a].ins;
+    Insn& p1 = o.v[b].ins;
+    Insn& p2 = o.v[c].ins;
+    if (!insnIs(p0, "mov") || p0.nop != 2 || p0.ops[0].kind != 1 || p0.ops[0].reg != 0) { return false; }
+    if (p0.ops[1].kind != 2 || !strEq(p0.ops[1].mem, "[rsp]")) { return false; }
+    if (!insnIs(p1, "mov") || p1.nop != 2 || p1.ops[0].kind != 2) { return false; }
+    if (!strEq(p1.ops[0].mem, slot) || p1.ops[1].kind != 1 || p1.ops[1].reg != 0) { return false; }
+    if (!insnIs(p2, "add") || p2.nop != 2 || p2.ops[0].kind != 1 || p2.ops[0].reg != 4) { return false; }
+    if (p2.ops[1].kind != 3 || !strEq(p2.ops[1].text, "32")) { return false; }
+    return true;
+}
+
+char[] frameHandler(Opt& o, s32 i) {
+    s32 k = i;
+    s32 n = 0;
+    while (n < 8) {
+        if (k < 0) { return null; }
+        if (o.v[k].kind == 2) {
+            Insn& in = o.v[k].ins;
+            if (insnIs(in, "lea") && in.nop == 2 && in.ops[1].kind == 2
+                && strHas(in.ops[1].mem, "__bsc_")) {
+                return dupStr(in.ops[1].mem);
+            }
+        }
+        k = nextLive(o, k + 1);
+        n = n + 1;
+    }
+    return null;
+}
+
+bool handlerIsTrivial(Opt& o, char[] mem) {
+    s32 n = strLen(mem);
+    s32 p = -1;
+    s32 i = 0;
+    while (i + 6 <= n) {
+        if (mem[i] == '_' && mem[i + 1] == '_' && mem[i + 2] == 'b' && mem[i + 3] == 's'
+            && mem[i + 4] == 'c' && mem[i + 5] == '_') { p = i; break; }
+        i = i + 1;
+    }
+    if (p < 0) { return false; }
+    Buf nb = new Buf(64);
+    s32 q = p;
+    while (q < n && mem[q] != ']' && mem[q] != ' ' && nb.n + 1 < 64) {
+        nb.put(mem[q]);
+        q = q + 1;
+    }
+    char[] name = bufStr(nb);
+    s32 li = -1;
+    i = 0;
+    while (i < o.n) {
+        if (o.v[i].kind == 1) {
+            Item& lm = o.v[i];
+            if (labelTextEq(lm, name)) { li = i; break; }
+        }
+        i = i + 1;
+    }
+    if (li < 0) { return false; }
+    i = li;
+    while (true) {
+        i = nextLive(o, i + 1);
+        if (i < 0) { return false; }
+        if (o.v[i].kind != 1) { break; }
+    }
+    if (o.v[i].kind != 2) { return false; }
+    Insn& a = o.v[i].ins;
+    if (!insnIs(a, "mov") || a.nop != 2 || a.ops[0].kind != 1 || a.ops[0].reg != 5) { return false; }
+    if (a.ops[1].kind != 2 || !strEq(a.ops[1].mem, "[rdi+8]")) { return false; }
+    s32 j = nextLive(o, i + 1);
+    if (j < 0 || o.v[j].kind != 2) { return false; }
+    Insn& b = o.v[j].ins;
+    if (!strEq(b.mnem, "jmp") || b.nop != 1 || b.ops[0].kind != 4
+        || !strEq(b.ops[0].text, "__throw_clean")) { return false; }
+    s32 k = nextLive(o, j + 1);
+    if (k >= 0 && o.v[k].kind == 2) { return false; }
+    return true;
+}
+
+bool[] computeTryMask(Opt& o) {
+    s32 n = o.n;
+    if (n < 1) { n = 1; }
+    bool[] m = new bool[n];
+    s32 z = 0;
+    while (z < n) { m[z] = false; z = z + 1; }
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] nm = labelTextOf(li);
+        if (isHandlerLabel(nm) || (strLen(nm) > 0 && nm[0] == '.')) { i = i + 1; continue; }
+        s32 end = o.n;
+        s32 j = i + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted || o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm2 = labelTextOf(lj);
+            if (isHandlerLabel(nm2) || (strLen(nm2) > 0 && nm2[0] == '.')) { j = j + 1; continue; }
+            end = j;
+            break;
+        }
+        bool hasTry = false;
+        j = i;
+        while (j < end) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (in.known) {
+                if (strEq(in.mnem, "call") && in.nop == 1 && in.ops[0].kind == 4
+                    && strEq(in.ops[0].text, "__setjmp_save")) { hasTry = true; }
+                if (strEq(in.mnem, "sub") && in.nop == 2 && in.ops[0].kind == 1 && in.ops[0].reg == 4
+                    && in.ops[1].kind == 3 && strEq(in.ops[1].text, "48")) { hasTry = true; }
+            }
+            j = j + 1;
+        }
+        if (hasTry) {
+            j = i;
+            while (j < end) { m[j] = true; j = j + 1; }
+        }
+        i = end;
+    }
+    return m;
+}
+
+s32 passExcFrame(Opt& o) {
+    bool[] tryMask = computeTryMask(o);
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        s32[] slotIdx = new s32[1];
+        slotIdx[0] = 0;
+        if (!matchFramePush(o, i, slotIdx)) { i = i + 1; continue; }
+        char[] slot = dupStr(o.v[slotIdx[0]].ins.ops[1].mem);
+        s32 depth = 1;
+        s32 end = -1;
+        bool bad = false;
+        bool retDead = false;
+        bool labelAfterRet = false;
+        s32 j = i;
+        while (true) {
+            j = nextLive(o, j + 1);
+            if (j < 0) { bad = true; break; }
+            if (o.v[j].kind == 1) {
+                if (retDead) { labelAfterRet = true; }
+                continue;
+            }
+            if (o.v[j].kind != 2) { continue; }
+            Insn& b = o.v[j].ins;
+            if (insnIs(b, "hlt")) { bad = true; break; }
+            if (insnIs(b, "call") && tryMask[i]) { bad = true; break; }
+            if (strEq(b.mnem, "ret")) {
+                retDead = true;
+                labelAfterRet = false;
+                continue;
+            }
+            s32[] tmp = new s32[1];
+            tmp[0] = 0;
+            if (matchFramePush(o, j, tmp)) { depth = depth + 1; continue; }
+            if (matchFramePop(o, j, slot)) {
+                depth = depth - 1;
+                if (depth == 0) { end = j; break; }
+                continue;
+            }
+        }
+        if (bad || end < 0) { i = i + 1; continue; }
+        if (retDead && labelAfterRet) { i = i + 1; continue; }
+        char[] handler = frameHandler(o, i);
+        if (handler == null || !handlerIsTrivial(o, handler)) { i = i + 1; continue; }
+        bool bad2 = false;
+        s32 k = nextLive(o, i + 1);
+        while (k >= 0 && k < end) {
+            if (o.v[k].kind == 2) {
+                Insn& b = o.v[k].ins;
+                if (b.mnLen > 0 && b.mnem[0] == 'j') {
+                    if (b.nop != 1 || b.ops[0].kind != 4) { bad2 = true; break; }
+                    if (!labelPresent(o, i + 1, end, b.ops[0].text)) { bad2 = true; break; }
+                }
+            }
+            k = nextLive(o, k + 1);
+        }
+        if (bad2) { i = i + 1; continue; }
+        k = i;
+        s32 n = 0;
+        while (n < 8) {
+            o.v[k].deleted = true;
+            k = nextLive(o, k + 1);
+            n = n + 1;
+        }
+        k = end;
+        n = 0;
+        while (n < 3) {
+            o.v[k].deleted = true;
+            k = nextLive(o, k + 1);
+            n = n + 1;
+        }
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 函数级清理帧消除 ---------- */
+
+bool matchFuncPrologue(Opt& o, s32 i, s32[] slotIdx) {
+    s32[] idx = new s32[10];
+    s32 k = i;
+    s32 n = 0;
+    while (n < 10) {
+        if (k < 0) { return false; }
+        idx[n] = k;
+        if (o.v[k].kind != 2 || o.v[k].deleted) { return false; }
+        if (n < 9) { k = nextLive(o, k + 1); }
+        n = n + 1;
+    }
+    Insn& p0 = o.v[idx[0]].ins;
+    Insn& p1 = o.v[idx[1]].ins;
+    Insn& p2 = o.v[idx[2]].ins;
+    Insn& p3 = o.v[idx[3]].ins;
+    Insn& p4 = o.v[idx[4]].ins;
+    Insn& p5 = o.v[idx[5]].ins;
+    Insn& p6 = o.v[idx[6]].ins;
+    Insn& p7 = o.v[idx[7]].ins;
+    Insn& p8 = o.v[idx[8]].ins;
+    Insn& p9 = o.v[idx[9]].ins;
+    if (!insnIs(p0, "push") || p0.nop != 1 || p0.ops[0].kind != 1 || p0.ops[0].reg != 5) { return false; }
+    if (!insnIs(p1, "mov") || p1.nop != 2 || p1.ops[0].kind != 1 || p1.ops[0].reg != 5) { return false; }
+    if (p1.ops[1].kind != 1 || p1.ops[1].reg != 4) { return false; }
+    if (!insnIs(p2, "mov") || p2.nop != 2 || p2.ops[0].kind != 1 || p2.ops[0].reg != 0) { return false; }
+    if (p2.ops[1].kind != 2 || !isCleanupSlot(p2.ops[1].mem)) { return false; }
+    if (!insnIs(p3, "mov") || p3.nop != 2 || p3.ops[0].kind != 2) { return false; }
+    if (!strEq(p3.ops[0].mem, "[rbp-32]") || p3.ops[1].kind != 1 || p3.ops[1].reg != 0) { return false; }
+    if (!insnIs(p4, "mov") || p4.nop != 2 || p4.ops[0].kind != 2) { return false; }
+    if (!strEq(p4.ops[0].mem, "[rbp-24]") || p4.ops[1].kind != 1 || p4.ops[1].reg != 5) { return false; }
+    if (!insnIs(p5, "lea") || p5.nop != 2 || p5.ops[0].kind != 1 || p5.ops[0].reg != 0) { return false; }
+    if (p5.ops[1].kind != 2 || !strHas(p5.ops[1].mem, "__fc_")) { return false; }
+    if (!insnIs(p6, "mov") || p6.nop != 2 || p6.ops[0].kind != 2) { return false; }
+    if (!strEq(p6.ops[0].mem, "[rbp-16]") || p6.ops[1].kind != 1 || p6.ops[1].reg != 0) { return false; }
+    if (!insnIs(p7, "mov") || p7.nop != 2 || p7.ops[0].kind != 1 || p7.ops[0].reg != 0) { return false; }
+    if (p7.ops[1].kind != 1 || p7.ops[1].reg != 5) { return false; }
+    if (!insnIs(p8, "sub") || p8.nop != 2 || p8.ops[0].kind != 1 || p8.ops[0].reg != 0) { return false; }
+    if (p8.ops[1].kind != 3 || !strEq(p8.ops[1].text, "32")) { return false; }
+    if (!insnIs(p9, "mov") || p9.nop != 2 || p9.ops[0].kind != 2) { return false; }
+    if (!isCleanupSlot(p9.ops[0].mem) || p9.ops[1].kind != 1 || p9.ops[1].reg != 0) { return false; }
+    slotIdx[0] = idx[2];
+    return true;
+}
+
+s32 passFuncFrame(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] fname = labelTextOf(li);
+        if ((strLen(fname) > 0 && fname[0] == '.') || isHandlerLabel(fname)) { i = i + 1; continue; }
+        s32 first = nextLive(o, i + 1);
+        if (first < 0) { i = i + 1; continue; }
+        s32[] slotIdx = new s32[1];
+        slotIdx[0] = 0;
+        if (!matchFuncPrologue(o, first, slotIdx)) { i = i + 1; continue; }
+        char[] slot = dupStr(o.v[slotIdx[0]].ins.ops[1].mem);
+        s32 end = -1;
+        s32 j = first + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind == 0) { end = j; break; }
+            if (o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (isHandlerLabel(nm) || strLen(nm) == 0 || nm[0] != '.') { end = j; break; }
+            j = j + 1;
+        }
+        if (end < 0) { i = i + 1; continue; }
+        bool bad = false;
+        j = first;
+        while (j < end && !bad) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (strEq(in.mnem, "hlt")) { bad = true; break; }
+            if (strEq(in.mnem, "call") && in.nop == 1 && in.ops[0].kind == 4
+                && (strPrefix(in.ops[0].text, "__throw") || strEq(in.ops[0].text, "__rethrow"))) { bad = true; break; }
+            if (in.flow == 1 || in.flow == 2) {
+                if (in.nop != 1 || in.ops[0].kind != 4) { bad = true; break; }
+                if (!labelPresent(o, first, end, in.ops[0].text)) { bad = true; break; }
+            }
+            j = j + 1;
+        }
+        if (bad) { i = i + 1; continue; }
+        j = first;
+        while (j < end && !bad) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (strEq(in.mnem, "sub") && in.nop == 2 && in.ops[0].kind == 1 && in.ops[0].reg == 4
+                && in.ops[1].kind == 3 && (strEq(in.ops[1].text, "32") || strEq(in.ops[1].text, "48"))) {
+                bad = true;
+                break;
+            }
+            j = j + 1;
+        }
+        if (bad) { i = i + 1; continue; }
+        j = first;
+        while (j < end && !bad) {
+            if (o.v[j].deleted || o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (!isHandlerLabel(nm)) { j = j + 1; continue; }
+            if (!handlerIsTrivial(o, dupStr(lj.text))) { bad = true; break; }
+            j = j + 1;
+        }
+        if (bad) { i = i + 1; continue; }
+        s32 k = nextLive(o, first + 1);
+        k = nextLive(o, k + 1);
+        s32 n = 0;
+        while (n < 8) {
+            o.v[k].deleted = true;
+            k = nextLive(o, k + 1);
+            n = n + 1;
+        }
+        j = first;
+        while (j < end) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& a2 = o.v[j].ins;
+            if (!a2.known || !strEq(a2.mnem, "mov") || a2.nop != 2) { j = j + 1; continue; }
+            if (a2.ops[0].kind != 1 || a2.ops[0].reg != 1 || a2.ops[0].bits != 64) { j = j + 1; continue; }
+            if (a2.ops[1].kind != 2 || !strEq(a2.ops[1].mem, "[rbp-32]")) { j = j + 1; continue; }
+            s32 nx = nextLive(o, j + 1);
+            if (nx < 0 || o.v[nx].kind != 2) { j = j + 1; continue; }
+            Insn& b2 = o.v[nx].ins;
+            if (!b2.known || !strEq(b2.mnem, "mov") || b2.nop != 2) { j = j + 1; continue; }
+            if (b2.ops[0].kind != 2 || !strEq(b2.ops[0].mem, slot)) { j = j + 1; continue; }
+            if (b2.ops[1].kind != 1 || b2.ops[1].reg != 1) { j = j + 1; continue; }
+            o.v[j].deleted = true;
+            o.v[nx].deleted = true;
+            j = j + 1;
+        }
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 死槽删除 ---------- */
+
+class SlotUse {
+    public char[] key;
+    public bool read;
+    public bool addr;
+
+    public SlotUse(char[] key) {
+        this.key = dupStr(key);
+        this.read = false;
+        this.addr = false;
+    }
+}
+
+s32 slotIndex(SlotUse[] use, s32[] n, char[] key) {
+    s32 i = 0;
+    while (i < n[0]) {
+        if (strEq(use[i].key, key)) { return i; }
+        i = i + 1;
+    }
+    if (n[0] >= 256) { return -1; }
+    use[n[0]] = new SlotUse(key);
+    s32 r = n[0];
+    n[0] = n[0] + 1;
+    return r;
+}
+
+s32 passDeadSlots(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] fname = labelTextOf(li);
+        if (strLen(fname) > 0 && fname[0] == '.') { i = i + 1; continue; }
+        if (isHandlerLabel(fname)) { i = i + 1; continue; }
+        s32 start = nextLive(o, i + 1);
+        if (start < 0) { i = i + 1; continue; }
+        s32 end = o.n;
+        s32 j = start;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind == 0) { end = j; break; }
+            if (o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (isHandlerLabel(nm)) { j = j + 1; continue; }
+            if (strLen(nm) == 0 || nm[0] != '.') { end = j; break; }
+            j = j + 1;
+        }
+        s32[] leaOff = new s32[64];
+        s32 nlea = 0;
+        bool sawUnknown = false;
+        j = start;
+        while (j < end && !sawUnknown) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (!in.known) { sawUnknown = true; break; }
+            if (!strEq(in.mnem, "lea")) { j = j + 1; continue; }
+            s32 k = 1;
+            while (k < in.nop) {
+                SlotKey sk = normRbpSlot(in.ops[k].mem);
+                if (sk.ok) {
+                    if (nlea < 64) {
+                        leaOff[nlea] = sk.off;
+                        nlea = nlea + 1;
+                    }
+                }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        if (sawUnknown) {
+            i = end - 1;
+            i = i + 1;
+            continue;
+        }
+        s32 ucap = 256;
+        SlotUse[] use = new SlotUse[ucap];
+        s32 ui = 0;
+        while (ui < ucap) {
+            use[ui] = new SlotUse(emptyStr());
+            ui = ui + 1;
+        }
+        s32[] nuse = new s32[1];
+        nuse[0] = 0;
+        j = start;
+        while (j < end) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            s32 k = 0;
+            while (k < in.nop) {
+                SlotKey sk = normRbpSlot(in.ops[k].mem);
+                if (sk.ok && sk.off <= -40) {
+                    s32 si = slotIndex(use, nuse, sk.key);
+                    if (si >= 0) {
+                        if (strEq(in.mnem, "lea")) {
+                            use[si].addr = true;
+                        } else {
+                            s32 q = 0;
+                            while (q < nlea) {
+                                if (sk.off >= leaOff[q] - 256 && sk.off <= leaOff[q] + 256) { use[si].addr = true; }
+                                q = q + 1;
+                            }
+                            if (!(k == 0 && strEq(in.mnem, "mov"))) { use[si].read = true; }
+                        }
+                    }
+                }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        j = start;
+        while (j < end) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (!in.known || !strEq(in.mnem, "mov") || in.nop != 2) { j = j + 1; continue; }
+            SlotKey sk = normRbpSlot(in.ops[0].mem);
+            if (!sk.ok || sk.off > -40) { j = j + 1; continue; }
+            s32 si = -1;
+            s32 k = 0;
+            while (k < nuse[0]) {
+                if (strEq(use[k].key, sk.key)) { si = k; break; }
+                k = k + 1;
+            }
+            if (si < 0 || use[si].read || use[si].addr) { j = j + 1; continue; }
+            o.v[j].deleted = true;
+            changed = 1;
+            j = j + 1;
+        }
+        i = end;
+    }
+    return changed;
+}
+
+/* ---------- 形参驻留寄存器（叶函数） ---------- */
+
+char[] slotPattern(s32 p, bool spaced) {
+    Buf b = new Buf(24);
+    b.add("[rbp");
+    if (spaced) { b.add(" - "); } else { b.add("-"); }
+    b.num(48 + 8 * p);
+    b.add("]");
+    return bufStr(b);
+}
+
+char[] slotPattern2(s32 p) {
+    Buf b = new Buf(24);
+    b.add("[rbp-");
+    b.num(48 + 8 * p);
+    b.add("]");
+    return bufStr(b);
+}
+
+s32 paramRegAt(s32 p) {
+    if (p == 0) { return 7; }
+    if (p == 1) { return 6; }
+    if (p == 2) { return 2; }
+    if (p == 3) { return 1; }
+    if (p == 4) { return 8; }
+    if (p == 5) { return 9; }
+    return -1;
+}
+
+s32 passParamRegs(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] fname = labelTextOf(li);
+        if (strLen(fname) > 0 && fname[0] == '.') { i = i + 1; continue; }
+        if (isHandlerLabel(fname)) { i = i + 1; continue; }
+        s32 first = nextLive(o, i + 1);
+        if (first < 0) { i = i + 1; continue; }
+        s32 end = -1;
+        s32 j = first + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind == 0) { end = j; break; }
+            if (o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (isHandlerLabel(nm) || strLen(nm) == 0 || nm[0] != '.') { end = j; break; }
+            j = j + 1;
+        }
+        if (end < 0) { i = i + 1; continue; }
+        bool hasCall = false;
+        j = first;
+        while (j < end) {
+            if (!o.v[j].deleted && o.v[j].kind == 2 && strEq(o.v[j].ins.mnem, "call")) { hasCall = true; break; }
+            j = j + 1;
+        }
+        if (hasCall) { i = i + 1; continue; }
+        s32 p = 0;
+        while (p < 6) {
+            s32 pr = paramRegAt(p);
+            char[] cand0 = slotPattern(p, true);
+            char[] cand1 = slotPattern2(p);
+            s32 store = -1;
+            bool bad = false;
+            j = first;
+            while (j < end && !bad) {
+                if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+                Insn& in = o.v[j].ins;
+                bool isSlot = false;
+                s32 k = 0;
+                while (k < in.nop) {
+                    if (in.ops[k].kind == 2) {
+                        if (strEq(in.ops[k].mem, cand0) || strEq(in.ops[k].mem, cand1)) { isSlot = true; }
+                    }
+                    k = k + 1;
+                }
+                if (!isSlot) {
+                    if ((in.wr & ((u32)1 << pr)) != 0) { bad = true; break; }
+                    j = j + 1;
+                    continue;
+                }
+                if (strEq(in.mnem, "mov") && in.nop == 2 && in.ops[0].kind == 2 && in.ops[1].kind == 1
+                    && in.ops[1].reg == pr) {
+                    if (store >= 0) { bad = true; break; }
+                    store = j;
+                    j = j + 1;
+                    continue;
+                }
+                if (strEq(in.mnem, "lea")) { bad = true; break; }
+                if (in.nop >= 1 && in.ops[0].kind == 2) { bad = true; break; }
+                j = j + 1;
+            }
+            if (bad || store < 0) { p = p + 1; continue; }
+            s32 rewrote = 0;
+            j = first;
+            bool stop = false;
+            while (j < end) {
+                if (o.v[j].deleted || o.v[j].kind != 2 || j == store) { j = j + 1; continue; }
+                Insn& in = o.v[j].ins;
+                s32 touched = 0;
+                s32 k = 0;
+                while (k < in.nop) {
+                    if (in.ops[k].kind != 2) { k = k + 1; continue; }
+                    bool match = false;
+                    if (strEq(in.ops[k].mem, cand0) || strEq(in.ops[k].mem, cand1)) { match = true; }
+                    if (!match) { k = k + 1; continue; }
+                    s32 bits = in.ops[k].bits;
+                    if (bits == 0 && k == 1) { bits = in.ops[0].bits; }
+                    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) { touched = -1; break; }
+                    char[] rn = regName(pr, bits);
+                    if (rn == null) { touched = -1; break; }
+                    in.ops[k].text = truncStr(rn, 80);
+                    in.ops[k].mem = emptyStr();
+                    in.ops[k].kind = 1;
+                    in.ops[k].reg = pr;
+                    in.ops[k].bits = bits;
+                    touched = 1;
+                    k = k + 1;
+                }
+                if (touched < 0) { stop = true; break; }
+                if (touched != 0) {
+                    char[] line = formatInsn(in);
+                    rewrite(o, j, line);
+                    rewrote = rewrote + 1;
+                }
+                j = j + 1;
+            }
+            if (stop) { p = p + 1; continue; }
+            if (rewrote <= 0) { p = p + 1; continue; }
+            o.v[store].deleted = true;
+            changed = 1;
+            p = p + 1;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- cdqe 收窄 ---------- */
+
+s32 passCdqe(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& in = o.v[i].ins;
+        if (!in.known || !strEq(in.mnem, "cdqe")) { i = i + 1; continue; }
+        s32 p = prevLive(o, i);
+        if (p < 0 || o.v[p].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[p].ins;
+        if (!a.known || !strEq(a.mnem, "mov") || a.nop != 2) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1 || a.ops[0].reg != 0 || a.ops[0].bits != 32) { i = i + 1; continue; }
+        if (a.ops[1].kind == 3) {
+            Num nv = new Num();
+            if (immValue(a.ops[1].text, nv) == 0) { i = i + 1; continue; }
+            if (nv.v < 0 || nv.v > ((s64)1 << 31) - 1) { i = i + 1; continue; }
+            rewrite(o, p, fmt2("mov", dupStr("rax"), a.ops[1].text));
+            o.v[i].deleted = true;
+            changed = 1;
+        } else if (a.ops[1].kind == 2) {
+            rewrite(o, p, fmt2("movsxd", dupStr("rax"), a.ops[1].text));
+            o.v[i].deleted = true;
+            changed = 1;
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 省略帧指针 ---------- */
+
+
+bool rbpDisp(char[] mem, Num& out) {
+    s32 n = strLen(mem);
+    s32 p = -1;
+    s32 i = 0;
+    while (i + 3 <= n) {
+        if (mem[i] == 'r' && mem[i + 1] == 'b' && mem[i + 2] == 'p') { p = i; break; }
+        i = i + 1;
+    }
+    if (p < 0) { return false; }
+    s32 q = p + 3;
+    while (q < n && mem[q] == ' ') { q = q + 1; }
+    if (q < n && mem[q] == '-') {
+        q = q + 1;
+        while (q < n && mem[q] == ' ') { q = q + 1; }
+        s64 v = 0;
+        while (q < n && isDigitChar(mem[q])) {
+            v = v * 10 + (s64)(mem[q] - 48);
+            q = q + 1;
+        }
+        out.v = 0 - v;
+        out.ok = true;
+        return true;
+    }
+    if (q < n && mem[q] == '+') {
+        q = q + 1;
+        while (q < n && mem[q] == ' ') { q = q + 1; }
+        s64 v = 0;
+        while (q < n && isDigitChar(mem[q])) {
+            v = v * 10 + (s64)(mem[q] - 48);
+            q = q + 1;
+        }
+        out.v = v;
+        out.ok = true;
+        return true;
+    }
+    out.v = 0;
+    out.ok = true;
+    return true;
+}
+
+char[] remapRbpToRsp(char[] s, s64 m) {
+    s32 n = strLen(s);
+    s32 p = -1;
+    s32 i = 0;
+    while (i + 3 <= n) {
+        if (s[i] == 'r' && s[i + 1] == 'b' && s[i + 2] == 'p') { p = i; break; }
+        i = i + 1;
+    }
+    if (p < 0) { return null; }
+    s32 q = p + 3;
+    while (q < n && s[q] == ' ') { q = q + 1; }
+    if (q < n && (s[q] == '-' || s[q] == '+')) {
+        q = q + 1;
+        while (q < n && s[q] == ' ') { q = q + 1; }
+        while (q < n && isDigitChar(s[q])) { q = q + 1; }
+    }
+    Buf rep = new Buf(16);
+    if (m > 0) {
+        rep.add("rsp + ");
+        rep.num64(m);
+    } else if (m < 0) {
+        rep.add("rsp - ");
+        rep.num64(0 - m);
+    } else {
+        rep.add("rsp");
+    }
+    Buf out = new Buf(n + 16);
+    out.range(s, 0, p);
+    out.add(bufStr(rep));
+    out.range(s, q, n - q);
+    return bufStr(out);
+}
+
+s32 passFramePtr(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] fname = labelTextOf(li);
+        if ((strLen(fname) > 0 && fname[0] == '.') || isHandlerLabel(fname)) { i = i + 1; continue; }
+        s32 pushi = nextLive(o, i + 1);
+        s32[] preReg = new s32[4];
+        s32 npre = 0;
+        while (pushi >= 0 && npre < 4 && o.v[pushi].kind == 2) {
+            Insn& pp = o.v[pushi].ins;
+            if (!pp.known || !strEq(pp.mnem, "push") || pp.nop != 1 || pp.ops[0].kind != 1) { break; }
+            s32 pre = pp.ops[0].reg;
+            if (pre != 3 && pre != 12 && pre != 13 && pre != 15) { break; }
+            preReg[npre] = pre;
+            npre = npre + 1;
+            pushi = nextLive(o, pushi + 1);
+        }
+        if (pushi < 0 || o.v[pushi].kind != 2) { i = i + 1; continue; }
+        Insn& pi = o.v[pushi].ins;
+        if (!pi.known || !strEq(pi.mnem, "push") || pi.nop != 1 || pi.ops[0].kind != 1 || pi.ops[0].reg != 5) {
+            i = i + 1;
+            continue;
+        }
+        s32 movi = nextLive(o, pushi + 1);
+        if (movi < 0 || o.v[movi].kind != 2) { i = i + 1; continue; }
+        Insn& mi = o.v[movi].ins;
+        if (!mi.known || !strEq(mi.mnem, "mov") || mi.nop != 2 || mi.ops[0].kind != 1 || mi.ops[0].reg != 5
+            || mi.ops[1].kind != 1 || mi.ops[1].reg != 4) {
+            i = i + 1;
+            continue;
+        }
+        s32 end = -1;
+        s32 j = movi + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind == 0) { end = j; break; }
+            if (o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (isHandlerLabel(nm) || strLen(nm) == 0 || nm[0] != '.') { end = j; break; }
+            j = j + 1;
+        }
+        if (end < 0) { i = i + 1; continue; }
+        s32 subidx = -1;
+        s64 K = 0;
+        bool bad = false;
+        s32 nleave = 0;
+        s32 popNeed = 0;
+        j = movi + 1;
+        while (j < end && !bad) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (!in.known) { bad = true; break; }
+            if (popNeed > 0) {
+                if (!strEq(in.mnem, "pop") || in.nop != 1 || in.ops[0].kind != 1
+                    || in.ops[0].reg != preReg[popNeed - 1]) { bad = true; break; }
+                popNeed = popNeed - 1;
+                j = j + 1;
+                continue;
+            }
+            if (strEq(in.mnem, "call")) { bad = true; break; }
+            if (strEq(in.mnem, "push") || strEq(in.mnem, "pop")) { bad = true; break; }
+            if (strEq(in.mnem, "leave")) {
+                nleave = nleave + 1;
+                popNeed = npre;
+                j = j + 1;
+                continue;
+            }
+            if (strEq(in.mnem, "sub") && in.nop == 2 && in.ops[0].kind == 1 && in.ops[0].reg == 4) {
+                Num nv = new Num();
+                if (subidx >= 0 || in.ops[1].kind != 3 || immValue(in.ops[1].text, nv) == 0
+                    || nv.v < 16 || (nv.v % 16) != 0) { bad = true; break; }
+                subidx = j;
+                K = nv.v;
+                j = j + 1;
+                continue;
+            }
+            if ((in.wr & ((u32)1 << 4)) != 0) { bad = true; break; }
+            if ((in.wr & ((u32)1 << 5)) != 0) { bad = true; break; }
+            s32 k = 0;
+            while (k < in.nop && !bad) {
+                if (in.ops[k].kind == 1 && in.ops[k].reg == 5) { bad = true; break; }
+                if (in.ops[k].kind != 2) { k = k + 1; continue; }
+                Num d0 = new Num();
+                if (!rbpDisp(in.ops[k].mem, d0)) {
+                    if (strHas(in.ops[k].mem, "rsp")) { bad = true; break; }
+                    k = k + 1;
+                    continue;
+                }
+                if (d0.v > 0) { bad = true; break; }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        if (bad || nleave == 0) { i = i + 1; continue; }
+        if (subidx < 0) {
+            bool hasCall0 = false;
+            bool rbpUse = false;
+            j = movi + 1;
+            while (j < end) {
+                if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+                Insn& in = o.v[j].ins;
+                if (strEq(in.mnem, "call")) { hasCall0 = true; }
+                s32 k = 0;
+                while (k < in.nop) {
+                    if (in.ops[k].kind == 1 && in.ops[k].reg == 5) { rbpUse = true; }
+                    if (in.ops[k].kind == 2 && strHas(in.ops[k].mem, "rbp")) { rbpUse = true; }
+                    k = k + 1;
+                }
+                j = j + 1;
+            }
+            if (hasCall0 || rbpUse) { i = i + 1; continue; }
+            o.v[pushi].deleted = true;
+            o.v[movi].deleted = true;
+            j = movi + 1;
+            while (j < end) {
+                if (!o.v[j].deleted && o.v[j].kind == 2 && strEq(o.v[j].ins.mnem, "leave")) {
+                    o.v[j].deleted = true;
+                }
+                j = j + 1;
+            }
+            changed = 1;
+            i = movi + 1;
+            continue;
+        }
+        {
+            Buf pb = new Buf(32);
+            pb.add("    sub rsp, ");
+            pb.num64(K + 8);
+            rewrite(o, pushi, bufStr(pb));
+        }
+        o.v[movi].deleted = true;
+        o.v[subidx].deleted = true;
+        j = movi + 1;
+        while (j < end) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in2 = o.v[j].ins;
+            if (strEq(in2.mnem, "leave")) {
+                Buf ab = new Buf(32);
+                ab.add("    add rsp, ");
+                ab.num64(K + 8);
+                rewrite(o, j, bufStr(ab));
+                j = j + 1;
+                continue;
+            }
+            if (j == subidx || j == pushi) { j = j + 1; continue; }
+            s32 touched = 0;
+            s32 k = 0;
+            while (k < in2.nop) {
+                if (in2.ops[k].kind != 2) { k = k + 1; continue; }
+                Num n0 = new Num();
+                if (!rbpDisp(in2.ops[k].mem, n0)) { k = k + 1; continue; }
+                s64 m = K + n0.v;
+                char[] tx = remapRbpToRsp(in2.ops[k].text, m);
+                if (tx == null) { touched = -1; break; }
+                in2.ops[k].text = truncStr(tx, 80);
+                if (strLen(in2.ops[k].mem) > 0) {
+                    char[] tm = remapRbpToRsp(in2.ops[k].mem, m);
+                    if (tm != null) { in2.ops[k].mem = truncStr(tm, 80); }
+                }
+                touched = 1;
+                k = k + 1;
+            }
+            if (touched < 0) { j = j + 1; continue; }
+            if (touched != 0) {
+                char[] line = formatInsn(in2);
+                rewrite(o, j, line);
+            }
+            j = j + 1;
+        }
+        changed = 1;
+        i = movi + 1;
+    }
+    return changed;
+}
+
+/* ---------- 帧指针省略后的收尾 ---------- */
+
+s32 passRspSlots(Opt& o) {
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 1) { i = i + 1; continue; }
+        Item& li = o.v[i];
+        char[] fname = labelTextOf(li);
+        if ((strLen(fname) > 0 && fname[0] == '.') || isHandlerLabel(fname)) { i = i + 1; continue; }
+        s32 first = nextLive(o, i + 1);
+        if (first < 0) { i = i + 1; continue; }
+        s32 end = -1;
+        s32 j = first + 1;
+        while (j < o.n) {
+            if (o.v[j].deleted) { j = j + 1; continue; }
+            if (o.v[j].kind == 0) { end = j; break; }
+            if (o.v[j].kind != 1) { j = j + 1; continue; }
+            Item& lj = o.v[j];
+            char[] nm = labelTextOf(lj);
+            if (isHandlerLabel(nm)) { j = j + 1; continue; }
+            if (strLen(nm) == 0 || nm[0] != '.') { end = j; break; }
+            j = j + 1;
+        }
+        if (end < 0) { i = i + 1; continue; }
+        bool hasCall = false;
+        bool usesR14 = false;
+        bool unsafe = false;
+        j = first;
+        while (j < end && !unsafe) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& g = o.v[j].ins;
+            if (!g.known) { unsafe = true; break; }
+            if (strEq(g.mnem, "call")) { hasCall = true; }
+            bool frameOp = (strEq(g.mnem, "sub") || strEq(g.mnem, "add")) && g.nop == 2
+                && g.ops[0].kind == 1 && g.ops[0].reg == 4 && g.ops[1].kind == 3;
+            s32 b = 0;
+            while (b < g.nop) {
+                if (g.ops[b].kind == 2 && strHas(g.ops[b].mem, "r14")) { usesR14 = true; }
+                if (g.ops[b].kind == 1 && g.ops[b].reg == 4 && !frameOp) { unsafe = true; break; }
+                b = b + 1;
+            }
+            j = j + 1;
+        }
+        if (usesR14 || unsafe) { i = i + 1; continue; }
+        j = first;
+        while (j < end) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            if (!strEq(in.mnem, "mov") || in.nop != 2 || in.ops[0].kind != 2) { j = j + 1; continue; }
+            if (!strHas(in.ops[0].mem, "rsp")) { j = j + 1; continue; }
+            bool readElsewhere = false;
+            s32 k = first;
+            while (k < end && !readElsewhere) {
+                if (k == j || o.v[k].deleted || o.v[k].kind != 2) { k = k + 1; continue; }
+                Insn& g = o.v[k].ins;
+                s32 b = 0;
+                while (b < g.nop) {
+                    if (g.ops[b].kind == 2 && strEq(g.ops[b].mem, in.ops[0].mem)) { readElsewhere = true; break; }
+                    b = b + 1;
+                }
+                k = k + 1;
+            }
+            if (!readElsewhere) {
+                o.v[j].deleted = true;
+                changed = 1;
+            }
+            j = j + 1;
+        }
+        bool usesStack = false;
+        j = first;
+        while (j < end && !usesStack) {
+            if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+            Insn& in = o.v[j].ins;
+            s32 b = 0;
+            while (b < in.nop) {
+                if (in.ops[b].kind == 2 && strHas(in.ops[b].mem, "rsp")) { usesStack = true; break; }
+                b = b + 1;
+            }
+            j = j + 1;
+        }
+        if (!usesStack && !hasCall) {
+            j = first;
+            while (j < end) {
+                if (o.v[j].deleted || o.v[j].kind != 2) { j = j + 1; continue; }
+                Insn& in = o.v[j].ins;
+                if ((strEq(in.mnem, "sub") || strEq(in.mnem, "add")) && in.nop == 2
+                    && in.ops[0].kind == 1 && in.ops[0].reg == 4 && in.ops[1].kind == 3) {
+                    o.v[j].deleted = true;
+                    changed = 1;
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 乘法强度削减 ---------- */
+
+s32 passImulImm(Opt& o) {
+    Graph g = buildCfg(o);
+    if (!computeLiveness(o, g)) { return 0; }
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "mov") || a.nop != 2) { i = i + 1; continue; }
+        if (a.ops[0].kind != 1 || a.ops[1].kind != 3) { i = i + 1; continue; }
+        s32 C = a.ops[0].reg;
+        if (C == 4 || C == 5 || C == 14) { i = i + 1; continue; }
+        Num nv = new Num();
+        if (immValue(a.ops[1].text, nv) == 0) { i = i + 1; continue; }
+        s64 k = nv.v;
+        if (k <= 0) { i = i + 1; continue; }
+        s32 n = nextLive(o, i + 1);
+        if (n < 0 || o.v[n].kind != 2) { i = i + 1; continue; }
+        Insn& b = o.v[n].ins;
+        if (!b.known || !strEq(b.mnem, "imul") || b.nop != 2) { i = i + 1; continue; }
+        if (b.ops[0].kind != 1 || b.ops[1].kind != 1) { i = i + 1; continue; }
+        if (b.ops[1].reg != C || b.ops[0].reg == C) { i = i + 1; continue; }
+        if (b.ops[0].bits != a.ops[0].bits) { i = i + 1; continue; }
+        if ((g.after[n] & ((u32)1 << 16)) != 0) { i = i + 1; continue; }
+        s32 pw = -1;
+        if ((k & (k - 1)) == 0 && k <= ((s64)1 << 62)) {
+            pw = 0;
+            s64 t = k;
+            while (t > 1) {
+                t = t >> 1;
+                pw = pw + 1;
+            }
+        }
+        if (pw >= 0 && pw <= 63) {
+            rewrite(o, n, fmt2i("shl", b.ops[0].text, pw));
+        } else {
+            if (k > ((s64)1 << 31) - 1) { i = i + 1; continue; }
+            Buf lb = new Buf(48);
+            lb.add("    imul ");
+            lb.add(b.ops[0].text);
+            lb.add(", ");
+            lb.add(b.ops[0].text);
+            lb.add(", ");
+            lb.num64(k);
+            rewrite(o, n, bufStr(lb));
+        }
+        o.v[i].deleted = true;
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+s32 passImulOne(Opt& o) {
+    Graph g = buildCfg(o);
+    if (!computeLiveness(o, g)) { return 0; }
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "imul")) { i = i + 1; continue; }
+        s32 D = -1;
+        s32 S = -1;
+        char[] immText = null;
+        if (a.nop == 2 && a.ops[0].kind == 1 && a.ops[0].bits == 64 && a.ops[1].kind == 3) {
+            D = a.ops[0].reg;
+            S = D;
+            immText = dupStr(a.ops[1].text);
+        } else if (a.nop == 3 && a.ops[0].kind == 1 && a.ops[0].bits == 64
+                   && a.ops[1].kind == 1 && a.ops[1].bits == 64 && a.ops[2].kind == 3) {
+            D = a.ops[0].reg;
+            S = a.ops[1].reg;
+            immText = dupStr(a.ops[2].text);
+        } else {
+            i = i + 1;
+            continue;
+        }
+        Num nv = new Num();
+        if (immValue(immText, nv) == 0 || nv.v != 1) { i = i + 1; continue; }
+        if (D == 4 || D == 5 || D == 14) { i = i + 1; continue; }
+        if ((g.after[i] & ((u32)1 << 16)) != 0) { i = i + 1; continue; }
+        if (D == S) {
+            o.v[i].deleted = true;
+        } else {
+            rewrite(o, i, fmt2("mov", a.ops[0].text, a.ops[1].text));
+        }
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 下标缩放折叠 ---------- */
+
+s32 passLeaIndex(Opt& o) {
+    Graph g = buildCfg(o);
+    if (!computeLiveness(o, g)) { return 0; }
+    s32 changed = 0;
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& a = o.v[i].ins;
+        if (!a.known || !strEq(a.mnem, "imul")) { i = i + 1; continue; }
+        s32 R = -1;
+        char[] immText = null;
+        if (a.nop == 2 && a.ops[0].kind == 1 && a.ops[1].kind == 3) {
+            R = a.ops[0].reg;
+            immText = dupStr(a.ops[1].text);
+        } else if (a.nop == 3 && a.ops[0].kind == 1 && a.ops[1].kind == 1 && a.ops[2].kind == 3
+                   && a.ops[0].reg == a.ops[1].reg) {
+            R = a.ops[0].reg;
+            immText = dupStr(a.ops[2].text);
+        } else {
+            i = i + 1;
+            continue;
+        }
+        if (R == 4 || R == 5 || R == 14) { i = i + 1; continue; }
+        if (a.ops[0].bits != 64) { i = i + 1; continue; }
+        Num nv = new Num();
+        if (immValue(immText, nv) == 0) { i = i + 1; continue; }
+        s64 k = nv.v;
+        if (k != 2 && k != 4 && k != 8) { i = i + 1; continue; }
+        s32 j = nextLive(o, i + 1);
+        if (j < 0 || o.v[j].kind != 2) { i = i + 1; continue; }
+        Insn& b = o.v[j].ins;
+        if (!b.known || !strEq(b.mnem, "add") || b.nop != 2) { i = i + 1; continue; }
+        if (b.ops[0].kind != 1 || b.ops[1].kind != 1) { i = i + 1; continue; }
+        s32 B = b.ops[0].reg;
+        if (b.ops[1].reg != R || B == 4 || B == 5 || B == 14) { i = i + 1; continue; }
+        if (b.ops[0].bits != 64) { i = i + 1; continue; }
+        if ((g.after[j] & ((u32)1 << R)) != 0) { i = i + 1; continue; }
+        if ((g.after[j] & ((u32)1 << 16)) != 0) { i = i + 1; continue; }
+        char[] bn = regName(B, 64);
+        char[] rn = regName(R, 64);
+        if (bn == null || rn == null) { i = i + 1; continue; }
+        Buf lb = new Buf(48);
+        lb.add("    lea ");
+        lb.add(bn);
+        lb.add(", [");
+        lb.add(bn);
+        lb.add(" + ");
+        lb.add(rn);
+        lb.add("*");
+        lb.num64(k);
+        lb.add("]");
+        rewrite(o, j, bufStr(lb));
+        o.v[i].deleted = true;
+        changed = 1;
+        i = i + 1;
+    }
+    return changed;
+}
+
+/* ---------- 直接调用实参寄存器收窄 ---------- */
+
+s32 abiReg(s32 k) {
+    if (k == 0) { return 7; }
+    if (k == 1) { return 6; }
+    if (k == 2) { return 2; }
+    if (k == 3) { return 1; }
+    if (k == 4) { return 8; }
+    if (k == 5) { return 9; }
+    return -1;
+}
+
+s32 fnIncomingArgCount(Opt& o, s32 labelIdx) {
+    s32 j = nextLive(o, labelIdx + 1);
+    while (j >= 0 && o.v[j].kind == 1) { j = nextLive(o, j + 1); }
+    if (j < 0 || o.v[j].kind != 2) { return -1; }
+    Insn& p = o.v[j].ins;
+    if (!p.known || !strEq(p.mnem, "push") || p.nop != 1) { return -1; }
+    if (p.ops[0].kind != 1 || p.ops[0].reg != 5) { return -1; }
+    s32 m = nextLive(o, j + 1);
+    if (m < 0 || o.v[m].kind != 2) { return -1; }
+    Insn& mi = o.v[m].ins;
+    if (!mi.known || !strEq(mi.mnem, "mov") || mi.nop != 2) { return -1; }
+    if (mi.ops[0].kind != 1 || mi.ops[0].reg != 5) { return -1; }
+    if (mi.ops[1].kind != 1 || mi.ops[1].reg != 4) { return -1; }
+    s32 n = 0;
+    j = nextLive(o, m + 1);
+    while (j >= 0 && o.v[j].kind == 2) {
+        Insn& in = o.v[j].ins;
+        if (in.known && strEq(in.mnem, "sub") && in.nop == 2 && in.ops[0].kind == 1
+            && in.ops[0].reg == 4 && in.ops[1].kind == 3) {
+            break;
+        }
+        if (in.known && strEq(in.mnem, "mov") && in.nop == 2 && in.ops[0].kind == 2
+            && strPrefix(in.ops[0].mem, "[rbp") && in.ops[1].kind == 1) {
+            if (n < 6 && in.ops[1].reg == abiReg(n)) { n = n + 1; }
+            j = nextLive(o, j + 1);
+            continue;
+        }
+        if (in.known && in.flow != 0) { break; }
+        j = nextLive(o, j + 1);
+    }
+    return n;
+}
+
+void resolveCallArgs(Opt& o) {
+    s32 i = 0;
+    while (i < o.n) {
+        if (o.v[i].deleted || o.v[i].kind != 2) { i = i + 1; continue; }
+        Insn& in = o.v[i].ins;
+        if (!in.known || !strEq(in.mnem, "call") || in.nop != 1 || in.ops[0].kind != 4) {
+            i = i + 1;
+            continue;
+        }
+        if (strPrefix(in.ops[0].text, "__")) { i = i + 1; continue; }
+        char[] sym = dupStr(in.ops[0].text);
+        s32 l = 0;
+        while (l < o.n) {
+            if (o.v[l].deleted || o.v[l].kind != 1) { l = l + 1; continue; }
+            Item& lit = o.v[l];
+            char[] nm = labelTextOf(lit);
+            if (!strEq(nm, sym)) { l = l + 1; continue; }
+            s32 na = fnIncomingArgCount(o, l);
+            if (na >= 0) {
+                u32 mask = 0;
+                s32 k = 0;
+                while (k < na && k < 6) {
+                    mask = mask | ((u32)1 << abiReg(k));
+                    k = k + 1;
+                }
+                in.rd = mask;
+            }
+            break;
+        }
+        i = i + 1;
+    }
+}
+
+/* ---------- 入口 ---------- */
+
+char[] readAllStdin() {
+    Buf b = new Buf(65536);
+    char[] chunk = new char[65536];
+    while (true) {
+        ssize r = sys::read(0, chunk);
+        if (r <= 0) { break; }
+        b.range(chunk, 0, (s32)r);
+    }
+    return bufStr(b);
+}
+
+char[] readAllFile(char[] path) {
+    char[] raw = readFile(path);
+    if (raw == null) { return null; }
+    s32 n = strLen(raw);
+    return strSub(raw, 0, n);
+}
+
+s32 main(char** args) {
+    char[] src = null;
+    if (argsCount(args) >= 2) {
+        char[] path = argCopy(args, 1);
+        src = readAllFile(path);
+        if (src == null) {
+            Buf eb = new Buf(64);
+            eb.add("cannot read file: ");
+            eb.range(path, 0, strLen(path));
+            eb.put('\n');
+            sys::write(2, eb.d, eb.n);
+            return 1;
+        }
+    } else {
+        src = readAllStdin();
+    }
+    char[] out = null;
+    if (src != null) { out = mcOptApply(src); }
+    if (out == null) { return 1; }
+    Buf w = new Buf(strLen(out) + 1);
+    w.add(out);
+    if (w.n > 0) { sys::write(1, w.d, w.n); }
+    return 0;
+}

@@ -1,0 +1,979 @@
+/*
+ * selfhost/icf.mortise —— 汇编文本层函数体去重原型
+ *
+ * 输入：C 版 --emit --no-gc --no-opt --no-icf 的汇编文本
+ * 用法：selfhost-icf [<file>]；无参数时读 stdin；输出写到 stdout
+ * 对应：compiler/src/icf.c；逐字节一致的文本变换
+ */
+
+package selfhost;
+
+import mortise.io.fs::*;
+import mortise.lang.system::*;
+
+/* ---------- 字符串缓冲 ---------- */
+
+class Buf {
+    public char[] d;
+    public s32 n;
+    public s32 cap;
+
+    public Buf(s32 c) {
+        if (c < 16) { c = 16; }
+        this.cap = c;
+        this.d = new char[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        char[] nd = new char[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            nd[i] = this.d[i];
+            i = i + 1;
+        }
+        this.d = nd;
+        this.cap = nc;
+    }
+
+    public void put(char c) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.d[this.n] = c;
+        this.n = this.n + 1;
+    }
+
+    public void add(char[] s) {
+        s32 i = 0;
+        s32 m = 0;
+        foreach (char c in s) { m = m + 1; }
+        while (i < m) {
+            this.put(s[i]);
+            i = i + 1;
+        }
+    }
+
+    public void range(char[] s, s32 at, s32 n) {
+        s32 i = 0;
+        while (i < n) {
+            this.put(s[at + i]);
+            i = i + 1;
+        }
+    }
+
+    public void num(s32 v) {
+        if (v < 0) {
+            this.put('-');
+            v = 0 - v;
+        }
+        char[] t = new char[12];
+        s32 k = 0;
+        if (v == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (v > 0) {
+            t[k] = (char)((v % 10) + 48);
+            k = k + 1;
+            v = v / 10;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+}
+
+/* ---------- 字符串工具 ---------- */
+
+char[] dupStr(char[] s) {
+    s32 n = strLen(s);
+    char[] d = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    return d;
+}
+
+char[] bufStr(Buf& b) {
+    char[] r = new char[b.n];
+    s32 i = 0;
+    while (i < b.n) {
+        r[i] = b.d[i];
+        i = i + 1;
+    }
+    return r;
+}
+
+char[] emptyStr() {
+    s32 z = 0;
+    return new char[z];
+}
+
+s32 strLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+char[] strSub(char[] s, s32 at, s32 n) {
+    char[] r = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        r[i] = s[at + i];
+        i = i + 1;
+    }
+    return r;
+}
+
+bool strEq(char[] a, char[] b) {
+    if (strLen(a) != strLen(b)) { return false; }
+    s32 i = 0;
+    s32 n = strLen(a);
+    while (i < n) {
+        if (a[i] != b[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool strPrefixAt(char[] p, s32 start, s32 n, char[] tag) {
+    s32 tl = strLen(tag);
+    if (n - start < tl) { return false; }
+    s32 i = 0;
+    while (i < tl) {
+        if (p[start + i] != tag[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool isDigitC(char c) { return c >= '0' && c <= '9'; }
+bool isAlphaC(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+bool isAlnumC(char c) { return isAlphaC(c) || isDigitC(c); }
+
+bool isIdentChar(char c) {
+    return isAlnumC(c) || c == '_' || c == '$' || c == '.';
+}
+
+bool isIdentStart(char c) {
+    return isAlphaC(c) || c == '_' || c == '$';
+}
+
+bool tokEq(char[] p, s32 s, s32 n, char[] w) {
+    if (strLen(w) != n) { return false; }
+    s32 i = 0;
+    while (i < n) {
+        if (p[s + i] != w[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool tokPrefix(char[] p, s32 s, s32 n, char[] w) {
+    s32 wl = strLen(w);
+    if (n < wl) { return false; }
+    s32 i = 0;
+    while (i < wl) {
+        if (p[s + i] != w[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool isRegOrKeyword(char[] p, s32 s, s32 n) {
+    if (tokEq(p, s, n, "byte") || tokEq(p, s, n, "word") || tokEq(p, s, n, "dword")
+        || tokEq(p, s, n, "qword") || tokEq(p, s, n, "xmmword") || tokEq(p, s, n, "oword")
+        || tokEq(p, s, n, "ymmword") || tokEq(p, s, n, "zmmword")
+        || tokEq(p, s, n, "ptr") || tokEq(p, s, n, "rip") || tokEq(p, s, n, "offset")
+        || tokEq(p, s, n, "rel") || tokEq(p, s, n, "abs")
+        || tokEq(p, s, n, "al") || tokEq(p, s, n, "ah") || tokEq(p, s, n, "bl")
+        || tokEq(p, s, n, "bh") || tokEq(p, s, n, "cl") || tokEq(p, s, n, "ch")
+        || tokEq(p, s, n, "dl") || tokEq(p, s, n, "dh") || tokEq(p, s, n, "sil")
+        || tokEq(p, s, n, "dil") || tokEq(p, s, n, "bpl") || tokEq(p, s, n, "spl")
+        || tokEq(p, s, n, "ax") || tokEq(p, s, n, "bx") || tokEq(p, s, n, "cx")
+        || tokEq(p, s, n, "dx") || tokEq(p, s, n, "si") || tokEq(p, s, n, "di")
+        || tokEq(p, s, n, "bp") || tokEq(p, s, n, "sp") || tokEq(p, s, n, "ip")
+        || tokEq(p, s, n, "eax") || tokEq(p, s, n, "ebx") || tokEq(p, s, n, "ecx")
+        || tokEq(p, s, n, "edx") || tokEq(p, s, n, "esi") || tokEq(p, s, n, "edi")
+        || tokEq(p, s, n, "ebp") || tokEq(p, s, n, "esp") || tokEq(p, s, n, "eip")
+        || tokEq(p, s, n, "rax") || tokEq(p, s, n, "rbx") || tokEq(p, s, n, "rcx")
+        || tokEq(p, s, n, "rdx") || tokEq(p, s, n, "rsi") || tokEq(p, s, n, "rdi")
+        || tokEq(p, s, n, "rbp") || tokEq(p, s, n, "rsp")) {
+        return true;
+    }
+    if (n >= 2 && n <= 4 && p[s] == 'r' && isDigitC(p[s + 1])) {
+        s32 k = 1;
+        while (k < n && isDigitC(p[s + k])) { k = k + 1; }
+        bool hi = false;
+        if (k == 2) {
+            hi = p[s + 1] == '8' || p[s + 1] == '9';
+        } else if (k == 3) {
+            hi = p[s + 1] == '1' && p[s + 2] >= '0' && p[s + 2] <= '5';
+        }
+        if (hi && k == n) { return true; }
+        if (hi && n == k + 1) {
+            char w = p[s + k];
+            if (w == 'b' || w == 'w' || w == 'd') { return true; }
+        }
+        return false;
+    }
+    if (n >= 4) {
+        if (tokPrefix(p, s, n, "xmm") || tokPrefix(p, s, n, "ymm")) {
+            s32 k = 3;
+            while (k < n && isDigitC(p[s + k])) { k = k + 1; }
+            if (k == n) { return true; }
+        }
+    }
+    return false;
+}
+
+/* ---------- 行 ---------- */
+
+class Line {
+    public char[] t;
+
+    public Line(char[] t) {
+        this.t = dupStr(t);
+    }
+}
+
+bool lineBlank(char[] p) {
+    s32 n = strLen(p);
+    s32 i = 0;
+    while (i < n) {
+        if (p[i] != ' ' && p[i] != '\t' && p[i] != '\r') { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool lineLabel(char[] p) {
+    s32 n = strLen(p);
+    if (n < 2 || p[n - 1] != ':') { return false; }
+    if (p[0] == ' ' || p[0] == '\t') { return false; }
+    if (!isIdentStart(p[0]) && !(p[0] == '.' && n > 2 && isIdentChar(p[1]))) {
+        return false;
+    }
+    s32 i = 1;
+    while (i < n - 1) {
+        if (!isIdentChar(p[i])) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool lineSectionIs(char[] p, char[] want) {
+    s32 n = strLen(p);
+    if (n <= 8) { return false; }
+    if (!strPrefixAt(p, 0, n, ".section")) { return false; }
+    s32 i = 8;
+    while (i < n && (p[i] == ' ' || p[i] == '\t')) { i = i + 1; }
+    s32 s = i;
+    while (i < n && p[i] != ' ' && p[i] != '\t' && p[i] != ',') { i = i + 1; }
+    if (i - s != strLen(want)) { return false; }
+    return tokEq(p, s, i - s, want);
+}
+
+bool lineOtherSection(char[] p) {
+    return lineSectionIs(p, ".data") || lineSectionIs(p, ".rodata")
+        || lineSectionIs(p, ".bss") || lineSectionIs(p, ".mortise");
+}
+
+bool lineIsPrelude(char[] p) {
+    s32 n = strLen(p);
+    if (n >= 7 && strPrefixAt(p, 0, n, ".global")) {
+        if (n == 7 || p[7] == ' ' || p[7] == '\t') { return true; }
+    }
+    if (n >= 6 && strPrefixAt(p, 0, n, ".globl")) {
+        if (n == 6 || p[6] == ' ' || p[6] == '\t') { return true; }
+    }
+    if (n >= 5 && strPrefixAt(p, 0, n, ".weak")) {
+        if (n == 5 || p[5] == ' ' || p[5] == '\t') { return true; }
+    }
+    return false;
+}
+
+/* ---------- 块与引用 ---------- */
+
+class Ref {
+    public char[] name;
+    public s32 target;
+
+    public Ref(char[] name, s32 target) {
+        this.name = dupStr(name);
+        this.target = target;
+    }
+}
+
+class RefList {
+    public Ref[] a;
+    public s32 n;
+    public s32 cap;
+
+    public RefList() {
+        s32 c = 16;
+        this.cap = c;
+        this.a = new Ref[c];
+        this.n = 0;
+    }
+
+    public void add(char[] name, s32 target) {
+        if (this.n >= this.cap) {
+            s32 nc = this.cap + this.cap;
+            Ref[] na = new Ref[nc];
+            s32 i = 0;
+            while (i < this.n) {
+                na[i] = this.a[i];
+                i = i + 1;
+            }
+            this.a = na;
+            this.cap = nc;
+        }
+        this.a[this.n] = new Ref(name, target);
+        this.n = this.n + 1;
+    }
+}
+
+class Loc {
+    public char[] name;
+
+    public Loc(char[] name) {
+        this.name = dupStr(name);
+    }
+}
+
+class LocList {
+    public Loc[] a;
+    public s32 n;
+    public s32 cap;
+
+    public LocList() {
+        s32 c = 8;
+        this.cap = c;
+        this.a = new Loc[c];
+        this.n = 0;
+    }
+
+    /* 名字不存在则追加；返回编号 */
+    public s32 id(char[] name) {
+        s32 i = 0;
+        while (i < this.n) {
+            if (strEq(this.a[i].name, name)) { return i; }
+            i = i + 1;
+        }
+        if (this.n >= this.cap) {
+            s32 nc = this.cap + this.cap;
+            Loc[] na = new Loc[nc];
+            s32 k = 0;
+            while (k < this.n) {
+                na[k] = this.a[k];
+                k = k + 1;
+            }
+            this.a = na;
+            this.cap = nc;
+        }
+        this.a[this.n] = new Loc(name);
+        s32 r = this.n;
+        this.n = this.n + 1;
+        return r;
+    }
+
+    public s32 find(char[] name) {
+        s32 i = 0;
+        while (i < this.n) {
+            if (strEq(this.a[i].name, name)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+}
+
+class Blk {
+    public s32 label;
+    public s32 end;
+    public char[] name;
+    public char[] norm;
+    public RefList refs;
+    public LocList locals;
+    public bool pinned;
+    public s32 cls;
+    public s32 aliasOf;
+
+    public Blk(s32 label, char[] name) {
+        this.label = label;
+        this.end = label;
+        this.name = dupStr(name);
+        this.norm = emptyStr();
+        this.refs = new RefList();
+        this.locals = new LocList();
+        this.pinned = false;
+        this.cls = -1;
+        this.aliasOf = -1;
+    }
+}
+
+/* ---------- 去重状态 ---------- */
+
+class Icf {
+    public char[] src;
+    public Line[] lines;
+    public s32 nlines;
+    public bool[] frozen;
+    public Blk[] blk;
+    public s32 nblk;
+    public s32 capblk;
+
+    public Icf(char[] src) {
+        this.src = dupStr(src);
+        this.nlines = 0;
+        this.nblk = 0;
+        s32 c = 32;
+        this.capblk = c;
+        this.blk = new Blk[c];
+        this.splitLines();
+    }
+
+    public void splitLines() {
+        s32 total = strLen(this.src);
+        s32 cnt = 0;
+        s32 pos = 0;
+        while (pos < total) {
+            s32 e = pos;
+            while (e < total && this.src[e] != '\n') { e = e + 1; }
+            cnt = cnt + 1;
+            pos = e + 1;
+        }
+        Line[] ls = new Line[cnt];
+        s32 i = 0;
+        pos = 0;
+        while (pos < total) {
+            s32 e = pos;
+            while (e < total && this.src[e] != '\n') { e = e + 1; }
+            ls[i] = new Line(strSub(this.src, pos, e - pos));
+            i = i + 1;
+            pos = e + 1;
+        }
+        this.lines = ls;
+        this.nlines = i;
+    }
+
+    public s32 blkFind(char[] name) {
+        s32 i = 0;
+        while (i < this.nblk) {
+            if (strEq(this.blk[i].name, name)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public s32 localOwner(char[] name) {
+        s32 owner = -1;
+        s32 i = 0;
+        while (i < this.nblk) {
+            s32 k = 0;
+            while (k < this.blk[i].locals.n) {
+                if (strEq(this.blk[i].locals.a[k].name, name)) {
+                    if (owner >= 0 && owner != i) { return -2; }
+                    owner = i;
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        return owner;
+    }
+
+    public void normInsn(s32 bi, char[] p, Buf& out) {
+        s32 n = strLen(p);
+        s32 i = 0;
+        while (i < n && (p[i] == ' ' || p[i] == '\t')) { i = i + 1; }
+        out.put(' ');
+        bool first = true;
+        while (i < n) {
+            char ch = p[i];
+            if (ch == ' ' || ch == '\t') {
+                out.put(' ');
+                while (i < n && (p[i] == ' ' || p[i] == '\t')) { i = i + 1; }
+                continue;
+            }
+            if (isIdentStart(ch) || (ch == '.' && i + 1 < n && isIdentChar(p[i + 1]))) {
+                s32 s = i;
+                while (i < n && isIdentChar(p[i])) { i = i + 1; }
+                s32 tl = i - s;
+                if (first) {
+                    out.range(p, s, tl);
+                    first = false;
+                    continue;
+                }
+                if (tl < 128 && isRegOrKeyword(p, s, tl)) {
+                    out.range(p, s, tl);
+                    continue;
+                }
+                if (tl >= 6 && p[s] == '.' && p[s + 1] == 'L') {
+                    s32 nn = tl;
+                    if (nn >= 160) { nn = 159; }
+                    char[] name = strSub(p, s, nn);
+                    s32 owner = this.localOwner(name);
+                    if (owner == bi || owner == -2) {
+                        s32 id = this.blk[bi].locals.id(name);
+                        out.add(".L#");
+                        out.num(id);
+                    } else {
+                        if (owner >= 0) { this.blk[owner].pinned = true; }
+                        this.blk[bi].refs.add(name, -1);
+                        out.put((char)1);
+                    }
+                    continue;
+                }
+                s32 nn = tl;
+                if (nn >= 256) { nn = 255; }
+                char[] name2 = strSub(p, s, nn);
+                this.blk[bi].refs.add(name2, this.blkFind(name2));
+                out.put((char)1);
+                continue;
+            }
+            out.put(ch);
+            i = i + 1;
+        }
+        out.put('\n');
+    }
+
+    public bool blkTerminates(s32 bi) {
+        Blk& b = this.blk[bi];
+        s32 i = b.end;
+        while (i > b.label) {
+            char[] p = this.lines[i].t;
+            s32 n = strLen(p);
+            if (lineBlank(p)) {
+                i = i - 1;
+                continue;
+            }
+            s32 k = 0;
+            while (k < n && (p[k] == ' ' || p[k] == '\t')) { k = k + 1; }
+            if (k < n && p[k] == '#') {
+                i = i - 1;
+                continue;
+            }
+            if (lineLabel(p)) { return false; }
+            s32 s = k;
+            while (k < n && isIdentChar(p[k])) { k = k + 1; }
+            s32 ml = k - s;
+            if (ml == 3 && tokEq(p, s, 3, "ret")) { return true; }
+            if (ml == 3 && tokEq(p, s, 3, "hlt")) { return true; }
+            if (ml == 3 && tokEq(p, s, 3, "jmp")) { return true; }
+            return false;
+        }
+        return false;
+    }
+
+    public void discoverBlocks() {
+        bool inText = false;
+        s32 cur = -1;
+        s32 i = 0;
+        while (i < this.nlines) {
+            char[] p = this.lines[i].t;
+            s32 n = strLen(p);
+            if (lineSectionIs(p, ".text")) {
+                inText = true;
+                i = i + 1;
+                continue;
+            }
+            if (lineOtherSection(p)) {
+                inText = false;
+                if (cur >= 0) {
+                    this.blk[cur].end = i - 1;
+                    cur = -1;
+                }
+                i = i + 1;
+                continue;
+            }
+            if (n > 0 && p[0] == '.' && !lineLabel(p)) {
+                if (cur >= 0) {
+                    this.blk[cur].end = i - 1;
+                    cur = -1;
+                }
+                i = i + 1;
+                continue;
+            }
+            if (!inText) {
+                i = i + 1;
+                continue;
+            }
+            if (lineIsPrelude(p)) {
+                if (cur >= 0) {
+                    this.blk[cur].end = i - 1;
+                    cur = -1;
+                }
+                i = i + 1;
+                continue;
+            }
+            if (lineLabel(p) && p[0] != '.') {
+                if (cur >= 0) { this.blk[cur].end = i - 1; }
+                if (this.nblk >= this.capblk) {
+                    s32 cap = this.capblk + this.capblk;
+                    Blk[] nb = new Blk[cap];
+                    s32 k = 0;
+                    while (k < this.nblk) {
+                        nb[k] = this.blk[k];
+                        k = k + 1;
+                    }
+                    this.blk = nb;
+                    this.capblk = cap;
+                }
+                char[] name = strSub(p, 0, n - 1);
+                this.blk[this.nblk] = new Blk(i, name);
+                cur = this.nblk;
+                this.nblk = this.nblk + 1;
+            }
+            i = i + 1;
+        }
+        if (cur >= 0) { this.blk[cur].end = this.nlines - 1; }
+        i = 0;
+        while (i < this.nblk) {
+            Blk& b = this.blk[i];
+            while (b.end > b.label && lineBlank(this.lines[b.end].t)) {
+                b.end = b.end - 1;
+            }
+            i = i + 1;
+        }
+    }
+
+    public void normalizeBlocks() {
+        s32 bi = 0;
+        while (bi < this.nblk) {
+            Blk& b = this.blk[bi];
+            s32 i = b.label + 1;
+            while (i <= b.end) {
+                char[] p = this.lines[i].t;
+                if (!lineLabel(p) || p[0] != '.') {
+                    i = i + 1;
+                    continue;
+                }
+                s32 nn = strLen(p) - 1;
+                if (nn >= 160) { nn = 159; }
+                b.locals.id(strSub(p, 0, nn));
+                i = i + 1;
+            }
+            bi = bi + 1;
+        }
+        bi = 0;
+        while (bi < this.nblk) {
+            Blk& b = this.blk[bi];
+            Buf out = new Buf(128);
+            s32 i = b.label + 1;
+            while (i <= b.end) {
+                char[] p = this.lines[i].t;
+                if (lineBlank(p)) {
+                    i = i + 1;
+                    continue;
+                }
+                if (lineLabel(p) && p[0] == '.') {
+                    s32 nn = strLen(p) - 1;
+                    if (nn >= 160) { nn = 159; }
+                    char[] name = strSub(p, 0, nn);
+                    s32 id = b.locals.id(name);
+                    out.add(".L#");
+                    out.num(id);
+                    out.add(":\n");
+                    i = i + 1;
+                    continue;
+                }
+                this.normInsn(bi, p, out);
+                i = i + 1;
+            }
+            if (out.n == 0) {
+                b.norm = emptyStr();
+            } else {
+                b.norm = bufStr(out);
+            }
+            bi = bi + 1;
+        }
+    }
+
+    public void addKeyRefs(Buf& key, s32[] prev, bool iter, s32 bi) {
+        Blk& b = this.blk[bi];
+        s32 k = 0;
+        while (k < b.refs.n) {
+            if (iter && b.refs.a[k].target >= 0 && !this.blk[b.refs.a[k].target].pinned) {
+                key.add("C");
+                key.num(prev[b.refs.a[k].target]);
+            } else {
+                key.add("N");
+                key.add(b.refs.a[k].name);
+            }
+            key.put((char)3);
+            k = k + 1;
+        }
+    }
+
+    /* 给本次所有块按 key 分配类编号；返回 1 表示与上一次不同 */
+    public s32 assignClasses(s32[] prev, s32[] cls, bool iter) {
+        s32 n = this.nblk;
+        Key[] keys = new Key[n];
+        s32 ncls = 0;
+        s32 i = 0;
+        while (i < n) {
+            Buf key = new Buf(128);
+            Blk& b = this.blk[i];
+            key.add(b.norm);
+            key.put((char)2);
+            this.addKeyRefs(key, prev, iter, i);
+            char[] ks = bufStr(key);
+            keys[i] = new Key(ks);
+            s32 found = -1;
+            s32 j = 0;
+            while (j < i) {
+                if (cls[j] >= 0 && strEq(keys[j].s, keys[i].s)) {
+                    found = cls[j];
+                    break;
+                }
+                j = j + 1;
+            }
+            if (found >= 0) {
+                cls[i] = found;
+            } else {
+                cls[i] = ncls;
+                ncls = ncls + 1;
+            }
+            i = i + 1;
+        }
+        s32 changed = 0;
+        i = 0;
+        while (i < n) {
+            if (cls[i] != prev[i]) {
+                changed = 1;
+                break;
+            }
+            i = i + 1;
+        }
+        return changed;
+    }
+
+    public void classifyBlocks() {
+        s32 n = this.nblk;
+        if (n <= 0) { return; }
+        s32[] cls = new s32[n];
+        s32[] prev = new s32[n];
+        s32 i = 0;
+        while (i < n) {
+            cls[i] = -1;
+            prev[i] = -1;
+            i = i + 1;
+        }
+        this.assignClasses(prev, cls, false);
+        s32 iter = 0;
+        while (iter < 32) {
+            i = 0;
+            while (i < n) {
+                prev[i] = cls[i];
+                i = i + 1;
+            }
+            s32 changed = this.assignClasses(prev, cls, true);
+            iter = iter + 1;
+            if (changed == 0) { break; }
+        }
+        i = 0;
+        while (i < n) {
+            this.blk[i].cls = cls[i];
+            i = i + 1;
+        }
+    }
+
+    public char[] emitText() {
+        s32 n = this.nblk;
+        s32 nlines = this.nlines;
+        bool[] skip = new bool[nlines];
+        s32[] repAt = new s32[nlines];
+        s32 i = 0;
+        while (i < nlines) {
+            skip[i] = false;
+            repAt[i] = -1;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < n) {
+            Blk& bi = this.blk[i];
+            if (bi.pinned || bi.aliasOf >= 0) {
+                i = i + 1;
+                continue;
+            }
+            s32 group = 0;
+            s32 j = i + 1;
+            while (j < n) {
+                Blk& bj = this.blk[j];
+                if (!bj.pinned && bj.aliasOf < 0 && bj.cls == bi.cls) {
+                    group = group + 1;
+                }
+                j = j + 1;
+            }
+            if (group == 0) {
+                i = i + 1;
+                continue;
+            }
+            j = i + 1;
+            while (j < n) {
+                Blk& bj = this.blk[j];
+                if (!bj.pinned && bj.aliasOf < 0 && bj.cls == bi.cls) {
+                    bj.aliasOf = i;
+                    repAt[bi.label] = i;
+                    s32 l = bj.label;
+                    while (l <= bj.end) {
+                        skip[l] = true;
+                        l = l + 1;
+                    }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < n) {
+            if (this.blk[i].aliasOf >= 0) {
+                repAt[this.blk[i].label] = -1;
+            }
+            i = i + 1;
+        }
+        Buf out = new Buf(4096);
+        i = 0;
+        while (i < nlines) {
+            if (skip[i]) {
+                i = i + 1;
+                continue;
+            }
+            out.add(this.lines[i].t);
+            out.put('\n');
+            s32 r = repAt[i];
+            if (r >= 0) {
+                s32 k = 0;
+                while (k < n) {
+                    if (this.blk[k].aliasOf == r) {
+                        out.add(this.blk[k].name);
+                        out.add(":\n");
+                    }
+                    k = k + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return bufStr(out);
+    }
+
+    public char[] run() {
+        this.frozen = new bool[this.nlines];
+        s32 i = 0;
+        while (i < this.nlines) {
+            this.frozen[i] = false;
+            i = i + 1;
+        }
+        bool in = false;
+        i = 0;
+        while (i < this.nlines) {
+            char[] p = this.lines[i].t;
+            s32 n = strLen(p);
+            s32 start = 0;
+            while (start < n && (p[start] == ' ' || p[start] == '\t')) { start = start + 1; }
+            bool bl = strPrefixAt(p, start, n, "# MORTISE_VOLATILE_BEGIN")
+                || strPrefixAt(p, start, n, "# MORTISE_ASM_BEGIN")
+                || strPrefixAt(p, start, n, "# MORTISE_INLINE_ASM_FUNC_BEGIN");
+            bool el = strPrefixAt(p, start, n, "# MORTISE_VOLATILE_END")
+                || strPrefixAt(p, start, n, "# MORTISE_ASM_END")
+                || strPrefixAt(p, start, n, "# MORTISE_INLINE_ASM_FUNC_END");
+            if (bl) {
+                in = true;
+                this.frozen[i] = true;
+            } else if (el) {
+                this.frozen[i] = true;
+                in = false;
+            } else if (in) {
+                this.frozen[i] = true;
+            }
+            i = i + 1;
+        }
+        this.discoverBlocks();
+        i = 0;
+        while (i < this.nblk) {
+            Blk& b = this.blk[i];
+            s32 l = b.label;
+            while (l <= b.end) {
+                if (l >= 0 && l < this.nlines && this.frozen[l]) {
+                    b.pinned = true;
+                    break;
+                }
+                l = l + 1;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.nblk) {
+            if (!this.blkTerminates(i)) {
+                this.blk[i].pinned = true;
+                if (i + 1 < this.nblk) { this.blk[i + 1].pinned = true; }
+            }
+            i = i + 1;
+        }
+        this.normalizeBlocks();
+        this.classifyBlocks();
+        return this.emitText();
+    }
+}
+
+class Key {
+    public char[] s;
+
+    public Key(char[] s) {
+        this.s = dupStr(s);
+    }
+}
+
+/* ---------- 入口 ---------- */
+
+char[] readAllStdin() {
+    Buf b = new Buf(65536);
+    char[] chunk = new char[65536];
+    while (true) {
+        ssize r = sys::read(0, chunk);
+        if (r <= 0) { break; }
+        b.range(chunk, 0, (s32)r);
+    }
+    return bufStr(b);
+}
+
+char[] readAllFile(char[] path) {
+    char[] raw = readFile(path);
+    if (raw == null) { return null; }
+    s32 n = strLen(raw);
+    return strSub(raw, 0, n);
+}
+
+s32 main(char** args) {
+    char[] src = null;
+    if (argsCount(args) >= 2) {
+        char[] path = argCopy(args, 1);
+        src = readAllFile(path);
+        if (src == null) {
+            Buf eb = new Buf(64);
+            eb.add("cannot read file: ");
+            eb.range(path, 0, strLen(path));
+            eb.put('\n');
+            sys::write(2, eb.d, eb.n);
+            return 1;
+        }
+    } else {
+        src = readAllStdin();
+    }
+    char[] out = null;
+    if (src != null) {
+        Icf c = new Icf(src);
+        out = c.run();
+    }
+    if (out == null) { return 1; }
+    Buf w = new Buf(strLen(out) + 1);
+    w.add(out);
+    if (w.n > 0) { sys::write(1, w.d, w.n); }
+    return 0;
+}
