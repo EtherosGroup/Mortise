@@ -1,0 +1,2626 @@
+package selfhost;
+
+import mortise.io.fs::*;
+import mortise.lang.system::*;
+
+/*
+ * selfhost/elf.mortise —— 自持汇编器/ELF 写入原型（阶段 C）
+ *
+ * 输入：mortisec --emit 产出的 Intel 语法汇编文本；文件参数或 stdin（无输入参数或 -）
+ * 输出：ET_EXEC ELF；-o <文件> 写文件，无 -o 写 stdout
+ * 用法：selfhost-elf [input.s|-] [-o output.elf]
+ * 范围：.text/.rodata/.data/.bss 与显式 .section、.global/.globl/.weak、
+ *       .asciz/.string/.ascii、.byte/.zero/.quad、.align/.p2align、标签与符号引用
+ *       主机目标 hlt 展开、两遍汇编、段布局、symtab/strtab/shstrtab、ELF 头与 2 个 PT_LOAD
+ * 对拍：tests/tools/selfhost-elf-diff.py；字节对齐 C src/elf.c 的 --elf 路径
+ * 未覆盖：SSE/AVX、.double、ET_REL/ET_DYN/PE、调试段（.loc）、--target 非宿主目标
+ */
+
+/* ---------- 字符与字符串 ---------- */
+
+s32 litLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+s32 arrLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+s32 slen(char[] s) {
+    s32 i = 0;
+    while (s[i] != 0) { i = i + 1; }
+    return i;
+}
+
+bool isSpace(s32 c) {
+    return c == 32 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13;
+}
+
+bool isDigit(s32 c) { return c >= 48 && c <= 57; }
+
+bool isHex(s32 c) {
+    return (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+}
+
+s32 digitVal(s32 c) {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    return -1;
+}
+
+s32 chAt(char[] s, s32 i) { return (s32)(u8)s[i]; }
+
+/* 字面量与 NUL 串逐字节相等 */
+bool eqC(char[] s, char[] lit) {
+    s32 n = litLen(lit);
+    s32 i = 0;
+    while (i < n) {
+        if (s[i] != lit[i]) { return false; }
+        i = i + 1;
+    }
+    return s[i] == 0;
+}
+
+/* NUL 串与 NUL 串相等 */
+bool strEq(char[] a, char[] b) {
+    s32 i = 0;
+    while (a[i] != 0 || b[i] != 0) {
+        if (a[i] != b[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool startsWithLit(char[] s, s32 at, char[] lit) {
+    s32 n = litLen(lit);
+    s32 i = 0;
+    while (i < n) {
+        if (s[at + i] != lit[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool eqAt(char[] s, s32 at, char[] lit) {
+    s32 n = litLen(lit);
+    s32 i = 0;
+    while (i < n) {
+        if (s[at + i] != lit[i]) { return false; }
+        i = i + 1;
+    }
+    return s[at + n] == 0;
+}
+
+char[] dupLit(char[] s) {
+    s32 n = litLen(s);
+    char[] d = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { d[i] = s[i]; i = i + 1; }
+    d[n] = 0;
+    return d;
+}
+
+char[] dupCStr(char[] s) {
+    s32 n = slen(s);
+    char[] d = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { d[i] = s[i]; i = i + 1; }
+    d[n] = 0;
+    return d;
+}
+
+char[] sliceCStr(char[] s, s32 at, s32 end) {
+    s32 n = end - at;
+    if (n < 0) { n = 0; }
+    char[] d = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { d[i] = s[at + i]; i = i + 1; }
+    d[n] = 0;
+    return d;
+}
+
+/* 字符串首次出现位置，找不到 -1 */
+s32 findChar(char[] s, s32 c, s32 from, s32 end) {
+    s32 i = from;
+    while (i < end) {
+        if (chAt(s, i) == c) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* strtoll(base 10) 语义：跳过空白、可选符号、连续十进制数字 */
+s64 parseDec(char[] s) {
+    s32 i = 0;
+    s32 n = slen(s);
+    while (i < n && isSpace(chAt(s, i))) { i = i + 1; }
+    bool neg = false;
+    if (i < n && chAt(s, i) == 45) { neg = true; i = i + 1; }
+    else if (i < n && chAt(s, i) == 43) { i = i + 1; }
+    u64 v = 0;
+    while (i < n && isDigit(chAt(s, i))) {
+        v = v * 10 + (u64)(chAt(s, i) - 48);
+        i = i + 1;
+    }
+    if (neg) { return (s64)((u64)0 - v); }
+    return (s64)v;
+}
+
+s64 sign16(s64 v) {
+    u64 u = (u64)v & 65535;
+    if ((u & 32768) != 0) { return (s64)u - 65536; }
+    return (s64)u;
+}
+
+s64 sign32(s64 v) {
+    u64 u = (u64)v & 4294967295;
+    if ((u & 2147483648) != 0) { return (s64)u - 4294967296; }
+    return (s64)u;
+}
+
+u64 alignUp(u64 v, u64 a) {
+    if (a <= 1) { return v; }
+    return (v + a - 1) & ((u64)0 - a);
+}
+
+/* ---------- 操作数类型 ---------- */
+
+s32 otReg() { return 0; }
+s32 otXmm() { return 1; }
+s32 otYmm() { return 2; }
+s32 otImm() { return 3; }
+s32 otMem() { return 4; }
+s32 otSym() { return 5; }
+s32 otCr() { return 6; }
+s32 otSeg() { return 7; }
+
+/* ---------- 输出缓冲 ---------- */
+
+class ABuf {
+    public char[] d;
+    public s32 n;
+    public s32 cap;
+
+    public ABuf(s32 c) {
+        if (c < 16) { c = 16; }
+        this.cap = c;
+        this.d = new char[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        char[] nd = new char[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            nd[i] = this.d[i];
+            i = i + 1;
+        }
+        this.d = nd;
+        this.cap = nc;
+    }
+
+    public void put(char c) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.d[this.n] = c;
+        this.n = this.n + 1;
+    }
+
+    public void putLit(char[] s) {
+        s32 m = litLen(s);
+        s32 i = 0;
+        while (i < m) { this.put(s[i]); i = i + 1; }
+    }
+
+    public void putCStr(char[] s) {
+        s32 i = 0;
+        while (s[i] != 0) {
+            this.put(s[i]);
+            i = i + 1;
+        }
+    }
+
+    public void range(char[] s, s32 at, s32 m) {
+        s32 i = 0;
+        while (i < m) { this.put(s[at + i]); i = i + 1; }
+    }
+
+    public void zeros(s32 m) {
+        s32 i = 0;
+        while (i < m) {
+            this.put((char)0);
+            i = i + 1;
+        }
+    }
+
+    /* 小端写 m 字节 */
+    public void putU64(u64 v, s32 m) {
+        u64 x = v;
+        s32 i = 0;
+        while (i < m) {
+            this.put((char)((s32)(x & 255)));
+            x = x >> 8;
+            i = i + 1;
+        }
+    }
+
+    /* 定长缓冲内改 m 字节小端值 */
+    public void setU64(s32 off, u64 v, s32 m) {
+        u64 x = v;
+        s32 i = 0;
+        while (i < m) {
+            this.d[off + i] = (char)((s32)(x & 255));
+            x = x >> 8;
+            i = i + 1;
+        }
+    }
+
+    public void set16(s32 off, s32 v) { this.setU64(off, (u64)v, 2); }
+    public void set32(s32 off, s32 v) { this.setU64(off, (u64)v, 4); }
+    public void set64(s32 off, u64 v) { this.setU64(off, v, 8); }
+
+    public char[] toCStr() {
+        s32 m = this.n;
+        char[] r = new char[m + 1];
+        s32 i = 0;
+        while (i < m) { r[i] = this.d[i]; i = i + 1; }
+        r[m] = 0;
+        return r;
+    }
+
+    public char[] toExact() {
+        s32 m = this.n;
+        char[] r = new char[m];
+        s32 i = 0;
+        while (i < m) { r[i] = this.d[i]; i = i + 1; }
+        return r;
+    }
+
+    public void putHex(u64 v) {
+        char[] t = new char[16];
+        s32 k = 0;
+        if (v == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (v > 0) {
+            s32 d = (s32)(v & 15);
+            if (d < 10) { t[k] = (char)(48 + d); }
+            else { t[k] = (char)(87 + d); }
+            k = k + 1;
+            v = v >> 4;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+
+    public void putNum(s32 v) {
+        if (v < 0) {
+            this.put('-');
+            v = 0 - v;
+        }
+        char[] t = new char[12];
+        s32 k = 0;
+        if (v == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (v > 0) {
+            t[k] = (char)((v % 10) + 48);
+            k = k + 1;
+            v = v / 10;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+}
+
+/* ---------- 段、符号、操作数 ---------- */
+
+class Section {
+    public char[] name;
+    public s32 flags;
+    public bool nobits;
+    public u64 align;
+    public u64 base;
+    public ABuf cnt;
+    public ABuf dat;
+
+    public Section(char[] nm, s32 fl, bool nb, u64 al) {
+        this.name = dupCStr(nm);
+        this.flags = fl;
+        this.nobits = nb;
+        this.align = al;
+        this.base = 0;
+        this.cnt = new ABuf(256);
+        this.dat = new ABuf(256);
+    }
+}
+
+class Sym {
+    public char[] name;
+    public u64 addr;
+    public s32 sec;
+    public bool defined;
+    public bool isGlobal;
+    public bool isWeak;
+    public s32 defpass;
+
+    public Sym(char[] nm) {
+        this.name = dupCStr(nm);
+        this.addr = 0;
+        this.sec = 0;
+        this.defined = false;
+        this.isGlobal = false;
+        this.isWeak = false;
+        this.defpass = 0;
+    }
+}
+
+class Oper {
+    public s32 type;
+    public s32 reg;
+    public s32 size;
+    public s64 imm;
+    public s32 base;
+    public s32 index;
+    public s32 scale;
+    public s64 disp;
+    public bool isRip;
+    public char[] sym;
+
+    public Oper() {
+        this.type = 0;
+        this.reg = 0;
+        this.size = 0;
+        this.imm = 0;
+        this.base = -1;
+        this.index = -1;
+        this.scale = 1;
+        this.disp = 0;
+        this.isRip = false;
+        this.sym = null;
+    }
+
+    public void reset() {
+        this.type = 0;
+        this.reg = 0;
+        this.size = 0;
+        this.imm = 0;
+        this.base = -1;
+        this.index = -1;
+        this.scale = 1;
+        this.disp = 0;
+        this.isRip = false;
+        this.sym = null;
+    }
+}
+
+/* ---------- 寄存器与条件码 ---------- */
+
+s32 ccCode(char[] s, s32 at) {
+    if (eqAt(s, at, "o")) { return 0; }
+    if (eqAt(s, at, "no")) { return 1; }
+    if (eqAt(s, at, "b")) { return 2; }
+    if (eqAt(s, at, "c")) { return 2; }
+    if (eqAt(s, at, "nae")) { return 2; }
+    if (eqAt(s, at, "ae")) { return 3; }
+    if (eqAt(s, at, "nb")) { return 3; }
+    if (eqAt(s, at, "nc")) { return 3; }
+    if (eqAt(s, at, "e")) { return 4; }
+    if (eqAt(s, at, "z")) { return 4; }
+    if (eqAt(s, at, "ne")) { return 5; }
+    if (eqAt(s, at, "nz")) { return 5; }
+    if (eqAt(s, at, "be")) { return 6; }
+    if (eqAt(s, at, "na")) { return 6; }
+    if (eqAt(s, at, "a")) { return 7; }
+    if (eqAt(s, at, "nbe")) { return 7; }
+    if (eqAt(s, at, "s")) { return 8; }
+    if (eqAt(s, at, "ns")) { return 9; }
+    if (eqAt(s, at, "p")) { return 10; }
+    if (eqAt(s, at, "pe")) { return 10; }
+    if (eqAt(s, at, "np")) { return 11; }
+    if (eqAt(s, at, "po")) { return 11; }
+    if (eqAt(s, at, "l")) { return 12; }
+    if (eqAt(s, at, "nge")) { return 12; }
+    if (eqAt(s, at, "ge")) { return 13; }
+    if (eqAt(s, at, "nl")) { return 13; }
+    if (eqAt(s, at, "le")) { return 14; }
+    if (eqAt(s, at, "ng")) { return 14; }
+    if (eqAt(s, at, "g")) { return 15; }
+    if (eqAt(s, at, "nle")) { return 15; }
+    return -1;
+}
+
+/* ---------- 汇编器 ---------- */
+
+class Asm {
+    public char[] src;
+    public s32 cur;
+    public s32 nsec;
+    public Section[] secs;
+    public Sym[] syms;
+    public s32 nsyms;
+    public s32 symCap;
+    public bool real;
+    public bool blockComment;
+    public bool hasErr;
+    public char[] errText;
+    public s32 errLine;
+    public s32 curLine;
+    public bool immOverflow;
+    public s32 ripTail;
+    public ABuf& outBuf;
+    public s32 regOutCode;
+    public s32 regOutSize;
+    public s32 ptrWidth;
+    public s32 ptrLen;
+    public Oper oa;
+    public Oper ob;
+    public Oper oc;
+    public Oper od;
+    public Oper none;
+    public bool has2;
+    public bool has3;
+    public bool has4;
+    public char[] elfOut;
+
+    public Asm(char[] text) {
+        this.src = text;
+        this.cur = 0;
+        this.nsec = 0;
+        s32 secCap = 64;
+        this.secs = new Section[secCap];
+        s32 symc = 256;
+        this.syms = new Sym[symc];
+        this.symCap = symc;
+        this.nsyms = 0;
+        this.real = false;
+        this.blockComment = false;
+        this.hasErr = false;
+        this.errText = null;
+        this.errLine = 0;
+        this.curLine = 1;
+        this.immOverflow = false;
+        this.ripTail = 0;
+        this.regOutCode = -1;
+        this.regOutSize = 0;
+        this.ptrWidth = 0;
+        this.ptrLen = 0;
+        this.oa = new Oper();
+        this.ob = new Oper();
+        this.oc = new Oper();
+        this.od = new Oper();
+        this.none = new Oper();
+        this.none.type = otMem();
+        this.none.base = -1;
+        this.none.index = -1;
+        this.has2 = false;
+        this.has3 = false;
+        this.has4 = false;
+        this.elfOut = null;
+        this.initBaseSections();
+        ABuf& qb = this.secs[0].cnt;
+        this.outBuf = qb;
+    }
+
+    public void initBaseSections() {
+        this.addSection(".text", 6, false, 16);
+        this.addSection(".rodata", 2, false, 8);
+        this.addSection(".data", 3, false, 8);
+        this.addSection(".bss", 3, true, 8);
+        this.addSection(".mortise", 2, false, 1);
+    }
+
+    /* ----- 错误 ----- */
+
+    public void failLit(char[] msg) {
+        if (this.hasErr) { return; }
+        ABuf m = new ABuf(96);
+        m.putLit(msg);
+        this.errText = m.toCStr();
+        this.hasErr = true;
+        this.errLine = this.curLine;
+    }
+
+    public void failText(char[] pre, char[] name, char[] post) {
+        if (this.hasErr) { return; }
+        ABuf m = new ABuf(96);
+        m.putLit(pre);
+        m.putCStr(name);
+        m.putLit(post);
+        this.errText = m.toCStr();
+        this.hasErr = true;
+        this.errLine = this.curLine;
+    }
+
+    public void failImm(char[] op, s64 v, s32 bits) {
+        if (this.hasErr) { return; }
+        ABuf m = new ABuf(128);
+        m.putCStr(op);
+        m.putLit(": immediate 0x");
+        m.putHex((u64)v);
+        m.putLit(" does not fit in ");
+        m.putNum(bits);
+        m.putLit(" bits");
+        this.errText = m.toCStr();
+        this.hasErr = true;
+        this.errLine = this.curLine;
+    }
+
+    /* ----- 段表 ----- */
+
+    public void addSection(char[] name, s32 flags, bool nobits, u64 align) {
+        if (this.nsec >= 64) { this.failLit("too many sections"); return; }
+        Section s = new Section(name, flags, nobits, align);
+        this.secs[this.nsec] = s;
+        this.nsec = this.nsec + 1;
+    }
+
+    public s32 findSection(char[] name) {
+        s32 i = 0;
+        while (i < this.nsec) {
+            if (strEq(this.secs[i].name, name)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public s32 addCustomSection(char[] name, s32 flags, bool nobits, u64 align) {
+        if (this.nsec >= 64) { this.failLit("too many sections"); return -1; }
+        s32 idx = this.nsec;
+        this.addSection(name, flags, nobits, align);
+        return idx;
+    }
+
+    /* ----- 符号表 ----- */
+
+    public s32 findSymIdx(char[] name) {
+        s32 i = 0;
+        while (i < this.nsyms) {
+            if (strEq(this.syms[i].name, name)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public void ensureSymCap() {
+        if (this.nsyms < this.symCap) { return; }
+        s32 nc = this.symCap + this.symCap;
+        Sym[] ns = new Sym[nc];
+        s32 i = 0;
+        while (i < this.nsyms) {
+            ns[i] = this.syms[i];
+            i = i + 1;
+        }
+        this.syms = ns;
+        this.symCap = nc;
+    }
+
+    public s32 addSym(char[] name) {
+        this.ensureSymCap();
+        Sym s = new Sym(name);
+        this.syms[this.nsyms] = s;
+        this.nsyms = this.nsyms + 1;
+        return this.nsyms - 1;
+    }
+
+    public void globSym(char[] name) {
+        s32 i = this.findSymIdx(name);
+        if (i < 0) { i = this.addSym(name); }
+        this.syms[i].isGlobal = true;
+    }
+
+    public void weakSym(char[] name) {
+        this.globSym(name);
+        s32 i = this.findSymIdx(name);
+        if (i >= 0) { this.syms[i].isWeak = true; }
+    }
+
+    public void defSym(char[] name, u64 addr, s32 sec) {
+        s32 i = this.findSymIdx(name);
+        s32 pass = 1;
+        if (this.real) { pass = 2; }
+        if (i >= 0 && this.syms[i].defined && this.syms[i].defpass == pass && name[0] != '.') {
+            this.failText("duplicate symbol '", name, "'");
+            return;
+        }
+        if (i < 0) { i = this.addSym(name); }
+        this.syms[i].addr = addr;
+        this.syms[i].sec = sec;
+        this.syms[i].defined = true;
+        this.syms[i].defpass = pass;
+    }
+
+    public u64 here() {
+        return this.secs[this.cur].base + (u64)this.outBuf.n;
+    }
+
+    public u64 symAddr(char[] name) {
+        s32 i = this.findSymIdx(name);
+        if (i < 0 || !this.syms[i].defined) {
+            if (this.real && !this.hasErr) {
+                this.failText("undefined symbol '", name, "'");
+            }
+            return 0;
+        }
+        return this.syms[i].addr;
+    }
+
+    /* ----- 寄存器表 ----- */
+
+    public bool regCode(char[] n) {
+        if (eqC(n, "rax")) { this.regOutCode = 0; this.regOutSize = 8; return true; }
+        if (eqC(n, "eax")) { this.regOutCode = 0; this.regOutSize = 4; return true; }
+        if (eqC(n, "ax")) { this.regOutCode = 0; this.regOutSize = 2; return true; }
+        if (eqC(n, "al")) { this.regOutCode = 0; this.regOutSize = 1; return true; }
+        if (eqC(n, "rcx")) { this.regOutCode = 1; this.regOutSize = 8; return true; }
+        if (eqC(n, "ecx")) { this.regOutCode = 1; this.regOutSize = 4; return true; }
+        if (eqC(n, "cx")) { this.regOutCode = 1; this.regOutSize = 2; return true; }
+        if (eqC(n, "cl")) { this.regOutCode = 1; this.regOutSize = 1; return true; }
+        if (eqC(n, "rdx")) { this.regOutCode = 2; this.regOutSize = 8; return true; }
+        if (eqC(n, "edx")) { this.regOutCode = 2; this.regOutSize = 4; return true; }
+        if (eqC(n, "dx")) { this.regOutCode = 2; this.regOutSize = 2; return true; }
+        if (eqC(n, "dl")) { this.regOutCode = 2; this.regOutSize = 1; return true; }
+        if (eqC(n, "rbx")) { this.regOutCode = 3; this.regOutSize = 8; return true; }
+        if (eqC(n, "ebx")) { this.regOutCode = 3; this.regOutSize = 4; return true; }
+        if (eqC(n, "bx")) { this.regOutCode = 3; this.regOutSize = 2; return true; }
+        if (eqC(n, "bl")) { this.regOutCode = 3; this.regOutSize = 1; return true; }
+        if (eqC(n, "rsp")) { this.regOutCode = 4; this.regOutSize = 8; return true; }
+        if (eqC(n, "esp")) { this.regOutCode = 4; this.regOutSize = 4; return true; }
+        if (eqC(n, "sp")) { this.regOutCode = 4; this.regOutSize = 2; return true; }
+        if (eqC(n, "spl")) { this.regOutCode = 4; this.regOutSize = 1; return true; }
+        if (eqC(n, "rbp")) { this.regOutCode = 5; this.regOutSize = 8; return true; }
+        if (eqC(n, "ebp")) { this.regOutCode = 5; this.regOutSize = 4; return true; }
+        if (eqC(n, "bp")) { this.regOutCode = 5; this.regOutSize = 2; return true; }
+        if (eqC(n, "bpl")) { this.regOutCode = 5; this.regOutSize = 1; return true; }
+        if (eqC(n, "rsi")) { this.regOutCode = 6; this.regOutSize = 8; return true; }
+        if (eqC(n, "esi")) { this.regOutCode = 6; this.regOutSize = 4; return true; }
+        if (eqC(n, "si")) { this.regOutCode = 6; this.regOutSize = 2; return true; }
+        if (eqC(n, "sil")) { this.regOutCode = 6; this.regOutSize = 1; return true; }
+        if (eqC(n, "rdi")) { this.regOutCode = 7; this.regOutSize = 8; return true; }
+        if (eqC(n, "edi")) { this.regOutCode = 7; this.regOutSize = 4; return true; }
+        if (eqC(n, "di")) { this.regOutCode = 7; this.regOutSize = 2; return true; }
+        if (eqC(n, "dil")) { this.regOutCode = 7; this.regOutSize = 1; return true; }
+        if (eqC(n, "r8")) { this.regOutCode = 8; this.regOutSize = 8; return true; }
+        if (eqC(n, "r8d")) { this.regOutCode = 8; this.regOutSize = 4; return true; }
+        if (eqC(n, "r8w")) { this.regOutCode = 8; this.regOutSize = 2; return true; }
+        if (eqC(n, "r8b")) { this.regOutCode = 8; this.regOutSize = 1; return true; }
+        if (eqC(n, "r9")) { this.regOutCode = 9; this.regOutSize = 8; return true; }
+        if (eqC(n, "r9d")) { this.regOutCode = 9; this.regOutSize = 4; return true; }
+        if (eqC(n, "r9w")) { this.regOutCode = 9; this.regOutSize = 2; return true; }
+        if (eqC(n, "r9b")) { this.regOutCode = 9; this.regOutSize = 1; return true; }
+        if (eqC(n, "r10")) { this.regOutCode = 10; this.regOutSize = 8; return true; }
+        if (eqC(n, "r10d")) { this.regOutCode = 10; this.regOutSize = 4; return true; }
+        if (eqC(n, "r10w")) { this.regOutCode = 10; this.regOutSize = 2; return true; }
+        if (eqC(n, "r10b")) { this.regOutCode = 10; this.regOutSize = 1; return true; }
+        if (eqC(n, "r11")) { this.regOutCode = 11; this.regOutSize = 8; return true; }
+        if (eqC(n, "r11d")) { this.regOutCode = 11; this.regOutSize = 4; return true; }
+        if (eqC(n, "r11w")) { this.regOutCode = 11; this.regOutSize = 2; return true; }
+        if (eqC(n, "r11b")) { this.regOutCode = 11; this.regOutSize = 1; return true; }
+        if (eqC(n, "r12")) { this.regOutCode = 12; this.regOutSize = 8; return true; }
+        if (eqC(n, "r12d")) { this.regOutCode = 12; this.regOutSize = 4; return true; }
+        if (eqC(n, "r12w")) { this.regOutCode = 12; this.regOutSize = 2; return true; }
+        if (eqC(n, "r12b")) { this.regOutCode = 12; this.regOutSize = 1; return true; }
+        if (eqC(n, "r13")) { this.regOutCode = 13; this.regOutSize = 8; return true; }
+        if (eqC(n, "r13d")) { this.regOutCode = 13; this.regOutSize = 4; return true; }
+        if (eqC(n, "r13w")) { this.regOutCode = 13; this.regOutSize = 2; return true; }
+        if (eqC(n, "r13b")) { this.regOutCode = 13; this.regOutSize = 1; return true; }
+        if (eqC(n, "r14")) { this.regOutCode = 14; this.regOutSize = 8; return true; }
+        if (eqC(n, "r14d")) { this.regOutCode = 14; this.regOutSize = 4; return true; }
+        if (eqC(n, "r14w")) { this.regOutCode = 14; this.regOutSize = 2; return true; }
+        if (eqC(n, "r14b")) { this.regOutCode = 14; this.regOutSize = 1; return true; }
+        if (eqC(n, "r15")) { this.regOutCode = 15; this.regOutSize = 8; return true; }
+        if (eqC(n, "r15d")) { this.regOutCode = 15; this.regOutSize = 4; return true; }
+        if (eqC(n, "r15w")) { this.regOutCode = 15; this.regOutSize = 2; return true; }
+        if (eqC(n, "r15b")) { this.regOutCode = 15; this.regOutSize = 1; return true; }
+        return false;
+    }
+
+    /* ----- 立即数与内存操作数解析 ----- */
+
+    /* 无符号幅度解析；溢出置 immOverflow */
+    public u64 parseMag(char[] s, s32 at, s32 base) {
+        s32 n = slen(s);
+        u64 v = 0;
+        u64 maxv = (u64)0 - 1;
+        u64 ub = (u64)base;
+        s32 i = at;
+        bool ov = false;
+        while (i < n) {
+            s32 d = digitVal(chAt(s, i));
+            if (d < 0 || d >= base) { break; }
+            if (v > (maxv - (u64)d) / ub) {
+                ov = true;
+                break;
+            }
+            v = v * ub + (u64)d;
+            i = i + 1;
+        }
+        if (ov) {
+            this.immOverflow = true;
+            return maxv;
+        }
+        return v;
+    }
+
+    /* strtoll 只按十进制；parseOper 的立即数单独处理前缀 */
+    public bool parseMem(char[] inner, Oper& o) {
+        o.type = otMem();
+        o.base = -1;
+        o.index = -1;
+        o.scale = 1;
+        s32 i0 = 0;
+        s32 n = slen(inner);
+        while (i0 < n && isSpace(chAt(inner, i0))) { i0 = i0 + 1; }
+        s32 i1 = n;
+        while (i1 > i0 && isSpace(chAt(inner, i1 - 1))) { i1 = i1 - 1; }
+        if (i1 - i0 >= 256) { i1 = i0 + 255; }
+        char[] buf = sliceCStr(inner, i0, i1);
+        s32 len = slen(buf);
+        if (len >= 3 && buf[0] == 'r' && buf[1] == 'i' && buf[2] == 'p') {
+            o.isRip = true;
+            s32 p = 3;
+            while (p < len && (isSpace(chAt(buf, p)) || chAt(buf, p) == 43)) { p = p + 1; }
+            while (p < len && isSpace(chAt(buf, p))) { p = p + 1; }
+            o.sym = sliceCStr(buf, p, len);
+            return true;
+        }
+        s32 plus = findChar(buf, 43, 0, len);
+        s32 minus = findChar(buf, 45, 0, len);
+        s32 sep = -1;
+        bool neg = false;
+        if (plus >= 0) { sep = plus; }
+        if (minus >= 0 && (sep < 0 || minus < sep)) { sep = minus; neg = true; }
+        if (sep >= 0) {
+            s32 rl = sep;
+            while (rl > 0 && isSpace(chAt(buf, rl - 1))) { rl = rl - 1; }
+            char[] rname = sliceCStr(buf, 0, rl);
+            if (!this.regCode(rname)) { return false; }
+            s32 rc = this.regOutCode;
+            s32 dv = sep + 1;
+            while (dv < len && isSpace(chAt(buf, dv))) { dv = dv + 1; }
+            if (neg && dv < len && chAt(buf, dv) == 45) { dv = dv + 1; }
+            while (dv < len && isSpace(chAt(buf, dv))) { dv = dv + 1; }
+            if (!neg) {
+                s32 tl = 0;
+                s32 te = dv;
+                while (te < len && chAt(buf, te) != 43 && chAt(buf, te) != 45 && !isSpace(chAt(buf, te))) {
+                    te = te + 1;
+                    tl = tl + 1;
+                }
+                if (tl > 0) {
+                    char[] tok = sliceCStr(buf, dv, dv + tl);
+                    s32 star = findChar(tok, 42, 0, tl);
+                    s32 sc = 1;
+                    char[] rn = dupCStr(tok);
+                    if (star >= 0) {
+                        char[] scs = sliceCStr(tok, star + 1, tl);
+                        sc = (s32)parseDec(scs);
+                        rn = sliceCStr(tok, 0, star);
+                    }
+                    if (this.regCode(rn)) {
+                        s32 idx = this.regOutCode;
+                        o.base = rc;
+                        o.disp = 0;
+                        o.index = idx;
+                        if (sc == 2 || sc == 4 || sc == 8) { o.scale = sc; } else { o.scale = 1; }
+                        s32 rest = dv + tl;
+                        while (rest < len && isSpace(chAt(buf, rest))) { rest = rest + 1; }
+                        if (rest < len && (chAt(buf, rest) == 43 || chAt(buf, rest) == 45)) {
+                            bool n2 = chAt(buf, rest) == 45;
+                            rest = rest + 1;
+                            while (rest < len && isSpace(chAt(buf, rest))) { rest = rest + 1; }
+                            char[] ds = sliceCStr(buf, rest, len);
+                            o.disp = parseDec(ds);
+                            if (n2) { o.disp = 0 - o.disp; }
+                        }
+                        return true;
+                    }
+                }
+            }
+            o.base = rc;
+            char[] ds = sliceCStr(buf, dv, len);
+            o.disp = parseDec(ds);
+            if (neg) { o.disp = 0 - o.disp; }
+            return true;
+        }
+        if (this.regCode(buf)) {
+            o.base = this.regOutCode;
+            o.disp = 0;
+            return true;
+        }
+        o.isRip = true;
+        o.sym = dupCStr(buf);
+        return true;
+    }
+
+    /* 操作数解析：立即数、寄存器、[内存]、裸符号 */
+    public bool parseOper(char[] s, Oper& o) {
+        o.reset();
+        s32 n = slen(s);
+        s32 i = 0;
+        while (i < n && isSpace(chAt(s, i))) { i = i + 1; }
+        if (i >= n) { return false; }
+        if (chAt(s, i) == 36 && i + 1 < n && (isDigit(chAt(s, i + 1)) || chAt(s, i + 1) == 45)) {
+            i = i + 1;
+            while (i < n && isSpace(chAt(s, i))) { i = i + 1; }
+        }
+        s32 c = chAt(s, i);
+        if (c == 45 || isDigit(c)) {
+            bool neg = c == 45;
+            s32 ds = i;
+            if (neg) { ds = ds + 1; }
+            s32 base = 10;
+            if (ds + 1 < n && chAt(s, ds) == 48 && (chAt(s, ds + 1) == 120 || chAt(s, ds + 1) == 88)) {
+                base = 16;
+                ds = ds + 2;
+            } else if (ds + 1 < n && chAt(s, ds) == 48 && (chAt(s, ds + 1) == 98 || chAt(s, ds + 1) == 66)) {
+                base = 2;
+                ds = ds + 2;
+            }
+            u64 uv = this.parseMag(s, ds, base);
+            if (neg) { uv = (u64)0 - uv; }
+            o.type = otImm();
+            o.imm = (s64)uv;
+            return true;
+        }
+        if (c == 91) {
+            s32 r = findChar(s, 93, i + 1, n);
+            if (r < 0) { return false; }
+            char[] inner = sliceCStr(s, i + 1, r);
+            return this.parseMem(inner, o);
+        }
+        s32 te = i;
+        while (te < n && !isSpace(chAt(s, te)) && chAt(s, te) != 44) { te = te + 1; }
+        char[] tok = sliceCStr(s, i, te);
+        s32 tl = slen(tok);
+        if (tl >= 4 && tok[0] == 'x' && tok[1] == 'm' && tok[2] == 'm' && isDigit(chAt(tok, 3))) {
+            char[] num = sliceCStr(tok, 3, tl);
+            s64 v = parseDec(num);
+            if (v >= 0 && v <= 15) { o.type = otXmm(); o.reg = (s32)v; return true; }
+            return false;
+        }
+        if (tl >= 4 && tok[0] == 'y' && tok[1] == 'm' && tok[2] == 'm' && isDigit(chAt(tok, 3))) {
+            char[] num = sliceCStr(tok, 3, tl);
+            s64 v = parseDec(num);
+            if (v >= 0 && v <= 15) { o.type = otYmm(); o.reg = (s32)v; return true; }
+            return false;
+        }
+        if (tl >= 3 && tok[0] == 'c' && tok[1] == 'r' && isDigit(chAt(tok, 2))) {
+            char[] num = sliceCStr(tok, 2, tl);
+            s64 v = parseDec(num);
+            if (v >= 0 && v <= 15) { o.type = otCr(); o.reg = (s32)v; o.size = 8; return true; }
+        }
+        if (eqC(tok, "es")) { o.type = otSeg(); o.reg = 0; o.size = 2; return true; }
+        if (eqC(tok, "cs")) { o.type = otSeg(); o.reg = 1; o.size = 2; return true; }
+        if (eqC(tok, "ss")) { o.type = otSeg(); o.reg = 2; o.size = 2; return true; }
+        if (eqC(tok, "ds")) { o.type = otSeg(); o.reg = 3; o.size = 2; return true; }
+        if (eqC(tok, "fs")) { o.type = otSeg(); o.reg = 4; o.size = 2; return true; }
+        if (eqC(tok, "gs")) { o.type = otSeg(); o.reg = 5; o.size = 2; return true; }
+        if (this.regCode(tok)) {
+            o.type = otReg();
+            o.reg = this.regOutCode;
+            o.size = this.regOutSize;
+            return true;
+        }
+        o.type = otSym();
+        o.sym = dupCStr(tok);
+        return true;
+    }
+
+    /* 剥离宽度前缀，ptrWidth 置宽度 */
+    public char[] stripPtr(char[] s) {
+        this.ptrWidth = 0;
+        this.ptrLen = 0;
+        s32 n = slen(s);
+        s32 i = 0;
+        while (i < n && isSpace(chAt(s, i))) { i = i + 1; }
+        if (startsWithLit(s, i, "ymmword ptr ")) { this.ptrWidth = 32; this.ptrLen = 12; }
+        else if (startsWithLit(s, i, "xmmword ptr ")) { this.ptrWidth = 16; this.ptrLen = 12; }
+        else if (startsWithLit(s, i, "oword ptr ")) { this.ptrWidth = 16; this.ptrLen = 10; }
+        else if (startsWithLit(s, i, "ymmword ")) { this.ptrWidth = 32; this.ptrLen = 8; }
+        else if (startsWithLit(s, i, "qword ptr ")) { this.ptrWidth = 8; this.ptrLen = 10; }
+        else if (startsWithLit(s, i, "dword ptr ")) { this.ptrWidth = 4; this.ptrLen = 10; }
+        else if (startsWithLit(s, i, "word ptr ")) { this.ptrWidth = 2; this.ptrLen = 9; }
+        else if (startsWithLit(s, i, "byte ptr ")) { this.ptrWidth = 1; this.ptrLen = 9; }
+        else if (startsWithLit(s, i, "qword ")) { this.ptrWidth = 8; this.ptrLen = 6; }
+        else if (startsWithLit(s, i, "byte ")) { this.ptrWidth = 1; this.ptrLen = 5; }
+        if (this.ptrWidth == 0) { return s; }
+        return sliceCStr(s, i + this.ptrLen, n);
+    }
+
+    public bool parseOne(char[] raw, Oper& o) {
+        char[] rem = this.stripPtr(raw);
+        if (!this.parseOper(rem, o)) { return false; }
+        if (o.type == otMem() && this.ptrWidth != 0) { o.size = this.ptrWidth; }
+        return true;
+    }
+
+    /* 按首个逗号切操作数；返回 0 正常 / 1..4 第 n 个操作数解析失败 */
+    public s32 parseOperands(char[] rest) {
+        this.has2 = false;
+        this.has3 = false;
+        this.has4 = false;
+        Oper& oa = this.oa;
+        Oper& ob = this.ob;
+        Oper& oc = this.oc;
+        Oper& od = this.od;
+        oa.reset();
+        ob.reset();
+        oc.reset();
+        od.reset();
+        s32 n = slen(rest);
+        s32 cm1 = findChar(rest, 44, 0, n);
+        char[] pa = sliceCStr(rest, 0, n);
+        if (cm1 >= 0) { pa = sliceCStr(rest, 0, cm1); }
+        if (!this.parseOne(pa, oa)) { return 1; }
+        if (cm1 >= 0) {
+            this.has2 = true;
+            char[] pb = sliceCStr(rest, cm1 + 1, n);
+            if (!this.parseOne(pb, ob)) { return 2; }
+            s32 cm2 = findChar(rest, 44, cm1 + 1, n);
+            if (cm2 >= 0) {
+                this.has3 = true;
+                s32 cm3 = findChar(rest, 44, cm2 + 1, n);
+                char[] p3 = sliceCStr(rest, cm2 + 1, n);
+                if (cm3 >= 0) { p3 = sliceCStr(rest, cm2 + 1, cm3); }
+                else { p3 = sliceCStr(rest, cm2 + 1, n); }
+                if (!this.parseOne(p3, oc)) { return 3; }
+                if (cm3 >= 0) {
+                    this.has4 = true;
+                    char[] p4 = sliceCStr(rest, cm3 + 1, n);
+                    if (!this.parseOne(p4, od)) { return 4; }
+                }
+            }
+        }
+        if (oa.type == otReg() && this.has2 && ob.type == otMem() && ob.size == 0) {
+            ob.size = oa.size;
+        }
+        if (oa.type == otMem() && this.has2 && ob.type == otReg() && oa.size == 0) {
+            oa.size = ob.size;
+        }
+        if (oa.type == otMem() && !this.has2 && oa.size == 0) {
+            oa.size = 8;
+        }
+        return 0;
+    }
+
+    /* ----- 编码辅助 ----- */
+
+    public void put8(s32 v) { this.outBuf.put((char)(v & 255)); }
+
+    public void outRel(s64 rel) {
+        this.outBuf.putU64((u64)rel, 4);
+    }
+
+    public void outImmLe(s64 v, s32 n) {
+        if (n > 4) { n = 4; }
+        this.outBuf.putU64((u64)v, n);
+    }
+
+    public void outImm64(s64 v) {
+        this.outBuf.putU64((u64)v, 8);
+    }
+
+    public bool byteRegNeedsRex(Oper& o) {
+        return o.type == otReg() && o.size == 1 && o.reg >= 4;
+    }
+
+    public s32 bw(bool b) { if (b) { return 1; } return 0; }
+
+    public void emitRex(s32 w, Oper& regop, Oper& rmop) {
+        s32 r = 0;
+        s32 b = 0;
+        s32 x = 0;
+        if ((regop.type == otReg() || regop.type == otXmm() || regop.type == otCr()) && regop.reg >= 8) {
+            r = 1;
+        }
+        {
+            if ((rmop.type == otReg() || rmop.type == otXmm()) && rmop.reg >= 8) {
+                b = 1;
+            } else if (rmop.type != otXmm() && rmop.type != otReg()) {
+                if (rmop.base >= 8) { b = 1; }
+                if (rmop.index >= 8) { x = 1; }
+            }
+        }
+        s32 v = 64;
+        if (w != 0) { v = v | 8; }
+        if (r != 0) { v = v | 4; }
+        if (x != 0) { v = v | 2; }
+        if (b != 0) { v = v | 1; }
+        if (v != 64 || this.byteRegNeedsRex(regop) || this.byteRegNeedsRex(rmop)) {
+            this.put8(v);
+        }
+    }
+
+    public void encMem(Oper& m, s32 regf) {
+        regf = regf & 7;
+        if (m.isRip) {
+            this.put8((0 << 6) | (regf << 3) | 5);
+            this.emitRel32Sym(m.sym, 2, this.ripTail);
+            return;
+        }
+        if (m.disp < (s64)0 - (s64)2147483648 || m.disp > (s64)2147483647) {
+            this.failLit("displacement does not fit in 32 bits");
+            return;
+        }
+        s32 base = m.base;
+        s64 disp = m.disp;
+        if (m.index >= 0) {
+            s32 mod = 0;
+            if (base == 5 && disp == 0) { mod = 1; }
+            else if (disp == 0) { mod = 0; }
+            else if (disp >= -128 && disp <= 127) { mod = 1; }
+            else { mod = 2; }
+            this.put8((mod << 6) | (regf << 3) | 4);
+            s32 sc = 0;
+            if (m.scale == 8) { sc = 3; }
+            else if (m.scale == 4) { sc = 2; }
+            else if (m.scale == 2) { sc = 1; }
+            this.put8((sc << 6) | ((m.index & 7) << 3) | (base & 7));
+            if (mod == 1) { this.put8((s32)(disp & 255)); }
+            else if (mod == 2) { this.outRel(disp); }
+            return;
+        }
+        if ((base & 7) == 4) {
+            s32 mod = 0;
+            if (disp == 0) { mod = 0; }
+            else if (disp >= -128 && disp <= 127) { mod = 1; }
+            else { mod = 2; }
+            this.put8((mod << 6) | (regf << 3) | 4);
+            this.put8(36);
+            if (mod == 1) { this.put8((s32)(disp & 255)); }
+            else if (mod == 2) { this.outRel(disp); }
+            return;
+        }
+        s32 mod = 0;
+        if (base == 5 && disp == 0) { mod = 1; disp = 0; }
+        else if (disp == 0) { mod = 0; }
+        else if (disp >= -128 && disp <= 127) { mod = 1; }
+        else { mod = 2; }
+        this.put8((mod << 6) | (regf << 3) | (base & 7));
+        if (mod == 1) { this.put8((s32)(disp & 255)); }
+        else if (mod == 2) { this.outRel(disp); }
+    }
+
+    public void encRm(s32 regf, Oper& o) {
+        if (o.type == otReg() || o.type == otXmm() || o.type == otYmm()) {
+            this.put8((3 << 6) | ((regf & 7) << 3) | (o.reg & 7));
+        } else {
+            this.encMem(o, regf);
+        }
+    }
+
+    public void emitRel32Sym(char[] name, s32 reltype, s32 tail) {
+        u64 p = this.secs[this.cur].base + (u64)this.outBuf.n;
+        u64 t = this.symAddr(name);
+        u64 diff = t - (p + (u64)4 + (u64)tail);
+        this.outRel((s64)diff);
+    }
+
+    public void imm32Check(char[] op, s64 v) {
+        if (v >= (s64)0 - (s64)2147483648 && v <= (s64)2147483647) { return; }
+        this.failImm(op, v, 32);
+    }
+
+    public void imm8Check(char[] op, s64 v) {
+        if (v >= 0 && v <= 255) { return; }
+        this.failImm(op, v, 8);
+    }
+
+    /* ----- 分词 ----- */
+
+    public char[] tokStr(char[] s, s32[] offs, s32[] lens, s32 k) {
+        return sliceCStr(s, offs[k], offs[k] + lens[k]);
+    }
+
+    public s32 tokenize(char[] line, s32 start, s32[] offs, s32[] lens) {
+        s32 n = slen(line);
+        s32 i = start;
+        s32 nt = 0;
+        while (i < n && nt < 12) {
+            while (i < n && (isSpace(chAt(line, i)) || chAt(line, i) == 44)) { i = i + 1; }
+            if (i >= n) { break; }
+            s32 st = i;
+            s32 depth = 0;
+            while (i < n) {
+                s32 c = chAt(line, i);
+                if (isSpace(c) && depth == 0) { break; }
+                if (c == 44) { break; }
+                if (c == 91) { depth = depth + 1; }
+                else if (c == 93) { depth = depth - 1; }
+                i = i + 1;
+            }
+            s32 L = i - st;
+            if (L > 255) { L = 255; }
+            offs[nt] = st;
+            lens[nt] = L;
+            nt = nt + 1;
+        }
+        return nt;
+    }
+
+    /* ----- 一行处理 ----- */
+
+    public bool processLine(char[] line) {
+        s32 ln = slen(line);
+        if (!this.blockComment) {
+            s32 lp = 0;
+            while (lp < ln && (chAt(line, lp) == 32 || chAt(line, lp) == 9 || chAt(line, lp) == 13)) { lp = lp + 1; }
+            if (lp + 1 < ln && chAt(line, lp) == 47 && chAt(line, lp + 1) == 47) { return true; }
+        }
+        ABuf clean = new ABuf(ln + 8);
+        s32 i = 0;
+        bool q = false;
+        while (i < ln) {
+            s32 c = chAt(line, i);
+            if (this.blockComment) {
+                if (c == 42 && i + 1 < ln && chAt(line, i + 1) == 47) {
+                    this.blockComment = false;
+                    i = i + 2;
+                    continue;
+                }
+                i = i + 1;
+                continue;
+            }
+            if (q) {
+                clean.put(line[i]);
+                if (c == 92 && i + 1 < ln) {
+                    clean.put(line[i + 1]);
+                    i = i + 2;
+                    continue;
+                }
+                if (c == 34) { q = false; }
+                i = i + 1;
+                continue;
+            }
+            if (c == 34) {
+                q = true;
+                clean.put(line[i]);
+                i = i + 1;
+                continue;
+            }
+            if (c == 47 && i + 1 < ln && chAt(line, i + 1) == 42) {
+                this.blockComment = true;
+                i = i + 2;
+                continue;
+            }
+            if (c == 35) { break; }
+            clean.put(line[i]);
+            i = i + 1;
+        }
+        char[] buf = clean.toCStr();
+        s32 bn = slen(buf);
+        ABuf seg = new ABuf(64);
+        bool q2 = false;
+        s32 depth = 0;
+        s32 j = 0;
+        while (true) {
+            bool split = false;
+            if (j >= bn) {
+                split = true;
+            } else {
+                s32 c = chAt(buf, j);
+                if (c == 59 && !q2 && depth == 0) { split = true; }
+                if (!split) {
+                    if (q2) {
+                        seg.put(buf[j]);
+                        if (c == 92 && j + 1 < bn) {
+                            seg.put(buf[j + 1]);
+                            j = j + 2;
+                            continue;
+                        }
+                        if (c == 34) { q2 = false; }
+                        j = j + 1;
+                        continue;
+                    }
+                    if (c == 34) {
+                        q2 = true;
+                        seg.put(buf[j]);
+                        j = j + 1;
+                        continue;
+                    }
+                    if (c == 91) { depth = depth + 1; }
+                    else if (c == 93 && depth > 0) { depth = depth - 1; }
+                    seg.put(buf[j]);
+                    j = j + 1;
+                    continue;
+                }
+            }
+            char[] s = seg.toCStr();
+            s32 t = 0;
+            while (s[t] != 0 && isSpace(chAt(s, t))) { t = t + 1; }
+            if (s[t] != 0) {
+                this.immOverflow = false;
+                char[] one = sliceCStr(s, t, slen(s));
+                this.processLineInner(one);
+                if (this.hasErr) { return false; }
+                if (this.immOverflow) {
+                    this.failLit("immediate exceeds 64 bits");
+                    return false;
+                }
+            }
+            seg = new ABuf(64);
+            if (j >= bn) { break; }
+            j = j + 1;
+            depth = 0;
+            q2 = false;
+        }
+        return true;
+    }
+
+    /* ----- 伪指令 ----- */
+
+    public void handleDirective(char[] s, s32 nt, s32[] offs, s32[] lens) {
+        char[] t0 = this.tokStr(s, offs, lens, 0);
+        if (eqC(t0, ".file")) { return; }
+        if (eqC(t0, ".loc")) {
+            this.failLit("debug directives unsupported");
+            return;
+        }
+        if (eqC(t0, ".section")) {
+            if (nt < 2) {
+                this.failText("unknown directive ", t0, "");
+                return;
+            }
+            char[] nm = this.tokStr(s, offs, lens, 1);
+            bool haveFlags = false;
+            s32 flags = 0;
+            bool haveType = false;
+            bool nobits = false;
+            s32 ti = 2;
+            if (nt >= 3) {
+                char[] t2 = this.tokStr(s, offs, lens, 2);
+                if (chAt(t2, 0) != 64) {
+                    haveFlags = true;
+                    s32 fs = 0;
+                    s32 fl = slen(t2);
+                    if (fs < fl && chAt(t2, fs) == 34) { fs = fs + 1; }
+                    while (fs < fl && chAt(t2, fs) != 34) {
+                        s32 fc = chAt(t2, fs);
+                        if (fc == 97) { flags = flags | 2; }
+                        else if (fc == 119) { flags = flags | 1; }
+                        else if (fc == 120) { flags = flags | 4; }
+                        else {
+                            this.failText("unsupported section flag in '", nm, "'");
+                            return;
+                        }
+                        fs = fs + 1;
+                    }
+                    ti = 3;
+                }
+            }
+            if (nt > ti) {
+                char[] ts = this.tokStr(s, offs, lens, ti);
+                s32 p = 0;
+                if (chAt(ts, 0) == 64) { p = 1; }
+                char[] tn = sliceCStr(ts, p, slen(ts));
+                if (eqC(tn, "nobits")) { haveType = true; nobits = true; }
+                else if (eqC(tn, "progbits")) { haveType = true; nobits = false; }
+                else {
+                    this.failText("unsupported section type '", tn, "'");
+                    return;
+                }
+            }
+            s32 idx = this.findSection(nm);
+            if (idx >= 0) {
+                if (haveFlags && this.secs[idx].flags != flags) {
+                    this.failText("section flags conflict in '", nm, "'");
+                    return;
+                }
+                if (haveType && this.secs[idx].nobits != nobits) {
+                    this.failText("section type conflict in '", nm, "'");
+                    return;
+                }
+                this.cur = idx;
+                return;
+            }
+            s32 dflags = 0;
+            bool dnobits = false;
+            u64 dalign = 8;
+            if (eqC(nm, ".text") || startsWithLit(nm, 0, ".text.")) { dflags = 6; dalign = 16; }
+            else if (eqC(nm, ".rodata") || startsWithLit(nm, 0, ".rodata.")) { dflags = 2; }
+            else if (eqC(nm, ".bss") || startsWithLit(nm, 0, ".bss.")) { dflags = 3; dnobits = true; }
+            else if (eqC(nm, ".data") || startsWithLit(nm, 0, ".data.")) { dflags = 3; }
+            else { dflags = 3; }
+            if (!haveFlags) { flags = dflags; }
+            if (!haveType) { nobits = dnobits; }
+            if ((flags & 4) != 0 && dalign < 16) { dalign = 16; }
+            s32 ni = this.addCustomSection(nm, flags, nobits, dalign);
+            if (ni >= 0) { this.cur = ni; }
+            return;
+        }
+        if (eqC(t0, ".intel_syntax")) { return; }
+        if (eqC(t0, ".globl") || eqC(t0, ".global")) {
+            if (nt >= 2) {
+                char[] nm = this.tokStr(s, offs, lens, 1);
+                this.globSym(nm);
+            }
+            return;
+        }
+        if (eqC(t0, ".weak")) {
+            if (nt >= 2) {
+                char[] nm = this.tokStr(s, offs, lens, 1);
+                this.weakSym(nm);
+            }
+            return;
+        }
+        if (eqC(t0, ".p2align") || eqC(t0, ".align")) {
+            if (nt >= 2) {
+                char[] t1 = this.tokStr(s, offs, lens, 1);
+                s32 pow = (s32)parseDec(t1);
+                if (pow < 0 || pow > 16) {
+                    this.failText("unsupported alignment ", t1, "");
+                    return;
+                }
+                u64 al = (u64)1 << (u64)pow;
+                if (al > this.secs[this.cur].align) { this.secs[this.cur].align = al; }
+                s32 rem = this.outBuf.n % (s32)al;
+                if (rem != 0) { this.outBuf.zeros((s32)al - rem); }
+            }
+            return;
+        }
+        if (eqC(t0, ".zero")) {
+            if (nt >= 2) {
+                char[] t1 = this.tokStr(s, offs, lens, 1);
+                s32 m = (s32)parseDec(t1);
+                if (m > 0) { this.outBuf.zeros(m); }
+            }
+            return;
+        }
+        if (eqC(t0, ".byte")) {
+            if (nt >= 2) {
+                char[] t1 = this.tokStr(s, offs, lens, 1);
+                s64 v = parseDec(t1);
+                this.outBuf.put((char)((s32)v & 255));
+            }
+            return;
+        }
+        if (eqC(t0, ".asciz") || eqC(t0, ".string") || eqC(t0, ".ascii")) {
+            s32 sn = slen(s);
+            s32 q = findChar(s, 34, 0, sn);
+            if (q < 0) {
+                this.failText("expected string literal after ", t0, "");
+                return;
+            }
+            s32 sp = q + 1;
+            while (sp < sn && chAt(s, sp) != 34) {
+                s32 c = chAt(s, sp);
+                if (c == 92 && sp + 1 < sn) {
+                    sp = sp + 1;
+                    s32 e = chAt(s, sp);
+                    if (e == 110) { c = 10; }
+                    else if (e == 116) { c = 9; }
+                    else if (e == 114) { c = 13; }
+                    else if (e == 48) { c = 0; }
+                    else if (e == 92) { c = 92; }
+                    else if (e == 34) { c = 34; }
+                    else if (e == 39) { c = 39; }
+                    else if (e == 120) {
+                        s32 v = 0;
+                        s32 k = 0;
+                        while (k < 2 && sp + 1 < sn && isHex(chAt(s, sp + 1))) {
+                            sp = sp + 1;
+                            s32 hd = digitVal(chAt(s, sp));
+                            v = v * 16 + hd;
+                            k = k + 1;
+                        }
+                        c = v;
+                    } else { c = e; }
+                }
+                this.outBuf.put((char)(c & 255));
+                sp = sp + 1;
+            }
+            this.outBuf.put((char)0);
+            return;
+        }
+        if (eqC(t0, ".quad")) {
+            if (nt >= 2) {
+                char[] t1 = this.tokStr(s, offs, lens, 1);
+                s32 c0 = chAt(t1, 0);
+                if (isDigit(c0) || c0 == 45) {
+                    s64 v = parseDec(t1);
+                    this.outBuf.putU64((u64)v, 8);
+                } else {
+                    u64 v = this.symAddr(t1);
+                    this.outBuf.putU64(v, 8);
+                }
+            }
+            return;
+        }
+        if (eqC(t0, ".double")) {
+            this.failLit("unsupported directive .double");
+            return;
+        }
+        this.failText("unknown directive ", t0, "");
+    }
+
+    /* ----- 指令分发 ----- */
+
+    public void processLineInner(char[] s0) {
+        Oper& none = this.none;
+        if (this.real) {
+            ABuf& nb = this.secs[this.cur].dat;
+            this.outBuf = nb;
+        } else {
+            ABuf& nc = this.secs[this.cur].cnt;
+            this.outBuf = nc;
+        }
+        Oper& oa = this.oa;
+        Oper& ob = this.ob;
+        s32 n0 = slen(s0);
+        s32 start = 0;
+        while (start < n0 && isSpace(chAt(s0, start))) { start = start + 1; }
+        if (start >= n0) { return; }
+        char[] s = sliceCStr(s0, start, n0);
+        s32 n = slen(s);
+        if (chAt(s, 0) == 35) { return; }
+        s32 colon = findChar(s, 58, 0, n);
+        if (colon >= 0 && (colon == 0 || !isSpace(chAt(s, colon - 1)))) {
+            s32 q = colon + 1;
+            while (q < n && isSpace(chAt(s, q))) { q = q + 1; }
+            if (q >= n) {
+                s32 L = colon;
+                while (L > 0 && isSpace(chAt(s, L - 1))) { L = L - 1; }
+                if (L > 0 && L < 256) {
+                    char[] nm = sliceCStr(s, 0, L);
+                    this.defSym(nm, this.here(), this.cur);
+                }
+                return;
+            }
+        }
+        s32[] offs = new s32[12];
+        s32[] lens = new s32[12];
+        s32 nt = this.tokenize(s, 0, offs, lens);
+        if (nt == 0) { return; }
+        char[] op = this.tokStr(s, offs, lens, 0);
+        if (chAt(op, 0) == 46) {
+            this.handleDirective(s, nt, offs, lens);
+            return;
+        }
+        if (eqC(op, "lock")) {
+            s32 rs0 = offs[0] + lens[0];
+            while (rs0 < n && isSpace(chAt(s, rs0))) { rs0 = rs0 + 1; }
+            if (rs0 >= n) {
+                this.failLit("missing instruction after lock");
+                return;
+            }
+            this.outBuf.put((char)240);
+            char[] sub = sliceCStr(s, rs0, n);
+            this.processLineInner(sub);
+            return;
+        }
+        s32 restStart = offs[0] + lens[0];
+        while (restStart < n && isSpace(chAt(s, restStart))) { restStart = restStart + 1; }
+        char[] rest = sliceCStr(s, restStart, n);
+        /* 无操作数指令 */
+        if (eqC(op, "mfence")) { this.put8(15); this.put8(174); this.put8(240); return; }
+        if (eqC(op, "pause")) { this.put8(243); this.put8(144); return; }
+        if (eqC(op, "lfence")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(174); this.put8(232); return; }
+        if (eqC(op, "sfence")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(174); this.put8(248); return; }
+        if (eqC(op, "ud2")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(15); this.put8(11); return; }
+        if (eqC(op, "int3")) { if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; } this.put8(204); return; }
+        if (eqC(op, "cdq")) { this.put8(153); return; }
+        if (eqC(op, "cqo")) { this.put8(72); this.put8(153); return; }
+        if (eqC(op, "cwde")) { this.put8(152); return; }
+        if (eqC(op, "cdqe")) { this.put8(72); this.put8(152); return; }
+        if (eqC(op, "cwd")) { this.put8(102); this.put8(153); return; }
+        if (eqC(op, "ret")) { this.put8(195); return; }
+        if (eqC(op, "leave")) { this.put8(201); return; }
+        if (eqC(op, "hlt")) { this.put8(244); return; }
+        if (eqC(op, "syscall")) { this.put8(15); this.put8(5); return; }
+        if (eqC(op, "sysret") || eqC(op, "sysretq")) { this.put8(72); this.put8(15); this.put8(7); return; }
+        if (eqC(op, "iretq")) { this.put8(72); this.put8(207); return; }
+        if (eqC(op, "pushfq")) { this.put8(156); return; }
+        if (eqC(op, "popfq")) { this.put8(157); return; }
+        if (eqC(op, "rdmsr")) { this.put8(15); this.put8(50); return; }
+        if (eqC(op, "wrmsr")) { this.put8(15); this.put8(48); return; }
+        if (eqC(op, "cpuid")) { this.put8(15); this.put8(162); return; }
+        if (eqC(op, "rdtsc")) { this.put8(15); this.put8(49); return; }
+        if (eqC(op, "cli")) { this.put8(250); return; }
+        if (eqC(op, "sti")) { this.put8(251); return; }
+        if (eqC(op, "swapgs")) { this.put8(15); this.put8(1); this.put8(248); return; }
+        if (slen(rest) == 0) {
+            this.failText("missing operand for ", op, "");
+            return;
+        }
+        s32 pr = this.parseOperands(rest);
+        if (pr == 1) { this.failText("bad operand in '", op, "'"); return; }
+        if (pr == 2) { this.failText("bad operand2 in '", op, "'"); return; }
+        if (pr == 3) { this.failText("bad operand3 in '", op, "'"); return; }
+        if (pr == 4) { this.failText("bad operand4 in '", op, "'"); return; }
+        if (eqC(op, "mov")) { this.instMov(op); return; }
+        if (eqC(op, "movzx")) { this.instMovzx(); return; }
+        if (eqC(op, "movsx") || eqC(op, "movsxd")) { this.instMovsx(op); return; }
+        if (eqC(op, "lea")) { this.instLea(); return; }
+        if (eqC(op, "xadd")) { this.instXadd("xadd"); return; }
+        if (eqC(op, "xchg")) { this.instXadd("xchg"); return; }
+        if (eqC(op, "cmpxchg")) { this.instXadd("cmpxchg"); return; }
+        if (eqC(op, "add")) { this.instAlu(0, 0, op); return; }
+        if (eqC(op, "or")) { this.instAlu(8, 1, op); return; }
+        if (eqC(op, "and")) { this.instAlu(32, 4, op); return; }
+        if (eqC(op, "sub")) { this.instAlu(40, 5, op); return; }
+        if (eqC(op, "xor")) { this.instAlu(48, 6, op); return; }
+        if (eqC(op, "cmp")) { this.instAlu(56, 7, op); return; }
+        if (eqC(op, "test")) { this.instTest(op); return; }
+        if (eqC(op, "idiv") || eqC(op, "div") || eqC(op, "neg") || eqC(op, "not") || eqC(op, "mul")) {
+            this.instUnary(op);
+            return;
+        }
+        if (eqC(op, "imul")) {
+            if (this.has2) { this.instImul(op); }
+            else { this.instUnary(op); }
+            return;
+        }
+        if (eqC(op, "inc") || eqC(op, "dec")) { this.instIncDec(op); return; }
+        if (eqC(op, "shl") || eqC(op, "shr") || eqC(op, "sar") || eqC(op, "sal") || eqC(op, "rol") || eqC(op, "ror")) {
+            this.instShift(op);
+            return;
+        }
+        if (eqC(op, "push")) { this.instPush(); return; }
+        if (eqC(op, "pop")) { this.instPop(); return; }
+        if (eqC(op, "call")) { this.instCall(); return; }
+        if (eqC(op, "jmp")) { this.instJmp(); return; }
+        if (chAt(op, 0) == 106 && slen(op) > 1) {
+            s32 cc = ccCode(op, 1);
+            if (cc >= 0) {
+                this.put8(15);
+                this.put8(128 | cc);
+                this.emitRel32Sym(oa.sym, 2, 0);
+                return;
+            }
+        }
+        if (startsWithLit(op, 0, "set") && slen(op) > 3) {
+            s32 cc = ccCode(op, 3);
+            if (cc >= 0) {
+                if (oa.type != otReg() && oa.type != otMem()) {
+                    this.failLit("setcc requires a register or memory operand");
+                    return;
+                }
+                this.emitRex(0, none, oa);
+                this.put8(15);
+                this.put8(144 | cc);
+                this.encRm(0, oa);
+                return;
+            }
+        }
+        if (startsWithLit(op, 0, "cmov") && slen(op) > 4) {
+            s32 cc = ccCode(op, 4);
+            if (cc >= 0) {
+                if (!this.has2 || this.has3 || oa.type != otReg() || (ob.type != otReg() && ob.type != otMem())
+                    || (oa.size != 2 && oa.size != 4 && oa.size != 8)) {
+                    this.failText("cmovcc requires r16/r32/r64, r/m for ", op, "");
+                    return;
+                }
+                if (oa.size == 2) { this.put8(102); }
+                this.emitRex(this.bw(oa.size == 8), oa, ob);
+                this.put8(15);
+                this.put8(64 | cc);
+                this.encRm(oa.reg, ob);
+                return;
+            }
+        }
+        this.failText("unknown instruction ", op, "");
+    }
+
+    /* ----- 指令编码 ----- */
+
+    public void instMov(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        if (a.type == otSeg() || (this.has2 && b.type == otSeg())) {
+            this.failLit("mov segment-register operands unsupported");
+            return;
+        }
+        if (a.type == otCr() || (this.has2 && b.type == otCr())) {
+            this.failLit("mov control-register operands unsupported");
+            return;
+        }
+        if (a.type == otReg() && a.size == 0) { a.size = 8; }
+        if (this.has2 && b.type == otReg() && b.size == 0) {
+            if (a.size != 0) { b.size = a.size; } else { b.size = 8; }
+        }
+        if (this.has2 && b.type == otImm()) {
+            s64 v = b.imm;
+            if (a.type == otReg()) {
+                if (a.size == 1) {
+                    this.emitRex(0, none, a);
+                    this.put8(176 | (a.reg & 7));
+                    this.outImmLe(v, 1);
+                } else if (a.size == 2) {
+                    this.put8(102);
+                    this.emitRex(0, none, a);
+                    this.put8(184 | (a.reg & 7));
+                    this.outImmLe(v, 2);
+                } else if (a.size == 4) {
+                    this.emitRex(0, none, a);
+                    this.put8(184 | (a.reg & 7));
+                    this.outImmLe(v, 4);
+                } else if (v >= (s64)0 - (s64)2147483648 && v <= (s64)2147483647) {
+                    this.emitRex(1, none, a);
+                    this.put8(199);
+                    this.encRm(0, a);
+                    this.outImmLe(v, 4);
+                } else {
+                    this.emitRex(1, none, a);
+                    this.put8(184 | (a.reg & 7));
+                    this.outImm64(v);
+                }
+            } else {
+                s32 sz = 8;
+                if (a.size != 0) { sz = a.size; }
+                if (sz == 2) { this.put8(102); }
+                this.emitRex(this.bw(sz == 8), none, a);
+                if (sz == 1) { this.put8(198); } else { this.put8(199); }
+                this.ripTail = 4;
+                if (sz == 1) { this.ripTail = 1; }
+                else if (sz == 2) { this.ripTail = 2; }
+                this.encRm(0, a);
+                this.ripTail = 0;
+                if (sz == 1 || sz == 2 || sz == 4) {
+                    this.outImmLe(v, sz);
+                } else {
+                    char[] nmm = dupLit("mov [mem], imm");
+                    this.imm32Check(nmm, v);
+                    this.outImmLe(v, 4);
+                }
+            }
+            return;
+        }
+        if (this.has2 && b.type == otReg()) {
+            s32 sz = 8;
+            if (a.type == otReg() && a.size != 0) { sz = a.size; }
+            else if (a.type == otMem()) { sz = a.size; }
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), b, a);
+            if (sz == 1) { this.put8(136); } else { this.put8(137); }
+            this.encRm(b.reg, a);
+            return;
+        }
+        if (this.has2 && a.type == otReg() && (b.type == otMem() || b.type == otXmm())) {
+            s32 sz = 8;
+            if (a.size != 0) { sz = a.size; }
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), a, b);
+            if (sz == 1) { this.put8(138); } else { this.put8(139); }
+            this.encRm(a.reg, b);
+            return;
+        }
+        this.failLit("unknown mov operands");
+    }
+
+    public void instMovzx() {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        s32 sz = 1;
+        if (b.type == otMem() && b.size != 0) { sz = b.size; }
+        else if (b.type == otReg()) { sz = b.size; }
+        this.emitRex(this.bw(a.size == 8), a, b);
+        this.put8(15);
+        if (sz == 2) { this.put8(183); } else { this.put8(182); }
+        this.encRm(a.reg, b);
+    }
+
+    public void instMovsx(char[] op) {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        s32 sz = 1;
+        if (b.type == otMem() && b.size != 0) { sz = b.size; }
+        else if (b.type == otReg()) { sz = b.size; }
+        if (eqC(op, "movsxd") || sz == 4) {
+            this.emitRex(this.bw(a.size == 8), a, b);
+            this.put8(99);
+            this.encRm(a.reg, b);
+            return;
+        }
+        this.emitRex(this.bw(a.size == 8), a, b);
+        this.put8(15);
+        if (sz == 2) { this.put8(191); } else { this.put8(190); }
+        this.encRm(a.reg, b);
+    }
+
+    public void instLea() {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        this.emitRex(1, a, b);
+        this.put8(141);
+        this.encRm(a.reg, b);
+    }
+
+    public void instXadd(char[] op) {
+        if (!this.has2) {
+            this.failText("unknown instruction ", op, "");
+            return;
+        }
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        s32 sz = 8;
+        if (a.type == otMem()) { sz = a.size; }
+        else if (b.type == otReg()) { sz = b.size; }
+        if (sz == 2) { this.put8(102); }
+        this.emitRex(this.bw(sz == 8), b, a);
+        if (eqC(op, "xadd")) { this.put8(15); this.put8(193); }
+        else if (eqC(op, "xchg")) { this.put8(135); }
+        else { this.put8(15); this.put8(177); }
+        this.encRm(b.reg, a);
+    }
+
+    public void instAlu(s32 baseOc, s32 ext, char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        if (this.has2 && b.type == otImm()) {
+            s32 sz = 4;
+            if (a.type == otReg() && a.size != 0) { sz = a.size; }
+            else if (a.type == otMem()) { sz = a.size; }
+            bool isAcc = a.type == otReg() && a.reg == 0;
+            s64 v = b.imm;
+            if (sz == 1) {
+                if (isAcc) {
+                    this.put8(baseOc + 4);
+                    this.outImmLe(v, 1);
+                    return;
+                }
+                this.emitRex(0, none, a);
+                this.put8(128);
+                this.ripTail = 1;
+                this.encRm(ext, a);
+                this.ripTail = 0;
+                this.outImmLe(v, 1);
+                return;
+            }
+            s64 vv = v;
+            if (sz == 2) {
+                if (v >= -32768 && v <= 65535) { vv = sign16(v); }
+                else if (v >= (s64)0 - (s64)2147483648 && v <= (s64)4294967295) { vv = sign32(v); }
+            } else if (sz == 4) {
+                if (v >= (s64)0 - (s64)2147483648 && v <= (s64)4294967295) { vv = sign32(v); }
+            }
+            bool eb = vv >= -128 && vv <= 127;
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), none, a);
+            if (eb) {
+                this.put8(131);
+                this.ripTail = 1;
+                this.encRm(ext, a);
+                this.ripTail = 0;
+                this.outImmLe(vv, 1);
+                return;
+            }
+            if (isAcc) {
+                this.put8(baseOc + 5);
+                if (sz == 8) {
+                    this.imm32Check(op, v);
+                    this.outImmLe(v, 4);
+                } else {
+                    this.outImmLe(v, sz);
+                }
+                return;
+            }
+            this.put8(129);
+            this.ripTail = 4;
+            if (sz == 2) { this.ripTail = 2; }
+            this.encRm(ext, a);
+            this.ripTail = 0;
+            if (sz == 8) {
+                this.imm32Check(op, v);
+                this.outImmLe(v, 4);
+            } else {
+                this.outImmLe(v, sz);
+            }
+            return;
+        }
+        if (this.has2 && a.type == otReg() && b.type == otReg()) {
+            s32 sz = 8;
+            if (a.size != 0) { sz = a.size; }
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), b, a);
+            if (sz == 1) { this.put8(baseOc); } else { this.put8(1 | baseOc); }
+            this.encRm(b.reg, a);
+            return;
+        }
+        if (this.has2 && a.type == otReg() && b.type == otMem()) {
+            s32 sz = 8;
+            if (a.size != 0) { sz = a.size; }
+            this.emitRex(this.bw(sz == 8), a, b);
+            if (sz == 1) { this.put8(2 | baseOc); } else { this.put8(3 | baseOc); }
+            this.encRm(a.reg, b);
+            return;
+        }
+        if (this.has2 && a.type == otMem() && b.type == otReg()) {
+            s32 sz = 8;
+            if (b.size != 0) { sz = b.size; } else if (a.size != 0) { sz = a.size; }
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), b, a);
+            if (sz == 1) { this.put8(baseOc); } else { this.put8(1 | baseOc); }
+            this.encRm(b.reg, a);
+            return;
+        }
+        this.failText("unknown alu operands for ", op, "");
+    }
+
+    public void instTest(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        s32 sz = 8;
+        if (this.has2 && b.type == otReg() && b.size != 0) { sz = b.size; }
+        else if (a.size != 0) { sz = a.size; }
+        if (this.has2 && b.type == otImm()) {
+            bool isAcc = a.type == otReg() && a.reg == 0;
+            s64 v = b.imm;
+            if (sz == 1) {
+                if (isAcc) {
+                    this.put8(168);
+                    this.outImmLe(v, 1);
+                    return;
+                }
+                this.emitRex(0, none, a);
+                this.put8(246);
+                this.ripTail = 1;
+                this.encRm(0, a);
+                this.ripTail = 0;
+                this.outImmLe(v, 1);
+                return;
+            }
+            if (isAcc) {
+                if (sz == 2) { this.put8(102); }
+                this.emitRex(this.bw(sz == 8), none, a);
+                this.put8(169);
+                if (sz == 8) {
+                    this.imm32Check(op, v);
+                    this.outImmLe(v, 4);
+                } else {
+                    this.outImmLe(v, sz);
+                }
+                return;
+            }
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), none, a);
+            this.put8(247);
+            if (sz == 2) { this.ripTail = 2; } else { this.ripTail = 4; }
+            this.encRm(0, a);
+            this.ripTail = 0;
+            if (sz == 8) {
+                this.imm32Check(op, v);
+                this.outImmLe(v, 4);
+            } else {
+                this.outImmLe(v, sz);
+            }
+            return;
+        }
+        if (sz == 2) { this.put8(102); }
+        this.emitRex(this.bw(sz == 8), b, a);
+        if (sz == 1) { this.put8(132); } else { this.put8(133); }
+        this.encRm(b.reg, a);
+    }
+
+    public void instUnary(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        s32 ext = 7;
+        if (eqC(op, "not")) { ext = 2; }
+        else if (eqC(op, "neg")) { ext = 3; }
+        else if (eqC(op, "mul")) { ext = 4; }
+        else if (eqC(op, "imul")) { ext = 5; }
+        else if (eqC(op, "div")) { ext = 6; }
+        s32 sz = 8;
+        if (a.type == otReg() && a.size != 0) { sz = a.size; }
+        else if (a.size != 0) { sz = a.size; }
+        if (sz == 2) { this.put8(102); }
+        this.emitRex(this.bw(sz == 8), none, a);
+        if (sz == 1) { this.put8(246); } else { this.put8(247); }
+        this.encRm(ext, a);
+    }
+
+    public void instImul(char[] op) {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        Oper& c = this.oc;
+        if (this.has3) {
+            s32 sz = 8;
+            if (a.type == otReg() && a.size != 0) { sz = a.size; }
+            else if (b.size != 0) { sz = b.size; }
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), a, b);
+            s64 v = c.imm;
+            if (v >= -128 && v <= 127) {
+                this.ripTail = 1;
+                this.put8(107);
+                this.encRm(a.reg, b);
+                this.ripTail = 0;
+                this.outImmLe(v, 1);
+            } else {
+                s32 iw = 4;
+                if (sz == 2) { iw = 2; }
+                this.ripTail = iw;
+                this.put8(105);
+                this.encRm(a.reg, b);
+                this.ripTail = 0;
+                if (sz == 8) { this.imm32Check(op, v); }
+                this.outImmLe(v, iw);
+            }
+            return;
+        }
+        s32 sz = 8;
+        if (a.type == otReg() && a.size != 0) { sz = a.size; }
+        if (this.has2 && b.type == otImm()) {
+            s64 v = b.imm;
+            if (sz == 2) { this.put8(102); }
+            this.emitRex(this.bw(sz == 8), a, a);
+            if (v >= -128 && v <= 127) {
+                this.put8(107);
+                this.encRm(a.reg, a);
+                this.outImmLe(v, 1);
+            } else {
+                s32 iw = 4;
+                if (sz == 2) { iw = 2; }
+                this.put8(105);
+                this.encRm(a.reg, a);
+                if (sz == 8) { this.imm32Check(op, v); }
+                this.outImmLe(v, iw);
+            }
+            return;
+        }
+        if (sz == 2) { this.put8(102); }
+        this.emitRex(this.bw(sz == 8), a, b);
+        this.put8(15);
+        this.put8(175);
+        this.encRm(a.reg, b);
+    }
+
+    public void instIncDec(char[] op) {
+        Oper& a = this.oa;
+        if (a.size == 2) { this.put8(102); }
+        this.emitRex(this.bw(a.size == 8), none, a);
+        if (a.size == 1) { this.put8(254); } else { this.put8(255); }
+        if (eqC(op, "inc")) { this.encRm(0, a); } else { this.encRm(1, a); }
+    }
+
+    public void instShift(char[] op) {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        s32 ext = 7;
+        if (eqC(op, "rol")) { ext = 0; }
+        else if (eqC(op, "ror")) { ext = 1; }
+        else if (eqC(op, "shl") || eqC(op, "sal")) { ext = 4; }
+        else if (eqC(op, "shr")) { ext = 5; }
+        if (a.type != otReg() && a.type != otMem()) {
+            this.failText("unsupported shift operand for ", op, "");
+            return;
+        }
+        s32 sz = 8;
+        if (a.type == otReg() && a.size != 0) { sz = a.size; }
+        else if (a.size != 0) { sz = a.size; }
+        bool byCl = this.has2 && b.type == otReg() && b.reg == 1 && b.size == 1;
+        bool byImm = this.has2 && b.type == otImm();
+        if (!byCl && !byImm) {
+            this.failText("unsupported shift form for ", op, "");
+            return;
+        }
+        if (sz == 2) { this.put8(102); }
+        this.emitRex(this.bw(sz == 8), none, a);
+        if (byCl) {
+            if (sz == 1) { this.put8(210); } else { this.put8(211); }
+            this.encRm(ext, a);
+        } else if (b.imm == 1) {
+            if (sz == 1) { this.put8(208); } else { this.put8(209); }
+            this.encRm(ext, a);
+        } else {
+            this.imm8Check(op, b.imm);
+            if (sz == 1) { this.put8(192); } else { this.put8(193); }
+            this.ripTail = 1;
+            this.encRm(ext, a);
+            this.ripTail = 0;
+            this.outImmLe(b.imm, 1);
+        }
+    }
+
+    public void instPush() {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (a.type == otImm()) {
+            if (a.imm >= -128 && a.imm <= 127) {
+                this.put8(106);
+                this.outImmLe(a.imm, 1);
+            } else {
+                this.put8(104);
+                char[] nm = dupLit("push");
+                this.imm32Check(nm, a.imm);
+                this.outImmLe(a.imm, 4);
+            }
+            return;
+        }
+        if (a.type == otMem()) {
+            if (a.size == 2) { this.put8(102); }
+            this.emitRex(0, none, a);
+            this.put8(255);
+            this.encRm(6, a);
+            return;
+        }
+        if (a.type != otReg()) {
+            this.failLit("unsupported push operand");
+            return;
+        }
+        if (a.size == 2) { this.put8(102); }
+        this.emitRex(0, none, a);
+        this.put8(80 | (a.reg & 7));
+    }
+
+    public void instPop() {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (this.has2) {
+            this.failLit("pop takes one operand");
+            return;
+        }
+        if (a.type == otMem()) {
+            if (a.size == 2) { this.put8(102); }
+            this.emitRex(0, none, a);
+            this.put8(143);
+            this.encRm(0, a);
+            return;
+        }
+        if (a.type != otReg()) {
+            this.failLit("unsupported pop operand");
+            return;
+        }
+        if (a.size != 2 && a.size != 4 && a.size != 8) {
+            this.failLit("unsupported pop operand");
+            return;
+        }
+        if (a.size == 2) { this.put8(102); }
+        this.emitRex(0, none, a);
+        this.put8(88 | (a.reg & 7));
+    }
+
+    public void instCall() {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (a.type == otReg() || a.type == otMem()) {
+            this.emitRex(0, none, a);
+            this.put8(255);
+            this.encRm(2, a);
+        } else {
+            this.put8(232);
+            this.emitRel32Sym(a.sym, 4, 0);
+        }
+    }
+
+    public void instJmp() {
+        Oper& none = this.none;
+        Oper& a = this.oa;
+        if (a.type == otReg() || a.type == otMem()) {
+            this.emitRex(0, none, a);
+            this.put8(255);
+            this.encRm(4, a);
+        } else {
+            this.put8(233);
+            this.emitRel32Sym(a.sym, 2, 0);
+        }
+    }
+
+    /* ----- 布局与两遍流程 ----- */
+
+    public void layout() {
+        u64 base = 4198400;   /* 0x401000 */
+        this.secs[0].base = base;
+        base = base + (u64)this.secs[0].cnt.n;
+        s32 i = 5;
+        while (i < this.nsec) {
+            if ((this.secs[i].flags & 4) != 0) {
+                u64 al = this.secs[i].align;
+                if (al <= 16) { al = 16; }
+                base = alignUp(base, al);
+                this.secs[i].base = base;
+                base = base + (u64)this.secs[i].cnt.n;
+            }
+            i = i + 1;
+        }
+        base = alignUp(base, 4096);
+        this.secs[1].base = base;
+        {
+            u64 al = this.secs[1].align;
+            if (al <= 16) { al = 16; }
+            base = alignUp(base + (u64)this.secs[1].cnt.n, al);
+        }
+        this.secs[2].base = base;
+        {
+            u64 al = this.secs[2].align;
+            if (al <= 16) { al = 16; }
+            base = alignUp(base + (u64)this.secs[2].cnt.n, al);
+        }
+        i = 5;
+        while (i < this.nsec) {
+            if ((this.secs[i].flags & 4) == 0 && !this.secs[i].nobits) {
+                u64 al = this.secs[i].align;
+                if (al < 1) { al = 1; }
+                base = alignUp(base, al);
+                this.secs[i].base = base;
+                base = base + (u64)this.secs[i].cnt.n;
+            }
+            i = i + 1;
+        }
+        this.secs[3].base = base;
+        {
+            u64 al = this.secs[3].align;
+            if (al <= 16) { al = 16; }
+            base = alignUp(base + (u64)this.secs[3].cnt.n, al);
+        }
+        i = 5;
+        while (i < this.nsec) {
+            if ((this.secs[i].flags & 4) == 0 && this.secs[i].nobits) {
+                u64 al = this.secs[i].align;
+                if (al < 1) { al = 1; }
+                base = alignUp(base, al);
+                this.secs[i].base = base;
+                base = base + (u64)this.secs[i].cnt.n;
+            }
+            i = i + 1;
+        }
+        this.secs[4].base = 0;
+        i = 0;
+        while (i < this.nsyms) {
+            if (this.syms[i].defined) {
+                this.syms[i].addr = this.secs[this.syms[i].sec].base + this.syms[i].addr;
+            }
+            i = i + 1;
+        }
+    }
+
+    public bool runPass(bool real) {
+        this.real = real;
+        this.cur = 0;
+        this.blockComment = false;
+        s32 n = slen(this.src);
+        s32 p = 0;
+        s32 lineNo = 1;
+        while (p < n) {
+            s32 e = p;
+            while (e < n && chAt(this.src, e) != 10) { e = e + 1; }
+            char[] line = sliceCStr(this.src, p, e);
+            this.curLine = lineNo;
+            lineNo = lineNo + 1;
+            if (!this.processLine(line)) { return false; }
+            if (e < n) { p = e + 1; } else { p = e; }
+        }
+        return true;
+    }
+
+    public bool runPasses() {
+        if (!this.runPass(false)) { return false; }
+        this.layout();
+        if (!this.runPass(true)) { return false; }
+        return true;
+    }
+
+    /* ----- ELF 写入 ----- */
+
+    public void e8(char[] b, s32 at, s32 v) {
+        b[at] = (char)(v & 255);
+    }
+
+    public void e16(char[] b, s32 at, s32 v) {
+        b[at] = (char)(v & 255);
+        b[at + 1] = (char)((v >> 8) & 255);
+    }
+
+    public void e32(char[] b, s32 at, s32 v) {
+        s32 i = 0;
+        while (i < 4) {
+            b[at + i] = (char)((v >> (8 * i)) & 255);
+            i = i + 1;
+        }
+    }
+
+    public void e64(char[] b, s32 at, u64 v) {
+        u64 x = v;
+        s32 i = 0;
+        while (i < 8) {
+            b[at + i] = (char)((s32)(x & 255));
+            x = x >> 8;
+            i = i + 1;
+        }
+    }
+
+    public void ecopy(char[] dst, s32 at, char[] src, s32 n) {
+        s32 i = 0;
+        while (i < n) {
+            dst[at + i] = src[i];
+            i = i + 1;
+        }
+    }
+
+    public void writeShdr(char[] b, s32 at, s32 name, s32 typ, u64 flags, u64 addr, u64 off, u64 size,
+                          s32 link, s32 info, u64 align, u64 entsize) {
+        this.e32(b, at, name);
+        this.e32(b, at + 4, typ);
+        this.e64(b, at + 8, flags);
+        this.e64(b, at + 16, addr);
+        this.e64(b, at + 24, off);
+        this.e64(b, at + 32, size);
+        this.e32(b, at + 40, link);
+        this.e32(b, at + 44, info);
+        this.e64(b, at + 48, align);
+        this.e64(b, at + 56, entsize);
+    }
+
+    public bool buildElf() {
+        s32[] content = new s32[64];
+        s32[] secShndx = new s32[64];
+        s32 ncontent = 0;
+        s32 i = 0;
+        while (i < this.nsec) {
+            if (i != 4) {
+                content[ncontent] = i;
+                secShndx[i] = 1 + ncontent;
+                ncontent = ncontent + 1;
+            }
+            i = i + 1;
+        }
+
+        ABuf strtab = new ABuf(1024);
+        ABuf shstr = new ABuf(256);
+        ABuf symtab = new ABuf(2048);
+        s32[] shNameContent = new s32[64];
+        shstr.put((char)0);
+        s32 k = 0;
+        while (k < ncontent) {
+            i = content[k];
+            shNameContent[k] = shstr.n;
+            shstr.putCStr(this.secs[i].name);
+            shstr.put((char)0);
+            k = k + 1;
+        }
+        s32 shNameSymtab = shstr.n;
+        shstr.putLit(".symtab");
+        shstr.put((char)0);
+        s32 shNameStrtab = shstr.n;
+        shstr.putLit(".strtab");
+        shstr.put((char)0);
+        s32 shNameShstr = shstr.n;
+        shstr.putLit(".shstrtab");
+        shstr.put((char)0);
+
+        /* 符号表：局部在前、全局在后；遍历序为链表头插的逆序 */
+        strtab.put((char)0);
+        symtab.zeros(24);
+        s32 nlocal = 0;
+        s32 idx = this.nsyms - 1;
+        while (idx >= 0) {
+            Sym& sy = this.syms[idx];
+            if ((sy.defined || sy.isGlobal) && !sy.isGlobal) { nlocal = nlocal + 1; }
+            idx = idx - 1;
+        }
+        s32 pass = 0;
+        while (pass < 2) {
+            idx = this.nsyms - 1;
+            while (idx >= 0) {
+                Sym& sy = this.syms[idx];
+                idx = idx - 1;
+                if (!(sy.defined || sy.isGlobal)) { continue; }
+                s32 gl = 0;
+                if (sy.isGlobal) { gl = 1; }
+                if (gl != pass) { continue; }
+                s32 nameoff = strtab.n;
+                strtab.putCStr(sy.name);
+                strtab.put((char)0);
+                s32 off = symtab.n;
+                symtab.zeros(24);
+                symtab.set32(off, nameoff);
+                s32 typ = 0;
+                if (sy.defined) {
+                    typ = 1;
+                    if (sy.sec >= 0 && sy.sec < this.nsec && (this.secs[sy.sec].flags & 4) != 0) { typ = 2; }
+                }
+                s32 bind = 0;
+                if (sy.isWeak) { bind = 32; }
+                else if (sy.isGlobal) { bind = 16; }
+                symtab.setU64(off + 4, (u64)(bind | typ), 1);
+                symtab.setU64(off + 5, 0, 1);
+                s32 shndx = 0;
+                if (sy.defined && sy.sec >= 0 && sy.sec < this.nsec) { shndx = secShndx[sy.sec]; }
+                symtab.set16(off + 6, shndx);
+                s32 addr = 0;
+                if (sy.defined) { symtab.set64(off + 8, sy.addr); }
+                else { symtab.set64(off + 8, 0); }
+                symtab.set64(off + 16, 0);
+            }
+            pass = pass + 1;
+        }
+        s32 firstGlobal = 1 + nlocal;
+
+        s32 symtabOff = 0;
+        k = 0;
+        while (k < ncontent) {
+            i = content[k];
+            if (!this.secs[i].nobits) {
+                u64 endv = this.secs[i].base - (u64)4194304 + (u64)this.secs[i].dat.n;
+                if (endv > (u64)symtabOff) { symtabOff = (s32)endv; }
+            }
+            k = k + 1;
+        }
+        if (symtabOff < 4096) { symtabOff = 4096; }
+        s32 strtabOff = symtabOff + symtab.n;
+        s32 shstrOff = strtabOff + strtab.n;
+        s32 shoff = shstrOff + shstr.n;
+        s32 symtabIdx = 1 + ncontent;
+        s32 strtabIdx = symtabIdx + 1;
+        s32 shstrIdx = symtabIdx + 2;
+        s32 nsecTotal = shstrIdx + 1;
+        s32 fileLen = shoff + nsecTotal * 64;
+        char[] elf = new char[fileLen];
+        s32 z = 0;
+        while (z < fileLen) {
+            elf[z] = 0;
+            z = z + 1;
+        }
+
+        /* ELF 头 */
+        this.e8(elf, 0, 127);
+        this.e8(elf, 1, 69);
+        this.e8(elf, 2, 76);
+        this.e8(elf, 3, 70);
+        this.e8(elf, 4, 2);
+        this.e8(elf, 5, 1);
+        this.e8(elf, 6, 1);
+        this.e8(elf, 7, 0);
+        this.e16(elf, 16, 2);
+        this.e16(elf, 18, 62);
+        this.e32(elf, 20, 1);
+        u64 entry = this.secs[0].base;
+        s32 stIdx = this.findSymIdx("_start");
+        if (stIdx >= 0) { entry = this.syms[stIdx].addr; }
+        this.e64(elf, 24, entry);
+        this.e64(elf, 32, 64);
+        this.e64(elf, 40, (u64)shoff);
+        this.e32(elf, 48, 0);
+        this.e16(elf, 52, 64);
+        this.e16(elf, 54, 56);
+        this.e16(elf, 56, 2);
+        this.e16(elf, 58, 64);
+        this.e16(elf, 60, nsecTotal);
+        this.e16(elf, 62, shstrIdx);
+
+        /* 程序头：RX 与 RW 两段 */
+        u64 rxEnd = this.secs[0].base + (u64)this.secs[0].dat.n;
+        i = 5;
+        while (i < this.nsec) {
+            if ((this.secs[i].flags & 4) != 0) {
+                u64 endv = this.secs[i].base + (u64)this.secs[i].dat.n;
+                if (endv > rxEnd) { rxEnd = endv; }
+            }
+            i = i + 1;
+        }
+        u64 rwStart = this.secs[1].base;
+        u64 rwFileEnd = rwStart;
+        u64 rwMemEnd = rwStart;
+        k = 0;
+        while (k < ncontent) {
+            i = content[k];
+            k = k + 1;
+            if (i == 0) { continue; }
+            if (i >= 5 && (this.secs[i].flags & 4) != 0) { continue; }
+            u64 endv = this.secs[i].base + (u64)this.secs[i].dat.n;
+            if (endv > rwMemEnd) { rwMemEnd = endv; }
+            if (!this.secs[i].nobits && endv > rwFileEnd) { rwFileEnd = endv; }
+        }
+        this.e32(elf, 64, 1);
+        this.e32(elf, 68, 5);
+        this.e64(elf, 72, 4096);
+        this.e64(elf, 80, 4198400);
+        this.e64(elf, 88, 4198400);
+        this.e64(elf, 96, rxEnd - (u64)4198400);
+        this.e64(elf, 104, rxEnd - (u64)4198400);
+        this.e64(elf, 112, 4096);
+        this.e32(elf, 120, 1);
+        this.e32(elf, 124, 6);
+        this.e64(elf, 128, rwStart - (u64)4194304);
+        this.e64(elf, 136, rwStart);
+        this.e64(elf, 144, rwStart);
+        this.e64(elf, 152, rwFileEnd - rwStart);
+        this.e64(elf, 160, rwMemEnd - rwStart);
+        this.e64(elf, 168, 4096);
+
+        /* 各节文件字节 */
+        k = 0;
+        while (k < ncontent) {
+            i = content[k];
+            if (!this.secs[i].nobits && this.secs[i].dat.n != 0) {
+                s32 dst = (s32)(this.secs[i].base - (u64)4194304);
+                this.ecopy(elf, dst, this.secs[i].dat.d, this.secs[i].dat.n);
+            }
+            k = k + 1;
+        }
+        this.ecopy(elf, symtabOff, symtab.d, symtab.n);
+        this.ecopy(elf, strtabOff, strtab.d, strtab.n);
+        this.ecopy(elf, shstrOff, shstr.d, shstr.n);
+
+        /* 节头表 */
+        k = 0;
+        while (k < ncontent) {
+            i = content[k];
+            s32 typ = 1;
+            if (this.secs[i].nobits) { typ = 8; }
+            this.writeShdr(elf, shoff + (k + 1) * 64, shNameContent[k], typ, (u64)this.secs[i].flags,
+                           this.secs[i].base, this.secs[i].base - (u64)4194304, (u64)this.secs[i].dat.n,
+                           0, 0, this.secs[i].align, 0);
+            k = k + 1;
+        }
+        this.writeShdr(elf, shoff + (1 + ncontent) * 64, shNameSymtab, 2, 0, 0, (u64)symtabOff,
+                       (u64)symtab.n, strtabIdx, firstGlobal, 8, 24);
+        this.writeShdr(elf, shoff + (2 + ncontent) * 64, shNameStrtab, 3, 0, 0, (u64)strtabOff,
+                       (u64)strtab.n, 0, 0, 1, 0);
+        this.writeShdr(elf, shoff + (3 + ncontent) * 64, shNameShstr, 3, 0, 0, (u64)shstrOff,
+                       (u64)shstr.n, 0, 0, 1, 0);
+
+        this.elfOut = elf;
+        return true;
+    }
+}
+
+/* ---------- hlt 展开、输入与入口 ---------- */
+
+/* 与 C replace_hlt 一致：行首四空格 hlt 换成宿主 exit(60)；#asm 标记区间内保留 */
+char[] replaceHlt(char[] src) {
+    s32 n = slen(src);
+    ABuf out = new ABuf(n + 64);
+    s32 p = 0;
+    bool inAsm = false;
+    char[] pat = "    hlt\n";
+    char[] markBegin = "# MORTISE_ASM_BEGIN";
+    char[] markEnd = "# MORTISE_ASM_END";
+    while (p < n) {
+        s32 e = p;
+        while (e < n && chAt(src, e) != 10) { e = e + 1; }
+        s32 ll = e - p;
+        bool hasNL = e < n;
+        if (ll >= 19 && startsWithLit(src, p, markBegin)) { inAsm = true; }
+        else if (ll >= 17 && startsWithLit(src, p, markEnd)) { inAsm = false; }
+        else if (!inAsm && ll == 7 && hasNL && startsWithLit(src, p, pat)) {
+            out.putLit("    mov edi, eax\n    mov eax, 60\n    syscall\n");
+            p = e + 1;
+            continue;
+        }
+        s32 k = p;
+        while (k < e) { out.put(src[k]); k = k + 1; }
+        if (hasNL) { out.put((char)10); p = e + 1; } else { p = e; }
+    }
+    return out.toCStr();
+}
+
+char[] readStdin() {
+    ABuf acc = new ABuf(65536);
+    char[] chunk = new char[65536];
+    while (true) {
+        ssize r = sys::read(0, chunk);
+        if (r <= 0) { break; }
+        s32 lim = (s32)r;
+        s32 k = 0;
+        while (k < lim) {
+            acc.put(chunk[k]);
+            k = k + 1;
+        }
+    }
+    return acc.toCStr();
+}
+
+s32 main(char** args) {
+    s32 argc = argsCount(args);
+    if (argc >= 2 && (argEquals(args, 1, "-h") || argEquals(args, 1, "--help"))) {
+        char[] u = "usage: selfhost-elf [input.s|-] [-o output.elf]\n";
+        sys::write(1, u, litLen(u));
+        return 0;
+    }
+    char[] inPath = null;
+    char[] outPath = null;
+    bool useStdin = false;
+    bool bad = false;
+    s32 i = 1;
+    while (i < argc) {
+        if (argEquals(args, i, "-o")) {
+            i = i + 1;
+            if (i >= argc) {
+                bad = true;
+                break;
+            }
+            outPath = argCopy(args, i);
+        } else if (argEquals(args, i, "-")) {
+            if (useStdin || inPath != null) {
+                bad = true;
+                break;
+            }
+            useStdin = true;
+        } else {
+            char[] cur = argCopy(args, i);
+            if (cur[0] == 45) {
+                bad = true;
+                break;
+            }
+            if (useStdin || inPath != null) {
+                bad = true;
+                break;
+            }
+            inPath = cur;
+        }
+        i = i + 1;
+    }
+    if (bad) {
+        char[] u = "usage: selfhost-elf [input.s|-] [-o output.elf]\n";
+        sys::write(2, u, litLen(u));
+        return 2;
+    }
+
+    char[] raw = null;
+    if (inPath == null) {
+        raw = readStdin();
+    } else {
+        raw = readFile(inPath);
+        if (raw == null) {
+            ABuf em = new ABuf(160);
+            em.putLit("cannot read file: ");
+            em.putCStr(inPath);
+            em.put((char)10);
+            sys::write(2, em.d, em.n);
+            return 1;
+        }
+    }
+    s32 total = arrLen(raw);
+    s32 k = 0;
+    while (k < total && chAt(raw, k) != 0) { k = k + 1; }
+    char[] text = new char[k + 1];
+    s32 j = 0;
+    while (j < k) { text[j] = raw[j]; j = j + 1; }
+    text[k] = 0;
+    char[] expanded = replaceHlt(text);
+
+    Asm a = new Asm(expanded);
+    if (!a.runPasses()) {
+        ABuf em = new ABuf(256);
+        em.putLit("assemble failed: ");
+        em.putCStr(a.errText);
+        if (a.errLine > 0) {
+            em.putLit(" (line ");
+            em.putNum(a.errLine);
+            em.putLit(")");
+        }
+        em.put((char)10);
+        sys::write(2, em.d, em.n);
+        return 1;
+    }
+    if (!a.buildElf()) {
+        sys::write(2, "assemble failed: ELF build failed\n");
+        return 1;
+    }
+    char[] elf = a.elfOut;
+    if (outPath == null) {
+        ssize w = writeAll(1, elf);
+        if (w < 0) {
+            sys::write(2, "write failed\n");
+            return 1;
+        }
+    } else {
+        ssize w = writeFile(outPath, elf);
+        if (w < 0) {
+            ABuf em = new ABuf(160);
+            em.putLit("cannot write file: ");
+            em.putCStr(outPath);
+            em.put((char)10);
+            sys::write(2, em.d, em.n);
+            return 1;
+        }
+    }
+    return 0;
+}
