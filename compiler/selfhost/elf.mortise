@@ -10,10 +10,11 @@ import mortise.lang.system::*;
  * 输出：ET_EXEC ELF；-o <文件> 写文件，无 -o 写 stdout
  * 用法：selfhost-elf [input.s|-] [-o output.elf]
  * 范围：.text/.rodata/.data/.bss 与显式 .section、.global/.globl/.weak、
- *       .asciz/.string/.ascii、.byte/.zero/.quad、.align/.p2align、标签与符号引用
+ *       .asciz/.string/.ascii、.byte/.zero/.quad/.double、.align/.p2align、标签与符号引用
+ *       SSE 表与 AVX/VEX 表（参考 C src/elf.c）、十进制浮点常量 IEEE-754 位模式
  *       主机目标 hlt 展开、两遍汇编、段布局、symtab/strtab/shstrtab、ELF 头与 2 个 PT_LOAD
  * 对拍：tests/tools/selfhost-elf-diff.py；字节对齐 C src/elf.c 的 --elf 路径
- * 未覆盖：SSE/AVX、.double、ET_REL/ET_DYN/PE、调试段（.loc）、--target 非宿主目标
+ * 未覆盖：EVEX/AVX-512、ET_REL/ET_DYN/PE、调试段（.loc）、--target 非宿主目标
  */
 
 /* ---------- 字符与字符串 ---------- */
@@ -167,6 +168,320 @@ u64 alignUp(u64 v, u64 a) {
     if (a <= 1) { return v; }
     return (v + a - 1) & ((u64)0 - a);
 }
+
+/* ---------- 十进制浮点字面量 ---------- */
+
+/* 十进制 → binary64 位模式：u64 肢大整数、精确比较、就近舍入、平局取偶
+ * 记号长度上限 255，指数越界按 ≥10^310 上溢、≤10^-324 下溢分流 */
+
+class Big {
+    public u64[] w;
+    public s32 n;
+
+    public Big() {
+        s32 cap = 96;
+        this.w = new u64[cap];
+        this.n = 0;
+    }
+
+    public void clear() {
+        s32 i = 0;
+        while (i < 96) { this.w[i] = 0; i = i + 1; }
+        this.n = 0;
+    }
+
+    public void trim() {
+        while (this.n > 0 && this.w[this.n - 1] == 0) { this.n = this.n - 1; }
+    }
+
+    public void setOne() {
+        this.clear();
+        this.w[0] = 1;
+        this.n = 1;
+    }
+
+    public void mulSmall(u64 m) {
+        u64 carry = 0;
+        s32 i = 0;
+        while (i < this.n) {
+            u64 p = this.w[i] * m + carry;
+            this.w[i] = p & 4294967295;
+            carry = p >> 32;
+            i = i + 1;
+        }
+        while (carry != 0) {
+            this.w[this.n] = carry & 4294967295;
+            this.n = this.n + 1;
+            carry = carry >> 32;
+        }
+    }
+
+    public void addSmall(u64 v) {
+        u64 carry = v;
+        s32 i = 0;
+        while (carry != 0) {
+            u64 cur = 0;
+            if (i < this.n) { cur = this.w[i]; }
+            u64 s = cur + carry;
+            this.w[i] = s & 4294967295;
+            carry = s >> 32;
+            if (i >= this.n) { this.n = i + 1; }
+            i = i + 1;
+        }
+    }
+
+    public s32 cmp(Big& b) {
+        if (this.n != b.n) {
+            if (this.n < b.n) { return -1; }
+            return 1;
+        }
+        s32 i = this.n - 1;
+        while (i >= 0) {
+            if (this.w[i] != b.w[i]) {
+                if (this.w[i] < b.w[i]) { return -1; }
+                return 1;
+            }
+            i = i - 1;
+        }
+        return 0;
+    }
+
+    public void sub(Big& b) {
+        u64 borrow = 0;
+        s32 i = 0;
+        while (i < this.n) {
+            s64 bi = 0;
+            if (i < b.n) { bi = (s64)b.w[i]; }
+            s64 d = (s64)this.w[i] - bi - (s64)borrow;
+            if (d < 0) { d = d + 4294967296; borrow = 1; } else { borrow = 0; }
+            this.w[i] = (u64)d;
+            i = i + 1;
+        }
+        this.trim();
+    }
+
+    public void shl1() {
+        u64 carry = 0;
+        s32 i = 0;
+        while (i < this.n) {
+            u64 x = (this.w[i] << 1) | carry;
+            this.w[i] = x & 4294967295;
+            carry = x >> 32;
+            i = i + 1;
+        }
+        if (carry != 0) { this.w[this.n] = carry; this.n = this.n + 1; }
+    }
+
+    public s32 bitLen() {
+        if (this.n == 0) { return 0; }
+        u64 top = this.w[this.n - 1];
+        s32 k = 0;
+        while (top != 0) { k = k + 1; top = top >> 1; }
+        return (this.n - 1) * 32 + k;
+    }
+
+    public s32 bitAt(s32 idx) {
+        if (idx < 0) { return 0; }
+        s32 word = idx >> 5;
+        if (word >= this.n) { return 0; }
+        return (s32)((this.w[word] >> (idx & 31)) & 1);
+    }
+
+    public bool anyLow(s32 below) {
+        s32 word = below >> 5;
+        s32 rem = below & 31;
+        s32 i = 0;
+        while (i < word) {
+            if (this.w[i] != 0) { return true; }
+            i = i + 1;
+        }
+        if (rem > 0 && word < this.n) {
+            u64 mask = ((u64)1 << rem) - 1;
+            if ((this.w[word] & mask) != 0) { return true; }
+        }
+        return false;
+    }
+}
+
+s64 clampExp(char[] s, s32 at, s32 end) {
+    s32 i = at;
+    bool neg = false;
+    if (i < end && (chAt(s, i) == 45 || chAt(s, i) == 43)) {
+        if (chAt(s, i) == 45) { neg = true; }
+        i = i + 1;
+    }
+    s64 v = 0;
+    while (i < end && isDigit(chAt(s, i))) {
+        if (v < 1000000) { v = v * 10 + (s64)(chAt(s, i) - 48); }
+        i = i + 1;
+    }
+    if (v > 1000000) { v = 1000000; }
+    if (neg) { return 0 - v; }
+    return v;
+}
+
+u64 doubleBits(char[] s) {
+    s32 n = slen(s);
+    s32 p = 0;
+    while (p < n && isSpace(chAt(s, p))) { p = p + 1; }
+    bool neg = false;
+    if (p < n && (chAt(s, p) == 45 || chAt(s, p) == 43)) {
+        if (chAt(s, p) == 45) { neg = true; }
+        p = p + 1;
+    }
+    s32 me = p;
+    while (me < n && chAt(s, me) != 101 && chAt(s, me) != 69) { me = me + 1; }
+    s32 fracLen = 0;
+    s32 dot = -1;
+    s32 i = p;
+    while (i < me) {
+        if (chAt(s, i) == 46) { dot = i; }
+        i = i + 1;
+    }
+    if (dot >= 0) { fracLen = me - dot - 1; }
+    if (fracLen < 0) { fracLen = 0; }
+    s32 d = 0;
+    bool started = false;
+    i = p;
+    while (i < me) {
+        s32 c = chAt(s, i);
+        if (c != 46) {
+            if (c < 48 || c > 57) { break; }
+            if (c != 48) { started = true; }
+            if (started) { d = d + 1; }
+        }
+        i = i + 1;
+    }
+    s64 ex = 0;
+    if (me < n) { ex = clampExp(s, me + 1, n); }
+    s64 e = ex - (s64)fracLen;
+    u64 signBit = 0;
+    if (neg) { signBit = (u64)1 << 63; }
+    if (d == 0) { return signBit; }
+    if (e + (s64)d > 309) { return signBit | (((u64)2047) << 52); }
+    if (e + (s64)d <= -324) { return signBit; }
+    Big I = new Big();
+    Big F = new Big();
+    Big D = new Big();
+    Big R = new Big();
+    s32 k = 0;
+    s32 idig = d;
+    if (e < 0) {
+        k = (s32)(0 - e);
+        idig = d - k;
+        if (idig < 0) { idig = 0; }
+    }
+    s32 seen = 0;
+    i = p;
+    while (i < me) {
+        s32 c = chAt(s, i);
+        if (c != 46) {
+            if (c < 48 || c > 57) { break; }
+            if (seen == 0 && c == 48 && d > 0) { i = i + 1; continue; }
+            if (seen < idig) {
+                I.mulSmall(10);
+                I.addSmall((u64)(c - 48));
+            } else {
+                F.mulSmall(10);
+                F.addSmall((u64)(c - 48));
+            }
+            seen = seen + 1;
+            if (seen >= d) { break; }
+        }
+        i = i + 1;
+    }
+    D.setOne();
+    if (e >= 0) {
+        s32 q = 0;
+        s32 cnt = (s32)e;
+        while (q < cnt) { I.mulSmall(10); q = q + 1; }
+    } else {
+        s32 q = 0;
+        while (q < k) { D.mulSmall(10); q = q + 1; }
+    }
+    s32 e2 = 0;
+    u64 B = 0;
+    bool sticky = false;
+    u64 mask52 = ((u64)1 << 52) - 1;
+    u64 infBits = signBit | (((u64)2047) << 52);
+    if (I.n > 0) {
+        s32 L = I.bitLen();
+        if (L >= 54) {
+            s32 sh = L - 54;
+            s32 t = 0;
+            while (t < 54) { B = (B << 1) | (u64)I.bitAt(L - 1 - t); t = t + 1; }
+            sticky = I.anyLow(sh) || F.n > 0;
+            e2 = L - 1;
+        } else {
+            B = 0;
+            s32 t = L - 1;
+            while (t >= 0) { B = (B << 1) | (u64)I.bitAt(t); t = t - 1; }
+            R.clear();
+            R.w[0] = 0;
+            R.n = 0;
+            t = 0;
+            while (t < F.n) { R.w[t] = F.w[t]; t = t + 1; }
+            R.n = F.n;
+            s32 need = 54 - L;
+            s32 c = 0;
+            while (c < need) {
+                R.shl1();
+                u64 bit = 0;
+                if (R.cmp(D) >= 0) { R.sub(D); bit = 1; }
+                B = (B << 1) | bit;
+                c = c + 1;
+            }
+            sticky = R.n > 0;
+            e2 = L - 1;
+        }
+    } else {
+        R.clear();
+        s32 t = 0;
+        while (t < F.n) { R.w[t] = F.w[t]; t = t + 1; }
+        R.n = F.n;
+        s32 first = 0;
+        s32 j = 1;
+        while (j <= 1076) {
+            R.shl1();
+            if (R.cmp(D) >= 0) { R.sub(D); first = j; break; }
+            j = j + 1;
+        }
+        if (first == 0 || first >= 1076) { return signBit; }
+        B = 1;
+        s32 c = 0;
+        while (c < 53) {
+            R.shl1();
+            u64 bit = 0;
+            if (R.cmp(D) >= 0) { R.sub(D); bit = 1; }
+            B = (B << 1) | bit;
+            c = c + 1;
+        }
+        s32 ex2 = 0 - first;
+        if (first > 1022) {
+            s32 ss = ex2 + 1074;
+            s32 shift = 53 - ss;
+            u64 q = B >> shift;
+            u64 rem = B & (((u64)1 << shift) - 1);
+            u64 half = (u64)1 << (shift - 1);
+            if (rem > half || (rem == half && (((q & 1) != 0) || R.n > 0))) { q = q + 1; }
+            u64 bits = q;
+            if (q == ((u64)1 << 52)) { bits = (u64)1 << 52; }
+            return signBit | bits;
+        }
+        sticky = R.n > 0;
+        e2 = ex2;
+    }
+    u64 q = B >> 1;
+    u64 rb = B & 1;
+    if (rb != 0 && (sticky || ((q & 1) != 0))) { q = q + 1; }
+    if (q == ((u64)1 << 53)) {
+        q = (u64)1 << 52;
+        e2 = e2 + 1;
+    }
+    if (e2 > 1023) { return infBits; }
+    return signBit | (((u64)(e2 + 1023)) << 52) | (q & mask52);
+}
+
 
 /* ---------- 操作数类型 ---------- */
 
@@ -441,6 +756,28 @@ s32 ccCode(char[] s, s32 at) {
     return -1;
 }
 
+/* ---------- SSE / 扩展指令表条目 ---------- */
+
+/* 名称 + 5 个整型字段，字段布局与 C src/elf.c 的 SSE 表一致 */
+
+class SseEnt {
+    public char[] name;
+    public s32 a;
+    public s32 b;
+    public s32 c;
+    public s32 d;
+    public s32 e;
+
+    public SseEnt(char[] nm, s32 a0, s32 a1, s32 a2, s32 a3, s32 a4) {
+        this.name = dupCStr(nm);
+        this.a = a0;
+        this.b = a1;
+        this.c = a2;
+        this.d = a3;
+        this.e = a4;
+    }
+}
+
 /* ---------- 汇编器 ---------- */
 
 class Asm {
@@ -472,6 +809,38 @@ class Asm {
     public bool has2;
     public bool has3;
     public bool has4;
+    public SseEnt[] sseBin;
+    public s32 nSseBin;
+    public SseEnt[] sseImm;
+    public s32 nSseImm;
+    public SseEnt[] sseMov;
+    public s32 nSseMov;
+    public SseEnt[] sseStore;
+    public s32 nSseStore;
+    public SseEnt[] sseExt;
+    public s32 nSseExt;
+    public SseEnt[] sseGpr;
+    public s32 nSseGpr;
+    public SseEnt[] sseCvtReg;
+    public s32 nSseCvtReg;
+    public SseEnt[] sseCvt2Xmm;
+    public s32 nSseCvt2Xmm;
+    public SseEnt[] sseMsk;
+    public s32 nSseMsk;
+    public SseEnt[] sseShift;
+    public s32 nSseShift;
+    public SseEnt[] vexNds3;
+    public s32 nVexNds3;
+    public SseEnt[] vexNds4;
+    public s32 nVexNds4;
+    public SseEnt[] vexNd3;
+    public s32 nVexNd3;
+    public SseEnt[] vexNd2;
+    public s32 nVexNd2;
+    public SseEnt[] vexMov;
+    public s32 nVexMov;
+    public SseEnt[] vexCvt;
+    public s32 nVexCvt;
     public char[] elfOut;
 
     public Asm(char[] text) {
@@ -509,6 +878,8 @@ class Asm {
         this.has4 = false;
         this.elfOut = null;
         this.initBaseSections();
+        this.initSseTables();
+        this.initVexTables();
         ABuf& qb = this.secs[0].cnt;
         this.outBuf = qb;
     }
@@ -1439,7 +1810,10 @@ class Asm {
             return;
         }
         if (eqC(t0, ".double")) {
-            this.failLit("unsupported directive .double");
+            if (nt >= 2) {
+                char[] t1 = this.tokStr(s, offs, lens, 1);
+                this.outBuf.putU64(doubleBits(t1), 8);
+            }
             return;
         }
         this.failText("unknown directive ", t0, "");
@@ -1530,6 +1904,14 @@ class Asm {
         if (eqC(op, "cli")) { this.put8(250); return; }
         if (eqC(op, "sti")) { this.put8(251); return; }
         if (eqC(op, "swapgs")) { this.put8(15); this.put8(1); this.put8(248); return; }
+        if (eqC(op, "vzeroupper")) {
+            if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; }
+            this.put8(197); this.put8(248); this.put8(119); return;
+        }
+        if (eqC(op, "vzeroall")) {
+            if (slen(rest) != 0) { this.failText(op, " ", "takes no operands"); return; }
+            this.put8(197); this.put8(252); this.put8(119); return;
+        }
         if (slen(rest) == 0) {
             this.failText("missing operand for ", op, "");
             return;
@@ -1610,6 +1992,8 @@ class Asm {
                 return;
             }
         }
+        if (this.instSse(op)) { return; }
+        if (this.instVex(op)) { return; }
         this.failText("unknown instruction ", op, "");
     }
 
@@ -2110,6 +2494,1616 @@ class Asm {
             this.put8(233);
             this.emitRel32Sym(a.sym, 2, 0);
         }
+    }
+
+    /* ----- SSE / 扩展指令 ----- */
+
+    public s32 addEnt(SseEnt[] tab, s32 k, char[] name, s32 a0, s32 a1, s32 a2, s32 a3, s32 a4) {
+        tab[k] = new SseEnt(name, a0, a1, a2, a3, a4);
+        return k + 1;
+    }
+
+    public s32 findEnt(SseEnt[] tab, s32 n, char[] op) {
+        s32 i = 0;
+        while (i < n) {
+            if (strEq(tab[i].name, op)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public void initSseTables() {
+        s32 k = 0;
+s32 cap = 160;
+        this.sseBin = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseBin, k, "addps", 0, 15, 88, 0, 0);
+        k = this.addEnt(this.sseBin, k, "addpd", 102, 15, 88, 0, 0);
+        k = this.addEnt(this.sseBin, k, "addss", 243, 15, 88, 0, 0);
+        k = this.addEnt(this.sseBin, k, "addsd", 242, 15, 88, 0, 0);
+        k = this.addEnt(this.sseBin, k, "subps", 0, 15, 92, 0, 0);
+        k = this.addEnt(this.sseBin, k, "subpd", 102, 15, 92, 0, 0);
+        k = this.addEnt(this.sseBin, k, "subss", 243, 15, 92, 0, 0);
+        k = this.addEnt(this.sseBin, k, "subsd", 242, 15, 92, 0, 0);
+        k = this.addEnt(this.sseBin, k, "mulps", 0, 15, 89, 0, 0);
+        k = this.addEnt(this.sseBin, k, "mulpd", 102, 15, 89, 0, 0);
+        k = this.addEnt(this.sseBin, k, "mulss", 243, 15, 89, 0, 0);
+        k = this.addEnt(this.sseBin, k, "mulsd", 242, 15, 89, 0, 0);
+        k = this.addEnt(this.sseBin, k, "divps", 0, 15, 94, 0, 0);
+        k = this.addEnt(this.sseBin, k, "divpd", 102, 15, 94, 0, 0);
+        k = this.addEnt(this.sseBin, k, "divss", 243, 15, 94, 0, 0);
+        k = this.addEnt(this.sseBin, k, "divsd", 242, 15, 94, 0, 0);
+        k = this.addEnt(this.sseBin, k, "sqrtps", 0, 15, 81, 0, 0);
+        k = this.addEnt(this.sseBin, k, "sqrtpd", 102, 15, 81, 0, 0);
+        k = this.addEnt(this.sseBin, k, "sqrtss", 243, 15, 81, 0, 0);
+        k = this.addEnt(this.sseBin, k, "sqrtsd", 242, 15, 81, 0, 0);
+        k = this.addEnt(this.sseBin, k, "minps", 0, 15, 93, 0, 0);
+        k = this.addEnt(this.sseBin, k, "minpd", 102, 15, 93, 0, 0);
+        k = this.addEnt(this.sseBin, k, "minss", 243, 15, 93, 0, 0);
+        k = this.addEnt(this.sseBin, k, "minsd", 242, 15, 93, 0, 0);
+        k = this.addEnt(this.sseBin, k, "maxps", 0, 15, 95, 0, 0);
+        k = this.addEnt(this.sseBin, k, "maxpd", 102, 15, 95, 0, 0);
+        k = this.addEnt(this.sseBin, k, "maxss", 243, 15, 95, 0, 0);
+        k = this.addEnt(this.sseBin, k, "maxsd", 242, 15, 95, 0, 0);
+        k = this.addEnt(this.sseBin, k, "rcpps", 0, 15, 83, 0, 0);
+        k = this.addEnt(this.sseBin, k, "rcpss", 243, 15, 83, 0, 0);
+        k = this.addEnt(this.sseBin, k, "rsqrtps", 0, 15, 82, 0, 0);
+        k = this.addEnt(this.sseBin, k, "rsqrtss", 243, 15, 82, 0, 0);
+        k = this.addEnt(this.sseBin, k, "comiss", 0, 15, 47, 0, 0);
+        k = this.addEnt(this.sseBin, k, "comisd", 102, 15, 47, 0, 0);
+        k = this.addEnt(this.sseBin, k, "ucomiss", 0, 15, 46, 0, 0);
+        k = this.addEnt(this.sseBin, k, "ucomisd", 102, 15, 46, 0, 0);
+        k = this.addEnt(this.sseBin, k, "andps", 0, 15, 84, 0, 0);
+        k = this.addEnt(this.sseBin, k, "andpd", 102, 15, 84, 0, 0);
+        k = this.addEnt(this.sseBin, k, "andnps", 0, 15, 85, 0, 0);
+        k = this.addEnt(this.sseBin, k, "andnpd", 102, 15, 85, 0, 0);
+        k = this.addEnt(this.sseBin, k, "orps", 0, 15, 86, 0, 0);
+        k = this.addEnt(this.sseBin, k, "orpd", 102, 15, 86, 0, 0);
+        k = this.addEnt(this.sseBin, k, "xorps", 0, 15, 87, 0, 0);
+        k = this.addEnt(this.sseBin, k, "xorpd", 102, 15, 87, 0, 0);
+        k = this.addEnt(this.sseBin, k, "unpcklps", 0, 15, 20, 0, 0);
+        k = this.addEnt(this.sseBin, k, "unpckhps", 0, 15, 21, 0, 0);
+        k = this.addEnt(this.sseBin, k, "unpcklpd", 102, 15, 20, 0, 0);
+        k = this.addEnt(this.sseBin, k, "unpckhpd", 102, 15, 21, 0, 0);
+        k = this.addEnt(this.sseBin, k, "movhlps", 0, 15, 18, 1, 0);
+        k = this.addEnt(this.sseBin, k, "movlhps", 0, 15, 22, 1, 0);
+        k = this.addEnt(this.sseBin, k, "maskmovdqu", 102, 15, 247, 1, 0);
+        k = this.addEnt(this.sseBin, k, "lddqu", 242, 15, 240, 2, 0);
+        k = this.addEnt(this.sseBin, k, "movntdqa", 102, 56, 42, 2, 0);
+        k = this.addEnt(this.sseBin, k, "cvtdq2ps", 0, 15, 91, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvtps2dq", 102, 15, 91, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvttps2dq", 243, 15, 91, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvtdq2pd", 243, 15, 230, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvtpd2dq", 242, 15, 230, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvttpd2dq", 102, 15, 230, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvtps2pd", 0, 15, 90, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvtpd2ps", 102, 15, 90, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvtsd2ss", 242, 15, 90, 0, 0);
+        k = this.addEnt(this.sseBin, k, "cvtss2sd", 243, 15, 90, 0, 0);
+        k = this.addEnt(this.sseBin, k, "paddb", 102, 15, 252, 0, 0);
+        k = this.addEnt(this.sseBin, k, "paddw", 102, 15, 253, 0, 0);
+        k = this.addEnt(this.sseBin, k, "paddd", 102, 15, 254, 0, 0);
+        k = this.addEnt(this.sseBin, k, "paddq", 102, 15, 212, 0, 0);
+        k = this.addEnt(this.sseBin, k, "psubb", 102, 15, 248, 0, 0);
+        k = this.addEnt(this.sseBin, k, "psubw", 102, 15, 249, 0, 0);
+        k = this.addEnt(this.sseBin, k, "psubd", 102, 15, 250, 0, 0);
+        k = this.addEnt(this.sseBin, k, "psubq", 102, 15, 251, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmullw", 102, 15, 213, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmulhw", 102, 15, 229, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmulhuw", 102, 15, 228, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmulld", 102, 56, 64, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmaddwd", 102, 15, 245, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmuludq", 102, 15, 244, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pavgb", 102, 15, 224, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pavgw", 102, 15, 227, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pabsb", 102, 56, 28, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pabsw", 102, 56, 29, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pabsd", 102, 56, 30, 0, 0);
+        k = this.addEnt(this.sseBin, k, "psadbw", 102, 15, 246, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpeqb", 102, 15, 116, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpeqw", 102, 15, 117, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpeqd", 102, 15, 118, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpeqq", 102, 56, 41, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpgtb", 102, 15, 100, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpgtw", 102, 15, 101, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpgtd", 102, 15, 102, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pcmpgtq", 102, 56, 55, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pminub", 102, 15, 218, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pminuw", 102, 56, 58, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pminud", 102, 56, 59, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pminsw", 102, 15, 234, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pminsb", 102, 56, 56, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pminsd", 102, 56, 57, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmaxub", 102, 15, 222, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmaxuw", 102, 56, 62, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmaxud", 102, 56, 63, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmaxsw", 102, 15, 238, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmaxsb", 102, 56, 60, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pmaxsd", 102, 56, 61, 0, 0);
+        k = this.addEnt(this.sseBin, k, "packsswb", 102, 15, 99, 0, 0);
+        k = this.addEnt(this.sseBin, k, "packssdw", 102, 15, 107, 0, 0);
+        k = this.addEnt(this.sseBin, k, "packuswb", 102, 15, 103, 0, 0);
+        k = this.addEnt(this.sseBin, k, "packusdw", 102, 56, 43, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpcklbw", 102, 15, 96, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpcklwd", 102, 15, 97, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpckldq", 102, 15, 98, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpcklqdq", 102, 15, 108, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpckhbw", 102, 15, 104, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpckhwd", 102, 15, 105, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpckhdq", 102, 15, 106, 0, 0);
+        k = this.addEnt(this.sseBin, k, "punpckhqdq", 102, 15, 109, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pshufb", 102, 56, 0, 0, 0);
+        k = this.addEnt(this.sseBin, k, "ptest", 102, 56, 23, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pand", 102, 15, 219, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pandn", 102, 15, 223, 0, 0);
+        k = this.addEnt(this.sseBin, k, "por", 102, 15, 235, 0, 0);
+        k = this.addEnt(this.sseBin, k, "pxor", 102, 15, 239, 0, 0);
+        k = this.addEnt(this.sseBin, k, "blendvps", 102, 56, 20, 0, 0);
+        k = this.addEnt(this.sseBin, k, "blendvpd", 102, 56, 21, 0, 0);
+        this.nSseBin = k;
+
+s32 cap = 32;
+        this.sseImm = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseImm, k, "cmpps", 0, 15, 194, 0, 0);
+        k = this.addEnt(this.sseImm, k, "cmppd", 102, 15, 194, 0, 0);
+        k = this.addEnt(this.sseImm, k, "cmpss", 243, 15, 194, 0, 0);
+        k = this.addEnt(this.sseImm, k, "cmpsd", 242, 15, 194, 0, 0);
+        k = this.addEnt(this.sseImm, k, "shufps", 0, 15, 198, 0, 0);
+        k = this.addEnt(this.sseImm, k, "shufpd", 102, 15, 198, 0, 0);
+        k = this.addEnt(this.sseImm, k, "pshufd", 102, 15, 112, 0, 0);
+        k = this.addEnt(this.sseImm, k, "pshufhw", 243, 15, 112, 0, 0);
+        k = this.addEnt(this.sseImm, k, "pshuflw", 242, 15, 112, 0, 0);
+        k = this.addEnt(this.sseImm, k, "roundps", 102, 58, 8, 0, 0);
+        k = this.addEnt(this.sseImm, k, "roundpd", 102, 58, 9, 0, 0);
+        k = this.addEnt(this.sseImm, k, "roundss", 102, 58, 10, 0, 0);
+        k = this.addEnt(this.sseImm, k, "roundsd", 102, 58, 11, 0, 0);
+        k = this.addEnt(this.sseImm, k, "palignr", 102, 58, 15, 0, 0);
+        k = this.addEnt(this.sseImm, k, "pblendw", 102, 58, 14, 0, 0);
+        k = this.addEnt(this.sseImm, k, "blendps", 102, 58, 12, 0, 0);
+        k = this.addEnt(this.sseImm, k, "blendpd", 102, 58, 13, 0, 0);
+        this.nSseImm = k;
+
+s32 cap = 32;
+        this.sseMov = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseMov, k, "movups", 0, 16, 17, 0, 0);
+        k = this.addEnt(this.sseMov, k, "movupd", 102, 16, 17, 0, 0);
+        k = this.addEnt(this.sseMov, k, "movss", 243, 16, 17, 0, 0);
+        k = this.addEnt(this.sseMov, k, "movsd", 242, 16, 17, 0, 0);
+        k = this.addEnt(this.sseMov, k, "movaps", 0, 40, 41, 0, 0);
+        k = this.addEnt(this.sseMov, k, "movapd", 102, 40, 41, 0, 0);
+        k = this.addEnt(this.sseMov, k, "movdqa", 102, 111, 127, 0, 0);
+        k = this.addEnt(this.sseMov, k, "movdqu", 243, 111, 127, 0, 0);
+        this.nSseMov = k;
+
+s32 cap = 16;
+        this.sseStore = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseStore, k, "movntps", 0, 15, 43, 0, 0);
+        k = this.addEnt(this.sseStore, k, "movntpd", 102, 15, 43, 0, 0);
+        k = this.addEnt(this.sseStore, k, "movntdq", 102, 15, 231, 0, 0);
+        this.nSseStore = k;
+
+s32 cap = 32;
+        this.sseExt = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseExt, k, "ldmxcsr", 0, 15, 174, 2, 0);
+        k = this.addEnt(this.sseExt, k, "stmxcsr", 0, 15, 174, 3, 0);
+        k = this.addEnt(this.sseExt, k, "fxsave", 0, 15, 174, 0, 0);
+        k = this.addEnt(this.sseExt, k, "fxrstor", 0, 15, 174, 1, 0);
+        k = this.addEnt(this.sseExt, k, "clflush", 0, 15, 174, 7, 0);
+        k = this.addEnt(this.sseExt, k, "clflushopt", 102, 15, 174, 7, 0);
+        k = this.addEnt(this.sseExt, k, "prefetchnta", 0, 15, 24, 0, 0);
+        k = this.addEnt(this.sseExt, k, "prefetcht0", 0, 15, 24, 1, 0);
+        k = this.addEnt(this.sseExt, k, "prefetcht1", 0, 15, 24, 2, 0);
+        k = this.addEnt(this.sseExt, k, "prefetcht2", 0, 15, 24, 3, 0);
+        k = this.addEnt(this.sseExt, k, "prefetchw", 0, 15, 13, 1, 0);
+        this.nSseExt = k;
+
+s32 cap = 16;
+        this.sseGpr = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseGpr, k, "bsf", 0, 15, 188, 0, 0);
+        k = this.addEnt(this.sseGpr, k, "bsr", 0, 15, 189, 0, 0);
+        k = this.addEnt(this.sseGpr, k, "popcnt", 243, 15, 184, 0, 0);
+        k = this.addEnt(this.sseGpr, k, "lzcnt", 243, 15, 189, 0, 0);
+        k = this.addEnt(this.sseGpr, k, "tzcnt", 243, 15, 188, 0, 0);
+        this.nSseGpr = k;
+
+s32 cap = 16;
+        this.sseCvtReg = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseCvtReg, k, "cvtsd2si", 242, 15, 45, 0, 0);
+        k = this.addEnt(this.sseCvtReg, k, "cvttsd2si", 242, 15, 44, 0, 0);
+        k = this.addEnt(this.sseCvtReg, k, "cvtss2si", 243, 15, 45, 0, 0);
+        k = this.addEnt(this.sseCvtReg, k, "cvttss2si", 243, 15, 44, 0, 0);
+        this.nSseCvtReg = k;
+
+s32 cap = 16;
+        this.sseCvt2Xmm = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseCvt2Xmm, k, "cvtsi2ss", 243, 15, 42, 0, 0);
+        k = this.addEnt(this.sseCvt2Xmm, k, "cvtsi2sd", 242, 15, 42, 0, 0);
+        this.nSseCvt2Xmm = k;
+
+s32 cap = 16;
+        this.sseMsk = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseMsk, k, "movmskps", 0, 15, 80, 0, 0);
+        k = this.addEnt(this.sseMsk, k, "movmskpd", 102, 15, 80, 0, 0);
+        k = this.addEnt(this.sseMsk, k, "pmovmskb", 102, 15, 215, 0, 0);
+        this.nSseMsk = k;
+
+s32 cap = 16;
+        this.sseShift = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.sseShift, k, "psllw", 102, 241, 113, 6, 0);
+        k = this.addEnt(this.sseShift, k, "pslld", 102, 242, 114, 6, 0);
+        k = this.addEnt(this.sseShift, k, "psllq", 102, 243, 115, 6, 0);
+        k = this.addEnt(this.sseShift, k, "psrlw", 102, 209, 113, 2, 0);
+        k = this.addEnt(this.sseShift, k, "psrld", 102, 210, 114, 2, 0);
+        k = this.addEnt(this.sseShift, k, "psrlq", 102, 211, 115, 2, 0);
+        k = this.addEnt(this.sseShift, k, "psraw", 102, 225, 113, 4, 0);
+        k = this.addEnt(this.sseShift, k, "psrad", 102, 226, 114, 4, 0);
+        k = this.addEnt(this.sseShift, k, "pslldq", 102, 0, 115, 7, 0);
+        k = this.addEnt(this.sseShift, k, "psrldq", 102, 0, 115, 3, 0);
+        this.nSseShift = k;
+    }
+
+    /* 前缀 → REX → 0F/0F38/0F3A → 操作码 → ModRM/SIB/disp */
+    public void encSse(s32 prefix, s32 map, s32 opcode, bool hasReg, Oper& regop, s32 ext, Oper& rmop, s32 w) {
+        if (prefix != 0) { this.put8(prefix); }
+        this.emitRex(w, regop, rmop);
+        this.put8(15);
+        if (map == 56 || map == 58) { this.put8(map); }
+        this.put8(opcode);
+        if (hasReg) { this.encRm(regop.reg, rmop); }
+        else { this.encRm(ext, rmop); }
+    }
+
+    public bool instSse(char[] op) {
+        Oper& a = this.oa;
+        Oper& b = this.ob;
+        Oper& c = this.oc;
+        Oper& none = this.none;
+        s32 idx = this.findEnt(this.sseGpr, this.nSseGpr, op);
+        if (idx >= 0) {
+            if (!this.has2 || this.has3 || a.type != otReg() || (b.type != otReg() && b.type != otMem())
+                || (a.size != 2 && a.size != 4 && a.size != 8)) {
+                this.failText(op, " requires r16/r32/r64, r/m", "");
+                return true;
+            }
+            if (a.size == 2) { this.put8(102); }
+            SseEnt& se = this.sseGpr[idx];
+            this.encSse(se.a, se.b, se.c, true, a, 0, b, this.bw(a.size == 8));
+            return true;
+        }
+        idx = this.findEnt(this.sseCvtReg, this.nSseCvtReg, op);
+        if (idx >= 0) {
+            if (!this.has2 || this.has3 || a.type != otReg() || (b.type != otXmm() && b.type != otMem())
+                || (a.size != 4 && a.size != 8)) {
+                this.failText(op, " requires r32/r64, xmm/m", "");
+                return true;
+            }
+            SseEnt& se = this.sseCvtReg[idx];
+            this.encSse(se.a, se.b, se.c, true, a, 0, b, this.bw(a.size == 8));
+            return true;
+        }
+        idx = this.findEnt(this.sseCvt2Xmm, this.nSseCvt2Xmm, op);
+        if (idx >= 0) {
+            if (!this.has2 || this.has3 || a.type != otXmm() || (b.type != otReg() && b.type != otMem())) {
+                this.failText(op, " requires xmm, r/m", "");
+                return true;
+            }
+            if (b.type == otReg() && b.size != 4 && b.size != 8) {
+                this.failText(op, " integer operand must be r32 or r64", "");
+                return true;
+            }
+            if (b.size != 0 && b.size != 4 && b.size != 8) {
+                this.failText("unsupported memory width for ", op, "");
+                return true;
+            }
+            SseEnt& se = this.sseCvt2Xmm[idx];
+            this.encSse(se.a, se.b, se.c, true, a, 0, b, this.bw(b.size == 8));
+            return true;
+        }
+        idx = this.findEnt(this.sseMsk, this.nSseMsk, op);
+        if (idx >= 0) {
+            if (!this.has2 || this.has3 || a.type != otReg() || b.type != otXmm()) {
+                this.failText(op, " requires r32/r64, xmm", "");
+                return true;
+            }
+            SseEnt& se = this.sseMsk[idx];
+            this.encSse(se.a, se.b, se.c, true, a, 0, b, 0);
+            return true;
+        }
+        if (eqC(op, "movd") || eqC(op, "movq")) {
+            bool is64 = eqC(op, "movq");
+            if (!this.has2 || this.has3) {
+                this.failText(op, " requires two operands", "");
+                return true;
+            }
+            if (a.type == otXmm() && b.type == otXmm()) {
+                if (!is64) {
+                    this.failLit("movd requires r/m32, xmm or xmm, r/m32");
+                    return true;
+                }
+                this.encSse(243, 15, 126, true, a, 0, b, 0);
+                return true;
+            }
+            if (a.type == otXmm() && b.type == otMem()) {
+                if (is64) {
+                    if (b.size != 0 && b.size != 8) {
+                        this.failLit("movq memory operand must be qword");
+                        return true;
+                    }
+                    this.encSse(243, 15, 126, true, a, 0, b, 0);
+                    return true;
+                }
+                this.encSse(102, 15, 110, true, a, 0, b, this.bw(b.size == 8));
+                return true;
+            }
+            if (a.type == otMem() && b.type == otXmm()) {
+                if (is64) {
+                    if (a.size != 0 && a.size != 8) {
+                        this.failLit("movq memory operand must be qword");
+                        return true;
+                    }
+                    this.encSse(102, 15, 214, true, b, 0, a, 0);
+                    return true;
+                }
+                this.encSse(102, 15, 126, true, b, 0, a, this.bw(a.size == 8));
+                return true;
+            }
+            if (a.type == otXmm() && b.type == otReg()) {
+                if (is64 && b.size != 8) {
+                    this.failLit("movq requires r64, xmm or xmm, r64");
+                    return true;
+                }
+                if (b.size != 4 && b.size != 8) {
+                    this.failText(op, " integer operand must be r32 or r64", "");
+                    return true;
+                }
+                this.encSse(102, 15, 110, true, a, 0, b, this.bw(b.size == 8));
+                return true;
+            }
+            if (a.type == otReg() && b.type == otXmm()) {
+                if (is64 && a.size != 8) {
+                    this.failLit("movq requires r64, xmm or xmm, r64");
+                    return true;
+                }
+                if (a.size != 4 && a.size != 8) {
+                    this.failText(op, " integer operand must be r32 or r64", "");
+                    return true;
+                }
+                this.encSse(102, 15, 126, true, b, 0, a, this.bw(a.size == 8));
+                return true;
+            }
+            this.failText("unknown ", op, " operands");
+            return true;
+        }
+        idx = this.findEnt(this.sseMov, this.nSseMov, op);
+        if (idx >= 0) {
+            if (this.has3) {
+                this.failText("too many operands for ", op, "");
+                return true;
+            }
+            SseEnt& se = this.sseMov[idx];
+            if (this.has2 && a.type == otXmm() && (b.type == otXmm() || b.type == otMem())) {
+                this.encSse(se.a, 15, se.b, true, a, 0, b, 0);
+                return true;
+            }
+            if (this.has2 && a.type == otMem() && b.type == otXmm()) {
+                this.encSse(se.a, 15, se.c, true, b, 0, a, 0);
+                return true;
+            }
+            this.failText(op, " requires xmm, xmm/m128 or m128, xmm", "");
+            return true;
+        }
+        idx = this.findEnt(this.sseStore, this.nSseStore, op);
+        if (idx >= 0) {
+            if (this.has3 || a.type != otMem() || !this.has2 || b.type != otXmm()) {
+                this.failText(op, " requires m128, xmm", "");
+                return true;
+            }
+            SseEnt& se = this.sseStore[idx];
+            this.encSse(se.a, se.b, se.c, true, b, 0, a, 0);
+            return true;
+        }
+        idx = this.findEnt(this.sseExt, this.nSseExt, op);
+        if (idx >= 0) {
+            if (this.has2 || this.has3 || a.type != otMem()) {
+                this.failText(op, " requires a memory operand", "");
+                return true;
+            }
+            SseEnt& se = this.sseExt[idx];
+            this.encSse(se.a, se.b, se.c, false, none, se.d, a, 0);
+            return true;
+        }
+        idx = this.findEnt(this.sseBin, this.nSseBin, op);
+        if (idx >= 0) {
+            bool blendv = eqC(op, "blendvps") || eqC(op, "blendvpd");
+            if (a.type != otXmm() || !this.has2 || (b.type != otXmm() && b.type != otMem())) {
+                this.failText(op, " requires xmm, xmm/m128", "");
+                return true;
+            }
+            if (this.has3 && (!blendv || c.type != otXmm() || c.reg != 0)) {
+                this.failText("too many operands for ", op, "");
+                return true;
+            }
+            SseEnt& se = this.sseBin[idx];
+            if ((se.d & 1) != 0 && b.type != otXmm()) {
+                this.failText(op, " requires an xmm source", "");
+                return true;
+            }
+            if ((se.d & 2) != 0 && b.type != otMem()) {
+                this.failText(op, " requires a memory source", "");
+                return true;
+            }
+            this.encSse(se.a, se.b, se.c, true, a, 0, b, 0);
+            return true;
+        }
+        idx = this.findEnt(this.sseImm, this.nSseImm, op);
+        if (idx >= 0) {
+            if (!this.has3 || a.type != otXmm() || (b.type != otXmm() && b.type != otMem()) || c.type != otImm()) {
+                this.failText(op, " requires xmm, xmm/m128, imm8", "");
+                return true;
+            }
+            if (eqC(op, "shufps") || eqC(op, "shufpd") || eqC(op, "pshufd") || eqC(op, "pshufhw") || eqC(op, "pshuflw")) {
+                if (c.imm < -128 || c.imm > 255) {
+                    this.failImm(op, c.imm, 8);
+                    return true;
+                }
+            } else {
+                this.imm8Check(op, c.imm);
+            }
+            SseEnt& se = this.sseImm[idx];
+            this.ripTail = 1;
+            this.encSse(se.a, se.b, se.c, true, a, 0, b, 0);
+            this.ripTail = 0;
+            this.put8((s32)(c.imm & 255));
+            return true;
+        }
+        idx = this.findEnt(this.sseShift, this.nSseShift, op);
+        if (idx >= 0) {
+            if (this.has3 || a.type != otXmm() || !this.has2) {
+                this.failText(op, " requires xmm, xmm/m128 or xmm, imm8", "");
+                return true;
+            }
+            SseEnt& se = this.sseShift[idx];
+            if (b.type == otImm()) {
+                this.imm8Check(op, b.imm);
+                this.encSse(se.a, 15, se.c, false, none, se.d, a, 0);
+                this.put8((s32)(b.imm & 255));
+                return true;
+            }
+            if (b.type != otXmm() && b.type != otMem()) {
+                this.failText(op, " requires a shift count operand", "");
+                return true;
+            }
+            if (se.b == 0) {
+                this.failText(op, " requires an imm8 count", "");
+                return true;
+            }
+            this.encSse(se.a, 15, se.b, true, a, 0, b, 0);
+            return true;
+        }
+        if (eqC(op, "pextrb") || eqC(op, "pextrw") || eqC(op, "pextrd") || eqC(op, "pextrq")) {
+            if (!this.has3 || b.type != otXmm() || (a.type != otReg() && a.type != otMem()) || c.type != otImm()) {
+                this.failText(op, " requires r/m, xmm, imm8", "");
+                return true;
+            }
+            this.imm8Check(op, c.imm);
+            this.ripTail = 1;
+            if (eqC(op, "pextrw") && a.type == otReg()) {
+                if (a.size != 4 && a.size != 8) {
+                    this.ripTail = 0;
+                    this.failLit("pextrw destination must be r32/r64");
+                    return true;
+                }
+                this.encSse(102, 15, 197, true, a, 0, b, 0);
+            } else if (eqC(op, "pextrb")) {
+                this.encSse(102, 58, 20, true, b, 0, a, 0);
+            } else if (eqC(op, "pextrw")) {
+                this.encSse(102, 58, 21, true, b, 0, a, 0);
+            } else if (eqC(op, "pextrd")) {
+                if (a.type == otReg() && a.size != 4) {
+                    this.ripTail = 0;
+                    this.failLit("pextrd destination must be r32/m32");
+                    return true;
+                }
+                this.encSse(102, 58, 22, true, b, 0, a, 0);
+            } else {
+                if (a.type == otReg() && a.size != 8) {
+                    this.ripTail = 0;
+                    this.failLit("pextrq destination must be r64/m64");
+                    return true;
+                }
+                this.encSse(102, 58, 22, true, b, 0, a, 1);
+            }
+            this.ripTail = 0;
+            this.put8((s32)(c.imm & 255));
+            return true;
+        }
+        if (eqC(op, "pinsrb") || eqC(op, "pinsrw") || eqC(op, "pinsrd") || eqC(op, "pinsrq")) {
+            if (!this.has3 || a.type != otXmm() || (b.type != otReg() && b.type != otMem()) || c.type != otImm()) {
+                this.failText(op, " requires xmm, r/m, imm8", "");
+                return true;
+            }
+            this.imm8Check(op, c.imm);
+            this.ripTail = 1;
+            if (eqC(op, "pinsrw")) {
+                this.encSse(102, 15, 196, true, a, 0, b, 0);
+            } else if (eqC(op, "pinsrb")) {
+                if (b.type == otReg() && b.size != 4 && b.size != 8) {
+                    this.ripTail = 0;
+                    this.failLit("pinsrb source must be r32/r64/m8");
+                    return true;
+                }
+                this.encSse(102, 58, 32, true, a, 0, b, 0);
+            } else if (eqC(op, "pinsrd")) {
+                if (b.type == otReg() && b.size != 4) {
+                    this.ripTail = 0;
+                    this.failLit("pinsrd source must be r32/m32");
+                    return true;
+                }
+                this.encSse(102, 58, 34, true, a, 0, b, 0);
+            } else {
+                if (b.type == otReg() && b.size != 8) {
+                    this.ripTail = 0;
+                    this.failLit("pinsrq source must be r64/m64");
+                    return true;
+                }
+                this.encSse(102, 58, 34, true, a, 0, b, 1);
+            }
+            this.ripTail = 0;
+            this.put8((s32)(c.imm & 255));
+            return true;
+        }
+        return false;
+    }
+
+
+    /* ----- AVX / VEX 指令 ----- */
+
+    public void initVexTables() {
+        s32 k = 0;
+s32 cap = 108;
+        this.vexNds3 = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.vexNds3, k, "vaddps", 1, 0, 88, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vaddpd", 1, 1, 88, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vaddss", 1, 2, 88, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vaddsd", 1, 3, 88, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vsubps", 1, 0, 92, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vsubpd", 1, 1, 92, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vsubss", 1, 2, 92, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vsubsd", 1, 3, 92, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vmulps", 1, 0, 89, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vmulpd", 1, 1, 89, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vmulss", 1, 2, 89, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vmulsd", 1, 3, 89, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vdivps", 1, 0, 94, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vdivpd", 1, 1, 94, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vdivss", 1, 2, 94, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vdivsd", 1, 3, 94, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vminps", 1, 0, 93, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vminpd", 1, 1, 93, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vminss", 1, 2, 93, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vminsd", 1, 3, 93, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vmaxps", 1, 0, 95, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vmaxpd", 1, 1, 95, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vmaxss", 1, 2, 95, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vmaxsd", 1, 3, 95, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vandps", 1, 0, 84, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vandpd", 1, 1, 84, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vandnps", 1, 0, 85, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vandnpd", 1, 1, 85, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vorps", 1, 0, 86, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vorpd", 1, 1, 86, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vxorps", 1, 0, 87, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vxorpd", 1, 1, 87, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vunpcklps", 1, 0, 20, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vunpckhps", 1, 0, 21, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vunpcklpd", 1, 1, 20, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vunpckhpd", 1, 1, 21, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vsqrtss", 1, 2, 81, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vsqrtsd", 1, 3, 81, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vrcpss", 1, 2, 83, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vrsqrtss", 1, 2, 82, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vcvtsd2ss", 1, 3, 90, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vcvtss2sd", 1, 2, 90, 0, 1);
+        k = this.addEnt(this.vexNds3, k, "vpshufb", 2, 1, 0, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsllvd", 2, 1, 71, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsrlvd", 2, 1, 69, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsravd", 2, 1, 70, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpermd", 2, 1, 54, 0, 4);
+        k = this.addEnt(this.vexNds3, k, "vpermps", 2, 1, 22, 0, 4);
+        k = this.addEnt(this.vexNds3, k, "vpermilps", 2, 1, 12, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpermilpd", 2, 1, 13, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpaddb", 1, 1, 252, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpaddw", 1, 1, 253, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpaddd", 1, 1, 254, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpaddq", 1, 1, 212, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsubb", 1, 1, 248, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsubw", 1, 1, 249, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsubd", 1, 1, 250, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsubq", 1, 1, 251, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmullw", 1, 1, 213, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmulhw", 1, 1, 229, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmulhuw", 1, 1, 228, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmuludq", 1, 1, 244, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmulld", 2, 1, 64, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmuldq", 2, 1, 40, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmaddwd", 1, 1, 245, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpavgb", 1, 1, 224, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpavgw", 1, 1, 227, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpsadbw", 1, 1, 246, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpeqb", 1, 1, 116, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpeqw", 1, 1, 117, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpeqd", 1, 1, 118, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpeqq", 2, 1, 41, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpgtb", 1, 1, 100, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpgtw", 1, 1, 101, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpgtd", 1, 1, 102, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpcmpgtq", 2, 1, 55, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpminub", 1, 1, 218, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpminuw", 2, 1, 58, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpminud", 2, 1, 59, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpminsw", 1, 1, 234, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpminsb", 2, 1, 56, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpminsd", 2, 1, 57, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmaxub", 1, 1, 222, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmaxuw", 2, 1, 62, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmaxud", 2, 1, 63, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmaxsw", 1, 1, 238, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmaxsb", 2, 1, 60, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpmaxsd", 2, 1, 61, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpacksswb", 1, 1, 99, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpackssdw", 1, 1, 107, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpackuswb", 1, 1, 103, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpackusdw", 2, 1, 43, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpcklbw", 1, 1, 96, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpcklwd", 1, 1, 97, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpckldq", 1, 1, 98, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpcklqdq", 1, 1, 108, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpckhbw", 1, 1, 104, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpckhwd", 1, 1, 105, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpckhdq", 1, 1, 106, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpunpckhqdq", 1, 1, 109, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpand", 1, 1, 219, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpandn", 1, 1, 223, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpor", 1, 1, 235, 0, 0);
+        k = this.addEnt(this.vexNds3, k, "vpxor", 1, 1, 239, 0, 0);
+        this.nVexNds3 = k;
+
+s32 cap = 24;
+        this.vexNds4 = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.vexNds4, k, "vcmpps", 1, 0, 194, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vcmppd", 1, 1, 194, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vcmpss", 1, 2, 194, 0, 9);
+        k = this.addEnt(this.vexNds4, k, "vcmpsd", 1, 3, 194, 0, 9);
+        k = this.addEnt(this.vexNds4, k, "vshufps", 1, 0, 198, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vshufpd", 1, 1, 198, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vpalignr", 3, 1, 15, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vblendps", 3, 1, 12, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vblendpd", 3, 1, 13, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vpblendw", 3, 1, 14, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vpblendd", 3, 1, 2, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vroundss", 3, 1, 10, 0, 9);
+        k = this.addEnt(this.vexNds4, k, "vroundsd", 3, 1, 11, 0, 9);
+        k = this.addEnt(this.vexNds4, k, "vinsertps", 3, 1, 33, 0, 9);
+        k = this.addEnt(this.vexNds4, k, "vdpps", 3, 1, 64, 0, 8);
+        k = this.addEnt(this.vexNds4, k, "vdppd", 3, 1, 65, 0, 9);
+        k = this.addEnt(this.vexNds4, k, "vperm2f128", 3, 1, 6, 0, 12);
+        k = this.addEnt(this.vexNds4, k, "vperm2i128", 3, 1, 70, 0, 12);
+        k = this.addEnt(this.vexNds4, k, "vinsertf128", 3, 1, 24, 0, 28);
+        k = this.addEnt(this.vexNds4, k, "vinserti128", 3, 1, 56, 0, 28);
+        this.nVexNds4 = k;
+
+s32 cap = 13;
+        this.vexNd3 = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.vexNd3, k, "vroundps", 3, 1, 8, 0, 0);
+        k = this.addEnt(this.vexNd3, k, "vroundpd", 3, 1, 9, 0, 0);
+        k = this.addEnt(this.vexNd3, k, "vpshufd", 1, 1, 112, 0, 0);
+        k = this.addEnt(this.vexNd3, k, "vpshufhw", 1, 2, 112, 0, 0);
+        k = this.addEnt(this.vexNd3, k, "vpshuflw", 1, 3, 112, 0, 0);
+        k = this.addEnt(this.vexNd3, k, "vpermq", 3, 1, 0, 1, 4);
+        k = this.addEnt(this.vexNd3, k, "vpermpd", 3, 1, 1, 1, 4);
+        k = this.addEnt(this.vexNd3, k, "vpermilps", 3, 1, 4, 0, 0);
+        k = this.addEnt(this.vexNd3, k, "vpermilpd", 3, 1, 5, 0, 0);
+        this.nVexNd3 = k;
+
+s32 cap = 18;
+        this.vexNd2 = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.vexNd2, k, "vsqrtps", 1, 0, 81, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vsqrtpd", 1, 1, 81, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vrcpps", 1, 0, 83, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vrsqrtps", 1, 0, 82, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vucomiss", 1, 0, 46, 0, 1);
+        k = this.addEnt(this.vexNd2, k, "vucomisd", 1, 1, 46, 0, 1);
+        k = this.addEnt(this.vexNd2, k, "vcomiss", 1, 0, 47, 0, 1);
+        k = this.addEnt(this.vexNd2, k, "vcomisd", 1, 1, 47, 0, 1);
+        k = this.addEnt(this.vexNd2, k, "vpabsb", 2, 1, 28, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vpabsw", 2, 1, 29, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vpabsd", 2, 1, 30, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vptest", 2, 1, 23, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vtestps", 2, 1, 14, 0, 0);
+        k = this.addEnt(this.vexNd2, k, "vtestpd", 2, 1, 15, 0, 0);
+        this.nVexNd2 = k;
+
+s32 cap = 15;
+        this.vexMov = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.vexMov, k, "vmovups", 1, 0, 16, 17, 0);
+        k = this.addEnt(this.vexMov, k, "vmovupd", 1, 1, 16, 17, 0);
+        k = this.addEnt(this.vexMov, k, "vmovaps", 1, 0, 40, 41, 0);
+        k = this.addEnt(this.vexMov, k, "vmovapd", 1, 1, 40, 41, 0);
+        k = this.addEnt(this.vexMov, k, "vmovdqa", 1, 1, 111, 127, 0);
+        k = this.addEnt(this.vexMov, k, "vmovdqu", 1, 2, 111, 127, 0);
+        k = this.addEnt(this.vexMov, k, "vlddqu", 1, 3, 240, 0, 1);
+        k = this.addEnt(this.vexMov, k, "vmovntdqa", 2, 1, 42, 0, 1);
+        k = this.addEnt(this.vexMov, k, "vmovntps", 1, 0, 0, 43, 2);
+        k = this.addEnt(this.vexMov, k, "vmovntpd", 1, 1, 0, 43, 2);
+        k = this.addEnt(this.vexMov, k, "vmovntdq", 1, 1, 0, 231, 2);
+        this.nVexMov = k;
+
+s32 cap = 20;
+        this.vexCvt = new SseEnt[cap];
+        k = 0;
+        k = this.addEnt(this.vexCvt, k, "vcvtdq2ps", 1, 0, 91, 0, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtps2dq", 1, 1, 91, 0, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvttps2dq", 1, 2, 91, 0, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtdq2pd", 1, 2, 230, 1, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtps2pd", 1, 0, 90, 1, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtpd2dq", 1, 3, 230, 2, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvttpd2dq", 1, 1, 230, 2, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtpd2ps", 1, 1, 90, 2, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtsd2ss", 1, 3, 90, 3, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtss2sd", 1, 2, 90, 3, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtsi2ss", 1, 2, 42, 4, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtsi2sd", 1, 3, 42, 4, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtsd2si", 1, 3, 45, 5, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvttsd2si", 1, 3, 44, 5, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvtss2si", 1, 2, 45, 5, 0);
+        k = this.addEnt(this.vexCvt, k, "vcvttss2si", 1, 2, 44, 5, 0);
+        this.nVexCvt = k;
+    }
+
+    /* VEX 前缀：2/3 字节选择、pp、W、L、vvvv/R/X/B 反码，与 C src/elf.c enc_vex 一致 */
+    public void encVex(s32 map, s32 pp, s32 w, s32 l, s32 opcode, s32 vvvv, bool hasReg, Oper& regop, s32 ext, Oper& rmop) {
+        if (map == 1) { map = 15; }
+        else if (map == 2) { map = 56; }
+        else if (map == 3) { map = 58; }
+        s32 r = 0;
+        s32 x = 0;
+        s32 b = 0;
+        if (hasReg && (regop.type == otReg() || regop.type == otXmm() || regop.type == otYmm() || regop.type == otCr()) && regop.reg >= 8) {
+            r = 1;
+        }
+        if (rmop.type == otReg() || rmop.type == otXmm() || rmop.type == otYmm()) {
+            if (rmop.reg >= 8) { b = 1; }
+        } else {
+            if (rmop.base >= 8) { b = 1; }
+            if (rmop.index >= 8) { x = 1; }
+        }
+        s32 v = 15 - (vvvv & 15);
+        if (map == 15 && w == 0 && x == 0 && b == 0) {
+            this.put8(197);
+            s32 b0 = (v << 3) | (pp & 3);
+            if (l != 0) { b0 = b0 | 4; }
+            if (r == 0) { b0 = b0 | 128; }
+            this.put8(b0);
+        } else {
+            s32 m = 1;
+            if (map == 56) { m = 2; }
+            else if (map == 58) { m = 3; }
+            this.put8(196);
+            s32 b1 = m;
+            if (r == 0) { b1 = b1 | 128; }
+            if (x == 0) { b1 = b1 | 64; }
+            if (b == 0) { b1 = b1 | 32; }
+            this.put8(b1);
+            s32 b2 = (v << 3) | (pp & 3);
+            if (l != 0) { b2 = b2 | 4; }
+            if (w != 0) { b2 = b2 | 128; }
+            this.put8(b2);
+        }
+        this.put8(opcode);
+        if (hasReg) { this.encRm(regop.reg, rmop); }
+        else { this.encRm(ext, rmop); }
+    }
+
+    public s32 opCount() {
+        if (!this.has2) { return 1; }
+        if (!this.has3) { return 2; }
+        if (!this.has4) { return 3; }
+        return 4;
+    }
+
+    public bool vexIsVec(Oper& o) {
+        return o.type == otXmm() || o.type == otYmm();
+    }
+
+    public bool vexPairOk(Oper& d, Oper& s, s32 flags) {
+        if (!this.vexIsVec(d) || !(this.vexIsVec(s) || s.type == otMem())) { return false; }
+        if ((flags & 3) != 0) {
+            return d.type == otXmm() && (s.type == otXmm() || s.type == otMem());
+        }
+        if ((flags & 4) != 0) {
+            return d.type == otYmm() && (s.type == otYmm() || s.type == otMem());
+        }
+        return s.type == otMem() || d.type == s.type;
+    }
+
+    public bool vexTripleOk(Oper& d, Oper& s1, Oper& s2, s32 flags) {
+        if (!this.vexIsVec(d) || !this.vexIsVec(s1) || !(this.vexIsVec(s2) || s2.type == otMem())) { return false; }
+        if ((flags & 3) != 0) {
+            return d.type == otXmm() && s1.type == otXmm() && (s2.type == otXmm() || s2.type == otMem());
+        }
+        if ((flags & 4) != 0) {
+            if (d.type != otYmm() || s1.type != otYmm()) { return false; }
+            if ((flags & 16) != 0) { return s2.type == otXmm() || s2.type == otMem(); }
+            return s2.type == otYmm() || s2.type == otMem();
+        }
+        if (d.type != s1.type) { return false; }
+        return s2.type == otMem() || s2.type == d.type;
+    }
+
+    public bool vexImm8(char[] op, s64 v, bool allowSigned) {
+        if (allowSigned) {
+            if (v >= -128 && v <= 255) { return true; }
+        } else if (v >= 0 && v <= 255) {
+            return true;
+        }
+        this.failImm(op, v, 8);
+        return false;
+    }
+
+    public bool vexShuffleImm(char[] op) {
+        return eqC(op, "vshufps") || eqC(op, "vshufpd") || eqC(op, "vpshufd") || eqC(op, "vpshufhw")
+            || eqC(op, "vpshuflw") || eqC(op, "vpermilps") || eqC(op, "vpermilpd");
+    }
+
+    public void vexPutImm8(s64 v) { this.put8((s32)(v & 255)); }
+
+    public bool hasPre(char[] s, char[] lit) {
+        if (slen(s) < litLen(lit)) { return false; }
+        return startsWithLit(s, 0, lit);
+    }
+
+    public bool vexEmitFma(char[] op) {
+        char[] p = sliceCStr(op, 1, slen(op));
+        s32 base = -1;
+        s32 subadd = 0;
+        s32 flen = 0;
+        if (this.hasPre(p, "fmaddsub")) { base = 150; subadd = 1; flen = 8; }
+        else if (this.hasPre(p, "fmsubadd")) { base = 151; subadd = 1; flen = 8; }
+        else if (this.hasPre(p, "fnmadd")) { base = 156; subadd = 0; flen = 6; }
+        else if (this.hasPre(p, "fnmsub")) { base = 158; subadd = 0; flen = 6; }
+        else if (this.hasPre(p, "fmadd")) { base = 152; subadd = 0; flen = 5; }
+        else if (this.hasPre(p, "fmsub")) { base = 154; subadd = 0; flen = 5; }
+        else { return false; }
+        if (slen(p) != flen + 5) { return false; }
+        char[] ord = sliceCStr(p, flen, flen + 3);
+        s32 off = -1;
+        if (eqC(ord, "132")) { off = 0; }
+        else if (eqC(ord, "213")) { off = 16; }
+        else if (eqC(ord, "231")) { off = 32; }
+        else { return false; }
+        char[] suf = sliceCStr(p, flen + 3, flen + 5);
+        s32 scalar = 0;
+        s32 w = 0;
+        if (eqC(suf, "ps")) { scalar = 0; w = 0; }
+        else if (eqC(suf, "pd")) { scalar = 0; w = 1; }
+        else if (eqC(suf, "ss")) { scalar = 1; w = 0; }
+        else if (eqC(suf, "sd")) { scalar = 1; w = 1; }
+        else { return false; }
+        if (subadd != 0 && scalar != 0) { return false; }
+        if (this.opCount() != 3) {
+            this.failText(op, " requires dst, src1, src2", "");
+            return true;
+        }
+        Oper& d = this.oa;
+        Oper& s1 = this.ob;
+        Oper& s2 = this.oc;
+        s32 flags = 0;
+        if (scalar != 0) { flags = 1; }
+        if (!this.vexTripleOk(d, s1, s2, flags)) {
+            this.failText(op, " requires matching vector operands", "");
+            return true;
+        }
+        s32 l = 0;
+        if (scalar == 0 && d.type == otYmm()) { l = 1; }
+        s32 opc = base + off;
+        if (scalar != 0) { opc = opc + 1; }
+        this.encVex(2, 1, w, l, opc, s1.reg, true, d, 0, s2);
+        return true;
+    }
+
+    public bool vexEmitMovScalar(char[] op, s32 pp, s32 bytes) {
+        s32 nops = this.opCount();
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        Oper& s2 = this.oc;
+        if (nops == 2) {
+            if (d.type == otXmm() && s.type == otMem()) {
+                if (s.size != 0 && s.size != bytes) {
+                    this.failText(op, " memory operand width mismatch", "");
+                    return true;
+                }
+                this.encVex(15, pp, 0, 0, 16, 0, true, d, 0, s);
+                return true;
+            }
+            if (d.type == otMem() && s.type == otXmm()) {
+                if (d.size != 0 && d.size != bytes) {
+                    this.failText(op, " memory operand width mismatch", "");
+                    return true;
+                }
+                this.encVex(15, pp, 0, 0, 17, 0, true, s, 0, d);
+                return true;
+            }
+            this.failText(op, " requires xmm, m or m, xmm", "");
+            return true;
+        }
+        if (nops == 3) {
+            if (d.type != otXmm() || s.type != otXmm() || (s2.type != otXmm() && s2.type != otMem())) {
+                this.failText(op, " requires xmm, xmm, xmm/m", "");
+                return true;
+            }
+            if (s2.type == otMem() && s2.size != 0 && s2.size != bytes) {
+                this.failText(op, " memory operand width mismatch", "");
+                return true;
+            }
+            this.encVex(15, pp, 0, 0, 16, s.reg, true, d, 0, s2);
+            return true;
+        }
+        this.failText(op, " requires 2 or 3 operands", "");
+        return true;
+    }
+
+    public bool vexEmitMovdq(char[] op) {
+        if (this.opCount() != 2) {
+            this.failText(op, " requires two operands", "");
+            return true;
+        }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        bool is64 = eqC(op, "vmovq");
+        if (is64) {
+            if (d.type == otXmm() && s.type == otXmm()) {
+                this.encVex(15, 2, 0, 0, 126, 0, true, d, 0, s);
+                return true;
+            }
+            if (d.type == otXmm() && s.type == otReg()) {
+                if (s.size != 8) { this.failLit("vmovq requires r64 source"); return true; }
+                this.encVex(15, 1, 1, 0, 110, 0, true, d, 0, s);
+                return true;
+            }
+            if (d.type == otXmm() && s.type == otMem()) {
+                if (s.size != 0 && s.size != 8) { this.failLit("vmovq memory operand must be qword"); return true; }
+                this.encVex(15, 2, 0, 0, 126, 0, true, d, 0, s);
+                return true;
+            }
+            if (d.type == otReg() && s.type == otXmm()) {
+                if (d.size != 8) { this.failLit("vmovq requires r64 destination"); return true; }
+                this.encVex(15, 1, 1, 0, 126, 0, true, d, 0, s);
+                return true;
+            }
+            if (d.type == otMem() && s.type == otXmm()) {
+                if (d.size != 0 && d.size != 8) { this.failLit("vmovq memory operand must be qword"); return true; }
+                this.encVex(15, 1, 0, 0, 214, 0, true, s, 0, d);
+                return true;
+            }
+            this.failLit("unknown vmovq operands");
+            return true;
+        }
+        if (d.type == otXmm() && s.type == otReg()) {
+            if (s.size != 4) { this.failLit("vmovd requires r32 source"); return true; }
+            this.encVex(15, 1, 0, 0, 110, 0, true, d, 0, s);
+            return true;
+        }
+        if (d.type == otXmm() && s.type == otMem()) {
+            if (s.size != 0 && s.size != 4) { this.failLit("vmovd memory operand must be dword"); return true; }
+            this.encVex(15, 1, 0, 0, 110, 0, true, d, 0, s);
+            return true;
+        }
+        if (d.type == otReg() && s.type == otXmm()) {
+            if (d.size != 4) { this.failLit("vmovd requires r32 destination"); return true; }
+            this.encVex(15, 1, 0, 0, 126, 0, true, d, 0, s);
+            return true;
+        }
+        if (d.type == otMem() && s.type == otXmm()) {
+            if (d.size != 0 && d.size != 4) { this.failLit("vmovd memory operand must be dword"); return true; }
+            this.encVex(15, 1, 0, 0, 126, 0, true, s, 0, d);
+            return true;
+        }
+        this.failLit("unknown vmovd operands");
+        return true;
+    }
+
+    public bool vexEmitCvt(SseEnt& t, char[] op) {
+        s32 nops = this.opCount();
+        s32 map = t.a;
+        s32 pp = t.b;
+        s32 opc = t.c;
+        s32 kind = t.d;
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        Oper& s1 = this.ob;
+        Oper& s2 = this.oc;
+        if (kind == 0) {
+            if (nops != 2) { this.failText(op, " requires two operands", ""); return true; }
+            if (!this.vexIsVec(d) || !(this.vexIsVec(s) || s.type == otMem()) || (this.vexIsVec(s) && s.type != d.type)) {
+                this.failText(op, " requires matching vector operands", "");
+                return true;
+            }
+            s32 l = 0;
+            if (d.type == otYmm()) { l = 1; }
+            this.encVex(map, pp, 0, l, opc, 0, true, d, 0, s);
+            return true;
+        }
+        if (kind == 1) {
+            if (nops != 2) { this.failText(op, " requires two operands", ""); return true; }
+            if (!this.vexIsVec(d) || !(s.type == otXmm() || s.type == otMem())) {
+                this.failText(op, " requires vector destination and xmm/memory source", "");
+                return true;
+            }
+            s32 l = 0;
+            if (d.type == otYmm()) { l = 1; }
+            this.encVex(map, pp, 0, l, opc, 0, true, d, 0, s);
+            return true;
+        }
+        if (kind == 2) {
+            if (nops != 2) { this.failText(op, " requires two operands", ""); return true; }
+            if (d.type != otXmm() || !(s.type == otXmm() || s.type == otYmm() || s.type == otMem())) {
+                this.failText(op, " requires xmm destination and vector/memory source", "");
+                return true;
+            }
+            s32 l = 0;
+            if (s.type == otYmm()) { l = 1; }
+            else if (s.type == otMem()) {
+                if (s.size != 16 && s.size != 32) {
+                    this.failText(op, " memory operand requires xmmword/ymmword width", "");
+                    return true;
+                }
+                if (s.size == 32) { l = 1; }
+            }
+            this.encVex(map, pp, 0, l, opc, 0, true, d, 0, s);
+            return true;
+        }
+        if (kind == 3) {
+            if (nops != 3) { this.failText(op, " requires xmm, xmm, xmm/m", ""); return true; }
+            if (d.type != otXmm() || s1.type != otXmm() || !(s2.type == otXmm() || s2.type == otMem())) {
+                this.failText(op, " requires xmm, xmm, xmm/m", "");
+                return true;
+            }
+            this.encVex(map, pp, 0, 0, opc, s1.reg, true, d, 0, s2);
+            return true;
+        }
+        if (kind == 4) {
+            if (nops != 3) { this.failText(op, " requires xmm, xmm, r/m", ""); return true; }
+            if (d.type != otXmm() || s1.type != otXmm() || !(s2.type == otReg() || s2.type == otMem())) {
+                this.failText(op, " requires xmm, xmm, r/m", "");
+                return true;
+            }
+            s32 w = 0;
+            if (s2.type == otReg()) {
+                if (s2.size != 4 && s2.size != 8) {
+                    this.failText(op, " integer operand must be r32 or r64", "");
+                    return true;
+                }
+                if (s2.size == 8) { w = 1; }
+            } else {
+                if (s2.size != 4 && s2.size != 8) {
+                    this.failText(op, " memory operand requires dword/qword width", "");
+                    return true;
+                }
+                if (s2.size == 8) { w = 1; }
+            }
+            this.encVex(map, pp, w, 0, opc, s1.reg, true, d, 0, s2);
+            return true;
+        }
+        if (kind == 5) {
+            if (nops != 2) { this.failText(op, " requires r32/r64, xmm/m", ""); return true; }
+            if (d.type != otReg() || (d.size != 4 && d.size != 8) || !(s.type == otXmm() || s.type == otMem())) {
+                this.failText(op, " requires r32/r64, xmm/m", "");
+                return true;
+            }
+            this.encVex(map, pp, this.bw(d.size == 8), 0, opc, 0, true, d, 0, s);
+            return true;
+        }
+        return false;
+    }
+
+    public bool vexEmitBroadcast(char[] op) {
+        if (this.opCount() != 2) { this.failText(op, " requires two operands", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        if (!this.vexIsVec(d) || !(s.type == otXmm() || s.type == otMem())) {
+            this.failText(op, " requires vector destination and xmm/memory source", "");
+            return true;
+        }
+        if (eqC(op, "vpbroadcastb") || eqC(op, "vpbroadcastw") || eqC(op, "vpbroadcastd") || eqC(op, "vpbroadcastq")) {
+            s32 bytes = 8;
+            char[] last = sliceCStr(op, slen(op) - 1, slen(op));
+            if (eqC(last, "b")) { bytes = 1; }
+            else if (eqC(last, "w")) { bytes = 2; }
+            else if (eqC(last, "d")) { bytes = 4; }
+            if (s.type == otMem() && s.size != 0 && s.size != bytes) {
+                this.failText(op, " memory operand width mismatch", "");
+                return true;
+            }
+            s32 oc = 120;
+            if (eqC(op, "vpbroadcastw")) { oc = 121; }
+            else if (eqC(op, "vpbroadcastd")) { oc = 88; }
+            else if (eqC(op, "vpbroadcastq")) { oc = 89; }
+            s32 l = 0;
+            if (d.type == otYmm()) { l = 1; }
+            this.encVex(2, 1, 0, l, oc, 0, true, d, 0, s);
+            return true;
+        }
+        if (eqC(op, "vbroadcastsd")) {
+            if (d.type != otYmm()) { this.failLit("vbroadcastsd requires a ymm destination"); return true; }
+            if (s.type == otMem() && s.size != 0 && s.size != 8) {
+                this.failLit("vbroadcastsd memory operand must be qword");
+                return true;
+            }
+            this.encVex(2, 1, 0, 1, 25, 0, true, d, 0, s);
+            return true;
+        }
+        if (eqC(op, "vbroadcastss")) {
+            if (s.type == otMem() && s.size != 0 && s.size != 4) {
+                this.failLit("vbroadcastss memory operand must be dword");
+                return true;
+            }
+            s32 l = 0;
+            if (d.type == otYmm()) { l = 1; }
+            this.encVex(2, 1, 0, l, 24, 0, true, d, 0, s);
+            return true;
+        }
+        return false;
+    }
+
+    public bool vexEmitMovMask(char[] op) {
+        if (this.opCount() != 2) { this.failText(op, " requires two operands", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        if (d.type != otReg() || (d.size != 4 && d.size != 8) || !this.vexIsVec(s)) {
+            this.failText(op, " requires r32/r64, xmm/ymm", "");
+            return true;
+        }
+        s32 pp = 0;
+        if (!eqC(op, "vmovmskps")) { pp = 1; }
+        s32 oc = 80;
+        if (eqC(op, "vpmovmskb")) { oc = 215; }
+        s32 l = 0;
+        if (s.type == otYmm()) { l = 1; }
+        this.encVex(15, pp, 0, l, oc, 0, true, d, 0, s);
+        return true;
+    }
+
+    public bool vexEmitExtract(char[] op) {
+        if (this.opCount() != 3) { this.failText(op, " requires xmm/m128, ymm, imm8", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        Oper& c = this.oc;
+        if (!(d.type == otXmm() || d.type == otMem()) || s.type != otYmm() || c.type != otImm()) {
+            this.failText(op, " requires xmm/m128, ymm, imm8", "");
+            return true;
+        }
+        if (d.type == otMem() && d.size != 0 && d.size != 16) {
+            this.failText(op, " memory destination width mismatch", "");
+            return true;
+        }
+        if (!this.vexImm8(op, c.imm, false)) { return true; }
+        s32 oc = 57;
+        if (eqC(op, "vextractf128")) { oc = 25; }
+        this.ripTail = 1;
+        this.encVex(3, 1, 0, 1, oc, 0, true, s, 0, d);
+        this.ripTail = 0;
+        this.vexPutImm8(c.imm);
+        return true;
+    }
+
+    public bool vexEmitPermil(char[] op) {
+        bool isPs = eqC(op, "vpermilps");
+        if (this.opCount() != 3) { this.failText(op, " requires three operands", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        Oper& c = this.oc;
+        if (!this.vexIsVec(d)) { this.failText(op, " requires a vector destination", ""); return true; }
+        s32 l = 0;
+        if (d.type == otYmm()) { l = 1; }
+        if (c.type == otImm()) {
+            if (!(this.vexIsVec(s) || s.type == otMem()) || (this.vexIsVec(s) && s.type != d.type)) {
+                this.failText(op, " requires matching vector operands", "");
+                return true;
+            }
+            if (!this.vexImm8(op, c.imm, true)) { return true; }
+            s32 oc = 5;
+            if (isPs) { oc = 4; }
+            this.ripTail = 1;
+            this.encVex(3, 1, 0, l, oc, 0, true, d, 0, s);
+            this.ripTail = 0;
+            this.vexPutImm8(c.imm);
+            return true;
+        }
+        if (!this.vexTripleOk(d, s, c, 0)) {
+            this.failText(op, " requires matching vector operands", "");
+            return true;
+        }
+        s32 oc = 13;
+        if (isPs) { oc = 12; }
+        this.encVex(2, 1, 0, l, oc, s.reg, true, d, 0, c);
+        return true;
+    }
+
+    public bool vexEmitBlendv(char[] op) {
+        if (this.opCount() != 4) { this.failText(op, " requires dst, src1, src2, mask", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s1 = this.ob;
+        Oper& s2 = this.oc;
+        Oper& m = this.od;
+        if (!this.vexIsVec(d) || !this.vexIsVec(s1) || s1.type != d.type
+            || !(s2.type == otXmm() || s2.type == otYmm() || s2.type == otMem())
+            || (this.vexIsVec(s2) && s2.type != d.type) || !this.vexIsVec(m) || m.type != d.type) {
+            this.failText(op, " requires matching vector operands and mask", "");
+            return true;
+        }
+        s32 oc = 75;
+        if (eqC(op, "vblendvps")) { oc = 74; }
+        s32 l = 0;
+        if (d.type == otYmm()) { l = 1; }
+        this.ripTail = 1;
+        this.encVex(3, 1, 0, l, oc, s1.reg, true, d, 0, s2);
+        this.ripTail = 0;
+        this.put8((s32)((m.reg & 15) << 4));
+        return true;
+    }
+
+    public bool vexEmitPextr(char[] op) {
+        if (this.opCount() != 3) { this.failText(op, " requires r/m, xmm, imm8", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        Oper& c = this.oc;
+        if (!(d.type == otReg() || d.type == otMem()) || s.type != otXmm() || c.type != otImm()) {
+            this.failText(op, " requires r/m, xmm, imm8", "");
+            return true;
+        }
+        if (!this.vexImm8(op, c.imm, false)) { return true; }
+        this.ripTail = 1;
+        if (eqC(op, "vpextrw") && d.type == otReg()) {
+            if (d.size != 4 && d.size != 8) {
+                this.ripTail = 0;
+                this.failLit("vpextrw destination must be r32/r64");
+                return true;
+            }
+            this.encVex(15, 1, 0, 0, 197, 0, true, d, 0, s);
+        } else {
+            s32 oc = 20;
+            s32 w = 0;
+            if (eqC(op, "vpextrb")) { oc = 20; }
+            else if (eqC(op, "vpextrw")) { oc = 21; }
+            else if (eqC(op, "vpextrd")) { oc = 22; }
+            else { oc = 22; w = 1; }
+            if (eqC(op, "vpextrb") && d.type == otReg()) {
+                if (d.size != 4 && d.size != 8) {
+                    this.ripTail = 0;
+                    this.failLit("vpextrb destination must be r32/r64");
+                    return true;
+                }
+            } else if (eqC(op, "vpextrd") && d.type == otReg()) {
+                if (d.size != 4) {
+                    this.ripTail = 0;
+                    this.failLit("vpextrd destination must be r32");
+                    return true;
+                }
+            } else if (eqC(op, "vpextrq") && d.type == otReg()) {
+                if (d.size != 8) {
+                    this.ripTail = 0;
+                    this.failLit("vpextrq destination must be r64");
+                    return true;
+                }
+            }
+            this.encVex(3, 1, w, 0, oc, 0, true, s, 0, d);
+        }
+        this.ripTail = 0;
+        this.vexPutImm8(c.imm);
+        return true;
+    }
+
+    public bool vexEmitPinsr(char[] op) {
+        if (this.opCount() != 4) { this.failText(op, " requires xmm, xmm, r/m, imm8", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s1 = this.ob;
+        Oper& s2 = this.oc;
+        Oper& c = this.od;
+        if (d.type != otXmm() || s1.type != otXmm() || !(s2.type == otReg() || s2.type == otMem()) || c.type != otImm()) {
+            this.failText(op, " requires xmm, xmm, r/m, imm8", "");
+            return true;
+        }
+        if (!this.vexImm8(op, c.imm, false)) { return true; }
+        s32 map = 3;
+        s32 oc = 34;
+        s32 w = 0;
+        if (eqC(op, "vpinsrb")) { map = 3; oc = 32; }
+        else if (eqC(op, "vpinsrw")) { map = 1; oc = 196; }
+        else if (eqC(op, "vpinsrd")) { map = 3; oc = 34; }
+        else { map = 3; oc = 34; w = 1; }
+        if (s2.type == otReg()) {
+            if (eqC(op, "vpinsrb") || eqC(op, "vpinsrw")) {
+                if (s2.size != 4 && s2.size != 8) {
+                    this.failLit("vpinsr source must be r32/r64");
+                    return true;
+                }
+            } else if (eqC(op, "vpinsrd")) {
+                if (s2.size != 4) { this.failLit("vpinsrd source must be r32"); return true; }
+            } else if (s2.size != 8) {
+                this.failLit("vpinsrq source must be r64");
+                return true;
+            }
+        }
+        this.ripTail = 1;
+        this.encVex(map, 1, w, 0, oc, s1.reg, true, d, 0, s2);
+        this.ripTail = 0;
+        this.vexPutImm8(c.imm);
+        return true;
+    }
+
+    public bool vexEmitShift(char[] op, SseEnt& sh) {
+        Oper& none = this.none;
+        if (this.opCount() != 3) { this.failText(op, " requires dst, src, imm8 or count", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        Oper& c = this.oc;
+        if (!this.vexIsVec(d)) { this.failText(op, " requires a vector destination", ""); return true; }
+        s32 l = 0;
+        if (d.type == otYmm()) { l = 1; }
+        if (c.type == otImm()) {
+            if (!(this.vexIsVec(s) || s.type == otMem()) || (this.vexIsVec(s) && s.type != d.type)) {
+                this.failText(op, " requires matching vector operands", "");
+                return true;
+            }
+            s32 want = 16;
+            if (l != 0) { want = 32; }
+            if (s.type == otMem() && s.size != 0 && s.size != want) {
+                this.failText(op, " memory operand width mismatch", "");
+                return true;
+            }
+            if (!this.vexImm8(op, c.imm, false)) { return true; }
+            this.ripTail = 1;
+            this.encVex(15, 1, 0, l, sh.c, d.reg, false, none, sh.d, s);
+            this.ripTail = 0;
+            this.vexPutImm8(c.imm);
+            return true;
+        }
+        if (sh.b == 0) { this.failText(op, " requires an imm8 count", ""); return true; }
+        if (!this.vexIsVec(s) || s.type != d.type || !(c.type == otXmm() || c.type == otMem())) {
+            this.failText(op, " requires a vector source and xmm/memory count", "");
+            return true;
+        }
+        if (c.type == otMem() && c.size != 0 && c.size != 16) {
+            this.failText(op, " shift count memory operand must be xmmword", "");
+            return true;
+        }
+        this.encVex(15, 1, 0, l, sh.b, s.reg, true, d, 0, c);
+        return true;
+    }
+
+    public bool instVex(char[] op) {
+        Oper& none = this.none;
+        if (chAt(op, 0) != 118) { return false; }
+        if (this.hasPre(op, "vfmadd") || this.hasPre(op, "vfmsub") || this.hasPre(op, "vfnmadd") || this.hasPre(op, "vfnmsub")) {
+            return this.vexEmitFma(op);
+        }
+        if (eqC(op, "vmovss")) { return this.vexEmitMovScalar(op, 2, 4); }
+        if (eqC(op, "vmovsd")) { return this.vexEmitMovScalar(op, 3, 8); }
+        if (eqC(op, "vmovd") || eqC(op, "vmovq")) { return this.vexEmitMovdq(op); }
+        s32 idx = this.findEnt(this.vexCvt, this.nVexCvt, op);
+        if (idx >= 0) {
+            SseEnt& se = this.vexCvt[idx];
+            return this.vexEmitCvt(se, op);
+        }
+        if (eqC(op, "vbroadcastss") || eqC(op, "vbroadcastsd") || eqC(op, "vpbroadcastb")
+            || eqC(op, "vpbroadcastw") || eqC(op, "vpbroadcastd") || eqC(op, "vpbroadcastq")) {
+            return this.vexEmitBroadcast(op);
+        }
+        if (eqC(op, "vmovmskps") || eqC(op, "vmovmskpd") || eqC(op, "vpmovmskb")) {
+            return this.vexEmitMovMask(op);
+        }
+        if (eqC(op, "vextractf128") || eqC(op, "vextracti128")) { return this.vexEmitExtract(op); }
+        if (eqC(op, "vpermilps") || eqC(op, "vpermilpd")) { return this.vexEmitPermil(op); }
+        if (eqC(op, "vblendvps") || eqC(op, "vblendvpd")) { return this.vexEmitBlendv(op); }
+        if (eqC(op, "vpextrb") || eqC(op, "vpextrw") || eqC(op, "vpextrd") || eqC(op, "vpextrq")) {
+            return this.vexEmitPextr(op);
+        }
+        if (eqC(op, "vpinsrb") || eqC(op, "vpinsrw") || eqC(op, "vpinsrd") || eqC(op, "vpinsrq")) {
+            return this.vexEmitPinsr(op);
+        }
+        if (eqC(op, "vldmxcsr") || eqC(op, "vstmxcsr")) {
+            Oper& a = this.oa;
+            if (this.has2 || a.type != otMem()) {
+                this.failText(op, " requires a memory operand", "");
+                return true;
+            }
+            s32 ext = 2;
+            if (eqC(op, "vstmxcsr")) { ext = 3; }
+            this.encVex(15, 0, 0, 0, 174, 0, false, none, ext, a);
+            return true;
+        }
+        if (chAt(op, 0) == 118) {
+            char[] tail = sliceCStr(op, 1, slen(op));
+            s32 si = this.findEnt(this.sseShift, this.nSseShift, tail);
+            if (si >= 0) {
+                SseEnt& sh = this.sseShift[si];
+                return this.vexEmitShift(op, sh);
+            }
+        }
+        idx = this.findEnt(this.vexNds4, this.nVexNds4, op);
+        if (idx >= 0) {
+            SseEnt& se = this.vexNds4[idx];
+            return this.vexEmitNds(op, se, true);
+        }
+        idx = this.findEnt(this.vexNds3, this.nVexNds3, op);
+        if (idx >= 0) {
+            SseEnt& se = this.vexNds3[idx];
+            return this.vexEmitNds(op, se, false);
+        }
+        idx = this.findEnt(this.vexNd3, this.nVexNd3, op);
+        if (idx >= 0) {
+            SseEnt& se = this.vexNd3[idx];
+            return this.vexEmitNd3(op, se);
+        }
+        idx = this.findEnt(this.vexNd2, this.nVexNd2, op);
+        if (idx >= 0) {
+            SseEnt& se = this.vexNd2[idx];
+            return this.vexEmitNd2(op, se);
+        }
+        idx = this.findEnt(this.vexMov, this.nVexMov, op);
+        if (idx >= 0) {
+            SseEnt& se = this.vexMov[idx];
+            return this.vexEmitMov(op, se);
+        }
+        return false;
+    }
+
+    public bool vexEmitNds(char[] op, SseEnt& t, bool hasImm) {
+        s32 nops = this.opCount();
+        s32 map = t.a;
+        s32 pp = t.b;
+        s32 opc = t.c;
+        s32 w = t.d;
+        s32 flags = t.e;
+        if (nops != (hasImm ? 4 : 3)) {
+            if (hasImm) { this.failText(op, " requires dst, src1, src2, imm8", ""); }
+            else { this.failText(op, " requires dst, src1, src2", ""); }
+            return true;
+        }
+        Oper& d = this.oa;
+        Oper& s1 = this.ob;
+        Oper& s2 = this.oc;
+        Oper& imm = this.od;
+        if (!this.vexTripleOk(d, s1, s2, flags)) {
+            this.failText(op, " requires matching vector operands", "");
+            return true;
+        }
+        if (hasImm && (imm.type != otImm() || !this.vexImm8(op, imm.imm, this.vexShuffleImm(op)))) {
+            return true;
+        }
+        s32 l = 0;
+        if ((flags & 3) != 0) { l = 0; }
+        else if ((flags & 4) != 0) { l = 1; }
+        else if (d.type == otYmm()) { l = 1; }
+        if (hasImm) { this.ripTail = 1; }
+        this.encVex(map, pp, w, l, opc, s1.reg, true, d, 0, s2);
+        if (hasImm) {
+            this.ripTail = 0;
+            this.vexPutImm8(imm.imm);
+        }
+        return true;
+    }
+
+    public bool vexEmitNd3(char[] op, SseEnt& t) {
+        if (this.opCount() != 3) { this.failText(op, " requires dst, src, imm8", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        Oper& c = this.oc;
+        if (!this.vexPairOk(d, s, t.e)) {
+            this.failText(op, " requires matching vector operands", "");
+            return true;
+        }
+        if (c.type != otImm() || !this.vexImm8(op, c.imm, this.vexShuffleImm(op))) { return true; }
+        s32 l = 0;
+        if ((t.e & 3) != 0) { l = 0; }
+        else if ((t.e & 4) != 0) { l = 1; }
+        else if (d.type == otYmm()) { l = 1; }
+        this.ripTail = 1;
+        this.encVex(t.a, t.b, t.d, l, t.c, 0, true, d, 0, s);
+        this.ripTail = 0;
+        this.vexPutImm8(c.imm);
+        return true;
+    }
+
+    public bool vexEmitNd2(char[] op, SseEnt& t) {
+        if (this.opCount() != 2) { this.failText(op, " requires two operands", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        if (!this.vexPairOk(d, s, t.e)) {
+            this.failText(op, " requires matching vector operands", "");
+            return true;
+        }
+        s32 l = 0;
+        if ((t.e & 3) != 0) { l = 0; }
+        else if ((t.e & 4) != 0) { l = 1; }
+        else if (d.type == otYmm()) { l = 1; }
+        this.encVex(t.a, t.b, t.d, l, t.c, 0, true, d, 0, s);
+        return true;
+    }
+
+    public bool vexEmitMov(char[] op, SseEnt& t) {
+        if (this.opCount() != 2) { this.failText(op, " requires two operands", ""); return true; }
+        Oper& d = this.oa;
+        Oper& s = this.ob;
+        s32 map = t.a;
+        s32 pp = t.b;
+        s32 load = t.c;
+        s32 store = t.d;
+        s32 flags = t.e;
+        if ((flags & 2) != 0) {
+            if (d.type != otMem() || !this.vexIsVec(s)) {
+                this.failText(op, " requires memory destination and vector source", "");
+                return true;
+            }
+            s32 l = 0;
+            if (s.type == otYmm()) { l = 1; }
+            s32 want = 16;
+            if (l != 0) { want = 32; }
+            if (d.size != 0 && d.size != want) {
+                this.failText(op, " memory operand width mismatch", "");
+                return true;
+            }
+            this.encVex(map, pp, 0, l, store, 0, true, s, 0, d);
+            return true;
+        }
+        if (this.vexIsVec(d)) {
+            if (!(this.vexIsVec(s) || s.type == otMem()) || (this.vexIsVec(s) && s.type != d.type)) {
+                this.failText(op, " requires matching vector operands", "");
+                return true;
+            }
+            if ((flags & 1) != 0 && s.type != otMem()) {
+                this.failText(op, " requires a memory source", "");
+                return true;
+            }
+            s32 l = 0;
+            if (d.type == otYmm()) { l = 1; }
+            s32 want = 16;
+            if (l != 0) { want = 32; }
+            if (s.type == otMem() && s.size != 0 && s.size != want) {
+                this.failText(op, " memory operand width mismatch", "");
+                return true;
+            }
+            this.encVex(map, pp, 0, l, load, 0, true, d, 0, s);
+            return true;
+        }
+        if (d.type == otMem() && this.vexIsVec(s) && (flags & 1) == 0) {
+            s32 l = 0;
+            if (s.type == otYmm()) { l = 1; }
+            s32 want = 16;
+            if (l != 0) { want = 32; }
+            if (d.size != 0 && d.size != want) {
+                this.failText(op, " memory operand width mismatch", "");
+                return true;
+            }
+            this.encVex(map, pp, 0, l, store, 0, true, s, 0, d);
+            return true;
+        }
+        this.failText(op, " requires vector and memory operands", "");
+        return true;
     }
 
     /* ----- 布局与两遍流程 ----- */

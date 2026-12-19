@@ -75,15 +75,84 @@ BASE_OPS = set(
     rdmsr wrmsr cpuid rdtsc cli sti swapgs
     """.split()
 )
+SSE_OPS = set(
+    """
+    addpd addps addsd addss andnpd andnps andpd andps
+    blendpd blendps blendvpd blendvps bsf bsr clflush clflushopt
+    cmppd cmpps cmpsd cmpss comisd comiss cvtdq2pd cvtdq2ps
+    cvtpd2dq cvtpd2ps cvtps2dq cvtps2pd cvtsd2si cvtsd2ss cvtsi2sd cvtsi2ss
+    cvtss2sd cvtss2si cvttpd2dq cvttps2dq cvttsd2si cvttss2si divpd divps
+    divsd divss fxrstor fxsave lddqu ldmxcsr lzcnt maskmovdqu
+    maxpd maxps maxsd maxss minpd minps minsd minss
+    movapd movaps movd movdqa movdqu movhlps movlhps movmskpd
+    movmskps movntdq movntdqa movntpd movntps movq movsd movss
+    movupd movups mulpd mulps mulsd mulss orpd orps
+    pabsb pabsd pabsw packssdw packsswb packusdw packuswb paddb
+    paddd paddq paddw palignr pand pandn pavgb pavgw
+    pblendw pcmpeqb pcmpeqd pcmpeqq pcmpeqw pcmpgtb pcmpgtd pcmpgtq
+    pcmpgtw pextrb pextrd pextrq pextrw pinsrb pinsrd pinsrq
+    pinsrw pmaddwd pmaxsb pmaxsd pmaxsw pmaxub pmaxud pmaxuw
+    pminsb pminsd pminsw pminub pminud pminuw pmovmskb pmulhuw
+    pmulhw pmulld pmullw pmuludq popcnt por prefetchnta prefetcht0
+    prefetcht1 prefetcht2 prefetchw psadbw pshufb pshufd pshufhw pshuflw
+    pslld pslldq psllq psllw psrad psraw psrld psrldq
+    psrlq psrlw psubb psubd psubq psubw ptest punpckhbw
+    punpckhdq punpckhqdq punpckhwd punpcklbw punpckldq punpcklqdq punpcklwd pxor
+    rcpps rcpss roundpd roundps roundsd roundss rsqrtps rsqrtss
+    shufpd shufps sqrtpd sqrtps sqrtsd sqrtss stmxcsr subpd
+    subps subsd subss tzcnt ucomisd ucomiss unpckhpd unpckhps
+    unpcklpd unpcklps xorpd xorps
+    """.split()
+)
+VEX_OPS = set(
+    """
+    vaddpd vaddps vaddsd vaddss vandnpd vandnps vandpd vandps
+    vblendpd vblendps vblendvpd vblendvps vbroadcastsd vbroadcastss vcmppd vcmpps
+    vcmpsd vcmpss vcomisd vcomiss vcvtdq2pd vcvtdq2ps vcvtpd2dq vcvtpd2ps
+    vcvtps2dq vcvtps2pd vcvtsd2si vcvtsd2ss vcvtsi2sd vcvtsi2ss vcvtss2sd vcvtss2si
+    vcvttpd2dq vcvttps2dq vcvttsd2si vcvttss2si vdivpd vdivps vdivsd vdivss
+    vdppd vdpps vextractf128 vextracti128 vfmadd132pd vfmadd132ps vfmadd132sd vfmadd132ss
+    vfmadd213pd vfmadd213ps vfmadd213sd vfmadd213ss vfmadd231pd vfmadd231ps vfmadd231sd vfmadd231ss
+    vfmaddsub132pd vfmaddsub132ps vfmaddsub213pd vfmaddsub213ps vfmaddsub231pd vfmaddsub231ps vfmsub132pd vfmsub132ps
+    vfmsub132sd vfmsub132ss vfmsub213pd vfmsub213ps vfmsub213sd vfmsub213ss vfmsub231pd vfmsub231ps
+    vfmsub231sd vfmsub231ss vfmsubadd132pd vfmsubadd132ps vfmsubadd213pd vfmsubadd213ps vfmsubadd231pd vfmsubadd231ps
+    vfnmadd132pd vfnmadd132ps vfnmadd132sd vfnmadd132ss vfnmadd213pd vfnmadd213ps vfnmadd213sd vfnmadd213ss
+    vfnmadd231pd vfnmadd231ps vfnmadd231sd vfnmadd231ss vfnmsub132pd vfnmsub132ps vfnmsub132sd vfnmsub132ss
+    vfnmsub213pd vfnmsub213ps vfnmsub213sd vfnmsub213ss vfnmsub231pd vfnmsub231ps vfnmsub231sd vfnmsub231ss
+    vinsertf128 vinserti128 vinsertps vlddqu vldmxcsr vmaxpd vmaxps vmaxsd
+    vmaxss vminpd vminps vminsd vminss vmovapd vmovaps vmovd
+    vmovdqa vmovdqu vmovmskpd vmovmskps vmovntdq vmovntdqa vmovntpd vmovntps
+    vmovq vmovsd vmovss vmovupd vmovups vmulpd vmulps vmulsd
+    vmulss vorpd vorps vpabsb vpabsd vpabsw vpackssdw vpacksswb
+    vpackusdw vpackuswb vpaddb vpaddd vpaddq vpaddw vpalignr vpand
+    vpandn vpavgb vpavgw vpblendd vpblendw vpbroadcastb vpbroadcastd vpbroadcastq
+    vpbroadcastw vpcmpeqb vpcmpeqd vpcmpeqq vpcmpeqw vpcmpgtb vpcmpgtd vpcmpgtq
+    vpcmpgtw vperm2f128 vperm2i128 vpermd vpermilpd vpermilps vpermpd vpermps
+    vpermq vpextrb vpextrd vpextrq vpextrw vpinsrb vpinsrd vpinsrq
+    vpinsrw vpmaddwd vpmaxsb vpmaxsd vpmaxsw vpmaxub vpmaxud vpmaxuw
+    vpminsb vpminsd vpminsw vpminub vpminud vpminuw vpmovmskb vpmuldq
+    vpmulhuw vpmulhw vpmulld vpmullw vpmuludq vpor vpsadbw vpshufb
+    vpshufd vpshufhw vpshuflw vpslld vpslldq vpsllq vpsllvd vpsllw
+    vpsrad vpsravd vpsraw vpsrld vpsrldq vpsrlq vpsrlvd vpsrlw
+    vpsubb vpsubd vpsubq vpsubw vptest vpunpckhbw vpunpckhdq vpunpckhqdq
+    vpunpckhwd vpunpcklbw vpunpckldq vpunpcklqdq vpunpcklwd vpxor vrcpps vrcpss
+    vroundpd vroundps vroundsd vroundss vrsqrtps vrsqrtss vshufpd vshufps
+    vsqrtpd vsqrtps vsqrtsd vsqrtss vstmxcsr vsubpd vsubps vsubsd
+    vsubss vtestpd vtestps vucomisd vucomiss vunpckhpd vunpckhps vunpcklpd
+    vunpcklps vxorpd vxorps vzeroall vzeroupper
+    """.split()
+)
 SUPPORTED_MNEMONICS = (
     BASE_OPS
+    | SSE_OPS
+    | VEX_OPS
     | {"j" + c for c in CC}
     | {"set" + c for c in CC}
     | {"cmov" + c for c in CC}
 )
 SUPPORTED_DIRECTIVES = {
     ".intel_syntax", ".global", ".globl", ".weak", ".section",
-    ".asciz", ".string", ".ascii", ".byte", ".zero", ".quad",
+    ".asciz", ".string", ".ascii", ".byte", ".zero", ".quad", ".double",
     ".align", ".p2align", ".file",
 }
 
