@@ -46,3 +46,5 @@ shl byte ptr [rax], 2
 ! movabs rax, 18446744073709551615
 cmp byte ptr [rax], 61
 cmp byte ptr [rax], -1
+lea rax, [rsi - rsi]
+lea rax, [rsi + rdx*3]

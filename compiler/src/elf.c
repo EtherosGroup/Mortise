@@ -208,6 +208,23 @@ static int reg_code_and_size(const char *n, int *size)
     return -1;
 }
 
+/* 读纯十进制立即数直到结尾（允许首尾空白）；失败返回 -1 */
+static int parse_imm_full(const char *s, long long *out)
+{
+    while (*s && isspace((unsigned char)*s)) s++;
+    const char *q = s;
+    if (*q == '+' || *q == '-') q++;
+    if (!isdigit((unsigned char)*q)) return -1;
+    errno = 0;
+    char *end = NULL;
+    long long v = strtoll(s, &end, 10);
+    if (end == s || errno == ERANGE) return -1;
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end) return -1;
+    *out = v;
+    return 0;
+}
+
 /* 解析内存 "[...]"（inner 为 [] 内文本），返回 0 成功 */
 static int parse_mem(const char *inner, struct oper *o)
 {
@@ -254,7 +271,13 @@ static int parse_mem(const char *inner, struct oper *o)
                 if (tl) {
                     int sc = 1;
                     char *star = strchr(tok, '*');
-                    if (star) { *star = 0; sc = (int)strtol(star + 1, NULL, 10); }
+                    if (star) {
+                        long long scv = 0;
+                        if (parse_imm_full(star + 1, &scv) != 0) return -1;
+                        if (scv != 2 && scv != 4 && scv != 8) return -1;
+                        *star = 0;
+                        sc = (int)scv;
+                    }
                     int sz2; int rcx2 = reg_code_and_size(tok, &sz2);
                     if (rcx2 >= 0 && (tl > 0)) {
                         o->base = rc; o->disp = 0;
@@ -263,17 +286,20 @@ static int parse_mem(const char *inner, struct oper *o)
                         const char *rest = dv + tl;
                         while (*rest && isspace((unsigned char)*rest)) rest++;
                         if (*rest == '+' || *rest == '-') {
-                            int n2 = (*rest == '-'); rest++;
-                            while (*rest && isspace((unsigned char)*rest)) rest++;
-                            o->disp = strtoll(rest, NULL, 10);
-                            if (n2) o->disp = -o->disp;
-                        }
+                            int n2 = (*rest == '-');
+                            long long d = 0;
+                            if (parse_imm_full(rest + 1, &d) != 0) return -1;
+                            o->disp = n2 ? -d : d;
+                        } else if (*rest) return -1;
                         return 0;
                     }
                 }
             }
-            o->base = rc; o->disp = strtoll(dv, NULL, 10);
-            if (neg) o->disp = -o->disp;
+            {
+                long long d = 0;
+                if (parse_imm_full(dv, &d) != 0) return -1;
+                o->base = rc; o->disp = neg ? -d : d;
+            }
             return 0;
         }
     }
