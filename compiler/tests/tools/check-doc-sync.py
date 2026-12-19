@@ -25,10 +25,12 @@ DOCS = os.path.join(os.path.dirname(ROOT), "docs")
 # 其他工具的开关（非编译器）：docs/tools/check-examples.mjs --two-paths/--report
 # tests/fuzz/* --deep/--count/--seed/--keep；tests/tools/check-asm-parity.py --harness/--asan
 # mutate_lib.py --base/--check-only；docs/13 的 --library / --impl / --inventory 为自持对拍
-# （selfhost-check-diff.py 与 selfhost-emit-diff.py）的开关
+# （selfhost-*.py）的开关：--mode / --impl-icf / --impl-opt / --all-supported / --only /
+# --dump / --summary（libmeta 原型模式）
 TOOL_FLAGS = {"--two-paths", "--report", "--deep", "--count", "--seed", "--keep", "--jobs", "--timeout",
               "--harness", "--asan", "--base", "--check-only", "--dead", "--help", "--library",
-              "--impl", "--inventory"}
+              "--impl", "--inventory", "--mode", "--impl-icf", "--impl-opt", "--all-supported",
+              "--only", "--dump", "--summary"}
 
 
 def read(p):

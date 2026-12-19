@@ -11,7 +11,8 @@
 - `src/icf.c` / `src/opt.c`：函数体去重与汇编文本层优化
 - `src/lib.c`：`.mortise` 元数据读写与库消费
 - `src/main.c`：CLI、编译流程与 GC 裁剪
-- 文档：语言规范 `../mortise-spec.md`；设计与实现说明 `../docs/`；标准库索引 `../stdlib/README.md`
+- `selfhost/`：自持原型（阶段 A/B/C）：`lexer.mortise` / `parser.mortise` / `symbols.mortise` / `sema.mortise` / `codegen.mortise` / `elf.mortise` / `libmeta.mortise` / `icf.mortise` / `opt.mortise`
+- 文档：语言规范 `../mortise-spec.md`；设计与实现说明 `../docs/`；自持路线图 `../docs/13-自持编译路线图.md`；标准库索引 `../stdlib/README.md`
 
 ## 设计决策
 
@@ -76,6 +77,8 @@
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
 make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价）
 ```
+
+`make test` 当前 2634 PASS / 52 SKIP / 0 FAIL
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
 | target | 内容 |
@@ -94,7 +97,7 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-inline-asm` | 内联汇编语句 `asm { ... }`（规范 §28，`tests/tools/check-inline-asm.py`）：上下文关键字与语句位置 / 空块、表达式位置与候选格式解析错误、`[name]` 局部与全局（`export` / 文件局部 / 命名空间 / `extern` 数据）、`this`、块内标签循环与块间隔离、破坏契约下局部值、`asm("...")` 消歧、`--elf` 与 `--emit+gcc` 两路径、opt / ICF 保护与普通函数对照、`--gc` / `--freestanding` / `--obj` / `--shared` / `--lib` / `--target windows`、未知 `[name]` / 未知指令 / 块内 Mortise 语句 / 重名标签诊断、SSE packed 内联 asm 运行期（`xmm8` / `xmm9`、`movdqu`、`paddd`）；AVX / AVX2 内联 asm 运行期（`ymm8`..`ymm10`、`vmovdqu` / `vpaddd` / `vzeroupper`，CPU 特性检测跳过） |
 | `test-arch-defs` | x86_64 IDT / GDT / TSS 布局常量与纯函数助手（规范 §26.4，`tests/tools/check-arch-defs.py`）：尺寸 / 偏移 / 类型属性 / GDT access / flags、各助手字节布局（16 / 10 / 8 / 16 / 104 字节）、空指针与越界 IST / RSP 索引、`--elf` 与 `--emit+gcc` 两条路径、`--obj --freestanding` 的 `nm -u` 为空、`--gc` 保留 / 裁剪 |
 | `test-freestanding` | freestanding 模式（`--freestanding`）：仅 `--obj` / `--emit` 的模式约束、纯导出单元 `nm -u` 为空且 `.mortise` 与库单元一致、`--emit` 库单元汇编形态、`new` / 拥有型局部与 `try/catch` 报错列出运行时符号且不写输出、`main` 报错（`tests/tools/check-freestanding.py`） |
-| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（472 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
+| `test-gc` | **死代码消除**回归：每个码生夹具都用默认 `--elf`（死代码消除开启）编译并运行，退出码必须与 `.exit` 一致（473 个）；另断言**类方法级裁剪**——未使用的 private 方法/用户转换（含泛型特化实例）被删除、被调用者与接口覆写保留，`--no-gc` 下全部保留 |
 | `test-opt` | **窥孔优化**回归：`tests/opt/*.mortise` 每个夹具在默认（优化开启）与 `--no-opt` 下构建运行，退出码都必须等于 `.exit`；再断言优化后指令数严格下降、无拥有型变量的块不发射清理帧与 handler、含 `try`/`throw` 的块保留清理帧 |
 | `test-size` | **产物体积预算**（`tests/tools/check-size.py`）：hello ≤ 20 KB、`wordcount --stdlib` ≤ 40 KB、`grep` ≤ 50 KB、`jsoncfg` ≤ 80 KB（防止码生/标准库改动让产物意外膨胀） |
 | `test-codegen-parity` | **两条路径指令级等价**（反汇编逐条比较；见 `tests/tools/check-codegen-parity.py`） |
@@ -123,6 +126,8 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 | `test-doc-sync` | 文档漂移检查（本节的 target 清单、CLI 选项、基线数字）+ 标准库 API 文档核对（`docs/tools/check-stdlib-api.mjs`：每个 `public class`/顶层函数必须出现在 docs/08，库文件与类名必须出现在 `stdlib/README.md`） | 另外校验 `src` 下的 `.c` / `.h` 文件头都有 `SPDX-License-Identifier: Apache-2.0`（`tests/tools/check-spdx.py`）。
 | `test-size-types` | 尺寸类类型约定（规范 §3.2）：标准库**公开 API 的返回类型与 public/self 字段**中，名字属长度/容量/个数语义的必须是 `usize`（下标哨兵用 `ssize`）。`s32` 与 `usize` 可隐式互转 ⇒ 编译器不报错，故用这条门禁兜住「语义对但类型不精确」。**不查函数体内的局部变量**（不构成契约、噪音大）；位计数类（`popcount*`/`parity`）与三值比较（`compare`）列为例外 | `tests/tools/check-size-types.py` |
 | `test-elf-contract` | 产物契约（docs/14 §1/P2）：`--elf` 的 ET_EXEC、入口指向 `_start`、两个 PT_LOAD、首个 PT_LOAD 虚拟地址 0x401000；`--obj` 的 ET_REL 与 `.rela.text` / `.mortise`；`--target windows --elf` 的 PE32+（machine 0x8664、subsystem 3、入口在 `.text`、`KERNEL32.dll` 导入 P2/P3 的 12 个函数）；`--obj` / `--shared` / `--emit` 在此目标下明确拒绝（退出码 2） | `tests/tools/elf-contract.py` |
+
+自持原型（不属 `make test`）：`selfhost/` 9 个原型用 C 版编译（`./build/mortisec --elf --stdlib ../stdlib/mortise selfhost/<名>.mortise -o build/selfhost-<名>`），对拍工具 `tests/tools/selfhost-*.py`；阶段 A/B/C 实测：tokens 1,295 / 1,295、parse / symbols 497 / 497、check 等四模式各 1,198 / 1,198、refs 1,150 / 1,150 与 1,155 / 1,155、codegen 22 / 22、ELF 388 / 473 支持子集、元数据 43 / 43、ICF 675 / 675、opt 24 / 28 个 pass 与全量 469 / 675、链式 codegen 457 / 473；命令与结果见 `../docs/13-自持编译路线图.md` §3.0.1
 
 不属 `make test` 的自检：`make test-fuzz`（变异 fuzz：确定性种子 `20240101`、
 每文件 3 次变异、约 1.7k 次运行；工具 `tests/tools/fuzz-mutate.py`，其
@@ -158,7 +163,8 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `tests/asm/`（汇编器直通 `.s` + `.exit`，`.err` 为必须拒绝的负例）、
 `tests/bounds/`（`--bounds-check`）、`tests/multi/`（`*.files` 多文件组）、
 `tests/stdlib/`（标准库消费）、`tests/leaks/`（语言级泄漏回归：`--elf --check-leaks` 运行、泄漏 exit 140）、`tests/lib/`（库对象/元数据/消费侧/畸形对象 `craft_meta.py`）、
-`tests/tools/`（常驻检查脚本：文档同步、诊断质量、可复现性、汇编器与码生一致性；并发长压力 `mt_stress.sh`）、
+`tests/tools/`（常驻检查脚本：文档同步、诊断质量、可复现性、汇编器与码生一致性；自持对拍 `selfhost-*.py`；并发长压力 `mt_stress.sh`）、
+`tests/selfhost-codegen/`（C1 码生子集：21 单文件 + 1 多文件，共 23 个 `.mortise`）、`tests/libmeta/`（C3b 元数据覆盖库：2 个 `.mortise`）、
 `tests/fuzz/`（变异扫描：源码 `mutate.py`、元数据 `mutate_lib.py`）、
 `tests/known-issues/`（已知问题的最小复现，不参与 `make test`）、
 `tests/contract/`（编译契约最小样例）。
