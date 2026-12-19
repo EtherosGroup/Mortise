@@ -1493,32 +1493,38 @@ final class String
 
 | 版本号 | 形式 | 归属 | 记录位置 |
 | --- | --- | --- | --- |
-| 语言 edition | 年份整数，如 `2026` | 语言规范 | `--edition <年份>`；`--version` 的 `edition` 行 |
-| 编译器版本 | 语义化版本 `MAJOR.MINOR.PATCH` | `mortisec` | `--version` 首行 `mortisec <版本>` |
+| 语言 edition | 递增整数 `FEATURE`，如 `1` | 语言规范 | `--edition <edition>`；`--version` 的 `edition` 行 |
+| 编译器版本 | `FEATURE.UPDATE.PATCH` | `mortisec` | `--version` 首行 `mortisec <版本>` |
 | 元数据 ABI | 整数，当前 `5` | `.mortise` 段与 `.lib` | `--version` 的 `abi` 行；库头 `MORTISE <abi> <arch> <endian>` |
 | 标准库版本 | 与所随编译器的版本相同 | `stdlib/` | 随编译器打包，不单独发版 |
 
+- 编译器版本的 `FEATURE` = 该编译器支持的最新 edition（当前 `1`，即 `mortisec 1.0.0`）；`UPDATE` / `PATCH` 只做维护修复，不改变语言
+- 编译器可同时支持多个 edition（如 `--edition 1`）；一个 edition 可跨多个编译器版本（`UPDATE` / `PATCH` 序列）
 - 本文档开头的**修订**号（`0.2`）是规范文本的修订编号，与 edition 无关
-- edition 与编译器版本相互独立：一个编译器版本可支持多个 edition，一个 edition 可跨多个编译器版本
-- `--version` 一行一个键值，顺序为 `mortisec` / `abi` / `edition` / `commit` / `target`
+- edition 与编译器版本、元数据 ABI 相互独立
+- `--version` 一行一个键值，五行顺序为 `mortisec` / `abi` / `edition` / `commit` / `target`；`edition` 行是编译器的默认 edition（当前 `1`）
 
 ### 18.2 edition 规则
 
-- 源按 edition 选择语义：同一段源码在不同 edition 下可以有不同的语义或诊断
+- edition 是语言版本，取递增整数 `1, 2, 3…`；每个 edition 是语言的完整快照（该 edition 的全部特性与语义）
+- 后续 edition 包含旧 edition 的全部特性与语义（向后兼容）；新增语言特性只出现在新 edition 中，在规范中标记为 `since edition N`
+- 用旧 edition 写新特性时编译器报错或给出明确诊断；当前所有已有特性的 `since edition` 均为 `1`
+- 编译器内建特性 → 起始 edition 的登记表与判定（`mc_edition_has(since)`）；当前表内全部值为 `1`，无 `since > 1` 的特性
+- 当前 edition 为 `1`；`2026` 是 edition `1` 的兼容别名
+- `--edition 1` 与 `--edition 2026` 等价，均选择 edition `1`；默认取编译器支持的最新 edition（当前 `1`）
 - edition 一旦发布，其语义**永久冻结**；后续修订不改变该 edition 下的任何语义
-- 不兼容变更只能出现在新 edition 中
-- 编译器同时支持多个 edition；当前只有 `2026`
-- `--edition <年份>` 选择 edition，默认取编译器内建的默认 edition（当前 `2026`）
-- 未识别的 edition 是用法错误：编译器报 `error: unknown edition '<值>' (supported: <列表>)`，退出码 2
+- 不兼容变更只能出现在新 edition 中；旧 edition 永久保留（见[第 18.4 节](#184-废弃流程)）
+- 未识别的 edition 是用法错误：编译器报 `error: unknown edition '<值>' (supported: <列表>)`，退出码 2；当前 supported 列表为 `1`（如 `error: unknown edition '2' (supported: 1)`）
 
 ### 18.3 版本状态与兼容承诺
 
 | 编译器版本 | 状态 | 兼容承诺 |
 | --- | --- | --- |
-| `0.x` | 预览版 | 不承诺兼容；当前 `mortisec 0.1.0` 属于此列 |
-| `v1.0.0` 起 | 稳定版 | 所有后续版本对既有 edition 向下兼容 |
+| `0.x` | 预览阶段（已结束） | 不承诺兼容；`v0.1.0` 发布物属于预览 |
+| `1.0.0` 起 | 稳定版 | 对既有 edition 向下兼容；当前含 edition `1` |
 
-- `v1.0.0` 发布时，其默认 edition（`2026`）同时标记为**稳定 edition**
+- `mortisec 1.0.0` 起（含 edition `1`）为稳定版；`UPDATE` / `PATCH` 只是维护号
+- `0.x` 预览阶段结束；v0.1.0 发布物为预览，不承诺兼容
 - 向下兼容的含义：
   - 在旧版本下能编译的源码，在新版本下继续能编译
   - 同一 edition 下，源码的语义不因编译器升级而改变

@@ -2442,26 +2442,49 @@ test-cli: $(BIN)
 	  $(BIN) --version | head -1 | grep -qE '^mortisec [0-9]+\.[0-9]+' \
 	    && echo "PASS(cli): --version 首行 mortisec <版本>" \
 	    || { echo "FAIL(cli): --version 首行格式不对"; fail=1; }; \
+	  $(BIN) --version | head -1 | grep -qx 'mortisec 1.0.0' \
+	    && echo "PASS(cli): --version 首行版本 1.0.0" \
+	    || { echo "FAIL(cli): --version 首行不是 mortisec 1.0.0"; fail=1; }; \
 	  $(BIN) --version | sed -n '2p' | grep -qx 'abi 5' \
 	    && echo "PASS(cli): --version 输出 abi 行（5）" \
 	    || { echo "FAIL(cli): --version 缺 abi 行"; fail=1; }; \
+	  $(BIN) --version | sed -n '3p' | grep -qx 'edition 1' \
+	    && echo "PASS(cli): --version 输出 edition 行（1）" \
+	    || { echo "FAIL(cli): --version 缺 edition 行"; fail=1; }; \
 	  $(BIN) --version | grep -qE '^commit [0-9a-f]+$$' \
 	    && echo "PASS(cli): --version 输出 commit 行" \
 	    || { echo "FAIL(cli): --version 缺 commit 行"; fail=1; }; \
 	  $(BIN) --version | grep -qx 'target host x86_64 little-endian' \
 	    && echo "PASS(cli): --version 输出 target 行" \
 	    || { echo "FAIL(cli): --version 缺 target 行"; fail=1; }; \
+	  [ "$$($(BIN) --version | wc -l)" = "5" ] \
+	    && echo "PASS(cli): --version 输出五行（顺序 mortisec/abi/edition/commit/target）" \
+	    || { echo "FAIL(cli): --version 行数不是 5"; fail=1; }; \
 	  $(BIN) --version >/dev/null 2>&1 \
 	    && echo "PASS(cli): --version 退出码 0" \
 	    || { echo "FAIL(cli): --version 退出码非 0"; fail=1; }; \
+	  $(BIN) --check --edition 1 tests/codegen/varargs.mortise >/dev/null 2>&1 \
+	    && echo "PASS(cli): --edition 1 检查通过" \
+	    || { echo "FAIL(cli): --edition 1 被拒"; fail=1; }; \
 	  $(BIN) --check --edition 2026 tests/codegen/varargs.mortise >/dev/null 2>&1 \
-	    && echo "PASS(cli): --edition 2026 检查通过" \
-	    || { echo "FAIL(cli): --edition 2026 被拒"; fail=1; }; \
-	  $(BIN) --version | grep -qx 'edition 2026' \
-	    && echo "PASS(cli): --version 输出 edition 行（2026）" \
-	    || { echo "FAIL(cli): --version 缺 edition 行"; fail=1; }; \
+	    && echo "PASS(cli): --edition 2026 别名检查通过" \
+	    || { echo "FAIL(cli): --edition 2026 别名被拒"; fail=1; }; \
+	  $(BIN) --check --edition 1 tests/codegen/varargs.mortise > build/ed1.check 2>&1 \
+	    && $(BIN) --check --edition 2026 tests/codegen/varargs.mortise > build/ed2026.check 2>&1 \
+	    && cmp -s build/ed1.check build/ed2026.check \
+	    && echo "PASS(cli): --edition 1 与旧别名 2026 检查结果一致" \
+	    || { echo "FAIL(cli): --edition 1 与旧别名 2026 检查结果不一致"; fail=1; }; \
+	  $(BIN) --emit --no-gc --no-opt --no-icf --edition 1 tests/codegen/varargs.mortise > build/ed1.s \
+	    && $(BIN) --emit --no-gc --no-opt --no-icf --edition 2026 tests/codegen/varargs.mortise > build/ed2026.s \
+	    && cmp -s build/ed1.s build/ed2026.s \
+	    && echo "PASS(cli): --edition 1 与旧别名 2026 产出一致" \
+	    || { echo "FAIL(cli): --edition 1 与旧别名 2026 产出不一致"; fail=1; }; \
+	  ed_out=$$($(BIN) --check --edition 2 tests/codegen/varargs.mortise 2>&1); ed_code=$$?; \
+	  [ "$$ed_code" = "2" ] && echo "$$ed_out" | grep -q "unknown edition '2' (supported: 1)" \
+	    && echo "PASS(cli): --edition 2 报未知（supported: 1）并退出 2" \
+	    || { echo "FAIL(cli): --edition 2 行为不符（exit $$ed_code）"; fail=1; }; \
 	  ed_out=$$($(BIN) --check --edition 2099 tests/codegen/varargs.mortise 2>&1); ed_code=$$?; \
-	  [ "$$ed_code" = "2" ] && echo "$$ed_out" | grep -q "unknown edition '2099' (supported: 2026)" \
+	  [ "$$ed_code" = "2" ] && echo "$$ed_out" | grep -q "unknown edition '2099' (supported: 1)" \
 	    && echo "PASS(cli): 未知 --edition 报错并退出 2" \
 	    || { echo "FAIL(cli): 未知 --edition 行为不符（exit $$ed_code）"; fail=1; }; \
 	  mkdir -p build/skel; \

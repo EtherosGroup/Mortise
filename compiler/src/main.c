@@ -18,6 +18,7 @@
  * 标准库现有 65 个文件，应用源文件与依赖源文件必须能在此基础上追加 */
 #define MC_MAX_INPUTS 4096      /* 一次调用的输入文件上限（--stdlib 追加的也算） */
 
+#include "edition.h"
 #include "token.h"
 #include "lexer.h"
 #include "parser.h"
@@ -942,21 +943,50 @@ static void diag_json_begin(void)
 static int g_auto_stdlib_build = 0;   /* 本次调用的子命令名（用于二进制模式的默认输出名） */
 
 /* 工具链标识：界面版本 / 元数据 ABI / 语言 edition / 构建 commit（Makefile 注入）
+ * 版本号 FEATURE.UPDATE.PATCH 的 FEATURE = 支持的最新 edition（规范 §18.1）
  * 输出一行一个键值，构建工具按行解析（Kerf 锁工具链） */
 #ifndef MC_VERSION_STRING
-#define MC_VERSION_STRING "0.1.0"
+#define MC_VERSION_STRING "1.0.0"
 #endif
 #ifndef MC_GIT_COMMIT
 #define MC_GIT_COMMIT "unknown"
 #endif
 #define MC_METADATA_ABI 5
-/* 语言 edition（规范 §18）：源按 edition 选择语义，当前只有 2026 */
-#define MC_DEFAULT_EDITION 2026
 
-/* edition 是否受支持（规范 §18） */
-static int edition_supported(long ed)
+/* 语言特性登记表：当前所有特性均 since edition 1（规范 §18.2） */
+const struct mc_edition_feature mc_edition_features[] = {
+    { "core-language", 1 },
+    { "array-literal", 1 },
+    { "inline-asm", 1 },
+    { "global-data", 1 },
+    { "compiler-attributes", 1 },
+    { "volatile-qualifier", 1 },
+    { "enum-associated-data", 1 },
+    { "threads", 1 },
+    { "iteration-contract", 1 },
+};
+const int mc_edition_feature_count =
+    (int)(sizeof mc_edition_features / sizeof mc_edition_features[0]);
+int mc_current_edition = MC_DEFAULT_EDITION;
+
+/* 当前 edition 是否包含从 since 起可用的特性 */
+int mc_edition_has(int since)
 {
-    return ed == MC_DEFAULT_EDITION;
+    return mc_current_edition >= since;
+}
+
+/* --edition 值 → 规范整数 edition；未知或超出支持范围返回 0 */
+int mc_edition_resolve(const char *text, int *out)
+{
+    if (!text || !*text) return 0;
+    char *end = NULL;
+    long v = strtol(text, &end, 10);
+    if (!end || *end) return 0;
+    /* 旧年份别名：2026 等价 edition 1 */
+    if (v == 2026) v = 1;
+    if (v < 1 || v > MC_EDITION_LATEST) return 0;
+    if (out) *out = (int)v;
+    return 1;
 }
 
 static void print_version(int edition)
@@ -997,7 +1027,7 @@ static int cli_subcommand(int argc, char **argv)
         return -1;
     }
     if (strcmp(argv[1], "version") == 0) {
-        printf("mortise compiler (ABI 2, x86_64 little-endian)\n");
+        printf("mortise compiler (ABI 5, x86_64 little-endian)\n");
         return -1;
     }
     if (strcmp(argv[1], "iso") == 0 || strcmp(argv[1], "install") == 0) {
@@ -1066,7 +1096,7 @@ static void usage(const char *prog, FILE *out)
             "       --warnings-as-errors: 警告视为错误（隐含 --warnings；退出码 1）\n"
             "       --heap-size: 堆硬上限字节数（省略/0 = 不限制，由 OS 资源决定；显式范围 [65536, 1GiB]）\n"
             "       -g / --debug: 产出调试行号（.file/.loc；内置汇编器写 DWARF .debug_line）\n"
-            "       --edition <年份>: 语言 edition（默认 2026；源按 edition 选择语义，规范 §18）\n"
+            "       --edition <整数>: 语言 edition（默认 1；支持 1 与旧别名 2026；源按 edition 选择语义，规范 §18）\n"
             "       --version: 打印工具链标识（mortisec <版本> / abi / edition / commit / target；构建工具解析用）\n"
             "       -o/--output <out>: 输出路径（默认 stdout；子命令 build/obj/shared 未给 -o 时\n"
             "                         默认写到输入文件旁边的 <stem>.elf/.o/.so）\n", prog);
@@ -1726,7 +1756,7 @@ int main(int argc, char **argv)
     int any_mode = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (strcmp(a, "--version") == 0) { print_version(edition); return 0; }
+        if (strcmp(a, "--version") == 0) { print_version(MC_DEFAULT_EDITION); return 0; }
         if (strcmp(a, "--parse") == 0) { parse_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--symbols-json") == 0) { symbols_json_mode = 1; any_mode = 1; }
         else if (strcmp(a, "--refs-json") == 0) { refs_json_mode = 1; any_mode = 1; }
@@ -1751,19 +1781,19 @@ int main(int argc, char **argv)
             else { fprintf(stderr, "unknown --target '%s' (expected 'host', 'tenon' or 'windows')\n", tv); return 2; }
         }
         else if (strcmp(a, "--edition") == 0) {
-            /* --edition：语言 edition（规范 §18） */
+            /* --edition：语言 edition（规范 §18.2）；接受整数与旧别名 2026→1 */
             if (i + 1 >= argc) {
                 fprintf(stderr, "error: --edition requires a value (supported: %d)\n", MC_DEFAULT_EDITION);
                 return 2;
             }
             const char *ev = argv[++i];
-            char *end = NULL;
-            long v = strtol(ev, &end, 10);
-            if (!end || *end || !edition_supported(v)) {
+            int resolved = 0;
+            if (!mc_edition_resolve(ev, &resolved)) {
                 fprintf(stderr, "error: unknown edition '%s' (supported: %d)\n", ev, MC_DEFAULT_EDITION);
                 return 2;
             }
-            edition = (int)v;
+            edition = resolved;
+            mc_current_edition = edition;
         }
         else if (strcmp(a, "--check-leaks") == 0) check_leaks = 1;     /* 退出时检查未释放堆块（调试） */
         else if (strcmp(a, "--nil-check") == 0) nil_check = 1;         /* 解引用空指针检查（调试） */

@@ -21785,18 +21785,19 @@ s32 main(char** args) {
             ai = ai + 1;
             if (ai >= n) {
                 Out eo = new Out(64);
-                eo.putLit("error: --edition requires a value (supported: 2026)\n");
+                eo.putLit("error: --edition requires a value (supported: 1)\n");
                 sys::write(2, eo.d, eo.n);
                 return 2;
             }
             s32 el = argLength(args, ai);
             char[] ev = argCopy(args, ai);
-            bool okEd = (el == 4) && ev[0] == '2' && ev[1] == '0' && ev[2] == '2' && ev[3] == '6';
+            bool okEd = (el == 1 && ev[0] == '1') ||
+                        ((el == 4) && ev[0] == '2' && ev[1] == '0' && ev[2] == '2' && ev[3] == '6');
             if (!okEd) {
                 Out eo = new Out(128);
                 eo.putLit("error: unknown edition '");
                 eo.putStr(ev);
-                eo.putLit("' (supported: 2026)\n");
+                eo.putLit("' (supported: 1)\n");
                 sys::write(2, eo.d, eo.n);
                 return 2;
             }

@@ -6,6 +6,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "parser.h"
+#include "edition.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1544,8 +1545,12 @@ static struct mc_node *parse_stmt_inner(struct mc_parser *p)
         case MTC_KW_BREAK: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_BREAK, loc); }
         case MTC_KW_CONTINUE: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_CONTINUE, loc); }
         case MTC_INLINE_ASM: {
-            /* 内联汇编语句：词法层仅在标识符 asm 后紧跟 '{' 时产出该 token；
+            /* 内联汇编语句：since edition 1（规范 §18.2）；词法层仅在标识符 asm 后紧跟 '{' 时产出该 token；
              * 表达式位置出现同一 token 由 parse_primary 报解析错误 */
+            if (!mc_edition_has(1)) {
+                set_err("inline asm statements require edition 1 or newer");
+                return NULL;
+            }
             struct mc_inline_asm *ia = (struct mc_inline_asm *)mk(MCN_INLINE_ASM, t->loc);
             ia->text = dups(t->text ? t->text : "", t->len);
             ia->body_line = t->body_line;
@@ -1760,6 +1765,11 @@ static struct mc_node *parse_primary(struct mc_parser *p)
             if (pcur(p, 0, OP_LBRACE)) {
                 struct mc_type *at = (struct mc_type *)n->type;
                 if (at && at->tkind == MT_ARRAY) {
+                    /* 数组字面量：since edition 1（规范 §18.2） */
+                    if (!mc_edition_has(1)) {
+                        set_err("array literals require edition 1 or newer");
+                        return NULL;
+                    }
                     adv(p);
                     n->lit = 1;
                     n->elems = parse_array_lit_elems(p);

@@ -10,7 +10,7 @@
 
 ## 1 现状盘点：Linux 依赖点
 
-判定基线：`mortisec --version` 输出 `mortisec 0.1.0` / `abi 5` / `commit caa01df` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P2 已落地：`--elf` 产出 PE32+ 最小可执行（入口 `_start`、退出 `ExitProcess`、控制台输出 `WriteFile`，均经 KERNEL32 导入表）；P3 第一片在其上接通堆、时间、环境与参数（`VirtualAlloc` / `GetSystemTimePreciseAsFileTime` / `QueryPerformanceCounter` / `GetCommandLineW` / `GetEnvironmentStringsW`，见 §7）；分析与 JSON 模式照常；`--obj`/`--shared`/`--emit` 仍报 `error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared/--emit are host/tenon only)` 并以退出码 2 结束；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
+判定基线：`mortisec --version` 输出 `mortisec 1.0.0` / `abi 5` / `edition 1` / `commit <提交>` / `target host x86_64 little-endian`；`--target` 取值 `host` / `tenon` / `windows`，`windows` 阶段 P2 已落地：`--elf` 产出 PE32+ 最小可执行（入口 `_start`、退出 `ExitProcess`、控制台输出 `WriteFile`，均经 KERNEL32 导入表）；P3 第一片在其上接通堆、时间、环境与参数（`VirtualAlloc` / `GetSystemTimePreciseAsFileTime` / `QueryPerformanceCounter` / `GetCommandLineW` / `GetEnvironmentStringsW`，见 §7）；分析与 JSON 模式照常；`--obj`/`--shared`/`--emit` 仍报 `error: --target windows: only --elf is supported (PE32+ executable; --obj/--shared/--emit are host/tenon only)` 并以退出码 2 结束；未知取值仍报 `unknown --target '<值>' (expected 'host', 'tenon' or 'windows')`
 
 ### 1.1 编译器运行时装配（compiler/src/codegen.c）
 
