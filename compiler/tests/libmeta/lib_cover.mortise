@@ -1,0 +1,41 @@
+/* .mortise ABI 5 行覆盖库：calign / fsec / var / exp / ext / eninit / ann / aparam / aext / asmfn */
+package demo.meta;
+library namespace libcover;
+
+/* 注解声明与继承：ann / aparam / aext */
+annotation BaseAnn { s32 base = 1; }
+annotation ChildAnn extends BaseAnn { char[] tag = "x"; }
+
+/* 类对齐：calign */
+#align(16) public class Aligned {
+    public s32 x;
+    public Aligned(s32 v) { this.x = v; }
+}
+
+/* 函数自定义节：fsec */
+#section(".text.cover") public s32 sec_fn(s32 x) { return x + 2; }
+
+/* 对外符号：exp */
+export s32 exported_fn(s32 x) { return x + 1; }
+public export global s32 g_exp = 9;
+
+/* 全局数据：var（含 #section / #align / readonly） */
+public global s32 g_counter = 3;
+public global readonly s32 g_ro = 5;
+#section(".data.cover") #align(16) public global s32 g_sec = 7;
+
+/* 外部门符号引用：ext */
+extern s32 ext_fn(s32 x);
+extern s32 ext_var;
+public s32 call_ext() { return ext_fn(1) + ext_var; }
+
+/* 枚举关联数据：eninit + enumc */
+public enum Tok {
+    self s32 code;
+    Tok(s32 c) { this.code = c; }
+    Plain = 0,
+    Rich(7)
+}
+
+/* 内建汇编声明：asmfn */
+public extern u64 asm(char[] code);

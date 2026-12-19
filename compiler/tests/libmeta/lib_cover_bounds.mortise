@@ -1,0 +1,8 @@
+/* cgopt bounds-check 行覆盖库 */
+package demo.meta;
+library namespace libbounds;
+
+public s32 clamp(s32 x) {
+    if (x < 0) { return 0; }
+    return x;
+}

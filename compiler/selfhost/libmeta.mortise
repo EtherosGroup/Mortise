@@ -1,0 +1,1961 @@
+/*
+ * selfhost/libmeta.mortise —— ELF `.mortise` 元数据读取与行解析原型（阶段 C 库元数据）
+ *
+ * 输入 .o/.so：按 ELF64 little-endian 节头定位 `.mortise` 节，取出 NUL 分隔文本行
+ * 读取与行解析口径对齐 compiler/src/lib.c 的 read_mortise_section / parse_metadata（ABI 5）
+ * 覆盖 MORTISE 头 / path / unit / dep / fn / asmfn / param / cls / fld / mth /
+ * vtb / impl / enumc / var / ext / exp / calign / fsec / gparams / ann /
+ * aparam / aext / eninit / cgopt；未知行按向后兼容规则忽略
+ * 范围止于读节、行记录解析与本地布局/槽位自洽校验（check_ext_types 的去类型部分）
+ * 不含 --lib 消费侧类型解析、跨库父类/接口与依赖闭包
+ * 输出：--dump 逐行文本（NUL 换成换行，按行逐字节对拍）；--summary 记录计数与摘要
+ * 对拍：compiler/tests/tools/selfhost-libmeta-diff.py --check --impl build/selfhost-libmeta
+ */
+package selfhost;
+
+import mortise.io.fs::*;
+import mortise.lang.system::*;
+
+/* ---------- 字符串工具 ---------- */
+
+/* 构造串长度：写到 NUL 之前 */
+s32 slen(char[] s) {
+    s32 i = 0;
+    while (s[i] != 0) { i = i + 1; }
+    return i;
+}
+
+/* 字面量长度：按数组长度计（字面量不带 NUL） */
+s32 litLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+/* token 与字面量全等，token 必须以 NUL 收尾 */
+bool tokEq(char[] tok, char[] lit) {
+    if (tok == null) { return false; }
+    s32 n = litLen(lit);
+    s32 i = 0;
+    while (i < n) {
+        if (tok[i] != lit[i]) { return false; }
+        i = i + 1;
+    }
+    return tok[n] == 0;
+}
+
+char[] copyRange(char[] s, s32 at, s32 n) {
+    char[] d = new char[n + 1];
+    s32 i = 0;
+    while (i < n) {
+        d[i] = s[at + i];
+        i = i + 1;
+    }
+    d[n] = 0;
+    return d;
+}
+
+/* NUL 收尾串的复制 */
+char[] copyStr(char[] s) {
+    return copyRange(s, 0, slen(s));
+}
+
+char[] zcopy(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    char[] d = new char[n + 1];
+    s32 i = 0;
+    while (i < n) {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    d[n] = 0;
+    return d;
+}
+
+/* 两个 NUL 收尾串的相等 */
+bool strEq(char[] a, char[] b) {
+    s32 n = slen(a);
+    if (n != slen(b)) { return false; }
+    s32 i = 0;
+    while (i < n) {
+        if (a[i] != b[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+/* ---------- 输出缓冲 ---------- */
+
+class Out {
+    public char[] d;
+    public s32 n;
+    public s32 cap;
+
+    public Out(s32 c) {
+        if (c < 16) { c = 16; }
+        this.cap = c;
+        this.d = new char[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        char[] nd = new char[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            nd[i] = this.d[i];
+            i = i + 1;
+        }
+        this.d = nd;
+        this.cap = nc;
+    }
+
+    public void put(char c) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.d[this.n] = c;
+        this.n = this.n + 1;
+    }
+
+    /* 字面量与静态文案：按数组长度全量写出 */
+    public void putLit(char[] s) {
+        foreach (char c in s) {
+            this.put(c);
+        }
+    }
+
+    /* 构造串：写到 NUL 之前 */
+    public void putStr(char[] s) {
+        s32 i = 0;
+        while (s[i] != 0) {
+            this.put(s[i]);
+            i = i + 1;
+        }
+    }
+
+    public void range(char[] s, s32 at, s32 n) {
+        s32 i = 0;
+        while (i < n) {
+            this.put(s[at + i]);
+            i = i + 1;
+        }
+    }
+
+    public void num(s32 v) {
+        if (v < 0) {
+            this.put('-');
+            v = 0 - v;
+        }
+        char[] t = new char[12];
+        s32 k = 0;
+        if (v == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (v > 0) {
+            t[k] = (char)((v % 10) + 48);
+            k = k + 1;
+            v = v / 10;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+}
+
+/* 可为空的 token：空值输出 '-' */
+void putOptTok(Out& o, char[] s) {
+    if (s == null) { o.put('-'); } else { o.putStr(s); }
+}
+
+/* 错误消息里截断到 max 字节 */
+void putTokMax(Out& o, char[] s, s32 max) {
+    if (s == null) { return; }
+    s32 n = slen(s);
+    if (n > max) { n = max; }
+    o.range(s, 0, n);
+}
+
+/* ---------- 元数据行切分 ---------- */
+
+/* 按空格 / 制表符切分，口径同 C 版 next_tok（跳过前导空白，返回新串） */
+class Toks {
+    public char[] s;
+    public s32 n;
+    public s32 at;
+
+    public Toks(char[] s, s32 n) {
+        this.s = s;
+        this.n = n;
+        this.at = 0;
+    }
+
+    public char[] next() {
+        s32 c = 0;
+        while (this.at < this.n) {
+            c = (s32)this.s[this.at] & 255;
+            if (c != 32 && c != 9) { break; }
+            this.at = this.at + 1;
+        }
+        if (this.at >= this.n) { return null; }
+        s32 st = this.at;
+        while (this.at < this.n) {
+            c = (s32)this.s[this.at] & 255;
+            if (c == 32 || c == 9) { break; }
+            this.at = this.at + 1;
+        }
+        return copyRange(this.s, st, this.at - st);
+    }
+}
+
+/* ---------- 数值解析 ---------- */
+
+class Num {
+    public s32 v;
+    public s32 ok;
+}
+
+/* 口径同 C 版 parse_num：十进制整数，-1 仅在 allowNeg 时接受，超出 max 拒绝 */
+Num parseNum(char[] s, s32 allowNeg, s32 max) {
+    s32 bad = 0;
+    s32 i = 0;
+    s32 neg = 0;
+    s64 v = 0;
+    if (s == null || s[0] == 0) { bad = 1; }
+    if (bad == 0) {
+        s32 c0 = (s32)s[0] & 255;
+        if (c0 == 45) { neg = 1; i = 1; }
+        else if (c0 == 43) { i = 1; }
+        if (s[i] == 0) { bad = 1; }
+    }
+    s32 digits = 0;
+    while (bad == 0 && s[i] != 0) {
+        s32 c = (s32)s[i] & 255;
+        if (c < 48 || c > 57) { bad = 1; break; }
+        v = v * 10 + (s64)(c - 48);
+        if (v > 2147483648) { bad = 1; break; }
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if (bad == 0 && digits == 0) { bad = 1; }
+    if (bad == 0) {
+        if (neg != 0) { v = 0 - v; }
+        if (v < 0) {
+            if (allowNeg == 0 || v < -1) { bad = 1; }
+        } else if (v > (s64)max) {
+            bad = 1;
+        }
+    }
+    Num r = new Num();
+    r.v = 0;
+    r.ok = 0;
+    if (bad == 0) { r.v = (s32)v; r.ok = 1; }
+    return r;
+}
+
+/* 枚举常量像 strtoll 一样宽松读取：非数字记 0，大值饱和 */
+s64 parseI64Lenient(char[] s) {
+    if (s == null || s[0] == 0) { return 0; }
+    s32 i = 0;
+    s32 neg = 0;
+    s32 c0 = (s32)s[0] & 255;
+    if (c0 == 45) { neg = 1; i = 1; }
+    else if (c0 == 43) { i = 1; }
+    s64 v = 0;
+    s32 digits = 0;
+    while (s[i] != 0) {
+        s32 c = (s32)s[i] & 255;
+        if (c < 48 || c > 57) { break; }
+        s64 d = (s64)(c - 48);
+        if (v > 900000000000000000) {
+            v = 900000000000000000;
+        } else {
+            v = v * 10 + d;
+        }
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if (digits == 0) { return 0; }
+    if (neg != 0) { return 0 - v; }
+    return v;
+}
+
+/* 签名键校验，口径同 C 版 ext_sig_check：0 合法，1 畸形，2 超长 */
+s32 extSigCheck(char[] sig) {
+    if (sig == null || sig[0] != '$') { return 1; }
+    s32 n = slen(sig);
+    if (n < 2) { return 1; }
+    if (n > 512) { return 2; }
+    s32 i = 1;
+    while (i < n) {
+        s32 c = (s32)sig[i] & 255;
+        bool safe = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ||
+                    (c >= 48 && c <= 57) || c == 95 || c == 36;
+        if (!safe) { return 1; }
+        i = i + 1;
+    }
+    /* $0 单独成段；其余类型键非空 */
+    s32 p = 1;
+    s32 nseg = 0;
+    while (true) {
+        s32 q = -1;
+        s32 j = p;
+        while (j < n) {
+            if (((s32)sig[j] & 255) == 36) { q = j; break; }
+            j = j + 1;
+        }
+        s32 sl = 0;
+        if (q >= 0) { sl = q - p; } else { sl = n - p; }
+        if (sl == 0) { return 1; }
+        if (sl == 1 && ((s32)sig[p] & 255) == 48) {
+            if (nseg != 0 || q >= 0) { return 1; }
+            break;
+        }
+        nseg = nseg + 1;
+        if (q < 0) { break; }
+        p = q + 1;
+    }
+    return 0;
+}
+
+/* 自定义节名合法性：'.' 前缀、1..127 字节、余下字符限字母/数字/_ . $ - */
+bool varSectionSyntaxOk(char[] sec) {
+    if (sec == null) { return false; }
+    if (sec[0] != '.') { return false; }
+    if (sec[1] == 0) { return false; }
+    s32 n = slen(sec);
+    if (n > 127) { return false; }
+    s32 i = 1;
+    while (i < n) {
+        s32 c = (s32)sec[i] & 255;
+        bool ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+                  (c >= 48 && c <= 57) || c == 95 || c == 46 || c == 36 || c == 45;
+        if (!ok) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 节名以 NUL 收尾且为 want */
+bool secNameIs(char[] b, s32 at, s32 end, char[] want) {
+    s32 wl = litLen(want);
+    s32 i = 0;
+    while (i < wl) {
+        if (at + i >= end) { return false; }
+        s32 c = (s32)b[at + i] & 255;
+        if (c != ((s32)want[i] & 255)) { return false; }
+        i = i + 1;
+    }
+    if (at + wl >= end) { return false; }
+    return ((s32)b[at + wl] & 255) == 0;
+}
+
+/* ---------- ELF 小端读取 ---------- */
+
+u64 rd64(char[] b, s32 at) {
+    u64 v = 0;
+    u64 m = 1;
+    s32 i = 0;
+    while (i < 8) {
+        s32 c = ((s32)b[at + i]) & 255;
+        v = v + (u64)c * m;
+        m = m * 256;
+        i = i + 1;
+    }
+    return v;
+}
+
+u32 rd32(char[] b, s32 at) {
+    u32 v = 0;
+    u32 m = 1;
+    s32 i = 0;
+    while (i < 4) {
+        s32 c = ((s32)b[at + i]) & 255;
+        v = v + (u32)c * m;
+        m = m * 256;
+        i = i + 1;
+    }
+    return v;
+}
+
+s32 rd16(char[] b, s32 at) {
+    s32 c0 = ((s32)b[at]) & 255;
+    s32 c1 = ((s32)b[at + 1]) & 255;
+    return c0 + c1 * 256;
+}
+
+/* ---------- 节提取 ---------- */
+
+class Blob {
+    public char[] d;
+    public s32 n;
+    public s32 ok;
+    public Out err;
+}
+
+Blob errBlob(Out e) {
+    Blob b = new Blob();
+    b.d = null;
+    b.n = 0;
+    b.ok = 0;
+    b.err = e;
+    return b;
+}
+
+/* 读文件并取出 .mortise 节字节，口径对齐 C 版 read_mortise_section */
+Blob readMortise(char[] file) {
+    Blob r = new Blob();
+    r.d = null;
+    r.n = 0;
+    r.ok = 0;
+    r.err = null;
+    if (!isFile(file)) {
+        Out e = new Out(160);
+        e.putLit("not a regular file: '");
+        e.putStr(file);
+        e.putLit("'");
+        return errBlob(e);
+    }
+    ssize sz = size(file);
+    if (sz < 0) {
+        Out e = new Out(160);
+        e.putLit("cannot read library file '");
+        e.putStr(file);
+        e.putLit("'");
+        return errBlob(e);
+    }
+    if (sz > 67108864) {
+        Out e = new Out(160);
+        e.putLit("library file too large: '");
+        e.putStr(file);
+        e.putLit("'");
+        return errBlob(e);
+    }
+    if (sz <= 0) {
+        Out e = new Out(160);
+        e.putLit("empty or implausibly large library file '");
+        e.putStr(file);
+        e.putLit("'");
+        return errBlob(e);
+    }
+    char[] b = readFile(file);
+    if (b == null) {
+        Out e = new Out(160);
+        e.putLit("cannot read library file '");
+        e.putStr(file);
+        e.putLit("'");
+        return errBlob(e);
+    }
+    s32 n = (s32)sz;
+    if (n < 64 || ((s32)b[0] & 255) != 127 || ((s32)b[1] & 255) != 69 ||
+        ((s32)b[2] & 255) != 76 || ((s32)b[3] & 255) != 70) {
+        Out e = new Out(64);
+        e.putLit("not an ELF file");
+        return errBlob(e);
+    }
+    if (((s32)b[4] & 255) != 2 || ((s32)b[5] & 255) != 1) {
+        Out e = new Out(128);
+        e.putLit("unsupported ELF class/endianness (need ELF64 little-endian)");
+        return errBlob(e);
+    }
+    s32 etype = rd16(b, 16);
+    if (etype != 1 && etype != 3) {
+        Out e = new Out(256);
+        e.putLit("not a relocatable object or shared library (ELF type ");
+        e.num(etype);
+        e.putLit("; a linked executable and other ELF types cannot be used as a library)");
+        return errBlob(e);
+    }
+    u64 shoff = rd64(b, 40);
+    s32 shentsize = rd16(b, 58);
+    s32 shnum = rd16(b, 60);
+    s32 shstrndx = rd16(b, 62);
+    /* 边界检查用减法形式，挡住 shoff + shentsize*shnum 的回绕 */
+    if (shoff == 0 || shnum == 0 || shentsize < 64 || shoff > (u64)n ||
+        (u64)shentsize * (u64)shnum > (u64)n - shoff) {
+        Out e = new Out(64);
+        e.putLit("bad section header table");
+        return errBlob(e);
+    }
+    s32 shstrOff = 0;
+    s32 shstrSz = 0;
+    if (shstrndx >= 0 && shstrndx < shnum) {
+        s32 so = (s32)shoff + shentsize * shstrndx;
+        u64 off = rd64(b, so + 24);
+        u64 ssz = rd64(b, so + 32);
+        if (off <= (u64)n && ssz <= (u64)n - off) {
+            shstrOff = (s32)off;
+            shstrSz = (s32)ssz;
+        }
+    }
+    if (shstrSz == 0) {
+        Out e = new Out(64);
+        e.putLit("missing section name string table");
+        return errBlob(e);
+    }
+    s32 i = 0;
+    s32 found = 0;
+    while (i < shnum && found == 0) {
+        s32 so = (s32)shoff + shentsize * i;
+        u32 nameoff = rd32(b, so);
+        u64 off = rd64(b, so + 24);
+        u64 ssz = rd64(b, so + 32);
+        i = i + 1;
+        if (off > (u64)n || ssz > (u64)n - off) { continue; }
+        if ((u64)nameoff >= (u64)shstrSz) { continue; }
+        if (!secNameIs(b, shstrOff + (s32)nameoff, shstrOff + shstrSz, ".mortise")) { continue; }
+        r.d = copyRange(b, (s32)off, (s32)ssz);
+        r.n = (s32)ssz;
+        r.ok = 1;
+        found = 1;
+    }
+    if (found != 0) { return r; }
+    Out e = new Out(128);
+    e.putLit("no .mortise metadata section (was this file produced by `mortisec --obj`?)");
+    return errBlob(e);
+}
+
+/* ---------- 结构化记录 ---------- */
+
+class HeaderRec {
+    public char[] abi;
+    public char[] arch;
+    public char[] endian;
+}
+
+class ValRec {
+    public char[] v;
+}
+
+class DepRec {
+    public char[] v;
+    public s32 runtime;
+}
+
+class FnRec {
+    public char[] cmd;
+    public char[] sym;
+    public char[] vis;
+    public char[] pkg;
+    public char[] ns;
+    public char[] name;
+    public char[] ret;
+    public char[] nparTok;
+    public s32 isAsm;
+    public s32 nparams;
+}
+
+class ParamRec {
+    public s32 ownerKind;
+    public s32 ownerIdx;
+    public char[] ty;
+    public s32 varargs;
+}
+
+class VarRec {
+    public char[] sym;
+    public char[] vis;
+    public char[] pkg;
+    public char[] ns;
+    public char[] name;
+    public char[] ty;
+    public s32 size;
+    public s32 align;
+    public char[] sec;
+    public s32 roFlag;
+}
+
+class SymRec {
+    public char[] kind;
+    public char[] sym;
+    public char[] name;
+}
+
+class ClsRec {
+    public char[] sym;
+    public char[] kind;
+    public char[] vis;
+    public char[] pkg;
+    public char[] ns;
+    public char[] name;
+    public s32 allocSz;
+    public s32 fieldsSz;
+    public s32 copyFlag;
+    public s32 dtorFlag;
+    public char[] parent;
+    public s32 align;
+    public s32 nslot;
+    public char[] vsym;
+    public char[] drop;
+    public char[] gparams;
+    public s32 ngparams;
+    public s32 nfieldLines;
+    public s32 nmethLines;
+}
+
+class FldRec {
+    public s32 clsIdx;
+    public char[] name;
+    public s32 off;
+    public s32 size;
+    public char[] ty;
+    public char[] vis;
+}
+
+class MthRec {
+    public s32 clsIdx;
+    public char[] kind;
+    public char[] name;
+    public s32 slot;
+    public char[] sym;
+    public char[] ret;
+    public char[] nparTok;
+    public char[] vis;
+    public char[] sig;
+    public s32 category;
+    public s32 isAbstract;
+    public s32 nparams;
+}
+
+class VtbRec {
+    public s32 clsIdx;
+    public char[] vsym;
+    public s32 nslot;
+    public char[] drop;
+}
+
+class ImplRec {
+    public char[] clsSym;
+    public char[] ifaceSym;
+}
+
+class EnumcRec {
+    public s32 clsIdx;
+    public char[] name;
+    public char[] valueText;
+    public s64 value;
+}
+
+class CalignRec {
+    public s32 clsIdx;
+    public s32 align;
+}
+
+class FsecRec {
+    public char[] sym;
+    public char[] sec;
+}
+
+class AnnRec {
+    public char[] vis;
+    public char[] pkg;
+    public char[] ns;
+    public char[] name;
+    public char[] nparTok;
+    public s32 nparams;
+    public s32 nextends;
+}
+
+class AParamRec {
+    public s32 owner;
+    public char[] name;
+    public char[] ty;
+    public s32 hasDefault;
+}
+
+class AextRec {
+    public s32 owner;
+    public char[] name;
+}
+
+class GparamRec {
+    public s32 clsIdx;
+    public char[] names;
+    public s32 count;
+}
+
+class CgoptRec {
+    public s32 bounds;
+}
+
+/* ---------- 元数据解析器 ---------- */
+
+class Meta {
+    public Out err;
+
+    public s32 seenHeader;
+    public char[] abi;
+    public char[] arch;
+    public char[] endian;
+    public char[] pathVal;
+    public char[] unitVal;
+    public char[] eninitVal;
+    public s32 boundsCheck;
+    public s32 ndepValues;
+    public s32 ndepRuntime;
+    public s32 nlines;
+
+    public s32 nheader;
+    public s32 neninit;
+    public s32 ncgopt;
+    public s32 npath;
+    public s32 nunit;
+    public s32 ndep;
+    public s32 nfn;
+    public s32 nasmfn;
+    public s32 nvar;
+    public s32 next;
+    public s32 nexp;
+    public s32 ncls;
+    public s32 nfld;
+    public s32 nmth;
+    public s32 nparam;
+    public s32 nvtb;
+    public s32 nimpl;
+    public s32 nenumc;
+    public s32 ncalign;
+    public s32 nfsec;
+    public s32 ngp;
+    public s32 nann;
+    public s32 naparam;
+    public s32 naext;
+    public s32 nunknown;
+
+    public s32 curCls;
+    public s32 lastKind;
+    public s32 lastIdx;
+
+    public HeaderRec[] headers;
+    public ValRec[] paths;
+    public ValRec[] units;
+    public ValRec[] eninits;
+    public DepRec[] deps;
+    public FnRec[] fns;
+    public ParamRec[] params;
+    public VarRec[] vars;
+    public SymRec[] exts;
+    public SymRec[] exps;
+    public ClsRec[] clss;
+    public FldRec[] flds;
+    public MthRec[] mths;
+    public VtbRec[] vtbs;
+    public ImplRec[] impls;
+    public EnumcRec[] enumcs;
+    public CalignRec[] caligns;
+    public FsecRec[] fsecs;
+    public GparamRec[] gparams;
+    public AnnRec[] anns;
+    public AParamRec[] aparams;
+    public AextRec[] aexts;
+    public CgoptRec[] cgopts;
+
+    public Meta(s32 cap) {
+        if (cap < 1) { cap = 1; }
+        this.err = null;
+        this.seenHeader = 0;
+        this.abi = null;
+        this.arch = null;
+        this.endian = null;
+        this.pathVal = null;
+        this.unitVal = null;
+        this.eninitVal = null;
+        this.boundsCheck = 0;
+        this.ndepValues = 0;
+        this.ndepRuntime = 0;
+        this.nlines = 0;
+        this.nheader = 0;
+        this.neninit = 0;
+        this.ncgopt = 0;
+        this.npath = 0;
+        this.nunit = 0;
+        this.ndep = 0;
+        this.nfn = 0;
+        this.nasmfn = 0;
+        this.nvar = 0;
+        this.next = 0;
+        this.nexp = 0;
+        this.ncls = 0;
+        this.nfld = 0;
+        this.nmth = 0;
+        this.nparam = 0;
+        this.nvtb = 0;
+        this.nimpl = 0;
+        this.nenumc = 0;
+        this.ncalign = 0;
+        this.nfsec = 0;
+        this.ngp = 0;
+        this.nann = 0;
+        this.naparam = 0;
+        this.naext = 0;
+        this.nunknown = 0;
+        this.curCls = -1;
+        this.lastKind = 0;
+        this.lastIdx = -1;
+        this.headers = new HeaderRec[cap];
+        this.paths = new ValRec[cap];
+        this.units = new ValRec[cap];
+        this.eninits = new ValRec[cap];
+        this.deps = new DepRec[cap];
+        this.fns = new FnRec[cap];
+        this.params = new ParamRec[cap];
+        this.vars = new VarRec[cap];
+        this.exts = new SymRec[cap];
+        this.exps = new SymRec[cap];
+        this.clss = new ClsRec[cap];
+        this.flds = new FldRec[cap];
+        this.mths = new MthRec[cap];
+        this.vtbs = new VtbRec[cap];
+        this.impls = new ImplRec[cap];
+        this.enumcs = new EnumcRec[cap];
+        this.caligns = new CalignRec[cap];
+        this.fsecs = new FsecRec[cap];
+        this.gparams = new GparamRec[cap];
+        this.anns = new AnnRec[cap];
+        this.aparams = new AParamRec[cap];
+        this.aexts = new AextRec[cap];
+        this.cgopts = new CgoptRec[cap];
+    }
+
+    /* 全部已解析类里按符号名找第一个 */
+    public s32 findCls(char[] sym) {
+        if (sym == null) { return -1; }
+        s32 i = 0;
+        while (i < this.ncls) {
+            if (this.clss[i].sym != null && strEq(this.clss[i].sym, sym)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /* 当前类符号命中时取当前类，未命中回查已解析类（同 C 版 calign/fld/mth/vtb 口径） */
+    public s32 clsFor(char[] sym) {
+        if (sym == null) { return -1; }
+        if (this.curCls >= 0 && this.curCls < this.ncls &&
+            this.clss[this.curCls].sym != null && strEq(this.clss[this.curCls].sym, sym)) {
+            return this.curCls;
+        }
+        return this.findCls(sym);
+    }
+
+    public void parseMeta(char[] meta, s32 mn) {
+        s32 pos = 0;
+        while (pos < mn && meta[pos] != 0) {
+            s32 st = pos;
+            while (pos < mn && meta[pos] != 0) { pos = pos + 1; }
+            s32 len = pos - st;
+            pos = pos + 1;
+            if (len <= 0) { continue; }
+            if (len >= 1024) {
+                Out le = new Out(128);
+                le.putLit("metadata line too long (");
+                le.num(len);
+                le.putLit(" bytes)");
+                this.err = le;
+                return;
+            }
+            char[] line = copyRange(meta, st, len);
+            s32 pr = this.parseLine(line, len);
+            if (pr != 0) { return; }
+        }
+        if (this.seenHeader == 0) {
+            Out e = new Out(192);
+            e.putLit("missing MORTISE header line");
+            this.err = e;
+        }
+    }
+
+    public s32 parseLine(char[] line, s32 len) {
+        Toks tk = new Toks(line, len);
+        char[] cmd = tk.next();
+        if (cmd == null) { return 0; }
+        this.nlines = this.nlines + 1;
+
+        if (tokEq(cmd, "MORTISE")) {
+            char[] abi = tk.next();
+            char[] arch = tk.next();
+            char[] endian = tk.next();
+            this.seenHeader = 1;
+            if (abi == null || !tokEq(abi, "5")) {
+                Out e = new Out(192);
+                e.putLit("unsupported metadata ABI version ('");
+                if (abi == null) { e.put('?'); } else { e.putStr(abi); }
+                e.putLit("', this compiler speaks 5)");
+                this.err = e;
+                return 1;
+            }
+            if (arch == null || endian == null) {
+                Out e = new Out(192);
+                e.putLit("malformed MORTISE header (need 'MORTISE <abi> <arch> <endian>')");
+                this.err = e;
+                return 1;
+            }
+            if (!tokEq(arch, "x86_64")) {
+                Out e = new Out(192);
+                e.putLit("library targets '");
+                e.putStr(arch);
+                e.putLit("', this compiler targets x86_64");
+                this.err = e;
+                return 1;
+            }
+            if (!tokEq(endian, "little")) {
+                Out e = new Out(192);
+                e.putLit("library is '");
+                e.putStr(endian);
+                e.putLit("'-endian, this compiler targets little-endian");
+                this.err = e;
+                return 1;
+            }
+            if (tk.next() != null) {
+                Out e = new Out(192);
+                e.putLit("malformed MORTISE header (unexpected extra field)");
+                this.err = e;
+                return 1;
+            }
+            char[] abiCur = copyStr(abi);
+            char[] archCur = copyStr(arch);
+            char[] endianCur = copyStr(endian);
+            HeaderRec h = new HeaderRec();
+            h.abi = abi;
+            h.arch = arch;
+            h.endian = endian;
+            this.headers[this.nheader] = h;
+            this.nheader = this.nheader + 1;
+            this.abi = abiCur;
+            this.arch = archCur;
+            this.endian = endianCur;
+            return 0;
+        }
+
+        if (tokEq(cmd, "eninit")) {
+            char[] sym = tk.next();
+            if (sym == null) {
+                Out e = new Out(192);
+                e.putLit("malformed 'eninit' line");
+                this.err = e;
+                return 1;
+            }
+            this.eninitVal = copyStr(sym);
+            ValRec v = new ValRec();
+            v.v = sym;
+            this.eninits[this.neninit] = v;
+            this.neninit = this.neninit + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "cgopt")) {
+            s32 b = 0;
+            while (true) {
+                char[] o = tk.next();
+                if (o == null) { break; }
+                if (tokEq(o, "bounds-check")) {
+                    b = 1;
+                    this.boundsCheck = 1;
+                }
+            }
+            CgoptRec c = new CgoptRec();
+            c.bounds = b;
+            this.cgopts[this.ncgopt] = c;
+            this.ncgopt = this.ncgopt + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "path")) {
+            char[] v = tk.next();
+            ValRec pr = new ValRec();
+            pr.v = null;
+            if (v != null && !tokEq(v, "-")) {
+                this.pathVal = copyStr(v);
+                pr.v = v;
+            } else {
+                this.pathVal = null;
+            }
+            this.paths[this.npath] = pr;
+            this.npath = this.npath + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "unit") || tokEq(cmd, "dep")) {
+            if (tokEq(cmd, "unit")) {
+                char[] v = tk.next();
+                ValRec ur = new ValRec();
+                if (v != null) {
+                    this.unitVal = copyStr(v);
+                    ur.v = v;
+                } else {
+                    ur.v = null;
+                }
+                this.units[this.nunit] = ur;
+                this.nunit = this.nunit + 1;
+                return 0;
+            }
+            char[] d = tk.next();
+            DepRec dr = new DepRec();
+            dr.v = null;
+            dr.runtime = 0;
+            if (d != null) {
+                if (tokEq(d, "runtime")) {
+                    dr.runtime = 1;
+                    this.ndepRuntime = this.ndepRuntime + 1;
+                } else {
+                    dr.v = d;
+                    this.ndepValues = this.ndepValues + 1;
+                }
+            }
+            this.deps[this.ndep] = dr;
+            this.ndep = this.ndep + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "fn") || tokEq(cmd, "asmfn")) {
+            s32 isAsm = 0;
+            if (tokEq(cmd, "asmfn")) { isAsm = 1; }
+            char[] sym = tk.next();
+            char[] vis = tk.next();
+            char[] pkg = tk.next();
+            char[] ns = tk.next();
+            char[] name = tk.next();
+            char[] ret = tk.next();
+            char[] npar = tk.next();
+            if (sym == null || name == null || ns == null) {
+                Out e = new Out(192);
+                e.putLit("malformed '");
+                if (isAsm != 0) { e.putLit("asmfn"); } else { e.putLit("fn"); }
+                e.putLit("' line");
+                this.err = e;
+                return 1;
+            }
+            FnRec f = new FnRec();
+            f.cmd = cmd;
+            f.sym = sym;
+            f.vis = vis;
+            if (pkg != null && !tokEq(pkg, "-")) { f.pkg = pkg; }
+            f.ns = ns;
+            f.name = name;
+            f.ret = ret;
+            f.nparTok = npar;
+            f.isAsm = isAsm;
+            f.nparams = 0;
+            this.fns[this.nfn + this.nasmfn] = f;
+            if (isAsm != 0) { this.nasmfn = this.nasmfn + 1; } else { this.nfn = this.nfn + 1; }
+            this.lastKind = 1;
+            this.lastIdx = this.nfn + this.nasmfn - 1;
+            this.curCls = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "var")) {
+            char[] sym = tk.next();
+            char[] vis = tk.next();
+            char[] pkg = tk.next();
+            char[] ns = tk.next();
+            char[] name = tk.next();
+            char[] ty = tk.next();
+            char[] sz = tk.next();
+            char[] al = tk.next();
+            char[] sec = tk.next();
+            char[] ro = tk.next();
+            if (sym == null || vis == null || pkg == null || ns == null || name == null ||
+                ty == null || sz == null || al == null || sec == null || ro == null) {
+                Out e = new Out(192);
+                e.putLit("malformed 'var' line");
+                this.err = e;
+                return 1;
+            }
+            if (sec[0] != '.' || sec[1] == 0 || slen(sec) > 127) {
+                Out e = new Out(192);
+                e.putLit("malformed 'var' line (section must be a '.'-prefixed name)");
+                this.err = e;
+                return 1;
+            }
+            if (!varSectionSyntaxOk(sec)) {
+                Out e = new Out(192);
+                e.putLit("malformed 'var' line (invalid section name '");
+                e.putStr(sec);
+                e.putLit("')");
+                this.err = e;
+                return 1;
+            }
+            Num nsz = parseNum(sz, 0, 16777216);
+            Num nal = parseNum(al, 0, 65536);
+            Num nro = parseNum(ro, 0, 1);
+            if (nsz.ok == 0 || nal.ok == 0 || nro.ok == 0) {
+                Out e = new Out(192);
+                e.putLit("implausible 'var' line layout '");
+                putOptTok(e, sz);
+                e.putLit("'/'");
+                putOptTok(e, al);
+                e.putLit("'/'");
+                putOptTok(e, ro);
+                e.putLit("'");
+                this.err = e;
+                return 1;
+            }
+            if (tokEq(ty, "-")) {
+                Out e = new Out(192);
+                e.putLit("malformed 'var' line type '");
+                e.putStr(ty);
+                e.putLit("'");
+                this.err = e;
+                return 1;
+            }
+            VarRec v = new VarRec();
+            v.sym = sym;
+            v.vis = vis;
+            if (!tokEq(pkg, "-")) { v.pkg = pkg; }
+            v.ns = ns;
+            v.name = name;
+            v.ty = ty;
+            v.size = nsz.v;
+            v.align = nal.v;
+            v.sec = sec;
+            v.roFlag = nro.v;
+            this.vars[this.nvar] = v;
+            this.nvar = this.nvar + 1;
+            this.lastKind = 0;
+            this.lastIdx = -1;
+            this.curCls = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "ext") || tokEq(cmd, "exp")) {
+            s32 isExp = 0;
+            if (tokEq(cmd, "exp")) { isExp = 1; }
+            char[] kind = tk.next();
+            char[] sym = tk.next();
+            char[] name = tk.next();
+            if (kind == null || sym == null || (!tokEq(kind, "fn") && !tokEq(kind, "var"))) {
+                Out e = new Out(192);
+                e.putLit("malformed '");
+                if (isExp != 0) { e.putLit("exp"); } else { e.putLit("ext"); }
+                e.putLit("' line");
+                this.err = e;
+                return 1;
+            }
+            if (isExp != 0 && name == null) {
+                Out e = new Out(192);
+                e.putLit("malformed 'exp' line");
+                this.err = e;
+                return 1;
+            }
+            if (isExp != 0) {
+                SymRec ex = new SymRec();
+                ex.kind = kind;
+                ex.sym = sym;
+                ex.name = name;
+                this.exps[this.nexp] = ex;
+                this.nexp = this.nexp + 1;
+            } else {
+                SymRec ev = new SymRec();
+                ev.kind = kind;
+                ev.sym = sym;
+                ev.name = null;
+                this.exts[this.next] = ev;
+                this.next = this.next + 1;
+            }
+            return 0;
+        }
+
+        if (tokEq(cmd, "ann")) {
+            char[] vis = tk.next();
+            char[] pkg = tk.next();
+            char[] ns = tk.next();
+            char[] name = tk.next();
+            char[] npar = tk.next();
+            if (name == null || ns == null) {
+                Out e = new Out(192);
+                e.putLit("malformed 'ann' line");
+                this.err = e;
+                return 1;
+            }
+            AnnRec a = new AnnRec();
+            a.vis = vis;
+            if (pkg != null && !tokEq(pkg, "-")) { a.pkg = pkg; }
+            a.ns = ns;
+            a.name = name;
+            a.nparTok = npar;
+            a.nparams = 0;
+            a.nextends = 0;
+            this.anns[this.nann] = a;
+            this.nann = this.nann + 1;
+            this.lastKind = 3;
+            this.lastIdx = this.nann - 1;
+            this.curCls = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "aext")) {
+            char[] pn = tk.next();
+            if (this.lastKind != 3) {
+                Out e = new Out(192);
+                e.putLit("orphan 'aext' (no preceding 'ann')");
+                this.err = e;
+                return 1;
+            }
+            AextRec ar = new AextRec();
+            ar.owner = this.lastIdx;
+            ar.name = null;
+            if (pn != null) {
+                AnnRec& a = this.anns[this.lastIdx];
+                if (a.nextends < 32) {
+                    ar.name = pn;
+                    a.nextends = a.nextends + 1;
+                }
+            }
+            this.aexts[this.naext] = ar;
+            this.naext = this.naext + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "aparam")) {
+            char[] pn = tk.next();
+            char[] pt = tk.next();
+            char[] pd = tk.next();
+            if (this.lastKind != 3) {
+                Out e = new Out(192);
+                e.putLit("orphan 'aparam' (no preceding 'ann')");
+                this.err = e;
+                return 1;
+            }
+            AParamRec ar = new AParamRec();
+            ar.owner = this.lastIdx;
+            ar.name = pn;
+            if (pt != null && !tokEq(pt, "-")) { ar.ty = pt; }
+            if (pd != null && tokEq(pd, "1")) { ar.hasDefault = 1; } else { ar.hasDefault = 0; }
+            this.aparams[this.naparam] = ar;
+            this.naparam = this.naparam + 1;
+            AnnRec& a = this.anns[this.lastIdx];
+            a.nparams = a.nparams + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "cls")) {
+            char[] sym = tk.next();
+            char[] kind = tk.next();
+            char[] vis = tk.next();
+            char[] pkg = tk.next();
+            char[] ns = tk.next();
+            char[] name = tk.next();
+            char[] alloc = tk.next();
+            char[] fsize = tk.next();
+            char[] copyTok = tk.next();
+            char[] dtorTok = tk.next();
+            char[] parent = tk.next();
+            tk.next();
+            tk.next();
+            if (sym == null || kind == null || name == null || ns == null) {
+                Out e = new Out(192);
+                e.putLit("malformed 'cls' line");
+                this.err = e;
+                return 1;
+            }
+            Num na = parseNum(alloc, 0, 1048576);
+            Num nf = parseNum(fsize, 0, 1048576);
+            Num nc = parseNum(copyTok, 0, 1);
+            Num nd = parseNum(dtorTok, 0, 1);
+            if (na.ok == 0 || nf.ok == 0 || nc.ok == 0 || nd.ok == 0) {
+                Out e = new Out(192);
+                e.putLit("implausible class layout '");
+                putOptTok(e, alloc);
+                e.putLit("'/'");
+                putOptTok(e, fsize);
+                e.putLit("' in 'cls' line");
+                this.err = e;
+                return 1;
+            }
+            ClsRec c = new ClsRec();
+            c.sym = sym;
+            c.kind = kind;
+            c.vis = vis;
+            if (pkg != null && !tokEq(pkg, "-")) { c.pkg = pkg; }
+            c.ns = ns;
+            c.name = name;
+            c.allocSz = na.v;
+            c.fieldsSz = nf.v;
+            c.copyFlag = nc.v;
+            c.dtorFlag = nd.v;
+            if (parent != null && !tokEq(parent, "-")) { c.parent = parent; }
+            c.align = 0;
+            c.nslot = 0;
+            c.ngparams = 0;
+            c.nfieldLines = 0;
+            c.nmethLines = 0;
+            this.clss[this.ncls] = c;
+            this.ncls = this.ncls + 1;
+            this.curCls = this.ncls - 1;
+            this.lastKind = 0;
+            this.lastIdx = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "calign")) {
+            char[] csym = tk.next();
+            char[] al = tk.next();
+            s32 c = this.clsFor(csym);
+            if (c < 0 || al == null) {
+                Out e = new Out(192);
+                e.putLit("orphan 'calign' line");
+                this.err = e;
+                return 1;
+            }
+            Num an = parseNum(al, 1, 65536);
+            if (an.ok == 0 || ((an.v & (an.v - 1)) != 0)) {
+                Out e = new Out(192);
+                e.putLit("implausible class alignment '");
+                putOptTok(e, al);
+                e.putLit("' in 'calign' line");
+                this.err = e;
+                return 1;
+            }
+            CalignRec cr = new CalignRec();
+            cr.clsIdx = c;
+            cr.align = an.v;
+            this.caligns[this.ncalign] = cr;
+            this.ncalign = this.ncalign + 1;
+            this.clss[c].align = an.v;
+            this.lastKind = 0;
+            this.lastIdx = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "gparams")) {
+            char[] sym = tk.next();
+            if (sym == null) {
+                Out e = new Out(192);
+                e.putLit("malformed 'gparams' line");
+                this.err = e;
+                return 1;
+            }
+            s32 c = this.findCls(sym);
+            if (c < 0) {
+                Out e = new Out(192);
+                e.putLit("orphan 'gparams' (no matching 'cls')");
+                this.err = e;
+                return 1;
+            }
+            Out names = new Out(32);
+            s32 cnt = 0;
+            while (true) {
+                char[] tn = tk.next();
+                if (tn == null) { break; }
+                if (cnt > 0) { names.put(' '); }
+                names.putStr(tn);
+                cnt = cnt + 1;
+            }
+            GparamRec gr = new GparamRec();
+            gr.clsIdx = c;
+            gr.names = copyRange(names.d, 0, names.n);
+            gr.count = cnt;
+            this.clss[c].gparams = copyRange(gr.names, 0, slen(gr.names));
+            this.clss[c].ngparams = cnt;
+            this.gparams[this.ngp] = gr;
+            this.ngp = this.ngp + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "fld")) {
+            char[] csym = tk.next();
+            char[] fname = tk.next();
+            char[] off = tk.next();
+            char[] sz = tk.next();
+            char[] fty = tk.next();
+            char[] fvis = tk.next();
+            s32 c = this.clsFor(csym);
+            if (c < 0 || fname == null) {
+                Out e = new Out(192);
+                e.putLit("orphan 'fld' line");
+                this.err = e;
+                return 1;
+            }
+            Num no = parseNum(off, 0, 1048576);
+            Num ns = parseNum(sz, 0, 1048576);
+            if (no.ok == 0 || ns.ok == 0) {
+                Out e = new Out(192);
+                e.putLit("implausible field layout '");
+                putOptTok(e, off);
+                e.putLit("'/'");
+                putOptTok(e, sz);
+                e.putLit("' in 'fld' line");
+                this.err = e;
+                return 1;
+            }
+            FldRec f = new FldRec();
+            f.clsIdx = c;
+            f.name = fname;
+            f.off = no.v;
+            f.size = ns.v;
+            if (fty != null && !tokEq(fty, "-")) { f.ty = fty; }
+            f.vis = fvis;
+            this.flds[this.nfld] = f;
+            this.nfld = this.nfld + 1;
+            this.clss[c].nfieldLines = this.clss[c].nfieldLines + 1;
+            this.lastKind = 0;
+            this.lastIdx = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "mth")) {
+            char[] csym = tk.next();
+            char[] mkind = tk.next();
+            char[] mname = tk.next();
+            char[] slot = tk.next();
+            char[] msym = tk.next();
+            char[] mret = tk.next();
+            char[] npar = tk.next();
+            char[] mvis = tk.next();
+            char[] sig = tk.next();
+            s32 c = this.clsFor(csym);
+            if (c < 0 || mkind == null || mname == null) {
+                Out e = new Out(192);
+                e.putLit("orphan 'mth' line");
+                this.err = e;
+                return 1;
+            }
+            s32 cat = 1;
+            s32 isAbs = 0;
+            if (tokEq(mkind, "ctor")) { cat = 2; }
+            else if (tokEq(mkind, "dtor")) { cat = 3; }
+            else if (tokEq(mkind, "transform")) { cat = 4; }
+            else if (tokEq(mkind, "from")) { cat = 5; }
+            else if (tokEq(mkind, "abstract")) { isAbs = 1; }
+            char[] cname = this.clss[c].name;
+            s32 haveSig = 0;
+            if (cat == 1 || cat == 2) {
+                if (sig == null || tokEq(sig, "-")) {
+                    Out e = new Out(192);
+                    e.putLit("library method '");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("::");
+                    e.putStr(mname);
+                    e.putLit("' has no signature key (metadata ABI 2 requires it)");
+                    this.err = e;
+                    return 1;
+                }
+                s32 sc = extSigCheck(sig);
+                if (sc == 2) {
+                    Out e = new Out(192);
+                    e.putLit("signature key too long (");
+                    e.num(slen(sig));
+                    e.putLit(" > 512 bytes) in 'mth' line: ");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("::");
+                    e.putStr(mname);
+                    this.err = e;
+                    return 1;
+                }
+                if (sc != 0) {
+                    Out e = new Out(192);
+                    e.putLit("malformed signature key '");
+                    putTokMax(e, sig, 80);
+                    e.putLit("' in 'mth' line: ");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("::");
+                    e.putStr(mname);
+                    e.putLit(" (expected '$' then symbol-safe type keys)");
+                    this.err = e;
+                    return 1;
+                }
+                haveSig = 1;
+            } else {
+                if (sig != null && !tokEq(sig, "-")) {
+                    Out e = new Out(192);
+                    e.putLit("unexpected signature key '");
+                    putTokMax(e, sig, 80);
+                    e.putLit("' in 'mth' line: ");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("::");
+                    e.putStr(mname);
+                    e.putLit(" (only method/abstract/ctor carry one)");
+                    this.err = e;
+                    return 1;
+                }
+            }
+            Num sl = parseNum(slot, 1, 4096);
+            if (sl.ok == 0) {
+                Out e = new Out(192);
+                e.putLit("implausible vtable slot '");
+                putOptTok(e, slot);
+                e.putLit("' in 'mth' line");
+                this.err = e;
+                return 1;
+            }
+            if (haveSig != 0) {
+                s32 i = 0;
+                while (i < this.nmth) {
+                    MthRec& x = this.mths[i];
+                    i = i + 1;
+                    if (x.clsIdx != c) { continue; }
+                    if (x.category != cat) { continue; }
+                    if (x.sig == null) { continue; }
+                    if (!strEq(x.sig, sig)) { continue; }
+                    if (cat == 1) {
+                        if (x.name == null || !strEq(x.name, mname)) { continue; }
+                        Out e = new Out(192);
+                        e.putLit("duplicate method signature '");
+                        e.putStr(mname);
+                        e.putStr(sig);
+                        e.putLit("' in library class '");
+                        if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                        e.putLit("'");
+                        this.err = e;
+                        return 1;
+                    }
+                    Out e = new Out(192);
+                    e.putLit("duplicate constructor signature '");
+                    e.putStr(sig);
+                    e.putLit("' in library class '");
+                    if (cname == null) { e.put('?'); } else { e.putStr(cname); }
+                    e.putLit("'");
+                    this.err = e;
+                    return 1;
+                }
+            }
+            MthRec m = new MthRec();
+            m.clsIdx = c;
+            m.kind = mkind;
+            m.name = mname;
+            m.slot = sl.v;
+            if (msym != null && !tokEq(msym, "-")) { m.sym = msym; }
+            if (mret != null && !tokEq(mret, "-")) { m.ret = mret; }
+            m.nparTok = npar;
+            m.vis = mvis;
+            if (haveSig != 0) { m.sig = sig; }
+            m.category = cat;
+            m.isAbstract = isAbs;
+            m.nparams = 0;
+            this.mths[this.nmth] = m;
+            this.nmth = this.nmth + 1;
+            this.clss[c].nmethLines = this.clss[c].nmethLines + 1;
+            this.lastKind = 2;
+            this.lastIdx = this.nmth - 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "vtb")) {
+            char[] csym = tk.next();
+            char[] vsym = tk.next();
+            char[] nslot = tk.next();
+            char[] drop = tk.next();
+            s32 c = this.clsFor(csym);
+            if (c < 0) {
+                Out e = new Out(192);
+                e.putLit("orphan 'vtb' line");
+                this.err = e;
+                return 1;
+            }
+            Num ns = parseNum(nslot, 0, 4096);
+            if (ns.ok == 0) {
+                Out e = new Out(192);
+                e.putLit("implausible vtable slot count '");
+                putOptTok(e, nslot);
+                e.putLit("' in 'vtb' line");
+                this.err = e;
+                return 1;
+            }
+            char[] classVsym = null;
+            if (vsym != null) { classVsym = copyStr(vsym); }
+            s32 hasDrop = 0;
+            char[] classDrop = null;
+            if (drop != null && !tokEq(drop, "-")) {
+                hasDrop = 1;
+                classDrop = copyStr(drop);
+            }
+            VtbRec v = new VtbRec();
+            v.clsIdx = c;
+            v.vsym = vsym;
+            v.nslot = ns.v;
+            if (hasDrop != 0) { v.drop = drop; }
+            this.clss[c].vsym = classVsym;
+            this.clss[c].nslot = ns.v;
+            this.clss[c].drop = classDrop;
+            this.vtbs[this.nvtb] = v;
+            this.nvtb = this.nvtb + 1;
+            this.lastKind = 0;
+            this.lastIdx = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "enumc")) {
+            char[] csym = tk.next();
+            char[] ename = tk.next();
+            char[] val = tk.next();
+            s32 c = this.clsFor(csym);
+            if (c < 0 || ename == null) {
+                Out e = new Out(192);
+                e.putLit("orphan 'enumc' line");
+                this.err = e;
+                return 1;
+            }
+            EnumcRec er = new EnumcRec();
+            er.clsIdx = c;
+            er.name = ename;
+            er.valueText = val;
+            er.value = parseI64Lenient(val);
+            this.enumcs[this.nenumc] = er;
+            this.nenumc = this.nenumc + 1;
+            this.lastKind = 0;
+            this.lastIdx = -1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "impl")) {
+            char[] csym = tk.next();
+            char[] isym = tk.next();
+            if (csym == null || isym == null) {
+                Out e = new Out(192);
+                e.putLit("malformed 'impl' line");
+                this.err = e;
+                return 1;
+            }
+            ImplRec im = new ImplRec();
+            im.clsSym = csym;
+            im.ifaceSym = isym;
+            this.impls[this.nimpl] = im;
+            this.nimpl = this.nimpl + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "fsec")) {
+            /* C 版 lib.c 不消费 fsec；这里登记记录并保留字段，字段缺失不判错 */
+            char[] sym = tk.next();
+            char[] sec = tk.next();
+            FsecRec fr = new FsecRec();
+            fr.sym = sym;
+            fr.sec = sec;
+            this.fsecs[this.nfsec] = fr;
+            this.nfsec = this.nfsec + 1;
+            return 0;
+        }
+
+        if (tokEq(cmd, "param")) {
+            char[] ty = tk.next();
+            char[] va = tk.next();
+            if (this.lastKind == 0) {
+                Out e = new Out(192);
+                e.putLit("orphan 'param' line");
+                this.err = e;
+                return 1;
+            }
+            ParamRec pr = new ParamRec();
+            pr.ownerKind = this.lastKind;
+            pr.ownerIdx = this.lastIdx;
+            if (ty != null && !tokEq(ty, "-")) { pr.ty = ty; }
+            if (va != null && tokEq(va, "v")) { pr.varargs = 1; } else { pr.varargs = 0; }
+            this.params[this.nparam] = pr;
+            this.nparam = this.nparam + 1;
+            if (this.lastKind == 1) {
+                FnRec& f = this.fns[this.lastIdx];
+                f.nparams = f.nparams + 1;
+            } else if (this.lastKind == 2) {
+                MthRec& m = this.mths[this.lastIdx];
+                m.nparams = m.nparams + 1;
+            } else {
+                AnnRec& a = this.anns[this.lastIdx];
+                a.nparams = a.nparams + 1;
+            }
+            return 0;
+        }
+
+        this.nunknown = this.nunknown + 1;
+        return 0;
+    }
+
+    /* 本地布局/槽位自洽校验：C 版 check_ext_types 的去类型部分 */
+    public s32 validateLocal() {
+        s32 ci = 0;
+        while (ci < this.ncls) {
+            ClsRec& c = this.clss[ci];
+            s32 calign = 8;
+            if (c.align > 0) { calign = c.align; }
+            s32 want = 16 + c.fieldsSz;
+            if (c.copyFlag == 0) { want = want + 8; }
+            s32 wantAligned = (want + calign - 1) & (0 - calign);
+            if (c.fieldsSz < 16 || (c.fieldsSz % 8) != 0 || c.allocSz != wantAligned) {
+                Out e = new Out(192);
+                e.putLit("implausible class layout in 'cls' line: alloc=");
+                e.num(c.allocSz);
+                e.putLit(" fsize=");
+                e.num(c.fieldsSz);
+                e.putLit(" copy=");
+                e.num(c.copyFlag);
+                e.putLit(" (expected alloc=");
+                e.num(wantAligned);
+                e.putLit(")");
+                this.err = e;
+                return 1;
+            }
+            s32 fi = 0;
+            while (fi < this.nfld) {
+                FldRec& fr = this.flds[fi];
+                fi = fi + 1;
+                if (fr.clsIdx != ci) { continue; }
+                if (fr.off < 16 || fr.off + fr.size > 16 + c.fieldsSz) {
+                    Out e = new Out(256);
+                    e.putLit("implausible field layout in 'fld' line: ");
+                    if (c.name == null) { e.put('?'); } else { e.putStr(c.name); }
+                    e.put('.');
+                    if (fr.name == null) { e.put('?'); } else { e.putStr(fr.name); }
+                    e.putLit(" offset=");
+                    e.num(fr.off);
+                    e.putLit(" size=");
+                    e.num(fr.size);
+                    e.putLit(" (fields area is 16..");
+                    e.num(16 + c.fieldsSz);
+                    e.putLit(")");
+                    this.err = e;
+                    return 1;
+                }
+            }
+            s32 mi = 0;
+            while (mi < this.nmth) {
+                MthRec& mr = this.mths[mi];
+                mi = mi + 1;
+                if (mr.clsIdx != ci) { continue; }
+                if (mr.category != 1 || mr.slot < 0 || mr.isAbstract != 0) { continue; }
+                if (mr.slot >= c.nslot) {
+                    Out e = new Out(256);
+                    e.putLit("implausible vtable slot ");
+                    e.num(mr.slot);
+                    e.putLit(" in 'mth' line: ");
+                    if (c.name == null) { e.put('?'); } else { e.putStr(c.name); }
+                    e.put('.');
+                    if (mr.name == null) { e.put('?'); } else { e.putStr(mr.name); }
+                    e.putLit(" but 'vtb' declares only ");
+                    e.num(c.nslot);
+                    e.putLit(" slot(s)");
+                    this.err = e;
+                    return 1;
+                }
+            }
+            ci = ci + 1;
+        }
+        return 0;
+    }
+
+    /* 摘要：固定字段顺序，供对拍逐字节比较 */
+    public void emitSummary(Out& o, s32 sectionLen) {
+        o.putLit("section ");
+        o.num(sectionLen);
+        o.put('\n');
+        o.putLit("lines ");
+        o.num(this.nlines);
+        o.put('\n');
+        o.putLit("abi ");
+        putOptTok(o, this.abi);
+        o.put('\n');
+        o.putLit("arch ");
+        putOptTok(o, this.arch);
+        o.put('\n');
+        o.putLit("endian ");
+        putOptTok(o, this.endian);
+        o.put('\n');
+        o.putLit("path ");
+        putOptTok(o, this.pathVal);
+        o.put('\n');
+        o.putLit("unit ");
+        putOptTok(o, this.unitVal);
+        o.put('\n');
+        o.putLit("eninit ");
+        putOptTok(o, this.eninitVal);
+        o.put('\n');
+        o.putLit("bounds-check ");
+        o.num(this.boundsCheck);
+        o.put('\n');
+        o.putLit("deps ");
+        o.num(this.ndepValues);
+        o.put('\n');
+        o.putLit("dep-runtime ");
+        o.num(this.ndepRuntime);
+        o.put('\n');
+        s32 i = 0;
+        while (i < this.ndep) {
+            DepRec& d = this.deps[i];
+            i = i + 1;
+            if (d.v != null) {
+                o.putLit("dep-value ");
+                o.putStr(d.v);
+                o.put('\n');
+            }
+        }
+        o.putLit("kind header ");
+        o.num(this.nheader);
+        o.put('\n');
+        o.putLit("kind eninit ");
+        o.num(this.neninit);
+        o.put('\n');
+        o.putLit("kind cgopt ");
+        o.num(this.ncgopt);
+        o.put('\n');
+        o.putLit("kind path ");
+        o.num(this.npath);
+        o.put('\n');
+        o.putLit("kind unit ");
+        o.num(this.nunit);
+        o.put('\n');
+        o.putLit("kind dep ");
+        o.num(this.ndep);
+        o.put('\n');
+        o.putLit("kind fn ");
+        o.num(this.nfn);
+        o.put('\n');
+        o.putLit("kind asmfn ");
+        o.num(this.nasmfn);
+        o.put('\n');
+        o.putLit("kind var ");
+        o.num(this.nvar);
+        o.put('\n');
+        o.putLit("kind ext ");
+        o.num(this.next);
+        o.put('\n');
+        o.putLit("kind exp ");
+        o.num(this.nexp);
+        o.put('\n');
+        o.putLit("kind cls ");
+        o.num(this.ncls);
+        o.put('\n');
+        o.putLit("kind fld ");
+        o.num(this.nfld);
+        o.put('\n');
+        o.putLit("kind mth ");
+        o.num(this.nmth);
+        o.put('\n');
+        o.putLit("kind param ");
+        o.num(this.nparam);
+        o.put('\n');
+        o.putLit("kind vtb ");
+        o.num(this.nvtb);
+        o.put('\n');
+        o.putLit("kind impl ");
+        o.num(this.nimpl);
+        o.put('\n');
+        o.putLit("kind enumc ");
+        o.num(this.nenumc);
+        o.put('\n');
+        o.putLit("kind calign ");
+        o.num(this.ncalign);
+        o.put('\n');
+        o.putLit("kind fsec ");
+        o.num(this.nfsec);
+        o.put('\n');
+        o.putLit("kind gparams ");
+        o.num(this.ngp);
+        o.put('\n');
+        o.putLit("kind ann ");
+        o.num(this.nann);
+        o.put('\n');
+        o.putLit("kind aparam ");
+        o.num(this.naparam);
+        o.put('\n');
+        o.putLit("kind aext ");
+        o.num(this.naext);
+        o.put('\n');
+        o.putLit("kind unknown ");
+        o.num(this.nunknown);
+        o.put('\n');
+    }
+}
+
+/* ---------- 输出与入口 ---------- */
+
+s32 countMetaLines(char[] meta, s32 n) {
+    s32 cnt = 0;
+    s32 pos = 0;
+    while (pos < n && meta[pos] != 0) {
+        while (pos < n && meta[pos] != 0) { pos = pos + 1; }
+        cnt = cnt + 1;
+        pos = pos + 1;
+    }
+    return cnt;
+}
+
+/* 逐行打印：NUL 换成换行，行内字节原样输出 */
+void emitDump(Out& o, char[] meta, s32 n) {
+    s32 pos = 0;
+    while (pos < n && meta[pos] != 0) {
+        s32 st = pos;
+        while (pos < n && meta[pos] != 0) { pos = pos + 1; }
+        o.range(meta, st, pos - st);
+        o.put('\n');
+        pos = pos + 1;
+    }
+}
+
+void writeErr(Out& e) {
+    Out o = new Out(e.n + 24);
+    o.putLit("error: ");
+    o.range(e.d, 0, e.n);
+    o.put('\n');
+    sys::write(2, o.d, o.n);
+}
+
+void usage() {
+    Out o = new Out(128);
+    o.putLit("usage: selfhost-libmeta [--dump|--summary] <file.o>\n");
+    sys::write(2, o.d, o.n);
+}
+
+s32 runTool(char[] path, s32 mode) {
+    Blob b = readMortise(path);
+    if (b.ok == 0) {
+        Out be = b.err;
+        writeErr(be);
+        return 1;
+    }
+    s32 n = b.n;
+    char[] meta = b.d;
+    s32 cap = countMetaLines(meta, n) + 1;
+    Meta m = new Meta(cap);
+    m.parseMeta(meta, n);
+    if (m.err == null) {
+        m.validateLocal();
+    }
+    if (m.err != null) {
+        Out me = m.err;
+        writeErr(me);
+        return 1;
+    }
+    Out o = new Out(1024);
+    if (mode == 2) {
+        m.emitSummary(o, n);
+    } else {
+        emitDump(o, meta, n);
+    }
+    sys::write(1, o.d, o.n);
+    return 0;
+}
+
+s32 main(char** args) {
+    s32 argc = argsCount(args);
+    s32 mode = 1;
+    char[] path = null;
+    s32 havePath = 0;
+    s32 bad = 0;
+    s32 i = 1;
+    while (i < argc) {
+        if (argEquals(args, i, "--dump")) {
+            mode = 1;
+        } else if (argEquals(args, i, "--summary")) {
+            mode = 2;
+        } else {
+            char[] a = argCopy(args, i);
+            s32 al = 0;
+            foreach (char c in a) { al = al + 1; }
+            if (al > 0 && a[0] == '-') {
+                bad = 1;
+            } else if (havePath != 0) {
+                bad = 1;
+            } else if (al > 0) {
+                path = zcopy(a);
+                havePath = 1;
+            } else {
+                bad = 1;
+            }
+        }
+        i = i + 1;
+    }
+    if (bad != 0 || havePath == 0) {
+        usage();
+        return 2;
+    }
+    return runTool(path, mode);
+}
