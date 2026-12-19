@@ -1,0 +1,8 @@
+s32 main() {
+    bool a = true;
+    bool b = false;
+    bool c = a < b;
+    if (a == b) { return 1; }
+    if (c || (b != a)) { return 2; }
+    return 0;
+}

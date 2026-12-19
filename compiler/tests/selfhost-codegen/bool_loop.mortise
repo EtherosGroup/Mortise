@@ -1,0 +1,9 @@
+s32 main() {
+    bool b = true;
+    s32 n = 0;
+    while (b) {
+        n = n + 1;
+        if (n == 4) b = false;
+    }
+    return n;
+}

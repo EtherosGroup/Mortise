@@ -3,13 +3,18 @@
  *
  * 对照: mortisec --emit --no-gc --no-opt --no-icf <src...>
  * 对拍: compiler/tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
- * 覆盖子集: s32/void 顶层函数、s32 形参与局部变量、s32 整数字面量（含 0x/0b 写法）、
- *           + - * / % & | ^ << >>、一元 - + ~、顶层函数调用
+ * 覆盖子集: s32/bool/void 顶层函数、s32/bool 形参与局部变量、整数字面量（含 0x/0b 写法与超出 s32 的 64 位写法）与 bool 字面量、
+ *           + - * / % & | ^ << >>、比较 == != < <= > >=、逻辑 && || !、一元 - + ~、
+ *           赋值与复合赋值、if/else、while/for、块作用域与同名遮蔽、return、顶层函数调用
  * 输入约束: 单文件或多文件（不同词干）；无 package/namespace；参数至多 6 个；main 返回 s32
+ * 表达式宽度: 按 C 版 expr_int_width：赋值表达式、移位计数 >= 32 与超出 s32 的字面量为 8 字节，其余为 4 字节
  * 选项: 接受 --emit --no-gc --no-opt --no-icf 与 --stdlib <dir>（忽略）；其余选项报错；GC/优化/ICF 未实现
  * 输出结构: 固定运行时前导（1342 行，含 _start 与运行时实现）→ 源码顺序的顶层函数 → .data/.text 段尾
  * 运行时前导: 取自 C 版固定输出文本，按 64 行分块嵌入 emitRuntimePrefix
- * 未覆盖: 类、接口、枚举、异常、字符串、字符字面量、浮点、数组、控制流、赋值、bool 与比较、命名空间、库单元
+ * 标签编号: 与 C 版同一递增序列；块作用域、for 作用域与循环快照占号，标签文本按占号顺序生成
+ * 解析器: 内嵌子集解析器；selfhost/parser.mortise 为独立 --parse 原型，AST 与打印器未接入
+ * 未覆盖: 类、接口、枚举、异常、字符串、字符字面量、浮点、数组、指针与引用、类型转换、foreach/switch、
+ *         break/continue、自增自减、三目、命名空间、库单元
  * 解析错误与代码生成错误文本只服务原型调试，不参与逐字节对拍
  */
 package selfhost;
@@ -135,6 +140,11 @@ s32 kNIdent() { return 8; }
 s32 kNUnary() { return 9; }
 s32 kNBinary() { return 10; }
 s32 kNCall() { return 11; }
+s32 kNBoolLit() { return 12; }
+s32 kNIf() { return 13; }
+s32 kNWhile() { return 14; }
+s32 kNFor() { return 15; }
+s32 kNAssign() { return 16; }
 
 /* ---------- 解析错误码 ---------- */
 
@@ -158,12 +168,12 @@ s32 kCgArgCount() { return 3; }
 s32 kCgTooManyParams() { return 4; }
 s32 kCgReturnShape() { return 5; }
 s32 kCgUnsupported() { return 6; }
-s32 kCgLiteralRange() { return 7; }
 s32 kCgTooManyArgs() { return 8; }
 
-/* ---------- 运算符表（与 C 版同一套优先级；逻辑与、逻辑或不在子集内） ---------- */
+/* ---------- 运算符表（与 C 版同一套优先级） ---------- */
 
 bool isBinaryOpCode(s32 op) {
+    if (op == kOpOr() || op == kOpAnd()) { return true; }
     if (op == kOpPipe() || op == kOpCaret() || op == kOpAmp()) { return true; }
     if (op == kOpEq() || op == kOpNeq() || op == kOpLt() || op == kOpGt() ||
         op == kOpLe() || op == kOpGe()) { return true; }
@@ -171,6 +181,36 @@ bool isBinaryOpCode(s32 op) {
     if (op == kOpPlus() || op == kOpMinus() || op == kOpStar() ||
         op == kOpSlash() || op == kOpPercent()) { return true; }
     return false;
+}
+
+bool isCompareOpCode(s32 op) {
+    if (op == kOpEq() || op == kOpNeq() || op == kOpLt() || op == kOpGt() ||
+        op == kOpLe() || op == kOpGe()) { return true; }
+    return false;
+}
+
+s32 assignBaseOp(s32 op) {
+    if (op == kOpAddAssign()) { return kOpPlus(); }
+    if (op == kOpSubAssign()) { return kOpMinus(); }
+    if (op == kOpMulAssign()) { return kOpStar(); }
+    if (op == kOpDivAssign()) { return kOpSlash(); }
+    if (op == kOpModAssign()) { return kOpPercent(); }
+    if (op == kOpAndAssign()) { return kOpAmp(); }
+    if (op == kOpOrAssign()) { return kOpPipe(); }
+    if (op == kOpXorAssign()) { return kOpCaret(); }
+    if (op == kOpShlAssign()) { return kOpShl(); }
+    if (op == kOpShrAssign()) { return kOpShr(); }
+    return kOpNone();
+}
+
+/* 子集内类型宽度：bool 1 字节，s32 4 字节 */
+s32 typeSize(char[] ty) {
+    if (strEq(ty, "bool")) { return 1; }
+    return 4;
+}
+
+bool typeIsBool(char[] ty) {
+    return strEq(ty, "bool");
 }
 
 bool isUnaryOpCode(s32 op) {
@@ -189,6 +229,8 @@ bool isAssignOpCode(s32 op) {
 }
 
 s32 precOfOp(s32 op) {
+    if (op == kOpOr()) { return 1; }
+    if (op == kOpAnd()) { return 2; }
     if (op == kOpPipe()) { return 3; }
     if (op == kOpCaret()) { return 4; }
     if (op == kOpAmp()) { return 5; }
@@ -557,6 +599,8 @@ class Node {
     public char[] s3;
     public Node a;
     public Node b;
+    public Node c;
+    public Node d;
     public Seq list;
     public s32 line;
     public s32 col;
@@ -1132,7 +1176,8 @@ class Parser {
         s32 t = this.curTok();
         if (t < 0) { return false; }
         if (this.tk[t] == kTkKwVoid()) { return true; }
-        return this.tk[t] == kTkIdent() && this.textIs(t, "s32");
+        if (this.tk[t] != kTkIdent()) { return false; }
+        return this.textIs(t, "s32") || this.textIs(t, "bool");
     }
 
     public char[] parseTypeName() {
@@ -1147,6 +1192,10 @@ class Parser {
                 this.adv();
                 return "s32";
             }
+            if (this.textIs(t, "bool")) {
+                this.adv();
+                return "bool";
+            }
             this.setErrArg(kErrTypeName(), this.tokenText(t));
             return null;
         }
@@ -1154,10 +1203,12 @@ class Parser {
         return null;
     }
 
-    public bool looksLikeS32Decl() {
+    /* s32/bool 后跟标识符即声明 */
+    public bool looksLikeVarDecl() {
         s32 t = this.curTok();
         if (t < 0 || this.tk[t] != kTkIdent()) { return false; }
-        return this.textIs(t, "s32") && this.rawKind(1) == kTkIdent();
+        if (!this.textIs(t, "s32") && !this.textIs(t, "bool")) { return false; }
+        return this.rawKind(1) == kTkIdent();
     }
 
     public bool parseFile(Seq& out) {
@@ -1203,7 +1254,7 @@ class Parser {
                 if (t < 0 || this.err) { return null; }
                 char[] ty = this.parseTypeName();
                 if (ty == null) { return null; }
-                if (!strEq(ty, "s32")) {
+                if (!strEq(ty, "s32") && !strEq(ty, "bool")) {
                     this.setErr(kErrParamType());
                     return null;
                 }
@@ -1211,7 +1262,7 @@ class Parser {
                 if (nt < 0) { return null; }
                 Node p = this.mk(kNParam());
                 p.s1 = this.tokenText(nt);
-                p.s2 = "s32";
+                p.s2 = ty;
                 ps.add(p);
                 if (this.punctIs(0, kOpComma())) {
                     this.adv();
@@ -1262,16 +1313,20 @@ class Parser {
             if (!this.expectPunct(kOpSemi())) { return null; }
             return r;
         }
+        if (k == kTkKwIf()) { return this.parseIf(); }
+        if (k == kTkKwWhile()) { return this.parseWhile(); }
+        if (k == kTkKwFor()) { return this.parseFor(); }
         if (this.punctIs(0, kOpLBrace())) {
             return this.parseBlock();
         }
-        if (this.looksLikeS32Decl()) {
-            this.adv();
+        if (this.looksLikeVarDecl()) {
+            char[] ty = this.parseTypeName();
+            if (ty == null) { return null; }
             s32 nt = this.expectIdent();
             if (nt < 0) { return null; }
             Node v = this.mk(kNVarDecl());
             v.s1 = this.tokenText(nt);
-            v.s2 = "s32";
+            v.s2 = ty;
             if (this.punctIs(0, kOpAssign())) {
                 this.adv();
                 v.a = this.parseExpr();
@@ -1280,7 +1335,7 @@ class Parser {
             if (!this.expectPunct(kOpSemi())) { return null; }
             return v;
         }
-        if (k == kTkKwIf() || k == kTkKwElse() || k == kTkKwWhile() || k == kTkKwFor() ||
+        if (k == kTkKwElse() ||
             k == kTkKwForeach() || k == kTkKwSwitch() || k == kTkKwTry() ||
             k == kTkKwThrow() || k == kTkKwBreak() || k == kTkKwContinue() ||
             k == kTkKwConstruct() || k == kTkKwFinal() || k == kTkKwCopy() ||
@@ -1298,22 +1353,101 @@ class Parser {
         return e;
     }
 
+    public Node parseIf() {
+        this.curTok();
+        this.adv();
+        if (!this.expectPunct(kOpLParen())) { return null; }
+        Node n = this.mk(kNIf());
+        n.a = this.parseExpr();
+        if (n.a == null || this.err) { return null; }
+        if (!this.expectPunct(kOpRParen())) { return null; }
+        n.b = this.parseStmt();
+        if (n.b == null || this.err) { return null; }
+        if (this.rawKind(0) == kTkKwElse()) {
+            this.adv();
+            n.c = this.parseStmt();
+            if (n.c == null || this.err) { return null; }
+        }
+        return n;
+    }
+
+    public Node parseWhile() {
+        this.curTok();
+        this.adv();
+        if (!this.expectPunct(kOpLParen())) { return null; }
+        Node n = this.mk(kNWhile());
+        n.a = this.parseExpr();
+        if (n.a == null || this.err) { return null; }
+        if (!this.expectPunct(kOpRParen())) { return null; }
+        n.b = this.parseStmt();
+        if (n.b == null || this.err) { return null; }
+        return n;
+    }
+
+    public Node parseFor() {
+        this.curTok();
+        this.adv();
+        if (!this.expectPunct(kOpLParen())) { return null; }
+        Node n = this.mk(kNFor());
+        if (this.punctIs(0, kOpSemi())) {
+            this.adv();
+        } else {
+            n.a = this.parseStmt();
+            if (n.a == null || this.err) { return null; }
+        }
+        if (!this.punctIs(0, kOpSemi())) {
+            n.b = this.parseExpr();
+            if (n.b == null || this.err) { return null; }
+        }
+        if (!this.expectPunct(kOpSemi())) { return null; }
+        if (!this.punctIs(0, kOpRParen())) {
+            n.c = this.parseExpr();
+            if (n.c == null || this.err) { return null; }
+        }
+        if (!this.expectPunct(kOpRParen())) { return null; }
+        n.d = this.parseStmt();
+        if (n.d == null || this.err) { return null; }
+        return n;
+    }
+
     public Node parseExpr() {
         if (this.depth >= 4096) {
             this.setErr(kErrTooDeep());
             return null;
         }
         this.depth = this.depth + 1;
-        Node r = this.parseBinary(1);
-        s32 t = this.curTok();
-        if (r != null && t >= 0 && this.tk[t] == kTkPunct()) {
-            if (this.tp[t] == kOpQuestion() || isAssignOpCode(this.tp[t])) {
-                this.setErr(kErrUnsupportedExpr());
-                r = null;
-            }
-        }
+        Node r = this.parseAssign();
         this.depth = this.depth - 1;
         return r;
+    }
+
+    /* 赋值右结合；左值限局部标识符；三目不在子集 */
+    public Node parseAssign() {
+        Node lhs = this.parseBinary(1);
+        if (lhs == null || this.err) { return null; }
+        s32 t = this.curTok();
+        if (t >= 0 && this.tk[t] == kTkPunct()) {
+            s32 op = this.tp[t];
+            if (op == kOpQuestion()) {
+                this.setErr(kErrUnsupportedExpr());
+                return null;
+            }
+            if (isAssignOpCode(op)) {
+                if (lhs.kind != kNIdent()) {
+                    this.setErr(kErrUnsupportedExpr());
+                    return null;
+                }
+                this.adv();
+                Node rhs = this.parseAssign();
+                if (rhs == null || this.err) { return null; }
+                Node a = this.mk(kNAssign());
+                a.op = op;
+                a.a = lhs;
+                a.b = rhs;
+                lhs = a;
+            }
+        }
+        return lhs;
     }
 
     public Node parseBinary(s32 minprec) {
@@ -1323,13 +1457,7 @@ class Parser {
             s32 t = this.curTok();
             if (t < 0 || this.tk[t] != kTkPunct()) { break; }
             s32 op = this.tp[t];
-            if (!isBinaryOpCode(op)) {
-                if (op == kOpAnd() || op == kOpOr()) {
-                    this.setErr(kErrUnsupportedExpr());
-                    return null;
-                }
-                break;
-            }
+            if (!isBinaryOpCode(op)) { break; }
             s32 pr = precOfOp(op);
             if (pr < minprec) { break; }
             this.adv();
@@ -1412,6 +1540,12 @@ class Parser {
             this.adv();
             return n;
         }
+        if (k == kTkKwTrue() || k == kTkKwFalse()) {
+            Node n = this.mk(kNBoolLit());
+            if (k == kTkKwTrue()) { n.ival = 1; } else { n.ival = 0; }
+            this.adv();
+            return n;
+        }
         if (k == kTkIdent()) {
             Node n = this.mk(kNIdent());
             n.s1 = this.tokenText(t);
@@ -1461,6 +1595,7 @@ class Parser {
 class Var {
     public char[] name;
     public s32 off;
+    public bool isBool;
 }
 
 class FnCtx {
@@ -1468,12 +1603,18 @@ class FnCtx {
     public s32 nvars;
     public s32 cap;
     public s32 frame;
+    public s32[] scopes;
+    public s32 nscopes;
+    public s32 scap;
 
     public FnCtx() {
         this.cap = 8;
         this.vars = new Var[this.cap];
         this.nvars = 0;
         this.frame = 40;
+        this.scap = 8;
+        this.scopes = new s32[this.scap];
+        this.nscopes = 0;
     }
 
     public void grow() {
@@ -1488,27 +1629,58 @@ class FnCtx {
         this.cap = nc;
     }
 
-    public s32 addVar(char[] name, s32 size) {
+    public s32 addVar(char[] name, s32 size, bool isBool) {
         s32 slot = ((size + 7) / 8) * 8;
         this.frame = this.frame + slot;
         s32 off = 0 - this.frame;
         Var v = new Var();
         v.name = copyStr(name);
         v.off = off;
+        v.isBool = isBool;
         if (this.nvars >= this.cap) { this.grow(); }
         this.vars[this.nvars] = v;
         this.nvars = this.nvars + 1;
         return off;
     }
 
-    public s32 findOff(char[] name) {
-        s32 i = 0;
-        while (i < this.nvars) {
+    /* 同名遮蔽按最近声明查 */
+    public s32 findVarIdx(char[] name) {
+        s32 i = this.nvars - 1;
+        while (i >= 0) {
             Var& v = this.vars[i];
-            if (strEq(v.name, name)) { return v.off; }
-            i = i + 1;
+            if (strEq(v.name, name)) { return i; }
+            i = i - 1;
         }
-        return 0;
+        return -1;
+    }
+
+    public s32 findOff(char[] name) {
+        s32 i = this.findVarIdx(name);
+        if (i < 0) { return 0; }
+        Var& v = this.vars[i];
+        return v.off;
+    }
+
+    public void pushScope() {
+        if (this.nscopes >= this.scap) {
+            s32 nc = this.scap + this.scap;
+            s32[] ns = new s32[nc];
+            s32 i = 0;
+            while (i < this.nscopes) {
+                ns[i] = this.scopes[i];
+                i = i + 1;
+            }
+            this.scopes = ns;
+            this.scap = nc;
+        }
+        this.scopes[this.nscopes] = this.nvars;
+        this.nscopes = this.nscopes + 1;
+    }
+
+    public void popScope() {
+        if (this.nscopes <= 0) { return; }
+        this.nscopes = this.nscopes - 1;
+        this.nvars = this.scopes[this.nscopes];
     }
 
     public s32 alloc(s32 size) {
@@ -1527,6 +1699,7 @@ class Gen {
     public s32 errLine;
     public s32 errWant;
     public s32 errGot;
+    public s32 seq;
 
     public Gen() {
         this.stem = null;
@@ -1537,6 +1710,7 @@ class Gen {
         this.errLine = 0;
         this.errWant = 0;
         this.errGot = 0;
+        this.seq = 0;
     }
 
     public void fail(s32 code, char[] name, s32 line) {
@@ -1556,6 +1730,22 @@ class Gen {
 
     public s32 align16(s32 v) {
         return ((v + 15) / 16) * 16;
+    }
+
+    public s32 newLabel() {
+        s32 l = this.seq;
+        this.seq = this.seq + 1;
+        return l;
+    }
+
+    /* 块与 for 作用域：变量可见性回退，每块占一个标签号（与 C 版 scope_push 一致） */
+    public void scopePush(FnCtx& fc) {
+        fc.pushScope();
+        this.seq = this.seq + 1;
+    }
+
+    public void scopePop(FnCtx& fc) {
+        fc.popScope();
     }
 
     public s32 findFuncIndex(Seq& funcs, char[] name) {
@@ -1598,13 +1788,24 @@ class Gen {
         s32 i = 0;
         while (i < np) {
             Node& p = f.list.items[i];
-            fc.addVar(p.s1, 4);
+            fc.addVar(p.s1, typeSize(p.s2), typeIsBool(p.s2));
             i = i + 1;
         }
         Out body = new Out(256);
         if (f.a != null) {
             Node& bd = f.a;
-            this.genStmt(body, fc, funcs, bd);
+            if (bd.kind == kNBlock()) {
+                if (bd.list != null) {
+                    i = 0;
+                    while (i < bd.list.n && !this.err) {
+                        Node& it = bd.list.items[i];
+                        this.genStmt(body, fc, funcs, it);
+                        i = i + 1;
+                    }
+                }
+            } else {
+                this.genStmt(body, fc, funcs, bd);
+            }
         }
         if (this.err) { return; }
         s32 frame = this.align16(fc.frame);
@@ -1634,6 +1835,7 @@ class Gen {
     public void genStmt(Out& b, FnCtx& fc, Seq& funcs, Node& s) {
         if (this.err || s == null) { return; }
         if (s.kind == kNBlock()) {
+            this.scopePush(fc);
             if (s.list != null) {
                 s32 i = 0;
                 while (i < s.list.n && !this.err) {
@@ -1642,18 +1844,118 @@ class Gen {
                     i = i + 1;
                 }
             }
+            this.scopePop(fc);
             return;
         }
         if (s.kind == kNVarDecl()) {
-            s32 off = fc.addVar(s.s1, 4);
+            bool isBool = typeIsBool(s.s2);
+            s32 off = fc.addVar(s.s1, typeSize(s.s2), isBool);
             if (s.a != null) {
                 Node& init = s.a;
                 this.genExpr(b, fc, funcs, init);
                 if (this.err) { return; }
                 b.putLit("    mov ");
                 this.putOff(b, off);
-                b.putLit(", eax\n");
+                if (isBool) { b.putLit(", al\n"); } else { b.putLit(", eax\n"); }
             }
+            return;
+        }
+        if (s.kind == kNIf()) {
+            Node& cond = s.a;
+            this.genExpr(b, fc, funcs, cond);
+            if (this.err) { return; }
+            this.emitTestZero(b, fc, funcs, cond);
+            s32 lfalse = this.newLabel();
+            b.putLit("    jz .L");
+            b.num(lfalse);
+            b.putLit("\n");
+            Node& thenS = s.b;
+            this.genStmt(b, fc, funcs, thenS);
+            if (this.err) { return; }
+            if (s.c != null) {
+                Node& elseS = s.c;
+                s32 lend = this.newLabel();
+                b.putLit("    jmp .L");
+                b.num(lend);
+                b.putLit("\n.L");
+                b.num(lfalse);
+                b.putLit(":\n");
+                this.genStmt(b, fc, funcs, elseS);
+                if (this.err) { return; }
+                b.putLit(".L");
+                b.num(lend);
+                b.putLit(":\n");
+            } else {
+                b.putLit(".L");
+                b.num(lfalse);
+                b.putLit(":\n");
+            }
+            return;
+        }
+        if (s.kind == kNWhile()) {
+            Node& cond = s.a;
+            s32 lstart = this.newLabel();
+            s32 lend = this.newLabel();
+            this.newLabel();
+            b.putLit(".L");
+            b.num(lstart);
+            b.putLit(":\n");
+            this.genExpr(b, fc, funcs, cond);
+            if (this.err) { return; }
+            this.emitTestZero(b, fc, funcs, cond);
+            b.putLit("    jz .L");
+            b.num(lend);
+            b.putLit("\n");
+            Node& bodyS = s.b;
+            this.genStmt(b, fc, funcs, bodyS);
+            if (this.err) { return; }
+            b.putLit("    jmp .L");
+            b.num(lstart);
+            b.putLit("\n.L");
+            b.num(lend);
+            b.putLit(":\n");
+            return;
+        }
+        if (s.kind == kNFor()) {
+            this.scopePush(fc);
+            if (s.a != null) {
+                Node& initS = s.a;
+                this.genStmt(b, fc, funcs, initS);
+                if (this.err) { return; }
+            }
+            s32 lstart = this.newLabel();
+            s32 lstep = this.newLabel();
+            s32 lend = this.newLabel();
+            this.newLabel();
+            b.putLit(".L");
+            b.num(lstart);
+            b.putLit(":\n");
+            if (s.b != null) {
+                Node& condS = s.b;
+                this.genExpr(b, fc, funcs, condS);
+                if (this.err) { return; }
+                this.emitTestZero(b, fc, funcs, condS);
+                b.putLit("    jz .L");
+                b.num(lend);
+                b.putLit("\n");
+            }
+            Node& bodyS = s.d;
+            this.genStmt(b, fc, funcs, bodyS);
+            if (this.err) { return; }
+            b.putLit(".L");
+            b.num(lstep);
+            b.putLit(":\n");
+            if (s.c != null) {
+                Node& stepS = s.c;
+                this.genExpr(b, fc, funcs, stepS);
+                if (this.err) { return; }
+            }
+            b.putLit("    jmp .L");
+            b.num(lstart);
+            b.putLit("\n.L");
+            b.num(lend);
+            b.putLit(":\n");
+            this.scopePop(fc);
             return;
         }
         if (s.kind == kNReturn()) {
@@ -1692,24 +1994,39 @@ class Gen {
     public void genExpr(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
         if (this.err || n == null) { return; }
         if (n.kind == kNIntLit()) {
-            if (n.ival > 2147483647) {
-                this.fail(kCgLiteralRange(), "", n.line);
-                return;
+            if (n.ival > 2147483647 || n.ival < (0 - 2147483647 - 1)) {
+                b.putLit("    mov rax, ");
+                b.num64(n.ival);
+                b.putLit("\n");
+            } else {
+                b.putLit("    mov eax, ");
+                b.num64(n.ival);
+                b.putLit("\n");
             }
+            return;
+        }
+        if (n.kind == kNBoolLit()) {
             b.putLit("    mov eax, ");
             b.num64(n.ival);
             b.putLit("\n");
             return;
         }
         if (n.kind == kNIdent()) {
-            s32 off = fc.findOff(n.s1);
-            if (off == 0) {
+            s32 vi = fc.findVarIdx(n.s1);
+            if (vi < 0) {
                 this.fail(kCgUndefinedVar(), n.s1, n.line);
                 return;
             }
-            b.putLit("    mov eax, ");
-            this.putOff(b, off);
-            b.putLit("\n");
+            Var& v = fc.vars[vi];
+            if (v.isBool) {
+                b.putLit("    movzx eax, byte ptr ");
+                this.putOff(b, v.off);
+                b.putLit("\n");
+            } else {
+                b.putLit("    mov eax, ");
+                this.putOff(b, v.off);
+                b.putLit("\n");
+            }
             return;
         }
         if (n.kind == kNUnary()) {
@@ -1719,40 +2036,119 @@ class Gen {
                 return;
             }
             if (n.op == kOpMinus()) {
-                this.genExpr(b, fc, funcs, a);
+                s32 w = this.exprWidth(funcs, fc, a);
+                this.genIntExpr(b, fc, funcs, a, w);
                 if (this.err) { return; }
-                b.putLit("    neg eax\n");
+                if (w == 8) { b.putLit("    neg rax\n"); } else { b.putLit("    neg eax\n"); }
                 return;
             }
             if (n.op == kOpNot()) {
                 this.genExpr(b, fc, funcs, a);
                 if (this.err) { return; }
-                b.putLit("    test eax, eax\n    sete al\n    movzx eax, al\n");
+                this.emitTestZero(b, fc, funcs, a);
+                b.putLit("    sete al\n    movzx eax, al\n");
                 return;
             }
             if (n.op == kOpTilde()) {
-                this.genExpr(b, fc, funcs, a);
+                s32 w = this.exprWidth(funcs, fc, a);
+                this.genIntExpr(b, fc, funcs, a, w);
                 if (this.err) { return; }
-                b.putLit("    not eax\n");
+                if (w == 8) { b.putLit("    not rax\n"); } else { b.putLit("    not eax\n"); }
                 return;
             }
             this.fail(kCgUnsupported(), "", n.line);
             return;
         }
         if (n.kind == kNBinary()) {
+            Node& lhs = n.a;
+            Node& rhs = n.b;
+            if (n.op == kOpAnd()) {
+                s32 lfalse = this.newLabel();
+                s32 lend = this.newLabel();
+                this.genExpr(b, fc, funcs, lhs);
+                if (this.err) { return; }
+                this.emitTestZero(b, fc, funcs, lhs);
+                b.putLit("    jz .L");
+                b.num(lfalse);
+                b.putLit("\n");
+                this.genExpr(b, fc, funcs, rhs);
+                if (this.err) { return; }
+                this.emitTestZero(b, fc, funcs, rhs);
+                b.putLit("    jz .L");
+                b.num(lfalse);
+                b.putLit("\n    mov eax, 1\n    jmp .L");
+                b.num(lend);
+                b.putLit("\n.L");
+                b.num(lfalse);
+                b.putLit(":\n    mov eax, 0\n.L");
+                b.num(lend);
+                b.putLit(":\n");
+                return;
+            }
+            if (n.op == kOpOr()) {
+                s32 ltrue = this.newLabel();
+                s32 lend = this.newLabel();
+                this.genExpr(b, fc, funcs, lhs);
+                if (this.err) { return; }
+                this.emitTestZero(b, fc, funcs, lhs);
+                b.putLit("    jnz .L");
+                b.num(ltrue);
+                b.putLit("\n");
+                this.genExpr(b, fc, funcs, rhs);
+                if (this.err) { return; }
+                this.emitTestZero(b, fc, funcs, rhs);
+                b.putLit("    jnz .L");
+                b.num(ltrue);
+                b.putLit("\n    mov eax, 0\n    jmp .L");
+                b.num(lend);
+                b.putLit("\n.L");
+                b.num(ltrue);
+                b.putLit(":\n    mov eax, 1\n.L");
+                b.num(lend);
+                b.putLit(":\n");
+                return;
+            }
             if (!isBinaryOpCode(n.op)) {
                 this.fail(kCgUnsupported(), "", n.line);
                 return;
             }
-            Node& lhs = n.a;
-            Node& rhs = n.b;
-            this.genExpr(b, fc, funcs, lhs);
+            s32 wl = this.exprWidth(funcs, fc, lhs);
+            s32 wr = this.exprWidth(funcs, fc, rhs);
+            s32 w = 4;
+            if ((n.op == kOpShl() || n.op == kOpShr()) && rhs.kind == kNIntLit() && rhs.ival >= 32) {
+                w = 8;
+            } else if (wl == 8 || wr == 8) {
+                w = 8;
+            }
+            s32 ul = 0;
+            s32 ur = 0;
+            if (this.isUnsigned(funcs, fc, lhs)) { ul = 1; }
+            if (this.isUnsigned(funcs, fc, rhs)) { ur = 1; }
+            s32 uns = 0;
+            if (n.op == kOpShl() || n.op == kOpShr()) {
+                uns = ul;
+            } else if (wl > wr) {
+                uns = ul;
+            } else if (wr > wl) {
+                uns = ur;
+            } else if (ul == 1 || ur == 1) {
+                uns = 1;
+            }
+            this.genIntExpr(b, fc, funcs, lhs, w);
             if (this.err) { return; }
             b.putLit("    push rax\n");
-            this.genExpr(b, fc, funcs, rhs);
+            this.genIntExpr(b, fc, funcs, rhs, w);
             if (this.err) { return; }
-            b.putLit("    mov ecx, eax\n    pop rax\n");
-            this.emitBinop(b, n.op);
+            if (w == 8) {
+                b.putLit("    mov rcx, rax\n    pop rax\n");
+            } else {
+                b.putLit("    mov ecx, eax\n    pop rax\n");
+            }
+            this.emitBinop(b, n.op, w, uns);
+            return;
+        }
+        if (n.kind == kNAssign()) {
+            this.genAssign(b, fc, funcs, n);
             return;
         }
         if (n.kind == kNCall()) {
@@ -1817,26 +2213,241 @@ class Gen {
         b.putLit("\n");
     }
 
-    public void emitBinop(Out& b, s32 op) {
-        if (op == kOpPlus()) { b.putLit("    add eax, ecx\n"); return; }
-        if (op == kOpMinus()) { b.putLit("    sub eax, ecx\n"); return; }
-        if (op == kOpStar()) { b.putLit("    imul eax, ecx\n"); return; }
-        if (op == kOpSlash()) { b.putLit("    cdq\n    idiv ecx\n"); return; }
-        if (op == kOpPercent()) {
-            b.putLit("    cdq\n    idiv ecx\n    mov eax, edx\n");
+    /* 赋值：简单赋值直接存回；复合赋值取地址→取值→运算→存回，结果为新值 */
+    public void genAssign(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        Node& lhs = n.a;
+        Node& rhs = n.b;
+        if (lhs == null || lhs.kind != kNIdent()) {
+            this.fail(kCgUnsupported(), "", n.line);
             return;
         }
-        if (op == kOpAmp()) { b.putLit("    and eax, ecx\n"); return; }
-        if (op == kOpPipe()) { b.putLit("    or eax, ecx\n"); return; }
-        if (op == kOpCaret()) { b.putLit("    xor eax, ecx\n"); return; }
-        if (op == kOpShl()) { b.putLit("    shl eax, cl\n"); return; }
-        if (op == kOpShr()) { b.putLit("    sar eax, cl\n"); return; }
-        if (op == kOpLt()) { b.putLit("    cmp eax, ecx\n    setl al\n    movzx eax, al\n"); return; }
-        if (op == kOpLe()) { b.putLit("    cmp eax, ecx\n    setle al\n    movzx eax, al\n"); return; }
-        if (op == kOpGt()) { b.putLit("    cmp eax, ecx\n    setg al\n    movzx eax, al\n"); return; }
-        if (op == kOpGe()) { b.putLit("    cmp eax, ecx\n    setge al\n    movzx eax, al\n"); return; }
-        if (op == kOpEq()) { b.putLit("    cmp eax, ecx\n    sete al\n    movzx eax, al\n"); return; }
-        if (op == kOpNeq()) { b.putLit("    cmp eax, ecx\n    setne al\n    movzx eax, al\n"); return; }
+        s32 vi = fc.findVarIdx(lhs.s1);
+        if (vi < 0) {
+            this.fail(kCgUndefinedVar(), lhs.s1, n.line);
+            return;
+        }
+        Var& v = fc.vars[vi];
+        if (n.op == kOpAssign()) {
+            this.genExpr(b, fc, funcs, rhs);
+            if (this.err) { return; }
+            b.putLit("    mov ");
+            this.putOff(b, v.off);
+            if (v.isBool) { b.putLit(", al\n"); } else { b.putLit(", eax\n"); }
+            return;
+        }
+        s32 bop = assignBaseOp(n.op);
+        if (bop == kOpNone()) {
+            this.fail(kCgUnsupported(), "", n.line);
+            return;
+        }
+        b.putLit("    lea rax, ");
+        this.putOff(b, v.off);
+        b.putLit("\n    push rax\n");
+        if (v.isBool) {
+            b.putLit("    movzx eax, byte ptr [rax]\n");
+        } else {
+            b.putLit("    mov eax, [rax]\n");
+        }
+        b.putLit("    push rax\n");
+        this.genExpr(b, fc, funcs, rhs);
+        if (this.err) { return; }
+        b.putLit("    mov ecx, eax\n    pop rax\n");
+        s32 uns = 0;
+        if (v.isBool) { uns = 1; }
+        this.emitBinop(b, bop, 4, uns);
+        b.putLit("    pop rcx\n");
+        if (v.isBool) { b.putLit("    mov [rcx], al\n"); } else { b.putLit("    mov [rcx], eax\n"); }
+    }
+
+    /* 按 C 版 expr_int_width：赋值表达式按未知类型取 8 字节；移位计数 >= 32 也取 8 字节 */
+    public s32 exprWidth(Seq& funcs, FnCtx& fc, Node& n) {
+        if (n == null) { return 0; }
+        if (n.kind == kNIntLit()) {
+            if (n.ival > 2147483647 || n.ival < (0 - 2147483647 - 1)) { return 8; }
+            return 4;
+        }
+        if (n.kind == kNBoolLit()) { return 4; }
+        if (n.kind == kNIdent()) { return 4; }
+        if (n.kind == kNBinary()) {
+            if (n.op == kOpAnd() || n.op == kOpOr() || isCompareOpCode(n.op)) { return 4; }
+            Node& l = n.a;
+            Node& r = n.b;
+            if ((n.op == kOpShl() || n.op == kOpShr()) && r.kind == kNIntLit() && r.ival >= 32) { return 8; }
+            s32 wl = this.exprWidth(funcs, fc, l);
+            s32 wr = this.exprWidth(funcs, fc, r);
+            if (wl == 8 || wr == 8) { return 8; }
+            return 4;
+        }
+        if (n.kind == kNUnary()) {
+            if (n.op == kOpNot()) { return 4; }
+            Node& a = n.a;
+            return this.exprWidth(funcs, fc, a);
+        }
+        if (n.kind == kNAssign()) { return 8; }
+        if (n.kind == kNCall()) {
+            if (n.a == null || n.a.kind != kNIdent()) { return 8; }
+            s32 idx = this.findFuncIndex(funcs, n.a.s1);
+            if (idx < 0) { return 8; }
+            Node& f = funcs.items[idx];
+            if (strEq(f.s2, "s32") || strEq(f.s2, "bool")) { return 4; }
+            return 8;
+        }
+        return 0;
+    }
+
+    /* 按 C 版 gen_int_expr：8 字节语境下把窄的有符号值符号扩展为 64 位 */
+    public void genIntExpr(Out& b, FnCtx& fc, Seq& funcs, Node& n, s32 w) {
+        if (w < 8) {
+            this.genExpr(b, fc, funcs, n);
+            return;
+        }
+        s32 nw = this.exprWidth(funcs, fc, n);
+        this.genExpr(b, fc, funcs, n);
+        if (this.err) { return; }
+        if (nw != 8 && !this.isUnsigned(funcs, fc, n)) {
+            b.putLit("    cdqe\n");
+        }
+    }
+
+    /* 按 C 版 gen_test_zero：8 字节表达式用 rax 判零 */
+    public void emitTestZero(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        if (this.exprWidth(funcs, fc, n) == 8) {
+            b.putLit("    test rax, rax\n");
+        } else {
+            b.putLit("    test eax, eax\n");
+        }
+    }
+
+    /* 按 C 版 expr_unsigned 规则：bool 字面量、关系、逻辑与 ! 为无符号；其余按类型与操作数 */
+    public bool isUnsigned(Seq& funcs, FnCtx& fc, Node& n) {
+        if (n == null) { return false; }
+        if (n.kind == kNBoolLit()) { return true; }
+        if (n.kind == kNIntLit()) { return n.ival > 2147483647; }
+        if (n.kind == kNIdent()) {
+            s32 vi = fc.findVarIdx(n.s1);
+            if (vi < 0) { return false; }
+            Var& v = fc.vars[vi];
+            return v.isBool;
+        }
+        if (n.kind == kNBinary()) {
+            if (n.op == kOpAnd() || n.op == kOpOr() || isCompareOpCode(n.op)) { return true; }
+            Node& ln = n.a;
+            Node& rn = n.b;
+            bool l = this.isUnsigned(funcs, fc, ln);
+            bool r = this.isUnsigned(funcs, fc, rn);
+            return l && r;
+        }
+        if (n.kind == kNUnary()) {
+            if (n.op == kOpNot()) { return true; }
+            Node& ua = n.a;
+            return this.isUnsigned(funcs, fc, ua);
+        }
+        if (n.kind == kNCall()) {
+            if (n.a == null || n.a.kind != kNIdent()) { return false; }
+            s32 idx = this.findFuncIndex(funcs, n.a.s1);
+            if (idx < 0) { return false; }
+            Node& f = funcs.items[idx];
+            return typeIsBool(f.s2);
+        }
+        return false;
+    }
+
+    /* 比较后写 al 再零扩展；w=8 用 rax/rcx 比较 */
+    public void emitCmpSet(Out& b, s32 w, char[] cc) {
+        if (w == 8) {
+            b.putLit("    cmp rax, rcx\n    ");
+        } else {
+            b.putLit("    cmp eax, ecx\n    ");
+        }
+        b.putLit(cc);
+        b.putLit(" al\n    movzx eax, al\n");
+    }
+
+    public void emitBinop(Out& b, s32 op, s32 w, s32 uns) {
+        s32 wide = 0;
+        if (w == 8) { wide = 1; }
+        if (op == kOpPlus()) {
+            if (wide == 1) { b.putLit("    add rax, rcx\n"); } else { b.putLit("    add eax, ecx\n"); }
+            return;
+        }
+        if (op == kOpMinus()) {
+            if (wide == 1) { b.putLit("    sub rax, rcx\n"); } else { b.putLit("    sub eax, ecx\n"); }
+            return;
+        }
+        if (op == kOpStar()) {
+            if (wide == 1) { b.putLit("    imul rax, rcx\n"); } else { b.putLit("    imul eax, ecx\n"); }
+            return;
+        }
+        if (op == kOpSlash()) {
+            if (uns != 0) {
+                if (wide == 1) { b.putLit("    xor edx, edx\n    div rcx\n"); }
+                else { b.putLit("    xor edx, edx\n    div ecx\n"); }
+            } else {
+                if (wide == 1) { b.putLit("    cqo\n    idiv rcx\n"); }
+                else { b.putLit("    cdq\n    idiv ecx\n"); }
+            }
+            return;
+        }
+        if (op == kOpPercent()) {
+            if (uns != 0) {
+                if (wide == 1) { b.putLit("    xor edx, edx\n    div rcx\n    mov rax, rdx\n"); }
+                else { b.putLit("    xor edx, edx\n    div ecx\n    mov eax, edx\n"); }
+            } else {
+                if (wide == 1) { b.putLit("    cqo\n    idiv rcx\n    mov rax, rdx\n"); }
+                else { b.putLit("    cdq\n    idiv ecx\n    mov eax, edx\n"); }
+            }
+            return;
+        }
+        if (op == kOpAmp()) {
+            if (wide == 1) { b.putLit("    and rax, rcx\n"); } else { b.putLit("    and eax, ecx\n"); }
+            return;
+        }
+        if (op == kOpPipe()) {
+            if (wide == 1) { b.putLit("    or rax, rcx\n"); } else { b.putLit("    or eax, ecx\n"); }
+            return;
+        }
+        if (op == kOpCaret()) {
+            if (wide == 1) { b.putLit("    xor rax, rcx\n"); } else { b.putLit("    xor eax, ecx\n"); }
+            return;
+        }
+        if (op == kOpShl()) {
+            if (wide == 1) { b.putLit("    shl rax, cl\n"); } else { b.putLit("    shl eax, cl\n"); }
+            return;
+        }
+        if (op == kOpShr()) {
+            if (uns != 0) {
+                if (wide == 1) { b.putLit("    shr rax, cl\n"); } else { b.putLit("    shr eax, cl\n"); }
+            } else {
+                if (wide == 1) { b.putLit("    sar rax, cl\n"); } else { b.putLit("    sar eax, cl\n"); }
+            }
+            return;
+        }
+        if (op == kOpLt()) {
+            char[] cc = "setl";
+            if (uns != 0) { cc = "setb"; }
+            this.emitCmpSet(b, w, cc);
+            return;
+        }
+        if (op == kOpLe()) {
+            char[] cc = "setle";
+            if (uns != 0) { cc = "setbe"; }
+            this.emitCmpSet(b, w, cc);
+            return;
+        }
+        if (op == kOpGt()) {
+            char[] cc = "setg";
+            if (uns != 0) { cc = "seta"; }
+            this.emitCmpSet(b, w, cc);
+            return;
+        }
+        if (op == kOpGe()) {
+            char[] cc = "setge";
+            if (uns != 0) { cc = "setae"; }
+            this.emitCmpSet(b, w, cc);
+            return;
+        }
+        if (op == kOpEq()) { this.emitCmpSet(b, w, "sete"); return; }
+        if (op == kOpNeq()) { this.emitCmpSet(b, w, "setne"); return; }
     }
 }
 
@@ -1984,9 +2595,9 @@ void renderParseErr(Parser& p, char[] path, s32 plen, Out& err) {
     if (p.errCode == kErrTypeName()) {
         err.putLit("unsupported type '");
         if (p.errArg != null) { err.range(p.errArg, 0, slen(p.errArg)); }
-        err.putLit("' (supported: s32, void)");
+        err.putLit("' (supported: s32, bool, void)");
     } else if (p.errCode == kErrParamType()) {
-        err.putLit("parameter type must be s32");
+        err.putLit("parameter type must be s32 or bool");
     } else if (p.errCode == kErrExpectedIdent()) {
         err.putLit("expected identifier");
     } else if (p.errCode == kErrExpectedPunct()) {
@@ -2040,8 +2651,6 @@ void renderGenErr(Gen& g, Out& err) {
         err.putLit("' (prototype subset: at most 6)");
     } else if (g.errCode == kCgReturnShape()) {
         err.putLit("return value does not match function return type");
-    } else if (g.errCode == kCgLiteralRange()) {
-        err.putLit("integer literal outside s32 range");
     } else {
         err.putLit("unsupported construct");
     }

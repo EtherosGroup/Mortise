@@ -1,0 +1,16 @@
+bool in_range(s32 x) {
+    return x > 0 && x < 10;
+}
+bool both(bool a, bool b) {
+    return a && b;
+}
+s32 main() {
+    bool a = true;
+    bool b = false;
+    bool c = in_range(5);
+    bool d = both(a, b);
+    if (a && !b) {
+        if (c || d) { return 7; }
+    }
+    return 0;
+}

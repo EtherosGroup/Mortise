@@ -1,0 +1,12 @@
+s32 main() {
+    s32 i = 0;
+    s32 total = 0;
+    while (i < 5) {
+        total = total + i;
+        i = i + 1;
+    }
+    while (false) {
+        total = total + 100;
+    }
+    return total;
+}

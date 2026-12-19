@@ -24,7 +24,10 @@
   差异按行号报告首个差异、差异行数与两侧片段
 
 覆盖范围:
-  tests/selfhost-codegen 支持清单内的 s32/void 顶层函数原型夹具
+  tests/selfhost-codegen 支持清单内的 s32/bool/void 顶层函数原型夹具
+  覆盖构造: 赋值与复合赋值、if/else、while/for、比较与 bool、逻辑与/或/非、
+            return 控制流、局部变量与多语句块（含作用域遮蔽）、
+            64 位表达式宽度（赋值表达式、移位计数 >= 32、超出 s32 的字面量）
   其余语料与构造见 TODO 输出
 
 退出码:
@@ -88,8 +91,13 @@ def resolve_exe(raw):
     return None
 
 
-def todo_lines():
+def coverage_lines():
     lines = [
+        "覆盖构造:",
+        "  s32/bool/void 顶层函数、s32/bool 形参与局部变量、整数字面量（含 0x/0b 与 64 位写法）与 bool 字面量",
+        "  算术与位运算、比较、逻辑与/逻辑或/逻辑非、一元 - + ~（32/64 位表达式宽度）",
+        "  赋值与复合赋值、if/else、while/for、块作用域与同名遮蔽、return 控制流、顶层函数调用",
+        "  内嵌解析器仅解析上述子集；未接 selfhost/parser.mortise",
         "TODO 语料:",
         f"  tests/codegen/*.mortise ({count_files('tests/codegen/*.mortise')} 个；emit 全量语料)",
         f"  tests/stdlib/*.files ({count_files('tests/stdlib/*.files')} 组；标准库多文件单元)",
@@ -98,12 +106,14 @@ def todo_lines():
         f"  tests/sema/*.mortise ({count_files('tests/sema/*.mortise')} 个；诊断语料)",
         "TODO 构造:",
         "  类、接口、抽象类、枚举、异常、try/catch/finally",
-        "  字符串与字符字面量、浮点、数组、指针与引用、类型转换",
-        "  控制流（if/while/for/foreach/switch）、赋值与复合赋值、bool 与比较、逻辑与/逻辑或、三目",
+        "  字符串与字符字面量、浮点、数组、指针与引用",
+        "  控制流：foreach/switch、break/continue、自增自减、三目",
+        "  64 位整数类型 s64/u64 与显式类型转换",
         "  package/namespace/import、库单元（无 main）、泛型",
         "  多输入同名词干哈希后缀、重复文件检查",
         "  --stdlib/--lib 与 --gc/--opt/--icf 的行为实现",
         "  运行时前导常量与 C 版 emit_runtime 规则同步",
+        "  内嵌解析器与 selfhost/parser.mortise 的合并",
     ]
     return lines
 
@@ -116,7 +126,7 @@ def print_inventory(cases, full):
         print("支持清单:")
         for group, name, srcs in cases:
             print(f"  {group}:{name}  {' '.join(srcs)}")
-    for line in todo_lines():
+    for line in coverage_lines():
         print(line)
 
 
@@ -203,7 +213,7 @@ def main():
     rate = (100.0 * ok / total) if total else 0.0
     print(f"比对结果(codegen): 通过 {ok} / {total} 差异 {diff} 匹配率 {rate:.1f}%")
     if diff <= 20:
-        for line in todo_lines():
+        for line in coverage_lines():
             print(line)
     return 0 if diff == 0 else 1
 

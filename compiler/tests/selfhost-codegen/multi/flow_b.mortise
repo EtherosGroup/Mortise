@@ -1,0 +1,6 @@
+s32 beta(s32 x) {
+    while (x > 2) {
+        x = x - 2;
+    }
+    return x;
+}

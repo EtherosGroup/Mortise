@@ -1,0 +1,13 @@
+s32 pick(s32 x) {
+    if (x < 0) { return -1; }
+    while (x > 10) { x = x - 5; }
+    if (x == 5) { return 5; }
+    return x;
+}
+void bump(s32 x) {
+    if (x > 0) { return; }
+}
+s32 main() {
+    bump(1);
+    return pick(3) + pick(12) + pick(-4) + 10;
+}
