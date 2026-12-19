@@ -1,0 +1,2 @@
+sema error: line 3 col 20: duplicate enum constant 'Num' in enum 'Tok'
+semantic check failed: 1 error(s)

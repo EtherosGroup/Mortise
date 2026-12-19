@@ -1,0 +1,7 @@
+/* 根路径已移动 ⇒ 访问其字段 `h.b`：此前「成员读取」与 `move_place` 两条路径
+ * 各报一次（同一行列、同一文案）⇒ 2 条噪音；起 sema_err 对**完全
+ * 相同**的诊断去重 ⇒ 只报 1 条 */
+package t;
+class Box { public s32 v; }
+class Holder { public Box b; }
+s32 main() { Holder h = new Holder(); Holder h2 = h; Box x = h.b; return 0; }

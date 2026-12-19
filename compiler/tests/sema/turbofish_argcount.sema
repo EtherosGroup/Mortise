@@ -1,0 +1,2 @@
+sema error: line 6 col 16: generic function 'identity' expects 1 type argument(s), got 2
+semantic check failed: 1 error(s)

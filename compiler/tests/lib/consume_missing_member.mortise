@@ -1,0 +1,7 @@
+/* 阶段 2 负例：import 库命名空间里**不存在的成员** → 元数据里没有该符号，必须编译期报错
+ * （规范 15.4.2「缺库是编译期错误」/ 15.4.5 跨库类型检查） */
+package demo.app;
+
+import demo.lib.libmath::nope;
+
+s32 main() { return 0; }

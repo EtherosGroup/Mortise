@@ -1,0 +1,392 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 由 tools/gen-snippets.mjs 从 vscode-mortise/snippets/mortise.json 生成，勿手改 -->
+<templateSet group="Mortise">
+  <template name="package" value="package $Demoapp$;
+
+$END$" description="包声明" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Demoapp" expression="" defaultValue="demo.app" alwaysStopAt="true" />
+  </template>
+  <template name="import" value="import $Tenonsystemmemory$;
+$END$" description="导入一个 namespace" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Tenonsystemmemory" expression="" defaultValue="tenon.system.memory" alwaysStopAt="true" />
+  </template>
+  <template name="importns" value="import $Tenonsystemmemory$;
+$END$" description="导入一个 namespace" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Tenonsystemmemory" expression="" defaultValue="tenon.system.memory" alwaysStopAt="true" />
+  </template>
+  <template name="importmember" value="import $Tenonsystemmemory$::$Alloc$;
+$END$" description="导入 namespace 下的一个成员" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Tenonsystemmemory" expression="" defaultValue="tenon.system.memory" alwaysStopAt="true" />
+    <variable name="Alloc" expression="" defaultValue="alloc" alwaysStopAt="true" />
+  </template>
+  <template name="importm" value="import $Tenonsystemmemory$::$Alloc$;
+$END$" description="导入 namespace 下的一个成员" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Tenonsystemmemory" expression="" defaultValue="tenon.system.memory" alwaysStopAt="true" />
+    <variable name="Alloc" expression="" defaultValue="alloc" alwaysStopAt="true" />
+  </template>
+  <template name="importall" value="import $Tenonsystemmemory$::*;
+$END$" description="导入 namespace 下全部成员" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Tenonsystemmemory" expression="" defaultValue="tenon.system.memory" alwaysStopAt="true" />
+  </template>
+  <template name="importwild" value="import $Tenonsystemmemory$::*;
+$END$" description="导入 namespace 下全部成员" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Tenonsystemmemory" expression="" defaultValue="tenon.system.memory" alwaysStopAt="true" />
+  </template>
+  <template name="library" value="package $Mortiselang$;
+
+library namespace $Std$;
+
+$END$" description="库单元：package + library namespace" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Mortiselang" expression="" defaultValue="mortise.lang" alwaysStopAt="true" />
+    <variable name="Std" expression="" defaultValue="std" alwaysStopAt="true" />
+  </template>
+  <template name="libns" value="package $Mortiselang$;
+
+library namespace $Std$;
+
+$END$" description="库单元：package + library namespace" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Mortiselang" expression="" defaultValue="mortise.lang" alwaysStopAt="true" />
+    <variable name="Std" expression="" defaultValue="std" alwaysStopAt="true" />
+  </template>
+  <template name="instance" value="instance $Holder$&lt;$S64$&gt;;
+$END$" description="库单元显式补充一个泛型实例化" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Holder" expression="" defaultValue="Holder" alwaysStopAt="true" />
+    <variable name="S64" expression="" defaultValue="s64" alwaysStopAt="true" />
+  </template>
+  <template name="inst" value="instance $Holder$&lt;$S64$&gt;;
+$END$" description="库单元显式补充一个泛型实例化" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Holder" expression="" defaultValue="Holder" alwaysStopAt="true" />
+    <variable name="S64" expression="" defaultValue="s64" alwaysStopAt="true" />
+  </template>
+  <template name="main" value="s32 main(char** args) {
+	$END$
+	return 0;
+}" description="程序入口" toReformat="false" toShortenFQNames="true" context="MORTISE">
+  </template>
+  <template name="class" value="class $Widget$ {
+	self $S32$ $Id$;
+
+	$Widget$($S32$ $Id$) {
+		this.$Id$ = $Id$;
+	}
+
+	public $S32$ $GetId$() {
+		return this.$Id$;
+	}
+}" description="普通类：字段、构造函数、方法" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Widget" expression="" defaultValue="Widget" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Id" expression="" defaultValue="id" alwaysStopAt="true" />
+    <variable name="GetId" expression="" defaultValue="getId" alwaysStopAt="true" />
+  </template>
+  <template name="gclass" value="class $Box$&lt;$T$&gt; {
+	self $T$ $Value$;
+
+	$Box$($T$ $Value$) {
+		this.$Value$ = $Value$;
+	}
+
+	public $T$ get() {
+		return this.$Value$;
+	}
+}" description="泛型类：类型参数 T" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Box" expression="" defaultValue="Box" alwaysStopAt="true" />
+    <variable name="T" expression="" defaultValue="T" alwaysStopAt="true" />
+    <variable name="Value" expression="" defaultValue="value" alwaysStopAt="true" />
+  </template>
+  <template name="classg" value="class $Box$&lt;$T$&gt; {
+	self $T$ $Value$;
+
+	$Box$($T$ $Value$) {
+		this.$Value$ = $Value$;
+	}
+
+	public $T$ get() {
+		return this.$Value$;
+	}
+}" description="泛型类：类型参数 T" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Box" expression="" defaultValue="Box" alwaysStopAt="true" />
+    <variable name="T" expression="" defaultValue="T" alwaysStopAt="true" />
+    <variable name="Value" expression="" defaultValue="value" alwaysStopAt="true" />
+  </template>
+  <template name="copyclass" value="copy class $Point$ {
+	self $S32$ $X$;
+	self $S32$ $Y$;
+
+	$Point$($S32$ $X$, $S32$ $Y$) {
+		this.$X$ = $X$;
+		this.$Y$ = $Y$;
+	}
+}" description="copy class 复制类型：赋值即拷贝" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Point" expression="" defaultValue="Point" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="X" expression="" defaultValue="x" alwaysStopAt="true" />
+    <variable name="Y" expression="" defaultValue="y" alwaysStopAt="true" />
+  </template>
+  <template name="copy" value="copy class $Point$ {
+	self $S32$ $X$;
+	self $S32$ $Y$;
+
+	$Point$($S32$ $X$, $S32$ $Y$) {
+		this.$X$ = $X$;
+		this.$Y$ = $Y$;
+	}
+}" description="copy class 复制类型：赋值即拷贝" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Point" expression="" defaultValue="Point" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="X" expression="" defaultValue="x" alwaysStopAt="true" />
+    <variable name="Y" expression="" defaultValue="y" alwaysStopAt="true" />
+  </template>
+  <template name="interface" value="interface $Sized$ {
+	$S32$ $Size$();
+}" description="接口类：只声明方法签名" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Sized" expression="" defaultValue="Sized" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Size" expression="" defaultValue="size" alwaysStopAt="true" />
+  </template>
+  <template name="abstractclass" value="abstract class $Shape$ {
+	self $S32$ $X$;
+
+	$Shape$($S32$ $X$) {
+		this.$X$ = $X$;
+	}
+
+	public abstract $S32$ $Area$();
+}" description="抽象类与抽象方法" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Shape" expression="" defaultValue="Shape" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="X" expression="" defaultValue="x" alwaysStopAt="true" />
+    <variable name="Area" expression="" defaultValue="area" alwaysStopAt="true" />
+  </template>
+  <template name="abstract" value="abstract class $Shape$ {
+	self $S32$ $X$;
+
+	$Shape$($S32$ $X$) {
+		this.$X$ = $X$;
+	}
+
+	public abstract $S32$ $Area$();
+}" description="抽象类与抽象方法" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Shape" expression="" defaultValue="Shape" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="X" expression="" defaultValue="x" alwaysStopAt="true" />
+    <variable name="Area" expression="" defaultValue="area" alwaysStopAt="true" />
+  </template>
+  <template name="enum" value="enum $Color$ {
+	$Red$ = 0,
+	$Green$ = 1,
+	$Blue$ = 2
+}" description="枚举类：常量可带值" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Color" expression="" defaultValue="Color" alwaysStopAt="true" />
+    <variable name="Red" expression="" defaultValue="Red" alwaysStopAt="true" />
+    <variable name="Green" expression="" defaultValue="Green" alwaysStopAt="true" />
+    <variable name="Blue" expression="" defaultValue="Blue" alwaysStopAt="true" />
+  </template>
+  <template name="annotation" value="annotation $Author$ {
+	char[] $Name$;
+	char[] $Email$ = &quot;unknown&quot;;
+}" description="注解声明：参数为编译期常量" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Author" expression="" defaultValue="Author" alwaysStopAt="true" />
+    <variable name="Name" expression="" defaultValue="name" alwaysStopAt="true" />
+    <variable name="Email" expression="" defaultValue="email" alwaysStopAt="true" />
+  </template>
+  <template name="func" value="$S32$ $Add$($S322$ $A$, $S322$ $B$) {
+	$END$
+	return $A$ + $B$;
+}" description="函数声明" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Add" expression="" defaultValue="add" alwaysStopAt="true" />
+    <variable name="S322" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="A" expression="" defaultValue="a" alwaysStopAt="true" />
+    <variable name="B" expression="" defaultValue="b" alwaysStopAt="true" />
+  </template>
+  <template name="function" value="$S32$ $Add$($S322$ $A$, $S322$ $B$) {
+	$END$
+	return $A$ + $B$;
+}" description="函数声明" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Add" expression="" defaultValue="add" alwaysStopAt="true" />
+    <variable name="S322" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="A" expression="" defaultValue="a" alwaysStopAt="true" />
+    <variable name="B" expression="" defaultValue="b" alwaysStopAt="true" />
+  </template>
+  <template name="ctor" value="$Widget$($S32$ $Id$) {
+	this.$Id$ = $Id$;
+	$END$
+}" description="构造函数：类名 + 入参" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Widget" expression="" defaultValue="Widget" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Id" expression="" defaultValue="id" alwaysStopAt="true" />
+  </template>
+  <template name="constructor" value="$Widget$($S32$ $Id$) {
+	this.$Id$ = $Id$;
+	$END$
+}" description="构造函数：类名 + 入参" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Widget" expression="" defaultValue="Widget" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Id" expression="" defaultValue="id" alwaysStopAt="true" />
+  </template>
+  <template name="dtor" value="~$Widget$() {
+	$END$
+}" description="析构函数 ~类名()" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Widget" expression="" defaultValue="Widget" alwaysStopAt="true" />
+  </template>
+  <template name="destructor" value="~$Widget$() {
+	$END$
+}" description="析构函数 ~类名()" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Widget" expression="" defaultValue="Widget" alwaysStopAt="true" />
+  </template>
+  <template name="from" value="from $S32$ $Value$ {
+	construct $Value$;
+	$END$
+}" description="from 转换：从源类型构造本类（上下文关键字）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Value" expression="" defaultValue="value" alwaysStopAt="true" />
+  </template>
+  <template name="fromconvert" value="from $S32$ $Value$ {
+	construct $Value$;
+	$END$
+}" description="from 转换：从源类型构造本类（上下文关键字）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Value" expression="" defaultValue="value" alwaysStopAt="true" />
+  </template>
+  <template name="iteration" value="iteration $S32$ {
+	return $Thisitems$;
+}" description="迭代协议：声明本类可被 foreach 遍历（上下文关键字）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Thisitems" expression="" defaultValue="this.items" alwaysStopAt="true" />
+  </template>
+  <template name="iter" value="iteration $S32$ {
+	return $Thisitems$;
+}" description="迭代协议：声明本类可被 foreach 遍历（上下文关键字）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Thisitems" expression="" defaultValue="this.items" alwaysStopAt="true" />
+  </template>
+  <template name="transform" value="transform $S32$ {
+	return $Thisid$;
+	$END$
+}" description="transform 转换：从本类转出到目标类型" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Thisid" expression="" defaultValue="this.id" alwaysStopAt="true" />
+  </template>
+  <template name="transformconvert" value="transform $S32$ {
+	return $Thisid$;
+	$END$
+}" description="transform 转换：从本类转出到目标类型" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Thisid" expression="" defaultValue="this.id" alwaysStopAt="true" />
+  </template>
+  <template name="if" value="if ($X0$) {
+	$END$
+} else {
+}" description="if / else 条件分支" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="X0" expression="" defaultValue="x &gt; 0" alwaysStopAt="true" />
+  </template>
+  <template name="ifelse" value="if ($X0$) {
+	$END$
+} else {
+}" description="if / else 条件分支" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="X0" expression="" defaultValue="x &gt; 0" alwaysStopAt="true" />
+  </template>
+  <template name="for" value="for ($S32$ $I$ = 0; $I$ &lt; $10$; $I$ = $I$ + 1) {
+	$END$
+}" description="for 计数循环" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="I" expression="" defaultValue="i" alwaysStopAt="true" />
+    <variable name="10" expression="" defaultValue="10" alwaysStopAt="true" />
+  </template>
+  <template name="while" value="while ($X0$) {
+	$END$
+}" description="while 条件循环" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="X0" expression="" defaultValue="x &gt; 0" alwaysStopAt="true" />
+  </template>
+  <template name="foreach" value="foreach ($S32$ $Item$ in $Items$) {
+	$END$
+}" description="foreach 遍历集合（借用视图；按值消费用 foreachmove）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Item" expression="" defaultValue="item" alwaysStopAt="true" />
+    <variable name="Items" expression="" defaultValue="items" alwaysStopAt="true" />
+  </template>
+  <template name="foreachmove" value="foreach ($String$ $Item$ in move $Items$) {
+	$END$
+}" description="按值遍历：move 消费数组（循环后源失效）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="String" expression="" defaultValue="String" alwaysStopAt="true" />
+    <variable name="Item" expression="" defaultValue="item" alwaysStopAt="true" />
+    <variable name="Items" expression="" defaultValue="items" alwaysStopAt="true" />
+  </template>
+  <template name="move" value="foreach ($String$ $Item$ in move $Items$) {
+	$END$
+}" description="按值遍历：move 消费数组（循环后源失效）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="String" expression="" defaultValue="String" alwaysStopAt="true" />
+    <variable name="Item" expression="" defaultValue="item" alwaysStopAt="true" />
+    <variable name="Items" expression="" defaultValue="items" alwaysStopAt="true" />
+  </template>
+  <template name="switch" value="switch ($Value$) {
+	case $0$:
+		$END$
+		break;
+	default:
+		break;
+}" description="switch 多分支：case / default" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Value" expression="" defaultValue="value" alwaysStopAt="true" />
+    <variable name="0" expression="" defaultValue="0" alwaysStopAt="true" />
+  </template>
+  <template name="try" value="try {
+	$END$
+} catch ($Exception$ $E$) {
+} catch (...) {
+} finally {
+}" description="异常处理：catch (...) 兜底 + finally" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Exception" expression="" defaultValue="Exception" alwaysStopAt="true" />
+    <variable name="E" expression="" defaultValue="e" alwaysStopAt="true" />
+  </template>
+  <template name="trycatch" value="try {
+	$END$
+} catch ($Exception$ $E$) {
+} catch (...) {
+} finally {
+}" description="异常处理：catch (...) 兜底 + finally" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Exception" expression="" defaultValue="Exception" alwaysStopAt="true" />
+    <variable name="E" expression="" defaultValue="e" alwaysStopAt="true" />
+  </template>
+  <template name="newarray" value="$S32$[] $Nums$ = new $S32$[$4$];
+$END$" description="堆上创建数组；字面量形式见 newarrlit" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Nums" expression="" defaultValue="nums" alwaysStopAt="true" />
+    <variable name="4" expression="" defaultValue="4" alwaysStopAt="true" />
+  </template>
+  <template name="newarr" value="$S32$[] $Nums$ = new $S32$[$4$];
+$END$" description="堆上创建数组；字面量形式见 newarrlit" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Nums" expression="" defaultValue="nums" alwaysStopAt="true" />
+    <variable name="4" expression="" defaultValue="4" alwaysStopAt="true" />
+  </template>
+  <template name="newarrlit" value="$S32$[] $Nums$ = new $S32$[]{$123$};
+$END$" description="数组字面量 new T[]{...}：长度由元素个数推出；{{1,,9}} 升序填充（仅整数类元素）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Nums" expression="" defaultValue="nums" alwaysStopAt="true" />
+    <variable name="123" expression="" defaultValue="1, 2, 3" alwaysStopAt="true" />
+  </template>
+  <template name="arrlit" value="$S32$[] $Nums$ = new $S32$[]{$123$};
+$END$" description="数组字面量 new T[]{...}：长度由元素个数推出；{{1,,9}} 升序填充（仅整数类元素）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Nums" expression="" defaultValue="nums" alwaysStopAt="true" />
+    <variable name="123" expression="" defaultValue="1, 2, 3" alwaysStopAt="true" />
+  </template>
+  <template name="ptrparam" value="void $Fill$($S32$* $Out$, final $S32$&amp; $In$) {
+	$END$
+}" description="指针形参与引用形参" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Fill" expression="" defaultValue="fill" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Out" expression="" defaultValue="out" alwaysStopAt="true" />
+    <variable name="In" expression="" defaultValue="in" alwaysStopAt="true" />
+  </template>
+  <template name="refparam" value="void $Fill$($S32$* $Out$, final $S32$&amp; $In$) {
+	$END$
+}" description="指针形参与引用形参" toReformat="false" toShortenFQNames="true" context="MORTISE">
+    <variable name="Fill" expression="" defaultValue="fill" alwaysStopAt="true" />
+    <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
+    <variable name="Out" expression="" defaultValue="out" alwaysStopAt="true" />
+    <variable name="In" expression="" defaultValue="in" alwaysStopAt="true" />
+  </template>
+</templateSet>

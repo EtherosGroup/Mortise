@@ -1,0 +1,32 @@
+/* 与 sema/temp_field_nav 配对：同一个对象，先把临时对象绑定到变量再访问字段就安全
+ * （所有权随赋值转给变量，字段的生命周期跟着变量走） */
+class Res {
+    public s32[] buf;
+    public s32 tag;
+    public Res(s32 n) { s32 k = 8; this.buf = new s32[k]; this.buf[0] = n; this.tag = n; }
+    public ~Res() { this.buf[0] = this.buf[0] + 1000; }
+}
+
+class Holder {
+    public Res r;
+    public Holder(Res x) { this.r = x; }
+    public Res get() { return this.r; }
+}
+
+s32 main() {
+    Holder h = new Holder(new Res(7));
+    Res r = h.get();                 /* 先绑定：临时对象交给 r */
+    if (r.buf[0] != 7) return 1;
+
+    Holder h2 = new Holder(new Res(9));
+    if (h2.get().tag != 9) return 2; /* 标量字段直接读临时对象仍然允许（读的是值） */
+
+    s32 i = 0;
+    while (i < 20000) {              /* 反复绑定与释放不漏（漏则耗尽堆） */
+        Holder x = new Holder(new Res(i));
+        Res y = x.get();
+        if (y.tag != i) return 3;
+        i = i + 1;
+    }
+    return 7;
+}

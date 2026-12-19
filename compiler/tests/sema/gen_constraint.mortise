@@ -1,0 +1,11 @@
+package t;
+interface Drawable { }
+class Shape<T require Drawable> {
+    self T item;
+    T get() { return this.item; }
+}
+void main(char** args) {
+    Shape<Drawable> s = new Shape<Drawable>;
+    Drawable d = s.get();
+    return;
+}

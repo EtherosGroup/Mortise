@@ -1,0 +1,33 @@
+/* 枚举类（规范 7.4）：常量是实例、可带值（含自动递增）、可比较、可隐式转整型
+ * 回归：修前 MCN_ENUM_CONST 在 sema/codegen 都零处处理，`Color.Red` 报 `'Color' is not a value` */
+enum Color { Red, Green = 5, Blue }
+enum Status {
+    Success = 0,
+    Error = 1,
+    Unknown,
+}
+enum Level { Low, Mid, High }
+
+s32 main() {
+    Color c = Color.Green;
+    s32 v = c;                            /* 合成 transform s32 → __value */
+    if (v != 5) return 1;
+    if ((s32)Color.Red != 0) return 2;
+    if ((s32)Color.Blue != 6) return 3;   /* Green=5 → Blue 自动递增为 6 */
+    Color d = Color.Red;
+    if (c == d) return 4;
+    if (!(c == Color.Green)) return 5;
+    if (d != Color.Red) return 6;
+    if ((s32)Status.Unknown != 2) return 7;
+    if ((s32)Level.Low != 0) return 8;
+    if ((s32)Level.Mid != 1) return 9;
+    if ((s32)Level.High != 2) return 10;
+    Status st = Status.Error;
+    s32 sv = st;
+    if (sv != 1) return 11;
+    Status a = Status.Success;            /* 枚举值可自由复制：不拥有对象块、不析构 */
+    Status b = a;
+    if (b != Status.Success) return 12;
+    if (a != b) return 13;
+    return 0;
+}

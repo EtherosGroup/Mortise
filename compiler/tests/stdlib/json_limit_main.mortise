@@ -1,0 +1,132 @@
+/* mortise.data.jsondom：嵌套 65 层、节点数 100001、输入 8 MiB+1 的上限拒绝 */
+package demo.jsonlimit;
+
+import mortise.data.jsondom::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (lengthOf(a) != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < lengthOf(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* depth 个 '[' + '0' + depth 个 ']' */
+char[] makeDeep(usize depth) {
+    usize n = depth * 2 + 1;
+    char[] out = new char[n];
+    usize i = 0;
+    while (i < depth) {
+        out[i] = '[';
+        i = i + 1;
+    }
+    out[depth] = '0';
+    i = 1;
+    while (i <= depth) {
+        out[depth + i] = ']';
+        i = i + 1;
+    }
+    return out;
+}
+
+/* elements 个 '0' 的数组 */
+char[] makeArray(usize elements) {
+    if (elements == 0) {
+        usize z = 2;
+        char[] e = new char[z];
+        e[0] = '[';
+        e[1] = ']';
+        return e;
+    }
+    usize n = elements * 2 + 1;
+    char[] out = new char[n];
+    out[0] = '[';
+    usize p = 1;
+    usize i = 0;
+    while (i < elements) {
+        if (i > 0) {
+            out[p] = ',';
+            p = p + 1;
+        }
+        out[p] = '0';
+        p = p + 1;
+        i = i + 1;
+    }
+    out[p] = ']';
+    return out;
+}
+
+char[] makeSpaces(usize n) {
+    char[] out = new char[n];
+    usize i = 0;
+    while (i < n) {
+        out[i] = ' ';
+        i = i + 1;
+    }
+    return out;
+}
+
+s32 main() {
+    char[] deep64 = makeDeep(64);
+    JsonDoc okd = jsonParse(deep64);
+    if (!okd.ok()) return 1;
+    if (okd.kindOf(0) != 4) return 2;
+    if (okd.depthOf(0) != 1) return 3;
+    s32 cur = 0;
+    s32 k = 0;
+    while (k < 63) {
+        cur = okd.childAt(cur, 0);
+        if (cur < 0) return 4;
+        k = k + 1;
+    }
+    if (okd.depthOf(cur) != 64) return 5;
+    s32 leaf = okd.childAt(cur, 0);
+    if (leaf < 0) return 6;
+    if (okd.kindOf(leaf) != 2) return 7;
+    if (okd.depthOf(leaf) != 65) return 8;
+
+    char[] deep65 = makeDeep(65);
+    JsonDoc badd = jsonParse(deep65);
+    if (badd.ok()) return 9;
+    if (badd.errLine != 1 || badd.errCol != 65) return 10;
+    if (!eq(badd.errMsg, "嵌套过深")) return 11;
+
+    char[] many = makeArray(100000);
+    JsonDoc badn = jsonParse(many);
+    if (badn.ok()) return 12;
+    if (badn.errLine != 1 || badn.errCol != 200000) return 13;
+    if (!eq(badn.errMsg, "节点数超过上限")) return 14;
+
+    char[] fit = makeArray(99999);
+    JsonDoc fitd = jsonParse(fit);
+    if (!fitd.ok()) return 15;
+    if (fitd.countOf(0) != 99999) return 16;
+    if (fitd.count != 100000) return 17;
+
+    usize max = 8388608;
+    char[] atMax = makeSpaces(max);
+    atMax[max - 4] = 'n';
+    atMax[max - 3] = 'u';
+    atMax[max - 2] = 'l';
+    atMax[max - 1] = 'l';
+    JsonDoc maxd = jsonParse(atMax);
+    if (!maxd.ok()) return 18;
+    if (maxd.kindOf(0) != 0) return 19;
+    if (lengthOf(maxd.text) != 8388608) return 20;
+
+    usize over = 8388609;
+    char[] tooBig = makeSpaces(over);
+    JsonDoc overdd = jsonParse(tooBig);
+    if (overdd.ok()) return 21;
+    if (overdd.errLine != 1 || overdd.errCol != 1) return 22;
+    if (!eq(overdd.errMsg, "输入过大")) return 23;
+    return 0;
+}

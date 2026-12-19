@@ -1,0 +1,2 @@
+sema error: line 3 col 7: duplicate exported symbol 'clash' (export uses the simple function name; declare unique function names in this unit)
+semantic check failed: 1 error(s)

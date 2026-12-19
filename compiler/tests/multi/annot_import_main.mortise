@@ -1,0 +1,20 @@
+/* 见 annot_import_lib.mortise：这里用通配形式导入内置注解 */
+package app;
+
+import demo.model::Box;             /* 限定成员导入 */
+import mortise.util.annotation.data::*;   /* 通配导入内置注解 */
+
+@Data
+class Pair {
+    self s32 a;
+    self s32 b;
+    public Pair(s32 x, s32 y) { this.a = x; this.b = y; }
+}
+
+s32 main() {
+    Box b = new Box(4);
+    if (b.getV() != 4) return 1;        /* 库里 @Getter 生成的方法 */
+    Pair p = new Pair(2, 3);
+    p.setA(5);
+    return p.getA() + p.getB();         /* 5 + 3 = 8 */
+}

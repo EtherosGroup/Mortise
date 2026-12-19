@@ -1,0 +1,10 @@
+package contract;
+
+namespace main;
+
+import mortise.io.stdio::*;
+
+s32 main(char** args) {
+    println("hello");
+    return 0;
+}

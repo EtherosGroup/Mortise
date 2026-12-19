@@ -1,0 +1,34 @@
+/* `--gc` 类方法级裁剪：可达类里**从未被调用**的 private 方法 / private 用户转换
+ * 在程序单元（默认开启死代码消除）里被删除；被调用的 private 方法、public 方法、接口覆写保留
+ * 泛型声明类的成员同理 —— 特化实例由裁剪后的声明克隆，方法随之变少
+ * `--no-gc` 时全部保留（Makefile 的 test-gc 用 --emit 的汇编断言这一点） */
+package gcpriv;
+
+interface Shape {
+    s32 area();
+}
+
+class Counter implements Shape {
+    private s32 seed;
+    private s32 unusedScale(s32 x) { return x * 1000; }   /* 无调用点 → 删 */
+    private s32 bump(s32 x) { return x + 1; }             /* run() 调用 → 保留 */
+    private transform s32 { return 77; }                  /* 无转换点 → 删 */
+    private from s32 n { this.seed = n; }                 /* 无转换点 → 删 */
+    Counter(s32 s) { this.seed = s; }
+    override Shape::area s32 area() { return this.seed; }
+    public s32 run(s32 x) { return this.bump(x); }
+}
+
+class Box<T> {
+    private s32 unusedHelper(s32 x) { return x + 100; }   /* 无调用点 → 删（含特化实例） */
+    private s32 liveHelper(s32 x) { return x + 2; }       /* calc() 调用 → 保留 */
+    public T v;
+    Box(T x) { this.v = x; }
+    public s32 calc(s32 x) { return this.liveHelper(x); }
+}
+
+s32 main() {
+    Counter c = new Counter(40);
+    Box<s32> b = new Box<s32>(5);
+    return c.run(1) + c.area() + b.calc(0) + (s32)b.v;   /* 2 + 40 + 2 + 5 = 49 */
+}

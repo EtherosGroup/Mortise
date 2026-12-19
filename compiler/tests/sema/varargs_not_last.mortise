@@ -1,0 +1,2 @@
+s32 bad(s32... a, s32 b) { return b; }
+s32 main() { return bad(1, 2); }

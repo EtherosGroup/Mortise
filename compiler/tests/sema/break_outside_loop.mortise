@@ -1,0 +1,2 @@
+package e;
+s32 main() { break; return 0; }

@@ -1,0 +1,6 @@
+/* §10.1：Sub 的 m(s64) 是合法重载，不实现 Base 的抽象 m(s32) → 无论声明顺序都报错 */
+package demo.an;
+namespace an;
+class Sub extends Base {
+    s32 m(s64 x) { return 1; }
+}

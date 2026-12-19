@@ -1,0 +1,2 @@
+package t;
+s32 main() { s32 x = 1; x = asm { mov eax, 1 }; return x; }

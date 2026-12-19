@@ -1,0 +1,4 @@
+s32 main(char** args) {
+    char[] s = "hello";
+    return s[0] + s[1];
+}

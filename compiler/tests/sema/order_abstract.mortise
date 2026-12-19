@@ -1,0 +1,13 @@
+/* §10.1：按签名判定必须与声明顺序无关；Sub 的 m(s64) 不实现 Base 的抽象 m(s32)
+ * （不同签名 = 新重载），所以无论声明顺序如何都必须报「未实现继承的抽象方法」
+ * 本夹具：子类先于基类声明 */
+class Sub extends Base {
+    s32 m(s64 x) { return 1; }
+}
+abstract class Base {
+    abstract s32 m(s32 x);
+}
+s32 main() {
+    Base& b = new Sub();
+    return b.m(3);
+}

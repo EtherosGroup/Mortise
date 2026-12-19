@@ -1,0 +1,12 @@
+interface Shape {
+    s32 area();
+}
+class Square implements Shape {
+    self s32 side;
+    Square(s32 s) { this.side = s; }
+    override Shape::area s32 area() { return this.side * this.side; }
+}
+s32 main(char** args) {
+    Shape s = new Square(5);
+    return s.area();
+}

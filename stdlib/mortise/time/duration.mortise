@@ -1,0 +1,143 @@
+/*
+ * mortise.time.duration —— 时长与秒表（实现扩展；规范未定义该库）
+ *
+ * Duration：秒 + 纳秒（nanos 规范在 [0, 1e9)），支持加减、乘、取负、比较与格式化
+ * Stopwatch：基于 nowMonoMs 的毫秒秒表（CLOCK_MONOTONIC；不含日期）
+ */
+
+package mortise.time;
+
+library namespace duration;
+
+import mortise.lang.system::nowMonoMs;
+
+public class Duration {
+    public s64 seconds;
+    public s32 nanos;
+
+    public Duration(s64 seconds, s32 nanos) {
+        s64 s = seconds + (s64)(nanos / 1000000000);
+        s32 n = nanos % 1000000000;
+        if (n < 0) {
+            n = n + 1000000000;
+            s = s - 1;
+        }
+        this.seconds = s;
+        this.nanos = n;
+    }
+
+    public Duration(s64 seconds) {
+        this.seconds = seconds;
+        this.nanos = 0;
+    }
+
+    public bool isZero() { return this.seconds == 0 && this.nanos == 0; }
+    public bool isNegative() { return this.seconds < 0; }
+
+    public s64 toNanos() { return this.seconds * 1000000000 + (s64)this.nanos; }
+    public s64 toMillis() { return this.seconds * 1000 + (s64)(this.nanos / 1000000); }
+
+    public Duration plus(Duration& other) {
+        return new Duration(this.seconds + other.seconds, this.nanos + other.nanos);
+    }
+
+    public Duration minus(Duration& other) {
+        return new Duration(this.seconds - other.seconds, this.nanos - other.nanos);
+    }
+
+    public Duration multiplied(s64 factor) {
+        return new Duration(this.seconds * factor, (s32)(this.nanos * factor));
+    }
+
+    public Duration negated() {
+        return new Duration(-this.seconds, -this.nanos);
+    }
+
+    /* -1 / 0 / 1（秒优先，纳秒打破平局） */
+    public s32 compareTo(Duration& other) {
+        if (this.seconds < other.seconds) return -1;
+        if (this.seconds > other.seconds) return 1;
+        if (this.nanos < other.nanos) return -1;
+        if (this.nanos > other.nanos) return 1;
+        return 0;
+    }
+
+    /* 形如 "-0.500000000s" / "2.000000000s"；固定 9 位小数 */
+    public char[] toString() {
+        bool neg = this.seconds < 0;
+        s64 sec = this.seconds;
+        s32 n = this.nanos;
+        if (neg) {
+            if (n > 0) {
+                sec = sec + 1;
+                n = 1000000000 - n;
+            }
+            sec = -sec;
+        }
+        s32 digits = 1;
+        s64 tmp = sec;
+        while (tmp >= 10) {
+            digits = digits + 1;
+            tmp = tmp / 10;
+        }
+        s32 signLen = 1;
+        if (!neg) signLen = 0;
+        s32 total = signLen + digits + 12;   /* 符号 + 秒 + '.' + 9 位 + 's' */
+        char[] out = new char[total];
+        s32 oi = 0;
+        if (neg) {
+            out[oi] = '-';
+            oi = oi + 1;
+        }
+        s64 p = 1;
+        s32 k = 1;
+        while (k < digits) { p = p * 10; k = k + 1; }
+        while (p > 0) {
+            out[oi] = (char)(48 + (s32)(sec / p) % 10);
+            oi = oi + 1;
+            p = p / 10;
+        }
+        out[oi] = '.';
+        oi = oi + 1;
+        s32 div = 100000000;
+        while (div > 0) {
+            out[oi] = (char)(48 + (n / div) % 10);
+            oi = oi + 1;
+            div = div / 10;
+        }
+        out[oi] = 's';
+        return out;
+    }
+}
+
+public Duration durationFromMillis(s64 ms) {
+    return new Duration(ms / 1000, (s32)((ms % 1000) * 1000000));
+}
+
+public Duration durationFromNanos(s64 ns) {
+    return new Duration(ns / 1000000000, (s32)(ns % 1000000000));
+}
+
+public class Stopwatch {
+    self s64 startMs;
+
+    public Stopwatch() {
+        this.startMs = nowMonoMs();
+    }
+
+    public void reset() {
+        this.startMs = nowMonoMs();
+    }
+
+    public s64 elapsedMs() {
+        return nowMonoMs() - this.startMs;
+    }
+
+    public s64 elapsedSeconds() {
+        return this.elapsedMs() / 1000;
+    }
+
+    public Duration elapsed() {
+        return durationFromMillis(this.elapsedMs());
+    }
+}

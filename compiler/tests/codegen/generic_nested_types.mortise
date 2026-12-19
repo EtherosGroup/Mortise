@@ -1,0 +1,15 @@
+/* 泛型类型名的 mangle 分支 + **泛型实例字段上的方法调用**：
+ * 嵌套泛型、泛型数组，以及 `o.inner.get()` 直接参与表达式
+ * 后者曾因 `subst_type` 丢掉泛型实参表而被误判非数值（特性 267，见 known-issues） */
+class Box<T> { public T v; Box(T x) { this.v = x; } T get() { return this.v; } }
+class Outer<T> { public Box<T> inner; Outer(Box<T> x) { this.inner = x; } }
+s32 main(char** args) {
+    Box<s32> b = new Box<s32>(5);
+    Box<s32> c = new Box<s32>(5);
+    Box<s32> d = new Box<s32>(5);
+    Box<Box<s32>> bb = new Box<Box<s32>>(b);
+    Outer<s32> o = new Outer<s32>(c);
+    Box<s32>[] arr = new Box<s32>[1];
+    arr[0] = d;
+    return bb.v.get() + o.inner.get() + arr[0].get() - 10;
+}

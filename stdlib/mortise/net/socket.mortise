@@ -1,0 +1,2832 @@
+/*
+ * mortise.net.socket —— Linux 宿主 TCP/UDP 网络（实现扩展；规范未定义该库）
+ *
+ * 通道：sys::invoke(nr, a1..a6) 直接发起 Linux x86_64 系统调用
+ * 编译器内建的 host 原语只有文件/进程/时间三类，没有 socket；本库用 sys::invoke 补齐
+ *
+ * 范围：sockaddr 编解码、TCP 客户端/服务端、UDP、poll(2) 多路复用、errno 约定，
+ * 以及 HTTP/1.x 的最小实现（请求行/常用头/Content-Length 定长 body）
+ *
+ * ## 为什么 HTTP 与传输层同库同文件
+ * 拆成 socket + http 两个库时，http 文件会文本提及 TcpConn / SockAddr 等类名，
+ * 而 --gc 的类裁剪判据是「类名是否被别的输入文件提及」—— 于是即使程序完全不用网络，
+ * 这些传输类也会被保留；实测 wordcount 产物 27 KB → 56 KB，超出体积预算
+ * 同文件内彼此提及不算「被别的文件提及」，所以保持单库
+ *
+ * ## 错误约定（与 Linux 一致）
+ * 所有可能失败的调用返回负的 -errno，成功返回 0 或正数
+ * 判断用 isErr(v)，取错误码用 errnoOf(v)
+ *
+ * ## 阻塞模型
+ * 默认阻塞；setNonBlocking 走 fcntl(F_SETFL, O_NONBLOCK)
+ * wait(PollItem[], ...) 是 poll(2) 的薄封装，用于单线程多路复用
+ */
+
+package mortise.net;
+
+library namespace socket;
+
+import mortise.lang.system::nowMonoMs;
+
+/* ---------------- Linux x86_64 系统调用号（libc 不参与） ---------------- */
+
+private u64 NR_CLOSE()        { return 3; }
+private u64 NR_SOCKET()       { return 41; }
+private u64 NR_CONNECT()      { return 42; }
+private u64 NR_ACCEPT()       { return 43; }
+private u64 NR_SENDTO()       { return 44; }
+private u64 NR_RECVFROM()     { return 45; }
+private u64 NR_SHUTDOWN()     { return 48; }
+private u64 NR_BIND()         { return 49; }
+private u64 NR_LISTEN()       { return 50; }
+private u64 NR_SETSOCKOPT()   { return 54; }
+private u64 NR_POLL()         { return 7; }
+private u64 NR_FCNTL()        { return 72; }
+private u64 NR_GETSOCKNAME() { return 51; }
+private u64 NR_GETSOCKOPT() { return 55; }
+
+/* ---------------- 常量（语言没有文件级常量，用函数表达） ---------------- */
+
+public s32 AF_INET()      { return 2; }
+public s32 SOCK_STREAM()  { return 1; }
+public s32 SOCK_DGRAM()   { return 2; }
+public s32 SOL_SOCKET()   { return 1; }
+public s32 SO_REUSEADDR() { return 2; }
+public s32 SO_ERROR()     { return 4; }
+public s32 SHUT_WR()      { return 1; }
+public s32 SHUT_RDWR()    { return 2; }
+public s16 POLLIN()       { return 1; }
+public s16 POLLOUT()      { return 4; }
+public s16 POLLERR()      { return 8; }
+public s16 POLLHUP()      { return 16; }
+public s32 F_GETFL()      { return 3; }
+public s32 F_SETFL()      { return 4; }
+public s32 O_NONBLOCK()   { return 2048; }
+public s32 SO_RCVTIMEO()  { return 20; }
+public s32 SO_SNDTIMEO()  { return 21; }
+public s32 IPPROTO_TCP()  { return 6; }
+public s32 TCP_NODELAY()  { return 1; }
+/* sendto(2) 的 flag：对端已关闭时返回 EPIPE，不触发 SIGPIPE */
+public s32 MSG_NOSIGNAL() { return 16384; }
+
+/* ---------------- 错误码 ---------------- */
+
+public bool isErr(s64 v) { return v < 0; }
+
+public s32 errnoOf(s64 v) {
+    if (v >= 0) return 0;
+    return (s32)(-v);
+}
+
+/* Linux x86_64 errno（与内核实测值一致） */
+public s32 EPERM()         { return 1; }
+public s32 ENOENT()        { return 2; }
+public s32 EINTR()         { return 4; }
+public s32 EIO()           { return 5; }
+public s32 EBADF()         { return 9; }
+public s32 EAGAIN()        { return 11; }
+public s32 EWOULDBLOCK()   { return 11; }
+public s32 EACCES()        { return 13; }
+public s32 EFAULT()        { return 14; }
+public s32 EEXIST()        { return 17; }
+public s32 EINVAL()        { return 22; }
+public s32 EMFILE()        { return 24; }
+public s32 ENOSPC()        { return 28; }
+public s32 EPIPE()         { return 32; }
+public s32 ENOSYS()        { return 38; }
+public s32 EADDRINUSE()    { return 98; }
+public s32 EADDRNOTAVAIL() { return 99; }
+public s32 ENETDOWN()      { return 100; }
+public s32 ENETUNREACH()   { return 101; }
+public s32 ECONNABORTED()  { return 103; }
+public s32 ECONNRESET()    { return 104; }
+public s32 ENOBUFS()       { return 105; }
+public s32 ENOTCONN()      { return 107; }
+public s32 ESHUTDOWN()     { return 108; }
+public s32 ETIMEDOUT()     { return 110; }
+public s32 ECONNREFUSED()  { return 111; }
+public s32 EALREADY()      { return 114; }
+public s32 EINPROGRESS()   { return 115; }
+
+public char[] errName(s32 e) {
+    if (e == EPERM())         return "EPERM";
+    if (e == ENOENT())        return "ENOENT";
+    if (e == EINTR())         return "EINTR";
+    if (e == EIO())           return "EIO";
+    if (e == EBADF())         return "EBADF";
+    if (e == EAGAIN())        return "EAGAIN";
+    if (e == EACCES())        return "EACCES";
+    if (e == EFAULT())        return "EFAULT";
+    if (e == EEXIST())        return "EEXIST";
+    if (e == EINVAL())        return "EINVAL";
+    if (e == EMFILE())        return "EMFILE";
+    if (e == ENOSPC())        return "ENOSPC";
+    if (e == EPIPE())         return "EPIPE";
+    if (e == ENOSYS())        return "ENOSYS";
+    if (e == EADDRINUSE())    return "EADDRINUSE";
+    if (e == EADDRNOTAVAIL()) return "EADDRNOTAVAIL";
+    if (e == ENETDOWN())      return "ENETDOWN";
+    if (e == ENETUNREACH())   return "ENETUNREACH";
+    if (e == ECONNABORTED())  return "ECONNABORTED";
+    if (e == ECONNRESET())    return "ECONNRESET";
+    if (e == ENOBUFS())       return "ENOBUFS";
+    if (e == ENOTCONN())      return "ENOTCONN";
+    if (e == ESHUTDOWN())     return "ESHUTDOWN";
+    if (e == ETIMEDOUT())     return "ETIMEDOUT";
+    if (e == ECONNREFUSED())  return "ECONNREFUSED";
+    if (e == EALREADY())      return "EALREADY";
+    if (e == EINPROGRESS())   return "EINPROGRESS";
+    return "ERR";
+}
+
+/* ---------------- IPv4 地址与 sockaddr ---------------- */
+
+/* IPv4 地址 + 端口
+ *
+ * ip 用「网络序打包的 u32」：127.0.0.1 = 0x7F000001；这样打印和比较都直观，
+ * 落进 sockaddr_in 时再按大端拆字节（encode）
+ * port 是**主机序** u16，encode 时转大端
+ *
+ * 为什么非「有类型的 in_addr/in_port」：内核只收 16 字节裸结构，
+ * 多一层类型反而要写转换器；这里保留两个整数字段 + 一个 encode */
+public class SockAddr {
+    public u32 ip;
+    public u16 port;
+
+    public SockAddr() {
+        this.ip = 0;
+        this.port = 0;
+    }
+
+    /* 写 16 字节 sockaddr_in 到 out（调用方保证容量 >= 16）
+     * 布局：family(2, LE) | port(2, BE) | addr(4, BE) | zero(8) */
+    public void encode(u8[] out) {
+        out[0] = (u8)(AF_INET() & 0xFF);
+        out[1] = 0;
+        out[2] = (u8)((this.port >> 8) & 0xFF);
+        out[3] = (u8)(this.port & 0xFF);
+        out[4] = (u8)((this.ip >> 24) & 0xFF);
+        out[5] = (u8)((this.ip >> 16) & 0xFF);
+        out[6] = (u8)((this.ip >> 8) & 0xFF);
+        out[7] = (u8)(this.ip & 0xFF);
+        out[8] = 0; out[9] = 0; out[10] = 0; out[11] = 0;
+        out[12] = 0; out[13] = 0; out[14] = 0; out[15] = 0;
+    }
+
+    /* 从 16 字节 sockaddr_in 读回（accept / getsockname / recvfrom 的内核回填） */
+    public void decode(u8[] sa) {
+        this.port = (u16)(((u16)sa[2] << 8) | (u16)sa[3]);
+        this.ip = ((u32)sa[4] << 24) | ((u32)sa[5] << 16) | ((u32)sa[6] << 8) | (u32)sa[7];
+    }
+
+    /* "127.0.0.1:8080" 形式（堆数组，调用方拥有）
+     *
+     * 两个要点：
+     *  - char[] out = new char[24] 会落在**栈**上（常量长度），栈数组不能返回
+     *    用运行时长度变量强制走堆分配（语义检查报「cannot return a fixed-size stack array」）
+     *  - **必须返回恰好长度的数组**：io.print 按数组头长度整段写，多出来的字节是未初始化
+     *    堆内存，会打印成尾部乱码；所以先在定长暂存里拼好，再按实际长度复制一份 */
+    public char[] text() {
+        s32 cap = 24;
+        char[] tmp = new char[cap];
+        s32 k = ipText(this.ip, tmp, 0);
+        tmp[k] = ':';
+        k = k + 1;
+        k = u16Text(this.port, tmp, k);
+        char[] out = new char[k];
+        s32 i = 0;
+        while (i < k) { out[i] = tmp[i]; i = i + 1; }
+        return out;
+    }
+}
+
+/* 工厂：ip 是打包网络序（127.0.0.1 = 0x7F000001） */
+public SockAddr addr(u32 ip, u16 port) {
+    SockAddr a = new SockAddr();
+    a.ip = ip;
+    a.port = port;
+    return a;
+}
+
+/* 工厂：监听所有网卡 */
+public SockAddr addrAny(u16 port) {
+    return addr(0, port);
+}
+
+/* 工厂：本机回环 */
+public SockAddr addrLoopback(u16 port) {
+    return addr(0x7F000001, port);
+}
+
+/* 把 u32 写成点分十进制，返回**写入后的下一个位置**（非长度 ——
+ * 长度在 start != 0 时还要加回去，调用处极易漏，实测因此截断成 "192."） */
+private s32 ipText(u32 ip, char[] out, s32 start) {
+    s32 k = start;
+    s32 shift = 24;
+    while (shift >= 0) {
+        u32 oct = (ip >> shift) & 0xFF;
+        if (oct >= 100) {
+            out[k] = (char)('0' + (s32)(oct / 100)); k = k + 1;
+            s32 rest = (s32)(oct % 100);
+            out[k] = (char)('0' + rest / 10); k = k + 1;
+            out[k] = (char)('0' + rest % 10); k = k + 1;
+        } else if (oct >= 10) {
+            out[k] = (char)('0' + (s32)(oct / 10)); k = k + 1;
+            out[k] = (char)('0' + (s32)(oct % 10)); k = k + 1;
+        } else {
+            out[k] = (char)('0' + (s32)oct); k = k + 1;
+        }
+        if (shift > 0) { out[k] = '.'; k = k + 1; }
+        shift = shift - 8;
+    }
+    return k;
+}
+
+/* 十进制 u16（端口），返回写入后的下一个位置 */
+private s32 u16Text(u16 v, char[] out, s32 start) {
+    s32 k = start;
+    if (v >= 10000) {
+        out[k] = (char)('0' + (s32)(v / 10000)); k = k + 1;
+        u16 r = (u16)(v % 10000);
+        out[k] = (char)('0' + (s32)(r / 1000)); k = k + 1;
+        r = (u16)(r % 1000);
+        out[k] = (char)('0' + (s32)(r / 100)); k = k + 1;
+        r = (u16)(r % 100);
+        out[k] = (char)('0' + (s32)(r / 10)); k = k + 1;
+        out[k] = (char)('0' + (s32)(r % 10)); k = k + 1;
+    } else if (v >= 1000) {
+        out[k] = (char)('0' + (s32)(v / 1000)); k = k + 1;
+        u16 r = (u16)(v % 1000);
+        out[k] = (char)('0' + (s32)(r / 100)); k = k + 1;
+        r = (u16)(r % 100);
+        out[k] = (char)('0' + (s32)(r / 10)); k = k + 1;
+        out[k] = (char)('0' + (s32)(r % 10)); k = k + 1;
+    } else if (v >= 100) {
+        out[k] = (char)('0' + (s32)(v / 100)); k = k + 1;
+        u16 r = (u16)(v % 100);
+        out[k] = (char)('0' + (s32)(r / 10)); k = k + 1;
+        out[k] = (char)('0' + (s32)(r % 10)); k = k + 1;
+    } else if (v >= 10) {
+        out[k] = (char)('0' + (s32)(v / 10)); k = k + 1;
+        out[k] = (char)('0' + (s32)(v % 10)); k = k + 1;
+    } else {
+        out[k] = (char)('0' + (s32)v); k = k + 1;
+    }
+    return k;
+}
+
+/* 解析点分十进制 → 打包网络序 u32
+ * 成功返回 true 并写 out[0]；失败返回 false（格式错、段越界、段数不对） */
+public bool parseIp(char[] s, u32[] out) {
+    u32 acc = 0;
+    s32 parts = 0;
+    s32 idx = 0;
+    u32 cur = 0;
+    s32 digits = 0;
+    while (true) {
+        char c = s[idx];
+        if (c == (char)0) {
+            if (digits == 0) return false;
+            acc = (acc << 8) | (cur & 0xFF);
+            parts = parts + 1;
+            break;
+        }
+        if (c == '.') {
+            if (digits == 0) return false;
+            acc = (acc << 8) | (cur & 0xFF);
+            parts = parts + 1;
+            cur = 0;
+            digits = 0;
+            if (parts > 4) return false;
+        } else {
+            if (c < '0' || c > '9') return false;
+            cur = cur * 10 + (u32)(c - '0');
+            digits = digits + 1;
+            if (cur > 255 || digits > 3) return false;
+        }
+        idx = idx + 1;
+        if (idx > 15) return false;
+    }
+    if (parts != 4) return false;
+    out[0] = acc;
+    return true;
+}
+
+/* ---------------- fd 底层原语 ---------------- */
+
+/* 建 socket → fd / -errno */
+private s64 rawSocket(s32 domain, s32 type, s32 proto) {
+    return (s64)sys::invoke(NR_SOCKET(), (u64)(s64)domain, (u64)(s64)type, (u64)(s64)proto, 0, 0, 0);
+}
+
+private s64 rawClose(s32 fd) {
+    return (s64)sys::invoke(NR_CLOSE(), (u64)(s64)fd, 0, 0, 0, 0, 0);
+}
+
+/* 给 socket 打开 SO_REUSEADDR：重启服务器时不至于被 TIME_WAIT 卡住
+ * setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4) */
+private void setReuseAddr(s32 fd) {
+    s32* one = (s32*)memory::alloc(8);
+    one[0] = 1;
+    sys::invoke(NR_SETSOCKOPT(), (u64)(s64)fd, (u64)(s64)SOL_SOCKET(),
+                (u64)(s64)SO_REUSEADDR(), (u64)one, 4, 0);
+    memory::free(one);
+}
+
+/* 切非阻塞 */
+public s64 setNonBlocking(s32 fd, bool on) {
+    s64 fl = (s64)sys::invoke(NR_FCNTL(), (u64)(s64)fd, (u64)(s64)F_GETFL(), 0, 0, 0, 0);
+    if (isErr(fl)) return fl;
+    s32 nf = (s32)fl;
+    if (on) nf = nf | O_NONBLOCK();
+    else nf = nf & ~O_NONBLOCK();
+    return (s64)sys::invoke(NR_FCNTL(), (u64)(s64)fd, (u64)(s64)F_SETFL(), (u64)(s64)nf, 0, 0, 0);
+}
+
+/* setsockopt 的 int 参数 */
+private void setOptInt(s32 fd, s32 level, s32 name, s32 val) {
+    s32* p = (s32*)memory::alloc(8);
+    p[0] = val;
+    sys::invoke(NR_SETSOCKOPT(), (u64)(s64)fd, (u64)(s64)level, (u64)(s64)name, (u64)p, 4, 0);
+    memory::free(p);
+}
+
+/* setsockopt 的 struct timeval 参数（x86_64：两个 s64） */
+private void setOptTimeval(s32 fd, s32 level, s32 name, s32 ms) {
+    s64* p = (s64*)memory::alloc(16);
+    s32 v = ms;
+    if (v < 0) v = 0;
+    p[0] = (s64)(v / 1000);
+    p[1] = (s64)((v % 1000) * 1000);
+    sys::invoke(NR_SETSOCKOPT(), (u64)(s64)fd, (u64)(s64)level, (u64)(s64)name, (u64)p, 16, 0);
+    memory::free(p);
+}
+
+/* getsockname：本地地址写进 out（port 0 bind 后从这里取内核分配的端口）→ 0 / -errno */
+private s64 sockName(s32 fd, SockAddr& out) {
+    if (fd < 0) return -9;
+    s32 cap = 16;
+    u8[] sa = new u8[cap];
+    s32* alen = (s32*)memory::alloc(8);
+    alen[0] = 16;
+    s64 r = (s64)sys::invoke(NR_GETSOCKNAME(), (u64)(s64)fd, (u64)&sa[0], (u64)alen, 0, 0, 0);
+    memory::free(alen);
+    if (isErr(r)) return r;
+    out.decode(sa);
+    return 0;
+}
+
+/* 读 SO_ERROR（非阻塞 connect 之后判断连接结果）→ 0 / errno */
+private s32 sockError(s32 fd) {
+    s32* p = (s32*)memory::alloc(8);
+    p[0] = 0;
+    s32* alen = (s32*)memory::alloc(8);
+    alen[0] = 4;
+    sys::invoke(NR_GETSOCKOPT(), (u64)(s64)fd, (u64)(s64)SOL_SOCKET(), (u64)(s64)SO_ERROR(),
+                (u64)p, (u64)alen, 0);
+    s32 e = p[0];
+    memory::free(alen);
+    memory::free(p);
+    return e;
+}
+
+/* ---------------- TCP 连接 ---------------- */
+
+/* 一条 TCP 连接（客户端或 accept 出来的服务端连接）
+ *
+ * 生命周期：open/connect 得到 fd，close 释放；对象不自动关闭 ——
+ * 显式 close 才能确定资源何时释放（Mortise 没有可靠析构时机）
+ *
+ * 收发都是**字节**：send(u8[], n) / recv(u8[], max)；文本场景自己转 char[]/u8[] */
+public class TcpConn {
+    public s32 fd;
+    public SockAddr peer;      /* 对端地址（accept 时填入；connect 时是目标） */
+    public bool eof;           /* 上一次 recv 返回 0（对端关闭） */
+
+    public TcpConn() {
+        this.fd = -1;
+        this.peer = new SockAddr();
+        this.eof = false;
+    }
+
+    public bool isOpen() { return this.fd >= 0; }
+
+    /* 主动连接 → 0 成功 / -errno */
+    public s64 connect(SockAddr to) {
+        s64 fd0 = rawSocket(AF_INET(), SOCK_STREAM(), 0);
+        if (isErr(fd0)) return fd0;
+        s32 f = (s32)fd0;
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        to.encode(sa);
+        s64 r = (s64)sys::invoke(NR_CONNECT(), (u64)(s64)f, (u64)&sa[0], 16, 0, 0, 0);
+        if (isErr(r)) {
+            rawClose(f);
+            return r;
+        }
+        this.fd = f;
+        this.peer.ip = to.ip;
+        this.peer.port = to.port;
+        this.eof = false;
+        return 0;
+    }
+
+    /* 非阻塞建连：返回 0 = 已连上，+1 = 连接中（等可写后 connectCheck），负 = -errno */
+    public s64 connectNonBlocking(SockAddr to) {
+        s64 fd0 = rawSocket(AF_INET(), SOCK_STREAM(), 0);
+        if (isErr(fd0)) return fd0;
+        s32 f = (s32)fd0;
+        setNonBlocking(f, true);
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        to.encode(sa);
+        s64 r = (s64)sys::invoke(NR_CONNECT(), (u64)(s64)f, (u64)&sa[0], 16, 0, 0, 0);
+        this.fd = f;
+        this.peer.ip = to.ip;
+        this.peer.port = to.port;
+        this.eof = false;
+        if (r == 0) return 0;
+        s32 e = errnoOf(r);
+        if (e == EINPROGRESS()) return 1;
+        rawClose(f);
+        this.fd = -1;
+        return r;
+    }
+
+    /* 连接中之后的检查：0 = 已连上 / -errno */
+    public s64 connectCheck() {
+        s32 e = sockError(this.fd);
+        if (e != 0) return (s64)(-e);
+        return 0;
+    }
+
+    /* 发满 n 字节（内核可能短写）→ 已发字节数 / -errno */
+    public s64 send(u8[] data, s64 n) {
+        return this.sendPtr(&data[0], n);
+    }
+
+    /* 从裸指针发 n 字节：缓冲视图（bodyPtr）直接发，不必先拷成数组 */
+    public s64 sendPtr(u8* data, s64 n) {
+        if (this.fd < 0) return -9;                 /* EBADF */
+        s64 sent = 0;
+        u64 base = (u64)data;
+        while (sent < n) {
+            s64 w = (s64)sys::invoke(NR_SENDTO(), (u64)(s64)this.fd, base + (u64)sent,
+                                     (u64)(n - sent), (u64)(s64)MSG_NOSIGNAL(), 0, 0);
+            if (isErr(w)) return w;
+            if (w == 0) break;
+            sent = sent + w;
+        }
+        return sent;
+    }
+
+    /* 收最多 max 字节 → 实际字节数（0 = 对端关闭，负数 = -errno） */
+    public s64 recv(u8[] buf, s64 max) {
+        return this.recvPtr(&buf[0], max);
+    }
+
+    /* 收到裸指针（缓冲尾部继续读） */
+    public s64 recvPtr(u8* buf, s64 max) {
+        if (this.fd < 0) return -9;
+        s64 r = (s64)sys::invoke(NR_RECVFROM(), (u64)(s64)this.fd, (u64)buf,
+                                 (u64)max, 0, 0, 0);
+        if (r == 0) this.eof = true;
+        return r;
+    }
+
+    /* 收满 n 字节（循环）→ 实际收到，可能 < n（对端关闭或错误） */
+    public s64 recvFull(u8[] buf, s64 n) {
+        s64 got = 0;
+        u64 base = (u64)&buf[0];
+        while (got < n) {
+            s64 r = (s64)sys::invoke(NR_RECVFROM(), (u64)(s64)this.fd, base + (u64)got,
+                                     (u64)(n - got), 0, 0, 0);
+            if (isErr(r)) return r;
+            if (r == 0) { this.eof = true; break; }
+            got = got + r;
+        }
+        return got;
+    }
+
+    /* 收超时（毫秒，0 = 不超时）：超时后 recv 返回 -EAGAIN */
+    public void setRecvTimeout(s32 ms) {
+        if (this.fd >= 0) setOptTimeval(this.fd, SOL_SOCKET(), SO_RCVTIMEO(), ms);
+    }
+
+    /* 发超时（毫秒，0 = 不超时） */
+    public void setSendTimeout(s32 ms) {
+        if (this.fd >= 0) setOptTimeval(this.fd, SOL_SOCKET(), SO_SNDTIMEO(), ms);
+    }
+
+    /* 关闭 Nagle（小包请求-应答；批量发送时保持默认） */
+    public void setNoDelay() {
+        if (this.fd >= 0) setOptInt(this.fd, IPPROTO_TCP(), TCP_NODELAY(), 1);
+    }
+
+    /* 本端地址 → 0 / -errno */
+    public s64 localAddr(SockAddr& out) {
+        return sockName(this.fd, out);
+    }
+
+    /* 半关闭写端（告诉对端「我发完了」），读仍可用 */
+    public s64 shutdownWrite() {
+        if (this.fd < 0) return -9;
+        return (s64)sys::invoke(NR_SHUTDOWN(), (u64)(s64)this.fd, (u64)(s64)SHUT_WR(), 0, 0, 0, 0);
+    }
+
+    public void close() {
+        if (this.fd >= 0) {
+            rawClose(this.fd);
+            this.fd = -1;
+        }
+    }
+}
+
+/* ---------------- TCP 监听 ---------------- */
+
+/* 监听器：bind + listen，accept 出新连接
+ *
+ * 典型用法：
+ *   Listener l = new Listener();
+ *   if (isErr(l.listen(addrAny(8080)))) { ... }
+ *   TcpConn c = new TcpConn();
+ *   while (!isErr(l.accept(c))) { handle(c); c.close(); }
+ */
+public class Listener {
+    public s32 fd;
+
+    public Listener() { this.fd = -1; }
+
+    /* bind + listen（backlog 默认 128）→ 0 成功 / -errno */
+    public s64 listen(SockAddr at) {
+        s64 fd0 = rawSocket(AF_INET(), SOCK_STREAM(), 0);
+        if (isErr(fd0)) return fd0;
+        s32 f = (s32)fd0;
+        setReuseAddr(f);
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        at.encode(sa);
+        s64 br = (s64)sys::invoke(NR_BIND(), (u64)(s64)f, (u64)&sa[0], 16, 0, 0, 0);
+        if (isErr(br)) {
+            rawClose(f);
+            return br;
+        }
+        s64 lr = (s64)sys::invoke(NR_LISTEN(), (u64)(s64)f, 128, 0, 0, 0, 0);
+        if (isErr(lr)) {
+            rawClose(f);
+            return lr;
+        }
+        this.fd = f;
+        return 0;
+    }
+
+    /* 接受一个连接，写进 out（覆盖 out.fd 与 out.peer）→ 0 成功 / -errno */
+    public s64 accept(TcpConn& out) {
+        if (this.fd < 0) return -9;
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        s32* alen = (s32*)memory::alloc(8);
+        alen[0] = 16;
+        s64 c = (s64)sys::invoke(NR_ACCEPT(), (u64)(s64)this.fd, (u64)&sa[0], (u64)alen, 0, 0, 0);
+        memory::free(alen);
+        if (isErr(c)) return c;
+        out.fd = (s32)c;
+        out.eof = false;
+        out.peer.decode(sa);
+        return 0;
+    }
+
+    /* 监听端点的本地地址（bind 时 port 传 0 由内核分配）→ 0 / -errno */
+    public s64 localAddr(SockAddr& out) {
+        return sockName(this.fd, out);
+    }
+
+    public void close() {
+        if (this.fd >= 0) {
+            rawClose(this.fd);
+            this.fd = -1;
+        }
+    }
+}
+
+/* ---------------- UDP ---------------- */
+
+/* UDP 端点：无连接，一次收一个数据报 */
+public class UdpSock {
+    public s32 fd;
+
+    public UdpSock() { this.fd = -1; }
+
+    /* 建 socket 并 bind（收数据报需要 bind）→ 0 / -errno */
+    public s64 open(SockAddr at) {
+        s64 fd0 = rawSocket(AF_INET(), SOCK_DGRAM(), 0);
+        if (isErr(fd0)) return fd0;
+        s32 f = (s32)fd0;
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        at.encode(sa);
+        s64 br = (s64)sys::invoke(NR_BIND(), (u64)(s64)f, (u64)&sa[0], 16, 0, 0, 0);
+        if (isErr(br)) {
+            rawClose(f);
+            return br;
+        }
+        this.fd = f;
+        return 0;
+    }
+
+    /* 发一个数据报 → 发送字节数 / -errno */
+    public s64 sendTo(SockAddr to, u8[] data, s64 n) {
+        if (this.fd < 0) return -9;
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        to.encode(sa);
+        return (s64)sys::invoke(NR_SENDTO(), (u64)(s64)this.fd, (u64)&data[0], (u64)n,
+                                (u64)(s64)MSG_NOSIGNAL(), (u64)&sa[0], 16);
+    }
+
+    /* 收超时（毫秒，0 = 不超时）：超时后 recvFrom 返回 -EAGAIN */
+    public void setRecvTimeout(s32 ms) {
+        if (this.fd >= 0) setOptTimeval(this.fd, SOL_SOCKET(), SO_RCVTIMEO(), ms);
+    }
+
+    /* 本端地址（bind 时 port 传 0 由内核分配）→ 0 / -errno */
+    public s64 localAddr(SockAddr& out) {
+        return sockName(this.fd, out);
+    }
+
+    /* 收一个数据报 → 字节数 / -errno；来源地址写进 src（from 是语言关键字，不能用） */
+    public s64 recvFrom(u8[] buf, s64 max, SockAddr& src) {
+        if (this.fd < 0) return -9;
+        s32 cap = 16;
+        u8[] sa = new u8[cap];
+        /* 关键：recvfrom 的第 6 个参数 addrlen 是 **socklen_t\***（指针），非值
+         * 传 16 会让内核往地址 16 写 4 字节 → EFAULT(-14)
+         * （sendto 的第 6 个参数是值，两者不一样） */
+        s32* alen = (s32*)memory::alloc(8);
+        alen[0] = 16;
+        s64 r = (s64)sys::invoke(NR_RECVFROM(), (u64)(s64)this.fd, (u64)&buf[0], (u64)max,
+                                 0, (u64)&sa[0], (u64)alen);
+        memory::free(alen);
+        if (!isErr(r)) src.decode(sa);
+        return r;
+    }
+
+    public void close() {
+        if (this.fd >= 0) {
+            rawClose(this.fd);
+            this.fd = -1;
+        }
+    }
+}
+
+/* ---------------- 多路复用：poll(2) ---------------- */
+
+/* 单个被监听的 fd 和它关心的事件 */
+public class PollItem {
+    public s32 fd;
+    public s16 events;      /* 关心的事件位（POLLIN | POLLOUT） */
+    public s16 revents;     /* 内核回填的发生事件 */
+
+    public PollItem() {
+        this.fd = -1;
+        this.events = 0;
+        this.revents = 0;
+    }
+}
+
+/* 固定容量的 poll(2) 集合
+ *
+ * 内核只认连续的 struct pollfd { int fd; short events; short revents; }（8 字节/项），
+ * 而对象数组的布局由运行时决定 —— 这里维护一份 cap*8 字节的打包缓冲，add 时写进去
+ * 缓冲与 PollItem 对象跨调用复用：事件循环每轮都要 wait，不能每轮分配 */
+public class PollSet {
+    public PollItem[] items;
+    self u8[] raw;
+    self usize cap;
+    self usize count;
+
+    public PollSet(s32 capacity) {
+        s32 n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.items = new PollItem[n];
+        s32 bytes = n * 8;
+        this.raw = new u8[bytes];
+        this.count = 0;
+        s32 i = 0;
+        while (i < n) { this.items[i] = new PollItem(); i = i + 1; }
+    }
+
+    public usize size() { return this.count; }
+
+    public usize capacity() { return this.cap; }
+
+    public s32 fdAt(s32 i) { return this.items[i].fd; }
+
+    public s16 eventsAt(s32 i) { return this.items[i].events; }
+
+    public s16 reventsAt(s32 i) { return this.items[i].revents; }
+
+    /* 追加一个 fd → 下标；集合满返回 -1 */
+    public s32 add(s32 fd, s16 events) {
+        if (this.count >= this.cap) return -1;
+        s32 i = this.count;
+        this.items[i].fd = fd;
+        this.items[i].events = events;
+        this.items[i].revents = 0;
+        this.count = this.count + 1;
+        this.pack(i);
+        return i;
+    }
+
+    /* 改第 i 项关心的事件 */
+    public void setEvents(s32 i, s16 events) {
+        if (i < 0 || i >= this.count) return;
+        this.items[i].events = events;
+        this.pack(i);
+    }
+
+    /* 删第 i 项（后面的项前移） */
+    public void removeAt(s32 i) {
+        if (i < 0 || i >= this.count) return;
+        s32 k = i;
+        while (k + 1 < this.count) {
+            this.items[k].fd = this.items[k + 1].fd;
+            this.items[k].events = this.items[k + 1].events;
+            this.items[k].revents = 0;
+            k = k + 1;
+        }
+        this.count = this.count - 1;
+        this.items[this.count].fd = -1;
+        this.items[this.count].events = 0;
+        this.items[this.count].revents = 0;
+        k = i;
+        while (k < this.count) { this.pack(k); k = k + 1; }
+    }
+
+    public void clear() { this.count = 0; }
+
+    /* 等事件：就绪个数；0 = 超时；负数 = -errno */
+    public s32 wait(s32 timeoutMs) {
+        if (this.count == 0) return 0;
+        s64 r = (s64)sys::invoke(NR_POLL(), (u64)&this.raw[0], (u64)(s64)this.count,
+                                 (u64)(s64)timeoutMs, 0, 0, 0);
+        if (isErr(r)) return (s32)r;
+        s32 i = 0;
+        while (i < this.count) {
+            s32 off = i * 8;
+            s32 lo = (s32)this.raw[off + 6];
+            s32 hi = (s32)this.raw[off + 7];
+            this.items[i].revents = (s16)(lo | (hi << 8));
+            i = i + 1;
+        }
+        return (s32)r;
+    }
+
+    /* struct pollfd 打包（fd 与 events 小端，revents 由内核回填） */
+    private void pack(s32 i) {
+        s32 off = i * 8;
+        s32 fd = this.items[i].fd;
+        s32 ev = (s32)this.items[i].events;
+        this.raw[off]     = (u8)(fd & 0xFF);
+        this.raw[off + 1] = (u8)((fd >> 8) & 0xFF);
+        this.raw[off + 2] = (u8)((fd >> 16) & 0xFF);
+        this.raw[off + 3] = (u8)((fd >> 24) & 0xFF);
+        this.raw[off + 4] = (u8)(ev & 0xFF);
+        this.raw[off + 5] = (u8)((ev >> 8) & 0xFF);
+        this.raw[off + 6] = 0;
+        this.raw[off + 7] = 0;
+    }
+}
+
+/* ---------------- 反应器：epoll（不可用时退回 poll） ---------------- */
+
+/* 就绪回调：返回 false = 取消监听（循环在本次派发结束后销毁它） */
+public interface PollHandler {
+    bool onReady(s32 fd, s16 revents);
+}
+
+/* 定时回调：到期由循环调用一次，回调后即销毁（需要重复就再 after 一次） */
+public interface TimerHandler {
+    void onTimer();
+}
+
+/* epoll 的事件位与 poll 一致（POLLIN/POLLOUT/POLLERR/POLLHUP） */
+private u64 NR_EPOLL_CREATE1() { return 291; }
+private u64 NR_EPOLL_CTL()     { return 233; }
+private u64 NR_EPOLL_WAIT()    { return 232; }
+
+/* 小端打包/解包（struct epoll_event 是 packed：u32 events + u64 data = 12 字节） */
+private void putU32(u8[] b, s32 off, u32 v) {
+    b[off] = (u8)(v & 0xFF);
+    b[off + 1] = (u8)((v >> 8) & 0xFF);
+    b[off + 2] = (u8)((v >> 16) & 0xFF);
+    b[off + 3] = (u8)((v >> 24) & 0xFF);
+}
+
+private u32 getU32(u8[] b, s32 off) {
+    u32 v = (u32)b[off];
+    v = v | ((u32)b[off + 1] << 8);
+    v = v | ((u32)b[off + 2] << 16);
+    v = v | ((u32)b[off + 3] << 24);
+    return v;
+}
+
+private void putU64(u8[] b, s32 off, u64 v) {
+    putU32(b, off, (u32)(v & 0xFFFFFFFF));
+    putU32(b, off + 4, (u32)(v >> 32));
+}
+
+private u64 getU64(u8[] b, s32 off) {
+    u64 lo = (u64)getU32(b, off);
+    u64 hi = (u64)getU32(b, off + 4);
+    return lo | (hi << 32);
+}
+
+/* 把 fd 注册进单线程事件循环（epoll；内核没有 epoll 时退回 poll）
+ *
+ * 所有权：handler 移交给循环；onReady 返回 false 或循环收到 close(fd) 之后，
+ * 该对象在本次派发结束、控制权回到循环后才析构 —— 回调栈上不会销毁自己
+ *
+ * epoll 下内核只回就绪的 fd（O(就绪数)）；poll 下每轮要把全部 fd 交给内核（O(连接数)）
+ * epoll 的 data 里编码了「槽位 + fd」：派发时先校验槽位仍是同一个 fd，
+ * 关闭/复用槽位后残留的事件不会打到新 handler 上 */
+public class PollLoop {
+    self s32[] fds;
+    self s16[] evs;
+    self PollHandler[] hs;
+    self bool[] live;
+    self usize cap;
+    self usize used;
+    self bool dirty;        /* 回调里改监听集合时记脏，本次派发结束后再重建（poll 路径用） */
+    self bool inDispatch;
+
+    /* poll 回退路径 */
+    self PollSet set;
+    self s32[] slotOf;      /* PollSet 下标 → 槽位 */
+
+    /* epoll 路径 */
+    self bool useEpoll;
+    self s32 epfd;
+    self u8[] evbuf;        /* cap * 12：内核回填就绪事件 */
+    self u8[] ctlBuf;       /* 12：epoll_ctl 的输入事件 */
+    self s32[] readyFd;
+    self s16[] readyRev;
+    self s32[] readySlot;
+    self s32 readyCount;
+
+    /* 定时器：due 是单调毫秒；live 为 false 的槽位待回收 */
+    self s64[] timerDue;
+    self TimerHandler[] timerH;
+    self bool[] timerLive;
+    self s32[] timerId;
+    self s32 nextTimerId;
+    self s32 ntimers;
+
+    public PollLoop(s32 capacity) {
+        this.init(capacity, false);
+    }
+
+    /* forcePoll = true 时不用 epoll（对照/回归用，也覆盖内核没有 epoll 的回退路径） */
+    public PollLoop(s32 capacity, bool forcePoll) {
+        this.init(capacity, forcePoll);
+    }
+
+    private void init(s32 capacity, bool forcePoll) {
+        s32 n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.fds = new s32[n];
+        this.evs = new s16[n];
+        this.hs = new PollHandler[n];
+        this.live = new bool[n];
+        this.slotOf = new s32[n];
+        this.set = new PollSet(n);
+        this.used = 0;
+        this.dirty = false;
+        this.inDispatch = false;
+        this.readyFd = new s32[n];
+        this.readyRev = new s16[n];
+        this.readySlot = new s32[n];
+        this.readyCount = 0;
+        this.timerDue = new s64[n];
+        this.timerH = new TimerHandler[n];
+        this.timerLive = new bool[n];
+        this.timerId = new s32[n];
+        this.nextTimerId = 1;
+        this.ntimers = 0;
+        s32 ti = 0;
+        while (ti < n) {
+            this.timerDue[ti] = 0;
+            this.timerLive[ti] = false;
+            this.timerId[ti] = 0;
+            ti = ti + 1;
+        }
+        s32 ebytes = n * 12;
+        this.evbuf = new u8[ebytes];
+        s32 twelve = 12;
+        this.ctlBuf = new u8[twelve];
+        /* 标量数组没有「新分配即清零」的保证（堆块会复用）—— 逐个显式初始化 */
+        s32 z = 0;
+        while (z < n) {
+            this.fds[z] = -1;
+            this.evs[z] = 0;
+            this.live[z] = false;
+            this.slotOf[z] = -1;
+            this.readyFd[z] = -1;
+            this.readyRev[z] = 0;
+            this.readySlot[z] = -1;
+            z = z + 1;
+        }
+        s64 ep = -1;
+        if (!forcePoll) ep = (s64)sys::invoke(NR_EPOLL_CREATE1(), 0, 0, 0, 0, 0, 0);
+        if (isErr(ep)) {
+            this.useEpoll = false;
+            this.epfd = -1;
+        } else {
+            this.useEpoll = true;
+            this.epfd = (s32)ep;
+        }
+    }
+
+    public ~PollLoop() {
+        if (this.useEpoll && this.epfd >= 0) rawClose(this.epfd);
+    }
+
+    /* 在监听的 fd 数 */
+    public usize size() { return this.used; }
+
+    /* 是否走 epoll（内核/构造失败时退回 poll） */
+    public bool isEpoll() { return this.useEpoll; }
+
+    /* 注册 fd；handler 所有权移交 → 成功返回 false 表示容量已满 */
+    public bool watch(s32 fd, s16 events, PollHandler h) {
+        s32 i = 0;
+        while (i < this.cap) {
+            if (!this.live[i]) break;
+            i = i + 1;
+        }
+        if (i >= this.cap) return false;
+        this.fds[i] = fd;
+        this.evs[i] = events;
+        this.hs[i] = h;
+        this.live[i] = true;
+        this.used = this.used + 1;
+        if (this.useEpoll) this.ctl(1, fd, events, i);
+        else this.rebuild();
+        return true;
+    }
+
+    /* 取消监听（可在回调里对自己的 fd 调用） */
+    public void close(s32 fd) {
+        s32 i = 0;
+        while (i < this.cap) {
+            if (this.live[i] && this.fds[i] == fd) {
+                this.live[i] = false;
+                this.used = this.used - 1;
+                if (this.useEpoll) this.ctl(2, fd, 0, i);
+                else this.rebuild();
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 改某个 fd 关心的事件（例如从 POLLIN 切到 POLLOUT） */
+    public void setEvents(s32 fd, s16 events) {
+        s32 i = 0;
+        while (i < this.cap) {
+            if (this.live[i] && this.fds[i] == fd) {
+                this.evs[i] = events;
+                if (this.useEpoll) this.ctl(3, fd, events, i);
+                else this.rebuild();
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 注册一次性定时器（毫秒）→ 句柄；到点由 runOnce 触发，回调后即回收 */
+    public s32 after(s32 ms, TimerHandler h) {
+        s32 i = 0;
+        while (i < (s32)this.cap) {
+            if (!this.timerLive[i]) break;
+            i = i + 1;
+        }
+        if (i >= (s32)this.cap) return -1;
+        this.timerDue[i] = nowMonoMs() + (s64)ms;
+        this.timerH[i] = h;
+        this.timerLive[i] = true;
+        this.timerId[i] = this.nextTimerId;
+        this.nextTimerId = this.nextTimerId + 1;
+        if (this.ntimers < (s32)this.cap) this.ntimers = this.ntimers + 1;
+        return this.timerId[i];
+    }
+
+    /* 取消定时器（回调里也可以取消自己） */
+    public void cancelTimer(s32 id) {
+        s32 i = 0;
+        while (i < (s32)this.cap) {
+            if (this.timerLive[i] && this.timerId[i] == id) {
+                this.timerLive[i] = false;
+                this.timerH[i] = null;
+                this.ntimers = this.ntimers - 1;
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    public s32 timerCount() { return this.ntimers; }
+
+    /* 最近到期还有多少毫秒；没有定时器返回 -1 */
+    private s64 nextDueIn() {
+        s64 now = nowMonoMs();
+        s64 best = -1;
+        s32 i = 0;
+        while (i < (s32)this.cap) {
+            if (this.timerLive[i]) {
+                s64 d = this.timerDue[i] - now;
+                if (d < 0) d = 0;
+                if (best < 0 || d < best) best = d;
+            }
+            i = i + 1;
+        }
+        return best;
+    }
+
+    /* 触发到期的定时器（回调期间只标记，结束再回收） */
+    private void fireTimers() {
+        s64 now = nowMonoMs();
+        s32 i = 0;
+        bool any = false;
+        while (i < (s32)this.cap) {
+            if (this.timerLive[i] && this.timerDue[i] <= now) {
+                this.timerLive[i] = false;
+                TimerHandler h = this.timerH[i];
+                this.timerH[i] = null;
+                this.ntimers = this.ntimers - 1;
+                if (h != null) h.onTimer();
+                any = true;
+            }
+            i = i + 1;
+        }
+        if (any) { /* 槽位已标记为空，下一次 after 复用 */ }
+    }
+
+    /* 一轮：等就绪 → 派发 → 触发到期定时器 → 就绪个数；0 = 超时；负数 = -errno */
+    public s32 runOnce(s32 timeoutMs) {
+        if (this.used == 0 && this.ntimers == 0) return 0;
+        if (!this.useEpoll && this.dirty) this.rebuild();
+        s32 waitMs = timeoutMs;
+        s64 due = this.nextDueIn();
+        if (due >= 0 && (waitMs < 0 || due < (s64)waitMs)) waitMs = (s32)due;
+        if (this.used == 0) {
+            /* 只有定时器：睡到最近一个到期 */
+            if (waitMs > 0) sys::sleepMs(waitMs);
+            this.fireTimers();
+            return 0;
+        }
+        s32 n = this.waitOnce(waitMs);
+        if (n <= 0) { this.sweep(); this.fireTimers(); return n; }
+        this.inDispatch = true;
+        s32 j = 0;
+        while (j < this.readyCount) {
+            s32 slot = this.readySlot[j];
+            s32 fd = this.readyFd[j];
+            s16 rev = this.readyRev[j];
+            if (slot >= 0 && slot < this.cap && this.live[slot] && this.fds[slot] == fd && rev != 0) {
+                bool keep = this.hs[slot].onReady(fd, rev);
+                /* 回调里可能已经 close(fd) 过：重复标记会让 used 计数错 */
+                if (!keep && this.live[slot]) {
+                    this.live[slot] = false;
+                    this.used = this.used - 1;
+                    if (this.useEpoll) this.ctl(2, fd, 0, slot);
+                    else this.dirty = true;
+                }
+            }
+            j = j + 1;
+        }
+        this.inDispatch = false;
+        this.sweep();
+        this.fireTimers();
+        return n;
+    }
+
+    /* 跑最多 ms 毫秒（<= 0 = 只跑一轮）；监听集合空了就提前返回；返回派发轮数 */
+    public s32 runFor(s32 ms) {
+        s64 t0 = nowMonoMs();
+        s32 rounds = 0;
+        while (true) {
+            this.runOnce(50);
+            rounds = rounds + 1;
+            if (this.used == 0) break;
+            if (ms <= 0) break;
+            if (nowMonoMs() - t0 >= (s64)ms) break;
+        }
+        return rounds;
+    }
+
+    /* 等一次：把就绪项填进 readyFd/readyRev/readySlot */
+    private s32 waitOnce(s32 timeoutMs) {
+        this.readyCount = 0;
+        if (this.useEpoll) {
+            s64 n = (s64)sys::invoke(NR_EPOLL_WAIT(), (u64)(s64)this.epfd, (u64)&this.evbuf[0],
+                                     (u64)(s64)this.cap, (u64)(s64)timeoutMs, 0, 0);
+            if (isErr(n)) return (s32)n;
+            s32 k = 0;
+            while (k < (s32)n) {
+                s32 off = k * 12;
+                u32 ev = getU32(this.evbuf, off);
+                u64 data = getU64(this.evbuf, off + 4);
+                s32 slot = (s32)(data >> 32);
+                s32 fd = (s32)(data & 0xFFFFFFFF);
+                this.readySlot[k] = slot;
+                this.readyFd[k] = fd;
+                this.readyRev[k] = (s16)((s32)ev & 0xFFFF);
+                k = k + 1;
+            }
+            this.readyCount = (s32)n;
+            return (s32)n;
+        }
+        s32 n2 = this.set.wait(timeoutMs);
+        if (n2 <= 0) return n2;
+        s32 j = 0;
+        while (j < this.set.size()) {
+            this.readySlot[j] = this.slotOf[j];
+            this.readyFd[j] = this.set.fdAt(j);
+            this.readyRev[j] = this.set.reventsAt(j);
+            j = j + 1;
+        }
+        this.readyCount = this.set.size();
+        return n2;
+    }
+
+    /* epoll_ctl：op 1=ADD / 2=DEL / 3=MOD；data 编码 槽位<<32 | fd */
+    private void ctl(s32 op, s32 fd, s16 events, s32 slot) {
+        if (!this.useEpoll) return;
+        s32 ev = (s32)events;
+        putU32(this.ctlBuf, 0, (u32)ev);
+        u64 data = ((u64)slot << 32) | (u64)(fd & 0x7FFFFFFF);
+        putU64(this.ctlBuf, 4, data);
+        if (op == 2) sys::invoke(NR_EPOLL_CTL(), (u64)(s64)this.epfd, 2, (u64)(s64)fd, 0, 0, 0);
+        else sys::invoke(NR_EPOLL_CTL(), (u64)(s64)this.epfd, (u64)(s64)op, (u64)(s64)fd, (u64)&this.ctlBuf[0], 0, 0);
+    }
+
+    /* 回调结束后才清 handler：回调栈上不析构自己 */
+    private void sweep() {
+        s32 i = 0;
+        bool dead = false;
+        while (i < this.cap) {
+            if (!this.live[i] && this.hs[i] != null) { this.hs[i] = null; dead = true; }
+            i = i + 1;
+        }
+        if (!this.useEpoll && dead) this.dirty = true;
+        if (!this.useEpoll && this.dirty) this.rebuild();
+    }
+
+    /* 派发期间只记脏：本次还在遍历集合，重建会打乱下标 */
+    private void rebuild() {
+        if (this.inDispatch) { this.dirty = true; return; }
+        this.compose();
+        this.dirty = false;
+    }
+
+    /* 按槽位顺序把存活项装进 PollSet，并记下 下标 → 槽位（poll 回退路径） */
+    private void compose() {
+        this.set.clear();
+        s32 i = 0;
+        while (i < this.cap) {
+            if (this.live[i]) {
+                s32 j = this.set.add(this.fds[i], this.evs[i]);
+                if (j >= 0) this.slotOf[j] = i;
+            }
+            i = i + 1;
+        }
+    }
+}
+
+
+
+/* ---------------- 客户端连接池（按目标地址复用 keep-alive 连接） ---------------- */
+
+/* 用法：
+ *   HttpPool pool = new HttpPool(4);
+ *   HttpClient* c = pool.acquire(addr, 2000, 8192);
+ *   if (c != null) { HttpResponse r = (*c).exchange(...); pool.release(c); }
+ *
+ * 复用的是「连接」非「响应缓冲」：客户端对象由池子拥有，acquire 返回指针
+ * 对端把空闲连接关掉也没关系 —— exchange 失败会自动重连重试一次 */
+public class HttpPool {
+    self HttpClient[] slots;
+    self bool[] busy;
+    self usize cap;
+
+    public HttpPool(usize capacity) {
+        usize n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.slots = new HttpClient[n];
+        this.busy = new bool[n];
+        usize i = 0;
+        while (i < n) {
+            this.slots[i] = null;
+            this.busy[i] = false;
+            i = i + 1;
+        }
+    }
+
+    public usize capacity() { return this.cap; }
+
+    /* 借一个到 to 的客户端（优先复用同地址的空闲连接）；失败返回 null */
+    public HttpClient* acquire(SockAddr to, s32 timeoutMs, s32 bufferBytes) {
+        u32 ip = to.ip;
+        u16 port = to.port;
+        usize i = 0;
+        while (i < this.cap) {
+            if (!this.busy[i] && this.slots[i] != null) {
+                HttpClient* c = &this.slots[i];
+                if ((*c).haveTarget && (*c).target.ip == ip && (*c).target.port == port) {
+                    this.busy[i] = true;
+                    return c;
+                }
+            }
+            i = i + 1;
+        }
+        /* 没有可复用的：找空槽新建 */
+        i = 0;
+        while (i < this.cap) {
+            if (!this.busy[i] && this.slots[i] == null) {
+                SockAddr fresh_addr = new SockAddr();
+                fresh_addr.ip = ip;
+                fresh_addr.port = port;
+                HttpClient fresh = new HttpClient(bufferBytes);
+                if (isErr(fresh.connect(fresh_addr, timeoutMs))) return null;
+                this.slots[i] = fresh;
+                this.busy[i] = true;
+                return &this.slots[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    /* 归还（连接保持打开，留给下一次 acquire） */
+    public void release(HttpClient* c) {
+        if (c == null) return;
+        usize i = 0;
+        while (i < this.cap) {
+            if (this.slots[i] != null) {
+                HttpClient* slot = &this.slots[i];
+                if (slot == c) {
+                    this.busy[i] = false;
+                    return;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    /* 当前池里已经建好的连接数 */
+    public usize live() {
+        usize n = 0;
+        usize i = 0;
+        while (i < this.cap) {
+            if (this.slots[i] != null) n = n + 1;
+            i = i + 1;
+        }
+        return n;
+    }
+
+    public void closeAll() {
+        usize i = 0;
+        while (i < this.cap) {
+            if (this.slots[i] != null) {
+                HttpClient* slot = &this.slots[i];
+                (*slot).close();
+                this.slots[i] = null;
+            }
+            this.busy[i] = false;
+            i = i + 1;
+        }
+    }
+}
+
+/* ---------------- DNS（A 记录，UDP） ---------------- */
+
+/* 域名 → DNS 查询报文（A / IN，RD=1）→ 报文长度 / -1 */
+public s32 dnsBuildQuery(char[] name, u16 id, u8[] out) {
+    s32 n = arrLen(name);
+    if (n <= 0 || n > 253) return -1;
+    out[0] = (u8)((id >> 8) & 0xFF);
+    out[1] = (u8)(id & 0xFF);
+    out[2] = 1;                 /* RD */
+    out[3] = 0;
+    out[4] = 0; out[5] = 1;     /* QDCOUNT */
+    out[6] = 0; out[7] = 0;     /* ANCOUNT */
+    out[8] = 0; out[9] = 0;     /* NSCOUNT */
+    out[10] = 0; out[11] = 0;   /* ARCOUNT */
+
+    s32 k = 12;
+    s32 i = 0;
+    while (i < n) {
+        /* 一截标签：长度字节 + 标签内容 */
+        s32 start = i;
+        while (i < n && name[i] != '.') i = i + 1;
+        s32 len = i - start;
+        if (len <= 0 || len > 63) return -1;
+        if (k + 1 + len >= 512) return -1;
+        out[k] = (u8)len;
+        k = k + 1;
+        s32 j = 0;
+        while (j < len) { out[k] = (u8)name[start + j]; k = k + 1; j = j + 1; }
+        if (i < n && name[i] == '.') i = i + 1;
+    }
+    out[k] = 0; k = k + 1;      /* 根标签 */
+    out[k] = 0; out[k + 1] = 1; /* QTYPE = A */
+    out[k + 2] = 0; out[k + 3] = 1; /* QCLASS = IN */
+    k = k + 4;
+    return k;
+}
+
+/* 跳过报文里的域名（支持 0xC0 压缩指针）→ 下一字段偏移 / -1 */
+private s32 dnsSkipName(u8[] pkt, s32 len, s32 off) {
+    if (off >= len) return -1;
+    if ((pkt[off] & 0xC0) == 0xC0) {
+        if (off + 2 > len) return -1;
+        return off + 2;
+    }
+    while (off < len) {
+        s32 l = (s32)pkt[off];
+        if (l == 0) return off + 1;
+        if ((l & 0xC0) != 0) return -1;
+        off = off + 1 + l;
+    }
+    return -1;
+}
+
+/* 解析响应里的 A 记录 → 记录数（写进 out）/ -rcode（NXDOMAIN = -3）/ -1000（报文损坏） */
+public s32 dnsParseA(u8[] pkt, s32 len, u32[] out, s32 max) {
+    if (len < 12) return -1000;
+    s32 qd = ((s32)pkt[4] << 8) | (s32)pkt[5];
+    s32 an = ((s32)pkt[6] << 8) | (s32)pkt[7];
+    s32 rcode = (s32)(pkt[3] & 0x0F);
+    if (rcode != 0) return -rcode;
+    s32 off = 12;
+    s32 q = 0;
+    while (q < qd) {
+        s32 r = dnsSkipName(pkt, len, off);
+        if (r < 0) return -1000;
+        off = r + 4;
+        if (off > len) return -1000;
+        q = q + 1;
+    }
+    s32 found = 0;
+    s32 a = 0;
+    while (a < an && found < max) {
+        s32 r2 = dnsSkipName(pkt, len, off);
+        if (r2 < 0) return -1000;
+        off = r2;
+        if (off + 10 > len) return -1000;
+        s32 typ = ((s32)pkt[off] << 8) | (s32)pkt[off + 1];
+        s32 cls = ((s32)pkt[off + 2] << 8) | (s32)pkt[off + 3];
+        s32 rdlen = ((s32)pkt[off + 8] << 8) | (s32)pkt[off + 9];
+        off = off + 10;
+        if (off + rdlen > len) return -1000;
+        if (typ == 1 && cls == 1 && rdlen == 4) {
+            u32 ip = ((u32)pkt[off] << 24) | ((u32)pkt[off + 1] << 16) |
+                     ((u32)pkt[off + 2] << 8) | (u32)pkt[off + 3];
+            out[found] = ip;
+            found = found + 1;
+        }
+        off = off + rdlen;
+        a = a + 1;
+    }
+    return found;
+}
+
+/* 用指定 nameserver 查 A 记录（UDP；超时重发一次）→ 记录数 / -errno / -rcode */
+public s64 dnsLookup(SockAddr server, char[] name, u32[] out, s32 max, s32 timeoutMs) {
+    if (max <= 0) return -22;
+    u8[] q = new u8[512];
+    s32 qlen = dnsBuildQuery(name, 4660, q);      /* 0x1234 */
+    if (qlen < 0) return -22;
+
+    UdpSock s = new UdpSock();
+    s64 r = s.open(addrAny(0));
+    if (isErr(r)) return r;
+    s.setRecvTimeout(timeoutMs);
+
+    u8[] resp = new u8[1500];
+    SockAddr src = new SockAddr();
+    s32 attempt = 0;
+    s64 got = -(s64)EAGAIN();
+    while (attempt < 2) {
+        if (isErr(got)) {
+            /* sendTo 按值收地址（会 move）：每轮从 ip/port 重建一个 */
+            SockAddr to = new SockAddr();
+            to.ip = server.ip;
+            to.port = server.port;
+            s64 w = s.sendTo(to, q, (s64)qlen);
+            if (isErr(w)) { s.close(); return w; }
+        }
+        got = s.recvFrom(resp, 1500, src);
+        if (!isErr(got)) break;
+        attempt = attempt + 1;
+    }
+    s.close();
+    if (isErr(got)) return got;
+    return dnsParseA(resp, (s32)got, out, max);
+}
+
+/* 从 resolv.conf 里读第一个 nameserver → 写进 out（port = 53） */
+public bool dnsReadResolv(char[] path, SockAddr& out) {
+    s32 fd = sys::open(path, 0);
+    if (fd < 0) return false;
+    u8[] buf = new u8[512];
+    s64 n = sys::read(fd, buf, 512);
+    sys::close(fd);
+    if (n <= 0) return false;
+
+    /* 逐行找 "nameserver " 之后的第一段 */
+    s32 i = 0;
+    s32 total = (s32)n;
+    while (i < total) {
+        s32 e = i;
+        while (e < total && buf[e] != 10) e = e + 1;
+        s32 p = i;
+        while (p + 11 <= e && (buf[p] == ' ' || buf[p] == '\t')) p = p + 1;
+        if (p + 11 <= e) {
+            char[] kw = "nameserver";
+            bool hit = true;
+            s32 j = 0;
+            while (j < 10) {
+                if ((char)buf[p + j] != kw[j]) { hit = false; break; }
+                j = j + 1;
+            }
+            if (hit) {
+                s32 q = p + 10;
+                while (q < e && (buf[q] == ' ' || buf[q] == '\t')) q = q + 1;
+                s32 start = q;
+                while (q < e && buf[q] != ' ' && buf[q] != '\t') q = q + 1;
+                char[] ipText = new char[q - start];
+                s32 t = 0;
+                while (t < q - start) { ipText[t] = (char)buf[start + t]; t = t + 1; }
+                u32[] ip = new u32[1];
+                if (parseIp(ipText, ip)) {
+                    out.ip = ip[0];
+                    out.port = 53;
+                    return true;
+                }
+            }
+        }
+        i = e + 1;
+    }
+    return false;
+}
+
+/* 点分十进制地址直接返回；域名用 /etc/resolv.conf 的第一个 nameserver 查 */
+public s64 resolve(char[] name, u32[] out, s32 max) {
+    if (max <= 0) return -22;
+    u32[] ip = new u32[1];
+    if (parseIp(name, ip)) {
+        out[0] = ip[0];
+        return 1;
+    }
+    SockAddr ns = new SockAddr();
+    char[] conf = "/etc/resolv.conf";
+    if (!dnsReadResolv(conf, ns)) return -101;
+    return dnsLookup(ns, name, out, max, 2000);
+}
+
+/* ---------------- HTTP/1.x 最小实现 ---------------- */
+
+/* 已解析的 HTTP 请求
+ *
+ * 只覆盖「足够写一个可用服务器」的部分：请求行、常用头、Content-Length 定长 body
+ * 不处理：chunked 编码、multipart、HTTP/2、TLS（那些要么需要更多状态机，要么需要 crypto） */
+public class HttpRequest {
+    public char[] method;       /* GET / POST / ... （堆数组，恰长） */
+    public char[] path;         /* 不含 query 的路径 */
+    public char[] query;        /* ? 之后的部分；无 query 时是空数组 */
+    public s32 contentLength;
+    public s32 headerCount;
+    public bool http11;             /* 请求行是 HTTP/1.1 */
+    public bool closeRequested;     /* Connection: close */
+    public bool keepAliveRequested; /* Connection: keep-alive */
+    public bool chunked;            /* Transfer-Encoding: chunked（请求体分块） */
+    public bool expectContinue;     /* Expect: 100-continue（先回 100，再等 body） */
+
+    public HttpRequest() {
+        /* 定长 new T[n] 是栈数组，不能存进字段（会悬垂）——
+         * 用运行时长度变量强制堆分配 */
+        s32 cap = 8;
+        char[] m = new char[cap];
+        this.method = m;
+        s32 one = 1;
+        char[] pp = new char[one];
+        this.path = pp;
+        char[] qq = new char[one];
+        this.query = qq;
+        this.contentLength = 0;
+        this.headerCount = 0;
+        this.http11 = false;
+        this.closeRequested = false;
+        this.keepAliveRequested = false;
+        this.chunked = false;
+        this.expectContinue = false;
+    }
+
+    /* 这条连接能否复用：HTTP/1.1 默认长连接，Connection: close 明确关闭 */
+    public bool wantsKeepAlive() {
+        if (this.closeRequested) return false;
+        return this.http11 || this.keepAliveRequested;
+    }
+
+    public bool isGet()  { return streq(method, "GET"); }
+    public bool isPost() { return streq(method, "POST"); }
+    public bool isHead() { return streq(method, "HEAD"); }
+    public bool isPut()  { return streq(method, "PUT"); }
+    public bool isDelete() { return streq(method, "DELETE"); }
+}
+
+/* 逐字符比较两个 char[]（长度取数组头，不比 0 结尾）
+ * 公开：HTTP 路由里最常见的操作就是比路径，调用方不该自己写一遍 */
+public bool streq(char[] a, char[] b) {
+    s32 la = 0;
+    foreach (char c in a) { la = la + 1; }
+    s32 lb = 0;
+    foreach (char c in b) { lb = lb + 1; }
+    if (la != lb) return false;
+    s32 i = 0;
+    while (i < la) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 提取恰好长度的子串 [start, end) */
+private char[] slice(char[] src, s32 start, s32 end) {
+    if (end < start) end = start;
+    s32 n = end - start;
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = src[start + i]; i = i + 1; }
+    return out;
+}
+
+/* 在 [from, to) 内找子串，返回下标 / -1 */
+private s32 findSub(char[] s, s32 begin, s32 to, char[] needle) {
+    s32 nl = 0;
+    foreach (char c in needle) { nl = nl + 1; }
+    if (nl == 0) return begin;
+    s32 i = begin;
+    while (i + nl <= to) {
+        s32 j = 0;
+        bool hit = true;
+        while (j < nl) {
+            if (s[i + j] != needle[j]) { hit = false; break; }
+            j = j + 1;
+        }
+        if (hit) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* 解析请求头；len 是缓冲里实际有效的字节数
+ * 成功返回 true（此时 req 的各字段可用）；格式不对返回 false */
+public HttpRequest parseRequest(char[] raw, s32 len) {
+    /* 请求行结束位置：第一个 CRLF */
+    char[] crlf = "\r\n";
+    s32 lineEnd = findSub(raw, 0, len, crlf);
+    if (lineEnd < 0) return null;
+
+    /* method SP path SP version */
+    s32 sp1 = -1;
+    s32 i = 0;
+    while (i < lineEnd) {
+        if (raw[i] == ' ') { sp1 = i; break; }
+        i = i + 1;
+    }
+    if (sp1 < 0) return null;
+    s32 sp2 = -1;
+    s32 j = sp1 + 1;
+    while (j < lineEnd) {
+        if (raw[j] == ' ') { sp2 = j; break; }
+        j = j + 1;
+    }
+    if (sp2 < 0) sp2 = lineEnd;
+
+    HttpRequest req = new HttpRequest();
+    /* 版本：只认 HTTP/1.1（决定默认长连接） */
+    s32 vp = sp2 + 1;
+    if (vp + 7 < lineEnd) {
+        if (raw[vp] == 'H' && raw[vp + 6] == '.' && raw[vp + 7] == '1') req.http11 = true;
+    }
+    req.method = slice(raw, 0, sp1);
+    char[] target = slice(raw, sp1 + 1, sp2);
+
+    /* target 里可能有 ?query */
+    char[] qmark = "?";
+    s32 qi = findSub(target, 0, (s32)arrLen(target), qmark);
+    if (qi >= 0) {
+        req.path = slice(target, 0, qi);
+        req.query = slice(target, qi + 1, (s32)arrLen(target));
+    } else {
+        req.path = target;
+        s32 zero = 0;
+        char[] empty = new char[zero];
+        req.query = empty;
+    }
+
+    /* 扫头：逐行找 Content-Length */
+    s32 pos = lineEnd + 2;
+    s32 headers = 0;
+    while (pos < len) {
+        s32 e = findSub(raw, pos, len, crlf);
+        if (e < 0) break;
+        if (e == pos) break;                       /* 空行 = 头结束 */
+        headers = headers + 1;
+        /* 是否 Content-Length（大小写不敏感，简化：只认这两种写法） */
+        char[] clLower = "content-length:";
+        s32 hdrLen = e - pos;
+        if (startsWithIgnoreCase(raw, pos, hdrLen, clLower)) {
+            s32 colon = pos;
+            while (colon < e && raw[colon] != ':') colon = colon + 1;
+            colon = colon + 1;
+            while (colon < e && raw[colon] == ' ') colon = colon + 1;
+            s32 v = 0;
+            while (colon < e && raw[colon] >= '0' && raw[colon] <= '9') {
+                v = v * 10 + (s32)(raw[colon] - '0');
+                colon = colon + 1;
+            }
+            req.contentLength = v;
+        } else if (startsWithIgnoreCase(raw, pos, hdrLen, "expect:")) {
+            s32 e3 = pos;
+            while (e3 < e && raw[e3] != ':') e3 = e3 + 1;
+            e3 = e3 + 1;
+            while (e3 < e && (raw[e3] == ' ' || raw[e3] == '\t')) e3 = e3 + 1;
+            if (startsWithIgnoreCase(raw, e3, e - e3, "100-continue")) req.expectContinue = true;
+        } else if (startsWithIgnoreCase(raw, pos, hdrLen, "transfer-encoding:")) {
+            s32 t3 = pos;
+            while (t3 < e && raw[t3] != ':') t3 = t3 + 1;
+            t3 = t3 + 1;
+            while (t3 < e && (raw[t3] == ' ' || raw[t3] == '\t')) t3 = t3 + 1;
+            if (startsWithIgnoreCase(raw, t3, e - t3, "chunked")) req.chunked = true;
+        } else {
+            char[] connLower = "connection:";
+            if (startsWithIgnoreCase(raw, pos, hdrLen, connLower)) {
+                s32 c2 = pos;
+                while (c2 < e && raw[c2] != ':') c2 = c2 + 1;
+                c2 = c2 + 1;
+                while (c2 < e && (raw[c2] == ' ' || raw[c2] == '\t')) c2 = c2 + 1;
+                if (startsWithIgnoreCase(raw, c2, e - c2, "close")) req.closeRequested = true;
+                else if (startsWithIgnoreCase(raw, c2, e - c2, "keep-alive")) req.keepAliveRequested = true;
+            }
+        }
+        pos = e + 2;
+    }
+    req.headerCount = headers;
+    return req;
+}
+
+/* u8[] 长度 */
+public s32 arrLenU8(u8[] s) {
+    s32 n = 0;
+    foreach (u8 c in s) { n = n + 1; }
+    return n;
+}
+
+/* 数组有效长度（按数组头，不扫 0 —— HTTP 头里可能有 0 以外的任意字节） */
+public s32 arrLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private bool startsWithIgnoreCase(char[] s, s32 off, s32 avail, char[] prefix) {
+    s32 pl = arrLen(prefix);
+    if (avail < pl) return false;
+    s32 i = 0;
+    while (i < pl) {
+        char a = s[off + i];
+        char b = prefix[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 构造 HTTP 响应的头部（不含 body）；状态码 + Content-Length + Connection: close
+ * 返回可发送的 u8[]（恰长） */
+public u8[] responseHead(s32 status, s32 bodyLen) {
+    return responseHead(status, bodyLen, false);
+}
+
+/* keepAlive 时发 Connection: keep-alive，其余 Connection: close */
+public u8[] responseHead(s32 status, s32 bodyLen, bool keepAlive) {
+    char[] tmp = new char[256];
+    s32 k = 0;
+    k = putText(tmp, k, "HTTP/1.0 ");
+    k = putInt(tmp, k, (s64)status);
+    k = putText(tmp, k, " ");
+    k = putText(tmp, k, statusText(status));
+    k = putText(tmp, k, "\r\nContent-Length: ");
+    k = putInt(tmp, k, (s64)bodyLen);
+    if (keepAlive) k = putText(tmp, k, "\r\nConnection: keep-alive\r\n\r\n");
+    else k = putText(tmp, k, "\r\nConnection: close\r\n\r\n");
+
+    s32 n = k;
+    u8[] out = new u8[n];
+    s32 i = 0;
+    while (i < n) { out[i] = (u8)tmp[i]; i = i + 1; }
+    return out;
+}
+
+/* GET 请求报文（uri + 固定 Host 头，Connection: close）→ u8[] 恰长 */
+public u8[] buildGetRequest(char[] path) {
+    char[] tmp = new char[512];
+    s32 k = 0;
+    k = putText(tmp, k, "GET ");
+    k = putText(tmp, k, path);
+    k = putText(tmp, k, " HTTP/1.1\r\nHost: mortise\r\nConnection: close\r\n\r\n");
+    u8[] out = new u8[k];
+    s32 i = 0;
+    while (i < k) { out[i] = (u8)tmp[i]; i = i + 1; }
+    return out;
+}
+
+/* 分块传输（Transfer-Encoding: chunked）响应头：不写 Content-Length，
+ * body 由 writeChunk / writeChunkEnd 逐块发；HTTP/1.1 客户端必须支持 */
+public u8[] responseHeadChunked(s32 status, bool keepAlive) {
+    char[] tmp = new char[256];
+    s32 k = 0;
+    k = putText(tmp, k, "HTTP/1.0 ");
+    k = putInt(tmp, k, (s64)status);
+    k = putText(tmp, k, " ");
+    k = putText(tmp, k, statusText(status));
+    k = putText(tmp, k, "\r\nTransfer-Encoding: chunked");
+    if (keepAlive) k = putText(tmp, k, "\r\nConnection: keep-alive\r\n\r\n");
+    else k = putText(tmp, k, "\r\nConnection: close\r\n\r\n");
+
+    s32 n = k;
+    u8[] out = new u8[n];
+    s32 i = 0;
+    while (i < n) { out[i] = (u8)tmp[i]; i = i + 1; }
+    return out;
+}
+
+/* 状态码 → 标准原因短语 */
+public char[] statusText(s32 code) {
+    if (code == 200) return "OK";
+    if (code == 201) return "Created";
+    if (code == 204) return "No Content";
+    if (code == 301) return "Moved Permanently";
+    if (code == 302) return "Found";
+    if (code == 304) return "Not Modified";
+    if (code == 400) return "Bad Request";
+    if (code == 401) return "Unauthorized";
+    if (code == 403) return "Forbidden";
+    if (code == 404) return "Not Found";
+    if (code == 405) return "Method Not Allowed";
+    if (code == 500) return "Internal Server Error";
+    if (code == 501) return "Not Implemented";
+    if (code == 503) return "Service Unavailable";
+    return "OK";
+}
+
+private s32 putText(char[] out, s32 k, char[] s) {
+    s32 n = arrLen(s);
+    s32 i = 0;
+    while (i < n) { out[k + i] = s[i]; i = i + 1; }
+    return k + n;
+}
+
+private s32 putInt(char[] out, s32 k, s64 v) {
+    if (v < 0) { out[k] = '-'; k = k + 1; v = -v; }
+    if (v == 0) { out[k] = '0'; return k + 1; }
+    char[] dig = new char[20];
+    s32 n = 0;
+    while (v > 0) { dig[n] = (char)('0' + (s32)(v % 10)); n = n + 1; v = v / 10; }
+    s32 j = n - 1;
+    while (j >= 0) { out[k] = dig[j]; k = k + 1; j = j - 1; }
+    return k;
+}
+
+/* 小写 16 进制（不带前缀），返回写入后的位置 */
+private s32 putHex(char[] out, s32 k, u64 v) {
+    if (v == 0) { out[k] = '0'; return k + 1; }
+    char[] dig = new char[16];
+    s32 n = 0;
+    while (v > 0) {
+        u64 d = v % 16;
+        if (d < 10) dig[n] = (char)('0' + (s32)d);
+        else dig[n] = (char)('a' + (s32)d - 10);
+        n = n + 1;
+        v = v / 16;
+    }
+    s32 j = n - 1;
+    while (j >= 0) { out[k] = dig[j]; k = k + 1; j = j - 1; }
+    return k;
+}
+
+/* ---------------- 缓冲的 HTTP 连接 ---------------- */
+
+/* 一条 HTTP 连接上的缓冲读写
+ *
+ * 请求头与 body 从同一块读缓冲里切：一次 recv 读满、按行扫描、body 接着切出来
+ * 按字节 recv 会把每个字节变成一次系统调用（1 KiB 的请求 = 1000+ 次）
+ *
+ * body 以「指针 + 长度」暴露（bodyPtr / bodyLen）：回显、转发、写文件都不必再拷一份
+ * 单次请求的 body 必须装进缓冲（超出返回 -EMSGSIZE）；rcap 由调用方给 */
+public class HttpConn {
+    public TcpConn* conn;
+    public HttpRequest req;      /* 最近一次 readRequest 解析出的请求 */
+    self char[] rbuf;
+    self s32 rcap;
+    self s32 rpos;       /* 已消费位置 */
+    self s32 rlen;       /* 缓冲里已有的字节 */
+    self s32 bpos;       /* 当前请求 body 的起点 */
+    self s32 blen;
+    self bool closed;
+    public bool keepAlive;   /* 写响应时发 Connection: keep-alive（由调用方按 req.wantsKeepAlive() 设） */
+
+    public HttpConn(TcpConn* c, s32 capacity) {
+        this.conn = c;
+        this.req = new HttpRequest();
+        s32 n = capacity;
+        if (n < 1024) n = 1024;
+        this.rcap = n;
+        this.rbuf = new char[n];
+        this.rpos = 0;
+        this.rlen = 0;
+        this.bpos = 0;
+        this.blen = 0;
+        this.closed = false;
+        this.keepAlive = false;
+    }
+
+    public bool eof() { return this.closed; }
+
+    public s32 bodyLen() { return this.blen; }
+
+    public u8* bodyPtr() { return (u8*)&this.rbuf[this.bpos]; }
+
+    /* 缓冲里还有没消费的字节（HTTP pipelining） */
+    public bool hasPending() { return this.rlen > this.rpos; }
+
+    /* 读一个完整请求（解析结果在 this.req）
+     * 返回 body 字节数（GET 这类无 body 的请求是 0）/ -errno
+     * 0 同时表示「对端关闭」与「空 body」：配合 eof() 区分 —— 收到整段请求后 eof() 为 false */
+    public s64 readRequest() {
+        this.blen = 0;
+        this.compact();
+        s32 scan = 0;
+        while (true) {
+            s32 he = this.findEmptyLine(scan);
+            if (he >= 0) {
+                s32 headLen = he + 4;
+                HttpRequest r = parseRequest(this.rbuf, headLen);
+                if (r == null) return -22;
+                this.req = r;
+                this.rpos = headLen;
+                /* Expect: 100-continue：客户端在等 100 才发 body（body 非空时才回） */
+                if (this.req.expectContinue && this.req.contentLength > 0) {
+                    char[] cont = "HTTP/1.1 100 Continue\r\n\r\n";
+                    s32 cl = arrLen(cont);
+                    u8[] cb = new u8[cl];
+                    s32 ci = 0;
+                    while (ci < cl) { cb[ci] = (u8)cont[ci]; ci = ci + 1; }
+                    s64 cw = (*this.conn).send(cb, (s64)cl);
+                    if (isErr(cw)) return cw;
+                }
+                if (this.req.chunked) {
+                    /* 分块请求体：读到结束块（0 长度）后再原地解帧 */
+                    s32 guard = 0;
+                    while (guard < 4096) {
+                        s32 b0 = this.rpos;
+                        s32 e = b0;
+                        while (e + 1 < this.rlen && !(this.rbuf[e] == '\r' && this.rbuf[e + 1] == '\n')) e = e + 1;
+                        if (e + 1 >= this.rlen) {
+                            s64 n0 = this.fill();
+                            if (n0 < 0) return n0;
+                            if (n0 == 0) break;
+                            guard = guard + 1;
+                            continue;
+                        }
+                        u64 size = 0;
+                        s32 q = b0;
+                        bool any = false;
+                        while (q < e) {
+                            s32 d = hexDigit(this.rbuf[q]);
+                            if (d < 0) break;
+                            size = size * 16 + (u64)d;
+                            any = true;
+                            q = q + 1;
+                        }
+                        if (!any) return -22;
+                        this.rpos = e + 2;
+                        if (size == 0) break;
+                        while (this.rlen - this.rpos < (s32)size + 2) {
+                            s64 n1 = this.fill();
+                            if (n1 < 0) return n1;
+                            if (n1 == 0) break;
+                        }
+                        if (this.rlen - this.rpos < (s32)size + 2) break;
+                        this.rpos = this.rpos + (s32)size + 2;
+                        guard = guard + 1;
+                    }
+                    /* 解帧：从 headLen 到 rpos 的原始 body → 就地解包 */
+                    s32 dn = httpDechunk(this.rbuf, headLen, this.rpos, this.rbuf, headLen);
+                    if (dn < 0) return -22;
+                    this.bpos = headLen;
+                    this.blen = dn;
+                    return (s64)dn;
+                }
+                s32 need = this.req.contentLength;
+                if (need < 0) need = 0;
+                if (need > this.rcap - headLen) return -90;      /* EMSGSIZE：body 超过缓冲 */
+                while (this.rlen - this.rpos < need) {
+                    s64 n = this.fill();
+                    if (n < 0) return n;
+                    if (n == 0) break;
+                }
+                s32 avail = this.rlen - this.rpos;
+                if (avail > need) avail = need;
+                this.bpos = this.rpos;
+                this.blen = avail;
+                this.rpos = this.rpos + avail;
+                return (s64)avail;
+            }
+            scan = this.rlen - 3;
+            if (scan < 0) scan = 0;
+            if (this.rlen >= this.rcap) return -90;      /* EMSGSIZE：请求头装不进缓冲 */
+            s64 n = this.fill();
+            if (n < 0) return n;
+            if (n == 0) return 0;
+        }
+    }
+
+    /* 发完整响应（body 来自缓冲视图，不拷贝）→ 已发字节 / -errno */
+    public s64 writePtr(s32 status, u8* body, s32 n) {
+        u8[] head = responseHead(status, n, this.keepAlive);
+        s64 h = (*this.conn).send(head, (s64)arrLenU8(head));
+        if (isErr(h)) return h;
+        if (n <= 0) return h;
+        s64 b = (*this.conn).sendPtr(body, (s64)n);
+        if (isErr(b)) return b;
+        return h + b;
+    }
+
+    public s64 writeResponse(s32 status, u8[] body, s32 n) {
+        return this.writePtr(status, &body[0], n);
+    }
+
+    public s64 writeText(s32 status, char[] text) {
+        return this.writePtr(status, (u8*)&text[0], arrLen(text));
+    }
+
+    /* HEAD 响应：写头（带 Content-Length）但不发 body */
+    public s64 writeHeadOnly(s32 status, s32 contentLength) {
+        u8[] head = responseHead(status, contentLength, this.keepAlive);
+        return (*this.conn).send(head, (s64)arrLenU8(head));
+    }
+
+    /* ---- 分块传输（chunked）：长度未知时逐块写 ---- */
+
+    /* 先发分块响应头（不带 Content-Length） */
+    public s64 writeChunkedHead(s32 status) {
+        u8[] head = responseHeadChunked(status, this.keepAlive);
+        return (*this.conn).send(head, (s64)arrLenU8(head));
+    }
+
+    /* 发一块：16 进制长度 + CRLF + 数据 + CRLF */
+    public s64 writeChunk(u8* body, s32 n) {
+        if (n <= 0) return 0;
+        char[] tmp = new char[16];
+        s32 k = putHex(tmp, 0, (u64)n);
+        tmp[k] = '\r';
+        tmp[k + 1] = '\n';
+        k = k + 2;
+        u8[] head = new u8[k];
+        s32 i = 0;
+        while (i < k) { head[i] = (u8)tmp[i]; i = i + 1; }
+        s64 w = (*this.conn).send(head, (s64)k);
+        if (isErr(w)) return w;
+        s64 b = (*this.conn).sendPtr(body, (s64)n);
+        if (isErr(b)) return b;
+        u8[] crlf = new u8[2];
+        crlf[0] = 13;
+        crlf[1] = 10;
+        s64 e = (*this.conn).send(crlf, 2);
+        if (isErr(e)) return e;
+        return w + b + e;
+    }
+
+    /* 结束分块：0 长度块 + 空行 */
+    public s64 writeChunkEnd() {
+        u8[] end = new u8[5];
+        end[0] = '0';
+        end[1] = 13;
+        end[2] = 10;
+        end[3] = 13;
+        end[4] = 10;
+        return (*this.conn).send(end, 5);
+    }
+
+    /* 用掉 rpos 之前的字节 */
+    /* 把 rpos 之前的字节搬到缓冲头部 */
+    private void compact() {
+        if (this.rpos <= 0) return;
+        s32 keep = this.rlen - this.rpos;
+        s32 i = 0;
+        while (i < keep) { this.rbuf[i] = this.rbuf[this.rpos + i]; i = i + 1; }
+        this.rlen = keep;
+        this.rpos = 0;
+    }
+
+    /* 从连接读一次到缓冲尾部 → 新读字节 / 0 = 对端关闭 / -errno */
+    public s64 fill() {
+        this.compact();
+        if (this.rlen >= this.rcap) return -90;                  /* 缓冲满：请求头过大 */
+        s64 r = (*this.conn).recvPtr((u8*)&this.rbuf[this.rlen], (s64)(this.rcap - this.rlen));
+        if (r <= 0) {
+            if (r == 0) this.closed = true;
+            return r;
+        }
+        this.rlen = this.rlen + (s32)r;
+        return r;
+    }
+
+    /* 在 [from, rlen) 找 \r\n\r\n，返回 \r 的下标 / -1 */
+    private s32 findEmptyLine(s32 from) {
+        s32 i = from;
+        while (i + 3 < this.rlen) {
+            if (this.rbuf[i] == '\r' && this.rbuf[i + 1] == '\n' &&
+                this.rbuf[i + 2] == '\r' && this.rbuf[i + 3] == '\n') return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+}
+
+/* ---------------- HTTP 客户端（阻塞、Content-Length / chunked） ---------------- */
+
+/* 解 chunked body（buf[start, end) 是完整的、以 0 块结尾的 body）→ 解出字节数 / -1 */
+public s32 httpDechunk(char[] buf, s32 start, s32 end, char[] out, s32 outOff) {
+    s32 p = start;
+    s32 w = 0;
+    s32 guard = 0;
+    while (p < end && guard < 65536) {
+        s32 e = p;
+        while (e + 1 < end && !(buf[e] == '\r' && buf[e + 1] == '\n')) e = e + 1;
+        if (e + 1 >= end) return -1;
+        u64 size = 0;
+        s32 q = p;
+        bool any = false;
+        while (q < e) {
+            s32 d = hexDigit(buf[q]);
+            if (d < 0) break;
+            size = size * 16 + (u64)d;
+            any = true;
+            q = q + 1;
+        }
+        if (!any) return -1;
+        p = e + 2;
+        if (size == 0) break;
+        if ((s32)size > end - p) return -1;
+        s32 i = 0;
+        while (i < (s32)size) { out[outOff + w] = buf[p + i]; w = w + 1; i = i + 1; }
+        p = p + (s32)size + 2;
+        guard = guard + 1;
+    }
+    return w;
+}
+
+/* 一个完整响应（body 整段读进内存） */
+public class HttpResponse {
+    public s32 status;
+    public bool chunked;        /* 响应是 Transfer-Encoding: chunked */
+    public s32 contentLength;   /* 定长时是头里的值；chunked 为 -1 */
+    public s32 headerCount;
+    public u8[] body;
+    public s32 bodyLen;
+
+    public HttpResponse() {
+        s32 zero = 0;
+        this.status = 0;
+        this.chunked = false;
+        this.contentLength = -1;
+        this.headerCount = 0;
+        this.body = new u8[zero];
+        this.bodyLen = 0;
+    }
+}
+
+/* ---------------- 响应扫描（增量，非阻塞客户端用） ---------------- */
+
+/* 在缓冲区上扫描一个响应：0 = 还不够 / 1 = 完整 / -1 = 格式错 / -2 = chunked（本扫描器不支持）
+ * 只认 Content-Length 定长 body；扫描成功后 status / bodyStart / bodyLen 可用 */
+public class HttpScan {
+    public s32 status;
+    public s32 bodyStart;
+    public s32 bodyLen;
+    public s32 contentLength;
+    public bool chunked;     /* 响应是 Transfer-Encoding: chunked */
+    public s32 state;        /* 0 未完成 / 1 完成 / -1 错 */
+
+    public HttpScan() {
+        this.status = 0;
+        this.bodyStart = 0;
+        this.bodyLen = 0;
+        this.contentLength = -1;
+        this.chunked = false;
+        this.state = 0;
+    }
+
+    public s32 scan(char[] buf, s32 len) {
+        this.state = 0;
+        /* 找头结束 */
+        s32 headEnd = -1;
+        s32 i = 0;
+        while (i + 3 < len) {
+            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+                headEnd = i;
+                break;
+            }
+            i = i + 1;
+        }
+        if (headEnd < 0) return 0;
+        s32 headLen = headEnd + 4;
+
+        /* 状态行 "HTTP/1.x NNN" */
+        s32 sp = -1;
+        i = 0;
+        while (i < headEnd) {
+            if (buf[i] == ' ') { sp = i; break; }
+            i = i + 1;
+        }
+        if (sp < 0 || sp + 4 > headEnd) { this.state = -1; return -1; }
+        s32 v = 0;
+        s32 k = sp + 1;
+        s32 n = 0;
+        while (k < headEnd && n < 3) {
+            if (buf[k] < '0' || buf[k] > '9') { this.state = -1; return -1; }
+            v = v * 10 + (s32)(buf[k] - '0');
+            k = k + 1;
+            n = n + 1;
+        }
+        this.status = v;
+
+        /* 头：Content-Length / Transfer-Encoding */
+        s32 cl = -1;
+        bool chunked = false;
+        s32 p = headLen == 0 ? 0 : 0;
+        /* 状态行之后从第一个 CRLF 后面开始 */
+        i = 0;
+        while (i < headEnd && !(buf[i] == '\r' && buf[i + 1] == '\n')) i = i + 1;
+        p = i + 2;
+        while (p < headEnd) {
+            s32 e = p;
+            while (e < headEnd && !(buf[e] == '\r' && buf[e + 1] == '\n')) e = e + 1;
+            if (e == p) break;
+            char[] clName = "content-length:";
+            char[] teName = "transfer-encoding:";
+            if (startsWithIgnoreCase(buf, p, e - p, clName)) {
+                s32 c = p;
+                while (c < e && buf[c] != ':') c = c + 1;
+                c = c + 1;
+                while (c < e && buf[c] == ' ') c = c + 1;
+                s32 val = 0;
+                while (c < e && buf[c] >= '0' && buf[c] <= '9') { val = val * 10 + (s32)(buf[c] - '0'); c = c + 1; }
+                cl = val;
+            } else if (startsWithIgnoreCase(buf, p, e - p, teName)) {
+                s32 c2 = p;
+                while (c2 < e && buf[c2] != ':') c2 = c2 + 1;
+                c2 = c2 + 1;
+                while (c2 < e && buf[c2] == ' ') c2 = c2 + 1;
+                if (startsWithIgnoreCase(buf, c2, e - c2, "chunked")) chunked = true;
+            }
+            p = e + 2;
+        }
+        this.chunked = chunked;
+        this.contentLength = cl;
+        if (chunked) {
+            /* 逐块找结束块：每块 = 16 进制长度行 + 数据 + CRLF */
+            s32 p2 = headLen;
+            s32 guard = 0;
+            while (guard < 4096) {
+                s32 e2 = p2;
+                while (e2 + 1 < len && !(buf[e2] == '\r' && buf[e2 + 1] == '\n')) e2 = e2 + 1;
+                if (e2 + 1 >= len) return 0;
+                u64 size = 0;
+                s32 q = p2;
+                bool any = false;
+                while (q < e2) {
+                    s32 d = hexDigit(buf[q]);
+                    if (d < 0) break;
+                    size = size * 16 + (u64)d;
+                    any = true;
+                    q = q + 1;
+                }
+                if (!any) { this.state = -1; return -1; }
+                p2 = e2 + 2;
+                if (size == 0) {
+                    /* 结束块之后是空行（允许 trailer，按空行为界） */
+                    s32 e3 = p2;
+                    while (e3 + 1 < len && !(buf[e3] == '\r' && buf[e3 + 1] == '\n')) e3 = e3 + 1;
+                    if (e3 + 1 >= len) return 0;
+                    this.bodyStart = headLen;
+                    this.bodyLen = p2 - headLen;
+                    this.state = 1;
+                    return 1;
+                }
+                if ((s32)size > len - p2) return 0;
+                p2 = p2 + (s32)size + 2;
+                if (p2 > len) return 0;
+                guard = guard + 1;
+            }
+            this.state = -1;
+            return -1;
+        }
+        this.bodyStart = headLen;
+        if (cl < 0) {
+            /* 没有 Content-Length 也没有 chunked：读到对端关闭才算完整，扫描器不知道长度 */
+            this.bodyLen = len - headLen;
+            this.state = 0;
+            return 0;
+        }
+        this.bodyLen = cl;
+        if (len - headLen < cl) return 0;
+        this.state = 1;
+        return 1;
+    }
+}
+
+/* ---------------- 非阻塞 HTTP 取回（事件循环上跑） ---------------- */
+
+/* 事件转发：this 不能按值移动进循环，所以用一个持指针的 handler 代注册 */
+class FetchIo implements PollHandler {
+    self AsyncFetch* f;
+    public FetchIo(AsyncFetch* ff) { this.f = ff; }
+    public bool onReady(s32 fd, s16 revents) { return (*this.f).onReady(fd, revents); }
+}
+
+/* 取回超时回调：持获取器指针（计时器所有权在循环里） */
+class FetchTimeout implements TimerHandler {
+    self AsyncFetch* f;
+    public FetchTimeout(AsyncFetch* ff) { this.f = ff; }
+    public void onTimer() { (*this.f).onTimeout(); }
+}
+
+/* 非阻塞 GET：连接中 → 发请求 → 读响应，全部在 PollLoop 里推进
+ *
+ * 用法：
+ *   AsyncFetch f = new AsyncFetch(8192, 3000);
+ *   f.start(&loop, addrLoopback(8080), "/health");
+ *   while (loop.size() > 0) loop.runOnce(1000);
+ *   if (f.ok()) { f.status(); f.bodyPtr(); f.bodyLen(); }
+ *
+ * 只支持 Content-Length 定长响应（chunked 会让 fail()，见 HttpScan） */
+public class AsyncFetch implements PollHandler {
+    self TcpConn conn;
+    self PollLoop* loop;
+    self char[] rbuf;
+    self s32 rcap;
+    self s32 rlen;
+    self u8[] req;
+    self s32 reqLen;
+    self s32 reqPos;
+    self HttpScan scan;
+    self s32 state;          /* 0 = 连接中；1 = 发请求；2 = 读响应；3 = 完成；4 = 失败 */
+    self s32 timeoutMs;
+    self s32 timerId;
+    self s32 err;
+
+    public AsyncFetch(s32 capacity, s32 timeoutMs) {
+        this.conn = new TcpConn();
+        s32 n = capacity;
+        if (n < 1024) n = 1024;
+        this.rcap = n;
+        this.rbuf = new char[n];
+        this.rlen = 0;
+        s32 z = 0;
+        this.req = new u8[z];
+        this.reqLen = 0;
+        this.reqPos = 0;
+        this.scan = new HttpScan();
+        this.state = 0;
+        this.timeoutMs = timeoutMs;
+        this.timerId = 0;
+        this.err = 0;
+        this.loop = null;
+    }
+
+    public bool done() { return this.state == 3; }
+    public bool failed() { return this.state == 4; }
+    public s32 status() { return this.scan.status; }
+    public s32 bodyLen() { return this.scan.bodyLen; }
+    public u8* bodyPtr() { return (u8*)&this.rbuf[this.scan.bodyStart]; }
+    public s32 errorCode() { return this.err; }
+
+    /* 发起：建 socket、非阻塞连接、挂进循环 → 0 / -errno */
+    public s64 start(PollLoop* loop, SockAddr target, char[] path) {
+        this.loop = loop;
+        s64 r = this.conn.connectNonBlocking(target);
+        if (isErr(r)) { this.state = 4; this.err = (s32)(-r); return r; }
+
+        /* 请求报文先组好，连上就发 */
+        char[] tmp = new char[512];
+        s32 k = 0;
+        k = putText(tmp, k, "GET ");
+        k = putText(tmp, k, path);
+        k = putText(tmp, k, " HTTP/1.1\r\nHost: mortise\r\nConnection: close\r\n\r\n");
+        this.req = new u8[k];
+        s32 i = 0;
+        while (i < k) { this.req[i] = (u8)tmp[i]; i = i + 1; }
+        this.reqLen = k;
+        this.reqPos = 0;
+
+        if (r == 0) this.state = 1; else this.state = 0;
+        if (!(*loop).watch(this.conn.fd, this.sockEvents(), new FetchIo((AsyncFetch*)this))) {
+            this.state = 4;
+            return -1;
+        }
+        this.timerId = (*loop).after(this.timeoutMs, new FetchTimeout((AsyncFetch*)this));
+        return 0;
+    }
+
+    /* 超时到期：关连接、标记失败 */
+    public void onTimeout() {
+        this.timerId = 0;
+        if (this.state == 3 || this.state == 4) return;
+        this.state = 4;
+        this.err = 110;                       /* ETIMEDOUT */
+        if (this.conn.isOpen()) {
+            (*this.loop).close(this.conn.fd);
+            this.conn.close();
+        }
+    }
+
+    public bool onReady(s32 fd, s16 revents) {
+        if ((revents & (POLLHUP() | POLLERR())) != 0) return this.fail();
+        if (this.state == 0) {
+            s64 c = this.conn.connectCheck();
+            if (isErr(c)) { this.err = (s32)(-c); this.state = 4; return this.abandon(); }
+            this.state = 1;
+        }
+        if (this.state == 1) {
+            if (this.reqPos < this.reqLen) {
+                s64 w = this.conn.sendPtr(&this.req[this.reqPos], (s64)(this.reqLen - this.reqPos));
+                if (isErr(w)) { this.err = (s32)(-w); this.state = 4; return this.abandon(); }
+                this.reqPos = this.reqPos + (s32)w;
+            }
+            if (this.reqPos < this.reqLen) {
+                (*this.loop).setEvents(fd, POLLOUT());
+                return true;
+            }
+            this.state = 2;
+            (*this.loop).setEvents(fd, POLLIN());
+        }
+        /* 读响应 */
+        s32 guard = 0;
+        while (this.state == 2 && guard < 32) {
+            if (this.rlen >= this.rcap) { this.err = 90; this.state = 4; return this.abandon(); }
+            s64 g = this.conn.recvPtr((u8*)&this.rbuf[this.rlen], (s64)(this.rcap - this.rlen));
+            if (isErr(g)) {
+                s32 e = errnoOf(g);
+                if (e == EAGAIN()) return true;        /* 等下一轮 */
+                this.err = e;
+                this.state = 4;
+                return this.abandon();
+            }
+            if (g == 0) {
+                /* 对端关闭：没有定长 body 的响应到这里也算完整 */
+                s32 st = this.scan.scan(this.rbuf, this.rlen);
+                if (st == 1) { this.finish(); return false; }
+                if (this.rlen > 0 && this.scan.contentLength < 0) {
+                    this.scan.bodyLen = this.scan.bodyStart > 0 ? this.rlen - this.scan.bodyStart : 0;
+                    this.finish();
+                    return false;
+                }
+                this.err = 104;                        /* ECONNRESET */
+                this.state = 4;
+                return this.abandon();
+            }
+            this.rlen = this.rlen + (s32)g;
+            s32 st = this.scan.scan(this.rbuf, this.rlen);
+            if (st == 1) { this.finish(); return false; }
+            if (st < 0) {
+                this.err = 94;                          /* EBADMSG */
+                this.state = 4;
+                return this.abandon();
+            }
+            guard = guard + 1;
+        }
+        return true;
+    }
+
+    private s16 sockEvents() {
+        if (this.state == 0 || this.state == 1) return POLLOUT();
+        return POLLIN();
+    }
+
+    private void finish() {
+        /* chunked：原地解包（去掉块框架后长度只会变小，读写不重叠） */
+        if (this.scan.chunked) {
+            s32 dn = httpDechunk(this.rbuf, this.scan.bodyStart, this.scan.bodyStart + this.scan.bodyLen, this.rbuf, this.scan.bodyStart);
+            if (dn < 0) { this.err = 94; this.state = 4; return; }
+            this.scan.bodyLen = dn;
+        }
+        this.state = 3;
+        if (this.timerId > 0) { (*this.loop).cancelTimer(this.timerId); this.timerId = 0; }
+        (*this.loop).close(this.conn.fd);
+        this.conn.close();
+    }
+
+    private bool abandon() {
+        if (this.timerId > 0) { (*this.loop).cancelTimer(this.timerId); this.timerId = 0; }
+        if (this.conn.isOpen()) {
+            (*this.loop).close(this.conn.fd);
+            this.conn.close();
+        }
+        return false;
+    }
+
+    private bool fail() { this.err = 104; this.state = 4; return this.abandon(); }
+}
+
+/* 阻塞式 HTTP/1.x 客户端：连上 → 发一个请求 → 读完响应
+ *
+ * 支持 Content-Length 与 Transfer-Encoding: chunked 两种 body
+ * 不做重定向/认证/TLS/连接池；响应体整段放进 HttpResponse.body（调用方拥有） */
+public class HttpClient {
+    public TcpConn conn;
+    self char[] buf;
+    self usize cap;
+    self s32 pos;      /* 已消费 */
+    self usize len;    /* 已有 */
+    public SockAddr target;   /* 上次 connect 的目标（重连用） */
+    self s32 timeout;
+    self bool haveTarget;
+
+    public HttpClient(s32 capacity) {
+        this.conn = new TcpConn();
+        s32 n = capacity;
+        if (n < 1024) n = 1024;
+        this.cap = n;
+        this.buf = new char[n];
+        this.pos = 0;
+        this.len = 0;
+        this.target = new SockAddr();
+        this.timeout = 2000;
+        this.haveTarget = false;
+    }
+
+    /* 建连（顺带设收发超时）→ 0 / -errno */
+    public s64 connect(SockAddr to, s32 timeoutMs) {
+        /* connect 按值收地址（会 move）：先把目标记下来 */
+        this.target.ip = to.ip;
+        this.target.port = to.port;
+        this.timeout = timeoutMs;
+        this.haveTarget = true;
+        s64 r = this.conn.connect(to);
+        if (isErr(r)) return r;
+        this.conn.setRecvTimeout(timeoutMs);
+        this.conn.setSendTimeout(timeoutMs);
+        this.pos = 0;
+        this.len = 0;
+        return 0;
+    }
+
+    /* 重连到上次 connect 的目标（keep-alive 连接被对端关掉后重试用）→ 0 / -errno */
+    public s64 reconnect() {
+        if (!this.haveTarget) return -107;
+        this.conn.close();
+        this.pos = 0;
+        this.len = 0;
+        s64 r = this.conn.connect(this.target);
+        if (isErr(r)) return r;
+        this.conn.setRecvTimeout(this.timeout);
+        this.conn.setSendTimeout(this.timeout);
+        return 0;
+    }
+
+    /* 发一个请求并读响应；连接已被对端关闭时自动重连重试一次 → HttpResponse / null */
+    public HttpResponse exchange(char[] method, char[] path, u8* body, s32 n) {
+        if (isErr(this.sendRequest(method, path, body, n))) {
+            if (isErr(this.reconnect())) return null;
+            if (isErr(this.sendRequest(method, path, body, n))) return null;
+        }
+        HttpResponse r = this.readResponse();
+        if (r != null) return r;
+        /* 读失败（对端已关 keep-alive 连接）：重连再来一次 */
+        if (isErr(this.reconnect())) return null;
+        if (isErr(this.sendRequest(method, path, body, n))) return null;
+        return this.readResponse();
+    }
+
+    public void close() { this.conn.close(); }
+
+    /* 发请求（请求行 + Host + Content-Length + Connection: keep-alive）→ 0 / -errno */
+    public s64 sendRequest(char[] method, char[] path, u8* body, s32 n) {
+        char[] tmp = new char[512];
+        s32 k = 0;
+        k = putText(tmp, k, method);
+        k = putText(tmp, k, " ");
+        k = putText(tmp, k, path);
+        k = putText(tmp, k, " HTTP/1.1\r\nHost: mortise\r\nConnection: keep-alive\r\nContent-Length: ");
+        k = putInt(tmp, k, (s64)n);
+        k = putText(tmp, k, "\r\n\r\n");
+        u8[] head = new u8[k];
+        s32 i = 0;
+        while (i < k) { head[i] = (u8)tmp[i]; i = i + 1; }
+        s64 w = this.conn.send(head, (s64)k);
+        if (isErr(w)) return w;
+        if (n > 0) {
+            s64 b = this.conn.sendPtr(body, (s64)n);
+            if (isErr(b)) return b;
+        }
+        return 0;
+    }
+
+    /* 读一个响应 → 响应对象 / null（IO 或格式错误） */
+    public HttpResponse readResponse() {
+        s32 headEnd = -1;
+        s32 guard = 0;
+        while (headEnd < 0 && guard < 64) {
+            headEnd = this.findHeadEnd();
+            if (headEnd >= 0) break;
+            s64 r = this.fill();
+            if (r <= 0) return null;
+            guard = guard + 1;
+        }
+        if (headEnd < 0) return null;
+
+        /* 状态行 + 头解析（只看 status / Content-Length / Transfer-Encoding） */
+        s32 headLen = headEnd + 4;
+        HttpResponse resp = new HttpResponse();
+        s32 st = this.parseStatus(headLen);
+        if (st < 0) return null;
+        resp.status = st;
+        s32 cl = -1;
+        bool chunked = false;
+        s32 hc = 0;
+        s32 p = this.lineAfterStatus(headLen);
+        while (p >= 0 && p < headLen - 2) {
+            s32 e = this.findCrlf(p, headLen);
+            if (e < 0 || e == p) break;
+            hc = hc + 1;
+            char[] clName = "content-length:";
+            char[] teName = "transfer-encoding:";
+            if (startsWithIgnoreCase(this.buf, p, e - p, clName)) {
+                s32 c = p;
+                while (c < e && this.buf[c] != ':') c = c + 1;
+                c = c + 1;
+                while (c < e && this.buf[c] == ' ') c = c + 1;
+                s32 v = 0;
+                while (c < e && this.buf[c] >= '0' && this.buf[c] <= '9') {
+                    v = v * 10 + (s32)(this.buf[c] - '0');
+                    c = c + 1;
+                }
+                cl = v;
+            } else if (startsWithIgnoreCase(this.buf, p, e - p, teName)) {
+                s32 c2 = p;
+                while (c2 < e && this.buf[c2] != ':') c2 = c2 + 1;
+                c2 = c2 + 1;
+                while (c2 < e && this.buf[c2] == ' ') c2 = c2 + 1;
+                if (startsWithIgnoreCase(this.buf, c2, e - c2, "chunked")) chunked = true;
+            }
+            p = e + 2;
+        }
+        resp.headerCount = hc;
+        resp.chunked = chunked;
+        resp.contentLength = cl;
+        this.pos = headLen;
+
+        if (chunked) {
+            if (!this.readChunkedBody(resp)) return null;
+        } else if (cl > 0) {
+            if (!this.readFixedBody(resp, cl)) return null;
+        }
+        return resp;
+    }
+
+    /* ---- 读缓冲 ---- */
+
+    private s64 fill() {
+        this.compact();
+        if (this.len >= this.cap) return -90;
+        s64 r = this.conn.recvPtr((u8*)&this.buf[this.len], (s64)(this.cap - this.len));
+        if (r <= 0) return r;
+        this.len = this.len + (s32)r;
+        return r;
+    }
+
+    private void compact() {
+        if (this.pos <= 0) return;
+        s32 keep = this.len - this.pos;
+        s32 i = 0;
+        while (i < keep) { this.buf[i] = this.buf[this.pos + i]; i = i + 1; }
+        this.len = keep;
+        this.pos = 0;
+    }
+
+    /* 保证缓冲里有 need 字节（相对 pos）；返回可用字节数（< need 表示对端关闭） */
+    private s32 ensure(s32 need) {
+        s32 guard = 0;
+        while (this.len - this.pos < need && guard < 64) {
+            s64 r = this.fill();
+            if (r <= 0) break;
+            guard = guard + 1;
+        }
+        return this.len - this.pos;
+    }
+
+    private s32 findHeadEnd() {
+        s32 i = this.pos;
+        while (i + 3 < this.len) {
+            if (this.buf[i] == '\r' && this.buf[i + 1] == '\n' &&
+                this.buf[i + 2] == '\r' && this.buf[i + 3] == '\n') return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private s32 findCrlf(s32 from, s32 to) {
+        s32 i = from;
+        while (i + 1 < to) {
+            if (this.buf[i] == '\r' && this.buf[i + 1] == '\n') return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /* "HTTP/1.x 200 ..." → 200；格式不对 -1 */
+    private s32 parseStatus(s32 headLen) {
+        s32 i = this.pos;
+        s32 sp = -1;
+        while (i < headLen) {
+            if (this.buf[i] == ' ') { sp = i; break; }
+            i = i + 1;
+        }
+        if (sp < 0 || sp + 4 > headLen) return -1;
+        s32 v = 0;
+        s32 k = sp + 1;
+        s32 n = 0;
+        while (k < headLen && n < 3) {
+            if (this.buf[k] < '0' || this.buf[k] > '9') return -1;
+            v = v * 10 + (s32)(this.buf[k] - '0');
+            k = k + 1;
+            n = n + 1;
+        }
+        return v;
+    }
+
+    /* 状态行之后第一个头行的起点 */
+    private s32 lineAfterStatus(s32 headLen) {
+        s32 e = this.findCrlf(this.pos, headLen);
+        if (e < 0) return -1;
+        return e + 2;
+    }
+
+    /* 定长 body：读满 n 字节 */
+    private bool readFixedBody(HttpResponse& resp, s32 n) {
+        u8[] out = new u8[n];
+        s32 got = 0;
+        while (got < n) {
+            s32 avail = this.ensure(n - got);
+            if (avail <= 0) return false;
+            s32 take = n - got;
+            if (take > avail) take = avail;
+            s32 i = 0;
+            while (i < take) { out[got + i] = (u8)this.buf[this.pos + i]; i = i + 1; }
+            this.pos = this.pos + take;
+            got = got + take;
+        }
+        resp.body = out;
+        resp.bodyLen = n;
+        return true;
+    }
+
+    /* chunked body：逐块取，边读边拼 */
+    private bool readChunkedBody(HttpResponse& resp) {
+        s32 capOut = 1024;
+        u8[] out = new u8[capOut];
+        s32 outLen = 0;
+        while (true) {
+            s32 size = this.readChunkSize();
+            if (size < 0) return false;
+            if (size == 0) {
+                /* 结束块：跳过 trailer 直到空行 */
+                this.skipTrailers();
+                break;
+            }
+            s32 got = 0;
+            while (got < size) {
+                s32 avail = this.ensure(size - got);
+                if (avail <= 0) return false;
+                s32 take = size - got;
+                if (take > avail) take = avail;
+                if (outLen + take > capOut) {
+                    while (outLen + take > capOut) capOut = capOut * 2;
+                    u8[] bigger = new u8[capOut];
+                    s32 i = 0;
+                    while (i < outLen) { bigger[i] = out[i]; i = i + 1; }
+                    out = bigger;
+                }
+                s32 i = 0;
+                while (i < take) { out[outLen + i] = (u8)this.buf[this.pos + i]; i = i + 1; }
+                outLen = outLen + take;
+                this.pos = this.pos + take;
+                got = got + take;
+            }
+            /* 每块后面的 CRLF */
+            if (this.ensure(2) < 2) return false;
+            this.pos = this.pos + 2;
+        }
+        resp.body = out;
+        resp.bodyLen = outLen;
+        return true;
+    }
+
+    /* 读一块的长度行（16 进制 + CRLF），返回长度 / -1 */
+    private s32 readChunkSize() {
+        s32 guard = 0;
+        s32 e = -1;
+        while (guard < 64) {
+            e = this.findCrlf(this.pos, this.len);
+            if (e >= 0) break;
+            s64 r = this.fill();
+            if (r <= 0) return -1;
+            guard = guard + 1;
+        }
+        if (e < 0) return -1;
+        u64 v = 0;
+        s32 i = this.pos;
+        bool any = false;
+        while (i < e) {
+            s32 d = hexDigit(this.buf[i]);
+            if (d < 0) break;
+            v = v * 16 + (u64)d;
+            any = true;
+            i = i + 1;
+        }
+        if (!any) return -1;
+        this.pos = e + 2;
+        return (s32)v;
+    }
+
+    private void skipTrailers() {
+        s32 guard = 0;
+        while (guard < 64) {
+            s32 e = this.findCrlf(this.pos, this.len);
+            if (e < 0) {
+                s64 r = this.fill();
+                if (r <= 0) return;
+                guard = guard + 1;
+                continue;
+            }
+            bool empty = (e == this.pos);
+            this.pos = e + 2;
+            if (empty) return;
+            guard = guard + 1;
+        }
+    }
+}
+
+/* 16 进制字符 → 数值 / -1 */
+private s32 hexDigit(char c) {
+    if (c >= '0' && c <= '9') return (s32)(c - '0');
+    if (c >= 'a' && c <= 'f') return (s32)(c - 'a') + 10;
+    if (c >= 'A' && c <= 'F') return (s32)(c - 'A') + 10;
+    return -1;
+}
+
+/* 发一个完整响应（头 + body）→ 已发字节 / -errno */
+public s64 writeResponse(TcpConn& c, s32 status, u8[] body, s32 bodyLen) {
+    u8[] head = responseHead(status, bodyLen);
+    s32 headLen = 0;
+    foreach (u8 b in head) { headLen = headLen + 1; }
+    s64 w1 = c.send(head, (s64)headLen);
+    if (isErr(w1)) return w1;
+    if (bodyLen > 0) {
+        s64 w2 = c.send(body, (s64)bodyLen);
+        if (isErr(w2)) return w2;
+        return w1 + w2;
+    }
+    return w1;
+}
+
+/* 便捷：直接把 char[] 当文本 body 发出去 */
+public s64 writeText(TcpConn& c, s32 status, char[] text) {
+    s32 n = arrLen(text);
+    u8[] body = new u8[n];
+    s32 i = 0;
+    while (i < n) { body[i] = (u8)text[i]; i = i + 1; }
+    return writeResponse(c, status, body, n);
+}

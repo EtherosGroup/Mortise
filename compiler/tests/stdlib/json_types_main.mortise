@@ -1,0 +1,91 @@
+/* mortise.data.jsondom：string/number/int/float/exp/bool/null 六类取值与类型不符回退 */
+package demo.jsontypes;
+
+import mortise.data.jsondom::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (lengthOf(a) != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < lengthOf(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    char[] src = "{\"s\":\"text\",\"empty\":\"\",\"i\":42,\"neg\":-7,\"f\":1.5,\"exp\":1.25e2,\"b\":true,\"nb\":false,\"z\":null,\"big\":9223372036854775807,\"small\":-9223372036854775808}";
+    JsonDoc d = jsonParse(src);
+    if (!d.ok()) return 1;
+    if (d.countOf(0) != 11) return 2;
+
+    s32 s = d.child(0, "s");
+    s32 empty = d.child(0, "empty");
+    s32 i = d.child(0, "i");
+    s32 neg = d.child(0, "neg");
+    s32 f = d.child(0, "f");
+    s32 exp = d.child(0, "exp");
+    s32 b = d.child(0, "b");
+    s32 nb = d.child(0, "nb");
+    s32 z = d.child(0, "z");
+    s32 big = d.child(0, "big");
+    s32 small = d.child(0, "small");
+    if (s < 0 || empty < 0 || i < 0 || neg < 0 || f < 0) return 3;
+    if (exp < 0 || b < 0 || nb < 0 || z < 0 || big < 0 || small < 0) return 4;
+
+    if (!eq(d.stringOf(s), "text")) return 5;
+    if (lengthOf(d.stringOf(empty)) != 0) return 6;
+    if (d.stringOf(i) != null) return 7;
+    if (d.stringOf(z) != null) return 8;
+
+    if (d.kindOf(s) != 3) return 9;
+    if (d.kindOf(i) != 2) return 10;
+    if (d.kindOf(b) != 1) return 11;
+    if (d.kindOf(z) != 0) return 12;
+
+    if (d.intOf(i, -1) != 42) return 13;
+    if (d.intOf(neg, 0) != -7) return 14;
+    if (d.intOf(f, -1) != -1) return 15;
+    if (d.intOf(exp, -1) != -1) return 16;
+    if (d.intOf(s, -1) != -1) return 17;
+    if (d.intOf(z, -1) != -1) return 18;
+    if (d.intOf(0, 55) != 55) return 19;
+    if (d.intOf(9999, 66) != 66) return 20;
+    if (d.intOf(big, 0) != 9223372036854775807) return 21;
+    s64 minv = -9223372036854775807 - 1;
+    if (d.intOf(small, 0) != minv) return 22;
+
+    if (d.numOf(f, 0.0) != 1.5) return 23;
+    if (d.numOf(exp, 0.0) != 125.0) return 24;
+    if (d.numOf(i, 0.0) != 42.0) return 25;
+    if (d.numOf(neg, 0.0) != -7.0) return 26;
+    if (d.numOf(s, 9.5) != 9.5) return 27;
+    if (d.numOf(0, 2.5) != 2.5) return 28;
+
+    if (!d.boolOf(b, false)) return 29;
+    if (d.boolOf(nb, true)) return 30;
+    if (!d.boolOf(i, true)) return 31;
+    if (!d.boolOf(z, true)) return 32;
+    if (d.boolOf(0, false)) return 33;
+
+    if (!eq(d.rawOf(i), "42")) return 34;
+    if (!eq(d.rawOf(f), "1.5")) return 35;
+    if (!eq(d.rawOf(exp), "1.25e2")) return 36;
+    if (!eq(d.rawOf(b), "true")) return 37;
+    if (!eq(d.rawOf(nb), "false")) return 38;
+    if (lengthOf(d.rawOf(z)) != 0) return 39;
+    if (d.rawOf(0) != null) return 40;
+    if (d.rawOf(9999) != null) return 41;
+
+    if (!eq(d.keyOf(z), "z")) return 42;
+    if (d.keyOf(0) != null) return 43;
+    if (d.kindOf(-5) != 255) return 44;
+    if (d.depthOf(i) != 2) return 45;
+    return 0;
+}

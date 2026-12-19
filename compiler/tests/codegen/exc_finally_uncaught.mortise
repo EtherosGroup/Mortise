@@ -1,0 +1,10 @@
+/* 回归：异常未被捕获时，finally 仍要执行，然后以明确退出码结束
+ * （70 = EX_SOFTWARE；旧实现直接 hlt，在用户态表现为崩溃且无法断言） */
+s32 main(char** args) {
+    try {
+        throw 1;
+    } finally {
+        /* finally 执行后继续向外传播 → 未捕获 → 退出码 70 */
+    }
+    return 0;
+}

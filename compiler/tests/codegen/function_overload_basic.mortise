@@ -1,0 +1,13 @@
+/* 顶层函数重载：同文件 f() / f(s32) / f(s64) / f(char[]) 按实参静态类型选择 */
+s32 f() { return 1; }
+s32 f(s32 x) { return x + 2; }
+s32 f(s64 x) { return (s32)x + 3; }
+s32 f(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n + 4; }
+
+s32 main() {
+    if (f() != 1) return 91;
+    if (f(10) != 12) return 92;
+    if (f((s64)10) != 13) return 93;
+    if (f("abc") != 7) return 94;
+    return f() + f(10) + f((s64)10) + f("abc");   /* 1 + 12 + 13 + 7 = 33 */
+}

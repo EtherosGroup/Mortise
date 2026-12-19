@@ -1,0 +1,222 @@
+/* 并发长压力：互斥 / 条件变量 / 通道 / 线程池 / 读写锁 / 分配与线程抖动
+ *
+ * rounds 由 tests/tools/mt_stress.sh 改写为命令行指定的轮数
+ */
+package demo.mtstress;
+
+import mortise.util.concurrent.thread::*;
+
+class Cell implements ThreadSafe {
+    public s64 v;
+    public Cell(s64 x) { this.v = x; }
+}
+
+class Churn implements Runnable {
+    self Mutex<s64>* m;
+    self AtomicI64* a;
+    self s32 n;
+    public Churn(Mutex<s64>* mm, AtomicI64* aa, s32 k) { this.m = mm; this.a = aa; this.n = k; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) {
+            Cell c = new Cell((s64)i);
+            MutexGuard<s64> g = (*this.m).lock();
+            s64* p = g.valuePtr();
+            *p = *p + c.v + 1;
+            g.unlock();
+            (*this.a).fetchAdd(1);
+            i = i + 1;
+        }
+    }
+}
+
+class Waiter implements Runnable {
+    self Mutex<s64>* m;
+    self Condvar<s64>* cv;
+    self AtomicI32* woken;
+    public Waiter(Mutex<s64>* mm, Condvar<s64>* c, AtomicI32* w) { this.m = mm; this.cv = c; this.woken = w; }
+    public void run() {
+        MutexGuard<s64> g = (*this.m).lock();
+        while (*(g.valuePtr()) == 0) { (*this.cv).wait(g); }
+        (*this.woken).fetchAdd(1);
+    }
+}
+
+class Msg implements ThreadSafe {
+    public s32 v;
+    public Msg(s32 x) { this.v = x; }
+}
+
+class Sender implements Runnable {
+    self Chan<Msg>* ch;
+    self s32 n;
+    self s32 base;
+    public Sender(Chan<Msg>* c, s32 k, s32 b) { this.ch = c; this.n = k; this.base = b; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) { (*this.ch).send(new Msg(this.base + i)); i = i + 1; }
+    }
+}
+
+class Receiver implements Runnable {
+    self Chan<Msg>* ch;
+    self AtomicI64* sum;
+    self AtomicI32* cnt;
+    public Receiver(Chan<Msg>* c, AtomicI64* s, AtomicI32* n) { this.ch = c; this.sum = s; this.cnt = n; }
+    public void run() {
+        while (true) {
+            Msg m = (*this.ch).recv();
+            if (m == null) return;
+            (*this.sum).fetchAdd((s64)m.v);
+            (*this.cnt).fetchAdd(1);
+        }
+    }
+}
+
+class IncTask implements Runnable {
+    self AtomicI32* c;
+    public IncTask(AtomicI32* cc) { this.c = cc; }
+    public void run() { (*this.c).fetchAdd(1); }
+}
+
+class Reader implements Runnable {
+    self RwLock* rw;
+    self s64* ptr;
+    self s32 n;
+    public Reader(RwLock* r, s64* p, s32 k) { this.rw = r; this.ptr = p; this.n = k; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) {
+            (*this.rw).readLock();
+            if (*this.ptr < 0) return;
+            (*this.rw).readUnlock();
+            i = i + 1;
+        }
+    }
+}
+
+class Writer implements Runnable {
+    self RwLock* rw;
+    self s64* ptr;
+    self s32 n;
+    public Writer(RwLock* r, s64* p, s32 k) { this.rw = r; this.ptr = p; this.n = k; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) {
+            (*this.rw).writeLock();
+            *this.ptr = *this.ptr + 1;
+            (*this.rw).writeUnlock();
+            i = i + 1;
+        }
+    }
+}
+
+s32 main() {
+    s32 rounds = 200;
+    Mutex<s64> m = new Mutex<s64>(0);
+    Mutex<s64> cm = new Mutex<s64>(0);
+    AtomicI64 a = new AtomicI64(0);
+    Condvar<s64> cv = new Condvar<s64>();
+    AtomicI32 woken = new AtomicI32(0);
+    s32 round = 0;
+    while (round < rounds) {
+        /* ① 互斥 + 原子 + 小对象分配：8 线程 × 100 */
+        Thread<Churn>[] ts = new Thread<Churn>[8];
+        s32 i = 0;
+        while (i < 8) {
+            ts[i] = new Thread<Churn>(new Churn(&m, &a, 100));
+            if (ts[i].start() != ThreadStatus.Ok) return 1;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 8) { ts[i].join(); i = i + 1; }
+
+        /* ② 条件变量广播：4 个等待者 */
+        Thread<Waiter>[] ws = new Thread<Waiter>[4];
+        i = 0;
+        while (i < 4) {
+            ws[i] = new Thread<Waiter>(new Waiter(&cm, &cv, &woken));
+            if (ws[i].start() != ThreadStatus.Ok) return 2;
+            i = i + 1;
+        }
+        sys::sleepMs(1);
+        MutexGuard<s64> g = cm.lock();
+        *g.valuePtr() = 1;
+        g.unlock();
+        cv.notifyAll();
+        i = 0;
+        while (i < 4) { ws[i].join(); i = i + 1; }
+        MutexGuard<s64> g2 = cm.lock();
+        *g2.valuePtr() = 0;
+        g2.unlock();
+
+        /* ③ 通道：2 生产者 × 30，2 消费者 */
+        Chan<Msg> ch = new Chan<Msg>(2);
+        AtomicI64 sum = new AtomicI64(0);
+        AtomicI32 cnt = new AtomicI32(0);
+        Thread<Sender>[] ps = new Thread<Sender>[2];
+        i = 0;
+        while (i < 2) {
+            ps[i] = new Thread<Sender>(new Sender(&ch, 30, i * 30));
+            if (ps[i].start() != ThreadStatus.Ok) return 3;
+            i = i + 1;
+        }
+        Thread<Receiver>[] rs = new Thread<Receiver>[2];
+        i = 0;
+        while (i < 2) {
+            rs[i] = new Thread<Receiver>(new Receiver(&ch, &sum, &cnt));
+            if (rs[i].start() != ThreadStatus.Ok) return 4;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 2) { ps[i].join(); i = i + 1; }
+        ch.close();
+        i = 0;
+        while (i < 2) { rs[i].join(); i = i + 1; }
+        if (cnt.load() != 60) return 5;
+        if (sum.load() != 1770) return 6;
+
+        /* ④ 线程池：2 工作线程，50 任务 */
+        AtomicI32 tc = new AtomicI32(0);
+        ThreadPool pool = new ThreadPool(2, 128);
+        i = 0;
+        while (i < 50) {
+            if (!pool.submit(new IncTask(&tc))) return 7;
+            i = i + 1;
+        }
+        pool.shutdown();
+        pool.join();
+        if (tc.load() != 50) return 8;
+
+        /* ⑤ 读写锁：4 读者 + 2 写者 × 50 */
+        RwLock rw = new RwLock();
+        s64 rv = 0;
+        Thread<Reader>[] rd = new Thread<Reader>[4];
+        i = 0;
+        while (i < 4) {
+            rd[i] = new Thread<Reader>(new Reader(&rw, &rv, 50));
+            if (rd[i].start() != ThreadStatus.Ok) return 9;
+            i = i + 1;
+        }
+        Thread<Writer>[] wr = new Thread<Writer>[2];
+        i = 0;
+        while (i < 2) {
+            wr[i] = new Thread<Writer>(new Writer(&rw, &rv, 50));
+            if (wr[i].start() != ThreadStatus.Ok) return 10;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 2) { wr[i].join(); i = i + 1; }
+        i = 0;
+        while (i < 4) { rd[i].join(); i = i + 1; }
+        if (rv != 100) return 11;
+        round = round + 1;
+    }
+    MutexGuard<s64> gf = m.lock();
+    s64 finalv = *gf.valuePtr();
+    gf.unlock();
+    if (finalv != (s64)rounds * 8 * 5050) return 12;
+    if (a.load() != (s64)rounds * 8 * 100) return 13;
+    if (woken.load() != rounds * 4) return 14;
+    return 0;
+}

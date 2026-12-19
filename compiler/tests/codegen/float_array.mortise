@@ -1,0 +1,8 @@
+s32 main(char** args) {
+    f64[] a = new f64[3];
+    a[0] = 1.5; a[1] = 2.5; a[2] = 3.0;
+    f64 sum = 0.0;
+    foreach (f64 x in a) sum = sum + x;
+    s32 i = (s32) sum;
+    return i;
+}

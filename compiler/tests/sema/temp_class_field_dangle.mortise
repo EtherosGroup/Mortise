@@ -1,0 +1,5 @@
+/* 临时对象的**类**字段（拥有型）在读完后临时即销毁 → 悬垂 */
+class Inner { public s32 v; }
+class Outer { public Inner inner; }
+Outer make() { Outer o = new Outer(); return o; }
+s32 main() { Inner i = make().inner; return 0; }

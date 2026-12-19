@@ -1,0 +1,21 @@
+/* 变参 × 复制类型：尾部实参由调用方打包成运行时数组，元素是 copy class 时按字节拷贝，
+ * fresh 临时量（new / 返回新 copy 的调用）在拷贝后释放（--check-leaks 锁定） */
+copy class P {
+    public s32 v;
+    public P(s32 x) { this.v = x; }
+}
+
+s32 sumv(s32 base, P... rest) {
+    s32 t = base;
+    foreach (P p in rest) { t = t + p.v; }
+    return t;
+}
+
+P mk(s32 x) { P p = new P(x); return p; }
+
+s32 main() {
+    if (sumv(1, new P(2), new P(3)) != 6) return 1;      /* new 实参 */
+    if (sumv(0, mk(4), mk(5)) != 9) return 2;            /* 返回新 copy 的调用 */
+    if (sumv(7) != 7) return 3;                          /* 空变参 */
+    return 0;
+}

@@ -1,0 +1,3 @@
+void f() {
+    s32 x = undefinedVar;
+}

@@ -1,0 +1,121 @@
+/*
+ * mortise.util.ringbuffer —— 定长字节环形缓冲（实现扩展；规范未定义该库）
+ *
+ * ByteRing：固定容量 u8 环形队列；满时 push/write 返回失败/部分写入
+ * 空时 pop/read 返回失败/0；用于流式 IO / 网络收发的中间缓冲
+ */
+
+package mortise.util;
+
+library namespace bytering;
+
+public class ByteRing {
+    self u8[] buf;
+    self usize cap;
+    self usize head;
+    self usize tail;
+    self usize count;
+
+    public ByteRing(usize capacity) {
+        if (capacity < 1) capacity = 1;
+        this.cap = capacity;
+        this.buf = new u8[capacity];
+        this.head = 0;
+        this.tail = 0;
+        this.count = 0;
+    }
+
+    public usize capacity() { return this.cap; }
+    public usize size() { return this.count; }
+    public usize free() { return this.cap - this.count; }
+    public bool isEmpty() { return this.count == 0; }
+    public bool isFull() { return this.count == this.cap; }
+
+    public void clear() {
+        this.head = 0;
+        this.tail = 0;
+        this.count = 0;
+    }
+
+    public bool push(u8 v) {
+        if (this.count >= this.cap) return false;
+        this.buf[this.tail] = v;
+        this.tail = (this.tail + 1) % this.cap;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    public bool pop(u8* out) {
+        if (this.count == 0) return false;
+        *out = this.buf[this.head];
+        this.head = (this.head + 1) % this.cap;
+        this.count = this.count - 1;
+        return true;
+    }
+
+    public bool peek(u8* out) {
+        if (this.count == 0) return false;
+        *out = this.buf[this.head];
+        return true;
+    }
+
+    /* 写入 src，返回实际写入字节数（0..len；满时可能少于 len） */
+    public usize write(u8[] src) {
+        usize n = 0;
+        foreach (u8 v in src) { n = n + 1; }
+        usize i = 0;
+        while (i < n && this.count < this.cap) {
+            this.buf[this.tail] = src[i];
+            this.tail = (this.tail + 1) % this.cap;
+            this.count = this.count + 1;
+            i = i + 1;
+        }
+        return i;
+    }
+
+    /* 读出到 dst，返回实际读出字节数（0..dst 长度） */
+    public usize read(u8[] dst) {
+        usize n = 0;
+        foreach (u8 v in dst) { n = n + 1; }
+        usize i = 0;
+        while (i < n && this.count > 0) {
+            dst[i] = this.buf[this.head];
+            this.head = (this.head + 1) % this.cap;
+            this.count = this.count - 1;
+            i = i + 1;
+        }
+        return i;
+    }
+
+    /* 从 offset（0 = head）窥视一个字节；越界返回 false */
+    public bool peekAt(usize offset, u8* out) {
+        if (offset >= this.count) return false;
+        usize idx = (this.head + offset) % this.cap;
+        *out = this.buf[idx];
+        return true;
+    }
+
+    /* 丢弃 n 个字节，返回实际丢弃数 */
+    public usize skip(usize n) {
+        usize k = 0;
+        while (k < n && this.count > 0) {
+            this.head = (this.head + 1) % this.cap;
+            this.count = this.count - 1;
+            k = k + 1;
+        }
+        return k;
+    }
+
+    /* 尽量写满 src，返回实际写入数（与 write 相同语义，名字更明确） */
+    public usize writeAll(u8[] src) {
+        return this.write(src);
+    }
+
+    /* 尽量填满 dst；返回是否填满（dst 为空视为 true） */
+    public bool readFull(u8[] dst) {
+        usize n = 0;
+        foreach (u8 v in dst) { n = n + 1; }
+        usize got = this.read(dst);
+        return got == n;
+    }
+}

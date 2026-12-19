@@ -1,0 +1,97 @@
+/* mortise.io.fs：removeAll 递归删除（文件 / 目录 / 符号链接 / 不存在） */
+package demo.fsrm;
+
+import mortise.io.fs::*;
+
+/* 复制并补 '\0' */
+char[] zcopy(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    char[] out = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { out[i] = s[i]; i = i + 1; }
+    out[n] = '\0';
+    return out;
+}
+
+/* symlink(2)；成功 0 */
+s32 makeLink(char[] target, char[] link) {
+    char[] t = zcopy(target);
+    char[] l = zcopy(link);
+    s64 r = (s64)sys::invoke(88, (u64)&t[0], (u64)&l[0], 0, 0, 0, 0);
+    return (s32)r;
+}
+
+s32 main() {
+    char[] root = "build/stdlib/fsrm";
+    char[] single = "build/stdlib/fsrm_single.txt";
+    char[] target = "build/stdlib/fsrm_target.txt";
+    char[] linkDir = "build/stdlib/fsrm_linkdir";
+    char[] keepDir = "build/stdlib/fsrm_keepdir";
+    char[] linkDir2 = "build/stdlib/fsrm_linkdir2";
+    char[] slashDir = "build/stdlib/fsrm_slash";
+
+    /* 上次运行残留 */
+    removeAll(root);
+    removeAll(single);
+    removeAll(target);
+    removeAll(linkDir);
+    removeAll(keepDir);
+    removeAll(linkDir2);
+    removeAll(slashDir);
+
+    /* 多层树：深度优先清空 */
+    if (mkdirAll("build/stdlib/fsrm/a/b") != 0) return 1;
+    if (writeFile("build/stdlib/fsrm/a/x.txt", "x") != 1) return 2;
+    if (writeFile("build/stdlib/fsrm/a/b/y.txt", "yy") != 2) return 3;
+    if (writeFile("build/stdlib/fsrm/top.txt", "zzz") != 3) return 4;
+
+    char[] out = new char[4096];
+    if (walk(root, out, 4096) != 3) return 5;
+
+    if (removeAll(root) != 0) return 6;
+    if (stat(root) != null) return 7;
+    if (walk(root, out, 4096) != -1) return 8;
+
+    /* 不存在：视为成功 */
+    if (removeAll(root) != 0) return 9;
+
+    /* 普通文件 */
+    if (writeFile(single, "s") != 1) return 10;
+    if (removeAll(single) != 0) return 11;
+    if (stat(single) != null) return 12;
+
+    /* 链接指向文件 */
+    /* 删链接，目标保留 */
+    if (writeFile(target, "t") != 1) return 13;
+    if (mkdirAll(linkDir) != 0) return 14;
+    if (makeLink("../fsrm_target.txt", "build/stdlib/fsrm_linkdir/link") != 0) return 15;
+    if (removeAll(linkDir) != 0) return 16;
+    Stat gone = lstat("build/stdlib/fsrm_linkdir/link");
+    if (gone != null) return 17;
+    Stat still = stat(target);
+    if (still == null) return 18;
+
+    /* 链接指向目录 */
+    /* 只删链接，不进入 */
+    if (mkdirAll("build/stdlib/fsrm_keepdir") != 0) return 19;
+    if (writeFile("build/stdlib/fsrm_keepdir/k.txt", "k") != 1) return 20;
+    if (mkdirAll(linkDir2) != 0) return 21;
+    if (makeLink("../fsrm_keepdir", "build/stdlib/fsrm_linkdir2/dlink") != 0) return 22;
+    if (removeAll(linkDir2) != 0) return 23;
+    Stat gone2 = lstat("build/stdlib/fsrm_linkdir2/dlink");
+    if (gone2 != null) return 24;
+    Stat kept = stat("build/stdlib/fsrm_keepdir/k.txt");
+    if (kept == null) return 25;
+
+    /* 目录路径结尾带 '/' */
+    if (mkdirAll("build/stdlib/fsrm_slash/sub") != 0) return 26;
+    if (writeFile("build/stdlib/fsrm_slash/sub/f.txt", "f") != 1) return 27;
+    if (removeAll("build/stdlib/fsrm_slash/") != 0) return 28;
+    if (stat(slashDir) != null) return 29;
+
+    if (removeAll(target) != 0) return 30;
+    if (removeAll(keepDir) != 0) return 31;
+    if (stat(keepDir) != null) return 32;
+    return 0;
+}

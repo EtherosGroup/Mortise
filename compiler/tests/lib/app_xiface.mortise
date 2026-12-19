@@ -1,0 +1,11 @@
+/* 消费方：实现库的类绑定到**依赖库的接口**引用（跨库 implements 解析）
+ * 期望 exit 21 = 20 + 1 */
+package demo.lib;
+import demo.lib.ximpl::*;
+import demo.lib.xiface::X;
+
+s32 main(char** args) {
+    ImplI x = new ImplI();
+    X& r = x;
+    return r.f() + 1;
+}

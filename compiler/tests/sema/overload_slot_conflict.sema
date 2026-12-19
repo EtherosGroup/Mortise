@@ -1,0 +1,2 @@
+sema error: line 5 col 4: virtual slot conflict in class 'C': 'f$s32' is declared twice
+semantic check failed: 1 error(s)

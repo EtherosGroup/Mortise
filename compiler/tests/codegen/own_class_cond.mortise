@@ -1,0 +1,14 @@
+class Res {
+    self s32[] p;
+    Res(s32[] t) { this.p = t; }
+    ~Res() { this.p[0] = this.p[0] + 1; }
+}
+void consume(Res r) {}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    Res x = new Res(a);
+    s32 c = a[0];            /* c == 0 */
+    if (c == 0) consume(x);  /* 分支内 move：x 槽位被置 0（运行时），consume 的形参析构一次 */
+    return a[0];             /* 1；若 x 未置 0 导致重复析构则结果错误/崩溃 */
+}

@@ -1,0 +1,5 @@
+package t;
+void main(char** args) {
+    s32[] b = new s32[];
+    return;
+}

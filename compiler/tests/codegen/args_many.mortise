@@ -1,0 +1,23 @@
+/* 形参超出寄存器（>6 整数 / >8 浮点）时按序压栈；混合浮点与整形的传参
+ * 回归 1：修前第 7 个起的整数形参完全不落栈（永远读到 0）
+ * 回归 2：实参数组容量 8 但 nargs 不截断 → 9 个以上实参越界读
+ * 回归 3：内置汇编器不认识 r8/r9 → 6 参函数在 --elf 路径汇编失败 */
+f64 mix(s32 a, f64 b, s32 c, f64 d, s32 e, f64 f2, s32 h, f64 i, s32 j, f64 k) {
+    if (b != 2.0 || d != 4.0 || f2 != 6.0 || i != 8.0 || k != 10.0) return -1.0;
+    return b + d + f2 + i + k + (f64)(a + c + e + h + j);   /* 30 + 25 = 55 */
+}
+s32 nine(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f, s32 g, s32 h, s32 i) {
+    return a + b + c + d + e + f + g + h + i;               /* 45 */
+}
+class M {
+    self s32 v;
+    M(s32 x) { this.v = x; }
+    s32 add(s32 a, s32 b, s32 c, s32 d, s32 e) { return this.v + a + b + c + d + e; }
+}
+s32 main() {
+    if (mix(1, 2.0, 3, 4.0, 5, 6.0, 7, 8.0, 9, 10.0) != 55.0) return 1;
+    if (nine(1, 2, 3, 4, 5, 6, 7, 8, 9) != 45) return 2;
+    M m = new M(100);
+    if (m.add(1, 2, 3, 4, 5) != 115) return 3;
+    return 0;
+}

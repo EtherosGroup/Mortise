@@ -1,0 +1,11 @@
+/* 构造器无匹配：列候选（new 与 Type(...) 构造调用都走重载解析） */
+class D {
+    public D() { }
+    public D(s32 x) { }
+    public D(s32 x, s32 y) { }
+}
+
+s32 main() {
+    D d = new D(1.5);
+    return 0;
+}

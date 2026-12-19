@@ -1,0 +1,2 @@
+sema error: line 5 col 0: library unit 'tests/sema/lib_main.mortise' must not define 'main' (a library has no entry point, 规范 15.4.1; remove the `library` declaration to build an executable)
+semantic check failed: 1 error(s)

@@ -1,0 +1,8 @@
+/* 借用已 move 的值（规范 3.7 / 10.x）；与"赋值后才能借用"是两回事 */
+class Box { public s32 v; }
+s32 main() {
+    Box a = new Box();
+    Box b = a;
+    final Box& r = a;
+    return 0;
+}

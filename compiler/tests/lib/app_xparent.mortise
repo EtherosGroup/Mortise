@@ -1,0 +1,9 @@
+/* 消费方：只导入派生库，直接用**继承自基库**的字段与方法 pv / pm()
+ * 期望 exit 26 = 10（pv）+ 11（pm）+ 5（km） */
+package demo.lib;
+import demo.lib.xpkid::*;
+
+s32 main(char** args) {
+    PKid k = new PKid(10);
+    return k.pv + k.pm() + k.km();
+}

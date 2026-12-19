@@ -1,0 +1,17 @@
+/* 复核 S6：给**已拥有**的局部变量重新赋值必须先销毁旧值（旧实现既不析构也不释放：
+ * dtor 不跑 + 每轮泄漏一块 → 10 万轮耗尽 1 MiB 堆） */
+class A {
+    public s32[] c;
+    public A(s32[] c) { this.c = c; }
+    public ~A() { this.c[0] = this.c[0] + 1; }
+}
+s32 main() {
+    s32[] c = new s32[1];
+    c[0] = 0;
+    s32 i = 0;
+    while (i < 3) { A a = new A(c); a = new A(c); i = i + 1; }   /* 每轮 2 次析构 */
+    if (c[0] != 6) return 1;
+    s32 j = 0;
+    while (j < 50000) { A b = new A(c); b = new A(c); j = j + 1; }   /* 不漏则不会 OOM */
+    return 2;
+}

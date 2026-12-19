@@ -1,0 +1,7 @@
+class A {
+    public final s32 x;
+    public s32 y;
+    public A(s32 v) { this.x = v; this.y = 0; }
+    public s32 sum() { this.y = this.y + 1; return this.x + this.y; }
+}
+s32 main() { s32 i = 0; while (i < 20000) { A a = new A(i); if (a.sum() != i + 1) return 9; i = i + 1; } return 0; }

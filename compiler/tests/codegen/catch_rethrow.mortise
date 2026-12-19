@@ -1,0 +1,28 @@
+/* catch 变量按值拥有异常对象（docs/04 §4.7）⇒ `throw e;` 是合法的所有权移出：
+ *  - 重抛后被外层 catch 接管并释放
+ *  - 重抛后由 finally 的 return 丢弃（对象释放路径）
+ * 两条路径都不允许泄漏（test-cli 用 --check-leaks 锁定） */
+class E { public s32 v; public E(s32 x) { this.v = x; } }
+
+s32 rethrowToOuter() {
+    try {
+        try { throw new E(1); }
+        catch (E e) { throw e; }
+    }
+    catch (E e2) { return e2.v + 5; }    /* 6 */
+    return 1;
+}
+
+s32 rethrowSwallowedByFinally() {
+    try {
+        try { throw new E(2); }
+        catch (E e) { throw e; }
+    }
+    finally { return 8; }
+}
+
+s32 main() {
+    if (rethrowToOuter() != 6) return 1;
+    if (rethrowSwallowedByFinally() != 8) return 2;
+    return 0;
+}

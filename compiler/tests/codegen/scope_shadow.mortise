@@ -1,0 +1,29 @@
+/* 变量表必须随作用域回退（码生 bug）：find_var 是「最近优先」，若块结束后不回退变量表，
+ * 之后对**同名**变量的引用会解析到已出作用域的槽；三种形态都覆盖：
+ *   ① 普通块遮蔽：`{ s32 v = 3; } return v;` 曾返回 3（应为 7）
+ *   ② 循环体遮蔽：while 体内同名变量，循环后读外层变量同样错
+ *   ③ 嵌套 try 的 catch 变量遮蔽：内层 `catch (s32 e)` 的槽留在表里 →
+ *      外层 `catch (s32 e)` 读到内层的值（ex2c 曾返回 11，应为 16） */
+s32 main() {
+    s32 v = 7;
+    { s32 v = 3; s32 t = v; t = t + 1; }
+    if (v != 7) return 1;
+
+    s32 i = 0;
+    while (i < 2) { s32 v = 3; i = i + 1; }
+    if (v != 7) return 2;
+
+    { s32 j = 0; { s32 v = 1; j = j + v; } if (v != 7) return 3; }
+
+    s32 r = 0;
+    try { try { throw 5; } catch (s32 e) { r = e + 1; } throw 10; }
+    catch (s32 e) { r = r + e; }
+    if (r != 16) return 4;
+
+    /* 出作用域后重新声明同名变量也必须正确解析 */
+    s32 w = 1;
+    { s32 w = 2; }
+    s32 w2 = w;
+    if (w2 != 1) return 5;
+    return 7;
+}

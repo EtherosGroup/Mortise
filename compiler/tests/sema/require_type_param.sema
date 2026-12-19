@@ -1,0 +1,2 @@
+sema error: line 4 col 13: requirement 'T' is a type parameter; a requirement must be a named type (class/interface/enum/basic type)
+semantic check failed: 1 error(s)

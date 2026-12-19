@@ -1,0 +1,2 @@
+sema error: line 5 col 0: annotation '@Getter' is not imported: add `import mortise.util.annotation.data::Getter;` (内置注解位于包 mortise.util.annotation 的 namespace data —— 规范 4.2/15.1)
+semantic check failed: 1 error(s)

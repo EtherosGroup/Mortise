@@ -1,0 +1,25 @@
+/* 显式 `(T)x` 走用户转换：transform（类→标量/枚举）、from（标量→类，结果为**拥有**对象）、
+ * 以及 `(s32)this`（统一） */
+enum Color { Red = 1, Green = 2 }
+
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    public transform s32 { return this.v; }
+    public transform f64 { return (f64)this.v + 0.5; }
+    public transform Color { return this.v == 1 ? Color.Red : Color.Green; }
+    public from s32 n { construct n; }
+    public s32 selfCast() { return (s32)this; }
+}
+
+s32 main() {
+    A a = new A(7);
+    if ((s32)a != 7) return 1;                 /* transform s32 */
+    if ((f64)a != 7.5) return 2;               /* transform f64 */
+    Color c = (Color)a;
+    if ((s32)c != 2) return 3;                 /* transform Color（7 != 1 → Green） */
+    A b = (A)42;                               /* from s32：新对象，拥有 */
+    if (b.v != 42) return 4;
+    if (a.selfCast() != 7) return 5;           /* (s32)this */
+    return 0;
+}

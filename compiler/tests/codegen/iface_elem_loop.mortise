@@ -1,0 +1,15 @@
+/* 接口类型的数组（元素是类实例，静态类型是接口） */
+interface I { s32 val(); }
+class A implements I { public s32 v; public A(s32 x) { this.v = x; } public override I::val s32 val() { return this.v; } }
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        s32 k = 2;
+        A[] as = new A[k];
+        as[0] = new A(i);
+        I& r = as[0];
+        if (r.val() != i) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

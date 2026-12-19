@@ -1,0 +1,9 @@
+/* §10.6：override 目标定位的形参缓冲上限必须够用 —— 33 个形参（含第 33 个 s64）
+ * 的接口方法与实现必须匹配，--check 通过 */
+interface I {
+    s32 f(s32 p0, s32 p1, s32 p2, s32 p3, s32 p4, s32 p5, s32 p6, s32 p7, s32 p8, s32 p9, s32 p10, s32 p11, s32 p12, s32 p13, s32 p14, s32 p15, s32 p16, s32 p17, s32 p18, s32 p19, s32 p20, s32 p21, s32 p22, s32 p23, s32 p24, s32 p25, s32 p26, s32 p27, s32 p28, s32 p29, s32 p30, s32 p31, s64 p32);
+}
+class C implements I {
+    override I::f s32 f(s32 q0, s32 q1, s32 q2, s32 q3, s32 q4, s32 q5, s32 q6, s32 q7, s32 q8, s32 q9, s32 q10, s32 q11, s32 q12, s32 q13, s32 q14, s32 q15, s32 q16, s32 q17, s32 q18, s32 q19, s32 q20, s32 q21, s32 q22, s32 q23, s32 q24, s32 q25, s32 q26, s32 q27, s32 q28, s32 q29, s32 q30, s32 q31, s64 q32) { return 0; }
+}
+s32 main() { return 0; }

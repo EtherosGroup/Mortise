@@ -1,0 +1,36 @@
+package t;
+class Reg {
+    public volatile s32 status;
+    public readonly volatile s32 flags;
+    public Reg() { this.status = 0; this.flags = 7; }
+}
+public global volatile s32 counter = 1;
+public global volatile s32 arr[3];
+public global readonly volatile s32 ro = 5;
+public global volatile readonly s32 rv = 6;
+global volatile s32* regp = null;
+global s32 plain = 9;
+s32 read_reg(readonly volatile s32* p) { return *p; }
+s32 write_reg(volatile s32* p) { *p = 3; return *p; }
+volatile s32* pick(volatile s32* a, volatile s32* b) { return a; }
+volatile s32 ret_reg() { return ro; }
+s32 main() {
+    volatile s32 local = 1;
+    local = 2;
+    s32 copied = local;
+    volatile s32[2] la;
+    la[0] = 4;
+    volatile s32* p = &plain;
+    *p = 8;
+    s32* np = (s32*)p;
+    volatile s32* vp = (volatile s32*)np;
+    volatile s32* q = regp;
+    volatile s32* q2 = &local;
+    Reg r = new Reg();
+    r.status = 2;
+    volatile Reg& vr = r;
+    vr.status = 3;
+    s32 s = r.flags;
+    s32 x = read_reg(&ro) + write_reg(&plain) + copied + la[0] + s;
+    return (s32)(x + (q == q2 ? 0 : 0) + vp[0] + ret_reg());
+}

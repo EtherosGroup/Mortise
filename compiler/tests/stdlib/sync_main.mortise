@@ -1,0 +1,37 @@
+/* ：标准库同步包装 + ThreadSafe 边界
+ * 16 个线程共享 AtomicI32 与 Mutex<s32>；join 后两个计数都必须是 16 */
+import mortise.util.concurrent.thread::*;
+
+class Inc implements Runnable {
+    self AtomicI32* counter;
+    self Mutex<s32>* sum;
+    Inc(AtomicI32* c, Mutex<s32>* s) { this.counter = c; this.sum = s; }
+    public void run() {
+        (*this.counter).fetchAdd(1);
+        MutexGuard<s32> g = (*this.sum).lock();
+        s32* p = g.valuePtr();
+        *p = *p + 1;
+    }
+}
+
+s32 main() {
+    AtomicI32 c = new AtomicI32(0);
+    Mutex<s32> m = new Mutex<s32>(0);
+    Thread<Inc>[] ts = new Thread<Inc>[16];
+    s32 i = 0;
+    while (i < 16) {
+        ts[i] = new Thread<Inc>(new Inc(&c, &m));
+        if (ts[i].start() != ThreadStatus.Ok) return 1;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 16) {
+        if (ts[i].join() != ThreadStatus.Ok) return 2;
+        i = i + 1;
+    }
+    MutexGuard<s32> g = m.lock();
+    s32* p = g.valuePtr();
+    if (c.load() != 16) return 3;
+    if (*p != 16) return 4;
+    return 0;
+}

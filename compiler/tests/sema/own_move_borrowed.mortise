@@ -1,0 +1,7 @@
+class Foo { void method() { } }
+void consume(Foo x) { }
+void f() {
+    Foo a = new Foo;
+    Foo& r = a;
+    consume(a);
+}

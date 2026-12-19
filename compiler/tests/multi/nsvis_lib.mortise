@@ -1,0 +1,7 @@
+/* 访问修饰符（规范 6.2）：private = 同 namespace，self = 同文件，public = 任意 */
+package demo;
+namespace util;
+
+private s32 priv(s32 x) { return x; }
+self s32 secret(s32 x) { return x; }
+public s32 pub(s32 x) { return x; }

@@ -1,0 +1,5 @@
+package p;
+namespace m;
+import p.n::*;
+sptr take(sptr q) { return q; }
+s32 main() { return (s32)take(n::Box); }

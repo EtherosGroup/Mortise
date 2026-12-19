@@ -1,0 +1,23 @@
+/* window.mortise — 词法/解析测试 fixture：package/import/namespace/链式调用/比较 */
+package demo.app;
+
+import demo.gui.Widget;
+import demo.gui.structure::*;
+import demo.gui.service;
+
+namespace main;
+
+s32 main(char** args)
+{
+    Widget widget = new Widget;
+    widget
+        .setTitle("demoWindow")
+        .setSizeX(100)
+        .setSizeY(100)
+        .setLocateX(0)
+        .setLocateY(-10);
+
+    Widget copy = widget;
+    if (copy != null) return 0;
+    return 1;
+}

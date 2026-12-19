@@ -1,0 +1,11 @@
+/* 同 order_abstract.mortise，但基类先声明：两种顺序结果必须一致 */
+abstract class Base {
+    abstract s32 m(s32 x);
+}
+class Sub extends Base {
+    s32 m(s64 x) { return 1; }
+}
+s32 main() {
+    Base& b = new Sub();
+    return b.m(3);
+}

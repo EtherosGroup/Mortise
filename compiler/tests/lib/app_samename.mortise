@@ -1,0 +1,11 @@
+/* 消费方：同时加载两个导出同名 `SameBox<T>` 的库，按限定名各用各的实例
+ * 期望 exit 30 = 10 + 20 */
+package demo.lib;
+import demo.lib.sma::SameBox;
+import demo.lib.smb::SameBox;
+
+s32 main(char** args) {
+    sma::SameBox<s32> a = new sma::SameBox<s32>(1);
+    smb::SameBox<s32> b = new smb::SameBox<s32>(2);
+    return a.ta() + b.tb();
+}

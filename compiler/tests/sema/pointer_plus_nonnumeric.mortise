@@ -1,0 +1,3 @@
+/* 指针加非数值操作数 */
+class Box { public s32 v; }
+s32 main() { Box* p = null; Box b = new Box(); Box* r = p + b; return 0; }

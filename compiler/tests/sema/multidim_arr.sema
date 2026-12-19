@@ -1,0 +1,3 @@
+sema error: line 2 col 4: multidimensional arrays are not supported yet
+sema error: line 2 col 19: multidimensional arrays are not supported yet
+semantic check failed: 2 error(s)

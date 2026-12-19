@@ -1,0 +1,15 @@
+/* 消费方：应用类实现**库接口的两个重载**（同签名方法即实现），再经接口引用分派
+ * 4 + (2 + 5) = 11 → exit 11 */
+package demo.app;
+import demo.ovl.ovliface::*;
+
+class Impl implements Summer {
+    public s32 sum() { return 4; }
+    public s32 sum(s32 x) { return x + 5; }
+}
+
+s32 main() {
+    Impl i = new Impl();
+    Summer& s = i;
+    return s.sum() + s.sum(2);
+}

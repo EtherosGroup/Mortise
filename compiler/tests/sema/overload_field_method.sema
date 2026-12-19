@@ -1,0 +1,2 @@
+sema error: line 4 col 4: duplicate member name 'v' in class 'C': a field and a method cannot share a name
+semantic check failed: 1 error(s)

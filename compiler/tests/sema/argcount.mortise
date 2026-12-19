@@ -1,0 +1,2 @@
+s32 add(s32 a, s32 b) { return a + b; }
+void f() { add(1); }

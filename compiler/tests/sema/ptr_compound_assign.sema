@@ -1,0 +1,2 @@
+sema error: line 2 col 53: pointer compound assignment is not supported; write 'p = p + n' (or use 'p[i]')
+semantic check failed: 1 error(s)

@@ -1,0 +1,8 @@
+package demo.fcs;
+class Point {
+    public s32 x; public s32 y;
+    public Point(s32 x, s32 y) { this.x = x; this.y = y; }
+    public s32 sum() { return this.x + this.y; }
+    from s32 v { construct v, v; }
+}
+s32 main(char** args) { Point p = 42; return p.sum(); }

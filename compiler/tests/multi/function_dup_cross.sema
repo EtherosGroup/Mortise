@@ -1,0 +1,2 @@
+sema error: line 5 col 0: duplicate function 'dup' with the same parameter types in namespace 'n' (return type is not part of the overload signature)
+semantic check failed: 1 error(s)

@@ -1,0 +1,2 @@
+sema error: line 4 col 38: method 'm' does not match interface method 'I::m' (return type differs)
+semantic check failed: 1 error(s)

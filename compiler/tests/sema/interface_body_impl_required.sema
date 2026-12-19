@@ -1,0 +1,3 @@
+sema error: line 3 col 0: class 'C' does not implement interface method 'S::get()' (add 'override S::get ...' or a same-signature method, or declare the class 'abstract')
+sema error: line 4 col 46: class 'C' has no method 'get'
+semantic check failed: 2 error(s)

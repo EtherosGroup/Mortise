@@ -1,0 +1,48 @@
+/* mortise.io.fs：stat 元数据 / 文件大小 / mtime */
+package demo.fsstat;
+
+import mortise.io.fs::*;
+
+s32 main() {
+    char[] root = "build/stdlib/fsstat";
+    removeAll(root);
+    if (mkdirAll(root) != 0) return 1;
+
+    char[] file = "build/stdlib/fsstat/a.txt";
+    if (writeFile(file, "hello") != 5) return 2;
+
+    /* 普通文件 */
+    /* 大小 / 类型位 / 非链接 */
+    Stat s1 = stat(file);
+    if (s1 == null) return 3;
+    if (!s1.isFile) return 4;
+    if (s1.isDir) return 5;
+    if (s1.isLink) return 6;
+    if (s1.size != 5) return 7;
+    if ((s1.mode & 61440) != 32768) return 8;
+
+    /* 重写：size 随内容 */
+    /* mtime 不减 */
+    s64 t1 = s1.mtimeMs;
+    sys::sleepMs(20);
+    if (writeFile(file, "hello world") != 11) return 9;
+
+    Stat s2 = stat(file);
+    if (s2 == null) return 10;
+    if (s2.size != 11) return 11;
+    if (s2.mtimeMs < t1) return 12;
+
+    /* 目录 */
+    Stat d = stat(root);
+    if (d == null) return 13;
+    if (!d.isDir) return 14;
+    if (d.isFile) return 15;
+    if (d.isLink) return 16;
+
+    /* 不存在 */
+    if (stat("build/stdlib/fsstat/none.txt") != null) return 17;
+
+    if (removeAll(root) != 0) return 18;
+    if (stat(root) != null) return 19;
+    return 0;
+}

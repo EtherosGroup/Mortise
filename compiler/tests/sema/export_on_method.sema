@@ -1,0 +1,1 @@
+tests/sema/export_on_method.mortise: parse error: 'export' is only allowed on top-level functions (declare it at file scope, not on a class member) (line 1 col 12)

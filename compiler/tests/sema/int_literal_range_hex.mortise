@@ -1,0 +1,2 @@
+/* 同上的十六进制形态：0x1FFFFFFFFFFFFFFFF 恰好是 2^64 → 超出 u64 */
+s32 main() { u64 x = 0x1FFFFFFFFFFFFFFFF; return 1; }

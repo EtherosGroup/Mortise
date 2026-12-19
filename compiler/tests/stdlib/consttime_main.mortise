@@ -1,0 +1,32 @@
+/* mortise.security.consttime：等长/定长/字符比较 */
+package demo.consttime;
+
+import mortise.security.consttime::*;
+
+s32 main() {
+    u8[] a = new u8[16];
+    u8[] b = new u8[16];
+    s32 i = 0;
+    while (i < 16) { a[i] = (u8)(i * 7); b[i] = (u8)(i * 7); i = i + 1; }
+    if (!secureEq(a, b)) return 1;
+
+    u8[] short1 = new u8[15];
+    if (secureEq(a, short1)) return 2;
+
+    b[15] = (u8)(b[15] ^ 1);
+    if (secureEq(a, b)) return 3;
+    if (!secureEqN(a, b, 15)) return 4;
+    if (!secureEqN(a, b, 0)) return 5;
+    if (secureEqN(a, b, 17)) return 6;
+
+    char[] ca = new char[3];
+    char[] cb = new char[3];
+    ca[0] = 'a'; ca[1] = 'b'; ca[2] = 'c';
+    cb[0] = 'a'; cb[1] = 'b'; cb[2] = 'c';
+    if (!secureEqChars(ca, cb)) return 7;
+    cb[2] = 'd';
+    if (secureEqChars(ca, cb)) return 8;
+    if (!secureEqCharsN(ca, cb, 2)) return 9;
+    if (secureEqCharsN(ca, cb, 4)) return 10;
+    return 0;
+}

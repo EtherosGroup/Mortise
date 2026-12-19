@@ -1,0 +1,30 @@
+/* mortise.util.uuid：UUID v4 结构/版本/variant/确定性 */
+import mortise.util.random::*;
+import mortise.util.uuid::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] u = uuidV4FromSeed(42);
+    if (sizeChars(u) != 36) return 1;
+    if (u[8] != '-' || u[13] != '-' || u[18] != '-' || u[23] != '-') return 2;
+    if (u[14] != '4') return 3;
+    char v = u[19];
+    if (!(v == '8' || v == '9' || v == 'a' || v == 'b')) return 4;
+    s32 i = 0;
+    while (i < 36) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) { i = i + 1; continue; }
+        char c = u[i];
+        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!hex) return 5;
+        i = i + 1;
+    }
+    char[] u2 = uuidV4FromSeed(42);
+    if (!equalsChars(u, u2)) return 6;
+    char[] u3 = uuidV4FromSeed(43);
+    if (equalsChars(u, u3)) return 7;
+
+    Rng rng = new Rng(12345);
+    char[] u4 = uuidV4(rng);
+    if (sizeChars(u4) != 36) return 8;
+    return 0;
+}

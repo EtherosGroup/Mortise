@@ -1,0 +1,5 @@
+/* 字符串越界读 → __bounds_fail（结尾 '\0' 不在长度内） */
+s32 main() {
+    char[] s = "abc";
+    return s[3];
+}

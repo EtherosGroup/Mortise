@@ -1,0 +1,22 @@
+/* 拥有类字段被**重复赋值**：旧对象要先释放（带析构的字段还要先调 ~dtor） */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class B { public s32 v; public B(s32 x) { this.v = x * 10; } public ~B() { this.v = 0; } }
+class H {
+    public A a;
+    public B b;
+    public H() { }
+    public void set(s32 n) { this.a = new A(n); this.b = new B(n); }
+}
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        H h = new H();
+        h.set(i);
+        h.set(i + 1);
+        if (h.a.v != i + 1) return 9;
+        if (h.b.v != (i + 1) * 10) return 8;
+        i = i + 1;
+    }
+    return 0;
+}

@@ -1,0 +1,2 @@
+sema error: line 5 col 0: class 'Sub' must implement inherited abstract method 'm' (or be declared 'abstract')
+semantic check failed: 1 error(s)

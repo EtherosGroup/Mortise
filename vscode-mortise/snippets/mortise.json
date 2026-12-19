@@ -1,0 +1,372 @@
+{
+  "Package 声明": {
+    "prefix": "package",
+    "body": [
+      "package ${1:demo.app};",
+      "",
+      "$0"
+    ],
+    "description": "包声明（规范 §4.1）"
+  },
+  "导入命名空间": {
+    "prefix": [
+      "import",
+      "importns"
+    ],
+    "body": [
+      "import ${1:tenon.system.memory};",
+      "$0"
+    ],
+    "description": "导入一个 namespace（规范 §4.2）"
+  },
+  "导入成员": {
+    "prefix": [
+      "importmember",
+      "importm"
+    ],
+    "body": [
+      "import ${1:tenon.system.memory}::${2:alloc};",
+      "$0"
+    ],
+    "description": "导入 namespace 下的一个成员（规范 §4.2）"
+  },
+  "导入全部成员": {
+    "prefix": [
+      "importall",
+      "importwild"
+    ],
+    "body": [
+      "import ${1:tenon.system.memory}::*;",
+      "$0"
+    ],
+    "description": "导入 namespace 下全部成员（规范 §4.2）"
+  },
+  "库命名空间": {
+    "prefix": [
+      "library",
+      "libns"
+    ],
+    "body": [
+      "package ${1:mortise.lang};",
+      "",
+      "library namespace ${2:std};",
+      "",
+      "$0"
+    ],
+    "description": "库单元：package + library namespace（规范 §5、§15.4）"
+  },
+  "显式实例化": {
+    "prefix": [
+      "instance",
+      "inst"
+    ],
+    "body": [
+      "instance ${1:Holder}<${2:s64}>;",
+      "$0"
+    ],
+    "description": "库单元显式补充一个泛型实例化（规范 §9.3）"
+  },
+  "main 入口": {
+    "prefix": "main",
+    "body": [
+      "s32 main(char** args) {",
+      "\t$0",
+      "\treturn 0;",
+      "}"
+    ],
+    "description": "程序入口（规范 §14）"
+  },
+  "普通类": {
+    "prefix": "class",
+    "body": [
+      "class ${1:Widget} {",
+      "\tself ${2:s32} ${3:id};",
+      "",
+      "\t${1:Widget}(${2:s32} ${3:id}) {",
+      "\t\tthis.${3:id} = ${3:id};",
+      "\t}",
+      "",
+      "\tpublic ${2:s32} ${4:getId}() {",
+      "\t\treturn this.${3:id};",
+      "\t}",
+      "}"
+    ],
+    "description": "普通类：字段、构造函数、方法（规范 §7.1、§7.6、§7.8）"
+  },
+  "泛型类": {
+    "prefix": [
+      "gclass",
+      "classg"
+    ],
+    "body": [
+      "class ${1:Box}<${2:T}> {",
+      "\tself ${2:T} ${3:value};",
+      "",
+      "\t${1:Box}(${2:T} ${3:value}) {",
+      "\t\tthis.${3:value} = ${3:value};",
+      "\t}",
+      "",
+      "\tpublic ${2:T} get() {",
+      "\t\treturn this.${3:value};",
+      "\t}",
+      "}"
+    ],
+    "description": "泛型类：类型参数 T（规范 §9.1）"
+  },
+  "复制类型": {
+    "prefix": [
+      "copyclass",
+      "copy"
+    ],
+    "body": [
+      "copy class ${1:Point} {",
+      "\tself ${2:s32} ${3:x};",
+      "\tself ${2:s32} ${4:y};",
+      "",
+      "\t${1:Point}(${2:s32} ${3:x}, ${2:s32} ${4:y}) {",
+      "\t\tthis.${3:x} = ${3:x};",
+      "\t\tthis.${4:y} = ${4:y};",
+      "\t}",
+      "}"
+    ],
+    "description": "copy class 复制类型：赋值即拷贝（规范 §10.4）"
+  },
+  "接口类": {
+    "prefix": "interface",
+    "body": [
+      "interface ${1:Sized} {",
+      "\t${2:s32} ${3:size}();",
+      "}"
+    ],
+    "description": "接口类：只声明方法签名（规范 §7.2）"
+  },
+  "抽象类": {
+    "prefix": [
+      "abstractclass",
+      "abstract"
+    ],
+    "body": [
+      "abstract class ${1:Shape} {",
+      "\tself ${2:s32} ${3:x};",
+      "",
+      "\t${1:Shape}(${2:s32} ${3:x}) {",
+      "\t\tthis.${3:x} = ${3:x};",
+      "\t}",
+      "",
+      "\tpublic abstract ${2:s32} ${4:area}();",
+      "}"
+    ],
+    "description": "抽象类与抽象方法（规范 §7.3）"
+  },
+  "枚举类": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Color} {",
+      "\t${2:Red} = 0,",
+      "\t${3:Green} = 1,",
+      "\t${4:Blue} = 2",
+      "}"
+    ],
+    "description": "枚举类：常量可带值（规范 §7.4）"
+  },
+  "注解声明": {
+    "prefix": "annotation",
+    "body": [
+      "annotation ${1:Author} {",
+      "\tchar[] ${2:name};",
+      "\tchar[] ${3:email} = \"unknown\";",
+      "}"
+    ],
+    "description": "注解声明：参数为编译期常量（规范 §15.1.1）"
+  },
+  "函数声明": {
+    "prefix": [
+      "func",
+      "function"
+    ],
+    "body": [
+      "${1:s32} ${2:add}(${3:s32} ${4:a}, ${3:s32} ${5:b}) {",
+      "\t$0",
+      "\treturn ${4:a} + ${5:b};",
+      "}"
+    ],
+    "description": "函数声明（规范 §6.1）"
+  },
+  "构造函数": {
+    "prefix": [
+      "ctor",
+      "constructor"
+    ],
+    "body": [
+      "${1:Widget}(${2:s32} ${3:id}) {",
+      "\tthis.${3:id} = ${3:id};",
+      "\t$0",
+      "}"
+    ],
+    "description": "构造函数：类名 + 入参（规范 §7.8）"
+  },
+  "析构函数": {
+    "prefix": [
+      "dtor",
+      "destructor"
+    ],
+    "body": [
+      "~${1:Widget}() {",
+      "\t$0",
+      "}"
+    ],
+    "description": "析构函数 ~类名()（规范 §7.9）"
+  },
+  "from 转换": {
+    "prefix": [
+      "from",
+      "fromconvert"
+    ],
+    "body": [
+      "from ${1:s32} ${2:value} {",
+      "\tconstruct ${2:value};",
+      "\t$0",
+      "}"
+    ],
+    "description": "from 转换：从源类型构造本类（上下文关键字，规范 §7.11）"
+  },
+  "iteration 迭代协议": {
+    "prefix": [
+      "iteration",
+      "iter"
+    ],
+    "body": [
+      "iteration ${1:s32} {",
+      "\treturn ${2:this.items};",
+      "}"
+    ],
+    "description": "迭代协议：声明本类可被 foreach 遍历（上下文关键字，规范 §7.12）"
+  },
+  "transform 转换": {
+    "prefix": [
+      "transform",
+      "transformconvert"
+    ],
+    "body": [
+      "transform ${1:s32} {",
+      "\treturn ${2:this.id};",
+      "\t$0",
+      "}"
+    ],
+    "description": "transform 转换：从本类转出到目标类型（规范 §7.11）"
+  },
+  "if / else": {
+    "prefix": [
+      "if",
+      "ifelse"
+    ],
+    "body": [
+      "if (${1:x > 0}) {",
+      "\t$0",
+      "} else {",
+      "}"
+    ],
+    "description": "if / else 条件分支（规范 §11）"
+  },
+  "for 循环": {
+    "prefix": "for",
+    "body": [
+      "for (${1:s32} ${2:i} = 0; ${2:i} < ${3:10}; ${2:i} = ${2:i} + 1) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "for 计数循环（规范 §11）"
+  },
+  "while 循环": {
+    "prefix": "while",
+    "body": [
+      "while (${1:x > 0}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "while 条件循环（规范 §11）"
+  },
+  "foreach 遍历": {
+    "prefix": "foreach",
+    "body": [
+      "foreach (${1:s32} ${2:item} in ${3:items}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "foreach 遍历集合（借用视图；按值消费用 foreachmove）（规范 §11）"
+  },
+  "foreach move 按值遍历": {
+    "prefix": [
+      "foreachmove",
+      "move"
+    ],
+    "body": [
+      "foreach (${1:String} ${2:item} in move ${3:items}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "按值遍历：move 消费数组（循环后源失效，规范 §11）"
+  },
+  "switch 多分支": {
+    "prefix": "switch",
+    "body": [
+      "switch (${1:value}) {",
+      "\tcase ${2:0}:",
+      "\t\t$0",
+      "\t\tbreak;",
+      "\tdefault:",
+      "\t\tbreak;",
+      "}"
+    ],
+    "description": "switch 多分支：case / default（规范 §11）"
+  },
+  "try / catch / finally": {
+    "prefix": [
+      "try",
+      "trycatch"
+    ],
+    "body": [
+      "try {",
+      "\t$0",
+      "} catch (${1:Exception} ${2:e}) {",
+      "} catch (...) {",
+      "} finally {",
+      "}"
+    ],
+    "description": "异常处理：catch (...) 兜底 + finally（规范 §12）"
+  },
+  "new 数组": {
+    "prefix": [
+      "newarray",
+      "newarr"
+    ],
+    "body": [
+      "${1:s32}[] ${2:nums} = new ${1:s32}[${3:4}];",
+      "$0"
+    ],
+    "description": "堆上创建数组（规范 §3.2、§13.3）；字面量形式见 newarrlit"
+  },
+  "new 数组字面量": {
+    "prefix": [
+      "newarrlit",
+      "arrlit"
+    ],
+    "body": [
+      "${1:s32}[] ${2:nums} = new ${1:s32}[]{${3:1, 2, 3}};",
+      "$0"
+    ],
+    "description": "数组字面量 new T[]{...}：长度由元素个数推出；{{1,,9}} 升序填充（仅整数类元素）"
+  },
+  "指针 / 引用形参": {
+    "prefix": [
+      "ptrparam",
+      "refparam"
+    ],
+    "body": [
+      "void ${1:fill}(${2:s32}* ${3:out}, final ${2:s32}& ${4:in}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "指针形参与引用形参（规范 §3.3）"
+  }
+}

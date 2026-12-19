@@ -1,0 +1,30 @@
+/* mortise.text.regex：{m} / {m,} / {m,n} 量词与非法量词按字面量 */
+import mortise.text.regex::*;
+
+s32 main() {
+    if (!regexFullMatch("a{3}", "aaa")) return 1;
+    if (regexFullMatch("a{3}", "aa")) return 2;
+    if (regexFullMatch("a{3}", "aaaa")) return 3;
+    if (!regexFullMatch("a{2,4}", "aa")) return 4;
+    if (!regexFullMatch("a{2,4}", "aaaa")) return 5;
+    if (regexFullMatch("a{2,4}", "a")) return 6;
+    if (regexFullMatch("a{2,4}", "aaaaa")) return 7;
+    if (!regexFullMatch("a{2,}", "aa")) return 8;
+    if (!regexFullMatch("a{2,}", "aaaaaa")) return 9;
+    if (regexFullMatch("a{2,}", "a")) return 10;
+    if (!regexFullMatch("a{0}", "")) return 11;
+    if (regexFullMatch("a{0}", "a")) return 12;
+    if (!regexFullMatch("[a-z]{2,3}", "ab")) return 13;
+    if (!regexFullMatch("[a-z]{2,3}", "abc")) return 14;
+    if (regexFullMatch("[a-z]{2,3}", "a")) return 15;
+    if (regexFullMatch("[a-z]{2,3}", "abcd")) return 16;
+
+    if (!regexFullMatch("colou{1,2}r", "colour")) return 17;
+    if (!regexFullMatch("colou{1,2}r", "colouur")) return 18;
+    if (regexFullMatch("colou{1,2}r", "color")) return 19;
+    if (regexFind("x{2}", "aaxxb") != 2) return 20;
+    if (regexFind("x{3}", "aaxxb") != -1) return 21;
+
+    if (!regexFullMatch("a{x}", "a{x}")) return 22;
+    return 0;
+}

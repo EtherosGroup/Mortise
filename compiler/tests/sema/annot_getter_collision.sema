@@ -1,0 +1,2 @@
+sema error: line 3 col 18: duplicate method 'getV' in class 'C': the same parameter types are declared twice (return type is not part of the overload signature)
+semantic check failed: 1 error(s)

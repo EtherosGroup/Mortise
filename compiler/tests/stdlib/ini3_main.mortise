@@ -1,0 +1,26 @@
+/* mortise.data.ini：iniRemoveInto 删除整行/缺失复制/缓冲 */
+import mortise.data.ini::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] data = "; c\nname = Alice\n[server]\nhost = 127.0.0.1\nport = 80\n[other]\nx = 1\n";
+    char[] out = new char[256];
+
+    s32 n = iniRemoveInto(data, "", "name", out);
+    if (n <= 0) return 1;
+    if (iniHas(out, "", "name")) return 2;
+    if (!equalsChars(iniGet(out, "server", "host"), "127.0.0.1")) return 3;
+
+    n = iniRemoveInto(data, "server", "port", out);
+    if (n <= 0) return 4;
+    if (iniHas(out, "server", "port")) return 5;
+    if (iniGetInt(out, "other", "x", -1) != 1) return 6;
+
+    n = iniRemoveInto(data, "server", "missing", out);
+    if (n <= 0) return 7;   /* 缺失时复制原文 */
+    if (!equalsChars(iniGet(out, "", "name"), "Alice")) return 8;
+
+    char[] small = new char[2];
+    if (iniRemoveInto(data, "", "name", small) != -1) return 9;
+    return 0;
+}

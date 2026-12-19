@@ -1,0 +1,74 @@
+/* mortise.data.json 补充：\uXXXX 解码（BMP / 代理对 / 孤立代理与非法十六进制原样保留） */
+package demo.json5;
+
+import mortise.data.json::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    s32 n = lengthOf(a);
+    if (n != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+bool unescapeIs(char[] in, char[] want) {
+    char[] got = unescape(in);
+    return eq(got, want);
+}
+
+bool valueIs(char[] data, char[] key, char[] want) {
+    char[] v = valueOf(data, key);
+    return eq(v, want);
+}
+
+s32 main() {
+    /* BMP：ASCII / 2 字节（U+00E9 é）/ 3 字节（U+4E2D 中）；十六进制大小写等价 */
+    if (!unescapeIs("\\u0041", "A")) return 1;
+    char[] e9 = new char[2];
+    e9[0] = (char)0xC3; e9[1] = (char)0xA9;
+    if (!unescapeIs("\\u00e9", e9)) return 2;
+    char[] zhong = new char[3];
+    zhong[0] = (char)0xE4; zhong[1] = (char)0xB8; zhong[2] = (char)0xAD;
+    if (!unescapeIs("\\u4E2D", zhong)) return 3;
+    if (!unescapeIs("\\u00E9", e9)) return 4;
+
+    /* 代理对：U+1F600，按 UTF-8 追加为 4 字节 */
+    char[] emoji = new char[4];
+    emoji[0] = (char)0xF0; emoji[1] = (char)0x9F; emoji[2] = (char)0x98; emoji[3] = (char)0x80;
+    if (!unescapeIs("\\uD83D\\uDE00", emoji)) return 5;
+
+    /* 与其它转义混排；\u0000 是合法的 0 字节（char[] 非 NUL 结尾，长度由数组头给出） */
+    if (!unescapeIs("a\\u0041\\tb", "aA\tb")) return 6;
+    char[] nul = new char[1];
+    nul[0] = (char)0;
+    if (!unescapeIs("\\u0000", nul)) return 7;
+
+    /* 孤立代理 / 非法十六进制 / 位数不足：原样保留 6 字符（或更短）序列，不丢数据 */
+    if (!unescapeIs("\\uD83D", "\\uD83D")) return 8;
+    if (!unescapeIs("\\uDE00", "\\uDE00")) return 9;
+    if (!unescapeIs("\\uD83D\\u0041", "\\uD83DA")) return 10;
+    if (!unescapeIs("\\u12G4", "\\u12G4")) return 11;
+    if (!unescapeIs("\\u12", "\\u12")) return 12;
+    if (!unescapeIs("\\u", "\\u")) return 13;
+
+    /* valueOf 路径：字符串值内的 \u 一并解码；嵌套对象/数组片段仍按原文整段返回（不递归解码） */
+    char[] zhcn = new char[6];
+    zhcn[0] = (char)0xE4; zhcn[1] = (char)0xB8; zhcn[2] = (char)0xAD;
+    zhcn[3] = (char)0xE6; zhcn[4] = (char)0x96; zhcn[5] = (char)0x87;
+    char[] doc = "{\"zh\":\"\\u4E2D\\u6587\",\"emoji\":\"\\uD83D\\uDE00\",\"nested\":{\"s\":\"\\u0041\"}}";
+    if (!valueIs(doc, "zh", zhcn)) return 14;
+    if (!valueIs(doc, "emoji", emoji)) return 15;
+    if (!valueIs(doc, "nested", "{\"s\":\"\\u0041\"}")) return 16;
+    if (!hasKey(doc, "zh")) return 17;
+
+    /* 缺失 key 仍返回空数组；既有转义语义不变 */
+    if (!valueIs(doc, "missing", "")) return 18;
+    if (!unescapeIs("a\\\"b\\\\c\\/d\\ne\\rf\\bg\\fh", "a\"b\\c/d\ne\rf\bg\fh")) return 19;
+    return 0;
+}

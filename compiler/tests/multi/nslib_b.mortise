@@ -1,0 +1,4 @@
+/* 同一个 namespace 用了普通声明 → 与 a 的 library 声明冲突 */
+package demo;
+namespace libx;
+public s32 g() { return 2; }

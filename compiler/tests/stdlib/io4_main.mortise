@@ -1,0 +1,26 @@
+/* mortise.io.stdio 补充：readToken（配合 fmt.parseF64 / parseUInt64 读任意词） */
+package demo.io4;
+
+import mortise.text.fmt::*;
+import mortise.io.stdio::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+s32 main() {
+    char[] t1 = readToken();                     /* "3.5" */
+    print(parseF64(t1));
+    newline();
+    char[] t2 = readToken();                     /* "abc" */
+    println(t2);
+    char[] t3 = readToken();                     /* u64 最大值 */
+    print(parseUInt64(t3));
+    newline();
+    char[] t4 = readToken();                     /* "-7"：无符号解析不接受负号 → 0；浮点解析 → -7 */
+    print(parseUInt64(t4));
+    newline();
+    print((s32)parseF64(t4));
+    newline();
+    char[] t5 = readToken();                     /* EOF → 空数组 */
+    if (len(t5) == 0) println("eof");
+    return 0;
+}

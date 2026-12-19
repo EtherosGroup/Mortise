@@ -1,0 +1,9 @@
+/* doc 03 §3.4.4 步骤 1 + 规范 7.7：类成员体内写**裸字段名**须显式 `this.`
+ * 回归（修）：字段 `f` 与导入的函数 `f` 撞名时，写入路径原会落到 import 上
+ * 并报出误导性的 "'f' is not assignable" ⇒ 现按「命中来自全局作用域时同类同名字段优先」
+ * 给出正确诊断 `assigning a field requires 'this.f'` */
+package demo.fwim;
+namespace nsm;
+import demo.fwiu.nsf::f;
+class K { public s32 f = 5; public s32 set() { f = 7; return 0; } }
+s32 main(char** args) { K k = new K(); return k.set(); }

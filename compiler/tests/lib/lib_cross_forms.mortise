@@ -1,0 +1,34 @@
+/* 跨库形态集合（验证）：引用写穿、final 引用、transform→数组、
+ * 库预编译 Holder<枚举>、接口返回枚举、库返回枚举值 */
+package demo.lib;
+library namespace libforms;
+
+public enum Color { RED, GREEN, BLUE }
+
+public class C {
+    public s32 v;
+    public C(s32 x) { this.v = x; }
+    public s32 get() { return this.v; }
+}
+
+public void set_v(C& c, s32 x) { c.v = x; }
+public s32 read_final(final C& c) { return c.get(); }
+
+public class Str {
+    public char[] s;
+    public Str(char[] t) { this.s = t; }
+    public transform char[] { return this.s; }
+}
+public s32 use_str(char[] t) { return t[0]; }
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+/* 库内用 Holder<Color> ⇒ 该实例被特化进元数据，应用可复用 */
+public Color first_color() { Holder<Color> h = new Holder<Color>(Color.RED); return h.get(); }
+
+public interface IPick { Color pick(); }
+public s32 use_pick(IPick& p) { Color c = p.pick(); return c == Color.GREEN ? 5 : 0; }

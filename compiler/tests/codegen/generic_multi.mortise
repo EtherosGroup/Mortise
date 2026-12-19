@@ -1,0 +1,11 @@
+class Pair<A, B> {
+    self A first;
+    self B second;
+    Pair(A f, B s) { this.first = f; this.second = s; }
+    A getFirst() { return this.first; }
+    B getSecond() { return this.second; }
+}
+s32 main(char** args) {
+    Pair<s32, s64> p = new Pair<s32, s64>(20, 22);
+    return p.getFirst() + (s32)p.getSecond();
+}

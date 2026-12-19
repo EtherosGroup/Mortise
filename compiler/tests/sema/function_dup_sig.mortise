@@ -1,0 +1,6 @@
+/* 顶层函数同参数签名 = 重复声明；返回类型不参与签名 */
+s32 f(s32 x) { return x; }
+s32 f(s32 y) { return y; }
+s32 g(s32 x) { return x; }
+s64 g(s32 y) { return (s64)y; }
+s32 main() { return 0; }

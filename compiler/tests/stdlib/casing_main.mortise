@@ -1,0 +1,26 @@
+/* mortise.text.casing：camel/pascal/snake/kebab/upper snake 与分隔符/驼峰边界 */
+import mortise.text.casing::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    if (!equalsChars(toCamel("foo_bar"), "fooBar")) return 1;
+    if (!equalsChars(toCamel("foo-bar"), "fooBar")) return 2;
+    if (!equalsChars(toCamel("foo bar"), "fooBar")) return 3;
+    if (!equalsChars(toCamel("FooBar"), "fooBar")) return 4;
+    if (!equalsChars(toCamel("__foo__bar__"), "fooBar")) return 5;
+    if (!equalsChars(toCamel(""), "")) return 6;
+    if (!equalsChars(toPascal("foo_bar"), "FooBar")) return 7;
+    if (!equalsChars(toPascal("fooBar"), "FooBar")) return 8;
+
+    if (!equalsChars(toSnake("fooBar"), "foo_bar")) return 9;
+    if (!equalsChars(toSnake("FooBar"), "foo_bar")) return 10;
+    if (!equalsChars(toSnake("foo-bar baz"), "foo_bar_baz")) return 11;
+    if (!equalsChars(toSnake("foo2Bar"), "foo2_bar")) return 12;
+    if (!equalsChars(toKebab("foo bar"), "foo-bar")) return 13;
+    if (!equalsChars(toKebab("fooBar"), "foo-bar")) return 14;
+    if (!equalsChars(toUpperSnake("fooBar"), "FOO_BAR")) return 15;
+    if (!equalsChars(toUpperSnake("foo_bar"), "FOO_BAR")) return 16;
+    if (!equalsChars(toSnake(""), "")) return 17;
+    if (!equalsChars(toSnake("foo"), "foo")) return 18;
+    return 0;
+}

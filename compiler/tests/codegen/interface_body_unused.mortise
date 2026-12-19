@@ -1,0 +1,7 @@
+/* 接口方法**带实现体**：语法被接受但**不使用**；实现类仍必须提供实现
+ * （sema 报 does not implement interface method，见 tests/sema/interface_body_impl_required）
+ * 此处实现在实现类里 ⇒ 运行结果取**实现类**的 7，而非接口体的 42 */
+package demo.ifbody;
+interface S { s32 get() { return 42; } }
+class C implements S { public s32 get() { return 7; } }
+s32 main(char** args) { C c = new C(); return c.get(); }

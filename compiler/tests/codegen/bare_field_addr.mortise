@@ -1,0 +1,32 @@
+/* 规范 7.11：类成员体内可直接用字段名（`n` 即 `this.n`）
+ * 规范 3.3：基础类型的 `&place` 是 C 取地址（字段/元素/变量） */
+class S {
+    self s32 n;
+    S(s32 x) { this.n = x; }
+    transform s32 { return n; }              /* 裸字段名（transform） */
+    s32 twice() { return n + n; }            /* 裸字段名（方法） */
+    s32* addr() { return &this.n; }          /* 基础类型字段取地址 */
+}
+class P { public s32 x; public s32 y; public P(s32 a, s32 b) { this.x = a; this.y = b; } }
+
+s32 main() {
+    S s = new S(21);
+    s32 t = s;                               /* transform，体内用裸字段名 */
+    if (t != 21) return 1;
+    if (s.twice() != 42) return 2;
+    s32* pn = s.addr();
+    *pn = 7;                                 /* 经指针写回字段 */
+    if (s.twice() != 14) return 3;
+
+    P p = new P(1, 2);
+    s32* px = &p.x;
+    *px = 10;
+    if (p.x != 10) return 4;
+
+    s32[] a = new s32[3];
+    a[0] = 5; a[1] = 6; a[2] = 7;
+    s32* pa = &a[1];
+    *pa = 60;
+    if (a[1] != 60) return 5;
+    return *pa;                              /* 60 */
+}

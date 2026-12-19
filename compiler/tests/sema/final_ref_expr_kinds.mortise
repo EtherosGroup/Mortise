@@ -1,0 +1,23 @@
+/* expr_mutates_this 的表达式种类遍历：该遍历命中**第一个变异**就返回，
+ * 故把非变异的各类表达式放在前、变异（`this.n++`）放最后 */
+class Helper {
+    public s32 v;
+    public Helper(s32 x) { this.v = x; }
+}
+class Foo {
+    public s32 n;
+    public s32[] arr;
+    public Foo(s32 k) { this.arr = new s32[k]; this.n = 0; }
+    public void touch(s32 k) {
+        s32 u = -k;
+        s32 i0 = this.arr[0];
+        s32 t = k > 0 ? 1 : 2;
+        s32 c = (s32)k;
+        Helper h = new Helper(1);
+        s32 p = peek(this);
+        this.n++;
+    }
+}
+s32 peek(Foo& f) { return f.n; }
+void mut(final Foo& f) { f.touch(1); }
+s32 main() { Foo a = new Foo(2); mut(a); return a.n; }

@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compiler:
+    name: 构建 + 全量测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装系统测试依赖（gdb：-g 行号断点用例需要）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gdb
+
+      - name: 工具链版本
+        run: |
+          gcc --version | head -1
+          ld --version | head -1
+          python3 --version
+          node --version || echo "node 未安装：test-docs 会 SKIP"
+          nproc
+
+      - name: 构建 mortisec
+        working-directory: compiler
+        run: make -j"$(nproc)"
+
+      - name: 全量测试（make test）
+        working-directory: compiler
+        run: make test
+
+      - name: 上传编译产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: mortisec-linux-x86_64
+          path: compiler/build/mortisec
+          if-no-files-found: error
+          retention-days: 14

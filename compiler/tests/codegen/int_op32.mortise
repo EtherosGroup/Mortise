@@ -1,0 +1,26 @@
+/* 32 位整数除法/取模与「变量移位计数」
+ * 回归 1：`a / b` 曾把除数覆盖掉（`mov eax, ecx` 抹掉 eax 里的除数）→ 17/5 得 1
+ * 回归 2：内置汇编器的 `shl/sar` 只编码 D1（隐含移位 1）→ `1 << 4` 得 2 */
+s32 main() {
+    s32 a = 17;
+    s32 b = 5;
+    if (a / b != 3) return 1;
+    if (a % b != 2) return 2;
+    s32 neg = 0 - 17;
+    if (neg / 5 != -3) return 3;       /* 截断向零 */
+    if (neg % 5 != -2) return 4;
+    s32 one = 1;
+    s32 sh = 4;
+    if ((one << sh) != 16) return 5;
+    if ((256 >> sh) != 16) return 6;
+    if ((neg >> 1) != -9) return 7;    /* 算术右移 */
+    if ((one << 31) != -2147483648) return 8;
+    s32 x = 100;
+    x >>= 2;
+    if (x != 25) return 9;
+    x <<= 3;
+    if (x != 200) return 10;
+    if (1000 / 7 != 142) return 11;
+    if (1000 % 7 != 6) return 12;
+    return 0;
+}

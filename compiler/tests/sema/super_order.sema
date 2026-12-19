@@ -1,0 +1,2 @@
+sema error: line 4 col 27: 'super(...)' must be the first statement of the constructor
+semantic check failed: 1 error(s)

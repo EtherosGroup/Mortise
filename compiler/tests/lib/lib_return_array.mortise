@@ -1,0 +1,9 @@
+/* 库方法返回**拥有型数组**（跨库所有权/释放路径） */
+package demo.lib;
+library namespace libret;
+
+public class Maker {
+    public s32 n;
+    public Maker(s32 k) { this.n = k; }
+    public s32[] make() { s32[] a = new s32[this.n]; a[0] = 9; return a; }
+}

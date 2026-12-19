@@ -1,0 +1,2 @@
+sema error: line 4 col 7: cannot resolve import: namespace 'tool' has no member 'missing'
+semantic check failed: 1 error(s)

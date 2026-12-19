@@ -1,0 +1,34 @@
+/* mortise.lang.system：argv 辅助（两条代码路径） */
+package demo.os2;
+
+import mortise.lang.system::*;
+
+/* 数组长度（按数组头；argv 是裸 char*，必须经 argAt 复制后才有长度头） */
+private s32 lenOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+s32 main(char** args) {
+    if (args == null) return 1;
+    s32 n = argsCount(args);
+    if (n < 1) return 2;
+
+    /* argAt 返回**堆数组**（argv 元素是裸 char*，没有长度头，必须复制）
+     * 所有权：随返回值交给调用方，由作用域自动释放 —— 不再 memory::free（会双释放） */
+    char[] first = argAt(args, 0);
+    if (lenOf(first) == 0) return 3;
+    if (!argEquals(args, 0, first)) return 4;
+
+    /* 越界返回零长度数组 */
+    char[] oobNeg = argAt(args, -1);
+    if (lenOf(oobNeg) != 0) return 5;
+
+    char[] oobHi = argAt(args, n);
+    if (lenOf(oobHi) != 0) return 6;
+
+    if (hasArg(args, "__no_such_arg__")) return 7;
+    if (argsCount(null) != 0) return 8;
+    return 0;
+}

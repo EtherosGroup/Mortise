@@ -1,0 +1,2 @@
+sema error: line 4 col 39: method 'm' of class 'Box' is not accessible from this file ('m' is 'private' to namespace 'n' — 规范 6.2)
+semantic check failed: 1 error(s)

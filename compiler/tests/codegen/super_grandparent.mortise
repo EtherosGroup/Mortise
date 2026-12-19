@@ -1,0 +1,12 @@
+/* `super.m()` 的方法声明在**祖父类**（父类未覆写）：调用符号取自声明它的类
+ * 期望 exit 21 = 1*10 + 11 */
+class A {
+    public s32 am() { return 1; }
+    public s32 pm() { return 11; }
+}
+class B extends A { public B() { super(); } }
+class C extends B {
+    public C() { super(); }
+    public s32 cm() { return super.am() * 10 + super.pm(); }
+}
+s32 main() { C c = new C(); return c.cm(); }

@@ -1,0 +1,8 @@
+/* 重复要求（同一类型写两次）报错 */
+package t;
+interface A { s32 a(); }
+class C<T require A & A> {
+    self T v;
+    public C(T x) { this.v = x; }
+}
+s32 main() { return 0; }

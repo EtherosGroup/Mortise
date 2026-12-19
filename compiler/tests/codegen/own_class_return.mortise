@@ -1,0 +1,16 @@
+class Res {
+    self s32[] p;
+    Res(s32[] t) { this.p = t; }
+    ~Res() { this.p[0] = this.p[0] + 1; }
+}
+Res pass(Res x) {   /* move 返回：x 的所有权交回调用方，本作用域不析构 */
+    return x;
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {   /* new Res(a) 在 main 帧内创建；传参/返回均按 move，最终由 g 析构一次 */
+        Res g = pass(new Res(a));
+    }   /* g 出作用域析构 → a[0]=1；pass 若误析构 x（再 +1）则读到 2 */
+    return a[0];
+}

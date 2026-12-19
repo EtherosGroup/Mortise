@@ -1,0 +1,16 @@
+/* H6 回归：`extends alpha::Base`，但文件里**显式 import 了 beta::Base**（同名）
+ *   - `super.a1` 是 alpha::Base 的成员 → 必须通过
+ *   - `super.bv()` 是 beta::Base 的成员 → 必须报「类没有该方法」（旧实现会错误接受，
+ *     然后发射 `call demo$alpha$Base_bv` → 链接期 undefined reference） */
+package app;
+
+import demo.alpha;
+import demo.beta::Base;
+
+class Sub extends alpha::Base {
+    public Sub(s32 v) { super(v); }
+    public s32 ok()  { return super.a1; }
+    public s32 bad() { return super.bv(); }
+}
+
+s32 main() { Sub s = new Sub(3); return s.ok() + s.bad(); }

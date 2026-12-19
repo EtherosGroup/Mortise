@@ -1,0 +1,36 @@
+/* mortise.math.matrix：Mat2 单位/加减乘/转置/行列式/逆/奇异 */
+import mortise.math.matrix::*;
+
+s32 main() {
+    Mat2 id = new Mat2();
+    Mat2 unit = new Mat2(1.0, 0.0, 0.0, 1.0);
+    if (!id.equals(unit)) return 1;
+    Mat2 a = new Mat2(1.0, 2.0, 3.0, 4.0);
+
+    Mat2 sum = new Mat2(2.0, 2.0, 3.0, 5.0);
+    if (!a.add(id).equals(sum)) return 2;
+    Mat2 diff = new Mat2(0.0, 2.0, 3.0, 3.0);
+    if (!a.sub(id).equals(diff)) return 3;
+    if (!a.mul(id).equals(a)) return 4;
+
+    Mat2 b = new Mat2(5.0, 6.0, 7.0, 8.0);
+    Mat2 prod = new Mat2(19.0, 22.0, 43.0, 50.0);
+    if (!a.mul(b).equals(prod)) return 5;
+    Mat2 tr = new Mat2(1.0, 3.0, 2.0, 4.0);
+    if (!a.transpose().equals(tr)) return 6;
+    if (a.det() != -2.0) return 7;
+    if (a.trace() != 5.0) return 8;
+    Mat2 scaled = new Mat2(2.0, 4.0, 6.0, 8.0);
+    if (!a.scale(2.0).equals(scaled)) return 9;
+
+    Mat2 m = new Mat2(4.0, 7.0, 2.0, 6.0);
+    Mat2 inv = m.inverse();
+    Mat2 p = m.mul(inv);
+    if (p.a00 < 0.999999 || p.a00 > 1.000001) return 10;
+    if (p.a01 < -0.000001 || p.a01 > 0.000001) return 10;
+    if (p.a10 < -0.000001 || p.a10 > 0.000001) return 10;
+    if (p.a11 < 0.999999 || p.a11 > 1.000001) return 10;
+    Mat2 zero = new Mat2(0.0, 0.0, 0.0, 0.0);
+    if (!zero.inverse().equals(zero)) return 11;
+    return 0;
+}

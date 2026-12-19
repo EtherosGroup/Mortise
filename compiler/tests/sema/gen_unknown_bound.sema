@@ -1,0 +1,2 @@
+sema error: line 2 col 13: unknown requirement 'Missing' for type parameter 'T'
+semantic check failed: 1 error(s)

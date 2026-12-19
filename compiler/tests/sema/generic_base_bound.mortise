@@ -1,0 +1,5 @@
+package e;
+interface Named { char[] name(); }
+class Plain { public s32 x; }
+class G<T require Named> { public T v; }
+class Sub extends G<Plain> { }

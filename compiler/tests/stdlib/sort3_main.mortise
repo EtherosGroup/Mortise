@@ -1,0 +1,32 @@
+/* mortise.util.sort：s64 / char 的排序、查找与极值（两条代码路径） */
+package demo.sort3;
+
+import mortise.util.sort::*;
+
+s32 main() {
+    s64[] a = new s64[5];
+    a[0] = 9000000000; a[1] = -5; a[2] = 0; a[3] = 123456789; a[4] = -9000000000;
+    if (isSorted64(a)) return 1;
+    sort64(a);
+    if (!isSorted64(a)) return 2;
+    if (a[0] != -9000000000 || a[4] != 9000000000) return 3;
+    if (binarySearch64(a, 0) != 2) return 4;
+    if (binarySearch64(a, 123456789) != 3) return 5;
+    if (binarySearch64(a, 7) != -1) return 6;
+    if (min64(a) != -9000000000 || max64(a) != 9000000000) return 7;
+
+    char[] c = new char[4];
+    c[0] = 'd'; c[1] = 'A'; c[2] = 'a'; c[3] = 'Z';
+    sortChars(c);
+    if (!isSortedChars(c)) return 8;
+    if (c[0] != 'A' || c[3] != 'd') return 9;
+    if (binarySearchChars(c, 'Z') != 1) return 10;
+    if (binarySearchChars(c, 'q') != -1) return 11;
+    if (minChars(c) != 'A' || maxChars(c) != 'd') return 12;
+
+    s64[] one = new s64[1];
+    one[0] = -1;
+    if (!isSorted64(one) || min64(one) != -1 || max64(one) != -1) return 13;
+    if (binarySearch64(one, -1) != 0) return 14;
+    return 0;
+}

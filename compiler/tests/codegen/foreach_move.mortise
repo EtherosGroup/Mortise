@@ -1,0 +1,33 @@
+/* 按值遍历：拥有类元素的数组被消费，元素按值交给循环变量，
+ * 可再 move 给容器；临时字面量数组自动按值消费（无需 move） */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+class StrList {                       /* 用户 List<String> 的本地等价物：add 逐元素移动 */
+    self Str[] items;
+    self s32 n;
+    StrList() { s32 cap = 8; this.items = new Str[cap]; this.n = 0; }
+    void add(Str s) { this.items[this.n] = s; this.n = this.n + 1; }
+    s32 size() { return this.n; }
+    Str get(s32 i) { return this.items[i]; }
+}
+s32 main() {
+    /* 用户原写法：容器 + new String[]{...} + add（临时数组按值消费） */
+    StrList names = new StrList();
+    foreach (Str s in new Str[]{ "ann", "bob" }) { names.add(s); }
+    if (names.size() != 2) return 1;
+    if (names.get(0).len() != 3) return 2;
+    if (names.get(1).len() != 3) return 3;
+
+    /* move 变量：数组被消费，循环后 arr 失效（正例不再使用） */
+    Str[] arr = new Str[]{ "x", "yy" };
+    StrList got = new StrList();
+    foreach (Str s in move arr) { got.add(s); }
+    if (got.size() != 2) return 4;
+    if (got.get(0).len() != 1) return 5;
+    if (got.get(1).len() != 2) return 6;
+    return 0;
+}

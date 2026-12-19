@@ -1,0 +1,2 @@
+sema error: line 3 col 21: constructor of class 'Box' is not accessible from this file ('Box' is 'self' (file-private) and declared in tests/multi/visible_ctor_direct_a.mortise — 规范 6.2)
+semantic check failed: 1 error(s)

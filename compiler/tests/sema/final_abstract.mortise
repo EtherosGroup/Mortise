@@ -1,0 +1,6 @@
+/* 规范 7.1：`final`（不可被继承）与 `abstract`（不可直接实例化）互斥，同时出现为编译错误 */
+final abstract class A {
+    self s32 v;
+}
+
+s32 main() { return 0; }

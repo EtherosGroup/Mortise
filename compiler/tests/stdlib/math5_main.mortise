@@ -1,0 +1,48 @@
+/* mortise.lang.math 补充：IEEE 特殊值判定与构造（NaN / ±Inf / 有限 / 负数，f64 与 f32） */
+package demo.math5;
+
+import mortise.lang.math::*;
+
+s32 main() {
+    /* NaN */
+    f64 nan = nanF64();
+    if (!isNanF64(nan)) return 1;
+    if (isNanF64(1.5) || isNanF64(0.0)) return 2;
+    if (nan == nan) return 3;
+    if (isInfF64(nan) || isFiniteF64(nan)) return 4;
+
+    /* +Inf / -Inf */
+    f64 inf = infF64();
+    if (!isInfF64(inf)) return 5;
+    if (isNanF64(inf) || isFiniteF64(inf) || isNegativeF64(inf)) return 6;
+    if (inf <= 1.0e308) return 7;
+    f64 ninf = negInfF64();
+    if (!isInfF64(ninf) || !isNegativeF64(ninf)) return 8;
+    if (ninf >= 0.0) return 9;
+
+    /* 有限值 */
+    if (!isFiniteF64(0.0) || !isFiniteF64(-1.5) || !isFiniteF64(1.0e308) || !isFiniteF64(-1.0e308)) return 10;
+    if (isInfF64(1.0e308) || isNanF64(-1.5)) return 11;
+
+    /* 算术传播 */
+    f64 z = 0.0;
+    if (!isNanF64(inf * z)) return 12;
+    if (!isNanF64(nan + 1.0)) return 13;
+    if (1.0 / inf != 0.0) return 14;
+    if (!isInfF64(inf + inf)) return 15;
+
+    /* 比较语义：NaN 与任何值比较为假；Inf 大于有限 */
+    if (nan < 1.0 || nan > 1.0 || nan == 1.0) return 16;
+    if (!(inf > 1.0) || !(ninf < 0.0 - 1.0)) return 17;
+
+    /* f32 */
+    f32 nan32 = nanF32();
+    if (!isNanF32(nan32) || isInfF32(nan32) || isFiniteF32(nan32)) return 18;
+    f32 inf32 = infF32();
+    if (!isInfF32(inf32) || isNanF32(inf32) || isFiniteF32(inf32)) return 19;
+    f32 ninf32 = negInfF32();
+    if (!isInfF32(ninf32) || !isNegativeF32(ninf32)) return 20;
+    if (!isFiniteF32(1.5) || isFiniteF32(inf32) || isFiniteF32(nan32)) return 21;
+    if (!isInfF64((f64)inf32)) return 22;
+    return 0;
+}

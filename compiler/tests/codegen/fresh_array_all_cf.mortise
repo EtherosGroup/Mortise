@@ -1,0 +1,20 @@
+package demo.allcf;
+s32[] mk(s32 n) {
+    s32 i = 0;
+    while (i < n) { if (i > 100) return new s32[i]; i = i + 1; }
+    for (s32 j = 0; j < 1; j = j + 1) { return new s32[n + j]; }
+    switch (n) { case 1: return new s32[n + 1]; default: break; }
+    try { return new s32[n]; } catch (...) { return null; } finally { }
+    return null;
+}
+s32[] loop_it(s32[] xs) {
+    foreach (s32 k in xs) { return new s32[k + 1]; }
+    return null;
+}
+s32 take(s32[] a) { return a == null ? 7 : 0; }
+s32 main(char** args) {
+    s32 n = 3;
+    s32[] arr = new s32[n];
+    /* ：返回堆数组的调用可直接作数组实参（codegen 调用后释放临时块） */
+    return take(mk(n)) + take(loop_it(arr));
+}

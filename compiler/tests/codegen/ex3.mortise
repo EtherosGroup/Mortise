@@ -1,0 +1,17 @@
+s32 main(char** args) {
+    s32 r = 0;
+    try {
+        r = 1;
+    } finally {
+        r = r + 100;
+    }
+    s32 q = 0;
+    try {
+        throw 9;
+    } catch (s32 e) {
+        q = e;
+    } finally {
+        q = q + 50;
+    }
+    return r + q;
+}

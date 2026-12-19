@@ -1,0 +1,2 @@
+sema error: line 13 col 30: class 'Base' has no method 'bv'
+semantic check failed: 1 error(s)

@@ -1,0 +1,50 @@
+/* mortise.data.json 补充：jsonEscape / jsonQuote（写 JSON） */
+package demo.json4;
+
+import mortise.data.json::*;
+
+s32 lengthOf(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eqPrefix(char[] got, s32 gn, char[] want) {
+    if (gn != lengthOf(want)) return false;
+    s32 i = 0;
+    while (i < gn) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] out = new char[64];
+
+    /* 普通字符原样 */
+    s32 n = jsonEscape("hello", out);
+    if (!eqPrefix(out, n, "hello")) return 1;
+
+    /* 引号/反斜杠转义 */
+    n = jsonEscape("a\"b\\c", out);
+    if (!eqPrefix(out, n, "a\\\"b\\\\c")) return 2;
+
+    /* 控制字符 */
+    n = jsonEscape("a\nb\tc\rd", out);
+    if (!eqPrefix(out, n, "a\\nb\\tc\\rd")) return 3;
+    char[] ctr = new char[3];
+    ctr[0] = 'a'; ctr[1] = (char)1; ctr[2] = 'b';
+    n = jsonEscape(ctr, out);
+    if (!eqPrefix(out, n, "a\\u0001b")) return 4;
+
+    /* 缓冲不足 */
+    if (jsonEscape("abc\"", new char[4]) != -1) return 5;
+
+    /* jsonQuote：带首尾引号 */
+    n = jsonQuote("a\"b", out);
+    if (!eqPrefix(out, n, "\"a\\\"b\"")) return 6;
+    n = jsonQuote("", out);
+    if (!eqPrefix(out, n, "\"\"")) return 7;
+    if (jsonQuote("abc", new char[4]) != -1) return 8;   /* 需要 5 */
+
+    /* 退格 / 换页：输出 \b / \f（源语言不支持 '\b'/'\f' 转义，用数值） */
+    char[] ctl = new char[2];
+    ctl[0] = (char)8; ctl[1] = (char)12;
+    n = jsonEscape(ctl, out);
+    if (!eqPrefix(out, n, "\\b\\f")) return 9;
+    return 0;
+}

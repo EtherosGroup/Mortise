@@ -1,0 +1,9 @@
+/* doc 03 §3.1.6：顶层声明的访问修饰符 —— self 表示「该文件内访问」
+ * 既有 tests/multi/visible_self 覆盖的是「无 namespace 的文件局部」
+ * 本用例补文档 line 185-207 的场景：namespace 内的 self 函数被别的文件 import 后调用 */
+package demo;
+namespace vis;
+
+public s32 pub(s32 x) { return x; }
+
+self s32 hidden(s32 x) { return x + 1; }

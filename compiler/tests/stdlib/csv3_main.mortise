@@ -1,0 +1,91 @@
+/* mortise.data.csv 补充：RFC 4180 引号字段（引号内逗号 / `""` 转义 / 引号内换行 / CRLF） */
+package demo.csv3;
+
+import mortise.data.csv::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    s32 n = lengthOf(a);
+    if (n != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+/* fieldAt 返回堆数组临时量：按借用视图规则先绑定到变量再当实参 */
+bool fieldIs(char[] data, s32 row, s32 col, char[] want) {
+    char[] f = fieldAt(data, row, col);
+    return eq(f, want);
+}
+
+s32 fieldLen(char[] data, s32 row, s32 col) {
+    char[] f = fieldAt(data, row, col);
+    return lengthOf(f);
+}
+
+s32 main() {
+    /* 引号内含逗号；`""` 转义成一个引号 */
+    char[] data = "name,note\nalice,\"hello, world\"\nbob,\"say \"\"hi\"\"\"\n";
+    if (rowCount(data) != 3) return 1;
+    if (fieldCount(data, 0) != 2) return 2;
+    if (fieldCount(data, 1) != 2) return 3;
+    if (!fieldIs(data, 1, 1, "hello, world")) return 4;
+    if (!fieldIs(data, 2, 1, "say \"hi\"")) return 5;
+
+    /* 引号内换行：仍是一行一个记录，后续行号不受影响 */
+    char[] multi = "id,memo\n1,\"line1\nline2\"\n2,\"a,b\"\n";
+    if (rowCount(multi) != 3) return 6;
+    if (fieldCount(multi, 1) != 2) return 7;
+    if (!fieldIs(multi, 1, 1, "line1\nline2")) return 8;
+    if (!fieldIs(multi, 2, 0, "2")) return 9;
+    if (!fieldIs(multi, 2, 1, "a,b")) return 10;
+
+    /* 引号内 CRLF 作为内容保留；引号外 CRLF 仍只当行尾 */
+    char[] crlf = "\"a,b\",\"c\r\nd\"\r\nx,y\r\n";
+    if (rowCount(crlf) != 2) return 11;
+    if (fieldCount(crlf, 0) != 2) return 12;
+    if (!fieldIs(crlf, 0, 0, "a,b")) return 13;
+    if (!fieldIs(crlf, 0, 1, "c\r\nd")) return 14;
+    if (!fieldIs(crlf, 1, 1, "y")) return 15;
+
+    /* 空引号字段；整行 `""` 是一个空字段的记录，非空行 */
+    char[] empty = "a,\"\",b\n\"\"\n";
+    if (rowCount(empty) != 2) return 16;
+    if (fieldCount(empty, 0) != 3) return 17;
+    if (fieldLen(empty, 0, 1) != 0) return 18;
+    if (fieldCount(empty, 1) != 1) return 19;
+    if (fieldLen(empty, 1, 0) != 0) return 20;
+
+    /* `""""`（4 个引号）解析为一个引号 */
+    char[] q = "\"\"\"\"\n";
+    if (fieldCount(q, 0) != 1) return 21;
+    if (!fieldIs(q, 0, 0, "\"")) return 22;
+
+    /* 引号非字段首字符时没有引号语义（RFC 4180 只在字段首字符识别引号） */
+    char[] plain = " a\"b,c\n";
+    if (fieldCount(plain, 0) != 2) return 23;
+    if (!fieldIs(plain, 0, 0, " a\"b")) return 24;
+    if (!fieldIs(plain, 0, 1, "c")) return 25;
+
+    /* 引号字段转整数；越界语义不变 */
+    char[] nums = "\"42\", -7\n";
+    if (parseIntField(nums, 0, 0) != 42) return 26;
+    if (parseIntField(nums, 0, 1) != -7) return 27;
+    if (fieldLen(nums, 0, 2) != 0) return 28;
+    if (fieldLen(nums, 5, 0) != 0) return 29;
+    if (fieldCount(nums, 3) != 0) return 30;
+
+    /* 与写侧 csvEncodeField 互逆 */
+    char[] enc = new char[32];
+    s32 en = csvEncodeField("x,\"y\"", enc);
+    if (en != 9) return 31;
+    char[] line = "\"x,\"\"y\"\"\",z\n";
+    if (!fieldIs(line, 0, 0, "x,\"y\"")) return 32;
+    if (!fieldIs(line, 0, 1, "z")) return 33;
+    return 0;
+}

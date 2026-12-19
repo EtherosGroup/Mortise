@@ -1,0 +1,86 @@
+/* 真实小程序：排序 + 字符串处理 + 链表 + 统计 */
+class Item {
+    self s32 key;
+    self char[] name;
+    Item(s32 k, char[] n) { this.key = k; this.name = n; }
+}
+class Node {
+    self s32 v;
+    self Node next;
+    Node(s32 x) { this.v = x; this.next = null; }
+}
+class List {
+    self Node head;
+    self s32 n;
+    List() { this.head = null; this.n = 0; }
+    void push(s32 v) {
+        Node nn = new Node(v);
+        nn.next = this.head;
+        this.head = nn;
+        this.n++;
+    }
+    s32 sum() {
+        s32 s = 0;
+        Node cur = this.head;
+        while (cur != null) {
+            s += cur.v;
+            cur = cur.next;
+        }
+        return s;
+    }
+}
+s32 strLen(char[] s) { s32 n = 0; foreach (char c in s) { n++; } return n; }
+bool startsWith(char[] s, char[] p) {
+    s32 i = 0;
+    foreach (char c in p) {
+        if (s[i] != c) return false;
+        i++;
+    }
+    return true;
+}
+s32 countChar(char[] s, char c) {
+    s32 n = 0;
+    foreach (char x in s) { if (x == c) n++; }
+    return n;
+}
+/* 冒泡排序（就地） */
+void sort(Item[] items, s32 n) {
+    for (s32 i = 0; i < n - 1; i++) {
+        for (s32 j = 0; j < n - 1 - i; j++) {
+            if (items[j].key > items[j + 1].key) {
+                /* 数组形参是**借用视图**，元素不能整体移出（sema 拒绝 `items[j] = items[j+1]`）
+                 * 交换标量字段即可（对象仍在原槽位） */
+                s32 tk = items[j].key;
+                char[] tn = items[j].name;
+                items[j].key = items[j + 1].key;
+                items[j].name = items[j + 1].name;
+                items[j + 1].key = tk;
+                items[j + 1].name = tn;
+            }
+        }
+    }
+}
+s32 main() {
+    if (strLen("hello") != 5) return 1;
+    if (!startsWith("hello world", "hello")) return 2;
+    if (startsWith("hello", "world")) return 3;
+    if (countChar("mississippi", 's') != 4) return 4;
+    if (countChar("mississippi", 'i') != 4) return 5;
+    List l = new List();
+    l.push(3); l.push(1); l.push(4); l.push(1); l.push(5);
+    if (l.n != 5) return 6;
+    if (l.sum() != 14) return 7;
+    /* 排序 */
+    Item[] items = new Item[4];
+    items[0] = new Item(3, "c");
+    items[1] = new Item(1, "a");
+    items[2] = new Item(4, "d");
+    items[3] = new Item(2, "b");
+    sort(items, 4);
+    if (items[0].key != 1) return 8;
+    if (items[1].key != 2) return 9;
+    if (items[2].key != 3) return 10;
+    if (items[3].key != 4) return 11;
+    if (items[0].name[0] != 'a') return 12;
+    return 0;
+}

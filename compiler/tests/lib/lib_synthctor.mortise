@@ -1,0 +1,9 @@
+/* 库：字段带初始值、**没有显式构造器**的类；字段初始化式由 sema 合成的默认构造器执行
+ * 元数据里该构造器必须有签名键 $0（ABI 2 要求 method/abstract/ctor 必填）；消费方拒绝加载 */
+package demo.syn;
+library namespace syn;
+
+public class Point {
+    public s32 x = 5;
+    public s32 y = 6;
+}

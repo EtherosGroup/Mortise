@@ -1,0 +1,2 @@
+sema error: line 5 col 9: use of possibly-uninitialized value 'p'
+semantic check failed: 1 error(s)

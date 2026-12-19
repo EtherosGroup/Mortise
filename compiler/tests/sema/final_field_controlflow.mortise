@@ -1,0 +1,51 @@
+/* final 字段初始化检查的控制流分支：构造器里经 if/while/for/switch/try 的
+ * `this.<字段> = …` 都算已初始化（保守：出现一次即可） */
+class ViaIf {
+    public final s32 v;
+    public ViaIf(bool c) {
+        if (c) { this.v = 1; } else { this.v = 2; }
+    }
+}
+
+class ViaWhile {
+    public final s32 v;
+    public ViaWhile(s32 n) {
+        while (n > 0) { this.v = n; n = 0; }
+    }
+}
+
+class ViaFor {
+    public final s32 v;
+    public ViaFor() {
+        for (s32 i = 0; i < 1; i++) { this.v = i; }
+    }
+}
+
+class ViaSwitch {
+    public final s32 v;
+    public ViaSwitch(s32 n) {
+        switch (n) {
+            case 1: this.v = 1; break;
+            default: this.v = 0; break;
+        }
+    }
+}
+
+class ViaTry {
+    public final s32 v;
+    public ViaTry() {
+        try { this.v = 1; } catch (Ex e) { this.v = 2; }
+    }
+}
+
+class Ex { public Ex() { } }
+
+/* 反例：final 字段只能在**构造器体内直接赋值**——经本类方法间接赋值两条错误
+ * （赋值位置报非法、构造器报未初始化） */
+class ViaHelper {
+    public final s32 v;
+    public ViaHelper() { this.setup(); }
+    private void setup() { this.v = 7; }
+}
+
+s32 main() { return 0; }

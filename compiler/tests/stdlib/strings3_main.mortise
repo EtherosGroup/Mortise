@@ -1,0 +1,30 @@
+/* mortise.text.strings：lastIndexOf / replaceAll / padLeft / padRight（两条代码路径） */
+package demo.strings3;
+
+import mortise.text.strings::*;
+
+s32 main() {
+    char[] a = "abcabc";
+    if (lastIndexOf(a, "bc") != 4) return 1;
+    if (lastIndexOf(a, "zz") != -1) return 2;
+    if (lastIndexOf(a, "") != 6) return 3;
+    char[] r = replaceAll(a, "bc", "XY");
+    if (!equals(r, "aXYaXY")) return 4;
+    char[] same = replaceAll(a, "zz", "Q");
+    if (!equals(same, a)) return 5;
+    char[] same2 = replaceAll(a, "", "Q");
+    if (!equals(same2, a)) return 6;
+    char[] nonOverlap = replaceAll("aaa", "aa", "b");
+    if (!equals(nonOverlap, "ba")) return 7;
+    char[] l = padLeft("7", 3, '0');
+    if (!equals(l, "007")) return 8;
+    char[] wide = padLeft("abcd", 2, 'x');
+    if (!equals(wide, "abcd")) return 9;
+    char[] rr = padRight("7", 3, '-');
+    if (!equals(rr, "7--")) return 10;
+    char[] wide2 = padRight("abcd", 2, 'x');
+    if (!equals(wide2, "abcd")) return 11;
+    char[] emptyPad = padLeft("", 2, 'z');
+    if (!equals(emptyPad, "zz")) return 12;
+    return 0;
+}

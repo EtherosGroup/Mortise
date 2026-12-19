@@ -1,0 +1,3 @@
+../stdlib/mortise/util/hashset.mortise
+../stdlib/mortise/util/hashmap.mortise
+tests/stdlib/hashiter_main.mortise

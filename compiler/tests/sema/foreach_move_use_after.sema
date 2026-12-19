@@ -1,0 +1,2 @@
+sema error: line 13 col 11: use of moved value 'arr'
+semantic check failed: 1 error(s)

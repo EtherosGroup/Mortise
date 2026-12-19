@@ -1,0 +1,33 @@
+/* mortise.text.fmt：formatF64 定点小数格式化（两条代码路径） */
+package demo.fmt2;
+
+import mortise.text.fmt::*;
+
+bool eqPrefix(char[] a, s32 n, char[] b) {
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    char[] buf = new char[40];
+    if (!eqPrefix(buf, formatF64(3.14159, 2, buf), "3.14")) return 1;
+    if (!eqPrefix(buf, formatF64(2.5, 0, buf), "3")) return 2;
+    if (!eqPrefix(buf, formatF64(-1.25, 1, buf), "-1.3")) return 3;
+    if (!eqPrefix(buf, formatF64(0.125, 2, buf), "0.13")) return 4;
+    if (!eqPrefix(buf, formatF64(100.0, 2, buf), "100.00")) return 5;
+    if (!eqPrefix(buf, formatF64(0.0, 2, buf), "0.00")) return 6;
+    if (!eqPrefix(buf, formatF64(1.5, 2, buf), "1.50")) return 7;
+    if (!eqPrefix(buf, formatF64(1.0, 0, buf), "1")) return 8;
+    if (!eqPrefix(buf, formatF64(-3.5, 0, buf), "-4")) return 9;
+    char[] small = new char[2];
+    if (formatF64(100.0, 2, small) != -1) return 10;
+    if (!eqPrefix(buf, formatF64(1.0, -3, buf), "1")) return 11;   /* 负数位数夹到 0 */
+    return 0;
+}

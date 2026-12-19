@@ -1,0 +1,6 @@
+/* §10.1 顺序无关：基类文件（与 order_abstract_sub 互相引用，两序都要同一结果） */
+package demo.an;
+namespace an;
+abstract class Base {
+    abstract s32 m(s32 x);
+}

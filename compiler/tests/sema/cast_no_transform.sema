@@ -1,0 +1,4 @@
+sema error: line 6 col 34: cannot cast 'A' to 's32' (no user-defined transform; 规范 §7.11)
+sema error: line 9 col 25: cannot cast 'A' to 's32' (no user-defined transform; 规范 §7.11)
+sema error: line 10 col 27: cannot cast 'A' to 'f64' (no user-defined transform; 规范 §7.11)
+semantic check failed: 3 error(s)

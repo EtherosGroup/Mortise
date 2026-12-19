@@ -1,0 +1,2 @@
+class Box { public s32 v; public s32 get() { return this.v; } }
+s32 main() { Box b = new Box(); s32 x = b.get; return x; }

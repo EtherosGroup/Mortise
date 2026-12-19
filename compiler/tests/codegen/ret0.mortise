@@ -1,0 +1,1 @@
+s32 main(char** args) { return 0; }

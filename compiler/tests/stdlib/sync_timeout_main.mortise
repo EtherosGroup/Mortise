@@ -1,0 +1,93 @@
+/* 带超时的同步原语：Condvar.waitFor / Mutex.lockFor */
+package demo.syncto;
+
+import mortise.util.concurrent.thread::*;
+
+class Waiter implements Runnable {
+    self Mutex<s32>* m;
+    self Condvar<s32>* cv;
+    self AtomicI32* timedOut;
+    public Waiter(Mutex<s32>* mm, Condvar<s32>* cc, AtomicI32* to) {
+        this.m = mm;
+        this.cv = cc;
+        this.timedOut = to;
+    }
+    public void run() {
+        MutexGuard<s32> g = (*this.m).lock();
+        s32* p = g.valuePtr();
+        if (*p == 0) {
+            bool got = (*this.cv).waitFor(g, 60);
+            if (!got) (*this.timedOut).fetchAdd(1);
+        }
+    }
+}
+
+class Contender implements Runnable {
+    self Mutex<s32>* m;
+    self AtomicI32* failed;
+    self AtomicI32* ok;
+    public Contender(Mutex<s32>* mm, AtomicI32* f, AtomicI32* o) {
+        this.m = mm;
+        this.failed = f;
+        this.ok = o;
+    }
+    public void run() {
+        MutexGuard<s32> g = (*this.m).lockFor(60);
+        if (g == null) {
+            (*this.failed).fetchAdd(1);
+        } else {
+            (*this.ok).fetchAdd(1);
+        }
+    }
+}
+
+s32 main() {
+    /* ① Condvar 超时：无人通知 → waitFor 返回 false（约 60 ms） */
+    Mutex<s32> m = new Mutex<s32>(0);
+    Condvar<s32> cv = new Condvar<s32>();
+    AtomicI32 to = new AtomicI32(0);
+    s64 t0 = sys::timeMs();
+    Thread<Waiter> t = new Thread<Waiter>(new Waiter(&m, &cv, &to));
+    if (t.start() != ThreadStatus.Ok) return 1;
+    t.join();
+    s64 dt = sys::timeMs() - t0;
+    if (to.load() != 1) return 2;              /* 应当超时 */
+    if (dt < 40) return 3;                     /* 一定等过 */
+    if (dt > 5000) return 4;                   /* 不会长睡 */
+
+    /* ② Condvar 通知：先置值再 notify，等待方按谓词直接返回 */
+    Mutex<s32> m2 = new Mutex<s32>(0);
+    Condvar<s32> cv2 = new Condvar<s32>();
+    AtomicI32 to2 = new AtomicI32(0);
+    Thread<Waiter> t2 = new Thread<Waiter>(new Waiter(&m2, &cv2, &to2));
+    if (t2.start() != ThreadStatus.Ok) return 5;
+    sys::sleepMs(20);
+    MutexGuard<s32> g2 = m2.lock();
+    s32* p2 = g2.valuePtr();
+    *p2 = 1;
+    g2.unlock();
+    cv2.notifyOne();
+    t2.join();
+    if (to2.load() != 0) return 6;             /* 被通知，不算超时 */
+
+    /* ③ Mutex.lockFor 超时：主线程拿着锁，另一个线程等 60 ms 后拿不到 */
+    Mutex<s32> m3 = new Mutex<s32>(0);
+    AtomicI32 failed = new AtomicI32(0);
+    AtomicI32 ok = new AtomicI32(0);
+    MutexGuard<s32> held = m3.lock();
+    Thread<Contender> t3 = new Thread<Contender>(new Contender(&m3, &failed, &ok));
+    if (t3.start() != ThreadStatus.Ok) return 7;
+    t3.join();
+    if (failed.load() != 1) return 8;
+    if (ok.load() != 0) return 9;
+
+    /* ④ Mutex.lockFor 成功：锁已释放 → 立刻拿到 */
+    held.unlock();
+    Thread<Contender> t4 = new Thread<Contender>(new Contender(&m3, &failed, &ok));
+    if (t4.start() != ThreadStatus.Ok) return 10;
+    t4.join();
+    if (ok.load() != 1) return 11;
+    if (failed.load() != 1) return 12;
+
+    return 0;
+}

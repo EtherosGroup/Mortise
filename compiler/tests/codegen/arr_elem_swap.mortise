@@ -1,0 +1,25 @@
+/* 待办 5③：**数组元素之间赋值/交换**（拥有类元素按 move 语义）——此前记录为「sema 拒绝」，
+ * 现在可用（place move 落地后）；标量数组元素之间赋值同样可用 */
+class P {
+    public s32 v;
+    public P(s32 x) { this.v = x; }
+}
+
+s32 main() {
+    P[] ps = new P[3];
+    ps[0] = new P(3);
+    ps[1] = new P(1);
+    ps[2] = new P(2);
+    P t = ps[0];            /* 移出元素 0 */
+    ps[0] = ps[1];          /* 元素 1 → 元素 0 */
+    ps[1] = t;              /* 元素 0（暂存）→ 元素 1：完成交换 */
+    if (ps[0].v != 1) return 1;
+    if (ps[1].v != 3) return 2;
+    if (ps[2].v != 2) return 3;
+    s32[] a = new s32[2];
+    a[0] = 4;
+    a[1] = 9;
+    a[0] = a[1];            /* 标量元素赋值 */
+    if (a[0] != 9) return 4;
+    return 0;
+}

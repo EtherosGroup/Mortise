@@ -1,0 +1,2 @@
+sema error: line 10 col 11: type argument 'Plain' for type parameter 'T' of function 'twice' does not satisfy its requirement 'Named'
+semantic check failed: 1 error(s)

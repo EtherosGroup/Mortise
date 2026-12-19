@@ -1,0 +1,3 @@
+package e;
+enum Box<T> { A, B }
+s32 main() { return 0; }

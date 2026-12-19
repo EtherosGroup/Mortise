@@ -1,0 +1,14 @@
+/* 泛型模板体内再调用泛型函数：多个实例都要被 --gc 保留
+ * 同一调用点的实例共用 loc，调用边按实例符号名区分；漏保留会报 undefined symbol 'inner$s32' */
+package doc.cg;
+
+T inner<T>(T x) { return x; }
+
+T outer<T>(T x) { return inner(x); }
+
+s32 main() {
+    s64 a = outer::<s64>(1);
+    s32 b = outer::<s32>(2);
+    u8 c = outer::<u8>((u8)4);
+    return (s32)(a + b + c);
+}

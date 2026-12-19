@@ -1,0 +1,9 @@
+/* 实现类必须提供 iteration 的实现 */
+interface Iterable<T> {
+    iteration T;
+}
+class NoImpl implements Iterable<s32> {
+    self s32[] xs;
+    NoImpl() { s32 n = 1; this.xs = new s32[n]; }
+}
+s32 main() { return 0; }

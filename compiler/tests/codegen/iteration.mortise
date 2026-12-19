@@ -1,0 +1,89 @@
+/* `iteration` 迭代协议
+ *
+ * 覆盖：类声明 / 接口纯声明 + override / 接口静态类型虚分派 / 泛型类特化 / 多个实现类
+ * 退出码 0 表示全部断言通过 */
+
+public interface Iterable<T> {
+    iteration T;
+}
+
+class Bag implements Iterable<s32> {
+    self s32[] box;
+    Bag() {
+        usize n = 3;
+        this.box = new s32[n];
+        this.box[0] = 7; this.box[1] = 8; this.box[2] = 9;
+    }
+    override iteration s32 { return this.box, 3; }
+}
+
+class Other implements Iterable<s32> {
+    self s32[] box;
+    Other() {
+        usize n = 2;
+        this.box = new s32[n];
+        this.box[0] = 42; this.box[1] = 43;
+    }
+    override iteration s32 { return this.box, 2; }
+}
+
+/* 普通类：直接声明（无接口） */
+class Pair {
+    self s32[] xs;
+    Pair(s32 n) { this.xs = new s32[n]; this.xs[0] = 1; this.xs[1] = 2; }
+    iteration s32 { return this.xs, 2; }
+}
+
+/* 泛型类：iteration 的元素类型是类型参数，特化后必须按实参替换 */
+class Box<T> {
+    self T[] xs;
+    self usize cnt;
+    Box(usize n) { usize k = n; this.xs = new T[k]; this.cnt = k; }
+    /* 起 iteration **必须**报有效个数（单返回值已取消兼容） */
+    iteration T { return this.xs, this.cnt; }
+}
+
+s32 sumOf(final Iterable<s32>& it) {
+    s32 t = 0;
+    foreach (s32 v in it) { t = t + v; }
+    return t;
+}
+
+s32 main() {
+    /* ① 具体类型遍历 */
+    Bag b = new Bag();
+    usize n = 0;
+    s32 total = 0;
+    foreach (s32 v in b) { total = total + v; n = n + 1; }
+    if (n != 3) return 1;
+    if (total != 24) return 2;
+
+    /* ② 接口静态类型 → 虚分派到 Bag */
+    Iterable<s32>& it = b;
+    if (sumOf(it) != 24) return 3;
+
+    /* ③ 另一个实现类 → 同一接口类型分派到 Other（避免临时量：先绑到变量） */
+    Other o = new Other();
+    Iterable<s32>& it2 = o;
+    if (sumOf(it2) != 85) return 4;
+
+    /* ④ 无接口的普通类 */
+    Pair p = new Pair(2);
+    s32 pt = 0;
+    foreach (s32 v in p) { pt = pt + v; }
+    if (pt != 3) return 5;
+
+    /* ⑤ 泛型类特化：元素宽度按实参（s32 = 4 字节） */
+    Box<s32> bx = new Box<s32>(2);
+    s32 bn = 0;
+    foreach (s32 v in bx) { bn = bn + 1; }
+    if (bn != 2) return 6;
+
+    /* ⑥ 空数组：零次迭代 */
+    Box<s32> empty = new Box<s32>(0);
+    s32 en = 0;
+    foreach (s32 v in empty) { en = en + 1; }
+    if (en != 0) return 7;
+
+    return 0;
+}

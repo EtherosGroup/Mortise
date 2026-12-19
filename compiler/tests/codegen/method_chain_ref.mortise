@@ -1,0 +1,15 @@
+package demo.cp1d;
+class W {
+    public s32 x; public s32 y;
+    public W() { this.x = 0; this.y = 0; }
+    public W& setX(s32 v) { this.x = v; return &this; }
+    public W& setY(s32 v) { this.y = v; return &this; }
+    public s32 sum() { return this.x + this.y; }
+}
+s32 main(char** args) {
+    W w = new W();
+    w
+        .setX(4)
+        .setY(5);
+    return w.sum();
+}

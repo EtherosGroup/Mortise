@@ -1,0 +1,2 @@
+sema error: line 12 col 11: generic method 'conv' of class 'Box' expects 1 type argument(s), got 2
+semantic check failed: 1 error(s)

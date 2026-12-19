@@ -1,0 +1,11 @@
+/* 两库继承链的**基库**：接口 + 实现类；`lib_derived_kid.mortise` 继承 Base 并覆写 m() */
+package demo.lib;
+library namespace libderived;
+
+public interface I { s32 m(); }
+
+public class Base implements I {
+    public s32 v;
+    public Base(s32 x) { this.v = x; }
+    public override I::m s32 m() { return this.v; }
+}

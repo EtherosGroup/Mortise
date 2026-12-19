@@ -1,0 +1,2 @@
+sema error: line 2 col 26: memory::free expects a pointer (raw pointer / reference / array)
+semantic check failed: 1 error(s)

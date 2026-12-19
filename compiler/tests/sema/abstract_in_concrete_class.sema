@@ -1,0 +1,2 @@
+sema error: line 2 col 10: class 'A' has abstract method 'm' and must be declared 'abstract'
+semantic check failed: 1 error(s)

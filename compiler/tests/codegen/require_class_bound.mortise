@@ -1,0 +1,19 @@
+/* require 单类要求：子类名义满足类上界；泛型体内可访问上界的字段/方法 */
+class Animal {
+    public s32 legs;
+    public Animal(s32 n) { this.legs = n; }
+    public s32 speak() { return this.legs * 10; }
+}
+class Dog extends Animal {
+    public Dog(s32 n) { super(n); }
+}
+class Box<T require Animal> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public s32 sound() { return this.v.speak() + this.v.legs; }   /* 方法 + 字段 */
+}
+s32 main() {
+    Box<Dog> b = new Box<Dog>(new Dog(4));
+    if (b.sound() != 44) return 1;        /* 4*10 + 4 */
+    return 0;
+}

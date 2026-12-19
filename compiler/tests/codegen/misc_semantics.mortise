@@ -1,0 +1,71 @@
+/* 综合 6：析构顺序 / 异常与 catch 内重抛 / 赋值链 / 三元 / 优先级 / 接口多方法 */
+interface IA { s32 fa(); }
+interface IB { s32 fb(); s32 fb2(); }
+class Multi implements IA, IB {
+    self s32 n;
+    Multi(s32 v) { this.n = v; }
+    override IA::fa s32 fa() { return this.n + 1; }
+    override IB::fb s32 fb() { return this.n + 2; }
+    override IB::fb2 s32 fb2() { return this.n + 3; }
+}
+class Res {
+    self s32 id;
+    Res(s32 i) { this.id = i; }
+    ~Res() { }
+}
+
+s32 nested_rethrow(s32 which) {
+    try {
+        try {
+            if (which == 1) throw new Multi(1);
+            throw new Res(9);
+        } catch (Multi m) {
+            throw new Res(m.n + 100);      /* catch 内重抛（不同类型） */
+        }
+    } catch (Res r) {
+        return r.id;
+    }
+    return -1;
+}
+s32 main() {
+    /* 接口多方法（槽位一致性） */
+    Multi m = new Multi(10);
+    IA a = m;                              /* move，之后 m 不可用 */
+    if (a.fa() != 11) return 1;
+    Multi m2 = new Multi(20);
+    IB b = m2;
+    if (b.fb() != 22) return 2;
+    if (b.fb2() != 23) return 3;
+    /* catch 内重抛 */
+    if (nested_rethrow(1) != 101) return 4;   /* Multi 被捕获后抛出 Res(101) */
+    if (nested_rethrow(2) != 9) return 5;     /* 直接抛 Res(9)，被外层 catch 捕获 */
+    /* 赋值链 */
+    s32 x = 0;
+    s32 y = 0;
+    x = y = 5;
+    if (x != 5 || y != 5) return 6;
+    /* 三元 */
+    s32 t = (x > 3) ? (y > 4 ? 1 : 2) : 3;
+    if (t != 1) return 7;
+    /* 运算符优先级 */
+    if (2 + 3 * 4 != 14) return 8;
+    if ((2 + 3) * 4 != 20) return 9;
+    if (1 + 2 << 3 != 24) return 10;       /* (1+2)<<3 */
+    if (16 >> 2 + 1 != 2) return 11;       /* 16 >> (2+1) */
+    if ((1 | (2 & 3)) != 3) return 12;     /* 1 | (2&3) */
+    if (!(1 < 2) == true) return 13;
+    if (1 + 1 == 2 != true) return 14;     /* (1+1==2) != true */
+    if (-3 + 2 != -1) return 15;
+    if (7 % 3 * 2 != 2) return 16;
+    /* 位运算与比较混用 */
+    if ((5 & 3) != 1) return 17;
+    if ((5 | 3) != 7) return 18;
+    if ((5 ^ 3) != 6) return 19;
+    if (~0 != -1) return 20;
+    /* 复合条件短路 */
+    s32 c = 0;
+    if (c != 0 && (10 / c) > 1) return 21;   /* 不得触发除零 */
+    if (c == 0 || (10 / 1) > 1) { c = 1; }
+    if (c != 1) return 22;
+    return 0;
+}

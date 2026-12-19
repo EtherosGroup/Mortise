@@ -1,0 +1,40 @@
+/* mortise.io.path 补充：stripExtension / withExtension */
+package demo.path2;
+
+import mortise.io.path::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] a = withExtension("a/b.txt", ".md");
+    if (!eq(a, "a/b.md")) return 1;
+    char[] b = withExtension("a/b", "tar.gz");
+    if (!eq(b, "a/b.tar.gz")) return 2;
+    char[] c = withExtension("a/b.txt", "");
+    if (!eq(c, "a/b")) return 3;
+    char[] d = stripExtension("a/b.txt");
+    if (!eq(d, "a/b")) return 4;
+    char[] e = stripExtension("a/.hidden");
+    if (!eq(e, "a/.hidden")) return 5;
+    char[] f = stripExtension("a/b");
+    if (!eq(f, "a/b")) return 6;
+    char[] g = withExtension("/x/y.c", ".o");
+    if (!eq(g, "/x/y.o")) return 7;
+    char[] h = withExtension("noext", ".txt");
+    if (!eq(h, "noext.txt")) return 8;
+    /* 既有 API 回归：extension / stem / basename */
+    char[] x = extension("a/b.txt");
+    if (!eq(x, ".txt")) return 9;
+    char[] y = stem("a/b.txt");
+    if (!eq(y, "b")) return 10;
+    char[] z = basename("/x/y.o");
+    if (!eq(z, "y.o")) return 11;
+    return 0;
+}

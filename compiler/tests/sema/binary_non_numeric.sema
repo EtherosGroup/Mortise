@@ -1,0 +1,2 @@
+sema error: line 3 col 53: binary operator requires numeric operands
+semantic check failed: 1 error(s)

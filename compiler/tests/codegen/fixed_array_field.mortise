@@ -1,0 +1,9 @@
+/* 定长数组作类字段（`self s32[3] a;`）：元素**内联**在对象里
+ * 回归：码生此前按普通字段「加载」⇒ 首个元素值被当地址 ⇒ 读写 this.a[i] 均段错误 */
+package demo.fixarrfld;
+class N {
+    self s32[3] a;
+    N() { this.a[0] = 1; this.a[1] = 7; this.a[2] = 9; }
+    s32 get() { return this.a[1] + this.a[2]; }
+}
+s32 main(char** args) { N n = new N(); return n.get(); }

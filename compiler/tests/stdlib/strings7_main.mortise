@@ -1,0 +1,37 @@
+/* mortise.text.strings 补充：padCenter / countSubstring */
+package demo.strings7;
+
+import mortise.text.strings::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    /* padCenter：两侧等补 / 差额 1 时右侧多补 / 已够宽返回副本 / 空串 */
+    if (!eq(padCenter("ab", 6, '-'), "--ab--")) return 1;
+    if (!eq(padCenter("abc", 6, '.'), ".abc..")) return 2;
+    if (!eq(padCenter("abc", 3, ' '), "abc")) return 3;
+    if (!eq(padCenter("abc", 1, ' '), "abc")) return 4;
+    if (!eq(padCenter("", 3, 'x'), "xxx")) return 5;
+    if (len(padCenter("ab", 6, '-')) != 6) return 6;
+    /* 与 padLeft / padRight 的组合一致 */
+    if (!eq(padLeft("ab", 4, '0'), "00ab")) return 7;
+    if (!eq(padRight("ab", 4, '.'), "ab..")) return 8;
+
+    /* countSubstring：不重叠计数 / 空 needle / 空 haystack / 未命中 / 部分重叠 */
+    if (countSubstring("abcabcabc", "abc") != 3) return 9;
+    if (countSubstring("aaaa", "aa") != 2) return 10;
+    if (countSubstring("abc", "") != 0) return 11;
+    if (countSubstring("", "a") != 0) return 12;
+    if (countSubstring("abc", "z") != 0) return 13;
+    if (countSubstring("aXa", "a") != 2) return 14;
+    if (countSubstring("aaaa", "aaa") != 1) return 15;
+    if (countSubstring("xyxyxy", "xyx") != 1) return 16;
+    return 0;
+}

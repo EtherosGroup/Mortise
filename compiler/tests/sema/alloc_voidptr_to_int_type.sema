@@ -1,0 +1,2 @@
+sema error: line 6 col 24: variable 'p' initializer type mismatch: expected 'sptr', got 'void*'
+semantic check failed: 1 error(s)

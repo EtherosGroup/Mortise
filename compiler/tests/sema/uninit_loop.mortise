@@ -1,0 +1,27 @@
+/* 循环体内的赋值不保证执行：while/foreach 里赋值后读到仍是「可能未初始化」
+ * for 的初始化式总会执行，因此 `for (x = 0; …)` 之后 x 是已初始化 */
+s32 f(bool c) {
+    s32 x;
+    while (c) { x = 1; }
+    return x;                 /* 错误 */
+}
+
+s32 g(s32[] a) {
+    s32 y;
+    foreach (s32 v in a) { y = v; }
+    return y;                 /* 错误 */
+}
+
+s32 okWhile(bool c) {
+    s32 z = 0;
+    while (c) { z = 1; }
+    return z;                 /* 通过：声明处已初始化 */
+}
+
+s32 okFor() {
+    s32 w;
+    for (w = 0; w < 3; w++) { }
+    return w;                 /* 通过：初始化式总执行 */
+}
+
+s32 main() { return okWhile(true) + okFor(); }

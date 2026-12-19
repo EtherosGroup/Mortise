@@ -1,0 +1,6 @@
+sema error: line 4 col 4: memory::realloc expects exactly 2 arguments: (ptr, size)
+sema error: line 5 col 20: memory::realloc expects a pointer as first argument
+sema error: line 6 col 23: memory::realloc size must be an integer
+sema error: line 7 col 4: memory::free expects exactly 1 argument
+sema error: line 8 col 4: memory::free expects exactly 1 argument
+semantic check failed: 5 error(s)

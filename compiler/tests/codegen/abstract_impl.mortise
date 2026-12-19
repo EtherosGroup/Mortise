@@ -1,0 +1,42 @@
+/* 抽象类与抽象方法（规范 7.3）：具体子类必须实现祖先链上的抽象方法，
+ * 未实现 → 编译期报错；实现了 → 虚表槽位正确分派
+ * 回归：修前抽象方法的虚表槽发射 `<类>_<方法>` 符号但从不生成该函数 → 链接失败 */
+interface Shape { s32 area(); }
+abstract class Figure implements Shape {
+    self s32 tag;
+    Figure(s32 t) { this.tag = t; }
+    abstract s32 area();
+    abstract s32 perimeter();
+    s32 getTag() { return this.tag; }
+}
+class Square extends Figure {
+    self s32 side;
+    Square(s32 s) { super(1); this.side = s; }
+    override Shape::area s32 area() { return this.side * this.side; }
+    override Figure::perimeter s32 perimeter() { return this.side * 4; }
+}
+class Rect extends Figure {
+    self s32 w;
+    self s32 h;
+    Rect(s32 w, s32 h) { super(2); this.w = w; this.h = h; }
+    override Shape::area s32 area() { return this.w * this.h; }
+    override Figure::perimeter s32 perimeter() { return (this.w + this.h) * 2; }
+}
+s32 main() {
+    Square sq = new Square(3);
+    if (sq.area() != 9) return 1;
+    if (sq.perimeter() != 12) return 2;
+    if (sq.getTag() != 1) return 3;
+    Rect r = new Rect(2, 5);
+    if (r.area() != 10) return 4;
+    if (r.perimeter() != 14) return 5;
+    if (r.getTag() != 2) return 6;
+    /* 经接口/抽象基类指针动态分派 */
+    Shape s = new Square(4);
+    if (s.area() != 16) return 7;
+    Figure f = new Rect(3, 3);
+    if (f.area() != 9) return 8;
+    if (f.perimeter() != 12) return 9;
+    if (f.getTag() != 2) return 10;
+    return 0;
+}

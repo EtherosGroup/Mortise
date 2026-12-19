@@ -1,0 +1,8 @@
+package demo.gdb;
+namespace gb;
+public class Box<T> {
+    public T v;
+    public T extra;
+    public Box(T x) { this.v = x; this.extra = x; }
+    public s32 onlyB() { return 2; }
+}

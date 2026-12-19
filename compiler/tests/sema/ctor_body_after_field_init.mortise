@@ -1,0 +1,10 @@
+/* 字段初始化式前插后检查构造器其余语句 */
+class A {
+    public s32 x = 1;
+    A() { this.x = "bad"; }
+}
+
+s32 main() {
+    A a = new A();
+    return a.x;
+}

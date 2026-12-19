@@ -1,0 +1,2 @@
+sema error: line 9 col 10: no constructor of class 'D' matches arguments (f64)
+semantic check failed: 1 error(s)

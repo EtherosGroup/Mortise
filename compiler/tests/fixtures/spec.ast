@@ -1,0 +1,95 @@
+package mortise.test.spec;
+import mortise.util.annotation.data::Getter;
+import mortise.util.annotation.data::Setter;
+import mortise.util.annotation.data::*;
+import tenon.system.**;
+annotation author
+public interface EventHandler {
+    method abstract s32 onEvent(u32 id);
+}
+class Handler implements EventHandler {
+    override EventHandler::onEvent s32 handle(u32 id) {
+    {
+      switch (id) {
+        case 0:
+          return 1;
+        case 1:
+          return 2;
+        default:
+          return -1;
+      }
+    }
+    }
+}
+public class Shape extends Base {
+    field self s32 area;
+    field final f64 scale = 1;
+    constructor(s32 a) {
+    {
+      (this.area = a);
+    }
+    }
+    destructor() {
+    {
+    }
+    }
+    method s32 getArea() {
+    {
+      return this.area;
+    }
+    }
+    transform -> Drawable {
+    {
+      return new Drawable(this.area);
+    }
+    }
+    from s32 v {
+    {
+      (this.area = v);
+    }
+    }
+}
+copy class Point {
+    field self s32 x;
+    field self s32 y;
+}
+func void control() {
+  {
+    var s32 i = 0;
+    while ((i < 10))
+    {
+      i++;
+    }
+    foreach (s32 v in arr)
+    {
+      if ((v > 5))
+      continue;
+      else
+      break;
+    }
+    try
+    {
+      throw new Error("boom");
+    }
+    catches:
+    catch (IOException e)
+    {
+      handle(e);
+    }
+    finally
+    {
+      cleanup();
+    }
+    var bool ok = ((i > 3) ? true : false);
+    var Point p = new Point;
+    var s32[] items = new s32[];
+    if ((ok && !(i < 0)))
+    {
+      return;
+    }
+    for (; ; )
+    {
+      break;
+    }
+  }
+}

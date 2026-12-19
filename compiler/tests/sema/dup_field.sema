@@ -1,0 +1,2 @@
+sema error: line 4 col 4: duplicate field 'v' in class 'A'
+semantic check failed: 1 error(s)

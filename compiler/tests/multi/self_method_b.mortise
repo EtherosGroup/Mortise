@@ -1,0 +1,3 @@
+package demo.selfcheck;
+namespace selfcheck;
+s32 take(Holder h) { return h.hidden(); }

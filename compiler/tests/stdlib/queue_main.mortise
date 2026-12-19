@@ -1,0 +1,62 @@
+/* mortise.util.queue：泛型环形队列 Queue<T>（标量/浮点/拥有类元素，两条代码路径） */
+package demo.queue;
+
+import mortise.util.queue::*;
+
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+
+s32 main() {
+    Queue<s32> q = new Queue<s32>(3);
+    if (q.capacity() != 3 || !q.isEmpty()) return 1;
+    q.push(1); q.push(2); q.push(3);
+    if (!q.isFull() || q.push(4)) return 2;
+    if (q.pop() != 1 || q.size() != 2) return 3;
+    q.push(4);
+    if (q.pop() != 2 || q.pop() != 3 || q.pop() != 4) return 4;
+    if (!q.isEmpty()) return 5;
+
+    Queue<f64> f = new Queue<f64>(2);
+    f.push(1.5); f.push(2.5);
+    if (f.pop() != 1.5 || f.size() != 1) return 6;
+
+    s32* c = memory::alloc(4); *c = 0;
+    {
+        Queue<P> pq = new Queue<P>(2);
+        pq.push(new P(c, 1));
+        pq.push(new P(c, 2));
+        if (*c != 0) return 7;
+        if (pq.push(new P(c, 3))) return 8;      /* 满：失败，实参对象析构 */
+        if (*c != 1) return 9;
+        if (pq.pop().v != 1) return 10;
+        if (*c != 1) return 11;                  /* 弹栈结果临时对象在块结束才析构 */
+        pq.push(new P(c, 4));                    /* 环形回绕 */
+        if (pq.pop().v != 2) return 12;
+        if (pq.pop().v != 4) return 13;
+        if (!pq.isEmpty()) return 14;
+    }
+    if (*c != 4) return 15;                      /* 3 个成功元素 + 1 个失败实参，各析构一次 */
+
+    /* 扩容：cap=1 连续 pushGrow */
+    Queue<s32> g = new Queue<s32>(1);
+    if (!g.pushGrow(1) || !g.pushGrow(2) || !g.pushGrow(3)) return 16;
+    if (g.size() != 3 || g.capacity() < 3) return 17;
+    if (g.pop() != 1 || g.pop() != 2 || g.pop() != 3) return 18;
+    s32* c2 = memory::alloc(4); *c2 = 0;
+    {
+        Queue<P> qg = new Queue<P>(1);
+        qg.pushGrow(new P(c2, 1));
+        qg.pushGrow(new P(c2, 2));
+        qg.pushGrow(new P(c2, 3));
+        if (*c2 != 0) return 19;
+        if (qg.pop().v != 1) return 20;
+    }
+    if (*c2 != 3) return 21;
+    memory::free(c);
+    memory::free(c2);
+    return 0;
+}

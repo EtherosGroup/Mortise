@@ -1,0 +1,81 @@
+/* 泛型容器的自动析构：容器销毁时逐个析构剩余元素
+ *
+ * 背景：容器只有 `T[] items` 字段，此前**没有析构函数** —— 拥有类元素在容器离开作用域时
+ * 全部泄漏；为 List / Stack / Queue / Deque / Set / Map 各补一个析构函数
+ * （逐个移出到循环体局部变量，每轮结束即析构）；Set / Map 的 clear() 也一并改掉
+ * （此前只把 count 置 0，同样泄漏）
+ *
+ * 元素类型用**拥有堆数组**的 `E`：只有这种元素，泄漏才会被 --check-leaks 统计到
+ * （实测：`class E { s32 v; }` 这种没有拥有资源的类，漏掉析构也测不出来 ⇒ 夹具形同虚设）
+ * 去掉任一容器的析构函数，本夹具在 --check-leaks 下 exit 140
+ *
+ * 同时验证**不重复析构**：get / pop / removeAt 移出的元素槽位已被清空，
+ * 析构函数不应再动它们（重复析构会 double free，exit 138）
+ * test-stdlib 跑一条路径，test-stdlib-leaks 用 --check-leaks 再跑一遍 */
+package t;
+
+import mortise.util.list::*;
+import mortise.util.stack::*;
+import mortise.util.queue::*;
+import mortise.util.deque::*;
+import mortise.util.set::*;
+import mortise.util.map::*;
+
+class E {
+    public char[] buf;                 /* 拥有堆数组：泄漏才会被统计到 */
+    public s32 v;
+    public E(s32 x) {
+        this.v = x;
+        s32 n = 3;                 /* 运行时长度才能进字段（定长栈数组会悬垂） */
+        this.buf = new char[n];
+        this.buf[0] = 'x';
+    }
+}
+
+s32 runCase(s32 n) {
+    /* ---- 容器带着元素离开作用域：析构函数必须逐个析构 ---- */
+    if (n == 1) { List<E> c = new ArrayList<E>(4); c.pushGrow(new E(1)); c.pushGrow(new E(2)); return 0; }
+    if (n == 2) { Stack<E> c = new Stack<E>(4); c.pushGrow(new E(1)); c.pushGrow(new E(2)); return 0; }
+    if (n == 3) { Queue<E> c = new Queue<E>(4); c.pushGrow(new E(1)); c.pushGrow(new E(2)); return 0; }
+    if (n == 4) { Deque<E> c = new Deque<E>(4); c.pushBackGrow(new E(1)); c.pushFrontGrow(new E(2)); return 0; }
+    if (n == 5) { Set<E> c = new Set<E>(4); c.addGrow(new E(1)); c.addGrow(new E(2)); return 0; }
+    if (n == 6) { Map<s32, E> c = new Map<s32, E>(4); c.putGrow(1, new E(10)); c.putGrow(2, new E(20)); return 0; }
+    if (n == 7) { Map<E, E> c = new Map<E, E>(4); c.putGrow(new E(1), new E(10)); return 0; }
+
+    /* ---- 移出类 API：槽位已清空，析构函数不应重复析构 ---- */
+    if (n == 8)  { List<E> c = new ArrayList<E>(4); c.pushGrow(new E(1)); E k = c.get(0); return k.v == 1 ? 0 : 1; }
+    if (n == 9)  { List<E> c = new ArrayList<E>(4); c.pushGrow(new E(1)); E k = c.pop(); return k.v == 1 ? 0 : 2; }
+    if (n == 10) { List<E> c = new ArrayList<E>(4); c.pushGrow(new E(1)); c.pushGrow(new E(2)); E k = c.removeAt(0); return k.v == 1 ? 0 : 3; }
+    if (n == 11) { List<E> c = new ArrayList<E>(4); c.pushGrow(new E(1)); c.pushGrow(new E(2)); c.eraseAt(0); return 0; }
+    if (n == 12) { Stack<E> c = new Stack<E>(4); c.pushGrow(new E(5)); E k = c.pop(); return k.v == 5 ? 0 : 4; }
+    if (n == 13) { Queue<E> c = new Queue<E>(4); c.pushGrow(new E(6)); E k = c.pop(); return k.v == 6 ? 0 : 5; }
+    if (n == 14) { Deque<E> c = new Deque<E>(4); c.pushBackGrow(new E(7)); E k = c.popBack(); return k.v == 7 ? 0 : 6; }
+
+    /* ---- clear() 也必须析构（Set / Map 此前只把 count 置 0）---- */
+    if (n == 15) { Set<E> c = new Set<E>(4); c.addGrow(new E(1)); c.clear(); return 0; }
+    if (n == 16) { Map<s32, E> c = new Map<s32, E>(4); c.putGrow(1, new E(10)); c.clear(); return 0; }
+    if (n == 17) { List<E> c = new ArrayList<E>(4); c.pushGrow(new E(1)); c.clear(); return 0; }
+    if (n == 18) { Stack<E> c = new Stack<E>(4); c.pushGrow(new E(1)); c.clear(); return 0; }
+
+    /* ---- 扩容搬移后仍恰好一次析构 ---- */
+    if (n == 19) { List<E> c = new ArrayList<E>(1); c.pushGrow(new E(1)); c.pushGrow(new E(2)); c.pushGrow(new E(3)); return 0; }
+
+    /* ---- 标量元素：析构等价空转，行为不变 ---- */
+    if (n == 20) { List<s32> c = new ArrayList<s32>(4); c.pushGrow(1); c.pushGrow(2); return c.size() == 2 ? 0 : 7; }
+    if (n == 21) { Stack<s32> c = new Stack<s32>(4); c.pushGrow(1); return c.size() == 1 ? 0 : 8; }
+    if (n == 22) { Queue<s32> c = new Queue<s32>(4); c.pushGrow(1); return c.size() == 1 ? 0 : 9; }
+    if (n == 23) { Deque<s32> c = new Deque<s32>(4); c.pushBackGrow(1); return c.size() == 1 ? 0 : 10; }
+    if (n == 24) { Set<s32> c = new Set<s32>(4); c.addGrow(1); return c.size() == 1 ? 0 : 11; }
+    if (n == 25) { Map<s32, s32> c = new Map<s32, s32>(4); c.putGrow(1, 2); return c.size() == 1 ? 0 : 12; }
+    return 99;
+}
+
+s32 main() {
+    s32 i = 1;
+    while (i <= 25) {
+        s32 r = runCase(i);
+        if (r != 0) return r;
+        i = i + 1;
+    }
+    return 0;
+}

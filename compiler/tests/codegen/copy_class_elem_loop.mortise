@@ -1,0 +1,20 @@
+/* 复制类型**数组元素**：元素槽持有自己的私有块（写入时逐位拷贝），需逐元素释放
+ * 该判定同时决定数组分配时是否清零元素槽 —— 不清零时「槽为 0 才分配」会读到残留指针，
+ * 于是元素写入落到**已释放的块**（可能已被别的对象复用）→ 破坏其他对象 */
+copy class Cell { public s32 v; public Cell(s32 x) { this.v = x; } }
+class Probe { public s32 a; public s32 b; public Probe(s32 x) { this.a = x; this.b = x + 1; } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        s32 k = 3;
+        Cell[] arr = new Cell[k];
+        arr[1] = new Cell(i);
+        if (arr[1].v != i) return 9;
+        Probe p = new Probe(i);                 /* 复用元素块的话这里会被破坏 */
+        if (p.a != i) return 7;
+        if (p.b != i + 1) return 8;
+        i = i + 1;
+    }
+    return 0;
+}

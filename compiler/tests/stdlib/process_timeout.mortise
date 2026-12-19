@@ -1,0 +1,16 @@
+/* mortise.lang.process 夹具 */
+package demo.proc;
+
+import mortise.lang.process::*;
+
+s32 main() {
+    s32[1] st = new s32[1];
+    s64 t0 = sys::timeMs();
+    s32 rc = runCaptured("/bin/sleep", "5", "", 60,
+                         "build/proc_timeout.out", "build/proc_timeout.err", st);
+    s64 dt = sys::timeMs() - t0;
+    if (rc != 1) return 1;
+    if (dt > 3000) return 2;
+    if (termSig(st[0]) != 9) return 3;
+    return 0;
+}

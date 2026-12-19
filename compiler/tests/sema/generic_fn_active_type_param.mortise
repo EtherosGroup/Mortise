@@ -1,0 +1,14 @@
+package e;
+
+T id<T>(T x) { return x; }
+
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public T pass() { return id(this.v); }
+}
+
+s32 main() {
+    Box<s32> b = new Box<s32>(1);
+    return b.pass();
+}

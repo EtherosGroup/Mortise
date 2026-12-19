@@ -1,0 +1,8 @@
+/* doc 01 line 49：内置注解 `@Getter` / `@Setter` / `@Data` **均已实现**
+ * 类级 `@Setter` 为字段生成 `public void set<Name>(T v) { this.<字段> = v; }` */
+package demo.annsetter;
+import mortise.util.annotation.data::Getter;
+import mortise.util.annotation.data::Setter;
+@Getter @Setter
+class P { public s32 v; P(s32 x) { this.v = x; } }
+s32 main(char** args) { P p = new P(4); p.setV(9); return p.getV(); }

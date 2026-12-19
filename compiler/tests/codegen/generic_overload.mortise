@@ -1,0 +1,19 @@
+package c;
+
+class Point {
+    public s32 x;
+    public Point(s32 v) { this.x = v; }
+}
+
+s32 pick(Point p) { return 10; }
+s32 pick<T>(T x) { return 1; }
+
+class Calc {
+    public s32 go(s32 x) { return 100; }
+    public T go<T>(T x) { return x; }
+}
+
+s32 main() {
+    Calc c = new Calc();
+    return pick(new Point(1)) + pick(5) + c.go(2) + c.go(new Point(3)).x;
+}

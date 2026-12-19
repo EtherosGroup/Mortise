@@ -1,0 +1,15 @@
+import mortise.io.stdio::println;
+import mortise.io.stdio::printInt;
+import mortise.lang.std::*;
+
+s32 main(char** args) {
+    println("hello world");
+    String name = "西博卡兹";
+    println(name);
+    usize[] nums = new usize[]{0,,4};
+    foreach (usize i in nums) {
+        printInt(i);
+        println("");
+    }
+    return 0;
+}

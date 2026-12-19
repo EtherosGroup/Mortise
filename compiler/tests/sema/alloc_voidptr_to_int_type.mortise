@@ -1,0 +1,6 @@
+/* memory::alloc 返回**无元素类型的裸指针**（等价 void*，doc 06 §6.6）：可赋给**指针类型**
+ * （见 tests/codegen/raw_pointer_alloc_free 的 `char[]* p = memory::alloc(16);` 与
+ * tests/codegen/raw_pointer_class），但**不可**赋给**整数类型**（usize/sptr 等）
+ * 本用例锁定后半条：sptr 是整数类型，不接受 void* */
+package e;
+s32 main(char** args) { sptr p = memory::alloc(16); return 0; }

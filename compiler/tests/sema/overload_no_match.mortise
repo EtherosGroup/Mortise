@@ -1,0 +1,11 @@
+/* 有同名方法但没有一个匹配实参 → 列候选（便于用户看到整组签名） */
+class C {
+    public s32 f() { return 0; }
+    public s32 f(s32 x) { return x; }
+    public s32 f(char[] s) { return 1; }
+}
+
+s32 main() {
+    C c = new C();
+    return c.f(2.5);
+}

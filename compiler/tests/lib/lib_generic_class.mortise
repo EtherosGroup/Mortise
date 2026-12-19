@@ -1,0 +1,23 @@
+/* 库单元：泛型类的**类型实参是类**（跨库场景）
+ * 库内只用 Holder<Base> —— 元数据里因此出现 Holder$<pkg>$<ns>$Base 这个实例名
+ * 背景（P0 缺陷）：消费侧算实例键时只取源码名（Holder$Base），与生产侧的限定身份
+ * 不一致 ⇒ 库明明预编译过也报「library was compiled without this instantiation」
+ * 修复后：这里的实例可被应用直接复用；库未预编译的实参（如 Holder<Mine>）仍被拒 */
+package demo.lib;
+library namespace libgc;
+
+public class Base {
+    public s32 id;
+    public Base() { this.id = 1; }
+}
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+
+/* 库内唯一用到的实例：Holder<Base> */
+public s32 useBase(Base b) {
+    Holder<Base> h = new Holder<Base>(b);
+    return h.v.id;
+}

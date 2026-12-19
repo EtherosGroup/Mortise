@@ -1,0 +1,13 @@
+package c;
+
+class Point {
+    public s32 x;
+    public Point(s32 v) { this.x = v; }
+}
+
+T identity<T>(T x) { return x; }
+
+s32 main() {
+    Point p = identity(new Point(9));
+    return p.x;
+}

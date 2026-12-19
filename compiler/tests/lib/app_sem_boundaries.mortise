@@ -1,0 +1,29 @@
+/* 上述库的消费方：所有跨库形态各取一份值并求和（47） */
+package demo.lib;
+import demo.lib.libsem::*;
+
+class Sq extends Shape {
+    public s32 w;
+    public Sq(s32 x) { super(x); this.w = x; }
+    public override Shape::area s32 area() { return this.w * this.w; }
+}
+
+s32 by_value(Pt p) { return p.x + p.y; }
+
+s32 main(char** args) {
+    Pt p = new Pt(3, 4);
+    s32 a = by_value(p);                                   /* 7：复制类按值跨库 */
+    s32 b = p.x;                                           /* 3：值语义 */
+    Temp t = new Temp(5);
+    s32 c = (s32)t;                                        /* 5：transform 跨库 */
+    Temp t2 = 6;                                           /* 12：from 跨库 */
+    Color col = Color.GREEN;
+    s32 e = 0;
+    switch (col) { case Color.RED: e = 1; break; case Color.GREEN: e = 2; break; }   /* 2 */
+    Sq sq = new Sq(2);
+    s32 f = sq.area() + sq.base_n();                       /* 6：抽象库类被应用继承 */
+    Color from_lib = pick();
+    s32 g = is_green(from_lib) ? 4 : 0;                    /* 4：跨单元枚举身份一致 */
+    s32 h = (from_lib == Color.GREEN) ? 8 : 0;             /* 8 */
+    return a + b + c + t2.c + e + f + g + h;               /* 47 */
+}

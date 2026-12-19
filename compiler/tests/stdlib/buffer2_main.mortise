@@ -1,0 +1,51 @@
+/* mortise.lang.buffer：CharBuffer 数字/布尔追加（两条代码路径） */
+package demo.buffer2;
+
+import mortise.lang.buffer::*;
+
+bool eq(char[] a, char[] b) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+bool bufEq(final CharBuffer& b, char[] want) {
+    char[] got = b.toArray();
+    return eq(got, want);
+}
+
+s32 main() {
+    CharBuffer b = new CharBuffer(1);
+    b.appendInt(0);
+    if (!bufEq(b, "0")) return 1;
+    b.clear();
+    b.appendInt(42);
+    if (!bufEq(b, "42")) return 2;
+    b.clear();
+    b.appendInt(-2147483648);
+    if (!bufEq(b, "-2147483648")) return 3;
+    b.clear();
+    b.appendInt64(-9223372036854775807 - 1);
+    if (!bufEq(b, "-9223372036854775808")) return 4;
+    b.clear();
+    b.appendInt64(9223372036854775807);
+    if (!bufEq(b, "9223372036854775807")) return 5;
+    b.clear();
+    b.appendUInt((u64)1 << 63);
+    if (!bufEq(b, "9223372036854775808")) return 6;
+    b.clear();
+    b.appendBool(true);
+    b.appendChar('/');
+    b.appendBool(false);
+    if (!bufEq(b, "true/false")) return 7;
+    b.clear();
+    b.append("x=");
+    b.appendInt(-7);
+    if (!bufEq(b, "x=-7")) return 8;
+    return 0;
+}

@@ -1,0 +1,59 @@
+/* mortise.util.random：洗牌与随机取元素（两条代码路径） */
+package demo.random2;
+
+import mortise.util.random::*;
+
+s32 main() {
+    s32[] a = new s32[6];
+    a[0] = 10; a[1] = 20; a[2] = 30; a[3] = 40; a[4] = 50; a[5] = 60;
+
+    Rng r = new Rng(12345);
+    r.shuffleInts(a);
+    /* 洗牌是置换：和不变、每个元素仍在、且同 seed 两次结果一致 */
+    s32 sum = 0;
+    foreach (s32 v in a) { sum = sum + v; }
+    if (sum != 210) return 1;
+    s32 i = 0;
+    while (i < 6) {
+        s32 v = a[i];
+        if (v != 10 && v != 20 && v != 30 && v != 40 && v != 50 && v != 60) return 2;
+        i = i + 1;
+    }
+    s32[] b = new s32[6];
+    b[0] = 10; b[1] = 20; b[2] = 30; b[3] = 40; b[4] = 50; b[5] = 60;
+    Rng r2 = new Rng(12345);
+    r2.shuffleInts(b);
+    i = 0;
+    while (i < 6) {
+        if (a[i] != b[i]) return 3;        /* 同 seed ⇒ 同置换 */
+        i = i + 1;
+    }
+    /* 空数组 / 单元素洗牌不崩 */
+    s32[] empty = new s32[0];
+    Rng r3 = new Rng(7);
+    r3.shuffleInts(empty);
+    s32[] one = new s32[1];
+    one[0] = 9;
+    r3.shuffleInts(one);
+    if (one[0] != 9) return 4;
+
+    /* pickInt / pickChar */
+    s32[] picks = new s32[3];
+    picks[0] = 5; picks[1] = 6; picks[2] = 7;
+    Rng r4 = new Rng(99);
+    s32 k = 0;
+    while (k < 20) {
+        s32 got = r4.pickInt(picks);
+        if (got != 5 && got != 6 && got != 7) return 5;
+        k = k + 1;
+    }
+    char[] cs = new char[2];
+    cs[0] = 'x'; cs[1] = 'y';
+    char pc = r4.pickChar(cs);
+    if (pc != 'x' && pc != 'y') return 6;
+    s32[] noInts = new s32[0];
+    if (r4.pickInt(noInts) != 0) return 7;
+    char[] noChars = new char[0];
+    if (r4.pickChar(noChars) != '\0') return 8;
+    return 0;
+}

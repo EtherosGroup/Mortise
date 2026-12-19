@@ -1,0 +1,17 @@
+/* 同一缺陷走 **@Getter 展开**的路径：注解生成的 getter 体也要参与「消费接收者字段」判定 */
+import mortise.util.annotation.data::Getter;
+
+class Box { public s32 v; public Box(s32 x) { this.v = x; } }
+
+@Getter
+class H {
+    public Box b;
+    public H(Box x) { this.b = x; }
+}
+
+s32 main() {
+    H h = new H(new Box(7));
+    s32 a = h.getB().v;
+    s32 c = h.getB().v;
+    return a + c;
+}

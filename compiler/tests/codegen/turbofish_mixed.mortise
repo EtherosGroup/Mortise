@@ -1,0 +1,14 @@
+package cg;
+
+T first<T>(T a, T b) { return a; }
+B second<A, B>(A a, B b) { return b; }
+
+s32 main() {
+    s64 explicit64 = second::<s32, s64>(1, 5);
+    s64 inferred64 = second(2, (s64)6);
+    s32 inferred32 = first(7, 8);
+    s32 explicit32 = first::<s32>(9, 10);
+    if (explicit64 != 5 || inferred64 != 6) return 1;
+    if (inferred32 != 7 || explicit32 != 9) return 2;
+    return (s32)(explicit64 + inferred64) + inferred32 + explicit32;
+}

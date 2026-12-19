@@ -1,0 +1,43 @@
+/* mortise.lang.math 标准库：整数/64 位/浮点数学函数（两条代码路径） */
+package demo.math;
+
+import mortise.lang.math::*;
+
+s32 main() {
+    if (abs(-5) != 5) return 1;
+    if (abs(5) != 5) return 2;
+    if (min(3, 7) != 3) return 3;
+    if (max(3, 7) != 7) return 4;
+    if (clamp(10, 0, 5) != 5) return 5;
+    if (clamp(-3, 0, 5) != 0) return 6;
+    if (sign(-9) != -1) return 7;
+    if (sign(9) != 1) return 8;
+    if (sign(0) != 0) return 9;
+    if (gcd(12, 18) != 6) return 10;
+    if (gcd(-12, 18) != 6) return 11;
+    if (!isEven(10)) return 12;
+    if (isOdd(10)) return 13;
+    if (powI(3, 4) != 81) return 14;
+
+    if (abs64(-9000000000) != 9000000000) return 15;
+    if (min64(5, 9) != 5) return 16;
+    if (max64(5, 9) != 9) return 17;
+    if (clamp64(100, 0, 50) != 50) return 18;
+
+    if (absF64(-2.5) != 2.5) return 19;
+    if (minF64(1.5, 2.5) != 1.5) return 20;
+    if (maxF64(1.5, 2.5) != 2.5) return 21;
+    if (clampF64(9.0, 0.0, 4.0) != 4.0) return 22;
+    if (absF64(sqrtF64(9.0) - 3.0) > 0.000001) return 23;
+    if (absF64(sqrtF64(2.0) - 1.41421356) > 0.000001) return 24;
+    if (sqrtF64(0.0) != 0.0) return 25;
+    if (sqrtF32(16.0) != 4.0) return 26;
+    if (powF64(2.0, 10) != 1024.0) return 27;
+    if (powF64(2.0, -2) != 0.25) return 28;
+    if (floorF64(2.9) != 2.0) return 29;
+    if (floorF64(-2.1) != -3.0) return 30;
+    if (ceilF64(-2.9) != -2.0) return 31;
+    if (roundF64(2.5) != 3.0) return 32;
+    if (roundF64(-2.5) != -2.0) return 33;
+    return 0;
+}

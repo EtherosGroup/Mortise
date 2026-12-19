@@ -1,0 +1,5 @@
+/* 顶层函数重载：跨文件同 package/namespace 的同名函数是**同一重载集合** */
+package p;
+namespace n;
+
+s32 g(s32 x) { return x + 1; }

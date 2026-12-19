@@ -1,0 +1,15 @@
+/* 跨 `.lib` 继承 + **派生类新增拥有型（数组）字段并自带析构**：
+ * 字段布局、拥有位掩码、drop 指针都要在库父类布局之后正确接续 */
+package demo.lib;
+import demo.lib.libderived::*;
+
+public class Holder extends Base {
+    public s32[] buf;
+    public Holder(s32 k) { super(k); this.buf = new s32[k + 1]; this.buf[0] = 7; }
+    public ~Holder() { this.buf[0] = this.buf[0] + 1; }
+}
+
+s32 main(char** args) {
+    Holder h = new Holder(2);
+    return h.buf[0] + h.v;   /* 7 + 2 = 9 */
+}

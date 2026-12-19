@@ -1,0 +1,1 @@
+tests/sema/asm_errors.mortise: parse error: compiler attributes '#asm' and '#align' cannot be combined (functions cannot use '#align') (line 2 col 15)

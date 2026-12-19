@@ -1,0 +1,14 @@
+/* 类成员名拼写建议（字段/方法，含父类链，编辑距离 ≤2） */
+class Base { public s32 count; }
+class Widget extends Base {
+    public s32 size;
+    public s32 area() { return this.size; }
+}
+
+s32 main() {
+    Widget w = new Widget();
+    s32 a = w.szie;
+    s32 b = w.are();
+    s32 c = w.cuont;
+    return a + b + c;
+}

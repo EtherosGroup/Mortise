@@ -1,0 +1,3 @@
+package e;
+class A { public abstract s32 m(); }
+s32 main() { A a = new A(); return a.m(); }

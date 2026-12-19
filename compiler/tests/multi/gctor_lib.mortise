@@ -1,0 +1,9 @@
+/* 限定名形式的泛型构造调用回归（`ns::Box<s32>(...)`，不带 new） */
+package demo;
+namespace lib;
+
+public class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public T get() { return this.v; }
+}

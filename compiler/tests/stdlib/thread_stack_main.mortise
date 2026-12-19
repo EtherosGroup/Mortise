@@ -1,0 +1,27 @@
+/* ：Thread 自定义栈大小（0/缺省 = OS RLIMIT_STACK；非 0 = 指定字节数） */
+import mortise.util.concurrent.thread::*;
+
+class Job implements Runnable {
+    self s32 result;
+    Job() { this.result = 0; }
+    public void run() { this.result = 7; }
+}
+
+s32 main() {
+    Thread<Job> t1 = new Thread<Job>(new Job(), 262144);
+    if (t1.start() != ThreadStatus.Ok) return 1;
+    if (t1.join() != ThreadStatus.Ok) return 2;
+    Job j1 = t1.take();
+    if (j1.result != 7) return 3;
+
+    Thread<Job> t2 = new Thread<Job>(new Job());
+    if (t2.start() != ThreadStatus.Ok) return 4;
+    if (t2.join() != ThreadStatus.Ok) return 5;
+
+    Thread<Job> t3 = new Thread<Job>(new Job(), 0);
+    if (t3.start() != ThreadStatus.Ok) return 6;
+    if (t3.join() != ThreadStatus.Ok) return 7;
+    Job j3 = t3.take();
+    if (j3.result != 7) return 8;
+    return 0;
+}

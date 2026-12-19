@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# 构建最小内核样例：kernel.mortise --obj --freestanding → boot.S → ld -T linker.ld → ELF32 容器
+set -eu
+
+cd "$(dirname "$0")"
+ROOT=$(cd ../.. && pwd)
+MORTISEC=${MORTISEC:-"$ROOT/compiler/build/mortisec"}
+OUT=build
+
+[ -x "$MORTISEC" ] || { echo "错误：编译器缺失：$MORTISEC" >&2; exit 1; }
+for t in gcc ld objcopy nm readelf; do
+    command -v "$t" >/dev/null 2>&1 || { echo "错误：工具缺失：$t" >&2; exit 1; }
+done
+
+mkdir -p "$OUT"
+
+"$MORTISEC" --obj --freestanding kernel.mortise "$ROOT/stdlib/mortise/arch/x86_64.mortise" -o "$OUT/kernel.o"
+gcc -c -m64 -nostdlib boot.S -o "$OUT/boot.o"
+
+# 先按 ELF64 链接；QEMU 的 multiboot 加载器只收 32 位 ELF，再把最终镜像
+# 重封成 ELF32 容器；代码与地址不变，内核自己切长模式
+ld -T linker.ld -e _start -z max-page-size=0x1000 --build-id=none \
+    -o "$OUT/kernel64.elf" "$OUT/boot.o" "$OUT/kernel.o"
+objcopy -O elf32-i386 "$OUT/kernel64.elf" "$OUT/kernel.elf"
+
+undefined=$(nm -u "$OUT/kernel.o")
+echo "kernel.o 未定义符号"
+if [ -n "$undefined" ]; then
+    echo "错误：未定义符号：kernel.o" >&2
+    echo "$undefined" | sed 's/^/  /' >&2
+    exit 1
+fi
+
+if ! LC_ALL=C readelf -h "$OUT/kernel.elf" | grep -q 'ELF32'; then
+    echo "错误：kernel.elf 容器格式：非 QEMU multiboot ELF32" >&2
+    exit 1
+fi
+
+if LC_ALL=C readelf -SW "$OUT/kernel.elf" | grep -q '\.mortise'; then
+    echo "错误：kernel.elf 残留节：.mortise" >&2
+    exit 1
+fi
+
+echo "kernel.elf 节信息"
+LC_ALL=C readelf -SW "$OUT/kernel.elf"

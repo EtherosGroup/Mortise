@@ -1,0 +1,24 @@
+/* 按值遍历：提前 break 时剩余未遍历元素与数组块都必须释放（--check-leaks 0） */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+s32 main() {
+    s32 n = 0;
+    foreach (Str s in new Str[]{ "a", "bb", "ccc", "dddd" }) {
+        n = n + 1;
+        if (n == 2) break;
+    }
+    if (n != 2) return 1;
+
+    Str[] arr = new Str[]{ "x", "yy", "zzz" };
+    s32 m = 0;
+    foreach (Str s in move arr) {
+        m = m + 1;
+        if (m == 1) break;
+    }
+    if (m != 1) return 2;
+    return 0;
+}

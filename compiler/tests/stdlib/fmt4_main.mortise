@@ -1,0 +1,63 @@
+/* mortise.text.fmt：任意进制格式化（formatUIntBase / formatIntBase，base 2–36） */
+package demo.fmt4;
+
+import mortise.text.fmt::*;
+
+bool eq(char[] a, char[] b) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+/* 格式化到缓冲区后与期望比较（绑定变量避免临时数组当实参） */
+bool fmtIs(u64 v, s32 base, char[] want) {
+    char[] buf = new char[80];
+    s32 n = formatUIntBase(v, base, buf);
+    s32 m = 0;
+    foreach (char c in want) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (buf[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+bool fmtIsI(s64 v, s32 base, char[] want) {
+    char[] buf = new char[80];
+    s32 n = formatIntBase(v, base, buf);
+    s32 m = 0;
+    foreach (char c in want) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) { if (buf[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    if (!fmtIs(0, 10, "0")) return 1;
+    if (!fmtIs(255, 16, "ff")) return 2;
+    if (!fmtIs(5, 2, "101")) return 3;
+    if (!fmtIs(255, 8, "377")) return 4;
+    if (!fmtIs(1234567890, 36, "kf12oi")) return 5;
+    if (!fmtIsI(42, 8, "52")) return 6;
+    if (!fmtIsI(-255, 16, "-ff")) return 7;
+    if (!fmtIsI(-9223372036854775807, 10, "-9223372036854775807")) return 8;
+
+    /* 非法进制 / 缓冲区不足 */
+    char[] small = new char[2];
+    if (formatUIntBase(255, 1, small) != -1) return 9;
+    if (formatUIntBase(255, 37, small) != -1) return 10;
+    char[] tiny = new char[1];
+    if (formatUIntBase(255, 16, tiny) != -1) return 11;
+    char[] one = new char[1];
+    if (formatIntBase(-1, 10, one) != -1) return 12;
+
+    /* 十进制 u64 全范围（只比较前 n 个字符：缓冲区本身长度不为写入长度） */
+    if (!fmtIs(18446744073709551615, 10, "18446744073709551615")) return 13;
+    if (!fmtIs(18446744073709551615, 16, "ffffffffffffffff")) return 14;
+    return 0;
+}

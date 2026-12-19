@@ -1,0 +1,2 @@
+sema error: line 8 col 34: sys::spawnThreadArg: the entry parameter of 'entry' must be a class/interface reference ('T&'): the thread borrows the object, a by-value parameter would destroy it when the thread exits
+semantic check failed: 1 error(s)

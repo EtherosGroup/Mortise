@@ -1,0 +1,14 @@
+package e;
+
+/* 泛型类自身的**非泛型**方法体按骨架检查：this 尚未具体化，不能调用本类的泛型方法 */
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public U conv<U>(U x) { return x; }
+    public s32 use() { return this.conv(2); }
+}
+
+s32 main() {
+    Box<s32> b = new Box<s32>(1);
+    return b.use();
+}

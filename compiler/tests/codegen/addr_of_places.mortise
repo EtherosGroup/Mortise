@@ -1,0 +1,38 @@
+/* `&place` 的两套语义与解引用恒等：数组元素 / 字段 / `&(*p)` / 空指针比较 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+}
+
+class Holder {
+    public A f;
+    public s32 n;
+    public Holder(s32 x) { this.f = new A(x); this.n = x + 1; }
+}
+
+s32 main() {
+    A[] arr = new A[2];
+    arr[0] = new A(5);
+    A* p = &arr[0];              /* 数组元素（类）：对象引用 */
+    if ((*p).v != 5) return 1;
+    A& r = *p;
+    if (r.v != 5) return 2;
+
+    Holder h = new Holder(7);
+    A* q = &h.f;                 /* 字段（类）：对象引用 */
+    if ((*q).v != 7) return 3;
+    (*q).v = 8;
+    if (h.f.v != 8) return 4;
+
+    s32* n = &h.n;               /* 字段（基础类型）：C 取地址 */
+    *n = 100;
+    if (h.n != 100) return 5;
+
+    A* q2 = &(*q);               /* 取「解引用」的地址 = 指针本身 */
+    if (q2 != q) return 6;
+
+    A* nullp = (A*)null;
+    if (*nullp != null) return 7;   /* 解引用值（不读字段）与 null 比较 */
+    if (q == null) return 8;
+    return 0;
+}

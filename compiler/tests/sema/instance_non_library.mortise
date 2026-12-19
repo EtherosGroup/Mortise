@@ -1,0 +1,8 @@
+/* `instance` 只在库单元（library namespace）允许；带 main 的单元里写 ⇒ 报错 */
+package e;
+class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+instance Holder<s32>;
+s32 main() { return 0; }

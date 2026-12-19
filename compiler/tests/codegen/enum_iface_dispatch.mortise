@@ -1,0 +1,25 @@
+/* 枚举实现接口（正确写法）：常量是静态单例，用**引用**绑定到接口后按虚表分发 */
+interface Valued {
+    s32 value();
+}
+interface Doubled extends Valued {
+    s32 doubled();
+}
+
+enum Color implements Doubled {
+    Red = 1,
+    Green = 2;
+    public override Valued::value s32 value() { return (s32)this; }
+    public override Doubled::doubled s32 doubled() { return this.value() * 2; }
+}
+
+s32 main() {
+    Color c = Color.Green;
+    final Doubled& d = c;          /* 不可变借用：可多份并存 */
+    final Valued& v = c;
+    if (d.doubled() != 4) return 2;   /* Green = 2 → 4 */
+    if (v.value() != 2) return 3;
+    Color red = Color.Red;
+    final Valued& rv = red;
+    return rv.value();                /* 1 */
+}

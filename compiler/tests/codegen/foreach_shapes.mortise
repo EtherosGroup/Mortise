@@ -1,0 +1,19 @@
+/* gen_stmt 里 foreach 的三种形态：
+ *   ① 集合是**定长栈数组**（`new T[字面量]`）→ 元素计数取自类型的字面量长度（4439）
+ *   ② 集合是**返回堆数组的调用** → 需要按临时块释放（4450）
+ *   ③ 元素宽度 2（s16）→ 走 word 读（4496） */
+s16[] make_s16(s32 n) { return new s16[n]; }
+s32 main(char** args) {
+    s16[] vals = new s16[3];
+    vals[0] = 10; vals[1] = 20; vals[2] = 30;
+    s32 acc = 0;
+    foreach (s16 v in vals) { acc = acc + v; }
+    /* 集合表达式本身是 `new T[字面量]`：类型里带字面量长度 → 走"算元素计数"那一支
+     * （写成 `s16[3] fixed;` 的独立声明会被"使用未初始化值"正确拒绝 —— 那是另一条规则） */
+    foreach (s16 v in new s16[3]) { acc = acc + v; }
+    foreach (s16 v in make_s16(2)) { acc = acc + v; }   /* 集合本身就是调用 → 需按临时块释放 */
+    s16[] heap = make_s16(2);
+    heap[0] = 100; heap[1] = 200;
+    foreach (s16 v in heap) { acc = acc + v; }
+    return acc / 10;
+}

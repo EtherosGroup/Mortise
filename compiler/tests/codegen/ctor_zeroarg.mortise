@@ -1,0 +1,10 @@
+class P {
+    self s32 v;
+    P() { this.v = 42; }      /* 零参构造器必须被调用 */
+}
+/* 回归：零参构造器（`new P()` / `P()`）此前从不被调用 → 字段未初始化 */
+s32 main(char** args) {
+    P a = new P();
+    P b = P();                 /* 构造器调用语法 `Type(args)` */
+    return a.v == 42 ? b.v : 0;   /* 42 */
+}

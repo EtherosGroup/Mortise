@@ -1,0 +1,66 @@
+/* mortise.text.utf8：整串转码 toCodepoints / fromCodepoints（返回新数组；两条代码路径） */
+package demo.utf8b;
+
+import mortise.text.utf8::*;
+
+s32 length(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+s32 countCps(s32[] a) {
+    s32 n = 0;
+    foreach (s32 v in a) { n = n + 1; }
+    return n;
+}
+
+bool bytesEq(char[] a, char[] b) {
+    if (length(a) != length(b)) return false;
+    s32 i = 0;
+    while (i < length(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    /* "é中" 的 UTF-8 字节：C3 A9 E4 B8 AD */
+    char[] s = new char[5];
+    s[0] = (char)0xC3; s[1] = (char)0xA9;
+    s[2] = (char)0xE4; s[3] = (char)0xB8; s[4] = (char)0xAD;
+
+    s32[] cps = toCodepoints(s);
+    if (countCps(cps) != 2) return 1;
+    if (cps[0] != 233 || cps[1] != 20013) return 2;
+
+    char[] back = fromCodepoints(cps);
+    if (!bytesEq(back, s)) return 3;
+
+    /* 无效码点跳过：é、-1、0x110000、代理 0xD800、'a' → é + 'a' */
+    s32[] mixed = new s32[5];
+    mixed[0] = 233;
+    mixed[1] = -1;
+    mixed[2] = 1114112;    /* > U+10FFFF */
+    mixed[3] = 55296;      /* U+D800 */
+    mixed[4] = 97;
+    char[] out = fromCodepoints(mixed);
+    if (length(out) != 3) return 4;
+    if (((s32)out[0] & 255) != 0xC3 || ((s32)out[1] & 255) != 0xA9) return 5;
+    if (out[2] != 'a') return 6;
+
+    /* 无效 UTF-8 位置 → 码点 -1 */
+    char[] bad = new char[2];
+    bad[0] = (char)0xC0; bad[1] = (char)0x80;
+    s32[] badc = toCodepoints(bad);
+    if (countCps(badc) != 2 || badc[0] != -1 || badc[1] != -1) return 7;
+
+    /* 空串往返 */
+    char[] empty = "";
+    s32[] ecps = toCodepoints(empty);
+    if (countCps(ecps) != 0) return 8;
+    char[] eback = fromCodepoints(ecps);
+    if (length(eback) != 0) return 9;
+    return 0;
+}

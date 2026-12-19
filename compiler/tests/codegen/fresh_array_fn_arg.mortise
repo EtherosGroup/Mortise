@@ -1,0 +1,10 @@
+package demo.freshc;
+s32[] make(s32 n) {
+    if (n > 0) return new s32[n];
+    return null;
+}
+s32 take(s32[] a) { return a[0]; }
+s32 main(char** args) {
+    /* ：返回堆数组的调用可直接作数组实参——codegen 在调用返回后释放该临时块 */
+    return take(make(4));
+}

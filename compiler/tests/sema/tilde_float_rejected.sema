@@ -1,0 +1,2 @@
+sema error: line 5 col 39: cannot apply '~' to floating-point type 'f64' (requires an integer)
+semantic check failed: 1 error(s)

@@ -1,0 +1,12 @@
+package cg;
+
+T[] allocArray<T>(s32 n) { return new T[n]; }
+
+s32 main() {
+    s32[] xs = allocArray::<s32>(2);
+    xs[0] = 4;
+    xs[1] = 5;
+    s64[] ys = allocArray::<s64>(1);
+    ys[0] = 6;
+    return xs[0] + xs[1] + (s32)ys[0];
+}

@@ -1,0 +1,187 @@
+/*
+ * mortise.util.hashmap —— s32 → s32 哈希映射（开放寻址；实现扩展；规范未定义该库）
+ *
+ * `IntHashMap`：线性探测（tag: 0 空 / 1 用 / 2 墓碑）
+ * put 已存在键覆盖值返回 false；新键插入返回 true；负载超过约 70% 时自动倍增并重新插入
+ */
+
+package mortise.util;
+
+library namespace hashmap;
+
+public class IntHashMap {
+    public s32[] keys;
+    public s32[] values;
+    public s32[] tags;      /* 0 空 / 1 用 / 2 墓碑 */
+    public usize cap;
+    public usize count;
+
+    public IntHashMap(s32 capacity) {
+        if (capacity < 2) capacity = 2;
+        this.cap = capacity;
+        this.keys = new s32[capacity];
+        this.values = new s32[capacity];
+        this.tags = new s32[capacity];
+        s32 i = 0;
+        while (i < capacity) { this.tags[i] = 0; i = i + 1; }   /* 堆数组复用块不保证零初始化 */
+        this.count = 0;
+    }
+
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
+    public bool isEmpty() { return this.count == 0; }
+
+    /* 扩容到 cap*2 并重新插入所有有效键值；仅在负载超过 ~70% 时调用 */
+    /* 扩容到 cap*2 并重新插入所有有效键值；仅在负载超过 ~70% 时调用
+     * 新数组先放局部变量，重新插入完再整体替换字段（字段替换会释放旧数组） */
+    private void grow() {
+        s32 oldcap = this.cap;
+        s32 newcap = oldcap * 2;
+        s32[] nk = new s32[newcap];
+        s32[] nv = new s32[newcap];
+        s32[] nt = new s32[newcap];
+        s32 z = 0;
+        while (z < newcap) { nt[z] = 0; z = z + 1; }   /* 复用块可能带旧数据 */
+        s32 count = 0;
+        s32 i = 0;
+        while (i < oldcap) {
+            if (this.tags[i] == 1) {
+                s32 k = this.keys[i];
+                s32 v = this.values[i];
+                s32 st = this.startOfCap(k, newcap);
+                s32 j = 0;
+                while (j < newcap) {
+                    s32 idx = (st + j) % newcap;
+                    if (nt[idx] == 0) {
+                        nk[idx] = k;
+                        nv[idx] = v;
+                        nt[idx] = 1;
+                        count = count + 1;
+                        break;
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        this.keys = nk;
+        this.values = nv;
+        this.tags = nt;
+        this.cap = newcap;
+        this.count = count;
+    }
+
+    private s32 startOfCap(s32 k, s32 cap) {
+        u32 x = (u32)k;
+        u64 h = (u64)x;
+        h = h ^ (h >> 16);
+        h = h * 2654435761;
+        h = h ^ (h >> 13);
+        return (s32)(h % (u64)cap);
+    }
+
+    private s32 startOf(s32 k) {
+        return this.startOfCap(k, this.cap);
+    }
+
+    public bool containsKey(s32 k) {
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) return false;
+            if (tag == 1 && this.keys[idx] == k) return true;
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public s32 getOrDefault(s32 k, s32 def) {
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) return def;
+            if (tag == 1 && this.keys[idx] == k) return this.values[idx];
+            i = i + 1;
+        }
+        return def;
+    }
+
+    public bool put(s32 k, s32 v) {
+        if (this.count * 10 >= this.cap * 7) this.grow();
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        s32 tomb = -1;
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) {
+                if (tomb >= 0) idx = tomb;
+                this.keys[idx] = k;
+                this.values[idx] = v;
+                this.tags[idx] = 1;
+                this.count = this.count + 1;
+                return true;
+            }
+            if (tag == 1 && this.keys[idx] == k) {
+                this.values[idx] = v;
+                return false;
+            }
+            if (tag == 2 && tomb < 0) tomb = idx;
+            i = i + 1;
+        }
+        if (tomb >= 0) {
+            this.keys[tomb] = k;
+            this.values[tomb] = v;
+            this.tags[tomb] = 1;
+            this.count = this.count + 1;
+            return true;
+        }
+        return false;
+    }
+
+    public bool remove(s32 k) {
+        s32 i = 0;
+        s32 start = this.startOf(k);
+        while (i < this.cap) {
+            s32 idx = (start + i) % this.cap;
+            s32 tag = this.tags[idx];
+            if (tag == 0) return false;
+            if (tag == 1 && this.keys[idx] == k) {
+                this.tags[idx] = 2;
+                this.count = this.count - 1;
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    /* 迭代：从槽位 start（含）起找下一个已用槽位，返回槽号；没有返回 -1
+     * 用法：`s32 i = nextFilled(0); while (i >= 0) { s32 k = keyAt(i); s32 v = valueAt(i); …; i = nextFilled(i + 1); }` */
+    public ssize nextFilled(ssize start) {
+        ssize i = start;
+        if (i < 0) i = 0;
+        ssize n = (ssize)this.cap;
+        while (i < n) {
+            if (this.tags[i] == 1) return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public s32 keyAt(ssize slot) { return this.keys[slot]; }
+    public s32 valueAt(ssize slot) { return this.values[slot]; }
+
+    public void clear() {
+        s32 i = 0;
+        while (i < this.cap) {
+            this.tags[i] = 0;
+            i = i + 1;
+        }
+        this.count = 0;
+    }
+}

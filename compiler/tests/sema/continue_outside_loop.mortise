@@ -1,0 +1,2 @@
+package e;
+s32 main() { continue; return 0; }

@@ -1,0 +1,32 @@
+/* mortise.data.csv 补充：csvEncodeField（写 CSV） */
+package demo.csv2;
+
+import mortise.data.csv::*;
+
+s32 lengthOf(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eqPrefix(char[] got, s32 gn, char[] want) {
+    if (gn != lengthOf(want)) return false;
+    s32 i = 0;
+    while (i < gn) { if (got[i] != want[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] out = new char[32];
+    s32 n = csvEncodeField("hello", out);
+    if (!eqPrefix(out, n, "hello")) return 1;
+    n = csvEncodeField("a,b", out);
+    if (!eqPrefix(out, n, "\"a,b\"")) return 2;
+    n = csvEncodeField("a\"b", out);
+    if (!eqPrefix(out, n, "\"a\"\"b\"")) return 3;
+    n = csvEncodeField("a\nb", out);
+    if (!eqPrefix(out, n, "\"a\nb\"")) return 4;
+    n = csvEncodeField("a\rb", out);
+    if (!eqPrefix(out, n, "\"a\rb\"")) return 5;
+    n = csvEncodeField("", out);
+    if (n != 0) return 6;
+    if (csvEncodeField("abcdef", new char[3]) != -1) return 7;
+    if (csvEncodeField("a,b,c", new char[4]) != -1) return 8;
+    return 0;
+}

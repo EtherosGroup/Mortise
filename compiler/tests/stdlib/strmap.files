@@ -1,0 +1,3 @@
+../stdlib/mortise/util/strmap.mortise
+../stdlib/mortise/lang/std.mortise
+tests/stdlib/strmap_main.mortise

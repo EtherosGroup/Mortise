@@ -1,0 +1,13 @@
+/* move_place 的「动态下标：保守整变量失效」分支（sema.c 2047-2048）——
+ * 从一个**运行时下标**的数组元素里把对象移出 */
+class Box {
+    public s32 v;
+    public Box(s32 x) { this.v = x; }
+}
+s32 main(char** args) {
+    Box[] arr = new Box[3];
+    arr[0] = new Box(1);
+    s32 k = 0;
+    Box b = arr[k];
+    return b.v;
+}

@@ -1,0 +1,8 @@
+/* 覆写签名不同 = 合法重载：B / C 的「同名不同参数」现在合法
+ * 但**接口实现**仍要求同签名 → D 报缺实现 */
+class A { s32 f(s32 x) { return x + 1; } s32 g(s32 x) { return x; } }
+class B extends A { s32 f(s32 x, s32 y) { return x; } }
+class C extends A { s32 g(f64 x) { return 0; } }
+interface I { s32 m(s32 a); }
+class D implements I { s32 m(s32 a, s32 b) { return a; } }
+s32 main() { return 0; }

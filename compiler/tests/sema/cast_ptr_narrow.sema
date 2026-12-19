@@ -1,0 +1,4 @@
+sema error: line 5 col 32: cannot cast pointer-like value 's32[]' to narrow scalar 's32' (use a pointer-width integer 'uptr'/'sptr'; 规范 §3.1/§6.7)
+sema error: line 6 col 29: cannot cast pointer-like value 's32[]' to narrow scalar 'u8' (use a pointer-width integer 'uptr'/'sptr'; 规范 §3.1/§6.7)
+sema error: line 7 col 31: cannot cast pointer-like value 's32[]' to narrow scalar 'f64' (use a pointer-width integer 'uptr'/'sptr'; 规范 §3.1/§6.7)
+semantic check failed: 3 error(s)

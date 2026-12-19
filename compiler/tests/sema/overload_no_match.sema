@@ -1,0 +1,2 @@
+sema error: line 10 col 11: no overload of 'f' matches arguments (f64); candidates: f(), f(s32), f(char[])
+semantic check failed: 1 error(s)

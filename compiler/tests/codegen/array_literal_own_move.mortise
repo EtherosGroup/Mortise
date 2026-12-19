@@ -1,0 +1,24 @@
+/* 拥有类字面量：变量元素按 move 进数组（源变量失效，正例只验证值到位） */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+s32 main() {
+    Str x = "hello";
+    Str[] a = new Str[]{ x };             /* x 被 move 进字面量 */
+    if (a[0].len() != 5) return 1;
+
+    Str y = "z";
+    Str[] b = new Str[]{ "aa", y };       /* 临时值 + place 元素混合 */
+    if (b[0].len() != 2) return 2;
+    if (b[1].len() != 1) return 3;
+
+    /* 元素串接：字面量元素来自另一个数组的 move */
+    Str[] src = new Str[]{ "q", "rr" };
+    Str first = src[0];                   /* 数组元素 move 出 */
+    Str[] dst = new Str[]{ first };
+    if (dst[0].len() != 1) return 4;
+    return 0;
+}

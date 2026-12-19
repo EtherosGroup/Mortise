@@ -1,0 +1,6 @@
+/* doc 03 §3.3.7 line 486：main 可以位于命名空间中（规范 §16.1 完整示例即 `namespace main;`），
+ * 入口符号按限定名解析；覆盖情况：此前只有 tests/fixtures/window.mortise 出现 `namespace main;`，
+ * 而 tests/fixtures/ 是全局夹具集、不被 test-codegen 运行 ⇒ 无可运行回归 */
+package doc.t337ns;
+namespace main;
+s32 main(char** args) { return 9; }

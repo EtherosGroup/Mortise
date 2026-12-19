@@ -1,0 +1,109 @@
+/* DNS：查询报文编码、A 记录解析、以及对着本地假 DNS 服务器的真实 UDP 查询 */
+package demo.netdns;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 本地的假 DNS 服务器：收一个查询，回一个 A 记录（127.0.0.9） */
+class FakeDns implements Runnable {
+    self UdpSock* s;
+    public FakeDns(UdpSock* ss) { this.s = ss; }
+    public void run() {
+        u8[] q = new u8[512];
+        SockAddr src = new SockAddr();
+        s64 n = (*this.s).recvFrom(q, 512, src);
+        if (n <= 0) return;
+
+        /* 问题区长度：从 12 开始跳过域名标签，再加 4（QTYPE/QCLASS） */
+        s32 qend = 12;
+        while (qend < (s32)n && q[qend] != 0) qend = qend + 1 + (s32)q[qend];
+        qend = qend + 1 + 4;
+
+        u8[] resp = new u8[qend + 16];
+        /* 头：复制 ID，flags = 0x8180（QR + RD + RA），QD=1，AN=1 */
+        resp[0] = q[0];
+        resp[1] = q[1];
+        resp[2] = 0x81;
+        resp[3] = 0x80;
+        resp[4] = 0; resp[5] = 1;
+        resp[6] = 0; resp[7] = 1;
+        resp[8] = 0; resp[9] = 0;
+        resp[10] = 0; resp[11] = 0;
+        s32 i = 12;
+        while (i < qend) { resp[i] = q[i]; i = i + 1; }
+        /* 答案：名字指针 0xC00C，A/IN，TTL 60，RDLEN 4，RDATA 127.0.0.9 */
+        s32 k = qend;
+        resp[k] = 0xC0; resp[k + 1] = 0x0C; k = k + 2;
+        resp[k] = 0; resp[k + 1] = 1; k = k + 2;
+        resp[k] = 0; resp[k + 1] = 1; k = k + 2;
+        resp[k] = 0; resp[k + 1] = 0; resp[k + 2] = 0; resp[k + 3] = 60; k = k + 4;
+        resp[k] = 0; resp[k + 1] = 4; k = k + 2;
+        resp[k] = 127; resp[k + 1] = 0; resp[k + 2] = 0; resp[k + 3] = 9; k = k + 4;
+
+        (*this.s).sendTo(src, resp, (s64)k);
+    }
+}
+
+s32 main() {
+    /* ① 查询报文编码："a.b" → 1,'a',1,'b',0 | QTYPE=1 | QCLASS=1 */
+    u8[] q = new u8[64];
+    s32 qlen = dnsBuildQuery("a.b", 4660, q);
+    if (qlen != 12 + 5 + 4) return 1;
+    if (q[0] != 0x12 || q[1] != 0x34) return 2;
+    if (q[2] != 1) return 3;
+    if (q[5] != 1) return 4;
+    if (q[12] != 1 || q[13] != 'a') return 5;
+    if (q[14] != 1 || q[15] != 'b') return 6;
+    if (q[16] != 0) return 7;
+    if (q[17] != 0 || q[18] != 1) return 8;
+    if (q[19] != 0 || q[20] != 1) return 9;
+    /* 非法名字 */
+    if (dnsBuildQuery("", 1, q) >= 0) return 10;
+
+    /* ② 手工造一个响应：一个 A 记录 */
+    u8[] pkt = new u8[45];
+    pkt[0] = 0x12; pkt[1] = 0x34; pkt[2] = 0x81; pkt[3] = 0x80;
+    pkt[4] = 0; pkt[5] = 1; pkt[6] = 0; pkt[7] = 1;
+    pkt[8] = 0; pkt[9] = 0; pkt[10] = 0; pkt[11] = 0;
+    pkt[12] = 1; pkt[13] = 'a'; pkt[14] = 1; pkt[15] = 'b';
+    pkt[16] = 0; pkt[17] = 0; pkt[18] = 1; pkt[19] = 0; pkt[20] = 1;
+    pkt[21] = 0xC0; pkt[22] = 0x0C;
+    pkt[23] = 0; pkt[24] = 1; pkt[25] = 0; pkt[26] = 1;
+    pkt[27] = 0; pkt[28] = 0; pkt[29] = 0; pkt[30] = 60;
+    pkt[31] = 0; pkt[32] = 4;
+    pkt[33] = 10; pkt[34] = 1; pkt[35] = 2; pkt[36] = 3;
+    u32[] out = new u32[4];
+    s32 got = dnsParseA(pkt, 37, out, 4);
+    if (got != 1) return 11;
+    if (out[0] != 0x0A010203) return 12;
+
+    /* ③ NXDOMAIN → -3 */
+    pkt[3] = 0x83;
+    if (dnsParseA(pkt, 37, out, 4) != -3) return 13;
+    pkt[3] = 0x80;
+    /* 截断的报文 → -1000 */
+    if (dnsParseA(pkt, 20, out, 4) != -1000) return 14;
+
+    /* ④ 真实 UDP 查询（本地假服务器） */
+    UdpSock s = new UdpSock();
+    if (isErr(s.open(addrLoopback(0)))) return 15;
+    SockAddr sa = new SockAddr();
+    if (isErr(s.localAddr(sa))) return 16;
+    if (sa.port == 0) return 17;
+
+    Thread<FakeDns> t = new Thread<FakeDns>(new FakeDns(&s));
+    if (t.start() != ThreadStatus.Ok) return 18;
+
+    u32[] ips = new u32[4];
+    s64 r = dnsLookup(addrLoopback(sa.port), "a.b", ips, 4, 1000);
+    if (r != 1) return 19;
+    if (ips[0] != 0x7F000009) return 20;
+    t.join();
+    s.close();
+
+    /* ⑤ resolv.conf 解析：不存在的路径 → false */
+    SockAddr ns = new SockAddr();
+    if (dnsReadResolv("/no/such/resolv.conf", ns)) return 21;
+
+    return 0;
+}

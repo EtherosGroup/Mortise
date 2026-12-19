@@ -1,0 +1,35 @@
+/* mortise.security.csprng：getrandom 填充与分布粗检 */
+package demo.csprng;
+
+import mortise.security.csprng::*;
+
+s32 main() {
+    u8[] a = new u8[32];
+    u8[] b = new u8[32];
+    if (randomBytes(a) != 32) return 1;
+    if (randomBytes(b) != 32) return 2;
+    s32 i = 0;
+    s32 diff = 0;
+    s32 nz = 0;
+    while (i < 32) {
+        if (a[i] != 0) nz = nz + 1;
+        if (a[i] != b[i]) diff = diff + 1;
+        i = i + 1;
+    }
+    if (nz == 0) return 3;
+    if (diff == 0) return 4;
+
+    u8[] empty = new u8[0];
+    if (randomBytes(empty) != 0) return 5;
+
+    u8[] c = randomNew(16);
+    if (c == null) return 6;
+    s32 cn = 0;
+    foreach (u8 v in c) { cn = cn + 1; }
+    if (cn != 16) return 7;
+
+    u64 x = randomU64();
+    u64 y = randomU64();
+    if (x == 0 && y == 0) return 8;
+    return 0;
+}

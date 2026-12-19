@@ -1,0 +1,21 @@
+/* mortise.lang.system：墙钟与单调时钟 */
+package demo.system_mono;
+
+import mortise.lang.system::*;
+
+s32 main() {
+    s64 wall = nowMs();
+    s64 mono = nowMonoMs();
+    if (wall < 1000000000000) return 1;
+    if (mono < 0) return 2;
+    /* 单调时钟从开机起算，毫秒值远小于 Unix 毫秒 */
+    if (mono >= wall) return 3;
+    s64 ns = nowMonoNanos();
+    if (ns < mono * 1000000) return 4;
+    s64 t0 = nowMonoMs();
+    sleep(30);
+    s64 t1 = nowMonoMs();
+    if (t1 - t0 < 20) return 5;
+    if (t1 < t0) return 6;
+    return 0;
+}

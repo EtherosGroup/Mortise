@@ -1,0 +1,15 @@
+/* 见 nsclass_a.mortise：同名类/同名接口、不同 namespace（布局与行为都不同，用来验证不会串） */
+package demo;
+namespace beta;
+
+public interface Kind {
+    s32 kind();
+}
+
+public class Item implements Kind {
+    self s32 v;
+    public Item(s32 x) { this.v = x * 10; }
+    public s32 id() { return 2; }        /* beta 的 Item：id() = 2，构造器把字段乘 10 */
+    public s32 v2() { return this.v; }
+    public s32 kind() { return 2; }
+}

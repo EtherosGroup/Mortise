@@ -1,0 +1,55 @@
+/* try/catch 汇合：落到 try 之后的每条路径（不终止的 try 体 / 每个不终止的 catch 体）
+ * 都赋过值才算已初始化；finally 里的赋值对所有路径生效 */
+class E { public E() { } }
+
+s32 okBoth() {
+    s32 v;
+    try { v = 1; } catch (E e) { v = 2; }
+    return v;
+}
+
+s32 okCatchReturn() {
+    s32 v;
+    try { v = 1; } catch (E e) { return -1; }
+    return v;                 /* catch 不落地 ⇒ 不参与汇合 */
+}
+
+s32 okTryThrow() {
+    s32 v;
+    try { throw new E(); } catch (E e) { v = 3; }
+    return v;                 /* try 抛出不落地 */
+}
+
+s32 okFinally() {
+    s32 v;
+    try { v = 1; } catch (E e) { } finally { v = 9; }
+    return v;                 /* finally 总执行 */
+}
+
+s32 badCatchEmpty() {
+    s32 v;
+    try { v = 1; } catch (E e) { }
+    return v;                 /* 错误：catch 落地但未赋值 */
+}
+
+s32 okMulti() {
+    s32 v;
+    try { v = 1; } catch (E e) { v = 2; } catch (...) { v = 3; }
+    return v;                 /* 两个 handler 都赋值 */
+}
+
+s32 badMulti() {
+    s32 v;
+    try { v = 1; } catch (E e) { v = 2; } catch (...) { }
+    return v;                 /* 错误：catch(...) 未赋值 */
+}
+
+s32 okNested() {
+    s32 v;
+    try {
+        try { v = 1; } catch (E e) { v = 2; }
+    } catch (...) { v = 3; }
+    return v;
+}
+
+s32 main() { return okBoth() + okCatchReturn() + okTryThrow() + okFinally() + okMulti() + okNested(); }

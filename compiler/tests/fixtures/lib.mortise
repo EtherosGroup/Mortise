@@ -1,0 +1,30 @@
+/* `library namespace <名>;`：本文件的 namespace 是 <名>，且该 namespace 是库命名空间（规范 15.4.1） */
+library namespace toolfottenon;
+
+import tenon.system.memory::alloc;
+import tenon.system.memory::free;
+
+public interface Writer {
+    u64 write(u32 win, char[] data);
+}
+
+public final class Handle {
+    self u32 id;
+    Handle(u32 i) {
+        this.id = i;
+    }
+    u32 getId() {
+        return this.id;
+    }
+}
+
+class FdWriter implements Writer {
+    override Writer::write u64 doWrite(u32 win, char[] data) {
+        return 0;
+    }
+}
+
+public s32 open(u32 win) {
+    Handle h = new Handle(win);
+    return h.getId();
+}

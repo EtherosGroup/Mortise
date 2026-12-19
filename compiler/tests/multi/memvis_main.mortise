@@ -1,0 +1,20 @@
+/* 成员级访问修饰符的**使用方**（规范 6.2，负例）：本文件在 `package app`，与声明方
+ * （package demo.lib / namespace util）既不同 package、不同 namespace、也不同文件
+ * → 只有 `public` 成员可用；下面 6 处访问都必须编译期报错 */
+package app;
+
+import demo.lib.util::*;
+
+s32 main() {
+    Repo r = new Repo();          /* public 构造器：可见 */
+    s32 a = r.open_;              /* public 字段：可见 */
+    s32 b = r.getOpen();          /* public 方法：可见 */
+    s32 c = r.plain;              /* 错误：无修饰符 = 同 package */
+    s32 d = r.secret;             /* 错误：self = 同文件 */
+    s32 e = r.internal;           /* 错误：private = 同 namespace */
+    s32 f = r.getPlain();         /* 错误：无修饰符 */
+    s32 g = r.getSecret();        /* 错误：self */
+    s32 h = r.getInternal();      /* 错误：private */
+    Hidden x = new Hidden();      /* 错误：self 构造器（只有库内文件能 new） */
+    return a + b + c + d + e + f + g + h + x.get();
+}

@@ -1,0 +1,19 @@
+/* mortise.io.stdio：十六进制输出 + s64/u64 输入（两条代码路径） */
+package demo.io2;
+
+import mortise.io.stdio::*;
+
+s32 main() {
+    s64 a = readInt64();      /* -9223372036854775808 */
+    u64 b = readUInt64();     /* 18446744073709551615 */
+    print(a);
+    newline();
+    print(b);
+    newline();
+    printHex(255);
+    newline();
+    printlnHex(0);
+    printlnHex(3735928559);
+    println('Z');
+    return 0;
+}

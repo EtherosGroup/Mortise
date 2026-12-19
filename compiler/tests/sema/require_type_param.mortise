@@ -1,0 +1,7 @@
+/* 不能把另一个类型参数当作要求 */
+package t;
+interface A { s32 a(); }
+class C<T, U require T> {
+    self U v;
+}
+s32 main() { return 0; }

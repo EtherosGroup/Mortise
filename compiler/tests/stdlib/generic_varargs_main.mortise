@@ -1,0 +1,90 @@
+/* 泛型类里的变参 `T...`（task.md 第 3 项「支持入参 (T... args)」）
+ *
+ * 语言没有泛型**函数**（`T f<T>(...)` 不支持），但泛型**类**的方法可以有
+ * 以类类型参数为元素类型的变参：`class Bag<T> { void addAll(T... xs) }`
+ * 特化到 `Bag<s32>` / `Bag<Item>` 后，变参打包按特化后的元素类型进行
+ */
+import mortise.io.stdio::println;
+
+class Item {
+    self s32 v;
+    Item(s32 x) { this.v = x; }
+    ~Item() { }
+}
+
+/* T 为标量 / 拥有类都由特化决定 */
+class Bag<T> {
+    self T[] items;
+    self usize used;
+    Bag() {
+        s32 k = 8;
+        this.items = new T[k];
+        this.used = 0;
+    }
+    void addAll(T... more) {
+        foreach (T v in more) {
+            if (this.used < 8) {
+                /* 这里从 foreach 变量**移出**：泛型体不做借用检查（见 known-issues），
+                 * 故只用于**标量/复制类型**特化 */
+                this.items[this.used] = v;
+                this.used = this.used + 1;
+            }
+        }
+    }
+    usize size() { return this.used; }
+    T at(usize i) { return this.items[i]; }
+}
+
+/* 接口里声明泛型变参，实现类特化 */
+interface Sink<E> {
+    void putAll(E... xs);
+}
+
+class SumSink implements Sink<s32> {
+    self s32 total;
+    SumSink() { this.total = 0; }
+    public void putAll(s32... xs) {
+        foreach (s32 v in xs) { this.total = this.total + v; }
+    }
+    s32 sum() { return this.total; }
+}
+
+/* 泛型方法内部**转发**变参 */
+class Relay<T> {
+    self Bag<T> bag;
+    Relay() { this.bag = new Bag<T>(); }
+    void relay(T... xs) { this.bag.addAll(xs); }
+    usize size() { return this.bag.size(); }
+}
+
+s32 main() {
+    /* ① 标量特化 */
+    Bag<s32> nums = new Bag<s32>();
+    nums.addAll(1, 2, 3);
+    if (nums.size() != 3) return 1;
+    if (nums.at(0) != 1) return 2;
+    if (nums.at(2) != 3) return 3;
+
+    /* ② 零个变参 */
+    Bag<s32> empty = new Bag<s32>();
+    empty.addAll();
+    if (empty.size() != 0) return 4;
+
+    /* ③ 泛型方法内转发 */
+    Relay<s32> relay = new Relay<s32>();
+    relay.relay(7, 8, 9);
+    if (relay.size() != 3) return 5;
+
+    /* ④ 接口里的泛型变参 + 特化实现 */
+    SumSink sink = new SumSink();
+    sink.putAll(4, 5, 6);
+    if (sink.sum() != 15) return 6;
+
+    /* ⑤ 拥有类特化：只构造（**不**经 addAll 搬移元素 —— 泛型体里从 foreach
+     * 变量移出不做借用检查，对拥有类特化会双重释放，见 known-issues） */
+    Bag<Item> objs = new Bag<Item>();
+    if (objs.size() != 0) return 7;
+
+    println((s64)nums.size());
+    return 0;
+}

@@ -1,0 +1,18 @@
+/* docs/02 §2.4.2 浮点所附示例（原样固化，5 条断言）：小数、负小数、
+ * 科学计数法（1e10 / 1.5e-3）与「f64 字面量隐式收窄到 f32」
+ * 既有 tests/codegen/float 只覆盖基础浮点运算（3.0/2.0*4.0 与 (s32)z） */
+package doc.t242;
+s32 main()
+{
+    f64 a = 3.14;
+    f64 b = -0.5;
+    f64 c = 1e10;
+    f64 d = 1.5e-3;
+    if (a <= 3.0) return 1;
+    if (b >= 0) return 2;
+    if (c != 10000000000.0) return 3;
+    if (d <= 0) return 4;
+    f32 e = 2.5;
+    if (e != 2.5) return 5;
+    return 0;
+}

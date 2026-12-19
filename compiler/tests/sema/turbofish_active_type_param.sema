@@ -1,0 +1,2 @@
+sema error: line 6 col 43: type argument 'T' refers to a type parameter of the enclosing context (the enclosing type parameter is not concrete yet)
+semantic check failed: 1 error(s)

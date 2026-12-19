@@ -1,0 +1,21 @@
+/* 拥有类字面量作实参 / 返回值：所有权随实参/返回值转移 */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+s32 totalLen(Str[] xs) {
+    s32 t = 0;
+    foreach (Str s in xs) { t = t + s.len(); }
+    return t;
+}
+Str[] makeStrs() { return new Str[]{ "a", "bb", "ccc" }; }
+
+s32 main() {
+    if (totalLen(new Str[]{ "ab", "c" }) != 3) return 1;   /* 字面量作实参 */
+    Str[] r = makeStrs();                                   /* 字面量作返回值 */
+    if (r[0].len() != 1) return 2;
+    if (r[2].len() != 3) return 3;
+    return 0;
+}

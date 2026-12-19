@@ -1,0 +1,6 @@
+.vscode/**
+.vscodeignore
+samples/**
+tools/**
+dist/**
+.gitignore

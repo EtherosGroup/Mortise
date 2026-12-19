@@ -1,0 +1,45 @@
+/* mortise.util.set：泛型集合 Set<T>（标量/浮点；两条代码路径） */
+package demo.set;
+
+import mortise.util.set::*;
+
+s32 main() {
+    Set<s32> s = new Set<s32>(4);
+    if (s.capacity() != 4 || !s.isEmpty()) return 1;
+    if (!s.add(3) || !s.add(1) || s.add(3)) return 2;      /* 重复 add 返回 false */
+    if (s.size() != 2 || !s.contains(3) || s.contains(9)) return 3;
+    if (!s.remove(3) || s.contains(3) || s.size() != 1) return 4;
+    if (s.remove(9)) return 5;
+    if (s.items[0] != 1) return 6;                          /* remove 后前移 */
+    s.add(3); s.add(2);
+    if (s.size() != 3) return 7;
+    s.sort();
+    if (s.items[0] != 1 || s.items[1] != 2 || s.items[2] != 3) return 8;
+    s.add(4);
+    if (!s.isFull() || s.add(5)) return 9;
+    s.clear();
+    if (!s.isEmpty() || s.size() != 0) return 10;
+
+    Set<f64> f = new Set<f64>(2);
+    if (!f.add(1.5) || f.add(1.5) || !f.contains(1.5)) return 11;
+    if (!f.add(2.5) || !f.isFull()) return 12;
+    if (f.add(3.5)) return 13;
+
+    /* 扩容：cap=2 连续 addGrow 31 个 */
+    Set<s32> g = new Set<s32>(2);
+    s32 i = 0;
+    while (i < 31) {
+        if (!g.addGrow(i * 3)) return 14;
+        i = i + 1;
+    }
+    if (g.size() != 31 || g.capacity() < 31) return 15;
+    i = 0;
+    while (i < 31) {
+        if (!g.contains(i * 3)) return 16;
+        i = i + 1;
+    }
+    if (g.addGrow(0)) return 17;                 /* 重复 */
+    Set<f64> gf = new Set<f64>(1);
+    if (!gf.addGrow(1.5) || !gf.addGrow(2.5) || !gf.contains(2.5)) return 18;
+    return 0;
+}

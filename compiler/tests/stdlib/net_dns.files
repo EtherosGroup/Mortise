@@ -1,0 +1,4 @@
+../stdlib/mortise/net/socket.mortise
+../stdlib/mortise/util/concurrent/thread.mortise
+../stdlib/mortise/lang/system.mortise
+tests/stdlib/net_dns_main.mortise

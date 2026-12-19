@@ -1,0 +1,22 @@
+/* stdlib `mortise.io.stdio` 消费测试：输出文本由 io.out 断言（两条代码路径） */
+package demo.stdio;
+
+import mortise.io.stdio::*;
+
+s32 main() {
+    print("hello, world!\n");
+    print(0);
+    newline();
+    print(42);
+    newline();
+    println(-7);
+    print((u64)18446744073709551615);   /* 大整数字面量静态类型是 s32，需显式转 u64（既有规则） */
+    newline();
+    print(true);
+    newline();
+    print(false);
+    newline();
+    print('A');
+    newline();
+    return 0;
+}

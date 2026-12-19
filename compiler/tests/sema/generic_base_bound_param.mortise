@@ -1,0 +1,4 @@
+package e;
+interface Named { char[] name(); }
+class G<T require Named> { public T v; }
+class Sub<T> extends G<T> { }

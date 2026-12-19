@@ -1,0 +1,5 @@
+class Ex { self s32 code; Ex(s32 c) { this.code = c; } }
+void f() {
+    Ex a = new Ex;          /* 构造器需要 1 个实参 → 报错 */
+    Ex b = new Ex(1, 2);    /* 实参过多 → 报错 */
+}

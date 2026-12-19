@@ -1,0 +1,31 @@
+/* 成员级访问修饰符的**声明方**（规范 6.2）：本文件在 `package demo.lib` / `namespace util`，
+ * 使用方在 `package app` → 只有 `public` 成员可见；`self`=同文件、`private`=同 namespace、
+ * 无修饰符=同 package；类**内部**访问自己的成员不受限制（声明方与使用方同文件/同 ns） */
+package demo.lib;
+namespace util;
+
+public class Repo {
+    self s32 secret;          /* self：仅本文件可见 */
+    private s32 internal;     /* private：仅 namespace util 可见 */
+    s32 plain;                /* 无修饰符：仅 package demo.lib 可见 */
+    public s32 open_;         /* public：任意文件可见 */
+
+    public Repo() { this.secret = 1; this.internal = 2; this.plain = 3; this.open_ = 4; }
+
+    self s32 getSecret() { return this.secret; }
+    private s32 getInternal() { return this.internal; }
+    s32 getPlain() { return this.plain; }
+    public s32 getOpen() { return this.open_; }
+
+    /* 类内部读自己的四种成员：都在声明方上下文里，**全部可见** */
+    public s32 own() {
+        return this.getSecret() + this.getInternal() + this.getPlain() + this.open_;
+    }
+}
+
+/* 构造器同样受成员级访问修饰符约束（规范 6.2）：`self` 构造器只有库内文件能 `new` */
+public class Hidden {
+    public s32 v;
+    self Hidden() { this.v = 7; }
+    public s32 get() { return this.v; }
+}

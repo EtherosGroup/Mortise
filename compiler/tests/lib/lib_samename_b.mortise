@@ -1,0 +1,11 @@
+/* 两库同名泛型类 + 同名实例（B 库） */
+package demo.lib;
+library namespace smb;
+
+public class SameBox<T> {
+    public T v;
+    public SameBox(T x) { this.v = x; }
+    public s32 tb() { return 20; }
+}
+
+instance SameBox<s32>;

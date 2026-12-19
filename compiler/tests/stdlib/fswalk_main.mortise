@@ -1,0 +1,94 @@
+/* mortise.io.fs：walk 递归列出普通文件（顺序稳定） */
+package demo.fswalk;
+
+import mortise.io.fs::*;
+
+/* 复制并补 '\0' */
+char[] zcopy(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    char[] out = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { out[i] = s[i]; i = i + 1; }
+    out[n] = '\0';
+    return out;
+}
+
+/* 切换工作目录 */
+s32 chdirTo(char[] path) {
+    char[] p = zcopy(path);
+    return (s32)(s64)sys::invoke(80, (u64)&p[0], 0, 0, 0, 0, 0);
+}
+
+/* 下一条路径的起点 */
+s32 nextEntry(char[] out, s32 start) {
+    s32 i = start;
+    while (out[i] != '\0') { i = i + 1; }
+    return i + 1;
+}
+
+/* 路径与 want 相同 */
+bool eqStr(char[] out, s32 start, char[] want) {
+    s32 wl = 0;
+    foreach (char c in want) { wl = wl + 1; }
+    s32 i = 0;
+    while (i < wl) {
+        if (out[start + i] != want[i]) return false;
+        i = i + 1;
+    }
+    return out[start + wl] == '\0';
+}
+
+s32 main() {
+    char[] root = "build/stdlib/fswalk";
+    removeAll(root);
+    if (mkdirAll("build/stdlib/fswalk/a") != 0) return 1;
+    if (mkdirAll("build/stdlib/fswalk/b") != 0) return 2;
+    if (writeFile("build/stdlib/fswalk/a/x.txt", "x") != 1) return 3;
+    if (writeFile("build/stdlib/fswalk/a/y.txt", "yy") != 2) return 4;
+    if (writeFile("build/stdlib/fswalk/b/z.txt", "zzz") != 3) return 5;
+
+    usize cap = 4096;
+    char[] out1 = new char[cap];
+    s32 n1 = walk(root, out1, cap);
+    if (n1 != 3) return 6;
+
+    /* 两次结果一致 */
+    char[] out2 = new char[cap];
+    s32 n2 = walk(root, out2, cap);
+    if (n2 != 3) return 7;
+    s32 end1 = 0;
+    s32 k = 0;
+    while (k < n1) { end1 = nextEntry(out1, end1); k = k + 1; }
+    s32 end2 = 0;
+    k = 0;
+    while (k < n2) { end2 = nextEntry(out2, end2); k = k + 1; }
+    if (end1 != end2) return 8;
+    k = 0;
+    while (k < end1) {
+        if (out1[k] != out2[k]) return 9;
+        k = k + 1;
+    }
+
+    /* 按字节序 / 只收文件 */
+    if (!eqStr(out1, 0, "build/stdlib/fswalk/a/x.txt")) return 10;
+    if (!eqStr(out1, nextEntry(out1, 0), "build/stdlib/fswalk/a/y.txt")) return 11;
+    if (!eqStr(out1, nextEntry(out1, nextEntry(out1, 0)), "build/stdlib/fswalk/b/z.txt")) return 12;
+
+    /* 结尾 '/' 不重复 */
+    char[] out3 = new char[cap];
+    s32 n3 = walk("build/stdlib/fswalk/", out3, cap);
+    if (n3 != 3) return 13;
+    if (!eqStr(out3, 0, "build/stdlib/fswalk/a/x.txt")) return 14;
+
+    /* '.' 输出 './x' */
+    if (chdirTo("build/stdlib/fswalk") != 0) return 15;
+    char[] out4 = new char[cap];
+    s32 n4 = walk(".", out4, cap);
+    if (n4 != 3) return 16;
+    if (!eqStr(out4, 0, "./a/x.txt")) return 17;
+    if (chdirTo("../../..") != 0) return 18;
+
+    if (removeAll(root) != 0) return 19;
+    return 0;
+}

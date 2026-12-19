@@ -1,0 +1,4 @@
+package e;
+import mortise.util.annotation.data::Setter;
+@Setter class S { public s32 v; public final s32 f = 1; public S() { } }
+s32 main() { S s = new S(); s.setF(4); return 0; }

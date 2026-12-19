@@ -1,0 +1,26 @@
+/* ICF（函数体去重，P1）：规范化后同形的函数体/方法体合并成一份实现（同址多标签），行为不变
+ * 这里 `tag()` 在三个泛型实例与普通类里体相同（立即数也相同）⇒ 会被合并
+ * `get()` 因元素宽度/类型不同（s32/u64/f64）⇒ 不合并；运行结果与原实现一致 */
+package icf_same;
+
+class Cell<T> {
+    public T v;
+    Cell(T x) { this.v = x; }
+    public T get() { return this.v; }
+    public s32 tag() { return 7; }
+}
+
+class Plain {
+    public s32 tag() { return 7; }
+}
+
+s32 main() {
+    Cell<s32> a = new Cell<s32>(1);
+    Cell<u64> b = new Cell<u64>(2);
+    Cell<f64> c = new Cell<f64>(3.5);
+    Plain p = new Plain();
+    if (a.get() != 1) return 1;
+    if ((s32)b.get() != 2) return 2;
+    if ((s32)c.get() != 3) return 3;
+    return a.tag() + b.tag() + c.tag() + p.tag();   /* 28 */
+}

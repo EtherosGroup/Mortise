@@ -1,0 +1,80 @@
+/* 泛型容器的**指针只读访问**：T 为拥有类时用 itemPtr/valuePtr/topPtr
+ * 只读访问元素，不再触发「取元素 = 移动出」的已知限制（docs/08 §4.0.28） */
+package demo.ownptr;
+
+import mortise.util.deque::*;
+import mortise.util.list::*;
+import mortise.util.map::*;
+import mortise.util.queue::*;
+import mortise.util.set::*;
+import mortise.util.stack::*;
+
+class Item {
+    public s32 v;
+    public Item(s32 x) { this.v = x; }
+}
+
+s32 main() {
+    /* List：itemPtr 只读，不移动元素 */
+    ArrayList<Item> l = new ArrayList<Item>(4);
+    Item a = new Item(11);
+    l.push(a);
+    Item b = new Item(22);
+    l.push(b);
+    Item* p = l.itemPtr(1);
+    if (p == null) return 1;
+    if ((*p).v != 22) return 2;
+    if (l.size() != 2) return 3;
+    if (l.items[1] == null) return 4;              /* 元素仍在（未被移出） */
+    if (l.itemPtr(-1) != null || l.itemPtr(2) != null) return 5;
+
+    /* Map：valuePtr 按键只读值 */
+    Map<s32, Item> m = new Map<s32, Item>(4);
+    Item c = new Item(33);
+    m.put(1, c);
+    Item* q = m.valuePtr(1);
+    if (q == null || (*q).v != 33) return 6;
+    if (m.valuePtr(9) != null) return 7;
+    if (m.size() != 1 || m.values[0] == null) return 8;
+
+    /* Set：itemPtr 按插入序号只读 */
+    Set<Item> s = new Set<Item>(4);
+    Item d = new Item(44);
+    if (!s.add(d)) return 9;
+    Item* r = s.itemPtr(0);
+    if (r == null || (*r).v != 44) return 10;
+    if (s.itemPtr(1) != null) return 11;
+
+    /* Stack：topPtr 不弹出 */
+    Stack<Item> st = new Stack<Item>(4);
+    Item e = new Item(55);
+    st.push(e);
+    Item* t = st.topPtr();
+    if (t == null || (*t).v != 55) return 12;
+    if (st.size() != 1 || st.items[0] == null) return 13;
+    Stack<Item> empty = new Stack<Item>(2);
+    if (empty.topPtr() != null) return 14;
+
+    /* Deque：itemPtr 按逻辑序号（0 = 队头，环形缓冲） */
+    Deque<Item> dq = new Deque<Item>(4);
+    Item f = new Item(66);
+    dq.pushBack(f);
+    Item g = new Item(77);
+    dq.pushFront(g);
+    Item* h0 = dq.itemPtr(0);
+    Item* h1 = dq.itemPtr(1);
+    if (h0 == null || (*h0).v != 77) return 15;
+    if (h1 == null || (*h1).v != 66) return 16;
+    if (dq.itemPtr(2) != null) return 17;
+
+    /* Queue：frontPtr 不弹出 */
+    Queue<Item> q = new Queue<Item>(4);
+    Item i1 = new Item(88);
+    q.push(i1);
+    Item* qp = q.frontPtr();
+    if (qp == null || (*qp).v != 88) return 18;
+    if (q.size() != 1) return 19;
+    Queue<Item> qe = new Queue<Item>(2);
+    if (qe.frontPtr() != null) return 20;
+    return 0;
+}

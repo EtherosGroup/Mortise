@@ -1,0 +1,105 @@
+/* 通道：有界队列的阻塞收发、close 语义、带超时收发 */
+package demo.channel;
+
+import mortise.util.concurrent.thread::*;
+
+class Msg implements ThreadSafe {
+    public s32 v;
+    public Msg(s32 x) { this.v = x; }
+}
+
+/* 生产者：发 n 条后关通道 */
+class Producer implements Runnable {
+    self Chan<Msg>* ch;
+    self s32 n;
+    public Producer(Chan<Msg>* c, s32 k) { this.ch = c; this.n = k; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) {
+            if (!(*this.ch).send(new Msg(i))) return;
+            i = i + 1;
+        }
+        (*this.ch).close();
+    }
+}
+
+/* 消费者：recv 阻塞到通道关闭且取空 */
+class Consumer implements Runnable {
+    self Chan<Msg>* ch;
+    self AtomicI32* count;
+    self AtomicI64* sum;
+    public Consumer(Chan<Msg>* c, AtomicI32* n, AtomicI64* s) {
+        this.ch = c;
+        this.count = n;
+        this.sum = s;
+    }
+    public void run() {
+        while (true) {
+            Msg m = (*this.ch).recv();
+            if (m == null) return;
+            (*this.count).fetchAdd(1);
+            (*this.sum).fetchAdd((s64)m.v);
+        }
+    }
+}
+
+s32 main() {
+    /* ① 阻塞收发 + 关闭：200 条消息，容量 8（生产者会被队列卡住） */
+    Chan<Msg> ch = new Chan<Msg>(8);
+    AtomicI32 n1 = new AtomicI32(0);
+    AtomicI64 sum1 = new AtomicI64(0);
+    Thread<Producer> p = new Thread<Producer>(new Producer(&ch, 200));
+    Thread<Consumer> c = new Thread<Consumer>(new Consumer(&ch, &n1, &sum1));
+    if (p.start() != ThreadStatus.Ok) return 1;
+    if (c.start() != ThreadStatus.Ok) return 2;
+    p.join();
+    c.join();
+    if (n1.load() != 200) return 3;
+    if (sum1.load() != 19900) return 4;          /* 0+1+…+199 */
+    if (!ch.isClosed()) return 5;
+    if (ch.size() != 0) return 6;
+    if (ch.recv() != null) return 7;             /* 关闭且空 → null */
+    if (ch.send(new Msg(1))) return 8;           /* 关闭后 send 失败 */
+
+    /* ② 超时接收：空通道上 recvFor 在 ~60 ms 后返回 null */
+    Chan<Msg> ch2 = new Chan<Msg>(2);
+    s64 t0 = sys::timeMs();
+    Msg m2 = ch2.recvFor(60);
+    s64 dt = sys::timeMs() - t0;
+    if (m2 != null) return 9;
+    if (dt < 40) return 10;
+    if (ch2.isClosed()) return 11;
+    /* 放进一个值后立刻能取 */
+    if (!ch2.send(new Msg(7))) return 12;
+    Msg m3 = ch2.recvFor(1000);
+    if (m3 == null) return 13;
+    if (m3.v != 7) return 14;
+
+    /* ③ 关闭唤醒阻塞中的接收方 */
+    Chan<Msg> ch3 = new Chan<Msg>(1);
+    AtomicI32 nullSeen = new AtomicI32(0);
+    AtomicI32 dummyN = new AtomicI32(0);
+    AtomicI64 dummyS = new AtomicI64(0);
+    Consumer c3 = new Consumer(&ch3, &dummyN, &dummyS);
+    Thread<Consumer> t3 = new Thread<Consumer>(c3);
+    if (t3.start() != ThreadStatus.Ok) return 15;
+    sys::sleepMs(30);
+    ch3.close();
+    t3.join();
+    if (!ch3.isClosed()) return 16;
+
+    /* ④ 非阻塞收发与容量 */
+    Chan<Msg> ch4 = new Chan<Msg>(2);
+    if (ch4.capacity() != 2) return 17;
+    if (!ch4.trySend(new Msg(1))) return 18;
+    if (!ch4.trySend(new Msg(2))) return 19;
+    if (ch4.trySend(new Msg(3))) return 20;      /* 满了 */
+    if (ch4.size() != 2) return 21;
+    Msg a = ch4.tryRecv();
+    if (a == null || a.v != 1) return 22;
+    Msg b = ch4.tryRecv();
+    if (b == null || b.v != 2) return 23;
+    if (ch4.tryRecv() != null) return 24;
+
+    return 0;
+}

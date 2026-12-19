@@ -1,0 +1,88 @@
+   1:0   keyword   package
+   1:8   ident     t
+   1:9   punct     ;
+        punct op = ;
+   3:0   keyword   class
+   3:6   ident     Holder
+   3:13  punct     {
+        punct op = {
+   4:4   keyword   private
+   4:12  ident     s32
+   4:16  ident     secret
+   4:22  punct     ;
+        punct op = ;
+   5:4   keyword   self
+   5:9   ident     s32
+   5:13  ident     local
+   5:18  punct     ;
+        punct op = ;
+   6:4   keyword   public
+   6:11  ident     s32
+   6:15  ident     open
+   6:19  punct     ;
+        punct op = ;
+   7:4   keyword   private
+   7:12  ident     s32
+   7:16  ident     peek
+   7:20  punct     (
+        punct op = (
+   7:21  punct     )
+        punct op = )
+   7:23  punct     {
+        punct op = {
+   7:25  keyword   return
+   7:32  keyword   this
+   7:36  punct     .
+        punct op = .
+   7:37  ident     secret
+   7:43  punct     ;
+        punct op = ;
+   7:45  punct     }
+        punct op = }
+   8:0   punct     }
+        punct op = }
+  10:0   keyword   private
+  10:8   ident     s32
+  10:12  ident     helper
+  10:18  punct     (
+        punct op = (
+  10:19  punct     )
+        punct op = )
+  10:21  punct     {
+        punct op = {
+  10:23  keyword   return
+  10:30  int       1
+  10:31  punct     ;
+        punct op = ;
+  10:33  punct     }
+        punct op = }
+  12:0   ident     s32
+  12:4   ident     main
+  12:8   punct     (
+        punct op = (
+  12:9   punct     )
+        punct op = )
+  12:11  punct     {
+        punct op = {
+  12:13  ident     Holder
+  12:20  ident     h
+  12:22  punct     =
+        punct op = =
+  12:24  keyword   new
+  12:28  ident     Holder
+  12:34  punct     (
+        punct op = (
+  12:35  punct     )
+        punct op = )
+  12:36  punct     ;
+        punct op = ;
+  12:38  keyword   return
+  12:45  ident     h
+  12:46  punct     .
+        punct op = .
+  12:47  ident     open
+  12:51  punct     ;
+        punct op = ;
+  12:53  punct     }
+        punct op = }
+tokens: 60

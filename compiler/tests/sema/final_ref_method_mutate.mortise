@@ -1,0 +1,3 @@
+class Foo { public s32 value; public Foo(s32 v){this.value=v;} public void setX(s32 v){this.value=v;} }
+void mut(final Foo& f){ f.setX(99); }
+s32 main(){ Foo a=new Foo(1); mut(a); return a.value; }  /* should be sema error (write via final ref) */

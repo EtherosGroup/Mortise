@@ -1,0 +1,2 @@
+sema error: line 1 col 7: exported function 'identity' cannot be generic (remove 'export' or specialize the function)
+semantic check failed: 1 error(s)

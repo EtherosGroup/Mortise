@@ -1,0 +1,3 @@
+package demo.toiu;
+namespace nsf;
+public s32 f() { return 11; }

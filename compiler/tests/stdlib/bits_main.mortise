@@ -1,0 +1,33 @@
+/* mortise.lang.bits：u64 位运算（两条代码路径） */
+package demo.bits;
+
+import mortise.lang.bits::*;
+
+s32 main() {
+    u64 m = (u64)1 << 63;
+    if (popcount64(0) != 0) return 1;
+    if (popcount64(255) != 8) return 2;
+    if (popcount64(m) != 1) return 3;
+    if (popcount64(0 - 1) != 64) return 4;
+
+    if (leadingZeros64(1) != 63) return 5;
+    if (leadingZeros64(m) != 0) return 6;
+    if (leadingZeros64(0) != 64) return 7;
+
+    if (trailingZeros64(8) != 3) return 8;
+    if (trailingZeros64(m) != 63) return 9;
+    if (trailingZeros64(0) != 64) return 10;
+
+    if (reverseBits64(1) != m) return 11;
+    if (reverseBits64(m) != 1) return 12;
+
+    if (rotl64(1, 1) != 2) return 13;
+    if (rotl64(1, 64) != 1) return 14;
+    if (rotl64(m, 1) != 1) return 15;
+    if (rotl64(1, -1) != m) return 16;
+
+    if (rotr64(1, 1) != m) return 17;
+    if (rotr64(m, 1) != (m >> 1)) return 18;
+    if (rotr64(m, 63) != 1) return 19;
+    return 0;
+}

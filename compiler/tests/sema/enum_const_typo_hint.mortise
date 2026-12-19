@@ -1,0 +1,11 @@
+/* 枚举常量拼写建议（编辑距离 ≤2；表达式与 switch case 两条路径） */
+enum Color { Red, Green, Blue }
+s32 main() {
+    s32 a = (s32)Color.Grene;
+    s32 k = 1;
+    switch (k) {
+        case Color.Bluee: a = a + 1;
+        default: break;
+    }
+    return a;
+}

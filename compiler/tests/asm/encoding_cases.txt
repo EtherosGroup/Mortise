@@ -1,0 +1,1073 @@
+# 内置汇编器 vs GNU as 的**编码一致性**用例（tests/tools/check-asm-encoding.py）
+# 每行一条指令；ET_REL 比较 .text 字节（重定位字段按窗口掩码）与 .text 重定位（偏移/类型/加数），
+# ET_EXEC 比较归一化反汇编的「助记符 + 操作数」（rip 位移归一）
+# 覆盖「位宽/立即数形式」组合与第一批通用扩展 / SSE packed 指令
+# `!` 前缀：已知分歧（内置汇编器不支持 mov [mem], imm64 —— GNU as 会合成
+# movabs+store；编译器从不生成该形式）。断言分歧仍存在，实现了就该更新这里。
+mov rax, 1
+mov eax, 2
+mov al, 3
+mov byte ptr [rax], 5
+mov word ptr [rax], 300
+mov dword ptr [rax], 70000
+mov qword ptr [rax], -1
+!mov qword ptr [rax], 8589934591
+cmp al, 61
+cmp byte ptr [rax], 61
+cmp ax, 300
+cmp word ptr [rax], 300
+cmp eax, 70000
+cmp dword ptr [rax], 70000
+cmp qword ptr [rax], -1
+add al, 1
+add byte ptr [rax], 1
+sub byte ptr [rax], -1
+and byte ptr [rax], 7
+or byte ptr [rax], 8
+xor byte ptr [rax], 9
+add ax, 300
+add dword ptr [rax], 70000
+test al, 1
+test byte ptr [rax], 1
+test rax, rax
+test eax, 1
+movzx eax, byte ptr [rax]
+movzx rax, word ptr [rax]
+movsx eax, byte ptr [rax]
+movsx rax, byte ptr [rax]
+lea rax, [rax + 8]
+lea rax, [rax + rbx*4 + 16]
+inc dword ptr [rax]
+dec qword ptr [rax]
+neg eax
+not byte ptr [rax]
+shl eax, 3
+shr rax, 1
+sar eax, 2
+imul eax, ebx, 7
+idiv ecx
+push rax
+pop r12
+# 浮点/转换
+movsd xmm0, [rax]
+movsd [rax], xmm0
+movss xmm1, [rax + 4]
+movss [rax + 8], xmm1
+addsd xmm1, xmm0
+subsd xmm1, xmm0
+mulsd xmm1, xmm0
+divsd xmm1, xmm0
+ucomisd xmm1, xmm0
+cvtsd2ss xmm0, xmm1
+cvtss2sd xmm1, xmm0
+cvttsd2si rax, xmm0
+cvtsi2sd xmm0, rax
+cvtsi2sd xmm0, eax
+xorps xmm0, xmm0
+# 标志位/跳转/系统
+setl al
+setne al
+setnp al
+setb al
+setae al
+setg al
+setge al
+setle al
+seta al
+setbe al
+cdqe
+cdq
+leave
+ret
+hlt
+syscall
+# 通用/访存
+mov r8, rax
+mov r9d, 5
+mov [rsp + 8], rbp
+mov rcx, [rax + 8]
+mov qword ptr [rax + 8], rcx
+mov [rax], rcx
+movzx eax, al
+lea rdi, [rax + rbx]
+and qword ptr [rax], -2
+or qword ptr [rax], 1
+add rsp, 32
+sub rsp, 32
+xor eax, eax
+imul rax, rax, 10
+imul eax, ebx
+div rcx
+idiv rcx
+mul rcx
+neg rax
+not rax
+push 5
+push -1
+pop rcx
+inc byte ptr [rax]
+dec byte ptr [rax]
+# 原子操作：`lock` 前缀与原子读改写指令
+lock xadd qword ptr [rdi], rdx
+lock xadd dword ptr [rdi], edx
+lock xadd qword ptr [rsp], rax
+lock xchg qword ptr [rdi], rdx
+lock xchg dword ptr [rdi], edx
+lock cmpxchg qword ptr [rdi], rdx
+lock cmpxchg dword ptr [rdi], edx
+lock or qword ptr [rdi], rdx
+lock and qword ptr [rdi], rdx
+lock xor qword ptr [rdi], rdx
+lock add qword ptr [rdi], rdx
+lock sub qword ptr [rdi], rdx
+mfence
+# `mov [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（修）
+mov dword ptr [rip + __lk], 0
+mov qword ptr [rip + __lk], 0
+# 十六进制 / 二进制立即数（修：此前 strtoull(...,10) 只读到前导 0）
+mov rdi, 0x10F00
+mov eax, 0xFF
+mov rsi, 0b1010
+# 基址+索引寻址的字节存取（线程槽位表用）
+mov byte ptr [rcx + rax], 0
+movzx edx, byte ptr [rax + rcx]
+# `cmp/test/ALU/shift [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（修）
+cmp qword ptr [rip + __lk], 0
+cmp dword ptr [rip + __lk], 0
+add dword ptr [rip + __lk], 5
+sub qword ptr [rip + __lk], 1
+test qword ptr [rip + __lk], 1
+shl dword ptr [rip + __lk], 2
+# 内核/特权指令（#asm 需要）：端口 IO、MSR、CPUID/RDTSC、中断与段表、控制寄存器
+in al, 0x80
+in ax, 0x80
+in eax, 0x80
+in al, dx
+in ax, dx
+in eax, dx
+out 0x80, al
+out 0x80, ax
+out 0x80, eax
+out dx, al
+out dx, ax
+out dx, eax
+rdmsr
+wrmsr
+cpuid
+rdtsc
+cli
+sti
+hlt
+lgdt [rax]
+lgdt [rip + __lk]
+lidt [rbx + 8]
+ltr ax
+ltr [rax]
+iretq
+int 0x80
+invlpg [rax]
+mov rax, cr0
+mov r8, cr3
+mov cr4, rbx
+swapgs
+sysretq
+pushfq
+popfq
+pause
+
+# 第一批通用扩展：屏障/系统/位操作/条件传送/条件置位/段与控制寄存器
+lfence
+sfence
+ud2
+int3
+rdtscp
+rdpmc
+invd
+wbinvd
+clts
+xgetbv
+xsetbv
+clflush [rax]
+clflush [r8 + 8]
+clflushopt [rax]
+prefetchnta [rax]
+prefetcht0 [rax + 16]
+prefetcht1 [r12]
+prefetcht2 [rbp - 8]
+prefetchw [rax]
+bswap eax
+bswap r8d
+bswap rax
+bswap r15
+popcnt eax, ebx
+popcnt rax, r8
+popcnt r12d, dword ptr [r13 + 8]
+popcnt ax, bx
+lzcnt rax, [rax]
+lzcnt eax, dword ptr [rax]
+tzcnt r9, r10
+bsf eax, dword ptr [r8]
+bsr r15, qword ptr [rbp - 8]
+bt eax, ebx
+bts rax, r8
+btr dword ptr [r8], r9d
+btc qword ptr [r12 + 8], 7
+bt ax, bx
+bt word ptr [rax], 3
+bt dword ptr [rax], r8d
+bt qword ptr [rax], r8
+bts word ptr [rax], 3
+rol eax, 3
+rol r8, 1
+rol ax, 1
+rol byte ptr [rax], 1
+rol r9b, cl
+ror rax, cl
+ror ax, 1
+ror dword ptr [r8], 5
+shl al, 1
+shl byte ptr [rax], 1
+shr r8, cl
+sar ax, 2
+shld eax, ebx, 4
+shld rax, r8, 4
+shld ax, bx, 4
+shld [rax], r8d, 4
+shld r9, r10, cl
+shrd r8, rax, cl
+shrd qword ptr [r12 + 8], r15, 3
+shrd dword ptr [rax], r8d, cl
+cmovo eax, ebx
+cmovno eax, ebx
+cmovb eax, ebx
+cmovc eax, ebx
+cmovnae eax, ebx
+cmovae eax, ebx
+cmovnb eax, ebx
+cmovnc eax, ebx
+cmove eax, ebx
+cmovz eax, ebx
+cmovne eax, ebx
+cmovnz eax, ebx
+cmovbe eax, ebx
+cmovna eax, ebx
+cmova eax, ebx
+cmovnbe eax, ebx
+cmovs eax, ebx
+cmovns eax, ebx
+cmovp eax, ebx
+cmovpe eax, ebx
+cmovnp eax, ebx
+cmovpo eax, ebx
+cmovl eax, ebx
+cmovnge eax, ebx
+cmovge eax, ebx
+cmovnl eax, ebx
+cmovle eax, ebx
+cmovng eax, ebx
+cmovg eax, ebx
+cmovnle eax, ebx
+cmovne rax, r8
+cmovb eax, [rax]
+cmovae r8d, r9d
+cmovz rax, [r8]
+cmovz ax, bx
+seto al
+setno al
+setb al
+setc al
+setnae al
+setae al
+setnb al
+setnc al
+sete al
+setz al
+setne al
+setnz al
+setbe al
+setna al
+seta al
+setnbe al
+sets al
+setns al
+setp al
+setpe al
+setnp al
+setpo al
+setl al
+setnge al
+setge al
+setnl al
+setle al
+setng al
+setg al
+setnle al
+setne byte ptr [rax]
+setz r8b
+setc byte ptr [r8 + 8]
+setz spl
+setz r12b
+movbe eax, [rax]
+movbe [rax], eax
+movbe rax, [r8]
+movbe [r12 + 8], r15
+movbe ax, [rax]
+push qword ptr [rax]
+push qword ptr [r8 + 8]
+pop qword ptr [rax]
+pop qword ptr [r8 + 8]
+pop r12
+mov cr8, r8
+mov r8, cr8
+mov rax, cr8
+mov cr5, rax
+mov ax, ds
+mov ds, ax
+mov r8w, fs
+mov fs, r8w
+mov r8, fs
+mov fs, r8
+mov eax, fs
+mov fs, eax
+mov word ptr [r8], ds
+mov ds, word ptr [r8]
+rdrand eax
+rdrand rax
+rdrand r8
+rdseed rax
+rdseed r12
+movnti [rax], eax
+movnti [r8 + 8], r9
+movnti qword ptr [rax], r8
+movntdq [rax], xmm8
+movntdq [r12 + 8], xmm15
+movntps [r12 + 8], xmm9
+movntpd [rax], xmm0
+# SSE 传送：xmm,xmm / xmm,m128 / m128,xmm 三种形式
+movaps xmm8, xmm9
+movaps xmm8, [r8 + 16]
+movaps [r12 + 8], xmm15
+movapd xmm8, xmm9
+movapd xmm8, [r8 + 16]
+movapd [r12 + 8], xmm15
+movups xmm8, xmm9
+movups xmm8, [r8 + 16]
+movups [r12 + 8], xmm15
+movupd xmm8, xmm9
+movupd xmm8, [r8 + 16]
+movupd [r12 + 8], xmm15
+movdqa xmm8, xmm9
+movdqa xmm8, [r8 + 16]
+movdqa [r12 + 8], xmm15
+movdqu xmm8, xmm9
+movdqu xmm8, [r8 + 16]
+movdqu [r12 + 8], xmm15
+movdqu xmm8, [r12 + r13*4 + 16]
+movaps [r12 + r13*8 + 8], xmm15
+movd xmm8, eax
+movd r8d, xmm9
+movd xmm8, [r8]
+movd [r12 + 8], xmm9
+movd xmm8, r8
+movd r8, xmm9
+movd xmm8, qword ptr [r8]
+movd qword ptr [r8], xmm9
+movq xmm8, xmm9
+movq xmm8, [rax]
+movq [rax], xmm8
+movq xmm8, r8
+movq r8, xmm8
+movq xmm8, [r12 + 8]
+movq [r12 + 8], xmm15
+movhlps xmm8, xmm9
+movlhps xmm15, xmm0
+movmskps eax, xmm8
+movmskps r8d, xmm9
+movmskps rax, xmm8
+movmskpd r8d, xmm15
+pmovmskb r8d, xmm8
+pmovmskb eax, xmm15
+lddqu xmm8, [r8 + 8]
+# 浮点算术/逻辑/比较
+addps xmm8, xmm9
+addps xmm8, [r8]
+addpd xmm8, xmm9
+addss xmm8, [r8]
+addsd xmm8, xmm15
+subps xmm8, xmm9
+subpd xmm8, xmm9
+subss xmm8, xmm9
+subsd xmm8, xmm9
+mulps xmm8, xmm9
+mulpd xmm8, xmm9
+mulss xmm8, xmm9
+mulsd xmm8, xmm9
+divps xmm8, xmm9
+divpd xmm8, xmm9
+divss xmm8, xmm9
+divsd xmm8, xmm9
+sqrtps xmm8, xmm9
+sqrtpd xmm8, xmm9
+sqrtss xmm8, xmm9
+sqrtsd xmm8, xmm9
+minps xmm8, xmm9
+minpd xmm8, xmm9
+maxps xmm8, xmm9
+maxpd xmm8, xmm9
+rcpps xmm8, xmm9
+rcpss xmm8, xmm9
+rsqrtps xmm8, xmm9
+rsqrtss xmm8, xmm9
+comiss xmm8, xmm9
+comisd xmm8, xmm9
+ucomiss xmm8, xmm9
+ucomisd xmm8, xmm15
+andps xmm8, xmm9
+andpd xmm8, xmm9
+andnps xmm8, xmm9
+andnpd xmm8, xmm9
+orps xmm8, xmm9
+orpd xmm8, xmm9
+xorps xmm8, xmm9
+xorpd xmm8, xmm9
+cmpps xmm8, xmm9, 3
+cmppd xmm8, [rax], 3
+cmpss xmm8, xmm9, 3
+cmpsd xmm8, [rax], 3
+roundps xmm8, xmm9, 0
+roundps xmm8, [rax], 0
+roundpd xmm8, [rax], 0
+roundss xmm8, [rax], 0
+roundsd xmm8, [rax], 0
+shufps xmm8, xmm9, 3
+shufpd xmm8, xmm9, 3
+unpcklps xmm8, xmm9
+unpckhps xmm8, xmm9
+unpcklpd xmm8, xmm9
+unpckhpd xmm8, xmm9
+pshufd xmm8, xmm9, 3
+pshufd xmm8, [rax], 3
+pshufhw xmm8, [rax], 3
+pshuflw xmm8, [rax], 3
+pshufb xmm8, xmm9
+pshufb xmm8, [rax]
+palignr xmm8, xmm9, 4
+palignr xmm8, [rax], 4
+pblendw xmm8, [rax], 4
+blendps xmm8, [rax], 4
+blendpd xmm8, [rax], 4
+blendvps xmm8, xmm9
+blendvps xmm8, xmm9, xmm0
+blendvpd xmm8, [rax]
+movntdqa xmm8, [rax]
+maskmovdqu xmm8, xmm9
+# 转换
+cvtdq2ps xmm8, xmm9
+cvtps2dq xmm8, xmm9
+cvttps2dq xmm8, xmm9
+cvtdq2pd xmm8, xmm9
+cvtpd2dq xmm8, xmm9
+cvttpd2dq xmm8, xmm9
+cvtps2pd xmm8, xmm9
+cvtpd2ps xmm8, xmm9
+cvtsd2ss xmm8, xmm9
+cvtss2sd xmm8, [r8]
+cvtsd2si eax, xmm8
+cvtsd2si rax, xmm9
+cvttsd2si rax, xmm15
+cvttsd2si eax, [rax]
+cvtss2si r8d, xmm9
+cvttss2si r8, xmm9
+cvtsi2ss xmm8, eax
+cvtsi2ss xmm8, rax
+cvtsi2sd xmm8, qword ptr [r8]
+# packed 整数
+paddb xmm8, xmm9
+paddw xmm8, xmm9
+paddd xmm8, [r8]
+paddq xmm8, xmm9
+psubb xmm8, xmm9
+psubw xmm8, xmm9
+psubd xmm8, xmm9
+psubq xmm8, xmm9
+pmullw xmm8, xmm9
+pmulhw xmm8, xmm9
+pmulhuw xmm8, xmm9
+pmulld xmm8, xmm9
+pmaddwd xmm8, xmm9
+pmuludq xmm8, xmm9
+pavgb xmm8, xmm9
+pavgw xmm8, xmm9
+pabsb xmm8, xmm9
+pabsw xmm8, xmm9
+pabsd xmm8, xmm9
+psadbw xmm8, xmm9
+pcmpeqb xmm8, xmm9
+pcmpeqw xmm8, xmm9
+pcmpeqd xmm8, xmm9
+pcmpeqq xmm8, xmm9
+pcmpgtb xmm8, xmm9
+pcmpgtw xmm8, xmm9
+pcmpgtd xmm8, xmm9
+pcmpgtq xmm8, xmm9
+pminub xmm8, xmm9
+pminsw xmm8, xmm9
+pminuw xmm8, xmm9
+pminsb xmm8, xmm9
+pminsd xmm8, xmm9
+pminud xmm8, xmm9
+pmaxub xmm8, xmm9
+pmaxsw xmm8, xmm9
+pmaxuw xmm8, xmm9
+pmaxsb xmm8, xmm9
+pmaxsd xmm8, xmm9
+pmaxud xmm8, xmm9
+packsswb xmm8, xmm9
+packssdw xmm8, xmm9
+packuswb xmm8, xmm9
+packusdw xmm8, xmm9
+punpcklbw xmm8, xmm9
+punpcklwd xmm8, xmm9
+punpckldq xmm8, xmm9
+punpcklqdq xmm8, xmm9
+punpckhbw xmm8, xmm9
+punpckhwd xmm8, xmm9
+punpckhdq xmm8, xmm9
+punpckhqdq xmm8, xmm9
+psllw xmm8, xmm9
+psllw xmm8, 3
+pslld xmm8, 3
+psllq xmm8, 3
+psrlw xmm8, 3
+psrld xmm8, 3
+psrlq xmm8, 3
+psraw xmm8, 3
+psrad xmm8, 3
+pslldq xmm8, 3
+psrldq xmm8, 3
+psllw xmm8, [rax]
+psrld xmm15, [r8 + 8]
+psllq xmm8, 0
+psrldq xmm8, 255
+# 提取/插入 lane 与掩码测试
+pextrw eax, xmm8, 1
+pextrw r8d, xmm8, 1
+pextrw rax, xmm8, 1
+pextrw word ptr [r8 + 8], xmm9, 1
+pextrb eax, xmm8, 1
+pextrb r8d, xmm8, 1
+pextrb byte ptr [r8 + 8], xmm9, 1
+pextrd r8d, xmm8, 1
+pextrd dword ptr [r8 + 8], xmm9, 1
+pextrq r8, xmm8, 1
+pextrq qword ptr [r8 + 8], xmm9, 1
+pinsrw xmm8, eax, 1
+pinsrw xmm8, [r8 + 8], 1
+pinsrb xmm8, eax, 1
+pinsrb xmm8, r8, 1
+pinsrb xmm8, [r8 + 8], 1
+pinsrd xmm8, r8d, 1
+pinsrd xmm8, [r8 + 8], 1
+pinsrq xmm8, r8, 1
+pinsrq xmm8, [r8 + 8], 1
+ptest xmm8, xmm9
+ptest xmm8, [rax]
+ldmxcsr [rax]
+stmxcsr [r8 + 8]
+fxsave [rax]
+fxrstor [r12 + 8]
+# RIP 相对、含立即数尾部的寻址（disp32 后还有 imm8）
+movdqu xmm8, [rip + __lk]
+movdqu [rip + __lk], xmm8
+movaps xmm8, [rip + __lk]
+movaps [rip + __lk], xmm8
+movd xmm8, [rip + __lk]
+movq xmm8, [rip + __lk]
+movq [rip + __lk], xmm8
+pshufd xmm8, [rip + __lk], 3
+palignr xmm8, [rip + __lk], 4
+pinsrw xmm8, [rip + __lk], 1
+pextrb byte ptr [rip + __lk], xmm9, 1
+cmpps xmm8, [rip + __lk], 2
+pshufb xmm8, [rip + __lk]
+movntdq [rip + __lk], xmm8
+movnti [rip + __lk], r8d
+bt qword ptr [rip + __lk], 7
+shld dword ptr [rip + __lk], r8d, 3
+cvtsi2sd xmm8, qword ptr [rip + __lk]
+# 变址/SIB 与 REX.B/X
+addps xmm9, [r8 + r9*8 - 32]
+movnti [r12 + r13*4 + 8], r14
+pinsrd xmm8, [r12 + r13*4 + 8], 2
+
+# 立即数宽度与累加器短形式（编码对拍回归）
+mov ax, 300
+mov ax, 70000
+mov word ptr [rax], 70000
+mov word ptr [rip + __lk], 70000
+add al, 1
+add al, 0x80
+add ax, 300
+add eax, 0xffffffff
+add rax, 128
+add rax, -129
+or eax, 70000
+sub ax, 70000
+and eax, 0xffffffff
+xor eax, 0xffffffff
+cmp ax, 70000
+and al, 1
+or al, 1
+xor al, 1
+test al, 1
+test al, 300
+test ax, 300
+test rax, 1
+test eax, 1
+test byte ptr [rax], 1
+test byte ptr [rip + __lk], 1
+not al
+neg al
+mul bl
+imul bl
+div bl
+idiv bl
+not ax
+neg ax
+mul bx
+imul bx
+div bx
+idiv bx
+inc al
+dec al
+inc ax
+dec ax
+not byte ptr [rax]
+test ax, bx
+test al, bl
+pxor xmm8, xmm9
+pand xmm8, xmm9
+pandn xmm8, xmm9
+por xmm8, xmm9
+
+mov dword ptr [rax], 4294967295
+mov dword ptr [rax], 4294967296
+add eax, 4294967296
+xor eax, 0x100000000
+test eax, 4294967296
+add ax, -129
+add ax, 70000
+imul ax, bx, 300
+imul ax, bx, 4
+imul ax, bx, 70000
+imul ax, 300
+imul ax, bx
+imul ax, 4
+imul ax, [rax], 300
+imul ax, [rip + __lk], 300
+push ax
+pop ax
+push word ptr [rax]
+pop word ptr [rax]
+push word ptr [rip + __lk]
+pop word ptr [rip + __lk]
+
+shufps xmm8, xmm9, -1
+shufpd xmm8, xmm9, -1
+pshufd xmm8, xmm9, -128
+pshufhw xmm8, xmm9, -1
+pshuflw xmm8, xmm9, -1
+mov rax, cr1
+mov rax, cr15
+mov cr15, rax
+
+movsd xmm8, xmm9
+movsd xmm8, [r8]
+movsd [r12 + 8], xmm15
+movss xmm8, xmm9
+movss xmm8, [rax]
+movss [r8], xmm9
+ucomiss xmm8, [r8]
+ucomisd xmm8, [r12 + 8]
+cvtsd2si rax, qword ptr [r8]
+cvttss2si r8d, dword ptr [r9]
+
+# AVX / AVX2 / FMA3（VEX）：2/3 字节前缀、map 0F/0F38/0F3A、pp、W、L、
+# ymm/xmm8..15（R/X/B）、内存 / 立即数形式与 3/4 操作数
+vaddps ymm0, ymm1, ymm2
+vaddps xmm0, xmm1, xmm2
+vaddps xmm0, xmm1, [rip+__lk]
+vaddps ymm8, ymm9, ymm10
+vaddps ymm15, ymm14, ymm13
+vaddpd xmm1, xmm2, xmm3
+vaddss xmm0, xmm1, xmm2
+vaddsd xmm0, xmm1, xmm2
+vsubps ymm0, ymm1, ymm2
+vsubpd xmm0, xmm1, xmm2
+vsubss xmm0, xmm1, xmm2
+vsubsd xmm0, xmm1, xmm2
+vmulps ymm0, ymm1, ymm2
+vmulpd xmm0, xmm1, xmm2
+vmulss xmm0, xmm1, xmm2
+vmulsd xmm0, xmm1, xmm2
+vdivps ymm0, ymm1, ymm2
+vdivpd xmm0, xmm1, xmm2
+vdivss xmm0, xmm1, xmm2
+vdivsd xmm0, xmm1, xmm2
+vminps ymm0, ymm1, ymm2
+vminpd xmm0, xmm1, xmm2
+vminss xmm0, xmm1, xmm2
+vminsd xmm0, xmm1, xmm2
+vmaxps ymm0, ymm1, ymm2
+vmaxpd xmm0, xmm1, xmm2
+vmaxss xmm0, xmm1, xmm2
+vmaxsd xmm0, xmm1, xmm2
+vandps ymm0, ymm1, ymm2
+vandpd xmm0, xmm1, xmm2
+vandnps ymm0, ymm1, ymm2
+vandnpd xmm0, xmm1, xmm2
+vorps ymm0, ymm1, ymm2
+vorpd xmm0, xmm1, xmm2
+vxorps ymm0, ymm1, ymm2
+vxorpd xmm0, xmm1, xmm2
+vunpcklps ymm0, ymm1, ymm2
+vunpckhps ymm0, ymm1, ymm2
+vunpcklpd ymm0, ymm1, ymm2
+vunpckhpd ymm0, ymm1, ymm2
+vsqrtps ymm0, ymm1
+vsqrtpd xmm0, xmm1
+vsqrtss xmm0, xmm1, xmm2
+vsqrtsd xmm0, xmm1, xmm2
+vrcpps ymm0, ymm1
+vrcpss xmm0, xmm1, xmm2
+vrsqrtps ymm0, ymm1
+vrsqrtss xmm0, xmm1, xmm2
+vcmpps ymm0, ymm1, ymm2, 3
+vcmppd xmm0, xmm1, xmm2, 3
+vcmpss xmm0, xmm1, xmm2, 3
+vcmpsd xmm0, xmm1, xmm2, 3
+vucomiss xmm0, xmm1
+vucomisd xmm0, xmm1
+vcomiss xmm0, xmm1
+vcomisd xmm0, xmm1
+vroundps ymm0, ymm1, 3
+vroundpd xmm0, xmm1, 3
+vshufps ymm0, ymm1, ymm2, 3
+vshufpd xmm0, xmm1, xmm2, 3
+vmovmskps eax, ymm0
+vmovmskps r8d, ymm9
+vmovmskps rax, xmm0
+vmovmskpd r8, ymm9
+vinsertps xmm0, xmm1, xmm2, 3
+vdpps ymm0, ymm1, ymm2, 3
+vdppd xmm0, xmm1, xmm2, 3
+vcvtdq2ps ymm0, ymm1
+vcvtdq2ps xmm0, xmm1
+vcvtps2dq ymm0, ymm1
+vcvttps2dq ymm0, ymm1
+vcvtdq2pd ymm0, xmm1
+vcvtdq2pd xmm0, xmm1
+vcvtpd2dq xmm0, ymm1
+vcvtpd2dq xmm0, xmm1
+vcvttpd2dq xmm0, ymm1
+vcvtpd2ps xmm0, ymm1
+vcvtps2pd ymm0, xmm1
+vcvtps2pd xmm0, xmm1
+vcvtsd2ss xmm0, xmm1, xmm2
+vcvtss2sd xmm0, xmm1, xmm2
+vcvtsi2ss xmm0, xmm1, eax
+vcvtsi2ss xmm0, xmm1, rax
+vcvtsi2sd xmm0, xmm1, eax
+vcvtsi2sd xmm0, xmm1, rax
+vcvtsi2ss xmm0, xmm1, dword ptr [rip+__lk]
+vcvtsi2ss xmm0, xmm1, qword ptr [rip+__lk]
+vcvtsd2si eax, xmm0
+vcvtsd2si rax, xmm0
+vcvttsd2si eax, xmm0
+vcvttsd2si rax, xmm0
+vcvtss2si eax, xmm0
+vcvtss2si rax, xmm0
+vcvttss2si eax, xmm0
+vcvttss2si rax, xmm0
+vpaddb ymm0, ymm1, ymm2
+vpaddw ymm0, ymm1, ymm2
+vpaddd ymm0, ymm1, ymm2
+vpaddq ymm0, ymm1, ymm2
+vpsubb ymm0, ymm1, ymm2
+vpsubw ymm0, ymm1, ymm2
+vpsubd ymm0, ymm1, ymm2
+vpsubq ymm0, ymm1, ymm2
+vpmullw ymm0, ymm1, ymm2
+vpmulld ymm0, ymm1, ymm2
+vpmulhw ymm0, ymm1, ymm2
+vpmulhuw ymm0, ymm1, ymm2
+vpmuludq ymm0, ymm1, ymm2
+vpmuldq ymm0, ymm1, ymm2
+vpmaddwd ymm0, ymm1, ymm2
+vpavgb ymm0, ymm1, ymm2
+vpavgw ymm0, ymm1, ymm2
+vpabsb ymm0, ymm1
+vpabsw ymm0, ymm1
+vpabsd ymm0, ymm1
+vpsadbw ymm0, ymm1, ymm2
+vpcmpeqb ymm0, ymm1, ymm2
+vpcmpeqw ymm0, ymm1, ymm2
+vpcmpeqd ymm0, ymm1, ymm2
+vpcmpeqq ymm0, ymm1, ymm2
+vpcmpgtb ymm0, ymm1, ymm2
+vpcmpgtw ymm0, ymm1, ymm2
+vpcmpgtd ymm0, ymm1, ymm2
+vpcmpgtq ymm0, ymm1, ymm2
+vpminub ymm0, ymm1, ymm2
+vpminuw ymm0, ymm1, ymm2
+vpminud ymm0, ymm1, ymm2
+vpminsw ymm0, ymm1, ymm2
+vpminsb ymm0, ymm1, ymm2
+vpminsd ymm0, ymm1, ymm2
+vpmaxub ymm0, ymm1, ymm2
+vpmaxuw ymm0, ymm1, ymm2
+vpmaxud ymm0, ymm1, ymm2
+vpmaxsw ymm0, ymm1, ymm2
+vpmaxsb ymm0, ymm1, ymm2
+vpmaxsd ymm0, ymm1, ymm2
+vpacksswb ymm0, ymm1, ymm2
+vpackssdw ymm0, ymm1, ymm2
+vpackuswb ymm0, ymm1, ymm2
+vpackusdw ymm0, ymm1, ymm2
+vpunpcklbw ymm0, ymm1, ymm2
+vpunpcklwd ymm0, ymm1, ymm2
+vpunpckldq ymm0, ymm1, ymm2
+vpunpcklqdq ymm0, ymm1, ymm2
+vpunpckhbw ymm0, ymm1, ymm2
+vpunpckhwd ymm0, ymm1, ymm2
+vpunpckhdq ymm0, ymm1, ymm2
+vpunpckhqdq ymm0, ymm1, ymm2
+vpand ymm0, ymm1, ymm2
+vpandn ymm0, ymm1, ymm2
+vpor ymm0, ymm1, ymm2
+vpxor ymm0, ymm1, ymm2
+vptest ymm0, ymm1
+vpmovmskb eax, ymm0
+vpsllw ymm0, ymm1, 4
+vpslld ymm0, ymm1, 4
+vpsllq ymm0, ymm1, 4
+vpsrlw ymm0, ymm1, 4
+vpsrld ymm0, ymm1, 4
+vpsrlq ymm0, ymm1, 4
+vpsraw ymm0, ymm1, 4
+vpsrad ymm0, ymm1, 4
+vpslldq ymm0, ymm1, 4
+vpsrldq ymm0, ymm1, 4
+vpsllw xmm0, xmm1, 4
+vpslld xmm0, xmm1, xmm2
+vpsllw xmm0, xmm1, xmm2
+vpslld ymm0, ymm1, xmm2
+vpsllq ymm0, ymm1, xmm2
+vpsrlw ymm0, ymm1, xmm2
+vpsrld ymm0, ymm1, xmm2
+vpsrlq ymm0, ymm1, xmm2
+vpsraw ymm0, ymm1, xmm2
+vpsrad ymm0, ymm1, xmm2
+vpsllw ymm0, ymm1, xmm2
+vpslld ymm0, ymm1, [rip+__lk]
+vpsllq xmm8, xmm9, 3
+vpextrb eax, xmm0, 1
+vpextrb rax, xmm0, 1
+vpextrw eax, xmm0, 1
+vpextrw rax, xmm0, 1
+vpextrw [rip+__lk], xmm0, 1
+vpextrd eax, xmm0, 1
+vpextrq rax, xmm0, 1
+vpinsrb xmm0, xmm1, eax, 1
+vpinsrb xmm0, xmm1, rax, 1
+vpinsrw xmm0, xmm1, eax, 1
+vpinsrd xmm0, xmm1, eax, 1
+vpinsrq xmm0, xmm1, rax, 1
+vpinsrb xmm0, xmm1, [rip+__lk], 1
+vpshufd ymm0, ymm1, 3
+vpshufhw ymm0, ymm1, 3
+vpshuflw ymm0, ymm1, 3
+vpshufb ymm0, ymm1, ymm2
+vpalignr ymm0, ymm1, ymm2, 3
+vpalignr xmm0, xmm1, xmm2, 3
+vpermq ymm0, ymm1, 3
+vpermq ymm0, [rip+__lk], 3
+vpermd ymm0, ymm1, ymm2
+vpermd ymm0, ymm1, [rip+__lk]
+vpermps ymm0, ymm1, ymm2
+vpermpd ymm0, ymm1, 3
+vpsllvd ymm0, ymm1, ymm2
+vpsllvd xmm0, xmm1, xmm2
+vpsrlvd ymm0, ymm1, ymm2
+vpsravd ymm0, ymm1, ymm2
+vpbroadcastb ymm0, xmm1
+vpbroadcastw ymm0, xmm1
+vpbroadcastd ymm0, xmm1
+vpbroadcastq ymm0, xmm1
+vpbroadcastb ymm0, [rip+__lk]
+vpbroadcastq xmm0, [rip+__lk]
+vmovdqa ymm0, ymm1
+vmovdqa xmm0, xmm1
+vmovdqu ymm0, ymm1
+vmovdqu xmm0, xmm1
+vmovdqa ymm8, [rip+__lk]
+vmovdqu [rip+__lk], ymm9
+vmovd xmm0, eax
+vmovd xmm0, [rip+__lk]
+vmovd [rip+__lk], xmm0
+vmovd eax, xmm0
+vmovq xmm0, rax
+vmovq rax, xmm0
+vmovq xmm0, xmm1
+vmovq xmm0, [rip+__lk]
+vmovq [rip+__lk], xmm0
+vbroadcastss ymm0, [rip+__lk]
+vbroadcastss ymm0, xmm1
+vbroadcastss xmm0, xmm1
+vbroadcastss xmm0, [rip+__lk]
+vbroadcastsd ymm0, [rip+__lk]
+vbroadcastsd ymm0, xmm1
+vperm2f128 ymm0, ymm1, ymm2, 3
+vperm2i128 ymm0, ymm1, ymm2, 3
+vinsertf128 ymm0, ymm1, xmm2, 3
+vinserti128 ymm0, ymm1, xmm2, 3
+vextractf128 xmm0, ymm1, 3
+vextracti128 xmm0, ymm1, 3
+vextracti128 [rip+__lk], ymm1, 3
+vpermilps ymm0, ymm1, 3
+vpermilpd ymm0, ymm1, 3
+vpermilps ymm0, ymm1, ymm2
+vpermilpd ymm0, ymm1, ymm2
+vblendps ymm0, ymm1, ymm2, 3
+vblendpd ymm0, ymm1, ymm2, 3
+vblendvps ymm0, ymm1, ymm2, ymm3
+vblendvpd ymm0, ymm1, ymm2, ymm3
+vpblendd ymm0, ymm1, ymm2, 3
+vpblendw ymm0, ymm1, ymm2, 3
+vzeroupper
+vzeroall
+vldmxcsr [rip+__lk]
+vstmxcsr [rip+__lk]
+vlddqu xmm0, [rip+__lk]
+vlddqu ymm0, [rip+__lk]
+vmovntdq [rip+__lk], ymm0
+vmovntps [rip+__lk], ymm0
+vmovntpd [rip+__lk], xmm0
+vmovntdqa ymm0, [rip+__lk]
+vmovaps ymm0, ymm1
+vmovaps ymm8, [rip+__lk]
+vmovaps [rip+__lk], ymm9
+vmovapd xmm0, xmm1
+vmovups ymm0, ymm1
+vmovupd xmm0, xmm1
+vmovss xmm0, xmm1, xmm2
+vmovss xmm0, [rip+__lk]
+vmovss [rip+__lk], xmm0
+vmovsd xmm0, xmm1, xmm2
+vmovsd xmm0, [rip+__lk]
+vmovsd [rip+__lk], xmm0
+vfmadd132ps ymm0, ymm1, ymm2
+vfmadd213ps xmm8, xmm9, xmm10
+vfmadd231sd xmm0, xmm1, xmm2
+vfmadd132pd ymm0, ymm1, ymm2
+vfmadd132ss xmm0, xmm1, xmm2
+vfmadd213pd xmm0, xmm1, xmm2
+vfmadd213ss xmm0, xmm1, xmm2
+vfmadd213sd xmm0, xmm1, xmm2
+vfmadd231ps ymm0, ymm1, ymm2
+vfmadd231pd xmm0, xmm1, xmm2
+vfmadd231ss xmm0, xmm1, xmm2
+vfmsub132ps ymm0, ymm1, ymm2
+vfmsub213pd ymm0, ymm1, ymm2
+vfmsub231ss xmm0, xmm1, xmm2
+vfnmadd132ps ymm0, ymm1, ymm2
+vfnmadd213pd ymm0, ymm1, ymm2
+vfnmadd231ss xmm0, xmm1, xmm2
+vfnmsub132ps ymm0, ymm1, ymm2
+vfnmsub213pd ymm0, ymm1, ymm2
+vfnmsub231sd xmm0, xmm1, xmm2
+vfmaddsub132ps ymm0, ymm1, ymm2
+vfmsubadd231pd ymm0, ymm1, ymm2
+vroundss xmm0, xmm1, xmm2, 3
+vroundsd xmm0, xmm1, xmm2, 3
+vaddps ymm0, ymm1, [r12+rax*4]
+vaddps ymm0, ymm1, [r8+r9*8+16]
+vaddps ymm8, ymm9, [rip+__lk]
+vaddss xmm8, xmm9, dword ptr [r12]
+vaddsd xmm8, xmm9, qword ptr [r13+32]
+vmovaps ymm0, ymmword ptr [r12]
+vmovaps ymmword ptr [r12], ymm0
+vmovdqu ymm15, ymmword ptr [r15+rax*2]
+vmovdqu ymmword ptr [r15+rax*2], ymm14
+vshufps ymm0, ymm1, ymmword ptr [r12], 3
+vshufpd xmm0, xmm1, xmmword ptr [r12], 3
+vcmpps ymm0, ymm1, ymmword ptr [rip+__lk], 255
+vcmpsd xmm0, xmm1, qword ptr [rip+__lk], 0
+vpalignr ymm0, ymm1, ymmword ptr [rip+__lk], 7
+vblendps ymm0, ymm1, ymmword ptr [rip+__lk], 5
+vblendvps ymm0, ymm1, ymmword ptr [rip+__lk], ymm3
+vblendvps xmm0, xmm1, xmmword ptr [rip+__lk], xmm3
+vpblendd ymm0, ymm1, ymmword ptr [rip+__lk], 3
+vpblendw ymm0, ymm1, ymmword ptr [rip+__lk], 3
+vperm2f128 ymm0, ymm1, ymmword ptr [rip+__lk], 0x21
+vinsertf128 ymm0, ymm1, xmmword ptr [rip+__lk], 3
+vinserti128 ymm8, ymm9, xmmword ptr [rip+__lk], 0
+vextractf128 xmmword ptr [rip+__lk], ymm1, 1
+vroundps ymm0, ymmword ptr [rip+__lk], 3
+vroundss xmm0, xmm1, dword ptr [rip+__lk], 3
+vroundsd xmm0, xmm1, qword ptr [rip+__lk], 3
+vpshufd ymm0, ymmword ptr [rip+__lk], 3
+vpshufd xmm0, xmmword ptr [rip+__lk], 3
+vpshufhw xmm0, xmmword ptr [rip+__lk], 3
+vpshuflw xmm0, xmmword ptr [rip+__lk], 3
+vpshufb ymm0, ymm1, ymmword ptr [rip+__lk]
+vpermilps ymm0, ymmword ptr [rip+__lk], 3
+vpermilps ymm0, ymm1, ymmword ptr [rip+__lk]
+vpermq ymm0, ymmword ptr [rip+__lk], 3
+vpermd ymm0, ymm1, ymmword ptr [rip+__lk]
+vinsertps xmm0, xmm1, dword ptr [rip+__lk], 3
+vdpps ymm0, ymm1, ymmword ptr [rip+__lk], 3
+vcmpps ymm0, ymm1, ymm2, 0
+vcmpss xmm0, xmm1, xmm2, 7
+vcvtps2dq ymm8, ymmword ptr [r12]
+vcvtdq2pd ymm8, xmmword ptr [rip+__lk]
+vcvtpd2dq xmm8, ymmword ptr [rip+__lk]
+vcvtpd2dq xmm8, xmmword ptr [rip+__lk]
+vcvtpd2ps xmm8, ymmword ptr [rip+__lk]
+vcvtsi2ss xmm8, xmm9, r15
+vcvtsi2sd xmm8, xmm9, qword ptr [r12]
+vcvtsd2si r15, xmm8
+vcvttss2si r15, dword ptr [rip+__lk]
+vpslld ymm0, ymm1, xmmword ptr [rip+__lk]
+vpslld ymm8, ymm9, xmmword ptr [r12]
+vpslldq ymm0, ymm1, 3
+vpextrb eax, xmm8, 1
+vpextrw r15d, xmm8, 1
+vpextrd r15d, xmm8, 1
+vpextrq r15, xmm8, 1
+vpinsrb xmm8, xmm9, r15d, 1
+vpinsrw xmm8, xmm9, r15d, 1
+vpinsrd xmm8, xmm9, r15d, 1
+vpinsrq xmm8, xmm9, r15, 1
+vpinsrb xmm8, xmm9, byte ptr [r12], 1
+vpinsrw xmm8, xmm9, word ptr [rip+__lk], 1
+vpinsrd xmm8, xmm9, dword ptr [r12], 1
+vpinsrq xmm8, xmm9, qword ptr [rip+__lk], 1
+vpmovmskb r15d, ymm8
+vmovmskpd r15, xmm8
+vldmxcsr dword ptr [r12]
+vstmxcsr dword ptr [r12]
+vmovss xmm8, dword ptr [r12]
+vmovsd xmm8, qword ptr [r12]
+vmovss dword ptr [r12], xmm8
+vmovsd qword ptr [r12], xmm8
+vmovd xmm8, dword ptr [r12]
+vmovd dword ptr [r12], xmm8
+vmovq xmm8, qword ptr [r12]
+vmovq qword ptr [r12], xmm8
+vbroadcastss ymm8, dword ptr [r12]
+vbroadcastsd ymm8, qword ptr [r12]
+vpbroadcastq ymm8, qword ptr [r12]
+vpbroadcastd xmm8, dword ptr [r12]
+vfmadd132ps ymm8, ymm9, ymmword ptr [r12]
+vfmadd213ps ymm8, ymm9, ymm10

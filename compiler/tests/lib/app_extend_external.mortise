@@ -1,0 +1,16 @@
+/* 跨 `.lib` **继承类**（区别于既有 app_libinherit 的"实现库接口"）：
+ * 子类的字段布局/虚表要合并库**父类**（collect_external_classes 的 base 合并分支），
+ * 并让继承来的库方法、被覆写的库方法都能经虚表正确分派 */
+package demo.app;
+import demo.lib.libmath::*;
+
+public class SubCounter extends Counter {
+    public SubCounter(s32 start) { super(start); }
+    public s32 twice() { return this.value() * 2; }
+}
+
+s32 main(char** args) {
+    SubCounter s = new SubCounter(10);
+    s.bump(5);                     /* 继承库方法 → n 变 15 */
+    return s.twice();              /* 30 */
+}

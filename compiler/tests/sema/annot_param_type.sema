@@ -1,0 +1,4 @@
+sema error: line 6 col 21: annotation parameter 'o' must have a compile-time constant type (char[] string or scalar), got 'Other'
+sema error: line 6 col 30: annotation parameter 'nums' must have a compile-time constant type (char[] string or scalar), got 's32[]'
+sema error: line 6 col 43: annotation parameter 'r' must have a compile-time constant type (char[] string or scalar), got 'Other&'
+semantic check failed: 3 error(s)

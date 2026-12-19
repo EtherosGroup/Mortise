@@ -1,0 +1,2 @@
+sema error: line 4 col 17: assignment type mismatch: cannot assign 'char[]' to 's32'
+semantic check failed: 1 error(s)

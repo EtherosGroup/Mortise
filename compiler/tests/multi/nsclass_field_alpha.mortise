@@ -1,0 +1,8 @@
+/* 见 nsclass_field_beta.mortise：同名类、无析构、布局不同（只有一个 s32 字段） */
+package demo;
+namespace alpha;
+
+public class Item {
+    public s32 v;
+    public Item(s32 x) { this.v = x; }
+}

@@ -1,0 +1,9 @@
+/* 消费方：库导出签名里的 Holder<Base> 可正常收发（参数与返回值两个方向）
+ * 期望 exit 7 */
+package demo.lib;
+import demo.lib.gmeta::*;
+
+s32 main(char** args) {
+    Holder<Base> h = make(7);
+    return unwrap(h);
+}

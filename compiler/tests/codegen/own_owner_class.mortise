@@ -1,0 +1,61 @@
+/* 综合 7：析构顺序 / 拥有类数组 / 异常路径释放 / move 链路 */
+class Cnt { self s32 v; Cnt() { this.v = 0; } }
+class Tracker {
+    self s32 id;
+    Tracker(s32 i) { this.id = i; }
+    ~Tracker() { }
+}
+class Holder {
+    self Tracker a;
+    self Tracker b;
+    Holder() {
+        this.a = new Tracker(1);
+        this.b = new Tracker(2);
+    }
+    s32 sum() { return this.a.id * 10 + this.b.id; }
+}
+class Owner {
+    self Tracker[] items;
+    Owner(s32 n) {
+        this.items = new Tracker[n];
+        for (s32 i = 0; i < n; i++) { this.items[i] = new Tracker(i + 1); }
+    }
+    s32 sum() {
+        s32 s = 0;
+        foreach (Tracker t in this.items) { s = s * 10 + t.id; }
+        return s;
+    }
+}
+s32 main() {
+    /* 拥有类数组：元素移动 + 逐元素释放（无析构时 __free 元素块） */
+    Owner o = new Owner(3);
+    if (o.items[0].id != 1) return 1;
+    if (o.items[2].id != 3) return 2;
+    if (o.sum() != 123) return 3;
+    /* 字段所有权 + 递归释放 */
+    Holder h = new Holder();
+    if (h.sum() != 12) return 4;
+    /* move 链 */
+    Tracker a = new Tracker(7);
+    Tracker b = a;
+    Tracker c = b;
+    if (c.id != 7) return 5;
+    /* move 后源位置 0，作用域退出只释放一次（无双重释放 → 不崩溃即通过） */
+    /* 异常路径释放 */
+    try {
+        Tracker t = new Tracker(5);
+        if (t.id != 5) return 6;
+        throw new Tracker(9);
+    } catch (Tracker e) {
+        if (e.id != 9) return 7;
+    }
+    /* 嵌套作用域 + 提前 return 的清理 */
+    if (earlyReturn() != 3) return 8;
+    return 0;
+}
+s32 earlyReturn() {
+    Owner o1 = new Owner(2);
+    Tracker t1 = new Tracker(3);
+    if (o1.sum() != 12) return -1;
+    return t1.id;
+}

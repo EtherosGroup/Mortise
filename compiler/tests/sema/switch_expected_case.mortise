@@ -1,0 +1,2 @@
+package demo.g2;
+s32 go() { s32 x = 1; switch (x) { s32 y; } return 0; }

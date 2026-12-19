@@ -1,0 +1,13 @@
+class Pt { self s32 x; Pt(s32 v0){ this.x=v0; } }
+void bump(Pt& f) { f.x = f.x + 5; }
+class Box {
+    self Pt inner;
+    Box(s32 v0) { this.inner = new Pt(v0); }
+    Pt& getP() { return &this.inner; }   /* getter 返回引用：读出不转移所有权 */
+}
+s32 main(char** args) {
+    Box b = new Box(10);
+    bump(b.getP());           /* 经引用就地改 b.inner.x → 15 */
+    final Pt& r = b.getP();
+    return r.x;               /* 15 */
+}

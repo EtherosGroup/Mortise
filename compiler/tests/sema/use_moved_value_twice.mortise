@@ -1,0 +1,5 @@
+/* 已移动的值再次使用：`Box c = a;` 的读取与移出两条路径同报一条诊断 ⇒
+ * 起完全相同诊断去重，断言**恰好 1 条** */
+package t;
+class Box { public s32 v; }
+s32 main() { Box a = new Box(); Box b = a; Box c = a; return 0; }

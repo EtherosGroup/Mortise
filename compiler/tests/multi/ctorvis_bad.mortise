@@ -1,0 +1,5 @@
+/* 跨 namespace：private / self 构造器不可用（private = 同 namespace，self = 同文件） */
+package demo.cv;
+namespace app;
+import demo.cv.util::*;
+s32 main() { Priv p = new Priv(1); Slf s = new Slf(2); return 0; }

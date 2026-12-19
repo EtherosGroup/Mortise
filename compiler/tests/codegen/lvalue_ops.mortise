@@ -1,0 +1,52 @@
+/* 综合 9：复合赋值/自增的左侧形式（变量 / 字段 / 元素 / 裸指针）、@Getter 复制类型、构造函数抛异常 */
+class Cell {
+    self s32 v;
+    self f64 d;
+    Cell(s32 a, f64 b) { this.v = a; this.d = b; }
+    s32 getV() { return this.v; }
+}
+class Box2 {
+    self Cell c;
+    self s32[] arr;
+    Box2(Cell cc, s32 n) { this.c = cc; this.arr = new s32[n]; }
+    Cell& refC() { return &this.c; }
+}
+class Bad {
+    Bad(s32 x) { if (x < 0) throw new Cell(x, 0.0); }
+}
+s32 main() {
+    /* 字段复合赋值 */
+    Cell c = new Cell(10, 1.5);
+    c.v += 5;      if (c.v != 15) return 1;
+    c.v *= 2;      if (c.v != 30) return 2;
+    c.v /= 4;      if (c.v != 7) return 3;
+    c.d += 0.5;    if (c.d != 2.0) return 4;
+    c.v++;         if (c.v != 8) return 5;
+    c.d--;         if (c.d != 1.0) return 6;
+    /* 嵌套字段（经引用 getter） */
+    Box2 b = new Box2(c, 3);
+    b.refC().v += 100;
+    if (b.c.v != 108) return 7;            /* c 已 move 进 Box2，不再使用 c */
+    /* 元素复合赋值 / 自增 */
+    s32[] arr = new s32[3];
+    arr[0] = 5; arr[1] = 10;
+    arr[0] += 3;   if (arr[0] != 8) return 9;
+    arr[1] *= 2;   if (arr[1] != 20) return 10;
+    arr[2]++;      if (arr[2] != 1) return 11;
+    ++arr[2];      if (arr[2] != 2) return 12;
+    arr[2]--;      if (arr[2] != 1) return 13;
+    /* 裸指针目标 */
+    s32 x = 7;
+    s32* p = &x;
+    *p += 3;       if (x != 10) return 14;
+    (*p)++;        if (x != 11) return 15;
+    --*p;          if (x != 10) return 16;
+    /* 构造函数抛异常 */
+    try {
+        Bad bad = new Bad(0 - 1);
+        return 17;
+    } catch (Cell e) {
+        if (e.v != -1) return 18;
+    }
+    return 0;
+}

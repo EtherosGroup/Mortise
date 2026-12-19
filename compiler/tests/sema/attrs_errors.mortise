@@ -1,0 +1,1 @@
+#naked s32 f() { return 0; }

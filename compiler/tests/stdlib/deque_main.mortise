@@ -1,0 +1,74 @@
+/* mortise.util.deque：泛型双端队列 Deque<T>（标量/浮点/拥有类元素，两条代码路径） */
+package demo.deque;
+
+import mortise.util.deque::*;
+
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+
+s32 main() {
+    Deque<s32> d = new Deque<s32>(4);
+    d.pushBack(2);
+    d.pushFront(1);
+    d.pushBack(3);
+    d.pushBack(4);
+    if (!d.isFull() || d.pushBack(5) || d.pushFront(5)) return 1;
+    if (d.popFront() != 1 || d.popBack() != 4) return 2;
+    if (d.size() != 2) return 3;
+    d.pushFront(0);
+    if (d.popBack() != 3) return 4;
+    if (d.popFront() != 0 || d.popFront() != 2) return 5;
+    if (!d.isEmpty()) return 6;
+
+    /* 环形回绕：front 插入后 head 回绕 */
+    Deque<s32> r = new Deque<s32>(3);
+    r.pushFront(2);
+    r.pushFront(1);
+    r.pushBack(3);
+    if (r.popFront() != 1 || r.popFront() != 2 || r.popFront() != 3) return 7;
+
+    Deque<f64> f = new Deque<f64>(2);
+    f.pushBack(2.5);
+    f.pushFront(1.5);
+    if (f.popFront() != 1.5 || f.popBack() != 2.5) return 8;
+
+    s32* c = memory::alloc(4); *c = 0;
+    {
+        Deque<P> dp = new Deque<P>(2);
+        dp.pushBack(new P(c, 1));
+        dp.pushFront(new P(c, 2));
+        if (*c != 0) return 9;
+        if (dp.popFront().v != 2) return 10;
+        if (dp.popBack().v != 1) return 11;
+        if (!dp.isEmpty()) return 12;
+        dp.pushBack(new P(c, 3));
+        dp.pushFront(new P(c, 4));
+        if (dp.popFront().v != 4) return 13;
+        if (dp.popBack().v != 3) return 14;
+    }
+    if (*c != 4) return 15;
+
+    /* 扩容：cap=1 连续 pushBackGrow / pushFrontGrow */
+    Deque<s32> g = new Deque<s32>(1);
+    if (!g.pushBackGrow(1) || !g.pushBackGrow(2) || !g.pushFrontGrow(0)) return 16;
+    if (g.size() != 3 || g.capacity() < 3) return 17;
+    if (g.popFront() != 0 || g.popFront() != 1 || g.popFront() != 2) return 18;
+    s32* c2 = memory::alloc(4); *c2 = 0;
+    {
+        Deque<P> dg = new Deque<P>(1);
+        dg.pushBackGrow(new P(c2, 1));
+        dg.pushFrontGrow(new P(c2, 2));
+        dg.pushBackGrow(new P(c2, 3));
+        if (*c2 != 0) return 19;
+        if (dg.popFront().v != 2) return 20;
+        if (dg.popBack().v != 3) return 21;
+    }
+    if (*c2 != 3) return 22;
+    memory::free(c);
+    memory::free(c2);
+    return 0;
+}

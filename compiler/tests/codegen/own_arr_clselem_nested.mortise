@@ -1,0 +1,21 @@
+class Sub {
+    self s32[] p;
+    Sub(s32[] t) { this.p = t; }
+    ~Sub() { this.p[0] = this.p[0] + 1; }
+}
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    /* ~Elem 内部自己又释放一个运行时拥有类元素数组 → 嵌套的元素释放循环 */
+    ~Elem() { s32 n = 2; Sub[] s = new Sub[n]; s[0] = new Sub(this.p); s[1] = new Sub(this.p); }
+}
+/* 回归：元素释放循环用 rbx 存下标，而 rbx 是 r0–r7 里唯一的被调用方保护寄存器——必须在调用 ~dtor
+ * 前后显式保存/恢复；内层释放循环（嵌套）覆盖 rbx → 外层下标丢失（漏释放/重复释放）
+ * 期望：3 个 Elem × 各 2 个 Sub = 6；旧实现（不保护 rbx）会提前结束外层循环 → 2 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    s32 m = 3;
+    { Elem[] es = new Elem[m]; es[0] = new Elem(a); es[1] = new Elem(a); es[2] = new Elem(a); }
+    return a[0];   /* 6 */
+}

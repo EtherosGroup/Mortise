@@ -1,0 +1,38 @@
+/* 泛型类的**全覆盖方法体**：让 clone_node 的节点种类分支全部执行
+ * 剩余 53 行未覆盖集中在这些种类：浮点/字符串/字符字面量、switch/case、
+ * try/catch/throw、一元与后缀、三元、转换 */
+class Kit<T> {
+    public T v;
+    Kit(T x) { this.v = x; }
+    f64 ratio() { return 1.5; }
+    char tag() { return 'x'; }
+    char[] name() { return "kit"; }
+    s32 pick(s32 k) {
+        switch (k) {
+            case 0: return 10;
+            case 1: return 20;
+            default: return 30;
+        }
+    }
+    s32 guard(s32 k) {
+        s32 r = 0;
+        try {
+            if (k < 0) { throw k; }
+            r = 1;
+        } catch (...) { r = 2; }
+        return r;
+    }
+    s32 calc(s32 a) {
+        s32 b = -a;
+        b++;
+        s32 c = (b > 0) ? b : 0;
+        return (s32)c;
+    }
+    s32 run() {
+        return this.pick(1) + this.guard(-1) + this.calc(3) + (s32)this.ratio() + (s32)this.tag() + (s32)this.name()[0];
+    }
+}
+s32 main(char** args) {
+    Kit<s32> k = new Kit<s32>(5);
+    return k.run() - 200;
+}

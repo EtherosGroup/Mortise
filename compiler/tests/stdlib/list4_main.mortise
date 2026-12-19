@@ -1,0 +1,69 @@
+/* mortise.util.list：泛型 List<T>（两条代码路径）
+ * 临时拥有对象（`new P(...)` 实参 / 按值返回的临时接收者）生命周期延长到所在块作用域结束，
+ * 因此析构计数在块结束时才累加（docs/06 §6） */
+package demo.list4;
+
+import mortise.util.list::*;
+
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+
+s32 main() {
+    ArrayList<s32> l = new ArrayList<s32>(2);
+    if (!l.isEmpty() || l.size() != 0 || l.capacity() != 2) return 1;
+    if (!l.push(10) || !l.push(20)) return 2;
+    if (!l.isFull() || l.push(30)) return 3;
+    if (!l.pushGrow(30)) return 4;
+    if (l.size() != 3 || l.capacity() < 3) return 5;
+    if (l.get(0) != 10 || l.get(1) != 20 || l.get(2) != 30) return 6;
+    l.set(1, 21);
+    if (l.get(1) != 21) return 7;
+    if (l.pop() != 30 || l.size() != 2) return 8;
+    if (!l.insertAt(0, 5)) return 9;
+    if (l.get(0) != 5 || l.get(1) != 10 || l.get(2) != 21) return 10;
+    if (!l.insertAt(l.size(), 99)) return 11;          /* i==size 等价 push */
+    if (l.get(3) != 99) return 12;
+    if (l.removeAt(1) != 10) return 13;
+    if (l.size() != 3 || l.get(0) != 5 || l.get(1) != 21 || l.get(2) != 99) return 14;
+    if (l.removeAt(2) != 99 || l.size() != 2) return 15;
+
+    /* 拥有类元素：移动语义 + 析构计数（块结束统一析构） */
+    s32* c = memory::alloc(4); *c = 0;
+    {
+        ArrayList<P> lp = new ArrayList<P>(1);
+        if (!lp.pushGrow(new P(c, 1))) return 16;
+        if (!lp.pushGrow(new P(c, 2))) return 17;
+        lp.reserve(4);                                 /* insertAt 不自动扩容 */
+        if (!lp.insertAt(0, new P(c, 3))) return 18;
+        if (*c != 0) return 19;
+        P r1 = lp.removeAt(1);
+        if (r1.v != 1) return 20;
+        P r2 = lp.pop();
+        if (r2.v != 2) return 21;
+        if (lp.size() != 1) return 22;
+        P r3 = lp.removeAt(0);                         /* T 为拥有类时 get() 会移出元素 ⇒ 用 removeAt 读取 */
+        if (r3.v != 3) return 23;
+        if (!lp.isEmpty()) return 24;
+        if (*c != 0) return 25;
+    }
+    if (*c != 3) return 26;                            /* r2、r1、r3 在块结束统一析构 */
+
+    /* 满容量 insertAt 返回 false（实参临时对象在表达式结束时析构） */
+    {
+        ArrayList<P> full = new ArrayList<P>(1);
+        if (!full.push(new P(c, 7))) return 25;
+        if (full.insertAt(0, new P(c, 8))) return 27;
+        if (*c != 4) return 28;                        /* 未插入的实参已析构（块前计数 3） */
+    }
+    if (*c != 5) return 29;                            /* full 的 P(7) 也析构 */
+    memory::free(c);
+
+    ArrayList<f64> lf = new ArrayList<f64>(1);
+    if (!lf.pushGrow(1.5) || !lf.pushGrow(2.5)) return 30;
+    if (lf.get(0) != 1.5 || lf.pop() != 2.5) return 31;
+    return 0;
+}

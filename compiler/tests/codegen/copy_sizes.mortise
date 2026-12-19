@@ -1,0 +1,18 @@
+/* emit_byte_copy 的 4/2/1 字节分支：用**不同尺寸**的 copy 类对象拷贝，
+ * 让 size 在 8 字节块之后的余数分别落在 4、2、1 上 */
+copy class C1 { public char a; }
+copy class C2 { public s16 a; }
+copy class C3 { public s16 a; public char b; }
+copy class C4 { public s32 a; public char b; }
+copy class C5 { public s32 a; public s16 b; }
+copy class C6 { public s32 a; public s32 b; public char c; }
+s32 main(char** args) {
+    C1 x1 = new C1(); x1.a = 1; C1 y1 = x1;
+    C2 x2 = new C2(); x2.a = 2; C2 y2 = x2;
+    C3 x3 = new C3(); x3.a = 3; x3.b = 4; C3 y3 = x3;
+    C4 x4 = new C4(); x4.a = 5; x4.b = 6; C4 y4 = x4;
+    C5 x5 = new C5(); x5.a = 7; x5.b = 8; C5 y5 = x5;
+    C6 x6 = new C6(); x6.a = 9; x6.b = 10; x6.c = 11; C6 y6 = x6;
+    return (s32)y1.a + (s32)y2.a + (s32)y3.a + (s32)y3.b + y4.a + (s32)y4.b
+         + y5.a + (s32)y5.b + y6.a + y6.b + (s32)y6.c;
+}

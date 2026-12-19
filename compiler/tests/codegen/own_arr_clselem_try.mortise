@@ -1,0 +1,21 @@
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    ~Elem() { this.p[0] = this.p[0] + 1; }
+}
+/* 回归：异常回绕时，try 体内的运行时拥有类元素数组也要逐元素析构，再 __free */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    s32 n = 2;
+    try {
+        Elem[] es = new Elem[n];
+        es[0] = new Elem(a);
+        es[1] = new Elem(a);
+        a[0] = a[0] + 100;   /* 先置 100，看回绕后析构是否额外 +2 */
+        throw 1;
+    } catch (s32 e) {
+        /* es[0]、es[1] 应在回绕中被析构 → a[0] 由 100 变 102 */
+    }
+    return a[0];   /* 102 */
+}

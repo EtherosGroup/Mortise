@@ -1,0 +1,72 @@
+/* 泛型容器的**引用访问**：`T&` 返回在泛型方法里可用（写 `return &元素`），
+ * 标准库各容器因此提供 at/valueRef/top/front —— 读与**就地写**都不会移出元素 */
+package demo.refat;
+
+import mortise.util.deque::*;
+import mortise.util.list::*;
+import mortise.util.map::*;
+import mortise.util.queue::*;
+import mortise.util.set::*;
+import mortise.util.stack::*;
+
+class Item {
+    public s32 v;
+    public Item(s32 x) { this.v = x; }
+}
+
+s32 main() {
+    /* List：at 读 + 就地写，元素不被移出 */
+    ArrayList<Item> l = new ArrayList<Item>(4);
+    l.push(new Item(1));
+    if (l.at(0).v != 1) return 1;
+    l.at(0).v = 11;
+    if (l.items[0] == null) return 2;
+    if (l.items[0].v != 11) return 3;
+    Item& lr = l.at(0);
+    lr.v = 12;
+    if (l.items[0].v != 12) return 4;
+    if (l.size() != 1) return 5;
+
+    /* Map：valueRef 读 + 就地写 */
+    Map<s32, Item> m = new Map<s32, Item>(4);
+    m.put(7, new Item(2));
+    if (m.valueRef(7).v != 2) return 6;
+    m.valueRef(7).v = 22;
+    if (m.values[0] == null) return 7;
+    if (m.values[0].v != 22) return 8;
+    if (m.size() != 1) return 9;
+
+    /* Set：at 读 + 就地写 */
+    Set<Item> s = new Set<Item>(4);
+    s.add(new Item(3));
+    if (s.at(0).v != 3) return 10;
+    s.at(0).v = 33;
+    if (s.items[0] == null || s.items[0].v != 33) return 11;
+
+    /* Stack：top 读 + 就地写，不弹出 */
+    Stack<Item> st = new Stack<Item>(4);
+    st.push(new Item(4));
+    if (st.top().v != 4) return 12;
+    st.top().v = 44;
+    if (st.items[0] == null || st.items[0].v != 44) return 13;
+    if (st.size() != 1) return 14;
+
+    /* Queue：front 读 + 就地写，不弹出 */
+    Queue<Item> q = new Queue<Item>(4);
+    q.push(new Item(5));
+    if (q.front().v != 5) return 15;
+    q.front().v = 55;
+    if (q.items[0] == null || q.items[0].v != 55) return 16;
+    if (q.size() != 1) return 17;
+
+    /* Deque：at 按逻辑序号（环形缓冲）读 + 就地写 */
+    Deque<Item> d = new Deque<Item>(4);
+    d.pushBack(new Item(6));       /* 逻辑 0 */
+    d.pushFront(new Item(7));      /* 逻辑 0 = 7，原 6 变为逻辑 1 */
+    if (d.at(0).v != 7) return 18;
+    if (d.at(1).v != 6) return 19;
+    d.at(1).v = 66;
+    if (d.items[0] == null || d.items[0].v != 66) return 20;
+    if (d.size() != 2) return 21;
+    return 0;
+}

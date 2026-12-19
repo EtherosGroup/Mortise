@@ -1,0 +1,3 @@
+package demo.lka;
+namespace nsu;
+public s32 f() { return 11; }

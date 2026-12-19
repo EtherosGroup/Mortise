@@ -1,0 +1,10 @@
+/* §10.7：接口实现成员（这里是 private 普通方法）必须标 used，
+ * --gc 会把它裁掉 → 虚表槽 0 → 调用即段错误；默认 --gc 下应运行 exit 6 */
+interface I { s32 f(s32 x); }
+class C implements I {
+    private s32 f(s32 x) { return x + 1; }
+}
+s32 main() {
+    C c = new C();
+    { I& i = c; return i.f(5); }
+}

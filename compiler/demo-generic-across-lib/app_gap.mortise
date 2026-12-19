@@ -1,0 +1,11 @@
+/* 应用（消费方）B：使用的实例**库从没提过**（Holder<u64>）⇒ 这就是缺口
+ * 编译：mortisec --obj --lib lib_holder.o app_gap.mortise -o app_gap.o
+ * 现值：报 cannot instantiate generic class 'Holder' from library metadata …
+ *       （库只预编译了 s32；库也不带泛型体 ⇒ 消费方无法自己特化 u64） */
+package demo.appgap;
+import demo.holder.lholder::*;
+
+s32 main(char** args) {
+    Holder<u64> h = new Holder<u64>(7);
+    return (s32)h.v;
+}

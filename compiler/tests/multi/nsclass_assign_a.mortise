@@ -1,0 +1,8 @@
+/* H5 回归：两个 namespace 里的同名类是两个**不同的类**，不能因为源码名相同就互相赋值 */
+package demo;
+namespace alpha;
+
+public class Item {
+    public s32 v;
+    public Item(s32 x) { this.v = x; }
+}

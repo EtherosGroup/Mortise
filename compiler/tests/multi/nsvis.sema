@@ -1,0 +1,3 @@
+sema error: line 11 col 8: function 'priv' is not visible in this file ('priv' is 'private' to namespace 'util': only files of that namespace may use it — 规范 6.2)
+sema error: line 12 col 8: function 'secret' is not visible in this file ('secret' is 'self' (file-private) and declared in tests/multi/nsvis_lib.mortise)
+semantic check failed: 2 error(s)

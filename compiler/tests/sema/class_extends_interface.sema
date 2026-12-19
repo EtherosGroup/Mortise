@@ -1,0 +1,2 @@
+sema error: line 2 col 0: class 'C' cannot extend interface 'I' (use 'implements' instead)
+semantic check failed: 1 error(s)

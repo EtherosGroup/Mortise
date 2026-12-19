@@ -1,0 +1,14 @@
+/* `continue` 同样绕过块末尾的 scope_pop → continue 路径必须析构被跳过块里的拥有变量 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class H { public A a; public H(s32 x) { this.a = new A(x); } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        H h = new H(i);
+        if (h.a.v != i) return 9;
+        i = i + 1;
+        continue;
+    }
+    return 0;
+}

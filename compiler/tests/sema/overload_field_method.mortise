@@ -1,0 +1,7 @@
+/* 字段与方法同名：成员名冲突（只有方法之间才算重载） */
+class C {
+    public s32 v;
+    public s32 v() { return 1; }
+}
+
+s32 main() { C c = new C(); return c.v; }

@@ -1,0 +1,23 @@
+/* 返回拥有类形参：`P give(P q) { return q; }` 移出 q、所有权交给调用方，只析构一次 */
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+class Holder {
+    public Holder() { }
+    public P give(P q) { return q; }
+}
+s32 main() {
+    s32* c = memory::alloc(4);
+    *c = 0;
+    {
+        Holder h = new Holder();
+        P r = h.give(new P(c, 1));
+        if (*c != 0) return 1;
+        if (r.v != 1) return 2;
+    }
+    if (*c != 1) return 3;
+    return 0;
+}

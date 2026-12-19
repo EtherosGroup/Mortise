@@ -1,0 +1,21 @@
+class Inner {
+    self s32[] p;
+    Inner(s32[] t) { this.p = t; }
+    ~Inner() { this.p[0] = this.p[0] + 1; }
+}
+class W {
+    self Inner inner;
+    W(Inner v) { this.inner = v; }
+    Inner get() { return this.inner; }   /* 按值返回字段 = 取得该字段（所有权移出接收者） */
+}
+/* 回归：`return this.field` 按值返回 = 把字段移出对象（字段置 0、掩码位清除），所有权交回调用方
+ * 旧实现不移出 → 接收方变量与对象的 drop 胶水都析构同一对象 → 重复析构 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        W w = new W(new Inner(a));
+        Inner x = w.get();      /* w.inner 移出 → 归 x 所有 */
+    }                           /* 只析构一次 → 1 */
+    return a[0];   /* 1＝恰好析构一次；2＝重复析构 */
+}

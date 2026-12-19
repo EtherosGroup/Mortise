@@ -1,0 +1,10 @@
+/* 应用（消费方）A：使用的实例**库已预编译**（Holder<s32>）⇒ 应当编译、链接、运行成功
+ * 编译：mortisec --obj --lib lib_holder.o app_ok.mortise -o app_ok.o
+ * 期望：exit 5 */
+package demo.appok;
+import demo.holder.lholder::*;
+
+s32 main(char** args) {
+    Holder<s32> h = new Holder<s32>(5);
+    return h.v;
+}

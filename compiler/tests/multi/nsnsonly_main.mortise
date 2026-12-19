@@ -1,0 +1,3 @@
+package demo;
+import demo.util;
+s32 main() { return only(); }

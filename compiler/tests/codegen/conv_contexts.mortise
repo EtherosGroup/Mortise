@@ -1,0 +1,17 @@
+/* docs/02 §7.2 line 737：用户定义转换在**初始化 / 赋值 / 实参 / 构造器实参 / 返回 /
+ * 显式 `(T)x`** 处生效（实现行为）
+ * 既有 tests/codegen/conv_transform_from 覆盖初始化、赋值与显式 `(T)x`
+ * 本用例补验余下三处：**实参、构造器实参、返回** */
+package demo.convctx;
+class Meters { self s32 v; Meters(s32 x) { this.v = x; } transform s32 { return this.v; } from s32 n { construct n; } }
+class Holder { self s32 h; Holder(s32 t) { this.h = t; } }
+s32 id(s32 t) { return t; }
+s32 give() { Meters m = 7; return m; }
+s32 main() {
+    Meters a = 5;
+    if (id(a) != 5) return 1;        /* 实参：隐式 transform s32 */
+    Holder h = new Holder(a);        /* 构造器实参 */
+    if (h.h != 5) return 2;
+    if (give() != 7) return 3;       /* 返回：隐式 transform s32 */
+    return 0;
+}

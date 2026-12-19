@@ -1,0 +1,2 @@
+sema error: line 7 col 24: constructor of base class 'Base' is not accessible from this file ('Base' is 'self' (file-private) and declared in tests/multi/memvis_superctor_base.mortise — 规范 6.2)
+semantic check failed: 1 error(s)

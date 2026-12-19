@@ -1,0 +1,25 @@
+/* 上下文关键字 move：
+ * 只在 \`foreach (T x in move <place>)\` 的迭代源位置是关键字
+ * 其它位置（函数名/参数名/局部变量名/普通调用）保持普通标识符
+ * --parse 必须在被消费的数组前打印 \`move\`，普通 foreach 不打印 */
+s32 move(s32 x) { return x + 1; }            /* move 作函数名 */
+
+s32 useAsParam(s32 move) { return move + 10; }   /* move 作参数名 */
+
+s32 useAsVar() {
+    s32 move = 7;                             /* move 作局部变量名 */
+    return move;
+}
+
+s32 main() {
+    s32[] a = new s32[3];
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+
+    s32 r = move(1) + useAsParam(2) + useAsVar();   /* move(...) 普通调用 */
+    s32 t = 0;
+    foreach (s32 x in move a) { t = t + x; }        /* move 关键字：按值消费 */
+    foreach (s32 x in a) { t = t + x; }             /* 无 move：借用视图 */
+    return r + t;
+}

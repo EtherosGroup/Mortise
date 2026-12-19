@@ -1,0 +1,14 @@
+/* 文档 06 §6.6：memory::alloc/free（无需 import）
+ *   alloc 返回无元素类型的裸指针（void*）；失败返回 null、不抛异常
+ *   free(null) 是空操作；默认堆无固定 1 MiB 上限 ⇒ 2_000_000 字节可分配 */
+package demo.memallocfree;
+s32 main(char** args) {
+    void* p = memory::alloc(16);
+    if (p == null) return 1;          /* 16 字节不应失败 */
+    memory::free(p);
+    memory::free(null);               /* 空操作，不得崩溃 */
+    void* big = memory::alloc(2000000);
+    if (big == null) return 2;            /* 默认无固定上限，应可分配 */
+    memory::free(big);
+    return 0;
+}

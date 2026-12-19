@@ -1,0 +1,48 @@
+# 内置汇编器 vs GNU as 的判定一致性用例（tests/tools/check-asm-parity.py）
+# 普通行：两边判定必须一致；`!` 前缀：已知且已解释的分歧，断言它仍然存在
+mov rax, 8589934591
+mov rax, 4294967295
+mov rax, 2147483648
+mov rax, 2147483647
+mov rax, -1
+mov rax, 18446744073709551615
+mov rax, 9223372036854775807
+mov rax, 18446744073709551616
+mov rax, -9223372036854775808
+mov rax, -9223372036854775809
+mov rax, -18446744073709551615
+mov rax, -18446744073709551616
+push 8589934591
+push 4294967295
+push 2147483647
+push -1
+add rax, 8589934591
+add rax, 4294967295
+add rax, -1
+and rax, 4294967295
+imul rax, rbx, 8589934591
+mov qword ptr [rbp-8], 8589934591
+mov qword ptr [rbp-8], 2147483647
+mov [rbp+4294967296], rax
+mov [rbp+2147483648], rax
+mov [rbp+4294967295], rax
+mov [rbp+2147483647], rax
+mov [rbp-2147483648], rax
+mov [rbp-2147483649], rax
+lea rax, [rbp+4294967296]
+mov eax, 4294967295
+mov bl, 300
+add bl, 300
+mov word ptr [rbp-8], 70000
+mov byte ptr [rbp-8], 4294967296
+# 移位立即数：起内置汇编器支持任意 imm8 计数（此前只支持 cl / 1），与 GNU as 一致。
+shr rax, 63
+shl rax, 64
+shr al, 3
+shl byte ptr [rax], 2
+# 已知分歧（已解释，断言仍存在）：
+#   内置汇编器不认 `movabs` 助记符（它把 `mov rax, imm64` 直接编成 movabs 的编码）；
+#   编译器不发射该助记符，故不可达。
+! movabs rax, 18446744073709551615
+cmp byte ptr [rax], 61
+cmp byte ptr [rax], -1

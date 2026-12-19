@@ -1,0 +1,10 @@
+f32 small() { return 2.5; }
+f64 big() { return 2.5; }
+f32 fromint(s32 i) { return i; }      /* 整数 → f32 返回（按返回宽度规范化） */
+/* 回归：返回宽度与调用方目标宽度的隐式转换（f32 返回 → f64 变量、f64 返回 → f32 变量） */
+s32 main(char** args) {
+    f64 a = small();      /* 2.5 */
+    f32 b = big();        /* 2.5 */
+    f32 c = fromint(4);   /* 4.0 */
+    return (s32)(a + b + c);   /* 9 */
+}

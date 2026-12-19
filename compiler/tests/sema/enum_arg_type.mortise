@@ -1,0 +1,3 @@
+package e;
+enum E { self s32 n; E(s32 x) { this.n = x; } A("str") }
+s32 main() { return 0; }

@@ -1,0 +1,6 @@
+class Pt { self s32 x; Pt(s32 v) { this.x = v; } }
+void take(Pt p) { }
+void f() {
+    Pt p;           /* 拥有类变量未初始化 */
+    take(p);        /* 按值移出前必须已初始化 */
+}

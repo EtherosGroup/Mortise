@@ -1,0 +1,41 @@
+/* mortise.text.codec 补充：hexEncodeUpper（原 hexEncode 仍输出小写） */
+package demo.codec3;
+
+import mortise.text.codec::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] data = new char[3];
+    data[0] = (char)0;
+    data[1] = (char)127;
+    data[2] = (char)171;
+    char[] out = new char[6];
+    if (hexEncodeUpper(data, out) != 6) return 1;
+    if (!eq(out, "007FAB")) return 2;
+    char[] low = new char[6];
+    if (hexEncode(data, low) != 6) return 3;
+    if (!eq(low, "007fab")) return 4;            /* 原接口仍小写 */
+    char[] small = new char[5];
+    if (hexEncodeUpper(data, small) != -1) return 5;
+    /* 空输入 → 0 */
+    s32 z = 0;
+    char[] nothing = new char[z];
+    if (hexEncodeUpper(nothing, out) != 0) return 6;
+    /* 解码仍接受大写（hexValue 覆盖 A-F） */
+    char[] dec = new char[3];
+    if (hexDecode("7fAB", dec) != 2) return 7;
+    if (((s32)dec[0] & 255) != 127 || ((s32)dec[1] & 255) != 171) return 8;
+    /* 大写编码与标准编码逐字节只差大小写：往返一致 */
+    char[] back = new char[3];
+    if (hexDecode(out, back) != 3) return 9;
+    if (((s32)back[2] & 255) != 171) return 10;
+    return 0;
+}

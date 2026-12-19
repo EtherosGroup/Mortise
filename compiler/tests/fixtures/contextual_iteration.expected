@@ -1,0 +1,300 @@
+   4:0   keyword   interface
+   4:10  ident     Iterable
+   4:19  punct     {
+        punct op = {
+   5:4   ident     iteration
+   5:14  ident     s32
+   5:17  punct     ;
+        punct op = ;
+   6:0   punct     }
+        punct op = }
+   8:0   keyword   class
+   8:6   ident     Bag
+   8:10  keyword   implements
+   8:21  ident     Iterable
+   8:30  punct     {
+        punct op = {
+   9:4   keyword   self
+   9:9   ident     s32
+   9:12  punct     [
+        punct op = [
+   9:13  punct     ]
+        punct op = ]
+   9:15  ident     box
+   9:18  punct     ;
+        punct op = ;
+  10:4   keyword   self
+  10:9   ident     s32
+  10:13  ident     iteration
+  10:22  punct     ;
+        punct op = ;
+  11:4   ident     Bag
+  11:7   punct     (
+        punct op = (
+  11:8   punct     )
+        punct op = )
+  11:10  punct     {
+        punct op = {
+  11:12  ident     s32
+  11:16  ident     n
+  11:18  punct     =
+        punct op = =
+  11:20  int       2
+  11:21  punct     ;
+        punct op = ;
+  11:23  keyword   this
+  11:27  punct     .
+        punct op = .
+  11:28  ident     box
+  11:32  punct     =
+        punct op = =
+  11:34  keyword   new
+  11:38  ident     s32
+  11:41  punct     [
+        punct op = [
+  11:42  ident     n
+  11:43  punct     ]
+        punct op = ]
+  11:44  punct     ;
+        punct op = ;
+  11:46  keyword   this
+  11:50  punct     .
+        punct op = .
+  11:51  ident     iteration
+  11:61  punct     =
+        punct op = =
+  11:63  int       7
+  11:64  punct     ;
+        punct op = ;
+  11:66  punct     }
+        punct op = }
+  12:4   keyword   override
+  12:13  ident     iteration
+  12:23  ident     s32
+  12:27  punct     {
+        punct op = {
+  12:29  keyword   return
+  12:36  keyword   this
+  12:40  punct     .
+        punct op = .
+  12:41  ident     box
+  12:44  punct     ,
+        punct op = ,
+  12:46  int       2
+  12:47  punct     ;
+        punct op = ;
+  12:49  punct     }
+        punct op = }
+  13:4   ident     s32
+  13:8   ident     bump
+  13:12  punct     (
+        punct op = (
+  13:13  ident     s32
+  13:17  ident     iteration
+  13:26  punct     )
+        punct op = )
+  13:28  punct     {
+        punct op = {
+  13:30  keyword   return
+  13:37  ident     iteration
+  13:47  punct     +
+        punct op = +
+  13:49  keyword   this
+  13:53  punct     .
+        punct op = .
+  13:54  ident     iteration
+  13:63  punct     ;
+        punct op = ;
+  13:65  punct     }
+        punct op = }
+  14:0   punct     }
+        punct op = }
+  16:0   keyword   class
+  16:6   ident     Pair
+  16:11  punct     {
+        punct op = {
+  17:4   keyword   self
+  17:9   ident     s32
+  17:12  punct     [
+        punct op = [
+  17:13  punct     ]
+        punct op = ]
+  17:15  ident     xs
+  17:17  punct     ;
+        punct op = ;
+  18:4   ident     Pair
+  18:8   punct     (
+        punct op = (
+  18:9   punct     )
+        punct op = )
+  18:11  punct     {
+        punct op = {
+  18:13  ident     s32
+  18:17  ident     n
+  18:19  punct     =
+        punct op = =
+  18:21  int       2
+  18:22  punct     ;
+        punct op = ;
+  18:24  keyword   this
+  18:28  punct     .
+        punct op = .
+  18:29  ident     xs
+  18:32  punct     =
+        punct op = =
+  18:34  keyword   new
+  18:38  ident     s32
+  18:41  punct     [
+        punct op = [
+  18:42  ident     n
+  18:43  punct     ]
+        punct op = ]
+  18:44  punct     ;
+        punct op = ;
+  18:46  punct     }
+        punct op = }
+  19:4   ident     iteration
+  19:14  ident     s32
+  19:18  punct     {
+        punct op = {
+  19:20  keyword   return
+  19:27  keyword   this
+  19:31  punct     .
+        punct op = .
+  19:32  ident     xs
+  19:34  punct     ,
+        punct op = ,
+  19:36  int       2
+  19:37  punct     ;
+        punct op = ;
+  19:39  punct     }
+        punct op = }
+  20:4   ident     s32
+  20:8   ident     iteration
+  20:17  punct     (
+        punct op = (
+  20:18  ident     s32
+  20:22  ident     iteration
+  20:31  punct     )
+        punct op = )
+  20:33  punct     {
+        punct op = {
+  20:35  keyword   return
+  20:42  ident     iteration
+  20:52  punct     +
+        punct op = +
+  20:54  int       1
+  20:55  punct     ;
+        punct op = ;
+  20:57  punct     }
+        punct op = }
+  21:0   punct     }
+        punct op = }
+  23:0   keyword   class
+  23:6   ident     iteration
+  23:16  punct     {
+        punct op = {
+  23:18  keyword   public
+  23:25  ident     s32
+  23:29  ident     v
+  23:30  punct     ;
+        punct op = ;
+  23:32  ident     iteration
+  23:41  punct     (
+        punct op = (
+  23:42  ident     s32
+  23:46  ident     x
+  23:47  punct     )
+        punct op = )
+  23:49  punct     {
+        punct op = {
+  23:51  keyword   this
+  23:55  punct     .
+        punct op = .
+  23:56  ident     v
+  23:58  punct     =
+        punct op = =
+  23:60  ident     x
+  23:61  punct     ;
+        punct op = ;
+  23:63  punct     }
+        punct op = }
+  23:65  punct     }
+        punct op = }
+  25:0   ident     s32
+  25:4   ident     main
+  25:8   punct     (
+        punct op = (
+  25:9   punct     )
+        punct op = )
+  25:11  punct     {
+        punct op = {
+  26:4   ident     s32
+  26:8   ident     iteration
+  26:18  punct     =
+        punct op = =
+  26:20  int       3
+  26:21  punct     ;
+        punct op = ;
+  27:4   ident     Bag
+  27:8   ident     b
+  27:10  punct     =
+        punct op = =
+  27:12  keyword   new
+  27:16  ident     Bag
+  27:19  punct     (
+        punct op = (
+  27:20  punct     )
+        punct op = )
+  27:21  punct     ;
+        punct op = ;
+  28:4   ident     s32
+  28:8   ident     t
+  28:10  punct     =
+        punct op = =
+  28:12  int       0
+  28:13  punct     ;
+        punct op = ;
+  29:4   keyword   foreach
+  29:12  punct     (
+        punct op = (
+  29:13  ident     s32
+  29:17  ident     v
+  29:19  ident     in
+  29:22  ident     b
+  29:23  punct     )
+        punct op = )
+  29:25  punct     {
+        punct op = {
+  29:27  ident     t
+  29:29  punct     =
+        punct op = =
+  29:31  ident     t
+  29:33  punct     +
+        punct op = +
+  29:35  ident     v
+  29:36  punct     ;
+        punct op = ;
+  29:38  punct     }
+        punct op = }
+  30:4   keyword   return
+  30:11  ident     iteration
+  30:21  punct     +
+        punct op = +
+  30:23  ident     b
+  30:24  punct     .
+        punct op = .
+  30:25  ident     bump
+  30:29  punct     (
+        punct op = (
+  30:30  int       1
+  30:31  punct     )
+        punct op = )
+  30:33  punct     +
+        punct op = +
+  30:35  ident     t
+  30:36  punct     ;
+        punct op = ;
+  31:0   punct     }
+        punct op = }
+tokens: 202

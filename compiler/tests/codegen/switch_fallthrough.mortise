@@ -1,0 +1,8 @@
+/* doc 04 §4.8：`switch`「贯穿；需显式 `break`」 */
+package demo.fallthru;
+s32 main(char** args) {
+    s32 x = 1;
+    s32 r = 0;
+    switch (x) { case 1: r = r + 1; case 2: r = r + 2; break; default: r = r + 4; }
+    return r;
+}

@@ -1,0 +1,10 @@
+class Pt {
+    self s32 x;
+    Pt(s32 v) { this.x = v; }
+}
+s32 main(char** args) {
+    Pt a = new Pt(11);
+    Pt b = a;              /* move：a 槽位置 0（不释放），b 接管并拥有对象块 */
+    Pt c = new Pt(13);
+    return b.x + c.x;      /* 11 + 13 = 24（b、c 出作用域各自 __free） */
+}

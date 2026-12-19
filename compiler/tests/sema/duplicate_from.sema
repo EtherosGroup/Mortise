@@ -1,0 +1,2 @@
+sema error: line 2 col 91: duplicate from source type 's32' in class 'C'
+semantic check failed: 1 error(s)

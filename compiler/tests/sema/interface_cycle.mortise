@@ -1,0 +1,6 @@
+/* 接口继承成环（`A extends B` + `B extends A`）：此前静默通过；方法与 override
+ * 解析沿父接口链递归，环属结构未定义 ⇒ 明确拒绝并断开环上父链 */
+package e;
+interface A extends B { s32 a(); }
+interface B extends A { s32 b(); }
+s32 main() { return 0; }

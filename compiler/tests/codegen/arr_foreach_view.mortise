@@ -1,0 +1,38 @@
+/* foreach 遍历「数组视图」：字符串常量、数组字段、数组形参
+ * 所有 `new T[...]` 数组与字符串常量现在都带 8 字节元素个数头（长度在 [base-8]），
+ * 故只拿到视图（非局部变量）时也能取到长度
+ * 回归：修前 `foreach (char c in this.text)` 完全不发射循环（n 恒为 0） */
+s32 countParam(s32[] a) {
+    s32 n = 0;
+    foreach (s32 v in a) { n += v; }
+    return n;
+}
+class Box {
+    self s32[] data;
+    Box(s32[] d) { this.data = d; }
+    s32 sum() {
+        s32 n = 0;
+        foreach (s32 v in this.data) { n += v; }
+        return n;
+    }
+    s32 chars() {
+        s32 n = 0;
+        foreach (char c in "abcd") { n++; }
+        return n;
+    }
+}
+s32 main() {
+    s32[] local = new s32[3];
+    local[0] = 1; local[1] = 2; local[2] = 3;
+    if (countParam(local) != 6) return 1;         /* 数组形参 */
+    Box b = new Box(local);
+    if (b.sum() != 6) return 2;                   /* 数组字段 */
+    if (b.chars() != 4) return 3;                 /* 字符串常量 */
+    s32 n = 0;
+    foreach (char c in "hello") { n++; }
+    if (n != 5) return 4;                         /* 直接遍历字符串常量 */
+    s32 m = 0;
+    foreach (s32 v in local) { m += v; }
+    if (m != 6) return 5;                         /* 定长栈数组（带长度头） */
+    return 0;
+}

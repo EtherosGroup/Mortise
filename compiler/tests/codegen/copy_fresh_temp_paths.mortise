@@ -1,0 +1,47 @@
+/* 复制类型（copy class）的「新块」判定路径：分支/循环里的 fresh 局部返回、new 作为实参、
+ * 调用结果直接作为实参 —— 调用方按新块接管并在调用后释放（--check-leaks 锁定不泄漏） */
+copy class P {
+    public s32 v;
+    public P(s32 x) { this.v = x; }
+}
+
+P mkIf(s32 k) {
+    if (k > 0) {
+        P a = new P(11);
+        return a;                 /* 分支内的 fresh copy 局部 */
+    }
+    P b = new P(22);
+    return b;
+}
+
+P mkWhile(s32 n) {
+    s32 i = 0;
+    while (i < n) {
+        P c = new P(i);
+        if (i == n - 1) return c; /* 循环体内的 fresh copy 局部 */
+        i = i + 1;
+    }
+    P d = new P(99);
+    return d;
+}
+
+P mkFor(s32 n) {
+    P last = new P(0);
+    for (s32 i = 0; i < n; i = i + 1) {
+        P e = new P(i + 1);
+        last = e;                 /* 复制语义：last 得到 e 的拷贝 */
+    }
+    return last;
+}
+
+s32 take(P p) { return p.v; }     /* 按值接收复制类型 */
+
+s32 main() {
+    s32 s = 0;
+    s = s + take(mkIf(1));        /* 11 */
+    s = s + take(mkWhile(3));     /* 2 */
+    s = s + take(new P(5));       /* 5 */
+    s = s + take(mkFor(4));       /* 4 */
+    if (s != 22) return 1;
+    return 0;
+}

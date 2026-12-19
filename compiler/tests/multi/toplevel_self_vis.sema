@@ -1,0 +1,2 @@
+sema error: line 6 col 20: function 'hidden' is not visible in this file ('hidden' is 'self' (file-private) and declared in tests/multi/toplevel_self_vis_lib.mortise)
+semantic check failed: 1 error(s)

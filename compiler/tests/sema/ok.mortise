@@ -1,0 +1,11 @@
+package t;
+s32 add(s32 a, s32 b) { return a + b; }
+void main(char** args) {
+    s32 x = 1;
+    s32 y = 2;
+    s32 z = add(x, y);
+    bool ok = z > 0;
+    if (ok) { z = z + 1; }
+    while (z < 10) { z++; }
+    return;
+}

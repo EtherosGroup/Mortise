@@ -1,0 +1,21 @@
+/* mortise.net.socket：errno 常量与 errName */
+package demo.socket_errno;
+
+import mortise.net.socket::*;
+
+s32 main() {
+    if (EAGAIN() != 11) return 1;
+    if (EWOULDBLOCK() != 11) return 2;
+    if (EINTR() != 4) return 3;
+    if (EINPROGRESS() != 115) return 4;
+    if (EALREADY() != 114) return 5;
+    if (ECONNRESET() != 104) return 6;
+    if (ETIMEDOUT() != 110) return 7;
+    if (errnoOf(-11) != 11) return 8;
+
+    char[] n = errName(EINPROGRESS());
+    if (n[0] != 'E' || n[1] != 'I' || n[2] != 'N' || n[3] != 'P') return 9;
+    if (errName(EAGAIN())[0] != 'E') return 10;
+    if (errName(-1)[0] != 'E') return 11;
+    return 0;
+}

@@ -1,0 +1,21 @@
+/* 变参的多种形态：浮点元素、方法变参、拥有类元素（包装数组负责元素释放） */
+f64 avg(f64... xs) { f64 t = 0.0; s32 n = 0; foreach (f64 x in xs) { t = t + x; n = n + 1; } if (n == 0) return 0.0; return t / n; }
+class C { public s32 k; public C(s32 v) { this.k = v; } public s32 total(s32... xs) { s32 t = this.k; foreach (s32 x in xs) { t = t + x; } return t; } }
+class A {
+    public s32[] flag;
+    public A(s32[] f) { this.flag = f; }
+    public ~A() { this.flag[0] = this.flag[0] + 1; }
+}
+s32 count(A... items) { s32 n = 0; foreach (A a in items) { n = n + 1; } return n; }
+
+s32 main() {
+    if (avg(2.0, 4.0) != 3.0) return 1;
+    C c = new C(100);
+    if (c.total(1, 2) != 103) return 2;
+    if (c.total() != 100) return 3;
+    s32[] f = new s32[1];
+    f[0] = 0;
+    if (count(new A(f), new A(f)) != 2) return 4;
+    if (f[0] != 2) return 5;               /* 两个元素都被释放（析构各 +1） */
+    return 0;
+}

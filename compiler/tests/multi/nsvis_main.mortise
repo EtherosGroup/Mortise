@@ -1,0 +1,14 @@
+/* 另一个命名空间 app（同 package demo）：import 能让 import 本身解析成功，
+ * 但**使用**要过访问修饰符 —— priv 是 private（仅 util 内可见）、secret 是 self（仅本文件） */
+package demo;
+namespace app;
+
+import demo.util::priv;
+import demo.util::secret;
+import demo.util::pub;
+
+s32 main() {
+    if (priv(1) != 1) return 1;
+    if (secret(2) != 2) return 2;
+    return pub(3);
+}

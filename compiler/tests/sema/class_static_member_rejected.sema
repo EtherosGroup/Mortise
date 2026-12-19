@@ -1,0 +1,1 @@
+tests/sema/class_static_member_rejected.mortise: parse error: expected punctuation (line 2 col 15)

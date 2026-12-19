@@ -1,0 +1,2 @@
+sema error: line 4 col 20: 'n.V' is not a function
+semantic check failed: 1 error(s)

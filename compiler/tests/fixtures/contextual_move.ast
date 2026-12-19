@@ -1,0 +1,35 @@
+func s32 move(s32 x) {
+  {
+    return (x + 1);
+  }
+}
+func s32 useAsParam(s32 move) {
+  {
+    return (move + 10);
+  }
+}
+func s32 useAsVar() {
+  {
+    var s32 move = 7;
+    return move;
+  }
+}
+func s32 main() {
+  {
+    var s32[] a = new s32[3];
+    (a[0] = 1);
+    (a[1] = 2);
+    (a[2] = 3);
+    var s32 r = ((move(1) + useAsParam(2)) + useAsVar());
+    var s32 t = 0;
+    foreach (s32 x in move a)
+    {
+      (t = (t + x));
+    }
+    foreach (s32 x in a)
+    {
+      (t = (t + x));
+    }
+    return (r + t);
+  }
+}

@@ -1,0 +1,30 @@
+/* 枚举常量继承（规范 7.4）：`extends` 只能是枚举类，**子类自动继承父类成员**
+ * 子枚举里按名访问父枚举的常量（`Derived.A`）必须拿到**同一个**常量实例 —— 单例只在声明它的
+ * 枚举（Base）里发射一次，所以码生要按「声明类」发 `.LEN_Base_A`，按子类名找会引用不存在的符号
+ * 另：子枚举不再合成自己的 `__value` 字段（继承父枚举的同名字段）；会出现同名字段、
+ * `this.__value`（transform 体）解析到错误偏移 */
+enum Base {
+    A = 1,
+    B = 2,
+    C = 3,
+}
+
+enum Derived extends Base {
+    D = 10,
+    E,          /* 自动递增：11（只看自己的前一个常量） */
+}
+
+s32 main() {
+    s32 r = 0;
+    r = r + (s32)Base.A;          /* 1（父枚举自己的常量） */
+    s32 b = Base.B;               /* 2（隐式 transform） */
+    r = r + b;
+    Derived d = Derived.C;        /* 3（继承来的常量，类型仍是子枚举：transform 走 Derived___transform） */
+    s32 dv = d;
+    r = r + dv;
+    r = r + (s32)Derived.D;       /* 10 */
+    r = r + (s32)Derived.E;       /* 11 */
+    if (Derived.A == Base.A) r = r + 1;   /* 同一单例 → 相等：+1 */
+    r = r + (s32)Derived.A;       /* 继承常量再取一次：+1 */
+    return r;   /* 1+2+3+10+11+1+1 = 29 */
+}

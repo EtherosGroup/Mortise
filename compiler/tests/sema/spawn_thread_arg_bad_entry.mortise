@@ -1,0 +1,14 @@
+/* sys::spawnThreadArg：entry 必须是恰好 1 个类/接口引用形参的顶层函数 */
+package app;
+class Job implements ThreadSafe { public s32 v; Job() { this.v = 0; } }
+void two(Job& a, Job& b) { a.v = 1; }
+void none() { }
+s32 main() {
+    Job j = new Job();
+    Job k = new Job();
+    if (sys::spawnThreadArg(two, j) != 0) return 1;
+    if (sys::spawnThreadArg(none, k) != 0) return 2;
+    return 0;
+}
+
+interface ThreadSafe { }

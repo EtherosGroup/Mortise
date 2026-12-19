@@ -1,0 +1,7 @@
+/* 顶层重载无匹配：列出实参类型 */
+s32 f() { return 0; }
+s32 f(s32 x) { return x; }
+s32 f(char[] s) { return 1; }
+s32 main() {
+    return f(1.5);
+}

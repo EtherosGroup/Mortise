@@ -1,0 +1,34 @@
+/* ：Condvar<T> + futex 阻塞等待
+ * waiter 线程持锁等待 value != 0；主线程置值、解锁、notifyOne；join 后验证 */
+import mortise.util.concurrent.thread::*;
+
+class WaitTask implements Runnable {
+    self Mutex<s32>* m;
+    self Condvar<s32>* cv;
+    self AtomicI32* done;
+    WaitTask(Mutex<s32>* m, Condvar<s32>* c, AtomicI32* d) { this.m = m; this.cv = c; this.done = d; }
+    public void run() {
+        MutexGuard<s32> g = (*this.m).lock();
+        while (*(g.valuePtr()) == 0) { (*this.cv).wait(g); }
+        s32* p = g.valuePtr();
+        *p = *p + 1;
+        (*this.done).store(1);
+    }
+}
+
+s32 main() {
+    Mutex<s32> m = new Mutex<s32>(0);
+    Condvar<s32> cv = new Condvar<s32>();
+    AtomicI32 done = new AtomicI32(0);
+    Thread<WaitTask> t = new Thread<WaitTask>(new WaitTask(&m, &cv, &done));
+    if (t.start() != ThreadStatus.Ok) return 1;
+    MutexGuard<s32> g = m.lock();
+    *g.valuePtr() = 1;
+    g.unlock();
+    cv.notifyOne();
+    if (t.join() != ThreadStatus.Ok) return 2;
+    if (done.load() != 1) return 3;
+    MutexGuard<s32> g2 = m.lock();
+    if (*g2.valuePtr() != 2) return 4;
+    return 0;
+}

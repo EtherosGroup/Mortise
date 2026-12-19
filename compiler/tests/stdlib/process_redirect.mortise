@@ -1,0 +1,35 @@
+/* mortise.lang.process 夹具 */
+package demo.proc;
+
+import mortise.lang.process::*;
+
+import mortise.io.fs::*;
+
+bool eq(char[] a, char[] b) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    s32[1] st = new s32[1];
+    s32 rc = runCaptured("/bin/sh", "-c\0echo out; echo err 1>&2", "", 5000,
+                         "build/proc_redir.out", "build/proc_redir.err", st);
+    if (rc != 0) return 1;
+    if (exitCode(st[0]) != 0) return 2;
+    char[] out = readFile("build/proc_redir.out");
+    if (out == null) return 3;
+    if (!eq(out, "out\n")) return 4;
+    char[] err = readFile("build/proc_redir.err");
+    if (err == null) return 5;
+    if (!eq(err, "err\n")) return 6;
+    return 0;
+}

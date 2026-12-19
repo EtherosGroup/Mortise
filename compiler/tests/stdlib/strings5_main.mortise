@@ -1,0 +1,39 @@
+/* mortise.text.strings 补充：isEmpty / countLines / lineAt / indexOfFrom */
+package demo.strings5;
+
+import mortise.text.strings::*;
+
+bool eq(char[] a, char[] b) { return equals(a, b); }
+
+s32 main() {
+    /* isEmpty */
+    if (!isEmpty("")) return 1;
+    if (isEmpty("a")) return 2;
+
+    /* countLines */
+    if (countLines("") != 0) return 3;
+    if (countLines("a") != 1) return 4;
+    if (countLines("a\n") != 1) return 5;
+    if (countLines("a\nb") != 2) return 6;
+    if (countLines("a\nb\n") != 2) return 7;
+    if (countLines("\n\n") != 2) return 8;
+
+    /* lineAt（去掉行尾 \r） */
+    char[] text = "a\nbc\r\nd";
+    if (!eq(lineAt(text, 0), "a")) return 9;
+    if (!eq(lineAt(text, 1), "bc")) return 10;
+    if (!eq(lineAt(text, 2), "d")) return 11;
+    if (!eq(lineAt(text, 3), "")) return 12;
+    if (!eq(lineAt(text, -1), "")) return 13;
+
+    /* indexOfFrom */
+    char[] s = "abcabc";
+    if (indexOfFrom(s, "bc", 0) != 1) return 14;
+    if (indexOfFrom(s, "bc", 2) != 4) return 15;
+    if (indexOfFrom(s, "bc", 5) != -1) return 16;
+    if (indexOfFrom(s, "", 3) != 3) return 17;
+    if (indexOfFrom(s, "", 7) != -1) return 18;
+    if (indexOfFrom(s, "zz", 0) != -1) return 19;
+    if (indexOfFrom(s, "abc", -5) != 0) return 20;
+    return 0;
+}

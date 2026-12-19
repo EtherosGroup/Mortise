@@ -1,0 +1,41 @@
+/* mortise.data.jsonwriter：扁平对象、转义、整数/布尔/null、finish 缓冲 */
+import mortise.data.jsonwriter::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    JsonObjectWriter w = new JsonObjectWriter(4);
+    w.putString("name", "A\"B\nC");
+    w.putInt("n", -42);
+    w.putBool("ok", true);
+    w.putNull("nil");
+    char[] out = new char[128];
+    s32 len = w.finish(out);
+    if (len != 47) return 1;
+    /* 逐位置检查，避免测试文件里多层转义混淆 */
+    if (out[0] != '{' || out[1] != '"' || out[6] != '"' || out[7] != ':') return 2;
+    if (out[9] != 'A' || out[10] != '\\' || out[11] != '"') return 2;
+    if (out[12] != 'B' || out[13] != '\\' || out[14] != 'n' || out[15] != 'C') return 2;
+    if (out[18] != '"' || out[19] != 'n' || out[20] != '"' || out[21] != ':') return 2;
+    if (out[22] != '-' || out[24] != '2') return 2;
+    if (out[31] != 't' || out[42] != 'n' || out[46] != '}') return 2;
+
+    JsonObjectWriter e = new JsonObjectWriter(1);
+    char[] eout = new char[2];
+    s32 elen = e.finish(eout);
+    if (elen != 2 || !equalsChars(eout, "{}")) return 3;
+
+    JsonObjectWriter c = new JsonObjectWriter(8);
+    c.putString("k", "x");
+    char[] small = new char[2];
+    if (c.finish(small) != -1) return 4;
+
+    JsonObjectWriter ctl = new JsonObjectWriter(8);
+    char[] ctlv = new char[1];
+    ctlv[0] = (char)1;
+    ctl.putString("k", ctlv);
+    char[] cout = new char[14];
+    s32 clen = ctl.finish(cout);
+    if (clen != 14) return 5;
+    if (!equalsChars(cout, "{\"k\":\"\\u0001\"}")) return 6;
+    return 0;
+}

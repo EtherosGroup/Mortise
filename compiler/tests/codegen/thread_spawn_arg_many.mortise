@@ -1,0 +1,36 @@
+/* raw 动态线程：同时启动 8 个线程（超过旧静态池的 4 槽上限），
+ * 每个线程收到不同的 arg 对象；entry 形参用引用 T&（按值接收会析构对象）
+ * join 全部后求和 —— 线程数量由 OS 资源决定 */
+package app;
+
+interface ThreadSafe { }
+
+class Job implements ThreadSafe {
+    public s32 id;
+    public s32 out;
+    Job(s32 i) { this.id = i; this.out = 0; }
+}
+
+void worker(Job& j) { j.out = j.id * 3; }
+
+s32 main() {
+    s32 n = 8;
+    usize[] hs = new usize[n];
+    Job[] jobs = new Job[n];
+    s32 i = 0;
+    while (i < n) {
+        jobs[i] = new Job(i);
+        hs[i] = sys::spawnThreadArg(worker, jobs[i]);
+        if (hs[i] == 0) return 1;
+        i = i + 1;
+    }
+    i = 0;
+    s32 total = 0;
+    while (i < n) {
+        if (sys::joinThreadArg(hs[i]) != 0) return 2;
+        total = total + jobs[i].out;
+        i = i + 1;
+    }
+    if (total != 84) return 3;            /* 3*(0+1+...+7) = 84 */
+    return 84;
+}

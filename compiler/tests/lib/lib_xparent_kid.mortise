@@ -1,0 +1,10 @@
+/* **派生库**：跨库继承基库的类（编译时给 `--lib lib_xparent_base.o`）
+ * 消费方只 import 本库；继承来的字段/方法要靠**跨库父类解析**（依赖闭包内按源码名补 parent_resolved） */
+package demo.lib;
+library namespace xpkid;
+import demo.lib.xpbase::*;
+
+public class PKid extends PBase {
+    public PKid(s32 x) { super(x); }
+    public s32 km() { return 5; }
+}

@@ -1,0 +1,44 @@
+# 构建产物（make 生成：目标文件 / 依赖 / mortisec 可执行文件）
+compiler/build/
+*.o
+*.d
+
+# 测试临时产物（成功时由 Makefile 清理，失败排查时可能残留）
+*.elf
+*.s
+*.out
+# 手写汇编夹具是**测试输入**，不能当作临时产物忽略（干净 clone 的 make test-asm 需要它们）
+!compiler/tests/asm/*.s
+!compiler/tests/lib/*.s
+# 标准库消费测试的期望 stdout（test-stdlib 的 .out 断言）同样是测试输入
+!compiler/tests/stdlib/*.out
+compiler/tests/stdlib/*.out1
+compiler/tests/stdlib/*.out2
+
+# 仓库根 build/：idea-mortise/tools/check-lsp.mjs 的探针样本（运行期生成）
+/build/
+
+# --check 失败时残留的源码快照（成功时由各检查脚本清理）
+.mortise-check-*.mortise
+
+# Python 字节码（检查脚本被 import 时生成）
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.DS_Store
+*.swp
+*~
+
+# 打包产物（VSIX）
+vscode-mortise/dist/
+
+# JetBrains 插件的构建产物与本地平台缓存
+idea-mortise/build/
+idea-mortise/.gradle/
+idea-mortise/.intellijPlatform/
+idea-mortise/dist/
+
+# IDE 本地配置（不纳入版本控制）
+.idea/
+/working/

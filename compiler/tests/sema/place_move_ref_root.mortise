@@ -1,0 +1,6 @@
+class Pt { self s32 x; Pt(s32 v) { this.x = v; } }
+class W { self Pt p; W(Pt v) { this.p = v; } }
+void take(Pt p) { }
+void f(W& w) {
+    take(w.p);      /* w 是引用形参（借用内容）→ 不可按值移出 */
+}

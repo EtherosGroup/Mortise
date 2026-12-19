@@ -1,0 +1,9 @@
+/* 消费方：调用库方法拿到拥有型数组（所有权须正确移交） */
+package demo.lib;
+import demo.lib.libret::*;
+
+s32 main(char** args) {
+    Maker m = new Maker(3);
+    s32[] a = m.make();
+    return a[0];   /* 9 */
+}

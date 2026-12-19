@@ -1,0 +1,21 @@
+/* 子类销毁要**链到父类析构**（父类 ~Base 的副作用必须恰好发生一次）：
+ * 动态 drop 里按「本类 → 逐级父类」调用 dtor */
+class Base {
+    self s32[] flag;
+    Base(s32[] f) { this.flag = f; }
+    ~Base() { this.flag[0] = this.flag[0] + 1; }
+}
+class Derived extends Base { public s32 v; public Derived(s32[] f) { super(f); this.v = 1; } }
+class Mid extends Derived { public s32 w; public Mid(s32[] f) { super(f); this.w = 2; } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 50000) {
+        s32[] a = new s32[1];
+        a[0] = 0;
+        { Mid m = new Mid(a); }
+        if (a[0] != 1) return 9;      /* 父类析构恰好跑一次（跑两次就是 +2） */
+        i = i + 1;
+    }
+    return 0;
+}

@@ -1,0 +1,2 @@
+sema error: line 6 col 4: ambiguous call to overloaded function 'f' (candidates: f(u8), f(char))
+semantic check failed: 1 error(s)

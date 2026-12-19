@@ -1,0 +1,4 @@
+/* 字段被 move 后再读 */
+class Box { public s32 v; }
+class Holder { public Box b; s32 read() { Box x = this.b; return this.b.v; } }
+s32 main() { return 0; }

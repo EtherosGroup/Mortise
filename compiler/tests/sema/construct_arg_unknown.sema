@@ -1,0 +1,2 @@
+sema error: line 1 col 70: construct arg 'nosuch' is not a field or in scope
+semantic check failed: 1 error(s)

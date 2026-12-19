@@ -1,0 +1,7 @@
+/* doc 03 §3.7：求值顺序「**自左向右**；接收者先于实参」
+ * f(c) + g(c) 共用同一计数器 ⇒ 左（10）先于右（2）⇒ 12 */
+package demo.evalorder;
+class Cnt { self s32 n; Cnt() { this.n = 0; } s32 tick() { this.n = this.n + 1; return this.n; } }
+s32 f(Cnt& c) { return c.tick() * 10; }
+s32 g(Cnt& c) { return c.tick(); }
+s32 main(char** args) { Cnt c = new Cnt(); return f(c) + g(c); }

@@ -1,0 +1,75 @@
+/* 综合 10：异常与 finally 的复杂交互（嵌套 / finally 内抛 / return 与 break 交错） */
+class E1 { self s32 code; E1(s32 c) { this.code = c; } }
+s32 log2(s32 a, s32 b) { return a * 10 + b; }
+s32 f1() {
+    /* finally 内抛出覆盖原异常 */
+    try {
+        try { throw new E1(1); }
+        finally { throw new E1(2); }
+    } catch (E1 e) { return e.code; }
+}
+s32 f2() {
+    /* 嵌套 finally：内层先跑 */
+    s32 acc = 0;
+    try {
+        try { throw new E1(3); }
+        finally { acc = acc * 10 + 1; }
+    } catch (E1 e) {
+        acc = acc * 10 + e.code;
+    } finally {
+        acc = acc * 10 + 2;
+    }
+    return acc;             /* 1,3,2 → 132 */
+}
+s32 f3() {
+    /* foreach 内 try/finally + break */
+    s32 acc = 0;
+    char[] s = "abcde";
+    foreach (char c in s) {
+        try {
+            if (c == 'c') continue;
+            if (c == 'e') break;
+            acc = acc * 10 + 1;
+        } finally {
+            acc += 100;
+        }
+    }
+    return acc;           /* a:1+100=101 b:1011+100=1111 d:11111+100=11211 e:break→+100=112111? */
+}
+s32 f4() {
+    /* return 穿越两层 finally */
+    s32 acc = 0;
+    try {
+        try {
+            acc = 5;
+            return acc;
+        } finally {
+            acc += 1;
+        }
+    } finally {
+        acc += 10;
+    }
+}
+s32 f5(s32 n) {
+    /* 循环中抛出并被外层捕获 */
+    s32 total = 0;
+    for (s32 i = 0; i < n; i++) {
+        try {
+            if (i == 3) throw new E1(i);
+            total += i;
+        } catch (E1 e) {
+            total += 100;
+        }
+    }
+    return total;         /* 0+1+2+100+4+5 = 112 */
+}
+s32 main() {
+    if (f1() != 2) return 1;
+    if (f2() != 132) return 2;
+    if (f4() != 5) return 3;
+    if (f5(6) != 112) return 4;
+    /* foreach + try/finally + continue/break：
+       a: 1+100=101 → b: 1011+100=1111 → c: continue(+100)=1211 → d: 12111+100=12211 → e: break(+100)=12311 */
+    if (f3() != 12311) return 5;
+    return 0;
+}

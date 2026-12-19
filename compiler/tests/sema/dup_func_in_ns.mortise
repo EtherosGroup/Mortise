@@ -1,0 +1,5 @@
+/* 同一命名空间下同名函数声明两次 */
+namespace n;
+s32 f() { return 1; }
+s32 f() { return 2; }
+s32 main() { return 0; }

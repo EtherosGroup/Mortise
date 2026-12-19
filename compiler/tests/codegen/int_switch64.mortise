@@ -1,0 +1,22 @@
+/* switch 按 64 位值比较
+ * 回归：修前 `cmp ecx, eax`（只比低 32 位）→ 8589934592 与 case 0 低 32 位都是 0，误命中 */
+s64 pick(s64 v) {
+    switch (v) {
+        case 0: return 100;
+        case 8589934592: return 1;
+        case 4294967296: return 2;
+        case 18446744073709551615: return 4;
+        default: return 3;
+    }
+}
+s32 main() {
+    if (pick(0) != 100) return 1;
+    if (pick(8589934592) != 1) return 2;
+    if (pick(4294967296) != 2) return 3;
+    if (pick(5) != 3) return 4;
+    switch (pick(0)) {
+        case 100: break;
+        default: return 5;
+    }
+    return 0;
+}

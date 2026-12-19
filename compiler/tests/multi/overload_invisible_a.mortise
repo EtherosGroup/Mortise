@@ -1,0 +1,24 @@
+/* 重载候选的可见性：不可见重载不参与解析
+ * Box 只有一个 private f(s32)（对 namespace n 私有）
+ * SelfBox 只有一个 self f(s32)（本文件私有）
+ * MixBox/Base 有可见的 f() 与不可见的 f(s32) */
+package p;
+namespace n;
+
+public class Box {
+    private s32 f(s32 x) { return x; }
+}
+
+public class SelfBox {
+    self s32 f(s32 x) { return x; }
+}
+
+public class MixBox {
+    public s32 f() { return 1; }
+    private s32 f(s32 x) { return x; }
+}
+
+public class Base {
+    public s32 f() { return 1; }
+    private s32 f(s32 x) { return x; }
+}

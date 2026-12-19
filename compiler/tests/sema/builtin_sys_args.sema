@@ -1,0 +1,13 @@
+sema error: line 3 col 4: sys::write expects 2 or 3 arguments: (fd, data[, n])
+sema error: line 4 col 15: sys::write fd must be an integer
+sema error: line 5 col 18: sys::write data must be an array (char[]/string)
+sema error: line 6 col 23: sys::write length must be an integer
+sema error: line 7 col 4: sys::sleepMs expects exactly 1 argument (milliseconds)
+sema error: line 8 col 17: sys::sleepMs milliseconds must be an integer
+sema error: line 9 col 4: sys::getpid expects no arguments
+sema error: line 10 col 4: sys::open expects exactly 2 argument(s)
+sema error: line 11 col 14: sys::open argument #1 must be a char[] array
+sema error: line 12 col 19: sys::open argument #2 must be an integer
+sema error: line 13 col 4: sys::mkdir expects exactly 2 argument(s)
+sema error: line 14 col 21: sys::getdents argument #2 must be a char[] array
+semantic check failed: 12 error(s)

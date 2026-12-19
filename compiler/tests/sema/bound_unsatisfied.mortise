@@ -1,0 +1,8 @@
+package demo.boundbad;
+public interface Named { char[] name(); }
+class Plain { public s32 n; public Plain() { this.n = 1; } }
+class Holder<T require Named> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+s32 go() { Holder<Plain> h = new Holder<Plain>(new Plain()); return h.v.n; }

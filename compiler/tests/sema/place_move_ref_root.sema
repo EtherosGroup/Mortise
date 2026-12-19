@@ -1,0 +1,2 @@
+sema error: line 5 col 9: cannot move out of borrowed content 'w'
+semantic check failed: 1 error(s)

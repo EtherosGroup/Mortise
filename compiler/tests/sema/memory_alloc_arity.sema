@@ -1,0 +1,2 @@
+sema error: line 3 col 4: memory::alloc expects exactly 1 argument
+semantic check failed: 1 error(s)

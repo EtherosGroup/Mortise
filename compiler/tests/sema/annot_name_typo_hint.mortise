@@ -1,0 +1,5 @@
+/* 注解名拼写建议（内置 @Getter/@Setter/@Data 与用户注解都在候选里） */
+@Geter
+class C { public s32 v; }
+
+s32 main() { return 0; }

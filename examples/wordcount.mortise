@@ -1,0 +1,50 @@
+/*
+ * wordcount —— 统计文件的行数 / 单词数 / 字节数（标准库集成示例）
+ *
+ * 用法：wordcount <文件>
+ * 依赖：mortise.io.fs（读文件）+ mortise.lang.system（argv 辅助）+ mortise.io.stdio（输出）
+ * 编译：./build/mortisec --elf ../stdlib/mortise/io/fs.mortise \
+ *           ../stdlib/mortise/lang/system.mortise ../stdlib/mortise/io/stdio.mortise \
+ *           wordcount.mortise -o wordcount.elf
+ */
+package example;
+
+import mortise.io.fs::*;
+import mortise.lang.system::*;
+
+import mortise.io.stdio::*;
+
+s32 main(char** argv) {
+    if (argsCount(argv) < 2) {
+        println("usage: wordcount <file>");
+        return 2;
+    }
+    char[] path = argCopy(argv, 1);   /* argv 是 C 字符串：复制成带长度头的堆数组 */
+    char[] data = readFile(path);
+    if (data == null) {
+        print("wordcount: cannot read ");
+        println(path);
+        return 1;
+    }
+    ssize bytes = size(path);
+    s32 lines = 0;
+    s32 words = 0;
+    bool inWord = false;
+    foreach (char c in data) {
+        if (c == '\n') lines = lines + 1;
+        bool space = (c == ' ' || c == '\t' || c == '\r' || c == '\n');
+        if (space) {
+            inWord = false;
+        } else if (!inWord) {
+            inWord = true;
+            words = words + 1;
+        }
+    }
+    print(lines);
+    print(" lines, ");
+    print(words);
+    print(" words, ");
+    print(bytes);
+    print(" bytes\n");
+    return 0;
+}

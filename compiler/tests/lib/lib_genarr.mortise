@@ -1,0 +1,10 @@
+/* 库单元：导出**泛型实例类型名带数组/指针实参**的成员（Holder<s32[]> 等），
+ * 覆盖元数据写出里的类型名 mangle（泛型实参 + 数组/指针 elem 前缀） */
+package demo.lib;
+library namespace libgenarr;
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+public Holder<s32[]> makeArrHolder(s32[] a) { return new Holder<s32[]>(a); }
+public Holder<s32*> makePtrHolder(s32* p) { return new Holder<s32*>(p); }

@@ -1,0 +1,2 @@
+s32 f(f64 a,f64 b,f64 c,f64 d,f64 e,f64 f2,f64 g,f64 h,f64 i, s32 n) { return n; }
+s32 main() { return f(1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0, 77); }  /* expect 77 */

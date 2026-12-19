@@ -1,0 +1,2 @@
+sema error: line 11 col 11: ambiguous overload of 'f' for arguments (s32); candidates: f(u8), f(char); add an explicit cast
+semantic check failed: 1 error(s)

@@ -1,0 +1,3 @@
+package e;
+class G<T, T> { public T v; public G(T x) { this.v = x; } }
+s32 main() { return 0; }

@@ -1,0 +1,17 @@
+/* §10.3（复核 j_main）：与 generic_ident_gmain 同形，但 Derived 的返回值改成可辨识的 42
+ * 若被误当作覆写，r.f(ab) 会分派到 Derived::f 读错布局 → 42；正确结果仍是 Base::f 的 ab.v = 7 */
+package demo.jm;
+namespace jm;
+import demo.ga.a;
+import demo.gb.b;
+class Base {
+    s32 f(a::Box<s32> x) { return x.v; }
+}
+class Derived extends Base {
+    s32 f(b::Box<s32> x) { return 42; }
+}
+s32 main() {
+    Base& r = new Derived();
+    a::Box<s32> ab = new a::Box<s32>(7, 99);
+    return r.f(ab);
+}

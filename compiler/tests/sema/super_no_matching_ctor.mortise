@@ -1,0 +1,3 @@
+class Base { public s32 v; }
+class D extends Base { D() { super(1); } }
+s32 main() { return 0; }

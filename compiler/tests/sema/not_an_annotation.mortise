@@ -1,0 +1,4 @@
+/* 用类当注解 */
+class C { public s32 v; }
+@C class D { }
+s32 main() { return 0; }

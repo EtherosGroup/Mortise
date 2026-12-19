@@ -1,0 +1,8 @@
+class P { public s32 v; public P(s32 x) { this.v = x; } }
+class W { public P p; public W(P x) { this.p = x; } public P get() { return this.p; } }
+s32 main() {
+    W w = new W(new P(7));
+    P a = w.get();            /* consumes w.p */
+    if (a.v != 7) return 9;
+    return w.p.v;             /* use after move */
+}

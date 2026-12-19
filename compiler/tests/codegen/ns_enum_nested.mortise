@@ -1,0 +1,16 @@
+/* ① 限定枚举的常量 `tool::Color.Red`（sema.c 2134：常量的类型就是该枚举）
+ * ② 成员的对象**也是成员**：`o.in.v`（ns_qual_of 的 MCN_MEMBER 分支） */
+namespace tool;
+
+enum Color { Red = 1, Green = 2 }
+class Inner { self s32 v; Inner(s32 x) { this.v = x; } }
+class Outer { self Inner in; Outer(s32 x) { this.in = new Inner(x); } }
+
+s32 main() {
+    if (tool::Color.Red == tool::Color.Green) return 1;   /* 枚举之间比较才是本意 */
+    if (Color.Red != 1) return 3;          /* 非限定前缀：走 MCN_MEMBER 的枚举分支 */
+    if (Color.Green == 2) { } else return 4;
+    Outer o = new Outer(5);
+    if (o.in.v != 5) return 2;
+    return 0;
+}

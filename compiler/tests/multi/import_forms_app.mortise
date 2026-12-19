@@ -1,0 +1,16 @@
+/* doc 03 §3.1.3 line 60-95：两文件一起编译、**两种 import 形式并存**
+ * （`import demo.util::add;` 导入成员 + `import demo.util;` 导入命名空间），
+ * 并以限定名跨文件构造 public 类、调用其方法；文档称「链接运行退出码 5」
+ * 覆盖情况：此前 tests/ 内无任何用例同时使用这两种导入形式做跨文件构造 */
+package demo;
+import demo.util::add;
+import demo.util;
+
+namespace app;
+
+s32 main()
+{
+    if (add(2, 3) != 5) return 1;
+    util::Point p = new util::Point(5);
+    return p.get();
+}

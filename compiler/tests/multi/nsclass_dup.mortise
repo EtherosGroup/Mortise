@@ -1,0 +1,7 @@
+/* 负例：**同一个 namespace** 里两个同名类 → 发射符号相同，必须报错 */
+package demo;
+namespace alpha;
+
+public class Dup { }
+
+public class Dup { }

@@ -1,0 +1,22 @@
+/* super(...) 按实参选中父类的指定构造器（重载后不能永远调第一个） */
+class Base {
+    self s32 kind;
+    self s32 v;
+    Base() { this.kind = 0; this.v = 0; }
+    Base(s32 x) { this.kind = 1; this.v = x; }
+    Base(s32 x, s32 y) { this.kind = 2; this.v = x * 10 + y; }
+}
+class Sub extends Base {
+    Sub() { super(); }
+    Sub(s32 x) { super(x); }
+    Sub(s32 x, s32 y) { super(x, y); }
+}
+s32 main() {
+    Sub s0 = new Sub();
+    if (s0.kind != 0 || s0.v != 0) return 21;
+    Sub s1 = new Sub(7);
+    if (s1.kind != 1 || s1.v != 7) return 22;
+    Sub s2 = new Sub(3, 4);
+    if (s2.kind != 2 || s2.v != 34) return 23;
+    return s0.kind * 100 + s1.kind * 10 + s2.kind;   /* 0 + 10 + 2 = 12 */
+}

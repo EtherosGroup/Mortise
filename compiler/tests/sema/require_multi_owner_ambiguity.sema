@@ -1,0 +1,2 @@
+sema error: line 7 col 31: member 'm' is declared by more than one requirement of 'T' ('A', 'B'); add an explicit cast or narrow the requirement
+semantic check failed: 1 error(s)

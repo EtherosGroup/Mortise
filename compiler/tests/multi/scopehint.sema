@@ -1,0 +1,3 @@
+sema error: line 5 col 4: unknown type 'Point' (declared in namespace 'scopehintlib' of package 'demo.scopehint'; import it ('import demo.scopehint.scopehintlib::Point;') or use 'scopehintlib::Point')
+sema error: line 6 col 11: undefined function 'twice' (declared in namespace 'scopehintlib' of package 'demo.scopehint'; import it ('import demo.scopehint.scopehintlib::twice;') or use 'scopehintlib::twice')
+semantic check failed: 2 error(s)

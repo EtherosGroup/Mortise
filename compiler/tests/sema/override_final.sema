@@ -1,0 +1,1 @@
+tests/sema/override_final.mortise: parse error: override cannot be 'final' (whether the method may be overridden is decided by its target declaration) (line 3 col 38)

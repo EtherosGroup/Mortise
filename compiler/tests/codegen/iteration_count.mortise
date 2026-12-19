@@ -1,0 +1,59 @@
+/* `iteration` 双返回值：`return <数组>, <有效个数>;`
+ *
+ * 动机：容器的数组长度是**容量**，不为元素个数；双返回值让遍历长度由实现类
+ * 自己决定 ⇒ `Collection extends Iterable`（与 Java 一致）成立
+ *
+ * 起**强制**双返回值：单返回值会让 `foreach` 按容量静默遍历，是错误来源，
+ * 故取消兼容层（本仓库无外部使用者）
+ */
+package app;
+
+class Bag {
+    self s32[] xs;
+    self usize used;
+    Bag() {
+        usize k = 8;                /* 容量（usize，规范 3.2） */
+        this.xs = new s32[k];
+        this.used = 0;
+    }
+    void add(s32 v) {
+        if (this.used < 8) { this.xs[this.used] = v; this.used = this.used + 1; }
+    }
+    usize size() { return this.used; }
+    /* 双返回值：只遍历前 used 个 */
+    override iteration s32 { return this.xs, this.used; }
+}
+
+/* 单返回值（旧写法）仍合法：按数组头遍历，不受影响 */
+class Raw {
+    self s32[] xs;
+    Raw() { usize k = 4; this.xs = new s32[k]; this.xs[0] = 9; }
+    override iteration s32 { return this.xs, 1; }   /* 容量 4，有效 1 */
+}
+
+s32 main() {
+    Bag b = new Bag();
+    b.add(10); b.add(20); b.add(30);
+    if (b.size() != 3) return 1;
+
+    /* 双返回值 ⇒ 遍历 3 次（非容量 8） */
+    usize n = 0;
+    s32 sum = 0;
+    foreach (s32 v in b) { n = n + 1; sum = sum + v; }
+    if (n != 3) return 2;
+    if (sum != 60) return 3;
+
+    /* 空容器：遍历 0 次 */
+    Bag e = new Bag();
+    s32 m = 0;
+    foreach (s32 v in e) { m = m + 1; }
+    if (m != 0) return 4;
+
+    /* count 优先于数组头：容量 4、count 1 ⇒ 遍历 1 次（若按数组头会是 4） */
+    Raw r = new Raw();
+    usize k = 0;
+    foreach (s32 v in r) { k = k + 1; }
+    if (k != 1) return 5;
+
+    return 0;
+}

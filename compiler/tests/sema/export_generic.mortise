@@ -1,0 +1,2 @@
+export T identity<T>(T x) { return x; }
+s32 main() { return 0; }

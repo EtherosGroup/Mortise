@@ -1,0 +1,11 @@
+/* `foreach` 元素类型允许**无需显式转换**的数值转换（docs/04 §4.8）：
+ * s32[] → s64 变量（整型加宽）逐元素正确转换；f32[] → f64 见 float_conv_elem */
+package doc.cg;
+s32 main() {
+    s32[] a = new s32[3];
+    a[0] = 1; a[1] = 2; a[2] = 3;
+    s64 sum = 0;
+    foreach (s64 v in a) sum = sum + v;
+    if (sum != 6) return 1;
+    return 6;
+}

@@ -1,0 +1,8 @@
+/* §10.2：同一个类不得用**不同类型实参**实现同一个泛型接口 ——
+ * 单一虚表槽无法同时映射 I<s32>::f 与 I<s64>::f 两个实现 */
+interface I<T> { s32 f(T x); }
+class C implements I<s32>, I<s64> {
+    s32 f(s32 x) { return 1; }
+    s32 f(s64 x) { return 2; }
+}
+s32 main() { return 0; }

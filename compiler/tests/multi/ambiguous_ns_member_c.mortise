@@ -1,0 +1,5 @@
+package gamma;
+namespace g;
+import alpha.shared::*;
+import beta.shared::*;
+s32 main() { return shared::f(); }

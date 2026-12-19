@@ -1,0 +1,31 @@
+/* require 类 + 多接口混合要求，且**顺序自由**：
+ * `require Base & Shape & Named` 与 `require Shape & Named & Base` 语义相同 */
+class Base {
+    public s32 n;
+    public Base(s32 k) { this.n = k; }
+    public s32 base() { return this.n; }
+}
+interface Shape { s32 area(); }
+interface Named { char[] name(); }
+class Impl extends Base implements Shape, Named {
+    public Impl(s32 k) { super(k); }
+    public override Shape::area s32 area() { return this.n * 2; }
+    public override Named::name char[] name() { return "x"; }
+}
+class Mix<T require Base & Shape & Named> {
+    public T v;
+    public Mix(T x) { this.v = x; }
+    public s32 calc() { return this.v.base() + this.v.area(); }
+}
+class Mix2<T require Shape & Named & Base> {
+    public T v;
+    public Mix2(T x) { this.v = x; }
+    public s32 calc2() { return this.v.base() + this.v.area(); }
+}
+s32 main() {
+    Mix<Impl> a = new Mix<Impl>(new Impl(3));
+    if (a.calc() != 9) return 1;          /* 3 + 6 */
+    Mix2<Impl> b = new Mix2<Impl>(new Impl(4));
+    if (b.calc2() != 12) return 2;        /* 4 + 8 */
+    return 0;
+}

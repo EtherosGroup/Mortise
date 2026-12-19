@@ -1,0 +1,29 @@
+/* 枚举 ↔ **整数字面量**的比较按整数进行（规范 04:367「比较按整数进行」/
+ * 05:949「隐式 / 显式转 s32」）—— 枚举常量发 sema 解析出的 ival 立即数
+ * 同时**回归**枚举变量/枚举↔枚举路径（`enum_addr` 的语义：按单例指针比较），
+ * 它们**不**参与上面的转换，以免单边转换造成「指针 vs 整数」 */
+namespace tool;
+
+enum Color { Red = 1, Green = 2 }
+
+s32 main() {
+    if (tool::Color.Red != 1) return 1;
+    if (tool::Color.Green != 2) return 2;
+    if (tool::Color.Green == 2) { } else return 3;
+    if (tool::Color.Red < 2) { } else return 4;
+    if (tool::Color.Red > 1) return 5;
+    if (tool::Color.Green <= 1) return 6;
+    if (tool::Color.Red >= 2) return 7;
+    if (tool::Color.Red != tool::Color.Green) { } else return 8;
+    Color c = tool::Color.Green;
+    if (c != tool::Color.Green) return 9;
+    if (c != 2) return 11;                 /* 枚举**变量** vs 整数字面量 */
+    Color d = tool::Color.Red;
+    if (d != 1) return 12;
+    if (d == 2) return 13;
+    Color* p = &c;                            /* 解引用：被指向类型是枚举 */
+    if (*p != 2) return 14;
+    if (*p == 1) return 15;
+    if (c == tool::Color.Red) return 10;
+    return 0;
+}

@@ -1,0 +1,8 @@
+/* `continue` 必须在外层循环里；switch 不算循环（switch 里合法用法见 codegen/switch_continue） */
+s32 main() {
+    s32 n = 1;
+    switch (n) {
+        default: continue;
+    }
+    return 0;
+}

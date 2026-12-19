@@ -1,0 +1,3 @@
+package demo.clash;
+namespace alpha;
+public s32 f() { return 1; }

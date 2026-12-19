@@ -1,0 +1,34 @@
+/* 用户定义转换 transform / from（规范第 7.11 节）
+ * 回归：修前 MCN_TRANSFORM/MCN_FROM 在 sema 只被跳过、codegen 完全不发射 →
+ * `s32 s = p;` 报「类型不匹配」，`Point q = 5;` 无法编译 */
+class Point {
+    self s32 x;
+    self s32 y;
+    Point(s32 a, s32 b) { this.x = a; this.y = b; }
+    transform s32 { return this.x + this.y; }
+    from s32 v { construct v, 100; }      /* ≡ return new Point(v, 100); */
+}
+class Meters {
+    self f64 m;
+    Meters(f64 v) { this.m = v; }
+    transform f64 { return this.m; }
+    from f64 v { construct v; }
+}
+s32 main() {
+    Point p = new Point(3, 4);
+    s32 s = p;                     /* transform → 7 */
+    if (s != 7) return 1;
+    Point q = 5;                   /* from s32 → Point(5, 100) */
+    s32 t = q;
+    if (t != 105) return 2;
+    Meters mm = new Meters(2.5);
+    f64 d = mm;                    /* transform → f64 */
+    if (d != 2.5) return 3;
+    Meters m2 = 7.5;               /* from f64 */
+    f64 d2 = m2;
+    if (d2 != 7.5) return 4;
+    /* 显式转换写法同样可用 */
+    s32 u = (s32)p;
+    if (u != 7) return 5;
+    return 0;
+}

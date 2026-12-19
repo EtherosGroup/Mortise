@@ -1,0 +1,11 @@
+/* **派生库**：跨库继承基库的类并覆写虚方法（覆盖码生侧外部虚方法合并路径）
+ * 派生库必须用**自己的 namespace**（同一 package+namespace 只能是一个库） */
+package demo.lib;
+library namespace libkid;
+
+import demo.lib.libderived::*;
+
+public class Kid extends Base {
+    public Kid(s32 x) { super(x + 1); }
+    public override I::m s32 m() { return this.v + 10; }
+}

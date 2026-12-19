@@ -1,0 +1,24 @@
+/* 规范 3.1/15.3：指针宽整数的整数形式 `uptr` / `sptr`（= 64 位，与 `usize`/`ssize` 同宽） */
+s32 main() {
+    uptr a = 5;
+    sptr b = -3;
+    usize c = 7;
+    ssize d = -9;
+    if (a + c != 12) return 1;
+    if (b + d != -12) return 2;
+    /* 64 位宽度：2^40 远超 32 位 */
+    uptr big = 1099511627776;
+    if (big != 1099511627776) return 3;
+    if (big + 1 != 1099511627777) return 4;
+    /* 与 usize/ssize 互相赋值（同宽同族） */
+    usize u = a;
+    ssize s = b;
+    if (u != 5 || s != -3) return 5;
+    /* `uptr`/`sptr` 也可作数组下标 */
+    s32 k = 4;
+    s32[] arr = new s32[k];
+    uptr i = 3;
+    arr[i] = 42;
+    if (arr[3] != 42) return 6;
+    return 0;
+}

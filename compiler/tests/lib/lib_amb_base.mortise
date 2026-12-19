@@ -1,0 +1,8 @@
+/* 依赖闭包内的**传递依赖**库：也导出名为 Dup 的类（与直接依赖库同名） */
+package demo.lib;
+library namespace ambA;
+
+public class Dup {
+    public s32 a;
+    public Dup() { this.a = 1; }
+}

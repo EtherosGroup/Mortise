@@ -1,0 +1,2 @@
+sema error: line 2 col 73: cannot move 'a' while borrowed
+semantic check failed: 1 error(s)

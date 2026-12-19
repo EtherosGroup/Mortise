@@ -1,0 +1,727 @@
+/*
+ * selfhost/lexer.mortise —— 词法原型
+ *
+ * 输出与 mortisec --tokens-json 逐字节一致：同一个 JSON、同一条 stderr 诊断、同一个退出码
+ * 验收方式: compiler/tests/tools/selfhost-diff.py --check --impl build/selfhost-lexer
+ * 源长度取自 fs.size；源内 0x00 起按截断计长（C 版用 strlen）
+ * 行号内部 1 起、JSON 输出 0 起；列按字节、0 起
+ * 关键字只影响 kind 名（全部为 keyword），因此保留字判断只做 40 词成员测试
+ * 词法错误只记首个，位置取 fail 调用时刻的 line/col
+ */
+package selfhost;
+
+import mortise.io.fs::*;
+import mortise.lang.system::*;
+
+/* ---------- 字符分类 ---------- */
+
+bool isDigit(s32 c) { return c >= 48 && c <= 57; }
+
+bool isAlpha(s32 c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
+
+bool isHex(s32 c) { return isDigit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70); }
+
+bool isAlnum(s32 c) { return isAlpha(c) || isDigit(c); }
+
+/* 进制数字值，非数字返回 -1 */
+s32 digitVal(s32 c) {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    return -1;
+}
+
+/* ---------- 保留字成员测试 ---------- */
+
+bool eq2(char[] s, s32 at, char a0, char a1) {
+    return s[at] == a0 && s[at + 1] == a1;
+}
+
+bool eq3(char[] s, s32 at, char a0, char a1, char a2) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2;
+}
+
+bool eq4(char[] s, s32 at, char a0, char a1, char a2, char a3) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2 && s[at + 3] == a3;
+}
+
+bool eq5(char[] s, s32 at, char a0, char a1, char a2, char a3, char a4) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2 && s[at + 3] == a3 && s[at + 4] == a4;
+}
+
+bool eq6(char[] s, s32 at, char a0, char a1, char a2, char a3, char a4, char a5) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2 && s[at + 3] == a3
+        && s[at + 4] == a4 && s[at + 5] == a5;
+}
+
+bool eq7(char[] s, s32 at, char a0, char a1, char a2, char a3, char a4, char a5, char a6) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2 && s[at + 3] == a3
+        && s[at + 4] == a4 && s[at + 5] == a5 && s[at + 6] == a6;
+}
+
+bool eq8(char[] s, s32 at, char a0, char a1, char a2, char a3, char a4, char a5, char a6, char a7) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2 && s[at + 3] == a3
+        && s[at + 4] == a4 && s[at + 5] == a5 && s[at + 6] == a6 && s[at + 7] == a7;
+}
+
+bool eq9(char[] s, s32 at, char a0, char a1, char a2, char a3, char a4, char a5, char a6, char a7, char a8) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2 && s[at + 3] == a3
+        && s[at + 4] == a4 && s[at + 5] == a5 && s[at + 6] == a6 && s[at + 7] == a7
+        && s[at + 8] == a8;
+}
+
+bool eq10(char[] s, s32 at, char a0, char a1, char a2, char a3, char a4, char a5, char a6, char a7, char a8, char a9) {
+    return s[at] == a0 && s[at + 1] == a1 && s[at + 2] == a2 && s[at + 3] == a3
+        && s[at + 4] == a4 && s[at + 5] == a5 && s[at + 6] == a6 && s[at + 7] == a7
+        && s[at + 8] == a8 && s[at + 9] == a9;
+}
+
+/* 40 个保留字；7 个上下文关键字不在此表 */
+bool isKeyword(char[] s, s32 at, s32 n) {
+    if (n == 2) {
+        return eq2(s, at, 'i', 'f');
+    }
+    if (n == 3) {
+        if (eq3(s, at, 'n', 'e', 'w')) { return true; }
+        if (eq3(s, at, 't', 'r', 'y')) { return true; }
+        if (eq3(s, at, 'f', 'o', 'r')) { return true; }
+        return false;
+    }
+    if (n == 4) {
+        if (eq4(s, at, 'c', 'o', 'p', 'y')) { return true; }
+        if (eq4(s, at, 'e', 'n', 'u', 'm')) { return true; }
+        if (eq4(s, at, 's', 'e', 'l', 'f')) { return true; }
+        if (eq4(s, at, 'e', 'l', 's', 'e')) { return true; }
+        if (eq4(s, at, 'c', 'a', 's', 'e')) { return true; }
+        if (eq4(s, at, 'v', 'o', 'i', 'd')) { return true; }
+        if (eq4(s, at, 't', 'r', 'u', 'e')) { return true; }
+        if (eq4(s, at, 'n', 'u', 'l', 'l')) { return true; }
+        if (eq4(s, at, 't', 'h', 'i', 's')) { return true; }
+        return false;
+    }
+    if (n == 5) {
+        if (eq5(s, at, 'c', 'l', 'a', 's', 's')) { return true; }
+        if (eq5(s, at, 'f', 'i', 'n', 'a', 'l')) { return true; }
+        if (eq5(s, at, 's', 'u', 'p', 'e', 'r')) { return true; }
+        if (eq5(s, at, 't', 'h', 'r', 'o', 'w')) { return true; }
+        if (eq5(s, at, 'c', 'a', 't', 'c', 'h')) { return true; }
+        if (eq5(s, at, 'w', 'h', 'i', 'l', 'e')) { return true; }
+        if (eq5(s, at, 'b', 'r', 'e', 'a', 'k')) { return true; }
+        if (eq5(s, at, 'f', 'a', 'l', 's', 'e')) { return true; }
+        return false;
+    }
+    if (n == 6) {
+        if (eq6(s, at, 'i', 'm', 'p', 'o', 'r', 't')) { return true; }
+        if (eq6(s, at, 'p', 'u', 'b', 'l', 'i', 'c')) { return true; }
+        if (eq6(s, at, 's', 'w', 'i', 't', 'c', 'h')) { return true; }
+        if (eq6(s, at, 'r', 'e', 't', 'u', 'r', 'n')) { return true; }
+        return false;
+    }
+    if (n == 7) {
+        if (eq7(s, at, 'p', 'a', 'c', 'k', 'a', 'g', 'e')) { return true; }
+        if (eq7(s, at, 'e', 'x', 't', 'e', 'n', 'd', 's')) { return true; }
+        if (eq7(s, at, 'p', 'r', 'i', 'v', 'a', 't', 'e')) { return true; }
+        if (eq7(s, at, 'f', 'o', 'r', 'e', 'a', 'c', 'h')) { return true; }
+        if (eq7(s, at, 'd', 'e', 'f', 'a', 'u', 'l', 't')) { return true; }
+        if (eq7(s, at, 'l', 'i', 'b', 'r', 'a', 'r', 'y')) { return true; }
+        return false;
+    }
+    if (n == 8) {
+        if (eq8(s, at, 'o', 'v', 'e', 'r', 'r', 'i', 'd', 'e')) { return true; }
+        if (eq8(s, at, 'a', 'b', 's', 't', 'r', 'a', 'c', 't')) { return true; }
+        if (eq8(s, at, 'c', 'o', 'n', 't', 'i', 'n', 'u', 'e')) { return true; }
+        if (eq8(s, at, 'i', 'n', 's', 't', 'a', 'n', 'c', 'e')) { return true; }
+        return false;
+    }
+    if (n == 9) {
+        if (eq9(s, at, 'n', 'a', 'm', 'e', 's', 'p', 'a', 'c', 'e')) { return true; }
+        if (eq9(s, at, 'i', 'n', 't', 'e', 'r', 'f', 'a', 'c', 'e')) { return true; }
+        if (eq9(s, at, 'c', 'o', 'n', 's', 't', 'r', 'u', 'c', 't')) { return true; }
+        return false;
+    }
+    if (n == 10) {
+        if (eq10(s, at, 'i', 'm', 'p', 'l', 'e', 'm', 'e', 'n', 't', 's')) { return true; }
+        if (eq10(s, at, 'a', 'n', 'n', 'o', 't', 'a', 't', 'i', 'o', 'n')) { return true; }
+        return false;
+    }
+    return false;
+}
+
+/* ---------- 输出缓冲 ---------- */
+
+class Buf {
+    public char[] d;
+    public s32 n;
+    public s32 cap;
+
+    public Buf(s32 c) {
+        if (c < 16) { c = 16; }
+        this.cap = c;
+        this.d = new char[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        char[] nd = new char[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            nd[i] = this.d[i];
+            i = i + 1;
+        }
+        this.d = nd;
+        this.cap = nc;
+    }
+
+    public void put(char c) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.d[this.n] = c;
+        this.n = this.n + 1;
+    }
+
+    public void add(char[] s) {
+        foreach (char c in s) {
+            this.put(c);
+        }
+    }
+
+    public void range(char[] s, s32 at, s32 n) {
+        s32 i = 0;
+        while (i < n) {
+            this.put(s[at + i]);
+            i = i + 1;
+        }
+    }
+
+    public void num(s32 v) {
+        if (v < 0) {
+            this.put('-');
+            v = 0 - v;
+        }
+        char[] t = new char[12];
+        s32 k = 0;
+        if (v == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (v > 0) {
+            t[k] = (char)((v % 10) + 48);
+            k = k + 1;
+            v = v / 10;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+
+    public void hex2(s32 v) {
+        char[] h = "0123456789abcdef";
+        this.put(h[(v >> 4) & 15]);
+        this.put(h[v & 15]);
+    }
+
+    /* JSON 字符串：引号、反斜杠、控制字符转义，其余字节原样 */
+    public void jstr(char[] s, s32 at, s32 n) {
+        this.put('"');
+        s32 i = 0;
+        while (i < n) {
+            s32 c = (s32)s[at + i];
+            if (c == 34) {
+                this.add("\\\"");
+            } else if (c == 92) {
+                this.add("\\\\");
+            } else if (c == 10) {
+                this.add("\\n");
+            } else if (c == 13) {
+                this.add("\\r");
+            } else if (c == 9) {
+                this.add("\\t");
+            } else if (c < 32) {
+                this.add("\\u00");
+                this.hex2(c);
+            } else {
+                this.put(s[at + i]);
+            }
+            i = i + 1;
+        }
+        this.put('"');
+    }
+}
+
+/* ---------- 词法器 ---------- */
+
+class Lexer {
+    public char[] src;
+    public s32 len;
+    public s32 pos;
+    public s32 line;
+    public s32 col;
+    public bool err;
+    public s32 errKind;
+    public s32 errLine;
+    public s32 errCol;
+    public Buf out;
+    public char[] file;
+    public s32 fileLen;
+    public s32 ntok;
+
+    public Lexer() {
+        this.len = 0;
+        this.pos = 0;
+        this.line = 1;
+        this.col = 0;
+        this.err = false;
+        this.errKind = 0;
+        this.errLine = 0;
+        this.errCol = 0;
+        this.fileLen = 0;
+        this.ntok = 0;
+        this.out = new Buf(8192);
+    }
+
+    /* 越界返回 -1 */
+    public s32 peek(s32 off) {
+        s32 p = this.pos + off;
+        if (p >= this.len) { return -1; }
+        return (s32)this.src[p];
+    }
+
+    public void advance() {
+        if (this.pos < this.len) {
+            if (this.src[this.pos] == '\n') {
+                this.line = this.line + 1;
+                this.col = 0;
+            } else {
+                this.col = this.col + 1;
+            }
+            this.pos = this.pos + 1;
+        }
+    }
+
+    /* 只记首个错误 */
+    public void fail(s32 k) {
+        if (this.err) { return; }
+        this.err = true;
+        this.errKind = k;
+        this.errLine = this.line;
+        this.errCol = this.col;
+    }
+
+    public void header() {
+        this.out.add("{\"format\":\"mortise-tokens/1\",\"files\":[");
+        this.out.jstr(this.file, 0, this.fileLen);
+        this.out.add("],\"tokens\":[");
+    }
+
+    public void footer() {
+        this.out.add("]}\n");
+    }
+
+    /* kind: 0 ident 1 int 2 float 3 char 4 string 5 punct 6 @ 7 keyword */
+    public void kindName(s32 k) {
+        if (k == 0) {
+            this.out.add("ident");
+        } else if (k == 1) {
+            this.out.add("int");
+        } else if (k == 2) {
+            this.out.add("float");
+        } else if (k == 3) {
+            this.out.add("char");
+        } else if (k == 4) {
+            this.out.add("string");
+        } else if (k == 5) {
+            this.out.add("punct");
+        } else if (k == 6) {
+            this.out.add("@");
+        } else {
+            this.out.add("keyword");
+        }
+    }
+
+    /* 一个 token 的 JSON 对象，字段顺序与 C 版一致 */
+    public void token(s32 k, s32 l, s32 c, s32 tl, s32 at, s32 txtLen) {
+        if (this.ntok > 0) { this.out.put(','); }
+        this.ntok = this.ntok + 1;
+        this.out.add("{\"file\":");
+        this.out.jstr(this.file, 0, this.fileLen);
+        this.out.add(",\"line\":");
+        this.out.num(l);
+        this.out.add(",\"col\":");
+        this.out.num(c);
+        this.out.add(",\"len\":");
+        this.out.num(tl);
+        this.out.add(",\"kind\":\"");
+        this.kindName(k);
+        this.out.add("\"");
+        if (k == 5) {
+            this.out.add(",\"op\":");
+            if (txtLen > 0) {
+                this.out.jstr(this.src, at, txtLen);
+            } else {
+                this.out.add("\"?\"");
+            }
+        }
+        this.out.add(",\"text\":");
+        this.out.jstr(this.src, at, txtLen);
+        this.out.put('}');
+    }
+
+    /* 空白与注释；块注释不嵌套 */
+    public void skipWs() {
+        while (true) {
+            s32 c = this.peek(0);
+            if (c < 0) { return; }
+            if (c == 32 || c == 9 || c == 13 || c == 10) {
+                this.advance();
+                continue;
+            }
+            if (c == 47 && (this.peek(1) == 47 || this.peek(1) == 42)) {
+                if (this.peek(1) == 47) {
+                    while (this.peek(0) >= 0 && this.peek(0) != 10) {
+                        this.advance();
+                    }
+                } else {
+                    this.advance();
+                    this.advance();
+                    s32 prev = 0;
+                    while (this.peek(0) >= 0) {
+                        s32 cc = this.peek(0);
+                        if (prev == 42 && cc == 47) {
+                            this.advance();
+                            break;
+                        }
+                        prev = cc;
+                        this.advance();
+                    }
+                }
+                continue;
+            }
+            return;
+        }
+    }
+
+    /* 返回 0 表示输入结束 */
+    public s32 next() {
+        this.skipWs();
+        s32 ln = this.line - 1;
+        s32 cl = this.col;
+        s32 c = this.peek(0);
+        if (c < 0) { return 0; }
+        if (isAlpha(c) || c == 95) {
+            this.identTok(ln, cl);
+            return 1;
+        }
+        if (isDigit(c)) {
+            this.numTok(ln, cl);
+            return 1;
+        }
+        if (c == 39) {
+            this.charTok(ln, cl);
+            return 1;
+        }
+        if (c == 34) {
+            this.strTok(ln, cl);
+            return 1;
+        }
+        this.punctTok(ln, cl, c);
+        return 1;
+    }
+
+    public void identTok(s32 l, s32 c) {
+        s32 start = this.pos;
+        while (isAlnum(this.peek(0)) || this.peek(0) == 95) {
+            this.advance();
+        }
+        s32 n = this.pos - start;
+        s32 k = 0;
+        if (isKeyword(this.src, start, n)) { k = 7; }
+        this.token(k, l, c, n, start, n);
+    }
+
+    /* 十进制 / 0x / 0b；小数与指数；0x 扫描按 hex 数字 */
+    public void numTok(s32 l, s32 c) {
+        s32 start = this.pos;
+        bool f = false;
+        s32 p1 = this.peek(1);
+        if (this.peek(0) == 48 && (p1 == 120 || p1 == 88 || p1 == 98 || p1 == 66)) {
+            this.advance();
+            this.advance();
+            while (isHex(this.peek(0)) || this.peek(0) == 95) {
+                this.advance();
+            }
+        } else {
+            while (isDigit(this.peek(0)) || this.peek(0) == 95) {
+                this.advance();
+            }
+            if (this.peek(0) == 46 && isDigit(this.peek(1))) {
+                f = true;
+                this.advance();
+                while (isDigit(this.peek(0)) || this.peek(0) == 95) {
+                    this.advance();
+                }
+            }
+            if (this.peek(0) == 101 || this.peek(0) == 69) {
+                f = true;
+                this.advance();
+                if (this.peek(0) == 43 || this.peek(0) == 45) {
+                    this.advance();
+                }
+                while (isDigit(this.peek(0))) {
+                    this.advance();
+                }
+            }
+        }
+        s32 n = this.pos - start;
+        if (!f) { this.checkRange(start, n); }
+        if (f) {
+            this.token(2, l, c, n, start, n);
+        } else {
+            this.token(1, l, c, n, start, n);
+        }
+    }
+
+    /* 整数溢出：strtoull 的 ERANGE 语义，遇下划线截断 */
+    public void checkRange(s32 start, s32 n) {
+        s32 at = start;
+        s32 base = 10;
+        if (n >= 2 && this.src[start] == 48) {
+            s32 x = (s32)this.src[start + 1];
+            if (x == 120 || x == 88) {
+                base = 16;
+                at = start + 2;
+            } else if (x == 98 || x == 66) {
+                base = 2;
+                at = start + 2;
+            }
+        }
+        u64 v = 0;
+        u64 ub = (u64)base;
+        u64 maxv = (u64)0 - 1;
+        bool ov = false;
+        while (at < start + n) {
+            s32 d = digitVal((s32)this.src[at]);
+            if (d < 0 || d >= base) { break; }
+            if (v > (maxv - (u64)d) / ub) {
+                ov = true;
+                break;
+            }
+            v = v * ub + (u64)d;
+            at = at + 1;
+        }
+        if (ov) { this.fail(4); }
+    }
+
+    /* 调用前已消费反斜杠；'x' 后最多两位十六进制 */
+    public void escape() {
+        s32 c = this.peek(0);
+        if (c < 0) { return; }
+        this.advance();
+        if (c == 120) {
+            if (isHex(this.peek(0))) { this.advance(); }
+            if (isHex(this.peek(0))) { this.advance(); }
+        }
+    }
+
+    public void charTok(s32 l, s32 c) {
+        s32 start = this.pos;
+        this.advance();
+        s32 p = this.peek(0);
+        if (p == 92) {
+            this.advance();
+            this.escape();
+        } else if (p == 39) {
+            /* 空字符字面量 */
+        } else if (p >= 0) {
+            this.advance();
+        }
+        if (this.peek(0) == 39) {
+            this.advance();
+        } else {
+            this.fail(2);
+        }
+        s32 n = this.pos - start;
+        this.token(3, l, c, n, start, n);
+    }
+
+    public void strTok(s32 l, s32 c) {
+        s32 start = this.pos;
+        this.advance();
+        while (true) {
+            s32 ch = this.peek(0);
+            if (ch < 0 || ch == 10) {
+                this.fail(3);
+                break;
+            }
+            if (ch == 92) {
+                this.advance();
+                this.escape();
+                continue;
+            }
+            this.advance();
+            if (ch == 34) { break; }
+        }
+        s32 n = this.pos - start;
+        this.token(4, l, c, n, start, n);
+    }
+
+    public void one(s32 l, s32 c, s32 n) {
+        s32 start = this.pos;
+        s32 i = 0;
+        while (i < n) {
+            this.advance();
+            i = i + 1;
+        }
+        this.token(5, l, c, n, start, n);
+    }
+
+    /* 标点长度：'...'、'::'、'<<='、'>>=' 与两字符形式 */
+    public void punctTok(s32 l, s32 col, s32 c) {
+        /* c 为首字节 */
+        if (c == 59 || c == 44 || c == 123 || c == 125 || c == 40 || c == 41
+            || c == 91 || c == 93 || c == 63 || c == 126) {
+            this.one(l, col, 1);
+            return;
+        }
+        if (c == 64) {
+            s32 start = this.pos;
+            this.advance();
+            this.token(6, l, col, 1, start, 1);
+            return;
+        }
+        s32 d = this.peek(1);
+        s32 n = 1;
+        if (c == 58) {
+            if (d == 58) { n = 2; }
+        } else if (c == 46) {
+            if (d == 46 && this.peek(2) == 46) { n = 3; }
+        } else if (c == 42) {
+            if (d == 61) { n = 2; }
+        } else if (c == 38) {
+            if (d == 38 || d == 61) { n = 2; }
+        } else if (c == 124) {
+            if (d == 124 || d == 61) { n = 2; }
+        } else if (c == 94) {
+            if (d == 61) { n = 2; }
+        } else if (c == 43) {
+            if (d == 43 || d == 61) { n = 2; }
+        } else if (c == 45) {
+            if (d == 45 || d == 61) { n = 2; }
+        } else if (c == 47) {
+            if (d == 61) { n = 2; }
+        } else if (c == 61) {
+            if (d == 61) { n = 2; }
+        } else if (c == 33) {
+            if (d == 61) { n = 2; }
+        } else if (c == 60) {
+            if (d == 60) {
+                n = 2;
+                if (this.peek(2) == 61) { n = 3; }
+            } else if (d == 61) {
+                n = 2;
+            }
+        } else if (c == 62) {
+            if (d == 62) {
+                n = 2;
+                if (this.peek(2) == 61) { n = 3; }
+            } else if (d == 61) {
+                n = 2;
+            }
+        } else if (c == 37) {
+            if (d == 61) { n = 2; }
+        } else {
+            /* 无法归类的字节：空文本 token，字节仍消费 */
+            this.fail(1);
+            this.advance();
+            this.token(5, l, col, 0, this.pos, 0);
+            return;
+        }
+        this.one(l, col, n);
+    }
+}
+
+/* ---------- 入口 ---------- */
+
+/* 读入源文件；返回 true 表示打不开
+ * 目录：C 版 fopen 成功、读 0 字节，按空源处理
+ * 长度取 fs.size；0x00 起截断，对齐 C 版 strlen 计长 */
+bool loadSource(Lexer& lx, char[] path) {
+    if (isDir(path)) {
+        /* 空源：src 为 null、len 为 0，扫描不读下标 */
+        lx.src = null;
+        lx.len = 0;
+        return false;
+    }
+    ssize sz = size(path);
+    char[] src = readFile(path);
+    if (src == null) {
+        lx.src = null;
+        lx.len = 0;
+        return true;
+    }
+    s32 n = 0;
+    if (sz > 0) { n = (s32)sz; }
+    s32 k = 0;
+    while (k < n) {
+        if (src[k] == 0) {
+            n = k;
+            break;
+        }
+        k = k + 1;
+    }
+    lx.len = n;
+    lx.src = src;
+    return false;
+}
+
+s32 main(char** args) {
+    if (argsCount(args) < 2) {
+        sys::write(2, "usage: selfhost-lexer <file.mortise>\n");
+        return 2;
+    }
+    s32 pathLen = argLength(args, 1);
+    char[] path = argCopy(args, 1);
+
+    Lexer lx = new Lexer();
+    bool missing = loadSource(lx, path);
+    lx.file = path;
+    lx.fileLen = pathLen;
+
+    lx.header();
+    bool more = true;
+    while (more) {
+        if (lx.next() == 0) { more = false; }
+    }
+    lx.footer();
+    sys::write(1, lx.out.d, lx.out.n);
+
+    if (missing) {
+        Buf eb = new Buf(64);
+        eb.add("cannot read file: ");
+        eb.range(lx.file, 0, lx.fileLen);
+        eb.put('\n');
+        sys::write(2, eb.d, eb.n);
+        return 1;
+    }
+    if (lx.err) {
+        Buf eb = new Buf(192);
+        eb.add("lex error: line ");
+        eb.num(lx.errLine);
+        eb.add(" col ");
+        eb.num(lx.errCol);
+        eb.add(": ");
+        if (lx.errKind == 1) {
+            eb.add("unexpected character");
+        } else if (lx.errKind == 2) {
+            eb.add("unterminated character literal");
+        } else if (lx.errKind == 3) {
+            eb.add("unterminated string literal");
+        } else {
+            eb.add("integer literal out of range (scalars are fixed-width 64-bit; 规范 2.4 未定义更大范围)");
+        }
+        eb.put('\n');
+        sys::write(2, eb.d, eb.n);
+        return 1;
+    }
+    return 0;
+}

@@ -1,0 +1,15 @@
+class Box<T> {
+    self T value;
+    Box(T v) { this.value = v; }
+    T get() { return this.value; }
+}
+class Point {
+    self s32 x;
+    Point(s32 x) { this.x = x; }
+    s32 getX() { return this.x; }
+}
+s32 main(char** args) {
+    Box<Point> b = new Box<Point>(new Point(42));
+    Point p = b.get();
+    return p.getX();
+}

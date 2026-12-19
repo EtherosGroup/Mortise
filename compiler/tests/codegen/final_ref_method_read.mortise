@@ -1,0 +1,9 @@
+/* 只读方法穿过 final 借用必须仍然允许 */
+class Foo {
+    public s32 v;
+    public Foo(s32 x) { this.v = x; }
+    public s32 get() { return this.v; }              /* 只读 */
+    public s32 twice() { return this.get() * 2; }     /* 只读：内部只调只读方法 */
+}
+s32 read(final Foo& f) { return f.get() + f.twice(); }
+s32 main() { Foo a = new Foo(5); return read(a); }   /* 5 + 10 = 15 */

@@ -1,0 +1,16 @@
+/* foreach 遍历临时堆数组、循环体抛出：数组元素与块必须由临时集合清理帧释放
+ * （旧实现只在正常路径释放 → 每轮泄漏 3 个元素 + 数组块，100k 轮 OOM）
+ * 期望 exit 0：dtor 计数 = 300003 且循环不耗尽堆 */
+class A { public s32 v; public s32* c; public A(s32* p, s32 x) { this.c = p; this.v = x; } ~A() { *this.c = *this.c + 1; } }
+A[] mk(s32* c, s32 n) { A[] r = new A[n]; s32 i = 0; while (i < n) { r[i] = new A(c, i); i = i + 1; } return r; }
+s32 main() {
+    s32* c = memory::alloc(4); *c = 0;
+    try { foreach (A x in mk(c, 3)) { throw 7; } } catch (s32 e) { }
+    if (*c != 3) return 91;
+    s32 i = 0;
+    while (i < 100000) {
+        try { foreach (A y in mk(c, 3)) { throw 7; } } catch (s32 e2) { }
+        i = i + 1;
+    }
+    return *c - 300003;
+}

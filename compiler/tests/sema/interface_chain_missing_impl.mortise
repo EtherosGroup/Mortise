@@ -1,0 +1,5 @@
+package e;
+interface A { s32 fa(); }
+interface B extends A { s32 fb(); }
+class C implements B { public s32 fb() { return 2; } }
+s32 main(char** args) { C c = new C(); return c.fb(); }

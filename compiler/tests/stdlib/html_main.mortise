@@ -1,0 +1,48 @@
+/* mortise.text.html：转义/反转义、数字实体、未知实体、缓冲不足、返回新数组 */
+import mortise.text.html::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] raw = "a<b&c\"d'e";
+    char[] esc = new char[25];   /* 精确长度：equalsChars 比较整个数组 */
+    s32 n = escape(raw, esc);
+    if (n != 25) return 1;
+    if (!equalsChars(esc, "a&lt;b&amp;c&quot;d&#39;e")) return 2;
+
+    char[] dec = new char[9];
+    s32 m = unescape(esc, dec);
+    if (m != 9) return 3;
+    if (!equalsChars(dec, raw)) return 4;
+
+    char[] num = "&#65;&#x42;&#67;";
+    char[] nd = new char[8];
+    s32 k = unescape(num, nd);
+    if (k != 3) return 5;
+    if (nd[0] != 'A' || nd[1] != 'B' || nd[2] != 'C') return 6;
+
+    char[] unk = "&unknown; &amp;";
+    char[] ud = new char[32];
+    s32 u = unescape(unk, ud);
+    if (u != 11) return 7;   /* &unknown; 原样 9 + 空格 + &amp; 解成 1 */
+    if (ud[0] != '&' || ud[1] != 'u') return 8;
+
+    char[] small = new char[2];
+    if (escape(raw, small) != -1) return 9;
+    if (unescape(esc, small) != -1) return 10;
+
+    char[] e = escapeNew(raw);
+    if (!equalsChars(e, "a&lt;b&amp;c&quot;d&#39;e")) return 11;
+    char[] d = unescapeNew(e);
+    if (!equalsChars(d, raw)) return 12;
+
+    char[] nb = "&#x1F600;";
+    char[] nd2 = new char[2];
+    s32 q = unescape(nb, nd2);
+    if (q != 1 || nd2[0] != '?') return 13;
+
+    char[] amp = "&";
+    char[] ad = new char[2];
+    s32 z = unescape(amp, ad);
+    if (z != 1 || ad[0] != '&') return 14;
+    return 0;
+}

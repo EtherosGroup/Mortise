@@ -1,0 +1,11 @@
+/* §10.4：同一槽 f() 被 A::f(s32) 与 B::f(f64) 两个契约占用且返回类型不同 →
+ * 显式 override A::f 也满足不了 B 契约，必须在编译期报冲突 */
+interface A { s32 f(); }
+interface B { f64 f(); }
+class C implements A, B {
+    override A::f s32 f() { return 3; }
+}
+s32 main() {
+    C c = new C();
+    return 0;
+}

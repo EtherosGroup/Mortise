@@ -1,0 +1,18 @@
+/* 临时方法接收者 `(new C(...)).m()`：正常返回时调用后销毁；**方法抛出**时也必须销毁
+ * （旧实现只在正常路径释放 → 每次抛出漏一个对象块，100k 轮 OOM） */
+class C {
+    public s32* c;
+    public C(s32* p) { this.c = p; }
+    ~C() { *this.c = *this.c + 1; }
+    public s32 ok() { return 5; }
+    public s32 boom() { throw 7; return 0; }
+}
+s32 main() {
+    s32* c = memory::alloc(4); *c = 0;
+    { s32 r = (new C(c)).ok(); if (r != 5) return 90; }   /* 正常路径：销毁一次 */
+    if (*c != 1) return 91;
+    s32 i = 0;
+    while (i < 100000) { try { (new C(c)).boom(); } catch (s32 e) { } i = i + 1; }
+    if (*c != 100001) return 92;
+    return 0;
+}

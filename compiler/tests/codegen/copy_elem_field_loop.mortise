@@ -1,0 +1,15 @@
+/* 数组字段的元素是**复制类** */
+copy class C { public s32 v; public C(s32 x) { this.v = x; } }
+class H {
+    public C[] cs;
+    public H(s32 n) { s32 k = 3; this.cs = new C[k]; this.cs[1] = new C(n); }
+}
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        H h = new H(i);
+        if (h.cs[1].v != i) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

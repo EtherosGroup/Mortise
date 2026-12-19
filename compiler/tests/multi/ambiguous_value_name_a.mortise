@@ -1,0 +1,3 @@
+package p;
+namespace n1;
+public class A { public s32 v; }

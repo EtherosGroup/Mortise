@@ -1,0 +1,20 @@
+/* doc 03 §3.4.4 步骤 1「类成员（`this` / 裸字段名）」优先于步骤 3（本文件 import）
+ * 回归（缺陷）：字段 `f` 与导入的函数 `f` 撞名时，裸 `f` 曾静默取到
+ * **函数地址**（exit 224）而非字段的 5 —— 修法是「命中来自全局作用域
+ * （namespace / import）时，同类同名字段优先」 */
+package demo.foim;
+namespace nsm;
+import demo.foiu.nsf::f;
+class K {
+    public s32 f = 5;
+    public s32 useThis() { return this.f; }
+    public s32 useBare() { return f; }
+    public s32 useLocal() { s32 f = 7; return f; }   /* 局部仍优先（步骤 1 前半） */
+}
+s32 main(char** args) {
+    K k = new K();
+    if (k.useThis() != 5) return 91;     /* this.f 不得回归 */
+    if (k.useBare() != 5) return 92;     /* 裸字段 = 字段（曾为 224） */
+    if (k.useLocal() != 7) return 93;    /* 局部遮蔽仍优先 */
+    return 5;
+}

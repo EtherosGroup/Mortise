@@ -1,0 +1,2 @@
+sema error: line 6 col 61: generic type nesting is too deep (49 levels; limit 48 — codegen 的实例名 mangling 缓冲为固定大小，过深会被截断成重复符号)
+semantic check failed: 1 error(s)

@@ -1,0 +1,54 @@
+/*
+ * `mortise.lang.String`（stdlib/mortise/lang/std.mortise）的行为回归
+ *
+ * 与库文件一起联编：见同目录 string_stdlib.files
+ */
+package demo.app;
+
+import mortise.lang.std::String;
+
+s32 main(char** args) {
+    /* from char[]：String s = "hello"; */
+    String s = "hello";
+    if (s.length() != 5) return 1;
+    if (s.at(0) != 'h') return 2;
+    if (s.at(4) != 'o') return 3;
+    if (s.at(9) != '\0') return 4;          /* 越界取 '\0' */
+    if (s.empty()) return 5;
+
+    /* transform char[]：char[] t = s; —— 起缓冲不含终止符，
+     * 视图长度 == length()，于是 println(s) 不会多打一个不可见 '\0' */
+    char[] t = s;
+    if (t[0] != 'h') return 6;
+    if (t[4] != 'o') return 7;
+    if (s.length() != 5) return 8;
+
+    /* 拼接、比较、前缀 */
+    String a = new String("ab");
+    String b = new String("cd");
+    String c = a.concat(b);
+    if (c.length() != 4) return 9;
+    if (c.at(0) != 'a' || c.at(3) != 'd') return 10;
+    if (!a.equalsChars("ab")) return 11;
+    if (a.equals(b)) return 12;
+    if (!c.startsWith(a)) return 13;
+    if (c.startsWith(b)) return 14;
+    if (!a.equals(a)) return 15;
+
+    /* 空串 */
+    String e = "";
+    if (!e.empty()) return 16;
+    if (e.length() != 0) return 17;
+
+    /* 长循环：创建/拼接/转换都不漏（漏则耗尽 1 MiB 堆） */
+    s32 i = 0;
+    while (i < 50000) {
+        String x = new String("loop");
+        String y = x.concat(e);
+        if (y.length() != 4) return 18;
+        char[] view = y;
+        if (view[0] != 'l') return 19;
+        i = i + 1;
+    }
+    return 0;
+}

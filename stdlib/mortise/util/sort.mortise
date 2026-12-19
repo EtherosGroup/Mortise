@@ -1,0 +1,510 @@
+/*
+ * mortise.util.sort —— 数组排序/查找（实现扩展；规范未定义该库）
+ *
+ * 数组形参是借用视图：排序**原地修改**调用方数组；小数组（<16）用插入排序，
+ * 大数组用 Hoare 分区快排（平均 O(n log n)，原地，最坏仍 O(n^2) 但无额外堆分配）
+ * 语言不支持重载，故按元素类型/方向加后缀
+ */
+
+package mortise.util;
+
+library namespace sort;
+
+private s32 count(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+private s32 countInts(s32[] a) {
+    s32 n = 0;
+    foreach (s32 x in a) { n = n + 1; }
+    return n;
+}
+
+private s32 count64(s64[] a) {
+    s32 n = 0;
+    foreach (s64 x in a) { n = n + 1; }
+    return n;
+}
+
+public void sortInts(s32[] a) {
+    s32 n = countInts(a);
+    sortQuickInt(a, 0, n - 1, false);
+}
+public void sortIntsDesc(s32[] a) {
+    s32 n = countInts(a);
+    sortQuickInt(a, 0, n - 1, true);
+}
+public void sort64(s64[] a) {
+    s32 n = count64(a);
+    sortQuick64(a, 0, n - 1, false);
+}
+public void sortChars(char[] a) {
+    s32 n = count(a);
+    sortQuickChar(a, 0, n - 1, false);
+}
+public bool isSortedInts(s32[] a) {
+    s32 n = countInts(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 二分查找：数组须已升序；找到返回下标； -1 */
+public s32 binarySearchInts(s32[] a, s32 key) {
+    s32 lo = 0;
+    s32 hi = countInts(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        if (a[mid] == key) return mid;
+        if (a[mid] < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+public s32 minInts(s32[] a) {
+    s32 n = countInts(a);
+    s32 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public s32 maxInts(s32[] a) {
+    s32 n = countInts(a);
+    s32 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+/* ---- f64 / f32 版本（NaN 行为未定义；插入排序，原地） ---- */
+
+private s32 countF64(f64[] a) {
+    s32 n = 0;
+    foreach (f64 x in a) { n = n + 1; }
+    return n;
+}
+
+public void sortF64(f64[] a) {
+    s32 n = countF64(a);
+    sortQuickF64(a, 0, n - 1, false);
+}
+public void sortF64Desc(f64[] a) {
+    s32 n = countF64(a);
+    sortQuickF64(a, 0, n - 1, true);
+}
+public bool isSortedF64(f64[] a) {
+    s32 n = countF64(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 二分查找：数组须已升序；找到返回下标； -1（NaN 键未定义） */
+public s32 binarySearchF64(f64[] a, f64 key) {
+    s32 lo = 0;
+    s32 hi = countF64(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        if (a[mid] == key) return mid;
+        if (a[mid] < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+public f64 minF64(f64[] a) {
+    s32 n = countF64(a);
+    f64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public f64 maxF64(f64[] a) {
+    s32 n = countF64(a);
+    f64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+private s32 countF32(f32[] a) {
+    s32 n = 0;
+    foreach (f32 x in a) { n = n + 1; }
+    return n;
+}
+
+public void sortF32(f32[] a) {
+    s32 n = countF32(a);
+    sortQuickF32(a, 0, n - 1, false);
+}
+public bool isSortedF32(f32[] a) {
+    s32 n = countF32(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* ---- 降序排序 / 降序判定（补齐 s64 / char / f32 与 s32 的对称性） ---- */
+
+public void sort64Desc(s64[] a) {
+    s32 n = countI64(a);
+    sortQuick64(a, 0, n - 1, true);
+}
+public void sortCharsDesc(char[] a) {
+    s32 n = count(a);
+    sortQuickChar(a, 0, n - 1, true);
+}
+public void sortF32Desc(f32[] a) {
+    s32 n = countF32(a);
+    sortQuickF32(a, 0, n - 1, true);
+}
+public bool isSortedIntsDesc(s32[] a) {
+    s32 n = countInts(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool isSorted64Desc(s64[] a) {
+    s32 n = countI64(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool isSortedCharsDesc(char[] a) {
+    s32 n = count(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool isSortedF32Desc(f32[] a) {
+    s32 n = countF32(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] < a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* ---- s64 / char 的查找与极值（补齐 sort64 / sortChars 的配套） ---- */
+
+private s32 countI64(s64[] a) {
+    s32 n = 0;
+    foreach (s64 x in a) { n = n + 1; }
+    return n;
+}
+
+public bool isSorted64(s64[] a) {
+    s32 n = countI64(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 binarySearch64(s64[] a, s64 key) {
+    s32 lo = 0;
+    s32 hi = countI64(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        if (a[mid] == key) return mid;
+        if (a[mid] < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+public s64 min64(s64[] a) {
+    s32 n = countI64(a);
+    s64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public s64 max64(s64[] a) {
+    s32 n = countI64(a);
+    s64 m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+private s32 countChars(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+public bool isSortedChars(char[] a) {
+    s32 n = countChars(a);
+    s32 i = 1;
+    while (i < n) {
+        if (a[i - 1] > a[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 升序 char 数组里找 key（找不到 -1） */
+public s32 binarySearchChars(char[] a, char key) {
+    s32 lo = 0;
+    s32 hi = countChars(a) - 1;
+    while (lo <= hi) {
+        s32 mid = lo + (hi - lo) / 2;
+        if (a[mid] == key) return mid;
+        if (a[mid] < key) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+public char minChars(char[] a) {
+    s32 n = countChars(a);
+    char m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] < m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+public char maxChars(char[] a) {
+    s32 n = countChars(a);
+    char m = a[0];
+    s32 i = 1;
+    while (i < n) {
+        if (a[i] > m) m = a[i];
+        i = i + 1;
+    }
+    return m;
+}
+
+/* ---------- 排序实现：小数组插入 + Hoare 快排 ---------- */
+
+private bool sortLessInt(s32 x, s32 y, bool desc) { if (desc) return x > y; return x < y; }
+private s32 sortPartInt(s32[] a, s32 lo, s32 hi, bool desc) {
+    s32 mid = lo + (hi - lo) / 2;
+    s32 pivot = a[mid];
+    s32 i = lo - 1;
+    s32 j = hi + 1;
+    while (true) {
+        i = i + 1;
+        while (sortLessInt(a[i], pivot, desc)) i = i + 1;
+        j = j - 1;
+        while (sortLessInt(pivot, a[j], desc)) j = j - 1;
+        if (i >= j) return j;
+        s32 t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+}
+private void sortInsInt(s32[] a, s32 lo, s32 hi, bool desc) {
+    s32 i = lo + 1;
+    while (i <= hi) {
+        s32 v = a[i];
+        s32 j = i - 1;
+        while (j >= lo && sortLessInt(v, a[j], desc)) { a[j + 1] = a[j]; j = j - 1; }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+private void sortQuickInt(s32[] a, s32 lo, s32 hi, bool desc) {
+    while (lo < hi) {
+        if (hi - lo < 16) { sortInsInt(a, lo, hi, desc); return; }
+        s32 p = sortPartInt(a, lo, hi, desc);
+        if (p < lo) p = lo;
+        if (p >= hi) p = hi - 1;
+        if (p - lo < hi - p) { sortQuickInt(a, lo, p, desc); lo = p + 1; }
+        else { sortQuickInt(a, p + 1, hi, desc); hi = p; }
+    }
+}
+
+private bool sortLess64(s64 x, s64 y, bool desc) { if (desc) return x > y; return x < y; }
+private s32 sortPart64(s64[] a, s32 lo, s32 hi, bool desc) {
+    s32 mid = lo + (hi - lo) / 2;
+    s64 pivot = a[mid];
+    s32 i = lo - 1;
+    s32 j = hi + 1;
+    while (true) {
+        i = i + 1;
+        while (sortLess64(a[i], pivot, desc)) i = i + 1;
+        j = j - 1;
+        while (sortLess64(pivot, a[j], desc)) j = j - 1;
+        if (i >= j) return j;
+        s64 t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+}
+private void sortIns64(s64[] a, s32 lo, s32 hi, bool desc) {
+    s32 i = lo + 1;
+    while (i <= hi) {
+        s64 v = a[i];
+        s32 j = i - 1;
+        while (j >= lo && sortLess64(v, a[j], desc)) { a[j + 1] = a[j]; j = j - 1; }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+private void sortQuick64(s64[] a, s32 lo, s32 hi, bool desc) {
+    while (lo < hi) {
+        if (hi - lo < 16) { sortIns64(a, lo, hi, desc); return; }
+        s32 p = sortPart64(a, lo, hi, desc);
+        if (p < lo) p = lo;
+        if (p >= hi) p = hi - 1;
+        if (p - lo < hi - p) { sortQuick64(a, lo, p, desc); lo = p + 1; }
+        else { sortQuick64(a, p + 1, hi, desc); hi = p; }
+    }
+}
+
+private bool sortLessChar(char x, char y, bool desc) { if (desc) return x > y; return x < y; }
+private s32 sortPartChar(char[] a, s32 lo, s32 hi, bool desc) {
+    s32 mid = lo + (hi - lo) / 2;
+    char pivot = a[mid];
+    s32 i = lo - 1;
+    s32 j = hi + 1;
+    while (true) {
+        i = i + 1;
+        while (sortLessChar(a[i], pivot, desc)) i = i + 1;
+        j = j - 1;
+        while (sortLessChar(pivot, a[j], desc)) j = j - 1;
+        if (i >= j) return j;
+        char t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+}
+private void sortInsChar(char[] a, s32 lo, s32 hi, bool desc) {
+    s32 i = lo + 1;
+    while (i <= hi) {
+        char v = a[i];
+        s32 j = i - 1;
+        while (j >= lo && sortLessChar(v, a[j], desc)) { a[j + 1] = a[j]; j = j - 1; }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+private void sortQuickChar(char[] a, s32 lo, s32 hi, bool desc) {
+    while (lo < hi) {
+        if (hi - lo < 16) { sortInsChar(a, lo, hi, desc); return; }
+        s32 p = sortPartChar(a, lo, hi, desc);
+        if (p < lo) p = lo;
+        if (p >= hi) p = hi - 1;
+        if (p - lo < hi - p) { sortQuickChar(a, lo, p, desc); lo = p + 1; }
+        else { sortQuickChar(a, p + 1, hi, desc); hi = p; }
+    }
+}
+
+private bool sortLessF64(f64 x, f64 y, bool desc) { if (desc) return x > y; return x < y; }
+private s32 sortPartF64(f64[] a, s32 lo, s32 hi, bool desc) {
+    s32 mid = lo + (hi - lo) / 2;
+    f64 pivot = a[mid];
+    s32 i = lo - 1;
+    s32 j = hi + 1;
+    while (true) {
+        i = i + 1;
+        while (sortLessF64(a[i], pivot, desc)) i = i + 1;
+        j = j - 1;
+        while (sortLessF64(pivot, a[j], desc)) j = j - 1;
+        if (i >= j) return j;
+        f64 t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+}
+private void sortInsF64(f64[] a, s32 lo, s32 hi, bool desc) {
+    s32 i = lo + 1;
+    while (i <= hi) {
+        f64 v = a[i];
+        s32 j = i - 1;
+        while (j >= lo && sortLessF64(v, a[j], desc)) { a[j + 1] = a[j]; j = j - 1; }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+private void sortQuickF64(f64[] a, s32 lo, s32 hi, bool desc) {
+    while (lo < hi) {
+        if (hi - lo < 16) { sortInsF64(a, lo, hi, desc); return; }
+        s32 p = sortPartF64(a, lo, hi, desc);
+        if (p < lo) p = lo;
+        if (p >= hi) p = hi - 1;
+        if (p - lo < hi - p) { sortQuickF64(a, lo, p, desc); lo = p + 1; }
+        else { sortQuickF64(a, p + 1, hi, desc); hi = p; }
+    }
+}
+
+private bool sortLessF32(f32 x, f32 y, bool desc) { if (desc) return x > y; return x < y; }
+private s32 sortPartF32(f32[] a, s32 lo, s32 hi, bool desc) {
+    s32 mid = lo + (hi - lo) / 2;
+    f32 pivot = a[mid];
+    s32 i = lo - 1;
+    s32 j = hi + 1;
+    while (true) {
+        i = i + 1;
+        while (sortLessF32(a[i], pivot, desc)) i = i + 1;
+        j = j - 1;
+        while (sortLessF32(pivot, a[j], desc)) j = j - 1;
+        if (i >= j) return j;
+        f32 t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+}
+private void sortInsF32(f32[] a, s32 lo, s32 hi, bool desc) {
+    s32 i = lo + 1;
+    while (i <= hi) {
+        f32 v = a[i];
+        s32 j = i - 1;
+        while (j >= lo && sortLessF32(v, a[j], desc)) { a[j + 1] = a[j]; j = j - 1; }
+        a[j + 1] = v;
+        i = i + 1;
+    }
+}
+private void sortQuickF32(f32[] a, s32 lo, s32 hi, bool desc) {
+    while (lo < hi) {
+        if (hi - lo < 16) { sortInsF32(a, lo, hi, desc); return; }
+        s32 p = sortPartF32(a, lo, hi, desc);
+        if (p < lo) p = lo;
+        if (p >= hi) p = hi - 1;
+        if (p - lo < hi - p) { sortQuickF32(a, lo, p, desc); lo = p + 1; }
+        else { sortQuickF32(a, p + 1, hi, desc); hi = p; }
+    }
+}

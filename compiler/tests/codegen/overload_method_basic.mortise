@@ -1,0 +1,18 @@
+/* §8：基本方法重载 + 无参重载
+ * 每组重载返回不同值；退出码编码「选中了哪几个重载」 */
+class Counter {
+    self s32 base;
+    Counter() { this.base = 100; }
+    s32 bump() { return 1; }
+    s32 bump(s32 x) { return x + 2; }
+    s32 bump(s32 x, s32 y) { return x + y + 3; }
+}
+
+s32 main() {
+    Counter c = new Counter();
+    if (c.bump() != 1) return 91;
+    if (c.bump(10) != 12) return 92;
+    if (c.bump(10, 20) != 33) return 93;
+    if (c.base != 100) return 94;
+    return c.bump() + c.bump(10) + c.bump(10, 20);   /* 1 + 12 + 33 = 46 */
+}

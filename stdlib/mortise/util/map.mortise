@@ -1,0 +1,132 @@
+/*
+ * mortise.util.map —— 泛型固定容量映射（实现扩展；规范未定义该库）
+ *
+ * `Map<K, V>`：并行数组 keys/values，按键线性查找（O(n)）；容量在构造时给定
+ * 键相等用 `==`，故键只用于**标量/浮点**；值建议标量/浮点（拥有类值按值返回会移动，未支持）
+ * `reserve` / `putGrow` 提供倍增扩容
+ */
+
+package mortise.util;
+
+library namespace map;
+
+public class Map<K, V> {
+    public K[] keys;
+    public V[] values;
+    public usize count;
+    public usize cap;
+
+    public Map(s32 capacity) {
+        if (capacity < 1) capacity = 1;
+        this.cap = capacity;
+        this.keys = new K[capacity];
+        this.values = new V[capacity];
+        this.count = 0;
+    }
+
+    public usize size() { return this.count; }
+    public usize capacity() { return this.cap; }
+    public bool isEmpty() { return this.count == 0; }
+    public bool isFull() { return this.count >= this.cap; }
+
+    private s32 indexOf(K k) {
+        usize i = 0;
+        while (i < this.count) {
+            if (this.keys[i] == k) return i;
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public bool containsKey(K k) { return this.indexOf(k) >= 0; }
+
+    /* 扩容并搬移键值对（经临时变量，拥有类元素也可安全移动） */
+    public void reserve(s32 newcap) {
+        if (newcap <= this.cap) return;
+        K[] nk = new K[newcap];
+        V[] nv = new V[newcap];
+        usize i = 0;
+        while (i < this.count) {
+            K tk = this.keys[i];
+            nk[i] = tk;
+            V tv = this.values[i];
+            nv[i] = tv;
+            i = i + 1;
+        }
+        this.keys = nk;
+        this.values = nv;
+        this.cap = newcap;
+    }
+
+    /* 满时倍增再 put */
+    public bool putGrow(K k, V v) {
+        while (this.count >= this.cap) this.reserve(this.cap * 2);
+        return this.put(k, v);
+    }
+
+    /* 已有键 → 覆盖值并返回 false；新键成功写入返回 true；满 → false */
+    public bool put(K k, V v) {
+        s32 idx = this.indexOf(k);
+        if (idx >= 0) {
+            this.values[idx] = v;
+            return false;
+        }
+        if (this.count >= this.cap) return false;
+        this.keys[this.count] = k;
+        this.values[this.count] = v;
+        this.count = this.count + 1;
+        return true;
+    }
+
+    /* 键不存在时返回 def（V 按值返回，限标量/浮点） */
+    /* 按键访问值的**引用**（不移动，可读可写；前置条件：键存在——先用 containsKey 判，
+     * 键不存在为未定义行为，需要判空用 `valuePtr`）；引用在映射变更后失效 */
+    public V& valueRef(K k) {
+        return &this.values[this.indexOf(k)];
+    }
+
+    /* 按键只读访问值的**指针**（不移动值；键不存在返回 null）；指针在映射变更后失效 */
+    public V* valuePtr(K k) {
+        s32 idx = this.indexOf(k);
+        if (idx < 0) return null;
+        return &this.values[idx];
+    }
+
+    public V getOrDefault(K k, V def) {
+        s32 idx = this.indexOf(k);
+        if (idx >= 0) return this.values[idx];
+        return def;
+    }
+
+    /* 删除键后并行数组前移；键不存在返回 false */
+    public bool remove(K k) {
+        s32 idx = this.indexOf(k);
+        if (idx < 0) return false;
+        s32 j = idx;
+        while (j + 1 < this.count) {
+            this.keys[j] = this.keys[j + 1];
+            this.values[j] = this.values[j + 1];
+            j = j + 1;
+        }
+        this.count = this.count - 1;
+        return true;
+    }
+
+    /* 清空：键与值逐个移出到局部变量（每轮结束即析构；此前直接 count=0 会让拥有类元素泄漏） */
+    public void clear() {
+        while (this.count > 0) {
+            this.count = this.count - 1;
+            K _k = this.keys[this.count];
+            V _v = this.values[this.count];
+        }
+    }
+
+    /* 析构：容器销毁时逐个丢弃剩余的键与值（此前拥有类元素会泄漏） */
+    ~Map() {
+        while (this.count > 0) {
+            this.count = this.count - 1;
+            K _k = this.keys[this.count];
+            V _v = this.values[this.count];
+        }
+    }
+}

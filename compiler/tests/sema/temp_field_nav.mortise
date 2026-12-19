@@ -1,0 +1,24 @@
+/* 拥有临时对象的**类字段**不能原地继续用：临时对象在成员访问后即被销毁，
+ * 子对象随之释放 → 嵌套访问/按值取出读到已释放内存
+ * 数组字段支持（临时拥有对象生命周期延长到块作用域结束）
+ * 类字段仍要求先绑定到变量（与移出所有权冲突） */
+class Res {
+    public s32[] buf;
+    public Res(s32 n) { s32 k = 8; this.buf = new s32[k]; this.buf[0] = n; }
+}
+
+class Box2 {
+    public Res inner;
+    public Box2(Res x) { this.inner = x; }
+}
+
+class Wrap {
+    public Box2 b;
+    public Wrap(Box2 x) { this.b = x; }
+    public Box2 get() { return this.b; }
+}
+
+s32 main() {
+    { Wrap w = new Wrap(new Box2(new Res(7))); s32 d = w.get().inner.buf[0]; }
+    return 0;
+}

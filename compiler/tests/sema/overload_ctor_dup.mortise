@@ -1,0 +1,15 @@
+/* 构造器重载：参数列表不同合法；**参数列表相同**即重复声明
+ * D 的两个构造器参数类型不同 → 合法重载，不应报错 */
+class C {
+    self s32 v;
+    public C() { this.v = 1; }
+    public C() { this.v = 2; }
+}
+
+class D {
+    self s32 w;
+    public D(s32 x) { this.w = x; }
+    public D(s64 y) { this.w = (s32)y; }
+}
+
+s32 main() { C c = new C(); D d = new D(1); return c.v + d.w; }

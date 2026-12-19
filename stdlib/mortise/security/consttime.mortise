@@ -1,0 +1,66 @@
+/*
+ * mortise.security.consttime —— 常量时间比较（实现扩展；规范未定义该库）
+ *
+ * 比较耗时不随内容变化，用于 MAC、AEAD tag、令牌等秘密值
+ * 长度不同直接返回 false（长度本身不按秘密处理）
+ */
+
+package mortise.security;
+
+library namespace consttime;
+
+private s32 sizeU8(u8[] a) {
+    s32 n = 0;
+    foreach (u8 v in a) { n = n + 1; }
+    return n;
+}
+
+private s32 sizeChars(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+/* 前 n 字节比较；n 超出任一数组长度返回 false */
+public bool secureEqN(u8[] a, u8[] b, s32 n) {
+    s32 na = sizeU8(a);
+    s32 nb = sizeU8(b);
+    if (n < 0 || n > na || n > nb) return false;
+    s32 diff = 0;
+    s32 i = 0;
+    while (i < n) {
+        diff = diff | ((s32)a[i] ^ (s32)b[i]);
+        i = i + 1;
+    }
+    return diff == 0;
+}
+
+/* 整段比较 */
+public bool secureEq(u8[] a, u8[] b) {
+    s32 na = sizeU8(a);
+    s32 nb = sizeU8(b);
+    if (na != nb) return false;
+    return secureEqN(a, b, na);
+}
+
+/* 前 n 字符比较（char[] 按字节处理） */
+public bool secureEqCharsN(char[] a, char[] b, s32 n) {
+    s32 na = sizeChars(a);
+    s32 nb = sizeChars(b);
+    if (n < 0 || n > na || n > nb) return false;
+    s32 diff = 0;
+    s32 i = 0;
+    while (i < n) {
+        diff = diff | (((s32)a[i] & 255) ^ ((s32)b[i] & 255));
+        i = i + 1;
+    }
+    return diff == 0;
+}
+
+/* 整段比较 */
+public bool secureEqChars(char[] a, char[] b) {
+    s32 na = sizeChars(a);
+    s32 nb = sizeChars(b);
+    if (na != nb) return false;
+    return secureEqCharsN(a, b, na);
+}

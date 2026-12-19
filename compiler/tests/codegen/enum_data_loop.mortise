@@ -1,0 +1,16 @@
+enum Code {
+    self s32 n;
+    Code(s32 x) { this.n = x; }
+    Ok = 0,
+    Err(1),
+}
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        Code c = Code.Err;         /* 带关联数据的枚举单例 */
+        if (c.n != 1) return 9;
+        if (c == Code.Ok) return 8;
+        i = i + 1;
+    }
+    return 0;
+}

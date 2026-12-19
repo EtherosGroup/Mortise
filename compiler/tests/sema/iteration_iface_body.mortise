@@ -1,0 +1,5 @@
+/* 接口里的 iteration 必须是纯声明 */
+interface Iterable<T> {
+    iteration T { T[] a = new T[0]; return a, 0; }
+}
+s32 main() { return 0; }

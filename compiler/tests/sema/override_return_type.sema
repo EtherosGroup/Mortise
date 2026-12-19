@@ -1,0 +1,3 @@
+sema error: line 3 col 38: override of 'I::m' has a different return type
+sema error: line 5 col 20: method 'f' overrides an inherited method with a different return type
+semantic check failed: 2 error(s)

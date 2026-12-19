@@ -1,0 +1,22 @@
+/* 实参只求值一次：重载解析先求值实参的静态类型，但**不能求值两遍**
+ * （x++ 传给有多个候选的重载 → x 只加一次） */
+class C {
+    s32 f(s32 x) { return x; }
+    s32 f(s64 x) { return (s32)x + 100; }
+    s32 f(char c) { return 200; }
+}
+s32 main() {
+    C c = new C();
+    s32 x = 0;
+    s32 r = c.f(x++);              /* 精确 s32 → 0 */
+    if (x != 1) return 101;        /* 求值两次的话 x == 2 */
+    if (r != 0) return 102;
+    s32 y = 5;
+    s32 r2 = c.f(y++);             /* 精确 s32 → 5 */
+    if (y != 6) return 103;
+    if (r2 != 5) return 104;
+    char ch = 'a';
+    s32 r3 = c.f(ch);              /* char 重载 → 200 */
+    if (r3 != 200) return 105;
+    return 0;
+}

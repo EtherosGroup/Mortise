@@ -1,0 +1,9 @@
+/* **直接依赖**库：导出自己的 Dup（与传递依赖的 Dup 同名，但它是派生库的真正父类） */
+package demo.lib;
+library namespace ambB;
+import demo.lib.ambA::*;
+
+public class Dup {
+    public s32 b;
+    public Dup() { this.b = 2; }
+}

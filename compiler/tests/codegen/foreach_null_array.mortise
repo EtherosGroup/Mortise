@@ -1,0 +1,22 @@
+/* 空 / null 数组的 foreach：必须直接跳过循环体
+ * 复核文档实测：此前在判空**之前**读长度头 [base-8] → 空指针解引用 SIGSEGV（139） */
+class Box { public s32[] xs; public Box(s32[] a) { this.xs = a; } }
+s32 main() {
+    s32 n = 0;
+    s32[] empty = new s32[0];
+    foreach (s32 x in empty) { n = n + 1; }
+    if (n != 0) return 1;
+    s32[] nul = null;
+    foreach (s32 x in nul) { n = n + 1; }
+    if (n != 0) return 2;
+    Box b = new Box(new s32[0]);                 /* 字段里的空数组 */
+    foreach (s32 y in b.xs) { n = n + 1; }
+    if (n != 0) return 3;
+    s32 i = 0;
+    while (i < 20000) {                          /* 每轮空数组遍历不泄漏 */
+        s32[] e2 = new s32[0];
+        foreach (s32 z in e2) { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}

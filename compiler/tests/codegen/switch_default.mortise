@@ -1,0 +1,10 @@
+s32 main(char** args) {
+    s32 x = 9;
+    s32 r = 0;
+    switch (x) {
+        case 1: r = 10; break;
+        case 2: r = 20; break;
+        default: r = 99;
+    }
+    return r;
+}

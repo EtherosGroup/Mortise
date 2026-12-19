@@ -1,0 +1,2 @@
+sema error: line 2 col 54: cannot borrow 'a': already mutably borrowed
+semantic check failed: 1 error(s)

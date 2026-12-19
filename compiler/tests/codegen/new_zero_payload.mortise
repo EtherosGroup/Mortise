@@ -1,0 +1,26 @@
+/* `new` 分配的对象必须把**字段区清零**：`__alloc` 复用的块里残留上一任对象的字段值，
+ * 残留的非零指针会让复制类型字段的「槽为 0 才分配」判断失效（字段指向已释放的块）
+ * 这里用同尺寸的 Dirty 块反复复用，再分配 Clean 检查未赋值字段是否为 0 */
+class Dirty {
+    public s32 a;
+    public s32 b;
+    public Dirty(s32 x, s32 y) { this.a = x; this.b = y; }
+}
+class Clean {
+    public s32 a;
+    public s32 b;      /* 构造器不赋值：必须为 0 */
+    public Clean(s32 x) { this.a = x; }
+}
+
+s32 main() {
+    s32 i = 0;
+    while (i < 1000) {
+        Dirty d = new Dirty(1, 1000000000);
+        if (d.b != 1000000000) return 8;
+        i = i + 1;
+    }
+    Clean c = new Clean(5);
+    if (c.a != 5) return 6;
+    if (c.b != 0) return 7;      /* 未清零 → 残留 Dirty 的值 */
+    return 0;
+}

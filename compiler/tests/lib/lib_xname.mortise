@@ -1,0 +1,12 @@
+/* 库单元：导出泛型类 Box<T>，并显式补充 Box<s32> 实例（与消费方自有的 Box<T> 同名）
+ * 实例键若只按「源码名 + 实参」，消费方会把库实例当成自己的类特化 */
+package demo.xl;
+library namespace xllib;
+
+public class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public s32 libOnly() { return 100; }
+}
+
+instance Box<s32>;

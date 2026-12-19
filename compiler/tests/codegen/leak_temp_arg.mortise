@@ -1,0 +1,21 @@
+/* 返回堆数组的调用**直接作数组实参**：codegen 在调用返回后释放该临时块
+ * 修前该写法被 sema 守卫直接拒绝（要先绑定变量）；放宽后既要能编译、也要在
+ * `--check-leaks` 下 0 泄漏 */
+package leaktemp;
+
+s32[] mk(s32 n) {
+    s32[] a = new s32[n];
+    s32 i = 0;
+    while (i < n) { a[i] = i + 1; i = i + 1; }
+    return a;
+}
+
+s32 sum(s32[] a) {
+    s32 s = 0;
+    foreach (s32 v in a) { s = s + v; }
+    return s;
+}
+
+s32 main() {
+    return sum(mk(4));      /* 1+2+3+4 = 10 */
+}

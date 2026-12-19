@@ -1,0 +1,31 @@
+/* gen_expr 余下的浮点族（修好 expr_float_width 缺 OP_STAR 之后再试）：
+ *   3114  f64 **裸字段名**读（f32 那行已亮）
+ *   3184-3187  `*p = v` 且指针元素类型为浮点（dst 提示 + xmm 存回）
+ *   3229-3231  赋值形态的浮点 - / * /（左侧是字段左值） */
+class FB2 {
+    public f64 d;
+    public f32 f;
+    FB2(s32 a) { this.d = a; this.f = a; }
+    f64 bareD() { return d; }
+    void ops(f64 y) {
+        /* 关键：这段码生属于**复合赋值**（`a->op != OP_ASSIGN` 之后），
+         * 普通赋值 `this.d = this.d - y;` 到不了 → 必须写 -= *= /= */
+        this.d -= y;
+        this.d *= y;
+        this.d /= y;
+    }
+}
+s32 main(char** args) {
+    FB2 b = new FB2(8);
+    b.ops(2.0);
+    f64 v = 0.0;
+    f64* p = &v;
+    *p = 2.5;
+    f32 w = 1.5;
+    f32* q = &w;
+    f32 r = *q;
+    f32 h = 3.5;
+    f64 wide = (f64)h;        /* 浮点→浮点 cast：f32 → f64（cvtss2sd） */
+    f32 narrow = (f32)wide;   /* f64 → f32（cvtsd2ss） */
+    return (s32)b.bareD() + (s32)v + (s32)r + (s32)wide + (s32)narrow - 6;
+}

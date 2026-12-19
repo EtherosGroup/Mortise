@@ -1,0 +1,2 @@
+sema error: line 1 col 7: extern declaration of function 'foo' conflicts with its definition in this unit (remove one of them)
+semantic check failed: 1 error(s)

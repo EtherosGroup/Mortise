@@ -1,0 +1,6 @@
+/* 越界读 → __bounds_fail（退出码 134） */
+s32 main() {
+    s32[] a = new s32[3];
+    a[0] = 1;
+    return a[5];
+}

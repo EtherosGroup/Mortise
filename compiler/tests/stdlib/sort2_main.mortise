@@ -1,0 +1,30 @@
+/* mortise.util.sort：f64 / f32 排序与查找（两条代码路径） */
+package demo.sort2;
+
+import mortise.util.sort::*;
+
+s32 main() {
+    f64[] a = new f64[5];
+    a[0] = 3.5; a[1] = -1.5; a[2] = 2.5; a[3] = 0.0; a[4] = 10.25;
+    if (isSortedF64(a)) return 1;
+    sortF64(a);
+    if (!isSortedF64(a)) return 2;
+    if (a[0] != -1.5 || a[2] != 2.5 || a[4] != 10.25) return 3;
+    if (binarySearchF64(a, 2.5) != 2) return 4;
+    if (binarySearchF64(a, 99.0) != -1) return 5;
+    if (minF64(a) != -1.5 || maxF64(a) != 10.25) return 6;
+    sortF64Desc(a);
+    if (a[0] != 10.25 || a[4] != -1.5) return 7;
+
+    f32[] b = new f32[3];
+    b[0] = (f32)3.5; b[1] = (f32)-1.5; b[2] = (f32)2.5;
+    sortF32(b);
+    if (!isSortedF32(b)) return 8;
+    if (b[0] != (f32)-1.5 || b[2] != (f32)3.5) return 9;
+
+    f64[] one = new f64[1];
+    one[0] = 7.0;
+    sortF64(one);
+    if (one[0] != 7.0 || minF64(one) != 7.0 || maxF64(one) != 7.0) return 10;
+    return 0;
+}

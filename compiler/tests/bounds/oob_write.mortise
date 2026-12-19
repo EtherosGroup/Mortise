@@ -1,0 +1,6 @@
+/* 越界写 → __bounds_fail */
+s32 main() {
+    s32[] a = new s32[3];
+    a[3] = 7;
+    return 0;
+}

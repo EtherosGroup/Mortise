@@ -1,0 +1,5 @@
+/* 见 overload_toplevel_a.mortise：不同参数签名 → 合法重载（不再是重复声明） */
+package p;
+namespace n;
+
+s32 g(s64 x) { return (s32)x + 2; }

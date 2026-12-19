@@ -1,0 +1,2 @@
+sema error: line 7 col 7: duplicate declaration of class 'Dup' in namespace 'alpha'
+semantic check failed: 1 error(s)

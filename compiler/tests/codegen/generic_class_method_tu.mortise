@@ -1,0 +1,32 @@
+/* 泛型类的泛型方法：T 与 U 同时使用
+ *  - 推断与 turbofish 两条路径
+ *  - 同一实例在多个调用点复用（只发射一份）
+ *  - 跨具体化实例（Box<s32> / Box<s64>）各单态化一份 */
+package cg;
+
+class Box<T> {
+    self T v;
+
+    public Box(T v) { this.v = v; }
+    public T get() { return this.v; }
+
+    /* T 与 U 同时出现在签名里 */
+    public T firstOr<U>(U x, T y) { return y; }
+    /* T 与 U 同时出现在体内 */
+    public U pickSecond<U>(U x, T y) { if (this.v == y) return x; return x; }
+}
+
+s32 main() {
+    Box<s32> a = new Box<s32>(7);
+    Box<s64> b = new Box<s64>(8);
+
+    s32 x = a.pickSecond(30, 7);                /* 推断：U = s32 */
+    s64 y = a.pickSecond::<s64>(40, 7);         /* turbofish：U = s64 */
+    s32 z = a.pickSecond(20, 7);                /* 同一实例复用 */
+    s64 w = b.pickSecond::<s64>(10, 8);         /* 跨具体化实例：Box<s64> 单独一份 */
+
+    s32 t = a.firstOr::<s64>(1, 5);             /* 返回 T */
+    s64 u = b.firstOr::<s32>(2, 6);
+
+    return x + z + t + (s32)(y + w + u);
+}

@@ -1,0 +1,4 @@
+sema error: line 3 col 4: cannot assign to 'final' variable 'y' (drop 'final' or assign at its declaration — 规范 3.7)
+sema error: line 4 col 4: cannot assign to 'final' variable 'y' (drop 'final' or assign at its declaration — 规范 3.7)
+sema error: line 5 col 4: cannot assign to 'final' variable 'y' (drop 'final' or assign at its declaration — 规范 3.7)
+semantic check failed: 3 error(s)

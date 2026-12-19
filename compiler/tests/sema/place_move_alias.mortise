@@ -1,0 +1,8 @@
+class Pt { self s32 x; Pt(s32 v) { this.x = v; } }
+void take(Pt p) { }
+void f() {
+    Pt[] es = new Pt[2];
+    foreach (Pt e in es) {
+        take(e);
+    }
+}

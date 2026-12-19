@@ -1,0 +1,37 @@
+/* 规范 9.2：`T require X` 上界约束下，可以经类型参数访问 X 的成员（此前报 `'T' is not a class`）
+ * 实现要点：① sema 成员解析在找不到类时回退到类型参数的**上界**
+ * ② codegen 调用发射同理 —— 泛型模板体也会被发射（真正跑的是特化副本），
+ *    不按上界解析会拼出 `T_speak` → 汇编期 undefined symbol */
+class Animal {
+    public s32 legs;
+    public Animal(s32 n) { this.legs = n; }
+    public s32 speak() { return this.legs * 10; }
+}
+
+class Box<T require Animal> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public s32 sound() { return this.v.speak() + this.v.legs; }    /* 类上界：方法 + 字段 */
+}
+
+interface Shape { s32 area(); }
+
+class Sq implements Shape {
+    self s32 w;
+    public Sq(s32 x) { this.w = x; }
+    public override Shape::area s32 area() { return this.w * this.w; }
+}
+
+class Wrap<T require Shape> {
+    public T v;
+    public Wrap(T x) { this.v = x; }
+    public s32 calc() { return this.v.area() + 1; }               /* 接口上界：走虚表分派 */
+}
+
+s32 main() {
+    Box<Animal> b = new Box<Animal>(new Animal(4));
+    if (b.sound() != 44) return 1;          /* 40 + 4 */
+    Wrap<Sq> w = new Wrap<Sq>(new Sq(3));
+    if (w.calc() != 10) return 2;           /* 9 + 1 */
+    return 7;
+}

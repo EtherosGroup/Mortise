@@ -1,0 +1,20 @@
+/* mortise.lang.system 类型化环境变量：getenvInt / getenvBool（缺省/非法回退） */
+package demo.env2;
+
+import mortise.lang.system::*;
+
+s32 main() {
+    /* 未设置 → 默认值 */
+    if (getenvInt("MORTISE_NO_SUCH_ENV_XYZ", 7) != 7) return 1;
+    if (getenvBool("MORTISE_NO_SUCH_ENV_XYZ", true) != true) return 2;
+    if (getenvBool("MORTISE_NO_SUCH_ENV_XYZ", false) != false) return 3;
+
+    /* PATH 一般存在但非十进制 → 回退默认值 */
+    if (getenvInt("PATH", -5) != -5) return 4;
+    /* 布尔解析对非关键字内容回退默认值 */
+    if (getenvBool("PATH", true) != true) return 5;
+
+    /* 名字大小写敏感 */
+    if (getenvInt("mortise_no_such_env_xyz", 9) != 9) return 6;
+    return 0;
+}

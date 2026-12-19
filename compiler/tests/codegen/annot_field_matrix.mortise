@@ -1,0 +1,39 @@
+/* 生成矩阵：类级 `@Getter` 对**五种字段**（public / 无修饰 / private / self /
+ * final）都生成 getter；`@Setter` 只生成非 final 字段的 setter；`@Data` 两者都有
+ * （final 字段的 setter 不存在 —— 负例见 tests/sema/annot_setter_final.mortise） */
+package doc.cg;
+import mortise.util.annotation.data::Getter;
+import mortise.util.annotation.data::Setter;
+import mortise.util.annotation.data::Data;
+
+@Getter class G {
+    public s32 pub_;
+    s32 plain_;
+    private s32 priv_;
+    self s32 slf_;
+    public final s32 fn_ = 5;
+    public G() { this.pub_ = 1; this.plain_ = 2; this.priv_ = 3; this.slf_ = 4; }
+}
+
+@Setter class S {
+    public s32 v;
+    public final s32 f = 7;
+    public S(s32 x) { this.v = x; }
+}
+
+@Data class D2 {
+    public s32 v;
+    public D2(s32 x) { this.v = x; }
+}
+
+s32 main() {
+    G g = new G();
+    s32 a = g.getPub_() + g.getPlain_() + g.getPriv_() + g.getSlf_() + g.getFn_(); /* 1+2+3+4+5=15 */
+    S s = new S(10);
+    s.setV(20);
+    s32 b = s.v + s.f;        /* 20 + 7 = 27 */
+    D2 d = new D2(1);
+    d.setV(30);
+    s32 c = d.getV();         /* 30 */
+    return a + b + c;         /* 72 */
+}

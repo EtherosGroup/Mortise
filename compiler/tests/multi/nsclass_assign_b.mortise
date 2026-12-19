@@ -1,0 +1,8 @@
+/* 见 nsclass_assign_a.mortise */
+package demo;
+namespace beta;
+
+public class Item {
+    public s32 pad;
+    public Item(s32 x) { this.pad = x * 100; }
+}

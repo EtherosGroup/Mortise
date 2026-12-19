@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建并发布
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装系统测试依赖（gdb：-g 行号断点用例需要）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gdb
+
+      - name: 构建 mortisec
+        working-directory: compiler
+        run: make -j"$(nproc)"
+
+      - name: 发布前全量测试
+        working-directory: compiler
+        run: make test
+
+      - name: 打包
+        run: |
+          set -euo pipefail
+          ./compiler/build/mortisec version
+          mkdir -p dist/stdlib
+          cp compiler/build/mortisec dist/
+          cp -R stdlib/mortise dist/stdlib/mortise
+          cp compiler/README.md dist/README-compiler.md
+          cp stdlib/README.md dist/README-stdlib.md
+          cp mortise-spec.md dist/
+          cp LICENSE NOTICE dist/
+          tar -czf "mortisec-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
+          mv "mortisec-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" dist/
+          (
+            cd dist
+            {
+              sha256sum mortisec "./mortisec-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" ./NOTICE ./LICENSE ./README-compiler.md ./README-stdlib.md ./mortise-spec.md
+              find stdlib -type f -print0 | sort -z | xargs -0 sha256sum
+            } > SHA256SUMS
+          )
+          ls -la dist
+
+      - name: 创建/更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes \
+              dist/*.tar.gz dist/SHA256SUMS
+          fi

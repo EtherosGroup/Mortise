@@ -1,0 +1,16 @@
+/* 消费方：应用类继承库类，**覆写** get() 并**新增重载** calc(s32, s32)（不同的签名 = 新虚表槽）
+ * 经基类引用分派 10，k.get() 10，calc(1) 6，calc(1, 2) 8 → exit 34 */
+package demo.app;
+import demo.ovl.ovlbase::*;
+
+class Kid extends Base {
+    public Kid(s32 start) { super(start); }
+    public s32 get() { return this.n * 2; }
+    public s32 calc(s32 x, s32 y) { return this.n + x + y; }
+}
+
+s32 main() {
+    Kid k = new Kid(5);
+    Base& b = k;
+    return b.get() + k.get() + k.calc(1) + k.calc(1, 2);
+}

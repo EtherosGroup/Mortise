@@ -1,0 +1,21 @@
+/* 库：导出签名里含**带类实参的泛型实例** `Holder<Base>`
+ * 元数据中的实例类型名必须与发射的类名同一键（类实参用类身份），
+ * 导入方解析不到、类型检查被 error type 短路 */
+package demo.lib;
+library namespace gmeta;
+
+public class Base {
+    public s32 x;
+    public Base(s32 v) { this.x = v; }
+    public s32 get() { return this.x; }
+}
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+
+instance Holder<Base>;
+
+public Holder<Base> make(s32 x) { return new Holder<Base>(new Base(x)); }
+public s32 unwrap(Holder<Base> h) { return h.v.get(); }

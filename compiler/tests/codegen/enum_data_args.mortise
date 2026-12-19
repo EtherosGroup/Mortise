@@ -1,0 +1,13 @@
+/* 枚举关联数据**实参**的传递路径（gen_program 的 __enum_init 参数编排）：
+ * 浮点实参走 xmm + 栈、字符/布尔/负整数实参走整型路径
+ * 既有用例的关联数据只有普通正整数，故这些分支从未执行 */
+enum E {
+    self f64 f;
+    self char ch;
+    self bool b;
+    self s32 n;
+    E(f64 a, char c, bool d, s32 e) { this.f = a; this.ch = c; this.b = d; this.n = e; }
+    Plain = 0,
+    Rich(1.5, 'x', true, -7)
+}
+s32 main(char** args) { return 0; }

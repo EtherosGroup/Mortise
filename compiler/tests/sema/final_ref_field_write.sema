@@ -1,0 +1,2 @@
+sema error: line 3 col 56: cannot assign through 'final' reference 'r' (read-only borrow)
+semantic check failed: 1 error(s)

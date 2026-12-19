@@ -1,0 +1,19 @@
+/* mortise.lang.system：getpid / now / nowMs / sleep（包装宿主调试内建；两条代码路径） */
+package demo.os;
+
+import mortise.lang.system::*;
+
+s32 main() {
+    if (getpid() <= 0) return 1;
+    s64 t0 = now();
+    if (t0 < 1000000000) return 2;              /* 2001 年之后 */
+    s64 m0 = nowMs();
+    if (m0 < 1000000000000) return 3;           /* 2001 年之后（毫秒） */
+    sleep(5);
+    s64 m1 = nowMs();
+    if (m1 < m0) return 4;
+    if (now() < t0) return 5;
+    sleep(0);                                   /* 非正数直接返回 */
+    sleep(-3);
+    return 0;
+}

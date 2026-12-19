@@ -1,0 +1,8 @@
+/* 第二次取可变借用（可变借用必须独占） */
+class Box { public s32 v; }
+s32 main() {
+    Box a = new Box();
+    Box& m1 = a;
+    Box& m2 = a;
+    return 0;
+}

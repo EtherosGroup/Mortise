@@ -1,0 +1,332 @@
+/*
+ * mortise.util.heap —— 二叉堆优先队列（实现扩展；规范未定义该库）
+ *
+ * IntHeap：s32 小根/大根堆（构造时 maxFirst 选择），数组存储、按需倍增
+ * pop 空堆返回 0；需要区分空堆请用 tryPop；语言没有泛型值类型约束，故先提供 s32 版本
+ */
+
+package mortise.util;
+
+library namespace heap;
+
+public class IntHeap {
+    self s32[] data;
+    self usize count;
+    self bool maxFirst;
+
+    public IntHeap(usize cap) {
+        if (cap < 1) cap = 1;
+        this.data = new s32[cap];
+        this.count = 0;
+        this.maxFirst = false;
+    }
+
+    public IntHeap(usize cap, bool maxFirst) {
+        if (cap < 1) cap = 1;
+        this.data = new s32[cap];
+        this.count = 0;
+        this.maxFirst = maxFirst;
+    }
+
+    public usize size() { return this.count; }
+    public bool isEmpty() { return this.count == 0; }
+    public usize capacity() {
+        usize n = 0;
+        foreach (s32 x in this.data) { n = n + 1; }
+        return n;
+    }
+
+    public void clear() { this.count = 0; }
+
+    private bool before(s32 x, s32 y) {
+        if (this.maxFirst) return x > y;
+        return x < y;
+    }
+
+    private void ensure(usize need) {
+        usize oldCap = 0;
+        foreach (s32 x in this.data) { oldCap = oldCap + 1; }
+        if (need <= oldCap) return;
+        usize cap = oldCap * 2;
+        if (cap < need) cap = need;
+        s32[] nd = new s32[cap];
+        usize i = 0;
+        while (i < this.count) {
+            nd[i] = this.data[i];
+            i = i + 1;
+        }
+        this.data = nd;
+    }
+
+    private void siftUp(usize i) {
+        while (i > 0) {
+            usize p = (i - 1) / 2;
+            if (!this.before(this.data[i], this.data[p])) return;
+            s32 t = this.data[i];
+            this.data[i] = this.data[p];
+            this.data[p] = t;
+            i = p;
+        }
+    }
+
+    private void siftDown(usize i) {
+        while (true) {
+            usize l = i * 2 + 1;
+            usize r = l + 1;
+            usize best = i;
+            if (l < this.count && this.before(this.data[l], this.data[best])) best = l;
+            if (r < this.count && this.before(this.data[r], this.data[best])) best = r;
+            if (best == i) return;
+            s32 t = this.data[i];
+            this.data[i] = this.data[best];
+            this.data[best] = t;
+            i = best;
+        }
+    }
+
+    public void push(s32 v) {
+        this.ensure(this.count + 1);
+        this.data[this.count] = v;
+        this.count = this.count + 1;
+        this.siftUp(this.count - 1);
+    }
+
+    public s32 peek() {
+        if (this.count == 0) return 0;
+        return this.data[0];
+    }
+
+    public bool tryPop(s32* out) {
+        if (this.count == 0) return false;
+        *out = this.data[0];
+        this.count = this.count - 1;
+        if (this.count > 0) {
+            this.data[0] = this.data[this.count];
+            this.siftDown(0);
+        }
+        return true;
+    }
+
+    /* 空堆返回 0；需要判断空堆用 tryPop */
+    public s32 pop() {
+        s32 v = 0;
+        this.tryPop(&v);
+        return v;
+    }
+}
+
+/* ---------- s64 版本 ---------- */
+
+public class Int64Heap {
+    self s64[] data;
+    self usize count;
+    self bool maxFirst;
+
+    public Int64Heap(usize cap) {
+        if (cap < 1) cap = 1;
+        this.data = new s64[cap];
+        this.count = 0;
+        this.maxFirst = false;
+    }
+
+    public Int64Heap(usize cap, bool maxFirst) {
+        if (cap < 1) cap = 1;
+        this.data = new s64[cap];
+        this.count = 0;
+        this.maxFirst = maxFirst;
+    }
+
+    public usize size() { return this.count; }
+    public bool isEmpty() { return this.count == 0; }
+
+    public usize capacity() {
+        usize n = 0;
+        foreach (s64 x in this.data) { n = n + 1; }
+        return n;
+    }
+
+    public void clear() { this.count = 0; }
+
+    private bool before(s64 x, s64 y) {
+        if (this.maxFirst) return x > y;
+        return x < y;
+    }
+
+    private void ensure(usize need) {
+        usize oldCap = 0;
+        foreach (s64 x in this.data) { oldCap = oldCap + 1; }
+        if (need <= oldCap) return;
+        usize cap = oldCap * 2;
+        if (cap < need) cap = need;
+        s64[] nd = new s64[cap];
+        usize i = 0;
+        while (i < this.count) {
+            nd[i] = this.data[i];
+            i = i + 1;
+        }
+        this.data = nd;
+    }
+
+    private void siftUp(usize i) {
+        while (i > 0) {
+            usize p = (i - 1) / 2;
+            if (!this.before(this.data[i], this.data[p])) return;
+            s64 t = this.data[i];
+            this.data[i] = this.data[p];
+            this.data[p] = t;
+            i = p;
+        }
+    }
+
+    private void siftDown(usize i) {
+        while (true) {
+            usize l = i * 2 + 1;
+            usize r = l + 1;
+            usize best = i;
+            if (l < this.count && this.before(this.data[l], this.data[best])) best = l;
+            if (r < this.count && this.before(this.data[r], this.data[best])) best = r;
+            if (best == i) return;
+            s64 t = this.data[i];
+            this.data[i] = this.data[best];
+            this.data[best] = t;
+            i = best;
+        }
+    }
+
+    public void push(s64 v) {
+        this.ensure(this.count + 1);
+        this.data[this.count] = v;
+        this.count = this.count + 1;
+        this.siftUp(this.count - 1);
+    }
+
+    public s64 peek() {
+        if (this.count == 0) return 0;
+        return this.data[0];
+    }
+
+    public bool tryPop(s64* out) {
+        if (this.count == 0) return false;
+        *out = this.data[0];
+        this.count = this.count - 1;
+        if (this.count > 0) {
+            this.data[0] = this.data[this.count];
+            this.siftDown(0);
+        }
+        return true;
+    }
+
+    public s64 pop() {
+        s64 v = 0;
+        this.tryPop(&v);
+        return v;
+    }
+}
+
+/* ---------- f64 版本（NaN 行为未定义） ---------- */
+
+public class F64Heap {
+    self f64[] data;
+    self usize count;
+    self bool maxFirst;
+
+    public F64Heap(usize cap) {
+        if (cap < 1) cap = 1;
+        this.data = new f64[cap];
+        this.count = 0;
+        this.maxFirst = false;
+    }
+
+    public F64Heap(usize cap, bool maxFirst) {
+        if (cap < 1) cap = 1;
+        this.data = new f64[cap];
+        this.count = 0;
+        this.maxFirst = maxFirst;
+    }
+
+    public usize size() { return this.count; }
+    public bool isEmpty() { return this.count == 0; }
+
+    public usize capacity() {
+        usize n = 0;
+        foreach (f64 x in this.data) { n = n + 1; }
+        return n;
+    }
+
+    public void clear() { this.count = 0; }
+
+    private bool before(f64 x, f64 y) {
+        if (this.maxFirst) return x > y;
+        return x < y;
+    }
+
+    private void ensure(usize need) {
+        usize oldCap = 0;
+        foreach (f64 x in this.data) { oldCap = oldCap + 1; }
+        if (need <= oldCap) return;
+        usize cap = oldCap * 2;
+        if (cap < need) cap = need;
+        f64[] nd = new f64[cap];
+        usize i = 0;
+        while (i < this.count) {
+            nd[i] = this.data[i];
+            i = i + 1;
+        }
+        this.data = nd;
+    }
+
+    private void siftUp(usize i) {
+        while (i > 0) {
+            usize p = (i - 1) / 2;
+            if (!this.before(this.data[i], this.data[p])) return;
+            f64 t = this.data[i];
+            this.data[i] = this.data[p];
+            this.data[p] = t;
+            i = p;
+        }
+    }
+
+    private void siftDown(usize i) {
+        while (true) {
+            usize l = i * 2 + 1;
+            usize r = l + 1;
+            usize best = i;
+            if (l < this.count && this.before(this.data[l], this.data[best])) best = l;
+            if (r < this.count && this.before(this.data[r], this.data[best])) best = r;
+            if (best == i) return;
+            f64 t = this.data[i];
+            this.data[i] = this.data[best];
+            this.data[best] = t;
+            i = best;
+        }
+    }
+
+    public void push(f64 v) {
+        this.ensure(this.count + 1);
+        this.data[this.count] = v;
+        this.count = this.count + 1;
+        this.siftUp(this.count - 1);
+    }
+
+    public f64 peek() {
+        if (this.count == 0) return 0.0;
+        return this.data[0];
+    }
+
+    public bool tryPop(f64* out) {
+        if (this.count == 0) return false;
+        *out = this.data[0];
+        this.count = this.count - 1;
+        if (this.count > 0) {
+            this.data[0] = this.data[this.count];
+            this.siftDown(0);
+        }
+        return true;
+    }
+
+    public f64 pop() {
+        f64 v = 0.0;
+        this.tryPop(&v);
+        return v;
+    }
+}

@@ -1,0 +1,64 @@
+/* mortise.util.bitset：set/get/clear/flip、增长、cardinality/length/nextSetBit、逻辑运算 */
+import mortise.util.bitset::*;
+
+s32 main() {
+    BitSet a = new BitSet(10);
+    if (a.size() < 64) return 1;
+    if (!a.isEmpty() || a.length() != 0) return 2;
+    if (a.nextSetBit(0) != -1) return 3;
+
+    a.set(0);
+    a.set(63);
+    a.set(64);
+    a.set(129);
+    if (!a.get(0) || !a.get(63) || !a.get(64) || !a.get(129)) return 4;
+    if (a.get(65)) return 5;
+    if (a.cardinality() != 4) return 6;
+    if (a.length() != 130) return 7;
+    if (a.nextSetBit(0) != 0) return 8;
+    if (a.nextSetBit(1) != 63) return 9;
+    if (a.nextSetBit(64) != 64) return 10;
+    if (a.nextSetBit(65) != 129) return 11;
+    if (a.nextSetBit(130) != -1) return 12;
+
+    a.clear(63);
+    if (a.get(63)) return 13;
+    a.flip(63);
+    if (!a.get(63)) return 14;
+    a.flip(63);
+    if (a.get(63)) return 15;
+
+    BitSet b = new BitSet(200);
+    b.set(0);
+    b.set(1);
+    b.set(129);
+    BitSet c = new BitSet(200);
+    c.set(0);
+    c.set(129);
+    if (!c.equals(c)) return 16;
+
+    BitSet d = new BitSet(200);
+    d.set(0);
+    d.set(1);
+    d.or(b);
+    if (d.cardinality() != 3) return 17;
+
+    d.and(b);
+    if (!d.equals(b)) return 18;
+
+    d.xor(b);
+    if (!d.isEmpty()) return 19;
+
+    d.set(0);
+    d.set(1);
+    d.andNot(b);
+    if (d.get(0) || d.get(1)) return 20;
+
+    d.clearAll();
+    if (!d.isEmpty()) return 21;
+
+    BitSet e = new BitSet();
+    e.set(5);
+    if (e.nextSetBit(0) != 5) return 22;
+    return 0;
+}

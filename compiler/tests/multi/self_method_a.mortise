@@ -1,0 +1,7 @@
+package demo.selfcheck;
+namespace selfcheck;
+public class Holder {
+    self s32 local;
+    public Holder(s32 v) { this.local = v; }
+    self s32 hidden() { return this.local; }
+}

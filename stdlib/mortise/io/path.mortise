@@ -1,0 +1,184 @@
+/*
+ * mortise.io.path —— 路径字符串工具（POSIX 风格、与 mortise.io.fs 配套）
+ *
+ * 纯字符串运算、不访问文件系统；返回的 char[] 都是**新堆数组**（调用方拥有），
+ * 输入参数只借用、不会被修改；常量结果（"." / "/" / ""）也返回**堆数组副本**
+ * （统一所有 return 分支的堆所有权；「部分分支字面量视图、部分堆数组」的函数
+ *  无法在调用方判定所有权 ⇒ 堆分支泄漏，见 docs/06）
+ */
+package mortise.io;
+library namespace path;
+
+private s32 plen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private char[] copyRange(char[] s, s32 start, s32 n) {
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = s[start + i]; i = i + 1; }
+    return out;
+}
+
+public bool isAbsolute(char[] p) {
+    s32 n = plen(p);
+    return n > 0 && p[0] == '/';
+}
+
+public bool endsWithSlash(char[] p) {
+    s32 n = plen(p);
+    return n > 0 && p[n - 1] == '/';
+}
+
+/* 拼接两个路径：b 为绝对路径时直接返回 b；自动处理重复 '/' */
+public char[] join(char[] a, char[] b) {
+    s32 la = plen(a);
+    s32 lb = plen(b);
+    if (lb == 0) return copyRange(a, 0, la);
+    if (isAbsolute(b)) return copyRange(b, 0, lb);
+    if (la == 0) return copyRange(b, 0, lb);
+    bool at = a[la - 1] == '/';
+    bool bh = b[0] == '/';
+    s32 n = la + lb + (at || bh ? 0 : 1);
+    char[] out = new char[n];
+    s32 k = 0;
+    s32 i = 0;
+    while (i < la) { out[k] = a[i]; k = k + 1; i = i + 1; }
+    if (!at && !bh) { out[k] = '/'; k = k + 1; }
+    i = (at && bh) ? 1 : 0;
+    while (i < lb) { out[k] = b[i]; k = k + 1; i = i + 1; }
+    return out;
+}
+
+/* 目录部分：`a/b` → `a`、`/a` → `/`、`a` → `.`、`a//b` → `a`、`a/` → `.` */
+public char[] dirname(char[] p) {
+    s32 n = plen(p);
+    if (n == 0) return copyRange(".", 0, 1);
+    s32 end = n;
+    while (end > 1 && p[end - 1] == '/') end = end - 1;
+    if (end == 1 && p[0] == '/') return copyRange("/", 0, 1);
+    s32 i = end - 1;
+    while (i >= 0 && p[i] != '/') i = i - 1;
+    if (i < 0) return copyRange(".", 0, 1);
+    s32 dend = i;
+    while (dend > 1 && p[dend - 1] == '/') dend = dend - 1;
+    if (dend == 0) return copyRange("/", 0, 1);
+    return copyRange(p, 0, dend);
+}
+
+/* 最后一段：`a/b` → `b`、`a/b/` → `b`、`/` → `/`、空 → `""` */
+public char[] basename(char[] p) {
+    s32 n = plen(p);
+    if (n == 0) return copyRange("", 0, 0);
+    s32 end = n;
+    while (end > 1 && p[end - 1] == '/') end = end - 1;
+    if (end == 1 && p[0] == '/') return copyRange("/", 0, 1);
+    s32 i = end - 1;
+    while (i >= 0 && p[i] != '/') i = i - 1;
+    s32 start = i + 1;
+    if (start >= end) return copyRange("", 0, 0);
+    return copyRange(p, start, end - start);
+}
+
+/* 扩展名（含点）：`a/b.txt` → `.txt`；`a/b` / `.hidden` → `""` */
+public char[] extension(char[] p) {
+    char[] b = basename(p);
+    s32 n = plen(b);
+    s32 i = n - 1;
+    while (i >= 0 && b[i] != '.') i = i - 1;
+    if (i <= 0) return copyRange("", 0, 0);
+    return copyRange(b, i, n - i);
+}
+
+/* 去掉扩展名后的 basename：`a/b.txt` → `b`；`a/b` → `b` */
+public char[] stem(char[] p) {
+    char[] b = basename(p);
+    s32 n = plen(b);
+    s32 i = n - 1;
+    while (i >= 0 && b[i] != '.') i = i - 1;
+    if (i <= 0) return copyRange(b, 0, n);
+    return copyRange(b, 0, i);
+}
+
+/* 去掉扩展名（保留目录部分）：`a/b.txt` → `a/b`；无扩展名 / `.hidden` 原样返回
+ * 返回新建堆数组（无扩展名时也是副本，调用方拥有） */
+public char[] stripExtension(char[] p) {
+    char[] e = extension(p);
+    s32 ne = plen(e);
+    s32 n = plen(p);
+    if (ne == 0) return copyRange(p, 0, n);
+    return copyRange(p, 0, n - ne);
+}
+
+/* 替换/追加扩展名：`a/b.txt` + `.md` → `a/b.md`；`a/b` + `tar.gz` → `a/b.tar.gz`
+ * 扩展名以 '.' 开头时原样使用；自动补 '.'；ext 为空 = 去掉扩展名；返回新建堆数组 */
+public char[] withExtension(char[] p, char[] ext) {
+    char[] base = stripExtension(p);
+    s32 nb = plen(base);
+    s32 ne = plen(ext);
+    bool hasDot = ne > 0 && ext[0] == '.';
+    s32 n = nb + ne + (ne > 0 && !hasDot ? 1 : 0);
+    char[] out = new char[n];
+    s32 k = 0;
+    s32 i = 0;
+    while (i < nb) { out[k] = base[i]; k = k + 1; i = i + 1; }
+    if (ne > 0 && !hasDot) { out[k] = '.'; k = k + 1; }
+    i = 0;
+    while (i < ne) { out[k] = ext[i]; k = k + 1; i = i + 1; }
+    return out;
+}
+
+/* 词法规范化：折叠 `//`、去掉 `.`、消解 `..`（不访问文件系统、不解析符号链接）
+ * `""` → `.`、`/` → `/`、相对路径里无法消解的 `..` 保留在最前 */
+public char[] normalize(char[] p) {
+    s32 n = plen(p);
+    if (n == 0) return copyRange(".", 0, 1);
+    bool abs = p[0] == '/';
+    char[] buf = new char[n + 2];
+    s32[] starts = new s32[n + 2];
+    s32 outn = 0;
+    s32 depth = 0;
+    if (abs) { buf[0] = '/'; outn = 1; }
+    s32 i = 0;
+    while (i < n) {
+        while (i < n && p[i] == '/') i = i + 1;
+        s32 start = i;
+        while (i < n && p[i] != '/') i = i + 1;
+        s32 seglen = i - start;
+        if (seglen == 0) break;
+        if (seglen == 1 && p[start] == '.') continue;
+        if (seglen == 2 && p[start] == '.' && p[start + 1] == '.') {
+            bool pop = false;
+            if (depth > 0) {
+                s32 ls = starts[depth - 1];
+                s32 ll = outn - ls;
+                bool lastIsDotDot = (ll == 2 && buf[ls] == '.' && buf[ls + 1] == '.');
+                if (!lastIsDotDot) pop = true;
+            }
+            if (pop) {
+                depth = depth - 1;
+                outn = starts[depth];
+                /* 去掉消解后残留的末尾 '/'（根目录的 '/' 保留：outn > 1 才裁） */
+                while (outn > 1 && buf[outn - 1] == '/') outn = outn - 1;
+            } else {
+                /* 绝对路径根上的 `..` 仍是根（POSIX：`/..` = `/`） */
+                if (abs && depth == 0) continue;
+                if (outn > 0 && buf[outn - 1] != '/') { buf[outn] = '/'; outn = outn + 1; }
+                starts[depth] = outn;
+                buf[outn] = '.'; buf[outn + 1] = '.'; outn = outn + 2;
+                depth = depth + 1;
+            }
+            continue;
+        }
+        if (outn > 0 && buf[outn - 1] != '/') { buf[outn] = '/'; outn = outn + 1; }
+        starts[depth] = outn;
+        s32 k = 0;
+        while (k < seglen) { buf[outn] = p[start + k]; outn = outn + 1; k = k + 1; }
+        depth = depth + 1;
+    }
+    if (outn == 0) return copyRange(".", 0, 1);
+    if (abs && outn == 1 && buf[0] == '/') return copyRange("/", 0, 1);
+    return copyRange(buf, 0, outn);
+}

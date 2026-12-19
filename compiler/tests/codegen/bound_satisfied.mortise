@@ -1,0 +1,12 @@
+package demo.boundok;
+public interface Named { char[] name(); }
+class Person implements Named {
+    public char[] n; public s32 id;
+    public Person(s32 id) { this.n = "p"; this.id = id; }
+    override Named::name char[] name() { return this.n; }
+}
+class Holder<T require Named> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+s32 main(char** args) { Holder<Person> h = new Holder<Person>(new Person(7)); return h.v.id; }

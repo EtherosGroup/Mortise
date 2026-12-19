@@ -1,0 +1,72 @@
+/* 综合 4：泛型（多参数/嵌套/方法）、多层继承与虚分派、多接口、注解 */
+interface A { s32 a(); }
+interface B { s32 b(); }
+abstract class Base {
+    self s32 k;
+    Base(s32 kk) { this.k = kk; }
+    abstract s32 label();
+    s32 baseK() { return this.k; }
+}
+class Mid extends Base {
+    Mid(s32 kk) { super(kk); }
+    override Base::label s32 label() { return this.k + 1; }
+}
+class Leaf extends Mid implements A, B {
+    Leaf(s32 kk) { super(kk); }
+    override Base::label s32 label() { return this.k + 2; }
+    override A::a s32 a() { return 100; }
+    override B::b s32 b() { return 200; }
+}
+class Pair<T, U> {
+    self T first;
+    self U second;
+    Pair(T f, U s) { this.first = f; this.second = s; }
+    T getFirst() { return this.first; }
+    U getSecond() { return this.second; }
+}
+class Wrap<T> {
+    self T v;
+    Wrap(T x) { this.v = x; }
+    T get() { return this.v; }
+    Pair<T, s32> toPair() { return new Pair<T, s32>(this.v, 7); }
+}
+import mortise.util.annotation.data::Data;
+@Data
+class Rec {
+    self s32 id;
+    self f64 score;
+    Rec(s32 i, f64 s) { this.id = i; this.score = s; }
+}
+s32 main() {
+    Leaf l = new Leaf(5);
+    if (l.label() != 7) return 1;          /* 最派生覆写 */
+    if (l.baseK() != 5) return 2;
+    if (l.a() != 100) return 3;
+    if (l.b() != 200) return 4;
+    Base b = new Mid(9);
+    if (b.label() != 10) return 5;         /* 经基类分派到 Mid */
+    Base b2 = new Leaf(9);
+    if (b2.label() != 11) return 6;
+    A ia = new Leaf(1);
+    B ib = new Leaf(1);
+    if (ia.a() != 100) return 7;
+    if (ib.b() != 200) return 8;
+    /* 泛型 */
+    Pair<s32, f64> p = new Pair<s32, f64>(3, 4.5);
+    if (p.getFirst() != 3) return 9;
+    if (p.getSecond() != 4.5) return 10;
+    Wrap<s32> w = new Wrap<s32>(11);
+    if (w.get() != 11) return 11;
+    Pair<s32, s32> q = w.toPair();
+    if (q.getFirst() != 11) return 12;
+    if (q.getSecond() != 7) return 13;
+    /* 注解 getter/setter */
+    Rec r = new Rec(1, 2.5);
+    if (r.getId() != 1) return 14;
+    if (r.getScore() != 2.5) return 15;
+    r.setId(42);
+    r.setScore(9.5);
+    if (r.getId() != 42) return 16;
+    if (r.getScore() != 9.5) return 17;
+    return 0;
+}

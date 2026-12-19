@@ -1,0 +1,13 @@
+/* Linux 宿主调试原语：sys::getpid / sys::time / sys::sleepMs（两条代码路径） */
+package demo.syshost;
+
+s32 main() {
+    s32 pid = sys::getpid();
+    if (pid <= 0) return 1;
+    s64 t = sys::time();
+    if (t < 1000000000) return 2;        /* 2001 年之后 */
+    sys::sleepMs(5);
+    s64 t2 = sys::time();
+    if (t2 < t) return 3;
+    return 0;
+}

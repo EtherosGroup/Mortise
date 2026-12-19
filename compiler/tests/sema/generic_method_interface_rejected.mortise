@@ -1,0 +1,10 @@
+package e;
+
+/* 泛型接口里的泛型方法同样没有函数体 ⇒ 拒绝（与泛型类无关，口径不变） */
+interface Conv<T> {
+    U conv<U>(U x);
+}
+
+s32 main() {
+    return 0;
+}

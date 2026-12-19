@@ -1,0 +1,17 @@
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    ~Elem() { this.p[0] = this.p[0] + 1; }
+}
+/* 回归：定长栈数组 `new Elem[2]`（字面量长度，栈内联）持有拥有类元素，
+ * 出作用域时须逐元素析构（~dtor）再 __free 元素块，但**不 __free 数组本身**（栈内存） */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Elem[] es = new Elem[2];
+        es[0] = new Elem(a);
+        es[1] = new Elem(a);
+    }   /* 逐元素析构：es[0]、es[1] 各 a[0]+1 → 2 */
+    return a[0];   /* 2＝已逐元素释放；0＝泄漏 */
+}

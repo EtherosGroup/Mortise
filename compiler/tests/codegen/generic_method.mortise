@@ -1,0 +1,12 @@
+package c;
+
+class Util {
+    public T id<T>(T x) { return x; }
+    public T firstOf<T>(T[] xs) { return xs[0]; }
+}
+
+s32 main() {
+    Util u = new Util();
+    s32[] xs = new s32[]{8, 9};
+    return u.id(30) + u.firstOf(xs);
+}

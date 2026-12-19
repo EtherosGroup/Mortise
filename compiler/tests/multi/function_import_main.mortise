@@ -1,0 +1,7 @@
+/* import p.n::g 导入 g 的全部重载；g(2)=3、g("xy")=2+10=12 → 3*10+12 = 42 */
+package p;
+import p.n::g;
+
+s32 main() {
+    return g(2) * 10 + g("xy");
+}

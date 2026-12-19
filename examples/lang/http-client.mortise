@@ -1,0 +1,95 @@
+/*
+ * http-client —— 用 mortise.net.socket 发一个 HTTP GET 并打印响应
+ *
+ *   ./build/mortisec --elf examples/lang/http-client.mortise \
+ *       --stdlib stdlib/mortise -o build/http-client.elf
+ *   ./build/http-client.elf 127.0.0.1 8080 /
+ */
+package app;
+
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+import mortise.net.socket::*;
+
+s32 main(char** args) {
+    if (argsCount(args) < 4) {
+        println("usage: http-client <ip> <port> <path>");
+        return 1;
+    }
+
+    u32[] ip = new u32[1];
+    if (!parseIp(argAt(args, 1), ip)) {
+        println("bad ip");
+        return 1;
+    }
+    s32 port = 0;
+    char[] ps = argAt(args, 2);
+    /* argAt 返回带长度头的 char[]，不带 NUL 终止符；必须按 arrLen 遍历 */
+    s32 pn = arrLen(ps);
+    s32 i = 0;
+    while (i < pn) {
+        s32 d = (s32)(ps[i] - '0');
+        if (d < 0 || d > 9) { println("bad port"); return 1; }
+        port = port * 10 + d;
+        i = i + 1;
+    }
+
+    SockAddr dst = addr(ip[0], (u16)port);
+    /* 先把地址文本取出来：dst 会被 move 进 connect()，之后不能再用 */
+    char[] dstText = dst.text();
+    TcpConn c = new TcpConn();
+    s64 cr = c.connect(dst);
+    if (isErr(cr)) {
+        print("connect to ");
+        print(dstText);
+        print(" failed: ");
+        println(errName(errnoOf(cr)));
+        return 1;
+    }
+
+    /* 组请求 */
+    s32 cap = 512;
+    char[] req = new char[cap];
+    s32 k = 0;
+    k = putStr(req, k, "GET ");
+    k = putStr(req, k, argAt(args, 3));
+    k = putStr(req, k, " HTTP/1.0\r\nHost: ");
+    k = putStr(req, k, dstText);
+    k = putStr(req, k, "\r\nConnection: close\r\n\r\n");
+
+    u8[] rb = new u8[k];
+    s32 j = 0;
+    while (j < k) { rb[j] = (u8)req[j]; j = j + 1; }
+    c.send(rb, (s64)k);
+
+    /* 读响应 */
+    s32 bufCap = 8192;
+    u8[] buf = new u8[bufCap];
+    /* 用 recvFull 一次读满：recv 每次都从 buf[0] 开始写，
+     * 循环里直接拼会互相覆盖（早期版本因此把 404 的正文和头部冲掉了） */
+    s64 total = c.recvFull(buf, (s64)bufCap);
+    if (isErr(total)) {
+        print("recv: ");
+        println(errName(errnoOf(total)));
+        total = 0;
+    }
+    c.close();
+
+    print("received ");
+    print(total);
+    println(" bytes:");
+    s32 p = 0;
+    while (p < (s32)total) {
+        print((char)buf[p]);
+        p = p + 1;
+    }
+    return 0;
+}
+
+private s32 putStr(char[] out, s32 k, char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    s32 i = 0;
+    while (i < n) { out[k + i] = s[i]; i = i + 1; }
+    return k + n;
+}

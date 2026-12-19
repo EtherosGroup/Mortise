@@ -1,0 +1,33 @@
+/* 库单元（规范 15.4）：`library namespace <名>;` —— 本文件的 namespace 是 <名>，
+ * 且该 namespace 是**库命名空间**（本单元按库编译），无 `main`
+ * 库的规范路径（元数据里的库身份）= `<package>.<namespace>` = `demo.lib.libmath`
+ * 编成 ET_REL 目标文件 + `.mortise` 元数据段（mortisec --obj）
+ * 库**不**实现运行时（__alloc/__free/__throw/...）——那些符号留作未定义外部引用，
+ * 由应用单元（或 loader）提供，于是链接后全局只有一个堆与清理链 */
+package demo.lib;
+library namespace libmath;
+
+public s32 triple(s32 x) { return x * 3; }
+
+/* 库导出的接口：应用单元可以 `catch (Value e)` —— 这是**跨单元 is-a 判定**，
+ * 依赖库虚表在 [8] 处放的 implements 列表指针 */
+public interface Value {
+    s32 value();
+}
+
+public class Counter implements Value {
+    self s32 n;
+    /* 成员级访问修饰符生效（规范 6.2）：构造器/方法被**别的包**（应用单元）使用，必须标 public
+     * 字段 `self s32 n;` 保持库内文件可见 */
+    public Counter(s32 start) { this.n = start; }
+    public ~Counter() { }
+    public s32 bump(s32 by) { this.n = this.n + by; return this.n; }
+    public s32 value() { return this.n; }
+    public transform s32 { return this.n; }
+}
+
+/* 库内 `new` → 引用运行时的 __alloc；调用方释放 → 引用 __free
+ * 两者必须是**同一个堆**，这正是"库不实现运行时"这个设计的验证点 */
+public Counter makeCounter(s32 start) {
+    return new Counter(start);
+}

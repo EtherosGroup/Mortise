@@ -1,0 +1,27 @@
+/* mortise.text.strings 补充：忽略 ASCII 大小写的 equals/compare/startsWith */
+package demo.strings6;
+
+import mortise.text.strings::*;
+
+s32 main() {
+    if (!equalsIgnoreCase("Hello", "hELLo")) return 1;
+    if (equalsIgnoreCase("Hello", "Hello!")) return 2;
+    if (equalsIgnoreCase("A", "Å")) return 3;              /* 长度不同 */
+    if (equalsIgnoreCase("abc", "abd")) return 4;
+
+    if (compareIgnoreCase("abc", "ABC") != 0) return 5;
+    if (compareIgnoreCase("abc", "ABD") != -1) return 6;
+    if (compareIgnoreCase("abd", "ABC") != 1) return 7;
+    if (compareIgnoreCase("a", "ab") != -1) return 8;
+    if (compareIgnoreCase("ab", "a") != 1) return 9;
+    /* 与区分大小写的 compare 的差异 */
+    if (compare("abc", "ABC") != 1) return 10;
+    if (compareIgnoreCase("abc", "ABC") != 0) return 11;
+
+    if (!startsWithIgnoreCase("HelloWorld", "hello")) return 12;
+    if (!startsWithIgnoreCase("Hello", "HELLO")) return 13;
+    if (startsWithIgnoreCase("Hello", "helloo")) return 14;
+    if (startsWithIgnoreCase("Hello", "ello")) return 15;
+    if (!startsWithIgnoreCase("Hello", "")) return 16;
+    return 0;
+}

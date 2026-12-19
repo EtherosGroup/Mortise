@@ -1,0 +1,135 @@
+/* 主机名入口：域名走 DNS（本地假服务器）→ 协程取回；点分十进制直通 */
+package demo.cohost;
+
+import mortise.net.socket::*;
+import mortise.net.coio::*;
+import mortise.util.concurrent.co::*;
+import mortise.util.concurrent.thread::*;
+
+/* 假 DNS：回 127.0.0.1 */
+class FakeDns implements Runnable {
+    self UdpSock* s;
+    public FakeDns(UdpSock* ss) { this.s = ss; }
+    public void run() {
+        u8[] q = new u8[512];
+        SockAddr src = new SockAddr();
+        s64 n = (*this.s).recvFrom(q, 512, src);
+        if (n <= 0) return;
+        s32 qend = 12;
+        while (qend < (s32)n && q[qend] != 0) qend = qend + 1 + (s32)q[qend];
+        qend = qend + 1 + 4;
+        u8[] resp = new u8[qend + 16];
+        resp[0] = q[0];
+        resp[1] = q[1];
+        resp[2] = 0x81;
+        resp[3] = 0x80;
+        resp[4] = 0; resp[5] = 1;
+        resp[6] = 0; resp[7] = 1;
+        s32 i = 12;
+        while (i < qend) { resp[i] = q[i]; i = i + 1; }
+        s32 k = qend;
+        resp[k] = 0xC0; resp[k + 1] = 0x0C; k = k + 2;
+        resp[k] = 0; resp[k + 1] = 1; k = k + 2;
+        resp[k] = 0; resp[k + 1] = 1; k = k + 2;
+        resp[k] = 0; resp[k + 1] = 0; resp[k + 2] = 0; resp[k + 3] = 60; k = k + 4;
+        resp[k] = 0; resp[k + 1] = 4; k = k + 2;
+        resp[k] = 127; resp[k + 1] = 0; resp[k + 2] = 0; resp[k + 3] = 1; k = k + 4;
+        (*this.s).sendTo(src, resp, (s64)k);
+    }
+}
+
+/* HTTP 服务端：两个请求后退出 */
+class Srv implements Runnable {
+    self Listener* l;
+    public Srv(Listener* ll) { this.l = ll; }
+    public void run() {
+        s32 served = 0;
+        while (served < 2) {
+            served = served + 1;
+            TcpConn c = new TcpConn();
+            if (isErr((*this.l).accept(c))) return;
+            HttpConn hc = new HttpConn(&c, 4096);
+            s64 n = hc.readRequest();
+            if (n < 0) { c.close(); continue; }
+            if (streq(hc.req.path, "/hello")) hc.writeText(200, "hi-there");
+            else hc.writeText(404, "nf");
+            c.close();
+        }
+    }
+}
+
+/* 一个取回任务 */
+class Fetch implements CoTask {
+    public CoLoop* cl;
+    public Coroutine* me;
+    public char[] host;
+    public u16 port;
+    public char[] path;
+    public SockAddr* dns;
+    public CoResponse resp;
+    public bool got;
+    public Fetch(CoLoop* loop, char[] h, u16 p, char[] pa, SockAddr* d) {
+        this.cl = loop;
+        this.me = null;
+        this.host = h;
+        this.port = p;
+        this.path = pa;
+        this.dns = d;
+        this.resp = new CoResponse();
+        this.got = false;
+    }
+    public void run() {
+        CoHttp hh = new CoHttp();
+        this.got = hh.getHost(this.cl, this.me, this.host, this.port, this.path, &this.resp, this.dns);
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+    Thread<Srv> srv = new Thread<Srv>(new Srv(&l));
+    if (srv.start() != ThreadStatus.Ok) return 3;
+
+    /* 假 DNS 服务器 */
+    UdpSock dnsSock = new UdpSock();
+    if (isErr(dnsSock.open(addrLoopback(0)))) return 4;
+    SockAddr dnsAddr = new SockAddr();
+    if (isErr(dnsSock.localAddr(dnsAddr))) return 5;
+    Thread<FakeDns> dnsThread = new Thread<FakeDns>(new FakeDns(&dnsSock));
+    if (dnsThread.start() != ThreadStatus.Ok) return 6;
+
+    /* ① 域名走 DNS */
+    CoLoop cl = new CoLoop(16);
+    Sched sched = new Sched(4);
+    char[] host = "svc.test";
+    char[] path = "/hello";
+    Fetch f = new Fetch(&cl, host, la.port, path, &dnsAddr);
+    Coroutine c = new Coroutine(f);
+    f.me = &c;
+    if (!c.ok()) return 7;
+    if (!sched.add(c)) return 8;
+    cl.runUntilDone(&sched, 200);
+    if (!f.got) return 9;
+    if (f.resp.status != 200) return 10;
+    if (f.resp.len != 8) return 11;
+    if (f.resp.body[0] != 'h' || f.resp.body[7] != 'e') return 12;
+
+    /* ② 点分十进制直通（不走 DNS） */
+    CoLoop cl2 = new CoLoop(16);
+    Sched sched2 = new Sched(4);
+    char[] ipHost = "127.0.0.1";
+    char[] path2 = "/hello";
+    Fetch f2 = new Fetch(&cl2, ipHost, la.port, path2, null);
+    Coroutine c2 = new Coroutine(f2);
+    f2.me = &c2;
+    if (!c2.ok()) return 13;
+    if (!sched2.add(c2)) return 14;
+    cl2.runUntilDone(&sched2, 200);
+    if (!f2.got) return 15;
+    if (f2.resp.status != 200) return 16;
+    if (f2.resp.len != 8) return 17;
+
+    return 0;
+}

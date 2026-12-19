@@ -1,0 +1,5 @@
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <mcpServer.mcpToolsProvider implementation="com.mortise.idea.mcp.MortiseMcpToolsProvider"/>
+  </extensions>
+</idea-plugin>

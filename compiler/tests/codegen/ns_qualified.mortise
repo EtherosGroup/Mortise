@@ -1,0 +1,27 @@
+/* 命名空间限定访问（规范 4.2/5）：本文件声明 `namespace tool;`，于是
+ *   - 非限定名 `helper` / `Win` 解析到**本命名空间**（解析顺序第 1 级）
+ *   - 限定名 `tool::helper` / `tool::Win` 同样合法（当前命名空间总是可见）
+ *   - 限定**类型名** `tool::Win w` 也可用（parser/sema 支持 `ns::Type`）
+ *   - 发射符号名按限定名 mangle：类 Win → `tool$Win`（ctor / 方法 / 虚表都带同前缀）
+ * 跨命名空间的同名共存、import 可见性与访问修饰符见 tests/multi/ns*.mortise
+ * 与 tests/sema/ns*.sema.files（多文件） */
+namespace tool;
+
+class Win {
+    self u32 id;
+    Win(u32 i) { this.id = i; }
+    u32 getId() { return this.id; }
+}
+
+s32 helper(s32 x) { return x * 2; }
+
+s32 main() {
+    if (tool::helper(21) != 42) return 1;
+    tool::Win w = tool::Win(7);          /* 限定类型名 + 限定构造调用 */
+    if (w.getId() != 7) return 2;
+    Win w2 = new Win(3);                 /* 同一命名空间内非限定访问 */
+    if (w2.getId() != 3) return 3;
+    if (w.getId() + w2.getId() != 10) return 4;
+    if (helper(5) != 10) return 5;
+    return 0;
+}

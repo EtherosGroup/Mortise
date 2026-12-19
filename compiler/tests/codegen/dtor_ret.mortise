@@ -1,0 +1,16 @@
+class Res {
+    s32[] p;
+    Res(s32[] t) { this.p = t; }
+    ~Res() { this.p[0] = 7; }
+}
+s32 helper() {
+    s32[] tmp = new s32[1];
+    tmp[0] = 5;
+    Res r = new Res(tmp);
+    return 42;   /* return 值需在析构后仍保持 */
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = helper();
+    return a[0];
+}

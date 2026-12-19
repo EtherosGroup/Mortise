@@ -1,0 +1,2 @@
+class C { self s32 v; C(s32 x) { this.v = x; } from s32 n { construct nosuch; } }
+s32 main() { C c = C(1); return 0; }

@@ -1,0 +1,2 @@
+sema error: line 4 col 7: cannot resolve import: namespace 'libnomath' of package 'demo.lib' is not declared in this unit (did you mean 'libmath'?)
+semantic check failed: 1 error(s)

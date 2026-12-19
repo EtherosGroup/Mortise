@@ -1,0 +1,17 @@
+/* 嵌套泛型类型写成 `Box<Box<s32>>`：词法器给出 `>>`（OP_SHR），泛型收尾与
+ * 「声明 vs 表达式」判定都要按「一次收两级」处理（旧实现直接 parse error） */
+class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }
+class Pair<A, B> { public A a; public B b; public Pair(A x, B y) { this.a = x; this.b = y; } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 10000) {
+        Box<Box<s32>> bb = new Box<Box<s32>>(new Box<s32>(i));
+        Box<s32> inner = bb.get();            /* 赋给变量：避开「临时接收者」这条已知未覆盖路径 */
+        if (inner.get() != i) return 9;
+        Pair<s32, s32> p = new Pair<s32, s32>(i, i + 1);
+        if (p.a + p.b != i * 2 + 1) return 8;
+        i = i + 1;
+    }
+    return 0;
+}

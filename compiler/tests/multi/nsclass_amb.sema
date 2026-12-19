@@ -1,0 +1,4 @@
+sema error: line 9 col 4: ambiguous type name 'Item' (imported from more than one namespace)
+sema error: line 9 col 17: ambiguous type name 'Item' (imported from more than one namespace)
+sema error: line 9 col 13: function expects 0 argument(s), got 1
+semantic check failed: 3 error(s)

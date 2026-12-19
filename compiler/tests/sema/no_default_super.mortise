@@ -1,0 +1,3 @@
+package demo.nodef;
+class P2 { public s32 a; public P2(s32 x) { this.a = x; } }
+class C2 extends P2 { public C2() { } }

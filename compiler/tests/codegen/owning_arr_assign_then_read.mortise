@@ -1,0 +1,5 @@
+/* 拥有类元素数组：元素槽由码生清零（未赋值槽为 0）⇒ **先赋值再读**是正确用法，必须可用
+ * 回归：新增「未赋值元素读取」诊断不得误伤此用法 */
+package demo.oarr1;
+class C { public s32 v = 5; public C() { } public s32 get() { return this.v; } }
+s32 main(char** args) { C[2] a; a[0] = new C(); return a[0].get(); }

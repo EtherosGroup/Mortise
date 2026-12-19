@@ -1,0 +1,24 @@
+/* 规范第 3.5 / 7.11 节的 String ↔ char[] 互转：`String a = "hello";` / `char[] t = a;` */
+class String {
+    self char[] text;
+    String(char[] s) { this.text = s; }
+    transform char[] { return this.text; }
+    from char[] value { construct value; }
+    s32 len() {
+        s32 n = 0;
+        foreach (char c in this.text) { n++; }
+        return n;
+    }
+}
+s32 main() {
+    String a = "hello";
+    if (a.len() != 5) return 1;
+    char[] t = a;                     /* transform → char[] */
+    if (t[0] != 'h') return 2;
+    if (t[4] != 'o') return 3;
+    String b = t;                     /* from char[] */
+    if (b.len() != 5) return 4;
+    String c = "ab";
+    if (c.len() != 2) return 5;
+    return 0;
+}

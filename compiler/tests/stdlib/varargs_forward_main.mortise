@@ -1,0 +1,83 @@
+/* 变参转发：把收到的 `T...` 数组直接再传给另一个变参函数
+ *
+ * 语义等价于 `f(xs[0], xs[1], …)` —— codegen 不二次打包，直接把该数组当作已打包结果，
+ * 且不释放（所有权在调用方，是借用视图） */
+import mortise.io.stdio::println;
+
+s32 sum(s32... xs) {
+    s32 t = 0;
+    foreach (s32 v in xs) { t = t + v; }
+    return t;
+}
+
+/* ① 单层转发 */
+s32 relay1(s32... xs) { return sum(xs); }
+/* ② 两层转发 */
+s32 relay2(s32... xs) { return relay1(xs); }
+/* ③ 固定前缀 + 转发 */
+s32 sumPlus(s32 base, s32... xs) { return base + sum(xs); }
+s32 relay3(s32... xs) { return sumPlus(100, xs); }
+
+class Item {
+    self s32 v;
+    Item(s32 x) { this.v = x; }
+}
+
+/* ④ 拥有类变参与转发（元素所有权随数组传递，不应泄漏） */
+s32 total(Item... xs) {
+    s32 t = 0;
+    foreach (Item i in xs) { t = t + i.v; }
+    return t;
+}
+s32 relayOwn(Item... xs) { return total(xs); }
+
+/* ⑤ 方法上的变参 + 方法内转发（`this.sum(xs)`） */
+class Acc {
+    self s32 base;
+    Acc(s32 b) { this.base = b; }
+    s32 sum(s32... xs) {
+        s32 t = this.base;
+        foreach (s32 v in xs) { t = t + v; }
+        return t;
+    }
+    s32 relay(s32... xs) { return this.sum(xs); }
+}
+
+/* ⑥ 固定参数 + 变参，且由另一层转发进来 */
+s32 top(s32 a, s32 b, s32... rest) {
+    s32 t = a + b;
+    foreach (s32 v in rest) { t = t + v; }
+    return t;
+}
+s32 mid(s32... rest) { return top(1, 2, rest); }
+
+s32 main() {
+    if (relay1(1, 2, 3) != 6) return 1;
+    if (relay2(4, 5) != 9) return 2;
+    if (relay3(1, 2) != 103) return 3;
+
+    /* 数组变量直接作变参（长度来自数组头） */
+    s32[] arr = new s32[]{7, 8};
+    if (sum(arr) != 15) return 4;
+
+    /* 空数组转发 */
+    s32[] none = new s32[0];
+    if (sum(none) != 0) return 5;
+
+    /* 拥有类元素：转发后仍逐个析构、不泄漏 */
+    if (relayOwn(new Item(1), new Item(2)) != 3) return 6;
+
+    /* 方法变参 + 方法内转发 */
+    Acc acc = new Acc(10);
+    if (acc.sum(1, 2) != 13) return 7;
+    if (acc.relay(3, 4) != 17) return 8;
+    /* 空变参经方法转发 */
+    Acc e2 = new Acc(7);
+    if (e2.relay() != 7) return 9;
+
+    /* 固定参数 + 变参，由另一层转发 */
+    if (mid(5, 6) != 14) return 10;
+
+    println(15);
+    return 0;
+}

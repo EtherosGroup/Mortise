@@ -1,0 +1,21 @@
+/* 方法返回**堆运行时数组**时调用方接管所有权（修复）：`--check-leaks` 下 exit 0、不泄漏
+ * 修前：sema 只给 `ns::f(...)` 这类函数调用记 resolved_decl，**实例方法调用不记** ⇒
+ * codegen 的 `call_returns_heap_array` 判定失败 ⇒ 返回数组无人释放（泄漏 1 块；见 test-cli 断言） */
+package leakmeth;
+
+class H {
+    public s32 n;
+    H(s32 x) { this.n = x; }
+    public char[] mk(s32 m) {
+        char[] a = new char[m];      /* 运行时长度 → 堆数组，所有权随返回值交给调用方 */
+        a[0] = 'z';
+        return a;
+    }
+}
+
+s32 main() {
+    H h = new H(4);
+    char[] x = h.mk(3);
+    if (x[0] != 'z') return 1;
+    return 0;
+}

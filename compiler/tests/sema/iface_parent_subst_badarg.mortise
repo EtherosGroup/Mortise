@@ -1,0 +1,10 @@
+/* §10.5：父接口继承链的类型实参必须替换后再校验实参：
+ * Child<s32> 的 Base<E>::f(E) 实际形参是 s32，"hello" 不兼容 → 编译期报错 */
+interface Base<E> { s32 f(E x); }
+interface Child<T> extends Base<T> { }
+class C implements Child<s32> { s32 f(s32 x) { return x; } }
+s32 main() {
+    C c = new C();
+    Child<s32>& ch = c;
+    return ch.f("hello");
+}

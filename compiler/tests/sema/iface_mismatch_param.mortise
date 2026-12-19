@@ -1,0 +1,6 @@
+/* 普通方法（不写 override）按同名匹配接口方法时，**参数类型**必须一致
+ * 此前该诊断已在代码里、但无夹具（覆盖率清单里是未触发行） */
+package e;
+interface I { s32 m(s32 a); }
+class C implements I { public C() { } public s32 m(s64 a) { return 1; } }
+s32 main() { return 0; }

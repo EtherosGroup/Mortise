@@ -1,0 +1,9 @@
+/* 限定名的负例（规范 4.2）：本文件没有导入 `other` 命名空间 → 限定名解析不到
+ * 必须编译期明确报错（不能静默当成"未知父类/接口"以外的怪状态） */
+package app;
+
+class Bad1 extends other::Missing { }
+
+class Bad2 implements other::Iface { }
+
+s32 main() { return 0; }

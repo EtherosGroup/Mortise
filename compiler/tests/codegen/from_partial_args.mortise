@@ -1,0 +1,18 @@
+/* gen_stmt 里两处：
+ *   ① `from` 转换**少给实参**时补 0（构造器要 2 个，`construct n` 只给 1 个 → 4659-4664）
+ *   ② 标量异常的抛出路径（非拥有类对象 → 4849 一带）
+ * 注：该语言**没有默认参数**（`s32 f(s32 a, s32 b = 1)` parse error），
+ * 所以"补缺省实参"只可能出现在 from/construct 这条构造路径上 */
+class Pair2 {
+    self s32 a;
+    self s32 b;
+    Pair2(s32 x, s32 y) { this.a = x; this.b = y; }
+    from s32 n { construct n; }
+}
+s32 main(char** args) {
+    Pair2 p = 7;
+    s32 t = 0;
+    s32 n = 5;
+    try { throw n; } catch (...) { t = t + 1; }
+    return p.a * 10 + p.b + t;
+}

@@ -1,0 +1,3 @@
+sema error: line 5 col 4: duplicate method 'f' in class 'A': the same parameter types are declared twice (return type is not part of the overload signature)
+sema error: line 10 col 4: duplicate method 'g' in class 'B': the same parameter types are declared twice (return type is not part of the overload signature)
+semantic check failed: 2 error(s)

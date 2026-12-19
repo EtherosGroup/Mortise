@@ -1,0 +1,3 @@
+sema error: line 8 col 34: sys::spawnThreadArg: the entry parameter of 'entry' must be a ThreadSafe class/interface reference; implement ThreadSafe (or use the standard Runnable, which extends ThreadSafe)
+sema error: line 8 col 41: sys::spawnThreadArg: the second argument must be ThreadSafe (implement ThreadSafe or use Runnable); got 'Job'
+semantic check failed: 2 error(s)

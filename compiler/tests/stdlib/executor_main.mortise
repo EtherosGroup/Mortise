@@ -1,0 +1,82 @@
+package app;
+import mortise.util.concurrent.executor::*;
+import mortise.io.stdio::*;
+
+/* 3 步完成的任务 */
+class Countdown implements Task {
+    self s32 left;
+    Countdown(s32 n) { this.left = n; }
+    public bool step() {
+        if (this.left > 0) this.left = this.left - 1;
+        return this.left == 0;
+    }
+}
+
+/* 共享日志：两个任务都往里追加自己的标记，用于验证轮转顺序 */
+class Log {
+    self s32[] seq;
+    self usize n;
+    Log() { s32 k = 8; this.seq = new s32[k]; this.n = 0; }
+    void push(s32 v) { if (this.n < 8) { this.seq[this.n] = v; this.n = this.n + 1; } }
+}
+
+class Writer implements Task {
+    self Log& out;
+    self s32 mark;
+    self s32 left;
+    Writer(Log& o, s32 m, s32 n) { this.out = o; this.mark = m; this.left = n; }
+    public bool step() {
+        this.out.push(this.mark);
+        this.left = this.left - 1;
+        return this.left == 0;
+    }
+}
+
+s32 main() {
+    Executor ex = new Executor(4);
+    if (ex.pending() != 0) return 1;
+    if (!ex.spawn(new Countdown(2))) return 2;
+    if (!ex.spawn(new Countdown(3))) return 3;
+    if (ex.pending() != 2) return 4;
+
+    /* 轮转：每轮各推进一步 ⇒ 长的那个 3 轮完成 */
+    ssize rounds = ex.runToCompletion(100);
+    if (rounds != 3) return 5;
+    if (ex.pending() != 0) return 6;
+
+    /* 已全部完成：再跑返回 0 轮 */
+    if (ex.runToCompletion(100) != 0) return 7;
+
+    /* 容量满 */
+    Executor tiny = new Executor(1);
+    if (!tiny.spawn(new Countdown(1))) return 8;
+    if (tiny.spawn(new Countdown(1))) return 9;
+
+    /* 预算不足：返回 -1 */
+    Executor slow = new Executor(1);
+    slow.spawn(new Countdown(5));
+    if (slow.runToCompletion(2) != -1) return 10;
+
+    /* runOnce 计数 */
+    Executor one = new Executor(2);
+    one.spawn(new Countdown(1));
+    one.spawn(new Countdown(1));
+    if (one.runOnce() != 2) return 11;
+    if (one.runOnce() != 0) return 12;
+
+    /* 确定性轮转：A 走 3 步、B 走 2 步 ⇒ ABABA（B 完成，只剩 A） */
+    Log shared = new Log();
+    Executor inter = new Executor(2);
+    inter.spawn(new Writer(shared, 65, 3));
+    inter.spawn(new Writer(shared, 66, 2));
+    if (inter.runToCompletion(20) != 3) return 13;
+    if (shared.n != 5) return 14;
+    if (shared.seq[0] != 65) return 15;
+    if (shared.seq[1] != 66) return 16;
+    if (shared.seq[2] != 65) return 17;
+    if (shared.seq[3] != 66) return 18;
+    if (shared.seq[4] != 65) return 19;
+
+    println(3);
+    return 0;
+}

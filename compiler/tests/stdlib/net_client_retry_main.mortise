@@ -1,0 +1,57 @@
+/* 客户端 keep-alive 断链重试：服务端每次响应后关连接，exchange 自动重连 */
+package demo.clientretry;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 服务端：两个连接，各一个请求；响应 Connection: close 后关闭 */
+class Srv implements Runnable {
+    self Listener* l;
+    public Srv(Listener* ll) { this.l = ll; }
+    public void run() {
+        s32 served = 0;
+        while (served < 2) {
+            served = served + 1;
+            TcpConn c = new TcpConn();
+            if (isErr((*this.l).accept(c))) return;
+            HttpConn hc = new HttpConn(&c, 4096);
+            s64 n = hc.readRequest();
+            if (n < 0) { c.close(); continue; }
+            if (streq(hc.req.path, "/a")) hc.writeText(200, "alpha");
+            else if (streq(hc.req.path, "/b")) hc.writeText(200, "bravo");
+            else hc.writeText(404, "nf");
+            c.close();
+        }
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+    Thread<Srv> t = new Thread<Srv>(new Srv(&l));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    HttpClient cl = new HttpClient(8192);
+    if (isErr(cl.connect(addrLoopback(la.port), 2000))) return 4;
+    char[] get = "GET";
+    u8[] dummy = new u8[1];
+    dummy[0] = 0;
+
+    /* 第一个请求：正常 */
+    HttpResponse r1 = cl.exchange(get, "/a", &dummy[0], 0);
+    if (r1 == null) return 5;
+    if (r1.status != 200 || r1.bodyLen != 5) return 6;
+    if (r1.body[0] != 'a') return 7;
+
+    /* 第二个请求：对端已关连接，exchange 应重连后重试成功 */
+    HttpResponse r2 = cl.exchange(get, "/b", &dummy[0], 0);
+    if (r2 == null) return 8;
+    if (r2.status != 200 || r2.bodyLen != 5) return 9;
+    if (r2.body[0] != 'b') return 10;
+
+    cl.close();
+    l.close();
+    return 0;
+}

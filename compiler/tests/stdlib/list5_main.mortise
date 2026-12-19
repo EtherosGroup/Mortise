@@ -1,0 +1,44 @@
+/* mortise.util.list：泛型 List<T> 的 insertAt / removeAt / reverse / lastIndexOf
+ * （原为三种标量 List 的同名方法；删掉标量容器后改由 List<T> 承接同样的覆盖） */
+package demo.list5;
+
+import mortise.util.list::*;
+
+s32 main() {
+    List<s32> a = new ArrayList<s32>(8);
+    a.push(1); a.push(3); a.push(5);
+    if (!a.insertAt(1, 2)) return 1;         /* 1,2,3,5 */
+    if (a.size() != 4 || a.get(1) != 2 || a.get(2) != 3) return 2;
+    if (a.removeAt(2) != 3) return 3;        /* 1,2,5 */
+    if (a.size() != 3 || a.get(2) != 5) return 4;
+    a.reverse();                             /* 5,2,1 */
+    if (a.get(0) != 5 || a.get(1) != 2 || a.get(2) != 1) return 5;
+    if (a.lastIndexOf(2) != 1 || a.lastIndexOf(9) != -1) return 6;
+
+    List<s64> b = new ArrayList<s64>(8);
+    b.push(10); b.push(30);
+    if (!b.insertAt(1, 20)) return 9;
+    if (b.size() != 3 || b.get(1) != 20) return 10;
+    b.reverse();
+    if (b.get(0) != 30 || b.get(2) != 10) return 11;
+    if (b.lastIndexOf(20) != 1) return 12;
+
+    /* 满容时 insertAt 返回 false（**不自动扩容**，需要先 reserve）*/
+    ArrayList<s32> d = new ArrayList<s32>(1);
+    d.pushGrow(1);
+    d.pushGrow(2);
+    if (d.insertAt(1, 7)) return 18;
+    d.reserve(4);
+    if (!d.insertAt(1, 7)) return 19;
+    if (d.size() != 3 || d.get(0) != 1 || d.get(1) != 7 || d.get(2) != 2) return 20;
+
+    List<f64> c = new ArrayList<f64>(8);
+    c.push(1.5); c.push(3.5); c.push(5.5);
+    if (!c.insertAt(0, 0.5)) return 13;
+    if (c.get(0) != 0.5 || c.size() != 4) return 14;
+    if (c.removeAt(3) != 5.5) return 15;
+    c.reverse();
+    if (c.get(0) != 3.5 || c.get(2) != 0.5) return 16;
+    if (c.lastIndexOf(3.5) != 0) return 17;
+    return 0;
+}

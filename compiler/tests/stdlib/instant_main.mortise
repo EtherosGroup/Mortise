@@ -1,0 +1,37 @@
+/* mortise.time.instant：与 Duration 加减/差、比较、毫秒、ISO 8601 */
+import mortise.time.instant::*;
+import mortise.time.calendar::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    Instant a = new Instant(1, 500000000);
+    if (a.toMillis() != 1500) return 1;
+
+    Instant b = a.plusNanos(600000000);
+    if (b.seconds != 2 || b.nanos != 100000000) return 2;
+    Instant back = b.minusNanos(600000000);
+    if (back.seconds != 1 || back.nanos != 500000000) return 3;
+
+    if (!a.before(b) || !b.after(a)) return 4;
+    if (a.compareTo(b) != -1 || b.compareTo(a) != 1 || a.compareTo(a) != 0) return 5;
+
+    if (b.millisSince(a) != 600) return 6;
+
+    Instant epoch = new Instant(0);
+    char[] iso = new char[20];   /* 精确长度：equalsChars 比较数组长度 */
+    s32 n = epoch.formatIso(iso);
+    if (n != 20) return 7;
+    if (!equalsChars(iso, "1970-01-01T00:00:00Z")) return 8;
+
+    s64 parsed = parseIso("1970-01-01T00:00:01Z");
+    if (parsed != 1) return 9;
+    Instant q = instantFromIso("1970-01-01T00:00:01Z");
+    if (q.seconds != 1 || q.nanos != 0) return 10;
+
+    Instant now = instantNow();
+    if (now.toMillis() <= 0) return 11;
+
+    Instant neg = new Instant(0, -500000000);
+    if (neg.seconds != -1 || neg.nanos != 500000000) return 12;
+    return 0;
+}

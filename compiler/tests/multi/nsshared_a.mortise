@@ -1,0 +1,8 @@
+/* 规范 5「多文件共用同一个 namespace」：共用同一 namespace 的文件，其中非 self 修饰的成员
+ * 都可以从该 namespace 下访问 —— 于是这两个文件里的函数可以互相（以及被第三个文件）直接调用
+ * 共用同一 namespace 的文件其 package 必须相同（check_ns_pkg） */
+package shared;
+namespace sharedns;
+
+public s32 twice(s32 x) { return x * 2; }
+s32 combine(s32 a, s32 b) { return plus(a, b) + 1; }   /* 直接调用另一文件的成员 */

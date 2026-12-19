@@ -1,0 +1,2 @@
+sema error: line 5 col 36: array size must be an integer, got 's32&'
+semantic check failed: 1 error(s)

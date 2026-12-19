@@ -1,0 +1,4 @@
+sema error: line 3 col 4: interface method 'a' must not have an access modifier (interface methods are implicitly public)
+sema error: line 4 col 4: interface method 'b' cannot be 'final' (interface methods are implicitly abstract)
+sema error: line 5 col 4: interface method 'c' must not be declared 'abstract' (it is implicitly abstract)
+semantic check failed: 3 error(s)

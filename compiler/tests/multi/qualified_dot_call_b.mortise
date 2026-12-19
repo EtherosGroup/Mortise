@@ -1,0 +1,4 @@
+package p;
+namespace m;
+import p.n::*;
+s32 main() { return n.V(); }

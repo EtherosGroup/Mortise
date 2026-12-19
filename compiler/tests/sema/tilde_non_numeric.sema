@@ -1,0 +1,2 @@
+sema error: line 2 col 32: cannot apply '~' to non-numeric type 'Box'
+semantic check failed: 1 error(s)

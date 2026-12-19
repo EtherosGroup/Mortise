@@ -1,0 +1,20 @@
+class Inner {
+    self s32[] p;
+    Inner(s32[] t) { this.p = t; }
+    ~Inner() { this.p[0] = this.p[0] + 1; }
+}
+class W {
+    self Inner inner;
+    W(Inner v) { this.inner = v; }
+}
+/* 回归：用**字段**初始化一个拥有类变量 = 从字段移出所有权（字段置 0、掩码位清除），
+ * 变量接管该对象；旧实现里变量（带析构类）与字段都会被析构 → 重复析构 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        W w = new W(new Inner(a));
+        Inner x = w.inner;      /* place 移出：w.inner 不再拥有 */
+    }                           /* 只有 x 析构一次 → 1 */
+    return a[0];   /* 1＝恰好析构一次；2＝重复析构 */
+}

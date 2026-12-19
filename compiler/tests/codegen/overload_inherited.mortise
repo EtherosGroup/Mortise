@@ -1,0 +1,19 @@
+/* 继承来的重载：子类新增同名重载，调用点同时看到基类候选 */
+class Base {
+    s32 f(s32 x) { return x; }
+    s32 baseOnly() { return 5; }
+}
+class Sub extends Base {
+    s32 f(s32 x, s32 y) { return x + y; }
+    s32 callBase() { return this.f(3); }        /* 解析到 Base::f(s32) */
+    s32 callBoth() { return this.f(3, 4); }     /* 解析到 Sub::f(s32, s32) */
+}
+s32 main() {
+    Sub s = new Sub();
+    if (s.f(7) != 7) return 71;
+    if (s.f(3, 4) != 7) return 72;
+    if (s.callBase() != 3) return 73;
+    if (s.callBoth() != 7) return 74;
+    if (s.baseOnly() != 5) return 75;
+    return s.f(1) + s.f(1, 1) + s.callBase();   /* 1 + 2 + 3 = 6 */
+}

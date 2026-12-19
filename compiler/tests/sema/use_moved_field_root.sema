@@ -1,0 +1,2 @@
+sema error: line 7 col 61: use of moved value 'h'
+semantic check failed: 1 error(s)

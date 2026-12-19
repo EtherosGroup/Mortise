@@ -1,0 +1,2 @@
+sema error: line 2 col 13: enum 'E' has no constant 'Nope'
+semantic check failed: 1 error(s)

@@ -1,0 +1,290 @@
+/*
+ * mortise.data.jsonpath —— 嵌套 JSON 路径读取（实现扩展；规范未定义该库）
+ *
+ * 路径语法：a.b[2].c；键按字面量（不解析转义的点），数组下标从 0 开始
+ * 只读取字符串/数字/true/false/null 标量；不支持写/通配/过滤
+ * 输入必须是合法 JSON（未做完整语法校验）；缺失/非法返回 -1
+ */
+
+package mortise.data;
+
+library namespace jsonpath;
+
+private s32 len(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private s32 cap(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private bool isWs(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+private s32 skipWs(char[] d, s32 p) {
+    s32 n = len(d);
+    while (p < n && isWs(d[p])) p = p + 1;
+    return p;
+}
+
+private s32 skipString(char[] d, s32 p) {
+    s32 n = len(d);
+    if (p >= n || d[p] != '"') return -1;
+    p = p + 1;
+    while (p < n) {
+        char c = d[p];
+        if (c == '\\') { p = p + 2; continue; }
+        if (c == '"') return p + 1;
+        p = p + 1;
+    }
+    return -1;
+}
+
+private s32 skipValue(char[] d, s32 p) {
+    s32 n = len(d);
+    p = skipWs(d, p);
+    if (p >= n) return -1;
+    char c = d[p];
+    if (c == '"') return skipString(d, p);
+    if (c == '{') {
+        p = p + 1;
+        p = skipWs(d, p);
+        if (p < n && d[p] == '}') return p + 1;
+        while (p < n) {
+            p = skipString(d, p);
+            if (p < 0) return -1;
+            p = skipWs(d, p);
+            if (p >= n || d[p] != ':') return -1;
+            p = skipValue(d, p + 1);
+            if (p < 0) return -1;
+            p = skipWs(d, p);
+            if (p < n && d[p] == ',') { p = skipWs(d, p + 1); continue; }
+            if (p < n && d[p] == '}') return p + 1;
+            return -1;
+        }
+        return -1;
+    }
+    if (c == '[') {
+        p = p + 1;
+        p = skipWs(d, p);
+        if (p < n && d[p] == ']') return p + 1;
+        while (p < n) {
+            p = skipValue(d, p);
+            if (p < 0) return -1;
+            p = skipWs(d, p);
+            if (p < n && d[p] == ',') { p = skipWs(d, p + 1); continue; }
+            if (p < n && d[p] == ']') return p + 1;
+            return -1;
+        }
+        return -1;
+    }
+    while (p < n) {
+        char c2 = d[p];
+        if (c2 == ',' || c2 == ']' || c2 == '}' || isWs(c2)) break;
+        p = p + 1;
+    }
+    return p;
+}
+
+private s32 hexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* 比较 JSON 字符串（p 指向开头 '"'）与 path 的 [ks,ke)，解码常见转义 */
+private bool keyEquals(char[] d, s32 p, char[] path, s32 ks, s32 ke) {
+    if (p < 0 || p >= len(d) || d[p] != '"') return false;
+    p = p + 1;
+    s32 i = ks;
+    while (p < len(d)) {
+        char c = d[p];
+        if (c == '"') return i == ke;
+        if (c == '\\') {
+            p = p + 1;
+            if (p >= len(d)) return false;
+            char e = d[p];
+            if (e == 'n') c = (char)10;
+            else if (e == 't') c = (char)9;
+            else if (e == 'r') c = (char)13;
+            else if (e == 'b') c = (char)8;
+            else if (e == 'f') c = (char)12;
+            else c = e;
+            p = p + 1;
+        } else {
+            p = p + 1;
+        }
+        if (i >= ke || path[i] != c) return false;
+        i = i + 1;
+    }
+    return false;
+}
+
+/* 在对象 p 处查找 key；成功写 value 位置 */
+private s32 findKey(char[] d, s32 p, char[] path, s32 ks, s32 ke, s32* vpos) {
+    p = skipWs(d, p);
+    if (p >= len(d) || d[p] != '{') return -1;
+    p = skipWs(d, p + 1);
+    if (p < len(d) && d[p] == '}') return -1;
+    while (p < len(d)) {
+        s32 kstart = p;
+        p = skipString(d, p);
+        if (p < 0) return -1;
+        p = skipWs(d, p);
+        if (p >= len(d) || d[p] != ':') return -1;
+        p = skipWs(d, p + 1);
+        if (keyEquals(d, kstart, path, ks, ke)) {
+            *vpos = p;
+            return 0;
+        }
+        p = skipValue(d, p);
+        if (p < 0) return -1;
+        p = skipWs(d, p);
+        if (p < len(d) && d[p] == ',') { p = skipWs(d, p + 1); continue; }
+        return -1;
+    }
+    return -1;
+}
+
+/* 在数组 p 处查找下标 index；成功写 value 位置 */
+private s32 findIndex(char[] d, s32 p, s32 index, s32* vpos) {
+    p = skipWs(d, p);
+    if (p >= len(d) || d[p] != '[') return -1;
+    p = skipWs(d, p + 1);
+    s32 i = 0;
+    while (p < len(d)) {
+        if (d[p] == ']') return -1;
+        if (i == index) { *vpos = p; return 0; }
+        p = skipValue(d, p);
+        if (p < 0) return -1;
+        p = skipWs(d, p);
+        if (p < len(d) && d[p] == ',') { p = skipWs(d, p + 1); i = i + 1; continue; }
+        return -1;
+    }
+    return -1;
+}
+
+/* 解析路径，返回最终值位置；-1 失败 */
+private s32 resolve(char[] d, char[] path) {
+    s32 p = skipWs(d, 0);
+    s32 pn = len(path);
+    s32 i = 0;
+    while (i < pn) {
+        if (path[i] == '.') { i = i + 1; continue; }
+        if (path[i] == '[') {
+            i = i + 1;
+            s32 idx = 0;
+            bool any = false;
+            while (i < pn && path[i] >= '0' && path[i] <= '9') {
+                idx = idx * 10 + (s32)(path[i] - '0');
+                any = true;
+                i = i + 1;
+            }
+            if (!any || i >= pn || path[i] != ']') return -1;
+            i = i + 1;
+            s32 vp = 0;
+            if (findIndex(d, p, idx, &vp) != 0) return -1;
+            p = vp;
+            continue;
+        }
+        s32 ks = i;
+        while (i < pn && path[i] != '.' && path[i] != '[') i = i + 1;
+        s32 vp = 0;
+        if (findKey(d, p, path, ks, i, &vp) != 0) return -1;
+        p = vp;
+    }
+    return skipWs(d, p);
+}
+
+/* 读取字符串/标量到 out；返回长度或 -1；字符串会反转义（\u 只支持 BMP） */
+public s32 jsonPath(char[] data, char[] path, char[] out) {
+    s32 p = resolve(data, path);
+    if (p < 0) return -1;
+    s32 n = len(data);
+    if (p >= n) return -1;
+    s32 oi = 0;
+    s32 oc = cap(out);
+    if (data[p] == '"') {
+        p = p + 1;
+        while (p < n) {
+            char c = data[p];
+            if (c == '"') return oi;
+            if (c == '\\') {
+                p = p + 1;
+                if (p >= n) return -1;
+                char e = data[p];
+                if (e == 'n') c = (char)10;
+                else if (e == 't') c = (char)9;
+                else if (e == 'r') c = (char)13;
+                else if (e == 'b') c = (char)8;
+                else if (e == 'f') c = (char)12;
+                else if (e == 'u') {
+                    if (p + 4 >= n) return -1;
+                    s32 v = 0;
+                    s32 k = 1;
+                    while (k <= 4) {
+                        s32 h = hexVal(data[p + k]);
+                        if (h < 0) return -1;
+                        v = v * 16 + h;
+                        k = k + 1;
+                    }
+                    c = (char)v;
+                    p = p + 4;
+                } else c = e;
+                p = p + 1;
+            } else {
+                p = p + 1;
+            }
+            if (oi >= oc) return -1;
+            out[oi] = c;
+            oi = oi + 1;
+        }
+        return -1;
+    }
+    while (p < n) {
+        char c = data[p];
+        if (c == ',' || c == ']' || c == '}' || isWs(c)) break;
+        if (oi >= oc) return -1;
+        out[oi] = c;
+        oi = oi + 1;
+        p = p + 1;
+    }
+    return oi;
+}
+
+public s32 jsonPathInt(char[] data, char[] path, s32 fallback) {
+    char[] tmp = new char[64];
+    s32 n = jsonPath(data, path, tmp);
+    if (n <= 0) return fallback;
+    bool neg = false;
+    s32 i = 0;
+    if (tmp[0] == '-') { neg = true; i = 1; }
+    if (i >= n) return fallback;
+    s64 v = 0;
+    while (i < n) {
+        char c = tmp[i];
+        if (c < '0' || c > '9') return fallback;
+        v = v * 10 + (s64)(c - '0');
+        if (v > 2147483647) return fallback;
+        i = i + 1;
+    }
+    if (neg) v = -v;
+    return (s32)v;
+}
+
+public bool jsonPathBool(char[] data, char[] path, bool fallback) {
+    char[] tmp = new char[8];
+    s32 n = jsonPath(data, path, tmp);
+    if (n == 4) {
+        if (tmp[0] == 't' && tmp[1] == 'r' && tmp[2] == 'u' && tmp[3] == 'e') return true;
+        if (tmp[0] == 'n' && tmp[1] == 'u' && tmp[2] == 'l' && tmp[3] == 'l') return fallback;
+    }
+    if (n == 5) {
+        if (tmp[0] == 'f' && tmp[1] == 'a' && tmp[2] == 'l' && tmp[3] == 's' && tmp[4] == 'e') return false;
+    }
+    return fallback;
+}

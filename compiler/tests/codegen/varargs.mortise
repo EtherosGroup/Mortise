@@ -1,0 +1,13 @@
+/* 规范 6.4 可变参数：`T...` 形参表示接收 `T[]`（尾部实参由调用方打包成运行时数组） */
+s32 sum(s32... nums) { s32 t = 0; foreach (s32 n in nums) { t = t + n; } return t; }
+/* 规范原文的形状：固定形参 + 变参 */
+s32 log(s32 base, s32... args) { s32 t = base; foreach (s32 a in args) { t = t + a; } return t; }
+
+s32 main() {
+    if (sum(1, 2, 3) != 6) return 1;
+    if (sum() != 0) return 2;              /* 零个尾部实参 → 空数组 */
+    if (sum(7) != 7) return 3;
+    if (log(10, 1, 2, 3) != 16) return 4;
+    if (log(10) != 10) return 5;
+    return 0;
+}

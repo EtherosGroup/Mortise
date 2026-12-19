@@ -1,0 +1,8 @@
+/* 已有只读借用后再取可变借用（规范 3.7：可变借用必须独占） */
+class Box { public s32 v; }
+s32 main() {
+    Box a = new Box();
+    final Box& r = a;
+    Box& m = a;
+    return 0;
+}

@@ -1,0 +1,18 @@
+/* **泛型实例作为类型实参**：`Box<Pair<s32, s32>>`；算外层实例名时会再算内层实例名，
+ * 实例名用的静态缓冲必须**轮转**（单缓冲会被内层覆盖 → 外层的 ctor 符号变成内层的 →
+ * 对 Box 对象调用 Pair 的 ctor → 段错误） */
+class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }
+class Pair<A, B> { public A a; public B b; public Pair(A x, B y) { this.a = x; this.b = y; } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        Box<Pair<s32, s32>> bx = new Box<Pair<s32, s32>>(new Pair<s32, s32>(i, i + 1));
+        Pair<s32, s32> p = bx.get();            /* 取出：p 拥有内层对象 */
+        if (p.a + p.b != i * 2 + 1) return 9;
+        Box<Pair<s32, s32>> bx2 = new Box<Pair<s32, s32>>(new Pair<s32, s32>(i, i));
+        if (bx2.get().a != i) return 8;         /* 另一个对象：字段未被移走 */
+        i = i + 1;
+    }
+    return 0;
+}

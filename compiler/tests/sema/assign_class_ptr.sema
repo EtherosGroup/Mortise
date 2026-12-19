@@ -1,0 +1,2 @@
+sema error: line 11 col 4: cannot assign a managed class value through 'A*' (it would overwrite the object header); bind a reference 'A& r = *p' and assign its fields
+semantic check failed: 1 error(s)

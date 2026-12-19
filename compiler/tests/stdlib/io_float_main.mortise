@@ -1,0 +1,17 @@
+/* stdlib `mortise.io.stdio` 浮点输出：最多 6 位小数、四舍五入、去尾零、nan/inf */
+package demo.stdiofloat;
+
+import mortise.io.stdio::*;
+
+s32 main() {
+    print(3.14159); newline();
+    print(-2.25); newline();
+    print(42.0); newline();
+    print(1.9999999); newline();
+    print(0.000001); newline();
+    print(1234.5678901); newline();
+    print(0.0); newline();
+    print(1.5); newline();
+    print(1.0 / 0.0); newline();
+    return 0;
+}

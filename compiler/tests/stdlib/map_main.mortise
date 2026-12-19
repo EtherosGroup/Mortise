@@ -1,0 +1,47 @@
+/* mortise.util.map：泛型映射 Map<K,V>（标量键/值；两条代码路径） */
+package demo.map;
+
+import mortise.util.map::*;
+
+s32 main() {
+    Map<s32, s32> m = new Map<s32, s32>(3);
+    if (m.capacity() != 3 || !m.isEmpty()) return 1;
+    if (!m.put(1, 11) || !m.put(2, 22) || !m.put(3, 33)) return 2;
+    if (m.put(2, 202)) return 3;                 /* 已有键：覆盖并返回 false */
+    if (m.size() != 3 || !m.containsKey(2) || m.containsKey(9)) return 4;
+    if (m.getOrDefault(2, 0) != 202) return 5;
+    if (m.getOrDefault(9, 7) != 7) return 6;
+    if (!m.remove(1) || m.remove(1)) return 7;   /* 删除后不存在 */
+    if (m.size() != 2 || m.containsKey(1)) return 8;
+    if (m.keys[0] != 2 || m.values[0] != 202) return 9;   /* 并行数组前移 */
+    if (m.keys[1] != 3 || m.values[1] != 33) return 10;
+    if (!m.put(4, 44) || !m.isFull()) return 11;
+    if (m.put(5, 55)) return 12;                 /* 满：新键写入失败 */
+    m.clear();
+    if (!m.isEmpty() || m.size() != 0) return 13;
+
+    Map<s32, f64> f = new Map<s32, f64>(2);
+    if (!f.put(1, 1.5) || f.getOrDefault(1, 0.0) != 1.5) return 14;
+    if (f.getOrDefault(2, -1.5) != -1.5) return 15;
+
+    Map<f64, s32> g = new Map<f64, s32>(2);
+    if (!g.put(2.5, 25) || !g.containsKey(2.5)) return 16;
+    if (g.containsKey(3.5) || g.getOrDefault(2.5, 0) != 25) return 17;
+
+    /* 扩容：cap=2 连续 putGrow 31 个 */
+    Map<s32, s32> m2 = new Map<s32, s32>(2);
+    s32 i = 0;
+    while (i < 31) {
+        if (!m2.putGrow(i * 3, i)) return 18;
+        i = i + 1;
+    }
+    if (m2.size() != 31 || m2.capacity() < 31) return 19;
+    i = 0;
+    while (i < 31) {
+        if (m2.getOrDefault(i * 3, -1) != i) return 20;
+        i = i + 1;
+    }
+    if (m2.putGrow(0, 999)) return 21;           /* 已有键覆盖 */
+    if (m2.getOrDefault(0, -1) != 999) return 22;
+    return 0;
+}

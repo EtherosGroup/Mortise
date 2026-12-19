@@ -1,0 +1,17 @@
+/* --gc 成员裁剪：未使用的 public 字段、未调用的带参构造器、与保留方法同名的未调用顶层函数 */
+package gcpublic;
+
+class Pair {
+    public s32 unused;
+    public s32 kept;
+    Pair() { this.kept = 7; }
+    Pair(s32 a, s32 b) { this.kept = a + b; }   /* 无调用点 → 删 */
+    public s32 size() { return this.kept; }
+}
+
+s32 size() { return 99; }   /* 与 method 同名但无调用点 → 删 */
+
+s32 main() {
+    Pair p = new Pair();
+    return p.size();   /* 7 */
+}

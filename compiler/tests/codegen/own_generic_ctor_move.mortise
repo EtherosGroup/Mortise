@@ -1,0 +1,18 @@
+class Inner {
+    self s32[] p;
+    Inner(s32[] t) { this.p = t; }
+    ~Inner() { this.p[0] = this.p[0] + 1; }
+}
+class Box<T> {
+    self T v;
+    Box(T x) { this.v = x; }
+}
+/* 回归：泛型特化类的构造器形参同样按值接收所有权（move）
+ * 旧实现只从 g_root 查构造器形参、且显式跳过带 `$` 的特化名 → 泛型类构造器的 owning 实参
+ * 不置 0 源槽 → 被调方（形参）与调用方都释放 → 双重析构 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    { Inner in = new Inner(a); Box<Inner> b = new Box<Inner>(in); }   /* in move 进 b.v */
+    return a[0];   /* 1＝恰好析构一次；2＝双重析构 */
+}

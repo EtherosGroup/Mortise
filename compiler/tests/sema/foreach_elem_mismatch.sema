@@ -1,0 +1,2 @@
+sema error: line 2 col 46: foreach element type 's32' cannot read array element type 'f64' (needs an explicit conversion inside the loop)
+semantic check failed: 1 error(s)

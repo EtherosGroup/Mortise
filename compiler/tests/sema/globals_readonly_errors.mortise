@@ -1,0 +1,17 @@
+package t;
+public class Box { public s32 v; readonly s32 r; public Box() { this.r = 1; } }
+public global s32 mut = 1;
+public global final s32 fin = 2;
+public global readonly s32 ro = 3;
+public global readonly s32 rarr[2];
+s32 main() {
+    mut = 2;
+    fin = 3;
+    ro = 4;
+    rarr[0] = 5;
+    Box b = new Box();
+    b.r = 6;
+    readonly Box& rb = b;
+    rb.v = 7;
+    return 0;
+}

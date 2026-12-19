@@ -1,0 +1,8 @@
+/* `instance` 复用泛型校验；缺类型实参 ⇒ 报既有诊断 */
+package e;
+library namespace seminst;
+class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+instance Holder;

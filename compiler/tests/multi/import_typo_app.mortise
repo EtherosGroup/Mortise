@@ -1,0 +1,6 @@
+package app;
+
+import demo.typoutil::onli;
+import demo.typoutil::twies;
+
+s32 main() { return 0; }

@@ -1,0 +1,2 @@
+sema error: line 2 col 0: namespace 'ln' 声明冲突：library namespace 不能再作普通 namespace 声明
+semantic check failed: 1 error(s)

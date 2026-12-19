@@ -1,0 +1,2 @@
+sema error: line 4 col 27: cannot move 'this': it is borrowed (return a reference '&' or a copy)
+semantic check failed: 1 error(s)

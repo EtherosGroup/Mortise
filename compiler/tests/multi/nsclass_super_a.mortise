@@ -1,0 +1,9 @@
+/* H6 回归：`super.member` 必须按**父类身份**解析（本类是 extends 的目标） */
+package demo;
+namespace alpha;
+
+public class Base {
+    public s32 a1;
+    public Base(s32 v) { this.a1 = v; }
+    public s32 av() { return 11; }
+}

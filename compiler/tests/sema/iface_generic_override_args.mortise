@@ -1,0 +1,8 @@
+/* 泛型接口的 override 必须带类型实参（不带 → 明确报错，非静默当实现） */
+interface GI<T> { T get(); }
+
+class K implements GI<s32> {
+    override GI::get s32 get() { return 1; }
+}
+
+s32 main() { return 0; }

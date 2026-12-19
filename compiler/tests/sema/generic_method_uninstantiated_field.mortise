@@ -1,0 +1,20 @@
+package e;
+
+/* 接收者类型仍是 Box<T>（类参数未绑定）：与 this 同一口径，拒绝并提示先具体化 */
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public U conv<U>(U x) { return x; }
+}
+
+class Holder<T> {
+    public Box<T> box;
+    public Holder(Box<T> b) { this.box = b; }
+    public s32 use() { return this.box.conv(2); }
+}
+
+s32 main() {
+    Box<s32> b = new Box<s32>(1);
+    Holder<s32> h = new Holder<s32>(b);
+    return h.use();
+}

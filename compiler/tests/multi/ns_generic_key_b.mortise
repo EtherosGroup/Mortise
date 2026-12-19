@@ -1,0 +1,3 @@
+package demo.nskb;
+namespace b;
+public class Box<T> { public T v; public Box(T x) { this.v = x; } }

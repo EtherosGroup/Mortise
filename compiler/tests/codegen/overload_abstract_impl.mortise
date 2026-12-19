@@ -1,0 +1,20 @@
+/* 抽象方法重载：抽象类声明两个同名抽象方法，子类必须**按签名**各实现一个
+ * 基类里 call() 经虚表分派到子类的两个实现 */
+abstract class Base {
+    abstract s32 m();
+    abstract s32 m(s32 x);
+    s32 call() { return this.m() * 10 + this.m(3); }
+}
+class Sub extends Base {
+    s32 m() { return 1; }
+    s32 m(s32 x) { return x + 1; }
+}
+s32 callVia(Base& b) { return b.call(); }
+s32 main() {
+    Sub s = new Sub();
+    if (s.m() != 1) return 11;
+    if (s.m(3) != 4) return 12;
+    if (s.call() != 14) return 13;
+    if (callVia(s) != 14) return 14;    /* 经抽象基类引用虚分派 */
+    return s.m() + s.m(3) + s.call();   /* 1 + 4 + 14 = 19 */
+}

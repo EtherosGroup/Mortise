@@ -1,0 +1,41 @@
+/* mortise.lang.math：atan / atan2 / asin / acos / hypot（容差比较） */
+package demo.math4;
+
+import mortise.lang.math::*;
+
+bool near(f64 a, f64 b, f64 eps) {
+    f64 d = a - b;
+    if (d < 0.0) d = 0.0 - d;
+    return d <= eps;
+}
+
+s32 main() {
+    f64 pi = 3.141592653589793;
+    if (!near(atanF64(0.0), 0.0, 1e-12)) return 1;
+    if (!near(atanF64(1.0), pi / 4.0, 1e-10)) return 2;
+    if (!near(atanF64(-1.0), 0.0 - pi / 4.0, 1e-10)) return 3;
+    if (!near(atanF64(1000000.0), pi / 2.0 - 1e-6, 1e-12)) return 4;   /* atan(1e6) = π/2 - 1e-6 */
+    if (!near(atanF64(0.5), 0.4636476090008061, 1e-10)) return 5;
+
+    if (!near(atan2F64(1.0, 1.0), pi / 4.0, 1e-10)) return 6;
+    if (!near(atan2F64(1.0, -1.0), 3.0 * pi / 4.0, 1e-10)) return 7;
+    if (!near(atan2F64(-1.0, -1.0), 0.0 - 3.0 * pi / 4.0, 1e-10)) return 8;
+    if (!near(atan2F64(0.0, -1.0), pi, 1e-10)) return 9;
+    if (!near(atan2F64(1.0, 0.0), pi / 2.0, 1e-12)) return 10;
+    if (!near(atan2F64(-1.0, 0.0), 0.0 - pi / 2.0, 1e-12)) return 11;
+    if (!near(atan2F64(0.0, 0.0), 0.0, 1e-12)) return 12;
+
+    if (!near(asinF64(1.0), pi / 2.0, 1e-9)) return 13;
+    if (!near(asinF64(0.5), pi / 6.0, 1e-10)) return 14;
+    if (!near(asinF64(0.0), 0.0, 1e-12)) return 15;
+    if (!near(asinF64(2.0), 0.0, 1e-12)) return 16;       /* 越界：按 0 返回（调用方判 |x|） */
+    if (!near(acosF64(0.0), pi / 2.0, 1e-10)) return 17;
+    if (!near(acosF64(-1.0), pi, 1e-9)) return 18;
+    if (!near(acosF64(0.5), pi / 3.0, 1e-10)) return 19;
+
+    if (!near(hypotF64(3.0, 4.0), 5.0, 1e-12)) return 20;
+    if (!near(hypotF64(-3.0, -4.0), 5.0, 1e-12)) return 21;
+    if (!near(hypotF64(0.0, 0.0), 0.0, 1e-12)) return 22;
+    if (!near(hypotF64(1e200, 1e200), 1.4142135623730951e200, 1e186)) return 23;   /* 不溢出 */
+    return 0;
+}

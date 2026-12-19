@@ -1,0 +1,18 @@
+/* 循环体内移动**外部对象的字段**（非整变量）同样会让下一轮读到被清空的
+ * 槽位（--obj 实测段错误 139）；把守卫扩展到移动路径表：
+ * 体内新增、且到体结束仍留在记账表的字段/下标路径（根变量在循环外）⇒ 报错
+ * 重新赋值/重初始化会清子树，`cur = cur.next` 这类合法链表遍历不受影响 */
+package e;
+class Box { public s32 x; public Box() { this.x = 2; } }
+class Holder { public Box f; public Holder() { this.f = new Box(); } }
+s32 main() {
+    Holder h = new Holder();
+    s32 t = 0;
+    s32 i = 0;
+    while (i < 2) {
+        Box b = h.f;               /* 移动 h.f：第二轮 h.f 已失效 */
+        t = t + b.x;
+        i = i + 1;
+    }
+    return t;
+}

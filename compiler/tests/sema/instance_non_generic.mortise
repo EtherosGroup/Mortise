@@ -1,0 +1,5 @@
+/* `instance` 的目标必须是泛型类；非泛型类 ⇒ 报错 */
+package e;
+library namespace seminst;
+class Plain { public s32 v; }
+instance Plain;

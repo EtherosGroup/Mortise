@@ -1,0 +1,57 @@
+/* 跨 `.lib` 继承与实现库接口（规范 15.4 阶段 2/3 的槽号互操作）——应用单元，不含库源码
+ * 关键：子类虚表的**槽号必须与库一致**；覆写会与继承来的方法错位；做法是编译库时把
+ * 每个方法的槽号写进元数据（`mth ... <slot>`），导入方 `register_external_method_slots`
+ * 在登记本单元方法之前**按库槽号预登记**，本单元的新方法拿库槽位之后的空位
+ * 覆盖：
+ *   1) 覆写库方法（同一槽 → 经虚表分派到本实现）
+ *   2) 继承库方法的实现（vtable 槽里直接引用库导出的符号，由链接器解析）
+ *   3) 经**基类引用**调用覆写方法（虚表分派）
+ *   4) 实现**库导出的接口**并按接口引用分派
+ *   5) 按元数据 `impl` 行做**跨库 is-a 判定**：库里的类实例可以绑定到库导出的接口
+ *      （`Value& v = c;` / 按值绑定库内 new 出来的对象） */
+package demo.app;
+
+import demo.lib.libmath::*;
+
+/* 故意在子类**之前**放一个带新方法名的本地类：它抢先占用本单元槽表的第一个空位
+ * 若没有「按库元数据预登记槽号」，本单元的 `value`/`bump` 槽号就会与库错开 ——
+ * 经**基类/接口引用**调用时会走到空槽（`call 0`），本用例正是靠这一点验牙 */
+class Filler {
+    public s32 zzz() { return 0; }
+}
+
+class LoudCounter extends Counter {
+    public LoudCounter(s32 start) { super(start); }   /* 调用库里的 Counter_ctor$s32（符号带签名） */
+    public s32 value() { return 100; }                /* 覆写：与库同一个槽 */
+    public s32 extra() { return 5; }                  /* 新方法：库槽位之后的空位 */
+    public s32 parentValue() { return super.value(); } /* super.m()：静态调用**库里的实现** */
+}
+
+class Loud implements Value {
+    public s32 value() { return 7; }
+}
+
+s32 main() {
+    Counter c = new Counter(30);
+    if (c.value() != 30) return 1;          /* 库里的实现 */
+    LoudCounter l = new LoudCounter(1);
+    if (l.value() != 100) return 2;         /* 覆写生效 */
+    if (l.bump(3) != 4) return 3;           /* 继承库实现：this.n 在库的字段偏移上 */
+    if (l.extra() != 5) return 4;           /* 新方法（槽位在库之后） */
+    Counter& r = l;
+    if (r.value() != 100) return 5;         /* 经基类引用走虚表 */
+    Loud ld = new Loud();
+    if (ld.value() != 7) return 6;
+    Value& v = ld;
+    if (v.value() != 7) return 7;           /* 实现库接口 → 接口引用分派 */
+    Filler f = new Filler();
+    if (f.zzz() != 0) return 8;             /* 本单元的新方法：槽位在库槽位之后 */
+    if (l.parentValue() != 4) return 9;     /* super.value() → 库实现读 this.n（1，`bump(3)` 后为 4） */
+    /* 库里的 `Counter implements Value`（元数据 impl 行）→ 跨库 is-a 判定 */
+    Counter c2 = new Counter(5);
+    Value& vr = c2;
+    if (vr.value() != 5) return 10;
+    Value vv = makeCounter(7);              /* 按值绑定库内 new 的对象（所有权随之） */
+    if (vv.value() != 7) return 11;
+    return 0;
+}

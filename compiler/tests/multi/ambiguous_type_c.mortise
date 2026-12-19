@@ -1,0 +1,5 @@
+package p;
+namespace n3;
+import p.n1::*;
+import p.n2::*;
+s32 main() { A a = new A(); return 0; }

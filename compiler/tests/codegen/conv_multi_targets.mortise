@@ -1,0 +1,23 @@
+/* 同一类可以声明**多个** transform / from（不同目标/源类型）：
+ * 符号按类型区分（`<类>___transform$<类型>`），此前同类两个 transform 会在码生期
+ * 撞成重复符号（实测 duplicate symbol） */
+class M {
+    public s32 v;
+    public M(s32 x) { this.v = x; }
+    public transform s32 { return this.v; }
+    public transform f64 { return (f64)this.v + 0.5; }
+    public from s32 n { construct n; }
+    public from char[] s { construct 3; }
+}
+
+s32 main() {
+    M a = new M(7);
+    if ((s32)a != 7) return 1;          /* transform s32 */
+    f64 f = (f64)a;
+    if (f != 7.5) return 2;             /* transform f64 */
+    M b = 7;
+    if (b.v != 7) return 3;             /* from s32 */
+    M c = "hi";
+    if (c.v != 3) return 4;             /* from char[] */
+    return 0;
+}

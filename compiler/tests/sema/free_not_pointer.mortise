@@ -1,0 +1,2 @@
+/* memory::free 只接受指针/引用/数组 */
+s32 main() { memory::free(1); return 0; }

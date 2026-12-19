@@ -1,0 +1,304 @@
+/*
+ * mortise.net.coio —— 协程 + 事件循环：协程里用「顺序写法」做非阻塞 I/O
+ *
+ * 用法：
+ *   CoLoop* cl = ...;
+ *   // 在协程体里：
+ *   s16 rev = (*cl).await(co, fd, POLLIN());   // 等 fd，期间让出
+ *
+ * await 的语义：
+ *   - 登记 fd → coYield() 让出 → fd 就绪时 CoFd.onReady 把协程 resume 回来
+ *   - 返回就绪事件位；登记是一次性的（返回前摘掉监听）
+ *   - 只能在协程里调用（在主流上调会直接死循环等一个永远不来的 resume，调用方自己保证）
+ */
+package mortise.net;
+library namespace coio;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.co::*;
+
+/* 一个 fd 的等待登记：就绪时把协程 resume 回去 */
+class CoFd implements PollHandler {
+    self CoLoop* owner;
+    self Coroutine* co;
+    public CoFd(CoLoop* o, Coroutine* c) { this.owner = o; this.co = c; }
+    public bool onReady(s32 _fd, s16 revents) {
+        (*this.owner).notify(revents);
+        (*this.co).resume();
+        return true;                 /* await 返回后会 close(fd)；这里不能返回 false（会销毁自己） */
+    }
+}
+
+
+/* 带超时的等待：fd 就绪或计时器到期，谁先到用谁的结果 */
+class CoWait {
+    public CoLoop* owner;
+    public Coroutine* co;
+    public s16 rev;
+    public bool done;
+    public CoWait(CoLoop* o, Coroutine* c) {
+        this.owner = o;
+        this.co = c;
+        this.rev = 0;
+        this.done = false;
+    }
+}
+
+/* fd 就绪：回填事件位、恢复协程 */
+class CoWaitFd implements PollHandler {
+    self CoWait* w;
+    public CoWaitFd(CoWait* ww) { this.w = ww; }
+    public bool onReady(s32 _fd, s16 revents) {
+        if (!(*this.w).done) {
+            (*this.w).done = true;
+            (*this.w).rev = revents;
+            (*(*this.w).owner).lastRev = revents;
+            (*(*this.w).co).resume();
+        }
+        return true;                 /* 由 awaitFor 在恢复后 close(fd) */
+    }
+}
+
+/* 到期：rev = 0 表示超时 */
+class CoWaitTimer implements TimerHandler {
+    self CoWait* w;
+    public CoWaitTimer(CoWait* ww) { this.w = ww; }
+    public void onTimer() {
+        if ((*this.w).done) return;
+        (*this.w).done = true;
+        (*this.w).rev = 0;
+        (*(*this.w).owner).lastRev = 0;
+        (*(*this.w).co).resume();
+    }
+}
+
+/* 协程调度器 + 事件循环 */
+public class CoLoop {
+    self PollLoop loop;
+    self s16 lastRev;
+
+    public CoLoop(s32 capacity) {
+        this.loop = new PollLoop(capacity);
+        this.lastRev = 0;
+    }
+
+    public usize size() { return this.loop.size(); }
+
+    /* 等 fd：返回就绪事件位（调用前必须在协程里） */
+    public s16 await(Coroutine* me, s32 fd, s16 events) {
+        CoFd h = new CoFd((CoLoop*)this, me);
+        if (!this.loop.watch(fd, events, h)) return 0;
+        (*me).setWaiting(true);
+        sys::coYield();
+        (*me).setWaiting(false);
+        s16 rev = this.lastRev;
+        this.loop.close(fd);
+        return rev;
+    }
+
+    /* 带超时的等待：返回就绪事件位；0 = 超时（调用方自己判） */
+    public s16 awaitFor(Coroutine* me, s32 fd, s16 events, s32 ms) {
+        CoWait w = new CoWait((CoLoop*)this, me);
+        CoWaitFd fh = new CoWaitFd(&w);
+        if (!this.loop.watch(fd, events, fh)) return 0;
+        s32 tid = this.loop.after(ms, new CoWaitTimer(&w));
+        (*me).setWaiting(true);
+        sys::coYield();
+        (*me).setWaiting(false);
+        if (tid > 0) this.loop.cancelTimer(tid);
+        this.loop.close(fd);
+        return w.rev;
+    }
+
+    /* 跑一轮：先把 I/O 推进一段，再让每个协程各走一步 → 本次推进的协程数 */
+    public s32 runOnce(Sched* sched, s32 timeoutMs) {
+        this.loop.runOnce(timeoutMs);
+        return (*sched).runOnce();
+    }
+
+    /* 跑到所有协程结束或监听集合空 → 轮数 */
+    public usize runUntilDone(Sched* sched, usize maxRounds) {
+        usize rounds = 0;
+        while ((*sched).pending() > 0 && rounds < maxRounds) {
+            this.runOnce(sched, 50);
+            rounds = rounds + 1;
+        }
+        return rounds;
+    }
+
+    /* 内部：onReady 回填 */
+    public void notify(s16 revents) { this.lastRev = revents; }
+}
+
+/* 一个响应（协程版）：status + 定长 body 的拷贝 */
+public class CoResponse {
+    public s32 status;
+    public char[] body;
+    public usize len;
+    public s32 contentLength;
+
+    public CoResponse() {
+        char[] z = " ";
+        this.status = 0;
+        this.body = z;
+        this.len = 0;
+        this.contentLength = 0;
+    }
+}
+
+/* 协程版 HTTP 客户端：一次调完「连接 → 发请求 → 读完响应」
+ *
+ * 只支持 Content-Length 定长响应（chunked 返回 null，见 HttpScan）
+ * 所有等待都走 CoLoop.await，所以同一个线程上可以并发跑很多个 */
+
+/* 主机名 → 地址：点分十进制直通；域名走 DNS（dns 非 null 用指定服务器，缺省读 resolv.conf）
+ * DNS 查询是**阻塞**的（UDP + 超时），协程里调用期间无法让出；域名解析放在
+ * 连接前一次完成，长连接循环内不复用 */
+public bool coResolve(char[] host, u16 port, SockAddr* out, SockAddr* dns) {
+    u32[] ip = new u32[1];
+    if (parseIp(host, ip)) {
+        (*out).ip = ip[0];
+        (*out).port = port;
+        return true;
+    }
+    u32[] ips = new u32[4];
+    s64 n = 0;
+    if (dns != null) {
+        SockAddr to = new SockAddr();
+        to.ip = (*dns).ip;
+        to.port = (*dns).port;
+        n = dnsLookup(to, host, ips, 4, 1000);
+    } else {
+        n = resolve(host, ips, 4);
+    }
+    if (n <= 0) return false;
+    (*out).ip = ips[0];
+    (*out).port = port;
+    return true;
+}
+
+
+/* 协程版 DNS 查询：非阻塞 UDP + awaitFor，查询期间不阻塞事件循环 */
+public class CoDns {
+    /* host → 第一条 A 记录；dns 非 null 用指定服务器，缺省读 resolv.conf
+     * 返回 true = 解析成功（*outIp 有效） */
+    public bool lookup(CoLoop* cl, Coroutine* me, char[] host, u32* outIp, SockAddr* dns, s32 ms) {
+        SockAddr ns = new SockAddr();
+        if (dns != null) {
+            ns.ip = (*dns).ip;
+            ns.port = (*dns).port;
+        } else {
+            if (!dnsReadResolv("/etc/resolv.conf", ns)) return false;
+        }
+
+        UdpSock s = new UdpSock();
+        if (isErr(s.open(addrAny(0)))) return false;
+        setNonBlocking(s.fd, true);
+
+        u8[] q = new u8[512];
+        s32 qlen = dnsBuildQuery(host, 4660, q);
+        if (qlen < 0) { s.close(); return false; }
+        s64 w = s.sendTo(ns, q, (s64)qlen);
+        if (isErr(w)) { s.close(); return false; }
+
+        s16 rev = (*cl).awaitFor(me, s.fd, POLLIN(), ms);
+        if ((rev & POLLIN()) == 0) { s.close(); return false; }
+
+        u8[] resp = new u8[1500];
+        SockAddr src = new SockAddr();
+        s64 n = s.recvFrom(resp, 1500, src);
+        s.close();
+        if (n <= 0) return false;
+
+        u32[] ips = new u32[4];
+        s32 got = dnsParseA(resp, (s32)n, ips, 4);
+        if (got <= 0) return false;
+        *outIp = ips[0];
+        return true;
+    }
+}
+
+public class CoHttp {
+    /* 主机名（点分十进制或域名）→ 解析后取回；dns 非 null 时用它查域名 */
+    public bool getHost(CoLoop* cl, Coroutine* me, char[] host, u16 port, char[] path,
+                        CoResponse* out, SockAddr* dns) {
+        u32[] ip = new u32[1];
+        if (parseIp(host, ip)) {
+            SockAddr direct = new SockAddr();
+            direct.ip = ip[0];
+            direct.port = port;
+            return this.get(cl, me, direct, path, out);
+        }
+        CoDns resolver = new CoDns();
+        if (!resolver.lookup(cl, me, host, &ip[0], dns, 1000)) return false;
+        SockAddr resolved = new SockAddr();
+        resolved.ip = ip[0];
+        resolved.port = port;
+        return this.get(cl, me, resolved, path, out);
+    }
+
+    /* path 形如 "/health"（不含主机） */
+    public bool get(CoLoop* cl, Coroutine* me, SockAddr target, char[] path, CoResponse* out) {
+        TcpConn c = new TcpConn();
+        s64 r = c.connectNonBlocking(target);
+        if (isErr(r)) { c.close(); return false; }
+        if (r != 0) {
+            s16 rev = (*cl).await(me, c.fd, POLLOUT());
+            if ((rev & POLLOUT()) == 0) { c.close(); return false; }
+        }
+        if (isErr(c.connectCheck())) { c.close(); return false; }
+
+        /* 请求报文 */
+        u8[] req = buildGetRequest(path);
+        s64 w = c.send(req, (s64)arrLenU8(req));
+        if (isErr(w)) { c.close(); return false; }
+
+        /* 读响应：HttpScan 判完整 */
+        char[] buf = new char[8192];
+        s32 got = 0;
+        HttpScan scan = new HttpScan();
+        bool complete = false;
+        s32 guard = 0;
+        while (guard < 32) {
+            s64 rr = c.recvPtr((u8*)&buf[got], (s64)(8192 - got));
+            if (isErr(rr)) {
+                if (errnoOf(rr) == 11) {
+                    (*cl).await(me, c.fd, POLLIN());
+                    guard = guard + 1;
+                    continue;
+                }
+                c.close();
+                return false;
+            }
+            if (rr == 0) break;
+            got = got + (s32)rr;
+            s32 st = scan.scan(buf, got);
+            if (st == 1) { complete = true; break; }
+            if (st < 0) { c.close(); return false; }
+            (*cl).await(me, c.fd, POLLIN());
+            guard = guard + 1;
+        }
+        c.close();
+        if (!complete) return false;
+
+        /* 结果写进调用方对象（字段赋值走 move，不产生悬垂引用） */
+        (*out).status = scan.status;
+        if (scan.chunked) {
+            char[] decoded = new char[scan.bodyLen + 1];
+            s32 dn = httpDechunk(buf, scan.bodyStart, scan.bodyStart + scan.bodyLen, decoded, 0);
+            if (dn < 0) return false;
+            (*out).contentLength = -1;
+            (*out).len = dn;
+            (*out).body = decoded;
+            return true;
+        }
+        (*out).contentLength = scan.contentLength;
+        (*out).len = scan.bodyLen;
+        s32 bn = scan.bodyLen;
+        char[] body = new char[bn + 1];
+        s32 j = 0;
+        while (j < bn) { body[j] = buf[scan.bodyStart + j]; j = j + 1; }
+        (*out).body = body;
+        return true;
+    }
+}

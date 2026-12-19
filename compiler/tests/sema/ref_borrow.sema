@@ -1,0 +1,2 @@
+sema error: line 5 col 4: cannot assign to 'p' while borrowed
+semantic check failed: 1 error(s)

@@ -1,0 +1,16 @@
+package c;
+
+interface Named { s32 name(); }
+
+class Person implements Named {
+    public s32 id;
+    public Person(s32 v) { this.id = v; }
+    public s32 name() { return this.id; }
+}
+
+s32 twice<T require Named>(T x) { return x.name() * 2; }
+
+s32 main() {
+    Person p = new Person(21);
+    return twice(p);
+}

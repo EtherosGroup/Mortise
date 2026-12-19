@@ -1,0 +1,47 @@
+/* mortise.lang.buffer：动态 char 缓冲区 CharBuffer（两条代码路径） */
+package demo.buffer;
+
+import mortise.lang.buffer::*;
+
+s32 len(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    CharBuffer b = new CharBuffer(1);
+    if (!b.isEmpty() || b.capacity() != 1) return 1;
+    b.appendChar('a');
+    b.append("bc");
+    b.append("def");
+    if (b.length() != 6 || b.capacity() < 6) return 2;
+    char[] out = b.toArray();
+    if (!eq(out, "abcdef")) return 3;
+    char[] nothing = new CharBuffer(2).toArray();
+    if (len(nothing) != 0) return 4;
+    b.clear();
+    if (!b.isEmpty() || b.length() != 0) return 5;
+    b.appendChar('z');
+    char[] one = b.toArray();
+    if (len(one) != 1 || one[0] != 'z') return 6;
+    CharBuffer c = new CharBuffer(2);
+    c.reserve(8);
+    if (c.capacity() != 8) return 7;
+    c.append("hello");
+    c.reserve(2);
+    if (c.capacity() != 8 || c.length() != 5) return 8;
+    char[] h = c.toArray();
+    if (!eq(h, "hello")) return 9;
+    return 0;
+}

@@ -1,0 +1,13 @@
+class Box<T require s32> {
+    s32[] p;
+    Box(s32[] t) { this.p = t; }
+    ~Box() { this.p[0] = 55; }
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Box<s32> b = new Box<s32>(a);
+    }
+    return a[0];
+}

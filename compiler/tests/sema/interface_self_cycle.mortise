@@ -1,0 +1,4 @@
+/* 接口自继承：interface A extends A */
+package e;
+interface A extends A { s32 a(); }
+s32 main() { return 0; }

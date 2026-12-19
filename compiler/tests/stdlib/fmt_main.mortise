@@ -1,0 +1,37 @@
+/* mortise.text.fmt：数字/布尔 → char[]，以及 parseInt/parseInt64（两条代码路径） */
+package demo.fmt;
+
+import mortise.text.fmt::*;
+
+bool eqPrefix(char[] a, s32 n, char[] b) {
+    s32 m = 0;
+    foreach (char c in b) { m = m + 1; }
+    if (n != m) return false;
+    s32 i = 0;
+    while (i < n) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    char[] buf = new char[40];
+    if (!eqPrefix(buf, formatInt(-1234, buf), "-1234")) return 1;
+    if (!eqPrefix(buf, formatInt(0, buf), "0")) return 2;
+    if (!eqPrefix(buf, formatInt(2147483647, buf), "2147483647")) return 3;
+    if (!eqPrefix(buf, formatInt(0 - 2147483647 - 1, buf), "-2147483648")) return 4;
+    if (!eqPrefix(buf, formatUInt(1234567890123, buf), "1234567890123")) return 5;
+    if (!eqPrefix(buf, formatHex(255, buf), "ff")) return 6;
+    if (!eqPrefix(buf, formatHex(0, buf), "0")) return 7;
+    if (!eqPrefix(buf, formatBool(true, buf), "true")) return 8;
+    if (!eqPrefix(buf, formatBool(false, buf), "false")) return 9;
+    char[] small = new char[2];
+    if (formatInt(123, small) != -1) return 10;
+    if (parseInt("  -42abc") != -42) return 11;
+    if (parseInt("+17") != 17) return 12;
+    if (parseInt("abc") != 0) return 13;
+    if (parseInt64("123456789012") != 123456789012) return 14;
+    if (parseInt64("-9") != -9) return 15;
+    return 0;
+}

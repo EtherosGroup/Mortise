@@ -1,0 +1,11 @@
+package t;
+s32 main() {
+    s32 x = 5;
+    uptr a = (uptr)&x;
+    s32* p = (s32*)a;
+    *p = *p + 2;
+    if (x != 7) return 1;
+    u8* low = (u8*)0x1000;
+    if ((uptr)low != 0x1000) return 2;
+    return 0;
+}

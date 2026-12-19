@@ -1,0 +1,47 @@
+/* mortise.text.strings：字符查找与按分隔符切分（两条代码路径） */
+package demo.strings4;
+
+import mortise.text.strings::*;
+
+s32 main() {
+    char[] s = "a,b,c";
+    if (indexOfChar(s, ',') != 1) return 1;
+    if (indexOfChar("abc", ',') != -1) return 2;
+    if (lastIndexOfChar(s, ',') != 3) return 3;
+    if (lastIndexOfChar("", ',') != -1) return 4;
+
+    if (splitCount(s, ',') != 3) return 5;
+    if (splitCount("abc", ',') != 1) return 6;
+    if (splitCount("", ',') != 0) return 7;
+    if (splitCount(",", ',') != 2) return 8;            /* 前后都是空段 */
+
+    char[] p0 = splitAt(s, ',', 0);
+    if (!equals(p0, "a")) return 9;
+    char[] p2 = splitAt(s, ',', 2);
+    if (!equals(p2, "c")) return 10;
+    char[] p1 = splitAt(s, ',', 1);
+    if (!equals(p1, "b")) return 11;
+    char[] p5 = splitAt(s, ',', 5);
+    if (length(p5) != 0) return 12;
+    char[] lead = splitAt(",x", ',', 0);
+    if (!equals(lead, "")) return 13;                   /* 首段为空 */
+    char[] lead2 = splitAt(",x", ',', 1);
+    if (!equals(lead2, "x")) return 14;
+    char[] none = splitAt("", ',', 0);
+    if (length(none) != 0) return 15;
+
+    char[] kv = "k=v=w";
+    char[] first = splitFirst(kv, '=');
+    if (!equals(first, "k")) return 16;
+    char[] last = splitLast(kv, '=');
+    if (!equals(last, "w")) return 17;
+    char[] noSep1 = splitFirst("abc", '=');
+    if (!equals(noSep1, "abc")) return 18;
+    char[] noSep2 = splitLast("abc", '=');
+    if (!equals(noSep2, "abc")) return 19;
+    char[] emptyFirst = splitFirst("=x", '=');
+    if (!equals(emptyFirst, "")) return 20;
+    char[] emptyLast = splitLast("x=", '=');
+    if (!equals(emptyLast, "")) return 21;
+    return 0;
+}

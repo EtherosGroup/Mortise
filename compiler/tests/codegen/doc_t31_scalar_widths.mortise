@@ -1,0 +1,37 @@
+/* docs/02 §3.1 类型表所附示例程序（原样固化）：14 条断言覆盖
+ * bool/char/u8/u16/u32/u64/s8/s16/s32/s64/f32/f64 的字面量宽度，
+ * 以及窄→宽转换的零扩展（无符号）与符号扩展（有符号）
+ * 任一断言失败返回 1..14 ⇒ exit 0 才是全通过 */
+package doc.t31;
+s32 main()
+{
+    bool ok = true;
+    char c = 'A';
+    u8 a = 200;
+    u16 b = 65535;
+    u32 d = 4294967295;
+    u64 e = 1099511627776;
+    s8 f = -5;
+    s16 g = -300;
+    s32 h = -70000;
+    s64 i = -9223372036854775807;
+    f32 j = 1.5;
+    f64 k = 3.141592653589793;
+    if (!ok) return 1;
+    if (c != 65) return 2;
+    if (a != 200) return 3;
+    if (b != 65535) return 4;
+    if (d != 4294967295) return 5;
+    if (e != 1099511627776) return 6;
+    if (f != -5) return 7;
+    if (g != -300) return 8;
+    if (h != -70000) return 9;
+    if (i >= 0) return 10;
+    if (j != 1.5) return 11;
+    if (k != 3.141592653589793) return 12;
+    s32 from_u8 = a;
+    s32 from_s8 = f;
+    if (from_u8 != 200) return 13;
+    if (from_s8 != -5) return 14;
+    return 0;
+}

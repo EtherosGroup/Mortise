@@ -1,0 +1,4 @@
+/* 注解实参类型不符 */
+annotation M { s32 n; }
+@M(n = "s") class C { }
+s32 main() { return 0; }

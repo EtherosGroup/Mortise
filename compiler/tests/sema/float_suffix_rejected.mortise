@@ -1,0 +1,2 @@
+package e;
+s32 main() { f64 x = 1.5f; return 0; }

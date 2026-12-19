@@ -1,0 +1,7 @@
+/* 同一接口方法被两条 override 实现：函数名不同，但占同一虚表槽、语义二义 */
+interface I { s32 m(); }
+class C implements I {
+    public override I::m s32 first() { return 1; }
+    public override I::m s32 second() { return 2; }
+}
+s32 main() { C c = new C(); return c.m(); }

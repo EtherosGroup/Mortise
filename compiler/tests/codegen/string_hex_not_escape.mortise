@@ -1,0 +1,6 @@
+/* docs/02 §2.4.4 line 311：`\x41` 在**字符串**中得到 `x`、`4`、`1` 三个字符（实测），
+ * 与**字符**字面量 `'\x41'` = 'A' 的行为不同
+ * 既有 tests/codegen/char_hex_escape 只覆盖字符字面量；本用例补字符串侧
+ * 判据：s[0] = 'x' = 120、s[3] = 0（null 结尾）⇒ 返回 120 */
+package demo.strhex;
+s32 main(char** args) { char[] s = "\x41"; return s[0] + s[3]; }

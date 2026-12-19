@@ -1,0 +1,4 @@
+package p;
+namespace m;
+import p.n;
+s32 main() { n::Hidden h = new n::Hidden(); return 0; }

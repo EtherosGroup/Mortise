@@ -1,0 +1,38 @@
+/* mortise.util.sort：原地插入排序/二分查找/min/max（两条代码路径） */
+package demo.sort;
+
+import mortise.util.sort::*;
+
+s32 main() {
+    s32[] a = new s32[5];
+    a[0] = 3; a[1] = 1; a[2] = 4; a[3] = 1; a[4] = 5;
+    if (isSortedInts(a)) return 1;
+    sortInts(a);
+    if (!isSortedInts(a)) return 2;
+    if (a[0] != 1 || a[1] != 1 || a[2] != 3 || a[3] != 4 || a[4] != 5) return 3;
+    if (binarySearchInts(a, 4) != 3) return 4;
+    if (binarySearchInts(a, 1) != 0) return 5;
+    if (binarySearchInts(a, 9) != -1) return 6;
+    if (minInts(a) != 1 || maxInts(a) != 5) return 7;
+    sortIntsDesc(a);
+    if (a[0] != 5 || a[4] != 1) return 8;
+
+    s64[] b = new s64[3];
+    b[0] = 9000000000;
+    b[1] = -5;
+    b[2] = 123456789;
+    sort64(b);
+    if (b[0] != -5 || b[1] != 123456789 || b[2] != 9000000000) return 9;
+
+    char[] cs = new char[4];
+    cs[0] = 'd'; cs[1] = 'b'; cs[2] = 'c'; cs[3] = 'a';
+    sortChars(cs);
+    if (cs[0] != 'a' || cs[1] != 'b' || cs[2] != 'c' || cs[3] != 'd') return 10;
+
+    s32[] one = new s32[1];
+    one[0] = 7;
+    sortInts(one);
+    if (one[0] != 7) return 11;
+    if (minInts(one) != 7 || maxInts(one) != 7) return 12;
+    return 0;
+}

@@ -1,0 +1,34 @@
+/* gen_expr 仍暗的浮点/窄整型族：
+ *   f32 字段读（3107）、f32 字段写、赋值形态的浮点 `-`/`*`/`/`（3223-3225）、
+ *   浮点数组元素读（4232/4233）、s16 字段的读写（3417/4150 一带）
+ * （教训）：点的值必须来自**运行期**（字段/形参/数组），字面量会被折叠
+ * 且要走「**赋值** + 左侧浮点左值」那条带 dst 提示的路径 */
+class FBox {
+    public f32 f;
+    public s16 h;
+    /* 方法内读自己的 f32 字段（3107/3108） */
+    f32 getf() { return this.f; }
+    /* 浮点二元运算的左操作数是**字段左值**（3223-3225），dst 写回字段 */
+    void scale(f32 y) {
+        this.f = this.f - y;
+        this.f = this.f * y;
+        this.f = this.f / y;
+    }
+}
+s32 main(char** args) {
+    FBox fb = new FBox();
+    fb.f = 2.5;
+    fb.h = 7;
+    fb.scale(1.0);
+    f32 x = fb.getf();
+    f32 y = 1.5;
+    f32 t = 0.0;
+    t = x - y;
+    t = x * y;
+    t = x / y;
+    f64[] fa = new f64[2];
+    fa[0] = 1.5;
+    fa[1] = 2.5;
+    f64 fsum = fa[0] + fa[1];
+    return (s32)t + (s32)fsum + fb.h + (s32)x;
+}

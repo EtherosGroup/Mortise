@@ -1,0 +1,18 @@
+/* base-typed field holding a derived object with a destructor */
+class Res { public s32[] p; public Res(s32 n) { s32 k = 2; this.p = new s32[k]; this.p[0] = n; } }
+class Base { public s32 k; public Base(s32 v) { this.k = v; } }
+class Derived extends Base {
+    public Res r;
+    public Derived(s32 n) { super(n); this.r = new Res(n); }
+}
+class H { public Base b; public H() { } }
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        H h = new H();
+        h.b = new Derived(i);
+        if (h.b.k != i) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

@@ -1,0 +1,13 @@
+package cg;
+
+class Util {
+    public T id<T>(T x) { return x; }
+}
+
+s32 main() {
+    Util u = new Util();
+    s64 big = u.id::<s64>(3);
+    if (big != 3) return 1;
+    s32 small = u.id::<s32>(4);
+    return (s32)(big + small);
+}

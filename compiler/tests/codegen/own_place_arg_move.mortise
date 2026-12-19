@@ -1,0 +1,21 @@
+class Inner {
+    self s32[] p;
+    Inner(s32[] t) { this.p = t; }
+    ~Inner() { this.p[0] = this.p[0] + 1; }
+}
+class W {
+    self Inner inner;
+    W(Inner v) { this.inner = v; }
+}
+void take(Inner x) { }   /* 形参按值接收所有权：函数内拥有并析构 */
+/* 回归：把**字段**按值传给普通类形参 = 所有权移出该字段（清拥有字段掩码位 + 字段置 0）
+ * 旧实现只对「变量」实参移交所有权 → 被调方析构形参、w 的 drop 胶水又析构同一字段 → 重复析构 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        W w = new W(new Inner(a));
+        take(w.inner);          /* w.inner 移出 → w 不再释放它 */
+    }
+    return a[0];   /* 1＝恰好析构一次；2＝重复析构 */
+}

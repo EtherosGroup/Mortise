@@ -1,0 +1,31 @@
+/* iteration 上下文关键字：
+ * 声明形态 \`iteration T;\`（接口纯声明）与 \`iteration T { ... }\`（类实现体）仍解析
+ * 其它位置（字段名/方法名/形参/局部变量名/类名）是普通标识符 */
+interface Iterable {
+    iteration s32;                          /* 接口里的纯声明 */
+}
+
+class Bag implements Iterable {
+    self s32[] box;
+    self s32 iteration;                     /* 字段名 */
+    Bag() { s32 n = 2; this.box = new s32[n]; this.iteration = 7; }
+    override iteration s32 { return this.box, 2; }   /* 实现形态 */
+    s32 bump(s32 iteration) { return iteration + this.iteration; }   /* 形参名 */
+}
+
+class Pair {
+    self s32[] xs;
+    Pair() { s32 n = 2; this.xs = new s32[n]; }
+    iteration s32 { return this.xs, 2; }    /* 普通类的实现形态 */
+    s32 iteration(s32 iteration) { return iteration + 1; }   /* 方法名 + 形参名 */
+}
+
+class iteration { public s32 v; iteration(s32 x) { this.v = x; } }   /* 类名 */
+
+s32 main() {
+    s32 iteration = 3;                      /* 局部变量名 */
+    Bag b = new Bag();
+    s32 t = 0;
+    foreach (s32 v in b) { t = t + v; }
+    return iteration + b.bump(1) + t;
+}

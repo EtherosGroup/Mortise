@@ -1,0 +1,3 @@
+../stdlib/mortise/io/stdio.mortise
+../stdlib/mortise/text/fmt.mortise
+tests/stdlib/io4_main.mortise

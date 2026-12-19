@@ -1,0 +1,74 @@
+/* mortise.util.collection —— Collection<E> 契约（usize 长度 / ssize 下标） */
+import mortise.util.collection::Collection;
+import mortise.io.stdio::println;
+
+class Box implements Collection<s32> {
+    self s32[] xs;
+    self usize used;
+    Box() {
+        s32 n = 4;
+        this.xs = new s32[n];
+        this.used = 0;
+    }
+    public usize size() { return this.used; }
+    public bool isEmpty() { return this.used == 0; }
+    public bool add(s32 item) {
+        if (this.used >= 4) return false;
+        this.xs[this.used] = item;
+        this.used = this.used + 1;
+        return true;
+    }
+    public bool contains(s32 item) { return this.indexOf(item) >= 0; }
+    public ssize indexOf(s32 item) {
+        usize i = 0;
+        while (i < this.used) {
+            if (this.xs[i] == item) return (ssize)i;
+            i = i + 1;
+        }
+        return -1;
+    }
+    /* Collection extends Iterable ⇒ 必须提供 iteration
+     * 双返回值让 foreach 只遍历前 used 个，非整个缓冲区 */
+    override iteration s32 { return this.xs, this.used; }
+
+    public bool eraseAt(ssize index) {
+        if (index < 0 || (usize)index >= this.used) return false;
+        usize k = (usize)index;
+        while (k + 1 < this.used) { this.xs[k] = this.xs[k + 1]; k = k + 1; }
+        this.used = this.used - 1;
+        return true;
+    }
+}
+
+s32 main() {
+    Box b = new Box();
+    /* 空容器 */
+    if (!b.isEmpty()) return 1;
+    if (b.size() != 0) return 2;
+    if (b.indexOf(1) != -1) return 3;
+
+    b.add(3);
+    b.add(4);
+    b.add(3);
+    if (b.size() != 3) return 4;
+    if (b.isEmpty()) return 5;
+
+    /* 下标语义：首次 / 是否存在 / 未找到 */
+    if (b.indexOf(4) != 1) return 6;
+    if (b.indexOf(3) != 0) return 7;
+    if (b.indexOf(9) != -1) return 8;
+    if (!b.contains(4)) return 9;
+    if (b.contains(9)) return 10;
+
+    /* eraseAt：删除后 size 减少、元素左移 */
+    if (!b.eraseAt(1)) return 11;
+    if (b.size() != 2) return 12;
+    if (b.indexOf(4) != -1) return 13;
+    if (b.indexOf(3) != 0) return 14;
+    if (b.eraseAt(99)) return 15;         /* 越界 → false */
+
+
+    println((s64)b.size());
+    println((s64)b.indexOf(3));
+    return 0;
+}

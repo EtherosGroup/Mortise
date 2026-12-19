@@ -1,0 +1,74 @@
+/* mortise.data.jsondom：对象取值、嵌套对象、child 命中与未命中、countOf */
+package demo.jsonobj;
+
+import mortise.data.jsondom::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (lengthOf(a) != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < lengthOf(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    char[] src = "{\"id\":7,\"name\":\"kerf\",\"nested\":{\"x\":1,\"y\":{\"z\":2}},\"empty\":{}}";
+    JsonDoc d = jsonParse(src);
+    if (!d.ok()) return 1;
+    if (d.root() != 0) return 2;
+    if (d.kindOf(0) != 5) return 3;
+    if (d.countOf(0) != 4) return 4;
+    if (lengthOf(d.text) != lengthOf(src)) return 5;
+
+    s32 id = d.child(0, "id");
+    if (id < 0) return 6;
+    if (d.kindOf(id) != 2) return 7;
+    if (d.intOf(id, -1) != 7) return 8;
+    if (d.numOf(id, 0.0) != 7.0) return 9;
+    if (!eq(d.keyOf(id), "id")) return 10;
+
+    s32 name = d.child(0, "name");
+    if (name < 0) return 11;
+    char[] nm = d.stringOf(name);
+    if (!eq(nm, "kerf")) return 12;
+
+    s32 nested = d.child(0, "nested");
+    if (nested < 0) return 13;
+    if (d.kindOf(nested) != 5) return 14;
+    if (d.countOf(nested) != 2) return 15;
+    s32 x = d.child(nested, "x");
+    if (x < 0) return 16;
+    if (d.intOf(x, -1) != 1) return 17;
+    s32 y = d.child(nested, "y");
+    if (y < 0) return 18;
+    s32 z = d.child(y, "z");
+    if (z < 0) return 19;
+    if (d.intOf(z, -1) != 2) return 20;
+
+    if (d.child(0, "missing") != -1) return 21;
+    if (d.child(nested, "missing") != -1) return 22;
+    if (d.child(id, "x") != -1) return 23;
+    if (d.countOf(id) != 0) return 24;
+
+    s32 empty = d.child(0, "empty");
+    if (empty < 0) return 25;
+    if (d.kindOf(empty) != 5) return 26;
+    if (d.countOf(empty) != 0) return 27;
+
+    if (d.depthOf(0) != 1) return 28;
+    if (d.depthOf(id) != 2) return 29;
+    if (d.depthOf(z) != 4) return 30;
+    if (d.kindOf(-1) != 255) return 31;
+    if (d.kindOf(1000) != 255) return 32;
+    if (d.keyOf(0) != null) return 33;
+    if (d.stringOf(id) != null) return 34;
+    return 0;
+}

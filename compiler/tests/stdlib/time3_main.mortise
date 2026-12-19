@@ -1,0 +1,41 @@
+/* mortise.time.calendar 补充：formatIsoZ（带 'Z' 后缀的 20 字符 ISO） */
+package demo.time3;
+
+import mortise.time.calendar::*;
+
+s32 len(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+bool eq(char[] a, char[] b) {
+    if (len(a) != len(b)) return false;
+    s32 i = 0;
+    while (i < len(a)) { if (a[i] != b[i]) return false; i = i + 1; }
+    return true;
+}
+
+s32 main() {
+    char[] buf = new char[20];
+    /* 纪元：1970-01-01T00:00:00Z */
+    if (formatIsoZ(0, buf) != 20) return 1;
+    if (!eq(buf, "1970-01-01T00:00:00Z")) return 2;
+    /* 与 formatIso 的关系：前 19 字节相同 + 末尾 Z */
+    char[] plain = new char[19];
+    if (formatIso(0, plain) != 19) return 3;
+    s32 i = 0;
+    while (i < 19) { if (buf[i] != plain[i]) return 4; i = i + 1; }
+    if (buf[19] != 'Z') return 5;
+    /* 与 parseIso 互逆（20 字符带 Z 形式） */
+    if (parseIso(buf) != 0) return 6;
+    char[] b2 = new char[20];
+    if (formatIsoZ(1600000000, b2) != 20) return 7;
+    if (parseIso(b2) != 1600000000) return 8;
+    if (!eq(b2, "2020-09-13T12:26:40Z")) return 9;
+    /* 负时间戳 */
+    char[] b3 = new char[20];
+    if (formatIsoZ(-86400, b3) != 20) return 10;
+    if (!eq(b3, "1969-12-31T00:00:00Z")) return 11;
+    if (parseIso(b3) != -86400) return 12;
+    /* 缓冲不足 20 → -1 */
+    char[] small = new char[19];
+    if (formatIsoZ(0, small) != -1) return 13;
+    return 0;
+}

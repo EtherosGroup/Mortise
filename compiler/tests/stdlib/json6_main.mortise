@@ -1,0 +1,35 @@
+/* mortise.data.json 补充：f64Value / int64Value */
+package demo.json6;
+
+import mortise.data.json::*;
+
+bool eqF(f64 a, f64 b) {
+    f64 d = a - b;
+    if (d < 0.0) d = 0.0 - d;
+    return d < 0.0000001;
+}
+
+s32 main() {
+    char[] cfg = "{\"ratio\": 1.5, \"temp\": -2.25e3, \"neg\": -0.5, \"huge\": 1.7976931348623157e308, \"z\": 0, \"big\": 9007199254740993, \"str\": \"a\\nb\", \"bad\": \"x\"}";
+
+    /* f64：普通小数 / 负指数 / 负号 / 0 / 超大值（按 > 1e308 判定，避免末尾舍入差异） */
+    if (!eqF(f64Value(cfg, "ratio", 9.0), 1.5)) return 1;
+    if (!eqF(f64Value(cfg, "temp", 9.0), -2250.0)) return 2;
+    if (!eqF(f64Value(cfg, "neg", 9.0), -0.5)) return 3;
+    if (f64Value(cfg, "z", 9.0) != 0.0) return 4;
+    if (!(f64Value(cfg, "huge", 0.0) > 1.0e308)) return 5;
+    if (!eqF(f64Value(cfg, "ratio", 0.0) * 2.0, 3.0)) return 6;
+
+    /* f64：字符串 / 非数字 / 缺失 → fallback */
+    if (f64Value(cfg, "str", 7.5) != 7.5) return 7;
+    if (f64Value(cfg, "bad", 7.5) != 7.5) return 8;
+    if (f64Value(cfg, "missing", 7.5) != 7.5) return 9;
+
+    /* s64：超过 2^53 的整数仍精确 */
+    if (int64Value(cfg, "big", 0) != 9007199254740993) return 10;
+    if (int64Value(cfg, "z", 7) != 0) return 11;
+    if (int64Value(cfg, "missing", -5) != -5) return 12;
+    if (int64Value(cfg, "neg", 0) != 0) return 13;      /* "-0.5" 读到 '.' 停止 → 0 */
+    if (int64Value(cfg, "bad", 3) != 3) return 14;      /* 非数字起始 → fallback */
+    return 0;
+}

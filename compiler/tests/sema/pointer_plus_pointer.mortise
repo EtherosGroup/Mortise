@@ -1,0 +1,3 @@
+/* 两个指针相加（只允许相减） */
+class Box { public s32 v; }
+s32 main() { Box* p = null; Box* q = null; sptr d = p + q; return 0; }

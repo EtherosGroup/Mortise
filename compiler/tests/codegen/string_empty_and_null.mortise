@@ -1,0 +1,17 @@
+/* docs/02 §2.4.4 line 312 与 §2.4.5 line 359：
+ * 空字符串 `""` 长度为 0（`foreach` 迭代 0 次）
+ * `T x = null;` 初始化拥有类变量合法（null 表示没有对象）
+ * `new T[]`（无长度）产生空指针 ⇒ `a == null` 为真 */
+package demo.strnull;
+class C { public s32 v; public C() { this.v = 1; } }
+s32 main(char** args) {
+    char[] empty = "";
+    s32 n = 0;
+    foreach (char c in empty) { n = n + 1; }
+    if (n != 0) return 1;          /* 空串：0 次迭代 */
+    C x = null;
+    if (x != null) return 2;       /* null 初始化拥有类变量 */
+    char[] a = new char[];
+    if (a != null) return 3;       /* new T[] ⇒ 空指针 */
+    return 0;
+}

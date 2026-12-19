@@ -1,0 +1,2 @@
+sema error: line 7 col 30: 'T' is not a class (type parameter has no constraint; add 'require X' to access members, 规范 9.2)
+semantic check failed: 1 error(s)

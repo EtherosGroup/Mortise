@@ -1,0 +1,9 @@
+package e;
+
+T identity<T>(T x) { return x; }
+
+class Holder<T> {
+    public T wrap(T x) { return identity::<T>(x); }
+}
+
+s32 main() { return 0; }

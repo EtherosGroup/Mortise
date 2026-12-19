@@ -1,0 +1,58 @@
+/* 泛型与接口/异常/所有权的组合语义（四条形态）：
+ *  - 泛型类实现接口，经 `I&` 分派（Box<s32> → I& → get()）
+ *  - 泛型类持有**拥有型数组**（Box<s32[]>，传输所有权、经 get() 取回）
+ *  - 类型参数上界是接口，经 `T` 访问上界成员（`T require Shape`）
+ *  - 三级异常层级，catch 中间层（E3 抛、E2 捕获） */
+package doc.cg;
+
+interface I { s32 get(); }
+class Box<T> implements I {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public override I::get s32 get() { return (s32)this.v; }
+}
+s32 take(I& i) { return i.get(); }
+
+/* 独立的泛型容器（不实现接口）：用于「泛型持拥有数组」 */
+class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+interface Shape { s32 area(); }
+class Sq implements Shape {
+    public s32 w;
+    public Sq(s32 x) { this.w = x; }
+    public override Shape::area s32 area() { return this.w * this.w; }
+}
+class B2<T require Shape> {
+    public T v;
+    public B2(T x) { this.v = x; }
+    public s32 get_area() { return this.v.area(); }
+}
+
+class E1 { public s32 c; public E1(s32 x) { this.c = x; } }
+class E2 extends E1 { public E2() { super(2); } }
+class E3 extends E2 { public E3() { super(); this.c = 3; } }
+
+s32 main() {
+    Box<s32> bv = new Box<s32>(7);                /* 临时量不能绑 T&，经变量 */
+    s32 r1 = take(bv);                            /* 7：泛型类实现接口 */
+
+    s32[] arr = new s32[2];
+    arr[0] = 5;
+    Holder<s32[]> ab = new Holder<s32[]>(arr);    /* 5：泛型持拥有数组 */
+    s32[] got = ab.get();
+    s32 r3 = got[0];
+
+    s32 r4 = 0;
+    B2<Sq> b2 = new B2<Sq>(new Sq(3));
+    r4 = b2.get_area();                           /* 9：上界接口成员 */
+
+    s32 r2 = 0;
+    try { throw new E3(); }
+    catch (E2 e) { r2 = e.c + 20; }               /* 23：三级异常 catch 中间层 */
+
+    return r1 + r3 + r4 + r2;                     /* 7+5+9+23 = 44 */
+}

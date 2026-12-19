@@ -1,0 +1,8 @@
+/* iteration 上下文关键字：类里的 iteration 必须是实现体
+ * 无体声明只允许出现在接口里 */
+class Bad {
+    self s32[] xs;
+    Bad() { s32 n = 1; this.xs = new s32[n]; }
+    iteration s32;
+}
+s32 main() { return 0; }

@@ -1,0 +1,18 @@
+/* 析构函数内 throw（docs/04 §4.7）：正常作用域退出时按普通异常传播，外层 catch 可捕获
+ * 实现行为：析构调用被异常中断 ⇒ 该对象自身不会被 __free（`--check-leaks` 会报告），
+ * test-cli 用 --check-leaks 断言「不崩溃且按块数报告」 */
+class E { public s32 v; public E(s32 x) { this.v = x; } }
+class D {
+    public s32 v;
+    public D() { this.v = 3; }
+    public ~D() { throw new E(9); }
+}
+
+s32 main() {
+    try {
+        D d = new D();
+        if (d.v != 3) return 1;
+    }
+    catch (E e) { return e.v; }     /* 9 */
+    return 2;
+}

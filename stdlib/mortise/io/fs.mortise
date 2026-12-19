@@ -1,0 +1,530 @@
+/*
+ * mortise.io.fs —— Linux 宿主文件读写（实现扩展；规范未定义该库）
+ *
+ * 包装编译器内建 `sys::open` / `sys::close` + `sys::read` / `sys::write`（Linux 系统调用）
+ * 仅用于 `--elf`/`--emit` 在 Linux 宿主上的调试与工具程序；Tenon 目标由平台库替换实现
+ * 路径参数是普通 `char[]`（不求 NUL 结尾）：内部复制并补 `'\0'` 后再 `sys::open`
+ */
+
+package mortise.io;
+
+library namespace fs;
+
+/* Linux open(2) 标志位（x86_64） */
+public s32 O_RDONLY() { return 0; }
+public s32 O_WRONLY() { return 1; }
+public s32 O_RDWR() { return 2; }
+public s32 O_CREAT() { return 64; }
+public s32 O_TRUNC() { return 512; }
+public s32 O_APPEND() { return 1024; }
+public s32 O_DIRECTORY() { return 65536; }
+
+/* 复制路径并补 '\0'（返回堆数组，所有权交给调用方） */
+private char[] cpath(char[] path) {
+    s32 n = 0;
+    foreach (char c in path) { n = n + 1; }
+    char[] out = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { out[i] = path[i]; i = i + 1; }
+    out[n] = '\0';
+    return out;
+}
+
+/* 打开文件：成功返回 fd（>=0），失败返回负的 -errno */
+public s32 openRead(char[] path) {
+    char[] p = cpath(path);
+    return sys::open(p, 0);
+}
+
+public s32 openWrite(char[] path) {
+    char[] p = cpath(path);
+    return sys::open(p, 1 | 64 | 512);      /* O_WRONLY | O_CREAT | O_TRUNC */
+}
+
+public s32 openAppend(char[] path) {
+    char[] p = cpath(path);
+    return sys::open(p, 1 | 64 | 1024);     /* O_WRONLY | O_CREAT | O_APPEND */
+}
+
+public s32 close(s32 fd) { return sys::close(fd); }
+
+/* 从 fd 读最多 buf 长度字节，返回读到的字节数（0=EOF，<0 错误） */
+public ssize readInto(s32 fd, char[] buf) { return sys::read(fd, buf); }
+
+/* 把整个 buf 写入 fd（循环处理部分写），返回写入字节数或 -1 */
+public ssize writeAll(s32 fd, char[] buf) {
+    s32 n = 0;
+    foreach (char c in buf) { n = n + 1; }
+    char[] tmp = new char[n];
+    s32 i = 0;
+    while (i < n) { tmp[i] = buf[i]; i = i + 1; }
+    ssize total = 0;
+    while (total < n) {
+        ssize w = sys::write(fd, tmp, n - (s32)total);
+        if (w <= 0) return -1;
+        total = total + w;
+        /* 已写出的部分从下一轮起点去掉：用新数组视图（简单起见重新复制剩余） */
+        s32 left = n - (s32)total;
+        if (left <= 0) break;
+        char[] rest = new char[left];
+        s32 k = 0;
+        while (k < left) { rest[k] = tmp[(s32)total + k]; k = k + 1; }
+        tmp = rest;
+    }
+    return total;
+}
+
+/* 读文件到调用方缓冲区，返回读到的字节数（-1 = 打不开） */
+public ssize readFileInto(char[] path, char[] buf) {
+    s32 fd = openRead(path);
+    if (fd < 0) return -1;
+    ssize n = sys::read(fd, buf);
+    sys::close(fd);
+    return n;
+}
+
+/* 写整个缓冲区到文件（覆盖），成功返回写入字节数，失败 -1 */
+public ssize writeFile(char[] path, char[] data) {
+    s32 fd = openWrite(path);
+    if (fd < 0) return -1;
+    ssize n = writeAll(fd, data);
+    sys::close(fd);
+    return n;
+}
+
+/* 目录：创建（mode 0755）/ 删除 / 判断 */
+public s32 mkdir(char[] path) {
+    char[] p = cpath(path);
+    return sys::mkdir(p, 493);             /* 0755 */
+}
+
+public s32 rmdir(char[] path) {
+    char[] p = cpath(path);
+    return sys::rmdir(p);
+}
+
+public bool isDir(char[] path) {
+    char[] p = cpath(path);
+    s32 fd = sys::open(p, 0 | 65536);      /* O_RDONLY | O_DIRECTORY */
+    if (fd < 0) return false;
+    sys::close(fd);
+    return true;
+}
+
+public bool isFile(char[] path) {
+    if (!exists(path)) return false;
+    return !isDir(path);
+}
+
+/* 列出目录项名（跳过 `.` 与 `..`）：名字以 '\0' 分隔写入 out，返回名字个数
+ * 目录打不开返回 -1；out 空间不足时只写入能容纳的名字（返回值仍为已写入个数）
+ * 顺序为文件系统顺序（不排序） */
+public s32 listDir(char[] path, char[] out, s32 maxNames) {
+    char[] p = cpath(path);
+    s32 fd = sys::open(p, 0 | 65536);
+    if (fd < 0) return -1;
+    s32 outcap = 0;
+    foreach (char c in out) { outcap = outcap + 1; }
+    char[] buf = new char[4096];
+    s32 count = 0;
+    s32 o = 0;
+    bool full = false;
+    while (true) {
+        ssize n = sys::getdents(fd, buf);
+        if (n <= 0) break;
+        s32 i = 0;
+        while (i < (s32)n) {
+            s32 reclen = (s32)buf[i + 16] | ((s32)buf[i + 17] << 8);
+            if (reclen <= 0) break;
+            char c0 = buf[i + 19];
+            char c1 = buf[i + 20];
+            char c2 = buf[i + 21];
+            bool dot = (c0 == '.' && c1 == '\0');
+            bool dotdot = (c0 == '.' && c1 == '.' && c2 == '\0');
+            if (!dot && !dotdot) {
+                if (count >= maxNames) { full = true; }
+                else {
+                    s32 j = 19;
+                    while (i + j < (s32)n && buf[i + j] != '\0') {
+                        if (o + 1 < outcap) { out[o] = buf[i + j]; o = o + 1; }
+                        j = j + 1;
+                    }
+                    if (o + 1 < outcap) { out[o] = '\0'; o = o + 1; }
+                    count = count + 1;
+                }
+            }
+            i = i + reclen;
+        }
+        if (full) break;
+    }
+    sys::close(fd);
+    return count;
+}
+
+/* 比较 out 里两个 '\0' 结尾名字的字节序（与 strings.compare 同口径：按 char 值比较） */
+private s32 bufStrCmp(char[] buf, s32 a, s32 b, s32 cap) {
+    while (a < cap && b < cap) {
+        char ca = buf[a];
+        char cb = buf[b];
+        if (ca != cb) return ca < cb ? -1 : 1;
+        if (ca == '\0') return 0;
+        a = a + 1;
+        b = b + 1;
+    }
+    return 0;
+}
+
+/* 列出目录项名并**按字节序排序**（跳过 `.`/`..`）：写入格式与 `listDir` 相同（名字以 '\0' 分隔），
+ * 返回名字个数；目录打不开返回 -1；out 空间不足时只写入能容纳的名字
+ * 顺序稳定 ⇒ 工具输出可复现（`listDir` 为文件系统顺序） */
+public s32 listDirSorted(char[] path, char[] out, s32 maxNames) {
+    s32 count = listDir(path, out, maxNames);
+    if (count <= 1) return count;
+    s32 outcap = 0;
+    foreach (char c in out) { outcap = outcap + 1; }
+    if (outcap <= 0) return 0;
+    s32[] offs = new s32[count];
+    s32 i = 0;
+    s32 o = 0;
+    while (i < count && o < outcap) {
+        offs[i] = o;
+        while (o < outcap && out[o] != '\0') { o = o + 1; }
+        o = o + 1;
+        i = i + 1;
+    }
+    if (i < count) return i;
+    s32 k = 1;
+    while (k < count) {
+        s32 key = offs[k];
+        s32 b = k - 1;
+        while (b >= 0 && bufStrCmp(out, offs[b], key, outcap) > 0) {
+            offs[b + 1] = offs[b];
+            b = b - 1;
+        }
+        offs[b + 1] = key;
+        k = k + 1;
+    }
+    char[] tmp = new char[outcap];
+    s32 w = 0;
+    s32 q = 0;
+    while (q < count) {
+        s32 j = offs[q];
+        while (j < outcap && out[j] != '\0') {
+            if (w + 1 < outcap) { tmp[w] = out[j]; w = w + 1; }
+            j = j + 1;
+        }
+        if (w + 1 < outcap) { tmp[w] = '\0'; w = w + 1; }
+        q = q + 1;
+    }
+    s32 m = 0;
+    while (m < w) { out[m] = tmp[m]; m = m + 1; }
+    return count;
+}
+
+/* 读入整个文件：返回**新建堆数组**（长度 = 文件大小）；打不开返回 null
+ * 起：先按数组长度做一次 read(2)，**未读满时用 64 KiB 分块循环补齐**
+ * （普通文件一般一次读满；文件被并发截短/EOF 提前结束则尾部保持未定义，长度不变） */
+public char[] readFile(char[] path) {
+    /* ：一次 open + lseek(SEEK_END/SEEK_SET) 取大小，避免 size() 再开一次文件 */
+    s32 fd = openRead(path);
+    if (fd < 0) return null;
+    s64 sz = sys::lseek(fd, 0, 2);
+    if (sz < 0) { sys::close(fd); return null; }
+    if (sz > 1073741824) { sys::close(fd); return null; }   /* 1 GiB 上限，避免 (s32) 溢出 */
+    if (sys::lseek(fd, 0, 0) < 0) { sys::close(fd); return null; }
+    s32 n = (s32)sz;
+    char[] buf = new char[n];
+    ssize first = sys::read(fd, buf);
+    if (first < 0) {
+        sys::close(fd);
+        return null;
+    }
+    s32 got = (s32)first;
+    if (got < n) {
+        char[] chunk = new char[65536];
+        while (got < n) {
+            ssize r = sys::read(fd, chunk);
+            if (r <= 0) break;
+            s32 lim = (s32)r;
+            if (lim > n - got) lim = n - got;
+            s32 k = 0;
+            while (k < lim) {
+                buf[got + k] = chunk[k];
+                k = k + 1;
+            }
+            got = got + lim;
+        }
+    }
+    sys::close(fd);
+    return buf;
+}
+
+/* 追加写（O_APPEND），返回写入字节数或 -1 */
+public ssize appendFile(char[] path, char[] data) {
+    s32 fd = openAppend(path);
+    if (fd < 0) return -1;
+    ssize n = writeAll(fd, data);
+    sys::close(fd);
+    return n;
+}
+
+/* 文件大小（字节）；打不开返回 -1 */
+public ssize size(char[] path) {
+    s32 fd = openRead(path);
+    if (fd < 0) return -1;
+    s64 n = sys::lseek(fd, 0, 2);       /* SEEK_END */
+    sys::close(fd);
+    return (ssize)n;
+}
+
+/* 删除文件；成功 0，失败负 errno */
+public s32 remove(char[] path) {
+    char[] p = cpath(path);
+    return sys::unlink(p);
+}
+
+/* 重命名/移动；成功 0，失败负 errno */
+public s32 rename(char[] oldPath, char[] newPath) {
+    char[] a = cpath(oldPath);
+    char[] b = cpath(newPath);
+    return sys::rename(a, b);
+}
+
+/* 文件是否存在且可读 */
+public bool exists(char[] path) {
+    s32 fd = openRead(path);
+    if (fd < 0) return false;
+    sys::close(fd);
+    return true;
+}
+
+/* ---- 补充：整文件复制 / 递归建目录 ---- */
+
+/* 复制文件（读入内存再覆盖写；返回写入字节数，源打不开或目标写失败 -1） */
+public ssize copyFile(char[] src, char[] dst) {
+    char[] data = readFile(src);
+    if (data == null) return -1;
+    return writeFile(dst, data);
+}
+
+/* 递归创建目录（等价 `mkdir -p`；已存在也算成功）；成功 0，失败 -1 */
+public s32 mkdirAll(char[] path) {
+    s32 n = 0;
+    foreach (char c in path) { n = n + 1; }
+    if (n == 0) return -1;
+    s32 i = 1;
+    while (i < n) {
+        if (path[i] == '/') {
+            char[] part = new char[i];
+            s32 k = 0;
+            while (k < i) { part[k] = path[k]; k = k + 1; }
+            if (!isDir(part)) {
+                s32 r = mkdir(part);
+                if (r != 0 && !isDir(part)) return -1;
+            }
+        }
+        i = i + 1;
+    }
+    if (!isDir(path)) {
+        s32 r = mkdir(path);
+        if (r != 0 && !isDir(path)) return -1;
+    }
+    return 0;
+}
+
+/* ---- 补充：文件元数据 / 递归遍历 / 递归删除 ---- */
+
+/* 文件元数据；打不开返回 null */
+public class Stat {
+    public usize size;       /* st_size，字节 */
+    public s64 mtimeMs;      /* st_mtim，毫秒 */
+    public u32 mode;         /* st_mode 原始值 */
+    public bool isDir;       /* S_ISDIR */
+    public bool isFile;      /* S_ISREG */
+    public bool isLink;      /* S_ISLNK */
+}
+
+/* newfstatat(2)；成功 0，失败负 errno
+ * statbuf 144 字节
+ * st_mode@24 / st_size@48 / st_mtim@88 */
+private s64 statCode(char[] path, s32 flags, s64[] buf) {
+    char[] p = cpath(path);
+    return (s64)sys::invoke(262, (u64)(s64)(0 - 100), (u64)&p[0], (u64)&buf[0], (u64)(s64)flags, 0, 0);
+}
+
+/* 取文件元数据；失败返回 null */
+private Stat statAt(char[] path, s32 flags) {
+    s64[] buf = new s64[18];
+    if (statCode(path, flags, buf) < 0) return null;
+    u32 mode = (u32)(buf[3] & 4294967295);
+    Stat meta = new Stat();
+    meta.mode = mode;
+    meta.size = (usize)buf[6];
+    meta.mtimeMs = buf[11] * 1000 + buf[12] / 1000000;
+    meta.isDir = (mode & 61440) == 16384;
+    meta.isFile = (mode & 61440) == 32768;
+    meta.isLink = (mode & 61440) == 40960;
+    return meta;
+}
+
+/* 跟随符号链接；打不开返回 null */
+public Stat stat(char[] path) { return statAt(path, 0); }
+
+/* 不跟随符号链接；打不开返回 null */
+public Stat lstat(char[] path) { return statAt(path, 256); }    /* AT_SYMLINK_NOFOLLOW */
+
+/* walk 写出状态；out 为借用视图 */
+private class WalkState {
+    public char[] out;
+    public usize max;
+    public usize pos;
+    public usize count;
+
+    public WalkState(char[] out, usize max) {
+        this.out = out;
+        this.max = max;
+        this.pos = 0;
+        this.count = 0;
+    }
+}
+
+/* 拼接目录与名字；结尾 '/' 不重复加 */
+private char[] joinPath(char[] dir, char[] names, s32 start, s32 nlen) {
+    s32 dn = 0;
+    foreach (char c in dir) { dn = dn + 1; }
+    bool slash = dn > 0 && dir[dn - 1] == '/';
+    s32 extra = slash ? 0 : 1;
+    char[] p = new char[dn + extra + nlen];
+    s32 i = 0;
+    while (i < dn) { p[i] = dir[i]; i = i + 1; }
+    if (!slash) { p[dn] = '/'; i = i + 1; }
+    s32 k = 0;
+    while (k < nlen) { p[i + k] = names[start + k]; k = k + 1; }
+    return p;
+}
+
+/* 追加一条路径；空间不足返回 -1 */
+private s32 appendPath(WalkState& st, char[] path) {
+    s32 n = 0;
+    foreach (char c in path) { n = n + 1; }
+    usize need = (usize)n + 1;
+    if (st.pos + need > st.max) return -1;
+    s32 i = 0;
+    while (i < n) { st.out[st.pos] = path[i]; st.pos = st.pos + 1; i = i + 1; }
+    st.out[st.pos] = '\0';
+    st.pos = st.pos + 1;
+    st.count = st.count + 1;
+    return 0;
+}
+
+/* 递归收集普通文件；深度上限 64 */
+private s32 walkDir(WalkState& st, char[] dir, s32 depth) {
+    char[] probe = new char[1];
+    s32 total = listDir(dir, probe, 1000000000);    /* 目录项个数 */
+    if (total < 0) return -1;
+    if (total > 8388607) return -1;                /* 缓冲上限 */
+    s32 nameCap = total * 256 + 1;                 /* 名字最长 255 字节 */
+    char[] names = new char[(usize)nameCap];
+    s32 n = listDirSorted(dir, names, total);
+    if (n < 0) return -1;
+    s32 off = 0;
+    s32 i = 0;
+    while (i < n) {
+        s32 start = off;
+        while (off < nameCap && names[off] != '\0') { off = off + 1; }
+        s32 nlen = off - start;
+        off = off + 1;
+        char[] child = joinPath(dir, names, start, nlen);
+        Stat meta = lstat(child);
+        if (meta != null) {
+            if (meta.isDir) {
+                if (depth >= 64) return -1;
+                if (walkDir(st, child, depth + 1) < 0) return -1;
+            } else if (meta.isFile) {
+                if (appendPath(st, child) < 0) return -1;
+            } else if (meta.isLink) {
+                Stat target = stat(child);
+                if (target != null && target.isFile) {
+                    if (appendPath(st, child) < 0) return -1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+/* 递归列出 root 下的普通文件
+ * 路径以 '\0' 结尾写入 out；返回个数
+ * 失败返回 -1（见下）
+ * root 不存在 / 非目录
+ * out 空间不足
+ * 超过 64 层
+ * 目录项按字节序处理（listDirSorted）
+ * 符号链接不进入 */
+public s32 walk(char[] root, char[] out, usize max) {
+    Stat top = stat(root);
+    if (top == null) return -1;
+    if (!top.isDir) return -1;
+    WalkState st = new WalkState(out, max);
+    if (walkDir(st, root, 0) < 0) return -1;
+    return st.count;
+}
+
+/* 递归删除目录
+ * 先清内容再 rmdir
+ * 失败返回负 errno */
+private s32 removeDir(char[] dir, s32 depth) {
+    char[] p = cpath(dir);
+    s32 fd = sys::open(p, 0 | 65536);       /* O_RDONLY | O_DIRECTORY */
+    if (fd < 0) return fd;                  /* 打不开：-errno */
+    sys::close(fd);
+    char[] probe = new char[1];
+    s32 total = listDir(dir, probe, 1000000000);    /* 目录项个数 */
+    if (total < 0) return -1;
+    if (total > 8388607) return -1;                /* 缓冲上限 */
+    s32 nameCap = total * 256 + 1;                 /* 名字最长 255 字节 */
+    char[] names = new char[(usize)nameCap];
+    s32 n = listDirSorted(dir, names, total);
+    if (n < 0) return -1;
+    s32 off = 0;
+    s32 i = 0;
+    while (i < n) {
+        s32 start = off;
+        while (off < nameCap && names[off] != '\0') { off = off + 1; }
+        s32 nlen = off - start;
+        off = off + 1;
+        char[] child = joinPath(dir, names, start, nlen);
+        Stat meta = lstat(child);
+        if (meta != null) {
+            s32 r = 0;
+            if (meta.isDir) {
+                if (depth >= 64) return -40;        /* ELOOP */
+                r = removeDir(child, depth + 1);
+            } else {
+                r = remove(child);
+            }
+            if (r < 0) return r;
+        }
+        i = i + 1;
+    }
+    return rmdir(dir);
+}
+
+/* 递归删除 path
+ * 不存在返回 0
+ * 普通文件与符号链接 unlink
+ * 目录先清空再 rmdir
+ * 深度上限 64
+ * 超过返回 -40（ELOOP） */
+public s32 removeAll(char[] path) {
+    s64[] buf = new s64[18];
+    s64 r = statCode(path, 256, buf);
+    if (r < 0) {
+        if ((s32)r == -2) return 0;             /* ENOENT：不存在 */
+        return (s32)r;
+    }
+    u32 mode = (u32)(buf[3] & 4294967295);
+    if ((mode & 61440) == 16384) return removeDir(path, 0);
+    return remove(path);
+}

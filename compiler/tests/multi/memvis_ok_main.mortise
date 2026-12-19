@@ -1,0 +1,13 @@
+/* 成员级访问修饰符的**正向**用例（规范 6.2）：使用方只碰 `public` 成员
+ * `own()` 在类内部访问自己的 self/private/无修饰符成员 —— 声明方上下文，全部合法 */
+package app;
+
+import demo.lib.util::*;
+
+s32 main() {
+    Repo r = new Repo();
+    if (r.open_ != 4) return 1;        /* public 字段 */
+    if (r.getOpen() != 4) return 2;    /* public 方法 */
+    if (r.own() != 10) return 3;       /* 1+2+3+4：类内部读自己的四种成员 */
+    return 0;
+}

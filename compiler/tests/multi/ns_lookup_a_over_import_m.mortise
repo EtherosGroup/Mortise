@@ -1,0 +1,6 @@
+/* doc 03 §3.4.4 名字查找顺序：步骤 2（**本 namespace 成员**）优先于步骤 3（本文件 import） */
+package demo.lkm;
+namespace nsm;
+import demo.lka.nsu::f;
+public s32 f() { return 33; }   /* 步骤 2 ⇒ 应胜出 */
+s32 main() { return f(); }

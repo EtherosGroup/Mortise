@@ -1,0 +1,27 @@
+package t;
+class Reg { public volatile s32 status; public Reg() { this.status = 0; } }
+class Box { public s32 x; public Box() { this.x = 0; } }
+global volatile s32 v = 1;
+global readonly volatile s32 ro = 2;
+global volatile s32 varr[2];
+void take(s32* p) { }
+void takebox(Box& x) { }
+s32 main() {
+    s32* q = &v;
+    take(&v);
+    s32* q2 = (s32*)0;
+    q2 = &v;
+    volatile s32* vp = &v;
+    q2 = vp;
+    ro = 3;
+    Reg r = new Reg();
+    r.status = 1;
+    volatile Reg& vr = r;
+    readonly volatile Reg& rvr = vr;
+    rvr.status = 2;
+    Box b = new Box();
+    volatile Box& vbb = b;
+    takebox(vbb);
+    varr[0] = 1;
+    return 0;
+}

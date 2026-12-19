@@ -1,0 +1,57 @@
+/* mortise.io.fs 补充：readFile 大文件分块读补齐 */
+package demo.fs7;
+
+import mortise.io.fs::*;
+
+s32 main() {
+    char[] dir = "build/stdlib/fs7";
+    mkdirAll(dir);
+    char[] path = "build/stdlib/fs7/big.bin";
+
+    /* 200000 字节（> 64 KiB 分块），按 i % 251 填充，验证首/中/尾字节 */
+    s32 n = 200000;
+    char[] data = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        data[i] = (char)(i % 251);
+        i = i + 1;
+    }
+    if (writeFile(path, data) != n) return 1;
+    if (size(path) != n) return 2;
+    char[] back = readFile(path);
+    if (back == null) return 3;
+    s32 m = 0;
+    foreach (char c in back) { m = m + 1; }
+    if (m != n) return 4;
+    if (back[0] != (char)0) return 5;
+    if (back[65535] != (char)(65535 % 251)) return 6;
+    if (back[65536] != (char)(65536 % 251)) return 7;
+    if (back[199999] != (char)(199999 % 251)) return 8;
+    if (back[100000] != (char)(100000 % 251)) return 9;
+
+    /* 覆盖为短内容再读回（长度随文件大小变化，非旧缓冲残留） */
+    char[] small = "hello";
+    if (writeFile(path, small) != 5) return 10;
+    char[] back2 = readFile(path);
+    if (back2 == null) return 11;
+    s32 k = 0;
+    foreach (char c in back2) { k = k + 1; }
+    if (k != 5) return 12;
+    if (back2[0] != 'h' || back2[4] != 'o') return 13;
+
+    /* 空文件 + 不存在的文件 */
+    char[] empty = new char[0];
+    char[] emptyPath = "build/stdlib/fs7/empty.bin";
+    if (writeFile(emptyPath, empty) != 0) return 14;
+    char[] e = readFile(emptyPath);
+    if (e == null) return 15;
+    s32 en = 0;
+    foreach (char c in e) { en = en + 1; }
+    if (en != 0) return 16;
+    if (readFile("build/stdlib/fs7/no_such.bin") != null) return 17;
+
+    remove(path);
+    remove(emptyPath);
+    rmdir(dir);
+    return 0;
+}

@@ -1,0 +1,52 @@
+/* mortise.data.jsondom：非法 JSON 的 errLine/errCol 精确断言 */
+package demo.jsonerr;
+
+import mortise.data.jsondom::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (lengthOf(a) != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < lengthOf(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+bool expectErr(char[] src, s32 line, s32 col, char[] msg) {
+    JsonDoc d = jsonParse(src);
+    if (d.ok()) return false;
+    if (!d.failed) return false;
+    if (d.root() != -1) return false;
+    if (d.errLine != line) return false;
+    if (d.errCol != col) return false;
+    if (d.errMsg == null) return false;
+    return eq(d.errMsg, msg);
+}
+
+s32 main() {
+    if (!expectErr("{\"a\":1", 1, 7, "缺少 '}'")) return 1;
+    if (!expectErr("{\"a\":1,}", 1, 8, "缺少键")) return 2;
+    if (!expectErr("{\"a\":\"x\\q\"}", 1, 8, "非法转义")) return 3;
+    if (!expectErr("{\n  \"a\": 1,\n}", 3, 1, "缺少键")) return 4;
+    if (!expectErr("{}x", 1, 3, "尾随内容")) return 5;
+    if (!expectErr("[1,]", 1, 4, "缺少值")) return 6;
+    if (!expectErr("{\"a\":01}", 1, 7, "数字格式非法")) return 7;
+    if (!expectErr("{\"a\":\"\\u12G4\"}", 1, 7, "非法转义")) return 8;
+    if (!expectErr("", 1, 1, "缺少值")) return 9;
+    if (!expectErr("   ", 1, 4, "缺少值")) return 10;
+    if (!expectErr("{\"a\" 1}", 1, 6, "缺少 ':'")) return 11;
+    if (!expectErr("[1 2]", 1, 4, "缺少 ',' 或 ']'")) return 12;
+
+    JsonDoc good = jsonParse("{\"a\":1}");
+    if (!good.ok()) return 13;
+    if (good.errLine != 0 || good.errCol != 0) return 14;
+    if (good.errMsg != null) return 15;
+    return 0;
+}

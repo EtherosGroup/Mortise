@@ -1,0 +1,11 @@
+/* H5 回归：`beta::Item b = alpha::Item(3);` 必须报类型不匹配
+ * （旧实现按源码名比较 → 静默把 alpha 的对象当成 beta 的用） */
+package app;
+
+import demo.alpha;
+import demo.beta;
+
+s32 main() {
+    beta::Item b = alpha::Item(3);
+    return 0;
+}

@@ -1,0 +1,15 @@
+class Pt {
+    self s32 v;
+    Pt(s32 x) { this.v = x; }
+}
+class W {
+    self Pt p;
+    W(Pt v) { this.p = v; }
+}
+/* 回归：place 移出后用**重新赋值**重新初始化该位置 → move 标记取消，可再次读取（Rust 式「重新初始化」语义） */
+s32 main(char** args) {
+    W w = new W(new Pt(1));
+    Pt x = w.p;              /* 移出 w.p（旧对象归 x） */
+    w.p = new Pt(3);         /* 重新初始化 w.p → 该字段重新可用 */
+    return w.p.v + x.v;      /* 3 + 1 = 4 */
+}

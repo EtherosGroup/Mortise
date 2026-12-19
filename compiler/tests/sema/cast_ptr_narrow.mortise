@@ -1,0 +1,23 @@
+/* 指针/数组 → 整数只允许指针宽整数（uptr/sptr/usize/ssize/u64/s64）：
+ * 窄化会静默丢掉地址高位；基础类型引用按值语义，不受此限制 */
+s32* ptr(s32[] a) { return a; }
+
+s32 badNarrow(s32[] a) { return (s32)a; }        /* 错误 */
+u8 badByte(s32[] a) { return (u8)a; }            /* 错误 */
+f64 badFloat(s32[] a) { return (f64)a; }         /* 错误 */
+
+uptr okPtr(s32[] a) { return (uptr)a; }          /* 通过 */
+s64 okS64(s32[] a) { return (s64)a; }            /* 通过 */
+
+s32 okBasicRef(s32& r) { return (s32)r; }        /* 通过：基础类型引用 */
+
+s32 main() {
+    s32[] a = new s32[2];
+    a[0] = 1;
+    uptr p = okPtr(a);
+    if (p == 0) return 1;
+    s64 q = okS64(a);
+    if (q == 0) return 2;
+    s32 n = 1;
+    return badNarrow(a) + (s32)badByte(a) + (s32)badFloat(a) + okBasicRef(n);
+}

@@ -1,0 +1,2 @@
+sema error: line 2 col 47: ternary branches have incompatible types
+semantic check failed: 1 error(s)

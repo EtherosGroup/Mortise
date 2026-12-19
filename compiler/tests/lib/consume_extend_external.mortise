@@ -1,0 +1,16 @@
+/* 跨 `.lib` 继承 + 新增同名重载：子类在库类的同名方法上再声明一个**不同签名**
+ * 的方法 = 合法重载（覆写仍按槽键匹配库里的 `value()`），调用点按实参静态类型选定目标
+ * 库里的方法签名来自元数据 `mth` 行第 9 字段（ABI 2） */
+package demo.app;
+
+import demo.lib.libmath::*;
+
+class Bad extends Counter {
+    public Bad(s32 v) { super(v); }
+    public s32 value(s32 q) { return q; }   /* value(s32) 是新重载；value() 仍继承库实现 */
+}
+
+s32 main() {
+    Bad b = new Bad(1);
+    return b.value() + b.value(2);
+}

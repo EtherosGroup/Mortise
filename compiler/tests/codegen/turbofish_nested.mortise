@@ -1,0 +1,18 @@
+package cg;
+
+T identity<T>(T x) { return x; }
+
+class Box<T> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+s32 main() {
+    Box<s32> b = identity::<Box<s32>>(new Box<s32>(12));
+    if (b.get() != 12) return 1;
+    s32[] xs = new s32[]{3, 4};
+    s32[] ys = identity::<s32[]>(xs);
+    if (ys[0] + ys[1] != 7) return 2;
+    return 12;
+}

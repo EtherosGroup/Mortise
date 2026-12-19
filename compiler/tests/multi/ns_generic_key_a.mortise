@@ -1,0 +1,3 @@
+package demo.nska;
+namespace a;
+public class Box<T> { public T v; public Box(T x) { this.v = x; } }

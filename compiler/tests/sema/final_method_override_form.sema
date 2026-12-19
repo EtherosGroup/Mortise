@@ -1,0 +1,2 @@
+sema error: line 3 col 20: cannot override 'final' method 'm' of class 'A'
+semantic check failed: 1 error(s)

@@ -1,0 +1,53 @@
+/* mortise.security.hmac：RFC 4231 向量 + 原始 32 字节输出 + 常量时间校验 */
+package demo.hmac_raw;
+
+import mortise.security.hmac::*;
+
+s32 main() {
+    s32 i = 0;
+
+    /* key = 0x0b * 20，data = "Hi There" */
+    u8[] key = new u8[20];
+    i = 0;
+    while (i < 20) { key[i] = (u8)0x0b; i = i + 1; }
+    char[] msgc = "Hi There";
+    u8[] msg = new u8[8];
+    i = 0;
+    while (i < 8) { msg[i] = (u8)((s32)msgc[i] & 255); i = i + 1; }
+
+    u8[] want = new u8[32];
+    want[0] = 0xb0;  want[1] = 0x34;  want[2] = 0x4c;  want[3] = 0x61;
+    want[4] = 0xd8;  want[5] = 0xdb;  want[6] = 0x38;  want[7] = 0x53;
+    want[8] = 0x5c;  want[9] = 0xa8;  want[10] = 0xaf; want[11] = 0xce;
+    want[12] = 0xaf; want[13] = 0x0b; want[14] = 0xf1; want[15] = 0x2b;
+    want[16] = 0x88; want[17] = 0x1d; want[18] = 0xc2; want[19] = 0x00;
+    want[20] = 0xc9; want[21] = 0x83; want[22] = 0x3d; want[23] = 0xa7;
+    want[24] = 0x26; want[25] = 0xe9; want[26] = 0x37; want[27] = 0x6c;
+    want[28] = 0x2e; want[29] = 0x32; want[30] = 0xcf; want[31] = 0xf7;
+
+    u8[] mac = new u8[32];
+    if (hmacSha256Raw(key, msg, mac) != 32) return 1;
+    i = 0;
+    while (i < 32) {
+        if (mac[i] != want[i]) return 2;
+        i = i + 1;
+    }
+
+    /* 十六进制版本同向量，前缀 "b034" */
+    char[] ck = new char[20];
+    i = 0;
+    while (i < 20) { ck[i] = (char)0x0b; i = i + 1; }
+    char[] hex = new char[64];
+    if (hmacSha256(ck, msgc, hex) != 64) return 3;
+    if (hex[0] != 'b' || hex[1] != '0' || hex[2] != '3' || hex[3] != '4') return 4;
+
+    /* 常量时间校验：正确 true / 改动一位 false */
+    if (!hmacVerifyRaw(key, msg, mac)) return 5;
+    mac[31] = (u8)(mac[31] ^ 1);
+    if (hmacVerifyRaw(key, msg, mac)) return 6;
+
+    u8[] small = new u8[16];
+    if (hmacSha256Raw(key, msg, small) != -1) return 7;
+    if (hmacVerifyRaw(key, msg, small)) return 8;
+    return 0;
+}

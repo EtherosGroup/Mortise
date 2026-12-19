@@ -1,0 +1,11 @@
+/* 泛型实例跨**两个库**传递的基库：定义 Holder<T> 并自用 Holder<s32> */
+package demo.lib;
+library namespace libgena;
+
+public class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+    public T get() { return this.v; }
+}
+
+public s32 use_a() { Holder<s32> h = new Holder<s32>(1); return h.get(); }

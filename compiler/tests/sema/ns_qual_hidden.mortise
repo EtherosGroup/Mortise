@@ -1,0 +1,2 @@
+namespace t;
+s32 main() { return mem::helper(1); }

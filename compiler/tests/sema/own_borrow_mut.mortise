@@ -1,0 +1,6 @@
+class Foo { void method() { } }
+void f() {
+    Foo a = new Foo;
+    Foo& r1 = a;
+    final Foo& r2 = a;
+}

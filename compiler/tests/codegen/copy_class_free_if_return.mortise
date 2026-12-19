@@ -1,0 +1,4 @@
+package demo.ifrc2;
+copy class C { public s32 v; public C(s32 x) { this.v = x; } }
+C mk(bool b) { if (b) { return new C(1); } else { return new C(2); } }
+s32 main(char** args) { C z = mk(true); return z.v; }

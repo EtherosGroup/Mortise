@@ -1,0 +1,17 @@
+/* 子表达式里的**临时拥有对象**：`b.get().v`（方法按值返回拥有类）读完字段后要销毁临时对象，
+ * 每轮泄漏一个对象块 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class B { public A a; public B(A x) { this.a = x; } public A get() { return this.a; } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        B b = new B(new A(i));
+        if (b.get().v != i) return 9;      /* 条件里直接读 */
+        B b2 = new B(new A(i + 1));
+        s32 t = b2.get().v;                /* 赋给变量（另一个对象，字段未被移走） */
+        if (t != i + 1) return 8;
+        i = i + 1;
+    }
+    return 0;
+}

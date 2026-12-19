@@ -1,0 +1,143 @@
+/* 并发回归：Mutex 唤醒交接、Condvar 超时、原子按位 fetch 旧值语义
+ *
+ * Chan 多生产者多消费者反复阻塞/唤醒，制造多个 Mutex 等待者与
+ * state=1 快路径交接的竞态；旧 release 只在 old==2 唤醒时偶发永久睡眠
+ * 看门狗线程在超时后用 exit_group(97) 终止，避免回归时挂死测试进程
+ */
+package demo.race;
+
+import mortise.util.concurrent.thread::*;
+
+class Msg implements ThreadSafe {
+    public s32 v;
+    public Msg(s32 x) { this.v = x; }
+}
+
+class Sender implements Runnable {
+    self Chan<Msg>* ch;
+    self s32 n;
+    self s32 base;
+    public Sender(Chan<Msg>* c, s32 k, s32 b) { this.ch = c; this.n = k; this.base = b; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) { (*this.ch).send(new Msg(this.base + i)); i = i + 1; }
+    }
+}
+
+class Receiver implements Runnable {
+    self Chan<Msg>* ch;
+    self AtomicI64* sum;
+    self AtomicI32* cnt;
+    public Receiver(Chan<Msg>* c, AtomicI64* s, AtomicI32* n) { this.ch = c; this.sum = s; this.cnt = n; }
+    public void run() {
+        while (true) {
+            Msg m = (*this.ch).recv();
+            if (m == null) return;
+            (*this.sum).fetchAdd((s64)m.v);
+            (*this.cnt).fetchAdd(1);
+        }
+    }
+}
+
+class Watchdog implements Runnable {
+    self AtomicI32* done;
+    self s32 budgetMs;
+    public Watchdog(AtomicI32* d, s32 b) { this.done = d; this.budgetMs = b; }
+    public void run() {
+        s32 waited = 0;
+        while (waited < this.budgetMs) {
+            if ((*this.done).load() != 0) return;
+            sys::sleepMs(20);
+            waited = waited + 20;
+        }
+        if ((*this.done).load() != 0) return;
+        sys::invoke(231, 97, 0, 0, 0, 0, 0);
+    }
+}
+
+s32 checkBitwise() {
+    AtomicI32 a32 = new AtomicI32(12);
+    if (a32.fetchOr(3) != 12) return 20;
+    if (a32.load() != 15) return 21;
+    if (a32.fetchAnd(10) != 15) return 22;
+    if (a32.load() != 10) return 23;
+    if (a32.fetchXor(15) != 10) return 24;
+    if (a32.load() != 5) return 25;
+
+    AtomicI64 a64 = new AtomicI64(12);
+    if (a64.fetchOr(3) != 12) return 26;
+    if (a64.load() != 15) return 27;
+    if (a64.fetchAnd(10) != 15) return 28;
+    if (a64.fetchXor(15) != 10) return 29;
+    if (a64.load() != 5) return 30;
+
+    AtomicU64 au = new AtomicU64(12);
+    if (au.fetchOr(3) != 12) return 31;
+    if (au.fetchAnd(10) != 15) return 32;
+    if (au.fetchXor(15) != 10) return 33;
+    if (au.load() != 5) return 34;
+
+    AtomicUsize az = new AtomicUsize(12);
+    if (az.fetchOr(3) != 12) return 35;
+    if (az.fetchAnd(10) != 15) return 36;
+    if (az.fetchXor(15) != 10) return 37;
+    if (az.load() != 5) return 38;
+    return 0;
+}
+
+s32 checkCondvarTimeout() {
+    Mutex<s64> m = new Mutex<s64>(0);
+    Condvar<s64> cv = new Condvar<s64>();
+    MutexGuard<s64> g = m.lock();
+    if (cv.waitFor(g, 0)) return 40;
+    if (!g.isLocked()) return 41;
+    g.unlock();
+    return 0;
+}
+
+s32 runStress() {
+    s32 rc = checkBitwise();
+    if (rc != 0) return rc;
+    rc = checkCondvarTimeout();
+    if (rc != 0) return rc;
+
+    s32 round = 0;
+    while (round < 5000) {
+        Chan<Msg> ch = new Chan<Msg>(2);
+        AtomicI64 sum = new AtomicI64(0);
+        AtomicI32 cnt = new AtomicI32(0);
+        Thread<Sender>[] ps = new Thread<Sender>[2];
+        s32 i = 0;
+        while (i < 2) {
+            ps[i] = new Thread<Sender>(new Sender(&ch, 30, i * 30));
+            if (ps[i].start() != ThreadStatus.Ok) return 2;
+            i = i + 1;
+        }
+        Thread<Receiver>[] rs = new Thread<Receiver>[2];
+        i = 0;
+        while (i < 2) {
+            rs[i] = new Thread<Receiver>(new Receiver(&ch, &sum, &cnt));
+            if (rs[i].start() != ThreadStatus.Ok) return 3;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 2) { ps[i].join(); i = i + 1; }
+        ch.close();
+        i = 0;
+        while (i < 2) { rs[i].join(); i = i + 1; }
+        if (cnt.load() != 60) return 4;
+        if (sum.load() != 1770) return 5;
+        round = round + 1;
+    }
+    return 0;
+}
+
+s32 main() {
+    AtomicI32 done = new AtomicI32(0);
+    Thread<Watchdog> wd = new Thread<Watchdog>(new Watchdog(&done, 8000));
+    if (wd.start() != ThreadStatus.Ok) return 90;
+    s32 rc = runStress();
+    done.store(1);
+    wd.join();
+    return rc;
+}

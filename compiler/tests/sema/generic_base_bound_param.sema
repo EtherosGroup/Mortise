@@ -1,0 +1,2 @@
+sema error: line 4 col 23: type argument 'T' for type parameter 'T' does not satisfy its requirement 'Named'
+semantic check failed: 1 error(s)

@@ -1,0 +1,10 @@
+/* 消费方：经**接口引用**分派到派生库覆写的实现（1 + 1 + 10 = 12） */
+package demo.lib;
+import demo.lib.libderived::*;
+import demo.lib.libkid::*;
+
+s32 main(char** args) {
+    Kid k = new Kid(1);
+    I& q = k;
+    return q.m();
+}

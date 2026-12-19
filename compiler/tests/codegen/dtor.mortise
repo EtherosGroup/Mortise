@@ -1,0 +1,15 @@
+class Res {
+    s32[] p;
+    s32 v;
+    Res(s32[] t, s32 val) { this.p = t; this.v = val; }
+    ~Res() { this.p[this.v] = this.v + 1; }
+}
+s32 main(char** args) {
+    s32[] a = new s32[3];
+    a[0] = 0; a[1] = 0; a[2] = 0;
+    {
+        Res x = new Res(a, 0);   /* 块内声明 */
+        Res y = new Res(a, 1);   /* 出块时反向销毁：先 y(a[1]=2) 后 x(a[0]=1) */
+    }
+    return a[0] * 10 + a[1];
+}

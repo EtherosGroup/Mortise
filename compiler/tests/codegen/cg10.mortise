@@ -1,0 +1,11 @@
+class Point {
+    self s32 x;
+    self s32 y;
+    s32 sum() { return this.x + this.y; }
+}
+s32 main(char** args) {
+    Point p = new Point;
+    p.x = 3;
+    p.y = 4;
+    return p.sum();
+}

@@ -1,0 +1,33 @@
+/* 异常 × 所有权矩阵（docs/04 §4.7 / docs/06 §6.7）：
+ *  ① try 内局部拥有值在**异常展开**时析构
+ *  ② `catch (Ex e)` 参数拥有异常对象，在**外层块**结束时析构
+ *  ③ `catch (...)` 同样释放拥有的类异常
+ *  ④ `return` 路径（有 finally）也正常析构 try 内局部 */
+package doc.cg;
+class Foo { public s32* cnt; public Foo(s32* c) { this.cnt = c; } ~Foo() { *this.cnt = *this.cnt + 1; } }
+class Ex { public s32* cnt; public Ex(s32* c) { this.cnt = c; } ~Ex() { *this.cnt = *this.cnt + 1; } }
+
+s32 throw_from_try(s32* c) {          /* ① */
+    s32 r = 0;
+    try { Foo f = new Foo(c); throw 1; }
+    catch (s32 v) { r = v; }
+    return r;
+}
+
+s32 return_from_try(s32* c) {         /* ④ */
+    try { Foo f = new Foo(c); return 0; } finally { }
+}
+
+s32 main() {
+    s32* c = memory::alloc(4);
+    *c = 0;
+    if (throw_from_try(c) != 1) return 1;
+    if (*c != 1) return 2;                       /* ① 展开时析构 */
+    { try { throw new Ex(c); } catch (Ex e) { } }
+    if (*c != 2) return 3;                       /* ② catch 参数作用域结束析构 */
+    { try { throw new Ex(c); } catch (...) { } }
+    if (*c != 3) return 5;                       /* ③ catch(...) 也释放 */
+    if (return_from_try(c) != 0) return 6;
+    if (*c != 4) return 7;                       /* ④ return 路径析构 */
+    return 12;
+}

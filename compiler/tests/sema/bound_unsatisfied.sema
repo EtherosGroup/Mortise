@@ -1,0 +1,3 @@
+sema error: line 8 col 11: type argument 'Plain' for type parameter 'T' does not satisfy its requirement 'Named'
+sema error: line 8 col 33: type argument 'Plain' for type parameter 'T' does not satisfy its requirement 'Named'
+semantic check failed: 2 error(s)

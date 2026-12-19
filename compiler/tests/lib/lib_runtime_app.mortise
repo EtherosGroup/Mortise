@@ -1,0 +1,4 @@
+/* 运行时提供者：带 `main` 的可执行单元 → 它的目标文件里包含 _start 与完整运行时
+ * （__alloc/__free/__throw/__cleanup_top/...）；链接时由它满足库对象的未定义引用
+ * 本测试的入口由 `ld -e start_here` 指定（caller.s 里的函数），故此处的 main 不被调用 */
+s32 main() { return 0; }

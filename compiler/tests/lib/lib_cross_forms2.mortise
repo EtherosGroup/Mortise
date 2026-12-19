@@ -1,0 +1,29 @@
+/* 跨库形态集合 #2：库抛异常被应用捕获、泛型实例作库类字段、跨库返回引用、
+ * 库类经接口引用分派 */
+package demo.lib;
+library namespace libforms2;
+
+public class LibErr { public s32 code; public LibErr(s32 c) { this.code = c; } }
+public s32 thrower() { throw new LibErr(5); }
+
+public class Holder<T> { public T v; public Holder(T x) { this.v = x; } public T get() { return this.v; } }
+public class PairBox { public s32 n; public PairBox(s32 k) { this.n = k; } public Holder<s32> h; }
+public PairBox make_pair(s32 k) {
+    PairBox p = new PairBox(k);
+    p.h = new Holder<s32>(k + 1);
+    return p;
+}
+
+public class C { public s32 v; public C(s32 x) { this.v = x; } }
+public class Wrap {
+    public C inner;
+    public Wrap(s32 x) { this.inner = new C(x); }
+    public C& ref_inner() { return &this.inner; }
+}
+
+public interface IShape { s32 area(); }
+public class Sq implements IShape {
+    public s32 w;
+    public Sq(s32 x) { this.w = x; }
+    public override IShape::area s32 area() { return this.w * this.w; }
+}

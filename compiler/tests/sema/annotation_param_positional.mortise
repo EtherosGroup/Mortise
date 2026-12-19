@@ -1,0 +1,4 @@
+/* 注解参数必须按 name = value 给，不能按位置（参数有默认值，避免"缺席"级联诊断） */
+annotation Marked { char[] tag = "d"; }
+@Marked("v1") class W { public s32 n; }
+s32 main() { return 0; }

@@ -1,0 +1,2 @@
+sema error: line 1 col 7: entry point 'main' cannot be exported (main already has the bare symbol 'main'; remove 'export')
+semantic check failed: 1 error(s)

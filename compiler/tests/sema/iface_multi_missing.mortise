@@ -1,0 +1,11 @@
+/* 接口多继承的传递性：实现类必须实现**父接口**声明的方法（规范 7.2）
+ * 这里 Bad 实现了 a()，缺 B::b() → 必须报错（此前接口不能多继承，这条路径不存在） */
+interface A { s32 a(); }
+interface B { s32 b(); }
+interface AB extends A, B { }
+
+class Bad implements AB {
+    public override AB::a s32 a() { return 1; }
+}
+
+s32 main() { return 0; }

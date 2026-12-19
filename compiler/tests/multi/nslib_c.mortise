@@ -1,0 +1,4 @@
+/* 同样声明为 library → 与 a 一致，合法（两个库单元共用同一个库命名空间） */
+package demo;
+library namespace libx;
+public s32 h() { return 3; }

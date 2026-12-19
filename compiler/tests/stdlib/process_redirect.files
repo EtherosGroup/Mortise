@@ -1,0 +1,3 @@
+../stdlib/mortise/lang/process.mortise
+../stdlib/mortise/io/fs.mortise
+tests/stdlib/process_redirect.mortise

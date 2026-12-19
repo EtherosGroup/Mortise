@@ -1,0 +1,10 @@
+/* doc 05 §5.14：接口多继承「支持：父接口方法全部要求实现，向上转型按接口链判定」
+ * 三层接口链 + 分别向【父】接口与【最底层】接口向上转型 ⇒ 校验 vtable 槽按接口链解析 */
+package demo.ifchain3;
+interface A { s32 fa(); }
+interface B extends A { s32 fb(); }
+interface G extends B { s32 fg(); }
+class C implements G { public s32 fa() { return 1; } public s32 fb() { return 2; } public s32 fg() { return 4; } }
+s32 useA(A a) { return a.fa(); }
+s32 useG(G g) { return g.fa() + g.fb() + g.fg(); }
+s32 main(char** args) { C c1 = new C(); C c2 = new C(); return useA(c1) * 10 + useG(c2); }

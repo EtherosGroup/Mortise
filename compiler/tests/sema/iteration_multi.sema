@@ -1,0 +1,2 @@
+sema error: line 6 col 4: class 'Bad' declares more than one 'iteration' (a class can be iterated in exactly one way; use one iteration returning an array of a composite element type)
+semantic check failed: 1 error(s)

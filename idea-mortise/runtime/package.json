@@ -1,0 +1,7 @@
+{
+  "name": "mortise-idea-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "idea-mortise 随附的 LSP / MCP 服务器运行时"
+}

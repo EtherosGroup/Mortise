@@ -1,0 +1,50 @@
+/* mortise.text.utf8：UTF-8 解码/编码校验（两条代码路径） */
+package demo.utf8;
+
+import mortise.text.utf8::*;
+
+s32 main() {
+    char[] ascii = "abc";
+    if (!isValid(ascii) || charCount(ascii) != 3) return 1;
+    if (decodeAt(ascii, 1) != 98 || decodeLength(ascii, 1) != 1) return 2;
+    if (decodeAt(ascii, 9) != -1 || decodeLength(ascii, 9) != 0) return 3;
+
+    char[] e = new char[2];
+    e[0] = (char)0xC3; e[1] = (char)0xA9;
+    if (!isValid(e) || charCount(e) != 1) return 4;
+    if (decodeLength(e, 0) != 2 || decodeAt(e, 0) != 233) return 5;
+
+    char[] z = new char[3];
+    z[0] = (char)0xE4; z[1] = (char)0xB8; z[2] = (char)0xAD;
+    if (!isValid(z) || decodeAt(z, 0) != 20013) return 6;
+
+    char[] em = new char[4];
+    em[0] = (char)0xF0; em[1] = (char)0x9F; em[2] = (char)0x98; em[3] = (char)0x80;
+    if (!isValid(em) || decodeAt(em, 0) != 128512) return 7;
+
+    char[] bad = new char[2];
+    bad[0] = (char)0xC0; bad[1] = (char)0x80;
+    if (isValid(bad) || decodeAt(bad, 0) != -1 || decodeLength(bad, 0) != 0) return 8;
+
+    char[] sur = new char[3];
+    sur[0] = (char)0xED; sur[1] = (char)0xA0; sur[2] = (char)0x80;
+    if (isValid(sur) || decodeAt(sur, 0) != -1) return 9;
+
+    char[] out = new char[4];
+    if (encode(233, out) != 2) return 10;
+    if (((s32)out[0] & 255) != 0xC3 || ((s32)out[1] & 255) != 0xA9) return 11;
+    if (encode(128512, out) != 4) return 12;
+    if (((s32)out[0] & 255) != 0xF0 || ((s32)out[3] & 255) != 0x80) return 13;
+    if (encode(1114112, out) != -1) return 14;      /* > U+10FFFF */
+    if (encode(55296, out) != -1) return 15;        /* 代理区 U+D800 */
+    char[] one = new char[1];
+    if (encode(233, one) != -1) return 16;          /* 缓冲区不足 */
+
+    char[] mix = new char[6];
+    mix[0] = 'a';
+    mix[1] = (char)0xC3; mix[2] = (char)0xA9;
+    mix[3] = (char)0xE4; mix[4] = (char)0xB8; mix[5] = (char)0xAD;
+    if (!isValid(mix) || charCount(mix) != 3) return 17;
+    if (decodeAt(mix, 0) != 97 || decodeAt(mix, 1) != 233 || decodeAt(mix, 3) != 20013) return 18;
+    return 0;
+}

@@ -1,0 +1,30 @@
+/* mortise.io.fs 补充：copyFile / mkdirAll */
+package demo.fs5;
+
+import mortise.io.fs::*;
+
+s32 lengthOf(char[] s) { s32 n = 0; foreach (char c in s) { n = n + 1; } return n; }
+
+s32 main() {
+    char[] src = "build/fs5_src.txt";
+    char[] dst = "build/fs5_dst.txt";
+    if (writeFile(src, "abc\ndef\n") != 8) return 1;
+    if (copyFile(src, dst) != 8) return 2;
+    char[] d = readFile(dst);
+    if (d == null) return 3;
+    if (lengthOf(d) != 8 || d[0] != 'a' || d[7] != '\n') return 4;
+    if (copyFile("build/no_such_file_xyz", dst) != -1) return 5;
+    if (remove(src) != 0) return 6;
+    if (remove(dst) != 0) return 7;
+
+    /* mkdirAll：多级创建、幂等、自底向上清理 */
+    char[] deep = "build/fs5_a/b/c";
+    if (mkdirAll(deep) != 0) return 8;
+    if (!isDir(deep)) return 9;
+    if (mkdirAll(deep) != 0) return 10;         /* 已存在也算成功 */
+    if (!isDir("build/fs5_a")) return 11;
+    if (rmdir("build/fs5_a/b/c") != 0) return 12;
+    if (rmdir("build/fs5_a/b") != 0) return 13;
+    if (rmdir("build/fs5_a") != 0) return 14;
+    return 0;
+}

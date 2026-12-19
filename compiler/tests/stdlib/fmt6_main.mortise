@@ -1,0 +1,37 @@
+/* mortise.text.fmt 补充：tryParseBool / parseBool / tryParseHex */
+package demo.fmt6;
+
+import mortise.text.fmt::*;
+
+s32 main() {
+    bool b = false;
+    /* tryParseBool：真值 */
+    if (tryParseBool("true", &b) != 1 || !b) return 1;
+    if (tryParseBool(" TRUE ", &b) != 1 || !b) return 2;
+    if (tryParseBool("yes", &b) != 1 || !b) return 3;
+    if (tryParseBool("on", &b) != 1 || !b) return 4;
+    if (tryParseBool("1", &b) != 1 || !b) return 5;
+    /* 假值 */
+    if (tryParseBool("false", &b) != 1 || b) return 6;
+    if (tryParseBool("No", &b) != 1 || b) return 7;
+    if (tryParseBool("OFF", &b) != 1 || b) return 8;
+    if (tryParseBool("0", &b) != 1 || b) return 9;
+    /* 非法 */
+    if (tryParseBool("maybe", &b) != 0) return 10;
+    if (tryParseBool("", &b) != 0) return 11;
+    if (tryParseBool("truex", &b) != 0) return 12;
+    if (parseBool("yes") != true || parseBool("nope") != false) return 13;
+
+    /* tryParseHex */
+    u64 h = 0;
+    if (tryParseHex("ff", &h) != 1 || h != 255) return 14;
+    if (tryParseHex("0x10", &h) != 1 || h != 16) return 15;
+    if (tryParseHex("0XDEADbeef", &h) != 1 || h != 3735928559) return 16;
+    if (tryParseHex(" 10 ", &h) != 1 || h != 16) return 17;
+    if (tryParseHex("0", &h) != 1 || h != 0) return 18;
+    if (tryParseHex("", &h) != 0) return 19;
+    if (tryParseHex("0x", &h) != 0) return 20;
+    if (tryParseHex("12g", &h) != 0) return 21;
+    if (tryParseHex("zz", &h) != 0) return 22;
+    return 0;
+}

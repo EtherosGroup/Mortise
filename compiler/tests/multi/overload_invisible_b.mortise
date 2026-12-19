@@ -1,0 +1,18 @@
+/* 见 overload_invisible_a.mortise：跨 namespace/文件调用不可见的重载
+ * Base 那条还覆盖「继承来的重载里不可见的那部分被剔除」 */
+package p;
+namespace m;
+
+import p.n::*;
+
+s32 main() {
+    Box b = new Box();
+    SelfBox s = new SelfBox();
+    MixBox mx = new MixBox();
+    Base base = new Base();
+    s32 a = b.f(2);        /* 唯一候选不可见 → 可访问性诊断 */
+    s32 c = s.f(3);        /* 同上（self） */
+    s32 d = mx.f(1);       /* 可见候选 f() 不匹配 s32 → 无匹配重载，候选只列可见的 */
+    s32 e = base.f(2);     /* 同上；private f(s32) 不参与解析 */
+    return a + c + d + e;
+}

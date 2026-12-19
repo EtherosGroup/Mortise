@@ -1,0 +1,140 @@
+/*
+ * mortise.util.concurrent.co —— 栈式协程（协作式，单线程）
+ *
+ * 每个协程有自己的栈（默认 64 KiB，最小 16 KiB，页对齐），切换由编译器运行时做：
+ *   sys::coCreate(entry, arg, stackSize) → 句柄
+ *   sys::coResume(handle) → 0 = 让出 / 1 = 结束
+ *   sys::coYield()       → 让回调度方
+ *
+ * 约定：
+ *   - 只在**主上下文**里 resume；协程里的 yield 一律回到主上下文（不支持嵌套 resume）
+ *   - 入口函数形如 void f(CoTask& task)，任务对象必须比协程活得久
+ *   - 协程内禁止抛出未捕获异常（展开会跑出协程自己的栈）
+ */
+package mortise.util.concurrent;
+library namespace co;
+
+
+/* 协程体的接口：run() 里想在哪让出就调 Sched.yieldNow() 或 sys::coYield() */
+public interface CoTask {
+    void run();
+}
+
+/* 运行时入口：把任务对象转成 void(CoTask&) 的入口 */
+public void coRunTask(CoTask& t) {
+    t.run();
+}
+
+/* 一个协程：构造即分配上下文，resume 推进，finished 表示跑完 */
+public class Coroutine {
+    self usize handle;
+    self bool done;
+    self bool waiting;   /* 挂在某个等待上（fd/计时器），调度器轮转时跳过 */
+
+    public Coroutine(CoTask& task, usize stackSize) {
+        this.handle = sys::coCreate(coRunTask, task, stackSize);
+        this.done = false;
+        this.waiting = false;
+        if (this.handle == 0) this.done = true;
+    }
+
+    public Coroutine(CoTask& task) {
+        this.handle = sys::coCreate(coRunTask, task, 65536);
+        this.done = false;
+        this.waiting = false;
+        if (this.handle == 0) this.done = true;
+    }
+
+    public ~Coroutine() {
+        if (this.handle != 0) sys::coFree(this.handle);
+        this.handle = 0;
+    }
+
+    /* 推进：0 = 让出，1 = 结束 */
+    public s32 resume() {
+        if (this.done) return 1;
+        s32 r = sys::coResume(this.handle);
+        if (r == 1) this.done = true;
+        return r;
+    }
+
+    public bool finished() { return this.done; }
+
+    /* 等待期标记：调度器只在非等待时轮转它；等待的协程由事件回调 resume */
+    public void setWaiting(bool w) { this.waiting = w; }
+    public bool isWaiting() { return this.waiting; }
+    public bool ok() { return this.handle != 0; }
+}
+
+/* 轮转调度器：spawn 后 runOnce 让每个未完成的协程各推进一步 */
+public class Sched {
+    self Coroutine[] cos;
+    self usize n;
+    self usize cap;
+
+    public Sched(usize capacity) {
+        usize c = capacity;
+        if (c < 1) c = 1;
+        this.cap = c;
+        this.cos = new Coroutine[c];
+        this.n = 0;
+    }
+
+    /* 收一个协程（所有权移交）；容量满返回 false */
+    public bool add(Coroutine c) {
+        if (this.n >= this.cap) return false;
+        this.cos[this.n] = c;
+        this.n = this.n + 1;
+        return true;
+    }
+
+    public usize pending() { return this.n; }
+
+    /* 让出当前协程（在协程体里调用） */
+    public void yieldNow() {
+        sys::coYield();
+    }
+
+    /* 一轮：每个未完成的协程各推进一步，回收已完成的 → 本次推进了几个 */
+    public s32 runOnce() {
+        s32 progressed = 0;
+        usize i = 0;
+        while (i < this.n) {
+            /* 取指针，不把元素 move 到局部 */
+            Coroutine* c = &this.cos[i];
+            if (!(*c).finished() && !(*c).isWaiting()) {
+                (*c).resume();
+                progressed = progressed + 1;
+            }
+            i = i + 1;
+        }
+        /* 回收完成的：保持相对顺序 */
+        usize w = 0;
+        usize r = 0;
+        while (r < this.n) {
+            Coroutine* c2 = &this.cos[r];
+            if (!(*c2).finished()) {
+                if (w != r) {
+                    this.cos[w] = this.cos[r];     /* move 到前面的空位 */
+                    this.cos[r] = null;
+                }
+                w = w + 1;
+            } else {
+                this.cos[r] = null;
+            }
+            r = r + 1;
+        }
+        this.n = w;
+        return progressed;
+    }
+
+    /* 跑到没有待办协程为止 → 总轮数 */
+    public usize runToCompletion(usize maxRounds) {
+        usize rounds = 0;
+        while (this.n > 0 && rounds < maxRounds) {
+            this.runOnce();
+            rounds = rounds + 1;
+        }
+        return rounds;
+    }
+}

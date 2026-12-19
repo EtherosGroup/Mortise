@@ -1,0 +1,2 @@
+sema error: line 3 col 4: interface 'Iterable' cannot provide a body for iteration (interface iteration is a pure declaration; implement it in the class)
+semantic check failed: 1 error(s)

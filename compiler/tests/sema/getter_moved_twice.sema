@@ -1,0 +1,2 @@
+sema error: line 14 col 12: use of moved value 'h.b'
+semantic check failed: 1 error(s)

@@ -1,0 +1,8 @@
+/* sys::joinThreadArg：实参必须是整数句柄，且恰好 1 个 */
+package app;
+s32 main() {
+    char[] s = "x";
+    if (sys::joinThreadArg(s) != 0) return 1;
+    if (sys::joinThreadArg(1, 2) != 0) return 2;
+    return 0;
+}

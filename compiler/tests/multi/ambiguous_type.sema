@@ -1,0 +1,3 @@
+sema error: line 5 col 13: ambiguous type name 'A' (imported from more than one namespace)
+sema error: line 5 col 23: ambiguous type name 'A' (imported from more than one namespace)
+semantic check failed: 2 error(s)

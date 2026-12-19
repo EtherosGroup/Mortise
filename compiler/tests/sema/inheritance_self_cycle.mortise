@@ -1,0 +1,4 @@
+/* 自环：class E extends E */
+package e;
+class E extends E { public E() { } }
+s32 main() { return 0; }

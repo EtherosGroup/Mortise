@@ -1,0 +1,2 @@
+sema error: line 5 col 21: ambiguous name 'A' (imported from more than one namespace)
+semantic check failed: 1 error(s)

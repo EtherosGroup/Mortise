@@ -1,0 +1,757 @@
+/*
+ * mortise.util.concurrent.thread —— 动态线程 + 同步原语
+ *
+ * 本模块提供：ThreadSafe 标记、Runnable、Thread<T>、ThreadStatus，
+ * 以及标准库同步包装 AtomicBool/AtomicI32/AtomicI64/AtomicU64/AtomicUsize、Mutex<T>/MutexGuard<T>
+ *
+ * 与旧的 raw 原语 sys::spawnThread / joinThread（固定 4 槽静态池、64 KiB 栈）不同：
+ * 这里的每个 Thread 由 OS 动态创建线程（mmap 状态页 + guard page + OS 默认栈），
+ * 线程数/栈大小由 OS 资源决定
+ *
+ * 用法：
+ *   class Job implements Runnable { public void run() { ... } }
+ *   Thread<Job> t = new Thread<Job>(new Job(...));
+ *   if (t.start() == ThreadStatus.Ok) { ... }   // 需要 s32 比较时写 (s32)t.start()
+ *   t.join();                                   // 幂等
+ *   Job j = t.take();                           // join 成功后把任务对象移回
+ *
+ * 生命周期：
+ *   - Thread 持有任务对象（构造时 move），线程运行期间只借用同一对象指针
+ *   - join 之后 take 把任务对象移回调用方
+ *   - 析构时若已 start 且尚未 join，自动 join，避免任务对象先于线程销毁
+ *   - 误用（重复 start / 未 start 就 join）返回 ThreadStatus 枚举值，不抛异常
+ */
+package mortise.util.concurrent;
+library namespace thread;
+
+import mortise.lang.system::nowMonoMs;
+
+/* 跨线程共享标记；B-推荐版：只有实现 ThreadSafe 的对象才允许跨线程共享/传递
+ * 编译器在 sys::spawnThreadArg 的 entry 形参上做边界检查；线程任务类实现 Runnable 即
+ * 自动带上该标记（任务对象本身是 move/独占的） */
+public interface ThreadSafe { }
+
+/* 可执行任务：实现类提供 run()；Thread<T require Runnable> 以 T 持有任务对象 */
+public interface Runnable extends ThreadSafe {
+    void run();
+}
+
+public enum ThreadStatus {
+    Ok = 0,
+    NotStarted = 1,
+    AlreadyStarted = 2,
+    NoResources = 3,
+    InvalidState = 4,
+}
+
+/* spawnThreadArg 的入口：运行时在新线程里调用 __thread_entry(task)，task 是对象指针
+ * 形参必须是**引用**（借用）：按值会让新线程在退出时析构任务对象，而 Thread 仍拥有它 ⇒ double free */
+void __thread_entry(Runnable& task) {
+    task.run();
+}
+
+public class Thread<T require Runnable> {
+    self T task;
+    self usize handle;
+    self bool started;
+    self bool joined;
+    self usize stackSize;
+
+    /* 构造即 move：任务对象所有权交给 Thread（析构/ take 之前不会被释放）
+     * stackSize = 0 表示由 OS RLIMIT_STACK 决定（默认）；为该线程的栈字节数 */
+    public Thread(T task) {
+        this.task = task;
+        this.handle = 0;
+        this.started = false;
+        this.joined = false;
+        this.stackSize = 0;
+    }
+
+    public Thread(T task, usize stackSize) {
+        this.task = task;
+        this.handle = 0;
+        this.started = false;
+        this.joined = false;
+        this.stackSize = stackSize;
+    }
+
+    /* 启动线程：已启动 → AlreadyStarted；OS 分配失败（句柄 0）→ NoResources； Ok */
+    public ThreadStatus start() {
+        if (this.started) return ThreadStatus.AlreadyStarted;
+        if (this.stackSize == 0)
+            this.handle = sys::spawnThreadArg(__thread_entry, this.task);
+        else
+            this.handle = sys::spawnThreadArg(__thread_entry, this.task, this.stackSize);
+        if (this.handle == 0) return ThreadStatus.NoResources;
+        this.started = true;
+        return ThreadStatus.Ok;
+    }
+
+    /* 等待线程结束并释放运行时资源：未启动 → NotStarted；已 join → Ok（幂等） */
+    public ThreadStatus join() {
+        if (!this.started) return ThreadStatus.NotStarted;
+        if (this.joined) return ThreadStatus.Ok;
+        if (sys::joinThreadArg(this.handle) != 0) return ThreadStatus.InvalidState;
+        this.joined = true;
+        return ThreadStatus.Ok;
+    }
+
+    /* join 成功后把任务对象移回调用方（所有权交还；字段随后为空槽，析构不再释放） */
+    public T take() {
+        return this.task;
+    }
+
+    public bool isStarted() {
+        return this.started;
+    }
+
+    public bool isJoined() {
+        return this.joined;
+    }
+
+    /* 析构自动 join：任务对象不能先于线程销毁 */
+    public ~Thread() {
+        if (this.started && !this.joined) {
+            sys::joinThreadArg(this.handle);
+            this.joined = true;
+        }
+    }
+}
+
+/* ---------- 原子包装（标准库，底层 sys::atomic*） ---------- */
+
+public class AtomicBool implements ThreadSafe {
+    self s32 v;
+    public AtomicBool(bool x) { this.v = x ? 1 : 0; }
+    /* 读：x86 普通 mov 即 acquire；写：xchg 作顺序一致屏障 */
+    public bool load() { return sys::atomicLoad(&this.v) != 0; }
+    public void store(bool x) { sys::atomicXchg(&this.v, x ? 1 : 0); }
+    public bool swap(bool x) { return (s32)sys::atomicXchg(&this.v, x ? 1 : 0) != 0; }
+    public bool compareAndSet(bool e, bool d) { return sys::atomicCas(&this.v, e ? 1 : 0, d ? 1 : 0); }
+}
+
+public class AtomicI32 implements ThreadSafe {
+    self s32 v;
+    public AtomicI32(s32 x) { this.v = x; }
+    public s32 load() { return (s32)sys::atomicLoad(&this.v); }
+    public void store(s32 x) { sys::atomicXchg(&this.v, x); }
+    public s32 fetchAdd(s32 x) { return (s32)sys::atomicAdd(&this.v, x); }
+    public s32 fetchSub(s32 x) { return (s32)sys::atomicSub(&this.v, x); }
+    public s32 fetchAnd(s32 x) {
+        while (true) {
+            s32 e = (s32)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public s32 fetchOr(s32 x) {
+        while (true) {
+            s32 e = (s32)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public s32 fetchXor(s32 x) {
+        while (true) {
+            s32 e = (s32)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
+    public s32 swap(s32 x) { return (s32)sys::atomicXchg(&this.v, x); }
+    public bool compareAndSet(s32 e, s32 d) { return sys::atomicCas(&this.v, e, d); }
+}
+
+public class AtomicI64 implements ThreadSafe {
+    self s64 v;
+    public AtomicI64(s64 x) { this.v = x; }
+    public s64 load() { return sys::atomicLoad(&this.v); }
+    public void store(s64 x) { sys::atomicXchg(&this.v, x); }
+    public s64 fetchAdd(s64 x) { return sys::atomicAdd(&this.v, x); }
+    public s64 fetchSub(s64 x) { return sys::atomicSub(&this.v, x); }
+    public s64 fetchAnd(s64 x) {
+        while (true) {
+            s64 e = (s64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public s64 fetchOr(s64 x) {
+        while (true) {
+            s64 e = (s64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public s64 fetchXor(s64 x) {
+        while (true) {
+            s64 e = (s64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
+    public s64 swap(s64 x) { return sys::atomicXchg(&this.v, x); }
+    public bool compareAndSet(s64 e, s64 d) { return sys::atomicCas(&this.v, e, d); }
+}
+
+public class AtomicU64 implements ThreadSafe {
+    self u64 v;
+    public AtomicU64(u64 x) { this.v = x; }
+    public u64 load() { return (u64)sys::atomicLoad(&this.v); }
+    public void store(u64 x) { sys::atomicXchg(&this.v, x); }
+    public u64 fetchAdd(u64 x) { return (u64)sys::atomicAdd(&this.v, x); }
+    public u64 fetchSub(u64 x) { return (u64)sys::atomicSub(&this.v, x); }
+    public u64 fetchAnd(u64 x) {
+        while (true) {
+            u64 e = (u64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public u64 fetchOr(u64 x) {
+        while (true) {
+            u64 e = (u64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public u64 fetchXor(u64 x) {
+        while (true) {
+            u64 e = (u64)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
+    public u64 swap(u64 x) { return (u64)sys::atomicXchg(&this.v, x); }
+    public bool compareAndSet(u64 e, u64 d) { return sys::atomicCas(&this.v, e, d); }
+}
+
+public class AtomicUsize implements ThreadSafe {
+    self usize v;
+    public AtomicUsize(usize x) { this.v = x; }
+    public usize load() { return (usize)sys::atomicLoad(&this.v); }
+    public void store(usize x) { sys::atomicXchg(&this.v, x); }
+    public usize fetchAdd(usize x) { return (usize)sys::atomicAdd(&this.v, x); }
+    public usize fetchSub(usize x) { return (usize)sys::atomicSub(&this.v, x); }
+    public usize fetchAnd(usize x) {
+        while (true) {
+            usize e = (usize)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e & x)) return e;
+        }
+    }
+    public usize fetchOr(usize x) {
+        while (true) {
+            usize e = (usize)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e | x)) return e;
+        }
+    }
+    public usize fetchXor(usize x) {
+        while (true) {
+            usize e = (usize)sys::atomicLoad(&this.v);
+            if (sys::atomicCas(&this.v, e, e ^ x)) return e;
+        }
+    }
+    public usize swap(usize x) { return (usize)sys::atomicXchg(&this.v, x); }
+    public bool compareAndSet(usize e, usize d) { return sys::atomicCas(&this.v, e, d); }
+}
+
+/* ---------- Mutex（阻塞版：futex 等待队列） ----------
+ *
+ * state 三态：0 = 空闲、1 = 已加锁无等待者、2 = 已加锁且有等待者
+ * 竞争时等在 futex 上，不再靠 threadYield 空转；无竞争路径仍是单条 lock cmpxchg */
+
+public class Mutex<T> implements ThreadSafe {
+    self T value;
+    self s32 state;
+    public Mutex(T v) { this.value = v; this.state = 0; }
+
+    /* 直接加锁：不构造 guard
+     * MutexGuard.relock 必须走这里 —— 调 lock() 会立刻析构那个临时 guard 并解锁 */
+    public void acquire() {
+        while (!sys::atomicCas(&this.state, 0, 1)) {
+            /* state != 2 时先登记等待者；登记失败说明状态刚变，重新抢锁 */
+            if ((s32)sys::atomicLoad(&this.state) != 2) {
+                if (!sys::atomicCas(&this.state, 1, 2)) continue;
+            }
+            sys::futexWait(&this.state, 2);
+        }
+    }
+
+    /* 直接解锁
+     * old != 0 都唤醒：旧 waiter 被唤醒后接管锁时可能走 0->1 快路径，
+     * state=1 与仍在睡的 waiter 可以并存；只按 old == 2 唤醒会丢掉那次交接 */
+    public void release() {
+        s32 old = (s32)sys::atomicXchg(&this.state, 0);
+        if (old != 0) sys::futexWake(&this.state, 1);
+    }
+
+    public MutexGuard<T> lock() {
+        this.acquire();
+        return new MutexGuard<T>((Mutex<T>*)this);
+    }
+
+    /* 带超时加锁 → 成功返回 guard，超时返回 null（调用方必须判空）
+     * 等待期间睡在 futex 上，不空转 */
+    public MutexGuard<T> lockFor(s32 ms) {
+        s64 t0 = nowMonoMs();
+        while (!sys::atomicCas(&this.state, 0, 1)) {
+            s64 left = (s64)ms - (nowMonoMs() - t0);
+            if (left <= 0) return null;
+            if ((s32)sys::atomicLoad(&this.state) != 2) {
+                if (!sys::atomicCas(&this.state, 1, 2)) continue;
+            }
+            sys::futexWaitTimeout(&this.state, 2, (s32)left);
+        }
+        return new MutexGuard<T>((Mutex<T>*)this);
+    }
+
+    public bool tryLock() { return sys::atomicCas(&this.state, 0, 1); }
+
+    public void unlock() { this.release(); }
+}
+
+public class MutexGuard<T> {
+    self Mutex<T>* owner;
+    self bool locked;
+    public MutexGuard(Mutex<T>* o) { this.owner = o; this.locked = true; }
+    /* 锁持有期间通过指针访问受保护值；T& 返回在泛型下不稳定，暂用 T* */
+    public T* valuePtr() { return &(*this.owner).value; }
+    /* Condvar 需要「释放锁后睡眠、醒来再取锁」：显式 unlock/relock，析构只解仍持有的锁 */
+    public void unlock() { if (this.locked) { (*this.owner).unlock(); this.locked = false; } }
+    public void relock() {
+        if (!this.locked) { (*this.owner).acquire(); this.locked = true; }
+    }
+    public bool isLocked() { return this.locked; }
+    public ~MutexGuard() { if (this.locked) { (*this.owner).unlock(); this.locked = false; } }
+}
+
+/* ---------- Condvar（futex；必须与 Mutex<T> 配套） ---------- */
+
+public class Condvar<T> implements ThreadSafe {
+    self s32 seq;
+    public Condvar() { this.seq = 0; }
+    /* 调用方必须先持有 guard 并在外层用谓词循环：
+     *   MutexGuard<s32> g = m.lock();
+     *   while (!done) cv.wait(g);
+     */
+    public void wait(MutexGuard<T>& g) {
+        s32 e = (s32)sys::atomicLoad(&this.seq);
+        g.unlock();
+        while ((s32)sys::atomicLoad(&this.seq) == e) {
+            sys::futexWait(&this.seq, e);
+        }
+        g.relock();
+    }
+    /* 带超时的等待：true = 被通知（seq 变化）/ false = 超时
+     * 超时后同样返回 —— 调用方仍要用谓词循环判定条件，不能把返回值当谓词 */
+    public bool waitFor(MutexGuard<T>& g, s32 ms) {
+        s32 e = (s32)sys::atomicLoad(&this.seq);
+        g.unlock();
+        s64 t0 = nowMonoMs();
+        while ((s32)sys::atomicLoad(&this.seq) == e) {
+            s64 left = (s64)ms - (nowMonoMs() - t0);
+            if (left <= 0) break;
+            s32 rc = sys::futexWaitTimeout(&this.seq, e, (s32)left);
+            if (rc == -110) break;                    /* ETIMEDOUT */
+        }
+        g.relock();
+        return (s32)sys::atomicLoad(&this.seq) != e;
+    }
+
+    public void notifyOne() { sys::atomicAdd(&this.seq, 1); sys::futexWake(&this.seq, 1); }
+    public void notifyAll() { sys::atomicAdd(&this.seq, 1); sys::futexWake(&this.seq, 2147483647); }
+}
+
+
+/* ---------- 固定大小线程池 ---------- */
+/* 退出信号的占位任务：工作线程看到 stop 节点就结束，不执行 run */
+class PoolNoop implements Runnable {
+    public PoolNoop() { }
+    public void run() { }
+}
+
+/* 队列节点（任务 + 退出标记） */
+class PoolNode {
+    public Runnable job;
+    public bool stop;
+    public PoolNode(Runnable j, bool s) { this.job = j; this.stop = s; }
+}
+
+/* 工作线程主体 */
+class PoolWorker implements Runnable {
+    self ThreadPool* pool;
+    public PoolWorker(ThreadPool* p) { this.pool = p; }
+    public void run() { (*this.pool).workLoop(); }
+}
+
+/* 固定大小线程池 */
+public class ThreadPool implements ThreadSafe {
+    self PoolNode[] ring;       /* 环形队列：槽位里的节点被取走时置空 */
+    self usize cap;
+    self s32 head;
+    self s32 tail;
+    self usize count;
+    self s32 nworkers;
+    self bool stopping;
+    self Mutex<s64> lock;       /* 保护 ring/head/tail/count/stopping */
+    self Condvar<s64> cv;
+    self Thread<PoolWorker>[] threads;
+    self AtomicI64 doneCount;
+
+    public ThreadPool(s32 workers, s32 capacity) {
+        s32 w = workers;
+        if (w < 1) w = 1;
+        s32 c = capacity;
+        if (c < 1) c = 1;
+        this.nworkers = w;
+        this.cap = c;
+        this.ring = new PoolNode[c];
+        this.head = 0;
+        this.tail = 0;
+        this.count = 0;
+        this.stopping = false;
+        this.lock = new Mutex<s64>(0);
+        this.cv = new Condvar<s64>();
+        this.doneCount = new AtomicI64(0);
+        this.threads = new Thread<PoolWorker>[w];
+        s32 i = 0;
+        while (i < w) {
+            this.threads[i] = new Thread<PoolWorker>(new PoolWorker((ThreadPool*)this));
+            this.threads[i].start();
+            i = i + 1;
+        }
+    }
+
+    /* 析构：先关池再等全部工作线程结束 */
+    public ~ThreadPool() {
+        this.shutdown();
+        this.join();
+    }
+
+    /* 任务所有权移交池子 → 成功 true；已关池或队列满 false（任务当场析构） */
+    public bool submit(Runnable job) {
+        MutexGuard<s64> _g = this.lock.lock();
+        if (this.stopping) return false;
+        if (this.count >= this.cap) return false;
+        this.ring[this.tail] = new PoolNode(job, false);
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.cv.notifyOne();
+        return true;
+    }
+
+    /* 排队中的任务数 */
+    public usize size() {
+        MutexGuard<s64> _g = this.lock.lock();
+        return (usize)this.count;
+    }
+
+    public usize capacity() { return this.cap; }
+
+    public s32 workers() { return this.nworkers; }
+
+    /* 已执行完的任务数 */
+    public s64 completed() { return this.doneCount.load(); }
+
+    /* 停止接收新任务；已排队的任务仍会执行 */
+    public void shutdown() {
+        MutexGuard<s64> _g = this.lock.lock();
+        this.stopping = true;
+        this.cv.notifyAll();
+    }
+
+    /* 等全部工作线程退出（幂等） */
+    public void join() {
+        s32 i = 0;
+        while (i < this.nworkers) {
+            this.threads[i].join();
+            i = i + 1;
+        }
+    }
+
+    /* 工作线程主循环：取任务 → 跑 → 计数；停止信号到达时退出 */
+    public void workLoop() {
+        while (true) {
+            PoolNode n = this.take();
+            if (n.stop) return;
+            n.job.run();
+            this.doneCount.fetchAdd(1);
+        }
+    }
+
+    /* 取一个任务；队列空且已停止时返回 stop 节点 */
+    private PoolNode take() {
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count == 0 && !this.stopping) { this.cv.wait(g); }
+        if (this.count == 0) return new PoolNode(new PoolNoop(), true);
+        PoolNode n = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        return n;
+    }
+}
+
+/* ---------- 通道（有界环形队列，阻塞收发） ----------
+ *
+ * 跨线程传值的队列：send 阻塞到有空位、recv 阻塞到有值；元素按 FIFO 取出
+ * T 必须是 ThreadSafe：消息对象会在线程间移交所有权
+ * close 之后：已排队元素仍可取完，recv 取空后返回 null；send 返回 false */
+
+public class Chan<T require ThreadSafe> {
+    self T[] ring;
+    self usize cap;
+    self usize head;
+    self usize tail;
+    self usize count;
+    self Mutex<s64> lock;
+    self Condvar<s64> notEmpty;
+    self Condvar<s64> notFull;
+    self bool closed;
+
+    public Chan(usize capacity) {
+        usize n = capacity;
+        if (n < 1) n = 1;
+        this.cap = n;
+        this.ring = new T[n];
+        this.head = 0;
+        this.tail = 0;
+        this.count = 0;
+        this.lock = new Mutex<s64>(0);
+        this.notEmpty = new Condvar<s64>();
+        this.notFull = new Condvar<s64>();
+        this.closed = false;
+    }
+
+    /* 阻塞发送：成功 true；通道已关闭 false（值不发送） */
+    public bool send(T v) {
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count >= this.cap && !this.closed) { this.notFull.wait(g); }
+        if (this.closed) return false;
+        this.ring[this.tail] = v;
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.notEmpty.notifyOne();
+        return true;
+    }
+
+    /* 带超时发送：true = 已发送 / false = 超时或通道已关闭 */
+    public bool sendFor(T v, s32 ms) {
+        s64 t0 = nowMonoMs();
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count >= this.cap && !this.closed) {
+            s64 left = (s64)ms - (nowMonoMs() - t0);
+            if (left <= 0) return false;
+            if (!this.notFull.waitFor(g, (s32)left)) return false;
+        }
+        if (this.closed) return false;
+        this.ring[this.tail] = v;
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.notEmpty.notifyOne();
+        return true;
+    }
+
+    /* 非阻塞发送 */
+    public bool trySend(T v) {
+        MutexGuard<s64> _g = this.lock.lock();
+        if (this.closed) return false;
+        if (this.count >= this.cap) return false;
+        this.ring[this.tail] = v;
+        this.tail = this.tail + 1;
+        if (this.tail >= this.cap) this.tail = 0;
+        this.count = this.count + 1;
+        this.notEmpty.notifyOne();
+        return true;
+    }
+
+    /* 阻塞接收：有值返回值；通道已关闭且空返回 null */
+    public T recv() {
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count == 0 && !this.closed) { this.notEmpty.wait(g); }
+        if (this.count == 0) return null;
+        T v = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        this.notFull.notifyOne();
+        return v;
+    }
+
+    /* 带超时接收：超时返回 null（用 isClosed() 区分「已关闭」） */
+    public T recvFor(s32 ms) {
+        s64 t0 = nowMonoMs();
+        MutexGuard<s64> g = this.lock.lock();
+        while (this.count == 0 && !this.closed) {
+            s64 left = (s64)ms - (nowMonoMs() - t0);
+            if (left <= 0) return null;
+            if (!this.notEmpty.waitFor(g, (s32)left)) return null;
+        }
+        if (this.count == 0) return null;
+        T v = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        this.notFull.notifyOne();
+        return v;
+    }
+
+    /* 非阻塞接收：空返回 null */
+    public T tryRecv() {
+        MutexGuard<s64> _g = this.lock.lock();
+        if (this.count == 0) return null;
+        T v = this.ring[this.head];
+        this.ring[this.head] = null;
+        this.head = this.head + 1;
+        if (this.head >= this.cap) this.head = 0;
+        this.count = this.count - 1;
+        this.notFull.notifyOne();
+        return v;
+    }
+
+    /* 关闭：已排队的元素仍可取完；阻塞中的收发方被唤醒 */
+    public void close() {
+        MutexGuard<s64> _g = this.lock.lock();
+        this.closed = true;
+        this.notEmpty.notifyAll();
+        this.notFull.notifyAll();
+    }
+
+    public usize size() {
+        MutexGuard<s64> _g = this.lock.lock();
+        return this.count;
+    }
+
+    public usize capacity() { return this.cap; }
+
+    public bool isClosed() {
+        MutexGuard<s64> _g = this.lock.lock();
+        return this.closed;
+    }
+}
+
+/* ---------- 读写锁（多读单写，写优先防饿死） ---------- */
+
+/* readLock/readUnlock、writeLock/writeUnlock 成对使用
+ * 写者在等时新的读者排在后面（waitingWriters > 0 就先等），避免写者被读者流饿死 */
+public class RwLock {
+    self Mutex<s64> m;
+    self Condvar<s64> canRead;
+    self Condvar<s64> canWrite;
+    self usize readers;
+    self bool writing;
+    self usize waitingWriters;
+
+    public RwLock() {
+        this.m = new Mutex<s64>(0);
+        this.canRead = new Condvar<s64>();
+        this.canWrite = new Condvar<s64>();
+        this.readers = 0;
+        this.writing = false;
+        this.waitingWriters = 0;
+    }
+
+    public void readLock() {
+        MutexGuard<s64> g = this.m.lock();
+        while (this.writing || this.waitingWriters > 0) { this.canRead.wait(g); }
+        this.readers = this.readers + 1;
+    }
+
+    public void readUnlock() {
+        MutexGuard<s64> _g = this.m.lock();
+        if (this.readers > 0) this.readers = this.readers - 1;
+        if (this.readers == 0) this.canWrite.notifyOne();
+    }
+
+    public void writeLock() {
+        MutexGuard<s64> g = this.m.lock();
+        this.waitingWriters = this.waitingWriters + 1;
+        while (this.writing || this.readers > 0) { this.canWrite.wait(g); }
+        this.waitingWriters = this.waitingWriters - 1;
+        this.writing = true;
+    }
+
+    public void writeUnlock() {
+        MutexGuard<s64> _g = this.m.lock();
+        this.writing = false;
+        /* 先唤醒读者；写者的等待由「没有读者」时的 notifyOne 接力 */
+        this.canRead.notifyAll();
+        this.canWrite.notifyOne();
+    }
+
+    /* 非阻塞：成功返回 true，需要配对 readUnlock */
+    public bool tryReadLock() {
+        MutexGuard<s64> _g = this.m.lock();
+        if (this.writing || this.waitingWriters > 0) return false;
+        this.readers = this.readers + 1;
+        return true;
+    }
+
+    public bool tryWriteLock() {
+        MutexGuard<s64> _g = this.m.lock();
+        if (this.writing || this.readers > 0) return false;
+        this.writing = true;
+        return true;
+    }
+
+    public usize readerCount() {
+        MutexGuard<s64> _g = this.m.lock();
+        return this.readers;
+    }
+
+    public bool isWriting() {
+        MutexGuard<s64> _g = this.m.lock();
+        return this.writing;
+    }
+}
+
+/* ---------- 一次性初始化 ---------- */
+
+/* begin()：第一次调用返回 true（调用方执行初始化，完成后必须 finish()）
+ * 其余调用者阻塞到 finish() 之后返回 false；已完成后所有调用立刻返回 false */
+public class Once {
+    self Mutex<s64> m;
+    self Condvar<s64> cv;
+    self bool done;
+    self bool running;
+    self s32 owner;
+
+    public Once() {
+        this.m = new Mutex<s64>(0);
+        this.cv = new Condvar<s64>();
+        this.done = false;
+        this.running = false;
+        this.owner = 0;
+    }
+
+    public bool begin() {
+        MutexGuard<s64> g = this.m.lock();
+        while (this.running && !this.done) { this.cv.wait(g); }
+        if (this.done) return false;
+        this.running = true;
+        return true;
+    }
+
+    public void finish() {
+        MutexGuard<s64> _g = this.m.lock();
+        this.running = false;
+        this.done = true;
+        this.cv.notifyAll();
+    }
+
+    /* 带超时：false = 已完成或超时（用 isDone 区分） */
+    public bool beginFor(s32 ms) {
+        s64 t0 = nowMonoMs();
+        MutexGuard<s64> g = this.m.lock();
+        while (this.running && !this.done) {
+            s64 left = (s64)ms - (nowMonoMs() - t0);
+            if (left <= 0) return false;
+            if (!this.cv.waitFor(g, (s32)left)) return false;
+        }
+        if (this.done) return false;
+        this.running = true;
+        return true;
+    }
+
+    public bool isDone() {
+        MutexGuard<s64> _g = this.m.lock();
+        return this.done;
+    }
+}

@@ -1,0 +1,24 @@
+/* 多文件编译：库侧单元（无 main）
+ * `package myapp; namespace math;` → import 路径是 `<pkg>.<ns>` = `myapp.math`（规范 4.2） */
+package myapp;
+namespace math;
+
+enum Op { Add, Sub, Mul }
+
+class Vec {
+    self s32 x;
+    self s32 y;
+    Vec(s32 a, s32 b) { this.x = a; this.y = b; }
+    s32 dot(Vec& o) { return this.x * o.x + this.y * o.y; }
+    transform s32 { return this.x + this.y; }
+    from s32 v { construct v, 0; }
+}
+
+s32 apply(Op op, s32 a, s32 b) {
+    switch (op) {
+        case Op.Add: return a + b;
+        case Op.Sub: return a - b;
+        default: return a * b;
+    }
+}
+s32 square(s32 v) { return v * v; }

@@ -1,0 +1,2 @@
+sema error: line 2 col 8: file 'tests/sema/two_packages.mortise' declares two different packages ('a' and 'b')
+semantic check failed: 1 error(s)

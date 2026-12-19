@@ -1,0 +1,2 @@
+sema error: line 1 col 8: namespace 'shared' is declared with different packages ('pkga' in tests/multi/nspkg_a.mortise and 'pkgb' in tests/multi/nspkg_b.mortise); 规范 5 requires the same package
+semantic check failed: 1 error(s)

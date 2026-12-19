@@ -1,0 +1,26 @@
+/* 消费方：六种跨库形态各取一份值（合计 123） */
+package demo.lib;
+import demo.lib.libforms::*;
+
+class P implements IPick {
+    public P() { }
+    public override IPick::pick Color pick() { return Color.GREEN; }
+}
+
+s32 main(char** args) {
+    C c = new C(1);
+    set_v(c, 5);                                    /* 5：引用写穿 */
+    s32 a = c.get();
+    C c4 = new C(4);
+    s32 b = read_final(c4);                         /* 4：final 引用只读 */
+    Str s = new Str("hi");
+    char[] t = s;                                    /* 隐式 transform → char[] */
+    s32 d = use_str(t);                             /* 104：'h' */
+    Holder<Color> h = new Holder<Color>(Color.GREEN);/* 3：库预编译的 Holder<Color> */
+    Color hc = h.get();
+    s32 e = (hc == Color.GREEN) ? 3 : 0;
+    P p = new P();
+    s32 f = use_pick(p);                            /* 5：应用实现返回枚举的库接口 */
+    s32 g = (first_color() == Color.RED) ? 2 : 0;   /* 2：库返回枚举值 */
+    return a + b + d + e + f + g;                   /* 5+4+104+3+5+2 = 123 */
+}

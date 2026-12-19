@@ -1,0 +1,35 @@
+/* 越界检查开启后：合法下标必须正常（含字符串、运行时数组、定长栈数组、foreach） */
+class Box { self s32[] data; Box(s32 n) { this.data = new s32[n]; } }
+s32 main() {
+    s32[] a = new s32[3];
+    a[0] = 1; a[1] = 2; a[2] = 3;
+    s32 s = 0;
+    for (s32 i = 0; i < 3; i++) { s += a[i]; }
+    if (s != 6) return 1;
+    /* 定长栈数组 */
+    s32[] b = new s32[2];
+    b[0] = 10; b[1] = 20;
+    if (b[1] != 20) return 2;
+    /* 字符串（char[]，长度头不含结尾 '\0'） */
+    char[] t = "abc";
+    if (t[0] != 'a' || t[2] != 'c') return 3;
+    /* 数组字段 / 形参视图 */
+    Box bx = new Box(4);
+    bx.data[3] = 9;
+    if (bx.data[3] != 9) return 4;
+    if (sum(bx.data, 4) != 9) return 5;
+    /* foreach（内部按长度头遍历） */
+    s32 n = 0;
+    foreach (s32 v in a) { n += v; }
+    if (n != 6) return 6;
+    /* 复合赋值 / 自增（写路径也要检查） */
+    a[0] += 5;
+    a[1]++;
+    if (a[0] != 6 || a[1] != 3) return 7;
+    return 0;
+}
+s32 sum(s32[] v, s32 n) {
+    s32 s = 0;
+    for (s32 i = 0; i < n; i++) { s += v[i]; }
+    return s;
+}

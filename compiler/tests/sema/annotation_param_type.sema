@@ -1,0 +1,2 @@
+sema error: line 3 col 5: annotation parameter 'n' expects 's32', got 'char[]'
+semantic check failed: 1 error(s)

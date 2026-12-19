@@ -1,0 +1,13 @@
+/* 指针/数组 ↔ 指针宽整数：`(uptr)a` 取地址、`(s32[])p` 还原视图；`(s64)` 同样 64 位 */
+s32 main() {
+    s32[] a = new s32[3];
+    a[0] = 7; a[1] = 8; a[2] = 9;
+    uptr p = (uptr)a;
+    s64 q = (s64)a;
+    if (p != (uptr)q) return 1;                 /* 两条转换同一地址 */
+    if ((uptr)a != (uptr)a) return 2;            /* 同一数组视图地址稳定 */
+    s32* raw = (s32*)a;                          /* 数组 → 裸指针（指针↔指针） */
+    if (*raw != 7) return 3;
+    if (*(raw + 2) != 9) return 4;
+    return 0;
+}

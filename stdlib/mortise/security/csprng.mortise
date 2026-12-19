@@ -1,0 +1,112 @@
+/*
+ * mortise.security.csprng —— 密码学安全随机（实现扩展；规范未定义该库）
+ *
+ * 首选 getrandom(2)（sys::invoke 318）；内核无该调用或被 seccomp 拒绝时回退 /dev/urandom
+ * 返回值与 mortise.net.socket 一致：成功为字节数，失败为负的 -errno
+ * 非密码学场景（可复现随机）用 mortise.util.random 的 Rng
+ */
+
+package mortise.security;
+
+library namespace csprng;
+
+private u64 NR_GETRANDOM() { return 318; }
+
+/* 内核缺 getrandom 的 errno */
+private s32 ENOSYS() { return 38; }
+private s32 EPERM() { return 1; }
+private s32 EINTR() { return 4; }
+private s32 EIO() { return 5; }
+
+private s32 sizeU8(u8[] a) {
+    s32 n = 0;
+    foreach (u8 v in a) { n = n + 1; }
+    return n;
+}
+
+/* getrandom(2)：填 out[start, n)，返回总填充字节数或负的 -errno */
+private s32 fillGetrandom(u8[] out, s32 start) {
+    s32 n = sizeU8(out);
+    s32 done = start;
+    while (done < n) {
+        s64 r = (s64)sys::invoke(NR_GETRANDOM(), &out[done], (u64)(n - done), 0, 0, 0, 0);
+        if (r > 0) { done = done + (s32)r; continue; }
+        if (r == 0) return -1;
+        s32 e = (s32)(-r);
+        if (e == EINTR()) continue;
+        if (e == ENOSYS() || e == EPERM()) return -e;
+        return -e;
+    }
+    return done;
+}
+
+/* /dev/urandom：填 out[start, n)，返回总填充字节数或负的 -errno */
+private s32 fillUrandom(u8[] out, s32 start) {
+    s32 n = sizeU8(out);
+    /* 路径要 NUL 结尾；sys::open 不补终止符 */
+    char[] path = new char[13];
+    path[0] = '/'; path[1] = 'd'; path[2] = 'e'; path[3] = 'v';
+    path[4] = '/'; path[5] = 'u'; path[6] = 'r'; path[7] = 'a';
+    path[8] = 'n'; path[9] = 'd'; path[10] = 'o'; path[11] = 'm';
+    path[12] = (char)0;
+    s32 fd = sys::open(path, 0);
+    if (fd < 0) return fd;
+
+    s32 cap = n;
+    u8[] tmp = new u8[cap];
+    s32 done = start;
+    while (done < n) {
+        ssize got = sys::read(fd, tmp);
+        if (got < 0) {
+            s32 e = (s32)got;
+            if (e == -EINTR()) continue;
+            sys::close(fd);
+            return e;
+        }
+        if (got == 0) {
+            sys::close(fd);
+            return -EIO();
+        }
+        s32 k = 0;
+        while (k < (s32)got && done < n) {
+            out[done] = tmp[k];
+            done = done + 1;
+            k = k + 1;
+        }
+    }
+    sys::close(fd);
+    return done;
+}
+
+/* 填满 out：返回字节数、0（空数组）或负的 -errno */
+public s32 randomBytes(u8[] out) {
+    s32 n = sizeU8(out);
+    if (n <= 0) return 0;
+    s32 got = fillGetrandom(out, 0);
+    if (got >= 0) return got;
+    /* getrandom 不可用：已填部分保留，其余取 /dev/urandom */
+    if (got == -ENOSYS() || got == -EPERM()) return fillUrandom(out, 0);
+    return got;
+}
+
+/* 新分配 n 字节随机缓冲；失败返回 null（长度 0 返回空数组） */
+public u8[] randomNew(s32 n) {
+    if (n < 0) n = 0;
+    s32 cap = n;
+    u8[] out = new u8[cap];
+    if (randomBytes(out) < 0) return null;
+    return out;
+}
+
+/* 64 位随机数；失败返回 0（调用方需要区分时用 randomBytes） */
+public u64 randomU64() {
+    u8[] b = new u8[8];
+    if (randomBytes(b) != 8) return 0;
+    u64 v = 0;
+    s32 i = 0;
+    while (i < 8) {
+        v = (v << 8) | (u64)b[i];
+        i = i + 1;
+    }
+    return v;
+}

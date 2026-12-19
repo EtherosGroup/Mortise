@@ -1,0 +1,22 @@
+package t;
+class Holder {
+    field private s32 secret;
+    field self s32 local;
+    field public s32 open;
+    method private s32 peek() {
+    {
+      return this.secret;
+    }
+    }
+}
+func s32 helper() {
+  {
+    return 1;
+  }
+}
+func s32 main() {
+  {
+    var Holder h = new Holder;
+    return h.open;
+  }
+}

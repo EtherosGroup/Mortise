@@ -1,0 +1,97 @@
+/* mortise.util.concurrent.thread —— Thread<T require Runnable> / ThreadStatus
+ *
+ * 覆盖：任务 move 进 Thread；start/join 枚举；重复 start → AlreadyStarted
+ * 未 start join → NotStarted；重复 join 幂等；take 拿回原类型；析构自动 join
+ * 16 个 Thread 同时启动（动态线程，不再受固定 4 槽限制）
+ * 任务含拥有类字段（String）时 take/析构不双释放（配合 test-stdlib-leaks）
+ */
+package app;
+
+import mortise.util.concurrent.thread::*;
+import mortise.lang.std::String;
+import mortise.io.stdio::*;
+
+/* 携带结果字段的任务：run 写结果，join 后经 take 读回 */
+class SumTask implements Runnable {
+    public s32 id;
+    public s32 result;
+    SumTask(s32 i) { this.id = i; this.result = 0; }
+    public void run() { this.result = this.id * 10 + 1; }
+}
+
+/* 含拥有类字段（String）的任务：所有权在 take/析构之间只能转移一次 */
+class HolderTask implements Runnable {
+    public String text;
+    public s32 code;
+    HolderTask(String t, s32 c) { this.text = t; this.code = c; }
+    public void run() { this.code = this.code + 1; }
+}
+
+s32 main() {
+    /* ① 基本：move 任务进 Thread → start/join → take 拿回原类型 */
+    SumTask t = new SumTask(7);                    /* t 移入 Thread */
+    Thread<SumTask> th = new Thread<SumTask>(t);
+    if (th.start() != ThreadStatus.Ok) return 1;
+    ThreadStatus again = th.start();
+    if (again != ThreadStatus.AlreadyStarted) return 2;
+    println((s32)again);                           /* 2 */
+    if (th.join() != ThreadStatus.Ok) return 3;
+    if (th.join() != ThreadStatus.Ok) return 4;    /* 幂等 */
+    println((s32)th.join());                       /* 0 */
+    SumTask got = th.take();                       /* 拿回原类型 */
+    if (got.id != 7) return 5;
+    if (got.result != 71) return 6;
+    println(got.result);                           /* 71 */
+
+    /* ② 未 start 就 join → NotStarted */
+    SumTask t2 = new SumTask(2);
+    Thread<SumTask> th2 = new Thread<SumTask>(t2);
+    ThreadStatus notStarted = th2.join();
+    if (notStarted != ThreadStatus.NotStarted) return 7;
+    println((s32)notStarted);                      /* 1 */
+
+    /* ③ 析构自动 join：不显式 join 也不悬空/泄漏 */
+    {
+        SumTask t3 = new SumTask(3);
+        Thread<SumTask> th3 = new Thread<SumTask>(t3);
+        if (th3.start() != ThreadStatus.Ok) return 8;
+    }
+
+    /* ④ 16 个 Thread 同时启动（动态线程数由 OS 决定） */
+    Thread<SumTask>[] ts = new Thread<SumTask>[16];
+    s32 i = 0;
+    while (i < 16) {
+        SumTask ti = new SumTask(i);
+        ts[i] = new Thread<SumTask>(ti);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 16) {
+        if (ts[i].start() != ThreadStatus.Ok) return 9;
+        i = i + 1;
+    }
+    s32 sum = 0;
+    i = 0;
+    while (i < 16) {
+        if (ts[i].join() != ThreadStatus.Ok) return 10;
+        SumTask gi = ts[i].take();
+        if (gi.id != i) return 11;
+        sum = sum + gi.result;
+        i = i + 1;
+    }
+    println(sum);                                  /* sum(i*10+1) = 1200 + 16 = 1216 */
+
+    /* ⑤ 拥有类字段的任务：take 后仍可安全使用其 String，析构不双释放 */
+    {
+        String s = "abc";
+        HolderTask h = new HolderTask(s, 5);
+        Thread<HolderTask> hth = new Thread<HolderTask>(h);
+        if (hth.start() != ThreadStatus.Ok) return 12;
+        if (hth.join() != ThreadStatus.Ok) return 13;
+        HolderTask hg = hth.take();
+        if (hg.code != 6) return 14;
+        char[] tx = hg.text;
+        println(tx);                               /* abc */
+    }
+    return 0;
+}

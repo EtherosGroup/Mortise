@@ -1,0 +1,19 @@
+class Elem {
+    self s32[] p;
+    Elem(s32[] t) { this.p = t; }
+    ~Elem() { this.p[0] = this.p[0] + 1; }
+}
+void touch(s32[] a) { a[0] = a[0] + 5; }      /* 数组形参是借用视图：不拥有、不释放 */
+/* 回归：数组形参保持「借用视图」语义（规范第 10 章：数组是值，非自动管理类型）——
+ * 被调方只读写视图，块所有权始终留在调用方，恰好释放一次 */
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    {
+        Elem[] es = new Elem[2];      /* 定长栈数组：元素归本块释放 */
+        es[0] = new Elem(a);          /* Elem 借用 a */
+        es[1] = new Elem(a);
+        touch(a);                     /* 视图：a[0] = 5 */
+    }                                 /* 逐元素析构 → a[0] = 5 + 2 = 7 */
+    return a[0];   /* 7 */
+}

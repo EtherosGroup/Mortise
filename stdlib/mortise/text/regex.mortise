@@ -1,0 +1,270 @@
+/*
+ * mortise.text.regex —— 小型正则（实现扩展；规范未定义该库）
+ *
+ * 支持：字面量、.、* + ?、[abc] / [a-z] / [^...]、^ $、\d \w \s、转义
+ * 不支持：分组、选择 |、{m,n}、反向引用、捕获、多行标志
+ * 无动态分配/无编译缓存；递归回溯实现，栈深随模式/文本规模增长
+ */
+
+package mortise.text;
+
+library namespace regex;
+
+private s32 len(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+private bool isDigit(char c) { return c >= '0' && c <= '9'; }
+private bool isWord(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit(c) || c == '_';
+}
+private bool isSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+/* atom 结束位置（不含量词）；\x 占 2 字符；[...] 到 ]；未闭合的 [ 当字面量 */
+private s32 atomEnd(char[] p, s32 pi, s32 pn) {
+    if (pi >= pn) return pi;
+    if (p[pi] == '\\') {
+        if (pi + 1 < pn) return pi + 2;
+        return pi + 1;
+    }
+    if (p[pi] == '[') {
+        s32 i = pi + 1;
+        if (i < pn && p[i] == '^') i = i + 1;
+        while (i < pn && p[i] != ']') i = i + 1;
+        if (i < pn) return i + 1;
+        return pi + 1;
+    }
+    return pi + 1;
+}
+
+private bool classMatch(char[] p, s32 pi, s32 pn, char tc) {
+    s32 end = atomEnd(p, pi, pn);
+    if (p[pi] != '[' || end == pi + 1) return tc == '[';
+    s32 i = pi + 1;
+    bool neg = false;
+    if (i < end - 1 && p[i] == '^') { neg = true; i = i + 1; }
+    bool hit = false;
+    while (i < end - 1) {
+        char a = p[i];
+        if (a == '\\' && i + 1 < end - 1) {
+            char e = p[i + 1];
+            if (e == 'd') { if (isDigit(tc)) hit = true; }
+            else if (e == 'w') { if (isWord(tc)) hit = true; }
+            else if (e == 's') { if (isSpace(tc)) hit = true; }
+            else if (tc == e) hit = true;
+            i = i + 2;
+        } else if (i + 2 < end - 1 && p[i + 1] == '-' && p[i + 2] != ']') {
+            char b = p[i + 2];
+            if (tc >= a && tc <= b) hit = true;
+            i = i + 3;
+        } else {
+            if (tc == a) hit = true;
+            i = i + 1;
+        }
+    }
+    if (neg) return !hit;
+    return hit;
+}
+
+private bool atomMatch(char[] p, s32 pi, s32 pn, char tc) {
+    if (p[pi] == '[') return classMatch(p, pi, pn, tc);
+    if (p[pi] == '.') return true;
+    if (p[pi] == '\\' && pi + 1 < pn) {
+        char e = p[pi + 1];
+        if (e == 'd') return isDigit(tc);
+        if (e == 'w') return isWord(tc);
+        if (e == 's') return isSpace(tc);
+        return tc == e;
+    }
+    return tc == p[pi];
+}
+
+private s32 atomAfter(char[] p, s32 ae, s32 pn) {
+    if (ae < pn && (p[ae] == '*' || p[ae] == '+' || p[ae] == '?')) return ae + 1;
+    return ae;
+}
+
+/* 解析量词：* + ? {m} {m,} {m,n}；成功写 [qmin,qmax] 与下一位置，返回 true
+ * 未识别/非法返回 false（调用方按「无文化词」处理，字符按字面量继续匹配） */
+private bool parseQuant(char[] p, s32 ae, s32 pn, s32* qmin, s32* qmax, s32* qnext) {
+    if (ae >= pn) return false;
+    char c = p[ae];
+    if (c == '*') { *qmin = 0; *qmax = 2147483647; *qnext = ae + 1; return true; }
+    if (c == '+') { *qmin = 1; *qmax = 2147483647; *qnext = ae + 1; return true; }
+    if (c == '?') { *qmin = 0; *qmax = 1; *qnext = ae + 1; return true; }
+    if (c != '{') return false;
+    s32 i = ae + 1;
+    s32 lo = 0;
+    bool any = false;
+    while (i < pn && p[i] >= '0' && p[i] <= '9') {
+        lo = lo * 10 + (s32)(p[i] - '0');
+        any = true;
+        i = i + 1;
+    }
+    if (!any) return false;
+    s32 hi = lo;
+    if (i < pn && p[i] == ',') {
+        i = i + 1;
+        if (i < pn && p[i] >= '0' && p[i] <= '9') {
+            hi = 0;
+            while (i < pn && p[i] >= '0' && p[i] <= '9') {
+                hi = hi * 10 + (s32)(p[i] - '0');
+                i = i + 1;
+            }
+        } else {
+            hi = 2147483647;
+        }
+    }
+    if (i >= pn || p[i] != '}') return false;
+    if (hi < lo) return false;
+    *qmin = lo;
+    *qmax = hi;
+    *qnext = i + 1;
+    return true;
+}
+
+/* 从模式 pi、文本 ti 开始匹配；pi 到结尾即成功（未锚定尾部） */
+private bool matchHere(char[] p, s32 pi, s32 pn, char[] t, s32 ti, s32 tn) {
+    if (pi >= pn) return true;
+    if (p[pi] == '^' && pi == 0) {
+        if (ti != 0) return false;
+        return matchHere(p, 1, pn, t, 0, tn);
+    }
+    if (p[pi] == '$' && pi == pn - 1) return ti == tn;
+
+    s32 ae = atomEnd(p, pi, pn);
+    if (ae <= pi) return false;
+    s32 qmin = 0;
+    s32 qmax = -1;
+    s32 next = ae;
+    parseQuant(p, ae, pn, &qmin, &qmax, &next);
+    if (qmax >= 0) {
+        s32 max = 0;
+        while (ti + max < tn && max < qmax && atomMatch(p, pi, pn, t[ti + max])) max = max + 1;
+        s32 k = max;
+        while (k >= qmin) {
+            if (matchHere(p, next, pn, t, ti + k, tn)) return true;
+            k = k - 1;
+        }
+        return false;
+    }
+
+    if (ti >= tn) return false;
+    if (!atomMatch(p, pi, pn, t[ti])) return false;
+    return matchHere(p, ae, pn, t, ti + 1, tn);
+}
+
+/* 顶层 | 分段：返回 segment 结束位置（不含 |），跳过字符类内的 | 与转义 */
+private s32 altEnd(char[] p, s32 start, s32 n) {
+    s32 i = start;
+    bool inClass = false;
+    while (i < n) {
+        char c = p[i];
+        if (c == '\\' && i + 1 < n) { i = i + 2; continue; }
+        if (inClass) {
+            if (c == ']') inClass = false;
+            i = i + 1;
+            continue;
+        }
+        if (c == '[') { inClass = true; i = i + 1; continue; }
+        if (c == '|') return i;
+        i = i + 1;
+    }
+    return n;
+}
+
+private char[] altSegment(char[] p, s32 start, s32 end) {
+    s32 n = end - start;
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = p[start + i]; i = i + 1; }
+    return out;
+}
+
+/* 非锚定搜索（单条备选）：返回首个匹配起始下标（空模式返回 0），无匹配 -1 */
+private s32 regexFindOne(char[] pattern, char[] text) {
+    s32 pn = len(pattern);
+    s32 tn = len(text);
+    if (pn == 0) return 0;
+    if (pattern[0] == '^') {
+        if (matchHere(pattern, 0, pn, text, 0, tn)) return 0;
+        return -1;
+    }
+    s32 start = 0;
+    while (start <= tn) {
+        if (matchHere(pattern, 0, pn, text, start, tn)) return start;
+        start = start + 1;
+    }
+    return -1;
+}
+
+/* 顶层 | 备选：对每个备选取最早匹配位置（不支持分组/嵌套选择） */
+public s32 regexFind(char[] pattern, char[] text) {
+    s32 n = len(pattern);
+    if (n == 0) return 0;
+    s32 start = 0;
+    s32 best = -1;
+    while (start <= n) {
+        s32 end = altEnd(pattern, start, n);
+        char[] seg = altSegment(pattern, start, end);
+        s32 r = regexFindOne(seg, text);
+        if (r >= 0 && (best < 0 || r < best)) best = r;
+        if (end == n) break;
+        start = end + 1;
+    }
+    return best;
+}
+
+public bool regexContains(char[] pattern, char[] text) {
+    return regexFind(pattern, text) >= 0;
+}
+
+/* 锚定整串：模式必须从 0 匹配到文本结尾（隐式 ^...$）；支持顶层 | 备选 */
+public bool regexFullMatch(char[] pattern, char[] text) {
+    s32 n = len(pattern);
+    s32 tn = len(text);
+    s32 start = 0;
+    while (start <= n) {
+        s32 end = altEnd(pattern, start, n);
+        char[] seg = altSegment(pattern, start, end);
+        s32 segn = len(seg);
+        if (fullHere(seg, 0, segn, text, 0, tn)) return true;
+        if (end == n) break;
+        start = end + 1;
+    }
+    return false;
+}
+
+private bool fullHere(char[] p, s32 pi, s32 pn, char[] t, s32 ti, s32 tn) {
+    if (pi >= pn) return ti == tn;
+    if (p[pi] == '^' && pi == 0) {
+        if (ti != 0) return false;
+        return fullHere(p, 1, pn, t, 0, tn);
+    }
+    if (p[pi] == '$' && pi == pn - 1) return ti == tn;
+
+    s32 ae = atomEnd(p, pi, pn);
+    if (ae <= pi) return false;
+    s32 qmin = 0;
+    s32 qmax = -1;
+    s32 next = ae;
+    parseQuant(p, ae, pn, &qmin, &qmax, &next);
+    if (qmax >= 0) {
+        s32 max = 0;
+        while (ti + max < tn && max < qmax && atomMatch(p, pi, pn, t[ti + max])) max = max + 1;
+        s32 k = max;
+        while (k >= qmin) {
+            if (fullHere(p, next, pn, t, ti + k, tn)) return true;
+            k = k - 1;
+        }
+        return false;
+    }
+
+    if (ti >= tn) return false;
+    if (!atomMatch(p, pi, pn, t[ti])) return false;
+    return fullHere(p, ae, pn, t, ti + 1, tn);
+}

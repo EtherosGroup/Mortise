@@ -1,0 +1,71 @@
+/*
+ * mortise.math.stats —— 基础统计（实现扩展；规范未定义该库）
+ *
+ * f64 数组的 mean / variance / stddev / median / percentile
+ * 空数组约定 0.0；方差 sample=true 用 n-1；用 n；百分位 p 夹到 [0,1]
+ */
+
+package mortise.math;
+
+library namespace statistics;
+
+import mortise.util.sort::sortF64;
+import mortise.lang.arrays::copyF64;
+import mortise.lang.math::sqrtF64;
+
+private s32 nf64(f64[] a) {
+    s32 n = 0;
+    foreach (f64 v in a) { n = n + 1; }
+    return n;
+}
+
+public f64 mean(f64[] a) {
+    s32 n = nf64(a);
+    if (n == 0) return 0.0;
+    f64 s = 0.0;
+    foreach (f64 v in a) { s = s + v; }
+    return s / (f64)n;
+}
+
+public f64 variance(f64[] a, bool sample) {
+    s32 n = nf64(a);
+    if (n == 0) return 0.0;
+    if (sample && n < 2) return 0.0;
+    f64 m = mean(a);
+    f64 s = 0.0;
+    foreach (f64 v in a) {
+        f64 d = v - m;
+        s = s + d * d;
+    }
+    if (sample) return s / (f64)(n - 1);
+    return s / (f64)n;
+}
+
+public f64 stddev(f64[] a, bool sample) {
+    return sqrtF64(variance(a, sample));
+}
+
+public f64 median(f64[] a) {
+    s32 n = nf64(a);
+    if (n == 0) return 0.0;
+    f64[] c = copyF64(a);
+    sortF64(c);
+    if (n % 2 == 1) return c[n / 2];
+    s32 hi = n / 2;
+    return (c[hi - 1] + c[hi]) / 2.0;
+}
+
+public f64 percentile(f64[] a, f64 p) {
+    s32 n = nf64(a);
+    if (n == 0) return 0.0;
+    if (p < 0.0) p = 0.0;
+    if (p > 1.0) p = 1.0;
+    f64[] c = copyF64(a);
+    sortF64(c);
+    f64 rank = (f64)(n - 1) * p;
+    s32 lo = (s32)rank;
+    s32 hi = lo + 1;
+    if (hi >= n) return c[n - 1];
+    f64 frac = rank - (f64)lo;
+    return c[lo] + (c[hi] - c[lo]) * frac;
+}

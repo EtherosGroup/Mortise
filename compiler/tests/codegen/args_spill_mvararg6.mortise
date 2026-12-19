@@ -1,0 +1,10 @@
+class C {
+  public s32 base;
+  public C(s32 b) { this.base = b; }
+  public s32 m(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f, s32... xs) {
+     s32 t = this.base + a + b + c + d + e + f;
+     foreach (s32 x in xs) { t = t + x; }
+     return t;
+  }
+}
+s32 main() { C c = new C(100); return c.m(1,2,3,4,5,6,7,8); }

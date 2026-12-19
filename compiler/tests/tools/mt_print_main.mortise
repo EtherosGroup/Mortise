@@ -1,0 +1,37 @@
+/* 多线程 print 回归：每个线程用单次 print 输出整行，行与行之间不撕裂
+ * 输出顺序不确定，脚本按行数与非匹配行数判定 */
+package demo.mtprint;
+
+import mortise.io.stdio::*;
+import mortise.util.concurrent.thread::*;
+
+class Printer implements Runnable {
+    self s32 id;
+    public Printer(s32 i) { this.id = i; }
+    public void run() {
+        s32 i = 0;
+        while (i < 300) {
+            if (this.id == 0) { print("line-0\n"); }
+            if (this.id == 1) { print("line-1\n"); }
+            if (this.id == 2) { print("line-2\n"); }
+            if (this.id == 3) { print("line-3\n"); }
+            i = i + 1;
+        }
+    }
+}
+
+s32 main() {
+    Thread<Printer> a = new Thread<Printer>(new Printer(0));
+    Thread<Printer> b = new Thread<Printer>(new Printer(1));
+    Thread<Printer> c = new Thread<Printer>(new Printer(2));
+    Thread<Printer> d = new Thread<Printer>(new Printer(3));
+    a.start();
+    b.start();
+    c.start();
+    d.start();
+    a.join();
+    b.join();
+    c.join();
+    d.join();
+    return 0;
+}

@@ -1,0 +1,1 @@
+tests/sema/iface_implements_rejected.mortise: parse error: interface cannot use 'implements' (规范 7.2: use 'extends <父接口>') (line 3 col 36)

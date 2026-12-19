@@ -1,0 +1,17 @@
+/* §10.3：Derived::f(b::Box<s32>) 与 Base::f(a::Box<s32>) 参数类身份不同 → 新重载而非覆写
+ * 经 Base& 调用静态选中 Base::f → 返回 ab.v = 7（非 Derived 的 b 布局值） */
+package demo.gm;
+namespace gm;
+import demo.ga.a;
+import demo.gb.b;
+class Base {
+    s32 f(a::Box<s32> x) { return x.v; }
+}
+class Derived extends Base {
+    s32 f(b::Box<s32> x) { return x.w; }
+}
+s32 main() {
+    Base& r = new Derived();
+    a::Box<s32> ab = new a::Box<s32>(7, 99);
+    return r.f(ab);
+}

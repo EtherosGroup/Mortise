@@ -1,0 +1,76 @@
+/* mortise.util.concurrent.pool：固定线程池的任务执行、关池语义与析构收尾 */
+package demo.pool;
+
+import mortise.util.concurrent.thread::*;
+
+class Inc implements Runnable {
+    self AtomicI32* c;
+    public Inc(AtomicI32* cc) { this.c = cc; }
+    public void run() { (*this.c).fetchAdd(1); }
+}
+
+class Bump implements Runnable {
+    self AtomicI32* c;
+    self s32 n;
+    public Bump(AtomicI32* cc, s32 v) { this.c = cc; this.n = v; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.n) { (*this.c).fetchAdd(1); i = i + 1; }
+    }
+}
+
+s32 main() {
+    /* ① 4 个线程、队列 256：200 个任务全部跑完 */
+    AtomicI32 c = new AtomicI32(0);
+    ThreadPool p = new ThreadPool(4, 256);
+    if (p.workers() != 4) return 1;
+    if (p.capacity() != 256) return 2;
+
+    s32 i = 0;
+    while (i < 200) {
+        if (!p.submit(new Inc(&c))) return 3;
+        i = i + 1;
+    }
+    if (p.size() < 0) return 4;
+    p.shutdown();
+    p.join();
+    if (c.load() != 200) return 5;
+    if (p.completed() != 200) return 6;
+    if (p.size() != 0) return 7;
+
+    /* ② 关池之后 submit 被拒（任务当场析构） */
+    if (p.submit(new Inc(&c))) return 8;
+    if (c.load() != 200) return 9;
+
+    /* ③ 队列满：容量 1、工作线程正在跑一个长任务时，后续 submit 返回 false */
+    AtomicI32 c2 = new AtomicI32(0);
+    ThreadPool q = new ThreadPool(1, 1);
+    if (!q.submit(new Bump(&c2, 200000))) return 10;
+    s32 refused = 0;
+    s32 k = 0;
+    while (k < 50) {
+        if (!q.submit(new Inc(&c2))) refused = refused + 1;
+        k = k + 1;
+    }
+    q.shutdown();
+    q.join();
+    if (refused <= 0) return 11;
+    if (c2.load() < 200000) return 12;
+
+    /* ④ 析构自动收尾：作用域结束时 shutdown + join */
+    value(20);
+
+    return 0;
+}
+
+/* 子作用域里建池再离开：析构必须把 20 个任务跑完 */
+s32 value(s32 n) {
+    AtomicI32 c = new AtomicI32(0);
+    s32 i = 0;
+    {
+        ThreadPool p = new ThreadPool(2, 64);
+        while (i < n) { p.submit(new Inc(&c)); i = i + 1; }
+    }
+    if (c.load() != n) return 1;
+    return 0;
+}

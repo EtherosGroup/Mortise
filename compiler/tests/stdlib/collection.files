@@ -1,0 +1,1 @@
+../stdlib/mortise/io/stdio.mortise ../stdlib/mortise/util/collection.mortise ../stdlib/mortise/util/iterable.mortise tests/stdlib/collection_main.mortise

@@ -1,0 +1,6 @@
+class A { final s32 f() { return 1; } }
+class B extends A { s32 f() { return 2; } }
+copy class D { self s32 v; D(s32 x) { this.v = x; } ~D() { } }
+enum E { X, Y }
+class F extends E { }
+s32 main() { A a = new B(); return a.f(); }

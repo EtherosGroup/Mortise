@@ -1,0 +1,18 @@
+/* 使用方：只导入**命名空间**（不导入成员）→ `extends base::Base` / `implements base::Shape` /
+ * `override base::Shape::area` 三处都必须按限定名解析（这是本用例的回归点） */
+package app;
+
+import demo.base;
+
+class Sub extends base::Base implements base::Shape {
+    public Sub(s32 v) { super(v); }
+    override base::Shape::area s32 area() { return this.get() + 1; }
+}
+
+s32 main() {
+    Sub s = new Sub(3);
+    if (s.area() != 4) return 1;      /* override 经虚表分派到本类实现 */
+    if (s.get() != 3) return 2;       /* 继承来的 public 方法（父类经限定名解析） */
+    if (s.base() != 10) return 3;
+    return 0;
+}

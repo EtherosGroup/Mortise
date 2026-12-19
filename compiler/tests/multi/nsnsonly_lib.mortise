@@ -1,0 +1,3 @@
+package demo;
+namespace util;
+public s32 only() { return 1; }

@@ -1,0 +1,2 @@
+sema error: line 5 col 20: construct is only allowed inside a 'from' body (规范 7.4: `construct v1, v2, v3;` is shorthand for `return new <this class>(v1, v2, v3);`)
+semantic check failed: 1 error(s)

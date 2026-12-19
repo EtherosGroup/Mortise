@@ -1,0 +1,8 @@
+/* 注解无处展开 ⇒ 解析阶段拒绝 */
+package e;
+library namespace seminst;
+class Holder<T> {
+    public T v;
+    public Holder(T x) { this.v = x; }
+}
+@Getter instance Holder<s32>;

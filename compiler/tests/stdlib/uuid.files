@@ -1,0 +1,4 @@
+../stdlib/mortise/util/random.mortise
+../stdlib/mortise/util/uuid.mortise
+../stdlib/mortise/lang/arrays.mortise
+tests/stdlib/uuid_main.mortise

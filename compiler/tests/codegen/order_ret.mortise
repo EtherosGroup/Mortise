@@ -1,0 +1,12 @@
+/* §10.1：同名不同参数 + 不同返回类型仍是合法重载（返回类型不参与签名，但参数不同）
+ * 本夹具：子类先声明，选中 Sub::f(s64)（char 1）→ exit 1 */
+class Sub extends Base {
+    char f(s64 x) { return 1; }
+}
+class Base {
+    s32 f(s32 x) { return 2; }
+}
+s32 main() {
+    Sub s = new Sub();
+    return s.f((s64)3);
+}

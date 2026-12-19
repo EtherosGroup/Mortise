@@ -1,0 +1,13 @@
+/* 应用单元：**只给上层库**（`--lib libuser.o`）；两个 import：
+ *   - `quad` 来自 libuser（直接给的那个库）
+ *   - `twice` 来自 **libbase** —— 它没有被显式给出，只能靠 libuser 的 `dep` 行**传递加载**
+ * 于是本用例确实依赖「依赖清单传递解析」：没有它，`twice` 解析不到（缺库是编译期硬错误）
+ * 链接时仍然要把两个库对象都给链接器（那是链接器的职责） */
+package demo.app;
+
+import demo.lib.libuser::quad;
+import demo.lib.libbase::twice;
+
+s32 main() {
+    return quad(3) + twice(4);   /* 12 + 8 = 20 */
+}

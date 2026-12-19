@@ -1,0 +1,68 @@
+/*
+ * mortise.math.matrix —— 2x2 矩阵（实现扩展；规范未定义该库）
+ *
+ * Mat2：f64 四个元素（行主序 a00 a01 / a10 a11）；构造默认单位阵
+ * add/sub/mul/scale/transpose/det/trace/inverse/equals
+ * 奇异矩阵 inverse 返回全 0 矩阵（不抛异常）
+ */
+
+package mortise.math;
+
+library namespace matrix;
+
+public class Mat2 {
+    public f64 a00;
+    public f64 a01;
+    public f64 a10;
+    public f64 a11;
+
+    public Mat2(f64 a00, f64 a01, f64 a10, f64 a11) {
+        this.a00 = a00; this.a01 = a01;
+        this.a10 = a10; this.a11 = a11;
+    }
+
+    public Mat2() {
+        this.a00 = 1.0; this.a01 = 0.0;
+        this.a10 = 0.0; this.a11 = 1.0;
+    }
+
+    public Mat2 add(Mat2& other) {
+        return new Mat2(this.a00 + other.a00, this.a01 + other.a01,
+                        this.a10 + other.a10, this.a11 + other.a11);
+    }
+
+    public Mat2 sub(Mat2& other) {
+        return new Mat2(this.a00 - other.a00, this.a01 - other.a01,
+                        this.a10 - other.a10, this.a11 - other.a11);
+    }
+
+    public Mat2 mul(Mat2& other) {
+        f64 b00 = this.a00 * other.a00 + this.a01 * other.a10;
+        f64 b01 = this.a00 * other.a01 + this.a01 * other.a11;
+        f64 b10 = this.a10 * other.a00 + this.a11 * other.a10;
+        f64 b11 = this.a10 * other.a01 + this.a11 * other.a11;
+        return new Mat2(b00, b01, b10, b11);
+    }
+
+    public Mat2 scale(f64 s) {
+        return new Mat2(this.a00 * s, this.a01 * s, this.a10 * s, this.a11 * s);
+    }
+
+    public Mat2 transpose() {
+        return new Mat2(this.a00, this.a10, this.a01, this.a11);
+    }
+
+    public f64 det() { return this.a00 * this.a11 - this.a01 * this.a10; }
+    public f64 trace() { return this.a00 + this.a11; }
+
+    public Mat2 inverse() {
+        f64 d = this.det();
+        if (d == 0.0) return new Mat2(0.0, 0.0, 0.0, 0.0);
+        return new Mat2(this.a11 / d, -this.a01 / d, -this.a10 / d, this.a00 / d);
+    }
+
+    public bool equals(Mat2& other) {
+        return this.a00 == other.a00 && this.a01 == other.a01 &&
+               this.a10 == other.a10 && this.a11 == other.a11;
+    }
+}

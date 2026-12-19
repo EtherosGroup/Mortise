@@ -1,0 +1,91 @@
+/* 连接池：4 次请求复用 2 条 keep-alive 连接（服务端按连接计数） */
+package demo.pool;
+
+import mortise.net.socket::*;
+import mortise.util.concurrent.thread::*;
+
+/* 服务端：每条连接上循环处理请求，按连接数累计 */
+class Srv implements Runnable {
+    self Listener* l;
+    self AtomicI32* conns;
+    self AtomicI32* reqs;
+    public Srv(Listener* ll, AtomicI32* c, AtomicI32* r) { this.l = ll; this.conns = c; this.reqs = r; }
+    public void run() {
+        while ((*this.conns).load() < 2) {
+            TcpConn c = new TcpConn();
+            if (isErr((*this.l).accept(c))) return;
+            (*this.conns).fetchAdd(1);
+            HttpConn hc = new HttpConn(&c, 4096);
+            s32 guard = 0;
+            while (guard < 8) {
+                s64 n = hc.readRequest();
+                if (n < 0) break;
+                if (n == 0 && hc.eof()) break;
+                hc.keepAlive = hc.req.wantsKeepAlive();
+                (*this.reqs).fetchAdd(1);
+                if (streq(hc.req.path, "/x")) hc.writeText(200, "ex");
+                else hc.writeText(404, "nf");
+                if (!hc.keepAlive) break;
+                guard = guard + 1;
+            }
+            c.close();
+        }
+    }
+}
+
+s32 main() {
+    Listener l = new Listener();
+    if (isErr(l.listen(addrLoopback(0)))) return 1;
+    SockAddr la = new SockAddr();
+    if (isErr(l.localAddr(la))) return 2;
+    AtomicI32 conns = new AtomicI32(0);
+    AtomicI32 reqs = new AtomicI32(0);
+    Thread<Srv> t = new Thread<Srv>(new Srv(&l, &conns, &reqs));
+    if (t.start() != ThreadStatus.Ok) return 3;
+
+    HttpPool pool = new HttpPool(2);
+    if (pool.capacity() != 2) return 4;
+    char[] get = "GET";
+    u8[] dummy = new u8[1];
+    dummy[0] = 0;
+
+    /* 串行 4 次：同一地址 → 复用同一条连接 */
+    s32 i = 0;
+    while (i < 4) {
+        HttpClient* c = pool.acquire(addrLoopback(la.port), 2000, 4096);
+        if (c == null) return 5;
+        HttpResponse r = (*c).exchange(get, "/x", &dummy[0], 0);
+        pool.release(c);
+        if (r == null) return 6;
+        if (r.status != 200 || r.bodyLen != 2) return 7;
+        i = i + 1;
+    }
+    if (pool.live() != 1) return 8;
+
+    /* 再开一个「并发」占用：第二个槽新建连接 */
+    HttpClient* a = pool.acquire(addrLoopback(la.port), 2000, 4096);
+    if (a == null) return 9;
+    HttpClient* b = pool.acquire(addrLoopback(la.port), 2000, 4096);
+    if (b == null) return 10;
+    if (pool.live() != 2) return 11;
+    /* 两个都占着时再借应失败（池子只有 2 槽） */
+    if (pool.acquire(addrLoopback(la.port), 2000, 4096) != null) return 12;
+    pool.release(a);
+    pool.release(b);
+    if (pool.live() != 2) return 13;
+
+    /* 收尾：等两条连接都用过 */
+    HttpClient* c3 = pool.acquire(addrLoopback(la.port), 2000, 4096);
+    if (c3 == null) return 14;
+    HttpResponse r3 = (*c3).exchange(get, "/x", &dummy[0], 0);
+    pool.release(c3);
+    if (r3 == null || r3.status != 200) return 15;
+    pool.closeAll();
+    if (pool.live() != 0) return 16;
+
+    /* 服务端在第一条连接上处理了 5 个请求（4 + 收尾那 1 个）；第二条连接是池子新建的，
+     * 服务端单线程阻塞在第一条连接上、未必来得及 accept 它 —— 只断言请求数 */
+    l.close();
+    if (reqs.load() < 5) return 18;
+    return 0;
+}

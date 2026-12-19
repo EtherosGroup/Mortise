@@ -1,0 +1,2 @@
+sema error: line 2 col 50: use of moved value 'a'
+semantic check failed: 1 error(s)

@@ -1,0 +1,9 @@
+/* 起构造器可以重载（参数列表不同），但**同参数列表**仍是重复声明 ——
+ * 它们会发射同一个 `<类>_ctor$...` 符号 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    public A(s32 y) { this.v = y + 1; }
+}
+
+s32 main() { A a = new A(5); return a.v; }

@@ -1,0 +1,9 @@
+/* 复制类型变参：形参在函数体里是 `T[]` 借用视图，不能按“复制类值”分配对象并改写槽位
+ * （旧实现把数组指针当复制对象 → foreach 读 `[ps-8]` 垃圾 → SIGSEGV） */
+copy class P { public s32 x; public P(s32 v) { this.x = v; } }
+s32 sum(P... ps) { s32 t = 0; foreach (P p in ps) t = t + p.x; return t; }
+s32 main() {
+    P p = new P(5);
+    if (sum(p) != 5) return 1;
+    return 0;
+}

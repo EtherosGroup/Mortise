@@ -1,0 +1,53 @@
+/* 拥有类数组字面量：new Str[]{...}
+ * 覆盖：char[]→Str 隐式转换、逐元素左到右求值、空字面量、标量/copy class 字面量不回归 */
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+class Ctx {
+    public s32[] order;
+    public s32 n;
+    public bool bad;
+    Ctx() { s32 cap = 3; this.order = new s32[cap]; this.n = 0; this.bad = false; }
+}
+Str mk(Ctx& c, s32 code, s32 len) {
+    c.order[c.n] = code;
+    if (len != c.n + 1) c.bad = true;     /* 求值顺序左到右 → 第 i 个元素应拿到 len == i+1 */
+    c.n = c.n + 1;
+    s32 k = len;
+    return new Str(new char[k]);
+}
+copy class P {
+    public s32 x;
+    public s32 y;
+    P(s32 a, s32 b) { this.x = a; this.y = b; }
+}
+s32 main() {
+    /* 基本 + char[]→Str 隐式转换 */
+    Str[] a = new Str[]{"ab", "cde"};
+    if (a[0].len() != 2) return 1;
+    if (a[1].len() != 3) return 2;
+
+    /* 构造顺序：左到右 */
+    Ctx c = new Ctx();
+    Str[] o = new Str[]{ mk(c, 10, 1), mk(c, 20, 2), mk(c, 30, 3) };
+    if (c.bad) return 3;
+    if (c.order[0] != 10 || c.order[1] != 20 || c.order[2] != 30) return 4;
+    if (o[0].len() != 1 || o[1].len() != 2 || o[2].len() != 3) return 5;
+
+    /* 空字面量：零次遍历 */
+    Str[] e = new Str[]{};
+    s32 n = 0;
+    foreach (Str s in e) { n = n + 1; }
+    if (n != 0) return 6;
+
+    /* 标量 / copy class 字面量不回归 */
+    s32[] ints = new s32[]{1, 2, 3};
+    if (ints[2] != 3) return 7;
+    P[] ps = new P[]{ P(1, 2), P(3, 4) };
+    if (ps[0].x != 1 || ps[0].y != 2) return 8;
+    if (ps[1].x != 3 || ps[1].y != 4) return 9;
+    return 0;
+}

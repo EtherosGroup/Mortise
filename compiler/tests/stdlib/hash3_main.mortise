@@ -1,0 +1,27 @@
+/* mortise.security.hash 扩展：crc32 / adler32（校验和，支持增量更新） */
+package demo.hash3;
+
+import mortise.security.hash::*;
+
+s32 main() {
+    /* CRC-32（IEEE 802.3，反射多项式 0xEDB88320；空输入 = 0） */
+    if (crc32("") != 0) return 1;
+    if (crc32("123456789") != 3421780262) return 2;        /* 0xCBF43926 */
+    if (crc32("The quick brown fox jumps over the lazy dog") != 1095738169) return 3;  /* 0x414FA339 */
+
+    /* 增量更新与一次性结果一致 */
+    u32 st = crc32Update(0, "1234");
+    st = crc32Update(st, "56789");
+    if (st != crc32("123456789")) return 4;
+
+    /* Adler-32（空输入 = 1） */
+    if (adler32("") != 1) return 5;
+    if (adler32("Wikipedia") != 300286872) return 6;       /* 0x11E60398 */
+    if (adler32("123456789") != 152961502) return 7;       /* 0x091E01DE */
+
+    /* 增量：两块与整块一致 */
+    u32 a = adler32Update(1, "Wiki");
+    a = adler32Update(a, "pedia");
+    if (a != adler32("Wikipedia")) return 8;
+    return 0;
+}

@@ -1,0 +1,14 @@
+/* 回归：return 穿过嵌套 try/finally 时，finally 按**内→外**顺序执行 */
+s32 f(s32[] a) {
+    try {
+        try { return 7; } finally { a[0] = a[0] + 1; }   /* 内层先执行 */
+    } finally {
+        a[0] = a[0] + 10;                                 /* 外层后执行 */
+    }
+}
+s32 main(char** args) {
+    s32[] a = new s32[1];
+    a[0] = 0;
+    s32 r = f(a);
+    return r + a[0];   /* 7 + (0+1+10) = 18 */
+}

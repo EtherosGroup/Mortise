@@ -1,0 +1,18 @@
+/* 消费方：四种形态各取一份值（合计 27） */
+package demo.lib;
+import demo.lib.libforms2::*;
+
+s32 main(char** args) {
+    s32 a = 0;
+    try { a = thrower(); } catch (LibErr e) { a = e.code; }     /* 5：库抛异常被应用捕获 */
+    PairBox p = make_pair(3);
+    s32 b = p.h.get();                                           /* 4：泛型实例作库类字段 */
+    Wrap w = new Wrap(2);
+    C& r = w.ref_inner();
+    r.v = 9;
+    s32 c = r.v;                                                 /* 9：跨库返回引用写穿 */
+    Sq q = new Sq(3);
+    IShape i = q;
+    s32 d = i.area();                                            /* 9：库类经接口引用分派 */
+    return a + b + c + d;                                        /* 27 */
+}

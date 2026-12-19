@@ -1,0 +1,63 @@
+/* 协程：让出/恢复、两个协程交错推进、结束后回收 */
+package demo.co;
+
+import mortise.util.concurrent.co::*;
+
+class Counter implements CoTask {
+    public s32 n;
+    public s32 steps;
+    public Counter(s32 k) { this.n = 0; this.steps = k; }
+    public void run() {
+        s32 i = 0;
+        while (i < this.steps) {
+            this.n = this.n + 1;
+            s32 k = 0;
+            while (k < 3) { k = k + 1; }       /* 中间做点事，再让出 */
+            sys::coYield();
+            i = i + 1;
+        }
+    }
+}
+
+s32 main() {
+    /* ① 单协程：3 步，每次 resume 前进一步 */
+    Counter c = new Counter(3);
+    Coroutine co = new Coroutine(c);
+    if (!co.ok()) return 1;
+    if (co.resume() != 0) return 2;
+    if (c.n != 1) return 3;
+    if (co.resume() != 0) return 4;
+    if (c.n != 2) return 5;
+    if (co.resume() != 0) return 6;            /* 第 3 步做完还会让出一次 */
+    if (c.n != 3) return 7;
+    if (co.resume() != 1) return 8;            /* 再推一步才结束 */
+    if (!co.finished()) return 9;
+    if (co.resume() != 1) return 21;           /* 结束后再 resume 仍是 1 */
+
+    /* ② 两个协程交错：每轮各进一步 */
+    Counter a = new Counter(2);
+    Counter b = new Counter(2);
+    Sched s = new Sched(4);
+    if (!s.add(new Coroutine(a))) return 10;
+    if (!s.add(new Coroutine(b))) return 11;
+    if (s.pending() != 2) return 12;
+
+    s.runOnce();
+    if (a.n != 1 || b.n != 1) return 13;
+    s.runOnce();
+    if (a.n != 2 || b.n != 2) return 14;
+    s.runOnce();                                /* 两个都结束 → 回收 */
+    if (s.pending() != 0) return 15;
+    if (a.n != 2 || b.n != 2) return 16;
+
+    /* ③ 调度到完成：5 步的协程 runToCompletion */
+    Counter d = new Counter(5);
+    Sched s2 = new Sched(2);
+    if (!s2.add(new Coroutine(d))) return 17;
+    usize rounds = s2.runToCompletion(100);
+    if (d.n != 5) return 18;
+    if (s2.pending() != 0) return 19;
+    if (rounds < 5) return 20;
+
+    return 0;
+}

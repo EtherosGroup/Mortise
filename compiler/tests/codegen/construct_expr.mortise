@@ -1,0 +1,3 @@
+package demo.construct;
+copy class C { public s32 v; public C(s32 x) { this.v = x; } }
+s32 main(char** args) { C c = C(7); return c.v; }

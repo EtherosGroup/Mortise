@@ -1,0 +1,1 @@
+tests/sema/export_on_class.mortise: parse error: 'export' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance) (line 1 col 0)

@@ -1,0 +1,93 @@
+/* mortise.net.socket：纯逻辑部分（地址编码/解析/格式化、HTTP 头解析与构造）
+ * 这些不需要真网络，可作为常规回归夹具 */
+package demo.net;
+
+import mortise.net.socket::*;
+
+s32 main() {
+    /* ① 地址编码：127.0.0.1:8080 的 sockaddr_in 字节 */
+    SockAddr a = addr(0x7F000001, 8080);
+    s32 cap = 16;
+    u8[] sa = new u8[cap];
+    a.encode(sa);
+    if (sa[0] != 2) return 1;               /* AF_INET 小端 */
+    if (sa[1] != 0) return 2;
+    if (sa[2] != 0x1F) return 3;            /* 8080 = 0x1F90 大端 */
+    if (sa[3] != 0x90) return 4;
+    if (sa[4] != 127) return 5;
+    if (sa[5] != 0) return 6;
+    if (sa[6] != 0) return 7;
+    if (sa[7] != 1) return 8;
+
+    /* ② 格式化 */
+    if (!streq(a.text(), "127.0.0.1:8080")) return 9;
+    if (!streq(addrAny(65535).text(), "0.0.0.0:65535")) return 10;
+    if (!streq(addr(0xC0A80101, 80).text(), "192.168.1.1:80")) return 11;
+    if (!streq(addr(0x0A000202, 53).text(), "10.0.2.2:53")) return 12;
+    if (!streq(addr(255, 0).text(), "0.0.0.255:0")) return 13;
+
+    /* ③ 解析 */
+    u32[] out = new u32[1];
+    if (!parseIp("127.0.0.1", out)) return 14;
+    if (out[0] != 0x7F000001) return 15;
+    if (!parseIp("255.255.255.255", out)) return 16;
+    if (out[0] != 0xFFFFFFFF) return 17;
+    if (!parseIp("0.0.0.0", out)) return 18;
+    if (out[0] != 0) return 19;
+    if (parseIp("256.1.1.1", out)) return 20;     /* 段越界 */
+    if (parseIp("1.2.3", out)) return 21;         /* 段数不足 */
+    if (parseIp("1.2.3.4.5", out)) return 22;     /* 段数过多 */
+    if (parseIp("", out)) return 23;
+    if (parseIp("1..2.3", out)) return 24;
+
+    /* ④ 错误名 */
+    if (!streq(errName(98), "EADDRINUSE")) return 25;
+    if (!streq(errName(111), "ECONNREFUSED")) return 26;
+    if (isErr(0)) return 27;
+    if (!isErr(-1)) return 28;
+    if (errnoOf(-98) != 98) return 29;
+    if (errnoOf(5) != 0) return 30;
+
+    /* ⑤ HTTP 头解析 */
+    char[] raw = "GET /path?x=1&y=2 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 42\r\n\r\n";
+    s32 rawLen = arrLen(raw);
+    HttpRequest req = parseRequest(raw, rawLen);
+    if (req == null) return 31;
+    if (!streq(req.method, "GET")) return 32;
+    if (!streq(req.path, "/path")) return 33;
+    if (!streq(req.query, "x=1&y=2")) return 34;
+    if (req.contentLength != 42) return 35;
+    if (!req.isGet()) return 36;
+    if (req.isPost()) return 37;
+
+    /* ⑥ POST 无 query */
+    char[] raw2 = "POST /submit HTTP/1.0\r\nContent-Length: 0\r\n\r\n";
+    HttpRequest req2 = parseRequest(raw2, arrLen(raw2));
+    if (req2 == null) return 38;
+    if (!req2.isPost()) return 39;
+    if (!streq(req2.path, "/submit")) return 40;
+    if (arrLen(req2.query) != 0) return 41;
+
+    /* ⑦ 畸形请求 */
+    char[] bad = "NONSENSE\r\n\r\n";
+    if (parseRequest(bad, arrLen(bad)) != null) return 42;
+
+    /* ⑧ 状态码短语 */
+    if (!streq(statusText(200), "OK")) return 43;
+    if (!streq(statusText(404), "Not Found")) return 44;
+    if (!streq(statusText(500), "Internal Server Error")) return 45;
+
+    /* ⑨ 响应头构造：含状态码与 Content-Length */
+    u8[] head = responseHead(200, 5);
+    s32 hl = 0;
+    foreach (u8 b in head) { hl = hl + 1; }
+    if (hl == 0) return 46;
+    /* 以 "HTTP/1.0 200 OK" 开头 */
+    if (head[0] != 'H') return 47;
+    if (head[7] != '0') return 48;
+    if (head[9] != '2') return 49;
+    if (head[10] != '0') return 50;
+    if (head[11] != '0') return 51;
+
+    return 0;
+}

@@ -1,0 +1,16 @@
+/* 泛型实例**是不同类型**：`Box<s32>` 与 `Box<s64>` 字段布局不同（4 vs 8 字节）
+ * 此前类型等价只比类名 ⇒ 互赋/传参/foreach 都能静默通过（读错内存）
+ * 起比较**类型实参**；跨库预编译实例（库侧类名已是 `Holder$As32`）
+ * 按 resolved 身份放行（见 test-lib） */
+package e;
+class Box<T> { public T v; public Box(T x) { this.v = x; } }
+s32 f(Box<s64> b) { return 1; }
+s32 main() {
+    Box<s32> a = new Box<s32>(1);
+    Box<s64> b = new Box<s64>(2);
+    b = a;
+    Box<s32>[] arr = new Box<s32>[2];
+    s32 t = 0;
+    foreach (Box<s64> x in arr) { t = t + 1; }
+    return f(a) + t;
+}

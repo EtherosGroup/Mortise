@@ -1,0 +1,11 @@
+/* 拥有类元素数组：**非字面量下标**写入无法精确跟踪 ⇒ 诊断按「该数组是否可能仍有未写元素」保守处理，
+ * 清标记后不再报警 —— 本用例锁定「循环里 a[i] = new C() 之后读 a[j] 不得误报」
+ * （字面量下标则走位图精确判定，见 tests/sema/owning_arr_read_other_elem） */
+package demo.oarr3;
+class C { public s32 v = 5; public C() { } public s32 get() { return this.v; } }
+s32 main(char** args) {
+    C[3] a;
+    s32 i = 0;
+    while (i < 3) { a[i] = new C(); i = i + 1; }
+    return a[1].get();
+}

@@ -1,0 +1,2 @@
+sema error: line 16 col 12: type parameter 'T' has more than one non-interface requirement ('Base' and 'E'); at most one class/enum/basic type is allowed, interfaces are unlimited (requirements: Base & E)
+semantic check failed: 1 error(s)

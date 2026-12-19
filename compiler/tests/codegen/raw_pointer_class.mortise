@@ -1,0 +1,24 @@
+/* 规范 10.3 的形状：类里持有裸指针字段，构造器 memory::alloc、析构函数 memory::free
+ *（裸指针不参与所有权，手动管理） */
+class OutOfMemoryException { public s32 code; public OutOfMemoryException() { this.code = 1; } }
+
+class Buf {
+    self char[]* text;
+    self s32 n;
+    Buf(s32 size) {
+        this.n = size;
+        this.text = memory::alloc(size);
+        if (this.text == null) throw OutOfMemoryException;
+    }
+    ~Buf() { memory::free(this.text); }
+}
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        Buf b = new Buf(8);
+        if (b.n != 8) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

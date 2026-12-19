@@ -1,0 +1,55 @@
+interface Iterable {
+    <member>
+}
+class Bag implements Iterable {
+    field self s32[] box;
+    field self s32 iteration;
+    constructor() {
+    {
+      var s32 n = 2;
+      (this.box = new s32[n]);
+      (this.iteration = 7);
+    }
+    }
+    <member>
+    method s32 bump(s32 iteration) {
+    {
+      return (iteration + this.iteration);
+    }
+    }
+}
+class Pair {
+    field self s32[] xs;
+    constructor() {
+    {
+      var s32 n = 2;
+      (this.xs = new s32[n]);
+    }
+    }
+    <member>
+    method s32 iteration(s32 iteration) {
+    {
+      return (iteration + 1);
+    }
+    }
+}
+class iteration {
+    field public s32 v;
+    constructor(s32 x) {
+    {
+      (this.v = x);
+    }
+    }
+}
+func s32 main() {
+  {
+    var s32 iteration = 3;
+    var Bag b = new Bag;
+    var s32 t = 0;
+    foreach (s32 v in b)
+    {
+      (t = (t + v));
+    }
+    return ((iteration + b.bump(1)) + t);
+  }
+}

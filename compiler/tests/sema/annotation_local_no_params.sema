@@ -1,0 +1,2 @@
+sema error: line 3 col 0: annotation '@M' takes no parameters
+semantic check failed: 1 error(s)

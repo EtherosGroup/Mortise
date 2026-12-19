@@ -1,0 +1,2 @@
+sema error: line 5 col 24: moving a field requires 'this.b' (裸字段名只用于读取)
+semantic check failed: 1 error(s)

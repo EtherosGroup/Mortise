@@ -1,0 +1,10 @@
+package demo.scopehint;
+
+namespace scopehintlib;
+
+public class Point {
+    public s32 x;
+    public Point(s32 x) { this.x = x; }
+}
+
+public s32 twice(s32 v) { return v * 2; }

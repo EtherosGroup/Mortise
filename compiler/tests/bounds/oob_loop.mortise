@@ -1,0 +1,7 @@
+/* 循环里常见的 off-by-one → __bounds_fail */
+s32 main() {
+    s32[] a = new s32[3];
+    s32 s = 0;
+    for (s32 i = 0; i <= 3; i++) { s += a[i]; }
+    return s;
+}

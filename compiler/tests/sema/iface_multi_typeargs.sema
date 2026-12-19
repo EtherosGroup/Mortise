@@ -1,0 +1,2 @@
+sema error: line 4 col 0: class 'C' implements interface 'I' with more than one type argument list
+semantic check failed: 1 error(s)

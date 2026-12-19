@@ -1,0 +1,3 @@
+package demo.clash;
+import demo.clash.**;
+s32 main(char** args) { return f(); }

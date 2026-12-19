@@ -1,0 +1,8 @@
+/* §10.4（ao4）：冲突与 implements 顺序无关 —— 接口先列 B、后列 A，
+ * 但同一槽 f() 的返回类型不同（B::f f64 / A::f s32），类只有一份 override 实现 → 冲突 */
+interface A { s32 f(); }
+interface B { f64 f(); }
+class C implements B, A {
+    override A::f s32 f() { return 3; }
+}
+s32 main() { return 0; }

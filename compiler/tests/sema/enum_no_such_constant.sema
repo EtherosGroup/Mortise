@@ -1,0 +1,2 @@
+sema error: line 3 col 25: enum 'Color' has no constant 'Nope'
+semantic check failed: 1 error(s)

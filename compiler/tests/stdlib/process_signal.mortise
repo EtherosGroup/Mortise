@@ -1,0 +1,17 @@
+/* mortise.lang.process 夹具 */
+package demo.proc;
+
+import mortise.lang.process::*;
+
+s32 main() {
+    s32 pid = spawn("/bin/sleep", "30", "", -1, -1);
+    if (pid <= 0) return 1;
+    sys::sleepMs(50);
+    if (kill(pid, 2) != 0) return 2;
+    s32[1] st = new s32[1];
+    if (wait(pid, st) != 0) return 3;
+    if (exited(st[0])) return 4;
+    if (termSig(st[0]) != 2) return 5;
+    if (kill(pid, 2) >= 0) return 6;
+    return 0;
+}

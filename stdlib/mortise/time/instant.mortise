@@ -1,0 +1,86 @@
+/*
+ * mortise.time.instant —— Unix 时间点（实现扩展；规范未定义该库）
+ *
+ * Instant：秒 + 纳秒（nanos 规范到 [0,1e9)），与 Duration 配合做加减/差
+ * 提供 Unix 毫秒、ISO 8601（UTC）格式化与解析；日历换算复用 mortise.time.calendar
+ */
+
+package mortise.time;
+
+library namespace instant;
+
+import mortise.time.calendar::*;
+
+public class Instant {
+    public s64 seconds;
+    public s32 nanos;
+
+    public Instant(s64 seconds, s32 nanos) {
+        s64 s = seconds + (s64)(nanos / 1000000000);
+        s32 n = nanos % 1000000000;
+        if (n < 0) { n = n + 1000000000; s = s - 1; }
+        this.seconds = s;
+        this.nanos = n;
+    }
+
+    public Instant(s64 seconds) {
+        this.seconds = seconds;
+        this.nanos = 0;
+    }
+
+    public s64 toMillis() { return this.seconds * 1000 + (s64)(this.nanos / 1000000); }
+
+    public bool before(Instant& other) {
+        if (this.seconds != other.seconds) return this.seconds < other.seconds;
+        return this.nanos < other.nanos;
+    }
+
+    public bool after(Instant& other) {
+        if (this.seconds != other.seconds) return this.seconds > other.seconds;
+        return this.nanos > other.nanos;
+    }
+
+    public s32 compareTo(Instant& other) {
+        if (this.seconds < other.seconds) return -1;
+        if (this.seconds > other.seconds) return 1;
+        if (this.nanos < other.nanos) return -1;
+        if (this.nanos > other.nanos) return 1;
+        return 0;
+    }
+
+    public Instant plusNanos(s64 ns) {
+        return new Instant(this.seconds + ns / 1000000000, this.nanos + (s32)(ns % 1000000000));
+    }
+
+    public Instant minusNanos(s64 ns) {
+        return new Instant(this.seconds - ns / 1000000000, this.nanos - (s32)(ns % 1000000000));
+    }
+
+    public Instant plusSeconds(s64 sec) {
+        return new Instant(this.seconds + sec, this.nanos);
+    }
+
+    public Instant plusMillis(s64 ms) {
+        return this.plusNanos(ms * 1000000);
+    }
+
+    public s64 millisSince(Instant& earlier) {
+        return (this.seconds - earlier.seconds) * 1000 + (s64)((this.nanos - earlier.nanos) / 1000000);
+    }
+
+    /* 写 ISO 8601 UTC（如 "1970-01-01T00:00:01Z"），返回写入长度或 -1 */
+    public s32 formatIso(char[] out) {
+        return mortise.time.calendar::formatIsoZ(this.seconds, out);
+    }
+}
+
+/* 当前 UTC 时间点（毫秒精度；宿主时钟） */
+public Instant instantNow() {
+    s64 ms = sys::timeMs();
+    return new Instant(ms / 1000, (s32)((ms % 1000) * 1000000));
+}
+
+/* 解析 ISO 8601（UTC/带偏移由 calendar.parseIso 处理）；非法返回 seconds=-1 的时间点 */
+public Instant instantFromIso(char[] s) {
+    return new Instant(parseIso(s));
+}

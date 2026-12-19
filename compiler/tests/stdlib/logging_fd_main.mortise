@@ -1,0 +1,61 @@
+/* mortise.util.logging：文件 fd、时间戳前缀、级别过滤 */
+package demo.logging_fd;
+
+import mortise.util.logging::*;
+import mortise.io.fs::*;
+
+s32 indexOf(char[] hay, s32 n, char[] needle) {
+    s32 m = 0;
+    foreach (char c in needle) { m = m + 1; }
+    if (m == 0) return 0;
+    s32 i = 0;
+    while (i + m <= n) {
+        s32 k = 0;
+        while (k < m && hay[i + k] == needle[k]) k = k + 1;
+        if (k == m) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+s32 main() {
+    char[] path = "/tmp/mortise-logging-fixture.log";
+    remove(path);
+    s32 fd = openWrite(path);
+    if (fd < 0) return 1;
+
+    Logger a = new Logger(Level.Info, "app", fd);
+    a.debug("hidden");
+    a.info("first");
+
+    Logger b = new Logger(Level.Debug, "bus", fd, true);
+    b.warn("second");
+
+    Logger c = new Logger(Level.Error, "", fd);
+    c.error("third");
+    close(fd);
+
+    char[] buf = new char[512];
+    ssize got = readFileInto(path, buf);
+    if (got <= 0) return 2;
+    s32 n = (s32)got;
+
+    if (indexOf(buf, n, "hidden") >= 0) return 3;
+    if (indexOf(buf, n, "[INFO app] first") < 0) return 4;
+    if (indexOf(buf, n, "[ERROR] third") < 0) return 5;
+
+    s32 p = indexOf(buf, n, " WARN bus] second");
+    if (p < 0) return 6;
+    if (buf[p] != ' ') return 7;
+    s32 q = p - 1;
+    s32 digits = 0;
+    while (q >= 0 && buf[q] >= '0' && buf[q] <= '9') {
+        digits = digits + 1;
+        q = q - 1;
+    }
+    if (digits < 10) return 8;
+    if (q < 0 || buf[q] != '[') return 9;
+
+    remove(path);
+    return 0;
+}

@@ -1,0 +1,19 @@
+/* 泛型类上的重载：签名按**声明**的类型参数计算，实例化后形参替换为实参类型 */
+class Box<T> {
+    self T v;
+    Box(T x) { this.v = x; }
+    T get() { return this.v; }
+    s32 pick() { return 1; }
+    s32 pick(T x) { return 2; }
+}
+s32 main() {
+    Box<s32> b = new Box<s32>(9);
+    if (b.get() != 9) return 31;
+    if (b.pick() != 1) return 32;
+    if (b.pick(4) != 2) return 33;
+    Box<s64> c = new Box<s64>(7);
+    if (c.get() != 7) return 34;
+    if (c.pick() != 1) return 35;
+    if (c.pick((s64)3) != 2) return 36;
+    return b.pick() + b.pick(4) + c.pick() + c.pick((s64)3);   /* 1+2+1+2 = 6 */
+}

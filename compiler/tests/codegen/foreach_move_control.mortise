@@ -1,0 +1,45 @@
+/* 按值遍历的 break / continue / return / throw：
+ * 退出时剩余未遍历元素与数组块都必须被清理（泄漏由 tests/leaks 覆盖） */
+class Ex {
+    public s32 code;
+    Ex(s32 c) { this.code = c; }
+}
+class Str {
+    self char[] text;
+    Str(char[] v) { this.text = v; }
+    from char[] value { construct value; }
+    s32 len() { s32 n = 0; foreach (char c in this.text) { n = n + 1; } return n; }
+}
+s32 sumUntil(s32 limit) {
+    s32 t = 0;
+    foreach (Str s in new Str[]{ "a", "bb", "ccc", "dddd" }) {
+        t = t + s.len();
+        if (t >= limit) return t;          /* return：剩余元素/数组块清理 */
+    }
+    return t;
+}
+s32 main() {
+    if (sumUntil(4) != 6) return 1;        /* 1 + 2 + 3 = 6 ≥ 4 */
+    if (sumUntil(100) != 10) return 2;     /* 全部遍历完 */
+
+    /* continue / break */
+    s32 n = 0;
+    foreach (Str s in new Str[]{ "a", "bb", "ccc" }) {
+        if (s.len() == 2) continue;
+        if (s.len() == 3) break;
+        n = n + 1;
+    }
+    if (n != 1) return 3;
+
+    /* body 抛异常：剩余元素清理后继续外抛 */
+    s32 caught = 0;
+    try {
+        foreach (Str s in new Str[]{ "a", "bb", "ccc" }) {
+            if (s.len() == 2) throw Ex(5);
+        }
+    } catch (Ex e) {
+        caught = e.code;
+    }
+    if (caught != 5) return 4;
+    return 0;
+}

@@ -1,0 +1,10 @@
+package t;
+class List<T> {
+    self T[] items;
+    void add(T x) { }
+}
+void main(char** args) {
+    List<s32> l = new List<s32>;
+    l.add(1);
+    return;
+}

@@ -1,0 +1,195 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!--
+  Mortise 默认配色（浅色主题）
+
+  属性键与 com.mortise.idea.lang.MortiseSyntaxHighlighter 的常量一一对应；
+  颜色值与 vscode-mortise 的 token 颜色同源，便于两个编辑器切换时观感一致
+-->
+<list>
+  <option name="MORTISE_LINE_COMMENT">
+    <value>
+      <option name="FOREGROUND" value="8C8C8C"/>
+      <option name="FONT_TYPE" value="2"/>
+    </value>
+  </option>
+  <option name="MORTISE_BLOCK_COMMENT">
+    <value>
+      <option name="FOREGROUND" value="8C8C8C"/>
+    </value>
+  </option>
+  <option name="MORTISE_DOC_COMMENT">
+    <value>
+      <option name="FOREGROUND" value="5A8A3C"/>
+    </value>
+  </option>
+
+  <option name="MORTISE_STRING">
+    <value>
+      <option name="FOREGROUND" value="067D17"/>
+    </value>
+  </option>
+  <option name="MORTISE_STRING_ESCAPE">
+    <value>
+      <option name="FOREGROUND" value="C4571C"/>
+    </value>
+  </option>
+  <option name="MORTISE_CHARACTER">
+    <value>
+      <option name="FOREGROUND" value="067D17"/>
+    </value>
+  </option>
+  <option name="MORTISE_NUMBER">
+    <value>
+      <option name="FOREGROUND" value="1750EB"/>
+    </value>
+  </option>
+  <option name="MORTISE_ANNOTATION">
+    <value>
+      <option name="FOREGROUND" value="9E880D"/>
+    </value>
+  </option>
+
+  <option name="MORTISE_KEYWORD_CONTROL">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+      <option name="FONT_TYPE" value="1"/>
+    </value>
+  </option>
+  <option name="MORTISE_KEYWORD_CONTEXTUAL">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+      <option name="FONT_TYPE" value="2"/>
+    </value>
+  </option>
+  <option name="MORTISE_KEYWORD_DECLARATION">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+      <option name="FONT_TYPE" value="1"/>
+    </value>
+  </option>
+  <option name="MORTISE_KEYWORD_MODIFIER">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+    </value>
+  </option>
+  <option name="MORTISE_KEYWORD_OTHER">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+    </value>
+  </option>
+  <option name="MORTISE_KEYWORD_NEW">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+      <option name="FONT_TYPE" value="1"/>
+    </value>
+  </option>
+  <option name="MORTISE_KEYWORD_REFERENCE">
+    <value>
+      <option name="FOREGROUND" value="7A3E9D"/>
+      <option name="FONT_TYPE" value="2"/>
+    </value>
+  </option>
+
+  <option name="MORTISE_TYPE_PRIMITIVE">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+    </value>
+  </option>
+  <option name="MORTISE_CONSTANT_LANGUAGE">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+      <option name="FONT_TYPE" value="1"/>
+    </value>
+  </option>
+
+  <option name="MORTISE_TYPE_DECLARATION">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+      <option name="FONT_TYPE" value="1"/>
+    </value>
+  </option>
+  <option name="MORTISE_TYPE_REFERENCE">
+    <value>
+      <option name="FOREGROUND" value="24748F"/>
+    </value>
+  </option>
+  <option name="MORTISE_TYPE_ARGUMENT">
+    <value>
+      <option name="FOREGROUND" value="24748F"/>
+    </value>
+  </option>
+  <option name="MORTISE_TYPE_SUFFIX">
+    <value>
+      <option name="FOREGROUND" value="0033B3"/>
+    </value>
+  </option>
+
+  <option name="MORTISE_OPERATOR">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_OPERATOR_ASSIGN">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+
+  <option name="MORTISE_BRACES">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_PARENTHESES">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_BRACKETS">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_GENERIC_BRACKETS">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_DOT">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_DCOLON">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_SEMICOLON">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_COMMA">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_COLON">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+  <option name="MORTISE_ELLIPSIS">
+    <value>
+      <option name="FOREGROUND" value="000000"/>
+    </value>
+  </option>
+
+  <option name="MORTISE_BAD_CHARACTER">
+    <value>
+      <option name="FOREGROUND" value="FF0000"/>
+      <option name="BACKGROUND" value="FFD5D5"/>
+    </value>
+  </option>
+</list>

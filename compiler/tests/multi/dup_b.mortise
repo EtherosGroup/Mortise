@@ -1,0 +1,6 @@
+/* 见 dup_a.mortise：同名文件局部函数现在可以共存（不再是「重复声明」错误） */
+s32 shared(s32 x) { return x + 7; }   /* dup_b 的版本：shared(1) = 8 */
+
+s32 main() {
+    return shared(1) * 10;            /* 必须是 **dup_b 自己**的 shared → 80 */
+}

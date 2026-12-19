@@ -1,0 +1,19 @@
+/* 复制类（值语义）的指针：`*p` 取回整个值、`(*p).f = v` 就地写回、`C& r = *p` 别名 */
+copy class C {
+    public s32 a;
+    public s32 b;
+    public C(s32 x) { this.a = x; this.b = x + 1; }
+}
+
+s32 main() {
+    C c = new C(3);
+    C* p = &c;
+    C d = *p;                    /* 整个值复制 */
+    if (d.a != 3 || d.b != 4) return 1;
+    (*p).a = 9;                  /* 就地写回 */
+    if (c.a != 9 || d.a != 3) return 2;
+    C& r = *p;
+    r.b = 7;
+    if (c.b != 7) return 3;
+    return 0;
+}

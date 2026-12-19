@@ -1,0 +1,13 @@
+interface Iface { s32 m(); }
+abstract class Abs { abstract s32 a(); }
+enum Col { R, G }
+final class Fin { self s32 v; Fin() { this.v = 1; } }
+class Sub extends Fin { Sub() { super(); } }
+abstract class AbsBase { abstract s32 b(); }
+class NotImpl extends AbsBase { s32 c() { return 1; } }
+s32 main() {
+    Iface i = new Iface();
+    Abs a = new Abs();
+    Col c = new Col();
+    return 0;
+}

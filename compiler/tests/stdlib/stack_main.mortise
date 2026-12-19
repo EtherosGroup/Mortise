@@ -1,0 +1,40 @@
+/* mortise.util.stack：泛型 Stack<T>（标量/浮点/拥有类元素与析构计数；两条代码路径） */
+package demo.stack;
+
+import mortise.util.stack::*;
+
+class P {
+    public s32 v;
+    public s32* c;
+    public P(s32* c, s32 x) { this.c = c; this.v = x; }
+    ~P() { *this.c = *this.c + 1; }
+}
+
+s32 main() {
+    Stack<s32> s = new Stack<s32>(3);
+    if (s.capacity() != 3 || !s.isEmpty()) return 1;
+    s.push(1); s.push(2); s.push(3);
+    if (!s.isFull() || s.push(4)) return 2;
+    if (s.pop() != 3 || s.size() != 2) return 3;
+    s.clear();
+    if (!s.isEmpty()) return 4;
+
+    Stack<f64> f = new Stack<f64>(2);
+    f.push(1.5); f.push(2.5);
+    if (f.pop() != 2.5 || f.size() != 1) return 5;
+
+    s32* c = memory::alloc(4); *c = 0;
+    {
+        Stack<P> ps = new Stack<P>(3);
+        if (!ps.push(new P(c, 1))) return 6;
+        ps.push(new P(c, 2));
+        ps.push(new P(c, 3));
+        P q = ps.pop();
+        if (q.v != 3 || *c != 0) return 7;
+        ps.clear();
+        if (*c != 2) return 8;
+    }
+    if (*c != 3) return 9;
+    memory::free(c);
+    return 0;
+}

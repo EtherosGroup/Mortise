@@ -1,0 +1,25 @@
+/* mortise.text.template：{{key}} 替换、多次/相邻/缺失/空 value、无匹配 */
+import mortise.text.template::*;
+import mortise.lang.arrays::*;
+
+s32 main() {
+    char[] a = renderOne("Hello {{name}}!", "name", "World");
+    if (!equalsChars(a, "Hello World!")) return 1;
+    char[] b = renderOne("{{x}}-{{x}}", "x", "7");
+    if (!equalsChars(b, "7-7")) return 2;
+    char[] c = renderOne("{{a}}{{b}}", "a", "A");
+    if (!equalsChars(c, "A{{b}}")) return 3;
+    char[] d = renderOne("x{{k}}y", "k", "");
+    if (!equalsChars(d, "xy")) return 4;
+    char[] e = renderOne("no placeholder", "k", "v");
+    if (!equalsChars(e, "no placeholder")) return 5;
+    char[] f = renderOne("{{k", "k", "v");
+    if (!equalsChars(f, "{{k")) return 6;
+    char[] g = renderOne("{{}}", "", "v");
+    if (!equalsChars(g, "v")) return 7;
+    char[] h = renderOne("{{k}}", "k", "{{k}}");
+    if (!equalsChars(h, "{{k}}")) return 8;
+    char[] z = renderOne("", "k", "v");
+    if (!equalsChars(z, "")) return 9;
+    return 0;
+}

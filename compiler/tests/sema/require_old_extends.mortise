@@ -1,0 +1,7 @@
+/* 旧写法 <T extends X> 已废弃：一次性迁移错误提示改用 require */
+package t;
+interface A { s32 a(); }
+class C<T extends A> {
+    self T v;
+}
+s32 main() { return 0; }

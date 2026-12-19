@@ -1,0 +1,18 @@
+/* 异常穿过循环（带数组与拥有局部）+ 外层 catch */
+class E { public s32 v; public E(s32 x) { this.v = x; } }
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        try {
+            while (true) {
+                E e = new E(i);
+                s32 k = 2;
+                s32[] a = new s32[k];
+                a[0] = e.v;
+                if (a[0] >= 0) throw e;
+            }
+        } catch (E x) { if (x.v != i) return 9; }
+        i = i + 1;
+    }
+    return 0;
+}

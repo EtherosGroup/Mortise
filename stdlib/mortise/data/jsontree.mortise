@@ -1,0 +1,235 @@
+/*
+ * mortise.data.jsontree —— 嵌套 JSON 写入（实现扩展；规范未定义该库）
+ *
+ * JsonWriter：显式 beginObject/endObject、beginArray/endArray、key、string/int/bool/null，
+ * 内部维护每层「是否数组/是否等 key/是否首个」栈；finish(out) 复制完整结果
+ * 只写 JSON 文本；不做解析、浮点、排序/缩进；字符串转义同 jsonwriter
+ */
+
+package mortise.data;
+
+library namespace jsontree;
+
+public class JsonWriter {
+    self char[] buf;
+    self usize count;
+    self usize cap;
+    self bool[] first;
+    self bool[] isArray;
+    self bool[] expectKey;
+    self usize stackCap;
+    self s32 depth;
+
+    public JsonWriter(usize initialCap) {
+        if (initialCap < 8) initialCap = 8;
+        this.cap = initialCap;
+        this.buf = new char[initialCap];
+        usize eight = 8;
+        this.stackCap = eight;
+        this.first = new bool[eight];
+        this.isArray = new bool[eight];
+        this.expectKey = new bool[eight];
+        this.count = 0;
+        this.depth = 0;
+    }
+
+    private void ensureBuf(usize extra) {
+        usize need = this.count + extra;
+        if (need <= this.cap) return;
+        usize ncap = this.cap * 2;
+        if (ncap < need) ncap = need;
+        char[] nb = new char[ncap];
+        usize i = 0;
+        while (i < this.count) { nb[i] = this.buf[i]; i = i + 1; }
+        this.buf = nb;
+        this.cap = ncap;
+    }
+
+    private void ensureStack(usize need) {
+        if (need <= this.stackCap) return;
+        usize ncap = this.stackCap * 2;
+        if (ncap < need) ncap = need;
+        bool[] nf = new bool[ncap];
+        bool[] na = new bool[ncap];
+        bool[] ne = new bool[ncap];
+        usize i = 0;
+        while (i < this.stackCap) {
+            nf[i] = this.first[i];
+            na[i] = this.isArray[i];
+            ne[i] = this.expectKey[i];
+            i = i + 1;
+        }
+        this.first = nf;
+        this.isArray = na;
+        this.expectKey = ne;
+        this.stackCap = ncap;
+    }
+
+    private void putChar(char c) {
+        this.ensureBuf(1);
+        this.buf[this.count] = c;
+        this.count = this.count + 1;
+    }
+
+    private char hexChar(s32 v) {
+        if (v < 10) return (char)(48 + v);
+        return (char)(97 + v - 10);
+    }
+
+    private usize lenOf(char[] s) {
+        usize n = 0;
+        foreach (char c in s) { n = n + 1; }
+        return n;
+    }
+
+    private void appendQuoted(char[] s) {
+        this.putChar('"');
+        ssize i = 0;
+        while (i < (ssize)this.lenOf(s)) {
+            char c = s[i];
+            if (c == '"') { this.putChar('\\'); this.putChar('"'); }
+            else if (c == '\\') { this.putChar('\\'); this.putChar('\\'); }
+            else if ((s32)c == 8) { this.putChar('\\'); this.putChar('b'); }
+            else if ((s32)c == 12) { this.putChar('\\'); this.putChar('f'); }
+            else if ((s32)c == 10) { this.putChar('\\'); this.putChar('n'); }
+            else if ((s32)c == 13) { this.putChar('\\'); this.putChar('r'); }
+            else if ((s32)c == 9) { this.putChar('\\'); this.putChar('t'); }
+            else if ((s32)c < 32) {
+                this.putChar('\\'); this.putChar('u'); this.putChar('0'); this.putChar('0');
+                this.putChar(this.hexChar((s32)c / 16));
+                this.putChar(this.hexChar((s32)c % 16));
+            } else {
+                this.putChar(c);
+            }
+            i = i + 1;
+        }
+        this.putChar('"');
+    }
+
+    private void appendInt64(s64 v) {
+        if (v == 0) { this.putChar('0'); return; }
+        bool neg = false;
+        if (v < 0) { neg = true; v = -v; }
+        char[] tmp = new char[24];
+        s32 n = 0;
+        while (v > 0) {
+            tmp[n] = (char)(48 + (s32)(v % 10));
+            n = n + 1;
+            v = v / 10;
+        }
+        if (neg) this.putChar('-');
+        s32 i = n - 1;
+        while (i >= 0) { this.putChar(tmp[i]); i = i - 1; }
+    }
+
+    /* 准备写入一个子值：数组里补逗号；对象里必须在 key 之后 */
+    private bool beforeChild() {
+        if (this.depth <= 0) return false;
+        s32 d = this.depth - 1;
+        if (this.isArray[d]) {
+            if (!this.first[d]) this.putChar(',');
+            this.first[d] = false;
+            return true;
+        }
+        if (this.expectKey[d]) return false;
+        this.expectKey[d] = true;
+        return true;
+    }
+
+    public bool beginObject() {
+        if (this.depth > 0) {
+            if (!this.beforeChild()) return false;
+        } else if (this.count > 0) {
+            return false;
+        }
+        this.putChar('{');
+        this.ensureStack((usize)this.depth + 1);
+        s32 d = this.depth;
+        this.first[d] = true;
+        this.isArray[d] = false;
+        this.expectKey[d] = true;
+        this.depth = this.depth + 1;
+        return true;
+    }
+
+    public bool beginArray() {
+        if (this.depth > 0) {
+            if (!this.beforeChild()) return false;
+        } else if (this.count > 0) {
+            return false;
+        }
+        this.putChar('[');
+        this.ensureStack((usize)this.depth + 1);
+        s32 d = this.depth;
+        this.first[d] = true;
+        this.isArray[d] = true;
+        this.expectKey[d] = false;
+        this.depth = this.depth + 1;
+        return true;
+    }
+
+    public bool endObject() {
+        if (this.depth <= 0) return false;
+        s32 d = this.depth - 1;
+        if (this.isArray[d]) return false;
+        this.putChar('}');
+        this.depth = this.depth - 1;
+        return true;
+    }
+
+    public bool endArray() {
+        if (this.depth <= 0) return false;
+        s32 d = this.depth - 1;
+        if (!this.isArray[d]) return false;
+        this.putChar(']');
+        this.depth = this.depth - 1;
+        return true;
+    }
+
+    public bool key(char[] k) {
+        if (this.depth <= 0) return false;
+        s32 d = this.depth - 1;
+        if (this.isArray[d] || !this.expectKey[d]) return false;
+        if (!this.first[d]) this.putChar(',');
+        this.first[d] = false;
+        this.appendQuoted(k);
+        this.putChar(':');
+        this.expectKey[d] = false;
+        return true;
+    }
+
+    public bool string(char[] v) {
+        if (!this.beforeChild()) return false;
+        this.appendQuoted(v);
+        return true;
+    }
+
+    public bool integer(s64 v) {
+        if (!this.beforeChild()) return false;
+        this.appendInt64(v);
+        return true;
+    }
+
+    public bool boolean(bool v) {
+        if (!this.beforeChild()) return false;
+        if (v) { this.putChar('t'); this.putChar('r'); this.putChar('u'); this.putChar('e'); }
+        else { this.putChar('f'); this.putChar('a'); this.putChar('l'); this.putChar('s'); this.putChar('e'); }
+        return true;
+    }
+
+    public bool nullValue() {
+        if (!this.beforeChild()) return false;
+        this.putChar('n'); this.putChar('u'); this.putChar('l'); this.putChar('l');
+        return true;
+    }
+
+    /* 完成：depth 必须为 0；复制到 out，返回长度或 -1 */
+    public s32 finish(char[] out) {
+        if (this.depth != 0) return -1;
+        usize capOut = this.lenOf(out);
+        if (capOut < this.count) return -1;
+        usize i = 0;
+        while (i < this.count) { out[i] = this.buf[i]; i = i + 1; }
+        return (s32)this.count;
+    }
+}

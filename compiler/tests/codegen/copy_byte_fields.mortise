@@ -1,0 +1,12 @@
+/* 复制类的**按尺寸字节拷贝**：字段含 s32(4) 与 u8(1/1)，拷贝时走 4 字节 / 2 字节 / 1 字节路径
+ * （codegen.c 的 emit_byte_copy） */
+package doc.cg;
+
+copy class P {
+    public s32 a;
+    public u8 b;
+    public u8 c;
+    P(s32 x, u8 y, u8 z) { this.a = x; this.b = y; this.c = z; }
+}
+
+s32 main(char** args) { P p = new P(1, 2, 3); P q = p; return q.a + q.b + q.c; }   /* 6 */

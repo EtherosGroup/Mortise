@@ -1,0 +1,1 @@
+tests/sema/override_private.mortise: parse error: override must be 'public' (it inherits the interface method's public access) (line 3 col 38)

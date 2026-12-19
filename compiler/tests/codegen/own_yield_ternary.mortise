@@ -1,0 +1,9 @@
+/* expr_yields_ownership 的 MCN_TERNARY 分支：三元的**两个分支都是 new**（都产出所有权），
+ * 且出现在**赋值**右侧 —— 这样才会被那条链问到（三元与转换两行） */
+class Plain { public s32 n; Plain(s32 x) { this.n = x; } }
+s32 main(char** args) {
+    s32 k = 1;
+    Plain p = new Plain(0);
+    p = (k > 0) ? new Plain(1) : new Plain(2);
+    return p.n;
+}

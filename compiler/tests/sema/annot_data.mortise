@@ -1,0 +1,14 @@
+package t;
+import mortise.util.annotation.data::Data;
+@Data
+class Point {
+    self s32 x;
+    final self s32 y;
+}
+void main(char** args) {
+    Point p = new Point;
+    p.setX(1);
+    s32 a = p.getX();
+    s32 b = p.getY();
+    return;
+}

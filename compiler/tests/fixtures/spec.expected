@@ -1,0 +1,516 @@
+   1:0   keyword   package
+   1:8   ident     mortise
+   1:15  punct     .
+        punct op = .
+   1:16  ident     test
+   1:20  punct     .
+        punct op = .
+   1:21  ident     spec
+   1:25  punct     ;
+        punct op = ;
+   2:0   keyword   import
+   2:7   ident     mortise
+   2:14  punct     .
+        punct op = .
+   2:15  ident     util
+   2:19  punct     .
+        punct op = .
+   2:20  keyword   annotation
+   2:30  punct     .
+        punct op = .
+   2:31  ident     data
+   2:35  punct     ::
+        punct op = ::
+   2:37  ident     Getter
+   2:43  punct     ;
+        punct op = ;
+   3:0   keyword   import
+   3:7   ident     mortise
+   3:14  punct     .
+        punct op = .
+   3:15  ident     util
+   3:19  punct     .
+        punct op = .
+   3:20  keyword   annotation
+   3:30  punct     .
+        punct op = .
+   3:31  ident     data
+   3:35  punct     ::
+        punct op = ::
+   3:37  ident     Setter
+   3:43  punct     ;
+        punct op = ;
+   4:0   keyword   import
+   4:7   ident     mortise
+   4:14  punct     .
+        punct op = .
+   4:15  ident     util
+   4:19  punct     .
+        punct op = .
+   4:20  keyword   annotation
+   4:30  punct     .
+        punct op = .
+   4:31  ident     data
+   4:35  punct     ::
+        punct op = ::
+   4:37  punct     *
+        punct op = *
+   4:38  punct     ;
+        punct op = ;
+   5:0   keyword   import
+   5:7   ident     tenon
+   5:12  punct     .
+        punct op = .
+   5:13  ident     system
+   5:19  punct     .
+        punct op = .
+   5:20  punct     *
+        punct op = *
+   5:21  punct     *
+        punct op = *
+   5:22  punct     ;
+        punct op = ;
+   7:0   @         @
+   7:1   ident     author
+   7:7   punct     (
+        punct op = (
+   7:8   ident     name
+   7:13  punct     =
+        punct op = =
+   7:15  string    "SpecRunner"
+   7:27  punct     ,
+        punct op = ,
+   7:29  ident     ver
+   7:33  punct     =
+        punct op = =
+   7:35  int       1
+   7:36  punct     )
+        punct op = )
+   8:0   keyword   public
+   8:7   keyword   annotation
+   8:18  ident     author
+   8:25  punct     {
+        punct op = {
+   9:4   keyword   self
+   9:9   ident     char
+   9:13  punct     [
+        punct op = [
+   9:14  punct     ]
+        punct op = ]
+   9:16  ident     name
+   9:20  punct     ;
+        punct op = ;
+  10:4   keyword   self
+  10:9   ident     s32
+  10:13  ident     ver
+  10:17  punct     =
+        punct op = =
+  10:19  int       1
+  10:20  punct     ;
+        punct op = ;
+  11:0   punct     }
+        punct op = }
+  13:0   keyword   public
+  13:7   keyword   interface
+  13:17  ident     EventHandler
+  13:30  punct     {
+        punct op = {
+  14:4   ident     s32
+  14:8   ident     onEvent
+  14:15  punct     (
+        punct op = (
+  14:16  ident     u32
+  14:20  ident     id
+  14:22  punct     )
+        punct op = )
+  14:23  punct     ;
+        punct op = ;
+  15:0   punct     }
+        punct op = }
+  17:0   keyword   class
+  17:6   ident     Handler
+  17:14  keyword   implements
+  17:25  ident     EventHandler
+  17:38  punct     {
+        punct op = {
+  18:4   keyword   override
+  18:13  ident     EventHandler
+  18:25  punct     ::
+        punct op = ::
+  18:27  ident     onEvent
+  18:35  ident     s32
+  18:39  ident     handle
+  18:45  punct     (
+        punct op = (
+  18:46  ident     u32
+  18:50  ident     id
+  18:52  punct     )
+        punct op = )
+  18:54  punct     {
+        punct op = {
+  19:8   keyword   switch
+  19:15  punct     (
+        punct op = (
+  19:16  ident     id
+  19:18  punct     )
+        punct op = )
+  19:20  punct     {
+        punct op = {
+  20:12  keyword   case
+  20:17  int       0
+  20:18  punct     :
+        punct op = :
+  20:20  keyword   return
+  20:27  int       1
+  20:28  punct     ;
+        punct op = ;
+  21:12  keyword   case
+  21:17  int       1
+  21:18  punct     :
+        punct op = :
+  21:20  keyword   return
+  21:27  int       2
+  21:28  punct     ;
+        punct op = ;
+  22:12  keyword   default
+  22:19  punct     :
+        punct op = :
+  22:21  keyword   return
+  22:28  punct     -
+        punct op = -
+  22:29  int       1
+  22:30  punct     ;
+        punct op = ;
+  23:8   punct     }
+        punct op = }
+  24:4   punct     }
+        punct op = }
+  25:0   punct     }
+        punct op = }
+  27:0   keyword   public
+  27:7   keyword   final
+  27:13  keyword   class
+  27:19  ident     Shape
+  27:24  punct     <
+        punct op = <
+  27:25  ident     T
+  27:27  ident     require
+  27:35  ident     Drawable
+  27:43  punct     >
+        punct op = >
+  27:45  keyword   extends
+  27:53  ident     Base
+  27:58  punct     {
+        punct op = {
+  28:4   keyword   self
+  28:9   ident     s32
+  28:13  ident     area
+  28:17  punct     ;
+        punct op = ;
+  29:4   keyword   final
+  29:10  keyword   self
+  29:15  ident     f64
+  29:19  ident     scale
+  29:25  punct     =
+        punct op = =
+  29:27  float     1.0
+  29:30  punct     ;
+        punct op = ;
+  31:4   ident     Shape
+  31:9   punct     (
+        punct op = (
+  31:10  ident     s32
+  31:14  ident     a
+  31:15  punct     )
+        punct op = )
+  31:17  punct     {
+        punct op = {
+  32:8   keyword   this
+  32:12  punct     .
+        punct op = .
+  32:13  ident     area
+  32:18  punct     =
+        punct op = =
+  32:20  ident     a
+  32:21  punct     ;
+        punct op = ;
+  33:4   punct     }
+        punct op = }
+  34:4   punct     ~
+        punct op = ~
+  34:5   ident     Shape
+  34:10  punct     (
+        punct op = (
+  34:11  punct     )
+        punct op = )
+  34:13  punct     {
+        punct op = {
+  35:4   punct     }
+        punct op = }
+  37:4   ident     s32
+  37:8   ident     getArea
+  37:15  punct     (
+        punct op = (
+  37:16  punct     )
+        punct op = )
+  37:18  punct     {
+        punct op = {
+  38:8   keyword   return
+  38:15  keyword   this
+  38:19  punct     .
+        punct op = .
+  38:20  ident     area
+  38:24  punct     ;
+        punct op = ;
+  39:4   punct     }
+        punct op = }
+  40:4   ident     transform
+  40:14  ident     Drawable
+  40:23  punct     {
+        punct op = {
+  41:8   keyword   return
+  41:15  keyword   new
+  41:19  ident     Drawable
+  41:27  punct     (
+        punct op = (
+  41:28  keyword   this
+  41:32  punct     .
+        punct op = .
+  41:33  ident     area
+  41:37  punct     )
+        punct op = )
+  41:38  punct     ;
+        punct op = ;
+  42:4   punct     }
+        punct op = }
+  43:4   ident     from
+  43:9   ident     s32
+  43:13  ident     v
+  43:15  punct     {
+        punct op = {
+  44:8   keyword   this
+  44:12  punct     .
+        punct op = .
+  44:13  ident     area
+  44:18  punct     =
+        punct op = =
+  44:20  ident     v
+  44:21  punct     ;
+        punct op = ;
+  45:4   punct     }
+        punct op = }
+  46:0   punct     }
+        punct op = }
+  48:0   keyword   copy
+  48:5   keyword   class
+  48:11  ident     Point
+  48:17  punct     {
+        punct op = {
+  49:4   keyword   self
+  49:9   ident     s32
+  49:13  ident     x
+  49:14  punct     ;
+        punct op = ;
+  50:4   @         @
+  50:5   ident     Getter
+  50:12  @         @
+  50:13  ident     Setter
+  51:4   keyword   self
+  51:9   ident     s32
+  51:13  ident     y
+  51:14  punct     ;
+        punct op = ;
+  52:0   punct     }
+        punct op = }
+  54:0   keyword   void
+  54:5   ident     control
+  54:12  punct     (
+        punct op = (
+  54:13  punct     )
+        punct op = )
+  54:15  punct     {
+        punct op = {
+  55:4   ident     s32
+  55:8   ident     i
+  55:10  punct     =
+        punct op = =
+  55:12  int       0
+  55:13  punct     ;
+        punct op = ;
+  56:4   keyword   while
+  56:10  punct     (
+        punct op = (
+  56:11  ident     i
+  56:13  punct     <
+        punct op = <
+  56:15  int       10
+  56:17  punct     )
+        punct op = )
+  56:19  punct     {
+        punct op = {
+  57:8   ident     i
+  57:9   punct     ++
+        punct op = ++
+  57:11  punct     ;
+        punct op = ;
+  58:4   punct     }
+        punct op = }
+  59:4   keyword   foreach
+  59:12  punct     (
+        punct op = (
+  59:13  ident     s32
+  59:17  ident     v
+  59:19  ident     in
+  59:22  ident     arr
+  59:25  punct     )
+        punct op = )
+  59:27  punct     {
+        punct op = {
+  60:8   keyword   if
+  60:11  punct     (
+        punct op = (
+  60:12  ident     v
+  60:14  punct     >
+        punct op = >
+  60:16  int       5
+  60:17  punct     )
+        punct op = )
+  61:12  keyword   continue
+  61:20  punct     ;
+        punct op = ;
+  62:8   keyword   else
+  63:12  keyword   break
+  63:17  punct     ;
+        punct op = ;
+  64:4   punct     }
+        punct op = }
+  65:4   keyword   try
+  65:8   punct     {
+        punct op = {
+  66:8   keyword   throw
+  66:14  keyword   new
+  66:18  ident     Error
+  66:23  punct     (
+        punct op = (
+  66:24  string    "boom"
+  66:30  punct     )
+        punct op = )
+  66:31  punct     ;
+        punct op = ;
+  67:4   punct     }
+        punct op = }
+  67:6   keyword   catch
+  67:12  punct     (
+        punct op = (
+  67:13  ident     IOException
+  67:25  ident     e
+  67:26  punct     )
+        punct op = )
+  67:28  punct     {
+        punct op = {
+  68:8   ident     handle
+  68:14  punct     (
+        punct op = (
+  68:15  ident     e
+  68:16  punct     )
+        punct op = )
+  68:17  punct     ;
+        punct op = ;
+  69:4   punct     }
+        punct op = }
+  69:6   ident     finally
+  69:14  punct     {
+        punct op = {
+  70:8   ident     cleanup
+  70:15  punct     (
+        punct op = (
+  70:16  punct     )
+        punct op = )
+  70:17  punct     ;
+        punct op = ;
+  71:4   punct     }
+        punct op = }
+  72:4   ident     bool
+  72:9   ident     ok
+  72:12  punct     =
+        punct op = =
+  72:14  ident     i
+  72:16  punct     >
+        punct op = >
+  72:18  int       3
+  72:20  punct     ?
+        punct op = ?
+  72:22  keyword   true
+  72:27  punct     :
+        punct op = :
+  72:29  keyword   false
+  72:34  punct     ;
+        punct op = ;
+  73:4   ident     Point
+  73:10  ident     p
+  73:12  punct     =
+        punct op = =
+  73:14  keyword   new
+  73:18  ident     Point
+  73:23  punct     ;
+        punct op = ;
+  74:4   ident     s32
+  74:7   punct     [
+        punct op = [
+  74:8   punct     ]
+        punct op = ]
+  74:10  ident     items
+  74:16  punct     =
+        punct op = =
+  74:18  keyword   new
+  74:22  ident     s32
+  74:25  punct     [
+        punct op = [
+  74:26  punct     ]
+        punct op = ]
+  74:27  punct     ;
+        punct op = ;
+  75:4   keyword   if
+  75:7   punct     (
+        punct op = (
+  75:8   ident     ok
+  75:11  punct     &&
+        punct op = &&
+  75:14  punct     !
+        punct op = !
+  75:15  punct     (
+        punct op = (
+  75:16  ident     i
+  75:18  punct     <
+        punct op = <
+  75:20  int       0
+  75:21  punct     )
+        punct op = )
+  75:22  punct     )
+        punct op = )
+  75:24  punct     {
+        punct op = {
+  76:8   keyword   return
+  76:14  punct     ;
+        punct op = ;
+  77:4   punct     }
+        punct op = }
+  78:4   keyword   for
+  78:8   punct     (
+        punct op = (
+  78:9   punct     ;
+        punct op = ;
+  78:10  punct     ;
+        punct op = ;
+  78:11  punct     )
+        punct op = )
+  78:13  punct     {
+        punct op = {
+  79:8   keyword   break
+  79:13  punct     ;
+        punct op = ;
+  80:4   punct     }
+        punct op = }
+  81:0   punct     }
+        punct op = }
+tokens: 347

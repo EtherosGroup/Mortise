@@ -1,0 +1,133 @@
+/*
+ * Windows P3 冒烟：堆、时间、argv、环境变量
+ * 输出为 ASCII 定点文本（字节序列按十进制逐字节打印），Linux 宿主与 Windows 目标可逐行比对
+ * 编译（Windows）：mortisec --elf --target windows --stdlib ../stdlib/mortise \
+ *     tests/windows/p3_heap_time_env.mortise -o build/windows-p3/p3.exe
+ * 运行参数：p3 alpha "beta gamma"；环境变量 P3ENV=ok42
+ */
+package demo.p3;
+
+import mortise.lang.system::*;
+import mortise.io.stdio::*;
+
+class Cell {
+    public s32 v;
+    public Cell(s32 x) { this.v = x; }
+}
+
+/* 字节序列按十进制打印（与终端编码无关，便于两侧逐字节比对） */
+private void printBytes(char[] s, s32 n) {
+    s32 i = 0;
+    while (i < n) {
+        if (i > 0) print(",");
+        print((s32)(u8)s[i]);
+        i = i + 1;
+    }
+    if (n == 0) print("-");
+}
+
+s32 main(char** args) {
+    /* ① 堆：小对象（≤256 字节走尺寸分级）、大对象（空闲链）、realloc、类与数组分配 */
+    s32* small = (s32*)memory::alloc(32);
+    if (small == null) return 11;
+    small[0] = 5;
+    small[3] = 7;
+    print("heap small ");
+    print(small[0]);
+    print(" ");
+    println(small[3]);
+
+    s32* big = (s32*)memory::alloc(8192);
+    if (big == null) return 12;
+    big[0] = 11;
+    big[2047] = 13;
+    print("heap big ");
+    print(big[0]);
+    print(" ");
+    println(big[2047]);
+
+    s32* grown = (s32*)memory::realloc(small, 64);
+    if (grown == null) return 13;
+    if (grown[0] != 5 || grown[3] != 7) return 14;
+    grown[8] = 9;
+    print("heap realloc ");
+    print(grown[0]);
+    print(" ");
+    print(grown[3]);
+    print(" ");
+    println(grown[8]);
+
+    s32* shrunk = (s32*)memory::realloc(grown, 16);
+    if (shrunk == null || shrunk != grown) return 15;
+    print("heap shrink ");
+    println(shrunk[0]);
+
+    memory::free(big);
+    s32* again = (s32*)memory::alloc(8192);
+    if (again == null) return 16;
+    again[0] = 17;
+    print("heap reuse ");
+    println(again[0]);
+    memory::free(again);
+    memory::free(shrunk);
+    memory::free(null);
+
+    Cell c = new Cell(42);
+    if (c == null) return 17;
+    print("heap class ");
+    println(c.v);
+
+    s32[] arr = new s32[3];
+    arr[0] = 1;
+    arr[1] = 2;
+    arr[2] = 3;
+    print("heap array ");
+    print(arr[0]);
+    print(" ");
+    print(arr[1]);
+    print(" ");
+    println(arr[2]);
+
+    /* ② 时间：墙钟非零、单调钟前进（20 ms 睡眠至少推进 1 ms） */
+    s64 wall0 = nowMs();
+    s64 mono0 = nowMonoNanos();
+    sleep(20);
+    s64 wall1 = nowMs();
+    s64 mono1 = nowMonoNanos();
+    if (wall0 <= 0) return 21;
+    if (wall1 < wall0) return 22;
+    if (mono0 <= 0) return 23;
+    if (mono1 - mono0 < 1000000) return 24;
+    println("time ok");
+
+    /* ③ 环境变量（UTF-8 字节序列）；缺失的名字返回 -1 */
+    char[] key = "P3ENV";
+    char[] val = new char[64];
+    s32 vn = getenv(key, val);
+    print("env len ");
+    println(vn);
+    print("env bytes ");
+    if (vn > 0) printBytes(val, vn);
+    else print("-");
+    print("\n");
+    print("env missing ");
+    println(hasEnv("P3MISSING"));
+
+    /* ④ argv（args[0] 是程序路径，只打印后两个参数的字节） */
+    print("args count ");
+    println(argsCount(args));
+    s32 i = 1;
+    while (i < argsCount(args)) {
+        print("arg ");
+        print(i);
+        print(" bytes ");
+        char[] a = argCopy(args, i);
+        printBytes(a, argLength(args, i));
+        print("\n");
+        i = i + 1;
+    }
+
+    print("stdout ");
+    println("ok");
+    return 0;
+}

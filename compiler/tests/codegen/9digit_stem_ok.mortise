@@ -1,0 +1,4 @@
+/* 文件名词干以数字开头：mangle 出的符号不能以数字开头（`9digit_stem_ok$helper` → 汇编失败）
+ * 本用例的文件名本身就是回归输入 */
+s32 helper(s32 v) { return v + 1; }
+s32 main() { return helper(1); }

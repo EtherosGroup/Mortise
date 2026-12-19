@@ -1,0 +1,2 @@
+sema error: line 3 col 0: cyclic interface inheritance: interface 'A' extends itself directly or indirectly ('A' reappears in its parent chain)
+semantic check failed: 1 error(s)

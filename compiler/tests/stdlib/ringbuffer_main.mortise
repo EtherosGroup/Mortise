@@ -1,0 +1,41 @@
+/* mortise.util.ringbuffer：ByteRing 环绕、满/空、批量写读、peek/clear */
+import mortise.util.bytering::*;
+
+s32 main() {
+    ByteRing r = new ByteRing(4);
+    if (r.capacity() != 4 || !r.isEmpty() || r.free() != 4) return 1;
+    u8 v = 0;
+    if (r.pop(&v) || r.peek(&v)) return 2;
+
+    if (!r.push(1) || !r.push(2) || !r.push(3)) return 3;
+    if (r.size() != 3 || r.free() != 1) return 4;
+    if (!r.peek(&v) || v != 1) return 5;
+    if (!r.pop(&v) || v != 1) return 6;
+    if (!r.push(4) || !r.push(5)) return 7;
+    if (r.size() != 4 || !r.isFull()) return 8;
+    if (r.push(6)) return 9;
+
+    u8[] out = new u8[4];
+    usize n = r.read(out);
+    if (n != 4) return 10;
+    if (out[0] != 2 || out[1] != 3 || out[2] != 4 || out[3] != 5) return 11;
+    if (!r.isEmpty()) return 12;
+
+    u8[] in = new u8[3];
+    in[0] = 7; in[1] = 8; in[2] = 9;
+    usize w = r.write(in);
+    if (w != 3 || r.size() != 3) return 13;
+    u8[] dst = new u8[2];
+    usize rd = r.read(dst);
+    if (rd != 2 || dst[0] != 7 || dst[1] != 8) return 14;
+    if (r.size() != 1) return 15;
+    if (!r.push(10) || !r.push(11) || !r.push(12)) return 16;
+    if (r.free() != 0) return 17;
+    u8[] more = new u8[2];
+    more[0] = 13; more[1] = 14;
+    if (r.write(more) != 0) return 18;
+
+    r.clear();
+    if (r.size() != 0 || !r.isEmpty() || r.free() != 4) return 19;
+    return 0;
+}

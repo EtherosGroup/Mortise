@@ -1,0 +1,7 @@
+package demo.cons4;
+class P {
+    public s32 x; public s32 y;
+    public P(s32 x, s32 y) { this.x = x; this.y = y; }
+    public P mk() { construct 1, 2; }
+}
+s32 main(char** args) { P p = new P(3, 4); P q = p.mk(); return q.x + q.y; }

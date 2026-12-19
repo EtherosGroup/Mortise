@@ -1,0 +1,1 @@
+tests/sema/instance_annot.mortise: parse error: annotations cannot be applied to an 'instance' declaration (line 8 col 8)

@@ -1,0 +1,24 @@
+class Box {
+    public s32 v;
+    public Box(s32 x) { this.v = x; }
+    destruct() { }
+}
+
+s32 run(s32 k) {
+    Box b = new Box(k);
+    try {
+        if (k > 2) { throw k; }
+        b.v = b.v + 1;
+    } catch (s32 e) {
+        return e + b.v;
+    } finally {
+        b.v = b.v + 10;
+    }
+    return b.v;
+}
+
+s32 main() {
+    s32 a = run(5);
+    s32 b = run(1);
+    return (a + b) & 63;
+}

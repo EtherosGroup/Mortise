@@ -1,0 +1,266 @@
+/*
+ * http-server —— mortise.net.socket 上的单线程异步 HTTP 服务器
+ *
+ * 事件循环（PollLoop）+ 非阻塞连接：一个线程同时持有任意多条连接，
+ * 谁就绪处理谁；没有「一个连接一个线程」，也没有阻塞读
+ *
+ * 路由：
+ *   GET  /        200 + HTML
+ *   GET  /health  200 + "ok"
+ *   POST /echo    200 + 原样回显请求 body
+ *   其它          404
+ *
+ * 每个响应都是 Connection: close（读完一个请求、写完响应就关连接）
+ *
+ * 编译运行：
+ *   ./build/mortisec --elf examples/lang/http-server.mortise \
+ *       --stdlib stdlib/mortise -o build/http-server.elf
+ *   chmod +x build/http-server.elf && ./build/http-server.elf
+ *   curl http://127.0.0.1:8080/
+ */
+package app;
+
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+import mortise.net.socket::*;
+
+/* 空闲计时回调：持连接指针，到期转给连接处理（计时器所有权在循环里） */
+class IdleKiller implements TimerHandler {
+    self Conn* conn;
+    public IdleKiller(Conn* c) { this.conn = c; }
+    public void onTimer() { (*this.conn).onIdle(); }
+}
+
+/* 一条连接：读一个请求 → 组响应 → 非阻塞写满 → 关 */
+class Conn implements PollHandler {
+    public TcpConn c;
+    self HttpConn hc;
+    self PollLoop* loop;
+    self u8[] out;
+    self s32 outLen;
+    self s32 outPos;
+    self s32 state;          /* 0 = 读请求；1 = 写响应 */
+    self s32 idleTimer;      /* 空闲超时定时器（<=0 = 没有） */
+
+    public Conn(TcpConn cc, PollLoop* lp) {
+        this.c = cc;
+        this.hc = new HttpConn(&this.c, 8192);
+        this.loop = lp;
+        s32 zero = 0;
+        this.out = new u8[zero];
+        this.outLen = 0;
+        this.outPos = 0;
+        this.state = 0;
+        this.idleTimer = 0;
+    }
+
+    /* 空闲超时到期：关连接（对象等下一轮 sweep 才销毁，回调栈上不析构自己） */
+    public void onIdle() {
+        this.idleTimer = 0;
+        (*this.loop).close(this.c.fd);
+        this.c.close();
+    }
+
+    /* 每次有进展就重置 5 秒空闲计时（计时器对象引用本连接） */
+    private void touch() {
+        if (this.idleTimer > 0) (*this.loop).cancelTimer(this.idleTimer);
+        this.idleTimer = (*this.loop).after(5000, new IdleKiller((Conn*)this));
+    }
+
+    public bool onReady(s32 fd, s16 revents) {
+        if ((revents & (POLLHUP() | POLLERR())) != 0) {
+            this.closeConn();
+            return false;
+        }
+        this.touch();
+        if (this.state == 1) {
+            this.flush();
+            if (this.outPos < this.outLen) {
+                (*this.loop).setEvents(this.c.fd, POLLOUT());
+                return true;
+            }
+            /* 写完响应：keep-alive 回读状态，其余关连接 */
+            if (!this.hc.keepAlive) {
+                this.closeConn();
+                return false;
+            }
+            this.state = 0;
+            (*this.loop).setEvents(this.c.fd, POLLIN());
+            if (!this.hc.hasPending()) return true;      /* 缓冲里还有 pipelined 请求时不回 poll */
+        }
+        /* 一条连接上最多连续处理 16 个请求，避免饿死其它连接 */
+        s32 burst = 0;
+        while (this.state == 0 && burst < 16) {
+            s64 n = this.hc.readRequest();
+            if (n == -11) return true;                   /* EAGAIN：等下一轮 */
+            if (n < 0) { this.closeConn(); return false; }
+            if (n == 0 && this.hc.eof()) { this.closeConn(); return false; }
+            this.hc.keepAlive = this.hc.req.wantsKeepAlive();
+            this.route();
+            this.state = 1;
+            burst = burst + 1;
+            this.flush();
+            if (this.outPos < this.outLen) {
+                (*this.loop).setEvents(this.c.fd, POLLOUT());
+                return true;
+            }
+            if (!this.hc.keepAlive) {
+                this.closeConn();
+                return false;
+            }
+            this.state = 0;
+        }
+        (*this.loop).setEvents(this.c.fd, POLLIN());
+        return true;
+    }
+
+    /* 路由：把响应组进 this.out（头 + body 一段连续字节） */
+    private void route() {
+        if (this.hc.req.isGet() && streq(this.hc.req.path, "/")) {
+            this.prepareText(200, "<h1>Hello from Mortise</h1><p>ceci n'est pas un serveur bloquant.</p>");
+        } else if (this.hc.req.isGet() && streq(this.hc.req.path, "/health")) {
+            this.prepareText(200, "ok");
+        } else if (this.hc.req.isPost() && streq(this.hc.req.path, "/echo")) {
+            this.prepareBody(200, this.hc.bodyPtr(), this.hc.bodyLen());
+        } else if (this.hc.req.isGet() && streq(this.hc.req.path, "/stream")) {
+            this.prepareStream(200);
+        } else {
+            this.prepareText(404, "not found");
+        }
+    }
+
+    private void prepareText(s32 status, char[] text) {
+        s32 bodyLen = arrLen(text);
+        u8[] head = responseHead(status, bodyLen, this.hc.keepAlive);
+        s32 hl = arrLenU8(head);
+        this.out = new u8[hl + bodyLen];
+        s32 i = 0;
+        while (i < hl) { this.out[i] = head[i]; i = i + 1; }
+        i = 0;
+        while (i < bodyLen) { this.out[hl + i] = (u8)text[i]; i = i + 1; }
+        this.outLen = hl + bodyLen;
+        this.outPos = 0;
+    }
+
+    private void prepareBody(s32 status, u8* body, s32 n) {
+        u8[] head = responseHead(status, n, this.hc.keepAlive);
+        s32 hl = arrLenU8(head);
+        this.out = new u8[hl + n];
+        s32 i = 0;
+        while (i < hl) { this.out[i] = head[i]; i = i + 1; }
+        i = 0;
+        while (i < n) { this.out[hl + i] = *(body + i); i = i + 1; }
+        this.outLen = hl + n;
+        this.outPos = 0;
+    }
+
+    /* /stream：分块传输（chunked）—— 每块单独 framing，客户端逐块收 */
+    private void prepareStream(s32 status) {
+        u8[] head = responseHeadChunked(status, this.hc.keepAlive);
+        s32 hl = arrLenU8(head);
+        char[] p1 = "chunk-1;";
+        char[] p2 = "chunk-2;";
+        char[] p3 = "chunk-3";
+        s32 n1 = arrLen(p1);
+        s32 n2 = arrLen(p2);
+        s32 n3 = arrLen(p3);
+        /* "8\r\nchunk-1;\r\n" 这类 framing：长度用 16 进制，这里都 < 16 */
+        s32 total = hl + (4 + n1) + (4 + n2) + (4 + n3) + 5;
+        u8[] out = new u8[total];
+        s32 k = 0;
+        s32 i = 0;
+        while (i < hl) { out[k] = head[i]; k = k + 1; i = i + 1; }
+        k = this.putChunkBytes(out, k, p1, n1);
+        k = this.putChunkBytes(out, k, p2, n2);
+        k = this.putChunkBytes(out, k, p3, n3);
+        out[k] = '0'; k = k + 1;
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        this.out = out;
+        this.outLen = k;
+        this.outPos = 0;
+    }
+
+    /* 写一块："<16 进制长度>\r\n<数据>\r\n"（这里数据都短于 16 字节） */
+    private s32 putChunkBytes(u8[] out, s32 k, char[] data, s32 n) {
+        char[] hex = "0123456789abcdef";
+        out[k] = (u8)hex[n]; k = k + 1;
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        s32 i = 0;
+        while (i < n) { out[k] = (u8)data[i]; k = k + 1; i = i + 1; }
+        out[k] = 13; k = k + 1;
+        out[k] = 10; k = k + 1;
+        return k;
+    }
+
+    /* 关连接：先摘掉计时器，避免它对着已关闭的 fd 触发 */
+    private void closeConn() {
+        if (this.idleTimer > 0) {
+            (*this.loop).cancelTimer(this.idleTimer);
+            this.idleTimer = 0;
+        }
+        this.c.close();
+    }
+
+    private void flush() {
+        if (this.outPos >= this.outLen) return;
+        s64 w = this.c.sendPtr(&this.out[this.outPos], (s64)(this.outLen - this.outPos));
+        if (w > 0) this.outPos = this.outPos + (s32)w;
+    }
+}
+
+/* 监听器：每条新连接挂一个 Conn（非阻塞） */
+class Acceptor implements PollHandler {
+    self Listener* l;
+    self PollLoop* loop;
+
+    public Acceptor(Listener* ll, PollLoop* lp) {
+        this.l = ll;
+        this.loop = lp;
+    }
+
+    public bool onReady(s32 fd, s16 revents) {
+        if ((revents & POLLIN()) == 0) return true;
+        TcpConn c = new TcpConn();
+        if (isErr((*this.l).accept(c))) return true;
+        setNonBlocking(c.fd, true);
+        Conn conn = new Conn(c, this.loop);
+        (*this.loop).watch(conn.c.fd, POLLIN(), conn);
+        return true;
+    }
+}
+
+s32 main(char** args) {
+    /* 端口：第一个命令行参数，缺省 8080 */
+    u16 port = 8080;
+    if (argsCount(args) >= 2) {
+        char[] ps = argAt(args, 1);
+        s32 n = arrLen(ps);
+        s32 v = 0;
+        s32 i = 0;
+        while (i < n) {
+            s32 d = (s32)(ps[i] - '0');
+            if (d < 0 || d > 9) { println("bad port"); return 2; }
+            v = v * 10 + d;
+            i = i + 1;
+        }
+        if (v > 0 && v < 65536) port = (u16)v;
+    }
+
+    Listener l = new Listener();
+    s64 r = l.listen(addrAny(port));
+    if (isErr(r)) {
+        print("listen failed: ");
+        println(errName(errnoOf(r)));
+        return 1;
+    }
+    PollLoop loop = new PollLoop(64);
+    Acceptor acc = new Acceptor(&l, &loop);
+    if (!loop.watch(l.fd, POLLIN(), acc)) return 1;
+    print("listening on http://127.0.0.1:");
+    println((s32)port);
+    while (true) loop.runOnce(1000);
+}

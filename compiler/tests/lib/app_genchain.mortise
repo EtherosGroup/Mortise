@@ -1,0 +1,9 @@
+/* 消费方：只给上层库（基库经 dep 解析），自己再用同一个 Holder<s32> 实例 */
+package demo.lib;
+import demo.lib.libgena::*;
+import demo.lib.libgenb::*;
+
+s32 main(char** args) {
+    Holder<s32> h = new Holder<s32>(5);
+    return h.get() + use_b();   /* 5 + (2 + 1) = 8 */
+}

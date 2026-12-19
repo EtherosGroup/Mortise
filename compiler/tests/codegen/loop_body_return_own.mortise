@@ -1,0 +1,15 @@
+/* 循环体内创建的拥有对象 + 体内 return：块末尾的 scope_pop 在**返回路径**之外也要发射析构
+ * 旧实现里 return 路径的析构把码生期的 alive 标志清掉，循环体末尾的析构就不再发射 →
+ * 每轮泄漏一个对象块（1 MiB 堆约 15000 轮耗尽 → SIGSEGV）；这里 40000 轮，正常必须 exit 0 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class H { public A a; public H(s32 x) { this.a = new A(x); } }
+
+s32 main() {
+    s32 i = 0;
+    while (i < 40000) {
+        H h = new H(i);
+        if (h.a.v != i) return 9;    /* 体内的 return：旧实现让本块的析构消失 */
+        i = i + 1;
+    }
+    return 0;
+}

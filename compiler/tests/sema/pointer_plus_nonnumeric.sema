@@ -1,0 +1,2 @@
+sema error: line 3 col 58: pointer arithmetic requires an integer operand
+semantic check failed: 1 error(s)

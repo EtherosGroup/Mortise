@@ -1,0 +1,2 @@
+sema error: line 7 col 0: class 'D' does not implement interface method 'I::m(s32)' (add 'override I::m ...' or a same-signature method, or declare the class 'abstract')
+semantic check failed: 1 error(s)

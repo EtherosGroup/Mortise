@@ -1,0 +1,3 @@
+sema error: line 3 col 55: use of moved value 'a'
+sema error: line 3 col 55: cannot borrow moved value 'a'
+semantic check failed: 2 error(s)

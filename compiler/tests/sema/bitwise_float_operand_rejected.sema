@@ -1,0 +1,2 @@
+sema error: line 5 col 52: bitwise/shift operator requires integer operands, got 'f64' and 's32'
+semantic check failed: 1 error(s)

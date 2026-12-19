@@ -1,0 +1,9 @@
+package shared;
+namespace sharedns;
+
+s32 main() {
+    if (twice(4) != 8) return 1;        /* 另一文件的成员（同 namespace → 非限定可见） */
+    if (plus(1, 2) != 3) return 2;
+    if (combine(1, 2) != 4) return 3;   /* 跨文件互相调用 */
+    return 0;
+}

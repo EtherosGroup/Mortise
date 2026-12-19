@@ -1,0 +1,7 @@
+package t;
+func void f(char[] s) {
+  {
+    var char[] a;
+    return;
+  }
+}

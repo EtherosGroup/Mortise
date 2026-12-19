@@ -1,0 +1,17 @@
+/* 数组**字段**的元素是拥有类：drop 时不仅要释放数组块，还要逐个释放元素对象
+ *（旧实现只释放数组块 → 元素对象每轮泄漏） */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class H {
+    public A[] xs;
+    public H(s32 n) { s32 k = 2; this.xs = new A[k]; this.xs[0] = new A(n); }
+}
+
+s32 main() {
+    s32 i = 0;
+    while (i < 100000) {
+        H h = new H(i);
+        if (h.xs[0].v != i) return 9;
+        i = i + 1;
+    }
+    return 0;
+}

@@ -1,0 +1,519 @@
+/*
+ * mortise.text.strings —— char[] 字符串工具函数（实现扩展；规范未定义该库）
+ *
+ * 语言不支持重载；函数直接操作 char[]（数组头长度由编译器维护，字符串字面量不含结尾 '\0'）
+ * duplicate / concat 返回**新建堆数组**，所有权交给调用方（规范第 10 章）
+ */
+
+package mortise.text;
+
+library namespace strings;
+
+/* 返回元素个数 ⇒ usize（规范 §3.2；与 `String.length()` 一致） */
+public usize length(char[] s) {
+    usize n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+public bool equals(char[] a, char[] b) {
+    if (length(a) != length(b)) return false;
+    s32 i = 0;
+    while (i < length(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 子串出现次数（**不重叠**；needle 为空返回 0）；补充 */
+public usize countSubstring(char[] s, char[] needle) {
+    s32 n = length(s);
+    s32 m = length(needle);
+    if (m <= 0) return 0;
+    s32 count = 0;
+    s32 i = 0;
+    while (i + m <= n) {
+        bool hit = true;
+        s32 k = 0;
+        while (k < m) {
+            if (s[i + k] != needle[k]) { hit = false; break; }
+            k = k + 1;
+        }
+        if (hit) { count = count + 1; i = i + m; }
+        else i = i + 1;
+    }
+    return count;
+}
+
+/* ---- 忽略 ASCII 大小写的比较（非 ASCII 字节按原值） ---- */
+
+public bool equalsIgnoreCase(char[] a, char[] b) {
+    s32 n = length(a);
+    if (n != length(b)) return false;
+    s32 i = 0;
+    while (i < n) {
+        if (toLower(a[i]) != toLower(b[i])) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public s32 compareIgnoreCase(char[] a, char[] b) {
+    s32 n = length(a);
+    s32 m = length(b);
+    s32 k = n < m ? n : m;
+    s32 i = 0;
+    while (i < k) {
+        char ca = toLower(a[i]);
+        char cb = toLower(b[i]);
+        if (ca != cb) return ca < cb ? -1 : 1;
+        i = i + 1;
+    }
+    if (n == m) return 0;
+    return n < m ? -1 : 1;
+}
+
+public bool startsWithIgnoreCase(char[] s, char[] prefix) {
+    s32 np = length(prefix);
+    if (np > length(s)) return false;
+    s32 i = 0;
+    while (i < np) {
+        if (toLower(s[i]) != toLower(prefix[i])) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 字典序比较：a<b 返回 -1，相等 0，a>b 返回 1 */
+public s32 compare(char[] a, char[] b) {
+    s32 n = length(a);
+    s32 m = length(b);
+    s32 k = n < m ? n : m;
+    s32 i = 0;
+    while (i < k) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+        i = i + 1;
+    }
+    if (n == m) return 0;
+    return n < m ? -1 : 1;
+}
+
+public bool startsWith(char[] s, char[] prefix) {
+    s32 n = length(prefix);
+    if (n > length(s)) return false;
+    s32 i = 0;
+    while (i < n) {
+        if (s[i] != prefix[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public bool endsWith(char[] s, char[] suffix) {
+    s32 n = length(s);
+    s32 m = length(suffix);
+    if (m > n) return false;
+    s32 i = 0;
+    while (i < m) {
+        if (s[n - m + i] != suffix[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+public ssize indexOf(char[] s, char[] needle) {
+    s32 n = length(s);
+    s32 m = length(needle);
+    if (m == 0) return 0;
+    if (m > n) return -1;
+    s32 i = 0;
+    while (i <= n - m) {
+        s32 j = 0;
+        bool ok = true;
+        while (j < m) {
+            if (s[i + j] != needle[j]) { ok = false; break; }
+            j = j + 1;
+        }
+        if (ok) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+public bool contains(char[] s, char[] needle) { return indexOf(s, needle) >= 0; }
+
+/* 返回元素个数 ⇒ usize（规范 §3.2：尺寸类用指针宽整数） */
+public usize countChar(char[] s, char c) {
+    usize n = 0;
+    foreach (char x in s) { if (x == c) n = n + 1; }
+    return n;
+}
+
+public bool isDigit(char c) { return c >= '0' && c <= '9'; }
+public bool isUpper(char c) { return c >= 'A' && c <= 'Z'; }
+public bool isLower(char c) { return c >= 'a' && c <= 'z'; }
+public bool isAlpha(char c) { return isUpper(c) || isLower(c); }
+public bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+public bool isLetterOrDigit(char c) { return isAlpha(c) || isDigit(c); }
+
+public char toUpper(char c) { if (isLower(c)) return (char)(c - 32); return c; }
+public char toLower(char c) { if (isUpper(c)) return (char)(c + 32); return c; }
+
+/* 复制成新的堆数组（调用方拥有） */
+public char[] duplicate(char[] s) {
+    s32 n = length(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = s[i]; i = i + 1; }
+    return out;
+}
+
+/* 拼接：返回新的堆数组（调用方拥有） */
+public char[] concat(char[] a, char[] b) {
+    s32 n = length(a);
+    s32 m = length(b);
+    char[] out = new char[n + m];
+    s32 i = 0;
+    while (i < n) { out[i] = a[i]; i = i + 1; }
+    i = 0;
+    while (i < m) { out[n + i] = b[i]; i = i + 1; }
+    return out;
+}
+
+/* ---- 返回新数组的变换函数（调用方拥有结果） ---- */
+
+public bool isSpaceChar(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+/* 去掉两端空白（ASCII 空白） */
+public char[] trim(char[] s) {
+    s32 n = length(s);
+    s32 b = 0;
+    while (b < n && isSpaceChar(s[b])) b = b + 1;
+    s32 e = n;
+    while (e > b && isSpaceChar(s[e - 1])) e = e - 1;
+    s32 m = e - b;
+    char[] out = new char[m];
+    s32 i = 0;
+    while (i < m) { out[i] = s[b + i]; i = i + 1; }
+    return out;
+}
+
+public char[] trimLeft(char[] s) {
+    s32 n = length(s);
+    s32 b = 0;
+    while (b < n && isSpaceChar(s[b])) b = b + 1;
+    s32 m = n - b;
+    char[] out = new char[m];
+    s32 i = 0;
+    while (i < m) { out[i] = s[b + i]; i = i + 1; }
+    return out;
+}
+
+public char[] trimRight(char[] s) {
+    s32 n = length(s);
+    s32 e = n;
+    while (e > 0 && isSpaceChar(s[e - 1])) e = e - 1;
+    char[] out = new char[e];
+    s32 i = 0;
+    while (i < e) { out[i] = s[i]; i = i + 1; }
+    return out;
+}
+
+/* 子串 [start, start+len)，越界自动夹取 */
+public char[] substring(char[] s, s32 start, s32 len) {
+    s32 n = length(s);
+    if (start < 0) start = 0;
+    if (start > n) start = n;
+    if (len < 0) len = 0;
+    if (start + len > n) len = n - start;
+    char[] out = new char[len];
+    s32 i = 0;
+    while (i < len) { out[i] = s[start + i]; i = i + 1; }
+    return out;
+}
+
+/* 重复 times 次（times<=0 或空串返回空数组） */
+public char[] repeat(char[] s, s32 times) {
+    s32 n = length(s);
+    s32 total = n * times;
+    if (times <= 0 || n == 0) total = 0;
+    char[] out = new char[total];
+    s32 t = 0;
+    while (t < times) {
+        s32 i = 0;
+        while (i < n) { out[t * n + i] = s[i]; i = i + 1; }
+        t = t + 1;
+    }
+    return out;
+}
+
+public char[] toUpperAll(char[] s) {
+    s32 n = length(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = toUpper(s[i]); i = i + 1; }
+    return out;
+}
+
+public char[] toLowerAll(char[] s) {
+    s32 n = length(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) { out[i] = toLower(s[i]); i = i + 1; }
+    return out;
+}
+
+public char[] replaceChar(char[] s, char oldc, char newc) {
+    s32 n = length(s);
+    char[] out = new char[n];
+    s32 i = 0;
+    while (i < n) {
+        out[i] = s[i] == oldc ? newc : s[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+/* 最后一次出现位置（空 needle 返回串长；找不到 -1） */
+public ssize lastIndexOf(char[] s, char[] needle) {
+    s32 n = length(s);
+    s32 m = length(needle);
+    if (m == 0) return n;
+    s32 i = n - m;
+    while (i >= 0) {
+        s32 k = 0;
+        while (k < m && s[i + k] == needle[k]) k = k + 1;
+        if (k == m) return i;
+        i = i - 1;
+    }
+    return -1;
+}
+
+/* 把 from 的全部非重叠出现替换为 to；from 为空返回副本 */
+public char[] replaceAll(char[] s, char[] pat, char[] to) {
+    s32 n = length(s);
+    s32 m = length(pat);
+    s32 t = length(to);
+    if (m == 0) return duplicate(s);
+    s32 hits = 0;
+    s32 i = 0;
+    while (i + m <= n) {
+        s32 k = 0;
+        while (k < m && s[i + k] == pat[k]) k = k + 1;
+        if (k == m) { hits = hits + 1; i = i + m; }
+        else i = i + 1;
+    }
+    s32 total = n + hits * (t - m);
+    char[] out = new char[total];
+    i = 0;
+    s32 o = 0;
+    while (i < n) {
+        s32 k = 0;
+        while (k < m && i + k < n && s[i + k] == pat[k]) k = k + 1;
+        if (k == m && i + m <= n) {
+            s32 j = 0;
+            while (j < t) { out[o] = to[j]; o = o + 1; j = j + 1; }
+            i = i + m;
+        } else {
+            out[o] = s[i];
+            o = o + 1;
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+/* 左侧补 pad 到 width（已够宽返回副本） */
+public char[] padLeft(char[] s, s32 width, char pad) {
+    s32 n = length(s);
+    s32 w = width;
+    if (w <= n) return duplicate(s);
+    char[] out = new char[w];
+    s32 padn = w - n;
+    s32 i = 0;
+    while (i < padn) { out[i] = pad; i = i + 1; }
+    s32 j = 0;
+    while (j < n) { out[padn + j] = s[j]; j = j + 1; }
+    return out;
+}
+
+/* 右侧补 pad 到 width（已够宽返回副本） */
+public char[] padRight(char[] s, s32 width, char pad) {
+    s32 n = length(s);
+    s32 w = width;
+    if (w <= n) return duplicate(s);
+    char[] out = new char[w];
+    s32 i = 0;
+    while (i < n) { out[i] = s[i]; i = i + 1; }
+    while (i < w) { out[i] = pad; i = i + 1; }
+    return out;
+}
+
+/* 居中：左右补 pad 到 width（已够宽返回副本；两侧差额 1 时**右侧**多补一个）
+ * 补充，与 padLeft / padRight 一致返回新建堆数组 */
+public char[] padCenter(char[] s, s32 width, char pad) {
+    s32 n = length(s);
+    s32 w = width;
+    if (w <= n) return duplicate(s);
+    char[] out = new char[w];
+    s32 total = w - n;
+    s32 left = total / 2;
+    s32 right = total - left;
+    s32 i = 0;
+    while (i < left) { out[i] = pad; i = i + 1; }
+    s32 j = 0;
+    while (j < n) { out[left + j] = s[j]; j = j + 1; }
+    i = 0;
+    while (i < right) { out[left + n + i] = pad; i = i + 1; }
+    return out;
+}
+
+/* 字符首次出现位置（找不到 -1） */
+public ssize indexOfChar(char[] s, char c) {
+    s32 n = length(s);
+    s32 i = 0;
+    while (i < n) {
+        if (s[i] == c) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+/* 字符最后出现位置（找不到 -1） */
+public ssize lastIndexOfChar(char[] s, char c) {
+    s32 n = length(s);
+    s32 i = n - 1;
+    while (i >= 0) {
+        if (s[i] == c) return i;
+        i = i - 1;
+    }
+    return -1;
+}
+
+/* 按分隔符切分的段数：空串 0 段，无分隔符 1 段（与 splitAt 一致） */
+public usize splitCount(char[] s, char sep) {
+    s32 n = length(s);
+    if (n == 0) return 0;
+    s32 cnt = 1;
+    s32 i = 0;
+    while (i < n) {
+        if (s[i] == sep) cnt = cnt + 1;
+        i = i + 1;
+    }
+    return cnt;
+}
+
+/* 第 idx 段（0 起）；越界返回空数组 */
+public char[] splitAt(char[] s, char sep, s32 idx) {
+    s32 n = length(s);
+    if (n == 0 || idx < 0) { s32 z = 0; return new char[z]; }
+    s32 seg = 0;
+    s32 start = 0;
+    s32 i = 0;
+    while (i <= n) {
+        if (i == n || s[i] == sep) {
+            if (seg == idx) {
+                s32 len = i - start;
+                char[] out = new char[len];
+                s32 k = 0;
+                while (k < len) { out[k] = s[start + k]; k = k + 1; }
+                return out;
+            }
+            seg = seg + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    s32 z = 0;
+    return new char[z];
+}
+
+/* 第一个分隔符之前的段（无分隔符 = 整串；空串 = 空数组） */
+public char[] splitFirst(char[] s, char sep) {
+    s32 at = indexOfChar(s, sep);
+    if (at < 0) return duplicate(s);
+    return substring(s, 0, at);
+}
+
+/* 最后一个分隔符之后的段（无分隔符 = 整串；空串 = 空数组） */
+public char[] splitLast(char[] s, char sep) {
+    s32 n = length(s);
+    s32 at = lastIndexOfChar(s, sep);
+    if (at < 0) return duplicate(s);
+    return substring(s, at + 1, n - at - 1);
+}
+
+/* ---- 补充：空判定 / 行处理 / 带起点查找 ---- */
+
+public bool isEmpty(char[] s) {
+    foreach (char c in s) { return false; }
+    return true;
+}
+
+/* 行数：按 '\n' 分隔；空串 0 行，末尾换行不多算一行 */
+public usize countLines(char[] s) {
+    s32 n = 0;
+    s32 lines = 0;
+    bool lastBreak = true;
+    foreach (char c in s) {
+        n = n + 1;
+        if (c == '\n') { lines = lines + 1; lastBreak = true; }
+        else lastBreak = false;
+    }
+    if (n > 0 && !lastBreak) lines = lines + 1;
+    return lines;
+}
+
+/* 空数组的**堆**版本：返回 `new char[0]` 会把 0 当编译期字面量 → 栈数组，
+ * 与本文件其它分支的堆数组混合后所有权判定失败；这里用运行时长度变量强制堆分配 */
+private char[] emptyHeap() {
+    s32 z = 0;
+    return new char[z];
+}
+
+/* 第 idx 行（0 起）的内容，去掉行尾 '\r'；越界返回 "" */
+public char[] lineAt(char[] s, s32 idx) {
+    if (idx < 0) return emptyHeap();
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    s32 line = 0;
+    s32 i = 0;
+    while (i < n) {
+        if (line == idx) {
+            s32 j = i;
+            while (j < n && s[j] != '\n') j = j + 1;
+            s32 len = j - i;
+            if (len > 0 && s[i + len - 1] == '\r') len = len - 1;
+            char[] out = new char[len];
+            s32 k = 0;
+            while (k < len) { out[k] = s[i + k]; k = k + 1; }
+            return out;
+        }
+        if (s[i] == '\n') line = line + 1;
+        i = i + 1;
+    }
+    return emptyHeap();
+}
+
+/* 从 from（含）开始查找子串，返回下标或 -1 */
+public ssize indexOfFrom(char[] s, char[] needle, ssize start) {
+    s32 sn = 0;
+    foreach (char c in s) { sn = sn + 1; }
+    s32 nn = 0;
+    foreach (char c in needle) { nn = nn + 1; }
+    if (nn == 0) return start <= sn ? start : -1;
+    if (start < 0) start = 0;
+    s32 i = start;
+    while (i + nn <= sn) {
+        s32 k = 0;
+        bool match = true;
+        while (k < nn) {
+            if (s[i + k] != needle[k]) { match = false; break; }
+            k = k + 1;
+        }
+        if (match) return i;
+        i = i + 1;
+    }
+    return -1;
+}

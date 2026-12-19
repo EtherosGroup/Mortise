@@ -1,0 +1,11 @@
+/* 同 order_final.mortise，基类先声明：两种顺序都必须 exit 1 */
+class Base {
+    final s32 f(s32 x) { return 2; }
+}
+class Sub extends Base {
+    s32 f(s64 x) { return 1; }
+}
+s32 main() {
+    Sub s = new Sub();
+    return s.f((s64)3);
+}

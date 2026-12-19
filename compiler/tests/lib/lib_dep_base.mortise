@@ -1,0 +1,6 @@
+/* 依赖清单回归的**底层库**（规范 15.4.4 的 `dep` 行 / 15.4.2 的传递解析）：
+ * 它自己不依赖别的库，被 lib_dep_user 使用 */
+package demo.lib;
+library namespace libbase;
+
+public s32 twice(s32 x) { return x * 2; }

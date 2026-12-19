@@ -1,0 +1,2 @@
+sema error: line 6 col 4: enum constant 'Bad' takes 2 associated value(s), 1 given
+semantic check failed: 1 error(s)

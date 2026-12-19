@@ -1,0 +1,6 @@
+sema error: line 5 col 0: cannot inherit from 'final' class 'Fin'
+sema error: line 7 col 0: class 'NotImpl' must implement inherited abstract method 'b' (or be declared 'abstract')
+sema error: line 9 col 14: interface 'Iface' cannot be instantiated
+sema error: line 10 col 12: abstract class 'Abs' cannot be instantiated (it has unimplemented abstract methods)
+sema error: line 11 col 12: enum 'Col' cannot be instantiated; use its constants ('Col.Name')
+semantic check failed: 5 error(s)

@@ -1,0 +1,76 @@
+/* mortise.data.jsondom：\" \\ \n \t \u4e2d 的反转义结果逐字节比对 */
+package demo.jsonescape;
+
+import mortise.data.jsondom::*;
+
+s32 lengthOf(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+bool eq(char[] a, char[] b) {
+    if (lengthOf(a) != lengthOf(b)) return false;
+    s32 i = 0;
+    while (i < lengthOf(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+s32 main() {
+    char[] doc = "{\"q\":\"\\\"\",\"bs\":\"\\\\\",\"sl\":\"\\/\",\"b\":\"\\b\",\"f\":\"\\f\",\"n\":\"\\n\",\"r\":\"\\r\",\"t\":\"\\t\",\"u4\":\"\\u4e2d\",\"u4b\":\"\\u4E2D\",\"ue9\":\"\\u00e9\",\"p\":\"\\uD83D\\uDE00\",\"z\":\"\\u0000\",\"a\\u0062\":1}";
+    JsonDoc d = jsonParse(doc);
+    if (!d.ok()) return 1;
+    if (d.countOf(0) != 14) return 2;
+
+    if (!eq(d.stringOf(d.child(0, "q")), "\"")) return 3;
+    if (!eq(d.stringOf(d.child(0, "bs")), "\\")) return 4;
+    if (!eq(d.stringOf(d.child(0, "sl")), "/")) return 5;
+    if (!eq(d.stringOf(d.child(0, "n")), "\n")) return 6;
+    if (!eq(d.stringOf(d.child(0, "r")), "\r")) return 7;
+    if (!eq(d.stringOf(d.child(0, "t")), "\t")) return 8;
+
+    char[] bb = new char[1];
+    bb[0] = (char)8;
+    if (!eq(d.stringOf(d.child(0, "b")), bb)) return 9;
+    char[] ff = new char[1];
+    ff[0] = (char)12;
+    if (!eq(d.stringOf(d.child(0, "f")), ff)) return 10;
+
+    char[] zhong = new char[3];
+    zhong[0] = (char)0xE4;
+    zhong[1] = (char)0xB8;
+    zhong[2] = (char)0xAD;
+    if (!eq(d.stringOf(d.child(0, "u4")), zhong)) return 11;
+    if (!eq(d.stringOf(d.child(0, "u4b")), zhong)) return 12;
+
+    char[] e9 = new char[2];
+    e9[0] = (char)0xC3;
+    e9[1] = (char)0xA9;
+    if (!eq(d.stringOf(d.child(0, "ue9")), e9)) return 13;
+
+    char[] emoji = new char[4];
+    emoji[0] = (char)0xF0;
+    emoji[1] = (char)0x9F;
+    emoji[2] = (char)0x98;
+    emoji[3] = (char)0x80;
+    if (!eq(d.stringOf(d.child(0, "p")), emoji)) return 14;
+
+    char[] nul = new char[1];
+    nul[0] = (char)0;
+    char[] zv = d.stringOf(d.child(0, "z"));
+    if (lengthOf(zv) != 1) return 15;
+    if (!eq(zv, nul)) return 16;
+
+    s32 ab = d.child(0, "ab");
+    if (ab < 0) return 17;
+    if (d.intOf(ab, -1) != 1) return 18;
+    if (!eq(d.keyOf(ab), "ab")) return 19;
+
+    s32 abc = d.child(0, "abc");
+    if (abc != -1) return 20;
+    if (d.child(0, "a") != -1) return 21;
+    return 0;
+}

@@ -1,0 +1,4 @@
+/* 文件名词干**只去掉结尾的 .mortise**（不在第一个点处截断）：本文件与 dupdot.b.mortise
+ * 的文件名里都有点，若按「第一个点」截断两者都会得到前缀 `dupdot` → 同名文件局部函数又会撞符号
+ * 正确行为：前缀分别是 `dupdot_a` / `dupdot_b`（其余字符换成 '_'） */
+s32 shared(s32 x) { return x + 2; }   /* dupdot_a 的版本：shared(1) = 3 */

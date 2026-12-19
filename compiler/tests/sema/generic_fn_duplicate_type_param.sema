@@ -1,0 +1,2 @@
+sema error: line 3 col 9: duplicate type parameter 'T' in function 'f'
+semantic check failed: 1 error(s)

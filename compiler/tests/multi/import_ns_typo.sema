@@ -1,0 +1,2 @@
+sema error: line 3 col 7: cannot resolve import 'demo.typoimprot' (no such namespace or member in this unit) (did you mean 'demo.typoimport'?)
+semantic check failed: 1 error(s)

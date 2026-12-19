@@ -1,0 +1,4 @@
+package e;
+interface I { s32 m(); }
+class C implements I { public C() { } private override I::m s32 m() { return 1; } }
+s32 main() { return 0; }

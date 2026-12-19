@@ -1,0 +1,24 @@
+/* 泛型**接口上界** + 接口继承链：`Box<T require A>` 用实现了 `D extends B extends A` 的类作实参，
+ * 上界校验必须沿接口链递归（sema.c 的 implements_interface → iface_extends）
+ * 此前该路径无夹具覆盖 */
+package doc.cg;
+
+interface A { s32 a(); }
+interface B extends A { s32 b(); }
+interface D extends B { s32 d(); }
+
+class C implements D {
+    public s32 v;
+    public C() { this.v = 2; }
+    public override A::a s32 a() { return this.v; }
+    public override B::b s32 b() { return this.v + 1; }
+    public override D::d s32 d() { return this.v + 2; }
+}
+
+class Box<T require A> {
+    public T v;
+    public Box(T x) { this.v = x; }
+    public s32 get() { return this.v.a(); }
+}
+
+s32 main(char** args) { C c = new C(); Box<C> b = new Box<C>(c); return b.get(); }   /* 2 */

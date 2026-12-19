@@ -1,0 +1,6 @@
+package demo.ifnewcopy;
+copy class C { public s32 v; public C(s32 x) { this.v = x; } }
+class F {
+    public C mk(bool b) { if (b) { return new C(1); } else { return new C(2); } }
+}
+s32 main(char** args) { F f = new F(); C z = f.mk(true); return z.v; }

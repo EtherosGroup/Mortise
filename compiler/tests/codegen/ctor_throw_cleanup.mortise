@@ -1,0 +1,25 @@
+/* 构造器抛出：对象块与**已构造**的拥有字段必须释放（不执行用户析构 —— 对象未构造完成）
+ * 已构造字段用析构计数验证；无字段/实参抛出/父构造器抛出/数组字段用 100k 轮验证不泄漏 */
+class E { public s32* c; public E(s32* p) { this.c = p; } }
+class A { public s32* c; public A(s32* p) { this.c = p; } ~A() { *this.c = *this.c + 1; } }
+s32* boom(s32* c) { throw new E(c); return c; }
+class WithField { public A a; public s32* c; public WithField(s32* p) { this.a = new A(p); this.c = p; throw new E(p); } }
+class NoField { public s32* c; public NoField(s32* p) { this.c = p; throw new E(p); } }
+class Parent { public Parent(s32* p) { throw new E(p); } }
+class Child extends Parent { public Child(s32* p) { super(p); } }
+class WithArr { public s32[] xs; public s32* c; public WithArr(s32* p, s32 n) { this.xs = new s32[n]; this.xs[0] = 1; this.c = p; throw new E(p); } }
+s32 main() {
+    s32* c = memory::alloc(4); *c = 0;
+    try { WithField x = new WithField(c); } catch (E e) { }
+    if (*c != 1) return 91;                     /* 已构造字段 a 析构一次 */
+    s32 i = 0;
+    while (i < 100000) {
+        try { NoField y = new NoField(c); } catch (E e2) { }          /* 对象块必须释放 */
+        try { Child z = new Child(c); } catch (E e3) { }              /* 父构造器抛出 */
+        try { WithArr w = new WithArr(c, 4); } catch (E e4) { }       /* 数组字段 */
+        try { WithField v = new WithField(boom(c)); } catch (E e5) { } /* 实参求值抛出 */
+        i = i + 1;
+    }
+    if (*c != 1) return 92;
+    return 0;
+}

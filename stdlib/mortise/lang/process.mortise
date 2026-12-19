@@ -1,0 +1,291 @@
+/*
+ * mortise.lang.process —— 宿主进程管理（实现扩展；规范未定义该库）
+ *
+ * 通道：sys::invoke 直接发 Linux x86_64 系统调用
+ * 子进程只做 chdir、dup2、setpgid、execve，失败 _exit(127)；子进程内不分配、不刷缓冲
+ * 参数块是 '\0' 分隔的 C 字符串序列（与 fs.listDir 输出同格式）；空块表示 argv 只有程序名
+ * 状态字是 wait4 原始值：exitCode = (st >> 8) & 255，termSig = st & 127
+ * 层级约定：0 成功，负值 -errno；子进程非零退出不算 API 失败
+ * 子进程各自单独成组（setpgid），超时按组杀，编译器子进程不会残留
+ */
+
+package mortise.lang;
+
+library namespace process;
+
+/* ---- 系统调用号与 errno（x86_64） ---- */
+
+private s32 NR_OPEN()   { return 2; }
+private s32 NR_CLOSE()  { return 3; }
+private s32 NR_DUP2()   { return 33; }
+private s32 NR_FORK()   { return 57; }
+private s32 NR_EXECVE() { return 59; }
+private s32 NR_EXIT()   { return 60; }
+private s32 NR_WAIT4()  { return 61; }
+private s32 NR_KILL()   { return 62; }
+private s32 NR_GETCWD() { return 79; }
+private s32 NR_CHDIR()  { return 80; }
+private s32 NR_SETPGID() { return 109; }
+private s32 NR_RT_SIGPROCMASK() { return 14; }
+
+private s32 EINTR() { return 4; }
+private s32 EINVAL() { return 22; }
+private s32 WNOHANG() { return 1; }
+private s32 SIGKILL() { return 9; }
+
+/* 复制路径并补 '\0'（返回堆数组，所有权交给调用方） */
+private char[] cpath(char[] path) {
+    s32 n = 0;
+    foreach (char c in path) { n = n + 1; }
+    char[] out = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { out[i] = path[i]; i = i + 1; }
+    out[n] = '\0';
+    return out;
+}
+
+/* 参数块里的字符串个数 */
+private s32 argCount(char[] argv) {
+    s32 n = 0;
+    foreach (char c in argv) { n = n + 1; }
+    if (n == 0) return 0;
+    s32 k = 0;
+    s32 i = 0;
+    while (i < n) {
+        if (argv[i] == '\0') k = k + 1;
+        i = i + 1;
+    }
+    if (argv[n - 1] != '\0') k = k + 1;
+    return k;
+}
+
+/* 数组容量 */
+private s32 capacity(char[] a) {
+    s32 n = 0;
+    foreach (char c in a) { n = n + 1; }
+    return n;
+}
+
+private s32 capacity32(s32[] a) {
+    s32 n = 0;
+    foreach (s32 v in a) { n = n + 1; }
+    return n;
+}
+
+/* ---- 状态字解码 ---- */
+
+/* 正常退出（未被信号终止） */
+public bool exited(s32 st) { return (st & 127) == 0; }
+
+/* 退出码；被信号终止时为 0 */
+public s32 exitCode(s32 st) { return (st >> 8) & 255; }
+
+/* 终止信号；正常退出时为 0 */
+public s32 termSig(s32 st) { return st & 127; }
+
+/* ---- 启动与回收 ---- */
+
+/* 启动子进程并重定向标准输入：inFd < 0 表示继承
+ * 其余语义与 spawn 相同 */
+public s32 spawnIo(char[] path, char[] argv, char[] cwd, s32 inFd, s32 outFd, s32 errFd) {
+    char[] prog = cpath(path);
+    char[] work = cpath(cwd);
+    s32 n = capacity(argv);
+    char[] blob = new char[n + 1];
+    s32 i = 0;
+    while (i < n) { blob[i] = argv[i]; i = i + 1; }
+    blob[n] = '\0';
+
+    /* argv[0] 是程序名（execve 约定），参数块从 argv[1] 起 */
+    s32 nargs = argCount(argv);
+    s64[1] emptyMask = new s64[1];
+    emptyMask[0] = 0;
+    char*[] av = new char*[nargs + 2];
+    av[0] = &prog[0];
+    s32 k = 0;
+    s32 off = 0;
+    while (k < nargs) {
+        av[k + 1] = &blob[off];
+        while (off < n && blob[off] != '\0') { off = off + 1; }
+        off = off + 1;
+        k = k + 1;
+    }
+    av[nargs + 1] = null;
+
+    /* 缓冲输出先落盘：子进程 exec 后父进程缓冲不再有写出机会 */
+    sys::flush();
+
+    s64 pid = (s64)sys::invoke(NR_FORK(), 0, 0, 0, 0, 0, 0);
+    if (pid == 0) {
+        if (inFd >= 0)
+            sys::invoke(NR_DUP2(), (u64)(s64)inFd, (u64)0, 0, 0, 0, 0);
+        if (capacity(cwd) > 0)
+            sys::invoke(NR_CHDIR(), (u64)&work[0], 0, 0, 0, 0, 0);
+        if (outFd >= 0)
+            sys::invoke(NR_DUP2(), (u64)(s64)outFd, (u64)1, 0, 0, 0, 0);
+        if (errFd >= 0)
+            sys::invoke(NR_DUP2(), (u64)(s64)errFd, (u64)2, 0, 0, 0, 0);
+        /* 清空信号掩码：父进程阻塞的信号跨 execve 继承 */
+        sys::invoke(NR_RT_SIGPROCMASK(), 2, (u64)&emptyMask[0], 0, 8, 0, 0);
+        sys::invoke(NR_SETPGID(), 0, 0, 0, 0, 0, 0);
+        sys::invoke(NR_EXECVE(), (u64)&prog[0], (u64)&av[0], 0, 0, 0, 0);
+        sys::invoke(NR_EXIT(), (u64)127, 0, 0, 0, 0, 0);
+    }
+    return (s32)pid;
+}
+
+/* 启动子进程：成功返回 pid（>0），失败返回负 errno
+ * argv 为 '\0' 分隔的参数块，不含程序名（由 path 充当 argv[0]）
+ * cwd 为空表示沿用当前目录；outFd / errFd 为负表示不重定向 */
+public s32 spawn(char[] path, char[] argv, char[] cwd, s32 outFd, s32 errFd) {
+    return spawnIo(path, argv, cwd, -1, outFd, errFd);
+}
+
+/* 阻塞回收：成功 0，失败负 errno；状态写入 status[0] */
+public s32 wait(s32 pid, s32[] status) {
+    if (status == null) return -EINVAL();
+    if (capacity32(status) < 1) return -EINVAL();
+    status[0] = 0;
+    while (true) {
+        s64 r = (s64)sys::invoke(NR_WAIT4(), (u64)(s64)pid, (u64)&status[0], 0, 0, 0, 0);
+        if (r > 0) return 0;
+        if (r == (s64)0 - (s64)EINTR()) continue;
+        return (s32)r;
+    }
+}
+
+/* 限时回收：0 已完成 / 1 超时（子进程组已被杀并回收）/ 负 errno */
+public s32 waitFor(s32 pid, s32 ms, s32[] status) {
+    if (status == null) return -EINVAL();
+    if (capacity32(status) < 1) return -EINVAL();
+    status[0] = 0;
+    s64 deadline = sys::timeMs() + (s64)ms;
+    while (true) {
+        s64 r = (s64)sys::invoke(NR_WAIT4(), (u64)(s64)pid, (u64)&status[0], (u64)(s64)WNOHANG(), 0, 0, 0);
+        if (r > 0) return 0;
+        if (r < 0) {
+            if (r == (s64)0 - (s64)EINTR()) continue;
+            return (s32)r;
+        }
+        if (ms <= 0 || sys::timeMs() >= deadline) {
+            sys::invoke(NR_KILL(), (u64)(s64)(0 - pid), (u64)(s64)SIGKILL(), 0, 0, 0, 0);
+            while (true) {
+                s64 w = (s64)sys::invoke(NR_WAIT4(), (u64)(s64)pid, (u64)&status[0], 0, 0, 0, 0);
+                if (w > 0) break;
+                if (w < 0 && w != (s64)0 - (s64)EINTR()) break;
+            }
+            return 1;
+        }
+        sys::sleepMs(1);
+    }
+}
+
+/* 非阻塞回收：0 仍在运行 / 1 已回收 / 负 errno
+ * 与 waitFor 的区别：没有超时，不杀进程组（调度器轮询用） */
+public s32 poll(s32 pid, s32[] status) {
+    if (status == null) return -EINVAL();
+    if (capacity32(status) < 1) return -EINVAL();
+    status[0] = 0;
+    while (true) {
+        s64 r = (s64)sys::invoke(NR_WAIT4(), (u64)(s64)pid, (u64)&status[0], (u64)(s64)WNOHANG(), 0, 0, 0);
+        if (r > 0) return 1;
+        if (r == 0) return 0;
+        if (r == (s64)0 - (s64)EINTR()) continue;
+        return (s32)r;
+    }
+}
+
+/* 发信号：0 成功，负 errno */
+public s32 kill(s32 pid, s32 sig) {
+    s64 r = (s64)sys::invoke(NR_KILL(), (u64)(s64)pid, (u64)(s64)sig, 0, 0, 0, 0);
+    return (s32)r;
+}
+
+/* 发给整个进程组（spawn 时各自成组） */
+public s32 killGroup(s32 pid, s32 sig) {
+    return kill(0 - pid, sig);
+}
+
+/* ---- 目录 ---- */
+
+/* 切换当前进程的工作目录 */
+public s32 chdir(char[] path) {
+    char[] p = cpath(path);
+    s64 r = (s64)sys::invoke(NR_CHDIR(), (u64)&p[0], 0, 0, 0, 0, 0);
+    return (s32)r;
+}
+
+/* 当前工作目录写入 out（补 '\0'）；返回字节数，失败负 errno */
+public s32 getcwd(char[] out) {
+    if (out == null) return -EINVAL();
+    s32 cap = capacity(out);
+    if (cap < 2) return -EINVAL();
+    s64 r = (s64)sys::invoke(NR_GETCWD(), (u64)&out[0], (u64)(s64)cap, 0, 0, 0, 0);
+    if (r < 0) return (s32)r;
+    s32 n = 0;
+    while (n < cap && out[n] != '\0') { n = n + 1; }
+    if (n < cap) out[n] = '\0';
+    return n;
+}
+
+/* ---- 高层封装 ---- */
+
+/* 启动并等待，stdio 继承父进程；返回 0 已完成 / 负 errno */
+public s32 run(char[] path, char[] argv, char[] cwd, s32[] status) {
+    s32 pid = spawn(path, argv, cwd, -1, -1);
+    if (pid < 0) return pid;
+    return wait(pid, status);
+}
+
+/* 与 runCaptured 相同，额外把 inPath 接到标准输入（空串表示继承） */
+public s32 runCapturedIn(char[] path, char[] argv, char[] cwd, s32 timeoutMs,
+                         char[] inPath, char[] outPath, char[] errPath, s32[] status) {
+    if (status == null) return -EINVAL();
+    char[] ip = cpath(inPath);
+    char[] op = cpath(outPath);
+    char[] ep = cpath(errPath);
+    s32 ifd = -1;
+    if (capacity(inPath) > 0) {
+        s64 r = (s64)sys::invoke(NR_OPEN(), (u64)&ip[0], 0, 0, 0, 0, 0);
+        if (r < 0) return (s32)r;
+        ifd = (s32)r;
+    }
+    s64 ofd = (s64)sys::invoke(NR_OPEN(), (u64)&op[0], (u64)577, (u64)438, 0, 0, 0);
+    if (ofd < 0) {
+        if (ifd >= 0) sys::invoke(NR_CLOSE(), (u64)(s64)ifd, 0, 0, 0, 0, 0);
+        return (s32)ofd;
+    }
+    s64 efd = (s64)sys::invoke(NR_OPEN(), (u64)&ep[0], (u64)577, (u64)438, 0, 0, 0);
+    if (efd < 0) {
+        if (ifd >= 0) sys::invoke(NR_CLOSE(), (u64)(s64)ifd, 0, 0, 0, 0, 0);
+        sys::invoke(NR_CLOSE(), (u64)ofd, 0, 0, 0, 0, 0);
+        return (s32)efd;
+    }
+    s32 pid = spawnIo(path, argv, cwd, ifd, (s32)ofd, (s32)efd);
+    if (ifd >= 0) sys::invoke(NR_CLOSE(), (u64)(s64)ifd, 0, 0, 0, 0, 0);
+    sys::invoke(NR_CLOSE(), (u64)ofd, 0, 0, 0, 0, 0);
+    sys::invoke(NR_CLOSE(), (u64)efd, 0, 0, 0, 0, 0);
+    if (pid < 0) return pid;
+    return waitFor(pid, timeoutMs, status);
+}
+
+/* stdout/stderr 重定向到 outPath / errPath 后启动并等待
+ * 返回 0 已完成 / 1 超时 / 负 errno（打开文件失败或 spawn 失败） */
+public s32 runCaptured(char[] path, char[] argv, char[] cwd, s32 timeoutMs,
+                       char[] outPath, char[] errPath, s32[] status) {
+    if (status == null) return -EINVAL();
+    char[] op = cpath(outPath);
+    char[] ep = cpath(errPath);
+    s64 ofd = (s64)sys::invoke(NR_OPEN(), (u64)&op[0], (u64)577, (u64)438, 0, 0, 0);
+    if (ofd < 0) return (s32)ofd;
+    s64 efd = (s64)sys::invoke(NR_OPEN(), (u64)&ep[0], (u64)577, (u64)438, 0, 0, 0);
+    if (efd < 0) {
+        sys::invoke(NR_CLOSE(), (u64)ofd, 0, 0, 0, 0, 0);
+        return (s32)efd;
+    }
+    s32 pid = spawn(path, argv, cwd, (s32)ofd, (s32)efd);
+    sys::invoke(NR_CLOSE(), (u64)ofd, 0, 0, 0, 0, 0);
+    sys::invoke(NR_CLOSE(), (u64)efd, 0, 0, 0, 0, 0);
+    if (pid < 0) return pid;
+    return waitFor(pid, timeoutMs, status);
+}

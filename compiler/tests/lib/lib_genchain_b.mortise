@@ -1,0 +1,10 @@
+/* 使用基库的 Holder<s32>（实例须由基库元数据提供，本库不重复生成） */
+package demo.lib;
+library namespace libgenb;
+
+import demo.lib.libgena::*;
+
+public s32 use_b() {
+    Holder<s32> h = new Holder<s32>(2);
+    return h.get() + use_a();
+}

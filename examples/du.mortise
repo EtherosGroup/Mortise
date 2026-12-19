@@ -1,0 +1,63 @@
+/*
+ * examples/du.mortise —— 递归统计目录下普通文件的个数与总字节数（类似 `du -s`）
+ *
+ * 用法：du <目录>
+ * 缺参数 exit 2；目录打不开 exit 1
+ * 演示：fs.listDirSorted 递归遍历、path.join 拼路径、fs.isDir / fs.size、
+ *       基础类型指针出参（`s64*` / `s32*`）累计、CharBuffer 拼行、io 输出
+ */
+package app.du;
+
+import mortise.lang.buffer::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+import mortise.io.path::*;
+import mortise.text.strings::*;
+
+/* 递归累计：total = 总字节数，files = 普通文件个数；超过 32 层或目录打不开返回 false */
+bool walkDir(char[] dir, s32 depth, s64* total, s32* files) {
+    if (depth > 32) return false;
+    char[] names = new char[8192];
+    s32 n = listDirSorted(dir, names, 512);
+    if (n < 0) return false;
+    bool ok = true;
+    s32 start = 0;
+    s32 k = 0;
+    while (k < n) {
+        s32 e = start;
+        while (e < 8192 && names[e] != '\0') e = e + 1;
+        char[] nm = substring(names, start, e - start);
+        char[] p = join(dir, nm);
+        if (isDir(p)) {
+            if (!walkDir(p, depth + 1, total, files)) ok = false;
+        } else {
+            ssize sz = size(p);
+            if (sz >= 0) {
+                *total = *total + (s64)sz;
+                *files = *files + 1;
+            }
+        }
+        start = e + 1;
+        k = k + 1;
+    }
+    return ok;
+}
+
+s32 main(char** args) {
+    if (args == null) return 2;
+    if (argsCount(args) < 2) return 2;
+    char[] dir = argCopy(args, 1);
+    s64 total = 0;
+    s32 files = 0;
+    if (!walkDir(dir, 0, &total, &files)) return 1;
+    CharBuffer b = new CharBuffer(48);
+    b.append("total ");
+    b.appendInt(files);
+    b.append(" files, ");
+    b.appendInt64(total);
+    b.append(" bytes");
+    char[] out = b.toArray();
+    println(out);
+    return 0;
+}

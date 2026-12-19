@@ -1,0 +1,74 @@
+/*
+ * examples/hexdump.mortise —— 十六进制转储文件（offset + hex + ASCII）
+ *
+ * 用法：hexdump <文件>
+ * 缺参数 exit 2；读不到文件 exit 1
+ * 输出格式：`00000000: 41424300ff0a          |ABC...|`
+ *   —— 8 位十六进制偏移 + ": " + 每字节两位十六进制（不足 16 字节补空格对齐）+ "  |" + ASCII + "|"
+ *      不可打印字节（不在 32..126）显示为 '.'
+ * 演示：fs.readFile 二进制数据、逐字节取 `(s32)c & 255`、CharBuffer 拼行、io 输出
+ */
+package example;
+
+import mortise.lang.buffer::*;
+import mortise.io.fs::*;
+import mortise.io.stdio::*;
+import mortise.lang.system::*;
+
+char hexDigit(s32 v) {
+    if (v < 10) return (char)(48 + v);
+    return (char)(87 + v);
+}
+
+bool printable(s32 b) {
+    return b >= 32 && b <= 126;
+}
+
+s32 main(char** argv) {
+    if (argsCount(argv) < 2) {
+        println("usage: hexdump <file>");
+        return 2;
+    }
+    char[] path = argCopy(argv, 1);
+    char[] data = readFile(path);
+    if (data == null) {
+        print("hexdump: cannot read ");
+        println(path);
+        return 1;
+    }
+    usize n = 0;
+    foreach (char c in data) { n = n + 1; }
+    s32 off = 0;
+    while (off < n) {
+        CharBuffer line = new CharBuffer(96);
+        s32 k = 7;
+        while (k >= 0) {
+            line.appendChar(hexDigit((off >> (k * 4)) & 15));
+            k = k - 1;
+        }
+        line.append(": ");
+        s32 j = 0;
+        while (j < 16) {
+            if (off + j < n) {
+                s32 b = (s32)data[off + j] & 255;
+                line.appendChar(hexDigit(b >> 4));
+                line.appendChar(hexDigit(b & 15));
+            } else {
+                line.append("  ");
+            }
+            j = j + 1;
+        }
+        line.append("  |");
+        j = 0;
+        while (j < 16 && off + j < n) {
+            s32 b = (s32)data[off + j] & 255;
+            if (printable(b)) line.appendChar((char)b);
+            else line.appendChar('.');
+            j = j + 1;
+        }
+        line.append("|");
+        println(line.toArray());
+        off = off + 16;
+    }
+    return 0;
+}

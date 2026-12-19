@@ -1,0 +1,1 @@
+tests/sema/inline_asm_errors.mortise: parse error: unexpected token in expression (line 2 col 28)

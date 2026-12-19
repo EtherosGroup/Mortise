@@ -1,0 +1,12 @@
+/* gen_stmt 里复制类型的**非 new 初始化**分支（从另一个复制类型值拷贝）：
+ * 本帧自建对象 + 写 drop 槽（复制类型无 drop 符号 → 写 0），再逐位拷贝（4762 一带）
+ * 并把复制类型对象**抛出** → 非拥有类抛出的那一支（4849）
+ * 既有复制类型用例多从 `new` 初始化（copy_from_new），跳过这条分支 */
+copy class Pt { public s32 v; public Pt(s32 x) { this.v = x; } }
+s32 main(char** args) {
+    Pt a = new Pt(7);
+    Pt b = a;
+    s32 t = 0;
+    try { throw b; } catch (...) { t = t + 1; }
+    return b.v + t;
+}

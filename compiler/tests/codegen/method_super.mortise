@@ -1,0 +1,11 @@
+class A { s32 v() { return 1; } }
+class B extends A {
+    s32 v() { return 2; }               /* override */
+    s32 parent_v() { return super.v(); } /* super：静态调用父类实现（不走虚表） */
+}
+/* 回归：`super.method()` 此前回退成 `call method`（未定义符号，链接失败），
+ * 且接收者没有码生（this 指针为垃圾）→ 现按父类实现静态调用 */
+s32 main(char** args) {
+    B b = new B();
+    return b.parent_v() * 10 + b.v();   /* 1*10 + 2 = 12（后者虚表分派到 B_v） */
+}

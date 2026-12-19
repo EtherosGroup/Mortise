@@ -1,0 +1,18 @@
+/* `switch` 里的 `continue` 属于**外层循环**（非 switch 的 break）：
+ * 实测曾被当成 break，循环体剩余语句照常执行 */
+s32 main() {
+    s32 a = 0;
+    s32 b = 0;
+    s32 i = 0;
+    while (i < 5) {
+        switch (i) {
+            case 1: i = i + 2; continue;
+            case 3: i = i + 1; continue;
+            default: break;
+        }
+        a = a + 1;
+        b = b + 1;
+        i = i + 1;
+    }
+    return a * 10 + b;               /* 正确 22（被误当 break 时 33） */
+}

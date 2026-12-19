@@ -1,0 +1,2 @@
+package demo.cs2;
+s32 add(int a, s32 b) { return a + b; }

@@ -1,0 +1,208 @@
+{
+  "name": "mortise-language",
+  "displayName": "Mortise",
+  "description": "Mortise 语言支持：语法高亮、编译器诊断、悬停与补全、代码片段、LSP 与 MCP 服务器",
+  "version": "0.2.0",
+  "publisher": "mortise",
+  "main": "./src/extension.js",
+  "engines": {
+    "vscode": "^1.70.0"
+  },
+  "activationEvents": [
+    "onLanguage:mortise",
+    "workspaceContains:**/*.mortise",
+    "workspaceContains:**/*.mor",
+    "onCommand:mortise.checkFile",
+    "onCommand:mortise.checkWorkspace",
+    "onCommand:mortise.showReferences",
+    "onCommand:mortise.showOutput",
+    "onCommand:mortise.copyMcpConfig",
+    "onCommand:mortise.restartLsp",
+    "onCommand:mortise.statusMenu"
+  ],
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "mortise",
+    "tenon",
+    "mcp"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "mortise",
+        "aliases": [
+          "Mortise",
+          "mortise"
+        ],
+        "extensions": [
+          ".mortise",
+          ".mor"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "mortise",
+        "scopeName": "source.mortise",
+        "path": "./syntaxes/mortise.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "mortise",
+        "path": "./snippets/mortise.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "mortise.checkFile",
+        "title": "Mortise: 用编译器检查当前文件"
+      },
+      {
+        "command": "mortise.checkWorkspace",
+        "title": "Mortise: 检查整个工作区"
+      },
+      {
+        "command": "mortise.showReferences",
+        "title": "Mortise: 显示引用"
+      },
+      {
+        "command": "mortise.showOutput",
+        "title": "Mortise: 打开输出通道"
+      },
+      {
+        "command": "mortise.copyMcpConfig",
+        "title": "Mortise: 复制 MCP 客户端配置"
+      },
+      {
+        "command": "mortise.restartLsp",
+        "title": "Mortise: 重启语言服务器"
+      },
+      {
+        "command": "mortise.statusMenu",
+        "title": "Mortise: 状态栏菜单"
+      }
+    ],
+    "configuration": {
+      "title": "Mortise",
+      "properties": {
+        "mortise.diagnostics.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "本地轻量语法规则诊断：跳转之后的不可达语句、括号不平衡（不依赖编译器）"
+        },
+        "mortise.diagnostics.severity": {
+          "type": "string",
+          "enum": [
+            "warning",
+            "error",
+            "off"
+          ],
+          "default": "warning",
+          "description": "诊断级别：warning / error / off（off 关闭）"
+        },
+        "mortise.diagnostics.compiler": {
+          "type": "boolean",
+          "default": true,
+          "description": "打开或保存时调用 mortisec check，编译器诊断显示为问题；未保存内容走同目录临时快照"
+        },
+        "mortise.diagnostics.compilerOnType": {
+          "type": "boolean",
+          "default": false,
+          "description": "输入时也运行编译器检查（默认仅打开与保存时）"
+        },
+        "mortise.compiler.path": {
+          "type": "string",
+          "default": "",
+          "description": "mortisec 可执行文件路径；查找顺序：PATH、<工作区>/compiler/build/mortisec（留空即自动查找）"
+        },
+        "mortise.compiler.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "传给 mortisec 的额外参数（如 --lib build/mylib.lib）"
+        },
+        "mortise.stdlib.path": {
+          "type": "string",
+          "default": "",
+          "description": "标准库目录（stdlib/mortise，分层布局）；查找顺序：$MORTISE_STDLIB、每个工作区根、mortisec 上两级、扩展目录上两级（留空即自动查找）"
+        },
+        "mortise.inlayHints.keywordNames": {
+          "type": "boolean",
+          "default": false,
+          "description": "关键字后就地显示中文名（行内提示）"
+        },
+        "mortise.inlayHints.parameterNames": {
+          "type": "boolean",
+          "default": false,
+          "description": "调用点每个实参前显示形参名（行内提示；需要编译器 --symbols-json）"
+        },
+        "mortise.inlayHints.referenceCounts": {
+          "type": "boolean",
+          "default": true,
+          "description": "声明（类/接口/枚举/函数/方法）签名**右侧**显示「N 处引用」（行内提示，不占单独一行）；关闭后回退代码镜头"
+        },
+        "mortise.formatting.lineWidth": {
+          "type": "number",
+          "default": 0,
+          "description": "格式化折行宽度：>0 时长实参列表按顶层逗号折行、长二元表达式在运算符前折行（LSP formatting.lineWidth 同义）；0 = 不折行"
+        },
+        "mortise.formatting.alignCaseValues": {
+          "type": "boolean",
+          "default": false,
+          "description": "格式化时同一 switch 内 case 标签的值右对齐成列（如 case   1: / case  10:；LSP formatting.alignCaseValues 同义）"
+        },
+        "mortise.lsp.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "启用内置 LSP 客户端（实验性）：由 src/lsp/server.js 提供诊断、悬停、补全、跳转、引用、重命名、格式化、代码操作、代码镜头、行内提示、类型层级、调用层级；切换后需重载窗口"
+        },
+        "mortise.lsp.trace": {
+          "type": "boolean",
+          "default": false,
+          "description": "LSP 客户端收到的通知方法名写入「Mortise」输出通道（调试用）"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "node tools/check-meta.mjs && node tools/check-grammar.mjs && node tools/check-extension.mjs && node tools/check-activate.mjs && node tools/check-stdlib-detect.mjs && node tools/check-workspacediag.mjs && node tools/check-workspaceflow.mjs && node tools/check-package.mjs && node tools/check-vsix.mjs && node tools/check-doc-numbers.mjs && node tools/check-mcp-docs.mjs && node tools/check-lsp-docs.mjs && node tools/check-lspconvert.mjs && node tools/check-lspwiring.mjs && node tools/check-lspclient.mjs && node tools/check-lsp.mjs && node tools/check-mcp.mjs",
+    "check:corpus": "node tools/check-grammar.mjs --corpus && node tools/check-extension.mjs --corpus && node tools/check-lsp-docs.mjs && node tools/check-lsp.mjs",
+    "check:engine": "node tools/check-with-vscode-engine.mjs",
+    "build": "python3 tools/build-vsix.py",
+    "lsp": "node src/lsp/server.js",
+    "check:lsp": "node tools/check-lsp.mjs",
+    "check:mcp": "node tools/check-mcp.mjs",
+    "mcp": "node src/mcp/server.mjs",
+    "check:lspclient": "node tools/check-lspclient.mjs",
+    "check:lspconvert": "node tools/check-lspconvert.mjs",
+    "check:lspwiring": "node tools/check-lspwiring.mjs",
+    "check:activate": "node tools/check-activate.mjs",
+    "check:package": "node tools/check-package.mjs",
+    "check:workspacediag": "node tools/check-workspacediag.mjs",
+    "check:workspaceflow": "node tools/check-workspaceflow.mjs",
+    "check:mcp-docs": "node tools/check-mcp-docs.mjs",
+    "check:grammar": "node tools/check-grammar.mjs",
+    "check:extension": "node tools/check-extension.mjs",
+    "check:lsp-docs": "node tools/check-lsp-docs.mjs",
+    "check:meta": "node tools/check-meta.mjs",
+    "check:doc-numbers": "node tools/check-doc-numbers.mjs",
+    "check:vsix": "node tools/check-vsix.mjs",
+    "check:stdlib": "node tools/check-stdlib-detect.mjs"
+  },
+  "bin": {
+    "mortise-lsp": "src/lsp/server.js",
+    "mortise-mcp": "src/mcp/server.mjs"
+  },
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#0f172a",
+    "theme": "dark"
+  },
+  "license": "Apache-2.0"
+}

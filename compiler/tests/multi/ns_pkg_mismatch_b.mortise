@@ -1,0 +1,3 @@
+package demo.beta;
+namespace shared;
+public s32 fb() { return 2; }
