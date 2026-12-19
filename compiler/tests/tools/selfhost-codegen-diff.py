@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""selfhost-codegen-diff.py —— 自持代码生成原型 --emit 逐字节对拍
+
+用法:
+  cd compiler
+  python3 tests/tools/selfhost-codegen-diff.py --list
+  python3 tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
+
+选项:
+  --list               列出支持夹具与 TODO 清单
+  --check              oracle 与 impl 逐字节比对
+  --impl PATH          自持原型可执行文件（默认 build/selfhost-codegen）
+  --only NAMES         逗号分隔的夹具名或组名 single / multi
+  --limit N            最多 N 个夹具
+  --verbose            逐夹具打印结果
+
+对照口径:
+  oracle = build/mortisec --emit --no-gc --no-opt --no-icf <src...>
+  impl   = <impl> 同参数
+  cwd = compiler 目录
+  单文件夹具 = tests/selfhost-codegen/*.mortise
+  多文件夹具 = tests/selfhost-codegen/*.files（每行一个相对 compiler 的源路径）
+  对照项 = stdout 字节 + stderr 字节 + 退出码
+  差异按行号报告首个差异、差异行数与两侧片段
+
+覆盖范围:
+  tests/selfhost-codegen 支持清单内的 s32/void 顶层函数原型夹具
+  其余语料与构造见 TODO 输出
+
+退出码:
+  0 全部一致
+  1 存在差异
+  2 用法或环境错误
+"""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+ROOT = HERE.parents[2]
+BIN = ROOT / "build" / "mortisec"
+FIXDIR = ROOT / "tests" / "selfhost-codegen"
+FLAGS = ["--emit", "--no-gc", "--no-opt", "--no-icf"]
+DEFAULT_IMPL = "build/selfhost-codegen"
+
+
+def die(message, code=2):
+    sys.stderr.write(message + "\n")
+    raise SystemExit(code)
+
+
+def count_files(pattern):
+    return len(list(ROOT.glob(pattern)))
+
+
+def load_cases():
+    cases = []
+    for p in sorted(FIXDIR.glob("*.mortise")):
+        cases.append(("single", p.stem, [p.relative_to(ROOT).as_posix()]))
+    for p in sorted(FIXDIR.glob("*.files")):
+        srcs = [ln.strip() for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if srcs:
+            cases.append(("multi", p.stem, srcs))
+    return cases
+
+
+def select_cases(cases, only, limit):
+    if only:
+        keys = [k.strip() for k in only.split(",") if k.strip()]
+        known = {"single", "multi"} | {c[1] for c in cases}
+        unknown = [k for k in keys if k not in known]
+        if unknown:
+            die("未知夹具或组: " + ", ".join(unknown))
+        cases = [c for c in cases if c[0] in keys or c[1] in keys]
+    if limit and limit > 0:
+        cases = cases[:limit]
+    return cases
+
+
+def resolve_exe(raw):
+    q = Path(raw)
+    candidates = [q] if q.is_absolute() else [Path.cwd() / q, ROOT / q]
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    return None
+
+
+def todo_lines():
+    lines = [
+        "TODO 语料:",
+        f"  tests/codegen/*.mortise ({count_files('tests/codegen/*.mortise')} 个；emit 全量语料)",
+        f"  tests/stdlib/*.files ({count_files('tests/stdlib/*.files')} 组；标准库多文件单元)",
+        f"  tests/multi/*.files ({count_files('tests/multi/*.files')} 组；多文件单元)",
+        f"  tests/lib/*.mortise ({count_files('tests/lib/*.mortise')} 个；库单元与 --lib 依赖)",
+        f"  tests/sema/*.mortise ({count_files('tests/sema/*.mortise')} 个；诊断语料)",
+        "TODO 构造:",
+        "  类、接口、抽象类、枚举、异常、try/catch/finally",
+        "  字符串与字符字面量、浮点、数组、指针与引用、类型转换",
+        "  控制流（if/while/for/foreach/switch）、赋值与复合赋值、bool 与比较、逻辑与/逻辑或、三目",
+        "  package/namespace/import、库单元（无 main）、泛型",
+        "  多输入同名词干哈希后缀、重复文件检查",
+        "  --stdlib/--lib 与 --gc/--opt/--icf 的行为实现",
+        "  运行时前导常量与 C 版 emit_runtime 规则同步",
+    ]
+    return lines
+
+
+def print_inventory(cases, full):
+    nsingle = sum(1 for c in cases if c[0] == "single")
+    nmulti = sum(1 for c in cases if c[0] == "multi")
+    print(f"支持夹具: {len(cases)}（single {nsingle} / multi {nmulti}）")
+    if full:
+        print("支持清单:")
+        for group, name, srcs in cases:
+            print(f"  {group}:{name}  {' '.join(srcs)}")
+    for line in todo_lines():
+        print(line)
+
+
+def run(exe, srcs):
+    p = subprocess.run(
+        [str(exe)] + FLAGS + srcs,
+        cwd=str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=120,
+    )
+    return p.returncode, p.stdout, p.stderr
+
+
+def diff_lines(a, b):
+    la = a.split(b"\n")
+    lb = b.split(b"\n")
+    out = []
+    for i in range(max(len(la), len(lb))):
+        x = la[i] if i < len(la) else b"<missing>"
+        y = lb[i] if i < len(lb) else b"<missing>"
+        if x != y:
+            out.append((i + 1, x, y))
+    return out
+
+
+def report_diff(group, name, rc1, out1, err1, rc2, out2, err2):
+    print(f"DIFF {group}:{name}")
+    dl = diff_lines(out1, out2)
+    if dl:
+        print(f"  stdout 首个差异行 {dl[0][0]} 差异行数 {len(dl)}")
+        for line, a, b in dl[:3]:
+            print(f"  L{line} oracle: {a[:160]!r}")
+            print(f"  L{line} impl  : {b[:160]!r}")
+    if rc1 != rc2:
+        print(f"  退出码 oracle={rc1} impl={rc2}")
+    if err1 != err2:
+        ed = diff_lines(err1, err2)
+        if ed:
+            print(f"  stderr 首个差异行 {ed[0][0]} 差异行数 {len(ed)}")
+        print(f"  stderr oracle: {err1[:160]!r}")
+        print(f"  stderr impl  : {err2[:160]!r}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--impl", default=DEFAULT_IMPL)
+    ap.add_argument("--only")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--verbose", action="store_true")
+    args = ap.parse_args()
+
+    cases = select_cases(load_cases(), args.only, args.limit)
+    if not cases:
+        die(f"夹具目录为空: {FIXDIR}")
+
+    if not args.check:
+        print_inventory(cases, full=True)
+        return 0
+
+    if not BIN.is_file():
+        die(f"找不到 oracle: {BIN}")
+    impl = resolve_exe(args.impl)
+    if impl is None:
+        die(f"找不到实现: {args.impl}")
+
+    print(f"oracle: {BIN}")
+    print(f"impl  : {impl}")
+    ok = diff = 0
+    for group, name, srcs in cases:
+        rc1, out1, err1 = run(BIN, srcs)
+        rc2, out2, err2 = run(impl, srcs)
+        if (rc1, out1, err1) == (rc2, out2, err2):
+            ok += 1
+            if args.verbose:
+                print(f"PASS {group}:{name}")
+            continue
+        diff += 1
+        if diff <= 20:
+            report_diff(group, name, rc1, out1, err1, rc2, out2, err2)
+    total = ok + diff
+    rate = (100.0 * ok / total) if total else 0.0
+    print(f"比对结果(codegen): 通过 {ok} / {total} 差异 {diff} 匹配率 {rate:.1f}%")
+    if diff <= 20:
+        for line in todo_lines():
+            print(line)
+    return 0 if diff == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

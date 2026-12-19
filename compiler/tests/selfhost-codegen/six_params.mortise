@@ -1,0 +1,2 @@
+s32 sum6(s32 a, s32 b, s32 c, s32 d, s32 e, s32 f) { return a + b + c + d + e + f; }
+s32 main() { return sum6(1, 2, 3, 4, 5, 6); }

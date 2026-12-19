@@ -1,0 +1,2161 @@
+/*
+ * selfhost/codegen.mortise —— --emit 代码生成原型
+ *
+ * 对照: mortisec --emit --no-gc --no-opt --no-icf <src...>
+ * 对拍: compiler/tests/tools/selfhost-codegen-diff.py --check --impl build/selfhost-codegen
+ * 覆盖子集: s32/void 顶层函数、s32 形参与局部变量、s32 整数字面量（含 0x/0b 写法）、
+ *           + - * / % & | ^ << >>、一元 - + ~、顶层函数调用
+ * 输入约束: 单文件或多文件（不同词干）；无 package/namespace；参数至多 6 个；main 返回 s32
+ * 选项: 接受 --emit --no-gc --no-opt --no-icf 与 --stdlib <dir>（忽略）；其余选项报错；GC/优化/ICF 未实现
+ * 输出结构: 固定运行时前导（1342 行，含 _start 与运行时实现）→ 源码顺序的顶层函数 → .data/.text 段尾
+ * 运行时前导: 取自 C 版固定输出文本，按 64 行分块嵌入 emitRuntimePrefix
+ * 未覆盖: 类、接口、枚举、异常、字符串、字符字面量、浮点、数组、控制流、赋值、bool 与比较、命名空间、库单元
+ * 解析错误与代码生成错误文本只服务原型调试，不参与逐字节对拍
+ */
+package selfhost;
+
+import mortise.io.fs::*;
+import mortise.lang.system::*;
+
+s32 kTkKwImplements() { return 15; }
+s32 kTkKwAnnotation() { return 18; }
+s32 kTkKwNamespace() { return 10; }
+s32 kTkKwInterface() { return 14; }
+s32 kTkKwTransform() { return 19; }
+s32 kTkKwIteration() { return 21; }
+s32 kTkKwConstruct() { return 22; }
+s32 kTkKwOverride() { return 16; }
+s32 kTkKwAbstract() { return 28; }
+s32 kTkKwContinue() { return 42; }
+s32 kTkKwInstance() { return 50; }
+s32 kTkKwPackage() { return 8; }
+s32 kTkKwExtends() { return 13; }
+s32 kTkKwPrivate() { return 26; }
+s32 kTkKwForeach() { return 37; }
+s32 kTkKwDefault() { return 40; }
+s32 kTkKwLibrary() { return 49; }
+s32 kTkKwImport() { return 9; }
+s32 kTkKwPublic() { return 25; }
+s32 kTkKwSwitch() { return 38; }
+s32 kTkKwReturn() { return 43; }
+s32 kTkKwClass() { return 11; }
+s32 kTkKwFinal() { return 27; }
+s32 kTkKwSuper() { return 29; }
+s32 kTkKwThrow() { return 30; }
+s32 kTkKwCatch() { return 32; }
+s32 kTkKwWhile() { return 36; }
+s32 kTkKwBreak() { return 41; }
+s32 kTkKwFalse() { return 46; }
+s32 kTkKwCopy() { return 12; }
+s32 kTkKwEnum() { return 17; }
+s32 kTkKwFrom() { return 20; }
+s32 kTkKwSelf() { return 24; }
+s32 kTkKwElse() { return 34; }
+s32 kTkKwCase() { return 39; }
+s32 kTkKwVoid() { return 44; }
+s32 kTkKwTrue() { return 45; }
+s32 kTkKwNull() { return 47; }
+s32 kTkKwThis() { return 48; }
+s32 kTkPunct() { return 2; }
+s32 kTkIdent() { return 3; }
+s32 kTkFloat() { return 5; }
+s32 kTkKwNew() { return 23; }
+s32 kTkKwTry() { return 31; }
+s32 kTkKwFor() { return 35; }
+s32 kTkChar() { return 6; }
+s32 kTkKwIf() { return 33; }
+s32 kTkEof() { return 0; }
+s32 kTkInt() { return 4; }
+s32 kTkStr() { return 7; }
+s32 kTkAt() { return 1; }
+s32 kOpAddAssign() { return 35; }
+s32 kOpSubAssign() { return 36; }
+s32 kOpMulAssign() { return 37; }
+s32 kOpDivAssign() { return 38; }
+s32 kOpModAssign() { return 39; }
+s32 kOpAndAssign() { return 40; }
+s32 kOpXorAssign() { return 42; }
+s32 kOpShlAssign() { return 43; }
+s32 kOpShrAssign() { return 44; }
+s32 kOpQuestion() { return 5; }
+s32 kOpEllipsis() { return 13; }
+s32 kOpOrAssign() { return 41; }
+s32 kOpPercent() { return 45; }
+s32 kOpLBrace() { return 6; }
+s32 kOpRBrace() { return 7; }
+s32 kOpLParen() { return 8; }
+s32 kOpRParen() { return 9; }
+s32 kOpLBrack() { return 10; }
+s32 kOpRBrack() { return 11; }
+s32 kOpDColon() { return 12; }
+s32 kOpAssign() { return 25; }
+s32 kOpComma() { return 2; }
+s32 kOpColon() { return 4; }
+s32 kOpCaret() { return 17; }
+s32 kOpTilde() { return 18; }
+s32 kOpMinus() { return 22; }
+s32 kOpSlash() { return 46; }
+s32 kOpNone() { return 0; }
+s32 kOpSemi() { return 1; }
+s32 kOpStar() { return 14; }
+s32 kOpPipe() { return 16; }
+s32 kOpPlus() { return 21; }
+s32 kOpDot() { return 3; }
+s32 kOpAmp() { return 15; }
+s32 kOpShl() { return 19; }
+s32 kOpShr() { return 20; }
+s32 kOpInc() { return 23; }
+s32 kOpDec() { return 24; }
+s32 kOpNeq() { return 27; }
+s32 kOpAnd() { return 32; }
+s32 kOpNot() { return 34; }
+s32 kOpEq() { return 26; }
+s32 kOpLt() { return 28; }
+s32 kOpGt() { return 29; }
+s32 kOpLe() { return 30; }
+s32 kOpGe() { return 31; }
+s32 kOpOr() { return 33; }
+
+s32 kLexUnterminatedString() { return 3; }
+s32 kLexUnterminatedChar() { return 2; }
+s32 kLexUnexpectedChar() { return 1; }
+s32 kLexIntOutOfRange() { return 4; }
+s32 kLexOk() { return 0; }
+
+/* ---------- 子集 AST 种类 ---------- */
+
+s32 kNFn() { return 1; }
+s32 kNBlock() { return 2; }
+s32 kNVarDecl() { return 3; }
+s32 kNReturn() { return 4; }
+s32 kNExprStmt() { return 5; }
+s32 kNParam() { return 6; }
+s32 kNIntLit() { return 7; }
+s32 kNIdent() { return 8; }
+s32 kNUnary() { return 9; }
+s32 kNBinary() { return 10; }
+s32 kNCall() { return 11; }
+
+/* ---------- 解析错误码 ---------- */
+
+s32 kErrOk() { return 0; }
+s32 kErrTypeName() { return 1; }
+s32 kErrParamType() { return 2; }
+s32 kErrExpectedIdent() { return 3; }
+s32 kErrExpectedPunct() { return 4; }
+s32 kErrUnsupportedTop() { return 5; }
+s32 kErrUnsupportedStmt() { return 6; }
+s32 kErrUnsupportedExpr() { return 7; }
+s32 kErrExpectedExpr() { return 8; }
+s32 kErrExpectedStmt() { return 9; }
+s32 kErrTooDeep() { return 10; }
+
+/* ---------- 代码生成错误码 ---------- */
+
+s32 kCgUndefinedFn() { return 1; }
+s32 kCgUndefinedVar() { return 2; }
+s32 kCgArgCount() { return 3; }
+s32 kCgTooManyParams() { return 4; }
+s32 kCgReturnShape() { return 5; }
+s32 kCgUnsupported() { return 6; }
+s32 kCgLiteralRange() { return 7; }
+s32 kCgTooManyArgs() { return 8; }
+
+/* ---------- 运算符表（与 C 版同一套优先级；逻辑与、逻辑或不在子集内） ---------- */
+
+bool isBinaryOpCode(s32 op) {
+    if (op == kOpPipe() || op == kOpCaret() || op == kOpAmp()) { return true; }
+    if (op == kOpEq() || op == kOpNeq() || op == kOpLt() || op == kOpGt() ||
+        op == kOpLe() || op == kOpGe()) { return true; }
+    if (op == kOpShl() || op == kOpShr()) { return true; }
+    if (op == kOpPlus() || op == kOpMinus() || op == kOpStar() ||
+        op == kOpSlash() || op == kOpPercent()) { return true; }
+    return false;
+}
+
+bool isUnaryOpCode(s32 op) {
+    if (op == kOpPlus() || op == kOpMinus()) { return true; }
+    if (op == kOpTilde() || op == kOpNot()) { return true; }
+    return false;
+}
+
+bool isAssignOpCode(s32 op) {
+    if (op == kOpAssign()) { return true; }
+    if (op == kOpAddAssign() || op == kOpSubAssign() || op == kOpMulAssign() ||
+        op == kOpDivAssign() || op == kOpModAssign() || op == kOpAndAssign() ||
+        op == kOpOrAssign() || op == kOpXorAssign() || op == kOpShlAssign() ||
+        op == kOpShrAssign()) { return true; }
+    return false;
+}
+
+s32 precOfOp(s32 op) {
+    if (op == kOpPipe()) { return 3; }
+    if (op == kOpCaret()) { return 4; }
+    if (op == kOpAmp()) { return 5; }
+    if (op == kOpEq() || op == kOpNeq()) { return 6; }
+    if (op == kOpLt() || op == kOpGt() || op == kOpLe() || op == kOpGe()) { return 7; }
+    if (op == kOpShl() || op == kOpShr()) { return 8; }
+    if (op == kOpPlus() || op == kOpMinus()) { return 9; }
+    if (op == kOpStar() || op == kOpSlash() || op == kOpPercent()) { return 10; }
+    return 0;
+}
+
+/* ---------- 字符分类 ---------- */
+
+bool isDigit(s32 c) { return c >= 48 && c <= 57; }
+
+bool isAlpha(s32 c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
+
+bool isHex(s32 c) { return isDigit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70); }
+
+bool isAlnum(s32 c) { return isAlpha(c) || isDigit(c); }
+
+/* 进制数字值，非数字返回 -1 */
+s32 digitVal(s32 c) {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    return -1;
+}
+
+/* ---------- 字符串工具 ---------- */
+
+/* 构造串一律 NUL 收尾 */
+s32 slen(char[] s) {
+    s32 i = 0;
+    while (s[i] != 0) { i = i + 1; }
+    return i;
+}
+
+/* 字面量长度，按数组长度计（字面量不带 NUL） */
+s32 litLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+char[] copyRange(char[] s, s32 at, s32 n) {
+    char[] d = new char[n + 1];
+    s32 i = 0;
+    while (i < n) {
+        d[i] = s[at + i];
+        i = i + 1;
+    }
+    d[n] = 0;
+    return d;
+}
+
+char[] copyStr(char[] s) {
+    s32 n = slen(s);
+    char[] d = new char[n + 1];
+    s32 i = 0;
+    while (i < n) {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    d[n] = 0;
+    return d;
+}
+
+bool strEq(char[] a, char[] b) {
+    s32 n = slen(a);
+    if (n != slen(b)) { return false; }
+    s32 i = 0;
+    while (i < n) {
+        if (a[i] != b[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+/* 保留字表按等长比较：字面量不带 NUL，长度用 litLen */
+bool nameIs(char[] s, s32 at, s32 n, char[] w) {
+    if (litLen(w) != n) { return false; }
+    s32 i = 0;
+    while (i < n) {
+        if (s[at + i] != w[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+/* ---------- 输出缓冲 ---------- */
+
+class Out {
+    public char[] d;
+    public s32 n;
+    public s32 cap;
+
+    public Out(s32 c) {
+        if (c < 16) { c = 16; }
+        this.cap = c;
+        this.d = new char[c];
+        this.n = 0;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        char[] nd = new char[nc];
+        s32 i = 0;
+        while (i < this.n) {
+            nd[i] = this.d[i];
+            i = i + 1;
+        }
+        this.d = nd;
+        this.cap = nc;
+    }
+
+    public void put(char c) {
+        if (this.n >= this.cap) { this.grow(); }
+        this.d[this.n] = c;
+        this.n = this.n + 1;
+    }
+
+    /* 字面量与静态文案：按数组长度全量写出 */
+    public void putLit(char[] s) {
+        foreach (char c in s) {
+            this.put(c);
+        }
+    }
+
+    /* 构造串：写到 NUL 之前 */
+    public void putStr(char[] s) {
+        s32 i = 0;
+        while (s[i] != 0) {
+            this.put(s[i]);
+            i = i + 1;
+        }
+    }
+
+    public void range(char[] s, s32 at, s32 n) {
+        s32 i = 0;
+        while (i < n) {
+            this.put(s[at + i]);
+            i = i + 1;
+        }
+    }
+
+    public void num(s32 v) {
+        if (v < 0) {
+            this.put('-');
+            v = 0 - v;
+        }
+        char[] t = new char[12];
+        s32 k = 0;
+        if (v == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (v > 0) {
+            t[k] = (char)((v % 10) + 48);
+            k = k + 1;
+            v = v / 10;
+        }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+
+    public void num64(s64 v) {
+        bool neg = false;
+        u64 u = (u64)v;
+        if (v < 0) {
+            neg = true;
+            u = (u64)0 - u;
+        }
+        char[] t = new char[24];
+        s32 k = 0;
+        if (u == 0) {
+            t[0] = '0';
+            k = 1;
+        }
+        while (u > 0) {
+            t[k] = (char)((s32)(u % 10) + 48);
+            k = k + 1;
+            u = u / 10;
+        }
+        if (neg) { this.put('-'); }
+        while (k > 0) {
+            k = k - 1;
+            this.put(t[k]);
+        }
+    }
+
+    /* printf("%g", v)：精度 6、去尾零、指数小于 -4 或大于为 6 用科学计数法 */
+    public void numF64(f64 v) {
+        if (v != v) {
+            this.putLit("nan");
+            return;
+        }
+        if (v == 0.0) {
+            this.put('0');
+            return;
+        }
+        if (v + v == v) {
+            if (v < 0.0) { this.put('-'); }
+            this.putLit("inf");
+            return;
+        }
+        bool neg = false;
+        f64 av = v;
+        if (av < 0.0) {
+            neg = true;
+            av = 0.0 - av;
+        }
+        s32 e10 = 0;
+        f64 t = av;
+        while (t >= 10.0) {
+            t = t / 10.0;
+            e10 = e10 + 1;
+        }
+        while (t < 1.0) {
+            t = t * 10.0;
+            e10 = e10 - 1;
+        }
+        s32 k = 5 - e10;
+        f64 p = 1.0;
+        s32 i = 0;
+        if (k >= 0) {
+            while (i < k) {
+                p = p * 10.0;
+                i = i + 1;
+            }
+            av = av * p;
+        } else {
+            while (i < 0 - k) {
+                p = p / 10.0;
+                i = i + 1;
+            }
+            av = av * p;
+        }
+        s64 q = (s64)(av + 0.5);
+        while (q >= 1000000) {
+            q = q / 10;
+            e10 = e10 + 1;
+        }
+        while (q < 100000) {
+            q = q * 10;
+            e10 = e10 - 1;
+        }
+        char[] ds = new char[8];
+        s32 j = 6;
+        s64 qq = q;
+        while (j > 0) {
+            j = j - 1;
+            ds[j] = (char)((s32)(qq % 10) + 48);
+            qq = qq / 10;
+        }
+        if (neg) { this.put('-'); }
+        if (e10 < -4 || e10 >= 6) {
+            this.put(ds[0]);
+            s32 last = 6;
+            while (last > 1 && ds[last - 1] == '0') { last = last - 1; }
+            if (last > 1) {
+                this.put('.');
+                s32 z = 1;
+                while (z < last) {
+                    this.put(ds[z]);
+                    z = z + 1;
+                }
+            }
+            this.put('e');
+            if (e10 >= 0) { this.put('+'); } else { this.put('-'); }
+            s32 ae = e10;
+            if (ae < 0) { ae = 0 - ae; }
+            if (ae < 10) { this.put('0'); }
+            this.num(ae);
+        } else {
+            if (e10 >= 0) {
+                s32 z = 0;
+                while (z <= e10) {
+                    this.put(ds[z]);
+                    z = z + 1;
+                }
+                s32 last = 6;
+                while (last > e10 + 1 && ds[last - 1] == '0') { last = last - 1; }
+                if (last > e10 + 1) {
+                    this.put('.');
+                    while (z < last) {
+                        this.put(ds[z]);
+                        z = z + 1;
+                    }
+                }
+            } else {
+                this.put('0');
+                this.put('.');
+                s32 z = 0 - e10 - 1;
+                while (z > 0) {
+                    this.put('0');
+                    z = z - 1;
+                }
+                s32 last = 6;
+                while (last > 1 && ds[last - 1] == '0') { last = last - 1; }
+                s32 w = 0;
+                while (w < last) {
+                    this.put(ds[w]);
+                    w = w + 1;
+                }
+            }
+        }
+    }
+
+    public char[] toStr() {
+        char[] r = new char[this.n + 1];
+        s32 i = 0;
+        while (i < this.n) {
+            r[i] = this.d[i];
+            i = i + 1;
+        }
+        r[this.n] = 0;
+        return r;
+    }
+}
+
+/* ---------- 节点序列 ---------- */
+class Seq {
+    public Node[] items;
+    public s32 n;
+    public s32 cap;
+
+    public Seq(s32 c) {
+        if (c < 1) { c = 1; }
+        this.items = new Node[c];
+        this.cap = c;
+        this.n = 0;
+    }
+
+    public void add(Node x) {
+        if (x == null) { return; }
+        if (this.n >= this.cap) {
+            s32 nc = this.cap + this.cap;
+            Node[] ni = new Node[nc];
+            s32 i = 0;
+            while (i < this.n) {
+                ni[i] = this.items[i];
+                i = i + 1;
+            }
+            this.items = ni;
+            this.cap = nc;
+        }
+        this.items[this.n] = x;
+        this.n = this.n + 1;
+    }
+}
+
+/* ---------- AST 类型 ---------- */
+
+
+/* ---------- 子集 AST 节点 ---------- */
+
+class Node {
+    public s32 kind;
+    public s32 op;
+    public s64 ival;
+    public char[] s1;
+    public char[] s2;
+    public char[] s3;
+    public Node a;
+    public Node b;
+    public Seq list;
+    public s32 line;
+    public s32 col;
+}
+
+class Parser {
+    public char[] stem;
+    public char[] src;
+    public s32 srcLen;
+
+    /* token 数组 */
+    public s32[] tk;
+    public s32[] tp;
+    public s32[] tl;
+    public s32[] tc;
+    public s32[] ts;
+    public s32[] tn;
+    public s32 ntok;
+
+    /* 解析状态 */
+    public s32 idx;
+    public s32 pendingGt;
+    public s32 depth;
+    public bool inIteration;
+    public bool err;
+    public s32 errCode;
+    public char[] errArg;
+    public s32 errLine;
+    public s32 errCol;
+    public s32 curLine;
+    public s32 curCol;
+    public char[] tmpNs;
+    public s32 castEnd;
+    public bool castStrong;
+
+    /* 词法状态 */
+    public s32 lexPos;
+    public s32 lexLine;
+    public s32 lexCol;
+    public bool lexErr;
+    public s32 lexCode;
+    public s32 lexErrLine;
+    public s32 lexErrCol;
+
+    public Parser(char[] s, s32 n) {
+        this.src = s;
+        this.srcLen = n;
+        s32 cap = n + 2;
+        this.tk = new s32[cap];
+        this.tp = new s32[cap];
+        this.tl = new s32[cap];
+        this.tc = new s32[cap];
+        this.ts = new s32[cap];
+        this.tn = new s32[cap];
+        this.ntok = 0;
+        this.idx = 0;
+        this.pendingGt = 0;
+        this.depth = 0;
+        this.inIteration = false;
+        this.err = false;
+        this.errCode = kErrOk();
+        this.errArg = null;
+        this.errLine = 0;
+        this.errCol = 0;
+        this.curLine = 0;
+        this.curCol = 0;
+        this.tmpNs = null;
+        this.castEnd = 0;
+        this.castStrong = false;
+        this.lexPos = 0;
+        this.lexLine = 1;
+        this.lexCol = 0;
+        this.lexErr = false;
+        this.lexCode = kLexOk();
+        this.lexErrLine = 0;
+        this.lexErrCol = 0;
+    }
+
+    /* ---------- 词法 ---------- */
+
+    public s32 peek(s32 off) {
+        s32 p = this.lexPos + off;
+        if (p >= this.srcLen) { return -1; }
+        return (s32)this.src[p];
+    }
+
+    public void advance() {
+        if (this.lexPos < this.srcLen) {
+            if (this.src[this.lexPos] == '\n') {
+                this.lexLine = this.lexLine + 1;
+                this.lexCol = 0;
+            } else {
+                this.lexCol = this.lexCol + 1;
+            }
+            this.lexPos = this.lexPos + 1;
+        }
+    }
+
+    public void lexFail(s32 k) {
+        if (this.lexErr) { return; }
+        this.lexErr = true;
+        this.lexCode = k;
+        this.lexErrLine = this.lexLine;
+        this.lexErrCol = this.lexCol;
+    }
+
+    public void emit(s32 kind, s32 op, s32 start, s32 len, s32 line, s32 col) {
+        s32 i = this.ntok;
+        this.tk[i] = kind;
+        this.tp[i] = op;
+        this.ts[i] = start;
+        this.tn[i] = len;
+        this.tl[i] = line;
+        this.tc[i] = col;
+        this.ntok = i + 1;
+    }
+
+    public void skipWs() {
+        while (true) {
+            s32 c = this.peek(0);
+            if (c < 0) { return; }
+            if (c == 32 || c == 9 || c == 13 || c == 10) {
+                this.advance();
+                continue;
+            }
+            if (c == 47 && (this.peek(1) == 47 || this.peek(1) == 42)) {
+                if (this.peek(1) == 47) {
+                    while (this.peek(0) >= 0 && this.peek(0) != 10) {
+                        this.advance();
+                    }
+                } else {
+                    this.advance();
+                    this.advance();
+                    s32 prev = 0;
+                    while (this.peek(0) >= 0) {
+                        s32 cc = this.peek(0);
+                        if (prev == 42 && cc == 47) {
+                            this.advance();
+                            break;
+                        }
+                        prev = cc;
+                        this.advance();
+                    }
+                }
+                continue;
+            }
+            return;
+        }
+    }
+
+    /* 40 个保留字；7 个上下文关键字不进表 */
+
+    public void identTok(s32 l, s32 c) {
+        s32 start = this.lexPos;
+        while (isAlnum(this.peek(0)) || this.peek(0) == 95) {
+            this.advance();
+        }
+        s32 n = this.lexPos - start;
+        s32 k = this.keywordKind(start, n);
+        this.emit(k, kOpNone(), start, n, l, c);
+    }
+
+    public void numTok(s32 l, s32 c) {
+        s32 start = this.lexPos;
+        bool f = false;
+        s32 p1 = this.peek(1);
+        if (this.peek(0) == 48 && (p1 == 120 || p1 == 88 || p1 == 98 || p1 == 66)) {
+            this.advance();
+            this.advance();
+            while (isHex(this.peek(0)) || this.peek(0) == 95) {
+                this.advance();
+            }
+        } else {
+            while (isDigit(this.peek(0)) || this.peek(0) == 95) {
+                this.advance();
+            }
+            if (this.peek(0) == 46 && isDigit(this.peek(1))) {
+                f = true;
+                this.advance();
+                while (isDigit(this.peek(0)) || this.peek(0) == 95) {
+                    this.advance();
+                }
+            }
+            if (this.peek(0) == 101 || this.peek(0) == 69) {
+                f = true;
+                this.advance();
+                if (this.peek(0) == 43 || this.peek(0) == 45) {
+                    this.advance();
+                }
+                while (isDigit(this.peek(0))) {
+                    this.advance();
+                }
+            }
+        }
+        s32 n = this.lexPos - start;
+        if (!f) { this.checkRange(start, n); }
+        if (f) {
+            this.emit(kTkFloat(), kOpNone(), start, n, l, c);
+        } else {
+            this.emit(kTkInt(), kOpNone(), start, n, l, c);
+        }
+    }
+
+    public void checkRange(s32 start, s32 n) {
+        s32 at = start;
+        s32 base = 10;
+        if (n >= 2 && this.src[start] == 48) {
+            s32 x = (s32)this.src[start + 1];
+            if (x == 120 || x == 88) {
+                base = 16;
+                at = start + 2;
+            } else if (x == 98 || x == 66) {
+                base = 2;
+                at = start + 2;
+            }
+        }
+        u64 v = 0;
+        u64 ub = (u64)base;
+        u64 maxv = (u64)0 - 1;
+        bool ov = false;
+        while (at < start + n) {
+            s32 d = digitVal((s32)this.src[at]);
+            if (d < 0 || d >= base) { break; }
+            if (v > (maxv - (u64)d) / ub) {
+                ov = true;
+                break;
+            }
+            v = v * ub + (u64)d;
+            at = at + 1;
+        }
+        if (ov) { this.lexFail(kLexIntOutOfRange()); }
+    }
+
+    public void escape() {
+        s32 c = this.peek(0);
+        if (c < 0) { return; }
+        this.advance();
+        if (c == 120) {
+            if (isHex(this.peek(0))) { this.advance(); }
+            if (isHex(this.peek(0))) { this.advance(); }
+        }
+    }
+
+    public void charTok(s32 l, s32 c) {
+        s32 start = this.lexPos;
+        this.advance();
+        s32 p = this.peek(0);
+        if (p == 92) {
+            this.advance();
+            this.escape();
+        } else if (p == 39) {
+            /* 空字符字面量 */
+        } else if (p >= 0) {
+            this.advance();
+        }
+        if (this.peek(0) == 39) {
+            this.advance();
+        } else {
+            this.lexFail(kLexUnterminatedChar());
+        }
+        s32 n = this.lexPos - start;
+        this.emit(kTkChar(), kOpNone(), start, n, l, c);
+    }
+
+    public void strTok(s32 l, s32 c) {
+        s32 start = this.lexPos;
+        this.advance();
+        while (true) {
+            s32 ch = this.peek(0);
+            if (ch < 0 || ch == 10) {
+                this.lexFail(kLexUnterminatedString());
+                break;
+            }
+            if (ch == 92) {
+                this.advance();
+                this.escape();
+                continue;
+            }
+            this.advance();
+            if (ch == 34) { break; }
+        }
+        s32 n = this.lexPos - start;
+        this.emit(kTkStr(), kOpNone(), start, n, l, c);
+    }
+
+    public void one(s32 l, s32 c, s32 n, s32 op) {
+        s32 start = this.lexPos;
+        s32 i = 0;
+        while (i < n) {
+            this.advance();
+            i = i + 1;
+        }
+        this.emit(kTkPunct(), op, start, n, l, c);
+    }
+
+    public void punctTok(s32 l, s32 col, s32 c) {
+        if (c == 59) { this.one(l, col, 1, kOpSemi()); return; }
+        if (c == 44) { this.one(l, col, 1, kOpComma()); return; }
+        if (c == 123) { this.one(l, col, 1, kOpLBrace()); return; }
+        if (c == 125) { this.one(l, col, 1, kOpRBrace()); return; }
+        if (c == 40) { this.one(l, col, 1, kOpLParen()); return; }
+        if (c == 41) { this.one(l, col, 1, kOpRParen()); return; }
+        if (c == 91) { this.one(l, col, 1, kOpLBrack()); return; }
+        if (c == 93) { this.one(l, col, 1, kOpRBrack()); return; }
+        if (c == 63) { this.one(l, col, 1, kOpQuestion()); return; }
+        if (c == 126) { this.one(l, col, 1, kOpTilde()); return; }
+        if (c == 64) {
+            s32 start = this.lexPos;
+            this.advance();
+            this.emit(kTkAt(), kOpNone(), start, 1, l, col);
+            return;
+        }
+        s32 d = this.peek(1);
+        s32 n = 1;
+        s32 op = kOpNone();
+        if (c == 58) {
+            if (d == 58) { n = 2; op = kOpDColon(); } else { op = kOpColon(); }
+        } else if (c == 46) {
+            if (d == 46 && this.peek(2) == 46) { n = 3; op = kOpEllipsis(); } else { op = kOpDot(); }
+        } else if (c == 42) {
+            if (d == 61) { n = 2; op = kOpMulAssign(); } else { op = kOpStar(); }
+        } else if (c == 38) {
+            if (d == 38) { n = 2; op = kOpAnd(); } else if (d == 61) { n = 2; op = kOpAndAssign(); } else { op = kOpAmp(); }
+        } else if (c == 124) {
+            if (d == 124) { n = 2; op = kOpOr(); } else if (d == 61) { n = 2; op = kOpOrAssign(); } else { op = kOpPipe(); }
+        } else if (c == 94) {
+            if (d == 61) { n = 2; op = kOpXorAssign(); } else { op = kOpCaret(); }
+        } else if (c == 43) {
+            if (d == 43) { n = 2; op = kOpInc(); } else if (d == 61) { n = 2; op = kOpAddAssign(); } else { op = kOpPlus(); }
+        } else if (c == 45) {
+            if (d == 45) { n = 2; op = kOpDec(); } else if (d == 61) { n = 2; op = kOpSubAssign(); } else { op = kOpMinus(); }
+        } else if (c == 47) {
+            if (d == 61) { n = 2; op = kOpDivAssign(); } else { op = kOpSlash(); }
+        } else if (c == 61) {
+            if (d == 61) { n = 2; op = kOpEq(); } else { op = kOpAssign(); }
+        } else if (c == 33) {
+            if (d == 61) { n = 2; op = kOpNeq(); } else { op = kOpNot(); }
+        } else if (c == 60) {
+            if (d == 60) {
+                n = 2;
+                op = kOpShl();
+                if (this.peek(2) == 61) { n = 3; op = kOpShlAssign(); }
+            } else if (d == 61) { n = 2; op = kOpLe(); } else { op = kOpLt(); }
+        } else if (c == 62) {
+            if (d == 62) {
+                n = 2;
+                op = kOpShr();
+                if (this.peek(2) == 61) { n = 3; op = kOpShrAssign(); }
+            } else if (d == 61) { n = 2; op = kOpGe(); } else { op = kOpGt(); }
+        } else if (c == 37) {
+            if (d == 61) { n = 2; op = kOpModAssign(); } else { op = kOpPercent(); }
+        } else {
+            this.lexFail(kLexUnexpectedChar());
+            this.advance();
+            this.emit(kTkPunct(), kOpNone(), this.lexPos, 0, l, col);
+            return;
+        }
+        this.one(l, col, n, op);
+    }
+
+    public void nextToken() {
+        this.skipWs();
+        s32 ln = this.lexLine;
+        s32 cl = this.lexCol;
+        s32 c = this.peek(0);
+        if (c < 0) {
+            this.emit(kTkEof(), kOpNone(), this.lexPos, 0, ln, cl);
+            return;
+        }
+        if (isAlpha(c) || c == 95) {
+            this.identTok(ln, cl);
+            return;
+        }
+        if (isDigit(c)) {
+            this.numTok(ln, cl);
+            return;
+        }
+        if (c == 39) {
+            this.charTok(ln, cl);
+            return;
+        }
+        if (c == 34) {
+            this.strTok(ln, cl);
+            return;
+        }
+        this.punctTok(ln, cl, c);
+    }
+
+    public void lexAll() {
+        while (true) {
+            this.nextToken();
+            if (this.ntok > 0 && this.tk[this.ntok - 1] == kTkEof()) { return; }
+        }
+    }
+
+    /* ---------- 保留字分派 ---------- */
+
+    public s32 keywordKind(s32 at, s32 n) {
+        if (nameIs(this.src, at, n, "package")) { return kTkKwPackage(); }
+        if (nameIs(this.src, at, n, "import")) { return kTkKwImport(); }
+        if (nameIs(this.src, at, n, "namespace")) { return kTkKwNamespace(); }
+        if (nameIs(this.src, at, n, "class")) { return kTkKwClass(); }
+        if (nameIs(this.src, at, n, "copy")) { return kTkKwCopy(); }
+        if (nameIs(this.src, at, n, "extends")) { return kTkKwExtends(); }
+        if (nameIs(this.src, at, n, "interface")) { return kTkKwInterface(); }
+        if (nameIs(this.src, at, n, "implements")) { return kTkKwImplements(); }
+        if (nameIs(this.src, at, n, "override")) { return kTkKwOverride(); }
+        if (nameIs(this.src, at, n, "enum")) { return kTkKwEnum(); }
+        if (nameIs(this.src, at, n, "annotation")) { return kTkKwAnnotation(); }
+        if (nameIs(this.src, at, n, "construct")) { return kTkKwConstruct(); }
+        if (nameIs(this.src, at, n, "new")) { return kTkKwNew(); }
+        if (nameIs(this.src, at, n, "self")) { return kTkKwSelf(); }
+        if (nameIs(this.src, at, n, "public")) { return kTkKwPublic(); }
+        if (nameIs(this.src, at, n, "private")) { return kTkKwPrivate(); }
+        if (nameIs(this.src, at, n, "final")) { return kTkKwFinal(); }
+        if (nameIs(this.src, at, n, "abstract")) { return kTkKwAbstract(); }
+        if (nameIs(this.src, at, n, "super")) { return kTkKwSuper(); }
+        if (nameIs(this.src, at, n, "throw")) { return kTkKwThrow(); }
+        if (nameIs(this.src, at, n, "try")) { return kTkKwTry(); }
+        if (nameIs(this.src, at, n, "catch")) { return kTkKwCatch(); }
+        if (nameIs(this.src, at, n, "if")) { return kTkKwIf(); }
+        if (nameIs(this.src, at, n, "else")) { return kTkKwElse(); }
+        if (nameIs(this.src, at, n, "for")) { return kTkKwFor(); }
+        if (nameIs(this.src, at, n, "while")) { return kTkKwWhile(); }
+        if (nameIs(this.src, at, n, "foreach")) { return kTkKwForeach(); }
+        if (nameIs(this.src, at, n, "switch")) { return kTkKwSwitch(); }
+        if (nameIs(this.src, at, n, "case")) { return kTkKwCase(); }
+        if (nameIs(this.src, at, n, "default")) { return kTkKwDefault(); }
+        if (nameIs(this.src, at, n, "break")) { return kTkKwBreak(); }
+        if (nameIs(this.src, at, n, "continue")) { return kTkKwContinue(); }
+        if (nameIs(this.src, at, n, "return")) { return kTkKwReturn(); }
+        if (nameIs(this.src, at, n, "void")) { return kTkKwVoid(); }
+        if (nameIs(this.src, at, n, "true")) { return kTkKwTrue(); }
+        if (nameIs(this.src, at, n, "false")) { return kTkKwFalse(); }
+        if (nameIs(this.src, at, n, "null")) { return kTkKwNull(); }
+        if (nameIs(this.src, at, n, "this")) { return kTkKwThis(); }
+        if (nameIs(this.src, at, n, "library")) { return kTkKwLibrary(); }
+        if (nameIs(this.src, at, n, "instance")) { return kTkKwInstance(); }
+        return kTkIdent();
+    }
+
+    /* ---------- token 访问 ---------- */
+
+    public s32 rawKind(s32 off) {
+        s32 i = this.idx + off;
+        if (i < 0 || i >= this.ntok) { return -1; }
+        return this.tk[i];
+    }
+
+    public s32 rawOp(s32 off) {
+        s32 i = this.idx + off;
+        if (i < 0 || i >= this.ntok) { return -1; }
+        return this.tp[i];
+    }
+
+    public s32 curTok() {
+        s32 i = this.idx;
+        if (i < 0 || i >= this.ntok) { return -1; }
+        this.curLine = this.tl[i];
+        this.curCol = this.tc[i];
+        return i;
+    }
+
+    public bool kindIs(s32 off, s32 k) {
+        return this.rawKind(off) == k;
+    }
+
+    public bool punctIs(s32 off, s32 op) {
+        if (this.rawKind(off) != kTkPunct()) { return false; }
+        return this.rawOp(off) == op;
+    }
+
+    public bool textIs(s32 i, char[] name) {
+        if (i < 0) { return litLen(name) == 0; }
+        s32 n = this.tn[i];
+        if (litLen(name) != n) { return false; }
+        s32 at = this.ts[i];
+        s32 k = 0;
+        while (k < n) {
+            if (this.src[at + k] != name[k]) { return false; }
+            k = k + 1;
+        }
+        return true;
+    }
+
+    public bool tokIs(s32 off, char[] name) {
+        return this.textIs(this.idx + off, name);
+    }
+
+    public void adv() {
+        if (this.idx < this.ntok) { this.idx = this.idx + 1; }
+    }
+
+    public char[] tokenText(s32 i) {
+        if (i < 0) { return copyRange(this.src, 0, 0); }
+        return copyRange(this.src, this.ts[i], this.tn[i]);
+    }
+
+    public bool pathSegOk(s32 off) {
+        s32 k = this.rawKind(off);
+        if (k < 0) { return false; }
+        if (k == kTkIdent()) { return true; }
+        return k > kTkKwPackage() && k <= kTkKwThis();
+    }
+
+    public s32 expectIdent() {
+        s32 t = this.curTok();
+        if (t < 0 || this.tk[t] != kTkIdent()) {
+            this.setErr(kErrExpectedIdent());
+            return -1;
+        }
+        this.adv();
+        return t;
+    }
+
+    public bool expectPunct(s32 op) {
+        s32 t = this.curTok();
+        if (t < 0 || this.tk[t] != kTkPunct() || this.tp[t] != op) {
+            this.setErr(kErrExpectedPunct());
+            return false;
+        }
+        this.adv();
+        return true;
+    }
+
+    public void setErr(s32 code) {
+        if (this.err) { return; }
+        this.err = true;
+        this.errCode = code;
+        this.errArg = null;
+        this.errLine = this.curLine;
+        this.errCol = this.curCol;
+    }
+
+    public void setErrArg(s32 code, char[] arg) {
+        if (this.err) { return; }
+        this.err = true;
+        this.errCode = code;
+        this.errArg = copyStr(arg);
+        this.errLine = this.curLine;
+        this.errCol = this.curCol;
+    }
+    public Seq one(Node x) {
+        Seq s = new Seq(1);
+        s.add(x);
+        return s;
+    }
+
+    public bool eqLit(char[] s, char[] w) {
+        s32 n = slen(s);
+        if (litLen(w) != n) { return false; }
+        s32 i = 0;
+        while (i < n) {
+            if (s[i] != w[i]) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    /* ---------- 子集解析 ---------- */
+
+    public Node mk(s32 kind) {
+        Node n = new Node();
+        n.kind = kind;
+        n.op = kOpNone();
+        n.ival = 0;
+        n.line = this.curLine;
+        n.col = this.curCol;
+        return n;
+    }
+
+    public bool atTypeStart() {
+        s32 t = this.curTok();
+        if (t < 0) { return false; }
+        if (this.tk[t] == kTkKwVoid()) { return true; }
+        return this.tk[t] == kTkIdent() && this.textIs(t, "s32");
+    }
+
+    public char[] parseTypeName() {
+        s32 t = this.curTok();
+        if (t < 0) { this.setErr(kErrTypeName()); return null; }
+        if (this.tk[t] == kTkKwVoid()) {
+            this.adv();
+            return "void";
+        }
+        if (this.tk[t] == kTkIdent()) {
+            if (this.textIs(t, "s32")) {
+                this.adv();
+                return "s32";
+            }
+            this.setErrArg(kErrTypeName(), this.tokenText(t));
+            return null;
+        }
+        this.setErr(kErrTypeName());
+        return null;
+    }
+
+    public bool looksLikeS32Decl() {
+        s32 t = this.curTok();
+        if (t < 0 || this.tk[t] != kTkIdent()) { return false; }
+        return this.textIs(t, "s32") && this.rawKind(1) == kTkIdent();
+    }
+
+    public bool parseFile(Seq& out) {
+        while (true) {
+            s32 t = this.curTok();
+            if (t < 0 || this.tk[t] == kTkEof() || this.err) { break; }
+            Node f = this.parseTopFunc();
+            if (f == null || this.err) { return false; }
+            out.add(f);
+        }
+        return !this.err;
+    }
+
+    public Node parseTopFunc() {
+        this.curTok();
+        if (!this.atTypeStart()) {
+            this.setErr(kErrUnsupportedTop());
+            return null;
+        }
+        Node f = this.mk(kNFn());
+        f.s3 = copyStr(this.stem);
+        f.s2 = this.parseTypeName();
+        if (f.s2 == null) { return null; }
+        s32 nt = this.expectIdent();
+        if (nt < 0) { return null; }
+        f.s1 = this.tokenText(nt);
+        f.list = this.parseParams();
+        if (f.list == null) { return null; }
+        f.a = this.parseBlock();
+        if (f.a == null) { return null; }
+        return f;
+    }
+
+    public Seq parseParams() {
+        if (!this.expectPunct(kOpLParen())) { return null; }
+        Seq ps = new Seq(4);
+        bool empty = this.punctIs(0, kOpRParen());
+        if (empty) {
+            this.adv();
+        } else {
+            while (true) {
+                s32 t = this.curTok();
+                if (t < 0 || this.err) { return null; }
+                char[] ty = this.parseTypeName();
+                if (ty == null) { return null; }
+                if (!strEq(ty, "s32")) {
+                    this.setErr(kErrParamType());
+                    return null;
+                }
+                s32 nt = this.expectIdent();
+                if (nt < 0) { return null; }
+                Node p = this.mk(kNParam());
+                p.s1 = this.tokenText(nt);
+                p.s2 = "s32";
+                ps.add(p);
+                if (this.punctIs(0, kOpComma())) {
+                    this.adv();
+                    continue;
+                }
+                break;
+            }
+            if (!this.expectPunct(kOpRParen())) { return null; }
+        }
+        return ps;
+    }
+
+    public Node parseBlock() {
+        Node b = this.mk(kNBlock());
+        Seq body = new Seq(4);
+        if (!this.expectPunct(kOpLBrace())) { return null; }
+        while (true) {
+            s32 t = this.curTok();
+            if (t < 0 || this.err) { return null; }
+            if (this.tk[t] == kTkEof()) {
+                this.setErr(kErrExpectedPunct());
+                return null;
+            }
+            if (this.punctIs(0, kOpRBrace())) { break; }
+            Node s = this.parseStmt();
+            if (s == null || this.err) { return null; }
+            body.add(s);
+        }
+        if (!this.expectPunct(kOpRBrace())) { return null; }
+        b.list = body;
+        return b;
+    }
+
+    public Node parseStmt() {
+        s32 t = this.curTok();
+        if (t < 0 || this.tk[t] == kTkEof()) {
+            this.setErr(kErrExpectedStmt());
+            return null;
+        }
+        s32 k = this.tk[t];
+        if (k == kTkKwReturn()) {
+            this.adv();
+            Node r = this.mk(kNReturn());
+            if (!this.punctIs(0, kOpSemi())) {
+                r.a = this.parseExpr();
+                if (r.a == null || this.err) { return null; }
+            }
+            if (!this.expectPunct(kOpSemi())) { return null; }
+            return r;
+        }
+        if (this.punctIs(0, kOpLBrace())) {
+            return this.parseBlock();
+        }
+        if (this.looksLikeS32Decl()) {
+            this.adv();
+            s32 nt = this.expectIdent();
+            if (nt < 0) { return null; }
+            Node v = this.mk(kNVarDecl());
+            v.s1 = this.tokenText(nt);
+            v.s2 = "s32";
+            if (this.punctIs(0, kOpAssign())) {
+                this.adv();
+                v.a = this.parseExpr();
+                if (v.a == null || this.err) { return null; }
+            }
+            if (!this.expectPunct(kOpSemi())) { return null; }
+            return v;
+        }
+        if (k == kTkKwIf() || k == kTkKwElse() || k == kTkKwWhile() || k == kTkKwFor() ||
+            k == kTkKwForeach() || k == kTkKwSwitch() || k == kTkKwTry() ||
+            k == kTkKwThrow() || k == kTkKwBreak() || k == kTkKwContinue() ||
+            k == kTkKwConstruct() || k == kTkKwFinal() || k == kTkKwCopy() ||
+            k == kTkKwClass() || k == kTkKwInterface() || k == kTkKwEnum() ||
+            k == kTkKwLibrary() || k == kTkKwNamespace() || k == kTkKwImport() ||
+            k == kTkKwPackage() || k == kTkKwInstance() || k == kTkKwAnnotation() ||
+            k == kTkKwVoid()) {
+            this.setErr(kErrUnsupportedStmt());
+            return null;
+        }
+        Node e = this.mk(kNExprStmt());
+        e.a = this.parseExpr();
+        if (e.a == null || this.err) { return null; }
+        if (!this.expectPunct(kOpSemi())) { return null; }
+        return e;
+    }
+
+    public Node parseExpr() {
+        if (this.depth >= 4096) {
+            this.setErr(kErrTooDeep());
+            return null;
+        }
+        this.depth = this.depth + 1;
+        Node r = this.parseBinary(1);
+        s32 t = this.curTok();
+        if (r != null && t >= 0 && this.tk[t] == kTkPunct()) {
+            if (this.tp[t] == kOpQuestion() || isAssignOpCode(this.tp[t])) {
+                this.setErr(kErrUnsupportedExpr());
+                r = null;
+            }
+        }
+        this.depth = this.depth - 1;
+        return r;
+    }
+
+    public Node parseBinary(s32 minprec) {
+        Node lhs = this.parseUnary();
+        if (lhs == null || this.err) { return null; }
+        while (true) {
+            s32 t = this.curTok();
+            if (t < 0 || this.tk[t] != kTkPunct()) { break; }
+            s32 op = this.tp[t];
+            if (!isBinaryOpCode(op)) {
+                if (op == kOpAnd() || op == kOpOr()) {
+                    this.setErr(kErrUnsupportedExpr());
+                    return null;
+                }
+                break;
+            }
+            s32 pr = precOfOp(op);
+            if (pr < minprec) { break; }
+            this.adv();
+            Node rhs = this.parseBinary(pr + 1);
+            if (rhs == null || this.err) { return null; }
+            Node b = this.mk(kNBinary());
+            b.op = op;
+            b.a = lhs;
+            b.b = rhs;
+            lhs = b;
+        }
+        return lhs;
+    }
+
+    public Node parseUnary() {
+        s32 t = this.curTok();
+        if (t >= 0 && this.tk[t] == kTkPunct() && isUnaryOpCode(this.tp[t])) {
+            s32 op = this.tp[t];
+            this.adv();
+            Node u = this.mk(kNUnary());
+            u.op = op;
+            u.a = this.parseUnary();
+            if (u.a == null || this.err) { return null; }
+            return u;
+        }
+        return this.parsePostfix();
+    }
+
+    public Node parsePostfix() {
+        Node e = this.parsePrimary();
+        if (e == null || this.err) { return null; }
+        while (true) {
+            if (this.punctIs(0, kOpLParen())) {
+                this.adv();
+                Node c = this.mk(kNCall());
+                c.a = e;
+                c.list = this.parseExprList();
+                if (c.list == null || this.err) { return null; }
+                e = c;
+            } else if (this.punctIs(0, kOpDot()) || this.punctIs(0, kOpDColon()) ||
+                       this.punctIs(0, kOpLBrack()) || this.punctIs(0, kOpInc()) ||
+                       this.punctIs(0, kOpDec())) {
+                this.setErr(kErrUnsupportedExpr());
+                return null;
+            } else {
+                break;
+            }
+        }
+        return e;
+    }
+
+    public Seq parseExprList() {
+        Seq args = new Seq(2);
+        bool empty = this.punctIs(0, kOpRParen());
+        if (empty) {
+            this.adv();
+        } else {
+            while (true) {
+                Node e = this.parseExpr();
+                if (e == null || this.err) { return null; }
+                args.add(e);
+                if (this.punctIs(0, kOpComma())) {
+                    this.adv();
+                    continue;
+                }
+                break;
+            }
+            if (!this.expectPunct(kOpRParen())) { return null; }
+        }
+        return args;
+    }
+
+    public Node parsePrimary() {
+        s32 t = this.curTok();
+        if (t < 0) { this.setErr(kErrExpectedExpr()); return null; }
+        s32 k = this.tk[t];
+        if (k == kTkInt()) {
+            Node n = this.mk(kNIntLit());
+            n.ival = this.parseIntVal(t);
+            this.adv();
+            return n;
+        }
+        if (k == kTkIdent()) {
+            Node n = this.mk(kNIdent());
+            n.s1 = this.tokenText(t);
+            this.adv();
+            return n;
+        }
+        if (k == kTkPunct() && this.tp[t] == kOpLParen()) {
+            this.adv();
+            Node e = this.parseExpr();
+            if (e == null || this.err) { return null; }
+            if (!this.expectPunct(kOpRParen())) { return null; }
+            return e;
+        }
+        this.setErr(kErrUnsupportedExpr());
+        return null;
+    }
+
+    public s64 parseIntVal(s32 t) {
+        s32 at = this.ts[t];
+        s32 n = this.tn[t];
+        s32 i = 0;
+        s32 base = 10;
+        if (n >= 2 && this.src[at] == 48) {
+            s32 x = (s32)this.src[at + 1];
+            if (x == 120 || x == 88) {
+                base = 16;
+                i = 2;
+            } else if (x == 98 || x == 66) {
+                base = 2;
+                i = 2;
+            }
+        }
+        u64 v = 0;
+        u64 ub = (u64)base;
+        while (i < n) {
+            s32 d = digitVal((s32)this.src[at + i]);
+            if (d < 0 || d >= base) { break; }
+            v = v * ub + (u64)d;
+            i = i + 1;
+        }
+        return (s64)v;
+    }
+}
+
+/* ---------- 代码生成 ---------- */
+
+class Var {
+    public char[] name;
+    public s32 off;
+}
+
+class FnCtx {
+    public Var[] vars;
+    public s32 nvars;
+    public s32 cap;
+    public s32 frame;
+
+    public FnCtx() {
+        this.cap = 8;
+        this.vars = new Var[this.cap];
+        this.nvars = 0;
+        this.frame = 40;
+    }
+
+    public void grow() {
+        s32 nc = this.cap + this.cap;
+        Var[] nv = new Var[nc];
+        s32 i = 0;
+        while (i < this.nvars) {
+            nv[i] = this.vars[i];
+            i = i + 1;
+        }
+        this.vars = nv;
+        this.cap = nc;
+    }
+
+    public s32 addVar(char[] name, s32 size) {
+        s32 slot = ((size + 7) / 8) * 8;
+        this.frame = this.frame + slot;
+        s32 off = 0 - this.frame;
+        Var v = new Var();
+        v.name = copyStr(name);
+        v.off = off;
+        if (this.nvars >= this.cap) { this.grow(); }
+        this.vars[this.nvars] = v;
+        this.nvars = this.nvars + 1;
+        return off;
+    }
+
+    public s32 findOff(char[] name) {
+        s32 i = 0;
+        while (i < this.nvars) {
+            Var& v = this.vars[i];
+            if (strEq(v.name, name)) { return v.off; }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    public s32 alloc(s32 size) {
+        s32 slot = ((size + 7) / 8) * 8;
+        this.frame = this.frame + slot;
+        return 0 - this.frame;
+    }
+}
+
+class Gen {
+    public char[] stem;
+    public bool isVoid;
+    public bool err;
+    public s32 errCode;
+    public char[] errName;
+    public s32 errLine;
+    public s32 errWant;
+    public s32 errGot;
+
+    public Gen() {
+        this.stem = null;
+        this.isVoid = false;
+        this.err = false;
+        this.errCode = 0;
+        this.errName = null;
+        this.errLine = 0;
+        this.errWant = 0;
+        this.errGot = 0;
+    }
+
+    public void fail(s32 code, char[] name, s32 line) {
+        if (this.err) { return; }
+        this.err = true;
+        this.errCode = code;
+        if (name != null) { this.errName = copyStr(name); } else { this.errName = null; }
+        this.errLine = line;
+    }
+
+    public void putOff(Out& b, s32 off) {
+        b.putLit("[rbp");
+        if (off >= 0) { b.put('+'); }
+        b.num(off);
+        b.putLit("]");
+    }
+
+    public s32 align16(s32 v) {
+        return ((v + 15) / 16) * 16;
+    }
+
+    public s32 findFuncIndex(Seq& funcs, char[] name) {
+        s32 i = 0;
+        while (i < funcs.n) {
+            Node& f = funcs.items[i];
+            if (strEq(f.s1, name) && (strEq(name, "main") || strEq(f.s3, this.stem))) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public s32 paramCount(Seq& funcs, s32 idx) {
+        Node& f = funcs.items[idx];
+        if (f.list == null) { return 0; }
+        return f.list.n;
+    }
+
+    public void emitAll(Out& out, Seq& funcs) {
+        s32 i = 0;
+        while (i < funcs.n && !this.err) {
+            Node& f = funcs.items[i];
+            this.emitFunc(out, funcs, f);
+            i = i + 1;
+        }
+    }
+
+    public void emitFunc(Out& out, Seq& funcs, Node& f) {
+        this.stem = copyStr(f.s3);
+        this.isVoid = strEq(f.s2, "void");
+        FnCtx fc = new FnCtx();
+        s32 np = 0;
+        if (f.list != null) { np = f.list.n; }
+        if (np > 6) {
+            this.fail(kCgTooManyParams(), f.s1, f.line);
+            return;
+        }
+        s32 i = 0;
+        while (i < np) {
+            Node& p = f.list.items[i];
+            fc.addVar(p.s1, 4);
+            i = i + 1;
+        }
+        Out body = new Out(256);
+        if (f.a != null) {
+            Node& bd = f.a;
+            this.genStmt(body, fc, funcs, bd);
+        }
+        if (this.err) { return; }
+        s32 frame = this.align16(fc.frame);
+        if (strEq(f.s1, "main")) { out.putLit(".global main\n"); }
+        char[] fsym = symFor(f.s3, f.s1);
+        out.putStr(fsym);
+        out.putLit(":\n");
+        out.putLit("    push rbp\n    mov rbp, rsp\n");
+        i = 0;
+        while (i < np) {
+            Node& p = f.list.items[i];
+            s32 off = fc.findOff(p.s1);
+            out.putLit("    mov ");
+            this.putOff(out, off);
+            out.putLit(", ");
+            out.putLit(regName(i));
+            out.putLit("\n");
+            i = i + 1;
+        }
+        out.putLit("    sub rsp, ");
+        out.num(frame);
+        out.putLit("\n");
+        out.range(body.d, 0, body.n);
+        out.putLit("    leave\n    ret\n");
+    }
+
+    public void genStmt(Out& b, FnCtx& fc, Seq& funcs, Node& s) {
+        if (this.err || s == null) { return; }
+        if (s.kind == kNBlock()) {
+            if (s.list != null) {
+                s32 i = 0;
+                while (i < s.list.n && !this.err) {
+                    Node& it = s.list.items[i];
+                    this.genStmt(b, fc, funcs, it);
+                    i = i + 1;
+                }
+            }
+            return;
+        }
+        if (s.kind == kNVarDecl()) {
+            s32 off = fc.addVar(s.s1, 4);
+            if (s.a != null) {
+                Node& init = s.a;
+                this.genExpr(b, fc, funcs, init);
+                if (this.err) { return; }
+                b.putLit("    mov ");
+                this.putOff(b, off);
+                b.putLit(", eax\n");
+            }
+            return;
+        }
+        if (s.kind == kNReturn()) {
+            if (s.a != null) {
+                if (this.isVoid) {
+                    this.fail(kCgReturnShape(), "", s.line);
+                    return;
+                }
+                Node& v = s.a;
+                this.genExpr(b, fc, funcs, v);
+                if (this.err) { return; }
+                s32 off = fc.alloc(8);
+                b.putLit("    mov ");
+                this.putOff(b, off);
+                b.putLit(", rax\n");
+                b.putLit("    mov rax, ");
+                this.putOff(b, off);
+                b.putLit("\n");
+            } else {
+                if (!this.isVoid) {
+                    this.fail(kCgReturnShape(), "", s.line);
+                    return;
+                }
+            }
+            b.putLit("    leave\n    ret\n");
+            return;
+        }
+        if (s.kind == kNExprStmt()) {
+            Node& e = s.a;
+            this.genExpr(b, fc, funcs, e);
+            return;
+        }
+        this.fail(kCgUnsupported(), "", s.line);
+    }
+
+    public void genExpr(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        if (this.err || n == null) { return; }
+        if (n.kind == kNIntLit()) {
+            if (n.ival > 2147483647) {
+                this.fail(kCgLiteralRange(), "", n.line);
+                return;
+            }
+            b.putLit("    mov eax, ");
+            b.num64(n.ival);
+            b.putLit("\n");
+            return;
+        }
+        if (n.kind == kNIdent()) {
+            s32 off = fc.findOff(n.s1);
+            if (off == 0) {
+                this.fail(kCgUndefinedVar(), n.s1, n.line);
+                return;
+            }
+            b.putLit("    mov eax, ");
+            this.putOff(b, off);
+            b.putLit("\n");
+            return;
+        }
+        if (n.kind == kNUnary()) {
+            Node& a = n.a;
+            if (n.op == kOpPlus()) {
+                this.genExpr(b, fc, funcs, a);
+                return;
+            }
+            if (n.op == kOpMinus()) {
+                this.genExpr(b, fc, funcs, a);
+                if (this.err) { return; }
+                b.putLit("    neg eax\n");
+                return;
+            }
+            if (n.op == kOpNot()) {
+                this.genExpr(b, fc, funcs, a);
+                if (this.err) { return; }
+                b.putLit("    test eax, eax\n    sete al\n    movzx eax, al\n");
+                return;
+            }
+            if (n.op == kOpTilde()) {
+                this.genExpr(b, fc, funcs, a);
+                if (this.err) { return; }
+                b.putLit("    not eax\n");
+                return;
+            }
+            this.fail(kCgUnsupported(), "", n.line);
+            return;
+        }
+        if (n.kind == kNBinary()) {
+            if (!isBinaryOpCode(n.op)) {
+                this.fail(kCgUnsupported(), "", n.line);
+                return;
+            }
+            Node& lhs = n.a;
+            Node& rhs = n.b;
+            this.genExpr(b, fc, funcs, lhs);
+            if (this.err) { return; }
+            b.putLit("    push rax\n");
+            this.genExpr(b, fc, funcs, rhs);
+            if (this.err) { return; }
+            b.putLit("    mov ecx, eax\n    pop rax\n");
+            this.emitBinop(b, n.op);
+            return;
+        }
+        if (n.kind == kNCall()) {
+            this.genCall(b, fc, funcs, n);
+            return;
+        }
+        this.fail(kCgUnsupported(), "", n.line);
+    }
+
+    public void genCall(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        if (n.a == null || n.a.kind != kNIdent() || n.a.s1 == null) {
+            this.fail(kCgUnsupported(), "", n.line);
+            return;
+        }
+        Node& callee = n.a;
+        s32 idx = this.findFuncIndex(funcs, callee.s1);
+        if (idx < 0) {
+            this.fail(kCgUndefinedFn(), callee.s1, n.line);
+            return;
+        }
+        s32 want = this.paramCount(funcs, idx);
+        s32 got = 0;
+        if (n.list != null) { got = n.list.n; }
+        if (want != got) {
+            this.errWant = want;
+            this.errGot = got;
+            this.fail(kCgArgCount(), callee.s1, n.line);
+            return;
+        }
+        if (got > 6) {
+            this.fail(kCgTooManyArgs(), callee.s1, n.line);
+            return;
+        }
+        s32[] slots = new s32[got];
+        s32 k = 0;
+        while (k < got) {
+            slots[k] = fc.alloc(8);
+            k = k + 1;
+        }
+        k = 0;
+        while (k < got) {
+            Node& arg = n.list.items[k];
+            this.genExpr(b, fc, funcs, arg);
+            if (this.err) { return; }
+            b.putLit("    mov ");
+            this.putOff(b, slots[k]);
+            b.putLit(", rax\n");
+            k = k + 1;
+        }
+        k = 0;
+        while (k < got) {
+            b.putLit("    mov ");
+            b.putLit(regName(k));
+            b.putLit(", ");
+            this.putOff(b, slots[k]);
+            b.putLit("\n");
+            k = k + 1;
+        }
+        char[] sym = symFor(this.stem, callee.s1);
+        b.putLit("    call ");
+        b.putStr(sym);
+        b.putLit("\n");
+    }
+
+    public void emitBinop(Out& b, s32 op) {
+        if (op == kOpPlus()) { b.putLit("    add eax, ecx\n"); return; }
+        if (op == kOpMinus()) { b.putLit("    sub eax, ecx\n"); return; }
+        if (op == kOpStar()) { b.putLit("    imul eax, ecx\n"); return; }
+        if (op == kOpSlash()) { b.putLit("    cdq\n    idiv ecx\n"); return; }
+        if (op == kOpPercent()) {
+            b.putLit("    cdq\n    idiv ecx\n    mov eax, edx\n");
+            return;
+        }
+        if (op == kOpAmp()) { b.putLit("    and eax, ecx\n"); return; }
+        if (op == kOpPipe()) { b.putLit("    or eax, ecx\n"); return; }
+        if (op == kOpCaret()) { b.putLit("    xor eax, ecx\n"); return; }
+        if (op == kOpShl()) { b.putLit("    shl eax, cl\n"); return; }
+        if (op == kOpShr()) { b.putLit("    sar eax, cl\n"); return; }
+        if (op == kOpLt()) { b.putLit("    cmp eax, ecx\n    setl al\n    movzx eax, al\n"); return; }
+        if (op == kOpLe()) { b.putLit("    cmp eax, ecx\n    setle al\n    movzx eax, al\n"); return; }
+        if (op == kOpGt()) { b.putLit("    cmp eax, ecx\n    setg al\n    movzx eax, al\n"); return; }
+        if (op == kOpGe()) { b.putLit("    cmp eax, ecx\n    setge al\n    movzx eax, al\n"); return; }
+        if (op == kOpEq()) { b.putLit("    cmp eax, ecx\n    sete al\n    movzx eax, al\n"); return; }
+        if (op == kOpNeq()) { b.putLit("    cmp eax, ecx\n    setne al\n    movzx eax, al\n"); return; }
+    }
+}
+
+/* ---------- 固定运行时前导（oracle 文本；含 _start 与运行时实现） ---------- */
+void emitRuntimePrefix(Out& o) {
+    o.putLit(".intel_syntax noprefix\n.global _start\n_start:\n    lea r14, [rip + __tstate_main]\n    mov rax, [rsp]\n    lea rax, [rsp + rax*8 + 16]\n    mov [rip + __envp], rax\n    lea rdi, [rsp + 8]\n    call main\n    push rax\n    call __sys_flush\n    pop rax\n    hlt\n.section .rodata\n.LRTERR_UNCAUGHT_AT:\n    .asciz \"runtime error: uncaught exception at line \"\n.LRTERR_UNCAUGHT_END:\n    .asciz \"\\n\"\n.LRTERR_DOUBLE_FREE:\n    .asciz \"runtime error: double free\\n\"\n.LRTERR_OOM_AT:\n    .asciz \"runtime error: allocation failed at line \"\n.LRTERR_OOM_END:\n    .asciz \"\\n\"\n.LRTERR_CAST_AT:\n    .asciz \"runtime error: invalid type cast at line \"\n.LRTERR_CAST_END:\n    .asciz \"\\n\"\n.LRTERR_BOUNDS_AT:\n    .asciz \"runtime error: array index out of bounds at line \"\n.LRTERR_BOUNDS_END:\n    .asciz \"\\n\"\n.LRTERR_NIL_AT:\n    .asciz \"runtime error: null dereference at line \"\n.LRTERR_NIL_END:\n    .asciz \"\\n\"\n.LRTERR_LEAK_PROMPT:\n    .asciz \"runtime error: memory leak detected at exit: \"\n.LRTERR_LEAK_TAIL:\n    .asciz \" block(s)\\n\"\n.section .bss\n    .global __tstate_main\n    .global __cleanup_top\n__cleanup_top:\n__tstate_main:\n    .zero 8\n    .global __exc_top\n__exc_top:\n    .zero 8\n    .global __tstate_tid\n__tstate_tid:\n    .zero 8\n__tstate_cache_pad:\n    .zero 40\n__tstate_cache:\n    .zero 144\n.global __exc_value\n__exc_value:\n    .zero 8\n.global __envp\n__envp:\n    .zero 8\n.global __exc_is_obj\n__exc_is_obj:\n");
+    o.putLit("    .zero 8\n.global __exc_kind\n__exc_kind:\n    .zero 8\n.global __exc_line\n__exc_line:\n    .zero 8\n.global __live_blocks\n__live_blocks:\n    .zero 8\n.section .text\n.global __setjmp_save\n__setjmp_save:\n    mov rax, rsp\n    add rax, 8\n    mov [rdi], rax\n    mov [rdi+8], rbp\n    mov rax, [rsp]\n    mov [rdi+16], rax\n    xor eax, eax\n    ret\n.global __throw\n__throw:\n    mov [rip + __exc_line], r8\n    mov [rip + __exc_value], rax\n    mov rsi, [r14 + 8]\n    test rsi, rsi\n    jz .Lthrow_uncaught\n.global __throw_clean\n__throw_clean:\n    mov rsi, [r14 + 8]\n    mov rax, [rsi + 32]\n    mov rbx, [r14]\n    cmp rbx, rax\n    jz .Lthrow_land\n    mov rdx, [rbx]\n    mov [r14], rdx\n    mov rdi, rbx\n    jmp [rbx + 16]\n.Lthrow_land:\n    mov rsi, [r14 + 8]\n    jmp [rsi + 40]\n.Lthrow_uncaught:\n    sub rsp, 32\n    mov rax, [rip + __exc_line]\n    lea rdi, [rsp + 16]\n    mov r8, 10\n.Lunc_digits:\n    xor rdx, rdx\n    div r8\n    add edx, 48\n    sub rdi, 1\n    mov [rdi], dl\n    test rax, rax\n    jnz .Lunc_digits\n    mov r10, rdi\n    mov eax, 1\n    mov edi, 2\n    lea rsi, [rip + .LRTERR_UNCAUGHT_AT]\n    mov edx, 42\n    syscall\n    mov eax, 1\n    mov edi, 2\n    mov rsi, r10\n");
+    o.putLit("    lea rdx, [rsp + 16]\n    sub rdx, rsi\n    syscall\n    mov eax, 1\n    mov edi, 2\n    lea rsi, [rip + .LRTERR_UNCAUGHT_END]\n    mov edx, 1\n    syscall\n    mov edi, 70\n    mov eax, 60\n    syscall\n.global __throw_f\n__throw_f:\n    mov [rip + __exc_line], r8\n    mov rsi, [r14 + 8]\n    test rsi, rsi\n    jz .Lthrow_uncaught\n    jmp __throw_clean\n.global __rethrow\n__rethrow:\n    mov rax, [rip + __exc_value]\n    jmp __throw\n.global __exc_matches\n__exc_matches:\n    mov rax, [rdi]\n.Lem_chain:\n    test rax, rax\n    jz .Lem_no\n    cmp rax, rsi\n    je .Lem_yes\n    mov rcx, [rax + 8]\n    test rcx, rcx\n    jz .Lem_parent\n.Lem_iface:\n    mov rdx, [rcx]\n    test rdx, rdx\n    jz .Lem_parent\n    cmp rdx, rsi\n    je .Lem_yes\n    add rcx, 8\n    jmp .Lem_iface\n.Lem_parent:\n    mov rax, [rax]\n    jmp .Lem_chain\n.Lem_yes:\n    mov eax, 1\n    ret\n.Lem_no:\n    xor eax, eax\n    ret\n.section .data\n    .globl __heap_lo\n__heap_lo:\n    .quad -1\n.section .bss\n    .globl __heap_cur\n__heap_cur:\n    .zero 8\n    .globl __free_head\n__free_head:\n    .zero 8\n    .globl __thread_next\n__thread_next:\n    .zero 8\n");
+    o.putLit("__thread_busy:\n    .zero 4\n__thread_spawn_lock:\n    .zero 4\n__thread_pad:\n    .zero 8\n__thread_stacks:\n    .zero 262144\n__thread_states:\n    .zero 1024\n__co_main:\n    .zero 128\n__co_cur:\n    .zero 8\n    .globl __heap_lock\n__heap_lock:\n    .zero 4\n    .globl __heap_mt\n__heap_mt:\n    .zero 8\n.section .data\n    .globl __heap_limit\n__heap_limit:\n    .quad 0\n.section .bss\n__heap_used:\n    .zero 8\n    .globl __heap_end\n__heap_end:\n    .zero 8\n.section .text\n    .global __heap_lock_acquire\n    .section .bss\n    .globl __obuf\n__obuf:\n    .zero 65536\n__olen:\n    .zero 8\n    .globl __out_lock\n__out_lock:\n    .zero 4\n    .section .text\n__sys_flush_nolock:\n    mov rdx, [rip + __olen]\n    test rdx, rdx\n    jz .Lfl_done\n    mov qword ptr [rip + __olen], 0\n    mov rdi, 1\n    lea rsi, [rip + __obuf]\n    mov eax, 1\n    syscall\n.Lfl_done:\n    ret\n__sys_out_nolock:\n    mov r8, rdi\n    mov r9, rsi\n    cmp r9, 65536\n    jae .Lout_big\n    mov r10, [rip + __olen]\n    lea r11, [r10 + r9]\n    cmp r11, 65536\n    ja .Lout_make_room\n.Lout_copy:\n    lea rdi, [rip + __obuf]\n");
+    o.putLit("    add rdi, r10\n    mov rsi, r8\n    mov rcx, r9\n.Lout_c8:\n    cmp rcx, 8\n    jb .Lout_c1\n    mov rax, [rsi]\n    mov [rdi], rax\n    add rsi, 8\n    add rdi, 8\n    sub rcx, 8\n    jmp .Lout_c8\n.Lout_c1:\n    test rcx, rcx\n    jz .Lout_cdone\n    mov al, [rsi]\n    mov [rdi], al\n    inc rsi\n    inc rdi\n    dec rcx\n    jmp .Lout_c1\n.Lout_cdone:\n    mov [rip + __olen], r11\n    mov rax, r9\n    ret\n.Lout_make_room:\n    push r8\n    push r9\n    call __sys_flush_nolock\n    pop r9\n    pop r8\n    xor r10d, r10d\n    lea r11, [r10 + r9]\n    jmp .Lout_copy\n.Lout_big:\n    push r8\n    push r9\n    call __sys_flush_nolock\n    pop r9\n    pop r8\n    mov rdx, r9\n    mov rsi, r8\n    mov rdi, 1\n    mov eax, 1\n    syscall\n    mov rax, r9\n    ret\n__out_lock_acquire:\n.Lol_spin:\n    cmp dword ptr [rip + __out_lock], 0\n    jne .Lol_pause\n    xor eax, eax\n    mov edx, 1\n    lock cmpxchg dword ptr [rip + __out_lock], edx\n    je .Lol_got\n.Lol_pause:\n    pause\n    jmp .Lol_spin\n.Lol_got:\n    ret\n__out_lock_release:\n    mov dword ptr [rip + __out_lock], 0\n    ret\n__sys_flush:\n");
+    o.putLit("    push rbp\n    mov rbp, rsp\n    call __out_lock_acquire\n    call __sys_flush_nolock\n    call __out_lock_release\n    leave\n    ret\n__sys_out:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n    mov [rbp - 8], rdi\n    mov [rbp - 16], rsi\n    call __out_lock_acquire\n    mov rdi, [rbp - 8]\n    mov rsi, [rbp - 16]\n    call __sys_out_nolock\n    mov [rbp - 24], rax\n    call __out_lock_release\n    mov rax, [rbp - 24]\n    leave\n    ret\n__heap_lock_acquire:\n.Llock_spin:\n    cmp dword ptr [rip + __heap_lock], 0\n    jne .Llock_pause\n    xor eax, eax\n    mov edx, 1\n    lock cmpxchg dword ptr [rip + __heap_lock], edx\n    je .Llock_got\n.Llock_pause:\n    pause\n    jmp .Llock_spin\n.Llock_got:\n    ret\n    .global __heap_lock_release\n__heap_lock_release:\n    mov dword ptr [rip + __heap_lock], 0\n    ret\n    .global __thread_tramp\n__thread_tramp:\n    mov r14, rbx\n    and rsp, -16\n    mov rax, [rbx + 24]\n    call rax\n    mov dword ptr [rbx + 40], 1\n    mov eax, 202\n    lea rdi, [rbx + 40]\n    mov esi, 1\n    mov edx, 2147483647\n    xor r10d, r10d\n    syscall\n    mov edi, 0\n    mov eax, 60\n    syscall\n    .global __thread_spawn\n__thread_spawn:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n    mov [rbp-8], rdi\n.Lts_lock:\n    cmp dword ptr [rip + __thread_spawn_lock], 0\n    jne .Lts_lock_pause\n");
+    o.putLit("    xor eax, eax\n    mov edx, 1\n    lock cmpxchg dword ptr [rip + __thread_spawn_lock], edx\n    je .Lts_locked\n.Lts_lock_pause:\n    pause\n    jmp .Lts_lock\n.Lts_locked:\n    xor ecx, ecx\n.Lts_scan:\n    cmp rcx, 4\n    jae .Lts_full\n    lea rax, [rip + __thread_busy]\n    movzx edx, byte ptr [rax + rcx]\n    test edx, edx\n    jz .Lts_found\n    add rcx, 1\n    jmp .Lts_scan\n.Lts_found:\n    lea rax, [rip + __thread_busy]\n    mov byte ptr [rax + rcx], 1\n    mov rax, rcx\n    add rax, 1\n    mov rdx, [rip + __thread_next]\n    cmp rax, rdx\n    jbe .Lts_next_ok\n    mov [rip + __thread_next], rax\n.Lts_next_ok:\n    mov rax, rcx\n    mov [rbp-16], rax\n    mov rcx, rax\n    shl rcx, 8\n    lea rdx, [rip + __thread_states]\n    add rdx, rcx\n    mov [rbp-24], rdx\n    mov qword ptr [rdx], 0\n    mov qword ptr [rdx + 8], 0\n    mov rcx, [rbp-16]\n    add rcx, 1\n    mov [rdx + 16], rcx\n    mov rcx, [rbp-8]\n    mov [rdx + 24], rcx\n    mov qword ptr [rdx + 32], 0\n    mov dword ptr [rdx + 40], 0\n    mov rcx, [rbp-16]\n    add rcx, 1\n    shl rcx, 16\n    lea rdx, [rip + __thread_stacks]\n    add rdx, rcx\n    mov [rbp-32], rdx\n    mov dword ptr [rip + __thread_spawn_lock], 0\n    mov rbx, [rbp-24]\n    mov rdi, 69376\n    mov rsi, [rbp-32]\n    xor edx, edx\n    xor r10d, r10d\n    xor r8d, r8d\n    mov qword ptr [rip + __heap_mt], 1\n    mov eax, 56\n    syscall\n    test rax, rax\n    js .Lts_fail\n    jnz .Lts_parent\n    lea rax, [rip + __thread_tramp]\n");
+    o.putLit("    jmp rax\n.Lts_parent:\n    mov rdx, [rbp-24]\n    mov [rdx + 32], rax\n    mov rax, [rbp-16]\n    add rax, 1\n    leave\n    ret\n.Lts_full:\n    mov dword ptr [rip + __thread_spawn_lock], 0\n    xor eax, eax\n    leave\n    ret\n.Lts_fail:\n    mov rcx, [rbp-16]\n    lea rax, [rip + __thread_busy]\n    mov byte ptr [rax + rcx], 0\n    xor eax, eax\n    leave\n    ret\n    .global __thread_join\n__thread_join:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n    test rdi, rdi\n    jz .Ltj_ret\n    mov [rbp-8], rdi\n    mov rax, [rip + __thread_next]\n    cmp rdi, rax\n    ja .Ltj_ret\n    sub rdi, 1\n    mov rcx, rdi\n    shl rcx, 8\n    lea rdx, [rip + __thread_states]\n    add rdx, rcx\n    mov [rbp-16], rdx\n    mov rcx, [rbp-8]\n    sub rcx, 1\n    lea rax, [rip + __thread_busy]\n    movzx r8d, byte ptr [rax + rcx]\n    test r8d, r8d\n    jz .Ltj_ret\n.Ltj_wait:\n    mov eax, dword ptr [rdx + 40]\n    test eax, eax\n    jnz .Ltj_reap\n    mov [rbp-24], rdx\n    lea rdi, [rdx + 40]\n    xor esi, esi\n    xor edx, edx\n    xor r10d, r10d\n    mov eax, 202\n    syscall\n    mov rdx, [rbp-24]\n    jmp .Ltj_wait\n.Ltj_reap:\n    mov rdi, [rbp-16]\n    cmp qword ptr [rdi + 200], 0\n    je .Ltj_noflush\n    call __thread_cache_flush\n.Ltj_noflush:\n    mov rdx, [rbp-16]\n    mov qword ptr [rdx + 32], 0\n");
+    o.putLit("    mov dword ptr [rdx + 40], 0\n    mov rax, [rbp-8]\n    sub rax, 1\n    lea rcx, [rip + __thread_busy]\n    mov byte ptr [rcx + rax], 0\n.Ltj_ret:\n    xor eax, eax\n    leave\n    ret\n    .global __thread_yield\n__thread_yield:\n    mov eax, 24\n    syscall\n    xor eax, eax\n    ret\n    .global __thread_spawn_arg\n__thread_spawn_arg:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 96\n    mov [rbp - 8], rdi\n    mov [rbp - 16], rsi\n    mov [rbp - 72], rdx\n    test rdx, rdx\n    jz .Ltsa_getrlimit\n    mov rax, rdx\n    cmp rax, 16384\n    jae .Ltsa_sized\n    mov rax, 16384\n    jmp .Ltsa_sized\n.Ltsa_getrlimit:\n    mov qword ptr [rbp - 64], 0\n    mov qword ptr [rbp - 56], 0\n    mov eax, 97\n    mov edi, 3\n    lea rsi, [rbp - 64]\n    syscall\n    test rax, rax\n    js .Ltsa_default\n    mov rax, [rbp - 64]\n    test rax, rax\n    jz .Ltsa_default\n    add rax, 1\n    jz .Ltsa_default\n    sub rax, 1\n    jmp .Ltsa_sized\n.Ltsa_default:\n    mov rax, 8388608\n.Ltsa_sized:\n    add rax, 8191\n    and rax, -4096\n    add rax, 8192\n    mov [rbp - 24], rax\n    xor edi, edi\n    mov rsi, [rbp - 24]\n    mov edx, 3\n    mov r10d, 34\n    xor r8d, r8d\n    xor r9d, r9d\n    mov eax, 9\n    syscall\n    test rax, rax\n    js .Ltsa_fail\n    mov [rbp - 32], rax\n");
+    o.putLit("    mov qword ptr [rax], 0\n    mov qword ptr [rax + 8], 0\n    mov rcx, [rbp - 8]\n    mov [rax + 24], rcx\n    mov rcx, [rbp - 16]\n    mov [rax + 32], rcx\n    mov dword ptr [rax + 40], 1\n    mov rcx, [rbp - 24]\n    mov [rax + 48], rcx\n    mov rdi, rax\n    add rdi, 4096\n    mov esi, 4096\n    xor edx, edx\n    mov eax, 10\n    syscall\n    mov rbx, [rbp - 32]\n    mov rsi, [rbp - 24]\n    add rsi, rbx\n    mov rdi, 2166528\n    mov r10, rbx\n    add r10, 40\n    xor edx, edx\n    xor r8d, r8d\n    mov qword ptr [rip + __heap_mt], 1\n    mov eax, 56\n    syscall\n    test rax, rax\n    js .Ltsa_unmap\n    jnz .Ltsa_parent\n    lea rax, [rip + __thread_tramp_arg]\n    jmp rax\n.Ltsa_parent:\n    mov rax, [rbp - 32]\n    leave\n    ret\n.Ltsa_unmap:\n    mov rdi, [rbp - 32]\n    mov rsi, [rbp - 24]\n    mov eax, 11\n    syscall\n.Ltsa_fail:\n    xor eax, eax\n    leave\n    ret\n    .global __thread_tramp_arg\n__thread_tramp_arg:\n    mov r14, rbx\n    and rsp, -16\n    mov rdi, [rbx + 32]\n    mov rax, [rbx + 24]\n    call rax\n    mov edi, 0\n    mov eax, 60\n    syscall\n    .global __co_switch\n__co_switch:\n    mov [rdi + 0], rsp\n    mov [rdi + 8], rbp\n    mov [rdi + 16], rbx\n    mov [rdi + 24], r12\n    mov [rdi + 32], r13\n    mov [rdi + 40], r14\n    mov [rdi + 48], r15\n    mov rax, [r14]\n");
+    o.putLit("    mov [rdi + 56], rax\n    mov rsp, [rsi + 0]\n    mov rbp, [rsi + 8]\n    mov rbx, [rsi + 16]\n    mov r12, [rsi + 24]\n    mov r13, [rsi + 32]\n    mov r14, [rsi + 40]\n    mov r15, [rsi + 48]\n    mov rax, [rsi + 56]\n    mov [r14], rax\n    ret\n    .global __co_entry_tramp\n__co_entry_tramp:\n    mov rdi, [rbx + 72]\n    mov rax, [rbx + 64]\n    call rax\n    mov qword ptr [rbx + 80], 1\n    mov rdi, rbx\n    lea rsi, [rip + __co_main]\n    call __co_switch\n.Lco_halt:\n    jmp .Lco_halt\n    .global __co_create\n__co_create:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 64\n    mov [rbp - 8], rdi\n    mov [rbp - 16], rsi\n    mov rax, rdx\n    test rax, rax\n    jnz .Lcc_sz1\n    mov rax, 65536\n.Lcc_sz1:\n    cmp rax, 16384\n    jae .Lcc_sz2\n    mov rax, 16384\n.Lcc_sz2:\n    add rax, 4095\n    and rax, -4096\n    add rax, 128\n    add rax, 4095\n    and rax, -4096\n    add rax, 4096\n    mov [rbp - 24], rax\n    xor edi, edi\n    mov rsi, rax\n    mov edx, 3\n    mov r10d, 34\n    mov r8, -1\n    xor r9d, r9d\n    mov eax, 9\n    syscall\n    cmp rax, 0\n    jl .Lcc_fail\n    mov [rbp - 32], rax\n    add rax, 4096\n    mov [rbp - 40], rax\n    mov rdi, [rbp - 32]\n    mov esi, 4096\n    xor edx, edx\n    mov eax, 10\n    syscall\n    mov rax, [rbp - 40]\n");
+    o.putLit("    xor ecx, ecx\n.Lcc_zero:\n    cmp rcx, 16\n    jae .Lcc_zeroed\n    mov qword ptr [rax + rcx*8], 0\n    inc rcx\n    jmp .Lcc_zero\n.Lcc_zeroed:\n    mov rax, [rbp - 40]\n    mov rcx, [rbp - 8]\n    mov [rax + 64], rcx\n    mov rcx, [rbp - 16]\n    mov [rax + 72], rcx\n    mov rcx, [rbp - 24]\n    mov [rax + 96], rcx\n    mov rcx, [rbp - 32]\n    mov [rax + 88], rcx\n    mov rcx, [rbp - 24]\n    mov rdx, [rbp - 32]\n    add rcx, rdx\n    sub rcx, 16\n    and rcx, -16\n    mov [rax + 0], rcx\n    lea rdx, [rip + __co_entry_tramp]\n    mov [rcx], rdx\n    mov [rax + 16], rax\n    mov [rax + 40], r14\n    mov qword ptr [rax + 56], 0\n    mov qword ptr [rax + 80], 0\n    leave\n    ret\n.Lcc_fail:\n    xor eax, eax\n    leave\n    ret\n    .global __co_resume\n__co_resume:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 16\n    test rdi, rdi\n    jz .Lcr_done\n    mov [rbp - 8], rdi\n    cmp qword ptr [rdi + 80], 0\n    jne .Lcr_fin\n    mov rax, [rip + __co_cur]\n    test rax, rax\n    jnz .Lcr_fin\n    mov [rip + __co_cur], rdi\n    lea rdi, [rip + __co_main]\n    mov rsi, [rbp - 8]\n    call __co_switch\n    mov qword ptr [rip + __co_cur], 0\n    mov rdi, [rbp - 8]\n    cmp qword ptr [rdi + 80], 0\n    jne .Lcr_fin\n    xor eax, eax\n    leave\n    ret\n.Lcr_fin:\n    mov eax, 1\n    leave\n    ret\n.Lcr_done:\n");
+    o.putLit("    mov eax, 1\n    leave\n    ret\n    .global __co_yield\n__co_yield:\n    push rbp\n    mov rbp, rsp\n    mov rdi, [rip + __co_cur]\n    test rdi, rdi\n    jz .Lcy_main\n    mov qword ptr [rip + __co_cur], 0\n    lea rsi, [rip + __co_main]\n    call __co_switch\n.Lcy_main:\n    xor eax, eax\n    leave\n    ret\n    .global __co_free\n__co_free:\n    test rdi, rdi\n    jz .Lcf_ret\n    mov rsi, [rdi + 96]\n    mov rdi, [rdi + 88]\n    mov eax, 11\n    syscall\n.Lcf_ret:\n    ret\n    .global __thread_join_arg\n__thread_join_arg:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 16\n    mov [rbp - 8], rdi\n    test rdi, rdi\n    jz .Ltja_bad\n.Ltja_wait:\n    mov rdx, [rbp - 8]\n    mov eax, dword ptr [rdx + 40]\n    test eax, eax\n    jz .Ltja_done\n    mov rdi, rdx\n    add rdi, 40\n    xor esi, esi\n    mov edx, 1\n    xor r10d, r10d\n    xor r8d, r8d\n    mov eax, 202\n    syscall\n    jmp .Ltja_wait\n.Ltja_done:\n    mov rdi, [rbp - 8]\n    cmp qword ptr [rdi + 200], 0\n    je .Ltja_noflush\n    call __thread_cache_flush\n.Ltja_noflush:\n    mov rdi, [rbp - 8]\n    mov rsi, [rdi + 48]\n    mov eax, 11\n    syscall\n    xor eax, eax\n    leave\n    ret\n.Ltja_bad:\n    mov eax, 1\n");
+    o.putLit("    leave\n    ret\n    .global __thread_cache_flush\n__thread_cache_flush:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 16\n    mov [rbp - 8], rdi\n    call __heap_lock_acquire\n    mov rdi, [rbp - 8]\n    lea rsi, [rdi + 64]\n    xor ecx, ecx\n.Ltcf_loop:\n    add rcx, 1\n    cmp rcx, 17\n    jae .Ltcf_done\n    mov rax, [rsi + rcx*8]\n    test rax, rax\n    jz .Ltcf_loop\n    mov qword ptr [rsi + rcx*8], 0\n    mov rdx, rax\n    xor r10d, r10d\n.Ltcf_tail:\n    mov r8, [rdx + 8]\n    test r8, r8\n    jz .Ltcf_link\n    mov rdx, r8\n    add r10d, 1\n    cmp r10d, 64\n    jae .Ltcf_loop\n    jmp .Ltcf_tail\n.Ltcf_link:\n    lea r9, [rip + __size_head]\n    mov r8, [r9 + rcx*8]\n    mov [rdx + 8], r8\n    mov [r9 + rcx*8], rax\n    jmp .Ltcf_loop\n.Ltcf_done:\n    mov qword ptr [rdi + 200], 0\n    call __heap_lock_release\n    leave\n    ret\n    .global __alloc\n__alloc:\n    mov rax, rdi\n    add rax, 15\n    add rax, 8\n    and rax, -16\n    cmp rax, 256\n    ja .Lalloc_global\n    mov rcx, rax\n    shr rcx, 4\n    mov r8, r14\n    test r8, r8\n    jnz .Lalloc_state\n    lea r8, [rip + __tstate_main]\n.Lalloc_state:\n    lea rdx, [r8 + 64]\n    mov rax, [rdx + rcx*8]\n    test rax, rax\n    jz .Lalloc_global\n    mov rsi, [rax + 8]\n    mov [rdx + rcx*8], rsi\n    dec qword ptr [r8 + 200]\n");
+    o.putLit("    add rax, 8\n    ret\n.Lalloc_global:\n    cmp qword ptr [rip + __heap_mt], 0\n    jne .Lalloc_locked\n    jmp __alloc_nolock\n.Lalloc_locked:\n    push rdi\n    call __heap_lock_acquire\n    pop rdi\n    call __alloc_nolock\n    push rax\n    call __heap_lock_release\n    pop rax\n    ret\n    .global __heap_grow\n__heap_grow:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 32\n    mov [rbp - 8], rdi\n    mov rax, 4194304\n    mov rcx, rdi\n    add rcx, 8192\n    cmp rcx, rax\n    jbe .Lhg_size\n    mov rax, rcx\n.Lhg_size:\n    add rax, 4095\n    and rax, -4096\n    mov [rbp - 16], rax\n    mov rdx, [rip + __heap_limit]\n    test rdx, rdx\n    jz .Lhg_map\n    mov rcx, [rip + __heap_used]\n    mov rsi, rdx\n    sub rsi, rcx\n    cmp rsi, rdi\n    jb .Lhg_fail\n    cmp rax, rsi\n    jbe .Lhg_map\n    mov rax, rsi\n    and rax, -4096\n    cmp rax, rdi\n    jb .Lhg_fail\n.Lhg_map:\n    mov [rbp - 16], rax\n    xor edi, edi\n    mov rsi, rax\n    mov edx, 3\n    mov r10d, 34\n    xor r8d, r8d\n    xor r9d, r9d\n    mov eax, 9\n    syscall\n    test rax, rax\n    js .Lhg_fail\n    mov rdx, [rbp - 16]\n    mov rcx, [rip + __heap_used]\n    add rcx, rdx\n    mov [rip + __heap_used], rcx\n    mov [rip + __heap_cur], rax\n    lea rcx, [rax + rdx]\n    mov [rip + __heap_end], rcx\n");
+    o.putLit("    mov rcx, [rip + __heap_lo]\n    test rcx, rcx\n    jz .Lhg_setlo\n    cmp rax, rcx\n    jae .Lhg_lo_done\n.Lhg_setlo:\n    mov [rip + __heap_lo], rax\n.Lhg_lo_done:\n    mov eax, 1\n    leave\n    ret\n.Lhg_fail:\n    xor eax, eax\n    leave\n    ret\n    .section .bss\n    .globl __size_head\n__size_head:\n    .zero 136\n    .section .text\n__alloc_nolock:\n    add rdi, 15\n    add rdi, 8\n    and rdi, -16\n    cmp rdi, 256\n    ja .Lalloc_big\n    mov rcx, rdi\n    shr rcx, 4\n    lea rdx, [rip + __size_head]\n    mov rax, [rdx + rcx*8]\n    test rax, rax\n    jz .Lalloc_big\n    mov rsi, [rax + 8]\n    mov [rdx + rcx*8], rsi\n    add rax, 8\n    ret\n.Lalloc_big:\n    mov rax, [rip + __free_head]\n    xor rcx, rcx\n    test rax, rax\n    jz .Lalloc_expand\n    mov r8d, 24\n.Lalloc_scan:\n    dec r8d\n    jz .Lalloc_expand\n    mov rdx, [rax]\n    cmp rdx, rdi\n    jge .Lalloc_fit\n    mov rcx, rax\n    mov rax, [rax + 8]\n    test rax, rax\n    jnz .Lalloc_scan\n    jmp .Lalloc_expand\n.Lalloc_fit:\n    mov rdx, [rax + 8]\n    test rcx, rcx\n    jnz .Lalloc_nothead\n    mov [rip + __free_head], rdx\n    jmp .Lalloc_split\n.Lalloc_nothead:\n    mov [rcx + 8], rdx\n.Lalloc_split:\n    mov rsi, [rax]\n    sub rsi, rdi\n");
+    o.putLit("    cmp rsi, 32\n    jb .Lalloc_ret\n    mov [rax], rdi\n    lea rcx, [rax + rdi]\n    mov [rcx], rsi\n    mov rdx, [rip + __free_head]\n    mov [rcx + 8], rdx\n    mov [rip + __free_head], rcx\n.Lalloc_ret:\n    add rax, 8\n    ret\n.Lalloc_expand:\n    mov rcx, [rip + __heap_cur]\n    test rcx, rcx\n    jz .Lalloc_grow\n    mov rsi, rcx\n    add rsi, rdi\n    mov rdx, [rip + __heap_end]\n    cmp rsi, rdx\n    jbe .Lalloc_in_chunk\n.Lalloc_grow:\n    push rdi\n    call __heap_grow\n    pop rdi\n    test eax, eax\n    jz .Lalloc_oom\n    jmp .Lalloc_expand\n.Lalloc_in_chunk:\n    mov rcx, [rip + __heap_cur]\n    mov [rcx], rdi\n    lea rsi, [rcx + rdi]\n    mov [rip + __heap_cur], rsi\n    lea rax, [rcx + 8]\n    ret\n.Lalloc_oom:\n    xor eax, eax\n    ret\n    .global __realloc\n__realloc:\n    push rdi\n    push rsi\n    call __heap_lock_acquire\n    pop rsi\n    pop rdi\n    test rdi, rdi\n    jnz .Lre_have\n    mov rdi, rsi\n    call __alloc_nolock\n    push rax\n    call __heap_lock_release\n    pop rax\n    ret\n.Lre_have:\n    test rsi, rsi\n    jnz .Lre_size\n    call __free_nolock\n    call __heap_lock_release\n    xor eax, eax\n    ret\n.Lre_size:\n    mov r10, [rdi - 8]\n    sub r10, 8\n    cmp rsi, r10\n    ja .Lre_grow\n");
+    o.putLit("    push rdi\n    call __heap_lock_release\n    pop rax\n    ret\n.Lre_grow:\n    sub rsp, 32\n    mov [rsp], rdi\n    mov [rsp+8], r10\n    mov rdi, rsi\n    call __alloc_nolock\n    test rax, rax\n    jnz .Lre_got\n    add rsp, 32\n    call __heap_lock_release\n    jmp __oom\n.Lre_got:\n    mov [rsp+16], rax\n    mov rcx, [rsp+8]\n    mov rsi, [rsp]\n    mov rdi, [rsp+16]\n.Lre_tail:\n    test rcx, rcx\n    jz .Lre_free\n.Lre_cpb:\n    mov al, [rsi]\n    mov [rdi], al\n    add rsi, 1\n    add rdi, 1\n    sub rcx, 1\n    jnz .Lre_cpb\n.Lre_free:\n    mov rdi, [rsp]\n    call __free_nolock\n    mov rax, [rsp+16]\n    add rsp, 32\n    call __heap_lock_release\n    ret\n    .global __free\n__free:\n    test rdi, rdi\n    jz .Lfree_null_w\n    mov rax, [rip + __heap_lo]\n    cmp rdi, rax\n    jb .Lfree_null_w\n    lea rax, [rdi - 8]\n    mov rdx, [rax]\n    cmp rdx, 256\n    ja .Lfree_global\n    mov rcx, rdx\n    shr rcx, 4\n    mov r8, r14\n    test r8, r8\n    jnz .Lfree_state\n    lea r8, [rip + __tstate_main]\n.Lfree_state:\n    lea rsi, [r8 + 64]\n    cmp qword ptr [rsi + rcx*8], rax\n    je .Lfree_dup\n    mov rdx, [r8 + 200]\n    cmp rdx, 64\n    jae .Lfree_global\n    mov rdx, [rsi + rcx*8]\n    mov [rax + 8], rdx\n    mov [rsi + rcx*8], rax\n");
+    o.putLit("    inc qword ptr [r8 + 200]\n    ret\n.Lfree_global:\n    cmp qword ptr [rip + __heap_mt], 0\n    jne .Lfree_locked\n    jmp __free_nolock\n.Lfree_locked:\n    push rdi\n    call __heap_lock_acquire\n    pop rdi\n    call __free_nolock\n    call __heap_lock_release\n    ret\n.Lfree_null_w:\n    ret\n__free_nolock:\n    test rdi, rdi\n    jz .Lfree_null\n    mov rax, [rip + __heap_lo]\n    cmp rdi, rax\n    jb .Lfree_null\n    lea rax, [rdi - 8]\n    mov rdx, [rax]\n    cmp rdx, 256\n    ja .Lfree_big\n    shr rdx, 4\n    lea rcx, [rip + __size_head]\n    mov rsi, [rcx + rdx*8]\n    cmp rsi, rax\n    je .Lfree_dup\n    mov [rax + 8], rsi\n    mov [rcx + rdx*8], rax\n    ret\n.Lfree_big:\n    mov rcx, [rip + __free_head]\n    xor rdi, rdi\n.Lfree_scan:\n    test rcx, rcx\n    jz .Lfree_insert\n    cmp rcx, rax\n    je .Lfree_dup\n    ja .Lfree_insert\n    mov rdi, rcx\n    mov rcx, [rcx + 8]\n    jmp .Lfree_scan\n.Lfree_insert:\n    mov [rax + 8], rcx\n    test rdi, rdi\n    jz .Lfree_sethead\n    mov [rdi + 8], rax\n    jmp .Lfree_co_next\n.Lfree_sethead:\n    mov [rip + __free_head], rax\n.Lfree_co_next:\n    test rcx, rcx\n    jz .Lfree_co_prev\n    mov rdx, [rax]\n    lea rsi, [rax + rdx]\n    cmp rsi, rcx\n    jne .Lfree_co_prev\n    mov rdx, [rcx]\n    mov rsi, [rax]\n    add rsi, rdx\n    mov [rax], rsi\n");
+    o.putLit("    mov rdx, [rcx + 8]\n    mov [rax + 8], rdx\n.Lfree_co_prev:\n    test rdi, rdi\n    jz .Lfree_done\n    mov rdx, [rdi]\n    lea rsi, [rdi + rdx]\n    cmp rsi, rax\n    jne .Lfree_done\n    mov rdx, [rax]\n    mov rsi, [rdi]\n    add rsi, rdx\n    mov [rdi], rsi\n    mov rdx, [rax + 8]\n    mov [rdi + 8], rdx\n.Lfree_done:\n    ret\n.Lfree_dup:\n    mov eax, 1\n    mov edi, 2\n    lea rsi, [rip + .LRTERR_DOUBLE_FREE]\n    mov edx, 27\n    syscall\n    mov edi, 138\n    mov eax, 60\n    syscall\n.Lfree_null:\n    ret\n    .global __oom\n__oom:\n    sub rsp, 32\n    mov rax, r8\n    lea rdi, [rsp + 16]\n    mov r8, 10\n.Loom_digits:\n    xor rdx, rdx\n    div r8\n    add edx, 48\n    sub rdi, 1\n    mov [rdi], dl\n    test rax, rax\n    jnz .Loom_digits\n    mov r10, rdi\n    mov eax, 1\n    mov edi, 2\n    lea rsi, [rip + .LRTERR_OOM_AT]\n    mov edx, 41\n    syscall\n    mov eax, 1\n    mov edi, 2\n    mov rsi, r10\n    lea rdx, [rsp + 16]\n    sub rdx, rsi\n    syscall\n    mov eax, 1\n    mov edi, 2\n    lea rsi, [rip + .LRTERR_OOM_END]\n    mov edx, 1\n    syscall\n    mov edi, 137\n    mov eax, 60\n    syscall\n    .global __cast_fail\n__cast_fail:\n");
+    o.putLit("    sub rsp, 32\n    mov rax, r8\n    lea rdi, [rsp + 16]\n    mov r8, 10\n.Lcast_digits:\n    xor rdx, rdx\n    div r8\n    add edx, 48\n    sub rdi, 1\n    mov [rdi], dl\n    test rax, rax\n    jnz .Lcast_digits\n    mov r10, rdi\n    mov eax, 1\n    mov edi, 2\n    lea rsi, [rip + .LRTERR_CAST_AT]\n    mov edx, 41\n    syscall\n    mov eax, 1\n    mov edi, 2\n    mov rsi, r10\n    lea rdx, [rsp + 16]\n    sub rdx, rsi\n    syscall\n    mov eax, 1\n    mov edi, 2\n    lea rsi, [rip + .LRTERR_CAST_END]\n    mov edx, 1\n    syscall\n    mov edi, 71\n    mov eax, 60\n    syscall\n.global __getenv\n__getenv:\n    mov rax, [rip + __envp]\n    test rax, rax\n    jz .Lge_none\n.Lge_next:\n    mov rcx, [rax]\n    test rcx, rcx\n    jz .Lge_none\n    xor edx, edx\n.Lge_cmp:\n    cmp rdx, rsi\n    jae .Lge_eq\n    mov r8b, [rdi + rdx]\n    mov r9b, [rcx + rdx]\n    cmp r8b, r9b\n    jne .Lge_skip\n    inc rdx\n    jmp .Lge_cmp\n.Lge_eq:\n    cmp byte ptr [rcx + rdx], 61\n    jne .Lge_skip\n    lea rax, [rcx + rdx + 1]\n    ret\n.Lge_skip:\n    add rax, 8\n    jmp .Lge_next\n.Lge_none:\n    xor eax, eax\n    ret\n");
+}
+
+/* ---------- 字符串与符号助手 ---------- */
+
+char[] strCat2(char[] a, char[] b) {
+    s32 na = slen(a);
+    s32 nb = slen(b);
+    char[] d = new char[na + nb + 1];
+    s32 i = 0;
+    while (i < na) {
+        d[i] = a[i];
+        i = i + 1;
+    }
+    s32 j = 0;
+    while (j < nb) {
+        d[na + j] = b[j];
+        j = j + 1;
+    }
+    d[na + nb] = 0;
+    return d;
+}
+
+char[] symFor(char[] stem, char[] name) {
+    if (strEq(name, "main")) { return "main"; }
+    char[] p = strCat2(stem, "$");
+    return strCat2(p, name);
+}
+
+char[] regName(s32 i) {
+    if (i == 0) { return "rdi"; }
+    if (i == 1) { return "rsi"; }
+    if (i == 2) { return "rdx"; }
+    if (i == 3) { return "rcx"; }
+    if (i == 4) { return "r8"; }
+    return "r9";
+}
+
+/* 文件词干: 去目录、只剥结尾 .mortise、非字母数字换 _、空为 unit、首位数字前置 _ */
+char[] stemOf(char[] path, s32 plen) {
+    s32 start = 0;
+    s32 i = 0;
+    while (i < plen) {
+        if (path[i] == '/') { start = i + 1; }
+        i = i + 1;
+    }
+    s32 blen = plen - start;
+    if (blen > 8 && nameIs(path, start + blen - 8, 8, ".mortise")) {
+        blen = blen - 8;
+    }
+    s32 cap = 240;
+    char[] buf = new char[cap];
+    s32 k = 0;
+    i = 0;
+    while (i < blen && k + 1 < cap) {
+        char c = path[start + i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_';
+        buf[k] = ok ? c : '_';
+        k = k + 1;
+        i = i + 1;
+    }
+    if (k == 0) { return "unit"; }
+    if (buf[0] >= '0' && buf[0] <= '9' && k + 1 < cap) {
+        s32 j = k;
+        while (j > 0) {
+            buf[j] = buf[j - 1];
+            j = j - 1;
+        }
+        buf[0] = '_';
+        k = k + 1;
+    }
+    buf[k] = 0;
+    return buf;
+}
+
+/* 分块写 fd；单次 sys::write 可短写 */
+bool writeOut(s32 fd, Out& o) {
+    s32 off = 0;
+    while (off < o.n) {
+        s32 left = o.n - off;
+        if (left > 32768) { left = 32768; }
+        char[] chunk = new char[left];
+        s32 k = 0;
+        while (k < left) {
+            chunk[k] = o.d[off + k];
+            k = k + 1;
+        }
+        ssize w = sys::write(fd, chunk, left);
+        if (w <= 0) { return false; }
+        off = off + (s32)w;
+    }
+    return true;
+}
+
+/* ---------- 诊断文本 ---------- */
+
+void renderLexErr(Parser& p, char[] path, s32 plen, Out& err) {
+    err.range(path, 0, plen);
+    err.putLit(": lex error: line ");
+    err.num(p.lexErrLine);
+    err.putLit(" col ");
+    err.num(p.lexErrCol);
+    err.putLit(": ");
+    if (p.lexCode == kLexUnexpectedChar()) {
+        err.putLit("unexpected character");
+    } else if (p.lexCode == kLexUnterminatedChar()) {
+        err.putLit("unterminated character literal");
+    } else if (p.lexCode == kLexUnterminatedString()) {
+        err.putLit("unterminated string literal");
+    } else {
+        err.putLit("integer literal out of range (scalars are fixed-width 64-bit)");
+    }
+    err.put('\n');
+}
+
+void renderParseErr(Parser& p, char[] path, s32 plen, Out& err) {
+    err.range(path, 0, plen);
+    err.putLit(": parse error: ");
+    if (p.errCode == kErrTypeName()) {
+        err.putLit("unsupported type '");
+        if (p.errArg != null) { err.range(p.errArg, 0, slen(p.errArg)); }
+        err.putLit("' (supported: s32, void)");
+    } else if (p.errCode == kErrParamType()) {
+        err.putLit("parameter type must be s32");
+    } else if (p.errCode == kErrExpectedIdent()) {
+        err.putLit("expected identifier");
+    } else if (p.errCode == kErrExpectedPunct()) {
+        err.putLit("expected punctuation");
+    } else if (p.errCode == kErrUnsupportedTop()) {
+        err.putLit("unsupported top-level declaration");
+    } else if (p.errCode == kErrUnsupportedStmt()) {
+        err.putLit("unsupported statement");
+    } else if (p.errCode == kErrUnsupportedExpr()) {
+        err.putLit("unsupported expression");
+    } else if (p.errCode == kErrExpectedExpr()) {
+        err.putLit("expected expression");
+    } else if (p.errCode == kErrExpectedStmt()) {
+        err.putLit("expected statement");
+    } else if (p.errCode == kErrTooDeep()) {
+        err.putLit("expression nesting too deep");
+    } else {
+        err.putLit("parse failure");
+    }
+    err.putLit(" (line ");
+    err.num(p.errLine);
+    err.putLit(" col ");
+    err.num(p.errCol);
+    err.putLit(")\n");
+}
+
+void renderGenErr(Gen& g, Out& err) {
+    err.putLit("error: ");
+    if (g.errCode == kCgUndefinedFn()) {
+        err.putLit("undefined function '");
+        if (g.errName != null) { err.range(g.errName, 0, slen(g.errName)); }
+        err.putLit("'");
+    } else if (g.errCode == kCgUndefinedVar()) {
+        err.putLit("undefined variable '");
+        if (g.errName != null) { err.range(g.errName, 0, slen(g.errName)); }
+        err.putLit("'");
+    } else if (g.errCode == kCgArgCount()) {
+        err.putLit("call to '");
+        if (g.errName != null) { err.range(g.errName, 0, slen(g.errName)); }
+        err.putLit("' expects ");
+        err.num(g.errWant);
+        err.putLit(" argument(s), got ");
+        err.num(g.errGot);
+    } else if (g.errCode == kCgTooManyParams()) {
+        err.putLit("too many parameters in '");
+        if (g.errName != null) { err.range(g.errName, 0, slen(g.errName)); }
+        err.putLit("' (prototype subset: at most 6)");
+    } else if (g.errCode == kCgTooManyArgs()) {
+        err.putLit("too many arguments in call to '");
+        if (g.errName != null) { err.range(g.errName, 0, slen(g.errName)); }
+        err.putLit("' (prototype subset: at most 6)");
+    } else if (g.errCode == kCgReturnShape()) {
+        err.putLit("return value does not match function return type");
+    } else if (g.errCode == kCgLiteralRange()) {
+        err.putLit("integer literal outside s32 range");
+    } else {
+        err.putLit("unsupported construct");
+    }
+    if (g.errLine > 0) {
+        err.putLit(" (line ");
+        err.num(g.errLine);
+        err.putLit(")");
+    }
+    err.put('\n');
+}
+
+/* ---------- 驱动 ---------- */
+
+s32 main(char** args) {
+    Out err = new Out(512);
+    s32 n = argsCount(args);
+    Seq funcs = new Seq(8);
+    s32 nsrc = 0;
+    s32 i = 1;
+    while (i < n) {
+        char[] a = argCopy(args, i);
+        s32 plen = argLength(args, i);
+        if (plen > 0 && a[0] == '-') {
+            if (argEquals(args, i, "--emit") || argEquals(args, i, "--no-gc") ||
+                argEquals(args, i, "--no-opt") || argEquals(args, i, "--no-icf")) {
+                i = i + 1;
+                continue;
+            }
+            if (argEquals(args, i, "--stdlib")) {
+                i = i + 2;
+                continue;
+            }
+            err.putLit("error: unknown option: ");
+            err.range(a, 0, plen);
+            err.put('\n');
+            writeOut(2, err);
+            return 2;
+        }
+        ssize fsz = size(a);
+        char[] src = readFile(a);
+        if (src == null) {
+            err.putLit("error: cannot read file: ");
+            err.range(a, 0, plen);
+            err.put('\n');
+            writeOut(2, err);
+            return 1;
+        }
+        s32 fileLen = 0;
+        if (fsz > 0) { fileLen = (s32)fsz; }
+        s32 z = 0;
+        while (z < fileLen) {
+            if (src[z] == 0) {
+                fileLen = z;
+                break;
+            }
+            z = z + 1;
+        }
+        Parser p = new Parser(src, fileLen);
+        p.stem = stemOf(a, plen);
+        p.lexAll();
+        if (p.lexErr) {
+            renderLexErr(p, a, plen, err);
+            writeOut(2, err);
+            return 1;
+        }
+        bool ok = p.parseFile(funcs);
+        if (!ok || p.err) {
+            renderParseErr(p, a, plen, err);
+            writeOut(2, err);
+            return 1;
+        }
+        nsrc = nsrc + 1;
+        i = i + 1;
+    }
+    if (nsrc == 0) {
+        err.putLit("usage: selfhost-codegen [--emit --no-gc --no-opt --no-icf] <src...>\n");
+        writeOut(2, err);
+        return 2;
+    }
+    s32 mainIdx = -1;
+    s32 fi = 0;
+    while (fi < funcs.n) {
+        Node& f = funcs.items[fi];
+        if (strEq(f.s1, "main")) {
+            mainIdx = fi;
+            break;
+        }
+        fi = fi + 1;
+    }
+    if (mainIdx < 0) {
+        err.putLit("error: no 'main' function (library units not supported in prototype)\n");
+        writeOut(2, err);
+        return 1;
+    }
+    Node& mainf = funcs.items[mainIdx];
+    if (!strEq(mainf.s2, "s32")) {
+        err.putLit("error: 'main' must return s32 (prototype subset)\n");
+        writeOut(2, err);
+        return 1;
+    }
+    Out out = new Out(65536);
+    Gen g = new Gen();
+    emitRuntimePrefix(out);
+    g.emitAll(out, funcs);
+    if (g.err) {
+        renderGenErr(g, err);
+        writeOut(2, err);
+        return 1;
+    }
+    out.putLit(".section .data\n.section .text\n");
+    if (!writeOut(1, out)) {
+        err.putLit("error: write failed\n");
+        writeOut(2, err);
+        return 1;
+    }
+    return 0;
+}

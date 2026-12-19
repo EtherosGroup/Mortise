@@ -1,0 +1,2 @@
+void noop() { }
+s32 main() { noop(); return 0; }

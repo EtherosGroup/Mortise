@@ -1,0 +1,2 @@
+s32 g() { return 7; }
+s32 main() { return g(); }

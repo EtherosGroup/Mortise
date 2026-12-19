@@ -1,0 +1,2 @@
+s32 twice(s32 a) { return a * 2; }
+s32 main() { return twice(twice(3) + 1); }

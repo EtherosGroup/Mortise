@@ -1,0 +1,1 @@
+s32 beta() { return 5; }

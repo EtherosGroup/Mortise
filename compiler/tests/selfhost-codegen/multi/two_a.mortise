@@ -1,0 +1,2 @@
+s32 alpha() { return 3; }
+s32 main() { return alpha() + 4; }
