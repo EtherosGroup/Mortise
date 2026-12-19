@@ -9,6 +9,8 @@
  *       构造器 super 链、final 字段初始化与只读引用）诊断
  *       栈数组与临时数组、动态线程参数、iteration 契约、继承与接口环、枚举常量与继承、
  *       控制流范围、临时对象字段悬空、显式转换与类指针写诊断
+ *       export/extern 声明约束、global/readonly/volatile 数据与类型限定、
+ *       编译器属性 #align/#section/#asm、#asm 函数、内联汇编语句、asm()/asmVoid() 内建调用
  * 词法与语法部分复制自 selfhost/symbols.mortise（其复制自 selfhost/parser.mortise）；声明、类型与标识符补记 token 行列
  * 顶层声明收集：函数、类、枚举、接口、注解、命名空间、导入路径与成员记名
  * 类型名解析：基础类型、类型参数、本文件类/枚举/接口、本文件命名空间限定名
@@ -80,6 +82,14 @@ s32 kTkEof() { return 0; }
 s32 kTkInt() { return 4; }
 s32 kTkStr() { return 7; }
 s32 kTkAt() { return 1; }
+s32 kTkHash() { return 51; }
+s32 kTkKwExport() { return 52; }
+s32 kTkKwExtern() { return 53; }
+s32 kTkKwGlobal() { return 54; }
+s32 kTkKwReadonly() { return 55; }
+s32 kTkKwVolatile() { return 56; }
+s32 kTkAsmBody() { return 57; }
+s32 kTkInlineAsm() { return 58; }
 s32 kOpAddAssign() { return 35; }
 s32 kOpSubAssign() { return 36; }
 s32 kOpMulAssign() { return 37; }
@@ -158,6 +168,8 @@ s32 kNPackage() { return 50; }
 s32 kNLibrary() { return 51; }
 s32 kNTopList() { return 70; }
 s32 kNPass() { return 71; }
+s32 kNGlobal() { return 72; }
+s32 kNInlineAsm() { return 73; }
 s32 kNIntLit() { return 1; }
 s32 kNMember() { return 13; }
 s32 kNBinary() { return 18; }
@@ -208,6 +220,13 @@ s32 kFlFinal() { return 1; }
 s32 kFlCopy() { return 4; }
 s32 kFlLit() { return 16; }
 s32 kFlEnumData() { return 1; }
+s32 kFlExport() { return 256; }
+s32 kFlExtern() { return 512; }
+s32 kFlAsm() { return 1024; }
+s32 kFlBuiltinAsm() { return 2048; }
+s32 kQReadonly() { return 1; }
+s32 kQVolatile() { return 2; }
+s32 kErrRaw() { return 34; }
 s32 kErrExpectedNamespaceAfterLibrary() { return 24; }
 s32 kErrExpectedLparenAfterGenerics() { return 18; }
 s32 kErrExpectedRequirementType() { return 11; }
@@ -246,6 +265,8 @@ s32 kLexUnterminatedString() { return 3; }
 s32 kLexUnterminatedChar() { return 2; }
 s32 kLexUnexpectedChar() { return 1; }
 s32 kLexIntOutOfRange() { return 4; }
+s32 kLexUnterminatedAsmBody() { return 5; }
+s32 kLexUnterminatedInlineAsm() { return 6; }
 s32 kLexOk() { return 0; }
 
 /* ---------- 字符分类 ---------- */
@@ -649,6 +670,8 @@ class Seq {
 
 class Type {
     public char[] qual;
+    /* 类型限定：bit0 readonly / bit1 volatile */
+    public s32 qflags;
     public Type elem;
     public char[] nsqual;
     public char[] name;
@@ -759,11 +782,16 @@ class Parser {
     public bool castStrong;
     public s32 declTok;
     public s32 pendingAnnots;
+    public s32 attrAlign;
+    public s32 attrSection;
+    public s32 attrAsm;
 
     /* 词法状态 */
     public s32 lexPos;
     public s32 lexLine;
     public s32 lexCol;
+    public bool lastHash;
+    public bool asmPending;
     public bool lexErr;
     public s32 lexCode;
     public s32 lexErrLine;
@@ -796,9 +824,14 @@ class Parser {
         this.castStrong = false;
         this.declTok = 0;
         this.pendingAnnots = 0;
+        this.attrAlign = 0;
+        this.attrSection = 0;
+        this.attrAsm = 0;
         this.lexPos = 0;
         this.lexLine = 1;
         this.lexCol = 0;
+        this.lastHash = false;
+        this.asmPending = false;
         this.lexErr = false;
         this.lexCode = kLexOk();
         this.lexErrLine = 0;
@@ -1039,6 +1072,12 @@ class Parser {
             this.emit(kTkAt(), kOpNone(), start, 1, l, col);
             return;
         }
+        if (c == 35) {
+            s32 start = this.lexPos;
+            this.advance();
+            this.emit(kTkHash(), kOpNone(), start, 1, l, col);
+            return;
+        }
         s32 d = this.peek(1);
         s32 n = 1;
         s32 op = kOpNone();
@@ -1087,6 +1126,111 @@ class Parser {
         this.one(l, col, n, op);
     }
 
+    /* 标识符 asm 之后（跳过空白/注释）紧跟 '{' 时按内联汇编体处理 */
+    public bool inlineAsmAhead() {
+        if (!nameIs(this.src, this.lexPos, 3, "asm")) { return false; }
+        s32 nx = this.peek(3);
+        if (nx >= 0 && (isAlnum(nx) || nx == 95)) { return false; }
+        s32 sp = this.lexPos;
+        s32 sl = this.lexLine;
+        s32 sc = this.lexCol;
+        this.advance();
+        this.advance();
+        this.advance();
+        this.skipWs();
+        bool is = this.peek(0) == 123;
+        this.lexPos = sp;
+        this.lexLine = sl;
+        this.lexCol = sc;
+        return is;
+    }
+
+    /* 原始汇编体：'{' 之后到配对的 '}' 之前按原文一个 token（跳过 # / // / 块注释与字符串） */
+    public void braceBody(s32 kind, s32 line, s32 col, s32 errCode) {
+        this.advance();
+        s32 start = this.lexPos;
+        s32 depth = 1;
+        bool block = false;
+        bool lineStart = true;
+        bool done = false;
+        while (!done) {
+            if (this.lexPos >= this.srcLen) { break; }
+            s32 c = this.peek(0);
+            if (block) {
+                if (c == 42 && this.peek(1) == 47) {
+                    this.advance();
+                    this.advance();
+                    block = false;
+                    lineStart = false;
+                } else {
+                    if (c == 10) { lineStart = true; }
+                    this.advance();
+                }
+                continue;
+            }
+            if (c == 47 && this.peek(1) == 42) {
+                this.advance();
+                this.advance();
+                block = true;
+                lineStart = false;
+                continue;
+            }
+            if (lineStart && c == 47 && this.peek(1) == 47) {
+                while (this.peek(0) >= 0 && this.peek(0) != 10) { this.advance(); }
+                continue;
+            }
+            if (c == 35) {
+                while (this.peek(0) >= 0 && this.peek(0) != 10) { this.advance(); }
+                continue;
+            }
+            if (c == 10) { this.advance(); lineStart = true; continue; }
+            if (c == 32 || c == 9 || c == 13) { this.advance(); continue; }
+            if (c == 34) {
+                lineStart = false;
+                this.advance();
+                bool q = false;
+                while (!q) {
+                    if (this.lexPos >= this.srcLen) { break; }
+                    s32 d = this.peek(0);
+                    if (d == 92 && this.peek(1) >= 0) { this.advance(); this.advance(); continue; }
+                    this.advance();
+                    if (d == 34) { q = true; }
+                }
+                continue;
+            }
+            lineStart = false;
+            if (c == 123) { depth = depth + 1; }
+            else if (c == 125) {
+                depth = depth - 1;
+                if (depth == 0) { done = true; break; }
+            }
+            this.advance();
+        }
+        if (depth != 0) {
+            this.lexFail(errCode);
+            this.emit(kind, kOpNone(), start, this.lexPos - start, line, col);
+            return;
+        }
+        s32 end = this.lexPos;
+        this.advance();
+        this.emit(kind, kOpNone(), start, end - start, line, col);
+    }
+
+    /* '#asm' / 内联 asm 的词法状态跟踪 */
+    public void trackAsm() {
+        s32 i = this.ntok - 1;
+        if (i < 0) { return; }
+        s32 k = this.tk[i];
+        if (k == kTkHash()) { this.lastHash = true; return; }
+        bool wasAsm = (k == kTkIdent() && nameIs(this.src, this.ts[i], this.tn[i], "asm"));
+        if (this.lastHash && wasAsm) { this.asmPending = true; }
+        this.lastHash = false;
+        if (this.asmPending && k == kTkPunct() &&
+            (this.tp[i] == kOpSemi() || this.tp[i] == kOpRBrace())) {
+            this.asmPending = false;
+        }
+    }
+
     public void nextToken() {
         this.skipWs();
         s32 ln = this.lexLine;
@@ -1096,23 +1240,41 @@ class Parser {
             this.emit(kTkEof(), kOpNone(), this.lexPos, 0, ln, cl);
             return;
         }
+        if (this.asmPending && c == 123) {
+            this.braceBody(kTkAsmBody(), ln, cl, kLexUnterminatedAsmBody());
+            this.asmPending = false;
+            return;
+        }
         if (isAlpha(c) || c == 95) {
+            if (c == 97 && this.inlineAsmAhead()) {
+                this.advance();
+                this.advance();
+                this.advance();
+                this.skipWs();
+                this.braceBody(kTkInlineAsm(), ln, cl, kLexUnterminatedInlineAsm());
+                return;
+            }
             this.identTok(ln, cl);
+            this.trackAsm();
             return;
         }
         if (isDigit(c)) {
             this.numTok(ln, cl);
+            this.trackAsm();
             return;
         }
         if (c == 39) {
             this.charTok(ln, cl);
+            this.trackAsm();
             return;
         }
         if (c == 34) {
             this.strTok(ln, cl);
+            this.trackAsm();
             return;
         }
         this.punctTok(ln, cl, c);
+        this.trackAsm();
     }
 
     public void lexAll() {
@@ -1141,6 +1303,11 @@ class Parser {
         if (nameIs(this.src, at, n, "self")) { return kTkKwSelf(); }
         if (nameIs(this.src, at, n, "public")) { return kTkKwPublic(); }
         if (nameIs(this.src, at, n, "private")) { return kTkKwPrivate(); }
+        if (nameIs(this.src, at, n, "export")) { return kTkKwExport(); }
+        if (nameIs(this.src, at, n, "extern")) { return kTkKwExtern(); }
+        if (nameIs(this.src, at, n, "global")) { return kTkKwGlobal(); }
+        if (nameIs(this.src, at, n, "readonly")) { return kTkKwReadonly(); }
+        if (nameIs(this.src, at, n, "volatile")) { return kTkKwVolatile(); }
         if (nameIs(this.src, at, n, "final")) { return kTkKwFinal(); }
         if (nameIs(this.src, at, n, "abstract")) { return kTkKwAbstract(); }
         if (nameIs(this.src, at, n, "super")) { return kTkKwSuper(); }
@@ -1229,6 +1396,8 @@ class Parser {
         s32 k = this.rawKind(off);
         if (k < 0) { return false; }
         if (k == kTkIdent()) { return true; }
+        if (k == kTkKwExport() || k == kTkKwExtern() || k == kTkKwGlobal() ||
+            k == kTkKwReadonly() || k == kTkKwVolatile()) { return true; }
         return k > kTkKwPackage() && k <= kTkKwThis();
     }
 
@@ -1340,9 +1509,51 @@ class Parser {
         return n;
     }
 
+    public Type dupType(Type& t) {
+        if (t == null) { return null; }
+        Type r = new Type();
+        r.qual = copyOpt(t.qual);
+        r.qflags = t.qflags;
+        r.nsqual = copyOpt(t.nsqual);
+        r.name = copyOpt(t.name);
+        r.tkind = t.tkind;
+        r.size = null;
+        if (t.size != null) {
+            Node& szn = t.size;
+            if (szn.kind == kNIntLit()) {
+                Node nsz = this.mk(kNIntLit());
+                nsz.ival = szn.ival;
+                nsz.ln = szn.ln;
+                nsz.cl = szn.cl;
+                r.size = nsz;
+            }
+        }
+        r.res = t.res;
+        r.ln = t.ln;
+        r.cl = t.cl;
+        if (t.gargs != null && t.gargs.n > 0) {
+            Seq ng = new Seq(t.gargs.n);
+            s32 gi = 0;
+            while (gi < t.gargs.n) {
+                Node& ga = t.gargs.items[gi];
+                gi = gi + 1;
+                Node nc = this.mk(kNParam());
+                if (ga != null) {
+                    nc.s1 = copyOpt(ga.s1);
+                    if (ga.ty != null) { Type& gty = ga.ty; nc.ty = this.dupType(gty); }
+                }
+                ng.add(nc);
+            }
+            r.gargs = ng;
+        }
+        if (t.elem != null) { Type& te = t.elem; r.elem = this.dupType(te); }
+        return r;
+    }
+
     public Type newType(s32 tkind) {
         Type t = new Type();
         t.qual = null;
+        t.qflags = 0;
         t.elem = null;
         t.nsqual = null;
         t.name = null;
@@ -1369,6 +1580,121 @@ class Parser {
             i = i + 1;
         }
         return true;
+    }
+
+    /* ---------- 编译器属性（#align / #section / #asm） ---------- */
+
+    public bool attrAlignOk(s32 tok) {
+        s32 at = this.ts[tok];
+        s32 n = this.tn[tok];
+        s32 i = 0;
+        s32 base = 10;
+        if (n >= 2 && this.src[at] == 48) {
+            s32 x = (s32)this.src[at + 1];
+            if (x == 120 || x == 88) { base = 16; i = 2; }
+            else if (x == 98 || x == 66) { base = 2; i = 2; }
+        }
+        if (i >= n) { return false; }
+        u64 v = 0;
+        u64 ub = (u64)base;
+        while (i < n) {
+            s32 c = (s32)this.src[at + i];
+            i = i + 1;
+            if (c == 95) { continue; }
+            s32 d = digitVal(c);
+            if (d < 0 || d >= base) { return false; }
+            v = v * ub + (u64)d;
+            if (v > 65536) { return false; }
+        }
+        if (v < 1) { return false; }
+        u64 m = v - 1;
+        if ((v & m) != 0) { return false; }
+        return true;
+    }
+
+    public bool attrSectionCharOk(s32 c) {
+        if (c >= 65 && c <= 90) { return true; }
+        if (c >= 97 && c <= 122) { return true; }
+        if (c >= 48 && c <= 57) { return true; }
+        return c == 95 || c == 46 || c == 36 || c == 45;
+    }
+
+    public void parseCompilerAttr() {
+        this.curTok();
+        this.adv();
+        s32 nm = this.expectIdent();
+        if (nm < 0) { return; }
+        char[] nmt = this.tokenText(nm);
+        if (this.eqLit(nmt, "align")) {
+            if (this.attrAlign != 0) {
+                this.setErrArg(kErrRaw(), "duplicate '#align' attribute on a declaration");
+                return;
+            }
+            this.attrAlign = 1;
+            if (!this.expectPunct(kOpLParen())) { return; }
+            s32 nt = this.curTok();
+            bool ok = nt >= 0 && this.tk[nt] == kTkInt() && this.attrAlignOk(nt);
+            if (!ok) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#align' argument must be a power of two between 1 and 65536");
+                return;
+            }
+            this.adv();
+            this.expectPunct(kOpRParen());
+            return;
+        }
+        if (this.eqLit(nmt, "section")) {
+            if (this.attrSection != 0) {
+                this.setErrArg(kErrRaw(), "duplicate '#section' attribute on a declaration");
+                return;
+            }
+            this.attrSection = 1;
+            if (!this.expectPunct(kOpLParen())) { return; }
+            s32 st = this.curTok();
+            if (st < 0 || this.tk[st] != kTkStr()) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#section' requires a string literal argument");
+                return;
+            }
+            s32 at = this.ts[st];
+            s32 n = this.tn[st];
+            if (n < 2 || this.src[at] != 34 || this.src[at + n - 1] != 34) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#section' requires a string literal argument");
+                return;
+            }
+            s32 nlen = n - 2;
+            if (nlen == 0 || nlen > 127 || this.src[at + 1] != 46) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#section' argument must be a non-empty section name starting with '.' (max 127 bytes)");
+                return;
+            }
+            s32 ci = 1;
+            while (ci < nlen + 1) {
+                s32 ch = (s32)this.src[at + ci] & 255;
+                if (!this.attrSectionCharOk(ch)) {
+                    this.setErrArg(kErrRaw(), "compiler attribute '#section' name allows only letters, digits, '_', '.', '$' and '-'");
+                    return;
+                }
+                ci = ci + 1;
+            }
+            this.adv();
+            this.expectPunct(kOpRParen());
+            return;
+        }
+        if (this.eqLit(nmt, "asm")) {
+            if (this.attrAsm != 0) {
+                this.setErrArg(kErrRaw(), "duplicate '#asm' attribute on a declaration");
+                return;
+            }
+            this.attrAsm = 1;
+            if (this.punctIs(0, kOpLParen())) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#asm' takes no arguments");
+                return;
+            }
+            return;
+        }
+        Out u = new Out(96);
+        u.putLit("unknown compiler attribute '#");
+        u.putStr(nmt);
+        u.put(39);
+        this.setErrArg(kErrRaw(), u.toStr());
     }
 
     /* ---------- 路径 ---------- */
@@ -1618,6 +1944,30 @@ class Parser {
 
     public Type parseTypeInner() {
         Type ty = null;
+        s32 ro = 0;
+        s32 vol = 0;
+        bool stopQ = false;
+        while (!stopQ) {
+            if (this.kindIs(0, kTkKwReadonly())) {
+                if (ro != 0) {
+                    this.setErrArg(kErrRaw(), "'readonly' cannot be repeated on a type");
+                    return null;
+                }
+                ro = 1;
+                this.adv();
+                continue;
+            }
+            if (this.kindIs(0, kTkKwVolatile())) {
+                if (vol != 0) {
+                    this.setErrArg(kErrRaw(), "'volatile' cannot be repeated on a type");
+                    return null;
+                }
+                vol = 1;
+                this.adv();
+                continue;
+            }
+            stopQ = true;
+        }
         s32 t = this.curTok();
         if (t < 0) {
             this.setErr(kErrExpectedType());
@@ -1686,12 +2036,17 @@ class Parser {
                 break;
             }
         }
+        if (ty != null) {
+            if (ro != 0) { ty.qflags = ty.qflags | kQReadonly(); }
+            if (vol != 0) { ty.qflags = ty.qflags | kQVolatile(); }
+        }
         return ty;
     }
 
     /* 显式转换的类型模式扫描：返回括号内是否一个类型形状 */
     public bool castTypeScan() {
         s32 i = 1;
+        while (this.rawKind(i) == kTkKwReadonly() || this.rawKind(i) == kTkKwVolatile()) { i = i + 1; }
         s32 t = this.rawKind(i);
         if (t < 0) { return false; }
         if (!(t == kTkIdent() || t == kTkKwVoid())) { return false; }
@@ -1914,6 +2269,13 @@ class Parser {
         }
         this.pendingAnnots = 0;
         if (annots != null) { this.pendingAnnots = annots.n; }
+        this.attrAlign = 0;
+        this.attrSection = 0;
+        this.attrAsm = 0;
+        while (this.kindIs(0, kTkHash())) {
+            this.parseCompilerAttr();
+            if (this.err) { return null; }
+        }
         Node top = this.parseTopItemBody();
         this.pendingAnnots = 0;
         if (top != null && annots != null && annots.n > 0) {
@@ -1992,19 +2354,154 @@ class Parser {
             this.expectPunct(kOpSemi());
             return ins;
         }
-        s32 access = this.parseAccess();
+        s32 access = kAccNone();
+        bool hadAccess = false;
+        bool isExport = false;
+        bool isExtern = false;
+        bool isGlobal = false;
         bool isFinal = false;
         bool isCopy = false;
-        if (this.kindIs(0, kTkKwFinal())) {
-            isFinal = true;
-            this.adv();
+        bool isAbstract = false;
+        bool accessAfterExport = false;
+        bool stopMods = false;
+        while (!stopMods) {
+            if (this.kindIs(0, kTkHash())) {
+                this.parseCompilerAttr();
+                if (this.err) { return null; }
+                continue;
+            }
+            if (this.kindIs(0, kTkKwPublic()) || this.kindIs(0, kTkKwPrivate()) || this.kindIs(0, kTkKwSelf())) {
+                if (hadAccess) {
+                    this.setErrArg(kErrRaw(), "duplicate access modifier on a top-level declaration (use only one of 'public', 'private' or 'self')");
+                    return null;
+                }
+                access = this.parseAccess();
+                hadAccess = true;
+                if (isExport || isExtern) { accessAfterExport = true; }
+                continue;
+            }
+            if (this.kindIs(0, kTkKwExport())) {
+                if (isExport) {
+                    this.setErrArg(kErrRaw(), "duplicate 'export' modifier on a top-level declaration");
+                    return null;
+                }
+                isExport = true;
+                this.adv();
+                continue;
+            }
+            if (this.kindIs(0, kTkKwExtern())) {
+                if (isExtern) {
+                    this.setErrArg(kErrRaw(), "duplicate 'extern' modifier on a top-level declaration");
+                    return null;
+                }
+                isExtern = true;
+                this.adv();
+                continue;
+            }
+            if (this.kindIs(0, kTkKwGlobal())) {
+                if (isGlobal) {
+                    this.setErrArg(kErrRaw(), "duplicate 'global' modifier on a top-level declaration");
+                    return null;
+                }
+                isGlobal = true;
+                this.adv();
+                continue;
+            }
+            if (this.kindIs(0, kTkKwFinal())) {
+                if (isFinal) {
+                    this.setErrArg(kErrRaw(), "duplicate 'final' modifier on a top-level declaration");
+                    return null;
+                }
+                isFinal = true;
+                this.adv();
+                continue;
+            }
+            if (this.kindIs(0, kTkKwCopy())) {
+                if (isCopy) {
+                    this.setErrArg(kErrRaw(), "duplicate 'copy' modifier on a top-level declaration");
+                    return null;
+                }
+                isCopy = true;
+                this.adv();
+                continue;
+            }
+            if (this.kindIs(0, kTkKwAbstract())) {
+                if (isAbstract) {
+                    this.setErrArg(kErrRaw(), "duplicate 'abstract' modifier on a top-level declaration");
+                    return null;
+                }
+                isAbstract = true;
+                this.adv();
+                continue;
+            }
+            stopMods = true;
         }
-        if (this.kindIs(0, kTkKwCopy())) {
-            isCopy = true;
-            this.adv();
+        if (this.attrAsm != 0 && this.attrAlign != 0) {
+            this.setErrArg(kErrRaw(), "compiler attributes '#asm' and '#align' cannot be combined (functions cannot use '#align')");
+            return null;
         }
-        if (this.kindIs(0, kTkKwAbstract())) {
-            this.adv();
+        if (isExport && isExtern) {
+            this.setErrArg(kErrRaw(), isGlobal
+                ? "only one of 'export' or 'extern' is allowed on a global declaration (remove one)"
+                : "only one of 'export' or 'extern' is allowed on a top-level function (remove one)");
+            return null;
+        }
+        if (isGlobal) {
+            if (isCopy || isAbstract || this.kindIs(0, kTkKwClass()) ||
+                this.kindIs(0, kTkKwInterface()) || this.kindIs(0, kTkKwEnum()) ||
+                this.kindIs(0, kTkKwAnnotation()) || this.kindIs(0, kTkKwInstance())) {
+                this.setErrArg(kErrRaw(), "'global' is only allowed on data declarations (declare it on a global variable, not on a class/enum/interface/annotation/instance)");
+                return null;
+            }
+            return this.parseGlobalDecl(access, isExport, isExtern, isFinal);
+        }
+        if (isExtern && !isExport && !isFinal && !isCopy && !isAbstract &&
+            !this.kindIs(0, kTkKwClass()) && !this.kindIs(0, kTkKwInterface()) &&
+            !this.kindIs(0, kTkKwEnum()) && !this.kindIs(0, kTkKwAnnotation()) &&
+            !this.kindIs(0, kTkKwInstance()) && !this.topDeclIsFunction()) {
+            return this.parseGlobalDecl(access, false, true, false);
+        }
+        if (accessAfterExport) {
+            this.setErrArg(kErrRaw(), "the access modifier must come before 'export'/'extern'");
+            return null;
+        }
+        if ((isExport || isExtern) &&
+            (isFinal || isCopy || isAbstract ||
+             this.kindIs(0, kTkKwClass()) || this.kindIs(0, kTkKwInterface()) ||
+             this.kindIs(0, kTkKwEnum()) || this.kindIs(0, kTkKwAnnotation()) ||
+             this.kindIs(0, kTkKwInstance()))) {
+            this.setErrArg(kErrRaw(), isExport
+                ? "'export' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)"
+                : "'extern' is only allowed on top-level functions (declare it on a function, not on a class/enum/interface/annotation/instance)");
+            return null;
+        }
+        if (isExtern && !isExport && !this.topDeclIsFunction()) {
+            return this.parseGlobalDecl(access, false, true, false);
+        }
+        if (isExport && !isExtern && !this.topDeclIsFunction()) {
+            this.setErrArg(kErrRaw(), "'export' data declaration requires 'global' (write 'export global <type> <name>;')");
+            return null;
+        }
+        if (isAbstract || this.kindIs(0, kTkKwClass()) || this.kindIs(0, kTkKwInterface()) ||
+            this.kindIs(0, kTkKwEnum())) {
+            if (this.attrAsm != 0) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#asm' can only be applied to top-level functions and class methods (not class declarations)");
+                return null;
+            }
+            if (this.attrSection != 0) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#section' is only allowed on top-level functions and global data");
+                return null;
+            }
+        } else if (this.kindIs(0, kTkKwAnnotation())) {
+            if (this.attrAlign != 0 || this.attrSection != 0) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#align' cannot be applied to an 'annotation' declaration");
+                return null;
+            }
+        } else if (this.attrAlign != 0) {
+            this.setErrArg(kErrRaw(), "compiler attribute '#align' is only allowed on class declarations, class fields and global data");
+            return null;
+        }
+        if (isAbstract) {
             return this.parseClass(access, isFinal, isCopy, kCkAbstract());
         }
         if (this.kindIs(0, kTkKwClass())) {
@@ -2021,7 +2518,84 @@ class Parser {
         }
         if (isFinal) { this.setErr(kErrTopFinal()); }
         if (isCopy) { this.setErr(kErrTopCopy()); }
-        return this.parseFunction(access, isFinal, false);
+        return this.parseFunction(access, isFinal, false, isExport, isExtern);
+    }
+
+    /* 顶层 extern 声明是函数还是数据：扫描到分号或左花括号，先遇到 '(' 即函数 */
+    public bool topDeclIsFunction() {
+        s32 k = 0;
+        while (k < 128) {
+            s32 idx = this.idx + k;
+            if (idx >= this.ntok) { return false; }
+            s32 kind = this.tk[idx];
+            if (kind == kTkEof()) { return false; }
+            if (kind == kTkPunct()) {
+                s32 op = this.tp[idx];
+                if (op == kOpLParen()) { return true; }
+                if (op == kOpSemi() || op == kOpLBrace()) { return false; }
+            }
+            k = k + 1;
+        }
+        return false;
+    }
+
+    /* 顶层 global / extern 数据声明；数组长度后缀写在变量名之后 */
+    public Node parseGlobalDecl(s32 access, bool isExport, bool isExtern, bool isFinal) {
+        s32 locTok = this.idx;
+        this.curTok();
+        Node g = this.mk(kNGlobal());
+        g.ln = this.tl[locTok];
+        g.cl = this.tc[locTok];
+        g.access = access;
+        if (isFinal) { g.flags = g.flags | kFlFinal(); }
+        if (isExport) { g.flags = g.flags | kFlExport(); }
+        if (isExtern) { g.flags = g.flags | kFlExtern(); }
+        if (this.attrAsm != 0) {
+            this.setErrArg(kErrRaw(), isExtern
+                ? "compiler attribute '#asm' cannot be applied to an 'extern' declaration"
+                : "compiler attribute '#asm' can only be applied to top-level functions and class methods (not global data)");
+            return null;
+        }
+        if (isExtern && (this.attrAlign != 0 || this.attrSection != 0)) {
+            this.setErrArg(kErrRaw(), "compiler attributes cannot be applied to an 'extern' declaration");
+            return null;
+        }
+        Type ty = this.parseType();
+        s32 nm = this.expectIdent();
+        if (nm < 0) { return null; }
+        g.s1 = this.tokenText(nm);
+        s32 tq = 0;
+        if (ty != null) { tq = ty.qflags; }
+        if (this.punctIs(0, kOpLBrack())) {
+            if (ty != null && ty.tkind == kTyArray()) {
+                this.setErrArg(kErrRaw(), "multidimensional arrays are not supported yet");
+                return null;
+            }
+            this.adv();
+            Type arr = this.newType(kTyArray());
+            arr.elem = this.dupType(ty);
+            if (this.punctIs(0, kOpRBrack())) {
+                this.setErrArg(kErrRaw(), "global array declaration requires an explicit size");
+            } else {
+                arr.size = this.parseExpr();
+            }
+            if (!this.expectPunct(kOpRBrack())) { return null; }
+            if ((tq & kQReadonly()) != 0) { arr.qflags = arr.qflags | kQReadonly(); }
+            if ((tq & kQVolatile()) != 0) { arr.qflags = arr.qflags | kQVolatile(); }
+            g.ty = arr;
+        } else {
+            g.ty = this.dupType(ty);
+        }
+        if (this.punctIs(0, kOpAssign())) {
+            if (isExtern) {
+                this.setErrArg(kErrRaw(), "'extern' data declaration cannot have an initializer");
+                return null;
+            }
+            this.adv();
+            g.a = this.parseExpr();
+        }
+        this.expectPunct(kOpSemi());
+        return g;
     }
 
     public s32 parseAccess() {
@@ -2324,7 +2898,7 @@ class Parser {
         return c;
     }
 
-    public Node parseFunction(s32 access, bool isFinal, bool isAbstract) {
+    public Node parseFunction(s32 access, bool isFinal, bool isAbstract, bool isExport, bool isExtern) {
         s32 locTok = this.idx;
         this.curTok();
         Type ret = this.parseType();
@@ -2336,11 +2910,48 @@ class Parser {
         m.access = access;
         if (isFinal) { m.flags = m.flags | kFlFinal(); }
         if (isAbstract) { m.flags = m.flags | kFlAbstract(); }
+        if (isExport) { m.flags = m.flags | kFlExport(); }
+        if (isExtern) { m.flags = m.flags | kFlExtern(); }
         m.ty = ret;
         m.s1 = this.tokenText(nm);
         if (this.punctIs(0, kOpLt())) { m.gen = this.parseGenericsDecl(); }
         m.list = this.parseParams();
-        m.a = this.parseBodyList();
+        if (this.attrSection != 0 && isExtern) {
+            this.setErrArg(kErrRaw(), "compiler attributes cannot be applied to an 'extern' declaration");
+            return null;
+        }
+        bool asmBody = false;
+        if (this.attrAsm != 0) {
+            if (isExtern) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#asm' cannot be applied to an 'extern' declaration (it has no body)");
+                return null;
+            }
+            if (m.gen != null && m.gen.n > 0) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#asm' cannot be applied to a generic function");
+                return null;
+            }
+            if (!this.kindIs(0, kTkAsmBody())) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#asm' requires a function body");
+                return null;
+            }
+            this.adv();
+            m.flags = m.flags | kFlAsm();
+            asmBody = true;
+        }
+        if (!asmBody) {
+            if (isExtern) {
+                if (this.punctIs(0, kOpLBrace())) {
+                    this.setErrArg(kErrRaw(), "'extern' function declaration cannot have a body");
+                    return null;
+                }
+                this.expectPunct(kOpSemi());
+            } else if (isExport && !this.punctIs(0, kOpLBrace())) {
+                this.setErrArg(kErrRaw(), "exported function requires a body (only 'extern' declarations omit it)");
+                return null;
+            } else {
+                m.a = this.parseBodyList();
+            }
+        }
         return m;
     }
 
@@ -2361,22 +2972,56 @@ class Parser {
 
     public Node parseMemberBody() {
         while (this.kindIs(0, kTkAt())) { this.parseAnnotUse(); }
+        this.attrAlign = 0;
+        this.attrSection = 0;
+        this.attrAsm = 0;
         this.declTok = this.idx;
         this.curTok();
-        bool hadAcc = this.kindIs(0, kTkKwPublic()) || this.kindIs(0, kTkKwPrivate()) ||
-                      this.kindIs(0, kTkKwSelf());
-        s32 access = this.parseAccess();
+        bool hadAcc = false;
+        s32 access = kAccNone();
         bool isFinal = false;
         bool isAbstract = false;
-        if (this.kindIs(0, kTkKwFinal())) {
-            isFinal = true;
-            this.adv();
+        bool sawSelf = false;
+        bool stopMods = false;
+        while (!stopMods) {
+            if (this.kindIs(0, kTkHash())) {
+                this.parseCompilerAttr();
+                if (this.err) { return null; }
+                continue;
+            }
+            if (!hadAcc && (this.kindIs(0, kTkKwPublic()) || this.kindIs(0, kTkKwPrivate()) ||
+                            this.kindIs(0, kTkKwSelf()))) {
+                hadAcc = true;
+                access = this.parseAccess();
+                continue;
+            }
+            if (!isFinal && this.kindIs(0, kTkKwFinal())) {
+                isFinal = true;
+                this.adv();
+                continue;
+            }
+            if (!isAbstract && this.kindIs(0, kTkKwAbstract())) {
+                isAbstract = true;
+                this.adv();
+                continue;
+            }
+            if (!sawSelf && (hadAcc || isFinal || isAbstract) && this.kindIs(0, kTkKwSelf())) {
+                sawSelf = true;
+                this.adv();
+                continue;
+            }
+            stopMods = true;
         }
-        if (this.kindIs(0, kTkKwAbstract())) {
-            isAbstract = true;
-            this.adv();
+        if (this.attrAsm != 0 && this.attrAlign != 0) {
+            this.setErrArg(kErrRaw(), "compiler attributes '#asm' and '#align' cannot be combined (functions cannot use '#align')");
+            return null;
         }
-        if (this.kindIs(0, kTkKwSelf())) { this.adv(); }
+        if (this.kindIs(0, kTkKwExport()) || this.kindIs(0, kTkKwExtern())) {
+            this.setErrArg(kErrRaw(), this.kindIs(0, kTkKwExport())
+                ? "'export' is only allowed on top-level functions (declare it at file scope, not on a class member)"
+                : "'extern' is only allowed on top-level functions (declare it at file scope, not on a class member)");
+            return null;
+        }
         if (this.kindIs(0, kTkKwOverride())) {
             if (hadAcc && access != kAccPublic()) { this.setErr(kErrOverridePublic()); }
             if (isFinal) { this.setErr(kErrOverrideFinal()); }
@@ -2511,15 +3156,49 @@ class Parser {
         }
         if (this.punctIs(0, kOpLParen())) {
             m.list = this.parseParams();
-            if (this.punctIs(0, kOpLBrace())) {
-                m.a = this.parseBodyList();
-            } else {
-                this.expectPunct(kOpSemi());
-                m.flags = m.flags | kFlAbstract();
+            if (this.attrAlign != 0 || this.attrSection != 0) {
+                this.setErrArg(kErrRaw(), this.attrAlign != 0
+                    ? "compiler attribute '#align' cannot be applied to a class method"
+                    : "compiler attribute '#section' is only allowed on top-level functions and global data");
+                return null;
+            }
+            bool asmBody = false;
+            if (this.attrAsm != 0) {
+                if (m.gen != null && m.gen.n > 0) {
+                    this.setErrArg(kErrRaw(), "compiler attribute '#asm' cannot be applied to a generic method");
+                    return null;
+                }
+                if (isAbstract) {
+                    this.setErrArg(kErrRaw(), "compiler attribute '#asm' cannot be applied to an abstract method");
+                    return null;
+                }
+                if (!this.kindIs(0, kTkAsmBody())) {
+                    this.setErrArg(kErrRaw(), "compiler attribute '#asm' requires a method body");
+                    return null;
+                }
+                this.adv();
+                m.flags = m.flags | kFlAsm();
+                asmBody = true;
+            }
+            if (!asmBody) {
+                if (this.punctIs(0, kOpLBrace())) {
+                    m.a = this.parseBodyList();
+                } else {
+                    this.expectPunct(kOpSemi());
+                    m.flags = m.flags | kFlAbstract();
+                }
             }
             m.kind = kNMethod();
         } else {
             m.kind = kNField();
+            if (this.attrAsm != 0) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#asm' can only be applied to top-level functions and class methods (not class fields)");
+                return null;
+            }
+            if (this.attrSection != 0) {
+                this.setErrArg(kErrRaw(), "compiler attribute '#section' is only allowed on top-level functions and global data");
+                return null;
+            }
             if (this.punctIs(0, kOpAssign())) {
                 this.adv();
                 m.b = this.parseExpr();
@@ -2571,6 +3250,13 @@ class Parser {
         s32 t = this.curTok();
         if (t < 0 || this.tk[t] == kTkEof()) { return null; }
         s32 k = this.tk[t];
+        if (k == kTkInlineAsm()) {
+            this.adv();
+            Node ia = this.mk(kNInlineAsm());
+            ia.ln = this.tl[t];
+            ia.cl = this.tc[t];
+            return ia;
+        }
         if (k == kTkKwIf()) { return this.parseIf(); }
         if (k == kTkKwFor()) { return this.parseFor(); }
         if (k == kTkKwWhile()) { return this.parseWhile(); }
@@ -2810,7 +3496,7 @@ class Parser {
     public bool looksLikeDecl() {
         s32 t = this.curTok();
         if (t < 0) { return false; }
-        if (this.tk[t] == kTkKwFinal()) { return true; }
+        if (this.tk[t] == kTkKwFinal() || this.tk[t] == kTkKwReadonly() || this.tk[t] == kTkKwVolatile()) { return true; }
         if (this.tk[t] != kTkKwVoid() && this.tk[t] != kTkIdent()) { return false; }
         s32 i = 1;
         s32 k1 = this.rawKind(i);
@@ -3406,7 +4092,9 @@ class Parser {
 /* ---------- 入口 ---------- */
 
 void renderErrMsg(Parser& p, Out& o) {
-    if (p.errCode == kErrCStyleType()) {
+    if (p.errCode == kErrRaw()) {
+        if (p.errArg != null) { o.putStr(p.errArg); }
+    } else if (p.errCode == kErrCStyleType()) {
         o.putLit("C-style type name '");
         if (p.errArg != null) { o.putStr(p.errArg); }
         o.putLit("' is not used (规范 3.1: use fixed-width types such as s32/u32/f64)");
@@ -3485,6 +4173,7 @@ void renderErrMsg(Parser& p, Out& o) {
 s32 kDkClass() { return 1; }
 s32 kDkFunc() { return 2; }
 s32 kDkAnnot() { return 3; }
+s32 kDkVar() { return 4; }
 
 bool litEq(char[] s, char[] w) {
     if (s == null) { return false; }
@@ -4281,6 +4970,7 @@ class LibTable {
         }
         Type r = new Type();
         r.qual = copyOpt(t.qual);
+        r.qflags = t.qflags;
         r.nsqual = copyOpt(t.nsqual);
         r.name = copyOpt(t.name);
         r.tkind = t.tkind;
@@ -8304,6 +8994,8 @@ class Sema {
 
     public void typeTextInto(Out& o, Type& t) {
         if (t == null) { o.putLit("<none>"); return; }
+        if ((t.qflags & kQReadonly()) != 0) { o.putLit("readonly "); }
+        if ((t.qflags & kQVolatile()) != 0) { o.putLit("volatile "); }
         if (t.tkind == kTyPrimary()) {
             if (t.name != null) { o.putStr(t.name); }
             if (t.gargs != null && t.gargs.n > 0) {
@@ -8463,8 +9155,79 @@ class Sema {
         return this.typeIsSubclassT(a, b);
     }
 
+    /* 类型树里是否带 readonly / volatile（数组元素 / 指针目标 / 嵌套） */
+    public bool typeAnyReadonly(Type& t) {
+        if (t == null) { return false; }
+        if ((t.qflags & kQReadonly()) != 0) { return true; }
+        if (t.tkind == kTyArray() || t.tkind == kTyPtr() || t.tkind == kTyRef()) {
+            if (t.elem != null) { Type& e = t.elem; return this.typeAnyReadonly(e); }
+        }
+        return false;
+    }
+
+    public bool typeAnyVolatile(Type& t) {
+        if (t == null) { return false; }
+        if ((t.qflags & kQVolatile()) != 0) { return true; }
+        if (t.tkind == kTyArray() || t.tkind == kTyPtr() || t.tkind == kTyRef()) {
+            if (t.elem != null) { Type& e = t.elem; return this.typeAnyVolatile(e); }
+        }
+        return false;
+    }
+
+    /* readonly 方向：只读源不能流入可变目标（可变 → 只读允许），按类型树逐层判 */
+    public bool roCompatible(Type& dst, Type& src) {
+        if (dst == null || src == null) { return true; }
+        if ((src.qflags & kQReadonly()) != 0 && (dst.qflags & kQReadonly()) == 0) { return false; }
+        if (dst.tkind == src.tkind &&
+            (dst.tkind == kTyArray() || dst.tkind == kTyPtr() || dst.tkind == kTyRef())) {
+            if (dst.elem == null || src.elem == null) { return true; }
+            Type& de = dst.elem;
+            Type& se = src.elem;
+            return this.roCompatible(de, se);
+        }
+        return true;
+    }
+
+    /* volatile 方向：易失源不能流入非易失目标；顶层标量读取得到值副本可赋给非易失标量 */
+    public bool voCompatible(Type& dst, Type& src) {
+        if (dst == null || src == null) { return true; }
+        bool sv = this.typeAnyVolatile(src);
+        bool dv = this.typeAnyVolatile(dst);
+        if (!sv || dv) { return true; }
+        if (src.tkind == kTyPrimary() && src.name != null && isBasicTypeName(src.name) &&
+            dst.tkind == kTyPrimary() && dst.name != null && isBasicTypeName(dst.name)) {
+            return true;
+        }
+        return false;
+    }
+
+    /* 限定视图：给表达式结果类型补限定（返回拥有副本） */
+    public Type typeQualView(Type& t, bool ro, bool vol) {
+        if (t == null) { return null; }
+        bool hasRo = (t.qflags & kQReadonly()) != 0;
+        bool hasVol = (t.qflags & kQVolatile()) != 0;
+        if ((!ro || hasRo) && (!vol || hasVol)) { return this.copyType(t); }
+        Type r = this.copyType(t);
+        if (ro) { r.qflags = r.qflags | kQReadonly(); }
+        if (vol) { r.qflags = r.qflags | kQVolatile(); }
+        return r;
+    }
+
+    /* 读取标量基础类型得到值副本：去掉 readonly；volatile 保留 */
+    public Type typeReadValue(Type& t) {
+        if (t == null) { return null; }
+        if ((t.qflags & kQReadonly()) != 0 && t.tkind == kTyPrimary() &&
+            t.name != null && isBasicTypeName(t.name)) {
+            Type r = this.copyType(t);
+            r.qflags = r.qflags - kQReadonly();
+            return r;
+        }
+        return this.copyType(t);
+    }
+
     public bool elemCompat(Type& dst, Type& src) {
         if (dst == null || src == null) { return false; }
+        if (!this.roCompatible(dst, src)) { return false; }
         if (this.typeSame(dst, src)) { return true; }
         if (dst.tkind == kTyPrimary() && src.tkind == kTyPrimary()) {
             if (this.typeIsSubclassT(src, dst)) { return true; }
@@ -8540,11 +9303,13 @@ class Sema {
         if (dst == null || src == null) { return false; }
         if (this.isErrorType(dst) || this.isErrorType(src)) { return true; }
         if (this.typeParamCompat(dst) || this.typeParamCompat(src)) { return true; }
-        if (this.userConvExists(dst, src)) { return true; }
         if (src.tkind == kTyPrimary() && src.name != null && litEq(src.name, "null")) {
             return dst.tkind == kTyPtr() || dst.tkind == kTyRef() || dst.tkind == kTyArray() ||
                    dst.tkind == kTyPrimary();
         }
+        if (!this.roCompatible(dst, src)) { return false; }
+        if (!this.voCompatible(dst, src)) { return false; }
+        if (this.userConvExists(dst, src)) { return true; }
         if (dst.tkind == kTyPrimary() && src.tkind == kTyPrimary()) {
             if (dst.name == null || src.name == null) { return true; }
             s32 ddi = this.classIdentityDeclOfType(dst);
@@ -8818,6 +9583,7 @@ class Sema {
         if (t.tkind == kTyPrimary() && t.name != null && t.gargs != null && t.gargs.n > 0) {
             Type w = new Type();
             w.tkind = kTyPrimary();
+            w.qflags = t.qflags;
             w.name = t.name;
             w.nsqual = t.nsqual;
             w.res = t.res;
@@ -8847,6 +9613,7 @@ class Sema {
             Type we = this.substType(te, clsNode, recv);
             Type w = new Type();
             w.tkind = t.tkind;
+            w.qflags = t.qflags;
             w.elem = we;
             return w;
         }
@@ -9507,7 +10274,43 @@ class Sema {
         }
         Type ot = this.checkExpr(obj);
         if (readCheck != 0) { this.checkPlaceRead(m); }
-        return this.memberOnType(ot, m, callee);
+        Type ft = this.memberOnType(ot, m, callee);
+        if (ft == null) { return null; }
+        if (callee != 0) { return this.copyType(ft); }
+        bool objRo = this.typeAnyReadonly(ot);
+        bool objVol = this.typeAnyVolatile(ot);
+        bool fieldRo = this.typeAnyReadonly(ft);
+        bool fieldVol = this.typeAnyVolatile(ft);
+        if (readCheck == 0) {
+            if (objRo) {
+                this.report(m.ln, m.cl, "cannot assign to a field of a 'readonly' value");
+                return null;
+            }
+            if (fieldRo) {
+                bool initInCtor = false;
+                if (this.curClass != null && this.inCtor != 0) {
+                    Node* ownerp = this.fieldOwnerOfMember(m);
+                    if (ownerp != null && ownerp == this.curClass) {
+                        Node* op = this.realExpr(obj);
+                        if (op != null && (*op).kind == kNThis()) { initInCtor = true; }
+                    }
+                }
+                if (!initInCtor) {
+                    Out fo = new Out(192);
+                    fo.putLit("cannot assign to 'readonly' field '");
+                    if (m.s1 != null) { fo.putStr(m.s1); }
+                    fo.putLit("' (only its declaring class constructor may initialize it)");
+                    this.report(m.ln, m.cl, fo.toStr());
+                    return null;
+                }
+            }
+            return this.typeQualView(ft, objRo || fieldRo, objVol || fieldVol);
+        }
+        if (objRo || objVol || fieldRo || fieldVol) {
+            Type qv = this.typeQualView(ft, objRo || fieldRo, objVol || fieldVol);
+            return this.typeReadValue(qv);
+        }
+        return this.typeReadValue(ft);
     }
 
     /* ---------- 注解展开 ---------- */
@@ -9624,6 +10427,7 @@ class Sema {
         if (t == null) { return null; }
         Type r = new Type();
         r.qual = t.qual;
+        r.qflags = t.qflags;
         r.nsqual = t.nsqual;
         r.name = t.name;
         r.tkind = t.tkind;
@@ -12201,6 +13005,7 @@ class Sema {
             }
             Type w = new Type();
             w.tkind = kTyPrimary();
+            w.qflags = t.qflags;
             w.name = t.name;
             w.nsqual = t.nsqual;
             w.ln = t.ln;
@@ -12668,6 +13473,97 @@ class Sema {
         this.borrowTempRestore(borrowBase);
     }
 
+    /* 内建 asm()/asmVoid() 调用：候选全是 mortise.arch.x86_64 的内建声明 */
+    public void checkBuiltinAsmCallPrint(s32 ln, s32 cl, char[] name, char[] tail) {
+        Out o = new Out(160);
+        o.putStr(name);
+        o.putStr(tail);
+        this.report(ln, cl, o.toStr());
+    }
+
+    public Type checkBuiltinAsmCall(Node& fn, Seq& args, Seq& targs, s32 ln, s32 cl, char[] name) {
+        s32 na = this.paramCount(args);
+        if (na == 0) {
+            this.checkBuiltinAsmCallPrint(ln, cl, name, " expects at least 1 argument: (code[, a0..a5])");
+            return null;
+        }
+        if (na > 7) {
+            Out o = new Out(160);
+            o.putStr(name);
+            o.putLit(": at most 6 u64 arguments after the code literal (got ");
+            o.num(na - 1);
+            o.putLit(")");
+            this.report(ln, cl, o.toStr());
+            return null;
+        }
+        if (targs != null && targs.n > 0) {
+            Out tg = new Out(160);
+            tg.putLit("function '");
+            tg.putStr(name);
+            tg.putLit("' is not generic (remove the type arguments)");
+            this.report(ln, cl, tg.toStr());
+            return null;
+        }
+        Node& first = args.items[0];
+        Node* firstp = this.realExpr(first);
+        if (firstp == null || (*firstp).kind != kNStringLit()) {
+            Out cs = new Out(128);
+            cs.putStr(name);
+            cs.putLit(": code must be a string literal");
+            this.report(this.exprLn(first), this.exprCl(first), cs.toStr());
+            return null;
+        }
+        Node* sel = null;
+        s32 di = 0;
+        while (di < this.decls.n && sel == null) {
+            Decl& dd = this.decls.items[di];
+            di = di + 1;
+            if (dd.kind != kDkFunc() || dd.name == null || dd.node == null || !strEq(dd.name, name)) { continue; }
+            Node& fd = *dd.node;
+            if ((fd.flags & kFlBuiltinAsm()) == 0) { continue; }
+            Seq& fpl = fd.list;
+            if (this.paramCount(fpl) == na) { sel = dd.node; }
+        }
+        if (sel == null) {
+            Out nm = new Out(160);
+            nm.putStr(name);
+            nm.putLit(": no overload matches ");
+            nm.num(na);
+            nm.putLit(" argument(s)");
+            this.report(ln, cl, nm.toStr());
+            return null;
+        }
+        Node& sm = *sel;
+        sm.used = 1;
+        s32 ai = 0;
+        s32 np = 0;
+        if (sm.list != null) { Seq& pl = sm.list; np = pl.n; }
+        while (ai < na) {
+            Node& arg = args.items[ai];
+            Type at = this.checkExpr(arg);
+            Type pt = null;
+            if (ai < np && sm.list != null) {
+                Node& pa = sm.list.items[ai];
+                if (pa != null && pa.ty != null) { Type& pty = pa.ty; pt = this.copyType(pty); }
+            }
+            if (at != null && pt != null && !this.typeCompat(pt, at)) {
+                Out am = new Out(192);
+                am.putLit("argument type mismatch: expected '");
+                this.typeTextInto(am, pt);
+                am.putLit("', got '");
+                this.typeTextInto(am, at);
+                am.put(39);
+                this.report(this.exprLn(arg), this.exprCl(arg), am.toStr());
+            }
+            ai = ai + 1;
+        }
+        if (sm.ty != null) {
+            Type& sret = sm.ty;
+            return this.copyType(sret);
+        }
+        return null;
+    }
+
     public Type checkTopCall(Node& fn, Seq& args, s32 ln, s32 cl, Seq& targs, s32 targBad) {
         if (fn.s1 == null) { return null; }
         char[] name = fn.s1;
@@ -12679,6 +13575,7 @@ class Sema {
         }
         s32 totalF = 0;
         s32 genF = 0;
+        s32 builtinF = 0;
         Node* firstGen = null;
         s32 di = 0;
         while (di < this.decls.n) {
@@ -12686,6 +13583,7 @@ class Sema {
             if (dd.kind == kDkFunc() && dd.name != null && dd.node != null && strEq(dd.name, name)) {
                 totalF = totalF + 1;
                 Node& fd = *dd.node;
+                if ((fd.flags & kFlBuiltinAsm()) != 0) { builtinF = builtinF + 1; }
                 if (fd.gen != null && fd.gen.n > 0) {
                     genF = genF + 1;
                     if (firstGen == null) { firstGen = dd.node; }
@@ -12695,6 +13593,9 @@ class Sema {
         }
         s32 xn = 0;
         if (targs != null) { xn = targs.n; }
+        if (totalF > 0 && builtinF == totalF) {
+            return this.checkBuiltinAsmCall(fn, args, targs, ln, cl, name);
+        }
         if (totalF > 0 && targBad != 0) { return null; }
         if (genF > 0 && genF == totalF && firstGen != null) {
             Node& gd = *firstGen;
@@ -14498,6 +15399,48 @@ class Sema {
                         return null;
                     }
                 }
+                s32 gdi = this.findTop(n.s1);
+                if (gdi >= 0) {
+                    Decl& gd = this.decls.items[gdi];
+                    if (gd.kind == kDkVar() && gd.node != null) {
+                        Node& gn = *gd.node;
+                        if (gn.ty != null) {
+                            Type& gt = gn.ty;
+                            if (this.typeAnyReadonly(gt)) {
+                                Out ro = new Out(160);
+                                ro.putLit("cannot assign to 'readonly' value '");
+                                ro.putStr(n.s1);
+                                ro.putLit("' (its object is read-only)");
+                                this.report(n.ln, n.cl, ro.toStr());
+                                return null;
+                            }
+                            if (gt.tkind == kTyArray()) {
+                                Out ao = new Out(160);
+                                ao.putLit("cannot assign to a global array object '");
+                                ao.putStr(n.s1);
+                                ao.putLit("' (assign its elements instead)");
+                                this.report(n.ln, n.cl, ao.toStr());
+                                return null;
+                            }
+                            if ((gn.flags & kFlFinal()) != 0) {
+                                Out fo = new Out(192);
+                                fo.putLit("cannot assign to 'final' variable '");
+                                fo.putStr(n.s1);
+                                fo.putLit("' (drop 'final' or assign at its declaration — 规范 3.7)");
+                                this.report(n.ln, n.cl, fo.toStr());
+                                return null;
+                            }
+                            gd.used = 1;
+                            gn.used = 1;
+                            if (this.refsOn != 0) {
+                                char[] gdf = this.nodeFile(gn);
+                                this.addRefTyped(n.s1, n.ln, n.cl, gdf, 0, 0, "var", &gt);
+                            }
+                            return this.copyType(gt);
+                        }
+                        return null;
+                    }
+                }
                 return this.checkExpr(n);
             }
             Binding& b = *lb;
@@ -14541,10 +15484,16 @@ class Sema {
             if (at == null) { return null; }
             if (at.tkind == kTyArray() || at.tkind == kTyPtr()) {
                 if (at.elem == null) { return null; }
+                Type& e = at.elem;
+                if (this.typeAnyReadonly(at) || this.typeAnyReadonly(e)) {
+                    this.report(n.ln, n.cl, "cannot assign to an element of a 'readonly' value");
+                    return null;
+                }
                 char[] wp = this.placePathOf(n);
                 if (wp != null) { this.movedClearSubtree(wp); }
                 this.noteElemWritten(n);
-                Type& e = at.elem;
+                bool vol = this.typeAnyVolatile(at) || this.typeAnyVolatile(e);
+                if (vol) { return this.typeQualView(e, false, true); }
                 return this.copyType(e);
             }
             if (at.tkind == kTyRef() && at.elem != null) {
@@ -14552,6 +15501,10 @@ class Sema {
                 if (ie.tkind == kTyArray() || ie.tkind == kTyPtr()) {
                     if (ie.elem == null) { return null; }
                     Type& e2 = ie.elem;
+                    if (this.typeAnyReadonly(at) || this.typeAnyReadonly(ie) || this.typeAnyReadonly(e2)) {
+                        this.report(n.ln, n.cl, "cannot assign to an element of a 'readonly' value");
+                        return null;
+                    }
                     return this.copyType(e2);
                 }
             }
@@ -14580,6 +15533,12 @@ class Sema {
                         }
                     }
                 }
+                if (this.typeAnyReadonly(ot) || this.typeAnyReadonly(e)) {
+                    this.report(n.ln, n.cl, "cannot assign through a 'readonly' pointer");
+                    return null;
+                }
+                bool vol = this.typeAnyVolatile(ot) || this.typeAnyVolatile(e);
+                if (vol) { return this.typeQualView(e, false, true); }
                 return this.copyType(e);
             }
             this.report(n.ln, n.cl, "cannot assign through non-pointer");
@@ -14639,7 +15598,7 @@ class Sema {
                 Type* lp = this.localType(nd.s1);
                 if (lp == null) { return null; }
                 Type& lb = *lp;
-                return this.copyType(lb);
+                return this.typeReadValue(lb);
             }
             if (this.curClass != null) {
                 Node& cc = *this.curClass;
@@ -14654,6 +15613,24 @@ class Sema {
                             return this.memberTypeOf(hm, ho, null);
                         }
                     }
+                }
+            }
+            s32 gdi = this.findTop(nd.s1);
+            if (gdi >= 0) {
+                Decl& gd = this.decls.items[gdi];
+                if (gd.kind == kDkVar() && gd.node != null) {
+                    Node& gn = *gd.node;
+                    gd.used = 1;
+                    gn.used = 1;
+                    if (gn.ty != null) {
+                        Type& gty = gn.ty;
+                        if (this.refsOn != 0) {
+                            char[] gdf = this.nodeFile(gn);
+                            this.addRefTyped(nd.s1, nd.ln, nd.cl, gdf, 0, 0, "var", &gty);
+                        }
+                        return this.typeReadValue(gty);
+                    }
+                    return null;
                 }
             }
             return null;
@@ -15124,7 +16101,10 @@ class Sema {
                     this.checkOwningElemRead(n);
                 }
                 Type& ee = at.elem;
-                return this.copyType(ee);
+                bool ro = this.typeAnyReadonly(at) || this.typeAnyReadonly(ee);
+                bool vol = this.typeAnyVolatile(at) || this.typeAnyVolatile(ee);
+                if (ro || vol) { Type qv = this.typeQualView(ee, ro, vol); return this.typeReadValue(qv); }
+                return this.typeReadValue(ee);
             }
             if (at.tkind == kTyRef()) {
                 if (at.elem == null) { return null; }
@@ -15132,7 +16112,10 @@ class Sema {
                 if (ie.tkind == kTyArray() || ie.tkind == kTyPtr()) {
                     if (ie.elem == null) { return null; }
                     Type& e2 = ie.elem;
-                    return this.copyType(e2);
+                    bool ro2 = this.typeAnyReadonly(at) || this.typeAnyReadonly(ie) || this.typeAnyReadonly(e2);
+                    bool vol2 = this.typeAnyVolatile(at) || this.typeAnyVolatile(ie) || this.typeAnyVolatile(e2);
+                    if (ro2 || vol2) { Type qv2 = this.typeQualView(e2, ro2, vol2); return this.typeReadValue(qv2); }
+                    return this.typeReadValue(e2);
                 }
             }
             return null;
@@ -15166,7 +16149,10 @@ class Sema {
                 if (at.tkind == kTyPtr() || at.tkind == kTyRef()) {
                     if (at.elem == null) { return null; }
                     Type& ue = at.elem;
-                    return this.copyType(ue);
+                    bool ro = this.typeAnyReadonly(at) || this.typeAnyReadonly(ue);
+                    bool vol = this.typeAnyVolatile(at) || this.typeAnyVolatile(ue);
+                    if (ro || vol) { Type qv = this.typeQualView(ue, ro, vol); return this.typeReadValue(qv); }
+                    return this.typeReadValue(ue);
                 }
                 Out o = new Out(128);
                 o.putLit("cannot dereference non-pointer type '");
@@ -15608,6 +16594,8 @@ class Sema {
                 bool srcCls = src.tkind == kTyPrimary() && src.name != null && !isBasicTypeName(src.name) &&
                               this.classDeclOfType(src) >= 0;
                 bool srcNull = src.tkind == kTyPrimary() && src.name != null && litEq(src.name, "null");
+                bool srcInt = src.tkind == kTyPrimary() && src.name != null &&
+                              (this.isIntegerName(src.name) || this.isBoolType(src));
                 Type* srcEff = &src;
                 if (src.tkind == kTyRef() && src.elem != null) {
                     srcEff = &src.elem;
@@ -15619,7 +16607,7 @@ class Sema {
                 bool srcClsEff = se0.tkind == kTyPrimary() && se0.name != null &&
                                  !isBasicTypeName(se0.name) && this.classDeclOfType(se0) >= 0;
                 if (dstPtrlike || dstCls) {
-                    bool ok = srcPtrlike || srcCls || srcNull;
+                    bool ok = srcPtrlike || srcCls || srcNull || (ct.tkind == kTyPtr() && srcInt);
                     if (!ok && this.userConvExists(ct, src)) { ok = true; }
                     if (!ok) {
                         Out o = new Out(256);
@@ -15952,6 +16940,7 @@ class Sema {
     public void checkStmt(Node& n) {
         if (n == null) { return; }
         s32 k = n.kind;
+        if (k == kNInlineAsm()) { return; }
         if (k == kNBlock()) {
             this.pushScope();
             if (n.list != null) { Seq& l = n.list; this.checkStmtList(l); }
@@ -16945,11 +17934,6 @@ class Sema {
         this.moved = new MovedList();
         this.curBody = null;
         this.inLoop = 0;
-        bool skipBody = false;
-        if (f.kind == kNConstructor() && this.curClass != null) {
-            Node& skc = *this.curClass;
-            if (this.classHasFieldInit(skc)) { skipBody = true; }
-        }
         if (f.a != null && f.gen == null) {
             char[] pfn = this.fnName;
             char[] pff = this.fnFile;
@@ -16967,7 +17951,7 @@ class Sema {
             this.fnCl = f.cl;
             Node& body = f.a;
             this.curBody = &body;
-            if (!skipBody) { this.checkBodyNode(body); }
+            this.checkBodyNode(body);
             this.fnName = pfn;
             this.fnFile = pff;
             this.fnLn = pln;
@@ -17083,6 +18067,7 @@ class Sema {
             }
             Type w = new Type();
             w.tkind = kTyPrimary();
+            w.qflags = t.qflags;
             w.name = t.name;
             w.nsqual = t.nsqual;
             w.ln = t.ln;
@@ -19123,7 +20108,7 @@ class Sema {
         this.checkClassCycle(c);
         this.ifaceDupBad = 0;
         if (c.ckind == kCkInterface()) { this.checkInterfaceCycle(c); }
-        /* 字段初始化式合成进构造器：只检查第一个 store（与 mortisec 同口径），首字段算已使用 */
+        /* 字段初始化式首字段按已使用处理（--warnings） */
         if (this.warnings != 0 && c.list != null) {
             s32 fi = 0;
             while (fi < c.list.n) {
@@ -20060,6 +21045,160 @@ class Sema {
         }
     }
 
+    public bool hasEarlierExternDup(Node& target, char[] name) {
+        s32 rj = 0;
+        while (rj < this.roots.n) {
+            Node& rt = this.roots.items[rj];
+            rj = rj + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& its = rt.list;
+            s32 j = 0;
+            while (j < its.n) {
+                Node& b = its.items[j];
+                j = j + 1;
+                if (&b == &target) { return false; }
+                if (b != null && b.kind == kNMethod() && b.s1 != null && strEq(b.s1, name) &&
+                    (b.flags & kFlExtern()) != 0) { return true; }
+            }
+        }
+        return false;
+    }
+
+    public bool hasEarlierExportDup(Node& target, char[] name) {
+        s32 rj = 0;
+        while (rj < this.roots.n) {
+            Node& rt = this.roots.items[rj];
+            rj = rj + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& its = rt.list;
+            s32 j = 0;
+            while (j < its.n) {
+                Node& b = its.items[j];
+                j = j + 1;
+                if (&b == &target) { return false; }
+                if (b != null && b.kind == kNMethod() && b.s1 != null && strEq(b.s1, name) &&
+                    (b.flags & kFlExport()) != 0 && !this.nodeSameScope(b, target)) { return true; }
+            }
+        }
+        return false;
+    }
+
+    public bool hasOtherNonExternFunc(Node& target, char[] name) {
+        s32 rj = 0;
+        while (rj < this.roots.n) {
+            Node& rt = this.roots.items[rj];
+            rj = rj + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& its = rt.list;
+            s32 j = 0;
+            while (j < its.n) {
+                Node& b = its.items[j];
+                j = j + 1;
+                if (&b == &target) { continue; }
+                if (b != null && b.kind == kNMethod() && b.s1 != null && strEq(b.s1, name) &&
+                    (b.flags & kFlExtern()) == 0) { return true; }
+            }
+        }
+        return false;
+    }
+
+    public bool hasOtherSameScopeDiffSig(Node& target, char[] name) {
+        s32 rj = 0;
+        while (rj < this.roots.n) {
+            Node& rt = this.roots.items[rj];
+            rj = rj + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& its = rt.list;
+            s32 j = 0;
+            while (j < its.n) {
+                Node& b = its.items[j];
+                j = j + 1;
+                if (&b == &target) { continue; }
+                if (b != null && b.kind == kNMethod() && b.s1 != null && strEq(b.s1, name) &&
+                    (b.flags & kFlExtern()) == 0 && this.nodeSameScope(b, target) &&
+                    !this.sameParams(target, b)) { return true; }
+            }
+        }
+        return false;
+    }
+
+    /* export / extern 声明约束：简单符号名、重载、泛型、main 与同单元重名 */
+    public void checkExportExternDecls() {
+        if (this.roots == null) { return; }
+        s32 ri = 0;
+        while (ri < this.roots.n) {
+            Node& rt = this.roots.items[ri];
+            ri = ri + 1;
+            if (rt == null || rt.list == null) { continue; }
+            Seq& items = rt.list;
+            s32 i = 0;
+            while (i < items.n) {
+                Node& m = items.items[i];
+                i = i + 1;
+                if (m == null || m.kind != kNMethod()) { continue; }
+                bool isExp = (m.flags & kFlExport()) != 0;
+                bool isExt = (m.flags & kFlExtern()) != 0;
+                if (!isExp && !isExt) { continue; }
+                this.switchUnit(m.unit);
+                if (m.s1 != null && litEq(m.s1, "main")) {
+                    Out mo = new Out(160);
+                    if (isExp) {
+                        mo.putLit("entry point 'main' cannot be exported (main already has the bare symbol 'main'; remove 'export')");
+                    } else {
+                        mo.putLit("entry point 'main' cannot be declared 'extern' (main is the entry definition)");
+                    }
+                    this.report(m.ln, m.cl, mo.toStr());
+                    continue;
+                }
+                if (m.gen != null && m.gen.n > 0) {
+                    Out go = new Out(160);
+                    if (isExp) {
+                        go.putLit("exported function '");
+                    } else {
+                        go.putLit("extern function '");
+                    }
+                    if (m.s1 != null) { go.putStr(m.s1); }
+                    if (isExp) {
+                        go.putLit("' cannot be generic (remove 'export' or specialize the function)");
+                    } else {
+                        go.putLit("' cannot be generic (remove 'extern' or specialize the function)");
+                    }
+                    this.report(m.ln, m.cl, go.toStr());
+                    continue;
+                }
+                if (isExp && m.s1 != null && this.hasOtherSameScopeDiffSig(m, m.s1)) {
+                    Out oo = new Out(160);
+                    oo.putLit("exported function '");
+                    oo.putStr(m.s1);
+                    oo.putLit("' cannot be overloaded (export requires a unique simple symbol name)");
+                    this.report(m.ln, m.cl, oo.toStr());
+                }
+                if (isExt && m.s1 != null) {
+                    if (this.hasOtherNonExternFunc(m, m.s1)) {
+                        Out eo = new Out(192);
+                        eo.putLit("extern declaration of function '");
+                        eo.putStr(m.s1);
+                        eo.putLit("' conflicts with its definition in this unit (remove one of them)");
+                        this.report(m.ln, m.cl, eo.toStr());
+                    } else if ((m.flags & kFlBuiltinAsm()) == 0 && this.hasEarlierExternDup(m, m.s1)) {
+                        Out eo2 = new Out(192);
+                        eo2.putLit("duplicate extern declaration of function '");
+                        eo2.putStr(m.s1);
+                        eo2.putLit("' in this unit (remove one of them)");
+                        this.report(m.ln, m.cl, eo2.toStr());
+                    }
+                }
+                if (isExp && m.s1 != null && this.hasEarlierExportDup(m, m.s1)) {
+                    Out eo3 = new Out(224);
+                    eo3.putLit("duplicate exported symbol '");
+                    eo3.putStr(m.s1);
+                    eo3.putLit("' (export uses the simple function name; declare unique function names in this unit)");
+                    this.report(m.ln, m.cl, eo3.toStr());
+                }
+            }
+        }
+    }
+
     public void checkTopFuncSigs() {
         if (this.roots == null) { return; }
         s32 ri = 0;
@@ -20087,7 +21226,8 @@ class Sema {
                     while (j < items2.n && !dup) {
                         Node& b = items2.items[j];
                         if (&b == &a) { break; }
-                        if (b != null && b.kind == kNMethod() && a.s1 != null && b.s1 != null &&
+                        bool extPair = ((a.flags & kFlExtern()) != 0 || (b != null && (b.flags & kFlExtern()) != 0));
+                        if (!extPair && b != null && b.kind == kNMethod() && a.s1 != null && b.s1 != null &&
                             strEq(a.s1, b.s1) && this.sameParams(a, b) &&
                             (litEq(a.s1, "main") || this.nodeSameScope(a, b))) {
                             dup = true;
@@ -20118,6 +21258,7 @@ class Sema {
                 i = i + 1;
             }
         }
+        this.checkExportExternDecls();
     }
 
     /* 库单元上下文：<package>.<namespace> 路径拆开；文件取规范路径（诊断口径） */
@@ -20250,6 +21391,11 @@ class Sema {
                     this.checkTopDupClass(d);
                     this.decls.add(d);
                 } else if (it.kind == kNMethod()) {
+                    if ((it.flags & kFlExtern()) != 0 && this.pkg != null && strEq(this.pkg, "mortise.arch") &&
+                        this.ns != null && strEq(this.ns, "x86_64") && it.s1 != null &&
+                        (strEq(it.s1, "asm") || strEq(it.s1, "asmVoid"))) {
+                        it.flags = it.flags | kFlBuiltinAsm();
+                    }
                     Decl d = new Decl(kDkFunc(), it.s1, copyOpt(this.ns), &it, it.ln, it.cl);
                     this.setDeclUnit(d, it);
                     this.checkTopDupFunc(d);
@@ -20257,9 +21403,13 @@ class Sema {
                 } else if (it.kind == kNAnnotDecl()) {
                     Decl d = new Decl(kDkAnnot(), it.s1, copyOpt(this.ns), &it, it.ln, it.cl);
                     this.setDeclUnit(d, it);
-                        this.checkTopDupAnnot(d);
-                        this.decls.add(d);
-                    }
+                    this.checkTopDupAnnot(d);
+                    this.decls.add(d);
+                } else if (it.kind == kNGlobal()) {
+                    Decl d = new Decl(kDkVar(), it.s1, copyOpt(this.ns), &it, it.ln, it.cl);
+                    this.setDeclUnit(d, it);
+                    this.decls.add(d);
+                }
                 }
                 i2 = i2 + 1;
             }
@@ -20325,17 +21475,6 @@ class Sema {
         while (i < n) {
             if (s[i] == (char)c) { return true; }
             i = i + 1;
-        }
-        return false;
-    }
-
-    public bool classHasFieldInit(Node& c) {
-        if (c == null || c.list == null) { return false; }
-        s32 i = 0;
-        while (i < c.list.n) {
-            Node& m = c.list.items[i];
-            i = i + 1;
-            if (m != null && m.kind == kNField() && m.b != null) { return true; }
         }
         return false;
     }
@@ -20430,6 +21569,7 @@ class Sema {
                     }
                 } else if (n.kind == kNMethod()) {
                     if (n.s1 == null || n.s1[0] == 95 || n.a == null) { continue; }
+                    if ((n.flags & kFlExport()) != 0) { continue; }
                     if (litEq(n.s1, "main")) { continue; }
                     if (n.gen != null && n.gen.n > 0) { continue; }
                     s32 fi = this.declIndexOf(n);
@@ -20790,6 +21930,28 @@ class Sema {
         this.refKeys = seen;
     }
 
+    public void checkGlobal(Node& g) {
+        if (g == null) { return; }
+        if (g.ty != null) {
+            Type& t = g.ty;
+            this.checkType(t);
+        }
+        if (g.a != null && g.ty != null) {
+            Type& gt = g.ty;
+            Node& init = g.a;
+            Type it = this.checkExpr(init);
+            if (it != null && !this.typeCompat(gt, it)) {
+                Out o = new Out(192);
+                o.putLit("global initializer type mismatch: cannot initialize '");
+                this.typeTextInto(o, gt);
+                o.putLit("' with '");
+                this.typeTextInto(o, it);
+                o.put(39);
+                this.report(init.ln, init.cl, o.toStr());
+            }
+        }
+    }
+
     public void checkTop() {
         if (this.roots == null) { return; }
         s32 ri = 0;
@@ -20824,6 +21986,8 @@ class Sema {
                     this.checkClass(it);
                 } else if (it.kind == kNMethod()) {
                     this.checkFunction(it);
+                } else if (it.kind == kNGlobal()) {
+                    this.checkGlobal(it);
                 } else if (it.kind == kNInstanceDecl()) {
                     if (this.isLibrary == 0) {
                         this.report(it.ln, it.cl, "'instance' declarations are only valid in library units ('library namespace')");
@@ -21155,6 +22319,8 @@ char[] lexErrText(Parser& p) {
     if (p.lexCode == kLexUnexpectedChar()) { return copyLit("unexpected character"); }
     if (p.lexCode == kLexUnterminatedChar()) { return copyLit("unterminated character literal"); }
     if (p.lexCode == kLexUnterminatedString()) { return copyLit("unterminated string literal"); }
+    if (p.lexCode == kLexUnterminatedAsmBody()) { return copyLit("unterminated '#asm' function body"); }
+    if (p.lexCode == kLexUnterminatedInlineAsm()) { return copyLit("unterminated inline asm statement body"); }
     return copyLit("integer literal out of range (scalars are fixed-width 64-bit; 规范 2.4 未定义更大范围)");
 }
 

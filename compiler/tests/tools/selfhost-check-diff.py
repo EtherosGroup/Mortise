@@ -44,15 +44,17 @@
     multi    tests/multi/*.files（多输入单元）
     stdlib   tests/stdlib/*.files（标准库多输入单元）
   覆盖子集：
-    sema     SEMA_COVERED 列出的 354 个夹具（四类诊断 30、无诊断 17、阶段 A 解析/词法错误 21、
-             注解声明与泛型要求 5、成员解析 15、注解使用点 18、类型相容与实参 65、
-             接口实现与覆写 36、实例化约束 1、copy 析构 1、移动/借用/未初始化 47、
-             泛型实参与声明要求 31、命名空间/库/导入 9、copy 析构 construct 5、
-             构造器与 super 5、final 字段与只读引用 9、枚举构造器 1、
-             栈数组与临时数组 7、动态线程参数 5、iteration 契约 5、继承与接口环 4、
-             枚举 3、控制流 4、临时对象字段悬空 3、其余零散 7）
-    codegen  全部 466 个正例
-  SKIP：显式清单（当前为空）与自动归类（四类诊断之外）
+    sema     SEMA_COVERED 列出的 373 个夹具（全部 sema 语料：四类诊断 30、无诊断 17、
+             阶段 A 解析/词法错误 21、注解声明与泛型要求 5、成员解析 15、注解使用点 18、
+             类型相容与实参 65、接口实现与覆写 36、实例化约束 1、copy 析构 1、
+             移动/借用/未初始化 47、泛型实参与声明要求 31、命名空间/库/导入 9、
+             copy 析构 construct 5、构造器与 super 5、final 字段与只读引用 9、
+             枚举构造器 1、栈数组与临时数组 7、动态线程参数 5、iteration 契约 5、
+             继承与接口环 4、枚举 3、控制流 4、临时对象字段悬空 3、其余零散 7、
+             export/extern 9、global/readonly/volatile 4、编译器属性与 asm 构造 10、
+             字段初始化式前插后的构造器体 1）
+    codegen  全部 473 个正例
+  SKIP：显式清单（当前为空）与自动归类（当前无子集外夹具）
   其余 sema 夹具由首条 .sema 诊断自动归类为子集外，原因见 --list-skip
   覆盖子集内 100% 一致才算通过；子集外不运行 impl，只计入跳过数
   lib 组的库对象由本脚本用 oracle 编译器构建到 build/selfhost-libobjs，
@@ -188,7 +190,9 @@ _LIB_OBJS = {}
 # 泛型实参与声明要求 31、命名空间/库/导入 9、copy 析构 construct 5、
 # 构造器与 super 5、final 字段与只读引用 9、枚举构造器 1、
 # 栈数组与临时数组 7、动态线程参数 5、iteration 契约 5、继承与接口环 4、
-# 枚举 3、控制流 4、临时对象字段悬空 3、其余零散 7）
+# 枚举 3、控制流 4、临时对象字段悬空 3、其余零散 7、
+# export/extern 9、global/readonly/volatile 4、编译器属性与 asm 构造 10、
+# 字段初始化式前插后的构造器体 1）
 SEMA_COVERED = {
     # 四类诊断：未定义标识符 / 未定义函数 / 未知类型 / 重复声明
     "dup_annot_after_class",
@@ -571,44 +575,35 @@ SEMA_COVERED = {
     "type_as_value",
     "unknown_base_single_error",
     "varargs_not_last",
+    # 字段初始化式前插后的构造器体检查
+    "ctor_body_after_field_init",
+    # export / extern 修饰符与声明约束
+    "export_extern_ok",
+    "export_generic",
+    "export_main",
+    "export_on_class",
+    "export_on_method",
+    "export_overload",
+    "extern_conflict",
+    "extern_duplicate",
+    "extern_on_method",
+    # 全局数据 / readonly / volatile
+    "globals_ok",
+    "globals_readonly_errors",
+    "volatile_ok",
+    "volatile_errors",
+    # 编译器属性 #align / #section / #asm、内联汇编语句
+    "attrs_errors",
+    "asm_ok",
+    "asm_errors",
+    "inline_asm_ok",
+    "inline_asm_errors",
 }
 
 # 相对 compiler 目录的路径 -> 跳过原因
-# 当前为空：注解展开、泛型要求、成员解析与注解使用点夹具已进入覆盖子集，其余跳过项由首条诊断自动归类
+# 当前为空：注解展开、泛型要求、成员解析与注解使用点夹具、export/extern、global/readonly/volatile、
+# 编译器属性与 asm 构造均已进入覆盖子集，其余跳过项由首条诊断自动归类
 SKIP = {
-    # export / extern 修饰符：原型词法与语法都不认识
-    "tests/sema/export_extern_ok.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/export_generic.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/export_main.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/export_on_class.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/export_on_method.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/export_overload.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/extern_conflict.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/extern_duplicate.mortise": "export/extern 修饰符原型未实现",
-    "tests/sema/extern_on_method.mortise": "export/extern 修饰符原型未实现",
-    "tests/multi/export_dup.sema": "export/extern 修饰符原型未实现",
-    # 全局数据 / readonly / 指针整数互转：原型词法与语法都不认识
-    "tests/sema/globals_ok.mortise": "全局数据/readonly 原型未实现",
-    "tests/sema/globals_readonly_errors.mortise": "全局数据/readonly 原型未实现",
-    "tests/codegen/globals_runtime.mortise": "全局数据/readonly 原型未实现",
-    "tests/codegen/globals_casts.mortise": "全局数据/readonly 原型未实现",
-    # volatile 类型前缀：原型词法与语法都不认识
-    "tests/sema/volatile_ok.mortise": "volatile 类型限定原型未实现",
-    "tests/sema/volatile_errors.mortise": "volatile 类型限定原型未实现",
-    "tests/codegen/volatile_runtime.mortise": "volatile 类型限定原型未实现",
-    # 编译器属性 #align / #section：原型词法与语法都不认识
-    "tests/sema/attrs_errors.mortise": "编译器属性 #align/#section 原型未实现",
-    "tests/codegen/attrs_layout_section.mortise": "编译器属性 #align/#section 原型未实现",
-    # #asm 裸汇编函数：原型词法与语法都不认识
-    "tests/sema/asm_ok.mortise": "编译器属性 #asm 原型未实现",
-    "tests/sema/asm_errors.mortise": "编译器属性 #asm 原型未实现",
-    "tests/codegen/asm_func_runtime.mortise": "编译器属性 #asm 原型未实现",
-    # asm()/asmVoid() 编译器内建与 mortise.arch.x86_64：原型未实现
-    "tests/stdlib/asm_builtin": "编译器内建 asm()/asmVoid() 原型未实现",
-    # 内联汇编语句 asm { ... }：原型词法与语法都不认识
-    "tests/sema/inline_asm_ok.mortise": "内联汇编语句 asm { } 原型未实现",
-    "tests/sema/inline_asm_errors.mortise": "内联汇编语句 asm { } 原型未实现",
-    "tests/codegen/inline_asm_runtime.mortise": "内联汇编语句 asm { } 原型未实现",
 }
 
 # --refs-json / --refs-doc-only 的显式跳过：原型无泛型单态化实例体检查，
