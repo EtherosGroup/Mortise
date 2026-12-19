@@ -4593,9 +4593,9 @@ class LibTable {
             char[] abi = tk.next();
             char[] arch = tk.next();
             char[] endian = tk.next();
-            if (abi == null || !strEq(abi, "2")) {
+            if (abi == null || !strEq(abi, "5")) {
                 lib.bad = 1;
-                lib.err = copyLit("unsupported metadata ABI version (this compiler speaks 2)");
+                lib.err = copyLit("unsupported metadata ABI version (this compiler speaks 5)");
                 return;
             }
             if (arch == null || endian == null) {
