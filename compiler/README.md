@@ -2,97 +2,16 @@
 
 用 C 实现 Mortise 语言的编译器，目标后端为 Tenon（x86_64）ELF。
 
-## 当前进度
+## 项目结构
 
-**前端第一阶段 — 词法分析器 + 语法分析器 + AST（已完成，已测试）**
-
-- `src/token.h`：token 类型、标点/运算符编码、源码位置。
-- `src/lexer.c`：完整词法——全部关键字、运算符（含 `::`、`...`）、
-  整数（十进制 / `0x` / `0b`）、浮点、字符/字符串字面量与转义、三种注释。
-- `src/ast.h` / `src/ast.c`：AST 定义与打印（按 arena 设计不释放节点）。
-- `src/parser.c`：递归下降语法分析器，覆盖核心语法——
-  包 / 库(`library namespace …;`) / 导入(含 `.`、`::member`、`::*`、`.**`) / 命名空间 / 注解声明与使用 /
-  class / copy class / interface(接口类) / abstract(抽象类) / enum(枚举类) / 泛型(`<T require …>`) /
-  继承(extends) / 实现接口(implements + override) / 构造 / 析构 / 方法(含无体抽象方法) / 字段(self/final) /
-  上下文关键字 transform / from / iteration（含 `construct` 简写）/ move / require、控制流(if/else, for/while/foreach, switch/case, break/continue/return,
-  try/catch(含 `catch(...)`)/finally, throw) / 显式转换 `(类型)表达式` / 完整运算符与优先级（三目、位、逻辑、移位、赋值）。
-- `src/main.c`：驱动 CLI。`mortisec <file>` 打印 token 流；`mortisec --parse <file>` 打印 AST；
-  `mortisec --check <file>` 运行语义/类型检查；`mortisec --emit <file>` 生成 x86_64 汇编。
-
-**前端第二阶段 — 语义 / 类型检查（已完成，已测试）**
-
-- `src/sema.h` / `src/sema.c`：符号表（作用域链）、类型解析与兼容性判断、表达式/语句类型检查。
-- 覆盖：基础类型 + 类类型 + 指针/引用/数组；顶层函数 / 类（字段、方法、构造、析构、transform/from）；
-  表达式（字面量、标识符、一元/二元/三元、赋值、调用、成员访问、`new`、显式转换）；
-  语句（变量声明、if/while/for/foreach/switch/return/throw/try-catch、块）。
-- 错误：未定义符号、未知类型、类型不匹配、参数数量/类型不符、return 类型不符、条件非 bool 等，均带 行:列。
-
-**前端第三阶段 — 所有权/借用检查 + 注解展开 + 泛型（已完成，已测试）**
-
-- **所有权/借用**：移动语义（赋值/传参/返回移动，移动后使用报错）；借用（`&` 可变独占、`final Foo&` 不可变可多并存、借用冲突、借用期间不可移动）。
-- **注解展开**：`@Getter`/`@Setter`/`@Data` 在语义阶段生成 getter/setter 并附加到类成员（`final` 字段不生成 setter）。
-  注解是普通成员：使用前需 `import mortise.util.annotation.data::Getter;`（或 `::*`）—— 规范 4.2/15.1。
-- **泛型**：`class<T require Bound>` 声明与约束校验；`Foo<s32>` 使用与类型参数数量校验；泛型方法调用/返回的类型替换。
-- **泛型函数/方法**：`T f<T require Bound>(T x)`；调用点按实参推断类型实参，每个实参组合按需生成一个实例并**按具体类型检查函数体**；未特化骨架不发射（与泛型类同口径）；实例符号 `<函数>$<实参>` / `<类>_<方法>$<实参><签名>`；接口/抽象方法、类型参数做实参明确拒绝。
-- **泛型类的泛型方法**：`class Box<T> { U pick<U>(U x) }`；在已具体化的接收者上调用（`Box<s32>` / `Box<Foo>`），类参数取接收者、方法参数取调用点（推断或 `::<>`）；实例符号 `<类>$<类实参>_<方法>$<方法实参><签名>`，挂在特化类上（`--gc` 随类保留）；未具体化接收者与「方法参数名与类参数同名」各报单条诊断。
-- **泛型基类继承**：`class Child<T> extends Base<T>` / `extends Base<s32>` / `extends Base<Box<T>>`；父类按实参特化（`Child<s32>` 的父类是 `Base$s32`），子类合并字段/方法/构造器/虚表；父类成员在子类上下文按实参替换后检查（`super(...)`、覆盖、抽象实现、接口实现、析构链）；跨库泛型父类复用库内预编译实例（`instance Base<s32>;`），缺实参/个数/约束不符与未预编译各有定点诊断；夹具 `tests/codegen/generic_inherit_*`、`tests/sema/generic_base_*`。
-- **定长数组**：`new Type[size]`（`size` 为整数表达式，非整数报错）；`new Type[]` 空数组。
-
-**外部函数接口 `export` / `extern`（规范 §19；已完成，已测试）**
-
-- 顶层函数 `export`：发射符号固定为简单名，ELF 全局可见；源码可见性不变；重载 / 泛型 / `main` 不可 `export`；作为 GC 根保留
-- 顶层函数 `extern`：无函数体声明，按简单名调用外部汇编/C 符号；不产生定义、不进入 GC 根；与同单元同名定义冲突报错
-- 同单元导出裸名重复报错；库元数据 `fn` 行记录导出函数的实际符号名，`--lib` 消费方按元数据调用
-- 方法与类等非顶层位置报错；已知限制与待确认见 `docs/15` §3
-
-**全局数据 / `readonly` / `volatile` / 指针整数互转（规范 §20–§23；已测试）**
-
-- `global` 顶层数据：修饰符任意顺序，常量表达式初值（算术位运算折叠、`final` 全局引用、字符串字面量）、`.data` / `.bss` / `.rodata` 段、`char[]` 长度（不含 NUL）、静态数组长度头（`arrLen` 可用）、`copy class` 零初始化、`final` 绑定只读、带析构拥有类报错；`export` / `extern` 数据简单符号名，`--gc` 保留 `export` 全局
-- `readonly T` 类型前缀（深只读，与 `final` 正交，可用于全局 / 局部 / 形参 / 字段）；字符串字面量在 `.rodata`（写入为 UB）；`readonly` 全局放 `.rodata`
-- 指针 / 整数互转：显式 `(T*)整数` 与 `(uptr)` 等指针宽整数转换；窄化指针→整数仍拒绝
-- 元数据升 **ABI 5**：`var` / `ext` / `exp` 行、`readonly` 类型编码与 `volatile:` 类型前缀；读取侧拒绝 ABI 2/3/4 旧库；`--lib` 导入命名空间 `public` 全局并保持易失限定
-- `volatile T` 类型前缀（深易失，可与 `readonly` 任意顺序组合；全局 / 局部 / 形参 / 字段 / 返回类型）：每次读写直出独立内存访问；码生对含易失访问函数输出标记，窥孔优化与 ICF 整段跳过（非易失函数优化不变）；`volatile T` → `T` 拒绝（顶层标量值副本除外）
-- 回归 `make test-globals`、`make test-volatile`（`tests/tools/check-volatile.py`）与 `tests/sema/volatile_*` / `tests/codegen/volatile_runtime`；数组 `.bss` 例外等限制见 `docs/15` §7.1
-
-**编译器属性 `#align` / `#section` 与自定义节（规范 §24；第一批，已测试）**
-
-- `#align(n)`（1..65536 的 2 的幂）：类字段偏移插入填充、类对齐与大小含尾部填充、`calign` 元数据、全局 `.p2align` 与 `var` 实际对齐；`new` 的堆分配器只保证 16 字节对齐，类对齐 > 16 的 `new` 报语义错误
-- `#section("name")`：顶层函数（flags `AX`）与顶层 `global`（只读 `A` / 可写 `AW`）进入自定义节；`--emit` 透传 `.section`、`--obj` / `--shared` / `--elf` 内置汇编器与 ELF 写入器支持任意命名节；`--target windows` 拒绝自定义节
-- 元数据 **ABI 4 起**：新增 `calign` / `fsec`，`var` 节名可为自定义节（ABI 5 沿用并新增 `volatile:` 前缀）；读取侧拒绝 ABI 2/3/4 旧库
-- 回归 `make test-attrs`（`tests/tools/check-attrs.py`）与 `tests/sema/attrs_errors` / `tests/codegen/attrs_layout_section`；限制与待确认见 `docs/15` §7.5
-
-**`#asm` 裸汇编函数与内核指令（规范 §25；第一批，已测试）**
-
-- `#asm` 声明修饰符：顶层函数（含 `export`）与普通类方法（`this` 在 `rdi`）的函数体是原始汇编文本，标签后逐字输出，不发射序言 / 尾声 / 函数清理帧 / 异常 handler（naked，`ret` 由作者写）；指令以换行或 `;` 分隔，`#` 到行尾为行注释、`/* */` 为块注释、行首 `//` 为整行注释（与 GNU as Intel 语法一致）
-- 拒绝构造器、析构器、`transform` / `from` / `override` / `iteration`、抽象方法、泛型函数 / 方法、`extern`、与 `#align` 组合以及类 / 字段 / 全局数据位置；`#section` 可用于顶层 `#asm` 函数；`#asm` 其余修饰符任意顺序
-- 符号 / 命名空间 / `export` / `--gc` 根 / `--lib` 元数据（`fn` / `exp` / `fsec`，ABI 仍为 5）与普通函数一致；`--freestanding` 运行时引用扫描覆盖原文；`--emit` / `--elf` / `--obj` / `--shared` 四条路径均可产出
-- 码生在原文两侧发 `# MORTISE_ASM_BEGIN` / `# MORTISE_ASM_END`：`opt.c` 整段跳过标记区间、`icf.c` 钉住含标记区间的块（两个同形 `#asm` 函数不合并）；优化器把新增系统 / 特权指令与 `mov crN` 归为未知保守处理
-- 内置汇编器在 `elf.c` 新增（编码与 GNU as 逐字节一致）：`in` / `out`（8/16/32 位、imm8 或 `dx`）、`rdmsr` / `wrmsr`、`cpuid`、`rdtsc`、`cli` / `sti`、`hlt`、`lgdt` / `lidt`、`ltr`、`iretq`、`int imm8`（另接受 `int $0x80`）、`invlpg`、`mov r64, cr0..cr15` / `mov cr0..cr15, r64`、`mov sreg`、`swapgs`、`sysret`（别名 `sysretq`）、`pushfq` / `popfq`、`pause` 与 `[reg]` / `[reg ± imm]` / `[rip + sym]` 内存操作数；指令扩展第一批新增通用扩展（`lfence` / `sfence`、`clflush` / `clflushopt`、`prefetch*`、`ud2` / `int3` / `rdtscp` / `rdpmc` / `invd` / `wbinvd` / `clts` / `xgetbv` / `xsetbv`、`bswap`、`popcnt` / `lzcnt` / `tzcnt` / `bsf` / `bsr`、`bt*`、`rol` / `ror`、`shld` / `shrd`、全部 `cmovcc` / `setcc` / `jcc` 条件别名、`movbe`、`movnti`、`rdrand` / `rdseed`、`push` / `pop` 内存与 16 位形式）与 SSE / SSE2 / SSSE3 / SSE4 packed（`xmm0..xmm15`，含 REX.R/B/X；`movaps` / `movdqa` / `movdqu` / `movd` / `movq`、算术 / 比较 / 逻辑 / 混排 / 转换、`padd*` / `psub*` / `pmul*` / `pabs*` / `pmin*` / `pmax*` / `pack*` / `punpck*`、packed 移位与 `pextr*` / `pinsr*`、`ldmxcsr` / `stmxcsr` 等）；指令扩展第二批新增 AVX / AVX2 / FMA3 的 VEX 编码（`ymm0..ymm15`、VEX 2/3 字节前缀、map 0F / 0F38 / 0F3A、pp none / 66 / F3 / F2、W / L、R / X / B / vvvv，3/4 操作数、内存 / 立即数、FMA 132 / 213 / 231 的 fmadd / fmsub / fnmadd / fnmsub / fmaddsub / fmsubadd 的 ps / pd / ss / sd、`ymmword ptr`）；EVEX / AVX-512（含 `vexpand` 等）、APX、AES / SHA / BMI 与表外指令未编码（见 docs/15 §7.3）；`--emit` 交 GNU as 路径逐字输出原文
-- 回归 `make test-asm-func`（`tests/tools/check-asm-func.py`）、`make test-asm-encoding`（`tests/asm/encoding_cases.txt` 新增用例）与 `tests/sema/asm_*` / `tests/codegen/asm_func_runtime`；含 SSE / AVX / AVX2 / FMA3 运行期夹具（AVX2 / FMA 按 CPU 特性检测跳过）、`--obj` / `--shared` / `--target windows` PE 编译断言；实现口径见 `docs/07` §2.10，限制与待确认见 `docs/15` §7.3
-
-**`asm()` / `asmVoid()` 编译器内建与 `mortise.arch.x86_64` 模块（规范 §26；第二批，已测试）**
-
-- 标准库 `stdlib/mortise/arch/x86_64.mortise`（`package mortise.arch; library namespace x86_64;`）声明 `public extern u64 asm(char[] code[, u64 a0..a5])` 与 `public extern void asmVoid(char[] code[, u64 a0..a5])`；`code` 必须是字符串字面量（Intel 语法、换行或 `;` 分隔、注释规则同 `#asm`、末尾写 `ret` 且编译器不追加），非字面量报 `asm: code must be a string literal`；参数仅 `u64`、最多 6 个（指针需显式 `(u64)` 转换）
-- 编译器按 package + namespace + 名称识别内建：sema 拦截调用并校验签名 / 字面量 / 实参数，codegen 为每个调用点合成一个符号唯一的局部裸汇编函数（`__asm_builtin$N`）并按普通 SysV 调用发射（`rdi` / `rsi` / `rdx` / `rcx` / `r8` / `r9`；`asm` 取 `rax`，`asmVoid` 丢弃）；caller-saved 寄存器 / 标志 / 内存视为被破坏；无自动栈对齐 / 寄存器保存 / 清理帧
-- 内建声明不发射定义与运行时符号，不进入 `fn` / `ext` 元数据；库元数据用 `asmfn` 行（ABI 5 增量行），`--lib` 消费方（.o / .so）可直接 import；`--elf` / `--obj` / `--shared` / `--emit` 全路径与 `--gc`、`--freestanding`、`--check` 均已覆盖
-- 合成段两侧带 `# MORTISE_ASM_BEGIN` / `# MORTISE_ASM_END`：文本优化与 ICF 整段跳过，两个同形调用点各自保留独立符号与原文；`--freestanding` 照常扫描 `asm` 原文中的运行时符号（注释内的不计）；`ret` 缺失时落入后续生成文本（未定义行为）
-- 回归 `make test-asm-builtin`（`tests/tools/check-asm-builtin.py`）与 `tests/stdlib/asm_builtin`；实现口径见 `docs/07` §2.11，限制与待确认见 `docs/15` §7.3
-- **内联汇编语句 `asm { ... }`（规范 §28）**：`asm` 是上下文关键字（语句位置且后跟 `{`；`asm(...)` 内建调用与 `asm` 标识符不变），块内原始文本规则同 `#asm`，宿主函数照常发射序言 / 尾声 / 清理帧 / handler；`[name]` 解析局部 / 形参 / `this` 栈槽与可见全局数据（`export` / `extern` / 同命名空间 / 同文件文件局部），块内 `name:` 标签与跳转 / 调用引用改写为 `__iasm$<块号>$<name>`（同块重名报错、不泄漏）；caller-saved / 标志 / 内存视为破坏；码生在函数两侧发 `# MORTISE_INLINE_ASM_FUNC_BEGIN/END`、块两侧发 `# MORTISE_INLINE_ASM_BEGIN/END`，优化 / ICF 整函数跳过；元数据 ABI 5 不变；`--gc` 不改（asm 文本引用不计根）、`--freestanding` 扫描含原文文本、`--target windows` 不回归；回归 `make test-inline-asm`（`tests/tools/check-inline-asm.py`）与 `tests/sema/inline_asm_*` / `tests/codegen/inline_asm_runtime`；实现口径见 `docs/07` §2.12，限制与待确认（EVEX / AVX-512 等指令扩展下一批）见 `docs/15` §7.3
-
-**`mortise.arch.x86_64` IDT / GDT / TSS 布局与纯函数助手（规范 §26.4；第三批，已测试）**
-
-- 标准库 `stdlib/mortise/arch/x86_64.mortise` 新增布局常量访问函数：IDT 门 16 字节（`IDT_OFFSET_LOW` 0 / `IDT_SELECTOR` 2 / `IDT_IST` 4 / `IDT_TYPE_ATTR` 5 / `IDT_OFFSET_MID` 6 / `IDT_OFFSET_HIGH` 8 / `IDT_RESERVED` 12）、IDTR / GDTR 10 字节（limit u16 @0、base u64 @2）、GDT 条目 8 字节（limit_low / base_low / base_mid / access / flags / base_high）、TSS 描述符 16 字节、TSS64 104 字节（RSP0 @4 / RSP1 @12 / RSP2 @20 / IST1..7 @36..84 / I/O map base @102）；门类型 `IDT_TYPE_INTERRUPT` 0x8E、`IDT_TYPE_TRAP` 0x8F 与 DPL 构造；GDT access / flags 常量（`GDT_ACCESS_TSS` 0x89 等）；`archLayoutCheck()` 自检
-- 纯函数助手只写调用方提供的 `u8*` 缓冲区（小端）：`setIdtGate`（handler 拆 offset_low / mid / high、reserved 清零）、`setIdtr` / `setGdtr`、`setGdtEntry`、`setTssDescriptor`（base 64 位、@12..15 清零）、`zeroTss`、`setTssRsp0..2` / `setTssRsp`（idx 0..2）、`setTssIst`（idx 1..7）、`setTssIoMapBase`；空指针、`ist > 7`、RSP / IST 索引越界返回 `false` 且不写缓冲区；无全局状态、无隐式初始化、不自动构造全局 IDT / GDT / TSS；`--obj --freestanding` 下 `nm -u` 为空；`--gc` 按调用保留 / 裁剪
-- 回归 `make test-arch-defs`（`tests/tools/check-arch-defs.py`）：常量值、各助手字节布局、非法参数、`--elf` 与 `--emit+gcc` 两条路径、freestanding 与 GC；`examples/kernel-min` 改为 Mortise 侧 `init_idt` 用助手构造 IDT / IDTR 并由 `#asm` `load_idt` 执行 `lidt`（QEMU `KERNEL_OK`）；实现口径见 `docs/07` §2.11，规范见 `mortise-spec.md` §26.4，限制与待确认见 `docs/15` §6.4 / §6.5 / §7.3
-
-**后端 — 代码生成与 ELF 产物形态（已完成，已测试）**
-
-> **现状（稳定摘要）**：码生直接发 x86_64 汇编，两条路径都可出可执行文件 ——
-> ① `--elf`：内置汇编器 + ELF 写入器（不依赖 gcc/ld）；② `--emit`：交给 GNU as（`gcc -c` + `ld`）。
-> 两条路径要求**指令级等价**（`test-codegen-parity` 逐条比较反汇编）且退出码一致。
-> 产物形态还有 `--obj`（ET_REL + `.mortise` 元数据段）与 `--shared`（ET_DYN，规范 15.4.3 的 `.lib`）。
-> 库模型（规范 15.4）已打通三阶段：导出元数据 → `--lib` 读回消费 → 跨 `.lib` 继承/接口/注解/依赖传递；
-> 运行期动态绑定由 Tenon loader 负责（不在本仓库）。**逐条状态与已知限制以 `docs/07`、`docs/09` 为准**
+- `src/token.h` / `src/lexer.c` / `src/parser.c` / `src/ast.h` / `src/ast.c`：词法分析、递归下降语法分析与 AST
+- `src/sema.h` / `src/sema.c`：语义与类型检查、所有权/借用检查、注解展开、泛型实例化
+- `src/codegen.h` / `src/codegen.c`：x86_64 Intel 语法汇编生成、异常与清理帧、虚表、所有权释放
+- `src/elf.h` / `src/elf.c`：内置 x86_64 汇编器与 ELF/PE 产物写入
+- `src/icf.c` / `src/opt.c`：函数体去重与汇编文本层优化
+- `src/lib.c`：`.mortise` 元数据读写与库消费
+- `src/main.c`：CLI、编译流程与 GC 裁剪
+- 文档：语言规范 `../mortise-spec.md`；设计与实现说明 `../docs/`；标准库索引 `../stdlib/README.md`
 
 ## 设计决策
 
@@ -148,17 +67,14 @@
   ET_DYN 共享对象 + 运行期动态绑定 = **阶段 3**（见 `docs/07` 工具链一节）
   与 `mortise-spec.md` 第 15.4 节。
 
-- **freestanding 模式（`--freestanding`）**：仅允许与 `--obj` / `--emit` 组合，`--elf` / `--shared` / `--check` 等模式与裸开关为用法错误、退出码 2；强制库单元码生（不发射运行时与 `_start`，不走应用单元 GC 与文本层优化），定义 `main` 报错并提示入口由 `export` + 链接器 `-e` 指定；生成后复用 `dep runtime` 的引用扫描（`emit_runtime` 定义的符号集合，`__alloc` / `__free` / `__cleanup_top` / `__throw_clean` 等），引用任一运行时符号时报错、退出码 2、列出被引用符号且不写输出文件；无引用时正常产出，`.mortise` 元数据保持库单元行为（不额外删节）。已知未覆盖：`--elf` 组合、`.mortise` 是否省略、`main` 处理见 `docs/15`「待确认」
+- **freestanding 模式（`--freestanding`）**：仅允许与 `--obj` / `--emit` 组合，`--elf` / `--shared` / `--check` 等模式与裸开关为用法错误、退出码 2；强制库单元码生（不发射运行时与 `_start`，不走应用单元 GC 与文本层优化），定义 `main` 报错并提示入口由 `export` + 链接器 `-e` 指定；生成后复用 `dep runtime` 的引用扫描（`emit_runtime` 定义的符号集合，`__alloc` / `__free` / `__cleanup_top` / `__throw_clean` 等），引用任一运行时符号时报错、退出码 2、列出被引用符号且不写输出文件；无引用时正常产出，`.mortise` 元数据保持库单元行为（不额外删节）
 
-- **符号身份与泛型实例（设计稿，待评审）** —— 记录四类**实测**问题
-  （同身份重复定义 / 不同身份同名 / 同身份不同实现 / 两侧 mangle 不一致）、统一身份规则表、
-  「单点生成优先 + 码生选项校验」的分阶段决策，以及可直接复现的实验命令。
 
 ## 构建与测试
 
 ```bash
 make              # 生成 build/mortisec（gcc -Wall -Wextra 等，零警告）
-make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价；当前 2626 PASS / 52 SKIP / 0 FAIL）
+make test         # 全部回归（下表 + 文档同步 + 两条路径指令级等价）
 ```
 `make test` 的成员（与依赖顺序无关；新增 target 时同步本节，`test-doc-sync` 会核对）：
 
@@ -246,96 +162,6 @@ make test         # 全部回归（下表 + 文档同步 + 两条路径指令级
 `tests/fuzz/`（变异扫描：源码 `mutate.py`、元数据 `mutate_lib.py`）、
 `tests/known-issues/`（已知问题的最小复现，不参与 `make test`）、
 `tests/contract/`（编译契约最小样例）。
-
-## 待做与已知限制
-
-- **未实现**（需外部输入或规范决策）：**常量池**（规范 §15.4.4 列出的子表；当前字符串字面量在 `.rodata`，
-  元数据无独立常量池）、**包版本钉定**
-  （规范 §15.4.6：由安装元数据 / 工具链携带，不属于语言语法）、**泛型特化内存复用**（当前每个实例各生成
-  一份方法与布局）。`.lib` 的**运行期动态绑定**（`.dynamic` / `DT_*` / PLT/GOT）由 Tenon loader 负责，
-  不在本仓库。
-- **线程 / 同步的限制**：`ThreadSafe` 是**标记接口 + raw 入口边界检查**，**不是**完整的跨线程所有权/数据竞争检查；`Mutex` 是三态 futex 阻塞锁（无公平性/重入/优先级继承），`Condvar` 支持 `waitFor(g, ms)` 超时且允许伪唤醒、需正确谓词循环，futex raw 只有 `WAIT`/`WAKE`；原子包装只有**顺序一致**语义（无 `Acquire`/`Release`/`Relaxed` 参数）、`MutexGuard.valuePtr()` 是 `T*` 指针 API（泛型 `T&` 返回暂不稳定）；栈溢出由 guard page 兜底为 SIGSEGV（栈大小可由 `Thread(task, stackSize)` / raw 第三实参指定，≥16 KiB、页对齐，但仍不可捕获）；手工 raw `sys::spawnThreadArg` 调用需自行配对 `joinThreadArg`；库单元异常/清理帧链仍走全局别名（仅主线程安全）；并发 `print` 的输出缓冲无锁；每线程小对象缓存上限 64 块、线程 join 时归还全局尺寸链；默认线程栈不缓存；并发压力回归为 `tests/stdlib/thread_race`，手动长压力为 `tests/tools/mt_stress.sh`。
-- **重载的范围外项**：**顶层函数重载**支持（同作用域名+同签名仍是重复声明；`main` 不可重载）；
-  **仅返回类型不同**、**`final T&` 与 `T&`** 视为同一签名（重复声明报错）；**枚举构造器**不可重载
-  （枚举至多一个构造器，关联数据常量按它校验）；**泛型函数/方法**按实现扩展支持（调用点推断 + 按需单态化；接口/抽象方法与类型参数做实参拒绝）；**泛型类的泛型方法**同样支持（接收者须已具体化，类参数取接收者、方法参数取调用点；未具体化接收者与参数同名各报单条诊断）。
-  **LSP 的签名级 UI** 未提供：`--symbols-json` / `--refs-json` 保持原名，同名重载各出现一条（按位置区分），
-  签名不作为符号名的一部分暴露。**其它已知限制**：跨库「继承库类再绑定其泛型接口」受元数据
-  `impl` 只记泛型声明的限制（既有）；多个可变参数候选的固定形参个数不同时可能报歧义（需显式转换）；
-  多构造器类的字段初始化式在 `--warnings` 下可能重复报；`override` 的实现名与祖先方法同名同签名时
-  同时接管祖先虚表槽（返回类型须与祖先一致）—— 见 `mortise-spec.md` §7.13、`docs/05` §5.4.1 与 §5.14、`docs/09` §2.2。
-- **库未预编译的泛型实例**：库对外可用的实例 = 库自身用到的 ∪ 导出字段/签名里出现的 ∪ `instance X<Args>;`
-  显式声明（规范 §9.3，`tests/lib/lib_instforce.mortise`）；不在其中的实参可把库源码作为输入、用
-  `--prefer-source` 经元数据 `unit` 行回退重编源码（源码不在磁盘上则仍报错），或让库补 `instance`
-  —— 单点编译的既定约束。
-- **数组与所有权**：按规范第 10 章，数组是值、`T[]*` 才是手动管理的裸指针，因此
-  **数组形参、从字段/元素取出的 `T[]` 都是借用视图**（不拥有、不释放）；只有 `new T[...]` / **数组字面量 `new T[]{...}`**（或从拥有者 move、
-  由返回**新建堆数组**的调用接管，`own_arr_ret_own`）的数组块由变量释放。已实现：拥有数组 move 时块所有权随之转移（源失效，
-  编译期报 `use of moved value`）、调用返回的**堆**运行时数组由调用方接管、禁止跨函数返回定长栈数组、
-  禁止把堆数组临时量按值传给数组形参（`tests/codegen/own_arr_*`、`tests/sema/arr_*`）。
-  自动释放覆盖：`new` / move 局部变量、**拥有类字段与数组字段**（按字段掩码逐字段释放，`own_field`）、
-  数组元素、按值形参、函数返回值与 getter 返回的字段值（`own_call_ret_own`、`getter_moved_twice`）；
-  **裸指针（`T*` / `memory::alloc`）不自动释放**，需显式 `memory::free`。
-  仍未覆盖：数组形参/返回值本身不参与移动（视图语义），数组字段默认借用（由写入来源决定是否置拥有位）。
-  起：数组字面量支持**拥有类元素**（元素移动/转换构造、数组释放时逐元素析构、异常安全）；
-  `foreach (T x in move 数组)` 按值消费数组、临时数组自动按值消费，借用遍历仍不能 `move` 出元素（见 `mortise-spec.md` §11）。
-- **异常**：`catch` 类型分派按「类（含基类链与 implements 接口）/ 基本类型（按 `__exc_kind` 标签区分
-  有符号整型 / 无符号整型 / `f32` / `f64` / 指针·数组）/ `catch (...)` 通配」工作（规范第 12 章，
-  `tests/codegen/exc_wildcard_float.mortise`）；**整型宽度不区分**（语言有隐式整数转换），浮点宽度区分；
-  `catch` 子句按书写顺序匹配。
-- **数值后端**：**已支持真正的 64 位整数**（`s64`/`u64`/`usize`/`ssize`）——字面量、算术、除法/取模、移位、比较、
-  整数↔浮点转换、`switch`、数组下标、复合赋值与自增自减都按操作数宽度选择 32/64 位形式，并有 C 风格无符号语义。
-  内置汇编器已支持 REX.W 与 r8–r15，gcc 托管与 `--elf` 两条路径行为一致。
-  **裸指针算术已实现**（实现行为）：`p ± n` 按元素宽度缩放、`p - q` 为元素个数、`p[i]` 下标、
-  指针比较与 `*(p + n)` 均可用（`fixed_array_decl_ptr_arith` / `ptr_index_cmp`）；
-  **不支持指针复合赋值**（`p += n` 报可操作诊断「write 'p = p + n' (or use 'p[i]')」，`ptr_compound_assign`）。
-  `char` 一律按无符号字节处理。
-- **枚举**：`enum`（规范 7.4）已实现值常量（显式值 + 自动递增）、**关联数据常量**（`Error("msg")`，
-  实参须为编译期字面量）、比较、隐式/显式转整型、`switch` 分派、作为形参/返回值、取地址作出参、
-  **`extends` 父枚举的常量继承**（`Derived.A` 拿到父枚举 `Base` 发射的同一单例；子枚举不再合成重复的
-  `__value` 字段）。**枚举常量单例的虚表槽已实现**：枚举可 `implements` 接口并 `override` 分派，
-  经接口引用调用走对象自带虚表（`enum_implements`、跨库 `lib_iface_enum`）。
-- **命名空间 / 包 / import（规范 4/5）已参与符号解析**：`package <路径>;` + `namespace <名>;` 是**按文件**的上下文
-  （一个文件只属于一个 namespace），顶层函数与类记限定身份（pkg + ns + 文件）并按限定名发射符号
-  （`package myapp; namespace math;` → `myapp$math$apply`；无 namespace 的声明是**文件局部**的）。
-  解析顺序：**当前 namespace → import 列表 → 本文件的文件局部声明**；`ns::member` 限定访问要求该 namespace
-  对本文件可见（自身 namespace 或被 import 引入）。
-  `import` 四级形式：`import pkg.ns;`（引入命名空间，成员需 `ns::m` 限定）、`import pkg.ns::m;`（引入单个成员）、
-  `import pkg.ns::*;`（引入全部成员）、`import pkg.**;`（引入该包前缀下所有命名空间及其成员；重名报错）；
-  点分形式 `import pkg.ns.C;` 末段不是命名空间时按「导入成员」处理（规范 4.2 的 `import ...Widget;`）。
-  访问修饰符生效（`public` / 无修饰符=同 package / `private`=同 namespace / `self`=同文件），
-  **顶层声明与类成员共用同一张表**（成员级：字段/方法/构造器，规范 6.2；接口方法与 `override` 隐式 public，
-  跨 `.lib` 按元数据 `fld`/`mth` 行末段的 `<vis>` 判定）；
-  支持限定类型名 `ns::Type`、限定构造 `ns::Type(args)`、限定枚举常量 `ns::Enum.Const`，
-  以及限定形式的继承/实现/覆写 `extends ns::Base` / `implements ns::Iface` / `override ns::Iface::m`。
-  **类的身份 = 限定符号名**：不同 namespace 的同名类/接口可共存（`nsclass`，含同名接口与接口赋值）；
-  **泛型实例键同样按类身份**（`ns_generic_dup_name`、跨库 `app_xname`）；**文件局部类**的符号名带文件词干前缀
-  且不导出（`nsclass_fl`）。
-  回归：`tests/multi/ns*.mortise`（同名共存 / 四级 import / 共用 namespace / `.**` 前缀 / 签名不同的同名函数 /
-  限定名继承实现 `nsqual` / 同名类共存 `nsclass`）、`tests/multi/ns*.sema`（未 import、文件局部、private/self、
-  歧义、import 不可解析的报错）、`tests/codegen/ns_features.mortise`（命名空间里的
-  ctor/dtor/方法/虚表/implements/枚举单例/异常分派/泛型/转换/@Getter）。
-- **限定路径（命名空间）**：`ns::name` 与**多段** `pkg.ns::name` / `a.b::f` 都支持：
-  表达式（函数/枚举常量访问）、类型名、`extends` / `implements` / `override a.b.c::I::m` 均可；
-  解析时按最后一个 `.` 拆成 package + namespace，且该 namespace 仍需对本文件可见（自身 namespace 或 import 覆盖）。
-  回归 `tests/multi/nsdeep.files`（含限定基类的 ctor super / 继承字段 / 接口 + rename override / 枚举常量）。
-  其余身份相关问题均已实现（见上一段与 `ns_generic_dup_name` / `app_xname` / `app_xparent`）。
-- **库（规范 15.4）**：**阶段 1**（`--obj` 产出 ET_REL + `.mortise` 元数据）、**阶段 2**
-  （`--lib` / `--libdir` / `--syslibdir` 消费元数据 + 源码优先自动并入 + 跨 `.lib` 继承 / 实现接口 / 注解 /
-  枚举 / 依赖传递 / 泛型实例复用）、**阶段 3**（`--shared` 产出 ET_DYN）均已实现（`make test-lib*`）。
-  剩余：**运行期动态绑定**不在本仓库（Tenon loader）；**包版本钉定**未实现。**含枚举关联数据常量的库单元**已支持
-  （库发射唯一 `eninit` 初始化函数 + 元数据 `eninit` 行，应用入口调用；`test-cli` 覆盖）。
-  库声明只有 `library namespace <名>;` 一种形式（同 namespace 的所有文件必须统一为 library）。
-- **复制类型（`copy class`，规范 10.4）**：按值拷贝（形参/返回含），字段按成员**逐位浅拷贝**、无析构，
-  不得含拥有类 / 数组字段；存入字段/元素的对象块由容器释放（`copy_class_field_own` / `copy_class_elem_loop`）。
-- **其他语法**：`do { } while (c);` 未解析（规范控制流表亦未列入）；`byte` / `dword` / `qword` 不被 sema 识别
-  （parser 保留这些类型名以便报一条明确的「未知类型」）；通过引用给**基础类型**赋值未支持
-  （`s32& r; r = 1;` 报可操作诊断，替代写法 `T*` + `*p = v`）；**多维数组**（`s32[][]` / `new s32[2][3]`）
-  明确报错（尚未实现）；数组越界默认不做检查（`--bounds-check` 开启运行期检查，越界退出码 134）。
-- **已知例外**：`@Getter` 对非复制类字段生成**按值 getter**（= 取走字段，二次调用报
-  `use of moved value`，`getter_moved_twice`）；只读访问需手写 `T& getX(){ return &this.x; }`。
-- **ELF 后端**：可执行 ELF、ET_REL 目标文件（`.o`）、ET_DYN 共享对象（`.lib`）三种产物均支持；
-  内置汇编器（`--elf`）与 GNU as 托管（`--emit`）两条路径要求指令级等价（`test-codegen-parity`），
-  汇编器与 GNU as 的判定一致性由 `test-asm-parity` 锁定。
 
 ## 许可证
 
