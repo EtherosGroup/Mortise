@@ -131,7 +131,7 @@ def main():
                "unit t\n"
                "fn test$extra$f public test extra f s32 0")
 
-    # 9) 元数据演进：**新增行必须对旧读取方无害**。读取器的 if 链没有「未知命令」分支 → 未知行静默忽略
+    # 9) 元数据演进：**新增行必须对旧读取方无害**；读取器的 if 链没有「未知命令」分支 → 未知行静默忽略
     #    这条性质是「新增 ann/aparam/aext 之类不必升 ABI 版本」的依据，必须有回归锁住
     write_meta("future_row.o",
                "MORTISE 5 x86_64 little\n"
@@ -141,7 +141,7 @@ def main():
                "xwidget foo bar\n"
                "  xsub a b\n"
                "fld A x 16 4 s32")
-    # 10) 孤立的新子行：`aext` 没有前置 `ann` → 必须干净拒绝（而不是把它挂到别的声明上）
+    # 10) 孤立的新子行：`aext` 没有前置 `ann` → 必须干净拒绝（非把它挂到别的声明上）
     write_meta("orphan_aext.o",
                "MORTISE 5 x86_64 little\n"
                "path test.orphan\n"
@@ -182,7 +182,7 @@ def main():
 
     # 21) 元数据引用了解析不到的类型名（未知 / 依赖闭包内歧义）→ 必须显式拒绝：
     #     不能被 `is_error_type` 当「源侧已报错」短路（类型检查静默失效）
-    # 22) 布局自洽：alloc 必须等于 16 + fsize + (copy?0:8)；码生按分配之外写字段（栈/堆破坏）
+    # 22) 布局自洽：alloc 必须为 16 + fsize + (copy?0:8)；码生按分配之外写字段（栈/堆破坏）
     write_meta("badsize.o",
                "MORTISE 5 x86_64 little\n"
                "path test.badsize\n"
@@ -206,7 +206,7 @@ def main():
                "cls test$miss$H class public test miss H 40 16 0 0 - 1 0\n"
                "fld test$miss$H f 16 8 Missing public")
 
-    # 6) 畸形的 `impl` 行（缺接口符号）→ 解析器必须报错而不是跳过
+    # 6) 畸形的 `impl` 行（缺接口符号）→ 解析器必须报错非跳过
     write_meta("badimpl.o",
                "MORTISE 5 x86_64 little\n"
                "path test.badimpl\n"
@@ -224,7 +224,7 @@ def main():
                "fld A x 16 4 s32\n"
                "  param f64")
 
-    # 12) ELF 头不是 ELF64 little-endian（外部输入可能是 32 位/大端对象）
+    # 12) ELF 头非 ELF64 little-endian（外部输入可能是 32 位/大端对象）
     b = bytearray(raw)
     b[4] = 1                                   # ELFCLASS32
     open(os.path.join(outdir, "badclass.o"), "wb").write(b)
@@ -234,7 +234,7 @@ def main():
     struct.pack_into("<Q", b, 40, 0)           # e_shoff = 0
     open(os.path.join(outdir, "badsht.o"), "wb").write(b)
 
-    # 14) 元数据声明的目标架构不是 x86_64
+    # 14) 元数据声明的目标架构非 x86_64
     write_meta("badarch.o",
                "MORTISE 5 aarch64 little\n"
                "path test.badarch\n"
@@ -279,7 +279,7 @@ def main():
                "mth A from __from -1 A___from s32 0 public -\n"
                "fn test$frommem$f public test frommem f s32 0")
 
-    # 22) 元数据行超过 1024 字节 → 必须报错（只在基对象的 `.mortise` 节够大时生成；
+    # 22) 元数据行超过 1024 字节 → 必须报错（只在基对象的 `.mortise` 节够大时生成
     #     小节的基对象放不下，跳过）
     if meta["size"] >= 1100:
         write_meta("overlong_line.o",

@@ -1,6 +1,6 @@
 /* stdlib mortise.io.stdio 消费测试（print/println 重载合并）：
- * 覆盖 print(char[]/char[]+n/char/bool/各整数宽度/f32/f64) 与 println 全套重载；
- * printHex/printlnHex/newline 保留入口。输出由 print_overloads.out 断言 */
+ * 覆盖 print(char[]/char[]+n/char/bool/各整数宽度/f32/f64) 与 println 全套重载
+ * printHex/printlnHex/newline 保留入口；输出由 print_overloads.out 断言 */
 package demo.printov;
 
 import mortise.io.stdio::*;

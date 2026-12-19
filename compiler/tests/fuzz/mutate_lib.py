@@ -71,7 +71,7 @@ def find_meta(b):
 
 def warn_if_stale(san_bin, src_dir):
     """ASan 构建早于源码改动时必须提示：否则扫描结果反映的是**旧编译器**，
-    会拿已经修好的问题当新发现问题（本轮就踩过一次）"""
+    会拿已经修好的问题当新发现问题"""
     try:
         newest_src = max(os.path.getmtime(os.path.join(src_dir, f))
                          for f in os.listdir(src_dir) if f.endswith(".c") or f.endswith(".h"))

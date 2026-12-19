@@ -102,7 +102,7 @@ const specKw = kwSection
 const tySection = spec.slice(spec.indexOf("### 3.1 基础类型"), spec.indexOf("### 3.2"));
 const specTy = [...new Set([...tySection.matchAll(/^\|\s*`([a-z0-9]+)`\s*\|/gm)].map((m) => m[1]).concat(["uptr", "sptr"]))];
 
-/* 上下文关键字：§2.3 保留字表漏收，但 §11（foreach ... in ...）/§12（finally）与 docs/04 有语法；
+/* 上下文关键字：§2.3 保留字表漏收，但 §11（foreach ... in ...）/§12（finally）与 docs/04 有语法
  * grammar 用 keyword.control.contextual.mortise 单独高亮（与 check-grammar.mjs 的 CONTEXTUAL 一致） */
 const CONTEXTUAL = ["finally", "in"];
 

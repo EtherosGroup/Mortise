@@ -24,7 +24,7 @@ private bool isSpace(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
 
-/* atom 结束位置（不含量词）。\x 占 2 字符；[...] 到 ]；未闭合的 [ 当字面量 */
+/* atom 结束位置（不含量词）；\x 占 2 字符；[...] 到 ]；未闭合的 [ 当字面量 */
 private s32 atomEnd(char[] p, s32 pi, s32 pn) {
     if (pi >= pn) return pi;
     if (p[pi] == '\\') {

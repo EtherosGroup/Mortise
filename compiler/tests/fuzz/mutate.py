@@ -28,13 +28,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 MORTISEC = os.path.join(ROOT, "build", "mortisec-asan")
 
-# 与 `make check-asan` 一致：编译器按 arena 设计从不释放 AST，泄漏检测只会产生噪音；
+# 与 `make check-asan` 一致：编译器按 arena 设计从不释放 AST，泄漏检测只会产生噪音
 # 关掉之后剩下的才是真正要抓的内存错误
 SAN_ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=0",
                UBSAN_OPTIONS="halt_on_error=0")
 
 # 与 `make check-asan` 的 SKIP 同源：该夹具 3000 层嵌套，ASan 构建的栈帧更宽 ⇒ 编译器自身栈溢出
-# （普通构建由 tests/sema 锁定）。变异体保留同样的深度，故整份 base 不进语料
+# （普通构建由 tests/sema 锁定）；变异体保留同样的深度，故整份 base 不进语料
 ASAN_STACK_OVERFLOW_BASES = {"deep_nesting_3000.mortise"}
 
 KEYWORDS = ["class", "interface", "abstract", "enum", "final", "extends", "implements",
@@ -108,7 +108,7 @@ def mutate_deep(text, rnd):
                 lines[i] = lines[i][:j] + lines[i][k:]
     elif kind == "lit":
         # 小值扰动：**不**用超出 64 位的天文数字 —— 那样在字面量范围检查后必然报错，
-        # 变异体活不过 --check，等于白扫（实测该策略存活率因此只有 53%）
+        # 变异体活不过 --check，扫描无收益（实测该策略存活率因此只有 53%）
         for a, b in ((" 0", " 1"), (" 1", " 0"), (" 2", " 7"), (" 1)", " 2)")):
             if a in lines[i]:
                 lines[i] = lines[i].replace(a, b, 1)
@@ -211,7 +211,7 @@ def mutate(text, rnd):
 
 def warn_if_stale(san_bin, src_dir):
     """ASan 构建早于源码改动时必须提示：否则扫描结果反映的是**旧编译器**，
-    会拿已经修好的问题当新发现问题（本轮就踩过一次）"""
+    会拿已经修好的问题当新发现问题"""
     try:
         newest_src = max(os.path.getmtime(os.path.join(src_dir, f))
                          for f in os.listdir(src_dir) if f.endswith(".c") or f.endswith(".h"))
@@ -272,11 +272,11 @@ def run_one(path, elf_out, timeout, two_paths=False):
         return "ok", "both"
     # 第二条路径必须**也构建成功**：内置汇编器接受而 GNU as 拒绝（或反之）是真差异
     #
-    # （本轮的结论，别改回去）：这里**不能**比较两条路径的**运行**结果。变异体会引入未定义行为
+    # 两条路径的运行结果不可比较：变异体引入未定义行为
     # （最常见的两种：`void main` 的返回值不定、读未初始化字段/堆），两侧产物的内存布局不同 →
-    # 未初始化读到的内容不同 → 退出码天然不一致。实测 400 例里 2 例"分歧"全部属此类
+    # 未初始化读到的内容不同 → 退出码天然不一致；实测 400 例里 2 例"分歧"全部属此类
     # （`--elf` 侧 SIGFPE(-8) vs gcc 侧 128，源程序是 `void main` + 未初始化字段）
-    # 运行期一致性该由**语义明确的测试用例**与文档示例（--two-paths）来保证，不是靠变异体
+    # 运行期一致性该由**语义明确的测试用例**与文档示例（--two-paths）来保证，非靠变异体
     if gcc_path(path, os.path.dirname(elf_out) or ".", timeout) is None:
         return "diverge", "gcc 路径构建失败（--elf 成功）"
     return "ok", "two-paths"
@@ -314,7 +314,7 @@ def main():
 
     # `--deep` 的目标是压 sema/codegen，所以先把"原样都过不了 --check"的 base 滤掉 ——
     # 语料是 tests/**/*.mortise 全递归，其中大量 sema 负例原样就编译不过，对"活着进码生"毫无贡献，
-    # 只会把深变异的存活率稀释掉。`--all-bases` 可关掉这个过滤（复现旧行为 / 专门压解析器时用）
+    # 只会把深变异的存活率稀释掉；`--all-bases` 可关掉这个过滤（复现旧行为 / 专门压解析器时用）
     if args.deep and not args.all_bases:
         env0 = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=0", UBSAN_OPTIONS="halt_on_error=0")
         tmp_elf = os.path.join(args.keep, "base.elf")

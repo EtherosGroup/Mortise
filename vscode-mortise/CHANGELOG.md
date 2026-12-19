@@ -52,7 +52,7 @@
 
 ### 修复
 
-- 诊断不再把标准库与工作区库单元预编译成 `.lib` 再传 `--lib`（第 931 轮）。旧实现有三类
+- 诊断不再把标准库与工作区库单元预编译成 `.lib` 再传 `--lib`。旧实现有三类
   **只在编辑器里出现**的假报错，命令行 `mortisec check <file> --stdlib <dir>` 都复现不出来：
   ① 编辑 `stdlib/.../util/iterable.mortise` 报 `duplicate declaration of class 'Iterable' in namespace
   'iterable'` —— 传进去的 `collection.o` 元数据带 `dep mortise.lang.util.iterable`，编译器

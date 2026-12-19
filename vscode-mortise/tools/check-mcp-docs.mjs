@@ -3,9 +3,9 @@
 /*
  * MCP 工具清单 ↔ README 一致性检查（无网络、不需要编译器）
  *
- *  ① `src/mcp/tools.mjs` 的 TOOL_DEFS 里每个工具都必须在 README「### 工具」表里有同名行；
- *  ② README 表里的每一行也必须是真实存在的工具（防止文档承诺不存在的工具）；
- *  ③ 数量一致；每个工具的**必填参数**名字必须出现在该行里（防止参数改了文档没改）；
+ *  ① `src/mcp/tools.mjs` 的 TOOL_DEFS 里每个工具都必须在 README「### 工具」表里有同名行
+ *  ② README 表里的每一行也必须是真实存在的工具（防止文档承诺不存在的工具）
+ *  ③ 数量一致；每个工具的**必填参数**名字必须出现在该行里（防止参数改了文档没改）
  *  ④ 每个工具都要有 description / inputSchema / annotations / outputSchema
  *
  * 用法：cd vscode-mortise && node tools/check-mcp-docs.mjs

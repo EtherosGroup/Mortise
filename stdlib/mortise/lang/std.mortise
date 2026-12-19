@@ -1,7 +1,7 @@
 /*
  * mortise.lang.String —— 标准库字符串类（规范 7.6 / 16.2）
  *
- * 内部用 `char[]` 持有**自己的堆缓冲**（规范 16.2 的示意版本用 `char[]*` + memory::alloc/free 手动管理；
+ * 内部用 `char[]` 持有**自己的堆缓冲**（规范 16.2 的示意版本用 `char[]*` + memory::alloc/free 手动管理
  * 这里改用拥有类型数组，由编译器在对象析构时自动释放，语义等价且不会漏 free）
  *
  * 与 char[] 的互转按规范 7.11：`from char[]` 构造、`transform char[]` 取值

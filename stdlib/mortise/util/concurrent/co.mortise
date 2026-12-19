@@ -9,7 +9,7 @@
  * 约定：
  *   - 只在**主上下文**里 resume；协程里的 yield 一律回到主上下文（不支持嵌套 resume）
  *   - 入口函数形如 void f(CoTask& task)，任务对象必须比协程活得久
- *   - 协程内不要抛出未捕获异常（展开会跑出协程自己的栈）
+ *   - 协程内禁止抛出未捕获异常（展开会跑出协程自己的栈）
  */
 package mortise.util.concurrent;
 library namespace co;
@@ -95,7 +95,7 @@ public class Sched {
         sys::coYield();
     }
 
-    /* 一轮：每个未完成的协程各推进一步，回收已完成的 → 本轮推进了几个 */
+    /* 一轮：每个未完成的协程各推进一步，回收已完成的 → 本次推进了几个 */
     public s32 runOnce() {
         s32 progressed = 0;
         usize i = 0;

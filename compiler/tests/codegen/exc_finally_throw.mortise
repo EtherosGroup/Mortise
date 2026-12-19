@@ -1,5 +1,5 @@
 /* 回归（规范第 12 章：finally 无论是否抛出都执行）：
- * ① 异常从 **catch 体内**再抛出 → 本层（外层 try 的）finally 必须执行；
+ * ① 异常从 **catch 体内**再抛出 → 本层（外层 try 的）finally 必须执行
  * ② 内层 try/finally 的 finally 也必须执行；③ 最终被最外层 catch 捕获
  * 旧实现只在 try 正常完成/命中 catch 时跑 finally，catch 体内抛出会整层跳过 finally */
 s32 main(char** args) {

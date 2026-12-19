@@ -1,4 +1,4 @@
-/* 复制类 varargs 按值语义：元素槽持有自己的私有块，调用后释放的是副本；
+/* 复制类 varargs 按值语义：元素槽持有自己的私有块，调用后释放的是副本
  * 调用方的对象块不能被当成临时块释放（旧实现会 free 调用方的块，之后 `new P(9)` 复用同块） */
 copy class P { public s32 x; public P(s32 v) { this.x = v; } }
 s32 first(P... ps) { return ps[0].x; }

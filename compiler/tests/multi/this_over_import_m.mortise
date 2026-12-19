@@ -1,5 +1,5 @@
 /* doc 03 §3.4.4 步骤 1：「类成员（`this` / 裸字段名）」优先于步骤 3（本文件 import）
- * **裸方法名**不在作用域里（写 `f()` 会报 `undefined function 'f'`）⇒ 必须 `this.f()`；
+ * **裸方法名**不在作用域里（写 `f()` 会报 `undefined function 'f'`）⇒ 必须 `this.f()`
  * 而 `this.f()` 即便有同名 import 也解析到**类成员**（55，而非 import 的 11） */
 package demo.toim;
 namespace nsm;

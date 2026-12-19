@@ -1,8 +1,8 @@
 /*
  * mortise.util.ringbuffer —— 定长字节环形缓冲（实现扩展；规范未定义该库）
  *
- * ByteRing：固定容量 u8 环形队列；满时 push/write 返回失败/部分写入；
- * 空时 pop/read 返回失败/0。用于流式 IO / 网络收发的中间缓冲
+ * ByteRing：固定容量 u8 环形队列；满时 push/write 返回失败/部分写入
+ * 空时 pop/read 返回失败/0；用于流式 IO / 网络收发的中间缓冲
  */
 
 package mortise.util;

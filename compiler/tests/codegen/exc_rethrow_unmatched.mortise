@@ -1,6 +1,6 @@
 class A { self s32 v; A(s32 x) { this.v = x; } }
 class B { self s32 v; B(s32 x) { this.v = x; } }
-/* 回归：内层 try 无匹配 catch（B 不是 A）→ 异常原值继续向外传播，外层 catch (B) 命中 */
+/* 回归：内层 try 无匹配 catch（B 非 A）→ 异常原值继续向外传播，外层 catch (B) 命中 */
 s32 main(char** args) {
     s32 r = 0;
     try {

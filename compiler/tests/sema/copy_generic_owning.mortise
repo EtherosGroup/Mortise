@@ -1,6 +1,6 @@
 /* §10.4 × 泛型：`copy class P<T> { T v; }` 用**所有权类**实例化时，声明期检查
- * 只看到语法类型 `T`（不是所有权类）⇒ 此前 `P<Foo>` 静默通过（复制类浅拷贝
- * 一个拥有资源的对象）。在**特化期**按替换后的字段类型拒绝 */
+ * 只看到语法类型 `T`（非所有权类）⇒ 此前 `P<Foo>` 静默通过（复制类浅拷贝
+ * 一个拥有资源的对象）；在**特化期**按替换后的字段类型拒绝 */
 package e;
 class Foo { public s32 x; public Foo() { this.x = 1; } }
 copy class P<T> { public T v; public P(T x) { this.v = x; } }

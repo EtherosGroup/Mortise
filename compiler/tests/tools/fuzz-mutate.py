@@ -134,7 +134,7 @@ def main() -> int:
             env = dict(os.environ)
             if "asan" in os.path.basename(a.bin):
                 # ASan 构建默认开泄漏检测；编译器有意长期持有内存（AST / 符号表），
-                # 泄漏报告使每次运行标红。关注范围为越界 / UAF / UB，泄漏检测关闭
+                # 泄漏报告使每次运行标红；关注范围为越界 / UAF / UB，泄漏检测关闭
                 env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=0"
                 env["UBSAN_OPTIONS"] = "halt_on_error=0"
             try:

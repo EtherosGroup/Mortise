@@ -252,7 +252,7 @@ try {
     else pass(`documentSymbol（${flattened.length} 个符号）`);
 
     /* 4'：补全从**标准库**提取顶层符号（用户故事：输入 `Ma` 出现 `Map`）
-     * 工作区是仓库根，标准库符号由 initializationOptions.stdlibDir 指定的 stdlib/mortise 提供；
+     * 工作区是仓库根，标准库符号由 initializationOptions.stdlibDir 指定的 stdlib/mortise 提供
      * 这条覆盖「工作区索引的 200 文件预算被 compiler/tests 吃满时标准库仍要可见」的场景 */
     const stdProbeText = ["package demo;", "", "s32 useStd() {", "    Ma", "    return 0;", "}", ""].join("\n");
     fs.writeFileSync(stdlibProbePath, stdProbeText, "utf8");
@@ -272,7 +272,7 @@ try {
         if (mapItems[0].kind !== 7) fail("补全 Map 的 kind 不是 Class（" + mapItems[0].kind + "）");
         pass("补全标准库符号（Ma→Map，共 " + stdItems.length + " 项）");
     }
-    /* 驼峰缩写 IM：不是字面前缀，服务端按驼峰匹配命中 IntHashMap */
+    /* 驼峰缩写 IM：非字面前缀，服务端按驼峰匹配命中 IntHashMap */
     const stdHumpText = ["package demo;", "", "s32 useStd() {", "    IM", "    return 0;", "}", ""].join("\n");
     notify("textDocument/didChange", {
         textDocument: { uri: uriOf(stdlibProbePath), version: 2 },

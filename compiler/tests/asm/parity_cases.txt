@@ -35,7 +35,7 @@ mov bl, 300
 add bl, 300
 mov word ptr [rbp-8], 70000
 mov byte ptr [rbp-8], 4294967296
-# 移位立即数：第 749 轮起内置汇编器支持任意 imm8 计数（此前只支持 cl / 1），与 GNU as 一致。
+# 移位立即数：起内置汇编器支持任意 imm8 计数（此前只支持 cl / 1），与 GNU as 一致。
 shr rax, 63
 shl rax, 64
 shr al, 3

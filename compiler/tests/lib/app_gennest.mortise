@@ -1,4 +1,4 @@
-/* 消费方：`Holder<Box<s32>>` 由库 A 预编译 ⇒ 可直接使用。期望 exit 100 */
+/* 消费方：`Holder<Box<s32>>` 由库 A 预编译 ⇒ 可直接使用；期望 exit 100 */
 package demo.lib;
 import demo.lib.gnesta::*;
 import demo.lib.gnestb::*;

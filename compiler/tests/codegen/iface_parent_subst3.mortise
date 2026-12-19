@@ -1,4 +1,4 @@
-/* §10.5（af3）：Child<s32> 同时继承 Base<s32>::f(s32) 并新增 f(s32,s32)；
+/* §10.5（af3）：Child<s32> 同时继承 Base<s32>::f(s32) 并新增 f(s32,s32)
  * 经 Child<s32>& 调 f(5) 仍必须选中 Base<s32>::f(s32)=1 */
 interface Base<E> { s32 f(E x); }
 interface Child<T> extends Base<T> { s32 f(s32 a, s32 b); }

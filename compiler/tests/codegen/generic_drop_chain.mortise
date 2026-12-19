@@ -1,6 +1,6 @@
 /* 泛型字段的**所有权析构链**（docs/06 §6.7）：
- *  - `Box<Foo>` 析构 ⇒ 字段 `T=Foo` 的对象析构（1 次）；
- *  - 字面量长度数组元素（栈内联槽）随变量释放 ⇒ 逐元素析构；
+ *  - `Box<Foo>` 析构 ⇒ 字段 `T=Foo` 的对象析构（1 次）
+ *  - 字面量长度数组元素（栈内联槽）随变量释放 ⇒ 逐元素析构
  *  - 数组字段（运行期长度堆块）在容器析构时逐元素析构 */
 package doc.cg;
 class Foo { public s32* cnt; public Foo(s32* c) { this.cnt = c; } ~Foo() { *this.cnt = *this.cnt + 1; } }

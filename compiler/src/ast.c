@@ -707,7 +707,7 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
         }
         /* sema 盖章的两个字段一起克隆：
          *
-         *  - `resolved_decl`：顶层函数/类被解析到的声明。丢掉它以后 codegen 只能回退到
+         *  - `resolved_decl`：顶层函数/类被解析到的声明；丢掉它以后 codegen 只能回退到
          *    **源码名**（`sym2 = rc && rc->symname ? rc->symname : direct2`），而发射符号名是
          *    限定名（`demo$t$helper`），于是**泛型类方法里调用任何顶层函数都会
          *    `elf assemble failed: undefined symbol 'helper'`** —— 含 stdlib 的
@@ -716,7 +716,7 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
          *    丢掉后特化类里的 foreach 取不到元素类型（按名字反查类对泛型不可靠） */
         d->resolved_decl = s->resolved_decl;
         d->iter_elem = s->iter_elem;
-        /* 重载解析结果指向**声明**成员，正是槽键/发射符号需要的；
+        /* 重载解析结果指向**声明**成员，正是槽键/发射符号需要的
          * 丢掉后特化类方法体里的重载调用会回退按名选（可能选错重载） */
         d->resolved_member = s->resolved_member;
         d->resolved_owner = s->resolved_owner;
@@ -739,7 +739,7 @@ struct mc_node *mc_clone_node(const struct mc_node *n,
     case MCN_NEW: {
         struct mc_new *s = (struct mc_new *)n, *d = (struct mc_new *)calloc(1, sizeof *d);
         d->base.kind = n->kind; d->base.loc = n->loc; d->base.src_file = n->src_file; d->base.unit_id = n->unit_id;
-        /* `new T` 的 type 是 **mc_type**（不是表达式节点）：用 mc_clone_type 做类型参数替换
+        /* `new T` 的 type 是 **mc_type**（非表达式节点）：用 mc_clone_type 做类型参数替换
          * mc_clone_node 会走 default 分支（且不做替换）→ 特化类里 `new Pair<T, s32>` 的
          * 类型变成空/NULL，`new` 找不到类而静默返回 0（运行期崩溃） */
         d->type = (struct mc_node *)mc_clone_type((const struct mc_type *)s->type, gparams, gargs);
@@ -1146,7 +1146,7 @@ int mc_expr_is_fresh_heap_array(const struct mc_node *root, const struct mc_node
             const struct mc_ident *id = (const struct mc_ident *)expr;
             /* body 可能是**语句列表**（`body_returns_all` 递归时传入），按列表查找 */
             const struct mc_vardecl *d = find_local_decl_list(body, id->name);
-            if (!d || !d->type || d->type->tkind != MT_ARRAY) return 0;   /* 不是本函数数组局部变量 → 视图 */
+            if (!d || !d->type || d->type->tkind != MT_ARRAY) return 0;   /* 非本函数数组局部变量 → 视图 */
             return mc_expr_is_fresh_heap_array(root, body, d->init, depth - 1);
         }
         case MCN_CALL: {
@@ -1238,7 +1238,7 @@ static int expr_is_stack_array(const struct mc_node *body, const struct mc_node 
 
 /* 函数是否「所有 return 都返回堆运行时数组」（跨函数交出块所有权的前提）
  *
- * 分析沿调用链递归（return 里又调用别的函数）；自递归、互相调用、重载同名都会成环。
+ * 分析沿调用链递归（return 里又调用别的函数）；自递归、互相调用、重载同名都会成环
  * 环上只需保守判否，所以用深度计数截断（编译器单线程，静态计数即可） */
 static int g_owned_depth = 0;
 

@@ -7,9 +7,9 @@ ROOT=$(cd ../.. && pwd)
 MORTISEC=${MORTISEC:-"$ROOT/compiler/build/mortisec"}
 OUT=build
 
-[ -x "$MORTISEC" ] || { echo "错误：缺少编译器：$MORTISEC" >&2; exit 1; }
+[ -x "$MORTISEC" ] || { echo "错误：编译器缺失：$MORTISEC" >&2; exit 1; }
 for t in gcc ld objcopy nm readelf; do
-    command -v "$t" >/dev/null 2>&1 || { echo "错误：缺少工具：$t" >&2; exit 1; }
+    command -v "$t" >/dev/null 2>&1 || { echo "错误：工具缺失：$t" >&2; exit 1; }
 done
 
 mkdir -p "$OUT"
@@ -26,18 +26,18 @@ objcopy -O elf32-i386 "$OUT/kernel64.elf" "$OUT/kernel.elf"
 undefined=$(nm -u "$OUT/kernel.o")
 echo "kernel.o 未定义符号"
 if [ -n "$undefined" ]; then
-    echo "错误：kernel.o 存在未定义符号" >&2
+    echo "错误：未定义符号：kernel.o" >&2
     echo "$undefined" | sed 's/^/  /' >&2
     exit 1
 fi
 
 if ! LC_ALL=C readelf -h "$OUT/kernel.elf" | grep -q 'ELF32'; then
-    echo "错误：kernel.elf 不是 QEMU multiboot 可加载的 ELF32 容器" >&2
+    echo "错误：kernel.elf 容器格式：非 QEMU multiboot ELF32" >&2
     exit 1
 fi
 
 if LC_ALL=C readelf -SW "$OUT/kernel.elf" | grep -q '\.mortise'; then
-    echo "错误：.mortise 节仍留在 kernel.elf" >&2
+    echo "错误：kernel.elf 残留节：.mortise" >&2
     exit 1
 fi
 

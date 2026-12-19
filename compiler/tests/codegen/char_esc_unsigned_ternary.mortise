@@ -1,5 +1,5 @@
 /* 两个小函数的分支：
- *   char_lit_value 的 `'"'`（case '"'）与**未知转义**（default: 取反斜杠后一个字符）；
+ *   char_lit_value 的 `'"'`（case '"'）与**未知转义**（default: 取反斜杠后一个字符）
  *   expr_unsigned 的 MCN_TERNARY（三元结果的无符号性 = 两分支之一为无符号） */
 s32 main(char** args) {
     char q = '"';

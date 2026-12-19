@@ -85,7 +85,7 @@ private s32 appendUtf8(char[] out, s32 w, s32 cp) {
 }
 
 /* 解常见转义（\" \\ \/ \n \t \r \b \f）与 \uXXXX：
- * BMP 码点按 UTF-8 追加；高代理 + 低代理（D800–DBFF、DC00–DFFF）合成一个补充平面码点；
+ * BMP 码点按 UTF-8 追加；高代理 + 低代理（D800–DBFF、DC00–DFFF）合成一个补充平面码点
  * 孤立代理与非法十六进制**原样保留** 6 字符序列（不丢数据、不报错，与既有「未知转义原样保留」一致） */
 public char[] unescape(char[] s) {
     s32 n = lengthOf(s);
@@ -156,7 +156,7 @@ public char[] unescape(char[] s) {
     return res;
 }
 
-/* 找 key 对应的原始值：[字符串] 去外层引号并解转义；[对象/数组] 原样整段；[其它] 到 ','/'}' 前。找不到返回空数组 */
+/* 找 key 对应的原始值：[字符串] 去外层引号并解转义；[对象/数组] 原样整段；[其它] 到 ','/'}' 前；找不到返回空数组 */
 public char[] valueOf(char[] data, char[] key) {
     s32 n = lengthOf(data);
     s32 kn = lengthOf(key);

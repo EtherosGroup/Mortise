@@ -36,7 +36,7 @@ final class MortiseLspRestartPolicy {
     /** 意外退出：返回重启延迟；-1 表示达到上限不重启 */
     static long onUnexpectedStop(@NotNull Project project, long now) {
         State state = state(project);
-        /* 上一轮稳定运行过：清空本窗口的重启计数 */
+        /* 上次稳定运行过：清空本窗口的重启计数 */
         if (state.initializedAt != 0 && now - state.initializedAt >= STABLE_MS) {
             state.windowStart = 0;
             state.restarts = 0;

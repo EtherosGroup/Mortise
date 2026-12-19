@@ -743,7 +743,7 @@ if (!existsSync(snippetsFile)) {
     } else {
         const dup = STDLIB_NAMESPACES.filter((n, i) => STDLIB_NAMESPACES.indexOf(n) !== i);
         if (dup.length) fail(`STDLIB_NAMESPACES 有重复项：${dup.join(", ")}`);
-        /* 条目允许多段：标准库按 Java 风格分层（`mortise.util.concurrent.executor`、`mortise.net.socket`）；
+        /* 条目允许多段：标准库按 Java 风格分层（`mortise.util.concurrent.executor`、`mortise.net.socket`）
          * 一个库 = 一个文件（net 不拆：拆开会让 --gc 的类裁剪失效） */
         for (const ns of STDLIB_NAMESPACES)
             if (!/^mortise(\.[a-z][a-z0-9]*)+$/.test(ns))

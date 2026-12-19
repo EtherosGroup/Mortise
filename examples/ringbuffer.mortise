@@ -43,7 +43,7 @@ s32 main() {
      * 返回值告诉 foreach 有效个数 ——  `return 数组, 有效个数;`） */
     usize n = 0;
     foreach (s32 v in r) { n = n + 1; }
-    println(n);                          // 3（不是容量 8）
+    println(n);                          // 3（非容量 8）
 
     /* 经接口遍历（虚分派）：求和只看前 3 个有效元素 */
     Iterable<s32>& it = r;

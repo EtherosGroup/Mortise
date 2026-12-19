@@ -116,7 +116,7 @@ public bool isFile(char[] path) {
     return !isDir(path);
 }
 
-/* 列出目录项名（跳过 `.` 与 `..`）：名字以 '\0' 分隔写入 out，返回名字个数；
+/* 列出目录项名（跳过 `.` 与 `..`）：名字以 '\0' 分隔写入 out，返回名字个数
  * 目录打不开返回 -1；out 空间不足时只写入能容纳的名字（返回值仍为已写入个数）
  * 顺序为文件系统顺序（不排序） */
 public s32 listDir(char[] path, char[] out, s32 maxNames) {
@@ -307,7 +307,7 @@ public ssize copyFile(char[] src, char[] dst) {
     return writeFile(dst, data);
 }
 
-/* 递归创建目录（等价 `mkdir -p`；已存在也算成功）。成功 0，失败 -1 */
+/* 递归创建目录（等价 `mkdir -p`；已存在也算成功）；成功 0，失败 -1 */
 public s32 mkdirAll(char[] path) {
     s32 n = 0;
     foreach (char c in path) { n = n + 1; }
@@ -457,7 +457,7 @@ private s32 walkDir(WalkState& st, char[] dir, s32 depth) {
 /* 递归列出 root 下的普通文件
  * 路径以 '\0' 结尾写入 out；返回个数
  * 失败返回 -1（见下）
- * root 不存在 / 不是目录
+ * root 不存在 / 非目录
  * out 空间不足
  * 超过 64 层
  * 目录项按字节序处理（listDirSorted）

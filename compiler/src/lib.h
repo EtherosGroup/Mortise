@@ -12,13 +12,13 @@
 #include <stddef.h>
 #include "ast.h"
 
-/* 加载一个库对象文件（ELF，含 `.mortise` 段）。成功返回 0，
- * 失败返回 -1 并把原因写入 errbuf（文件不可读 / 不是 ELF / 没有 .mortise 段 / 元数据破损）
+/* 加载一个库对象文件（ELF，含 `.mortise` 段）；成功返回 0，
+ * 失败返回 -1 并把原因写入 errbuf（文件不可读 / 非 ELF / 没有 .mortise 段 / 元数据破损）
  * 同一个文件重复加载会被忽略（按规范化后的路径去重） */
 int mc_lib_load(const char *path, char *errbuf, size_t errlen);
 
 /* 只读一个库文件的规范路径（元数据 `path` 行），不注册该库 —— 供按规范路径索引目录用
- * 返回 1 命中、0 该文件不是库/没有 path 行、-1 读文件失败 */
+ * 返回 1 命中、0 该文件非库/没有 path 行、-1 读文件失败 */
 int mc_lib_read_path(const char *file, char *out, size_t outn, char *errbuf, size_t errlen);
 /* 读库元数据的 `unit` 行（构建该库的源文件路径）：`--prefer-source` 时用于回退源码 */
 int mc_lib_read_unit(const char *file, char *out, size_t outn, char *errbuf, size_t errlen);
@@ -33,7 +33,7 @@ int mc_lib_count(void);
 /* 第 i 个库的外部声明链（mc_class / mc_method，均 is_external=1）与规范路径
  * 每个库的链独立（互不串接），调用方按 lib_count 遍历 */
 struct mc_node *mc_lib_decls_of(int i);
-/* 库导出的枚举关联数据初始化函数符号（`eninit` 行；无则 NULL）。应用单元在入口调用它 */
+/* 库导出的枚举关联数据初始化函数符号（`eninit` 行；无则 NULL）；应用单元在入口调用它 */
 const char *mc_lib_enum_init_sym(int i);
 const char *mc_lib_path_of(int i);
 

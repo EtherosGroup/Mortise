@@ -12,7 +12,7 @@ import java.util.Set;
 
 // 上下文关键字的位置判定
 //
-// from / transform / move / iteration / finally / in / require 不是保留字：词法层一律给 IDENTIFIER，
+// from / transform / move / iteration / finally / in / require 非保留字：词法层一律给 IDENTIFIER，
 // 本类在完整 token 流上判定哪些位置显示为关键字，规则与 compiler/src/parser.c 一致：
 //   from / transform / iteration 类与接口成员声明起始处
 //   require 类型声明的泛型参数表里、类型参数名之后

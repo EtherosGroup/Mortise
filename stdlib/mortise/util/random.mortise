@@ -2,7 +2,7 @@
  * mortise.util.random —— 确定性伪随机数（实现扩展；规范未定义该库）
  *
  * `Rng`：xorshift64* 变体（xorshift64：x ^= x<<13; x ^= x>>7; x ^= x<<17）
- * 同一 seed 产生同一序列；非密码学安全。默认 seed 0 会被夹成非零常量
+ * 同一 seed 产生同一序列；非密码学安全；默认 seed 0 会被夹成非零常量
  */
 
 package mortise.util;

@@ -83,7 +83,7 @@ public s32 charCount(char[] s) {
 }
 
 /* 按**码点**切片：返回从第 `from` 个码点起、共 `count` 个码点对应的 UTF-8 字节
- * （新建堆数组，调用方拥有）。startCp < 0 视为 0、countCp < 0 视为 0；越界自动夹取；
+ * （新建堆数组，调用方拥有）；startCp < 0 视为 0、countCp < 0 视为 0；越界自动夹取
  * 无效字节按 1 字节跳过（与 charCount 同口径） */
 public char[] sliceCodepoints(char[] s, s32 startCp, s32 countCp) {
     s32 n = sizeOf(s);

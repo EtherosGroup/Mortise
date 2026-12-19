@@ -1,8 +1,8 @@
 /*
  * mortise.math.vector —— 2D/3D 向量（实现扩展；规范未定义该库）
  *
- * Vec2：x/y；Vec3：x/y/z。add/sub/scale/dot/length/normalize/equals，
- * Vec3 另有 cross；normalize 零向量返回零向量（不抛异常）。全部 f64
+ * Vec2：x/y；Vec3：x/y/z；add/sub/scale/dot/length/normalize/equals，
+ * Vec3 另有 cross；normalize 零向量返回零向量（不抛异常）；全部 f64
  */
 
 package mortise.math;

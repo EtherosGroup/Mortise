@@ -83,7 +83,7 @@ s32 main() {
     if (!fs.done() || fs.status() != 200) return 31;
     if (fs.bodyLen() != 13) return 32;
     u8* bp = fs.bodyPtr();
-    /* 注意：u8* 的下标访问用 bp[i]，别用 *(bp + i)（本夹具实测后者取到了非单字节值） */
+    /* u8* 下标用 bp[i]；实测 *(bp + i) 取到非单字节值 */
     if (bp[0] != 'h' || bp[5] != ' ' || bp[6] != 'c' || bp[12] != 'd') return 33;
 
     if (!fa.done() || !fb.done() || !fc.done()) return 9;

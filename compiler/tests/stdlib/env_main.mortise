@@ -19,7 +19,7 @@ s32 main() {
     if (full != n) return 5;
     if (tiny[0] != buf[0]) return 6;
 
-    /* getenvIs：PATH 不是空串 ⇒ 与空串比较为 false；与自身前缀不完整也为 false */
+    /* getenvIs：PATH 非空串 ⇒ 与空串比较为 false；与自身前缀不完整也为 false */
     char[] empty = "";
     if (getenvIs("PATH", empty)) return 7;
     char[] want = new char[4];

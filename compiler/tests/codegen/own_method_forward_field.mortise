@@ -1,6 +1,6 @@
 /* 接收者是非 this 表达式时的 move 标记：`void forwardField(P q) { this.inner.take(q); }`
  * callee_params 早先只解析 IDENT/THIS 接收者 ⇒ `this.inner`（嵌套成员）查不到形参表 ⇒
- * q 不置 0 ⇒ 双重析构（运行时 138）。用 expr_class 回退解析任意接收者表达式
+ * q 不置 0 ⇒ 双重析构（运行时 138）；用 expr_class 回退解析任意接收者表达式
  * 析构计数：q 恰好析构一次 → exit 0 */
 class P {
     public s32 v;

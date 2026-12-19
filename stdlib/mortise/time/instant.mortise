@@ -1,8 +1,8 @@
 /*
  * mortise.time.instant —— Unix 时间点（实现扩展；规范未定义该库）
  *
- * Instant：秒 + 纳秒（nanos 规范到 [0,1e9)），与 Duration 配合做加减/差；
- * 提供 Unix 毫秒、ISO 8601（UTC）格式化与解析。日历换算复用 mortise.time.calendar
+ * Instant：秒 + 纳秒（nanos 规范到 [0,1e9)），与 Duration 配合做加减/差
+ * 提供 Unix 毫秒、ISO 8601（UTC）格式化与解析；日历换算复用 mortise.time.calendar
  */
 
 package mortise.time;

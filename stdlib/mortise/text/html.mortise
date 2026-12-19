@@ -3,7 +3,7 @@
  *
  * escape：& < > " ' → &amp; &lt; &gt; &quot; &#39;
  * unescape：命名实体 + 十进制/十六进制数字实体；未知/不完整实体按原样保留
- * 写入调用方缓冲，返回写入长度；缓冲不足返回 -1（不越界）。escapeNew/unescapeNew 返回新堆数组
+ * 写入调用方缓冲，返回写入长度；缓冲不足返回 -1（不越界）；escapeNew/unescapeNew 返回新堆数组
  */
 
 package mortise.text;
@@ -79,7 +79,7 @@ private s32 hexVal(char c) {
     return -1;
 }
 
-/* 解析 &...; 实体，返回码点、写入 consumed（含 & 和 ;）；不是可识别实体返回 -1 */
+/* 解析 &...; 实体，返回码点、写入 consumed（含 & 和）；非可识别实体返回 -1 */
 private s32 parseEntity(char[] in, s32 start, s32* consumed) {
     s32 n = len(in);
     s32 semi = nameLen(in, start + 1);
@@ -111,7 +111,7 @@ private s32 parseEntity(char[] in, s32 start, s32* consumed) {
 
 public s32 unescape(char[] in, char[] out) {
     s32 n = len(in);
-    s32 ocap = cap(out);            /* 别在循环里反复数长度（O(n²)） */
+    s32 ocap = cap(out);            /* 循环外取长度，避免 O(n²) 重复计数 */
     s32 oi = 0;
     s32 i = 0;
     while (i < n) {

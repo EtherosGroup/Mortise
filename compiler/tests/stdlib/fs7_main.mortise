@@ -29,7 +29,7 @@ s32 main() {
     if (back[199999] != (char)(199999 % 251)) return 8;
     if (back[100000] != (char)(100000 % 251)) return 9;
 
-    /* 覆盖为短内容再读回（长度随文件大小变化，不是旧缓冲残留） */
+    /* 覆盖为短内容再读回（长度随文件大小变化，非旧缓冲残留） */
     char[] small = "hello";
     if (writeFile(path, small) != 5) return 10;
     char[] back2 = readFile(path);

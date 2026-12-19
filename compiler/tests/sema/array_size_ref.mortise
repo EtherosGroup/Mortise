@@ -1,6 +1,6 @@
 /* `new T[n]` 的 n 必须是整数表达式：n 若是 `T&` 形参（MT_REF 无 name），此前
  * `is_integer_name(st->name)` 对 NULL 调 strcmp ⇒ **编译器段错误 139**
- * （fuzz 2031 种子抓到）。：类型名判据全部 NULL 安全，报正常诊断 */
+ * （fuzz 2031 种子抓到）；：类型名判据全部 NULL 安全，报正常诊断 */
 package e;
 s32[] make(s32 &n) { return new s32[n]; }
 s32 main() { return 0; }

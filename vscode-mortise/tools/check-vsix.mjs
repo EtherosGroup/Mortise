@@ -4,10 +4,10 @@
  * 打包产物自检：把 `dist/*.vsix` 真的解开，验证**包里的文件能跑**
  *
  *  ① 解压到临时目录，确认 `extension/` 下的关键文件齐全（package.json / main / icon /
- *     CHANGELOG / LICENSE / NOTICE / MCP 与 LSP 服务器入口）；
- *  ② 包内 package.json 可解析，`main` / `contributes` 里的路径都真实存在；
- *  ③ **从解压目录**启动 MCP 服务器并跑 initialize + tools/list（验证相对 require 链完整）；
- *  ④ **从解压目录**启动 LSP 服务器并跑 initialize + shutdown；
+ *     CHANGELOG / LICENSE / NOTICE / MCP 与 LSP 服务器入口）
+ *  ② 包内 package.json 可解析，`main` / `contributes` 里的路径都真实存在
+ *  ③ **从解压目录**启动 MCP 服务器并跑 initialize + tools/list（验证相对 require 链完整）
+ *  ④ **从解压目录**启动 LSP 服务器并跑 initialize + shutdown
  *  ⑤ 用 fake vscode 从解压目录 `require` 扩展入口并 activate/deactivate（验证包内模块图自洽）
  *
  * 用法：cd vscode-mortise && node tools/check-vsix.mjs   （缺 dist/*.vsix 时自动先打包）

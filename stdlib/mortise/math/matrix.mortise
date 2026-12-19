@@ -1,7 +1,7 @@
 /*
  * mortise.math.matrix —— 2x2 矩阵（实现扩展；规范未定义该库）
  *
- * Mat2：f64 四个元素（行主序 a00 a01 / a10 a11）；构造默认单位阵；
+ * Mat2：f64 四个元素（行主序 a00 a01 / a10 a11）；构造默认单位阵
  * add/sub/mul/scale/transpose/det/trace/inverse/equals
  * 奇异矩阵 inverse 返回全 0 矩阵（不抛异常）
  */

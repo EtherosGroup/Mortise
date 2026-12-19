@@ -4,10 +4,10 @@
  * 自检体系自身的元检查（防止「新增一个检查工具却忘了接进门禁」）
  *
  *  1 tools/check-*.mjs 与 src/mcp/server.mjs / src/lsp/server.js 之外，每个 check-*.mjs
- *     都必须有对应的 `check:<name>` npm 脚本；
+ *     都必须有对应的 `check:<name>` npm 脚本
  *  2 每个 `check:<name>` 脚本必须出现在 `check` 聚合脚本里（少数**有意排除**的除外，
- *     如 check:corpus / check:engine —— 它们更重或需要外部环境）；
- *  3 README 的「自检」小节必须列出这些脚本（`npm run check:<name>` 形式的行）；
+ *     如 check:corpus / check:engine —— 它们更重或需要外部环境）
+ *  3 README 的「自检」小节必须列出这些脚本（`npm run check:<name>` 形式的行）
  *  4 `check` 聚合链里出现的每个 tools/check-*.mjs 都必须真实存在
  *
  * 用法：cd vscode-mortise && node tools/check-meta.mjs

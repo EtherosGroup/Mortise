@@ -1,9 +1,9 @@
 /* doc 03 §3.3.4 line 383：变参形参在**函数体内**的静态类型就是 T[] ——
  * 可**下标访问**、可 `foreach` 遍历、可**传给数组形参**
  * 覆盖情况：既有 varargs / varargs_loop / varargs_wide / args_spill_mvararg6 均只用
- * `foreach`（本夹具补「下标访问」与「体内转发给数组形参」两半）；
+ * `foreach`（本夹具补「下标访问」与「体内转发给数组形参」两半）
  * 零个尾部实参得空数组已由 varargs 覆盖，此处作为组合再验一次
- * 另注：line 422/432 的两条错误文本由 docs 检查器（mortise error 块）机器验证，故不重复固化；
+ * 另注：line 422/432 的两条错误文本由 docs 检查器（mortise error 块）机器验证，故不重复固化
  * 本夹具为"已验探针的逐字版"（此前误加一条把 s32 实参传给 s32[] 形参的断言，已删） */
 package demo.vafwd;
 s32 sum(s32... nums)

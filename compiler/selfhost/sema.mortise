@@ -3,10 +3,10 @@
  *
  * 输出口径与 mortisec --check 一致：sema error 行、semantic check failed 汇总、semantic check passed、退出码
  * 对拍: compiler/tests/tools/selfhost-check-diff.py --check --impl build/selfhost-sema
- * 覆盖: 未定义标识符 / 未定义函数 / 未知类型 / 重复声明四类；注解声明父链与泛型要求诊断；
- *       成员解析（字段/方法/枚举常量存在性、类名作值、类型参数成员）与注解使用点诊断；
+ * 覆盖: 未定义标识符 / 未定义函数 / 未知类型 / 重复声明四类；注解声明父链与泛型要求诊断
+ *       成员解析（字段/方法/枚举常量存在性、类名作值、类型参数成员）与注解使用点诊断
  *       声明层（命名空间/包/库/导入、copy 类字段、析构签名、construct 上下文、
- *       构造器 super 链、final 字段初始化与只读引用）诊断；
+ *       构造器 super 链、final 字段初始化与只读引用）诊断
  *       栈数组与临时数组、动态线程参数、iteration 契约、继承与接口环、枚举常量与继承、
  *       控制流范围、临时对象字段悬空、显式转换与类指针写诊断
  * 词法与语法部分复制自 selfhost/symbols.mortise（其复制自 selfhost/parser.mortise）；声明、类型与标识符补记 token 行列
@@ -448,7 +448,7 @@ class Out {
         }
     }
 
-    /* printf("%g", v)：精度 6、去尾零、指数小于 -4 或大于等于 6 用科学计数法 */
+    /* printf("%g", v)：精度 6、去尾零、指数小于 -4 或大于为 6 用科学计数法 */
     public void numF64(f64 v) {
         if (v != v) {
             this.putLit("nan");
@@ -3800,7 +3800,7 @@ s32 libRd16(char[] b, s32 at) {
     return c0 + c1 * 256;
 }
 
-/* 节名：shstr 内 [at, end) 必须以 NUL 结束且等于 want */
+/* 节名：shstr 内 [at, end) 必须以 NUL 结束且为 want */
 bool libSecNameIs(char[] b, s32 at, s32 end, char[] want) {
     s32 wl = slen(want);
     s32 i = 0;
@@ -6449,7 +6449,7 @@ class Sema {
         else { this.warning(rhs.ln, rhs.cl, o.toStr()); }
     }
 
-    /* bool 字面量值：-1 = 不是字面量 / 0 = false / 1 = true */
+    /* bool 字面量值：-1 = 非字面量 / 0 = false / 1 = true */
     public s32 boolLitVal(Node& n) {
         Node* rp = this.realExpr(n);
         if (rp == null) { return -1; }
@@ -7344,7 +7344,7 @@ class Sema {
         }
     }
 
-    /* 表达式是否确定不是类值（标量/数组/字面量/数值运算） */
+    /* 表达式是否确定非类值（标量/数组/字面量/数值运算） */
     public bool exprDefinitelyNonClass(Node& n) {
         Node* rp = this.realExpr(n);
         if (rp == null) { return false; }
@@ -20859,7 +20859,7 @@ class Sema {
         this.checkTop();
         this.warnUnusedAll();
         if (this.refsOn != 0) {
-            /* 预扫描在主检查之后补引用：诊断不受预扫描副作用影响；
+            /* 预扫描在主检查之后补引用：诊断不受预扫描副作用影响
              * 新增引用整体前移，等价于「预扫描先插入」的收集顺序 */
             s32 rb = this.nrefs;
             this.refKeys = new KeyTab();
@@ -21351,7 +21351,7 @@ bool depPkgPrefix(char[] ns, char[] pref) {
     return n == pn || ns[pn] == 46;
 }
 
-/* 路径前缀：file 形如 <root>/<pkg 路径>/<文件名> 时返回 <root>；否则 null */
+/* 路径前缀：file 形如 <root>/<pkg 路径>/<文件名> 时返回 <root>；不匹配时 null */
 char[] depRootOf(char[] file, char[] pkg) {
     if (file == null || pkg == null) { return null; }
     s32 fl = slen(file);

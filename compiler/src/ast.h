@@ -71,7 +71,7 @@ struct mc_node {
     mc_src_loc loc;
     struct mc_node *next;
     /* 来源单元信息（多文件合并编译时由 main.c 标记）：`unit_id` 是输入文件序号，
-     * `src_file` 是文件名。命名空间/包/import 都是**按文件**作用的（规范 4/5），
+     * `src_file` 是文件名；命名空间/包/import 都是**按文件**作用的（规范 4/5），
      * 故 sema/codegen 都要靠它区分「哪个文件声明的」与「哪个文件在引用」 */
     int unit_id;
     const char *src_file;
@@ -185,7 +185,7 @@ struct mc_member {            /* 字段/方法/构造/析构/transform/from */
     struct mc_type *iter_ret;
     int iter_override;   /* MCN_ITERATION：由 `override iteration T {...}` 声明（实现接口的协议） */
     /* 重载签名文本：形参类型的规范化键，`$0` = 无参；`$<type_key>` 串接
-     * 本地成员由 sema 计算；外部成员从元数据 `mth` 行读入。用途：重载身份、符号后缀、虚表槽键 */
+     * 本地成员由 sema 计算；外部成员从元数据 `mth` 行读入；用途：重载身份、符号后缀、虚表槽键 */
     char *sig_text;
 };
 
@@ -382,10 +382,10 @@ struct mc_call     { struct mc_node base; struct mc_node *fn, *args;
                      const struct mc_node *resolved_decl;
                      /* `foreach (T x in iterable)` 归一出的一次 `coll.__iteration()`：
                       * sema 在此盖章**元素类型**，codegen 的 foreach 直接取用（接口/泛型特化下
-                      * 按名字反查类不可靠）。NULL = 普通调用 */
+                      * 按名字反查类不可靠）；NULL = 普通调用 */
                      const struct mc_type *iter_elem;
-                     /* 重载解析结果。方法调用 → 选中的 METHOD/OVERRIDE，
-                      * 构造调用 → 选中的 CONSTRUCTOR。codegen 用它们取槽键与发射符号 */
+                     /* 重载解析结果；方法调用 → 选中的 METHOD/OVERRIDE，
+                      * 构造调用 → 选中的 CONSTRUCTOR；codegen 用它们取槽键与发射符号 */
                      const struct mc_node *resolved_member;
                      const struct mc_class *resolved_owner;   /* resolved_member 的声明类 */ };
 struct mc_memberx  { struct mc_node base; struct mc_node *obj; char *name; mc_src_loc name_loc;

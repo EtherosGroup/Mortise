@@ -188,7 +188,7 @@ public final class MortiseBuiltins {
         return BY_QUALIFIED.get(namespace + "::" + name);
     }
 
-    // 光标前的 ns::prefix：补全用，ns 不是内建命名空间时返回 null
+    // 光标前的 ns::prefix：补全用，ns 非内建命名空间时返回 null
     public static @Nullable Qualified qualifiedPrefix(@NotNull CharSequence text, int offset) {
         int end = Math.min(Math.max(offset, 0), text.length());
         int start = end;
@@ -222,7 +222,7 @@ public final class MortiseBuiltins {
         int nsStart = nsEnd;
         while (nsStart > 0 && isWordChar(text.charAt(nsStart - 1))) nsStart--;
         if (nsStart >= nsEnd) return null;
-        // 多段限定名（pkg.ns::member）不是内建命名空间
+        // 多段限定名（pkg.ns::member）非内建命名空间
         if (nsStart > 0 && text.charAt(nsStart - 1) == '.') return null;
         String namespace = text.subSequence(nsStart, nsEnd).toString();
         return isNamespace(namespace) ? namespace : null;

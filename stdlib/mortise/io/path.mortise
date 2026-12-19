@@ -2,7 +2,7 @@
  * mortise.io.path —— 路径字符串工具（POSIX 风格、与 mortise.io.fs 配套）
  *
  * 纯字符串运算、不访问文件系统；返回的 char[] 都是**新堆数组**（调用方拥有），
- * 输入参数只借用、不会被修改。常量结果（"." / "/" / ""）也返回**堆数组副本**
+ * 输入参数只借用、不会被修改；常量结果（"." / "/" / ""）也返回**堆数组副本**
  * （统一所有 return 分支的堆所有权；「部分分支字面量视图、部分堆数组」的函数
  *  无法在调用方判定所有权 ⇒ 堆分支泄漏，见 docs/06）
  */
@@ -112,8 +112,8 @@ public char[] stripExtension(char[] p) {
     return copyRange(p, 0, n - ne);
 }
 
-/* 替换/追加扩展名：`a/b.txt` + `.md` → `a/b.md`；`a/b` + `tar.gz` → `a/b.tar.gz`；
- * 扩展名以 '.' 开头时原样使用；自动补 '.'；ext 为空 = 去掉扩展名。返回新建堆数组 */
+/* 替换/追加扩展名：`a/b.txt` + `.md` → `a/b.md`；`a/b` + `tar.gz` → `a/b.tar.gz`
+ * 扩展名以 '.' 开头时原样使用；自动补 '.'；ext 为空 = 去掉扩展名；返回新建堆数组 */
 public char[] withExtension(char[] p, char[] ext) {
     char[] base = stripExtension(p);
     s32 nb = plen(base);

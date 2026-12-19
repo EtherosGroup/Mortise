@@ -3,7 +3,7 @@
  *
  * JsonWriter：显式 beginObject/endObject、beginArray/endArray、key、string/int/bool/null，
  * 内部维护每层「是否数组/是否等 key/是否首个」栈；finish(out) 复制完整结果
- * 只写 JSON 文本；不做解析、浮点、排序/缩进。字符串转义同 jsonwriter
+ * 只写 JSON 文本；不做解析、浮点、排序/缩进；字符串转义同 jsonwriter
  */
 
 package mortise.data;

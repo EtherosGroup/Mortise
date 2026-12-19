@@ -1,4 +1,4 @@
-/* 改名 override + 重载：override I::get 的实现叫 fetch，另有两个 fetch(s32) 普通重载；
+/* 改名 override + 重载：override I::get 的实现叫 fetch，另有两个 fetch(s32) 普通重载
  * 虚表按「接口方法 + 签名」分槽，静态调用按「实现名 + 实参」选重载 */
 interface Named {
     s32 get();

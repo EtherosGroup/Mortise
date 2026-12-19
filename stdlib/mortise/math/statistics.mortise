@@ -1,7 +1,7 @@
 /*
  * mortise.math.stats —— 基础统计（实现扩展；规范未定义该库）
  *
- * f64 数组的 mean / variance / stddev / median / percentile；
+ * f64 数组的 mean / variance / stddev / median / percentile
  * 空数组约定 0.0；方差 sample=true 用 n-1；用 n；百分位 p 夹到 [0,1]
  */
 

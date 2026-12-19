@@ -4,10 +4,10 @@
 # 把「含 javac 的 JDK 25+」登记进用户级 Gradle 配置，让 `./gradlew` 在任何 shell 里都能用
 #
 # 背景：插件要求 Java 25 字节码（since-build=262），但
-#   · 发行版的 openjdk-25 包多为 **JRE**（无 javac）；
+#   · 发行版的 openjdk-25 包多为 **JRE**（无 javac）
 #   · IDEA 自带 JBR 是 `-nomod` 变体（无 jmods），Gradle 启发式判成 JRE（Is JDK: false）
 # Gradle 只在**启动早期**读 `org.gradle.java.installations.paths`，写在构建脚本里太晚，
-# 所以只能落到 gradle.properties（项目级或用户级）。本脚本写**用户级**
+# 所以只能落到 gradle.properties（项目级或用户级）；本脚本写**用户级**
 # `~/.gradle/gradle.properties`，不改仓库、对所有项目生效
 #
 # 用法：tools/gen-config.sh            # 探测并写入 ~/.gradle/gradle.properties

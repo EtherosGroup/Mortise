@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* codegen.c — 后端代码生成：AST → x86_64 汇编（Intel 语法）
  *
- * 目标：Tenon (x86_64) 裸机 ELF。入口 _start 调用 main 后 hlt
+ * 目标：Tenon (x86_64) 裸机 ELF；入口 _start 调用 main 后 hlt
  * 约定：表达式结果放 eax/rax；局部变量在栈帧（rbp 负偏移）
  */
 #include "codegen.h"
@@ -121,7 +121,7 @@ static int buf_remove_all(struct buf *b, const char *needle)
 
 /* ---------- 类布局 ---------- */
 struct cg_field { char *name; const char *type_name; int offset; int size; int idx; int is_array; const struct mc_type *arr_type; struct cg_field *next; };
-/* 虚表槽记录：name = **槽键**（<调用名><签名> / `__iteration$0`，DESIGN §1.3）；
+/* 虚表槽记录：name = **槽键**（<调用名><签名> / `__iteration$0`，DESIGN §1.3）
  * impl_name / impl_sig = 槽内实现函数的自身名与签名（改名 override 与重载都要用） */
 struct cg_vmethod { char *name; char *impl_sig; char *def_class; char *impl_name; int slot; struct cg_vmethod *next; };
 struct cg_class { char *name; const char *symname;   /* symname = 限定发射符号名（类的身份，见 ast.h mc_type.resolved） */
@@ -250,7 +250,7 @@ static void mangle_type_into(const struct mc_type *t, char *buf, int n)
              * lib.c 的 stamp_ext_type 解析不到 → 类型被 is_error_type 短路、检查整体放行 */
             if (t->resolved && t->resolved->base.is_external && !t->resolved->generics &&
                 t->resolved->symname)
-                /* 依赖库已预编译实例：用**限定符号名**（多个库有同名 `Box$s32` 时元数据名会歧义；
+                /* 依赖库已预编译实例：用**限定符号名**（多个库有同名 `Box$s32` 时元数据名会歧义
                  * 读取方 lib.c 的跨库类型解析按名字→符号名两次查找，符号名唯一） */
                 snprintf(buf, n, "%s", t->resolved->symname);
             else
@@ -399,7 +399,7 @@ static void scan_type(const struct mc_type *t)
             /* **外部**泛型类不本地特化（gparams 覆盖泛型类后暴露的路径）
              * 元数据只有布局与签名、没有方法体 ⇒ 特化出来的类方法是空的，轻则链接期
              * undefined symbol，重则在这里就崩（方法形参没有名字，gen_func 的 add_var
-             * 对 NULL strdup）。库**预编译**实例（sema 强制）；sema 命中后
+             * 对 NULL strdup）；库**预编译**实例（sema 强制）；sema 命中后
              * `t->resolved` 指向库里那个实例类（外部、无 gparams）→ 直接复用，不特化
              * 泛型**接口**例外：接口没有方法体，消费侧本地特化是既有设计
              * —— `specialize_class` 对它是 weak 发射 */
@@ -474,7 +474,7 @@ static void scan_node(const struct mc_node *n)
 /* ---- 动态线程入口：spawnThreadArg(entry, arg) 的 entry 形参是**借用视图** ----
  * 线程拿到的是调用方仍拥有的同一个对象指针（标准库 Thread 还要 take() 回任务对象），
  * entry 的类/接口形参不按普通函数「按值即 move」处理；线程退出时释放对象、
- * 调用方再释放一次（double free）。这里复用 scan_node 的函数体遍历顺带收集 entry 声明 */
+ * 调用方再释放一次（double free）；这里复用 scan_node 的函数体遍历顺带收集 entry 声明 */
 static const struct mc_node *g_thread_entries[64];
 static int g_nthread_entries = 0;
 
@@ -682,7 +682,7 @@ static const char *iface_key(const struct mc_node *i)
 
 /* 类名哈希表：`find_class` 用**两个链表的线性扫描**，而 `build_vtables` /
  * `gen_program` 对每个类要查若干次父类/字段类型/接口 —— 深继承链下退化成
- * 近立方（2000 层 `--obj` 60s）。这里按**源码名与符号名两个键**建表，
+ * 近立方（2000 层 `--obj` 60s）；这里按**源码名与符号名两个键**建表，
  * 命中 O(1)；未命中仍回退线性扫描（构建期表未填满时的安全网） */
 #define CG_HASH_BUCKETS 4096
 struct cg_hnode { const char *key; struct cg_class *cls; struct cg_hnode *next; };
@@ -773,7 +773,7 @@ static void build_class_layout(struct mc_class *c)
         off = (off + align - 1) & ~(align - 1);
         struct cg_field *nf = (struct cg_field *)calloc(1, sizeof *nf);
         nf->name = strdup(f->name); nf->offset = off; nf->size = sz; nf->idx = fidx++;
-        /* 字段类键 = 解析出的类的符号名（`class_type_name` 优先 `resolved`）；
+        /* 字段类键 = 解析出的类的符号名（`class_type_name` 优先 `resolved`）
          * 源码名会命中同名类的另一个，析构/释放路径随之调用错误的 dtor */
         nf->is_array = (f->type && f->type->tkind == MT_ARRAY);
         nf->arr_type = nf->is_array ? f->type : NULL;
@@ -873,7 +873,7 @@ static struct mc_class *find_ext_mc_class(const char *name)
  * 而 `class_has_dtor` / `emit_class_drop` 的析构链对**每一层祖先**都要查一次
  * ⇒ 深继承链下是立方级（500 层 --obj 中「类 drop 发射」一段 0.255s）
  * 这里做**懒记忆**：未命中仍走上限线性扫描（语义不变），命中后把
- * 源码名与符号名都登记，后续 O(1)。只缓存**成功**结果 */
+ * 源码名与符号名都登记，后续 O(1)；只缓存**成功**结果 */
 struct mc_hnode { const char *key; struct mc_class *cls; struct mc_hnode *next; };
 static struct mc_hnode *g_mchash[CG_HASH_BUCKETS];
 
@@ -1033,7 +1033,7 @@ static void slot_key_into(char *buf, size_t n, const char *name, const char *sig
     snprintf(buf, n, "%s%s", name ? name : "", sig_text ? sig_text : "");
 }
 
-/* override 目标的槽键（DESIGN §10.2）：目标是**接口** → 接口前缀键；
+/* override 目标的槽键（DESIGN §10.2）：目标是**接口** → 接口前缀键
  * 目标是类/抽象类的抽象方法 → 普通键（类方法槽键不带接口身份，跨库继承/覆写靠它复用槽号）
  * iface_resolved 由 sema 盖章；缺失时按 `override I::m` 的源码名解析一次 */
 static int override_slot_key_into(char *buf, size_t n, const struct mc_override *ov)
@@ -1055,7 +1055,7 @@ static int override_slot_key_into(char *buf, size_t n, const struct mc_override 
  *  - override → 目标接口前缀键
  *  - 类普通方法 → <名><签名>（跨库继承/覆写靠它复用槽号）
  *  - iteration → 固定键
- * owner 为 NULL 时按类普通方法处理。返回 0 表示该节点不占方法槽 */
+ * owner 为 NULL 时按类普通方法处理；返回 0 表示该节点不占方法槽 */
 static int member_slot_key_into(char *buf, size_t n, const struct mc_node *m,
                                 const struct mc_class *owner)
 {
@@ -1079,8 +1079,8 @@ static int member_slot_key_into(char *buf, size_t n, const struct mc_node *m,
     }
 }
 
-/* 调用点的槽键：优先 sema 选中的 resolved_member（含 resolved_owner 是否为接口）；
- * 无解析结果时按源码名回退（旧行为）。name 为源码调用名（foreach 归一后是 `__iteration`） */
+/* 调用点的槽键：优先 sema 选中的 resolved_member（含 resolved_owner 是否为接口）
+ * 无解析结果时按源码名回退（旧行为）；name 为源码调用名（foreach 归一后是 `__iteration`） */
 static void call_slot_key_into(char *buf, size_t n, const struct mc_call *c, const char *name)
 {
     if (c && c->resolved_member &&
@@ -1138,7 +1138,7 @@ static const struct mc_node *class_first_ctor(const struct mc_class *c)
     return NULL;
 }
 
-/* 在类的成员里按签名找构造器。泛型特化类走这里：声明构造器的形参含类型参数
+/* 在类的成员里按签名找构造器；泛型特化类走这里：声明构造器的形参含类型参数
  * （未替换），克隆成员的形参类型已按实参替换 —— 宽度/所有权判定用后者
  * sig 为 NULL 时取第一个构造器；signature 已知但找不到返回 NULL */
 static const struct mc_node *class_ctor_by_sig(const struct mc_class *c, const char *sig)
@@ -1224,7 +1224,7 @@ static int class_has_dtor(const char *name)
 }
 
 /* 局部变量是否会触发析构：仅 MT_PRIMARY 且对应类声明了析构 */
-/* 从**类型**取类查找键：优先解析结果（`mc_type.resolved` → 限定符号名）或泛型实例名；
+/* 从**类型**取类查找键：优先解析结果（`mc_type.resolved` → 限定符号名）或泛型实例名
  * 两者都找不到时回退源码名（泛型模板等）——同名类在不同 namespace 共存时，源码名会取错那个 */
 static const char *type_cls_key(const struct mc_type *t)
 {
@@ -1246,7 +1246,7 @@ static int class_is_copy(const char *name)
     return c ? c->is_copy : 0;
 }
 
-/* 是否为枚举类（规范 7.4）。枚举常量是编译期发射的**模块级单例静态对象**，
+/* 是否为枚举类（规范 7.4）；枚举常量是编译期发射的**模块级单例静态对象**，
  * 枚举值因此**不拥有**对象块、不参与析构/__free（会把 .data 里的单例释放掉） */
 static int class_is_enum(const char *name)
 {
@@ -1255,7 +1255,7 @@ static int class_is_enum(const char *name)
 }
 
 /* 无析构的普通类（非 copy / 非标量 / 非枚举）→ 拥有 `new` 分配的堆块，退出作用域需 __free
- * 与运行时数组同模型：只有 `new` 初始化 / 从另一拥有块 move 而来的局部变量标记拥有；
+ * 与运行时数组同模型：只有 `new` 初始化 / 从另一拥有块 move 而来的局部变量标记拥有
  * 来自返回/形参/字段的值不标记拥有（避免字段持有 / getter 返回值导致双重释放） */
 static int type_is_owned_cls(const struct mc_type *t)
 {
@@ -1272,14 +1272,14 @@ static int type_element_needs_release(const struct mc_type *t)
 {
     if (!t || t->tkind != MT_ARRAY || !t->elem) return 0;
     if (type_has_dtor(t->elem) || type_is_owned_cls(t->elem)) return 1;
-    /* 复制类型元素：元素槽持有自己的私有块（赋值时逐位拷贝进该块），需逐元素 __free；
+    /* 复制类型元素：元素槽持有自己的私有块（赋值时逐位拷贝进该块），需逐元素 __free
      * 该判定同时决定「数组分配时是否清零元素槽」（不清零会让「槽为 0 才分配」读到残留指针） */
     const char *en = class_type_name(t->elem);
     return en && class_is_copy(en);
 }
 
 /* def_class == NULL 表示「该槽位没有实现」（抽象方法）：虚表槽发射 0，
- * 由具体子类覆盖后填入实现类。抽象方法按 `<类>_<方法>` 发射符号时，
+ * 由具体子类覆盖后填入实现类；抽象方法按 `<类>_<方法>` 发射符号时，
  * 那个函数根本不会生成 → 链接期 undefined reference（或在 --elf 路径静默变成 0 地址） */
 /* name 是**槽键**（<调用名><签名>，DESIGN §1.3）；impl_name 是实现函数的自身名字
  * （规范 7.5 允许 `override I::m other` 改名），impl_sig 是实现的签名后缀 */
@@ -1529,7 +1529,7 @@ static void fill_override_ancestor_class_slots(struct cg_class *c, struct mc_cla
 
 /* c（含祖先链）的每个 implements 项都做一遍接口槽别名：
  * 接口声明签名（如 add$E）与实现签名（如 add$s32）键不同，经接口静态类型调用时
- * 在实现类虚表里找到同一个槽。每次构建 c 的虚表都跑，子类覆写因此能重新指向 */
+ * 在实现类虚表里找到同一个槽；每次构建 c 的虚表都跑，子类覆写因此能重新指向 */
 static void add_iface_aliases(struct cg_class *c, struct mc_class *cl, struct mc_class *scan, int depth)
 {
     if (!scan || depth > 32) return;
@@ -1560,8 +1560,8 @@ static void build_vtable_for(struct cg_class *c)
                 add_vmethod(c, vm->name, vm->impl_sig, vm->def_class, vm->impl_name);
         }
     }
-    /* 接口多继承（规范 7.2）：父接口的槽位并进接口自己的虚表。接口的 `extends` 列表存在
-     * implements 里（见 parser）。不并的话 `AB& ab; ab.a()`（a 声明在父接口 A）在 AB 的虚表里
+    /* 接口多继承（规范 7.2）：父接口的槽位并进接口自己的虚表；接口的 `extends` 列表存在
+     * implements 里（见 parser）；不并的话 `AB& ab; ab.a()`（a 声明在父接口 A）在 AB 的虚表里
      * 找不到槽 → 退化成静态调用 `AB_a` → 汇编期 undefined symbol */
     if (cl->ckind == MCK_INTERFACE) {
         for (const struct mc_node *im = cl->implements; im; im = im->next) {
@@ -1639,7 +1639,7 @@ static void global_vslot_at(const char *name, int slot)
 
 /* 预登记已加载库（`--lib`）导出的方法槽号与槽总数（`vtb` 行的 nslot）
  * 在 register_all_methods 之前跑：本单元的方法（含覆写与实现库接口）随后按名字拿到**库的槽号**，
- * 新方法拿到库槽位之后的空位；g_gmethod_count 至少等于库的槽数，本单元发射的虚表因此与库兼容 */
+ * 新方法拿到库槽位之后的空位；g_gmethod_count 不小于库的槽数，本单元发射的虚表因此与库兼容 */
 static void register_external_method_slots(void)
 {
     for (int li = 0; li < mc_lib_count(); li++) {
@@ -1745,11 +1745,11 @@ static void collect_external_classes(void)
                 } else if (m->kind == MCN_METHOD || m->kind == MCN_OVERRIDE) {
                     const struct mc_member *mm = (const struct mc_member *)m;
                     /* 抽象方法（接口方法）也登记槽位：`catch (Value v)` 之后 `v.value()` 按
-                     * 元数据槽号经虚表分派到实现类（库里的 Counter_value），而不是去找 `Value_value` */
+                     * 元数据槽号经虚表分派到实现类（库里的 Counter_value），不查找 `Value_value` */
                     if (mm->ext_slot < 0 || !mm->name) continue;
                     {
                         char key[1024];
-                        /* 外部成员槽键（DESIGN §10.2）：接口方法 → 接口前缀键；
+                        /* 外部成员槽键（DESIGN §10.2）：接口方法 → 接口前缀键
                          * 普通类方法 → 普通键（跨库继承/覆写的槽号复用依赖它） */
                         if (mc->ckind == MCK_INTERFACE)
                             iface_slot_key_into(key, sizeof key, slot_ident(mc),
@@ -1795,7 +1795,7 @@ static void collect_external_classes(void)
         if (!progress) break;
     }
     /* 合并**父接口**（`implements` 列表，外部接口之间的继承在元数据里是 `impl` 行）：
-     * 通过派生接口类型调用继承方法时，槽号与库一致。同样用不动点先并祖父接口 */
+     * 通过派生接口类型调用继承方法时，槽号与库一致；同样用不动点先并祖父接口 */
     for (int pass = 0; pass < 64; pass++) {
         int progress = 0;
         for (struct cg_extpair *p = g_extpairs; p; p = p->next) {
@@ -1967,7 +1967,7 @@ struct cg_var { char *name; const char *type_name; const struct mc_type *type;
 static int g_seq = 0;
 /* 内联汇编块序号：块内标签改写成 __iasm$<块号>$<名字>（全局唯一、按块不泄漏） */
 static int g_iasm_seq = 0;
-/* 调试行号：`-g` 时在汇编里发 `.file`/`.loc`（内置汇编器据此产 .debug_line；
+/* 调试行号：`-g` 时在汇编里发 `.file`/`.loc`（内置汇编器据此产 .debug_line
  * `--emit` 交给 GNU as 也接受同一形式） */
 static int g_debug = 0;
 /* 汇编文本层函数体去重（ICF，P1）：程序单元默认开启；库单元与 `-g` 不走（见 mc_codegen 末尾） */
@@ -2019,7 +2019,7 @@ static void emit_dbg_loc(struct buf *b, const struct mc_node *n)
     bfmt(b, ".loc %d %d %d\n", idx, n->loc.line, n->loc.col);
 }
 static int g_drop_depth = 0;   /* 嵌套对象销毁的递归深度（自引用类需要上限） */
-#define MC_DROP_MAX_DEPTH 64   /* 上限：链式自引用容器（如 20 节点链表）要够深；
+#define MC_DROP_MAX_DEPTH 64   /* 上限：链式自引用容器（如 20 节点链表）要够深
                                 * 再深就会在编译期展开过多代码，改为按链长截断（文档化） */
 
 /* 码生阶段的错误标志（如 `new` 找不到类）：置位后 mc_codegen 返回 NULL，避免静默生成错误代码 */
@@ -2046,7 +2046,7 @@ static int g_check_leaks = 0;
 void mc_codegen_set_check_leaks(int on) { g_check_leaks = on; }
 
 /* 目标平台（`--target`）：
- *   MC_TARGET_HOST    （默认）Linux 宿主：_start 从栈上读 argc/argv/envp，退出走 exit(60)；
+ *   MC_TARGET_HOST    （默认）Linux 宿主：_start 从栈上读 argc/argv/envp，退出走 exit(60)
  *   MC_TARGET_TENON    Tenon 内核用户态：loader 只设置 rsp（栈顶-8）与 rip（_start），
  *                      **不压 argc**，故 _start 不得读栈参数；退出走 SYS_EXIT(28)、
  *                      控制台输出走 SYS_MORTISE_WRITE(11)（参数是 **NUL 结尾**字符串）
@@ -2059,8 +2059,8 @@ static int target_tenon(void) { return g_target == MC_TARGET_TENON; }
 static int target_windows(void) { return g_target == MC_TARGET_WINDOWS; }
 
 /* 以寄存器值作为退出码终止进程
- *   host    ：mov eax,60（__NR_exit）—— 宿主内核回收；
- *   Tenon   ：mov eax,28（SYS_EXIT）—— 内核 task_exit()，hlt 在 ring3 下 #GP；
+ *   host    ：mov eax,60（__NR_exit）—— 宿主内核回收
+ *   Tenon   ：mov eax,28（SYS_EXIT）—— 内核 task_exit()，hlt 在 ring3 下 #GP
  *   Windows ：ecx = 退出码 + `call [__imp_ExitProcess]`（Win64 首个整型实参在 ecx） */
 static void emit_exit_code(struct buf *b, const char *code_operand)
 {
@@ -2084,7 +2084,7 @@ static void emit_exit_code(struct buf *b, const char *code_operand)
         int hl = new_label();
         bfmt(b, ".Lexit_halt_%d:\n", hl);
         bfmt(b, "    jmp .Lexit_halt_%d\n", hl);
-    }   /* SYS_EXIT 不返回；落空时自陷，别跑飞 */
+    }   /* SYS_EXIT 不返回；落空时自陷 */
 }
 static long g_heap_size = 0;   /* 堆上限：0 = 不限制，由 OS 资源决定（--heap-size 可设硬上限） */
 void mc_codegen_set_heap_size(long bytes) { g_heap_size = bytes; }
@@ -2093,7 +2093,7 @@ void mc_codegen_set_heap_size(long bytes) { g_heap_size = bytes; }
  * 长度头在 [base-8]（`new T[...]` 与字符串常量都带）→ 越界调用 `__bounds_fail`（退出码 134）
  * 只对**数组**类型做（裸指针指向的对象没有长度头，无从判定）
  * `--nil-check`（可执行单元）下：数组基址为 0 走 `__nil_fail`（"null dereference"，139），
- * 而不是被当成「越界」；只有 `--nil-check` 时也发射基址非 0 检查 */
+ * 非「越界」；只有 `--nil-check` 时也发射基址非 0 检查 */
 static void emit_bounds_check_ex(struct buf *b, int is_signed, int line, long long static_len)
 {
     int nil_active = g_nil_check && !g_library_mode;
@@ -2186,7 +2186,7 @@ void mc_codegen_set_library(int on) { g_library_mode = on; }
  * 写的就是主线程的槽位，行为与全局写法一致
  *
  * 多线程尚未接入：届时新线程需要把自己的状态块装进 r14，而库代码仍走全局别名
- * —— 这要求库也在编译时知道线程模型。当前阶段多线程不可用，这一点已写进 docs/11 */
+ * —— 这要求库也在编译时知道线程模型；当前阶段多线程不可用，这一点已写进 docs/11 */
 static const char *frame_slot_ref(int is_exc)
 {
     if (g_library_mode) return is_exc ? "[rip + __exc_top]" : "[rip + __cleanup_top]";
@@ -2259,8 +2259,8 @@ struct cg_loop { int break_label, continue_label; int fin_depth; struct cg_var *
                 int is_switch; struct cg_scope *scope_mark; int id; int frame_base; struct cg_loop_meta *meta; };
 
 /* try/finally 的「待执行 finally」上下文：进入 try 体/各 catch 体时压栈，构造结束弹栈
- *  - return 按内→外顺序执行所有待执行 finally；
- *  - break/continue 只执行「比目标循环更内层」的那些（用 fin->loop_depth > loop->fin_depth 过滤）；
+ *  - return 按内→外顺序执行所有待执行 finally
+ *  - break/continue 只执行「比目标循环更内层」的那些（用 fin->loop_depth > loop->fin_depth 过滤）
  *  - 每个上下文对应一个运行时「finally 清理帧」：异常经过 catch 体/本层收尾路径时由 handler 执行 finally */
 struct cg_fin { const struct mc_node *body; int loop_depth; struct cg_fin *next; };
 
@@ -2317,8 +2317,7 @@ static struct cg_var *add_var(struct cg_func *f, const char *name, int size, con
 static const struct mc_class *map_member_owner(struct cg_func *f, const struct mc_class *owner)
 {
     if (!owner || (!owner->generics && !owner->inst_of)) return owner;
-    /* 实例视图的发射名与某个已特化类同名 ⇒ 那个类已经是对应符号的承载者（
-     * `Foo<s32>` 视图与 `Foo$s32` 实例），原样返回；模板视图（`Base<T>`）才需要按身份映射 */
+    /* 实例视图的发射名与某个已特化类同名 ⇒ 那个类已经是对应符号的承载者（* `Foo<s32>` 视图与 `Foo$s32` 实例），原样返回；模板视图（`Base<T>`）才需要按身份映射 */
     if (owner->inst_of && find_mc_class(mc_key(owner))) return owner;
     const struct mc_class *want = owner;
     while (want && want->inst_of) want = want->inst_of;
@@ -2334,7 +2333,7 @@ static const struct mc_class *map_member_owner(struct cg_func *f, const struct m
 
 /* 被调函数/类名的**源码名**（末段）：`f(...)` / `ns::f(...)` / `Type(args)` / `ns::Type(args)`
  * 命名空间限定的名字由 sema 解析（`mc_call.resolved_decl`），此处只取源码名做回退与构造判定
- * 返回 NULL 表示不是顶层函数调用（方法调用 / 构造调用） */
+ * 返回 NULL 表示非顶层函数调用（方法调用 / 构造调用） */
 static const char *callee_fn_name(const struct mc_node *fn)
 {
     if (!fn) return NULL;
@@ -2605,9 +2604,9 @@ static int call_returns_heap_array(const struct mc_call *c)
 }
 
 /* 临时数组分类（与 sema 的 expr_is_temp_array 对应，供 `foreach` 按值遍历判定）：
- *   0 = 非临时数组；1 = 堆数组（块需 __free）；2 = 定长栈数组（只释放元素）；
+ *   0 = 非临时数组；1 = 堆数组（块需 __free）；2 = 定长栈数组（只释放元素）
  *   3 = 三元两分支堆/栈混合（无法安全决定是否 __free：不登记块清理，已知边角）
- * **变量**（IDENT）不是临时量 —— 具名数组按借用视图处理（除非 `move`） */
+ * **变量**（IDENT）非临时量 —— 具名数组按借用视图处理（除非 `move`） */
 static int cg_temp_array_kind(const struct mc_node *e, int depth)
 {
     if (!e || depth <= 0) return 0;
@@ -2637,7 +2636,7 @@ static int cg_temp_array_kind(const struct mc_node *e, int depth)
 }
 
 /* `Color.Red` / `ns::Color.Red`：成员访问的对象是**类名本身**（枚举常量由类型名限定）
- * 返回该枚举的类名；NULL。类名在单元内唯一，故限定形式只用末段名判定
+ * 返回该枚举的类名；NULL；类名在单元内唯一，故限定形式只用末段名判定
  * 三个使用点（MCN_MEMBER 的码生 / expr_class / expr_type）一致；不一致时枚举常量访问会静默出错 */
 static const char *enum_prefix(const struct mc_node *obj)
 {
@@ -2766,7 +2765,7 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
         case MCN_NEW: return (const struct mc_type *)((struct mc_new *)n)->type;   /* `new T(...)` 的静态类型 */
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
-            /* `Color.Red` / `ns::Color.Red`：静态类型就是枚举 Color（对象是类型名，不是值） */
+            /* `Color.Red` / `ns::Color.Red`：静态类型就是枚举 Color（对象是类型名，非值） */
             {
                 const char *en = enum_prefix(m->obj);
                 if (en) return class_name_type(en);
@@ -2778,7 +2777,7 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
             struct mc_index *x = (struct mc_index *)n;
             const struct mc_type *at = expr_type(f, x->obj);
             /* 指针基址也要取元素类型；`char** p` 的 `p[1][0]` 外层按 4 字节加载
-             * （读到 "hell" 而不是 'h'） */
+             * （读到 "hell"，非 'h'） */
             return (at && (at->tkind == MT_ARRAY || at->tkind == MT_PTR)) ? at->elem : NULL;
         }
         case MCN_CALL: return callee_ret_type(f, (const struct mc_call *)n);
@@ -2799,7 +2798,7 @@ static const struct mc_type *expr_type(struct cg_func *f, const struct mc_node *
         case MCN_UNARY: {
             struct mc_unary *u = (struct mc_unary *)n;
             if (u->op == OP_AMP) return expr_type(f, u->operand);
-            /* `*p`：被指向的类型。一律 NULL 时「枚举指针的解引用」拿不到枚举
+            /* `*p`：被指向的类型；一律 NULL 时「枚举指针的解引用」拿不到枚举
              * 类型（`*p != 1` 被漏判、不按整数比较，见 known-issues 特性 317 的仍存项） */
             if (u->op == OP_STAR) {
                 const struct mc_type *pt = expr_type(f, u->operand);
@@ -2887,7 +2886,7 @@ static void store_global_value(struct buf *b, const struct mc_global *g)
 }
 
 /* ---------- 内联汇编语句：原文扫描与重写 ----------
- * `[name]`：局部变量/形参（含 this）→ `[rbp±off]`；可见全局数据 → `[rip + sym]`；
+ * `[name]`：局部变量/形参（含 this）→ `[rbp±off]`；可见全局数据 → `[rip + sym]`
  *           寄存器名优先按寄存器原样保留；解析不了的 `[name]` 报编译期错误
  * 块内标签 `name:` 与跳转/调用引用改写成 `__iasm$<块号>$<name>`（不泄漏到其它块）
  * 只改写标记区间，原文其余字节逐字保留 */
@@ -3221,7 +3220,7 @@ static void iasm_scan(struct iasm_ctx *c, int pass)
 
 static void iasm_apply_edits(struct iasm_ctx *c, struct buf *out)
 {
-    /* 按起点排序（扫描本身按顺序产出，这里保证） */
+    /* 按起点排序 */
     for (int k = 1; k < c->nedits; k++) {
         struct iasm_edit e = c->edits[k];
         int j = k;
@@ -3330,12 +3329,12 @@ static int iasm_list_has(const struct mc_node *n)
 }
 
 /* 复制类型（`copy class`，规范 10.4）的「按成员逐位拷贝」
- * 入口：rdi = 目标对象地址，rsi = 源对象地址。展开成若干 8/4/2/1 字节搬运 */
+ * 入口：rdi = 目标对象地址，rsi = 源对象地址；展开成若干 8/4/2/1 字节搬运 */
 static void emit_byte_copy(struct buf *b, int size)
 {
     /* 被拷尺寸恒为 **8 的倍数**：`fields_size` 已按 8 对齐
      * （`(off + 7) & ~7`），`alloc_size` = 16/24 + fields_size；库导入的类也来自
-     * 同一个计算。故不需要 4/2/1 字节尾部（原尾部是死代码，已删） */
+     * 同一个计算；故不需要 4/2/1 字节尾部（原尾部是死代码，已删） */
     int off = 0;
     for (; off + 8 <= size; off += 8) {
         bfmt(b, "    mov rax, [rsi%+d]\n", off);
@@ -3369,8 +3368,8 @@ static void store_var(struct buf *b, struct cg_var *v)
     }
 }
 
-/* 从变量载入 eax/rax。窄的有符号整数（s8/s16）符号扩展；`s8 x = -1; s32 y = x;`
- * 一律 movzx 时读成 255。无符号（u8/u16/char/bool）与其它宽度保持零扩展 */
+/* 从变量载入 eax/rax；窄的有符号整数（s8/s16）符号扩展；`s8 x = -1; s32 y = x;`
+ * 一律 movzx 时读成 255；无符号（u8/u16/char/bool）与其它宽度保持零扩展 */
 static void load_var(struct buf *b, struct cg_var *v)
 {
     int sgn = v->type && v->type->tkind == MT_PRIMARY && int_name_is_signed(v->type->name);
@@ -3433,7 +3432,7 @@ static int expr_is_new_copy(const struct mc_node *e)
 }
 
 /* body 里是否有同名局部变量、且其初始化建立**自有 heap copy 块**（`new P(...)`）
- * `return p;` 把该块所有权交回调用方（返回路径会 null 掉 p 的槽位），故可当“新块”处理；
+ * `return p;` 把该块所有权交回调用方（返回路径会 null 掉 p 的槽位），故可当“新块”处理
  * `return this.field;` 这类借用来源不算（调用方会释放调用方的块） */
 static int body_has_fresh_copy_local(const struct mc_node *body, const char *name)
 {
@@ -3582,7 +3581,7 @@ static int varargs_forwarding_arg(struct cg_func *f, struct mc_node **args, int 
 }
 
 /* 变参打包（规范 6.4）：把 args[first..nargs-1] 求值进一个**运行时堆数组**，
- * 返回 [base_slot, blk_slot]（base = 数组指针、blk = 块首）。拥有类元素按值移交（源被置 0），
+ * 返回 [base_slot, blk_slot]（base = 数组指针、blk = 块首）；拥有类元素按值移交（源被置 0），
  * 数组作为借用视图传给被调方，由调用方在调用返回后释放（见 emit_varargs_free） */
 static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node **args, int nargs, int first,
                               const struct mc_type *elem, int *base_slot, int *blk_slot,
@@ -3615,7 +3614,7 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
         bfmt(b, ".Lzd%d:\n", z);
         bfmt(b, "    mov rax, [rbp%+d]\n", bs);   /* 恢复 rax = 元素基址 */
     }
-    /* 打包块的专用清理帧：打包中后续实参抛出时，由 handler 释放已打包元素与块；
+    /* 打包块的专用清理帧：打包中后续实参抛出时，由 handler 释放已打包元素与块
      * 正常路径在调用返回后（emit_varargs_free 之后）弹出 */
     int vapf = g_seq++;
     f->frame_pushes++;
@@ -3645,7 +3644,7 @@ static void emit_varargs_pack(struct buf *b, struct cg_func *f, struct mc_node *
             if (esz == 4) bfmt(b, "    movss [rcx%+d], xmm0\n", (k - first) * esz);
             else bfmt(b, "    movsd [rcx%+d], xmm0\n", (k - first) * esz);
         } else if (elem->tkind == MT_PRIMARY && elem->name && class_is_copy(elem->name)) {
-            /* 复制类元素：数组元素槽按值语义持有**自己的块**（赋值路径同规则）。直接存调用方
+            /* 复制类元素：数组元素槽按值语义持有**自己的块**（赋值路径同规则）；直接存调用方
              * 对象指针会让变参清理把调用方的块当临时块释放 */
             int csz = copy_obj_size(elem->name);
             int tsrc = alloc_anon(f, 8), tdst = alloc_anon(f, 8);
@@ -3734,7 +3733,7 @@ static int same_member_place(const struct mc_node *l, const struct mc_node *r)
 }
 
 /* 发射一个类的**动态 drop** 函数 `<类>$drop`（rdi = 对象）：按自己的布局释放拥有字段
- * 字段是拥有类/复制类时**动态**取子对象的 drop（`[子对象+8]`）→ 静态类型是基类/接口也没问题；
+ * 字段是拥有类/复制类时**动态**取子对象的 drop（`[子对象+8]`）→ 静态类型是基类/接口也没问题
  * 运行期递归（无编译期深度上限）
  * 帧：[rbp-8]、[rbp-16] 为保存的 rbx；[rbp-24]=对象、[rbp-32]=字段值（调用破坏寄存器，逐次重取） */
 /* 释放对象**已构造**的拥有字段（掩码/非空过滤；不调用本类用户析构）
@@ -3791,7 +3790,7 @@ static void emit_class_drop(struct buf *b, struct cg_class *c)
     bfmt(b, "%s:\n", ds);
     braw(b, "    push rbp\n    mov rbp, rsp\n    push rbx\n    push rbx\n    sub rsp, 16\n");
     braw(b, "    mov [rbp-24], rdi\n");
-    /* 用户析构：本类 → 逐级父类（父类析构不被子类的析构自动带跑，显式链接）；
+    /* 用户析构：本类 → 逐级父类（父类析构不被子类的析构自动带跑，显式链接）
      * 任何「动态 drop」都自带整条析构链，父类/数组元素无需知道子类的 dtor */
     {
         struct cg_class *k = c;
@@ -3924,7 +3923,7 @@ static void emit_release_elem_loop(struct buf *b, int id, int voff, const struct
 {
     /* 带析构类走动态 drop（含 ~dtor）；无析构的**拥有类**同样有 <类>$drop（释放其拥有字段），
      * 调用它再 __free；String 这类「无显式析构、但有拥有字段」的元素会漏掉内部缓冲
-     * （拥有类数组字面量 --check-leaks 泄漏）。copy class 保持只 __free */
+     * （拥有类数组字面量 --check-leaks 泄漏）；copy class 保持只 __free */
     int hasd = type_has_dtor(elem) || type_is_owned_cls(elem);
     braw(b, "    xor rbx, rbx\n");                    /* rbx = 下标 i */
     bfmt(b, ".LE%d:\n", id);
@@ -3978,7 +3977,7 @@ static void emit_free_array(struct buf *b, const char *reg)
 
 /* 释放「调用返回的堆数组临时实参」（借用视图入参，调用后没人用）：
  * 先释放拥有类元素（若有），再 __free 整块；空指针（null 或堆数组 API 的失败分支）跳过
- * 调用方需自行保存/恢复返回值（rax/xmm0）。修 `eq(lineAt(...), "a")` 这类
+ * 调用方需自行保存/恢复返回值（rax/xmm0）；修 `eq(lineAt(...), "a")` 这类
  * 临时数组实参泄漏（`--check-leaks` 体检最后一个 stdlib 夹具模式） */
 static void emit_free_temp_array(struct buf *b, int slot, const struct mc_type *array_type)
 {
@@ -3995,7 +3994,7 @@ static void emit_free_temp_array(struct buf *b, int slot, const struct mc_type *
 
 /* 拥有类元素数组字面量的**部分构造清理 handler**：元素逐个构造期间抛出时，
  * 由 __throw 跳到本帧：释放已构造的 [0, made) 个元素（动态 drop + __free，空槽跳过），
- * 再 __free 数组块并继续外抛。base/made 是调用方分配的两个匿名栈槽偏移
+ * 再 __free 数组块并继续外抛；base/made 是调用方分配的两个匿名栈槽偏移
  * 进入时 rdi = 清理帧，[rdi+8] = 保存的 rbp（与 __ctorf_ 部分清理帧同一布局） */
 static void emit_lit_partial_handler(struct buf *b, int id, int base, int made, const struct mc_type *elem)
 {
@@ -4160,7 +4159,7 @@ static void destroy_above_scope(struct buf *b, struct cg_func *f, struct cg_scop
 }
 
 /* 作用域入口把本作用域**拥有资源**的变量槽清零：块/switch 可能被 `continue`/`break`/`case`
- * 跳进跳过声明语句的路径（循环第二轮、switch 未命中的 case），槽里是上一轮的旧指针；
+ * 跳进跳过声明语句的路径（循环第二轮、switch 未命中的 case），槽里是上一次的旧指针
  * 作用域退出/异常 handler 的析构会把它当有效块二次释放（`case 1: P q = new P(); break;` 双释放）
  * 清零后 emit_destroy_var 的 null 判断自然跳过 */
 static void emit_zero_owned_scope(struct buf *b, struct cg_func *f, struct cg_scope *sc)
@@ -4239,7 +4238,7 @@ static void scope_push(struct buf *b, struct cg_func *f)
     f->scopes = s;
 }
 
-/* 离开块作用域：无直接拥有型变量时省略清理帧与 handler；
+/* 离开块作用域：无直接拥有型变量时省略清理帧与 handler
  * 有则回填入口压帧与槽位清零，并在正常路径弹帧、在 f->land 写块清理 handler */
 static void scope_pop(struct buf *b, struct cg_func *f)
 {
@@ -4274,16 +4273,16 @@ static void scope_pop(struct buf *b, struct cg_func *f)
     /* 正常销毁本块拥有变量/需析构 */
     for (struct cg_var *v = f->vars; v && v != s->vars_head; v = v->next)
         if (var_owns(v)) destroy_var(b, f, v);
-    /* 变量表随作用域一起回退。不回退的后果：内层块里的**同名**变量在块结束后仍是「最近的」，
+    /* 变量表随作用域一起回退；不回退的后果：内层块里的**同名**变量在块结束后仍是「最近的」，
      * 之后对同名变量的引用会解析到已出作用域的槽 —— find_var 是「最近优先」，但作用域已经结束
      * 两例：`{ s32 v = 3; } return v;` 返回 3（应为 7）；嵌套 try 的外层 `catch (s32 e)`
-     * 读到内层 catch 的 e 槽（值错）。cg_var 节点本身不释放（缓冲区里已按值写入偏移） */
+     * 读到内层 catch 的 e 槽（值错）；cg_var 节点本身不释放（缓冲区里已按值写入偏移） */
     f->vars = s->vars_head;
     f->scopes = s->next;
     free(s);
 }
 
-/* 调用实参一次性收集的上限（寄存器 + 栈上传参共用）。超过此数的调用会被截断，
+/* 调用实参一次性收集的上限（寄存器 + 栈上传参共用）；超过此数的调用会被截断，
  * nargs 与实际收集数不一致会越界读实参数组 */
 #define MC_MAX_ARGS 32
 
@@ -4330,11 +4329,11 @@ static int class_chain_has_member(const struct mc_class *c, const char *member, 
     return 0;
 }
 
-/* 类型参数名 → 用于成员 member 解析的**要求类名**；不是类型参数就原样返回
+/* 类型参数名 → 用于成员 member 解析的**要求类名**；非类型参数就原样返回
  * 泛型模板体也会被发射（运行的是特化副本），`this.v.speak()` 里 v 的静态类型是 `T`，
  * 直接拼符号会得到 `T_speak` → 汇编期 undefined symbol；按要求类拼即可
- * 多条 require（<T require A & B>）时挑出声明该成员的那条（符号/槽键会指向错误接口）；
- * 都不含该成员或无要求时回退第一条要求。调用点若已有 sema 盖章的 resolved_owner 优先用后者 */
+ * 多条 require（<T require A & B>）时挑出声明该成员的那条（符号/槽键会指向错误接口）
+ * 都不含该成员或无要求时回退第一条要求；调用点若已有 sema 盖章的 resolved_owner 优先用后者 */
 static const char *resolve_type_param_bound_for(struct cg_func *f, const char *name, const char *member)
 {
     if (!name) return NULL;
@@ -4464,7 +4463,7 @@ static const struct mc_node *class_zero_arg_ctor(const char *cls, int *has)
 }
 
 /* 祖先链上第一个构造器（构造器解析未盖章时的 super(args) 回退用，
- * 符号要带它的签名）。无则 NULL */
+ * 符号要带它的签名）；无则 NULL */
 static const struct mc_node *class_first_ctor_chain(const char *cls)
 {
     for (struct mc_class *c = cls ? find_mc_class(cls) : NULL; c; c = mc_parent(c))
@@ -4525,11 +4524,11 @@ static int expr_needs_move_out(struct cg_func *f, const struct mc_node *n)
 /* 读出一个拥有类 place（成员/下标）的值到 rax，并把该位置「忘掉」：
  *  - 成员：清该对象的「拥有字段掩码」对应位 + 字段置 0
  *  - 下标：元素槽置 0（数组逐元素释放循环会跳过空槽）
- * 从而所有权移出该位置，避免既移出又重复释放（或留下悬空指针）。退出时 rax = 对象指针 */
+ * 从而所有权移出该位置，避免既移出又重复释放（或留下悬空指针）；退出时 rax = 对象指针 */
 static void emit_move_out_place(struct buf *b, struct cg_func *f, const struct mc_node *n);
 
 /* 按值取用一个表达式（拥有类语境）：三元按分支各自移出/求值，显式转换递归到操作数，
- * 成员/下标移出该位置，其余（变量 / new / 调用结果 / 字面量）普通求值。退出时 rax = 值 */
+ * 成员/下标移出该位置，其余（变量 / new / 调用结果 / 字面量）普通求值；退出时 rax = 值 */
 static void emit_move_out_expr(struct buf *b, struct cg_func *f, const struct mc_node *n)
 {
     if (!n) return;
@@ -4598,7 +4597,7 @@ static void emit_move_out_place(struct buf *b, struct cg_func *f, const struct m
 static int call_float_width(struct cg_func *f, const struct mc_call *c)
 {
     /* 统一走 callee_ret_type：它覆盖 IDENT / 成员方法 / **`ns::f(...)` 限定调用** /
-     * sema 解析出的声明。只处理 IDENT 与成员方法时 `ns::f()` 返回浮点宽度算成 0
+     * sema 解析出的声明；只处理 IDENT 与成员方法时 `ns::f()` 返回浮点宽度算成 0
      * （调用结果被当作整数处理），同名函数存在于多个命名空间时还会取到另一个声明 */
     const struct mc_type *rt = callee_ret_type(f, c);
     if (rt && rt->tkind == MT_PRIMARY) {
@@ -4610,7 +4609,7 @@ static int call_float_width(struct cg_func *f, const struct mc_call *c)
 
 static int expr_float_width(struct cg_func *f, const struct mc_node *n);   /* 见下：表达式浮点宽度 */
 
-/* 整数（值在 rax/eax）→ xmm0。按**源宽度/符号性**选转换：
+/* 整数（值在 rax/eax）→ xmm0；按**源宽度/符号性**选转换：
  *   - 8 字节有符号 `cvtsi2sd rax`（一律用 eax 时大 s64 只转低 32 位，静默错值）
  *   - 8 字节无符号走「符号位分支 + 两倍」算法（u64 ≥2^63 直接 cvtsi2sd 会错）
  *   - 4 字节无符号先 `mov ecx, eax` 零扩展到 64 位（u32 ≥2^31 直接当有符号会得负数） */
@@ -4637,8 +4636,8 @@ static void emit_int_to_float_reg(struct buf *b, int iw, int uns, int to_w)
     }
 }
 
-/* 浮点 xmm0 → 整数（结果在 rax/eax）。目标 8 字节且有符号用带符号转换；
- * 目标 8 字节无符号：`d < 2^63` 走带符号；减 2^63 再置位（覆盖 u64 全范围；
+/* 浮点 xmm0 → 整数（结果在 rax/eax）；目标 8 字节且有符号用带符号转换
+ * 目标 8 字节无符号：`d < 2^63` 走带符号；减 2^63 再置位（覆盖 u64 全范围
  * 一律 `cvttsd2si` 时 `(u64)1e19` 会得 INT64_MIN） */
 static void emit_float_to_int_reg(struct buf *b, int sw, int dw, int uns)
 {
@@ -4758,7 +4757,7 @@ static int expr_float_width(struct cg_func *f, const struct mc_node *n)
             if (u->op == OP_MINUS || u->op == OP_PLUS) return expr_float_width(f, u->operand);
             if (u->op == OP_STAR) {
                 /* `*p`（浮点指针解引用）：宽度取自被指向类型，与 OP_STAR 的码生分支
-                 * （`if (elt && type_is_float(elt))` → movss/movsd）一致。这里返回 0 时
+                 * （`if (elt && type_is_float(elt))` → movss/movsd）一致；这里返回 0 时
                  * `(s32)(*p)` 走整数路径把**指针本身**当结果（特性 274） */
                 const struct mc_type *pt = expr_type(f, u->operand);
                 const struct mc_type *elt =
@@ -4794,7 +4793,7 @@ static int char_lit_value(const char *text)
             case 'x': {
                 /* `'\xNN'`：最多两位十六进制，与 lexer 的 `lex_escape` 语义一致 ✓
                  * 没有这一支时落到 default，取到反斜杠后的 'x'（= 120）✗
-                 * —— `'\x41'` 得 120、应为 65。这里手写判断，
+                 * —— `'\x41'` 得 120、应为 65；这里手写判断，
                  * 自写 isxdigit，不引入 <ctype.h> */
                 int v = 0, i = 3, n = 0;
                 for (; n < 2; n++) {
@@ -4850,7 +4849,7 @@ static int int_type_unsigned(const struct mc_type *t)
     return 0;
 }
 
-/* 类型名是否为有符号整数（s8/s16/s32/s64/ssize）。用于窄整数载入的符号扩展判定 */
+/* 类型名是否为有符号整数（s8/s16/s32/s64/ssize）；用于窄整数载入的符号扩展判定 */
 static int int_name_is_signed(const char *n)
 {
     if (!n) return 0;
@@ -4863,7 +4862,7 @@ static int int_name_is_signed(const char *n)
  * 类实例用 `__exc_is_obj` + `__exc_matches`（含基类链 / implements）；基本类型与指针/数组
  * 用运行期全局 `__exc_kind`，于是 `catch (s32 e)` **不会**吞掉 f64 异常
  * 匹配到**类别**粒度：有符号整型 / 无符号整型 / f32 / f64 / 指针·数组 ——
- *   * 整型宽度不区分：语言有隐式整数转换（`throw s8值` 可被 `catch (s32 e)` 接收）；
+ *   * 整型宽度不区分：语言有隐式整数转换（`throw s8值` 可被 `catch (s32 e)` 接收）
  *   * 浮点宽度**区分**：f32/f64 的位模式与 catch 侧转回宽度不同，混了会读出错误值 */
 enum { EK_NONE = 0, EK_SINT = 1, EK_UINT = 2, EK_F32 = 3, EK_F64 = 4, EK_PTR = 5, EK_OBJ = 6 };
 
@@ -5149,7 +5148,7 @@ static int cg_type_same(const struct mc_type *a, const struct mc_type *b)
 
 /* 类 cls 是否声明了 `transform <目标类型>`；返回该成员的转换目标类型，无则 NULL */
 /* 用户转换的符号后缀：把目标/源类型 mangling 成符号安全片段（`Box<s32>` → `Box_s32_`）
- * 同一类可以有**多个** `transform`/`from`（不同目标/源类型），符号按类型区分；
+ * 同一类可以有**多个** `transform`/`from`（不同目标/源类型），符号按类型区分
  * 不区分时撞成重复符号（`transform s32` + `transform f64` ⇒ duplicate symbol） */
 static void conv_type_suffix_into(const struct mc_type *t, char *out, int n)
 {
@@ -5211,7 +5210,7 @@ static const struct mc_type *expr_conv_type(struct cg_func *f, const struct mc_n
     if (!n) return NULL;
     /* `this` 没有静态类型条目（expr_type 返回 NULL，类名由 expr_class 给出）⇒
      * 显式转换 `(s32)this` 绕过用户 transform，直接 `cdqe` 把对象指针当值返回
-     * （类里 `(s32)this` 得 184，应为 6）。这里补上类型以便走 transform 路径 */
+     * （类里 `(s32)this` 得 184，应为 6）；这里补上类型以便走 transform 路径 */
     if (n->kind == MCN_THIS) {
         const char *cls = expr_class(f, n);
         if (cls) return class_name_type(cls);
@@ -5609,7 +5608,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 const struct mc_type *lt3 = expr_type(f, lx3->obj);
                 if (lt3 && lt3->tkind == MT_ARRAY && lt3->elem && type_size(lt3->elem) >= 8) lhs_iw = 8;
             }
-            /* S7：`a = a` / `h.x = h.x`（同一 place）不是移动 —— 源槽不清 0、不移动自己
+            /* S7：`a = a` / `h.x = h.x`（同一 place）非移动 —— 源槽不清 0、不移动自己
              * （对象字段/局部自赋值会把源清空 → dtor 不跑 + 对象泄漏） */
             int self_assign = 0;
             if (a->l->kind == MCN_IDENT && a->r->kind == MCN_IDENT)
@@ -5629,8 +5628,8 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             else if (rhs_move && lhs_owning_cls) emit_move_out_expr(b, f, a->r);
             else gen_int_expr(b, f, a->r, lhs_iw);
             /* S6：给**已拥有**的局部变量重新赋值 → 先销毁旧值（旧值既不析构也不释放：
-             * 10 万轮耗尽堆；带析构类的 dtor 不跑）。顺序：右侧先求值（可能引用该变量）→
-             * 结果存临时槽 → 销毁旧值 → 取回结果写回。`a = a` 自赋值不算（见 self_assign） */
+             * 10 万轮耗尽堆；带析构类的 dtor 不跑）；顺序：右侧先求值（可能引用该变量）→
+             * 结果存临时槽 → 销毁旧值 → 取回结果写回；`a = a` 自赋值不算（见 self_assign） */
             int rel_local = 0;
             if (a->op == OP_ASSIGN && a->l->kind == MCN_IDENT && !self_assign && !lhs_fw) {
                 struct mc_ident *lid = (struct mc_ident *)a->l;
@@ -5721,7 +5720,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     if (isf) braw(b, "    sub rsp, 8\n    movsd [rsp], xmm0\n");
                     else braw(b, "    push rax\n");
                     gen_expr(b, f, m->obj);
-                    /* 枚举字段是模块级静态单例：不是拥有资源，也不被释放 */
+                    /* 枚举字段是模块级静态单例：非拥有资源，也不被释放 */
                     /* self_assign 已在上面统一算过（同一 place 的自赋值不算移动/覆盖） */
                     int relf = !self_assign &&
                                (fd->is_array ||
@@ -5762,7 +5761,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                             int is_new_own;
                             if (fd->is_array) {
                                 /* **数组字段**只有「新产生的堆数组」才移交所有权：`new T[非常量]` 或
-                                 * 返回堆数组的调用。成员/下标/三元/转换都是**视图**，置位会让字段与来源
+                                 * 返回堆数组的调用；成员/下标/三元/转换都是**视图**，置位会让字段与来源
                                  * 同时拥有同一块 → 别名/双重释放（来源不会被置 0） */
                                 is_new_own = 0;
                                 if (a->r->kind == MCN_NEW) {
@@ -5816,7 +5815,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 else bfmt(b, "    imul eax, eax, %d\n", esz);
                 bfmt(b, "    add rcx, rax\n");     /* rcx = &a[i] */
                 /* 覆盖元素：先释放旧元素（拥有类：~dtor → drop 胶水 → __free；复制类：__free）
-                 * 没有这一步时每次覆盖泄漏一个元素块。自赋值/同值（`as[0] = as[0]`）跳过，
+                 * 没有这一步时每次覆盖泄漏一个元素块；自赋值/同值（`as[0] = as[0]`）跳过，
                  * 会把即将写入的值释放掉 */
                 {
                     const struct mc_type *et = (sat && sat->tkind == MT_ARRAY && sat->elem) ? sat->elem : NULL;
@@ -5910,7 +5909,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 int w = (expr_float_width(f, x->l) == 8 || expr_float_width(f, x->r) == 8) ? 8 : 4;
                 const char *s = (w == 4) ? "ss" : "sd";
                 gen_float_expr(b, f, x->l, w);   /* xmm0 = l（规范化到宽度 w） */
-                /* 左操作数**存栈**而不是留在 xmm1：右操作数自身若是浮点运算
+                /* 左操作数**存栈**，未留在 xmm1：右操作数自身若是浮点运算
                  * （如 `a + b * c`），其码生会用到 xmm1 而当掉左操作数 */
                 braw(b, "    sub rsp, 8\n");
                 bfmt(b, "    mov%s [rsp], xmm0\n", s);
@@ -5923,7 +5922,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     case OP_STAR:  bfmt(b, "    mul%s xmm0, xmm1\n", s); break;
                     case OP_SLASH: bfmt(b, "    div%s xmm1, xmm0\n    mov%s xmm0, xmm1\n", s, s); break;
                     /* IEEE：unordered（NaN）时 UCOMI 置 ZF=CF=PF=1，`setb/setbe/sete` 会假真、
-                     * `setne` 会假假。故 `!=` 要或上 PF，其余三个要与非 PF；`seta/setae` 对
+                     * `setne` 会假假；故 `!=` 要或上 PF，其余三个要与非 PF；`seta/setae` 对
                      * unordered 天然为假（CF=1/CF=1,ZF=1）无需掩码 */
                     case OP_LT:  bfmt(b, "    ucomi%s xmm1, xmm0\n    setb al\n    setnp cl\n    and al, cl\n    movzx eax, al\n", s); break;
                     case OP_LE:  bfmt(b, "    ucomi%s xmm1, xmm0\n    setbe al\n    setnp cl\n    and al, cl\n    movzx eax, al\n", s); break;
@@ -5935,13 +5934,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 }
                 break;
             }
-            /* 整数运算：宽度按操作数静态类型取较宽者（任一为 8 字节 → 64 位形式）；
+            /* 整数运算：宽度按操作数静态类型取较宽者（任一为 8 字节 → 64 位形式）
              * 无符号操作数 → 除法/右移/比较用无符号指令 */
             {
                 int wl = expr_int_width(f, x->l), wr = expr_int_width(f, x->r);
                 int w = expr_binop_width(f, x);
                 int ul = expr_unsigned(f, x->l), ur = expr_unsigned(f, x->r);
-                /* 裸指针算术（规范 3.3 C 语义）：整数操作数按**元素字节宽度**缩放；
+                /* 裸指针算术（规范 3.3 C 语义）：整数操作数按**元素字节宽度**缩放
                  * `p - q` 结果为元素个数差 */
                 const struct mc_type *plt = expr_type(f, x->l), *prt = expr_type(f, x->r);
                 int lptr = plt && (plt->tkind == MT_PTR || plt->tkind == MT_ARRAY);
@@ -5967,7 +5966,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 int is_cmp = (x->op == OP_EQ || x->op == OP_NEQ || x->op == OP_LT ||
                               x->op == OP_LE || x->op == OP_GT || x->op == OP_GE);
                 const char *A = (w == 8) ? "rax" : "eax";
-                /* 只在**非枚举侧是整数字面量**时才转换：`Color.Red != 1` ✓；
+                /* 只在**非枚举侧是整数字面量**时才转换：`Color.Red != 1` ✓
                  * 而 `*p != Tok.C`（对侧是枚举变量的存储读，`expr_type` 会报成
                  * s32）**保持不变**；单边转换会成「指针 vs 整数」→ 回归 enum_addr
                  * 通用的「枚举变量 vs 整数」仍按指针语义（已知局限，见 known-issues） */
@@ -6048,8 +6047,8 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     gen_expr(b, f, c->operand);
             }
             /* 运行期向下转换检查：目标为类引用 `(B&)` / 接口引用 `(I&)` 时，
-             * 对象虚表是 is-a 目标（`__exc_matches`，与 catch 同一判定）。失败 exit 71
-             * 目标静态类型与源相同、或源不是类值（null/裸指针/数组）时跳过 */
+             * 对象虚表是 is-a 目标（`__exc_matches`，与 catch 同一判定）；失败 exit 71
+             * 目标静态类型与源相同、或源非类值（null/裸指针/数组）时跳过 */
             {
                 const struct mc_type *cel = c->type;
                 if (cel && (cel->tkind == MT_REF)) cel = cel->elem;
@@ -6101,9 +6100,9 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                      * 输入是 SYS_MORTISE_READ(10)：(buf, max) → 字节数
                      *
                      * 调用点传的是带**长度头**的 char[]（stdlib 的 print/println 都这样用），
-                     * 而系统调用要 NUL 结尾 ⇒ 先看长度头指向的末字节是不是 '\0'：
-                     * 是就直接传（字符串字面量、以及按 NUL 填充过的缓冲都命中，零拷贝）；
-                     * 不是就拷到运行时栈缓冲里补 '\0'（有上限，超出截断）
+                     * 而系统调用要 NUL 结尾 ⇒ 先看长度头指向的末字节是否为 '\0'：
+                     * 是就直接传（字符串字面量、以及按 NUL 填充过的缓冲都命中，零拷贝）
+                     * 非就拷到运行时栈缓冲里补 '\0'（有上限，超出截断）
                      *
                      * 返回值约定与宿主一致：写入返回字节数（Tenon 的 mortise_write 无返回值 ⇒
                      * 返回请求长度）、读取返回内核给的字节数 */
@@ -6124,7 +6123,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         braw(b, "    syscall\n");
                         break;
                     }
-                    /* 写入：需要 NUL 结尾的字符串。rax = 长度 */
+                    /* 写入：需要 NUL 结尾的字符串；rax = 长度 */
                     if (a3) gen_int_expr(b, f, a3, 8);
                     else { bfmt(b, "    mov rsi, [rbp%+d]\n", boff); braw(b, "    mov eax, [rsi-8]\n"); }
                     int twlab = new_label();
@@ -6223,7 +6222,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 /* `sys::invoke(nr, a1..a6)`：裸系统调用，Tenon 平台库的唯一通道
                  *
                  * SysV x86_64 syscall ABI（Linux 与 Tenon 相同）：nr=rax、a1..a6=rdi/rsi/rdx/r10/r8/r9、
-                 * 返回 rax、破坏 rcx/r11。7 个实参先全部算到栈槽，再按寄存器装载 ——
+                 * 返回 rax、破坏 rcx/r11；7 个实参先全部算到栈槽，再按寄存器装载 ——
                  * 后算的实参会把先算结果占用的寄存器冲掉（实参里可能有函数调用） */
                 if (bm->symname && strcmp(bm->symname, "__sys_invoke") == 0) {
                     struct mc_node *a[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
@@ -6499,7 +6498,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     braw(b, "    call __thread_yield\n");
                     break;
                 }
-                /* futex：标准库 Condvar 用。rdi=地址, rsi=op(0 wait/1 wake)
+                /* futex：标准库 Condvar 用；rdi=地址, rsi=op(0 wait/1 wake)
                  * rdx=值, r10=timeout(NULL)；返回值放 eax */
                 /* futex 带超时：rdi=地址, rsi=0(FUTEX_WAIT), rdx=期望值,
                  * r10=timespec 指针（ms <= 0 传 NULL = 永久等待）；返回 0 或被唤醒/-ETIMEDOUT */
@@ -6714,7 +6713,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     break;
                 }
             }
-            /* `super(args)`：调用父类构造器（规范 7.10）。父类无构造器 → 无操作 */
+            /* `super(args)`：调用父类构造器（规范 7.10）；父类无构造器 → 无操作 */
             if (c->fn->kind == MCN_SUPER) {
                 struct cg_var *tv = find_var(f, "this");
                 const char *tcn = tv ? tv->type_name : NULL;
@@ -6790,7 +6789,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 break;
             }
             /* `ns.f(...)`（规范 13.2）解析出的顶层函数声明：按非方法调用发射 */
-            /* `ns.f(...)`（规范 13.2）：接收者是**命名空间名**（不是局部变量）→ 按顶层函数调用发射
+            /* `ns.f(...)`（规范 13.2）：接收者是**命名空间名**（非局部变量）→ 按顶层函数调用发射
              * 顶层函数在 AST 里同样是 MCN_METHOD 节点（靠 symname 区分），节点类型不足以判断 */
             int ns_dot_fn = 0;
             if (c->fn->kind == MCN_MEMBER) {
@@ -6801,7 +6800,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             int is_method = (c->fn->kind == MCN_MEMBER) && !ns_dot_fn;
             const char *direct = callee_fn_name(c->fn);   /* `f(...)` / `ns::f(...)`；构造调用见下 */
             /* `Type(args)` / `ns::Type(args)`：构造器调用（规范 8.x `throw <异常类型>(参数)`）→
-             * 复用 new 的码生路径。**在这里分派**：在下面照样把实参求值压栈一遍，
+             * 复用 new 的码生路径；**在这里分派**：在下面照样把实参求值压栈一遍，
              * 再交给 gen_expr(MCN_NEW) 求值第二遍（副作用翻倍、寄存器被无用值占用） */
             if (!is_method && direct && call_is_construction(f, c)) {
                 struct mc_new nn = {0};
@@ -6844,14 +6843,14 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     }
                 }
             }
-            /* 接收者**先于实参**求值并压栈（求值顺序：接收者 → 实参）。实参里的 place move
+            /* 接收者**先于实参**求值并压栈（求值顺序：接收者 → 实参）；实参里的 place move
              * 会当场清零接收者变量（`w.m(c ? w : x)`），后求值会读到已清零的槽位 */
             int recv_tmp = -1;   /* alloc_anon 返回**负**偏移，故哨兵用 -1、判断用 `!= -1` */
             int recv_save = is_method ? alloc_anon(f, 8) : -1;   /* 接收者存槽位（不再压栈，见 SysV 分配） */
             int recv_frame = -1;
             if (is_method) {
                 struct mc_memberx *mr = (struct mc_memberx *)c->fn;
-                /* 接收者是**按值返回的拥有对象**（`f().method()`）：正常路径调用后销毁；
+                /* 接收者是**按值返回的拥有对象**（`f().method()`）：正常路径调用后销毁
                  * 异常路径由专用清理帧销毁（只在正常路径释放时调用抛出即泄漏） */
                 if ((mr->obj->kind == MCN_CALL || mr->obj->kind == MCN_NEW) && expr_is_owning_class(f, mr->obj)) {
                     recv_tmp = alloc_anon(f, 8);
@@ -6922,7 +6921,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     emit_varargs_pack(b, f, args, nargs, vix, velem, &vbs, &vks, &vframe);
                 }
             }
-            /* 实参先求值到**各自的临时槽**（SysV 分配需要按实参顺序决定寄存器/栈；
+            /* 实参先求值到**各自的临时槽**（SysV 分配需要按实参顺序决定寄存器/栈
              * 「全部压栈再弹栈」无法表达「第 k 个在栈、第 k+1 个在寄存器」，
              * 且会让溢出实参被接收者的 pop 抢走） */
             int aslot[MC_MAX_ARGS];
@@ -6978,13 +6977,13 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             /* 按值移交的实参此刻已全部求值完、寄存器/栈布局完成：**调用前**清空源槽
              * 放到调用之后会让被调方抛出时源槽仍非 0 —— caller 作用域退出再析构/释放一次
-             * （double free / 双重析构）。后求值实参抛出的情形走不到这里，
+             * （double free / 双重析构）；后求值实参抛出的情形走不到这里，
              * 源槽保持不动（所有权未移交，不会双释放） */
             for (int j = 0; j < nmove; j++) null_var(b, movev[j]);
             if (is_method) {
                 struct mc_memberx *m = (struct mc_memberx *)c->fn;
                 /* 虚表分派：this 在 rdi，经虚表取方法指针（对象可为任意表达式） */
-                /* 接收者静态类型是泛型参数 T 时，成员可能来自任意一条 require；
+                /* 接收者静态类型是泛型参数 T 时，成员可能来自任意一条 require
                  * 优先用 sema 盖章的 resolved_owner（选中的声明类）；按 bounds 找声明该成员的要求 */
                 const struct mc_class *mol = map_member_owner(f, c->resolved_owner);
                 const char *mcls = mol ? mc_key(mol) : NULL;
@@ -7004,7 +7003,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 }
                 if (m->obj->kind == MCN_SUPER) {
                     /* `super.method()`：静态调用父类实现（不走虚表；会分派到覆写版本）
-                     * 目标由 sema 的 resolved_member 选出（重载可选中不同签名）；
+                     * 目标由 sema 的 resolved_member 选出（重载可选中不同签名）
                      * 外部成员用元数据符号，本地成员用 resolved_owner 的类符号 + 签名
                      * 无解析结果时沿父链按名找声明它的类（祖父类的声明也要能找到），
                      * 符号同样带该成员的签名 */
@@ -7153,7 +7152,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             struct mc_type *t = (struct mc_type *)x->type;
             /* `new T[]{...}` 数组字面量：**堆**数组（长度由元素个数推出），
              * 块布局与 `new T[n]` 完全一致（[base-8] = 元素个数），于是 foreach / 越界检查 /
-             * 数组形参与字段都能直接使用。先算元素个数（含 `,,` 升序填充段），再逐个存值 */
+             * 数组形参与字段都能直接使用；先算元素个数（含 `,,` 升序填充段），再逐个存值 */
             if (t && t->tkind == MT_ARRAY && t->elem && x->lit) {
                 int esz = type_size(t->elem);
                 int owned_elem = type_has_dtor(t->elem) || type_is_owned_cls(t->elem);
@@ -7189,7 +7188,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 bfmt(b, "    mov [rbp%+d], rax\n", base);
                 if (owned_elem) {
                     /* 拥有类元素：元素槽先清零 → 建**部分构造清理帧** →
-                     * 逐个构造（用户转换 / place 移出 / 临时值直接接管）。元素构造中途 throw 时
+                     * 逐个构造（用户转换 / place 移出 / 临时值直接接管）；元素构造中途 throw 时
                      * 由 __litf_<id> 释放已构造的 [0, made) 个元素并 __free 数组块，再继续外抛 */
                     int z = g_seq++;
                     bfmt(b, "    mov rdi, [rbp%+d]\n", base);
@@ -7344,7 +7343,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 struct cg_class *c = find_class(cn);
                 if (c) {
                     /* 对象分配：
-                     *  拥有类型（普通 class）→ 堆分配 __alloc，可跨函数按值返回/move，退出作用域 __free；
+                     *  拥有类型（普通 class）→ 堆分配 __alloc，可跨函数按值返回/move，退出作用域 __free
                      *  复制类型（`copy class`）→ 栈上分配（值语义，不追踪/释放） */
                     /* 选中的构造器：sema 的 resolved_ctor 优先；无解析结果时
                      * 回退「类声明的第一个构造器」（合成/内建路径）
@@ -7536,7 +7535,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     break;
                 }
             }
-            /* 走到这里 = `new` 的目标既不是数组也不是已解析的类（例如泛型实例化缺失）→ 硬报错，
+            /* 走到这里 = `new` 的目标既非数组也非已解析的类（例如泛型实例化缺失）→ 硬报错，
              * 返回 0 会在运行期变成空指针崩溃 */
             fprintf(stderr, "codegen error: cannot resolve class in 'new %s' (missing generic instantiation?)\n",
                     (t && t->tkind == MT_PRIMARY && t->name) ? t->name : "<unknown>");
@@ -7588,7 +7587,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                                ((m->obj->kind == MCN_CALL || m->obj->kind == MCN_NEW) &&
                                 expr_is_owning_class(f, m->obj));
                 /* 临时拥有对象的生命周期延长到**所在块作用域结束**：读完字段立即
-                 * 销毁时 `make().arr[0]` 的数组字段视图指向已释放块（known-issue）。登记为隐式
+                 * 销毁时 `make().arr[0]` 的数组字段视图指向已释放块（known-issue）；登记为隐式
                  * 局部变量后：正常路径随作用域析构、异常路径由块清理 handler 释放 */
                 int tmpoff = -1;
                 if (want_tmp) {
@@ -7608,7 +7607,7 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     if (fd->size == 4) bfmt(b, "    movss xmm0, [rax%+d]\n", fd->offset);
                     else bfmt(b, "    movsd xmm0, [rax%+d]\n", fd->offset);
                 } else if (fd->is_array && fd->arr_type && fd->arr_type->size) {
-                    /* 定长数组字段（`self s32[3] a;`）：元素**内联**在对象里，不是视图指针
+                    /* 定长数组字段（`self s32[3] a;`）：元素**内联**在对象里，非视图指针
                      * ⇒ 取字段**地址**，不像 `T[]` 字段那样「加载」
                      * 按普通字段加载时首个元素值被当地址 ⇒
                      * `this.a[i]` 的读与写**都**段错误（exit 139）；仅 `new` 正常 */
@@ -7684,10 +7683,10 @@ static void gen_expr_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             if (u->op == OP_STAR) {
                 /* 解引用（规范 3.3 两套语义）：
-                 *  - `T&`：引用即对象地址 ⇒ `*r` 是**恒等**（文档表格「解引用引用」）；
+                 *  - `T&`：引用即对象地址 ⇒ `*r` 是**恒等**（文档表格「解引用引用」）
                  *    一律按 C 语义 `mov rax,[r]` 读时，`(*r).v` / `A& x = *r` 都会读到
                  *    对象首字（虚表指针）——`(*p).v` 得到 0
-                 *  - `T*` 且 T 为普通类：`&obj` 已是对象地址（与 `T&` 表示一致），同样恒等；
+                 *  - `T*` 且 T 为普通类：`&obj` 已是对象地址（与 `T&` 表示一致），同样恒等
                  *  - 其它（基础类型/枚举/数组/复制类）保持 C 语义按宽度取值 */
                 const struct mc_type *pt = expr_type(f, u->operand);
                 const struct mc_type *elt = (pt && (pt->tkind == MT_PTR || pt->tkind == MT_REF)) ? pt->elem : NULL;
@@ -8090,7 +8089,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 if (consume) {
                     /* 被消费的数组登记为**循环作用域的拥有数组变量**（DESIGN §3 推荐实现）：
                      * 元素移出后槽为 0，正常退出 / break / continue / return / throw 都沿既有
-                     * 作用域清理路径释放剩余元素与块。槽先清零：集合求值期间抛出时按 0 跳过
+                     * 作用域清理路径释放剩余元素与块；槽先清零：集合求值期间抛出时按 0 跳过
                      * 定长栈数组的存储在本帧、无可释放块 —— 只有元素需要释放时才登记清理 */
                     int need_cleanup = 1;
                     bfmt(b, "    mov qword ptr [rbp%+d], 0\n", bv->offset);
@@ -8156,7 +8155,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                     gen_expr(b, f, x->col);             /* 集合基址 → rax */
                 struct cg_var *irv = NULL;
                 if (is_iter_call) {
-                    /* rdx = 有效长度（-1 表示按数组头）。**紧接着**调用保存，
+                    /* rdx = 有效长度（-1 表示按数组头）；**紧接着**调用保存，
                      * 后续任何操作都可能破坏 rdx */
                     irv = add_var(f, "__itern", 8, NULL, NULL);
                     bfmt(b, "    mov [rbp%+d], rdx\n", irv->offset);
@@ -8164,7 +8163,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 store_var(b, bv);
 
                 bfmt(b, "    mov qword ptr [rbp%+d], 0\n", iv->offset);
-                /* foreach 的 `continue` 跳到**自增处**（跳回循环头会跳过 `inc` 死循环；
+                /* foreach 的 `continue` 跳到**自增处**（跳回循环头会跳过 `inc` 死循环
                  * 跳回 body 开头会原地重复执行 body）
                  * 结构：.Lstart <边界检查+取元素> <body> .Linc <inc> jmp .Lstart .Lend */
                 int lstart = new_label(), linc = new_label(), lend = new_label();
@@ -8206,7 +8205,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 bfmt(b, "    imul rcx, rcx, %d\n", esz);
                 bfmt(b, "    add rax, rcx\n");
                 if (move_elems) {
-                    /* 按值遍历的拥有类元素：读指针 → 元素槽置 0（移出）→ 存入**本轮的拥有型循环变量**
+                    /* 按值遍历的拥有类元素：读指针 → 元素槽置 0（移出）→ 存入**本次的拥有型循环变量**
                      * 循环变量放在每轮独立作用域里：轮末 / continue / break / return / throw 都按普通
                      * 局部变量规则析构未转交的元素；轮末析构后槽为 0，数组清理只释放未遍历的剩余元素 */
                     braw(b, "    mov rcx, rax\n");
@@ -8243,7 +8242,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                         }
                     }
                     /* 元素是**拥有/复制类**（8 字节指针槽）时跳过未赋值的槽（值为 0）；`foreach`
-                     * 会按空指针读字段 → 段错误。标量元素的 0 是有意义的值，不跳过 */
+                     * 会按空指针读字段 → 段错误；标量元素的 0 是有意义的值，不跳过 */
                     const char *etn0 = class_type_name(at->elem);
                     int skip_null = etn0 && find_class(etn0) &&
                                     (class_is_copy(etn0) || type_is_owned_cls(at->elem) || class_has_dtor(etn0));
@@ -8304,7 +8303,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             if (f->fins) emit_pending_fins(b, f, 1);
             /* continue 属于**外层真实循环**：`switch` 在码生里也占一个 loop 上下文，但它的
              * continue_label 是 switch 末尾（`while { switch { case: continue; } }`
-             * 会当成 break，循环体剩余语句照常执行）。这里跳过 switch 上下文找最近的普通循环 */
+             * 会当成 break，循环体剩余语句照常执行）；这里跳过 switch 上下文找最近的普通循环 */
             {
                 struct cg_loop *tgt = f->loops;
                 while (tgt && tgt->is_switch) tgt = tgt->next;
@@ -8327,7 +8326,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             int lend = new_label();
             struct cg_loop loop = { lend, lend, 0, NULL, f->loops, 0, NULL, 0, 0, NULL };
             f->loops = &loop;
-            /* switch 作为**作用域**：case 体里无花括号声明的变量归它所有。
+            /* switch 作为**作用域**：case 体里无花括号声明的变量归它所有
              * 分派与语句先各自生成到临时缓冲，清理帧由 scope_pop 按直接拥有变量回填 */
             struct buf mid = {0}, body = {0};
             scope_push(b, f);
@@ -8337,7 +8336,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             loop.scope_mark = sc;
             /* 贯穿语义（C/Java；规范 11 章示例每个 case 都显式 `break` 即依赖贯穿）：
              * 命中某 case 后继续执行**后续 case 的语句**，直到 `break` 或 switch 末尾
-             * 实现：① 先把所有 case 值比较一轮，命中即跳到该 case 的**语句标签**；
+             * 实现：① 先把所有 case 值比较一轮，命中即跳到该 case 的**语句标签**
              *       ② 各 case 的语句按源码顺序连续排布（彼此贯穿）；③ 全部未命中跳 default/末尾
              * 被切换值存在栈槽里（比较阶段反复读取） */
             int ncases = 0;
@@ -8531,7 +8530,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             const char *tn = class_type_name(v->type);
             struct cg_var *cv = add_var(f, v->name, type_size(v->type), tn, v->type);
             cv->needs_dtor = type_has_dtor(v->type);
-            /* 数组所有权：仅 `new T[expr]`（运行时堆数组）成为拥有资源；
+            /* 数组所有权：仅 `new T[expr]`（运行时堆数组）成为拥有资源
              * 定长数组 / 字符串字面量 / `new T[]` 空数组 均不拥有，不释放 */
             if (v->init && v->init->kind == MCN_NEW) {
                 struct mc_type *nt = (struct mc_type *)((struct mc_new *)v->init)->type;
@@ -8608,7 +8607,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 }
                 bfmt(b, "    mov [rbp%+d], rax\n", cv->offset);
             }
-            /* 复制类型初始化：`new T(...)` 直接用其结果（已是独立对象）；
+            /* 复制类型初始化：`new T(...)` 直接用其结果（已是独立对象）
              * 其它来源（另一个复制类型值）→ 逐位拷贝到本变量的对象里 */
             if (copy_from_new) cv->is_owned_cls = 1;   /* 复制类型对象来自 new（堆）→ 退出作用域 __free */
             if (is_copy_cls && v->init && v->init->kind != MCN_NEW) {
@@ -8654,9 +8653,9 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
         case MCN_THROW: {
             struct mc_throw *x = (struct mc_throw *)n;
             if (f->in_finally) emit_drop_pending_exc(b, f);
-            /* 规范：异常是类实例、**按值移动** → 抛出方把所有权交给异常；
+            /* 规范：异常是类实例、**按值移动** → 抛出方把所有权交给异常
              * `throw Ex;`（裸类型名）= 默认构造该异常类型
-             * 抛出值分三类：类实例（对象指针 + is_obj=1）、浮点（f64 位模式存 __exc_value）、标量（is_obj=0）；
+             * 抛出值分三类：类实例（对象指针 + is_obj=1）、浮点（f64 位模式存 __exc_value）、标量（is_obj=0）
              * 另记 `__exc_kind` 类型标签（非对象异常按声明类型逐个 catch 匹配，见 exc_kind_of_type） */
             const struct mc_type *vt = expr_type(f, x->value);
             const char *vtn = class_type_name(vt);
@@ -8681,7 +8680,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 }
             }
             if (vfw) {
-                /* 浮点：规范到 f64 位模式存入异常槽（catch 侧按自身宽度转回）；
+                /* 浮点：规范到 f64 位模式存入异常槽（catch 侧按自身宽度转回）
                  * 标签按**源**宽度区分 f32/f64（宽窄混用会把 f64 位模式当 f32 读） */
                 gen_float_expr(b, f, x->value, 8);
                 braw(b, "    movsd [rip + __exc_value], xmm0\n");
@@ -8774,7 +8773,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 cvs[ncatches] = NULL; hown[ncatches] = NULL;
                 /* `catch (...)` 没有变量 → 拥有类异常**没人释放**（每轮泄漏一块，10 万轮耗尽堆）
                  * 给它建一个隐藏的拥有变量：命中且 `__exc_is_obj` 非 0 时接管对象；退出作用域/异常回绕时
-                 * 走**动态 drop**（`[obj+8]`，无需静态类型）+ `__free`。非对象异常保持 0 → 跳过（标量值不释放） */
+                 * 走**动态 drop**（`[obj+8]`，无需静态类型）+ `__free`；非对象异常保持 0 → 跳过（标量值不释放） */
                 if (!ca->var) {
                     char hn[40];
                     snprintf(hn, sizeof hn, "__exc_own_%d", g_seq++);
@@ -8878,7 +8877,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
                 bfmt(b, "    jmp .L%d\n", lfin);
                 bfmt(b, ".L%d:\n", lnext);   /* 下一个 catch 的落点 */
             }
-            /* 所有 catch 都不匹配：有 finally → mode=1 走共享收尾（执行 finally 后重抛）；
+            /* 所有 catch 都不匹配：有 finally → mode=1 走共享收尾（执行 finally 后重抛）
              * 无 finally → 直接重抛 */
             if (x->finally_body) {
                 bfmt(b, "    mov qword ptr [rbp%+d], 1\n", fin_mode_off);
@@ -8888,7 +8887,7 @@ static void gen_stmt_inner(struct buf *b, struct cg_func *f, const struct mc_nod
             }
             /* 共享收尾：弹出 finally 清理帧（**先弹**，保证 finally 体自身抛出时不会再执行一次）→
              * 执行 finally 体 → 按 mode 决定「继续」（lend）还是「重抛」（lnone）
-             * finally 体共生成两份：此处 + guard handler（异常穿越收尾路径时用）；不是三份 */
+             * finally 体共生成两份：此处 + guard handler（异常穿越收尾路径时用）；非三份 */
             bfmt(b, ".L%d:\n", lfin);
             if (x->finally_body) {
                 braw(b, "    mov rax, [rsp]\n");             /* 弹出 finally 清理帧（此刻 rsp 正指向它） */
@@ -8939,7 +8938,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
     if (m->base.src_file) g_cur_src_file = m->base.src_file;
     char sym[1024];
     if (is_method) {
-        /* 类相关符号一律用**发射名**（命名空间限定），见 csym()；
+        /* 类相关符号一律用**发射名**（命名空间限定），见 csym()
          * 方法/构造器符号统一走 member_sym_into */
         const char *ct = csym(this_type);
         if (m->base.kind == MCN_CONSTRUCTOR)
@@ -8949,12 +8948,12 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         else
             member_sym_into(sym, sizeof sym, ct, m->name, m->sig_text, 0);
     } else {
-        /* 顶层函数：sema 收集阶段写入的限定符号名（`package myapp; namespace math;` → `myapp$math$f`）；
+        /* 顶层函数：sema 收集阶段写入的限定符号名（`package myapp; namespace math;` → `myapp$math$f`）
          * 无命名空间（文件局部 / 入口）时就是源码名 */
         snprintf(sym, sizeof sym, "%s", (m->symname && m->symname[0]) ? m->symname : m->name);
     }
     /* 文件局部的函数/方法不导出全局符号：无 namespace 即文件局部（规范 5），
-     * 其它单元不可能引用；导出反而会跨单元撞符号。`main` 例外（入口） */
+     * 其它单元不可能引用；导出反而会跨单元撞符号；`main` 例外（入口） */
     int weak_sym_emit = 0;
     if (is_method && this_type) {
         struct mc_class *wmc = find_mc_class(this_type);
@@ -8974,7 +8973,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         if (!fl) emit_global(b, weak_sym_emit, sym);
     }
     bfmt(b, "%s:\n", sym);
-    /* #asm 裸汇编函数：标签后逐字输出原文，不发射序言/尾声/清理帧/异常 handler；
+    /* #asm 裸汇编函数：标签后逐字输出原文，不发射序言/尾声/清理帧/异常 handler
      * 标记区间交优化器与 ICF 整段跳过（注释行，汇编器/PE 均忽略） */
     if (m->is_asm) {
         braw(b, "# MORTISE_ASM_BEGIN\n");
@@ -9015,14 +9014,14 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         /* 复制类型形参按值传入（规范 10.4）：为形参分配**自己的对象**，
          * 序言里把实参对象逐位拷贝进来，于是形参内的修改不影响调用方 */
         int poff = 0;
-        /* 变参形参在函数体里是 `T[]` 借用视图、不是元素类型：不按复制类值分配对象，
+        /* 变参形参在函数体里是 `T[]` 借用视图、非元素类型：不按复制类值分配对象，
          * 序言会把数组指针当“复制对象”改写 → foreach 读 `[ps-8]` 垃圾 */
         if (!pa->varargs && pa->type && pa->type->tkind == MT_PRIMARY && pa->type->name &&
             class_is_copy(pa->type->name)) {
             poff = alloc_anon(&f, copy_obj_size(pa->type->name));
         }
         if (nparm_obj < MC_MAX_ARGS) parm_objoff[nparm_obj++] = poff;
-        /* 变参形参（规范 6.4）：函数体里就是 `T[]`（借用视图），不是元素类型 */
+        /* 变参形参（规范 6.4）：函数体里就是 `T[]`（借用视图），非元素类型 */
         struct mc_type *ptype = pa->varargs ? arr_of(pa->type) : pa->type;
         const char *ptn = pa->varargs ? NULL : tn;
         struct cg_var *cv = add_var(&f, pa->name, type_size(ptype), ptn, ptype);
@@ -9030,7 +9029,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         cv->needs_dtor = (strcmp(pa->name, "this") != 0) && !pa->varargs && !thread_entry_fn &&
                          type_has_dtor(pa->type);
         /* 无析构普通类形参同样按值接收所有权：函数内拥有对象块，退出时 __free
-         * 与 sema 的 is_owning_type 一致——按值传普通类（非 copy class）即 move；
+         * 与 sema 的 is_owning_type 一致——按值传普通类（非 copy class）即 move
          * `this` 始终是借用，不拥有（字段/对象由调用方负责） */
         /* 变参形参是借用视图（调用方在调用返回后释放包装数组）→ 不拥有 */
         if (strcmp(pa->name, "this") != 0 && !pa->varargs && !thread_entry_fn &&
@@ -9100,10 +9099,10 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
         braw(b, "    mov [rbp-16], rax\n");
         braw(b, "    mov rax, rbp\n    sub rax, 32\n");
         bfmt(b, "    mov %s, rax\n", frame_slot_ref(0));
-        /* 帧内**拥有型局部变量**槽位先清零：块清理 handler 可能在本函数内任何抛出点回绕，
-         * 而声明语句可能尚未执行（`throw` 之后的 `A r = ...` 等未初始化槽会被当对象指针释放）
-         * 参数槽随后由传参代码覆盖，故清零放在传参之前（handler 对未声明局部
-         * 调用动态 drop → 段错误；先前靠栈上恰好为 0 才没暴露） */
+        /* 帧内**拥有型局部变量**槽位先清零：块清理 handler 可能在任意抛出点回绕，
+         * 声明语句可能尚未执行（`throw` 之后的 `A r = ...` 等未初始化槽按对象指针释放）
+         * 参数槽随后由传参代码覆盖，清零在传参之前；handler 对未声明局部调用动态 drop
+         * 会段错误 */
         for (struct cg_var *v = f.all_vars; v; v = v->all_next)
             if (var_owns(v)) bfmt(b, "    mov qword ptr [rbp%+d], 0\n", v->offset);
     }
@@ -9219,7 +9218,7 @@ static void gen_func(struct buf *b, struct mc_member *m, int is_method, const ch
 static void gen_iteration_member(struct buf *b, struct mc_member *mb, const char *cls);
 
 /* 把 `transform <T> {...}` / `from <S> v {...}` 编译成类方法 `<类>___transform` / `<类>___from`
- * - transform：无参、返回目标类型，体内 `this`/`v` 都是本对象；
+ * - transform：无参、返回目标类型，体内 `this`/`v` 都是本对象
  * - from：单参（源值，名字取自声明），返回本类（体内 `construct ...` 或 `return new 本类(...)`） */
 static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls)
 {
@@ -9238,7 +9237,7 @@ static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls
         gen_func(b, &tmp, 1, cls);            /* 方法：rdi = 本对象（this / v） */
         return;
     }
-    /* from：**不是方法**——rdi 是源值而不是对象指针，故按普通函数生成（无 `this`） */
+    /* from：**非方法**，rdi 是源值，不传对象指针；按普通函数生成（无 `this`） */
     {
         char sym[400];
         struct mc_param *p = (struct mc_param *)calloc(1, sizeof *p);
@@ -9255,7 +9254,7 @@ static void gen_conv_member(struct buf *b, struct mc_member *mb, const char *cls
         /* 转换函数的**导出属性跟随类**：`from` 按普通函数生成（rdi 是源值），而
          * 普通函数的 `.global` 判定靠 `decl_ns` —— 临时结构体里为 NULL 会被当成
          * 文件局部 ⇒ 库导出类的 `___from` 不发全局符号 ⇒ 跨单元转换链接不到
-         * （应用侧编译通过、运行崩溃）。故从类声明继承 pkg/ns */
+         * （应用侧编译通过、运行崩溃）；故从类声明继承 pkg/ns */
         {
             struct mc_class *cc = find_mc_class(cls);
             tmp.decl_pkg = cc ? cc->decl_pkg : NULL;
@@ -9285,7 +9284,7 @@ static void gen_iteration_member(struct buf *b, struct mc_member *mb, const char
         arr->elem = mb->type;
         tmp.type = arr;
     }
-    /* `__iteration` 的**第二返回值**：`rdx` = 有效元素个数；
+    /* `__iteration` 的**第二返回值**：`rdx` = 有效元素个数
      * `-1` 表示「未提供，调用方按数组头遍历」（现有实现全部走这条 ⇒ 零改动）
      * 由 return 的码生负责写 rdx（见 MCN_RETURN 分支） */
     {
@@ -9341,7 +9340,7 @@ static void rt_write_err(struct buf *b, const char *label, const char *msg)
     }
     if (target_tenon()) {
         /* Tenon 没有 fd 概念：SYS_MORTISE_WRITE(11) 只收**一个** NUL 结尾字符串指针
-         * （内核把它同时写到 framebuffer 终端与串口）。消息直接进 rdi，不带长度 */
+         * （内核把它同时写到 framebuffer 终端与串口）；消息直接进 rdi，不带长度 */
         bfmt(b, "    lea rdi, [rip + %s]\n", label);
         braw(b, "    mov eax, 11\n");
         braw(b, "    syscall\n");
@@ -9355,7 +9354,7 @@ static void rt_write_err(struct buf *b, const char *label, const char *msg)
 }
 
 /* ---- Windows（PE32+）运行时：参数/环境、堆、时钟（docs/14 P3）----
- * 只在 --target windows 下发射；内部实参沿用 SysV 约定（rdi/rsi/rdx，与码生其余部分一致）；
+ * 只在 --target windows 下发射；内部实参沿用 SysV 约定（rdi/rsi/rdx，与码生其余部分一致）
  * 与 Win32 交界处按 Win64 约定转换：rsp 16 字节对齐 + 32 字节 shadow space，
  * 局部槽一律放在 shadow space 之上（`and rsp, -16; sub rsp, 64` 之后的 [rsp+32, rsp+64)）
  * Win32 与 SysV 的非易失寄存器集合相同（rbx/rbp/rdi/rsi/r12–r15），边界处无需额外保存 */
@@ -9783,7 +9782,7 @@ static void emit_runtime(struct buf *b)
      * 退出作用域会把另一个线程的帧当成自己的 → 帧链错乱、跳回错误地址
      * r14 相对后，每个线程有自己的块，帧链天然隔离
      *
-     * 目前只有主线程一份（`__tstate_main`），多线程创建（`clone`）尚未接入；
+     * 目前只有主线程一份（`__tstate_main`），多线程创建（`clone`）尚未接入
      * 但接口已经就位：新线程只要把自己那块的首地址装进 r14 即可
      *
      * `__exc_top` / `__cleanup_top` 两个全局**保留为别名**：库单元（`--obj` 产物）
@@ -9887,7 +9886,7 @@ static void emit_runtime(struct buf *b)
         braw(b, "    lea rsi, [rip + .LRTERR_UNCAUGHT_END]\n");
         braw(b, "    mov edx, 1\n");
         braw(b, "    syscall\n");
-        /* 未捕获异常：退出码 70（EX_SOFTWARE）。目标相关的退出序列见 emit_exit_code */
+        /* 未捕获异常：退出码 70（EX_SOFTWARE）；目标相关的退出序列见 emit_exit_code */
     } else {
         rt_write_err(b, ".LRTERR_UNCAUGHT_AT", RT_MSG_UNCAUGHT_AT);
     }
@@ -9937,9 +9936,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "    xor eax, eax\n");
     braw(b, "    ret\n");
 
-    /* 可释放堆分配器（free-list）。块布局：任意块首 8 字节存块大小(size)；空闲块在 [首+8] 存 next
+    /* 可释放堆分配器（free-list）；块布局：任意块首 8 字节存块大小(size)；空闲块在 [首+8] 存 next
      * __alloc(rdi=字节数) 首次适应：命中空闲块则摘除；从 __heap_cur 扩展；返回数据区指针（块首+8）
-     * __free(rdi=数据区指针) 把块插回空闲链表头。此块数据区[0]由调用方放数组元素个数，故 foreach 取
+     * __free(rdi=数据区指针) 把块插回空闲链表头；此块数据区[0]由调用方放数组元素个数，故 foreach 取
      * 数组指针-8 仍是元素个数，与调用方约定一致 */
     /* 堆区下界：__free 用它区分堆指针与静态数据（字符串字面量在 .rodata，
      * 地址低于任何一次扩堆得到的块）；初值 -1 表示尚未扩堆 */
@@ -9956,8 +9955,8 @@ static void emit_runtime(struct buf *b)
      * 见 docs/11 附六的设计说明 */
     braw(b, "    .globl __thread_next\n");
     braw(b, "__thread_next:\n    .zero 8\n");
-    /* 槽位占用表：每槽 1 字节。1 = 已 spawn 且未 join
-     * `__thread_next` 仍记录「用过的最大槽 + 1」，用于句柄上界检查；
+    /* 槽位占用表：每槽 1 字节；1 = 已 spawn 且未 join
+     * `__thread_next` 仍记录「用过的最大槽 + 1」，用于句柄上界检查
      * 真正的分配改为**扫描本表找空闲槽** ⇒ join 过的槽可复用（线程池回收） */
     braw(b, "__thread_busy:\n    .zero 4\n");
     braw(b, "__thread_spawn_lock:\n    .zero 4\n");
@@ -9987,7 +9986,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    .global __heap_lock_acquire\n");
     /* ---- 缓冲输出（sys::out / sys::flush） ----
      * 每次 print 一个 write 系统调用太贵（实测 ~2.5 us/次）：先攒进 64 KiB 缓冲，
-     * 满了或显式 flush 时再写。进程退出前由 _start 兜底 flush 一次 */
+     * 满了或显式 flush 时再写；进程退出前由 _start 兜底 flush 一次 */
     braw(b, "    .section .bss\n");
     braw(b, "    .globl __obuf\n");
     braw(b, "__obuf:\n    .zero 65536\n");
@@ -10192,7 +10191,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    mov rax, [rbx + 24]\n");         /* 入口地址 */
     braw(b, "    call rax\n");
     /* 完成标志（join 用）：写 state[40] = 1 并 futex 唤醒等待者
-     * `wait4` 对 CLONE_THREAD 创建的线程返回 -ECHILD（线程不是进程），
+     * `wait4` 对 CLONE_THREAD 创建的线程返回 -ECHILD（线程非进程），
      * join 会「立即返回」而子线程还在跑（输出顺序固定为 main 在前） */
     braw(b, "    mov dword ptr [rbx + 40], 1\n");
     braw(b, "    mov eax, 202\n");                /* __NR_futex */
@@ -10203,7 +10202,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    syscall\n");
     emit_exit_code(b, "0");                     /* 线程结束：exit(0) */
     /* 不再跟 `hlt`：ICF 会把这条与 `_start` 尾部等价的 `hlt` 折叠掉，
-     * 使两条码生路径的指令数不同（parity 报不一致）。exit 系统调用不返回，
+     * 使两条码生路径的指令数不同（parity 报不一致）；exit 系统调用不返回，
      * 后面落空也无害 */
     braw(b, "    .global __thread_spawn\n");
     braw(b, "__thread_spawn:\n");
@@ -10286,7 +10285,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    test rax, rax\n");
     braw(b, "    js .Lts_fail\n");
     braw(b, "    jnz .Lts_parent\n");
-    /* 子线程：rax = 0。用 rbx 里的状态块跳到 trampoline（不回 rbp 路径） */
+    /* 子线程：rax = 0；用 rbx 里的状态块跳到 trampoline（不回 rbp 路径） */
     braw(b, "    lea rax, [rip + __thread_tramp]\n");
     braw(b, "    jmp rax\n");
     braw(b, ".Lts_parent:\n");
@@ -10330,7 +10329,7 @@ static void emit_runtime(struct buf *b)
     braw(b, "    add rdx, rcx\n");
     braw(b, "    mov [rbp-16], rdx\n");            /* state */
     /* futex 等待：state[40] 从 0 等到 1
-     * FUTEX_WAIT(addr, expected=0) 在 *addr == 0 时睡眠，被唤醒或值变化后返回；
+     * FUTEX_WAIT(addr, expected=0) 在 *addr == 0 时睡眠，被唤醒或值变化后返回
      * 子线程结束时写 1 并 FUTEX_WAKE */
     /* **槽位空闲 ⇒ 立即返回**：join 一次后槽位被回收
      * （busy=0、完成标志清 0），此时再 join 同一 tid 会去等一个永远为 0 的标志
@@ -10384,8 +10383,8 @@ static void emit_runtime(struct buf *b)
      *   state[0]=cleanup_top state[8]=exc_top state[24]=entry state[32]=arg
      *   state[40]=child_tid（dword，初值 1；内核在线程退出时清 0 并 futex 唤醒）
      *   state[48]=mmap 总长
-     * guard 页 mprotect(PROT_NONE) 挡在栈低地址端。分配/释放直连 OS，不进堆分配器，
-     * 因此不参与 --check-leaks。旧 4 槽静态池（__thread_spawn/__thread_join）完全不动 */
+     * guard 页 mprotect(PROT_NONE) 挡在栈低地址端；分配/释放直连 OS，不进堆分配器，
+     * 因此不参与 --check-leaks；旧 4 槽静态池（__thread_spawn/__thread_join）完全不动 */
     braw(b, "    .global __thread_spawn_arg\n");
     braw(b, "__thread_spawn_arg:\n");
     braw(b, "    push rbp\n");
@@ -10873,9 +10872,9 @@ static void emit_runtime(struct buf *b)
     braw(b, "    leave\n");
     braw(b, "    ret\n");
     /* ---- 小对象尺寸分级（≤256 字节）----
-     * 空闲链表按地址排序并合并，小对象频繁分配/释放时每次都要走一遍链表（O(列表长)）。
+     * 空闲链表按地址排序并合并，小对象频繁分配/释放时每次都要走一遍链表（O(列表长)）
      * 这里给 16..256 每 16 字节一档，各挂一条 LIFO 链：分配 O(1)，释放 O(1)，
-     * 不再合并（块大小固定对齐，跨档也不会浪费）。大于 256 字节的仍走原路径。 */
+     * 不再合并（块大小固定对齐，跨档也不会浪费）；大于 256 字节的仍走原路径 */
     braw(b, "    .section .bss\n");
     braw(b, "    .globl __size_head\n");
     braw(b, "__size_head:\n    .zero 136\n");           /* 17 档 × 8 字节 */
@@ -10962,7 +10961,7 @@ static void emit_runtime(struct buf *b)
     braw(b, ".Lalloc_oom:\n");
     braw(b, "    xor eax, eax\n");
     braw(b, "    ret\n");
-    /* __realloc(ptr, newbytes)：ptr 空 → 等同 alloc；newbytes 0 → free 并返回 0；
+    /* __realloc(ptr, newbytes)：ptr 空 → 等同 alloc；newbytes 0 → free 并返回 0
      * 不超过原负载容量 → 原指针；分配新块、复制旧负载、释放旧块 */
     braw(b, "    .global __realloc\n");
     braw(b, "__realloc:\n");
@@ -11191,7 +11190,7 @@ static void emit_runtime(struct buf *b)
         rt_write_err(b, ".LRTERR_OOM_AT", RT_MSG_OOM_AT);
     }
     emit_exit_code(b, "137");
-    /* 非法类型转换（`(B&)a` 的对象实际不是 B/其子类）：退出码 71（EX_OSERR） */
+    /* 非法类型转换（`(B&)a` 的对象实际非 B/其子类）：退出码 71（EX_OSERR） */
     braw(b, "    .global __cast_fail\n");
     braw(b, "__cast_fail:\n");
     if (target_windows()) {
@@ -11712,7 +11711,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         snprintf(line, sizeof line, "eninit %s", initsym);
         meta_emit_line(b, line);
     }
-    /* path / unit：semA 把库的规范路径记在 unit 上下文里。codegen 侧从声明信息重建：
+    /* path / unit：semA 把库的规范路径记在 unit 上下文里；codegen 侧从声明信息重建：
      * path = 各声明共同的 pkg.ns；unit = 源文件名 */
     {
         const char *fpkg = NULL, *fns = NULL, *file = NULL;
@@ -11767,7 +11766,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
      * 供导入方**传递解析** —— 应用只给 `--lib A`，编译器能顺着 A 的 dep 行把 B 也读进来
      * 只写**直接依赖**：传递依赖由各库自己的 dep 行递归解析（全量写会让消费方
      * 按依赖距离解析同名父类/接口时失去「直接/传递」的区分）
-     * （`path` 行是库自己的身份；`dep` 是它依赖谁。） */
+     * （`path` 行是库自己的身份；`dep` 是它依赖谁） */
     for (int li = 0; li < mc_lib_count(); li++) {
         const char *dp = mc_lib_path_of(li);
         if (!dp) continue;
@@ -11781,7 +11780,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         if (n->kind != MCN_METHOD) continue;
         const struct mc_member *m = (const struct mc_member *)n;
         if (m->generics) continue;   /* 未特化骨架不导出（与泛型类同一口径） */
-        if (m->is_extern && !m->is_builtin_asm) continue;  /* 外部声明不是本库的定义 */
+        if (m->is_extern && !m->is_builtin_asm) continue;  /* 外部声明非本库的定义 */
         if (!m->decl_ns) continue;
         meta_type_into(m->type, t1, sizeof t1);
         int npar = 0;
@@ -11799,7 +11798,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
         for (const struct mc_node *q = m->params; q; q = q->next) {
             meta_type_into(((const struct mc_param *)q)->type, t1, sizeof t1);
             /* 末尾 `v` 标记**可变参数**（`T... x`）：消费方据此按变参放宽实参计数，
-             * 并在码生时打包数组。旧读取器只取第一个 token、忽略多余 token ⇒ 向后兼容 */
+             * 并在码生时打包数组；旧读取器只取第一个 token、忽略多余 token ⇒ 向后兼容 */
             snprintf(line, sizeof line, "  param %s%s", t1,
                      ((const struct mc_param *)q)->varargs ? " v" : "");
             meta_emit_line(b, line);
@@ -11845,7 +11844,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
                      m->kind == MCN_CONSTRUCTOR || m->kind == MCN_DESTRUCTOR ||
                      m->kind == MCN_TRANSFORM || m->kind == MCN_FROM) nmeth++;
         }
-        /* 枚举常量不是字段/方法，但要在 nfield 里排除（prepare_enum 合成的 __value 字段已在成员里） */
+        /* 枚举常量非字段/方法，但要在 nfield 里排除（prepare_enum 合成的 __value 字段已在成员里） */
         snprintf(line, sizeof line,
                  "cls %s %s %s %s %s %s %d %d %d %d %s %d %d",
                  sym, kind, vis_name(c->access), c->decl_pkg ? c->decl_pkg : "-", c->decl_ns,
@@ -11862,7 +11861,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
          *
          * 只给 interface 发射（`codegen.c` 原为 `c->ckind == MCK_INTERFACE`）时，
          * 库里导出的泛型**类**在消费侧 `want = 0`，连「写了几个实参」都无法核对：
-         * ① 无实参 `Holder h;` 被静默接受（源码侧会报 requires type arguments）；
+         * ① 无实参 `Holder h;` 被静默接受（源码侧会报 requires type arguments）
          * ② 已预编译实例之外的实例化只能报 cannot instantiate ...（措辞也误导，见 sema）
          * 泛型类的参数表与接口的参数表语义相同（都只是**名字**，边界不进元数据），
          * 故统一发射；消费侧按 `want` 判定 arity，再按实例键找库里已预编译的实例 */
@@ -11976,7 +11975,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
             int nik = 0;
             iface_closure_collect(c, ikeys, &nik, 0);
             for (int ii = 0; ii < nik; ii++) {
-                /* 泛型接口的实现关系要记**泛型声明**而不是特化实例
+                /* 泛型接口的实现关系记**泛型声明**，不记特化实例
                  *
                  * `iface_closure_collect` 对带泛型实参的接口返回特化符号（如
                  * `...$collection$Collection$T`），但**本库只发射了泛型声明**
@@ -12012,7 +12011,7 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
     }
 
     /* 注解声明（规范 15.1 / 15.4.4）：跨单元 `@Name(...)` 需解析到声明与参数，
-     * 应用只能报 unknown annotation。只导出有 namespace 的（文件局部的导不出去） */
+     * 应用只能报 unknown annotation；只导出有 namespace 的（文件局部的导不出去） */
     for (const struct mc_node *n = root; n; n = n->next) {
         if (n->kind != MCN_ANNOT_DECL) continue;
         const struct mc_annot_decl *ad = (const struct mc_annot_decl *)n;
@@ -12112,9 +12111,9 @@ static void emit_metadata(struct buf *b, const struct mc_node *root)
 }
 
 /* P0：程序单元里**泛型声明类的非特化骨架**
- * （方法体 / `$VT` / `$drop`）是死代码 —— 语言层无法使用未特化泛型类，特化实例各自有完整副本；
+ * （方法体 / `$VT` / `$drop`）是死代码 —— 语言层无法使用未特化泛型类，特化实例各自有完整副本
  * 骨架在 `--elf`/`--emit` 产物里 0 引用，却占 .text 的 5%–23%（见设计文档）
- * 库单元（`--obj`/`--shared`）保持原样发射（元数据/导出符号不变，避免跨单元 ABI 变化）；
+ * 库单元（`--obj`/`--shared`）保持原样发射（元数据/导出符号不变，避免跨单元 ABI 变化）
  * 泛型**接口**不在此列（无方法体，其虚表参与 is-a 判定） */
 static int cg_skip_generic_skeleton(const struct mc_class *c)
 {
@@ -12130,7 +12129,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         braw(b, ".global _start\n");
         braw(b, "_start:\n");
         /* 主线程状态块装进 r14：之后所有帧链访问都是 `[r14 + 偏移]`，
-         * 线程之间天然隔离。r14 是 callee-saved 且码生代码从不改它（全文 grep 为 0 处），
+         * 线程之间天然隔离；r14 是 callee-saved 且码生代码从不改它（全文 grep 为 0 处），
          * 所以跨调用一直有效；新线程由创建方在入口把自己的块首装进 r14 即可 */
         braw(b, "    lea r14, [rip + __tstate_main]\n");
         if (target_windows()) {
@@ -12232,7 +12231,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         else braw(b, "    hlt\n");                          /* 宿主：halt（外层会把 hlt 换成 exit） */
     }
     /* 枚举关联数据常量：启动时用编译期常量实参调用枚举构造器，把数据写进单例字段
-     * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识。） */
+     * （单例本体在 .data；构造器负责 this.field = 实参 的映射，无需在此重复字段布局知识） */
     if (g_has_enum_data) {
         char initsym[900];
         if (g_library_mode) lib_enum_init_symbol(g_root, initsym, sizeof initsym);
@@ -12394,7 +12393,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
     }
 
     /* 枚举常量单例（规范 7.4）：每个常量一个静态对象，布局与类实例一致
-     * （[0]=虚表指针、字段……、末尾一个拥有字段掩码字）。取值放在合成字段 `__value` 里，
+     * （[0]=虚表指针、字段……、末尾一个拥有字段掩码字）；取值放在合成字段 `__value` 里，
      * 于是 `s32 x = Color.Red;` 通过枚举的合成 `transform s32` 读 `this.__value` 即可
      * 这些对象常驻 .data，**不**由任何变量拥有（见 class_is_enum / type_is_owned_cls） */
     if (g_has_enums) {
@@ -12427,7 +12426,7 @@ static void gen_program(struct buf *b, const struct mc_node *root)
         }
     }
 
-    /* 字符串常量池。每个字符串前面放一个「元素个数」头（不含结尾 '\0'），
+    /* 字符串常量池；每个字符串前面放一个「元素个数」头（不含结尾 '\0'），
      * 于是字符串视图与 `new T[...]` 数组**表示一致**：长度在 [base-8]，
      * `foreach (char c in text)` / 数组字段 / 数组形参都能读到长度
      * 标签在头之后（`.LS%d` 指向字节数据），故 `[.LS-8]` 即长度 */
@@ -12522,13 +12521,13 @@ char *mc_codegen(const struct mc_node *root)
     build_vtables();
     gen_program(&b, root);
     if (g_cg_error) { free(b.s); return NULL; }
-    /* P1：汇编文本层的函数体去重（ICF）。库单元保持原样发射（导出符号/元数据/产物字节不变）；
+    /* P1：汇编文本层的函数体去重（ICF）；库单元保持原样发射（导出符号/元数据/产物字节不变）
      * `-g` 时跳过（多个函数名同址会让 `.debug_line` 只覆盖代表块）；`--no-icf` 可显式关闭 */
     if (g_icf && !g_library_mode && !g_debug) {
         char *dedup = mc_icf_apply(b.s);
         if (dedup) { free(b.s); b.s = dedup; }   /* 失败时退回未去重文本 */
     }
-    /* P2：汇编文本层窥孔优化。库单元同样做（不改导出符号与元数据段内容）；
+    /* P2：汇编文本层窥孔优化；库单元同样做（不改导出符号与元数据段内容）
      * -g 时跳过（删指令会让 .debug_line 行号错位） */
     if (g_opt && !g_debug && !g_library_mode) {
         char *opt = mc_opt_apply(b.s);

@@ -1,5 +1,5 @@
 /* `foreach` 遍历**类元素数组**时跳过未赋值的槽（值为 0）：元素是 8 字节指针槽，
- * 未赋值时按空指针读字段会段错误（旧实现直接解引用）。标量元素的 0 是有意义的值，不跳过 */
+ * 未赋值时按空指针读字段会段错误（旧实现直接解引用）；标量元素的 0 是有意义的值，不跳过 */
 class A { public s32 v; public A(s32 x) { this.v = x; } }
 copy class C { public s32 v; public C(s32 x) { this.v = x; } }
 class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }

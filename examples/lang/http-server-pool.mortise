@@ -3,8 +3,8 @@
  *
  * 与 http-server.mortise（单线程事件循环、非阻塞）互补：
  *   - 本文件：ThreadPool 里的 N 个线程各自 accept + 阻塞读写，写起来最直白，
- *     适合「请求处理里有阻塞/耗时逻辑」的服务；
- *   - http-server.mortise：一个线程 + poll，连接数再大也不涨线程。
+ *     适合「请求处理里有阻塞/耗时逻辑」的服务
+ *   - http-server.mortise：一个线程 + poll，连接数再大也不涨线程
  *
  * 路由：
  *   GET  /        200 + HTML
@@ -12,7 +12,7 @@
  *   POST /echo    200 + 原样回显请求 body
  *   其它          404
  *
- * 每个连接支持 HTTP keep-alive（空闲超过 5 秒自动关闭）。
+ * 每个连接支持 HTTP keep-alive（空闲超过 5 秒自动关闭）
  *
  * 用法：http-server-pool [端口] [线程数]      （默认 8080 / 4）
  */

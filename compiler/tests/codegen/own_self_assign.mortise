@@ -1,4 +1,4 @@
-/* 复核 S7：`a = a` / `h.a = h.a`（同一 place）**不是移动** ——
+/* 复核 S7：`a = a` / `h.a = h.a`（同一 place）**非移动** ——
  * 既不能把源槽清 0（丢失对象、dtor 不跑、泄漏），也不能"释放再写回同一指针"（use-after-free） */
 class A {
     public s32[] c;

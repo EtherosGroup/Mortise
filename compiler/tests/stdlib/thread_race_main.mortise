@@ -1,8 +1,8 @@
 /* 并发回归：Mutex 唤醒交接、Condvar 超时、原子按位 fetch 旧值语义
  *
  * Chan 多生产者多消费者反复阻塞/唤醒，制造多个 Mutex 等待者与
- * state=1 快路径交接的竞态；旧 release 只在 old==2 唤醒时偶发永久睡眠。
- * 看门狗线程在超时后用 exit_group(97) 终止，避免回归时挂死测试进程。
+ * state=1 快路径交接的竞态；旧 release 只在 old==2 唤醒时偶发永久睡眠
+ * 看门狗线程在超时后用 exit_group(97) 终止，避免回归时挂死测试进程
  */
 package demo.race;
 

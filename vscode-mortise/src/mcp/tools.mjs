@@ -397,7 +397,7 @@ export function createHandlers(ctx) {
 
         "mortise_workspace_check": async (args) => {
             const limit = optionalInt(args, "limit", 50, { min: 1, max: 200 });
-            /* warnings=true 时用带 `--warnings` 初始化的 LSP 会话（语言警告也计入）；
+            /* warnings=true 时用带 `--warnings` 初始化的 LSP 会话（语言警告也计入）
              * false 时只报编译器错误；两个会话各自缓存 */
             const warnings = optionalBoolean(args, "warnings", true);
             const client = await lspClientFor(ctx, { warnings });

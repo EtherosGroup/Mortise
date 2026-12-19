@@ -10,7 +10,7 @@
  * ## 为什么 HTTP 与传输层同库同文件
  * 拆成 socket + http 两个库时，http 文件会文本提及 TcpConn / SockAddr 等类名，
  * 而 --gc 的类裁剪判据是「类名是否被别的输入文件提及」—— 于是即使程序完全不用网络，
- * 这些传输类也会被保留。实测 wordcount 产物 27 KB → 56 KB，超出体积预算
+ * 这些传输类也会被保留；实测 wordcount 产物 27 KB → 56 KB，超出体积预算
  * 同文件内彼此提及不算「被别的文件提及」，所以保持单库
  *
  * ## 错误约定（与 Linux 一致）
@@ -18,7 +18,7 @@
  * 判断用 isErr(v)，取错误码用 errnoOf(v)
  *
  * ## 阻塞模型
- * 默认阻塞。setNonBlocking 走 fcntl(F_SETFL, O_NONBLOCK)；
+ * 默认阻塞；setNonBlocking 走 fcntl(F_SETFL, O_NONBLOCK)
  * wait(PollItem[], ...) 是 poll(2) 的薄封装，用于单线程多路复用
  */
 
@@ -143,12 +143,12 @@ public char[] errName(s32 e) {
 
 /* IPv4 地址 + 端口
  *
- * ip 用「网络序打包的 u32」：127.0.0.1 = 0x7F000001。这样打印和比较都直观，
+ * ip 用「网络序打包的 u32」：127.0.0.1 = 0x7F000001；这样打印和比较都直观，
  * 落进 sockaddr_in 时再按大端拆字节（encode）
  * port 是**主机序** u16，encode 时转大端
  *
- * 为什么不是「有类型的 in_addr/in_port」：内核只收 16 字节裸结构，
- * 多一层类型反而要写转换器。这里保留两个整数字段 + 一个 encode */
+ * 为什么非「有类型的 in_addr/in_port」：内核只收 16 字节裸结构，
+ * 多一层类型反而要写转换器；这里保留两个整数字段 + 一个 encode */
 public class SockAddr {
     public u32 ip;
     public u16 port;
@@ -182,10 +182,10 @@ public class SockAddr {
     /* "127.0.0.1:8080" 形式（堆数组，调用方拥有）
      *
      * 两个要点：
-     *  - char[] out = new char[24] 会落在**栈**上（常量长度），栈数组不能返回；
+     *  - char[] out = new char[24] 会落在**栈**上（常量长度），栈数组不能返回
      *    用运行时长度变量强制走堆分配（语义检查报「cannot return a fixed-size stack array」）
      *  - **必须返回恰好长度的数组**：io.print 按数组头长度整段写，多出来的字节是未初始化
-     *    堆内存，会打印成尾部乱码。所以先在定长暂存里拼好，再按实际长度复制一份 */
+     *    堆内存，会打印成尾部乱码；所以先在定长暂存里拼好，再按实际长度复制一份 */
     public char[] text() {
         s32 cap = 24;
         char[] tmp = new char[cap];
@@ -218,7 +218,7 @@ public SockAddr addrLoopback(u16 port) {
     return addr(0x7F000001, port);
 }
 
-/* 把 u32 写成点分十进制，返回**写入后的下一个位置**（不是长度 ——
+/* 把 u32 写成点分十进制，返回**写入后的下一个位置**（非长度 ——
  * 长度在 start != 0 时还要加回去，调用处极易漏，实测因此截断成 "192."） */
 private s32 ipText(u32 ip, char[] out, s32 start) {
     s32 k = start;
@@ -394,10 +394,10 @@ private s32 sockError(s32 fd) {
 
 /* 一条 TCP 连接（客户端或 accept 出来的服务端连接）
  *
- * 生命周期：open/connect 得到 fd，close 释放。对象不自动关闭 ——
+ * 生命周期：open/connect 得到 fd，close 释放；对象不自动关闭 ——
  * 显式 close 才能确定资源何时释放（Mortise 没有可靠析构时机）
  *
- * 收发都是**字节**：send(u8[], n) / recv(u8[], max)。文本场景自己转 char[]/u8[] */
+ * 收发都是**字节**：send(u8[], n) / recv(u8[], max)；文本场景自己转 char[]/u8[] */
 public class TcpConn {
     public s32 fd;
     public SockAddr peer;      /* 对端地址（accept 时填入；connect 时是目标） */
@@ -654,14 +654,14 @@ public class UdpSock {
         return sockName(this.fd, out);
     }
 
-    /* 收一个数据报 → 字节数 / -errno。来源地址写进 src（from 是语言关键字，不能用） */
+    /* 收一个数据报 → 字节数 / -errno；来源地址写进 src（from 是语言关键字，不能用） */
     public s64 recvFrom(u8[] buf, s64 max, SockAddr& src) {
         if (this.fd < 0) return -9;
         s32 cap = 16;
         u8[] sa = new u8[cap];
-        /* 关键：recvfrom 的第 6 个参数 addrlen 是 **socklen_t\***（指针），不是值
+        /* 关键：recvfrom 的第 6 个参数 addrlen 是 **socklen_t\***（指针），非值
          * 传 16 会让内核往地址 16 写 4 字节 → EFAULT(-14)
-         * （sendto 的第 6 个参数是值，两者不一样。） */
+         * （sendto 的第 6 个参数是值，两者不一样） */
         s32* alen = (s32*)memory::alloc(8);
         alen[0] = 16;
         s64 r = (s64)sys::invoke(NR_RECVFROM(), (u64)(s64)this.fd, (u64)&buf[0], (u64)max,
@@ -697,7 +697,7 @@ public class PollItem {
 /* 固定容量的 poll(2) 集合
  *
  * 内核只认连续的 struct pollfd { int fd; short events; short revents; }（8 字节/项），
- * 而对象数组的布局由运行时决定 —— 这里维护一份 cap*8 字节的打包缓冲，add 时写进去。
+ * 而对象数组的布局由运行时决定 —— 这里维护一份 cap*8 字节的打包缓冲，add 时写进去
  * 缓冲与 PollItem 对象跨调用复用：事件循环每轮都要 wait，不能每轮分配 */
 public class PollSet {
     public PollItem[] items;
@@ -801,7 +801,7 @@ public class PollSet {
 
 /* ---------------- 反应器：epoll（不可用时退回 poll） ---------------- */
 
-/* 就绪回调：返回 false = 取消监听（循环在本轮派发结束后销毁它） */
+/* 就绪回调：返回 false = 取消监听（循环在本次派发结束后销毁它） */
 public interface PollHandler {
     bool onReady(s32 fd, s16 revents);
 }
@@ -846,9 +846,9 @@ private u64 getU64(u8[] b, s32 off) {
 /* 把 fd 注册进单线程事件循环（epoll；内核没有 epoll 时退回 poll）
  *
  * 所有权：handler 移交给循环；onReady 返回 false 或循环收到 close(fd) 之后，
- * 该对象在本轮派发结束、控制权回到循环后才析构 —— 回调栈上不会销毁自己
+ * 该对象在本次派发结束、控制权回到循环后才析构 —— 回调栈上不会销毁自己
  *
- * epoll 下内核只回就绪的 fd（O(就绪数)）；poll 下每轮要把全部 fd 交给内核（O(连接数)）。
+ * epoll 下内核只回就绪的 fd（O(就绪数)）；poll 下每轮要把全部 fd 交给内核（O(连接数)）
  * epoll 的 data 里编码了「槽位 + fd」：派发时先校验槽位仍是同一个 fd，
  * 关闭/复用槽位后残留的事件不会打到新 handler 上 */
 public class PollLoop {
@@ -858,7 +858,7 @@ public class PollLoop {
     self bool[] live;
     self usize cap;
     self usize used;
-    self bool dirty;        /* 回调里改监听集合时记脏，本轮派发结束后再重建（poll 路径用） */
+    self bool dirty;        /* 回调里改监听集合时记脏，本次派发结束后再重建（poll 路径用） */
     self bool inDispatch;
 
     /* poll 回退路径 */
@@ -1113,7 +1113,7 @@ public class PollLoop {
         return n;
     }
 
-    /* 跑最多 ms 毫秒（<= 0 = 只跑一轮）；监听集合空了就提前返回。返回派发轮数 */
+    /* 跑最多 ms 毫秒（<= 0 = 只跑一轮）；监听集合空了就提前返回；返回派发轮数 */
     public s32 runFor(s32 ms) {
         s64 t0 = nowMonoMs();
         s32 rounds = 0;
@@ -1185,7 +1185,7 @@ public class PollLoop {
         if (!this.useEpoll && this.dirty) this.rebuild();
     }
 
-    /* 派发期间只记脏：本轮还在遍历集合，重建会打乱下标 */
+    /* 派发期间只记脏：本次还在遍历集合，重建会打乱下标 */
     private void rebuild() {
         if (this.inDispatch) { this.dirty = true; return; }
         this.compose();
@@ -1215,7 +1215,7 @@ public class PollLoop {
  *   HttpClient* c = pool.acquire(addr, 2000, 8192);
  *   if (c != null) { HttpResponse r = (*c).exchange(...); pool.release(c); }
  *
- * 复用的是「连接」而不是「响应缓冲」：客户端对象由池子拥有，acquire 返回指针。
+ * 复用的是「连接」非「响应缓冲」：客户端对象由池子拥有，acquire 返回指针
  * 对端把空闲连接关掉也没关系 —— exchange 失败会自动重连重试一次 */
 public class HttpPool {
     self HttpClient[] slots;
@@ -1485,7 +1485,7 @@ public bool dnsReadResolv(char[] path, SockAddr& out) {
     return false;
 }
 
-/* 便捷：点分十进制地址直接返回；否则用 /etc/resolv.conf 的第一个 nameserver 查 */
+/* 点分十进制地址直接返回；域名用 /etc/resolv.conf 的第一个 nameserver 查 */
 public s64 resolve(char[] name, u32[] out, s32 max) {
     if (max <= 0) return -22;
     u32[] ip = new u32[1];
@@ -1595,7 +1595,7 @@ private s32 findSub(char[] s, s32 begin, s32 to, char[] needle) {
     return -1;
 }
 
-/* 解析请求头。len 是缓冲里实际有效的字节数
+/* 解析请求头；len 是缓冲里实际有效的字节数
  * 成功返回 true（此时 req 的各字段可用）；格式不对返回 false */
 public HttpRequest parseRequest(char[] raw, s32 len) {
     /* 请求行结束位置：第一个 CRLF */
@@ -1721,13 +1721,13 @@ private bool startsWithIgnoreCase(char[] s, s32 off, s32 avail, char[] prefix) {
     return true;
 }
 
-/* 构造 HTTP 响应的头部（不含 body）。状态码 + Content-Length + Connection: close
+/* 构造 HTTP 响应的头部（不含 body）；状态码 + Content-Length + Connection: close
  * 返回可发送的 u8[]（恰长） */
 public u8[] responseHead(s32 status, s32 bodyLen) {
     return responseHead(status, bodyLen, false);
 }
 
-/* keepAlive = true 时发 Connection: keep-alive，否则 Connection: close */
+/* keepAlive 时发 Connection: keep-alive，其余 Connection: close */
 public u8[] responseHead(s32 status, s32 bodyLen, bool keepAlive) {
     char[] tmp = new char[256];
     s32 k = 0;
@@ -1838,7 +1838,7 @@ private s32 putHex(char[] out, s32 k, u64 v) {
 
 /* 一条 HTTP 连接上的缓冲读写
  *
- * 请求头与 body 从同一块读缓冲里切：一次 recv 读满、按行扫描、body 接着切出来。
+ * 请求头与 body 从同一块读缓冲里切：一次 recv 读满、按行扫描、body 接着切出来
  * 按字节 recv 会把每个字节变成一次系统调用（1 KiB 的请求 = 1000+ 次）
  *
  * body 以「指针 + 长度」暴露（bodyPtr / bodyLen）：回显、转发、写文件都不必再拷一份
@@ -2462,8 +2462,8 @@ public class AsyncFetch implements PollHandler {
 
 /* 阻塞式 HTTP/1.x 客户端：连上 → 发一个请求 → 读完响应
  *
- * 支持 Content-Length 与 Transfer-Encoding: chunked 两种 body；
- * 不做重定向/认证/TLS/连接池。响应体整段放进 HttpResponse.body（调用方拥有） */
+ * 支持 Content-Length 与 Transfer-Encoding: chunked 两种 body
+ * 不做重定向/认证/TLS/连接池；响应体整段放进 HttpResponse.body（调用方拥有） */
 public class HttpClient {
     public TcpConn conn;
     self char[] buf;

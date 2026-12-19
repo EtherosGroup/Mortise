@@ -1,5 +1,5 @@
 /* 待办 5③：**数组元素之间赋值/交换**（拥有类元素按 move 语义）——此前记录为「sema 拒绝」，
- * 现在可用（place move 落地后）。标量数组元素之间赋值同样可用 */
+ * 现在可用（place move 落地后）；标量数组元素之间赋值同样可用 */
 class P {
     public s32 v;
     public P(s32 x) { this.v = x; }

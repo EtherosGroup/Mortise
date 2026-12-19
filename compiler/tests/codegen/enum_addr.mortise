@@ -12,7 +12,7 @@ class L {
 }
 s32 main() {
     Tok t = Tok.A;
-    Tok* p = &t;                  /* 取枚举变量地址（不是单例值） */
+    Tok* p = &t;                  /* 取枚举变量地址（非单例值） */
     *p = Tok.C;
     if (t != Tok.C) return 1;
     if (*p != Tok.C) return 2;

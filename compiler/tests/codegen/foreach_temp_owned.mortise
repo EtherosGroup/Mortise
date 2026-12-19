@@ -1,5 +1,5 @@
 /* foreach 遍历“调用返回的拥有类元素数组”：循环结束后数组块与元素都要释放
- * （旧实现只 free 数组块 → 每轮泄漏元素；100k 轮会 OOM）。期望 exit 3 = 三个元素各析构一次 */
+ * （旧实现只 free 数组块 → 每轮泄漏元素；100k 轮会 OOM）；期望 exit 3 = 三个元素各析构一次 */
 class A { public s32 v; public s32* c; public A(s32* p, s32 x) { this.c = p; this.v = x; } ~A() { *this.c = *this.c + 1; } }
 A[] mk(s32* c, s32 n) { A[] r = new A[n]; s32 i = 0; while (i < n) { r[i] = new A(c, i); i = i + 1; } return r; }
 s32 main() {

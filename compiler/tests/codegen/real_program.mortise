@@ -48,7 +48,7 @@ void sort(Item[] items, s32 n) {
     for (s32 i = 0; i < n - 1; i++) {
         for (s32 j = 0; j < n - 1 - i; j++) {
             if (items[j].key > items[j + 1].key) {
-                /* 数组形参是**借用视图**，元素不能整体移出（sema 拒绝 `items[j] = items[j+1]`）；
+                /* 数组形参是**借用视图**，元素不能整体移出（sema 拒绝 `items[j] = items[j+1]`）
                  * 交换标量字段即可（对象仍在原槽位） */
                 s32 tk = items[j].key;
                 char[] tn = items[j].name;

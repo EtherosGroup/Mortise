@@ -2,7 +2,7 @@
  * mortise.util.bitbuffer —— 位读写（实现扩展；规范未定义该库）
  *
  * BitWriter：固定容量 u8 缓冲，按 LSB-first 写 n 位（n 0..32），返回是否成功
- * BitReader：在 u8[] + 位长上按 LSB-first 读 n 位。数组是借用视图，调用方负责生命周期
+ * BitReader：在 u8[] + 位长上按 LSB-first 读 n 位；数组是借用视图，调用方负责生命周期
  * 不支持变长扩容/跳过/对齐填充
  */
 

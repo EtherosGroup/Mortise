@@ -50,7 +50,7 @@ public class CharBuffer {
         }
     }
 
-    /* 在 idx 处插入一段字符串（idx 允许 0..count；越界返回 false）。容量不足时倍增扩容 */
+    /* 在 idx 处插入一段字符串（idx 允许 0..count；越界返回 false）；容量不足时倍增扩容 */
     public bool insertStringAt(ssize idx, char[] s) {
         if (idx < 0 || idx > this.count) return false;
         s32 n = 0;
@@ -71,7 +71,7 @@ public class CharBuffer {
         return true;
     }
 
-    /* 在 idx 处插入一个字符（idx 允许 0..count；越界返回 false）。容量不足时倍增扩容 */
+    /* 在 idx 处插入一个字符（idx 允许 0..count；越界返回 false）；容量不足时倍增扩容 */
     public bool insertAt(ssize idx, char c) {
         if (idx < 0 || idx > this.count) return false;
         if (this.count >= this.cap) this.reserve(this.cap * 2);

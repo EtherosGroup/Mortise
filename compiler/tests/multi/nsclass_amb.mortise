@@ -1,5 +1,5 @@
 /* 负例：两个 namespace **都**用 `::*` 把成员引成非限定可见名 → 非限定 `Item` 歧义，必须报错
- * （规范 4.2：重名报歧义）。要分别使用就写限定名 `alpha::Item` / `beta::Item` */
+ * （规范 4.2：重名报歧义）；要分别使用就写限定名 `alpha::Item` / `beta::Item` */
 package app;
 
 import demo.alpha::*;

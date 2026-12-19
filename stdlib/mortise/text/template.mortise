@@ -2,7 +2,7 @@
  * mortise.text.template —— 简单占位符替换（实现扩展；规范未定义该库）
  *
  * 占位符形式 {{key}}；renderOne 把所有匹配替换为 value，返回新堆 char[]
- * 不递归替换 value 内的占位符；没有匹配时返回原文副本。不支持转义/条件/循环
+ * 不递归替换 value 内的占位符；没有匹配时返回原文副本；不支持转义/条件/循环
  */
 
 package mortise.text;

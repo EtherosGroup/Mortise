@@ -1,5 +1,5 @@
 /* switch 各 case 的移动状态**互不影响**（除非贯穿）：`case 1` 移动 f 后
- * `break`/`return` 终止 ⇒ `case 2` 读 f 合法。此前线性检查会误报
+ * `break`/`return` 终止 ⇒ `case 2` 读 f 合法；此前线性检查会误报
  * 「use of moved value 'f'」（改为按 case 流敏感恢复） */
 package e;
 class Foo { public s32 x; public Foo() { this.x = 1; } }

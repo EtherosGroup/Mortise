@@ -17,7 +17,7 @@ public interface Value {
 
 public class Counter implements Value {
     self s32 n;
-    /* 成员级访问修饰符生效（规范 6.2）：构造器/方法被**别的包**（应用单元）使用，必须标 public；
+    /* 成员级访问修饰符生效（规范 6.2）：构造器/方法被**别的包**（应用单元）使用，必须标 public
      * 字段 `self s32 n;` 保持库内文件可见 */
     public Counter(s32 start) { this.n = start; }
     public ~Counter() { }

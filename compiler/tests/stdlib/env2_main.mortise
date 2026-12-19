@@ -9,7 +9,7 @@ s32 main() {
     if (getenvBool("MORTISE_NO_SUCH_ENV_XYZ", true) != true) return 2;
     if (getenvBool("MORTISE_NO_SUCH_ENV_XYZ", false) != false) return 3;
 
-    /* PATH 一般存在但不是十进制 → 回退默认值 */
+    /* PATH 一般存在但非十进制 → 回退默认值 */
     if (getenvInt("PATH", -5) != -5) return 4;
     /* 布尔解析对非关键字内容回退默认值 */
     if (getenvBool("PATH", true) != true) return 5;

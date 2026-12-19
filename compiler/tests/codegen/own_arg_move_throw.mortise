@@ -1,5 +1,5 @@
 /* 按值移交的实参必须在**调用前**清空源槽：被调方抛出时形参在 callee 的异常回绕里析构，
- * 源槽若仍非 0 会 double free。三条路径各析构一次 ⇒ exit 3 */
+ * 源槽若仍非 0 会 double free；三条路径各析构一次 ⇒ exit 3 */
 class A { public s32* c; public A(s32* p) { this.c = p; } ~A() { *this.c = *this.c + 1; } }
 void consume(A x) { throw 7; }
 void keep(A x) { }

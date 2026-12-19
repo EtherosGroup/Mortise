@@ -1,5 +1,5 @@
 /* task-12：显式 override 指向**祖先具体类方法**时也必须按签名校验
- * ① 同名同签名但返回类型不同 → 报错；
+ * ① 同名同签名但返回类型不同 → 报错
  * ② 祖先方法是 final → 同签名覆写报错 */
 class A { public s32 f() { return 1; } }
 class B extends A { public override A::f s64 f() { return 2; } }

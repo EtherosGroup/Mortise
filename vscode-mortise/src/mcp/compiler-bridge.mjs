@@ -3,9 +3,9 @@
  * MCP 服务器的编译器桥（纯 Node，无依赖）
  *
  * 职责：
- *  - 定位 mortisec：--compiler / MORTISE_COMPILER > PATH > <root>/compiler/build/mortisec；
- *  - 探测标准库目录：<root>/stdlib/mortise（分层布局，根下只有子目录）；
- *  - 路径安全：工具收到的相对路径一律解析到 root 内，越界即报错；
+ *  - 定位 mortisec：--compiler / MORTISE_COMPILER > PATH > <root>/compiler/build/mortisec
+ *  - 探测标准库目录：<root>/stdlib/mortise（分层布局，根下只有子目录）
+ *  - 路径安全：工具收到的相对路径一律解析到 root 内，越界即报错
  *  - execFile 包装：超时、输出上限、stdin 管道（供 mortise_run 用），**从不经过 shell**
  */
 import { execFile } from "node:child_process";

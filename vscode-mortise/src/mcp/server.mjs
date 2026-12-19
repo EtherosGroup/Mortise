@@ -11,8 +11,8 @@
  * 或由 MCP 客户端在配置里拉起（见 README「MCP 服务器」一节）
  *
  * 约束：
- *  - stdout 只写协议消息；日志写 stderr（MORTISE_MCP_DEBUG=1 时更详细）；
- *  - 工具收到的路径必须在 --root 工作区内（防止越权读写）；
+ *  - stdout 只写协议消息；日志写 stderr（MORTISE_MCP_DEBUG=1 时更详细）
+ *  - 工具收到的路径必须在 --root 工作区内（防止越权读写）
  *  - 所有编译器调用都是 argv 直传，不经过 shell
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -183,7 +183,7 @@ function discoverResources(root) {
     add(join(root, "mortise.md"), "mortise://intro", "项目简介（mortise.md）", "text/markdown");
     add(join(root, "mortise-spec.md"), "mortise://spec", "语言规范（mortise-spec.md）", "text/markdown");
     add(join(root, "stdlib", "README.md"), "mortise://stdlib/api", "标准库 API 总览", "text/markdown");
-    /* 标准库源码：分层布局（`lang/`、`util/`、`util/concurrent/`…），根下只有子目录 ⇒ 递归；
+    /* 标准库源码：分层布局（`lang/`、`util/`、`util/concurrent/`…），根下只有子目录 ⇒ 递归
      * URI 用相对 `stdlib/mortise` 的路径，如 `mortise://stdlib/source/util/list` */
     const addStdlibTree = (dir, rel) => {
         let entries = [];

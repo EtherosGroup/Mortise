@@ -1,4 +1,4 @@
 /* doc 03 §3.3.7 line 485：实现不校验 main 的签名（`_start` 以 xor edi/esi 调用入口，
- * 声明的形参一律收到 0）。本用例用三个非标准形参（含 f64）验证「不校验」这一半 */
+ * 声明的形参一律收到 0）；本用例用三个非标准形参（含 f64）验证「不校验」这一半 */
 package doc.t337sig;
 s32 main(s32 bogus, char** args, f64 more) { return 11; }

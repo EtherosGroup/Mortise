@@ -5,16 +5,16 @@
  *
  * 把原来的 `class List<T>` 拆成：
  *   - `interface List<T>`：**有序、可按下标访问**的容器契约，继承 `Collection<T>`
- *     （因此也继承 `Iterable<T>` 与 `foreach`）。只声明与存储结构无关的操作；
- *   - `class ArrayList<T>`：唯一实现，堆数组 + 显式容量。容量相关（`capacity` /
+ *     （因此也继承 `Iterable<T>` 与 `foreach`）；只声明与存储结构无关的操作
+ *   - `class ArrayList<T>`：唯一实现，堆数组 + 显式容量；容量相关（`capacity` /
  *     `isFull` / `reserve`）与零拷贝访问（`at` / `itemPtr`）是**数组布局特有**的，
  *     因此留在实现类上，不进接口 —— 换成链表实现时它们没有对等物
  *
  * 容量语义（两种实现共用）：`push` 在容量满时返回 false、不自动扩容；需要增长用
- * `pushGrow`（倍增）。语言没有隐式分配，所以增长永远是显式的一次调用
+ * `pushGrow`（倍增）；语言没有隐式分配，所以增长永远是显式的一次调用
  *
  * `T` 为拥有类时：`get()` / `pop()` / `removeAt()` 把元素**移出**（槽位变空）；只读访问
- * 请用 `ArrayList::itemPtr()`（不移动元素）。回归 `list4` / `list5` / `refat` / `ownptr`
+ * 请用 `ArrayList::itemPtr()`（不移动元素）；回归 `list4` / `list5` / `refat` / `ownptr`
  */
 
 package mortise.util;
@@ -30,7 +30,7 @@ library namespace list;
  *   - `pop` / `removeAt` / `get` 把元素**移出**（拥有类元素的唯一所有权交给调用方）
  *   - 下标越界不做运行期检查（`itemPtr` 除外，它越界返回 null）；需要判界先看 `size()`
  *   - `indexOf` / `lastIndexOf` / `contains` 用 `==` 比较 ⇒ 仅对标量/浮点有意义，拥有类请自建比较
- *   - `iteration` 的第二个返回值是**有效元素个数**（内部数组长度是容量，不是元素个数） */
+ *   - `iteration` 的第二个返回值是**有效元素个数**（内部数组长度是容量，非元素个数） */
 public interface List<T> extends Collection<T> {
     /* 按下标读写（前置条件 0 <= i < size） */
     T get(ssize i);
@@ -170,7 +170,7 @@ public class ArrayList<T> implements List<T> {
     }
 
     /* `Iterable<T>` 协议：返回**内部数组 + 有效个数**
-     * 第二个返回值让 `foreach` 只遍历前 count 个（数组长度是**容量**，不是元素个数） */
+     * 第二个返回值让 `foreach` 只遍历前 count 个（数组长度是**容量**，非元素个数） */
     override iteration T { return this.items, this.count; }
 
     /* 追加一个元素：容量满时返回 false（不自动扩容，与 `push` 同义） */
@@ -191,7 +191,7 @@ public class ArrayList<T> implements List<T> {
     public bool isFull() { return this.count >= this.cap; }
 
     /* 第 i 个元素的**引用**（不移动，可读可写；前置条件 0 <= i < count，越界为未定义行为，
-     * 需要判界用 `itemPtr`）。引用在列表增删/扩容后失效（数组可能重新分配） */
+     * 需要判界用 `itemPtr`）；引用在列表增删/扩容后失效（数组可能重新分配） */
     public T& at(ssize i) {
         return &this.items[i];
     }

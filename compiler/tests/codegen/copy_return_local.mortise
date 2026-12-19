@@ -1,6 +1,6 @@
 /* 复制类函数返回**局部变量**（`P p = new P(v); return p;`）：块所有权随返回交给调用方，
  * 调用方复制后必须释放（旧实现只认 `return new P(...)` → 每次调用漏一块）
- * 同时验证借用来源（`return this.field;`）不被当成新块释放。100k 轮混合形式不泄漏 */
+ * 同时验证借用来源（`return this.field;`）不被当成新块释放；100k 轮混合形式不泄漏 */
 copy class P { public s32 x; public P(s32 v) { this.x = v; } }
 P make_var(s32 v) { P p = new P(v); return p; }
 P make_new(s32 v) { return new P(v); }

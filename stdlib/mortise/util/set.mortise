@@ -70,7 +70,7 @@ public class Set<T> {
     /* 已存在或满 → false
      * 这里**内联**做重复检查而**不调用 contains(v)** —— `contains` 的形参 `T v` 是按值传递，
      * 对拥有类元素会把调用方的值 move 进来，再回存 `v` 就变成 null（用 `Set<Item>` 探针
-     * 发现并修复：add 返回 true 但元素槽为 null）。直接比较元素不会移动元素 */
+     * 发现并修复：add 返回 true 但元素槽为 null）；直接比较元素不会移动元素 */
     public bool add(T v) {
         usize i = 0;
         while (i < this.count) {

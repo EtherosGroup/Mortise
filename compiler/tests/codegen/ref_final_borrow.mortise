@@ -1,4 +1,4 @@
-/* 规范 3.3/10.2：引用形参两种调用写法（隐式借用 `read(v)` 与显式 `&v`）；
+/* 规范 3.3/10.2：引用形参两种调用写法（隐式借用 `read(v)` 与显式 `&v`）
  * `final T&` 是不可变借用（只读，可多份并存） */
 class Foo { public s32 value; public Foo(s32 v) { this.value = v; } }
 s32 read(final Foo& f) { return f.value; }              /* 只读借用 */

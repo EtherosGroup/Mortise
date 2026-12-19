@@ -82,7 +82,7 @@ public final class MortiseImportEditTest extends BasePlatformTestCase {
         assertNull("同单元不需要 import", compute(text, "demo.util.map", "Map"));
     }
 
-    // 注释里的 import 不是真语句，不挡住插入，也不作插入点
+    // 注释里的 import 非真语句，不挡住插入，也不作插入点
     public void testCommentImportsAreIgnored() {
         String blockComment = String.join("\n",
                 "package demo.app;",

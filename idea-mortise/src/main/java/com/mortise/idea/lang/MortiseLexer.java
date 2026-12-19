@@ -298,7 +298,7 @@ public final class MortiseLexer extends LexerBase {
         }
         String word = buffer.subSequence(start, p).toString();
         MortiseKeywords.Entry entry = MortiseKeywords.of(word);
-        // 上下文关键字不是保留字：编译器词法记为 ident，是否关键字由位置决定
+        // 上下文关键字非保留字：编译器词法记为 ident，是否关键字由位置决定
         // 词法层一律按标识符给出，声明位置的高亮由 MortiseContextualKeywordAnnotator 叠加
         if (entry != null && entry.group() != MortiseKeywords.Group.CONTEXTUAL) {
             finish(entry.token(), p, MODE_NORMAL, depth(), contextOfKeyword(word));

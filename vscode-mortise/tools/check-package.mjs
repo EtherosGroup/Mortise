@@ -161,8 +161,8 @@ if (problems.length === before && pkg) {
 }
 
 /* ---------- README 的 MCP 客户端配置 ----------
- * ① 示例 JSON 必须可解析且形状为 {mcpServers:{mortise:{command,args}}}；
- * ② 生成的配置要能被 `mcpconfig.buildMcpConfig` 复现（与 `mortise.copyMcpConfig` 同源）；
+ * ① 示例 JSON 必须可解析且形状为 {mcpServers:{mortise:{command,args}}}
+ * ② 生成的配置要能被 `mcpconfig.buildMcpConfig` 复现（与 `mortise.copyMcpConfig` 同源）
  * ③ 常见客户端名都要在表格里出现（Claude Desktop / Cursor / Cline / Continue） */
 before = problems.length;
 {
@@ -223,8 +223,8 @@ before = problems.length;
 
 /* ---------- 图标几何----------
  * 图标右下角遮挡的像素判定：
- * ① icon.png 是 128×128 RGBA、四角透明；② 存在青色的 M 与橙色的榫头；
- * ③ **榫头矩形区域内不得有青色像素**（即竖笔末端被完全盖住，不露青边）；
+ * ① icon.png 是 128×128 RGBA、四角透明；② 存在青色的 M 与橙色的榫头
+ * ③ **榫头矩形区域内不得有青色像素**（即竖笔末端被完全盖住，不露青边）
  * ④ 同时存在 `icon.svg` 且 `<rect>` 的 x/y/宽高与 `make-icon.py` 的 TENON_* 一致 */
 before = problems.length;
 {

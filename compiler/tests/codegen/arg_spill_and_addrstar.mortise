@@ -1,6 +1,6 @@
 /* gen_expr 两处：
  *   ① 方法调用的**整型实参溢出**到栈缓冲（4076）—— 寄存器从 rsi 起算
- *      （rdi 留给 this），故 6 个以上整型实参必然溢出；
+ *      （rdi 留给 this），故 6 个以上整型实参必然溢出
  *   ② `&*p`：位置是 MCN_UNARY/OP_STAR 时的取地址分支（4267） */
 class Calc {
     public s32 base;

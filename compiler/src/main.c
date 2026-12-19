@@ -48,7 +48,7 @@ static char *read_file(const char *path)
  * 多文件合并编译复用此函数：把各文件的顶层声明链首尾相连成一个编译单元
  * 合并后每个文件的 package / namespace / import 上下文由 tag_unit 标记的 unit_id 区分，
  * sema/codegen 据此按命名空间解析*/
-/* quiet=1：失败时**不打印**（用于扫描候选源文件，只想知道它是不是某个库的提供方） */
+/* quiet=1：失败时**不打印**（用于扫描候选源文件，只想知道它是否为某个库的提供方） */
 static struct mc_node *parse_file_q(const char *path, int quiet)
 {
     char *src = read_file(path);
@@ -166,7 +166,7 @@ static int dump_tokens_file(const char *path)
     return 0;
 }
 
-/* `--tokens-json`：导出词法 token（不解析语法；LSP semanticTokens 用）。lex 出错也输出已收集部分 */
+/* `--tokens-json`：导出词法 token（不解析语法；LSP semanticTokens 用）；lex 出错也输出已收集部分 */
 static int dump_tokens_json_files(const char *const *inputs, int n)
 {
     const char **files = (const char **)calloc((size_t)(n > 0 ? n : 1), sizeof *files);
@@ -266,8 +266,8 @@ static int dep_try(const char *dir, const char *dep, char *out, size_t n)
 }
 
 /* 目录索引：按元数据的**规范路径**（`path` 行）找库（规范 15.4.2：按规范路径索引，
- * 不看裸文件名）。目录里的库文件可以任意命名（`weird-name.o` 也能被
- * `--lib demo.lib.libmath` 命中）。索引按目录惰性建立、进程内缓存 */
+ * 不看裸文件名）；目录里的库文件可以任意命名（`weird-name.o` 也能被
+ * `--lib demo.lib.libmath` 命中）；索引按目录惰性建立、进程内缓存 */
 struct dir_index { const char *dir; char **paths; char **files; int n; };
 #define MC_MAX_DIR_INDEX 8
 #define MC_MAX_DIR_ENTRIES 4096
@@ -376,7 +376,7 @@ static int load_one(const char *file, const char **libdirs, int nlibdirs, int de
 static int load_library(const char *arg, const char **libdirs, int nlibdirs)
 {
     char cand[1024];
-    /* 显式给出的路径存在但不是普通文件（目录/设备等）⇒ 精确诊断
+    /* 显式给出的路径存在但非普通文件（目录/设备等）⇒ 精确诊断
      * 「按名字探测」那条路静默跳过目录（见 file_exists 的注释） */
     struct stat st;
     if (stat(arg, &st) == 0 && !S_ISREG(st.st_mode)) {
@@ -397,7 +397,7 @@ static int load_library(const char *arg, const char **libdirs, int nlibdirs)
 
 /* ---- 规范 15.4.2 ①/②：由 import **自动**发现提供方 ----
  * `import` 解析成点分路径后按序查找：① 本工程源码（存在且比已安装 `.lib` 新 → 从源码编译）
- * ② 系统库目录 / `--libdir`（读元数据）。显式 `--lib` 已覆盖的路径不自动发现 */
+ * ② 系统库目录 / `--libdir`（读元数据）；显式 `--lib` 已覆盖的路径不自动发现 */
 
 /* 点分拼接：segs → "a.b.c" */
 static const char *join_dots(char **segs, int n, char *buf, size_t bufn)
@@ -415,7 +415,7 @@ static const char *join_dots(char **segs, int n, char *buf, size_t bufn)
     return buf;
 }
 
-/* 已解析单元的**库规范路径** = <package>.<namespace>（规范 15.4.1）；不是库单元返回 0 */
+/* 已解析单元的**库规范路径** = <package>.<namespace>（规范 15.4.1）；非库单元返回 0 */
 static int unit_lib_path(struct mc_node *root, char *out, size_t outn)
 {
     char pkg[256] = "", ns[256] = "";
@@ -427,12 +427,12 @@ static int unit_lib_path(struct mc_node *root, char *out, size_t outn)
         if (n->kind == MCN_PACKAGE) join_dots(lp->segs, lp->nsegs, pkg, sizeof pkg);
         else join_dots(lp->segs, lp->nsegs, ns, sizeof ns);
     }
-    if (!ns[0]) return 0;                       /* 普通 namespace 不是库（规范 15.4.1） */
+    if (!ns[0]) return 0;                       /* 普通 namespace 非库（规范 15.4.1） */
     snprintf(out, outn, "%s%s%s", pkg, pkg[0] ? "." : "", ns);
     return 1;
 }
 
-/* f 这个源文件是否提供库路径 want（静默解析，失败就当不是） */
+/* f 这个源文件是否提供库路径 want（静默解析，失败就当非） */
 static int source_provides(const char *f, const char *want)
 {
     /* 文本预筛：没有 `library namespace` 的源文件不可能是库单元（省掉大量解析） */
@@ -467,7 +467,7 @@ static int lib_loaded_with_path(const char *want)
  * 场景：`--lib /A/liba.o --lib /B/libb.o` 且 libb 依赖 liba —— 先加载 libb 时，
  * 它的 `dep` 只按目录找会找不到 liba（liba 是后面的参数、位于另一个目录）
  * 加载前先把全部显式 `--lib` 的元数据路径读出来（`mc_lib_read_path` 只读 path 行、不注册） */
-/* `--lib` 个数上限。标准库自身就有 30 个库单元，32 的上限在工作区再有 3 个自有库时
+/* `--lib` 个数上限；标准库自身就有 30 个库单元，32 的上限在工作区再有 3 个自有库时
  * 就报 `too many --lib`（**exit 2 用法错误**，看起来更像库损坏）→ 取 128
  * 「依赖链过深」是另一条独立上限（32 层，见 load_one） */
 #define MC_MAX_LIBS 128
@@ -523,7 +523,7 @@ static int find_source_in_dir(const char *dir, const char *want, char *const *in
         if (!dot || (strcmp(dot, ".mortise") != 0 && strcmp(dot, ".mor") != 0)) continue;
         char full[1024];
         snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
-        if (!file_exists(full)) continue;   /* 目录（如 `foo.mortise/`）不是源码 */
+        if (!file_exists(full)) continue;   /* 目录（如 `foo.mortise/`）非源码 */
         int is_input = 0;
         for (int i = 0; i < ninputs; i++) if (strcmp(inputs[i], full) == 0) is_input = 1;
         if (is_input) continue;
@@ -626,7 +626,7 @@ static int stdlib_is_excluded(const char *path)
  *     cannot resolve import: namespace 'stdio' of package 'mortise.io' is not declared in this unit
  *     (did you mean 'std'?)          <- 只有核心层被收录，建议里才出现 std
  *
- * 报错本身指不到「--stdlib 传错了」。旧根**向上归一**到父目录（与两个编辑器的 normalizeStdlib
+ * 报错本身指不到「--stdlib 传错了」；旧根**向上归一**到父目录（与两个编辑器的 normalizeStdlib
  * 同一规则），并打一条 warning 说明改了什么：不静默，也不影响自定义 `x/lang/` 布局
  * 归一条件：父目录名恰好是 `mortise`，且父目录确有 .mortise */
 static const char *normalize_legacy_stdlib_root(const char *dir, char *buf, size_t bufn)
@@ -1042,7 +1042,7 @@ static int cli_subcommand(int argc, char **argv)
             argv[1] = (char *)g_subcmds[k].flag;   /* 个数不变：按开关解析 */
             return 1;
         }
-    return 0;   /* 不是子命令 → 当作文件参数（旧用法） */
+    return 0;   /* 非子命令 → 当作文件参数（旧用法） */
 }
 
 /* 用法文本：`--help`（stdout，退出码 0）与参数错误（stderr，退出码 2）共用一份，
@@ -1177,8 +1177,8 @@ static int gc_same_file(const char *a, const char *b)
     return 0;
 }
 
-/* live_files：本单元里**确实会发射代码**的文件（有保留的顶层函数/类）。
- * 文本提及只在这些文件里算数 —— 否则「新加一个库文件提到 socket/co 的类」
+/* live_files：本单元里**确实会发射代码**的文件（有保留的顶层函数/类）
+ * 文本提及只在这些文件里算数——新加库文件提到 socket/co 的类
  * 就会把那些类在**每个**程序里都保留下来（实测 coio 让 wordcount --stdlib 从 33 KB 涨到 199 KB） */
 static const char *const *g_gc_live_files = NULL;
 static int g_gc_nlive_files = 0;
@@ -1242,8 +1242,7 @@ static int class_is_kept(const struct mc_class *c, const char *entry_file,
 /* --gc：可执行单元里删除从 main 不可达的顶层函数（namespace 级函数；类方法/虚表不动）
  * 只对 --elf 程序单元生效；库单元（--obj/--shared）保留全部导出函数
  *
- * **类方法调用的顶层函数也算根**：调用边的 caller_name 是函数/方法短名（类方法叫 bump 而不是
- * C.bump），keep 表里放的是顶层函数名，「可达类的方法调用同文件顶层函数」这条边在 caller 侧
+ * **类方法调用的顶层函数也算根**：调用边的 caller_name 是函数/方法短名（类方法记 bump，非 C.bump），keep 表里放的是顶层函数名，「可达类的方法调用同文件顶层函数」这条边在 caller 侧
  * 匹配不上 ⇒ 函数被裁，产物里留下未定义的 call（实测：DeskWin::openLayer 调 addrOf，
  * 产物 elf assemble failed: undefined symbol）
  * 做法：先收集保留的类，把方法名并入 keep_names，再跑函数可达性定点推导
@@ -1295,13 +1294,15 @@ static const struct mc_node *gc_find_fn_decl(const struct mc_node *root, const c
     return NULL;
 }
 
-/* 顶层函数是否保留：精确集合优先，名字集合兜底 */
+/* 顶层函数保留：只认精确声明集合
+ * call edge 带 (callee_file, callee_loc)，重载按声明区分
+ * main / export / spawnThread 根均进入精确集合 */
 static int gc_fn_kept(const struct mc_node *n, const struct mc_node *const *decls, int nd,
                       const char *const *names, int nn)
 {
-    if (gc_decl_kept(n, decls, nd)) return 1;
-    const struct mc_member *m = (const struct mc_member *)n;
-    return m->name && name_in_keep(names, nn, m->name);
+    (void)names;
+    (void)nn;
+    return gc_decl_kept(n, decls, nd);
 }
 
 static int prune_unused_top_functions(struct mc_node **phead, const char *entry_file)
@@ -1329,7 +1330,7 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             !gc_decl_kept(n, keep_decls, nkeep_decls))
             keep_decls[nkeep_decls++] = n;
 
-    /* 线程入口是额外的根：sys::spawnThread(worker) 里的 worker 不是普通调用，
+    /* 线程入口是额外的根：sys::spawnThread(worker) 里的 worker 非普通调用，
      * 调用边收集覆盖不到它，不显式保留会当死代码裁掉（产物里 lea 指向不存在的符号）
      * 用文本扫描（与类裁剪同一风格）：spawnThread(之后的标识符一律保留 */
     for (int i = 0; i < g_gc_nfiles; i++) {
@@ -1367,7 +1368,7 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
      *   live_files[] 被保留的函数/类所在文件（决定哪些类被视为"可达文件"）
      *   class_is_kept 依赖 live_files，而保留类的方法名又要进 keep_names —— 循环依赖
      *
-     * 单趟会漏。实测：`net.mortise` 的 `TcpConn` 只被同文件的 `httpGet` 用，而 `httpGet` 由 main
+     * 单趟会漏；实测：`net.mortise` 的 `TcpConn` 只被同文件的 `httpGet` 用，而 `httpGet` 由 main
      * 调用、是保留的；但 `net.mortise` 作为库文件没有保留的顶层函数，第一趟不在 live_files
      * ⇒ TcpConn 判可裁 ⇒ 它的方法名没进 keep ⇒ 它调用的 `tsys::socketListen` 也被裁
      * ⇒ 产物 `undefined symbol` / `cannot resolve class`
@@ -1405,7 +1406,7 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
             /* 类成员挂在 mc_class::members 上（不在顶层链里）；成员名进**名字集合**（调用者匹配用）
              *
              * 构造器/析构器/transform/from 也要进：它们的方法体一样会发射，里面的调用同样
-             * 要算「保留类的调用边」。只收 MCN_METHOD 时，构造器里调用的顶层函数会被当死代码裁掉
+             * 要算「保留类的调用边」；只收 MCN_METHOD 时，构造器里调用的顶层函数会被当死代码裁掉
              * （实测 PollLoop 构造器里的 epoll_create1 包装函数 → assemble undefined symbol） */
             for (const struct mc_node *m = ck->members; m; m = m->next) {
                 if (m->kind != MCN_METHOD && m->kind != MCN_OVERRIDE &&
@@ -1482,10 +1483,10 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
     }
 
     /* 类裁剪：删除在其它输入文件里从未被提及的类/枚举/接口
-     * 判据是「文本是否出现该标识符」，不是语义可达性（语义路径太多，漏标一个就静默裁掉
-     * 仍在使用的类）。自己声明所在的文件不算提及；永不可裁 */
+     * 判据是「文本是否出现该标识符」，非语义可达性（语义路径太多，漏标一个就静默裁掉
+     * 仍在使用的类）；自己声明所在的文件不算提及；永不可裁 */
     /* 类→类依赖的闭包：一个保留的类，其成员体里可能 `new` 另一个类（DeskWin 的构造器 new
-     * DeskPalette）。只看「本文件还有保留的顶层函数」与「名字被别的文件提及」两条都不覆盖这条边
+     * DeskPalette）；只看「本文件还有保留的顶层函数」与「名字被别的文件提及」两条都不覆盖这条边
      * ⇒ DeskPalette 被裁，而 DeskWin 的构造器仍在发射，codegen 报
      * `cannot resolve class in new DeskPalette`
      * 做法：**保留类的源文件并入 live_files**，再迭代到定点（同文件里的类一并保留） */
@@ -1549,16 +1550,13 @@ static int prune_unused_top_functions(struct mc_node **phead, const char *entry_
     return dropped;
 }
 
-/* `--gc` 的**类方法级 + 字段级**裁剪：可达类里从未被任何调用点解析到的
- * private 方法 / private 用户转换（`from` / `transform`）与从未被读写的 private 字段一并删除
- * 判据是 sema 的 `used` 标记（与 `--warnings` 的「未使用私有成员」同一份数据，口径一致）
- *  - 方法只删 `MCN_METHOD` 与（非枚举的）`MCN_FROM` / `MCN_TRANSFORM`，且必须有函数体、access 为 private
- *  - 字段只删 private、无初始值的字段（有初始值的字段不裁：初始值表达式可能带副作用，
- *    裁剪会改变可观察行为；字段从未被读写 ⇒ 布局里删掉不改变任何可观察行为）
- *  - public / self / override / 构造器 / 析构器 / 抽象方法一律不动（虚表与外部可见性由它们承载）
- *  - 外部类（`.lib` 声明）与泛型特化类（名字带 `$`）跳过；泛型**声明**类照常裁剪 ——
- *    codegen 之后从裁剪过的声明克隆特化类，特化实例的方法/字段随之变少
- * 只对「程序单元 + --gc」生效（与顶层函数/类裁剪同一调用点），库单元保留全部成员 */
+/* --gc：类成员裁剪
+ * 判据为 sema 的 used 标记（与 --warnings 同源）
+ * 删除：private 方法、非枚举 private transform/from、未标记 used 的带参构造器、无初值且未标记 used 的字段
+ * 不删：override、析构器、无参构造器、枚举构造器、抽象方法、有初值字段
+ * 方法进虚表，仅 private 按 used 裁；字段布局在裁剪后重算
+ * 外部类与泛型特化类跳过；泛型声明类照常裁剪
+ * 仅用于可执行单元 + --gc；库单元保留全部成员 */
 static int prune_unused_class_members(struct mc_node *root)
 {
     int dropped = 0;
@@ -1575,12 +1573,17 @@ static int prune_unused_class_members(struct mc_node *root)
             if (m->kind == MCN_METHOD) {
                 const struct mc_member *f = (const struct mc_member *)m;
                 if (f->access == MA_PRIVATE && f->body && !f->used) drop = 1;
+            } else if (m->kind == MCN_CONSTRUCTOR) {
+                const struct mc_member *f = (const struct mc_member *)m;
+                /* 无参构造器不动：字段初始化式合成/隐式 super() 会隐式使用它
+                 * 带形参的未调用构造器可安全删（new/super/construct/throw 已标 used） */
+                if (!is_enum && f->params && f->body && !f->used) drop = 1;
             } else if (!is_enum && (m->kind == MCN_FROM || m->kind == MCN_TRANSFORM)) {
                 const struct mc_member *f = (const struct mc_member *)m;
                 if (f->access == MA_PRIVATE && f->body && !f->used) drop = 1;
             } else if (m->kind == MCN_FIELD) {
                 const struct mc_member *f = (const struct mc_member *)m;
-                if (f->access == MA_PRIVATE && !f->used && !f->init) drop = 1;
+                if (!f->used && !f->init) drop = 1;
             }
             if (drop) {
                 if (prev) prev->next = next; else c->members = next;
@@ -1748,7 +1751,7 @@ int main(int argc, char **argv)
     const char *syslibdir = "/sys/lib";   /* 规范 15.4.2 ②：系统库目录 */
     int nlibdirs = 0;
     const char *outpath = NULL;
-    /* --stdlib：追加该目录（递归）全部 *.mortise 作为输入。可重复给出 ——
+    /* --stdlib：追加该目录（递归）全部 *.mortise 作为输入；可重复给出 ——
      * 平台库（如 tenon 的 mortise.tenon.*）与语言标准库分处不同目录时需要并列 */
     const char *stdlib_dirs[8];
     int nstdlib_dirs = 0;
@@ -1886,7 +1889,7 @@ int main(int argc, char **argv)
         return 2;
     }
     /* `--stdlib` 把整个标准库目录编进同一单元；可执行单元默认开启死代码消除（--gc），
-     * 不开时产物膨胀 5–6 倍。库单元（没有 main）不受影响 */
+     * 不开时产物膨胀 5–6 倍；库单元（没有 main）不受影响 */
     if (ninputs == 0) {
         usage(argv[0], stderr);
         return 2;
@@ -2225,7 +2228,7 @@ int main(int argc, char **argv)
                         FILE *out = stdout;
                         if (outpath && !(out = fopen(outpath, "wb"))) {
                             fprintf(stderr, "cannot write file: %s\n", outpath); rc = 1;
-                            out = NULL;   /* 打开失败：收尾处不能 fclose(NULL)（此前会段错误、rc=139） */
+                            out = NULL;   /* 打开失败：置 NULL，收尾跳过 fclose */
                         } else if (elf_mode || obj_mode || shared_mode) {
                             char *elf = NULL; size_t elflen = 0; char errbuf[512] = "";
                             int aerr;

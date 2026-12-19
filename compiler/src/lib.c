@@ -431,7 +431,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
                          abi ? abi : "?");
                 return -1;
             }
-            /* 规范 15.4.3：头记录 ABI 版本 / 目标架构 / 端序。三项都要写全且与本编译器一致 ——
+            /* 规范 15.4.3：头记录 ABI 版本 / 目标架构 / 端序；三项都要写全且与本编译器一致 ——
              * 缺字段或目标不符一律拒绝（会把别的目标的库当本目标用）
              * 多余字段同样拒绝：头格式变了就升 ABI 版本
              * 只接受 ABI 2：方法/构造器的发射符号与虚表槽键都带签名，ABI 1 库无法链接 */
@@ -456,7 +456,7 @@ static int parse_metadata(struct mc_lib *l, const char *buf, size_t len,
             if (!sym) { snprintf(errbuf, errlen, "malformed 'eninit' line"); return -1; }
             l->enum_init = strdup(sym);
         } else if (strcmp(cmd, "cgopt") == 0) {
-            /* 构建该库时的**码生选项**（P2）。未知选项静默忽略：元数据是向后兼容的
+            /* 构建该库时的**码生选项**（P2）；未知选项静默忽略：元数据是向后兼容的
              * 文本格式（新编译器写入、旧读取器跳过），与未知行同一规则 */
             char *o;
             while ((o = next_tok(&q)) != NULL)
@@ -1111,7 +1111,7 @@ static int check_ext_types(struct mc_lib *l, char *errbuf, size_t errlen)
             if (c->name && strchr(c->name, '$') && !lib_skeleton_name(c->name))
                 allow_params = 0;   /* 实例类：类型必须已具体化 */
             /* 布局自洽：alloc = 16（虚表 + drop）+ fsize（字段区）+ 8（字段掩码，copy 类没有）
-             * 字段落在字段区内。不自洽的布局会让码生写出分配之外（实测 alloc 0/8 破坏堆） */
+             * 字段落在字段区内；不自洽的布局会让码生写出分配之外（实测 alloc 0/8 破坏堆） */
             int calign = c->ext_align > 0 ? c->ext_align : 8;
             int want_alloc = 16 + c->ext_fields_size + (c->is_copy ? 0 : 8);
             int want_aligned = (want_alloc + calign - 1) & ~(calign - 1);
@@ -1220,7 +1220,7 @@ int mc_lib_link_parents(char *errbuf, size_t errlen)
 /* 只读一个库文件的**规范路径**（元数据 `path` 行），**不注册**该库
  * 用途：按规范路径给目录建索引（规范 15.4.2「编译器按此索引」，不看裸文件名），
  * 于是 `--lib demo.lib.libmath` 能命中目录里任意文件名的库对象
- * 返回 1 命中（out 写入路径）、0 该文件不是库或没有 path 行、-1 读文件失败 */
+ * 返回 1 命中（out 写入路径）、0 该文件非库或没有 path 行、-1 读文件失败 */
 /* 读 `.mortise` 元数据里的某一单行字段（`path `/`unit `）：只读文件、不注册库
  * 目录 / 超限 / 非库对象都按「静默跳过」返回 0（索引时用） */
 static int read_meta_field(const char *file, const char *prefix, char *out, size_t outn,
@@ -1246,7 +1246,7 @@ static int read_meta_field(const char *file, const char *prefix, char *out, size
     size_t len = 0;
     char *meta = read_mortise_section(buf, (size_t)sz, &len, errbuf, errlen);
     free(buf);
-    if (!meta) return 0;                     /* 不是库对象：索引时静默跳过 */
+    if (!meta) return 0;                     /* 非库对象：索引时静默跳过 */
     size_t plen = strlen(prefix);
     for (char *p = meta; p < meta + len; p += strlen(p) + 1) {
         if (strncmp(p, prefix, plen) == 0) {

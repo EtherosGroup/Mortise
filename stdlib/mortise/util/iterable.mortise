@@ -8,7 +8,7 @@
  * 于是 `foreach (E x in coll)` 可直接遍历该类的实例；经接口静态类型遍历走
  * 虚表槽 `__iteration`（真虚调用，分派到实现类）
  *
- * 位置：`stdlib/mortise/util/iterable.mortise`（容器与算法层）。`--stdlib <目录>` 自起
+ * 位置：`stdlib/mortise/util/iterable.mortise`（容器与算法层）；`--stdlib <目录>`
  * **递归**收录子目录，所以照常 `--stdlib stdlib/mortise` 就能用
  */
 

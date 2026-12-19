@@ -7,7 +7,7 @@ class W {
     self Inner inner;
     W(s32[] t) { this.inner = new Inner(t); }   /* 字段经 `new`（新拥有值）→ 对象拥有该字段 */
 }
-/* 回归：字段级所有权。对象持有经 `new` 存入的拥有类字段，销毁对象时 drop 胶水须递归释放该字段
+/* 回归：字段级所有权；对象持有经 `new` 存入的拥有类字段，销毁对象时 drop 胶水须递归释放该字段
  * （call Inner_dtor + __free）→ 副作用 this.p[0]+1 发生；若字段泄漏则不变 */
 s32 main(char** args) {
     s32[] a = new s32[1];

@@ -1,6 +1,6 @@
 /* 复制类型的**返回临时块**：`C x = mk(i)`（被调方所有 return 都是 `new C(...)`）
  * 局部持有的是**本帧对象**（逐位拷贝），被调方返回的那个临时块必须在拷贝完成后释放，
- * 每轮泄漏一块。字段同理（`this.c = mk(n)` 走复制赋值路径的 `fresh` 判定） */
+ * 每轮泄漏一块；字段同理（`this.c = mk(n)` 走复制赋值路径的 `fresh` 判定） */
 copy class C { public s32 v; public C(s32 x) { this.v = x; } }
 C mk(s32 n) { return new C(n); }
 class H {

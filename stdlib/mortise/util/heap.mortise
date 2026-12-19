@@ -2,7 +2,7 @@
  * mortise.util.heap —— 二叉堆优先队列（实现扩展；规范未定义该库）
  *
  * IntHeap：s32 小根/大根堆（构造时 maxFirst 选择），数组存储、按需倍增
- * pop 空堆返回 0；需要区分空堆请用 tryPop。语言没有泛型值类型约束，故先提供 s32 版本
+ * pop 空堆返回 0；需要区分空堆请用 tryPop；语言没有泛型值类型约束，故先提供 s32 版本
  */
 
 package mortise.util;

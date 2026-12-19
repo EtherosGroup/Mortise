@@ -200,7 +200,7 @@ private s32 resolve(char[] d, char[] path) {
     return skipWs(d, p);
 }
 
-/* 读取字符串/标量到 out；返回长度或 -1。字符串会反转义（\u 只支持 BMP） */
+/* 读取字符串/标量到 out；返回长度或 -1；字符串会反转义（\u 只支持 BMP） */
 public s32 jsonPath(char[] data, char[] path, char[] out) {
     s32 p = resolve(data, path);
     if (p < 0) return -1;

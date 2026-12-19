@@ -259,7 +259,7 @@ public f64 hypotF64(f64 a, f64 b) {
 public bool isNanF64(f64 x) { return x != x; }
 public bool isNanF32(f32 x) { return x != x; }
 
-/* ±Inf：有限值的 `x*0.0` 等于自身；Inf*0 = NaN（`NaN != NaN`），NaN 由 `x == x` 先排除 */
+/* ±Inf：有限值的 `x*0.0` 结果同 x；Inf*0 = NaN（`NaN != NaN`），NaN 由 `x == x` 先排除 */
 public bool isInfF64(f64 x) { return x == x && (x * 0.0) != (x * 0.0); }
 public bool isInfF32(f32 x) { return x == x && (x * 0.0) != (x * 0.0); }
 

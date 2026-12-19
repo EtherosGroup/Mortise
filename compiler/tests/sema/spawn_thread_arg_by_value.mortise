@@ -1,4 +1,4 @@
-/* sys::spawnThreadArg：entry 形参必须是类/接口**引用**（线程借用对象；
+/* sys::spawnThreadArg：entry 形参必须是类/接口**引用**（线程借用对象
  * 按值会让线程析构线程外仍拥有的对象 → double free） */
 package app;
 class Job implements ThreadSafe { public s32 v; Job() { this.v = 0; } }

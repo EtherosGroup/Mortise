@@ -1,6 +1,6 @@
 /* 导入库里的**泛型类**（`Holder<s32[]>` / `Holder<s32*>`）——**当前不可用** ✗：
  * sema 报 `cannot instantiate generic class 'Holder' from library metadata`
- * （库未记录类型参数）。这正是**待定口径**的「泛型实例表」一项：
+ * （库未记录类型参数）；这正是**待定口径**的「泛型实例表」一项：
  * ① 库预编译实例化，或 ② 元数据携带泛型源码/IR
  * `lib.c` 的 `stamp_ext_type` 泛型递归（264-265）也因此**走不到**
  * Makefile 的 test-lib 里有对应的**负向断言**（现状钉住）；设计落地后需翻转 */

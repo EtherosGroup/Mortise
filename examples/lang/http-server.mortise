@@ -79,7 +79,7 @@ class Conn implements PollHandler {
                 (*this.loop).setEvents(this.c.fd, POLLOUT());
                 return true;
             }
-            /* 写完了：长连接回到读状态，否则关连接 */
+            /* 写完响应：keep-alive 回读状态，其余关连接 */
             if (!this.hc.keepAlive) {
                 this.closeConn();
                 return false;

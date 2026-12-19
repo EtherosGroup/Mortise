@@ -8,7 +8,7 @@ class Echo implements PollHandler {
     public TcpConn conn;
     self HttpConn hc;
     self s32 state;        /* 0 = 等请求；1 = 已回完 */
-    self PollLoop* loop;   /* 回调里直接取消监听：重打包要推迟到本轮派发结束 */
+    self PollLoop* loop;   /* 回调里直接取消监听：重打包要推迟到本次派发结束 */
 
     public Echo(TcpConn c, PollLoop* lp) {
         this.conn = c;
@@ -107,7 +107,7 @@ s32 main() {
     if (bodyAt == 0) return 18;
     if (buf[bodyAt] != 'h' || buf[bodyAt + 4] != 'o') return 19;
 
-    /* ⑥ 第二条连接：无 body 的 GET 也要走完整轮次（0 字节 body 不是「对端关闭」） */
+    /* ⑥ 第二条连接：无 body 的 GET 也要走完整轮次（0 字节 body 非「对端关闭」） */
     TcpConn c2 = new TcpConn();
     if (isErr(c2.connect(addrLoopback(la.port)))) return 20;
     char[] getText = "GET /x HTTP/1.1\r\nHost: y\r\n\r\n";

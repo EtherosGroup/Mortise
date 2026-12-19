@@ -1,7 +1,7 @@
 /* 规范 10.2：`final T&` 是只读借用
- * 有函数体的方法会做「是否修改接收者」的分析并在会改时拒绝；
+ * 有函数体的方法会做「是否修改接收者」的分析并在会改时拒绝
  * 接口方法 / `abstract` 方法没有实现可看 → 放行（`final Interface&` 完全不可调用，
- * 实测 `s.area()` 曾被误拒）。abstract 方法放行意味着这条保证在接口调用上只能靠约定 */
+ * 实测 `s.area()` 曾被误拒）；abstract 方法放行意味着这条保证在接口调用上只能靠约定 */
 interface Shape { s32 area(); }
 
 abstract class Base {

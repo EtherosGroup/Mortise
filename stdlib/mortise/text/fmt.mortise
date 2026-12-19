@@ -85,7 +85,7 @@ public s32 formatBool(bool v, char[] out) {
 private bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 private bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
-/* 解析十进制整数：跳过前导空白、可选符号；无数字返回 0。溢出按模运算（实现扩展，未定义） */
+/* 解析十进制整数：跳过前导空白、可选符号；无数字返回 0；溢出按模运算（实现扩展，未定义） */
 public s32 parseInt(char[] s) { return (s32)parseInt64(s); }
 
 public s64 parseInt64(char[] s) {
@@ -106,7 +106,7 @@ public s64 parseInt64(char[] s) {
     return v;
 }
 
-/* 解析十进制无符号 64 位：跳过前导空白；**不接受负号**（遇到非数字即停，结果为已读数字）；
+/* 解析十进制无符号 64 位：跳过前导空白；**不接受负号**（遇到非数字即停，结果为已读数字）
  * 溢出按模运算（未定义，与 parseInt64 同口径） */
 public u64 parseUInt64(char[] s) {
     s32 n = capacity(s);
@@ -200,8 +200,8 @@ public s32 formatF64(f64 v, s32 decimals, char[] out) {
     return w;
 }
 
-/* 十进制浮点解析：跳过前导空白，可选 +/-，`整数[.小数][e[+/-]指数]`；
- * 非法/空输入返回 0.0（与 parseInt 的宽松策略一致）。指数范围夹到 ±400 */
+/* 十进制浮点解析：跳过前导空白，可选 +/-，`整数[.小数][e[+/-]指数]`
+ * 非法/空输入返回 0.0（与 parseInt 的宽松策略一致）；指数范围夹到 ±400 */
 public f64 parseF64(char[] s) {
     s32 n = 0;
     foreach (char c in s) { n = n + 1; }

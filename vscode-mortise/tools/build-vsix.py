@@ -3,7 +3,7 @@
 
 payload 从 package.json 推导：main、语言配置、grammar、snippets、src/ 下全部 .js 与 .mjs，
 外加 package.json 与 README.md。缺文件直接报错，不产出半成品
-（起包含 src/mcp/*.mjs：MCP 服务器随扩展一起分发，用户可在扩展目录直接 node 启动。）
+（包含 src/mcp/*.mjs：MCP 服务器随扩展一起分发，用户可在扩展目录直接 node 启动。）
 
 用法：
   python3 vscode-mortise/tools/build-vsix.py                  # 产物 dist/<name>-<version>.vsix
@@ -80,7 +80,7 @@ for extra in ("CHANGELOG.md", "LICENSE", "LICENSE.md", "LICENSE.txt", "NOTICE"):
     if os.path.isfile(os.path.join(root, extra)):
         payload.append(extra)
 
-# 仓库根的 LICENSE / NOTICE（：扩展作为仓库一部分，许可证文件在仓库根）
+# 仓库根的 LICENSE / NOTICE（扩展作为仓库一部分，许可证文件在仓库根）
 repo_root = os.path.dirname(root)
 repo_license_files = []
 for extra in ("LICENSE", "NOTICE"):

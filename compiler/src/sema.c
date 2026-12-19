@@ -25,8 +25,8 @@ struct mc_sym {
     struct mc_node *params;    /* 函数参数（mc_param 链） */
     struct mc_node *node;      /* 对应 AST 节点（mc_class / mc_member） */
     enum mc_var_state state;   /* SYM_VAR 的所有权/借用状态 */
-    int owns;                  /* SYM_VAR：是否拥有其对象（拥有类变量由所有权来源初始化时为 1；
-                                * 形参按值接收所有权 → 1；foreach/catch/引用变量等借用内容 → 0，不可按值移出）；
+    int owns;                  /* SYM_VAR：是否拥有其对象（拥有类变量由所有权来源初始化时为 1
+                                * 形参按值接收所有权 → 1；foreach/catch/引用变量等借用内容 → 0，不可按值移出）
                                 * 数组变量：是否拥有其**元素**（元素为拥有类且来自 new/拥有数组 move） */
     int arr_own;               /* SYM_VAR（数组）：是否拥有数组**块**（来自 new / 返回堆数组的调用 / 拥有数组 move） */
     int elems_uninit;          /* SYM_VAR（数组）：元素为**拥有类**且可能存在未写元素 ⇒ 码生把元素槽清零，
@@ -90,7 +90,7 @@ struct mc_scope {
 
 /* ---------- 包 / 命名空间 / import（规范 4、5） ----------
  * package / namespace / import 都是**按文件**作用的（规范 4.1「当前文件所属的包」、
- * 规范 5「所有使用相同 namespace 的文件」）。多文件合并编译时每个文件的上下文由它自己前导的
+ * 规范 5「所有使用相同 namespace 的文件」）；多文件合并编译时每个文件的上下文由它自己前导的
  * package/namespace/import 声明给出，声明归属与引用可见性都随文件走
  *
  *   package myapp;             pkg = "myapp"
@@ -122,7 +122,7 @@ struct unit_ctx {
     char *ns;
     struct import_ent *imports;
     /* 库单元（规范 15.4.1）：`library namespace <名>;` 声明本文件的 namespace <名> **是库命名空间**
-     * （于是本单元按库编译）。库的**身份就是它的命名空间**：`lib_path` = `package + "." + namespace`
+     * （于是本单元按库编译）；库的**身份就是它的命名空间**：`lib_path` = `package + "." + namespace`
      * （无 package 时就是 namespace 名），即元数据里的库路径、导入方索引它用的键
      * `has_main` 记录本文件是否有入口（库单元不应有） */
     int is_library;
@@ -312,7 +312,7 @@ static void sema_err(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
 {
     /* 同一条诊断（**位置 + 文案完全相同**）只报一次：同一个根因常被两条分析路径
      * 各报一遍（例：读 `b.f` 先按「成员读取」报 use of moved value，随后
-     * `move_place` 再报一次 ⇒ 同一行列、同一文案出现两遍）。完全相同的重复
+     * `move_place` 再报一次 ⇒ 同一行列、同一文案出现两遍）；完全相同的重复
      * 对用户是纯噪音；不同位置/不同文案仍然各自保留 */
     if (g_sema_quiet) return;
     char msg[512];
@@ -325,7 +325,7 @@ static void sema_err(struct mc_sema *s, mc_src_loc loc, const char *fmt, ...)
     s->errors++;
     /* 文件级/库级诊断（例如「库元数据里没有注解表」「外部符号重复」）没有源码行，
      * 会打印 `line 0 col 0` —— 本仓库的质量规则要求每条诊断都带 `line >= 1`
-     * （`test-diagnostics` 硬性检查）。这里统一钳到 line 1 */
+     * （`test-diagnostics` 硬性检查）；这里统一钳到 line 1 */
     if (loc.line == 0) loc.line = 1;
     fprintf(stderr, "sema error: line %u col %u: %s\n", loc.line, loc.col, msg);
     g_err_ring_loc[g_err_ring_pos] = loc;
@@ -519,7 +519,7 @@ static struct mc_type *type_vol_view_force(const struct mc_type *t)
     return type_qual_view_force(t, 0, 1);
 }
 
-/* 读取标量基础类型得到的是值副本：去掉 readonly 限定（写入限制已在左值检查里判定）；
+/* 读取标量基础类型得到的是值副本：去掉 readonly 限定（写入限制已在左值检查里判定）
  * volatile 保留在值类型上，由兼容判定的顶层标量例外处理 */
 static struct mc_type *type_read_value(const struct mc_type *t)
 {
@@ -539,8 +539,8 @@ static struct mc_type *type_read_value(const struct mc_type *t)
 static int generic_args_eq(const struct mc_type *a, const struct mc_type *b);
 static int type_eq(const struct mc_type *a, const struct mc_type *b);
 
-/* 泛型实例**不是**同一个类型：`Box<s32>` 与 `Box<s64>` 的字段布局不同
- * （4 字节 vs 8 字节），互赋会读错内存。类型等价因此把**实参**也算进去 */
+/* 泛型实例**非**同一个类型：`Box<s32>` 与 `Box<s64>` 的字段布局不同
+ * （4 字节 vs 8 字节），互赋会读错内存；类型等价因此把**实参**也算进去 */
 static int generic_args_eq(const struct mc_type *a, const struct mc_type *b)
 {
     int na = 0, nb = 0;
@@ -663,7 +663,7 @@ static const char *parent_ambiguity_hint(const struct mc_class *c)
 static struct mc_sym *class_sym_of_type(struct mc_sema *s, const struct mc_type *t);
 static const char *ns_qual_of(const struct mc_node *obj);
 
-/* 取类的父类（`extends` 目标）。**支持 `ns::Parent` 限定名**（规范 4.2）：
+/* 取类的父类（`extends` 目标）；**支持 `ns::Parent` 限定名**（规范 4.2）：
  * 限定名走 find_sym_qual（要求该 namespace 对本文件可见）；按常规名字解析
  * 沿 extends 链的每一级都走这里，故限定父类的祖先链也能解析 */
 /* 父类的**检查视图**（见 ast.h parent_view）：泛型父类按本类实参替换后的克隆
@@ -675,7 +675,7 @@ static struct mc_class *class_parent(struct mc_sema *s, const struct mc_class *c
     if (!c || !c->parent) return NULL;
     /* **父类解析缓存**：`find_sym` 是线性查找（global 作用域按声明串起来），
      * 深继承链下「每层 × 每层再查一遍」是立方级 —— 1500 层继承链编译
-     * 11 秒。解析结果存进 `parent_resolved`（codegen 本来就用它），后续直接
+     * 11 秒；解析结果存进 `parent_resolved`（codegen 本来就用它），后续直接
      * 命中；只在**成功**时写缓存，未解析到（跨库父类等）保持 NULL 以便后续
      * 由 collect_external_classes / 盖章流程补上 */
     if (c->parent_resolved) return (struct mc_class *)c->parent_resolved;
@@ -790,7 +790,7 @@ static int is_subclass(struct mc_sema *s, const char *sub, const char *base)
 
 /* 子类 / 接口实现判定（从**类型**出发）：两个类型都盖了章时按**类指针**比较
  * （同名类在不同 namespace 共存时源码名会歧义）；回退按名字 */
-/* 接口 ic 的父接口链里是否有 target（规范 7.2 接口多继承）。深度上限兜住环状继承 */
+/* 接口 ic 的父接口链里是否有 target（规范 7.2 接口多继承）；深度上限兜住环状继承 */
 static int iface_chain_has(const struct mc_class *ic, const struct mc_class *target, int depth)
 {
     if (!ic || depth > 16) return 0;
@@ -823,7 +823,7 @@ static int type_is_subclass(struct mc_sema *s, const struct mc_type *sub, const 
                     return 1;
                 if (ic && base->generics == NULL && iface_chain_has(ic, base->resolved, 0)) return 1;
                 /* 泛型接口继承链：`A implements Child<s32>`、`Child<T> extends Base<T>`
-                 * → A 也是 Base<s32>。只解析一层父链的实参替换（足够覆盖常见用法） */
+                 * → A 也是 Base<s32>；只解析一层父链的实参替换（足够覆盖常见用法） */
                 if (ic && base->generics && ic->generics && ((const struct mc_ident *)im)->generics) {
                     for (const struct mc_node *pim = ic->implements; pim; pim = pim->next) {
                         const struct mc_ident *pid = (const struct mc_ident *)pim;
@@ -991,7 +991,7 @@ static void check_abstract_impls(struct mc_sema *s, struct mc_class *c)
 }
 
 /* 规范 6.3：`final` 方法不允许被子类重写（同槽覆写会静默改变经基类的分派结果）
- * 不同签名 = 新重载，不是覆写 ⇒ 不报 */
+ * 不同签名 = 新重载，非覆写 ⇒ 不报 */
 static void check_final_override(struct mc_sema *s, struct mc_class *c)
 {
     if (!c->parent) return;
@@ -1014,10 +1014,10 @@ static void check_final_override(struct mc_sema *s, struct mc_class *c)
 }
 
 /* 覆写/实现判定：
- * - 普通方法：同槽 = 覆写（查返回类型）；不同槽 = 新重载（合法）；
- * - `override I::m`：目标按**槽键**在指定接口里定位（找不到 → interface ... has no method matching）；
- *   定位成功盖章 iface_resolved；同槽多接口契约返回类型不同 → conflicting interface contracts；
- * - `override A::m` 指向**祖先类方法**（A 不是接口）：文案「ancestor class method ...」 */
+ * - 普通方法：同槽 = 覆写（查返回类型）；不同槽 = 新重载（合法）
+ * - `override I::m`：目标按**槽键**在指定接口里定位（找不到 → interface ... has no method matching）
+ *   定位成功盖章 iface_resolved；同槽多接口契约返回类型不同 → conflicting interface contracts
+ * - `override A::m` 指向**祖先类方法**（A 非接口）：文案「ancestor class method ...」 */
 static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
 {
     /* ① 普通方法形式 */
@@ -1138,7 +1138,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
         if (tgt) {
             ov->iface_resolved = tgt->ic;   /* 设计 §10.2：显式目标定位后盖章 */
             /* override 的**实现名**与祖先**具体类方法**同名同签名时，codegen 会把
-             * 继承的普通虚表槽也指向这个实现 ⇒ 返回类型与祖先一致。与接口目标返回类型
+             * 继承的普通虚表槽也指向这个实现 ⇒ 返回类型与祖先一致；与接口目标返回类型
              * 不符合并成一条祖先文案（同一位置不双报） */
             const struct mc_member *anc = NULL;
             for (const struct mc_class *k = class_parent_view(s, c); k && !anc; k = class_parent_view(s, k)) {
@@ -1166,7 +1166,7 @@ static void check_override_signatures(struct mc_sema *s, struct mc_class *c)
             continue;
         }
         if (bad) { iface_contracts_free(ms, SEMA_MAX_IFACE_METHODS); free(ms); continue; }
-        /* 祖先类方法目标（`override A::m`，A 是类而不是接口） */
+        /* 祖先类方法目标（`override A::m`，A 为类，非接口） */
         const struct mc_member *at = NULL;
         const struct mc_class *ak = NULL;
         for (const struct mc_class *k = class_parent_view(s, c); k && !at; k = class_parent_view(s, k)) {
@@ -1301,9 +1301,9 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
 {
     if (!dst || !src) return 0;
     /* 枚举 → s32 是语言内建语义（`prepare_enum` 给每个枚举合成 `__value` 字段与
-     * `transform s32`）。这里不只扫描成员：多文件下**使用方可能先于声明方检查**
+     * `transform s32`）；这里不只扫描成员：多文件下**使用方可能先于声明方检查**
      * （check_top 按输入顺序），此时合成成员还没挂上 ⇒ 导入的枚举变量做 `(s32)e` 会误报
-     * 「no user-defined transform」。按类种类直接放行（codegen 侧该 transform 在全部
+     * 「no user-defined transform」；按类种类直接放行（codegen 侧该 transform 在全部
      * check_class 之后才发射，符号一定存在） */
     if (dst->tkind == MT_PRIMARY && dst->name && strcmp(dst->name, "s32") == 0 &&
         src->tkind == MT_PRIMARY && src->name) {
@@ -1329,7 +1329,7 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
         for (struct mc_class *c = dc; c; c = class_parent_view(s, c))
             for (const struct mc_node *m = c->members; m; m = m->next) {
                 if (m->kind != MCN_FROM) continue;
-                /* 本单元 `from <源> v`：`type` 就是源类型。**库元数据**里 `mth from` 的
+                /* 本单元 `from <源> v`：`type` 就是源类型；**库元数据**里 `mth from` 的
                  * `type` 字段写的是**目标类身份**（元数据格式如此），源类型只在随后的
                  * `param` 行 ⇒ 回退到首个形参类型；跨库 from 转换判不出来 */
                 if (type_eq(((struct mc_member *)m)->type, src)) {
@@ -1346,14 +1346,14 @@ static int user_conv_exists(struct mc_sema *s, const struct mc_type *dst, const 
     return 0;
 }
 
-/* 「错误类型」：名字不是基础类型、不是泛型参数、也没解析到类（`resolve_type` 已报未知类型）
+/* 「错误类型」：名字非基础类型、非泛型参数、也没解析到类（`resolve_type` 已报未知类型）
  * `type_compatible` 遇到它直接放行，一个拼错的类型名只报一条错误 */
 static int is_error_type(struct mc_sema *s, const struct mc_type *t)
 {
     if (!t || t->tkind != MT_PRIMARY || !t->name) return 0;
     if (is_basic_name(t->name) || is_type_param(s, t->name)) return 0;
     if (t->resolved) return 0;
-    /* **外部声明**里的未解析类型名不是「源侧已报错的 error type」，而是坏掉的库元数据，
+    /* **外部声明**里的未解析类型名非「源侧已报错的 error type」，而是坏掉的库元数据，
      * 走正常类型判定报错（类型检查被整体短路时这类错误会被放过） */
     if (t->from_external) return 0;
     return class_sym_of_type(s, t) == NULL;
@@ -1373,7 +1373,7 @@ static int ro_compatible(const struct mc_type *dst, const struct mc_type *src)
     return 1;
 }
 
-/* volatile 方向：易失源不能流入非易失目标（非易失 → 易失允许）；
+/* volatile 方向：易失源不能流入非易失目标（非易失 → 易失允许）
  * 顶层标量读取得到值副本，可赋给非易失标量 */
 static int vo_compatible(const struct mc_type *dst, const struct mc_type *src)
 {
@@ -1420,7 +1420,7 @@ static int type_compatible(struct mc_sema *s, const struct mc_type *dst, const s
          * 源码名相同不代表兼容（不同 namespace 的同名类是两个不同的类，H5） */
         if (dst->resolved && src->resolved) {
             if (class_identity(dst->resolved) == class_identity(src->resolved)) {
-                /* 同一泛型类的不同实例（`Box<s32>` vs `Box<s64>`）不是同一类型
+                /* 同一泛型类的不同实例（`Box<s32>` vs `Box<s64>`）非同一类型
                  * 但两侧都解析到**同一个已具体化实例**时（跨库预编译实例：
                  * 消费侧写 `Holder<s32[]>`、库导出侧的类名已是 `Holder$As32`），
                  * 只有一侧带实参链 —— 身份已由 resolved 证明，直接放行 */
@@ -1610,7 +1610,7 @@ static char *pkg_to_sym(const char *pkg)
     return out;
 }
 
-/* 顶层声明的**发射符号名**（限定名 mangle）。无 namespace（文件局部 / 入口）→ 保持源码名 */
+/* 顶层声明的**发射符号名**（限定名 mangle）；无 namespace（文件局部 / 入口）→ 保持源码名 */
 static char *mangle_top(const char *pkg, const char *ns, const char *name)
 {
     if (!ns) return strdup(name);
@@ -1690,8 +1690,8 @@ static int sym_visible_from(struct mc_sema *s, const struct mc_sym *y, const str
     return access_visible_from(y->access, y->pkg, y->ns, y->decl_file, u);
 }
 
-/* 两个顶层符号是否同一**命名空间身份**（pkg + ns）。同一身份下的同名多声明是
- * **重载**（不是歧义）；不同身份的同名才按「多 import 歧义」处理 */
+/* 两个顶层符号是否同一**命名空间身份**（pkg + ns）；同一身份下的同名多声明是
+ * **重载**（非歧义）；不同身份的同名才按「多 import 歧义」处理 */
 static int same_ns_ident(const struct mc_sym *a, const struct mc_sym *b)
 {
     if (!a || !b || !a->ns || !b->ns) return 0;
@@ -1699,7 +1699,7 @@ static int same_ns_ident(const struct mc_sym *a, const struct mc_sym *b)
 }
 
 /* 两个**顶层函数**是否处在同一个重载作用域：
- *   - 命名空间函数：(pkg, ns, name) 相同（不同文件同 pkg/ns 视为同一集合）；
+ *   - 命名空间函数：(pkg, ns, name) 相同（不同文件同 pkg/ns 视为同一集合）
  *   - 文件局部函数：(decl_file, name) 相同（不同文件互不影响） */
 static int func_same_scope(const struct mc_sym *a, const struct mc_sym *b)
 {
@@ -1840,7 +1840,7 @@ static struct mc_sym *find_sym_qual(struct mc_sema *s, const char *ns, const cha
         }
     }
     for (int i = 0; i < npkg; i++) {
-        /* IMP_PKG_ALL 的候选是「前缀」而不是精确包名，故两种查法都试 */
+        /* IMP_PKG_ALL 候选是「前缀」，非精确包名；两种查法都试 */
         struct mc_sym *y = find_sym_q(s, pkgs[i], ns, name);
         if (!y) {
             for (struct mc_sym *q = s->global->syms; q; q = q->next)
@@ -1888,7 +1888,7 @@ static void func_cand_add(struct func_cands *fc, struct mc_sym *y)
     for (int i = 0; i < fc->n; i++) {
         if (fc->syms[i] == y) return;
         /* 同作用域 + 同签名的重复声明已在声明处报错：候选里只留一个，
-         * 避免调用点再附送「歧义」（设计 §2 的重复规则是声明错误，不是重载） */
+         * 避免调用点再附送「歧义」（设计 §2 的重复规则是声明错误，非重载） */
         if (y->kind == SYM_FUNC && fc->syms[i]->kind == SYM_FUNC &&
             func_same_scope(fc->syms[i], y) &&
             sig_key_eq(((const struct mc_member *)fc->syms[i]->node)->sig_text,
@@ -1900,7 +1900,7 @@ static void func_cand_add(struct func_cands *fc, struct mc_sym *y)
 }
 
 /* 非限定名 `f(...)` 的候选（设计 §3）：当前 namespace → import（member / 通配 / 包前缀）
- * → 本文件的文件局部声明。同一 (pkg,ns,name) 的全部重载一起进候选；
+ * → 本文件的文件局部声明；同一 (pkg,ns,name) 的全部重载一起进候选
  * **不同命名空间**同名才置 ambiguous（沿用既有「多 import 歧义」诊断） */
 static void collect_func_cands_ident(struct mc_sema *s, const char *name, struct func_cands *fc)
 {
@@ -2012,7 +2012,7 @@ static const char *vis_hint(struct mc_sema *s, const char *name)
 }
 
 /* 名字**可见**（访问修饰符允许）但当前文件没有把它引入作用域 —— 例如只 `import demo.util;`
- * 而没有 `import demo.util::only;` / `import demo.util::*;`。提示怎么引用它 */
+ * 而没有 `import demo.util::only;` / `import demo.util::*;`；提示怎么引用它 */
 static const char *scope_hint(struct mc_sema *s, const char *name)
 {
     static char buf[400];
@@ -2201,8 +2201,8 @@ static const char *annot_name_typo_hint(struct mc_sema *s, const char *name)
     return buf;
 }
 
-/* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用；
- * 都不是 → 若存在近似拼写的可见名字，给出拼写建议 */
+/* 未解析到名字时的统一诊断后缀：不可见 → 说清原因；可见但未引入作用域 → 说清怎么引用
+ * 都非 → 若存在近似拼写的可见名字，给出拼写建议 */
 static const char *name_hint(struct mc_sema *s, const char *name)
 {
     const char *h = vis_hint(s, name);
@@ -2261,7 +2261,7 @@ void mc_file_stem(const char *file, char *buf, size_t bufn)
     const char *base = file ? file : "unit";
     for (const char *q = base; *q; q++) if (*q == '/') base = q + 1;   /* 去目录 */
     size_t blen = strlen(base);
-    /* 只去掉结尾的 `.mortise`（**不是**在第一个点处截断）；`my.a.mortise` 与
+    /* 只去掉结尾的 `.mortise`（**非**在第一个点处截断）；`my.a.mortise` 与
      * `my.b.mortise` 会得到同一个前缀 `my`，两条文件局部声明又会撞同一个符号 */
     if (blen > 8 && strcmp(base + blen - 8, ".mortise") == 0) blen -= 8;
     size_t k = 0;
@@ -2360,7 +2360,7 @@ static struct mc_class *find_class_by_symname(struct mc_sema *s, const char *sym
 /* 泛型实例的**嵌套深度**：`Box<Box<…<s32>>>` 每层都会让 codegen 的实例名
  * mangle 增长（每层 ~4+ 字节），而 codegen 的 mangling 缓冲是 256 字节 ⇒
  * ≥64 层时不同实例名被**截断成同一个**，内置汇编器报出误导性的
- * `elf assemble failed: duplicate symbol '…Box$Box…'`。在语义
+ * `elf assemble failed: duplicate symbol '…Box$Box…'`；在语义
  * 阶段给出明确上限（48 层，留 25% 余量） */
 #define MC_GENERIC_NEST_MAX 48
 
@@ -2376,7 +2376,7 @@ static int generic_nest_depth(const struct mc_type *t)
 }
 
 /* home = 产出「外层实例」的库规范路径：嵌套实参的实例键规则取决于它**在产出库里是本地实例
- * 还是依赖库实例**（生产侧 mangle_ident_into 分别拼源码名 / 完整符号名）。同一库判定用
+ * 还是依赖库实例**（生产侧 mangle_ident_into 分别拼源码名 / 完整符号名）；同一库判定用
  * 外部类的 `base.src_file`（lib.c 把它设为库规范路径） */
 static void mangle_inst_key(const struct mc_type *t, char *buf, int n, int depth, const char *home)
 {
@@ -2418,7 +2418,7 @@ static void mangle_inst_key(const struct mc_type *t, char *buf, int n, int depth
  * type_key 只含符号安全字符（字母/数字/_/$）：基础类型与类型参数名用源码名，
  * 类用 resolved 身份 symname（与 codegen 的符号一致），泛型实例 = 基名$实参（与
  * mangle_inst_key 同风格），数组/指针/引用加 A/P/R 前缀，可变参数加 V 前缀（T... 与 T[]
- * 是不同签名）。final 不进签名（final T& 与 T& 是同一签名）
+ * 是不同签名）；final 不进签名（final T& 与 T& 是同一签名）
  * 槽键 = 方法名 + sig_text；override 的槽键 = 接口方法名 + sig_text（设计 §1.3） */
 static size_t sig_append(char *buf, size_t cap, size_t used, const char *s)
 {
@@ -2430,10 +2430,10 @@ static size_t sig_append(char *buf, size_t cap, size_t used, const char *s)
 }
 
 /* 签名里的**类型身份键**（设计 §10.3，只用于 sig_text，不动 mangle_inst_key）：
- *  - 基础类型 / 类型参数名：源码名；
- *  - 类：resolved 的 symname（无则源码名）；
- *  - 泛型实例：类身份 + "$" + 每个实参的身份键（不同 namespace 的同名泛型类需要区分）；
- *  - 外部**已预编译实例**（resolved 是外部实例类、其 symname 已含实参）：直接用 symname；
+ *  - 基础类型 / 类型参数名：源码名
+ *  - 类：resolved 的 symname（无则源码名）
+ *  - 泛型实例：类身份 + "$" + 每个实参的身份键（不同 namespace 的同名泛型类需要区分）
+ *  - 外部**已预编译实例**（resolved 是外部实例类、其 symname 已含实参）：直接用 symname
  *  - 数组/指针/引用：A/P/R 前缀 */
 static void type_key_into(const struct mc_type *t, char *buf, size_t n)
 {
@@ -2511,7 +2511,7 @@ static int sig_key_eq(const char *a, const char *b)
     return strcmp(a, b) == 0;
 }
 
-/* 槽键（分配；调用方 free）。sig_text 为 NULL 时退化为旧的名字级键（过渡期） */
+/* 槽键（分配；调用方 free）；sig_text 为 NULL 时退化为旧的名字级键（过渡期） */
 static char *member_slot_key(const struct mc_node *m)
 {
     if (!m) return NULL;
@@ -2645,7 +2645,7 @@ static const char *member_vis_hint(struct mc_sema *s, const struct mc_class *c, 
  * `override Iface::m fn() {}` 的成员只匹配 FIELD/METHOD 时**完全查不到** →
  * 调用 `obj.fn()` 报 "class has no method 'fn'"
  * 成员级访问修饰符（规范 6.2）生效：不可见的成员如同不存在，并由 `*hidden` 告知调用方
- * （以便报「存在但不可访问」而不是「没有该成员」） */
+ * （报「存在但不可访问」，非「没有该成员」） */
 static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_class *c,
                                            const char *name, int *hidden, int iface_depth);
 static struct mc_node *find_class_member(struct mc_sema *s, const struct mc_class *c,
@@ -2678,7 +2678,7 @@ static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_cl
         struct mc_class *base = class_parent_view(s, c);
         if (base) return find_class_member_d(s, base, name, hidden, iface_depth);
     }
-    /* 接口多继承（规范 7.2）：父接口存在 implements 列表里。深度上限同时兜住环状继承 */
+    /* 接口多继承（规范 7.2）：父接口存在 implements 列表里；深度上限同时兜住环状继承 */
     if (c->ckind == MCK_INTERFACE && iface_depth < 16) {
         for (const struct mc_node *im = c->implements; im; im = im->next) {
             struct mc_class *pc = class_of_iface_ref(s, im);
@@ -2691,7 +2691,7 @@ static struct mc_node *find_class_member_d(struct mc_sema *s, const struct mc_cl
 }
 
 /* 接收者类型的类：`T extends X` 时按**上界** X 解析（规范 9.2，只支持单上界）
- * 无上界的类型参数返回 NULL，调用方照旧报「不是类」 */
+ * 无上界的类型参数返回 NULL，调用方照旧报「非类」 */
 static struct mc_class *recv_class_of_type(struct mc_sema *s, const struct mc_type *t)
 {
     /* 类身份优先：泛型类的实例上下文由 sema 合成、不在符号表里，只能经 resolved 找到 */
@@ -2723,7 +2723,7 @@ static const char *type_param_hint(struct mc_sema *s, const struct mc_type *t)
 
 /* ---------- 泛型要求（`require A & B`） ---------- */
 
-/* 类型参数 t 的要求类（按声明顺序；基础类型要求没有成员可访问，跳过）。返回个数 */
+/* 类型参数 t 的要求类（按声明顺序；基础类型要求没有成员可访问，跳过）；返回个数 */
 static int type_param_bound_classes(struct mc_sema *s, const struct mc_type *t,
                                     struct mc_class **out, int max)
 {
@@ -2759,7 +2759,7 @@ static void type_param_bounds_into(struct mc_sema *s, const struct mc_param *pa,
 }
 
 /* 类型参数接收者的成员 owner：遍历**全部**要求类型
- * 唯一 owner 返回它；多个 owner 置 *ambiguous（调用方报歧义）；
+ * 唯一 owner 返回它；多个 owner 置 *ambiguous（调用方报歧义）
  * 没有任何要求声明该成员 → 回落 recv_class_of_type（沿用既有诊断路径）
  * 非类型参数接收者的行为完全不变 */
 static struct mc_class *recv_member_owner(struct mc_sema *s, const struct mc_type *t,
@@ -3025,7 +3025,7 @@ static void prepare_enum(struct mc_sema *s, struct mc_class *c)
                                  ec->name, type_str(at), type_str(pt));
                 }
             }
-            /* 关联数据常量同样占一个**序值**（Java 语义：每个常量都有序号）。规范 §7.4 未规定该细节，
+            /* 关联数据常量同样占一个**序值**（Java 语义：每个常量都有序号）；规范 §7.4 未规定该细节，
              * 这里与纯值常量保持一致：无显式值时取 next 并推进 —— 数据常量不写 `__value`
              * 也不推进计数器时，后面的纯值常量会少占一个号 */
             ec->ival = next;
@@ -3155,8 +3155,8 @@ static void unborrow(struct mc_sema *s, struct mc_borrow *b)
 }
 
 /* ---------- place（可被移出所有权的位置）分析 ----------
- * 设计思想（Rust 式）：按值使用一个 place（变量 / 字段 / 元素）即把所有权**移出**该位置；
- * 只借用需要显式写 `&`（引用类型 `T&`）。移出后该位置不得再被读取，除非重新赋值 */
+ * 设计思想（Rust 式）：按值使用一个 place（变量 / 字段 / 元素）即把所有权**移出**该位置
+ * 只借用需要显式写 `&`（引用类型 `T&`）；移出后该位置不得再被读取，除非重新赋值 */
 
 /* place 的根节点（沿 成员/下标 链上溯）：MCN_IDENT / MCN_THIS / NULL（临时值等非 place 根） */
 static struct mc_node *place_root(struct mc_node *n)
@@ -3260,7 +3260,7 @@ static void check_place_read(struct mc_sema *s, struct mc_node *n, mc_src_loc lo
 }
 
 /* 数组变量的「拥有」有两层含义（与码生一致）：
- *  - 块所有权（`arr_own`）：数组块由本变量释放（`new T[e]` 堆块；定长栈数组不 __free 但其元素随本变量释放）；
+ *  - 块所有权（`arr_own`）：数组块由本变量释放（`new T[e]` 堆块；定长栈数组不 __free 但其元素随本变量释放）
  *  - 元素所有权（`owns`）：元素为拥有类时逐元素释放，用于「能否移出元素」判断
  * 借用视图（数组形参 / 字段 / 字符串字面量 / 下标）两者都不拥有 */
 static int init_owns_array(struct mc_sema *s, const struct mc_type *t, const struct mc_node *init)
@@ -3308,7 +3308,7 @@ static int init_owns_array_block(struct mc_sema *s, const struct mc_type *t, str
     return 0;   /* 字段/下标/字面量/三元…：借用视图或不确定 → 不拥有 */
 }
 
-/* 数组块所有权移交（`s32[] b = a;` / `b = a;`）：只有**拥有块**的变量才移交（源随之失效）；
+/* 数组块所有权移交（`s32[] b = a;` / `b = a;`）：只有**拥有块**的变量才移交（源随之失效）
  * 数组形参 / 字段 / 字面量 / 下标是借用视图，不发生移交（保持「共享数组」模式） */
 /* 函数体里所有 return 是否都返回**逐元素写满的数组字面量**（new T[]{...} / null）
  * 供「初始化式给出的拥有类数组是否可能有未写元素槽」判定用（只认字面量） */
@@ -3351,7 +3351,7 @@ static int body_returns_literal_arrays(const struct mc_node *body)
 }
 
 /* 初始化式是否给出「元素全部显式写满」的拥有类数组：new T[]{...} 字面量、被调函数只返回
- * 这类字面量、或两侧都满足的三元。这类数组没有「未写元素槽」⇒ 不置 elems_uninit */
+ * 这类字面量、或两侧都满足的三元；这类数组没有「未写元素槽」⇒ 不置 elems_uninit */
 static int init_is_full_owning_array(struct mc_sema *s, const struct mc_node *init)
 {
     if (!init) return 0;
@@ -3413,9 +3413,9 @@ static void note_array_ownership(struct mc_sema *s, struct mc_sym *dst, const st
  *  - 成员 / 下标（place）：移出该位置 → 交出
  *  - 变量：仅当该变量自己拥有对象（`owns`）→ 交出（借用内容/别名 → 不交出）
  *  - 三元：两个分支都交出才算交出；显式转换：随其操作数；`&expr` / 其它：借用 → 不交出 */
-/* 表达式**确定不是类值**（标量/数组/字面量/数值运算…）。用于在显式转换处区分
+/* 表达式**确定非类值**（标量/数组/字面量/数值运算…）；用于在显式转换处区分
  * 「`from` 构造出的新对象」（`(A)5`）与「类之间的地址重解释」（`(A)obj`，借用语义）：
- * 只知道是标量时才把转换结果当成新对象。未知形态返回 0（保守按类/借用处理） */
+ * 只知道是标量时才把转换结果当成新对象；未知形态返回 0（保守按类/借用处理） */
 static int expr_definitely_non_class(struct mc_sema *s, struct mc_node *n)
 {
     if (!n) return 0;
@@ -3518,9 +3518,9 @@ static int returns_all_this_field(const struct mc_node *body, const char **fname
     return 1;
 }
 
-/* 规范 10.2：`final T&` 是**只读借用**。判定「方法是否可能修改接收者」——保守策略：
+/* 规范 10.2：`final T&` 是**只读借用**；判定「方法是否可能修改接收者」——保守策略：
  * 对 `this.<字段>` 赋值/复合赋值/自增自减、对 `this` 调方法（递归看被调方法体，深度 4 上限）、
- * 把 `this` 当实参传出。`cls` 用于在分析方法体时解析 `this.m()` */
+ * 把 `this` 当实参传出；`cls` 用于在分析方法体时解析 `this.m()` */
 static int body_mutates_this(struct mc_sema *s, const struct mc_class *cls, const struct mc_node *body, int depth);
 static int expr_mutates_this(struct mc_sema *s, const struct mc_class *cls, const struct mc_node *n, int depth)
 {
@@ -3705,7 +3705,7 @@ static void move_place(struct mc_sema *s, struct mc_node *n)
                 sema_err(s, n->loc, "use of moved value '%s'", id->name);
                 return;
             }
-            /* 非拥有（foreach / catch 变量、引用变量、非所有权来源初始化）→ 借用内容，不可移出；
+            /* 非拥有（foreach / catch 变量、引用变量、非所有权来源初始化）→ 借用内容，不可移出
              * 未初始化情形已由 check_read 报错，不重复报 */
             if (sym->state != VS_UNINIT && !expr_yields_ownership(s, n)) {
                 /* 枚举值是模块级静态单例（不拥有、不析构）；按值交给拥有型目标会让目标在作用域
@@ -3880,7 +3880,7 @@ static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts);
 static int stmt_terminates(const struct mc_node *n);
 /* 构造器的 super 规则（§7.10）：在字段初始化式**插入之前**调用 ——
  * 合成 `this.<字段> = <初值>;` 会前插到 `super(...)` 之前，若此时才查
- * 「super 是不是第一条语句」，插入的 store 会被当成首句 ⇒ 误报
+ * 「super 是否为第一条语句」，插入的 store 会被当成首句 ⇒ 误报
  * （`class D extends Base { self s32 f = 1; D() { super(3); } }` 会被错误拒绝） */
 static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_member *ctor);
 static void check_func_body(struct mc_sema *s, struct mc_node *params,
@@ -4034,7 +4034,7 @@ static struct mc_type *check_lvalue_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
-            /* `Color.Red` / `ns::Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
+            /* `Color.Red` / `ns::Color.Red`：成员访问的对象为**枚举类名**，非值（规范 7.4） */
             {
                 struct mc_class *ec = enum_prefix_class(s, m->obj);
                 if (ec) {
@@ -4142,7 +4142,7 @@ static struct mc_type *check_lvalue_inner(struct mc_sema *s, struct mc_node *n)
             }
             { char path[256];                                       /* 重新赋值该元素 = 重新初始化 */
               if (place_path(n, path, sizeof path)) clear_moved_subtree(s, path); }
-            /* 写元素 ⇒ 记下该下标已被写（字面量下标记入位图，读取处据此精确报警）；
+            /* 写元素 ⇒ 记下该下标已被写（字面量下标记入位图，读取处据此精确报警）
              * 非字面量下标（或 >= 64）无法精确跟踪 ⇒ 清「可能存在未写元素」标记
              * （保守：循环里 `a[i] = …` 之后不再对同数组报警，避免误伤合法用法） */
             if (x->obj && x->obj->kind == MCN_IDENT) {
@@ -4167,7 +4167,7 @@ static struct mc_type *check_lvalue_inner(struct mc_sema *s, struct mc_node *n)
                 struct mc_type *pt = check_expr(s, u->operand);
                 if (pt && pt->tkind == MT_PTR) {
                     /* 普通类值在表示上就是对象指针：`*p = v` 会覆盖对象首字（虚表指针），
-                     * 不是有意义的「写回」。基础类型/枚举/数组元素的 `*p = v` 保持 C 语义 */
+                     * 非有意义的「写回」；基础类型/枚举/数组元素的 `*p = v` 保持 C 语义 */
                     const struct mc_type *e = pt->elem;
                     struct mc_sym *cs = (e && e->tkind == MT_PRIMARY) ? class_sym_of_type(s, e) : NULL;
                     if (cs && cs->kind == SYM_CLASS) {
@@ -4219,7 +4219,7 @@ static int type_param_ref(struct mc_sema *s, const struct mc_type *t)
     for (const struct mc_node *p = s->type_params; p; p = p->next) {
         struct mc_param *pa = (struct mc_param *)p;
         if (pa->name && t->name && strcmp(pa->name, t->name) == 0) {
-            /* 类型参数声明文件 = 类声明所在文件（参数节点自身不带 src_file）；
+            /* 类型参数声明文件 = 类声明所在文件（参数节点自身不带 src_file）
              * LSP 重命名要据此把声明与使用处一起改 */
             const char *decl_file = (s->cur_class && s->cur_class->base.src_file)
                                   ? s->cur_class->base.src_file
@@ -4280,7 +4280,7 @@ static int const_fold_int_expr(struct mc_node *n, long long *out)
 }
 
 /* 隐式转换的常量越界：`u8 b = 300;` / `s32 x = 2147483648;` 按模截断时
- * 运行期得到 44 / -2147483648。显式转换 `(u8)300` 仍允许（有意截断） */
+ * 运行期得到 44 / -2147483648；显式转换 `(u8)300` 仍允许（有意截断） */
 /* 只认「字面量 + 一元正负号」形式：折叠后的复杂常量里可能含未定义运算
  * （如 `1 << (0-1)`、`INT_MIN / -1`），对它们的越界判定会与既有诊断重复 */
 static int const_literal_int(struct mc_node *n, long long *out)
@@ -4372,7 +4372,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
             }
             else if (!t->generics && ((struct mc_class *)cs->node)->generics) {
                 /* **缺类型实参**的泛型类：`G g;` / `G f;` / `G p;` 会被静默接受，
-                 * 而 `T` 在此时完全未绑定（布局/签名无定义）。与「泛型枚举」「泛型基类」
+                 * 而 `T` 在此时完全未绑定（布局/签名无定义）；与「泛型枚举」「泛型基类」
                  * 同一原则：未定义语义 ⇒ 明确拒绝
                  * （`new G(...)` 的目标类型也走这里，故要求写 `new G<...>(...)`） */
                 sema_err(s, t->base.loc,
@@ -4387,7 +4387,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                 for (struct mc_node *a = t->generics->params; a; a = a->next) { got++; resolve_type(s, ((struct mc_param *)a)->type); }
                 /* 库里的泛型**类**（非接口）：元数据只有布局与签名，**没有方法体** ⇒ 消费侧
                  * 不做本地特化（特化出来的类方法体是空的，链接期 undefined symbol，或更糟：
-                 * 静默生成错代码）。复用库里**已预编译**的实例（`instance Holder<s32>;`）
+                 * 静默生成错代码）；复用库里**已预编译**的实例（`instance Holder<s32>;`）
                  * 接口是例外：接口没有方法体，消费侧按 `implements I<s32>` 本地特化
                  * ⇒ 走下面原来的逻辑
                  *
@@ -4427,7 +4427,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                 }
                 if (want != got) {
                     /* 元数据**也**记泛型类的参数表（codegen `gparams`），
-                     * 所以 want 对库类同样可靠 ⇒ 实参个数本身错了就照实报 arity；
+                     * 所以 want 对库类同样可靠 ⇒ 实参个数本身错了就照实报 arity
                      * 只有「个数对、但库里没预编译这个实例」才归为「库没这个实例化」 */
                     if (gc->base.is_external) {
                         /* 先看库里是否**已预编译**该实例化：元数据里有 `cls …Holder$As32`
@@ -4469,7 +4469,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                     else {
                         sema_err(s, t->base.loc, "generic type '%s' expects %d type argument(s), got %d",
                                  t->name, want, got);
-                        /* 规范 9.2：「暂只支持**单上界**」。麻烦在于 `T extends A, B`
+                        /* 规范 9.2：「暂只支持**单上界**」；麻烦在于 `T extends A, B`
                          * 在语法上**与两个类型参数完全同形**（`T` 带上界 A、`B` 无上界），
                          * 因此只能在实参个数不匹配时把声明参数列表摊开、并对
                          * 「前一个有上界、后一个没有」这一常见误写给出明确提示 */
@@ -4506,7 +4506,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                     }
                 }
                 /* 规范 10.4 + 泛型：`copy class P<T> { T v; }` 用**所有权类**实例化时，
-                 * 声明期检查只看到语法类型 `T`（不是所有权类）⇒ `P<Foo>` 静默通过，
+                 * 声明期检查只看到语法类型 `T`（非所有权类）⇒ `P<Foo>` 静默通过，
                  * 而复制类按值赋值/传参就是浅拷贝一个拥有资源的对象（违反 §10.4）
                  * 在特化处按**替换后的字段类型**再查一遍 */
                 if (gc->is_copy && gc->generics && want == got) {
@@ -4532,7 +4532,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
                         struct mc_param *pp = (struct mc_param *)bp;
                         const struct mc_type *at = ((const struct mc_param *)ba)->type;
                         if (!at || !at->name) continue;
-                        /* 逐个要求检查 —— 类 = 同类/子类；接口 = 实现；
+                        /* 逐个要求检查 —— 类 = 同类/子类；接口 = 实现
                          * 基础类型 = **同名精确**（整数之间的隐式宽化不算满足约束） */
                         for (const struct mc_node *bb = pp->bounds; bb; bb = bb->next) {
                             const struct mc_type *bt = (const struct mc_type *)bb;
@@ -4568,7 +4568,7 @@ static void resolve_type(struct mc_sema *s, struct mc_type *t)
 /* 限定名 `ns::name` 里的命名空间段：`ns::f` 的限定表达式是一个标识符
  * 多段（`a.b::c`）时取**末段**为命名空间名——命名空间的身份就是它自己的名字，包路径由 import
  * 建立；取错时不会静默成功（find_sym_qual 要求该命名空间对本文件可见） */
-/* 限定段：`ns` / `a.b::X` 的 `a.b` 链。返回静态环形缓冲 */
+/* 限定段：`ns` / `a.b::X` 的 `a.b` 链；返回静态环形缓冲 */
 static const char *ns_qual_of(const struct mc_node *obj)
 {
     static char bufs[4][512];
@@ -4638,7 +4638,7 @@ static void check_call_args_impl(struct mc_sema *s, struct mc_node *params,
         struct mc_type *pt = pa->type;
         if (gparams && gargs) pt = subst_type(pt, gparams, gargs);
         struct mc_type *at = (pre && ai < npre) ? (struct mc_type *)pre[ai] : check_expr(s, a);
-        /* 规范 3.3/10.2 的示例把 place 直接传给引用形参（`read(v)`）→ 隐式建立借用；
+        /* 规范 3.3/10.2 的示例把 place 直接传给引用形参（`read(v)`）→ 隐式建立借用
          * 显式 `&v` 也照旧接受（下面的临时借用分支） */
         int implicit_ref = 0;
         if (pt && pt->tkind == MT_REF && at && at->tkind != MT_REF &&
@@ -4722,7 +4722,7 @@ static void check_call_args_impl(struct mc_sema *s, struct mc_node *params,
             }
         }
     }
-    /* 调用结束：恢复引用实参的临时借用。**逆序**恢复：同一目标可有多个借用，
+    /* 调用结束：恢复引用实参的临时借用；**逆序**恢复：同一目标可有多个借用，
      * 借用的 prev 形成栈，按后进先出还原（恢复成中间状态 → 借用状态泄漏，
      * 之后对同一个变量的合法调用会被误报「already immutably borrowed」） */
     for (int i = nt - 1; i >= 0; i--) unborrow(s, temp[i]);
@@ -4737,7 +4737,7 @@ static void check_call_args(struct mc_sema *s, struct mc_node *params,
 }
 
 /* 语句链里查找 `super(...)` 调用（skip_first 时跳过第一条语句）
- * 函数/构造器体是 MCN_BLOCK（内含语句链），不是语句链本身 */
+ * 函数/构造器体是 MCN_BLOCK（内含语句链），非语句链本身 */
 static struct mc_call *scan_super_call(struct mc_node *st, int skip_first)
 {
     if (skip_first && st) st = st->next;
@@ -4809,7 +4809,7 @@ static int type_identical(const struct mc_type *a, const struct mc_type *b)
 
 /* ---------- 泛型函数/方法：按需单态化 ----------
  * 声明本身只校验类型参数表（约束/重名/形态），函数体在**实例化**时按替换后的类型
- * 完整检查一遍：T 因此有具体宽度/所有权/成员，调用点也按具体类型解析。
+ * 完整检查一遍：T 因此有具体宽度/所有权/成员，调用点也按具体类型解析
  * 实例键 = 声明身份 + 实参类型键；同一实例只生成一份（递归泛型调用复用同一节点） */
 
 /* 类型参数表里是否声明了 name */
@@ -4830,7 +4830,7 @@ static int is_generic_fn(const struct mc_member *m)
 }
 
 /* 类型里是否出现**当前上下文**的类型参数（泛型类方法体里的 T）：这类实参不能
- * 交给泛型函数单态化（外层类型尚未确定），明确报错而不是生成半特化实例 */
+ * 交给泛型函数单态化（外层类型尚未确定），明确报错，不生成半特化实例 */
 static int type_has_active_type_param(struct mc_sema *s, const struct mc_type *t)
 {
     if (!t) return 0;
@@ -4960,8 +4960,8 @@ static int infer_unify(struct mc_sema *s, const struct mc_node *gparams,
     return 1;
 }
 
-/* 由形参表 + 实参静态类型推断类型实参。返回 1 = 每个类型参数都有唯一实参；
- * 0 = 缺推断或冲突（report 时已报诊断）。at[] 可为 NULL（已报错的实参）。 */
+/* 由形参表 + 实参静态类型推断类型实参；返回 1 = 每个类型参数都有唯一实参
+ * 0 = 缺推断或冲突（report 时已报诊断）；at[] 可为 NULL（已报错的实参） */
 static int infer_generic_args(struct mc_sema *s, const struct mc_member *decl,
                               const struct mc_node *params, const struct mc_node *args,
                               const struct mc_type *const *at, int na,
@@ -5033,7 +5033,7 @@ static struct mc_member *instantiate_selected_generic(struct mc_sema *s, const s
     struct sig_env binds;
     if (xn > 0) {
         /* turbofish：显式实参优先，不再推断；个数必须在进入实例化前对上，
-         * 否则各类型参数会错位绑定 */
+         * 不匹配时类型参数错位绑定 */
         int want = generic_params_count(gparams);
         if (want != xn) {
             if (report)
@@ -5146,7 +5146,7 @@ static struct fn_inst *find_fn_inst(struct mc_sema *s, const char *key)
     return NULL;
 }
 
-/* 按需生成一个泛型函数/方法的单态化实例并检查其函数体。
+/* 按需生成一个泛型函数/方法的单态化实例并检查其函数体
  * 先登记再检查：递归泛型调用（f<T> 体内再调 f<T>）因此复用同一节点 */
 static struct mc_member *instantiate_generic_fn(struct mc_sema *s, const struct mc_member *decl,
                                                 struct mc_class *owner,
@@ -5249,11 +5249,11 @@ static struct mc_member *instantiate_generic_fn(struct mc_sema *s, const struct 
 
 /* ---------- 泛型类实例上下文（泛型方法实例的声明类） ----------
  * 泛型类的泛型方法在**已具体化**的接收者上调用时，方法体按
- * 「类参数 → 接收者实参」「方法参数 → 调用点实参」双重替换后单态化。
+ * 「类参数 → 接收者实参」「方法参数 → 调用点实参」双重替换后单态化
  * 类参数的替换需要一个成员类型已经具体的类上下文：每个 (类, 实参) 建一份实例克隆
- * （与 codegen 的特化类共用 ast.c 的克隆/命名规则），方法的替换与检查都在它上面做。
+ * （与 codegen 的特化类共用 ast.c 的克隆/命名规则），方法的替换与检查都在它上面做
  * 克隆保留泛型方法模板的 body：方法实例从模板克隆而来，体内对 this 的成员访问
- * 因此看到的是替换后的类型。实例挂在克隆的成员链上（is_generic_inst），
+ * 因此看到的是替换后的类型；实例挂在克隆的成员链上（is_generic_inst），
  * codegen 特化该类时按发射名取走（mc_sema_attach_class_insts） */
 struct class_view_ent {
     char *name;                 /* 特化类的发射名（symname） */
@@ -5292,7 +5292,7 @@ static struct mc_class *class_view_of(struct mc_sema *s, struct mc_class *decl,
 }
 
 /* 父类检查视图：`Child<T> extends Base<U>` 里子类的成员检查要看替换后的父成员类型
- * （`T`/s32/Box<T> 都按子类上下文），故按 parent_generics 取 Base 的实例克隆；
+ * （`T`/s32/Box<T> 都按子类上下文），故按 parent_generics 取 Base 的实例克隆
  * 非泛型父类直接返回声明；视图自身的泛型父类递归按同样规则建（parent_generics 已在克隆时替换） */
 static struct mc_class *class_parent_view(struct mc_sema *s, const struct mc_class *c)
 {
@@ -5384,8 +5384,8 @@ static int inst_args_same(const struct mc_node *a, const struct mc_node *b)
 }
 
 /* codegen：特化类建好后取走实例上下文里的泛型方法实例（符号 = 特化类名 + 方法名 + 方法实参）
- * 配对按「声明类 + 类型实参」而不是名字：名字 mangle 依赖同名泛型类的判定，
- * 裁剪后的 AST 与 sema 看到的一样也不必重新对齐。
+ * 配对按「声明类 + 类型实参」，非名字：名字 mangle 依赖同名泛型类的判定，
+ * 裁剪后的 AST 与 sema 看到的一样也不必重新对齐
  * 浅拷贝成员节点：视图的成员链保持完整（同一实例只在它的特化类里发射一次） */
 void mc_sema_attach_class_insts(struct mc_class *spec, const struct mc_class *decl)
 {
@@ -5426,7 +5426,7 @@ struct overload_cand {
 };
 
 /* 解析结果：单候选路径 multi=0（实参还没求值）；多候选路径 multi=1，pre[] 是**已求值一次**的
- * 实参类型。params 是选中成员的**替换后**形参表（统一供 check_call_args 校验，设计 §10.5），
+ * 实参类型；params 是选中成员的**替换后**形参表（统一供 check_call_args 校验，设计 §10.5），
  * ret 是替换后的返回类型 */
 struct call_choice {
     const struct mc_node *member;
@@ -5524,7 +5524,7 @@ static int cand_is_dup(const struct overload_cand *cs, int n, const struct mc_no
 
 /* 把一个类**自己**的成员追加为候选（不沿父链；父链由调用方迭代）
  * env = 该声明类的类型参数 → 实现侧类型的替换环境（类接收者 / 接口父链逐层构造）
- * 候选数超过 max 时记一次溢出（设计 §10.6：报诊断而不是静默丢候选） */
+ * 候选数超过 max 时记一次溢出（设计 §10.6：报诊断，不静默丢候选） */
 static int cands_append_class(struct mc_sema *s, const struct mc_class *c, const char *name,
                               const struct sig_env *env, struct overload_cand *out,
                               int n, int max, int *nhidden, int *noverflow)
@@ -5621,15 +5621,15 @@ static int cand_matches_varargs(struct mc_sema *s, const struct overload_cand *c
     return 1;
 }
 
-/* 位置类型是不是泛型模板的类型参数（T）：泛型匹配阶段把它当通配符 */
+/* 位置类型是否为泛型模板的类型参数（T）：泛型匹配阶段把它当通配符 */
 static int cand_type_is_generic_param(const struct overload_cand *cd, const struct mc_type *t)
 {
     return t && t->tkind == MT_PRIMARY && cd->gparams &&
            generic_param_named(cd->gparams, t->name) != NULL;
 }
 
-/* 泛型候选匹配：推断类型实参 → 约束静默校验 → 替换后的形参逐个 arg_fits。
- * outb 非 NULL 时带回推断结果（实例化用）。返回 1 = 该候选可接受 */
+/* 泛型候选匹配：推断类型实参 → 约束静默校验 → 替换后的形参逐个 arg_fits
+ * outb 非 NULL 时带回推断结果（实例化用）；返回 1 = 该候选可接受 */
 static int cand_matches_generic(struct mc_sema *s, const struct overload_cand *cd,
                                 struct mc_node **an, const struct mc_type **at, int na,
                                 const struct mc_type *const *xt, int xn,
@@ -5711,7 +5711,7 @@ static int cand_more_specific_generic(struct mc_sema *s, const struct overload_c
 }
 
 /* A 比 B 更具体（设计 §3.4）：每个位置 type_compatible(B_i, A_i)，且至少一位严格
- * （!type_compatible(A_i, B_i) 或类型身份不同）。两个候选的「位置数」相同 */
+ * （!type_compatible(A_i, B_i) 或类型身份不同）；两个候选的「位置数」相同 */
 static int cand_more_specific(struct mc_sema *s, const struct overload_cand *a,
                               const struct overload_cand *b, int npos)
 {
@@ -5837,8 +5837,8 @@ static int select_overload(struct mc_sema *s, const struct overload_cand *cands,
     return 2;
 }
 
-/* 方法调用的重载解析（设计 §3.4）。返回 1 = 选中（out 里带 member/owner），
- * 0 = 已报错。单候选时不做任何实参求值（调用方走 check_call_args 原样） */
+/* 方法调用的重载解析（设计 §3.4）；返回 1 = 选中（out 里带 member/owner），
+ * 0 = 已报错；单候选时不做任何实参求值（调用方走 check_call_args 原样） */
 static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const char *name,
                                struct mc_node *args, mc_src_loc loc,
                                const struct mc_node *gparams, const struct mc_node *gargs,
@@ -5950,7 +5950,7 @@ static int resolve_method_call(struct mc_sema *s, struct mc_class *recv, const c
 
 
 /* 构造器解析（设计 §3.4）：仅目标类自己的 MCN_CONSTRUCTOR；类没有声明构造器时视为
- * 存在隐式无参构造器。返回 1 = 选中（member 可为 NULL，表示隐式无参），0 = 已报错
+ * 存在隐式无参构造器；返回 1 = 选中（member 可为 NULL，表示隐式无参），0 = 已报错
  * 单候选 / 隐式路径不预求值实参（调用方走 check_call_args 原样）；多候选路径求值一次 */
 static int resolve_ctor_call(struct mc_sema *s, struct mc_class *cc, struct mc_node *args,
                              mc_src_loc loc, const struct mc_node *gparams, const struct mc_node *gargs,
@@ -6005,6 +6005,7 @@ static int resolve_ctor_call(struct mc_sema *s, struct mc_class *cc, struct mc_n
     }
     if (n == 1 && nhidden == 0) {
         out->member = cands[0].m;
+        ((struct mc_member *)out->member)->used = 1;   /* --gc：构造器被调用 */
         out->params = cand_params_alloc(&cands[0]);
         return 1;
     }
@@ -6038,15 +6039,16 @@ static int resolve_ctor_call(struct mc_sema *s, struct mc_class *cc, struct mc_n
         return 0;
     }
     out->member = cands[pick].m;
+    ((struct mc_member *)out->member)->used = 1;   /* --gc：构造器被调用 */
     out->multi = 1;
     out->params = cand_params_alloc(&cands[pick]);
     return 1;
 }
 
 /* 顶层函数调用的最终解析与实参校验：
- *  - 单候选：完全走既有 check_call_args（零漂移）；
+ *  - 单候选：完全走既有 check_call_args（零漂移）
  *  - 多候选：实参逐个求值一次 → select_overload（精确 → 兼容 → 变参 + 更具体消去）
- *    → 按选中形参 check_call_args_impl（借用/移动只做一次）；
+ *    → 按选中形参 check_call_args_impl（借用/移动只做一次）
  *  - 选中后盖 resolved_decl（codegen 用它取 symname），并记调用边/引用
  * 类候选（C(args)）由调用方走构造器路径，不进这里 */
 static struct mc_type *resolve_func_cands(struct mc_sema *s, struct func_cands *fc,
@@ -6387,8 +6389,8 @@ static void collect_iface_methods_rec(struct mc_sema *s, const struct mc_class *
     }
 }
 
-/* 类（含祖先类）的实现接口闭包（含父接口），带类型实参替换。顺序：先按类的 implements 项、
- * 每项先接口自己声明的方法、再父接口。返回条目数（上限 max） */
+/* 类（含祖先类）的实现接口闭包（含父接口），带类型实参替换；顺序：先按类的 implements 项、
+ * 每项先接口自己声明的方法、再父接口；返回条目数（上限 max） */
 static int collect_iface_methods(struct mc_sema *s, const struct mc_class *c,
                                  struct iface_method *out, int max)
 {
@@ -6465,7 +6467,7 @@ static const struct mc_node *class_has_slot_impl(struct mc_sema *s, const struct
 /* ---------- 动态线程原语（sys::spawnThreadArg / joinThreadArg）的类型判定 ---------- */
 
 /* 类型（解一层引用/指针后）是否是「类/接口」：枚举值是模块级单例、基础类型是裸数据，
- * 都不算「对象指针」。spawnThreadArg 的 entry 形参与第二个实参都按这个判据 */
+ * 都不算「对象指针」；spawnThreadArg 的 entry 形参与第二个实参都按这个判据 */
 static int thread_class_or_iface_elem_ok(struct mc_sema *s, const struct mc_type *t)
 {
     if (!t) return 0;
@@ -6478,9 +6480,9 @@ static int thread_class_or_iface_elem_ok(struct mc_sema *s, const struct mc_type
 }
 
 /* 类/接口类型是否带 ThreadSafe 标记：用于 B-推荐版的跨线程边界检查
- * - 类型名就是 ThreadSafe → 是；
- * - 接口：沿 extends 链找 ThreadSafe（Runnable extends ThreadSafe）；
- * - 类：沿 implements / 父类链找 ThreadSafe；
+ * - 类型名就是 ThreadSafe → 是
+ * - 接口：沿 extends 链找 ThreadSafe（Runnable extends ThreadSafe）
+ * - 类：沿 implements / 父类链找 ThreadSafe
  * 未声明 ThreadSafe 时一律拒绝（raw 线程原语要求显式标记） */
 static int thread_type_is_threadsafe(struct mc_sema *s, const struct mc_type *t)
 {
@@ -6498,7 +6500,7 @@ static int thread_type_is_threadsafe(struct mc_sema *s, const struct mc_type *t)
 }
 
 /* 入口形参是**类/接口引用**（`Runnable&` / `Job&`），且该类型带 ThreadSafe 标记：
- * 运行时只把对象指针交给新线程，线程**借用**该对象（不拥有）。按值形参会让新线程在退出时
+ * 运行时只把对象指针交给新线程，线程**借用**该对象（不拥有）；按值形参会让新线程在退出时
  * 析构对象，而父线程仍拥有它 ⇒ double free / use-after-free（strace 报 exit 138） */
 static int thread_entry_param_ok(struct mc_sema *s, const struct mc_type *t)
 {
@@ -6599,8 +6601,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
 
     if (fn->kind == MCN_IDENT) {
         struct mc_ident *id = (struct mc_ident *)fn;
-        /* 顶层函数重载。块作用域里的同名值（局部变量/形参）仍优先于顶层函数
-         * （与旧 find_sym 的作用域语义一致）→ 继续报「不是函数」 */
+        /* 顶层函数重载；块作用域里的同名值（局部变量/形参）仍优先于顶层函数
+         * （与旧 find_sym 的作用域语义一致）→ 继续报「非函数」 */
         int block_shadow = 0;
         for (struct mc_scope *sc = s->cur; sc && !sc->owner && !block_shadow; sc = sc->parent)
             for (struct mc_sym *y = sc->syms; y; y = y->next)
@@ -6635,7 +6637,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             struct mc_class *cc = (struct mc_class *)sym->node;
             struct call_choice ch;
             int ok = resolve_ctor_call(s, cc, c->args, c->fn->loc, NULL, NULL, 0, &ch);
-            /* 不可访问/无匹配时只保留那一条诊断，不再做签名对比（避免连带噪音）；
+            /* 不可访问/无匹配时只保留那一条诊断，不再做签名对比（避免连带噪音）
              * 实参表达式仍在未求值时逐个 check_expr（与旧的可访问性分支一致） */
             if (!ok) {
                 if (!ch.args_evaluated)
@@ -6662,7 +6664,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
     } else if (fn->kind == MCN_MEMBER) {
         struct mc_memberx *m = (struct mc_memberx *)fn;
         /* 规范 13.2 / §7.7：`ns.f(...)` 点号形式 —— 对象是**命名空间名**（局部/全局没有同名值）时
-         * 按 `ns::f(...)` 解析。与 `::` 形式走同一条符号查找（find_sym_qual） */
+         * 按 `ns::f(...)` 解析；与 `::` 形式走同一条符号查找（find_sym_qual） */
         if (m->obj && m->obj->kind == MCN_IDENT && !((struct mc_ident *)m->obj)->ns_qual) {
             struct mc_ident *oid = (struct mc_ident *)m->obj;
             if (!find_sym(s->cur, oid->name)) {
@@ -6696,7 +6698,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             sema_err(s, fn->loc, "'%s' is not a class%s%s", ot->name, type_param_hint(s, ott), h);
             return NULL;
         }
-        /* 方法重载解析（设计 §3.4）。单候选时走 check_call_args 原样（零漂移）；
+        /* 方法重载解析（设计 §3.4）；单候选时走 check_call_args 原样（零漂移）
          * 多候选时上述解析里已把实参逐个求值一次，选目标后按选中形参校验 */
         const struct mc_node *gp = NULL, *ga = NULL;
         /* 泛型类的**父类检查视图**没有 generics 表（成员已替换）：参数表取被具体化的声明类 */
@@ -6822,7 +6824,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* 方法调用的声明也记进 resolved_decl —— codegen 的
          * `call_returns_heap_array` / `call_returns_fresh_copy` 只认 resolved_decl，
          * 方法调用不设时方法返回的堆运行时数组/复制类对象在调用方**不接管所有权**
-         * （`--check-leaks` 报泄漏 1 块）。**只对返回数组 / 复制类的声明设置**：codegen 的
+         * （`--check-leaks` 报泄漏 1 块）；**只对返回数组 / 复制类的声明设置**：codegen 的
          * `callee_param_type` 也优先用 resolved_decl 取形参，对 `push(T v)` 这类泛型方法也设置时，
          * 形参类型停留在类型参数 `T`（未替换）⇒ 按值 move 判定漏判，出现双重释放
          * （`Item a = new Item(1); l.push(a);` → 运行期 double free） */
@@ -6831,7 +6833,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             /* 只对**返回数组**的方法设置：复制类返回值已有既有路径（`call_returns_fresh_copy`
              * 的按名回退 + 复制语义），再标 resolved_decl 会让 `call_returns_fresh_copy` 也命中
              * ⇒ 调用方把复制类对象当拥有块释放，与返回时的复制/临时量清理叠加成双重释放
-             * （`return_new_and_ret_type` 夹具 heap 被踩坏）。数组返回值没有复制语义 */
+             * （`return_new_and_ret_type` 夹具 heap 被踩坏）；数组返回值没有复制语义 */
             if (mrt && mrt->tkind == MT_ARRAY) c->resolved_decl = mb;
         }
         sema_add_ref_name(s, m->name, m->name_loc, mb->loc, cls->base.src_file, "method");
@@ -6844,7 +6846,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         if (m->obj && m->obj->kind == MCN_IDENT) {
             struct mc_sym *rs = find_sym(s->cur, ((struct mc_ident *)m->obj)->name);
             if (rs && rs->kind == SYM_VAR && rs->is_final && rs->type && rs->type->tkind == MT_REF) {
-                /* 只有**有函数体**的方法才能判定是否修改接收者。接口方法 / `abstract` 方法没有实现可看，
+                /* 只有**有函数体**的方法才能判定是否修改接收者；接口方法 / `abstract` 方法没有实现可看，
                  * 一律拦会让 `final Interface&` 完全不可调用（`final Shape& s; s.area()` 会被误拒）——
                  * 这类调用放行，限制记在文档里 */
                 const struct mc_node *cbody = cls_member_body(mb);
@@ -6855,7 +6857,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             }
         }
         /* 被调方消费了接收者的拥有字段（`P get() { return this.p; }`）→ 调用后 `接收者.p` 已移出：
-         * 之后再读它就报「use of moved value」，而不是运行期空指针 */
+         * 之后再读它就报「use of moved value」，不落到运行期空指针 */
         {
             char fld[80];
             if (fn_consumes_this_field(s, cls, mb, fld, sizeof fld)) {
@@ -6863,7 +6865,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                 if (place_path(m->obj, base, sizeof base)) {
                     snprintf(full, sizeof full, "%s.%s", base, fld);
                     /* 该字段已被**上一次同种调用**移出 → 第二次调用会再把同一个对象送出去
-                     * （两份所有权，运行期双重释放）→ 这里报「已移动」而不是等运行期崩溃 */
+                     * （两份所有权，运行期双重释放）→ 这里报「已移动」，不等运行期崩溃 */
                     if (path_moved(s, full)) sema_err(s, fn->loc, "use of moved value '%s'", full);
                     else add_moved_path(s, full);
                 }
@@ -6876,7 +6878,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         struct mc_memberx *nm = (struct mc_memberx *)fn;
         const char *qns = ns_qual_of(nm->obj);
         if (!qns) { sema_err(s, fn->loc, "invalid namespace qualifier"); return NULL; }
-        /* 内建命名空间的原语不是泛型：turbofish 不被静默忽略 */
+        /* 内建命名空间的原语非泛型：turbofish 不被静默忽略 */
         if (c->type_args && (strcmp(qns, "sys") == 0 || strcmp(qns, "memory") == 0)) {
             sema_err(s, fn->loc, "function '%s::%s' is not generic (remove the type arguments)",
                      qns, nm->name ? nm->name : "?");
@@ -6885,7 +6887,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* 规范 10.3 裸指针的手动管理：`memory::alloc(size)` / `memory::free(ptr)` 是**内建**，
          * 无需 import；codegen 用 `resolved_decl->symname` 直接发射 `call __alloc` / `call __free` */
         /* Linux 宿主调试 I/O 原语：`sys::write(fd, data[, n])`与
-         * `sys::read(fd, buf[, n])`。仅用于 `--elf`/`--emit` 在 Linux 上跑调试；
+         * `sys::read(fd, buf[, n])`；仅用于 `--elf`/`--emit` 在 Linux 上跑调试
          * Tenon 目标由平台库（mortise.tenon.*）封装 sys::invoke 提供；原接口类/编号表设计已撤销 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
             (strcmp(nm->name, "write") == 0 || strcmp(nm->name, "read") == 0)) {
@@ -6920,7 +6922,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return mk_primary("ssize");
         }
         /* 缓冲输出：sys::out(data[, n]) 追加到运行时缓冲（满 64 KiB 或 flush 时写出），
-         * sys::flush() 立即写出。stdio 的 print 走这条，避免每次一个 write 系统调用 */
+         * sys::flush() 立即写出；stdio 的 print 走这条，避免每次一个 write 系统调用 */
         if (strcmp(qns, "sys") == 0 && nm->name && strcmp(nm->name, "out") == 0) {
             int an = 0;
             struct mc_node *a1 = NULL, *a2 = NULL;
@@ -6960,7 +6962,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          * path 是 **NUL 结尾**的 char[]（`sys::write` 那种带长度头的数组不行），
          * 标准库 `mortise.io.fs` 负责复制并补 `'\0'` */
         /* 文件/目录原语：open / close / unlink / rename / lseek /
-         * mkdir / rmdir / getdents。path 一律须 **NUL 结尾** 的 char[]（`mortise.io.fs`
+         * mkdir / rmdir / getdents；path 一律须 **NUL 结尾** 的 char[]（`mortise.io.fs`
          * 负责复制并补 `'\0'`）；flags/mode/whence 用 Linux 取值 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
             (strcmp(nm->name, "open") == 0 || strcmp(nm->name, "close") == 0 ||
@@ -7061,13 +7063,13 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         }
         /* 原子操作：`sys::atomic*` 系列，编译成单条 `lock` 前缀指令
          *
-         * 之所以放在 `sys::` 下而不是新增 `atomic::` 命名空间：这几个操作就是
-         * 「对一块内存做不可分割的读改写」，与 `sys::*` 的其它宿主原语同级；
+         * 放在 `sys::` 下的原因：这几个操作就是
+         * 「对一块内存做不可分割的读改写」，与 `sys::*` 的其它宿主原语同级
          * 而且**不引入任何库/运行时依赖** —— 不需要线程安全分配器（见 `docs/11`），
          * 单线程下也完全可验证（`--check-leaks` 等门禁照常跑）
          *
          * 全部要求第一个实参是指针（`s32*` / `s64*` / `usize*` 等整数指针），
-         * 其余实参是整数。返回值按族统一：
+         * 其余实参是整数；返回值按族统一：
          *   - `add` / `sub` / `and` / `or` / `xor` / `xchg`：**返回旧值**（读改写语义）
          *   - `cas`（compare-and-swap）：返回**是否交换成功**（bool）
          *   - `load` / `store`：读 / 写一个 8 或 4 字节整数
@@ -7126,8 +7128,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         }
         /* 动态线程原语：`sys::spawnThreadArg(entry, arg)` / `sys::joinThreadArg(handle)`
          * 供标准库 mortise.util.concurrent.thread 使用；与 4 槽静态池的 spawnThread/joinThread 并存
-         * - entry 是**唯一的顶层函数**、恰好 1 个类/接口形参（运行时把 arg 当对象指针传入）；
-         * - arg 是类/接口值，或泛型参数 T 且上界是类/接口（Thread<T extends Runnable> 的 this.task）；
+         * - entry 是**唯一的顶层函数**、恰好 1 个类/接口形参（运行时把 arg 当对象指针传入）
+         * - arg 是类/接口值，或泛型参数 T 且上界是类/接口（Thread<T extends Runnable> 的 this.task）
          * - spawn 返回 usize 句柄（0 = 失败）；join 吃整数句柄、返回 s32
          * 两个原语都**不移动** arg：线程持有同一对象指针，生命周期由 Thread 的自动 join 保证 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
@@ -7203,7 +7205,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
                     else {
                         sema_add_ref_name(s, fname, a1->loc, entry->base.loc, entry->base.src_file,
                                           "function");
-                        /* 入口函数不是普通调用：显式记一条调用边，--gc 才会把它当根保留
+                        /* 入口函数非普通调用：显式记一条调用边，--gc 才会把它当根保留
                          * （lea 指向一个被裁掉的符号 → elf assemble failed） */
                         sema_add_call(s, fname, entry->base.loc, entry->base.src_file, "function", fn->loc);
                     }
@@ -7237,8 +7239,8 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
             return mk_primary("s32");
         }
         /* 栈式协程：sys::coCreate(entry, arg[, stackSize]) / coResume(h) / coYield() / coFree(h)
-         * 约定与 spawnThreadArg 一致：entry 是唯一的顶层函数、恰好 1 个类/接口引用形参；
-         * arg 是 ThreadSafe 类/接口值。协程体跑在自己的栈上，yield 回主上下文 */
+         * 约定与 spawnThreadArg 一致：entry 是唯一的顶层函数、恰好 1 个类/接口引用形参
+         * arg 是 ThreadSafe 类/接口值；协程体跑在自己的栈上，yield 回主上下文 */
         if (strcmp(qns, "sys") == 0 && nm->name &&
             (strcmp(nm->name, "coCreate") == 0 || strcmp(nm->name, "coResume") == 0 ||
              strcmp(nm->name, "coYield") == 0 || strcmp(nm->name, "coFree") == 0)) {
@@ -7430,7 +7432,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
          *
          * 这是平台库（mortise.tenon.*）访问内核的**唯一**通道：Tenon 的系统调用号与 ABI
          * 固定在 user/syscall.h（nr=rax、a1..a6=rdi/rsi/rdx/r10/r8/r9、返回 rax），
-         * 而语言层不提供 syscall 声明语法（规范 §8 未定）。内建原语让
+         * 而语言层不提供 syscall 声明语法（规范 §8 未定）；内建原语让
          * 平台库把编号表 + 参数类型包装成有名字的函数，应用层不接触系统号
          *
          * 返回 u64（内核原始返回值）；调用方按各系统调用的约定解释（-1 = 失败等）
@@ -7491,13 +7493,13 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         /* `memory::ptr(addr)`：把整数地址转成裸指针
          *
          * 语言规范 §3.8 只允许「指针 → 整数」的显式转换，反方向没有通道
-         * 而操作系统接口经常**返回地址**而不是指针 —— 特别是 Tenon 的 SYS_SHM_MAP：
-         * 共享内存映射成功后返回内核分配的虚拟地址（u64）。没有这条原语，
+         * 而操作系统接口经常**返回地址**，非指针 —— 特别是 Tenon 的 SYS_SHM_MAP：
+         * 共享内存映射成功后返回内核分配的虚拟地址（u64）；没有这条原语，
          * 平台库无法把映射结果变成可写的 u8 指针 / u32 指针，SHM 类接口（桌面像素缓冲、
          * 事件环）无法实现
          *
-         * 语义：**零成本**（不生成任何指令，值原样使用）。类型安全由调用方负责 ——
-         * 传进来的整数是有效、已映射、且与目标类型对齐的地址。用于「外部给的地址」，
+         * 语义：**零成本**（不生成任何指令，值原样使用）；类型安全由调用方负责 ——
+         * 传进来的整数是有效、已映射、且与目标类型对齐的地址；用于「外部给的地址」，
          * 日常分配直接用 memory::alloc 的返回值 */
         if (strcmp(qns, "memory") == 0 && nm->name && strcmp(nm->name, "ptr") == 0) {
             struct mc_node *a1 = c->args;
@@ -7602,7 +7604,7 @@ static struct mc_type *check_call(struct mc_sema *s, struct mc_call *c)
         }
         return resolve_func_cands(s, &fc, c->args, fn->loc, nm->name, nm->name, fn->loc, c);
     } else if (fn->kind == MCN_SUPER) {
-        /* `super(args)`：子类构造器调用父类构造器（规范 7.10）。**只允许出现在构造器里** ——
+        /* `super(args)`：子类构造器调用父类构造器（规范 7.10）；**只允许出现在构造器里** ——
          * 只查「在类里 / 有父类」时，方法体里的 `super()` 静默通过
          * （`Sub.m()` 里调用会重跑一遍父类构造器，语义上无意义且易掩盖错误） */
         if (c->type_args) {
@@ -7691,7 +7693,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             }
             struct mc_type *tt = mk_primary(s->cur_class->name);
             /* 带上类身份：显式转换 `(s32)this` 要按「类值 → 标量」走用户 transform 校验
-             * （没有 resolved 时下游把 this 当普通标量名，转换检查与 used 标记都被跳过）；
+             * （没有 resolved 时下游把 this 当普通标量名，转换检查与 used 标记都被跳过）
              * 与 `super` 的处理保持一致 */
             tt->resolved = s->cur_class;
             return tt;
@@ -7716,8 +7718,8 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 return NULL;
             }
             /* 规范 3.4.4：步骤 1「类成员（`this` / **裸字段名**）」**先于**步骤 2/3（本 namespace 成员 /
-             * 本文件 import）。命中**来自全局作用域**（`s->global`：本 namespace 成员 / import / 文件
-             * 局部声明），而当前类有**同名**字段 ⇒ 字段优先。字段 `f` 与导入的函数 `f`
+             * 本文件 import）；命中**来自全局作用域**（`s->global`：本 namespace 成员 / import / 文件
+             * 局部声明），而当前类有**同名**字段 ⇒ 字段优先；字段 `f` 与导入的函数 `f`
              * 撞名时，裸 `f` 会静默取到**函数地址**（exit 224）而非字段的 5
              * 局部变量 / 形参优先 —— 它们位于块作用域，命中**不代表**全局符号（见下方 from_global） */
             int from_global = (s->global && sym && find_sym(s->global, id->name) == sym);
@@ -7762,7 +7764,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             switch (b->op) {
                 case OP_AND: case OP_OR:
                     /* 文档 03-…3.5.3：`&&` `||` 的**操作数须为 `bool`**（与
-                     * `if`/`while`/`for`/`?:` 条件的严格检查一致）。只返回 bool、不查操作数时
+                     * `if`/`while`/`for`/`?:` 条件的严格检查一致）；只返回 bool、不查操作数时
                      * `1 && true` 静默按 C 式真值求值（编译通过且运行期 exit 7） */
                     if (!is_bool_type(l)) sema_err(s, b->l->loc, "logical operand must be bool");
                     if (!is_bool_type(r)) sema_err(s, b->r->loc, "logical operand must be bool");
@@ -7801,7 +7803,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     return mk_primary("bool");   /* 比较：混合有符号/无符号按 C 语义（文档 675 行） */
                 default: break;
             }
-            /* 裸指针算术（规范 3.3 C 语义）：`p ± n` / `n + p` → 同型指针（码生按元素宽度缩放）；
+            /* 裸指针算术（规范 3.3 C 语义）：`p ± n` / `n + p` → 同型指针（码生按元素宽度缩放）
              * `p - q` → 元素个数差（ssize） */
             {
                 /* 数组参与指针算术即「退化为元素首地址」（C 语义） */
@@ -7844,7 +7846,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     }
                 }
             }
-            /* 整数除/模的常量零：运行期会触发 SIGFPE（浮点除零得 inf，不报）；
+            /* 整数除/模的常量零：运行期会触发 SIGFPE（浮点除零得 inf，不报）
              * 以及 INT_MIN / -1（x86 idiv 同样陷阱） */
             if ((b->op == OP_SLASH || b->op == OP_PERCENT) &&
                 is_numeric_type(l) && is_numeric_type(r) &&
@@ -7906,7 +7908,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                              ((struct mc_ident *)u->operand)->name);
                     return NULL;
                 }
-                /* 规范第 3.3 节：`&x` 对**普通类型（类实例）**是 Rust 借用 → `T&`；
+                /* 规范第 3.3 节：`&x` 对**普通类型（类实例）**是 Rust 借用 → `T&`
                  * 对**基础类型/指针/数组**是 C 取地址 → `T*`（一律产生 `T&` 时，
                  * `s32* p = &x;` 报类型不匹配，裸指针语法不可用） */
                 struct mc_type *bt = ref_target(t);
@@ -7948,7 +7950,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                     sema_err(s, n->loc, "cannot apply '~' to floating-point type '%s' (requires an integer)",
                              type_str(t));
             }
-            /* 一元 `-`/`+` 同样要求数值操作数。没有这条检查时：`-b`（b 是类实例）不仅通过
+            /* 一元 `-`/`+` 同样要求数值操作数；没有这条检查时：`-b`（b 是类实例）不仅通过
              * `--check` 的数值性判断，还一路编成 ELF —— 静默错码；`~`、`++`/`--` 都有这条检查 */
             if (u->op == OP_MINUS || u->op == OP_PLUS) {
                 if (!is_numeric_type(t))
@@ -7990,7 +7992,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (a->l->kind == MCN_IDENT) {
                 struct mc_sym *ls0 = find_sym(s->cur, ((struct mc_ident *)a->l)->name);
                 /* 把**未初始化**的引用变量首次赋值是「绑定引用」（合法，
-                 * 既有回归 own_call_ret_own 就依赖 `Pt& keep; ... keep = &p;`）；
+                 * 既有回归 own_call_ret_own 就依赖 `Pt& keep; ... keep = &p;`）
                  * 只有对**已绑定**的引用赋值才是「通过引用赋值」 */
                 if (ls0 && ls0->kind == SYM_VAR && ls0->type && ls0->type->tkind == MT_REF &&
                     ls0->state != VS_UNINIT)
@@ -8027,7 +8029,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             if (!l || !r) return NULL;
             if (!type_compatible(s, l, r)) {
                 /* 指针复合赋值：`p += n` / `p -= n` 未支持（裸指针算术只支持表达式
-                 * 形式 `p + n`）。落到通用「cannot assign 's32' to 's32*'」
+                 * 形式 `p + n`）；落到通用「cannot assign 's32' to 's32*'」
                  * 对用户是误导（看起来像类型写错）；这里给可操作写法 */
                 if ((a->op == OP_ADD_ASSIGN || a->op == OP_SUB_ASSIGN) &&
                     l->tkind == MT_PTR && r->tkind == MT_PRIMARY && is_integer_name(r->name))
@@ -8070,7 +8072,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             }
             /* 赋值目标被整体替换 ⇒ 右值求值/移动记账期间记录的**目标子树内**路径
              * 随之失效（典型：链表遍历 `cur = cur.next;` —— 右值移动 cur.next、
-             * 随后 cur 指向新对象）。在 move_place 之后清；路径又登记回来 */
+             * 随后 cur 指向新对象）；在 move_place 之后清；路径又登记回来 */
             {
                 char lpath[256];
                 if (place_path(a->l, lpath, sizeof lpath)) clear_moved_subtree(s, lpath);
@@ -8080,7 +8082,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_CALL: return check_call(s, (struct mc_call *)n);
         case MCN_MEMBER: {
             struct mc_memberx *m = (struct mc_memberx *)n;
-            /* `Color.Red` / `ns::Color.Red`：成员访问的对象是**枚举类名**而不是值（规范 7.4） */
+            /* `Color.Red` / `ns::Color.Red`：成员访问的对象为**枚举类名**，非值（规范 7.4） */
             {
                 struct mc_class *ec2 = enum_prefix_class(s, m->obj);
                 if (ec2) {
@@ -8178,7 +8180,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                              qns ? qns : "?", m->name, nv ? vis_hint(s, m->name) : "");
                 return NULL;
             }
-            /* 类名不是值（枚举常量由 `ns::Color.Red` 的成员分支处理；类名的其它用法无意义） */
+            /* 类名非值（枚举常量由 `ns::Color.Red` 的成员分支处理；类名的其它用法无意义） */
             if (sym->kind == SYM_CLASS) {
                 sema_err(s, n->loc, "'%s::%s' is not a value", qns, m->name);
                 return NULL;
@@ -8216,7 +8218,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             }
             check_place_read(s, n, n->loc);   /* 该元素已被 move 出 → 报错 */
             /* 拥有类元素数组：元素槽由码生清零（未赋值槽为 0）⇒ 读未写元素会 nil 解引用
-             * （exit 139）。字面量下标用位图精确判定；非字面量下标只在
+             * （exit 139）；字面量下标用位图精确判定；非字面量下标只在
              * 「尚无任何元素被写」时报警（保守策略，合法用法不误报） */
             if (x->obj && x->obj->kind == MCN_IDENT) {
                 struct mc_sym *bs = find_sym(s->cur, ((struct mc_ident *)x->obj)->name);
@@ -8303,10 +8305,10 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                 for (struct mc_node *a = x->args; a; a = a->next) check_expr(s, a);
             }
             /* `new T[]{...}` 数组字面量：
-             *  ① elems 逐项按**元素类型**检查（整数字面量可隐式收窄，与变量初始化一致）；
-             *  ② 多元素时要求各元素类型兼容；
+             *  ① elems 逐项按**元素类型**检查（整数字面量可隐式收窄，与变量初始化一致）
+             *  ② 多元素时要求各元素类型兼容
              *  ③ `MCN_FILL` 升序填充段只允许整数类元素类型，且两侧是常量整数、
-             *     左 < 右（无法推出填充个数 → 报可操作错误）；
+             *     左 < 右（无法推出填充个数 → 报可操作错误）
              *  ④ 空字面量 `new T[]{}` 合法（等价 `new T[0]`） */
             if (t && t->tkind == MT_ARRAY && x->lit) {
                 struct mc_type *elem = t->elem;
@@ -8326,7 +8328,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
                         check_const_fits(s, elem, a, "array literal element");
                         /* 拥有类元素的字面量由数组持有元素所有权
                          * 元素是**拥有类值**（place / new / 调用 / 转换临时量）时按值移入数组：
-                         * place 元素 move_place（源失效），临时量所有权直接归数组；
+                         * place 元素 move_place（源失效），临时量所有权直接归数组
                          * 借用视图（如 `char[] → String` 的 char[] 源）不移动 —— 转换会复制内容 */
                         if (is_owning_type(s, elem) && is_owning_type(s, et))
                             move_place(s, a);
@@ -8410,7 +8412,7 @@ static struct mc_type *check_expr_inner(struct mc_sema *s, struct mc_node *n)
             resolve_type(s, c->type);
             struct mc_type *src = check_expr(s, c->operand);
             /* 指针/类表示上的显式转换（规范 §3.8）：类/接口/数组/指针/引用之间按“地址”解释，
-             * 只拒绝明显无意义的标量 → 指针/类（空指针 null 除外）。不做运行期类型检查
+             * 只拒绝明显无意义的标量 → 指针/类（空指针 null 除外）；不做运行期类型检查
              * （向下转换/无关类之间的转换由调用方保证，见 docs/02） */
             int dst_ptrlike = c->type && (c->type->tkind == MT_PTR || c->type->tkind == MT_REF ||
                                           c->type->tkind == MT_ARRAY);
@@ -8486,7 +8488,7 @@ static void check_stmt_list(struct mc_sema *s, struct mc_node *stmts)
 
 /* ---------- 循环内移动守卫 ----------
  * Rust 语义：在循环体内移动一个**外部声明**的拥有值、且到体结束时没有重新
- * 初始化 ⇒ 下一次迭代会使用已移动的值。只在「体检查一次」的线性流程里
+ * 初始化 ⇒ 下一次迭代会使用已移动的值；只在「体检查一次」的线性流程里
  * 检查时循环回边不可见 ⇒ `while (…) { Foo g = f; }` 静默通过，运行期第二轮
  * 命中被清空的槽位 ⇒ SIGSEGV（exit 139）
  * 这里在进入体前快照「外部可见且未移动的变量」，体检查完再看谁变成了 MOVED
@@ -8516,7 +8518,7 @@ static int iter_target_name(const struct mc_node *n, const char *name)
     return 0;
 }
 
-/* `v.f` / `v[i]` / `v.m()` 的**根**是不是目标变量 */
+/* `v.f` / `v[i]` / `v.m()` 的**根**是否为目标变量 */
 static int iter_root_is(const struct mc_node *n, const char *name)
 {
     while (n) {
@@ -8713,8 +8715,8 @@ static void loop_guard_check(struct mc_sema *s, const struct loop_move_guard *g,
                  y->name ? y->name : "?", what);
     }
     /* 字段/下标路径：`Holder h; while (…) { Box b = h.f; }` 同样会让第二轮读到
-     * 被清空的槽位（--obj 路径 exit 139）。只报**体内新增、且到体结束仍留在记账表**
-     * 的路径（重新赋值会 clear_moved_subtree ⇒ 合法重初始化不受影响）；
+     * 被清空的槽位（--obj 路径 exit 139）；只报**体内新增、且到体结束仍留在记账表**
+     * 的路径（重新赋值会 clear_moved_subtree ⇒ 合法重初始化不受影响）
      * 纯变量路径由上面的符号状态检查覆盖，这里跳过，与之不重复 */
     for (const struct mc_moved *m = s->moved; m; m = m->next) {
         int known = 0;
@@ -8742,7 +8744,7 @@ static void loop_guard_check(struct mc_sema *s, const struct loop_move_guard *g,
 
 /* ---------- switch case 的流敏感恢复 ----------
  * `case` 之间的移动状态**不共享**，除非前一个 case 会贯穿（没有 break/return/
- * throw）。`check_stmt_list` 线性检查所有 case 时，`case 1: { move f; break; }`
+ * throw）；`check_stmt_list` 线性检查所有 case 时，`case 1: { move f; break; }`
  * 之后的 `case 2: { use(f); }` 被误报「use of moved value」
  * 这里：每个 case 检查前快照符号状态 + 移动路径；case 体**确定终止**（递归看
  * 块/if 的最后语句）则恢复快照，贯穿则保留（后一个 case 能看到移动） */
@@ -8954,7 +8956,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
              * 引用类型 `T& r;` 也要求先绑定，故一并跟踪
              * 定长数组 `s32[4] a;`（无初始化式）**不放行**：放行后 sema 通过
              * 但生成的程序**段错误**（该类声明没有真实栈存储）⇒ 这条诊断同时挡住一个
-             * codegen 崩溃，保持拒绝。可用写法是 `s32[] a = new s32[4];` */
+             * codegen 崩溃，保持拒绝；可用写法是 `s32[] a = new s32[4];` */
             if (!v->init) sym->state = VS_UNINIT;
             if (v->init) {
                 struct mc_type *it = check_expr(s, v->init);
@@ -9017,7 +9019,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     move_place(s, v->init);
                     if (s->errors == before) {
                         /* 拥有类变量由「交出所有权」的来源初始化（变量不拥有其对象：
-                         * 既会与真正的拥有者重复析构，也无法再按值移出）。别名用引用 `T&` */
+                         * 既会与真正的拥有者重复析构，也无法再按值移出）；别名用引用 `T&` */
                         if (!expr_yields_ownership(s, v->init))
                             sema_err(s, v->init->loc,
                                      "cannot initialize '%s' from borrowed content: use a reference 'T&' instead",
@@ -9201,11 +9203,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     call->base.loc = f->col->loc;
                     /* 盖章**实际元素类型**：接口声明的 `iteration T` 里 T 是类型参数，按
                      * `implements I<s32>` 的实参替换成 s32；按 8 字节读 4 字节数组
-                     * （读出 0x800000007）。替换走 iface_subst_type（与接口方法签名同源） */
+                     * （读出 0x800000007）；替换走 iface_subst_type（与接口方法签名同源） */
                     if (ct && ct->tkind == MT_ARRAY && ct->elem) call->iter_elem = ct->elem;
                     else if (iter->type) call->iter_elem = iter->type;
                     /* 元素类型若仍是**类型参数**，按实参替换成具体类型（元素宽度按 8 字节算，
-                     * 遍历 s32[] 会读到 0x800000007 这类垃圾）。实参来源有三种：
+                     * 遍历 s32[] 会读到 0x800000007 这类垃圾）；实参来源有三种：
                      *   ① 集合静态类型自带（`Iterable<s32> it` / `Iterable<s32>& it`）
                      *   ② implements 项（`class Bag implements Iterable<s32>`）
                      *   ③ 无需替换（非泛型） */
@@ -9225,8 +9227,8 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     /* 元素类型以 iteration 声明为准（实现体返回 T[]，sema 已校验一致） */
                     struct mc_type *declared = iter->type;
                     ct = check_expr(s, f->col);
-                    /* 元素类型以 iteration 声明为准。泛型接口的 `iteration T` 里 T 是**类型参数**
-                     * （声明在接口上），与实现类实际返回的 `s32[]` 不可直接比 ⇒ 只有「声明方不是
+                    /* 元素类型以 iteration 声明为准；泛型接口的 `iteration T` 里 T 是**类型参数**
+                     * （声明在接口上），与实现类实际返回的 `s32[]` 不可直接比 ⇒ 只有「声明方非
                      * 泛型类型参数」时才比对（类型参数的具体化由实现类的 override 保证） */
                     int declared_is_param = declared && declared->tkind == MT_PRIMARY && declared->name &&
                         is_type_param_of_any(cc, declared->name);
@@ -9246,12 +9248,12 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             } else if (ct && ct->elem && f->var && f->var->kind == MCN_VAR_DECL) {
                 /* 元素变量类型与数组元素类型**一致**：完全不校验时，
                  * `foreach (s64 v in s32[])` 会按 8 字节读 4 字节元素 ⇒ 静默越界读数
-                 * （[1,2] 读成 8589934593 之类的垃圾）。不做隐式转换 ——
+                 * （[1,2] 读成 8589934593 之类的垃圾）；不做隐式转换 ——
                  * 更宽类型在循环体内显式转换 */
                 struct mc_vardecl *v = (struct mc_vardecl *)f->var;
                 /* 允许**无需显式转换**的数值转换（整型加宽、整数→浮点、f32↔f64，
                  * 与 docs/02 §7 的隐式转换规则一致；码生按元素宽度正确转换 ✓，
-                 * 既有夹具 `float_conv_elem` 就依赖 f32[] → f64 变量 ✓）；
+                 * 既有夹具 `float_conv_elem` 就依赖 f32[] → f64 变量 ✓）
                  * 但拒绝其它不匹配（如类元素 → 标量变量、浮点元素 → 整型变量），
                  * 这类情况元素值的解释方式无定义 */
                 if (v->type && !type_eq(v->type, ct->elem)) {
@@ -9403,7 +9405,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
             s->in_switch++;
             struct case_accum *acc = (struct case_accum *)calloc(1, sizeof *acc);
             /* 确定赋值：switch 之后的变量已初始化，当且仅当有 `default`
-             * 且**每个 case 体**在落地/退出前都赋值（break/return/throw 均视为正常出口；
+             * 且**每个 case 体**在落地/退出前都赋值（break/return/throw 均视为正常出口
              * 贯穿到下一 case 后再赋值按保守策略不算——报错只会偏保守） */
             struct uninit_guard ug;
             uninit_guard_begin(s->cur, &ug);
@@ -9640,7 +9642,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         }
         case MCN_CONSTRUCT: {
             /* `construct v1, v2, v3;` 是 `from` 体专用简写（规范 7.4）：
-             * 只允许出现在 `from` 体里。普通函数里的「本类」返回语义不成立，
+             * 只允许出现在 `from` 体里；普通函数里的「本类」返回语义不成立，
              * 不报错时 codegen 无从解析该节点 ⇒ 运行期段错误
              * （方法体内 `construct` 且返回值被使用 ⇒ segfault） */
             struct mc_construct *c = (struct mc_construct *)n;
@@ -9649,7 +9651,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                          "construct is only allowed inside a 'from' body (规范 7.4: "
                          "`construct v1, v2, v3;` is shorthand for `return new <this class>(v1, v2, v3);`)");
             /* 解析本类构造器并盖章（mc_construct.resolved_ctor）
-             * 多候选时按实参静态类型选（此时实参已求值一次）；单候选直接盖章；
+             * 多候选时按实参静态类型选（此时实参已求值一次）；单候选直接盖章
              * 类未声明构造器 = 隐式无参（保持 NULL） */
             int ctor_args_evaluated = 0;
             if (s->cur_class) {
@@ -9663,7 +9665,11 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
                     ctor_args_evaluated = ch.args_evaluated;
                 } else if (ndecl == 1) {
                     for (const struct mc_node *mm = s->cur_class->members; mm; mm = mm->next)
-                        if (mm->kind == MCN_CONSTRUCTOR) { c->resolved_ctor = mm; break; }
+                        if (mm->kind == MCN_CONSTRUCTOR) {
+                            c->resolved_ctor = mm;
+                            ((struct mc_member *)mm)->used = 1;   /* --gc：construct 调用构造器 */
+                            break;
+                        }
                 }
             }
             for (struct mc_node *a = c->args; a; a = a->next) {
@@ -9681,7 +9687,7 @@ static void check_stmt_inner(struct mc_sema *s, struct mc_node *n)
         case MCN_EXPR_STMT: {
             struct mc_stmtexpr *e = (struct mc_stmtexpr *)n;
             /* --warnings：**没有副作用**的表达式语句（`x + 1;` / `flag;` / `a.b;`）几乎总是笔误
-             * （想写赋值/调用却漏了）。调用/new/赋值/自增自减视为有副作用，不告警 */
+             * （想写赋值/调用却漏了）；调用/new/赋值/自增自减视为有副作用，不告警 */
             if (g_warnings && e->expr) {
                 int no_effect = 0;
                 switch (e->expr->kind) {
@@ -9868,7 +9874,7 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
     resolve_type(s, ret);
     const char *pn = g_cur_fn_name, *pf = g_cur_fn_file;
     mc_src_loc pl = g_cur_fn_loc;
-    /* 单态化实例的调用边用**声明名**（pick 而不是 pick$s32）：--gc 的名字级保留集合
+    /* 单态化实例的调用边用**声明名**（pick，非 pick$s32）：--gc 的名字级保留集合
      * 收的是类的成员名，实例名带 $实参 后缀匹配不上，实例体里的调用会被当死代码裁掉 */
     g_cur_fn_name = (s->inst_caller_name && s->inst_caller_name[0]) ? s->inst_caller_name
                   : (m->name && m->name[0]) ? m->name
@@ -9886,7 +9892,7 @@ static void check_func(struct mc_sema *s, struct mc_member *m)
 }
 
 /* 两个类型参数表拼接为只读链（浅拷贝节点）：泛型方法的约束/名字解析要同时看到
- * 类参数与自身参数。used 标记写在拷贝上（不对 --warnings 的类参数计数造成影响） */
+ * 类参数与自身参数；used 标记写在拷贝上（不对 --warnings 的类参数计数造成影响） */
 static struct mc_node *param_chain_join(const struct mc_node *a, const struct mc_node *b)
 {
     struct mc_node *head = NULL, **tail = &head;
@@ -10150,10 +10156,10 @@ static void compute_class_sigs(struct mc_sema *s, struct mc_class *c)
 
 /* 全量签名预扫描（设计 §10.1）：check_top 按输入顺序逐类检查，而抽象实现/覆写/final/
  * 接口契约这些**跨类**判定需要祖先成员的 sig_text —— 子类先于祖先时祖先 sig 还是 NULL，
- * 当成通配则检查被绕过（顺序不同结果不同）。这里在 check_top 之前把所有本地类的
+ * 当成通配则检查被绕过（顺序不同结果不同）；这里在 check_top 之前把所有本地类的
  * sig_text 算好：
- *  - 每个类按**自己的** base.src_file 切 unit ctx（可见性按声明文件解析）；
- *  - 祖先先于子类（父类还没算完就等下一趟）；父链成环/父类未解析时直接算，不动点终止；
+ *  - 每个类按**自己的** base.src_file 切 unit ctx（可见性按声明文件解析）
+ *  - 祖先先于子类（父类还没算完就等下一趟）；父链成环/父类未解析时直接算，不动点终止
  *  - 在注解展开之后调用（@Getter/@Setter 生成的方法也要有签名） */
 static void inherit_parent_sigs(struct mc_sema *s, struct mc_class *c);
 
@@ -10256,7 +10262,7 @@ static void check_signature_limits(struct mc_sema *s, struct mc_class *c)
     }
 }
 
-/* 成员声明检查：方法/构造器按 sig_text 允许重载；
+/* 成员声明检查：方法/构造器按 sig_text 允许重载
  * 字段、构造器、析构器、iteration、枚举常量与虚表槽仍须唯一
  * 注解生成的 getter/setter（expand_annotations 已先展开）与用户成员同等参与 */
 static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
@@ -10373,7 +10379,7 @@ static void check_member_uniqueness(struct mc_sema *s, struct mc_class *c)
 }
 
 /* ---------- 类检查 ---------- */
-/* 规范 7.10：`super(...)` 是**构造器**第一条语句（普通方法里 `super.m()` 不受此约束）；
+/* 规范 7.10：`super(...)` 是**构造器**第一条语句（普通方法里 `super.m()` 不受此约束）
  * 不写时隐式调用父类无参构造器；父类没有可访问的无参构造器时编译期报错
  * 在字段初始化式插入之前调用（见下方 check_class 里的合成处）；合成出的
  * `this.<字段> = <初值>;` 会被当作首句而误报 */
@@ -10390,6 +10396,7 @@ static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_me
         /* 隐式 super()：父类有**可访问的无参构造器**（父类未声明构造器 = 隐式无参）
          * 父类可重载，按 sig_text == "$0" 找那个无参构造器（未算过的就地按形参个数判） */
         int ndecl = 0, found = 0;
+        const struct mc_member *found_ctor = NULL;
         for (const struct mc_node *mm = pc->members; mm; mm = mm->next) {
             if (mm->kind != MCN_CONSTRUCTOR) continue;
             ndecl++;
@@ -10398,8 +10405,9 @@ static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_me
             int no_args;
             if (cm->sig_text) no_args = (strcmp(cm->sig_text, "$0") == 0);
             else no_args = (cm->params == NULL);
-            if (no_args) { found = 1; break; }
+            if (no_args) { found = 1; found_ctor = cm; break; }
         }
+        if (found_ctor) ((struct mc_member *)found_ctor)->used = 1;   /* 隐式 super() 调用父类构造器 */
         if (ndecl > 0 && !found)
             sema_err(s, ctor->base.loc,
                      "base class '%s' has no default (no-argument) constructor; call 'super(...)' explicitly",
@@ -10407,7 +10415,7 @@ static void check_ctor_super(struct mc_sema *s, struct mc_class *c, struct mc_me
     }
 }
 
-/* `this.<field> = …` 是否出现在语句链里（构造器对 final 字段的初始化检查用；
+/* `this.<field> = …` 是否出现在语句链里（构造器对 final 字段的初始化检查用
  * 保守判定：任意分支里出现一次就算已初始化——只抓「完全没写」这类真错误） */
 static int expr_assigns_this_field(const struct mc_node *e, const char *field)
 {
@@ -10474,10 +10482,10 @@ static int stmt_assigns_this_field(const struct mc_node *n, const char *field)
     return 0;
 }
 
-/* 字段初始化式 → 构造器体开头的 `this.<字段> = <初值>;` 语句链（规范未定义字段初始化式；
+/* 字段初始化式 → 构造器体开头的 `this.<字段> = <初值>;` 语句链（规范未定义字段初始化式
  * 「类至多一个构造器」时期整条链只建一份就插进唯一构造器）
  * 方法/构造器可重载后**每个构造器各需一份独立链** —— 共享同一条链会让前一个构造器的
- * `next` 被后一个覆盖，语句落到错误的构造器里。f->init 表达式节点可复用，语句节点重建 */
+ * `next` 被后一个覆盖，语句落到错误的构造器里；f->init 表达式节点可复用，语句节点重建 */
 static struct mc_node *build_field_init_stores(struct mc_class *c)
 {
     struct mc_node *stores = NULL, *stail = NULL;
@@ -10504,7 +10512,7 @@ static struct mc_node *build_field_init_stores(struct mc_class *c)
     return stores;
 }
 
-/* 父类实参是否满足父类类型参数的要求：具体类型走 type_arg_satisfies；
+/* 父类实参是否满足父类类型参数的要求：具体类型走 type_arg_satisfies
  * 当前上下文的类型参数 T 按其 require 列表判定（T require Derived 满足父类的 require Base） */
 static int parent_type_arg_ok(struct mc_sema *s, const struct mc_class *child,
                               const struct mc_type *at, const struct mc_type *bt)
@@ -10548,7 +10556,7 @@ static int params_types_equal(const struct mc_node *a, const struct mc_node *b)
 }
 
 /* 覆写父类方法时沿用父类的声明签名键：泛型父类 `Base<U>` 的 `set(U)` 与子类
- * `Child<T> extends Base<T>` 的 `set(T)` 在替换后类型相同，但声明里的类型参数名不同；
+ * `Child<T> extends Base<T>` 的 `set(T)` 在替换后类型相同，但声明里的类型参数名不同
  * 槽键/符号要跨父子对齐（与父类实例一致），子类方法采用父类声明的 sig_text */
 static void inherit_parent_sigs(struct mc_sema *s, struct mc_class *c)
 {
@@ -10598,7 +10606,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
     }
     /* **用户转换的唯一性**与析构签名：重复 `transform <T>` / `from <T>` 在
      * `--check` 阶段能过，到码生才因**重复符号**（`<类>___transform` / `<类>___from`）
-     * 失败；析构器带参数则被静默忽略。这里提前给出明确诊断 */
+     * 失败；析构器带参数则被静默忽略；这里提前给出明确诊断 */
     {
         struct { const struct mc_type *t; const struct mc_node *loc; } trans[64], frm[64];
         int nt = 0, nf = 0;
@@ -10700,8 +10708,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 sema_err(s, p2->loc, "duplicate type parameter '%s' in class '%s'",
                          ((struct mc_param *)p2)->name, c->name);
     /* `require A & B` 的要求检查 ——
-     * ① 要求是**名义**类型：类/接口/枚举/基础类型（指针/引用/数组、类型参数都非法）；
-     * ② 同一要求重复声明 → duplicate requirement；
+     * ① 要求是**名义**类型：类/接口/枚举/基础类型（指针/引用/数组、类型参数都非法）
+     * ② 同一要求重复声明 → duplicate requirement
      * ③ 每参数最多一个**非接口**要求（类/枚举/基础类型），接口不限
      * 诊断位置：`require`（parser 已把要求节点 loc 盖成 require 处），重复要求落在类型参数名上 */
     for (const struct mc_node *p = s->type_params; p; p = p->next) {
@@ -10882,15 +10890,15 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
              * 预登记进全局槽表，子类虚表因此与库兼容 —— 覆写占据同一槽、继承方法直接引用库的符号）
              * 子类的字段布局也取自元数据的绝对偏移（build_class_layout 复制外部基类字段） */
             if (pc->base.is_external && !(pdecl && pdecl->generics))
-                c->parent_resolved = pc;   /* 外部基类：确保 codegen 用解析结果而不是源码名 */
+                c->parent_resolved = pc;   /* 外部基类：确保 codegen 用解析结果，不用源码名 */
         }
         /* **继承链深度上限**：码生的布局/虚表/函数生成对父链是超线性的
          * （`--obj`：250 层 0.2s、500 层 1.2s、1000 层 8s、2000 层 60s ⇒
-         * 近立方），深到几百层后编译时间不可接受。512 足够宽裕 */
+         * 近立方），深到几百层后编译时间不可接受；512 足够宽裕 */
         {
             /* 继承成环（`class E extends E` / `A extends B, B extends A`）：按深度
              * 计数会把自环当成"513 层"⇒ 误导性诊断，且每层重复解析父类 ⇒
-             * 编译 10s 仍未结束（fuzz 2027 种子）。这里先查重，环立即报错 */
+             * 编译 10s 仍未结束（fuzz 2027 种子）；这里先查重，环立即报错 */
             struct mc_class *seen[516];
             int nseen = 0;
             int depth = 0;
@@ -10906,7 +10914,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                     /* 断开环：环上的父链是 **未定义** 的（sema 已经报错），而后续还有
                      * 十几处「沿 class_parent 走链」的分析（is_subclass / 虚表槽 /
                      * 字段布局…）都没做环保护 —— 不断开时死循环（互继承 5s 超时
-                     * 仍不结束）。把重复出现的那个类的父链置空即可让所有遍历终止 */
+                     * 仍不结束）；把重复出现的那个类的父链置空即可让所有遍历终止 */
                     w->parent_resolved = NULL;
                     w->parent = NULL;
                     break;
@@ -10928,7 +10936,7 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
         const char *in = ((struct mc_ident *)im)->name;
         struct mc_class *icls = class_of_iface_ref(s, im);
         if (icls) ((struct mc_ident *)im)->iface_resolved = icls;   /* 盖章：codegen 发接口虚表指针 */
-        /* 泛型接口 `implements I<s32>`：实参个数/类型是具体类型；
+        /* 泛型接口 `implements I<s32>`：实参个数/类型是具体类型
          * 泛型类内部用类型参数实现泛型接口暂不支持（需要把 implements 列表一并特化） */
         if (icls && icls->generics) {
             struct mc_ident *imi = (struct mc_ident *)im;
@@ -11044,8 +11052,14 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
             if (!stores) continue;
             struct mc_node *stail = stores;
             while (stail->next) stail = stail->next;
-            stail->next = ct->body;      /* 插到**该**构造器体开头 */
-            ct->body = stores;
+            /* 保留 MCN_BLOCK 包装：check_body 按块遍历语句链 */
+            if (ct->body && ct->body->kind == MCN_BLOCK) {
+                stail->next = ((struct mc_block *)ct->body)->body;
+                ((struct mc_block *)ct->body)->body = stores;
+            } else {
+                stail->next = ct->body;  /* 插到**该**构造器体开头 */
+                ct->body = stores;
+            }
         }
         if (!any_ctor) {
             struct mc_node *stores = build_field_init_stores(c);
@@ -11075,8 +11089,8 @@ static void check_class(struct mc_sema *s, struct mc_class *c)
                 if (mb->type && mb->type->tkind == MT_ARRAY && mb->type->elem && mb->type->elem->tkind == MT_ARRAY)
                     sema_err(s, mb->base.loc, "multidimensional arrays are not supported yet");
                 /* 规范 10.4：复制类型的字段只能是内建标量 / 其它 copy class / 裸指针
-                 * 拥有类字段会让两个副本共享同一对象（改动互相可见且不再释放）；
-                 * 数组字段的拷贝语义规范尚未定义。二者都直接报错 */
+                 * 拥有类字段会让两个副本共享同一对象（改动互相可见且不再释放）
+                 * 数组字段的拷贝语义规范尚未定义；二者都直接报错 */
                 if (c->is_copy && mb->type) {
                     if (mb->type->tkind == MT_ARRAY)
                         sema_err(s, mb->base.loc,
@@ -11440,7 +11454,7 @@ static const char *annot_param_typo_hint(struct mc_sema *s, const struct mc_anno
 
 /* 注解使用点的参数校验（规范 15.1.2）：命名实参匹配声明（含继承）的参数，
  * 参数类型相容；没有默认值的参数需要给出 */
-/* 继承链上「没有默认值的参数给值」：父注解（含跨库 `aext`）声明的参数同样适用；
+/* 继承链上「没有默认值的参数给值」：父注解（含跨库 `aext`）声明的参数同样适用
  * 子注解若声明同名参数（遮蔽），只需校验一次（annot_param 返回链上第一个） */
 static void annot_check_required(struct mc_sema *s, const struct mc_annot_decl *orig,
                                  const struct mc_annot_decl *cur, const struct mc_annot_use *au, int depth)
@@ -11471,7 +11485,7 @@ static void annot_check_required(struct mc_sema *s, const struct mc_annot_decl *
 static void check_annot_args(struct mc_sema *s, const struct mc_annot_decl *ad, const struct mc_annot_use *au)
 {
     /* 注解未声明任何参数却给了实参：本地零参数注解**静默忽略**（内置注解走另一分支会报 ——
-     * 同类漏检，特性 226）。这里补齐，文案与内置注解那条一致
+     * 同类漏检，特性 226）；这里补齐，文案与内置注解那条一致
      * **排除有父注解的情况**：`annotation Data2 extends Marked { }` 自身没有参数，
      * 但可以接收从父注解继承来的参数（特性 189）—— 只加 `!ad->params` 会把这个特性一起拒掉
      * （`test-lib-source` 的"父注解参数"断言会失败） */
@@ -11819,9 +11833,9 @@ static void check_ns_pkg(struct mc_sema *s)
 }
 
 /* 库单元检查（规范 15.4.1 + 作者决定）：
- *  - `library namespace X;` 声明的单元其 namespace 就是库的命名空间；
- *  - `library` 声明的单元**不应含 `main`**（库无入口）→ 报错；
- *  - 规范路径缺失时报错（导入方要靠它索引）；
+ *  - `library namespace X;` 声明的单元其 namespace 就是库的命名空间
+ *  - `library` 声明的单元**不应含 `main`**（库无入口）→ 报错
+ *  - 规范路径缺失时报错（导入方要靠它索引）
  *  - 无 `main` 且无 `library` 的单元按**隐式库**处理（规范 15.4.1「无 main 默认按 .lib 处理」），不算错误
  * 无 main 的单元在 `--elf`（可执行）模式下由 CLI 拒绝，见 main.c */
 static void check_library_units(struct mc_sema *s, const struct mc_node *root)
@@ -11880,7 +11894,7 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
                 struct mc_class *c = (struct mc_class *)it;
                 /* 类的身份是**限定符号名**（`mc_type.resolved` 把解析结果穿进类型，codegen 按
                  * 符号名查找）→ 与函数同规则：**不同 namespace 的同名类可以共存**
-                 * 仍冲突的两种情形：① 同一 (pkg, namespace) 内重名（发射符号相同）；
+                 * 仍冲突的两种情形：① 同一 (pkg, namespace) 内重名（发射符号相同）
                  * ② 两个**文件局部**类重名 —— 类名不做文件前缀（见 3.5n），符号名仍是源码名 */
                 struct mc_sym *sym = new_sym(SYM_CLASS, c->name);
                 sym->node = (struct mc_node *)c;
@@ -12026,11 +12040,11 @@ static void collect_top(struct mc_sema *s, const struct mc_node *root)
 
 /* ---------- 顶层函数重载 ----------
  * 声明侧：签名（sig_text）、重载集合的发射符号后缀、重复声明与入口检查
- * 顺序：在 collect_top 之后（类符号已注册、import 已定型）才能解析形参类型；
+ * 顺序：在 collect_top 之后（类符号已注册、import 已定型）才能解析形参类型
  * 且在 check_top 之前（调用点要用选择结果 resolved_decl / 符号） */
 
 
-/* 全部顶层函数的签名键（本地 + 预编译库导出）。形参类型解析是**静默**的：
+/* 全部顶层函数的签名键（本地 + 预编译库导出）；形参类型解析是**静默**的：
  * 正式的未知类型诊断仍由 check_top 的 check_func_body 报（同一条只出一次） */
 static void compute_function_sigs(struct mc_sema *s, const struct mc_node *root)
 {
@@ -12064,8 +12078,8 @@ static void compute_function_sigs(struct mc_sema *s, const struct mc_node *root)
     s->uctx = saved;
 }
 
-/* 重载集合的发射符号：**同一作用域内同名且签名不同**的函数多于一个时，symname = 基础符号 + sig；
- * 非重载函数符号完全不变（设计 §1）。main 不参与（保持裸名 main）
+/* 重载集合的发射符号：**同一作用域内同名且签名不同**的函数多于一个时，symname = 基础符号 + sig
+ * 非重载函数符号完全不变（设计 §1）；main 不参与（保持裸名 main）
  * 同时把后缀写回节点（codegen 的 fn 定义/元数据都用 m->symname） */
 static void finalize_function_symbols(struct mc_sema *s)
 {
@@ -12098,7 +12112,7 @@ static void finalize_function_symbols(struct mc_sema *s)
             if (!first_sig) first_sig = bs;
             else if (!sig_key_eq(bs, first_sig)) distinct = 1;
         }
-        if (total < 2 || !distinct || !a->symname) continue;   /* 不是重载集合：符号不变 */
+        if (total < 2 || !distinct || !a->symname) continue;   /* 非重载集合：符号不变 */
         size_t n = strlen(a->symname) + strlen(ma->sig_text) + 1;
         char *nn = (char *)malloc(n);
         if (!nn) continue;
@@ -12155,8 +12169,8 @@ static int generic_decl_same(const struct mc_member *a, const struct mc_member *
     }
 }
 
-/* 声明重复检查（设计 §2）：同作用域 + 同参数签名 = 重复；不同签名是重载；
- * main 不可重载（任何第二个 main 都报重复入口）。诊断落在**后一个**声明处 */
+/* 声明重复检查（设计 §2）：同作用域 + 同参数签名 = 重复；不同签名是重载
+ * main 不可重载（任何第二个 main 都报重复入口）；诊断落在**后一个**声明处 */
 static void check_function_declarations(struct mc_sema *s, const struct mc_node *root)
 {
     int n = 0;
@@ -12203,7 +12217,7 @@ static void check_function_declarations(struct mc_sema *s, const struct mc_node 
         k++;
     }
     /* 与**已加载库导出的函数**同作用域同名：重复定义（跨单元的同名重载集合无法协调符号后缀，
-     * 拒绝）。这条同时兜住「用依赖库重建同名导出」的循环依赖构造 */
+     * 拒绝）；这条同时兜住「用依赖库重建同名导出」的循环依赖构造 */
     for (int i = 0; i < k; i++) {
         if (!sy[i]->ns) continue;   /* 库只导出命名空间函数 */
         for (struct mc_sym *y = s->global->syms; y; y = y->next) {
@@ -12365,7 +12379,7 @@ static int const_global_eval_cast_ok(const struct mc_type *t)
 }
 
 /* 全局初值常量求值：整数/布尔/字符字面量、算术位运算、显式整数↔指针转换、
- * 对 final 标量全局常量的引用。失败返回 0（调用方报非恒定初值） */
+ * 对 final 标量全局常量的引用；失败返回 0（调用方报非恒定初值） */
 static int const_global_eval(struct mc_sema *s, struct mc_node *n, long long *out, int depth)
 {
     if (!n || depth > 64) return 0;
@@ -12775,7 +12789,7 @@ static void expand_annotations_all(struct mc_sema *s, const struct mc_node *root
                              "(char[] string or scalar), got '%s'",
                              pf->name, type_str(pf->type));
                 /* 默认值**完全不校验**时：`annotation A { s32 x = "str"; }` 能通过 ——
-                 * 省略实参时会用这个错误类型的默认值。这里按使用点同样的规则
+                 * 省略实参时会用这个错误类型的默认值；这里按使用点同样的规则
                  * （type_compatible）校验一次 */
                 if (pf->default_value && ok) {
                     struct mc_type *vt = check_expr(s, pf->default_value);

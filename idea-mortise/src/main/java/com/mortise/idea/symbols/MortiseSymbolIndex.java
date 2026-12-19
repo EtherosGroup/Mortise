@@ -269,7 +269,7 @@ public final class MortiseSymbolIndex implements Disposable {
 
     @Override
     public void dispose() {
-        /* 插件被动态卸载时设置服务可能已随类加载器一起不可用；卸载过程中不要再拉起来 */
+        /* 插件动态卸载时设置服务可能已随类加载器失效；卸载期间不重新拉起 */
         try {
             MortiseSettings settings = MortiseSettings.getInstance();
             if (settings != null) settings.removeListener(settingsListener);

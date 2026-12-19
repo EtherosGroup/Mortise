@@ -1,5 +1,5 @@
 /* iteration 上下文关键字：
- * 声明形态 \`iteration T;\`（接口纯声明）与 \`iteration T { ... }\`（类实现体）仍解析；
+ * 声明形态 \`iteration T;\`（接口纯声明）与 \`iteration T { ... }\`（类实现体）仍解析
  * 其它位置（字段名/方法名/形参/局部变量名/类名）是普通标识符 */
 interface Iterable {
     iteration s32;                          /* 接口里的纯声明 */

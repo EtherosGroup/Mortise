@@ -8,7 +8,7 @@
  *
  * IDT / GDT / TSS 布局常量按 Intel SDM 64 位模式（小端）：
  * IDT 门描述符 16 字节；IDTR / GDTR 10 字节；GDT 条目 8 字节；TSS 描述符 16 字节；TSS64 104 字节
- * 64 位模式下 lgdt / lidt 读取 10 字节，GDT / IDT 基址建议 8 字节对齐
+ * 64 位模式下 lgdt / lidt 读取 10 字节，GDT / IDT 基址 8 字节对齐
  * 纯函数助手只写调用方提供的 u8* 缓冲区，无全局状态、无隐式初始化，不构造全局 IDT / GDT / TSS
  * 助手对空指针与越界的 IST / RSP 索引返回 false 且不写缓冲区；字段偏移函数返回 -1 表示越界
  */

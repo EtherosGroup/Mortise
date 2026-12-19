@@ -12,7 +12,7 @@
  *  4. 重写：每个等价类取文件位置最靠前的块作代表体，其余块整块删除、只在代表体标签后追加若干
  *     **别名标签**（同址多标签；GNU as 与内置汇编器都支持，不引入 `.set`）
  *
- * 保守性（宁可少合并）：结尾不是 `ret`/`hlt`/`jmp` 的块（会落入下一块）以及它的**下一块**不合并
+ * 保守性（宁可少合并）：结尾非 `ret`/`hlt`/`jmp` 的块（会落入下一块）以及它的**下一块**不合并
  * （落空链位置会改变）；被其它块跨块引用 `.L` 局部标签的块不合并（删除后标签消失）
  * 库单元（`.lib`）与 `-g` 不走本 pass（见 codegen.c / main.c）
  */
@@ -71,7 +71,7 @@ static int is_ident_start(char c)
     return isalpha((unsigned char)c) || c == '_' || c == '$';
 }
 
-/* 寄存器 / 操作数关键字：不是符号引用，不参与归一化 */
+/* 寄存器 / 操作数关键字：非符号引用，不参与归一化 */
 static int is_reg_or_keyword(const char *t, int n)
 {
     static const char *const kw[] = {
@@ -123,7 +123,7 @@ static int line_label(const char *p, int n)
     return 1;
 }
 
-/* `.section <名>` 行：段名是否等于 want（如 ".text"） */
+/* `.section <名>` 行：段名是否为 want（如 ".text"） */
 static int line_section_is(const char *p, int n, const char *want)
 {
     static const char sec[] = ".section";
@@ -356,7 +356,7 @@ static void discover_blocks(struct icf *c)
     }
 }
 
-/* 块是否以终止指令结尾（不是 ⇒ 会落入下一块） */
+/* 块是否以终止指令结尾（非 ⇒ 会落入下一块） */
 static int blk_terminates(const struct icf *c, int bi)
 {
     const struct blk *b = &c->blk[bi];
@@ -364,7 +364,7 @@ static int blk_terminates(const struct icf *c, int bi)
         const char *p = c->lp[i];
         int n = c->ln[i];
         if (line_blank(p, n)) continue;
-        /* 注释行（含码生的保护标记）不是指令：结束标记跟在 ret 后不能把块判成落空 */
+        /* 注释行（含码生的保护标记）非指令：结束标记跟在 ret 后不能把块判成落空 */
         int k = 0;
         while (k < n && (p[k] == ' ' || p[k] == '	')) k++;
         if (k < n && p[k] == '#') continue;
@@ -440,7 +440,7 @@ static void build_key(const struct icf *c, const int *cls, int iter, int bi, str
     }
 }
 
-/* 给本轮所有块按 key 分配类编号；返回 1 = 与上一轮不同 */
+/* 给本次所有块按 key 分配类编号；返回 1 = 与上一次不同 */
 static int assign_classes(struct icf *c, const int *prev, int *cls, int iter)
 {
     int n = c->nblk;

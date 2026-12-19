@@ -1,8 +1,8 @@
 /* mortise.util.concurrent.thread —— Thread<T require Runnable> / ThreadStatus
  *
- * 覆盖：任务 move 进 Thread；start/join 枚举；重复 start → AlreadyStarted；
- * 未 start join → NotStarted；重复 join 幂等；take 拿回原类型；析构自动 join；
- * 16 个 Thread 同时启动（动态线程，不再受固定 4 槽限制）；
+ * 覆盖：任务 move 进 Thread；start/join 枚举；重复 start → AlreadyStarted
+ * 未 start join → NotStarted；重复 join 幂等；take 拿回原类型；析构自动 join
+ * 16 个 Thread 同时启动（动态线程，不再受固定 4 槽限制）
  * 任务含拥有类字段（String）时 take/析构不双释放（配合 test-stdlib-leaks）
  */
 package app;

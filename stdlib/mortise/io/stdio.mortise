@@ -1,8 +1,8 @@
 /*
  * mortise.io.stdio —— Linux 宿主的最简输出库
  *
- * 输出走编译器内建 `sys::out(data[, n])`（运行时 64 KiB 缓冲，满或 flush 时写）；输入走 `sys::read`；
- * 目前用于 `--elf` / `--emit` 在 Linux 宿主上的调试输出。Tenon 目标将由
+ * 输出走编译器内建 `sys::out(data[, n])`（运行时 64 KiB 缓冲，满或 flush 时写）；输入走 `sys::read`
+ * 目前用于 `--elf` / `--emit` 在 Linux 宿主上的调试输出；Tenon 目标将由
  * 「平台库 + 系统调用编号表」按规范 §8 / §15.4.6 提供，本文件届时替换实现即可
  *
  * 参数 `char[]` 是**借用视图**（不拥有），字符串字面量与 `new char[n]` 都可直接传
@@ -15,7 +15,7 @@ library namespace stdio;
 /* ---------- 输出：print / println 重载（合并） ----------
  *
  * 原来按类型分开的 printChar / printInt / printUInt / printF64 / printF32 /
- * printChars / printBool 等全部并入 print / println 的参数重载；
+ * printChars / printBool 等全部并入 print / println 的参数重载
  * 调用点按实参静态类型在编译期选定唯一目标
  * 十六进制是有别于「十进制按类型」的**格式**，保留显式名字 printHex / printlnHex
  */
@@ -203,7 +203,7 @@ public s32 readChar() {
     return one[0];
 }
 
-/* 读一行到 buf：去掉行尾换行，最多写入 buf 长度 - 1 字节并补 '\0'；
+/* 读一行到 buf：去掉行尾换行，最多写入 buf 长度 - 1 字节并补 '\0'
  * 返回写入长度；EOF（且没读到任何字节）返回 -1 */
 public s32 readLine(char[] buf) {
     s32 cap = 0;
@@ -224,8 +224,8 @@ public s32 readLine(char[] buf) {
     return i;
 }
 
-/* 读一个空白分隔的 token（跳过前导空白；到空白/EOF 结束），返回**新建堆数组**（长度 = token 长度；
- * 超过 4096 字节的 token 截断到 4096）。EOF 且无 token 时返回空数组
+/* 读一个空白分隔的 token（跳过前导空白；到空白/EOF 结束），返回**新建堆数组**（长度 = token 长度
+ * 超过 4096 字节的 token 截断到 4096）；EOF 且无 token 时返回空数组
  * 与 fmt.parseF64 / fmt.parseUInt64 等配合，可从 stdin 读浮点/无符号数等任意词 */
 public char[] readToken() {
     s32 c = readChar();

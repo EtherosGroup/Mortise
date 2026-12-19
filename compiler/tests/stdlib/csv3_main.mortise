@@ -53,7 +53,7 @@ s32 main() {
     if (!fieldIs(crlf, 0, 1, "c\r\nd")) return 14;
     if (!fieldIs(crlf, 1, 1, "y")) return 15;
 
-    /* 空引号字段；整行 `""` 是一个空字段的记录，不是空行 */
+    /* 空引号字段；整行 `""` 是一个空字段的记录，非空行 */
     char[] empty = "a,\"\",b\n\"\"\n";
     if (rowCount(empty) != 2) return 16;
     if (fieldCount(empty, 0) != 3) return 17;
@@ -66,7 +66,7 @@ s32 main() {
     if (fieldCount(q, 0) != 1) return 21;
     if (!fieldIs(q, 0, 0, "\"")) return 22;
 
-    /* 引号不是字段首字符时没有引号语义（RFC 4180 只在字段首字符识别引号） */
+    /* 引号非字段首字符时没有引号语义（RFC 4180 只在字段首字符识别引号） */
     char[] plain = " a\"b,c\n";
     if (fieldCount(plain, 0) != 2) return 23;
     if (!fieldIs(plain, 0, 0, " a\"b")) return 24;

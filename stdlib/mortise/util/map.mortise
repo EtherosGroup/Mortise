@@ -80,7 +80,7 @@ public class Map<K, V> {
 
     /* 键不存在时返回 def（V 按值返回，限标量/浮点） */
     /* 按键访问值的**引用**（不移动，可读可写；前置条件：键存在——先用 containsKey 判，
-     * 键不存在为未定义行为，需要判空用 `valuePtr`）。引用在映射变更后失效 */
+     * 键不存在为未定义行为，需要判空用 `valuePtr`）；引用在映射变更后失效 */
     public V& valueRef(K k) {
         return &this.values[this.indexOf(k)];
     }

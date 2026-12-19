@@ -56,7 +56,7 @@ s32 main() {
     char[] one = new char[1];
     if (formatIntBase(-1, 10, one) != -1) return 12;
 
-    /* 十进制 u64 全范围（只比较前 n 个字符：缓冲区本身长度不等于写入长度） */
+    /* 十进制 u64 全范围（只比较前 n 个字符：缓冲区本身长度不为写入长度） */
     if (!fmtIs(18446744073709551615, 10, "18446744073709551615")) return 13;
     if (!fmtIs(18446744073709551615, 16, "ffffffffffffffff")) return 14;
     return 0;

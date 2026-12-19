@@ -1,5 +1,5 @@
 /* 上下文关键字 move：
- * 只在 \`foreach (T x in move <place>)\` 的迭代源位置是关键字；
+ * 只在 \`foreach (T x in move <place>)\` 的迭代源位置是关键字
  * 其它位置（函数名/参数名/局部变量名/普通调用）保持普通标识符
  * --parse 必须在被消费的数组前打印 \`move\`，普通 foreach 不打印 */
 s32 move(s32 x) { return x + 1; }            /* move 作函数名 */

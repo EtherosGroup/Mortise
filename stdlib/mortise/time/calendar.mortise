@@ -139,7 +139,7 @@ private s32 put2(char[] out, s32 pos, s32 v) {
     return pos + 2;
 }
 
-/* "YYYY-MM-DDTHH:MM:SS"（19 字符；out 至少 19）。返回写入长度，越界返回 -1 */
+/* "YYYY-MM-DDTHH:MM:SS"（19 字符；out 至少 19）；返回写入长度，越界返回 -1 */
 public s32 formatIso(s64 unixSec, char[] out) {
     s32 cap = 0;
     foreach (char c in out) { cap = cap + 1; }
@@ -182,8 +182,8 @@ private s32 readDigits(char[] s, s32 pos, s32 n) {
     return v;
 }
 
-/* 解析 "YYYY-MM-DDTHH:MM:SS"（19 字符，允许末尾一个 'Z' 共 20 字符）为 Unix 时间戳（UTC）；
- * 格式/日期非法返回 -1。与 formatIso 互逆 */
+/* 解析 "YYYY-MM-DDTHH:MM:SS"（19 字符，允许末尾一个 'Z' 共 20 字符）为 Unix 时间戳（UTC）
+ * 格式/日期非法返回 -1；与 formatIso 互逆 */
 public s64 parseIso(char[] s) {
     s32 n = 0;
     foreach (char c in s) { n = n + 1; }

@@ -28,7 +28,7 @@ class Box implements Collection<s32> {
         return -1;
     }
     /* Collection extends Iterable ⇒ 必须提供 iteration
-     * 双返回值让 foreach 只遍历前 used 个，而不是整个缓冲区 */
+     * 双返回值让 foreach 只遍历前 used 个，非整个缓冲区 */
     override iteration s32 { return this.xs, this.used; }
 
     public bool eraseAt(ssize index) {

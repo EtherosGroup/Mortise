@@ -26,7 +26,7 @@ public bool equals(char[] a, char[] b) {
     return true;
 }
 
-/* 子串出现次数（**不重叠**；needle 为空返回 0）。补充 */
+/* 子串出现次数（**不重叠**；needle 为空返回 0）；补充 */
 public usize countSubstring(char[] s, char[] needle) {
     s32 n = length(s);
     s32 m = length(needle);

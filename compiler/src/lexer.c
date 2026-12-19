@@ -137,7 +137,7 @@ enum mc_token_kind mc_keyword_lookup(const char *name, size_t len)
         {"override", MTC_KW_OVERRIDE}, {"enum", MTC_KW_ENUM},
         {"annotation", MTC_KW_ANNOTATION},
         /* transform / from / move / iteration 是**上下文关键字**：只在语法形态明确的位置
-         * 由 parser 按文本识别，不进保留字表，可作普通标识符（变量/字段/方法/类名）。保留字共 44 个 */
+         * 由 parser 按文本识别，不进保留字表，可作普通标识符（变量/字段/方法/类名）；保留字共 44 个 */
         {"construct", MTC_KW_CONSTRUCT},
         {"new", MTC_KW_NEW}, {"self", MTC_KW_SELF},
         {"public", MTC_KW_PUBLIC}, {"private", MTC_KW_PRIVATE},
@@ -342,7 +342,7 @@ static mc_token lex_punct(mc_lexer *lx, mc_src_loc loc)
 
         case '*':
             if (c2 == '=') { lex_advance(lx); lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_MUL_ASSIGN, "*=", 2, loc); }
-            /* 单个 '*'。'**' 由 parser 按上下文组合：
+            /* 单个 '*'；'**' 由 parser 按上下文组合：
                - char** ：指针的指针 → '*','*'
                - import x.** ：通配符 → '.','*','*' */
             lex_advance(lx); return mk_token(lx, MTC_PUNCT, OP_STAR, "*", 1, loc);
@@ -498,7 +498,7 @@ static int lex_brace_ahead(mc_lexer *lx)
     return is;
 }
 
-/* 读取下一个 token（跳过空白/注释）。返回 token，调用者须 free 其 text */
+/* 读取下一个 token（跳过空白/注释）；返回 token，调用者须 free 其 text */
 mc_token mc_lex_next_token(mc_lexer *lx)
 {
     skip_ws_and_comments(lx);
@@ -516,16 +516,16 @@ mc_token mc_lex_next_token(mc_lexer *lx)
     else if (c == '\'') t = lex_char_literal(lx, loc);
     else if (c == '"') t = lex_string_literal(lx, loc);
     else t = lex_punct(lx, loc);
-    /* 识别 '#asm'：'#' 后紧跟标识符 asm（空白/注释不计）；
-     * 分号或无体成员结束修饰符待定状态，避免吞掉下一个声明的函数体 */
+    /* 识别 '#asm'：'#' 后紧跟标识符 asm（空白/注释不计）
+     * 修饰符待定状态在分号或无体成员处结束，不吞掉下一个声明的函数体 */
     if (t.kind == MTC_HASH) {
         lx->last_hash = 1;
     } else {
         if (lx->last_hash && t.kind == MTC_IDENT && t.text && strcmp(t.text, "asm") == 0)
             lx->asm_pending = 1;
         lx->last_hash = 0;
-        /* 内联 asm 上下文关键字：标识符 asm 后（空白/注释后）紧跟 '{' 才进入原始汇编体；
-         * asm(...) 调用、asm 变量/字段名后面不是 '{'，保持普通标识符 */
+        /* 内联 asm 上下文关键字：标识符 asm 后（空白/注释后）紧跟 '{' 才进入原始汇编体
+         * asm(...) 调用、asm 变量/字段名后面非 '{'，保持普通标识符 */
         if (t.kind == MTC_IDENT && t.text && strcmp(t.text, "asm") == 0 && lex_brace_ahead(lx)) {
             free(t.text);
             skip_ws_and_comments(lx);

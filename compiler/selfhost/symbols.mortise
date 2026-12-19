@@ -418,7 +418,7 @@ class Out {
         }
     }
 
-    /* printf("%g", v)：精度 6、去尾零、指数小于 -4 或大于等于 6 用科学计数法 */
+    /* printf("%g", v)：精度 6、去尾零、指数小于 -4 或大于为 6 用科学计数法 */
     public void numF64(f64 v) {
         if (v != v) {
             this.putLit("nan");

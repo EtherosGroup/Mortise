@@ -1,4 +1,4 @@
-/* 赋值目标是"不是一个可赋值位置"的表达式 */
+/* 赋值目标是"非一个可赋值位置"的表达式 */
 class Box { public s32 v; }
 Box make() { return new Box(); }
 s32 main() { make() = new Box(); return 0; }

@@ -1614,7 +1614,7 @@ function builtinOfQualified(ns, name) {
 }
 
 /* 行内提示：
- *  - keywordNames（initializationOptions.inlayHints.keywordNames）：关键字后显示中文名；
+ *  - keywordNames（initializationOptions.inlayHints.keywordNames）：关键字后显示中文名
  *  - parameterNames（inlayHints.parameterNames）：调用点每个实参前显示「形参名:」 */
 async function handleInlayHint(id, params) {
     if (!inlayKeywordNames && !inlayParamNames && !inlayReferenceCounts) return respond(id, []);
@@ -2151,7 +2151,7 @@ async function scanWorkspaceUnusedImports(preferFile) {
         }
         if (!/\bimport\b/.test(text)) continue;      /* 不含 import 的文件不必跑编译器 */
         scanned++;
-        /* 强制打开 --warnings（去掉用户参数里已有的同名项）；没有未使用 import 诊断可复用；
+        /* 强制打开 --warnings（去掉用户参数里已有的同名项）；没有未使用 import 诊断可复用
          * 其余参数（--stdlib / 工作区库源码）按当前文件算 —— 与诊断走同一条输入路径 */
         const extraArgs = ["--warnings", ...checkArgsFor(file, text).filter((a) => String(a) !== "--warnings")];
         let diagnostics = [];
@@ -2209,7 +2209,7 @@ async function workspaceUnusedImportAction(uri, diagnostics) {
 }
 
 /* 整理 import（`source.organizeImports`）：把文件头**连续的 import 行**按行文本排序并去重
- * 只处理纯粹的 import 段（段内不允许注释/其它语句；允许空行，整理后空行合并掉）；
+ * 只处理纯粹的 import 段（段内不允许注释/其它语句；允许空行，整理后空行合并掉）
  * 少于 2 条 import、或整理结果与当前完全一致时返回 null */
 function buildOrganizeImportsEdit(doc) {
     const lines = doc.text.split("\n");

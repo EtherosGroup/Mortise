@@ -1,6 +1,6 @@
 /* 成员级访问修饰符的**声明方**（规范 6.2）：本文件在 `package demo.lib` / `namespace util`，
  * 使用方在 `package app` → 只有 `public` 成员可见；`self`=同文件、`private`=同 namespace、
- * 无修饰符=同 package。类**内部**访问自己的成员不受限制（声明方与使用方同文件/同 ns） */
+ * 无修饰符=同 package；类**内部**访问自己的成员不受限制（声明方与使用方同文件/同 ns） */
 package demo.lib;
 namespace util;
 

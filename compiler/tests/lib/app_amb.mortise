@@ -1,5 +1,5 @@
 /* 消费方：只导入派生库，使用继承自**直接依赖**库的字段 b
- * 传递依赖里另有同名 Dup，不得因此判歧义。期望 exit 2 */
+ * 传递依赖里另有同名 Dup，不得因此判歧义；期望 exit 2 */
 package demo.lib;
 import demo.lib.ambK::*;
 

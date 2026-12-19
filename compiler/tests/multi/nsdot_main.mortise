@@ -1,5 +1,5 @@
 /* 点分 import 的两种含义：
- *   import demo.lib.util.Widget;  末段不是命名空间 → 导入**成员** Widget（非限定可用）
+ *   import demo.lib.util.Widget;  末段非命名空间 → 导入**成员** Widget（非限定可用）
  *   import demo.lib.util;         末段是命名空间   → 只引入**命名空间**（成员需限定 util::make） */
 package app;
 

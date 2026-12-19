@@ -1,8 +1,8 @@
 /*
  * mortise.data.ini —— INI 配置读取（实现扩展；规范未定义该库）
  *
- * 只读解析：支持 [section]、key = value、前后空白、空行、';' / '#' 行注释；
- * 全局键用空 section 访问。section/key 大小写敏感；重复键取第一次；不支持行内注释
+ * 只读解析：支持 [section]、key = value、前后空白、空行、';' / '#' 行注释
+ * 全局键用空 section 访问；section/key 大小写敏感；重复键取第一次；不支持行内注释
  * 返回值是新分配的 char[]（空值也返回空数组）；查找用 iniHas 区分"不存在"和"空值"
  */
 
@@ -250,7 +250,7 @@ private s32 putStr(char[] s, char[] out, s32 oi) {
 }
 
 /* 设置/替换 (section,key) 的值为 value，保留其余行；返回写入长度或 -1（缓冲不足）
- * 不存在时：section 存在则插到该 section 末尾（下一个 section 前）；追加 [section]；
+ * 不存在时：section 存在则插到该 section 末尾（下一个 section 前）；追加 [section]
  * 全局键插到第一个 section 之前 */
 public s32 iniSetInto(char[] data, char[] section, char[] key, char[] value, char[] out) {
     s32 n = len(data);

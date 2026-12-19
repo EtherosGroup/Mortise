@@ -1,4 +1,4 @@
-/* 两库继承链的**基库**：接口 + 实现类。`lib_derived_kid.mortise` 继承 Base 并覆写 m() */
+/* 两库继承链的**基库**：接口 + 实现类；`lib_derived_kid.mortise` 继承 Base 并覆写 m() */
 package demo.lib;
 library namespace libderived;
 

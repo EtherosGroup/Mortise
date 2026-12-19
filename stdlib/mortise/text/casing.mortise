@@ -2,7 +2,7 @@
  * mortise.text.case —— ASCII 标识符大小写转换（实现扩展；规范未定义该库）
  *
  * 分词规则：下划线/短横线/空白分隔；驼峰边界（小写/数字后接大写）也视为新词
- * 连续大写（如 HTTP）当同一个词，不做缩写拆分。输出均为新堆 char[]
+ * 连续大写（如 HTTP）当同一个词，不做缩写拆分；输出均为新堆 char[]
  */
 
 package mortise.text;
@@ -61,7 +61,7 @@ private s32 wordCount(char[] s) {
     return count;
 }
 
-private s32 outputLenCamel(char[] s) { return len(s); }   /* 分词只去掉分隔符，长度等于非分隔字符数 */
+private s32 outputLenCamel(char[] s) { return len(s); }   /* 分词只去掉分隔符，长度为非分隔字符数 */
 
 /* camel/pascal：去掉分隔符，按词拼接 */
 private char[] buildCamel(char[] s, bool pascal) {

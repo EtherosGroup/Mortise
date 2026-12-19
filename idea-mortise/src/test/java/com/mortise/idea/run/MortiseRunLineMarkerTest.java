@@ -32,7 +32,7 @@ public final class MortiseRunLineMarkerTest extends BasePlatformTestCase {
     }
 
     public void testMainUsedAsCallHasNoRunMarker() {
-        // 调用 main() 的地方不是入口声明，不出现运行标记
+        // 调用 main() 的地方非入口声明，不出现运行标记
         PsiFile file = myFixture.configureByText(MortiseFileType.INSTANCE,
                 "package demo;\n\ns32 entry() {\n    return main();\n}\n\ns32 main() {\n    return 0;\n}\n");
         List<PsiElement> mains = findIdentifiers(file, "main");

@@ -1,7 +1,7 @@
 # 内置汇编器 vs GNU as 的**编码一致性**用例（tests/tools/check-asm-encoding.py）
 # 每行一条指令；ET_REL 比较 .text 字节（重定位字段按窗口掩码）与 .text 重定位（偏移/类型/加数），
-# ET_EXEC 比较归一化反汇编的「助记符 + 操作数」（rip 位移归一）。
-# 重点覆盖历史上出过错的「位宽/立即数形式」组合与第一批通用扩展 / SSE packed 指令。
+# ET_EXEC 比较归一化反汇编的「助记符 + 操作数」（rip 位移归一）
+# 覆盖「位宽/立即数形式」组合与第一批通用扩展 / SSE packed 指令
 # `!` 前缀：已知分歧（内置汇编器不支持 mov [mem], imm64 —— GNU as 会合成
 # movabs+store；编译器从不生成该形式）。断言分歧仍存在，实现了就该更新这里。
 mov rax, 1
@@ -107,7 +107,7 @@ push -1
 pop rcx
 inc byte ptr [rax]
 dec byte ptr [rax]
-# 原子操作（第 916 轮）：`lock` 前缀与原子读改写指令
+# 原子操作：`lock` 前缀与原子读改写指令
 lock xadd qword ptr [rdi], rdx
 lock xadd dword ptr [rdi], edx
 lock xadd qword ptr [rsp], rax
@@ -121,17 +121,17 @@ lock xor qword ptr [rdi], rdx
 lock add qword ptr [rdi], rdx
 lock sub qword ptr [rdi], rdx
 mfence
-# `mov [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（第 920 轮修）
+# `mov [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（修）
 mov dword ptr [rip + __lk], 0
 mov qword ptr [rip + __lk], 0
-# 十六进制 / 二进制立即数（第 923 轮修：此前 strtoull(...,10) 只读到前导 0）
+# 十六进制 / 二进制立即数（修：此前 strtoull(...,10) 只读到前导 0）
 mov rdi, 0x10F00
 mov eax, 0xFF
 mov rsi, 0b1010
-# 基址+索引寻址的字节存取（第 925 轮：线程槽位表用）
+# 基址+索引寻址的字节存取（线程槽位表用）
 mov byte ptr [rcx + rax], 0
 movzx edx, byte ptr [rax + rcx]
-# `cmp/test/ALU/shift [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（第 993 轮修）
+# `cmp/test/ALU/shift [rip + sym], imm` 的 rip 相对偏移必须算上立即数字节（修）
 cmp qword ptr [rip + __lk], 0
 cmp dword ptr [rip + __lk], 0
 add dword ptr [rip + __lk], 5
@@ -600,7 +600,7 @@ addps xmm9, [r8 + r9*8 - 32]
 movnti [r12 + r13*4 + 8], r14
 pinsrd xmm8, [r12 + r13*4 + 8], 2
 
-# 立即数宽度与累加器短形式（编码对拍修复回归）
+# 立即数宽度与累加器短形式（编码对拍回归）
 mov ax, 300
 mov ax, 70000
 mov word ptr [rax], 70000

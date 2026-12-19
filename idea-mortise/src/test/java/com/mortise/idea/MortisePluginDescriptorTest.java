@@ -13,7 +13,7 @@ import java.util.Set;
 
 // plugin.xml 里声明的插件类必须都能从插件 classloader 加载
 //
-// 打包漏类、改类名忘改描述符、jar 损坏都会在这里暴露，而不是等 IDEA 启动时报 ClassNotFoundException
+// 打包漏类、改类名忘改描述符、jar 损坏都会在这里暴露，非等 IDEA 启动时报 ClassNotFoundException
 public final class MortisePluginDescriptorTest extends BasePlatformTestCase {
 
     public void testAllPluginClassesLoad() throws Exception {

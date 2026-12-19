@@ -10,7 +10,7 @@
  * 5  completion：行首请求 → 至少含 `class` 与 `s32`
  * 6  shutdown / exit → 进程以 0 退出
  *
- * 编译器二进制存在时，额外断言 didOpen 的语法错误诊断（source=mortisec）；
+ * 编译器二进制存在时，额外断言 didOpen 的语法错误诊断（source=mortisec）
  * 找不到 mortisec 时只要求本地 lint 诊断（不因此失败，记一条 SKIP）
  *
  * 用法：cd vscode-mortise && node tools/check-lsp.mjs
@@ -438,7 +438,7 @@ try {
         } else if (intHashMapItem.kind !== 7) {
             fail(`completion IntHashMap 的 kind 不是 Class（${intHashMapItem.kind}）`);
         }
-        /* IM 是驼峰缩写，不是字面前缀：服务端应与 IDEA 本地补全同样命中 IntHashMap */
+        /* IM 是驼峰缩写，非字面前缀：服务端应与 IDEA 本地补全同样命中 IntHashMap */
         client.notify("textDocument/didChange", {
             textDocument: { uri: stdCompUri, version: 3 },
             contentChanges: [{ text: ["package ws;", "", "s32 useStd() {", "    IM", "    return 0;", "}", ""].join("\n") }],
@@ -680,7 +680,7 @@ try {
     }
     notes.push("formatting OK（缩进规范化，字符串/注释花括号不影响）");
 
-    /* 数组字面量 `new T[]{...}` 按字面量处理，不拆行（：按代码块处理会产出语法错误） */
+    /* 数组字面量 `new T[]{...}` 按字面量处理，不拆行（按代码块处理会产出语法错误） */
     {
         const litPath = join(work, "fmt-arraylit.mortise");
         const litUri = uriFor(litPath);
@@ -1734,7 +1734,7 @@ try {
     }
     notes.push("documentSymbol 泛型类 detail OK（Box<T>）");
 
-    /* semanticTokens：泛型类型参数使用处应为 type（不是 variable） */
+    /* semanticTokens：泛型类型参数使用处应为 type（非 variable） */
     const stResp = await client.request("textDocument/semanticTokens/full", {
         textDocument: { uri: gpUri },
     });
@@ -2240,7 +2240,7 @@ try {
 
 
     /* 6c-0 库单元**拆在多个文件**里（同一个 `library namespace`，编译器允许 `--obj a b -o lib.o`）：
-     * 两个文件都要作为源码输入；用户看到的是"undefined function"（不是真错） */
+     * 两个文件都要作为源码输入；用户看到的是"undefined function"（非真错） */
     {
         const splitDir = join(work, "libsplit");
         mkdirSync(splitDir);
@@ -2262,7 +2262,7 @@ try {
     }
 
     /* 6c 诊断的 import 解析：工作区库单元作为**源码输入**、随附 stdlib 走 --stdlib 源码收录
-     * （：.lib 元数据缺泛型参数表、dep 行传递加载会产生假报错） */
+     * （.lib 元数据缺泛型参数表、dep 行传递加载会产生假报错） */
     const importPath = join(work, "importapp.mortise");
     const importUri = uriFor(importPath);
     const importText = ["package ws;", "import ws.mlib::*;", "s32 main() { return twice(2) == 4 ? 0 : 1; }", ""].join("\n");
@@ -2449,7 +2449,7 @@ try {
     }
     notes.push(`call hierarchy OK（incoming ${incoming.length}，outgoing ${outgoing.length}）`);
 
-    /* 引用计数：默认以**行内提示**显示在签名右侧（：从码镜头上方挪到右边）；
+    /* 引用计数：默认以**行内提示**显示在签名右侧（从码镜头上方挪到右边）
      * 关闭 `inlayHints.referenceCounts` 后才回退到代码镜头；两态都验 */
     const libText = readFileSync(join(work, "lib", "mathlib.mortise"), "utf8");
     client.notify("textDocument/didOpen", {

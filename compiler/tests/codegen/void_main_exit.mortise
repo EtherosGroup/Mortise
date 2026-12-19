@@ -1,4 +1,4 @@
-/* 入口点约定（docs/03 §3.3）：`main` 签名不做校验、`void main` 也接受；
+/* 入口点约定（docs/03 §3.3）：`main` 签名不做校验、`void main` 也接受
  * 但退出码必须是**确定值** —— 实现约定为 0（_start 在入口返回 void 时清零 eax）
  * 两条路径（--elf 与 --emit+gcc）都用同一条 `_start` 序列，故都应为 0 */
 package doc.cg;

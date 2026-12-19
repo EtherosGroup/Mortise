@@ -1,7 +1,7 @@
 /*
  * mortise.security.hash —— 常用非加密哈希（实现扩展；规范未定义该库）
  *
- * FNV-1a 32/64、djb2、splitmix64 终混。输入 char[] 按字节处理（UTF-8 字节序列可直接哈希）
+ * FNV-1a 32/64、djb2、splitmix64 终混；输入 char[] 按字节处理（UTF-8 字节序列可直接哈希）
  * 非密码学安全；用于哈希表/去重等场景
  */
 
@@ -72,7 +72,7 @@ public u64 mix64(u64 x) {
     return x;
 }
 
-/* CRC-32（IEEE 802.3，反射多项式 0xEDB88320）：校验和，不是非加密哈希的替代
+/* CRC-32（IEEE 802.3，反射多项式 0xEDB88320）：校验和，非非加密哈希的替代
  * `crc32Update` 支持分块累加：把上一次的返回值作为 `crc` 传入 */
 public u32 crc32Update(u32 crc, char[] s) {
     u64 c = ((u64)crc ^ 4294967295) & 4294967295;
@@ -114,7 +114,7 @@ public u32 adler32Update(u32 adler, char[] s) {
 public u32 adler32(char[] s) { return adler32Update(1, s); }
 
 /* ---- SHA-256（FIPS 180-4；输出 64 个小写十六进制字符） ----
- * 纯整数实现：u32 算术按 32 位回绕（语言保证）、旋转用移位组合；
+ * 纯整数实现：u32 算术按 32 位回绕（语言保证）、旋转用移位组合
  * 消息按 64 字节块处理，末尾单独拼 1~2 个 padding 块（不复制整个消息） */
 
 private u32 rotr32(u32 x, s32 n) {

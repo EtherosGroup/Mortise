@@ -87,7 +87,7 @@ private s32 computeRaw(char[] key, char[] message, char[] out) {
     return sha256Raw(outerData, out);
 }
 
-/* key/message 按字节串处理（char 取低 8 位）；out 至少 64 字符。返回 64 或 -1 */
+/* key/message 按字节串处理（char 取低 8 位）；out 至少 64 字符；返回 64 或 -1 */
 public s32 hmacSha256(char[] key, char[] message, char[] out) {
     if (cap(out) < 64) return -1;
     char[] raw = new char[32];

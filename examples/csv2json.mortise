@@ -48,7 +48,7 @@ s32 main(char** argv) {
         println("[]");
         return 0;
     }
-    /* 增量扫描 + 每行一次写出：fieldAt 每次都要从串首数行，逐字段调用是 O(n²)；
+    /* 增量扫描 + 每行一次写出：fieldAt 每次都要从串首数行，逐字段调用是 O(n²)
      * print 是每次一个 write 系统调用，逐字段写同理 */
     s32 n = length(data);
     s32 headerEnd = rowEndAt(data, 0, n);

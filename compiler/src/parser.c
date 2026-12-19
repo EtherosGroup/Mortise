@@ -18,7 +18,7 @@ static unsigned g_cur_line, g_cur_col;
 static void set_err(const char *m) {
     /* **首个错误优先**：`set_err` 是覆盖写，而解析错误会**级联**，
      * 后面的 expected punctuation 常把**根因**盖掉
-     * 根因优先，后来的错误不再覆盖。`docs/` 里**逐字引用编译器输出**的引文随之再生 */
+     * 根因优先，后来的错误不再覆盖；`docs/` 里**逐字引用编译器输出**的引文随之再生 */
     if (g_err) return;
     g_err = 1;
     snprintf(g_errbuf, sizeof g_errbuf, "%s (line %u col %u)", m,
@@ -132,7 +132,7 @@ static void adv(struct mc_parser *p) { if (p->idx < p->ntok) p->idx++; }
 
 /* ---------- 上下文关键字试探 ----------
  * transform / from / move / iteration 不进保留字表：解析器在**语法形态明确的位置**按文本识别，
- * 其余位置当普通标识符。试探失败要完整回滚（token 位置 + 首个错误状态）：
+ * 其余位置当普通标识符；试探失败要完整回滚（token 位置 + 首个错误状态）：
  * 不回滚时「方法返回类型恰好叫 transform」这类合法代码被误报解析错误 */
 struct parse_ckpt { int idx; int err; char msg[256]; };
 static void ckpt_save(struct mc_parser *p, struct parse_ckpt *c)
@@ -549,9 +549,9 @@ static struct mc_node *parse_expr_list(struct mc_parser *p)
     return head;
 }
 
-/* `new T[]{...}` 的元素列表。规则：
- *   - 空槽（两个逗号相邻，如 `{1,,9}`）产生一个 MCN_FILL 标记节点，表示升序填充段；
- *   - 空字面量 `new T[]{}` 也允许（得到空数组，等价 `new T[0]`）；
+/* `new T[]{...}` 的元素列表；规则：
+ *   - 空槽（两个逗号相邻，如 `{1,,9}`）产生一个 MCN_FILL 标记节点，表示升序填充段
+ *   - 空字面量 `new T[]{}` 也允许（得到空数组，等价 `new T[0]`）
  *   - 末尾允许一个多余逗号（`{1,2,}`）
  * 元素本身是普通表达式；类型与合法性在 sema 判定（要按元素类型限制填充段） */
 static struct mc_node *parse_array_lit_elems(struct mc_parser *p)
@@ -910,7 +910,7 @@ static struct mc_node *parse_member(struct mc_parser *p, const char *className)
     /* iteration（上下文关键字）：`iteration T { ... }` 实现体；`iteration T;` 纯声明
      * `type` 是**元素类型** T，实现体必须 return T[]；一个类最多一个（均由 sema 校验）
      * 形态不符则回滚 —— iteration 可作返回类型/字段名/方法名/类名
-     * 无体声明只在**没有访问修饰符前缀**时识别：`self iteration f;`（类型名为 iteration 的字段）不是声明
+     * 无体声明只在**没有访问修饰符前缀**时识别：`self iteration f;`（类型名为 iteration 的字段）非声明
      * 只有 iteration 允许在接口里无体声明（transform/from 仍要求方法体） */
     if (tok_is(p, 0, "iteration")) {
         struct parse_ckpt ck;
@@ -1227,7 +1227,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
         } while (pcur(p, 0, OP_COMMA) && (adv(p), 1));
         c->implements = ihead;
         /* **报错即止**：`set_err` 是覆盖写，继续解析时后续的 `expected punctuation` 会盖掉
-         * 本条规范引文。主驱动见到错误标志即中止编译，半成品节点不会被使用 */
+         * 本条规范引文；主驱动见到错误标志即中止编译，半成品节点不会被使用 */
         if (ckind == MCK_INTERFACE) {
             set_err("interface cannot use 'implements' (规范 7.2: use 'extends <父接口>')");
             return (struct mc_node *)c;
@@ -1247,7 +1247,7 @@ static struct mc_node *parse_class(struct mc_parser *p, enum mc_access access,
             int is_const = 0;
             if (cn && cn->kind == MTC_IDENT) {
                 const mc_token *nx = ptok(p, 1);
-                /* 与枚举同名者一律是**构造器声明**，不是常量 */
+                /* 与枚举同名者一律是**构造器声明**，非常量 */
                 int same_name = c->name && cn->text && strcmp(cn->text, c->name) == 0;
                 if (!same_name && nx && (pcur(p, 1, OP_ASSIGN) || pcur(p, 1, OP_LPAREN) ||
                                          pcur(p, 1, OP_COMMA) || pcur(p, 1, OP_RBRACE) ||
@@ -1413,7 +1413,7 @@ static struct mc_node *parse_foreach(struct mc_parser *p)
     else v->name_loc = loc;
     n->var = (struct mc_node *)v;
     if (tok_is(p, 0, "in")) adv(p);
-    /* `move` 是上下文关键字：只有后面紧跟一个 place 起点、且不是函数调用 `move(...)` 时
+    /* `move` 是上下文关键字：只有后面紧跟一个 place 起点、且非函数调用 `move(...)` 时
      * 才视为「按值消费数组」前缀
      * `foreach (T x in move)`（变量名叫 move）/ `move.arr` 仍按普通标识符解析 */
     if (tok_is(p, 0, "move")) {
@@ -1545,7 +1545,7 @@ static struct mc_node *parse_stmt_inner(struct mc_parser *p)
         case MTC_KW_BREAK: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_BREAK, loc); }
         case MTC_KW_CONTINUE: { mc_src_loc loc = t->loc; adv(p); expect_punct(p, OP_SEMI); return mk(MCN_CONTINUE, loc); }
         case MTC_INLINE_ASM: {
-            /* 内联汇编语句：since edition 1（规范 §18.2）；词法层仅在标识符 asm 后紧跟 '{' 时产出该 token；
+            /* 内联汇编语句：since edition 1（规范 §18.2）；词法层仅在标识符 asm 后紧跟 '{' 时产出该 token
              * 表达式位置出现同一 token 由 parse_primary 报解析错误 */
             if (!mc_edition_has(1)) {
                 set_err("inline asm statements require edition 1 or newer");
@@ -1688,7 +1688,7 @@ static struct mc_node *parse_postfix(struct mc_parser *p)
         } else if (pcur(p, 0, OP_DCOLON) && ptok(p, 1) &&
                    ptok(p, 1)->kind == MTC_PUNCT && ptok(p, 1)->op == OP_LT) {
             /* turbofish 显式类型实参：`f::<s32>(x)` / `obj.m::<s64>(x)` / `g::<Box<s32>>(b)`
-             * `::<` 在表达式位置原不合法（`::` 后必须跟标识符），不与比较运算冲突；
+             * `::<` 在表达式位置原不合法（`::` 后必须跟标识符），不与比较运算冲突
              * 实参按类型解析，嵌套泛型的收尾 `>>` 由 close_generic 拆开 */
             adv(p);   /* :: */
             struct mc_generics *tg = parse_generics_if(p);
@@ -1898,7 +1898,7 @@ static struct mc_node *parse_import(struct mc_parser *p)
         if (pcur(p, 0, OP_STAR)) { adv(p); path->base.kind = MCN_IMPORT_NS; }
         else {
             const mc_token *nm = expect_ident(p);
-            /* `import a.b.ns::m;`：显式成员导入。成员单独存 member（不拼进 segs），
+            /* `import a.b.ns::m;`：显式成员导入；成员单独存 member（不拼进 segs），
              * sema 据此区分「导入命名空间 ns」与「导入 ns 下的成员 m」（规范 4.2） */
             if (nm) path->member = strdupz(nm);
             path->base.kind = MCN_IMPORT_SIMPLE;
@@ -2000,7 +2000,7 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         }
         case MTC_KW_LIBRARY: {
             /* `library namespace <名>;` —— 声明本文件的 namespace 是 <名>，且该 namespace 是**库命名空间**
-             * （本单元按库编译，规范 15.4.1）。库的**身份就是它的命名空间**：声明为 library 的 namespace，
+             * （本单元按库编译，规范 15.4.1）；库的**身份就是它的命名空间**：声明为 library 的 namespace，
              * 其所有文件都必须用这一形式声明，不可与普通 `namespace <名>;` 混用（见 sema 的 nsrec 检查）
              * 规范 15.4.1 的 `library package <路径>;` 形式不支持，只有 namespace 形式 */
             if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "a 'library' declaration"); return NULL; }
@@ -2029,7 +2029,7 @@ static struct mc_node *parse_top_item(struct mc_parser *p)
         }
         case MTC_KW_ANNOTATION: if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "an 'annotation' declaration"); return NULL; } return parse_annot_decl(p, MA_NONE);
         case MTC_KW_INSTANCE: {
-            /* `instance Holder<u64>;`（规范 9.3）：顶层声明，与 import/namespace 同层；
+            /* `instance Holder<u64>;`（规范 9.3）：顶层声明，与 import/namespace 同层
              * 注解无处展开，解析阶段拒绝 */
             if (annots) { set_err("annotations cannot be applied to an 'instance' declaration"); return NULL; }
             if (attrs.has_align || attrs.has_section) { reject_attrs(&attrs, "an 'instance' declaration"); return NULL; }

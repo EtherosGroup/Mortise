@@ -1,4 +1,4 @@
-/* **泛型实例作为类型实参**：`Box<Pair<s32, s32>>`。算外层实例名时会再算内层实例名，
+/* **泛型实例作为类型实参**：`Box<Pair<s32, s32>>`；算外层实例名时会再算内层实例名，
  * 实例名用的静态缓冲必须**轮转**（单缓冲会被内层覆盖 → 外层的 ctor 符号变成内层的 →
  * 对 Box 对象调用 Pair 的 ctor → 段错误） */
 class Box<T> { public T v; public Box(T x) { this.v = x; } public T get() { return this.v; } }

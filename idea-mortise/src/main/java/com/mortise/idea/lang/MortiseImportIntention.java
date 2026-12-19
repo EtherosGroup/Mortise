@@ -37,7 +37,7 @@ public final class MortiseImportIntention extends BaseIntentionAction {
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    /** 从诊断文本找可 import 的符号：类型或函数，且不是当前单元自身 */
+    /** 从诊断文本找可 import 的符号：类型或函数，且非当前单元自身 */
     public static @Nullable MortiseSymbol resolve(@NotNull PsiFile file, @NotNull String message) {
         String name = missingName(message);
         if (name == null || name.isEmpty()) return null;

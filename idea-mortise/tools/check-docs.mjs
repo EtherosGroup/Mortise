@@ -51,7 +51,7 @@ if (!stateBlock) {
         fields.add(match[1]);
     }
     if (fields.size === 0) fail("MortiseSettings.State 没有任何持久化字段");
-    /* README 的设置表里每行以 | `mortise.xxx` 开头时，应有对应的 setter 或字段线索；
+    /* README 的设置表里每行以 | `mortise.xxx` 开头时，应有对应的 setter 或字段线索
        这里只校验数量与名称出现在 README（弱一致性），强一致性靠开发者自觉 */
     const documented = new Set();
     for (const match of readme.matchAll(/^\|\s*`mortise\.([A-Za-z.]+)`/gm)) {

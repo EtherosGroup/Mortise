@@ -1,6 +1,6 @@
 /* `return` 的返回值必须在 finally 之前求值完毕
  * 回归：修前 MCN_RETURN 先发射待执行 finally 再求返回值，
- * `x = 3; try { return x + 2; } finally { x = 99; }` 返回 101 而不是 5 */
+ * `x = 3; try { return x + 2; } finally { x = 99; }` 返回 101 非 5 */
 s32 retInTry() {
     s32 x = 0;
     try {

@@ -1,5 +1,5 @@
 /* H6 回归：`extends alpha::Base`，但文件里**显式 import 了 beta::Base**（同名）
- *   - `super.a1` 是 alpha::Base 的成员 → 必须通过；
+ *   - `super.a1` 是 alpha::Base 的成员 → 必须通过
  *   - `super.bv()` 是 beta::Base 的成员 → 必须报「类没有该方法」（旧实现会错误接受，
  *     然后发射 `call demo$alpha$Base_bv` → 链接期 undefined reference） */
 package app;

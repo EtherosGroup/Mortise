@@ -194,7 +194,7 @@ public final class MortiseSymbolCompletion {
         if (symbol.kind() == MortiseSymbol.Kind.ENUM_CONSTANT
                 || symbol.kind() == MortiseSymbol.Kind.CONSTRUCTOR
                 || symbol.kind() == MortiseSymbol.Kind.DESTRUCTOR) return;
-        // 驼峰匹配：前缀本身不是字面前缀也算候选（IM 命中 IntHashMap）
+        // 驼峰匹配：前缀本身非字面前缀也算候选（IM 命中 IntHashMap）
         if (!prefix.isEmpty() && !matches(prefix, name)) return;
         if (!added.add(name)) return;
         double score = priority + bonus(name, prefix);
@@ -215,7 +215,7 @@ public final class MortiseSymbolCompletion {
         return found;
     }
 
-    // 光标所在的最内层作用域（起点最大者）
+    // 光标所在的最内层作用域（点最大者）
     private static MortiseFileScan.Scope innermost(@NotNull List<MortiseFileScan.Scope> scopes, int caret) {
         MortiseFileScan.Scope found = null;
         for (MortiseFileScan.Scope scope : scopes) {
@@ -292,7 +292,7 @@ public final class MortiseSymbolCompletion {
     // 光标前是否为成员访问或限定访问（. 或 ::）
     //
     // 光标可能停在分隔符之后，也可能已经输入了成员名的一段（obj.fie / sys::wr）：
-    // 后者先跳过已输入的标识符再看分隔符，否则成员补全只在「刚敲完点号」时触发
+    // 先跳过已输入的标识符再看分隔符；仅刚敲完点号时触发成员补全
     public static boolean isQualifiedPosition(@NotNull CharSequence text, int caret) {
         int index = Math.min(caret, text.length()) - 1;
         while (index >= 0 && Character.isWhitespace(text.charAt(index))) index--;

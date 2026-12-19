@@ -1,7 +1,7 @@
 /* 异常 × 所有权矩阵（docs/04 §4.7 / docs/06 §6.7）：
- *  ① try 内局部拥有值在**异常展开**时析构；
- *  ② `catch (Ex e)` 参数拥有异常对象，在**外层块**结束时析构；
- *  ③ `catch (...)` 同样释放拥有的类异常；
+ *  ① try 内局部拥有值在**异常展开**时析构
+ *  ② `catch (Ex e)` 参数拥有异常对象，在**外层块**结束时析构
+ *  ③ `catch (...)` 同样释放拥有的类异常
  *  ④ `return` 路径（有 finally）也正常析构 try 内局部 */
 package doc.cg;
 class Foo { public s32* cnt; public Foo(s32* c) { this.cnt = c; } ~Foo() { *this.cnt = *this.cnt + 1; } }

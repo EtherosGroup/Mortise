@@ -1,7 +1,7 @@
 /*
  * mortise.util.deque —— 泛型固定容量双端队列（实现扩展；规范未定义该库）
  *
- * `Deque<T>`：两端 O(1) 入队/出队（环形缓冲）。容量在构造时给定（`new T[cap]`，随对象析构释放）
+ * `Deque<T>`：两端 O(1) 入队/出队（环形缓冲）；容量在构造时给定（`new T[cap]`，随对象析构释放）
  * 元素 T 可为标量/浮点/拥有类：push 按值移动语义接收，pop 把元素移出并交给调用方
  * `reserve` / `pushBackGrow` / `pushFrontGrow` 提供倍增扩容（元素经临时变量移动）
  * 前置条件：popFront/popBack 仅在非空时调用（先判 isEmpty()/size()）；固定容量 push 满时返回 false
@@ -30,14 +30,14 @@ public class Deque<T> {
     public bool isEmpty() { return this.count == 0; }
     public bool isFull() { return this.count >= this.cap; }
 
-    /* 按逻辑序号访问元素的**引用**（0 = 队头，不移动，可读可写；前置条件 0 <= i < count）；
+    /* 按逻辑序号访问元素的**引用**（0 = 队头，不移动，可读可写；前置条件 0 <= i < count）
      * 引用在队列变更/扩容后失效 */
     public T& at(s32 i) {
         s32 slot = (this.head + i) % this.cap;
         return &this.items[slot];
     }
 
-    /* 按逻辑序号只读访问元素的**指针**（0 = 队头，不移动元素；越界返回 null）；
+    /* 按逻辑序号只读访问元素的**指针**（0 = 队头，不移动元素；越界返回 null）
      * 指针在队列变更/扩容后失效（环形缓冲可能搬移） */
     public T* itemPtr(s32 i) {
         if (i < 0 || i >= this.count) return null;

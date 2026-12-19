@@ -8,7 +8,7 @@
 
 typedef struct mc_parser mc_parser;
 
-/* 将 token 数组解析为翻译单元（顶层声明列表）。返回链表头（或 NULL）
+/* 将 token 数组解析为翻译单元（顶层声明列表）；返回链表头（或 NULL）
  * 解析错误时返回 NULL，可查询错误信息 */
 struct mc_node *mc_parse(const mc_token *toks, int ntok);
 

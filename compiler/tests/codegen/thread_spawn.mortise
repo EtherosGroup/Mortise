@@ -1,11 +1,11 @@
 /* 线程创建 `sys::spawnThread` / `sys::threadYield`
  *
  * 运行时不变量：
- *   - spawnThread(无参顶层函数名) 返回 tid（从 1 开始的槽位号），0 = 池满/失败；
- *   - 子线程从**独立 trampoline** 起跑（只用 `clone` 保留的 rbx 拿自己的状态块）；
+ *   - spawnThread(无参顶层函数名) 返回 tid（从 1 开始的槽位号），0 = 池满/失败
+ *   - 子线程从**独立 trampoline** 起跑（只用 `clone` 保留的 rbx 拿自己的状态块）
  *   - 子线程有自己的帧链状态块（帧链每线程，见）
  *
- * 本夹具只断言**确定性**的部分（tid 分配、池上界、yield/join 不崩）；
+ * 本夹具只断言**确定性**的部分（tid 分配、池上界、yield/join 不崩）
  * 真正的并行执行时序不确定，不做时序断言
  */
 package app;
@@ -38,8 +38,8 @@ s32 main() {
     if (sys::threadYield() != 0) return 6;
 
     /* join：等待已创建的两个线程
-     * - 正常 join 返回 0；
-     * - 重复 join 同一 tid 安全（pid 已清零）；
+     * - 正常 join 返回 0
+     * - 重复 join 同一 tid 安全（pid 已清零）
      * - 无效 tid（0 / 超界）安全返回 0 */
     if (sys::joinThread(a) != 0) return 7;
     if (sys::joinThread(a) != 0) return 8;      /* 重复 join */

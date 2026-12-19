@@ -1,6 +1,6 @@
 /* 继承成环（自环 / 互环 / 长环）：此前被深度计数误报为「inheritance chain too
  * deep (513 levels)」，而且后续十几处沿 class_parent 走链的分析都没有环保护，
- * 实测互继承 5s 超时仍不结束（fuzz 2027 种子抓到）。：先查重 ⇒
+ * 实测互继承 5s 超时仍不结束（fuzz 2027 种子抓到）；：先查重 ⇒
  * cyclic inheritance，并断开环上父链让后续遍分析自然终止（107ms） */
 package e;
 class A extends B { public A() { } }

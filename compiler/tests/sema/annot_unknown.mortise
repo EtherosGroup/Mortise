@@ -1,4 +1,4 @@
-/* 未声明的注解名必须报「未知注解」（不是静默忽略） */
+/* 未声明的注解名必须报「未知注解」（非静默忽略） */
 package t;
 
 import mortise.util.annotation.data::Getter;

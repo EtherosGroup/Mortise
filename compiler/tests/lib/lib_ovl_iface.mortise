@@ -1,4 +1,4 @@
-/* 库：接口上的方法重载。元数据给每个接口方法一条 `mth ... abstract <sig>`，
+/* 库：接口上的方法重载；元数据给每个接口方法一条 `mth ... abstract <sig>`，
  * 消费方实现的类按槽键 `sum$0` / `sum$s32` 跨库合并虚表 */
 package demo.ovl;
 library namespace ovliface;

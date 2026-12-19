@@ -33,7 +33,7 @@ s32 main() {
     char[] buf = new char[4096];
     if (walk("build/stdlib/fswalk_limit/none", buf, 4096) != -1) return 4;
 
-    /* 普通文件不是目录 */
+    /* 普通文件非目录 */
     if (walk("build/stdlib/fswalk_limit/a/b/f.txt", buf, 4096) != -1) return 5;
 
     /* 空目录：0 条 */

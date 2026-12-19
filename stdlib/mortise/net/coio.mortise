@@ -110,7 +110,7 @@ public class CoLoop {
         return w.rev;
     }
 
-    /* 跑一轮：先把 I/O 推进一段，再让每个协程各走一步 → 本轮推进的协程数 */
+    /* 跑一轮：先把 I/O 推进一段，再让每个协程各走一步 → 本次推进的协程数 */
     public s32 runOnce(Sched* sched, s32 timeoutMs) {
         this.loop.runOnce(timeoutMs);
         return (*sched).runOnce();
@@ -148,12 +148,12 @@ public class CoResponse {
 
 /* 协程版 HTTP 客户端：一次调完「连接 → 发请求 → 读完响应」
  *
- * 只支持 Content-Length 定长响应（chunked 返回 null，见 HttpScan）；
+ * 只支持 Content-Length 定长响应（chunked 返回 null，见 HttpScan）
  * 所有等待都走 CoLoop.await，所以同一个线程上可以并发跑很多个 */
 
-/* 主机名 → 地址：点分十进制直通；域名走 DNS（dns 非 null 用指定服务器，否则读 resolv.conf）
- * 注意：DNS 查询是**阻塞**的（UDP + 超时），协程里调用会让出不了；域名解析建议放在
- * 连接前一次性做掉，别在长连接循环里反复解析 */
+/* 主机名 → 地址：点分十进制直通；域名走 DNS（dns 非 null 用指定服务器，缺省读 resolv.conf）
+ * DNS 查询是**阻塞**的（UDP + 超时），协程里调用期间无法让出；域名解析放在
+ * 连接前一次完成，长连接循环内不复用 */
 public bool coResolve(char[] host, u16 port, SockAddr* out, SockAddr* dns) {
     u32[] ip = new u32[1];
     if (parseIp(host, ip)) {
@@ -180,7 +180,7 @@ public bool coResolve(char[] host, u16 port, SockAddr* out, SockAddr* dns) {
 
 /* 协程版 DNS 查询：非阻塞 UDP + awaitFor，查询期间不阻塞事件循环 */
 public class CoDns {
-    /* host → 第一条 A 记录；dns 非 null 用指定服务器，否则读 resolv.conf
+    /* host → 第一条 A 记录；dns 非 null 用指定服务器，缺省读 resolv.conf
      * 返回 true = 解析成功（*outIp 有效） */
     public bool lookup(CoLoop* cl, Coroutine* me, char[] host, u32* outIp, SockAddr* dns, s32 ms) {
         SockAddr ns = new SockAddr();

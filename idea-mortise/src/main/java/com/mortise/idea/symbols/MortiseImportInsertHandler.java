@@ -46,7 +46,7 @@ public final class MortiseImportInsertHandler implements InsertHandler<LookupEle
     public static @Nullable Edit compute(@NotNull String documentText, @NotNull MortiseSymbol symbol) {
         String unit = symbol.unitPath();
         if (unit.isEmpty()) return null;
-        // 注释与字符串里的 import 不是真语句：按掩码文本判断；掩码等长，偏移仍可直接用
+        // 注释与字符串里的 import 非真语句：按掩码文本判断；掩码等长，偏移仍可直接用
         String masked = maskCommentsAndStrings(documentText);
         if (unit.equals(MortiseSourceScanner.unitPathOf(masked))) return null;
         String escapedUnit = Pattern.quote(unit);

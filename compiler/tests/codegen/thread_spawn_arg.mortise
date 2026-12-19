@@ -1,6 +1,6 @@
 /* raw 动态线程原语：sys::spawnThreadArg(entry, arg) / sys::joinThreadArg(handle)
  * entry 在 OS 新线程里收到 arg（类值 → 对象指针）；形参必须用**引用** T& 接收
- * （按值接收会在 entry 返回时析构对象 → 双释放，见本轮根因）
+ * （按值接收会在 entry 返回时析构对象 → 双释放，见根因）
  * 不依赖旧 4 槽静态池（旧 thread_spawn 夹具保持原样） */
 package app;
 
@@ -20,6 +20,6 @@ s32 main() {
     if (h == 0) return 1;                 /* spawn 失败 → handle 0 */
     if (sys::joinThreadArg(h) != 0) return 2;
     if (j.out != 41) return 3;            /* entry 收到 arg 并执行 */
-    if (sys::joinThreadArg(0) == 0) return 4;   /* 无效句柄（0）必须返回失败而不是崩溃/挂起 */
+    if (sys::joinThreadArg(0) == 0) return 4;   /* 无效句柄（0）必须返回失败非崩溃/挂起 */
     return 41;
 }

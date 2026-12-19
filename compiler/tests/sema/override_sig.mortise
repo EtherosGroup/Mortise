@@ -1,4 +1,4 @@
-/* 覆写签名不同 = 合法重载：B / C 的「同名不同参数」现在合法；
+/* 覆写签名不同 = 合法重载：B / C 的「同名不同参数」现在合法
  * 但**接口实现**仍要求同签名 → D 报缺实现 */
 class A { s32 f(s32 x) { return x + 1; } s32 g(s32 x) { return x; } }
 class B extends A { s32 f(s32 x, s32 y) { return x; } }

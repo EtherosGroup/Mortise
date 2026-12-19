@@ -1,4 +1,4 @@
-/* 规范 4.2/15.1：注解是普通成员，使用前需先 import。内置 @Getter/@Setter/@Data 位于
+/* 规范 4.2/15.1：注解是普通成员，使用前需先 import；内置 @Getter/@Setter/@Data 位于
  * 包 mortise.util.annotation 的 namespace data 下，未导入时必须报错并给出 import 写法 */
 package t;
 

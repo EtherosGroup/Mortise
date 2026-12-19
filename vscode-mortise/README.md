@@ -135,7 +135,7 @@ language-servers = ["mortise-lsp"]
 
 - 编译范围 = 当前文件（未保存内容写成同目录快照）+ **随附标准库整棵源码**（`--stdlib`）+
   当前文件 import 闭包里的**工作区库单元源码**（按 `package`/`library namespace` 索引，一个库单元
-  拆在多个文件里时全收；最多 24 个，每次按需重建索引、不缓存，见 `checkArgsFor` / `librarySourceIndex`）。随附 stdlib 走源码而不是预编译 `.lib`（第 931 轮）：元数据不带泛型参数表
+  拆在多个文件里时全收；最多 24 个，每次按需重建索引、不缓存，见 `checkArgsFor` / `librarySourceIndex`）。随附 stdlib 走源码而不是预编译 `.lib`：元数据不带泛型参数表
   （`List<s64>` 会报 "cannot instantiate generic class ... from library metadata"）、且 `.lib` 的 `dep` 行
   会被消费方**传递加载**（编辑标准库库单元源码时报
   `duplicate declaration of class 'Iterable' in namespace 'iterable'`）—— 两类都只是编辑器里的假报错；

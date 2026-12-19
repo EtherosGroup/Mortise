@@ -1,6 +1,6 @@
 /* 成员级访问修饰符的**使用方**（规范 6.2，负例）：本文件在 `package app`，与声明方
  * （package demo.lib / namespace util）既不同 package、不同 namespace、也不同文件
- * → 只有 `public` 成员可用。下面 6 处访问都必须编译期报错 */
+ * → 只有 `public` 成员可用；下面 6 处访问都必须编译期报错 */
 package app;
 
 import demo.lib.util::*;

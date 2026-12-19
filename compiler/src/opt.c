@@ -2,10 +2,10 @@
 /* opt.c — 汇编文本层的窥孔优化（实现见 opt.h 的规则清单）
  *
  * 结构：把文本切成行（item），只在 .text 段内工作；以标签/跳转切出基本块后建 CFG，
- * 用「寄存器 + 条件码」位图做活跃性分析（call 读全部寄存器，未知指令读全部并断块）。
- * 局部改写（复制传播 / 存储转发 / push-pop / 清理帧）保持顺序不变；
- * 全局改写（死定义删除、比较→分支融合、装载→比较融合）以活跃性为前提。
- * 所有改写只动操作数文本或删掉整条指令，不新增标签、不重排指令。
+ * 用「寄存器 + 条件码」位图做活跃性分析（call 读全部寄存器，未知指令读全部并断块）
+ * 局部改写（复制传播 / 存储转发 / push-pop / 清理帧）保持顺序不变
+ * 全局改写（死定义删除、比较→分支融合、装载→比较融合）以活跃性为前提
+ * 所有改写只动操作数文本或删掉整条指令，不新增标签、不重排指令
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -393,7 +393,7 @@ static void classify(struct insn *in)
         return;
     }
     if (strcmp(m, "call") == 0) {
-        /* 实参 rdi/rsi/rdx/rcx/r8/r9 被读（本语言不用 SysV 的 al 变参计数：变参打包成数组传参）；
+        /* 实参 rdi/rsi/rdx/rcx/r8/r9 被读（本语言不用 SysV 的 al 变参计数：变参打包成数组传参）
          * 返回后 rax/rcx/rdx/rsi/rdi/r8..r11 均可能被破坏；rbx/r12..r15/rbp/rsp 由被调方保存 */
         in->rd = (1u << 1) | (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
         if (in->nop >= 1 && in->op[0].kind == OP_REG) in->rd |= 1u << in->op[0].reg;  /* 间接调用目标 */
@@ -507,6 +507,47 @@ static int imm_value(const char *text, long long *out)
     return 1;
 }
 
+/* 内存操作数里的 64 位寄存器记号替换
+ * 返回 1 表示至少替换一处 */
+static int replace_reg64_in_text(char *buf, size_t cap, int from_reg, const char *to_name)
+{
+    char out[128];
+    size_t o = 0;
+    int did = 0;
+    const char *p = buf;
+    while (*p) {
+        char pc = p == buf ? '\0' : p[-1];
+        if (*p >= 'a' && *p <= 'z' && !(pc >= 'a' && pc <= 'z') &&
+            !(pc >= '0' && pc <= '9') && pc != '_' && pc != '.') {
+            const char *q = p;
+            while ((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') || *q == '_') q++;
+            size_t n = (size_t)(q - p);
+            if (n > 0 && n < 16) {
+                char tok[16];
+                memcpy(tok, p, n);
+                tok[n] = '\0';
+                int r = -1, bits = 0;
+                if (reg_lookup(tok, &r, &bits) && r == from_reg && bits == 64) {
+                    size_t tn = strlen(to_name);
+                    if (o + tn >= sizeof out) return did;
+                    memcpy(out + o, to_name, tn);
+                    o += tn;
+                    did = 1;
+                    p = q;
+                    continue;
+                }
+            }
+        }
+        if (o + 1 >= sizeof out) return did;
+        out[o++] = *p++;
+    }
+    if (!did) return 0;
+    if (o + 1 > cap) return 0;
+    memcpy(buf, out, o);
+    buf[o] = '\0';
+    return 1;
+}
+
 static int pass_copy_prop(struct opt *o)
 {
     int changed = 0;
@@ -514,13 +555,70 @@ static int pass_copy_prop(struct opt *o)
         if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
         struct insn *a = &o->v[i].in;
         if (!a->known || a->nop != 2) continue;
+        /* lea A, [addr]; mov B, A → lea B, [addr]（B/A 都是 64 位寄存器）
+         * 原规则只认 mov 定义，lea 进入不了这里；call 前装载字符串地址等模式
+         * 因此一直保留 mov rax, ... + mov rdi, rax 两条 */
+        if (strcmp(a->mnem, "lea") == 0) {
+            if (a->op[0].kind != OP_REG || a->op[0].bits != 64 ||
+                a->op[1].kind != OP_MEM) continue;
+            int A = a->op[0].reg;
+            if (A == 4 || A == 5 || A == 14) continue;
+            unsigned amask = 0;
+            regs_in_text(a->op[1].mem, &amask);
+            if (amask & (1u << A)) continue;   /* lea A, [..A..]：地址用执行前的 A，不能推迟 */
+            if (amask & (1u << 4)) continue;   /* 地址依赖 rsp：栈可能在中间变化 */
+            int j = next_live(o, i + 1);
+            if (j < 0 || o->v[j].kind != IK_INSN) continue;
+            struct insn *b = &o->v[j].in;
+            if (!b->known || strcmp(b->mnem, "mov") != 0 || b->nop != 2) continue;
+            if (b->op[0].kind != OP_REG || b->op[0].bits != 64 ||
+                b->op[1].kind != OP_REG || b->op[1].reg != A || b->op[1].bits != 64) continue;
+            int B = b->op[0].reg;
+            if (B == A || B == 4 || B == 5 || B == 14) continue;
+            rewrite(o, j, "    lea %s, %s", b->op[0].text, a->op[1].text);
+            changed = 1;
+            i = j;
+            continue;
+        }
         if (strcmp(a->mnem, "mov") != 0) continue;
         if (a->op[0].kind != OP_REG) continue;
         int A = a->op[0].reg;
+        if (A == 4 || A == 5 || A == 14) continue;
         int j = next_live(o, i + 1);
         if (j < 0 || o->v[j].kind != IK_INSN) continue;
         struct insn *b = &o->v[j].in;
-        if (!b->known || b->nop < 2) continue;
+        if (!b->known) continue;
+        /* mov A, X（X 为 64 位寄存器）后一条指令在内存操作数地址里读 A：
+         * 地址里的 A 可以直接换成 X（例如 mov rax, rdi; mov rsi, [rax-8]
+         * → mov rsi, [rdi-8]）；要求 A/X 64 位、该指令不写 A */
+        if (A != 4 && A != 5 && A != 14 && a->op[0].bits == 64 &&
+            a->op[1].kind == OP_REG && a->op[1].bits == 64 && !(b->wr & (1u << A))) {
+            const char *xn = reg_name(a->op[1].reg, 64);
+            if (xn) {
+                int did = 0;
+                for (int q = 0; q < b->nop; q++) {
+                    if (b->op[q].kind != OP_MEM) continue;
+                    char tx[80], tm[80];
+                    copy_text(tx, sizeof tx, b->op[q].text);
+                    copy_text(tm, sizeof tm, b->op[q].mem);
+                    if (replace_reg64_in_text(tx, sizeof tx, A, xn)) {
+                        replace_reg64_in_text(tm, sizeof tm, A, xn);
+                        copy_text(b->op[q].text, sizeof b->op[q].text, tx);
+                        copy_text(b->op[q].mem, sizeof b->op[q].mem, tm);
+                        did = 1;
+                    }
+                }
+                if (did) {
+                    char mline[256];
+                    format_insn(mline, sizeof mline, b);
+                    rewrite(o, j, "%s", mline);
+                    changed = 1;
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        if (b->nop < 2) continue;
         if (b->op[1].kind != OP_REG || b->op[1].reg != A) continue;
         if (b->op[0].kind != OP_REG || b->op[0].reg == A) continue;
         if (!source_ok(b->mnem, &a->op[1])) continue;
@@ -651,8 +749,8 @@ static int pass_store_load(struct opt *o)
 }
 
 /* ---------- 基本块与活跃性 ---------- */
-/* 只服务两件事：全局死定义删除与比较→分支融合。CFG 只连直接跳转边；
- * call 视为读全部寄存器（实参不可知），未知指令视为读全部并切断块。 */
+/* 只服务两件事：全局死定义删除与比较→分支融合；CFG 只连直接跳转边
+ * call 视为读全部寄存器（实参不可知），未知指令视为读全部并切断块 */
 struct cblk {
     int first, last;      /* item 下标（含两端） */
     int succ[2];
@@ -801,7 +899,7 @@ static int build_cfg(struct opt *o, struct cgraph *g)
     for (int b = 0; b < g->nb; b++) {
         struct cblk *cb = &g->b[b];
         int fall = (b + 1 < g->nb && !has_raw_between(o, cb->last, g->b[b + 1].first)) ? b + 1 : -1;
-        /* 只有标签、没有指令的块（连续两个标签）：无副作用，直接落到下一块。
+        /* 只有标签、没有指令的块（连续两个标签）：无副作用，直接落到下一块
          * 不这么处理时 last 是 LABEL 项、known=0，会被当成未知指令标 USE_ALL，
          * 把整条活跃性链污染成「全部寄存器活跃」 */
         if (o->v[cb->last].kind != IK_INSN) {
@@ -899,7 +997,9 @@ static int pass_dce(struct opt *o)
         struct insn *in = &o->v[i].in;
         if (strcmp(in->mnem, "mov") == 0 && in->nop == 2 && in->op[0].kind == OP_REG &&
             in->op[1].kind == OP_REG && strcmp(in->op[0].text, in->op[1].text) == 0) {
-            o->v[i].deleted = 1;                 /* mov R, R */
+            /* 32 位 mov 会零扩展高 32 位，mov eax, eax 非空操作 */
+            if (in->op[0].bits == 32) continue;
+            o->v[i].deleted = 1;                 /* mov R, R（64/16/8 位） */
             changed = 1;
             continue;
         }
@@ -960,7 +1060,7 @@ static int pass_push_pop(struct opt *o)
                 if (depth < 0) { ok = 0; break; }
                 continue;
             }
-            if (b->wr & (1u << 4)) { ok = 0; break; }   /* 中间改 rsp：栈顶已不是被压入的值 */
+            if (b->wr & (1u << 4)) { ok = 0; break; }   /* 中间改 rsp：栈顶已非被压入的值 */
             if (touches_rsp(b)) { ok = 0; break; }
             if (b->rd & (1u << R)) { ok = 0; break; }
             if (b->wr & (1u << R)) { ok = 0; break; }
@@ -978,8 +1078,8 @@ static int pass_push_pop(struct opt *o)
 
 /* ---------- 比较 → 分支融合 ---------- */
 /* cmp/test …; setcc al; movzx eax, al; test eax, eax; jcc L
- * 且 eax 在 jcc 之后不再活跃 → cmp/test …; jcc' L（jcc' 为 setcc 条件或其反）。
- * 分支条件直接来自条件码，省掉布尔物化。 */
+ * 且 eax 在 jcc 之后不再活跃 → cmp/test …; jcc' L（jcc' 为 setcc 条件或其反）
+ * 分支条件直接来自条件码，省掉布尔物化 */
 struct ccmap { const char *set; const char *if_true; const char *if_false; };
 
 static const struct ccmap CCMAP[] = {
@@ -1138,9 +1238,9 @@ static int pass_mem_cmp(struct opt *o)
 
 /* ---------- 循环内栈槽提升 ---------- */
 /* 对「.Lh: ... jmp .Lh」形式的循环：把只作 32/64 位 mov/cmp 读写的 [rbp-N] 槽提升到
- * 调用者保存寄存器。入口前一基本块装载一次，出口标签处写回一次，循环体内改用寄存器。
- * 条件：循环内无 call/ret/未知指令；header 只有一个外部前驱；循环块与出口块无外部前驱；
- * 寄存器在循环内未出现、在 header 入口不活跃（调用者保存，无需保存/恢复）。 */
+ * 调用者保存寄存器；入口前一基本块装载一次，出口标签处写回一次，循环体内改用寄存器
+ * 条件：循环内无 call/ret/未知指令；header 只有一个外部前驱；循环块与出口块无外部前驱
+ * 寄存器在循环内未出现、在 header 入口不活跃（调用者保存，无需保存/恢复） */
 
 #define LOOP_MAX_SLOTS 4
 
@@ -1578,9 +1678,42 @@ static int pass_reg_forward(struct opt *o)
     return changed;
 }
 
+/* ---------- 寄存器复制回写消除 ----------
+ * mov A, X; 直线指令（不写 A/X）; mov X, A → 删除最后一条
+ * 64 位 X 在区间内未被改写 */
+static int pass_copy_back(struct opt *o)
+{
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "mov") != 0 || a->nop != 2) continue;
+        if (a->op[0].kind != OP_REG || a->op[1].kind != OP_REG) continue;
+        if (a->op[0].bits != 64 || a->op[1].bits != 64) continue;
+        int A = a->op[0].reg, X = a->op[1].reg;
+        if (A == X || A == 4 || A == 5 || A == 14 || X == 4 || X == 5 || X == 14) continue;
+        unsigned both = (1u << A) | (1u << X);
+        for (int j = i + 1; j < o->n; j++) {
+            if (o->v[j].deleted) continue;
+            if (o->v[j].kind != IK_INSN) break;
+            struct insn *b = &o->v[j].in;
+            if (!b->known || b->flow != FLOW_NEXT) break;
+            if (!(b->wr & both)) continue;
+            if (strcmp(b->mnem, "mov") == 0 && b->nop == 2 &&
+                b->op[0].kind == OP_REG && b->op[0].reg == X && b->op[0].bits == 64 &&
+                b->op[1].kind == OP_REG && b->op[1].reg == A && b->op[1].bits == 64) {
+                o->v[j].deleted = 1;
+                changed = 1;
+            }
+            break;
+        }
+    }
+    return changed;
+}
+
 /* ---------- 乘法强度削减 ---------- */
-/* mov C, K; imul D, C  ->  shl D, log2(K)（K 为 2 的幂）或 imul D, D, K。
- * 省掉一次寄存器搬运；条件码在 imul 之后不再活跃（shl 置位方式不同）。 */
+/* mov C, K; imul D, C  ->  shl D, log2(K)（K 为 2 的幂）或 imul D, D, K
+ * 省掉一次寄存器搬运；条件码在 imul 之后不再活跃（shl 置位方式不同） */
 static int pass_imul_imm(struct opt *o)
 {
     struct cgraph g;
@@ -1626,10 +1759,54 @@ static int pass_imul_imm(struct opt *o)
     return changed;
 }
 
+/* ---------- 乘 1 强度削减 ---------- */
+/* ---------- 乘 1 强度削减 ----------
+ * 64 位 imul D, S, 1 / imul D, 1：条件码不活跃时，D==S 删除，D!=S 改 mov D, S
+ * 32 位形式保留：写 32 位会清零高 32 位 */
+static int pass_imul_one(struct opt *o)
+{
+    struct cgraph g;
+    if (!build_cfg(o, &g)) { cg_free(&g); return 0; }
+    if (!compute_liveness(o, &g)) { cg_free(&g); return 0; }
+    int changed = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *a = &o->v[i].in;
+        if (!a->known || strcmp(a->mnem, "imul") != 0) continue;
+        const struct opnd *kimm = NULL;
+        int D = -1, S = -1;
+        if (a->nop == 2 && a->op[0].kind == OP_REG && a->op[0].bits == 64 &&
+            a->op[1].kind == OP_IMM) {
+            D = S = a->op[0].reg;
+            kimm = &a->op[1];
+        } else if (a->nop == 3 && a->op[0].kind == OP_REG && a->op[0].bits == 64 &&
+                   a->op[1].kind == OP_REG && a->op[1].bits == 64 &&
+                   a->op[2].kind == OP_IMM) {
+            D = a->op[0].reg;
+            S = a->op[1].reg;
+            kimm = &a->op[2];
+        } else {
+            continue;
+        }
+        long long k = 0;
+        if (!imm_value(kimm->text, &k) || k != 1) continue;
+        if (D == 4 || D == 5 || D == 14) continue;
+        if (g.after[i] & (1u << FLAG_BIT)) continue;
+        if (D == S) {
+            o->v[i].deleted = 1;
+        } else {
+            rewrite(o, i, "    mov %s, %s", a->op[0].text, a->op[1].text);
+        }
+        changed = 1;
+    }
+    cg_free(&g);
+    return changed;
+}
+
 /* ---------- 下标缩放折叠 ---------- */
-/* imul R, R, K; add B, R（K = 2/4/8）→ lea B, [B + R*K]。
- * 数组/元素下标每处省一条指令。条件：R 在 add 之后不再活跃（lea 不改 R）、
- * 条件码在 add 之后不再活跃（lea 不改标志）、B 与 R 都不是 rsp/rbp/r14。 */
+/* imul R, R, K; add B, R（K = 2/4/8）→ lea B, [B + R*K]
+ * 数组/元素下标每处省一条指令；条件：R 在 add 之后不再活跃（lea 不改 R）、
+ * 条件码在 add 之后不再活跃（lea 不改标志）、B 与 R 都非 rsp/rbp/r14 */
 static int pass_lea_index(struct opt *o)
 {
     struct cgraph g;
@@ -1680,9 +1857,9 @@ static int pass_lea_index(struct opt *o)
 
 /* ---------- 左操作数延迟装载 ---------- */
 /* mov D, S; push D; <RHS，结果在 D 或别的寄存器>; pop D; <op> D, C
- * → 删除 mov/push，把 pop D 改成 mov D, S（RHS 之后再装载左操作数）。
- * 条件：RHS 内无 call / 标签 / [rsp] 引用、不改写 S、对 D 的第一次访问是写；
- * 嵌套 push/pop 用深度计数配对。 */
+ * → 删除 mov/push，把 pop D 改成 mov D, S（RHS 之后再装载左操作数）
+ * 条件：RHS 内无 call / 标签 / [rsp] 引用、不改写 S、对 D 的第一次访问是写
+ * 嵌套 push/pop 用深度计数配对 */
 static int pass_lhs_delay(struct opt *o)
 {
     int changed = 0;
@@ -1773,16 +1950,16 @@ static int norm_rbp_slot(const char *mem, char *out, size_t cap, int *off_out)
 
 /* ---------- 循环不变量外提 ---------- */
 /* 循环内「纯、无标志影响」的指令（mov 立即数/寄存器、lea）在源寄存器循环不变、
- * 目标寄存器在循环内别处不写、且循环内无 call/未知指令时，提到循环前的入口基本块。
- * 只搬不改标志的指令：搬动后条件码的时序会变。
+ * 目标寄存器在循环内别处不写、且循环内无 call/未知指令时，提到循环前的入口基本块
+ * 只搬不改标志的指令：搬动后条件码的时序会变
  *
  * 目标寄存器在循环头入口活跃（live-in）时不能提：外提后它在进入循环前就被改写，
- * 而条件执行路径、循环零次执行后的出口读到的都是「进循环之前」的旧值。
+ * 而条件执行路径、循环零次执行后的出口读到的都是「进循环之前」的旧值
  * 两处典型错编都出在这里：
  *  - bool ok = true; for (n...) { if (...) { ok = false; } } —— 条件赋值的
- *    ok = false 被提到内层 preheader、恒执行 ⇒ ok 恒 false（嵌套循环里外层变量被污染）；
- *  - while (c < 0) { r = 7; } —— 零次执行的循环把 r = 7 外提，改掉了 r 的旧值。
- * 每次成功外提后重建 CFG 与活跃性：插入指令会让后续索引整体移位。 */
+ *    ok = false 被提到内层 preheader、恒执行 ⇒ ok 恒 false（嵌套循环里外层变量被污染）
+ *  - while (c < 0) { r = 7; } —— 零次执行的循环把 r = 7 外提，改掉了 r 的旧值
+ * 每次成功外提后重建 CFG 与活跃性：插入指令会让后续索引整体移位 */
 static int pass_licm(struct opt *o)
 {
     int any = 0;
@@ -1878,7 +2055,7 @@ static int pass_licm(struct opt *o)
                     if (b->op[q].kind == OP_REG) srcs |= 1u << b->op[q].reg;
                     addr_regs(&b->op[q], &srcs);
                 }
-                if (srcs & written) continue;                 /* 源不是循环不变量 */
+                if (srcs & written) continue;                 /* 源非循环不变量 */
                 if (b->op[1].kind == OP_MEM && !slot_load) continue;   /* 其它内存读可能 fault */
                 if (slot_load) {
                     /* 槽在循环内被写、被取址、或出现任何同址访问都不能提 */
@@ -1917,7 +2094,7 @@ static int pass_licm(struct opt *o)
 /* ---------- cdqe 折叠 ---------- */
 /* mov eax, K; cdqe  →  mov rax, K（K 非负且 < 2^31，mov r64, imm32 就是符号扩展）
  * mov eax, [M]; cdqe → movsxd rax, [M]
- * 两条都是 2 → 1。 */
+ * 两条都是 2 → 1 */
 static int pass_cdqe(struct opt *o)
 {
     int changed = 0;
@@ -1948,16 +2125,16 @@ static int pass_cdqe(struct opt *o)
 
 /* ---------- 除以常量的强度削减 ---------- */
 /* `mov ecx, K; cdq; idiv ecx`（32 位）与 `mov ecx, K; cqo; idiv rcx`（64 位）
- * 在 K 为正常量时改写为魔数乘法 + 移位；K 是 2 的幂时用移位与掩码。
- * 商在 rax、余数在 rdx（与原 idiv 一致），只生成仍然活跃的那一侧。
+ * 在 K 为正常量时改写为魔数乘法 + 移位；K 是 2 的幂时用移位与掩码
+ * 商在 rax、余数在 rdx（与原 idiv 一致），只生成仍然活跃的那一侧
  * 魔数用 Granlund-Montgomery 形式：trunc(x/d) = ((x*M) >> (N+s)) - (x >> (N-1))，
- * 其中 M = floor(2^(N+s)/d) + 1；生成前用 __int128 抽样验证，验证不过就退回 idiv。 */
+ * 其中 M = floor(2^(N+s)/d) + 1；生成前用 __int128 抽样验证，验证不过就退回 idiv */
 
 static int div_magic_ok(unsigned long long M, int s, long long d, int N)
 {
-    /* 精确判据（不是抽样）：M = floor(2^(N+s)/d) + 1，误差 e = M*d - 2^(N+s)。
+    /* 精确判据（非抽样）：M = floor(2^(N+s)/d) + 1，误差 e = M*d - 2^(N+s)
      * 负数侧恒等（推导见实现说明）；正数侧的误差极值点在「小于 2^(N-1) 且
-     * x ≡ d-1 (mod d)」的最大 x 上，要求 x*e < 2^(N+s)。 */
+     * x ≡ d-1 (mod d)」的最大 x 上，要求 x*e < 2^(N+s) */
     unsigned __int128 two = ((unsigned __int128)1 << (N + s));
     unsigned __int128 prod = (unsigned __int128)M * (unsigned __int128)d;
     if (prod <= two) return 0;
@@ -1988,7 +2165,7 @@ static int div_find_magic(long long d, int N, unsigned long long *M_out, int *s_
     return 0;
 }
 
-/* 生成改写序列；返回条数（<= 0 表示放弃）。R 为可用的暂存寄存器编号。 */
+/* 生成改写序列；返回条数（<= 0 表示放弃）；R 为可用的暂存寄存器编号 */
 static int div_emit(int N, long long d, unsigned long long M, int s, int qlive, int rlive,
                     int R, char seq[][192])
 {
@@ -2002,8 +2179,8 @@ static int div_emit(int N, long long d, unsigned long long M, int s, int qlive, 
     if (pow2) {
         int k = 0;
         while ((1LL << k) < d) k++;
-        /* 有符号除法向零截断：余数不是简单的 x & (d-1)（负数时要取反），
-         * 统一用 r = x - q*d 算。rdx 拿来当临时（它的旧值只是 cdq/cqo 的符号掩码） */
+        /* 有符号除法向零截断：余数非简单的 x & (d-1)（负数时要取反），
+         * 统一用 r = x - q*d 算；rdx 拿来当临时（它的旧值只是 cdq/cqo 的符号掩码） */
         if (N == 32) {
             if (rlive) snprintf(seq[n++], 192, "    mov %s, eax", r32);
             snprintf(seq[n++], 192, "    mov edx, eax");
@@ -2135,7 +2312,7 @@ static int pass_div_imm(struct opt *o)
         int s = 0;
         int is_pow2 = ((d & (d - 1)) == 0);
         if (!is_pow2 && !div_find_magic(d, N, &M, &s)) continue;
-        /* 暂存寄存器：不在活跃集合里，且不是 rax/rcx/rdx */
+        /* 暂存寄存器：不在活跃集合里，且非 rax/rcx/rdx */
         int R = -1;
         static const int CAND[] = { 11, 10, 9, 8, 6, 7, 3, 12, 13, 15 };
         for (size_t c = 0; c < sizeof CAND / sizeof CAND[0]; c++) {
@@ -2176,15 +2353,15 @@ static int is_terminator(const struct insn *in)
  *
  * 码生固定发射 push rbp / mov rbp, rsp ... leave；对「没有 push/pop、没有异常帧、
  * 所有 rbp 只作 [rbp-N] 基址」的函数，可以改成纯 rsp 相对寻址：
- *   push rbp / mov rbp,rsp 删掉；sub rsp,K 改成 sub rsp,K+8；
- *   [rbp-N] 在 sub 之前改写成 [rsp-(N+8)]、之后改写成 [rsp+(K-N)]；
- *   leave 改写成 add rsp,K+8。
- * 栈对齐不变：入口 rsp ≡ 8 (mod 16)，减 K+8 后 ≡ 0（K 是 16 的倍数）。
- * 省掉 push/mov/leave 三条指令/次调用，并且让 rbp 保持空闲。 */
+ *   push rbp / mov rbp,rsp 删掉；sub rsp,K 改成 sub rsp,K+8
+ *   [rbp-N] 在 sub 之前改写成 [rsp-(N+8)]、之后改写成 [rsp+(K-N)]
+ *   leave 改写成 add rsp,K+8
+ * 栈对齐不变：入口 rsp ≡ 8 (mod 16)，减 K+8 后 ≡ 0（K 是 16 的倍数）
+ * 省掉 push/mov/leave 三条指令/次调用，并且让 rbp 保持空闲 */
 
 static int rbp_disp(const char *mem, long long *out)
 {
-    /* 返回 1 表示是 rbp 基址；*out = 位移（正数 = 栈上传参）。不是 rbp 返回 0 */
+    /* 返回 1 表示是 rbp 基址；*out = 位移（正数 = 栈上传参）；非 rbp 返回 0 */
     const char *p = strstr(mem, "rbp");
     if (!p) return 0;
     p += 3;
@@ -2462,9 +2639,9 @@ static int pass_rsp_slots(struct opt *o)
 
 /* ---------- 形参驻留寄存器（叶函数） ----------
  *
- * 码生把每个形参先落栈（mov [rbp-48], rdi …），用到时再读回来。叶函数里
+ * 码生把每个形参先落栈（mov [rbp-48], rdi …），用到时再读回来；叶函数里
  * 实参寄存器不会被调用破坏，所以只要「该寄存器在函数体内从不被写」「槽除了
- * 入口那条不再被写、也不被取址」，就能把读改成直接读寄存器，并删掉入口的存储。
+ * 入口那条不再被写、也不被取址」，就能把读改成直接读寄存器，并删掉入口的存储
  * 槽布局：第 0 个形参 [rbp-48]、第 1 个 [rbp-56] …；寄存器 rdi/rsi/rdx/rcx/r8/r9 */
 
 static const int k_param_regs[6] = { 7, 6, 2, 1, 8, 9 };
@@ -2584,7 +2761,7 @@ static int pass_param_regs(struct opt *o)
  *     je  .L
  *     ...
  * 前提：.T 只被条件跳转引用、.U 只被那条 jmp 引用、test 的是同一寄存器、
- * 末尾是 jnz/jne（「真」跳走）。 */
+ * 末尾是 jnz/jne（「真」跳走） */
 
 static int pass_bool_chain(struct opt *o)
 {
@@ -2666,9 +2843,9 @@ static int pass_bool_chain(struct opt *o)
 /* ---------- 小函数内联 ----------
  *
  * 只内联「单块、无栈、无调用、无标签」的叶函数：函数体里没有 rbp/rsp 内存操作数、
- * 没有 push/pop、不写 callee-saved 寄存器、以 ret 结束、指令数不超过 12。
+ * 没有 push/pop、不写 callee-saved 寄存器、以 ret 结束、指令数不超过 12
  * 这种函数体只剩寄存器运算，形参按 ABI 已经在 rdi/rsi/... 里、结果在 rax 里，
- * 把 call 换成函数体本身即可（省掉 call/ret 与被调方的帧）。 */
+ * 把 call 换成函数体本身即可（省掉 call/ret 与被调方的帧） */
 #define INLINE_MAX_BODY 12
 #define INLINE_MAX_CAND 64
 
@@ -2697,7 +2874,7 @@ static int inline_collect(struct opt *o, struct inline_cand *out, int max)
             char t[128];
             label_text(&o->v[j], t, sizeof t);
             if (is_handler_label(t) || t[0] != '.') { end = j; break; }
-            break;                                  /* 体内有标签：不是单块，放弃 */
+            break;                                  /* 体内有标签：非单块，放弃 */
         }
         if (end < 0) continue;
         int n = 0;
@@ -2782,9 +2959,9 @@ static int pass_flow(struct opt *o)
 }
 
 /* ---------- 清理帧消除 ---------- */
-/* 作用域入口压入 32 B 运行时清理帧（sub rsp,32 起的 8 条链更新），出口弹掉（3 条）。
+/* 作用域入口压入 32 B 运行时清理帧（sub rsp,32 起的 8 条链更新），出口弹掉（3 条）
  * 帧只服务异常回绕：块内既无 call 也无跳出块的跳转时，异常不可能在帧存活期间发生,
- * 整对可直接删除；handler 标签 __bsc_N 保留（无人引用）。 */
+ * 整对可直接删除；handler 标签 __bsc_N 保留（无人引用） */
 static int insn_is(const struct insn *in, const char *m)
 {
     return in->known && strcmp(in->mnem, m) == 0;
@@ -2925,8 +3102,8 @@ static const char *frame_handler(struct opt *o, int i)
 }
 
 /* 每个 item 所属函数是否含 try 帧（sub rsp, 48 / call __setjmp_save）：
- * 含 try 时帧链边界参与落地判定，帧区域内的 call 一律保守保留。
- * 先按函数区间判定，再整段标记：帧位置在 try 之前也要保守。 */
+ * 含 try 时帧链边界参与落地判定，帧区域内的 call 一律保守保留
+ * 先按函数区间判定，再整段标记：帧位置在 try 之前也要保守 */
 static int is_handler_like(const char *t)
 {
     if (strncmp(t, "__", 2) != 0) return 0;
@@ -3047,11 +3224,11 @@ static int pass_exc_frame(struct opt *o)
 
 /* ---------- 函数级清理帧消除 ---------- */
 /* 函数序言压入 32B 函数清理帧（[rbp-32..rbp-1]），只服务异常回绕；返回前从
- * [rbp-32] 恢复 [r14]。函数体内既无 call 也无跳出函数的跳转时，异常不可能在
- * 该函数存活期间发生：序言 10 条与每个返回点前的 2 条恢复都可删除。 */
+ * [rbp-32] 恢复 [r14]；函数体内既无 call 也无跳出函数的跳转时，异常不可能在
+ * 该函数存活期间发生：序言 10 条与每个返回点前的 2 条恢复都可删除 */
 static int is_handler_label(const char *t)
 {
-    /* handler 标签一律 `__xxx_<数字>`（bsc/fc/tryland/finf/recvf/ctorf/pd/litf）；
+    /* handler 标签一律 `__xxx_<数字>`（bsc/fc/tryland/finf/recvf/ctorf/pd/litf）
      * 运行期函数（__alloc/__free/__throw）没有数字后缀，是真正的函数入口 */
     if (strncmp(t, "__", 2) != 0) return 0;
     const char *us = strrchr(t, '_');
@@ -3139,7 +3316,7 @@ static int pass_func_frame(struct opt *o)
         }
         if (end < 0) continue;
         /* 体内允许 call：函数帧的 handler 只做「恢复 rbp + 继续回绕」，
-         * 被调方抛出时少弹一层等价。不允许直接抛出 / hlt / 跳出函数。 */
+         * 被调方抛出时少弹一层等价；不允许直接抛出 / hlt / 跳出函数 */
         int bad = 0;
         for (int j = first; j < end && !bad; j++) {
             if (o->v[j].deleted || o->v[j].kind != IK_INSN) continue;
@@ -3165,7 +3342,7 @@ static int pass_func_frame(struct opt *o)
             }
         }
         if (bad) continue;
-        /* 区域内所有 handler 必须平凡：否则被调方抛出时会漏掉这里的析构 */
+        /* 区域内 handler 须平凡：被调方抛出时会漏掉这里的析构 */
         for (int j = first; j < end && !bad; j++) {
             if (o->v[j].deleted || o->v[j].kind != IK_LABEL) continue;
             char nm[128];
@@ -3215,8 +3392,8 @@ static int slot_index(struct slotuse *v, int *n, const char *key)
 
 /* ---------- 基本块内装载转发 ---------- */
 /* 同一基本块内 [rbp-N] 的值已经在某个寄存器里时，重复装载可以改成寄存器搬运，
- * 甚至是同一个寄存器时直接删掉。追踪：槽 -> 寄存器（宽度一致才算）。
- * 寄存器被写、调用、标签、未知指令、非 rbp 的指针写都会让记录失效。 */
+ * 甚至是同一个寄存器时直接删掉；追踪：槽 -> 寄存器（宽度一致才算）
+ * 寄存器被写、调用、标签、未知指令、非 rbp 的指针写都会让记录失效 */
 static int pass_load_fwd(struct opt *o)
 {
     int changed = 0;
@@ -3372,7 +3549,7 @@ static int pass_dead_slots(struct opt *o)
  * [rbp-N] 操作数换成寄存器名
  *
  * 前提：序言是 push rbp / mov rbp, rsp；体内无 call / push / pop / 未知指令，
- * 不出现 r14 与 rbx/r12/r13/r15；rbp 只作 [rbp-N] 基址，槽不被取址、不做索引；
+ * 不出现 r14 与 rbx/r12/r13/r15；rbp 只作 [rbp-N] 基址，槽不被取址、不做索引
  * 跳转目标都在函数内，每个 ret 前面紧跟 leave
  * 槽宽取限定词，没有限定词时取另一操作数的寄存器宽度；同一槽的宽度必须一致
  * 每个寄存器在序言占 1 条、每个返回点占 1 条，访问次数不多于返回点数 + 1 的槽不提 */
@@ -3705,6 +3882,76 @@ static int pass_prune_push(struct opt *o)
     return changed;
 }
 
+/* ---------- 直接调用实参寄存器收窄 ----------
+ * 普通函数序言：push rbp; mov rbp, rsp; 随后按 ABI 顺序
+ * mov [rbp-N], rdi/rsi/rdx/rcx/r8/r9 保存全部形参（含未使用的）
+ * 从序言读出整数形参个数，call 只读这些实参寄存器
+ * 只处理本汇编文本内、序言明确、非 __ 运行期入口的符号 */
+static int fn_incoming_arg_count(struct opt *o, int label_idx)
+{
+    static const int abi[6] = { 7, 6, 2, 1, 8, 9 };
+    int j = next_live(o, label_idx + 1);
+    while (j >= 0 && o->v[j].kind == IK_LABEL) j = next_live(o, j + 1);
+    if (j < 0 || o->v[j].kind != IK_INSN) return -1;
+    struct insn *p = &o->v[j].in;
+    if (!p->known || strcmp(p->mnem, "push") != 0 || p->nop != 1 ||
+        p->op[0].kind != OP_REG || p->op[0].reg != 5) return -1;
+    int m = next_live(o, j + 1);
+    if (m < 0 || o->v[m].kind != IK_INSN) return -1;
+    struct insn *mi = &o->v[m].in;
+    if (!mi->known || strcmp(mi->mnem, "mov") != 0 || mi->nop != 2 ||
+        mi->op[0].kind != OP_REG || mi->op[0].reg != 5 ||
+        mi->op[1].kind != OP_REG || mi->op[1].reg != 4) return -1;
+    int n = 0;
+    j = next_live(o, m + 1);
+    while (j >= 0 && o->v[j].kind == IK_INSN) {
+        struct insn *in = &o->v[j].in;
+        /* 帧分配之前结束；带 try 帧的函数会先发异常帧初始化，浮点形参是
+         * movss/movsd（优化器未建模、known=0），都允许出现在形参保存之前 */
+        if (in->known && strcmp(in->mnem, "sub") == 0 && in->nop == 2 &&
+            in->op[0].kind == OP_REG && in->op[0].reg == 4 &&
+            in->op[1].kind == OP_IMM) break;
+        if (in->known && strcmp(in->mnem, "mov") == 0 && in->nop == 2 &&
+            in->op[0].kind == OP_MEM && strncmp(in->op[0].mem, "[rbp", 4) == 0 &&
+            in->op[1].kind == OP_REG) {
+            if (n < 6 && in->op[1].reg == abi[n]) n++;
+            j = next_live(o, j + 1);
+            continue;
+        }
+        /* 其余序言指令（浮点形参保存、栈上传参装载、异常帧初始化、复制类型形参代码）
+         * 不改变「前 n 个整数实参寄存器已被依次使用」的计数 */
+        if (in->known && in->flow != FLOW_NEXT) break;
+        j = next_live(o, j + 1);
+    }
+    return n;
+}
+
+static void resolve_call_args(struct opt *o)
+{
+    static const int abi[6] = { 7, 6, 2, 1, 8, 9 };
+    for (int i = 0; i < o->n; i++) {
+        if (o->v[i].deleted || o->v[i].kind != IK_INSN) continue;
+        struct insn *in = &o->v[i].in;
+        if (!in->known || strcmp(in->mnem, "call") != 0 || in->nop != 1 ||
+            in->op[0].kind != OP_SYM) continue;
+        const char *sym = in->op[0].text;
+        if (strncmp(sym, "__", 2) == 0) continue;   /* 运行期手写入口：保持保守 */
+        for (int l = 0; l < o->n; l++) {
+            if (o->v[l].deleted || o->v[l].kind != IK_LABEL) continue;
+            char nm[128];
+            label_text(&o->v[l], nm, sizeof nm);
+            if (strcmp(nm, sym) != 0) continue;
+            int na = fn_incoming_arg_count(o, l);
+            if (na >= 0) {
+                unsigned mask = 0;
+                for (int k = 0; k < na && k < 6; k++) mask |= 1u << abi[k];
+                in->rd = mask;
+            }
+            break;
+        }
+    }
+}
+
 /* ---------- 入口 ---------- */
 static char *opt_apply_core(const char *src)
 {
@@ -3739,6 +3986,7 @@ static char *opt_apply_core(const char *src)
         pos = e + 1;
     }
     if (o.fail) goto fail;
+    resolve_call_args(&o);
     for (int pass = 0; pass < 8; pass++) {
         int changed = 0;
         changed |= pass_copy_prop(&o);
@@ -3757,6 +4005,7 @@ static char *opt_apply_core(const char *src)
         changed |= pass_prune_push(&o);
         changed |= pass_loop_regs(&o);
         changed |= pass_reg_forward(&o);
+        changed |= pass_copy_back(&o);
         changed |= pass_load_fwd(&o);
         changed |= pass_licm(&o);
         changed |= pass_cdqe(&o);
@@ -3765,6 +4014,7 @@ static char *opt_apply_core(const char *src)
         changed |= pass_lhs_delay(&o);
         changed |= pass_lea_index(&o);
         changed |= pass_imul_imm(&o);
+        changed |= pass_imul_one(&o);
         if (!changed) break;
     }
     /* 帧指针省略放在最后：前面的循环槽提升/死槽删除都按 rbp 相对寻址
@@ -3829,7 +4079,7 @@ static int opt_line_marker(const char *p, size_t n, const char *tag)
 }
 
 /* 易失访问函数、#asm 裸汇编函数与含内联汇编的函数由码生以 BEGIN/END 注释标出，
- * 交优化器整段原样跳过（含内联汇编函数另由 INLINE_ASM 块标记标出块区间）；
+ * 交优化器整段原样跳过（含内联汇编函数另由 INLINE_ASM 块标记标出块区间）
  * 其余函数按原流程优化（拆分点只落在函数体注释行，不改变段/标签语义） */
 char *mc_opt_apply(const char *src)
 {

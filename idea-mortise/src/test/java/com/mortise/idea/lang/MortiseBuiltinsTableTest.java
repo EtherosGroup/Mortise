@@ -88,7 +88,7 @@ public final class MortiseBuiltinsTableTest extends BasePlatformTestCase {
             assertFalse("编译器不认识内建：" + message, message.contains("unknown atomic operation"));
         }
 
-        // 负例：同一判据要能把不存在的成员认出来，否则上面的断言没有意义
+        // 负例：同一判据识别不存在的成员；缺少负例时上面的断言无意义
         List<String> negative = check(compiler,
                 "package builtins;\n\ns32 main() {\n    sys::definitelyNotBuiltin();\n    return 0;\n}\n");
         boolean flagged = negative.stream().anyMatch(m -> m.contains("undefined namespace member"));

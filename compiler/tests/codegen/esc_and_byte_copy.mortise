@@ -1,5 +1,5 @@
 /* 两个小函数：
- *   decode_string 的转义分支：\r、\\、\"、\'、未知转义（走 default）、\0；
+ *   decode_string 的转义分支：\r、\\、\"、\'、未知转义（走 default）、\0
  *   emit_byte_copy 的 4/2/1 字节拷贝分支：copy class 的 s32 + s16 + char 字段逐位拷贝 */
 copy class Rec {
     public s32 a;

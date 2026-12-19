@@ -1,4 +1,4 @@
-/* switch 之后的确定赋值：有 default 且每个 case 在退出前都赋值才算已初始化；
+/* switch 之后的确定赋值：有 default 且每个 case 在退出前都赋值才算已初始化
  * return/throw 的 case 不落到 switch 之后，不影响汇合 */
 s32 okCovered(s32 n) {
     s32 x;

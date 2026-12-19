@@ -42,7 +42,7 @@ public export u64 init_idt(u8* idt, u8* idtr, u64 handler) {
     return 0;
 }
 
-/* 装载 IDTR；裸汇编 ret 由作者写 */
+/* 装载 IDTR；裸汇编体尾部 ret 由源文本给出 */
 #asm public export void load_idt(u8* idtr) {
     lidt [rdi]
     ret

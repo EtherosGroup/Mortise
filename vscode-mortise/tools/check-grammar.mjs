@@ -4,9 +4,9 @@
  * 语法高亮自检
  *
  * 步骤：
- *   1  grammar 声明的保留字 / 基础类型与 mortise-spec.md 的词法表逐字一致（双向：不多不少）；
+ *   1  grammar 声明的保留字 / 基础类型与 mortise-spec.md 的词法表逐字一致（双向：不多不少）
  *      上下文关键字 transform / convert / move / finally / in 单独成常量核对（只在语法形态
- *      明确的位置高亮，见 §2.3 ）
+ *      明确的位置高亮，见 §2.3）
  *   2  关键字表与 compiler/src/lexer.c 的 mc_keyword_lookup 一致（双向）
  *   3  运算符集合与 compiler/src/lexer.c 的 mc_punct_op_name 对齐：先把每个词法器符号放进上下文
  *      扫一遍（前向：每个符号都有 scope），再从 grammar 的运算符规则反推字面量（反向：多出的符号报错）
@@ -194,7 +194,7 @@ function walkFiles(dir) {
 
 const specKw = specKeywords();
 const specTy = specTypes();
-/* 上下文关键字（§2.3 ）：from / transform / move / iteration / finally / in / require 不在保留字表里，
+/* 上下文关键字（§2.3）：from / transform / move / iteration / finally / in / require 不在保留字表里，
  * 只在语法形态明确的位置按关键字识别；grammar 用 keyword.control.contextual.mortise 单独高亮
  * （from/transform/iteration 带声明形态前瞻，require 只在泛型参数表里，move 只在 foreach 的 in 之后）；
  * 保留字表与 §2.3 一致 */
@@ -456,7 +456,7 @@ expectNotKeyword("s32 transform(s32 x) { return x; }", "transform", "transform �
 expectNotKeyword("s32 from(s32 x) { return x; }", "from", "from 作方法名");
 expectNotKeyword("foreach (String s in move) { }", "move", "move 作集合变量名");
 expectNotKeyword("move(items);", "move", "move(...) 调用");
-/* convert 自起不再是关键字（旧写法解析错误，也不应高亮） */
+/* convert 不再是关键字（旧写法解析错误） */
 expectNotKeyword("convert s32 n { construct n; }", "convert", "convert 旧写法");
 
 /* 类型后缀：[ ] 数组、* * 二级指针、.** import 通配符 */

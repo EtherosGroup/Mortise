@@ -1,4 +1,4 @@
-/* getter 移出字段后**重新赋值**该字段是合法的（重新初始化会清掉 moved 状态）；
+/* getter 移出字段后**重新赋值**该字段是合法的（重新初始化会清掉 moved 状态）
  * 这条用例保证 D7 的过程间标记不会误伤「重新赋值后正常使用」的写法 */
 class P { public s32 v; public P(s32 x) { this.v = x; } }
 class W { public P p; public W(P x) { this.p = x; } public P get() { return this.p; } }

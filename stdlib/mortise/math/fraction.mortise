@@ -2,7 +2,7 @@
  * mortise.math.fraction —— 有理数（实现扩展；规范未定义该库）
  *
  * Fraction：s64 分子/分母，构造时约分、分母为正；分母 0 规范化成 0/1
- * 加/减/乘/除、比较、转 f64、toString（"a/b"）。溢出未定义（s64 直接运算）
+ * 加/减/乘/除、比较、转 f64、toString（"a/b"）；溢出未定义（s64 直接运算）
  */
 
 package mortise.math;

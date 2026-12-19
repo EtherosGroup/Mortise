@@ -54,7 +54,7 @@ s32 main() {
     s32 cnt2 = listDir(dir, small, 1);
     if (cnt2 != 1) return 11;
 
-    if (listDir("build/fs3dir/a.txt", names, 16) != -1) return 12;   /* 普通文件不是目录 */
+    if (listDir("build/fs3dir/a.txt", names, 16) != -1) return 12;   /* 普通文件非目录 */
     if (remove("build/fs3dir/a.txt") != 0) return 13;
     if (remove("build/fs3dir/b.txt") != 0) return 14;
     if (rmdir(dir) != 0) return 15;

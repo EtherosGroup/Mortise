@@ -1,5 +1,5 @@
-/* 布尔物化链：`a || b || c` 不应再被物化成 0/1 再 test；
- * 优化后应直接是「cmp/je 链」，且运行结果与 --no-opt 一致。 */
+/* 布尔物化链：`a || b || c` 不应再被物化成 0/1 再 test
+ * 优化后应直接是「cmp/je 链」，且运行结果与 --no-opt 一致 */
 package opt.boolchain;
 
 bool isSpaceChar(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }

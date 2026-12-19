@@ -3,7 +3,7 @@
 > 本文件是标准库**目录布局**的权威说明与**旧→新迁移对照表**。
 > 各库的 API 与用法见 [`docs/08`](../docs/08-内置注解与标准库.md) §4；库索引见 [`README.md`](README.md)。
 >
-> 布局自本轮起生效：平铺的 `stdlib/mortise/lang/*.mortise` 改为按层组织的
+> 布局按本文件生效：平铺的 `stdlib/mortise/lang/*.mortise` 改为按层组织的
 > `stdlib/mortise/<层>/`，目录树即包树。
 
 旧根目录 `stdlib/mortise/lang/`（平铺）→ 新根目录 `stdlib/mortise/`（分层，目录树 = 包树，Java 风格）。

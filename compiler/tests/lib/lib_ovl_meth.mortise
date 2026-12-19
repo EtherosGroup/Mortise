@@ -1,4 +1,4 @@
-/* 库：方法重载 + 构造器重载。导出符号带签名（`Acc_ctor$0` / `Acc_add$s32$s32` ...），
+/* 库：方法重载 + 构造器重载；导出符号带签名（`Acc_ctor$0` / `Acc_add$s32$s32` ...），
  * 消费方按元数据 `mth` 第 9 字段的签名键做重载解析 */
 package demo.ovl;
 library namespace ovlmeth;

@@ -1,5 +1,5 @@
 /* 回归：`break` / `continue` 跳出循环时，位于循环体内的 try/finally 的 finally 必须执行
- * （按「压入深度 ≥ 目标循环入口深度」筛选，只跑该循环体内的 finally）；
+ * （按「压入深度 ≥ 目标循环入口深度」筛选，只跑该循环体内的 finally）
  * 同时，try 体内拥有对象按作用域析构 —— 跳出路径也要跑清理链 */
 class Res {
     public s32[] cnt;

@@ -362,13 +362,13 @@ $END$" description="堆上创建数组；字面量形式见 newarrlit" toReforma
     <variable name="4" expression="" defaultValue="4" alwaysStopAt="true" />
   </template>
   <template name="newarrlit" value="$S32$[] $Nums$ = new $S32$[]{$123$};
-$END$" description="数组字面量 new T[]{...}：长度由元素个数推出；{{1,,9}} 升序填充（第 901 轮，仅整数类元素）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+$END$" description="数组字面量 new T[]{...}：长度由元素个数推出；{{1,,9}} 升序填充（仅整数类元素）" toReformat="false" toShortenFQNames="true" context="MORTISE">
     <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
     <variable name="Nums" expression="" defaultValue="nums" alwaysStopAt="true" />
     <variable name="123" expression="" defaultValue="1, 2, 3" alwaysStopAt="true" />
   </template>
   <template name="arrlit" value="$S32$[] $Nums$ = new $S32$[]{$123$};
-$END$" description="数组字面量 new T[]{...}：长度由元素个数推出；{{1,,9}} 升序填充（第 901 轮，仅整数类元素）" toReformat="false" toShortenFQNames="true" context="MORTISE">
+$END$" description="数组字面量 new T[]{...}：长度由元素个数推出；{{1,,9}} 升序填充（仅整数类元素）" toReformat="false" toShortenFQNames="true" context="MORTISE">
     <variable name="S32" expression="" defaultValue="s32" alwaysStopAt="true" />
     <variable name="Nums" expression="" defaultValue="nums" alwaysStopAt="true" />
     <variable name="123" expression="" defaultValue="1, 2, 3" alwaysStopAt="true" />

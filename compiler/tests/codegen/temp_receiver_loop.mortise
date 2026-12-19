@@ -1,5 +1,5 @@
-/* 临时拥有对象作为**方法接收者**：`b.make().get()`。接收者是按值返回的拥有对象，
- * 调用后必须销毁它（每轮泄漏一个对象块）。结果（rax/xmm0）在销毁期间先保住 */
+/* 临时拥有对象作为**方法接收者**：`b.make().get()`；接收者是按值返回的拥有对象，
+ * 调用后必须销毁它（每轮泄漏一个对象块）；结果（rax/xmm0）在销毁期间先保住 */
 class A { public s32 v; public A(s32 x) { this.v = x; } public s32 get() { return this.v; } }
 class B { public A a; public B(A x) { this.a = x; } public A make() { return this.a; } }
 

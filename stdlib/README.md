@@ -2,7 +2,7 @@
 
 标准库根目录是 `stdlib/mortise/`，**目录树就是包树**（Java 风格分层）：每个层目录对应一个 `package`，
 层内每个 `.mortise` 文件是一个 `library namespace`，库路径为 `mortise.<层>.<库名>`。
-编译器侧的统一入口是 `--stdlib <仓库>/stdlib/mortise`（`--stdlib` 递归收录子目录，第 905 轮）。
+编译器侧的统一入口是 `--stdlib <仓库>/stdlib/mortise`（`--stdlib` 递归收录子目录）。
 
 共 **65 个库文件、11 个层**（其中 `mortise.util.concurrent` 是 `mortise.util` 的子包）。
 规范库只有两个：`mortise.lang.std`（规范 §3.5 / §16.2 的 `String`）与 `mortise.io.stdio`（Linux 宿主 I/O）；
@@ -82,7 +82,7 @@
 | --- | --- | --- |
 | `mortise/util/concurrent/executor.mortise` | `mortise.util.concurrent.executor` | 协作式执行器（**单线程、确定性**）：`Task` 接口（`bool step()` 推进一步，返回 true = 完成）+ `Executor`（`spawn` / `pending` / `runOnce` / `runToCompletion(maxRounds)`）。轮转调度，任务自己决定让出粒度；* 
 | `mortise/util/concurrent/thread.mortise` | `mortise.util.concurrent.thread` | **动态 OS 线程 + 同步原语**：`ThreadSafe` 标记接口（`Runnable extends ThreadSafe`）+ `ThreadStatus` + `Thread<T require Runnable>`（`start` / `join` / `take`，move 任务、析构自动 join；栈大小默认 OS `RLIMIT_STACK`、可指定）；原子包装 `AtomicBool` / `AtomicI32` / `AtomicI64` / `AtomicU64` / `AtomicUsize`（`load` / `store` / `fetch*` / `swap` / `compareAndSet`，顺序一致）；`Mutex<T>` **futex 阻塞锁**（三态；`lock` / `lockFor(ms)` / `tryLock` / `acquire` / `release`）+ `MutexGuard<T>`（`valuePtr` / `unlock` / `relock` / `isLocked`）；`Condvar<T>`（`wait` / `waitFor(ms)` / `notifyOne` / `notifyAll`，futex 阻塞、允许伪唤醒）；固定大小线程池 `ThreadPool`（`submit` / `size` / `capacity` / `workers` / `completed` / `shutdown` / `join`）；读写锁 `RwLock`（`readLock` / `writeLock` / `try*`，写优先）+ 一次性初始化 `Once`（`begin` / `finish` / `beginFor`）；有界通道 `Chan<T require ThreadSafe>`（`send` / `sendFor` / `trySend` / `recv` / `recvFor` / `tryRecv` / `close` / `size` / `capacity` / `isClosed`，满/空阻塞，close 唤醒等待方）；raw `sys::futexWait` / `futexWaitTimeout` / `futexWake`（见 docs/08 §4.3.2、docs/11 附十一/附十二） |
-| `mortise/util/concurrent/co.mortise` | `mortise.util.concurrent.co` | **栈式协程**（协作式、单线程，第 1029 轮）：`CoTask` 接口（`run()`）+ `Coroutine(task[, stackSize])`（默认 64 KiB 栈；`resume` / `finished` / `ok`，析构 coFree）+ `Sched(capacity)`（`add` / `runOnce` / `runToCompletion` / `pending` / `yieldNow`，轮转让出）+ `coRunTask`；底层 `sys::coCreate` / `coResume` / `coYield` / `coFree` |
+| `mortise/util/concurrent/co.mortise` | `mortise.util.concurrent.co` | **栈式协程**（协作式、单线程）：`CoTask` 接口（`run()`）+ `Coroutine(task[, stackSize])`（默认 64 KiB 栈；`resume` / `finished` / `ok`，析构 coFree）+ `Sched(capacity)`（`add` / `runOnce` / `runToCompletion` / `pending` / `yieldNow`，轮转让出）+ `coRunTask`；底层 `sys::coCreate` / `coResume` / `coYield` / `coFree` |
 
 ### 宿主 I/O 层 `mortise.io`
 
@@ -90,7 +90,7 @@
 
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
-| `mortise/io/stdio.mortise` | `mortise.io.stdio` | Linux 宿主 I/O：输出为**重载** `print` / `println`（`char[]`、`char[] , s32`、`char`、`bool`、各整型宽度、`f32`、`f64`；`println()` 仅换行），另有 `newline()`、`printHex` / `printlnHex`；输入（stdin）`read` / `readChar` / `readLine` / `readInt` / `readInt64` / `readUInt64` / `readToken`（依赖编译器内建 `sys::write` / `sys::read`）（原 `io` 库；第 946 轮删除旧名 `printInt` / `printlnInt` 等，见 docs/08 §4.4.1） |
+| `mortise/io/stdio.mortise` | `mortise.io.stdio` | Linux 宿主 I/O：输出为**重载** `print` / `println`（`char[]`、`char[] , s32`、`char`、`bool`、各整型宽度、`f32`、`f64`；`println()` 仅换行），另有 `newline()`、`printHex` / `printlnHex`；输入（stdin）`read` / `readChar` / `readLine` / `readInt` / `readInt64` / `readUInt64` / `readToken`（依赖编译器内建 `sys::write` / `sys::read`）（原 `io` 库；删除旧名 `printInt` / `printlnInt` 等，见 docs/08 §4.4.1） |
 | `mortise/io/fs.mortise` | `mortise.io.fs` | Linux 宿主文件读写：`openRead` / `openWrite` / `openAppend` / `close` / `readInto` / `writeAll` / `readFileInto` / `readFile` / `writeFile` / `appendFile` / `exists` / `size` / `remove` / `rename` / `mkdir` / `rmdir` / `mkdirAll` / `isDir` / `isFile` / `listDir` / `listDirSorted` / `copyFile`；元数据 `Stat`（`size` / `mtimeMs` / `mode` / `isDir` / `isFile` / `isLink`）与 `stat`（跟随符号链接）/ `lstat`（不跟随）、递归遍历 `walk`（普通文件、字节序、不下钻符号链接、空间不足 -1）、递归删除 `removeAll`（不存在算成功）（依赖 `sys::open`/`close`/`unlink`/`rename`/`lseek`/`mkdir`/`rmdir`/`getdents`；新建文件 0644、目录 0755） |
 | `mortise/io/path.mortise` | `mortise.io.path` | POSIX 风格路径工具：`join` / `dirname` / `basename` / `extension` / `stem` / `stripExtension` / `withExtension` / `normalize` / `isAbsolute` / `endsWithSlash`（纯字符串、返回新堆数组） |
 
@@ -102,7 +102,7 @@
 | --- | --- | --- |
 | `mortise/text/strings.mortise` | `mortise.text.strings` | `char[]` 工具：`trim` / `substring` / `repeat` / `toUpperAll` / `replaceChar` / `replaceAll` / `padLeft` / `padRight` / `padCenter` / `countSubstring` / `lastIndexOf` / `splitCount` / `splitAt` / `splitFirst` / `splitLast`、`equalsIgnoreCase` / `compareIgnoreCase` / `startsWithIgnoreCase`（忽略 ASCII 大小写）、`isEmpty` / `countLines` / `lineAt` / `indexOfFrom` 等（返回新堆数组） |
 | `mortise/text/fmt.mortise` | `mortise.text.fmt` | 数字格式化：`formatInt` / `formatUInt` / `formatHex` / `formatBool` / `formatF64` / `formatUIntBase` / `formatIntBase`（任意进制 2–36）、`parseInt` / `parseInt64` / `parseUInt64` / `parseF64` / `parseBool` / `tryParseBool` / `tryParseHex` |
-| `mortise/text/codec.mortise` | `mortise.text.codec` | 编解码：`hexEncode` / `hexEncodeUpper` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1）；第 813 轮 URL-safe `base64UrlEncode` / `base64UrlDecode`（`-`/`_` 字母表，解码兼容省略填充） |
+| `mortise/text/codec.mortise` | `mortise.text.codec` | 编解码：`hexEncode` / `hexEncodeUpper` / `hexDecode` / `isHex` / `base64Encode` / `base64Decode`（RFC 4648 标准字母表；缓冲不足/非法输入 -1）； URL-safe `base64UrlEncode` / `base64UrlDecode`（`-`/`_` 字母表，解码兼容省略填充） |
 | `mortise/text/template.mortise` | `mortise.text.template` | 简单占位符替换 `renderOne(tpl, key, value)` → 新 char[]（替换所有 `{{key}}`、不递归 value、空 key 匹配 `{{}}`、缺失 `}}` 不替换、无匹配返回原文副本；一次一个 key，无转义/条件/循环） |
 | `mortise/text/casing.mortise` | `mortise.text.casing` | 标识符大小写转换：`toCamel` / `toPascal` / `toSnake` / `toKebab` / `toUpperSnake`（返回新 char[]；分隔符 `_`/`-`/空白 + 驼峰边界分词；连续大写当一个词；空串空数组；ASCII-only） |
 | `mortise/text/html.mortise` | `mortise.text.html` | HTML 实体转义/反转义：`escape(in, out)`（& < > " ' → &amp; &lt; &gt; &quot; &#39;，返回写入长度，缓冲不足 -1）/ `unescape(in, out)`（命名实体 + 十进制/十六进制数字实体；未知/不完整原样保留；非 BMP → '?'）/ `escapeNew` / `unescapeNew`（返回新堆数组） |
@@ -130,7 +130,7 @@
 | `mortise/security/csprng.mortise` | `mortise.security.csprng` | 密码学安全随机：`randomBytes(u8[])` → 字节数/-errno（getrandom(318)，ENOSYS/EPERM 回退 `/dev/urandom`）、`randomNew(n)` → u8[]、`randomU64()` |
 | `mortise/security/consttime.mortise` | `mortise.security.consttime` | 常量时间比较：`secureEq` / `secureEqN`（u8[]）、`secureEqChars` / `secureEqCharsN`（char[]）；长度不同直接 false |
 | `mortise/security/chacha20.mortise` | `mortise.security.chacha20` | ChaCha20 流密码 + Poly1305 MAC + AEAD（RFC 8439）：`chacha20Block` / `chacha20Xor` / `poly1305` / `aeadSeal` / `aeadOpen`（key 32 / nonce 12 / tag 16 字节）；RFC 8439 测试向量见 `tests/stdlib/chacha` |
-| `mortise/security/hash.mortise` | `mortise.security.hash` | 哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`（非加密）；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加）；第 845 轮补 `sha256`（FIPS 180-4，输出 64 个小写十六进制字符）；第 980 轮补 `sha256Raw`（32 字节大端原始摘要；out<32 返回 -1；与 sha256 共用 `sha256Digest` 核心） |
+| `mortise/security/hash.mortise` | `mortise.security.hash` | 哈希：`fnv1a64` / `fnv1a32` / `djb2` / `mix64`（非加密）；校验和 `crc32` / `crc32Update` / `adler32` / `adler32Update`（分块累加）；补 `sha256`（FIPS 180-4，输出 64 个小写十六进制字符）；补 `sha256Raw`（32 字节大端原始摘要；out<32 返回 -1；与 sha256 共用 `sha256Digest` 核心） |
 
 ### 数据格式层 `mortise.data`
 
@@ -138,13 +138,13 @@ Java 无对应包（本项目自定义），7 个文件共用 `package mortise.d
 
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
-| `mortise/data/json.mortise` | `mortise.data.json` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `int64Value` / `f64Value` / `boolValue` / `unescape`（不建 DOM；第 813 轮 `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |
+| `mortise/data/json.mortise` | `mortise.data.json` | 最小 JSON 读取：`valueOf` / `hasKey` / `intValue` / `int64Value` / `f64Value` / `boolValue` / `unescape`（不建 DOM； `\uXXXX` 解码 BMP 与代理对，孤立代理/非法十六进制原样保留）；写侧 `jsonEscape` / `jsonQuote` |
 | `mortise/data/jsondom.mortise` | `mortise.data.jsondom` | 扁平 JSON 节点文档：`JsonDoc` + 顶层 `jsonParse`；节点下标即句柄，`ok` / `root` / `kindOf` / `keyOf` / `stringOf` / `intOf` / `numOf` / `boolOf` / `child` / `childAt` / `countOf` / `rawOf` / `depthOf`；类型编码 0 null / 1 bool / 2 number / 3 string / 4 array / 5 object；上限深度 64、节点 100000、输入 8 MiB；重复键取第一个；错误带行列 |
 | `mortise/data/jsonpath.mortise` | `mortise.data.jsonpath` | 嵌套 JSON 路径读取：`jsonPath(data, path, out)` → 长度/-1（路径 `a.b[2].c`；字符串反转义含 `\u` BMP；数字/true/false/null 原样）；`jsonPathInt(..., fallback)` / `jsonPathBool(..., fallback)`；只读、不校验整体 JSON、无通配/写 |
 | `mortise/data/jsontree.mortise` | `mortise.data.jsontree` | 嵌套 JSON 写入 `JsonWriter`：构造 `(initialCap)`（<8 按 8）；`beginObject`/`endObject`、`beginArray`/`endArray`、`key`、`string`/`integer`/`boolean`/`nullValue`；每层栈管理逗号/数组/等 key；`finish(out)`（depth 必须 0、不足 -1）；转义同 jsonwriter；无解析/浮点/缩进 |
 | `mortise/data/jsonwriter.mortise` | `mortise.data.jsonwriter` | 简易 JSON 写入：`JsonObjectWriter`（构造写 `{`；`putString(key,value)`/`putInt(key,s64)`/`putBool`/`putNull`）与 `JsonArrayWriter`（构造写 `[`；`putString(value)`/`putInt`/`putBool`/`putNull`）；构造 `(initialCap)`（<8 按 8）；`finish(out)` 写 `}`/`]` 并复制，返回长度或 -1；转义 `\"`/`\\`/`\b`/`\f`/`\n`/`\r`/`\t` 与 `<0x20` 的 `\u00XX`（控制字符按字符码判定）；无嵌套/浮点/解析；回归 `jsonwriter` / `jsonarray` |
 | `mortise/data/ini.mortise` | `mortise.data.ini` | INI 配置读写：`iniGet(data, section, key)`（新建 char[]；不存在/空值都空数组）/ `iniHas`（区分存在与空值）/ `iniGetInt(..., fallback)` / `iniGetBool(..., fallback)`；`iniSetInto(data, section, key, value, out)`（写入调用方缓冲，返回长度/不足 -1；已存在替换、不存在按 section 追加、保留注释与其它行）；`iniRemoveInto(data, section, key, out)`（删除整行含行尾换行、其余行保留；缺失键输出原文副本；缓冲不足 -1；重复键只删第一条）；支持 `[section]`、`key=value`、前后空白、空行、`;`/`#` 行注释、全局键（空 section）、CRLF；section/key 大小写敏感、重复键取第一次、不支持行内注释；回归 `ini`/`ini2`/`ini3` |
-| `mortise/data/csv.mortise` | `mortise.data.csv` | CSV 读写：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容；第 813 轮 RFC 4180 引号字段：引号内逗号/`""` 转义/引号内换行；第 821 轮跳过 UTF-8 BOM）；写侧 `csvEncodeField`（与 `fieldAt` 互逆）；第 987 轮新增 `CsvWriter`（扁平 CSV 写入：构造 `(initialCap)` <16 按 16；`field(char[])` 必要时加引号/双引号翻倍；`endRow()` 写 `\n`；`finish(out)` 长度/不足 -1） |
+| `mortise/data/csv.mortise` | `mortise.data.csv` | CSV 读写：`rowCount` / `fieldCount` / `fieldAt` / `parseIntField`（CRLF 兼容； RFC 4180 引号字段：引号内逗号/`""` 转义/引号内换行；跳过 UTF-8 BOM）；写侧 `csvEncodeField`（与 `fieldAt` 互逆）；新增 `CsvWriter`（扁平 CSV 写入：构造 `(initialCap)` <16 按 16；`field(char[])` 必要时加引号/双引号翻倍；`endRow()` 写 `\n`；`finish(out)` 长度/不足 -1） |
 
 ### 网络层 `mortise.net`
 
@@ -153,7 +153,7 @@ Java 无对应包（本项目自定义），7 个文件共用 `package mortise.d
 | 文件 | 库路径 | 内容 |
 | --- | --- | --- |
 | `mortise/net/socket.mortise` | `mortise.net.socket` | **Linux 宿主 TCP/UDP 网络**：`SockAddr`（`encode` / `text`）+ 工厂 `addr` / `addrAny` / `addrLoopback` / `parseIp`；`TcpConn`（`connect` / `send` / `recv` / `recvFull` / `shutdownWrite` / `close` / `isOpen`）；`Listener`（`listen` / `accept` / `close`）；`UdpSock`（`open` / `sendTo` / `recvFrom` / `close`）；`PollItem` / `PollSet`（poll(2) 集合，打包缓冲复用）`PollHandler` / `PollLoop`（事件循环：watch / close / setEvents / runOnce / runFor / after + cancelTimer 一次性定时器；回调返回 false 取消监听）`HttpConn`（缓冲 HTTP 连接：readRequest / bodyPtr / bodyLen / writePtr / keepAlive / writeChunkedHead + writeChunk + writeChunkEnd 分块响应；`parseRequest` 返回请求对象，`wantsKeepAlive()` 判定长连接）；`HttpResponse`（status / chunked / contentLength / body / bodyLen）与 `HttpClient`（阻塞客户端：connect / sendRequest / readResponse / exchange（断链自动重连重试一次），读定长与 chunked）+ `HttpPool`（按地址复用 keep-alive 连接：acquire / release / live / closeAll）；DNS：`dnsBuildQuery` / `dnsParseA` / `dnsLookup` / `dnsReadResolv` / `resolve`（A 记录，UDP + resolv.conf）；非阻塞取回 `HttpScan` / `AsyncFetch`（跑在 PollLoop 上，`TcpConn.connectNonBlocking` + `connectCheck`），`POLLIN` / `POLLOUT` / `POLLERR` / `POLLHUP` 事件位）；`HttpRequest`（`isGet` / `isPost` / `parseRequest` / `readRequest` / `responseHead` / `writeResponse` / `writeText` / `statusText`）；常量 `AF_INET` / `SOCK_STREAM` / `SOCK_DGRAM` / `SOL_SOCKET` / `SO_REUSEADDR` / `SO_ERROR` / `SHUT_WR` / `SHUT_RDWR` / `F_GETFL` / `F_SETFL` / `O_NONBLOCK` / `setNonBlocking`；错误 `isErr` / `errnoOf` / `errName` + errno 常量 `EAGAIN` / `EWOULDBLOCK` / `EINTR` / `EINPROGRESS` / `EALREADY` / `ECONNRESET` / `ETIMEDOUT` / `ECONNREFUSED` 等（原 `net` 库；定时器走 nowMonoMs） |
-| `mortise/net/coio.mortise` | `mortise.net.coio` | **协程 + 事件循环**（第 1030 轮）：`CoLoop(capacity)`（`await(Coroutine*, fd, events)` 让当前协程等到 fd 就绪、返回事件位，`awaitFor(..., ms)` 带超时；`runOnce(Sched*, ms)` / `runUntilDone(Sched*, maxRounds)` / `size()`）；让协程里能用顺序写法做非阻塞 I/O（连接/发送/收响应各自 await 一次）；`CoHttp` / `CoResponse` 是现成的一次性取回（get 顺序写完整个 HTTP 交互；`getHost` 支持域名，内部走非阻塞 `CoDns`（`coResolve` 是阻塞版备用）） |
+| `mortise/net/coio.mortise` | `mortise.net.coio` | **协程 + 事件循环**：`CoLoop(capacity)`（`await(Coroutine*, fd, events)` 让当前协程等到 fd 就绪、返回事件位，`awaitFor(..., ms)` 带超时；`runOnce(Sched*, ms)` / `runUntilDone(Sched*, maxRounds)` / `size()`）；让协程里能用顺序写法做非阻塞 I/O（连接/发送/收响应各自 await 一次）；`CoHttp` / `CoResponse` 是现成的一次性取回（get 顺序写完整个 HTTP 交互；`getHost` 支持域名，内部走非阻塞 `CoDns`（`coResolve` 是阻塞版备用）） |
 
 ### 数学统计层 `mortise.math`
 
@@ -229,7 +229,7 @@ cd compiler
 
 浮点输出最多 6 位小数、四舍五入、去尾零；`nan` / `inf` 显式输出。
 输入侧从 stdin（fd 0）读取：`readLine(char[])` 去掉行尾换行并补 `'\0'`，`readInt()` 跳过前导空白读十进制整数，`readChar()` 返回 `-1` 表示 EOF。
-第 946 轮起输出函数是**重载**：`print(x)` / `println(x)` 按实参静态类型选目标（`char[]` / `char` / `bool` / 各整型宽度 / `f32` / `f64`），`print(s, n)` / `println(s, n)` 只输出前 n 字节，`println()` 只换行；旧名 `printInt` / `printlnInt` / `printChar` / `printlnChar` / `printUInt` / `printlnUInt` / `printBool` / `printF64` / `printlnF64` / `printF32` / `printlnF32` / `printChars` / `printlnChars` 已删除。
+起输出函数是**重载**：`print(x)` / `println(x)` 按实参静态类型选目标（`char[]` / `char` / `bool` / 各整型宽度 / `f32` / `f64`），`print(s, n)` / `println(s, n)` 只输出前 n 字节，`println()` 只换行；旧名 `printInt` / `printlnInt` / `printChar` / `printlnChar` / `printUInt` / `printlnUInt` / `printBool` / `printF64` / `printlnF64` / `printF32` / `printlnF32` / `printChars` / `printlnChars` 已删除。
 
 约束：`mortise.io.stdio` 依赖编译器内建的 `sys::write` / `sys::read`（Linux `write(2)` / `read(2)` 系统调用），**只适用于 Linux 宿主调试**；
 Tenon 目标按规范 §8 / §15.4.6 由「平台库 + 系统调用编号表」提供实现，届时替换该文件的实现即可，上层调用方不变（`import mortise.io.stdio::*` 不变）。

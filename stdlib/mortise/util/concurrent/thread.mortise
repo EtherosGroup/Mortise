@@ -16,9 +16,9 @@
  *   Job j = t.take();                           // join 成功后把任务对象移回
  *
  * 生命周期：
- *   - Thread 持有任务对象（构造时 move），线程运行期间只借用同一对象指针；
- *   - join 之后 take 把任务对象移回调用方；
- *   - 析构时若已 start 且尚未 join，自动 join，避免任务对象先于线程销毁；
+ *   - Thread 持有任务对象（构造时 move），线程运行期间只借用同一对象指针
+ *   - join 之后 take 把任务对象移回调用方
+ *   - 析构时若已 start 且尚未 join，自动 join，避免任务对象先于线程销毁
  *   - 误用（重复 start / 未 start 就 join）返回 ThreadStatus 枚举值，不抛异常
  */
 package mortise.util.concurrent;
@@ -26,8 +26,8 @@ library namespace thread;
 
 import mortise.lang.system::nowMonoMs;
 
-/* 跨线程共享标记。B-推荐版：只有实现 ThreadSafe 的对象才允许跨线程共享/传递；
- * 编译器在 sys::spawnThreadArg 的 entry 形参上做边界检查。线程任务类实现 Runnable 即
+/* 跨线程共享标记；B-推荐版：只有实现 ThreadSafe 的对象才允许跨线程共享/传递
+ * 编译器在 sys::spawnThreadArg 的 entry 形参上做边界检查；线程任务类实现 Runnable 即
  * 自动带上该标记（任务对象本身是 move/独占的） */
 public interface ThreadSafe { }
 
@@ -256,7 +256,7 @@ public class Mutex<T> implements ThreadSafe {
     self s32 state;
     public Mutex(T v) { this.value = v; this.state = 0; }
 
-    /* 直接加锁：不构造 guard。
+    /* 直接加锁：不构造 guard
      * MutexGuard.relock 必须走这里 —— 调 lock() 会立刻析构那个临时 guard 并解锁 */
     public void acquire() {
         while (!sys::atomicCas(&this.state, 0, 1)) {
@@ -354,7 +354,7 @@ public class Condvar<T> implements ThreadSafe {
 }
 
 
-/* ---------- 固定大小线程池（第 1021 轮） ---------- */
+/* ---------- 固定大小线程池 ---------- */
 /* 退出信号的占位任务：工作线程看到 stop 节点就结束，不执行 run */
 class PoolNoop implements Runnable {
     public PoolNoop() { }
@@ -629,7 +629,7 @@ public class Chan<T require ThreadSafe> {
 
 /* ---------- 读写锁（多读单写，写优先防饿死） ---------- */
 
-/* readLock/readUnlock、writeLock/writeUnlock 成对使用；
+/* readLock/readUnlock、writeLock/writeUnlock 成对使用
  * 写者在等时新的读者排在后面（waitingWriters > 0 就先等），避免写者被读者流饿死 */
 public class RwLock {
     self Mutex<s64> m;
@@ -704,8 +704,8 @@ public class RwLock {
 
 /* ---------- 一次性初始化 ---------- */
 
-/* begin()：第一次调用返回 true（调用方执行初始化，完成后必须 finish()）；
- * 其余调用者阻塞到 finish() 之后返回 false。已完成后所有调用立刻返回 false */
+/* begin()：第一次调用返回 true（调用方执行初始化，完成后必须 finish()）
+ * 其余调用者阻塞到 finish() 之后返回 false；已完成后所有调用立刻返回 false */
 public class Once {
     self Mutex<s64> m;
     self Condvar<s64> cv;

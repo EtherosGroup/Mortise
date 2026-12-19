@@ -3,7 +3,7 @@
  *
  * 以 u64 字数组存储，按需倍增；Java BitSet 风格：
  * set/clear/flip/get、and/or/xor/andNot、cardinality/length/isEmpty、
- * nextSetBit（无则 -1）。位下标 usize；nextSetBit 返回 ssize
+ * nextSetBit（无则 -1）；位下标 usize；nextSetBit 返回 ssize
  */
 
 package mortise.util;

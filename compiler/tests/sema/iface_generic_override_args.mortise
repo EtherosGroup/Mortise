@@ -1,4 +1,4 @@
-/* 泛型接口的 override 必须带类型实参（不带 → 明确报错，而不是静默当实现） */
+/* 泛型接口的 override 必须带类型实参（不带 → 明确报错，非静默当实现） */
 interface GI<T> { T get(); }
 
 class K implements GI<s32> {
