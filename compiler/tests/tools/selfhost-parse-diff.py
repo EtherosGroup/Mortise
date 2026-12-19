@@ -22,7 +22,7 @@
   oracle = <compiler> --parse <file>
   对照项 = stdout 字节 + stderr 字节 + 退出码，三项全同才算通过
   语料（顺序同解析器覆盖顺序）:
-    fixtures  compiler/tests/fixtures/*.mortise（9 个，含 1 个解析错误夹具）
+    fixtures  compiler/tests/fixtures/*.mortise（13 个，含 4 个错误夹具）
     examples  examples/*.mortise（11 个）
     codegen   compiler/tests/codegen/*.mortise（454 个）
   跳过清单见 SKIP；当前为空，跳过项在汇总里列出原因

@@ -5,7 +5,8 @@
  * 验收方式: compiler/tests/tools/selfhost-diff.py --check --impl build/selfhost-lexer
  * 源长度取自 fs.size；源内 0x00 起按截断计长（C 版用 strlen）
  * 行号内部 1 起、JSON 输出 0 起；列按字节、0 起
- * 关键字只影响 kind 名（全部为 keyword），因此保留字判断只做 40 词成员测试
+ * 关键字只影响 kind 名（全部为 keyword），因此保留字判断只做 45 词成员测试
+ * '#' 与 #asm 函数体 / 内联 asm 语句体按 C 版状态机产出独立 kind
  * 词法错误只记首个，位置取 fail 调用时刻的 line/col
  */
 package selfhost;
@@ -76,7 +77,7 @@ bool eq10(char[] s, s32 at, char a0, char a1, char a2, char a3, char a4, char a5
         && s[at + 8] == a8 && s[at + 9] == a9;
 }
 
-/* 40 个保留字；7 个上下文关键字不在此表 */
+/* 45 个保留字；7 个上下文关键字不在此表 */
 bool isKeyword(char[] s, s32 at, s32 n) {
     if (n == 2) {
         return eq2(s, at, 'i', 'f');
@@ -113,6 +114,9 @@ bool isKeyword(char[] s, s32 at, s32 n) {
     if (n == 6) {
         if (eq6(s, at, 'i', 'm', 'p', 'o', 'r', 't')) { return true; }
         if (eq6(s, at, 'p', 'u', 'b', 'l', 'i', 'c')) { return true; }
+        if (eq6(s, at, 'e', 'x', 'p', 'o', 'r', 't')) { return true; }
+        if (eq6(s, at, 'e', 'x', 't', 'e', 'r', 'n')) { return true; }
+        if (eq6(s, at, 'g', 'l', 'o', 'b', 'a', 'l')) { return true; }
         if (eq6(s, at, 's', 'w', 'i', 't', 'c', 'h')) { return true; }
         if (eq6(s, at, 'r', 'e', 't', 'u', 'r', 'n')) { return true; }
         return false;
@@ -128,6 +132,8 @@ bool isKeyword(char[] s, s32 at, s32 n) {
     }
     if (n == 8) {
         if (eq8(s, at, 'o', 'v', 'e', 'r', 'r', 'i', 'd', 'e')) { return true; }
+        if (eq8(s, at, 'r', 'e', 'a', 'd', 'o', 'n', 'l', 'y')) { return true; }
+        if (eq8(s, at, 'v', 'o', 'l', 'a', 't', 'i', 'l', 'e')) { return true; }
         if (eq8(s, at, 'a', 'b', 's', 't', 'r', 'a', 'c', 't')) { return true; }
         if (eq8(s, at, 'c', 'o', 'n', 't', 'i', 'n', 'u', 'e')) { return true; }
         if (eq8(s, at, 'i', 'n', 's', 't', 'a', 'n', 'c', 'e')) { return true; }
@@ -265,6 +271,8 @@ class Lexer {
     public char[] file;
     public s32 fileLen;
     public s32 ntok;
+    public bool lastHash;
+    public bool asmPending;
 
     public Lexer() {
         this.len = 0;
@@ -277,6 +285,8 @@ class Lexer {
         this.errCol = 0;
         this.fileLen = 0;
         this.ntok = 0;
+        this.lastHash = false;
+        this.asmPending = false;
         this.out = new Buf(8192);
     }
 
@@ -318,7 +328,8 @@ class Lexer {
         this.out.add("]}\n");
     }
 
-    /* kind: 0 ident 1 int 2 float 3 char 4 string 5 punct 6 @ 7 keyword */
+    /* kind: 0 ident 1 int 2 float 3 char 4 string 5 punct 6 @ 7 keyword
+     *       8 # 9 asm_body 10 inline_asm */
     public void kindName(s32 k) {
         if (k == 0) {
             this.out.add("ident");
@@ -334,8 +345,14 @@ class Lexer {
             this.out.add("punct");
         } else if (k == 6) {
             this.out.add("@");
-        } else {
+        } else if (k == 7) {
             this.out.add("keyword");
+        } else if (k == 8) {
+            this.out.add("#");
+        } else if (k == 9) {
+            this.out.add("asm_body");
+        } else {
+            this.out.add("inline_asm");
         }
     }
 
@@ -401,17 +418,124 @@ class Lexer {
         }
     }
 
+    /* 跳过空白与注释后的下一个字符是否为 '{'（试探后恢复词法状态） */
+    public bool braceAhead() {
+        s32 sp = this.pos;
+        s32 sl = this.line;
+        s32 sc = this.col;
+        this.skipWs();
+        bool is = this.peek(0) == 123;
+        this.pos = sp;
+        this.line = sl;
+        this.col = sc;
+        return is;
+    }
+
+    /* 汇编体原文：'{' 之后到配对的 '}' 之前逐字作为 token 文本
+     * 扫描时跳过 # 行注释、C 风格块注释与双引号字符串（其中的花括号不算配对） */
+    public void braceBody(s32 kind, s32 l, s32 c, s32 errKind) {
+        this.advance();   /* '{' */
+        s32 start = this.pos;
+        s32 depth = 1;
+        bool block = false;
+        bool lineStart = true;
+        while (this.pos < this.len) {
+            s32 cc = (s32)this.src[this.pos];
+            if (block) {
+                if (cc == 42 && this.pos + 1 < this.len && this.src[this.pos + 1] == 47) {
+                    this.advance();
+                    this.advance();
+                    block = false;
+                    lineStart = false;
+                } else {
+                    if (cc == 10) { lineStart = true; }
+                    this.advance();
+                }
+                continue;
+            }
+            if (cc == 47 && this.pos + 1 < this.len && this.src[this.pos + 1] == 42) {
+                this.advance();
+                this.advance();
+                block = true;
+                lineStart = false;
+                continue;
+            }
+            if (lineStart && cc == 47 && this.pos + 1 < this.len && this.src[this.pos + 1] == 47) {
+                while (this.pos < this.len && this.src[this.pos] != 10) {
+                    this.advance();
+                }
+                continue;
+            }
+            if (cc == 35) {
+                while (this.pos < this.len && this.src[this.pos] != 10) {
+                    this.advance();
+                }
+                continue;
+            }
+            if (cc == 10) {
+                this.advance();
+                lineStart = true;
+                continue;
+            }
+            if (cc == 32 || cc == 9 || cc == 13) {
+                this.advance();
+                continue;
+            }
+            if (cc == 34) {
+                lineStart = false;
+                this.advance();
+                while (this.pos < this.len) {
+                    s32 d = (s32)this.src[this.pos];
+                    if (d == 92 && this.pos + 1 < this.len) {
+                        this.advance();
+                        this.advance();
+                        continue;
+                    }
+                    this.advance();
+                    if (d == 34) { break; }
+                }
+                continue;
+            }
+            lineStart = false;
+            if (cc == 123) {
+                depth = depth + 1;
+            } else if (cc == 125) {
+                depth = depth - 1;
+                if (depth == 0) { break; }
+            }
+            this.advance();
+        }
+        if (depth != 0) {
+            this.fail(errKind);
+            this.token(kind, l, c, 0, this.pos, 0);
+            return;
+        }
+        s32 end = this.pos;
+        this.advance();   /* '}' */
+        s32 n = end - start;
+        this.token(kind, l, c, n, start, n);
+    }
+
     /* 返回 0 表示输入结束 */
     public s32 next() {
         this.skipWs();
         s32 ln = this.line - 1;
         s32 cl = this.col;
         s32 c = this.peek(0);
-        if (c < 0) { return 0; }
+        if (c < 0) {
+            this.lastHash = false;
+            return 0;
+        }
+        if (this.asmPending && c == 123) {
+            this.braceBody(9, ln, cl, 5);
+            this.asmPending = false;
+            return 1;
+        }
         if (isAlpha(c) || c == 95) {
             this.identTok(ln, cl);
             return 1;
         }
+        this.lastHash = false;
         if (isDigit(c)) {
             this.numTok(ln, cl);
             return 1;
@@ -424,7 +548,17 @@ class Lexer {
             this.strTok(ln, cl);
             return 1;
         }
+        if (c == 35) {
+            s32 start = this.pos;
+            this.advance();
+            this.token(8, ln, cl, 1, start, 1);
+            this.lastHash = true;
+            return 1;
+        }
         this.punctTok(ln, cl, c);
+        if (this.asmPending && (c == 59 || c == 125)) {
+            this.asmPending = false;
+        }
         return 1;
     }
 
@@ -436,6 +570,16 @@ class Lexer {
         s32 n = this.pos - start;
         s32 k = 0;
         if (isKeyword(this.src, start, n)) { k = 7; }
+        bool isAsm = k == 0 && n == 3 && this.src[start] == 97 && this.src[start + 1] == 115
+            && this.src[start + 2] == 109;
+        if (isAsm && this.lastHash) { this.asmPending = true; }
+        this.lastHash = false;
+        /* 内联 asm 上下文关键字：标识符 asm 后（空白/注释后）紧跟 '{' 才进入原始汇编体 */
+        if (isAsm && this.braceAhead()) {
+            this.skipWs();
+            this.braceBody(10, l, c, 6);
+            return;
+        }
         this.token(k, l, c, n, start, n);
     }
 
@@ -716,8 +860,12 @@ s32 main(char** args) {
             eb.add("unterminated character literal");
         } else if (lx.errKind == 3) {
             eb.add("unterminated string literal");
-        } else {
+        } else if (lx.errKind == 4) {
             eb.add("integer literal out of range (scalars are fixed-width 64-bit; 规范 2.4 未定义更大范围)");
+        } else if (lx.errKind == 5) {
+            eb.add("unterminated '#asm' function body");
+        } else {
+            eb.add("unterminated inline asm statement body");
         }
         eb.put('\n');
         sys::write(2, eb.d, eb.n);

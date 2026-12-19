@@ -1,0 +1,1 @@
+tests/fixtures/new_syntax_parse_error.mortise: parse error: compiler attribute '#align' argument must be a power of two between 1 and 65536 (line 3 col 7)

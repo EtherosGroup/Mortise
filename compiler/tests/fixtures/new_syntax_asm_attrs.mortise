@@ -1,0 +1,72 @@
+package demo.features;
+namespace kernel;
+
+#align(16) copy class Pair {
+    #align(8) public s32 a;
+    public s32 b;
+    public s32 asm;
+    Pair(s32 x, s32 y) { this.a = x; this.b = y; this.asm = x + y; }
+}
+
+#section(".data.boot") #align(32) global u32 boot_h = 7;
+public global readonly volatile s32 ro = 5;
+public global final s32 arr[2];
+public global volatile s32* gp = null;
+public extern s32 ext_var;
+export global s32 ex_val = 3;
+global uptr addr = (uptr)0x1000;
+
+extern s32 ext_add(s32 a, s32 b);
+public extern u64 ext_raw(u64 v);
+export s32 local_add(s32 a, s32 b) { return a + b; }
+#section(".text.asm") #asm public export u64 raw_add(u64 a, u64 b) /* body follows */ {
+    # comment with braces } and separator ;
+    /* block comment { } */
+    mov rax, rdi; add rax, rsi; ret
+}
+
+class Calc {
+    public Calc() { }
+    #asm public u64 triple(u64 x) {
+        /* block { comment */
+        mov rax, rsi; imul rax, rax, 3; ret
+    }
+    public #asm u64 ident(u64 x) { mov rax, rsi; ret }
+    public s32 bump(s32 x) {
+        asm {
+            // line-start comment } with braces
+            # hash comment } with braces
+            /* block comment { } */
+            mov rax, "}"
+            add dword ptr [x], 1
+            mov [x], eax
+        }
+        return x;
+    }
+    public s32 get_asm() { return this.asm; }
+}
+
+s32 use_asm(s32 x, s32* q, readonly volatile s32* rp) {
+    s32 asm = x;
+    s32 y = asm(asm, 3);
+    asmVoid(y);
+    volatile s32 v = (volatile s32)asm;
+    volatile s32* vp = (volatile s32*)q;
+    readonly volatile s32* rvp = (readonly volatile s32*)vp;
+    s32* p = (s32*)q;
+    uptr up = (uptr)p;
+    s32 back = (s32)ext_add(x, 1);
+    s64 wide = (s64)(uptr)q;
+    asm /* comment before brace */ {
+        mov eax, 1
+    }
+    s32 r = (s32)up + back + (s32)ro + (s32)boot_h + (s32)arr[0];
+    asm = asm + r + (s32)(uptr)rp + (s32)(uptr)rvp + (s32)v + (s32)(wide & 1);
+    return asm;
+}
+
+s32 main() {
+    Calc c = new Calc();
+    s32* q = (s32*)addr;
+    return use_asm(1, q, &ro) + (s32)c.triple(3) + (s32)c.ident(4) + (s32)raw_add(1, 2) + c.get_asm();
+}

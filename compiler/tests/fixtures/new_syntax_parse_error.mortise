@@ -1,0 +1,3 @@
+package demo.features;
+
+#align(3) global s32 misaligned = 1;

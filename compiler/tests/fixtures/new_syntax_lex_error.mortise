@@ -1,0 +1,5 @@
+package demo.features;
+
+s32 broken(s32 x) {
+    asm {
+        add dword ptr [x], 1

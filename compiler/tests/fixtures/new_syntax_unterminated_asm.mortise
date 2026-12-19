@@ -1,0 +1,4 @@
+package demo.features;
+
+#asm s32 broken(s32 x) {
+    mov eax, edi

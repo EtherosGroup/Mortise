@@ -1,0 +1,89 @@
+package demo.features;
+namespace kernel;
+copy class Pair {
+    field public s32 a;
+    field public s32 b;
+    field public s32 asm;
+    constructor(s32 x, s32 y) {
+    {
+      (this.a = x);
+      (this.b = y);
+      (this.asm = (x + y));
+    }
+    }
+}
+global u32 boot_h = 7;
+global readonly volatile s32 ro = 5;
+global final s32[2] arr;
+global volatile s32* gp = null;
+extern global s32 ext_var;
+export global s32 ex_val = 3;
+global uptr addr = (uptr) 4096;
+extern func s32 ext_add(s32 a, s32 b);
+extern func u64 ext_raw(u64 v);
+export func s32 local_add(s32 a, s32 b) {
+  {
+    return (a + b);
+  }
+}
+export func u64 raw_add(u64 a, u64 b) asm {
+    # comment with braces } and separator ;
+    /* block comment { } */
+    mov rax, rdi; add rax, rsi; ret
+}
+class Calc {
+    constructor() {
+    {
+    }
+    }
+    method public u64 triple(u64 x) asm {
+        /* block { comment */
+        mov rax, rsi; imul rax, rax, 3; ret
+    }
+    method public u64 ident(u64 x) asm { mov rax, rsi; ret }
+    method public s32 bump(s32 x) {
+    {
+      asm {
+            // line-start comment } with braces
+            # hash comment } with braces
+            /* block comment { } */
+            mov rax, "}"
+            add dword ptr [x], 1
+            mov [x], eax
+        }
+      return x;
+    }
+    }
+    method public s32 get_asm() {
+    {
+      return this.asm;
+    }
+    }
+}
+func s32 use_asm(s32 x, s32* q, readonly volatile s32* rp) {
+  {
+    var s32 asm = x;
+    var s32 y = asm(asm, 3);
+    asmVoid(y);
+    var volatile s32 v = (volatile s32) asm;
+    var volatile s32* vp = (volatile s32*) q;
+    var readonly volatile s32* rvp = (readonly volatile s32*) vp;
+    var s32* p = (s32*) q;
+    var uptr up = (uptr) p;
+    var s32 back = (s32) ext_add(x, 1);
+    var s64 wide = (s64) (uptr) q;
+    asm {
+        mov eax, 1
+    }
+    var s32 r = (((((s32) up + back) + (s32) ro) + (s32) boot_h) + (s32) arr[0]);
+    (asm = (((((asm + r) + (s32) (uptr) rp) + (s32) (uptr) rvp) + (s32) v) + (s32) (wide & 1)));
+    return asm;
+  }
+}
+func s32 main() {
+  {
+    var Calc c = new Calc;
+    var s32* q = (s32*) addr;
+    return ((((use_asm(1, q, &ro) + (s32) c.triple(3)) + (s32) c.ident(4)) + (s32) raw_add(1, 2)) + c.get_asm());
+  }
+}
