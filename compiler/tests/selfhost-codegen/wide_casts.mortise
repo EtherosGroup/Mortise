@@ -1,0 +1,17 @@
+s32 trunc(s64 x) { return (s32)x; }
+s64 widen(s32 x) { return (s64)x; }
+u64 mask(s32 x) { return (u64)x; }
+s32 main() {
+    s32 a = -7;
+    s64 b = (s64)a;
+    u64 c = (u64)a;
+    s32 d = (s32)b;
+    s32 e = (s32)c;
+    bool z = (bool)a;
+    s64 big = (s64)4294967296;
+    u64 high = (u64)4294967296 + (u64)1;
+    s32 f = trunc(b + 1);
+    s64 g = widen(a);
+    u64 h = mask(a);
+    return d + e + f + (s32)g + (s32)h + (z ? 1 : 0) + (s32)big + (s32)high;
+}

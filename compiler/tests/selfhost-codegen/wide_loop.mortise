@@ -1,0 +1,15 @@
+s32 main() {
+    u64 total = 0;
+    u64 i = 0;
+    while (i < 6) {
+        i++;
+        if (i == 2) { continue; }
+        if (i == 5) { break; }
+        total += i * 10;
+    }
+    s64 acc = -1;
+    for (s64 j = 0; j < 4; j++) {
+        acc = acc + (j > 1 ? j * 2 : j);
+    }
+    return (s32)total + (s32)(acc + 16);
+}

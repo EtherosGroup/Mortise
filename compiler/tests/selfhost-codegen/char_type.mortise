@@ -1,0 +1,16 @@
+s32 pick(char c) { return c; }
+char lower(char c) { return (char)(c + 32); }
+s32 main() {
+    char c = 'A';
+    char d = '\n';
+    s32 a = c;
+    a = a + d;
+    c = c + 1;
+    c += 2;
+    c++;
+    if (c > 'A') { a = a + 10; }
+    char e = lower('M');
+    e--;
+    s64 w = e;
+    return a + c + pick(e) + (s32)e + (s32)w;
+}

@@ -1,0 +1,14 @@
+s64 scale(s64 x, s64 y) { return x * y + 1; }
+u64 shift(u64 x, s32 n) { return x >> n; }
+s32 main() {
+    s32 a = -5;
+    s64 b = (s64)a;
+    u64 c = (u64)b;
+    u64 d = c / 3;
+    u64 e = c >> 33;
+    s64 f = b * -2;
+    s64 g = b + (s64)d;
+    u64 h = (u64)0 - 1;
+    u64 m = h % 7;
+    return (s32)scale(b, g) + (s32)shift(e, 2) + (s32)f + (s32)m;
+}

@@ -24,10 +24,12 @@
   差异按行号报告首个差异、差异行数与两侧片段
 
 覆盖范围:
-  tests/selfhost-codegen 支持清单内的 s32/bool/void 顶层函数原型夹具
-  覆盖构造: 赋值与复合赋值、if/else、while/for、比较与 bool、逻辑与/或/非、
-            return 控制流、局部变量与多语句块（含作用域遮蔽）、
-            64 位表达式宽度（赋值表达式、移位计数 >= 32、超出 s32 的字面量）
+  tests/selfhost-codegen 支持清单内的 s32/bool/s64/u64/char/void 顶层函数原型夹具
+  覆盖构造: 赋值与复合赋值、if/else、while/for（含 break/continue）、比较与 bool、
+            逻辑与/或/非、return 控制流、局部变量与多语句块（含作用域遮蔽）、
+            自增自减、三目 ?:、显式类型转换、s64/u64 类型与 64 位表达式宽度
+            （赋值表达式、移位计数 >= 32、超出 s32 的字面量）、char 类型与字符字面量、
+            字符串字面量与常量池（.LS 标签 + 长度头）
   其余语料与构造见 TODO 输出
 
 退出码:
@@ -94,9 +96,11 @@ def resolve_exe(raw):
 def coverage_lines():
     lines = [
         "覆盖构造:",
-        "  s32/bool/void 顶层函数、s32/bool 形参与局部变量、整数字面量（含 0x/0b 与 64 位写法）与 bool 字面量",
-        "  算术与位运算、比较、逻辑与/逻辑或/逻辑非、一元 - + ~（32/64 位表达式宽度）",
-        "  赋值与复合赋值、if/else、while/for、块作用域与同名遮蔽、return 控制流、顶层函数调用",
+        "  s32/bool/s64/u64/char/void 顶层函数、s32/bool/s64/u64/char 形参与局部变量、整数字面量（含 0x/0b 与 64 位写法）、bool 与字符字面量",
+        "  字符串字面量与常量池（.LS 标签、长度头、按原始字面量去重、登记逆序发射）",
+        "  算术与位运算、比较、逻辑与/逻辑或/逻辑非、一元 - + ~、自增自减（前缀/后缀）、显式类型转换 (s32/bool/s64/u64/char)",
+        "  赋值与复合赋值、if/else、while/for（含 break/continue）、块作用域与同名遮蔽、return 控制流、顶层函数调用、三目 ?:",
+        "  64 位表达式宽度与 s64/u64 运算（无符号除法/取余/右移/比较、宽窄隐式转换与符号扩展）",
         "  内嵌解析器仅解析上述子集；未接 selfhost/parser.mortise",
         "TODO 语料:",
         f"  tests/codegen/*.mortise ({count_files('tests/codegen/*.mortise')} 个；emit 全量语料)",
@@ -106,9 +110,11 @@ def coverage_lines():
         f"  tests/sema/*.mortise ({count_files('tests/sema/*.mortise')} 个；诊断语料)",
         "TODO 构造:",
         "  类、接口、抽象类、枚举、异常、try/catch/finally",
-        "  字符串与字符字面量、浮点、数组、指针与引用",
-        "  控制流：foreach/switch、break/continue、自增自减、三目",
-        "  64 位整数类型 s64/u64 与显式类型转换",
+        "  浮点、数组、指针与引用、字符串变量与下标（char[] 声明/元素访问）",
+        "  控制流：foreach/switch",
+        "  其余整数宽度（s8/s16/u8/u16/u32 等）与显式/隐式转换的完整类型矩阵",
+        "  sema 约束校验（条件必须 bool、类型不匹配诊断等；原型只生成语法子集）",
+        "  循环快照/清理帧与 break/continue 的清理回绕（当前夹具无拥有型变量，快照标记为空）",
         "  package/namespace/import、库单元（无 main）、泛型",
         "  多输入同名词干哈希后缀、重复文件检查",
         "  --stdlib/--lib 与 --gc/--opt/--icf 的行为实现",

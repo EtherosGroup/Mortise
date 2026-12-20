@@ -1,0 +1,37 @@
+bool same_text() { return "help" == "help"; }
+bool other_text() { return "other" != "help"; }
+s32 main() {
+    bool a = "abc" == "xyz";
+    bool b = "abc" != "xyz";
+    bool c = "line\n" == "line\n";
+    bool d = "tab\tend" == "tab\tend";
+    bool e = "quote\"x" == "quote\"y";
+    bool f = "back\\slash" == "back\\slash";
+    bool g = "\x41" == "\x41";
+    bool h = "\0" == "\0";
+    bool i = "" == "";
+    bool j = "\r" == "\r";
+    bool k = "\x41" == "A";
+    s32 r = 0;
+    if (a) { r = r + 1; }
+    if (b) { r = r + 2; }
+    if (c) { r = r + 4; }
+    if (d) { r = r + 8; }
+    if (e) { r = r + 16; }
+    if (f) { r = r + 32; }
+    if (g) { r = r + 64; }
+    if (h) { r = r + 128; }
+    if (i) { r = r + 512; }
+    if (j) { r = r + 1024; }
+    if (k) { r = r + 2048; }
+    r = r + ("a" == "a" ? 1 : 0);
+    r = r + ("a" == "b" ? 1 : 0);
+    r = r + (("a" == "a" ? "x" : "y") == "x" ? 1 : 0);
+    s64 p = (s64)"abc";
+    u64 q = (u64)"abc";
+    r = r + (p == q ? 1 : 0);
+    if ("nested" != "string") { r = r + 256; }
+    if (same_text()) { r = r + 4096; }
+    if (other_text()) { r = r + 8192; }
+    return r;
+}
