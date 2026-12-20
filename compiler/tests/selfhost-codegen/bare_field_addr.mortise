@@ -1,0 +1,22 @@
+/* 改写自 tests/codegen/bare_field_addr.mortise：去掉 transform 与裸字段名，保留字段 / 数组元素取地址 */
+class S {
+    self s32 n;
+    S(s32 x) { this.n = x; }
+    s32 twice() { return this.n + this.n; }
+    s32* addr() { return &this.n; }          /* 基础类型字段取地址 */
+}
+
+s32 main() {
+    S s = new S(21);
+    if (s.twice() != 42) return 2;
+    s32* pn = s.addr();
+    *pn = 7;                                 /* 经指针写回字段 */
+    if (s.twice() != 14) return 3;
+
+    s32[] a = new s32[3];
+    a[0] = 5; a[1] = 6; a[2] = 7;
+    s32* pa = &a[1];
+    *pa = 60;
+    if (a[1] != 60) return 5;
+    return *pa;                              /* 60 */
+}

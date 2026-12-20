@@ -1,0 +1,23 @@
+/* readonly 类型前缀与引用：只读借用形参、只读引用局部与只读引用返回 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+    public s32 get() { return this.v; }
+}
+s32 ro(readonly A& a) { return a.get(); }
+s32 roVal(readonly s32* p) { return *p; }
+readonly A& pick(readonly A& a) { return a; }
+s32 main() {
+    s32 x = 3;
+    if (roVal(&x) != 3) return 1;
+    A a = new A(4);
+    if (ro(a) != 4) return 2;
+    if (ro(&a) != 4) return 3;
+    if (pick(a).v != 4) return 4;
+    {
+        A b = new A(5);
+        final readonly A& r = b;
+        if (r.v != 5) return 5;
+    }
+    return 0;
+}

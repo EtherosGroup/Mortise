@@ -1,0 +1,20 @@
+/* 普通类持**引用字段**（`T&`）：构造时绑定 place，读与写穿都作用到原对象 */
+package doc.cg;
+
+class C { public s32 v; public C(s32 x) { this.v = x; } }
+
+class W {
+    public C& r;
+    public W(C& x) { this.r = x; }
+    public s32 get() { return this.r.v; }
+    public void set(s32 n) { this.r.v = n; }
+}
+
+s32 main() {
+    C c = new C(4);
+    W w = new W(c);
+    s32 a = w.get();     /* 4：读穿 */
+    w.set(9);
+    s32 b = c.v;         /* 9：写穿 */
+    return a + b;        /* 13 */
+}

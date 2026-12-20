@@ -1,0 +1,18 @@
+/* 接口 extends 链：`C implements B`、`B extends A` ⇒ 把 C 传给 A& / B& 时，
+ * is-a 判定必须沿接口链递归（sema.c 的 iface_extends） */
+package doc.cg;
+
+interface A { s32 a(); }
+interface B extends A { s32 b(); }
+
+class C implements B {
+    public s32 v;
+    public C() { this.v = 3; }
+    public override A::a s32 a() { return this.v; }
+    public override B::b s32 b() { return this.v + 1; }
+}
+
+s32 take(A& x) { return x.a(); }
+s32 takeB(B& x) { return x.b(); }
+
+s32 main(char** args) { C c = new C(); return take(c) + takeB(c); }   /* 3 + 4 */

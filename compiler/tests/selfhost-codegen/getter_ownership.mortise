@@ -1,0 +1,16 @@
+/* 文档 06 §6.9.2：按值 getter 使字段所有权**移出**；只读访问需手写 `T& getX()`
+ * 两个作用域都带析构类字段 ⇒ 也在 ASan 下覆盖「移出后只释放一次」 */
+package demo.getterown;
+class C { self s32 v; C(s32 x) { this.v = x; } ~C() { } }
+class B {
+    self C c;
+    B(s32 x) { this.c = new C(x); }
+    C takeC() { return this.c; }              /* 按值：所有权移出字段 */
+    C& peekC() { return &this.c; }            /* 只读借用 */
+}
+s32 main(char** args) {
+    s32 sum = 0;
+    { B b = new B(5); C c = b.takeC(); sum = sum + c.v; }
+    { B d = new B(7); C& r = d.peekC(); sum = sum + r.v; }
+    return sum;
+}

@@ -32,6 +32,10 @@
             （赋值表达式、移位计数 >= 32、超出 s32 的字面量）、char 类型与字符字面量、
             字符串字面量与常量池（.LS 标签 + 长度头）、char[] 声明/下标读写与 arrLen helper、
             指针 T* 的取地址/解引用/下标/null 比较/形参与返回、
+            引用 T& 的形参 / 局部 / 字段 / 返回、final T& 与 readonly 类型前缀、
+            &local / &field / &arr[i] / &this / &(*p)、引用隐式解引用（ref.field / ref.method()）、
+            引用字段读写、引用向上转换（类 → 父类 / 接口 / 父接口）、引用局部不触发析构与释放、
+            getter 返回引用与 &this 链式调用、拥有字段按值返回移出（清掩码位并置 0 字段）、类指针与引用解引用恒等、
             类声明（class / copy class / abstract class）与字段布局、this、构造器 / new、
             实例方法 / 字段读写 / 虚表分派、私有成员、类名遮蔽、类类型形参与按值移交、
             拥有字段覆盖释放、静态方法（重载 / 递归 / 7 参数栈传参 / 私有 / 类名调用 / C::m）、
@@ -126,6 +130,7 @@ def coverage_lines():
         "  异常（try/catch/finally）：throw 标量 / 浮点 / 类实例 / 裸类型名、catch 类与接口 is-a 匹配（__exc_matches）与标量类型标签（__exc_kind）精确匹配、catch(...) 兜底与隐藏拥有变量、catch 体同名变量隔离、重抛 __rethrow、未命中逐层重抛、异常对象按值移交与释放、finally 清理帧 __finf_* 与 try 落地 handler __tryland_*、finally 内 return/break 覆盖、return 值先求值再执行 finally、未捕获异常退出码 70",
         "  析构器与字段初始化：~Class() 声明与 <类>_dtor 发射、$drop 内本类→逐级父类析构链、析构器抛出经异常传播、块/函数/return/形参路径析构、字段初始化式插入每个构造器体开头（先于显式 super(...)）、无构造器类合成无参构造器、隐式 super() 下父先子后的初始化顺序、重载构造器各自一套字段初始化",
         "  数组与拥有清理：new T[常量] 栈内联（块首长度头）、new T[非常量] 堆数组 __alloc/__free、基本类型数组字段所有权与掩码、数组字段释放、运行时数组局部 move 与块清理帧、函数清理帧 __fc_* 与块清理帧 __bsc_*（入口回填 + 槽位清零）、循环快照 __LOOP_SNAPSHOT_/__LOOP_RESTORE_ 在 break/continue 恢复 rsp 与清理链、返回堆数组的调用所有权判定、表达式语句丢弃拥有类临时量的动态 drop、switch/循环/块内拥有对象清理",
+        "  引用（T&）：引用形参 / 局部 / 字段与引用返回、final T& 与 readonly 类型前缀、&local / &field / &arr[i] / &this / &(*p)、引用隐式解引用（ref.field / ref.method()）、引用字段读写、引用向上转换（类 → 父类 / 接口 / 父接口）、引用局部不触发析构与释放、getter 返回引用与 &this 链式调用、拥有字段按值返回移出（清掩码位并置 0 字段）、类指针与引用解引用恒等、基础类型引用形参的隐式借用与显式 &、针对引用标签的 null 比较",
         "  内嵌解析器仅解析上述子集；未接 selfhost/parser.mortise",
         "TODO 语料:",
         f"  tests/codegen/*.mortise ({count_files('tests/codegen/*.mortise')} 个；emit 全量语料)",
@@ -135,7 +140,7 @@ def coverage_lines():
         f"  tests/sema/*.mortise ({count_files('tests/sema/*.mortise')} 个；诊断语料)",
         "TODO 构造:",
         "  枚举、泛型与泛型析构（dtor_generic / G<T>）、copy class 按值局部 / 形参 / 返回 / 指针复制语义（字段赋值已覆盖）、接口默认方法",
-        "  引用类型 T& 与借用字段 / 形参 / 返回（finally_return_value、finally_break_scope、dtor_order、own_ref 等）",
+        "  引用剩余：类元素数组与类元素数组的 &arr[i]（当前仅基础数组元素取地址）、*ref 与引用目标复合赋值、三元 / 转换分支的引用与移出、引用值作为拥有类实参或返回的 place 移出（getter 字段返回已覆盖）、volatile 类型限定与 # MORTISE_VOLATILE_BEGIN/END 标记、全局 readonly 数据段（.rodata）、泛型 T&",
         "  抽象方法未实现、override 签名不匹配、抽象类/接口实例化等语义诊断（原型仅在 new 抽象类/接口时报错）",
         "  f32 与浮点转换矩阵（f32 局部 / 形参 / 返回值路径未覆盖）、new T[]{...} 数组字面量、class 元素数组的元素逐个释放与 foreach 临时集合清理帧（__colf_* / __litf_*）、memory::alloc 内建与裸指针字段数组",
         "  数组元素为 s64/u64/指针/类时的下标与 foreach（当前夹具仅基本类型数组与 char[] 视图）",

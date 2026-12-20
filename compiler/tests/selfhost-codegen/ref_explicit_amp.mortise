@@ -1,0 +1,15 @@
+/* docs/02 §5.1 line 594：调用 `T&` 形参时，实参**可直接写 place（隐式借用）**，
+ * 也**可显式写 `&`**（实现行为）
+ * 既有 ref_final_borrow / final_borrow_multi / final_ref_method_read 覆盖
+ * 隐式借用、只读借用与多个 final 借用并存；本用例补验「显式 `&`」这半条 */
+package demo.refamp;
+class Counter { self s32 value; Counter(s32 v) { this.value = v; } s32 get() { return this.value; } }
+void bump(Counter& c) { c.value = c.value + 1; }
+s32 main() {
+    Counter c = new Counter(5);
+    bump(c);
+    if (c.value != 6) return 1;      /* 隐式借用 */
+    bump(&c);
+    if (c.value != 7) return 2;      /* 显式 & */
+    return 0;
+}

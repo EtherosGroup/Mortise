@@ -1,0 +1,13 @@
+/* 引用参数作为返回值：多个 T& 形参择一返回、经 & 实参绑定、调用结果直接取字段 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+A& pick(A& a, A& b, bool c) { if (c) return a; return b; }
+A& id(A& a) { return a; }
+s32 main() {
+    A a = new A(1);
+    A b = new A(2);
+    A& r = pick(a, b, true);
+    if (r.v != 1) return 1;
+    if (id(b).v != 2) return 2;
+    if (pick(&a, &b, false).v != 2) return 4;
+    return 0;
+}

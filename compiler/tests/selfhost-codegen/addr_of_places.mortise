@@ -1,0 +1,42 @@
+/* 改写自 tests/codegen/addr_of_places.mortise：类数组元素取地址一项以基础数组元素替代 */
+class A {
+    public s32 v;
+    public A(s32 x) { this.v = x; }
+}
+
+class Holder {
+    public A f;
+    public s32 n;
+    public Holder(s32 x) { this.f = new A(x); this.n = x + 1; }
+}
+
+s32 main() {
+    s32[] nums = new s32[2];
+    nums[0] = 5;
+    s32* np = &nums[0];
+    if (*np != 5) return 1;
+    *np = 6;
+    if (nums[0] != 6) return 2;
+
+    Holder h = new Holder(7);
+    A* q = &h.f;                 /* 字段（类）：对象引用 */
+    if ((*q).v != 7) return 3;
+    (*q).v = 8;
+    if (h.f.v != 8) return 4;
+    A& r = *q;
+    if (r.v != 8) return 5;
+    A* pr = &r;                  /* 对引用的 &：取被引用对象指针 */
+    if (pr != q) return 10;
+
+    s32* n = &h.n;               /* 字段（基础类型）：C 取地址 */
+    *n = 100;
+    if (h.n != 100) return 6;
+
+    A* q2 = &(*q);               /* 取「解引用」的地址 = 指针本身 */
+    if (q2 != q) return 7;
+
+    A* nullp = (A*)null;
+    if (*nullp != null) return 8;   /* 解引用值（不读字段）与 null 比较 */
+    if (q == null) return 9;
+    return 0;
+}

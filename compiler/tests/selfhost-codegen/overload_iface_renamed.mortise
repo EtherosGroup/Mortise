@@ -1,0 +1,24 @@
+/* 改名 override + 重载：override I::get 的实现叫 fetch，另有两个 fetch(s32) 普通重载
+ * 虚表按「接口方法 + 签名」分槽，静态调用按「实现名 + 实参」选重载 */
+interface Named {
+    s32 get();
+    s32 get(s32 x);
+}
+class A implements Named {
+    self s32 k;
+    A(s32 kk) { this.k = kk; }
+    override Named::get s32 fetch() { return this.k; }
+    override Named::get s32 fetch(s32 x) { return this.k + x; }
+    s32 direct() { return this.fetch(); }
+}
+s32 viaGet(Named& n) { return n.get(); }
+s32 viaGet1(Named& n) { return n.get(4); }
+s32 main() {
+    A a = new A(6);
+    if (viaGet(a) != 6) return 41;
+    if (viaGet1(a) != 10) return 42;
+    if (a.fetch() != 6) return 43;
+    if (a.fetch(4) != 10) return 44;
+    if (a.direct() != 6) return 45;
+    return 6 + 10 + 6 + 10 + 6;   /* 38：两槽分派 6/10 + 静态助记 6/10 + 6 */
+}

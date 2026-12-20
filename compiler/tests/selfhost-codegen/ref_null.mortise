@@ -1,0 +1,22 @@
+/* 改写自 tests/codegen/null_value.mortise：保留引用形参与 null 比较；拥有局部覆盖释放不在此夹具 */
+class N { self s32 v; N() { this.v = 1; } }
+class Chain {
+    self N head;
+    Chain() { this.head = null; }
+    s32 headV() { return this.head == null ? -1 : this.head.v; }
+}
+N makeNull() { return null; }
+bool isNull(N& p) { return p == null; }
+s32 main() {
+    Chain ch = new Chain();
+    if (ch.headV() != -1) return 1;
+    N q = new N();
+    if (isNull(&q)) return 2;
+    N* np = &q;
+    N& r = *np;
+    if (isNull(r)) return 3;
+    if (r.v != 1) return 4;
+    N& nref = null;
+    if (!isNull(nref)) return 5;
+    return 0;
+}

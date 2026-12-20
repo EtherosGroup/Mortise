@@ -1,0 +1,16 @@
+/* readonly 字段与只读引用字段：构造器绑定、字段读写与只读借用形参 */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+class W {
+    public readonly s32 n;
+    public readonly A& r;
+    public W(s32 x, A& a) { this.n = x; this.r = a; }
+    public s32 total(readonly A& a) { return this.n + a.v; }
+}
+s32 main() {
+    A a = new A(4);
+    W w = new W(5, a);
+    if (w.n != 5) return 1;
+    if (w.r.v != 4) return 2;
+    if (w.total(a) != 9) return 3;
+    return 0;
+}

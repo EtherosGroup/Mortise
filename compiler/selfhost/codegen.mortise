@@ -8,6 +8,10 @@
  *           + - * / % & | ^ << >>、比较 == != < <= > >=、逻辑 && || !、一元 - + ~ & *、自增自减、
  *           赋值与复合赋值（含下标与解引用左值）、if/else、while/for/foreach（含 break/continue）、
  *           switch/case/default（贯穿与 break）、块作用域与同名遮蔽、三目 ?:、显式类型转换、return、顶层函数调用、全局变量
+ * 引用: T& 形参 / 局部 / 字段 / 返回、final T& 与 readonly 类型前缀、&local / &field / &arr[i] / &this / &(*p)、
+ *           引用隐式解引用（ref.field / ref.method()）、引用字段读写、引用向上转换（类 → 父类 / 接口 / 父接口）、
+ *           引用局部不触发析构与释放、getter 返回引用与 &this 链式调用、拥有字段按值返回移出（清掩码位并置 0 字段）、
+ *           类指针与引用解引用恒等、基础类型引用形参的隐式借用与显式 &、引用 null 比较
  * 类与静态方法: class / copy class / abstract class 声明、字段布局与 this、构造器 / new、实例方法 / 字段读写 / 虚表分派、
  *           私有成员、类名遮蔽、类类型形参与按值移交、拥有字段覆盖释放、静态方法（重载 / 递归 / 7 参数栈传参 / 私有 /
  *           C.m / C::m / 经实例调用）、static 作类名 / 字段名 / 方法名 / 函数名 / 局部变量名、#asm 静态与实例方法、
@@ -271,25 +275,35 @@ bool typeIsArray(char[] ty) {
     return ty[n - 2] == '[' && ty[n - 1] == ']';
 }
 
-/* 去掉一个后缀后的元素类型；非指针/数组原样返回 */
+/* 引用后缀 T&（C 版 MT_REF：8 字节地址） */
+bool typeIsRef(char[] ty) {
+    if (ty == null) { return false; }
+    s32 n = slen(ty);
+    if (n < 1) { return false; }
+    return ty[n - 1] == '&';
+}
+
+/* 去掉一层引用后缀后的被引用类型 */
+char[] typeRefElem(char[] ty) {
+    if (ty == null) { return null; }
+    if (!typeIsRef(ty)) { return ty; }
+    s32 n = slen(ty);
+    return copyRange(ty, 0, n - 1);
+}
+
+/* 去掉一个后缀后的元素类型；非指针/数组返回 null */
 char[] typeElemTy(char[] ty) {
     if (ty == null) { return null; }
     s32 n = slen(ty);
-    if (typeIsPtr(ty)) { n = n - 1; }
-    else if (typeIsArray(ty)) { n = n - 2; }
-    else { return ty; }
-    if (nameIs(ty, 0, n, "s32")) { return "s32"; }
-    if (nameIs(ty, 0, n, "bool")) { return "bool"; }
-    if (nameIs(ty, 0, n, "s64")) { return "s64"; }
-    if (nameIs(ty, 0, n, "u64")) { return "u64"; }
-    if (nameIs(ty, 0, n, "char")) { return "char"; }
+    if (typeIsPtr(ty)) { return copyRange(ty, 0, n - 1); }
+    if (typeIsArray(ty)) { return copyRange(ty, 0, n - 2); }
     return null;
 }
 
-/* 子集内类型宽度：bool/char 1 字节，s32 4 字节，s64/u64/f64/类/指针/数组 8 字节 */
+/* 子集内类型宽度：bool/char 1 字节，s32 4 字节，s64/u64/f64/类/指针/数组/引用 8 字节 */
 s32 typeSize(char[] ty) {
     if (ty == null) { return 4; }
-    if (typeIsPtr(ty) || typeIsArray(ty)) { return 8; }
+    if (typeIsPtr(ty) || typeIsArray(ty) || typeIsRef(ty)) { return 8; }
     if (strEq(ty, "bool") || strEq(ty, "char")) { return 1; }
     if (strEq(ty, "s32") || strEq(ty, "f32")) { return 4; }
     return 8;
@@ -314,7 +328,7 @@ s32 typeFloatWidth(char[] ty) {
 
 bool typeIsWide(char[] ty) {
     if (ty == null) { return false; }
-    if (typeIsPtr(ty) || typeIsArray(ty)) { return true; }
+    if (typeIsPtr(ty) || typeIsArray(ty) || typeIsRef(ty)) { return true; }
     if (strEq(ty, "bool") || strEq(ty, "char") || strEq(ty, "s32") || strEq(ty, "void")) { return false; }
     return true;
 }
@@ -1460,14 +1474,25 @@ class Parser {
         return n;
     }
 
+    /* 顶层声明前的类型起始：跳过 readonly 类型前缀 */
     public bool atTypeStart() {
-        s32 t = this.curTok();
-        if (t < 0) { return false; }
-        if (this.tk[t] == kTkKwVoid()) { return true; }
-        return this.tk[t] == kTkIdent();
+        s32 off = 0;
+        while (this.rawKind(off) == kTkIdent() && this.tokIs(off, "readonly")) { off = off + 1; }
+        s32 k = this.rawKind(off);
+        if (k < 0) { return false; }
+        if (k == kTkKwVoid()) { return true; }
+        return k == kTkIdent();
     }
 
+    /* 类型名：可选 readonly 前缀，基类型后接 `*` / `&` / `[]` 后缀序列；volatile 限定未支持 */
     public char[] parseTypeName() {
+        while (this.rawKind(0) == kTkIdent() && this.tokIs(0, "readonly")) {
+            this.adv();
+        }
+        if (this.rawKind(0) == kTkIdent() && this.tokIs(0, "volatile")) {
+            this.setErr(kErrTypeName());
+            return null;
+        }
         s32 t = this.curTok();
         if (t < 0) { this.setErr(kErrTypeName()); return null; }
         if (this.tk[t] == kTkKwVoid()) {
@@ -1480,39 +1505,40 @@ class Parser {
         }
         char[] base = this.tokenText(t);
         this.adv();
-        s32 stars = 0;
-        bool arr = false;
-        while (this.punctIs(0, kOpStar())) {
-            stars = stars + 1;
-            this.adv();
-        }
-        if (stars == 0 && this.punctIs(0, kOpLBrack())) {
-            arr = true;
-            this.adv();
-            if (!this.expectPunct(kOpRBrack())) { return null; }
-        }
-        if (stars == 0 && !arr) { return base; }
-        if (arr) { return strCat2(base, "[]"); }
         char[] r = base;
-        s32 si = 0;
-        while (si < stars) {
-            r = strCat2(r, "*");
-            si = si + 1;
+        while (true) {
+            if (this.punctIs(0, kOpStar())) { r = strCat2(r, "*"); this.adv(); continue; }
+            if (this.punctIs(0, kOpAmp())) { r = strCat2(r, "&"); this.adv(); continue; }
+            if (this.punctIs(0, kOpLBrack())) {
+                this.adv();
+                if (!this.expectPunct(kOpRBrack())) { return null; }
+                r = strCat2(r, "[]");
+                continue;
+            }
+            break;
         }
         return r;
     }
 
-    /* 类型 + 可选 `*`/`[]` 后跟标识符与 `=`/`;` 即局部声明；类名类型同样按此形态识别 */
+    /* 可选 final/readonly 前缀 + 类型 + 后缀 + 标识符 + `=`/`;` 即局部声明 */
     public bool looksLikeVarDecl() {
-        s32 t = this.curTok();
-        if (t < 0 || this.tk[t] != kTkIdent()) { return false; }
-        s32 j = this.idx + 1;
+        s32 j = this.idx;
         if (j >= this.ntok) { return false; }
-        if (this.tk[j] == kTkPunct() && this.tp[j] == kOpStar()) {
-            j = j + 1;
-        } else if (this.tk[j] == kTkPunct() && this.tp[j] == kOpLBrack()) {
-            if (j + 1 >= this.ntok || this.tk[j + 1] != kTkPunct() || this.tp[j + 1] != kOpRBrack()) { return false; }
-            j = j + 2;
+        if (this.tk[j] == kTkKwFinal()) { j = j + 1; }
+        while (j < this.ntok && this.tk[j] == kTkIdent() && this.textIs(j, "readonly")) { j = j + 1; }
+        if (j >= this.ntok || this.tk[j] != kTkIdent()) { return false; }
+        j = j + 1;
+        while (j < this.ntok) {
+            if (this.tk[j] == kTkPunct() && (this.tp[j] == kOpStar() || this.tp[j] == kOpAmp())) {
+                j = j + 1;
+                continue;
+            }
+            if (this.tk[j] == kTkPunct() && this.tp[j] == kOpLBrack()) {
+                if (j + 1 >= this.ntok || this.tk[j + 1] != kTkPunct() || this.tp[j + 1] != kOpRBrack()) { return false; }
+                j = j + 2;
+                continue;
+            }
+            break;
         }
         if (j >= this.ntok || this.tk[j] != kTkIdent()) { return false; }
         j = j + 1;
@@ -1520,17 +1546,68 @@ class Parser {
         return this.tp[j] == kOpAssign() || this.tp[j] == kOpSemi();
     }
 
-    /* 类型转换前缀 (T) 的括号前瞻 */
+    /* 显式转换 `(类型) 表达式` 的括号前瞻：基类型 + `*`/`&`/`[]` 后缀；
+     * 内建类型与 void 为强类型（后接一元运算符也判转换），类/接口名为弱类型 */
     public bool looksLikeCast() {
         if (this.rawKind(0) != kTkPunct() || this.rawOp(0) != kOpLParen()) { return false; }
-        s32 t = this.idx + 1;
-        if (t < 0 || t >= this.ntok) { return false; }
-        if (this.tk[t] != kTkIdent()) { return false; }
-        if (!this.textIs(t, "s32") && !this.textIs(t, "bool") &&
-            !this.textIs(t, "s64") && !this.textIs(t, "u64") &&
-            !this.textIs(t, "char") && !this.textIs(t, "f64")) { return false; }
-        if (this.rawKind(2) != kTkPunct() || this.rawOp(2) != kOpRParen()) { return false; }
-        return true;
+        s32 i = this.idx + 1;
+        while (i < this.ntok && this.tk[i] == kTkIdent() && this.textIs(i, "readonly")) { i = i + 1; }
+        if (i >= this.ntok) { return false; }
+        bool strong = false;
+        if (this.tk[i] == kTkKwVoid()) {
+            strong = true;
+        } else if (this.tk[i] == kTkIdent()) {
+            if (this.textIs(i, "s32") || this.textIs(i, "bool") || this.textIs(i, "s64") ||
+                this.textIs(i, "u64") || this.textIs(i, "char") || this.textIs(i, "f64") ||
+                this.textIs(i, "f32") || this.textIs(i, "u8") || this.textIs(i, "u16") ||
+                this.textIs(i, "u32") || this.textIs(i, "s8") || this.textIs(i, "s16")) { strong = true; }
+        } else {
+            return false;
+        }
+        i = i + 1;
+        bool lastOk = true;
+        s32 bracket = 0;
+        while (i < this.ntok) {
+            s32 k = this.tk[i];
+            if (k == kTkPunct()) {
+                s32 op = this.tp[i];
+                if (op == kOpRParen() && bracket == 0) {
+                    if (!lastOk) { return false; }
+                    if (i + 1 >= this.ntok) { return false; }
+                    s32 nk = this.tk[i + 1];
+                    s32 no = this.tp[i + 1];
+                    if (nk == kTkIdent() || nk == kTkInt() || nk == kTkFloat() || nk == kTkChar() ||
+                        nk == kTkStr() || nk == kTkKwTrue() || nk == kTkKwFalse() || nk == kTkKwNull() ||
+                        nk == kTkKwThis() || nk == kTkKwSuper() || nk == kTkKwNew()) { return true; }
+                    if (nk == kTkPunct() && no == kOpLParen()) { return true; }
+                    if (strong && nk == kTkPunct() &&
+                        (no == kOpMinus() || no == kOpPlus() || no == kOpStar() ||
+                         no == kOpAmp() || no == kOpNot() || no == kOpTilde())) { return true; }
+                    return false;
+                }
+                if (op == kOpStar() || op == kOpAmp()) {
+                    strong = true;
+                    lastOk = true;
+                } else if (op == kOpLBrack()) {
+                    strong = true;
+                    bracket = bracket + 1;
+                    lastOk = false;
+                } else if (op == kOpRBrack()) {
+                    if (bracket <= 0) { return false; }
+                    bracket = bracket - 1;
+                    lastOk = true;
+                } else {
+                    return false;
+                }
+                i = i + 1;
+            } else if (k == kTkIdent() || k == kTkKwVoid()) {
+                lastOk = true;
+                i = i + 1;
+            } else {
+                return false;
+            }
+        }
+        return false;
     }
 
     public bool parseFile(Seq& out) {
@@ -1597,6 +1674,10 @@ class Parser {
         this.adv();
         Node g = this.mk(kNGlobal());
         g.s3 = copyStr(this.stem);
+        if (this.tokIs(0, "readonly") || this.tokIs(0, "volatile")) {
+            this.setErr(kErrUnsupportedTop());
+            return null;
+        }
         g.s2 = this.parseTypeName();
         if (g.s2 == null) { return null; }
         s32 nt = this.expectIdent();
@@ -1885,6 +1966,7 @@ class Parser {
             while (true) {
                 s32 t = this.curTok();
                 if (t < 0 || this.err) { return null; }
+                if (this.rawKind(0) == kTkKwFinal()) { this.adv(); }
                 char[] ty = this.parseTypeName();
                 if (ty == null) { return null; }
                 if (strEq(ty, "void")) {
@@ -1978,6 +2060,7 @@ class Parser {
             return this.parseBlock();
         }
         if (this.looksLikeVarDecl()) {
+            if (this.rawKind(0) == kTkKwFinal()) { this.adv(); }
             char[] ty = this.parseTypeName();
             if (ty == null) { return null; }
             s32 nt = this.expectIdent();
@@ -2587,6 +2670,7 @@ class Var {
     public bool isOwnedCls;
     public bool isArrOwned;
     public bool alive;
+    public s32 count;
 }
 
 class FnCtx {
@@ -2667,6 +2751,7 @@ class FnCtx {
         v.isUnsigned = typeIsUnsigned(ty);
         v.isFloat = typeIsFloat(ty);
         v.alive = true;
+        v.count = 0;
         if (this.nvars >= this.cap) { this.grow(); }
         if (this.nall >= this.allCap) {
             s32 ac = this.allCap + this.allCap;
@@ -3027,6 +3112,36 @@ class Gen {
         if (ci < 0) { return false; }
         CClass& c = this.classes[ci];
         return !c.isCopy;
+    }
+
+    /* 剥掉全部引用后缀；非引用原样返回 */
+    public char[] tyStripRefs(char[] ty) {
+        if (ty == null) { return null; }
+        char[] b = ty;
+        while (typeIsRef(b)) { b = typeRefElem(b); }
+        return b;
+    }
+
+    /* 引用/指针/值形态下的对象类名：剥掉引用后缀后须是已声明类或接口 */
+    public char[] tyClassBase(char[] ty) {
+        char[] b = this.tyStripRefs(ty);
+        if (b == null) { return null; }
+        if (this.findClassIdx(b) >= 0) { return b; }
+        return null;
+    }
+
+    /* 引用对象形态：剥掉引用后为非 copy 类或接口（C 版 class_type_name + !class_is_copy） */
+    public bool tyIsObjClass(char[] ty) {
+        char[] b = this.tyClassBase(ty);
+        if (b == null) { return false; }
+        return !this.tyIsCopy(b);
+    }
+
+    /* 非引用的普通类/接口类型（`&place` 的类对象判定与指针解引用恒等判定） */
+    public bool tyIsPlainObjClass(char[] ty) {
+        if (ty == null || typeIsRef(ty)) { return false; }
+        if (this.findClassIdx(ty) < 0) { return false; }
+        return !this.tyIsCopy(ty);
     }
 
     /* ---------- 继承、接口与虚表构建 ---------- */
@@ -3654,28 +3769,21 @@ class Gen {
             return n.s1;
         }
         if (n.kind == kNCast()) {
-            if (this.tyIsClass(n.s2)) { return n.s2; }
-            return null;
+            return this.tyClassBase(n.s2);
         }
         if (n.kind == kNIdent()) {
             s32 vi = fc.findVarIdx(n.s1);
             if (vi >= 0) {
                 Var& v = fc.vars[vi];
-                if (this.tyIsClass(v.ty)) { return v.ty; }
-                return null;
+                return this.tyClassBase(v.ty);
             }
             if (this.findClassIdx(n.s1) >= 0) { return n.s1; }
             return null;
         }
-        if (n.kind == kNMember()) {
+        if (n.kind == kNMember() || n.kind == kNCall() || n.kind == kNUnary() ||
+            n.kind == kNTernary() || n.kind == kNAssign()) {
             char[] t = this.exprTy(funcs, fc, n);
-            if (t != null && this.tyIsClass(t)) { return t; }
-            return null;
-        }
-        if (n.kind == kNCall()) {
-            char[] t = this.exprTy(funcs, fc, n);
-            if (t != null && this.tyIsClass(t)) { return t; }
-            return null;
+            return this.tyClassBase(t);
         }
         return null;
     }
@@ -3761,7 +3869,13 @@ class Gen {
             if (n.op == kOpStar()) {
                 Node& up = n.a;
                 char[] bt = this.exprTy(funcs, fc, up);
-                if (bt != null && typeIsPtr(bt)) { return typeElemTy(bt); }
+                if (bt != null && (typeIsPtr(bt) || typeIsArray(bt))) { return typeElemTy(bt); }
+                return null;
+            }
+            if (n.op == kOpAmp()) {
+                /* C 版 expr_type(OP_AMP) 返回操作数类型；实参口径见 argTyOf */
+                Node& oa = n.a;
+                return this.exprTy(funcs, fc, oa);
             }
             return null;
         }
@@ -3774,6 +3888,7 @@ class Gen {
 
     public char[] typeKey(char[] ty) {
         if (ty == null) { return "void"; }
+        if (typeIsRef(ty)) { return strCat2("R", this.typeKey(typeRefElem(ty))); }
         if (typeIsPtr(ty)) { return strCat2("P", this.typeKey(typeElemTy(ty))); }
         if (typeIsArray(ty)) { return strCat2("A", this.typeKey(typeElemTy(ty))); }
         s32 ci = this.findClassIdx(ty);
@@ -3806,6 +3921,84 @@ class Gen {
         return strCat2(strCat2(strCat2(c.sym, "_"), m.s1), m.sig);
     }
 
+    /* 实参在 sema 口径下的类型：`&place` 对管理类为 T&、对基础类型/指针/数组为 T* */
+    public char[] argTyOf(Seq& funcs, FnCtx& fc, Node& a) {
+        if (a == null) { return null; }
+        if (a.kind == kNUnary() && a.op == kOpAmp()) {
+            Node& oa = a.a;
+            char[] t = this.exprTy(funcs, fc, oa);
+            if (t == null) { return null; }
+            char[] bt = t;
+            if (typeIsRef(bt)) { bt = typeRefElem(bt); }
+            if (!typeIsRef(bt) && this.tyIsObjClass(bt)) { return strCat2(bt, "&"); }
+            return strCat2(bt, "*");
+        }
+        return this.exprTy(funcs, fc, a);
+    }
+
+    /* 单个实参对形参的匹配分；-1 表示不兼容
+     * 引用形参接受同基类值/引用/指针与向上转换、ident/this 的隐式借用
+     * 指针/数组形参与引用在 ABI 上同地址，允许同元素互配 */
+    public s32 matchParamScore(char[] pt, char[] at, Node& arg, Seq& funcs, FnCtx& fc) {
+        if (at == null) { return 0; }
+        if (strEq(at, pt)) { return 10; }
+        bool ptRef = typeIsRef(pt);
+        char[] ptBase = ptRef ? typeRefElem(pt) : pt;
+        bool atRef = typeIsRef(at);
+        char[] atBase = atRef ? typeRefElem(at) : at;
+        bool atPtr = typeIsPtr(at) || typeIsArray(at);
+        bool ptPtr = typeIsPtr(pt) || typeIsArray(pt);
+        if (strEq(at, "null") && (ptRef || ptPtr || this.tyClassBase(pt) != null)) { return 1; }
+        if (ptRef) {
+            if (atRef) {
+                if (strEq(atBase, ptBase)) { return 5; }
+                if (this.tyClassBase(atBase) != null && this.tyClassBase(ptBase) != null &&
+                    this.classIsA(this.tyClassBase(atBase), this.tyClassBase(ptBase))) { return 3; }
+                if (this.isIntTy(atBase) && this.isIntTy(ptBase)) { return 1; }
+                if (typeIsFloat(atBase) && typeIsFloat(ptBase)) { return 2; }
+                return -1;
+            }
+            if (atPtr) {
+                char[] ab = typeElemTy(at);
+                if (ab != null && strEq(ab, ptBase)) { return 4; }
+                if (ab != null && this.tyClassBase(ab) != null && this.tyClassBase(ptBase) != null &&
+                    this.classIsA(this.tyClassBase(ab), this.tyClassBase(ptBase))) { return 3; }
+                return -1;
+            }
+            bool placeArg = arg != null && (arg.kind == kNIdent() || arg.kind == kNThis());
+            if (!placeArg) { return -1; }
+            if (strEq(at, ptBase)) { return 5; }
+            if (this.tyClassBase(at) != null && this.tyClassBase(ptBase) != null &&
+                this.classIsA(this.tyClassBase(at), this.tyClassBase(ptBase))) { return 3; }
+            if (this.isIntTy(at) && this.isIntTy(ptBase)) { return 1; }
+            if (typeIsFloat(at) && typeIsFloat(ptBase)) { return 2; }
+            return -1;
+        }
+        if (ptPtr) {
+            if (atRef) {
+                char[] ae = typeRefElem(at);
+                char[] pe = typeElemTy(pt);
+                if (ae != null && pe != null) {
+                    if (strEq(ae, pe)) { return 4; }
+                    if (this.tyClassBase(ae) != null && this.tyClassBase(pe) != null &&
+                        this.classIsA(this.tyClassBase(ae), this.tyClassBase(pe))) { return 3; }
+                }
+                return -1;
+            }
+            if (atPtr) {
+                char[] pe = typeElemTy(pt);
+                char[] ae = typeElemTy(at);
+                if (pe != null && ae != null && strEq(pe, ae)) { return 4; }
+            }
+            return -1;
+        }
+        if (atRef) { return -1; }
+        if (this.tyIsClass(at) && this.tyIsClass(pt) && this.classIsA(at, pt)) { return 3; }
+        if (this.isIntTy(at) && this.isIntTy(pt)) { return 1; }
+        if (typeIsFloat(at) && typeIsFloat(pt)) { return 2; }
+        return -1;
+    }
+
     public s32 matchParams(Node& m, Seq& args, FnCtx& fc, Seq& funcs) {
         s32 np = 0;
         if (m.list != null) { np = m.list.n; }
@@ -3827,14 +4020,9 @@ class Gen {
             if (varargs && k == np - 1) { break; }
             Node& p = m.list.items[k];
             Node& a = args.items[k];
-            char[] at = this.exprTy(funcs, fc, a);
-            if (at == null) { score = score + 0; }
-            else if (strEq(at, p.s2)) { score = score + 10; }
-            else if (typeIsFloat(at) && typeIsFloat(p.s2)) { score = score + 2; }
-            else if (this.isIntTy(at) && this.isIntTy(p.s2)) { score = score + 1; }
-            else if (strEq(at, "null") && (typeIsPtr(p.s2) || this.tyIsClass(p.s2))) { score = score + 1; }
-            else if (this.tyIsClass(at) && this.tyIsClass(p.s2) && this.classIsA(at, p.s2)) { score = score + 3; }
-            else { return -1; }
+            s32 sc = this.matchParamScore(p.s2, this.argTyOf(funcs, fc, a), a, funcs, fc);
+            if (sc < 0) { return -1; }
+            score = score + sc;
             k = k + 1;
         }
         return score;
@@ -5146,7 +5334,7 @@ class Gen {
     /* 标量异常类型标签：有符号/无符号整型、f32/f64、指针/数组、类实例 */
     public s32 excKindOfTy(char[] ty) {
         if (ty == null) { return kEkNone(); }
-        if (typeIsPtr(ty) || typeIsArray(ty)) { return kEkPtr(); }
+        if (typeIsPtr(ty) || typeIsArray(ty) || typeIsRef(ty)) { return kEkPtr(); }
         if (this.findClassIdx(ty) >= 0) { return kEkObj(); }
         if (strEq(ty, "f32")) { return kEkF32(); }
         if (strEq(ty, "f64")) { return kEkF64(); }
@@ -5600,6 +5788,10 @@ class Gen {
                 v.isArrOwned = true;
                 fc.markAllOwned(off, true);
             }
+            if (typeIsArray(s.s2) && s.a != null && s.a.kind == kNNew() &&
+                s.a.s2 != null && strEq(s.a.s2, "array") && s.a.b != null && s.a.b.kind == kNIntLit()) {
+                v.count = (s32)s.a.b.ival;
+            }
             if (s.a != null) {
                 Node& init = s.a;
                 if (isFloat) {
@@ -5832,7 +6024,16 @@ class Gen {
                 } else {
                     s32 rw = 4;
                     if (this.retWide) { rw = 8; }
-                    this.genIntExpr(b, fc, funcs, v, rw);
+                    bool moveOut = false;
+                    if (v.kind == kNMember() || v.kind == kNIndex()) {
+                        char[] vt = this.exprTy(funcs, fc, v);
+                        if (vt != null && this.tyIsOwnedCls(vt)) { moveOut = true; }
+                    }
+                    if (moveOut) {
+                        this.genMoveOut(b, fc, funcs, v);
+                    } else {
+                        this.genIntExpr(b, fc, funcs, v, rw);
+                    }
                     if (this.err) { return; }
                     s32 off = fc.alloc(8);
                     b.putLit("    mov ");
@@ -5989,6 +6190,15 @@ class Gen {
             return;
         }
         s32 esz = typeSize(ety);
+        s32 cnt = 0;
+        bool hasCnt = false;
+        if (col != null && col.kind == kNIdent()) {
+            s32 vi = fc.findVarIdx(col.s1);
+            if (vi >= 0 && fc.vars[vi].count > 0) {
+                cnt = fc.vars[vi].count;
+                hasCnt = true;
+            }
+        }
         this.scopePush(b, fc);
         s32 baseOff = fc.alloc(8);
         s32 iOff = fc.alloc(8);
@@ -6009,22 +6219,37 @@ class Gen {
         fc.loopVars[fc.nloops - 1] = fc.nvars;
         fc.loopFrameBase[fc.nloops - 1] = this.framePushes;
         fc.loopScopeLevel[fc.nloops - 1] = fc.nscopes;
-        s32 nOff = fc.alloc(8);
+        s32 nOff = 0;
+        if (!hasCnt) {
+            nOff = fc.alloc(8);
+        }
         b.putLit("    mov rax, ");
         this.putOff(b, baseOff);
         b.putLit("\n    test rax, rax\n    jz .L");
         b.num(lend);
-        b.putLit("\n    mov rax, ");
-        this.putOff(b, baseOff);
-        b.putLit("\n    mov eax, [rax-8]\n    mov ");
-        this.putOff(b, nOff);
-        b.putLit(", rax\n.L");
+        b.putLit("\n");
+        if (!hasCnt) {
+            b.putLit("    mov rax, ");
+            this.putOff(b, baseOff);
+            b.putLit("\n    mov eax, [rax-8]\n    mov ");
+            this.putOff(b, nOff);
+            b.putLit(", rax\n");
+        }
+        b.putLit(".L");
         b.num(lstart);
         b.putLit(":\n    mov rax, ");
         this.putOff(b, iOff);
-        b.putLit("\n    mov rcx, ");
-        this.putOff(b, nOff);
-        b.putLit("\n    cmp rax, rcx\n    jge .L");
+        b.putLit("\n");
+        if (hasCnt) {
+            b.putLit("    cmp rax, ");
+            b.num(cnt);
+            b.putLit("\n");
+        } else {
+            b.putLit("    mov rcx, ");
+            this.putOff(b, nOff);
+            b.putLit("\n    cmp rax, rcx\n");
+        }
+        b.putLit("    jge .L");
         b.num(lend);
         b.putLit("\n    mov rax, ");
         this.putOff(b, baseOff);
@@ -6134,6 +6359,7 @@ class Gen {
             char[] pt = this.exprTy(funcs, fc, dp);
             s32 sz = 8;
             if (pt != null && typeIsPtr(pt)) { sz = typeSize(typeElemTy(pt)); }
+            else if (pt != null && typeIsRef(pt)) { sz = typeSize(typeRefElem(pt)); }
             this.genExpr(b, fc, funcs, dp);
             return sz;
         }
@@ -6141,46 +6367,84 @@ class Gen {
         return 0;
     }
 
-    /* 取地址：局部变量与可寻址 place；结果在 rax */
+    /* 取地址：管理类的 place 取其对象指针（类值即地址），基础类型/指针/数组取 place 地址；
+     * 恒等规则与 C 版 OP_AMP 分支一致 */
     public void genAmp(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
         Node& a = n.a;
         if (a == null) {
             this.fail(kCgUnsupported(), "", n.line);
             return;
         }
-        if (a.kind == kNIdent()) {
-            s32 vi = fc.findVarIdx(a.s1);
-            if (vi < 0) {
-                this.fail(kCgUndefinedVar(), a.s1, a.line);
-                return;
-            }
-            Var& v = fc.vars[vi];
-            b.putLit("    lea rax, ");
-            this.putOff(b, v.off);
-            b.putLit("\n");
+        if (a.kind == kNThis() || a.kind == kNSuper()) {
+            this.genExpr(b, fc, funcs, a);
             return;
         }
-        if (a.kind == kNIndex() || (a.kind == kNUnary() && a.op == kOpStar())) {
+        if (a.kind == kNIdent()) {
+            s32 vi = fc.findVarIdx(a.s1);
+            if (vi >= 0) {
+                Var& v = fc.vars[vi];
+                if (this.tyIsObjClass(v.ty)) {
+                    this.genExpr(b, fc, funcs, a);
+                    return;
+                }
+                b.putLit("    lea rax, ");
+                this.putOff(b, v.off);
+                b.putLit("\n");
+                return;
+            }
+            s32 gi = this.findGlobalIdx(funcs, a.s1);
+            if (gi >= 0) {
+                Node& g = funcs.items[gi];
+                b.putLit("    lea rax, [rip + ");
+                b.putStr(this.globalSym(g));
+                b.putLit("]\n");
+                return;
+            }
+            this.fail(kCgUndefinedVar(), a.s1, a.line);
+            return;
+        }
+        if (a.kind == kNMember() || a.kind == kNIndex() || (a.kind == kNUnary() && a.op == kOpStar())) {
+            char[] ot = this.exprTy(funcs, fc, a);
+            if (ot != null && this.tyIsPlainObjClass(ot)) {
+                this.genExpr(b, fc, funcs, a);
+                return;
+            }
             this.genLvalueAddr(b, fc, funcs, a);
             return;
         }
-        this.fail(kCgUnsupported(), "", n.line);
+        this.genExpr(b, fc, funcs, a);
     }
 
-    /* 解引用读取：按被指向类型宽度载入；char/bool 零扩展 */
+    /* 解引用读取：引用与管理类指针（对象引用）恒等；基础/复制类/枚举指针按元素宽度载入；
+     * char/bool 零扩展、窄有符号扩展、浮点走 xmm0 */
     public void genDerefRead(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
         Node& p = n.a;
         char[] pt = this.exprTy(funcs, fc, p);
         char[] et = null;
-        if (pt != null && typeIsPtr(pt)) { et = typeElemTy(pt); }
+        bool ident = false;
+        if (pt != null) {
+            if (typeIsRef(pt)) {
+                ident = true;
+            } else if (typeIsPtr(pt)) {
+                char[] pe = typeElemTy(pt);
+                if (pe != null && this.tyIsPlainObjClass(pe)) { ident = true; }
+                else { et = pe; }
+            }
+        }
+        this.genExpr(b, fc, funcs, p);
+        if (this.err) { return; }
+        if (ident) { return; }
         s32 sz = 8;
         bool uns = false;
         if (et != null) {
             sz = typeSize(et);
             uns = typeIsUnsigned(et);
         }
-        this.genExpr(b, fc, funcs, p);
-        if (this.err) { return; }
+        if (et != null && typeIsFloat(et)) {
+            if (sz == 4) { b.putLit("    movss xmm0, [rax]\n"); }
+            else { b.putLit("    movsd xmm0, [rax]\n"); }
+            return;
+        }
         if (sz == 1) {
             if (uns) { b.putLit("    movzx eax, byte ptr [rax]\n"); }
             else { b.putLit("    movsx eax, byte ptr [rax]\n"); }
@@ -6611,7 +6875,7 @@ class Gen {
 
     public s32 intWidthOfTy(char[] ty) {
         if (ty == null) { return 0; }
-        if (typeIsPtr(ty) || typeIsArray(ty)) { return 8; }
+        if (typeIsPtr(ty) || typeIsArray(ty) || typeIsRef(ty)) { return 8; }
         if (typeIsFloat(ty)) { return 0; }
         if (this.tyIsClass(ty)) { return 8; }
         if (strEq(ty, "s64") || strEq(ty, "u64")) { return 8; }
@@ -7009,6 +7273,65 @@ class Gen {
         else { b.putLit("    mov rax, [rax+"); }
         b.num(fd.off);
         b.putLit("]\n");
+    }
+
+    /* 按值取用拥有类 place：读出对象指针并把该位置移出（清掩码位并置 0 字段/元素槽）；结果在 rax */
+    public void genMoveOut(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        if (n == null) { return; }
+        if (n.kind == kNCast()) {
+            Node& oa = n.a;
+            this.genMoveOut(b, fc, funcs, oa);
+            return;
+        }
+        if (n.kind == kNMember()) {
+            Node& obj = n.a;
+            char[] oc = this.exprClass(funcs, fc, obj);
+            if (oc == null) {
+                this.fail(kCgUnsupported(), n.s1, n.line);
+                return;
+            }
+            s32 fi = this.findFieldIdx(oc, n.s1);
+            if (fi < 0) {
+                this.fail(kCgUndefinedVar(), n.s1, n.line);
+                return;
+            }
+            s32 ci = this.findClassIdx(oc);
+            CClass& c = this.classes[ci];
+            CField& fd = c.fields[fi];
+            this.genExpr(b, fc, funcs, obj);
+            if (this.err) { return; }
+            b.putLit("    mov rcx, rax\n    mov rdx, [rcx+");
+            b.num(fd.off);
+            b.putLit("]\n");
+            if (c.hasMask) {
+                b.putLit("    and qword ptr [rcx+");
+                b.num(c.maskOff);
+                b.putLit("], ");
+                b.num(0 - (1 << fd.idx) - 1);
+                b.putLit("\n");
+            }
+            b.putLit("    mov qword ptr [rcx+");
+            b.num(fd.off);
+            b.putLit("], 0\n    mov rax, rdx\n");
+            return;
+        }
+        if (n.kind == kNIndex()) {
+            Node& ob = n.a;
+            Node& oi = n.b;
+            s32 esz = 8;
+            char[] ot = this.exprTy(funcs, fc, ob);
+            if (ot != null && typeIsArray(ot) && typeElemTy(ot) != null) { esz = typeSize(typeElemTy(ot)); }
+            this.genExpr(b, fc, funcs, ob);
+            if (this.err) { return; }
+            b.putLit("    push rax\n");
+            this.genExpr(b, fc, funcs, oi);
+            if (this.err) { return; }
+            b.putLit("    pop rcx\n    imul eax, eax, ");
+            b.num(esz);
+            b.putLit("\n    add rcx, rax\n    mov rdx, [rcx]\n    mov qword ptr [rcx], 0\n    mov rax, rdx\n");
+            return;
+        }
+        this.genExpr(b, fc, funcs, n);
     }
 
     public void genAssignMember(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
@@ -7945,7 +8268,8 @@ class Gen {
             return;
         }
         if (target.kind != kNIdent()) {
-            if (target.kind == kNIndex() || (target.kind == kNUnary() && target.op == kOpStar())) {
+            if (target.kind == kNIndex() || target.kind == kNMember() ||
+                (target.kind == kNUnary() && target.op == kOpStar())) {
                 this.genIncDecLvalue(b, fc, funcs, target, delta, postfix);
                 return;
             }

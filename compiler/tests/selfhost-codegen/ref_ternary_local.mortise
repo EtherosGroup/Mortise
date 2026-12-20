@@ -1,0 +1,9 @@
+/* 三目两支均为类 place 时绑定引用局部：条件为真选 a */
+class A { public s32 v; public A(s32 x) { this.v = x; } }
+s32 main() {
+    A a = new A(1);
+    A b = new A(2);
+    bool c = true;
+    A& r = c ? a : b;
+    return r.v;
+}

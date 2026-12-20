@@ -1,0 +1,11 @@
+/* `final T&` 是**不可变借用**：同一处可多个并存（与可变借用互斥） */
+package doc.cg;
+
+class C { public s32 v; public C(s32 x) { this.v = x; } }
+s32 r1(final C& a) { return a.v; }
+s32 r2(final C& a, final C& b) { return a.v + b.v; }
+
+s32 main() {
+    C c = new C(3);
+    return r1(c) + r2(c, c);   /* 3 + 6 = 9 */
+}

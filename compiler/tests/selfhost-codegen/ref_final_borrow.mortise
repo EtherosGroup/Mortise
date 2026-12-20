@@ -1,0 +1,17 @@
+/* 规范 3.3/10.2：引用形参两种调用写法（隐式借用 `read(v)` 与显式 `&v`）
+ * `final T&` 是不可变借用（只读，可多份并存） */
+class Foo { public s32 value; public Foo(s32 v) { this.value = v; } }
+s32 read(final Foo& f) { return f.value; }              /* 只读借用 */
+void change(Foo& f) { f.value = f.value + 1; }          /* 可变借用 */
+s32 both(final Foo& a, final Foo& b) { return a.value + b.value; }
+
+s32 main() {
+    Foo v = new Foo(10);
+    if (read(v) != 10) return 1;        /* 隐式借用 */
+    if (read(&v) != 10) return 2;       /* 显式借用 */
+    if (both(v, &v) != 20) return 3;    /* 多个不可变借用并存 */
+    change(v);
+    if (v.value != 11) return 4;
+    change(&v);
+    return v.value;                     /* 12 */
+}
