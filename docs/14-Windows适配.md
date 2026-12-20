@@ -267,6 +267,7 @@ P3 第一片落地后：
 | E17 | P3 冒烟：堆 / 时间 / argv / 环境 | `compiler/tests/tools/windows-p3-smoke.sh`（宿主 ELF 与 PE32+ 各跑一次） | 15 行 stdout 与 Linux 逐行一致、退出码 0；`--heap-size 65536` 两侧 137；`--check-leaks` 两侧 140 | 堆、时间、参数、环境、诊断输出可用 |
 | E18 | 非 ASCII 参数与环境 | PowerShell 传 `中文` 与 `😀`（代理对）作 argv、`P3ENV=中文` | argv 字节序列 `E4 B8 AD E6 96 87` / `F0 9F 98 80`；env 字节序列 `228,184,173,230,150,135` | UTF-16 → UTF-8 含代理对 |
 | E19 | 473 个码生夹具批量对拍（当前语料；2026-12-21 复测） | 469 个（排除 3 个线程夹具与 1 个自定义节夹具）`--target windows --elf` 产物在 VM 逐个执行，退出码与 `.exit` 比对 | 468 一致；1 处不一致：`arr_elem_width_store` 退出码 6 / 期望 0（`new T[字面量]` 栈数组未清零）；`foreach_shapes` 本次 36 / 36；0 个无 `.exit` 或 skip | 堆/输出路径覆盖到位；剩余 1 例为宿主既有语义问题 |
+| E20 | PE 默认后端与 `-g` 抽查（2026-12-21） | 11 个夹具（10 个码生 + `static_win`）各以默认、`-g`、`--no-gc --no-opt --no-icf -g` 产 PE 33 个；`p3_heap_time_env` / `p3_heap_cap` / `p3_leak` 的 `-g` 版；VM 执行 | 33 个产物 30 个符合预期，`arr_elem_width_store` 三变体 6 / 期望 0（同 E19）；`foreach_shapes` 36 / 36、`static_win` 42 / 42；`-g` 版 P3 stdout 15 行一致、上限 137、泄漏 140；`selfhost-pe-diff` 9 样本 × 默认 / `--default` / `--debug` / `--default --debug` 全过，自持产 18 个 PE 在 VM 结果同 C | 默认后端与 `-g` 的 PE 在 VM 可执行；`-g` 不产调试信息 |
 
 ### 4.3 待验证
 
@@ -439,3 +440,4 @@ tests/tools/windows-p3-fixtures.sh
 | 控制台部分写 | `__win_write` 只调一次 `WriteFile`，不按 `lpNumberOfBytesWritten` 续写（P2 既有；控制台大块输出可能截断） |
 | 非堆指针守卫 | `__free` 以 `p < __heap_lo` 判定非堆指针；Windows 的 `VirtualAlloc` 地址（实测 `0x670008`）低于镜像基址 `0x140000000`，静态地址不再被该守卫拦住；码生不对字面量发 `__free`，469 个可执行夹具（当前语料复测）未触发 |
 | 产物模式 | 仍只放行 `--elf`；无 `.reloc` / `.pdata` / `.xdata` |
+| 调试信息（`-g`） | PE 产物无调试节 / 调试目录；`-g` 跳过 opt / ICF，`.file` / `.loc` 不进入 PE（11 个抽查夹具与 `--no-opt --no-icf` 逐字节一致） |
