@@ -203,6 +203,7 @@ s32 kFlVarargs() { return 8; }
 s32 kFlFinal() { return 1; }
 s32 kFlCopy() { return 4; }
 s32 kFlLit() { return 16; }
+s32 kFlStatic() { return 2048; }
 s32 kFlEnumData() { return 1; }
 s32 kErrExpectedNamespaceAfterLibrary() { return 24; }
 s32 kErrExpectedLparenAfterGenerics() { return 18; }
@@ -2569,7 +2570,7 @@ class Parser {
                 } else {
                     this.idx = save;
                     s32 before = this.idx;
-                    Node m = this.parseMember();
+                    Node m = this.parseMember(c.s1);
                     if (m != null) { members.add(m); }
                     if (this.idx == before) {
                         this.setErr(kErrEnumMemberDidNotAdvance());
@@ -2585,7 +2586,7 @@ class Parser {
                     stop = true;
                     break;
                 }
-                Node m = this.parseMember();
+                Node m = this.parseMember(c.s1);
                 if (m != null) { members.add(m); }
             }
         }
@@ -2642,7 +2643,7 @@ class Parser {
         return m;
     }
 
-    public Node parseMember() {
+    public Node parseMember(char[] className) {
         this.attrAlign = false;
         this.attrSection = false;
         this.attrAsm = false;
@@ -2654,6 +2655,17 @@ class Parser {
         bool isFinal = false;
         bool isAbstract = false;
         bool sawSelf = false;
+        bool isStatic = false;
+        bool triedStatic = false;
+        Ckpt staticCk = new Ckpt();
+        bool savedHadAcc = false;
+        s32 savedAccess = kAccNone();
+        bool savedFinal = false;
+        bool savedAbstract = false;
+        bool savedSelf = false;
+        bool savedAttrAlign = false;
+        bool savedAttrSection = false;
+        bool savedAttrAsm = false;
         bool stop = false;
         while (!stop && !this.err) {
             if (this.kindIs(0, kTkHash())) { this.parseAttr(); continue; }
@@ -2671,14 +2683,52 @@ class Parser {
                 this.adv();
                 continue;
             }
+            if (!isStatic && !triedStatic && this.tokIs(0, "static")) {
+                staticCk = this.ckptSave();
+                savedHadAcc = hadAcc;
+                savedAccess = access;
+                savedFinal = isFinal;
+                savedAbstract = isAbstract;
+                savedSelf = sawSelf;
+                savedAttrAlign = this.attrAlign;
+                savedAttrSection = this.attrSection;
+                savedAttrAsm = this.attrAsm;
+                this.adv();
+                isStatic = true;
+                triedStatic = true;
+                continue;
+            }
             stop = true;
         }
-        if (this.err) { return null; }
+        Node res = this.parseMemberDecl(className, hadAcc, access, isFinal, isAbstract, isStatic);
+        bool rollback = res == null;
+        if (!rollback && triedStatic && isStatic && res.kind == kNConstructor()) {
+            if (className == null || res.s1 == null || !strEq(res.s1, className)) {
+                rollback = true;
+            }
+        }
+        if (rollback && triedStatic && isStatic) {
+            this.ckptRestore(staticCk);
+            hadAcc = savedHadAcc;
+            access = savedAccess;
+            isFinal = savedFinal;
+            isAbstract = savedAbstract;
+            sawSelf = savedSelf;
+            this.attrAlign = savedAttrAlign;
+            this.attrSection = savedAttrSection;
+            this.attrAsm = savedAttrAsm;
+            res = this.parseMemberDecl(className, hadAcc, access, isFinal, isAbstract, false);
+        }
+        return res;
+    }
+
+    public Node parseMemberDecl(char[] className, bool hadAcc, s32 access, bool isFinal, bool isAbstract,
+                                bool isStatic) {
         if (this.attrAsm && this.attrAlign) { this.setErr(kErrAttrAsmAlignCombo()); return null; }
         if (this.kindIs(0, kTkKwExport())) { this.setErr(kErrExportOnMethod()); return null; }
         if (this.kindIs(0, kTkKwExtern())) { this.setErr(kErrExternOnMethod()); return null; }
         if (this.kindIs(0, kTkKwOverride())) {
-            if (this.rejectAttrs("an 'override' method", false)) { return null; }
+            this.rejectAttrs("an 'override' method", false);
             if (hadAcc && access != kAccPublic()) { this.setErr(kErrOverridePublic()); }
             if (isFinal) { this.setErr(kErrOverrideFinal()); }
             if (isAbstract) { this.setErr(kErrOverrideAbstract()); }
@@ -2688,6 +2738,7 @@ class Parser {
                 Node m = this.mkLoc(kNIteration());
                 m.access = kAccPublic();
                 m.flags = m.flags | kFlIterOverride();
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.ty = this.parseType();
                 bool saved = this.inIteration;
                 this.inIteration = true;
@@ -2696,6 +2747,7 @@ class Parser {
                 return m;
             }
             Node o = this.mkLoc(kNOverride());
+            if (isStatic) { o.flags = o.flags | kFlStatic(); }
             s32 a = this.expectIdent();
             if (a >= 0) { this.extendQual(this.tokenText(a)); }
             if (this.punctIs(0, kOpLt())) { this.parseGenericsIf(); }
@@ -2722,10 +2774,11 @@ class Parser {
             return o;
         }
         if (this.punctIs(0, kOpTilde())) {
-            if (this.rejectAttrs("a destructor", false)) { return null; }
+            this.rejectAttrs("a destructor", false);
             this.adv();
             s32 dn = this.expectIdent();
             Node m = this.mkLoc(kNDestructor());
+            if (isStatic) { m.flags = m.flags | kFlStatic(); }
             if (dn >= 0) { m.s1 = this.tokenText(dn); }
             m.access = access;
             m.list = this.parseParams();
@@ -2737,8 +2790,9 @@ class Parser {
             this.adv();
             Type ty = this.parseType();
             if (!this.err && ty != null && this.punctIs(0, kOpLBrace())) {
-                if (this.rejectAttrs("a 'transform' method", false)) { return null; }
+                this.rejectAttrs("a 'transform' method", false);
                 Node m = this.mkLoc(kNTransform());
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.access = access;
                 m.ty = ty;
                 m.a = this.parseBodyList();
@@ -2753,8 +2807,9 @@ class Parser {
             s32 vn = -1;
             if (!this.err && ty != null) { vn = this.expectIdent(); }
             if (!this.err && ty != null && vn >= 0 && this.punctIs(0, kOpLBrace())) {
-                if (this.rejectAttrs("a 'from' method", false)) { return null; }
+                this.rejectAttrs("a 'from' method", false);
                 Node m = this.mkLoc(kNFrom());
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.access = access;
                 m.ty = ty;
                 m.s1 = this.tokenText(vn);
@@ -2770,8 +2825,9 @@ class Parser {
             bool isBody = !this.err && ty != null && this.punctIs(0, kOpLBrace());
             bool isDecl = !this.err && ty != null && this.punctIs(0, kOpSemi()) && !hadAcc;
             if (isBody || isDecl) {
-                if (this.rejectAttrs("an 'iteration' declaration", false)) { return null; }
+                this.rejectAttrs("an 'iteration' declaration", false);
                 Node out = this.mkLoc(kNIteration());
+                if (isStatic) { out.flags = out.flags | kFlStatic(); }
                 out.access = access;
                 if (isBody) {
                     bool saved = this.inIteration;
@@ -2788,8 +2844,9 @@ class Parser {
         }
         s32 c0 = this.curTok();
         if (c0 >= 0 && this.tk[c0] == kTkIdent() && this.punctIs(1, kOpLParen())) {
-            if (this.rejectAttrs("a constructor", false)) { return null; }
+            this.rejectAttrs("a constructor", false);
             Node m = this.mkLoc(kNConstructor());
+            if (isStatic) { m.flags = m.flags | kFlStatic(); }
             m.s1 = this.tokenText(c0);
             m.access = access;
             this.adv();
@@ -2804,6 +2861,7 @@ class Parser {
         m.access = access;
         if (isFinal) { m.flags = m.flags | kFlFinal(); }
         if (isAbstract) { m.flags = m.flags | kFlAbstract(); }
+        if (isStatic) { m.flags = m.flags | kFlStatic(); }
         m.ty = ty;
         m.s1 = this.tokenText(nm);
         bool hasGenerics = false;
@@ -2815,7 +2873,7 @@ class Parser {
             }
         }
         if (this.punctIs(0, kOpLParen())) {
-            if (this.rejectAttrs("a class method", true)) { return null; }
+            this.rejectAttrs("a class method", true);
             m.list = this.parseParams();
             if (this.attrAsm) {
                 if (hasGenerics) {
@@ -3811,14 +3869,14 @@ class SymCtx {
     public Out syms;
     public s32 nsym;
     public char[] path;
-    public bool haveFile;
+    public Seq seen;
 
     public SymCtx(char[] p) {
         this.files = new Out(256);
         this.syms = new Out(4096);
         this.nsym = 0;
         this.path = p;
-        this.haveFile = false;
+        this.seen = new Seq(4);
     }
 }
 
@@ -3962,9 +4020,18 @@ void implementsText(Out& b, Node& idn) {
 }
 
 void rememberFile(SymCtx& c) {
-    if (c.haveFile) { return; }
-    c.haveFile = true;
+    if (c.path == null) { return; }
+    s32 i = 0;
+    while (i < c.seen.n) {
+        Node& sn = c.seen.items[i];
+        if (sn.s1 != null && strEq(sn.s1, c.path)) { return; }
+        i = i + 1;
+    }
+    Node sn = new Node();
+    sn.s1 = copyStr(c.path);
+    c.seen.add(sn);
     Out& files = c.files;
+    if (c.seen.n > 1) { files.put(','); }
     jsonStr(files, c.path);
 }
 
@@ -4206,7 +4273,7 @@ void exportTop(SymCtx& c, Node& root) {
 }
 
 /* 命名空间索引：package.namespace 路径 + library 标记 + 来源文件 */
-void buildNamespaces(Out& b, Node& root, char[] path) {
+bool buildNamespaces(Out& b, Node& root, char[] path) {
     Out pkg = new Out(64);
     Out ns = new Out(64);
     bool lib = false;
@@ -4239,7 +4306,7 @@ void buildNamespaces(Out& b, Node& root, char[] path) {
             i = i + 1;
         }
     }
-    if (ns.n == 0) { return; }
+    if (ns.n == 0) { return false; }
     Out full = new Out(128);
     if (pkg.n > 0) {
         full.range(pkg.d, 0, pkg.n);
@@ -4253,14 +4320,57 @@ void buildNamespaces(Out& b, Node& root, char[] path) {
     b.putLit(",\"file\":");
     jsonStr(b, path);
     b.put('}');
+    return true;
 }
 
-void emitSymbols(Out& out, Node& root, char[] path, s32 pathLen) {
-    char[] p = copyRange(path, 0, pathLen);
-    SymCtx c = new SymCtx(p);
-    exportTop(c, root);
+/* ---------- 多单元输出与 import 源码发现 ---------- */
+
+class RootList {
+    public Node[] items;
+    public s32 n;
+    public s32 cap;
+
+    public RootList(s32 c) {
+        if (c < 1) { c = 1; }
+        this.items = new Node[c];
+        this.cap = c;
+        this.n = 0;
+    }
+
+    public void add(Node r, char[] p) {
+        if (r == null) { return; }
+        if (this.n >= this.cap) {
+            s32 nc = this.cap + this.cap;
+            Node[] ni = new Node[nc];
+            s32 i = 0;
+            while (i < this.n) { ni[i] = this.items[i]; i = i + 1; }
+            this.items = ni;
+            this.cap = nc;
+        }
+        r.s1 = copyStr(p);
+        this.items[this.n] = r;
+        this.n = this.n + 1;
+    }
+}
+
+void emitSymbols(Out& out, RootList& roots) {
+    Node& first = roots.items[0];
+    SymCtx c = new SymCtx(first.s1);
     Out ns = new Out(256);
-    buildNamespaces(ns, root, p);
+    bool firstNs = true;
+    s32 ri = 0;
+    while (ri < roots.n) {
+        Node& r = roots.items[ri];
+        c.path = r.s1;
+        exportTop(c, r);
+        Out oneNs = new Out(256);
+        if (buildNamespaces(oneNs, r, r.s1)) {
+            if (!firstNs) { ns.put(','); }
+            firstNs = false;
+            ns.range(oneNs.d, 0, oneNs.n);
+        }
+        ri = ri + 1;
+    }
     out.putLit("{\"format\":\"mortise-symbols/1\",\"files\":[");
     out.range(c.files.d, 0, c.files.n);
     out.putLit("],\"namespaces\":[");
@@ -4268,6 +4378,212 @@ void emitSymbols(Out& out, Node& root, char[] path, s32 pathLen) {
     out.putLit("],\"symbols\":[");
     out.range(c.syms.d, 0, c.syms.n);
     out.putLit("]}\n");
+}
+
+bool endsWithStr(char[] s, char[] suf) {
+    s32 n = slen(s);
+    s32 m = litLen(suf);
+    if (m > n) { return false; }
+    s32 i = 0;
+    while (i < m) {
+        if (s[n - m + i] != suf[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool bytesContain(char[] s, s32 n, char[] w) {
+    s32 m = litLen(w);
+    if (m > n) { return false; }
+    s32 i = 0;
+    while (i + m <= n) {
+        bool ok = true;
+        s32 k = 0;
+        while (k < m) {
+            if (s[i + k] != w[k]) { ok = false; break; }
+            k = k + 1;
+        }
+        if (ok) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+char[] dirOfPath(char[] path) {
+    s32 n = slen(path);
+    s32 slash = -1;
+    s32 i = 0;
+    while (i < n) {
+        if (path[i] == '/') { slash = i; }
+        i = i + 1;
+    }
+    if (slash < 0) { return copyRange(".", 0, 1); }
+    if (slash == 0) { return copyRange("/", 0, 1); }
+    return copyRange(path, 0, slash);
+}
+
+Node parseQuietFile(char[] path) {
+    ssize sz = size(path);
+    char[] src = readFile(path);
+    if (src == null) { return null; }
+    s32 n = 0;
+    if (sz > 0) { n = (s32)sz; }
+    s32 k = 0;
+    while (k < n) {
+        if (src[k] == 0) { n = k; break; }
+        k = k + 1;
+    }
+    Parser p = new Parser(src, n);
+    p.lexAll();
+    if (p.lexErr) { return null; }
+    Node r = p.parseRoot();
+    if (p.err) { return null; }
+    return r;
+}
+
+bool rootProvidesLibrary(Node& root, char[] want) {
+    if (root == null || root.list == null) { return false; }
+    Out pkg = new Out(64);
+    Out ns = new Out(64);
+    bool lib = false;
+    s32 i = 0;
+    while (i < root.list.n) {
+        Node& n = root.list.items[i];
+        if (n.kind == kNPackage()) {
+            pkg.n = 0;
+            if (n.list != null) {
+                s32 k = 0;
+                while (k < n.list.n) {
+                    if (k > 0) { pkg.put('.'); }
+                    Node& seg = n.list.items[k];
+                    if (seg.s1 != null) { pkg.putStr(seg.s1); }
+                    k = k + 1;
+                }
+            }
+        } else if (n.kind == kNLibrary()) {
+            lib = true;
+            ns.n = 0;
+            if (n.list != null) {
+                s32 k = 0;
+                while (k < n.list.n) {
+                    if (k > 0) { ns.put('.'); }
+                    Node& seg = n.list.items[k];
+                    if (seg.s1 != null) { ns.putStr(seg.s1); }
+                    k = k + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if (!lib || ns.n == 0) { return false; }
+    Out full = new Out(128);
+    if (pkg.n > 0) {
+        full.range(pkg.d, 0, pkg.n);
+        full.put('.');
+    }
+    full.range(ns.d, 0, ns.n);
+    return strEq(full.toStr(), want);
+}
+
+bool sourceProvides(char[] path, char[] want) {
+    ssize sz = size(path);
+    char[] txt = readFile(path);
+    if (txt == null) { return false; }
+    s32 n = 0;
+    if (sz > 0) { n = (s32)sz; }
+    if (!bytesContain(txt, n, "library namespace")) { return false; }
+    Node r = parseQuietFile(path);
+    if (r == null) { return false; }
+    return rootProvidesLibrary(r, want);
+}
+
+char[] findSourceInDir(char[] dir, char[] want, char[] mainPath) {
+    char[] names = new char[131072];
+    s32 count = listDir(dir, names, 512);
+    if (count <= 0) { return null; }
+    s32 cap = 0;
+    foreach (char c in names) { cap = cap + 1; }
+    s32 idx = 0;
+    s32 taken = 0;
+    while (taken < count && idx < cap) {
+        s32 st = idx;
+        while (idx < cap && names[idx] != 0) { idx = idx + 1; }
+        s32 nl = idx - st;
+        if (idx < cap) { idx = idx + 1; }
+        taken = taken + 1;
+        if (nl <= 0) { continue; }
+        if (names[st] == '.') { continue; }
+        char[] nm = copyRange(names, st, nl);
+        if (!endsWithStr(nm, ".mortise") && !endsWithStr(nm, ".mor")) { continue; }
+        s32 dlen = slen(dir);
+        Out o = new Out(dlen + nl + 2);
+        o.putStr(dir);
+        if (dlen == 0 || dir[dlen - 1] != '/') { o.put('/'); }
+        o.putStr(nm);
+        char[] full = o.toStr();
+        if (!isFile(full)) { continue; }
+        if (strEq(full, mainPath)) { continue; }
+        if (sourceProvides(full, want)) { return full; }
+    }
+    return null;
+}
+
+char[] findImportedSource(char[] want, char[] mainPath) {
+    char[] r = findSourceInDir(".", want, mainPath);
+    if (r != null) { return r; }
+    char[] d = dirOfPath(mainPath);
+    if (strEq(d, ".")) { return null; }
+    return findSourceInDir(d, want, mainPath);
+}
+
+char[] joinImportPrefix(Node& imp, s32 cut) {
+    Out o = new Out(256);
+    s32 i = 0;
+    while (i < cut && i < imp.list.n) {
+        if (i > 0) { o.put('.'); }
+        Node& seg = imp.list.items[i];
+        if (seg.s1 != null) { o.putStr(seg.s1); }
+        i = i + 1;
+    }
+    return o.toStr();
+}
+
+bool listHasPath(RootList& l, char[] p) {
+    s32 i = 0;
+    while (i < l.n) {
+        if (strEq(l.items[i].s1, p)) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+void discoverImportRoots(Node& mainRoot, char[] mainPath, RootList& extras) {
+    if (mainRoot == null || mainRoot.list == null) { return; }
+    s32 i = 0;
+    while (i < mainRoot.list.n) {
+        Node& n = mainRoot.list.items[i];
+        if (n.kind == kNImportSimple() || n.kind == kNImportNs() || n.kind == kNImportStar2()) {
+            if (n.list != null) {
+                s32 cut = n.list.n;
+                bool hit = false;
+                while (cut >= 1 && !hit) {
+                    char[] want = joinImportPrefix(n, cut);
+                    if (slen(want) > 0) {
+                        char[] src = findImportedSource(want, mainPath);
+                        if (src != null) {
+                            if (!listHasPath(extras, src)) {
+                                Node r = parseQuietFile(src);
+                                if (r != null) { extras.add(r, src); }
+                            }
+                            hit = true;
+                        }
+                    }
+                    cut = cut - 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
 }
 
 /* 线程任务：解析在独立栈上执行，深嵌套输入不依赖主线程默认栈 */
@@ -4352,8 +4668,12 @@ s32 runSymbols(char[] path, s32 pathLen) {
         sys::write(2, err.d, err.n);
         return 1;
     }
+    char[] mainPath = copyRange(path, 0, pathLen);
+    RootList roots = new RootList(4);
+    discoverImportRoots(root, mainPath, roots);
+    roots.add(root, mainPath);
     Out out = new Out(8192);
-    emitSymbols(out, root, path, pathLen);
+    emitSymbols(out, roots);
     sys::write(1, out.d, out.n);
     return 0;
 }

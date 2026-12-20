@@ -211,6 +211,7 @@ s32 kFlIterOverride() { return 128; }
 s32 kFlExport() { return 256; }
 s32 kFlExtern() { return 512; }
 s32 kFlAsm() { return 1024; }
+s32 kFlStatic() { return 2048; }
 s32 kFlAbstract() { return 2; }
 s32 kFlIterMove() { return 32; }
 s32 kFlVarargs() { return 8; }
@@ -2730,7 +2731,7 @@ class Parser {
                 } else {
                     this.idx = save;
                     s32 before = this.idx;
-                    Node m = this.parseMember();
+                    Node m = this.parseMember(c.s1);
                     if (m != null) { members.add(m); }
                     if (this.idx == before) {
                         this.setErr(kErrEnumMemberDidNotAdvance());
@@ -2746,7 +2747,7 @@ class Parser {
                     stop = true;
                     break;
                 }
-                Node m = this.parseMember();
+                Node m = this.parseMember(c.s1);
                 if (m != null) { members.add(m); }
             }
         }
@@ -2812,7 +2813,7 @@ class Parser {
         return m;
     }
 
-    public Node parseMember() {
+    public Node parseMember(char[] className) {
         while (this.kindIs(0, kTkAt())) { this.parseAnnotUse(); }
         this.curTok();
         Attr attrs = new Attr();
@@ -2821,6 +2822,19 @@ class Parser {
         s32 access = kAccNone();
         bool isFinal = false;
         bool isAbstract = false;
+        bool isStatic = false;
+        bool triedStatic = false;
+        Ckpt staticCk = new Ckpt();
+        bool savedHadAcc = false;
+        bool savedSawSelf = false;
+        s32 savedAccess = kAccNone();
+        bool savedFinal = false;
+        bool savedAbstract = false;
+        bool savedHasAlign = false;
+        s32 savedAlign = 0;
+        bool savedHasSection = false;
+        char[] savedSection = null;
+        bool savedHasAsm = false;
         bool modLoop = true;
         while (modLoop && !this.err) {
             s32 mk = this.rawKind(0);
@@ -2839,10 +2853,51 @@ class Parser {
             } else if (!sawMemberSelf && (hadAcc || isFinal || isAbstract) && mk == kTkKwSelf()) {
                 sawMemberSelf = true;
                 this.adv();
+            } else if (!isStatic && !triedStatic && this.tokIs(0, "static")) {
+                staticCk = this.ckptSave();
+                savedHadAcc = hadAcc;
+                savedSawSelf = sawMemberSelf;
+                savedAccess = access;
+                savedFinal = isFinal;
+                savedAbstract = isAbstract;
+                savedHasAlign = attrs.hasAlign;
+                savedAlign = attrs.align;
+                savedHasSection = attrs.hasSection;
+                savedSection = attrs.section;
+                savedHasAsm = attrs.hasAsm;
+                this.adv();
+                isStatic = true;
+                triedStatic = true;
             } else {
                 modLoop = false;
             }
         }
+        Node res = this.parseMemberDecl(attrs, hadAcc, access, isFinal, isAbstract, isStatic, className);
+        bool rollback = res == null;
+        if (!rollback && triedStatic && isStatic && res.kind == kNConstructor()) {
+            if (className == null || res.s1 == null || !strEq(res.s1, className)) {
+                rollback = true;
+            }
+        }
+        if (rollback && triedStatic && isStatic) {
+            this.ckptRestore(staticCk);
+            hadAcc = savedHadAcc;
+            sawMemberSelf = savedSawSelf;
+            access = savedAccess;
+            isFinal = savedFinal;
+            isAbstract = savedAbstract;
+            attrs.hasAlign = savedHasAlign;
+            attrs.align = savedAlign;
+            attrs.hasSection = savedHasSection;
+            attrs.section = savedSection;
+            attrs.hasAsm = savedHasAsm;
+            res = this.parseMemberDecl(attrs, hadAcc, access, isFinal, isAbstract, false, className);
+        }
+        return res;
+    }
+
+    public Node parseMemberDecl(Attr& attrs, bool hadAcc, s32 access, bool isFinal, bool isAbstract,
+                                bool isStatic, char[] className) {
         if (this.rejectAsmAlignCombo(attrs)) { return null; }
         if (this.kindIs(0, kTkKwExport()) || this.kindIs(0, kTkKwExtern())) {
             if (this.kindIs(0, kTkKwExport())) {
@@ -2854,7 +2909,6 @@ class Parser {
         }
         if (this.kindIs(0, kTkKwOverride())) {
             this.rejectAttrs(attrs, "an 'override' method");
-            if (this.err) { return null; }
             if (hadAcc && access != kAccPublic()) { this.setErr(kErrOverridePublic()); }
             if (isFinal) { this.setErr(kErrOverrideFinal()); }
             if (isAbstract) { this.setErr(kErrOverrideAbstract()); }
@@ -2864,6 +2918,7 @@ class Parser {
                 Node m = this.mk(kNIteration());
                 m.access = kAccPublic();
                 m.flags = m.flags | kFlIterOverride();
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.ty = this.parseType();
                 bool saved = this.inIteration;
                 this.inIteration = true;
@@ -2872,6 +2927,7 @@ class Parser {
                 return m;
             }
             Node o = this.mk(kNOverride());
+            if (isStatic) { o.flags = o.flags | kFlStatic(); }
             s32 a = this.expectIdent();
             if (a >= 0) { this.extendQual(this.tokenText(a)); }
             if (this.punctIs(0, kOpLt())) { this.parseGenericsIf(); }
@@ -2902,6 +2958,7 @@ class Parser {
             this.adv();
             s32 dn = this.expectIdent();
             Node m = this.mk(kNDestructor());
+            if (isStatic) { m.flags = m.flags | kFlStatic(); }
             if (dn >= 0) { m.s1 = this.tokenText(dn); }
             m.access = access;
             m.list = this.parseParams();
@@ -2915,6 +2972,7 @@ class Parser {
             if (!this.err && ty != null && (this.punctIs(0, kOpLBrace()) || this.kindIs(0, kTkAsmBody()))) {
                 this.rejectAttrs(attrs, "a 'transform' method");
                 Node m = this.mk(kNTransform());
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.access = access;
                 m.ty = ty;
                 m.a = this.parseBodyList();
@@ -2932,6 +2990,7 @@ class Parser {
                 (this.punctIs(0, kOpLBrace()) || this.kindIs(0, kTkAsmBody()))) {
                 this.rejectAttrs(attrs, "a 'from' method");
                 Node m = this.mk(kNFrom());
+                if (isStatic) { m.flags = m.flags | kFlStatic(); }
                 m.access = access;
                 m.ty = ty;
                 m.s1 = this.tokenText(vn);
@@ -2950,6 +3009,7 @@ class Parser {
             if (isBody || isDecl) {
                 this.rejectAttrs(attrs, "an 'iteration' declaration");
                 Node out = this.mk(kNIteration());
+                if (isStatic) { out.flags = out.flags | kFlStatic(); }
                 out.access = access;
                 if (isBody) {
                     bool saved = this.inIteration;
@@ -2968,6 +3028,7 @@ class Parser {
         if (c0 >= 0 && this.tk[c0] == kTkIdent() && this.punctIs(1, kOpLParen())) {
             this.rejectAttrs(attrs, "a constructor");
             Node m = this.mk(kNConstructor());
+            if (isStatic) { m.flags = m.flags | kFlStatic(); }
             m.s1 = this.tokenText(c0);
             m.access = access;
             this.adv();
@@ -2982,59 +3043,57 @@ class Parser {
         m.access = access;
         if (isFinal) { m.flags = m.flags | kFlFinal(); }
         if (isAbstract) { m.flags = m.flags | kFlAbstract(); }
+        if (isStatic) { m.flags = m.flags | kFlStatic(); }
         m.ty = ty;
         m.s1 = this.tokenText(nm);
+        bool badGenerics = false;
         if (this.punctIs(0, kOpLt())) {
             m.targs = this.parseGenericsDecl();
             if (!this.punctIs(0, kOpLParen())) {
                 this.setErr(kErrExpectedLparenAfterGenerics());
-                return null;
+                badGenerics = true;
             }
         }
-        if (this.punctIs(0, kOpLParen())) {
-            this.rejectAttrsEx(attrs, "a class method", true);
-            m.list = this.parseParams();
-            if (attrs.hasAsm) {
-                if (m.targs != null) {
-                    this.errLit("compiler attribute '#asm' cannot be applied to a generic method");
-                    return null;
-                }
-                if (isAbstract) {
-                    this.errLit("compiler attribute '#asm' cannot be applied to an abstract method");
-                    return null;
-                }
-                if (!this.kindIs(0, kTkAsmBody())) {
-                    this.errLit("compiler attribute '#asm' requires a method body");
-                    return null;
-                }
-                m.flags = m.flags | kFlAsm();
-                s32 bt = this.curTok();
-                m.s2 = this.tokenText(bt);
-                this.adv();
-            } else {
-                if (this.punctIs(0, kOpLBrace())) {
-                    m.a = this.parseBodyList();
+        if (!badGenerics) {
+            if (this.punctIs(0, kOpLParen())) {
+                this.rejectAttrsEx(attrs, "a class method", true);
+                m.list = this.parseParams();
+                if (attrs.hasAsm) {
+                    if (m.targs != null) {
+                        this.errLit("compiler attribute '#asm' cannot be applied to a generic method");
+                    } else if (isAbstract) {
+                        this.errLit("compiler attribute '#asm' cannot be applied to an abstract method");
+                    } else if (!this.kindIs(0, kTkAsmBody())) {
+                        this.errLit("compiler attribute '#asm' requires a method body");
+                    } else {
+                        m.flags = m.flags | kFlAsm();
+                        s32 bt = this.curTok();
+                        m.s2 = this.tokenText(bt);
+                        this.adv();
+                    }
                 } else {
+                    if (this.punctIs(0, kOpLBrace())) {
+                        m.a = this.parseBodyList();
+                    } else {
+                        this.expectPunct(kOpSemi());
+                        m.flags = m.flags | kFlAbstract();
+                    }
+                }
+                m.kind = kNMethod();
+            } else {
+                m.kind = kNField();
+                if (attrs.hasAsm) {
+                    this.errLit("compiler attribute '#asm' can only be applied to top-level functions and class methods (not class fields)");
+                } else if (attrs.hasSection) {
+                    this.errLit("compiler attribute '#section' is only allowed on top-level functions and global data");
+                } else {
+                    if (this.punctIs(0, kOpAssign())) {
+                        this.adv();
+                        m.b = this.parseExpr();
+                    }
                     this.expectPunct(kOpSemi());
-                    m.flags = m.flags | kFlAbstract();
                 }
             }
-            m.kind = kNMethod();
-        } else {
-            m.kind = kNField();
-            if (attrs.hasAsm) {
-                this.errLit("compiler attribute '#asm' can only be applied to top-level functions and class methods (not class fields)");
-                return null;
-            }
-            if (attrs.hasSection) {
-                this.errLit("compiler attribute '#section' is only allowed on top-level functions and global data");
-                return null;
-            }
-            if (this.punctIs(0, kOpAssign())) {
-                this.adv();
-                m.b = this.parseExpr();
-            }
-            this.expectPunct(kOpSemi());
         }
         return m;
     }
