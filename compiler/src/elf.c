@@ -3729,6 +3729,7 @@ static int assemble_obj(const char *asm_src, size_t srclen, int dyn,
         if (!found && nent < 4000) {
             ents[nent].name = r->sym; ents[nent].sec = 0; ents[nent].off = 0;
             ents[nent].defined = 0; ents[nent].global = 1;
+            ents[nent].weak = 0;
             nent++;
         }
     }
