@@ -842,7 +842,7 @@ smth <类> <名字> <符号> <返回类型> <形参个数> <可见性> <签名�
 - 静态方法不是一等值（不能取函数地址 / 作为回调传递）；回调位置仍用顶层函数。
 - `#section` 不适用于方法（含静态方法）。
 - `smth` 行形参内联，受元数据单行长度上限约束（读取方 1024 字节，与 `mth` / `fn` 同一规则）；超长静态签名需拆分或缩短类型名。
-- 自持原型（`compiler/selfhost/`）尚未支持静态方法，见 [docs/13](docs/13-自持编译路线图.md)。
+- 自持原型：`compiler/selfhost/parser.mortise`、`symbols.mortise`、`sema.mortise`、`libmeta.mortise` 已支持静态方法解析、调用解析、诊断与 `smth` 读写；`codegen.mortise` 尚未支持类与静态方法运行期，GC 运行期由 C 版覆盖；见 [docs/13](docs/13-自持编译路线图.md)。
 
 ---
 

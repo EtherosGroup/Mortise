@@ -26,7 +26,7 @@
 - **成员 `self` 的两种用法**：既可作访问修饰符（`self s32 x;`）也可作实例成员标记
   （`final self f64 k`，位于 `final` 之后、类型之前），parser 在类型前跳过多余 `self`。
 
-- **上下文关键字**：`from` / `transform` / `move` / `iteration` / `require`（+ 既有 `finally` / `in`）**不进保留字表**，lexer 按标识符切；parser 在语法形态明确的固定位置按文本识别（类成员起始处的 `transform <类型> {` / `from <类型> <变量> {`；类 / 接口成员起始处的 `iteration <元素类型> { ... }` 或接口纯声明 `iteration <元素类型>;`、`override iteration ...`；`foreach (T x in move <place>)`），形态不符时回滚按普通成员/表达式解析。`require` 只在泛型声明的类型参数表（`<T require A & B, E require D>`）里按文本识别；其余位置可作变量/字段/方法/类名。`from` 曾短暂改名 `convert`，已回退为 `from`（旧 `convert` 写法不再接受）；旧 `extends` 约束改为迁移错误。保留字 43 → **41**。
+- **上下文关键字**：`static` / `from` / `transform` / `move` / `iteration` / `require`（+ 既有 `finally` / `in`）**不进保留字表**，lexer 按标识符切；parser 在语法形态明确的固定位置按文本识别（类成员起始处的 `transform <类型> {` / `from <类型> <变量> {`；类 / 接口成员起始处的 `iteration <元素类型> { ... }` 或接口纯声明 `iteration <元素类型>;`、`override iteration ...`；`foreach (T x in move <place>)`），形态不符时回滚按普通成员/表达式解析。`require` 只在泛型声明的类型参数表（`<T require A & B, E require D>`）里按文本识别；其余位置可作变量/字段/方法/类名。`from` 曾短暂改名 `convert`，已回退为 `from`（旧 `convert` 写法不再接受）；旧 `extends` 约束改为迁移错误。保留字 45 个（`export` / `extern` / `global` / `readonly` / `volatile` 等；上下文关键字不计入）。
 
 - **接口 / 系统调用（原设计已撤销）**：**没有**顶层 `syscall` / `implement` 声明关键字，也不提供「接口类式系统调用」。
   系统调用由平台库封装内建 `sys::invoke`（见 `docs/07` §6.2）；`interface` / `abstract` / `enum` 均为类种类，走 `parse_class`。
