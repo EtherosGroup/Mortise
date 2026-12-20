@@ -1,0 +1,41 @@
+package t;
+
+/* 继承链拥有字段：父类构造器写父类掩码位，子类构造器与 drop 用子类偏移
+ * 释放顺序为子类字段先于父类字段 */
+class Token {
+    public s32 v;
+    public Token(s32 v) { this.v = v; }
+    public s32 get() { return this.v; }
+}
+
+class Base {
+    public Token a;
+    public s32 x;
+    public Base(s32 n) {
+        this.a = new Token(n);
+        this.x = n;
+    }
+}
+
+class Child extends Base {
+    public Token b;
+    public Child(s32 n) {
+        super(n * 10);
+        this.b = new Token(n);
+    }
+}
+
+s32 main() {
+    Child c = new Child(3);
+    if (c.a.get() != 30) return 1;
+    if (c.x != 30) return 2;
+    if (c.b.get() != 3) return 3;
+    c.b = new Token(7);
+    if (c.b.get() != 7) return 4;
+    c.a = new Token(8);
+    if (c.a.get() != 8) return 5;
+    Base bb = new Child(4);
+    if (bb.x != 40) return 6;
+    if (bb.a.get() != 40) return 7;
+    return 0;
+}

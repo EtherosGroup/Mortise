@@ -1,0 +1,33 @@
+package t;
+
+/* 继承链 copy class 字段：构造器写入时目标字段先建独立块再逐位拷贝并释放临时块
+ * 覆盖写复用目标块；drop 按子类字段先于父类字段逆序动态释放 */
+copy class Pair {
+    public s32 v;
+    public Pair(s32 v) { this.v = v; }
+    public s32 get() { return this.v; }
+}
+
+class Base {
+    public Pair p;
+    public Base(s32 v) { this.p = new Pair(v); }
+}
+
+class Child extends Base {
+    public Pair q;
+    public Child(s32 v) { super(v); this.q = new Pair(v + 1); }
+    public s32 sum() { return this.p.get() + this.q.get(); }
+}
+
+s32 main() {
+    Child c = new Child(3);
+    if (c.p.get() != 3) return 1;
+    if (c.q.get() != 4) return 2;
+    if (c.sum() != 7) return 3;
+    c.p = new Pair(8);
+    if (c.p.get() != 8) return 4;
+    if (c.sum() != 12) return 5;
+    Base bb = c;
+    if (bb.p.get() != 8) return 6;
+    return 0;
+}

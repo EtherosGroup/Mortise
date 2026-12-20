@@ -1,0 +1,23 @@
+package t;
+
+/* super 字段读写：静态类型取直接父类，字段偏移与掩码位按父类布局 */
+class Base {
+    public s32 x;
+    public Base(s32 x) { this.x = x; }
+}
+
+class Child extends Base {
+    public s32 y;
+    public Child(s32 a, s32 b) { super(a); this.y = b; }
+    public s32 parentX() { return super.x; }
+    public void setX(s32 v) { super.x = v; }
+}
+
+s32 main() {
+    Child c = new Child(3, 4);
+    c.setX(9);
+    if (c.parentX() != 9) return 1;
+    if (c.x != 9) return 2;
+    if (c.y != 4) return 3;
+    return 0;
+}

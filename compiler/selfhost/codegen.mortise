@@ -12,7 +12,12 @@
  *           私有成员、类名遮蔽、类类型形参与按值移交、拥有字段覆盖释放、静态方法（重载 / 递归 / 7 参数栈传参 / 私有 /
  *           C.m / C::m / 经实例调用）、static 作类名 / 字段名 / 方法名 / 函数名 / 局部变量名、#asm 静态与实例方法、
  *           f64 参数与运算、变参 s32... 打包释放、类拥有型局部变量清理帧与 $drop / $VT / __pd_* / __ctorf_* / __vapf_* 发射
- * 输入约束: 单文件或多文件（不同词干）；无 namespace/import；参数按 SysV 寄存器与栈传递；main 返回 s32
+ * 继承与接口: extends 字段合并与自然对齐、同名字段遮蔽、多级继承、super(...) / 隐式 super() / super.method() / super 字段、
+ *           override 与普通重声明虚表槽分派、抽象方法槽（含重载）、copy class 字段拷贝与 drop、接口 interface / implements / 接口 extends、override Iface::method、
+ *           接口身份槽键、$IMPL 闭包、接口 / 抽象基类静态类型分派、抽象类与接口不可实例化
+ *           虚表头 [0]=父虚表 [8]=implements 闭包列表，槽位全局按源码登记顺序；drop 按构建完成逆序发射
+ *           父类字段深拷贝进子类布局；override 方法按 C 版返回类型为空规则取 8 字节返回宽度
+ * 输入约束: 单文件或多文件（不同词干）；无 namespace/import；类/接口跨文件不可见；参数按 SysV 寄存器与栈传递；main 返回 s32
  * 表达式宽度: 按 C 版 expr_int_width；s64/u64/f64/指针/数组/类为 8 字节，bool/char 1 字节，s32 4 字节
  * 字符串池: 按原始字面量去重，标签按首次出现递增；池项为 len 头 + .LS 标签 + 字节与结尾 0，逆序发射
  * 选项: 接受 --emit --no-gc --no-opt --no-icf 与 --stdlib <dir>（忽略）；其余选项报错；GC/优化/ICF 未实现
@@ -173,6 +178,7 @@ s32 kNNew() { return 34; }
 s32 kNThis() { return 35; }
 s32 kNMember() { return 36; }
 s32 kNForLit() { return 37; }
+s32 kNSuper() { return 38; }
 
 /* ---------- 解析错误码 ---------- */
 
@@ -751,6 +757,12 @@ class Node {
     public char[] sig;
     public char[] sym;
     public f64 fval;
+    /* 类继承与接口：parent = extends 类名；impls = implements / 接口 extends 列表 */
+    public char[] parent;
+    public Seq impls;
+    /* override 目标接口名与方法名；impl 名在 s1 */
+    public char[] ovIface;
+    public char[] ovMethod;
 }
 
 class Parser {
@@ -1349,19 +1361,26 @@ class Parser {
         }
         char[] base = this.tokenText(t);
         this.adv();
-        bool ptr = false;
+        s32 stars = 0;
         bool arr = false;
-        if (this.punctIs(0, kOpStar())) {
-            ptr = true;
+        while (this.punctIs(0, kOpStar())) {
+            stars = stars + 1;
             this.adv();
-        } else if (this.punctIs(0, kOpLBrack())) {
+        }
+        if (stars == 0 && this.punctIs(0, kOpLBrack())) {
             arr = true;
             this.adv();
             if (!this.expectPunct(kOpRBrack())) { return null; }
         }
-        if (!ptr && !arr) { return base; }
-        if (ptr) { return strCat2(base, "*"); }
-        return strCat2(base, "[]");
+        if (stars == 0 && !arr) { return base; }
+        if (arr) { return strCat2(base, "[]"); }
+        char[] r = base;
+        s32 si = 0;
+        while (si < stars) {
+            r = strCat2(r, "*");
+            si = si + 1;
+        }
+        return r;
     }
 
     /* 类型 + 可选 `*`/`[]` 后跟标识符与 `=`/`;` 即局部声明；类名类型同样按此形态识别 */
@@ -1431,12 +1450,27 @@ class Parser {
 
     public bool classStart() {
         s32 k = this.rawKind(0);
-        if (k == kTkKwClass() || k == kTkKwCopy() || k == kTkKwAbstract()) { return true; }
+        if (k == kTkKwClass() || k == kTkKwCopy() || k == kTkKwAbstract() || k == kTkKwInterface()) { return true; }
         if (k == kTkKwPublic() || k == kTkKwPrivate()) {
             s32 k2 = this.rawKind(1);
-            return k2 == kTkKwClass() || k2 == kTkKwCopy() || k2 == kTkKwAbstract();
+            return k2 == kTkKwClass() || k2 == kTkKwCopy() || k2 == kTkKwAbstract() || k2 == kTkKwInterface();
         }
         return false;
+    }
+
+    /* 逗号分隔的接口名列表（implements / interface extends） */
+    public Seq parseNameList() {
+        Seq s = new Seq(2);
+        while (true) {
+            s32 nt = this.expectIdent();
+            if (nt < 0) { return null; }
+            Node id = this.mk(kNIdent());
+            id.s1 = this.tokenText(nt);
+            s.add(id);
+            if (this.punctIs(0, kOpComma())) { this.adv(); continue; }
+            break;
+        }
+        return s;
     }
 
     public Node parseGlobal() {
@@ -1480,19 +1514,39 @@ class Parser {
         s32 k = this.rawKind(0);
         if (k == kTkKwPublic() || k == kTkKwPrivate()) { this.adv(); k = this.rawKind(0); }
         char[] kind = "class";
+        bool isIface = false;
         if (k == kTkKwCopy()) { kind = "copy"; this.adv(); }
         else if (k == kTkKwAbstract()) { kind = "abstract"; this.adv(); }
-        if (this.rawKind(0) != kTkKwClass()) {
-            this.setErr(kErrUnsupportedTop());
-            return null;
+        else if (k == kTkKwInterface()) { kind = "interface"; isIface = true; this.adv(); }
+        if (!isIface) {
+            if (this.rawKind(0) != kTkKwClass()) {
+                this.setErr(kErrUnsupportedTop());
+                return null;
+            }
+            this.adv();
         }
-        this.adv();
         s32 nt = this.expectIdent();
         if (nt < 0) { return null; }
         Node c = this.mk(kNClass());
         c.s1 = this.tokenText(nt);
         c.s2 = kind;
         c.s3 = copyStr(this.stem);
+        if (this.rawKind(0) == kTkKwExtends()) {
+            this.adv();
+            if (isIface) {
+                c.impls = this.parseNameList();
+                if (c.impls == null) { return null; }
+            } else {
+                s32 pt = this.expectIdent();
+                if (pt < 0) { return null; }
+                c.parent = this.tokenText(pt);
+            }
+        }
+        if (!isIface && this.rawKind(0) == kTkKwImplements()) {
+            this.adv();
+            c.impls = this.parseNameList();
+            if (c.impls == null) { return null; }
+        }
         if (!this.expectPunct(kOpLBrace())) { return null; }
         Seq ms = new Seq(4);
         while (true) {
@@ -1536,10 +1590,13 @@ class Parser {
 
     public Node parseMember(char[] className) {
         s32 flags = 0;
+        char[] ovIface = null;
+        char[] ovMethod = null;
         while (true) {
             s32 k = this.rawKind(0);
             if (k == kTkKwPublic()) { this.adv(); continue; }
             if (k == kTkKwPrivate()) { flags = flags | 4; this.adv(); continue; }
+            if (k == kTkKwSelf()) { this.adv(); continue; }
             if (k == kTkHash()) {
                 this.adv();
                 if (!(this.rawKind(0) == kTkIdent() && this.tokIs(0, "asm"))) {
@@ -1552,6 +1609,17 @@ class Parser {
             }
             if (k == kTkKwAbstract()) { flags = flags | 8; this.adv(); continue; }
             if (k == kTkKwFinal()) { this.adv(); continue; }
+            if (k == kTkKwOverride()) {
+                this.adv();
+                s32 it = this.expectIdent();
+                if (it < 0) { return null; }
+                ovIface = this.tokenText(it);
+                if (!this.expectPunct(kOpDColon())) { return null; }
+                s32 mt = this.expectIdent();
+                if (mt < 0) { return null; }
+                ovMethod = this.tokenText(mt);
+                continue;
+            }
             if (k == kTkIdent() && this.tokIs(0, "static")) {
                 bool ctorName = strEq(className, "static") && this.punctIs(1, kOpLParen());
                 if (!ctorName && this.staticIsModifier()) {
@@ -1586,9 +1654,15 @@ class Parser {
             m.s1 = nm;
             m.s2 = ty;
             m.flags = flags;
+            m.ovIface = ovIface;
+            m.ovMethod = ovMethod;
             m.list = this.parseParams();
             if (m.list == null) { return null; }
-            if ((flags & 2) != 0) {
+            /* 无体方法：接口方法或 abstract 方法，虚表槽留空 */
+            if (this.punctIs(0, kOpSemi())) {
+                this.adv();
+                m.flags = flags | 8;
+            } else if ((flags & 2) != 0) {
                 m.raw = this.parseAsmBody();
                 if (m.raw == null) { return null; }
             } else {
@@ -2115,6 +2189,11 @@ class Parser {
             this.adv();
             return n;
         }
+        if (k == kTkKwSuper()) {
+            Node n = this.mk(kNSuper());
+            this.adv();
+            return n;
+        }
         if (k == kTkKwNew()) {
             Node n = this.mk(kNNew());
             this.adv();
@@ -2466,6 +2545,18 @@ class CField {
     public bool owned;
 }
 
+class ImplName {
+    public char[] name;
+}
+
+class VMethod {
+    public char[] key;
+    public char[] implName;
+    public char[] implSig;
+    public char[] defSym;
+    public s32 slot;
+}
+
 class CClass {
     public char[] name;
     public char[] stem;
@@ -2486,6 +2577,18 @@ class CClass {
     public s32 align;
     public char[] partialLab;
     public char[] sym;
+    /* 继承与接口：parent = extends 类名，implNodes = implements / 接口 extends */
+    public char[] parent;
+    public s32 parentIdx;
+    public ImplName[] implNames;
+    public s32 nimplNames;
+    public s32[] implIdx;
+    public s32 nimpl;
+    public bool layoutDone;
+    public VMethod[] vmethods;
+    public s32 nvmethods;
+    public s32 vcap;
+    public bool vtDone;
 }
 
 class FConst {
@@ -2515,8 +2618,15 @@ class Gen {
     public SlotKey[] slots;
     public s32 slotCap;
     public Out land;
+    public Seq& funcs;
     public s32 pkBs;
     public s32 pkVframe;
+    public s32 lookupOwner;
+    public s32 lookupMidx;
+    public s32 lookupScore;
+    public s32[] order;
+    public s32 norder;
+    public s32 ocap;
     public bool err;
     public s32 errCode;
     public char[] errName;
@@ -2548,6 +2658,12 @@ class Gen {
         this.land = null;
         this.pkBs = -1;
         this.pkVframe = -1;
+        this.lookupOwner = -1;
+        this.lookupMidx = -1;
+        this.lookupScore = -1000;
+        this.ocap = 8;
+        this.order = new s32[this.ocap];
+        this.norder = 0;
         this.err = false;
         this.errCode = 0;
         this.errName = null;
@@ -2600,15 +2716,570 @@ class Gen {
         return !c.isCopy;
     }
 
+    /* ---------- 继承、接口与虚表构建 ---------- */
+
+    public bool tyIsInterface(char[] ty) {
+        s32 ci = this.findClassIdx(ty);
+        if (ci < 0) { return false; }
+        return strEq(this.classes[ci].kind, "interface");
+    }
+
+    /* 类/接口 is-a：类沿 parent 链，接口沿 implements 闭包 */
+    public bool classIsA(char[] sub, char[] sup) {
+        s32 si = this.findClassIdx(sub);
+        s32 pi = this.findClassIdx(sup);
+        if (si < 0 || pi < 0) { return false; }
+        bool supIface = strEq(this.classes[pi].kind, "interface");
+        s32 w = si;
+        while (w >= 0) {
+            if (w == pi) { return true; }
+            if (supIface) {
+                s32[] cl = new s32[64];
+                s32 n = this.addClosure(w, cl, 0, 0);
+                s32 k = 0;
+                while (k < n) {
+                    if (cl[k] == pi) { return true; }
+                    k = k + 1;
+                }
+            }
+            w = this.classes[w].parentIdx;
+        }
+        return false;
+    }
+
+    /* 静态类型可查的类集合：类沿 parent 链，接口按 implements 展开去重 */
+    public s32 classChain(s32 ci, s32[] out, s32 n, s32 depth) {
+        if (ci < 0 || n >= 64 || depth > 32) { return n; }
+        s32 k = 0;
+        while (k < n) {
+            if (out[k] == ci) { return n; }
+            k = k + 1;
+        }
+        out[n] = ci;
+        n = n + 1;
+        CClass& c = this.classes[ci];
+        if (strEq(c.kind, "interface")) {
+            k = 0;
+            while (k < c.nimpl && n < 64) {
+                n = this.classChain(c.implIdx[k], out, n, depth + 1);
+                k = k + 1;
+            }
+        } else {
+            if (c.parentIdx >= 0) { n = this.classChain(c.parentIdx, out, n, depth + 1); }
+        }
+        return n;
+    }
+
+    /* implements 传递闭包：接口继承链上的全部接口，去重保序 */
+    public s32 addClosure(s32 ci, s32[] out, s32 n, s32 depth) {
+        if (ci < 0 || depth > 16 || n >= 64) { return n; }
+        CClass& c = this.classes[ci];
+        s32 i = 0;
+        while (i < c.nimpl && n < 64) {
+            s32 ii = c.implIdx[i];
+            if (ii >= 0) {
+                bool seen = false;
+                s32 k = 0;
+                while (k < n) {
+                    if (out[k] == ii) { seen = true; }
+                    k = k + 1;
+                }
+                if (!seen) {
+                    out[n] = ii;
+                    n = n + 1;
+                    n = this.addClosure(ii, out, n, depth + 1);
+                }
+            }
+            i = i + 1;
+        }
+        return n;
+    }
+
+    public char[] ifaceKey(char[] ifaceSym, char[] name, char[] sig) {
+        return strCat2(strCat2(strCat2(strCat2("$i$", ifaceSym), "$"), name), sig);
+    }
+
+    /* override 目标接口方法的声明接口：沿接口继承链找同名同签名方法 */
+    public s32 resolveIfaceMethod(s32 ifaceIdx, char[] mname, char[] sig) {
+        s32[] chain = new s32[64];
+        s32 n = this.classChain(ifaceIdx, chain, 0, 0);
+        s32 w = 0;
+        while (w < n) {
+            s32 wi = chain[w];
+            CClass& wc = this.classes[wi];
+            Node& wn = this.funcs.items[wc.nodeIdx];
+            s32 i = 0;
+            while (i < wc.nmethods) {
+                Node& m = wn.list.items[wc.midxs[i]];
+                i = i + 1;
+                if (m.kind == kNMethod() && (m.flags & 1) == 0 &&
+                    strEq(m.s1, mname) && strEq(m.sig, sig)) {
+                    return wi;
+                }
+            }
+            w = w + 1;
+        }
+        return -1;
+    }
+
+    /* 成员槽键：接口方法带接口身份；override 目标为接口用接口键，目标为类用普通键 */
+    public char[] memberKey(CClass& owner, Node& m) {
+        if (m.ovIface != null) {
+            s32 ti = this.findClassIdx(m.ovIface);
+            if (ti >= 0 && strEq(this.classes[ti].kind, "interface")) {
+                s32 di = this.resolveIfaceMethod(ti, m.ovMethod, m.sig);
+                if (di < 0) { di = ti; }
+                return this.ifaceKey(this.classes[di].sym, m.ovMethod, m.sig);
+            }
+            if (ti < 0) { return this.ifaceKey(copyStr(m.ovIface), m.ovMethod, m.sig); }
+            return strCat2(m.ovMethod, m.sig);
+        }
+        if (strEq(owner.kind, "interface")) {
+            return this.ifaceKey(owner.sym, m.s1, m.sig);
+        }
+        return strCat2(m.s1, m.sig);
+    }
+
+    public void addVMethod(s32 ci, char[] key, char[] implName, char[] implSig, char[] defSym, s32 slot) {
+        CClass& c = this.classes[ci];
+        s32 i = 0;
+        while (i < c.nvmethods) {
+            VMethod& old = c.vmethods[i];
+            if (strEq(old.key, key)) {
+                old.implName = implName;
+                old.implSig = implSig;
+                old.defSym = defSym;
+                old.slot = slot;
+                return;
+            }
+            i = i + 1;
+        }
+        if (c.nvmethods >= c.vcap) {
+            s32 nc = c.vcap + c.vcap;
+            if (nc < 8) { nc = 8; }
+            VMethod[] na = new VMethod[nc];
+            s32 k = 0;
+            while (k < c.nvmethods) {
+                na[k] = this.classes[ci].vmethods[k];
+                k = k + 1;
+            }
+            c.vmethods = na;
+            c.vcap = nc;
+        }
+        c.vmethods[c.nvmethods] = new VMethod();
+        VMethod& vm = c.vmethods[c.nvmethods];
+        vm.key = key;
+        vm.implName = implName;
+        vm.implSig = implSig;
+        vm.defSym = defSym;
+        vm.slot = slot;
+        c.nvmethods = c.nvmethods + 1;
+    }
+
+    public bool vmHas(s32 ci, char[] key) {
+        CClass& c = this.classes[ci];
+        s32 i = 0;
+        while (i < c.nvmethods) {
+            if (strEq(c.vmethods[i].key, key)) { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public void copyVMethods(s32 dst, s32 src) {
+        CClass& sc = this.classes[src];
+        s32 i = 0;
+        while (i < sc.nvmethods) {
+            VMethod& vm = sc.vmethods[i];
+            this.addVMethod(dst, vm.key, vm.implName, vm.implSig, vm.defSym, vm.slot);
+            i = i + 1;
+        }
+    }
+
+    /* 接口方法实现查找：实现名或 override 接口方法名匹配，签名一致；沿类 parent 链向上 */
+    public s32 findIfaceImpl(s32 clIdx, char[] mname, char[] ifaceSig, s32[] outOwner) {
+        s32 w = clIdx;
+        while (w >= 0) {
+            CClass& wc = this.classes[w];
+            Node& wn = this.funcs.items[wc.nodeIdx];
+            s32 i = 0;
+            while (i < wc.nmethods) {
+                Node& m = wn.list.items[wc.midxs[i]];
+                if (m.kind == kNMethod() && (m.flags & 1) == 0) {
+                    bool nameOk = strEq(m.s1, mname);
+                    if (m.ovMethod != null && strEq(m.ovMethod, mname)) { nameOk = true; }
+                    if (nameOk && strEq(m.sig, ifaceSig)) {
+                        outOwner[0] = w;
+                        return i;
+                    }
+                }
+                i = i + 1;
+            }
+            w = wc.parentIdx;
+        }
+        return -1;
+    }
+
+    /* 把接口（含父接口链）的方法槽按实现登记到 c 的虚表 */
+    public void addIfaceAliasesFor(s32 ci, s32 clIdx, s32 ifaceIdx, s32 depth) {
+        if (ifaceIdx < 0 || depth > 16) { return; }
+        CClass& ic = this.classes[ifaceIdx];
+        Node& inode = this.funcs.items[ic.nodeIdx];
+        s32 k = 0;
+        while (k < ic.nmethods) {
+            Node& im = inode.list.items[ic.midxs[k]];
+            k = k + 1;
+            if (im.kind != kNMethod() || (im.flags & 1) != 0) { continue; }
+            char[] key = this.ifaceKey(ic.sym, im.s1, im.sig);
+            s32 slot = this.findOrAddSlot(key);
+            s32[] ownerArr = new s32[1];
+            ownerArr[0] = clIdx;
+            s32 mi = this.findIfaceImpl(clIdx, im.s1, im.sig, ownerArr);
+            if (mi >= 0) {
+                s32 ow = ownerArr[0];
+                CClass& oc = this.classes[ow];
+                Node& on = this.funcs.items[oc.nodeIdx];
+                Node& om = on.list.items[oc.midxs[mi]];
+                char[] def = null;
+                if ((om.flags & 8) == 0) { def = oc.sym; }
+                this.addVMethod(ci, key, om.s1, om.sig, def, slot);
+            } else {
+                bool absCls = strEq(this.classes[clIdx].kind, "abstract") ||
+                              strEq(this.classes[clIdx].kind, "interface");
+                if (absCls && !this.vmHas(ci, key)) {
+                    char[] nil = null;
+                    this.addVMethod(ci, key, im.s1, nil, nil, slot);
+                }
+            }
+        }
+        s32 j = 0;
+        while (j < ic.nimpl) {
+            this.addIfaceAliasesFor(ci, clIdx, ic.implIdx[j], depth + 1);
+            j = j + 1;
+        }
+    }
+
+    /* 类及其父类链的 implements 项都对齐接口槽 */
+    public void addIfaceAliases(s32 ci, s32 scanIdx, s32 depth) {
+        if (scanIdx < 0 || depth > 32) { return; }
+        CClass& sc = this.classes[scanIdx];
+        s32 i = 0;
+        while (i < sc.nimpl) {
+            s32 ii = sc.implIdx[i];
+            if (ii >= 0 && strEq(this.classes[ii].kind, "interface")) {
+                this.addIfaceAliasesFor(ci, ci, ii, 0);
+            }
+            i = i + 1;
+        }
+        if (sc.parentIdx >= 0 && sc.parentIdx != scanIdx) {
+            this.addIfaceAliases(ci, sc.parentIdx, depth + 1);
+        }
+    }
+
+    /* 继承的抽象槽：本类有同名同签名的非抽象实现则补齐 */
+    public void fillInheritedAbstractSlots(s32 ci) {
+        CClass& c = this.classes[ci];
+        Node& cn = this.funcs.items[c.nodeIdx];
+        s32 v = 0;
+        while (v < c.nvmethods) {
+            VMethod& vm = c.vmethods[v];
+            if (vm.defSym == null && vm.implName != null && vm.implSig != null) {
+                s32 i = 0;
+                while (i < c.nmethods) {
+                    Node& m = cn.list.items[c.midxs[i]];
+                    if (m.kind == kNMethod() && (m.flags & 1) == 0 && (m.flags & 8) == 0 &&
+                        strEq(m.s1, vm.implName) && strEq(m.sig, vm.implSig)) {
+                        vm.defSym = c.sym;
+                        break;
+                    }
+                    i = i + 1;
+                }
+            }
+            v = v + 1;
+        }
+    }
+
+    /* override 接管祖先类同签名类方法槽：普通键也指向本类实现 */
+    public void fillOverrideAncestorClassSlots(s32 ci) {
+        CClass& c = this.classes[ci];
+        Node& cn = this.funcs.items[c.nodeIdx];
+        s32 i = 0;
+        while (i < c.nmethods) {
+            Node& m = cn.list.items[c.midxs[i]];
+            i = i + 1;
+            if (m.ovIface == null || m.s1 == null || m.sig == null) { continue; }
+            s32 w = c.parentIdx;
+            bool hit = false;
+            while (w >= 0 && !hit) {
+                CClass& wc = this.classes[w];
+                Node& wn = this.funcs.items[wc.nodeIdx];
+                s32 j = 0;
+                while (j < wc.nmethods && !hit) {
+                    Node& mm = wn.list.items[wc.midxs[j]];
+                    j = j + 1;
+                    if (mm.kind != kNMethod() || (mm.flags & 1) != 0) { continue; }
+                    if (!strEq(mm.s1, m.s1)) { continue; }
+                    if (!strEq(mm.sig, m.sig)) { continue; }
+                    if (!strEq(mm.s2, m.s2)) { continue; }
+                    hit = true;
+                }
+                w = wc.parentIdx;
+            }
+            if (hit) {
+                char[] key = strCat2(m.s1, m.sig);
+                s32 slot = this.findOrAddSlot(key);
+                this.addVMethod(ci, key, m.s1, m.sig, c.sym, slot);
+            }
+        }
+    }
+
+    public void buildVtable(s32 ci) {
+        if (ci < 0) { return; }
+        CClass& c = this.classes[ci];
+        if (c.vtDone) { return; }
+        c.vtDone = true;
+        if (strEq(c.kind, "interface")) { return; }
+        if (c.parentIdx >= 0) {
+            this.buildVtable(c.parentIdx);
+            this.copyVMethods(ci, c.parentIdx);
+        }
+        Node& cn = this.funcs.items[c.nodeIdx];
+        s32 i = 0;
+        while (i < c.nmethods) {
+            Node& m = cn.list.items[c.midxs[i]];
+            i = i + 1;
+            if (m.kind != kNMethod() || (m.flags & 1) != 0) { continue; }
+            char[] key = this.memberKey(c, m);
+            char[] def = null;
+            if ((m.flags & 8) == 0) { def = c.sym; }
+            this.addVMethod(ci, key, m.s1, m.sig, def, m.slot);
+        }
+        this.addIfaceAliases(ci, ci, 0);
+        this.fillInheritedAbstractSlots(ci);
+        this.fillOverrideAncestorClassSlots(ci);
+    }
+
+    public void buildAllVtables() {
+        s32 i = 0;
+        while (i < this.nclasses) {
+            this.buildVtable(i);
+            i = i + 1;
+        }
+    }
+
+    /* 继承字段布局：父类字段在前，子类字段续接自然对齐 */
+    public void buildLayout(s32 ci) {
+        if (ci < 0) { return; }
+        CClass& c = this.classes[ci];
+        if (c.layoutDone) { return; }
+        c.layoutDone = true;
+        s32 off = 16;
+        s32 align = 8;
+        s32 ownN = c.nfields;
+        s32 baseCount = 0;
+        if (c.parentIdx >= 0) {
+            this.buildLayout(c.parentIdx);
+            CClass& p = this.classes[c.parentIdx];
+            s32 total = p.nfields + ownN;
+            CField[] nf = new CField[total + 1];
+            s32 k = 0;
+            while (k < p.nfields) {
+                CField& pf = this.classes[c.parentIdx].fields[k];
+                CField cf = new CField();
+                cf.name = copyStr(pf.name);
+                cf.ty = copyStr(pf.ty);
+                cf.off = pf.off;
+                cf.size = pf.size;
+                cf.idx = k;
+                cf.owned = pf.owned;
+                nf[k] = cf;
+                k = k + 1;
+            }
+            baseCount = p.nfields;
+            k = 0;
+            while (k < ownN) {
+                nf[baseCount + k] = this.classes[ci].fields[k];
+                k = k + 1;
+            }
+            c.fields = nf;
+            c.nfields = total;
+            c.fcap = total + 1;
+            off = p.fieldsSize;
+            align = p.align;
+        }
+        s32 k = baseCount;
+        while (k < c.nfields) {
+            CField& f = c.fields[k];
+            s32 sz = typeSize(f.ty);
+            s32 al = 8;
+            if (sz < 8) { al = sz; }
+            if (al < 1) { al = 1; }
+            if (al > align) { align = al; }
+            off = ((off + al - 1) / al) * al;
+            f.off = off;
+            f.size = sz;
+            f.idx = k;
+            f.owned = this.tyIsOwnedCls(f.ty);
+            off = off + sz;
+            k = k + 1;
+        }
+        c.fieldsSize = ((off + 7) / 8) * 8;
+        c.align = align;
+        if (c.isCopy) {
+            c.hasMask = false;
+            c.maskOff = 0;
+            c.allocSize = ((16 + c.fieldsSize + align - 1) / align) * align;
+        } else {
+            c.maskOff = 16 + c.fieldsSize;
+            c.hasMask = true;
+            c.allocSize = ((24 + c.fieldsSize + align - 1) / align) * align;
+        }
+        if (this.norder >= this.ocap) {
+            s32 nc = this.ocap + this.ocap;
+            s32[] na = new s32[nc];
+            s32 oi = 0;
+            while (oi < this.norder) {
+                na[oi] = this.order[oi];
+                oi = oi + 1;
+            }
+            this.order = na;
+            this.ocap = nc;
+        }
+        this.order[this.norder] = ci;
+        this.norder = this.norder + 1;
+    }
+
+    /* 父类链上按实参匹配的构造器 */
+    public s32 findCtorChain(s32 startIdx, Seq& args, FnCtx& fc, Seq& funcs) {
+        this.lookupOwner = -1;
+        this.lookupMidx = -1;
+        this.lookupScore = -1000;
+        s32 w = startIdx;
+        while (w >= 0) {
+            CClass& wc = this.classes[w];
+            Node& wn = funcs.items[wc.nodeIdx];
+            s32 i = 0;
+            while (i < wc.nmethods) {
+                Node& m = wn.list.items[wc.midxs[i]];
+                if (m.kind == kNCtor()) {
+                    s32 sc = this.matchParams(m, args, fc, funcs);
+                    if (sc > this.lookupScore) {
+                        this.lookupScore = sc;
+                        this.lookupOwner = w;
+                        this.lookupMidx = i;
+                    }
+                }
+                i = i + 1;
+            }
+            w = wc.parentIdx;
+        }
+        if (this.lookupOwner < 0) { return -1; }
+        return this.lookupMidx;
+    }
+
+    /* 父类链上的无参构造器（隐式 super 用） */
+    public bool findZeroCtorChain(s32 startIdx, Seq& funcs) {
+        this.lookupOwner = -1;
+        this.lookupMidx = -1;
+        s32 w = startIdx;
+        while (w >= 0) {
+            CClass& wc = this.classes[w];
+            Node& wn = funcs.items[wc.nodeIdx];
+            s32 i = 0;
+            while (i < wc.nmethods) {
+                Node& m = wn.list.items[wc.midxs[i]];
+                if (m.kind == kNCtor()) {
+                    s32 np = 0;
+                    if (m.list != null) { np = m.list.n; }
+                    if (np == 0) {
+                        this.lookupOwner = w;
+                        this.lookupMidx = i;
+                        return true;
+                    }
+                }
+                i = i + 1;
+            }
+            w = wc.parentIdx;
+        }
+        return false;
+    }
+
+    /* super.method 目标：从父类链向上找非静态非抽象实现 */
+    public bool findSuperMethod(char[] curCls, char[] name, Seq& args, FnCtx& fc, Seq& funcs) {
+        this.lookupOwner = -1;
+        this.lookupMidx = -1;
+        this.lookupScore = -1000;
+        s32 ci = this.findClassIdx(curCls);
+        if (ci < 0) { return false; }
+        s32 w = this.classes[ci].parentIdx;
+        while (w >= 0) {
+            CClass& wc = this.classes[w];
+            Node& wn = funcs.items[wc.nodeIdx];
+            s32 i = 0;
+            while (i < wc.nmethods) {
+                Node& m = wn.list.items[wc.midxs[i]];
+                if (m.kind == kNMethod() && (m.flags & 1) == 0 && (m.flags & 8) == 0) {
+                    bool nameOk = strEq(m.s1, name);
+                    if (m.ovMethod != null && strEq(m.ovMethod, name)) { nameOk = true; }
+                    if (nameOk) {
+                        s32 sc = this.matchParams(m, args, fc, funcs);
+                        if (sc > this.lookupScore) {
+                            this.lookupScore = sc;
+                            this.lookupOwner = w;
+                            this.lookupMidx = i;
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+            w = wc.parentIdx;
+        }
+        return this.lookupOwner >= 0;
+    }
+
+    public bool firstStmtIsSuper(Node& body) {
+        if (body == null) { return false; }
+        if (body.kind == kNBlock()) {
+            if (body.list == null || body.list.n == 0) { return false; }
+            Node& first = body.list.items[0];
+            return this.isSuperStmt(first);
+        }
+        return this.isSuperStmt(body);
+    }
+
+    public bool isSuperStmt(Node& s) {
+        if (s.kind != kNExprStmt()) { return false; }
+        Node& e = s.a;
+        if (e == null || e.kind != kNCall()) { return false; }
+        Node& cal = e.a;
+        if (cal == null || cal.kind != kNSuper()) { return false; }
+        return true;
+    }
+
+    public char[] vtableSlotSym(CClass& c, s32 slot) {
+        s32 i = 0;
+        while (i < c.nvmethods) {
+            VMethod& vm = c.vmethods[i];
+            if (vm.slot == slot && vm.defSym != null && vm.implName != null) {
+                char[] suffix = vm.implSig;
+                if (suffix == null) { suffix = ""; }
+                return strCat2(strCat2(strCat2(vm.defSym, "_"), vm.implName), suffix);
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    /* 字段查找自派生字段向基类字段逆序：子类同名字段遮蔽父类（对齐 C 版字段链表顺序） */
     public s32 findFieldIdx(char[] cls, char[] name) {
         s32 ci = this.findClassIdx(cls);
         if (ci < 0) { return -1; }
         CClass& c = this.classes[ci];
-        s32 i = 0;
-        while (i < c.nfields) {
+        s32 i = c.nfields - 1;
+        while (i >= 0) {
             CField& f = c.fields[i];
             if (strEq(f.name, name)) { return i; }
-            i = i + 1;
+            i = i - 1;
         }
         return -1;
     }
@@ -2650,9 +3321,19 @@ class Gen {
         return false;
     }
 
+    /* super 的静态类型取直接父类 */
+    public char[] superClass() {
+        s32 ci = this.findClassIdx(this.thisType);
+        if (ci < 0) { return null; }
+        s32 pi = this.classes[ci].parentIdx;
+        if (pi < 0) { return null; }
+        return this.classes[pi].name;
+    }
+
     public char[] exprClass(Seq& funcs, FnCtx& fc, Node& n) {
         if (n == null) { return null; }
         if (n.kind == kNThis()) { return this.thisType; }
+        if (n.kind == kNSuper()) { return this.superClass(); }
         if (n.kind == kNNew()) { return n.s1; }
         if (n.kind == kNCast()) {
             if (this.tyIsClass(n.s2)) { return n.s2; }
@@ -2685,6 +3366,7 @@ class Gen {
         if (n == null) { return null; }
         if (n.kind == kNForLit()) { return "f64"; }
         if (n.kind == kNThis()) { return this.thisType; }
+        if (n.kind == kNSuper()) { return this.superClass(); }
         if (n.kind == kNNew()) { return n.s1; }
         if (n.kind == kNCast()) { return n.s2; }
         if (n.kind == kNIdent()) {
@@ -2726,8 +3408,9 @@ class Gen {
                     Seq& cargs = n.list;
                     s32 mi = this.findMemberIdx(c, cal.s1, cargs, fc, true, false, funcs);
                     if (mi < 0) { return null; }
-                    Node& cn = funcs.items[c.nodeIdx];
-                    Node& m = cn.list.items[c.midxs[mi]];
+                    CClass& mc = this.classes[this.lookupOwner];
+                    Node& cn = funcs.items[mc.nodeIdx];
+                    Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
                     return m.s2;
                 }
                 char[] oc = this.exprClass(funcs, fc, cobj);
@@ -2738,8 +3421,11 @@ class Gen {
                 Seq& cargs = n.list;
                 s32 mi = this.findMemberIdx(c, cal.s1, cargs, fc, false, false, funcs);
                 if (mi < 0) { return null; }
-                Node& cn = funcs.items[c.nodeIdx];
-                Node& m = cn.list.items[c.midxs[mi]];
+                /* 接口静态类型调用父接口声明的方法：C 版返回类型为空 → 按 8 字节宽度 */
+                if (strEq(c.kind, "interface") && this.lookupOwner != ci) { return null; }
+                CClass& mc = this.classes[this.lookupOwner];
+                Node& cn = funcs.items[mc.nodeIdx];
+                Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
                 return m.s2;
             }
             return null;
@@ -2826,36 +3512,57 @@ class Gen {
             else if (typeIsFloat(at) && typeIsFloat(p.s2)) { score = score + 2; }
             else if (this.isIntTy(at) && this.isIntTy(p.s2)) { score = score + 1; }
             else if (strEq(at, "null") && (typeIsPtr(p.s2) || this.tyIsClass(p.s2))) { score = score + 1; }
+            else if (this.tyIsClass(at) && this.tyIsClass(p.s2) && this.classIsA(at, p.s2)) { score = score + 3; }
             else { return -1; }
             k = k + 1;
         }
         return score;
     }
 
+    /* 成员查找：类沿 parent 链，接口沿 implements 链；构造器只查本类
+     * 结果写入 lookupOwner / lookupMidx，返回所属类内的成员下标 */
     public s32 findMemberIdx(CClass& c, char[] name, Seq& args, FnCtx& fc, bool wantStatic, bool wantCtor, Seq& funcs) {
-        s32 best = -1;
-        s32 bestScore = -1000;
-        Node& cn = funcs.items[c.nodeIdx];
-        s32 i = 0;
-        while (i < c.nmethods) {
-            Node& m = cn.list.items[c.midxs[i]];
-            bool isCtor = m.kind == kNCtor();
-            if (wantCtor != isCtor) { i = i + 1; continue; }
-            if (!wantCtor) {
-                if (m.kind != kNMethod()) { i = i + 1; continue; }
-                bool st = (m.flags & 1) != 0;
-                if (st != wantStatic) { i = i + 1; continue; }
-                if (name == null || !strEq(m.s1, name)) { i = i + 1; continue; }
-            }
-            s32 sc = this.matchParams(m, args, fc, funcs);
-            if (sc < 0) { i = i + 1; continue; }
-            if (sc > bestScore) {
-                bestScore = sc;
-                best = i;
-            }
-            i = i + 1;
+        this.lookupOwner = -1;
+        this.lookupMidx = -1;
+        this.lookupScore = -1000;
+        s32 ci = this.findClassIdx(c.name);
+        if (ci < 0) { return -1; }
+        s32[] chain = new s32[64];
+        s32 n = 0;
+        if (wantCtor) {
+            chain[0] = ci;
+            n = 1;
+        } else {
+            n = this.classChain(ci, chain, 0, 0);
         }
-        return best;
+        s32 w = 0;
+        while (w < n) {
+            s32 wi = chain[w];
+            CClass& wc = this.classes[wi];
+            Node& cn = funcs.items[wc.nodeIdx];
+            s32 i = 0;
+            while (i < wc.nmethods) {
+                Node& m = cn.list.items[wc.midxs[i]];
+                bool isCtor = m.kind == kNCtor();
+                if (wantCtor != isCtor) { i = i + 1; continue; }
+                if (!wantCtor) {
+                    if (m.kind != kNMethod()) { i = i + 1; continue; }
+                    bool st = (m.flags & 1) != 0;
+                    if (st != wantStatic) { i = i + 1; continue; }
+                    if (name == null || !strEq(m.s1, name)) { i = i + 1; continue; }
+                }
+                s32 sc = this.matchParams(m, args, fc, funcs);
+                if (sc >= 0 && sc > this.lookupScore) {
+                    this.lookupScore = sc;
+                    this.lookupOwner = wi;
+                    this.lookupMidx = i;
+                }
+                i = i + 1;
+            }
+            w = w + 1;
+        }
+        if (this.lookupOwner < 0) { return -1; }
+        return this.lookupMidx;
     }
 
     public char[] ensurePartial(s32 ci) {
@@ -2896,6 +3603,7 @@ class Gen {
     }
 
     public void buildClasses(Seq& funcs) {
+        this.funcs = funcs;
         this.nclasses = 0;
         this.nslots = 0;
         s32 i = 0;
@@ -2934,6 +3642,30 @@ class Gen {
             c.align = 8;
             c.sym = strCat2(strCat2(c.stem, "$"), c.name);
             c.partialLab = null;
+            if (n.parent != null) { c.parent = copyStr(n.parent); } else { c.parent = null; }
+            c.parentIdx = -1;
+            c.implNames = null;
+            c.nimplNames = 0;
+            if (n.impls != null && n.impls.n > 0) {
+                s32 ni = n.impls.n;
+                c.implNames = new ImplName[ni];
+                c.nimplNames = ni;
+                s32 ki = 0;
+                while (ki < ni) {
+                    Node& iid = n.impls.items[ki];
+                    c.implNames[ki] = new ImplName();
+                    ImplName& inm = c.implNames[ki];
+                    inm.name = copyStr(iid.s1);
+                    ki = ki + 1;
+                }
+            }
+            c.implIdx = null;
+            c.nimpl = 0;
+            c.layoutDone = false;
+            c.vcap = 4;
+            c.vmethods = new VMethod[c.vcap];
+            c.nvmethods = 0;
+            c.vtDone = false;
             s32 j = 0;
             if (n.list != null) {
                 while (j < n.list.n) {
@@ -2981,51 +3713,63 @@ class Gen {
             this.nclasses = this.nclasses + 1;
             i = i + 1;
         }
+        /* 方法签名与发射符号 */
         i = 0;
         while (i < this.nclasses) {
             CClass& c = this.classes[i];
-            s32 off = 16;
-            s32 align = 8;
-            s32 k = 0;
-            while (k < c.nfields) {
-                CField& f = c.fields[k];
-                s32 sz = typeSize(f.ty);
-                s32 al = 8;
-                if (sz < 8) { al = sz; }
-                if (al < 1) { al = 1; }
-                if (al > align) { align = al; }
-                off = ((off + al - 1) / al) * al;
-                f.off = off;
-                f.size = sz;
-                f.idx = k;
-                f.owned = this.tyIsOwnedCls(f.ty);
-                off = off + sz;
-                k = k + 1;
-            }
-            c.fieldsSize = ((off + 7) / 8) * 8;
-            c.align = align;
-            if (c.isCopy) {
-                c.hasMask = false;
-                c.maskOff = 0;
-                c.allocSize = ((16 + c.fieldsSize + align - 1) / align) * align;
-            } else {
-                c.maskOff = 16 + c.fieldsSize;
-                c.hasMask = true;
-                c.allocSize = ((24 + c.fieldsSize + align - 1) / align) * align;
-            }
             Node& cn = funcs.items[c.nodeIdx];
-            k = 0;
+            s32 k = 0;
             while (k < c.nmethods) {
                 Node& m = cn.list.items[c.midxs[k]];
                 m.sig = this.sigOfParams(m);
                 m.sym = this.methodSym(c, m);
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        /* 父类与接口引用解析 */
+        i = 0;
+        while (i < this.nclasses) {
+            CClass& c = this.classes[i];
+            if (c.parent != null) {
+                c.parentIdx = this.findClassIdx(c.parent);
+            }
+            if (c.implNames != null && c.nimplNames > 0) {
+                s32 n = c.nimplNames;
+                c.implIdx = new s32[n];
+                c.nimpl = n;
+                s32 k = 0;
+                while (k < n) {
+                    ImplName& inm = c.implNames[k];
+                    c.implIdx[k] = this.findClassIdx(inm.name);
+                    k = k + 1;
+                }
+            }
+            i = i + 1;
+        }
+        /* 全局槽位登记：源码顺序，类成员顺序 */
+        i = 0;
+        while (i < this.nclasses) {
+            CClass& c = this.classes[i];
+            Node& cn = funcs.items[c.nodeIdx];
+            s32 k = 0;
+            while (k < c.nmethods) {
+                Node& m = cn.list.items[c.midxs[k]];
                 if (m.kind == kNMethod() && (m.flags & 1) == 0) {
-                    m.slot = this.findOrAddSlot(strCat2(m.s1, m.sig));
+                    char[] key = this.memberKey(c, m);
+                    m.slot = this.findOrAddSlot(key);
                 }
                 k = k + 1;
             }
             i = i + 1;
         }
+        /* 字段布局（父类先建）与虚表（父类与父接口先建） */
+        i = 0;
+        while (i < this.nclasses) {
+            this.buildLayout(i);
+            i = i + 1;
+        }
+        this.buildAllVtables();
     }
 
     public s32 findOrAddSlot(char[] key) {
@@ -3227,15 +3971,12 @@ class Gen {
                 b.putLit("]\n    test rdi, rdi\n    jz .Ldp");
                 b.num(sk);
                 b.putLit("\n");
-                if (copyf) {
-                    b.putLit("    mov [rbp-32], rdi\n    call __free\n");
-                } else {
-                    b.putLit("    mov [rbp-32], rdi\n    mov rax, [rdi+8]\n    test rax, rax\n    jz .Ldpn");
-                    b.num(sk);
-                    b.putLit("\n    call rax\n.Ldpn");
-                    b.num(sk);
-                    b.putLit(":\n    mov rdi, [rbp-32]\n    call __free\n");
-                }
+                /* 拥有字段与 copy 字段都先取子对象动态 drop（[obj+8]），再释放块 */
+                b.putLit("    mov [rbp-32], rdi\n    mov rax, [rdi+8]\n    test rax, rax\n    jz .Ldpn");
+                b.num(sk);
+                b.putLit("\n    call rax\n.Ldpn");
+                b.num(sk);
+                b.putLit(":\n    mov rdi, [rbp-32]\n    call __free\n");
                 b.putLit(".Ldp");
                 b.num(sk);
                 b.putLit(":\n");
@@ -3259,25 +4000,37 @@ class Gen {
         b.putLit("    lea rsp, [rbp-16]\n    pop rbx\n    pop rbx\n    pop rbp\n    ret\n");
     }
 
+    /* 虚表布局：[0]=父类虚表 [8]=implements 闭包列表 [16..]=方法槽
+     * 接口虚表槽全 0；类槽由 VMethod 映射拼出实现符号 */
     public void emitVtables(Out& out, Seq& funcs) {
         out.putLit(".section .data\n");
-        s32 ci = this.nclasses - 1;
-        while (ci >= 0) {
+        s32 oi = this.norder - 1;
+        while (oi >= 0) {
+            s32 ci = this.order[oi];
             CClass& c = this.classes[ci];
             out.putStr(c.sym);
-            out.putLit("$VT:\n    .quad 0\n    .quad 0\n");
-            Node& cn = funcs.items[c.nodeIdx];
+            out.putLit("$VT:\n");
+            if (c.parentIdx >= 0) {
+                out.putLit("    .quad ");
+                out.putStr(this.classes[c.parentIdx].sym);
+                out.putLit("$VT\n");
+            } else {
+                out.putLit("    .quad 0\n");
+            }
+            s32[] cl = new s32[64];
+            s32 ncl = this.addClosure(ci, cl, 0, 0);
+            if (ncl > 0) {
+                out.putLit("    .quad ");
+                out.putStr(c.sym);
+                out.putLit("$IMPL\n");
+            } else {
+                out.putLit("    .quad 0\n");
+            }
+            bool iface = strEq(c.kind, "interface");
             s32 s = 0;
             while (s < this.nslots) {
                 char[] msym = null;
-                s32 k = 0;
-                while (k < c.nmethods) {
-                    Node& m = cn.list.items[c.midxs[k]];
-                    if (m.kind == kNMethod() && (m.flags & 1) == 0 && (m.flags & 8) == 0 && m.slot == s) {
-                        msym = m.sym;
-                    }
-                    k = k + 1;
-                }
+                if (!iface) { msym = this.vtableSlotSym(c, s); }
                 if (msym != null) {
                     out.putLit("    .quad ");
                     out.putStr(msym);
@@ -3287,23 +4040,35 @@ class Gen {
                 }
                 s = s + 1;
             }
-            ci = ci - 1;
+            if (ncl > 0) {
+                out.putStr(c.sym);
+                out.putLit("$IMPL:\n");
+                s32 ii = 0;
+                while (ii < ncl) {
+                    out.putLit("    .quad ");
+                    out.putStr(this.classes[cl[ii]].sym);
+                    out.putLit("$VT\n");
+                    ii = ii + 1;
+                }
+                out.putLit("    .quad 0\n");
+            }
+            oi = oi - 1;
         }
     }
 
     public void emitDrops(Out& out) {
         out.putLit(".section .text\n");
-        s32 ci = this.nclasses - 1;
-        while (ci >= 0) {
-            CClass& c = this.classes[ci];
-            this.emitClassDrop(out, c);
-            ci = ci - 1;
+        s32 oi = this.norder - 1;
+        while (oi >= 0) {
+            CClass& c = this.classes[this.order[oi]];
+            if (!strEq(c.kind, "interface")) { this.emitClassDrop(out, c); }
+            oi = oi - 1;
         }
-        ci = this.nclasses - 1;
-        while (ci >= 0) {
-            CClass& c = this.classes[ci];
-            this.emitClassPartial(out, c);
-            ci = ci - 1;
+        oi = this.norder - 1;
+        while (oi >= 0) {
+            CClass& c = this.classes[this.order[oi]];
+            if (!strEq(c.kind, "interface")) { this.emitClassPartial(out, c); }
+            oi = oi - 1;
         }
     }
 
@@ -3491,7 +4256,8 @@ class Gen {
         s32 i = 0;
         while (i < funcs.n) {
             Node& f = funcs.items[i];
-            if (strEq(f.s1, name) && (strEq(name, "main") || strEq(f.s3, this.stem))) {
+            if (f.kind == kNFn() && strEq(f.s1, name) &&
+                (strEq(name, "main") || strEq(f.s3, this.stem))) {
                 return i;
             }
             i = i + 1;
@@ -3548,12 +4314,19 @@ class Gen {
         this.stem = copyStr(c.stem);
         bool isStatic = (m.flags & 1) != 0;
         bool isCtor = m.kind == kNCtor();
+        bool isOverride = m.ovIface != null;
         this.thisType = null;
         if (!isStatic) { this.thisType = copyStr(c.name); }
         this.inStaticMethod = isStatic;
+        /* C 版 override 经临时 mc_member 转发，返回类型为空 → 返回值按 8 字节宽度处理 */
         this.isVoid = isCtor || strEq(m.s2, "void");
-        this.retWide = typeIsWide(m.s2);
-        this.retFloatW = typeFloatWidth(m.s2);
+        if (isOverride) {
+            this.retWide = true;
+            this.retFloatW = 0;
+        } else {
+            this.retWide = typeIsWide(m.s2);
+            this.retFloatW = typeFloatWidth(m.s2);
+        }
         if ((m.flags & 2) != 0) {
             out.putStr(m.sym);
             out.putLit(":\n# MORTISE_ASM_BEGIN\n");
@@ -3617,6 +4390,32 @@ class Gen {
             i = i + 1;
         }
         this.land = new Out(128);
+        /* 隐式 super()：构造器无显式 super 语句时调父类链上的无参构造器 */
+        s32 superOwner = -1;
+        s32 superMi = -1;
+        char[] superSym = null;
+        if (this.thisType != null && f.kind == kNCtor()) {
+            s32 curCi = this.findClassIdx(this.thisType);
+            if (curCi >= 0) {
+                CClass& curC = this.classes[curCi];
+                bool hasSuper = false;
+                if (f.a != null) {
+                    Node& bodyNode = f.a;
+                    hasSuper = this.firstStmtIsSuper(bodyNode);
+                }
+                if (curC.parentIdx >= 0 && !hasSuper) {
+                    if (this.findZeroCtorChain(curC.parentIdx, funcs)) {
+                        superOwner = this.lookupOwner;
+                        superMi = this.lookupMidx;
+                        CClass& pc = this.classes[curC.parentIdx];
+                        CClass& oc2 = this.classes[superOwner];
+                        Node& ocn = funcs.items[oc2.nodeIdx];
+                        Node& ctor = ocn.list.items[oc2.midxs[superMi]];
+                        superSym = strCat2(strCat2(pc.sym, "_ctor"), ctor.sig);
+                    }
+                }
+            }
+        }
         Out body = new Out(256);
         if (f.a != null) {
             Node& bd = f.a;
@@ -3742,6 +4541,14 @@ class Gen {
         out.putLit("    sub rsp, ");
         out.num(frame);
         out.putLit("\n");
+        if (superOwner >= 0) {
+            s32 toff2 = fc.findOff("this");
+            out.putLit("    mov rdi, [rbp");
+            out.num(toff2);
+            out.putLit("]\n    call ");
+            out.putStr(superSym);
+            out.putLit("\n");
+        }
         out.range(body.d, 0, body.n);
         if (needFrame) {
             out.putLit("    mov rcx, [rbp-32]\n    mov [r14], rcx\n    leave\n    ret\n");
@@ -4248,6 +5055,30 @@ class Gen {
         if (n.kind == kNIndex()) {
             return this.emitIndexAddr(b, fc, funcs, n);
         }
+        if (n.kind == kNMember()) {
+            Node& obj = n.a;
+            char[] oc = this.exprClass(funcs, fc, obj);
+            if (oc == null) {
+                this.fail(kCgUnsupported(), n.s1, n.line);
+                return 0;
+            }
+            s32 fi = this.findFieldIdx(oc, n.s1);
+            if (fi < 0) {
+                this.fail(kCgUndefinedVar(), n.s1, n.line);
+                return 0;
+            }
+            s32 ci = this.findClassIdx(oc);
+            CClass& c = this.classes[ci];
+            CField& fd = c.fields[fi];
+            this.genExpr(b, fc, funcs, obj);
+            if (this.err) { return 0; }
+            if (fd.off != 0) {
+                b.putLit("    add rax, ");
+                b.num(fd.off);
+                b.putLit("\n");
+            }
+            return fd.size;
+        }
         if (n.kind == kNUnary() && n.op == kOpStar()) {
             Node& dp = n.a;
             char[] pt = this.exprTy(funcs, fc, dp);
@@ -4357,7 +5188,7 @@ class Gen {
             b.putLit("]\n");
             return;
         }
-        if (n.kind == kNThis()) {
+        if (n.kind == kNThis() || n.kind == kNSuper()) {
             s32 toff = fc.findOff("this");
             b.putLit("    mov rax, ");
             this.putOff(b, toff);
@@ -4836,19 +5667,27 @@ class Gen {
     }
 
     public void genNew(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
-        s32 ci = this.findClassIdx(n.s1);
+        Seq& lst = n.list;
+        this.genNewImpl(b, fc, funcs, n.s1, lst, n.line);
+    }
+
+    public void genNewImpl(Out& b, FnCtx& fc, Seq& funcs, char[] cname, Seq& args, s32 line) {
+        s32 ci = this.findClassIdx(cname);
         if (ci < 0) {
-            this.fail(kCgUnsupported(), n.s1, n.line);
+            this.fail(kCgUnsupported(), cname, line);
             return;
         }
         CClass& c = this.classes[ci];
-        Seq& args = n.list;
+        if (c.isAbstract || strEq(c.kind, "interface")) {
+            this.fail(kCgUnsupported(), c.name, line);
+            return;
+        }
         s32 nargs = 0;
-        if (n.list != null) { nargs = n.list.n; }
+        if (args != null) { nargs = args.n; }
         s32 mi = this.findMemberIdx(c, "", args, fc, false, true, funcs);
         bool hasCtor = mi >= 0;
         if (!hasCtor && nargs > 0) {
-            this.fail(kCgUnsupported(), c.name, n.line);
+            this.fail(kCgUnsupported(), c.name, line);
             return;
         }
         s32 lnoom = this.seq;
@@ -4908,8 +5747,9 @@ class Gen {
             b.putLit("], 0\n");
         }
         if (hasCtor) {
-            Node& cnod = funcs.items[c.nodeIdx];
-            Node& ctor = cnod.list.items[c.midxs[mi]];
+            CClass& mc = this.classes[this.lookupOwner];
+            Node& cnod = funcs.items[mc.nodeIdx];
+            Node& ctor = cnod.list.items[mc.midxs[this.lookupMidx]];
             s32[] cslot = new s32[nargs];
             s32[] caw = new s32[nargs];
             s32[] cmove = new s32[nargs];
@@ -5029,7 +5869,7 @@ class Gen {
         b.putLit("\n.Lo");
         b.num(lnoom);
         b.putLit(":\n    mov r8d, ");
-        b.num(n.line);
+        b.num(line);
         b.putLit("\n    call __oom\n.Lod");
         b.num(lnoom);
         b.putLit(":\n");
@@ -5164,7 +6004,8 @@ class Gen {
         }
     }
 
-    public void emitDirectCall(Out& b, FnCtx& fc, Seq& funcs, Node& call, Node& callee, char[] sym, bool isMethod, s32 recvOff) {
+    /* directCall：super.method 走父类实现静态调用，其余实例方法经虚表槽分派 */
+    public void emitDirectCall(Out& b, FnCtx& fc, Seq& funcs, Node& call, Node& callee, char[] sym, bool isMethod, bool directCall, s32 recvOff) {
         Seq& args = call.list;
         s32 nargs = 0;
         if (call.list != null) { nargs = call.list.n; }
@@ -5305,7 +6146,7 @@ class Gen {
             b.putLit("], 0\n");
             i = i + 1;
         }
-        if (isMethod) {
+        if (isMethod && !directCall) {
             b.putLit("    mov rax, [rdi]\n    mov rax, [rax + ");
             b.num((callee.slot + 2) * 8);
             b.putLit("]\n    call rax\n");
@@ -5333,25 +6174,164 @@ class Gen {
         }
     }
 
+    /* 构造器内 super(args)：求值实参按寄存器/栈传参，this 放 rdi 后调父类构造器 */
+    public void genSuperCtor(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        char[] oc = this.thisType;
+        if (oc == null) {
+            this.fail(kCgUnsupported(), "super", n.line);
+            return;
+        }
+        s32 ci = this.findClassIdx(oc);
+        if (ci < 0) {
+            this.fail(kCgUnsupported(), "super", n.line);
+            return;
+        }
+        Seq& args = n.list;
+        s32 nargs = 0;
+        if (args != null) { nargs = args.n; }
+        s32 pidx = this.classes[ci].parentIdx;
+        if (pidx < 0) {
+            if (nargs > 0) { this.fail(kCgUnsupported(), "super", n.line); }
+            return;
+        }
+        s32 mi = this.findCtorChain(pidx, args, fc, funcs);
+        if (mi < 0) {
+            if (nargs > 0) { this.fail(kCgUndefinedFn(), "super", n.line); }
+            return;
+        }
+        CClass& mc = this.classes[this.lookupOwner];
+        Node& cn = funcs.items[mc.nodeIdx];
+        Node& ctor = cn.list.items[mc.midxs[this.lookupMidx]];
+        s32[] aw = new s32[nargs];
+        s32[] mvo = new s32[nargs];
+        s32 nmv = 0;
+        s32 k = 0;
+        while (k < nargs) {
+            Node& a = args.items[k];
+            Node& p = ctor.list.items[k];
+            s32 fw = typeFloatWidth(p.s2);
+            if (fw == 0) { fw = this.exprFloatWidth(funcs, fc, a); }
+            aw[k] = fw;
+            if (a.kind == kNIdent() && this.tyIsOwnedCls(p.s2)) {
+                s32 mvi = fc.findVarIdx(a.s1);
+                if (mvi >= 0) {
+                    Var& mv = fc.vars[mvi];
+                    if (this.varOwns(mv)) {
+                        mvo[nmv] = mv.off;
+                        nmv = nmv + 1;
+                    }
+                }
+            }
+            k = k + 1;
+        }
+        k = nargs - 1;
+        while (k >= 0) {
+            Node& a = args.items[k];
+            if (aw[k] > 0) {
+                this.genFloatExpr(b, fc, funcs, a, aw[k]);
+                if (this.err) { return; }
+                b.putLit("    sub rsp, 8\n");
+                if (aw[k] == 4) { b.putLit("    movss [rsp], xmm0\n"); }
+                else { b.putLit("    movsd [rsp], xmm0\n"); }
+            } else {
+                this.genExpr(b, fc, funcs, a);
+                if (this.err) { return; }
+                b.putLit("    push rax\n");
+            }
+            k = k - 1;
+        }
+        s32 ireg = 1;
+        s32 xreg = 0;
+        k = 0;
+        while (k < nargs) {
+            if (aw[k] > 0) {
+                if (xreg < 8) {
+                    if (aw[k] == 4) { b.putLit("    movss "); }
+                    else { b.putLit("    movsd "); }
+                    b.putLit(xmmName(xreg));
+                    b.putLit(", [rsp]\n    add rsp, 8\n");
+                    xreg = xreg + 1;
+                }
+            } else {
+                if (ireg < 6) {
+                    b.putLit("    pop ");
+                    b.putLit(regName(ireg));
+                    b.putLit("\n");
+                    ireg = ireg + 1;
+                }
+            }
+            k = k + 1;
+        }
+        k = 0;
+        while (k < nmv) {
+            b.putLit("    mov qword ptr [rbp");
+            b.num(mvo[k]);
+            b.putLit("], 0\n");
+            k = k + 1;
+        }
+        s32 toff = fc.findOff("this");
+        b.putLit("    mov rdi, [rbp");
+        b.num(toff);
+        b.putLit("]\n    call ");
+        b.putStr(strCat2(strCat2(this.classes[pidx].sym, "_ctor"), ctor.sig));
+        b.putLit("\n");
+    }
+
     public void genCall(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
         Node& cal = n.a;
         if (cal == null) {
             this.fail(kCgUnsupported(), "", n.line);
             return;
         }
+        /* super(args) 构造器调用 */
+        if (cal.kind == kNSuper()) {
+            this.genSuperCtor(b, fc, funcs, n);
+            return;
+        }
         if (cal.kind == kNIdent()) {
             s32 idx = this.findFuncIndex(funcs, cal.s1);
-            if (idx < 0) {
-                this.fail(kCgUndefinedFn(), cal.s1, n.line);
+            if (idx >= 0) {
+                Node& f = funcs.items[idx];
+                char[] sym = symFor(f.s3, f.s1);
+                this.emitDirectCall(b, fc, funcs, n, f, sym, false, false, -1);
                 return;
             }
-            Node& f = funcs.items[idx];
-            char[] sym = symFor(f.s3, f.s1);
-            this.emitDirectCall(b, fc, funcs, n, f, sym, false, -1);
+            /* Type(args) 构造调用：与 new Type(args) 同一路径 */
+            s32 tci = this.findClassIdx(cal.s1);
+            if (tci >= 0 && fc.findVarIdx(cal.s1) < 0 && this.findGlobalIdx(funcs, cal.s1) < 0) {
+                Seq& clst = n.list;
+                this.genNewImpl(b, fc, funcs, cal.s1, clst, n.line);
+                return;
+            }
+            this.fail(kCgUndefinedFn(), cal.s1, n.line);
             return;
         }
         if (cal.kind == kNMember()) {
             Node& obj = cal.a;
+            /* super.method()：静态调用父类实现 */
+            if (obj.kind == kNSuper()) {
+                char[] sc = this.thisType;
+                if (sc == null) {
+                    this.fail(kCgUnsupported(), cal.s1, n.line);
+                    return;
+                }
+                Seq& sargs = n.list;
+                if (!this.findSuperMethod(sc, cal.s1, sargs, fc, funcs)) {
+                    this.fail(kCgUndefinedFn(), cal.s1, n.line);
+                    return;
+                }
+                CClass& mc = this.classes[this.lookupOwner];
+                Node& cn = funcs.items[mc.nodeIdx];
+                Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
+                s32 recvOff = fc.alloc(8);
+                this.genExpr(b, fc, funcs, obj);
+                if (this.err) { return; }
+                b.putLit("    mov [rbp");
+                b.num(recvOff);
+                b.putLit("], rax\n");
+                this.emitDirectCall(b, fc, funcs, n, m, m.sym, true, true, recvOff);
+                return;
+            }
             if (this.isClassReceiver(funcs, fc, obj)) {
                 s32 ci = this.findClassIdx(obj.s1);
                 if (ci < 0) {
@@ -5365,9 +6345,10 @@ class Gen {
                     this.fail(kCgUndefinedFn(), cal.s1, n.line);
                     return;
                 }
-                Node& cn = funcs.items[c.nodeIdx];
-                Node& m = cn.list.items[c.midxs[mi]];
-                this.emitDirectCall(b, fc, funcs, n, m, m.sym, false, -1);
+                CClass& mc = this.classes[this.lookupOwner];
+                Node& cn = funcs.items[mc.nodeIdx];
+                Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
+                this.emitDirectCall(b, fc, funcs, n, m, m.sym, false, false, -1);
                 return;
             }
             char[] oc = this.exprClass(funcs, fc, obj);
@@ -5387,18 +6368,91 @@ class Gen {
                 this.fail(kCgUndefinedFn(), cal.s1, n.line);
                 return;
             }
-            Node& cn = funcs.items[c.nodeIdx];
-            Node& m = cn.list.items[c.midxs[mi]];
+            CClass& mc = this.classes[this.lookupOwner];
+            Node& cn = funcs.items[mc.nodeIdx];
+            Node& m = cn.list.items[mc.midxs[this.lookupMidx]];
             s32 recvOff = fc.alloc(8);
             this.genExpr(b, fc, funcs, obj);
             if (this.err) { return; }
             b.putLit("    mov [rbp");
             b.num(recvOff);
             b.putLit("], rax\n");
-            this.emitDirectCall(b, fc, funcs, n, m, m.sym, true, recvOff);
+            this.emitDirectCall(b, fc, funcs, n, m, m.sym, true, false, recvOff);
             return;
         }
         this.fail(kCgUnsupported(), "", n.line);
+    }
+
+    /* copy class 赋值：逐位拷贝到目标自己的块；目标尚未分配时先建块，右侧新对象拷贝后释放 */
+    public bool isFreshCopy(Node& e, Seq& funcs) {
+        if (e == null) { return false; }
+        if (e.kind == kNNew()) { return true; }
+        if (e.kind == kNCall()) {
+            Node& cal = e.a;
+            if (cal != null && cal.kind == kNIdent()) {
+                if (this.findFuncIndex(funcs, cal.s1) < 0 && this.findClassIdx(cal.s1) >= 0) { return true; }
+            }
+        }
+        return false;
+    }
+
+    public void genCopyAssign(Out& b, FnCtx& fc, Seq& funcs, Node& n) {
+        Node& lhs = n.a;
+        Node& rhs = n.b;
+        char[] lt = this.exprTy(funcs, fc, lhs);
+        s32 ci = this.findClassIdx(lt);
+        if (ci < 0) {
+            this.fail(kCgUnsupported(), "", n.line);
+            return;
+        }
+        CClass& cc = this.classes[ci];
+        s32 csz = cc.allocSize;
+        s32 tsrc = fc.alloc(8);
+        s32 taddr = fc.alloc(8);
+        this.genExpr(b, fc, funcs, rhs);
+        if (this.err) { return; }
+        b.putLit("    mov [rbp");
+        b.num(tsrc);
+        b.putLit("], rax\n");
+        s32 sw = this.genLvalueAddr(b, fc, funcs, lhs);
+        if (this.err) { return; }
+        b.putLit("    mov [rbp");
+        b.num(taddr);
+        b.putLit("], rax\n");
+        b.putLit("    mov rax, [rax]\n    test rax, rax\n");
+        s32 lhave = this.newLabel();
+        b.putLit("    jnz .L");
+        b.num(lhave);
+        b.putLit("\n");
+        b.putLit("    mov edi, ");
+        b.num(csz);
+        b.putLit("\n    call __alloc\n    lea rcx, [");
+        b.putStr(cc.sym);
+        b.putLit("$VT]\n    mov [rax], rcx\n    lea rcx, [");
+        b.putStr(cc.sym);
+        b.putLit("$drop]\n    mov [rax+8], rcx\n    mov rcx, [rbp");
+        b.num(taddr);
+        b.putLit("]\n    mov [rcx], rax\n.L");
+        b.num(lhave);
+        b.putLit(":\n    mov rsi, [rbp");
+        b.num(tsrc);
+        b.putLit("]\n    mov rdi, [rbp");
+        b.num(taddr);
+        b.putLit("]\n    mov rdi, [rdi]\n");
+        s32 off = 0;
+        while (off + 8 <= csz) {
+            b.putLit("    mov rax, [rsi+");
+            b.num(off);
+            b.putLit("]\n    mov [rdi+");
+            b.num(off);
+            b.putLit("], rax\n");
+            off = off + 8;
+        }
+        if (this.isFreshCopy(rhs, funcs)) {
+            b.putLit("    mov rdi, [rbp");
+            b.num(tsrc);
+            b.putLit("]\n    call __free\n");
+        }
     }
 
     /* 赋值：简单赋值直接存回；复合赋值取地址→取值→运算→存回，结果为新值 */
@@ -5408,6 +6462,16 @@ class Gen {
         if (lhs == null) {
             this.fail(kCgUnsupported(), "", n.line);
             return;
+        }
+        if (n.op == kOpAssign() && lhs != null) {
+            char[] lt = this.exprTy(funcs, fc, lhs);
+            if (lt != null && this.tyIsCopy(lt)) {
+                char[] rt = this.exprTy(funcs, fc, rhs);
+                if (rt != null && strEq(rt, lt)) {
+                    this.genCopyAssign(b, fc, funcs, n);
+                    return;
+                }
+            }
         }
         if (lhs.kind == kNMember()) {
             this.genAssignMember(b, fc, funcs, n);

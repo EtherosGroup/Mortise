@@ -1,0 +1,20 @@
+package t;
+
+/* 同名字段遮蔽：子类字段与父类字段各自占槽，父类方法读父类槽，子类静态类型读子类槽 */
+class Base {
+    public s32 x;
+    public Base(s32 x) { this.x = x; }
+    public s32 baseX() { return this.x; }
+}
+
+class Child extends Base {
+    public s32 x;
+    public Child(s32 a, s32 b) { super(a); this.x = b; }
+}
+
+s32 main() {
+    Child c = new Child(3, 4);
+    if (c.x != 4) return 1;
+    if (c.baseX() != 3) return 2;
+    return 0;
+}

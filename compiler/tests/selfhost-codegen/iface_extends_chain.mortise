@@ -1,0 +1,22 @@
+package t;
+
+/* 接口 extends 链：C implements B、B extends A
+ * 经 A / B 静态类型调用时按各接口槽位分派 */
+interface A { s32 a(); }
+interface B extends A { s32 b(); }
+
+class C implements B {
+    public s32 v;
+    public C() { this.v = 3; }
+    public override A::a s32 a() { return this.v; }
+    public override B::b s32 b() { return this.v + 1; }
+}
+
+s32 take(A x) { return x.a(); }
+s32 takeB(B x) { return x.b(); }
+
+s32 main() {
+    if (take(new C()) != 3) return 1;
+    if (takeB(new C()) != 4) return 2;
+    return 0;
+}

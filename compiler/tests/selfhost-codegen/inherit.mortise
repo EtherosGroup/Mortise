@@ -1,0 +1,13 @@
+class Animal {
+    self s32 legs;
+    Animal(s32 l) { this.legs = l; }
+    s32 getLegs() { return this.legs; }
+}
+class Dog extends Animal {
+    Dog(s32 l) { super(l); }   /* 规范 7.10：子类构造器用 super(...) 调父类构造器 */
+    s32 getLegs() { return this.legs + 1; }
+}
+s32 main(char** args) {
+    Animal a = new Dog(4);
+    return a.getLegs();
+}
