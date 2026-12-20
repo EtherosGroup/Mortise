@@ -7,14 +7,16 @@ import mortise.lang.system::*;
  * selfhost/elf.mortise —— 自持汇编器/ELF 写入原型（阶段 C）
  *
  * 输入：mortisec --emit 产出的 Intel 语法汇编文本；文件参数或 stdin（无输入参数或 -）
- * 输出：ET_EXEC ELF；-o <文件> 写文件，无 -o 写 stdout
- * 用法：selfhost-elf [input.s|-] [-o output.elf]
+ * 输出：默认 ET_EXEC ELF；--obj 产出 ET_REL；-o <文件> 写文件，无 -o 写 stdout
+ * 用法：selfhost-elf [--obj] [input.s|-] [-o output.elf]
  * 范围：.text/.rodata/.data/.bss 与显式 .section、.global/.globl/.weak、
  *       .asciz/.string/.ascii、.byte/.zero/.quad/.double、.align/.p2align、标签与符号引用
  *       SSE 表与 AVX/VEX 表（参考 C src/elf.c）、十进制浮点常量 IEEE-754 位模式
  *       主机目标 hlt 展开、两遍汇编、段布局、symtab/strtab/shstrtab、ELF 头与 2 个 PT_LOAD
- * 对拍：tests/tools/selfhost-elf-diff.py；字节对齐 C src/elf.c 的 --elf 路径
- * 未覆盖：EVEX/AVX-512、ET_REL/ET_DYN/PE、调试段（.loc）、--target 非宿主目标
+ *       --obj：ET_REL 节头、节符号与全局/未定义符号、R_X86_64_64/PC32/PLT32 重定位、
+ *       .rela.<段>、.symtab/.strtab/.shstrtab、.mortise 元数据段
+ * 对拍：tests/tools/selfhost-elf-diff.py（--elf）；tests/tools/selfhost-obj-diff.py（--obj）
+ * 未覆盖：EVEX/AVX-512、ET_DYN/PE、调试段（.loc）、--target 非宿主目标
  */
 
 /* ---------- 字符与字符串 ---------- */
@@ -681,6 +683,24 @@ class Sym {
     }
 }
 
+class Reloc {
+    public s32 sec;
+    public u64 off;
+    public s32 type;
+    public char[] sym;
+    public s32 tsec;
+    public s64 addend;
+
+    public Reloc() {
+        this.sec = 0;
+        this.off = 0;
+        this.type = 0;
+        this.sym = null;
+        this.tsec = -1;
+        this.addend = 0;
+    }
+}
+
 class Oper {
     public s32 type;
     public s32 reg;
@@ -842,6 +862,10 @@ class Asm {
     public SseEnt[] vexCvt;
     public s32 nVexCvt;
     public char[] elfOut;
+    public bool objMode;
+    public Reloc[] relocs;
+    public s32 nrelocs;
+    public s32 relocCap;
 
     public Asm(char[] text) {
         this.src = text;
@@ -877,6 +901,11 @@ class Asm {
         this.has3 = false;
         this.has4 = false;
         this.elfOut = null;
+        this.objMode = false;
+        s32 rc = 64;
+        this.relocCap = rc;
+        this.relocs = new Reloc[rc];
+        this.nrelocs = 0;
         this.initBaseSections();
         this.initSseTables();
         this.initVexTables();
@@ -1025,6 +1054,56 @@ class Asm {
             return 0;
         }
         return this.syms[i].addr;
+    }
+
+    /* 同段本地符号：已定义、非全局、位于当前段 */
+    public bool localSameSection(char[] name) {
+        if (name == null) { return false; }
+        s32 i = this.findSymIdx(name);
+        if (i < 0) { return false; }
+        Sym& sy = this.syms[i];
+        if (!sy.defined) { return false; }
+        if (sy.isGlobal) { return false; }
+        return sy.sec == this.cur;
+    }
+
+    public void ensureRelocCap() {
+        if (this.nrelocs < this.relocCap) { return; }
+        s32 nc = this.relocCap + this.relocCap;
+        Reloc[] nr = new Reloc[nc];
+        s32 i = 0;
+        while (i < this.nrelocs) {
+            nr[i] = this.relocs[i];
+            i = i + 1;
+        }
+        this.relocs = nr;
+        this.relocCap = nc;
+    }
+
+    /* 登记 ET_REL 重定位（第二遍）；本地符号改写为节符号加符号偏移 */
+    public void objReloc(char[] name, s32 type, u64 p, s64 addend) {
+        if (!this.objMode || !this.real) { return; }
+        this.ensureRelocCap();
+        Reloc r = new Reloc();
+        r.sec = this.cur;
+        r.off = p;
+        r.type = type;
+        s32 i = this.findSymIdx(name);
+        bool local = false;
+        if (i >= 0) {
+            if (this.syms[i].defined && !this.syms[i].isGlobal) { local = true; }
+        }
+        if (local) {
+            r.tsec = this.syms[i].sec;
+            r.addend = addend + (s64)this.syms[i].addr;
+            r.sym = null;
+        } else {
+            r.tsec = -1;
+            r.addend = addend;
+            r.sym = dupCStr(name);
+        }
+        this.relocs[this.nrelocs] = r;
+        this.nrelocs = this.nrelocs + 1;
     }
 
     /* ----- 寄存器表 ----- */
@@ -1474,6 +1553,12 @@ class Asm {
 
     public void emitRel32Sym(char[] name, s32 reltype, s32 tail) {
         u64 p = this.secs[this.cur].base + (u64)this.outBuf.n;
+        if (this.objMode && this.real && !this.localSameSection(name)) {
+            s64 add = (s64)0 - 4 - (s64)tail;
+            this.objReloc(name, reltype, p, add);
+            this.outRel(add);
+            return;
+        }
         u64 t = this.symAddr(name);
         u64 diff = t - (p + (u64)4 + (u64)tail);
         this.outRel((s64)diff);
@@ -1802,6 +1887,9 @@ class Asm {
                 if (isDigit(c0) || c0 == 45) {
                     s64 v = parseDec(t1);
                     this.outBuf.putU64((u64)v, 8);
+                } else if (this.objMode) {
+                    this.objReloc(t1, 1, this.here(), 0);
+                    this.outBuf.putU64(0, 8);
                 } else {
                     u64 v = this.symAddr(t1);
                     this.outBuf.putU64(v, 8);
@@ -4195,7 +4283,7 @@ s32 cap = 20;
 
     public bool runPasses() {
         if (!this.runPass(false)) { return false; }
-        this.layout();
+        if (!this.objMode) { this.layout(); }
         if (!this.runPass(true)) { return false; }
         return true;
     }
@@ -4463,6 +4551,273 @@ s32 cap = 20;
         this.elfOut = elf;
         return true;
     }
+
+    /* ET_REL：节内偏移、节符号、全局/未定义符号、.rela.<段> */
+    public bool buildObj() {
+        ABuf strtab = new ABuf(1024);
+        ABuf symtab = new ABuf(2048);
+        ABuf shstr = new ABuf(512);
+        strtab.put((char)0);
+        symtab.zeros(24);
+
+        s32 i = 0;
+        while (i < this.nsec) {
+            s32 off = symtab.n;
+            symtab.zeros(24);
+            symtab.setU64(off + 4, 3, 1);
+            symtab.set16(off + 6, 1 + i);
+            i = i + 1;
+        }
+        s32 firstGlobal = symtab.n / 24;
+
+        /* 全局符号与重定位引用的外部符号：C 版链表头插序，对应符号数组逆序 */
+        Sym[] ents = new Sym[4096];
+        s32[] symidx = new s32[4096];
+        s32 nent = 0;
+        i = this.nsyms - 1;
+        while (i >= 0) {
+            Sym& y = this.syms[i];
+            i = i - 1;
+            bool include = true;
+            if (!y.isGlobal) {
+                if (y.defined) { include = false; }
+            }
+            if (include && nent < 4000) {
+                Sym e = new Sym(y.name);
+                e.sec = y.sec;
+                e.addr = y.addr;
+                e.defined = y.defined;
+                e.isWeak = y.isWeak;
+                ents[nent] = e;
+                nent = nent + 1;
+            }
+        }
+
+        s32 ri = this.nrelocs - 1;
+        while (ri >= 0) {
+            Reloc& r = this.relocs[ri];
+            ri = ri - 1;
+            if (r.sym == null) { continue; }
+            bool found = false;
+            s32 k = 0;
+            while (k < this.nsyms && !found) {
+                if (strEq(this.syms[k].name, r.sym)) { found = true; }
+                k = k + 1;
+            }
+            k = 0;
+            while (k < nent && !found) {
+                if (ents[k] != null && strEq(ents[k].name, r.sym)) { found = true; }
+                k = k + 1;
+            }
+            if (!found && nent < 4000) {
+                Sym e = new Sym(r.sym);
+                e.sec = 0;
+                e.addr = 0;
+                e.defined = false;
+                e.isWeak = false;
+                ents[nent] = e;
+                nent = nent + 1;
+            }
+        }
+
+        s32 es = 0;
+        while (es < nent) {
+            s32 nameoff = strtab.n;
+            strtab.putCStr(ents[es].name);
+            strtab.put((char)0);
+            s32 off = symtab.n;
+            symtab.zeros(24);
+            symtab.set32(off, nameoff);
+            s32 info = 16;
+            if (ents[es].isWeak) { info = 32; }
+            symtab.setU64(off + 4, (u64)info, 1);
+            s32 shndx = 0;
+            if (ents[es].defined) { shndx = 1 + ents[es].sec; }
+            symtab.set16(off + 6, shndx);
+            if (ents[es].defined) { symtab.set64(off + 8, ents[es].addr); }
+            symidx[es] = off / 24;
+            es = es + 1;
+        }
+
+        /* 重定位按引用所在段分组，条目按 C 版链表逆序输出 */
+        ABuf[] rela = new ABuf[64];
+        i = 0;
+        while (i < 64) {
+            rela[i] = new ABuf(64);
+            i = i + 1;
+        }
+        ri = this.nrelocs - 1;
+        while (ri >= 0) {
+            Reloc& r = this.relocs[ri];
+            ri = ri - 1;
+            s32 si = -1;
+            if (r.sym != null) {
+                s32 k = 0;
+                while (k < nent) {
+                    if (ents[k] != null && strEq(ents[k].name, r.sym)) {
+                        si = symidx[k];
+                        break;
+                    }
+                    k = k + 1;
+                }
+            } else {
+                si = 1 + r.tsec;
+            }
+            if (si < 0) { continue; }
+            if (r.sec < 0 || r.sec >= 64) { continue; }
+            ABuf& rb = rela[r.sec];
+            u64 info = ((u64)si << 32) | (u64)r.type;
+            rb.putU64(r.off, 8);
+            rb.putU64(info, 8);
+            rb.putU64((u64)r.addend, 8);
+        }
+
+        /* 文件布局：头、节内容、重定位节、符号表、字符串表、节名表、节头表 */
+        s32 off = 64;
+        s32[] secOff = new s32[64];
+        i = 0;
+        while (i < this.nsec) {
+            u64 a = this.secs[i].align;
+            if (a < 1) { a = 1; }
+            off = (s32)alignUp((u64)off, a);
+            secOff[i] = off;
+            if (!this.secs[i].nobits) { off = off + this.secs[i].dat.n; }
+            i = i + 1;
+        }
+        s32[] relaList = new s32[64];
+        s32 nrelaSec = 0;
+        i = 0;
+        while (i < this.nsec) {
+            if (rela[i].n > 0) {
+                relaList[nrelaSec] = i;
+                nrelaSec = nrelaSec + 1;
+            }
+            i = i + 1;
+        }
+        s32[] relaOff = new s32[64];
+        i = 0;
+        while (i < this.nsec) {
+            off = (s32)alignUp((u64)off, 8);
+            relaOff[i] = off;
+            off = off + rela[i].n;
+            i = i + 1;
+        }
+        off = (s32)alignUp((u64)off, 8);
+        s32 symtabOff = off;
+        off = off + symtab.n;
+        s32 strtabOff = off;
+        off = off + strtab.n;
+
+        s32[] shNameContent = new s32[64];
+        shstr.put((char)0);
+        i = 0;
+        while (i < this.nsec) {
+            shNameContent[i] = shstr.n;
+            shstr.putCStr(this.secs[i].name);
+            shstr.put((char)0);
+            i = i + 1;
+        }
+        s32[] shNameRela = new s32[64];
+        s32 k = 0;
+        while (k < nrelaSec) {
+            shNameRela[k] = shstr.n;
+            shstr.putLit(".rela");
+            shstr.putCStr(this.secs[relaList[k]].name);
+            shstr.put((char)0);
+            k = k + 1;
+        }
+        s32 shNameSymtab = shstr.n;
+        shstr.putLit(".symtab");
+        shstr.put((char)0);
+        s32 shNameStrtab = shstr.n;
+        shstr.putLit(".strtab");
+        shstr.put((char)0);
+        s32 shNameShstr = shstr.n;
+        shstr.putLit(".shstrtab");
+        shstr.put((char)0);
+
+        off = (s32)alignUp((u64)off, 8);
+        s32 shstrOff = off;
+        off = off + shstr.n;
+        s32 shoff = (s32)alignUp((u64)off, 8);
+        s32 symtabIdx = 1 + this.nsec + nrelaSec;
+        s32 strtabIdx = symtabIdx + 1;
+        s32 shstrIdx = symtabIdx + 2;
+        s32 nsecTotal = shstrIdx + 1;
+        s32 fileLen = shoff + nsecTotal * 64;
+        char[] elf = new char[fileLen];
+        s32 z = 0;
+        while (z < fileLen) {
+            elf[z] = 0;
+            z = z + 1;
+        }
+
+        this.e8(elf, 0, 127);
+        this.e8(elf, 1, 69);
+        this.e8(elf, 2, 76);
+        this.e8(elf, 3, 70);
+        this.e8(elf, 4, 2);
+        this.e8(elf, 5, 1);
+        this.e8(elf, 6, 1);
+        this.e8(elf, 7, 0);
+        this.e16(elf, 16, 1);
+        this.e16(elf, 18, 62);
+        this.e32(elf, 20, 1);
+        this.e64(elf, 24, 0);
+        this.e64(elf, 32, 0);
+        this.e64(elf, 40, (u64)shoff);
+        this.e32(elf, 48, 0);
+        this.e16(elf, 52, 64);
+        this.e16(elf, 54, 0);
+        this.e16(elf, 56, 0);
+        this.e16(elf, 58, 64);
+        this.e16(elf, 60, nsecTotal);
+        this.e16(elf, 62, shstrIdx);
+
+        i = 0;
+        while (i < this.nsec) {
+            if (!this.secs[i].nobits && this.secs[i].dat.n != 0) {
+                this.ecopy(elf, secOff[i], this.secs[i].dat.d, this.secs[i].dat.n);
+            }
+            i = i + 1;
+        }
+        k = 0;
+        while (k < nrelaSec) {
+            i = relaList[k];
+            if (rela[i].n != 0) { this.ecopy(elf, relaOff[i], rela[i].d, rela[i].n); }
+            k = k + 1;
+        }
+        this.ecopy(elf, symtabOff, symtab.d, symtab.n);
+        this.ecopy(elf, strtabOff, strtab.d, strtab.n);
+        this.ecopy(elf, shstrOff, shstr.d, shstr.n);
+
+        i = 0;
+        while (i < this.nsec) {
+            s32 typ = 1;
+            if (this.secs[i].nobits) { typ = 8; }
+            u64 al = this.secs[i].align;
+            if (al < 1) { al = 1; }
+            this.writeShdr(elf, shoff + (1 + i) * 64, shNameContent[i], typ, (u64)this.secs[i].flags,
+                           0, (u64)secOff[i], (u64)this.secs[i].dat.n, 0, 0, al, 0);
+            i = i + 1;
+        }
+        k = 0;
+        while (k < nrelaSec) {
+            i = relaList[k];
+            this.writeShdr(elf, shoff + (1 + this.nsec + k) * 64, shNameRela[k], 4, 0, 0,
+                           (u64)relaOff[i], (u64)rela[i].n, symtabIdx, 1 + i, 8, 24);
+            k = k + 1;
+        }
+        this.writeShdr(elf, shoff + symtabIdx * 64, shNameSymtab, 2, 0, 0, (u64)symtabOff,
+                       (u64)symtab.n, strtabIdx, firstGlobal, 8, 24);
+        this.writeShdr(elf, shoff + strtabIdx * 64, shNameStrtab, 3, 0, 0, (u64)strtabOff,
+                       (u64)strtab.n, 0, 0, 1, 0);
+        this.writeShdr(elf, shoff + shstrIdx * 64, shNameShstr, 3, 0, 0, (u64)shstrOff,
+                       (u64)shstr.n, 0, 0, 1, 0);
+
+        this.elfOut = elf;
+        return true;
+    }
 }
 
 /* ---------- hlt 展开、输入与入口 ---------- */
@@ -4514,17 +4869,20 @@ char[] readStdin() {
 s32 main(char** args) {
     s32 argc = argsCount(args);
     if (argc >= 2 && (argEquals(args, 1, "-h") || argEquals(args, 1, "--help"))) {
-        char[] u = "usage: selfhost-elf [input.s|-] [-o output.elf]\n";
+        char[] u = "usage: selfhost-elf [--obj] [input.s|-] [-o output.elf]\n";
         sys::write(1, u, litLen(u));
         return 0;
     }
     char[] inPath = null;
     char[] outPath = null;
     bool useStdin = false;
+    bool objMode = false;
     bool bad = false;
     s32 i = 1;
     while (i < argc) {
-        if (argEquals(args, i, "-o")) {
+        if (argEquals(args, i, "--obj")) {
+            objMode = true;
+        } else if (argEquals(args, i, "-o")) {
             i = i + 1;
             if (i >= argc) {
                 bad = true;
@@ -4552,7 +4910,7 @@ s32 main(char** args) {
         i = i + 1;
     }
     if (bad) {
-        char[] u = "usage: selfhost-elf [input.s|-] [-o output.elf]\n";
+        char[] u = "usage: selfhost-elf [--obj] [input.s|-] [-o output.elf]\n";
         sys::write(2, u, litLen(u));
         return 2;
     }
@@ -4581,6 +4939,7 @@ s32 main(char** args) {
     char[] expanded = replaceHlt(text);
 
     Asm a = new Asm(expanded);
+    a.objMode = objMode;
     if (!a.runPasses()) {
         ABuf em = new ABuf(256);
         em.putLit("assemble failed: ");
@@ -4594,7 +4953,10 @@ s32 main(char** args) {
         sys::write(2, em.d, em.n);
         return 1;
     }
-    if (!a.buildElf()) {
+    bool built = false;
+    if (objMode) { built = a.buildObj(); }
+    else { built = a.buildElf(); }
+    if (!built) {
         sys::write(2, "assemble failed: ELF build failed\n");
         return 1;
     }
