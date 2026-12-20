@@ -1,0 +1,22 @@
+s32 main() {
+    char[] a = "abc";
+    char[] b = "bcd";
+    s32 r = 0;
+    foreach (char x in a) {
+        foreach (char y in b) {
+            if (x == y) { r = r + 1; continue; }
+            if (y == 'd') { break; }
+            r = r + 2;
+        }
+        if (x == 'c') { break; }
+    }
+    s32 i = 0;
+    while (i < 2) {
+        foreach (char c in a) {
+            if (c == 'b') { continue; }
+            r = r + 4;
+        }
+        i = i + 1;
+    }
+    return r;
+}

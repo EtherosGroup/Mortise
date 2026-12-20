@@ -1,0 +1,45 @@
+s32 main() {
+    s32 r = 0;
+    s32 i = 0;
+    while (i < 6) {
+        switch (i) {
+            case 0: r = r + 1; break;
+            case 1:
+            case 2: r = r + 10; break;
+            case 3: r = r + 100; i = i + 1; continue;
+            default: r = r + 1000;
+        }
+        r = r + 10000;
+        i = i + 1;
+    }
+    for (s32 k = 0; k < 4; k = k + 1) {
+        switch (k) {
+            case 1: continue;
+            case 2: r = r + 7; break;
+            default: r = r + 20;
+        }
+        r = r + 300;
+    }
+    s32 x = 2;
+    switch (x) {
+        case 1: { s32 y = 3; r = r + y; break; }
+        case 2: r = r + 4;
+        case 3: r = r + 5; break;
+        default: r = r + 6;
+    }
+    switch (x) {
+        case 2:
+            switch (x - 1) {
+                case 1: r = r + 8; break;
+                default: r = r + 9; break;
+            }
+            break;
+        default: r = r + 10; break;
+    }
+    {
+        s32 x = 9;
+        switch (x) { case 9: r = r + 11; break; }
+    }
+    r = r + x;
+    return r;
+}

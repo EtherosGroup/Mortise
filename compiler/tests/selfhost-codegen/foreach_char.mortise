@@ -1,0 +1,35 @@
+s32 arrLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+s32 countChar(char[] s, char want) {
+    s32 n = 0;
+    foreach (char c in s) {
+        if (c == want) { n = n + 1; }
+    }
+    return n;
+}
+
+s32 main() {
+    char[] s = "abca";
+    s32 r = arrLen(s);
+    r = r + countChar(s, 'a');
+    r = r + arrLen("xyz");
+    s32 n = 0;
+    foreach (char c in "pqr") { n = n + 1; }
+    r = r + n;
+    foreach (char c in s) {
+        if (c == 'b') { continue; }
+        if (c == 'c') { break; }
+        r = r + 1;
+    }
+    s32 x = 5;
+    foreach (char x in s) {
+        r = r + x;
+    }
+    r = r + x;
+    foreach (char c in s) r = r + c;
+    return r;
+}

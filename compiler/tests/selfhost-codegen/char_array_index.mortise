@@ -1,0 +1,29 @@
+s32 arrLen(char[] s) {
+    s32 n = 0;
+    foreach (char c in s) { n = n + 1; }
+    return n;
+}
+
+char at(char[] s, s32 i) { return s[i]; }
+
+s32 main() {
+    char[] s = "hello";
+    char[] t = s;
+    t = s;
+    char c = s[0];
+    s32 i = 2;
+    char d = s[i];
+    s32 j = i + 1;
+    char e = s[j];
+    s64 k = 4;
+    char f = s[k];
+    s32 r = c + d + e + f;
+    r = r + at(s, 1);
+    s32 lit = "hello"[1];
+    char lc = "abc"[0];
+    r = r + lit + lc;
+    r = r + (s[1] == 'e' ? 1 : 0);
+    r = r + (s[1] != 'e' ? 1 : 0);
+    r = r + arrLen(t);
+    return r;
+}

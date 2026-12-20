@@ -1,0 +1,45 @@
+s32 pick64(s64 v) {
+    switch (v) {
+        case 0: return 100;
+        case -1: return 101;
+        case 8589934592: return 1;
+        case 4294967296: return 2;
+        case 18446744073709551615: return 4;
+        default: return 3;
+    }
+}
+
+s32 pickchar(char c) {
+    switch (c) {
+        case 'a': return 1;
+        case 'b': return 2;
+        default: return 0;
+    }
+}
+
+s32 pickbool(bool b) {
+    switch (b) {
+        case true: return 5;
+        case false: return 6;
+    }
+    return 7;
+}
+
+s32 main() {
+    s64 x = 8589934592;
+    s32 r = 0;
+    r = r + pick64(0) + pick64(-1) + pick64(x);
+    r = r + pick64(4294967296) + pick64(18446744073709551615) + pick64(5);
+    r = r + pickchar('a') + pickchar('b') + pickchar('z');
+    r = r + pickbool(true) + pickbool(false);
+    switch (x) {
+        case 8589934592: r = r + 10; break;
+        case 0: r = r + 20; break;
+    }
+    switch (r) {
+        case -1: r = 0; break;
+        case 1: r = r + 1; break;
+        default: r = r + 2;
+    }
+    return r;
+}

@@ -1,0 +1,32 @@
+bool isNull(s32* p) { return p == null; }
+
+s32* nothing(s32* p) {
+    if (p == null) { return p; }
+    return null;
+}
+
+s32 main() {
+    s32 x = 1;
+    s32* p = &x;
+    s32* q = &x;
+    s32* n = null;
+    s32 r = 0;
+    if (p == q) { r = r + 1; }
+    if (p != null) { r = r + 2; }
+    if (n == null) { r = r + 4; }
+    if (null != p) { r = r + 8; }
+    if (isNull(n)) { r = r + 16; }
+    if (isNull(p)) { r = r + 32; }
+    n = p;
+    if (n == p && p != null) { r = r + 64; }
+    s32* m = nothing(p);
+    if (m == null) { r = r + 128; }
+    char[] s = "abc";
+    char* a = &s[0];
+    char* b = &s[2];
+    if (a < b) { r = r + 256; }
+    if (b > a) { r = r + 512; }
+    if (a != b) { r = r + 1024; }
+    if (a == null) { r = r + 2048; }
+    return r;
+}

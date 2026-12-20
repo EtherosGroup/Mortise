@@ -1,0 +1,19 @@
+/* 下标写回与复合赋值/自增减的码生覆盖，main 不调用写回函数 */
+void setAt(char[] s, s32 i, char c) {
+    s[i] = c;
+}
+
+void bumpAt(char[] s, s32 i) {
+    s[i] += 1;
+    s[i]++;
+    ++s[i];
+}
+
+char takeAt(char[] s, s32 i) {
+    return s[i];
+}
+
+s32 main() {
+    char[] s = "abc";
+    return takeAt(s, 1);
+}

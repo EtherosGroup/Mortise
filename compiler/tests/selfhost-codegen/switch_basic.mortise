@@ -1,0 +1,31 @@
+s32 pick(s32 x) {
+    s32 r = 0;
+    switch (x) {
+        case 1: r = 10; break;
+        case 2: r = 20;
+        case 3: r = r + 30; break;
+        default: r = 99;
+    }
+    return r;
+}
+
+s32 early(s32 x) {
+    switch (x) {
+        default: return 4;
+        case 0: return 1;
+        case 1: return 2;
+    }
+    return 3;
+}
+
+s32 main() {
+    s32 r = 0;
+    r = r + pick(1) + pick(2) + pick(3) + pick(7);
+    r = r + early(0) + early(1) + early(5);
+    switch (r) { }
+    switch (r) {
+        case 1: r = 0; break;
+        default: r = r + 1;
+    }
+    return r;
+}
